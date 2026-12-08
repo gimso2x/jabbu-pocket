@@ -49,7 +49,9 @@ function freshPreRestoreDir(homeDir: string, stamp: string): string {
 
 /** The restore path is the only one that makes `pre-restore-*` generations: drop the ones older than the newest. */
 function prunePreRestoreGenerations(backupsDir: string): void {
-	const names = readdirSync(backupsDir, { withFileTypes: true })
+	if (!existsSync(backupsDir)) return; // only `backup` makes backups/: nothing to prune yet; other read errors still fail
+	const entries = readdirSync(backupsDir, { withFileTypes: true });
+	const names = entries
 		.filter((e) => e.isDirectory() && PRE_RESTORE_PATTERN.test(e.name))
 		.map((e) => e.name)
 		.sort()

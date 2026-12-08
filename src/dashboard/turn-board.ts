@@ -5,6 +5,7 @@ import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { TOP_LEVEL_TS } from "../core/normalize";
 import { previewMemo } from "../core/preview-line";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
+import { discordSentAt } from "../discord/backfill";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { INBOUND_STARVATION_MS } from "../ops/gates";
 import { redact } from "../redact";
@@ -212,13 +213,14 @@ function readInstallTurns(
 		}
 		const lastSign = r.state === "dispatched" ? (r.last_event_at ?? r.dispatched_at) : null;
 		const silentMs = lastSign === null ? null : now - lastSign;
+		const sentAt = discordSentAt(r.platform_message_id) ?? r.created_at;
 		return {
 			inboundId: r.inbound_id,
 			originKey: r.origin_key,
 			threadRef: r.thread_ref,
 			state: r.state,
-			createdAt: iso(r.created_at),
-			ageMs: now - r.created_at,
+			createdAt: iso(sentAt),
+			ageMs: now - sentAt,
 			silentMs,
 			stalled:
 				r.dispatched_at !== null &&

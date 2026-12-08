@@ -97,7 +97,7 @@ import {
 	shouldResetStallOnRelease,
 	stallPhaseOf,
 } from "./mailbox-stall";
-import { abortForStop, sentAfterOf } from "./mailbox-stop";
+import { abortForStop, lateNewScope, newEpochKeeping, sentAfterOf, settleStaleNew } from "./mailbox-stop";
 import {
 	OWN_ANSWER_LINE,
 	ownerThreadRootBlock,
@@ -1634,7 +1634,7 @@ export class OriginMailbox {
 		// A `!status` answered in the thread of the running turn is a side post: it must not finish that turn's status.
 		const side = command.kind === "status" && this.#turn?.threadRef === threadRef ? STATUS_SIDE_SUFFIX : "";
 		const opRef = `${command.kind}:${row.platformMessageId}${side}`;
-		if (command.kind === "new") return this.#newEpoch(opRef, threadRef);
+		if (command.kind === "new") return this.#newEpoch(row, opRef, threadRef);
 		if (command.kind === "stop") return this.#stopTurn(row, opRef);
 		// The claim, before anything else: unlike a fresh read, the conditional write itself says whether the row is ours.
 		if (store.claimDispatched(row.platformMessageId, { opRef, entryCursor: null }) === undefined) return;
@@ -1769,8 +1769,10 @@ export class OriginMailbox {
 	}
 
 	/** Aborts running turn, charges spent cost, stops child, bumps epoch (discarding pending rows), and resets cache. */
-	async #newEpoch(opRef: string, threadRef: string): Promise<void> {
+	async #newEpoch(row: InboundRow, opRef: string, threadRef: string): Promise<void> {
 		const { store, originKey, log } = this.#deps;
+		const late = lateNewScope(this.#deps, row, this.#turn?.rootId);
+		if (late.turnLater) return settleStaleNew(this.#deps, row, opRef, threadRef);
 		const turn = this.#turn;
 		this.#turn = undefined;
 		this.#slot.release(); // A-2: the aborted turn's slot frees for the provider's next waiter
@@ -1789,7 +1791,7 @@ export class OriginMailbox {
 		const origin = store.getOrigin(originKey);
 		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
 		const epoch = origin.epoch + 1;
-		store.newEpoch(originKey, this.#deps.sessionDirFor(originKey, epoch), opRef);
+		newEpochKeeping(this.#deps, this.#deps.sessionDirFor(originKey, epoch), opRef, late.keep);
 		clearSessionCreateBudget(store, originKey);
 		this.#cache = new CacheMonitor();
 		this.#compaction.reset();
@@ -1801,5 +1803,6 @@ export class OriginMailbox {
 		}
 		this.#deps.log.info("epoch_new", { origin: originKey, epoch });
 		store.recordAnswer({ originKey, opRef, threadRef, parts: ["🆕 새 대화를 시작했습니다."] });
+		if (late.keep.size > 0) await this.#drain(); // rows sent after the `/new` start the new epoch's first turn
 	}
 }

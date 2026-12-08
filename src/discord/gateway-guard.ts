@@ -19,7 +19,7 @@ export const RESUMABLE_CLOSE = 4900;
 /** Close codes after which the session cannot be resumed: 4006 invalid session, 4007 invalid seq, 4009 session timed out. */
 export const NEW_SESSION_CLOSE: ReadonlySet<number> = new Set([4006, 4007, 4009]);
 
-/** Inbound frames past this size (1 MiB) are dropped before parsing; the session resumes without the frame. */
+/** Inbound frames past this size (1 MiB) are dropped before parsing; the session resumes past the frame. */
 export const MAX_GATEWAY_FRAME_BYTES = 1_048_576;
 
 export interface Frame {
@@ -55,6 +55,23 @@ export function frameByteLength(data: unknown): number | undefined {
 /** The report line for a frame past the cap, with the byte count. */
 export function oversizedFrameError(bytes: number): string {
 	return `디스코드 게이트웨이 프레임이 1 MiB를 넘겨 연결을 끊습니다: ${bytes}B`;
+}
+
+/** The `s` of a frame too big to parse, read from its head only: Discord puts `op`/`s`/`t` before the payload, so the
+ * sequence sits in the first bytes. Only the head before the `d` payload is scanned, so an `s` inside the payload
+ * never counts; a missing or null `s`, or an older one, keeps the current sequence. A resume then starts past the
+ * discarded frame instead of replaying it. */
+export function skippedFrameSeq(data: unknown, current: number | undefined): number | undefined {
+	let head: string | undefined;
+	if (typeof data === "string") head = data.slice(0, 512);
+	else if (data instanceof ArrayBuffer) head = new TextDecoder().decode(data.slice(0, 512));
+	else if (ArrayBuffer.isView(data))
+		head = new TextDecoder().decode(new Uint8Array(data.buffer, data.byteOffset, Math.min(512, data.byteLength)));
+	if (head === undefined) return current;
+	const payloadAt = head.search(/"d"\s*:/);
+	const match = /"s"\s*:\s*(\d+)/.exec(payloadAt === -1 ? head : head.slice(0, payloadAt));
+	const seq = match === null ? undefined : Number(match[1]);
+	return seq !== undefined && (current === undefined || seq > current) ? seq : current;
 }
 
 /** The one refusal line every out-of-allowlist resume URL gets, so the log can grep it. */

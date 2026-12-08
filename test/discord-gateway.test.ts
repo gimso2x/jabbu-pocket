@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import type { GatewayLifecycleEvent } from "../src/discord/app-check";
+import { preflightApplication } from "../src/discord/app-check";
 import { DiscordGateway, type DiscordGatewayOptions, type GatewayTimers } from "../src/discord/gateway";
-import { resumeGatewayError } from "../src/discord/gateway-guard";
+import { resumeGatewayError, skippedFrameSeq } from "../src/discord/gateway-guard";
 import { DISCORD_INTENTS } from "../src/discord/gateway-op";
 import { DiscordSocketTransport } from "../src/discord/socket-transport";
 import {
+	DiscordCallError,
 	type DiscordChannelInfo,
 	DiscordGatewayFatalError,
 	type DiscordHandlers,
@@ -536,6 +538,37 @@ describe("DiscordGateway", () => {
 		await h.until(() => rec.ready.length === 2);
 		expect(rec.ready[1]).toEqual({ resumed: true });
 		expect(rec.reconnects).toHaveLength(1);
+	});
+
+	test("r62 F1: an oversized dispatch is dropped but its s is kept, so the resume skips it", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		// A >1 MiB GUILD_CREATE: the payload is dropped, but s:7 must survive so the resume starts past it.
+		const pad = "x".repeat(2 * 1024 * 1024);
+		h.conns[0]?.ws.send(`{"op":0,"s":7,"t":"GUILD_CREATE","d":{"id":"1","pad":"${pad}"}}`);
+		await h.until(() => h.conns.length === 2 && opsOf(h.conns[1]).includes(6));
+		expect(h.conns[1]?.path).toBe("/resume");
+		expect(h.conns[1]?.received.find((f) => f.op === 6)?.d).toEqual({ token: TOKEN, session_id: "sess-1", seq: 7 });
+		expect(rec.snapshots).toEqual([]);
+		expect(rec.errors.some((e) => e.includes("1 MiB"))).toBe(true);
+		await h.until(() => rec.ready.length === 2);
+		expect(rec.ready[1]).toEqual({ resumed: true });
+	});
+
+	test("r62 F1: skippedFrameSeq reads s from the frame head only", () => {
+		const head = (n: number): string =>
+			`{"op":0,"s":${n},"t":"GUILD_CREATE","d":{"id":"1","pad":"${"x".repeat(2000)}"}}`;
+		expect(skippedFrameSeq(head(7), 1)).toBe(7);
+		// An `s` inside the payload never counts, and a null `s` keeps the current sequence.
+		expect(skippedFrameSeq(`{"op":0,"t":"X","d":{"s":99}}`, 1)).toBe(1);
+		expect(skippedFrameSeq(`{"op":10,"s":null,"d":{"heartbeat_interval":41250}}`, 3)).toBe(3);
+		// An older sequence never moves the sequence backwards.
+		expect(skippedFrameSeq(head(2), 5)).toBe(5);
+		expect(skippedFrameSeq(new TextEncoder().encode(head(9)).buffer as ArrayBuffer, 1)).toBe(9);
+		expect(skippedFrameSeq(undefined, 4)).toBe(4);
 	});
 
 	test("Reconnect (op 7) resumes at once", async () => {
@@ -1354,7 +1387,7 @@ describe("DiscordSocketTransport", () => {
 		}
 	});
 
-	test("an app with an Interactions Endpoint URL starts; the gateway gets a lifecycle error instead", async () => {
+	test("r62 F2+F6: an app with an Interactions Endpoint URL is refused at start instead of warning", async () => {
 		const h = startHarness();
 		harness = h;
 		const api = Bun.serve({
@@ -1371,23 +1404,220 @@ describe("DiscordSocketTransport", () => {
 				return Response.json({ id: BOT });
 			},
 		});
-		const lifecycle: GatewayLifecycleEvent[] = [];
 		try {
-			transport = new DiscordSocketTransport(
-				{ botToken: TOKEN },
-				{ baseUrl: `http://localhost:${api.port}/api/v10`, onLifecycle: (event) => lifecycle.push(event) },
-			);
-			const started = await transport.start({ message: async () => {}, interaction: async () => {} });
-			expect(started).toEqual({ botUserId: BOT, applicationId: APP });
-			expect(transport.connectionState().state).toBe("up");
-			expect(lifecycle).toContainEqual({
-				type: "error",
-				detail: "디스코드 앱에 Interactions Endpoint URL이 잡혀 있어 게이트웨이로 버튼 클릭이 오지 않습니다",
-			});
-			expect(lifecycle).toContainEqual({ type: "connected" });
+			transport = new DiscordSocketTransport({ botToken: TOKEN }, { baseUrl: `http://localhost:${api.port}/api/v10` });
+			let refused: unknown;
+			try {
+				await transport.start({ message: async () => {}, interaction: async () => {} });
+			} catch (err) {
+				refused = err;
+			}
+			expect(refused).toBeInstanceOf(Error);
+			expect((refused as Error).message).toContain("Interactions Endpoint URL");
+			expect(h.conns).toHaveLength(0);
+			expect(transport.connectionState().state).toBe("down");
 		} finally {
 			void api.stop(true);
 		}
+	});
+
+	test("r62 F2: a 5xx preflight failure is retried and the start succeeds", async () => {
+		const h = startHarness();
+		harness = h;
+		let appHits = 0;
+		const waits: number[] = [];
+		const api = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me")) {
+					appHits += 1;
+					if (appHits === 1) return Response.json({ message: "Internal Server Error" }, { status: 500 });
+					return Response.json({ id: "app-id", flags: (1 << 18) | (1 << 19) });
+				}
+				return Response.json({ id: BOT });
+			},
+		});
+		try {
+			transport = new DiscordSocketTransport(
+				{ botToken: TOKEN },
+				{
+					baseUrl: `http://localhost:${api.port}/api/v10`,
+					sleepMs: async (ms) => {
+						waits.push(ms);
+					},
+				},
+			);
+			const started = await transport.start({ message: async () => {}, interaction: async () => {} });
+			expect(started).toEqual({ botUserId: BOT, applicationId: APP });
+			expect(appHits).toBe(2);
+			expect(waits).toEqual([1_000]);
+			expect(transport.connectionState().state).toBe("up");
+		} finally {
+			void api.stop(true);
+		}
+	});
+
+	test("r62 F2: a 429 preflight failure waits out retry_after and the start succeeds", async () => {
+		const h = startHarness();
+		harness = h;
+		let appHits = 0;
+		const waits: number[] = [];
+		const api = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me")) {
+					appHits += 1;
+					if (appHits === 1) return Response.json({ retry_after: 1 }, { status: 429 });
+					return Response.json({ id: "app-id", flags: (1 << 18) | (1 << 19) });
+				}
+				return Response.json({ id: BOT });
+			},
+		});
+		try {
+			transport = new DiscordSocketTransport(
+				{ botToken: TOKEN },
+				{
+					baseUrl: `http://localhost:${api.port}/api/v10`,
+					// A real wait: the REST layer's own bucket enforces retry_after in real time, so an instant
+					// fake sleep would hit the still-closed bucket on the retry.
+					sleepMs: async (ms) => {
+						waits.push(ms);
+						await Bun.sleep(ms);
+					},
+				},
+			);
+			const started = await transport.start({ message: async () => {}, interaction: async () => {} });
+			expect(started).toEqual({ botUserId: BOT, applicationId: APP });
+			expect(appHits).toBe(2);
+			expect(waits).toEqual([1_000]);
+			expect(transport.connectionState().state).toBe("up");
+		} finally {
+			void api.stop(true);
+		}
+	});
+
+	test("r62 F2: a definitive preflight failure fails at once, an ambiguous one exhausts its retries", async () => {
+		const h = startHarness();
+		harness = h;
+		// A 401 is definitive: one hit, no wait.
+		let appHits = 0;
+		const waits: number[] = [];
+		const api401 = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me")) {
+					appHits += 1;
+					return Response.json({ message: "Unauthorized" }, { status: 401 });
+				}
+				return Response.json({ id: BOT });
+			},
+		});
+		try {
+			transport = new DiscordSocketTransport(
+				{ botToken: TOKEN },
+				{
+					baseUrl: `http://localhost:${api401.port}/api/v10`,
+					sleepMs: async (ms) => {
+						waits.push(ms);
+					},
+				},
+			);
+			let refused: unknown;
+			try {
+				await transport.start({ message: async () => {}, interaction: async () => {} });
+			} catch (err) {
+				refused = err;
+			}
+			expect(refused).toBeInstanceOf(DiscordCallError);
+			expect((refused as DiscordCallError).kind).toBe("definitive");
+			expect(appHits).toBe(1);
+			expect(waits).toEqual([]);
+		} finally {
+			void api401.stop(true);
+		}
+		// A 500 is ambiguous: three hits, 1 s then 2 s of waiting, then the last failure surfaces.
+		appHits = 0;
+		waits.length = 0;
+		const api500 = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me")) {
+					appHits += 1;
+					return Response.json({ message: "Internal Server Error" }, { status: 500 });
+				}
+				return Response.json({ id: BOT });
+			},
+		});
+		try {
+			transport = new DiscordSocketTransport(
+				{ botToken: TOKEN },
+				{
+					baseUrl: `http://localhost:${api500.port}/api/v10`,
+					sleepMs: async (ms) => {
+						waits.push(ms);
+					},
+				},
+			);
+			let refused: unknown;
+			try {
+				await transport.start({ message: async () => {}, interaction: async () => {} });
+			} catch (err) {
+				refused = err;
+			}
+			expect(refused).toBeInstanceOf(DiscordCallError);
+			expect((refused as DiscordCallError).kind).toBe("ambiguous");
+			expect(appHits).toBe(3);
+			expect(waits).toEqual([1_000, 2_000]);
+			expect(h.conns).toHaveLength(0);
+		} finally {
+			void api500.stop(true);
+		}
+	});
+
+	test("r64 F3: a 429 with retry_after above the old 10 s per-wait cap succeeds inside the cumulative budget", async () => {
+		// The old per-wait cap burned all 3 attempts before a bucket with retry_after 25 s unparked (10 s + 10 s,
+		// then the third attempt still hit the parked bucket). The cumulative 60 s budget waits the full 25 s once.
+		let hits = 0;
+		const waits: number[] = [];
+		const rest = {
+			getCurrentApplication: async () => {
+				hits += 1;
+				if (hits === 1) throw new DiscordRateLimitedError(25_000);
+				return { flags: (1 << 18) | (1 << 19), interactionsEndpointUrl: undefined };
+			},
+		};
+		await preflightApplication(rest, { sleepMs: async (ms) => void waits.push(ms) }, {});
+		expect(hits).toBe(2);
+		expect(waits).toEqual([25_000]);
+	});
+
+	test("r64 F3: a bucket parked past the cumulative budget fails after one capped wait", async () => {
+		let hits = 0;
+		const waits: number[] = [];
+		const rest = {
+			getCurrentApplication: async () => {
+				hits += 1;
+				throw new DiscordRateLimitedError(70_000);
+			},
+		};
+		let refused: unknown;
+		try {
+			await preflightApplication(rest, { sleepMs: async (ms) => void waits.push(ms) }, {});
+		} catch (err) {
+			refused = err;
+		}
+		expect(refused).toBeInstanceOf(DiscordRateLimitedError);
+		// One 60 s wait spends the whole budget; the retry still hits the parked bucket and the budget is gone.
+		expect(hits).toBe(2);
+		expect(waits).toEqual([60_000]);
 	});
 
 	test("applies the configured display name once at start; a refused patch is logged, not fatal", async () => {

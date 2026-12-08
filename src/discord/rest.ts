@@ -278,6 +278,9 @@ export class DiscordRest {
 		query.set("limit", String(limit));
 		const body = await this.#request("GET", `/channels/${args.channelId}/messages?${query}`);
 		if (!Array.isArray(body)) throw new DiscordCallError("ambiguous", "GET /messages returned no list");
+		const bad = (body as DiscordMessageEvent[]).find((message) => !/^\d+$/.test(message.id));
+		if (bad !== undefined)
+			throw new DiscordCallError("definitive", `GET /messages returned a non-numeric id: ${bad.id}`);
 		// Discord answers newest-first; callers scan oldest-first.
 		return (body as DiscordMessageEvent[]).sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
 	}

@@ -113,12 +113,27 @@ export function laneLeftOfRow(
 		: remoteLaneTreeLeft(ops, git, at);
 }
 
-/** `laneTreeLeft` of a remote tree: the worktree is asked on its host, the branch of its repository. */
+/**
+ * `laneTreeLeft` of a remote tree: the worktree is asked on its host, the branch of its repository. Never throws —
+ * the caller (`removeLaneWorktreeOf`) promises the cleanup never throws, and an unreadable host is not a gone
+ * worktree: a `pathExists` that cannot answer, or a branch check the host cannot run, reports that side as left.
+ */
 async function remoteLaneTreeLeft(ops: TaskHostOps, git: GitRunner, tree: LaneTree): Promise<string[]> {
 	const left: string[] = [];
-	const there = await ops.pathExists(tree.worktree);
-	if (there.ok && there.value) left.push(`worktree ${tree.worktree}`);
-	if ((await git(["-C", tree.repo, "rev-parse", "--verify", "-q", `refs/heads/${tree.branch}`])).code === 0)
-		left.push(`브랜치 ${tree.branch}`);
+	let there: boolean | undefined;
+	try {
+		const asked = await ops.pathExists(tree.worktree);
+		there = asked.ok ? asked.value : undefined;
+	} catch {
+		there = undefined;
+	}
+	if (there !== false) left.push(`worktree ${tree.worktree}`);
+	let branched: boolean | undefined;
+	try {
+		branched = (await git(["-C", tree.repo, "rev-parse", "--verify", "-q", `refs/heads/${tree.branch}`])).code === 0;
+	} catch {
+		branched = undefined;
+	}
+	if (branched !== false) left.push(`브랜치 ${tree.branch}`);
 	return left;
 }

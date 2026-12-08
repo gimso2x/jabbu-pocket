@@ -14,9 +14,10 @@ import type { HerdrPromptInput } from "../store/db-rows";
 import { type DiskView, diskHeadroom, type HostLoadReader } from "../turn/host-resources";
 import type { SessionCeilingGate } from "../turn/host-sessions";
 import { startCapacity } from "../turn/start-capacity";
+import { agyOccupant, startAgyChecked } from "./agy-start";
 import { type BaseInfo, resolveTaskBase } from "./base-ref";
 import { summarizeJudgement } from "./checker";
-import { herdrOptionsFor, startHerdrAgent } from "./dispatch-herdr";
+import { herdrOptionsFor, sshPromptTooLong, startHerdrAgent } from "./dispatch-herdr";
 import {
 	acceptanceItems,
 	docsDirOf,
@@ -140,10 +141,10 @@ async function startAgent(
 	prompt: string,
 	closeOnPromptFailure = false,
 ): Promise<TaskStartResult> {
-	// An ssh-omp [TASK] start gets the same preflight a free-form remote start gets: a deleted worktree or a
-	// missing omp/profile refuses here instead of failing deep inside the start script. The row's worktree is
-	// already absolute, so only the refusal matters — the resolved path is not substituted in.
-	if (row.runtime === "ssh-omp" && row.host !== null) {
+	// A hosted [TASK] start gets the same preflight as a free-form remote start: a deleted worktree or a missing
+	// omp/profile refuses here instead of failing deep inside the start script. A herdr row only refuses on the
+	// herdr problems (never omp/profile); the worktree is already absolute, so only the refusal matters.
+	if (row.host !== null) {
 		const entry = hostEntryOf(deps, row.host);
 		if (entry === undefined) return { ok: false, error: `알 수 없는 호스트: ${row.host}` };
 		const checked = await checkRemoteStart({
@@ -164,10 +165,9 @@ async function startAgent(
 	return started;
 }
 
-/** The agy worker trial runs one task at a time: the agy task (other than `except`) still working or blocked, if any. */
-export function agyOccupant(ledger: TaskLedger, except?: string): string | undefined {
-	return ledger.listActive().find((row) => row.taskId !== except && agyModelOf(row.workerModel) !== undefined)?.taskId;
-}
+/** Re-exported for the dispatch callers (`tool.ts`, `remote-dispatch.ts`): the lookup lives in `./agy-start` now,
+ * next to the start guard, so this file does not import a cycle back from it. */
+export { agyOccupant };
 
 /** The board card of a just-started agent; `undefined` when no board is configured. */
 async function cardLink(deps: TaskDispatchDeps, row: TaskRow, paneId: string): Promise<string | undefined> {
@@ -293,7 +293,7 @@ export async function startTask(deps: TaskDispatchDeps, input: TaskStartInput): 
 			roleSoul: taskSoulOf(deps),
 			...promptClockOf(deps),
 		});
-		started = await startAgent(deps, row, prompt, true);
+		started = await startAgyChecked(deps.ledger, row, () => startAgent(deps, row, prompt, true));
 		if (!started.ok && started.unconfirmed !== true) return await fail(started.error);
 	} catch (error) {
 		return await fail(error instanceof Error ? error.message : String(error));
@@ -378,6 +378,11 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 			({ how, link, switched, suffix } = outcome);
 		} else if (alive.exists) {
 			const prompt = promptFor();
+			// A live agent's resume prompt has no cap and bypasses `taskTextProblem`; over ssh it rides as one
+			// quoted argv element, under the same budget as a remote start — refuse before sending (an ssh-omp
+			// prompt rides stdin, so only a remote herdr row is refused).
+			const tooLong = row.runtime === "herdr" && row.host !== null ? sshPromptTooLong(prompt) : undefined;
+			if (tooLong !== undefined) return fail(`재개 실패: ${tooLong}`);
 			const sent = await runtime.prompt(row, prompt);
 			// Unconfirmed: herdr took the text but saw no start; the resume goes on (the sweep watches what follows).
 			if (!sent.ok && sent.unconfirmed !== true) return fail(`재개 실패: ${sent.error ?? "unknown"}`);
@@ -393,7 +398,7 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 			const present = await ops.pathExists(row.worktree);
 			if (!present.ok) return fail(`재개 실패: ${present.error}`);
 			if (!present.value) return fail(`재개 실패: 워크트리가 없습니다: ${row.worktree}`);
-			const started = await startAgent(deps, row, promptFor());
+			const started = await startAgyChecked(deps.ledger, row, () => startAgent(deps, row, promptFor()));
 			if (!started.ok && started.unconfirmed !== true) return fail(`재개 실패: ${started.error}`);
 			how = `같은 워크트리에서 새 에이전트를 시작했습니다${!started.ok ? "(시작 확인 안 됨)" : ""}`;
 			link = await cardLink(deps, row, started.ok ? started.paneId : "");
@@ -467,7 +472,7 @@ async function resumeOnOtherWorker(
 	const worker = { tier: switchTo.tier, tierReason: switchTo.tierReason, tierConfidence: null };
 	deps.ledger.setWorker(row.taskId, { ...worker, model: switchTo.model });
 	const next: TaskRow = { ...row, ...worker, workerModel: switchTo.model };
-	const started = await startAgent(deps, next, input.promptFor(brief));
+	const started = await startAgyChecked(deps.ledger, next, () => startAgent(deps, next, input.promptFor(brief)));
 	if (!started.ok && started.unconfirmed !== true) {
 		deps.ledger.setWorker(row.taskId, { tier, tierReason, model, tierConfidence });
 		deps.log.warn("task_resume_model_switch_failed", { task: row.taskId, from, to, error: started.error });

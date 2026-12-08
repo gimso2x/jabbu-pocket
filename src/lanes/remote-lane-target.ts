@@ -2,7 +2,10 @@
 // 엮는다. bot-driver의 `remoteLaneTargetFor` seam과 run.ts의 배선이 쓴다(1단계 시작 거부 경계는 그대로 둔다).
 import { join } from "node:path";
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
+import type { ProcessRunner } from "../dispatch/omp";
+import { readRemoteNewestSessionFile, readRemoteToolCallResult } from "../dispatch/omp-remote-read";
 import { laneUnitName } from "../omp/ssh-rpc-spawn";
+import type { RemoteToolCallReader } from "./progress-evidence-remote";
 import type { LaneRow } from "./status";
 
 /** 원격 레인의 omp 세션을 띄울 곳: ssh 대상·원격 작업 디렉터리·세션 디렉터리와 격리 설정. */
@@ -62,4 +65,28 @@ export function makeRemoteLaneTargetFor(
 	getHosts: () => Record<string, DispatchHostConfig> | undefined,
 ): (origin: string) => RemoteLaneTarget | undefined {
 	return (origin) => laneRemoteTargetOf(getStore().getLaneByOrigin(origin), getHosts());
+}
+
+/** The seams a remote tool-call reader needs: the live `dispatchHosts` and the ssh runner. */
+export interface RemoteToolCallSeams {
+	dispatchHosts: () => Record<string, DispatchHostConfig> | undefined;
+	run?: ProcessRunner;
+}
+
+/**
+ * A remote lane's tool-call evidence reader: its ssh target + remote session dir, or undefined for a local lane (or
+ * an unresolvable host). The reader discovers the newest session file on the host when no driver runs; a running
+ * driver's `state().sessionFile` is used instead.
+ */
+export function remoteToolCallReaderOf(
+	seams: RemoteToolCallSeams | undefined,
+	lane: LaneRow | undefined,
+): RemoteToolCallReader | undefined {
+	const target = laneRemoteTargetOf(lane, seams?.dispatchHosts());
+	if (target === undefined) return undefined;
+	const run = seams?.run;
+	return {
+		discoverSessionFile: () => readRemoteNewestSessionFile(target.sshTarget, target.remoteSessionDir, run),
+		readToolCallResult: (file, id) => readRemoteToolCallResult(target.sshTarget, file, id, run),
+	};
 }

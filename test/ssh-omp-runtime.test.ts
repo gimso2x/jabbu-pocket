@@ -10,7 +10,7 @@ import { buildDispatchTool } from "../src/dispatch/tool";
 import type { HostResult, ProgressLag, TaskHostOps, TaskResumeOps } from "../src/tasks/host";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { runtimeFor } from "../src/tasks/runtime";
-import { sshOmpCheckHost, sshOmpRuntime } from "../src/tasks/ssh-omp-runtime";
+import { sshOmpCheckHost, sshOmpRuntime, withWorkerFloors } from "../src/tasks/ssh-omp-runtime";
 import { makeHome, OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
@@ -313,6 +313,29 @@ describe("sshOmpRuntime", () => {
 		await expect(rt.exists({ ...row, agent: "bad agent!" })).rejects.toThrow("안전하지 않은 워커 이름");
 	});
 
+	test("an owner --append-system-prompt still carries the worker floors (r63 fresh-owner-code F1)", async () => {
+		const calls: Array<{ cmd: string[]; opts: RunProcessOptions }> = [];
+		const run: ProcessRunner = async (cmd, opts) => {
+			calls.push({ cmd, opts });
+			return { code: 0, stdout: "", timedOut: false };
+		};
+		const rt = sshOmpRuntime(() => ({
+			sshTarget: "node2",
+			ompBin: "/home/worker/.bun/bin/omp",
+			ompArgs: ["--append-system-prompt", "OWNER RULES"],
+			secretsDir: "/home/worker/.jabbu/secrets",
+			run,
+		}));
+		expect(await rt.start({ ...row, worktree: "~/work" }, "지시문 본문")).toEqual({ ok: true, paneId: "" });
+		const startScript = unquoteRemote(calls[0]?.cmd[9] ?? "");
+		// One combined flag: the owner's text and the floors in a single value (safe under either omp
+		// duplicate-flag semantic), so the ssh-omp worker keeps the floors a herdr start always applies.
+		expect(startScript.match(/--append-system-prompt/g)).toHaveLength(1);
+		expect(startScript).toContain("OWNER RULES");
+		expect(startScript).toContain("# jabbu 워커 안내");
+		expect(startScript).toContain("`task/T-20261203-01` 브랜치에만");
+	});
+
 	test("sshOmpCheckHost reports ready or warning-only failure", async () => {
 		const ok = await sshOmpCheckHost(
 			"node2",
@@ -587,5 +610,73 @@ describe("sshOmpRuntime lifecycle (r51 F4-F7)", () => {
 		expect(await rtOf(run).prompt(row, "후속 지시")).toEqual({ ok: true });
 		expect(scripts[0]).toContain("deactivating");
 		expect(scripts[0]).not.toContain(`is-active -q "\${unit}" || break`);
+	});
+});
+
+describe("withWorkerFloors (r63 fresh-owner-code F1)", () => {
+	test("plain args gain the flag with the floors", () => {
+		expect(withWorkerFloors(["--thinking", "low"], "FLOORS")).toEqual([
+			"--thinking",
+			"low",
+			"--append-system-prompt",
+			"FLOORS",
+		]);
+		expect(withWorkerFloors(undefined, "FLOORS")).toEqual(["--append-system-prompt", "FLOORS"]);
+	});
+
+	test("an owner flag keeps its value and the floors join it in the one flag", () => {
+		expect(withWorkerFloors(["--append-system-prompt", "OWNER RULES"], "FLOORS")).toEqual([
+			"--append-system-prompt",
+			"OWNER RULES\n\nFLOORS",
+		]);
+		expect(withWorkerFloors(["--prewalk", "--append-system-prompt", "OWNER RULES", "--model", "x"], "FLOORS")).toEqual([
+			"--prewalk",
+			"--append-system-prompt",
+			"OWNER RULES\n\nFLOORS",
+			"--model",
+			"x",
+		]);
+	});
+
+	test("the `--flag=value` form combines in place", () => {
+		expect(withWorkerFloors(["--append-system-prompt=OWNER RULES"], "FLOORS")).toEqual([
+			"--append-system-prompt=OWNER RULES\n\nFLOORS",
+		]);
+	});
+
+	test("duplicate owner flags combine into the last one, so last-wins keeps the floors (r65 fresh-owner-code F5)", () => {
+		expect(withWorkerFloors(["--append-system-prompt", "FIRST", "--append-system-prompt", "LAST"], "FLOORS")).toEqual([
+			"--append-system-prompt",
+			"FIRST",
+			"--append-system-prompt",
+			"LAST\n\nFLOORS",
+		]);
+		expect(withWorkerFloors(["--append-system-prompt=FIRST", "--append-system-prompt=LAST"], "FLOORS")).toEqual([
+			"--append-system-prompt=FIRST",
+			"--append-system-prompt=LAST\n\nFLOORS",
+		]);
+		// A trailing duplicate with no usable value still gets the floors on a third flag, which wins under last-wins.
+		expect(withWorkerFloors(["--append-system-prompt", "FIRST", "--append-system-prompt"], "FLOORS")).toEqual([
+			"--append-system-prompt",
+			"FIRST",
+			"--append-system-prompt",
+			"--append-system-prompt",
+			"FLOORS",
+		]);
+	});
+
+	test("a flag with no usable value still gets the floors on a second flag", () => {
+		expect(withWorkerFloors(["--append-system-prompt"], "FLOORS")).toEqual([
+			"--append-system-prompt",
+			"--append-system-prompt",
+			"FLOORS",
+		]);
+		expect(withWorkerFloors(["--append-system-prompt", "--model", "x"], "FLOORS")).toEqual([
+			"--append-system-prompt",
+			"--model",
+			"x",
+			"--append-system-prompt",
+			"FLOORS",
+		]);
 	});
 });

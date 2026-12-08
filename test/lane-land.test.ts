@@ -3753,7 +3753,7 @@ describe("the conversation that started a lane hears how its landing ended", () 
 		await h.manager.requestLand(lane.name, "owner");
 		await h.settle();
 		const rows = h.store.listInbound({ originKey: PARENT });
-		expect(rows.map((r) => r.platformMessageId)).toEqual([`lane:${lane.name}:parent:landed`]);
+		expect(rows.map((r) => r.platformMessageId)).toEqual([`lane:${lane.name}:parent:landed:1`]);
 		const row = rows[0];
 		expect(row?.threadRef).toBe(`${CHANNEL}:${PARENT_THREAD}`);
 		expect(row?.textRef.startsWith("[자동 후속] 레인")).toBe(true);
@@ -3772,8 +3772,36 @@ describe("the conversation that started a lane hears how its landing ended", () 
 		await h.manager.discard(lane.name);
 		await h.settle();
 		const rows = h.store.listInbound({ originKey: PARENT });
-		expect(rows.map((r) => r.platformMessageId)).toEqual([`lane:${lane.name}:parent:discarded`]);
+		expect(rows.map((r) => r.platformMessageId)).toEqual([`lane:${lane.name}:parent:discarded:1`]);
 		expect(rows[0]?.textRef).toContain("폐기");
+		h.close();
+	});
+
+	test("r63 F3: a reopened lane blocked a second time tells the parent again as a new row", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir, { land: realLander() });
+		const lane = await parentLane(h, repo, PARENT);
+		// A dirty base checkout blocks the landing; the worktree stays, so the lane can reopen.
+		writeFileSync(join(repo, "README.md"), "edited by somebody\n");
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("blocked");
+		expect(h.store.listInbound({ originKey: PARENT }).map((r) => r.platformMessageId)).toEqual([
+			`lane:${lane.name}:parent:blocked:1`,
+		]);
+		// Reopen bumps the run sequence; rework and close again, and the still-dirty checkout blocks again.
+		h.manager.onOwnerMessage(requireLane(h, lane.name), "!reopen 하나만 더");
+		await h.settle();
+		commitIn(lane.cwd, "b.txt");
+		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "b.txt 추가" });
+		await h.settle();
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("blocked");
+		expect(h.store.listInbound({ originKey: PARENT }).map((r) => r.platformMessageId)).toEqual([
+			`lane:${lane.name}:parent:blocked:1`,
+			`lane:${lane.name}:parent:blocked:2`,
+		]);
 		h.close();
 	});
 

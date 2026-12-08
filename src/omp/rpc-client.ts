@@ -138,6 +138,8 @@ export interface RpcChild {
 	readonly exited: Promise<number | null>;
 	/** Signals the child and everything it started. */
 	signal(signal: "SIGTERM" | "SIGKILL"): void;
+	/** Optional teardown the driver runs on stop (e.g. stops a remote systemd unit). */
+	cleanup?: () => Promise<void>;
 }
 
 export interface RpcSpawnOptions {
@@ -251,6 +253,11 @@ export class OmpRpcClient {
 
 	get pid(): number | undefined {
 		return this.#child?.pid;
+	}
+
+	/** Runs the spawn's cleanup hook (e.g. stops a remote systemd unit); a missing hook is a no-op. */
+	cleanup(): Promise<void> {
+		return this.#child?.cleanup?.() ?? Promise.resolve();
 	}
 
 	/** A host tool call is waiting on this process (e.g. an owner approval card) and has not been cancelled. */
@@ -537,32 +544,24 @@ export class OmpRpcClient {
 		return response.data as T; // the shape each command answers with (rpc-types.ts of omp 19)
 	}
 
-	stderr(): string {
-		return this.#child?.stderr() ?? "";
-	}
+	stderr = (): string => this.#child?.stderr() ?? "";
 
 	/** Every decoded frame, before it is routed (chunked frames reassembled). */
-	onFrame(listener: (frame: Record<string, unknown>) => void): () => void {
-		return this.#listen(this.#frameListeners, listener);
-	}
+	onFrame = (listener: (frame: Record<string, unknown>) => void): (() => void) =>
+		this.#listen(this.#frameListeners, listener);
 
-	onEvent(listener: (event: OmpEvent) => void): () => void {
-		return this.#listen(this.#eventListeners, listener);
-	}
+	onEvent = (listener: (event: OmpEvent) => void): (() => void) => this.#listen(this.#eventListeners, listener);
 
 	/** Session events, agent events included. */
-	onSessionEvent(listener: (event: OmpEvent) => void): () => void {
-		return this.#listen(this.#sessionListeners, listener);
-	}
+	onSessionEvent = (listener: (event: OmpEvent) => void): (() => void) =>
+		this.#listen(this.#sessionListeners, listener);
 
-	onPromptResult(listener: (frame: PromptResultFrame) => void): () => void {
-		return this.#listen(this.#promptResultListeners, listener);
-	}
+	onPromptResult = (listener: (frame: PromptResultFrame) => void): (() => void) =>
+		this.#listen(this.#promptResultListeners, listener);
 
 	/** The child exited (on its own or through `stop()`). */
-	onExit(listener: (code: number | null, stderr: string) => void): () => void {
-		return this.#listen(this.#exitListeners, listener);
-	}
+	onExit = (listener: (code: number | null, stderr: string) => void): (() => void) =>
+		this.#listen(this.#exitListeners, listener);
 
 	/** The stream broke the protocol; the client is stopping the child. */
 	onProtocolError(listener: (error: RpcProtocolError) => void): () => void {

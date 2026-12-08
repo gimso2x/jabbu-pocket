@@ -360,6 +360,18 @@ describe("ACK retries", () => {
 		expect(responses()).toHaveLength(1);
 		expect(actions).toHaveLength(0);
 	});
+
+	test("a definitive ACK failure does not poison the id: the gateway replay runs the action (r64 r-lists F5)", async () => {
+		const { port } = await boot();
+		const card = await threadCard(port);
+		const id = String(BigInt(snowflakeAt(NOW)) + 999n);
+		transport.failNext.respondInteraction = [new DiscordCallError("definitive", "discord_http_404:10062", 404, 10062)];
+		await transport.emitInteraction(click(RECOMMEND_ID, { id: card, channelId: THREAD }, { id }));
+		expect(actions).toHaveLength(0);
+		// The gateway replays the same interaction id; the action never ran, so it must not read as a duplicate.
+		await transport.emitInteraction(click(RECOMMEND_ID, { id: card, channelId: THREAD }, { id }));
+		expect(actions).toHaveLength(1);
+	});
 });
 
 describe("strangers", () => {

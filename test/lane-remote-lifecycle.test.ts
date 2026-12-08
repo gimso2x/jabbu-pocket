@@ -433,6 +433,43 @@ describe("remote lane lifecycle", () => {
 		expect(removed).toHaveLength(1);
 	});
 
+	test("r65 remote-primitives F6: a worktree whose HEAD cannot be read is left alone, like the local twin", async () => {
+		const removed: Array<{ repo: string; worktree: string; branch: string }> = [];
+		const dropped: string[] = [];
+		const git: GitRunner = async (argv) => {
+			if (argv.join(" ").includes("update-ref -d")) dropped.push(argv.join(" "));
+			return gitOk();
+		};
+		let preserved = 0;
+		const unreadable = remoteLaneWorktree({
+			ops: {
+				headOf: async () => {
+					throw new Error("ssh: connect to host node2 port 22: Connection refused");
+				},
+				removeWorktree: async (input: { repo: string; worktree: string; branch: string }) => {
+					removed.push(input);
+				},
+			} as unknown as TaskHostOps,
+			localRepo: "/jabbu/repo",
+			remoteRepo: REMOTE_REPO,
+			worktree: `${REMOTE_REPO}-l-x`,
+			branch: "lane/x",
+			laneId: FIRST_LANE_ID,
+			sha: SHA,
+			git,
+			preserve: async () => {
+				preserved += 1;
+			},
+		});
+		const note = await unreadable.cleanUp();
+		expect(note).toContain("HEAD를 읽지 못했습니다");
+		expect(note).toContain("지우지 않았습니다");
+		expect(note).toContain("손으로 지우세요");
+		expect(preserved).toBe(0);
+		expect(removed).toHaveLength(0);
+		expect(dropped).toHaveLength(1); // the temporary ref is still dropped
+	});
+
 	test("fetchLaneBranch rejects an ssh value that looks like an option and a failed fetch", async () => {
 		const base = { remoteRepo: REMOTE_REPO, branch: "lane/x", laneId: FIRST_LANE_ID, git: async () => gitOk() };
 		await expect(fetchLaneBranch({ ...base, localRepo: "/jabbu/repo", ssh: "--upload-pack=x" })).rejects.toThrow(
