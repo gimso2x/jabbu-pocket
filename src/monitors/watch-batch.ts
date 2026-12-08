@@ -67,6 +67,8 @@ export class ChangeBatch {
 	#tracked = new Set<string>();
 	#overflow = new Set<string>();
 	#counted = 0;
+	/** Last path counted past the overflow cap; consecutive repeats of it are one distinct path, not one per sighting. */
+	#lastBeyondOverflow: string | null = null;
 	#first = 0;
 	#last = 0;
 	#restoreCapped = false;
@@ -87,7 +89,10 @@ export class ChangeBatch {
 		if (this.#tracked.has(path) || this.#overflow.has(path)) return;
 		if (this.#tracked.size < WATCH_TRACKED_MAX) this.#tracked.add(path);
 		else if (this.#overflow.size < WATCH_OVERFLOW_MAX) this.#overflow.add(path);
-		else this.#counted += 1;
+		else if (this.#lastBeyondOverflow !== path) {
+			this.#counted += 1;
+			this.#lastBeyondOverflow = path;
+		}
 	}
 
 	/** True when non-empty and quiet for debounceMs, or the first change is older than maxWaitMs. */
@@ -97,7 +102,7 @@ export class ChangeBatch {
 		return now - this.#last >= this.#debounceMs || now - this.#first >= this.#maxWaitMs;
 	}
 
-	/** Distinct changed paths seen (exact up to tracked + overflow, then counted per sighting). */
+	/** Distinct changed paths seen (exact up to tracked + overflow; past the cap, consecutive repeats of one path count once — non-consecutive repeats still over-count, since an exact count needs unbounded memory). */
 	get size(): number {
 		return this.#tracked.size + this.#overflow.size + this.#counted;
 	}
@@ -121,6 +126,7 @@ export class ChangeBatch {
 		this.#tracked = new Set();
 		this.#overflow = new Set();
 		this.#counted = 0;
+		this.#lastBeyondOverflow = null;
 		this.#restoreCapped = false;
 	}
 }
