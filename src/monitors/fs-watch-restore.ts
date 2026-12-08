@@ -23,6 +23,15 @@ export async function scanModifiedSince(
 	const stack = [root];
 	while (stack.length > 0) {
 		const dir = stack.pop() as string;
+		// The directory was validated when it was pushed; re-validate it now — another process may have
+		// replaced it with a symlink in between, and readdir would follow that link out of the root.
+		let dirInfo: Awaited<ReturnType<typeof lstat>>;
+		try {
+			dirInfo = await lstat(dir);
+		} catch {
+			continue;
+		}
+		if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) continue;
 		const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
 		for (const entry of entries) {
 			if (entry.isSymbolicLink() || SKIPPED_DIRS.has(entry.name)) continue;
