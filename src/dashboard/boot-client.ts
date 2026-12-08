@@ -589,7 +589,8 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		if (before) query.set("before", before);
 		const path = thread ? "api/thread/conversation" : "api/pane/" + kind;
 		const response = await fetchTimeout(path + "?" + query.toString(), { cache: "no-store" }, 8000);
-		if (!response.ok) throw new Error("HTTP " + response.status);
+		if (!response.ok)
+			throw new Error("HTTP " + response.status, { cause: (await response.json().catch(() => null))?.error });
 		return response.json();
 	}
 	/** A failed read shows one fixed Korean line; the raw failure goes to the console, never the screen. */
@@ -627,7 +628,9 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 			else if (mode === "first" || nearEnd) detail.scrollTop = detail.scrollHeight;
 		} catch (error) {
 			if (mine !== generation) return;
-			const failed = failedLine(error, "대화를 읽지 못했어요. 다시 시도해 주세요");
+			const line =
+				error?.cause === "remote_session" ? "원격 레인의 세션 파일을 찾지 못했어요" : "대화를 읽지 못했어요. 다시 시도해 주세요";
+			const failed = failedLine(error, line);
 			if (mode === "first") note(conv, failed);
 			else if (mode === "older") {
 				// The read turns stay: only the button is re-enabled for a retry, and the failure is a toast.
