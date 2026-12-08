@@ -205,8 +205,10 @@ describe("scanModifiedSince unit", () => {
 		const res = await scanModifiedSince(proj, T0, []);
 		await swap;
 		expect(res.capped).toBe(false);
-		expect(res.paths).toEqual(["good.txt"]);
-		expect(res.paths.some((p) => p.includes("..") || p.includes("evil"))).toBe(false);
+		// The swap rewrites `big`'s entries, so `big` itself is genuinely modified when the swap lands before the
+		// scan lstats it (a loaded runner); nothing under it, and nothing outside the root, may ever be returned.
+		expect(res.paths.filter((p) => p !== "big")).toEqual(["good.txt"]);
+		expect(res.paths.some((p) => p.startsWith("big/") || p.includes("..") || p.includes("evil"))).toBe(false);
 	});
 });
 
@@ -316,7 +318,9 @@ describe("WatchSet restart mtime restore (AC-3)", () => {
 		expect(second).toHaveLength(2);
 		expect(second[1]?.payload).toBe("… (restore scan capped at 20000 entries)");
 		sched.stop();
-	});
+		// 20001 files: remove them here, under this test's bound, so the shared afterEach stays light.
+		rmSync(proj, { recursive: true, force: true });
+	}, 30_000);
 
 	test("exports WATCH_RESTORE_MAX_ENTRIES as 20000", () => {
 		expect(WATCH_RESTORE_MAX_ENTRIES).toBe(20_000);
