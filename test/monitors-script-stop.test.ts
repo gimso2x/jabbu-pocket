@@ -131,13 +131,18 @@ describe("monitors: script checks on stop()", () => {
 
 	test("no new check starts after stop(), even once the interval has passed", async () => {
 		const monitor = addSlowScriptMonitor();
+		const cursorBefore = store.monitors.getMonitor(monitor.id)?.cursorAt;
 		clock.advance(MINUTE);
 		await scheduler.tick();
 		await waitForStarts(1);
-		const cursorBefore = store.monitors.getMonitor(monitor.id)?.cursorAt;
+		// The first tick moved the cursor to the check's start time.
+		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).not.toBe(cursorBefore);
 
 		scheduler.stop();
 		await idleBefore(3000);
+		// The aborted check restores the cursor, so the next tick would re-run the check — but no new
+		// check starts while stopping, even once the interval has passed.
+		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(cursorBefore);
 		clock.advance(MINUTE);
 		await scheduler.tick();
 		await scheduler.idle();
