@@ -11,7 +11,13 @@ import {
 	symlinkSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
+import { PRIVATE_DURABLE, writeExclusiveNoFollow, writeFileAtomic } from "../atomic-write";
+
+/** `<home>/omp-update.lock`: the pid + start of the `omp update` holding the snapshot→swap→trial→rollback sequence. */
+export const OMP_UPDATE_LOCK = "omp-update.lock";
+
+/** A lock whose owner is gone (or whose content is unreadable and old) may be taken over after this long. */
+const LOCK_STALE_MS = 3_600_000;
 
 /** `<home>/omp-update.json`: the last update's install point, previous link target and version (`--rollback` reads it). */
 export const OMP_UPDATE_STATE = "omp-update.json";
@@ -73,6 +79,70 @@ export interface OmpUpdaterDeps {
 }
 
 const statePath = (homeDir: string): string => join(homeDir, OMP_UPDATE_STATE);
+
+const lockPath = (homeDir: string): string => join(homeDir, OMP_UPDATE_LOCK);
+
+/** Whether `pid` is a live process (`EPERM` means alive but owned by someone else; `ESRCH` means gone). */
+const pidAlive = (pid: number): boolean => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return error instanceof Error && (error as NodeJS.ErrnoException).code !== "ESRCH";
+	}
+};
+
+interface OmpUpdateLock {
+	release: () => void;
+}
+
+/**
+ * Takes the update lock (`O_CREAT | O_EXCL`, never following a link at the path) for the whole apply/rollback
+ * sequence, so two concurrent `omp update` runs cannot overwrite each other's snapshot, swap or rollback. A lock
+ * whose owner pid is gone is reclaimed; one whose content is unreadable is reclaimed only once it is old. Throws
+ * when another run holds the lock.
+ */
+const acquireOmpUpdateLock = (deps: OmpUpdaterDeps): OmpUpdateLock => {
+	const path = lockPath(deps.homeDir);
+	const content = JSON.stringify({ pid: process.pid, startedAt: deps.now() });
+	for (let attempt = 0; attempt < 3; attempt += 1) {
+		try {
+			writeExclusiveNoFollow(path, content, { mode: 0o600 });
+			return {
+				release: () => {
+					rmSync(path, { force: true });
+				},
+			};
+		} catch (error) {
+			if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		}
+		// Someone holds it (or left it): reclaim only a stale one, else refuse.
+		let stale: boolean | undefined;
+		let holder = "unknown";
+		try {
+			const raw = JSON.parse(readFileSync(path, "utf8")) as { pid?: unknown };
+			if (typeof raw.pid === "number" && Number.isSafeInteger(raw.pid) && raw.pid > 0) {
+				holder = `pid ${raw.pid}`;
+				stale = !pidAlive(raw.pid);
+			}
+		} catch {
+			stale = undefined;
+		}
+		if (stale === undefined) {
+			try {
+				stale = Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS;
+			} catch {
+				stale = false;
+			}
+		}
+		if (!stale)
+			throw new Error(
+				`another omp update is already running (lock ${path}, holder ${holder}); wait for it or remove the lock if its process is gone`,
+			);
+		rmSync(path, { force: true });
+	}
+	throw new Error(`could not take the omp update lock at ${path} after 3 attempts`);
+};
 
 /** The stored snapshot, or undefined when none is readable (missing or unparsable — a rollback refuses both). */
 export function readOmpUpdateSnapshot(homeDir: string): OmpUpdateSnapshot | undefined {
@@ -271,6 +341,18 @@ const verifyInstallPoint = async (
 	return result;
 };
 
+/** The install link's current target when it no longer points at `candidate.path`, else undefined. */
+const linkMovedFrom = (current: OmpExeInfo, candidate: OmpExeInfo): string | undefined => {
+	let target: string;
+	try {
+		target = readlinkSync(current.path);
+	} catch {
+		return "(unreadable)";
+	}
+	const resolved = resolve(dirname(current.path), target);
+	return resolved === resolve(candidate.path) ? undefined : target;
+};
+
 const applyUpdate = async (
 	deps: OmpUpdaterDeps,
 	current: OmpExeInfo,
@@ -337,6 +419,17 @@ const applyUpdate = async (
 		deps.out(`omp_update ok executable=${current.path} version=${candidate.version}`);
 		return { ok: true, mode: "apply", current, candidate, steps, trial };
 	}
+	// The link may have moved under a concurrent run (or a hand edit): rolling back now would undo someone
+	// else's install, so skip the rollback and say so.
+	const moved = linkMovedFrom(current, candidate);
+	if (moved !== undefined) {
+		const detail = `ROLLBACK SKIPPED: link moved (now points at ${moved})`;
+		steps.push(detail);
+		deps.out(`omp_update stage=rollback skipped detail=${detail}`);
+		const error = `install-point check failed: ${verify.detail}; ${detail}`;
+		deps.out(`omp update failed: ${error}`);
+		return { ok: false, mode: "apply", current, candidate, steps, trial, rollback: { ok: false, detail }, error };
+	}
 	const rollback = await restore(deps, snap, steps);
 	const error = `install-point check failed: ${verify.detail}; ${rollback.ok ? `rolled back to ${snap.target}` : `ROLLBACK FAILED: ${rollback.detail}`}`;
 	deps.out(`omp update failed: ${error}`);
@@ -383,10 +476,16 @@ export async function runOmpUpdate(
 	opts: { mode: "dry-run" | "apply" | "rollback"; target?: string },
 ): Promise<OmpUpdateOutcome> {
 	try {
-		if (opts.mode === "rollback") return await runRollback(deps);
-		const { current, candidate, already } = await preflight(deps, opts);
-		if (opts.mode === "dry-run") return planDryRun(deps, current, candidate, already);
-		return await applyUpdate(deps, current, candidate, already);
+		// A dry-run touches nothing, so it takes no lock; apply/rollback hold the lock for the whole sequence.
+		const lock = opts.mode === "dry-run" ? undefined : acquireOmpUpdateLock(deps);
+		try {
+			if (opts.mode === "rollback") return await runRollback(deps);
+			const { current, candidate, already } = await preflight(deps, opts);
+			if (opts.mode === "dry-run") return planDryRun(deps, current, candidate, already);
+			return await applyUpdate(deps, current, candidate, already);
+		} finally {
+			lock?.release();
+		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		deps.out(`omp update failed: ${message}`);
