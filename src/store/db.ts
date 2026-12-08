@@ -88,7 +88,6 @@ import { WebMessageStore } from "./web-messages";
 const EMPTY_ANSWER = "(응답 없음)";
 /** Op ref suffix of the copy delivery of a completion report / monitor event (same origin, distinct unique key). */
 export const LOG_COPY_SUFFIX = ":log-copy";
-const MONITOR_COPY_SUFFIX = ":copy";
 /** Op ref infix of the pointer a steered message's own thread gets (`<opRef>:steer:<n>`). */
 const STEER_NOTICE_SUFFIX = ":steer:";
 const STEER_NOTICE_HEAD = "↪ 이 요청은 진행 중이던 작업에 합쳐져서 답을 다른 스레드에 올렸어";
@@ -1207,7 +1206,7 @@ export class Store {
 				if (!settled.report) {
 					// Every settled event of a copy-channel monitor also lands there once, whether or not it was reported.
 					this.insertMonitorCopy(
-						input,
+						{ ...input, eventId },
 						part,
 						monitor,
 						`⏰ ${settled.monitorName}\n${withoutMarkerLines(text) || "알릴 내용 없음"}`,
@@ -1268,13 +1267,14 @@ export class Store {
 				: this.insertDelivery({ originKey: input.originKey, opRef: input.opRef, threadRef }, part, body);
 		if (row === undefined) this.failMonitorEvent(eventId, "[report failed] no owner home");
 		else this.monitors.attachDelivery(eventId, row.deliveryId);
-		this.insertMonitorCopy(input, part, monitor, body);
+		this.insertMonitorCopy({ ...input, eventId }, part, monitor, body);
 		return row;
 	}
 
-	/** A top-level copy (`<opRef>:copy`) of a settled monitor event in the monitor's copy channel, if it has one. */
+	/** A top-level copy (`monitor-copy:<eventId>`) of a settled monitor event in the monitor's copy channel, if it has one.
+	 * Keyed by the event, not the attempt: a retry re-settles under a new opRef, so an attempt-keyed copy would re-post. */
 	private insertMonitorCopy(
-		input: { originKey: string; opRef: string },
+		input: { originKey: string; opRef: string; eventId: number },
 		part: number,
 		monitor: MonitorRow | undefined,
 		body: string,
@@ -1283,7 +1283,7 @@ export class Store {
 		this.insertDelivery(
 			{
 				originKey: input.originKey,
-				opRef: `${input.opRef}${MONITOR_COPY_SUFFIX}`,
+				opRef: `monitor-copy:${input.eventId}`,
 				threadRef: threadRefOf(monitor.copyChannel, TOP_LEVEL_TS),
 			},
 			part,
