@@ -1,11 +1,15 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, lstat, mkdir, realpath, rename, rm } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { findToolCallResult } from "../omp/session-tail";
 import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
-import { type ProgressEvidenceReader, verifyRemoteFileEvidence } from "./progress-evidence-remote";
-import type { LaneFileEvidence, LaneProgressEvidence, ProgressEvidenceResult } from "./progress-evidence-types";
+import {
+	findRemoteToolCallResult,
+	type ProgressEvidenceReader,
+	verifyRemoteFileEvidence,
+} from "./progress-evidence-remote";
+import type { LaneProgressEvidence, ProgressEvidenceResult } from "./progress-evidence-types";
 
 const sha256Of = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -35,7 +39,7 @@ export async function verifyProgressEvidence(
 	const toolCallId = given.toolCallId;
 	if (toolCallId !== undefined) {
 		if (given.file !== undefined) return { ok: false, reason: "evidence takes either file or toolCallId, not both" };
-		return verifyToolCall(toolCallId, sessionFile);
+		return verifyToolCall(toolCallId, sessionFile, reader);
 	}
 	const file = given.file;
 	if (typeof file !== "string" || file.trim() === "")
@@ -73,7 +77,11 @@ export async function verifyProgressEvidence(
 	}
 }
 
-async function verifyToolCall(toolCallId: unknown, sessionFile: string | undefined): Promise<ProgressEvidenceResult> {
+async function verifyToolCall(
+	toolCallId: unknown,
+	sessionFile: string | undefined,
+	reader?: ProgressEvidenceReader,
+): Promise<ProgressEvidenceResult> {
 	if (typeof toolCallId !== "string" || toolCallId.trim() === "") {
 		return { ok: false, reason: "evidence.toolCallId must be a non-empty string" };
 	}
@@ -81,11 +89,21 @@ async function verifyToolCall(toolCallId: unknown, sessionFile: string | undefin
 		return { ok: false, reason: "the lane has no session file to check evidence.toolCallId in" };
 	let found: ReturnType<typeof findToolCallResult>;
 	try {
-		found = findToolCallResult(sessionFile, toolCallId);
+		// A remote lane's session file lives on its host: the host ops read it (the local file below cannot see it
+		// at all, and would throw ENOENT on the host path).
+		found =
+			reader === undefined
+				? findToolCallResult(sessionFile, toolCallId)
+				: await findRemoteToolCallResult(sessionFile, toolCallId, reader);
 	} catch (error) {
 		return {
 			ok: false,
-			reason: `the lane session could not be read: ${(error as NodeJS.ErrnoException).code ?? "error"}`,
+			reason:
+				reader === undefined
+					? `the lane session could not be read: ${(error as NodeJS.ErrnoException).code ?? "error"}`
+					: error instanceof Error
+						? error.message
+						: String(error),
 		};
 	}
 	if (found === undefined) return { ok: false, reason: `no finished tool call ${toolCallId} in the lane session` };
@@ -100,56 +118,3 @@ export const evidenceLabel = (evidence: LaneProgressEvidence): string =>
 	"file" in evidence
 		? `파일 ${evidence.file}${evidence.preserved === true ? "(보존됨)" : ""}`
 		: `도구 호출 ${evidence.tool}`;
-
-/** A file evidence that could not be kept: `artifact_drift` (the file changed or is gone) or `artifact_copy_failed`. */
-export interface ArtifactProblem {
-	event: "artifact_drift" | "artifact_copy_failed";
-	detail: string;
-}
-
-/**
- * Copies the lane's file evidence from its worktree to `<artifactsDir>/<sha256>` just before the worktree goes. A file
- * that no longer has the recorded hash (or is no longer a plain file in the worktree) is not copied (`artifact_drift`);
- * a copy that fails or reads back with another hash is dropped (`artifact_copy_failed`). Never throws: the caller
- * removes the worktree whatever came out. `evidence` returns with `preserved` set on the files that were kept.
- */
-export async function preserveFileEvidence(
-	worktree: string,
-	artifactsDir: string,
-	evidence: readonly LaneProgressEvidence[],
-): Promise<{ evidence: LaneProgressEvidence[]; problems: ArtifactProblem[] }> {
-	const problems: ArtifactProblem[] = [];
-	const kept: LaneProgressEvidence[] = [];
-	for (const entry of evidence) {
-		if (!("file" in entry)) {
-			kept.push(entry);
-			continue;
-		}
-		const current = await verifyProgressEvidence(worktree, { file: entry.file });
-		if (!current.ok || !("file" in current.value) || current.value.sha256 !== entry.sha256) {
-			problems.push({
-				event: "artifact_drift",
-				detail: `${entry.file}: ${current.ok ? "content changed since it was reported" : current.reason}`,
-			});
-			kept.push(entry);
-			continue;
-		}
-		const target = join(artifactsDir, entry.sha256);
-		// An unpredictable temp name: a link or FIFO planted at a guessed `<sha256>.tmp` is never opened, and
-		// the rename still replaces a symlink standing at the target instead of following it.
-		const temp = `${target}.tmp-${randomUUID()}`;
-		try {
-			await mkdir(artifactsDir, { recursive: true });
-			await copyFile(resolve(worktree, entry.file), temp);
-			if ((await hashFile(temp)) !== entry.sha256) throw new Error("hash differs after the copy");
-			await rename(temp, target);
-			const copied: LaneFileEvidence = { ...entry, preserved: true };
-			kept.push(copied);
-		} catch (error) {
-			await rm(temp, { force: true }).catch(() => undefined);
-			problems.push({ event: "artifact_copy_failed", detail: `${entry.file}: ${String(error)}` });
-			kept.push(entry);
-		}
-	}
-	return { evidence: kept, problems };
-}

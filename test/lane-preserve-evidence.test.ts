@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { preserveFileEvidence } from "../src/lanes/progress-evidence";
+import { preserveFileEvidence } from "../src/lanes/progress-evidence-preserve";
 import { within } from "./helpers/within";
 
 const root = mkdtempSync(join(tmpdir(), "jabbu-preserve-evidence-"));

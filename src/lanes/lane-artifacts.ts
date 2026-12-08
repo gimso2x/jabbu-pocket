@@ -8,7 +8,7 @@ import type { Store } from "../store/db";
 import type { TaskHostOps } from "../tasks/host";
 import type { LaneTree } from "./lane-tree";
 import { laneTreeLeft } from "./lane-tree";
-import { type ArtifactProblem, preserveFileEvidence } from "./progress-evidence";
+import { type ArtifactProblem, preserveFileEvidence } from "./progress-evidence-preserve";
 import type { LaneFileEvidence, LaneProgressEvidence } from "./progress-evidence-types";
 import { defaultGit, type GitRunner } from "./verify";
 

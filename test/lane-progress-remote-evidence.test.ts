@@ -10,6 +10,7 @@ import type { LaneRemoteLaneSeams } from "../src/lanes/manager-host";
 import { verifyProgressEvidence } from "../src/lanes/progress-evidence";
 import { type ProgressEvidenceReader, verifyRemoteFileEvidence } from "../src/lanes/progress-evidence-remote";
 import type { GitResult, GitRunner } from "../src/lanes/verify";
+import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { TaskHostOps } from "../src/tasks/host";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { makeRepo } from "./helpers/git-fixtures";
@@ -206,6 +207,106 @@ describe("remote lane progress (r62 remote-lane F1)", () => {
 		});
 		expect(await h.manager.progress(lane.originKey, "nothing there", { evidence: { file: "missing.txt" } })).toBe(
 			"progress not recorded: evidence.file does not exist: missing.txt",
+		);
+		expect(h.store.getLane(lane.name)?.meta.evidence).toHaveLength(1);
+		h.close();
+	});
+});
+
+// --- `{ toolCallId }` evidence of a remote lane (r65 remote-primitives F1) ---
+
+const SESSION_FILE = "/srv/jabbu/lanes/jabbu/work/demo-task/e1/s1.jsonl";
+
+const sessionLine = (message: Record<string, unknown>): string => JSON.stringify({ type: "message", message });
+const sessionCall = (id: string, name: string) =>
+	sessionLine({ role: "assistant", content: [{ type: "toolCall", id, name }] });
+const sessionResult = (id: string, text: string, extra: Record<string, unknown> = {}) =>
+	sessionLine({ role: "toolResult", toolCallId: id, content: [{ type: "text", text }], ...extra });
+
+describe("verifyProgressEvidence with a host reader and a toolCallId", () => {
+	const session = (lines: string[]): Map<string, Uint8Array> =>
+		new Map([[SESSION_FILE, new TextEncoder().encode(lines.join("\n"))]]);
+	const good = () => session([sessionCall("c1", "bash"), sessionResult("c1", "ran ok")]);
+
+	test("a finished remote tool call verifies to the hash of its result text", async () => {
+		const result = await verifyProgressEvidence(WORKTREE, { toolCallId: "c1" }, SESSION_FILE, readerOf(good()));
+		expect(result).toEqual({
+			ok: true,
+			value: { toolCallId: "c1", tool: "bash", sha256: sha256("ran ok") },
+		});
+	});
+
+	test("the last result wins over earlier duplicates, like the local file read", async () => {
+		const dup = session([
+			sessionCall("c1", "old-tool"),
+			sessionResult("c1", "old"),
+			sessionCall("c1", "new-tool"),
+			sessionResult("c1", "new"),
+		]);
+		expect(await verifyProgressEvidence(WORKTREE, { toolCallId: "c1" }, SESSION_FILE, readerOf(dup))).toEqual({
+			ok: true,
+			value: { toolCallId: "c1", tool: "new-tool", sha256: sha256("new") },
+		});
+	});
+
+	test("a failed call, a jabbu tool and an unknown id are refused like the local read", async () => {
+		const failed = session([sessionCall("c1", "bash"), sessionResult("c1", "boom", { isError: true })]);
+		expect(await verifyProgressEvidence(WORKTREE, { toolCallId: "c1" }, SESSION_FILE, readerOf(failed))).toEqual({
+			ok: false,
+			reason: "tool call c1 (bash) failed",
+		});
+		const jabbu = session([sessionCall("c1", "jabbu_lane_progress"), sessionResult("c1", "ok")]);
+		expect(await verifyProgressEvidence(WORKTREE, { toolCallId: "c1" }, SESSION_FILE, readerOf(jabbu))).toEqual({
+			ok: false,
+			reason: "tool call c1 is jabbu_lane_progress: jabbu tools cannot be evidence",
+		});
+		expect(await verifyProgressEvidence(WORKTREE, { toolCallId: "nope" }, SESSION_FILE, readerOf(good()))).toEqual({
+			ok: false,
+			reason: "no finished tool call nope in the lane session",
+		});
+	});
+
+	test("an unreadable or missing session file is a refusal, never a throw", async () => {
+		const failing: ProgressEvidenceReader = {
+			readBytes: async () => ({ ok: false, error: "host unreachable: boom" }),
+		};
+		expect(await verifyProgressEvidence(WORKTREE, { toolCallId: "c1" }, SESSION_FILE, failing)).toEqual({
+			ok: false,
+			reason: "the lane session could not be read: host unreachable: boom",
+		});
+		expect(await verifyProgressEvidence(WORKTREE, { toolCallId: "c1" }, SESSION_FILE, readerOf(new Map()))).toEqual({
+			ok: false,
+			reason: "the lane session could not be read: the session file does not exist",
+		});
+	});
+});
+
+describe("remote lane progress with toolCallId evidence (r65 remote-primitives F1)", () => {
+	test("a finished host tool call is recorded; an unknown id is refused, not recorded", async () => {
+		const repo = makeRepo(repos);
+		const files = new Map([
+			[SESSION_FILE, new TextEncoder().encode([sessionCall("c1", "bash"), sessionResult("c1", "ran ok")].join("\n"))],
+		]);
+		const h = laneHarness(home.dir, {
+			landMode: async () => ({ config: { mode: "pr" } }),
+			remoteLane: remoteSeams(repo, files),
+			// The live driver reports the host session file, like the real ssh-omp driver does.
+			driver: (_origin, sessionDir) =>
+				new FakeOmpDriver({ sessionDir, store: new FakeSessionStore(), holdTurns: true, sessionFile: SESSION_FILE }),
+		});
+		const lane = await h.manager.start({ title: "Demo task", cwd: repo, channel: CHANNEL, host: "node2" });
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.meta.host).toBe("node2");
+		expect(await h.manager.progress(lane.originKey, "tests green", { evidence: { toolCallId: "c1" } })).toBe(
+			"progress recorded",
+		);
+		expect(h.store.getLane(lane.name)?.meta.milestoneEvidence).toEqual({
+			toolCallId: "c1",
+			tool: "bash",
+			sha256: sha256("ran ok"),
+		});
+		expect(await h.manager.progress(lane.originKey, "nothing there", { evidence: { toolCallId: "nope" } })).toBe(
+			"progress not recorded: no finished tool call nope in the lane session",
 		);
 		expect(h.store.getLane(lane.name)?.meta.evidence).toHaveLength(1);
 		h.close();
