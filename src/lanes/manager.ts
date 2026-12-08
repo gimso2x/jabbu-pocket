@@ -2,6 +2,7 @@ import { existsSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs
 import { isAbsolute, join } from "node:path";
 import { type MessageRef, renderMentions } from "../channel/port";
 import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../channel/text";
+import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import { sessionToResume } from "../core/mailbox";
 import { parseThreadRef, threadRefOf } from "../core/normalize";
 import { pidAlive } from "../daemon/lock";
@@ -93,7 +94,6 @@ import {
 	confirmLaneForce,
 	type GitRunner,
 	hostOpsOfLane,
-	laneBranchIdsOf,
 	laneGitOf,
 	laneHostPlan,
 	preserveLaneArtifacts,
@@ -143,6 +143,7 @@ import { moveCardPointer, nextGuardOnResume, resetRunMeta } from "./proof-card-g
 import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
 import { claimRecoveryLane } from "./recovery-match";
 import { remoteToolCallReaderOf } from "./remote-lane-target";
+import { laneBranchIdsChecked, preflightLaneStart } from "./remote-start-checks";
 import {
 	blockerMessage,
 	blockerSignature,
@@ -295,7 +296,7 @@ export class LaneManager {
 		};
 		// QA copies a stop or crash left behind go at start, in the review slot so no QA starts before they are gone.
 		const qaDir = deps.qaWorktreesDir;
-		if (qaDir !== undefined) {
+		if (qaDir !== undefined)
 			this.#spawn("qa-worktrees", async () => {
 				const free = await this.#reviewSlot();
 				try {
@@ -304,7 +305,6 @@ export class LaneManager {
 					free();
 				}
 			});
-		}
 	}
 
 	/** Resolves once the background work started so far (Outcome cards, auto-merges) has finished. */
@@ -490,6 +490,7 @@ export class LaneManager {
 			if (!found.ok) throw new LaneInputError(found.problem);
 			const { repo, baseBranch, sub } = found.value;
 			const plan = await laneHostPlan(startHostOf(input.host), repo, this.#deps.remoteLane, this.#deps.landMode);
+			await preflightLaneStart(plan, this.#deps.remoteLane);
 			const capacity = startCapacity(
 				this.#deps.hostLoad,
 				[diskHeadroom(repo, this.#deps.statfs)],
@@ -506,7 +507,9 @@ export class LaneManager {
 			}
 			if (refusals.length > 0) log.info("lane_start_forced", { channel: input.channel, repo });
 			const placed = plan.proceed(externalPrInput);
-			const branchIds = await laneBranchIdsOf(placed, repo, laneGitOf(this.#deps.remoteLane, placed.host, defaultGit));
+			if (placed.host !== undefined && plan.host === undefined) await preflightLaneStart(placed, this.#deps.remoteLane);
+			const laneGit = laneGitOf(this.#deps.remoteLane, placed.host, defaultGit, placed.entry);
+			const branchIds = await laneBranchIdsChecked(placed, repo, laneGit);
 			if (store.countOpenLanes() + this.#starting >= this.#max) throw new LaneCapError(this.#max);
 			// No await between picking the id and reserving it: a concurrent start sees the reservation.
 			const rowIds = laneRowIdsReportingOrphans(store, repo, branchIds, log, this.#landProbes.orphansReported);
@@ -540,7 +543,7 @@ export class LaneManager {
 					externalPr = resolved.value;
 				}
 				// The lane's host ops are fixed at start time, so a remote lane's worktree is made by its host's ops.
-				const laneOps = this.hostOpsFor(placed.host);
+				const laneOps = this.hostOpsFor(placed.host, placed.entry);
 				await makeLaneWorktree(laneOps, placed, repo, worktree, branch);
 				created = true;
 				const { baseSha, laneCwd } = await laneHeadOf(laneOps, placed, worktree, sub, this.#deps.remoteLane);
@@ -689,8 +692,8 @@ export class LaneManager {
 		return name;
 	}
 
-	hostOpsFor(host: string | undefined): TaskHostOps {
-		return hostOpsOfLane(this.#deps.remoteLane, this.#ops, host);
+	hostOpsFor(host: string | undefined, entry?: DispatchHostConfig): TaskHostOps {
+		return hostOpsOfLane(this.#deps.remoteLane, this.#ops, host, entry);
 	}
 
 	/**
@@ -2556,9 +2559,8 @@ export class LaneManager {
 					externalPr: { ...externalPr, branch: plan.value.pr.headRefName, prNumber: plan.value.pr.number },
 				});
 				// The lane commit is in the PR already: nothing goes out, so nothing to approve.
-				if (!plan.value.push) {
+				if (!plan.value.push)
 					return await published(plan.value.pr.url, plan.value.pr.headRefName, `${plan.value.pr.url} (이미 반영됨)`);
-				}
 			}
 			const branch = plan.value.kind === "update" ? plan.value.pr.headRefName : externalPr.branch;
 			const what = plan.value.kind === "update" ? `기존 PR #${plan.value.pr.number} 갱신` : "새 PR";
@@ -2684,9 +2686,8 @@ export class LaneManager {
 			if (current?.status !== "not-done")
 				return { handled: false, text: `닫을 상태가 아닙니다 (${current?.status ?? "레인 없음"}).` };
 			const currentFailed = failedChecksOf(current);
-			if (current.meta.checks?.head !== checksHead || currentFailed.length === 0) {
+			if (current.meta.checks?.head !== checksHead || currentFailed.length === 0)
 				return { handled: false, text: "그사이 검사 상태가 바뀌어 닫지 않았습니다." };
-			}
 			if (
 				this.#settling.has(name) ||
 				this.#coreRebasing.has(current.originKey) ||
@@ -2728,9 +2729,8 @@ export class LaneManager {
 		const names = Array.isArray(input.after)
 			? input.after.map((name) => (typeof name === "string" ? name.trim() : ""))
 			: [];
-		if (names.length < 1 || names.length > RESERVATION_AFTER_MAX || names.some((name) => name === "")) {
+		if (names.length < 1 || names.length > RESERVATION_AFTER_MAX || names.some((name) => name === ""))
 			throw new LaneInputError(`after는 선행 레인 이름 1~${RESERVATION_AFTER_MAX}개여야 합니다.`);
-		}
 		if (new Set(names).size !== names.length) throw new LaneInputError("after에 같은 레인이 두 번 들어 있습니다.");
 		const { title } = normalizeLaneTitle(args.title);
 		if (title === "") throw new LaneInputError("작업 제목이 비어 있습니다.");

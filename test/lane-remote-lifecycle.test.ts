@@ -3,12 +3,14 @@
 // PR 착지의 fetch·임시 ref·worktree 정리 연결. 원격 쪽은 fake host ops·git·pick seam으로 대체한다.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
+import type { ProcessRunner } from "../src/dispatch/omp";
+import { LaneInputError } from "../src/lanes/manager-constants";
 import { type LaneRemoteLaneSeams, laneHostPlan } from "../src/lanes/manager-host";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import { fetchLaneBranch, laneTempRefOf, remoteLaneLandOf, remoteLaneWorktree } from "../src/lanes/pr-land-remote";
 import { laneRemoteTargetOf } from "../src/lanes/remote-lane-target";
 import type { LaneRow } from "../src/lanes/status";
-import { type GitResult, type GitRunner, SHA_PATTERN } from "../src/lanes/verify";
+import { type GitResult, type GitRunner, SHA_PATTERN, VerifyUnavailableError } from "../src/lanes/verify";
 import { laneBranchOf } from "../src/lanes/worktree";
 import type { TaskHostOps } from "../src/tasks/host";
 import type { PickTaskHostInput, PickTaskHostResult } from "../src/tasks/host-picker";
@@ -85,8 +87,15 @@ function remoteSeams(
 		if (argv.join(" ").includes("refs/heads/lane/")) return { code: gone.value ? 1 : 0, stdout: "", stderr: "" };
 		return claimVerifyAnswer(argv, head);
 	};
+	// The lane-start preflight's health script: this host is up, omp/profile/cwd all fine.
+	const run: ProcessRunner = async (cmd) => {
+		const script = cmd.at(-1) ?? "";
+		if (script.includes("PROFILE"))
+			return { code: 0, stdout: "OMP /bin/omp\nVER 1.0\nSDRUN ok\nCWD /srv/work/repo\nPROFILE ok\n", timedOut: false };
+		return { code: 0, stdout: "", timedOut: false };
+	};
 	return {
-		seams: { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git },
+		seams: { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git, run },
 		created,
 		removed,
 		gitArgv,
@@ -234,6 +243,23 @@ describe("remote lane lifecycle", () => {
 		});
 		expect(forced.store.getLane(lane.name)?.meta.host).toBeUndefined();
 		forced.close();
+	});
+
+	test("a host that dies between preflight and the branch list refuses as input, not a raw ssh error", async () => {
+		const repo = makeRepo(repos);
+		const remotes = remoteSeams(repo, (argv, head) => {
+			if (argv.join(" ").includes("branch --list")) throw new VerifyUnavailableError("host unreachable: boom");
+			return claimVerifyAnswer(argv, head);
+		});
+		const h = harness({ landMode: landMode("pr") }, remotes);
+		const error = await h.manager
+			.start({ title: "Demo task", cwd: repo, channel: CHANNEL, host: "node2" })
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(LaneInputError);
+		expect((error as Error).message).toContain("호스트 node2에 닿지 않아 레인을 시작할 수 없습니다");
+		expect(h.store.listLanes()).toHaveLength(0);
+		expect(remotes.created).toHaveLength(0);
+		h.close();
 	});
 
 	test("a failed start removes the host worktree through the plan's host ops", async () => {

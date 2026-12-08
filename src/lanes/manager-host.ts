@@ -7,6 +7,7 @@ import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import type { LaneLandRepoConfig } from "../config-validate";
 import { dispatchEnv, isSshErrorText, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import { type FreezeState, frozenMessage } from "../ops/freeze";
+import type { HostHealthCache } from "../ops/host-health";
 import { redactThenClip } from "../redact";
 import type { ApprovalDetail, ApprovalOrigin, ApprovalResult } from "../safety/approval";
 import { worktreePathOf } from "../tasks/docs";
@@ -19,7 +20,6 @@ import type { LaneTree } from "./lane-tree";
 import { LaneInputError } from "./manager-constants";
 import type { LaneLandMode } from "./pr-land-steps";
 import { defaultGit, GitOutputCapError, type GitRunner, VerifyUnavailableError } from "./verify";
-import { laneIdsOnBranches } from "./worktree";
 
 export { type LaneArtifactDeps, preserveLaneArtifacts } from "./lane-artifacts";
 export type { GitRunner } from "./verify";
@@ -36,7 +36,8 @@ export interface LaneRemoteFields {
 
 /** The seams behind `hostOpsFor` for a lane that runs on a remote host: the live `dispatchHosts`, the live
  * `dispatchPool`/`lanes.land` (the auto host pick reads them), the remote ops' process runner, and the ops·git·host-pick
- * overrides (test seams; the defaults are sshTarget ops, the ssh target's git and `pickTaskHost`). */
+ * overrides (test seams; the defaults are sshTarget ops, the ssh target's git and `pickTaskHost`), plus the
+ * lane-start preflight's health cache and workspace dir. */
 export interface LaneRemoteLaneSeams {
 	dispatchHosts: () => JabbuConfig["dispatchHosts"] | undefined;
 	pool?: () => Pick<JabbuConfig, "dispatchPool" | "lanes">;
@@ -44,29 +45,38 @@ export interface LaneRemoteLaneSeams {
 	ops?: (host: string) => TaskHostOps;
 	git?: (host: string) => GitRunner;
 	pick?: (input: PickTaskHostInput) => Promise<PickTaskHostResult>;
+	/** Test seams for the lane-start remote checks: the health cache the preflight reads. */
+	healthCache?: HostHealthCache;
+	/** The bot's workspace dir for the preflight's secrets-directory rule (the daemon wires `config.workspaceDir`). */
+	workspaceDir?: string;
 }
 
 /** The live remote-lane seams a daemon hands its LaneManager: `getConfig` is read on every use, so a reload that
- * replaces the daemon's config (`dispatchHosts`, `dispatchPool`, `lanes`) reaches the next lane start. */
+ * replaces the daemon's config (`dispatchHosts`, `dispatchPool`, `lanes`) reaches the next lane start; the
+ * preflight's secrets-directory rule reads `workspaceDir` once from that config. */
 export function remoteLaneSeams(getConfig: () => JabbuConfig): LaneRemoteLaneSeams {
-	return { dispatchHosts: () => getConfig().dispatchHosts, pool: () => getConfig() };
+	const workspaceDir = getConfig().workspaceDir;
+	return { dispatchHosts: () => getConfig().dispatchHosts, pool: () => getConfig(), workspaceDir };
 }
 
 /** Host ops of the lane's host: `undefined` is the given default ops; a remote host resolves through `dispatchHosts`
- * to `createTaskHostOps` on its ssh target (or the injected factory). Unknown host throws, as does a host that
- * declared no lane sessions (`laneSessionRoot` absent) — there is nowhere to put the lane. */
+ * to `createTaskHostOps` on its ssh target (or the injected factory). An unknown host, or a host that declared no
+ * lane sessions (`laneSessionRoot` absent), is a `LaneInputError` — there is nowhere to put the lane. A vetted
+ * entry (from the start's `LaneHostPlan`) is used as-is instead of re-reading the live config. */
 export function hostOpsOfLane(
 	seams: Pick<LaneRemoteLaneSeams, "dispatchHosts" | "ops" | "run"> | undefined,
 	ops: TaskHostOps,
 	host: string | undefined,
+	vettedEntry?: DispatchHostConfig,
 ): TaskHostOps {
 	if (host === undefined) return ops;
 	if (seams?.ops !== undefined) return seams.ops(host);
 	const hosts = seams?.dispatchHosts();
-	const entry = hosts !== undefined && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
-	if (entry !== undefined && entry.laneSessionRoot === undefined)
-		throw new Error(`호스트 ${host}에 laneSessionRoot가 없어 레인을 둘 수 없습니다`);
-	return resolveTaskHost(host, hosts, { run: seams?.run });
+	const entry = vettedEntry ?? (hosts !== undefined && Object.hasOwn(hosts, host) ? hosts[host] : undefined);
+	if (entry === undefined) throw new LaneInputError(`알 수 없는 호스트: ${host}`);
+	if (entry.laneSessionRoot === undefined)
+		throw new LaneInputError(`호스트 ${host}에 laneSessionRoot가 없어 레인을 둘 수 없습니다`);
+	return resolveTaskHost(host, { [host]: entry }, { run: seams?.run });
 }
 
 const LANE_GIT_TIMEOUT_MS = 30_000;
@@ -79,42 +89,43 @@ function sshLaneGit(ssh: string, run: ProcessRunner | undefined, timeoutMs = LAN
 	const exec = run ?? realProcessRunner;
 	const env = dispatchEnv(process.env);
 	return async (args) => {
-		const result = await exec(sshCommand(ssh, ["git", "-c", "core.fsmonitor=false", ...args.map(remoteShellQuote)]), {
-			timeoutMs,
-			stdoutCap: LANE_GIT_STDOUT_CAP,
-			env,
-		});
+		const cmd = sshCommand(ssh, ["git", "-c", "core.fsmonitor=false", ...args.map(remoteShellQuote)]);
+		const result = await exec(cmd, { timeoutMs, stdoutCap: LANE_GIT_STDOUT_CAP, env });
 		if (result.timedOut) throw new VerifyUnavailableError(`git timed out after ${timeoutMs}ms`);
 		if (result.truncated === true) throw new GitOutputCapError(LANE_GIT_STDOUT_CAP);
-		const code = result.code;
-		if (code === null || (code === SSH_FAILURE && isSshErrorText(result.stderr)))
+		if (result.code === null || (result.code === SSH_FAILURE && isSshErrorText(result.stderr)))
 			throw new VerifyUnavailableError(`host unreachable: ${redactThenClip(result.stderr ?? result.stdout, 120)}`);
-		return { code, stdout: result.stdout, stderr: result.stderr ?? "" };
+		return { code: result.code, stdout: result.stdout, stderr: result.stderr ?? "" };
 	};
 }
 
 /** Git of a lane's host: `fallback` serves a local lane (it may be `undefined`, the reader's own default), a remote
- * host runs git over its ssh target (`seams.git` overrides). An unknown host throws — the lane's ops would too. */
+ * host runs git over its ssh target (`seams.git` overrides). An unknown host is a `LaneInputError` — the lane's ops
+ * would refuse it the same way. A vetted entry (from the start's `LaneHostPlan`) is used as-is instead of
+ * re-reading the live config. */
 export function laneGitOf(
 	seams: Partial<Pick<LaneRemoteLaneSeams, "dispatchHosts" | "git" | "run">> | undefined,
 	host: string | undefined,
 	fallback: GitRunner,
+	vettedEntry?: DispatchHostConfig,
 ): GitRunner;
 export function laneGitOf(
 	seams: Partial<Pick<LaneRemoteLaneSeams, "dispatchHosts" | "git" | "run">> | undefined,
 	host: string | undefined,
 	fallback: GitRunner | undefined,
+	vettedEntry?: DispatchHostConfig,
 ): GitRunner | undefined;
 export function laneGitOf(
 	seams: Partial<Pick<LaneRemoteLaneSeams, "dispatchHosts" | "git" | "run">> | undefined,
 	host: string | undefined,
 	fallback: GitRunner | undefined,
+	vettedEntry?: DispatchHostConfig,
 ): GitRunner | undefined {
 	if (host === undefined) return fallback;
 	if (seams?.git !== undefined) return seams.git(host);
 	const hosts = seams?.dispatchHosts?.();
-	const entry = hosts !== undefined && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
-	if (entry === undefined) throw new Error(`알 수 없는 호스트: ${host}`);
+	const entry = vettedEntry ?? (hosts !== undefined && Object.hasOwn(hosts, host) ? hosts[host] : undefined);
+	if (entry === undefined) throw new LaneInputError(`알 수 없는 호스트: ${host}`);
 	return sshLaneGit(entry.ssh, seams?.run);
 }
 
@@ -123,6 +134,9 @@ export interface LaneHostPlan {
 	readonly kind: "local" | "remote" | "pool-refused";
 	/** The lane's host; `undefined` is this machine (`hostOpsFor`'s argument). */
 	readonly host: string | undefined;
+	/** The vetted host entry and resolved remote repo of a remote plan. */
+	readonly entry?: DispatchHostConfig;
+	readonly remoteRepo?: string;
 	/** Why the auto pick refused every candidate (`pool-refused` only): the start's tight-host refusal joins them. */
 	readonly reasons?: string[];
 	/** The repository the lane's worktree is made in — a remote lane's host checkout, else the local one. */
@@ -138,21 +152,22 @@ export interface LaneHostPlan {
 }
 
 function localPlan(): LaneHostPlan {
-	const out: LaneHostPlan = {
+	return {
 		kind: "local",
 		host: undefined,
 		repo: (repo) => repo,
 		worktree: (repo, laneId) => worktreePathOf(repo, laneId),
 		fields: () => ({}),
-		proceed: () => out,
+		proceed: () => localPlan(),
 	};
-	return out;
 }
 
 function remotePlanOf(host: string, remoteRepo: string, entry: DispatchHostConfig): LaneHostPlan {
-	const out: LaneHostPlan = {
+	return {
 		kind: "remote",
 		host,
+		entry,
+		remoteRepo,
 		repo: () => remoteRepo,
 		worktree: (_repo, laneId) => worktreePathOf(remoteRepo, laneId),
 		fields: (laneId, originKey) => ({
@@ -166,10 +181,9 @@ function remotePlanOf(host: string, remoteRepo: string, entry: DispatchHostConfi
 				throw new LaneInputError(
 					"원격 레인은 externalPr 내보내기와 함께 시작할 수 없습니다 — 착지와 게시가 모두 PR이라 하나만 고르세요",
 				);
-			return out;
+			return remotePlanOf(host, remoteRepo, entry);
 		},
 	};
-	return out;
 }
 
 /** A pool whose candidates all failed: a start is refused with these reasons unless `force` is confirmed — then it
@@ -184,7 +198,7 @@ function refusedPlan(
 		const entry = host === null || host === undefined ? undefined : entries[host];
 		return host === null || entry === undefined ? localPlan() : remotePlanOf(host, fallback.repo, entry);
 	};
-	const out: LaneHostPlan = {
+	return {
 		kind: "pool-refused",
 		host: undefined,
 		reasons,
@@ -193,14 +207,12 @@ function refusedPlan(
 		fields: () => ({}),
 		proceed,
 	};
-	return out;
 }
 
 /** One host a lane may run on: an `ssh-omp` host that also declared where lane sessions live. */
 function laneHostsOf(hosts: Record<string, DispatchHostConfig> | undefined): Record<string, DispatchHostConfig> {
-	return Object.fromEntries(
-		Object.entries(hosts ?? {}).filter(([, entry]) => isSshOmpHost(entry) && entry.laneSessionRoot !== undefined),
-	);
+	const entries = Object.entries(hosts ?? {}).filter(([, e]) => isSshOmpHost(e) && e.laneSessionRoot !== undefined);
+	return Object.fromEntries(entries);
 }
 
 /** The vetted explicit host of a start: registered, `ssh-omp`, with a `laneSessionRoot`. */
@@ -235,10 +247,9 @@ async function pickedHostPlan(
 	};
 	const picked = await (seams.pick !== undefined ? seams.pick(input) : pickTaskHost(input));
 	if (picked.kind === "refused") return refusedPlan(picked.reasons, picked.fallback, entries);
-	const host = picked.host;
-	if (host === null) return localPlan();
-	const entry = entries[host];
-	return entry === undefined ? localPlan() : remotePlanOf(host, picked.repo, entry);
+	if (picked.host === null) return localPlan();
+	const entry = entries[picked.host];
+	return entry === undefined ? localPlan() : remotePlanOf(picked.host, picked.repo, entry);
 }
 
 /**
@@ -272,14 +283,6 @@ export async function laneHostPlan(
 	if (host !== "auto" && pool.laneOffload !== true) return localPlan();
 	if (land?.config.mode !== "pr") return localPlan();
 	return pickedHostPlan(repo, seams, pool, config?.lanes?.land);
-}
-
-/** The `lane/*` branches a new lane id must not collide with: the local repository's, plus the host checkout's for
- * a remote lane (its branch namespace is the host's, and its leftovers carry the ids to skip). */
-export async function laneBranchIdsOf(plan: LaneHostPlan, repo: string, laneGit: GitRunner): Promise<Set<string>> {
-	const ids = new Set(await laneIdsOnBranches(repo));
-	if (plan.host !== undefined) for (const id of await laneIdsOnBranches(plan.repo(repo), laneGit)) ids.add(id);
-	return ids;
 }
 
 /**

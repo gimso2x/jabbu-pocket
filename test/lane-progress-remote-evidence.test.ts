@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
+import type { ProcessRunner } from "../src/dispatch/omp";
 import { MAX_EVIDENCE_FILE_BYTES } from "../src/lanes/manager-constants";
 import type { LaneRemoteLaneSeams } from "../src/lanes/manager-host";
 import { verifyProgressEvidence } from "../src/lanes/progress-evidence";
@@ -232,7 +233,15 @@ function remoteSeams(repo: string, files: Map<string, Uint8Array>): LaneRemoteLa
 		if (cmd.includes("merge-base")) return gitOk(BASE);
 		return gitOk();
 	};
-	return { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git };
+	// The lane-start preflight's health script: this host is up, omp/profile/cwd all fine.
+	// (Without a `run` seam the preflight would ssh for real and refuse the start.)
+	const run: ProcessRunner = async (cmd) => {
+		const script = cmd.at(-1) ?? "";
+		if (script.includes("PROFILE"))
+			return { code: 0, stdout: "OMP /bin/omp\nVER 1.0\nSDRUN ok\nCWD /srv/work/repo\nPROFILE ok\n", timedOut: false };
+		return { code: 0, stdout: "", timedOut: false };
+	};
+	return { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git, run };
 }
 
 let home: TestHome;
