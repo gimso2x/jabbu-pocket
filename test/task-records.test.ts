@@ -106,6 +106,10 @@ function rig(ops: TaskHostOps & TaskResumeOps, over: Partial<TaskDispatchDeps> =
 		const unquote = (word: string): string => (word.startsWith("'") && word.endsWith("'") ? word.slice(1, -1) : word);
 		const args = cmd[0] === "ssh" ? cmd.slice(cmd.indexOf("--") + 2).map(unquote) : cmd;
 		const ok = (stdout = "{}") => ({ code: 0, stdout, timedOut: false });
+		// The [TASK] preflight's health script: this host is up, omp/profile/cwd all fine. Without it the
+		// unparsable answer falls back to a direct `realpath`, which this fake also cannot answer.
+		if (args[0] === "bash" && args[2] !== undefined && args[2].includes("PROFILE"))
+			return ok("OMP /bin/omp\nVER 1.0\nSDRUN ok\nCWD /r/repo\nPROFILE skip\n");
 		if (args[1] === "agent" && args[2] === "list") return ok(JSON.stringify({ result: { agents: [] } }));
 		if (args[1] === "workspace" && args[2] === "list") return ok(JSON.stringify({ result: { workspaces: [] } }));
 		if ((args[1] === "workspace" || args[1] === "tab") && args[2] === "create") {
