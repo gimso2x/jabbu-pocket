@@ -1,3 +1,4 @@
+import { cutCodePointSafe } from "../channel/text";
 import { redact } from "../redact";
 import { digest, type TaskJudgement } from "../tasks/checker";
 import { type TaskRow, taskPausedAt } from "../tasks/ledger";
@@ -56,7 +57,7 @@ export function turnOf(entry: InboxEntry, unread = false): Turn {
 			.replace(/\s+/g, " ")
 			.trim()
 			.replace(/diff too large/gi, "diff 상한 초과");
-		return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat;
+		return flat.length > 120 ? `${cutCodePointSafe(flat, 119)}…` : flat;
 	};
 	const turn = (group: TurnGroup, word: string, reason?: string, question?: string): Turn => ({
 		group,

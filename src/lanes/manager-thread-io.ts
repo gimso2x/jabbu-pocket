@@ -114,7 +114,8 @@ export function dressed(deps: LaneManagerDeps, lane: LaneRow, view: LaneCardView
 	return { ...view, ...(typical === undefined ? {} : { typical }), ...(uncertain === 0 ? {} : { uncertain }) };
 }
 
-/** Augments a card view with the lane worker session's cost totals; on failure leaves cost undefined and logs lane_cost_failed. */
+/** Augments a card view with the lane worker session's cost totals; on failure — or for a remote lane, whose cost
+ * is unknown here — leaves cost undefined (and logs lane_cost_failed on failure). */
 export async function withCost(deps: LaneManagerDeps, lane: LaneRow, view: LaneCardView): Promise<LaneCardView> {
 	if (view.cost !== undefined) return view;
 	try {

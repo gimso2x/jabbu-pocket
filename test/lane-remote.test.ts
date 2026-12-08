@@ -221,7 +221,7 @@ describe("remote lane 4단계 E2E", () => {
 			if (target === undefined) return new FakeOmpDriver({ sessionDir, holdTurns: true });
 			return new RpcOmpDriver({
 				ompExecutable: "omp",
-				cwd: target.remoteSessionDir,
+				cwd: sessionDir,
 				sessionDir: target.remoteSessionDir,
 				env: { OMP_HOST_DRIVER: "jabbu-pocket" },
 				hostTools: [],
@@ -232,6 +232,7 @@ describe("remote lane 4단계 E2E", () => {
 					remoteCwd: target.remoteCwd,
 					remoteSessionDir: target.remoteSessionDir,
 					spawnChild: peer.spawn,
+					stopUnit: async () => {},
 					log,
 				}),
 			});

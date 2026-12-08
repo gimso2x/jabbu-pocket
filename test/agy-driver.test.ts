@@ -2638,6 +2638,38 @@ test("an attached inbound png goes with the prompt as an image block; plain text
 	await driver.stop();
 });
 
+test("five image notes send four image blocks and one signal line naming the cap", async () => {
+	const harness = makeHarness();
+	const inboundRoot = join(harness.root, "media", "inbound");
+	mkdirSync(join(inboundRoot, "m1"), { recursive: true });
+	const bytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4, 5, 6, 7, 8]);
+	const notes = [1, 2, 3, 4, 5].map((n) => {
+		const path = join(inboundRoot, "m1", `img_${n}.png`);
+		writeFileSync(path, bytes);
+		return `[첨부: ${path} (image/png)]`;
+	});
+	const driver = harness.make({ inboundRoot });
+	await driver.start();
+	const text = `다섯 장 봐줘\n${notes.join("\n")}`;
+	const done = nextFinal(driver);
+	await driver.prompt(text);
+	expect(await done).toMatchObject({ status: "completed" });
+	const data = Buffer.from(bytes).toString("base64");
+	expect(sent(harness, "session/prompt").map((params) => params.prompt)).toEqual([
+		[
+			{ type: "text", text: `${text}\n[첨부 5개 중 4개만 이미지로 첨부됨 — 나머지는 경로로 직접 열어 본다]` },
+			{ type: "image", mimeType: "image/png", data },
+			{ type: "image", mimeType: "image/png", data },
+			{ type: "image", mimeType: "image/png", data },
+			{ type: "image", mimeType: "image/png", data },
+		],
+	]);
+	// The entry keeps the original text only, without the signal line.
+	const users = (await driver.entriesSince()).entries.filter((entry) => entry.message?.role === "user");
+	expect(users.map((entry) => entry.message?.content)).toEqual([text]);
+	await driver.stop();
+});
+
 test("steered text's image goes with the follow-up prompt; a child without promptCapabilities.image gets none", async () => {
 	const harness = makeHarness();
 	const { inboundRoot, note, data } = inboundPng(harness);

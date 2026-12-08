@@ -65,6 +65,7 @@ describe("laneCost (AC-1)", () => {
 		// Passing actual lane.sessionDir pointing to .../e1
 		const fakeLane = { sessionDir: e1Dir };
 		const result = await laneCost(fakeLane);
+		if (result === undefined) throw new Error("a local lane must have totals");
 
 		expect(result?.calls).toBe(3);
 		expect(result?.costTotal).toBeCloseTo(0.5, 4);
@@ -80,20 +81,53 @@ describe("laneCost (AC-1)", () => {
 		mkdirSync(e1Dir, { recursive: true });
 
 		const result = await laneCost({ sessionDir: e1Dir });
-		expect(result?.calls).toBe(0);
-		expect(result?.costTotal).toBe(0);
-		expect(result?.files).toBe(0);
+		if (result === undefined) throw new Error("a local lane must have totals");
+		expect(result.calls).toBe(0);
+		expect(result.costTotal).toBe(0);
+		expect(result.files).toBe(0);
 	});
 
 	test("returns zeroes without error when sessionDir is missing or non-existent", async () => {
 		const nonExistent = join(root, "non-existent", "e1");
 		const result = await laneCost({ sessionDir: nonExistent });
-		expect(result?.calls).toBe(0);
-		expect(result?.costTotal).toBe(0);
+		if (result === undefined) throw new Error("a local lane must have totals");
+		expect(result.calls).toBe(0);
+		expect(result.costTotal).toBe(0);
 
 		const empty = await laneCost({ sessionDir: "" });
-		expect(empty?.calls).toBe(0);
-		expect(empty?.costTotal).toBe(0);
+		if (empty === undefined) throw new Error("a local lane must have totals");
+		expect(empty.calls).toBe(0);
+		expect(empty.costTotal).toBe(0);
+	});
+
+	test("a remote lane's cost is unknown (undefined), never a false $0 from the empty local dir", async () => {
+		const originDir = join(root, "sessions", "lane-origin-remote");
+		const e1Dir = join(originDir, "e1");
+		mkdirSync(e1Dir, { recursive: true });
+		const rec = JSON.stringify({
+			type: "message",
+			message: { role: "assistant", usage: { cost: { total: 0.9 }, input: 10, output: 5 } },
+		});
+		writeFileSync(join(e1Dir, "session.jsonl"), `${rec}\n`);
+		// Even with a session file sitting in the local dir, a remote lane's cost is unknown: its real sessions
+		// are on the host, and the local dir must not be read as $0.
+		expect(await laneCost({ sessionDir: e1Dir, meta: { host: "node2" } })).toBeUndefined();
+	});
+
+	test("withCost leaves cost undefined for a remote lane and sets it for a local lane", async () => {
+		const originDir = join(root, "sessions", "lane-origin-withcost");
+		const e1Dir = join(originDir, "e1");
+		mkdirSync(e1Dir, { recursive: true });
+		const rec = JSON.stringify({
+			type: "message",
+			message: { role: "assistant", usage: { cost: { total: 0.9 }, input: 10, output: 5 } },
+		});
+		writeFileSync(join(e1Dir, "session.jsonl"), `${rec}\n`);
+		const deps = { log: { warn: () => undefined } } as unknown as LaneManagerDeps;
+		const remote = { name: "remote", sessionDir: e1Dir, meta: { host: "node2" } } as unknown as LaneRow;
+		expect((await withCost(deps, remote, { kind: "ask" })).cost).toBeUndefined();
+		const local = { name: "local", sessionDir: e1Dir, meta: {} } as unknown as LaneRow;
+		expect((await withCost(deps, local, { kind: "ask" })).cost).toEqual({ usd: 0.9, calls: 1 });
 	});
 });
 

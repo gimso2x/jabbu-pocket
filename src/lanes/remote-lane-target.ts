@@ -32,7 +32,7 @@ export interface RemoteLaneTarget {
 
 /** 레인 하나의 원격 목적지. host·원격 세션 디렉터리가 없거나 설정에 없는 호스트면 `undefined`(로컬 레인). */
 export function laneRemoteTargetOf(
-	lane: { meta?: LaneMeta; name?: string; cwd?: string } | undefined,
+	lane: { meta?: Partial<LaneMeta>; name?: string; cwd?: string } | undefined,
 	hosts: Record<string, DispatchHostConfig> | undefined,
 ): RemoteLaneTarget | undefined {
 	const meta = lane?.meta;

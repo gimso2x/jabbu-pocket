@@ -1411,6 +1411,29 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			expect(store.getInbound(waiting.platformMessageId)?.state).toBe("discarded");
 			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, `${STALE_STOP_TEXT} 대기 1개를 취소했습니다.`]]);
 		});
+
+		test("r62 F5: a turn rooted at an edited row is judged by its edit time", async () => {
+			// Behavioural pin only: the router here gets send times from the injected map. The `#edit:`
+			// parsing itself is pinned in test/discord-backfill.test.ts (`discordSentAt`).
+			driverOptions = { holdTurns: true };
+			const job = msg("job");
+			job.platformMessageId = `${job.platformMessageId}#edit:2026-12-08T00:00:00.000000+00:00`;
+			const stop = msg("!stop");
+			sentAt([
+				[stop, 100],
+				[job, Date.parse("2026-12-08T00:00:00.000000+00:00")],
+			]);
+			const mailbox = router.mailbox(ORIGIN);
+			await router.route(job);
+			const driver = drivers[0] as SteerFailingDriver;
+			await router.route(stop);
+			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
+			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, STALE_STOP_TEXT]]);
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("dispatched");
+			await untilFinal(mailbox, driver, () => driver.release());
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("answered");
+			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toContain(`ECHO ${turn("job")}`);
+		});
 	});
 
 	test("an abort that throws: the child is stopped without another state() call, the answer stays, the next message reopens the same session", async () => {

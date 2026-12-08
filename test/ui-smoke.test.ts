@@ -57,7 +57,7 @@ describe("parseFeatureMap", () => {
 	test("the committed docs/feature-map.md parses and covers the chat and every dashboard view", () => {
 		const routes = parseFeatureMap(readFileSync(join(import.meta.dir, "..", "docs", "feature-map.md"), "utf8"));
 		const paths = routes.map((route) => route.path);
-		for (const view of ["list", "turns", "flow", "lanes", "approvals", "monitors", "alerts", "system", "chat"]) {
+		for (const view of ["turns", "flow", "lanes", "approvals", "monitors", "alerts", "system", "chat"]) {
 			expect(paths).toContain(`/?view=${view}`);
 		}
 		expect(

@@ -1,12 +1,28 @@
 // `fswatch` monitors through the scheduler with a fake `WatchStarter`, clock and router: debounce, hourly cap, freeze
 // (I18), unroutable, slot uniqueness (I20), verbatim (I27), start failures, directory-count bounds. No real waiting.
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
-import { WATCH_MAX_ACTIVE, WATCH_MAX_DIRS, WATCH_MAX_FIRES_PER_HOUR, WATCH_RETRY_MS } from "../src/monitors/fs-watch";
+import {
+	WATCH_MAX_ACTIVE,
+	WATCH_MAX_DIRS,
+	WATCH_MAX_FIRES_PER_HOUR,
+	WATCH_RETRY_MS,
+	WATCH_START_TIMEOUT_MS,
+} from "../src/monitors/fs-watch";
+import { scanModifiedSince } from "../src/monitors/fs-watch-restore";
 import { type MonitorEventRow, type MonitorRow, monitorOrigin } from "../src/monitors/ledger";
 import { MonitorScheduler } from "../src/monitors/scheduler";
 import type { WatchStarter } from "../src/monitors/watch-batch";
@@ -36,6 +52,8 @@ let failStart: string | undefined;
 let frozen: FreezeState | undefined;
 let protectedPaths: string[];
 let onOpen: (() => void) | undefined;
+let hangRestore: boolean;
+let watchStartTimeoutMs: number | undefined;
 const protectedPathsOf = mock((): string[] => protectedPaths); // mocked: a test checks it is read on every tick
 
 const starter: WatchStarter = (root, onChange, onError) => {
@@ -68,7 +86,18 @@ function makeScheduler(): MonitorScheduler {
 		workspaceDir: join(botHome, "workspace"),
 		homeDir: botHome,
 		frozen: () => frozen,
-		watch: { userHome, protectedPaths: protectedPathsOf, starter },
+		watch: {
+			userHome,
+			protectedPaths: protectedPathsOf,
+			starter,
+			get startTimeoutMs() {
+				return watchStartTimeoutMs;
+			},
+			restoreScan: async (root, sinceMs, protectedPaths) =>
+				hangRestore
+					? new Promise<{ paths: string[]; capped: boolean }>(() => {})
+					: scanModifiedSince(root, sinceMs, protectedPaths),
+		},
 	});
 }
 
@@ -86,6 +115,8 @@ beforeEach(() => {
 	failStart = undefined;
 	frozen = undefined;
 	onOpen = undefined;
+	hangRestore = false;
+	watchStartTimeoutMs = undefined;
 	protectedPaths = [join(botHome, "secrets")];
 	store = openStore({ timezone: "Asia/Seoul", path: join(botHome, "jabbu.db"), clock, redact });
 	scheduler = makeScheduler();
@@ -141,6 +172,11 @@ const start = async (options: Parameters<typeof addWatch>[0] = {}) => {
 function mkdirs(parent: string, count: number): void {
 	mkdirSync(parent, { recursive: true });
 	for (let i = 0; i < count; i++) mkdirSync(join(parent, `d${i}`));
+}
+
+function setMtime(path: string, ms: number): void {
+	const sec = ms / 1000;
+	utimesSync(path, sec, sec);
 }
 
 describe("fswatch monitor: events", () => {
@@ -381,6 +417,47 @@ describe("fswatch monitor: lifecycle", () => {
 		clock.advance(WATCH_RETRY_MS);
 		await run();
 		expect([watches.length, row(monitor.id)?.checkErrorStreak]).toEqual([2, 0]);
+	});
+
+	test("a hung start times out, records the error and retries after 60 s", async () => {
+		expect(WATCH_START_TIMEOUT_MS).toBe(30_000);
+		watchStartTimeoutMs = 25; // the test's start may only take 25 ms: the scan never resolves
+		hangRestore = true;
+		const monitor = addWatch();
+		await run();
+		// The starter ran, but the scan hung: the timeout took the #fail path and closed the half-open handle.
+		expect(watches).toHaveLength(1);
+		expect(watches[0]?.closed).toBe(true);
+		expect([row(monitor.id)?.checkErrorStreak, row(monitor.id)?.lastCheckError]).toEqual([
+			1,
+			expect.stringContaining("timed out"),
+		]);
+		// The backoff holds while the scan is still hung.
+		clock.advanceMono(WATCH_RETRY_MS - 1);
+		await run();
+		expect(watches).toHaveLength(1);
+		// The scan recovers: the retry starts the watch and clears the streak.
+		hangRestore = false;
+		clock.advanceMono(1);
+		await run();
+		expect([watches.length, row(monitor.id)?.checkErrorStreak]).toEqual([2, 0]);
+	});
+
+	test("a runtime watcher failure re-runs the restore scan on restart: changes from the dead window are not lost", async () => {
+		const monitor = await start();
+		const dead = join(proj, "dead.txt");
+		writeFileSync(dead, "v1");
+		setMtime(dead, T0 + 2000);
+		watches[0]?.onError(new Error("EMFILE"));
+		expect(watches[0]?.closed).toBe(true);
+		expect(row(monitor.id)?.checkErrorStreak).toBe(1);
+		clock.advance(WATCH_RETRY_MS);
+		await run(); // restart: the restore scan runs again and picks up dead.txt
+		expect(watches).toHaveLength(2);
+		clock.advance(1000); // debounce
+		await run();
+		expect(events(monitor.id)).toHaveLength(1);
+		expect(events(monitor.id)[0]?.payload).toBe("dead.txt");
 	});
 
 	test("a deleted or replaced root closes the watch, records an error and restarts later", async () => {

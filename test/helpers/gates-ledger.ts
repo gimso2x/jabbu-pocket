@@ -101,12 +101,14 @@ export interface GateSweepHost {
 /**
  * A `GateSweep` over an in-memory store and `config`, with one Discord adapter whose `postNotice` pushes each text onto
  * `notices`. `clock` is shared by the store and the logger, so the test moves time by changing what it returns.
+ * `failPost` (optional) makes `postNotice` fail for matching texts, so a test can drive the notice-retry path.
  */
 export function makeGateSweep(
 	config: Record<string, unknown>,
 	clock: { now: () => number },
 	host: GateSweepHost,
 	notices: string[],
+	failPost?: (text: string) => boolean,
 ): { store: Store; sweep: GateSweep } {
 	const store = new Store({ path: ":memory:", clock, timezone: "UTC", redact });
 	const options = {
@@ -134,6 +136,7 @@ export function makeGateSweep(
 				"discord",
 				{
 					postNotice: async (_channel: string, text: string) => {
+						if (failPost?.(text)) return false;
 						notices.push(text);
 						return true;
 					},

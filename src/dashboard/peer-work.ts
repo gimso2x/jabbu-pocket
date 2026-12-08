@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { previewLine } from "../core/preview-line";
+import { discordSentAt } from "../discord/backfill";
 import { type FlowTransition, taskFlowStatus, taskStage } from "../flow/task-flow";
 import { redact } from "../redact";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "../store/lane-duration";
@@ -351,9 +352,9 @@ function buildFlowsFromDb(
 			const cut = msg.length > FLOW_NOW_MSG_CHARS ? `${msg.slice(0, FLOW_NOW_MSG_CHARS - 1).join("")}…` : msg.join("");
 			line = `${here.taskId} ${stage?.label ?? ""}${cut === "" ? "" : ` · ${cut}`}${open.length > 1 ? ` · 외 열림 ${open.length - 1}` : ""}`;
 		}
-		const request = tryRows<{ text_ref: string; created_at: number }>(
+		const request = tryRows<{ text_ref: string; platform_message_id: string; created_at: number }>(
 			handle,
-			"SELECT text_ref, created_at FROM inbound WHERE thread_ref = ? ORDER BY inbound_id LIMIT 1",
+			"SELECT text_ref, platform_message_id, created_at FROM inbound WHERE thread_ref = ? ORDER BY inbound_id LIMIT 1",
 			rawThreadRef,
 		)[0];
 		const text = request?.text_ref.replace(/<(https?:[^|>]+)\|([^>]+)>/g, "$2").replace(/<https?:\/\/([^>]+)>/g, "$1");
@@ -367,7 +368,8 @@ function buildFlowsFromDb(
 			originKey,
 			place,
 			title: text === undefined ? "(원문 없음)" : previewLine(text, list[0]?.title),
-			requestedAt: request === undefined ? null : iso(request.created_at),
+			// A backfilled request was sent before it was read: its send time, not its ingest time.
+			requestedAt: request === undefined ? null : iso(discordSentAt(request.platform_message_id) ?? request.created_at),
 			updatedAt: iso(updatedAt),
 			done: list.filter((row) => row.status === "done").length,
 			total: list.length,
