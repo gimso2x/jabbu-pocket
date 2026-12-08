@@ -558,7 +558,39 @@ describe("DiscordGateway", () => {
 		expect(rec.ready[1]).toEqual({ resumed: true });
 	});
 
-	test("r62 F1: skippedFrameSeq reads s from the frame head only", () => {
+	test("r65 F1: an oversized dispatch in real wire order (d before s) is dropped but its s is kept", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		// Real Discord wire order is op, d, s, t: the sequence sits after a payload that alone exceeds 1 MiB.
+		const pad = "x".repeat(2 * 1024 * 1024);
+		h.conns[0]?.ws.send(`{"op":0,"d":{"id":"1","pad":"${pad}"},"s":7,"t":"GUILD_CREATE"}`);
+		await h.until(() => h.conns.length === 2 && opsOf(h.conns[1]).includes(6));
+		expect(h.conns[1]?.path).toBe("/resume");
+		expect(h.conns[1]?.received.find((f) => f.op === 6)?.d).toEqual({ token: TOKEN, session_id: "sess-1", seq: 7 });
+		expect(rec.snapshots).toEqual([]);
+		expect(rec.errors.some((e) => e.includes("1 MiB"))).toBe(true);
+		await h.until(() => rec.ready.length === 2);
+		expect(rec.ready[1]).toEqual({ resumed: true });
+	});
+
+	test("r65 F1: skippedFrameSeq reads s after a large d payload (real Discord wire order)", () => {
+		const real = (n: number): string =>
+			`{"op":0,"d":{"id":"1","pad":"${"x".repeat(2000)}"},"s":${n},"t":"GUILD_CREATE"}`;
+		expect(skippedFrameSeq(real(7), 1)).toBe(7);
+		// An older sequence never moves the sequence backwards.
+		expect(skippedFrameSeq(real(2), 5)).toBe(5);
+		// An `s` inside the payload still never counts, even when it is the only `s` after a huge `d`.
+		expect(skippedFrameSeq(`{"op":0,"d":{"s":99,"pad":"${"x".repeat(2000)}"},"t":"X"}`, 1)).toBe(1);
+		// A string value that looks like an `s` key does not stop the scan for the real one.
+		expect(skippedFrameSeq(`{"op":0,"t":"s","d":{"id":"1"},"s":8}`, 1)).toBe(8);
+		// An escaped quote inside the payload does not throw the scan off.
+		expect(skippedFrameSeq(`{"op":0,"d":{"id":"a\\"b","pad":"${"x".repeat(2000)}"},"s":9,"t":"X"}`, 1)).toBe(9);
+	});
+
+	test("r62 F1: skippedFrameSeq reads a top-level s and ignores one inside the payload", () => {
 		const head = (n: number): string =>
 			`{"op":0,"s":${n},"t":"GUILD_CREATE","d":{"id":"1","pad":"${"x".repeat(2000)}"}}`;
 		expect(skippedFrameSeq(head(7), 1)).toBe(7);
