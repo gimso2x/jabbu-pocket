@@ -363,13 +363,16 @@ describe("remote lane 4단계 E2E", () => {
 		expect(lanesByName["remote-lane"]?.host).toBe("node2");
 		expect(lanesByName["own-lane"]?.host).toBeUndefined();
 
-		// trace는 meta.host를 읽고(문자열만), 숫자 host 행은 리스트에서 제외된다.
+		// trace는 meta.host를 읽고(문자열만), 숫자 host 행도 리스트에 남고 host만 비워진다(r66 F4).
 		const trace = readTraceLanes(db, 0, NOW + 1);
 		const remoteLane = trace.lanes.find((lane) => lane.name === "remote-lane");
 		const ownLane = trace.lanes.find((lane) => lane.name === "own-lane");
+		const corruptLane = trace.lanes.find((lane) => lane.name === "corrupt-lane");
 		expect(laneTraceInfo(remoteLane?.meta ?? { startedAt: 0, lastProgressAt: 0, steerSeq: 0 }).host).toBe("node2");
 		expect(laneTraceInfo(ownLane?.meta ?? { startedAt: 0, lastProgressAt: 0, steerSeq: 0 }).host).toBeUndefined();
-		expect(trace.skipped).toBe(1);
+		expect(corruptLane).toBeDefined();
+		expect(laneTraceInfo(corruptLane?.meta ?? { startedAt: 0, lastProgressAt: 0, steerSeq: 0 }).host).toBeUndefined();
+		expect(trace.skipped).toBe(0);
 		db.close();
 	});
 
