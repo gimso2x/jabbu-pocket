@@ -1,12 +1,9 @@
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import type { Logger } from "../log";
-import type { HostToolDef } from "../safety/host-tools";
 import { writeOmpLastAnswer } from "./agy-last-answer";
 import {
 	type OmpCommand,
 	type OmpCompactResult,
-	type OmpDialogAnswerer,
 	OmpDriverError,
 	type OmpEntries,
 	type OmpEvent,
@@ -18,14 +15,23 @@ import {
 	type TodoPhase,
 } from "./driver";
 import { buildChildEnv } from "./env";
-import type { RpcChild, RpcExit, RpcSpawnOptions } from "./rpc-child";
+import type { RpcExit } from "./rpc-child";
 import { OmpRpcClient, type PromptResultFrame, type RpcProtocolError } from "./rpc-client";
 import { UnsettledTurnCoordinator } from "./rpc-early-reply";
-import { leafIdViaCursor, listen, singleFlight, stateOf, type TurnEnd, toDriverError } from "./rpc-helpers";
+import {
+	leafIdViaCursor,
+	listen,
+	type RpcOmpDriverOptions,
+	singleFlight,
+	stateOf,
+	type TurnEnd,
+	toDriverError,
+} from "./rpc-helpers";
 import { applySettlementTextRead } from "./rpc-settle";
 import { ExtensionUiTap } from "./rpc-ui-tap";
 import { checkOmpRuntime } from "./runtime-check";
 
+export type { RpcOmpDriverOptions } from "./rpc-helpers";
 /**
  * Longest silence (no omp event) a turn waits after a `prompt_result` with `sessionSettled:false` before it ends
  * anyway (`tail_wait_timeout`, a normal end). Shorter than the monitor abort line `MONITOR_STALL_ABORT_MS` (20 min)
@@ -51,49 +57,6 @@ const FORWARDED_SESSION_EVENTS: ReadonlySet<string> = new Set(
 	"auto_retry_start auto_retry_end retry_fallback_applied".split(" "),
 );
 
-export interface RpcOmpDriverOptions {
-	/** The omp executable (`JABBU_OMP_EXECUTABLE`): the package's `dist/cli.js` or the standalone binary. */
-	ompExecutable: string;
-	cwd: string;
-	sessionDir: string;
-	lastAnswerDir?: string;
-	provider?: string;
-	model?: string;
-	thinking?: string;
-	/** jabbu-owned `--config` overlay file, only when needed. */
-	overlayConfig?: string;
-	/** Extra child env, e.g. `{ OMP_WIKI_NOTE_DISABLE: "1" }`. `SLACK_`/`JABBU_` keys are rejected. */
-	env?: Record<string, string>;
-	extraArgs?: string[];
-	/** Host tools registered with `set_host_tools` on start (executed by this process). */
-	hostTools?: HostToolDef[];
-	/** Parent environment source (tests); default `process.env`. */
-	baseEnv?: Record<string, string | undefined>;
-	/**
-	 * Owner answers to omp's select/confirm/input/editor/ask dialogs (chat cards). With it the driver opts in to the
-	 * `ask` dialog (`set_ask_dialog enabled:true`) and spawns `--mode rpc-ui` so omp offers the `ask` tool; without it
-	 * the child stays headless `rpc` and every dialog is cancelled at once.
-	 */
-	answerDialog?: OmpDialogAnswerer;
-	/** Silence cap of the wait for an unsettled session's runs; default `TAIL_WAIT_MS`. */
-	tailWaitMs?: number;
-	/** `get_state` interval during that wait; default `TAIL_POLL_MS`. */
-	tailPollMs?: number;
-	/** Where `omp_stream_unreadable` and `omp_tool_call_malformed` warnings go. */
-	log?: Logger;
-	/** Process launcher (tests: an in-memory RPC peer); default a new process group of the executable. */
-	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
-	/** The child runs on another host (an ssh spawn): `cwd`/`sessionDir` are its paths, so no local runtime check (`--version` runs there) and no local dirs are made here. */
-	remoteHost?: boolean;
-	/** Remote omp probe before the spawn (remoteHost only): fails fast with `omp_executable_missing` if the remote omp is broken. */
-	remoteRuntimeCheck?: () => Promise<void>;
-	/** Settlement read retry delays and wait override for deterministic tests. */
-	settlementRetryDelaysMs?: readonly number[];
-	settlementWait?: (ms: number) => Promise<void>;
-	/** Emit foreground final as soon as `prompt_result` completes with text even when `sessionSettled:false`. */
-	earlyForegroundReply?: boolean | (() => boolean);
-}
-
 export class RpcOmpDriver implements OmpSessionDriver {
 	readonly #options: RpcOmpDriverOptions;
 	/** The started client: commands go here. */
@@ -103,6 +66,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	/** The client whose child is (or was last) running: its exit and stream reports count until `stop()` ends. */
 	#active: OmpRpcClient | undefined;
 	#stopping = false;
+	/** The stop() in flight: a re-entering stop() awaits it instead of returning. */
+	#stopPromise: Promise<void> | undefined;
 	/** The live child exited: a `#finalize` read that fails then is a dead session, not a slow one. */
 	#exited = false;
 	readonly #finalListeners = new Set<(final: OmpFinal) => void>();
@@ -218,7 +183,11 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			for (const off of this.#unsubscribers) off();
 			this.#unsubscribers = [];
 			if (this.#active === client) this.#active = undefined;
-			await client.stop();
+			try {
+				await client.stop();
+			} finally {
+				await this.#cleanup(client);
+			}
 			return;
 		}
 		this.#client = client;
@@ -470,23 +439,41 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	onEvent = (fn: (event: OmpEvent) => void): (() => void) => listen(this.#eventListeners, fn);
 	onExit = (fn: (info: OmpExitInfo) => void): (() => void) => listen(this.#exitListeners, fn);
 
-	async stop(): Promise<void> {
+	/** The spawn's cleanup (e.g. stopping a remote unit) runs awaited; a failing cleanup only warns. */
+	#cleanup(client: OmpRpcClient): Promise<void> {
+		return client
+			.cleanup()
+			.catch((error: unknown) => this.#options.log?.warn("ssh_rpc_unit_stop_failed", { error: String(error) }));
+	}
+
+	/**
+	 * Ends the child and its spawn cleanup. Single-flighted: a re-entering stop() awaits the in-flight one instead
+	 * of returning while the cleanup is still running.
+	 */
+	stop(): Promise<void> {
+		this.#stopPromise ??= this.#stopInner().finally(() => {
+			this.#stopPromise = undefined;
+		});
+		return this.#stopPromise;
+	}
+
+	async #stopInner(): Promise<void> {
 		this.#stopping = true;
 		this.#compacting.current = undefined;
 		await this.#starting?.catch(() => undefined);
 		const client = this.#client;
 		if (!client) return;
 		this.#client = undefined;
-		this.#unsettled.clear();
-		for (const off of this.#unsubscribers) off();
-		this.#unsubscribers = [];
-		await client.stop();
-		// The spawn's cleanup (e.g. stopping a remote unit) runs awaited; a failing cleanup only warns.
-		await client
-			.cleanup()
-			.catch((error: unknown) => this.#options.log?.warn("ssh_rpc_unit_stop_failed", { error: String(error) }));
-		this.#admitted.clear();
-		this.#early.clear();
-		if (this.#active === client) this.#active = undefined;
+		try {
+			this.#unsettled.clear();
+			for (const off of this.#unsubscribers) off();
+			this.#unsubscribers = [];
+			await client.stop();
+		} finally {
+			await this.#cleanup(client);
+			this.#admitted.clear();
+			this.#early.clear();
+			if (this.#active === client) this.#active = undefined;
+		}
 	}
 }

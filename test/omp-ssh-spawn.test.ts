@@ -813,3 +813,119 @@ test("remote driver starts when the remote probe passes (r65 rpc-driver F5)", as
 		await driver.stop();
 	}
 });
+
+test("driver stop() still runs the spawn cleanup and clears state when client.stop() throws (r65 rpc-driver F1)", async () => {
+	const dir = tempDir("jabbu-ssh-stop-throw-");
+	const peer = new FakeOmpPeer();
+	const cleaned: string[] = [];
+	const spawn = (argv: string[], options: RpcSpawnOptions): RpcChild => {
+		const child = peer.spawn(argv, options);
+		return {
+			...child,
+			signal: () => {
+				throw new Error("signal boom");
+			},
+			cleanup: async () => {
+				cleaned.push("cleanup");
+			},
+		};
+	};
+	const driver = new RpcOmpDriver({
+		ompExecutable: fakeOmpExecutable(dir),
+		cwd: dir,
+		sessionDir: join(dir, "s"),
+		spawn,
+	});
+	await driver.start();
+	await expect(driver.stop()).rejects.toThrow("signal boom");
+	expect(cleaned).toEqual(["cleanup"]);
+	expect(driver.pid).toBeUndefined();
+	// The failed stop leaves no stale state: a second stop returns at once.
+	await driver.stop();
+});
+
+test("driver stop() during start awaits the spawn cleanup before returning (r65 rpc-driver F2)", async () => {
+	const dir = tempDir("jabbu-ssh-stop-during-start-");
+	const peer = new FakeOmpPeer();
+	peer.replies.set("negotiate_protocol", () => "hold");
+	const cleaned: string[] = [];
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const spawn = (argv: string[], options: RpcSpawnOptions): RpcChild => {
+		const child = peer.spawn(argv, options);
+		return {
+			...child,
+			cleanup: async () => {
+				cleaned.push("cleanup");
+				await gate;
+			},
+		};
+	};
+	const driver = new RpcOmpDriver({
+		ompExecutable: fakeOmpExecutable(dir),
+		cwd: dir,
+		sessionDir: join(dir, "s"),
+		spawn,
+	});
+	const starting = driver.start();
+	const negotiated = await peer.command((c) => c.type === "negotiate_protocol");
+	let stopped = false;
+	const stopping = driver.stop().then(() => {
+		stopped = true;
+	});
+	peer.respond(negotiated, { data: { protocolVersion: 2 } });
+	for (let i = 0; i < 20; i++) await Promise.resolve();
+	expect(stopped).toBe(false);
+	expect(cleaned).toEqual(["cleanup"]);
+	release();
+	await stopping;
+	await starting;
+	expect(stopped).toBe(true);
+});
+
+test("concurrent driver stop() calls share one teardown and wait for the cleanup (r65 rpc-driver F3)", async () => {
+	const dir = tempDir("jabbu-ssh-stop-single-flight-");
+	const peer = new FakeOmpPeer();
+	const cleaned: string[] = [];
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const spawn = (argv: string[], options: RpcSpawnOptions): RpcChild => {
+		const child = peer.spawn(argv, options);
+		return {
+			...child,
+			cleanup: async () => {
+				cleaned.push("cleanup");
+				await gate;
+			},
+		};
+	};
+	const driver = new RpcOmpDriver({
+		ompExecutable: fakeOmpExecutable(dir),
+		cwd: dir,
+		sessionDir: join(dir, "s"),
+		spawn,
+	});
+	await driver.start();
+	let firstStopped = false;
+	let secondStopped = false;
+	const first = driver.stop().then(() => {
+		firstStopped = true;
+	});
+	const second = driver.stop().then(() => {
+		secondStopped = true;
+	});
+	for (let i = 0; i < 20; i++) await Promise.resolve();
+	expect(firstStopped).toBe(false);
+	expect(secondStopped).toBe(false);
+	expect(cleaned).toEqual(["cleanup"]);
+	release();
+	await first;
+	await second;
+	expect(firstStopped).toBe(true);
+	expect(secondStopped).toBe(true);
+	expect(cleaned).toEqual(["cleanup"]);
+});

@@ -1,7 +1,54 @@
 // Pure helpers of `rpc-driver.ts` (kept apart so that file stays under its LOC baseline).
-import { OmpDriverError, type OmpEntries, type OmpState } from "./driver";
+import type { Logger } from "../log";
+import type { HostToolDef } from "../safety/host-tools";
+import { type OmpDialogAnswerer, OmpDriverError, type OmpEntries, type OmpState } from "./driver";
+import type { RpcChild, RpcSpawnOptions } from "./rpc-child";
 import { type PromptResultFrame, RpcCommandError, type RpcState } from "./rpc-client";
 import { isRecord } from "./type-guards";
+
+/** Options of `RpcOmpDriver` (kept here so `rpc-driver.ts` stays under its LOC baseline). */
+export interface RpcOmpDriverOptions {
+	/** The omp executable (`JABBU_OMP_EXECUTABLE`): the package's `dist/cli.js` or the standalone binary. */
+	ompExecutable: string;
+	cwd: string;
+	sessionDir: string;
+	lastAnswerDir?: string;
+	provider?: string;
+	model?: string;
+	thinking?: string;
+	/** jabbu-owned `--config` overlay file, only when needed. */
+	overlayConfig?: string;
+	/** Extra child env, e.g. `{ OMP_WIKI_NOTE_DISABLE: "1" }`. `SLACK_`/`JABBU_` keys are rejected. */
+	env?: Record<string, string>;
+	extraArgs?: string[];
+	/** Host tools registered with `set_host_tools` on start (executed by this process). */
+	hostTools?: HostToolDef[];
+	/** Parent environment source (tests); default `process.env`. */
+	baseEnv?: Record<string, string | undefined>;
+	/**
+	 * Owner answers to omp's select/confirm/input/editor/ask dialogs (chat cards). With it the driver opts in to the
+	 * `ask` dialog (`set_ask_dialog enabled:true`) and spawns `--mode rpc-ui` so omp offers the `ask` tool; without it
+	 * the child stays headless `rpc` and every dialog is cancelled at once.
+	 */
+	answerDialog?: OmpDialogAnswerer;
+	/** Silence cap of the wait for an unsettled session's runs; default `TAIL_WAIT_MS`. */
+	tailWaitMs?: number;
+	/** `get_state` interval during that wait; default `TAIL_POLL_MS`. */
+	tailPollMs?: number;
+	/** Where `omp_stream_unreadable` and `omp_tool_call_malformed` warnings go. */
+	log?: Logger;
+	/** Process launcher (tests: an in-memory RPC peer); default a new process group of the executable. */
+	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
+	/** The child runs on another host (an ssh spawn): `cwd`/`sessionDir` are its paths, so no local runtime check (`--version` runs there) and no local dirs are made here. */
+	remoteHost?: boolean;
+	/** Remote omp probe before the spawn (remoteHost only): fails fast with `omp_executable_missing` if the remote omp is broken. */
+	remoteRuntimeCheck?: () => Promise<void>;
+	/** Settlement read retry delays and wait override for deterministic tests. */
+	settlementRetryDelaysMs?: readonly number[];
+	settlementWait?: (ms: number) => Promise<void>;
+	/** Emit foreground final as soon as `prompt_result` completes with text even when `sessionSettled:false`. */
+	earlyForegroundReply?: boolean | (() => boolean);
+}
 
 /**
  * `leafId()` without moving the whole session through the pipe: reads `get_entries(since=cache.since)` so only the
