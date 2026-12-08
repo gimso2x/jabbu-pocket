@@ -37,6 +37,7 @@ import { computeLaneChanges } from "./changes";
 import { resolveClaimSha } from "./claim-sha";
 import { laneCost } from "./cost";
 import { planLocations } from "./declared";
+import { noQaReceipt, noReviewerReceipt } from "./gate-receipts";
 import type { IntegrityRefusal } from "./integrity";
 import {
 	approvalCovers,
@@ -137,6 +138,7 @@ import {
 	resolveExternalPr,
 	resolvePushTarget,
 } from "./pr";
+import { remoteGateFetchField } from "./pr-land-remote";
 import { PR_LAND_POLL_MS } from "./pr-land-steps";
 import { verifyProgressEvidence } from "./progress-evidence";
 import { moveCardPointer, nextGuardOnResume, resetRunMeta } from "./proof-card-guard";
@@ -1731,20 +1733,20 @@ export class LaneManager {
 				const ops = this.hostOpsFor(lane.meta.host);
 				this.#checkAborts.add(abort);
 				const reviewer = this.#deps.reviewer;
+				const fetchField = remoteGateFetchField(this.#deps, reviewer?.git, lane);
 				log.info("lane_review_started", { lane: name, sha: lane.meta.sha, model: review.model });
 				receipt =
 					reviewer === undefined
-						? {
-								sha: lane.meta.sha,
-								verdict: "inconclusive",
-								model: review.model,
-								at: clock.now(),
-								notes: "",
-								reason: "리뷰 실행기 없음",
-							}
+						? noReviewerReceipt(lane.meta.sha, review.model, clock.now())
 						: await reviewLane(
 								{ lane, model: review.model, timeoutMs: review.timeoutMs, signal: abort.signal },
-								{ ...reviewer, headOf: (worktree) => ops.headOf(worktree), now: () => clock.now(), log },
+								{
+									...reviewer,
+									headOf: (worktree) => ops.headOf(worktree),
+									now: () => clock.now(),
+									log,
+									...fetchField,
+								},
 							);
 			} finally {
 				this.#checkAborts.delete(abort);
@@ -1825,20 +1827,14 @@ export class LaneManager {
 				if (this.#stopped || abort.signal.aborted || lane?.status !== "closed" || lane.meta.sha === undefined) return;
 				this.#checkAborts.add(abort);
 				const reviewer = this.#deps.reviewer;
+				const fetchField = remoteGateFetchField(this.#deps, reviewer?.git, lane);
 				log.info("lane_qa_started", { lane: name, sha: lane.meta.sha, model: qa.model });
 				receipt =
 					reviewer === undefined || this.#deps.qaWorktreesDir === undefined
-						? {
-								sha: lane.meta.sha,
-								verdict: "inconclusive",
-								findings: [],
-								model: qa.model,
-								at: clock.now(),
-								reason: "QA 실행기 없음",
-							}
+						? noQaReceipt(lane.meta.sha, qa.model, clock.now())
 						: await runLaneQa(
 								{ lane, policy: qa, signal: abort.signal },
-								qaDepsOf(reviewer, this.#deps.qaWorktreesDir, () => clock.now(), log),
+								qaDepsOf({ ...reviewer, ...fetchField }, this.#deps.qaWorktreesDir, () => clock.now(), log),
 							);
 			} finally {
 				this.#checkAborts.delete(abort);
