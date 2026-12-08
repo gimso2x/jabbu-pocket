@@ -60,8 +60,9 @@ export type LandResult =
 export interface LandHooks {
 	/** Called right after the base branch moved, with what it pointed to before (durable undo information). */
 	onMerged?(preSha: string): void;
-	/** Awaited right before the worktree is removed (not when the cleanup is refused); must not throw. */
+	/** Awaited right before the worktree is removed (not when the cleanup is refused); must not throw. `preserveEvidence` is the refused-cleanup twin: awaited before a refused cleanup returns (drift, kept ignored files), so the lane's recorded evidence is preserved even when the worktree is left. */
 	beforeCleanup?(): Promise<void>;
+	preserveEvidence?(): Promise<void>;
 }
 
 export type LandLane = (request: LandRequest, hooks?: LandHooks) => Promise<LandResult>;
@@ -138,14 +139,17 @@ export async function cleanUp(
 ): Promise<string | undefined> {
 	const { repo, worktree, branch, sha } = request;
 	const drift = await worktreeDrift(git, worktree, sha);
-	if (drift !== undefined) {
-		if ("failed" in drift)
-			return `${drift.failed} — worktree를 지우지 않았습니다: ${worktree}. 확인 뒤 손으로 지우세요`;
-		const what = "dirty" in drift ? `미커밋 변경 ${drift.dirty.length}건` : `HEAD ${drift.head.slice(0, 12)}`;
-		return `${what}이 있어 worktree를 지우지 않았습니다: ${worktree} — 확인 뒤 손으로 지우세요`;
+	const kept = drift === undefined ? await keptIgnoredNote(git, worktree) : undefined;
+	if (drift !== undefined || kept !== undefined) {
+		await hooks.preserveEvidence?.();
+		if (drift !== undefined) {
+			if ("failed" in drift)
+				return `${drift.failed} — worktree를 지우지 않았습니다: ${worktree}. 확인 뒤 손으로 지우세요`;
+			const what = "dirty" in drift ? `미커밋 변경 ${drift.dirty.length}건` : `HEAD ${drift.head.slice(0, 12)}`;
+			return `${what}이 있어 worktree를 지우지 않았습니다: ${worktree} — 확인 뒤 손으로 지우세요`;
+		}
+		return kept;
 	}
-	const kept = await keptIgnoredNote(git, worktree);
-	if (kept !== undefined) return kept;
 	await hooks.beforeCleanup?.();
 	await deps.removeWorktree({ repo, worktree, branch });
 	const left = await laneTreeLeft(git, { repo, worktree, branch });
@@ -397,6 +401,12 @@ export interface ExternalLandInput {
 	claim: string;
 }
 
+async function runGit(git: GitRunner, repo: string, args: string[], ok: readonly number[] = [0]): Promise<GitResult> {
+	const result = await git(["-C", repo, ...args]);
+	if (!ok.includes(result.code)) throw new Error(`git ${args.join(" ")}: ${failureLine(result)}`);
+	return result;
+}
+
 /**
  * Whether a lane's work reached its base branch outside the lane: the claim carries work (commits beyond `baseSha`,
  * made on the lane branch per its reflog — or, for a claim on a detached HEAD, in the base branch as it is or by an
@@ -410,11 +420,7 @@ export async function externallyLanded(
 	input: ExternalLandInput,
 ): Promise<{ sha: string; pushed: boolean } | undefined> {
 	const { repo, worktree, branch, baseBranch, baseSha } = input;
-	const run = async (args: string[], ok: readonly number[] = [0]): Promise<GitResult> => {
-		const result = await git(["-C", repo, ...args]);
-		if (!ok.includes(result.code)) throw new Error(`git ${args.join(" ")}: ${failureLine(result)}`);
-		return result;
-	};
+	const run = (args: string[], ok: readonly number[] = [0]): Promise<GitResult> => runGit(git, repo, args, ok);
 	if (!CLAIM_SHA.test(input.claim)) return undefined;
 	const claimed = await run(["rev-parse", "--verify", "-q", `${input.claim}^{commit}`], [0, 1]);
 	if (claimed.code !== 0) return undefined;
@@ -459,11 +465,7 @@ export async function pushedOutside(
 	input: { repo: string; baseBranch: string; sha: string },
 ): Promise<boolean> {
 	const origin = `refs/remotes/origin/${input.baseBranch}`;
-	const run = async (args: string[], ok: readonly number[] = [0]): Promise<GitResult> => {
-		const result = await git(["-C", input.repo, ...args]);
-		if (!ok.includes(result.code)) throw new Error(`git ${args.join(" ")}: ${failureLine(result)}`);
-		return result;
-	};
+	const run = (args: string[], ok: readonly number[] = [0]): Promise<GitResult> => runGit(git, input.repo, args, ok);
 	if ((await run(["rev-parse", "--verify", "-q", `${origin}^{commit}`], [0, 1])).code !== 0) return false;
 	if ((await run(["cat-file", "-e", `${input.sha}^{commit}`], [0, 1, 128])).code !== 0) return false;
 	if ((await run(["merge-base", "--is-ancestor", input.sha, origin], [0, 1])).code === 0) return true;
@@ -563,8 +565,7 @@ export function receiptStaleOf(
  */
 export function laneQaRisk(risk: TaskRisk, policy: AutoLandPolicy): boolean {
 	const qa = policy.qa;
-	if (qa === undefined) return false;
-	return TASK_RISKS.indexOf(risk) >= TASK_RISKS.indexOf(qa.minRisk);
+	return qa !== undefined && TASK_RISKS.indexOf(risk) >= TASK_RISKS.indexOf(qa.minRisk);
 }
 
 /**
@@ -576,9 +577,8 @@ export function confidentBand(risk: TaskRisk | undefined, policy: AutoLandPolicy
 	const confident = policy.review?.confident;
 	if (confident === undefined || risk === undefined) return undefined;
 	const rank = TASK_RISKS.indexOf(risk);
-	return rank > TASK_RISKS.indexOf(policy.maxRisk) && rank <= TASK_RISKS.indexOf(confident.maxRisk)
-		? confident
-		: undefined;
+	if (rank <= TASK_RISKS.indexOf(policy.maxRisk) || rank > TASK_RISKS.indexOf(confident.maxRisk)) return undefined;
+	return confident;
 }
 
 /**

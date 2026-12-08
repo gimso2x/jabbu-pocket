@@ -2087,6 +2087,7 @@ export class LaneManager {
 					{
 						onMerged: (preSha) => void this.#patchLand(name, { preSha }),
 						beforeCleanup: () => preserveLaneArtifacts(this.#deps, name, worktree),
+						preserveEvidence: () => preserveLaneArtifacts(this.#deps, name, worktree),
 					},
 				);
 			}
