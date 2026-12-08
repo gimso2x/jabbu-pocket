@@ -16,7 +16,7 @@ import type { SessionCeilingGate } from "../turn/host-sessions";
 import { startCapacity } from "../turn/start-capacity";
 import { type BaseInfo, resolveTaskBase } from "./base-ref";
 import { summarizeJudgement } from "./checker";
-import { herdrOptionsFor, startHerdrAgent } from "./dispatch-herdr";
+import { herdrOptionsFor, sshPromptTooLong, startHerdrAgent } from "./dispatch-herdr";
 import {
 	acceptanceItems,
 	docsDirOf,
@@ -378,6 +378,11 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 			({ how, link, switched, suffix } = outcome);
 		} else if (alive.exists) {
 			const prompt = promptFor();
+			// A live agent's resume prompt has no cap and bypasses `taskTextProblem`; over ssh it rides as one
+			// quoted argv element, under the same budget as a remote start — refuse before sending (an ssh-omp
+			// prompt rides stdin, so only a remote herdr row is refused).
+			const tooLong = row.runtime === "herdr" && row.host !== null ? sshPromptTooLong(prompt) : undefined;
+			if (tooLong !== undefined) return fail(`재개 실패: ${tooLong}`);
 			const sent = await runtime.prompt(row, prompt);
 			// Unconfirmed: herdr took the text but saw no start; the resume goes on (the sweep watches what follows).
 			if (!sent.ok && sent.unconfirmed !== true) return fail(`재개 실패: ${sent.error ?? "unknown"}`);
