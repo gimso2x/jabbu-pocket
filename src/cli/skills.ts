@@ -1,13 +1,11 @@
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { agentSkillsRoot, NAME_PATTERN, rollbackSkill } from "../review/skills";
-import { skillsLockCommand } from "./skills-lock";
 import { recordSkillRollback } from "./skills-ops";
 import { SKILLS_USAGE } from "./usage";
 
-/** `jabbu-pocket skills <rollback|lock|verify>` 실행기. */
+/** `jabbu-pocket skills <rollback>` 실행기. */
 export function skillsCommand(args: string[], env: Record<string, string | undefined> = process.env): number {
-	if (args[0] === "lock" || args[0] === "verify") return skillsLockCommand(args[0], args.slice(1), env);
 	const { positionals } = parseArgs({ args, allowPositionals: true, options: {} });
 	const [sub, name] = positionals;
 	if (sub !== "rollback" || typeof name !== "string" || name === "" || positionals.length !== 2) {

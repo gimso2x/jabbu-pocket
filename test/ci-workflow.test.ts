@@ -479,7 +479,6 @@ describe("nightly-quality.yml", () => {
 		expect(
 			pbt.steps.some((step) => step.run?.includes("JABBU_PROP_SEED=") && step.run?.includes("bun run test:prop")),
 		).toBe(true);
-		expect(fuzz.steps.some((step) => step.run?.includes("scripts/scenario-fuzz.ts"))).toBe(true);
 		expect(fuzz.steps.some((step) => step.run?.includes("scripts/hotspot-review.ts"))).toBe(true);
 		expect(ui.steps.some((step) => step.run?.includes("bun run ui-smoke"))).toBe(true);
 		expect(ui.steps.some((step) => step.uses?.startsWith("actions/upload-artifact@"))).toBe(true);

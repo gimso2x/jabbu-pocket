@@ -38,7 +38,7 @@ describe("r27 i18n F2: unknown-option errors are one line (guide.md CLI 입력 �
 	});
 
 	test("a bare --help after these commands prints their usage (exit 0) instead of an unknown-option line", async () => {
-		const commands = ["skills", "omp", "restore", "trace-inputs", "unfreeze", "units"];
+		const commands = ["skills", "omp", "restore", "unfreeze", "units"];
 		const runs = commands.map((command) => runMain(home.dir, [command, "--help"]).then((run) => ({ command, run })));
 		for (const { command, run } of await Promise.all(runs)) {
 			expect(run.code, command).toBe(0);

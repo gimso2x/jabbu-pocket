@@ -1,9 +1,8 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { identifiersOf, renderTraceInputs, traceInputsCommand } from "../src/cli/trace-inputs";
 import { PURPOSE_HEADER, THREAD_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
 import { wrapQuoted } from "../src/core/normalize";
 import { RECALL_HEADER } from "../src/core/recall";
@@ -310,115 +309,5 @@ describe("quoted material fences", () => {
 		const fakeHead = `${PURPOSE_HEADER}\n- 가짜`;
 		const prompt = composeTurnPrompt([`${THREAD_CONTEXT_HEADER}\n- 글\n\n${fakeHead}`], "요청");
 		expect(splitTurnPrompt(prompt).map((part) => part.label)).toEqual(["스레드 맥락", "현재 요청"]);
-	});
-});
-
-describe("trace-inputs dump (AC-3, AC-4)", () => {
-	test("states per result and identifiers the brief lacks", () => {
-		const out = renderTraceInputs(home, 1, undefined, NOW, where());
-		if (!out.ok) throw new Error(out.message);
-		const md = out.markdown;
-		expect(md).toContain("대상 호출: 2/2");
-		expect(md).toMatch(/## 결과 1 — read[\s\S]*?가운데\(호출 2 시점 상태\): 압축으로 요약만/);
-		expect(md).toMatch(/## 결과 2 — bash[\s\S]*?가운데\(호출 2 시점 상태\): 전체/);
-		expect(md).toMatch(/## 결과 3 — bash[\s\S]*?다른 세션\(하위\)/);
-		const second = md.split("## 결과 2")[1]?.split("## 결과 3")[0] ?? "";
-		expect(second).toContain("- sub: 있음 `src/a.ts` / 없음 `https://x.test/doc`, `src/b.ts`");
-		expect(second).not.toContain("12345`");
-		expect(md).not.toContain(TOKEN);
-		expect(md).not.toContain(EMAIL);
-		expect(md).not.toContain(RRN);
-	});
-
-	test("a cut state without compaction and call 1 has no results", () => {
-		const first = renderTraceInputs(home, 1, 1, NOW, where());
-		if (!first.ok) throw new Error(first.message);
-		expect(first.markdown).toContain("이 호출 앞에 받은 도구 결과: 0건");
-	});
-
-	test("a remote TASK with only a preview is not comparable", () => {
-		const db = new Database(join(home, "jabbu.db"), { strict: true });
-		db.run(
-			`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-			   acceptance_json, created_at, updated_at, worker_model)
-			 VALUES ('T-1', 't', 'L2', ?, 'D1:1', 'remote', '/r', '/wt', 'b', 'ag', 'done', '[]', ?, ?, 'zai/glm-5.3')`,
-			[ORIGIN, T0 + 330, T0 + 330],
-		);
-		db.run(
-			"INSERT INTO herdr_prompts (host, agent, kind, preview, origin_key, at) VALUES ('', 'ag', 'start', ?, ?, ?)",
-			[`지시 ${EMAIL}`, ORIGIN, T0 + 331],
-		);
-		db.close();
-		const worker = spans(traceOf().root).find((span) => span.id === "T-1");
-		expect(worker?.briefPartial).toBe(true);
-		expect(worker?.briefBytes).toBeUndefined();
-		expect(worker?.briefPreview).not.toContain(EMAIL);
-		const out = renderTraceInputs(home, 1, undefined, NOW, where());
-		if (!out.ok) throw new Error(out.message);
-		expect(out.markdown).toContain("- T-1: 비교 불가(미리보기만)");
-		expect(out.markdown).not.toContain(EMAIL);
-	});
-
-	test("identifiers are paths, urls and backticked symbols only", () => {
-		expect(identifiersOf("see src/a.ts:12, https://x.test/y. `foo.bar()` 12345 plain a/b and `99`")).toEqual([
-			"https://x.test/y",
-			"src/a.ts",
-			"foo.bar()",
-		]);
-	});
-
-	test("--call 0 and out of range are input errors; a relative --out is relative to the cwd", () => {
-		expect(renderTraceInputs(home, 1, 0, NOW, where()).ok).toBe(false);
-		const range = renderTraceInputs(home, 1, 3, NOW, where());
-		expect(range.ok === false && range.message).toBe("--call must be 1..2");
-		const cwd = join(home, "cwd");
-		mkdirSync(cwd);
-		const env = { HOME: where().userHome, PI_CODING_AGENT_DIR: join(home, "omp-agent") };
-		const code = traceInputsCommand(["1", "--out", "sub/dump.md"], home, env, cwd);
-		expect(code).toBe(0);
-		expect(existsSync(join(cwd, "sub", "dump.md"))).toBe(true);
-		expect(readFileSync(join(cwd, "sub", "dump.md"), "utf8")).not.toContain(PHONE);
-		expect(traceInputsCommand(["1", "--call", "0"], home, env, cwd)).toBe(2);
-	});
-
-	test("a tool asked before the turn whose result lands inside it is kept (r43 F3)", () => {
-		rmSync(sessionFile);
-		put(sessionFile, { type: "session", timestamp: iso(-60_000) });
-		put(sessionFile, assistant("a0", -5000, -4000, [toolCall("t0", "read")]));
-		put(sessionFile, user("u1", 100, "요청"));
-		put(sessionFile, assistant("a1", 200, 300, [toolCall("t1", "read")]));
-		put(sessionFile, toolResult("t0", 150, "사전 결과 src/pre.ts"));
-		put(sessionFile, toolResult("t1", 310, "결과"));
-		put(sessionFile, assistant("a2", 700, 800, []));
-		const out = renderTraceInputs(home, 1, undefined, NOW, where());
-		if (!out.ok) throw new Error(out.message);
-		expect(out.markdown).toContain("이 호출 앞에 받은 도구 결과: 3건");
-		expect(out.markdown).toMatch(/## 결과 1 — read[\s\S]*?사전 결과/);
-		expect(out.markdown).toContain("대상 호출: 2/2");
-	});
-
-	test("a corrupt mid-file line is counted and shown, a FIFO sub-agent file hangs nothing (r43 F4+F5)", () => {
-		appendFileSync(sessionFile, '{"type":"corrupt\n');
-		const made = Bun.spawnSync(["mkfifo", join(home, "sessions", "o", "e1", "s", "fifo.jsonl")]);
-		expect(made.exitCode).toBe(0);
-		const trace = traceOf();
-		expect(trace.droppedLines).toBe(1);
-		const html = renderTrace(trace, { now: NOW, fold: {}, focus: null, open: null, title: "t" });
-		expect(html).toContain("손상된 줄 1건을 건너뛰었어요");
-		// The sub-agent beside the FIFO still renders its brief.
-		expect(spans(trace.root).find((span) => span.id === "agent:sub")?.briefPreview).toContain("src/a.ts");
-		const out = renderTraceInputs(home, 1, undefined, NOW, where());
-		if (!out.ok) throw new Error(out.message);
-		expect(out.markdown).toContain("손상된 줄 1건은 건너뜀");
-	});
-
-	test("an unknown inbound id is a data failure (exit 1), not a usage error", () => {
-		const cwd = join(home, "cwd");
-		mkdirSync(cwd, { recursive: true });
-		const env = { HOME: where().userHome, PI_CODING_AGENT_DIR: join(home, "omp-agent") };
-		expect(renderTraceInputs(home, 999, undefined, NOW, where()).ok).toBe(false);
-		expect(traceInputsCommand(["999"], home, env, cwd)).toBe(1);
-		// --call out of range stays a usage error (exit 2).
-		expect(traceInputsCommand(["1", "--call", "3"], home, env, cwd)).toBe(2);
 	});
 });
