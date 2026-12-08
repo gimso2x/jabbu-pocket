@@ -110,10 +110,15 @@ function usageLine(totals: UsageTotals): string {
 	return `모델 호출 ${n(totals.calls)}회 · 입력 ${n(totals.input)} (캐시 읽기 ${cachePct}%) · 출력 ${n(totals.output)} · 비용 $${totals.costTotal.toFixed(2)}`;
 }
 
-export function renderUsage(conversation: UsageTotals, overall: UsageTotals): string {
-	return [
-		`이 대화: ${usageLine(conversation)}`,
-		`전체(보관 중인 세션 파일 ${overall.files.toLocaleString("en-US")}개): ${usageLine(overall)}`,
-		"보관 중인 세션 기준이라 gc로 지운 옛 세션은 빠집니다.",
-	].join("\n");
+export function renderUsage(
+	conversation: UsageTotals | undefined,
+	overall: UsageTotals,
+	unverified: string[] = [],
+): string {
+	const first =
+		conversation === undefined ? "이 대화: 원격 비용을 확인할 수 없습니다" : `이 대화: ${usageLine(conversation)}`;
+	const overallLine = `전체(보관 중인 세션 파일 ${overall.files.toLocaleString("en-US")}개): ${usageLine(overall)}${
+		unverified.length > 0 ? ` — 다음 호스트의 비용은 확인할 수 없습니다: ${unverified.join(", ")}` : ""
+	}`;
+	return [first, overallLine, "보관 중인 세션 기준이라 gc로 지운 옛 세션은 빠집니다."].join("\n");
 }

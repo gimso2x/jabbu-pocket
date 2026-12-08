@@ -65,7 +65,7 @@ import { notifyWebOwnerTurn } from "../web/notify";
 import { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
 import { type BootBackupHandle, startBootBackup } from "./boot-backup";
-import { readBotUsageSummary } from "./bot-driver";
+import { botUsageProvider } from "./bot-driver";
 import { DIALOG_AMBIGUOUS_NOTICE, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
 import {
 	adapterOfThread,
@@ -482,10 +482,7 @@ export class Daemon {
 			sessionsRoot,
 			sessionBackupsRoot: join(config.homeDir, "session-backups"),
 			statusProvider: (originKey) => this.#statusText(originKey),
-			usageProvider: async (originKey) => {
-				const sessionDir = store.getOrigin(originKey)?.sessionDir ?? sessionDirFor(sessionsRoot, originKey, 1);
-				return readBotUsageSummary(this.#options.config, sessionDir, sessionsRoot);
-			},
+			usageProvider: botUsageProvider(() => this.#options.config, store, sessionsRoot),
 			// Read on every turn: a reload replaces this.#options.config, a captured local config would not follow it.
 			recallEnabled: () => this.#options.config.recallEnabled !== false,
 			// Same test as the driver factory (run.ts): only an omp child gets the host tools.
