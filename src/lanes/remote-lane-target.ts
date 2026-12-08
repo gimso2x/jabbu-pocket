@@ -87,6 +87,22 @@ export function makeRemoteLaneTargetFor(
 	};
 }
 
+/** One `dispatchHosts` entry with a lane session root: where that host's lane sessions are summed from. */
+export interface RemoteLaneHost {
+	sshTarget: string;
+	laneSessionRoot: string;
+}
+
+/** Every `dispatchHosts` entry with a lane session root, for the overall cost sums. */
+export function remoteLaneHosts(hosts: Record<string, DispatchHostConfig> | undefined): RemoteLaneHost[] {
+	if (hosts === undefined) return [];
+	const out: RemoteLaneHost[] = [];
+	for (const entry of Object.values(hosts)) {
+		if (entry.laneSessionRoot !== undefined) out.push({ sshTarget: entry.ssh, laneSessionRoot: entry.laneSessionRoot });
+	}
+	return out;
+}
+
 /** The seams a remote tool-call reader needs: the live `dispatchHosts` and the ssh runner. */
 export interface RemoteToolCallSeams {
 	dispatchHosts: () => Record<string, DispatchHostConfig> | undefined;

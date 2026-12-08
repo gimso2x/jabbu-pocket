@@ -1,9 +1,13 @@
 import { dirname, join } from "node:path";
 import type { JabbuConfig } from "../config";
 import type { DriverFactory } from "../core/mailbox";
+import { sessionDirFor } from "../core/origin";
 import type { MailboxClock } from "../core/types";
-import { realProcessRunner } from "../dispatch/omp";
-import type { RemoteLaneTarget } from "../lanes/remote-lane-target";
+import { type ProcessRunner, realProcessRunner } from "../dispatch/omp";
+import { readRemoteSessionTotals } from "../dispatch/omp-remote-read";
+import type { RemoteLaneHost, RemoteLaneTarget } from "../lanes/remote-lane-target";
+import { laneRemoteTargetOf, remoteLaneHosts } from "../lanes/remote-lane-target";
+import type { LaneRow } from "../lanes/status";
 import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
@@ -17,7 +21,9 @@ import { createSshRpcSpawn, type SshRpcSpawnInput } from "../omp/ssh-rpc-spawn";
 import { usageLimitsBlock } from "../omp/usage-json";
 import type { HostToolDef } from "../safety/host-tools";
 import { type FloorsSurface, spawnSystemPrompt } from "../safety/prompt";
+import type { Store } from "../store/db";
 import { recordSpawnPrompt } from "../turn/cache-miss-cause";
+import type { UsageTotals } from "../turn/usage";
 import { allSessionFiles, conversationSessionFiles, renderUsage, summarizeSessionFiles } from "../turn/usage";
 import type { TaskRpcEnv } from "./daemon-task-resume";
 
@@ -183,24 +189,99 @@ function recordSpawnPromptHash(log: Logger, sessionDir: string, prompt: string):
 	}
 }
 
+/** Where `/usage-jabbu` reads remote totals from: this origin's lane host, plus every host with lane sessions. */
+export interface BotUsageRemote {
+	/** This origin's lane target when it is a remote lane: conversation totals come from its host. */
+	lane?: Pick<RemoteLaneTarget, "sshTarget" | "remoteSessionDir">;
+	/** Every host with a lane session root: overall adds each host's totals. */
+	hosts?: RemoteLaneHost[];
+	run?: ProcessRunner;
+}
+
+const addTotals = (into: UsageTotals, add: UsageTotals): void => {
+	into.calls += add.calls;
+	into.input += add.input;
+	into.output += add.output;
+	into.cacheRead += add.cacheRead;
+	into.cacheWrite += add.cacheWrite;
+	into.costTotal += add.costTotal;
+	into.files += add.files;
+	into.badLines += add.badLines;
+};
+
 /** Formats `/usage-jabbu` for either `agy` (not metered) or `omp` session files + limits. */
 export async function readBotUsageSummary(
 	config: JabbuConfig,
 	sessionDir: string,
 	sessionsRoot: string,
+	remote?: BotUsageRemote,
 ): Promise<string> {
 	if (config.agent === "agy") return `${config.agent} 세션은 집계하지 않습니다`;
+	const limitsPromise = usageLimitsBlock({
+		executable: config.ompExecutable,
+		...(config.timezone === undefined ? {} : { timezone: config.timezone }),
+		...(config.ompProfile === undefined ? {} : { profile: config.ompProfile }),
+		...(config.ompConfigOverlay === undefined ? {} : { overlayConfig: config.ompConfigOverlay }),
+		env: buildChildEnv({}, withOmpProfile(process.env, config.ompProfile)),
+		run: realProcessRunner,
+	});
+	const conversationPromise =
+		remote?.lane === undefined
+			? summarizeSessionFiles(conversationSessionFiles(dirname(sessionDir)))
+			: readRemoteSessionTotals(remote.lane.sshTarget, dirname(remote.lane.remoteSessionDir), {}, remote.run).catch(
+					() => undefined,
+				);
 	const [conversation, overall, limits] = await Promise.all([
-		summarizeSessionFiles(conversationSessionFiles(dirname(sessionDir))),
+		conversationPromise,
 		summarizeSessionFiles(allSessionFiles(sessionsRoot)),
-		usageLimitsBlock({
-			executable: config.ompExecutable,
-			...(config.timezone === undefined ? {} : { timezone: config.timezone }),
-			...(config.ompProfile === undefined ? {} : { profile: config.ompProfile }),
-			...(config.ompConfigOverlay === undefined ? {} : { overlayConfig: config.ompConfigOverlay }),
-			env: buildChildEnv({}, withOmpProfile(process.env, config.ompProfile)),
-			run: realProcessRunner,
-		}),
+		limitsPromise,
 	]);
-	return `${renderUsage(conversation, overall)}\n\n${limits}`;
+	// Unreachable hosts are unverified, never $0: the overall line names them, and a failed conversation stays undefined.
+	const unverified: string[] = [];
+	if (remote?.lane !== undefined && conversation === undefined) unverified.push(remote.lane.sshTarget);
+	const seen = new Set<string>();
+	const reads: Array<Promise<{ ok: true; totals: UsageTotals } | { ok: false; sshTarget: string }>> = [];
+	for (const host of remote?.hosts ?? []) {
+		if (seen.has(host.sshTarget)) continue;
+		seen.add(host.sshTarget);
+		reads.push(
+			readRemoteSessionTotals(host.sshTarget, host.laneSessionRoot, {}, remote?.run).then(
+				(totals) => ({ ok: true as const, totals }),
+				() => ({ ok: false as const, sshTarget: host.sshTarget }),
+			),
+		);
+	}
+	for (const read of await Promise.all(reads)) {
+		if (!read.ok) {
+			if (!unverified.includes(read.sshTarget)) unverified.push(read.sshTarget);
+			continue;
+		}
+		addTotals(overall, read.totals);
+	}
+	return `${renderUsage(conversation, overall, unverified)}\n\n${limits}`;
+}
+
+/**
+ * The daemon's `usageProvider`: reads config fresh per call (a reload replaces it) and resolves the origin's remote
+ * lane target from the live store, so a remote lane's `/usage-jabbu` sums its host's sessions.
+ */
+export function botUsageProvider(
+	getConfig: () => JabbuConfig,
+	store: Pick<Store, "getOrigin" | "getLaneByOrigin">,
+	sessionsRoot: string,
+	run?: ProcessRunner,
+): (originKey: string) => Promise<string> {
+	return async (originKey) => {
+		const config = getConfig();
+		const sessionDir = store.getOrigin(originKey)?.sessionDir ?? sessionDirFor(sessionsRoot, originKey, 1);
+		const lane: LaneRow | undefined = store.getLaneByOrigin(originKey);
+		const target = laneRemoteTargetOf(lane, config.dispatchHosts);
+		return readBotUsageSummary(config, sessionDir, sessionsRoot, {
+			...(target === undefined
+				? {}
+				: { lane: { sshTarget: target.sshTarget, remoteSessionDir: target.remoteSessionDir } }),
+			hosts: remoteLaneHosts(config.dispatchHosts),
+			run,
+		});
+	};
 }
