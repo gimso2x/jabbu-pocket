@@ -357,6 +357,109 @@ export async function listRemoteSessionFiles(
 	return { ok: true, value: files };
 }
 
+/** One session file listed by `REMOTE_SESSION_FILE_STATS_PROGRAM`: its epoch dir, full path, and mtime. */
+export interface SessionFileStat {
+	epochDir: string;
+	path: string;
+	mtimeMs: number;
+}
+
+/**
+ * `python3 -c` program (`sys.argv[1]` is the origin dir) for the remote gc pass: walks `<origin>/e<N>/*.jsonl`
+ * with the read program's guard — `lstat` (no symlink follow), regular file, no hard link — and prints one line
+ * per file, sorted by path: `F <mtimeMs> <b64:epochDir> <b64:fullPath>`. No heads: gc decides by mtime only.
+ * `MISSING` when the origin dir is absent, `ERROR <tag>` on failure. Never exits non-zero.
+ */
+export const REMOTE_SESSION_FILE_STATS_PROGRAM = [
+	"import base64, os, re, stat, sys",
+	"d = sys.argv[1]",
+	"try:",
+	"    names = os.listdir(d)",
+	"except FileNotFoundError:",
+	"    print('MISSING')",
+	"    sys.exit(0)",
+	"except OSError as e:",
+	"    print('ERROR ' + (e.strerror or 'cannot list'))",
+	"    sys.exit(0)",
+	"files = []",
+	"for name in names:",
+	"    if not re.fullmatch(r'e\\d+', name):",
+	"        continue",
+	"    sub = os.path.join(d, name)",
+	"    try:",
+	"        entries = os.listdir(sub)",
+	"    except OSError:",
+	"        continue",
+	"    for entry in entries:",
+	"        if not entry.endswith('.jsonl'):",
+	"            continue",
+	"        p = os.path.join(sub, entry)",
+	"        try:",
+	"            st = os.lstat(p)",
+	"        except OSError:",
+	"            continue",
+	"        if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:",
+	"            continue",
+	"        files.append((st.st_mtime_ns // 1000000, name, p))",
+	"files.sort(key=lambda t: t[2])",
+	"for mtime, epoch, p in files:",
+	"    print('F %d %s %s' % (mtime, base64.b64encode(epoch.encode()).decode(), base64.b64encode(p.encode()).decode()))",
+].join("\n");
+
+/** The ssh argv for one `REMOTE_SESSION_FILE_STATS_PROGRAM` run over an origin dir, quoted like the read argv. */
+export function listSessionFileStatsArgv(dir: string): string[] {
+	return ["python3", "-c", remoteShellQuote(REMOTE_SESSION_FILE_STATS_PROGRAM), remoteShellQuote(dir)];
+}
+
+/**
+ * Parses one `REMOTE_SESSION_FILE_STATS_PROGRAM` run: `MISSING` is an empty list, `F` lines are the files; an
+ * `ERROR` line, an empty run, or an unexpected line is `undefined` (the caller skips the lane for this gc).
+ */
+export function parseRemoteSessionFileStats(stdout: string): SessionFileStat[] | undefined {
+	const lines = stdout.split("\n").filter((line) => line !== "");
+	if (lines.length === 0) return undefined;
+	if (lines.length === 1 && lines[0] === "MISSING") return [];
+	const files: SessionFileStat[] = [];
+	for (const line of lines) {
+		if (line.startsWith("ERROR ")) return undefined;
+		const match = /^F (\d+) (\S+) (\S+)$/.exec(line);
+		if (match === null) return undefined;
+		files.push({
+			mtimeMs: Number(match[1]),
+			epochDir: Buffer.from(match[2] ?? "", "base64").toString("utf8"),
+			path: Buffer.from(match[3] ?? "", "base64").toString("utf8"),
+		});
+	}
+	return files;
+}
+
+/**
+ * One ssh step that lists an origin's session files (`listSessionFileStatsArgv` + parse): an unreachable host, a
+ * failed run, or unexpected output is `ok: false` (the caller skips the lane for this gc); a missing origin dir is `[]`.
+ */
+export async function listRemoteSessionFileStats(
+	run: ProcessRunner,
+	ssh: (remote: string[]) => string[],
+	dir: string,
+	timeoutMs: number,
+): Promise<{ ok: true; value: readonly SessionFileStat[] } | { ok: false; error: string }> {
+	const result = await run(ssh(listSessionFileStatsArgv(dir)), { timeoutMs });
+	if (result.timedOut || result.code === null || (result.code === 255 && isSshErrorText(result.stderr ?? "")))
+		return {
+			ok: false,
+			error: `host unreachable: ${redactThenClip(result.stderr?.trim() || result.stdout.trim(), 120)}`,
+		};
+	if (result.code !== 0)
+		return {
+			ok: false,
+			error: `list failed: ${redactThenClip(result.stderr?.trim() || result.stdout.trim() || `exit ${result.code}`, 120)}`,
+		};
+	const files = parseRemoteSessionFileStats(result.stdout);
+	if (files === undefined)
+		return { ok: false, error: `list failed: unexpected output: ${redactThenClip(result.stdout.trim(), 120)}` };
+	return { ok: true, value: files };
+}
+
 /** The ssh argv for one `REMOTE_STAT_PROGRAM` run over every path, quoted the same way as the read argv. */
 export function statArgv(paths: readonly string[]): string[] {
 	return ["python3", "-c", remoteShellQuote(REMOTE_STAT_PROGRAM), ...paths.map(remoteShellQuote)];

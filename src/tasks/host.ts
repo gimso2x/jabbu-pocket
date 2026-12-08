@@ -15,11 +15,13 @@ import { progressLagOf } from "./host-progress-lag";
 import { readRegularFile } from "./read-regular-file";
 import {
 	type ListedSessionFile,
+	listRemoteSessionFileStats,
 	listRemoteSessionFiles,
 	parseRemoteRead,
 	remoteReadArgv,
 	remoteWriteArgv,
 	remoteWriteError,
+	type SessionFileStat,
 	statRemote,
 } from "./remote-file-io";
 
@@ -61,6 +63,18 @@ export interface TaskHostOps {
 	 * local listing). Absent on readers that cannot list — their callers list locally instead.
 	 */
 	listSessionFiles?(originDir: string): Promise<HostResult<readonly ListedSessionFile[]>>;
+	/**
+	 * Session files under `<originDir>/e<N>/` with mtimes (no heads; the gc pass decides by mtime only); a missing
+	 * origin dir is `[]`, a host failure is `ok: false` (the caller skips the lane for this gc). Absent on readers
+	 * that cannot list — their callers skip the lane instead.
+	 */
+	listRemoteSessionFileStats?(originDir: string): Promise<HostResult<readonly SessionFileStat[]>>;
+	/**
+	 * Removal of one session file (`<origin>/e<N>/*.jsonl`) or epoch directory (`<origin>/e<N>`); a failure is
+	 * `ok: false` (the gc pass skips it), never a throw. Absent on readers that cannot remove — their callers skip
+	 * the lane instead. One op for both shapes (#1488's close-time dir removal is the dir case).
+	 */
+	removeSession?(path: string): Promise<HostResult<null>>;
 	/**
 	 * `readFile` as the file's bytes (a `sha256` file check hashes them); over ssh they travel as base64. On the local host only
 	 * a regular file is read (a symlink, FIFO or device is a failure, never a wait) and `within` keeps the read inside
@@ -229,6 +243,21 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			assertPath(dir);
 			if (!/\/e1$/.test(dir)) throw new Error(`unsafe session dir: ${dir}`);
 			await mustRemove(["rm", "-rf", "--", dir], `session dir ${dir}`, async () => true, IO_TIMEOUT_MS);
+		},
+
+		async removeSession(path) {
+			assertPath(path);
+			if (!/\/e\d+(\/[^/]+\.jsonl)?$/.test(path)) return { ok: false, error: `unsafe session path: ${path}` };
+			const result = await exec(["rm", "-rf", "--", path], IO_TIMEOUT_MS);
+			if (result.timedOut || result.code !== 0)
+				return { ok: false, error: `remove ${path} failed: ${redactThenClip(result.stdout.trim(), 120)}` };
+			return { ok: true, value: null };
+		},
+
+		async listRemoteSessionFileStats(originDir) {
+			assertPath(originDir);
+			if (sshTarget === undefined) return { ok: false, error: "local gc lists the session dir itself" };
+			return listRemoteSessionFileStats(run, (remote) => sshCommand(sshTarget, remote), originDir, IO_TIMEOUT_MS);
 		},
 
 		async writeFile(path, content) {
