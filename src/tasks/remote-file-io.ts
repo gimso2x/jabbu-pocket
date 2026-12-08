@@ -82,6 +82,97 @@ export type RemoteReadOutcome =
 	| { kind: "error"; message: string };
 
 /**
+ * `python3 -c` program (`sys.argv[1]` is the path, `[2]` the directory it must stay inside, `[3]` the byte cap):
+ * hashes a regular file without pulling it over ssh — the evidence verifier's 10 MiB cap, not the read program's
+ * 64 KiB one. `lstat` refuses a symlink final component, `realpath` refuses a symlinked directory on the way
+ * (`OUTSIDE`, the local twin's `realpath` containment check), and the open itself is `O_NOFOLLOW` so a swap
+ * between the checks and the open still fails. Prints exactly one line: `OK <sha256 hex>`, `MISSING`, or
+ * `ERROR <tag>` (`SYMLINK`, `NOTREG`, `OUTSIDE`, `TOOLARGE`, or the open error).
+ */
+export const REMOTE_HASH_PROGRAM = [
+	"import errno, hashlib, os, stat, sys",
+	"p, base, cap = sys.argv[1], sys.argv[2], int(sys.argv[3])",
+	"try:",
+	"    st = os.lstat(p)",
+	"except FileNotFoundError:",
+	"    print('MISSING')",
+	"except OSError as e:",
+	"    print('ERROR ' + (e.strerror or 'cannot lstat'))",
+	"    sys.exit(1)",
+	"else:",
+	"    if stat.S_ISLNK(st.st_mode):",
+	"        print('ERROR SYMLINK')",
+	"        sys.exit(1)",
+	"    if os.path.commonpath([os.path.realpath(p), os.path.realpath(base)]) != os.path.realpath(base):",
+	"        print('ERROR OUTSIDE')",
+	"        sys.exit(1)",
+	"    try:",
+	"        fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)",
+	"    except OSError as e:",
+	"        print('ERROR SYMLINK' if e.errno == errno.ELOOP else 'ERROR ' + (e.strerror or 'cannot open'))",
+	"        sys.exit(1)",
+	"    else:",
+	"        try:",
+	"            fst = os.fstat(fd)",
+	"            if not stat.S_ISREG(fst.st_mode):",
+	"                print('ERROR NOTREG')",
+	"                sys.exit(1)",
+	"            h = hashlib.sha256()",
+	"            total = 0",
+	"            while True:",
+	"                chunk = os.read(fd, 65536)",
+	"                if not chunk:",
+	"                    break",
+	"                total += len(chunk)",
+	"                if total > cap:",
+	"                    print('ERROR TOOLARGE')",
+	"                    sys.exit(1)",
+	"                h.update(chunk)",
+	"            print('OK ' + h.hexdigest())",
+	"        finally:",
+	"            os.close(fd)",
+].join("\n");
+
+/** The ssh argv for one `REMOTE_HASH_PROGRAM` run, quoted the same way as the read argv. */
+export function remoteHashArgv(path: string, within: string, maxBytes: number): string[] {
+	return [
+		"python3",
+		"-c",
+		remoteShellQuote(REMOTE_HASH_PROGRAM),
+		remoteShellQuote(path),
+		remoteShellQuote(within),
+		String(maxBytes),
+	];
+}
+
+export type RemoteHashOutcome =
+	| { kind: "ok"; value: string }
+	| { kind: "missing" }
+	| { kind: "error"; message: string };
+
+/** Maps one `REMOTE_HASH_PROGRAM` run onto its sha256 (or the local `readRegularFile` error wording). */
+export function parseRemoteHash(
+	path: string,
+	result: Pick<RunProcessResult, "code" | "stdout" | "stderr">,
+): RemoteHashOutcome {
+	const line = result.stdout.trim();
+	if (result.code === 0 && line === "MISSING") return { kind: "missing" };
+	if (result.code === 0 && line.startsWith("OK ")) {
+		const hash = line.slice(3).trim();
+		if (/^[0-9a-f]{64}$/.test(hash)) return { kind: "ok", value: hash };
+	}
+	const tag = line.startsWith("ERROR ") ? line.slice(6) : "";
+	if (tag === "SYMLINK") return { kind: "error", message: `${path} is a symbolic link, not a regular file` };
+	if (tag === "NOTREG") return { kind: "error", message: `${path} is not a regular file` };
+	if (tag === "OUTSIDE") return { kind: "error", message: `${path} is outside the lane worktree` };
+	if (tag === "TOOLARGE") return { kind: "error", message: `${path} is too large to read` };
+	return {
+		kind: "error",
+		message: `${path} is unreadable on the host: ${redactThenClip(tag || result.stderr?.trim() || `exit ${result.code}`, 120)}`,
+	};
+}
+
+/**
  * The ssh argv for one `REMOTE_READ_PROGRAM` run. Every word is quoted: ssh joins argv with spaces, so an unquoted
  * program (one word with newlines and single quotes) would split and the remote shell would run its lines as
  * commands.

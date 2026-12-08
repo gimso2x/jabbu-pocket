@@ -105,6 +105,65 @@ describe("verifyRemoteFileEvidence", () => {
 			value: { file: "a.txt", sha256: sha256(bytes) },
 		});
 	});
+
+	test("a file past the 64 KiB read cap verifies through hashFile without being pulled", async () => {
+		const bytes = new Uint8Array(100_000).fill(7);
+		const pulled: string[] = [];
+		const reader: ProgressEvidenceReader = {
+			readBytes: async (path) => {
+				pulled.push(path);
+				throw new Error("must not pull a 100 KiB file through the 64 KiB read");
+			},
+			statFiles: async () => ({ ok: true, value: [{ size: bytes.length, mtimeMs: 0 }] }),
+			hashFile: async () => ({ ok: true, value: sha256(bytes) }),
+		};
+		expect(await verifyRemoteFileEvidence(WORKTREE, "logs/big.txt", reader)).toEqual({
+			ok: true,
+			value: { file: "logs/big.txt", sha256: sha256(bytes) },
+		});
+		expect(pulled).toEqual([]);
+	});
+
+	test("a symlinked evidence path is refused with the local twin's reason", async () => {
+		const path = join(WORKTREE, "linkdir", "secret.txt");
+		const reader: ProgressEvidenceReader = {
+			readBytes: async () => ({ ok: true, value: new Uint8Array() }),
+			statFiles: async () => ({ ok: true, value: [{ size: 7, mtimeMs: 0 }] }),
+			hashFile: async () => ({ ok: false, error: `${path} is a symbolic link, not a regular file` }),
+		};
+		expect(await verifyRemoteFileEvidence(WORKTREE, "linkdir/secret.txt", reader)).toEqual({
+			ok: false,
+			reason: "evidence.file is a symbolic link: linkdir/secret.txt",
+		});
+		const outside: ProgressEvidenceReader = {
+			readBytes: async () => ({ ok: true, value: new Uint8Array() }),
+			statFiles: async () => ({ ok: true, value: [{ size: 7, mtimeMs: 0 }] }),
+			hashFile: async () => ({ ok: false, error: `${path} is outside the lane worktree` }),
+		};
+		expect(await verifyRemoteFileEvidence(WORKTREE, "linkdir/secret.txt", outside)).toEqual({
+			ok: false,
+			reason: "evidence.file is outside the lane worktree: linkdir/secret.txt",
+		});
+	});
+
+	test("a missing file and a host hash failure are reasons, never a throw", async () => {
+		const missing: ProgressEvidenceReader = {
+			readBytes: async () => ({ ok: true, value: new Uint8Array() }),
+			hashFile: async () => ({ ok: true, value: undefined }),
+		};
+		expect(await verifyRemoteFileEvidence(WORKTREE, "gone.txt", missing)).toEqual({
+			ok: false,
+			reason: "evidence.file does not exist: gone.txt",
+		});
+		const failing: ProgressEvidenceReader = {
+			readBytes: async () => ({ ok: true, value: new Uint8Array() }),
+			hashFile: async () => ({ ok: false, error: "host unreachable: boom" }),
+		};
+		expect(await verifyRemoteFileEvidence(WORKTREE, "a.txt", failing)).toEqual({
+			ok: false,
+			reason: "evidence.file could not be read: host unreachable: boom",
+		});
+	});
 });
 
 describe("verifyProgressEvidence with a host reader", () => {
@@ -148,6 +207,10 @@ function remoteSeams(repo: string, files: Map<string, Uint8Array>): LaneRemoteLa
 		writeFile: async () => ({ ok: false, error: "read-only" }),
 		readFile: async () => ({ ok: true, value: undefined }),
 		readBytes: async (path: string) => ({ ok: true, value: files.get(path) }),
+		hashFile: async (path: string) => {
+			const bytes = files.get(path);
+			return bytes === undefined ? { ok: true, value: undefined } : { ok: true, value: sha256(bytes) };
+		},
 		statFiles: async (paths: readonly string[]) => ({
 			ok: true,
 			value: paths.map((path) => {
