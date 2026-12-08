@@ -1728,7 +1728,8 @@ export class OriginMailbox {
 	async #stopTurn(row: InboundRow, opRef: string): Promise<void> {
 		const { store, originKey, log, sentAt } = this.#deps;
 		// A stop read late (backfill after a reconnect) acts only on what was sent before it.
-		const sentAfterStop = sentAfterOf(sentAt, row.platformMessageId);
+		// Rows with no send time (web, lane steer, slash) fall back to ingest time — never the stop's own time.
+		const sentAfterStop = sentAfterOf(sentAt, row.platformMessageId, (id) => store.getInbound(id)?.createdAt);
 		const pendingIds = store.listInbound({ originKey, state: "pending" }).map((pending) => pending.platformMessageId);
 		const earlier = new Set(
 			pendingIds.slice(0, Math.max(pendingIds.indexOf(row.platformMessageId), 0)).filter((id) => !sentAfterStop(id)),
