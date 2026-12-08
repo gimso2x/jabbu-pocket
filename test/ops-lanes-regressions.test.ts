@@ -16,7 +16,6 @@ import { runBackup } from "../src/ops/backup";
 import { runRestore } from "../src/ops/restore";
 import { openStore } from "../src/store/db";
 import { makeHome } from "./helpers/bot-home";
-import { isRoot } from "./helpers/privileges";
 
 const cleanups: Array<() => void> = [];
 
@@ -161,11 +160,10 @@ describe("restore: pre-restore generations", () => {
 		expect(result.applied).toBe(true);
 	});
 
-	test.skipIf(isRoot)("an unreadable backups/ still fails the restore", async () => {
+	test("a backups path that cannot be listed (not a directory) still fails the restore", async () => {
 		const { home, source } = backupOutsideHome();
-		mkdirSync(join(home, "backups"), { mode: 0o700 });
-		chmodSync(join(home, "backups"), 0o000);
-		await expect(runRestore({ homeDir: home, source, yes: true, probeDaemon: noDaemon })).rejects.toThrow(/EACCES/);
+		writeFileSync(join(home, "backups"), "not a directory");
+		await expect(runRestore({ homeDir: home, source, yes: true, probeDaemon: noDaemon })).rejects.toThrow(/ENOTDIR/);
 	});
 });
 
