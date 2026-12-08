@@ -15,10 +15,10 @@ const headOf = (header: string): string => header.slice(0, header.search(/ —|\
 const BLOCK_HEADS: Array<[string, string]> = [
 	[headOf(INJECT_TARGET_HEAD), "inject 대상"],
 	[headOf(PEER_NOTICE_HEAD), "안내"],
-	[headOf(ROTATION_CONTEXT_HEADER), "회전 맥락"],
+	[headOf(ROTATION_CONTEXT_HEADER), "세션 전환 맥락"],
 	[headOf(THREAD_CONTEXT_HEADER), "스레드 맥락"],
 	[headOf(PURPOSE_HEADER), "용도"],
-	[headOf(RECALL_HEADER), "회상"],
+	[headOf(RECALL_HEADER), "기억 조회"],
 	[headOf(BOARD_NOTICE_HEAD), "게시판"],
 	[headOf(QUOTED_HEADER), "인용"],
 ];

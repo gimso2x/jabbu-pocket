@@ -67,7 +67,7 @@ export const TASK_WORK_STYLE = `.task-work { display: flex; flex-direction: colu
  */
 export const TASK_WORK_CLIENT = `const renderTaskWork = ${renderTaskWork.toString()};
 const taskWork = (() => {
-	const READ_ONLY = "개입은 웹 대화 인증이 필요합니다(디스코드로 가능)";
+	const READ_ONLY = "개입하려면 웹 대화 인증이 필요해요(디스코드에서도 가능해요)";
 	let head = null;
 	let work = null;
 	let lastHtml = "";
@@ -161,12 +161,12 @@ const taskWork = (() => {
 			answer = await response.json().catch(() => ({}));
 		} catch (error) {
 			console.error(error);
-			answer = { error: "연결에 실패했습니다. 다시 시도해 주세요." };
+			answer = { error: "연결하지 못했어요. 다시 시도해 주세요." };
 		}
 		if (work !== w) return;
 		w.busy = false;
 		if (status === 401 || status === 403 || (status === 404 && answer.error === "web_disabled")) w.writable = false;
-		w.note = answer.text || answer.error || "연결에 실패했습니다. 다시 시도해 주세요.";
+		w.note = answer.text || answer.error || "연결하지 못했어요. 다시 시도해 주세요.";
 		if (status === 200 && action === "followup") w.draft = "";
 		if (status === 200 && typeof answer.paused === "boolean" && lastHtml) {
 			known = { id: w.id, paused: answer.paused, at: Date.now() };

@@ -26,7 +26,7 @@ export const TRACE_CLIENT = `function traceController(host) {
 	bar.setAttribute("role", "group");
 	bar.setAttribute("aria-label", "보기 방식");
 	bar.hidden = true;
-	bar.innerHTML = '<button type="button" class="button is-ghost is-sm" data-trace-mode="waterfall">폭포</button><button type="button" class="button is-ghost is-sm" data-trace-mode="flow">흐름도</button>';
+	bar.innerHTML = '<button type="button" class="button is-ghost is-sm" data-trace-mode="waterfall">타임라인</button><button type="button" class="button is-ghost is-sm" data-trace-mode="flow">흐름도</button>';
 	const view = document.createElement("div");
 	host.replaceChildren(bar, view);
 	function setMode(next) {

@@ -18,7 +18,7 @@ export function monitorHealthBadges(m: HealthOf, badge: (t: string, tone: string
 	const out: string[] = [];
 	if (m.running) out.push(badge("실행 중", "is-info"));
 	if (m.failStreak > 0) out.push(badge(m.failStreak > 1 ? `연속 실패 ${m.failStreak}회` : "최근 실패", "is-danger"));
-	if (m.openIncidents > 0) out.push(badge(`사건 ${m.openIncidents}`, "is-danger"));
+	if (m.openIncidents > 0) out.push(badge(`인시던트 ${m.openIncidents}`, "is-danger"));
 	if (m.checkError != null) {
 		const e = m.checkError;
 		out.push(

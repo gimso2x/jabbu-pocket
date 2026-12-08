@@ -258,12 +258,12 @@ export function renderInboxPulse(
 	const closedBlock =
 		closedTasks.length === 0
 			? ""
-			: `<section class="pulse-sec" aria-label="최근 닫힘 TASK"><h2 class="col-head"><span>최근 닫힘 TASK</span><span class="count-chip">${closedTasks.length}</span></h2><div class="pulse-closed">${headClosed
+			: `<section class="pulse-sec" aria-label="최근 닫힌 TASK"><h2 class="col-head"><span>최근 닫힌 TASK</span><span class="count-chip">${closedTasks.length}</span></h2><div class="pulse-closed">${headClosed
 					.map(closedLine)
 					.join("")}${
 					tailClosed.length === 0
 						? ""
-						: `<details class="closed" id="closed"><summary>이전 닫힘 <span class="count-chip">${tailClosed.length}</span></summary>${tailClosed
+						: `<details class="closed" id="closed"><summary>이전 닫힌 항목 <span class="count-chip">${tailClosed.length}</span></summary>${tailClosed
 								.map(closedLine)
 								.join("")}</details>`
 				}</div></section>`;

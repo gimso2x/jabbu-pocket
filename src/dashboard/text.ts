@@ -72,7 +72,7 @@ export const JOB_LABELS: Record<Exclude<JobHealth, "ok"> | Exclude<JobState, "fa
 /** A monitor event stage's word and dot tone (list and panel). Shipped to the page like `TURN_LABELS`. */
 export const MONITOR_STAGES: Record<string, [string, string]> = {
 	delivered: ["전달", "is-ok"],
-	no_report: ["조용히 끝남", "is-quiet"],
+	no_report: ["보고 없음", "is-quiet"],
 	failed: ["실패", "is-fail"],
 	failed_no_retry: ["실패", "is-fail"],
 	admitted: ["대기", "is-run"],
@@ -141,7 +141,7 @@ export function gateText(name: string): { label: string; todo: string } {
 		origin_silent: [`받은 메시지가 ${span(limits.originSilentMs)} 넘게 대기`, "`jabbu-pocket status`로 대화 확인"],
 		deliveries_overdue: [`전달이 ${span(limits.deliveryOverdueMs)} 넘게 밀림`, "데몬 로그에서 전달 실패 사유 확인"],
 		deliveries_ambiguous_stuck: [
-			`모호 전달이 ${span(limits.ambiguousStuckMs)} 넘게 남음`,
+			`전달 불확실 항목이 ${span(limits.ambiguousStuckMs)} 넘게 남음`,
 			"`jabbu-pocket deliveries list`로 확인한 뒤 `ack` 또는 `resend`로 정리",
 		],
 		monitors_failed: [

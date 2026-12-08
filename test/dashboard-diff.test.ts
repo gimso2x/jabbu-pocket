@@ -291,7 +291,7 @@ describe("diff page", () => {
 		expect(html).toContain('<span class="diff-path">src/&lt;a&gt;.ts</span>');
 		expect(html).toContain('<span class="da">+new</span>');
 		expect(html).toContain('<span class="dd">-old</span>');
-		expect(html).toContain("잘림");
+		expect(html).toContain("생략했어요");
 		expect(renderDiffDetail("lane:x", { error: "no_claim" })).toContain("no_claim");
 		expect(renderDiffDetail("lane:x")).toContain("불러오는 중");
 	});

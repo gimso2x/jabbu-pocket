@@ -310,7 +310,7 @@ describe("cards whose since is unknown (0)", () => {
 		expect(own).not.toContain("is-next");
 		expect(cardHtml(html, "w2:hour")).toContain('<span class="card-time">1시간 전</span>');
 		const detail = renderDetailHead("w2:zero", zero, undefined, NOW);
-		expect(detail).toContain("이 상태가 된 시각 -");
+		expect(detail).toContain("상태 변경 시각 -");
 		expect(detail).not.toContain("방금");
 
 		const alone = renderDashboardMain(snapshotOf([]), boardOf([zero]), NOW);

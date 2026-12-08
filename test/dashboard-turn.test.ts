@@ -106,7 +106,7 @@ describe("turnOf: one group per fixed snapshot", () => {
 
 	test("PR 착지 중 review (land.state=active) → 진행 중", () => {
 		const turn = turnOf(lone(task("T-6", { status: "review", land: "active" })));
-		expect(turn).toMatchObject({ group: "working", word: "착지 중", mark: "spin" });
+		expect(turn).toMatchObject({ group: "working", word: "머지 중", mark: "spin" });
 	});
 
 	test("게이트 진행 중 review (gate=running) → 진행 중", () => {
@@ -119,7 +119,7 @@ describe("turnOf: one group per fixed snapshot", () => {
 				group: "mine",
 				mark: "!",
 				word: "결정 대기",
-				reason: "PR 착지 멈춤 · 오너 확인 필요",
+				reason: "PR 머지 멈춤 · 오너 확인 필요",
 			});
 		}
 	});
@@ -381,7 +381,7 @@ describe("taskTurnFields: the ledger values behind judge, land and gate", () => 
 		expect(turnOf(lone(task("T-20261126-08", { status: "review", ...blockedFields })))).toMatchObject({
 			group: "mine",
 			word: "결정 대기",
-			reason: "PR 착지 멈춤 · 오너 확인 필요",
+			reason: "PR 머지 멈춤 · 오너 확인 필요",
 		});
 		expect(
 			taskTurnFields(
