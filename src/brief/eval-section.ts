@@ -28,11 +28,11 @@ const pct = (rate: number): string => `${Math.round(rate * 100)}%`;
 const REPORT_NAME = /^\d{8}T\d{6}Z\.json$/;
 
 /**
- * `<홈>/evals/reports/`의 최신 보고서(스탬프 이름 사전순 최대)가 `since` 뒤에 끝났으면 시나리오별 항목을 낸다.
+ * `<홈>/evals/reports/`의 최신 보고서(스탬프 이름 사전순 최대)가 `[since, until]` 안에 끝났으면 시나리오별 항목을 낸다.
  * 스탬프 형식이 아닌 파일은 건너뛰고, 최신 보고서가 읽히지 않거나 형식이 다르면 그 앞의 보고서를
  * 차례로 시도한다. 디렉터리가 없거나 쓸 만한 보고서가 없으면 조용히 건너뛴다.
  */
-export function readEvalSection(homeDir: string, since: number): BriefItem[] {
+export function readEvalSection(homeDir: string, since: number, until: number): BriefItem[] {
 	const dir = join(homeDir, "evals", "reports");
 	let names: string[];
 	try {
@@ -51,7 +51,8 @@ export function readEvalSection(homeDir: string, since: number): BriefItem[] {
 		}
 		if (!isRecord(report) || report.version !== 1 || typeof report.finishedAt !== "string") continue;
 		const finishedAt = Date.parse(report.finishedAt);
-		if (!Number.isFinite(finishedAt) || finishedAt < since || !Array.isArray(report.scenarios)) continue;
+		if (!Number.isFinite(finishedAt) || finishedAt < since || finishedAt > until || !Array.isArray(report.scenarios))
+			continue;
 		if (!report.scenarios.every(isScenario)) continue;
 		return report.scenarios.map((scenario) => ({
 			text: `${scenario.id}: ${scenario.ok ? "통과" : "실패"} ${scenario.passed}/${scenario.runs} (통과율 ${pct(scenario.passRate)}, 기준 ${pct(scenario.threshold)})`,
