@@ -19,6 +19,7 @@ import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
 import { AgyPrintDriver, type AgyPrintDriverOptions } from "../src/omp/agy-print-driver";
 import { OmpDriverError, type OmpEvent, type OmpExitInfo, type OmpFinal } from "../src/omp/driver";
 import { agySettings } from "../src/tasks/worker-tier";
+import { until } from "./helpers/process-wait";
 
 const tempDirs: string[] = [];
 const FAKE_SCRIPT = join(import.meta.dir, "fixtures", "fake-agy-print-child.ts");
@@ -90,17 +91,6 @@ function nextFinal(driver: AgyPrintDriver): Promise<OmpFinal> {
 		resolve(final);
 	});
 	return promise;
-}
-
-/** A bounded hop-by-hop wait (one macrotask per hop, no fixed delay) until `ready` holds. */
-async function until(ready: () => boolean, what: string, hops = 2000): Promise<void> {
-	for (let hop = 0; hop < hops; hop += 1) {
-		if (ready()) return;
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	}
-	throw new Error(`never happened: ${what}`);
 }
 
 /** Prompts `text` and resolves with that turn's final (subscribed before the prompt goes out). */
