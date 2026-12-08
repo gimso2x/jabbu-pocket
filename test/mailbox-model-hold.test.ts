@@ -177,6 +177,16 @@ describe("sameModelBase", () => {
 		expect(sameModelBase("openai/gpt-5@openrouter", "openai/gpt-5@deepinfra")).toBe(false);
 	});
 
+	test("11. an @vendor route only the actual side names is ignored too; two different routes differ either way", () => {
+		expect(sameModelBase("openai/gpt-5", "openai/gpt-5@openrouter")).toBe(true);
+		expect(sameModelBase("openai/gpt-5", "openai/gpt-5@openrouter:high")).toBe(true);
+		expect(sameModelBase("openai/gpt-5", "openai/gpt-5@deepinfra")).toBe(true);
+		expect(sameModelBase("openai/gpt-5@openrouter", "openai/gpt-5@openrouter")).toBe(true);
+		expect(sameModelBase("openai/gpt-5@openrouter", "openai/gpt-5@deepinfra")).toBe(false);
+		expect(sameModelBase("openai/gpt-5@deepinfra", "openai/gpt-5@openrouter")).toBe(false);
+		expect(sameModelBase("openai/gpt-4", "openai/gpt-5@openrouter")).toBe(false);
+	});
+
 	test("11. colons inside a model id split like parseFallbackSelector: only a thinking level is a suffix", () => {
 		expect(sameModelBase("openrouter/deepseek/r1:free", "openrouter/deepseek/r1:free:high")).toBe(true);
 		expect(sameModelBase("openrouter/deepseek/r1:free:high", "openrouter/deepseek/r1:free")).toBe(true);
@@ -563,6 +573,41 @@ describe("OriginMailbox model hold", () => {
 			expect(holdWarnings()[0]?.text).toContain(OPUS);
 			expect(holdWarnings()[0]?.text).toContain(GLM);
 			expect(lines.some((line) => line.includes("event=refusal_fallback_restore_abandoned"))).toBe(true);
+		} finally {
+			await router.close();
+		}
+	});
+
+	test("7c. a routed fallback model matching the pin does not hold after its restore is abandoned", async () => {
+		pin(ORIGIN, "openai/gpt-5");
+		driverOptions = { models: ["openai/gpt-5", "openai/gpt-5@openrouter", GLM] };
+		const router = makeRouter();
+		try {
+			await router.route(msg("turn 1"));
+			const driver = drivers[0];
+			if (!driver) throw new Error("missing driver");
+			driver.failSetModels = 2;
+			fallbackEvent(driver, {
+				from: "openai/gpt-5:medium",
+				to: "openai/gpt-5@openrouter",
+				reason: "Request failed: Refusal (cyber)",
+			});
+			await settle(router, driver);
+
+			// Restore attempt 1 fails; the refusal fallback still explains the model, so the turn goes out.
+			await router.route(msg("turn 2"));
+			expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
+			expect(holdWarnings()).toEqual([]);
+			await settle(router, driver);
+
+			// Attempt 2 fails and is given up — but the child still runs the pinned model via its route, so no hold.
+			const third = msg("turn 3");
+			await router.route(third);
+			expect(promptCalls(driver)).toHaveLength(3);
+			expect(store.getInbound(third.platformMessageId)?.state).not.toBe("pending");
+			expect(holdWarnings()).toEqual([]);
+			expect(lines.some((line) => line.includes("event=refusal_fallback_restore_abandoned"))).toBe(true);
+			await settle(router, driver);
 		} finally {
 			await router.close();
 		}
