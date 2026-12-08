@@ -116,7 +116,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/main.ts`, `src/cli/` | 명령줄 진입점. 명령 모듈은 그 명령을 실행할 때 읽는다(§8 콜드 스타트). 사용법 줄은 잎 모듈 `usage.ts`에만 있어서 도움말이 명령 모듈을 읽지 않는다 | `src/cli/index.ts`, `help.ts`, `usage.ts` |
 | `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머를 묶고, 시작 시 복구·종료 시 drain. 대화별 호스트 도구 선택, 드라이버 팩토리 | `daemon.ts`, `recovery.ts`, `daemon-sink.ts`, `daemon-host-tools.ts`, `bot-driver.ts` |
 | `src/core/` | 대화 하나의 직렬 액터(`OriginMailbox`)와 origin 라우팅, 채팅 명령, 세션 epoch, 턴 글 조립, 회상, 자식 프로세스 트리 종료, 공용 파일 감시 | `mailbox.ts`, `origin.ts`, `mailbox-sending.ts`, `recall.ts`, `terminate-tree.ts`, `file-watch.ts` |
-| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다 | `driver.ts`(`OmpSessionDriver`), `rpc-client.ts`, `rpc-driver.ts`, `ssh-rpc-spawn.ts`(원격 레인 ssh 트랜스포트), `agy-driver.ts`, `agy-fallback-driver.ts` |
+| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다 | `driver.ts`(`OmpSessionDriver`), `rpc-client.ts`, `rpc-child.ts`(자식 프로세스·종료 보고), `rpc-driver.ts`, `ssh-rpc-spawn.ts`(원격 레인 ssh 트랜스포트), `agy-driver.ts`, `agy-fallback-driver.ts` |
 | `src/channel/` | 플랫폼과 무관한 어댑터 계약과 공용 전달 펌프 | `adapter.ts`(`ChannelAdapter`), `port.ts`(`ChannelPort`), `types.ts`(`CoreSink`), `pump.ts` |
 | `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필), 포럼 글 레인(포럼 판정·태그 선택·글 열기) | `adapter.ts`, `forum-post.ts`, `forum-tags.ts` |
 | `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 | `db.ts`, `transitions.ts`, `schema-version.ts` |
