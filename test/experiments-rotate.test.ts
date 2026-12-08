@@ -225,6 +225,41 @@ describe("rotateExperiments", () => {
 		expect(splitExperiments(readFileSync(archive, "utf8")).entries).toHaveLength(1);
 	});
 
+	test("on `conflict` the result reports the actual current size, still over the cap", () => {
+		const original = `${HEAD}${entry("20261001-01", "효과(2026-10-05)", 300)}`;
+		writeFileSync(path, original);
+		const appended = "- 늦게 붙은 줄\n";
+		const result = rotate({ beforeSwap: () => appendFileSync(path, appended) });
+		expect(result.status).toBe("conflict");
+		expect(result.keptBytes).toBe(Buffer.byteLength(`${original}${appended}`));
+		expect(result.overCap).toBe(true);
+	});
+
+	test("a same-size rewrite with the mtime forged back still aborts: the check compares content", () => {
+		const original = `${HEAD}${entry("20261001-01", "효과(2026-10-05)", 300)}`;
+		writeFileSync(path, original);
+		const before = statSync(path);
+		const rewritten = original.replace("본문", "내용");
+		expect(Buffer.byteLength(rewritten)).toBe(Buffer.byteLength(original));
+		const result = rotate({
+			beforeSwap: () => {
+				writeFileSync(path, rewritten);
+				utimesSync(path, before.atime, before.mtime);
+			},
+		});
+		expect(result.status).toBe("conflict");
+		expect(readFileSync(path, "utf8")).toBe(rewritten);
+	});
+
+	test("a line appended between the check and the rename is restored onto the new ledger", () => {
+		writeFileSync(path, `${HEAD}${entry("20261001-01", "효과(2026-10-05)", 300)}`);
+		const appended = "- 늦게 붙은 줄\n";
+		const result = rotate({ afterCheck: () => appendFileSync(path, appended) });
+		expect(result).toMatchObject({ status: "rotated", moved: 1 });
+		expect(readFileSync(path, "utf8")).toBe(`${HEAD}${appended}`);
+		expect(readFileSync(archive, "utf8")).toContain("## E-20261001-01");
+	});
+
 	test("a line appended during the swap aborts it: ledger keeps the append, no temp file, `conflict`", () => {
 		writeFileSync(path, `${HEAD}${entry("20261001-01", "효과(2026-10-05)", 300)}`);
 		const appended = "- 늦게 붙은 줄\n";
