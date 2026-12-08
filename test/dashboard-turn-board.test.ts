@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BOOT_CLIENT } from "../src/dashboard/boot-client";
 import { buildUrlState, parseUrlState } from "../src/dashboard/client-ui-helpers";
 import { renderConversation, renderItemDetail } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
@@ -577,6 +578,20 @@ describe("conversation renderer", () => {
 		expect(running).toContain('<span class="badge is-info">진행 중</span>');
 		expect(running).not.toContain(">완료<");
 		expect(renderConversation(HERDR_BODY, "omp", renderMarkdown, NOW)).toBe(HERDR_HTML);
+	});
+
+	test("a failed older-page read keeps the read turns: only the first read wipes, the retry stays (r67 F2)", () => {
+		// The renderer puts the retry affordance on the page (the button the client disables while it reads).
+		expect(HERDR_HTML).toContain('<button class="more" type="button" data-before="c1">이전 대화 더 보기</button>');
+		// boot() has no DOM harness in-repo (it needs a real browser), so the shipped failure path is pinned by
+		// its shape, the same way the fetch-timeout test pins its call sites: an older-page failure must not
+		// replace the read turns with one line — it re-enables the button and toasts, and only the first read
+		// wipes the conversation.
+		expect(BOOT_CLIENT).toContain('if (mode === "first") note(conv, failed);');
+		expect(BOOT_CLIENT).toContain('const more = conv.querySelector("[data-before]");');
+		expect(BOOT_CLIENT).toContain("if (more) more.disabled = false;");
+		expect(BOOT_CLIENT).toContain("showToast(failed);");
+		expect(BOOT_CLIENT).not.toContain('if (mode !== "refresh") note(conv, failed);');
 	});
 });
 
