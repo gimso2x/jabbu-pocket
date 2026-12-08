@@ -23,6 +23,22 @@ export function sshPromptTooLong(prompt: string): string | undefined {
 		: undefined;
 }
 
+/** One argv element tops out at 128 KiB (Linux MAX_ARG_STRLEN): a longer task makes the spawn throw E2BIG. */
+export const MAX_LOCAL_ARG_BYTES = 128 * 1024;
+
+/** The local single-arg refusal when a task tops the kernel's one-argv-element cap; else undefined. */
+export function localPromptTooLong(prompt: string): string | undefined {
+	const bytes = Buffer.byteLength(prompt);
+	return bytes > MAX_LOCAL_ARG_BYTES
+		? `task too long for a single argument (${bytes} bytes, limit ${MAX_LOCAL_ARG_BYTES})`
+		: undefined;
+}
+
+/** The prompt-too-long refusal for a herdr prompt: the ssh budget over ssh, the single-arg cap locally. */
+export function herdrPromptTooLong(prompt: string, host: string | null): string | undefined {
+	return host === null ? localPromptTooLong(prompt) : sshPromptTooLong(prompt);
+}
+
 /** The herdr call options of a task's host: a dispatch host's ssh target and herdr binary, the local ones otherwise. */
 export function herdrOptionsFor(deps: TaskDispatchDeps, entry: HostEntry | undefined): HerdrRunnerOptions {
 	return {
@@ -48,13 +64,17 @@ export async function startHerdrAgent(
 	const agy = agyModelOf(row.workerModel);
 	const floors = buildWorkerFloorsPrompt(deps.secretsDir, row, deps.promptLanguage);
 	const task = `${floors}\n\n${prompt}`;
-	// A remote start is refused by `herdrRemoteStart` once the quoted task tops MAX_TASK_BYTES, but the floors
-	// are what push a bare prompt over it — validation (`taskTextProblem`) only measures the bare prompt, so
-	// refuse here, before any ssh round-trip, naming the floors overhead instead of failing deep in the start.
-	if (entry !== undefined && sshPromptTooLong(task) !== undefined) {
+	// A start is refused once the task tops its budget — quoted over ssh (`herdrRemoteStart`), one raw argv
+	// element locally (`herdr agent prompt <name> <task>`, 128 KiB) — but the floors are what push a bare
+	// prompt over it: validation (`taskTextProblem`) only measures the bare prompt, so refuse here, before any
+	// workspace is created, naming the floors overhead instead of failing deep in the start.
+	const tooLong = entry === undefined ? localPromptTooLong(task) : sshPromptTooLong(task);
+	if (tooLong !== undefined) {
+		const limit =
+			entry === undefined ? `로컬 한 인자 상한 ${MAX_LOCAL_ARG_BYTES}바이트` : `ssh 상한 ${MAX_TASK_BYTES}바이트`;
 		return {
 			ok: false,
-			error: `task가 너무 깁니다(지시문 ${Buffer.byteLength(prompt)}바이트 + 워커 안내 ${Buffer.byteLength(`${floors}\n\n`)}바이트, ssh 상한 ${MAX_TASK_BYTES}바이트). 지시문을 줄이거나 파일로 저장하고 경로를 넘기세요`,
+			error: `task가 너무 깁니다(지시문 ${Buffer.byteLength(prompt)}바이트 + 워커 안내 ${Buffer.byteLength(`${floors}\n\n`)}바이트, ${limit}). 지시문을 줄이거나 파일로 저장하고 경로를 넘기세요`,
 		};
 	}
 	// The model fixed at registration, on a start and on every restart by resume alike.
