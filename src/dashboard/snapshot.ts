@@ -335,7 +335,6 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 		void startRemotePeerHealth(deps.peers ?? [], { run, now: () => now });
 		const remote = ledgerRemote(config?.dispatchHosts, deps.run);
 		const costLedger = deps.usageLimits === true ? readCostLedger(deps.homeDir, deps.now, timezone, remote) : undefined;
-
 		const targets = herdrTargets(config);
 		// Run on first use only: with a live board and no open TASK on a host, that host's `herdr agent list` is not needed.
 		const listings = new Map<string, Promise<HerdrListing>>();

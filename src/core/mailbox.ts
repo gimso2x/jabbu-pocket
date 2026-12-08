@@ -97,14 +97,7 @@ import {
 	shouldResetStallOnRelease,
 	stallPhaseOf,
 } from "./mailbox-stall";
-import {
-	abortForStop,
-	earlierPendingIds,
-	lateNewScope,
-	newEpochKeeping,
-	sentAfterOf,
-	settleStaleNew,
-} from "./mailbox-stop";
+import { abortForStop, lateNewScope, newEpochKeeping, settleStaleNew, stopScopeOf } from "./mailbox-stop";
 import {
 	OWN_ANSWER_LINE,
 	ownerThreadRootBlock,
@@ -944,22 +937,19 @@ export class OriginMailbox {
 			const context = row.peerUserId === null ? await this.#threadContextBlock(row) : null;
 			// The fetch awaited: the turn may have ended meanwhile, and steering an idle child would start a run.
 			if (this.#turn !== turn || !this.#driver) return this.#dispatch(row, text);
-			// Written before the turn's last answer reached the owner (still pending, or its interim delivery came after
-			// the row): the model is told the answer already went out. No time window — a row written after the delivery
-			// (a quick "취소해" right after reading it) is steered as is.
+			// Written before the turn's last answer reached the owner (pending, or interim delivery after the row): the model is
+			// told the answer went out. No time window — a row written after the delivery is steered as is.
 			const beforeAnswerSeen =
 				row.peerUserId === null &&
 				(turn.pendingAnswer !== undefined ||
 					(turn.lastInterimDeliveredAt !== undefined && row.createdAt < turn.lastInterimDeliveredAt));
 			const blocks = injectTargetBlocks(originKey, text, beforeAnswerSeen && STEER_BEFORE_ANSWER_SEEN_NOTE, context);
 			// Busy: steer ONLY while a turn runs (real omp starts a run when steered while idle). Each await below may see
-			// the turn end: a turn already settled is re-dispatched like above; a final that arrived but still waits on
-			// the actor's chain leaves the row pending for the drain that `#onFinal` runs.
+			// the turn end: a settled turn is re-dispatched like above; a final still on the actor's chain leaves the row pending.
 			const driver = this.#driver;
 			const ended = (): "settled" | "final" | undefined =>
 				this.#turn !== turn || this.#driver !== driver ? "settled" : turn.finalArrived ? "final" : undefined;
-			// Before the steer nothing was sent, so a throw or an ended turn leaves the row pending (safe to retry). From
-			// the steer on the child may have read it: such a row is parked as `uncertain` and never prompted again.
+			// Before the steer nothing was sent: a throw or ended turn leaves the row pending (safe to retry). From the steer on it is parked `uncertain`.
 			let entryCursor: string | null;
 			try {
 				entryCursor = await driver.leafId();
@@ -1730,9 +1720,8 @@ export class OriginMailbox {
 		// A stop read late (backfill after a reconnect) acts only on what was sent before it.
 		// Rows with no send time (web, lane steer, slash) fall back to ingest time — never the stop's own time.
 		const createdAtOf = (id: string): number | undefined => store.getInbound(id)?.createdAt;
-		const sentAfterStop = sentAfterOf(sentAt, row.platformMessageId, createdAtOf);
 		const pendingIds = store.listInbound({ originKey, state: "pending" }).map((pending) => pending.platformMessageId);
-		const earlier = earlierPendingIds(sentAt, pendingIds, row.platformMessageId, createdAtOf);
+		const { sentAfterStop, earlier } = stopScopeOf(sentAt, pendingIds, row.platformMessageId, createdAtOf);
 		const cancelled = waitingRows(this.#host).filter((waiting) => earlier.has(waiting.row.platformMessageId));
 		// Mark first so a failing command never leaves its text pending; a row another writer took first is not marked twice.
 		if (store.claimDispatched(row.platformMessageId, { opRef, entryCursor: null }) === undefined) return;

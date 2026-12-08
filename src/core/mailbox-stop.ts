@@ -61,7 +61,7 @@ export function sentAfterOf(
  * (a row sent before the stop but recorded after it — a slow attachment download, a drain-held row — still counts),
  * else the rows recorded before the stop.
  */
-export function earlierPendingIds(
+function earlierPendingIds(
 	sentAt: MailboxDeps["sentAt"],
 	pendingIds: readonly string[],
 	stopId: string,
@@ -72,6 +72,19 @@ export function earlierPendingIds(
 	}
 	const sentAfterStop = sentAfterOf(sentAt, stopId, createdAtOf);
 	return new Set(pendingIds.filter((id) => id !== stopId && !sentAfterStop(id)));
+}
+
+/** What a late-read `!stop` acts on: the rows sent after it (spared) and the earlier pending ids it cancels. */
+export function stopScopeOf(
+	sentAt: MailboxDeps["sentAt"],
+	pendingIds: readonly string[],
+	stopId: string,
+	createdAtOf?: (platformMessageId: string) => number | undefined,
+): { sentAfterStop: (platformMessageId: string) => boolean; earlier: Set<string> } {
+	return {
+		sentAfterStop: sentAfterOf(sentAt, stopId, createdAtOf),
+		earlier: earlierPendingIds(sentAt, pendingIds, stopId, createdAtOf),
+	};
 }
 
 /** Aborts the running turn; a failed abort stops the child. `droppedSteers` = steers the model never saw. */

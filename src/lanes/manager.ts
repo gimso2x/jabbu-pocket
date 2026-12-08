@@ -63,6 +63,7 @@ import {
 	receiptStaleOf,
 } from "./land";
 import { LandProbeCache } from "./land-outside";
+import { confirmLaneForce } from "./lane-force";
 import type { LaneTree } from "./lane-tree";
 import { laneHeadOf, makeLaneWorktree } from "./lane-worktree";
 import {
@@ -92,7 +93,6 @@ import {
 import { failLaneLaunch } from "./manager-fail-launch";
 import {
 	cleanupStartLeftovers,
-	confirmLaneForce,
 	type GitRunner,
 	hostOpsOfLane,
 	isUnknownHostError,

@@ -500,10 +500,8 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 	/** The bar's Discord link follows the open conversation, flow step, TASK, or card's TASK, on every tab. */
 	function syncReplyLink() {
 		const thread = threadOpen() ? threadOf(open.id) : undefined;
-		const chain =
-			!thread && open && (open.kind === "task" || open.kind === "card" || (open.kind === "item" && ui.view === "flow"))
-				? chainOf(open.kind === "card" ? cardOf(open.id)?.taskId : open.id)
-				: undefined;
+		const flowOpen = open && (open.kind === "task" || open.kind === "card" || (open.kind === "item" && ui.view === "flow"));
+		const chain = !thread && flowOpen ? chainOf(open.kind === "card" ? cardOf(open.id)?.taskId : open.id) : undefined;
 		const link = document.getElementById("detail-discord");
 		if (!link) return;
 		const href = thread && snapshot ? discordThreadHref(snapshot.discordGuild, thread.originKey, thread.threadRef) : chain ? chain.discordHref : "";
@@ -628,9 +626,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 			else if (mode === "first" || nearEnd) detail.scrollTop = detail.scrollHeight;
 		} catch (error) {
 			if (mine !== generation) return;
-			const line =
-				error?.cause === "remote_session" ? "원격 레인의 세션 파일을 찾지 못했어요" : "대화를 읽지 못했어요. 다시 시도해 주세요";
-			const failed = failedLine(error, line);
+			const failed = failedLine(error, error?.cause === "remote_session" ? "원격 레인의 세션 파일을 찾지 못했어요" : "대화를 읽지 못했어요. 다시 시도해 주세요");
 			if (mode === "first") note(conv, failed);
 			else if (mode === "older") {
 				// The read turns stay: only the button is re-enabled for a retry, and the failure is a toast.

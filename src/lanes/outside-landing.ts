@@ -1,7 +1,6 @@
 import { cutCodePointSafe } from "../channel/text";
 import type { TaskHostOps } from "../tasks/host";
-import { CLAIM_SHA, pushedOutside } from "./land";
-import { type LandProbeCache, probeLandedOutside } from "./land-outside";
+import { CLAIM_SHA, type LandProbeCache, probeLandedOutside, pushedOutside } from "./land-outside";
 import { closeLaneTreeGone, type LaneTree, leftoverCleanup } from "./lane-tree";
 import { laneLeftOfLane } from "./manager-host";
 import { archiveForumPost } from "./manager-thread-io";

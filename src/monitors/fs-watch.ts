@@ -254,10 +254,8 @@ export class WatchSet {
 		entry.retryAt = this.#o.monoNow() + WATCH_RETRY_MS;
 		if (message !== entry.lastError) this.#o.log.warn("monitor_watch_error", { monitor: id, error: message });
 		entry.lastError = message;
-		// The ledger write must not throw out of the error path: #fail runs inside the tracked watch start, and a
-		// rejection there is unhandled, which the daemon's fatal handler turns into a process exit (one failing
-		// watch would take the daemon down). A store fault (SQLITE_BUSY past busy_timeout, SQLITE_FULL, a closed
-		// DB) is logged and the 60 s retry above still stands.
+		// The ledger write must not throw out of #fail (an unhandled rejection exits the daemon): a store fault is
+		// logged and the 60 s retry above still stands.
 		try {
 			this.#o.store.monitors.recordCheckError(id, message);
 		} catch (error) {
@@ -302,8 +300,7 @@ export class WatchSet {
 				}
 				let restoredCapped = false;
 				if (!entry.restored) {
-					// The greatest slot, not the whole slot history: slot rows are never pruned, so
-					// reading them all on every (re)start grows with the monitor's age for one value.
+					// The greatest slot only: slot rows are never pruned, so reading them all grows with age.
 					const since = Math.max(cursorAt, store.monitors.maxSlotAt(id));
 					const restored = await (watch.restoreScan ?? scanModifiedSince)(root, since, watch.protectedPaths());
 					if (!current()) return handle.close();
@@ -315,9 +312,7 @@ export class WatchSet {
 						if (restored.paths.length === 0)
 							this.#o.log.warn("monitor_watch_restore_capped", { monitor: id, limit: WATCH_RESTORE_MAX_ENTRIES });
 					}
-					// A capped scan leaves `restored` unset: the next (re)start scans again, so a tree
-					// that shrank below the cap is fully restored then. One scan per start, as a failed
-					// first start already re-scans on retry — no re-scan loop within a run.
+					// A capped scan leaves `restored` unset: the next (re)start scans again (one scan per start).
 					restoredCapped = restored.capped;
 				}
 				if (!current()) return handle.close();

@@ -161,9 +161,7 @@ export class MonitorScheduler {
 	}
 
 	#track(task: Promise<void>): void {
-		// Defence in depth for the same fatal path: a tracked task that rejects anyway (a store write in an error
-		// path, a throw from the dispatch routing) is logged here, never an unhandled rejection — the daemon's
-		// fatal handler would exit the process for one monitor's failure.
+		// Defence in depth: a tracked task that rejects anyway is logged here, never an unhandled rejection.
 		const tracked = task
 			.finally(() => this.#background.delete(tracked))
 			.catch((error: unknown) => {
@@ -268,11 +266,9 @@ export class MonitorScheduler {
 			this.#heldAt.add(monitor.id);
 			return;
 		}
-		// A freeze lifted while the daemon was down leaves no in-memory hold record; the lift stamp is the durable
-		// evidence. A slot that came due during the freeze effectively came due at the lift, so the catch-up age runs
-		// from there, but only for a day after the lift. A slot stale from before the freeze started was never held by
-		// it, so the grace needs the freeze's start stamp too; when that is missing (e.g. an unreadable FROZEN was
-		// lifted) the grace cannot be proven and does not apply.
+		// A freeze lifted while the daemon was down leaves no in-memory hold; the lift stamp is the durable evidence. A
+		// slot due during the freeze came due at the lift, so the catch-up age runs from there (a day at most). A slot
+		// stale from before the freeze was never held by it, so the grace also needs the freeze's start stamp.
 		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !this.#heldAt.has(monitor.id);
 		const unfrozenAt = stale ? readUnfrozenAt(this.#deps.homeDir) : undefined;
 		const frozenSince = unfrozenAt === undefined ? undefined : readUnfrozenFrom(this.#deps.homeDir);
@@ -312,12 +308,9 @@ export class MonitorScheduler {
 						homeDir: this.#deps.homeDir,
 						signal: controller.signal,
 					});
-					// Killed by shutdown (ours, or a signal to the whole unit): no claim — the next tick
-					// re-runs the check. Without this a check that finishes during the drain still claims.
-					// The cursor moved before the run, so it is restored here (CAS on this run's start time):
-					// otherwise the interval gate would refuse the re-run until a full interval elapsed. A
-					// crash mid-check never reaches this line, so the moved cursor stays behind and no
-					// immediate rerun happens, as the pre-run comment wants.
+					// Killed by shutdown (ours, or a signal to the whole unit): no claim — the next tick re-runs the check.
+					// The cursor moved before the run, so it is restored here (CAS on this run's start time), else the
+					// interval gate would refuse the re-run for a full interval. A crash mid-check never reaches this line.
 					if (result.aborted === true || this.#stopping) {
 						store.monitors.setCursor(monitor.id, monitor.cursorAt, now);
 						log.info("monitor_script_aborted", { monitor: monitor.id, exit: result.exitCode });
@@ -338,10 +331,8 @@ export class MonitorScheduler {
 						...(result.fired ? { hash: result.outputHash } : {}),
 						...(suppressReason === undefined ? {} : { suppressReason }),
 					});
-					// An unchanged, quiet check is the steady state; logging it every interval only adds noise. A met check
-					// counts as fired only when it claimed an event, so a steady edge-met check stays quiet while a
-					// `fire: "every"` one still logs. `lastScriptState` is the tick-time snapshot, i.e. the state before
-					// this check, because the claim above already moved it.
+					// An unchanged, quiet check is the steady state, not logged. A met check counts as fired only when it
+					// claimed an event; `lastScriptState` is the tick-time snapshot (the claim above already moved it).
 					const logIt =
 						(result.fired && claim !== undefined) ||
 						outcome !== monitor.lastScriptState ||

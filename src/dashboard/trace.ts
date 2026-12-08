@@ -126,9 +126,7 @@ export type TurnTrace =
 	  }
 	| { ok: false; error: TraceError };
 
-/**
- * The turn's root span over its transcript's spans and the workers it delegated to.
- */
+/** The turn's root span over its transcript's spans and the workers it delegated to. */
 function turnRoot(main: Transcript, live: boolean, failed: boolean, workers: TraceSpan[] = []): TraceSpan {
 	// The session goes on past the turn (memory notes, the next request): a finished turn ends with its last span
 	// (or its latest worker's end, when that runs longer).
@@ -535,9 +533,8 @@ export function readTurnTrace(homeDir: string, inboundId: number, now: number, w
 		const turn = locateTurn(db, inboundId);
 		if (!turn.ok) return turn;
 		const { startedAt, to } = turn;
-		// `uncertain` is live too: the delivery result is unknown (parked, never replayed), so the turn may still be
-		// running — like the turn board, which counts it open. A parked steer sharing the turn's op_ref must not
-		// freeze this trace as done while omp may still be working on it.
+		// `uncertain` is live too: its delivery result is unknown (parked, never replayed), so the turn may still be
+		// running — like the turn board. A parked steer sharing the turn's op_ref must not freeze this trace as done.
 		const turnLive = turn.state === "dispatched" || turn.state === "uncertain";
 		// The live poll re-reads this every few seconds: trace from the tail reaching back to the dispatch.
 		const tail = readOrGone(() => readTailJsonlRecordsSince(turn.file, startedAt));

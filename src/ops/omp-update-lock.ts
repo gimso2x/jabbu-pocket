@@ -1,13 +1,22 @@
 import { readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeExclusiveNoFollow } from "../atomic-write";
-import { pidAlive } from "../daemon/lock";
 
 /** `<home>/omp-update.lock`: the pid + start of the `omp update` holding the snapshot→swap→trial→rollback sequence. */
 export const OMP_UPDATE_LOCK = "omp-update.lock";
 
 /** A lock whose owner is gone (or whose content is unreadable and old) may be taken over after this long. */
 const LOCK_STALE_MS = 3_600_000;
+
+/** Whether `pid` is a live process (`EPERM` means alive but owned by someone else; `ESRCH` means gone). */
+const pidAlive = (pid: number): boolean => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return error instanceof Error && (error as NodeJS.ErrnoException).code !== "ESRCH";
+	}
+};
 
 const lockPath = (homeDir: string): string => join(homeDir, OMP_UPDATE_LOCK);
 

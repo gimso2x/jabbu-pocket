@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import type { ConversationContext } from "../channel/port";
-import type { RemoteSessionTarget } from "../dispatch/omp-remote-read";
 import { isTaskOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
@@ -201,12 +200,10 @@ export interface MailboxDeps {
 	/** Thread readers per platform, for the context a peer request or an owner's first reply to a bot post needs; a platform without one (or no map) gets none. */
 	threadSource?: ReadonlyMap<ChatPlatform, ThreadSource>;
 	log: Logger;
-	/** Remote lane target (`sessionFile` is a host path): turn cost and the ledger sum it over ssh; absent = local. */
-	remoteSessionTarget?: (originKey: string) => RemoteSessionTarget | undefined;
+	remoteSessionTarget?: (originKey: string) => import("../dispatch/omp-remote-read").RemoteSessionTarget | undefined; // sessionFile is a host path; cost summed over ssh
 	/** Session directory for an origin epoch; epoch 1 is used when the origin is first created. */
 	sessionDirFor: (originKey: string, epoch: number) => string;
-	/** Saved sessions of a remote lane's origin dir, newest first (`undefined` = list locally instead). */
-	remoteSavedSessions?: (originKey: string) => Promise<import("./sessions").SavedSession[] | undefined>;
+	remoteSavedSessions?: (originKey: string) => Promise<import("./sessions").SavedSession[] | undefined>; // newest first
 	/** Config default model (`provider/id`); fallback when a restored session's model no longer exists. */
 	defaultModel?: string;
 	/** Config default thinking level; restored after a refusal fallback when the origin sets none. */
@@ -241,8 +238,7 @@ export interface MailboxDeps {
 	onColdResumeRotated?: (info: ColdCacheInfo) => void;
 	/** A lane's session file reached `SESSION_ROTATE_MAX_BYTES` (lanes never rotate); once per session file per process. */
 	onLargeLaneSession?: (info: { originKey: string; threadRef: string; sessionBytes: number }) => void;
-	/** Remote lane session size (`remoteLaneSessionSizeOf`): the driver-reported file, stat on its host — size only. Absent: no remote warning. */
-	remoteLaneSessionSize?: (originKey: string) => Promise<{ file: string; bytes: number } | undefined>;
+	remoteLaneSessionSize?: (originKey: string) => Promise<{ file: string; bytes: number } | undefined>; // stat on the host
 	/** True while a restart drain runs: messages are recorded `pending` only — no new turn, no steer, no command. */
 	isDraining?: () => boolean;
 	/** True while held (paused lane): pending rows wait until resumed (`!` commands still run). */
@@ -359,10 +355,7 @@ export const RECENT_TOOLS = 3;
 /** Owner messages steered into one turn at most (later ones wait); follows dinobot-labs/dinobot fc54718 (설계 참고, 코드 미복사). */
 export const MAX_STEERS = 4;
 
-/**
- * To-do summary of the omp to-do list tool's result (`details: {op, phases}`); undefined for `view` reads,
- * errors and shapes it does not know.
- */
+/** To-do summary of the omp to-do list tool's result (`details: {op, phases}`); undefined for `view` reads, errors and shapes it does not know. */
 export function todoProgress(result: unknown): TurnProgress["todo"] | undefined {
 	if (typeof result !== "object" || result === null || !("details" in result)) return undefined;
 	const details = result.details;
@@ -434,10 +427,7 @@ export interface ActiveTurn {
 	subAgentSessionFile: string | undefined;
 	/** The turn reached `turnUsd` and its thread got the warning: once per turn. */
 	costSoftSent: boolean;
-	/**
-	 * Set when the turn was aborted at 3x `turnUsd`: its own `aborted` final settles the turn with this reason
-	 * (`cost_cap: …`) and no failure count. No second abort.
-	 */
+	/** Set when the turn was aborted at 3x `turnUsd`: its own `aborted` final settles the turn with this reason (`cost_cap: …`) and no failure count. No second abort. */
 	costStopReason: string | undefined;
 	/** The turn's spend is already in `usage_daily` (`#recordDailyCost`): a turn is charged once, by its final or its exit. */
 	costRecorded: boolean;
@@ -538,6 +528,11 @@ export interface PauseCheck {
 	settled: boolean;
 }
 
+export type RouterMailboxDeps = Pick<
+	MailboxDeps,
+	"promptLanguage" | "sentAt" | "remoteLaneSessionSize" | "remoteSavedSessions" | "remoteSessionTarget"
+>;
+
 /**
  * What the moved mailbox parts (`mailbox-cost.ts`, `mailbox-commands.ts`) read and call on the
  * `OriginMailbox` that owns them; every accessor reads the mailbox's live field, so no state is copied.
@@ -556,8 +551,7 @@ export interface MailboxHost {
 	frozenHold(row: InboundRow): boolean;
 	/** `/queue retry`: the command's end runs a drain so the row it made pending goes out. */
 	requestRedrain(): void;
-	/** `!model <x>` applied a model (the `setModel` return): the mailbox records it as the child's actual model. */
-	noteModelApplied?(model: string): void;
+	noteModelApplied?(model: string): void; // `!model <x>` applied this model (the `setModel` return)
 	/** Reason queued turns are held by a provider quota limit; absent when open. */
 	quotaHoldReason(): string | undefined;
 	/** This origin's provider concurrency-cap wait line (`/queue-jabbu`); absent when not waiting. */

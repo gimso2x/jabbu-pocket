@@ -28,8 +28,7 @@ import {
 import type { LanePrLand, PrLandOutcome, PrStep } from "./pr-land-types";
 import { ghApiOf } from "./pr-watch";
 
-/** Own-repository landing: leak check, push, PR, pinned squash merge after CI, local base sync, cleanup.
- * Injected git/gh steps persist via deps.save and resume after interruption without duplicate pushes, PRs or merges. */
+/** Own-repository landing: leak check, push, PR, pinned squash merge after CI, base sync, cleanup; steps persist via deps.save and resume without duplicates. */
 export const BOUNCES_MAX = 3;
 /** Consecutive PR/CI read failures while polling before the landing is held. */
 const READ_FAILS_MAX = 3;
@@ -61,8 +60,7 @@ export const isPollStep = (prLand: LanePrLand | undefined): boolean => POLL_STEP
 /** Gate: re-run checks on this commit, a clean worktree at the claim, the base not ahead, the leak check. */
 async function gate(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { input, deps } = run;
-	// No recorded checks (`meta.checks` is only written when `[check:]` requests ran): the lane has no acceptance
-	// checks to re-run, so there is nothing to gate on — as in the direct landing, which has no such gate.
+	// No recorded checks (`meta.checks` is only written when `[check:]` requests ran): nothing to re-run or gate on.
 	if (input.checksHead !== undefined && input.checksHead !== input.sha)
 		return blocked("재실행 검사가 이 커밋에서 돌지 않았습니다 — 레인이 다시 완료를 주장해야 합니다.");
 	const drift = await (deps.worktree === undefined
@@ -143,8 +141,7 @@ async function ensurePr(run: PrRun): Promise<void> {
 		"--json",
 		"number,url,headRefOid,headRepositoryOwner,baseRefName,isDraft",
 	]);
-	// `--head` matches the branch name across forks too: adopt only this repository's own PR whose head is the
-	// pushed commit — a foreign PR of the same name would wedge the landing in `held` ("PR head가 바뀜") forever.
+	// `--head` matches across forks too: adopt only this repository's own PR at the pushed commit (a foreign PR wedges `held`).
 	const pushed = run.state.pushedSha ?? input.sha;
 	const slugOwner = slug.split("/")[0] ?? "";
 	const open = (Array.isArray(listed) ? listed : []).find((entry) => {
@@ -196,8 +193,7 @@ export async function openPrLanding(input: PrLandInput, deps: PrLandDeps): Promi
 
 /** Which jobs failed, by stable identity: the name and conclusion. A GitHub check-run id is per run, so it must not be part of the signature — every re-run would look like a new failure. */
 const failureSig = (ci: CiRead): string =>
-	ci.failed
-		.map((job) => `${job.name}#${job.conclusion}`)
+	Array.from(ci.failed, (job) => `${job.name}#${job.conclusion}`)
 		.sort()
 		.join("|");
 
@@ -235,8 +231,7 @@ function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | Promise<PrLandOutcome>
 const isRateLimit = (error: unknown): boolean =>
 	/rate limit|abuse detection|HTTP 429/i.test(error instanceof Error ? error.message : String(error));
 
-/** A PR closed by hand without a merge: forget its number, URL and step together, so the next resume opens a new PR
- * instead of polling the dead one (clearing only the number strands it in `pollPrLanding`'s entry guard). */
+/** A PR closed by hand without a merge: forget number, URL and step together, so the next resume opens a new PR. */
 function closedPr(run: PrRun): PrLandOutcome {
 	advance(run, { number: undefined, url: undefined, step: undefined });
 	return held("PR이 머지 없이 닫혔습니다. 다음 재개 때 새 PR을 만듭니다.");
@@ -334,8 +329,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	if (!afterRead.ok) return mergeReadFailed(run, afterRead.warn);
 	const after = afterRead.view;
 	if (after.state !== "MERGED") return held(`머지 실패: ${failureOf(merged)}`);
-	// The bot's own merge exited 0, so the `--match-head-commit` pin guarantees the merged head is the judged
-	// commit. Otherwise the merge may have happened by hand on other commits: the foreign-head check applies.
+	// The bot's own merge exited 0: the `--match-head-commit` pin guarantees the judged head; else the foreign-head check applies.
 	if (merged.code === 0) {
 		advance(run, { ...(after.mergeCommit === undefined ? {} : { mergedSha: after.mergeCommit }), step: "merged" });
 		return undefined;
@@ -346,9 +340,8 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 /** Continues a landing whose PR exists, step by step, up to `landed` or the point it has to wait or stop. */
 export async function pollPrLanding(input: PrLandInput, deps: PrLandDeps): Promise<PrLandOutcome> {
 	const run = newRun(input, deps);
-	if (run.state.number === undefined || run.state.slug === undefined || run.state.pushedSha === undefined) {
+	if (run.state.number === undefined || run.state.slug === undefined || run.state.pushedSha === undefined)
 		return blocked("PR 착지 기록에 번호·저장소·커밋이 없습니다.");
-	}
 	for (;;) {
 		let stop: PrLandOutcome | undefined;
 		switch (run.state.step) {
