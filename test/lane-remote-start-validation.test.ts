@@ -5,9 +5,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { remoteLaneAttachGuidance } from "../src/cli/lanes-attach-remote";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
+import type { ProcessRunner } from "../src/dispatch/omp";
 import { type LaneRemoteLaneSeams, laneHostPlan } from "../src/lanes/manager-host";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import { type GitResult, type GitRunner, SHA_PATTERN } from "../src/lanes/verify";
+import type { RemoteHostProbe } from "../src/ops/remote-capacity";
 import { worktreePathOf } from "../src/tasks/docs";
 import type { TaskHostOps } from "../src/tasks/host";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
@@ -15,6 +17,27 @@ import { makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 const REMOTE_REPO = "/srv/work/repo";
+/** A healthy host probe for the fake remote host: 16GiB free, 100GiB disk, idle. */
+const HEALTHY_PROBE: RemoteHostProbe = {
+	host: "node2",
+	ssh: "node2",
+	reachable: true,
+	probedAt: 0,
+	freeMemBytes: 16 * 1024 ** 3,
+	totalMemBytes: 32 * 1024 ** 3,
+	freeMemRatio: 0.5,
+	load15: 0.5,
+	cpus: 4,
+	freeDiskBytes: 100 * 1024 ** 3,
+	totalDiskBytes: 200 * 1024 ** 3,
+	freeDiskRatio: 0.5,
+	activeWorkers: 0,
+	load1: 0.5,
+	load5: 0.5,
+	swapTotalMb: 0,
+	swapUsedMb: 0,
+	ompSessions: 0,
+};
 const HOST_ENTRY = {
 	ssh: "node2",
 	runtime: "ssh-omp",
@@ -80,11 +103,21 @@ function remoteSeams(repo: string): Remote {
 		if (cmd.includes("merge-base")) return gitOk(BASE);
 		return gitOk();
 	};
+	// The lane-start preflight's health script: this host is up, omp/profile/cwd all fine.
+	const run: ProcessRunner = async (cmd) => {
+		const script = cmd.at(-1) ?? "";
+		if (script.includes("PROFILE"))
+			return { code: 0, stdout: "OMP /bin/omp\nVER 1.0\nSDRUN ok\nCWD /srv/work/repo\nPROFILE ok\n", timedOut: false };
+		return { code: 0, stdout: "", timedOut: false };
+	};
+	const probe = async (): Promise<RemoteHostProbe> => HEALTHY_PROBE;
 	return {
 		seams: {
 			dispatchHosts: () => hostsOf(repo),
 			ops: () => ops,
 			git: () => git,
+			run,
+			probe,
 			pool: () => ({ dispatchPool: { laneOffload: true }, lanes: { land: { "/jabbu/repo": { mode: "pr" } } } }),
 		},
 		created,

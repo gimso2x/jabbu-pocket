@@ -300,7 +300,8 @@ export async function laneHostPlan(
 
 /** A leftover worktree directory already occupies `laneId`, on the lane's own machine: the local filesystem for a
  * local lane. A remote lane's directory lives on its host, out of reach of this synchronous predicate — its host
- * branch ids (`laneBranchIdsOf`) still guard the id, and a leftover host directory fails loudly at worktree creation. */
+ * branch ids (`laneBranchIdsChecked`) still guard the id, and a leftover host directory fails loudly at worktree
+ * creation. */
 export function laneWorktreeDirTaken(plan: LaneHostPlan, repo: string, laneId: string): boolean {
 	return plan.host === undefined && existsSync(worktreePathOf(repo, laneId));
 }
