@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { type MessageRef, renderMentions } from "../channel/port";
 import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../channel/text";
 import { sessionToResume } from "../core/mailbox";
@@ -64,6 +64,7 @@ import {
 	receiptStaleOf,
 } from "./land";
 import { claimInBase, LandProbeCache, landedOutside } from "./land-outside";
+import { isLaneSessionRootGoneError, type LaneSessionRootGoneError } from "./lane-session-root-gone";
 import { closeLaneTreeGone, type LaneTree, leftoverCleanup } from "./lane-tree";
 import { laneHeadOf, makeLaneWorktree } from "./lane-worktree";
 import {
@@ -86,7 +87,6 @@ import {
 	PAUSED_LANE_REPLY,
 	PR_CUT_BY_RESTART,
 	PR_CUT_BY_STOP,
-	REVIEW_FILE_SUFFIXES,
 	STATE_TEXT,
 	STOPPED_REPLY,
 } from "./manager-constants";
@@ -156,6 +156,7 @@ import {
 	RESERVATION_TTL_MS,
 } from "./reservations";
 import { formatConfidence, reviewLane } from "./review";
+import { dropReviewFiles } from "./review-files";
 import { currentRuntime, primeGateChanges } from "./runtime";
 import { openLanesOfRepo, type RepoMatcher, sameRepo } from "./same-repo";
 import { appendFollowups, checkLaneScope, parseLaneLeftovers } from "./scope";
@@ -200,8 +201,6 @@ const LAND_DEFERRED_TEXT =
 	"⏳ 레인이 마무리 보고를 쓰는 중이라, 끝나는 대로 머지합니다. 결과는 이 스레드의 카드에 표시됩니다.";
 /** A discard refused because the lane's turn is running. */
 const LANE_DISCARD_BUSY_TEXT = "레인이 아직 마무리 보고를 쓰는 중입니다. 끝난 뒤 다시 시도해 주세요.";
-/** `text` with every RegExp metacharacter escaped, so a lane id is matched literally. */
-const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Work lanes: one omp session per long task with its own thread, registry row and verified end. */
 export class LaneManager {
@@ -747,7 +746,7 @@ export class LaneManager {
 			this.#deps.log.info("lane_reopened", { lane: lane.name });
 			// A running QA stops; its receipt would not be written anyway (the lane has no claim commit now).
 			void this.#stopQa(lane.name);
-			this.#dropReviewFiles(reopened);
+			dropReviewFiles(this.#deps, reopened);
 			void this.#sync(reopened, "transition");
 			const cardTs = lane.meta.land?.cardTs;
 			if (cardTs !== undefined) {
@@ -1182,11 +1181,19 @@ export class LaneManager {
 			(await this.#deps.session.openFile(lane.originKey)) ??
 			(origin === undefined ? undefined : sessionToResume(origin));
 		// A remote lane's worktree is on its host: its evidence is read through the host's ops, not this machine's fs.
+		// A host that cannot hold a lane session is terminal: progress is not recorded, with the reason.
+		let ops: TaskHostOps | undefined;
+		try {
+			ops = lane.meta.host === undefined ? undefined : this.hostOpsFor(lane.meta.host);
+		} catch (error) {
+			if (!isLaneSessionRootGoneError(error)) throw error;
+			return `progress not recorded: ${error.message} — 호스트를 다시 등록하거나 레인을 로컬로 옮겨 주세요`;
+		}
 		const evidence = await verifyProgressEvidence(
 			lane.meta.worktree ?? lane.cwd,
 			options.evidence,
 			sessionFile,
-			lane.meta.host === undefined ? undefined : this.hostOpsFor(lane.meta.host),
+			ops,
 			remoteToolCallReaderOf(this.#deps.remoteLane, lane),
 		);
 		if (!evidence.ok && options.needsOwner !== true) return `progress not recorded: ${evidence.reason}`;
@@ -1439,6 +1446,7 @@ export class LaneManager {
 		} catch (error) {
 			// A check killed by `stop()` is no host failure: nothing is recorded.
 			if (abort.signal.aborted) return { text: STOPPED_REPLY };
+			if (isLaneSessionRootGoneError(error)) return this.#notDoneSessionRootGone(lane, error);
 			log.warn("lane_checks_unavailable", { lane: lane.name, error: String(error) });
 			store.patchLane(lane.name, { event: "checks_unavailable", detail: String(error) }, {});
 			return { text: DEFERRED_REPLY };
@@ -1730,14 +1738,26 @@ export class LaneManager {
 			try {
 				const lane = store.getLane(name);
 				if (this.#stopped || lane?.status !== "closed" || lane.meta.sha === undefined) return;
-				const ops = this.hostOpsFor(lane.meta.host);
+				// A host that cannot hold a lane session is terminal: an inconclusive receipt, so `#announce`
+				// posts the card once.
+				let ops: TaskHostOps | undefined;
+				let goneReason: string | undefined;
+				try {
+					ops = this.hostOpsFor(lane.meta.host);
+				} catch (error) {
+					if (!isLaneSessionRootGoneError(error)) throw error;
+					goneReason = error.message;
+				}
 				this.#checkAborts.add(abort);
 				const reviewer = this.#deps.reviewer;
 				const fetchField = remoteGateFetchField(this.#deps, reviewer?.git, lane);
 				log.info("lane_review_started", { lane: name, sha: lane.meta.sha, model: review.model });
 				receipt =
-					reviewer === undefined
-						? noReviewerReceipt(lane.meta.sha, review.model, clock.now())
+					reviewer === undefined || ops === undefined
+						? {
+								...noReviewerReceipt(lane.meta.sha, review.model, clock.now()),
+								...(goneReason === undefined ? {} : { reason: goneReason }),
+							}
 						: await reviewLane(
 								{ lane, model: review.model, timeoutMs: review.timeoutMs, signal: abort.signal },
 								{
@@ -1759,7 +1779,7 @@ export class LaneManager {
 			const current = store.getLane(name);
 			if (current?.meta.sha !== receipt.sha) {
 				log.info("lane_review_stale", { lane: name, sha: receipt.sha });
-				if (current !== undefined) this.#dropReviewFiles(current);
+				if (current !== undefined) dropReviewFiles(this.#deps, current);
 				return;
 			}
 			const label = receipt.verdict === "inconclusive" ? "확인 불가" : receipt.verdict;
@@ -1781,7 +1801,7 @@ export class LaneManager {
 			});
 			// The owner merged or discarded it while the review ran: that landing's cleanup may have come first.
 			const state = row.meta.land?.state;
-			if (state !== "pending" && state !== "blocked") this.#dropReviewFiles(row);
+			if (state !== "pending" && state !== "blocked") dropReviewFiles(this.#deps, row);
 			recorded = true;
 		} finally {
 			this.#reviewing.delete(name);
@@ -1904,35 +1924,6 @@ export class LaneManager {
 		if (written === 0) return;
 		this.#deps.log.info("lane_followups_recorded", { lane: lane.name, count: written });
 		await postInThread(this.#deps, lane, `후속 ${written}건을 장부에 남김`);
-	}
-
-	/**
-	 * Removes the lane's review files (`<reviewsDir>/<laneId>-<12 hex>.diff`, `.omp.yml`, `.qa.omp.yml` and the
-	 * `.cwd` directories); the match is anchored to the file shape, so dropping `foo` never takes `foo-bar`'s
-	 * files. A missing one is no error, a failure is logged.
-	 */
-	#dropReviewFiles(lane: LaneRow): void {
-		const dir = this.#deps.reviewer?.reviewsDir;
-		if (dir === undefined) return;
-		const suffixes = REVIEW_FILE_SUFFIXES.map((suffix) => escapeRegExp(suffix.slice(1)));
-		const suffix = [...suffixes, "qa\\.omp\\.yml"].join("|");
-		const reviewFile = new RegExp(`^${escapeRegExp(lane.meta.laneId ?? lane.name)}-[0-9a-f]{12}\\.(?:${suffix})$`);
-		let entries: string[];
-		try {
-			entries = readdirSync(dir);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-				this.#deps.log.warn("lane_review_files_unreadable", { lane: lane.name, error: String(error) });
-			return;
-		}
-		for (const entry of entries) {
-			if (!reviewFile.test(entry)) continue;
-			try {
-				rmSync(join(dir, entry), { force: true, recursive: true });
-			} catch (error) {
-				this.#deps.log.warn("lane_review_file_remove_failed", { lane: lane.name, file: entry, error: String(error) });
-			}
-		}
 	}
 
 	#repoMatches(path: string, repos: readonly string[]): Promise<boolean> {
@@ -2134,7 +2125,7 @@ export class LaneManager {
 				{ event: "merged_not_pushed", detail: result.reason, sha },
 			);
 			log.warn("lane_merged_not_pushed", { lane: name, sha, reason: result.reason });
-			this.#dropReviewFiles(row);
+			dropReviewFiles(this.#deps, row);
 			await this.#showResult(await this.#sync(row, "transition"), unattended);
 			await this.#recordFollowups(row);
 			return `⚠️ ${baseBranch}에 머지했지만 push origin/${baseBranch}는 되지 않았습니다: ${result.reason}${
@@ -2155,7 +2146,7 @@ export class LaneManager {
 		);
 		log.info("lane_landed", { lane: name, sha, pushed: result.pushed ?? "none", by });
 		await this.#deps.wikiNotes?.laneLanded(row);
-		this.#dropReviewFiles(row);
+		dropReviewFiles(this.#deps, row);
 		await this.#showResult(await this.#sync(row, "transition"), false);
 		await this.#recordFollowups(row);
 		await archiveForumPost(this.#deps, row);
@@ -2326,7 +2317,7 @@ export class LaneManager {
 				{ event: "discarded", ...(lane.meta.sha === undefined ? {} : { sha: lane.meta.sha }) },
 			);
 			log.info("lane_discarded", { lane: name });
-			this.#dropReviewFiles(row);
+			dropReviewFiles(this.#deps, row);
 			await this.#showResult(await this.#sync(row, "transition"), false);
 			await archiveForumPost(this.#deps, row);
 			return { handled: true, text: discardText(branch, lane.meta.sha, lane.meta.pr?.url) };
@@ -2951,6 +2942,12 @@ export class LaneManager {
 		return { text: "held while frozen" };
 	}
 
+	/** A host that cannot hold a lane session is terminal, not a transient outage: not-done once, with the reason. */
+	async #notDoneSessionRootGone(lane: LaneRow, error: LaneSessionRootGoneError): Promise<SettleOutcome> {
+		this.#deps.store.patchLane(lane.name, { event: "session_root_gone", detail: error.message }, {});
+		return this.#notDone(lane, [error.message]);
+	}
+
 	async #notDone(lane: LaneRow, reasons: string[]): Promise<SettleOutcome> {
 		// The owner paused while the verdict ran: not-done cannot land now (paused takes no transition, no steer).
 		if (this.#deps.store.getLane(lane.name)?.status === "paused") {
@@ -3196,7 +3193,7 @@ export class LaneManager {
 				lane: name,
 				left: left.join(", "),
 			});
-		this.#dropReviewFiles(row ?? lane);
+		dropReviewFiles(this.#deps, row ?? lane);
 		// As on every landing path: refresh the Outcome card (no stale 머지 대기 buttons) and record leftovers.
 		if (row !== undefined) await this.#showResult(await this.#sync(row, "transition"), false);
 		if (row !== undefined) await this.#recordFollowups(row);

@@ -15,6 +15,7 @@ import { type PickTaskHostInput, type PickTaskHostResult, pickTaskHost } from ".
 import { resolveRemoteRepo } from "../tasks/remote-repo";
 import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import { type LaneArtifactDeps, laneLeftOfRow, preserveLaneArtifacts } from "./lane-artifacts";
+import { LaneSessionRootGoneError } from "./lane-session-root-gone";
 import type { LaneTree } from "./lane-tree";
 import { LaneInputError } from "./manager-constants";
 import type { LaneLandMode } from "./pr-land-steps";
@@ -64,8 +65,7 @@ export function hostOpsOfLane(
 	if (seams?.ops !== undefined) return seams.ops(host);
 	const hosts = seams?.dispatchHosts();
 	const entry = hosts !== undefined && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
-	if (entry !== undefined && entry.laneSessionRoot === undefined)
-		throw new Error(`호스트 ${host}에 laneSessionRoot가 없어 레인을 둘 수 없습니다`);
+	if (entry !== undefined && entry.laneSessionRoot === undefined) throw new LaneSessionRootGoneError(host);
 	return resolveTaskHost(host, hosts, { run: seams?.run });
 }
 
