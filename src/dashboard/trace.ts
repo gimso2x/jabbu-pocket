@@ -535,7 +535,10 @@ export function readTurnTrace(homeDir: string, inboundId: number, now: number, w
 		const turn = locateTurn(db, inboundId);
 		if (!turn.ok) return turn;
 		const { startedAt, to } = turn;
-		const turnLive = turn.state === "dispatched";
+		// `uncertain` is live too: the delivery result is unknown (parked, never replayed), so the turn may still be
+		// running — like the turn board, which counts it open. A parked steer sharing the turn's op_ref must not
+		// freeze this trace as done while omp may still be working on it.
+		const turnLive = turn.state === "dispatched" || turn.state === "uncertain";
 		// The live poll re-reads this every few seconds: trace from the tail reaching back to the dispatch.
 		const tail = readOrGone(() => readTailJsonlRecordsSince(turn.file, startedAt));
 		if ("gone" in tail) return { ok: false, error: "no_session" };

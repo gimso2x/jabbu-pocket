@@ -105,6 +105,17 @@ describe("turn trace reader", () => {
 		expect(pending?.detail).toBe("응답 생성 중");
 	});
 
+	test("an uncertain turn stays live: its root runs and its unanswered tool is not failed (r67 F7)", () => {
+		seed("uncertain");
+		put(sessionFile, assistant("a1", 1000, 2000, { stopReason: "toolUse", content: [call("t1", "bash", "x")] }));
+		const trace = traceOf();
+		expect([trace.live, trace.root.status, trace.root.end]).toEqual([true, "running", undefined]);
+		expect((trace.root.children ?? []).map(shape)).toEqual([
+			["a1", "llm", "done", 1000, 2000],
+			["t1", "tool", "running", 2000, undefined],
+		]);
+	});
+
 	test("a finished turn stops at the next dispatch, fails a tool call never answered and ends with its last span", () => {
 		seed("answered", 20_000);
 		put(sessionFile, assistant("a1", 1000, 2000, { stopReason: "toolUse", content: [call("t1", "bash", "x")] }));
