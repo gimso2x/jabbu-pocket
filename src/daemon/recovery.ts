@@ -13,7 +13,7 @@ import { closingAnswer } from "../omp/answers";
 import { OmpDriverError, type OmpSessionDriver } from "../omp/driver";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
-import { type CommittedTurn, dropTurnHeads, flushDeadTurnHeads, sweepOrphanTurnHeads } from "../turn/turn-heads";
+import { type CommittedTurn, flushDeadTurnHeads, sweepOrphanTurnHeads } from "../turn/turn-heads";
 import { taskClosed } from "./daemon-task-resume";
 import { indexLockOf } from "./index-lock";
 import { settleBootToolFreeRows } from "./recovery-tool-free";
