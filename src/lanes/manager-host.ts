@@ -46,9 +46,10 @@ export interface LaneRemoteLaneSeams {
 	pick?: (input: PickTaskHostInput) => Promise<PickTaskHostResult>;
 }
 
-/** The live remote-lane seams a daemon hands its LaneManager: every getter reads `config` anew (reload follows). */
-export function remoteLaneSeams(config: JabbuConfig): LaneRemoteLaneSeams {
-	return { dispatchHosts: () => config.dispatchHosts, pool: () => config };
+/** The live remote-lane seams a daemon hands its LaneManager: `getConfig` is read on every use, so a reload that
+ * replaces the daemon's config (`dispatchHosts`, `dispatchPool`, `lanes`) reaches the next lane start. */
+export function remoteLaneSeams(getConfig: () => JabbuConfig): LaneRemoteLaneSeams {
+	return { dispatchHosts: () => getConfig().dispatchHosts, pool: () => getConfig() };
 }
 
 /** Host ops of the lane's host: `undefined` is the given default ops; a remote host resolves through `dispatchHosts`
