@@ -138,7 +138,6 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 	const { config, question, call, signal, progress } = input;
 	const timeoutMs = (config.timeoutSec ?? COUNCIL_DEFAULT_TIMEOUT_SEC) * 1000;
 	const rounds = config.critiqueRounds ?? 1;
-	const synthModel = config.synthModel ?? config.models[0] ?? "";
 	const participants: CouncilParticipant[] = config.models.map((model) => ({ model }));
 	const run = (model: string, stage: CouncilStage, task: string) =>
 		safeCall(call, { model, stage, task, timeoutMs, ...(signal === undefined ? {} : { signal }) });
@@ -206,6 +205,8 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 	const critiques = alive
 		.filter((p) => p.critique !== undefined)
 		.map((p) => ({ label: p.label ?? "", text: p.critique ?? "" }));
+	// 기본 종합 모델은 models[0]이되, 그 모델이 실패해 대체됐으면 대체 모델(죽은 모델에 종합을 맡기지 않는다).
+	const synthModel = config.synthModel ?? alive[0]?.model ?? config.models[0] ?? "";
 	const synth = await run(synthModel, "synth", synthPrompt(question, answers, critiques));
 	if (!synth.ok) {
 		return finish(false, `협의 실패: 종합(${synthModel})이 ${reasonOf(synth)}`, participants, "");
