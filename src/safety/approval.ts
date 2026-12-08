@@ -10,33 +10,30 @@ import { type AnswerLedgerContext, answerSeen, recordAnswer } from "./answer-led
 import { cutCard } from "./approval-cut";
 import { cardRefs, ExpiryRetryQueue, editCardRef } from "./approval-expire";
 import { deadlineNote, mirrorNote } from "./approval-notes";
-import type { ChoiceCard, ChoiceCardHandle, ChoicePending, ChoiceResult, ChoiceSource } from "./choice-types";
+import {
+	type ApprovalDetail,
+	type ApprovalLiveState,
+	type ApprovalOrigin,
+	type CardReplyResult,
+	type ChoiceCard,
+	type ChoiceCardHandle,
+	type ChoicePending,
+	type ChoiceResult,
+	type ChoiceSource,
+	DETAIL_SECTIONS,
+	describeApprovalLive,
+	parseWebApprovalAction,
+	webAnswerId,
+} from "./choice-types";
+
+export type { ApprovalDetail, ApprovalOrigin, CardReplyResult };
+
 import { OwnerClicks } from "./owner-clicks";
 
 export type ApprovalDecision = "approve" | "deny";
 export type ApprovalOutcome = "approved" | "denied" | "timeout";
 /** What `ask` resolves to: a click/timeout outcome, or the owner's free-text thread reply on the card. */
 export type ApprovalResult = ApprovalOutcome | { replied: string };
-
-/** The conversation an approval request comes from; lets the card point back and a reply find its way home. */
-export interface ApprovalOrigin {
-	originKey: string;
-	/** The running turn's opRef when the dialog was asked: a text held for an `input` is only used within its turn. */
-	opRef?: string | undefined;
-	/** Channel of the conversation. */
-	channel: string;
-	/** The conversation's current thread (absent: the channel's main view). */
-	threadTs?: string | undefined;
-}
-
-/** How an owner reply in a card's thread was handled (`handleCardReply`). */
-export type CardReplyResult =
-	| { kind: "settled" }
-	| { kind: "duplicate" }
-	/** The card is already settled: deliver the reply as a normal owner message of the asking conversation. */
-	| { kind: "route"; originKey: string }
-	/** An injected message (`jabbu-pocket inject`) in a card's thread: the card is not answered and nothing is routed. */
-	| { kind: "injected_rejected" };
 
 export const APPROVAL_ACTION_PREFIX = "jabbu:approval";
 export const CHOICE_ACTION_PREFIX = "jabbu:choice";
@@ -46,28 +43,6 @@ const SUMMARY_LIMIT = 2500;
 /** Per-section limit for the optional structured fields; the whole card stays under `CARD_LIMIT` for one card section. */
 const FIELD_LIMIT = 400;
 const CARD_LIMIT = 2900;
-
-/** Optional structured sections of an approval card; every one is omitted when empty (summary-only callers unchanged). */
-export interface ApprovalDetail {
-	/** Where the action publishes outside the owner's own systems and who can see it; puts the card under the 🌐 title. */
-	external?: string;
-	/** What exactly is about to run (command, file paths). */
-	action?: string;
-	/** Why the action is needed now. */
-	why?: string;
-	/** What changes or breaks when it runs. */
-	impact?: string;
-	/** Why this cannot be undone (omit when it can). */
-	rollback?: string;
-}
-
-const DETAIL_SECTIONS: Array<{ key: keyof ApprovalDetail; label: string }> = [
-	{ key: "external", label: "🌐 외부 공개" },
-	{ key: "action", label: "할 일" },
-	{ key: "why", label: "이유" },
-	{ key: "impact", label: "영향" },
-	{ key: "rollback", label: "되돌릴 수 없는 이유" },
-];
 
 /** The filled sections, each redacted and cut to `FIELD_LIMIT`: the exact text the card shows and the ledger keeps. */
 function shownDetail(detail: ApprovalDetail | undefined): ApprovalDetail {
@@ -713,9 +688,13 @@ export class ApprovalBroker {
 		const timer = this.#timers.set(() => end({ kind: "timeout" }), timeoutMs);
 		const onAbort = () => end({ kind: "cancelled" });
 		signal?.addEventListener("abort", onAbort, { once: true });
+		const clipLabels = (labels: readonly string[]) =>
+			labels.map((l) => cutCodePointSafe(redact(l), BUTTON_LABEL_LIMIT));
 		const pending: ChoicePending = {
 			originKey: origin.originKey,
 			buttons: card.buttons.length,
+			buttonLabels: clipLabels(card.buttons),
+			recommended: card.recommended,
 			card: posted,
 			end,
 			push: (event, source) => {
@@ -783,6 +762,7 @@ export class ApprovalBroker {
 				if (closed) return;
 				body = cutCodePointSafe(redact(text), CARD_LIMIT);
 				pending.buttons = labels.length;
+				pending.buttonLabels = clipLabels(labels);
 				const msg = labels.length === 0 ? { ...render(body, labels), buttons: [] } : render(body, labels);
 				await warn(port.edit(posted, msg), "choice_update_failed");
 			},
@@ -1113,5 +1093,22 @@ export class ApprovalBroker {
 		const settled = pending.settle(outcome);
 		if (settled) recordAnswer(this.#answers, cardId, action.answerId, value);
 		return settled;
+	}
+	describeLive(id: string): ApprovalLiveState | undefined {
+		return describeApprovalLive(this.#pending.get(id), this.#choices.get(id));
+	}
+	decideFromWeb(id: string, action: string): boolean {
+		const p = this.describeLive(id) === undefined ? undefined : parseWebApprovalAction(id, action);
+		return (
+			p !== undefined &&
+			this.handleAction({
+				actionId: p.actionId,
+				userId: this.#ownerOf(p.channel),
+				answerId: webAnswerId(this.#clock.now()),
+			})
+		);
+	}
+	replyFromWeb(id: string, text: string): boolean {
+		return this.handleCardReply({ approvalId: id, ts: webAnswerId(this.#clock.now()), text })?.kind === "settled";
 	}
 }

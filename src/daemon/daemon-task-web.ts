@@ -7,7 +7,7 @@ import { followupTask } from "../tasks/followup";
 import type { TaskRow } from "../tasks/ledger";
 import { postToThread } from "../tasks/notify";
 import { handleWebIpc } from "../web/ipc";
-import type { DaemonContext } from "./daemon-context";
+import { approvalOf, type DaemonContext } from "./daemon-context";
 import type { DaemonIpcHost } from "./daemon-ipc";
 import { taskRuntimeOf } from "./daemon-task-resume";
 
@@ -80,6 +80,36 @@ function followupTextProblem(text: unknown): { error: string; text: string } | u
 	return undefined;
 }
 
+function webApprovalIpc(ctx: DaemonContext, raw: Record<string, unknown>): unknown {
+	const id = raw.id;
+	if (typeof id !== "string" || id.trim() === "" || id.length > 200 || FOLLOWUP_CONTROL.test(id)) {
+		return { ok: false, error: "invalid_approval_id", text: "승인 ID가 올바르지 않아요" };
+	}
+	let broker: ReturnType<typeof approvalOf>;
+	try {
+		broker = approvalOf(ctx);
+	} catch {
+		return { ok: false, error: "broker_unavailable", text: "데몬이 아직 준비되지 않았어요" };
+	}
+	if (raw.op === "approval_live") {
+		return { ok: true, live: broker.describeLive(id) ?? null };
+	}
+	if (raw.op === "approval_decide") {
+		const action = raw.action;
+		if (typeof action !== "string" || (action !== "approve" && action !== "deny" && !/^d+$/.test(action))) {
+			return { ok: false, error: "invalid_action", text: "지원하지 않는 선택이에요" };
+		}
+		return broker.decideFromWeb(id, action)
+			? { ok: true, text: "응답을 처리했어요" }
+			: { ok: false, error: "not_open", text: "이미 처리되었거나 만료된 요청이에요" };
+	}
+	const problem = followupTextProblem(raw.text);
+	if (problem !== undefined) return { ok: false, ...problem };
+	return broker.replyFromWeb(id, raw.text as string)
+		? { ok: true, text: "답변을 보냈어요" }
+		: { ok: false, error: "not_open", text: "이미 처리되었거나 만료된 요청이에요" };
+}
+
 /** The web's IPC ops: the chat's (`web_send|web_action|web_new`) and the panel's; `undefined` = not a web request. */
 export async function webIpc(
 	ctx: DaemonContext,
@@ -89,6 +119,9 @@ export async function webIpc(
 	const { op } = request as Record<string, unknown>;
 	if (op === "web_send" || op === "web_action" || op === "web_new") {
 		return handleWebIpc(ctx, request as Record<string, unknown>);
+	}
+	if (op === "approval_live" || op === "approval_decide" || op === "approval_reply") {
+		return webApprovalIpc(ctx, request as Record<string, unknown>);
 	}
 	return isWebTaskRequest(request) ? webTaskIpc(ctx, daemon, request) : undefined;
 }
