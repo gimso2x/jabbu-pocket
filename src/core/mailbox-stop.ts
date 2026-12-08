@@ -30,6 +30,23 @@ export function sentAfterOf(sentAt: MailboxDeps["sentAt"], stopId: string): (pla
 	};
 }
 
+/**
+ * Pending rows a late-read `!stop` cancels: by send time across all pending when the stop's send time is known
+ * (a row sent before the stop but recorded after it — a slow attachment download, a drain-held row — still counts),
+ * else the rows recorded before the stop.
+ */
+export function earlierPendingIds(
+	sentAt: MailboxDeps["sentAt"],
+	pendingIds: readonly string[],
+	stopId: string,
+): Set<string> {
+	if (sentAt?.(stopId) === undefined) {
+		return new Set(pendingIds.slice(0, Math.max(pendingIds.indexOf(stopId), 0)));
+	}
+	const sentAfterStop = sentAfterOf(sentAt, stopId);
+	return new Set(pendingIds.filter((id) => id !== stopId && !sentAfterStop(id)));
+}
+
 /** Aborts the running turn; a failed abort stops the child. `droppedSteers` = steers the model never saw. */
 export async function abortForStop(
 	driver: OmpSessionDriver,
