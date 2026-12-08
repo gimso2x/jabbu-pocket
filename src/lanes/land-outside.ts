@@ -200,9 +200,12 @@ export async function landedOutside(
 	const [sha, head] = [claimed.stdout.trim(), tip.stdout.trim()];
 	if ((await run(["merge-base", "--is-ancestor", sha, head], [0, 1])).code === 0) {
 		if (!(await squashedIn(run, `refs/heads/${input.baseBranch}`, head))) return undefined;
-		const status = await statusOf(git, input.worktree);
-		if ("failed" in status) throw new Error(status.failed);
-		if (status.dirty.length > 0) return undefined;
+		// A worktree removed by hand has no status to read: like `externallyLanded`, the dirty check is skipped.
+		if (existsSync(input.worktree)) {
+			const status = await statusOf(git, input.worktree);
+			if ("failed" in status) throw new Error(status.failed);
+			if (status.dirty.length > 0) return undefined;
+		}
 		return { sha, pushed: await squashedIn(run, `refs/remotes/origin/${input.baseBranch}`, head) };
 	}
 	// A detached-HEAD claim is no ancestor of the branch tip, so the squash probe above cannot see it — but when

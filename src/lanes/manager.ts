@@ -51,7 +51,6 @@ import {
 	unansweredStands,
 } from "./integrity-approval";
 import {
-	CLAIM_SHA,
 	confidentBand,
 	coreRebase,
 	createLaneLander,
@@ -59,12 +58,11 @@ import {
 	type LandResult,
 	laneLandBlockers,
 	laneQaRisk,
-	pushedOutside,
 	receiptNowOf,
 	receiptStaleOf,
 } from "./land";
-import { claimInBase, LandProbeCache, landedOutside } from "./land-outside";
-import { closeLaneTreeGone, type LaneTree, leftoverCleanup } from "./lane-tree";
+import { LandProbeCache } from "./land-outside";
+import { type LaneTree, leftoverCleanup } from "./lane-tree";
 import { laneHeadOf, makeLaneWorktree } from "./lane-worktree";
 import {
 	AUTO_LAND_OFF,
@@ -98,7 +96,6 @@ import {
 	laneBranchIdsOf,
 	laneGitOf,
 	laneHostPlan,
-	laneLeftOfLane,
 	preserveLaneArtifacts,
 	removeLaneWorktreeOf,
 } from "./manager-host";
@@ -125,6 +122,7 @@ import type {
 	SettleOutcome,
 } from "./manager-types";
 import { laneRowIdsReportingOrphans } from "./orphans";
+import { closeIfLandedOutside, isUnlanded, markPushedOutside, type OutsideLandingCtx } from "./outside-landing";
 import { ownerOriginBlock } from "./owner-origin";
 import { type LaneProgressOptions, ownerQuestionOf, tickOwnerSilence } from "./owner-silence";
 import { tellParent } from "./parent-followup";
@@ -257,6 +255,8 @@ export class LaneManager {
 	/** Reads the published external PRs (pr-watch) and the PRs of `land: "pr"` lanes: both run in the background. */
 	readonly #prWatch: PrWatchRunner;
 	readonly #prLand: PrLandHost;
+	/** The outside-landing checks' view of this manager (probes, landed patch, cleanup). */
+	readonly #outside: OutsideLandingCtx;
 
 	constructor(deps: LaneManagerDeps) {
 		this.#deps = deps;
@@ -281,6 +281,18 @@ export class LaneManager {
 			post: (lane, text) => postInThread(this.#deps, lane, text),
 			send: (name, kind, text) => this.#send(name, kind, text),
 		});
+		this.#outside = {
+			deps,
+			landing: this.#landing,
+			settling: this.#settling,
+			landProbes: this.#landProbes,
+			removeWorktree: (name, input) => this.#removeLaneWorktree(name, input),
+			patchLand: (name, patch, entry) => this.#patchLand(name, patch, entry),
+			dropReviewFiles: (lane) => this.#dropReviewFiles(lane),
+			showResult: (row, fresh) => this.#showResult(row, fresh),
+			sync: (row, reason) => this.#sync(row, reason),
+			recordFollowups: (lane) => this.#recordFollowups(lane),
+		};
 		// QA copies a stop or crash left behind go at start, in the review slot so no QA starts before they are gone.
 		const qaDir = deps.qaWorktreesDir;
 		if (qaDir !== undefined) {
@@ -3029,9 +3041,9 @@ export class LaneManager {
 				});
 				await this.#sync(lane, "tick");
 				await this.#tickLanding(lane);
-				if (!frozen && (lane.status === "not-done" || this.#isUnlanded(lane)))
-					await this.#closeIfLandedOutside(lane.name, now);
-				if (lane.meta.land?.state === "merged-not-pushed") await this.#markPushedOutside(lane.name);
+				if (!frozen && (lane.status === "not-done" || isUnlanded(lane)))
+					await closeIfLandedOutside(this.#outside, lane.name, now);
+				if (lane.meta.land?.state === "merged-not-pushed") await markPushedOutside(this.#outside, lane.name);
 			} catch (error) {
 				this.#deps.log.error("lane_tick_failed", { lane: lane.name, ...errorFields(error) });
 			}
@@ -3106,140 +3118,6 @@ export class LaneManager {
 				this.#landing.delete(lane.name);
 			}
 		});
-	}
-
-	/**
-	 * A `not-done` worktree lane whose work someone merged into the base branch outside the lane: closed as `landed`, its worktree and branch removed. Only when its last claim's work (made on the lane branch) is in the base branch, merged or squash-merged (`landedOutside`), the worktree is clean and no turn runs. A git call that fails changes nothing and is logged.
-	 */
-	#isUnlanded(lane: LaneRow): boolean {
-		return lane.status === "closed" && (lane.meta.land?.state === "pending" || lane.meta.land?.state === "blocked");
-	}
-
-	async #closeIfLandedOutside(name: string, now: number): Promise<void> {
-		const { store, log } = this.#deps;
-		const lane = store.getLane(name);
-		const wasClosed = lane?.status === "closed";
-		const claim = lane?.meta.claim;
-		// `claimDone` stores the resolved sha; a claim from before that may still say `HEAD`, so `meta.sha` is its fallback.
-		const commit =
-			claim !== undefined && CLAIM_SHA.test(claim.commit) ? claim.commit : wasClosed ? lane?.meta.sha : undefined;
-		const { repo, worktree, branch, baseBranch, baseSha } = lane?.meta ?? {};
-		if (
-			lane === undefined ||
-			lane.meta.host !== undefined ||
-			!(lane.status === "not-done" || this.#isUnlanded(lane)) ||
-			commit === undefined ||
-			repo === undefined ||
-			worktree === undefined ||
-			branch === undefined ||
-			baseBranch === undefined ||
-			baseSha === undefined ||
-			this.#settling.has(name) ||
-			this.#landing.has(name) ||
-			this.#deps.laneBusy?.(lane.originKey) === true ||
-			!(await this.#landProbes.shouldProbe(defaultGit, name, lane, commit, now))
-		)
-			return;
-		const tree = { repo, worktree, branch };
-		const treeGone = (await laneLeftOfLane(this.#deps.remoteLane, (h) => this.hostOpsFor(h), lane, tree)).length === 0;
-		let found: { sha: string; pushed: boolean } | undefined;
-		try {
-			// Branch gone: the claim-vs-base check still runs first, so work merged outside counts as shipped.
-			found = treeGone
-				? await claimInBase(defaultGit, { repo, baseBranch, claim: commit })
-				: await landedOutside(defaultGit, { repo, worktree, branch, baseBranch, baseSha, claim: commit });
-		} catch (error) {
-			log.warn("lane_external_land_check_failed", { lane: name, error: cutCodePointSafe(String(error), 300) });
-			return;
-		}
-		if (found === undefined) {
-			if (!treeGone || this.#landing.has(name)) return;
-			log.warn("lane_tree_gone", { lane: name, worktree, branch });
-			await this.#showResult(await this.#sync(closeLaneTreeGone(store, lane), "transition"), false);
-			return;
-		}
-		// Read again: an owner message or a new claim may have come meanwhile. A landing started during the checks
-		// holds the lane in #landing while its state reads "pending", so the set is re-checked (no landed patch here).
-		const current = store.getLane(name);
-		if (
-			current === undefined ||
-			this.#landing.has(name) ||
-			current.status !== lane.status ||
-			(wasClosed
-				? current.meta.land?.state !== lane.meta.land?.state
-				: current.meta.claim?.claimedAt !== claim?.claimedAt)
-		)
-			return;
-		if (this.#deps.laneBusy?.(lane.originKey) === true) return;
-		const { sha, pushed } = found;
-		const land: LaneLand = { state: "landed", attempts: 0, ...(pushed ? { pushed: `origin/${baseBranch}` } : {}) };
-		const landedEntry = { event: "landed", sha, detail: `레인 밖에서 머지됨 · claim ${sha.slice(0, 12)}` };
-		const landedMeta = { sha, milestone: undefined, milestoneEvidence: undefined, land };
-		if (wasClosed) store.patchLane(name, landedEntry, landedMeta);
-		else store.transitionLane(name, "closed", landedEntry, landedMeta);
-		log.info("lane_landed_outside", { lane: name, sha, pushed: pushed ? `origin/${baseBranch}` : "none" });
-		// Before the worktree and branch go.
-		const landed = store.getLane(name);
-		if (landed !== undefined) await this.#deps.wikiNotes?.laneLanded(landed);
-		// An idle child of this lane still has the worktree as its cwd.
-		await this.#deps.stopWhenIdle(lane.originKey);
-		// A turn may have started while the landing was prepared: leave the worktree, like discard does. The tick
-		// only revisits unlanded lanes, so a skipped removal is recorded on `land.cleanup` instead of retried.
-		const busy = this.#deps.laneBusy?.(lane.originKey) === true;
-		const at = { repo, worktree, branch };
-		const left = busy
-			? await laneLeftOfLane(this.#deps.remoteLane, (h) => this.hostOpsFor(h), lane, at)
-			: await this.#removeLaneWorktree(name, at);
-		const row = left.length === 0 ? store.getLane(name) : this.#patchLand(name, { cleanup: leftoverCleanup(left) });
-		if (left.length > 0)
-			log.warn(busy ? "lane_external_land_deferred" : "lane_external_land_cleanup_left", {
-				lane: name,
-				left: left.join(", "),
-			});
-		this.#dropReviewFiles(row ?? lane);
-		// As on every landing path: refresh the Outcome card (no stale 머지 대기 buttons) and record leftovers.
-		if (row !== undefined) await this.#showResult(await this.#sync(row, "transition"), false);
-		if (row !== undefined) await this.#recordFollowups(row);
-		if (row !== undefined) await archiveForumPost(this.#deps, row);
-	}
-
-	/**
-	 * A `merged-not-pushed` lane whose merge reached `origin/<baseBranch>` afterwards (`pushedOutside`): becomes
-	 * `landed` with `pushed`, so its root and card stop showing ⚠️. A git call that fails changes nothing and is logged.
-	 */
-	#isStillMergedNotPushed(lane: LaneRow | undefined, sha: string): boolean {
-		return (
-			lane?.status === "closed" &&
-			lane.meta.land?.state === "merged-not-pushed" &&
-			lane.meta.sha === sha &&
-			!this.#landing.has(lane.name)
-		);
-	}
-
-	async #markPushedOutside(name: string): Promise<void> {
-		const { store, log } = this.#deps;
-		const lane = store.getLane(name);
-		const { repo, baseBranch, sha } = lane?.meta ?? {};
-		if (!this.#isStillMergedNotPushed(lane, sha ?? "")) return;
-		if (repo === undefined || baseBranch === undefined || sha === undefined) return;
-		const pushed = await pushedOutside(this.#deps.landGit ?? defaultGit, { repo, baseBranch, sha }).catch(
-			(error: unknown) => {
-				log.warn("lane_pushed_outside_check_failed", { lane: name, error: cutCodePointSafe(String(error), 300) });
-				return false;
-			},
-		);
-		if (!pushed) return;
-		// Read again: a reopen or a landing during the git check must not get a `landed` patch.
-		if (!this.#isStillMergedNotPushed(store.getLane(name), sha)) return;
-		const row = this.#patchLand(
-			name,
-			{ state: "landed", reason: undefined, pushed: `origin/${baseBranch}` },
-			{ event: "landed", sha, detail: `push origin/${baseBranch} · 레인 밖에서 push됨` },
-		);
-		log.info("lane_pushed_outside", { lane: name, sha, pushed: `origin/${baseBranch}` });
-		await this.#deps.wikiNotes?.laneLanded(row);
-		await this.#showResult(await this.#sync(row, "transition"), false);
-		await archiveForumPost(this.#deps, row);
 	}
 
 	#requireLane(originKey: string): LaneRow {

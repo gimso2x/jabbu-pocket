@@ -50,7 +50,7 @@ import {
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { daemonTestOptions } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
-import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { LANE_START, type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
 
 // Lane landing: every git effect below is a real git repository in a temp
@@ -3401,6 +3401,132 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		git(repo, "branch", "-D", lane.meta.branch ?? "");
 		await tick(h);
 		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
+
+	test("r57 F1: only the branch removed by hand after an outside merge: the next tick still closes it landed", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await notDoneLane(h, repo);
+		git(repo, "merge", "-q", "--ff-only", lane.meta.branch ?? "");
+		// Detached HEAD: the claim commit, no branch checked out anywhere, so the owner can delete the branch.
+		git(lane.meta.worktree ?? "", "checkout", "-q", "--detach", "HEAD");
+		git(repo, "branch", "-D", lane.meta.branch ?? "");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		expect(h.logs.some((line) => line.includes("lane_external_land_check_failed"))).toBe(false);
+		h.close();
+	});
+
+	test("r57 F1: worktree gone and the claim squash-merged in several commits: the next tick closes it landed", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const base = baseOf(repo);
+		const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		commitIn(started.cwd, "b.txt");
+		const sha = commitIn(started.cwd, "c.txt");
+		const text = await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "b+c" });
+		await h.settle();
+		expect(text).toContain("[not-done]");
+		const lane = requireLane(h, started.name);
+		expect(lane.status).toBe("not-done");
+		// A squash merge of two commits: no single-commit cherry line catches it, only the squash probe does.
+		git(repo, "merge", "-q", "--squash", lane.meta.branch ?? "");
+		git(repo, "commit", "-q", "-m", "squash b+c");
+		expect(baseOf(repo)).toBe(base);
+		rmSync(lane.meta.worktree ?? "", { recursive: true, force: true });
+		git(repo, "worktree", "prune");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		expect(h.logs.some((line) => line.includes("lane_external_land_check_failed"))).toBe(false);
+		h.close();
+	});
+
+	test("r57 F2: a failing wiki note after the landed patch still removes the worktree and records a retry note", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir, {
+			wikiNotes: {
+				laneDraft: async () => undefined,
+				laneDropDraft: () => undefined,
+				laneLanded: async () => {
+					throw new Error("wiki down");
+				},
+			},
+		});
+		const { lane, sha } = await notDoneLane(h, repo);
+		git(repo, "merge", "-q", "--ff-only", lane.meta.branch ?? "");
+		await tick(h);
+		const row = requireLane(h, lane.name);
+		expect(row.status).toBe("closed");
+		expect(row.meta.land?.state).toBe("landed");
+		expect(row.meta.land?.cleanup).toContain("정리 재시도 필요");
+		expect(row.meta.sha).toBe(sha);
+		expect(existsSync(lane.meta.worktree ?? "")).toBe(false);
+		expect(git(lane.meta.repo ?? "", "branch", "--list", lane.meta.branch ?? "")).toBe("");
+		expect(h.logs.some((line) => line.includes("lane_external_land_settle_failed"))).toBe(true);
+		h.close();
+	});
+
+	test("r57 F4: a reopen→reclaim→reclose during the probe keeps the new close, no stale landed patch", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await notDoneLane(h, repo);
+		git(repo, "merge", "-q", "--ff-only", lane.meta.branch ?? "");
+		// A closed lane whose landing is still pending: the probe may find the old claim landed.
+		h.store.transitionLane(lane.name, "closed", { event: "closed" }, { land: { state: "pending", attempts: 0 } });
+		const originalGetLane = h.store.getLane.bind(h.store);
+		let probeReads = 0;
+		let interleaved = false;
+		let sha2 = "";
+		h.store.getLane = ((name: string) => {
+			const row = originalGetLane(name);
+			if (
+				!interleaved &&
+				name === lane.name &&
+				new Error().stack?.includes("closeIfLandedOutside") === true &&
+				++probeReads === 2
+			) {
+				interleaved = true;
+				const current = originalGetLane(name);
+				if (current === undefined) return row;
+				// The owner cycle inside the probe window: reopen, new work, claim and close again.
+				h.store.transitionLane(
+					name,
+					"working",
+					{ event: "reopened" },
+					{ ...resetRunMeta(current.meta, LANE_START), land: undefined, baseSha: current.meta.sha },
+				);
+				sha2 = commitIn(current.meta.worktree ?? "", "d.txt");
+				h.store.transitionLane(
+					name,
+					"done-claimed",
+					{ event: "claim" },
+					{
+						sha: sha2,
+						claim: { repo: current.meta.worktree ?? "", commit: sha2, summary: "d.txt", claimedAt: LANE_START },
+					},
+				);
+				h.store.transitionLane(name, "closed", { event: "closed" }, { land: { state: "pending", attempts: 0 } });
+				return originalGetLane(name);
+			}
+			return row;
+		}) as typeof h.store.getLane;
+		try {
+			await tick(h);
+		} finally {
+			h.store.getLane = originalGetLane;
+		}
+		expect(interleaved).toBe(true);
+		expect(sha2).not.toBe(sha);
+		const row = requireLane(h, lane.name);
+		expect(row.status).toBe("closed");
+		expect(row.meta.land?.state).toBe("pending");
+		expect(row.meta.sha).toBe(sha2);
+		expect(row.history.at(-1)?.event).toBe("closed");
+		expect(existsSync(lane.meta.worktree ?? "")).toBe(true);
+		expect(git(lane.meta.repo ?? "", "branch", "--list", lane.meta.branch ?? "")).not.toBe("");
+		expect(h.logs.some((line) => line.includes("lane_landed_outside"))).toBe(false);
 		h.close();
 	});
 });
