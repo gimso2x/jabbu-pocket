@@ -677,6 +677,19 @@ describe("TaskCheckRunner: the sweep never waits for a check process", () => {
 		expect(r.done).toEqual([]);
 	});
 
+	test("r69 F8: request() after stop() reports stopped, and the judgement says so instead of 'check 대기 0번째'", async () => {
+		const r = rig(3, async () => ({ code: 0, output: "0 fail" }));
+		await r.runner.stop();
+		const row = r.fix.rows[0] as TaskRow;
+		expect(r.runner.request(row.taskId, HEAD)).toEqual({ state: "stopped" });
+		const results = await r.sweeper.sweep();
+		expect(results.map((result) => result.judgement?.pendingChecks)).toEqual([
+			"check 중단됨",
+			"check 중단됨",
+			"check 중단됨",
+		]);
+	});
+
 	test("AC-4: landing stops the task's checks first and rebases only after they are gone", async () => {
 		const order: string[] = [];
 		const ended = gate();
