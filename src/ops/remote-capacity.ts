@@ -62,7 +62,8 @@ export interface RemoteProbeCache {
 }
 
 /** Single-shot remote bash script reading `/proc/meminfo`, `/proc/loadavg`, `/proc/pressure/memory`, `nproc`, `df`,
- * browser processes and running `omp --mode rpc`/`rpc-ui` sessions, plus active `jabbu-w-*` units. */
+ * browser processes and running `omp --mode rpc`/`rpc-ui` sessions, plus active `jabbu-w-*` task and `jabbu-lane-*`
+ * lane units. */
 export function buildRemoteProbeScript(workDir?: string): string {
 	const qWork = remoteShellQuote(workDir ?? "");
 	return [
@@ -75,7 +76,7 @@ export function buildRemoteProbeScript(workDir?: string): string {
 		"awk '{printf \"PRESS %s\\n\",$0}' /proc/pressure/memory 2>/dev/null || true",
 		'printf "CPUS %s\\n" "$(nproc 2>/dev/null || echo 1)"',
 		'df -P -B1 "$WD" 2>/dev/null | awk \'NR==2{printf "DISK %s %s\\n",$4,$2}\' || true',
-		"WORKERS=$(systemctl --user list-units 'jabbu-w-*' --state=active --no-legend 2>/dev/null | awk 'NF>0{c++} END{print c+0}')",
+		"WORKERS=$(systemctl --user list-units 'jabbu-w-*' 'jabbu-lane-*' --state=active --no-legend 2>/dev/null | awk 'NF>0{c++} END{print c+0}')",
 		`printf "WORKERS %s\\n" "\${WORKERS:-0}"`,
 		"ps -eo rss=,comm=,args= 2>/dev/null | awk 'NF>0{printf \"B %s\\n\",$0}' || true",
 		'printf "BEND\\n"',
@@ -272,8 +273,9 @@ export async function probeRemoteHost(
 export function createRemoteProbeCache(): RemoteProbeCache {
 	const cached = new Map<string, { ssh: string; workDir: string | undefined; probe: RemoteHostProbe }>();
 	const inflight = new Map<string, Promise<RemoteHostProbe>>();
-	/** Simple (`omp -p`) runs in flight per host: the probe only counts `jabbu-w-*` task units, so these are added
-	 * to `activeWorkers` on every return (a fresh probe would otherwise forget them at the TTL boundary). */
+	/** Simple (`omp -p`) runs in flight per host: the probe counts `jabbu-w-*` task and `jabbu-lane-*` lane units, so
+	 * these are added to `activeWorkers` on every return (a fresh probe would otherwise forget them at the TTL
+	 * boundary). */
 	const simpleInflight = new Map<string, number>();
 
 	/** `probe` with this host's in-flight simple runs counted in `activeWorkers`. */

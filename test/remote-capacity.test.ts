@@ -15,6 +15,30 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
+describe("buildRemoteProbeScript WORKERS line", () => {
+	test("the probe counts lane units as workers, not only task units", () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-capacity-lanes-"));
+		dirs.push(home);
+		const stubDir = join(home, "stub-bin");
+		mkdirSync(stubDir);
+		const systemctlArgs = join(home, "systemctl-args.txt");
+		// A `systemctl` that records its arguments and reports 2 task units + 3 lane units.
+		writeFileSync(
+			join(stubDir, "systemctl"),
+			`#!/bin/sh\nprintf '%s\\n' "$@" >> '${systemctlArgs}'\nprintf 'jabbu-w-1.scope loaded active running\\njabbu-w-2.scope loaded active running\\njabbu-lane-a.scope loaded active running\\njabbu-lane-b.scope loaded active running\\njabbu-lane-c.scope loaded active running\\n'\n`,
+			{ mode: 0o755 },
+		);
+		const out = Bun.spawnSync(["bash", "-c", buildRemoteProbeScript()], {
+			env: { ...process.env, HOME: home, PATH: `${stubDir}:${process.env.PATH ?? "/usr/bin:/bin"}` },
+			cwd: home,
+		});
+		expect(out.exitCode).toBe(0);
+		expect(readFileSync(systemctlArgs, "utf8")).toContain("jabbu-lane-*");
+		const probe = parseRemoteProbeOutput("h", "ssh-h", out.stdout.toString(), 5);
+		expect(probe.reachable).toBe(true);
+		expect(probe.activeWorkers).toBe(5);
+	});
+});
 describe("buildRemoteProbeScript with a ~/ workDir", () => {
 	test("the disk probe reads the workDir filesystem, not $HOME", () => {
 		const home = mkdtempSync(join(tmpdir(), "jabbu-capacity-"));

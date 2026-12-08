@@ -206,7 +206,8 @@ function toRemotePoolNode(host: string, entry: DispatchHostConfig, probe: Remote
 	return { ...node, hm: hmOf(node) };
 }
 
-/** Reads local + remote pool node capacity (20s cache for SSH probes, fresh worker counts from the ledger). */
+/** Reads local + remote pool node capacity (20s cache for SSH probes, fresh local worker counts from the ledger).
+ * Remote workers — task units and lane units alike — come from the probe, so a lane shows within one probe TTL. */
 export async function readDispatchPool(
 	config: {
 		dispatchPool?: DispatchPoolConfig;
@@ -218,7 +219,8 @@ export async function readDispatchPool(
 	homeDir: string,
 	db: Database | undefined,
 ): Promise<Section<DispatchPoolInfo>> {
-	// Local workers are fresh per call; remote lane counts are added outside the 20s probe cache, so both move at once.
+	// Local workers are fresh per call; the probe already counts remote lane units, so only the local lane count
+	// is added here — adding the remote ledger count again would count every remote lane twice.
 	const laneWorkers = countLanesByHost(db);
 	const localWorkers = countLocalActiveTasks(db) + laneWorkers.local;
 	const remoteEntries = Object.entries(config.dispatchHosts ?? {}).filter(([, entry]) => isPoolHost(entry));
@@ -251,7 +253,7 @@ export async function readDispatchPool(
 						maxWorkers: config.hostSessionCeiling ?? DEFAULT_HOST_SESSION_CEILING,
 						weight: -localPenalty,
 					}
-				: { ...node, activeWorkers: node.activeWorkers + (laneWorkers.byHost[node.host] ?? 0) },
+				: node,
 		),
 	};
 }
