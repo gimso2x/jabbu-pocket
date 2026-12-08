@@ -119,7 +119,7 @@ export interface MonitorEventRow {
 }
 
 export type ClaimResult =
-	| { status: "admitted" | "skipped_overlap"; event: MonitorEventRow }
+	| { status: "admitted" | "skipped_overlap"; event: MonitorEventRow; overlapSkipped: boolean }
 	| { status: "duplicate" | "missing" | "disabled" };
 
 export const MONITOR_SCHEMA = `
@@ -544,6 +544,8 @@ export class MonitorLedger {
 		/** Records the event as skipped with this reason prefix — a fired check that must not wake the agent. */
 		forceSkipReason?: string | undefined;
 	}): ClaimResult {
+		// Whether the overlap rule itself skipped this claim — set inside the transaction, read by the caller below.
+		let overlapSkip = false;
 		const eventId = this.#db.transaction((): ClaimResult | number => {
 			const monitor = this.getMonitor(input.monitorId);
 			if (!monitor) return { status: "missing" };
@@ -563,12 +565,14 @@ export class MonitorLedger {
 			const skipBlocked =
 				predecessor !== null &&
 				(predecessor.stage !== "failed" || this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
-			const skip =
-				input.forceSkipReason !== undefined ||
+			// The overlap rule apart from a forced skip, so a caller can tell a check the agent never saw (overlap)
+			// from one the script itself suppressed (force skip): the two skips have opposite edge semantics.
+			overlapSkip =
 				(monitor.overlap === "skip" && skipBlocked && input.manual !== true) ||
 				(monitor.overlap === "queue" &&
 					input.manual !== true &&
 					this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
+			const skip = input.forceSkipReason !== undefined || overlapSkip;
 			const payload =
 				input.forceSkipReason === undefined ? input.payload : `${input.forceSkipReason}\n${input.payload ?? ""}`;
 			const result = this.#db
@@ -590,7 +594,11 @@ export class MonitorLedger {
 		if (typeof eventId !== "number") return eventId;
 		const event = this.requireEvent(eventId);
 		this.#emit(eventId);
-		return { status: event.stage === "skipped" ? "skipped_overlap" : "admitted", event };
+		return {
+			status: event.stage === "skipped" ? "skipped_overlap" : "admitted",
+			event,
+			overlapSkipped: overlapSkip,
+		};
 	}
 
 	/**
@@ -647,12 +655,16 @@ export class MonitorLedger {
 				...(suppressReason === undefined ? {} : { forceSkipReason: suppressReason }),
 			});
 			// An overlap skip never reached the agent: its output is not "seen" (else the next identical one is `no_change`),
-			// and its edge stays armed (else the condition's fire is lost until it flips unmet and back).
-			if (claim.status === "skipped_overlap" && !suppressReason && input.outcome === "met")
+			// and its edge stays armed (else the condition's fire is lost until it flips unmet and back). The exemption
+			// keys on the overlap rule firing, not on the absence of a suppress reason: a forced skip alone still
+			// stands (the script itself decided not to wake), but an overlap skip restores the edge even when the
+			// check was also suppressed.
+			const overlapSkipped = claim.status === "skipped_overlap" && claim.overlapSkipped;
+			if (overlapSkipped && input.outcome === "met")
 				this.#db
 					.query("UPDATE monitors SET last_output_hash = ?, last_script_state = ? WHERE id = ?")
 					.run(monitor.lastOutputHash, monitor.lastScriptState, monitor.id);
-			if (once && (claim.status === "admitted" || (claim.status === "skipped_overlap" && suppressReason !== undefined)))
+			if (once && (claim.status === "admitted" || (claim.status === "skipped_overlap" && !overlapSkipped)))
 				this.setEnabled(monitor.id, false);
 			return claim;
 		})();
