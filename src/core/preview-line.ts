@@ -45,6 +45,28 @@ export function previewLine(text: string, fallback?: string, limit = PREVIEW_CHA
 		const name = fallback === undefined ? files.filter((f) => f !== "").join(", ") : redact(fallback).trim();
 		line = name === "" ? "[첨부]" : `[첨부] ${name.replace(/\s+/g, " ")}`;
 	}
-	const chars = Array.from(line);
-	return chars.length > limit ? `${chars.slice(0, limit - 1).join("")}…` : line;
+	// Count code points only as far as the cap: a request can be kilobytes long and the line keeps `limit` of them.
+	let count = 0;
+	let at = 0;
+	let keep = 0; // UTF-16 length of the first `limit - 1` code points
+	for (const char of line) {
+		if (count === limit - 1) keep = at;
+		count += 1;
+		if (count > limit) return `${line.slice(0, keep)}…`;
+		at += char.length;
+	}
+	return line;
+}
+
+/** A {@link previewLine} that makes each distinct text's line once: one memo per pass over many rows (a snapshot build). */
+export function previewMemo(): (text: string) => string {
+	const lines = new Map<string, string>();
+	return (text) => {
+		let line = lines.get(text);
+		if (line === undefined) {
+			line = previewLine(text);
+			lines.set(text, line);
+		}
+		return line;
+	};
 }
