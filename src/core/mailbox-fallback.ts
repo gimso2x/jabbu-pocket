@@ -10,7 +10,7 @@ import type { MailboxDeps } from "./mailbox-types";
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]);
 const REFUSAL_FALLBACK_REASON =
 	/^(?:(?:Request failed|Turn stopped):\s*)?(?:Refusal(?:\s*\([^)]*\)|\b)|Content flagged by safety filters\b)/i;
-const NON_SESSION_ROLES = new Set(["advisor", "fireworks-fast"]);
+export const NON_SESSION_ROLES = new Set(["advisor", "fireworks-fast"]);
 
 interface PendingRefusalRestore {
 	model: string;
@@ -93,11 +93,11 @@ export class RefusalFallbackTracker {
 		return true;
 	}
 
-	/** Restores the pre-refusal model and thinking before starting a new turn; returns the applied model when restored. */
+	/** Restores the pre-refusal model and thinking before a new turn: `restored` (applied model), `abandoned` (gave up, the fallback stays), or undefined (nothing restored this time). */
 	async restoreBeforeTurn(
 		driver: OmpSessionDriver,
 		deps: Pick<MailboxDeps, "log" | "originKey" | "store" | "defaultThinking">,
-	): Promise<string | undefined> {
+	): Promise<{ restored: string } | { abandoned: true } | undefined> {
 		const pending = this.#pending;
 		if (pending === undefined) return undefined;
 		let applied: string;
@@ -121,6 +121,7 @@ export class RefusalFallbackTracker {
 					attempts: pending.attempts,
 					transient,
 				});
+				return { abandoned: true };
 			}
 			return undefined;
 		}
@@ -148,7 +149,7 @@ export class RefusalFallbackTracker {
 			to: applied,
 			...(appliedThinking === undefined ? {} : { thinking: appliedThinking }),
 		});
-		return applied;
+		return { restored: applied };
 	}
 
 	/** Drops any pending restore (on child detach/stop or explicit `/model` switch). */

@@ -13,8 +13,8 @@ export const DEFAULT_SWEEP_MS = 15_000;
 export const SWEEP_HEARTBEAT_FILE = "sweep-heartbeat";
 /** A max event-loop delay past this warns `event_loop_blocked`: the one loop every mailbox depends on was stuck. */
 export const EVENT_LOOP_WARN_MS = 5_000;
-/** Sampling resolution of the loop-delay histogram, milliseconds. */
-const LOOP_RESOLUTION_MS = 20;
+/** Loop-delay sampling resolution, ms: each sample wakes the idle loop; a recorded delay is up to this much short. */
+const LOOP_RESOLUTION_MS = 250;
 
 export interface SweepHeartbeat {
 	/** Parsed from `ts=`. */

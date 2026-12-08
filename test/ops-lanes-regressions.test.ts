@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { doctorCommand } from "../src/cli/index";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import { type DiskStat, hiddenChanges } from "../src/lanes/hidden-changes";
-import { VerifyUnavailableError, verifyClaim } from "../src/lanes/verify";
+import { verifyClaim } from "../src/lanes/verify";
 import { remotePathOps } from "../src/lanes/verify-paths";
 import { openMonitorLedger } from "../src/monitors/ledger";
 import { applyMonitors, PortableApplyError } from "../src/monitors/portable";
@@ -180,11 +180,13 @@ describe("hidden changes on a remote lane", () => {
 	};
 	const claim = { repo: "/remote/wt", commit: SHA, summary: "done" };
 
-	test("a flagged path on a host whose disk cannot be statted holds the claim instead of rejecting it", async () => {
+	test("a flagged path on a host whose disk cannot be statted is not-done with the file named, not deferred forever", async () => {
 		const git = fakeGit(flaggedLs);
-		await expect(verifyClaim(claim, "/remote/wt", undefined, undefined, git, remotePathOps)).rejects.toBeInstanceOf(
-			VerifyUnavailableError,
-		);
+		const result = await verifyClaim(claim, "/remote/wt", undefined, undefined, git, remotePathOps);
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.reasons).toHaveLength(1);
+		expect(result.reasons[0]).toContain("a.ts");
 	});
 
 	test("hiddenChanges asks the injected stat, not the local disk", async () => {

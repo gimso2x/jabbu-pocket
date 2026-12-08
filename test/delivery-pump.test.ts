@@ -25,7 +25,8 @@ function harness(
 	/** `gaveUp`: definitive failures the ledger expires (retries spent); `expired`: rows the ledger swept meanwhile;
 	 * `deferExpired`: rows whose defer expired them past the freshness window; `idempotent`: the source reposts
 	 * without duplicating, so a failed confirm holds nothing; `confirmThrows`: ids whose confirm throws;
-	 * `earlierPending`: ids with an earlier pending row for their thread. */
+	 * `earlierPending`: ids with an earlier pending row for their thread; `takeExpiredThrows`: the source's
+	 * `takeExpired` throws synchronously instead of returning rows. */
 	ledger: {
 		gaveUp?: ReadonlySet<number>;
 		expired?: DeliveryItem[];
@@ -33,6 +34,7 @@ function harness(
 		idempotent?: boolean;
 		confirmThrows?: ReadonlySet<number>;
 		earlierPending?: ReadonlySet<number>;
+		takeExpiredThrows?: boolean;
 	} = {},
 ) {
 	const calls: string[] = [];
@@ -61,12 +63,13 @@ function harness(
 			calls.push(`defer:${id}:${error}:${JSON.stringify(retry)}`);
 			return ledger.deferExpired?.has(id) === true;
 		},
-		...(expired === undefined
+		...(expired === undefined && ledger.takeExpiredThrows !== true
 			? {}
 			: {
 					takeExpired: () => {
 						calls.push("takeExpired");
-						return expired.splice(0);
+						if (ledger.takeExpiredThrows === true) throw new Error("database is locked");
+						return (expired ?? []).splice(0);
 					},
 				}),
 	};
@@ -185,6 +188,15 @@ describe("DeliveryPump", () => {
 		block();
 		expect(await pump.pump()).toBe(0);
 		expect(calls).toEqual(["takeExpired", "undelivered:8", "undelivered:9"]);
+	});
+
+	test("a synchronously throwing takeExpired resolves the pump to 0 with a delivery_take_expired_failed line", async () => {
+		const { pump, calls, lines } = harness([item(7)], new Map([[7, { kind: "sent", parts: 1 }]]), {
+			takeExpiredThrows: true,
+		});
+		expect(await pump.pump()).toBe(1);
+		expect(calls).toEqual(["takeExpired", "claimDue", "send:7", "confirm:7", "afterSent:7"]);
+		expect(lines.filter((line) => line.includes("event=delivery_take_expired_failed"))).toHaveLength(1);
 	});
 
 	test("a send that throws is failed as ambiguous and the batch goes on; nothing stays claimed", async () => {

@@ -32,6 +32,7 @@ import {
 	monitorOrigin,
 	withoutMarkerLines,
 } from "../monitors/ledger";
+import { stripToolCallMarkup } from "../omp/tool-markup";
 import type { ApprovalDetail, ApprovalInput, AutoChoiceInput, ExpiredApproval } from "../safety/approval";
 import { TaskLedger } from "../tasks/ledger";
 import { type CardAnswerVerdict, insertCardAnswer, judgeCardAnswer } from "./card-answers";
@@ -993,11 +994,12 @@ export class Store {
 	): void {
 		if (threads.length === 0) return;
 		const link = threadLink(parseThreadRef(input.threadRef));
+		const quoted = stripToolCallMarkup(body);
 		threads.forEach((threadRef, n) => {
 			this.insertDelivery(
 				{ originKey: input.originKey, opRef: `${input.opRef}${STEER_NOTICE_SUFFIX}${n}`, threadRef },
 				0,
-				`${STEER_NOTICE_HEAD}\n> ${cutCodePointSafe((body.split("\n").find((line) => line.trim() !== "") ?? "").trim(), 200)}${link}`,
+				`${STEER_NOTICE_HEAD}\n> ${cutCodePointSafe((quoted.split("\n").find((line) => line.trim() !== "") ?? "").trim(), 200)}${link}`,
 			);
 		});
 	}

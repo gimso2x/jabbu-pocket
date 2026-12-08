@@ -81,7 +81,7 @@ export function threadHeadLines(store: Store, threadRef: string, originKey: stri
 	if (root !== undefined)
 		lines.push(`${THREAD_ROOT_LINE}(${iso(root.createdAt)}): ${washedPreview(root.textRef, MAX_THREAD_ROOT_CHARS)}`);
 	for (const delivery of store.listThreadForeignDeliveries(threadRef, originKey, MAX_THREAD_ANSWERS))
-		lines.push(`${THREAD_ANSWER_LINE}(${iso(delivery.createdAt)}): ${previewLine(delivery.body)}`);
+		lines.push(`${THREAD_ANSWER_LINE}(${iso(delivery.createdAt)}): ${washedPreview(delivery.body)}`);
 	return lines;
 }
 

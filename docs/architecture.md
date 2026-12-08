@@ -116,7 +116,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/main.ts`, `src/cli/` | 명령줄 진입점. 명령 모듈은 그 명령을 실행할 때 읽는다(§8 콜드 스타트). 사용법 줄은 잎 모듈 `usage.ts`에만 있어서 도움말이 명령 모듈을 읽지 않는다 | `src/cli/index.ts`, `help.ts`, `usage.ts` |
 | `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머를 묶고, 시작 시 복구·종료 시 drain. 대화별 호스트 도구 선택, 드라이버 팩토리 | `daemon.ts`, `recovery.ts`, `daemon-sink.ts`, `daemon-host-tools.ts`, `bot-driver.ts` |
 | `src/core/` | 대화 하나의 직렬 액터(`OriginMailbox`)와 origin 라우팅, 채팅 명령, 세션 epoch, 턴 글 조립, 회상, 자식 프로세스 트리 종료, 공용 파일 감시 | `mailbox.ts`, `origin.ts`, `mailbox-sending.ts`, `recall.ts`, `terminate-tree.ts`, `file-watch.ts` |
-| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다 | `driver.ts`(`OmpSessionDriver`), `rpc-client.ts`, `rpc-driver.ts`, `ssh-rpc-spawn.ts`(원격 레인 ssh 트랜스포트), `agy-driver.ts`, `agy-fallback-driver.ts` |
+| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다 | `driver.ts`(`OmpSessionDriver`), `rpc-client.ts`, `rpc-child.ts`(자식 프로세스·종료 보고), `rpc-driver.ts`, `ssh-rpc-spawn.ts`(원격 레인 ssh 트랜스포트), `agy-driver.ts`, `agy-fallback-driver.ts` |
 | `src/channel/` | 플랫폼과 무관한 어댑터 계약과 공용 전달 펌프 | `adapter.ts`(`ChannelAdapter`), `port.ts`(`ChannelPort`), `types.ts`(`CoreSink`), `pump.ts` |
 | `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필), 포럼 글 레인(포럼 판정·태그 선택·글 열기) | `adapter.ts`, `forum-post.ts`, `forum-tags.ts` |
 | `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 | `db.ts`, `transitions.ts`, `schema-version.ts` |
@@ -246,7 +246,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 ## 6. 여러 PR이 동시에 들어올 때
 
-`main`은 PR 필수·선형 이력(squash만 허용)이다. 이 줄과 아래 `strict` 줄은 저장소 밖의 GitHub 설정이라 게이트가 없다(2026-12-06에 설정을 읽어 확인했다. 설정을 바꾸면 이 절을 같이 고친다). 필수 체크(`test`·`e2e-omp-mock`, 묶음 이름 `ci-required`)는 PR 브랜치 기준으로 돌므로, 서로 모르는 두 PR이 각각 초록이어도 합친 결과는 검사되지 않았을 수 있다. 그래서:
+`main`은 PR 필수·선형 이력(squash만 허용)이다. 이 줄과 아래 `strict` 줄은 저장소 밖의 GitHub 설정이라 게이트가 없다(2026-12-06에 설정을 읽어 확인했다. 설정을 바꾸면 이 절을 같이 고친다). 필수 체크(`test`·`static`·`e2e-omp-mock`, 묶음 이름 `ci-required`)는 PR 브랜치 기준으로 돌므로, 서로 모르는 두 PR이 각각 초록이어도 합친 결과는 검사되지 않았을 수 있다. 그래서:
 
 1. **머지 직전에 최신 `main`을 브랜치에 합치고(merge, rebase·force push 아님) CI가 다시 초록일 때 머지한다.** 오래된 기준의 초록은 증거가 아니다. 여러 PR을 이어 머지할 때는 그 사이마다 `bun scripts/main-green.ts --wait`로 직전 머지의 main CI가 초록인지 보고, 빨간 main 위에는 main을 고치는 PR만 합친다.
 2. **한 PR은 한 가지 일만 한다.** 리팩터와 동작 변경, 서로 다른 결함 수정을 섞지 않는다.
@@ -305,7 +305,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | CLI 짧은 명령 콜드 스타트 | 0.31초(`status`, 2026-12-07) | 0.5초 | 같은 호스트에서 번갈아 9회 | 없음 |
 | `bun run check` 걸리는 시간 | 7초대 | 15초 | `time bun run check` | 없음 |
 | **편하다** | | | | |
-| CLI 최상위 명령 (`cli-commands`) | 33 | 33 | 사용법 출력의 명령 수 | `bun run check` |
+| CLI 최상위 명령 (`cli-commands`) | 34 | 34 | 사용법 출력의 명령 수 | `bun run check` |
 | 채팅 명령 (`chat-commands`) | 15 | 15 | `COMMAND_TEXT`의 키 수 | `bun run check` |
 | 설정 최상위 키 (`config-root-keys`) | 48 | 48 | `ROOT_KEYS`의 원소 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 12 | 12 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
@@ -379,7 +379,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 ## 12. 게이트 목록
 
-`bun run check`는 아래를 차례로 돌리고 하나라도 실패하면 멈춘다. CI(`.github/workflows/ci.yml`)의 필수 잡 `test`가 이것과 `bun run knip`, `bun scripts/check-repo-hygiene.ts`, 전체 시험, `bun scripts/tla-check.ts --strict`를 돌린다.
+`bun run check`는 아래를 차례로 돌리고 하나라도 실패하면 멈춘다. CI(`.github/workflows/ci.yml`)의 필수 잡 `static`이 이것과 `bun run knip`, `bun scripts/check-repo-hygiene.ts`, `bun scripts/tla-check.ts --strict`를 돌리고, 필수 잡 `test`가 전체 시험을 같은 시각에 따로 돌린다.
 
 | 게이트 | 막는 것 | 기준선·표지 |
 | --- | --- | --- |

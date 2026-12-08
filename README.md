@@ -72,13 +72,22 @@ omp login                                  # 모델 공급자 하나 이상 로�
 omp models                                 # 모델이 하나 이상 보여야 합니다. 비어 있으면 봇의 모든 답이 실패합니다
 ```
 
-**2. 소스 받기:** 저장소는 <https://github.com/gimso2x/jabbu-pocket>입니다.
+**2. 릴리즈 받기:** 저장소는 <https://github.com/gimso2x/jabbu-pocket>입니다. 운영 봇은 릴리즈 태그(`vX.Y.Z`)만 도는 체크아웃에서 돌립니다. 한 줄로 설치합니다(최신 안정 릴리즈를 `~/opt/jabbu`에 받고 의존성 설치·`jb` 연결까지, 폴더는 `JABBU_DIR`, 태그는 `JABBU_TAG`로 바꿈):
 
 ```sh
-git clone https://github.com/gimso2x/jabbu-pocket.git ~/work/jabbu && cd ~/work/jabbu
-bun install && bun test   # fail 0이면 됩니다. 실제 omp·gitleaks·root 전용 조건이 필요한 테스트 수십 개는 skip
-bun link                  # (선택) 이후 'bun src/main.ts <명령>' 대신 'jabbu-pocket <명령>'으로 씁니다(~/.bun/bin이 PATH에 있어야 함)
+curl -fsSL https://raw.githubusercontent.com/gimso2x/jabbu-pocket/main/install.sh | bash
 ```
+
+손으로 하려면 아래와 같습니다. 갓 clone한 main은 최신 태그보다 앞서 있을 수 있어, 첫 설치에서만 로컬 main을 최신 안정 릴리즈에 맞춥니다.
+
+```sh
+git clone https://github.com/gimso2x/jabbu-pocket.git ~/opt/jabbu && cd ~/opt/jabbu
+git checkout -B main "$(git tag -l 'v*' --sort=-v:refname | grep -v -- - | head -1)"   # 최신 안정 릴리즈(프리릴리즈 제외)
+bun install && bun test   # fail 0이면 됩니다. 실제 omp·gitleaks·root 전용 조건이 필요한 테스트 수십 개는 skip
+bun link                  # 이후 'bun src/main.ts <명령>' 대신 'jabbu-pocket <명령>'과 짧은 이름 'jb <명령>'으로 씁니다(~/.bun/bin이 PATH에 있어야 함)
+```
+
+개발·PR은 이 폴더가 아닌 별도 clone에서 합니다. 이 폴더는 `jb update`가 옮기는 운영용이라 직접 고치면 업데이트가 막힙니다.
 
 **3. Discord 봇 만들기:** [Discord 봇 만들기](docs/discord.md)를 따라 봇을 만들고 **Message Content Intent**만 켠 뒤 서버에 초대합니다. 봇 토큰, Application ID, 내 사용자 ID(개발자 모드 → 프로필 → *사용자 ID 복사*)를 준비합니다.
 
@@ -104,6 +113,16 @@ loginctl enable-linger "$USER"   # (선택) 로그아웃·재부팅 뒤에도 �
 시간대는 기본으로 서버 시간대를 씁니다. 바꾸려면 `config.json`에 `"timezone": "Asia/Seoul"`처럼 IANA 이름을 넣습니다.
 
 봇에게 DM을 보내 👀와 답이 오면 설치가 끝난 것입니다. 설정 키 전체는 [사용 설명서 › 설정 파일](docs/guide.md#5-설정-파일-jabbuconfigjson)에 있습니다.
+
+### 업데이트
+
+```sh
+jb update                  # 최신 안정 릴리즈(vX.Y.Z)로 올리고 새 코드로 apply(백업·drain·재시작·되돌리기)까지
+jb update --tag v0.2.3     # 특정 릴리즈로(프리릴리즈 태그도 지정하면 됩니다)
+jb update --no-restart     # 코드 반영과 의존성 설치까지만(재시작 안 함)
+```
+
+이미 최신이면 아무것도 바꾸지 않고 `이미 최신`으로 끝납니다. 커밋하지 않은 tracked 변경이 있거나 main이 아닌 브랜치, 갈라진 main, 진행 중인 apply가 있으면 이유를 한 줄로 알리고 종료 코드 3으로 멈춥니다. 개발·PR은 이 설치 폴더가 아닌 별도 clone에서 합니다.
 
 ## 핵심 기능
 

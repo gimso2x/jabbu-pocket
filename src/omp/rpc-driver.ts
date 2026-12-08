@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Logger } from "../log";
 import type { HostToolDef } from "../safety/host-tools";
+import { writeOmpLastAnswer } from "./agy-last-answer";
 import {
 	type OmpCommand,
 	type OmpCompactResult,
@@ -17,13 +18,8 @@ import {
 	type TodoPhase,
 } from "./driver";
 import { buildChildEnv } from "./env";
-import {
-	OmpRpcClient,
-	type PromptResultFrame,
-	type RpcChild,
-	type RpcProtocolError,
-	type RpcSpawnOptions,
-} from "./rpc-client";
+import type { RpcChild, RpcExit, RpcSpawnOptions } from "./rpc-child";
+import { OmpRpcClient, type PromptResultFrame, type RpcProtocolError } from "./rpc-client";
 import { UnsettledTurnCoordinator } from "./rpc-early-reply";
 import { leafIdViaCursor, listen, singleFlight, stateOf, type TurnEnd, toDriverError } from "./rpc-helpers";
 import { applySettlementTextRead } from "./rpc-settle";
@@ -64,6 +60,7 @@ export interface RpcOmpDriverOptions {
 	ompExecutable: string;
 	cwd: string;
 	sessionDir: string;
+	lastAnswerDir?: string;
 	provider?: string;
 	model?: string;
 	thinking?: string;
@@ -150,10 +147,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		const env = buildChildEnv(options.env, options.baseEnv);
 		// A remote lane's session dir is remote, but the local cwd (the ssh child's own cwd) must exist here.
 		const dirs = options.remoteHost === true ? [options.cwd] : [options.cwd, options.sessionDir];
-		if (options.remoteHost !== true) {
-			const problem = await checkOmpRuntime(options.ompExecutable, env);
-			if (problem) throw new OmpDriverError(problem.code, problem.message);
-		}
+		const problem = options.remoteHost === true ? undefined : await checkOmpRuntime(options.ompExecutable, env);
+		if (problem) throw new OmpDriverError(problem.code, problem.message);
 		for (const dir of dirs) mkdirSync(resolve(dir), { recursive: true });
 		// omp builds the `ask` tool only for a UI session; a child whose dialogs reach the owner runs `rpc-ui`.
 		const args = ["--mode", options.answerDialog === undefined ? "rpc" : "rpc-ui", "--no-title"];
@@ -187,18 +182,16 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			(event) => this.#emit(event),
 			(frame) => this.#writeRaw(client, frame),
 			options.answerDialog,
-			(id, output) => {
-				if (this.#active === client) this.#onLocalCommand(id, output);
-			},
+			(id, output) => this.#onLocalCommand(client, id, output),
 		);
 		this.#tap = tap;
 		this.#active = client;
 		// Not in #unsubscribers: the exit of a child being stopped is still reported (expected: true).
-		client.onExit((code, stderr) => {
+		client.onExit((exit) => {
 			tap.close();
 			if (this.#active !== client) return;
 			this.#unsettled.clear();
-			this.#emitExit(code, stderr);
+			this.#emitExit(exit);
 		});
 		this.#unsubscribers = [
 			client.onFrame((frame) => tap.frame(frame)),
@@ -252,12 +245,13 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		}
 	}
 
-	#emitExit(code: number | null, stderr: string): void {
+	#emitExit(exit: RpcExit): void {
 		this.#exited = true;
-		for (const listener of this.#exitListeners) listener({ code, expected: this.#stopping, stderr });
+		for (const listener of this.#exitListeners) listener({ ...exit, expected: this.#stopping });
 	}
 
 	#emitFinal(final: OmpFinal): void {
+		writeOmpLastAnswer(this.#options, final); // durable before emit: all final paths, not just #finalize
 		for (const listener of this.#finalListeners) listener(final);
 	}
 
@@ -336,7 +330,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	 * A prompt omp ran as a local slash command: no `prompt_result` will come, so it ends here, completed with the
 	 * command's output. The last assistant text is not read — it is the previous turn's answer.
 	 */
-	#onLocalCommand(id: string, output: string): void {
+	#onLocalCommand(client: OmpRpcClient, id: string, output: string): void {
+		if (this.#active !== client) return; // a stale tap's command belongs to a previous child
 		const deliver = () => {
 			this.#admitted.delete(id);
 			this.#emitFinal({ opRef: id, status: "completed", text: output });

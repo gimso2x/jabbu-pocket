@@ -664,11 +664,12 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		const prompt: Array<Record<string, unknown>> = [{ type: "text", text }];
 		const { inboundRoot, log, originKey } = this.#options;
 		if (!this.#imageInput || inboundRoot === undefined) return void this.#request(client, turn, prompt, entry);
-		void promptImageBlocks(text, inboundRoot, log, originKey).then(({ blocks, overLimit }) => {
+		void promptImageBlocks(text, inboundRoot, log, originKey).then(({ blocks, overLimit, skipped }) => {
 			if (this.#turn !== turn) return;
 			if (turn.abortRequested) return this.#abortTurn(turn);
-			if (overLimit.length > 0)
-				(prompt[0] as { text: string }).text += overLimitNote(blocks.length + overLimit.length, blocks.length);
+			const unattached = overLimit.length + skipped.length;
+			if (unattached > 0)
+				(prompt[0] as { text: string }).text += overLimitNote(blocks.length + unattached, blocks.length);
 			return this.#request(client, turn, [...prompt, ...blocks], entry);
 		});
 	}

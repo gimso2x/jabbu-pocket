@@ -63,11 +63,15 @@
 저장소 주소는 <https://github.com/gimso2x/jabbu-pocket>입니다.
 
 ```sh
-git clone https://github.com/gimso2x/jabbu-pocket.git ~/work/jabbu
-cd ~/work/jabbu
+git clone https://github.com/gimso2x/jabbu-pocket.git ~/opt/jabbu
+cd ~/opt/jabbu
+git checkout -B main "$(git tag -l 'v*' --sort=-v:refname | grep -v -- - | head -1)"   # 최신 안정 릴리즈(프리릴리즈 제외)
 bun install
 bun test          # fail 0이면 됩니다. 실제 omp·gitleaks·root 전용 조건이 필요한 테스트 수십 개는 skip
+bun link          # 'jabbu-pocket <명령>'과 짧은 이름 'jb <명령>'(~/.bun/bin이 PATH에 있어야 함)
 ```
+
+운영 봇은 릴리즈 태그만 도는 이 체크아웃에서 돌리고, 이후 새 버전은 `jb update`로 받습니다([새 버전 받기와 되돌리기](#새-버전-받기와-되돌리기)). 갓 clone한 main은 최신 태그보다 앞서 있을 수 있어 첫 설치만 위 `git checkout -B main …` 한 줄이 필요합니다. 개발·PR은 이 폴더가 아닌 별도 clone에서 합니다.
 
 ### 2. Discord 봇 만들기
 
@@ -169,7 +173,7 @@ Discord를 쓰지 않으면 이 절을 건너뜁니다. 나중에 채널을 끊�
 | `dashboard` | 아니요 | `{"port": 7331, "bind": "127.0.0.1", "herdrWebUrl": "https://herdr.example.com/"}`. `jabbu-pocket dashboard` 현황판의 포트·주소입니다(플래그 `--port`·`--bind`가 우선하며 포트의 기본값은 없음 — `--port`·`dashboard.port` 어느 쪽도 없으면 dashboard가 실행을 거부합니다. [현황판](#현황판) 참고). `bind`는 `127.0.0.1`(기본)·`::1`만 허용하고 그 밖의 값이나 범위(1~65535) 밖 포트는 `config_invalid field=dashboard.…`입니다. `allowedHosts`(선택, 호스트 이름 문자열 배열, 포트·스킴 없이 예: `["jabbu.example.com"]`)는 `localhost`·`127.0.0.1`·`::1` 말고 현황판이 `Host` 헤더로 받아 줄 이름입니다. 터널이 공개 이름을 그대로 넘기면 여기 넣어야 하고, 목록 밖 `Host`는 421입니다(시작 때만 읽음). `usageLimits`(선택, `{omp?: [[argv…]…], agy?: [argv…], agyAccount?: [argv…], agyAccountsDir?: "/절대경로"}`)는 모델 한도 칩의 명령입니다(없으면 칩도 명령 실행도 없음, [현황판](#현황판) 참고). `peerHomes`(선택, `[{"name": "<한 단어, ':'·공백·20자 초과·중복 불가>", "home": "/절대경로", "ssh": "<alias|user@host>"}]`)는 같은 호스트의 다른 설치본이며 현황판이 그 모니터·피어 상태를 읽기 전용으로 함께 보입니다. `ssh`를 넣으면 그 피어는 다른 호스트의 설치본입니다 — 봇 생존·디스코드 상태·24시간 턴 수·열린 알림·omp RPC 세션을 ssh 단발 프로브(20초 캐시)로 읽고 이 호스트의 파일시스템은 읽지 않습니다. 이때 `home`은 그 호스트에서의 절대경로(또는 `~/…`)이며, `ssh` 값은 `-`로 시작하지 않는 alias·`user@host`만 허용됩니다(`config_invalid field=dashboard.peerHomes.<i>.ssh`). `channelNames`(선택, `{"<채널 ID>": "<표시 이름>"}` 매핑 객체, 비어 있지 않은 키와 공백이 아닌 40자 이하 문자열 값)는 현황판에서 채널 ID 대신 표시할 이름이며, 어기면 `config_invalid field=dashboard.channelNames`이고 시작 때만 읽습니다. `herdrWebUrl`(선택, http(s) 주소)은 에이전트 보드 카드의 "herdr에서 답하기" 링크가 여는 herdr-web-ui 주소이며, 없으면 링크를 그리지 않습니다. `opsStatus`(선택, `{"command": ["ops-status", "--json"], "url": "https://hub.example.com/"}`)는 시스템 화면 "호스트 점검" 카드의 원천입니다. `command`는 빈 문자열 없는 문자열 배열(1개 이상), `url`(선택)은 http(s) 주소이고, 어긋나거나 모르는 키는 `config_invalid field=dashboard.opsStatus.<키>`입니다. 없으면 카드도 명령 실행도 없습니다. [현황판](#현황판)의 호스트 점검 참고 |
 | `maxBundleBytes` | 아니요 | `jabbu-pocket backup` 번들 소스 합계 상한(번들에 담는 `sessions/`·`config.json`·`workspace/`·`scripts/`의 바이트 합이며 압축한 tar.gz 크기가 아닙니다. 기본 512MB). 1 이상의 정수여야 합니다. 잘못된 값은 기본값으로 돌아가지 않고 config 검증(`config_invalid field=maxBundleBytes`)에서 실패하므로 backup뿐 아니라 다음 데몬 기동·`gc`도 실패합니다. `--max-bundle-bytes`를 주면 그 값이 우선하고 config의 값은 읽지 않습니다 |
 | `offsite` | 아니요 | 오프사이트 백업 대상 `{ "ssh": "별칭 또는 user@host", "remoteDir": "/절대경로 또는 ~/경로", "keep": 14 }`. `ssh`는 ssh 별칭이나 `user@host`(공백·`-` 시작 불가), `remoteDir`는 `/` 또는 `~/`로 시작하는 평범한 문자(영숫자와 `._+=@%:/-`, `..` 불가)의 경로, `keep`은 원격에 남길 종류별 날짜 수(1 이상, 기본 14; 이번에 올린 날짜는 그날 파일 전부, 다른 날짜는 그날 가장 늦은 파일 1개)입니다. 없으면 오프사이트 복제와 `offsite_age` 게이트가 모두 꺼집니다. 잘못된 값은 `config_invalid field=offsite.…`로 실패합니다 |
-| `apply` | 아니요 | `{"codeRollback": "detach"}`. `jabbu-pocket apply`가 기동에 실패하고 config 롤백으로도 못 살렸을 때 코드를 `head.last-good`으로 되돌리는 방식입니다([재시작과 drain](#재시작과-drain) 7단계). `detach`(기본): main은 그대로 두고 `head.last-good`을 detached로 checkout합니다(`git pull --ff-only`로 공개 main을 따라가는 설치본용). `push`: main에 revert 커밋을 만들고 `git push origin main`합니다 — **오너 저장소(봇이 머지하는 원격)는 `push`를 권합니다**. `off`: 되돌리지 않고 영수증에 되돌리기 명령만 남깁니다. 다른 값이나 모르는 하위 키는 `config_invalid field=apply.…`입니다. CLI 전용(`apply`가 실행할 때마다 읽음) |
+| `apply` | 아니요 | `{"codeRollback": "detach"}`. `jabbu-pocket apply`가 기동에 실패하고 config 롤백으로도 못 살렸을 때 코드를 `head.last-good`으로 되돌리는 방식입니다([재시작과 drain](#재시작과-drain) 7단계). `detach`(기본): main은 그대로 두고 `head.last-good`을 detached로 checkout합니다(릴리즈 태그를 따라가는 설치본용). `push`: main에 revert 커밋을 만들고 `git push origin main`합니다 — **오너 저장소(봇이 머지하는 원격)는 `push`를 권합니다**. `off`: 되돌리지 않고 영수증에 되돌리기 명령만 남깁니다. 다른 값이나 모르는 하위 키는 `config_invalid field=apply.…`입니다. CLI 전용(`apply`가 실행할 때마다 읽음) |
 | `candidates` | 아니요 | 개선 후보 장부 설정 `{"enabled": true, "mode": "log", "minDays": 3, "windowDays": 14, "maxOpenCards": 1, "snoozeDays": 7}`. 모두 생략할 수 있고 정수 칸은 1 이상이며, 자세한 동작은 [개선 후보 장부](#개선-후보-장부)를 보세요. `reload`로 바로 반영 |
 
 config.json의 모르는 최상위 키, 제어문자가 든 `dispatchHosts` 이름, 슬래시만 남는 `offsite.remoteDir`(예 `//`)은 거부하지 않고 데몬 기동 때 `config_warning field=<키 이름> reason=unknown_key|unsafe_name|unusable` 경고를 남깁니다(값은 기록하지 않음). 없어진 옛 키(webhook 리스너·watcher·턴 스냅샷·커밋 이메일 설정)가 남은 config.json도 `unknown_key`·`config_key_ignored` 경고만 남기고 그대로 뜹니다. `offsite.remoteDir`의 연속 슬래시는 하나로 접어 씁니다. config.json을 읽을 수 없으면(디렉터리·권한 등) `config_unreadable: <경로> (<errno>)`이고, 파일이 없을 때만 `config_missing`입니다. 파일 앞의 UTF-8 BOM은 무시합니다. `JABBU_HOME=`(빈 값)은 설정하지 않은 것과 같아 `~/.jabbu`를 씁니다.
@@ -225,11 +229,11 @@ systemctl --user enable --now jabbu-<이름> jabbu-<이름>-backup.timer jabbu-<
 ```sh
 # 재기동 루프: 데몬이 끝나면 5초 뒤 다시 띄운다(jabbu.lock 잠금이 있어 데몬이 둘 뜨지 않음)
 mkdir -p ~/.jabbu/logs
-setsid nohup sh -c 'cd ~/work/jabbu && while :; do bun --no-env-file src/main.ts daemon; sleep 5; done' >> ~/.jabbu/logs/daemon-loop.log 2>&1 &
+setsid nohup sh -c 'cd ~/opt/jabbu && while :; do bun --no-env-file src/main.ts daemon; sleep 5; done' >> ~/.jabbu/logs/daemon-loop.log 2>&1 &
 # cron이 있으면 타이머 대신
-( crontab -l 2>/dev/null; echo '30 4 * * * cd ~/work/jabbu && bun --no-env-file src/main.ts backup'; echo '45 4 * * * cd ~/work/jabbu && bun --no-env-file src/main.ts gc' ) | crontab -
+( crontab -l 2>/dev/null; echo '30 4 * * * cd ~/opt/jabbu && bun --no-env-file src/main.ts backup'; echo '45 4 * * * cd ~/opt/jabbu && bun --no-env-file src/main.ts gc' ) | crontab -
 # 새 버전 반영: 턴이 끝나길 기다린 뒤(drain) 잠금 파일의 pid로 SIGTERM — 루프가 새 코드로 다시 띄운다
-cd ~/work/jabbu && git pull --ff-only && bun install && bun src/main.ts drain --wait --timeout 60 \
+cd ~/opt/jabbu && bun src/main.ts update --no-restart && bun src/main.ts drain --wait --timeout 60 \
   && kill -TERM "$(bun -e 'console.log(JSON.parse(await Bun.file(process.env.HOME + "/.jabbu/jabbu.lock").text()).pid)')"
 ```
 
@@ -312,7 +316,7 @@ Install this repository (jabbu-pocket) into the systemd user session on this Lin
 | `!reopen` · `!reopen <지시>` | 작업 레인 스레드 전용. 닫히고 아직 머지·폐기되지 않은 레인을 같은 세션으로 다시 엽니다(🔄). 다른 메시지는 레인을 닫힌 채로 두고 답만 받습니다 |
 | `!prwatch off <레인>` | 게시된 외부 PR의 추적을 끕니다([외부 PR 레인](#작업-레인)). 머지·닫힘으로 이미 끝난 추적에도 답합니다 |
 
-모델·thinking·fast 선택은 대화방마다 저장되어 프로세스를 내렸다 다시 띄워도, 데몬을 재시작해도, `!new` 뒤에도 유지됩니다. 세션 모델이 provider에서 사라졌으면 대화방에서 고른 모델, 그것도 없으면 config `model`로 바꿉니다(config `model`이 비어 있거나 없는 모델이면 바꾸지 못하고 `model_stale_no_fallback`만 남깁니다). 고른 값은 지우지 않으므로 모델이 돌아오면 다시 적용됩니다. omp 설정 파일(`~/.omp/agent`)은 바꾸지 않습니다.
+모델·thinking·fast 선택은 대화방마다 저장되어 프로세스를 내렸다 다시 띄워도, 데몬을 재시작해도, `!new` 뒤에도 유지됩니다. 세션 모델이 provider에서 사라졌으면 대화방에서 고른 모델, 그것도 없으면 config `model`로 바꿉니다(config `model`이 비어 있거나 없는 모델이면 바꾸지 못하고 `model_stale_no_fallback`만 남깁니다). 고른 값은 지우지 않으므로 모델이 돌아오면 다시 적용됩니다. omp 설정 파일(`~/.omp/agent`)은 바꾸지 않습니다. 대화에 `!model`로 고정한 모델과 omp가 실제로 도는 모델이 다르면(적용 실패 포기·거절 폴백 되돌리기 포기 등) 대화를 멈추고 스레드에 알리며, `!model <지금 모델>`로 받아들이거나 `!model <정한 모델>`로 되돌리거나 `!new`로 새 세션을 열면 풀립니다. 레인·[TASK]·모니터는 멈추지 않고 알리기만 합니다.
 
 ### 승인
 
@@ -762,6 +766,14 @@ bun src/main.ts followup arm --origin discord/ch/<ID> --thread <메시지 ID> --
                                   # 백그라운드 작업이 끝날 `inject --followup-id`를 기다리는 대기 행을 만들고 id를 한 줄로 찍음(기본 360분)
                                   # DM·스레드 없는 top-level은 거절(종료 코드 1)
 bun src/main.ts followup disarm <id>   # 그 대기 행을 손으로 닫음(백그라운드 기동 실패·취소)
+bun src/main.ts followup arm --origin discord/ch/<ID> --thread <메시지 ID> --label "…" (--in 30m | --at <ISO> | --cron '<5필드>' [--zone <IANA>]) --text "…" [--close-on-peer-reply]
+                                  # 타이머: 그 시각에 `[자동 후속] 타이머 <라벨> #<n>: <text>`를 그 스레드에 오너 메시지로 올려 세션을 깨우고 id를 찍음(다음 발사 시각은 stderr `next:`)
+                                  # --in/--at은 1분~7일 뒤, 셋 중 하나만. 메모 800자·라벨 80자(스레드 안 중복 불가)·대화당 열린 타이머 16개. cron이 걸린 스레드는 disarm까지 [waiting]
+                                  # 발사 한 번(회차)당 최대 한 번만 올림. 예정보다 24시간 넘게 늦으면 발사 없이 닫고 경고 한 줄(일회성은 닫음, cron은 한 회차만 건너뛰고 다음 회차에 울린다는 경고 한 줄). 60초 넘게 늦으면 `— N 늦음` 표시
+                                  # 재시작 드레인 중에는 발사를 미루고, 올리다 끊긴 회차는 다음 점검에서 경고 한 줄로 닫음(cron은 다음 회차 유지, 일회성은 닫음)
+                                  # --close-on-peer-reply: 피어 봇이 그 스레드에 답하면 이 타이머를 닫음
+bun src/main.ts followup list [--origin discord/ch/<ID>]   # 열린 타이머: id·라벨·다음 시각·cron/once·발사 횟수·메모 앞부분(없으면 `타이머 없음`)
+                                  # 타이머 열은 DB 스키마 18: 0.2.2(스키마 17)로 되돌리려면 이 버전이 만든 백업으로 `jabbu-pocket restore`가 필요함
 bun src/main.ts deliveries list    # 붙잡아 둔(failed_ambiguous) 전달: id·스레드·시각·60자 미리보기
 bun src/main.ts deliveries ack <id>     # 도착했으면: confirmed로 닫음(되돌릴 수 없음)
 bun src/main.ts deliveries resend <id>  # 안 왔으면: 지금 다시 큐에 넣음(이미 올라간 파트는 다시 안 올림, 중복 가능 머리말; 24시간 지난 행은 거절)
@@ -867,7 +879,7 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
   - **숫자 키**: 화면에 보이는(검색으로 걸러진 뒤) 확인 필요 카드 앞 9개에 1~9 번호가 붙고, 인박스에서 입력창·모달 밖이면 그 숫자 키로 상세를 엽니다. `r`은 다음 줄 항목의 `herdr에서 답하기`를 엽니다.
   - **탭 신호**: 탭 제목이 확인 필요 개수(`(2) 확인 필요 · jabbu 현황판`, 없으면 `jabbu 현황판`)를, 갱신 실패·데몬 꺼짐·보드 끊김이면 `(!) jabbu 현황판`을 보이고, 파비콘도 보통·빨간 점(확인 필요)·회색(이상)으로 바뀝니다. 탭이 숨어 있어도 60초마다 스냅샷만 받아 제목·파비콘을 고치고, 스냅샷 요청은 8초 안에 답이 없으면 갱신 실패로 봅니다.
   - 첫 화면은 서버가 그리고(자바스크립트 없이도 읽힘), 15초마다 `api/snapshot`을 다시 받아 다시 그립니다. 외부 CDN·폰트·스크립트는 없습니다.
-- **읽기 전용**: 스냅샷은 10초 동안 재사용하고(그동안 데몬 소켓·herdr·ssh·git을 다시 부르지 않음) 동시에 온 요청은 한 계산을 함께 기다립니다. DB는 매번 읽기 전용 핸들로만 열고, 전달 장부를 건드리는 `Store`나 task 장부 쓰기 핸들은 열지 않습니다. 섹션마다 `{ ok: true, … }` 또는 `{ ok: false, error }`라 herdr 호스트 하나가 꺼져 있어도 그 항목만 실패로 보입니다. `gates`(게이트별 `name`·`state`·`detail`, `jabbu-pocket gates`와 같은 `collectGates`를 스냅샷당 한 번)와 `backup`(`local`·`offsite`의 시각과 나이, 오프사이트 미설정은 `null`)도 같은 규칙이라, 게이트 판정이 실패하면 `gates`만 `ok:false`가 되고 알림 카드는 `상태 모름`으로 보입니다. 제한시간은 데몬 소켓 10초, `herdr agent list` 로컬 10초·ssh 15초, TASK 문서 평가 행당 15초입니다.
+- **읽기 전용**: 스냅샷은 10초 동안 재사용하고(그동안 데몬 소켓·herdr·ssh·git을 다시 부르지 않음), 그 뒤의 요청은 가진 스냅샷을 바로 답하고 홈이 바뀌었거나 60초가 지났으면 뒤에서 한 번만 다시 만듭니다(그래서 15초마다 묻는 화면은 항상 바로 답을 받고 최대 한 번의 폴링만큼 묵은 값을 봅니다. 스냅샷의 `generatedAt`이 만든 시각입니다). 첫 요청이나, 홈이 바뀐 뒤 30초(15초 폴링 두 번)가 넘은 스냅샷(안 바뀐 홈은 90초)은 새 계산을 기다리고, 뒤에서 도는 계산이 실패하면 로그(`dashboard snapshot_failed`)를 남기고 그 한도까지 묵은 값을 계속 답합니다. DB는 매번 읽기 전용 핸들로만 열고, 전달 장부를 건드리는 `Store`나 task 장부 쓰기 핸들은 열지 않습니다. 섹션마다 `{ ok: true, … }` 또는 `{ ok: false, error }`라 herdr 호스트 하나가 꺼져 있어도 그 항목만 실패로 보입니다. `gates`(게이트별 `name`·`state`·`detail`, `jabbu-pocket gates`와 같은 `collectGates`를 스냅샷당 한 번)와 `backup`(`local`·`offsite`의 시각과 나이, 오프사이트 미설정은 `null`)도 같은 규칙이라, 게이트 판정이 실패하면 `gates`만 `ok:false`가 되고 알림 카드는 `상태 모름`으로 보입니다. 제한시간은 데몬 소켓 10초, `herdr agent list` 로컬 10초·ssh 15초, TASK 문서 평가 행당 15초입니다.
 - **보안**: 메시지 본문(입수 원문, 전달 본문, 모니터 답·payload·지시, 승인 답글)은 스냅샷에 넣지 않습니다. 예외는 턴 보드 대화들의 요청 한 줄과 모니터 지시의 첫 문장 한 줄뿐이며 비밀 마스킹을 거친 80자까지만 넣습니다(모니터 턴은 넣지 않음). 또 로컬 omp 패널이 막혔거나 끝났을 때 그 패널의 대기 중 `ask` 질문·선택지(각 400자까지)와 막힌 이유·마지막 답 첫 문장(120자까지)을 비밀 마스킹해 넣습니다(위 **묻는 말·마지막 말**). 모니터 지시·절차 파일 전문은 `api/monitor/detail`에서만, 요청할 때만, 비밀 마스킹해 내보내고 모니터 답·payload는 어디에도 내보내지 않습니다. omp 세션 본문은 `api/thread/conversation`에서만, 요청할 때만, 모든 글(사용자 글·모델 글·생각·도구 의도·출력)을 비밀 마스킹해 내보냅니다. 세션 내용이 보이므로 루프백 밖 노출은 아래 Cloudflare Access 뒤에서만 합니다. 턴 트레이스(`api/turn/<입수 번호>/trace`)는 세션 기록 가운데 도구 이름·모델 이름·시각·토큰·비용과, 비밀 마스킹을 거친 도구 의도 한 줄(60자)·실패한 도구 출력의 첫 부분(160자)·실패한 모델 호출의 오류(160자)만 내보내며, 대화 본문·도구 인자·도구 출력은 내보내지 않습니다. 제목·요약·터미널 제목·요청 한 줄 같은 자유 문자열은 비밀 마스킹을 거친 뒤 HTML escape됩니다. 앱 자체 인증은 없으므로 루프백 밖으로 열 때는 전용 호스트의 루트 경로로 열고 Cloudflare Access를 반드시 앞에 둡니다(Access 없이 공개하지 않습니다). 예: Cloudflare Tunnel ingress에 `hostname: jabbu.example.com`, `service: http://127.0.0.1:<port>` 항목을 catch-all보다 위에 넣고, 같은 호스트에 Access 애플리케이션·정책을 걸어 로그인한 사용자만 통과시킵니다.
 - **에이전트 보드(herdr 작업 보드 대체)**: config에 `herdrBoard`가 있으면 현황판이 herdr-web-ui(`herdrBoard.api`, 기본 `http://127.0.0.1:7317`)의 `/api/machines/events`를 읽기 전용 GET 한 줄기로 붙잡고(끊기거나 45초 동안 heartbeat 주석 줄조차 없으면 끊긴 것으로 보고 스스로 다시 붙음), 연결된 모든 머신의 에이전트 패널을 인박스 카드로 보여 줍니다. 패널은 확인 필요(blocked·모르는 상태, 짝지어진 TASK가 blocked이거나 판정 실패, TASK 없이 done인 답변 도착)·진행 중(working)·완료·대기(idle·TASK가 있는 done) 열에 놓이고, 카드에는 머신·워크스페이스·탭 이름, 상태 배지, 그 상태가 된 뒤 지난 시간(현황판이 본 시각 기준, 재시작 뒤에도 since 파일로 이어짐, 모르면 `-`)이 붙습니다. 패널의 TASK(`tasks.agent`가 패널의 에이전트 이름과 같거나 TASK worktree가 패널 cwd와 같을 때)는 그 카드에 합쳐집니다. 보드는 `api/board/events`(변경마다 스냅샷, 15초 keep-alive)로 실시간 갱신되고, 나머지는 그대로 15초마다 갱신됩니다. 카드를 누르면(또는 `?card=<key>`로 들어오면) 상세 패널이 열리고, 개요(상태·머신·cwd, `dashboard.herdrWebUrl`이 있으면 "herdr에서 답하기" 링크, 짝지어진 TASK의 정보)·대화(최근부터, "이전 대화 더 보기")·plan·트레이스 4탭으로 나뉩니다(트레이스는 로컬 omp 워커 카드만 — 그 카드 omp 세션의 마지막 턴을 모델·도구·하위 에이전트 폭포로 그립니다). 카드 key는 herdr-web-ui의 로컬 머신이면 `<pane>`, 다른 머신이면 `<machine id>:<pane>`로 herdr 작업 보드와 같습니다. 대화·plan 본문은 비밀 마스킹 뒤 제한된 마크다운으로만 그리며(원격 이미지·스크립트·iframe 없음) 입력 보내기·패널 조작은 없습니다. `herdrBoard`가 없는 설치본은 보드 없이 `herdr agent list` 블록 그대로입니다.
   - 경로(접두사 허용, GET·HEAD만): `api/board`(`{ ok, generatedAt, machines, cards }`, 첫 목록 전이나 끊긴 동안 503 `{"error":"herdr_unreachable"}`, 보드가 꺼진 설치본은 404 `board_disabled`), `api/board/events`(SSE `event: snapshot`), `api/pane/conversation?card=<key>[&before=…]`·`api/pane/plan?card=<key>`(herdr-web-ui `/api/pane/<종류>` 또는 `/api/machines/<id>/pane/<종류>`로 GET만 전달, 상류 제한 10초, 보드에 없는 key는 404 `unknown_pane`, 상류 실패는 502 `upstream`·`herdr_unreachable`), `api/pane/trace?card=<key>`(로컬 omp 워커 카드의 마지막 턴 트레이스 JSON. 트레이스를 켜지 않은 현황판은 404 `trace_disabled`, 보드에 없는 key는 404 `unknown_pane`, 로컬 omp 카드가 아니면 404 `unsupported_card`, 세션 파일이 없거나 사용자 글이 없어 턴이 없으면 404 `no_session`), `api/job/trace?name=<name>`(백그라운드 작업의 `cwd` 기반 마지막 턴 트레이스 JSON. 트레이스를 켜지 않은 현황판은 404 `trace_disabled`, 이름 형식이 틀리면 400 `invalid_name`, 없는 작업은 404 `unknown_job`, `cwd`가 없거나 허용 루트 밖이거나 세션이 없으면 404 `no_session`).
@@ -905,7 +917,7 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
 코드·설정 변경을 데몬에 반영할 때는 `jabbu-pocket apply` 한 줄로 합니다. 진행 중인 턴을 끊지 않도록 drain을 걸고 기다린 뒤 재시작하며, 단계마다 영수증을 남깁니다.
 
 ```sh
-cd ~/work/jabbu && bun src/main.ts apply --merged-at <머지 시각 ISO> [--timeout 60]
+cd ~/opt/jabbu && bun src/main.ts apply --merged-at <머지 시각 ISO> [--timeout 60]
 # 봇과 대화하는 세션(턴 안)에서는 턴이 끝나야 drain이 끝나므로 분리 실행합니다:
 bun src/main.ts apply --detach --merged-at <ISO> --report-origin discord/ch/<채널ID> --report-thread <요청 메시지 ID>
 # Discord에서 받은 요청이면 Discord origin과 메시지 ID(snowflake)를 줍니다:
@@ -939,7 +951,7 @@ bun src/main.ts apply --detach --merged-at <ISO> --report-origin discord/dm/<DM 
 
 ```sh
 systemd-run --user --on-active=90 --unit=jabbu-restart \
-  bash -lc 'cd ~/work/jabbu && bun src/main.ts drain --wait --timeout 60 && systemctl --user restart jabbu'
+  bash -lc 'cd ~/opt/jabbu && bun src/main.ts drain --wait --timeout 60 && systemctl --user restart jabbu'
 ```
 
 - `drain`은 데몬 메모리에만 걸리고(재시작하면 풀림), 거는 동안 새 턴 시작·끼워 넣기·명령 실행·모니터 발사·스킬 리뷰를 하지 않습니다. 그동안 들어온 메시지는 👀만 달리고 `pending`으로 기록되며, 재시작한 데몬이 시작하자마자 처리합니다. `!` 명령(`!status` 제외)도 같은 길로 기록되고, 응답 `재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.`가 바로 옵니다.
@@ -951,13 +963,19 @@ systemd-run --user --on-active=90 --unit=jabbu-restart \
 
 ### 새 버전 받기와 되돌리기
 
-**새 버전 받기** — 공개 main에는 릴리스 커밋만 올라오므로 태그를 checkout할 필요 없이 main을 받아 apply합니다.
+**새 버전 받기** — `jb update`(= `jabbu-pocket update`) 한 줄입니다. 원격 main에서 닿는 가장 새 안정 릴리즈 태그(`vX.Y.Z`)로 이 체크아웃의 로컬 main을 fast-forward하고, 의존성을 설치한 뒤, 새 코드의 `apply`를 자식 프로세스로 돌립니다. 종료 코드는 그 `apply`의 종료 코드입니다.
 
 ```sh
-cd ~/work/jabbu && git checkout main && git pull --ff-only && bun src/main.ts apply
+cd ~/opt/jabbu && jb update
+jb update --tag v0.2.3          # 특정 릴리즈로(프리릴리즈 태그도 지정하면 됩니다)
+jb update --no-restart          # fast-forward와 의존성 설치까지만. 재시작하지 않음(systemd 없는 호스트는 위 수동 절차로 재기동)
+jb update --detach --timeout 60 # 봇 대화 안에서: apply를 분리 실행(출력에 started)
+jb update --json                # stdout에 JSON 하나(result·apply·rc·fromTag·toTag …)
 ```
 
-**되돌리기** — 새 버전이 뜨지 않으면 apply가 config를 되돌리고, 그래도 안 되면 `apply.codeRollback`(기본 `detach`)대로 직전에 검증된 커밋(`head.last-good`)을 detached로 checkout해 다시 띄웁니다. main 이력은 그대로라 다음 `git pull --ff-only`가 깨지지 않습니다. 그 상태에서는 `jabbu-pocket doctor`가 복귀 방법을 알려 줍니다. 고친 버전이 나오면 위 "새 버전 받기"를 그대로 하면 되고(main이 원인 커밋을 지나 있으면 apply가 journal을 지움), 같은 버전을 환경만 고쳐 다시 올릴 때는 `git checkout main && bun src/main.ts apply --clear-rollback`입니다. 손으로 이전 릴리스로 내리려면:
+`apply`에 넘기는 인자는 `--detach`·`--timeout`·`--cut-after`·`--merged-at`·`--stamp`·`--no-code-rollback`·`--report-origin`·`--report-thread`·`--report-plain`입니다. 체크아웃을 바꾸기 전에 다음을 먼저 확인하고, 하나라도 어긋나면 아무것도 바꾸지 않고 이유 한 줄과 종료 코드 3으로 멈춥니다: `apply.lock`을 쥔 apply가 없음, tracked 파일(`docs/` 포함)에 커밋하지 않은 변경이 없음, main 브랜치 위에 있음(코드 롤백 상태면 아래), 로컬 main이 대상 태그의 조상임(갈라졌거나 현재보다 오래된 태그면 거부). 이미 그 릴리즈면 `이미 최신`으로 끝나고, 없는 태그·원격에 안정 태그 없음·fetch 실패는 종료 코드 1, 잘못된 인자는 2입니다. 코드 롤백 상태(`jabbu-code-rollback.json`)에서는 대상이 롤백의 원인 커밋이면 거부하고, 더 새 릴리즈면 main으로 돌아가 fast-forward하며 다음 `apply`가 롤백 기록을 지웁니다.
+
+**되돌리기** — 새 버전이 뜨지 않으면 apply가 config를 되돌리고, 그래도 안 되면 `apply.codeRollback`(기본 `detach`)대로 직전에 검증된 커밋(`head.last-good`)을 detached로 checkout해 다시 띄웁니다. main 이력은 그대로라 다음 `jb update`가 깨지지 않습니다. 그 상태에서는 `jabbu-pocket doctor`가 복귀 방법을 알려 줍니다. 고친 릴리즈가 나오면 위 "새 버전 받기"(`jb update`)를 그대로 하면 되고(main이 원인 커밋을 지나 있으면 apply가 journal을 지움), 같은 버전을 환경만 고쳐 다시 올릴 때는 `git checkout main && bun src/main.ts apply --clear-rollback`입니다. 손으로 이전 릴리스로 내리려면:
 
 ```sh
 git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow-detached
@@ -1023,7 +1041,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 - **종료 원인 기록**: 처리되지 않은 예외·거부(unhandled rejection)는 `jabbu.log`에 `daemon_fatal kind=uncaughtException|unhandledRejection error=… stack=…` 한 줄을 남기고 exit 1로 끝나며, SIGKILL(watchdog 포함)이 아닌 종료는 마지막에 `daemon_exit code=N`을 남깁니다.
 - **게이트 알림**: 데몬이 5분마다 스스로 게이트를 산정해 닫힘→열림 전이를 오너 DM으로 알립니다(`🚨 [자가진단]`). 판정불가(`unknown`)는 이전 상태를 그대로 둡니다 — 알림·회복 알림을 보내지 않고 인시던트를 기록하거나 해소하지도 않으며, 다음에 열림·닫힘으로 판정될 때 그 전이를 이어서 처리합니다. 같은 게이트는 24시간 안에는 조용하고, 계속 열려 있으면 하루마다 다시 알립니다. 알림이 나갔던 게이트가 닫히면 `✅` 회복 알림을 보내며, `discord_disconnected`와 `monitors_stalled`도 마찬가지입니다. 시간 창이 지나 닫히는 `turns_failing`·`monitors_failed`는 회복 알림이 없습니다. `!status`·`jabbu-pocket status` 마지막 줄에 열린 게이트 요약이 나옵니다.
 - **연속 실패**: 한 대화에서 턴이 3번 연속 실패하면 오너 DM으로 `🚨 [자가보고] … N번 연속 실패`를 한 번 보냅니다(같은 사인 24시간 억제, 성공 1턴으로 해소). 실패 사인이 모델 소멸이면 살아 있는 omp 자식의 모델을 바로 고칩니다.
-- **세션 복원 모델 실패 자동 치유**: 세션 파일에 남은 활성 모델이 브로커에서 사라져 세션 복원이 `Could not restore model`로 실패하면(2026-10-27 사고), 대화의 모델 설정(모니터 핀 → 오리진 → 스레드 상속 → `defaultModel`)으로 세션 파일에서 omp가 복원에 쓰는 `model_change`(마지막 레코드, 단 마지막 레코드가 재시도 폴백이 남긴 `role: "fallback"`이면 role이 없거나 `default`인 마지막 레코드)를 교정하고 같은 메시지로 턴을 1회 다시 시작합니다. 교정 직전 원본은 `~/.jabbu/session-backups/<대화>/<UTC 타임스탬프>.jsonl`에 남고, 폴백이 없거나 이미 폴백 모델이면 파일을 건드리지 않고 기존 실패 경로가 돕니다.
+- **세션 복원 모델 실패 자동 치유**: 세션 파일에 남은 활성 모델이 브로커에서 사라져 세션 복원이 `Could not restore model`로 실패하면(2026-10-27 사고), 대화의 모델 설정(모니터 핀 → 오리진 → 스레드 상속 → `defaultModel`)으로 세션 파일에서 omp가 복원에 쓰는 `model_change`(마지막 레코드, 단 마지막 레코드가 재시도 폴백이 남긴 `role: "fallback"`이면 role이 없거나 `default`인 마지막 레코드)를 교정하고 같은 메시지로 턴을 1회 다시 시작합니다. 교정 직전 원본은 `~/.jabbu/session-backups/<대화>/<UTC 타임스탬프>.jsonl`에 남고, 폴백이 없거나 이미 폴백 모델이면 파일을 건드리지 않고 기존 실패 경로가 돕니다. 치유가 일어나면 스레드에 한 줄로 알리고, 복구 뒤에도 모델이 고정값과 다르면 대화를 멈추고 묻습니다.
 - **세션 이어받기 검증**: omp 자식이 세션을 열 때 이어받을 파일(`!resume` 핀, 없으면 시작 전 에포크 디렉터리의 최신 `*.jsonl`)과 자식이 보고한 실제 파일이 다르면 `session_resume_mismatch`(warn, `expected`·`actual`)를 남기고 그 스레드에 `⚠️ 이전 세션을 잇지 못하고…`(파일 이름만)를 대화·에포크당 한 번 올립니다(재시작 복구 경로는 로그만). 턴은 막지 않고, 둘 중 하나를 모르면(빈 디렉터리) 판정하지 않습니다.
 - **멈춘 대기 메시지**: 디스패치에 실패해 `pending`에 남은 메시지는 그 대화가 쉬고 있으면 스윕이 1분마다 다시 디스패치합니다. 3번 연속 그대로면 오너 DM으로 `🚨 [자가보고] <대화>의 메시지를 N분째 보내지 못하고 있습니다`를 한 번 보내고(24시간 억제), 메시지가 빠지면 인시던트를 해소합니다.
 - **멈춤 알림**: 진행 중인 턴에서 첫 모델·도구 출력이 나오기 전에는 기본 60초(`FIRST_EVENT_STALL_MS`, `turnTimeouts.firstEventSeconds`로 10~600초 조정), 출력이 나온 뒤에는 2분(`STALL_MS`) 넘게 이벤트가 없으면 첫 번째만 `stall_alert`(warn)를 남기고 상태 메시지에 표시합니다. 호스트 도구(승인 대기 등)가 도는 동안은 판정하지 않고, 도구가 끝난 시각부터 다시 잽니다. 실측(2026-10-30 DM 턴, 침묵 → 10분 도구 타임아웃 때 이벤트 1건 → 3분 뒤 다시 침묵을 5번)처럼 같은 턴이 되풀이해 멈추면 합칩니다.
@@ -1031,7 +1049,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
   - **대화 오리진(DM·채널·스레드)**: 한 턴의 멈춤이 3회(`STALL_NOTIFY_COUNT`)이거나 누적 침묵이 30분(`STALL_NOTIFY_MS`)이면 `stall_escalated` 로그와 함께 오너 DM `⚠️ [자가보고] … 응답 없이 N분째`를 턴당 한 번 보냅니다. 턴을 자동으로 끊지 않습니다. 끊으려면 `!new`을 보냅니다.
   - **모니터 오리진(`monitor/…`)**: 무인 실행이라 첫 출력이 나오지 않은 채 기본 180초(`turnTimeouts.monitorFirstEventAbortSeconds`로 30~1200초 조정)를 넘기면 세션 검증(probe) 뒤 조기 중단하고, 출력이 나온 뒤에도 누적 침묵이 20분(`MONITOR_STALL_ABORT_MS`)이면 omp 턴을 abort하고 그 모니터 이벤트를 `failed`(재시도·최종 알림은 기존 규칙)로 남기며 오너 DM `🚨 [자가보고] … 중단했습니다`를 한 번 보냅니다. 자식은 멈춘 상태였으므로 함께 종료하고 다음 발사가 새 세션으로 시작합니다.
   - 기본 임계값은 코드 상수(`src/core/types.ts`의 `FIRST_EVENT_STALL_MS`·`STALL_MS`·`STALL_RELEASE_MS`·`STALL_NOTIFY_COUNT`·`STALL_NOTIFY_MS`·`MONITOR_STALL_ABORT_MS`)이며 첫 출력 한도는 `turnTimeouts`로 조정합니다. 데몬 재시작 뒤에는 카운터가 0부터이므로 같은 턴 알림이 한 번 더 갈 수 있습니다.
-- **모델 공급자 한도**: 모델 공급자 한도(429·rate limit·usage limit)가 omp 재시도 이벤트(`auto_retry_start`, `auto_retry_end`)로 감지되면 오너 DM으로 `⚠️ 모델 공급자 한도 소진(<origin>): <오류 요약> — omp가 재시도·폴백 중…`를 24시간에 1회 보냅니다(모니터 턴 포함). 폴백 적용은 로그 `retry_fallback_applied`로 남습니다.
+- **모델 공급자 한도**: 모델 공급자 한도(429·rate limit·usage limit)가 omp 재시도 이벤트(`auto_retry_start`, `auto_retry_end`)로 감지되면 오너 DM으로 `⚠️ 모델 공급자 한도 소진(<origin>): <오류 요약> — omp가 재시도·폴백 중…`를 24시간에 1회 보냅니다(모니터 턴 포함). 폴백 적용은 로그 `retry_fallback_applied`로 남습니다. omp가 폴백 체인으로 모델을 바꾸면 바뀐 모델 이름(원래→폴백)을 스레드에 따로 한 번 알립니다.
 
 ### 아침 브리핑
 

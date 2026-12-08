@@ -358,6 +358,20 @@ describe("qa-ad channel·discord 회귀", () => {
 		expect(chunks.at(-1)?.startsWith("~~~")).toBe(false);
 	});
 
+	test("r66 fresh-owner-code F4: a stacked cell starting with ~~~ cannot open a phantom fence", () => {
+		const table = [
+			"| | b |",
+			"|---|---|",
+			"| ~~~python | code |",
+			"| https://example.com/very/long/url/that/keeps/going/on/and/on | x |",
+			"| prose *bold* and [link](https://example.com) here | y |",
+		].join("\n");
+		const stacked = renderStackedTables(table).text;
+		expect(stacked.split("\n")[0]).not.toMatch(/^ {0,3}~{3,}/);
+		expect(inlineSpans(stacked).map(([s, e]) => stacked.slice(s, e))).toContain("[link](https://example.com)");
+		expect(chunkText(stacked, 150).every((chunk) => !chunk.startsWith("~~~"))).toBe(true);
+	});
+
 	test("#44: 500개 초과(600개) 백틱·틸드 펜스도 lineHead 펜스로 추적되어 청크 경계마다 닫고 열리고 실제 닫기 줄에서만 닫힌다", () => {
 		const f600 = "`".repeat(600);
 		const codeLines = Array.from({ length: 240 }, (_, i) => `let v${i} = ${i};`);

@@ -226,24 +226,17 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 	const threadSign = (thread) => (thread ? thread.updatedAt + "|" + thread.latest.inboundId + "|" + thread.latest.state : "");
 	const taskById = (id) =>
 		snapshot && snapshot.tasks.ok ? snapshot.tasks.items.find((task) => task.taskId === id) : undefined;
+	const rowLink = (element) =>
+		element.matches("a") ? element : element.querySelector("a[data-row-link]") || element.querySelector("a");
 	const rowOf = (id) => {
-		for (const element of main.querySelectorAll("[data-row]")) {
-			if (element.getAttribute("data-row") === id) {
-				return element.matches("a") ? element : element.querySelector("a[data-row-link]") || element.querySelector("a");
-			}
-		}
-		return null;
+		const element = [...main.querySelectorAll("[data-row]")].find((row) => row.getAttribute("data-row") === id);
+		return element ? rowLink(element) : null;
 	};
-	const visibleRows = () => {
-		const out = [];
-		for (const element of main.querySelectorAll("[data-row]")) {
-			const closedDetails = element.closest("details:not([open])");
-			if (closedDetails) continue;
-			const link = element.matches("a") ? element : element.querySelector("a[data-row-link]") || element.querySelector("a");
-			if (link) out.push({ id: element.getAttribute("data-row"), link });
-		}
-		return out;
-	};
+	const visibleRows = () =>
+		[...main.querySelectorAll("[data-row]")]
+			.filter((element) => !element.closest("details:not([open])"))
+			.map((element) => ({ id: element.getAttribute("data-row"), link: rowLink(element) }))
+			.filter((row) => row.link);
 	const note = (target, text) => {
 		const line = document.createElement("p");
 		line.className = "note";
@@ -631,8 +624,13 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		} catch (error) {
 			if (mine !== generation) return;
 			const failed = failedLine(error, "대화를 읽지 못했어요. 다시 시도해 주세요");
-			if (mode !== "refresh") note(conv, failed);
-			else if (liveKept) {
+			if (mode === "first") note(conv, failed);
+			else if (mode === "older") {
+				// The read turns stay: only the button is re-enabled for a retry, and the failure is a toast.
+				const more = conv.querySelector("[data-before]");
+				if (more) more.disabled = false;
+				showToast(failed);
+			} else if (liveKept) {
 				liveFail = failed;
 				drawLive();
 			}
@@ -1095,7 +1093,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		if (!target.closest("#event-stack")) stackEl.classList.remove("is-open");
 		if (!target.closest(".limits-pop")) closeLimits();
 		const runToastAct = () => { const fn = toastUndo; toastUndo = null; if (toastTimer) clearTimeout(toastTimer); toast.hidden = true; if (fn) fn(); };
-		if (uxHandleClick(target, event, document, { copyText, showToast, runToastAct, setBot: (v) => { ui.bot = v; drawMain(false); } })) return;
+		if (uxHandleClick(target, event, document, { copyText, showToast, runToastAct, setBot: (v) => { ui.bot = v; syncUrl(); drawMain(false); } })) return;
 		if (handleLimitsClick(target, event, document)) return;
 		if (target.closest("[data-es-close]")) {
 			event.preventDefault();

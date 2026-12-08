@@ -542,7 +542,7 @@ export class Daemon {
 			onLargeLaneSession: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatLargeLaneSessionNotice(info)),
 			onSessionMismatch: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatSessionMismatchNotice(info)),
 			// A monitor's turn has no thread to warn: the log line is its record.
-			onTurnCostCap: (info) => {
+			onTurnWarning: (info) => {
 				if (info.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return;
 				postThreadNotices(this.#ctx, [info.threadRef], redact(info.text));
 			},

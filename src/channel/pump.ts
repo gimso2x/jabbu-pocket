@@ -185,10 +185,15 @@ export class DeliveryPump {
 	async #finishExpired(): Promise<void> {
 		const { source, log } = this.#options;
 		if (source.takeExpired === undefined) return;
-		const expired = await Promise.resolve(source.takeExpired()).catch((err) => {
+		// A `.catch()` on the call misses a synchronous throw (`takeExpired` is synchronous in the daemon's
+		// store), so the pump would reject instead of finishing the expired rows: `await` inside try/catch.
+		let expired: DeliveryItem[];
+		try {
+			expired = await source.takeExpired();
+		} catch (err) {
 			log.error("delivery_take_expired_failed", { ...errorFields(err) });
-			return [];
-		});
+			return;
+		}
 		for (const delivery of expired) {
 			log.warn("delivery_expired", { id: delivery.deliveryId });
 			await this.#undelivered(delivery);

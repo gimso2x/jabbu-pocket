@@ -185,6 +185,34 @@ describe("AC-1: entrySig and unreadIds", () => {
 		).toBe(false);
 	});
 
+	test("a blocked card's new question, blocked reason or last say makes it unread; the same say does not (r67 F4)", () => {
+		const before = paneCard({ status: "blocked", column: "attention", question: "Q1을 확인해 주세요" });
+		const same = paneCard({ status: "blocked", column: "attention", question: "Q1을 확인해 주세요" });
+		expect(entrySig(same)).toBe(entrySig(before));
+		expect(unreadAfter(before, same)).toBe(false);
+		expect(
+			unreadAfter(before, paneCard({ status: "blocked", column: "attention", question: "Q2도 확인해 주세요" })),
+		).toBe(true);
+		expect(unreadAfter(before, paneCard({ status: "blocked", column: "attention", blocked: "승인 대기 중" }))).toBe(
+			true,
+		);
+		expect(unreadAfter(before, paneCard({ status: "blocked", column: "attention", lastSay: "새로 말했어요" }))).toBe(
+			true,
+		);
+		expect(
+			unreadAfter(
+				before,
+				paneCard({
+					status: "blocked",
+					column: "attention",
+					asks: [{ question: "어느 쪽으로 할까요?", options: ["A", "B"] }],
+				}),
+			),
+		).toBe(true);
+		// A card that said nothing keeps the old signature: no one-time re-notify for every card.
+		expect(entrySig(paneCard({ status: "blocked", column: "attention" }))).toBe("card|blocked|-|mine");
+	});
+
 	test("a card's since: 0 on either side is not compared, two known different values are", () => {
 		const known = paneCard({ since: NOW - 60_000 });
 		const unknown = paneCard({ since: 0 });

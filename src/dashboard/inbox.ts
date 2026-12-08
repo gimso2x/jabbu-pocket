@@ -1,6 +1,6 @@
 import type { BoardCard, BoardPanel } from "./board";
 import type { DashboardSnapshot, TaskInfo } from "./snapshot";
-import { type TurnGroup, turnOf } from "./turn";
+import { cardSay, type TurnGroup, turnOf } from "./turn";
 import type { ThreadInfo } from "./turn-board";
 
 /** An entry's group as {@link turnOf} judges it without read marks (never `read`). */
@@ -241,14 +241,14 @@ export function readUnread(store: UnreadStorage): UnreadState {
 }
 
 /**
- * What the owner cares to see change: a card's pane status, its TASK's status/failure and the column; a lone TASK's
- * status, failure, worker check and column; a conversation's latest turn and column. Self-contained (shipped).
+ * What the owner cares to see change: a card's pane status, its TASK's status/failure, the column and its say; a lone
+ * TASK's status, failure, worker check and column; a conversation's latest turn and column. Self-contained (shipped).
  */
 export function entrySig(entry: InboxEntry): string {
 	const task = entry.task;
 	const taskPart = task === undefined ? "-" : `${task.status}/${task.error === undefined ? "" : "error"}`;
 	if (entry.kind === "conversation") return `conversation|${entry.thread?.latest.inboundId ?? ""}|${entry.col}`;
-	if (entry.kind === "card") return `card|${entry.card?.status ?? ""}|${taskPart}|${entry.col}`;
+	if (entry.kind === "card") return `card|${entry.card?.status ?? ""}|${taskPart}|${entry.col}${cardSay(entry.card)}`;
 	const herdr = task?.herdr;
 	const herdrPart = herdr === undefined ? "-" : herdr.ok ? `ok/${herdr.status}` : "fail";
 	return `task|${taskPart}|${herdrPart}|${entry.col}`;

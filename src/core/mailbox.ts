@@ -1,8 +1,7 @@
-import { join } from "node:path";
 import { errorFields } from "../channel/text";
-import { isTaskOrigin } from "../lanes/status";
+import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
-import { alreadySent, closingAnswer, interimOf, NO_ANSWER, turnAnswerParts } from "../omp/answers";
+import { alreadySent, interimOf, NO_ANSWER } from "../omp/answers";
 import {
 	OmpDriverError,
 	type OmpEntry,
@@ -13,7 +12,6 @@ import {
 	type OmpState,
 } from "../omp/driver";
 import { TAIL_WAIT_END_EVENT, TAIL_WAIT_START_EVENT } from "../omp/rpc-driver";
-import { type HealedSessionModel, healSessionModelFile, newestSessionFile } from "../omp/session-heal";
 import { byteLength, redact } from "../redact";
 import { injectTargetBlocks } from "../safety/inject-target";
 import { injectionWarning, scanForInjection } from "../safety/injection";
@@ -31,9 +29,10 @@ import {
 } from "../turn/cache-monitor";
 import { COST_CAP_STOP_PREFIX, messageCost } from "../turn/turn-cap";
 import { captureHeads, changedHeadRows, dropTurnHeads, saveTurnHeads } from "../turn/turn-heads";
-import { classifyFailure } from "./failure-kind";
+import { classifyFailure, exitReason } from "./failure-kind";
 import { type IdleKeepDeps, IdleKeeper, type IdleSweepContext } from "./idle-keep";
 import { newActiveTurn, turnSettledInfo } from "./mailbox-active-turn";
+import { collectTurnAnswer, toolcallLeakLogger } from "./mailbox-answer";
 import {
 	coldResumeContextBlock,
 	noticeColdResumeRotated,
@@ -52,6 +51,7 @@ import { judgeTurnCost, recordDailyCost, refreshTurnFileCost } from "./mailbox-c
 import { RefusalFallbackTracker } from "./mailbox-fallback";
 import { toolActivityText } from "./mailbox-helpers";
 import { headTailReason, rotationCursorKey } from "./mailbox-log-text";
+import { healSessionFileFor, ModelHold } from "./mailbox-model-hold";
 import {
 	failedNotice,
 	NO_MODEL_NOTICE,
@@ -185,6 +185,7 @@ export class OriginMailbox {
 	#sessionFile: string | undefined;
 	#activeModel: string | undefined;
 	readonly #refusalFallback = new RefusalFallbackTracker();
+	readonly #modelHold: ModelHold;
 	readonly #compaction = new PreCompactionBarrier();
 	#autoCompacting = false;
 	readonly #context = new ContextMemory();
@@ -223,6 +224,9 @@ export class OriginMailbox {
 	constructor(deps: MailboxDeps & IdleKeepDeps) {
 		this.#deps = deps;
 		this.#slot = new ConcurrencySlot(deps);
+		const work = isLaneOrigin(deps.originKey) || isTaskOrigin(deps.originKey);
+		const kind = deps.originKey.startsWith(MONITOR_ORIGIN_PREFIX) ? "monitor" : work ? "work" : "conversation";
+		this.#modelHold = new ModelHold(deps, kind);
 		this.#host = {
 			deps,
 			turn: () => this.#turn,
@@ -243,7 +247,7 @@ export class OriginMailbox {
 			requestRedrain: () => {
 				this.#redrain = true;
 			},
-			quotaHoldReason: () => deps.quotaHoldReason?.(),
+			quotaHoldReason: () => this.#holdReason(),
 			concurrencyHoldReason: () => this.#slot.holdReason(),
 		};
 		const idleStopMs = deps.idleStopMs ?? IDLE_STOP_MS;
@@ -347,13 +351,12 @@ export class OriginMailbox {
 	}
 
 	/**
-	 * Reports a running turn that has emitted no omp event for `STALL_MS`, and re-reads its cost files (sub-agent transcripts, own `model_usage`) so a quiet turn still gets judged against the turn cap. Synchronous and clock-driven, so the daemon
-	 * sweep and fake-clock tests both call it; returns whether a new stall just began. Never while a host tool runs
-	 * (the child waits on jabbu, not its model) and never during a `tailWaiting` wait (that wait is expected) — the cost re-read still runs there.
-	 * Stalls of one turn merge: the first logs `stall_alert` and shows the stalled text; later ones log `stall_repeat`
-	 * (count, totalSilentMs) and leave the text alone until `STALL_RELEASE_MS` of calm. Every call also judges the
-	 * accumulated silence: a conversation turn past the threshold asks the owner once (never aborted), a monitor turn
-	 * past its threshold is aborted and failed.
+	 * Reports a running turn that has emitted no omp event for `STALL_MS`, and re-reads its cost files (sub-agent
+	 * transcripts, own `model_usage`) so a quiet turn is still judged against the turn cap. Synchronous and
+	 * clock-driven (daemon sweep and fake-clock tests); returns whether a new stall just began. Never while a host tool
+	 * runs or during a `tailWaiting` wait (the cost re-read still runs there). Stalls of one turn merge: the first logs
+	 * `stall_alert`, later ones `stall_repeat` until `STALL_RELEASE_MS` of calm. Every call also judges the accumulated
+	 * silence: a conversation turn past the threshold asks the owner once, a monitor turn past its threshold is aborted.
 	 */
 	checkStall(): boolean {
 		const turn = this.#turn;
@@ -450,10 +453,7 @@ export class OriginMailbox {
 		refreshTurnFileCost(this.#host, turn);
 	}
 
-	/**
-	 * Feeds a tool event to the turn's loop detector. Only `tool_execution_end` carries the result, so a driver that
-	 * reports `tool_execution_start` only never trips it.
-	 */
+	/** Feeds a tool event to the turn's loop detector (only `tool_execution_end` carries the result). */
 	#observeTool(turn: ActiveTurn, event: OmpEvent): void {
 		const { originKey, log } = this.#deps;
 		let hit: ReturnType<typeof turn.stuck.observe>;
@@ -483,10 +483,7 @@ export class OriginMailbox {
 		return this.#hostToolsRunning;
 	}
 
-	/**
-	 * Runs one host tool call of this origin's child: stall detection rests while it runs, and its end counts as turn
-	 * activity, so the silence measured afterwards starts when the tool returned.
-	 */
+	/** Runs one host tool call of this origin's child: stall detection rests meanwhile; its end counts as turn activity. */
 	async trackHostTool<T>(run: () => Promise<T>): Promise<T> {
 		this.#hostToolsRunning += 1;
 		try {
@@ -509,6 +506,7 @@ export class OriginMailbox {
 	 */
 	#onRetryEvent(event: OmpEvent): boolean {
 		const { log, originKey } = this.#deps;
+		this.#modelHold.observeFallback(event);
 		if (this.#refusalFallback.observe(event, this.#deps)) return true;
 		let errorMessage: unknown;
 		let maxAttempts = 0;
@@ -722,15 +720,12 @@ export class OriginMailbox {
 		if (pending !== undefined && this.#recordInterim(turn, pending))
 			turn.lastInterimDeliveredAt = this.#deps.clock.now();
 		if (event.type !== "message_end") return;
-		const interim = interimOf(event.message);
+		const interim = interimOf(event.message, toolcallLeakLogger(this.#deps, turn));
 		if (interim?.kind === "answer") turn.pendingAnswer = interim.text;
 		else if (interim?.kind === "waitNote") this.#recordInterim(turn, interim.text);
 	}
 
-	/**
-	 * One interim delivery, unless the turn already sent this text (equal up to whitespace or nearly the same).
-	 * Returns whether a delivery row was recorded now.
-	 */
+	/** One interim delivery, unless the turn already sent this text (nearly); true when a delivery row was recorded. */
 	#recordInterim(turn: ActiveTurn, text: string): boolean {
 		const { store, originKey, log } = this.#deps;
 		if (alreadySent(text, turn.interim)) return false;
@@ -799,10 +794,7 @@ export class OriginMailbox {
 		if (this.#turn === undefined) for (const wake of this.#turnEndWaiters.splice(0)) wake();
 	}
 
-	/**
-	 * Resolves once no turn runs (at once when none does). Does not hold new turns back: the caller holds the origin
-	 * first (a paused lane), so the turn running now is the last one (`jabbu-pocket lanes attach --wait`).
-	 */
+	/** Resolves once no turn runs; holds nothing back: the caller holds the origin first (`jabbu-pocket lanes attach --wait`). */
 	whenTurnEnds(): Promise<void> {
 		if (this.#turn === undefined) return Promise.resolve();
 		const { promise, resolve } = Promise.withResolvers<void>();
@@ -872,8 +864,8 @@ export class OriginMailbox {
 			if (this.#frozenHold(row)) continue;
 			if (row.peerUserId !== null) {
 				// Peer bot requests never steer a running turn or consume commands; they wait for idle like followup.
-				if (this.#turn || this.#deps.quotaHoldReason?.() !== undefined) continue;
-				if ((await this.#dispatch(row)) === "pending") break;
+				if (this.#turn || this.#holdReason() !== undefined) continue;
+				if (this.#blocks(await this.#dispatch(row))) break;
 				continue;
 			}
 			if (isHomeCommand(row.textRef)) {
@@ -882,19 +874,22 @@ export class OriginMailbox {
 			}
 			const command = parseCommand(row.textRef);
 			if (command?.kind === "followup" && command.arg !== "") {
-				if (this.#turn || this.#deps.quotaHoldReason?.() !== undefined) continue;
-				if ((await this.#dispatch(row, command.arg)) === "pending") break;
+				if (this.#turn || this.#holdReason() !== undefined) continue;
+				if (this.#blocks(await this.#dispatch(row, command.arg))) break;
 				continue;
 			}
 			if (command) {
 				const busyBefore = this.#turn !== undefined;
+				const modelHeld = this.#modelHold.reason() !== undefined;
 				await this.#runCommand(row, command);
 				if (!busyBefore && command.kind === "compact") coalescePendingCompacts(this.#deps, row.platformMessageId);
+				// A `!model` that lifted the hold re-drained every pending row from the oldest one: no row may pass it (I3).
+				if (modelHeld && command.kind === "model" && this.#modelHold.reason() === undefined) return;
 				continue;
 			}
 			// Dialog answer path before steering: every pending drain hits here; drain return above bounds card timeout.
 			if (await answerOwnerDialog(this.#host, row)) continue;
-			if (this.#deps.quotaHoldReason?.() !== undefined) continue;
+			if (this.#holdReason() !== undefined) continue;
 			// A turn at its steer cap leaves the row pending for the next turn without blocking commands or dialog answers.
 			const turn = this.#turn;
 			if (turn && turn.progress.steers >= MAX_STEERS) {
@@ -908,8 +903,17 @@ export class OriginMailbox {
 				}
 				continue;
 			}
-			if ((await this.#dispatch(row)) === "pending") break;
+			if (this.#blocks(await this.#dispatch(row))) break;
 		}
+	}
+
+	/** Why new turns wait: the quota hold, else the model hold. A `pending` row stops the drain unless a hold was just set. */
+	#holdReason(): string | undefined {
+		return this.#deps.quotaHoldReason?.() ?? this.#modelHold.reason();
+	}
+
+	#blocks(outcome: DispatchOutcome): boolean {
+		return outcome === "pending" && this.#holdReason() === undefined;
 	}
 
 	/** Whether the bot is frozen and `row` is autonomous work that must not start a turn now. */
@@ -922,7 +926,7 @@ export class OriginMailbox {
 	 * `pending`: nothing sent and the row still waits (a drain stops, so no later row is reordered ahead of it). */
 	async #dispatch(row: InboundRow, text: string = row.textRef): Promise<DispatchOutcome> {
 		const { store, log, originKey } = this.#deps;
-		if (this.#deps.isHeld?.() || this.#deps.quotaHoldReason?.() !== undefined) return "pending";
+		if (this.#deps.isHeld?.() || this.#holdReason() !== undefined) return "pending";
 		if (this.#frozenHold(row)) return "pending"; // frozen: an autonomous row stays pending for the unfreeze
 		const turn = this.#turn;
 		if (turn && this.#driver) {
@@ -1004,7 +1008,7 @@ export class OriginMailbox {
 		if (sent === "unsent" && !(failure instanceof SessionCreateHeldError)) {
 			// Restored missing model: rewrite last model_change to fallback and retry once; dead/timed-out live child: drop and retry once.
 			if (this.#driver === undefined && isModelFailureSign(failureSign(failure))) {
-				if ((await this.#healSessionFile()) !== undefined) sent = await attempt();
+				if ((await healSessionFileFor(this.#deps, row.threadRef)) !== undefined) sent = await attempt();
 			} else if (
 				this.#driver !== undefined &&
 				failure instanceof OmpDriverError &&
@@ -1101,7 +1105,14 @@ export class OriginMailbox {
 		const row = await this.#coldResumeRotate(startRow);
 		const driver = await this.#ensureDriver(row.threadRef);
 		const restored = await this.#refusalFallback.restoreBeforeTurn(driver, this.#deps);
-		if (restored !== undefined) this.#activeModel = restored;
+		if (restored !== undefined && "restored" in restored) {
+			this.#activeModel = restored.restored;
+			this.#modelHold.observeApplied(restored.restored);
+		} else if (restored !== undefined) this.#modelHold.observeRestoreAbandoned();
+		const pinned = this.#pinnedModel();
+		const model = pinned ?? this.#deps.defaultModel;
+		// Held: nothing sent (no write-ahead yet), the row stays pending until the owner settles the model.
+		if (this.#modelHold.check(row.threadRef, { model, pinned: !!pinned })) return false;
 		await this.#compaction.runIfPending(
 			driver,
 			this.#deps,
@@ -1329,27 +1340,6 @@ export class OriginMailbox {
 		}
 	}
 
-	/** Rewrites a removed session model to the fallback after backing up the original session file. */
-	async #healSessionFile(): Promise<HealedSessionModel | undefined> {
-		const { store, log, originKey, defaultModel, sessionBackupsRoot } = this.#deps;
-		if (sessionBackupsRoot === undefined) return undefined;
-		const origin = store.getOrigin(originKey);
-		if (origin === undefined) return undefined;
-		const fallback = effectiveOriginSettings(store, originKey, origin).model ?? defaultModel;
-		if (fallback === undefined) return undefined;
-		const file = origin.sessionFile ?? newestSessionFile(origin.sessionDir);
-		if (file === undefined) return undefined;
-		try {
-			const healed = healSessionModelFile(file, fallback, join(sessionBackupsRoot, encodeURIComponent(originKey)));
-			if (healed !== undefined)
-				log.warn("model_file_healed", { origin: originKey, from: healed.from, to: healed.to, file });
-			return healed;
-		} catch (error) {
-			log.warn("model_file_heal_failed", { origin: originKey, file, error: String(error) });
-			return undefined;
-		}
-	}
-
 	/** The running child, or a new one bound to the origin's session; `threadRef` is where a session mismatch is told. */
 	async #ensureDriver(threadRef: string): Promise<OmpSessionDriver> {
 		if (this.#driver) return this.#driver;
@@ -1386,6 +1376,7 @@ export class OriginMailbox {
 			defaultModel: this.#deps.defaultModel,
 			log,
 		});
+		this.#modelHold.observeOpen(this.#activeModel);
 		await this.#seedCache(driver, expected);
 		this.#cache.markChildRestart();
 		this.#unsubscribe = [
@@ -1437,11 +1428,23 @@ export class OriginMailbox {
 		onEscalate?.({ originKey, threadRef, failures: this.#consecFailures, reason, modelHealed });
 	}
 
-	#turnModel(): string | undefined {
-		const { store, originKey, defaultModel } = this.#deps;
+	#pinnedModel(): string | null | undefined {
+		const { store, originKey } = this.#deps;
 		const origin = store.getOrigin(originKey);
-		const configured = origin === undefined ? undefined : effectiveOriginSettings(store, originKey, origin).model;
-		return this.#activeModel ?? configured ?? defaultModel;
+		return origin === undefined ? undefined : effectiveOriginSettings(store, originKey, origin).model;
+	}
+
+	#turnModel(): string | undefined {
+		return this.#activeModel ?? this.#pinnedModel() ?? this.#deps.defaultModel;
+	}
+
+	/** After `!model`/the picker: a choice that took effect ends the model hold (its rows go out in this sweep); a bare listing never does. */
+	async #modelChosen(withArg: boolean): Promise<void> {
+		this.#activeModel = undefined;
+		this.#refusalFallback.clear();
+		if (!withArg) return;
+		const actual = (await this.#driver?.state().catch(() => undefined))?.model;
+		if (this.#modelHold.observeChosen(this.#pinnedModel(), actual)) this.#redrain = true;
 	}
 
 	#noteQuotaErrorIfLimit(threadRef: string, rawReason: string, model = this.#turnModel()): void {
@@ -1481,6 +1484,7 @@ export class OriginMailbox {
 		this.#sessionFile = undefined;
 		this.#autoCompacting = false;
 		this.#refusalFallback.clear();
+		this.#modelHold.clear(true);
 	}
 
 	/** `stopFirst`: the wedged child is stopped before the drain, so a queued next row starts on a fresh child. A ledger write that throws still runs the tail: the error surfaces as `final_failed`, but queued rows drain. A `completed` final that arrives after a 3x crossing was found settles as that `cost_cap` reason instead (the abort lost the FIFO race to it). */
@@ -1557,36 +1561,26 @@ export class OriginMailbox {
 	}
 
 	/** Collects every stop-ended answer since start cursor ending with `finalText`, minus interim deliveries. */
-	async #turnAnswer(
-		driver: OmpSessionDriver,
-		turn: ActiveTurn,
-		finalText: string,
-		skipEntries = false,
-	): Promise<{ body: string; whole: string }> {
-		const { store, originKey, log } = this.#deps;
-		if (originKey.startsWith(MONITOR_ORIGIN_PREFIX))
+	#turnAnswer(driver: OmpSessionDriver, turn: ActiveTurn, finalText: string, skipEntries = false) {
+		if (this.#deps.originKey.startsWith(MONITOR_ORIGIN_PREFIX))
 			return { body: finalText.trim() === "" ? NO_ANSWER : finalText, whole: finalText };
-		let parts: string[] = [];
-		if (!skipEntries) {
-			try {
-				parts = turnAnswerParts((await driver.entriesSince(turn.entryCursor ?? undefined)).entries);
-			} catch (error) {
-				log.warn("answer_entries_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
-			}
-		}
-		if (finalText.trim() !== "" && parts.at(-1)?.trim() !== finalText.trim()) parts.push(finalText);
-		return closingAnswer(parts, store.interimBodies(originKey, turn.opRef));
+		return collectTurnAnswer(this.#deps, driver, turn, finalText, skipEntries);
 	}
 
 	async #onExit(driver: OmpSessionDriver, info: OmpExitInfo): Promise<void> {
 		const { store, originKey, log } = this.#deps;
 		if (driver !== this.#driver) return;
+		const session = info.expected ? undefined : this.#sessionFile; // before #detach(); this log only, no notice
 		this.#detach();
 		log.warn("omp_exit", {
 			origin: originKey,
 			code: info.code,
 			expected: info.expected,
 			...(info.stderr === "" ? {} : { stderr: headTailReason(redact(info.stderr)) }),
+			signal: info.signal,
+			uptimeMs: info.uptimeMs,
+			stdoutLast: info.stdoutLast,
+			session,
 		});
 		const turn = this.#turn;
 		this.#turn = undefined;
@@ -1599,7 +1593,7 @@ export class OriginMailbox {
 				// The dead child spent money too: charge the day as `#onFinal` does (its live total when the state is gone).
 				await recordDailyCost(this.#deps, driver, turn);
 				const codeReason = `omp_exited code=${info.code ?? "null"}`;
-				const classifyReason = info.stderr.trim() === "" ? codeReason : `${codeReason}: ${info.stderr.trim()}`;
+				const classifyReason = exitReason(codeReason, info);
 				// Full text: #logTurnFailed keeps the head + tail — a pre-cut copy would miscount the dropped chars.
 				this.#logTurnFailed(classifyReason);
 				store.recordTurnFailure({
@@ -1667,10 +1661,7 @@ export class OriginMailbox {
 			store.recordTurnFailure({ originKey, opRef, threadRef, notice });
 			return;
 		}
-		if (command.kind === "model") {
-			this.#activeModel = undefined;
-			this.#refusalFallback.clear();
-		}
+		if (command.kind === "model") await this.#modelChosen(command.arg !== "");
 		store.recordAnswer({ originKey, opRef, threadRef, parts: [text] });
 		// `/queue retry` made a row pending after any drain listed its rows: send it now. An enclosing drain skips rows
 		// that are no longer pending, so the nesting cannot send anything twice.
@@ -1691,8 +1682,7 @@ export class OriginMailbox {
 				command,
 				(cmd, opRef) => commandReply(this.#host, cmd, opRef, threadRef),
 				async () => {
-					this.#activeModel = undefined;
-					this.#refusalFallback.clear();
+					await this.#modelChosen(true);
 					if (!this.#redrain) return;
 					this.#redrain = false;
 					await this.#drain();
@@ -1702,11 +1692,10 @@ export class OriginMailbox {
 	}
 
 	/**
-	 * A monitor fire starts a fresh session unless a turn runs: every fire would otherwise pay the session's whole
-	 * accumulated context again, and a monitor's directive keeps its state in files and script output, never in the
-	 * session. Same mechanism as `#newEpoch` minus the answer: a live but idle child is stopped, so the next dispatch
-	 * opens the bumped epoch's empty session. Resolves false when a turn runs (the fire follows the queue/steer path
-	 * in the current session) or the origin has no row yet (its first fire opens epoch 1 with a fresh session anyway).
+	 * A monitor fire starts a fresh session unless a turn runs: a monitor's directive keeps its state in files and
+	 * script output, so paying the session's whole context again is waste. Same mechanism as `#newEpoch` minus the
+	 * answer: an idle child is stopped, so the next dispatch opens the bumped epoch's empty session. Resolves false when
+	 * a turn runs (the fire queues/steers in the current session) or the origin has no row yet (epoch 1 is fresh anyway).
 	 */
 	newEpochIfIdle(): Promise<boolean> {
 		return this.#serial(async () => {
@@ -1788,6 +1777,7 @@ export class OriginMailbox {
 			await this.#stopDriver();
 		}
 		if (turn) await this.#recordHeadsAfter(turn);
+		this.#modelHold.clear();
 		const origin = store.getOrigin(originKey);
 		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
 		const epoch = origin.epoch + 1;

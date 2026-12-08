@@ -107,8 +107,8 @@ describe("inbound uncertain migration", () => {
 			}>
 		).map((row) => row.name);
 
-	test("SCHEMA_VERSION is 18", () => {
-		expect(SCHEMA_VERSION).toBe(18);
+	test("SCHEMA_VERSION is 19", () => {
+		expect(SCHEMA_VERSION).toBe(19);
 	});
 
 	test("a version-10 inbound table (no 'sending') is rebuilt: every column kept, uncertain rows too, sending accepted", () => {
@@ -329,7 +329,7 @@ describe("expired handoff marker (schema 16)", () => {
 });
 
 describe("follow-up ledger (schema 17)", () => {
-	test("a version-16 ledger gains the followups table on open and stamps to 17", () => {
+	test("a version-16 ledger gains the followups table on open and stamps to the current version", () => {
 		open().close();
 		const old = new Database(path);
 		old.run("DROP TABLE followups");
@@ -349,19 +349,55 @@ describe("follow-up ledger (schema 17)", () => {
 			"expires_at",
 			"closed_at",
 			"close_reason",
+			"due_at",
+			"note",
+			"cron",
+			"zone",
+			"set_at",
+			"fired",
+			"injected",
+			"close_on_peer",
 		]);
 	});
 });
 
-describe("lane board mentions (schema 18)", () => {
-	test("a version-17 ledger gains board_posts.mentions on open, keeps its posts and stamps to 18", () => {
+describe("follow-up timer columns (schema 18)", () => {
+	test("a version-17 ledger opens, gains the timer columns and the due index, and keeps its wait row", () => {
+		open().close();
+		const old = new Database(path);
+		old.run("DROP TABLE followups");
+		old.run(
+			"CREATE TABLE followups (id INTEGER PRIMARY KEY AUTOINCREMENT, origin TEXT NOT NULL, thread_ref TEXT NOT NULL, label TEXT NOT NULL, armed_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, closed_at INTEGER, close_reason TEXT)",
+		);
+		old.run(
+			"INSERT INTO followups (origin, thread_ref, label, armed_at, expires_at) VALUES ('discord/ch/1', '1:2', 'job', 1, 2)",
+		);
+		old.run("PRAGMA user_version = 17");
+		old.close();
+		const store = open();
+		const row = store.followups.close(1, "disarmed", 3);
+		store.close();
+		expect(row?.dueAt).toBeNull();
+		expect(row?.setAt).toBeNull();
+		expect(userVersion(path)).toBe(SCHEMA_VERSION);
+		const db = new Database(path, { readonly: true });
+		const columns = (db.query("PRAGMA table_info(followups)").all() as Array<{ name: string }>).map((c) => c.name);
+		const indexes = (db.query("PRAGMA index_list(followups)").all() as Array<{ name: string }>).map((i) => i.name);
+		db.close();
+		expect(columns).toEqual(expect.arrayContaining(["due_at", "note", "fired", "injected", "close_on_peer"]));
+		expect(indexes).toContain("followups_open_due");
+	});
+});
+
+describe("lane board mentions (schema 19)", () => {
+	test("a version-17 ledger gains board_posts.mentions on open, keeps its posts and stamps to 19", () => {
 		open().close();
 		const old = new Database(path);
 		old.run("ALTER TABLE board_posts DROP COLUMN mentions");
 		old.run(
 			"INSERT INTO board_posts (channel, author_origin, author_label, text, created_at) VALUES ('general', 'o', 'l', 'kept', 1)",
 		);
-		old.run("PRAGMA user_version = 17");
+		old.run("PRAGMA user_version = 18");
 		old.close();
 		open().close();
 		expect(userVersion(path)).toBe(SCHEMA_VERSION);

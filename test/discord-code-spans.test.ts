@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clampBacktickRuns, outsideCode } from "../src/discord/code-spans";
+import { clampFenceRuns, outsideCode } from "../src/discord/code-spans";
 
 /**
  * Direct coverage for the code-span scanner behind `format.ts`: what it calls
@@ -14,6 +14,7 @@ function rnd(): number {
 	return seed / 0x7fffffff;
 }
 const longestBacktickRun = (text: string): number => Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+const longestTildeRun = (text: string): number => Math.max(0, ...(text.match(/~+/g) ?? []).map((run) => run.length));
 const alphabet = ["`", "\\", "\n", "a", "가", " ", "~", "*", "```", "``", "x", "\t", "|"];
 
 function gen(): string {
@@ -49,19 +50,22 @@ describe("outsideCode", () => {
 	});
 });
 
-describe("clampBacktickRuns", () => {
+describe("clampFenceRuns", () => {
 	test("no run reaches the cap, and stripping ZWSP restores the input", () => {
 		for (let i = 0; i < 20_000; i++) {
 			const text = gen();
 			const cap = 2 + Math.floor(rnd() * 4);
-			const clamped = clampBacktickRuns(text, cap);
+			const clamped = clampFenceRuns(text, cap);
 			expect(longestBacktickRun(clamped)).toBeLessThan(cap);
+			expect(longestTildeRun(clamped)).toBeLessThan(cap);
 			expect(clamped.replaceAll("\u200B", "")).toBe(text);
 		}
 	});
 
 	test("a run exactly at the cap is split once, shorter runs pass through", () => {
-		expect(clampBacktickRuns("````x``", 4)).toBe("```\u200B`x``");
-		expect(clampBacktickRuns("```x`", 4)).toBe("```x`");
+		expect(clampFenceRuns("````x``", 4)).toBe("```\u200B`x``");
+		expect(clampFenceRuns("```x`", 4)).toBe("```x`");
+		expect(clampFenceRuns("~~~~x~~", 4)).toBe("~~~\u200B~x~~");
+		expect(clampFenceRuns("~~~x~", 4)).toBe("~~~x~");
 	});
 });

@@ -9,10 +9,13 @@ import { type Edit, edited, type Spelling } from "./shell-spelling";
 
 /** Commands whose subcommand the high-risk rules read (`git push`, `systemctl restart`, `docker compose down`, `gh pr merge`). */
 const HEAD_COMMAND = /\b(?:git|systemctl|docker|podman|gh|pm2)(?=\s)/gi;
-/** One redirection word: `2>&1`, `2>/dev/null`, `>file`, `>>file`, `&>file`, `<in`, or the bare operator (target is the next word). */
-const REDIRECT = /\s+((?:\d*|&)(?:>>?|<)(?:&\d*-?)?[^\s;&|`'"<>()]*)(?=[\s;&|`)]|$)/y;
+/** One redirection word: `2>&1`, `2>/dev/null`, `>file`, `>>file`, `&>file`, `<in`, an attached quoted target (`2>"my file"`), or the bare operator (target is the next word). */
+const REDIRECT = /\s+((?:\d*|&)(?:>>?|<)(?:&\d*-?)?(?:[^\s;&|`'"<>()]*|(?:"[^"]*"|'[^']*'|\$'[^']*')))(?=[\s;&|`)]|$)/y;
 const REDIRECT_OPERATOR_ONLY = /^(?:\d*|&)(?:>>?|<)$/;
 const REDIRECT_TARGET = /\s+[^\s;&|`'"<>()-][^\s;&|`'"<>()]*/y;
+/** A redirection target written as one quoted word (`"my file"`, `'my file'`, `$'my file'`), or the bare `-` filename. */
+const REDIRECT_QUOTED_TARGET = /\s+(?:"[^"]*"|'[^']*'|\$'[^']*')(?=[\s;&|`)]|$)/y;
+const REDIRECT_DASH_TARGET = /\s+-(?=[\s;&|`)]|$)/y;
 /** A git global option taking its value as the next word, then that word. */
 const OPTION_WITH_ARG =
 	/\s+-(?:[Cc]|-(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source|exec-path|shallow-file))\s+[^\s;&|`'"-][^\s;&|`'"]*/y;
@@ -39,7 +42,11 @@ export function foldHeadRedirects(spelling: Spelling): Spelling {
 			if (redirect !== null) {
 				let end = at + redirect[0].length;
 				if (REDIRECT_OPERATOR_ONLY.test(redirect[1] ?? "")) {
-					const target = matchAt(REDIRECT_TARGET, text, end);
+					// Quoted first: a plain target would stop at the bare `$` of `$'…'` and leave the quoted span behind.
+					const target =
+						matchAt(REDIRECT_QUOTED_TARGET, text, end) ??
+						matchAt(REDIRECT_TARGET, text, end) ??
+						matchAt(REDIRECT_DASH_TARGET, text, end);
 					if (target === null) break;
 					end += target[0].length;
 				}

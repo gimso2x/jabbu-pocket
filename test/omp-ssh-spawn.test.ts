@@ -7,13 +7,14 @@ import { laneRemoteTargetOf, makeRemoteLaneTargetFor, type RemoteLaneTarget } fr
 import type { LaneRow } from "../src/lanes/status";
 import { createLogger } from "../src/log";
 import { AgyOmpDriver } from "../src/omp/agy-driver";
-import type { RpcChild, RpcSpawnOptions } from "../src/omp/rpc-client";
+import type { RpcChild, RpcSpawnOptions } from "../src/omp/rpc-child";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import {
 	buildRemoteScript,
 	createSshRpcSpawn,
 	laneUnitName,
 	overlaySha256,
+	readOverlayUpload,
 	remoteOverlayPath,
 	remotePathArg,
 	type SshRpcSpawnInput,
@@ -67,9 +68,11 @@ test("ssh argv keeps -T/BatchMode/ServerAlive/ConnectTimeout options and puts `-
 		"-o",
 		"BatchMode=yes",
 		"-o",
-		"ServerAliveInterval=15",
+		// Dead-connection detection (10s x 2 = 20s) must fire inside the 30s RPC request timeout, or every
+		// request in the window pays its own 30s timeout instead of the transport failing fast (r66 F7).
+		"ServerAliveInterval=10",
 		"-o",
-		"ServerAliveCountMax=3",
+		"ServerAliveCountMax=2",
 		"-o",
 		"ConnectTimeout=10",
 		"--",
@@ -136,6 +139,30 @@ test("overlay sync names the remote copy by sha256, verifies it, and skips the w
 	expect(defaultScript).toContain(`if [ ! -s "$HOME"/'.jabbu-remote-lanes/overlays/${sha}.yml' ]`);
 });
 
+test("--config=<path> translates like the separate form, as one word (r68 F8)", () => {
+	const dir = tempDir("jabbu-ssh-config-eq-");
+	const local = join(dir, "overlay.yml");
+	writeFileSync(local, "model: m1\n");
+	const sha = overlaySha256(local);
+	const input: SshRpcSpawnInput = { ...BASE_INPUT, overlayDir: "/srv/jabbu/lanes/overlays" };
+	const script = buildRemoteScript(input, ["/usr/local/bin/omp", `--config=${local}`]);
+	expect(script).toContain(`'--config=/srv/jabbu/lanes/overlays/${sha}.yml'`);
+	expect(script).toContain(`if [ ! -s '/srv/jabbu/lanes/overlays/${sha}.yml' ]`);
+	expect(script).not.toContain(local);
+});
+
+test("--config=<path> with an unreadable file fails, like the separate form (r68 F8, r64 F3)", () => {
+	const missing = "/tmp/jabbu-no-such-overlay.yml";
+	expect(() => buildRemoteScript(BASE_INPUT, ["/usr/local/bin/omp", `--config=${missing}`])).toThrow(
+		"overlay_unreadable",
+	);
+});
+
+test("--config= with an empty value passes through untouched (r68 F8)", () => {
+	const script = buildRemoteScript(BASE_INPUT, ["/usr/local/bin/omp", "--config="]);
+	expect(script).toContain("'--config='");
+});
+
 test("overlayUpload seam decides the substitution; without it the local path stays", () => {
 	const dir = tempDir("jabbu-ssh-overlay-seam-");
 	const local = join(dir, "overlay.yml");
@@ -157,6 +184,15 @@ test("overlayUpload seam decides the substitution; without it the local path sta
 		["/usr/local/bin/omp", "--config", local],
 	);
 	expect(withoutUpload).toContain(`'--config' '${local}'`);
+});
+
+test("an unreadable overlay file fails the remote script instead of falling back to the local path (r64 r-lists F3)", () => {
+	const dir = tempDir("jabbu-ssh-overlay-unreadable-");
+	const missing = join(dir, "gone.yml");
+	expect(() => readOverlayUpload(missing, "/srv/jabbu/lanes/overlays/x.yml")).toThrow("overlay_unreadable");
+	expect(() => buildRemoteScript(BASE_INPUT, ["/usr/local/bin/omp", "--config", missing])).toThrow(
+		"overlay_unreadable",
+	);
 });
 
 test("systemd-run wraps the exec with MemoryHigh/MemoryMax and keeps a plain exec fallback", () => {
@@ -319,7 +355,7 @@ test("laneRemoteTargetOf maps lane meta + dispatchHosts; absent host or unknown 
 test("makeRemoteLaneTargetFor reads the host map on every call (reload swaps dispatchHosts)", () => {
 	let hosts: Record<string, DispatchHostConfig> | undefined = HOSTS;
 	const targetFor = makeRemoteLaneTargetFor(
-		() => ({ getLaneByOrigin: () => REMOTE_LANE }),
+		() => ({ getLaneByOrigin: () => REMOTE_LANE, getOrigin: () => ({ epoch: 1 }) }),
 		() => hosts,
 	);
 	expect(targetFor("o")).toBeDefined();

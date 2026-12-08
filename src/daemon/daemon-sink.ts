@@ -34,7 +34,7 @@ import {
 	PEER_HOP_RESET_CURSOR,
 } from "./daemon-constants";
 import { approvalOf, type DaemonContext, dispatchPending, postThreadNotices, startedStore } from "./daemon-context";
-import { closeThreadFollowups } from "./daemon-followups";
+import { closeThreadFollowups, closeTimersOnPeerReply } from "./daemon-followups";
 import type { DaemonCommandPicker } from "./daemon-picker";
 import type { DaemonStore } from "./daemon-store";
 import type { PendingDispatchSweep } from "./daemon-sweeps";
@@ -105,7 +105,7 @@ export class DaemonInbound {
 				if (store.countPeerInboundSince(message.threadRef, 0) > 0)
 					store.setCursor(`${PEER_HOP_RESET_CURSOR}${message.threadRef}`, String(ctx.clock.now()));
 				const kind = parseCommand(message.text)?.kind;
-				// `/new` and `!stop` end the thread's waiting for any armed follow-up.
+				// `/new` and `!stop` end the thread's waiting for an armed follow-up wait (timers survive).
 				if (kind === "new" || kind === "stop") closeThreadFollowups(ctx, message.threadRef, "reset");
 				if (kind === "restart" || (kind === "status" && ctx.router?.draining === true)) {
 					// Ahead of every lane, task and drain branch: `!restart` and the read-only `!status` mid-drain answer at once.
@@ -192,9 +192,9 @@ export class DaemonInbound {
 				return {};
 			},
 			onPeerInbound: (message, hop) => {
-				// Never the owner paths: no lane routing, no `!reopen`, no lane trigger, no command. A peer in a work lane's own
-				// thread is dropped before any row exists; in a borrowed thread it reaches the conversation, open lane or closed.
+				// Never the owner paths: a peer reply is an answer even when its turn is dropped, so its timers close here, before the gates below.
 				if (store.getInbound(message.platformMessageId) !== undefined) return { duplicate: true };
+				closeTimersOnPeerReply(ctx, message.threadRef);
 				const lane = store.getLaneByThread(message.threadRef);
 				if (lane !== undefined && lane.meta.borrowedThread !== true) return { dropped: "peer_in_lane_thread" };
 				const resetAt = store.getCursor(`${PEER_HOP_RESET_CURSOR}${message.threadRef}`);

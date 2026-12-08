@@ -3,10 +3,31 @@ import type { OmpSessionDriver } from "../omp/driver";
 import type { InboundRow } from "../store/db-rows";
 import type { MailboxDeps } from "./mailbox-types";
 
+/** The raw Discord snowflake inside a plain `<channel>:<snowflake>` id (a resumed `cut-` row by its original id); `undefined` for handoffs, lanes, web ids — and for edited rows, whose `#edit:` time is not a snowflake. */
+function snowflakeOf(platformMessageId: string): bigint | undefined {
+	const [, flake] = /^(?:cut-)?\d+:(\d+)$/.exec(platformMessageId) ?? [];
+	if (flake === undefined) return undefined;
+	try {
+		return BigInt(flake);
+	} catch {
+		return undefined;
+	}
+}
+
 /** Whether a row was sent after the `!stop` (both send times known and strictly later); unknown times never count as later. */
 export function sentAfterOf(sentAt: MailboxDeps["sentAt"], stopId: string): (platformMessageId: string) => boolean {
 	const stopAt = sentAt?.(stopId);
-	return (id) => stopAt !== undefined && (sentAt?.(id) ?? Number.NEGATIVE_INFINITY) > stopAt;
+	const stopFlake = snowflakeOf(stopId);
+	return (id) => {
+		// Snowflakes order within a millisecond too: comparing truncated ms would call a steer sent in the same
+		// millisecond as the stop "not after" and discard it with the stopped turn. Fall back to ms when either
+		// side is not a plain Discord id (an edited row is judged by its edit time, as before).
+		if (stopFlake !== undefined) {
+			const flake = snowflakeOf(id);
+			if (flake !== undefined) return flake > stopFlake;
+		}
+		return stopAt !== undefined && (sentAt?.(id) ?? Number.NEGATIVE_INFINITY) > stopAt;
+	};
 }
 
 /** Aborts the running turn; a failed abort stops the child. `droppedSteers` = steers the model never saw. */

@@ -66,6 +66,7 @@ import {
 	type FakeTurnMessage,
 } from "../src/omp/fake-driver";
 import { healSessionModelFile } from "../src/omp/session-heal";
+import { TOOLCALL_LEAK_NOTICE } from "../src/omp/tool-markup";
 import { redact } from "../src/redact";
 import { ApprovalBroker } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
@@ -194,8 +195,8 @@ class SteerFailingDriver extends FakeOmpDriver {
 			off();
 		};
 	}
-	crashWith(code: number | null, stderr: string): void {
-		for (const listener of [...this.#exits]) listener({ code, expected: false, stderr });
+	crashWith(code: number | null, stderr: string, extra: Partial<OmpExitInfo> = {}): void {
+		for (const listener of [...this.#exits]) listener({ code, expected: false, stderr, ...extra });
 	}
 	override async availableModels(): Promise<string[]> {
 		return this.stale
@@ -1336,6 +1337,29 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toContain(`ECHO ${turn("job")}`);
 		});
 
+		test("r68 F3: 같은 밀리초에 온 작업은 스노우플레이크로 stop 이후로 본다", async () => {
+			driverOptions = { holdTurns: true };
+			// 하위 22비트만 다른 두 스노우플레이크는 잘린 ms가 같다.
+			const stopFlake = 1190000000000000000n;
+			const job = msg("job", { platformMessageId: `${CH_ID}:${stopFlake + 1n}` });
+			const stop = msg("!stop", { platformMessageId: `${CH_ID}:${stopFlake}` });
+			const at = Number((stopFlake >> 22n) + 1_420_070_400_000n);
+			sentAt([
+				[stop, at],
+				[job, at],
+			]);
+			const mailbox = router.mailbox(ORIGIN);
+			await router.route(job);
+			const driver = drivers[0] as SteerFailingDriver;
+			await router.route(stop);
+			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
+			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, STALE_STOP_TEXT]]);
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("dispatched");
+			await untilFinal(mailbox, driver, () => driver.release());
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("answered");
+			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toContain(`ECHO ${turn("job")}`);
+		});
+
 		test("the root row decides: an older steered row does not make the stop apply", async () => {
 			driverOptions = { holdTurns: true };
 			const root = msg("root");
@@ -1390,6 +1414,28 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			const opRef = `stop:${stop.platformMessageId}`;
 			expect(store.getInbound(before.platformMessageId)).toMatchObject({ state: "discarded", opRef });
 			expect(store.getInbound(after.platformMessageId)?.state).not.toBe("discarded");
+		});
+
+		test("r66 F2: a post-stop handoff survives the stop like any other post-stop steer", async () => {
+			// Behavioural pin only: the router here gets send times from the injected map. The `#handoff`
+			// parsing itself is pinned in test/discord-backfill.test.ts (`discordSentAt`).
+			driverOptions = { holdTurns: true };
+			failLeafIds = 2;
+			const first = msg("first");
+			const handoff = msg("follow-up handed to a thread", {
+				platformMessageId: `${DM_ID}:100000000000000001#handoff`,
+				threadRef: `${DM_ID}:100000000000000001#handoff`,
+			});
+			const stop = msg("!stop");
+			sentAt([
+				[first, 10],
+				[stop, 100],
+				[handoff, 150],
+			]);
+			await router.route(first);
+			await router.route(handoff);
+			await router.route(stop);
+			expect(store.getInbound(handoff.platformMessageId)?.state).not.toBe("discarded");
 		});
 
 		test("a stale stop with a root sent after it still cancels earlier waiting rows, one reply carries both notes", async () => {
@@ -1597,7 +1643,7 @@ describe("mailbox: stale model self-heal", () => {
 		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("hello")]);
 	});
 
-	test("a chat-chosen model the provider removed is skipped and kept; the heal still repairs the session", async () => {
+	test("a chat-chosen model the provider removed is skipped and kept; the heal repairs the session and the chat holds", async () => {
 		driverOptions = { models: ["zai/glm-5.3-flash"], restoredModel: "exampleproxy/glm-5.3-flash" };
 		defaultModel = "zai/glm-5.3-flash";
 		router = buildRouter();
@@ -1613,7 +1659,11 @@ describe("mailbox: stale model self-heal", () => {
 		expect(store.getOrigin(ORIGIN)?.model).toBe("exampleproxy/glm-5.3-flash");
 		// ...and the session's stale active model is still healed to the config default.
 		expect(logLines.some((line) => line.includes("model_stale_replaced"))).toBe(true);
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("hello")]);
+		// The pinned model is not the one running: the chat holds its message (pending, nothing prompted) and asks once.
+		expect(logLines.some((line) => line.includes("model_hold"))).toBe(true);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([]);
+		expect(store.getInbound(a.platformMessageId)?.state).toBe("pending");
+		expect(store.getCursor(`model_hold:${ORIGIN}`)).toBe("exampleproxy/glm-5.3-flash|zai/glm-5.3-flash");
 	});
 
 	test("no valid fallback -> model_stale_no_fallback warn, never fatal", async () => {
@@ -2362,6 +2412,15 @@ describe("mailbox: finished answers and wait notes reach the thread before the t
 		await finish();
 		const notices = store.listDeliveries({ originKey: ORIGIN }).filter((d) => d.opRef.includes(":steer:"));
 		expect(notices.map((d) => d.body.split("\n")[1])).toEqual([`> ${NO_ANSWER}`]);
+	});
+
+	test("a leaked tool call as the answer reaches the steered thread's pointer as the notice, not the original", async () => {
+		const leak = 'bash{"command":"ls -la","i":"확인"}';
+		const { finish } = await heldTurn([{ role: "assistant", text: leak, stopReason: "stop" }]);
+		await router.route(msg("이것도", { threadRef: `${DM_ID}:700000000000000009` }));
+		await finish();
+		const notices = store.listDeliveries({ originKey: ORIGIN }).filter((d) => d.opRef.includes(":steer:"));
+		expect(notices.map((d) => d.body.split("\n")[1])).toEqual([`> ${TOOLCALL_LEAK_NOTICE}`]);
 	});
 
 	test("AC-4: toolUse text without wait and a wait note under 20 characters make no interim delivery", async () => {
@@ -4743,6 +4802,39 @@ describe("mailbox: turn failure kinds and turn_failed logs", () => {
 		expect(logLine).toBeDefined();
 		expect(logLine).toContain("kind=provider_limit");
 		expect(logLine).toContain("omp_exited code=1");
+	});
+
+	test("silent omp exit logs signal/uptime/stdoutLast/session, classifies omp_silent_exit, and keeps the path out of the owner notice", async () => {
+		const sessionFile = join(dir, "silent", "session.jsonl");
+		driverOptions = { holdTurns: true, sessionFile };
+		const mailbox = router.mailbox(ORIGIN);
+		await router.route(msg("crash test"));
+		const driver = drivers.at(-1) as SteerFailingDriver;
+		driver.crashWith(1, "", { signal: null, uptimeMs: 42_000, stdoutLast: '{"type":"agent_end"}' });
+		await mailbox.sweepIdle();
+
+		const exitLine = logLines.find((line) => line.includes("event=omp_exit"));
+		expect(exitLine).toBeDefined();
+		expect(exitLine).toContain("signal=null");
+		expect(exitLine).toContain("uptimeMs=42000");
+		expect(exitLine).toContain("stdoutLast=");
+		expect(exitLine).toContain("agent_end");
+		expect(exitLine).toContain(sessionFile);
+
+		const failedLine = logLines.find((line) => line.includes("event=turn_failed"));
+		expect(failedLine).toBeDefined();
+		expect(failedLine).toContain("kind=omp_silent_exit");
+		const reason = /reason="([^"]*)"/.exec(failedLine ?? "")?.[1] ?? "";
+		expect(reason).toContain("no stderr");
+		expect(reason.endsWith(": ")).toBe(false);
+
+		const bodies = store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body);
+		expect(bodies).toHaveLength(1);
+		expect(bodies[0]).toStartWith("[turn failed] omp_exited code=1");
+		expect(bodies[0]).not.toContain(sessionFile);
+		expect(bodies[0]).not.toContain(dir);
+		expect(bodies[0]).not.toContain("/home/");
+		expect(bodies[0]).not.toContain(tmpdir());
 	});
 
 	test("omp exit with long stderr logs its head and tail with a truncation marker", async () => {

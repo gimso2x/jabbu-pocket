@@ -110,6 +110,9 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 					? {}
 					: {
 							remoteHost: true,
+							// The durable answer record lives locally: the remote `sessionDir` is a host path, so the
+							// local epoch dir (`sessionDir` here, the ssh child's local cwd) is filed instead.
+							lastAnswerDir: sessionDir,
 							spawn: createSshRpcSpawn({
 								sshTarget: remote.sshTarget,
 								remoteCwd: remote.remoteCwd,
