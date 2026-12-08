@@ -3107,7 +3107,7 @@ export class LaneManager {
 	}
 
 	/**
-	 * A `not-done` worktree lane whose work someone merged into the base branch outside the lane: closed as `landed`, its worktree and branch removed. Only when its last claim's work (made on the lane branch) is in the base branch, merged or squash-merged (`landedOutside`), the worktree is clean and no turn runs. A git call that fails changes nothing and is logged.
+	 * A `not-done` worktree lane whose work someone merged into the base branch outside the lane: closed as `landed`, its worktree and branch removed. Only when its last claim's work (made on the lane branch) is in the base branch, merged or squash-merged (`landedOutside`), the worktree is clean and no turn runs. A git call that fails changes nothing and is logged. A remote lane is checked against its host checkout, and only while its host is still configured.
 	 */
 	#isUnlanded(lane: LaneRow): boolean {
 		return lane.status === "closed" && (lane.meta.land?.state === "pending" || lane.meta.land?.state === "blocked");
@@ -3121,10 +3121,11 @@ export class LaneManager {
 		// `claimDone` stores the resolved sha; a claim from before that may still say `HEAD`, so `meta.sha` is its fallback.
 		const commit =
 			claim !== undefined && CLAIM_SHA.test(claim.commit) ? claim.commit : wasClosed ? lane?.meta.sha : undefined;
-		const { repo, worktree, branch, baseBranch, baseSha } = lane?.meta ?? {};
+		const { worktree, branch, baseBranch, baseSha } = lane?.meta ?? {};
+		const repo = lane?.meta.remoteRepo ?? lane?.meta.repo;
 		if (
 			lane === undefined ||
-			lane.meta.host !== undefined ||
+			(lane.meta.host !== undefined && this.#deps.remoteLane?.dispatchHosts?.()?.[lane.meta.host] === undefined) ||
 			!(lane.status === "not-done" || this.#isUnlanded(lane)) ||
 			commit === undefined ||
 			repo === undefined ||
@@ -3134,18 +3135,22 @@ export class LaneManager {
 			baseSha === undefined ||
 			this.#settling.has(name) ||
 			this.#landing.has(name) ||
-			this.#deps.laneBusy?.(lane.originKey) === true ||
-			!(await this.#landProbes.shouldProbe(defaultGit, name, lane, commit, now))
+			this.#deps.laneBusy?.(lane.originKey) === true
 		)
 			return;
+		const git = this.#gitOf(lane, defaultGit);
 		const tree = { repo, worktree, branch };
-		const treeGone = (await laneLeftOfLane(this.#deps.remoteLane, (h) => this.hostOpsFor(h), lane, tree)).length === 0;
-		let found: { sha: string; pushed: boolean } | undefined;
+		let treeGone = false,
+			found: { sha: string; pushed: boolean } | undefined;
 		try {
+			// The probe runs first: its git reads (and the leftover check below) throw on an unreachable host,
+			// which is a warn-and-skip like any other failed check — the tick tries again later.
+			if (!(await this.#landProbes.shouldProbe(git, name, lane, commit, now, repo))) return;
+			treeGone = (await laneLeftOfLane(this.#deps.remoteLane, (h) => this.hostOpsFor(h), lane, tree)).length === 0;
 			// Branch gone: the claim-vs-base check still runs first, so work merged outside counts as shipped.
 			found = treeGone
-				? await claimInBase(defaultGit, { repo, baseBranch, claim: commit })
-				: await landedOutside(defaultGit, { repo, worktree, branch, baseBranch, baseSha, claim: commit });
+				? await claimInBase(git, { repo, baseBranch, claim: commit })
+				: await landedOutside(git, { repo, worktree, branch, baseBranch, baseSha, claim: commit });
 		} catch (error) {
 			log.warn("lane_external_land_check_failed", { lane: name, error: cutCodePointSafe(String(error), 300) });
 			return;

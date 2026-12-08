@@ -46,9 +46,16 @@ export class LandProbeCache {
 		return first;
 	}
 
-	async shouldProbe(git: GitRunner, name: string, lane: LaneRow, commit: string, now: number): Promise<boolean> {
+	async shouldProbe(
+		git: GitRunner,
+		name: string,
+		lane: LaneRow,
+		commit: string,
+		now: number,
+		repo: string | undefined = lane.meta.repo,
+	): Promise<boolean> {
 		const prev = this.#probes.get(name);
-		const key = await landProbeKey(git, lane, commit);
+		const key = await landProbeKey(git, lane, commit, repo);
 		if (key === undefined) return true;
 		if (prev !== undefined && prev.key === key && now - prev.at < LAND_PROBE_BACKSTOP_MS) return false;
 		if (this.#probes.size > 1000) this.#probes.clear();
@@ -57,9 +64,14 @@ export class LandProbeCache {
 	}
 }
 
-/** `<base tip>\n<branch tip>\n<claim>\n<baseSha>\n<worktree stamp>`, or `undefined` when a tip cannot be read. */
-async function landProbeKey(git: GitRunner, lane: LaneRow, commit: string): Promise<string | undefined> {
-	const { repo, worktree, branch, baseBranch, baseSha } = lane.meta;
+/** `<base tip>\n<branch tip>\n<claim>\n<baseSha>\n<worktree stamp>`, or `undefined` when a tip cannot be read. `repo` overrides `lane.meta.repo`: a remote lane's tips are read from its host checkout. */
+async function landProbeKey(
+	git: GitRunner,
+	lane: LaneRow,
+	commit: string,
+	repo: string | undefined,
+): Promise<string | undefined> {
+	const { worktree, branch, baseBranch, baseSha } = lane.meta;
 	if (
 		repo === undefined ||
 		worktree === undefined ||
