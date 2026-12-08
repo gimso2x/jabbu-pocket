@@ -1764,6 +1764,12 @@ describe("resumeGatewayError", () => {
 		["wss://gateway.discord.gg", undefined],
 		["wss://gateway.discord.gg", "::not a base::"],
 		["javascript:alert(1)", "wss://gateway.discord.gg"],
+		// r66 F8: a query or fragment can carry credentials outside userinfo, so it refuses on either side —
+		// the stored URLs never carry either (`withQuery` adds `?v=10&encoding=json` at connect time only).
+		["wss://gateway.discord.gg/?token=x", "wss://gateway.discord.gg"],
+		["wss://gateway.discord.gg/#frag", "wss://gateway.discord.gg"],
+		["ws://localhost:9/?x=1", "ws://localhost:9/gateway"],
+		["wss://gateway.discord.gg", "wss://gateway.discord.gg/?v=10"],
 	];
 	const allowed: Array<[string, string]> = [
 		["wss://discord.gg", "wss://gateway.discord.gg"],
