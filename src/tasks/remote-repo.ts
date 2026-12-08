@@ -40,6 +40,19 @@ export function resolveWorktreeMainRepo(dir: string): string | undefined {
 	return worktree === undefined ? undefined : worktree;
 }
 
+/** A `core.worktree` value: a quoted value is unescaped per git's quoting and may carry a trailing comment; an unquoted value ends at `#`/`;`. */
+function worktreeValueOf(raw: string): string {
+	const quoted = /^"((?:[^"\\]|\\.)*)"/.exec(raw);
+	if (quoted !== null) return unescapeQuoted(quoted[1] ?? "");
+	return raw.replace(/\s*[#;].*$/, "");
+}
+
+/** The escapes git allows in a quoted config value (`\"`, `\\`, `\n`, `\t`, `\b`); anything else keeps its backslash. */
+function unescapeQuoted(inner: string): string {
+	const unescaped: Record<string, string> = { n: "\n", t: "\t", b: "\b", '"': '"', "\\": "\\" };
+	return inner.replace(/\\(.)/g, (_match, ch: string) => unescaped[ch] ?? `\\${ch}`);
+}
+
 /** `core.worktree` of a git dir's config (the checkout root of a `--separate-git-dir` main repo); a relative value
  * resolves against the git dir. Absent outside `[core]`, or an unreadable config, means bare / no checkout. */
 function coreWorktreeOf(gitDir: string): string | undefined {
@@ -57,9 +70,9 @@ function coreWorktreeOf(gitDir: string): string | undefined {
 			continue;
 		}
 		if (!inCore) continue;
-		const raw = /^\s*worktree\s*=\s*(.+?)\s*$/.exec(line)?.[1];
+		const raw = /^\s*worktree\s*=\s*(.+?)\s*$/i.exec(line)?.[1];
 		if (raw === undefined) continue;
-		const value = raw.startsWith('"') ? raw.replace(/^"(.*)"$/, "$1") : raw.replace(/\s*[#;].*$/, "");
+		const value = worktreeValueOf(raw);
 		if (value === "") return undefined;
 		return isAbsolute(value) ? resolve(value) : resolve(gitDir, value);
 	}

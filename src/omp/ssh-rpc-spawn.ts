@@ -29,14 +29,18 @@ export function remotePathArg(path: string): string {
 const overlayUnreadable = (file: string, error: unknown): Error =>
 	new Error(`overlay_unreadable: ${file} (${(error as NodeJS.ErrnoException).code ?? String(error)})`);
 
-/** 로컬 overlay 파일의 sha256(16진). 파일을 못 읽으면 `overlay_unreadable`을 던진다(원격 동기화 불가). */
-export const overlaySha256 = (file: string): string => {
+/** overlay 파일을 한 번만 읽어 sha256과 base64를 함께 돌려준다. 두 번 읽으면 그 사이 파일이 바뀌어 경로의 sha와 업로드 내용이 어긋날 수 있다. */
+function readOverlayOnce(file: string): { sha: string; base64: string } {
 	try {
-		return createHash("sha256").update(readFileSync(file)).digest("hex");
+		const content = readFileSync(file);
+		return { sha: createHash("sha256").update(content).digest("hex"), base64: content.toString("base64") };
 	} catch (error) {
 		throw overlayUnreadable(file, error);
 	}
-};
+}
+
+/** 로컬 overlay 파일의 sha256(16진). 파일을 못 읽으면 `overlay_unreadable`을 던진다(원격 동기화 불가). */
+export const overlaySha256 = (file: string): string => readOverlayOnce(file).sha;
 
 /** 원격 overlay 경로: `<overlayDir>/<sha>.yml`. 같은 내용은 같은 경로라 캐시 히트다. */
 export const remoteOverlayPath = (overlayDir: string, sha: string): string => `${overlayDir}/${sha}.yml`;
@@ -129,11 +133,7 @@ export function sshArgv(sshTarget: string, remoteCommand: string): string[] {
 
 /** 기본 overlay 업로드: 로컬 파일을 읽어 base64로. 파일을 못 읽으면 `overlay_unreadable`을 던진다. */
 export function readOverlayUpload(localFile: string, remotePath: string): OverlayUpload {
-	try {
-		return { remotePath, base64: readFileSync(localFile).toString("base64") };
-	} catch (error) {
-		throw overlayUnreadable(localFile, error);
-	}
+	return { remotePath, base64: readOverlayOnce(localFile).base64 };
 }
 
 /**
@@ -187,9 +187,9 @@ export function buildRemoteScript(input: SshRpcSpawnInput, argv: readonly string
 
 /** 로컬 `--config` 값의 원격 목적지: sha256 경로(업로드 준비). 파일을 못 읽으면 던진다; seam이 `undefined`를 돌려줄 때만 로컬 값을 그대로 둔다. */
 function configTargetPath(input: SshRpcSpawnInput, local: string, uploads: OverlayUpload[]): string {
-	const sha = overlaySha256(local);
+	const { sha, base64 } = readOverlayOnce(local);
 	const remotePath = remoteOverlayPath(input.overlayDir ?? DEFAULT_OVERLAY_DIR, sha);
-	const upload = (input.overlayUpload ?? readOverlayUpload)(local, remotePath);
+	const upload = input.overlayUpload === undefined ? { remotePath, base64 } : input.overlayUpload(local, remotePath);
 	if (upload === undefined) return local;
 	uploads.push(upload);
 	return remotePath;
