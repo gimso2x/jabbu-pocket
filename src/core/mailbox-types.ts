@@ -550,6 +550,8 @@ export interface MailboxHost {
 	frozenHold(row: InboundRow): boolean;
 	/** `/queue retry`: the command's end runs a drain so the row it made pending goes out. */
 	requestRedrain(): void;
+	/** `!model <x>` applied a model (the `setModel` return): the mailbox records it as the child's actual model. */
+	noteModelApplied?(model: string): void;
 	/** Reason queued turns are held by a provider quota limit; absent when open. */
 	quotaHoldReason(): string | undefined;
 	/** This origin's provider concurrency-cap wait line (`/queue-jabbu`); absent when not waiting. */

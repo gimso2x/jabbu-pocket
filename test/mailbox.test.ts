@@ -1786,6 +1786,31 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 		expect(drivers).toHaveLength(1); // the child itself was never restarted, nor the session reopened
 	});
 
+	test("a heal to the config default is told to the hold: pinning that model afterwards holds nothing", async () => {
+		driverOptions = { models: ["fake/alpha", "fake/beta"], restoredModel: "fake/alpha" };
+		defaultModel = "fake/beta";
+		router = buildRouter();
+		await router.route(msg("fine first"));
+		await router.mailbox(ORIGIN).sweepIdle(); // first turn completes (success resets the count)
+		const driver = drivers[0] as SteerFailingDriver;
+
+		driver.stale = true; // the provider removed fake/alpha while the child was running
+		await router.route(msg("failing one"));
+		// The message that met the failure is lost, but the heal switched the live child to the default.
+		expect(driver.calls).toContain("setModel:fake/beta");
+		expect(escalations).toHaveLength(0);
+
+		// The owner pins exactly the model the heal just applied: the child already runs it, so the next message must go out.
+		store.ensureOrigin(ORIGIN, sessionDirFor(join(dir, "sessions"), ORIGIN, 1));
+		store.setOriginSettings(ORIGIN, { model: "fake/beta" });
+		driver.stale = false;
+		const next = msg("next one");
+		await router.route(next);
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(store.getInbound(next.platformMessageId)?.state).toBe("answered");
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toContain(P("next one"));
+	});
+
 	test("a prompt that finds its driver stopped (not_started) is retried once on a new driver (qa-l #63)", async () => {
 		await router.route(msg("fine first"));
 		await router.mailbox(ORIGIN).sweepIdle();
