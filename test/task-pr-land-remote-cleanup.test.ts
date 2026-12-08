@@ -152,7 +152,7 @@ describe("r46 F1: remoteWorktree.cleanUp re-checks drift", () => {
 		expect(removals[1]).toContain("branch -D");
 	});
 
-	test("an unreachable host does not stop the cleanup: the removal reports it in its own note", async () => {
+	test("an unreachable host leaves the worktree standing: note, no removal, beforeCleanup not run (r67 F2)", async () => {
 		const { env: e, removals } = env({ headSha: SHA, status: "", down: true });
 		let cleaned = 0;
 		const wt = remoteWorktree(e, row(), mode(), {
@@ -164,17 +164,20 @@ describe("r46 F1: remoteWorktree.cleanUp re-checks drift", () => {
 			},
 		});
 		const note = await wt.cleanUp();
-		expect(note).toContain("원격 호스트에 닿지 못함");
-		expect(note).toContain("원격 h1 정리 필요");
-		expect(cleaned).toBe(1);
+		expect(note).toContain("HEAD를 읽지 못했습니다");
+		expect(note).toContain("지우지 않았습니다");
+		expect(note).toContain("손으로 지우세요");
+		expect(cleaned).toBe(0);
 		expect(removals).toHaveLength(0);
 	});
 
-	test("a worktree already gone still gets its branch deleted: the removal runs", async () => {
+	test("a worktree whose HEAD cannot be read is left alone, like the local twin (r67 F2)", async () => {
 		const { env: e, removals } = env({ headSha: SHA, status: "", failHead: true });
 		const wt = remoteWorktree(e, row(), mode(), { sha: SHA, baseBranch: "main", slug: "o/r" });
-		expect(await wt.cleanUp()).toBeUndefined();
-		expect(removals).toHaveLength(2);
-		expect(removals[1]).toContain("branch -D");
+		const note = await wt.cleanUp();
+		expect(note).toContain("HEAD를 읽지 못했습니다");
+		expect(note).toContain("지우지 않았습니다");
+		expect(note).toContain("손으로 지우세요");
+		expect(removals).toHaveLength(0);
 	});
 });

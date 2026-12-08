@@ -162,8 +162,9 @@ export async function prepareRemote(
  * `PrLandDeps.worktree` of a task on a host: `drift` reads the host worktree's HEAD again, `cleanUp` is 6.4 in its
  * order — the temporary ref, the host's worktree and branch, the host's base branch — and returns what was not done.
  * `cleanUp` re-checks the host HEAD first, like the local twin in `lanes/land.ts`: a worktree that can be read and
- * drifted is left for the owner instead of being wiped with `--force`; a worktree that cannot be read (host down,
- * already gone) still goes through the removal, which tolerates a gone worktree and reports the host itself.
+ * drifted is left for the owner instead of being wiped with `--force`; one that cannot be read is left too — an
+ * unreadable HEAD proves nothing about the merged sha or the tree's cleanliness. A refused cleanup still settles
+ * the landing as `landed` (the note is the record), like the lane fix in `pr-land-remote.ts`.
  */
 export function remoteWorktree(
 	env: RemoteLandEnv,
@@ -188,19 +189,22 @@ export function remoteWorktree(
 		drift,
 		async cleanUp() {
 			// A worktree that can be read and drifted is left for the owner, like the local twin in `lanes/land.ts`.
-			// A worktree that cannot be read (host down, already gone) does NOT stop the cleanup: the removal below
-			// tolerates a gone worktree (branch -D still runs) and reports an unreachable host in its own note,
-			// which a crash-recovery tick relies on to finish.
+			// A worktree that cannot be read is left too: an unreadable HEAD proves nothing about the merged sha
+			// or the tree's cleanliness, so removing it unverified could delete unlanded work. The temporary ref
+			// is the bot's own clone, not host state: dropping it best-effort keeps it from pinning the fetched
+			// objects even though the host worktree is left alone.
 			const head = await readHead();
-			if (!("failed" in head)) {
-				if (!head.clean || head.sha !== at.sha) {
-					// The temporary ref is the bot's own clone, not host state: dropping it best-effort keeps it from
-					// pinning the fetched objects even though the host worktree is left alone.
-					await env.git(["-C", mode.localRepo, "update-ref", "-d", tempRefOf(row.taskId)]).catch(() => undefined);
-					if (!head.clean)
-						return `원격 worktree에 미커밋 변경이 있습니다. — 원격 worktree를 지우지 않았습니다: ${row.worktree}. 확인 뒤 손으로 지우세요`;
-					return `원격 worktree HEAD(${head.sha.slice(0, 12)})가 착지한 커밋이 아니어서 지우지 않았습니다: ${row.worktree} — 확인 뒤 손으로 지우세요`;
-				}
+			if ("failed" in head) {
+				await env.git(["-C", mode.localRepo, "update-ref", "-d", tempRefOf(row.taskId)]).catch(() => undefined);
+				return `원격 worktree HEAD를 읽지 못했습니다: ${head.failed} — 원격 worktree를 지우지 않았습니다: ${row.worktree}. 확인 뒤 손으로 지우세요`;
+			}
+			if (!head.clean || head.sha !== at.sha) {
+				// The temporary ref is the bot's own clone, not host state: dropping it best-effort keeps it from
+				// pinning the fetched objects even though the host worktree is left alone.
+				await env.git(["-C", mode.localRepo, "update-ref", "-d", tempRefOf(row.taskId)]).catch(() => undefined);
+				if (!head.clean)
+					return `원격 worktree에 미커밋 변경이 있습니다. — 원격 worktree를 지우지 않았습니다: ${row.worktree}. 확인 뒤 손으로 지우세요`;
+				return `원격 worktree HEAD(${head.sha.slice(0, 12)})가 착지한 커밋이 아니어서 지우지 않았습니다: ${row.worktree} — 확인 뒤 손으로 지우세요`;
 			}
 			await at.beforeCleanup?.();
 			const run = env.run ?? realProcessRunner;
