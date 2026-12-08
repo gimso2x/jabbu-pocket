@@ -86,6 +86,8 @@ export interface SshRpcSpawnInput {
 	spawnChild?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
 	/** 테스트 seam: systemd 단위 정리(`systemctl --user stop <unit>`). */
 	stopUnit?: (unit: string) => Promise<void>;
+	/** 테스트 seam: 단위 정지 ssh 자식 스폰; 기본 `Bun.spawn`. */
+	spawnStopUnit?: (argv: string[]) => { exited: Promise<unknown>; kill(): void };
 	log?: Logger;
 }
 
@@ -200,15 +202,16 @@ export function sshStopUnitArgv(sshTarget: string, unit: string): string[] {
 	return sshArgv(sshTarget, `systemctl --user stop ${remoteShellQuote(unit)}`);
 }
 
-/** Stops a remote unit over ssh; failures stay silent (the unit may already be gone). */
-async function stopSystemdUnit(sshTarget: string, unit: string): Promise<void> {
-	const { promise, resolve } = Promise.withResolvers<void>();
-	const child = Bun.spawn(sshStopUnitArgv(sshTarget, unit), { stdio: ["ignore", "ignore", "ignore"] });
-	void child.exited.then(
-		() => resolve(),
-		() => resolve(),
-	);
-	await promise;
+/** Stops a remote unit over ssh; a non-zero exit rejects so the failure is observable (the unit may already be gone, but a failed stop must not look like a success). */
+async function stopSystemdUnit(
+	sshTarget: string,
+	unit: string,
+	spawn: (argv: string[]) => { exited: Promise<unknown>; kill(): void },
+): Promise<void> {
+	const child = spawn(sshStopUnitArgv(sshTarget, unit));
+	const code = await child.exited;
+	if (code !== 0)
+		throw new Error(`systemctl --user stop ${unit} failed (ssh exit ${typeof code === "number" ? code : "killed"})`);
 }
 
 /**
@@ -217,6 +220,8 @@ async function stopSystemdUnit(sshTarget: string, unit: string): Promise<void> {
  */
 export function createSshRpcSpawn(input: SshRpcSpawnInput): (argv: string[], options?: RpcSpawnOptions) => SshRpcChild {
 	const spawnChild = input.spawnChild ?? spawnProcessGroup;
+	const spawnStop =
+		input.spawnStopUnit ?? ((argv: string[]) => Bun.spawn(argv, { stdio: ["ignore", "ignore", "ignore"] }));
 	return (argv, options) => {
 		const child = spawnChild(
 			sshArgv(input.sshTarget, buildRemoteScript(input, argv)),
@@ -231,7 +236,7 @@ export function createSshRpcSpawn(input: SshRpcSpawnInput): (argv: string[], opt
 			}
 			stopped = true;
 			try {
-				await (input.stopUnit ?? ((u: string) => stopSystemdUnit(input.sshTarget, u)))(unit);
+				await (input.stopUnit ?? ((u: string) => stopSystemdUnit(input.sshTarget, u, spawnStop)))(unit);
 			} catch (error) {
 				input.log?.warn("ssh_rpc_unit_stop_failed", { unit, error: String(error) });
 			}
