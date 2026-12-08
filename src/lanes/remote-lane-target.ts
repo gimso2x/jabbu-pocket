@@ -3,7 +3,11 @@
 import { basename, dirname, join } from "node:path";
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import type { ProcessRunner } from "../dispatch/omp";
-import { readRemoteNewestSessionFile, readRemoteToolCallResult } from "../dispatch/omp-remote-read";
+import {
+	type RemoteSessionTarget,
+	readRemoteNewestSessionFile,
+	readRemoteToolCallResult,
+} from "../dispatch/omp-remote-read";
 import { laneUnitName } from "../omp/ssh-rpc-spawn";
 import type { RemoteToolCallReader } from "./progress-evidence-remote";
 import type { LaneMeta, LaneRow } from "./status";
@@ -84,6 +88,24 @@ export function makeRemoteLaneTargetFor(
 	return (origin) => {
 		const store = getStore();
 		return laneRemoteTargetOf(store.getLaneByOrigin(origin), getHosts(), store.getOrigin(origin)?.epoch);
+	};
+}
+
+/**
+ * The `MailboxDeps.remoteSessionTarget` seam: the same store/host getters as `makeRemoteLaneTargetFor`, mapped to
+ * the session target the turn-cost and ledger readers need (ssh target + host session dir).
+ */
+export function makeRemoteSessionTargetFor(
+	getStore: () => {
+		getLaneByOrigin(origin: string): LaneRow | undefined;
+		getOrigin(originKey: string): { epoch: number } | undefined;
+	},
+	getHosts: () => Record<string, DispatchHostConfig> | undefined,
+): (origin: string) => RemoteSessionTarget | undefined {
+	const targetFor = makeRemoteLaneTargetFor(getStore, getHosts);
+	return (origin) => {
+		const target = targetFor(origin);
+		return target === undefined ? undefined : { sshTarget: target.sshTarget, sessionDir: target.remoteSessionDir };
 	};
 }
 
