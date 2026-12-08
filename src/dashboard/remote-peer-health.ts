@@ -233,6 +233,19 @@ export function clearRemotePeerHealthCache(): void {
 	defaultRemotePeerHealth.clear();
 }
 
+/** Starts the remote peer probes now, so the snapshot build overlaps them with the daemon IPC. The later
+ * {@link mergedPeerHealthSection} call reuses the in-flight (or cached) answer through the shared probe cache,
+ * so this promise is intentionally not awaited here. Never rejects (a failed probe is failed health). */
+export function startRemotePeerHealth(
+	peers: readonly PeerInstall[],
+	opts: { run: ProcessRunner; now: () => number },
+): Promise<PeerHealthInfo[]> {
+	return probeRemotePeerHealth(
+		peers.filter((peer): peer is PeerInstall & { ssh: string } => peer.ssh !== undefined),
+		opts,
+	);
+}
+
 /** Assembles the peerHealth section: this bot and its local peers read from this host's filesystem, then remote peers
  * probed over ssh. Returns `undefined` when there is nothing to show — no per-bot session counts and no reachable
  * remote peer answers. */

@@ -50,7 +50,7 @@ import {
 } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
-import { mergedPeerHealthSection } from "./remote-peer-health";
+import { mergedPeerHealthSection, startRemotePeerHealth } from "./remote-peer-health";
 import { message, type Section, section } from "./section";
 import { createSessionModelReader } from "./session-model";
 import {
@@ -332,6 +332,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			deps.usageLimits === true && config !== undefined && hasPoolView(config)
 				? readDispatchPool(config, deps.run, deps.now, deps.homeDir, db)
 				: undefined;
+		void startRemotePeerHealth(deps.peers ?? [], { run, now: () => now });
 
 		const targets = herdrTargets(config);
 		// Run on first use only: with a live board and no open TASK on a host, that host's `herdr agent list` is not needed.
