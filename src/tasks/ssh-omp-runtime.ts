@@ -47,15 +47,16 @@ export interface SshOmpOptions {
 export const isSshOmpHost = (entry: DispatchHostConfig | undefined): boolean => entry?.runtime === "ssh-omp";
 
 /**
- * Appends `--append-system-prompt <floors>`; when the args already carry one, the floors join the owner's value
- * in that single flag instead of dropping them — a herdr start always applies the floors (#1445), so an ssh-omp
- * start must too. One combined flag is safe under either omp duplicate-flag semantic (concatenate or last-wins).
+ * Appends `--append-system-prompt <floors>`; when the args already carry flags, the floors join the last one's
+ * value instead of dropping them — a herdr start always applies the floors (#1445), so an ssh-omp
+ * start must too. Joining the last flag is safe under either omp duplicate-flag semantic (concatenate or last-wins):
+ * under last-wins the winning flag carries the floors, under concatenate they are still present.
  * A flag with no usable value (last, or followed by another flag) keeps its place and the floors ride a second
  * flag: the config is malformed there, and omp will say so.
  */
 export function withWorkerFloors(args: readonly string[] | undefined, floors: string): string[] {
 	const base = [...(args ?? [])];
-	const at = base.findIndex((arg) => arg === "--append-system-prompt" || arg.startsWith("--append-system-prompt="));
+	const at = base.findLastIndex((arg) => arg === "--append-system-prompt" || arg.startsWith("--append-system-prompt="));
 	if (at === -1) return [...base, "--append-system-prompt", floors];
 	const flag = base[at] as string;
 	if (flag.includes("=")) {
