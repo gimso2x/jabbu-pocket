@@ -662,4 +662,72 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 		expect(res).toContain("시작 실패: 원격 베이스 커밋 동기화 실패");
 		expect(logs).toContain("dispatch_remote_base_sync_failed");
 	});
+
+	test("explicit-host start also syncs the local base, against the mapped repo (r67 F1+F6)", async () => {
+		const localRepo = makeRepo(repos, "jabbu-m3-explicit-");
+		const unpushedSha = commitIn(localRepo, "local-only.txt");
+		const hosts: Record<string, DispatchHostConfig> = {
+			node2: { ...node2Host, repos: { [localRepo]: "/remote/node2/repo" } },
+		};
+		const logs: string[] = [];
+		const pushArgv: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "git" && cmd.includes("push")) {
+				pushArgv.push(cmd);
+				return { code: 128, stdout: "", stderr: "ssh push failed", timedOut: false };
+			}
+			return { code: 0, stdout: `${unpushedSha}\n`, stderr: "", timedOut: false };
+		};
+
+		const res = await dispatchNewTaskSpec({
+			rawHost: "node2",
+			spec: {
+				title: "explicit sync test",
+				risk: "L2",
+				goal: "verify explicit sync",
+				scope: ["a.ts"],
+				exclusions: [],
+				acceptance: ["ok"],
+				repo: localRepo,
+			},
+			workerKind: undefined,
+			task: "실행",
+			force: false,
+			herdrOn: false,
+			hosts,
+			dispatchPool: { defaultAuto: true },
+			laneLand: undefined,
+			laneModels: undefined,
+			workerAgy: undefined,
+			probeCache: createRemoteProbeCache(),
+			run,
+			homeDir: "/tmp/jabbu-test",
+			originKey: "discord/ch/100",
+			herdrOffMessage: "herdr off",
+			taskDeps: {
+				originKey: "discord/ch/100",
+				workspaceDir: "/tmp/ws",
+				secretsDir: "/tmp/sec",
+				contextMap: undefined,
+				timezone: "Asia/Seoul",
+				now: () => 1_700_000_000_000,
+				ledger: { listActive: () => [] } as unknown as Parameters<typeof dispatchNewTaskSpec>[0]["taskDeps"]["ledger"],
+				threadRef: () => "100:200",
+				rootText: () => "req",
+				channels: new Map() as never,
+				hostOps: () => {
+					throw new Error("should not reach startTask");
+				},
+				gateBrief: async () => ({ suffix: "", approved: false }),
+				log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
+			},
+			gateWork: async () => ({ suffix: "", approved: false }),
+			signal: new AbortController().signal,
+		});
+		// The sync ran for the explicit host (F6) and pushed at the mapped repo (F1).
+		expect(res).toContain("시작 실패: 원격 베이스 커밋 동기화 실패");
+		expect(logs).toContain("dispatch_remote_base_sync_failed");
+		expect(pushArgv).toHaveLength(1);
+		expect(pushArgv[0]?.join(" ")).toContain("node2:/remote/node2/repo");
+	});
 });
