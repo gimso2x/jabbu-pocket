@@ -30,6 +30,23 @@ export function finalAnswerParts(
 	return parts.length === 0 ? undefined : parts;
 }
 
+/** Shared core for the agy and omp last-answer records: `{opRef, text}` JSON, tmp+rename, 0600; a failed write only warns. */
+function writeLastAnswerFile(
+	dir: string,
+	file: string,
+	final: Pick<OmpFinal, "opRef" | "status" | "text">,
+	log: Logger | undefined,
+	event: string,
+): void {
+	if (final.status !== "completed" || final.text === "") return;
+	const path = join(resolve(dir), file);
+	try {
+		writeFileAtomic(path, JSON.stringify({ opRef: final.opRef, text: final.text }), PRIVATE_DURABLE);
+	} catch (error) {
+		log?.warn(event, { path, error: String(error) });
+	}
+}
+
 /**
  * A completed agy turn's answer, durable past the process: the ACP driver writes it (op_ref included) when a turn
  * ends, so boot recovery can still deliver it after a restart cleared the in-memory entry mirror. A failed write only
@@ -39,24 +56,45 @@ export function writeAgyLastAnswer(
 	options: { sessionDir: string; log?: Logger },
 	final: Pick<OmpFinal, "opRef" | "status" | "text">,
 ): void {
-	if (final.status !== "completed" || final.text === "") return;
-	const path = join(resolve(options.sessionDir), AGY_LAST_ANSWER_FILE);
-	try {
-		writeFileAtomic(path, JSON.stringify({ opRef: final.opRef, text: final.text }), PRIVATE_DURABLE);
-	} catch (error) {
-		options.log?.warn("agy.acp.answer_failed", { path, error: String(error) });
-	}
+	writeLastAnswerFile(options.sessionDir, AGY_LAST_ANSWER_FILE, final, options.log, "agy.acp.answer_failed");
+}
+
+/**
+ * The omp driver's durable answer record: the same `{opRef, text}` shape as the agy file, under a distinct name so
+ * it never collides with the print driver's plain-text `agy-last-answer.txt` (raw-read by the task `read` path).
+ * `lastAnswerDir` is the origin's local session dir; for a remote lane its local epoch dir, never the remote path.
+ */
+export const OMP_LAST_ANSWER_FILE = "omp-last-answer.json";
+
+export function writeOmpLastAnswer(
+	options: { lastAnswerDir?: string; sessionDir: string; log?: Logger },
+	final: Pick<OmpFinal, "opRef" | "status" | "text">,
+): void {
+	writeLastAnswerFile(
+		options.lastAnswerDir ?? options.sessionDir,
+		OMP_LAST_ANSWER_FILE,
+		final,
+		options.log,
+		"omp.answer_failed",
+	);
 }
 
 /**
  * The filed answer of one op_ref, or undefined when there is none, it belongs to another turn, or it is not a
  * `{opRef, text}` record. The print driver's plain-text file has no op_ref, so it is never trusted here: without the
- * op_ref a stale file could answer a turn that never finished.
+ * op_ref a stale file could answer a turn that never finished. The omp record is tried after the agy one.
  */
 export function readAgyLastAnswer(sessionDir: string, opRef: string): string | undefined {
+	return (
+		readLastAnswerFile(sessionDir, AGY_LAST_ANSWER_FILE, opRef) ??
+		readLastAnswerFile(sessionDir, OMP_LAST_ANSWER_FILE, opRef)
+	);
+}
+
+function readLastAnswerFile(sessionDir: string, file: string, opRef: string): string | undefined {
 	let raw: string;
 	try {
-		raw = readFileSync(join(resolve(sessionDir), AGY_LAST_ANSWER_FILE), "utf8");
+		raw = readFileSync(join(resolve(sessionDir), file), "utf8");
 	} catch {
 		return undefined;
 	}
@@ -72,8 +110,9 @@ export function readAgyLastAnswer(sessionDir: string, opRef: string): string | u
 }
 
 /**
- * A finished turn's answer from its durable last-answer file, judged by the same rule as the entry mirror: the file
- * holds the turn's final assistant text only, so it is read as the stop-ended assistant message after the prompt.
+ * A finished turn's answer from its durable last-answer file (agy or omp record), judged by the same rule as the
+ * entry mirror: the file holds the turn's final assistant text only, so it is read as the stop-ended assistant message
+ * after the prompt.
  */
 export function lastAnswerParts(
 	sessionDir: string,
