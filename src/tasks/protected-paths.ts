@@ -42,6 +42,7 @@ const ZONES: ReadonlyArray<{ floor: TaskRisk; globs: readonly string[] }> = [
 			"src/lanes/pr-land.ts",
 			"src/lanes/pr-land-steps.ts",
 			"src/lanes/land.ts",
+			"src/lanes/land-outside.ts",
 			"src/tasks/pr-land-task.ts",
 			"src/tasks/base-rewrite.ts",
 			"spec/tla/**",
