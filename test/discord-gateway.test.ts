@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import type { GatewayLifecycleEvent } from "../src/discord/app-check";
 import { DiscordGateway, type DiscordGatewayOptions, type GatewayTimers } from "../src/discord/gateway";
-import { resumeGatewayError } from "../src/discord/gateway-guard";
+import { resumeGatewayError, skippedFrameSeq } from "../src/discord/gateway-guard";
 import { DISCORD_INTENTS } from "../src/discord/gateway-op";
 import { DiscordSocketTransport } from "../src/discord/socket-transport";
 import {
@@ -536,6 +536,37 @@ describe("DiscordGateway", () => {
 		await h.until(() => rec.ready.length === 2);
 		expect(rec.ready[1]).toEqual({ resumed: true });
 		expect(rec.reconnects).toHaveLength(1);
+	});
+
+	test("r62 F1: an oversized dispatch is dropped but its s is kept, so the resume skips it", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		// A >1 MiB GUILD_CREATE: the payload is dropped, but s:7 must survive so the resume starts past it.
+		const pad = "x".repeat(2 * 1024 * 1024);
+		h.conns[0]?.ws.send(`{"op":0,"s":7,"t":"GUILD_CREATE","d":{"id":"1","pad":"${pad}"}}`);
+		await h.until(() => h.conns.length === 2 && opsOf(h.conns[1]).includes(6));
+		expect(h.conns[1]?.path).toBe("/resume");
+		expect(h.conns[1]?.received.find((f) => f.op === 6)?.d).toEqual({ token: TOKEN, session_id: "sess-1", seq: 7 });
+		expect(rec.snapshots).toEqual([]);
+		expect(rec.errors.some((e) => e.includes("1 MiB"))).toBe(true);
+		await h.until(() => rec.ready.length === 2);
+		expect(rec.ready[1]).toEqual({ resumed: true });
+	});
+
+	test("r62 F1: skippedFrameSeq reads s from the frame head only", () => {
+		const head = (n: number): string =>
+			`{"op":0,"s":${n},"t":"GUILD_CREATE","d":{"id":"1","pad":"${"x".repeat(2000)}"}}`;
+		expect(skippedFrameSeq(head(7), 1)).toBe(7);
+		// An `s` inside the payload never counts, and a null `s` keeps the current sequence.
+		expect(skippedFrameSeq(`{"op":0,"t":"X","d":{"s":99}}`, 1)).toBe(1);
+		expect(skippedFrameSeq(`{"op":10,"s":null,"d":{"heartbeat_interval":41250}}`, 3)).toBe(3);
+		// An older sequence never moves the sequence backwards.
+		expect(skippedFrameSeq(head(2), 5)).toBe(5);
+		expect(skippedFrameSeq(new TextEncoder().encode(head(9)).buffer as ArrayBuffer, 1)).toBe(9);
+		expect(skippedFrameSeq(undefined, 4)).toBe(4);
 	});
 
 	test("Reconnect (op 7) resumes at once", async () => {
