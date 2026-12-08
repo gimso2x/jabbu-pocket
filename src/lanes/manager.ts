@@ -2,6 +2,7 @@ import { existsSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs
 import { isAbsolute, join } from "node:path";
 import { type MessageRef, renderMentions } from "../channel/port";
 import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../channel/text";
+import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import { sessionToResume } from "../core/mailbox";
 import { parseThreadRef, threadRefOf } from "../core/normalize";
 import { pidAlive } from "../daemon/lock";
@@ -94,7 +95,6 @@ import {
 	confirmLaneForce,
 	type GitRunner,
 	hostOpsOfLane,
-	laneBranchIdsOf,
 	laneGitOf,
 	laneHostPlan,
 	laneLeftOfLane,
@@ -143,6 +143,7 @@ import { moveCardPointer, nextGuardOnResume, resetRunMeta } from "./proof-card-g
 import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
 import { claimRecoveryLane } from "./recovery-match";
 import { remoteToolCallReaderOf } from "./remote-lane-target";
+import { laneBranchIdsChecked, preflightLaneStart } from "./remote-start-checks";
 import {
 	blockerMessage,
 	blockerSignature,
@@ -476,6 +477,7 @@ export class LaneManager {
 			if (!found.ok) throw new LaneInputError(found.problem);
 			const { repo, baseBranch, sub } = found.value;
 			const plan = await laneHostPlan(startHostOf(input.host), repo, this.#deps.remoteLane, this.#deps.landMode);
+			await preflightLaneStart(plan, this.#deps.remoteLane);
 			const capacity = startCapacity(
 				this.#deps.hostLoad,
 				[diskHeadroom(repo, this.#deps.statfs)],
@@ -492,7 +494,9 @@ export class LaneManager {
 			}
 			if (refusals.length > 0) log.info("lane_start_forced", { channel: input.channel, repo });
 			const placed = plan.proceed(externalPrInput);
-			const branchIds = await laneBranchIdsOf(placed, repo, laneGitOf(this.#deps.remoteLane, placed.host, defaultGit));
+			if (placed.host !== undefined && plan.host === undefined) await preflightLaneStart(placed, this.#deps.remoteLane);
+			const laneGit = laneGitOf(this.#deps.remoteLane, placed.host, defaultGit, placed.entry);
+			const branchIds = await laneBranchIdsChecked(placed, repo, laneGit);
 			if (store.countOpenLanes() + this.#starting >= this.#max) throw new LaneCapError(this.#max);
 			// No await between picking the id and reserving it: a concurrent start sees the reservation.
 			const rowIds = laneRowIdsReportingOrphans(store, repo, branchIds, log, this.#landProbes.orphansReported);
@@ -526,7 +530,7 @@ export class LaneManager {
 					externalPr = resolved.value;
 				}
 				// The lane's host ops are fixed at start time, so a remote lane's worktree is made by its host's ops.
-				const laneOps = this.hostOpsFor(placed.host);
+				const laneOps = this.hostOpsFor(placed.host, placed.entry);
 				await makeLaneWorktree(laneOps, placed, repo, worktree, branch);
 				created = true;
 				const { baseSha, laneCwd } = await laneHeadOf(laneOps, placed, worktree, sub, this.#deps.remoteLane);
@@ -675,8 +679,8 @@ export class LaneManager {
 		return name;
 	}
 
-	hostOpsFor(host: string | undefined): TaskHostOps {
-		return hostOpsOfLane(this.#deps.remoteLane, this.#ops, host);
+	hostOpsFor(host: string | undefined, entry?: DispatchHostConfig): TaskHostOps {
+		return hostOpsOfLane(this.#deps.remoteLane, this.#ops, host, entry);
 	}
 
 	/**

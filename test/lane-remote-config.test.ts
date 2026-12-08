@@ -12,12 +12,15 @@ import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { DiscordChannel } from "../src/discord/channel";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import { LaneManager } from "../src/lanes/manager";
-import { remoteLaneSeams } from "../src/lanes/manager-host";
+import { LaneInputError } from "../src/lanes/manager-constants";
+import { type LaneRemoteLaneSeams, laneGitOf, remoteLaneSeams } from "../src/lanes/manager-host";
 import type { LaneSessionOps } from "../src/lanes/manager-session";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { LaneMeta } from "../src/lanes/status";
 import { buildWorkStartTool } from "../src/lanes/tools";
+import { defaultGit } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
+import { createHostHealthCache } from "../src/ops/host-health";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
@@ -305,6 +308,67 @@ describe("LaneManager remote-host boundary and hostOpsFor", () => {
 			"매핑이 없습니다",
 		);
 		expect(store.listLanes()).toHaveLength(0);
+	});
+
+	/** A remote lane start whose host answers the preflight health script with `health` (`"fail"` = ssh fails). */
+	function preflightSeams(repo: string, health: string | "fail"): LaneRemoteLaneSeams {
+		const run: ProcessRunner = async (cmd) => {
+			const script = cmd.at(-1) ?? "";
+			if (script.includes("PROFILE"))
+				return health === "fail"
+					? { code: 255, stdout: "", stderr: "ssh: connect to host node2 port 22: Connection refused", timedOut: false }
+					: { code: 0, stdout: health, timedOut: false };
+			return { code: 0, stdout: "", timedOut: false };
+		};
+		return {
+			dispatchHosts: () => ({
+				node2: {
+					ssh: "node2",
+					runtime: "ssh-omp",
+					laneSessionRoot: "/srv/jabbu/lanes",
+					repos: { [repo]: "/srv/work/repo" },
+				},
+			}),
+			run,
+			healthCache: createHostHealthCache(),
+			workspaceDir: home.dir,
+		};
+	}
+
+	test("a remote start is preflighted: unreachable host, missing omp, missing cwd and secrets cwd refuse", async () => {
+		const repo = makeRepo(repos);
+		const cases: Array<{ health: string | "fail"; match: string }> = [
+			{ health: "fail", match: "호스트에 닿지 않습니다" },
+			{
+				health: "OMP missing\nVER none\nSDRUN ok\nCWD /srv/work/repo\nPROFILE skip\n",
+				match: "omp를 찾지 못했습니다",
+			},
+			{
+				health: "OMP /bin/omp\nVER v\nSDRUN ok\nCWD missing\nPROFILE skip\n",
+				match: "작업 디렉터리가 없습니다",
+			},
+			{
+				health: "OMP /bin/omp\nVER v\nSDRUN ok\nCWD /srv/work/secrets/repo\nPROFILE skip\n",
+				match: "비밀 디렉터리",
+			},
+		];
+		for (const { health, match } of cases) {
+			const manager = build({
+				landMode: async () => ({ config: { mode: "pr" } }),
+				remoteLane: preflightSeams(repo, health),
+			});
+			const error = await manager
+				.start({ title: "t", cwd: repo, channel: "C", host: "node2" })
+				.catch((e: unknown) => (e as Error).message);
+			expect(error).toContain("시작 거부: node2");
+			expect(error).toContain(match);
+		}
+		expect(store.listLanes()).toHaveLength(0);
+	});
+
+	test("hostOpsFor and laneGitOf refuse an unknown host as LaneInputError, not a raw Error", () => {
+		expect(() => build().hostOpsFor("ghost")).toThrow(LaneInputError);
+		expect(() => laneGitOf({ dispatchHosts: () => ({}) }, "ghost", defaultGit)).toThrow(LaneInputError);
 	});
 
 	test("a reserved start vetts the host when it runs: a bad host stores no lane", async () => {

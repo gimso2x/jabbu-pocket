@@ -39,7 +39,11 @@ export async function laneHeadOf(
 	sub: string,
 	seams: LaneRemoteLaneSeams | undefined,
 ): Promise<{ baseSha: string; laneCwd: string }> {
-	const baseSha = await resolveBaseSha(worktree, laneGitOf(seams, plan.host, defaultGit), lanePathOpsOf(plan.host));
+	const baseSha = await resolveBaseSha(
+		worktree,
+		laneGitOf(seams, plan.host, defaultGit, plan.entry),
+		lanePathOpsOf(plan.host),
+	);
 	if (baseSha === undefined) throw new Error(`cannot read HEAD of the new worktree ${worktree}`);
 	const laneCwd = sub === "" ? worktree : join(worktree, sub);
 	await ensureLaneDir(ops, worktree, laneCwd);

@@ -93,8 +93,15 @@ function remoteSeams(repo: string): Remote {
 		if (argv.join(" ").includes("refs/heads/lane/")) return { code: gone.value ? 1 : 0, stdout: "", stderr: "" };
 		return claimVerifyAnswer(argv, head);
 	};
+	// The lane-start preflight's health script: this host is up, omp/profile/cwd all fine.
+	const run: ProcessRunner = async (cmd) => {
+		const script = cmd.at(-1) ?? "";
+		if (script.includes("PROFILE"))
+			return { code: 0, stdout: "OMP /bin/omp\nVER 1.0\nSDRUN ok\nCWD /srv/work/repo\nPROFILE ok\n", timedOut: false };
+		return { code: 0, stdout: "", timedOut: false };
+	};
 	return {
-		seams: { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git },
+		seams: { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git, run },
 		created,
 		removed,
 		gitArgv,
