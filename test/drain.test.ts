@@ -489,7 +489,7 @@ describe("drain_cut", () => {
 		).toEqual(["1700000000000000001"]);
 		expect(transport.posts((text) => text === INTERRUPTED_NOTICE)).toEqual([]);
 		expect(daemon.store.getInbound(`cut-${DM}:1700000000000000001`)?.state).toBe("answered");
-		expect(logs.filter((line) => /event=recovery_done .* continued=1$/.test(line))).toHaveLength(1);
+		expect(logs.filter((line) => /event=recovery_done .* continued=1 unknown=0$/.test(line))).toHaveLength(1);
 	});
 
 	test("a failed write answers no ok and leaves the cards alone; no drain answers no ok either", async () => {

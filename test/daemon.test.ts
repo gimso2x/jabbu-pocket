@@ -12,7 +12,7 @@ import { readSweepHeartbeat, SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbea
 import { callDaemon } from "../src/daemon/ipc";
 import { acquireLock, currentBootId, LockHeldError } from "../src/daemon/lock";
 import { packageVersion } from "../src/daemon/package-version";
-import { INTERRUPTED_NOTICE } from "../src/daemon/recovery";
+import { INTERRUPTED_NOTICE, UNKNOWN_NOTICE } from "../src/daemon/recovery";
 import { runDaemon } from "../src/daemon/run";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
@@ -146,7 +146,7 @@ describe("startup recovery wiring", () => {
 		expect(transport.posts(echoes("was-in-flight"))).toHaveLength(1);
 	});
 
-	test("rule (2): a dispatched row with no cursor gets one interrupted notice", async () => {
+	test("rule (2): a dispatched row with no cursor gets one unknown notice (r66 F5: no cursor, no filed answer)", async () => {
 		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
 		seed.ensureOrigin(ORIGIN, "sess/e1");
 		const ref = `${OWNER_DM}:${MSG(7)}`;
@@ -157,9 +157,9 @@ describe("startup recovery wiring", () => {
 		const transport = new WaitingDiscordTransport();
 		const daemon = newDaemon(transport);
 		await daemon.start();
-		await transport.waitForPosts((text) => text.includes(INTERRUPTED_NOTICE));
+		await transport.waitForPosts((text) => text.includes(UNKNOWN_NOTICE));
 		expect(daemon.store.getInbound(ref)?.state).toBe("failed_notified");
-		expect(transport.posts((text) => text.includes(INTERRUPTED_NOTICE))).toHaveLength(1);
+		expect(transport.posts((text) => text.includes(UNKNOWN_NOTICE))).toHaveLength(1);
 	});
 
 	test("rule (3): an inflight delivery is sent again with the redelivery header; a held one stays held (round 14 F2)", async () => {
