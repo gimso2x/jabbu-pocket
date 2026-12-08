@@ -593,6 +593,43 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 		expect(bodies().sort()).toEqual([CONTINUE_NOTICE, INTERRUPTED_NOTICE].sort());
 	});
 
+	test("a remote lane's cut turn is interrupted, not resumed: its answer lives on the ssh host (r64 r-lists F2)", async () => {
+		const originKey = laneOriginKey("remote-1");
+		const localDir = join(dir, "sess-remote-1");
+		mkdirSync(localDir, { recursive: true });
+		// A local last-answer file filed under the turn's op_ref: the old code trusted it and would also
+		// resume the turn, re-running work that may already have finished on the host.
+		writeFileSync(join(localDir, AGY_LAST_ANSWER_FILE), JSON.stringify({ opRef: "op-r1", text: "로컬에 남은 답" }));
+		store.ensureOrigin(originKey, localDir);
+		store.insertLane({
+			name: "remote-1",
+			title: "remote-1",
+			threadRef: "300000000000000001:remote-1",
+			originKey,
+			cwd: "/srv/work/proj",
+			sessionDir: "sess/remote-1",
+			meta: {
+				startedAt: clock.now(),
+				lastProgressAt: clock.now(),
+				steerSeq: 0,
+				repo: "/work/repo",
+				host: "node2",
+				remoteSessionDir: "/srv/jabbu/lanes/remote-1/session",
+			},
+		});
+		store.recordInbound({
+			originKey,
+			platformMessageId: "r1",
+			textRef: "기능 C 구현",
+			threadRef: "300000000000000001:remote-1",
+		});
+		store.markDispatched("r1", { opRef: "op-r1", entryCursor: null });
+		writeCut([{ originKey, opRef: "op-r1" }]);
+		expect(await recover()).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		expect(resumeRows()).toHaveLength(0);
+		expect(bodies()).toEqual([INTERRUPTED_NOTICE]);
+	});
+
 	test("a closed lane's question turn (plain and !followup) still resumes", async () => {
 		writeCut([
 			laneRow("asked", "q1", buildClosedLaneQuestion("뭐 바뀌었어?"), true),
