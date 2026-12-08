@@ -487,6 +487,33 @@ describe("monitors: freeze switch", () => {
 	});
 });
 
+describe("monitors: at re-enable (r70 F5)", () => {
+	test("re-enabling a spent one-shot `at` monitor logs monitor_at_already_fired, fires nothing, and disables it again", async () => {
+		const monitor = store.monitors.addMonitor({
+			name: "once",
+			trigger: { kind: "at", at: new Date(T0 + MINUTE).toISOString() },
+			instruction: "do it",
+			overlap: "queue",
+			enabled: true,
+		});
+		clock.advance(2 * MINUTE);
+		expect((await run()).claimed).toBe(1);
+		await until(() => store.monitors.listEvents().filter(answered).length === 1);
+		expect(prompts()).toHaveLength(1);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+
+		// The owner re-enables it; the trigger is unchanged, so the slot is the one it already fired.
+		store.monitors.updateMonitor(monitor.id, { ...specOfRow(monitor), enabled: true });
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(true);
+		clock.advance(MINUTE);
+		expect(await run()).toMatchObject({ claimed: 0, dispatched: 0 });
+		expect(prompts()).toHaveLength(1);
+		expect(store.monitors.listEvents()).toHaveLength(1);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+		expect(logLines.filter((line) => line.includes("event=monitor_at_already_fired"))).toHaveLength(1);
+	});
+});
+
 describe("monitors: restart catch-up", () => {
 	test("hourly monitor down for 30h: newest 24 slots run, the 6 older ones are recorded as skipped", async () => {
 		behavior.holdTurns = true;
