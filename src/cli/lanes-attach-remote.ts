@@ -5,6 +5,7 @@
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
+import { remoteSessionDirForEpoch } from "../lanes/remote-lane-target";
 
 /** A lane that runs on a `dispatchHosts` host, as `lanes attach` sees it from the ledger. */
 interface RemoteLane {
@@ -14,13 +15,25 @@ interface RemoteLane {
 	remoteSessionDir: string | undefined;
 }
 
-/** `meta` of the lane row `lane` names (`lanes.name`, else its origin key) from a read-only ledger. */
-function laneRowOf(homeDir: string, lane: string): { cwd: unknown; meta: unknown } | undefined {
+/** `meta` of the lane row `lane` names (`lanes.name`, else its origin key) from a read-only ledger, with its origin epoch (`/new` bumps it; the remote session dir follows it). */
+function laneRowOf(
+	homeDir: string,
+	lane: string,
+): { cwd: unknown; meta: unknown; epoch: number | undefined } | undefined {
 	let row: unknown;
+	let epoch: number | undefined;
 	try {
 		const db = new Database(join(homeDir, "jabbu.db"), { readonly: true, strict: true });
 		try {
-			row = db.query("SELECT cwd, meta FROM lanes WHERE name = ? OR origin_key = ?").get(lane, lane) as unknown;
+			row = db
+				.query("SELECT cwd, meta, origin_key FROM lanes WHERE name = ? OR origin_key = ?")
+				.get(lane, lane) as unknown;
+			const originKey = (row as { origin_key?: unknown } | null)?.origin_key;
+			const epochRow =
+				typeof originKey === "string"
+					? (db.query("SELECT epoch FROM origins WHERE origin_key = ?").get(originKey) as { epoch?: unknown } | null)
+					: null;
+			epoch = typeof epochRow?.epoch === "number" ? epochRow.epoch : undefined;
 		} finally {
 			db.close();
 		}
@@ -31,7 +44,7 @@ function laneRowOf(homeDir: string, lane: string): { cwd: unknown; meta: unknown
 	const record = row as { cwd?: unknown; meta?: unknown };
 	if (typeof record.meta !== "string") return undefined;
 	try {
-		return { cwd: record.cwd, meta: JSON.parse(record.meta) };
+		return { cwd: record.cwd, meta: JSON.parse(record.meta), epoch };
 	} catch {
 		return undefined; // not JSON is not a remote lane
 	}
@@ -46,11 +59,15 @@ function remoteLaneOf(homeDir: string, lane: string): RemoteLane | undefined {
 	const host = fields.host;
 	if (typeof host !== "string" || host === "") return undefined;
 	const text = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined);
+	const sessionDir = text(fields.remoteSessionDir);
 	return {
 		host,
 		cwd: text(row.cwd),
 		remoteWorktree: text(fields.remoteWorktree),
-		remoteSessionDir: text(fields.remoteSessionDir),
+		remoteSessionDir:
+			sessionDir === undefined || row.epoch === undefined
+				? sessionDir
+				: remoteSessionDirForEpoch(sessionDir, row.epoch),
 	};
 }
 

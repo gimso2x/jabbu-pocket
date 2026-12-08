@@ -1,0 +1,60 @@
+import { describe, expect, test } from "bun:test";
+import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
+import { laneRemoteTargetOf, makeRemoteLaneTargetFor, remoteSessionDirForEpoch } from "../src/lanes/remote-lane-target";
+import type { LaneRow } from "../src/lanes/status";
+
+const HOST = "h1";
+
+function row(meta: Partial<LaneRow["meta"]>): LaneRow {
+	return {
+		name: "lane/test",
+		title: "test",
+		threadRef: "t",
+		originKey: "lane/test",
+		cwd: "/tmp",
+		sessionDir: "/tmp/sessions",
+		status: "working",
+		history: [],
+		meta: {
+			startedAt: 0,
+			lastProgressAt: 0,
+			steerSeq: 0,
+			...meta,
+		},
+		createdAt: 0,
+		updatedAt: 0,
+	};
+}
+
+describe("remoteSessionDirForEpoch", () => {
+	const HOSTS: Record<string, DispatchHostConfig> = {
+		h1: { ssh: "user@h1", laneSessionRoot: "/srv/jabbu/lanes" },
+	};
+
+	test("the remote session dir follows the origin epoch", () => {
+		expect(remoteSessionDirForEpoch("/srv/jabbu/lanes/lane-1/e1", 2)).toBe("/srv/jabbu/lanes/lane-1/e2");
+		expect(remoteSessionDirForEpoch("/srv/jabbu/lanes/lane-1/e1", 1)).toBe("/srv/jabbu/lanes/lane-1/e1");
+	});
+
+	test("a dir whose last component is not an epoch is left alone", () => {
+		expect(remoteSessionDirForEpoch("/srv/jabbu/lanes/lane-1/session", 2)).toBe("/srv/jabbu/lanes/lane-1/session");
+	});
+
+	test("laneRemoteTargetOf derives e<N> from the epoch; without one it keeps the recorded dir", () => {
+		const lane = row({ host: HOST, repo: "r", remoteSessionDir: "/srv/jabbu/lanes/lane-1/e1" });
+		expect(laneRemoteTargetOf(lane, HOSTS, 3)?.remoteSessionDir).toBe("/srv/jabbu/lanes/lane-1/e3");
+		expect(laneRemoteTargetOf(lane, HOSTS)?.remoteSessionDir).toBe("/srv/jabbu/lanes/lane-1/e1");
+	});
+
+	test("makeRemoteLaneTargetFor reads the origin epoch on every call", () => {
+		let epoch = 1;
+		const lane = row({ host: HOST, repo: "r", remoteSessionDir: "/srv/jabbu/lanes/lane-1/e1" });
+		const targetFor = makeRemoteLaneTargetFor(
+			() => ({ getLaneByOrigin: () => lane, getOrigin: () => ({ epoch }) }),
+			() => HOSTS,
+		);
+		expect(targetFor("lane/test")?.remoteSessionDir).toBe("/srv/jabbu/lanes/lane-1/e1");
+		epoch = 2; // `/new` bumped the ledger epoch
+		expect(targetFor("lane/test")?.remoteSessionDir).toBe("/srv/jabbu/lanes/lane-1/e2");
+	});
+});
