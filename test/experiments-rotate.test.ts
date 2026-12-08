@@ -53,7 +53,7 @@ const rotate = (extra: Partial<Parameters<typeof rotateExperiments>[0]> = {}, ca
 	rotateExperiments({ path, archivePath: archive, now: NOW, timeZone: TZ, capBytes, ...extra });
 
 describe("splitExperiments", () => {
-	test("keeps the head, finds ids and verdicts, and ends an entry at any `## ` line", () => {
+	test("keeps the head, finds ids and verdicts; a non-entry `## ` section stays inside the entry", () => {
 		const text = `${HEAD}${entry("20261101-01", "효과(2026-11-20) 좋음")}## 기타 절\n본문\n\n${entry("20261102-01", "대기")}${entry("20261103-01", "이상한 표기")}${entry("20261104-01", undefined)}`;
 		const { head, entries } = splitExperiments(text);
 		expect(head).toBe(HEAD);
@@ -63,10 +63,34 @@ describe("splitExperiments", () => {
 			["20261103-01", "none", "2026-11-03"],
 			["20261104-01", "none", "2026-11-04"],
 		]);
-		expect(entries[0]?.raw).toBe(entry("20261101-01", "효과(2026-11-20) 좋음"));
-		expect(entries.reduce((sum, e) => sum + e.bytes, 0)).toBe(
-			Buffer.byteLength(text) - Buffer.byteLength(HEAD) - Buffer.byteLength("## 기타 절\n본문\n\n"),
-		);
+		expect(entries[0]?.raw).toBe(`${entry("20261101-01", "효과(2026-11-20) 좋음")}## 기타 절\n본문\n\n`);
+		expect(entries.reduce((sum, e) => sum + e.bytes, 0)).toBe(Buffer.byteLength(text) - Buffer.byteLength(HEAD));
+	});
+
+	test("a verdict word needs a boundary: 효과없음·대기중·미달성 parse as none", () => {
+		const text = `${entry("20261001-01", "효과없음")}${entry("20261002-01", "대기중")}${entry("20261003-01", "미달성")}${entry("20261004-01", "효과 좋음")}`;
+		const { entries } = splitExperiments(text);
+		expect(entries.map((e) => [e.id, e.verdict])).toEqual([
+			["20261001-01", "none"],
+			["20261002-01", "none"],
+			["20261003-01", "none"],
+			["20261004-01", "효과"],
+		]);
+	});
+
+	test("a verdict after a `## ` subsection still belongs to the entry", () => {
+		const text = `## E-20261001-01 제목\n- 가설: 본문\n## 참고\n- 메모: 추가 설명\n- 판정: 효과(2026-10-05)\n\n`;
+		const { entries } = splitExperiments(text);
+		expect(entries).toHaveLength(1);
+		expect(entries[0]).toMatchObject({ verdict: "효과", settledOn: "2026-10-05" });
+		expect(entries[0]?.raw).toBe(text);
+	});
+
+	test("an entry heading inside a fenced code block does not split the entry", () => {
+		const text = `## E-20261001-01 제목\n- 가설: 본문\n\`\`\`md\n## E-20261201-99 가짜\n\`\`\`\n- 판정: 효과(2026-10-05)\n\n`;
+		const { entries } = splitExperiments(text);
+		expect(entries).toHaveLength(1);
+		expect(entries[0]).toMatchObject({ id: "20261001-01", verdict: "효과", settledOn: "2026-10-05" });
 	});
 
 	test("a settled verdict without a date falls back to the id date; `- 판정일` is not the verdict line", () => {
@@ -109,6 +133,14 @@ describe("rotateExperiments", () => {
 			ids(original).sort(),
 		);
 		expect(readdirSync(dir).filter((f) => f.includes(".tmp-"))).toEqual([]);
+	});
+
+	test("an entry with a subsection rotates whole: no verdict line is left dangling in the ledger", () => {
+		const body = `## E-20261001-01 제목\n- 가설: 본문\n- 메모: ${"x".repeat(300)}\n## 참고\n- 메모: 추가 설명\n- 판정: 효과(2026-10-05)\n\n`;
+		writeFileSync(path, `${HEAD}${body}`);
+		expect(rotate()).toMatchObject({ status: "rotated", moved: 1 });
+		expect(readFileSync(path, "utf8")).toBe(HEAD);
+		expect(readFileSync(archive, "utf8")).toBe(`# 실험 장부 보관(오래된 항목)\n${body}`);
 	});
 
 	test("old 대기·보류·none entries move with a ` (판정 없음)` mark on the heading only; recent ones stay", () => {

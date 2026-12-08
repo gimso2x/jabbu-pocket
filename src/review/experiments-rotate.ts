@@ -35,8 +35,9 @@ export interface ExperimentEntry {
 }
 
 const ENTRY_RE = /^## E-((\d{4})(\d{2})(\d{2})-\d+)/;
-const VERDICT_RE = /^(효과|미달|반증|보류|대기)/;
+const VERDICT_RE = /^(효과|미달|반증|보류|대기)(?=$|[\s(:])/;
 const SETTLED = new Set<ExperimentVerdict>(["효과", "미달", "반증", "보류(종결)"]);
+const VERDICT_LINE_RE = /^- 판정(?!일)[ \t]*:?[ \t]*\S/m;
 
 function parseEntry(raw: string, start: number, head: RegExpMatchArray): ExperimentEntry {
 	let verdict: ExperimentVerdict = "none";
@@ -60,23 +61,36 @@ function parseEntry(raw: string, start: number, head: RegExpMatchArray): Experim
 	};
 }
 
-/** Splits at `## E-<YYYYMMDD>-<NN>` lines; the text before the first one is `head`, untouched. */
+/**
+ * Splits at `## E-<YYYYMMDD>-<NN>` lines outside fenced code blocks; the text before the first one is `head`,
+ * untouched. A `## ` line that is not an entry heading (a subsection inside an entry) stays in the entry, so a
+ * verdict written after it is still the entry's verdict — but after the last entry it opens a trailing non-entry
+ * section (the ops log), which is no entry's and stays in the ledger.
+ */
 export function splitExperiments(text: string): { head: string; entries: ExperimentEntry[] } {
 	const starts: { at: number; match: RegExpMatchArray }[] = [];
-	const ends: number[] = [];
+	const others: number[] = [];
 	let offset = 0;
+	let inFence = false;
 	for (const line of text.split(/(?<=\n)/)) {
-		if (line.startsWith("## ")) {
+		const trimmed = line.trimStart();
+		if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) inFence = !inFence;
+		else if (!inFence && line.startsWith("## ")) {
 			const match = ENTRY_RE.exec(line);
 			if (match !== null) starts.push({ at: offset, match });
-			ends.push(offset);
+			else others.push(offset);
 		}
 		offset += line.length;
 	}
-	const entries = starts.map(({ at, match }) => {
-		const end = ends.find((e) => e > at) ?? text.length;
-		return parseEntry(text.slice(at, end), at, match);
-	});
+	// After the last entry, a non-entry `## ` section that carries the entry's verdict line is the entry's subsection;
+	// the first one without it opens a trailing section (the ops log), which is no entry's.
+	const last = starts.at(-1)?.at ?? -1;
+	const lastVerdict = VERDICT_LINE_RE.exec(text.slice(last));
+	const tail =
+		last < 0
+			? text.length
+			: (others.filter((at) => at > last && (lastVerdict === null || last + lastVerdict.index < at))[0] ?? text.length);
+	const entries = starts.map(({ at, match }, i) => parseEntry(text.slice(at, starts[i + 1]?.at ?? tail), at, match));
 	return { head: text.slice(0, starts[0]?.at ?? text.length), entries };
 }
 
