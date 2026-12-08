@@ -74,15 +74,18 @@ export function laneRemoteTargetOf(
 	};
 }
 
+/** 원격 레인 seam이 스토어에서 읽는 것: origin으로 레인 하나와 그 origin의 epoch. */
+interface LaneStoreReader {
+	getLaneByOrigin(origin: string): LaneRow | undefined;
+	getOrigin(originKey: string): { epoch: number } | undefined;
+}
+
 /**
  * bot-driver의 `remoteLaneTargetFor` seam을 만든다. 스토어와 호스트 맵을 값이 아니라 getter로 받아 호출 때마다 읽는다:
  * 데몬 reload가 `config`를 통째로 바꿔도(`dispatchHosts` 포함) 기동 때 값에 묶이지 않고 새 호스트 설정을 따른다.
  */
 export function makeRemoteLaneTargetFor(
-	getStore: () => {
-		getLaneByOrigin(origin: string): LaneRow | undefined;
-		getOrigin(originKey: string): { epoch: number } | undefined;
-	},
+	getStore: () => LaneStoreReader,
 	getHosts: () => Record<string, DispatchHostConfig> | undefined,
 ): (origin: string) => RemoteLaneTarget | undefined {
 	return (origin) => {
@@ -96,10 +99,7 @@ export function makeRemoteLaneTargetFor(
  * the session target the turn-cost and ledger readers need (ssh target + host session dir).
  */
 export function makeRemoteSessionTargetFor(
-	getStore: () => {
-		getLaneByOrigin(origin: string): LaneRow | undefined;
-		getOrigin(originKey: string): { epoch: number } | undefined;
-	},
+	getStore: () => LaneStoreReader,
 	getHosts: () => Record<string, DispatchHostConfig> | undefined,
 ): (origin: string) => RemoteSessionTarget | undefined {
 	const targetFor = makeRemoteLaneTargetFor(getStore, getHosts);
@@ -146,5 +146,21 @@ export function remoteToolCallReaderOf(
 	return {
 		discoverSessionFile: () => readRemoteNewestSessionFile(target.sshTarget, target.remoteSessionDir, run),
 		readToolCallResult: (file, id) => readRemoteToolCallResult(target.sshTarget, file, id, run),
+	};
+}
+
+/** bot-driver의 `laneHostFor` seam을 만든다: 레인의 `meta.host`를 스토어에서 읽는다(설정이 아니라 레인 기록). */
+export function makeLaneHostFor(getStore: () => LaneStoreReader): (origin: string) => string | undefined {
+	return (origin) => getStore().getLaneByOrigin(origin)?.meta.host;
+}
+
+/** bot-driver의 `remoteLaneTargetFor` + `laneHostFor` seam을 한 번에 만든다: `run.ts`가 한 줄로 펼친다. */
+export function makeRemoteLaneDepsFor(
+	getStore: () => LaneStoreReader,
+	getHosts: () => Record<string, DispatchHostConfig> | undefined,
+) {
+	return {
+		remoteLaneTargetFor: makeRemoteLaneTargetFor(getStore, getHosts),
+		laneHostFor: makeLaneHostFor(getStore),
 	};
 }

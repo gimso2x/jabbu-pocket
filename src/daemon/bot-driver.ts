@@ -54,6 +54,8 @@ export interface BotDriverFactoryDeps {
 	taskDriver: (originKey: string, sessionDir: string, rpcEnv: TaskRpcEnv) => OmpSessionDriver;
 	/** A lane origin's remote ssh-omp target (`dispatchHosts` + lane meta): its omp child runs over ssh stdio. */
 	remoteLaneTargetFor?: (originKey: string) => RemoteLaneTarget | undefined;
+	/** A lane origin's host (`meta.host` from the store): with no ssh-omp target the turn is held, never spawned locally. */
+	laneHostFor?: (originKey: string) => string | undefined;
 	/** 테스트 seam: `createSshRpcSpawn`이 띄울 로컬 ssh 프로세스 자리(기본 `spawnProcessGroup`). */
 	remoteLaneSpawnChild?: SshRpcSpawnInput["spawnChild"];
 	/** 테스트 seam: 원격 omp 프로브(기본 `probeRemoteOmpRuntime`). */
@@ -96,6 +98,11 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 		// path that only exists on the ssh host (or, worse, coincidentally exists here too).
 		if (remote !== undefined && config.agent === "agy")
 			throw new Error(`원격 레인은 agy와 함께 쓸 수 없습니다 (origin ${origin}, host ${remote.sshTarget})`);
+		// A lane with a host but no ssh-omp target (herdr host, or a vanished entry) never falls through to a
+		// local spawn: the turn is held with a clear error instead.
+		const laneHost = isLaneOrigin(origin) ? deps.laneHostFor?.(origin) : undefined;
+		if (remote === undefined && laneHost !== undefined)
+			throw new Error(`호스트 ${laneHost}의 레인은 ssh-omp 목적지가 없어 시작할 수 없습니다`);
 		// A remote lane's session dir is a path on the ssh host: the local spawn-prompt cache would only create it here.
 		if (omp && remote === undefined) recordSpawnPromptHash(deps.log, sessionDir, systemPrompt);
 		if (config.agent !== "agy") {

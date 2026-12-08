@@ -10,7 +10,7 @@ import { DiscordSocketTransport } from "../discord/socket-transport";
 import { FileFakeDiscordTransport } from "../discord/test-transport";
 import type { DiscordTransport } from "../discord/transport";
 import { ambientOpRef } from "../dispatch/audit";
-import { makeRemoteLaneTargetFor } from "../lanes/remote-lane-target";
+import { makeRemoteLaneDepsFor } from "../lanes/remote-lane-target";
 import { bootRuntime } from "../lanes/runtime";
 import { createLogger, type Logger, parseLogLevel } from "../log";
 import { AgyAccountPool } from "../omp/agy-account-pool";
@@ -249,7 +249,7 @@ export async function runDaemon(
 			rotationContextFor: (origin) => daemon.rotationContextFor(origin),
 			botRpcEnv: withHostMark(botRpcEnv, config.homeDir),
 			taskDriver: (origin, sessionDir, rpcEnv) => daemon.taskDriver(origin, sessionDir, rpcEnv),
-			remoteLaneTargetFor: makeRemoteLaneTargetFor(() => daemon.store, dispatchHosts),
+			...makeRemoteLaneDepsFor(() => daemon.store, dispatchHosts),
 		}),
 	};
 	const daemon = new Daemon(daemonOptions);

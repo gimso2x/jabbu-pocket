@@ -353,6 +353,9 @@ test("laneRemoteTargetOf maps lane meta + dispatchHosts; absent host or unknown 
 	const unknownHost: LaneRow = { ...REMOTE_LANE, meta: { ...REMOTE_LANE.meta, host: "node3" } };
 	expect(laneRemoteTargetOf(unknownHost, HOSTS)).toBeUndefined();
 	expect(laneRemoteTargetOf(REMOTE_LANE, undefined)).toBeUndefined();
+	// A herdr host has no ssh-omp target: the lane must not get one at spawn time.
+	const herdrHosts: Record<string, DispatchHostConfig> = { node2: { ssh: "worker@node2", runtime: "herdr" } };
+	expect(laneRemoteTargetOf(REMOTE_LANE, herdrHosts)).toBeUndefined();
 });
 
 test("makeRemoteLaneTargetFor reads the host map on every call (reload swaps dispatchHosts)", () => {
@@ -446,6 +449,48 @@ test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps l
 	const chat = factory("discord/ch/C1", join(h.dir, "sessions", "c1"));
 	expect(chat).toBeInstanceOf(RpcOmpDriver);
 	expect(peer.spawned).toHaveLength(1);
+});
+
+test("a lane with a host but no ssh-omp target holds the turn instead of spawning locally", () => {
+	const h = makeHome("jabbu-ssh-herdr-");
+	tempDirs.push(h.dir);
+	const clock = { now: () => 1_000_000 };
+	const log = createLogger({ sink: () => {}, clock, redact });
+	// The target seam answers `undefined` for the herdr host lane (and for everything else); the host seam
+	// still names the lane's host, so the factory must hold the turn rather than fall through to local spawn.
+	const makeFactory = (agent?: "agy") =>
+		createBotDriverFactory({
+			getConfig: () => ({ ...h.config, ...(agent === undefined ? {} : { agent }), ompProfile: undefined }),
+			secretsDir: join(h.dir, "secrets"),
+			personaFiles: {
+				persona: join(h.dir, "workspace", "persona.md"),
+				soul: join(h.dir, "workspace", "soul.md"),
+				owner: join(h.dir, "workspace", "owner.md"),
+				secrets: { secretsDir: join(h.dir, "secrets"), configFile: h.config.configPath },
+			},
+			onPersonaError: () => {},
+			clock,
+			log,
+			ompModel: {},
+			cwdFor: () => h.config.workspaceDir,
+			peerTouched: () => false,
+			floorsSurfaceFor: () => ({}),
+			hostToolsFor: () => [],
+			answerDialogsFor: () => undefined,
+			rotationContextFor: () => null,
+			botRpcEnv: () => ({ env: { OMP_HOST_DRIVER: "jabbu-pocket" } }),
+			taskDriver: () => new RpcOmpDriver({ ompExecutable: "omp", cwd: h.dir, sessionDir: h.dir }),
+			remoteLaneTargetFor: () => undefined,
+			laneHostFor: (origin) => (origin === "jabbu/work/lane-1" ? "node2" : undefined),
+		});
+	const ompFactory = makeFactory();
+	expect(() => ompFactory("jabbu/work/lane-1", join(h.dir, "sessions", "e1"))).toThrow("ssh-omp 목적지가 없어");
+	// The agy path has no remote target either: the same hold applies, not a local agy spawn.
+	const agyFactory = makeFactory("agy");
+	expect(() => agyFactory("jabbu/work/lane-1", join(h.dir, "sessions", "e3"))).toThrow("ssh-omp 목적지가 없어");
+	// A local lane and a plain chat still build their drivers (no host, no hold).
+	expect(ompFactory("jabbu/work/local-1", join(h.dir, "sessions", "e2"))).toBeInstanceOf(RpcOmpDriver);
+	expect(ompFactory("discord/ch/C1", join(h.dir, "sessions", "c1"))).toBeInstanceOf(RpcOmpDriver);
 });
 
 test("createBotDriverFactory refuses an agy remote lane instead of starting it locally (r64 r-lists F1)", () => {

@@ -352,6 +352,30 @@ describe("remote lane lifecycle", () => {
 		h.close();
 	});
 
+	test("laneRemoteTargetOf gives a herdr host lane no ssh-omp target", () => {
+		const row: LaneRow = {
+			name: "lane-1",
+			title: "t",
+			threadRef: "discord/ch/1/t",
+			originKey: "jabbu/work/lane-1",
+			cwd: "/srv/work/repo",
+			sessionDir: "/tmp/s",
+			status: "working",
+			history: [],
+			meta: {
+				startedAt: 1,
+				lastProgressAt: 1,
+				steerSeq: 0,
+				host: "node2",
+				remoteSessionDir: "/srv/jabbu/lanes/jabbu/work/1",
+			},
+			createdAt: 1,
+			updatedAt: 1,
+		};
+		const hosts: Record<string, DispatchHostConfig> = { node2: { ssh: "node2", runtime: "herdr" } };
+		expect(laneRemoteTargetOf(row, hosts)).toBeUndefined();
+	});
+
 	test("a failed start removes the host worktree through the plan's host ops", async () => {
 		const repo = makeRepo(repos);
 		// Only the remote HEAD read fails the start; the runner still answers the branch-namespace probes.
