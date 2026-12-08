@@ -292,15 +292,25 @@ export class WatchSet {
 					handle.close();
 					throw new Error("watch root changed while starting");
 				}
+				let restoredCapped = false;
 				if (!entry.restored) {
-					const since = Math.max(cursorAt, store.monitors.listSlots(id).at(-1)?.slotAt ?? 0);
+					// The greatest slot, not the whole slot history: slot rows are never pruned, so
+					// reading them all on every (re)start grows with the monitor's age for one value.
+					const since = Math.max(cursorAt, store.monitors.maxSlotAt(id));
 					const restored = await (watch.restoreScan ?? scanModifiedSince)(root, since, watch.protectedPaths());
 					if (!current()) return handle.close();
 					for (const rel of restored.paths) entry.batch.add(rel);
 					if (restored.capped) {
-						if (restored.paths.length > 0) entry.batch.markRestoreCapped();
-						else this.#o.log.warn("monitor_watch_restore_capped", { monitor: id, limit: WATCH_RESTORE_MAX_ENTRIES });
+						// Mark the cap even with no paths: the batch then fires the cap note on its own
+						// so the owner sees the scan was partial instead of hearing nothing at all.
+						entry.batch.markRestoreCapped();
+						if (restored.paths.length === 0)
+							this.#o.log.warn("monitor_watch_restore_capped", { monitor: id, limit: WATCH_RESTORE_MAX_ENTRIES });
 					}
+					// A capped scan leaves `restored` unset: the next (re)start scans again, so a tree
+					// that shrank below the cap is fully restored then. One scan per start, as a failed
+					// first start already re-scans on retry — no re-scan loop within a run.
+					restoredCapped = restored.capped;
 				}
 				if (!current()) return handle.close();
 				Object.assign(entry, {
@@ -309,7 +319,7 @@ export class WatchSet {
 					dev: info.dev,
 					ino: info.ino,
 					lastError: undefined,
-					restored: true,
+					restored: !restoredCapped,
 					startingHandle: undefined,
 				});
 				store.monitors.clearCheckError(id);

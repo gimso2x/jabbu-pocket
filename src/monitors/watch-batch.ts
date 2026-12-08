@@ -29,11 +29,11 @@ export const fsWatchStarter: WatchStarter = (root, onChange, onError) => {
 	return { close: () => watcher.close() };
 };
 
-/** Normalizes separators and `.`/empty segments; returns "" for ignored or empty paths. */
+/** Normalizes separators and `.`/`..`/empty segments; returns "" for ignored or empty paths. */
 function normalizeWatchPath(relPath: string): string {
 	const segments = (sep === "/" ? relPath : relPath.split(sep).join("/"))
 		.split("/")
-		.filter((segment) => segment !== "" && segment !== ".");
+		.filter((segment) => segment !== "" && segment !== "." && segment !== "..");
 	return segments.some((segment) => segment === ".git" || segment === "node_modules") ? "" : segments.join("/");
 }
 
@@ -95,9 +95,10 @@ export class ChangeBatch {
 		}
 	}
 
-	/** True when non-empty and quiet for debounceMs, or the first change is older than maxWaitMs. */
+	/** True when non-empty and quiet for debounceMs, or the first change is older than maxWaitMs. A capped
+	 * restore scan with no changed paths is also ready: its cap note is the whole payload. */
 	ready(): boolean {
-		if (this.size === 0) return false;
+		if (this.size === 0) return this.#restoreCapped;
 		const now = this.#monoNow();
 		return now - this.#last >= this.#debounceMs || now - this.#first >= this.#maxWaitMs;
 	}
