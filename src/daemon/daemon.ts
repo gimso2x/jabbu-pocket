@@ -440,6 +440,7 @@ export class Daemon {
 			driverFactory: (origin, dir) => this.#makeDriver(origin, dir),
 			homeDir: config.homeDir,
 			now: () => this.#clock.now(),
+			remoteHosts: () => this.#options.config.dispatchHosts,
 			lockRepos: (originKey) => {
 				try {
 					return [this.cwdFor(originKey)];
@@ -674,17 +675,16 @@ export class Daemon {
 			statusText: (originKey) => this.#statusText(originKey),
 		});
 		for (const binding of this.#options.channels) {
-			const platform = binding.port.platform;
 			const adapter = binding.createAdapter({
 				core,
-				deliveries: deliverySources(store, config, crash)(platform),
+				deliveries: deliverySources(store, config, crash)(binding.port.platform),
 				clock: this.#clock,
 				log,
 				config,
 				store,
 				detach: (error) => void this.#dropAdapter(adapter, "adapter_detached", error),
 			});
-			this.#adapters.set(platform, adapter);
+			this.#adapters.set(binding.port.platform, adapter);
 		}
 		// Expire (and mark) every pending card before any adapter takes clicks: a stale card's click was ACKed and ignored.
 		await this.#broker?.expireStale(false).catch((e) => log.warn("approval_expire_failed", { error: String(e) }));
