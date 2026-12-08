@@ -86,6 +86,10 @@ export interface SshRpcSpawnInput {
 	spawnChild?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
 	/** 테스트 seam: systemd 단위 정리(`systemctl --user stop <unit>`). */
 	stopUnit?: (unit: string) => Promise<void>;
+	/** 테스트 seam: 단위 정지 ssh 자식 스폰; 기본 `Bun.spawn`. */
+	spawnStopUnit?: (argv: string[]) => { exited: Promise<unknown>; kill(): void };
+	/** 단위 정지의 상한(ms); 기본 `STOP_UNIT_TIMEOUT_MS`. */
+	stopTimeoutMs?: number;
 	log?: Logger;
 }
 
@@ -200,15 +204,32 @@ export function sshStopUnitArgv(sshTarget: string, unit: string): string[] {
 	return sshArgv(sshTarget, `systemctl --user stop ${remoteShellQuote(unit)}`);
 }
 
-/** Stops a remote unit over ssh; failures stay silent (the unit may already be gone). */
-async function stopSystemdUnit(sshTarget: string, unit: string): Promise<void> {
-	const { promise, resolve } = Promise.withResolvers<void>();
-	const child = Bun.spawn(sshStopUnitArgv(sshTarget, unit), { stdio: ["ignore", "ignore", "ignore"] });
-	void child.exited.then(
-		() => resolve(),
-		() => resolve(),
-	);
-	await promise;
+/** A remote unit stop that runs past this is killed instead of hanging `driver.stop()` forever (a healthy `systemctl stop` takes seconds; a stuck one never returns). */
+const STOP_UNIT_TIMEOUT_MS = 30_000;
+
+/** Stops a remote unit over ssh; failures stay silent (the unit may already be gone). A stop past the timeout is killed, so the wait always ends. */
+async function stopSystemdUnit(
+	sshTarget: string,
+	unit: string,
+	spawn: (argv: string[]) => { exited: Promise<unknown>; kill(): void },
+	timeoutMs: number,
+): Promise<void> {
+	const child = spawn(sshStopUnitArgv(sshTarget, unit));
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const finished = await Promise.race([
+			child.exited.then(
+				() => true,
+				() => true,
+			),
+			new Promise<boolean>((resolve) => {
+				timer = setTimeout(() => resolve(false), timeoutMs);
+			}),
+		]);
+		if (!finished) child.kill();
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
 }
 
 /**
@@ -217,6 +238,9 @@ async function stopSystemdUnit(sshTarget: string, unit: string): Promise<void> {
  */
 export function createSshRpcSpawn(input: SshRpcSpawnInput): (argv: string[], options?: RpcSpawnOptions) => SshRpcChild {
 	const spawnChild = input.spawnChild ?? spawnProcessGroup;
+	const spawnStop =
+		input.spawnStopUnit ?? ((argv: string[]) => Bun.spawn(argv, { stdio: ["ignore", "ignore", "ignore"] }));
+	const stopTimeoutMs = input.stopTimeoutMs ?? STOP_UNIT_TIMEOUT_MS;
 	return (argv, options) => {
 		const child = spawnChild(
 			sshArgv(input.sshTarget, buildRemoteScript(input, argv)),
@@ -231,7 +255,7 @@ export function createSshRpcSpawn(input: SshRpcSpawnInput): (argv: string[], opt
 			}
 			stopped = true;
 			try {
-				await (input.stopUnit ?? ((u: string) => stopSystemdUnit(input.sshTarget, u)))(unit);
+				await (input.stopUnit ?? ((u: string) => stopSystemdUnit(input.sshTarget, u, spawnStop, stopTimeoutMs)))(unit);
 			} catch (error) {
 				input.log?.warn("ssh_rpc_unit_stop_failed", { unit, error: String(error) });
 			}
