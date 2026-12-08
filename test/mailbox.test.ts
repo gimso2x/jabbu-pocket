@@ -1393,6 +1393,28 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			expect(store.getInbound(after.platformMessageId)?.state).not.toBe("discarded");
 		});
 
+		test("r66 F2: a post-stop handoff survives the stop like any other post-stop steer", async () => {
+			// Behavioural pin only: the router here gets send times from the injected map. The `#handoff`
+			// parsing itself is pinned in test/discord-backfill.test.ts (`discordSentAt`).
+			driverOptions = { holdTurns: true };
+			failLeafIds = 2;
+			const first = msg("first");
+			const handoff = msg("follow-up handed to a thread", {
+				platformMessageId: `${DM_ID}:100000000000000001#handoff`,
+				threadRef: `${DM_ID}:100000000000000001#handoff`,
+			});
+			const stop = msg("!stop");
+			sentAt([
+				[first, 10],
+				[stop, 100],
+				[handoff, 150],
+			]);
+			await router.route(first);
+			await router.route(handoff);
+			await router.route(stop);
+			expect(store.getInbound(handoff.platformMessageId)?.state).not.toBe("discarded");
+		});
+
 		test("a stale stop with a root sent after it still cancels earlier waiting rows, one reply carries both notes", async () => {
 			driverOptions = { holdTurns: true };
 			failLeafIds = 2;
