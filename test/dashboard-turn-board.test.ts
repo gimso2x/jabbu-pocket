@@ -12,7 +12,9 @@ import { resolvePeers } from "../src/dashboard/peers";
 import { startDashboardServer } from "../src/dashboard/server";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { readThreadConversation } from "../src/dashboard/thread-conversation";
+import { snowflakeAt } from "../src/discord/backfill";
 import { openStore } from "../src/store/db";
+import { localIso } from "../src/time";
 
 const NOW = Date.parse("2026-11-05T10:00:00Z");
 const MINUTE = 60_000;
@@ -52,6 +54,8 @@ interface Row {
 	dispatchedAt?: number | null;
 	lastEventAt?: number | null;
 	opRef?: string;
+	/** Platform message id; a Discord snowflake id dates the row by its send time. */
+	id?: string;
 }
 
 /** Origins and their inbound rows, written through raw SQL after the schema exists. */
@@ -71,7 +75,7 @@ function seed(rows: Row[], dir = home): void {
 			`INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at, last_event_at, thread_ref, op_ref)
 			 VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
 			[
-				`m${index}`,
+				row.id ?? `m${index}`,
 				row.origin,
 				row.text,
 				row.state,
@@ -198,6 +202,25 @@ describe("turn board snapshot", () => {
 		expect(snapshot.turns.items.map((turn) => [turn.state, turn.waitReason])).toEqual([["dispatched", null]]);
 		const thread = snapshot.turns.threads.find((item) => item.originKey === chat);
 		expect([thread?.column, thread?.openCount, thread?.latest.state]).toEqual(["working", 1, "dispatched"]);
+	});
+
+	test("r63 F5: a backfilled turn shows its send time, not its ingest time", async () => {
+		const chat = "discord/ch/300000000000000001/t/100000000000000001";
+		seed([
+			{
+				origin: chat,
+				text: "늦게 읽힌 요청",
+				state: "dispatched",
+				createdAt: NOW,
+				dispatchedAt: NOW,
+				id: `300000000000000001:${snowflakeAt(NOW - 3 * HOUR)}`,
+			},
+		]);
+		const snapshot = await buildSnapshot(deps());
+		if (!snapshot.turns.ok) throw new Error(`turns section failed: ${snapshot.turns.error}`);
+		const [turn] = snapshot.turns.items;
+		expect(turn?.createdAt).toBe(localIso(NOW - 3 * HOUR, "Asia/Seoul"));
+		expect(turn?.ageMs).toBe(3 * HOUR);
 	});
 
 	test("an uncertain row keeps its thread open and in attention, shows as 전달 불확실 and counts on a lane", async () => {

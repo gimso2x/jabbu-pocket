@@ -1,26 +1,28 @@
 import { afterAll, expect, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
 import { createBotDriverFactory } from "../src/daemon/bot-driver";
 import { laneRemoteTargetOf, makeRemoteLaneTargetFor, type RemoteLaneTarget } from "../src/lanes/remote-lane-target";
 import type { LaneRow } from "../src/lanes/status";
 import { createLogger } from "../src/log";
-import type { RpcChild } from "../src/omp/rpc-client";
+import { AgyOmpDriver } from "../src/omp/agy-driver";
+import type { RpcChild, RpcSpawnOptions } from "../src/omp/rpc-client";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import {
 	buildRemoteScript,
 	createSshRpcSpawn,
-	DEFAULT_OVERLAY_DIR,
 	laneUnitName,
 	overlaySha256,
 	remoteOverlayPath,
+	remotePathArg,
 	type SshRpcSpawnInput,
 	sshArgv,
+	sshStopUnitArgv,
 } from "../src/omp/ssh-rpc-spawn";
 import { redact } from "../src/redact";
 import { makeHome } from "./helpers/bot-home";
-import { FakeOmpPeer } from "./helpers/fake-omp-rpc";
+import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { unquoteRemote } from "./helpers/ssh-words";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
@@ -57,9 +59,9 @@ function spawnRecorder() {
 	return { argvs, exits, spawn };
 }
 
-test("ssh argv keeps -T/BatchMode/ServerAlive options and puts `--` before the target", () => {
+test("ssh argv keeps -T/BatchMode/ServerAlive/ConnectTimeout options and puts `--` before the target", () => {
 	const argv = sshArgv(BASE_INPUT.sshTarget, "echo hi");
-	expect(argv.slice(0, 10)).toEqual([
+	expect(argv.slice(0, 12)).toEqual([
 		"ssh",
 		"-T",
 		"-o",
@@ -68,10 +70,20 @@ test("ssh argv keeps -T/BatchMode/ServerAlive options and puts `--` before the t
 		"ServerAliveInterval=15",
 		"-o",
 		"ServerAliveCountMax=3",
+		"-o",
+		"ConnectTimeout=10",
 		"--",
 		"worker@node2",
 	]);
-	expect(argv).toHaveLength(11);
+	expect(argv).toHaveLength(13);
+});
+
+test("remotePathArg quotes the ~/ remainder single-quoted so $() and backticks stay literal (r61 F5)", () => {
+	expect(remotePathArg("~/work/$(rm -rf x)")).toBe(`"$HOME"/'work/$(rm -rf x)'`);
+	expect(remotePathArg("~/a`b`")).toBe(`"$HOME"/'a\`b\`'`);
+	expect(remotePathArg("~/it's")).toBe("\"$HOME\"/'it'\\''s'");
+	expect(remotePathArg("~")).toBe('"$HOME"');
+	expect(remotePathArg("/abs/path")).toBe("'/abs/path'");
 });
 
 test("remote script rewrites --session-dir, cds to the remote cwd and quotes special characters", () => {
@@ -99,7 +111,7 @@ test("remote script rewrites --session-dir, cds to the remote cwd and quotes spe
 	expect(script).not.toContain("/home/bot/sessions");
 });
 
-test("overlay sync names the remote copy by sha256 and skips the write on a cache hit", () => {
+test("overlay sync names the remote copy by sha256, verifies it, and skips the write on a cache hit", () => {
 	const dir = tempDir("jabbu-ssh-overlay-");
 	const local = join(dir, "overlay.yml");
 	writeFileSync(local, "model: m1\n");
@@ -107,8 +119,13 @@ test("overlay sync names the remote copy by sha256 and skips the write on a cach
 	const remote = remoteOverlayPath("/srv/jabbu/lanes/overlays", sha);
 	const input: SshRpcSpawnInput = { ...BASE_INPUT, overlayDir: "/srv/jabbu/lanes/overlays" };
 	const script = buildRemoteScript(input, ["/usr/local/bin/omp", "--config", local]);
-	expect(script).toContain(`if [ ! -s '/srv/jabbu/lanes/overlays/${sha}.yml' ]; then`);
-	expect(script).toContain("base64 -d > '/srv/jabbu/lanes/overlays/");
+	expect(script).toContain(
+		`if [ ! -s '/srv/jabbu/lanes/overlays/${sha}.yml' ] || [ "$(sha256sum '/srv/jabbu/lanes/overlays/${sha}.yml' | cut -d' ' -f1)" != "${sha}" ]; then`,
+	);
+	expect(script).toContain(`base64 -d > '/srv/jabbu/lanes/overlays/${sha}.yml'.tmp.$$`);
+	expect(script).toContain(
+		`[ "$(sha256sum '/srv/jabbu/lanes/overlays/${sha}.yml'.tmp.$$ | cut -d' ' -f1)" = "${sha}" ] && mv '/srv/jabbu/lanes/overlays/${sha}.yml'.tmp.$$ '/srv/jabbu/lanes/overlays/${sha}.yml';`,
+	);
 	expect(script).toContain("'--config' '/srv/jabbu/lanes/overlays/");
 	// Same content elsewhere → the same remote path (the cache hit the remote guard makes).
 	const twin = join(dir, "twin.yml");
@@ -116,7 +133,7 @@ test("overlay sync names the remote copy by sha256 and skips the write on a cach
 	expect(remoteOverlayPath("/srv/jabbu/lanes/overlays", overlaySha256(twin))).toBe(remote);
 	// Default dir without laneSessionRoot expands $HOME on the remote shell.
 	const defaultScript = buildRemoteScript({ ...BASE_INPUT }, ["/usr/local/bin/omp", "--config", local]);
-	expect(defaultScript).toContain(`if [ ! -s "$HOME/${DEFAULT_OVERLAY_DIR.slice(2)}/`);
+	expect(defaultScript).toContain(`if [ ! -s "$HOME"/'.jabbu-remote-lanes/overlays/${sha}.yml' ]`);
 });
 
 test("overlayUpload seam decides the substitution; without it the local path stays", () => {
@@ -322,4 +339,177 @@ test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps l
 	const chat = factory("discord/ch/C1", join(h.dir, "sessions", "c1"));
 	expect(chat).toBeInstanceOf(RpcOmpDriver);
 	expect(peer.spawned).toHaveLength(1);
+});
+
+test("createBotDriverFactory refuses an agy remote lane instead of starting it locally (r64 r-lists F1)", () => {
+	const h = makeHome("jabbu-agy-remote-refuse-");
+	tempDirs.push(h.dir);
+	const clock = { now: () => 1_000_000 };
+	const factory = createBotDriverFactory({
+		getConfig: () => ({ ...h.config, agent: "agy", agyExecutable: "/bin/true" }),
+		secretsDir: join(h.dir, "secrets"),
+		personaFiles: {
+			persona: join(h.dir, "workspace", "persona.md"),
+			soul: join(h.dir, "workspace", "soul.md"),
+			owner: join(h.dir, "workspace", "owner.md"),
+			secrets: { secretsDir: join(h.dir, "secrets"), configFile: h.config.configPath },
+		},
+		onPersonaError: () => {},
+		clock,
+		log: createLogger({ sink: () => {}, clock, redact }),
+		ompModel: {},
+		cwdFor: () => h.config.workspaceDir,
+		peerTouched: () => false,
+		floorsSurfaceFor: () => ({}),
+		hostToolsFor: () => [],
+		answerDialogsFor: () => undefined,
+		rotationContextFor: () => null,
+		botRpcEnv: () => ({ env: {} }),
+		taskDriver: () => new RpcOmpDriver({ ompExecutable: "omp", cwd: h.dir, sessionDir: h.dir }),
+		remoteLaneTargetFor: (origin) =>
+			origin === "jabbu/work/lane-1"
+				? {
+						sshTarget: "worker@node2",
+						remoteCwd: "/srv/work/proj",
+						remoteSessionDir: "/srv/jabbu/lanes/lane-1/session",
+					}
+				: undefined,
+	});
+	expect(() => factory("jabbu/work/lane-1", join(h.dir, "sessions", "e1"))).toThrow(
+		"원격 레인은 agy와 함께 쓸 수 없습니다",
+	);
+	// A local agy lane still builds its driver (no remote target, no refusal).
+	expect(factory("jabbu/work/local-1", join(h.dir, "sessions", "e2"))).toBeInstanceOf(AgyOmpDriver);
+});
+
+test("remote driver creates the local cwd but not the remote session dir (r61 F2)", async () => {
+	const dir = tempDir("jabbu-ssh-remote-cwd-");
+	const peer = new FakeOmpPeer();
+	const cwd = join(dir, "sessions", "e1");
+	const driver = new RpcOmpDriver({
+		ompExecutable: "omp",
+		cwd,
+		sessionDir: join(dir, "remote-session"),
+		remoteHost: true,
+		spawn: peer.spawn,
+	});
+	await driver.start();
+	try {
+		expect(existsSync(cwd)).toBe(true);
+		expect(existsSync(join(dir, "remote-session"))).toBe(false);
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("remote driver passes session paths to omp as-is; local driver resolves them (r61 F7)", async () => {
+	const dir = tempDir("jabbu-ssh-remote-path-");
+	const peer = new FakeOmpPeer();
+	const driver = new RpcOmpDriver({
+		ompExecutable: "omp",
+		cwd: dir,
+		sessionDir: "lanes/lane-1/session",
+		remoteHost: true,
+		spawn: peer.spawn,
+	});
+	await driver.start();
+	try {
+		await driver.openSession();
+		expect(peer.commands.find((c) => c.type === "open_session")?.sessionDir).toBe("lanes/lane-1/session");
+		await driver.switchSession("other/session");
+		expect(peer.commands.find((c) => c.type === "switch_session")?.sessionPath).toBe("other/session");
+	} finally {
+		await driver.stop();
+	}
+
+	// A local driver still resolves a relative session dir (against the process cwd, as before).
+	const localPeer = new FakeOmpPeer();
+	const local = new RpcOmpDriver({
+		ompExecutable: fakeOmpExecutable(dir),
+		cwd: dir,
+		sessionDir: "s",
+		spawn: localPeer.spawn,
+	});
+	await local.start();
+	try {
+		await local.openSession();
+		expect(localPeer.commands.find((c) => c.type === "open_session")?.sessionDir).toBe(resolve("s"));
+	} finally {
+		await local.stop();
+	}
+});
+
+test("driver stop() awaits the spawn cleanup (r61 F3)", async () => {
+	const dir = tempDir("jabbu-ssh-cleanup-");
+	const peer = new FakeOmpPeer();
+	const cleaned: string[] = [];
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const spawn = (argv: string[], options: RpcSpawnOptions): RpcChild => {
+		const child = peer.spawn(argv, options);
+		return {
+			...child,
+			cleanup: async () => {
+				cleaned.push("cleanup");
+				await gate;
+			},
+		};
+	};
+	const driver = new RpcOmpDriver({
+		ompExecutable: fakeOmpExecutable(dir),
+		cwd: dir,
+		sessionDir: join(dir, "s"),
+		spawn,
+	});
+	await driver.start();
+	let stopped = false;
+	const stopping = driver.stop().then(() => {
+		stopped = true;
+	});
+	for (let i = 0; i < 20; i++) await Promise.resolve();
+	expect(stopped).toBe(false);
+	expect(cleaned).toEqual(["cleanup"]);
+	release();
+	await stopping;
+	expect(stopped).toBe(true);
+});
+
+test("driver stop() logs a throwing spawn cleanup as a warning and still stops (r61 F3)", async () => {
+	const dir = tempDir("jabbu-ssh-cleanup-throw-");
+	const peer = new FakeOmpPeer();
+	const lines: string[] = [];
+	const clock = { now: () => 1_000_000 };
+	const log = createLogger({
+		sink: (line) => lines.push(line),
+		clock,
+		redact,
+	});
+	const spawn = (argv: string[], options: RpcSpawnOptions): RpcChild => {
+		const child = peer.spawn(argv, options);
+		return {
+			...child,
+			cleanup: async () => {
+				throw new Error("unit stop boom");
+			},
+		};
+	};
+	const driver = new RpcOmpDriver({
+		ompExecutable: fakeOmpExecutable(dir),
+		cwd: dir,
+		sessionDir: join(dir, "s"),
+		spawn,
+		log,
+	});
+	await driver.start();
+	await driver.stop();
+	expect(lines.some((line) => line.includes("event=ssh_rpc_unit_stop_failed"))).toBe(true);
+});
+
+test("default unit stop runs systemctl over ssh (r61 F3)", () => {
+	const argv = sshStopUnitArgv("worker@node2", "jabbu-lane-lane-1");
+	expect(argv[0]).toBe("ssh");
+	expect(argv).toContain("--");
+	expect(argv.slice(-2)).toEqual(["worker@node2", "systemctl --user stop 'jabbu-lane-lane-1'"]);
 });

@@ -4,7 +4,7 @@ import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import { countIncident, resolveIncidents } from "../store/incidents";
 import { checkSchemaVersion } from "../store/schema-version";
-import { type CronSchedule, nextFire, parseCron } from "./cron";
+import { type CronSchedule, parseCron } from "./cron";
 import {
 	MAX_MONITORS,
 	MONITOR_BACKLOG_MAX,
@@ -14,9 +14,11 @@ import {
 	MonitorSpecError,
 	type MonitorThinking,
 	type MonitorTrigger,
-	parseAt,
 } from "./spec";
 import { parseStoredTrigger, type UnsupportedTrigger } from "./stored-trigger";
+
+/** Pure row presentation lives in `./monitor-describe` (ledger.ts is at its LOC limit); re-exported here so callers keep one import. */
+export { describeMonitorTrigger, monitorOptionSuffixes, nextFireOf } from "./monitor-describe";
 
 export const NO_REPORT = "NO_REPORT";
 /** Entire-response / first-line / last-line answer that skips the chat delivery. */
@@ -298,65 +300,18 @@ const toEvent = (r: EventSql): MonitorEventRow => ({
 
 /** Events that still owe an authoring turn: a new fire behind them is queued (or skipped, per `overlap`). */
 const OWING = "('admitted','dispatched','failed')";
-const HEAD_STAGE_SQL = `SELECT stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`;
+const HEAD_STAGE_SQL = `SELECT event_id, stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`;
 const PENDING_COUNT_SQL = `SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING}`;
 const DISPATCHABLE_SQL = `SELECT * FROM monitor_events e WHERE stage IN ${OWING} AND event_id = (SELECT MIN(event_id) FROM monitor_events WHERE monitor_id = e.monitor_id AND stage IN ${OWING}) ORDER BY event_id`;
 const SKIP_EVENT_SQL =
 	"UPDATE monitor_events SET stage = 'skipped', next_attempt_at = NULL, error = ?, updated_at = ? WHERE event_id = ? AND stage IN ('admitted','failed')";
 const MARK_DISPATCHED_SQL =
 	"UPDATE monitor_events SET stage = 'dispatched', inbound_id = ?, next_attempt_at = NULL, updated_at = ? WHERE event_id = ? AND stage IN ('admitted','failed')";
-const CLEAR_CHECK_ERROR_SQL =
-	"UPDATE monitors SET last_check_error = NULL, last_check_error_at = NULL, check_error_streak = 0 WHERE id = ? AND check_error_streak > 0";
 const CLOSE_CHECK_ERROR_SQL =
 	"UPDATE monitors SET last_check_error = NULL, last_check_error_at = NULL, check_error_streak = 0 WHERE id = ?";
-
-/** The next time `row` can fire, or `null` (disabled, finished one-shot, no match, past the `Date` range). */
-export function nextFireOf(row: MonitorRow): number | null {
-	if (!row.enabled) return null;
-	const { trigger } = row;
-	if (trigger.kind === "cron") return nextFire(parseCron(trigger.schedule), trigger.timezone, row.cursorAt) ?? null;
-	// A stored `at` is always a UTC ISO string (`…Z`), so the fallback zone is never consulted.
-	if (trigger.kind === "at") return parseAt(trigger.at, "UTC");
-	if (trigger.kind === "unsupported" || trigger.kind === "fswatch") return null;
-	const next = row.cursorAt + trigger.intervalMs;
-	// A row stored before `intervalMs` had an upper bound may point past what a `Date` can hold.
-	return Number.isFinite(new Date(next).getTime()) ? next : null;
-}
-
-/**
- * The `[...]` trigger text of a monitor row, shared by the CLI `monitors list` and the `jabbu_monitor_list` tool — the
- * single place a trigger kind is described. `formatAt` renders an `at` trigger's stored ISO instant (the CLI keeps it
- * raw, the tool shows the bot's wall clock); a script monitor with fire=edge shows its last check state.
- */
-export function describeMonitorTrigger(row: MonitorRow, formatAt: (at: string) => string): string {
-	const { trigger } = row;
-	if (trigger.kind === "cron") {
-		const command =
-			trigger.command === undefined
-				? ""
-				: ` command=${trigger.command.join(" ")}${trigger.timeoutMs === undefined ? "" : ` timeout=${trigger.timeoutMs / 1000}s`}`;
-		return `cron "${trigger.schedule}" ${trigger.timezone}${command}`;
-	}
-	if (trigger.kind === "at") return `at ${formatAt(trigger.at)}`;
-	if (trigger.kind === "unsupported") return `지원 안 함 (${trigger.was})`;
-	if (trigger.kind === "fswatch") return `fswatch ${trigger.root} debounce=${trigger.debounceMs}ms`;
-	const { fire = "edge", once = false } = trigger;
-	return `script ${trigger.command.join(" ")} every ${trigger.intervalMs / 1000}s fire=${fire}${once ? " once" : ""}${fire === "every" ? "" : ` state=${row.lastScriptState ?? "-"}`}`;
-}
-
-/** The `channel=` / `copyChannel=` / `model=` / `thinking=` tail of a monitor row, each part prefixed by `sep`. */
-export function monitorOptionSuffixes(
-	row: Pick<MonitorRow, "channel" | "copyChannel" | "model" | "thinking" | "procedureFiles">,
-	sep: string,
-): string {
-	return [
-		row.channel === null ? "" : `${sep}channel=${row.channel}`,
-		row.copyChannel === null ? "" : `${sep}copyChannel=${row.copyChannel}`,
-		row.model === null ? "" : `${sep}model=${row.model}`,
-		row.thinking === null ? "" : `${sep}thinking=${row.thinking}`,
-		row.procedureFiles.length === 0 ? "" : `${sep}procedureFiles=${row.procedureFiles.length}`,
-	].join("");
-}
+const CLEAR_CHECK_ERROR_SQL = `${CLOSE_CHECK_ERROR_SQL} AND check_error_streak > 0`;
+/** Newest-first `(stage, attempts)` of one monitor since its last completed success: only what the failure streak reads. */
+const STREAK_EVENTS_SQL = `SELECT stage, attempts FROM monitor_events WHERE monitor_id = ? AND stage IN ('failed','failed_no_retry') AND event_id > (SELECT COALESCE(MAX(event_id), 0) FROM monitor_events WHERE monitor_id = ? AND stage IN ('authored','delivered','no_report')) ORDER BY event_id DESC LIMIT ?`;
 
 const procedureJson = (spec: MonitorSpec): string | null =>
 	spec.procedureFiles === undefined || spec.procedureFiles.length === 0 ? null : JSON.stringify(spec.procedureFiles);
@@ -600,12 +555,14 @@ export class MonitorLedger {
 				)
 				.run(monitor.id, input.slotAt, now);
 			if (inserted.changes === 0) return { status: "duplicate" };
-			const predecessor = this.#db
-				.query(
-					`SELECT event_id, stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`,
-				)
-				.get(monitor.id) as { event_id: number; stage: string } | null;
-			const skipBlocked = this.skipBlocked(monitor.id);
+			const predecessor = this.#db.query(HEAD_STAGE_SQL).get(monitor.id) as {
+				event_id: number;
+				stage: string;
+			} | null;
+			// The predecessor is the head event `skipBlocked` reads, so its rule is evaluated here, not re-queried.
+			const skipBlocked =
+				predecessor !== null &&
+				(predecessor.stage !== "failed" || this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
 			const skip =
 				input.forceSkipReason !== undefined ||
 				(monitor.overlap === "skip" && skipBlocked && input.manual !== true) ||
@@ -689,9 +646,12 @@ export class MonitorLedger {
 				payload: input.payload,
 				...(suppressReason === undefined ? {} : { forceSkipReason: suppressReason }),
 			});
-			// An overlap skip never reached the agent: its output is not "seen" (else the next identical one is `no_change`).
+			// An overlap skip never reached the agent: its output is not "seen" (else the next identical one is `no_change`),
+			// and its edge stays armed (else the condition's fire is lost until it flips unmet and back).
 			if (claim.status === "skipped_overlap" && !suppressReason && input.outcome === "met")
-				this.#db.query("UPDATE monitors SET last_output_hash = ? WHERE id = ?").run(monitor.lastOutputHash, monitor.id);
+				this.#db
+					.query("UPDATE monitors SET last_output_hash = ?, last_script_state = ? WHERE id = ?")
+					.run(monitor.lastOutputHash, monitor.lastScriptState, monitor.id);
 			if (once && (claim.status === "admitted" || (claim.status === "skipped_overlap" && suppressReason !== undefined)))
 				this.setEnabled(monitor.id, false);
 			return claim;
@@ -765,12 +725,24 @@ export class MonitorLedger {
 
 	/** Records a slot that is deliberately not run (catch-up bounds). Returns false when it was already claimed. */
 	recordSkippedSlot(monitorId: string, slotAt: number, reason: string): boolean {
-		const inserted = this.#db
-			.query(
-				"INSERT INTO monitor_slots (monitor_id, slot_at, state, reason, created_at) VALUES (?, ?, 'skipped', ?, ?) ON CONFLICT DO NOTHING",
-			)
-			.run(monitorId, slotAt, reason, this.#clock.now());
-		return inserted.changes === 1;
+		return this.recordSkippedSlots(monitorId, [{ slotAt, reason }]) === 1;
+	}
+
+	/**
+	 * Records many skipped slots in one transaction (one prepared INSERT, reused): the catch-up path's bulk write.
+	 * Returns how many were inserted; slots already claimed stay untouched.
+	 */
+	recordSkippedSlots(monitorId: string, slots: ReadonlyArray<{ slotAt: number; reason: string }>): number {
+		if (slots.length === 0) return 0;
+		const now = this.#clock.now();
+		const insert = this.#db.query(
+			"INSERT INTO monitor_slots (monitor_id, slot_at, state, reason, created_at) VALUES (?, ?, 'skipped', ?, ?) ON CONFLICT DO NOTHING",
+		);
+		return this.#db.transaction((): number => {
+			let inserted = 0;
+			for (const slot of slots) inserted += insert.run(monitorId, slot.slotAt, slot.reason, now).changes;
+			return inserted;
+		})();
 	}
 
 	/** Manual fire (`monitors test`): never skipped by overlap and never collides with a real slot. */
@@ -827,6 +799,17 @@ export class MonitorLedger {
 			)
 			.all(filter.monitorId ?? null, filter.stage ?? null) as EventSql[];
 		return rows.map(toEvent);
+	}
+
+	/**
+	 * Newest-first `(stage, attempts)` of one monitor since its last completed success, capped at `limit`: only what
+	 * the failure streak reads — no payloads, no full history. Past the cap the streak is a lower bound (the roll
+	 * threshold is unaffected: a capped streak still reports at least the limit's worth of failures).
+	 */
+	streakEvents(monitorId: string, limit: number): Array<{ stage: EventStage; attempts: number }> {
+		return this.#db
+			.query<{ stage: EventStage; attempts: number }, [string, string, number]>(STREAK_EVENTS_SQL)
+			.all(monitorId, monitorId, limit);
 	}
 
 	/**

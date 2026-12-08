@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as fc from "fast-check";
 import { previewLine } from "../src/core/preview-line";
 import { Daemon } from "../src/daemon/daemon";
 import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
@@ -54,6 +55,7 @@ import { killSpawned, runMain } from "./helpers/daemon-process";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { daemonTestOptions } from "./helpers/disk";
 import { git as gitFixture } from "./helpers/git-fixtures";
+import { assertAsyncProp } from "./helpers/prop";
 
 const formatAgentWaitingNotice = (...args: Parameters<typeof buildAgentWaitingCard>): string =>
 	buildAgentWaitingCard(...args).text;
@@ -1417,7 +1419,7 @@ describe("TaskSweeper", () => {
 		expect(r.reminders).toHaveLength(NUDGE_MAX);
 	});
 
-	test("AC-5: a task left in review is brought up again at 24 and 48 hours, once each, without judging it", async () => {
+	test("AC-5: a task left in review is brought up again at 24 and 48 hours, once each, judged once per re-alert day", async () => {
 		const r = rig();
 		r.next.value = { ok: true, judgement: reachedJudgement() };
 		await r.sweeper.sweep();
@@ -1448,7 +1450,67 @@ describe("TaskSweeper", () => {
 		await r.sweeper.sweep();
 		expect(waiting()).toHaveLength(2);
 		expect(waiting()[1]).toStartWith("🔍 리뷰 대기 48시간 · 로그 회전");
-		expect([r.evaluations.count, r.statusCalls.count]).toEqual([evaluated, asked]);
+		expect([r.evaluations.count, r.statusCalls.count]).toEqual([evaluated + 2, asked]); // one re-judge per re-alert day
+	});
+
+	test("AC-5b: a review task whose outcome regressed is told once per reach at the daily re-alert, and stays in review", async () => {
+		const r = rig();
+		r.next.value = { ok: true, judgement: reachedJudgement() };
+		await r.sweeper.sweep();
+		expect(r.ledger.require(r.row.taskId).status).toBe("review");
+		// The docs regress after the reach: the next daily re-alert re-judges and tells the owner once.
+		r.next.value = {
+			ok: true,
+			judgement: reachedJudgement({ reached: false, problems: ["AC-1: 조건"], reachKey: "k-regressed" }),
+		};
+		r.clock.ms = T0 + REVIEW_REALERT_MS + 3 * MIN;
+		const [result] = await r.sweeper.sweep();
+		expect(result?.actions).toEqual(["regression notice", "review re-alert"]);
+		const regressed = () => posts(r).filter((p) => textOf(p).includes("Outcome 미도달"));
+		expect(regressed()).toHaveLength(1);
+		expect(textOf(regressed()[0])).toContain("AC-1: 조건");
+		expect(r.ledger.require(r.row.taskId).status).toBe("review");
+		// A second sweep the same day re-judges nothing and tells the regression no second time.
+		const evaluated = r.evaluations.count;
+		await r.sweeper.sweep();
+		expect(r.evaluations.count).toBe(evaluated);
+		expect(regressed()).toHaveLength(1);
+		// The next day re-judges once more (same reach: still one regression notice) and re-alerts.
+		r.clock.ms = T0 + 2 * REVIEW_REALERT_MS + MIN;
+		await r.sweeper.sweep();
+		expect(r.evaluations.count).toBe(evaluated + 1);
+		expect(regressed()).toHaveLength(1);
+	});
+
+	test("property (r61 F2): a regressed review task is told once per reach, at most once per re-alert day", async () => {
+		await assertAsyncProp(
+			fc.asyncProperty(fc.boolean(), fc.integer({ min: 0, max: 3 }), async (reached, days) => {
+				const r = rig();
+				r.next.value = { ok: true, judgement: reachedJudgement() };
+				await r.sweeper.sweep();
+				r.next.value = {
+					ok: true,
+					judgement: reachedJudgement({ reached, problems: reached ? [] : ["AC-1: 조건"] }),
+				};
+				r.clock.ms = T0 + days * REVIEW_REALERT_MS + 3 * MIN;
+				const before = r.evaluations.count;
+				const [result] = await r.sweeper.sweep();
+				const regressed = posts(r).filter((p) => textOf(p).includes("Outcome 미도달"));
+				// The daily re-alert re-judges once (whatever the verdict); only a regressed one is told.
+				expect(r.evaluations.count).toBe(before + (days >= 1 ? 1 : 0));
+				if (days >= 1 && !reached) {
+					expect(regressed).toHaveLength(1);
+					expect(result?.actions).toContain("regression notice");
+				} else {
+					expect(regressed).toHaveLength(0);
+					expect(result?.actions ?? []).not.toContain("regression notice");
+				}
+				// A second sweep the same day never re-judges and never re-tells the regression.
+				await r.sweeper.sweep();
+				expect(r.evaluations.count).toBe(before + (days >= 1 ? 1 : 0));
+				expect(posts(r).filter((p) => textOf(p).includes("Outcome 미도달"))).toHaveLength(regressed.length);
+			}),
+		);
 	});
 
 	test("AC-5: the review re-alert is posted while frozen, and a resumed task (working again) is not re-alerted", async () => {
@@ -2000,6 +2062,31 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 		expect(gates).toEqual([]);
 		expect(posts(r)).toEqual([]);
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
+	});
+	test("#resumeGate ⑥: a review task whose judgement no longer reaches does not restart the gate", async () => {
+		const { r, gates } = bandRig({ risk: "L3", gatePending: async () => true });
+		inReview(r);
+		r.next.value = { ok: true, judgement: reachedJudgement({ reached: false, problems: ["AC-1: 조건"] }) };
+		await r.sweeper.sweep();
+		expect(r.evaluations.count).toBe(1); // the checks ran again for the subject
+		expect(gates).toEqual([]);
+		expect(posts(r)).toEqual([]);
+		expect(r.ledger.require(r.row.taskId).status).toBe("review");
+	});
+
+	test("property (r61 F1): #resumeGate restarts the gate exactly when the re-judgement reaches", async () => {
+		await assertAsyncProp(
+			fc.asyncProperty(fc.boolean(), async (reached) => {
+				const { r, gates } = bandRig({ risk: "L3", gatePending: async () => true });
+				inReview(r);
+				r.next.value = {
+					ok: true,
+					judgement: reachedJudgement({ reached, problems: reached ? [] : ["AC-1: 조건"], checks: PASSED }),
+				};
+				await r.sweeper.sweep();
+				expect(gates).toHaveLength(reached ? 1 : 0);
+			}),
+		);
 	});
 });
 

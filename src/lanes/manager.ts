@@ -1001,7 +1001,7 @@ export class LaneManager {
 		let cost: { usd: number; calls: number } | undefined;
 		try {
 			const totals = await laneCost(lane);
-			cost = { usd: totals.costTotal, calls: totals.calls };
+			cost = totals === undefined ? undefined : { usd: totals.costTotal, calls: totals.calls };
 		} catch (error) {
 			log.warn("lane_cost_failed", { lane: name, error: String(error) });
 		}
@@ -1179,10 +1179,12 @@ export class LaneManager {
 		const sessionFile =
 			(await this.#deps.session.openFile(lane.originKey)) ??
 			(origin === undefined ? undefined : sessionToResume(origin));
+		// A remote lane's worktree is on its host: its evidence is read through the host's ops, not this machine's fs.
 		const evidence = await verifyProgressEvidence(
 			lane.meta.worktree ?? lane.cwd,
 			options.evidence,
 			sessionFile,
+			lane.meta.host === undefined ? undefined : this.hostOpsFor(lane.meta.host),
 			remoteToolCallReaderOf(this.#deps.remoteLane, lane),
 		);
 		if (!evidence.ok && options.needsOwner !== true) return `progress not recorded: ${evidence.reason}`;
@@ -1428,9 +1430,8 @@ export class LaneManager {
 					);
 					// A commit that landed between the two HEAD reads was checked instead of the claim: the claim is unproven.
 					if (run.head !== sha) reasons.push(notClaimedHead(run.head));
-					for (const check of failed) {
+					for (const check of failed)
 						reasons.push(`check ${check.id} 실패: ${cutCodePointSafe(check.detail, CHECK_DETAIL_MAX)}`);
-					}
 				}
 			}
 		} catch (error) {
@@ -2894,9 +2895,8 @@ export class LaneManager {
 	async #tickReservations(): Promise<void> {
 		const { store, clock } = this.#deps;
 		this.#recoverStartedReservations();
-		for (const reservation of store.listLaneReservations(["expired"])) {
+		for (const reservation of store.listLaneReservations(["expired"]))
 			if (reservation.notice === EXPIRY_UNANNOUNCED) await this.#announceExpiry(reservation);
-		}
 		for (const reservation of store.listLaneReservations(["waiting", "ready"])) {
 			if (clock.now() >= reservation.expiresAt) {
 				await this.#expireReservation(reservation);
