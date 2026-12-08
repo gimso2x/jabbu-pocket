@@ -15,6 +15,7 @@ import { bootRuntime } from "../lanes/runtime";
 import { createLogger, type Logger, parseLogLevel } from "../log";
 import { AgyAccountPool } from "../omp/agy-account-pool";
 import { withOmpProfile } from "../omp/env";
+import { readConfigText } from "../ops/apply";
 import { type AggregatingLogger, createAggregatingLogger, startServiceAlive } from "../ops/log-hygiene";
 import { LogDirError, openLogSink } from "../ops/logfile";
 import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
@@ -290,6 +291,10 @@ export async function runDaemon(
 		return shutdown.stopping ? 0 : 1;
 	}
 	configWatch = startConfigWatch({ homeDir: config.homeDir, daemon, log });
+	// A change saved after `bootConfigText` was read but before the watcher started is past the watcher's
+	// fingerprint: apply it once here instead of running the boot config forever (r58 config-reload F1).
+	if (bootConfigText !== undefined && readConfigText(config.homeDir) !== bootConfigText)
+		reloadGuarded(daemon, log, "watch");
 	const stopAlive = startServiceAlive({ log, clock, snapshot: () => daemon.aliveFields() });
 	testFatal(env);
 	const code = await exited.promise;
