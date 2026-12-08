@@ -151,10 +151,11 @@ test("--config=<path> translates like the separate form, as one word (r68 F8)", 
 	expect(script).not.toContain(local);
 });
 
-test("--config=<path> with an unreadable file keeps the local path, like the separate form (r68 F8)", () => {
+test("--config=<path> with an unreadable file fails, like the separate form (r68 F8, r64 F3)", () => {
 	const missing = "/tmp/jabbu-no-such-overlay.yml";
-	const script = buildRemoteScript(BASE_INPUT, ["/usr/local/bin/omp", `--config=${missing}`]);
-	expect(script).toContain(`'--config=${missing}'`);
+	expect(() => buildRemoteScript(BASE_INPUT, ["/usr/local/bin/omp", `--config=${missing}`])).toThrow(
+		"overlay_unreadable",
+	);
 });
 
 test("--config= with an empty value passes through untouched (r68 F8)", () => {
