@@ -644,6 +644,27 @@ describe("withWorkerFloors (r63 fresh-owner-code F1)", () => {
 		]);
 	});
 
+	test("duplicate owner flags combine into the last one, so last-wins keeps the floors (r65 fresh-owner-code F5)", () => {
+		expect(withWorkerFloors(["--append-system-prompt", "FIRST", "--append-system-prompt", "LAST"], "FLOORS")).toEqual([
+			"--append-system-prompt",
+			"FIRST",
+			"--append-system-prompt",
+			"LAST\n\nFLOORS",
+		]);
+		expect(withWorkerFloors(["--append-system-prompt=FIRST", "--append-system-prompt=LAST"], "FLOORS")).toEqual([
+			"--append-system-prompt=FIRST",
+			"--append-system-prompt=LAST\n\nFLOORS",
+		]);
+		// A trailing duplicate with no usable value still gets the floors on a third flag, which wins under last-wins.
+		expect(withWorkerFloors(["--append-system-prompt", "FIRST", "--append-system-prompt"], "FLOORS")).toEqual([
+			"--append-system-prompt",
+			"FIRST",
+			"--append-system-prompt",
+			"--append-system-prompt",
+			"FLOORS",
+		]);
+	});
+
 	test("a flag with no usable value still gets the floors on a second flag", () => {
 		expect(withWorkerFloors(["--append-system-prompt"], "FLOORS")).toEqual([
 			"--append-system-prompt",
