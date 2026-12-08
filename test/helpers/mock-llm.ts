@@ -8,6 +8,9 @@
  *   answers with one text line. Arguments may nest another `[[tool:…]]` (brace-matched, strings respected).
  * - `[[sleep:MS]]` — delays the first response to that message (interrupt tests). Responses after the model already
  *   answered it (e.g. the one that follows a steer) are not delayed again.
+ * - `[[usage:PROMPT:CACHED]]` — the first response to that message (and only a request that offers tools, so not a
+ *   compaction summary) reports `PROMPT` input tokens of which `CACHED` came from the cache; omp compacts a session
+ *   whose reported context passes `compaction.thresholdTokens`. Every other response reports a tiny usage.
  * The plan always counts from the LAST user message carrying a script, so steer/reminder messages that arrive in
  * between never break the tool sequence. A user message without a script gets `MOCK_PLAIN_REPLY`.
  */
@@ -29,6 +32,8 @@ export interface MockPlan {
 	index?: number;
 	text?: string;
 	sleepMs: number;
+	/** `[[usage:PROMPT:CACHED]]` of the script, on its first response only. */
+	usage?: { prompt: number; cached: number };
 }
 
 export interface MockChatMessage {
@@ -71,7 +76,7 @@ export interface MockLlm {
 	close(): Promise<void>;
 }
 
-const SCRIPT = /\[\[(tool|sleep):/;
+const SCRIPT = /\[\[(tool|sleep|usage):/;
 
 /** Concatenated text of an OpenAI message `content` (string or content-part array). */
 export function textOf(content: unknown): string {
@@ -117,11 +122,13 @@ export function planReply(messages: MockChatMessage[]): MockPlan {
 	const done = after
 		.filter((m) => m.role === "assistant" && Array.isArray(m.tool_calls))
 		.reduce((n, m) => n + (m.tool_calls?.length ?? 0), 0);
+	const reported = answered || done > 0 ? undefined : /\[\[usage:(\d+):(\d+)\]\]/.exec(user);
+	const usage = reported ? { usage: { prompt: Number(reported[1]), cached: Number(reported[2]) } } : {};
 	const next = steps[done];
-	if (next !== undefined) return { tool: next, index: done, sleepMs };
-	if (steps.length === 0) return { text: MOCK_PLAIN_REPLY, sleepMs };
+	if (next !== undefined) return { tool: next, index: done, sleepMs, ...usage };
+	if (steps.length === 0) return { text: MOCK_PLAIN_REPLY, sleepMs, ...usage };
 	const lastTool = after.findLast((m) => m.role === "tool");
-	return { text: `${MOCK_DONE_PREFIX}${textOf(lastTool?.content).trim().slice(0, 300)}`, sleepMs };
+	return { text: `${MOCK_DONE_PREFIX}${textOf(lastTool?.content).trim().slice(0, 300)}`, sleepMs, ...usage };
 }
 
 /** Starts the mock on an ephemeral 127.0.0.1 port. Model id is `scripted`. */
@@ -205,7 +212,16 @@ export function startMockLlm(): MockLlm {
 				frames.push(chunk([{ index: 0, delta: { role: "assistant", content: plan.text } }]));
 				frames.push(chunk([{ index: 0, delta: {}, finish_reason: "stop" }]));
 			}
-			frames.push(chunk([], { usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
+			const reportedUsage = tools.length > 0 ? plan.usage : undefined;
+			const usage = reportedUsage
+				? {
+						prompt_tokens: reportedUsage.prompt,
+						completion_tokens: 5,
+						total_tokens: reportedUsage.prompt + 5,
+						prompt_tokens_details: { cached_tokens: reportedUsage.cached },
+					}
+				: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
+			frames.push(chunk([], { usage }));
 			frames.push("data: [DONE]\n\n");
 			return new Response(frames.join(""), {
 				headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
