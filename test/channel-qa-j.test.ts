@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { validateCard } from "../src/channel/card";
-import { inlineSpans } from "../src/channel/text";
+import { chunkText, inlineSpans } from "../src/channel/text";
 import { cardToEmbed, fitEmbed } from "../src/discord/card";
 import { renderDiscordParts } from "../src/discord/format";
 import { renderStackedTables } from "../src/discord/table";
@@ -63,6 +63,16 @@ describe("channel text qa-j", () => {
 		// Unclosed backticks, intraword underscores and multiplication stars are not spans.
 		const plain = "unclosed `code here and snake_case_name and 2*3*4 math";
 		expect(inlineSpans(plain)).toEqual([]);
+	});
+
+	test("r66 fresh-owner-code F5: inlineSpans finds a strikethrough run, and chunkText keeps it whole", () => {
+		const strike = `~~${"s".repeat(242)}~~`;
+		const text = `${strike} ${"z".repeat(100)}`;
+		const spans = inlineSpans(text);
+		expect(spans.map(([start, end]) => text.slice(start, end))).toEqual([strike]);
+		const chunks = chunkText(text, 250, spans);
+		expect(chunks[0]).toBe(strike);
+		expect(chunks).toHaveLength(2);
 	});
 
 	test("r23 F7: inlineSpans finds a bare URL, but not one inside a link or autolink", () => {
