@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { oneLine } from "../channel/text";
 import { type JabbuConfig, loadConfig } from "../config";
+import { testFswatchRestore } from "../monitors/fs-watch-restore";
 import { watchGuardOf } from "../monitors/fs-watch-spec";
 import {
 	describeMonitorTrigger,
@@ -11,6 +12,7 @@ import {
 	monitorOptionSuffixes,
 	nextFireOf,
 } from "../monitors/ledger";
+import { maskCheckErrorMessage } from "../monitors/monitor-text";
 import { PortableApplyError, type PortableContext, specBaseOfRow, specOfRow } from "../monitors/portable";
 import { PortableUsageError } from "../monitors/portable-files";
 import { runScript } from "../monitors/script";
@@ -49,7 +51,7 @@ function describe(row: MonitorRow, schedule: Schedule): string {
 	const checkError =
 		row.lastCheckError === null || row.lastCheckErrorAt === null
 			? ""
-			: `  checkError(x${row.checkErrorStreak})=${oneLine(row.lastCheckError, 120)} @ ${formatLocal(row.lastCheckErrorAt, schedule.effectiveTimezone)} ${schedule.effectiveTimezone}`;
+			: `  checkError(x${row.checkErrorStreak})=${oneLine(maskCheckErrorMessage(row.lastCheckError), 120)} @ ${formatLocal(row.lastCheckErrorAt, schedule.effectiveTimezone)} ${schedule.effectiveTimezone}`;
 	// The CLI keeps an `at` trigger's stored ISO string raw and separates fields with two spaces; the trigger text and
 	// option suffixes come from the shared ledger helpers (the host tool uses the same rules with its own parameters).
 	return `${row.id}  ${row.enabled ? "on " : "off"}  ${row.name}  [${describeMonitorTrigger(row, (at) => at)}]  overlap=${row.overlap}${monitorOptionSuffixes(row, "  ")}${row.deliver === "verbatim" ? "  deliver=verbatim" : ""}  next=${next}${checkError}`;
@@ -214,6 +216,7 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 			return 0;
 		}
 		let payload: string | undefined;
+		let restoreScan: Awaited<ReturnType<typeof testFswatchRestore>> | undefined;
 		if (row.trigger.kind === "script") {
 			const result = await runScript(row.trigger.command, {
 				scriptsRoot,
@@ -238,12 +241,14 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 			}
 			payload = result.stdout;
 		}
-		const event = ledger.admitManual(row.id, payload);
+		if (row.trigger.kind === "fswatch") restoreScan = await testFswatchRestore(row, ledger, ctx.watch);
+		const event = ledger.admitManual(row.id, restoreScan?.payload ?? payload);
 		// While frozen the daemon skips this event instead of prompting it; say so (the exit code stays 0).
 		out({
 			fired: true,
 			eventId: event.eventId,
 			stage: event.stage,
+			...(restoreScan === undefined ? {} : { restorePaths: restoreScan.paths, restoreCapped: restoreScan.capped }),
 			...(readFreeze(homeDir) === undefined ? {} : { frozen: true }),
 		});
 		return 0;

@@ -184,6 +184,35 @@ describe("jabbu-pocket monitors (CLI)", () => {
 		expect(lines.find((line) => line.includes(" fine "))).not.toContain("checkError");
 	});
 
+	test("list masks check errors and fswatch roots like the dashboard (r62 monitor F4)", async () => {
+		const ledger = openMonitorLedger(join(home.dir, "jabbu.db"));
+		const row = ledger.addMonitor({
+			name: "fs-mask",
+			trigger: { kind: "fswatch", root: "/home/private/secret-parent/inbox", debounceMs: 10_000 },
+			instruction: "i",
+			overlap: "queue",
+			enabled: true,
+			deliver: "verbatim",
+		});
+		try {
+			ledger.recordCheckError(
+				row.id,
+				"watch start failed: cannot be read: /home/private/dir and ~/secret/key\nsecond line ignored",
+			);
+		} finally {
+			ledger.close();
+		}
+		const lines = (await monitors("list")).stdout.split("\n");
+		const line = lines.find((l) => l.includes(" fs-mask "));
+		expect(line).toBeDefined();
+		expect(line).toContain("[fswatch inbox debounce=10000ms]");
+		expect(line).not.toContain("secret-parent");
+		expect(line).not.toContain("/home/private");
+		expect(line).not.toContain("~/secret");
+		expect(line).not.toContain("second line");
+		expect(line).toContain("checkError(x1)=watch start failed: cannot be read: <path> and <path>");
+	});
+
 	test("remove by id reports removed:true, an unknown name fails", async () => {
 		const added = await monitors(
 			"add",
@@ -500,6 +529,110 @@ describe("jabbu-pocket monitors (CLI)", () => {
 		const fired = await monitors("test", "home-cwd");
 		expect(fired.code).toBe(0);
 		expect(parse(fired.stdout)).toMatchObject({ fired: true, stage: "admitted" });
+	});
+
+	test("test on an fswatch monitor runs a real restore scan and admits its paths (r62 monitor F6)", async () => {
+		// Spawned with the temp dir as the user's home: a watch root must be inside it, and `homedir()` is fixed in-process.
+		const inTempHome = (...args: string[]) => runMain(home.dir, ["monitors", ...args], { HOME: tmpdir() });
+		const proj = join(home.dir, "workspace", "proj");
+		mkdirSync(proj, { recursive: true });
+		const added = await inTempHome(
+			"add",
+			"--json",
+			JSON.stringify({
+				name: "fs-test",
+				trigger: { kind: "fswatch", root: proj, debounceMs: 5000 },
+				instruction: "감시",
+				deliver: "verbatim",
+			}),
+		);
+		expect(added.code).toBe(0);
+		const { monitor } = parse(added.stdout);
+		writeFileSync(join(proj, "changed.txt"), "hello");
+		const fired = await inTempHome("test", monitor.id);
+		expect(fired.code).toBe(0);
+		expect(JSON.parse(fired.stdout)).toMatchObject({
+			fired: true,
+			stage: "admitted",
+			restorePaths: 1,
+			restoreCapped: false,
+		});
+		const ledger = openMonitorLedger(join(home.dir, "jabbu.db"));
+		try {
+			const events = ledger.listEvents({ monitorId: monitor.id });
+			expect(events).toHaveLength(1);
+			expect(events[0]?.payload).toBe("changed.txt");
+		} finally {
+			ledger.close();
+		}
+		// Nothing new since: the scan runs again and finds nothing, and still admits the (empty) event.
+		const again = await inTempHome("test", monitor.id);
+		expect(again.code).toBe(0);
+		expect(JSON.parse(again.stdout)).toMatchObject({ fired: true, restorePaths: 0, restoreCapped: false });
+		const ledger2 = openMonitorLedger(join(home.dir, "jabbu.db"));
+		try {
+			const events = ledger2.listEvents({ monitorId: monitor.id });
+			expect(events).toHaveLength(2);
+			expect(events[1]?.payload ?? "").toBe("");
+		} finally {
+			ledger2.close();
+		}
+	});
+
+	test("test on an fswatch monitor whose root is gone fails instead of admitting an empty event (r62 monitor F6)", async () => {
+		const inTempHome = (...args: string[]) => runMain(home.dir, ["monitors", ...args], { HOME: tmpdir() });
+		const proj = join(home.dir, "workspace", "gone");
+		mkdirSync(proj, { recursive: true });
+		const added = await inTempHome(
+			"add",
+			"--json",
+			JSON.stringify({
+				name: "fs-gone",
+				trigger: { kind: "fswatch", root: proj, debounceMs: 5000 },
+				instruction: "감시",
+				deliver: "verbatim",
+			}),
+		);
+		expect(added.code).toBe(0);
+		const { monitor } = parse(added.stdout);
+		rmSync(proj, { recursive: true, force: true });
+		const fired = await inTempHome("test", monitor.id);
+		expect(fired.code).toBe(1);
+		expect(fired.stdout).toBe("");
+		expect(fired.stderr).toBe("monitors test: watch root cannot be read: <path>\n");
+		const ledger = openMonitorLedger(join(home.dir, "jabbu.db"));
+		try {
+			expect(ledger.listEvents({ monitorId: monitor.id })).toHaveLength(0);
+		} finally {
+			ledger.close();
+		}
+	});
+
+	test("test on an fswatch monitor without a readable config fails instead of admitting an empty event (r62 monitor F6)", async () => {
+		const proj = join(home.dir, "workspace", "nocfg");
+		mkdirSync(proj, { recursive: true });
+		// Store the row directly: the in-process `add` would refuse a tmpdir root against the real user home.
+		const ledger = openMonitorLedger(join(home.dir, "jabbu.db"));
+		const row = ledger.addMonitor({
+			name: "fs-nocfg",
+			trigger: { kind: "fswatch", root: proj, debounceMs: 5000 },
+			instruction: "감시",
+			overlap: "queue",
+			enabled: true,
+			deliver: "verbatim",
+		});
+		ledger.close();
+		unlinkSync(join(home.dir, "config.json"));
+		const fired = await monitors("test", row.id);
+		expect(fired.code).toBe(1);
+		expect(fired.stdout).toBe("");
+		expect(fired.stderr).toBe("monitors test: fswatch monitors need a readable config to resolve the watch root\n");
+		const ledger2 = openMonitorLedger(join(home.dir, "jabbu.db"));
+		try {
+			expect(ledger2.listEvents({ monitorId: row.id })).toHaveLength(0);
+		} finally {
+			ledger2.close();
+		}
 	});
 
 	test("without a config.json `add` refuses fswatch: the home standing in for the workspace could watch the bot home itself", async () => {

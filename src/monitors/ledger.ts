@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
-import { redact } from "../redact";
+import { displayWatchRoot, redact } from "../redact";
 import { countIncident, resolveIncidents } from "../store/incidents";
 import { checkSchemaVersion } from "../store/schema-version";
 import { type CronSchedule, nextFire, parseCron } from "./cron";
@@ -339,7 +339,7 @@ export function describeMonitorTrigger(row: MonitorRow, formatAt: (at: string) =
 	}
 	if (trigger.kind === "at") return `at ${formatAt(trigger.at)}`;
 	if (trigger.kind === "unsupported") return `지원 안 함 (${trigger.was})`;
-	if (trigger.kind === "fswatch") return `fswatch ${trigger.root} debounce=${trigger.debounceMs}ms`;
+	if (trigger.kind === "fswatch") return `fswatch ${displayWatchRoot(trigger.root)} debounce=${trigger.debounceMs}ms`;
 	const { fire = "edge", once = false } = trigger;
 	return `script ${trigger.command.join(" ")} every ${trigger.intervalMs / 1000}s fire=${fire}${once ? " once" : ""}${fire === "every" ? "" : ` state=${row.lastScriptState ?? "-"}`}`;
 }
