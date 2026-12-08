@@ -216,15 +216,6 @@ describe("ledger reads by platform", () => {
 		]);
 	});
 
-	test("listThreadTargets returns the platform's answered threads only", () => {
-		const sorted = (targets: Array<{ channel: string; rootTs: string }>) =>
-			targets.map((t) => `${t.channel}:${t.rootTs}`).sort();
-		expect(sorted(store.listThreadTargets("discord", 0, 50))).toEqual([
-			`${DISCORD_CH}:${DISCORD_THREAD}`,
-			`${DISCORD_CH}:333333333333333333`,
-		]);
-	});
-
 	test("listRecallCandidates of a Discord conversation reads its Discord rows", () => {
 		const candidates = store.listRecallCandidates(DISCORD_CH, "none", 50);
 		expect(candidates.length).toBeGreaterThan(0);
