@@ -2516,6 +2516,51 @@ describe("monitors: script edge triggering", () => {
 		expect(events()).toBe(3);
 	});
 
+	test("once stays enabled when a suppressed met check is skipped by overlap; it fires once the head settles", async () => {
+		// The script gates its own wake on a second flag file, so the same monitor can run a suppressed met
+		// check (gate on) and a waking one (gate off).
+		const gated = writeScript(
+			"gated-flag.sh",
+			'#!/bin/sh\n[ -f "$1" ] || exit 1\n[ -f "$2" ] && echo \'{"wakeAgent": false}\'\nexit 0\n',
+		);
+		const gate = () => join(dir, "gate");
+		const setGate = (on: boolean) => (on ? writeFileSync(gate(), "x") : rmSync(gate(), { force: true }));
+		const monitor = store.monitors.addMonitor(
+			parseMonitorSpec(
+				{
+					name: "flagwatch",
+					trigger: { kind: "script", command: [gated, flag(), gate()], intervalMs: MINUTE, once: true },
+					instruction: "report the flag",
+					overlap: "skip",
+				},
+				{ scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" },
+			),
+		);
+		// A manual fire still owing: the next met check claims skipped_overlap, not admitted.
+		const manual = store.monitors.admitManual(monitor.id);
+		expect(manual.stage).toBe("admitted");
+		setFlag(true);
+		setGate(true);
+		await interval();
+		expect(events()).toBe(2);
+		expect(store.monitors.listEvents().map((event) => event.stage)).toEqual(["dispatched", "skipped"]);
+		// The overlap skip never reached the agent, so the suppression must not consume the edge or the once shot.
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(true);
+		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBeNull();
+		expect(store.monitors.getMonitor(monitor.id)?.lastOutputHash).toBeNull();
+		// Settle the manual turn, re-arm the edge, and the next waking met check fires normally and disables.
+		drivers[0]?.release();
+		await until(() => store.monitors.listEvents().every((event) => answered(event) || event.stage === "skipped"));
+		setFlag(false);
+		setGate(false);
+		await interval();
+		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBe("unmet");
+		setFlag(true);
+		await interval();
+		expect(events()).toBe(3);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+	});
+
 	test("once with every also stops after the first fire; re-enabling re-arms", async () => {
 		const monitor = addWatch({ fire: "every", once: true });
 		setFlag(true);
