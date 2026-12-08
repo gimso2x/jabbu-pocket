@@ -361,6 +361,70 @@ describe("suppressUnchanged (ledger)", () => {
 		expect(checkStatus(check(3, "H2"))).toBe("admitted");
 	});
 
+	test("a wake-gated met check does not consume the edge: the next waking met check fires", () => {
+		const ledger = store.monitors;
+		const monitor = ledger.addMonitor(scriptSpec("wake-gate-edge", { fire: "edge" }));
+		const check = (slotAt: number, suppressReason?: string) =>
+			ledger.recordScriptCheck({
+				monitorId: monitor.id,
+				ranTrigger: monitor.trigger,
+				outcome: "met",
+				slotAt,
+				hash: "HASH-GATED",
+				...(suppressReason === undefined ? {} : { suppressReason }),
+			});
+		// The gate suppresses this check: the edge stays armed and the output is not marked seen.
+		expect(checkStatus(check(1, "wake_gate"))).toBe("skipped_overlap");
+		expect(ledger.getMonitor(monitor.id)?.lastScriptState).toBeNull();
+		expect(ledger.getMonitor(monitor.id)?.lastOutputHash).toBeNull();
+		expect(ledger.getMonitor(monitor.id)?.enabled).toBe(true);
+		// The same condition with the gate open fires without an intervening unmet.
+		expect(checkStatus(check(2))).toBe("admitted");
+		expect(ledger.getMonitor(monitor.id)?.lastScriptState).toBe("met");
+		expect(ledger.getMonitor(monitor.id)?.lastOutputHash).toBe("HASH-GATED");
+	});
+
+	test("a wake-gated met check does not spend a one-shot: it stays enabled and fires once the gate opens", () => {
+		const ledger = store.monitors;
+		const monitor = ledger.addMonitor(scriptSpec("wake-gate-once", { fire: "edge", once: true }));
+		const check = (slotAt: number, suppressReason?: string) =>
+			ledger.recordScriptCheck({
+				monitorId: monitor.id,
+				ranTrigger: monitor.trigger,
+				outcome: "met",
+				slotAt,
+				hash: "HASH-GATED",
+				...(suppressReason === undefined ? {} : { suppressReason }),
+			});
+		expect(checkStatus(check(1, "wake_gate"))).toBe("skipped_overlap");
+		expect(ledger.getMonitor(monitor.id)?.enabled).toBe(true);
+		expect(ledger.getMonitor(monitor.id)?.lastScriptState).toBeNull();
+		expect(checkStatus(check(2))).toBe("admitted");
+		expect(ledger.getMonitor(monitor.id)?.enabled).toBe(false);
+	});
+
+	test("a wake-gated met check does not spend a one-shot with fire every either", () => {
+		const ledger = store.monitors;
+		const monitor = ledger.addMonitor(scriptSpec("wake-gate-once-every", { fire: "every", once: true }));
+		const check = (slotAt: number, suppressReason?: string) =>
+			ledger.recordScriptCheck({
+				monitorId: monitor.id,
+				ranTrigger: monitor.trigger,
+				outcome: "met",
+				slotAt,
+				hash: "HASH-GATED",
+				...(suppressReason === undefined ? {} : { suppressReason }),
+			});
+		expect(checkStatus(check(1, "wake_gate"))).toBe("skipped_overlap");
+		expect(ledger.getMonitor(monitor.id)?.enabled).toBe(true);
+		// For `every` the gated check still records the met state and hash (pinned by the wake-gate test above);
+		// only the one-shot is not spent.
+		expect(ledger.getMonitor(monitor.id)?.lastScriptState).toBe("met");
+		expect(ledger.getMonitor(monitor.id)?.lastOutputHash).toBe("HASH-GATED");
+		expect(checkStatus(check(2))).toBe("admitted");
+		expect(ledger.getMonitor(monitor.id)?.enabled).toBe(false);
+	});
+
 	test("every + suppress without the flag set never suppresses identical output", () => {
 		const ledger = store.monitors;
 		const monitor = ledger.addMonitor(scriptSpec("no-flag", { suppressUnchanged: false }));
