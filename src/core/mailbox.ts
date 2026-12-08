@@ -1459,7 +1459,7 @@ export class OriginMailbox {
 
 	#sweepToolFreeUncertain(): void {
 		const { store, originKey, log } = this.#deps;
-		const uncertain = store.listInbound({ originKey, state: "uncertain" }).filter((row) => row.entryCursor !== null);
+		const uncertain = store.listInbound({ originKey, state: "uncertain" });
 		if (uncertain.length === 0) return;
 		const origin = store.getOrigin(originKey);
 		const sessionFile = origin === undefined ? undefined : sessionToResume(origin);

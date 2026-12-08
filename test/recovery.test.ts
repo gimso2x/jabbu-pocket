@@ -892,6 +892,29 @@ describe("recovery of a dead turn's wiki turn note (r36 wiki F1)", () => {
 		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeUndefined();
 	});
 
+	test("an orphan wiki-turn-heads cursor with only settled rows is swept at boot, a live turn's cursor is kept (r57 F-4)", async () => {
+		const repo = makeRepo(repos);
+		const headBefore = git(repo, "rev-parse", "HEAD");
+		const { opRef } = await dispatchedTurn("m1", "살아있는 턴", { finish: false });
+		seedHeads(opRef, repo, headBefore);
+		const settledOp = "op-settled";
+		store.setCursor(`wiki-turn-heads:${settledOp}`, JSON.stringify([[repo, headBefore]]));
+		store.recordInbound({
+			originKey: ORIGIN,
+			platformMessageId: "settled-1",
+			textRef: "끝난 요청",
+			threadRef: "t-settled-1",
+		});
+		store.markDispatched("settled-1", { opRef: settledOp, entryCursor: null });
+		store.discard("settled-1");
+		// No recorder: flushDeadTurnHeads keeps the live turn's cursor, so only the sweep may drop one.
+		const result = await recoverDispatched({ store, driverFactory: factory(), log: log(), now: clock.now });
+		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		expect(store.getCursor(`wiki-turn-heads:${settledOp}`)).toBeUndefined();
+		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeDefined();
+		expect(logLines.some((line) => line.includes("turn_head_orphan_swept"))).toBe(true);
+	});
+
 	test("a dead turn's note is dated at dispatch, not at recovery across midnight", async () => {
 		const repo = makeRepo(repos);
 		const headBefore = git(repo, "rev-parse", "HEAD");
