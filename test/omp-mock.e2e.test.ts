@@ -41,6 +41,7 @@ const now = 1_000_000;
 const drivers: RpcOmpDriver[] = [];
 const finals: OmpFinal[] = [];
 const events: OmpEvent[] = [];
+const logs: string[] = [];
 const finalWaiters = new Set<() => void>();
 
 /** Resolves with final #`seen`+1 once the mailbox settled it (armed before the triggering message). */
@@ -97,7 +98,7 @@ beforeAll(() => {
 		clock: { now: () => now },
 		sessionsRoot: env.sessionsRoot,
 		idleStopMs: 60_000,
-		log: createLogger({ sink: () => undefined, clock: { now: () => now }, redact }),
+		log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
 		statusProvider: () => "status",
 		driverFactory: (_origin, sessionDir) => {
 			const driver = new RpcOmpDriver({
@@ -218,6 +219,29 @@ describe.skipIf(!runnable)(`omp + scripted mock model (${OMP_VERSION})`, () => {
 			expect(await final).toMatchObject({ status: "completed", text: MOCK_PLAIN_REPLY });
 			expect(llm.requests.length - before).toBe(2);
 			expect(drivers.at(-1)).toBe(driver);
+		},
+		DEADLINE_MS * 2,
+	);
+
+	test(
+		"5: a mid-turn compaction reaches the mailbox and explains the next call's cache miss",
+		async () => {
+			const firstEvent = events.length;
+			const firstLog = logs.length;
+			const record = msg('[[usage:120000:119000]] [[tool:bash {"command":"echo one"}]]');
+			const final = nextFinal(finals.length);
+			await router.route(record);
+			expect(await final).toMatchObject({ status: "completed" });
+
+			const compaction = events.slice(firstEvent).filter((e) => e.type.startsWith("auto_compaction_"));
+			expect(compaction[0]?.type).toBe("auto_compaction_start");
+			// omp also ends attempts it vetoed, skipped or failed (no `result`); one end carries the compaction itself.
+			expect(
+				compaction.some((e) => e.type === "auto_compaction_end" && e.result !== undefined && e.aborted !== true),
+			).toBe(true);
+			const misses = logs.slice(firstLog).filter((line) => line.includes("event=cache_miss"));
+			expect(misses).toHaveLength(1);
+			expect(misses[0]).toContain("reason=compaction");
 		},
 		DEADLINE_MS * 2,
 	);

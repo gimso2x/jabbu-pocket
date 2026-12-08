@@ -448,7 +448,8 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 		await w3;
 		expect(lines.some((l) => l.includes("compaction_barrier_skipped_auto"))).toBe(true);
 		expect(drivers[0]?.calls.filter((c) => c === "compact").length).toBe(2);
-		drivers[0]?.emitEvent({ type: "auto_compaction_end" });
+		// The auto-compaction ended with a result: it did what the barrier asked, so the barrier is consumed.
+		drivers[0]?.emitEvent({ type: "auto_compaction_end", result: { summary: "s", tokensBefore: 1 }, aborted: false });
 		drivers[0]?.release();
 		await p3;
 
