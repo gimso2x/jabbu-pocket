@@ -40,7 +40,10 @@ function diskMode(entry: DiskEntry, fileMode: boolean): string {
  * of a file: `hash-object` follows a link, so its content alone can match) — a path missing on disk differs only
  * under assume-unchanged; a sparse checkout leaves skip-worktree paths out on purpose. `{ failed }` when git cannot
  * say. Status alone calls such a tree clean. A `stat` of another host's disk may answer `{ unavailable }` when it
- * cannot read a flagged path: not a change, but not a clean tree either.
+ * cannot read a flagged path: not a change, but not a clean tree either. Callers treat it as a failed claim naming
+ * the path, not as an unavailable verification: the host answered git, only this path cannot be checked, so
+ * retrying would never settle the claim — while a host git cannot reach still throws `VerifyUnavailableError` and
+ * stays deferred.
  */
 export async function hiddenChanges(git: Git, dir: string): Promise<string[] | { failed: string }>;
 export async function hiddenChanges(
