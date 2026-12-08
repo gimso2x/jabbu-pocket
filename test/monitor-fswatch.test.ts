@@ -49,6 +49,8 @@ let routed: InboundRecord[];
 let watches: FakeWatch[];
 let attempts: number;
 let failStart: string | undefined;
+/** A throw from the router's route(): synchronous, so the dispatch IIFE itself rejects. */
+let failRoute: Error | undefined;
 let frozen: FreezeState | undefined;
 let protectedPaths: string[];
 let onOpen: (() => void) | undefined;
@@ -74,8 +76,10 @@ function makeScheduler(): MonitorScheduler {
 	return new MonitorScheduler({
 		store,
 		router: {
-			route: async (record) => {
+			route: (record) => {
+				if (failRoute !== undefined) throw failRoute;
 				routed.push(record);
+				return Promise.resolve();
 			},
 			newEpochIfIdle: async () => false,
 		},
@@ -113,6 +117,7 @@ beforeEach(() => {
 	watches = [];
 	attempts = 0;
 	failStart = undefined;
+	failRoute = undefined;
 	frozen = undefined;
 	onOpen = undefined;
 	hangRestore = false;
@@ -404,6 +409,66 @@ describe("fswatch monitor: lifecycle", () => {
 		await run();
 		expect(watches).toHaveLength(1);
 		expect([row(monitor.id)?.checkErrorStreak, row(monitor.id)?.lastCheckError]).toEqual([0, null]);
+	});
+
+	test("a store failure inside the watch-start error path is logged and the watch still retries (r66 F1)", async () => {
+		const rejections: unknown[] = [];
+		const onRejection = (reason: unknown): void => {
+			rejections.push(reason);
+		};
+		process.on("unhandledRejection", onRejection);
+		try {
+			// The ledger write in #fail throws (SQLITE_BUSY past busy_timeout, SQLITE_FULL, a closed DB).
+			const throwing = new Proxy(store.monitors, {
+				get(target, prop) {
+					if (prop === "recordCheckError")
+						return () => {
+							throw new Error("SQLITE_BUSY: database is locked");
+						};
+					const value = Reflect.get(target, prop);
+					return typeof value === "function" ? value.bind(target) : value;
+				},
+			});
+			scheduler.stop();
+			await scheduler.idle();
+			Object.assign(store, { monitors: throwing });
+			scheduler = makeScheduler();
+			scheduler.start();
+			failStart = "no inotify";
+			const monitor = addWatch();
+			await run();
+			expect(rejections).toEqual([]);
+			expect(logged("monitor_watch_error")).toHaveLength(1);
+			expect(logged("monitor_watch_store_failed")).toHaveLength(1);
+			expect(logged("monitor_tracked_failed")).toHaveLength(0); // the #fail guard absorbed it, not the #track catch
+			expect(row(monitor.id)?.checkErrorStreak).toBe(0); // the streak write itself is what failed
+			// The 60 s retry still stands: the next start is attempted once the backoff passes.
+			clock.advanceMono(WATCH_RETRY_MS);
+			await run();
+			expect(attempts).toBe(2);
+			expect(rejections).toEqual([]);
+		} finally {
+			process.off("unhandledRejection", onRejection);
+		}
+	});
+
+	test("a synchronous throw from the dispatch routing is logged by #track, not an unhandled rejection (r66 F1)", async () => {
+		const rejections: unknown[] = [];
+		const onRejection = (reason: unknown): void => {
+			rejections.push(reason);
+		};
+		process.on("unhandledRejection", onRejection);
+		try {
+			failRoute = new Error("router down");
+			const monitor = await start();
+			await change("a.txt");
+			expect(routed).toEqual([]); // the route threw before the record was taken
+			expect(rejections).toEqual([]);
+			expect(logged("monitor_tracked_failed")).toHaveLength(1);
+			expect(events(monitor.id).map((event) => event.stage)).toEqual(["dispatched"]); // kept for the next boot
+		} finally {
+			process.off("unhandledRejection", onRejection);
+		}
 	});
 
 	test("a runtime watcher error stops the watch and it restarts after 60 s", async () => {

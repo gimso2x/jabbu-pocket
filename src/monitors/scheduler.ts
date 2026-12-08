@@ -161,7 +161,14 @@ export class MonitorScheduler {
 	}
 
 	#track(task: Promise<void>): void {
-		const tracked = task.finally(() => this.#background.delete(tracked));
+		// Defence in depth for the same fatal path: a tracked task that rejects anyway (a store write in an error
+		// path, a throw from the dispatch routing) is logged here, never an unhandled rejection — the daemon's
+		// fatal handler would exit the process for one monitor's failure.
+		const tracked = task
+			.finally(() => this.#background.delete(tracked))
+			.catch((error: unknown) => {
+				this.#deps.log.error("monitor_tracked_failed", { ...errorFields(error) });
+			});
 		this.#background.add(tracked);
 	}
 
