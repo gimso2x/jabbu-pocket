@@ -470,6 +470,20 @@ describe("timers on a daemon", () => {
 			await peerPost("900000000000000002"); // gitleaks:allow (fake snowflake)
 			expect(openTimers()).toHaveLength(1);
 		});
+
+		test("a hop-capped peer reply still closes a close-on-peer timer", async () => {
+			// Drive the hop cap to its limit (3 turns / 30 min) before arming the timer.
+			await peerPost("900000000000000011"); // gitleaks:allow (fake snowflake)
+			await peerPost("900000000000000012"); // gitleaks:allow (fake snowflake)
+			await peerPost("900000000000000013"); // gitleaks:allow (fake snowflake)
+			const { id } = await armIn("30m", { closeOnPeer: true });
+			const inboundBefore = daemon.store.listInbound({ limit: 1000 }).length;
+			await peerPost("900000000000000014"); // gitleaks:allow (fake snowflake)
+			expect(openTimers()).toEqual([]);
+			expect(rawRow(id).close_reason).toBe("peer_reply");
+			// The 4th post was dropped by the cap: no inbound row for it.
+			expect(daemon.store.listInbound({ limit: 1000 })).toHaveLength(inboundBefore);
+		});
 	});
 
 	describe("case 10: followup list", () => {
@@ -501,6 +515,40 @@ describe("timers on a daemon", () => {
 			expect(await ipc({ op: "followup_disarm", id: late.id })).toEqual({ ok: true });
 			expect(await ipc({ op: "followup_disarm", id: mid.id })).toEqual({ ok: true });
 			expect(labelsOf(await list())).toEqual(["이른", "반복"]);
+		});
+	});
+
+	describe("case 13: /new and !stop leave timers armed", () => {
+		const armWaitAndTimer = async () => {
+			const wait = (await arm({ label: "대기", ttlMin: 30 })) as { id: number };
+			const timer = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			expect(openAll()).toBe(2);
+			return { wait, timer };
+		};
+
+		test("/new closes the wait row and leaves the cron timer open", async () => {
+			const { wait, timer } = await armWaitAndTimer();
+			await inject("/new-jabbu");
+			expect(openTimers()).toHaveLength(1);
+			expect(openTimers()[0]).toMatchObject({ id: timer.id });
+			expect(openAll()).toBe(1);
+			expect(rawRow(wait.id)).toMatchObject({ close_reason: "reset" });
+			expect(rawRow(timer.id).closed_at).toBeNull();
+			// The settle the close fired runs by the time the sweep returns: a closed timer would have
+			// moved the thread on to [done].
+			await daemon.sweep();
+			expect(titles()).not.toContain("[done] 로그 회전");
+		});
+
+		test("!stop closes the wait row and leaves the cron timer open", async () => {
+			const { wait, timer } = await armWaitAndTimer();
+			await inject("!stop");
+			expect(openTimers()).toHaveLength(1);
+			expect(openAll()).toBe(1);
+			expect(rawRow(wait.id)).toMatchObject({ close_reason: "reset" });
+			expect(rawRow(timer.id).closed_at).toBeNull();
+			await daemon.sweep();
+			expect(titles()).not.toContain("[done] 로그 회전");
 		});
 	});
 
