@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { findLinkSpans } from "../src/channel/fence";
 import { outsideCode } from "../src/discord/code-spans";
 import { mrkdwnToDiscord } from "../src/discord/format";
+import { closerCheck } from "../src/discord/opener-count";
 
 describe("tilde code fences", () => {
 	test("text inside a tilde fence is left untouched by mrkdwnToDiscord", () => {
@@ -36,6 +37,21 @@ describe("URL tail with a span closer", () => {
 		expect(mrkdwnToDiscord("https://a/b* x")).toBe("https://a/b* x");
 		const one = mrkdwnToDiscord(unit);
 		expect(mrkdwnToDiscord(unit.repeat(5))).toBe(one.repeat(5));
+	});
+
+	test("an escaped star before the URL is a literal, never an opener", () => {
+		expect(mrkdwnToDiscord("\\* https://a/b*")).toBe("\\* https://a/b*");
+		expect(mrkdwnToDiscord("*a* \\* https://a/b*")).toBe("**a** \\* https://a/b*");
+		expect(mrkdwnToDiscord("\\*https://a/b*")).toBe("\\*https://a/b*");
+	});
+
+	test("closerCheck skips escaped openers, and only escaped ones", () => {
+		const isCloser = closerCheck();
+		expect(isCloser("\\* https://a/b*", 3, "*")).toBe(false);
+		expect(isCloser("*a* \\* https://a/b*", 7, "*")).toBe(false);
+		expect(isCloser("\\\\* https://a/b*", 4, "*")).toBe(true);
+		expect(isCloser("*see https://a/b*", 5, "*")).toBe(true);
+		expect(isCloser("https://a/b*", 0, "*")).toBe(false);
 	});
 
 	test("a 128KB body of such URLs converts in linear time", () => {
