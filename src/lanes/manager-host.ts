@@ -8,6 +8,7 @@ import type { LaneLandRepoConfig } from "../config-validate";
 import { dispatchEnv, isSshErrorText, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import { type FreezeState, frozenMessage } from "../ops/freeze";
 import type { HostHealthCache } from "../ops/host-health";
+import type { RemoteHostProbe } from "../ops/remote-capacity";
 import { redactThenClip } from "../redact";
 import type { ApprovalDetail, ApprovalOrigin, ApprovalResult } from "../safety/approval";
 import { worktreePathOf } from "../tasks/docs";
@@ -19,6 +20,7 @@ import { type LaneArtifactDeps, laneLeftOfRow, preserveLaneArtifacts } from "./l
 import type { LaneTree } from "./lane-tree";
 import { LaneInputError } from "./manager-constants";
 import type { LaneLandMode } from "./pr-land-steps";
+import { remoteFallbackNote } from "./remote-start-checks";
 import { defaultGit, GitOutputCapError, type GitRunner, VerifyUnavailableError } from "./verify";
 
 export { type LaneArtifactDeps, preserveLaneArtifacts } from "./lane-artifacts";
@@ -45,8 +47,9 @@ export interface LaneRemoteLaneSeams {
 	ops?: (host: string) => TaskHostOps;
 	git?: (host: string) => GitRunner;
 	pick?: (input: PickTaskHostInput) => Promise<PickTaskHostResult>;
-	/** Test seams for the lane-start remote checks: the health cache the preflight reads. */
+	/** Test seams for the lane-start remote checks: the health cache the preflight reads, one host-capacity probe. */
 	healthCache?: HostHealthCache;
+	probe?: (host: string, entry: DispatchHostConfig) => Promise<RemoteHostProbe | undefined>;
 	/** The bot's workspace dir for the preflight's secrets-directory rule (the daemon wires `config.workspaceDir`). */
 	workspaceDir?: string;
 }
@@ -134,9 +137,10 @@ export interface LaneHostPlan {
 	readonly kind: "local" | "remote" | "pool-refused";
 	/** The lane's host; `undefined` is this machine (`hostOpsFor`'s argument). */
 	readonly host: string | undefined;
-	/** The vetted host entry and resolved remote repo of a remote plan. */
+	/** The vetted host entry and resolved remote repo of a remote plan; `note` is the auto-pick fallback line. */
 	readonly entry?: DispatchHostConfig;
 	readonly remoteRepo?: string;
+	readonly note?: string;
 	/** Why the auto pick refused every candidate (`pool-refused` only): the start's tight-host refusal joins them. */
 	readonly reasons?: string[];
 	/** The repository the lane's worktree is made in — a remote lane's host checkout, else the local one. */
@@ -151,14 +155,15 @@ export interface LaneHostPlan {
 	proceed(externalPr?: unknown): LaneHostPlan;
 }
 
-function localPlan(): LaneHostPlan {
+function localPlan(note?: string): LaneHostPlan {
 	return {
 		kind: "local",
 		host: undefined,
+		...(note === undefined ? {} : { note }),
 		repo: (repo) => repo,
 		worktree: (repo, laneId) => worktreePathOf(repo, laneId),
 		fields: () => ({}),
-		proceed: () => localPlan(),
+		proceed: () => localPlan(note),
 	};
 }
 
@@ -247,7 +252,7 @@ async function pickedHostPlan(
 	};
 	const picked = await (seams.pick !== undefined ? seams.pick(input) : pickTaskHost(input));
 	if (picked.kind === "refused") return refusedPlan(picked.reasons, picked.fallback, entries);
-	if (picked.host === null) return localPlan();
+	if (picked.host === null) return localPlan(remoteFallbackNote(picked.candidates));
 	const entry = entries[picked.host];
 	return entry === undefined ? localPlan() : remotePlanOf(picked.host, picked.repo, entry);
 }
