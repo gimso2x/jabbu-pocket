@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { isRecord } from "../omp/type-guards";
 import { iterJsonlRecords } from "./jsonl";
 import type { PeerInstall } from "./peers";
+import { scanSessionDir } from "./session-dir-scan";
 import { sessionFileOf } from "./session-model";
 import { rows } from "./turn-board";
 
@@ -187,11 +188,12 @@ function originSessions(
 		`SELECT origin_key, session_dir, session_file FROM origins ORDER BY updated_at DESC LIMIT ${ORIGIN_LIMIT}`,
 	)) {
 		const id = install === undefined ? origin.origin_key : `${install}:${origin.origin_key}`;
-		if (existsSync(join(origin.session_dir, "agy-conversation.json"))) {
+		const scanned = scanSessionDir(origin.session_dir);
+		if (scanned.agy) {
 			agy.push(id);
 			continue;
 		}
-		const file = sessionFileOf({ sessionDir: origin.session_dir, sessionFile: origin.session_file });
+		const file = sessionFileOf({ sessionDir: origin.session_dir, sessionFile: origin.session_file }, scanned);
 		const lane = install === undefined ? lanes.get(origin.origin_key) : undefined;
 		if (file === undefined) continue;
 		const kind = install !== undefined ? "peer" : lane !== undefined ? "lane" : "turn";
