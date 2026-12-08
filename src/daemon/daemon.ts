@@ -12,6 +12,7 @@ import { threadRefOf } from "../core/normalize";
 import { OriginRouter, sessionDirFor } from "../core/origin";
 import { type ChatPlatform, parseChatOrigin, REMOVED_PLATFORM_PREFIXES } from "../core/origin-key";
 import { COMMAND_OP_REF, type MailboxClock } from "../core/types";
+import { discordSentAt } from "../discord/backfill";
 import { escapeDiscordMarkdown } from "../discord/format";
 import { createDispatchAudit, installProcessAudit } from "../dispatch/audit";
 import type { CouncilService } from "../dispatch/council-run";
@@ -19,7 +20,7 @@ import { setLocalHerdrBin } from "../dispatch/omp";
 import { boardNoticeFor } from "../lanes/board";
 import { createLaneLander, type LandLane } from "../lanes/land";
 import { LaneManager } from "../lanes/manager";
-import { landModeOf } from "../lanes/manager-pr-land";
+import { landModeOf, remoteLaneSeams } from "../lanes/manager-pr-land";
 import { createGateSlot } from "../lanes/qa";
 import { isLaneOrigin } from "../lanes/status";
 import type { Logger } from "../log";
@@ -126,9 +127,8 @@ import { buildStatus, type DrainCounts, frozenField, type StatusReport } from ".
 import { renderContextLine, renderStatusText } from "./status-render";
 
 const TASK_SWEEP_AGAIN_MAX = 2; // immediate re-passes of one sweepTasks call, past the first pass
-/** Wires store, origin router, channel adapters, unix socket and timers; owns recovery on start and graceful stop. */
 type AdapterDropEvent = "adapter_start_failed" | "adapter_detached";
-
+/** Wires store, origin router, channel adapters, unix socket and timers; owns recovery on start and graceful stop. */
 export class Daemon {
 	readonly #options: DaemonOptions;
 	readonly #clock: MailboxClock;
@@ -476,6 +476,7 @@ export class Daemon {
 			store,
 			clock: this.#clock,
 			timezone: config.timezone,
+			sentAt: discordSentAt,
 			...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
 			log,
 			sessionsRoot,
@@ -630,7 +631,7 @@ export class Daemon {
 			// A turn still starting counts as busy: `state.busy` is set only once the prompt resolves.
 			laneBusy: (originKey) => this.#router?.mailbox(originKey).turnPending ?? false,
 			laneModels: () => this.#options.config.lanes?.models,
-			remoteLane: { dispatchHosts: () => this.#options.config.dispatchHosts }, // live reader, like laneModels
+			remoteLane: remoteLaneSeams(this.#options.config), // live readers, like laneModels
 			ownerSilenceConfig: () => this.#options.config,
 			// A merged lane's non-blocking leftovers (`leftovers`) go to followups.jsonl; a closing lane's file evidence to lanes/.
 			followupsFile: join(config.homeDir, "followups.jsonl"),
@@ -686,8 +687,7 @@ export class Daemon {
 			this.#adapters.set(platform, adapter);
 		}
 		// Expire (and mark) every pending card before any adapter takes clicks: a stale card's click was ACKed and ignored.
-		const broker = this.#broker;
-		await broker.expireStale(false).catch((error) => log.warn("approval_expire_failed", { error: String(error) }));
+		await this.#broker?.expireStale(false).catch((e) => log.warn("approval_expire_failed", { error: String(e) }));
 		// One failed platform is stopped and dropped; pending rows stay for next boot unless all adapters fail.
 		const started = [...this.#adapters.values()];
 		const failed: string[] = [];

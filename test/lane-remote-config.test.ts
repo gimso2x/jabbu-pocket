@@ -20,8 +20,10 @@ import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
-import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
+import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
+import { makeRepo } from "./helpers/git-fixtures";
+import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 const NOW = 1_800_000_000_000;
 const SHA = "a".repeat(40);
@@ -187,10 +189,17 @@ describe("jabbu_work_start host parameter", () => {
 describe("LaneManager remote-host boundary and hostOpsFor", () => {
 	let home: TestHome;
 	let store: Store;
+	let repos: string[] = [];
 
 	beforeEach(() => {
 		home = makeHome("jabbu-lane-remote-mgr-");
 		store = openBotStore(join(home.dir, "jabbu.db"), { now: () => NOW }, "Asia/Seoul");
+		repos = [];
+	});
+
+	afterEach(() => {
+		store.close();
+		for (const repo of repos) removeRepoAndWorktrees(repo);
 	});
 
 	afterEach(() => {
@@ -241,35 +250,67 @@ describe("LaneManager remote-host boundary and hostOpsFor", () => {
 		);
 	});
 
-	test("start refuses an unknown host and a configured remote host before any side effect", async () => {
-		const manager = build({ remoteLane: { dispatchHosts: () => ({ node2: { ssh: "node2", runtime: "ssh-omp" } }) } });
-		await expect(manager.start({ title: "t", cwd: "/tmp", channel: "C", host: "ghost" })).rejects.toThrow(
+	test("start vetts the host: unknown, non-ssh-omp, no lane sessions, no repo mapping — no row either way", async () => {
+		const repo = makeRepo(repos);
+		const noRoot = build({
+			remoteLane: { dispatchHosts: () => ({ node2: { ssh: "node2", runtime: "ssh-omp" } }) },
+		});
+		await expect(noRoot.start({ title: "t", cwd: repo, channel: "C", host: "ghost" })).rejects.toThrow(
 			"알 수 없는 호스트: ghost",
 		);
-		await expect(manager.start({ title: "t", cwd: "/tmp", channel: "C", host: "node2" })).rejects.toThrow(
-			"원격 호스트(node2)의 레인 시작은 아직 지원되지 않습니다",
+		await expect(noRoot.start({ title: "t", cwd: repo, channel: "C", host: "node2" })).rejects.toThrow(
+			"laneSessionRoot가 없어 레인을 둘 수 없습니다",
+		);
+		const herdrOnly = build({
+			remoteLane: {
+				dispatchHosts: () => ({
+					node2: {
+						ssh: "node2",
+						runtime: "herdr",
+						laneSessionRoot: "/srv/jabbu/lanes",
+						repos: { [repo]: "/srv/work/repo" },
+					},
+				}),
+			},
+		});
+		await expect(herdrOnly.start({ title: "t", cwd: repo, channel: "C", host: "node2" })).rejects.toThrow(
+			"ssh-omp 런타임이 아니어서",
+		);
+		const mapped = build({
+			landMode: async () => ({ config: { mode: "pr" } }),
+			remoteLane: {
+				dispatchHosts: () => ({
+					node2: { ssh: "node2", runtime: "ssh-omp", laneSessionRoot: "/srv/jabbu/lanes", repos: {} },
+				}),
+			},
+		});
+		await expect(mapped.start({ title: "t", cwd: repo, channel: "C", host: "node2" })).rejects.toThrow(
+			"매핑이 없습니다",
 		);
 		expect(store.listLanes()).toHaveLength(0);
 	});
 
-	test("reserve refuses a remote or unknown host before storing the reservation", async () => {
-		const manager = build({ remoteLane: { dispatchHosts: () => ({ node2: { ssh: "node2", runtime: "ssh-omp" } }) } });
-		await expect(
-			manager.reserve({
-				args: { title: "r", cwd: "/tmp", channel: "C", host: "ghost" },
-				after: ["x"],
-				originKey: "o",
-				threadRef: "t",
-			}),
-		).rejects.toThrow("알 수 없는 호스트: ghost");
-		await expect(
-			manager.reserve({
-				args: { title: "r", cwd: "/tmp", channel: "C", host: "node2" },
-				after: ["x"],
-				originKey: "o",
-				threadRef: "t",
-			}),
-		).rejects.toThrow("원격 호스트(node2)의 레인 시작은 아직 지원되지 않습니다");
+	test("a reserved start vetts the host when it runs: a bad host stores no lane", async () => {
+		const repo = makeRepo(repos);
+		const transport = new WaitingDiscordTransport();
+		transport.setChannel({ id: CHANNEL, type: 0, guildId: "G" });
+		const manager = build({
+			channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
+			remoteLane: { dispatchHosts: () => ({ node2: { ssh: "node2", runtime: "ssh-omp" } }) },
+		});
+		const first = await manager.start({ title: "first", cwd: repo, channel: CHANNEL });
+		const reservation = await manager.reserve({
+			args: { title: "r", cwd: repo, channel: CHANNEL, host: "node2" },
+			after: [first.name],
+			originKey: "o",
+			threadRef: "t",
+		});
+		expect(reservation.id).toBeTruthy();
+		// The vetting happens at start time, not when the reservation is stored.
+		await expect(manager.start({ title: "t", cwd: repo, channel: CHANNEL, host: "node2" })).rejects.toThrow(
+			"laneSessionRoot가 없어 레인을 둘 수 없습니다",
+		);
+		expect(store.listLanes()).toHaveLength(1);
 	});
 
 	test("hostOpsFor(undefined) is the injected default ops, and an injected factory serves a remote host", () => {

@@ -6,6 +6,7 @@ import {
 	monthlyArchivePathOf,
 	rotateExperiments,
 } from "../review/experiments-rotate";
+import { maybeWriteWeeklyRepairDraft } from "../review/weekly-draft";
 import type { DaemonContext } from "./daemon-context";
 
 export const EXPERIMENTS_SWEEP_INTERVAL_MS = 60 * 60_000;
@@ -38,6 +39,14 @@ export class DaemonExperimentsSweep {
 			if (result.status === "conflict") this.#ctx.log.info("experiments_rotate_conflict", {});
 			if (result.moved > 0)
 				this.#ctx.log.info("experiments_rotated", { moved: result.moved, keptBytes: result.keptBytes });
+			const draft = maybeWriteWeeklyRepairDraft({
+				ledgerPath: join(workspaceDir, "candidates.jsonl"),
+				outputDir: workspaceDir,
+				now,
+				timeZone: timezone,
+			});
+			if (draft.status === "written")
+				this.#ctx.log.info("weekly_repair_draft_written", { path: draft.path, key: draft.key });
 			const today = dateIn(now, timezone);
 			if (result.overCap && this.#lastWarnDay !== today) {
 				this.#lastWarnDay = today;

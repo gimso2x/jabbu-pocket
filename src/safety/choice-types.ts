@@ -163,3 +163,9 @@ export const DETAIL_SECTIONS: Array<{ key: keyof ApprovalDetail; label: string }
 	{ key: "impact", label: "영향" },
 	{ key: "rollback", label: "되돌릴 수 없는 이유" },
 ];
+
+export const REVERSIBLE_ONLY =
+	/(?:되돌리기\s*가능|되돌릴\s*수\s*있|복구\s*가능|복구할\s*수\s*있|원복\s*가능|\b(?:reversible|can\s+be\s+(?:reverted|undone|rolled\s+back))\b)/i;
+export const IRREVERSIBLE_CUE =
+	/(?:불가|없음|없습니다|없다|못\s*함|못함|어려움|어렵|안\s*됨|안됨|영구|되돌릴\s*수\s*없|복구할\s*수\s*없|\b(?:irreversible|cannot|can't|permanent|impossible|not\s+reversible)\b)/i;
+/** The filled sections, redacted and cut to `FIELD_LIMIT`; drops reversible-only `rollback` hints so cards never contradict the label. */

@@ -576,6 +576,28 @@ describe("ApprovalBroker", () => {
 		await result;
 	});
 
+	test("reversible-only rollback text is omitted so the card does not contradict its label", async () => {
+		const r1 = broker.request(CHANNEL, "공개 저장소 PR 생성", undefined, {
+			external: "공개 GitHub 저장소",
+			rollback: "git revert로 단일 squash 커밋 되돌리기 가능",
+		});
+		await transport.shown.promise;
+		expect(createdContent()).not.toContain("되돌릴 수 없는 이유");
+		timers.fireAll();
+		await r1;
+	});
+
+	test("rollback text with an irreversibility caveat is preserved", async () => {
+		const r2 = broker.request(CHANNEL, "공개 PR 게시", undefined, {
+			external: "공개 GitHub 저장소",
+			rollback: "gh pr close로 닫아도 이미 본 사람은 되돌릴 수 없음",
+		});
+		await transport.shown.promise;
+		expect(createdContent()).toContain("• 되돌릴 수 없는 이유: gh pr close로 닫아도 이미 본 사람은 되돌릴 수 없음");
+		timers.fireAll();
+		await r2;
+	});
+
 	test("a gh publish command without `external` still gets the 🌐 title and a leading exposure section", async () => {
 		const result = broker.request(CHANNEL, "업스트림에 버그 이슈 등록", undefined, {
 			action: "gh issue create --repo can1357/oh-my-pi --title 'x' --body-file /tmp/b.md",

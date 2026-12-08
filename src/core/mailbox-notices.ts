@@ -28,6 +28,8 @@ export const OWNER_STOP_ERROR = "owner_stop";
 export const OWNER_STOPPED_TEXT = "⏹ 멈췄습니다. 세션은 그대로라 이어서 말하면 됩니다.";
 /** `!stop`'s answer when no turn ran. */
 export const NOTHING_TO_STOP_TEXT = "멈출 작업이 없습니다.";
+/** `!stop`'s answer when the running turn was started by messages sent after it (a stop read late, by backfill). */
+export const STALE_STOP_TEXT = "이 멈춤은 지금 작업보다 먼저 보낸 것이라 지금 작업은 그대로 둡니다.";
 
 /**
  * First line of an owner steer written before the turn's last answer reached the owner (2026-11-11: "어디갔어"

@@ -7,6 +7,7 @@ import {
 	SHA_PATTERN,
 	topLevel,
 } from "./verify";
+import { localPathOps, type PathOps } from "./verify-paths";
 
 /**
  * The full sha `evidence.commit` names (`HEAD` included) in the lane's own repository, so a later check does not
@@ -17,12 +18,13 @@ export async function resolveClaimSha(
 	evidence: ClaimEvidence,
 	laneCwd: string,
 	git: GitRunner = defaultGit,
+	paths: PathOps = localPathOps,
 ): Promise<string | undefined> {
-	const claimed = checkRepoPath(evidence.repo);
+	const claimed = checkRepoPath(evidence.repo, paths);
 	if ("problem" in claimed || !COMMIT_ARG.test(evidence.commit)) return undefined;
 	try {
-		const top = await topLevel(laneCwd, git);
-		if (top === undefined || (await topLevel(claimed.real, git)) !== top) return undefined;
+		const top = await topLevel(laneCwd, git, paths);
+		if (top === undefined || (await topLevel(claimed.real, git, paths)) !== top) return undefined;
 		const resolved = await git(["-C", top, "rev-parse", `${evidence.commit}^{commit}`]);
 		const sha = resolved.stdout.trim();
 		return resolved.code === 0 && SHA_PATTERN.test(sha) ? sha : undefined;

@@ -3,6 +3,7 @@ import type { JabbuConfig } from "../config";
 import { LANE_MODEL_TIERS, type LaneModelTier, type LaneModelTiers } from "../model-tiers";
 import { redact } from "../redact";
 import { parseTierConfidence } from "../tasks/docs";
+import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import { LaneInputError, MAX_BRIEF_CHARS } from "./manager-constants";
 import { parseExternalPrInput } from "./pr";
 import { parseLaneScope } from "./scope";
@@ -90,11 +91,12 @@ function laneTier(tier: unknown, tiers: LaneModelTiers): LaneModelTier | undefin
 	);
 }
 
-/** The 1단계 remote-lane boundary: `host` must name a `dispatchHosts` entry, and a configured one is refused until
- * the remote session transport ships (2단계) — before any worktree, thread or registry row is made. */
+/** The 3단계 remote-lane boundary: `host` must name a `dispatchHosts` entry whose runtime is `ssh-omp` (2단계's
+ * transport); `"auto"` is the auto pick's keyword. Anything else is refused before any worktree, thread or registry
+ * row is made. A registered `ssh-omp` host is vetted further by `laneHostPlan` (PR landing, repo mapping). */
 export function refuseRemoteStart(hosts: JabbuConfig["dispatchHosts"] | undefined, host: string): void {
+	if (host.toLowerCase() === "auto") return;
 	if (hosts === undefined || !Object.hasOwn(hosts, host)) throw new LaneInputError(`알 수 없는 호스트: ${host}`);
-	throw new LaneInputError(
-		`원격 호스트(${host})의 레인 시작은 아직 지원되지 않습니다: 원격 전송이 연결되면 시작할 수 있습니다.`,
-	);
+	if (!isSshOmpHost(hosts[host]))
+		throw new LaneInputError(`호스트(${host})는 ssh-omp 런타임이 아니어서 레인을 띄울 수 없습니다`);
 }
