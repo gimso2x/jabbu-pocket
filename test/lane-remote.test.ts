@@ -94,11 +94,27 @@ function remoteSeams(repo: string): Remote {
 		if (argv.join(" ").includes("refs/heads/lane/")) return { code: gone.value ? 1 : 0, stdout: "", stderr: "" };
 		return claimVerifyAnswer(argv, head);
 	};
-	// The lane-start preflight's health script: this host is up, omp/profile/cwd all fine.
-	const run: ProcessRunner = async (cmd) => {
-		const script = cmd.at(-1) ?? "";
+	/**
+	 * The ssh runner: the lane-start preflight's health script gets an "up" answer (omp/profile/cwd all fine); the
+	 * lane cleanup's removals (`removeRemoteWorktree`) see an empty ignored listing, the worktree removal marks the
+	 * worktree gone, and the branch deletion records the removed triple.
+	 */
+	let pendingWorktree: { repo: string; worktree: string } | undefined;
+	const run: ProcessRunner = async (argv) => {
+		const script = argv.at(-1) ?? "";
 		if (script.includes("PROFILE"))
 			return { code: 0, stdout: "OMP /bin/omp\nVER 1.0\nSDRUN ok\nCWD /srv/work/repo\nPROFILE ok\n", timedOut: false };
+		const words = argv.map((word) => word.replace(/^'|'$/g, ""));
+		if (words.includes("ls-files")) return { code: 0, stdout: "", timedOut: false };
+		if (words.includes("worktree")) {
+			pendingWorktree = { repo: words[words.indexOf("-C") + 1] ?? "", worktree: words.at(-2) ?? "" };
+			gone.value = true;
+			return { code: 0, stdout: "", timedOut: false };
+		}
+		if (words.includes("branch") && pendingWorktree !== undefined) {
+			removed.push({ ...pendingWorktree, branch: words.at(-2) ?? "" });
+			pendingWorktree = undefined;
+		}
 		return { code: 0, stdout: "", timedOut: false };
 	};
 	// The lane-start capacity probe: this host is idle (16GiB free, 100GiB disk, no workers).

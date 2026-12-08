@@ -140,6 +140,16 @@ function gitOk(stdout = ""): GitResult {
 	return { code: 0, stdout, stderr: "" };
 }
 
+/** Fake ssh `ProcessRunner` for `removeRemoteWorktree`: the ignored listing answers `ignored`, every removal step succeeds. */
+function fakeSshRun(ignored: string, calls: string[]): ProcessRunner {
+	return (async (argv: string[]) => {
+		const line = argv.join(" ");
+		calls.push(line);
+		if (line.includes("'ls-files'")) return { code: 0, stdout: ignored, timedOut: false };
+		return { code: 0, stdout: "", timedOut: false };
+	}) as ProcessRunner;
+}
+
 /** Minimal git answers so a remote claim of `head.value` against `BASE` verifies as done (clean tree, one new commit). */
 function claimVerifyAnswer(argv: string[], head: { value: string }): GitResult {
 	const cmd = argv.join(" ");
@@ -525,8 +535,13 @@ describe("remote lane lifecycle", () => {
 				removed.push(input);
 			},
 		} as unknown as TaskHostOps;
+		const sshCalls: string[] = [];
+		const run: ProcessRunner = async (argv) => {
+			sshCalls.push(argv.join(" "));
+			return { code: 0, stdout: "", timedOut: false };
+		};
 		const landed = await remoteLaneLandOf({
-			seams: { dispatchHosts: () => hostsOf("/jabbu/repo"), ops: () => cleanupOps },
+			seams: { dispatchHosts: () => hostsOf("/jabbu/repo"), ops: () => cleanupOps, run },
 			prTools: tools as never,
 			git: localGit,
 			lane,
@@ -561,11 +576,17 @@ describe("remote lane lifecycle", () => {
 		const removed: Array<{ repo: string; worktree: string; branch: string }> = [];
 		const notes = await landed?.worktree.cleanUp();
 		expect(preserved).toHaveLength(1);
-		expect(removed).toEqual([{ repo: REMOTE_REPO, worktree: at.worktree, branch: at.branch }]);
+		expect(removed).toHaveLength(0); // the removal runs over ssh now, not through ops.removeWorktree
+		expect(sshCalls.some((line) => line.includes("'ls-files'"))).toBe(true);
+		expect(
+			sshCalls.some((line) => line.includes("'worktree'") && line.includes("'remove'") && line.includes(at.worktree)),
+		).toBe(true);
+		expect(sshCalls.some((line) => line.includes("'branch'") && line.includes("'-D'"))).toBe(true);
 		expect(notes).toBeUndefined();
 		expect(refShas.size).toBe(0); // the temporary ref is dropped
 
 		// A worktree whose head no longer matches the claim is left for the owner, not deleted.
+		const dirtyCalls: string[] = [];
 		const dirty = remoteLaneWorktree({
 			ops: {
 				headOf: async () => ({ sha: "9".repeat(40), clean: true }),
@@ -573,6 +594,8 @@ describe("remote lane lifecycle", () => {
 					removed.push(input);
 				},
 			} as unknown as TaskHostOps,
+			run: fakeSshRun("", dirtyCalls),
+			ssh: "node2",
 			localRepo: at.repo,
 			remoteRepo: REMOTE_REPO,
 			worktree: at.worktree,
@@ -584,7 +607,8 @@ describe("remote lane lifecycle", () => {
 		});
 		const dirtyNotes = await dirty.cleanUp();
 		expect(dirtyNotes).toContain("지우지 않았습니다");
-		expect(removed).toHaveLength(1);
+		expect(removed).toHaveLength(0);
+		expect(dirtyCalls).toHaveLength(0); // the drift return runs before any removal step
 	});
 
 	test("r65 remote-primitives F6: a worktree whose HEAD cannot be read is left alone, like the local twin", async () => {
@@ -604,6 +628,8 @@ describe("remote lane lifecycle", () => {
 					removed.push(input);
 				},
 			} as unknown as TaskHostOps,
+			run: fakeSshRun("", []),
+			ssh: "node2",
 			localRepo: "/jabbu/repo",
 			remoteRepo: REMOTE_REPO,
 			worktree: `${REMOTE_REPO}-l-x`,
@@ -622,6 +648,60 @@ describe("remote lane lifecycle", () => {
 		expect(preserved).toBe(0);
 		expect(removed).toHaveLength(0);
 		expect(dropped).toHaveLength(1); // the temporary ref is still dropped
+	});
+
+	test("r68 F7: cleanUp preserves evidence before refusing a drifted worktree", async () => {
+		let preserved = 0;
+		const calls: string[] = [];
+		const git: GitRunner = async () => gitOk();
+		const drifted = remoteLaneWorktree({
+			ops: { headOf: async () => ({ sha: "9".repeat(40), clean: true }) } as unknown as TaskHostOps,
+			run: fakeSshRun("", calls),
+			ssh: "node2",
+			localRepo: "/jabbu/repo",
+			remoteRepo: REMOTE_REPO,
+			worktree: `${REMOTE_REPO}-l-x`,
+			branch: "lane/x",
+			laneId: FIRST_LANE_ID,
+			sha: SHA,
+			git,
+			preserve: async () => {
+				preserved += 1;
+			},
+		});
+		const note = await drifted.cleanUp();
+		expect(note).toContain("지우지 않았습니다");
+		expect(preserved).toBe(1);
+		expect(calls).toHaveLength(0); // the drift return runs before any removal step
+	});
+
+	test("r68 F2: cleanUp leaves a worktree holding kept ignored files, and removes one holding only rebuilt output", async () => {
+		const git: GitRunner = async () => gitOk();
+		const base = {
+			ops: { headOf: async () => ({ sha: SHA, clean: true }) } as unknown as TaskHostOps,
+			ssh: "node2",
+			localRepo: "/jabbu/repo",
+			remoteRepo: REMOTE_REPO,
+			worktree: `${REMOTE_REPO}-l-x`,
+			branch: "lane/x",
+			laneId: FIRST_LANE_ID,
+			sha: SHA,
+			git,
+			preserve: async () => {},
+		};
+		const keptCalls: string[] = [];
+		const kept = remoteLaneWorktree({ ...base, run: fakeSshRun(".env\nnotes.txt\n", keptCalls) });
+		const keptNote = await kept.cleanUp();
+		expect(keptNote).toContain(".env");
+		expect(keptNote).toContain("지우지 않았습니다");
+		expect(keptCalls.some((line) => line.includes("'worktree'") && line.includes("'remove'"))).toBe(false);
+		expect(keptCalls.some((line) => line.includes("'branch'") && line.includes("'-D'"))).toBe(false);
+
+		const rebuiltCalls: string[] = [];
+		const rebuilt = remoteLaneWorktree({ ...base, run: fakeSshRun("node_modules/pkg/index.js\n", rebuiltCalls) });
+		expect(await rebuilt.cleanUp()).toBeUndefined();
+		expect(rebuiltCalls.some((line) => line.includes("'worktree'") && line.includes("'remove'"))).toBe(true);
+		expect(rebuiltCalls.some((line) => line.includes("'branch'") && line.includes("'-D'"))).toBe(true);
 	});
 
 	test("fetchLaneBranch rejects an ssh value that looks like an option and a failed fetch", async () => {
