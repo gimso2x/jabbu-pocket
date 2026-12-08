@@ -17,7 +17,7 @@ import {
 	writeMonitorFile,
 } from "./portable-files";
 import { copyPortableFiles, type PortableCopyTarget } from "./portable-io";
-import { type MonitorSpec, MonitorSpecError, parseMonitorSpec, type SpecContext } from "./spec";
+import { MAX_MONITORS, type MonitorSpec, MonitorSpecError, parseMonitorSpec, type SpecContext } from "./spec";
 
 /**
  * Host-independent monitor files (`jabbu-pocket monitors export|apply`): one JSON file per monitor holding only the spec
@@ -356,11 +356,16 @@ export function applyMonitors(
 			`--prune held: ${skipped} *.json entr${skipped === 1 ? "y is" : "ies are"} not regular files, no monitor removed`,
 		);
 	const removals = options.prune && !pruneHeld ? [...existing.values()].filter((row) => !seen.has(row.name)) : [];
+	// The cap is a ledger rule `addMonitor` enforces; checked here too so a dry run says what the real apply will do.
+	const total = existing.size + adds.length - removals.length;
+	if (total > MAX_MONITORS)
+		throw new PortableApplyError([`monitors are capped at ${MAX_MONITORS}: this apply would leave ${total}`]);
 	if (!options.dryRun) {
 		ledger.transaction(() => {
+			// Removals first: a --prune swap at the cap needs the freed slots.
+			for (const row of removals) ledger.removeMonitor(row.id);
 			for (const spec of adds) ledger.addMonitor(spec);
 			for (const { id, spec } of updates) ledger.updateMonitor(id, spec);
-			for (const row of removals) ledger.removeMonitor(row.id);
 		});
 	}
 	return { added: adds.length, updated: updates.length, unchanged, removed: removals.length, warnings };
