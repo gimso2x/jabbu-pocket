@@ -1,3 +1,4 @@
+import { cutCodePointSafe } from "../channel/text";
 import { typicalNote } from "../store/turn-duration";
 import type { HostSessionsInfo } from "../turn/host-sessions";
 import type { BoardPanel } from "./board";
@@ -275,7 +276,7 @@ export function renderDashboardMain(
 							? [String(Math.floor(minutes / 60)), "시간"]
 							: [String(Math.floor(minutes / 1440)), "일"];
 		const line = turnFor(next).line;
-		const title = line.length > 24 ? `${line.slice(0, 23)}…` : line;
+		const title = line.length > 24 ? `${cutCodePointSafe(line, 23)}…` : line;
 		const where = [next.machine, next.task?.branch || next.taskId].filter((part) => part).join(" · ");
 		const reply = next.card?.replyUrl;
 		return `<div class="next-line"><a class="next-up" ${linkOf(next)}><span class="next-label">다음</span><span class="next-title">${esc(
