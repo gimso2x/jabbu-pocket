@@ -608,8 +608,8 @@ export function readDiscordToken(config: JabbuConfig): string {
 	return value;
 }
 
-/** A repository entry must be a git work tree with a commit now: a wrong path would otherwise fail mid-turn, long after startup. */
-export function requireGitRepo(configPath: string, repo: string, field: string): void {
+/** A repository entry must be a git work tree with a commit now: a wrong path would otherwise fail mid-turn, long after startup. `boundMs` is how long git may take (tests shorten it). */
+export function requireGitRepo(configPath: string, repo: string, field: string, boundMs = 10_000): void {
 	let workTree = false;
 	try {
 		workTree = statSync(join(repo, ".git")).isDirectory() || statSync(join(repo, ".git")).isFile();
@@ -619,7 +619,7 @@ export function requireGitRepo(configPath: string, repo: string, field: string):
 	if (!workTree) invalid(configPath, field);
 	// A repo without a commit never yields a HEAD (qa-l #19): require HEAD to resolve; the 10 s bound stops a wedged git hanging boot before any watchdog exists.
 	if (
-		spawnSync("git", ["-C", repo, "rev-parse", "--verify", "-q", "HEAD"], { stdio: "ignore", timeout: 10_000 })
+		spawnSync("git", ["-C", repo, "rev-parse", "--verify", "-q", "HEAD"], { stdio: "ignore", timeout: boundMs })
 			.status !== 0
 	)
 		invalid(configPath, field);
