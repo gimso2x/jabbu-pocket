@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { ConfigError, loadConfig } from "../src/config";
+import { ConfigError, loadConfig, requireGitRepo } from "../src/config";
 import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { makeRepo } from "./helpers/git-fixtures";
 
@@ -75,26 +75,26 @@ describe("wikiNotes config", () => {
 		}
 	});
 
-	test("a wedged git fails the load within the rev-parse bound instead of hanging boot", () => {
+	test("a wedged git fails the repo check within the rev-parse bound instead of hanging boot", () => {
 		const repo = makeRepo(repoDirs);
 		const fakeBin = mkdtempSync(join(tmpdir(), "jabbu-fake-git-"));
 		writeFileSync(join(fakeBin, "git"), "#!/bin/sh\nsleep 60\n");
 		chmodSync(join(fakeBin, "git"), 0o755);
-		write({ wikiNotes: { client: "/c", repos: [repo] } });
 		const origPath = process.env.PATH ?? "";
 		const started = Date.now();
 		try {
 			process.env.PATH = `${fakeBin}:${origPath}`;
 			let error: unknown;
 			try {
-				loadConfig(home);
+				// The check `loadConfig` runs on each `wikiNotes.repos` entry, with the bound shortened from its 10 s.
+				requireGitRepo(join(home, "config.json"), repo, "wikiNotes.repos", 300);
 			} catch (e) {
 				error = e;
 			}
 			expect(error).toBeInstanceOf(ConfigError);
 			expect((error as ConfigError).message).toContain("field=wikiNotes.repos");
-			// The 10 s spawn bound, not the fake git's 60 s sleep, ends the call.
-			expect(Date.now() - started).toBeLessThan(20_000);
+			// The spawn bound, not the fake git's 60 s sleep, ends the call.
+			expect(Date.now() - started).toBeLessThan(10_000);
 		} finally {
 			process.env.PATH = origPath;
 			rmSync(fakeBin, { recursive: true, force: true });
