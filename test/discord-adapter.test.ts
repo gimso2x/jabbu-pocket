@@ -4,13 +4,15 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BOOTSTRAP_LOOKBACK_MS } from "../src/channel/backfill";
 import { PEER_HOP_NOTICE } from "../src/channel/inbound";
 import type { PeerInboundOutcome } from "../src/channel/peer-outcome";
 import type { CoreSink, DeliveryItem, DeliverySource, InboundMessage, PeerInboundMessage } from "../src/channel/types";
 import { QUOTED_HEADER } from "../src/core/normalize";
 import { parseCommand } from "../src/core/types";
 import { DiscordAdapter, type DiscordAdapterOptions } from "../src/discord/adapter";
-import { snowflakeTime } from "../src/discord/backfill";
+import { type BackfillCursors, snowflakeAt, snowflakeTime } from "../src/discord/backfill";
+import { discordBackfillTargets } from "../src/discord/backfill-targets";
 import { DiscordChannel } from "../src/discord/channel";
 import { mergeBackfillPeerParts } from "../src/discord/peer-posts";
 import {
@@ -2625,5 +2627,48 @@ describe("conversation thread state word", () => {
 		await made.finishStatus(`${CH}:${inline.id}`, `discord/ch/${CH}`, "done", "update");
 		expect(renamed()).toEqual([]);
 		expect(calls("startThread")).toEqual([]);
+	});
+});
+
+describe("backfill seeding (r66 F3)", () => {
+	function mapCursors(): { cursors: BackfillCursors; keys: Map<string, string> } {
+		const keys = new Map<string, string>();
+		return {
+			keys,
+			cursors: {
+				getCursor: (key) => keys.get(key),
+				setCursor: (key, value) => {
+					keys.set(key, value);
+				},
+				deleteCursor: (key) => {
+					keys.delete(key);
+				},
+			},
+		};
+	}
+
+	test("a channel first seen live is seeded from the bootstrap watermark and becomes a target", async () => {
+		const { cursors, keys } = mapCursors();
+		const NEW_DM = "222222222222222222";
+		await adapter({ recovery: { cursors, targets: () => [] } });
+		await transport.emitMessage(message("새 채널 첫 메시지", { channel_id: NEW_DM, guild_id: undefined }));
+		// The bootstrap watermark, never the seen message's own id: messages posted here before it while the
+		// gateway was down must still be recovered on the next pass.
+		expect(keys.get(`dc:${NEW_DM}`)).toBe(snowflakeAt(1_800_000_000_000 - BOOTSTRAP_LOOKBACK_MS));
+		expect(
+			discordBackfillTargets({
+				listCursorKeys: (prefix: string) => [...keys.keys()].filter((key) => key.startsWith(prefix)),
+				listOrigins: () => [],
+				listLanes: () => [],
+			}),
+		).toContainEqual({ channelId: NEW_DM });
+	});
+
+	test("an existing cursor is kept, not overwritten by a later sighting", async () => {
+		const { cursors, keys } = mapCursors();
+		keys.set(`dc:${DM}`, "999999999999999999");
+		await adapter({ recovery: { cursors, targets: () => [] } });
+		await transport.emitMessage(message("또 옴", { channel_id: DM, guild_id: undefined }));
+		expect(keys.get(`dc:${DM}`)).toBe("999999999999999999");
 	});
 });
