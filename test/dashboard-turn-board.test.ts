@@ -892,6 +892,9 @@ describe("turn board peer installs", () => {
 			const page = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
 			expect(page).toContain("bot-a · bot-a WSL 작업");
 			expect(page).toContain("Discord 300000000000000001");
+			// r67 F1: a peer whose turns could not be read is named on the turns view, not silently dropped.
+			expect(page).toContain("읽기 실패");
+			expect(page).toContain("bot-b 턴을 읽지 못함(jabbu.db가 없음)");
 
 			// UX-002: opening a peer thread shows 개요 + 대화 tabs (no 트레이스), while own thread keeps all three.
 			const peerHtml = renderDashboardPage(snapshot, { view: "turns", item: `bot-a:${THREAD}` });

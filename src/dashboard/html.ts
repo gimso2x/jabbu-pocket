@@ -75,7 +75,7 @@ import {
 } from "./text";
 import { TRACE_CLIENT } from "./trace-client";
 import { flowDoing, renderFlow, renderTrace } from "./trace-view";
-import { turnOf } from "./turn";
+import { cardSay, turnOf } from "./turn";
 import { stripClientComments } from "./ux-client";
 import {
 	buildTraceRows,
@@ -120,6 +120,7 @@ const UNREAD_KEY = ${JSON.stringify(UNREAD_KEY)};
 const UNREAD_KEEP_MS = ${JSON.stringify(UNREAD_KEEP_MS)};
 const UNREAD_MAX = ${JSON.stringify(UNREAD_MAX)};
 const readUnread = ${readUnread.toString()};
+const cardSay = ${cardSay.toString()};
 const entrySig = ${entrySig.toString()};
 const unreadIds = ${unreadIds.toString()};
 const unreadReady = ${unreadReady.toString()};
