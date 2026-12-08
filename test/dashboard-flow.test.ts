@@ -13,10 +13,12 @@ import {
 	type TaskInfo,
 } from "../src/dashboard/snapshot";
 import { esc } from "../src/dashboard/text";
+import { snowflakeAt } from "../src/discord/backfill";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { openStore } from "../src/store/db";
 import { formatTypicalRange, typicalNote } from "../src/store/turn-duration";
 import type { TaskHostOps } from "../src/tasks/host";
+import { localIso } from "../src/time";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 
 const NOW = Date.parse("2026-11-10T01:00:00Z");
@@ -470,6 +472,18 @@ describe("request preview without jabbu's quote wrapping", () => {
 		db.run("UPDATE inbound SET text_ref = '[첨부: a.png]' WHERE platform_message_id = 'd1'");
 		db.close();
 		expect(chain(flowsOf(await buildSnapshot(deps())), "D").title).toBe("[첨부] title T-D1");
+	});
+
+	test("r63 F5: a backfilled flow request shows its send time, not its ingest time", async () => {
+		const sentAt = NOW - 8 * DAY;
+		const db = new Database(dbPath, { strict: true });
+		db.run(
+			`INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, thread_ref)
+			 VALUES (?, ?, 1, ?, 'answered', ?, 'D')`,
+			[`300000000000000001:${snowflakeAt(sentAt)}`, originOf("D"), "늦게 읽힌 요청", NOW],
+		);
+		db.close();
+		expect(chain(flowsOf(await buildSnapshot(deps())), "D").requestedAt).toBe(localIso(sentAt, "Asia/Seoul"));
 	});
 
 	test("AC-3 (f): inline Markdown markers (bold, code, strike, link, heading/subtext) leave plain text", () => {

@@ -66,9 +66,9 @@ export function collectBrief(options: BriefOptions): BriefReport {
 				: [];
 			const lanes = hasTable(db, "lanes") ? (db.query("SELECT * FROM lanes").all() as LaneSql[]).map(toLane) : [];
 			const taskByThread = new Map(tasks.map((task) => [task.threadRef, task.taskId]));
-			addLanes(lanes, since, link, add);
-			addTasks(tasks, since, link, add);
-			if (hasTable(db, "approvals")) addApprovals(db, since, taskByThread, link, add);
+			addLanes(lanes, since, now, link, add);
+			addTasks(tasks, since, now, link, add);
+			if (hasTable(db, "approvals")) addApprovals(db, since, now, taskByThread, link, add);
 			addOpenWork(lanes, tasks, link, add);
 			if (hasTable(db, "deliveries")) addAmbiguous(db, link, add);
 			if (hasTable(db, "inbound")) addUncertain(db, link, add);
@@ -85,7 +85,7 @@ export function collectBrief(options: BriefOptions): BriefReport {
 		if (gate.state === "open")
 			add("gates", { text: `${gateText(gate.name).label}(${gate.detail}) — ${gateText(gate.name).todo}` });
 	}
-	for (const item of readEvalSection(homeDir, since)) add("eval", item);
+	for (const item of readEvalSection(homeDir, since, now)) add("eval", item);
 
 	const titles: Record<BriefSectionId, string> = {
 		lanes: "작업 레인",
@@ -119,11 +119,11 @@ function maskSections(sections: BriefSection[]): BriefSection[] {
 type Add = (id: BriefSectionId, item: BriefItem) => void;
 type Link = (originKey: string | null, threadRef: string | null) => string | undefined;
 
-function addLanes(lanes: LaneRow[], since: number, link: Link, add: Add): void {
+function addLanes(lanes: LaneRow[], since: number, until: number, link: Link, add: Add): void {
 	for (const lane of lanes) {
 		for (const entry of lane.history) {
 			const label = LANE_EVENTS[entry.event];
-			if (label === undefined || entry.at < since) continue;
+			if (label === undefined || entry.at < since || entry.at > until) continue;
 			const detail = entry.detail === undefined ? "" : ` — ${entry.detail}`;
 			add("lanes", {
 				text: `${lane.title}: ${label}${detail}`,
@@ -137,13 +137,13 @@ function addLanes(lanes: LaneRow[], since: number, link: Link, add: Add): void {
 
 const optionalLink = (url: string | undefined): { link?: string } => (url === undefined ? {} : { link: url });
 
-function addTasks(tasks: TaskRow[], since: number, link: Link, add: Add): void {
+function addTasks(tasks: TaskRow[], since: number, until: number, link: Link, add: Add): void {
 	for (const task of tasks) {
 		const closed = task.closedAt ?? task.updatedAt;
 		let label: string | undefined;
-		if (task.status === "done" && closed >= since) label = "완료";
-		else if (task.status === "cancelled" && closed >= since) label = "취소·실패";
-		else if (task.land?.state === "rework" && task.updatedAt >= since) label = "rework";
+		if (task.status === "done" && closed >= since && closed <= until) label = "완료";
+		else if (task.status === "cancelled" && closed >= since && closed <= until) label = "취소·실패";
+		else if (task.land?.state === "rework" && task.updatedAt >= since && task.updatedAt <= until) label = "rework";
 		if (label === undefined) continue;
 		const reason = task.land?.reason === undefined || label !== "rework" ? "" : ` — ${task.land.reason}`;
 		add("tasks", {
@@ -167,12 +167,19 @@ interface ApprovalSql {
 	origin_url: string | null;
 }
 
-function addApprovals(db: Database, since: number, taskByThread: Map<string, string>, link: Link, add: Add): void {
+function addApprovals(
+	db: Database,
+	since: number,
+	until: number,
+	taskByThread: Map<string, string>,
+	link: Link,
+	add: Add,
+): void {
 	const rows = db
 		.query(
-			"SELECT * FROM approvals WHERE status = 'pending' OR (decided_at IS NOT NULL AND decided_at >= ?) ORDER BY created_at",
+			"SELECT * FROM approvals WHERE status = 'pending' OR (decided_at IS NOT NULL AND decided_at >= ? AND decided_at <= ?) ORDER BY created_at",
 		)
-		.all(since) as ApprovalSql[];
+		.all(since, until) as ApprovalSql[];
 	for (const row of rows) {
 		const lane = laneOf(row.origin_key);
 		const taskId = row.origin_thread_ref === null ? undefined : taskByThread.get(row.origin_thread_ref);
