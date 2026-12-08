@@ -37,12 +37,15 @@ export function laneRemoteTargetOf(
 	const entry = hosts?.[host];
 	if (entry === undefined) return undefined;
 	const unit = laneUnitName(lane?.name ?? "lane");
+	// Pool-level limits bound lanes too, like the qa-remote and ssh-omp-runtime call sites do.
+	const memoryHigh = entry.memoryHigh ?? entry.pool?.memoryHigh;
+	const memoryMax = entry.memoryMax ?? entry.pool?.memoryMax;
 	const memory =
-		entry.memoryHigh === undefined && entry.memoryMax === undefined
+		memoryHigh === undefined && memoryMax === undefined
 			? {}
 			: {
-					...(entry.memoryHigh === undefined ? {} : { memoryHigh: entry.memoryHigh }),
-					...(entry.memoryMax === undefined ? {} : { memoryMax: entry.memoryMax }),
+					...(memoryHigh === undefined ? {} : { memoryHigh }),
+					...(memoryMax === undefined ? {} : { memoryMax }),
 				};
 	return {
 		sshTarget: entry.ssh,
