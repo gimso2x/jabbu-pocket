@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { previewLine } from "../core/preview-line";
@@ -12,6 +12,7 @@ import { type ReadTask, readTaskSql, type TaskRow, type TaskSql } from "../tasks
 import { headlessStatusFromLedger } from "../tasks/runtime";
 import { localIso } from "../time";
 import type { PeerInstall } from "./peers";
+import { readDb } from "./read-db";
 import { sharedTaskEvalMemo } from "./task-eval-memo";
 import { taskTurnFields } from "./turn";
 import {
@@ -70,14 +71,10 @@ function withPeerDb<T>(peer: PeerInstall, fn: (db: Database) => T): T | undefine
 	if (peer.ssh !== undefined) return undefined;
 	const dbPath = join(peer.home, "jabbu.db");
 	if (!existsSync(dbPath)) return undefined;
-	let peerDb: Database | undefined;
 	try {
-		peerDb = new Database(dbPath, { readonly: true, strict: true });
-		return fn(peerDb);
+		return fn(readDb(dbPath));
 	} catch {
 		return undefined;
-	} finally {
-		peerDb?.close();
 	}
 }
 
@@ -230,10 +227,8 @@ export async function readPeerTasks(
 		if (peer.ssh !== undefined) continue;
 		const dbPath = join(peer.home, "jabbu.db");
 		if (!existsSync(dbPath)) continue;
-		let peerDb: Database | undefined;
 		try {
-			peerDb = new Database(dbPath, { readonly: true, strict: true });
-			const db = peerDb;
+			const db = readDb(dbPath);
 			const durationOf = makeDurationOf(() => db, opts.now);
 			const openRows = tryRows<TaskSql>(
 				db,
@@ -283,8 +278,6 @@ export async function readPeerTasks(
 				closedAll.push({ closedAt: read.row.closedAt ?? 0, info: baseTask(read, opts.timezone, peer.name) });
 		} catch {
 			// Skip unreadable peer DB so own snapshot sections remain intact.
-		} finally {
-			peerDb?.close();
 		}
 	}
 	closedAll.sort((a, b) => b.closedAt - a.closedAt);
