@@ -38,6 +38,14 @@ export async function startHerdrAgent(
 	const ompArgs = withWorkerModel(entry === undefined ? deps.workerOmpArgs : entry.ompArgs, row.workerModel);
 	const agentArgs =
 		agy === undefined ? ompArgs : agyWorkerArgs(agy, agyWorkspacesOf(row), agySecretsDirs(deps.secretsDir));
+	// herdr types the agent command into the pane's shell, so a multi-line argument is rejected there
+	// (`invalid_agent_argument`): refuse here, naming the offending arg, before any start is attempted.
+	const multiLine = agentArgs?.find((arg) => /[\r\n]/.test(arg));
+	if (multiLine !== undefined)
+		return {
+			ok: false,
+			error: `herdr 시작 실패: 에이전트 인자에 줄바꿈이 있습니다(인자 첫 줄: ${JSON.stringify(multiLine.split("\n")[0]?.slice(0, 80) ?? "")}). herdr는 여러 줄 인자를 거부합니다. 인자를 한 줄로 줄이거나 파일로 저장하고 경로를 넘기세요`,
+		};
 	const base = {
 		name: row.agent,
 		task,
