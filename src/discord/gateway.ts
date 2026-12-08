@@ -16,6 +16,7 @@ import {
 	type ReconnectPlan,
 	resumeGatewayError,
 	STABLE_MS,
+	skippedFrameSeq,
 } from "./gateway-guard";
 import { DISCORD_INTENTS, OP } from "./gateway-op";
 import {
@@ -207,6 +208,7 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 	#onFrame(gen: number, data: unknown, resuming: boolean): void {
 		const bytes = frameByteLength(data);
 		if (bytes !== undefined && bytes > MAX_GATEWAY_FRAME_BYTES) {
+			this.#seq = skippedFrameSeq(data, this.#seq);
 			this.report(new Error(oversizedFrameError(bytes)));
 			this.#reconnect("oversized frame", { newSession: false, delay: 0 });
 			return;
