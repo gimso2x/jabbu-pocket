@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- 업데이트: `jabbu-pocket update`(짧은 이름 `jb update`)가 최신 안정 릴리즈 태그로 로컬 main을 올리고 의존성을 설치한 뒤 새 코드의 `apply`로 반영합니다(`--tag`·`--no-restart`·`--json`). README·사용 설명서의 설치·업데이트 안내를 릴리즈 기준으로 고쳤습니다.
 - 스레드 타이머: `followup arm --in|--at|--cron --text`로 이 스레드를 정해진 시각에 깨우고(회차당 한 번, 24시간 넘게 늦으면 닫음), `followup list`로 보고 `followup disarm`으로 닫습니다(DB 스키마 17 → 18)
 - 모델 보류: 대화에 고정한 모델과 실제 모델이 다르면 대화를 보류하고 알리며, 폴백으로 모델이 바뀌면 바뀐 모델 이름을 스레드에 한 번 알립니다.
 
