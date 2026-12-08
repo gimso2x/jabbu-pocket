@@ -11,6 +11,7 @@ import {
 	savePendingProposals,
 	skillDirOf,
 } from "../review/skills";
+import { recordOpsChange } from "../review/weekly-draft";
 import type { Store } from "../store/db";
 import { DEFAULT_GATE_SWEEP_MS } from "./daemon-constants";
 import { adapterOfConversation, approvalOf, type DaemonContext } from "./daemon-context";
@@ -142,6 +143,7 @@ export class DaemonSkillReview {
 					const revision = installSkill(skillDirOf(proposal.name), proposal, Date.now());
 					if (revision !== undefined)
 						this.#ctx.log.info("skill_revision_saved", { name: proposal.name, revision: basename(revision) });
+					recordOpsChange(this.#ctx.log, this.#ctx.options.config, proposal, Date.now());
 				},
 				profileSyncPending: this.#ctx.options.config.ompProfile !== undefined,
 				requestApproval: (summary) => approvalOf(this.#ctx).request(channel, summary),

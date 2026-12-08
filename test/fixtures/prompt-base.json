@@ -71,7 +71,7 @@
 					},
 					"rollback": {
 						"type": "string",
-						"description": "Why this cannot be undone (omit when it can), one line"
+						"description": "Why irreversible; omit if reversible (no revert steps)"
 					}
 				},
 				"required": ["summary"],

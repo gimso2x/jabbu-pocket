@@ -29,6 +29,7 @@ const TZ = "Asia/Seoul";
 // 2026-12-07 12:00 KST.
 const NOW = Date.UTC(2026, 11, 7, 3, 0, 0);
 const HEAD = "# 실험 장부\n\n규칙: 오래된 항목은 보관 파일로 옮긴다.\n\n";
+const ARCHIVE_HEAD = "# 실험 장부 보관(오래된 항목)\n";
 
 /** One entry; `verdict` is the text after `- 판정: `, or undefined for no verdict line. `pad` fills the body. */
 function entry(id: string, verdict: string | undefined, pad = 0): string {
@@ -223,6 +224,16 @@ describe("rotateExperiments", () => {
 		expect(readFileSync(monthlyArchivePathOf(dir, "2026-09-20"), "utf8")).toBe(`# 실험 장부 보관(오래된 항목)\n${sep}`);
 		expect(readFileSync(monthlyArchivePathOf(dir, "2026-10-10"), "utf8")).toBe(`# 실험 장부 보관(오래된 항목)\n${oct}`);
 	});
+
+	test("the non-experiment ops section survives rotation of the entries above it", () => {
+		const old = entry("20261001-01", "효과(2026-10-05)");
+		const ops = "## 운영 변경 기록\n- 2026-10-02 스킬 신설 `example` — 승인 카드 설치(자동 기록, 실험 아님)\n";
+		writeFileSync(path, `${HEAD}${old}${ops}`);
+		const res = rotate({ archiveSettled: true, archivePathFor: (e) => monthlyArchivePathOf(dir, e.settledOn) }, 400);
+		expect(res).toMatchObject({ status: "rotated", moved: 1 });
+		expect(readFileSync(path, "utf8")).toBe(`${HEAD}${ops}`);
+		expect(readFileSync(monthlyArchivePathOf(dir, "2026-10-05"), "utf8")).toBe(`${ARCHIVE_HEAD}${old}`);
+	});
 });
 
 describe("planRotation", () => {
@@ -312,6 +323,7 @@ describe("checkExperimentsSize", () => {
 		writeFileSync(path, "x".repeat(Math.ceil(EXPERIMENTS_CAP_BYTES * 0.9)));
 		checkExperimentsSize(path, at90.warn);
 		expect(at90.warnings).toHaveLength(1);
+		expect(at90.warnings[0]).toContain("experiments-archive-YYYY-MM.md");
 
 		const over = collect();
 		writeFileSync(path, "x".repeat(EXPERIMENTS_CAP_BYTES + 1));

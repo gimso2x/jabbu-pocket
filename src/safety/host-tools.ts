@@ -289,7 +289,7 @@ export function buildHostTools(deps: HostToolDeps): HostToolDef[] {
 								action: { type: "string", description: "The exact action (command or file paths), one line" },
 								why: { type: "string", description: "Why this action is needed now, one line" },
 								impact: { type: "string", description: "What changes or breaks when it runs, one line" },
-								rollback: { type: "string", description: "Why this cannot be undone (omit when it can), one line" },
+								rollback: { type: "string", description: "Why irreversible; omit if reversible (no revert steps)" },
 							},
 							required: ["summary"],
 							additionalProperties: false,
