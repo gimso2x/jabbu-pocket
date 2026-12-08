@@ -357,6 +357,7 @@ export async function prIntakeCommand(args: string[], homeDir: string, deps?: Pr
 		process.stderr.write(`pr-intake: --repo는 owner/name 형태여야 한다: ${repo} (jabbu-pocket pr-intake --help)\n`);
 		return 2;
 	}
+	let repoFromOrigin = false;
 	if (repo === undefined) {
 		const remote = await defaultPrTools.git(["remote", "get-url", "origin"], {
 			cwd: REPO_ROOT,
@@ -369,6 +370,12 @@ export async function prIntakeCommand(args: string[], homeDir: string, deps?: Pr
 			);
 			return 2;
 		}
+		repoFromOrigin = true;
+	}
+	if (repoFromOrigin) {
+		process.stderr.write(
+			`pr-intake: --repo가 없어 이 체크아웃의 origin에서 저장소를 가져왔다: ${repo} (자동 머지 전에 대상을 확인하라)\n`,
+		);
 	}
 	const ports =
 		deps?.ports !== undefined ? await deps.ports() : defaultPorts(repo, limit, join(homeDir, "pr-intake-records.json"));
