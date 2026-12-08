@@ -10,6 +10,7 @@ import type { OmpSessionDriver, TodoPhase } from "../omp/driver";
 import { frozenMessage } from "../ops/freeze";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
+import type { LaneBoardPost } from "../store/lane-board";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
 import { type TaskCheck, type TaskChecksRun, taskChecksOf } from "../tasks/checker";
 import { oneLine, worktreePathOf } from "../tasks/docs";
@@ -23,6 +24,7 @@ import { localDay } from "../time";
 import { diskHeadroom } from "../turn/host-resources";
 import { startCapacity } from "../turn/start-capacity";
 import { changedFilesSince, fileSize, headOf, sessionDelta } from "./attach";
+import { type BoardWakeResult, wakeForBoardMention } from "./board-mentions";
 import {
 	type BorrowThreadRequest,
 	claimBorrowedThread,
@@ -159,7 +161,7 @@ import { formatConfidence, reviewLane } from "./review";
 import { currentRuntime, primeGateChanges } from "./runtime";
 import { openLanesOfRepo, type RepoMatcher, sameRepo } from "./same-repo";
 import { appendFollowups, checkLaneScope, parseLaneLeftovers } from "./scope";
-import { fenceUncertain } from "./send-fence";
+import { sendToLane } from "./send-fence";
 import { parseStartArgs, startHostOf } from "./start-args";
 import {
 	INCONCLUSIVE_APPROVED,
@@ -304,6 +306,11 @@ export class LaneManager {
 	 * rows so no lane turn runs in the worktree meanwhile (the daemon's `isHeld`). */
 	isCoreRebasing(originKey: string): boolean {
 		return this.#coreRebasing.has(originKey);
+	}
+
+	/** A board post called this lane (`mentions`): wakes it unless held or throttled. */
+	wakeForBoardMention(laneName: string, post: LaneBoardPost): Promise<BoardWakeResult> {
+		return wakeForBoardMention(this.#deps, (key) => this.isCoreRebasing(key), laneName, post);
 	}
 
 	/** Tests only: resolves once the verdicts running in the background (and those they started) have ended. */
@@ -681,33 +688,8 @@ export class LaneManager {
 		return hostOpsOfLane(this.#deps.remoteLane, this.#ops, host);
 	}
 
-	/**
-	 * Feeds a core-authored message (first prompt, not-done reasons) into the lane's mailbox; most callers do not await
-	 * it. True once the mailbox took it; false when held (paused, parked rows: `fenceUncertain`) or the route failed.
-	 */
 	#send(name: string, kind: string, text: string): Promise<boolean> {
-		const lane = this.#deps.store.getLane(name);
-		if (!lane) return Promise.resolve(false);
-		// Held: nothing is steered into a paused lane (the resume word goes after the transition back).
-		if (lane.status === "paused") {
-			this.#deps.log.warn("lane_send_held_paused", { lane: name, kind });
-			return Promise.resolve(false);
-		}
-		if (fenceUncertain(this.#deps, lane, kind)) return Promise.resolve(false);
-		this.#deps.store.patchLane(name, undefined, { steerSeq: lane.meta.steerSeq + 1 });
-		return this.#deps
-			.route({
-				platformMessageId: `lane:${name}:${kind}:${lane.meta.steerSeq + 1}`,
-				originKey: lane.originKey,
-				ownerVerified: true,
-				text,
-				threadRef: lane.threadRef,
-			})
-			.then(() => true)
-			.catch((error: unknown) => {
-				this.#deps.log.error("lane_send_failed", { lane: name, kind, ...errorFields(error) });
-				return false;
-			});
+		return sendToLane(this.#deps, name, kind, text);
 	}
 
 	/**
