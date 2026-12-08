@@ -25,11 +25,11 @@ import { renderFlowCards, renderNavExtras, renderStatusPop, renderSysStrip } fro
 
 /** What the page is showing besides the data: the chosen view, the search text, the list order, the open entry and theme. */
 export interface DashboardUi {
-	/** `?view=`: inbox (default), list, turns, lanes, approvals, monitors, alerts, system; anything else = inbox + notice. */
+	/** `?view=`: inbox (default), turns, lanes, approvals, monitors, alerts, system; anything else = inbox + notice. */
 	view?: string;
 	/** Search text, matched against titles, TASK IDs and machine names. */
 	q?: string;
-	/** List column the List view is sorted by (state, title, machine, task, ac, age); default 확인 필요 → 진행 중 → 완료·대기. */
+	/** Column the turns `layout=list` table is sorted by (state, title, kind, turns, age, updated); default state. */
 	sort?: string;
 	desc?: boolean;
 	/** `data-row` of the entry open in the detail panel (card key, TASK ID or row id): drawn as selected. */
@@ -38,7 +38,7 @@ export interface DashboardUi {
 	theme?: string;
 	/** `?layout=list` of the turns view: its threads as one table instead of the three columns. */
 	layout?: string;
-	/** `?stale=1` of the inbox and list views: only 방치 panes ({@link isStale}). */
+	/** `?stale=1` of the inbox view: only 방치 panes ({@link isStale}). */
 	stale?: boolean;
 	/** Inbox entry ids unread in this browser ({@link unreadIds}): a dot on their cards and rows, a count per column. */
 	unread?: string[];
@@ -1056,8 +1056,8 @@ export function renderDashboardMain(
 		}${navIcon(id)}</a>`;
 	};
 	const primary = new Set(["inbox", "turns", "flow", "approvals"]);
-	const hideLanes = view !== "lanes";
-	const hideMonitors = view !== "monitors" && !(s.monitors.ok && s.monitors.items.some(isMonitorTroubled));
+	const hideLanes = s.lanes.ok && s.lanes.items.length === 0 && view !== "lanes";
+	const hideMonitors = view !== "monitors" && s.monitors.ok && !s.monitors.items.some(isMonitorTroubled);
 	const hideNav = (id: string): boolean => (hideLanes && id === "lanes") || (hideMonitors && id === "monitors");
 	const navOf = (want: boolean) =>
 		VIEWS.filter(([id]) => primary.has(id) === want && !hideNav(id))
