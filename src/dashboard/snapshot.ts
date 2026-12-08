@@ -49,7 +49,7 @@ import {
 	withTimeout,
 } from "./peer-work";
 import type { PeerInstall } from "./peers";
-import { countLocalActiveTasks, type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
+import { type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
 import { mergedPeerHealthSection } from "./remote-peer-health";
 import { message, type Section, section } from "./section";
 import { createSessionModelReader } from "./session-model";
@@ -330,7 +330,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 		const hostMetrics = deps.usageLimits === true ? readHostMetrics(deps.run, deps.now) : undefined;
 		const dispatchPool =
 			deps.usageLimits === true && config !== undefined && hasPoolView(config)
-				? readDispatchPool(config, deps.run, deps.now, deps.homeDir, countLocalActiveTasks(db))
+				? readDispatchPool(config, deps.run, deps.now, deps.homeDir, db)
 				: undefined;
 
 		const targets = herdrTargets(config);

@@ -1,6 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { statSync } from "node:fs";
 import type { LaneHistoryEntry, LaneMeta, LaneStatus } from "../lanes/status";
+import { readTierConfidence } from "../tasks/docs";
+import { maskText } from "./trace-transcript";
 
 /** One `lanes` row of the turn window whose `meta` and `history` read as the shapes the trace uses. */
 export interface TraceLaneRow {
@@ -20,10 +22,28 @@ const stringOrAbsent = (value: unknown): boolean => value === undefined || typeo
 function shaped(meta: unknown, history: unknown): meta is LaneMeta {
 	return (
 		isObject(meta) &&
-		["laneId", "parentOrigin", "workerModel", "tier", "tierReason"].every((key) => stringOrAbsent(meta[key])) &&
+		["laneId", "parentOrigin", "workerModel", "tier", "tierReason", "host"].every((key) => stringOrAbsent(meta[key])) &&
 		Array.isArray(history) &&
 		history.every((entry) => isObject(entry) && typeof entry.at === "number" && typeof entry.event === "string")
 	);
+}
+
+/** The tier facts of a lane row the trace worker card shows, plus the remote host (`dispatchHosts` name; absent on a local lane). */
+export interface LaneTierInfo {
+	tier: string | null;
+	tierReason: string | null;
+	tierConfidence: number | null;
+	host?: string;
+}
+
+/** The trace worker facts of a lane row: its tier judgement, plus the remote host of a remote lane. */
+export function laneTraceInfo(meta: LaneMeta): LaneTierInfo {
+	return {
+		tier: meta.tier ?? null,
+		tierReason: meta.tierReason === undefined ? null : maskText(meta.tierReason),
+		tierConfidence: readTierConfidence(meta.tierConfidence),
+		...(meta.host === undefined ? {} : { host: meta.host }),
+	};
 }
 
 /**

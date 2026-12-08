@@ -91,7 +91,7 @@ export function hasPoolView(
 }
 
 /** Counts open local `[TASK]` rows from a readonly database handle (0 when unavailable). */
-export function countLocalActiveTasks(db: Database | undefined): number {
+function countLocalActiveTasks(db: Database | undefined): number {
 	if (db === undefined) return 0;
 	try {
 		const row = db
@@ -103,6 +103,36 @@ export function countLocalActiveTasks(db: Database | undefined): number {
 	} catch {
 		// catch-ok: older or test DB without tasks table reports 0 active local tasks
 		return 0;
+	}
+}
+
+/** Working lanes per host: `local` counts lanes without `meta.host`, `byHost` the remote lanes of each host. */
+export interface LaneWorkerCounts {
+	local: number;
+	byHost: Record<string, number>;
+}
+
+const NO_LANES: LaneWorkerCounts = { local: 0, byHost: {} };
+
+/** Counts `working` lanes by their `meta.host` from a readonly database handle; an unreadable or old ledger counts none. */
+export function countLanesByHost(db: Database | undefined): LaneWorkerCounts {
+	if (db === undefined) return NO_LANES;
+	try {
+		const rows = db
+			.query<{ n: number; host: unknown }, []>(
+				"SELECT COUNT(*) AS n, CASE WHEN json_valid(meta) THEN json_extract(meta, '$.host') END AS host FROM lanes WHERE status = 'working' GROUP BY host",
+			)
+			.all();
+		const counts: LaneWorkerCounts = { local: 0, byHost: {} };
+		for (const row of rows) {
+			// A host that is not text is a corrupt meta: it counts nowhere, not on local.
+			if (typeof row.host === "string" && row.host !== "") counts.byHost[row.host] = row.n;
+			else if (row.host === null || row.host === "") counts.local += row.n;
+		}
+		return counts;
+	} catch {
+		// catch-ok: older or test DB without lanes table reports no lane workers
+		return NO_LANES;
 	}
 }
 
@@ -176,7 +206,7 @@ function toRemotePoolNode(host: string, entry: DispatchHostConfig, probe: Remote
 	return { ...node, hm: hmOf(node) };
 }
 
-/** Reads local + remote pool node capacity (20s cache for SSH probes, fresh local active worker count). */
+/** Reads local + remote pool node capacity (20s cache for SSH probes, fresh worker counts from the ledger). */
 export async function readDispatchPool(
 	config: {
 		dispatchPool?: DispatchPoolConfig;
@@ -186,22 +216,18 @@ export async function readDispatchPool(
 	run: ProcessRunner,
 	now: () => number,
 	homeDir: string,
-	localActiveWorkers: number,
+	db: Database | undefined,
 ): Promise<Section<DispatchPoolInfo>> {
+	// Local workers are fresh per call; remote lane counts are added outside the 20s probe cache, so both move at once.
+	const laneWorkers = countLanesByHost(db);
+	const localWorkers = countLocalActiveTasks(db) + laneWorkers.local;
 	const remoteEntries = Object.entries(config.dispatchHosts ?? {}).filter(([, entry]) => isPoolHost(entry));
 	const cacheKey = `${homeDir}|${JSON.stringify(remoteEntries)}`;
 	const timeoutMs = config.dispatchPool?.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
 	const localPenalty = config.dispatchPool?.localPenalty ?? 20;
 	const localLabel = config.dispatchPool?.localLabel;
 	const section = await cache.read(cacheKey, now, async () => {
-		const local = await buildLocalNode(
-			run,
-			homeDir,
-			localActiveWorkers,
-			config.hostSessionCeiling,
-			localPenalty,
-			localLabel,
-		);
+		const local = await buildLocalNode(run, homeDir, localWorkers, config.hostSessionCeiling, localPenalty, localLabel);
 		const remotes = await Promise.all(
 			remoteEntries.map(async ([host, entry]) =>
 				toRemotePoolNode(host, entry, await probeRemoteHost(host, entry, { timeoutMs, run, now })),
@@ -221,11 +247,11 @@ export async function readDispatchPool(
 			node.host === "local"
 				? {
 						...node,
-						activeWorkers: localActiveWorkers,
+						activeWorkers: localWorkers,
 						maxWorkers: config.hostSessionCeiling ?? DEFAULT_HOST_SESSION_CEILING,
 						weight: -localPenalty,
 					}
-				: node,
+				: { ...node, activeWorkers: node.activeWorkers + (laneWorkers.byHost[node.host] ?? 0) },
 		),
 	};
 }
