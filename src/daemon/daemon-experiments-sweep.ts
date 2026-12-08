@@ -35,6 +35,7 @@ export class DaemonExperimentsSweep {
 				archiveSettled: true,
 				now,
 				timeZone: timezone,
+				onTailConflict: () => this.#ctx.log.warn("experiments_rotate_tail_rewrite", {}),
 			});
 			if (result.status === "conflict") this.#ctx.log.info("experiments_rotate_conflict", {});
 			if (result.moved > 0)

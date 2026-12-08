@@ -86,6 +86,14 @@ describe("splitExperiments", () => {
 		expect(entries[0]?.raw).toBe(text);
 	});
 
+	test("a verdict-like line in the trailing ops log does not judge the unjudged last entry", () => {
+		const text = `${HEAD}${entry("20261001-01", undefined)}## 방법\n- 메모: 본문\n\n## 운영 로그\n- 판정: 효과 2026-12-01\n`;
+		const { entries } = splitExperiments(text);
+		expect(entries).toHaveLength(1);
+		expect(entries[0]).toMatchObject({ verdict: "none", settledOn: "2026-10-01" });
+		expect(entries[0]?.raw).toBe(entry("20261001-01", undefined));
+	});
+
 	test("an entry heading inside a fenced code block does not split the entry", () => {
 		const text = `## E-20261001-01 제목\n- 가설: 본문\n\`\`\`md\n## E-20261201-99 가짜\n\`\`\`\n- 판정: 효과(2026-10-05)\n\n`;
 		const { entries } = splitExperiments(text);
@@ -260,6 +268,24 @@ describe("rotateExperiments", () => {
 		expect(readFileSync(archive, "utf8")).toContain("## E-20261001-01");
 	});
 
+	test("a rewrite between the check and the rename is not restored as a tail", () => {
+		const original = `${HEAD}${entry("20261001-01", "효과(2026-10-05)", 300)}`;
+		writeFileSync(path, original);
+		let conflicts = 0;
+		// Larger than the original, so the old code appends its bytes past `before.size` onto the new ledger.
+		const rewritten = `${original.replace("본문", "고친 본문")}- 덧붙인 줄\n`;
+		const result = rotate({
+			afterCheck: () => writeFileSync(path, rewritten),
+			onTailConflict: () => {
+				conflicts += 1;
+			},
+		});
+		expect(result).toMatchObject({ status: "rotated", moved: 1 });
+		expect(conflicts).toBe(1);
+		expect(readFileSync(path, "utf8")).toBe(HEAD);
+		expect(readFileSync(archive, "utf8")).toContain("## E-20261001-01");
+	});
+
 	test("a line appended during the swap aborts it: ledger keeps the append, no temp file, `conflict`", () => {
 		writeFileSync(path, `${HEAD}${entry("20261001-01", "효과(2026-10-05)", 300)}`);
 		const appended = "- 늦게 붙은 줄\n";
@@ -300,6 +326,18 @@ describe("rotateExperiments", () => {
 		expect(res).toMatchObject({ status: "rotated", moved: 1 });
 		expect(readFileSync(path, "utf8")).toBe(`${HEAD}${ops}`);
 		expect(readFileSync(monthlyArchivePathOf(dir, "2026-10-05"), "utf8")).toBe(`${ARCHIVE_HEAD}${old}`);
+	});
+
+	test("the trailing ops log survives rotation of the unjudged last entry, which is not archived as settled", () => {
+		const unjudged = entry("20261001-01", undefined, 300);
+		const ops = "## 방법\n- 메모: 본문\n\n## 운영 로그\n- 판정: 효과 2026-12-01\n";
+		writeFileSync(path, `${HEAD}${unjudged}${ops}`);
+		// 2026-12-10: 9 days after the ops log's verdict date, so the old code archives the entry as settled.
+		const res = rotate({ archiveSettled: true, now: Date.UTC(2026, 11, 10, 3, 0, 0) }, 400);
+		expect(res).toMatchObject({ status: "rotated", moved: 1 });
+		expect(readFileSync(path, "utf8")).toBe(`${HEAD}${ops}`);
+		expect(readFileSync(archive, "utf8")).toBe(`${ARCHIVE_HEAD}${unjudged.replace("\n", " (판정 없음)\n")}`);
+		expect(readFileSync(archive, "utf8")).not.toContain("## 운영 로그");
 	});
 });
 
