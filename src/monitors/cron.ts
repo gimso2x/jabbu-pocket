@@ -179,7 +179,12 @@ export function nextFire(cron: CronSchedule, timezone: string, afterMs: number):
 		} else if (!cron.hours.has(w.hour)) {
 			t += (60 - w.minute) * MINUTE_MS;
 		} else if (!cron.minutes.has(w.minute)) {
-			t += MINUTE_MS;
+			// Jump to this hour's next listed minute, or to the hour's end. A clock change inside the hour that is not
+			// a whole hour (a 30-minute shift) breaks the minute count: there the walk goes minute by minute.
+			let step = 1;
+			while (w.minute + step < 60 && !cron.minutes.has(w.minute + step)) step += 1;
+			const uniform = step === 1 || wallClock(t + step * MINUTE_MS, timezone).minute === (w.minute + step) % 60;
+			t += (uniform ? step : 1) * MINUTE_MS;
 		} else {
 			return t;
 		}

@@ -46,11 +46,16 @@ function wall(ms: number, tz: string): Wall {
 
 const pad = (n: number, width = 2): string => String(n).padStart(width, "0");
 
-/** The zone's UTC offset at `ms`, in whole minutes (Seoul → 540, New York in winter → -300). */
-function offsetMinutes(ms: number, tz: string): number {
-	const w = wall(ms, tz);
+/** The zone's UTC offset at `ms`, in whole minutes (Seoul → 540, New York in winter → -300); `w` is `wall(ms, tz)`. */
+function offsetMinutes(ms: number, w: Wall): number {
 	const shown = Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute, w.second);
 	return Math.round((shown - Math.floor(ms / 1000) * 1000) / 60_000);
+}
+
+/** `+05:30` / `-05:00` of an offset in whole minutes. */
+function offsetText(minutes: number): string {
+	const abs = Math.abs(minutes);
+	return `${minutes < 0 ? "-" : "+"}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
 }
 
 /** True when `tz` is an IANA zone this runtime knows (`Mars/Base` → false). */
@@ -70,15 +75,14 @@ export function hostTimezone(): string {
 
 /** `+05:30` / `-05:00`: the zone's offset at `ms`. */
 export function offsetLabel(ms: number, tz: string): string {
-	const minutes = offsetMinutes(ms, tz);
-	const abs = Math.abs(minutes);
-	return `${minutes < 0 ? "-" : "+"}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+	return offsetText(offsetMinutes(ms, wall(ms, tz)));
 }
 
 /** `2026-10-26T02:04:05-04:00`: second-precision ISO of `ms` with the zone's offset. */
 export function localIso(ms: number, tz: string): string {
+	// One Intl pass serves both the wall clock and the offset.
 	const w = wall(ms, tz);
-	return `${pad(w.year, 4)}-${pad(w.month)}-${pad(w.day)}T${pad(w.hour)}:${pad(w.minute)}:${pad(w.second)}${offsetLabel(ms, tz)}`;
+	return `${pad(w.year, 4)}-${pad(w.month)}-${pad(w.day)}T${pad(w.hour)}:${pad(w.minute)}:${pad(w.second)}${offsetText(offsetMinutes(ms, w))}`;
 }
 
 /** `YYYYMMDD` of the calendar day `ms` falls on in the zone. */
