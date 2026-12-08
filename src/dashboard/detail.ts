@@ -252,11 +252,11 @@ export function renderFlowChain(chain: FlowChainInfo, focus: string, panel: bool
 			)}</b>${took === "" ? "" : `<span>${esc(took)}</span>`}</p>${group.tasks.map(box).join("")}</div>`;
 		})
 		.join("");
-	// A TASK waiting for the owner's review: its Outcome card is in the request thread, one click away.
+	// Link the request thread on Discord whenever available; highlight as primary button when waiting for review.
 	const review =
-		chain.discordHref !== "" && chain.tasks.some((step) => step.status === "review")
-			? `<p class="flow-review"><a class="button" href="${esc(chain.discordHref)}" target="_blank" rel="noopener noreferrer">디스코드에서 보기</a></p>`
-			: "";
+		chain.discordHref === ""
+			? ""
+			: `<p class="flow-review"><a class="${chain.tasks.some((step) => step.status === "review") ? "button" : "button is-ghost is-sm"}" href="${esc(chain.discordHref)}" target="_blank" rel="noopener noreferrer">디스코드에서 보기</a></p>`;
 	const body = `<p class="flow-now"><b>지금</b> ${esc(chain.now)}</p>${review}<div class="flow-row">${requestBox}${groups}</div>`;
 	return panel
 		? `<section class="detail-flow" aria-label="흐름"><h3 class="h3">흐름 <small>${chain.done}/${chain.total} 끝남</small></h3>${body}</section>`
@@ -581,9 +581,9 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 					"요청",
 					chain.originKey === ""
 						? esc(chain.title)
-						: `<a href="?view=turns&amp;item=${esc(encodeURIComponent(chain.originKey))}">${esc(chain.title)}</a>`,
+						: `<a href="?view=turns&amp;item=${esc(encodeURIComponent(chain.originKey))}" data-conversation="${esc(chain.originKey)}">${esc(chain.title)}</a>`,
 				],
-			])}${
+			])}${chain.discordHref !== "" || chain.originKey !== "" ? `<div class="detail-actions">${chain.discordHref === "" ? "" : `<a class="button" href="${esc(chain.discordHref)}" target="_blank" rel="noopener noreferrer">디스코드에서 보기</a>`}${chain.originKey === "" ? "" : `<a class="button is-ghost" href="?view=turns&amp;item=${esc(encodeURIComponent(chain.originKey))}" data-conversation="${esc(chain.originKey)}">대화 보기</a>`}</div>` : ""}${
 				// An open TASK on this machine: its herdr worker's session (a remote one is watched on its host).
 				step.host === "local" && !step.taskId.includes(":") && step.status !== "done" && step.status !== "cancelled"
 					? terminal([["lanes", "watch", step.taskId]])

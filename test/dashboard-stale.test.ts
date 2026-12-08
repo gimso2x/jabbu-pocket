@@ -170,9 +170,9 @@ describe("방치 herdr 패널 필터", () => {
 		expect(none).toContain('aria-pressed="true">방치 <b>2</b>');
 
 		const list = renderDashboardMain(SNAP, MIXED, NOW, { view: "list", stale: true });
-		expect(rowsOf(list).sort()).toEqual(["s1", "s2"]);
+		expect(litOf(list).sort()).toEqual(["s1", "s2"]);
 		expect(list).toContain('aria-pressed="true">방치 <b>2</b>');
-		expect(rowsOf(renderDashboardMain(SNAP, MIXED, NOW, { view: "list", stale: true, q: "pane s2" }))).toEqual(["s2"]);
+		expect(litOf(renderDashboardMain(SNAP, MIXED, NOW, { view: "list", stale: true, q: "pane s2" }))).toEqual(["s2"]);
 		const listNone = renderDashboardMain(SNAP, MIXED, NOW, { view: "list", stale: true, q: "pane n3" });
 		expect(listNone).toContain("검색어와 방치 필터를 모두 만족하는 항목이 없어요");
 		// Other views ignore the flag.

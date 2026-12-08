@@ -2,7 +2,9 @@
 // Discord's limits (5 per row, 80-char labels, 100-char custom ids), and `buttons: []` clears them.
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { ActionButton } from "../src/channel/port";
+import type { ButtonValueLedger } from "../src/discord/button-values";
 import { DiscordChannel } from "../src/discord/channel";
+import { DiscordCallError, type EditMessageArgs } from "../src/discord/transport";
 import { approvalActionId, choiceActionId } from "../src/safety/approval";
 import { taskMergeActionId, taskRecommendActionId } from "../src/tasks/notify";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
@@ -21,6 +23,17 @@ const button = (n: number, style?: ActionButton["style"]): ActionButton => ({
 	label: `버튼 ${n}`,
 	...(style === undefined ? {} : { style }),
 });
+
+/** An in-memory ledger standing in for the store's key-value table. */
+const memoryLedger = (): ButtonValueLedger => {
+	const values = new Map<string, string>();
+	return {
+		getCursor: (key) => values.get(key),
+		setCursor: (key, value) => values.set(key, value),
+		deleteCursor: (key) => values.delete(key),
+		listCursorKeys: (prefix) => [...values.keys()].filter((key) => key.startsWith(prefix)),
+	};
+};
 
 beforeEach(() => {
 	transport = new FakeDiscordTransport();
@@ -101,5 +114,57 @@ describe("buttons as components", () => {
 			];
 			for (const actionId of ids) expect(actionId.length).toBeLessThanOrEqual(100);
 		}
+	});
+});
+
+describe("button values across an edit", () => {
+	beforeEach(() => {
+		port.useButtonValues(memoryLedger());
+	});
+
+	test("an edit stores its new button values before editMessage resolves", async () => {
+		let seenWhileEditing: string | undefined;
+		class ObservingTransport extends FakeDiscordTransport {
+			override async editMessage(args: EditMessageArgs): Promise<void> {
+				seenWhileEditing = port.buttonValue(args.messageId, "jabbu:test:2");
+				await super.editMessage(args);
+			}
+		}
+		transport = new ObservingTransport();
+		transport.setChannel({ id: DM, type: 1 });
+		port = new DiscordChannel(transport, { ownerUserId: OWNER });
+		port.useButtonValues(memoryLedger());
+		const ref = await port.post({ conversationId: DM }, { text: "카드", buttons: [button(1)] });
+		const redraw = { text: "결정", buttons: [{ ...button(2), value: "새 값" }] };
+		await port.edit(ref, redraw);
+		expect(seenWhileEditing).toBe("새 값");
+		expect(calls("editMessage")).toHaveLength(1);
+	});
+
+	test("a definitive edit failure rejects and restores the previous values", async () => {
+		const ref = await port.post(
+			{ conversationId: DM },
+			{ text: "카드", buttons: [{ actionId: "jabbu:test:1", label: "버튼 1", value: "이전 값" }] },
+		);
+		const fail = new DiscordCallError("definitive", "discord_http_404:10003", 404);
+		transport.failNext.editMessage = [fail];
+		const redo = { text: "다시", buttons: [{ ...button(2), value: "새 값" }] };
+		await expect(port.edit(ref, redo)).rejects.toThrow("discord_http_404");
+		expect(port.buttonValue(ref.messageId, "jabbu:test:1")).toBe("이전 값");
+		expect(port.buttonValue(ref.messageId, "jabbu:test:2")).toBeUndefined();
+	});
+
+	test("an ambiguous edit failure rejects and keeps the new values", async () => {
+		const ref = await port.post(
+			{ conversationId: DM },
+			{ text: "카드", buttons: [{ actionId: "jabbu:test:1", label: "버튼 1", value: "이전 값" }] },
+		);
+		const cause = new Error("네트워크");
+		const fail = new DiscordCallError("ambiguous", "edit lost", undefined, undefined, cause);
+		transport.failNext.editMessage = [fail];
+		const redo = { text: "다시", buttons: [{ ...button(2), value: "새 값" }] };
+		await expect(port.edit(ref, redo)).rejects.toThrow("edit lost");
+		expect(port.buttonValue(ref.messageId, "jabbu:test:2")).toBe("새 값");
+		expect(port.buttonValue(ref.messageId, "jabbu:test:1")).toBeUndefined();
 	});
 });

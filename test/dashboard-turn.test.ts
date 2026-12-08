@@ -234,8 +234,7 @@ describe("the inbox draws turnOf only", () => {
 			const sumOf = (html: string): string => /<p class="badges group-sum">[\s\S]*?<\/p>/.exec(html)?.[0] ?? "";
 			expect(sumOf(inbox)).not.toBe("");
 			expect(sumOf(list)).toBe(sumOf(inbox));
-			const listGroups = (group: string): string[] =>
-				[...list.matchAll(new RegExp(`<tr data-row="([^"]+)"[^>]*class="is-${group}[ "]`, "g"))].map((m) => m[1] ?? "");
+			const listGroups = (group: string): string[] => groupIds(list, group);
 			for (const group of ["mine", "working", "read", "done"]) {
 				const rows = groupIds(inbox, group);
 				expect([group, listGroups(group).sort()]).toEqual([group, rows.slice().sort()]);

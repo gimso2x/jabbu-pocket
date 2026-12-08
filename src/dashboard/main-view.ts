@@ -4,6 +4,7 @@ import type { BoardPanel } from "./board";
 import { discordThreadHref, renderFlowChain } from "./detail";
 import { byAttention, type InboxEntry, inboxEntries, isStale } from "./inbox";
 import { costCardBody, renderLimitsPop } from "./load-view";
+import { isMonitorTroubled, monitorHealthBadges } from "./monitor-model";
 import {
 	effectiveLaneColumn,
 	laneLandBadge,
@@ -20,7 +21,7 @@ import type { DashboardSnapshot } from "./snapshot";
 import type { MonitorInfo } from "./snapshot-monitors";
 import { APPROVAL_OUTCOMES, alertText, esc, GATE_LIMITS, gateText, MONITOR_STAGES, monitorTook } from "./text";
 import { type Turn, type TurnGroup, turnOf } from "./turn";
-import { renderFlowCards, renderNavExtras, renderStatusPop, renderSysStrip, renderViewTools } from "./ux-renderers";
+import { renderFlowCards, renderNavExtras, renderStatusPop, renderSysStrip } from "./ux-renderers";
 
 /** What the page is showing besides the data: the chosen view, the search text, the list order, the open entry and theme. */
 export interface DashboardUi {
@@ -171,9 +172,9 @@ export function renderDashboardMain(
 		["alerts", "알림"],
 		["system", "시스템"],
 	];
-	const asked = ui.view ?? "inbox";
-	const view = asked === "list" || VIEWS.some(([id]) => id === asked) ? asked : "inbox";
-	const viewLabel = view === "list" ? "목록" : (VIEWS.find(([id]) => id === view)?.[1] ?? "인박스");
+	const asked = ui.view === "list" ? "inbox" : (ui.view ?? "inbox");
+	const view = VIEWS.some(([id]) => id === asked) ? asked : "inbox";
+	const viewLabel = VIEWS.find(([id]) => id === view)?.[1] ?? "인박스";
 	const q = (ui.q ?? "").trim().toLowerCase();
 	const hit = (...texts: unknown[]): boolean =>
 		q === "" || texts.some((text) => `${text ?? ""}`.toLowerCase().includes(q));
@@ -206,7 +207,7 @@ export function renderDashboardMain(
 		RANK[groupOf(a)] - RANK[groupOf(b)] || (groupOf(a) === "mine" ? byAttention(a, b) : b.since - a.since);
 	// The 방치 filter lives on the inbox and list only; its chip counts before the search. Filter and search dim the
 	// rows they leave out instead of dropping them, so nothing moves under the pointer and every count stays whole.
-	const staleOn = ui.stale === true && (view === "inbox" || view === "list");
+	const staleOn = ui.stale === true && view === "inbox";
 	const staleCount = entries.filter((entry) => isStale(entry, clock)).length;
 	const hitOf = (entry: Entry): boolean =>
 		(!staleOn || isStale(entry, clock)) &&
@@ -334,11 +335,7 @@ export function renderDashboardMain(
 			count === undefined ? "" : `<span class="count-chip">${esc(count)}</span>`
 		}${extra}${clearBtn}</div>`;
 
-	const hasLayout = view === "inbox" || view === "list" || view === "turns";
-	const layout = view === "list" || (view === "turns" && ui.layout === "list") ? "list" : "board";
-	const [boardHref, listHref] =
-		view === "turns" ? ["?view=turns", "?view=turns&amp;layout=list"] : ["./", "?view=list"];
-	const viewTools = renderViewTools(hasLayout, boardHref, listHref, layout);
+	const viewTools = "";
 	/** The four group counts, the same line on the inbox and the list. */
 	const groupSum = `<p class="badges group-sum">${GROUPS.map(
 		([id, label]) =>
@@ -404,63 +401,6 @@ export function renderDashboardMain(
 		const top = `${head("에이전트 인박스", undefined, `<span class="view-sum">확인 필요 <b>${attention.length}</b></span>${staleHead}${machines}${viewTools}`)}${banners.join("")}${nextLine()}`;
 		const bodyInner = `${hits === 0 ? nothing : ""}${idleInbox ? pulse : groupSum}${activeBlock}<div class="groups${idleInbox ? " is-idle-inbox" : ""}">${columns}</div>${quotaBlock}${agents}`;
 		return `${top}${rail === "" ? bodyInner : `<div class="dash-home has-rail"><div class="dash-main">${bodyInner}</div>${rail}</div>`}`;
-	};
-
-	const SORTS: Array<[string, string]> = [
-		["state", "상태"],
-		["title", "제목"],
-		["machine", "머신"],
-		["task", "TASK"],
-		["ac", "AC"],
-		["age", "경과"],
-	];
-	const listView = (): string => {
-		const key = SORTS.some(([id]) => id === ui.sort) ? (ui.sort as string) : "state";
-		const flip = ui.desc === true ? -1 : 1;
-		const ratio = (entry: Entry): number =>
-			entry.task === undefined || entry.task.acTotal === 0 ? -1 : (entry.task.acChecked ?? 0) / entry.task.acTotal;
-		const value = (entry: Entry): string | number =>
-			key === "title"
-				? entry.title
-				: key === "machine"
-					? entry.machine
-					: key === "task"
-						? entry.taskId
-						: key === "ac"
-							? ratio(entry)
-							: key === "age"
-								? clock - entry.since
-								: RANK[groupOf(entry)];
-		const rows = entries.slice().sort((a, b) => {
-			const x = value(a);
-			const y = value(b);
-			const order = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "ko");
-			return order === 0 ? byDefault(a, b) : order * flip;
-		});
-		const heads = SORTS.map(([id, label]) => {
-			const active = id === key;
-			const sort = active ? (flip === 1 ? "ascending" : "descending") : "none";
-			return `<th scope="col" aria-sort="${sort}"><button type="button" data-sort="${id}">${esc(label)}${
-				active ? `<span aria-hidden="true"> ${flip === 1 ? "↑" : "↓"}</span>` : ""
-			}</button></th>`;
-		}).join("");
-		const body = rows
-			.map(
-				(entry) =>
-					`<tr data-row="${esc(entry.id)}" data-state="${esc(stateKeyOf(entry))}" class="is-${groupOf(entry)}${
-						isSel(entry.id) ? " is-selected" : ""
-					}${hitOf(entry) ? "" : " is-dim"}"><td>${markOf(entry)}${wordOf(entry)}</td><td class="list-title">${unreadDot(entry.id)}<a ${linkOf(entry)}${isSel(entry.id) ? ' aria-current="true"' : ""}>${esc(
-						entry.title,
-					)}</a></td><td>${esc(entry.machine)}</td><td class="mono">${esc(entry.taskId || "-")}</td><td class="num">${
-						entry.task === undefined ? "-" : esc(`${entry.task.acChecked ?? "-"}/${entry.task.acTotal}`)
-					}</td><td class="num">${ago(entry.since)}</td></tr>`,
-			)
-			.join("");
-		return `${head("에이전트 목록", rows.length, `${staleHead}${viewTools}`)}${banners.join("")}${
-			rows.length === 0
-				? '<div class="empty-box"><p class="note">보여 줄 에이전트나 TASK가 없어요.</p><p class="note-sub">새로운 작업이 시작되면 목록에 표시됩니다.</p></div>'
-				: `${hits === 0 ? nothing : ""}${groupSum}<table class="list"><thead><tr>${heads}</tr></thead><tbody>${body}</tbody></table>`
-		}`;
 	};
 
 	// 겹침: a badge whose hover lists the path and the other sessions; agy sessions are not checked (card hover says so).
@@ -654,7 +594,6 @@ export function renderDashboardMain(
 				["none", "예정 없음"],
 			];
 			const stageOf = (stage: string): [string, string] => MONITOR_STAGES[stage] ?? [stage || "?", ""];
-			/** One of the 7 run dots, never by colour alone: its time and result are its label. */
 			const dot = (event: MonitorInfo["recent"][number] | undefined): string => {
 				if (event === undefined)
 					return '<span class="mon-dot is-empty" role="img" title="기록 없음" aria-label="기록 없음"></span>';
@@ -688,14 +627,7 @@ export function renderDashboardMain(
 						.map((text) => `<span class="mon-chip">${esc(text)}</span>`)
 						.join("") +
 					(monitor.stats.failed > 0 ? `<span class="mon-chip is-danger">최근 실패 ${monitor.stats.failed}</span>` : "");
-				const health = [
-					...(monitor.running ? [badge("실행 중", "is-info")] : []),
-					...(monitor.failStreak > 0
-						? [badge(monitor.failStreak > 1 ? `연속 실패 ${monitor.failStreak}회` : "최근 실패", "is-danger")]
-						: []),
-					...(monitor.openIncidents > 0 ? [badge(`사건 ${monitor.openIncidents}`, "is-danger")] : []),
-				];
-				// Oldest on the left, empty slots before the first event.
+				const health = monitorHealthBadges(monitor, badge);
 				const dots = [
 					...Array.from({ length: Math.max(0, 7 - monitor.recent.length) }, () => dot(undefined)),
 					...monitor.recent.map(dot),
@@ -725,7 +657,6 @@ export function renderDashboardMain(
 					...monitor.files.map((file) => file.name),
 				),
 			);
-			// The whole list in one line: what is still due today and how the last runs ended.
 			const sum = (pick: (monitor: MonitorInfo) => number): number =>
 				monitors.items.reduce((total, monitor) => total + pick(monitor), 0);
 			const failedRuns = sum((monitor) => monitor.stats.failed);
@@ -999,9 +930,7 @@ export function renderDashboardMain(
 
 		const peerMonitors = s.monitors.ok ? s.monitors.items.filter((monitor) => monitor.install !== undefined).length : 0;
 		const monitorCount = d.ok ? d.monitors.count : s.monitors.ok ? s.monitors.items.length - peerMonitors : 0;
-		const troubled = s.monitors.ok
-			? s.monitors.items.filter((monitor) => monitor.openIncidents > 0 || monitor.failStreak > 0).length
-			: 0;
+		const troubled = s.monitors.ok ? s.monitors.items.filter(isMonitorTroubled).length : 0;
 		const herdr = s.herdr;
 		const hosts = herdr.ok ? herdr.hosts.filter((host) => host.ok || host.error !== "herdr is not configured") : [];
 		const sysMach = live === undefined ? undefined : renderSystemMachines(live.machines, openTaskHosts, badge);
@@ -1031,7 +960,7 @@ export function renderDashboardMain(
 			facts([
 				[
 					"모니터",
-					`${monitorCount}개${peerMonitors > 0 ? `(+다른 봇 ${peerMonitors})` : ""}${troubled > 0 ? ` · 사건 ${troubled}` : ""}`,
+					`${monitorCount}개${peerMonitors > 0 ? `(+다른 봇 ${peerMonitors})` : ""}${troubled > 0 ? ` · 사건 ${troubled}` : ""} <a class="sys-link" href="?view=monitors" data-view="monitors">상세 보기 →</a>`,
 				],
 				["herdr 머신", machines],
 			]),
@@ -1108,13 +1037,7 @@ export function renderDashboardMain(
 		],
 		lanes: [count(s.lanes), !s.lanes.ok],
 		approvals: [count(s.approvals), warnOf(s.approvals, count(s.approvals) > 0)],
-		monitors: [
-			count(s.monitors),
-			warnOf(
-				s.monitors,
-				s.monitors.ok && s.monitors.items.some((monitor) => monitor.openIncidents > 0 || monitor.failStreak > 0),
-			),
-		],
+		monitors: [count(s.monitors), warnOf(s.monitors, s.monitors.ok && s.monitors.items.some(isMonitorTroubled))],
 		// Only open alerts count; closed-gate records stay in the tab's list without a number on the tab.
 		alerts: [openAlerts, openAlerts > 0 || !s.alerts.ok],
 		system: [
@@ -1124,7 +1047,7 @@ export function renderDashboardMain(
 	};
 	const navItem = ([id, label]: [string, string]): string => {
 		const [n, warn] = NAV[id] ?? [0, false];
-		const current = id === view || (id === "inbox" && view === "list");
+		const current = id === view;
 		return `<a class="nav-item" href="${id === "inbox" ? "./" : `?view=${id}`}" data-view="${id}"${
 			current ? ' aria-current="page"' : ""
 		}><span>${esc(label)}</span>${
@@ -1132,16 +1055,16 @@ export function renderDashboardMain(
 		}${navIcon(id)}</a>`;
 	};
 	const primary = new Set(["inbox", "turns", "flow", "approvals"]);
-	const hideLanes = s.lanes.ok && s.lanes.items.length === 0 && view !== "lanes";
+	const hideLanes = view !== "lanes";
+	const hideMonitors = view !== "monitors" && !(s.monitors.ok && s.monitors.items.some(isMonitorTroubled));
+	const hideNav = (id: string): boolean => (hideLanes && id === "lanes") || (hideMonitors && id === "monitors");
 	const navOf = (want: boolean) =>
-		VIEWS.filter(([id]) => primary.has(id) === want && !(hideLanes && id === "lanes"))
+		VIEWS.filter(([id]) => primary.has(id) === want && !hideNav(id))
 			.map(navItem)
 			.join("");
 	const nav = navOf(true);
 	const secondaryNav = navOf(false);
-	const moreWarn = ["lanes", "monitors", "alerts", "system"].some(
-		(id) => !(hideLanes && id === "lanes") && NAV[id]?.[1],
-	);
+	const moreWarn = ["lanes", "monitors", "alerts", "system"].some((id) => !hideNav(id) && NAV[id]?.[1]);
 	const statusPop = renderStatusPop(d, board !== undefined && !board.ok, chips.join(""));
 	// The test chip: hidden with nothing running or queued; the queue opens on click.
 	const heavy = s.heavyRun;
@@ -1158,7 +1081,7 @@ export function renderDashboardMain(
 	const topbar = `<header class="topbar"><nav class="crumbs" aria-label="위치"><span>jabbu</span><span aria-hidden="true">/</span><span aria-current="page">${esc(
 		viewLabel,
 	)}</span></nav>${statusPop}${heavyChip}${renderLimitsPop(s.usageLimits, clock, roll)}<div class="top-tools"><button type="button" class="cmd-trigger" data-cmd-open aria-label="명령 ⌘K 팔레트 열기"><span>명령</span><kbd>⌘K</kbd></button></div></header>`;
-	const content = view === "inbox" ? inboxView() : view === "list" ? listView() : sectionView();
+	const content = view === "inbox" ? inboxView() : sectionView();
 	return `${topbar}<nav class="sidenav" aria-label="보기">${nav}${renderNavExtras(view, moreWarn, theme, secondaryNav)}</nav><main class="view" id="view" aria-label="${esc(
 		viewLabel,
 	)}" tabindex="-1">${content}</main>`;

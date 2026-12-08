@@ -1,3 +1,4 @@
+import { type GatewayLifecycleEvent, preflightApplication } from "./app-check";
 import { downloadDiscordAttachment } from "./attachments";
 import type { CreateForumPostArgs } from "./forum-tags";
 import { DiscordGateway } from "./gateway";
@@ -21,12 +22,6 @@ import {
 	type StartThreadArgs,
 	type UploadFileArgs,
 } from "./transport";
-
-/** Gateway lifecycle event surfaced to the daemon's structured log; `detail` is body-less (never the token). */
-export interface GatewayLifecycleEvent {
-	type: "connected" | "reconnecting" | "error" | "display_name_failed";
-	detail?: string;
-}
 
 export interface DiscordSocketTransportOptions {
 	/** REST base (tests point it at a local server); the gateway URL comes from its `GET /gateway/bot`. */
@@ -87,6 +82,7 @@ export class DiscordSocketTransport implements DiscordTransport {
 		this.#gateway = gateway;
 		let ids: { botUserId: string; applicationId: string };
 		try {
+			await preflightApplication(this.#rest, this.#options, handlers);
 			ids = await gateway.start();
 		} catch (err) {
 			// Failed start leaves no stale gateway so a later start() creates a fresh one.

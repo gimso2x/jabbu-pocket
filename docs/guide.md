@@ -690,11 +690,14 @@ bun src/main.ts monitors apply --dir <디렉터리> [--prune] [--dry-run]  # 내
   - `once: true`: 첫 발사 뒤 모니터가 꺼집니다(일회성 "…되면 알려줘"용).
   - `suppressUnchanged: true`: 성립한 실행의 stdout이 직전과 sha256까지 같으면 에이전트를 깨우지 않고 `no_change:<해시8>` 스킵으로 기록합니다. 해시는 에이전트 호출 전에 저장되므로 omp가 실패해도 같은 변경을 무한히 다시 알리지 않습니다. 다만 재무장 뒤(미성립 뒤 다시 성립)의 반복은 같은 stdout이어도 다시 발사합니다.
   - **wake gate**: stdout 마지막 줄이 정확히 `{"wakeAgent": false}`면 에이전트 실행과 전달을 모두 건너뜁니다(`wake_gate` 스킵).
-- `fswatch`: `{"kind":"fswatch","root":"<절대 경로>","debounceMs":10000}`. 디렉터리 하나를 재귀로 감시하다가 `debounceMs`(정수 1000~300000, 기본 10000) 동안 조용해지면 한 번 발사합니다. `update`에서 `root`·`debounceMs`를 생략하면 이어받습니다. CLI(`monitors add|update`)로만 만들 수 있고 채팅 도구 `jabbu_monitor_add`는 `fswatch`를 거부합니다. `monitors export`는 `fswatch` 모니터를 경고하고 건너뜁니다.
+- `fswatch`: `{"kind":"fswatch","root":"<절대 경로>","debounceMs":10000}`. 디렉터리 하나를 재귀로 감시하다가 `debounceMs`(정수 1000~300000, 기본 10000) 동안 조용해지면 한 번 발사합니다. `update`에서 `root`·`debounceMs`를 생략하면 이어받습니다. CLI(`monitors add|update`)로만 만들 수 있고 채팅 도구 `jabbu_monitor_add`는 `fswatch`를 거부합니다.
   - **경로 제한**: `root`는 존재하는 디렉터리이고 심볼릭 링크를 푼 실제 경로가 사용자 홈 아래여야 합니다(홈 자체는 안 됨). 봇 `secrets`·`~/.ssh` 같은 보호 경로와 `hostTools.extraForbiddenPaths` 안은 거부하고, 봇 홈 아래라면 `workspaceDir` 안일 때만 허용합니다. 등록할 때와 감시를 (재)시작할 때마다 검사합니다. `.git`·`node_modules` 아래 변경은 무시합니다.
+  - **이식성(`@WORKSPACE@`)**: `monitors export`는 `workspaceDir` 아래의 `root`를 `@WORKSPACE@`로만 치환해 내보냅니다(`@SCRIPTS@`는 쓰지 않으며, `--with-files`도 감시 디렉터리는 복사하지 않습니다). `workspaceDir` 밖이면 경고와 함께 절대 경로를 그대로 둡니다. `monitors apply`는 `@WORKSPACE@`를 대상 홈의 `workspaceDir`로 복원한 뒤 `WatchGuard`로 검증하므로, 대상 디렉터리가 `apply` 전에 미리 존재해야 합니다.
+  - **현황판 표시**: 모니터 목록에서 전체 경로 대신 마지막 디렉터리 이름과 조용함 기준 시간(`파일 감시 · <dir> · 조용하면 <n초|n분>`)을 보여 줍니다. 감시·점검 오류(`lastCheckError`)가 있으면 절대 경로를 `<path>`로 가린 배지(`점검 오류` / `점검 오류 ×N`)와 상단 이상 카운트에 표시합니다.
+  - **재시작 mtime 복원**: 데몬이 재시작해 감시를 처음 열 때 비동기 mtime 스캔으로 `Math.floor(mtimeMs) > max(cursorAt, 마지막 슬롯 시각)`인 파일·하위 디렉터리를 배치에 복원합니다. 심볼릭 링크·`.git`·`node_modules`·보호 경로는 건너뛰며, 방문 항목이 `WATCH_RESTORE_MAX_ENTRIES`(20,000건)를 넘으면 중단하고 복원된 항목이 있을 때만 payload 끝에 상한 표시를 붙입니다. 한계: `root` 바로 아래 파일 삭제는 mtime만으로 감지하지 못하고, 스캔 상한(20,000건)을 넘긴 항목은 복원되지 않습니다.
   - **payload**: 바뀐 상대 경로를 줄마다 하나(제어문자는 이스케이프), 최대 50줄이고 넘으면 `… and N more`입니다. 실제 지연은 `debounceMs` + 데몬 점검 주기 최대 15초입니다. 계속 바뀌어도 첫 변경 10분 뒤에는 모인 것으로 발사합니다.
   - **상한**: 모니터마다 한 시간에 최대 6번 발사하고 넘친 변경은 버리지 않고 한 번 더 합쳐 뒤에 발사합니다. 감시는 데몬 전체에서 8개, root 하나당 디렉터리 4000개까지입니다.
-  - **주의**: 지시(`instruction`)가 감시 중인 디렉터리에 쓰면 그 변경이 다시 발사를 부르는 되먹임이 됩니다. 판단이 필요 없으면 `deliver: "verbatim"`으로 경로 목록만 올리세요. 1차 한계: 모아 둔 변경과 데몬이 꺼진 동안의 변경은 재시작하면 사라집니다.
+  - **주의**: 지시(`instruction`)가 감시 중인 디렉터리에 쓰면 그 변경이 다시 발사를 부르는 되먹임이 됩니다. 판단이 필요 없으면 `deliver: "verbatim"`으로 경로 목록만 올리세요.
 
 ### 옵션
 
