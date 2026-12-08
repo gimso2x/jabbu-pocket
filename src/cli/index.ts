@@ -103,6 +103,8 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return (await import("./deliveries")).deliveriesCommand(rest, homeDir);
 			case "apply":
 				return await (await import("./apply")).applyCommand(rest, homeDir, env);
+			case "update":
+				return await (await import("./update")).updateCommand(rest, homeDir, env);
 			case "omp":
 				return await (await import("./omp")).ompCommand(rest, homeDir, env);
 			case "pr-intake":

@@ -195,8 +195,8 @@ class SteerFailingDriver extends FakeOmpDriver {
 			off();
 		};
 	}
-	crashWith(code: number | null, stderr: string): void {
-		for (const listener of [...this.#exits]) listener({ code, expected: false, stderr });
+	crashWith(code: number | null, stderr: string, extra: Partial<OmpExitInfo> = {}): void {
+		for (const listener of [...this.#exits]) listener({ code, expected: false, stderr, ...extra });
 	}
 	override async availableModels(): Promise<string[]> {
 		return this.stale
@@ -4757,6 +4757,39 @@ describe("mailbox: turn failure kinds and turn_failed logs", () => {
 		expect(logLine).toBeDefined();
 		expect(logLine).toContain("kind=provider_limit");
 		expect(logLine).toContain("omp_exited code=1");
+	});
+
+	test("silent omp exit logs signal/uptime/stdoutLast/session, classifies omp_silent_exit, and keeps the path out of the owner notice", async () => {
+		const sessionFile = join(dir, "silent", "session.jsonl");
+		driverOptions = { holdTurns: true, sessionFile };
+		const mailbox = router.mailbox(ORIGIN);
+		await router.route(msg("crash test"));
+		const driver = drivers.at(-1) as SteerFailingDriver;
+		driver.crashWith(1, "", { signal: null, uptimeMs: 42_000, stdoutLast: '{"type":"agent_end"}' });
+		await mailbox.sweepIdle();
+
+		const exitLine = logLines.find((line) => line.includes("event=omp_exit"));
+		expect(exitLine).toBeDefined();
+		expect(exitLine).toContain("signal=null");
+		expect(exitLine).toContain("uptimeMs=42000");
+		expect(exitLine).toContain("stdoutLast=");
+		expect(exitLine).toContain("agent_end");
+		expect(exitLine).toContain(sessionFile);
+
+		const failedLine = logLines.find((line) => line.includes("event=turn_failed"));
+		expect(failedLine).toBeDefined();
+		expect(failedLine).toContain("kind=omp_silent_exit");
+		const reason = /reason="([^"]*)"/.exec(failedLine ?? "")?.[1] ?? "";
+		expect(reason).toContain("no stderr");
+		expect(reason.endsWith(": ")).toBe(false);
+
+		const bodies = store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body);
+		expect(bodies).toHaveLength(1);
+		expect(bodies[0]).toStartWith("[turn failed] omp_exited code=1");
+		expect(bodies[0]).not.toContain(sessionFile);
+		expect(bodies[0]).not.toContain(dir);
+		expect(bodies[0]).not.toContain("/home/");
+		expect(bodies[0]).not.toContain(tmpdir());
 	});
 
 	test("omp exit with long stderr logs its head and tail with a truncation marker", async () => {

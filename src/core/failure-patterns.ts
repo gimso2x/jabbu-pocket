@@ -19,6 +19,28 @@ const SHORT_WINDOW_RATE_LIMIT =
 
 const THROTTLED = /throttl/i;
 
+/**
+ * A turn's failure reason when its omp child died on its own: `<codeReason>: <stderr>`, or without stderr what is
+ * known instead of a blank (`omp_exited code=1: no stderr, uptime 42s`; `… by SIGKILL: no stderr` when signalled).
+ */
+export function exitReason(
+	codeReason: string,
+	exit: { stderr: string; signal?: string | null; uptimeMs?: number },
+): string {
+	const stderr = exit.stderr.trim();
+	if (stderr !== "") return `${codeReason}: ${stderr}`;
+	const by = exit.signal ? ` by ${exit.signal}` : "";
+	const uptime = exit.uptimeMs === undefined ? "" : `, uptime ${Math.round(exit.uptimeMs / 1000)}s`;
+	return `${codeReason}${by}: no stderr${uptime}`;
+}
+
+/**
+ * omp ended by itself with an exit code and not a word on stderr. The one RPC-mode path in omp 19.4.7 that ends this
+ * way is a failed stdout writer ("RPC output delivery failed", written to omp's own log file only: session dispose,
+ * then exit 1); the session file then ends on `session_exit` reason `dispose`. A signalled end (`by SIG…`) is not it.
+ */
+export const OMP_SILENT_EXIT = /\bomp_exited code=\d+: no stderr\b/;
+
 export const PROMPT_FINGERPRINT_REJECTED = /\bagy prompt rejected\b|prompt fingerprint refused/i;
 
 /** Provider usage/rate limits (429, rate-limit, too many requests, usage limit, quota, billing exhaustion). */

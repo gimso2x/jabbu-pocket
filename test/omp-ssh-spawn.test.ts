@@ -7,7 +7,7 @@ import { laneRemoteTargetOf, makeRemoteLaneTargetFor, type RemoteLaneTarget } fr
 import type { LaneRow } from "../src/lanes/status";
 import { createLogger } from "../src/log";
 import { AgyOmpDriver } from "../src/omp/agy-driver";
-import type { RpcChild, RpcSpawnOptions } from "../src/omp/rpc-client";
+import type { RpcChild, RpcSpawnOptions } from "../src/omp/rpc-child";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import {
 	buildRemoteScript,

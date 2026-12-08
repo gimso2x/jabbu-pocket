@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { profileExportLines, remoteShellQuote } from "../core/remote-shell";
 import type { Logger } from "../log";
-import { type RpcChild, type RpcSpawnOptions, spawnProcessGroup } from "./rpc-client";
+import { type RpcChild, type RpcSpawnOptions, spawnProcessGroup } from "./rpc-child";
 
 /**
  * 원격 ssh-omp 호스트의 작업 레인 omp(`--mode rpc-ui`)를 SSH stdio 파이프로 구동하는 `RpcOmpDriverOptions.spawn`

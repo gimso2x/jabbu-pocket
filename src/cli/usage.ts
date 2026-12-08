@@ -108,6 +108,16 @@ export const DELIVERIES_USAGE = `  deliveries list                held (ambiguou
   deliveries resend <id>         send it again (parts already posted are skipped); the daemon pumps it
 `;
 
+export const UPDATE_USAGE = `  update [--tag <vX.Y.Z>] [--no-restart] [--json] [--detach] [--timeout <min>] [--cut-after <min>] [--merged-at <iso>] [--stamp <YYYYMMDD-HHMMSS>] [--no-code-rollback] [--report-origin <discord/ch/<id>|discord/dm/<id>> --report-thread <message id> [--report-plain]]
+                                 move this checkout to the newest stable release (vX.Y.Z reachable from origin main; --tag picks
+                                 one, a pre-release too) and apply it: git fetch → checks (apply.lock free, no tracked change,
+                                 on main or on a code rollback's detached commit, target not the rolled-back cause, main an
+                                 ancestor of the target) → fast-forward main → install dependencies → a child \`apply\` of the new
+                                 code with the apply flags above. --no-restart stops after the install (no restart). Already on
+                                 the release: nothing changes. Exit: the child apply's code; 3 when a check refuses (nothing
+                                 changed); 1 on a git/tag/install failure; 2 on a usage error. --json: one JSON object on stdout.
+`;
+
 export const APPLY_USAGE = `  apply [--detach] [--stamp <YYYYMMDD-HHMMSS>] [--timeout <min>] [--cut-after <min>] [--merged-at <iso>] [--report-origin <discord/ch/<id>|discord/dm/<id>> --report-thread <message id> [--report-plain]] [--no-code-rollback] [--clear-rollback] [--allow-detached] [--json]
                                  precheck (main, HEAD==main, clean src, bun) → backup + config copy → with config ompProfile,
                                  jabbu-pocket omp sync (a failure stops here) → drain --wait (default 60 min) → systemctl --user
@@ -267,4 +277,4 @@ export const BRIEF_USAGE = `  brief [--since <12h|30m|2d>] [--json]
 `;
 
 export const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${PR_INTAKE_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}${EVAL_USAGE}${BRIEF_USAGE}`;
+${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${PR_INTAKE_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}${EVAL_USAGE}${BRIEF_USAGE}`;

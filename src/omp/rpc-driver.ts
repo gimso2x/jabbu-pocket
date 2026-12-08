@@ -17,13 +17,8 @@ import {
 	type TodoPhase,
 } from "./driver";
 import { buildChildEnv } from "./env";
-import {
-	OmpRpcClient,
-	type PromptResultFrame,
-	type RpcChild,
-	type RpcProtocolError,
-	type RpcSpawnOptions,
-} from "./rpc-client";
+import type { RpcChild, RpcExit, RpcSpawnOptions } from "./rpc-child";
+import { OmpRpcClient, type PromptResultFrame, type RpcProtocolError } from "./rpc-client";
 import { UnsettledTurnCoordinator } from "./rpc-early-reply";
 import { leafIdViaCursor, listen, singleFlight, stateOf, type TurnEnd, toDriverError } from "./rpc-helpers";
 import { applySettlementTextRead } from "./rpc-settle";
@@ -194,11 +189,11 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		this.#tap = tap;
 		this.#active = client;
 		// Not in #unsubscribers: the exit of a child being stopped is still reported (expected: true).
-		client.onExit((code, stderr) => {
+		client.onExit((exit) => {
 			tap.close();
 			if (this.#active !== client) return;
 			this.#unsettled.clear();
-			this.#emitExit(code, stderr);
+			this.#emitExit(exit);
 		});
 		this.#unsubscribers = [
 			client.onFrame((frame) => tap.frame(frame)),
@@ -252,9 +247,9 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		}
 	}
 
-	#emitExit(code: number | null, stderr: string): void {
+	#emitExit(exit: RpcExit): void {
 		this.#exited = true;
-		for (const listener of this.#exitListeners) listener({ code, expected: this.#stopping, stderr });
+		for (const listener of this.#exitListeners) listener({ ...exit, expected: this.#stopping });
 	}
 
 	#emitFinal(final: OmpFinal): void {

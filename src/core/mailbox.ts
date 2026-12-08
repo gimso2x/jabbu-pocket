@@ -29,7 +29,7 @@ import {
 } from "../turn/cache-monitor";
 import { COST_CAP_STOP_PREFIX, messageCost } from "../turn/turn-cap";
 import { captureHeads, changedHeadRows, dropTurnHeads, saveTurnHeads } from "../turn/turn-heads";
-import { classifyFailure } from "./failure-kind";
+import { classifyFailure, exitReason } from "./failure-kind";
 import { type IdleKeepDeps, IdleKeeper, type IdleSweepContext } from "./idle-keep";
 import { newActiveTurn, turnSettledInfo } from "./mailbox-active-turn";
 import { collectTurnAnswer, toolcallLeakLogger } from "./mailbox-answer";
@@ -1570,12 +1570,17 @@ export class OriginMailbox {
 	async #onExit(driver: OmpSessionDriver, info: OmpExitInfo): Promise<void> {
 		const { store, originKey, log } = this.#deps;
 		if (driver !== this.#driver) return;
+		const session = info.expected ? undefined : this.#sessionFile; // before #detach(); this log only, no notice
 		this.#detach();
 		log.warn("omp_exit", {
 			origin: originKey,
 			code: info.code,
 			expected: info.expected,
 			...(info.stderr === "" ? {} : { stderr: headTailReason(redact(info.stderr)) }),
+			signal: info.signal,
+			uptimeMs: info.uptimeMs,
+			stdoutLast: info.stdoutLast,
+			session,
 		});
 		const turn = this.#turn;
 		this.#turn = undefined;
@@ -1588,7 +1593,7 @@ export class OriginMailbox {
 				// The dead child spent money too: charge the day as `#onFinal` does (its live total when the state is gone).
 				await recordDailyCost(this.#deps, driver, turn);
 				const codeReason = `omp_exited code=${info.code ?? "null"}`;
-				const classifyReason = info.stderr.trim() === "" ? codeReason : `${codeReason}: ${info.stderr.trim()}`;
+				const classifyReason = exitReason(codeReason, info);
 				// Full text: #logTurnFailed keeps the head + tail — a pre-cut copy would miscount the dropped chars.
 				this.#logTurnFailed(classifyReason);
 				store.recordTurnFailure({

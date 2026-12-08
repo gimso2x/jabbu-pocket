@@ -1,7 +1,7 @@
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FAKE_COMMANDS } from "../../src/omp/fake-driver";
-import type { RpcChild, RpcSpawnOptions } from "../../src/omp/rpc-client";
+import type { RpcChild, RpcSpawnOptions } from "../../src/omp/rpc-child";
 import { MAX_RPC_FRAME_BYTES, MAX_RPC_REASSEMBLED_BYTES } from "../../src/omp/rpc-client";
 
 /** A command the client wrote, as parsed from its stdin line. */
@@ -67,6 +67,8 @@ export class FakeOmpPeer {
 	#exit = Promise.withResolvers<number | null>();
 	#waiters: Array<{ match: (command: Command) => boolean; resolve: (command: Command) => void }> = [];
 	stderrText = "";
+	/** What the child's `signalCode()` reports once it has exited. */
+	exitSignal: string | null = null;
 
 	readonly spawn = (argv: string[], options: RpcSpawnOptions): RpcChild => {
 		this.spawned.push({ argv, options });
@@ -82,6 +84,7 @@ export class FakeOmpPeer {
 			write: (line) => this.#receive(line),
 			stderr: () => this.stderrText,
 			exited: this.#exit.promise,
+			signalCode: () => this.exitSignal,
 			signal: (signal) => {
 				this.signals.push(signal);
 				this.exit(signal === "SIGKILL" ? 137 : 143);
