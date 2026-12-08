@@ -154,3 +154,28 @@ async function remoteLaneTreeLeft(ops: TaskHostOps, git: GitRunner, tree: LaneTr
 	if (branched !== false) left.push(`브랜치 ${tree.branch}`);
 	return left;
 }
+
+/**
+ * Removes a remote lane's session dir on its host (`<laneSessionRoot>/<originKey>/e1`): the worktree removal never
+ * touched it, so every closed lane leaked its session transcripts on the host forever (r65 F8). Never throws — a
+ * failure (or ops without the removal) warns here and the caller reports the dir as left, like the worktree.
+ */
+export async function removeRemoteSessionDirOf(
+	deps: LaneArtifactDeps,
+	name: string,
+	at: LaneTree,
+	ops: TaskHostOps,
+	dir: string,
+): Promise<boolean> {
+	if (ops.removeSessionDir === undefined) {
+		deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...at, error: "no session dir removal" });
+		return false;
+	}
+	try {
+		await ops.removeSessionDir(dir);
+		return true;
+	} catch (error) {
+		deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...at, error: String(error) });
+		return false;
+	}
+}

@@ -60,6 +60,8 @@ interface Remote {
 	seams: LaneRemoteLaneSeams;
 	created: Array<{ repo: string; worktree: string; branch: string }>;
 	removed: Array<{ repo: string; worktree: string; branch: string }>;
+	/** Session dirs the ops removed (r65 F8: a close also removes the lane's remote session dir). */
+	sessionsRemoved: string[];
 	/** Every argv the remote git runner saw, and the ops' `runCheck` argvs. */
 	gitArgv: string[][];
 	checks: string[][];
@@ -75,6 +77,7 @@ function remoteSeams(
 ): Remote {
 	const created: Remote["created"] = [];
 	const removed: Remote["removed"] = [];
+	const sessionsRemoved: string[] = [];
 	const gitArgv: string[][] = [];
 	const checks: string[][] = [];
 	const head = { value: BASE };
@@ -88,6 +91,9 @@ function remoteSeams(
 		removeWorktree: async (input: { repo: string; worktree: string; branch: string }) => {
 			removed.push(input);
 			gone.value = true;
+		},
+		removeSessionDir: async (dir: string) => {
+			sessionsRemoved.push(dir);
 		},
 		removeRecords: async () => undefined,
 		commitOnTaskBranch: async () => "ok",
@@ -122,6 +128,7 @@ function remoteSeams(
 		seams: { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git, run, probe },
 		created,
 		removed,
+		sessionsRemoved,
 		gitArgv,
 		checks,
 		worktree: (laneId) => `${REMOTE_REPO}-${laneId.toLowerCase()}`,
@@ -447,6 +454,7 @@ describe("remote lane lifecycle", () => {
 		expect(remotes.removed).toEqual([
 			{ repo: REMOTE_REPO, worktree: remotes.worktree(FIRST_LANE_ID), branch: laneBranchOf(FIRST_LANE_ID) },
 		]);
+		expect(remotes.sessionsRemoved).toEqual([`/srv/jabbu/lanes/jabbu/work/${lane.name}/e1`]);
 		h.close();
 	});
 

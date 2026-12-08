@@ -17,7 +17,12 @@ import { resolveTaskHost, SSH_FAILURE, sshCommand, type TaskHostOps } from "../t
 import { type PickTaskHostInput, type PickTaskHostResult, pickTaskHost } from "../tasks/host-picker";
 import { resolveRemoteRepo } from "../tasks/remote-repo";
 import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
-import { type LaneArtifactDeps, laneLeftOfRow, preserveLaneArtifacts } from "./lane-artifacts";
+import {
+	type LaneArtifactDeps,
+	laneLeftOfRow,
+	preserveLaneArtifacts,
+	removeRemoteSessionDirOf,
+} from "./lane-artifacts";
 import type { LaneTree } from "./lane-tree";
 import { LaneInputError } from "./manager-constants";
 import type { LaneLandMode } from "./pr-land-steps";
@@ -339,7 +344,12 @@ export async function removeLaneWorktreeOf(
 	}
 	await preserveLaneArtifacts(deps, name, input.worktree, ops);
 	await ops.removeWorktree(at).catch(warn);
-	return laneLeftOfRow({ meta: { host: laneHost, remoteRepo: lane?.meta.remoteRepo } }, ops, git, at);
+	const left = await laneLeftOfRow({ meta: { host: laneHost, remoteRepo: lane?.meta.remoteRepo } }, ops, git, at);
+	// A remote lane's session dir is not the worktree: it leaked on every close (r65 F8). Same never-thrown rule.
+	const dir = lane?.meta.remoteSessionDir;
+	if (dir === undefined) return left;
+	if (!(await removeRemoteSessionDirOf(deps, name, at, ops, dir))) left.push(`세션 디렉터리 ${dir}`);
+	return left;
 }
 
 /** Why a refused start left something behind: the removal is retried once after a worktree prune (the lane's git on

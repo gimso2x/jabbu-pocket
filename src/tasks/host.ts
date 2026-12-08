@@ -37,6 +37,8 @@ export interface TaskHostOps {
 	removeWorktree(input: { repo: string; worktree: string; branch: string }): Promise<void>;
 	/** Removal of a failed start's records directory (a `…/docs/tasks/<id>` path only); throws when `rm` fails, so the caller can say which side survived. */
 	removeRecords(dir: string): Promise<void>;
+	/** Removal of a remote lane's session dir (a `<laneSessionRoot>/<originKey>/e1` path only); throws when `rm` fails, so the caller can say what survived. Absent on ops that cannot remove one — their callers report the dir as left. */
+	removeSessionDir?(dir: string): Promise<void>;
 	/** Creates parent directories; refuses to overwrite an existing file. */
 	writeFile(path: string, content: string): Promise<HostResult<null>>;
 	/** `value: undefined` = the file does not exist; an unreachable host, or a file that exists but cannot be read, is a failure, never "missing". */
@@ -207,17 +209,18 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			await mustRemove(["rm", "-rf", "--", dir], `records ${dir}`, async () => true, IO_TIMEOUT_MS);
 		},
 
+		async removeSessionDir(dir) {
+			assertPath(dir);
+			if (!/\/e1$/.test(dir)) throw new Error(`unsafe session dir: ${dir}`);
+			await mustRemove(["rm", "-rf", "--", dir], `session dir ${dir}`, async () => true, IO_TIMEOUT_MS);
+		},
+
 		async writeFile(path, content) {
 			assertPath(path);
-			if (sshTarget === undefined) {
-				try {
-					await mkdir(dirname(path), { recursive: true });
-					await writeFile(path, content, { flag: "wx" });
-					return { ok: true, value: null };
-				} catch (error) {
-					return fail(error);
-				}
-			}
+			if (sshTarget === undefined)
+				return mkdir(dirname(path), { recursive: true })
+					.then(() => writeFile(path, content, { flag: "wx" }))
+					.then(() => ({ ok: true as const, value: null }), fail);
 			const encoded = Buffer.from(content, "utf8").toString("base64");
 			// One ssh step: the program opens with O_EXCL|O_NOFOLLOW, so an existing file or a symlink in its place
 			// is refused atomically (the old shell line's `test ! -L` was a separate check inside the same line).
