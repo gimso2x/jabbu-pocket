@@ -2,6 +2,7 @@
 // becomes Discord messages of at most 2000 characters (see `parts.ts`), cards and copy blocks split in `messages.ts`.
 import { escapeMrkdwn } from "../channel/text";
 import { outsideCode } from "./code-spans";
+import { closerCheck } from "./opener-count";
 
 export { renderDiscordParts } from "./parts";
 export { outsideCode };
@@ -28,6 +29,7 @@ function pickMarkers(text: string): [string, string] {
 function convertPlain(text: string): string {
 	const urls: string[] = [];
 	let markers: [string, string] | undefined;
+	const isCloser = closerCheck();
 	const stash = (url: string): string => {
 		markers ??= pickMarkers(text);
 		const idx = urls.length;
@@ -57,9 +59,7 @@ function convertPlain(text: string): string {
 			// (the opener may sit right before the URL or earlier in the span, e.g. `*see https://a/b*`).
 			const tail = u.length > 1 ? u[u.length - 1] : "";
 			if (tail !== "*" && tail !== "~") return stash(u);
-			const prev = offset > 0 ? src[offset - 1] : "";
-			const openers = [...src.slice(0, offset)].filter((c) => c === tail).length;
-			return prev === tail || openers % 2 === 1 ? `${stash(u.slice(0, -1))}${tail}` : stash(u);
+			return isCloser(src, offset, tail) ? `${stash(u.slice(0, -1))}${tail}` : stash(u);
 		})
 		// A `\*` / `\~` (`escapeDiscordMarkdown`) is a literal character, never a delimiter.
 		.replace(/(^|[^\w*\\])\*(?=\S)([^*\n]+?)(?<=[^\s\\])\*(?![\w*])/g, "$1**$2**")
