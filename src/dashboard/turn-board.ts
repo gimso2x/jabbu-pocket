@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { TOP_LEVEL_TS } from "../core/normalize";
-import { previewLine } from "../core/preview-line";
+import { previewMemo } from "../core/preview-line";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { INBOUND_STARVATION_MS } from "../ops/gates";
@@ -187,6 +187,7 @@ function readInstallTurns(
 			: [],
 	);
 	const running = new Set(open.filter((r) => r.state === "dispatched").map((r) => r.origin_key));
+	const previewOf = previewMemo(); // one request is shown by several queries of a build
 	const turnOf = (r: TurnSql): TurnInfo => {
 		const slash = r.platform_message_id.startsWith("slash:");
 		const command = parseCommand(r.text_ref);
@@ -225,7 +226,7 @@ function readInstallTurns(
 				silentMs > INBOUND_STARVATION_MS &&
 				!waitingOnOwner.has(r.origin_key),
 			kind,
-			preview: kind === "monitor" ? null : previewLine(request),
+			preview: kind === "monitor" ? null : previewOf(request),
 			waitReason,
 			blocksRestart: !isPeer && draining && r.state === "dispatched",
 			topLevel: r.thread_ref?.endsWith(`:${TOP_LEVEL_TS}`) === true,
@@ -279,6 +280,8 @@ function readInstallTurns(
 		since,
 		isPeer ? 40 : THREAD_LIMIT,
 	);
+	const turnsOf = (key: string, rest: string): TurnInfo[] =>
+		rows<TurnSql>(handle, `SELECT ${TURN_COLUMNS} FROM inbound WHERE origin_key = ? ${rest}`, key).map(turnOf);
 	const threads = threadRows.flatMap((thread): ThreadInfo[] => {
 		const key = thread.origin_key;
 		const recent = rows<TurnSql>(
@@ -287,18 +290,14 @@ function readInstallTurns(
 			key,
 			THREAD_RECENT,
 		).map(turnOf);
-		const [first] = rows<TurnSql>(
-			handle,
-			`SELECT ${TURN_COLUMNS} FROM inbound WHERE origin_key = ? ORDER BY created_at, inbound_id LIMIT 1`,
-			key,
-		).map(turnOf);
+		// Under the cap `recent` is the whole thread: its oldest row and its open rows are in it, with no further query.
+		const whole = recent.length < THREAD_RECENT;
+		const first = whole ? recent.at(-1) : turnsOf(key, "ORDER BY created_at, inbound_id LIMIT 1")[0];
 		const latest = recent[0];
 		if (latest === undefined || first === undefined) return [];
-		const openTurns = rows<TurnSql>(
-			handle,
-			`SELECT ${TURN_COLUMNS} FROM inbound WHERE origin_key = ? AND state IN ${openStates}`,
-			key,
-		).map(turnOf);
+		const openTurns = whole
+			? recent.filter((turn) => ["pending", "dispatched", "uncertain"].includes(turn.state)) // as TURN_COLUMNS reads them
+			: turnsOf(key, `AND state IN ${openStates}`);
 		const [count] = rows<{ n: number }>(
 			handle,
 			`SELECT COUNT(*) AS n FROM inbound WHERE origin_key = ? AND (state IN ${openStates} OR ${ACTIVE} >= ?)`,
