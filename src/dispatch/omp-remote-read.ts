@@ -5,7 +5,11 @@ import type { ToolCallResult } from "../omp/session-tail";
 import {
 	newestSessionProgram,
 	parseNewestSessionOutput,
+	parseSummarizeSessionsOutput,
 	parseToolCallOutput,
+	type RemoteSessionTotals,
+	type SummarizeSessionsOptions,
+	summarizeSessionsProgram,
 	toolCallProgram,
 } from "../omp/session-tail-remote";
 import { herdrFailure } from "./herdr-output";
@@ -55,4 +59,25 @@ export async function readRemoteNewestSessionFile(
 	if (result.timedOut) throw new Error("session read timed out");
 	if (result.code !== 0) throw new Error(`session read failed: ${herdrFailure(result, 120)}`);
 	return parseNewestSessionOutput(result.stdout);
+}
+
+/**
+ * {@link summarizeSessionFiles} on a `dispatchHosts` machine: one ssh running `python3 -` with the summarizer
+ * program (and the dir + window inside it) on stdin. Throws when ssh or the read fails; an empty remote dir is true
+ * zeros, not a failure.
+ */
+export async function readRemoteSessionTotals(
+	sshTarget: string,
+	dir: string,
+	options: SummarizeSessionsOptions = {},
+	run: ProcessRunner = realProcessRunner,
+): Promise<RemoteSessionTotals> {
+	const result = await run(herdrSshArgv(sshTarget, "python3", ["-"]), {
+		stdin: summarizeSessionsProgram(dir, options),
+		stdoutCap: SESSION_TAIL_STDOUT_CAP,
+		timeoutMs: SESSION_TAIL_TIMEOUT_MS,
+	});
+	if (result.timedOut) throw new Error("session read timed out");
+	if (result.code !== 0) throw new Error(`session read failed: ${herdrFailure(result, 120)}`);
+	return parseSummarizeSessionsOutput(result.stdout);
 }

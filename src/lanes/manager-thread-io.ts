@@ -119,7 +119,7 @@ export function dressed(deps: LaneManagerDeps, lane: LaneRow, view: LaneCardView
 export async function withCost(deps: LaneManagerDeps, lane: LaneRow, view: LaneCardView): Promise<LaneCardView> {
 	if (view.cost !== undefined) return view;
 	try {
-		const totals = await laneCost(lane);
+		const totals = await laneCost(lane, deps.remoteLane);
 		return totals === undefined ? view : { ...view, cost: { usd: totals.costTotal, calls: totals.calls } };
 	} catch (error) {
 		deps.log.warn("lane_cost_failed", { lane: lane.name, error: String(error) });
