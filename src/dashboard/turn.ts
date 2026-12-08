@@ -3,6 +3,7 @@ import { redact } from "../redact";
 import { digest, type TaskJudgement } from "../tasks/checker";
 import { type TaskRow, taskPausedAt } from "../tasks/ledger";
 import type { TaskLandRecord } from "../tasks/ledger-schema";
+import type { BoardCard } from "./board";
 import type { InboxEntry } from "./inbox";
 
 /**
@@ -42,6 +43,26 @@ export interface TaskTurnFields {
 	 * was the branch diff over the read cap (`diff too large`); `nudgecap` — the nudges ran out (`nudgecap:` notice).
 	 */
 	judge?: "pending" | "diff" | "nudgecap";
+}
+
+/**
+ * A card's say as a bounded one-line digest: its question, its asks' questions, its blocked reason and its last say,
+ * whitespace-flattened and cut at 120 chars; `""` when the card said nothing, so a silent card keeps its old read
+ * signature (no one-time re-notify for every card). Self-contained (shipped to the page).
+ */
+export function cardSay(card: BoardCard | undefined): string {
+	if (card === undefined) return "";
+	const say = [
+		card.question ?? "",
+		...(card.asks ?? []).map((ask) => ask.question),
+		card.blocked ?? "",
+		card.lastSay ?? "",
+	]
+		.join(" ")
+		.replace(/\s+/g, " ")
+		.trim()
+		.slice(0, 120);
+	return say === "" ? "" : `|${say}`;
 }
 
 /**
