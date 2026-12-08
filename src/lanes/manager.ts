@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { type MessageRef, renderMentions } from "../channel/port";
 import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../channel/text";
@@ -13,7 +13,7 @@ import { redact } from "../redact";
 import type { Store } from "../store/db";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
 import { type TaskCheck, type TaskChecksRun, taskChecksOf } from "../tasks/checker";
-import { oneLine, worktreePathOf } from "../tasks/docs";
+import { oneLine } from "../tasks/docs";
 import { runWorktreeChecks } from "../tasks/evaluate";
 import { createTaskHostOps, type TaskHostOps } from "../tasks/host";
 import { repoMatchesCommonDir } from "../tasks/repo-match";
@@ -97,6 +97,7 @@ import {
 	hostOpsOfLane,
 	laneGitOf,
 	laneHostPlan,
+	laneWorktreeDirTaken,
 	preserveLaneArtifacts,
 	removeLaneWorktreeOf,
 } from "./manager-host";
@@ -516,7 +517,10 @@ export class LaneManager {
 			const laneId = nextLaneId(
 				localDay(clock.now(), this.#deps.timezone),
 				(id) =>
-					rowIds.has(id) || branchIds.has(id) || this.#reservedLaneIds.has(id) || existsSync(worktreePathOf(repo, id)),
+					rowIds.has(id) ||
+					branchIds.has(id) ||
+					this.#reservedLaneIds.has(id) ||
+					laneWorktreeDirTaken(placed, repo, id),
 				this.#deps.idStart?.() ?? 1,
 			);
 			const worktree = placed.worktree(repo, laneId);

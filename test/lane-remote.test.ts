@@ -460,7 +460,7 @@ describe("remote lane 4단계 E2E", () => {
 		expect(printedError).not.toContain("ssh -t");
 	});
 
-	test("(c2) 설정에 없는 호스트는 별칭으로 안내하고, 세션 디렉터리가 없으면 명령 없이 알린다", async () => {
+	test("(c2) 설정에 없는 호스트는 명령 없이 다시 등록하라고 알린다", async () => {
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => NOW }, "Asia/Seoul");
 		store.insertLane({
 			name: "demo-task",
@@ -475,7 +475,9 @@ describe("remote lane 4단계 E2E", () => {
 		const lines: string[] = [];
 		const code = await lanesCommand(["attach", "demo-task"], home.dir, { write: (line) => lines.push(line) });
 		expect(code).toBe(0);
-		expect(lines.join("\n")).toContain("ssh -t node2");
+		// The host key is not an ssh target: no guessed `ssh -t` command is printed, only the re-register note.
+		expect(lines.join("\n")).toContain("다시 등록");
+		expect(lines.join("\n")).not.toContain("ssh -t");
 	});
 });
 

@@ -438,7 +438,13 @@ describe("remote lane lifecycle", () => {
 			candidates: [],
 			fallback: { host: null, repo },
 		});
-		const seams: LaneRemoteLaneSeams = { dispatchHosts: () => hostsOf(repo), pool, pick };
+		const seams: LaneRemoteLaneSeams = {
+			dispatchHosts: () => hostsOf(repo),
+			pool,
+			pick,
+			// r62 F6 probes the mapped path with `rev-parse --git-dir` at plan time: answer it like a checkout.
+			git: () => async () => gitOk(".git\n"),
+		};
 		const explicit = await laneHostPlan("node2", repo, seams, landMode("pr"));
 		expect(explicit.kind).toBe("remote");
 		expect(explicit.repo("/anywhere")).toBe(REMOTE_REPO);

@@ -99,11 +99,20 @@ export function remoteLaneAttachGuidance(
 		);
 		return true;
 	}
-	const profile = entry?.ompProfile;
+	// The ssh target lives on the host entry, not the key: with the entry gone there is no target to print —
+	// the key itself may be an alias or a display name, and guessing it could attach to the wrong host.
+	if (entry === undefined) {
+		write(
+			`lane ${lane}은(는) ${remote.host} 호스트의 원격 레인이지만 호스트 설정이 dispatchHosts에서 사라져` +
+				` 수동 명령을 만들 수 없습니다. ${remote.host}를 다시 등록한 뒤 다시 시도하세요.`,
+		);
+		return true;
+	}
+	const profile = entry.ompProfile;
 	const steps = [
 		`cd ${word(cwd)}`,
 		...(profile === undefined ? [] : [`export OMP_PROFILE=${word(profile)}`]),
-		`${word(entry?.ompBin ?? "omp")} --session-dir ${word(remote.remoteSessionDir)} --continue`,
+		`${word(entry.ompBin ?? "omp")} --session-dir ${word(remote.remoteSessionDir)} --continue`,
 	];
 	write(
 		`lane ${lane}은(는) ${remote.host} 호스트에서 도는 원격 레인입니다: 세션 파일이 그 호스트에 있어` +
@@ -111,6 +120,6 @@ export function remoteLaneAttachGuidance(
 	);
 	write(`레인을 먼저 멈춘 뒤(레인 스레드에서 '멈춰') 다음 명령으로 그 호스트에서 세션을 이어 가세요:`);
 	write("");
-	write(`  ssh -t ${entry?.ssh ?? remote.host} ${sq(steps.join(" && "))}`);
+	write(`  ssh -t ${entry.ssh} ${sq(steps.join(" && "))}`);
 	return true;
 }

@@ -74,6 +74,9 @@ export const startHostOf = (value: unknown): string | undefined => {
 	if (typeof value !== "string") throw new LaneInputError("host는 문자열이어야 합니다.");
 	const name = value.trim();
 	if (/[\p{Cc}]/u.test(name)) throw new LaneInputError("host에 제어 문자를 쓸 수 없습니다.");
+	// `refuseRemoteStart` accepts any case of "auto", but `laneHostPlan` only treats the lowercase keyword as
+	// the auto pick — normalize here so "Auto"/"AUTO" do not reach the plan as an unknown explicit host.
+	if (name.toLowerCase() === "auto") return "auto";
 	return name === "" || name.toLowerCase() === "local" ? undefined : name;
 };
 

@@ -1,6 +1,7 @@
 // 원격 작업 레인의 host 조각: `LaneMeta`의 선택 원격 필드, 레인 host별 host ops(`dispatchHosts`의
 // sshTarget 기반 `createTaskHostOps` 또는 주입 팩토리), 원격 git runner, 시작 때의 호스트 선택(laneHostPlan),
 // 레인 worktree 제거와 파일 증거 보존의 host 라우팅. manager.ts의 줄 수 래칫 안에서 이 주제를 나눠 둔다.
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { JabbuConfig } from "../config";
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
@@ -280,6 +281,14 @@ export async function laneHostPlan(
 		const remoteRepo = resolveRemoteRepo(repo, host, entry, config?.lanes?.land);
 		if (remoteRepo === undefined)
 			throw new LaneInputError(`호스트 ${host}에 이 저장소의 매핑이 없습니다(dispatchHosts repos·lanes.land.remotes)`);
+		// A configured mapping is not a git checkout until `rev-parse --git-dir` says so: a non-zero exit is
+		// a bad mapping, refused here before the owner is asked to force anything. An unreachable host throws
+		// VerifyUnavailableError from the runner instead, as it would later anyway.
+		const probe = await laneGitOf(seams, host, defaultGit)(["-C", remoteRepo, "rev-parse", "--git-dir"]);
+		if (probe.code !== 0)
+			throw new LaneInputError(
+				`호스트 ${host}의 ${remoteRepo}은(는) git 저장소가 아닙니다 — repos·lanes.land.remotes 매핑을 확인하세요`,
+			);
 		return remotePlanOf(host, remoteRepo, entry);
 	}
 	const pool = config?.dispatchPool;
@@ -287,6 +296,13 @@ export async function laneHostPlan(
 	if (host !== "auto" && pool.laneOffload !== true) return localPlan();
 	if (land?.config.mode !== "pr") return localPlan();
 	return pickedHostPlan(repo, seams, pool, config?.lanes?.land);
+}
+
+/** A leftover worktree directory already occupies `laneId`, on the lane's own machine: the local filesystem for a
+ * local lane. A remote lane's directory lives on its host, out of reach of this synchronous predicate — its host
+ * branch ids (`laneBranchIdsOf`) still guard the id, and a leftover host directory fails loudly at worktree creation. */
+export function laneWorktreeDirTaken(plan: LaneHostPlan, repo: string, laneId: string): boolean {
+	return plan.host === undefined && existsSync(worktreePathOf(repo, laneId));
 }
 
 /**
