@@ -62,25 +62,32 @@ interface PreflightOptions {
 const PREFLIGHT_ATTEMPTS = 3;
 /** Wait after an ambiguous (5xx/network) preflight failure, doubled on the second retry. */
 const PREFLIGHT_AMBIGUOUS_WAIT_MS = 1_000;
-/** A 429's retry_after is respected, but a parked bucket never stalls the boot longer than this per wait. */
-const PREFLIGHT_RATE_LIMIT_WAIT_MAX_MS = 10_000;
+/** A 429's retry_after is respected, but a parked bucket never stalls the boot longer than this in total: the cap
+ * is a cumulative budget, not a per-wait one — capping each wait instead burns all 3 attempts before a bucket with
+ * retry_after above ~20 s unparks (see #1427 review comment issuecomment-7504935971). */
+const PREFLIGHT_RATE_LIMIT_WAIT_BUDGET_MS = 60_000;
 
-/** The preflight read, retried while the failure is transient: a 429 waits out `retry_after`, a 5xx/network failure
- * waits 1 s, then 2 s. A definitive refusal (4xx: bad token, no access) fails at once — retrying cannot help. */
+/** The preflight read, retried while the failure is transient: a 429 waits out `retry_after` within the cumulative
+ * 60 s budget, a 5xx/network failure waits 1 s, then 2 s. A definitive refusal (4xx: bad token, no access) fails at
+ * once — retrying cannot help. */
 async function getApplicationWithRetry(rest: PreflightRest, options: PreflightOptions): Promise<ApplicationInfo> {
 	const sleep = options.sleepMs ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 	let attempt = 0;
+	let rateLimitWaitedMs = 0;
 	for (;;) {
 		try {
 			return await rest.getCurrentApplication();
 		} catch (err) {
 			attempt += 1;
-			const wait =
-				err instanceof DiscordRateLimitedError
-					? Math.min(err.retryAfterMs, PREFLIGHT_RATE_LIMIT_WAIT_MAX_MS)
-					: err instanceof DiscordCallError && err.kind === "ambiguous"
-						? PREFLIGHT_AMBIGUOUS_WAIT_MS * attempt
-						: undefined;
+			let wait: number | undefined;
+			if (err instanceof DiscordRateLimitedError) {
+				const remaining = PREFLIGHT_RATE_LIMIT_WAIT_BUDGET_MS - rateLimitWaitedMs;
+				if (remaining <= 0) throw err;
+				wait = Math.min(err.retryAfterMs, remaining);
+				rateLimitWaitedMs += wait;
+			} else if (err instanceof DiscordCallError && err.kind === "ambiguous") {
+				wait = PREFLIGHT_AMBIGUOUS_WAIT_MS * attempt;
+			}
 			if (wait === undefined || attempt >= PREFLIGHT_ATTEMPTS) throw err;
 			await sleep(wait);
 		}
