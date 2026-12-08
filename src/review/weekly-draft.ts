@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
 import type { Logger } from "../log";
 import { redact } from "../redact";
-import { type Candidate, dateIn, foldCandidates } from "./candidates";
+import { type Candidate, DEFAULT_CANDIDATES, dateIn, foldCandidates } from "./candidates";
 import { DAY_MS, type LedgerEvent, parseLedger } from "./ledger";
 
 /**
@@ -136,11 +136,20 @@ export function weeklyDraftFileName(ms: number, timeZone: string): string {
 
 /**
  * The week's top repair candidate: repeated `rule`·`fix` problems inside the window, most distinct days first, ties by
- * key. Approved keys are left out (their repair is already registered as an experiment).
+ * key. Only keys the card system would still raise: at least `minDays` distinct days, not approved, not already
+ * proposed (its card is open or snoozed), and not twice-rejected (the card system never asks about those again).
+ * Once-rejected keys stay eligible, like `dueCandidates`.
  */
 export function pickWeeklyRepairCandidate(events: LedgerEvent[], now: number): Candidate | undefined {
 	return foldCandidates(events, now, { windowDays: WEEKLY_DRAFT_WINDOW_DAYS })
-		.filter((cand) => REPAIR_KINDS[cand.kind] === true && cand.status !== "approved")
+		.filter(
+			(cand) =>
+				REPAIR_KINDS[cand.kind] === true &&
+				cand.distinctDays >= DEFAULT_CANDIDATES.minDays &&
+				cand.status !== "approved" &&
+				cand.status !== "proposed" &&
+				!(cand.status === "rejected" && cand.rejections >= 2),
+		)
 		.sort((a, b) => b.distinctDays - a.distinctDays || a.key.localeCompare(b.key))[0];
 }
 
