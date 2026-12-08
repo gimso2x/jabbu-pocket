@@ -3,6 +3,7 @@
 import { join } from "node:path";
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import { laneUnitName } from "../omp/ssh-rpc-spawn";
+import type { TaskHostOps } from "../tasks/host";
 import type { LaneRow } from "./status";
 
 /** 원격 레인의 omp 세션을 띄울 곳: ssh 대상·원격 작업 디렉터리·세션 디렉터리와 격리 설정. */
@@ -62,4 +63,30 @@ export function makeRemoteLaneTargetFor(
 	getHosts: () => Record<string, DispatchHostConfig> | undefined,
 ): (origin: string) => RemoteLaneTarget | undefined {
 	return (origin) => laneRemoteTargetOf(getStore().getLaneByOrigin(origin), getHosts());
+}
+
+/**
+ * A remote lane's session size on its host, for the large-session warning (`warnLargeLaneSession`): the
+ * driver-reported file (`openSessionFile`, the running or idle child's file), stat through the lane's host ops —
+ * size only, never content. `undefined` for a local lane, a lane with no child, or a file the host cannot stat;
+ * the caller then warns nothing, like today. Never throws: an unknown host or an unreachable one is `undefined`.
+ */
+export function remoteLaneSessionSizeOf(
+	store: { getLaneByOrigin: (originKey: string) => LaneRow | undefined },
+	getRouter: () => { openSessionFile: (originKey: string) => Promise<string | undefined> } | undefined,
+	getLanes: () => { hostOpsFor: (host: string | undefined) => TaskHostOps } | undefined,
+): (originKey: string) => Promise<{ file: string; bytes: number } | undefined> {
+	return async (originKey) => {
+		try {
+			const lane = store.getLaneByOrigin(originKey);
+			if (lane?.meta.host === undefined) return undefined;
+			const file = await getRouter()?.openSessionFile(originKey);
+			if (file === undefined) return undefined;
+			const stats = await getLanes()?.hostOpsFor(lane.meta.host).statFiles?.([file]);
+			const size = stats?.ok === true ? stats.value?.[0]?.size : undefined;
+			return size === undefined ? undefined : { file, bytes: size };
+		} catch {
+			return undefined;
+		}
+	};
 }
