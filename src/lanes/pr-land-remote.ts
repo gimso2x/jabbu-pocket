@@ -4,6 +4,7 @@ import type { ProcessRunner } from "../dispatch/omp";
 import { redactThenClip } from "../redact";
 import type { TaskHostOps } from "../tasks/host";
 import { resolveTaskHost } from "../tasks/host";
+import type { LaneManagerDeps } from "./manager-types";
 import type { PrTools } from "./pr";
 import { defaultPrTools } from "./pr";
 import { failureOf, type LaneLandMode, type PrLandDeps } from "./pr-land-steps";
@@ -84,6 +85,39 @@ export async function fetchLaneBranch(input: {
 	const sha = (await git(["-C", input.localRepo, "rev-parse", "--verify", "-q", `${ref}^{commit}`])).stdout.trim();
 	if (sha === "") throw new Error(`fetch한 ${ref}를 읽을 수 없음`);
 	return sha;
+}
+
+/** The `fetchBranch` field a gate's deps get for a remote lane: fetching the lane branch into the local clone's
+ * temporary ref, so the review diff and the local QA copy can read the claim commit — the local clone never has it
+ * until this ran. `{}` for a local lane (or one without a recorded repo/branch: the gate's own guards answer then).
+ * The fetch rejects when the host is gone from `dispatchHosts` or the fetched tip is not the claim commit. */
+export function remoteGateFetchField(
+	deps: Pick<LaneManagerDeps, "remoteLane" | "prTools">,
+	git: GitRunner | undefined,
+	lane: LaneRow,
+): { fetchBranch?: () => Promise<void> } {
+	const { host, repo, branch, sha } = lane.meta;
+	if (host === undefined || repo === undefined || branch === undefined || sha === undefined) return {};
+	return {
+		fetchBranch: async () => {
+			const hosts = deps.remoteLane?.dispatchHosts();
+			const entry = hosts !== undefined && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
+			if (entry === undefined) throw new Error(`원격 레인의 호스트 ${host} 설정을 읽을 수 없습니다(dispatchHosts)`);
+			const fetched = await fetchLaneBranch({
+				localRepo: repo,
+				remoteRepo: lane.meta.remoteRepo ?? repo,
+				branch,
+				laneId: lane.meta.laneId ?? lane.name,
+				ssh: entry.ssh,
+				tools: deps.prTools,
+				git,
+			});
+			if (fetched !== sha)
+				throw new Error(
+					`원격 브랜치 끝(${fetched.slice(0, 12)})이 클레임 커밋(${sha.slice(0, 12)})이 아닙니다 — 레인이 다시 완료를 주장해야 합니다`,
+				);
+		},
+	};
 }
 
 /** `PrLandDeps.worktree` of a remote lane: `drift` reads the host worktree's HEAD at the claim; `cleanUp` is the
