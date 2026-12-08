@@ -4,9 +4,8 @@ import { copyFile, lstat, mkdir, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findToolCallResult } from "../omp/session-tail";
 import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
-import type { LaneFileEvidence, LaneProgressEvidence } from "./progress-evidence-types";
-
-export type ProgressEvidenceResult = { ok: true; value: LaneProgressEvidence } | { ok: false; reason: string };
+import { type RemoteToolCallReader, verifyRemoteToolCall } from "./progress-evidence-remote";
+import type { LaneFileEvidence, LaneProgressEvidence, ProgressEvidenceResult } from "./progress-evidence-types";
 
 const sha256Of = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -28,6 +27,7 @@ export async function verifyProgressEvidence(
 	worktree: string,
 	evidence: unknown,
 	sessionFile?: string,
+	toolCallReader?: RemoteToolCallReader,
 ): Promise<ProgressEvidenceResult> {
 	const given = typeof evidence === "object" && evidence !== null ? (evidence as Record<string, unknown>) : {};
 	const unknownKey = Object.keys(given).find((key) => key !== "file" && key !== "toolCallId");
@@ -35,6 +35,10 @@ export async function verifyProgressEvidence(
 	const toolCallId = given.toolCallId;
 	if (toolCallId !== undefined) {
 		if (given.file !== undefined) return { ok: false, reason: "evidence takes either file or toolCallId, not both" };
+		if (typeof toolCallId !== "string" || toolCallId.trim() === "")
+			return { ok: false, reason: "evidence.toolCallId must be a non-empty string" };
+		// A remote lane's session lives on its host: the host-side lookup reads it (the local fs below cannot see it at all).
+		if (toolCallReader !== undefined) return verifyRemoteToolCall(toolCallId, sessionFile, toolCallReader);
 		return verifyToolCall(toolCallId, sessionFile);
 	}
 	const file = given.file;
@@ -63,20 +67,15 @@ export async function verifyProgressEvidence(
 		return { ok: true, value: { file: relative(root, path), sha256 } };
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
-		return {
-			ok: false,
-			reason:
-				code === "ENOENT"
-					? `evidence.file does not exist: ${file}`
-					: `evidence.file could not be read: ${code ?? "error"}`,
-		};
+		const missing = code === "ENOENT";
+		const reason = missing
+			? `evidence.file does not exist: ${file}`
+			: `evidence.file could not be read: ${code ?? "error"}`;
+		return { ok: false, reason };
 	}
 }
 
-async function verifyToolCall(toolCallId: unknown, sessionFile: string | undefined): Promise<ProgressEvidenceResult> {
-	if (typeof toolCallId !== "string" || toolCallId.trim() === "") {
-		return { ok: false, reason: "evidence.toolCallId must be a non-empty string" };
-	}
+async function verifyToolCall(toolCallId: string, sessionFile: string | undefined): Promise<ProgressEvidenceResult> {
 	if (sessionFile === undefined)
 		return { ok: false, reason: "the lane has no session file to check evidence.toolCallId in" };
 	let found: ReturnType<typeof findToolCallResult>;

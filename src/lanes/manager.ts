@@ -142,6 +142,7 @@ import { verifyProgressEvidence } from "./progress-evidence";
 import { moveCardPointer, nextGuardOnResume, resetRunMeta } from "./proof-card-guard";
 import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
 import { claimRecoveryLane } from "./recovery-match";
+import { remoteToolCallReaderOf } from "./remote-lane-target";
 import {
 	blockerMessage,
 	blockerSignature,
@@ -1178,7 +1179,12 @@ export class LaneManager {
 		const sessionFile =
 			(await this.#deps.session.openFile(lane.originKey)) ??
 			(origin === undefined ? undefined : sessionToResume(origin));
-		const evidence = await verifyProgressEvidence(lane.meta.worktree ?? lane.cwd, options.evidence, sessionFile);
+		const evidence = await verifyProgressEvidence(
+			lane.meta.worktree ?? lane.cwd,
+			options.evidence,
+			sessionFile,
+			remoteToolCallReaderOf(this.#deps.remoteLane, lane),
+		);
 		if (!evidence.ok && options.needsOwner !== true) return `progress not recorded: ${evidence.reason}`;
 		const recorded = evidence.ok
 			? [...(lane.meta.evidence ?? []), evidence.value].slice(-MAX_LANE_EVIDENCE)
