@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
@@ -197,12 +198,12 @@ test("an unreadable overlay file fails the remote script instead of falling back
 
 test("systemd-run wraps the exec with MemoryHigh/MemoryMax and keeps a plain exec fallback", () => {
 	const unit = laneUnitName("lane 1!");
-	expect(unit).toBe("jabbu-lane-lane-1-");
+	expect(unit).toMatch(/^jabbu-lane-lane-1-[0-9a-f]{8}$/);
 	const script = buildRemoteScript({ ...BASE_INPUT, systemd: { unit, memoryHigh: "4G", memoryMax: "8G" } }, [
 		"/usr/local/bin/omp",
 	]);
 	expect(script).toContain(
-		"if command -v systemd-run >/dev/null 2>&1; then exec systemd-run --user --scope --quiet --unit=jabbu-lane-lane-1- -p MemoryHigh=4G -p MemoryMax=8G -- 'omp'",
+		`if command -v systemd-run >/dev/null 2>&1; then exec systemd-run --user --scope --quiet --unit=${unit} -p MemoryHigh=4G -p MemoryMax=8G -- 'omp'`,
 	);
 	expect(script).toContain("; else exec 'omp'; fi");
 	const plain = buildRemoteScript(BASE_INPUT, ["/usr/local/bin/omp"]);
@@ -343,7 +344,7 @@ test("laneRemoteTargetOf maps lane meta + dispatchHosts; absent host or unknown 
 		overlayDir: "/srv/jabbu/lanes/overlays",
 		ompBin: "/opt/omp/bin/omp",
 		ompProfile: "lanes",
-		systemd: { unit: "jabbu-lane-lane-1", memoryHigh: "4G", memoryMax: "8G" },
+		systemd: { unit: laneUnitName("lane-1", "jabbu/work/lane-1"), memoryHigh: "4G", memoryMax: "8G" },
 	});
 	const noHost: LaneRow = { ...REMOTE_LANE, meta: { startedAt: 1, lastProgressAt: 1, steerSeq: 0 } };
 	expect(laneRemoteTargetOf(noHost, HOSTS)).toBeUndefined();
@@ -361,6 +362,19 @@ test("makeRemoteLaneTargetFor reads the host map on every call (reload swaps dis
 	expect(targetFor("o")).toBeDefined();
 	hosts = undefined;
 	expect(targetFor("o")).toBeUndefined();
+});
+
+test("laneRemoteTargetOf returns no target for a herdr runtime host (only an explicit herdr opts out)", () => {
+	const herdrHost: LaneRow = { ...REMOTE_LANE, meta: { ...REMOTE_LANE.meta, host: "node-herdr" } };
+	expect(
+		laneRemoteTargetOf(herdrHost, {
+			...HOSTS,
+			"node-herdr": { ssh: "worker@node-herdr", runtime: "herdr", laneSessionRoot: "/srv/jabbu/lanes" },
+		}),
+	).toBeUndefined();
+	expect(
+		laneRemoteTargetOf(REMOTE_LANE, { node2: { ssh: "worker@node2", laneSessionRoot: "/srv/jabbu/lanes" } }),
+	).toBeDefined();
 });
 
 test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps local/chat origins untouched", async () => {
@@ -598,4 +612,21 @@ test("default unit stop runs systemctl over ssh (r61 F3)", () => {
 	expect(argv[0]).toBe("ssh");
 	expect(argv).toContain("--");
 	expect(argv.slice(-2)).toEqual(["worker@node2", "systemctl --user stop 'jabbu-lane-lane-1'"]);
+});
+
+test("laneUnitName separates lanes that sanitize alike and keeps the hash suffix past truncation (r61 F6)", () => {
+	const a = laneUnitName("my-lane");
+	const b = laneUnitName("my/lane");
+	const c = laneUnitName("my lane");
+	expect(new Set([a, b, c]).size).toBe(3);
+	for (const unit of [a, b, c]) expect(unit).toMatch(/^jabbu-lane-my-lane-[0-9a-f]{8}$/);
+	// A long name keeps its hash suffix: the name part is cut first, never the suffix.
+	const longName = "x".repeat(100);
+	const long = laneUnitName(longName);
+	expect(long).toHaveLength(75);
+	expect(long).toBe(`jabbu-lane-${"x".repeat(55)}-${createHash("sha256").update(longName).digest("hex").slice(0, 8)}`);
+	// The same name on different lanes (different seeds) still separates.
+	expect(laneUnitName("lane-1", "jabbu/work/a")).not.toBe(laneUnitName("lane-1", "jabbu/work/b"));
+	// A name of only separators falls back to `lane` instead of leaving a bare dash.
+	expect(laneUnitName("!!!")).toMatch(/^jabbu-lane-lane-[0-9a-f]{8}$/);
 });

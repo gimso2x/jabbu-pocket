@@ -48,8 +48,15 @@ export const sanitizeUnitPart = (value: string): string =>
 		.replace(/-+/g, "-")
 		.slice(0, 64);
 
-/** `jabbu-lane-<sanitized>` 형태의 단위 이름. */
-export const laneUnitName = (raw: string): string => `jabbu-lane-${sanitizeUnitPart(raw)}`;
+/**
+ * `jabbu-lane-<sanitized>-<hash8>` 형태의 단위 이름. 해시는 레인 식별자(seed)에서 뽑아 sanitize·절단 뒤에도 서로
+ * 다른 레인이 다른 단위를 갖는다. 이름 부분은 접미사(`-<hash8>`, 9자) 자리를 남기고 먼저 자른다.
+ */
+export const laneUnitName = (raw: string, seed: string = raw): string => {
+	const hash = createHash("sha256").update(seed).digest("hex").slice(0, 8);
+	const name = sanitizeUnitPart(raw).slice(0, 55).replace(/-+$/, "") || "lane";
+	return `jabbu-lane-${name}-${hash}`;
+};
 
 /** systemd 격리 설정: 단위 이름과 메모리 상한. */
 export interface SystemdIsolation {

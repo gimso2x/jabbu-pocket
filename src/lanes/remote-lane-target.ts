@@ -44,10 +44,12 @@ export function laneRemoteTargetOf(
 	if (meta === undefined || host === undefined || meta.remoteSessionDir === undefined) return undefined;
 	const entry = hosts?.[host];
 	if (entry === undefined) return undefined;
-	const unit = laneUnitName(lane?.name ?? "lane");
+	const unit = laneUnitName(lane?.name ?? "lane", lane?.originKey ?? lane?.name ?? "lane");
 	// Pool-level limits bound lanes too, like the qa-remote and ssh-omp-runtime call sites do.
 	const memoryHigh = entry.memoryHigh ?? entry.pool?.memoryHigh;
 	const memoryMax = entry.memoryMax ?? entry.pool?.memoryMax;
+	// herdr runtime lanes run under herdr, not ssh-omp: no ssh-omp target exists for them.
+	if (entry.runtime === "herdr") return undefined;
 	const memory =
 		memoryHigh === undefined && memoryMax === undefined
 			? {}
