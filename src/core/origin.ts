@@ -74,7 +74,7 @@ export interface OriginRouterDeps extends Pick<MailboxDeps, "promptLanguage" | "
 	/** Thread notice for a turn aborted on a tool repeat loop; see `MailboxDeps`. */
 	onStuckLoop?: MailboxDeps["onStuckLoop"];
 	/** Thread warning for a turn that reached `costCap.turnUsd`; see `MailboxDeps`. */
-	onTurnCostCap?: MailboxDeps["onTurnCostCap"];
+	onTurnWarning?: MailboxDeps["onTurnWarning"];
 	/** Owner dialogs a plain message may answer; see `MailboxDeps.dialogs`. */
 	dialogs?: MailboxDeps["dialogs"];
 	/** Turn HEADs for the wiki turn notes; passed to every mailbox (`MailboxDeps.turnHeads`). */

@@ -30,7 +30,7 @@ export function judgeTurnCost(host: MailboxHost, turn: ActiveTurn): void {
 	turn.costSoftSent = true;
 	const { log, originKey } = host.deps;
 	log.info("cost_cap_turn_soft", { origin: originKey, opRef: turn.opRef, cost: spent, cap });
-	host.deps.onTurnCostCap?.({ originKey, threadRef: turn.threadRef, text: turnCapWarnText(cap, spent) });
+	host.deps.onTurnWarning?.({ originKey, threadRef: turn.threadRef, text: turnCapWarnText(cap, spent) });
 }
 
 /**
