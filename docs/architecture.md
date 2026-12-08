@@ -78,7 +78,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | 턴 글(새 턴) | 플랫폼 스레드 맥락 | 위 행과 같다 | `MAX_THREAD_ROOT_CHARS`·`MAX_THREAD_ANSWERS` | `src/core/mailbox-thread-context.ts` |
 | 턴 글(새 턴) | 자리·용도 | 위 행과 같다 | `TOPIC_MAX`·`PLACE_NAME_MAX` | `src/core/mailbox-thread-context.ts` |
 | 턴 글(새 턴) | 회상 블록 | 위 행과 같다 | `MAX_BLOCK_BYTES` | `src/core/recall.ts` |
-| 턴 글(새 턴) | 게시판 새 글 | 위 행과 같다 | `BOARD_NOTICE_POSTS`·`BOARD_NOTICE_POST_CHARS` | `src/lanes/board.ts` |
+| 턴 글(새 턴) | 게시판 새 글 | 위 행과 같다 | `BOARD_NOTICE_POSTS`·`BOARD_NOTICE_POST_CHARS` | `src/lanes/board-notice.ts` |
 | 턴 글(새 턴) | `[현재 요청]` + 오너 원문(답장 대상·인용·첨부 경로 포함) | 위 행과 같다 | 상한 없음 | `src/core/mailbox.ts`, `src/core/turn-prompt-guard.ts` |
 
 맥락은 origin 단위로 이어진다. origin 키는 `플랫폼/종류/대화[/t/스레드]`이고(`src/core/origin-key.ts`), origin마다 세션 디렉터리와 epoch가 하나다(`src/core/origin.ts`). 새 세션이 되는 길은 정해져 있다: `!new`, `!resume`, 식은 캐시 위의 큰 대화를 여는 콜드 재개 회전(`coldResumeRotateTokens`), 세션 파일 크기 회전, 모니터 발사(`src/core/mailbox-cold-resume.ts`). 재시작과 모델 전환은 세션을 바꾸지 않는다.

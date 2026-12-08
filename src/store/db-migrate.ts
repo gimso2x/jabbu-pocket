@@ -46,6 +46,7 @@ export function migrateSchema(db: Database): void {
 	if (!columnsOf(db, "web_messages").includes("delivery_key"))
 		db.run("ALTER TABLE web_messages ADD COLUMN delivery_key TEXT");
 	db.run(WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL);
+	if (!columnsOf(db, "board_posts").includes("mentions")) db.run("ALTER TABLE board_posts ADD COLUMN mentions TEXT");
 	dropRemovedTables(db, [...DROPPED_AT_13, ...DROPPED_AT_15]);
 	db.run("UPDATE inbound SET thread_ref = platform_message_id WHERE thread_ref IS NULL");
 	db.run(INBOUND_THREAD_INDEX_DDL);
