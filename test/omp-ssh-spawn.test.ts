@@ -630,3 +630,46 @@ test("laneUnitName separates lanes that sanitize alike and keeps the hash suffix
 	// A name of only separators falls back to `lane` instead of leaving a bare dash.
 	expect(laneUnitName("!!!")).toMatch(/^jabbu-lane-lane-[0-9a-f]{8}$/);
 });
+
+test("createSshRpcSpawn reports a failed unit stop instead of silently succeeding (r65 rpc-driver F4)", async () => {
+	const unit = laneUnitName("lane-1");
+	const recorder = spawnRecorder();
+	const lines: string[] = [];
+	const clock = { now: () => 1_000_000 };
+	const log = createLogger({ sink: (line) => lines.push(line), clock, redact });
+	const stopArgvs: string[][] = [];
+	const spawn = createSshRpcSpawn({
+		...BASE_INPUT,
+		systemd: { unit },
+		spawnChild: recorder.spawn,
+		spawnStopUnit: (argv) => {
+			stopArgvs.push(argv);
+			return { exited: Promise.resolve(1), kill: () => {} };
+		},
+		log,
+	});
+	const child = spawn(["/usr/local/bin/omp"]);
+	await child.cleanup();
+	expect(stopArgvs).toEqual([sshStopUnitArgv(BASE_INPUT.sshTarget, unit)]);
+	expect(lines.some((line) => line.includes("event=ssh_rpc_unit_stop_failed"))).toBe(true);
+	expect(lines.some((line) => line.includes("ssh exit 1"))).toBe(true);
+	expect(lines.some((line) => line.includes(unit))).toBe(true);
+});
+
+test("createSshRpcSpawn keeps a successful unit stop silent (r65 rpc-driver F4)", async () => {
+	const unit = laneUnitName("lane-1");
+	const recorder = spawnRecorder();
+	const lines: string[] = [];
+	const clock = { now: () => 1_000_000 };
+	const log = createLogger({ sink: (line) => lines.push(line), clock, redact });
+	const spawn = createSshRpcSpawn({
+		...BASE_INPUT,
+		systemd: { unit },
+		spawnChild: recorder.spawn,
+		spawnStopUnit: () => ({ exited: Promise.resolve(0), kill: () => {} }),
+		log,
+	});
+	const child = spawn(["/usr/local/bin/omp"]);
+	await child.cleanup();
+	expect(lines.some((line) => line.includes("event=ssh_rpc_unit_stop_failed"))).toBe(false);
+});

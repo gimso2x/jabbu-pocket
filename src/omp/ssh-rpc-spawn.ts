@@ -225,7 +225,7 @@ export function sshStopUnitArgv(sshTarget: string, unit: string): string[] {
 /** A remote unit stop that runs past this is killed instead of hanging `driver.stop()` forever (a healthy `systemctl stop` takes seconds; a stuck one never returns). */
 const STOP_UNIT_TIMEOUT_MS = 30_000;
 
-/** Stops a remote unit over ssh; failures stay silent (the unit may already be gone). A stop past the timeout is killed, so the wait always ends. */
+/** Stops a remote unit over ssh; a non-zero exit rejects so the failure is observable (the unit may already be gone, but a failed stop must not look like a success). A stop past the timeout is killed, so the wait always ends. */
 async function stopSystemdUnit(
 	sshTarget: string,
 	unit: string,
@@ -235,16 +235,15 @@ async function stopSystemdUnit(
 	const child = spawn(sshStopUnitArgv(sshTarget, unit));
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		const finished = await Promise.race([
-			child.exited.then(
-				() => true,
-				() => true,
-			),
-			new Promise<boolean>((resolve) => {
-				timer = setTimeout(() => resolve(false), timeoutMs);
+		const code = await Promise.race([
+			child.exited,
+			new Promise<number>((resolve) => {
+				timer = setTimeout(() => resolve(-1), timeoutMs);
 			}),
 		]);
-		if (!finished) child.kill();
+		if (code === -1) child.kill();
+		else if (code !== 0)
+			throw new Error(`systemctl --user stop ${unit} failed (ssh exit ${typeof code === "number" ? code : "killed"})`);
 	} finally {
 		if (timer !== undefined) clearTimeout(timer);
 	}
