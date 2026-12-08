@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 스레드 타이머: `followup arm --in|--at|--cron --text`로 이 스레드를 정해진 시각에 깨우고(회차당 한 번, 24시간 넘게 늦으면 닫음), `followup list`로 보고 `followup disarm`으로 닫습니다(DB 스키마 17 → 18)
+
 ## 0.2.2 — 2026-12-08
 
 > ⚠️ DB 스키마 15 → 17. 이 버전으로 올린 뒤 0.2.1로 되돌리려면 이 버전이 만든 백업으로 `jabbu-pocket restore`가 필요합니다.
