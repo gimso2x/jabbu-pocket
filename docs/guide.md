@@ -312,7 +312,7 @@ Install this repository (jabbu-pocket) into the systemd user session on this Lin
 | `!reopen` · `!reopen <지시>` | 작업 레인 스레드 전용. 닫히고 아직 머지·폐기되지 않은 레인을 같은 세션으로 다시 엽니다(🔄). 다른 메시지는 레인을 닫힌 채로 두고 답만 받습니다 |
 | `!prwatch off <레인>` | 게시된 외부 PR의 추적을 끕니다([외부 PR 레인](#작업-레인)). 머지·닫힘으로 이미 끝난 추적에도 답합니다 |
 
-모델·thinking·fast 선택은 대화방마다 저장되어 프로세스를 내렸다 다시 띄워도, 데몬을 재시작해도, `!new` 뒤에도 유지됩니다. 세션 모델이 provider에서 사라졌으면 대화방에서 고른 모델, 그것도 없으면 config `model`로 바꿉니다(config `model`이 비어 있거나 없는 모델이면 바꾸지 못하고 `model_stale_no_fallback`만 남깁니다). 고른 값은 지우지 않으므로 모델이 돌아오면 다시 적용됩니다. omp 설정 파일(`~/.omp/agent`)은 바꾸지 않습니다.
+모델·thinking·fast 선택은 대화방마다 저장되어 프로세스를 내렸다 다시 띄워도, 데몬을 재시작해도, `!new` 뒤에도 유지됩니다. 세션 모델이 provider에서 사라졌으면 대화방에서 고른 모델, 그것도 없으면 config `model`로 바꿉니다(config `model`이 비어 있거나 없는 모델이면 바꾸지 못하고 `model_stale_no_fallback`만 남깁니다). 고른 값은 지우지 않으므로 모델이 돌아오면 다시 적용됩니다. omp 설정 파일(`~/.omp/agent`)은 바꾸지 않습니다. 대화에 `!model`로 고정한 모델과 omp가 실제로 도는 모델이 다르면(적용 실패 포기·거절 폴백 되돌리기 포기 등) 대화를 멈추고 스레드에 알리며, `!model <지금 모델>`로 받아들이거나 `!model <정한 모델>`로 되돌리거나 `!new`로 새 세션을 열면 풀립니다. 레인·[TASK]·모니터는 멈추지 않고 알리기만 합니다.
 
 ### 승인
 
@@ -1024,7 +1024,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 - **종료 원인 기록**: 처리되지 않은 예외·거부(unhandled rejection)는 `jabbu.log`에 `daemon_fatal kind=uncaughtException|unhandledRejection error=… stack=…` 한 줄을 남기고 exit 1로 끝나며, SIGKILL(watchdog 포함)이 아닌 종료는 마지막에 `daemon_exit code=N`을 남깁니다.
 - **게이트 알림**: 데몬이 5분마다 스스로 게이트를 산정해 닫힘→열림 전이를 오너 DM으로 알립니다(`🚨 [자가진단]`). 판정불가(`unknown`)는 이전 상태를 그대로 둡니다 — 알림·회복 알림을 보내지 않고 인시던트를 기록하거나 해소하지도 않으며, 다음에 열림·닫힘으로 판정될 때 그 전이를 이어서 처리합니다. 같은 게이트는 24시간 안에는 조용하고, 계속 열려 있으면 하루마다 다시 알립니다. 알림이 나갔던 게이트가 닫히면 `✅` 회복 알림을 보내며, `discord_disconnected`와 `monitors_stalled`도 마찬가지입니다. 시간 창이 지나 닫히는 `turns_failing`·`monitors_failed`는 회복 알림이 없습니다. `!status`·`jabbu-pocket status` 마지막 줄에 열린 게이트 요약이 나옵니다.
 - **연속 실패**: 한 대화에서 턴이 3번 연속 실패하면 오너 DM으로 `🚨 [자가보고] … N번 연속 실패`를 한 번 보냅니다(같은 사인 24시간 억제, 성공 1턴으로 해소). 실패 사인이 모델 소멸이면 살아 있는 omp 자식의 모델을 바로 고칩니다.
-- **세션 복원 모델 실패 자동 치유**: 세션 파일에 남은 활성 모델이 브로커에서 사라져 세션 복원이 `Could not restore model`로 실패하면(2026-10-27 사고), 대화의 모델 설정(모니터 핀 → 오리진 → 스레드 상속 → `defaultModel`)으로 세션 파일에서 omp가 복원에 쓰는 `model_change`(마지막 레코드, 단 마지막 레코드가 재시도 폴백이 남긴 `role: "fallback"`이면 role이 없거나 `default`인 마지막 레코드)를 교정하고 같은 메시지로 턴을 1회 다시 시작합니다. 교정 직전 원본은 `~/.jabbu/session-backups/<대화>/<UTC 타임스탬프>.jsonl`에 남고, 폴백이 없거나 이미 폴백 모델이면 파일을 건드리지 않고 기존 실패 경로가 돕니다.
+- **세션 복원 모델 실패 자동 치유**: 세션 파일에 남은 활성 모델이 브로커에서 사라져 세션 복원이 `Could not restore model`로 실패하면(2026-10-27 사고), 대화의 모델 설정(모니터 핀 → 오리진 → 스레드 상속 → `defaultModel`)으로 세션 파일에서 omp가 복원에 쓰는 `model_change`(마지막 레코드, 단 마지막 레코드가 재시도 폴백이 남긴 `role: "fallback"`이면 role이 없거나 `default`인 마지막 레코드)를 교정하고 같은 메시지로 턴을 1회 다시 시작합니다. 교정 직전 원본은 `~/.jabbu/session-backups/<대화>/<UTC 타임스탬프>.jsonl`에 남고, 폴백이 없거나 이미 폴백 모델이면 파일을 건드리지 않고 기존 실패 경로가 돕니다. 치유가 일어나면 스레드에 한 줄로 알리고, 복구 뒤에도 모델이 고정값과 다르면 대화를 멈추고 묻습니다.
 - **세션 이어받기 검증**: omp 자식이 세션을 열 때 이어받을 파일(`!resume` 핀, 없으면 시작 전 에포크 디렉터리의 최신 `*.jsonl`)과 자식이 보고한 실제 파일이 다르면 `session_resume_mismatch`(warn, `expected`·`actual`)를 남기고 그 스레드에 `⚠️ 이전 세션을 잇지 못하고…`(파일 이름만)를 대화·에포크당 한 번 올립니다(재시작 복구 경로는 로그만). 턴은 막지 않고, 둘 중 하나를 모르면(빈 디렉터리) 판정하지 않습니다.
 - **멈춘 대기 메시지**: 디스패치에 실패해 `pending`에 남은 메시지는 그 대화가 쉬고 있으면 스윕이 1분마다 다시 디스패치합니다. 3번 연속 그대로면 오너 DM으로 `🚨 [자가보고] <대화>의 메시지를 N분째 보내지 못하고 있습니다`를 한 번 보내고(24시간 억제), 메시지가 빠지면 인시던트를 해소합니다.
 - **멈춤 알림**: 진행 중인 턴에서 첫 모델·도구 출력이 나오기 전에는 기본 60초(`FIRST_EVENT_STALL_MS`, `turnTimeouts.firstEventSeconds`로 10~600초 조정), 출력이 나온 뒤에는 2분(`STALL_MS`) 넘게 이벤트가 없으면 첫 번째만 `stall_alert`(warn)를 남기고 상태 메시지에 표시합니다. 호스트 도구(승인 대기 등)가 도는 동안은 판정하지 않고, 도구가 끝난 시각부터 다시 잽니다. 실측(2026-10-30 DM 턴, 침묵 → 10분 도구 타임아웃 때 이벤트 1건 → 3분 뒤 다시 침묵을 5번)처럼 같은 턴이 되풀이해 멈추면 합칩니다.
@@ -1032,7 +1032,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
   - **대화 오리진(DM·채널·스레드)**: 한 턴의 멈춤이 3회(`STALL_NOTIFY_COUNT`)이거나 누적 침묵이 30분(`STALL_NOTIFY_MS`)이면 `stall_escalated` 로그와 함께 오너 DM `⚠️ [자가보고] … 응답 없이 N분째`를 턴당 한 번 보냅니다. 턴을 자동으로 끊지 않습니다. 끊으려면 `!new`을 보냅니다.
   - **모니터 오리진(`monitor/…`)**: 무인 실행이라 첫 출력이 나오지 않은 채 기본 180초(`turnTimeouts.monitorFirstEventAbortSeconds`로 30~1200초 조정)를 넘기면 세션 검증(probe) 뒤 조기 중단하고, 출력이 나온 뒤에도 누적 침묵이 20분(`MONITOR_STALL_ABORT_MS`)이면 omp 턴을 abort하고 그 모니터 이벤트를 `failed`(재시도·최종 알림은 기존 규칙)로 남기며 오너 DM `🚨 [자가보고] … 중단했습니다`를 한 번 보냅니다. 자식은 멈춘 상태였으므로 함께 종료하고 다음 발사가 새 세션으로 시작합니다.
   - 기본 임계값은 코드 상수(`src/core/types.ts`의 `FIRST_EVENT_STALL_MS`·`STALL_MS`·`STALL_RELEASE_MS`·`STALL_NOTIFY_COUNT`·`STALL_NOTIFY_MS`·`MONITOR_STALL_ABORT_MS`)이며 첫 출력 한도는 `turnTimeouts`로 조정합니다. 데몬 재시작 뒤에는 카운터가 0부터이므로 같은 턴 알림이 한 번 더 갈 수 있습니다.
-- **모델 공급자 한도**: 모델 공급자 한도(429·rate limit·usage limit)가 omp 재시도 이벤트(`auto_retry_start`, `auto_retry_end`)로 감지되면 오너 DM으로 `⚠️ 모델 공급자 한도 소진(<origin>): <오류 요약> — omp가 재시도·폴백 중…`를 24시간에 1회 보냅니다(모니터 턴 포함). 폴백 적용은 로그 `retry_fallback_applied`로 남습니다.
+- **모델 공급자 한도**: 모델 공급자 한도(429·rate limit·usage limit)가 omp 재시도 이벤트(`auto_retry_start`, `auto_retry_end`)로 감지되면 오너 DM으로 `⚠️ 모델 공급자 한도 소진(<origin>): <오류 요약> — omp가 재시도·폴백 중…`를 24시간에 1회 보냅니다(모니터 턴 포함). 폴백 적용은 로그 `retry_fallback_applied`로 남습니다. omp가 폴백 체인으로 모델을 바꾸면 바뀐 모델 이름(원래→폴백)을 스레드에 따로 한 번 알립니다.
 
 ### 아침 브리핑
 

@@ -1504,7 +1504,7 @@ describe("mailbox: stale model self-heal", () => {
 		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("hello")]);
 	});
 
-	test("a chat-chosen model the provider removed is skipped and kept; the heal still repairs the session", async () => {
+	test("a chat-chosen model the provider removed is skipped and kept; the heal repairs the session and the chat holds", async () => {
 		driverOptions = { models: ["zai/glm-5.3-flash"], restoredModel: "exampleproxy/glm-5.3-flash" };
 		defaultModel = "zai/glm-5.3-flash";
 		router = buildRouter();
@@ -1520,7 +1520,11 @@ describe("mailbox: stale model self-heal", () => {
 		expect(store.getOrigin(ORIGIN)?.model).toBe("exampleproxy/glm-5.3-flash");
 		// ...and the session's stale active model is still healed to the config default.
 		expect(logLines.some((line) => line.includes("model_stale_replaced"))).toBe(true);
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("hello")]);
+		// The pinned model is not the one running: the chat holds its message (pending, nothing prompted) and asks once.
+		expect(logLines.some((line) => line.includes("model_hold"))).toBe(true);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([]);
+		expect(store.getInbound(a.platformMessageId)?.state).toBe("pending");
+		expect(store.getCursor(`model_hold:${ORIGIN}`)).toBe("exampleproxy/glm-5.3-flash|zai/glm-5.3-flash");
 	});
 
 	test("no valid fallback -> model_stale_no_fallback warn, never fatal", async () => {

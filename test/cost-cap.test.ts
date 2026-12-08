@@ -76,7 +76,7 @@ function buildRouter(options: { sessionFile?: string; turnUsage?: () => OmpTurnU
 		costCap: () => costCap,
 		...(escalateAfter === undefined ? {} : { escalateAfter }),
 		onEscalate: (info) => escalations.push(info),
-		onTurnCostCap: (info) => capWarnings.push(info),
+		onTurnWarning: (info) => capWarnings.push(info),
 		driverFactory: (_origin, sessionDir) => {
 			const driver = new FakeOmpDriver({
 				holdTurns: true,

@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- 모델 보류: 대화에 고정한 모델과 실제 모델이 다르면 대화를 보류하고 알리며, 폴백으로 모델이 바뀌면 바뀐 모델 이름을 스레드에 한 번 알립니다.
 - 학습 루프: 승인 카드로 스킬을 설치·갱신하면 `experiments.md`의 `## 운영 변경 기록` 절에 한 줄을 자동으로 남겨, 나중 회고가 그 변경을 미등록 잡음으로 보지 않게 합니다. 정기 자동 갱신(`apply` 영수증, `omp`·`omp-superkit` 업데이트, 설정 `reload`)은 이 기록의 대상이 아닙니다. 또 `candidates.jsonl`의 최근 14일 `rule`·`fix` 후보 가운데 최다 반복 1건으로 주간 수선 `[TASK]` 초안(`weekly-repair-draft-YYYY-Www.md`)을 ISO 주당 최대 한 번 만들어 두며, 초안은 실행하지 않습니다.
 - 모니터: `fswatch` 2차 — 현황판에 마지막 디렉터리 이름과 조용함 기준 시간(`파일 감시 · <dir> · 조용하면 <n초|n분>`) 및 절대 경로가 마스킹된 점검 오류 배지·이상 카운트를 표시하고, `monitors export`/`apply`가 `root`를 `@WORKSPACE@`로 왕복 치환·`WatchGuard` 검증하며, 데몬 재시작 시 비동기 mtime 스캔(`WATCH_RESTORE_MAX_ENTRIES` 20,000건 상한)으로 꺼진 사이 바뀐 항목을 복원합니다.
 
