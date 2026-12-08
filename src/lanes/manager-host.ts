@@ -53,13 +53,10 @@ export interface LaneRemoteLaneSeams {
 
 /** The live remote-lane seams a daemon hands its LaneManager: `getConfig` is read on every use, so a reload that
  * replaces the daemon's config (`dispatchHosts`, `dispatchPool`, `lanes`) reaches the next lane start; the
- * preflight's secrets-directory rule reads `workspaceDir` from the same config. */
+ * preflight's secrets-directory rule reads `workspaceDir` once from that config. */
 export function remoteLaneSeams(getConfig: () => JabbuConfig): LaneRemoteLaneSeams {
-	return {
-		dispatchHosts: () => getConfig().dispatchHosts,
-		pool: () => getConfig(),
-		workspaceDir: getConfig().workspaceDir,
-	};
+	const workspaceDir = getConfig().workspaceDir;
+	return { dispatchHosts: () => getConfig().dispatchHosts, pool: () => getConfig(), workspaceDir };
 }
 
 /** Host ops of the lane's host: `undefined` is the given default ops; a remote host resolves through `dispatchHosts`
@@ -92,17 +89,13 @@ function sshLaneGit(ssh: string, run: ProcessRunner | undefined, timeoutMs = LAN
 	const exec = run ?? realProcessRunner;
 	const env = dispatchEnv(process.env);
 	return async (args) => {
-		const result = await exec(sshCommand(ssh, ["git", "-c", "core.fsmonitor=false", ...args.map(remoteShellQuote)]), {
-			timeoutMs,
-			stdoutCap: LANE_GIT_STDOUT_CAP,
-			env,
-		});
+		const cmd = sshCommand(ssh, ["git", "-c", "core.fsmonitor=false", ...args.map(remoteShellQuote)]);
+		const result = await exec(cmd, { timeoutMs, stdoutCap: LANE_GIT_STDOUT_CAP, env });
 		if (result.timedOut) throw new VerifyUnavailableError(`git timed out after ${timeoutMs}ms`);
 		if (result.truncated === true) throw new GitOutputCapError(LANE_GIT_STDOUT_CAP);
-		const code = result.code;
-		if (code === null || (code === SSH_FAILURE && isSshErrorText(result.stderr)))
+		if (result.code === null || (result.code === SSH_FAILURE && isSshErrorText(result.stderr)))
 			throw new VerifyUnavailableError(`host unreachable: ${redactThenClip(result.stderr ?? result.stdout, 120)}`);
-		return { code, stdout: result.stdout, stderr: result.stderr ?? "" };
+		return { code: result.code, stdout: result.stdout, stderr: result.stderr ?? "" };
 	};
 }
 
@@ -159,19 +152,18 @@ export interface LaneHostPlan {
 }
 
 function localPlan(): LaneHostPlan {
-	const out: LaneHostPlan = {
+	return {
 		kind: "local",
 		host: undefined,
 		repo: (repo) => repo,
 		worktree: (repo, laneId) => worktreePathOf(repo, laneId),
 		fields: () => ({}),
-		proceed: () => out,
+		proceed: () => localPlan(),
 	};
-	return out;
 }
 
 function remotePlanOf(host: string, remoteRepo: string, entry: DispatchHostConfig): LaneHostPlan {
-	const out: LaneHostPlan = {
+	return {
 		kind: "remote",
 		host,
 		entry,
@@ -189,10 +181,9 @@ function remotePlanOf(host: string, remoteRepo: string, entry: DispatchHostConfi
 				throw new LaneInputError(
 					"원격 레인은 externalPr 내보내기와 함께 시작할 수 없습니다 — 착지와 게시가 모두 PR이라 하나만 고르세요",
 				);
-			return out;
+			return remotePlanOf(host, remoteRepo, entry);
 		},
 	};
-	return out;
 }
 
 /** A pool whose candidates all failed: a start is refused with these reasons unless `force` is confirmed — then it
@@ -207,7 +198,7 @@ function refusedPlan(
 		const entry = host === null || host === undefined ? undefined : entries[host];
 		return host === null || entry === undefined ? localPlan() : remotePlanOf(host, fallback.repo, entry);
 	};
-	const out: LaneHostPlan = {
+	return {
 		kind: "pool-refused",
 		host: undefined,
 		reasons,
@@ -216,14 +207,12 @@ function refusedPlan(
 		fields: () => ({}),
 		proceed,
 	};
-	return out;
 }
 
 /** One host a lane may run on: an `ssh-omp` host that also declared where lane sessions live. */
 function laneHostsOf(hosts: Record<string, DispatchHostConfig> | undefined): Record<string, DispatchHostConfig> {
-	return Object.fromEntries(
-		Object.entries(hosts ?? {}).filter(([, entry]) => isSshOmpHost(entry) && entry.laneSessionRoot !== undefined),
-	);
+	const entries = Object.entries(hosts ?? {}).filter(([, e]) => isSshOmpHost(e) && e.laneSessionRoot !== undefined);
+	return Object.fromEntries(entries);
 }
 
 /** The vetted explicit host of a start: registered, `ssh-omp`, with a `laneSessionRoot`. */
@@ -258,10 +247,9 @@ async function pickedHostPlan(
 	};
 	const picked = await (seams.pick !== undefined ? seams.pick(input) : pickTaskHost(input));
 	if (picked.kind === "refused") return refusedPlan(picked.reasons, picked.fallback, entries);
-	const host = picked.host;
-	if (host === null) return localPlan();
-	const entry = entries[host];
-	return entry === undefined ? localPlan() : remotePlanOf(host, picked.repo, entry);
+	if (picked.host === null) return localPlan();
+	const entry = entries[picked.host];
+	return entry === undefined ? localPlan() : remotePlanOf(picked.host, picked.repo, entry);
 }
 
 /**

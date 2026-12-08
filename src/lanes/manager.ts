@@ -282,7 +282,7 @@ export class LaneManager {
 		});
 		// QA copies a stop or crash left behind go at start, in the review slot so no QA starts before they are gone.
 		const qaDir = deps.qaWorktreesDir;
-		if (qaDir !== undefined) {
+		if (qaDir !== undefined)
 			this.#spawn("qa-worktrees", async () => {
 				const free = await this.#reviewSlot();
 				try {
@@ -291,7 +291,6 @@ export class LaneManager {
 					free();
 				}
 			});
-		}
 	}
 
 	/** Resolves once the background work started so far (Outcome cards, auto-merges) has finished. */
@@ -2679,9 +2678,8 @@ export class LaneManager {
 			if (current?.status !== "not-done")
 				return { handled: false, text: `닫을 상태가 아닙니다 (${current?.status ?? "레인 없음"}).` };
 			const currentFailed = failedChecksOf(current);
-			if (current.meta.checks?.head !== checksHead || currentFailed.length === 0) {
+			if (current.meta.checks?.head !== checksHead || currentFailed.length === 0)
 				return { handled: false, text: "그사이 검사 상태가 바뀌어 닫지 않았습니다." };
-			}
 			if (
 				this.#settling.has(name) ||
 				this.#coreRebasing.has(current.originKey) ||
