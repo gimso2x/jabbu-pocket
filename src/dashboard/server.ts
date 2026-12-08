@@ -14,7 +14,7 @@ import {
 import type { DiffAnswer, DiffSubject } from "./diff";
 import { eventStream } from "./event-stream";
 import { guardRequest, hostAllowlist } from "./host-guard";
-import { renderDashboardPage, SCRIPT } from "./html";
+import { type DashboardPageOptions, renderDashboardPage, SCRIPT } from "./html";
 import type { MonitorDetail } from "./monitor-detail";
 import { proxyPaneGet } from "./proxy";
 import * as route from "./routes";
@@ -246,6 +246,21 @@ function liveFanout(
 }
 
 /**
+ * The page query params as {@link DashboardPageOptions}: only the ones present, nothing else.
+ */
+function pageOptions(query: URLSearchParams): DashboardPageOptions {
+	const options: DashboardPageOptions = {};
+	for (const name of ["view", "card", "task", "item", "diff", "layout", "stale", "q", "sort", "desc"] as const) {
+		const value = query.get(name) || undefined;
+		if (value === undefined) continue;
+		// An unknown sort key never reaches the page: the turns view sorts by `state` for it (see `TURN_SORTS`).
+		if (name === "sort" && !["state", "title", "kind", "turns", "age", "updated"].includes(value)) continue;
+		options[name] = value;
+	}
+	return options;
+}
+
+/**
  * Read-only: GET and HEAD of the page, the snapshot JSON, a turn's trace, a monitor's detail, a conversation's session and what its running
  * turn is writing (one read or an event stream), a health line, the web app manifest and its icons and — with a board — the board JSON, its event
  * stream and GET-only reads of a board card's conversation and plan. Nothing here changes any state.
@@ -455,17 +470,7 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 		if (!isPage && !route.SNAPSHOT.test(pathname)) return reply("not found\n", "text/plain; charset=utf-8", {}, 404);
 		const kind = isPage ? "page" : url.searchParams.get("hidden") === "1" ? "snapshot_hidden" : "snapshot";
 		heard(kind, url.searchParams.get("view") || undefined);
-		const param = (name: string): string | undefined => url.searchParams.get(name) || undefined;
-		const [view, card, task, item, diff, layout, stale] = [
-			"view",
-			"card",
-			"task",
-			"item",
-			"diff",
-			"layout",
-			"stale",
-		].map(param);
-		if (isPage && view === "chat") return webRouter.page(request, url, head, PAGE_CSP);
+		if (isPage && url.searchParams.get("view") === "chat") return webRouter.page(request, url, head, PAGE_CSP);
 		let snapshot: DashboardSnapshot;
 		try {
 			snapshot = await options.snapshot();
@@ -477,13 +482,7 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 			? reply(
 					renderDashboardPage(snapshot, {
 						...(board === undefined ? {} : { board: panel() }),
-						...(view === undefined ? {} : { view }),
-						...(card === undefined ? {} : { card }),
-						...(task === undefined ? {} : { task }),
-						...(item === undefined ? {} : { item }),
-						...(diff === undefined ? {} : { diff }),
-						...(layout === undefined ? {} : { layout }),
-						...(stale === undefined ? {} : { stale }),
+						...pageOptions(url.searchParams),
 					}),
 					"text/html; charset=utf-8",
 					{ "content-security-policy": PAGE_CSP },

@@ -426,6 +426,16 @@ describe("host-picker invariants", () => {
 			auto: false,
 			reason: "explicit:node2",
 		});
+		// Explicit host maps the repo like the auto path (r67 F1): node3's checkout differs.
+		expect(
+			await pickTaskHost({ ...common, requestedHost: "node3", dispatchPool: { defaultAuto: true } }),
+		).toMatchObject({
+			kind: "picked",
+			host: "node3",
+			repo: "/remote/node3/jabbu-pocket",
+			auto: false,
+			reason: "explicit:node3",
+		});
 		expect(
 			await pickTaskHost({ ...common, requestedHost: undefined, dispatchPool: { defaultAuto: false } }),
 		).toMatchObject({
@@ -443,6 +453,55 @@ describe("host-picker invariants", () => {
 			reason: "agy:local-only",
 		});
 		expect(sshCalls).toBe(0);
+	});
+
+	test("explicit host without a repo mapping is refused like a lane (r67 F1)", async () => {
+		const run: ProcessRunner = async () => ({ code: 0, stdout: probeStdout({}), timedOut: false });
+		const common = {
+			specRepo: "/home/worker/work/jabbu-pocket",
+			herdrOn: false,
+			localRunnable: true,
+			hostLoad: idleHostLoad(),
+			diskHeadroom: () => healthyDisk(),
+			probeCache: createRemoteProbeCache(),
+			run,
+		};
+		// Registered host, no mapping for this repo: refused before anything is reserved.
+		await expect(
+			pickTaskHost({
+				...common,
+				requestedHost: "node3",
+				dispatchPool: { defaultAuto: true },
+				dispatchHosts: {
+					node3: {
+						ssh: "node3",
+						runtime: "ssh-omp",
+						pool: { enabled: true, weight: 25 },
+						repos: { "/other/repo": "/remote/other" },
+					},
+				},
+			}),
+		).rejects.toThrow("호스트 node3에 이 저장소의 매핑이 없습니다");
+		// Unregistered host keeps the old shape: downstream hostEntryOf refuses it.
+		await expect(
+			pickTaskHost({ ...common, requestedHost: "node9", dispatchPool: { defaultAuto: true }, dispatchHosts: {} }),
+		).resolves.toMatchObject({ kind: "picked", host: "node9", repo: "/home/worker/work/jabbu-pocket" });
+		// A registered host with no `repos` at all keeps the same-path convention (the documented herdr
+		// setup): the local path is the remote path, so the start proceeds unmapped.
+		await expect(
+			pickTaskHost({
+				...common,
+				requestedHost: "node3",
+				dispatchPool: { defaultAuto: true },
+				dispatchHosts: { node3: { ssh: "node3", runtime: "ssh-omp", pool: { enabled: true, weight: 25 } } },
+			}),
+		).resolves.toMatchObject({
+			kind: "picked",
+			host: "node3",
+			repo: "/home/worker/work/jabbu-pocket",
+			auto: false,
+			reason: "explicit:node3",
+		});
 	});
 
 	test("uses entry.repos and lanes.land remotes fallback, skips unmapped or missing recordsDir without SSH", async () => {

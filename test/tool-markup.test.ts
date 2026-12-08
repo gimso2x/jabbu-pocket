@@ -34,6 +34,32 @@ describe("stripToolCallMarkup", () => {
 		expect(stripToolCallMarkup(text)).toBe("앞 문장.\n\n뒷 문장.");
 	});
 
+	test("a command+i JSON trailing prose on the same line is reported as mixed, never cut", () => {
+		const kinds: string[] = [];
+		const text = '결과: {"command":"bun test","i":1}';
+		expect(stripToolCallMarkup(text, ({ kind }) => kinds.push(kind))).toBe(text);
+		expect(kinds).toEqual(["mixed"]);
+	});
+
+	test("an orphan-cut body whose trailing JSON survives is reported as mixed", () => {
+		const kinds: string[] = [];
+		const text =
+			'tool{"command":"x","i":1}<｜tool▁calls▁end｜> tool{"command":"y","i":2}<｜tool▁calls▁end｜> tail {"command":"z","i":3}';
+		expect(stripToolCallMarkup(text, ({ kind }) => kinds.push(kind))).toBe('tail {"command":"z","i":3}');
+		expect(kinds).toEqual(["mixed"]);
+	});
+
+	test("a trailing __parseError object is mixed, but plain JSON and command-alone are not leaks", () => {
+		const kinds = (text: string): string[] => {
+			const found: string[] = [];
+			stripToolCallMarkup(text, ({ kind }) => found.push(kind));
+			return found;
+		};
+		expect(kinds('결과: {"__parseError":"bad"}')).toEqual(["mixed"]);
+		expect(kinds('결과: {"a": 1}')).toEqual([]);
+		expect(kinds('결과: {"command":"ls"}')).toEqual([]);
+	});
+
 	test("text without tokens is returned unchanged, untrimmed, even when it talks about tool calls", () => {
 		const text = "  `tool_calls` 필드와 <tool_call> 태그 설명입니다.\n";
 		expect(stripToolCallMarkup(text)).toBe(text);

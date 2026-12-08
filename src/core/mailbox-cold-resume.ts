@@ -226,13 +226,14 @@ const preview = (text: string): string => {
 };
 
 /**
- * The first prompt's context of a rotated omp session: the thread head, the previous epoch's latest exchanges (oldest
- * dropped first to stay within `ROTATION_BLOCK_MAX_CHARS`) and the previous session file, which the model may `read`.
+ * The first prompt's context of a rotated omp session: the thread head and the previous epoch's latest exchanges
+ * (oldest dropped first to stay within `ROTATION_BLOCK_MAX_CHARS`). The previous session file is deliberately not
+ * named: it is raw omp JSONL carrying live attachment handles, and the washed exchanges already carry its content.
  */
 export function coldResumeContextBlock(
 	deps: Pick<RotationDeps, "store" | "originKey">,
 	current: InboundRow,
-	previous: Pick<ColdResumeRotation, "previousEpoch" | "previousFile">,
+	previous: Pick<ColdResumeRotation, "previousEpoch">,
 ): string | null {
 	const { store, originKey } = deps;
 	const threadRef = threadRefOfOrigin(originKey);
@@ -243,13 +244,9 @@ export function coldResumeContextBlock(
 			`- 받은 질문(${new Date(exchange.askedAt).toISOString()}): ${preview(redactHistoricalAttachments(exchange.question))}`,
 			`${OWN_ANSWER_LINE}(${new Date(exchange.answeredAt).toISOString()}): ${preview(redactHistoricalAttachments(exchange.answer))}`,
 		]);
-	const tail =
-		previous.previousFile === undefined
-			? []
-			: [`- 이전 세션 파일(필요하면 read로 직접 열어 본다): ${previous.previousFile}`];
-	if (head.length + pairs.length + tail.length === 0) return null;
+	if (head.length + pairs.length === 0) return null;
 	const render = (dropped: number): string =>
-		[ROTATION_CONTEXT_HEADER, ...head, ...pairs.slice(dropped).flat(), ...tail].join("\n");
+		[ROTATION_CONTEXT_HEADER, ...head, ...pairs.slice(dropped).flat()].join("\n");
 	let dropped = 0;
 	while (dropped < pairs.length && render(dropped).length > ROTATION_BLOCK_MAX_CHARS) dropped++;
 	return render(dropped).slice(0, ROTATION_BLOCK_MAX_CHARS);

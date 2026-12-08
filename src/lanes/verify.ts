@@ -189,8 +189,8 @@ export async function verifyClaim(
 		);
 	}
 	const hidden = await hiddenChanges(git, top, paths.diskStat);
-	if ("unavailable" in hidden) throw new VerifyUnavailableError(hidden.unavailable);
-	if ("failed" in hidden) reasons.push(hidden.failed);
+	if ("unavailable" in hidden) reasons.push(hidden.unavailable);
+	else if ("failed" in hidden) reasons.push(hidden.failed);
 	else if (hidden.length > 0) {
 		reasons.push(
 			`status가 숨긴 변경(assume-unchanged/skip-worktree) in ${top} (${hidden.length} path${hidden.length === 1 ? "" : "s"}): ${hidden.slice(0, 10).join("; ")}`,

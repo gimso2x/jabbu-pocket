@@ -416,4 +416,37 @@ describe("default synth model after a fallback", () => {
 		expect(out.ok).toBe(true);
 		expect(stages.filter((s) => s.startsWith("synth:"))).toEqual(["synth:z/w"]);
 	});
+
+	test("an explicitly configured synthModel that was replaced synthesizes on its substitute", async () => {
+		const stages: string[] = [];
+		const call: CouncilCall = async (input) => {
+			stages.push(`${input.stage}:${input.model}`);
+			if (input.model === "a/x") return { ok: false, output: "", failure: "down" };
+			return { ok: true, output: `ans ${input.model}` };
+		};
+		const out = await runCouncil({
+			config: { models: ["a/x", "b/y", "c/z"], fallbacks: { "a/x": "d/w" }, synthModel: "a/x", critiqueRounds: 0 },
+			question: "Q?",
+			call,
+		});
+		expect(out.ok).toBe(true);
+		expect(stages).toEqual(["answer:a/x", "answer:b/y", "answer:c/z", "answer:d/w", "synth:d/w"]);
+		expect(out.text).toContain("종합 d/w");
+	});
+
+	test("when the substitute of the configured synthModel also failed, synthesis falls back to the first survivor", async () => {
+		const stages: string[] = [];
+		const call: CouncilCall = async (input) => {
+			stages.push(`${input.stage}:${input.model}`);
+			if (input.model === "a/x" || input.model === "d/w") return { ok: false, output: "", failure: "down" };
+			return { ok: true, output: `ans ${input.model}` };
+		};
+		const out = await runCouncil({
+			config: { models: ["a/x", "b/y", "c/z"], fallbacks: { "a/x": "d/w" }, synthModel: "a/x", critiqueRounds: 0 },
+			question: "Q?",
+			call,
+		});
+		expect(out.ok).toBe(true);
+		expect(stages.filter((s) => s.startsWith("synth:"))).toEqual(["synth:b/y"]);
+	});
 });

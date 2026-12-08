@@ -1129,7 +1129,7 @@ describe("dashboard review fixes", () => {
 		expect(builds).toBe(1);
 	});
 
-	test("a build that fails (not just times out) clears pending, so the next call starts a new build", async () => {
+	test("a failed build is remembered for the TTL: reads inside it get the same rejection, and only after it may one rebuild start (r67 F6)", async () => {
 		const good = await buildSnapshot(deps());
 		let builds = 0;
 		const cache = createSnapshotCache(
@@ -1143,6 +1143,11 @@ describe("dashboard review fixes", () => {
 			50,
 		);
 		await expect(within(cache(), 2_000, "the failed build")).rejects.toThrow("boom");
+		// Inside the TTL the failure is remembered, not rebuilt: the same rejection, no new build.
+		await expect(within(cache(), 2_000, "the remembered failure")).rejects.toThrow("boom");
+		expect(builds).toBe(1);
+		// After the TTL one rebuild is allowed, and a success clears the remembered failure.
+		clock.advance(SNAPSHOT_TTL_MS + 1);
 		expect(await within(cache(), 2_000, "the retry build")).toBe(good);
 		expect(builds).toBe(2);
 	});

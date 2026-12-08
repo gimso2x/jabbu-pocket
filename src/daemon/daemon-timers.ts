@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { errorFields } from "../channel/text";
+import { cutCodePointSafe, errorFields } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
 import { escapeDiscordMarkdown } from "../discord/format";
+import { DiscordCallError } from "../discord/transport";
 import { assertTimezone, nextFire, parseCron } from "../monitors/cron";
 import { parseAt } from "../monitors/spec";
 import { redact } from "../redact";
@@ -124,7 +125,9 @@ export function listTimers(ctx: DaemonContext, request: Record<string, unknown>)
 	const tz = ctx.options.config.timezone;
 	const lines = store.followups.timers.open(origin).map((row) => {
 		const note =
-			row.note.length > LIST_NOTE_SHOWN ? `${row.note.slice(0, LIST_NOTE_SHOWN)}(${row.note.length}자)` : row.note;
+			row.note.length > LIST_NOTE_SHOWN
+				? `${cutCodePointSafe(row.note, LIST_NOTE_SHOWN)}(${[...row.note].length}자)`
+				: row.note;
 		return [
 			`#${row.id}`,
 			row.label,
@@ -142,6 +145,34 @@ export function listTimers(ctx: DaemonContext, request: Record<string, unknown>)
 export function timerExpiryText(ctx: DaemonContext, row: FollowupRow): string {
 	const planned = formatLocal(row.expiresAt - EXPIRY_WINDOW_MS, ctx.options.config.timezone);
 	return `⚠️ 타이머 ${row.label}이 예정 시각(${planned})보다 24시간 넘게 늦어 발사하지 않고 닫았습니다`;
+}
+
+/**
+ * A cron timer past its 24 h window skips just the missed occurrence instead of closing the series: its next
+ * occurrence moves to the first fire after now (as `claimOccurrence` does for a fired one). One-shots keep the
+ * close behaviour. The skipped row and its new due time, or `undefined` when it is not a cron timer past its time.
+ */
+export function skipMissedCronTimer(
+	ctx: DaemonContext,
+	id: number,
+	now: number,
+): { row: TimerRow; nextAt: number } | undefined {
+	const store = ctx.store;
+	if (store === undefined) return undefined;
+	const row = store.followups.timers.get(id);
+	if (row === undefined || row.cron === null || row.expiresAt > now) return undefined;
+	const zone = row.zone ?? ctx.options.config.timezone;
+	const nextAt = nextFire(parseCron(row.cron), zone, now);
+	if (nextAt === undefined) return undefined;
+	const moved = store.followups.timers.advancePastExpiry(id, nextAt, nextAt + EXPIRY_WINDOW_MS, now);
+	return moved === undefined ? undefined : { row, nextAt };
+}
+
+/** The skip warning of a cron timer that missed one occurrence (the series stays armed). */
+export function timerSkippedText(ctx: DaemonContext, row: TimerRow, nextAt: number): string {
+	const planned = formatLocal(row.dueAt ?? row.expiresAt - EXPIRY_WINDOW_MS, ctx.options.config.timezone);
+	const next = formatLocal(nextAt, ctx.options.config.timezone);
+	return `⚠️ 타이머 ${row.label} 한 회차를 건너뛰었습니다 — 예정 시각(${planned})이 24시간 넘게 지나 다음 회차(${next})에 울립니다`;
 }
 
 /** Sweep ①: occurrences claimed but never posted (`fired > injected`) are settled with one warning line each, once. */
@@ -172,10 +203,12 @@ function lateText(lateMs: number): string {
 }
 
 /** One occurrence: claim its number in the ledger first, then post; a failed post stays `fired > injected` for sweep ①. */
-async function fireOne(ctx: DaemonContext, io: TimerSweepIo, row: TimerRow, now: number): Promise<void> {
+async function fireOne(ctx: DaemonContext, io: TimerSweepIo, row: TimerRow): Promise<void> {
 	const store = ctx.store;
 	const target = parseThreadRef(row.threadRef);
 	if (store === undefined || target === undefined) return;
+	// Read fresh per row: a slow post for an earlier row must not stale this row's next occurrence or its lateness.
+	const now = ctx.clock.now();
 	const timers = store.followups.timers;
 	const n = row.fired + 1;
 	const zone = row.zone ?? ctx.options.config.timezone;
@@ -197,6 +230,15 @@ async function fireOne(ctx: DaemonContext, io: TimerSweepIo, row: TimerRow, now:
 			return;
 		}
 	} catch (error) {
+		// The thread is gone (or the bot lost access to it): the timer can never fire there again, so it closes
+		// on the first definitive failure instead of warning once per occurrence forever.
+		if (error instanceof DiscordCallError && (error.code === 10003 || error.code === 50001)) {
+			if (store.followups.close(row.id, "thread_gone", ctx.clock.now()) !== undefined) {
+				ctx.log.warn("timer_thread_gone", { id: row.id, n, ...errorFields(error) });
+				await io.settle(ctx, [row.threadRef]);
+			}
+			return;
+		}
 		ctx.log.warn("timer_fire_failed", { id: row.id, n, ...errorFields(error) });
 		return;
 	}
@@ -214,6 +256,6 @@ export async function fireDueTimers(ctx: DaemonContext, io: TimerSweepIo): Promi
 	for (const row of store.followups.timers.due(now)) {
 		// A drain that began during the previous row's post must not claim (and so lose) this one.
 		if (draining()) return;
-		await fireOne(ctx, io, row, now);
+		await fireOne(ctx, io, row);
 	}
 }

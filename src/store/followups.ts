@@ -41,7 +41,15 @@ export const FOLLOWUP_TIMER_COLUMNS: ReadonlyArray<readonly [string, string]> = 
 	["close_on_peer", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
-export type FollowupCloseReason = "injected" | "disarmed" | "expired" | "reset" | "fired" | "peer_reply" | "missed";
+export type FollowupCloseReason =
+	| "injected"
+	| "disarmed"
+	| "expired"
+	| "reset"
+	| "fired"
+	| "peer_reply"
+	| "missed"
+	| "thread_gone";
 
 export interface FollowupRow {
 	id: number;
@@ -118,14 +126,22 @@ export class FollowupLedger {
 		})();
 	}
 
-	/** Closes every open row of the thread; the rows it closed. */
+	/**
+	 * Closes every open wait row of the thread; timer rows (`set_at IS NOT NULL`) survive — a timer is an alarm on
+	 * the thread, not a wait for a detached job, so it ends only via disarm / fire / expiry / peer-reply / missed.
+	 * The rows it closed.
+	 */
 	closeThread(threadRef: string, reason: FollowupCloseReason, now: number): FollowupRow[] {
 		return this.#db.transaction((): FollowupRow[] => {
 			const raws = this.#db
-				.query(`SELECT ${COLUMNS} FROM followups WHERE thread_ref = ? AND closed_at IS NULL ORDER BY id`)
+				.query(
+					`SELECT ${COLUMNS} FROM followups WHERE thread_ref = ? AND closed_at IS NULL AND set_at IS NULL ORDER BY id`,
+				)
 				.all(threadRef) as RawRow[];
 			this.#db
-				.query("UPDATE followups SET closed_at = ?, close_reason = ? WHERE thread_ref = ? AND closed_at IS NULL")
+				.query(
+					"UPDATE followups SET closed_at = ?, close_reason = ? WHERE thread_ref = ? AND closed_at IS NULL AND set_at IS NULL",
+				)
 				.run(now, reason, threadRef);
 			return raws.map(toRow);
 		})();

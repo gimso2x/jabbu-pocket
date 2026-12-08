@@ -8,6 +8,7 @@ import {
 	subAgentWindowCost,
 	type WindowCost,
 } from "../turn/cost-cap";
+import { mainModelUsageCost } from "../turn/main-model-usage";
 import { chargedCursorKey, parseChargedCursor } from "./mailbox-helpers";
 import type { ActiveTurn, MailboxDeps } from "./mailbox-types";
 
@@ -42,7 +43,8 @@ async function subAgentSpend(input: {
  * part is dropped and the miss is logged as `usage_daily_failed`. A missing `sessionFile`
  * (no session yet) is not error: there is no transcript to read and nothing was spent. `wedged`: the child is being
  * stopped as unresponsive, so its state is not asked again (another RPC timeout); the live total is charged plus
- * the sub-agent transcripts from the cached file when known, and the cursor is still deleted.
+ * the sub-agent transcripts and the main session file's in-window `model_usage` re-read from the cached file when
+ * known, and the cursor is still deleted.
  * `usage`: the final's own report from a driver without a session file (agy) — its calls are counted at cost 0 and
  * its tokens logged.
  */
@@ -71,9 +73,13 @@ export async function recordDailyCost(
 		return;
 	}
 	if (wedged) {
-		// The child is being stopped, so its state is not asked again — but the sub-agent transcripts are local
-		// files: charge their in-window spend too, or the wedged turn drops it for good (no later turn re-charges
-		// a closed window). The live own total stays as pinned (mailbox.test.ts AC-4).
+		// The child is being stopped, so its state is not asked again — but the sub-agent transcripts and the
+		// main session file are local files: charge their in-window spend too, or the wedged turn drops it for
+		// good (no later turn re-charges a closed window). The live own total stays as pinned (mailbox.test.ts
+		// AC-4). The main file is re-read fresh rather than trusting the in-memory `turn.mainModelUsageUsd`:
+		// `refreshTurnFileCost` early-returns without a configured cost cap, so that value is 0 on uncapped
+		// installs. The three sources are disjoint (`mainModelUsageCost` excludes assistant messages; the
+		// sub-agent transcripts are separate files), and the deleted cursor prevents any later re-charge.
 		const sub = await subAgentSpend({
 			file: turn.subAgentSessionFile,
 			from: turn.startedAt,
@@ -82,8 +88,16 @@ export async function recordDailyCost(
 			onReadError: (path, error) =>
 				log.warn("usage_daily_failed", { origin: originKey, opRef: turn.opRef, file: path, error: String(error) }),
 		});
+		const main =
+			turn.subAgentSessionFile === undefined
+				? { cost: 0, calls: 0 }
+				: await mainModelUsageCost({
+						sessionFile: turn.subAgentSessionFile,
+						from: turn.startedAt,
+						to: deps.clock.now(),
+					});
 		log.info("usage_daily_live", { origin: originKey, opRef: turn.opRef, reason: "child_stopped" });
-		addDailyUsage(deps, turn.opRef, turn.costUsd + sub.cost, 1 + sub.calls, {
+		addDailyUsage(deps, turn.opRef, turn.costUsd + sub.cost + main.cost, 1 + sub.calls + main.calls, {
 			key: chargedCursorKey(originKey),
 			value: null,
 		});
@@ -156,6 +170,10 @@ export async function chargeSessionWindow(
 ): Promise<void> {
 	const { store, originKey, log, clock } = deps;
 	const key = chargedCursorKey(originKey);
+	// A sub-agent transcript the final charge cannot read counts $0: log it as `usage_daily_failed` (like the
+	// live path's `turn_subagent_cost_failed`) so the under-charge is visible and auditable.
+	const onReadError = (file: string, error: unknown): void =>
+		log.warn("usage_daily_failed", { origin: originKey, opRef: input.opRef, file, error: String(error) });
 	// The fallback wrapper tags the turn cursor with its side (`fallback:<id>`); the session file holds the bare
 	// id, so strip the tag once here for every window read below (including the barrier's pre-compact leaf).
 	const fallbackAfterEntryId =
@@ -189,6 +207,7 @@ export async function chargeSessionWindow(
 					to: clock.now(),
 					timezone: deps.timezone,
 					cache: input.subAgentCache,
+					onReadError,
 				});
 				const cost = Math.max(window.cost, liveCost);
 				// Calls follow the same winner as cost: the file's main-session calls are not dropped just
@@ -242,6 +261,7 @@ export async function chargeSessionWindow(
 			to,
 			timezone: deps.timezone,
 			cache: input.subAgentCache,
+			onReadError,
 		});
 	let window: WindowCost;
 	try {

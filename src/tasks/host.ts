@@ -8,6 +8,7 @@ import { assertBranchSafe } from "./branch";
 import type { CommitCheck } from "./checker";
 import { TASK_PATH_PATTERN, taskDocsCommitTitle } from "./docs";
 import { isFullTestArgv } from "./full-test";
+import { hashFileOf } from "./host-hash";
 import { hiddenOnHost } from "./host-hidden";
 import { readRegularFile } from "./read-regular-file";
 import { parseRemoteRead, remoteReadArgv, remoteWriteArgv, remoteWriteError, statRemote } from "./remote-file-io";
@@ -48,6 +49,8 @@ export interface TaskHostOps {
 	 * that directory (over ssh it is checked textually: `..` is refused by the path check).
 	 */
 	readBytes(path: string, within?: string): Promise<HostResult<Uint8Array | undefined>>;
+	/** The sha256 of a regular file, hashed where it lives instead of pulled over ssh (see `hashFileOf`). */
+	hashFile?(path: string, within: string, maxBytes?: number): Promise<HostResult<string | undefined>>;
 	/**
 	 * Whether `hash` is a commit in `baseSha..branch` (the task row's base, never the base itself); throws when the host
 	 * cannot be asked or git fails unexpectedly (never answers "no" for "unknown").
@@ -246,6 +249,7 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 				return { ok: false, error: `${path} is outside ${within}` };
 			return remoteRead(sshTarget, path);
 		},
+		hashFile: hashFileOf({ run, sshTarget, sshCommand, timeoutMs: IO_TIMEOUT_MS }),
 
 		async commitOnTaskBranch({ worktree, branch, baseSha: base, hash }) {
 			assertPath(worktree);

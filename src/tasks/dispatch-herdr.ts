@@ -9,7 +9,6 @@ import {
 import { buildWorkerFloorsPrompt } from "../safety/prompt";
 import type { TaskDispatchDeps } from "./dispatch";
 import type { TaskRow } from "./ledger";
-import { notePrompt } from "./prompt-notes";
 import { agyWorkspacesOf } from "./records-docs";
 import type { TaskStartResult } from "./runtime";
 import { agyModelOf, agySecretsDirs, agyWorkerArgs, withWorkerModel } from "./worker-tier";
@@ -84,10 +83,12 @@ export async function startHerdrAgent(
 		entry === undefined
 			? await herdrStartAgent(agy === undefined ? base : { ...base, kind: "agy" })
 			: await herdrRemoteStart({ ...base, sshTarget: entry.ssh });
-	if (started.ok)
-		// The dashboard's 마지막 지시 previews the first 120 chars: record the bare prompt, not floors + prompt
-		// (the floors alone are ~2,000 chars, so the preview never reached the actual instruction). The agent
-		// itself still gets floors + prompt (`task` above).
-		notePrompt(deps, { host: row.host, agent: row.agent, kind: "start", text: prompt, originKey: deps.originKey });
+	// The dashboard prompt is recorded by the caller (`startAgent`): it knows the session's instruction, and
+	// recording here would only see the built prompt (header first, instruction last).
 	return started.ok ? { ok: true, paneId: started.paneId } : started;
+}
+
+/** The board card of a just-started agent; `undefined` when no board is configured. */
+export async function cardLink(deps: TaskDispatchDeps, row: TaskRow, paneId: string): Promise<string | undefined> {
+	return deps.boardLink === undefined || row.runtime !== "herdr" ? undefined : deps.boardLink(row.host, paneId);
 }
