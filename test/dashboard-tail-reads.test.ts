@@ -172,6 +172,25 @@ describe("tail reads of large session files", () => {
 		expect(afterOf(build(true))?.compactedTools).toBeUndefined();
 	});
 
+	test("a tool result cut at 4000 units inside an emoji keeps no lone surrogate (r65 fresh-owner-code F4)", () => {
+		const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+		dir = mkdtempSync(join(tmpdir(), "jabbu-tail-reads-"));
+		const file = join(dir, "s.jsonl");
+		const lines = [
+			JSON.stringify(userEntry("u1", 1000, "go")),
+			JSON.stringify(assistantEntry("a1", 1010, [toolCallPart("tc1")])),
+			JSON.stringify(toolResultEntry("tc1", 1020, `${"x".repeat(3_999)}😀 끝`)),
+		];
+		writeFileSync(file, lines.join("\n"));
+		const result = readSessionConversation(file);
+		const tool = result.turns[1]?.parts[0];
+		expect(tool?.kind).toBe("tool");
+		if (tool?.kind !== "tool") return;
+		// The emoji straddles the 4000-unit cut: the raw slice would leave its lone high surrogate behind.
+		expect(lone.test(tool.output)).toBe(false);
+		expect(tool.output).toBe("x".repeat(3_999));
+	});
+
 	test("a session file that is gone reads as no_session, not a throw (r34 F8)", () => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-tail-reads-"));
 		expect(readSessionTrace(join(dir, "gone.jsonl"), T0 + 1000, false)).toEqual({
