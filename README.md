@@ -72,7 +72,13 @@ omp login                                  # 모델 공급자 하나 이상 로�
 omp models                                 # 모델이 하나 이상 보여야 합니다. 비어 있으면 봇의 모든 답이 실패합니다
 ```
 
-**2. 릴리즈 받기:** 저장소는 <https://github.com/gimso2x/jabbu-pocket>입니다. 운영 봇은 릴리즈 태그(`vX.Y.Z`)만 도는 체크아웃에서 돌립니다. 갓 clone한 main은 최신 태그보다 앞서 있을 수 있어, 첫 설치에서만 로컬 main을 최신 안정 릴리즈에 맞춥니다.
+**2. 릴리즈 받기:** 저장소는 <https://github.com/gimso2x/jabbu-pocket>입니다. 운영 봇은 릴리즈 태그(`vX.Y.Z`)만 도는 체크아웃에서 돌립니다. 한 줄로 설치합니다(최신 안정 릴리즈를 `~/opt/jabbu`에 받고 의존성 설치·`jb` 연결까지, 폴더는 `JABBU_DIR`, 태그는 `JABBU_TAG`로 바꿈):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gimso2x/jabbu-pocket/main/install.sh | bash
+```
+
+손으로 하려면 아래와 같습니다. 갓 clone한 main은 최신 태그보다 앞서 있을 수 있어, 첫 설치에서만 로컬 main을 최신 안정 릴리즈에 맞춥니다.
 
 ```sh
 git clone https://github.com/gimso2x/jabbu-pocket.git ~/opt/jabbu && cd ~/opt/jabbu
