@@ -101,3 +101,8 @@ export const NO_BACKUP_YET_HINT =
 export function formatGateClosedNotice(gate: Gate): string {
 	return `✅ [자가진단] 게이트 ${gate.name} 회복 — 이전 문제가 해결되었습니다.`;
 }
+
+/** `⚠️ [자가진단] 게이트 … 플래핑`: the gate keeps opening and closing; per-cycle notices stop until it quiets. */
+export function formatGateFlappingNotice(gate: Gate, cycles: number): string {
+	return `⚠️ [자가진단] 게이트 ${gate.name} 플래핑 — 1시간 안에 ${cycles}번 열리고 닫혔습니다\n상태: ${oneLine(gate.detail, 160)}\n사이클마다 알림을 보내지 않습니다. 조용해지면 회복을 알립니다.`;
+}

@@ -6,7 +6,7 @@ import { AgyAcpClient, acpSessionParams, resolveAgyExecutable } from "./agy-acp-
 import { type AcpConfigOption, AGY_PROVIDER, acpUsageOf, configOptionsOf, num, recordOf, str } from "./agy-acp-wire";
 import { hasAgyFingerprint } from "./agy-cloak";
 import { AgyEntryLog } from "./agy-entries";
-import { promptImageBlocks } from "./agy-images";
+import { overLimitNote, promptImageBlocks } from "./agy-images";
 import { writeAgyLastAnswer } from "./agy-last-answer";
 import { appendTurnChunk, resetTurnText, warnConversationLost } from "./agy-notice";
 import * as Quota from "./agy-quota";
@@ -179,10 +179,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			this.#ended.add(client);
 			client.kill("SIGKILL");
 			await client.gone;
-			if (turn.rateLimit !== undefined) {
-				await this.#handleQuotaSwitch(turn, client);
-				return;
-			}
+			if (turn.rateLimit !== undefined) return this.#handleQuotaSwitch(turn, client);
 			this.#abortTurn(turn, "cancel unanswered; agy killed");
 		})();
 		return turn.cancelling;
@@ -667,10 +664,12 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		const prompt: Array<Record<string, unknown>> = [{ type: "text", text }];
 		const { inboundRoot, log, originKey } = this.#options;
 		if (!this.#imageInput || inboundRoot === undefined) return void this.#request(client, turn, prompt, entry);
-		void promptImageBlocks(text, inboundRoot, log, originKey).then((images) => {
+		void promptImageBlocks(text, inboundRoot, log, originKey).then(({ blocks, overLimit }) => {
 			if (this.#turn !== turn) return;
-			if (!turn.abortRequested) return this.#request(client, turn, [...prompt, ...images], entry);
-			this.#abortTurn(turn);
+			if (turn.abortRequested) return this.#abortTurn(turn);
+			if (overLimit.length > 0)
+				(prompt[0] as { text: string }).text += overLimitNote(blocks.length + overLimit.length, blocks.length);
+			return this.#request(client, turn, [...prompt, ...blocks], entry);
 		});
 	}
 

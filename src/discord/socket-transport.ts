@@ -34,6 +34,8 @@ export interface DiscordSocketTransportOptions {
 	/** A non-retryable gateway close: Discord stops, the rest of the daemon keeps running. */
 	onFatal?: (error: DiscordGatewayFatalError) => void;
 	onLifecycle?: (event: GatewayLifecycleEvent) => void;
+	/** Wait between preflight retries (tests inject an instant one); defaults to a real timer. */
+	sleepMs?: (ms: number) => Promise<void>;
 }
 
 /** Gateway + REST. The token is passed in by the caller (read from its secret file by config); never logged here. */

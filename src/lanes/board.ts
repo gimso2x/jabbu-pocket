@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { redactHistoricalAttachments } from "../channel/attachment-scope";
 import type { BoardNotice } from "../core/mailbox";
 import { wrapQuoted } from "../core/normalize";
 import { parseChatOrigin } from "../core/origin-key";
@@ -87,7 +88,8 @@ function wholeNumber(params: Record<string, unknown>, key: string, min: number):
 
 function quotedItem(post: LaneBoardPost): string {
 	const reply = post.replyTo === null ? "" : ` · ↩#${post.replyTo}`;
-	return `#${post.id} ${post.channel} · ${post.authorLabel}${reply}\n${post.text}`;
+	// Posts stay stored raw; what readers and notices see is washed, so a past attachment note never reads as a live handle.
+	return `#${post.id} ${post.channel} · ${post.authorLabel}${reply}\n${redactHistoricalAttachments(post.text)}`;
 }
 
 /** The two board tools of a lane session or an owner conversation; the seat is read when a tool runs. */

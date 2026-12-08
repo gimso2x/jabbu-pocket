@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { cutCodePointSafe } from "../channel/text";
 import { newestSessionFile } from "../omp/session-heal";
 import { isRecord } from "../omp/type-guards";
 import { maskPersonal, redact } from "../redact";
@@ -44,8 +45,8 @@ const messageOf = (entry: Json): Json | undefined =>
 	entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
 /** Secrets, then personal data. */
 const mask = (text: string): string => maskPersonal(redact(text));
-/** Masked first, then cut: a secret is never left half-visible by the cut. */
-const cut = (text: string, limit: number): string => mask(text).slice(0, limit);
+/** Masked first, then cut: a secret is never left half-visible by the cut; the cut is code-point safe, so no lone surrogate survives it. */
+const cut = (text: string, limit: number): string => cutCodePointSafe(mask(text), limit);
 const contentOf = (message: Json): unknown[] => {
 	const content = message.content;
 	return Array.isArray(content) ? content : typeof content === "string" ? [{ type: "text", text: content }] : [];

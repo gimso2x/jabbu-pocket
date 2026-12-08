@@ -46,9 +46,10 @@ export interface LaneRemoteLaneSeams {
 	pick?: (input: PickTaskHostInput) => Promise<PickTaskHostResult>;
 }
 
-/** The live remote-lane seams a daemon hands its LaneManager: every getter reads `config` anew (reload follows). */
-export function remoteLaneSeams(config: JabbuConfig): LaneRemoteLaneSeams {
-	return { dispatchHosts: () => config.dispatchHosts, pool: () => config };
+/** The live remote-lane seams a daemon hands its LaneManager: `getConfig` is read on every use, so a reload that
+ * replaces the daemon's config (`dispatchHosts`, `dispatchPool`, `lanes`) reaches the next lane start. */
+export function remoteLaneSeams(getConfig: () => JabbuConfig): LaneRemoteLaneSeams {
+	return { dispatchHosts: () => getConfig().dispatchHosts, pool: () => getConfig() };
 }
 
 /** Host ops of the lane's host: `undefined` is the given default ops; a remote host resolves through `dispatchHosts`
@@ -298,25 +299,31 @@ export async function removeLaneWorktreeOf(
 ): Promise<string[]> {
 	const lane = deps.store.getLane(name);
 	const laneHost = host ?? lane?.meta.host;
-	const ops = opsOf(laneHost);
 	const at = lane?.meta.remoteRepo === undefined ? input : { ...input, repo: lane.meta.remoteRepo };
+	// "Never thrown" covers the resolution too: a host dropped from the config after the lane started throws out
+	// of `opsOf`/`laneGitOf` ("알 수 없는 호스트"), so both are resolved here — the worktree and branch are then
+	// reported as left, unremovable, instead of the throw reaching discard/failLaunch.
+	let ops: TaskHostOps;
+	let git: GitRunner;
+	try {
+		ops = opsOf(laneHost);
+		git = laneGitOf(seams, laneHost, defaultGit);
+	} catch (error) {
+		deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...at, error: String(error) });
+		return [`worktree ${at.worktree}`, `브랜치 ${at.branch}`];
+	}
 	await preserveLaneArtifacts(deps, name, input.worktree, ops);
 	await ops
 		.removeWorktree(at)
 		.catch((error: unknown) =>
 			deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...at, error: String(error) }),
 		);
-	return laneLeftOfRow(
-		{ meta: { host: laneHost, remoteRepo: lane?.meta.remoteRepo } },
-		ops,
-		laneGitOf(seams, laneHost, defaultGit),
-		at,
-	);
+	return laneLeftOfRow({ meta: { host: laneHost, remoteRepo: lane?.meta.remoteRepo } }, ops, git, at);
 }
 
-/** Why a refused start left something behind: the removal is retried once after a worktree prune (`defaultGit` on
- * the local repository — a stale admin entry can keep `branch -D` from deleting the branch), and what still stands
- * is logged with the lane id. A failed start leaves no row to carry `land.cleanup`, so this logs instead. */
+/** Why a refused start left something behind: the removal is retried once after a worktree prune (the lane's git on
+ * the checkout it was placed in — a stale admin entry can keep `branch -D` from deleting the branch), and what
+ * still stands is logged with the lane id. A failed start leaves no row to carry `land.cleanup`, so this logs instead. */
 export async function cleanupStartLeftovers(
 	deps: LaneArtifactDeps,
 	seams: LaneRemoteLaneSeams | undefined,
@@ -326,7 +333,14 @@ export async function cleanupStartLeftovers(
 	const tree = { repo: input.placed.repo(input.repo), worktree: input.worktree, branch: input.branch };
 	let left = await removeLaneWorktreeOf(deps, seams, opsOf, input.laneId, tree, input.placed.host);
 	if (left.length === 0) return;
-	await defaultGit(["-C", input.repo, "worktree", "prune"]).catch(() => undefined);
+	// The stale entry lives in the placed checkout (the host's, for a remote lane): prune through the lane's git.
+	// A prune that cannot run (unknown host, unreachable ssh) changes nothing — the retry reports what stands.
+	try {
+		const prune = laneGitOf(seams, input.placed.host, defaultGit);
+		await prune(["-C", input.placed.repo(input.repo), "worktree", "prune"]);
+	} catch {
+		// The retry below reports what still stands.
+	}
 	left = await removeLaneWorktreeOf(deps, seams, opsOf, input.laneId, tree, input.placed.host);
 	if (left.length > 0) deps.log.warn("lane_worktree_cleanup_left", { lane: input.laneId, left: left.join(", ") });
 }

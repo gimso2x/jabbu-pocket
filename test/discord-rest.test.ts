@@ -257,6 +257,20 @@ describe("DiscordRest", () => {
 		expect(JSON.parse(server.seen[4]?.body ?? "")).toEqual({ name: "질문", auto_archive_duration: 1440 });
 	});
 
+	test("listMessages with a non-numeric id throws a classified DiscordCallError, not a raw TypeError (r64 r-lists F8)", async () => {
+		server = startServer(() =>
+			Response.json([
+				{ id: "123", content: "ok" },
+				{ id: "not-a-snowflake", content: "?" },
+			]),
+		);
+		const client = rest(server.base);
+		const error = await caught(client.listMessages({ channelId: CHANNEL }));
+		expect(error).toBeInstanceOf(DiscordCallError);
+		expect((error as DiscordCallError).kind).toBe("definitive");
+		expect((error as Error).message).toContain("non-numeric id: not-a-snowflake");
+	});
+
 	test("a later 429 on the same route does not shorten the block a longer one already set", async () => {
 		const waits: Array<(res: Response) => void> = [];
 		let wire = 0;

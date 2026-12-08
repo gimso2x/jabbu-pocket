@@ -590,7 +590,7 @@ describe("pr-intake CLI", () => {
 			{ pr: 7, title: "깨끗한 PR", headSha: "sha-7", checksState: "pass", detail: detailOf(7) },
 		]);
 		const out: string[] = [];
-		const code = await prIntakeCommand(["--dry-run"], home, {
+		const code = await prIntakeCommand(["--dry-run", "--repo", "owner/repo"], home, {
 			ports: () => Promise.resolve(ports),
 			stdout: (line) => {
 				out.push(line);
@@ -607,7 +607,9 @@ describe("pr-intake CLI", () => {
 		const { ports, saved } = makePorts([
 			{ pr: 7, title: "깨끗한 PR", headSha: "sha-7", checksState: "pass", detail: detailOf(7) },
 		]);
-		const code = await prIntakeCommand(["--apply"], home, { ports: () => Promise.resolve(ports) });
+		const code = await prIntakeCommand(["--apply", "--repo", "owner/repo"], home, {
+			ports: () => Promise.resolve(ports),
+		});
 		expect(code).toBe(0);
 		expect(saved).toHaveLength(1);
 	});

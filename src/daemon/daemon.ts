@@ -631,7 +631,7 @@ export class Daemon {
 			// A turn still starting counts as busy: `state.busy` is set only once the prompt resolves.
 			laneBusy: (originKey) => this.#router?.mailbox(originKey).turnPending ?? false,
 			laneModels: () => this.#options.config.lanes?.models,
-			remoteLane: remoteLaneSeams(this.#options.config), // live readers, like laneModels
+			remoteLane: remoteLaneSeams(() => this.#options.config), // live readers, like laneModels
 			ownerSilenceConfig: () => this.#options.config,
 			// A merged lane's non-blocking leftovers (`leftovers`) go to followups.jsonl; a closing lane's file evidence to lanes/.
 			followupsFile: join(config.homeDir, "followups.jsonl"),

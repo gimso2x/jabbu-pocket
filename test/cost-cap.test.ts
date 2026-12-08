@@ -770,6 +770,40 @@ describe("AC-2: daily ledger", () => {
 		expect(readErrors).toEqual([]);
 	});
 
+	test("a missing stem with the session file present is a turn without sub-agents: {0,0}, no error (r64 r-lists F7)", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		mkdirSync(join(dir, "sessions"), { recursive: true });
+		const sessionFile = join(dir, "sessions", "plain.jsonl");
+		writeFileSync(sessionFile, "");
+		const readErrors: string[] = [];
+		expect(
+			await subAgentWindowCost({
+				sessionFile,
+				from: t0,
+				to: t0 + 10_000,
+				onReadError: (file) => readErrors.push(file),
+			}),
+		).toEqual({ cost: 0, calls: 0 });
+		expect(readErrors).toEqual([]);
+	});
+
+	test("a missing stem whose session file is missing too reports the unknown {0,0} to onReadError (r64 r-lists F7)", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const sessionFile = join(dir, "sessions", "remote-host.jsonl");
+		const readErrors: Array<{ file: string; error: unknown }> = [];
+		expect(
+			await subAgentWindowCost({
+				sessionFile,
+				from: t0,
+				to: t0 + 10_000,
+				onReadError: (file, error) => readErrors.push({ file, error }),
+			}),
+		).toEqual({ cost: 0, calls: 0 });
+		expect(readErrors).toHaveLength(1);
+		expect(readErrors[0]?.file).toBe(join(dir, "sessions", "remote-host"));
+		expect(String(readErrors[0]?.error)).toContain("sub-agent session dir missing");
+	});
+
 	// r56 C-F3: `mainModelUsageCost` reads the tail, not the whole file. The fillers are priced `model_usage`
 	// records, so a scan that returned too much (or too little) of the file would miscount.
 	test("mainModelUsageCost reads the tail: a large file's pre-window records never count", async () => {

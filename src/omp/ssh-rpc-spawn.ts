@@ -21,7 +21,7 @@ export const DEFAULT_OVERLAY_DIR = "~/.jabbu-remote-lanes/overlays";
 /** 원격 셸 경로 한 단어: `~`·`~/…`는 `$HOME`으로 풀고(따옴표 안에 두면 안 펼쳐진다), 나머지는 인용한다. */
 export function remotePathArg(path: string): string {
 	if (path === "~") return '"$HOME"';
-	if (path.startsWith("~/")) return `"$HOME/${path.slice(2)}"`;
+	if (path.startsWith("~/")) return `"$HOME"/${remoteShellQuote(path.slice(2))}`;
 	return remoteShellQuote(path);
 }
 
@@ -86,6 +86,10 @@ export interface SshRpcSpawnInput {
 	spawnChild?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
 	/** 테스트 seam: systemd 단위 정리(`systemctl --user stop <unit>`). */
 	stopUnit?: (unit: string) => Promise<void>;
+	/** 테스트 seam: 단위 정지 ssh 자식 스폰; 기본 `Bun.spawn`. */
+	spawnStopUnit?: (argv: string[]) => { exited: Promise<unknown>; kill(): void };
+	/** 단위 정지의 상한(ms); 기본 `STOP_UNIT_TIMEOUT_MS`. */
+	stopTimeoutMs?: number;
 	log?: Logger;
 }
 
@@ -95,7 +99,7 @@ export interface SshRpcChild extends RpcChild {
 	cleanup(): Promise<void>;
 }
 
-/** 설정된 ssh 옵션: `-T`(tty 없음), BatchMode(비밀번호 프롬프트 금지), ServerAlive(끊김 감지). */
+/** 설정된 ssh 옵션: `-T`(tty 없음), BatchMode(비밀번호 프롬프트 금지), ServerAlive(끊김 감지), ConnectTimeout(블랙홀 호스트가 ready 30초를 통째로 태우지 않게). */
 export const SSH_OPTIONS: readonly string[] = [
 	"-T",
 	"-o",
@@ -104,6 +108,8 @@ export const SSH_OPTIONS: readonly string[] = [
 	"ServerAliveInterval=15",
 	"-o",
 	"ServerAliveCountMax=3",
+	"-o",
+	"ConnectTimeout=10",
 ];
 
 /** `ssh <옵션> -- <target> <remote-command>`: `--`는 호스트 앞에 둔다(호스트 뒤 단어는 원격 명령 일부가 된다). */
@@ -178,26 +184,52 @@ function configTargetPath(input: SshRpcSpawnInput, local: string, uploads: Overl
 	return remotePath;
 }
 
-/** overlay 업로드 한 줄: 없을 때만 base64를 풀어 쓴다(이미 있으면 스킵 = 캐시 히트). */
+/** overlay 업로드 한 줄: 캐시가 없거나 내용이 깨졌으면 임시 파일에 쓰고 sha256 확인 뒤 원자적으로 바꾼다. */
 export function overlaySyncLine(upload: OverlayUpload): string {
 	const path = remotePathArg(upload.remotePath);
+	const sha = createHash("sha256").update(Buffer.from(upload.base64, "base64")).digest("hex");
+	const sum = (target: string): string => `sha256sum ${target} | cut -d' ' -f1`;
+	const tmp = `${path}.tmp.$$`;
 	return [
-		`if [ ! -s ${path} ]; then`,
+		`if [ ! -s ${path} ] || [ "$(${sum(path)})" != "${sha}" ]; then`,
 		`mkdir -p $(dirname ${path}) &&`,
-		`printf '%s' ${remoteShellQuote(upload.base64)} | base64 -d > ${path} && chmod 600 ${path};`,
+		`printf '%s' ${remoteShellQuote(upload.base64)} | base64 -d > ${tmp} && chmod 600 ${tmp} &&`,
+		`[ "$(${sum(tmp)})" = "${sha}" ] && mv ${tmp} ${path};`,
 		"fi",
 	].join(" ");
 }
 
-/** `systemctl --user stop <unit>`; 실패는 조용히 넘긴다(단위가 이미 없을 수 있다). */
-async function stopSystemdUnit(unit: string): Promise<void> {
-	const { promise, resolve } = Promise.withResolvers<void>();
-	const child = Bun.spawn(["systemctl", "--user", "stop", unit], { stdio: ["ignore", "ignore", "ignore"] });
-	void child.exited.then(
-		() => resolve(),
-		() => resolve(),
-	);
-	await promise;
+/** `ssh <옵션> -- <target> systemctl --user stop <unit>`: the unit lives on the remote host, not here. */
+export function sshStopUnitArgv(sshTarget: string, unit: string): string[] {
+	return sshArgv(sshTarget, `systemctl --user stop ${remoteShellQuote(unit)}`);
+}
+
+/** A remote unit stop that runs past this is killed instead of hanging `driver.stop()` forever (a healthy `systemctl stop` takes seconds; a stuck one never returns). */
+const STOP_UNIT_TIMEOUT_MS = 30_000;
+
+/** Stops a remote unit over ssh; failures stay silent (the unit may already be gone). A stop past the timeout is killed, so the wait always ends. */
+async function stopSystemdUnit(
+	sshTarget: string,
+	unit: string,
+	spawn: (argv: string[]) => { exited: Promise<unknown>; kill(): void },
+	timeoutMs: number,
+): Promise<void> {
+	const child = spawn(sshStopUnitArgv(sshTarget, unit));
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const finished = await Promise.race([
+			child.exited.then(
+				() => true,
+				() => true,
+			),
+			new Promise<boolean>((resolve) => {
+				timer = setTimeout(() => resolve(false), timeoutMs);
+			}),
+		]);
+		if (!finished) child.kill();
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
 }
 
 /**
@@ -206,6 +238,9 @@ async function stopSystemdUnit(unit: string): Promise<void> {
  */
 export function createSshRpcSpawn(input: SshRpcSpawnInput): (argv: string[], options?: RpcSpawnOptions) => SshRpcChild {
 	const spawnChild = input.spawnChild ?? spawnProcessGroup;
+	const spawnStop =
+		input.spawnStopUnit ?? ((argv: string[]) => Bun.spawn(argv, { stdio: ["ignore", "ignore", "ignore"] }));
+	const stopTimeoutMs = input.stopTimeoutMs ?? STOP_UNIT_TIMEOUT_MS;
 	return (argv, options) => {
 		const child = spawnChild(
 			sshArgv(input.sshTarget, buildRemoteScript(input, argv)),
@@ -220,7 +255,7 @@ export function createSshRpcSpawn(input: SshRpcSpawnInput): (argv: string[], opt
 			}
 			stopped = true;
 			try {
-				await (input.stopUnit ?? stopSystemdUnit)(unit);
+				await (input.stopUnit ?? ((u: string) => stopSystemdUnit(input.sshTarget, u, spawnStop, stopTimeoutMs)))(unit);
 			} catch (error) {
 				input.log?.warn("ssh_rpc_unit_stop_failed", { unit, error: String(error) });
 			}
