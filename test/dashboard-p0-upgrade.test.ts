@@ -1146,6 +1146,49 @@ describe("remote peer health probe", () => {
 		expect(out).toContain("SESSIONS 3");
 	});
 
+	test("remote probe script emits the DB row in the parser's comma form, end to end on a real jabbu.db (r67 F8)", () => {
+		const peer = join(tempDir, "home", "peer-f8");
+		mkdirSync(peer, { recursive: true });
+		openStore({
+			timezone: "Asia/Seoul",
+			path: join(peer, "jabbu.db"),
+			clock: { now: () => NOW },
+			redact: (text) => text,
+		}).close();
+		const db = new Database(join(peer, "jabbu.db"), { strict: true });
+		try {
+			const row = (id: string, state: string) =>
+				db.run(
+					"INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at, last_event_at) VALUES (?, 'discord/dm/200000000000000001', 1, 'x', ?, ?, ?, ?)",
+					[id, state, NOW - HOUR, NOW - HOUR, NOW - MINUTE],
+				);
+			row("m1", "answered");
+			row("m2", "answered");
+			row("m3", "pending");
+			row("m4", "failed_notified");
+			db.run(
+				"INSERT INTO alert_incidents (scope, signature, status, first_at, last_at, alerted_at) VALUES ('s1', 'a', 'alerted', ?, ?, ?)",
+				[NOW - HOUR, NOW - MINUTE, NOW - MINUTE],
+			);
+			db.run(
+				"INSERT INTO alert_incidents (scope, signature, status, first_at, last_at, alerted_at) VALUES ('s2', 'b', 'alerted', ?, ?, ?)",
+				[NOW - HOUR, NOW - MINUTE, NOW - MINUTE],
+			);
+			db.run(
+				"INSERT INTO alert_incidents (scope, signature, status, first_at, last_at, alerted_at) VALUES ('s3', 'c', 'resolved', ?, ?, ?)",
+				[NOW - HOUR, NOW - MINUTE, NOW - MINUTE],
+			);
+		} finally {
+			db.close();
+		}
+		const out = runProbeScript(buildRemotePeerProbeScript(peer, 1_000), { home: join(tempDir, "home") });
+		// sqlite3's default list separator is `|`; the script must emit the comma form the parser splits on.
+		expect(out).toContain("DB 2,1,1 2");
+		const health = parseRemotePeerProbeOutput("bot-r", "bot-r.host", out, NOW);
+		expect(health.turns24h).toEqual({ answered: 2, open: 1, failed: 1 });
+		expect(health.openAlerts).toBe(2);
+	});
+
 	test("remote probe script refuses a lock whose pid was reused after the lock was written", () => {
 		const home = join(tempDir, "home");
 		mkdirSync(home, { recursive: true });

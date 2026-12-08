@@ -57,7 +57,7 @@ export function buildRemotePeerProbeScript(homeDir: string, sinceMs: number): st
 		'DB="$H/jabbu.db"',
 		'if [ -f "$DB" ]; then',
 		"  if command -v sqlite3 >/dev/null 2>&1; then",
-		"    ROW=$(cd \"$H\" && sqlite3 \"file:jabbu.db?mode=ro\" \"SELECT COALESCE(SUM(CASE WHEN state='answered' THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN state IN ('pending','sending','dispatched','uncertain') THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN state='failed_notified' THEN 1 ELSE 0 END),0) FROM inbound WHERE COALESCE(last_event_at, dispatched_at, created_at) >= $SINCE; SELECT COUNT(*) FROM alert_incidents WHERE status='alerted';\" 2>/dev/null | tr \"\\n\" \" \")",
+		"    ROW=$(cd \"$H\" && sqlite3 -separator \",\" \"file:jabbu.db?mode=ro\" \"SELECT COALESCE(SUM(CASE WHEN state='answered' THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN state IN ('pending','sending','dispatched','uncertain') THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN state='failed_notified' THEN 1 ELSE 0 END),0) FROM inbound WHERE COALESCE(last_event_at, dispatched_at, created_at) >= $SINCE; SELECT COUNT(*) FROM alert_incidents WHERE status='alerted';\" 2>/dev/null | tr \"\\n\" \" \")",
 		"    if [ -n \"$ROW\" ]; then printf 'DB %s\\n' \"$ROW\"; else printf 'DB ERR\\n'; fi",
 		"  else printf 'DB NOSQL\\n'; fi",
 		"else printf 'DB NOFILE\\n'; fi",
