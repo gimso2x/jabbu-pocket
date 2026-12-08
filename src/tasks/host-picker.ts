@@ -270,14 +270,14 @@ export async function pickTaskHost(input: PickTaskHostInput): Promise<PickTaskHo
 		const entry = dispatchHosts?.[requestedHost];
 		if (entry !== undefined) {
 			const mappedRepo = resolveRemoteRepo(specRepo, requestedHost, entry, lanesLand);
-			if (mappedRepo === undefined)
+			if (mappedRepo === undefined && Object.keys(entry.repos ?? {}).length > 0)
 				throw new Error(
 					`호스트 ${requestedHost}에 이 저장소의 매핑이 없습니다(dispatchHosts repos·lanes.land.remotes)`,
 				);
 			return {
 				kind: "picked",
 				host: requestedHost,
-				repo: mappedRepo,
+				repo: mappedRepo ?? specRepo,
 				reason: `explicit:${requestedHost}`,
 				auto: false,
 				candidates: [],

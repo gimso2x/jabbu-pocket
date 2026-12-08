@@ -486,6 +486,22 @@ describe("host-picker invariants", () => {
 		await expect(
 			pickTaskHost({ ...common, requestedHost: "node9", dispatchPool: { defaultAuto: true }, dispatchHosts: {} }),
 		).resolves.toMatchObject({ kind: "picked", host: "node9", repo: "/home/worker/work/jabbu-pocket" });
+		// A registered host with no `repos` at all keeps the same-path convention (the documented herdr
+		// setup): the local path is the remote path, so the start proceeds unmapped.
+		await expect(
+			pickTaskHost({
+				...common,
+				requestedHost: "node3",
+				dispatchPool: { defaultAuto: true },
+				dispatchHosts: { node3: { ssh: "node3", runtime: "ssh-omp", pool: { enabled: true, weight: 25 } } },
+			}),
+		).resolves.toMatchObject({
+			kind: "picked",
+			host: "node3",
+			repo: "/home/worker/work/jabbu-pocket",
+			auto: false,
+			reason: "explicit:node3",
+		});
 	});
 
 	test("uses entry.repos and lanes.land remotes fallback, skips unmapped or missing recordsDir without SSH", async () => {
