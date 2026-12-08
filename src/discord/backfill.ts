@@ -35,9 +35,9 @@ export function snowflakeTime(id: string): number {
 	return Number((BigInt(id) >> 22n) + DISCORD_EPOCH_MS);
 }
 
-/** When the owner sent the message a row stands for: `<channel>:<snowflake>` only; edits, handoffs, lanes and web ids are unknown. */
+/** When the owner sent the message a row stands for: `<channel>:<snowflake>`, and a resumed `cut-` row by its original id; edits, handoffs, lanes and web ids are unknown. */
 export function discordSentAt(platformMessageId: string): number | undefined {
-	const id = /^\d+:(\d+)$/.exec(platformMessageId)?.[1];
+	const id = /^(?:cut-)?\d+:(\d+)$/.exec(platformMessageId)?.[1];
 	return id === undefined ? undefined : snowflakeTime(id);
 }
 

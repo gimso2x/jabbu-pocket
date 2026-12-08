@@ -97,7 +97,7 @@ import {
 	shouldResetStallOnRelease,
 	stallPhaseOf,
 } from "./mailbox-stall";
-import { abortForStop, sentAfterOf } from "./mailbox-stop";
+import { abortForStop, earlierPendingIds, sentAfterOf } from "./mailbox-stop";
 import {
 	OWN_ANSWER_LINE,
 	ownerThreadRootBlock,
@@ -1730,9 +1730,7 @@ export class OriginMailbox {
 		// A stop read late (backfill after a reconnect) acts only on what was sent before it.
 		const sentAfterStop = sentAfterOf(sentAt, row.platformMessageId);
 		const pendingIds = store.listInbound({ originKey, state: "pending" }).map((pending) => pending.platformMessageId);
-		const earlier = new Set(
-			pendingIds.slice(0, Math.max(pendingIds.indexOf(row.platformMessageId), 0)).filter((id) => !sentAfterStop(id)),
-		);
+		const earlier = earlierPendingIds(sentAt, pendingIds, row.platformMessageId);
 		const cancelled = waitingRows(this.#host).filter((waiting) => earlier.has(waiting.row.platformMessageId));
 		// Mark first so a failing command never leaves its text pending; a row another writer took first is not marked twice.
 		if (store.claimDispatched(row.platformMessageId, { opRef, entryCursor: null }) === undefined) return;

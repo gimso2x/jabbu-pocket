@@ -111,8 +111,10 @@ afterEach(() => {
 });
 
 describe("discordSentAt", () => {
-	test("<channel>:<snowflake> is the snowflake time; every other row id is unknown", () => {
+	test("<channel>:<snowflake> is the snowflake time; a resumed cut- row reads by its original id; every other row id is unknown", () => {
 		expect(discordSentAt(`${DM}:100000000000000001`)).toBe(snowflakeTime("100000000000000001"));
+		// r62 F4: a resumed turn's root is `cut-<original id>`, so its send time is the original's.
+		expect(discordSentAt(`cut-${DM}:100000000000000001`)).toBe(snowflakeTime("100000000000000001"));
 		for (const id of [
 			`${DM}:100000000000000001#edit:2026-12-08T00:00:00.000000+00:00`,
 			`${DM}:100000000000000001#handoff`,
