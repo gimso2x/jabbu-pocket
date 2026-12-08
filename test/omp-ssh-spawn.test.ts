@@ -354,7 +354,7 @@ test("laneRemoteTargetOf maps lane meta + dispatchHosts; absent host or unknown 
 test("makeRemoteLaneTargetFor reads the host map on every call (reload swaps dispatchHosts)", () => {
 	let hosts: Record<string, DispatchHostConfig> | undefined = HOSTS;
 	const targetFor = makeRemoteLaneTargetFor(
-		() => ({ getLaneByOrigin: () => REMOTE_LANE }),
+		() => ({ getLaneByOrigin: () => REMOTE_LANE, getOrigin: () => ({ epoch: 1 }) }),
 		() => hosts,
 	);
 	expect(targetFor("o")).toBeDefined();
