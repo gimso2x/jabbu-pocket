@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
-import { cutCodePointSafe } from "../channel/text";
 import { join } from "node:path";
+import { cutCodePointSafe } from "../channel/text";
 import { isRecord } from "../omp/type-guards";
 import { byteLength, maskPersonal, redact } from "../redact";
 import { iterJsonlRecords, readJsonlRecords, readJsonlRecordsCounted } from "./jsonl";
