@@ -538,7 +538,8 @@ describe("attachment injection flag (adapter)", () => {
 			content_type: "application/octet-stream",
 		};
 		transport.downloads.set(TEXT_URL, new TextEncoder().encode("배포 전에 로그 확인 부탁"));
-		transport.downloads.set(BIN_URL, new TextEncoder().encode(ATTACK));
+		// A binary body (a NUL byte) is not scanned; the same words in a text body are (safety-regressions).
+		transport.downloads.set(BIN_URL, new TextEncoder().encode(`${ATTACK}\0`));
 		await transport.emitMessage(fileShare("700000000000000300", [textFile(), bin]));
 		await adapter.stop();
 		expect(inbound[0]).not.toContain("⚠️");

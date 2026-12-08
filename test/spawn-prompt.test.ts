@@ -712,13 +712,13 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 	});
 });
 
-/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. */
+/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). A DM (no thread to mark) gets the inject without `followup arm`, so the four DM scenarios changed again. Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. */
 const BOTH_GOLDEN: Record<string, string> = {
 	noOrigin: "5eaec2d252980b5d7a1d63a3b9cc1ffee50058f45d40823b478a9d9c09a06c35",
-	dmAskable: "26d00ca73816aa1a607cb61a118bc2a23e18eed639b0f4e770feb52fed60efc5",
-	dmForbidden: "d2d3801085642cc274e57a6298f65181e6d481610f871e0c7d3168bd3ae6c7c9",
-	dmNoHostTools: "e1740cac3412cfd786295aee27d06811d4a51d103385c53cf89e82053745e9aa",
-	dmNoZone: "0878e4a12e18601b2854856972e4273db2e1bf0407a153ddd7db18c625aa0eed",
+	dmAskable: "cb0bf5af484391e479918b64096a3632e81b481cbb75b6e3e283674716ef78ef",
+	dmForbidden: "5eeb8fcc73a6af03e41f1ad383718490a9ec18ff9c7da62c0db17484f2275dd7",
+	dmNoHostTools: "15b78a2b1dbc1e70cce9e7163c659f0312993d2fdb513b264f685f0b4dbefd01",
+	dmNoZone: "1a155afee2b2f9270f8931cbe33a886734b87e351a48b7453a5bce115449bb96",
 	threadPeerTouched: "2ea0e06703a062cc43d45a5c59061d6d7854a436d90f56d3f6e909dd0ba43721",
 	threadNoLane: "9bbe16668a6fcdd7005014ef2c0b2fa23f58d6ad4d8deb5621b2721534a20014",
 	lane: "daaf23962831f732702bac87c70debdddadcad450ed1191f12c93ba06bbf5423",
