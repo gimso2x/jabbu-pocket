@@ -95,7 +95,7 @@ export function nudgesSince(row: TaskRow): number {
 	return Object.entries(row.notices).filter(([key, at]) => key.startsWith("unmet:") && at >= nudgeBase(row)).length;
 }
 
-/** The `<ms>` of every `blockretry:<ms>` mark (one per retry prompt, sent or not). */
+/** The `<ms>` of every `blockretry:<ms>` mark (one per retry prompt actually sent). */
 function blockRetryMarks(row: TaskRow): number[] {
 	return Object.keys(row.notices)
 		.filter((key) => key.startsWith("blockretry:"))

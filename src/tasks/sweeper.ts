@@ -700,10 +700,10 @@ export class TaskSweeper {
 	/**
 	 * What a PROGRESS block does this sweep before it may reach the owner. Without a retry pending: a block the owner
 	 * must decide (`needs_owner`), a frozen or paused task, an already reported block or a used-up resume window goes to
-	 * the card at once (`card`); otherwise the agent is sent the retry prompt once (marked before it goes out, so a
-	 * failed send is not repeated) and the block is held (`hold`) — a failed send goes to the card at once. With a retry
-	 * pending the block is held until the agent wrote PROGRESS since and herdr says it is not working, herdr says it
-	 * stopped, `BLOCK_RETRY_WAIT_MS` passed, or `needs_owner` was set; then `retried`.
+	 * the card at once (`card`); otherwise the agent is sent the retry prompt once (marked only after it goes out, so a
+	 * failed send consumes no retry window and is retried on a later block, like `#notice`) and the block is held (`hold`)
+	 * — a failed send goes to the card at once. With a retry pending the block is held until the agent wrote PROGRESS
+	 * since and herdr says it is not working, herdr says it stopped, `BLOCK_RETRY_WAIT_MS` passed, or `needs_owner` was set; then `retried`.
 	 */
 	async #blockRetryStep(
 		row: TaskRow,
@@ -723,9 +723,9 @@ export class TaskSweeper {
 				ledger.isPaused(fresh) ||
 				blockRetriesSince(fresh) >= BLOCK_RETRY_MAX;
 			if (direct) return "card";
-			ledger.recordNotice(row.taskId, `blockretry:${now}`);
 			const reason = judgement.blockedReason === "" ? [] : unmetLines([`blocked_reason: ${judgement.blockedReason}`]);
 			if (await this.#remind(row, [BLOCK_RETRY_HEAD, ...reason].join("\n"))) {
+				ledger.recordNotice(row.taskId, `blockretry:${now}`);
 				actions.push("block retry to agent");
 				return "hold";
 			}
