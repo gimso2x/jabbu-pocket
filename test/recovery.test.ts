@@ -15,6 +15,7 @@ import {
 	RESTART_CUT_MAX_AGE_MS,
 	type RestartCutEntry,
 	recoverDispatched,
+	UNKNOWN_NOTICE,
 	writeRestartCut,
 } from "../src/daemon/recovery";
 import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
@@ -34,6 +35,8 @@ import { git, makeRepo } from "./helpers/git-fixtures";
 
 const ORIGIN = "discord/dm/200000000000000001";
 const SESSION_DIR = "sess/e1";
+/** The leaf of a fresh fake session (open seeds `e1`, `e2`): a cursor whose read succeeds with no stop-ended answer, i.e. a known-incomplete turn. Hand-rolled rows use it where production rows would carry the leaf `leafId()` returned at dispatch. */
+const FRESH_LEAF = "e2";
 const clock = { now: () => 1_000_000 };
 
 let dir: string;
@@ -169,7 +172,7 @@ describe("recovery rule (2): dispatched rows of a dead process", () => {
 			return original(input);
 		};
 		const result = await recoverDispatched({ store, driverFactory: factory(), log: log() });
-		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
 		expect(logLines.filter((line) => line.includes("event=recovery_origin_failed"))).toHaveLength(1);
 		expect(store.getInbound("p1")?.state).toBe("dispatched");
 		expect(store.getInbound("ok1")?.state).not.toBe("dispatched");
@@ -344,12 +347,13 @@ describe("recovery rule (2): dispatched rows of a dead process", () => {
 		expect(drivers.flatMap((d) => d.calls).filter((call) => call.startsWith("prompt:"))).toEqual([]);
 	});
 
-	test("unknown_since from omp -> interrupted notice, recovery itself does not throw", async () => {
+	test("unknown_since from omp -> unknown notice, recovery itself does not throw (r66 F5)", async () => {
 		await dispatchedTurn("m1", "hello", { finish: true, cursor: () => "e-does-not-exist" });
 		const result = await recoverDispatched({ store, driverFactory: factory(), log: log() });
-		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
-		expect(store.listDeliveries().map((d) => d.body)).toEqual([INTERRUPTED_NOTICE]);
+		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
+		expect(store.listDeliveries().map((d) => d.body)).toEqual([UNKNOWN_NOTICE]);
 		expect(logLines.some((line) => line.includes("recovery_cursor_failed"))).toBe(true);
+		expect(logLines.some((line) => line.includes("recovery_unknown"))).toBe(true);
 	});
 
 	/** A dispatched row of a fresh agy origin whose mirror is gone (`unknown_since`), with a last-answer file. */
@@ -377,26 +381,27 @@ describe("recovery rule (2): dispatched rows of a dead process", () => {
 		expect(store.getInbound("a1")?.state).toBe("answered");
 	});
 
-	test("a last-answer file filed under another op_ref is ignored: the turn is interrupted, the stale text never sent", async () => {
+	test("a last-answer file filed under another op_ref is ignored: the turn is unknown, the stale text never sent (r66 F5)", async () => {
 		const agyOrigin = agyDeadTurn("agy-dead-op", JSON.stringify({ opRef: "agy-older-op", text: "낡은 답" }));
 		const result = await recoverDispatched({ store, driverFactory: factory(), log: log() });
-		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
-		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual([INTERRUPTED_NOTICE]);
+		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
+		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual([UNKNOWN_NOTICE]);
 	});
 
-	test("a plain-text last-answer file (the print driver's, no op_ref) is ignored", async () => {
+	test("a plain-text last-answer file (the print driver's, no op_ref) is ignored: the turn is unknown (r66 F5)", async () => {
 		const agyOrigin = agyDeadTurn("agy-dead-op", "평문 답");
 		const result = await recoverDispatched({ store, driverFactory: factory(), log: log() });
-		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
-		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual([INTERRUPTED_NOTICE]);
+		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
+		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual([UNKNOWN_NOTICE]);
 	});
 
-	test("empty entry_cursor -> interrupted notice even though an answer exists in the session", async () => {
+	test("empty entry_cursor with no file -> unknown notice: no cursor view proves nothing (r66 F5)", async () => {
 		await dispatchedTurn("m1", "hello", { finish: true, cursor: () => null });
 		expect(store.getInbound("m1")?.entryCursor).toBeNull();
 		const result = await recoverDispatched({ store, driverFactory: factory(), log: log() });
-		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
 		expect(store.getInbound("m1")?.state).toBe("failed_notified");
+		expect(store.listDeliveries().map((d) => d.body)).toEqual([UNKNOWN_NOTICE]);
 	});
 
 	test("empty entry_cursor with a matching agy last-answer file -> the filed answer is delivered (r57 recovery F1)", async () => {
@@ -417,7 +422,7 @@ describe("recovery rule (2): dispatched rows of a dead process", () => {
 		expect(logLines.some((line) => line.includes("recovery_open_failed"))).toBe(true);
 	});
 
-	test("mutation: looking the row up by timestamp instead of entry_cursor loses the answer", async () => {
+	test("mutation: looking the row up by timestamp instead of entry_cursor loses the answer (r66 F5: unknown)", async () => {
 		await dispatchedTurn("m1", "hello", { finish: true });
 		const mutated = await recoverDispatched({
 			store,
@@ -426,7 +431,7 @@ describe("recovery rule (2): dispatched rows of a dead process", () => {
 			cursorOf: (row) => String(row.dispatchedAt),
 		});
 		// The first test's expectation (answered 1) fails under this variant.
-		expect(mutated).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		expect(mutated).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
 	});
 
 	test("rows steered into one turn share an op_ref and get a single settlement", async () => {
@@ -448,12 +453,46 @@ describe("recovery rule (2): dispatched rows of a dead process", () => {
 		expect(store.listInbound({ state: "dispatched" })).toEqual([]);
 	});
 
-	test("omp cannot be started -> interrupted notice and the failure is logged", async () => {
+	test("omp cannot be started -> unknown notice and the failure is logged (r66 F5)", async () => {
 		await dispatchedTurn("m1", "hello", { finish: true });
 		const startError = new OmpDriverError("omp_executable_missing", "no omp");
 		const result = await recoverDispatched({ store, driverFactory: factory(startError), log: log() });
-		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
+		expect(store.listDeliveries().map((d) => d.body)).toEqual([UNKNOWN_NOTICE]);
 		expect(logLines.some((line) => line.includes("recovery_open_failed"))).toBe(true);
+		expect(logLines.some((line) => line.includes("reason=open_failed"))).toBe(true);
+	});
+
+	test("a cursor failure of any kind consults the file, not only unknown_since (r66 F4)", async () => {
+		const agyOrigin = agyDeadTurn("agy-dead-op", JSON.stringify({ opRef: "agy-dead-op", text: "복구된 답" }));
+		const cursorErrorFactory = () => (_origin: string, sessionDir: string) => {
+			const driver = new FakeOmpDriver({ sessionDir, store: sessions });
+			drivers.push(driver);
+			driver.entriesSince = async () => {
+				throw new OmpDriverError("rpc_error", "transient cursor failure");
+			};
+			return driver;
+		};
+		const result = await recoverDispatched({ store, driverFactory: cursorErrorFactory(), log: log() });
+		expect(result).toEqual({ answered: 1, interrupted: 0, continued: 0 });
+		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual(["복구된 답"]);
+		expect(logLines.some((line) => line.includes("recovery_cursor_failed"))).toBe(true);
+	});
+
+	test("entries that no longer hold the turn's stop still consult the file (r66 F4)", async () => {
+		// "e2" is the fresh session's last leaf: the cursor read succeeds with no entries, so no stop-ended
+		// answer is visible — but the filed answer still delivers the turn.
+		const agyOrigin = agyDeadTurn("agy-dead-op", JSON.stringify({ opRef: "agy-dead-op", text: "복구된 답" }), "e2");
+		const result = await recoverDispatched({ store, driverFactory: factory(), log: log() });
+		expect(result).toEqual({ answered: 1, interrupted: 0, continued: 0 });
+		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual(["복구된 답"]);
+	});
+
+	test("a cursor read that succeeds with no stop-ended answer and no file is known-incomplete: interrupted (r66 F5)", async () => {
+		const agyOrigin = agyDeadTurn("agy-dead-op", undefined, "e2");
+		const result = await recoverDispatched({ store, driverFactory: factory(), log: log() });
+		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual([INTERRUPTED_NOTICE]);
 	});
 
 	test("nothing dispatched -> no driver is created", async () => {
@@ -504,6 +543,15 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 		expect(bodies()).toEqual([CONTINUE_NOTICE]);
 	});
 
+	test("an unknown turn is never resumed from the cut record: it may already have finished (r66 F5)", async () => {
+		const { opRef } = await dispatchedTurn("m1", "긴 작업", { finish: true, cursor: () => "e-does-not-exist" });
+		writeCut([{ originKey: ORIGIN, opRef }]);
+		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
+		expect(resumeRows()).toEqual([]);
+		expect(bodies()).toEqual([UNKNOWN_NOTICE]);
+		expect(logLines.some((line) => line.includes("reason=cursor_failed"))).toBe(true);
+	});
+
 	test("a cut injected [자동 후속 turn's resume row is autonomous and says so; other cut rows keep the plain prompt", async () => {
 		const followup = await dispatchedTurn("f1", "  [자동 후속] 재시작 후속 확인", { finish: false, injected: true });
 		const plainInjected = await dispatchedTurn("i1", "다음 작업 진행해 줘", { finish: false, injected: true });
@@ -541,7 +589,7 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 			textRef: "check",
 			threadRef: "200000000000000001:mon1",
 		});
-		store.markDispatched("mon1", { opRef: "op-mon", entryCursor: null });
+		store.markDispatched("mon1", { opRef: "op-mon", entryCursor: FRESH_LEAF });
 		writeCut([{ originKey: monitor, opRef: "op-mon" }]);
 		expect(await recover()).toEqual({ answered: 0, interrupted: 1, continued: 0 });
 
@@ -551,7 +599,7 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 			textRef: "resume",
 			threadRef: "200000000000000001:m0",
 		});
-		store.markDispatched("cut-m0", { opRef: "op-resume", entryCursor: null });
+		store.markDispatched("cut-m0", { opRef: "op-resume", entryCursor: FRESH_LEAF });
 		writeCut([{ originKey: ORIGIN, opRef: "op-resume" }]);
 		expect(await recover()).toEqual({ answered: 0, interrupted: 1, continued: 0 });
 
@@ -583,7 +631,7 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 			}
 		}
 		store.recordInbound({ originKey, platformMessageId: id, textRef: text, threadRef: `300000000000000001:${lane}` });
-		store.markDispatched(id, { opRef: `op-${id}`, entryCursor: null });
+		store.markDispatched(id, { opRef: `op-${id}`, entryCursor: FRESH_LEAF });
 		return { originKey, opRef: `op-${id}` };
 	}
 
@@ -595,7 +643,7 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 		expect(bodies().sort()).toEqual([CONTINUE_NOTICE, INTERRUPTED_NOTICE].sort());
 	});
 
-	test("a remote lane's cut turn is interrupted, not resumed: its answer lives on the ssh host (r64 r-lists F2)", async () => {
+	test("a remote lane's cut turn is neither resumed nor asserted interrupted: its answer lives on the ssh host (r64 r-lists F2, r66 F4)", async () => {
 		const originKey = laneOriginKey("remote-1");
 		const localDir = join(dir, "sess-remote-1");
 		mkdirSync(localDir, { recursive: true });
@@ -627,9 +675,9 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 		});
 		store.markDispatched("r1", { opRef: "op-r1", entryCursor: null });
 		writeCut([{ originKey, opRef: "op-r1" }]);
-		expect(await recover()).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
 		expect(resumeRows()).toHaveLength(0);
-		expect(bodies()).toEqual([INTERRUPTED_NOTICE]);
+		expect(bodies()).toEqual([UNKNOWN_NOTICE]);
 	});
 
 	test("a closed lane's question turn (plain and !followup) still resumes", async () => {
@@ -663,7 +711,7 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 				textRef: "x",
 				threadRef: `200000000000000001:${id}`,
 			});
-			store.markDispatched(id, { opRef, entryCursor: null });
+			store.markDispatched(id, { opRef, entryCursor: FRESH_LEAF });
 		}
 		writeCut([
 			{ originKey: ORIGIN, opRef: "lane:work:1" },
@@ -736,14 +784,14 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 			textRef: "y",
 			threadRef: "200000000000000002:n1",
 		});
-		store.markDispatched("n1", { opRef: "op-d2", entryCursor: null });
+		store.markDispatched("n1", { opRef: "op-d2", entryCursor: FRESH_LEAF });
 		writeCut([
 			{ originKey: ORIGIN, opRef: first.opRef },
 			{ originKey: other, opRef: "op-d2" },
 		]);
 		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 2 });
 		// The first restarted process dispatched one resume row and was restarted again by the config rollback.
-		store.markDispatched("cut-m1", { opRef: "op-resumed", entryCursor: null });
+		store.markDispatched("cut-m1", { opRef: "op-resumed", entryCursor: FRESH_LEAF });
 		expect(await recover()).toEqual({ answered: 0, interrupted: 1, continued: 0 });
 		expect(resumeRows().map((row) => row.platformMessageId)).toEqual(["cut-m1", "cut-n1"]);
 		expect(store.getInbound("cut-m1")?.state).toBe("failed_notified");
@@ -760,7 +808,7 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 				threadRef: `200000000000000001:${id}`,
 				...extra,
 			});
-			store.markDispatched(id, { opRef: `op-${id}`, entryCursor: null });
+			store.markDispatched(id, { opRef: `op-${id}`, entryCursor: FRESH_LEAF });
 			return { originKey: ORIGIN, opRef: `op-${id}` };
 		};
 		writeCut([
@@ -1150,7 +1198,7 @@ describe("recovery rule (2): remote-lane scopes (r61 F5)", () => {
 		expect(hasLog("recovery_remote_scope_reaped")).toBe(true);
 	});
 
-	test("an unreachable host refuses the second omp: no driver starts, the turn is interrupted", async () => {
+	test("an unreachable host refuses the second omp: no driver starts, the turn's fate is reported unknown (r61 F5, r66 F4)", async () => {
 		insertRemoteLane();
 		await dispatchedLaneTurn("m1");
 		const unreachable = new Error("ssh: connect: no route");
@@ -1164,7 +1212,8 @@ describe("recovery rule (2): remote-lane scopes (r61 F5)", () => {
 		});
 		expect(calls).toHaveLength(2); // sweep probe, then the pre-spawn probe
 		expect(drivers).toHaveLength(0);
-		expect(result.interrupted).toBe(1);
+		expect(result.interrupted).toBe(0);
+		expect(result.unknown).toBe(1);
 		expect(hasLog("recovery_remote_scope_check_failed")).toBe(true);
 		expect(hasLog("recovery_open_failed")).toBe(true);
 	});

@@ -84,19 +84,12 @@ function parseRestartCut(text: string): RestartCut | undefined {
 export function readRestartCut(homeDir: string, now: number, log: Logger): Map<string, RestartCutEntry> {
 	const byOpRef = new Map<string, RestartCutEntry>();
 	const path = join(homeDir, RESTART_CUT_FILE);
-	let text: string;
-	try {
-		text = readFileSync(path, "utf8");
-	} catch (error) {
-		if ((error as { code?: unknown }).code !== "ENOENT")
-			log.warn("restart_cut_unreadable", { path, error: String(error) });
-		return byOpRef;
-	}
 	let cut: RestartCut | undefined;
 	try {
-		cut = parseRestartCut(text);
+		cut = parseRestartCut(readFileSync(path, "utf8"));
 	} catch (error) {
-		log.warn("restart_cut_unreadable", { path, error: String(error) });
+		const missing = typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+		if (!missing) log.warn("restart_cut_unreadable", { path, error: String(error) });
 		return byOpRef;
 	}
 	if (cut === undefined) {

@@ -8,7 +8,7 @@ import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { finalAnswerParts, lastAnswerParts } from "../omp/agy-last-answer";
 import { closingAnswer } from "../omp/answers";
-import { OmpDriverError, type OmpSessionDriver } from "../omp/driver";
+import type { OmpSessionDriver } from "../omp/driver";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
 import { type CommittedTurn, flushDeadTurnHeads, sweepOrphanTurnHeads } from "../turn/turn-heads";
@@ -19,6 +19,8 @@ import { CONTINUE_NOTICE, continuePrompt, type RestartCutEntry, readRestartCut }
 import { settleBootToolFreeRows } from "./recovery-tool-free";
 
 export const INTERRUPTED_NOTICE = "[turn failed] interrupted_by_restart — 다시 보내 주세요";
+export const UNKNOWN_NOTICE =
+	"[turn failed] unknown_after_restart — 완료 여부를 알 수 없습니다. 이미 끝났을 수 있으니 확인한 뒤 다시 보내 주세요";
 
 export {
 	CONTINUE_NOTICE,
@@ -50,6 +52,7 @@ export interface RecoveryResult {
 	answered: number;
 	interrupted: number;
 	continued: number; // cut turns resumed with a `cut-<id>` row instead of the interrupted notice
+	unknown?: number; // turns whose fate could not be known (no session view, no filed answer)
 	toolFreeClosed?: number;
 }
 
@@ -92,6 +95,7 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					log.warn("session_resume_mismatch", { origin: originKey, expected: check.expected, actual: check.actual });
 			} catch (error) {
 				openError = error;
+				log.warn("recovery_open_failed", { origin: originKey, error: String(error) });
 				await driver?.stop().catch(() => undefined);
 				driver = undefined;
 			}
@@ -104,26 +108,25 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 				const cursor = (deps.cursorOf ?? ((row) => row.entryCursor))(lead);
 				const monitor = originKey.startsWith(MONITOR_ORIGIN_PREFIX);
 				const promptText = promptTextOf(lead.textRef);
+				let cursorRead = false;
+				let unknownReason = openError !== undefined ? "open_failed" : "no_cursor_no_file";
 				if (driver && cursor) {
 					try {
 						parts = finalAnswerParts((await driver.entriesSince(cursor)).entries, promptText, monitor);
+						cursorRead = true; // entriesSince succeeded
 					} catch (error) {
 						log.warn("recovery_cursor_failed", { origin: originKey, id: lead.platformMessageId, error: String(error) });
-						// The agy mirror is empty after a restart (`unknown_since`): a completed turn's answer may
-						// still be in its durable last-answer file (op_ref-checked, so a stale file never answers
-						// another turn). Any other cursor failure keeps the interrupted notice.
-						if (origin !== undefined && error instanceof OmpDriverError && error.code === "unknown_since")
-							parts = lastAnswerParts(origin.sessionDir, opRef, promptText, monitor);
+						unknownReason = "cursor_failed";
 					}
-				} else if (openError !== undefined) {
-					log.warn("recovery_open_failed", { origin: originKey, error: String(openError) });
 				}
-				// `entriesSince` never ran here — no cursor (a fresh session's first turn has no leaf yet) or a driver
-				// that never opened — the local last-answer file answers it, except on a remote lane (its answer is on the host).
-				if (parts === undefined && !(driver && cursor) && origin !== undefined && lane?.meta.host === undefined)
+				// The durable last-answer file (op_ref-checked) is consulted whenever the cursor path left no answer:
+				// a cursor failure of any kind, or entries compacted away after the turn finished. Not on a remote lane
+				// (its answer is on the host).
+				if (parts === undefined && origin !== undefined && lane?.meta.host === undefined)
 					parts = lastAnswerParts(origin.sessionDir, opRef, promptText, monitor);
 				const resumable =
 					parts === undefined &&
+					cursorRead &&
 					!monitor &&
 					lane?.meta.host === undefined &&
 					!COMMAND_OP_REF.test(opRef) &&
@@ -147,6 +150,11 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					});
 					result.continued += 1;
 					log.info("recovery_continued", { origin: originKey, opRef, id });
+				} else if (parts === undefined && !cursorRead) {
+					// Fate unknowable: no session view and no filed answer, so neither resume nor assert interrupted.
+					store.recordTurnFailure({ originKey, opRef, threadRef: lead.threadRef, notice: UNKNOWN_NOTICE });
+					result.unknown = (result.unknown ?? 0) + 1;
+					log.info("recovery_unknown", { origin: originKey, id: lead.platformMessageId, opRef, reason: unknownReason });
 				} else if (parts === undefined) {
 					store.recordTurnFailure({ originKey, opRef, threadRef: lead.threadRef, notice: INTERRUPTED_NOTICE });
 					result.interrupted += 1;

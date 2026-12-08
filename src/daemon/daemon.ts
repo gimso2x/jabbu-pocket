@@ -449,11 +449,8 @@ export class Daemon {
 			},
 			recordDeadTurnHeads: (turn) => wikiNotes.recordTurn(turn),
 		});
-		log.info("recovery_done", {
-			answered: recovered.answered,
-			interrupted: recovered.interrupted,
-			continued: recovered.continued,
-		});
+		const { answered, interrupted, continued, unknown = 0 } = recovered;
+		log.info("recovery_done", { answered, interrupted, continued, unknown });
 		if (this.#stopped) throw new Error("daemon stopped before start");
 
 		const sessionsRoot = join(config.homeDir, "sessions");

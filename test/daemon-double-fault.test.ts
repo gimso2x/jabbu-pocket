@@ -4,7 +4,7 @@
 // single-fault "lane settle failure" describe in daemon.test.ts.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Daemon } from "../src/daemon/daemon";
-import { INTERRUPTED_NOTICE } from "../src/daemon/recovery";
+import { UNKNOWN_NOTICE } from "../src/daemon/recovery";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
@@ -101,7 +101,7 @@ async function stickLaneRow(transport: WaitingDiscordTransport, tap: ReturnType<
 }
 
 describe("on-call double-fault drill: lane settle fails AND its discard fails", () => {
-	test("the row stays dispatched, the process lives, and the next boot settles it with one interrupted notice", async () => {
+	test("the row stays dispatched, the process lives, and the next boot settles it with one unknown notice (r66 F5: the stuck first-turn lane row has no cursor and no filed answer)", async () => {
 		const rejections: unknown[] = [];
 		const onRejection = (reason: unknown): void => {
 			rejections.push(reason);
@@ -119,12 +119,10 @@ describe("on-call double-fault drill: lane settle fails AND its discard fails", 
 			const tap2 = logTap();
 			const daemon2 = newDaemon(transport2, tap2);
 			await daemon2.start();
-			await transport2.waitForPosts((text) => text.includes(INTERRUPTED_NOTICE));
-			expect(tap2.lines.some((line) => line.includes("event=recovery_interrupted") && line.includes("lane:"))).toBe(
-				true,
-			);
+			await transport2.waitForPosts((text) => text.includes(UNKNOWN_NOTICE));
+			expect(tap2.lines.some((line) => line.includes("event=recovery_unknown") && line.includes("lane:"))).toBe(true);
 			expect(daemon2.store.getInbound(`${OWNER_DM}:${MSG(6)}`)?.state).toBe("failed_notified");
-			expect(transport2.posts((text) => text.includes(INTERRUPTED_NOTICE))).toHaveLength(1);
+			expect(transport2.posts((text) => text.includes(UNKNOWN_NOTICE))).toHaveLength(1);
 			await daemon2.stop();
 
 			const transport3 = new WaitingDiscordTransport();
@@ -133,7 +131,7 @@ describe("on-call double-fault drill: lane settle fails AND its discard fails", 
 			await daemon3.start();
 			// sleep-ok: give a wrongful repeat notice a beat to appear before asserting silence
 			await new Promise((resolve) => setTimeout(resolve, 300));
-			expect(transport3.posts((text) => text.includes(INTERRUPTED_NOTICE))).toHaveLength(0);
+			expect(transport3.posts((text) => text.includes(UNKNOWN_NOTICE))).toHaveLength(0);
 			expect(rejections).toEqual([]);
 		} finally {
 			process.off("unhandledRejection", onRejection);
@@ -168,7 +166,7 @@ describe("on-call drill: the recovery settle write itself throws", () => {
 			expect(
 				tap2.lines.some((line) => line.includes("event=recovery_origin_failed") && line.includes("database is locked")),
 			).toBe(true);
-			expect(transport2.posts((text) => text.includes(INTERRUPTED_NOTICE))).toHaveLength(0);
+			expect(transport2.posts((text) => text.includes(UNKNOWN_NOTICE))).toHaveLength(0);
 			expect(daemon2.store.getInbound(`${OWNER_DM}:${MSG(6)}`)?.state).toBe("dispatched");
 			await daemon2.stop();
 		} finally {
@@ -180,8 +178,8 @@ describe("on-call drill: the recovery settle write itself throws", () => {
 		const tap3 = logTap();
 		const daemon3 = newDaemon(transport3, tap3);
 		await daemon3.start();
-		await transport3.waitForPosts((text) => text.includes(INTERRUPTED_NOTICE));
+		await transport3.waitForPosts((text) => text.includes(UNKNOWN_NOTICE));
 		expect(daemon3.store.getInbound(`${OWNER_DM}:${MSG(6)}`)?.state).toBe("failed_notified");
-		expect(transport3.posts((text) => text.includes(INTERRUPTED_NOTICE))).toHaveLength(1);
+		expect(transport3.posts((text) => text.includes(UNKNOWN_NOTICE))).toHaveLength(1);
 	});
 });
