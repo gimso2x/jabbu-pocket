@@ -13,7 +13,7 @@ import { AgyFallbackDriver } from "../omp/agy-fallback-driver";
 import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { RpcOmpDriver } from "../omp/rpc-driver";
-import { createSshRpcSpawn, type SshRpcSpawnInput } from "../omp/ssh-rpc-spawn";
+import { createSshRpcSpawn, probeRemoteOmpRuntime, type SshRpcSpawnInput } from "../omp/ssh-rpc-spawn";
 import { usageLimitsBlock } from "../omp/usage-json";
 import type { HostToolDef } from "../safety/host-tools";
 import { type FloorsSurface, spawnSystemPrompt } from "../safety/prompt";
@@ -50,6 +50,8 @@ export interface BotDriverFactoryDeps {
 	remoteLaneTargetFor?: (originKey: string) => RemoteLaneTarget | undefined;
 	/** 테스트 seam: `createSshRpcSpawn`이 띄울 로컬 ssh 프로세스 자리(기본 `spawnProcessGroup`). */
 	remoteLaneSpawnChild?: SshRpcSpawnInput["spawnChild"];
+	/** 테스트 seam: 원격 omp 프로브(기본 `probeRemoteOmpRuntime`). */
+	remoteOmpProbe?: (sshTarget: string, ompBin?: string) => Promise<void>;
 }
 
 export const isUnattendedOrigin = (origin: string): boolean =>
@@ -110,6 +112,7 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 					? {}
 					: {
 							remoteHost: true,
+							remoteRuntimeCheck: () => (deps.remoteOmpProbe ?? probeRemoteOmpRuntime)(remote.sshTarget, remote.ompBin),
 							spawn: createSshRpcSpawn({
 								sshTarget: remote.sshTarget,
 								remoteCwd: remote.remoteCwd,
