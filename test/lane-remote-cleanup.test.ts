@@ -2,8 +2,15 @@
 // lane started throws out of the ops/git resolution, so it is caught here: a warn plus the worktree and branch
 // reported as left, instead of the throw reaching discard (raw RPC error) or failLaunch (a `working` zombie).
 import { describe, expect, test } from "bun:test";
-import { type LaneArtifactDeps, removeLaneWorktreeOf } from "../src/lanes/manager-host";
+import {
+	cleanupStartLeftovers,
+	type LaneArtifactDeps,
+	type LaneHostPlan,
+	removeLaneWorktreeOf,
+} from "../src/lanes/manager-host";
 import type { LaneRow } from "../src/lanes/status";
+import type { GitRunner } from "../src/lanes/verify";
+import { VerifyUnavailableError } from "../src/lanes/verify";
 import type { LogFields } from "../src/log";
 import type { TaskHostOps } from "../src/tasks/host";
 
@@ -74,5 +81,77 @@ describe("removeLaneWorktreeOf never throws on an unknown host (r62 remote-lane 
 		expect(removed).toEqual([]);
 		expect(warnings).toHaveLength(1);
 		expect(warnings[0]?.event).toBe("lane_worktree_cleanup_failed");
+	});
+});
+
+describe("removeLaneWorktreeOf never throws when the host dies mid-cleanup (r65 remote-primitives F5)", () => {
+	test("a host unreachable during the left-check reports both as left, not a throw", async () => {
+		const warnings: Array<{ event: string; fields?: LogFields }> = [];
+		const ops = {
+			pathExists: async () => ({ ok: false, error: "host unreachable: boom" }),
+			removeWorktree: async () => undefined,
+		} as unknown as TaskHostOps;
+		const seams = {
+			dispatchHosts: () => ({}),
+			git: (): GitRunner => async () => {
+				throw new VerifyUnavailableError("host unreachable: boom");
+			},
+		};
+		const left = await removeLaneWorktreeOf(depsOf(laneRow(), warnings), seams, () => ops, "demo", tree, "ghost");
+		expect(left).toEqual(LEFT);
+		expect(warnings).toHaveLength(0);
+	});
+
+	test("an unreadable worktree is left even when the branch is confirmed gone", async () => {
+		const warnings: Array<{ event: string; fields?: LogFields }> = [];
+		const ops = {
+			pathExists: async () => ({ ok: false, error: "host unreachable: boom" }),
+			removeWorktree: async () => undefined,
+		} as unknown as TaskHostOps;
+		const seams = {
+			dispatchHosts: () => ({}),
+			git: (): GitRunner => async () => ({ code: 1, stdout: "", stderr: "" }),
+		};
+		const left = await removeLaneWorktreeOf(depsOf(laneRow(), warnings), seams, () => ops, "demo", tree, "ghost");
+		expect(left).toEqual([`worktree ${WORKTREE}`]);
+		expect(warnings).toHaveLength(0);
+	});
+});
+
+describe("cleanupStartLeftovers prunes the placed checkout (r65 remote-primitives F4)", () => {
+	test("a remote lane's retry prunes the host checkout through the lane's git, not the local repo", async () => {
+		const warnings: Array<{ event: string; fields?: LogFields }> = [];
+		const pruned = { value: false };
+		const prunes: string[][] = [];
+		const git: GitRunner = async (argv) => {
+			if (argv.includes("prune")) {
+				prunes.push(argv);
+				pruned.value = true;
+				return { code: 0, stdout: "", stderr: "" };
+			}
+			return { code: pruned.value ? 1 : 0, stdout: "", stderr: "" };
+		};
+		const ops = {
+			pathExists: async () => ({ ok: true, value: !pruned.value }),
+			removeWorktree: async () => undefined,
+		} as unknown as TaskHostOps;
+		const seams = { dispatchHosts: () => ({}), git: () => git };
+		const placed = {
+			kind: "remote",
+			host: "node2",
+			repo: () => REMOTE_REPO,
+			worktree: () => WORKTREE,
+			fields: () => ({ host: "node2", remoteRepo: REMOTE_REPO }),
+			proceed: () => placed,
+		} as unknown as LaneHostPlan;
+		await cleanupStartLeftovers(depsOf(laneRow(), warnings), seams, () => ops, {
+			placed,
+			repo: "/local/repo",
+			worktree: WORKTREE,
+			branch: BRANCH,
+			laneId: "demo",
+		});
+		expect(prunes).toEqual([["-C", REMOTE_REPO, "worktree", "prune"]]);
+		expect(warnings).toHaveLength(0); // the retry cleared the stale entry: nothing left to report
 	});
 });

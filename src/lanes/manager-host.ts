@@ -321,9 +321,9 @@ export async function removeLaneWorktreeOf(
 	return laneLeftOfRow({ meta: { host: laneHost, remoteRepo: lane?.meta.remoteRepo } }, ops, git, at);
 }
 
-/** Why a refused start left something behind: the removal is retried once after a worktree prune (`defaultGit` on
- * the local repository — a stale admin entry can keep `branch -D` from deleting the branch), and what still stands
- * is logged with the lane id. A failed start leaves no row to carry `land.cleanup`, so this logs instead. */
+/** Why a refused start left something behind: the removal is retried once after a worktree prune (the lane's git on
+ * the checkout it was placed in — a stale admin entry can keep `branch -D` from deleting the branch), and what
+ * still stands is logged with the lane id. A failed start leaves no row to carry `land.cleanup`, so this logs instead. */
 export async function cleanupStartLeftovers(
 	deps: LaneArtifactDeps,
 	seams: LaneRemoteLaneSeams | undefined,
@@ -333,7 +333,14 @@ export async function cleanupStartLeftovers(
 	const tree = { repo: input.placed.repo(input.repo), worktree: input.worktree, branch: input.branch };
 	let left = await removeLaneWorktreeOf(deps, seams, opsOf, input.laneId, tree, input.placed.host);
 	if (left.length === 0) return;
-	await defaultGit(["-C", input.repo, "worktree", "prune"]).catch(() => undefined);
+	// The stale entry lives in the placed checkout (the host's, for a remote lane): prune through the lane's git.
+	// A prune that cannot run (unknown host, unreachable ssh) changes nothing — the retry reports what stands.
+	try {
+		const prune = laneGitOf(seams, input.placed.host, defaultGit);
+		await prune(["-C", input.placed.repo(input.repo), "worktree", "prune"]);
+	} catch {
+		// The retry below reports what still stands.
+	}
 	left = await removeLaneWorktreeOf(deps, seams, opsOf, input.laneId, tree, input.placed.host);
 	if (left.length > 0) deps.log.warn("lane_worktree_cleanup_left", { lane: input.laneId, left: left.join(", ") });
 }
