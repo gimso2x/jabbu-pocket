@@ -164,11 +164,15 @@ export interface DashboardPageOptions {
 	layout?: string;
 	/** `?stale=` of the request (`1`: the inbox and list show 방치 panes only). */
 	stale?: string;
+	/** `?q=` / `?sort=` / `?desc=` of the request: the search text, turns-list sort key and direction. */
+	q?: string;
+	sort?: string;
+	desc?: string;
 }
 
 /** The whole page: first render on the server (readable without JavaScript), then the inline script. */
 export function renderDashboardPage(snapshot: DashboardSnapshot, options: DashboardPageOptions = {}): string {
-	const { board, view, card, task, item, diff, layout, stale } = options;
+	const { board, view, card, task, item, diff, layout, stale, q, sort, desc } = options;
 	const live = board?.ok === true ? board : undefined;
 	const tasks = snapshot.tasks.ok ? snapshot.tasks.items : [];
 	const open =
@@ -200,14 +204,8 @@ export function renderDashboardPage(snapshot: DashboardSnapshot, options: Dashbo
 	} else if (open?.kind === "diff") {
 		headHtml = renderDiffDetail(open.id);
 	}
-	const label =
-		open === undefined || open.kind === "card"
-			? "카드 상세"
-			: open.kind === "task"
-				? "TASK 상세"
-				: open.kind === "diff"
-					? "변경 보기"
-					: "항목 상세";
+	const LABELS: Record<string, string> = { card: "카드 상세", task: "TASK 상세", diff: "변경 보기" };
+	const label = open === undefined ? "카드 상세" : (LABELS[open.kind] ?? "항목 상세");
 	const turnsList = view === "turns" && layout === "list";
 	const back =
 		view !== undefined && /^(list|turns|flow|lanes|approvals|monitors|alerts|system)$/.test(view)
@@ -232,6 +230,11 @@ export function renderDashboardPage(snapshot: DashboardSnapshot, options: Dashbo
 		...(open === undefined ? {} : { selected: found?.originKey ?? open.id }),
 		...(turnsList ? { layout: "list" } : {}),
 		...(stale === "1" ? { stale: true } : {}),
+		// The first paint already filters and sorts like the client would (`sort` is validated to a known key in
+		// the route; the turns view would fall back to `state` anyway — see `TURN_SORTS` in channel-board.ts).
+		...(q === undefined ? {} : { q }),
+		...(sort === undefined ? {} : { sort }),
+		...(desc === "1" ? { desc: true } : {}),
 	};
 	const signal = tabSignal(snapshot, board, false);
 	return `<!doctype html>

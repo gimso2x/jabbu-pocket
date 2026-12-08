@@ -493,6 +493,33 @@ describe("turn board page", () => {
 		expect(tabsOf(old)).toEqual({ hidden: false, words: ["개요", "대화", "트레이스"], selected: ["트레이스"] });
 		expect(old).toMatch(/<body class="[^"]*detail-trace/);
 	});
+
+	test("AC-9: ?q=/?sort=/?desc= filter and sort the first paint; an unknown sort falls back (r67 F3)", async () => {
+		seed(SIX);
+		const snapshot = await buildSnapshot(deps());
+		const server = startDashboardServer({ port: 0, hostname: "127.0.0.1", snapshot: async () => snapshot });
+		stop = () => server.stop(true);
+		const base = `http://127.0.0.1:${server.port}`;
+		const page = async (query: string): Promise<string> => await (await fetch(`${base}/${query}`)).text();
+
+		// q filters the first paint: only the A thread matches, before any client refresh.
+		const filtered = await page("?view=turns&q=A%20%EC%9A%94%EC%B2%AD");
+		expect(filtered).toContain('<span class="view-sum">검색 결과 <b>1</b>건</span>');
+		expect(filtered).not.toContain("B 첫 요청");
+		// list + sort=age: the freshest thread first; desc=1 turns it around.
+		const rowsOf = (html: string): string[] =>
+			[...html.matchAll(/<tr data-row="([^"]+)"/g)].map((match) => match[1] as string);
+		const asc = rowsOf(await page("?view=turns&layout=list&sort=age"));
+		const desc = rowsOf(await page("?view=turns&layout=list&sort=age&desc=1"));
+		expect(asc.length).toBeGreaterThan(1);
+		expect(asc).toEqual([...desc].reverse());
+		expect(asc[0]).toContain("300000000000000006");
+		expect(desc[0]).not.toContain("300000000000000006");
+		// An unknown sort key falls back to state instead of breaking the page.
+		const bogus = await page("?view=turns&layout=list&sort=bogus");
+		expect(bogus).toContain('<table class="list">');
+		expect(rowsOf(bogus).length).toBe(asc.length);
+	});
 });
 
 /** A herdr conversation (no \`running\` fields) drawn before the running badge existed. */
@@ -910,7 +937,7 @@ describe("turn board peer installs", () => {
 			expect(missed).toContain('<span class="view-sum">검색 결과 <b>0</b>건</span>');
 			const built = buildUrlState(
 				"http://127.0.0.1:7331/",
-				{ view: "turns", layout: "list", stale: false, q: "bot-a", sort: "turns", desc: true },
+				{ view: "turns", layout: "list", stale: false, q: "bot-a", sort: "turns", desc: true, bot: "bot-a" },
 				null,
 			);
 			expect(parseUrlState(built.search)).toMatchObject({
@@ -919,7 +946,16 @@ describe("turn board peer installs", () => {
 				q: "bot-a",
 				sort: "turns",
 				desc: true,
+				bot: "bot-a",
 			});
+			// r67 F3: the bot filter rides in the URL on the turns view and is dropped elsewhere.
+			expect(
+				buildUrlState(
+					"http://127.0.0.1:7331/",
+					{ view: "inbox", layout: "", stale: false, q: "", sort: "", desc: false, bot: "bot-a" },
+					null,
+				).search,
+			).not.toContain("bot=");
 		} finally {
 			rmSync(peer, { recursive: true, force: true });
 		}
