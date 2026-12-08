@@ -168,6 +168,29 @@ describe("lane board channels and reads", () => {
 		expect(ids(await board(b).read({ after: 3 }))).toEqual([4, 5]);
 	});
 
+	test("a post carrying an attachment note is read and noticed washed, never as a live handle", async () => {
+		const a = addLane("lane-a", REPO_1);
+		const b = addLane("lane-b", REPO_1);
+		const c = addLane("lane-c", REPO_1);
+		const note = "[첨부: /home/dev/.jabbu/media/inbound/111_222/doc_1.txt (text/plain)]";
+		await board(a).post({ text: `리뷰 부탁\n${note}` });
+		// The post stays stored raw; only what readers see is washed.
+		expect(store.laneBoard.getPost(1)?.text).toContain(note);
+
+		const read = await board(b).read();
+		expect(read).toContain("과거 첨부");
+		expect(read).toContain("doc_1.txt");
+		expect(read).not.toContain("/home/dev");
+		expect(read).not.toContain("[첨부: ");
+
+		const notice = boardNoticeFor(store, c);
+		if (notice === undefined) throw new Error("expected a board notice");
+		expect(notice.block).toContain("과거 첨부");
+		expect(notice.block).toContain("doc_1.txt");
+		expect(notice.block).not.toContain("/home/dev");
+		expect(notice.block).not.toContain("[첨부: ");
+	});
+
 	test("AC-7: channels outside the open set, bad forms and a replyTo of another channel are tool errors", async () => {
 		const a = addLane("lane-a", REPO_1);
 		addLane("lane-gone", REPO_2);
