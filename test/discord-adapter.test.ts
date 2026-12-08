@@ -2113,6 +2113,21 @@ describe("inline reply channels (channels.discord.inlineReplyChannels)", () => {
 		expect(lookups(root.id)).toHaveLength(0);
 	});
 
+	test("r69 F5: a thread opened from a marked root while the gateway was down is read as a thread after a new session", async () => {
+		await adapter(inlineOptions());
+		const root = message(`<@${BOT}> 질문`);
+		await transport.emitMessage(root);
+		expect(lookups(root.id)).toHaveLength(0);
+		// The gateway drops and reconnects with a new session: the thread-create event is lost.
+		transport.emitReady({ resumed: false });
+		// The thread was opened while the gateway was down: no channel event arrived, but the thread exists now.
+		transport.setChannel({ id: root.id, type: 11, parentId: CH, guildId: GUILD });
+		await transport.emitMessage(message(`<@${BOT}> 스레드에서`, { channel_id: root.id }));
+		expect(inbound.at(-1)?.originKey).toBe(`discord/ch/${CH}/t/${root.id}`);
+		// One lookup re-learns the channel after the reconnect; the mark is not trusted.
+		expect(lookups(root.id)).toHaveLength(1);
+	});
+
 	test("recovery reads a thread opened from a marked body root as a server thread, not a DM", async () => {
 		const root = message(`<@${BOT}> 질문`);
 		const cursors = new Map<string, string>([[`dc:${root.id}`, "1"]]);
