@@ -18,11 +18,12 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 const stringOrAbsent = (value: unknown): boolean => value === undefined || typeof value === "string";
 
-/** `meta` an object whose text fields the trace reads are text; `history` an array of `{at: number, event: string}`. */
+/** `meta` an object whose text fields the trace reads are text; `history` an array of `{at: number, event: string}`.
+ * `host` is display-only, so it is not shape-gated here: a corrupt value degrades to absent in `laneTraceInfo`. */
 function shaped(meta: unknown, history: unknown): meta is LaneMeta {
 	return (
 		isObject(meta) &&
-		["laneId", "parentOrigin", "workerModel", "tier", "tierReason", "host"].every((key) => stringOrAbsent(meta[key])) &&
+		["laneId", "parentOrigin", "workerModel", "tier", "tierReason"].every((key) => stringOrAbsent(meta[key])) &&
 		Array.isArray(history) &&
 		history.every((entry) => isObject(entry) && typeof entry.at === "number" && typeof entry.event === "string")
 	);
@@ -36,13 +37,14 @@ export interface LaneTierInfo {
 	host?: string;
 }
 
-/** The trace worker facts of a lane row: its tier judgement, plus the remote host of a remote lane. */
+/** The trace worker facts of a lane row: its tier judgement, plus the remote host of a remote lane. A corrupt
+ * (non-string) `host` degrades to absent — the host is display-only and must never hide the row. */
 export function laneTraceInfo(meta: LaneMeta): LaneTierInfo {
 	return {
 		tier: meta.tier ?? null,
 		tierReason: meta.tierReason === undefined ? null : maskText(meta.tierReason),
 		tierConfidence: readTierConfidence(meta.tierConfidence),
-		...(meta.host === undefined ? {} : { host: meta.host }),
+		...(typeof meta.host === "string" ? { host: meta.host } : {}),
 	};
 }
 
