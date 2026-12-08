@@ -753,6 +753,20 @@ describe("ApprovalBroker", () => {
 			await plain;
 		}
 	});
+
+	test("a model-written `external` of 없음/없습니다/none stays a 🔐 card with no exposure line (r64 r-lists F4)", async () => {
+		for (const external of ["없음", "없습니다", "해당 없음", "none", "N/A"]) {
+			transport = new ButtonTransport();
+			broker = make();
+			const result = broker.request(CHANNEL, "로컬 정리", undefined, { external, action: "git status" });
+			await transport.shown.promise;
+			const text = createdContent();
+			expect(text.startsWith("🔐 승인 요청\n"), external).toBe(true);
+			expect(text).not.toContain("🌐 외부 공개");
+			timers.fireAll();
+			await result;
+		}
+	});
 });
 
 describe("host tools", () => {
