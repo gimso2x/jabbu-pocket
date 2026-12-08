@@ -7,7 +7,10 @@ import type { ProcessRunner } from "../dispatch/omp";
 import { worktreePathOf } from "../tasks/docs";
 import { resolveTaskHost, type TaskHostOps } from "../tasks/host";
 import { resolveRemoteRepo } from "../tasks/remote-repo";
+import type { LaneTree } from "./lane-tree";
 import { LaneInputError } from "./manager-constants";
+import { resolveBaseSha } from "./verify";
+import { laneBranchOf } from "./worktree";
 
 /** Fields of a lane that runs on a `dispatchHosts` host (`jabbu_work_start` `host`): the configured entry and its
  * remote `repo`, worktree and session dir. Every field is absent on a local lane, so serialization stays as before. */
@@ -49,6 +52,8 @@ export interface RemoteLaneStartPaths {
 	entry: DispatchHostConfig & { laneSessionRoot: string };
 	remoteRepo: string;
 	remoteWorktree: string;
+	/** The worktree creation input on the host (`remoteRepo`/`remoteWorktree`/branch). */
+	tree: LaneTree;
 }
 
 /**
@@ -74,7 +79,29 @@ export function remoteLaneStartPaths(
 		throw new LaneInputError(
 			`호스트 ${host}에 저장소 ${repo}의 원격 경로가 없습니다(dispatchHosts.${host}.repos에 매핑하세요)`,
 		);
-	return { host, entry: { ...entry, laneSessionRoot }, remoteRepo, remoteWorktree: worktreePathOf(remoteRepo, laneId) };
+	const remoteWorktree = worktreePathOf(remoteRepo, laneId);
+	return {
+		host,
+		entry: { ...entry, laneSessionRoot },
+		remoteRepo,
+		remoteWorktree,
+		tree: { repo: remoteRepo, worktree: remoteWorktree, branch: laneBranchOf(laneId) },
+	};
+}
+
+/** HEAD of the new worktree: the lane host's `headOf` for a remote lane, the local `resolveBaseSha` otherwise. Throws
+ * when the HEAD cannot be read (a remote `headOf` throws; a local one with no commit throws here). */
+export async function laneBaseSha(
+	ops: TaskHostOps,
+	remote: RemoteLaneStartPaths | undefined,
+	worktree: string,
+): Promise<string> {
+	if (remote === undefined) {
+		const sha = await resolveBaseSha(worktree);
+		if (sha === undefined) throw new Error(`cannot read HEAD of the new worktree ${worktree}`);
+		return sha;
+	}
+	return (await ops.headOf(remote.remoteWorktree)).sha;
 }
 
 /** The remote fields `insertLane` records for a remote lane; a local lane records none of them. */

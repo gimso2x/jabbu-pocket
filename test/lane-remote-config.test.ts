@@ -1,7 +1,7 @@
 // 원격 작업 레인 1단계(T-20261207-106): laneOffload·laneSessionRoot 설정 로드와 live reload, LaneMeta 원격 필드의
 // 직렬화 호환, jabbu_work_start host 인자 전달, LaneManager의 1단계 원격 경계(시작 거부)와 hostOpsFor 추상화.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
@@ -12,7 +12,7 @@ import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { DiscordChannel } from "../src/discord/channel";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import { LaneManager } from "../src/lanes/manager";
-import { remoteLaneMeta, remoteLaneStartPaths } from "../src/lanes/manager-host";
+import { laneBaseSha, remoteLaneMeta, remoteLaneStartPaths } from "../src/lanes/manager-host";
 import type { LaneSessionOps } from "../src/lanes/manager-session";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { LaneMeta } from "../src/lanes/status";
@@ -20,9 +20,12 @@ import { buildWorkStartTool } from "../src/lanes/tools";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
+import { worktreePathOf } from "../src/tasks/docs";
 import type { TaskHostOps } from "../src/tasks/host";
-import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
+import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
+import { git, makeRepo } from "./helpers/git-fixtures";
+import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 const NOW = 1_800_000_000_000;
 const SHA = "a".repeat(40);
@@ -330,6 +333,128 @@ describe("LaneManager remote-host boundary and hostOpsFor", () => {
 			},
 		});
 		expect(typeof withRoot.hostOpsFor("node2").headOf).toBe("function");
+	});
+
+	test("laneBaseSha reads the remote HEAD through host ops and the local HEAD through git", async () => {
+		const repos: string[] = [];
+		const repo = makeRepo(repos);
+		try {
+			const ops = { headOf: async () => ({ sha: SHA, clean: true }) } as unknown as TaskHostOps;
+			const remote = remoteLaneStartPaths(
+				{
+					dispatchHosts: () => ({
+						node2: {
+							ssh: "node2",
+							runtime: "ssh-omp" as const,
+							laneSessionRoot: "/srv/jabbu/lanes",
+							repos: { [repo]: "/srv/repo" },
+						},
+					}),
+				},
+				"node2",
+				repo,
+				"L-20261207-01",
+			);
+			expect(await laneBaseSha(ops, remote, repo)).toBe(SHA);
+			expect(await laneBaseSha(ops, undefined, repo)).toBe(git(repo, "rev-parse", "HEAD"));
+			await expect(laneBaseSha(ops, undefined, join(repo, "nope"))).rejects.toThrow("cannot read HEAD");
+		} finally {
+			for (const r of repos) removeRepoAndWorktrees(r);
+		}
+	});
+
+	test("a remote start creates the worktree on the host, reads baseSha from the remote headOf and touches no local path", async () => {
+		const repos: string[] = [];
+		const repo = makeRepo(repos);
+		try {
+			const calls: Array<{ op: string; input: unknown }> = [];
+			const ops = {
+				createWorktree: async (input: unknown) => {
+					calls.push({ op: "create", input });
+					return { ok: true as const, value: null };
+				},
+				headOf: async (worktree: unknown) => {
+					calls.push({ op: "head", input: worktree });
+					return { sha: SHA, clean: true };
+				},
+				removeWorktree: async (input: unknown) => {
+					calls.push({ op: "remove", input });
+				},
+			} as unknown as TaskHostOps;
+			const manager = build({
+				remoteLane: {
+					dispatchHosts: () => ({
+						node2: {
+							ssh: "node2",
+							runtime: "ssh-omp",
+							laneSessionRoot: "/srv/jabbu/lanes",
+							repos: { [repo]: "/srv/repo" },
+						},
+					}),
+					ops: () => ops,
+				},
+			});
+			const lane = await manager.start({ title: "t", cwd: repo, channel: CHANNEL, host: "node2" });
+			const laneId = lane.meta.laneId ?? "";
+			const remoteWorktree = worktreePathOf("/srv/repo", laneId);
+			expect(lane.meta).toMatchObject({
+				host: "node2",
+				remoteRepo: "/srv/repo",
+				remoteWorktree,
+				baseSha: SHA,
+			});
+			expect(lane.meta.remoteSessionDir).toBe(`/srv/jabbu/lanes/${encodeURIComponent(lane.originKey)}/e1`);
+			expect(calls).toEqual([
+				{ op: "create", input: { repo: "/srv/repo", worktree: remoteWorktree, branch: `lane/${laneId}` } },
+				{ op: "head", input: remoteWorktree },
+			]);
+			expect(existsSync(worktreePathOf(repo, laneId))).toBe(false);
+			expect(existsSync(lane.cwd)).toBe(false);
+		} finally {
+			for (const r of repos) removeRepoAndWorktrees(r);
+		}
+	});
+
+	test("a remote start that fails reading HEAD removes the remote worktree through the host ops", async () => {
+		const repos: string[] = [];
+		const repo = makeRepo(repos);
+		try {
+			const calls: Array<{ op: string; input: unknown }> = [];
+			const ops = {
+				createWorktree: async (input: unknown) => {
+					calls.push({ op: "create", input });
+					return { ok: true as const, value: null };
+				},
+				headOf: async () => {
+					throw new Error("cannot read HEAD of /srv/repo: boom");
+				},
+				removeWorktree: async (input: unknown) => {
+					calls.push({ op: "remove", input });
+				},
+			} as unknown as TaskHostOps;
+			const manager = build({
+				remoteLane: {
+					dispatchHosts: () => ({
+						node2: {
+							ssh: "node2",
+							runtime: "ssh-omp",
+							laneSessionRoot: "/srv/jabbu/lanes",
+							repos: { [repo]: "/srv/repo" },
+						},
+					}),
+					ops: () => ops,
+				},
+			});
+			await expect(manager.start({ title: "t", cwd: repo, channel: CHANNEL, host: "node2" })).rejects.toThrow(
+				"cannot read HEAD",
+			);
+			expect(store.listLanes()).toHaveLength(0);
+			const created = calls.find((call) => call.op === "create")?.input;
+			const removed = calls.filter((call) => call.op === "remove").map((call) => call.input);
+			expect(removed).toEqual([created]);
+		} finally {
+			for (const r of repos) removeRepoAndWorktrees(r);
+		}
 	});
 });
 

@@ -89,7 +89,7 @@ import {
 	STATE_TEXT,
 	STOPPED_REPLY,
 } from "./manager-constants";
-import { hostOpsOfLane, remoteLaneMeta, remoteLaneStartPaths } from "./manager-host";
+import { hostOpsOfLane, laneBaseSha, remoteLaneMeta, remoteLaneStartPaths } from "./manager-host";
 import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
 import { detachSummary, discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
@@ -176,7 +176,7 @@ import {
 	classifyClosedLaneMessage,
 } from "./trigger";
 import { findReusableOpenLane, normalizeLaneTitle } from "./trigger-format";
-import { type ClaimEvidence, defaultGit, resolveBaseSha, type VerifyResult, verifyClaim } from "./verify";
+import { type ClaimEvidence, defaultGit, type VerifyResult, verifyClaim } from "./verify";
 import { advertisedWorkflow, isUlwWorkflow } from "./workflow";
 import { DEFAULT_LANE_RISK, laneBranchOf, laneIdsOnBranches, nextLaneId, resolveLaneRepo } from "./worktree";
 
@@ -510,6 +510,8 @@ export class LaneManager {
 			);
 			const worktree = worktreePathOf(repo, laneId);
 			const branch = laneBranchOf(laneId);
+			const startHost = startHostOf(input.host);
+			const remote = remoteLaneStartPaths(this.#deps.remoteLane, startHost, repo, laneId);
 			// Root and status are mrkdwn: the model's title must not mention anyone (`<!channel>` stays text).
 			const shown = escapeMrkdwn(title);
 			this.#starting += 1;
@@ -532,15 +534,13 @@ export class LaneManager {
 					externalPr = resolved.value;
 				}
 				// The lane's host ops are fixed at start time, so a remote lane's worktree is made by its host's ops.
-				const remote = remoteLaneStartPaths(this.#deps.remoteLane, startHostOf(input.host), repo, laneId);
-				const made = await this.hostOpsFor(startHostOf(input.host)).createWorktree({ repo, worktree, branch });
+				const made = await this.hostOpsFor(startHost).createWorktree(remote?.tree ?? { repo, worktree, branch });
 				if (!made.ok) throw new LaneInputError(`레인 worktree를 만들지 못했습니다: ${made.error}`);
 				created = true;
-				const baseSha = await resolveBaseSha(worktree);
-				if (baseSha === undefined) throw new Error(`cannot read HEAD of the new worktree ${worktree}`);
+				const baseSha = await laneBaseSha(this.hostOpsFor(startHost), remote, worktree);
 				const laneCwd = sub === "" ? worktree : join(worktree, sub);
 				// An untracked sub directory of the repository is not in the worktree; an empty one changes no git status.
-				mkdirSync(laneCwd, { recursive: true });
+				if (remote === undefined) mkdirSync(laneCwd, { recursive: true });
 				const port = channels.portFor(input.channel);
 				// A borrowed thread is the conversation itself (or the owner's inline root with a new thread opened on it).
 				const forumId = this.#deps.laneForumId?.();
@@ -651,8 +651,8 @@ export class LaneManager {
 				// the lane id. A stale worktree admin entry can keep `branch -D` from deleting the branch, so prune
 				// once and retry the removal before reporting the leftovers.
 				if (created) {
-					let left = await this.#removeLaneWorktree(laneId, { repo, worktree, branch });
-					if (left.length > 0) {
+					let left = await this.#removeLaneWorktree(laneId, remote?.tree ?? { repo, worktree, branch }, remote?.host);
+					if (left.length > 0 && remote === undefined) {
 						await defaultGit(["-C", repo, "worktree", "prune"]).catch(() => undefined);
 						left = await this.#removeLaneWorktree(laneId, { repo, worktree, branch });
 					}
@@ -1165,9 +1165,9 @@ export class LaneManager {
 	 * now throws (see `removeWorktree`): it is logged here and left to the caller, never thrown — the lane already
 	 * landed or closed. Returns what is still there, so the caller can say what survived.
 	 */
-	async #removeLaneWorktree(name: string, input: LaneTree): Promise<string[]> {
+	async #removeLaneWorktree(name: string, input: LaneTree, host?: string): Promise<string[]> {
 		await preserveLaneArtifacts(this.#deps, name, input.worktree);
-		await this.hostOpsFor(this.#deps.store.getLane(name)?.meta.host)
+		await this.hostOpsFor(host ?? this.#deps.store.getLane(name)?.meta.host)
 			.removeWorktree(input)
 			.catch((error: unknown) =>
 				this.#deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...input, error: String(error) }),
