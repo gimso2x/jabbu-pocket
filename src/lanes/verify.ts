@@ -1,8 +1,8 @@
-import { realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { killTree } from "../core/terminate-tree";
 import { buildChildEnv } from "../omp/env";
 import { hiddenChanges } from "./hidden-changes";
+import { localPathOps, type PathOps } from "./verify-paths";
 
 export interface ClaimEvidence {
 	repo: string;
@@ -119,31 +119,30 @@ export const cappedDiffGit: GitRunner = gitRunner(GIT_TIMEOUT_MS, LANE_DIFF_MAX_
 export const SHA_PATTERN = /^[0-9a-f]{40,64}$/;
 
 /** A claim names its repository by absolute path; only an existing directory is worth asking git about. */
-export function checkRepoPath(repo: string): { real: string } | { problem: string } {
+export function checkRepoPath(repo: string, paths: PathOps = localPathOps): { real: string } | { problem: string } {
 	if (!isAbsolute(repo)) return { problem: `repo must be an absolute path: ${repo}` };
-	try {
-		const real = realpathSync(repo);
-		if (!statSync(real).isDirectory()) return { problem: `repo is not a directory: ${repo}` };
-		return { real };
-	} catch {
-		return { problem: `repo does not exist: ${repo}` };
-	}
+	const real = paths.realDir(repo);
+	return real === undefined ? { problem: `repo does not exist: ${repo}` } : { real };
 }
 
 /** Real path of the repository top level containing `dir`; undefined when `dir` is not inside a work tree. */
-export async function topLevel(dir: string, git: GitRunner): Promise<string | undefined> {
+export async function topLevel(
+	dir: string,
+	git: GitRunner,
+	paths: PathOps = localPathOps,
+): Promise<string | undefined> {
 	const result = await git(["-C", dir, "rev-parse", "--show-toplevel"]);
 	if (result.code !== 0) return undefined;
-	try {
-		return realpathSync(result.stdout.trim());
-	} catch {
-		return undefined;
-	}
+	return paths.realDir(result.stdout.trim());
 }
 
 /** HEAD of the lane cwd's repository when the lane starts; undefined when there is no repository or no commit yet. */
-export async function resolveBaseSha(laneCwd: string, git: GitRunner = defaultGit): Promise<string | undefined> {
-	const top = await topLevel(laneCwd, git);
+export async function resolveBaseSha(
+	laneCwd: string,
+	git: GitRunner = defaultGit,
+	paths: PathOps = localPathOps,
+): Promise<string | undefined> {
+	const top = await topLevel(laneCwd, git, paths);
 	if (top === undefined) return undefined;
 	const head = await git(["-C", top, "rev-parse", "--verify", "HEAD^{commit}"]);
 	const sha = head.stdout.trim();
@@ -167,14 +166,15 @@ export async function verifyClaim(
 	baseSha?: string,
 	baseBranch?: string,
 	git: GitRunner = defaultGit,
+	paths: PathOps = localPathOps,
 ): Promise<VerifyResult> {
-	const claimed = checkRepoPath(evidence.repo);
+	const claimed = checkRepoPath(evidence.repo, paths);
 	if ("problem" in claimed) return { ok: false, reasons: [claimed.problem] };
 	if (!COMMIT_ARG.test(evidence.commit))
 		return { ok: false, reasons: [`commit is not a valid commit id: ${evidence.commit.slice(0, 80)}`] };
-	const top = await topLevel(laneCwd, git);
+	const top = await topLevel(laneCwd, git, paths);
 	if (top === undefined) return { ok: false, reasons: [`lane project ${laneCwd} is not inside a git repository`] };
-	if ((await topLevel(claimed.real, git)) !== top)
+	if ((await topLevel(claimed.real, git, paths)) !== top)
 		return { ok: false, reasons: [`repo_mismatch: ${evidence.repo} is not the lane project's repository (${top})`] };
 	const reasons: string[] = [];
 

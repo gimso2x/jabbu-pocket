@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { type MessageRef, renderMentions } from "../channel/port";
 import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../channel/text";
@@ -63,8 +63,8 @@ import {
 	receiptStaleOf,
 } from "./land";
 import { claimInBase, LandProbeCache, landedOutside } from "./land-outside";
-import { closeLaneTreeGone, type LaneTree, laneTreeLeft, leftoverCleanup } from "./lane-tree";
-import { preserveLaneArtifacts } from "./manager-artifacts";
+import { closeLaneTreeGone, type LaneTree, leftoverCleanup } from "./lane-tree";
+import { laneHeadOf, makeLaneWorktree } from "./lane-worktree";
 import {
 	AUTO_LAND_OFF,
 	CHECK_DETAIL_MAX,
@@ -89,7 +89,18 @@ import {
 	STATE_TEXT,
 	STOPPED_REPLY,
 } from "./manager-constants";
-import { hostOpsOfLane } from "./manager-host";
+import {
+	cleanupStartLeftovers,
+	confirmLaneForce,
+	type GitRunner,
+	hostOpsOfLane,
+	laneBranchIdsOf,
+	laneGitOf,
+	laneHostPlan,
+	laneLeftOfLane,
+	preserveLaneArtifacts,
+	removeLaneWorktreeOf,
+} from "./manager-host";
 import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
 import { detachSummary, discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
@@ -176,13 +187,11 @@ import {
 	classifyClosedLaneMessage,
 } from "./trigger";
 import { findReusableOpenLane, normalizeLaneTitle } from "./trigger-format";
-import { type ClaimEvidence, defaultGit, resolveBaseSha, type VerifyResult, verifyClaim } from "./verify";
+import { type ClaimEvidence, defaultGit, type VerifyResult, verifyClaim } from "./verify";
+import { lanePathOpsOf } from "./verify-paths";
 import { advertisedWorkflow, isUlwWorkflow } from "./workflow";
-import { DEFAULT_LANE_RISK, laneBranchOf, laneIdsOnBranches, nextLaneId, resolveLaneRepo } from "./worktree";
+import { DEFAULT_LANE_RISK, laneBranchOf, nextLaneId, resolveLaneRepo } from "./worktree";
 
-/** A forced lane start past a capacity/quota refusal asks the owner on a card; only an explicit 승인 counts. */
-const FORCE_START_SUMMARY = "시작 거부 사유를 무시하고 레인을 강행 시작합니다";
-const FORCE_START_IMPACT = "승인하면 거부 사유를 무시하고 레인의 worktree와 워커를 시작합니다(중간에 실패할 수 있음)";
 /** A landing deferred because the lane's turn is running (the tick retries it). */
 const LAND_DEFERRED_TEXT =
 	"⏳ 레인이 마무리 보고를 쓰는 중이라, 끝나는 대로 머지합니다. 결과는 이 스레드의 카드에 표시됩니다.";
@@ -262,7 +271,7 @@ export class LaneManager {
 			deps,
 			removeWorktree: (input) => ops.removeWorktree(input),
 			patchLand: (name, patch, entry) => this.#patchLand(name, patch, entry),
-			preserve: (name, worktree) => preserveLaneArtifacts(this.#deps, name, worktree),
+			preserve: (name, worktree, ops) => preserveLaneArtifacts(this.#deps, name, worktree, ops),
 			sync: (row) => this.#sync(row, "transition"),
 			showResult: (row, fresh) => this.#showResult(row, fresh),
 			editCard: (row, cardTs, view) => editCard(this.#deps, row, cardTs, view),
@@ -465,40 +474,24 @@ export class LaneManager {
 			const found = await resolveLaneRepo(cwd);
 			if (!found.ok) throw new LaneInputError(found.problem);
 			const { repo, baseBranch, sub } = found.value;
+			const plan = await laneHostPlan(startHostOf(input.host), repo, this.#deps.remoteLane, this.#deps.landMode);
 			const capacity = startCapacity(
 				this.#deps.hostLoad,
 				[diskHeadroom(repo, this.#deps.statfs)],
 				this.#deps.hostSessions,
 			);
 			const quotaHold = this.#deps.quotaRefusal?.(model?.model);
-			const refusals = quotaHold === undefined ? capacity.refusals : [...capacity.refusals, quotaHold];
+			const refusals = [...capacity.refusals, ...(plan.reasons ?? []), ...(quotaHold === undefined ? [] : [quotaHold])];
 			// `force` is the model's claim the owner ordered it: each refusal asks the owner on a card (no approver → refused).
-			const forceConfirmed = async (reasons: readonly string[]): Promise<boolean> => {
-				if (input.force !== true || this.#deps.requestApproval === undefined || input.parentOrigin === undefined)
-					return false;
-				const answer = await this.#deps.requestApproval({
-					channel: input.channel,
-					summary: FORCE_START_SUMMARY,
-					detail: { action: reasons.join("\n"), impact: FORCE_START_IMPACT },
-					origin: {
-						originKey: input.parentOrigin,
-						channel: input.channel,
-						...(input.borrowThread === undefined ? {} : { threadTs: input.borrowThread.threadId }),
-					},
-					// No external abort source: the card still ends on the broker's own timeout.
-					signal: new AbortController().signal,
-				});
-				if (answer !== "approved") return false;
-				const frozenNow = this.#deps.frozen?.();
-				if (frozenNow !== undefined) throw new LaneInputError(frozenMessage(frozenNow));
-				return true;
-			};
+			const forceConfirmed = (reasons: readonly string[]): Promise<boolean> =>
+				confirmLaneForce(this.#deps, input, reasons);
 			if (refusals.length > 0 && !(await forceConfirmed(refusals))) {
 				log.warn("lane_start_refused_capacity", { channel: input.channel, repo, refusals: [...refusals] });
 				throw new LaneInputError(`시작 거부: ${refusals.join(", ")}`);
 			}
 			if (refusals.length > 0) log.info("lane_start_forced", { channel: input.channel, repo });
-			const branchIds = await laneIdsOnBranches(repo);
+			const placed = plan.proceed(externalPrInput);
+			const branchIds = await laneBranchIdsOf(placed, repo, laneGitOf(this.#deps.remoteLane, placed.host, defaultGit));
 			if (store.countOpenLanes() + this.#starting >= this.#max) throw new LaneCapError(this.#max);
 			// No await between picking the id and reserving it: a concurrent start sees the reservation.
 			const rowIds = laneRowIdsReportingOrphans(store, repo, branchIds, log, this.#landProbes.orphansReported);
@@ -508,7 +501,7 @@ export class LaneManager {
 					rowIds.has(id) || branchIds.has(id) || this.#reservedLaneIds.has(id) || existsSync(worktreePathOf(repo, id)),
 				this.#deps.idStart?.() ?? 1,
 			);
-			const worktree = worktreePathOf(repo, laneId);
+			const worktree = placed.worktree(repo, laneId);
 			const branch = laneBranchOf(laneId);
 			// Root and status are mrkdwn: the model's title must not mention anyone (`<!channel>` stays text).
 			const shown = escapeMrkdwn(title);
@@ -532,14 +525,10 @@ export class LaneManager {
 					externalPr = resolved.value;
 				}
 				// The lane's host ops are fixed at start time, so a remote lane's worktree is made by its host's ops.
-				const made = await this.hostOpsFor(startHostOf(input.host)).createWorktree({ repo, worktree, branch });
-				if (!made.ok) throw new LaneInputError(`레인 worktree를 만들지 못했습니다: ${made.error}`);
+				const laneOps = this.hostOpsFor(placed.host);
+				await makeLaneWorktree(laneOps, placed, repo, worktree, branch);
 				created = true;
-				const baseSha = await resolveBaseSha(worktree);
-				if (baseSha === undefined) throw new Error(`cannot read HEAD of the new worktree ${worktree}`);
-				const laneCwd = sub === "" ? worktree : join(worktree, sub);
-				// An untracked sub directory of the repository is not in the worktree; an empty one changes no git status.
-				mkdirSync(laneCwd, { recursive: true });
+				const { baseSha, laneCwd } = await laneHeadOf(laneOps, placed, worktree, sub, this.#deps.remoteLane);
 				const port = channels.portFor(input.channel);
 				// A borrowed thread is the conversation itself (or the owner's inline root with a new thread opened on it).
 				const forumId = this.#deps.laneForumId?.();
@@ -602,6 +591,7 @@ export class LaneManager {
 						...(brief === "" ? {} : { brief }),
 						...(externalPr === undefined ? {} : { externalPr }),
 						...(workflow === undefined ? {} : { workflow }),
+						...(placed.host !== undefined ? placed.fields(laneId, originKey) : {}),
 					},
 				});
 				if (model !== undefined) {
@@ -645,17 +635,14 @@ export class LaneManager {
 					await failBorrowedStatus(channels.portFor(statusRef.conversationId), log, statusRef, shown);
 				// The root stays in the channel and says the lane never started (a forum post is only archived).
 				await failLaneRoot(this.#deps, opened, shown);
-				// A failed start leaves no row to carry `land.cleanup`, so what survives the cleanup is logged with
-				// the lane id. A stale worktree admin entry can keep `branch -D` from deleting the branch, so prune
-				// once and retry the removal before reporting the leftovers.
-				if (created) {
-					let left = await this.#removeLaneWorktree(laneId, { repo, worktree, branch });
-					if (left.length > 0) {
-						await defaultGit(["-C", repo, "worktree", "prune"]).catch(() => undefined);
-						left = await this.#removeLaneWorktree(laneId, { repo, worktree, branch });
-					}
-					if (left.length > 0) log.warn("lane_worktree_cleanup_left", { lane: laneId, left: left.join(", ") });
-				}
+				if (created)
+					await cleanupStartLeftovers(this.#deps, this.#deps.remoteLane, (h) => this.hostOpsFor(h), {
+						placed,
+						repo,
+						worktree,
+						branch,
+						laneId,
+					});
 				throw error;
 			} finally {
 				this.#starting -= 1;
@@ -919,7 +906,7 @@ export class LaneManager {
 			const sessionFile =
 				(await session.openFile(lane.originKey)) ?? (origin === undefined ? undefined : sessionToResume(origin));
 			if (sessionFile === undefined) return { ok: false, error: `lane ${name} has no session file yet` };
-			const head = await headOf(this.#deps.changesGit ?? defaultGit, lane.cwd);
+			const head = await headOf(this.#gitOf(lane, this.#deps.changesGit ?? defaultGit), lane.cwd);
 			const now = clock.now();
 			const attach: LaneAttach = {
 				pid: request.pid,
@@ -1005,7 +992,11 @@ export class LaneManager {
 		);
 		log.info("lane_detached", { lane: name, by: request.by, newFiles: newFiles.length, stay });
 		const delta = sessionDelta(attach.sessionFile, attach.size);
-		const changed = await changedFilesSince(this.#deps.changesGit ?? defaultGit, lane.cwd, attach.head);
+		const changed = await changedFilesSince(
+			this.#gitOf(lane, this.#deps.changesGit ?? defaultGit),
+			lane.cwd,
+			attach.head,
+		);
 		let cost: { usd: number; calls: number } | undefined;
 		try {
 			const totals = await laneCost(lane);
@@ -1163,15 +1154,12 @@ export class LaneManager {
 	 * now throws (see `removeWorktree`): it is logged here and left to the caller, never thrown — the lane already
 	 * landed or closed. Returns what is still there, so the caller can say what survived.
 	 */
-	async #removeLaneWorktree(name: string, input: LaneTree): Promise<string[]> {
-		await preserveLaneArtifacts(this.#deps, name, input.worktree);
-		await this.hostOpsFor(this.#deps.store.getLane(name)?.meta.host)
-			.removeWorktree(input)
-			.catch((error: unknown) =>
-				this.#deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...input, error: String(error) }),
-			);
-		return laneTreeLeft(defaultGit, input);
-	}
+	#removeLaneWorktree = (name: string, input: LaneTree, host?: string) =>
+		removeLaneWorktreeOf(this.#deps, this.#deps.remoteLane, (h) => this.hostOpsFor(h), name, input, host);
+
+	/** Git of the lane's host: a remote lane runs git over its ssh target; `fallback` serves a local lane. */
+	#gitOf = (lane: LaneRow, fallback: GitRunner): GitRunner =>
+		laneGitOf(this.#deps.remoteLane, lane.meta.host, fallback);
 
 	/**
 	 * Milestone report from the lane (`jabbu_lane_progress`): recorded and shown in the status message at once. It
@@ -1216,7 +1204,7 @@ export class LaneManager {
 		if (!leftovers.ok) return `claim not recorded: ${leftovers.problem}`;
 		const claimedAt = this.#claimStamp(lane);
 		const claim = { ...claimed, claimedAt };
-		const resolving = resolveClaimSha(claimed, lane.cwd);
+		const resolving = resolveClaimSha(claimed, lane.cwd, this.#gitOf(lane, defaultGit), lanePathOpsOf(lane.meta.host));
 		const entry = { event: "claim", detail: `${evidence.repo}@${evidence.commit}: ${evidence.summary}` };
 		// A new claim is judged afresh: the last close's scope result and the last claim's leftovers go with it.
 		const patch = {
@@ -1255,7 +1243,10 @@ export class LaneManager {
 			if (lane?.status !== "done-claimed" || !claim) return { text: "no pending claim" };
 			let result: VerifyResult;
 			try {
-				result = await (this.#deps.verify ?? verifyClaim)(claim, lane.cwd, lane.meta.baseSha, lane.meta.baseBranch);
+				const verify = this.#deps.verify ?? verifyClaim;
+				const { baseSha, baseBranch } = lane.meta;
+				const git = this.#gitOf(lane, defaultGit);
+				result = await verify(claim, lane.cwd, baseSha, baseBranch, git, lanePathOpsOf(lane.meta.host));
 			} catch (error) {
 				log.warn("lane_verify_unavailable", { lane: name, error: String(error) });
 				store.patchLane(name, { event: "verify_unavailable", detail: String(error) }, {});
@@ -1536,7 +1527,8 @@ export class LaneManager {
 			...(held === undefined ? {} : { autoLandHeld: held }),
 		};
 		// Every file the claim changed against `scope` (not the card's top five); a git failure holds the merge.
-		const scope = lands ? await checkLaneScope(lane, sha, this.#deps.changesGit) : {};
+		const laneChangesGit = laneGitOf(this.#deps.remoteLane, lane.meta.host, this.#deps.changesGit);
+		const scope = lands ? await checkLaneScope(lane, sha, laneChangesGit) : {};
 		if (scope.scopeError !== undefined)
 			this.#deps.log.warn("lane_scope_check_failed", { lane: lane.name, error: scope.scopeError });
 		// The owner may have paused or answered, or the lane claimed again, while git ran.
@@ -1694,7 +1686,8 @@ export class LaneManager {
 		const { store, log } = this.#deps;
 		let changes: LaneChanges;
 		try {
-			changes = await computeLaneChanges(lane, store.listLanes(), this.#deps.changesGit);
+			const changesGit = laneGitOf(this.#deps.remoteLane, lane.meta.host, this.#deps.changesGit);
+			changes = await computeLaneChanges(lane, store.listLanes(), changesGit);
 		} catch (error) {
 			changes = {
 				sha: lane.meta.sha ?? "",
@@ -3131,6 +3124,7 @@ export class LaneManager {
 		const { repo, worktree, branch, baseBranch, baseSha } = lane?.meta ?? {};
 		if (
 			lane === undefined ||
+			lane.meta.host !== undefined ||
 			!(lane.status === "not-done" || this.#isUnlanded(lane)) ||
 			commit === undefined ||
 			repo === undefined ||
@@ -3144,7 +3138,8 @@ export class LaneManager {
 			!(await this.#landProbes.shouldProbe(defaultGit, name, lane, commit, now))
 		)
 			return;
-		const treeGone = (await laneTreeLeft(defaultGit, { repo, worktree, branch })).length === 0;
+		const tree = { repo, worktree, branch };
+		const treeGone = (await laneLeftOfLane(this.#deps.remoteLane, (h) => this.hostOpsFor(h), lane, tree)).length === 0;
 		let found: { sha: string; pushed: boolean } | undefined;
 		try {
 			// Branch gone: the claim-vs-base check still runs first, so work merged outside counts as shipped.
@@ -3189,9 +3184,10 @@ export class LaneManager {
 		// A turn may have started while the landing was prepared: leave the worktree, like discard does. The tick
 		// only revisits unlanded lanes, so a skipped removal is recorded on `land.cleanup` instead of retried.
 		const busy = this.#deps.laneBusy?.(lane.originKey) === true;
+		const at = { repo, worktree, branch };
 		const left = busy
-			? await laneTreeLeft(defaultGit, { repo, worktree, branch })
-			: await this.#removeLaneWorktree(name, { repo, worktree, branch });
+			? await laneLeftOfLane(this.#deps.remoteLane, (h) => this.hostOpsFor(h), lane, at)
+			: await this.#removeLaneWorktree(name, at);
 		const row = left.length === 0 ? store.getLane(name) : this.#patchLand(name, { cleanup: leftoverCleanup(left) });
 		if (left.length > 0)
 			log.warn(busy ? "lane_external_land_deferred" : "lane_external_land_cleanup_left", {

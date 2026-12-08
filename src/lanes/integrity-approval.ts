@@ -11,8 +11,10 @@ import {
 	laneDiffUnreadRefusal,
 } from "./integrity";
 import { collectLaneDiff, coordinationRefusals, type LaneDiff } from "./lane-diff";
+import { type LaneRemoteLaneSeams, laneGitOf } from "./manager-host";
 import { capRefusals, refusalCardLines } from "./refusal-cap";
 import type { LaneClaim, LaneRow } from "./status";
+import { cappedDiffGit } from "./verify";
 
 /** The events by which the owner steps into a lane that has claimed done: a reply, a pause, a reopen. */
 const OWNER_EVENTS = new Set(["owner_reply", "paused", "reopened"]);
@@ -57,6 +59,8 @@ export interface IntegrityReaders {
 	/** The records repository (`recordsRepo`) the lane's plans are read from; undefined = the lane's worktree. */
 	plansRoot: () => string | undefined;
 	warn: (event: string, fields: LogFields) => void;
+	/** The manager's remote-lane seams: a lane host's git (over ssh) reads the diff of a remote lane. */
+	remoteLane?: Partial<Pick<LaneRemoteLaneSeams, "dispatchHosts" | "git" | "run">>;
 }
 
 /**
@@ -78,7 +82,9 @@ export async function integrityRefusalsOf(
 	let oldBlockAt: LaneDiff["oldBlockAt"];
 	if (baseSha !== undefined || baseBranch !== undefined) {
 		try {
-			({ diff, unread, oldBlockAt } = await (readers.collectDiff ?? collectLaneDiff)(lane.cwd, range, sha));
+			// A remote lane's diff comes from its host's git (the manager's `remoteLane` seams carry the ssh target).
+			const git = laneGitOf(readers.remoteLane, lane.meta.host, cappedDiffGit);
+			({ diff, unread, oldBlockAt } = await (readers.collectDiff ?? collectLaneDiff)(lane.cwd, range, sha, git));
 		} catch (error) {
 			readers.warn("lane_diff_unavailable", { lane: lane.name, error: String(error) });
 			if (error instanceof LaneDiffUnavailable) {

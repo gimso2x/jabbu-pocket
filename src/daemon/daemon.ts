@@ -19,7 +19,7 @@ import { setLocalHerdrBin } from "../dispatch/omp";
 import { boardNoticeFor } from "../lanes/board";
 import { createLaneLander, type LandLane } from "../lanes/land";
 import { LaneManager } from "../lanes/manager";
-import { landModeOf } from "../lanes/manager-pr-land";
+import { landModeOf, remoteLaneSeams } from "../lanes/manager-pr-land";
 import { createGateSlot } from "../lanes/qa";
 import { isLaneOrigin } from "../lanes/status";
 import type { Logger } from "../log";
@@ -630,7 +630,7 @@ export class Daemon {
 			// A turn still starting counts as busy: `state.busy` is set only once the prompt resolves.
 			laneBusy: (originKey) => this.#router?.mailbox(originKey).turnPending ?? false,
 			laneModels: () => this.#options.config.lanes?.models,
-			remoteLane: { dispatchHosts: () => this.#options.config.dispatchHosts }, // live reader, like laneModels
+			remoteLane: remoteLaneSeams(this.#options.config), // live readers, like laneModels
 			ownerSilenceConfig: () => this.#options.config,
 			// A merged lane's non-blocking leftovers (`leftovers`) go to followups.jsonl; a closing lane's file evidence to lanes/.
 			followupsFile: join(config.homeDir, "followups.jsonl"),

@@ -6,6 +6,8 @@ import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { CHANNEL as CH, discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
+import { makeRepo } from "./helpers/git-fixtures";
+import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 let home: TestHome;
 let daemon: Daemon | undefined;
@@ -48,23 +50,35 @@ function workStartTool(started: Daemon) {
 }
 
 describe("daemon injects dispatchHosts into the lane manager (r59 remote-lane F1)", () => {
-	test("a configured host is refused as not-yet-supported, an unknown host as unknown", async () => {
+	let repos: string[] = [];
+
+	beforeEach(() => {
+		repos = [];
+	});
+
+	afterEach(() => {
+		for (const repo of repos) removeRepoAndWorktrees(repo);
+	});
+
+	test("a configured host without lane sessions is refused, an unknown host as unknown", async () => {
+		const repo = makeRepo(repos);
 		const started = await boot({ node2: { ssh: "node2", runtime: "ssh-omp" } });
 		const tool = workStartTool(started);
 		const signal = new AbortController().signal;
-		await expect(tool?.execute({ title: "t", cwd: "/tmp", host: "node2" }, { signal })).rejects.toThrow(
-			"원격 호스트(node2)의 레인 시작은 아직 지원되지 않습니다",
+		await expect(tool?.execute({ title: "t", cwd: repo, host: "node2" }, { signal })).rejects.toThrow(
+			"laneSessionRoot가 없어 레인을 둘 수 없습니다",
 		);
-		await expect(tool?.execute({ title: "t", cwd: "/tmp", host: "ghost" }, { signal })).rejects.toThrow(
+		await expect(tool?.execute({ title: "t", cwd: repo, host: "ghost" }, { signal })).rejects.toThrow(
 			"알 수 없는 호스트: ghost",
 		);
 	});
 
 	test("without dispatchHosts the same host is unknown — the injection is what makes the difference", async () => {
+		const repo = makeRepo(repos);
 		const started = await boot(undefined);
 		const tool = workStartTool(started);
 		await expect(
-			tool?.execute({ title: "t", cwd: "/tmp", host: "node2" }, { signal: new AbortController().signal }),
+			tool?.execute({ title: "t", cwd: repo, host: "node2" }, { signal: new AbortController().signal }),
 		).rejects.toThrow("알 수 없는 호스트: node2");
 	});
 });
