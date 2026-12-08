@@ -1178,7 +1178,13 @@ export class LaneManager {
 		const sessionFile =
 			(await this.#deps.session.openFile(lane.originKey)) ??
 			(origin === undefined ? undefined : sessionToResume(origin));
-		const evidence = await verifyProgressEvidence(lane.meta.worktree ?? lane.cwd, options.evidence, sessionFile);
+		// A remote lane's worktree is on its host: its evidence is read through the host's ops, not this machine's fs.
+		const evidence = await verifyProgressEvidence(
+			lane.meta.worktree ?? lane.cwd,
+			options.evidence,
+			sessionFile,
+			lane.meta.host === undefined ? undefined : this.hostOpsFor(lane.meta.host),
+		);
 		if (!evidence.ok && options.needsOwner !== true) return `progress not recorded: ${evidence.reason}`;
 		const recorded = evidence.ok
 			? [...(lane.meta.evidence ?? []), evidence.value].slice(-MAX_LANE_EVIDENCE)
