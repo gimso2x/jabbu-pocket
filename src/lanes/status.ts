@@ -258,6 +258,7 @@ export interface LaneMeta extends LaneRemoteFields {
 	renderedThreadWord?: "working" | "waiting" | "done";
 	threadStatusRetryAt?: number; // a rate-limited setThreadStatus is not asked again until then (Discord's Retry-After)
 	renderRetryAt?: number; // a rate-limited root/status edit is not asked again until then (Discord's Retry-After)
+	boardWakeAt?: number; // when a board mention last woke this lane (`board-mentions.ts`)
 	/** Counter for synthetic inbound ids of messages the core steers into the lane. */
 	steerSeq: number;
 	guard?: { runSeq: number; stoppedRunSeq?: number; retiredCardTs?: string[]; landRunSeq?: number }; // RM-04 proof-card & one-shot Stop state.

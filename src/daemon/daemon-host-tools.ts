@@ -174,7 +174,10 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 	// Discord conversations get monitors (and lanes where a lane can open); another platform's the base set.
 	const otherPlatform = chatOrigin !== undefined && chatOrigin.platform !== "discord";
 	const laneChannel = laneChannelOf(ctx, originKey, channel);
-	const boardTools = store && (lane || chatOrigin) ? buildBoardTools(store, originKey) : [];
+	const boardTools =
+		store && (lane || chatOrigin)
+			? buildBoardTools(store, originKey, undefined, lanes?.wakeForBoardMention.bind(lanes))
+			: [];
 	const startTool =
 		lanes && !lane && channel !== undefined && laneChannel !== undefined
 			? [buildWorkStartTool(lanes, laneChannel, originKey, () => inlineBorrowThreadRef(ctx, originKey))]

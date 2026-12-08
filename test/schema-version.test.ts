@@ -107,8 +107,8 @@ describe("inbound uncertain migration", () => {
 			}>
 		).map((row) => row.name);
 
-	test("SCHEMA_VERSION is 17", () => {
-		expect(SCHEMA_VERSION).toBe(17);
+	test("SCHEMA_VERSION is 18", () => {
+		expect(SCHEMA_VERSION).toBe(18);
 	});
 
 	test("a version-10 inbound table (no 'sending') is rebuilt: every column kept, uncertain rows too, sending accepted", () => {
@@ -350,6 +350,27 @@ describe("follow-up ledger (schema 17)", () => {
 			"closed_at",
 			"close_reason",
 		]);
+	});
+});
+
+describe("lane board mentions (schema 18)", () => {
+	test("a version-17 ledger gains board_posts.mentions on open, keeps its posts and stamps to 18", () => {
+		open().close();
+		const old = new Database(path);
+		old.run("ALTER TABLE board_posts DROP COLUMN mentions");
+		old.run(
+			"INSERT INTO board_posts (channel, author_origin, author_label, text, created_at) VALUES ('general', 'o', 'l', 'kept', 1)",
+		);
+		old.run("PRAGMA user_version = 17");
+		old.close();
+		open().close();
+		expect(userVersion(path)).toBe(SCHEMA_VERSION);
+		const db = new Database(path, { readonly: true });
+		const columns = (db.query("PRAGMA table_info(board_posts)").all() as Array<{ name: string }>).map((c) => c.name);
+		const row = db.query("SELECT text, mentions FROM board_posts").get() as { text: string; mentions: string | null };
+		db.close();
+		expect(columns).toContain("mentions");
+		expect(row).toEqual({ text: "kept", mentions: null });
 	});
 });
 

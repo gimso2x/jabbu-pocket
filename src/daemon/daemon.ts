@@ -17,7 +17,7 @@ import { escapeDiscordMarkdown } from "../discord/format";
 import { createDispatchAudit, installProcessAudit } from "../dispatch/audit";
 import type { CouncilService } from "../dispatch/council-run";
 import { setLocalHerdrBin } from "../dispatch/omp";
-import { boardNoticeFor } from "../lanes/board";
+import { boardNoticeFor } from "../lanes/board-notice";
 import { createLaneLander, type LandLane } from "../lanes/land";
 import { LaneManager } from "../lanes/manager";
 import { landModeOf, remoteLaneSeams } from "../lanes/manager-pr-land";

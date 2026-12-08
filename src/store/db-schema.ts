@@ -141,6 +141,7 @@ const LANE_BOARD_DDL = `CREATE TABLE IF NOT EXISTS board_posts (
 	author_label TEXT NOT NULL,
 	text TEXT NOT NULL,
 	reply_to INTEGER,
+	mentions TEXT,
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS board_posts_channel_id ON board_posts(channel, id);
