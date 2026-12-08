@@ -142,6 +142,7 @@ import { verifyProgressEvidence } from "./progress-evidence";
 import { moveCardPointer, nextGuardOnResume, resetRunMeta } from "./proof-card-guard";
 import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
 import { claimRecoveryLane } from "./recovery-match";
+import { remoteToolCallReaderOf } from "./remote-lane-target";
 import {
 	blockerMessage,
 	blockerSignature,
@@ -1184,6 +1185,7 @@ export class LaneManager {
 			options.evidence,
 			sessionFile,
 			lane.meta.host === undefined ? undefined : this.hostOpsFor(lane.meta.host),
+			remoteToolCallReaderOf(this.#deps.remoteLane, lane),
 		);
 		if (!evidence.ok && options.needsOwner !== true) return `progress not recorded: ${evidence.reason}`;
 		const recorded = evidence.ok
@@ -1428,9 +1430,8 @@ export class LaneManager {
 					);
 					// A commit that landed between the two HEAD reads was checked instead of the claim: the claim is unproven.
 					if (run.head !== sha) reasons.push(notClaimedHead(run.head));
-					for (const check of failed) {
+					for (const check of failed)
 						reasons.push(`check ${check.id} 실패: ${cutCodePointSafe(check.detail, CHECK_DETAIL_MAX)}`);
-					}
 				}
 			}
 		} catch (error) {
@@ -2894,9 +2895,8 @@ export class LaneManager {
 	async #tickReservations(): Promise<void> {
 		const { store, clock } = this.#deps;
 		this.#recoverStartedReservations();
-		for (const reservation of store.listLaneReservations(["expired"])) {
+		for (const reservation of store.listLaneReservations(["expired"]))
 			if (reservation.notice === EXPIRY_UNANNOUNCED) await this.#announceExpiry(reservation);
-		}
 		for (const reservation of store.listLaneReservations(["waiting", "ready"])) {
 			if (clock.now() >= reservation.expiresAt) {
 				await this.#expireReservation(reservation);

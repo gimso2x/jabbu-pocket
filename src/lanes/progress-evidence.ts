@@ -4,7 +4,8 @@ import { copyFile, lstat, mkdir, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findToolCallResult } from "../omp/session-tail";
 import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
-import { type ProgressEvidenceReader, verifyRemoteFileEvidence } from "./progress-evidence-remote";
+import type { ProgressEvidenceReader, RemoteToolCallReader } from "./progress-evidence-remote";
+import { verifyRemoteFileEvidence, verifyRemoteToolCall } from "./progress-evidence-remote";
 import type { LaneFileEvidence, LaneProgressEvidence, ProgressEvidenceResult } from "./progress-evidence-types";
 
 const sha256Of = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -28,6 +29,7 @@ export async function verifyProgressEvidence(
 	evidence: unknown,
 	sessionFile?: string,
 	reader?: ProgressEvidenceReader,
+	toolCallReader?: RemoteToolCallReader,
 ): Promise<ProgressEvidenceResult> {
 	const given = typeof evidence === "object" && evidence !== null ? (evidence as Record<string, unknown>) : {};
 	const unknownKey = Object.keys(given).find((key) => key !== "file" && key !== "toolCallId");
@@ -35,6 +37,10 @@ export async function verifyProgressEvidence(
 	const toolCallId = given.toolCallId;
 	if (toolCallId !== undefined) {
 		if (given.file !== undefined) return { ok: false, reason: "evidence takes either file or toolCallId, not both" };
+		if (typeof toolCallId !== "string" || toolCallId.trim() === "")
+			return { ok: false, reason: "evidence.toolCallId must be a non-empty string" };
+		// A remote lane's session lives on its host: the host-side lookup reads it (the local fs below cannot see it at all).
+		if (toolCallReader !== undefined) return verifyRemoteToolCall(toolCallId, sessionFile, toolCallReader);
 		return verifyToolCall(toolCallId, sessionFile);
 	}
 	const file = given.file;
@@ -56,11 +62,10 @@ export async function verifyProgressEvidence(
 		// A directory on the way may itself be a link out of the worktree.
 		if (!inside(await realpath(path)))
 			return { ok: false, reason: `evidence.file is outside the lane worktree: ${file}` };
-		if (info.size > MAX_EVIDENCE_FILE_BYTES)
-			return {
-				ok: false,
-				reason: `evidence.file is too large: ${file} (${info.size} bytes, max ${MAX_EVIDENCE_FILE_BYTES})`,
-			};
+		if (info.size > MAX_EVIDENCE_FILE_BYTES) {
+			const reason = `evidence.file is too large: ${file} (${info.size} bytes, max ${MAX_EVIDENCE_FILE_BYTES})`;
+			return { ok: false, reason };
+		}
 		const sha256 = await hashFile(path);
 		return { ok: true, value: { file: relative(root, path), sha256 } };
 	} catch (error) {
@@ -73,20 +78,15 @@ export async function verifyProgressEvidence(
 	}
 }
 
-async function verifyToolCall(toolCallId: unknown, sessionFile: string | undefined): Promise<ProgressEvidenceResult> {
-	if (typeof toolCallId !== "string" || toolCallId.trim() === "") {
-		return { ok: false, reason: "evidence.toolCallId must be a non-empty string" };
-	}
+async function verifyToolCall(toolCallId: string, sessionFile: string | undefined): Promise<ProgressEvidenceResult> {
 	if (sessionFile === undefined)
 		return { ok: false, reason: "the lane has no session file to check evidence.toolCallId in" };
 	let found: ReturnType<typeof findToolCallResult>;
 	try {
 		found = findToolCallResult(sessionFile, toolCallId);
 	} catch (error) {
-		return {
-			ok: false,
-			reason: `the lane session could not be read: ${(error as NodeJS.ErrnoException).code ?? "error"}`,
-		};
+		const code = (error as NodeJS.ErrnoException).code ?? "error";
+		return { ok: false, reason: `the lane session could not be read: ${code}` };
 	}
 	if (found === undefined) return { ok: false, reason: `no finished tool call ${toolCallId} in the lane session` };
 	if (found.isError) return { ok: false, reason: `tool call ${toolCallId} (${found.tool}) failed` };

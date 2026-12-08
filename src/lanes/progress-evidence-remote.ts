@@ -1,11 +1,13 @@
-// Remote-lane file evidence: a `{ file }` report against the lane's worktree on its host, read through the lane's
-// host ops (`hostOpsFor` of its host) instead of this machine's fs. The local twin (`verifyProgressEvidence`) cannot
-// see a host path at all — its `realpath` fails — so a remote lane's milestone files were always refused.
+// Remote-lane evidence: the host-side reads `verifyProgressEvidence` cannot do locally —
+// `{ file }` against the lane's worktree on its host, `{ toolCallId }` against the session jsonl there.
 import { createHash } from "node:crypto";
 import { isAbsolute, join, relative, sep } from "node:path";
+import type { ToolCallResult } from "../omp/session-tail";
 import type { TaskHostOps } from "../tasks/host";
 import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
 import type { ProgressEvidenceResult } from "./progress-evidence-types";
+
+const sha256Of = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 /** The host reads a lane's file evidence needs: the lane's host ops. */
 export type ProgressEvidenceReader = Pick<TaskHostOps, "readBytes" | "statFiles">;
@@ -47,4 +49,43 @@ export async function verifyRemoteFileEvidence(
 	} catch (error) {
 		return { ok: false, reason: `evidence.file could not be read: ${String(error)}` };
 	}
+}
+
+/** What a remote lane's tool-call evidence needs: the host-side tool-call lookup, plus session discovery when no driver runs. */
+export interface RemoteToolCallReader {
+	/** The newest session jsonl of the lane's remote session dir, or undefined when the host holds none. */
+	discoverSessionFile?: () => Promise<string | undefined>;
+	readToolCallResult(sessionFile: string, toolCallId: string): Promise<ToolCallResult | undefined>;
+}
+
+/**
+ * Verifies a `{ toolCallId }` report against a session on its host: the newest session file is discovered when none
+ * is given, then the host-side lookup decides. Never throws: a missing session, a failed call, a `jabbu_*` call or an
+ * unreachable host is a reason, like the local twin.
+ */
+export async function verifyRemoteToolCall(
+	toolCallId: string,
+	sessionFile: string | undefined,
+	reader: RemoteToolCallReader,
+): Promise<ProgressEvidenceResult> {
+	let file = sessionFile;
+	if (file === undefined) {
+		try {
+			file = await reader.discoverSessionFile?.();
+		} catch (error) {
+			return { ok: false, reason: `the lane session could not be read: ${String(error)}` };
+		}
+	}
+	if (file === undefined) return { ok: false, reason: "the lane has no session file to check evidence.toolCallId in" };
+	let found: ToolCallResult | undefined;
+	try {
+		found = await reader.readToolCallResult(file, toolCallId);
+	} catch (error) {
+		return { ok: false, reason: `the lane session could not be read: ${String(error)}` };
+	}
+	if (found === undefined) return { ok: false, reason: `no finished tool call ${toolCallId} in the lane session` };
+	if (found.isError) return { ok: false, reason: `tool call ${toolCallId} (${found.tool}) failed` };
+	if (found.tool.startsWith("jabbu_"))
+		return { ok: false, reason: `tool call ${toolCallId} is ${found.tool}: jabbu tools cannot be evidence` };
+	return { ok: true, value: { toolCallId, tool: found.tool, sha256: sha256Of(found.text) } };
 }
