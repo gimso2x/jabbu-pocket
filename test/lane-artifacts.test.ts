@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
+import { preserveLaneArtifacts } from "../src/lanes/lane-artifacts";
 import { gcSessions } from "../src/ops/gc";
+import type { TaskHostOps } from "../src/tasks/host";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
@@ -159,5 +161,54 @@ describe("lane evidence artifacts (AC-2)", () => {
 		expect(result.laneArtifactsSkipped).toEqual([deep]);
 		expect(existsSync(deep)).toBe(true);
 		rmSync(lanesDir(), { recursive: true, force: true });
+	});
+});
+
+describe("remote evidence artifacts (r66 F2)", () => {
+	const sha256bytes = (data: Uint8Array): string => new Bun.CryptoHasher("sha256").update(data).digest("hex");
+
+	/** `preserveLaneArtifacts` over fake remote ops: the hash says what the file is, the read says what can be pulled. */
+	async function preserveRemote(content: Uint8Array, recordedSha: string, read: TaskHostOps["readBytes"]) {
+		const events: string[] = [];
+		const lane = { name: "demo", meta: { evidence: [{ file: "report.txt", sha256: recordedSha }] } };
+		const store = {
+			getLane: () => lane,
+			patchLane: (_name: string, event?: { event: string }, meta?: Record<string, unknown>) => {
+				if (event?.event !== undefined) events.push(event.event);
+				if (meta?.evidence !== undefined) lane.meta.evidence = meta.evidence as typeof lane.meta.evidence;
+				return lane;
+			},
+		};
+		const ops = {
+			readBytes: read,
+			hashFile: async () => ({ ok: true, value: sha256bytes(content) }),
+		} as unknown as TaskHostOps;
+		await preserveLaneArtifacts(
+			{ store: store as never, log: { warn: () => undefined }, lanesDir: lanesDir() },
+			"demo",
+			"/srv/wt",
+			ops,
+		);
+		return events;
+	}
+
+	test("a file that grew past the read cap but kept its hash is a copy failure, not drift", async () => {
+		const content = new Uint8Array(100_000).fill(7);
+		const events = await preserveRemote(content, sha256bytes(content), async () => ({
+			ok: false,
+			error: "/srv/wt/report.txt is too large to read",
+		}));
+		expect(events).toEqual(["artifact_copy_failed"]);
+		expect(existsSync(artifactsOf("demo"))).toBe(false);
+	});
+
+	test("a file whose hash changed is still artifact_drift", async () => {
+		const content = new TextEncoder().encode("changed\n");
+		const events = await preserveRemote(content, sha256("one\n"), async () => ({
+			ok: true,
+			value: content,
+		}));
+		expect(events).toEqual(["artifact_drift"]);
+		expect(existsSync(artifactsOf("demo"))).toBe(false);
 	});
 });

@@ -8,6 +8,7 @@ import type { Store } from "../store/db";
 import type { TaskHostOps } from "../tasks/host";
 import type { LaneTree } from "./lane-tree";
 import { laneTreeLeft } from "./lane-tree";
+import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
 import { type ArtifactProblem, preserveFileEvidence } from "./progress-evidence";
 import type { LaneFileEvidence, LaneProgressEvidence } from "./progress-evidence-types";
 import { defaultGit, type GitRunner } from "./verify";
@@ -34,11 +35,27 @@ async function preserveHostEvidence(
 			kept.push(entry);
 			continue;
 		}
+		// A hash check first when the ops can hash without pulling the file: a file that only grew past the
+		// read cap is unchanged, not drift — the read below would mislabel it. A hash match then only fetches
+		// the bytes to copy; a file past the read cap cannot be pulled, which is a copy failure, not drift.
+		let verified = false;
+		if (ops.hashFile !== undefined) {
+			const hashed = await ops.hashFile(join(worktree, entry.file), worktree, MAX_EVIDENCE_FILE_BYTES);
+			if (!hashed.ok || hashed.value === undefined || hashed.value !== entry.sha256) {
+				problems.push({
+					event: "artifact_drift",
+					detail: `${entry.file}: ${!hashed.ok ? hashed.error : hashed.value === undefined ? "file is gone" : "content changed since it was reported"}`,
+				});
+				kept.push(entry);
+				continue;
+			}
+			verified = true;
+		}
 		const read = await ops.readBytes(join(worktree, entry.file), worktree);
-		if (!read.ok || read.value === undefined || hashOf(read.value) !== entry.sha256) {
+		if (!read.ok || read.value === undefined || (!verified && hashOf(read.value) !== entry.sha256)) {
 			problems.push({
-				event: "artifact_drift",
-				detail: `${entry.file}: ${read.ok ? "content changed since it was reported" : read.error}`,
+				event: verified ? "artifact_copy_failed" : "artifact_drift",
+				detail: `${entry.file}: ${!read.ok ? read.error : read.value === undefined ? "file is gone" : "content changed since it was reported"}`,
 			});
 			kept.push(entry);
 			continue;
