@@ -1,3 +1,4 @@
+import { displayWatchRoot } from "../redact";
 import { nextFire, parseCron } from "./cron";
 import type { MonitorRow } from "./ledger";
 import { parseAt } from "./spec";
@@ -33,7 +34,7 @@ export function describeMonitorTrigger(row: MonitorRow, formatAt: (at: string) =
 	}
 	if (trigger.kind === "at") return `at ${formatAt(trigger.at)}`;
 	if (trigger.kind === "unsupported") return `지원 안 함 (${trigger.was})`;
-	if (trigger.kind === "fswatch") return `fswatch ${trigger.root} debounce=${trigger.debounceMs}ms`;
+	if (trigger.kind === "fswatch") return `fswatch ${displayWatchRoot(trigger.root)} debounce=${trigger.debounceMs}ms`;
 	const { fire = "edge", once = false } = trigger;
 	return `script ${trigger.command.join(" ")} every ${trigger.intervalMs / 1000}s fire=${fire}${once ? " once" : ""}${fire === "every" ? "" : ` state=${row.lastScriptState ?? "-"}`}`;
 }
