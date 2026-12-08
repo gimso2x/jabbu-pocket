@@ -191,6 +191,7 @@ export class OriginMailbox {
 	#driver: OmpSessionDriver | undefined;
 	#sessionFile: string | undefined;
 	#activeModel: string | undefined;
+	#appliedModel: string | undefined; // the last `!model <x>` applied; consumed by `#modelChosen`
 	readonly #refusalFallback = new RefusalFallbackTracker();
 	readonly #modelHold: ModelHold;
 	readonly #compaction = new PreCompactionBarrier();
@@ -254,6 +255,7 @@ export class OriginMailbox {
 			requestRedrain: () => {
 				this.#redrain = true;
 			},
+			noteModelApplied: (model) => (this.#appliedModel = model),
 			quotaHoldReason: () => this.#holdReason(),
 			concurrencyHoldReason: () => this.#slot.holdReason(),
 		};
@@ -1422,6 +1424,7 @@ export class OriginMailbox {
 				});
 				if (healed?.activeModel !== undefined) this.#activeModel = healed.activeModel;
 				modelHealed = healed?.outcome === "replaced";
+				if (modelHealed && healed?.activeModel !== undefined) this.#modelHold.observeApplied(healed.activeModel);
 			}
 		}
 		const threshold = this.#deps.escalateAfter ?? DEFAULT_ESCALATE_AFTER;
@@ -1445,13 +1448,14 @@ export class OriginMailbox {
 		return this.#activeModel ?? this.#pinnedModel() ?? this.#deps.defaultModel;
 	}
 
-	/** After `!model`/the picker: a choice that took effect ends the model hold (its rows go out in this sweep); a bare listing never does. */
-	async #modelChosen(withArg: boolean): Promise<void> {
+	/** After `!model`/the picker: only a choice that took effect ends the model hold (its rows go out in this sweep) and drops the pending refusal-fallback restore; a bare listing, an unpickable arg, or a busy refusal changes nothing. */
+	#modelChosen(withArg: boolean): void {
+		const applied = this.#appliedModel;
+		this.#appliedModel = undefined;
+		if (!withArg || applied === undefined) return;
 		this.#activeModel = undefined;
 		this.#refusalFallback.clear();
-		if (!withArg) return;
-		const actual = (await this.#driver?.state().catch(() => undefined))?.model;
-		if (this.#modelHold.observeChosen(this.#pinnedModel(), actual)) this.#redrain = true;
+		if (this.#modelHold.observeChosen(this.#pinnedModel(), applied)) this.#redrain = true;
 	}
 
 	#noteQuotaErrorIfLimit(threadRef: string, rawReason: string, model = this.#turnModel()): void {
@@ -1668,7 +1672,7 @@ export class OriginMailbox {
 			store.recordTurnFailure({ originKey, opRef, threadRef, notice });
 			return;
 		}
-		if (command.kind === "model") await this.#modelChosen(command.arg !== "");
+		if (command.kind === "model") this.#modelChosen(command.arg !== "");
 		store.recordAnswer({ originKey, opRef, threadRef, parts: [text] });
 		// `/queue retry` made a row pending after any drain listed its rows: send it now. An enclosing drain skips rows
 		// that are no longer pending, so the nesting cannot send anything twice.
@@ -1689,7 +1693,7 @@ export class OriginMailbox {
 				command,
 				(cmd, opRef) => commandReply(this.#host, cmd, opRef, threadRef),
 				async () => {
-					await this.#modelChosen(true);
+					this.#modelChosen(true);
 					if (!this.#redrain) return;
 					this.#redrain = false;
 					await this.#drain();

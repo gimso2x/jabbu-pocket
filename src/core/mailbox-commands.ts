@@ -89,12 +89,12 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 	}
 	const picked = pickOption(models, arg);
 	if (picked === undefined) {
-		const needle = arg.toLowerCase();
-		const candidates = models.filter((model) => model.toLowerCase().includes(needle)).slice(0, MAX_LISTED);
+		const candidates = models.filter((model) => model.toLowerCase().includes(arg.toLowerCase())).slice(0, MAX_LISTED);
 		const hint = candidates.length > 0 ? ["후보:", ...candidates] : [`\`${COMMAND_TEXT.model}\`로 목록을 보세요.`];
 		return [`모델을 하나로 고를 수 없습니다: ${arg}`, ...hint].join("\n");
 	}
 	const applied = await driver.setModel(picked);
+	host.noteModelApplied?.(applied);
 	host.deps.store.setOriginSettings(host.deps.originKey, { model: applied });
 	clearPresetFailure(host.deps.store, host.deps.originKey, "model");
 	host.deps.log.info("model_set", { origin: host.deps.originKey, model: applied });
