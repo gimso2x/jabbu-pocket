@@ -1,18 +1,4 @@
-import {
-	AMBIGUOUS_STUCK_MS,
-	BACKUP_MAX_AGE_MS,
-	DELIVERY_OVERDUE_MS,
-	DRAIN_ORPHANED_MS,
-	INBOUND_STARVATION_MS,
-	LANE_STUCK_MS,
-	MONITOR_FAILURE_WINDOW_MS,
-	MONITOR_OVERDUE_MS,
-	ORIGIN_SILENT_MS,
-	SOCKET_DOWN_MS,
-	SWEEP_STALLED_MS,
-	TURNS_FAILING_THRESHOLD,
-	TURNS_FAILING_WINDOW_MS,
-} from "../ops/gates";
+import * as gates from "../ops/gates";
 import type { TurnKind, TurnWaitReason } from "./snapshot";
 import type { JobHealth, JobState } from "./snapshot-jobs";
 
@@ -28,19 +14,19 @@ export function esc(value: unknown): string {
 
 /** The gate thresholds the screens put into words; shipped to the page as JSON next to the renderers. */
 export const GATE_LIMITS = {
-	backupMaxAgeMs: BACKUP_MAX_AGE_MS,
-	sweepStalledMs: SWEEP_STALLED_MS,
-	socketDownMs: SOCKET_DOWN_MS,
-	inboundStarvationMs: INBOUND_STARVATION_MS,
-	originSilentMs: ORIGIN_SILENT_MS,
-	deliveryOverdueMs: DELIVERY_OVERDUE_MS,
-	ambiguousStuckMs: AMBIGUOUS_STUCK_MS,
-	laneStuckMs: LANE_STUCK_MS,
-	monitorFailureWindowMs: MONITOR_FAILURE_WINDOW_MS,
-	monitorOverdueMs: MONITOR_OVERDUE_MS,
-	turnsFailingWindowMs: TURNS_FAILING_WINDOW_MS,
-	turnsFailingThreshold: TURNS_FAILING_THRESHOLD,
-	drainOrphanedMs: DRAIN_ORPHANED_MS,
+	backupMaxAgeMs: gates.BACKUP_MAX_AGE_MS,
+	sweepStalledMs: gates.SWEEP_STALLED_MS,
+	socketDownMs: gates.SOCKET_DOWN_MS,
+	inboundStarvationMs: gates.INBOUND_STARVATION_MS,
+	originSilentMs: gates.ORIGIN_SILENT_MS,
+	deliveryOverdueMs: gates.DELIVERY_OVERDUE_MS,
+	ambiguousStuckMs: gates.AMBIGUOUS_STUCK_MS,
+	laneStuckMs: gates.LANE_STUCK_MS,
+	monitorFailureWindowMs: gates.MONITOR_FAILURE_WINDOW_MS,
+	monitorOverdueMs: gates.MONITOR_OVERDUE_MS,
+	turnsFailingWindowMs: gates.TURNS_FAILING_WINDOW_MS,
+	turnsFailingThreshold: gates.TURNS_FAILING_THRESHOLD,
+	drainOrphanedMs: gates.DRAIN_ORPHANED_MS,
 };
 
 /** Words for a turn's kind and wait reason (turn view and its detail); shipped to the page like `GATE_LIMITS`. */
@@ -53,6 +39,20 @@ export const TURN_LABELS: { kind: Record<TurnKind, string>; wait: Record<TurnWai
 		behind: "앞 턴 대기",
 		queued: "전달 대기",
 	},
+};
+
+/**
+ * Words for an inbound turn's state (the sticky detail-bar title). Shipped to the page like `TURN_LABELS`. The
+ * wording follows the `STATES` map in `main-view.ts`; a code with no entry here keeps its raw name. `sending` never
+ * reaches the bar: `turn-board.ts` reads it as `dispatched`.
+ */
+export const TURN_STATE_LABELS: Record<string, string> = {
+	pending: "대기",
+	dispatched: "진행 중",
+	answered: "답함",
+	failed_notified: "실패",
+	discarded: "버림",
+	uncertain: "전달 불확실",
 };
 
 /**

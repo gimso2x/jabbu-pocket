@@ -9,7 +9,8 @@ import { clearPresetFailure, clearSessionCreateBudget } from "./mailbox-session-
 import { fastCommand, usageResetCommand } from "./mailbox-settings";
 import { MAX_LISTED, type MailboxHost, minutes, preview } from "./mailbox-types";
 import { platformOfThreadRef } from "./normalize";
-import { listSavedSessions, pickSession, type SavedSession } from "./sessions";
+import { pickResumeSession, recordResumeSnapshot } from "./resume-pick";
+import { listSavedSessions } from "./sessions";
 import { COMMAND_TEXT, type ParsedCommand, parseCommand, RESTART_DRAINING_TEXT, RESTART_REFUSED_TEXT } from "./types";
 
 /** Answer text of a command; throws when omp refuses it (the caller turns that into a `[turn failed]` notice). */
@@ -88,12 +89,12 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 	}
 	const picked = pickOption(models, arg);
 	if (picked === undefined) {
-		const needle = arg.toLowerCase();
-		const candidates = models.filter((model) => model.toLowerCase().includes(needle)).slice(0, MAX_LISTED);
+		const candidates = models.filter((model) => model.toLowerCase().includes(arg.toLowerCase())).slice(0, MAX_LISTED);
 		const hint = candidates.length > 0 ? ["후보:", ...candidates] : [`\`${COMMAND_TEXT.model}\`로 목록을 보세요.`];
 		return [`모델을 하나로 고를 수 없습니다: ${arg}`, ...hint].join("\n");
 	}
 	const applied = await driver.setModel(picked);
+	host.noteModelApplied?.(applied);
 	host.deps.store.setOriginSettings(host.deps.originKey, { model: applied });
 	clearPresetFailure(host.deps.store, host.deps.originKey, "model");
 	host.deps.log.info("model_set", { origin: host.deps.originKey, model: applied });
@@ -122,24 +123,11 @@ export async function thinkingCommand(host: MailboxHost, arg: string, threadRef:
 	return `🧠 thinking을 ${level}(으)로 바꿨습니다.`;
 }
 
-/** Files of the last `/resume-jabbu` list shown per origin, so a number picks the session the owner saw. */
-const resumeSnapshots = new Map<string, string[]>();
-
-/** A number resolves against the displayed snapshot when it still matches the fresh listing, else the fresh listing. */
-function pickResumeSession(sessions: SavedSession[], arg: string, originKey: string): SavedSession | undefined {
-	if (!/^\d+$/.test(arg)) return pickSession(sessions, arg);
-	const snapshot = resumeSnapshots.get(originKey);
-	const live = snapshot?.some((file) => sessions.some((session) => session.file === file)) ?? false;
-	if (!live || snapshot === undefined) return pickSession(sessions, arg);
-	const file = snapshot[Number(arg) - 1];
-	if (file !== undefined) return sessions.find((session) => session.file === file);
-	// An id prefix can start with digits ("1111"): fall back only when the number cannot index the fresh list either.
-	return Number(arg) > sessions.length ? pickSession(sessions, arg) : undefined;
-}
-
 export async function resumeCommand(host: MailboxHost, arg: string, threadRef: string): Promise<string> {
 	const { store, originKey, log } = host.deps;
-	const sessions = listSavedSessions(dirname(host.deps.sessionDirFor(originKey, 1)));
+	// A remote lane's sessions live on its host: list them there, else the local session dir.
+	const remote = await host.deps.remoteSavedSessions?.(originKey);
+	const sessions = remote ?? listSavedSessions(dirname(host.deps.sessionDirFor(originKey, 1)));
 	const driver = host.driver();
 	// A wedged child must not turn the listing into a `[turn failed]` notice: the current session is just unknown.
 	const current = driver ? (await driver.state().catch(() => undefined))?.sessionFile : undefined;
@@ -149,10 +137,7 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 		return `agy 세션은 저장된 세션 목록·이어가기를 지원하지 않습니다. 새로 시작하려면 \`${COMMAND_TEXT.new}\`를 쓰세요.`;
 	if (arg === "") {
 		const listed = sessions.slice(0, 10);
-		resumeSnapshots.set(
-			originKey,
-			listed.map((session) => session.file),
-		);
+		recordResumeSnapshot(originKey, listed);
 		if (sessions.length === 0) return "저장된 세션이 없습니다.";
 		const lines = listed.map((session, i) => {
 			const when = new Date(session.modifiedAt).toISOString().slice(0, 16).replace("T", " ");

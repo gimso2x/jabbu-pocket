@@ -1,16 +1,15 @@
 import { dirname } from "node:path";
 import { conversationSessionFiles, summarizeSessionFiles, type UsageTotals } from "../turn/usage";
-import type { LaneMeta, LaneRow } from "./status";
+import { type LaneCostLane, type LaneCostRemoteSeams, remoteLaneCost } from "./cost-remote";
 
 /**
  * Totals token and cost across every session JSONL of the lane's origin directory (all epochs and subagents).
- * Reads directly from disk using summarizeSessionFiles without modifying any ledger table. A remote lane's session
- * files live on its host, so its cost is unknown here — `undefined`, never a false $0 from the empty local dir.
+ * Reads directly from disk using summarizeSessionFiles without modifying any ledger table. A lane on a
+ * `dispatchHosts` host reads its totals from the host instead; an unreachable host is `undefined` (unknown),
+ * never $0.
  */
-export async function laneCost(
-	lane: Pick<LaneRow, "sessionDir"> & { meta?: Pick<LaneMeta, "host"> },
-): Promise<UsageTotals | undefined> {
-	if (lane.meta?.host !== undefined) return undefined;
+export async function laneCost(lane: LaneCostLane, seams?: LaneCostRemoteSeams): Promise<UsageTotals | undefined> {
+	if (lane.meta?.host !== undefined) return remoteLaneCost(lane, seams);
 	if (!lane.sessionDir) {
 		return {
 			calls: 0,

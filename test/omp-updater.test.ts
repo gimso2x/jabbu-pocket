@@ -9,12 +9,14 @@ import {
 	realpathSync,
 	rmSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type OmpCliDeps, ompCommand } from "../src/cli/omp";
 import { loadConfig } from "../src/config";
+import { OMP_UPDATE_LOCK } from "../src/ops/omp-update-lock";
 import { OMP_UPDATE_STATE, type OmpUpdaterDeps, readOmpUpdateSnapshot, runOmpUpdate } from "../src/ops/omp-updater";
 
 let root: string;
@@ -46,6 +48,7 @@ afterEach(() => {
 });
 
 const state = (): string => join(home, OMP_UPDATE_STATE);
+const lockFile = (): string => join(home, OMP_UPDATE_LOCK);
 
 /** Versions follow the install link: `--version` resolves through the symlink, like a real omp install. */
 function versionOfFaked(versions: Map<string, string>): (exe: string) => Promise<string> {
@@ -147,6 +150,69 @@ describe("runOmpUpdate apply", () => {
 		expect(outcome.error).toContain(`rolled back to ${v1}`);
 		expect(readlinkSync(link)).toBe(v1);
 		expect(existsSync(state())).toBe(true);
+	});
+
+	test("a second run refuses while the lock is held, and leaves the link alone", async () => {
+		const f = fake();
+		writeFileSync(lockFile(), JSON.stringify({ pid: process.pid, startedAt: 1_000 }));
+		const outcome = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v2 });
+		expect(outcome.ok).toBe(false);
+		expect(outcome.error).toContain("another omp update is already running");
+		expect(outcome.error).toContain(`pid ${process.pid}`);
+		expect(readlinkSync(link)).toBe(v1);
+		expect(existsSync(state())).toBe(false);
+		expect(existsSync(lockFile())).toBe(true);
+	});
+
+	test("a stale lock from a dead process is reclaimed, and the lock is released after the run", async () => {
+		const f = fake();
+		writeFileSync(lockFile(), JSON.stringify({ pid: 999_999, startedAt: 1_000 }));
+		const outcome = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v2 });
+		expect(outcome.ok).toBe(true);
+		expect(readlinkSync(link)).toBe(v2);
+		expect(existsSync(lockFile())).toBe(false);
+	});
+
+	test("an unreadable lock is refused while fresh and reclaimed once old", async () => {
+		const f = fake();
+		writeFileSync(lockFile(), "not json");
+		const refused = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v2 });
+		expect(refused.ok).toBe(false);
+		expect(refused.error).toContain("another omp update is already running");
+		expect(readlinkSync(link)).toBe(v1);
+		const old = new Date(Date.now() - 2 * 3_600_000);
+		utimesSync(lockFile(), old, old);
+		const outcome = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v2 });
+		expect(outcome.ok).toBe(true);
+		expect(readlinkSync(link)).toBe(v2);
+		expect(existsSync(lockFile())).toBe(false);
+	});
+
+	test("a trial that fails after the link moved skips the rollback", async () => {
+		const f = fake();
+		const v3dir = join(bin, "versions", "3.0.0");
+		mkdirSync(v3dir, { recursive: true });
+		const v3 = join(v3dir, "omp");
+		writeFileSync(v3, "#!/bin/sh\n");
+		chmodSync(v3, 0o755);
+		f.versions.set(v3, "omp/3.0.0");
+		const deps = updaterDeps(f);
+		// A concurrent run (or a hand edit) re-points the link after the swap, while the install-point check runs:
+		// rolling back would undo its install.
+		deps.verifyInstall = async () => {
+			rmSync(link);
+			symlinkSync(v3, link);
+			return { ok: false, detail: "rpc: no answer" };
+		};
+		const outcome = await runOmpUpdate(deps, { mode: "apply", target: v2 });
+		expect(outcome.ok).toBe(false);
+		expect(outcome.rollback?.ok).toBe(false);
+		expect(outcome.rollback?.detail).toContain("ROLLBACK SKIPPED: link moved");
+		expect(outcome.error).toContain("ROLLBACK SKIPPED: link moved");
+		expect(readlinkSync(link)).toBe(v3);
+		// The snapshot still records the pre-update target for a manual --rollback.
+		expect(readOmpUpdateSnapshot(home)?.target).toBe(v1);
+		expect(existsSync(lockFile())).toBe(false);
 	});
 
 	test("a failing rollback is reported with its own failure and the link stays swapped", async () => {

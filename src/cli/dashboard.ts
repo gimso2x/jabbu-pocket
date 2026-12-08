@@ -8,11 +8,11 @@ import { readThreadLive } from "../dashboard/agy-conversation";
 import { readDiff } from "../dashboard/diff";
 import { readMonitorDetail } from "../dashboard/monitor-detail";
 import { resolvePeers } from "../dashboard/peers";
+import { readThreadConversationAsync } from "../dashboard/remote-conversation";
 import { POLL_SUMMARY_MS, requestLog } from "../dashboard/request-log";
 import { startDashboardServer } from "../dashboard/server";
 import { readBoardPrompts, readBoardTasks } from "../dashboard/snapshot";
 import { boardSourceFor, hasConfig, snapshotReader } from "../dashboard/snapshot-assembly";
-import { readThreadConversation } from "../dashboard/thread-conversation";
 import { readCardTrace, readJobTraceByName, readTurnTrace } from "../dashboard/trace";
 import { realProcessRunner } from "../dispatch/omp";
 import { redact } from "../redact";
@@ -88,7 +88,8 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 					now: now(),
 					timezone: config?.timezone ?? hostTimezone(),
 				}),
-			conversation: (origin, before) => readThreadConversation(homeDir, origin, before, { peers: peers() }),
+			conversation: (origin, before) =>
+				readThreadConversationAsync(homeDir, origin, before, { peers: peers(), dispatchHosts: config?.dispatchHosts }),
 			// The daemon's procedure file roots (MonitorScheduler in daemon.ts).
 			monitorDetail: (id) =>
 				readMonitorDetail(

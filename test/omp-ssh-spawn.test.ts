@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
@@ -7,6 +8,7 @@ import { laneRemoteTargetOf, makeRemoteLaneTargetFor, type RemoteLaneTarget } fr
 import type { LaneRow } from "../src/lanes/status";
 import { createLogger } from "../src/log";
 import { AgyOmpDriver } from "../src/omp/agy-driver";
+import { OmpDriverError } from "../src/omp/driver";
 import type { RpcChild, RpcSpawnOptions } from "../src/omp/rpc-child";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import {
@@ -14,6 +16,7 @@ import {
 	createSshRpcSpawn,
 	laneUnitName,
 	overlaySha256,
+	probeRemoteOmpRuntime,
 	readOverlayUpload,
 	remoteOverlayPath,
 	remotePathArg,
@@ -197,12 +200,12 @@ test("an unreadable overlay file fails the remote script instead of falling back
 
 test("systemd-run wraps the exec with MemoryHigh/MemoryMax and keeps a plain exec fallback", () => {
 	const unit = laneUnitName("lane 1!");
-	expect(unit).toBe("jabbu-lane-lane-1-");
+	expect(unit).toMatch(/^jabbu-lane-lane-1-[0-9a-f]{8}$/);
 	const script = buildRemoteScript({ ...BASE_INPUT, systemd: { unit, memoryHigh: "4G", memoryMax: "8G" } }, [
 		"/usr/local/bin/omp",
 	]);
 	expect(script).toContain(
-		"if command -v systemd-run >/dev/null 2>&1; then exec systemd-run --user --scope --quiet --unit=jabbu-lane-lane-1- -p MemoryHigh=4G -p MemoryMax=8G -- 'omp'",
+		`if command -v systemd-run >/dev/null 2>&1; then exec systemd-run --user --scope --quiet --unit=${unit} -p MemoryHigh=4G -p MemoryMax=8G -- 'omp'`,
 	);
 	expect(script).toContain("; else exec 'omp'; fi");
 	const plain = buildRemoteScript(BASE_INPUT, ["/usr/local/bin/omp"]);
@@ -343,13 +346,16 @@ test("laneRemoteTargetOf maps lane meta + dispatchHosts; absent host or unknown 
 		overlayDir: "/srv/jabbu/lanes/overlays",
 		ompBin: "/opt/omp/bin/omp",
 		ompProfile: "lanes",
-		systemd: { unit: "jabbu-lane-lane-1", memoryHigh: "4G", memoryMax: "8G" },
+		systemd: { unit: laneUnitName("lane-1", "jabbu/work/lane-1"), memoryHigh: "4G", memoryMax: "8G" },
 	});
 	const noHost: LaneRow = { ...REMOTE_LANE, meta: { startedAt: 1, lastProgressAt: 1, steerSeq: 0 } };
 	expect(laneRemoteTargetOf(noHost, HOSTS)).toBeUndefined();
 	const unknownHost: LaneRow = { ...REMOTE_LANE, meta: { ...REMOTE_LANE.meta, host: "node3" } };
 	expect(laneRemoteTargetOf(unknownHost, HOSTS)).toBeUndefined();
 	expect(laneRemoteTargetOf(REMOTE_LANE, undefined)).toBeUndefined();
+	// A herdr host has no ssh-omp target: the lane must not get one at spawn time.
+	const herdrHosts: Record<string, DispatchHostConfig> = { node2: { ssh: "worker@node2", runtime: "herdr" } };
+	expect(laneRemoteTargetOf(REMOTE_LANE, herdrHosts)).toBeUndefined();
 });
 
 test("makeRemoteLaneTargetFor reads the host map on every call (reload swaps dispatchHosts)", () => {
@@ -363,6 +369,19 @@ test("makeRemoteLaneTargetFor reads the host map on every call (reload swaps dis
 	expect(targetFor("o")).toBeUndefined();
 });
 
+test("laneRemoteTargetOf returns no target for a herdr runtime host (only an explicit herdr opts out)", () => {
+	const herdrHost: LaneRow = { ...REMOTE_LANE, meta: { ...REMOTE_LANE.meta, host: "node-herdr" } };
+	expect(
+		laneRemoteTargetOf(herdrHost, {
+			...HOSTS,
+			"node-herdr": { ssh: "worker@node-herdr", runtime: "herdr", laneSessionRoot: "/srv/jabbu/lanes" },
+		}),
+	).toBeUndefined();
+	expect(
+		laneRemoteTargetOf(REMOTE_LANE, { node2: { ssh: "worker@node2", laneSessionRoot: "/srv/jabbu/lanes" } }),
+	).toBeDefined();
+});
+
 test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps local/chat origins untouched", async () => {
 	const h = makeHome("jabbu-ssh-bot-");
 	tempDirs.push(h.dir);
@@ -371,6 +390,7 @@ test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps l
 	const overlayFile = join(h.dir, "overlay.yml");
 	writeFileSync(overlayFile, "model: m1\n");
 	const peer = new FakeOmpPeer();
+	const probed: string[] = [];
 	const target: RemoteLaneTarget = {
 		sshTarget: "worker@node2",
 		remoteCwd: "/srv/work/proj",
@@ -403,11 +423,15 @@ test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps l
 		taskDriver: () => new RpcOmpDriver({ ompExecutable: "omp", cwd: h.dir, sessionDir: h.dir }),
 		remoteLaneTargetFor: (origin) => (origin === "jabbu/work/lane-1" ? target : undefined),
 		remoteLaneSpawnChild: peer.spawn,
+		remoteOmpProbe: async (sshTarget) => {
+			probed.push(sshTarget);
+		},
 	});
 
 	const remoteDriver = factory("jabbu/work/lane-1", join(h.dir, "sessions", "e1"));
 	expect(remoteDriver).toBeInstanceOf(RpcOmpDriver);
 	await remoteDriver.start();
+	expect(probed).toEqual(["worker@node2"]);
 	const spawnArgv = peer.spawned[0]?.argv ?? [];
 	expect(spawnArgv[0]).toBe("ssh");
 	const script = unquoteRemote(spawnArgv[spawnArgv.length - 1] ?? "");
@@ -425,6 +449,48 @@ test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps l
 	const chat = factory("discord/ch/C1", join(h.dir, "sessions", "c1"));
 	expect(chat).toBeInstanceOf(RpcOmpDriver);
 	expect(peer.spawned).toHaveLength(1);
+});
+
+test("a lane with a host but no ssh-omp target holds the turn instead of spawning locally", () => {
+	const h = makeHome("jabbu-ssh-herdr-");
+	tempDirs.push(h.dir);
+	const clock = { now: () => 1_000_000 };
+	const log = createLogger({ sink: () => {}, clock, redact });
+	// The target seam answers `undefined` for the herdr host lane (and for everything else); the host seam
+	// still names the lane's host, so the factory must hold the turn rather than fall through to local spawn.
+	const makeFactory = (agent?: "agy") =>
+		createBotDriverFactory({
+			getConfig: () => ({ ...h.config, ...(agent === undefined ? {} : { agent }), ompProfile: undefined }),
+			secretsDir: join(h.dir, "secrets"),
+			personaFiles: {
+				persona: join(h.dir, "workspace", "persona.md"),
+				soul: join(h.dir, "workspace", "soul.md"),
+				owner: join(h.dir, "workspace", "owner.md"),
+				secrets: { secretsDir: join(h.dir, "secrets"), configFile: h.config.configPath },
+			},
+			onPersonaError: () => {},
+			clock,
+			log,
+			ompModel: {},
+			cwdFor: () => h.config.workspaceDir,
+			peerTouched: () => false,
+			floorsSurfaceFor: () => ({}),
+			hostToolsFor: () => [],
+			answerDialogsFor: () => undefined,
+			rotationContextFor: () => null,
+			botRpcEnv: () => ({ env: { OMP_HOST_DRIVER: "jabbu-pocket" } }),
+			taskDriver: () => new RpcOmpDriver({ ompExecutable: "omp", cwd: h.dir, sessionDir: h.dir }),
+			remoteLaneTargetFor: () => undefined,
+			laneHostFor: (origin) => (origin === "jabbu/work/lane-1" ? "node2" : undefined),
+		});
+	const ompFactory = makeFactory();
+	expect(() => ompFactory("jabbu/work/lane-1", join(h.dir, "sessions", "e1"))).toThrow("ssh-omp 목적지가 없어");
+	// The agy path has no remote target either: the same hold applies, not a local agy spawn.
+	const agyFactory = makeFactory("agy");
+	expect(() => agyFactory("jabbu/work/lane-1", join(h.dir, "sessions", "e3"))).toThrow("ssh-omp 목적지가 없어");
+	// A local lane and a plain chat still build their drivers (no host, no hold).
+	expect(ompFactory("jabbu/work/local-1", join(h.dir, "sessions", "e2"))).toBeInstanceOf(RpcOmpDriver);
+	expect(ompFactory("discord/ch/C1", join(h.dir, "sessions", "c1"))).toBeInstanceOf(RpcOmpDriver);
 });
 
 test("createBotDriverFactory refuses an agy remote lane instead of starting it locally (r64 r-lists F1)", () => {
@@ -598,4 +664,268 @@ test("default unit stop runs systemctl over ssh (r61 F3)", () => {
 	expect(argv[0]).toBe("ssh");
 	expect(argv).toContain("--");
 	expect(argv.slice(-2)).toEqual(["worker@node2", "systemctl --user stop 'jabbu-lane-lane-1'"]);
+});
+
+test("laneUnitName separates lanes that sanitize alike and keeps the hash suffix past truncation (r61 F6)", () => {
+	const a = laneUnitName("my-lane");
+	const b = laneUnitName("my/lane");
+	const c = laneUnitName("my lane");
+	expect(new Set([a, b, c]).size).toBe(3);
+	for (const unit of [a, b, c]) expect(unit).toMatch(/^jabbu-lane-my-lane-[0-9a-f]{8}$/);
+	// A long name keeps its hash suffix: the name part is cut first, never the suffix.
+	const longName = "x".repeat(100);
+	const long = laneUnitName(longName);
+	expect(long).toHaveLength(75);
+	expect(long).toBe(`jabbu-lane-${"x".repeat(55)}-${createHash("sha256").update(longName).digest("hex").slice(0, 8)}`);
+	// The same name on different lanes (different seeds) still separates.
+	expect(laneUnitName("lane-1", "jabbu/work/a")).not.toBe(laneUnitName("lane-1", "jabbu/work/b"));
+	// A name of only separators falls back to `lane` instead of leaving a bare dash.
+	expect(laneUnitName("!!!")).toMatch(/^jabbu-lane-lane-[0-9a-f]{8}$/);
+});
+
+test("createSshRpcSpawn reports a failed unit stop instead of silently succeeding (r65 rpc-driver F4)", async () => {
+	const unit = laneUnitName("lane-1");
+	const recorder = spawnRecorder();
+	const lines: string[] = [];
+	const clock = { now: () => 1_000_000 };
+	const log = createLogger({ sink: (line) => lines.push(line), clock, redact });
+	const stopArgvs: string[][] = [];
+	const spawn = createSshRpcSpawn({
+		...BASE_INPUT,
+		systemd: { unit },
+		spawnChild: recorder.spawn,
+		spawnStopUnit: (argv) => {
+			stopArgvs.push(argv);
+			return { exited: Promise.resolve(1), kill: () => {} };
+		},
+		log,
+	});
+	const child = spawn(["/usr/local/bin/omp"]);
+	await child.cleanup();
+	expect(stopArgvs).toEqual([sshStopUnitArgv(BASE_INPUT.sshTarget, unit)]);
+	expect(lines.some((line) => line.includes("event=ssh_rpc_unit_stop_failed"))).toBe(true);
+	expect(lines.some((line) => line.includes("ssh exit 1"))).toBe(true);
+	expect(lines.some((line) => line.includes(unit))).toBe(true);
+});
+
+test("createSshRpcSpawn keeps a successful unit stop silent (r65 rpc-driver F4)", async () => {
+	const unit = laneUnitName("lane-1");
+	const recorder = spawnRecorder();
+	const lines: string[] = [];
+	const clock = { now: () => 1_000_000 };
+	const log = createLogger({ sink: (line) => lines.push(line), clock, redact });
+	const spawn = createSshRpcSpawn({
+		...BASE_INPUT,
+		systemd: { unit },
+		spawnChild: recorder.spawn,
+		spawnStopUnit: () => ({ exited: Promise.resolve(0), kill: () => {} }),
+		log,
+	});
+	const child = spawn(["/usr/local/bin/omp"]);
+	await child.cleanup();
+	expect(lines.some((line) => line.includes("event=ssh_rpc_unit_stop_failed"))).toBe(false);
+});
+
+test("probeRemoteOmpRuntime runs ssh <ompBin> --version and passes a healthy remote omp (r65 rpc-driver F5)", async () => {
+	const argvs: string[][] = [];
+	await probeRemoteOmpRuntime("worker@node2", "/opt/omp/bin/omp", (argv) => {
+		argvs.push(argv);
+		return { exited: Promise.resolve(0) };
+	});
+	expect(argvs).toEqual([sshArgv("worker@node2", "'/opt/omp/bin/omp' --version")]);
+	const defaultArgvs: string[][] = [];
+	await probeRemoteOmpRuntime("worker@node2", undefined, (argv) => {
+		defaultArgvs.push(argv);
+		return { exited: Promise.resolve(0) };
+	});
+	expect(defaultArgvs).toEqual([sshArgv("worker@node2", "'omp' --version")]);
+});
+
+test("probeRemoteOmpRuntime rejects with omp_executable_missing when the remote omp is broken (r65 rpc-driver F5)", async () => {
+	let caught: unknown;
+	try {
+		await probeRemoteOmpRuntime("worker@node2", "/opt/omp/bin/omp", () => ({ exited: Promise.resolve(127) }));
+	} catch (error) {
+		caught = error;
+	}
+	expect(caught).toBeInstanceOf(OmpDriverError);
+	expect((caught as OmpDriverError).code).toBe("omp_executable_missing");
+	expect((caught as OmpDriverError).message).toContain("worker@node2");
+	expect((caught as OmpDriverError).message).toContain("127");
+});
+
+test("probeRemoteOmpRuntime rejects with omp_executable_missing when the ssh itself fails (r65 rpc-driver F5)", async () => {
+	let caught: unknown;
+	try {
+		await probeRemoteOmpRuntime("worker@node2", undefined, () => {
+			throw new Error("ssh boom");
+		});
+	} catch (error) {
+		caught = error;
+	}
+	expect(caught).toBeInstanceOf(OmpDriverError);
+	expect((caught as OmpDriverError).code).toBe("omp_executable_missing");
+});
+
+test("remote driver fails fast with omp_executable_missing when the remote probe fails, without spawning (r65 rpc-driver F5)", async () => {
+	const dir = tempDir("jabbu-ssh-remote-probe-fail-");
+	const peer = new FakeOmpPeer();
+	const driver = new RpcOmpDriver({
+		ompExecutable: "omp",
+		cwd: dir,
+		sessionDir: join(dir, "remote-session"),
+		remoteHost: true,
+		remoteRuntimeCheck: async () => {
+			throw new OmpDriverError("omp_executable_missing", "remote omp not runnable on worker@node2");
+		},
+		spawn: peer.spawn,
+	});
+	let caught: unknown;
+	try {
+		await driver.start();
+	} catch (error) {
+		caught = error;
+	}
+	expect(caught).toBeInstanceOf(OmpDriverError);
+	expect((caught as OmpDriverError).code).toBe("omp_executable_missing");
+	expect(peer.spawned).toHaveLength(0);
+});
+
+test("remote driver starts when the remote probe passes (r65 rpc-driver F5)", async () => {
+	const dir = tempDir("jabbu-ssh-remote-probe-ok-");
+	const peer = new FakeOmpPeer();
+	let probed = false;
+	const driver = new RpcOmpDriver({
+		ompExecutable: "omp",
+		cwd: dir,
+		sessionDir: join(dir, "remote-session"),
+		remoteHost: true,
+		remoteRuntimeCheck: async () => {
+			probed = true;
+		},
+		spawn: peer.spawn,
+	});
+	await driver.start();
+	try {
+		expect(probed).toBe(true);
+		expect(peer.spawned).toHaveLength(1);
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("driver stop() still runs the spawn cleanup and clears state when client.stop() throws (r65 rpc-driver F1)", async () => {
+	const dir = tempDir("jabbu-ssh-stop-throw-");
+	const peer = new FakeOmpPeer();
+	const cleaned: string[] = [];
+	const spawn = (argv: string[], options: RpcSpawnOptions): RpcChild => {
+		const child = peer.spawn(argv, options);
+		return {
+			...child,
+			signal: () => {
+				throw new Error("signal boom");
+			},
+			cleanup: async () => {
+				cleaned.push("cleanup");
+			},
+		};
+	};
+	const driver = new RpcOmpDriver({
+		ompExecutable: fakeOmpExecutable(dir),
+		cwd: dir,
+		sessionDir: join(dir, "s"),
+		spawn,
+	});
+	await driver.start();
+	await expect(driver.stop()).rejects.toThrow("signal boom");
+	expect(cleaned).toEqual(["cleanup"]);
+	expect(driver.pid).toBeUndefined();
+	// The failed stop leaves no stale state: a second stop returns at once.
+	await driver.stop();
+});
+
+test("driver stop() during start awaits the spawn cleanup before returning (r65 rpc-driver F2)", async () => {
+	const dir = tempDir("jabbu-ssh-stop-during-start-");
+	const peer = new FakeOmpPeer();
+	peer.replies.set("negotiate_protocol", () => "hold");
+	const cleaned: string[] = [];
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const spawn = (argv: string[], options: RpcSpawnOptions): RpcChild => {
+		const child = peer.spawn(argv, options);
+		return {
+			...child,
+			cleanup: async () => {
+				cleaned.push("cleanup");
+				await gate;
+			},
+		};
+	};
+	const driver = new RpcOmpDriver({
+		ompExecutable: fakeOmpExecutable(dir),
+		cwd: dir,
+		sessionDir: join(dir, "s"),
+		spawn,
+	});
+	const starting = driver.start();
+	const negotiated = await peer.command((c) => c.type === "negotiate_protocol");
+	let stopped = false;
+	const stopping = driver.stop().then(() => {
+		stopped = true;
+	});
+	peer.respond(negotiated, { data: { protocolVersion: 2 } });
+	for (let i = 0; i < 20; i++) await Promise.resolve();
+	expect(stopped).toBe(false);
+	expect(cleaned).toEqual(["cleanup"]);
+	release();
+	await stopping;
+	await starting;
+	expect(stopped).toBe(true);
+});
+
+test("concurrent driver stop() calls share one teardown and wait for the cleanup (r65 rpc-driver F3)", async () => {
+	const dir = tempDir("jabbu-ssh-stop-single-flight-");
+	const peer = new FakeOmpPeer();
+	const cleaned: string[] = [];
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const spawn = (argv: string[], options: RpcSpawnOptions): RpcChild => {
+		const child = peer.spawn(argv, options);
+		return {
+			...child,
+			cleanup: async () => {
+				cleaned.push("cleanup");
+				await gate;
+			},
+		};
+	};
+	const driver = new RpcOmpDriver({
+		ompExecutable: fakeOmpExecutable(dir),
+		cwd: dir,
+		sessionDir: join(dir, "s"),
+		spawn,
+	});
+	await driver.start();
+	let firstStopped = false;
+	let secondStopped = false;
+	const first = driver.stop().then(() => {
+		firstStopped = true;
+	});
+	const second = driver.stop().then(() => {
+		secondStopped = true;
+	});
+	for (let i = 0; i < 20; i++) await Promise.resolve();
+	expect(firstStopped).toBe(false);
+	expect(secondStopped).toBe(false);
+	expect(cleaned).toEqual(["cleanup"]);
+	release();
+	await first;
+	await second;
+	expect(firstStopped).toBe(true);
+	expect(secondStopped).toBe(true);
+	expect(cleaned).toEqual(["cleanup"]);
 });

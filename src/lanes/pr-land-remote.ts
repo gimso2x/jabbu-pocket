@@ -1,9 +1,10 @@
 import { join } from "node:path";
 import type { JabbuConfig } from "../config";
-import type { ProcessRunner } from "../dispatch/omp";
+import { type ProcessRunner, realProcessRunner } from "../dispatch/omp";
 import { redactThenClip } from "../redact";
 import type { TaskHostOps } from "../tasks/host";
 import { resolveTaskHost } from "../tasks/host";
+import { removeRemoteWorktree } from "../tasks/host-sync";
 import type { LaneManagerDeps } from "./manager-types";
 import type { PrTools } from "./pr";
 import { defaultPrTools } from "./pr";
@@ -120,13 +121,60 @@ export function remoteGateFetchField(
 	};
 }
 
+/**
+ * The remote half of `#closeIfLandedOutside`'s probe for a lane on a host: `fetchBranch` brings the lane's branch
+ * into the local temporary ref (its tip) and `clean` reads the host worktree's cleanliness. `undefined` for a local
+ * lane. The host lookup runs inside `fetchBranch`, so an unknown host throws where the probe's own try/catch logs
+ * it instead of at the call site.
+ */
+export function remoteLandProbeOf(
+	seams:
+		| {
+				dispatchHosts: () => JabbuConfig["dispatchHosts"] | undefined;
+				ops?: (host: string) => TaskHostOps;
+				run?: ProcessRunner;
+		  }
+		| undefined,
+	hostOps: (host: string) => TaskHostOps,
+	lane: LaneRow,
+	at: { repo: string; worktree: string; branch: string },
+	tools?: PrTools,
+	git?: GitRunner,
+): { fetchBranch: () => Promise<string>; clean: () => Promise<boolean> } | undefined {
+	const host = lane.meta.host;
+	if (host === undefined) return undefined;
+	return {
+		fetchBranch: async () => {
+			const hosts = seams?.dispatchHosts();
+			const entry = hosts !== undefined && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
+			if (entry === undefined) throw new Error(`원격 레인의 호스트 ${host} 설정을 읽을 수 없습니다(dispatchHosts)`);
+			return fetchLaneBranch({
+				localRepo: at.repo,
+				remoteRepo: lane.meta.remoteRepo ?? at.repo,
+				branch: at.branch,
+				laneId: lane.meta.laneId ?? lane.name,
+				ssh: entry.ssh,
+				tools,
+				git,
+			});
+		},
+		clean: async () => (await hostOps(host).headOf(at.worktree)).clean,
+	};
+}
+
 /** `PrLandDeps.worktree` of a remote lane: `drift` reads the host worktree's HEAD at the claim; `cleanUp` is the
  * close's order — the recorded file evidence first (`preserve`), then the temporary ref and the host's worktree and
  * branch — and returns what was not done (the owner's next note). A worktree that can be read and drifted is left
- * for the owner, like the local twin; one that cannot be read is left too — an unreadable HEAD proves nothing about
- * the merged sha or the tree's cleanliness. */
+ * for the owner, like the local twin, but its evidence is preserved first: the drift case is exactly when the
+ * evidence matters most. A worktree holding kept ignored files (a `.env`, a worker's notes — not rebuilt output)
+ * is left too, like the local twin and the remote [TASK] twin (`removeRemoteWorktree`); one that cannot be read is
+ * left as well — an unreadable HEAD proves nothing about the merged sha or the tree's cleanliness. */
 export function remoteLaneWorktree(input: {
 	ops: TaskHostOps;
+	/** The ssh runner the kept-ignored check and the removal run over (the [TASK] twin's `removeRemoteWorktree`). */
+	run: ProcessRunner;
+	/** `dispatchHosts[host].ssh`. */
+	ssh: string;
 	localRepo: string;
 	remoteRepo: string;
 	worktree: string;
@@ -164,6 +212,9 @@ export function remoteLaneWorktree(input: {
 				return `원격 worktree HEAD를 읽지 못했습니다: ${head.failed} — 원격 worktree를 지우지 않았습니다: ${input.worktree}. 확인 뒤 손으로 지우세요`;
 			}
 			if (!head.clean || head.sha !== input.sha) {
+				// The drift refuses the deletion, not the evidence: preserve first, so the drifted worktree's
+				// evidence is on record before the owner is told to look at it by hand.
+				await input.preserve(input.ops);
 				await dropRef().catch(() => undefined);
 				return head.clean
 					? `원격 worktree HEAD(${head.sha.slice(0, 12)})가 착지한 커밋이 아니어서 지우지 않았습니다: ${input.worktree} — 확인 뒤 손으로 지우세요`
@@ -174,7 +225,14 @@ export function remoteLaneWorktree(input: {
 			const refNote = await dropRef();
 			if (refNote !== undefined) notes.push(refNote);
 			try {
-				await input.ops.removeWorktree({ repo: input.remoteRepo, worktree: input.worktree, branch: input.branch });
+				// The kept-ignored guard lives here, not in `ops.removeWorktree`: a worktree holding a `.env` or a
+				// worker's notes stays, with the note naming what kept it — the local twin's `keptIgnoredNote`.
+				const removed = await removeRemoteWorktree(input.run, input.ssh, {
+					repo: input.remoteRepo,
+					worktree: input.worktree,
+					branch: input.branch,
+				});
+				if (removed !== undefined) notes.push(removed);
 			} catch (error) {
 				notes.push(
 					`원격 worktree·브랜치 정리 실패: ${redactThenClip(error instanceof Error ? error.message : String(error), 160)}` +
@@ -243,6 +301,8 @@ export async function remoteLaneLandOf(input: {
 	return {
 		worktree: remoteLaneWorktree({
 			ops,
+			run: input.seams?.run ?? realProcessRunner,
+			ssh: entry.ssh,
 			localRepo: input.at.repo,
 			remoteRepo: input.lane.meta.remoteRepo ?? input.at.repo,
 			worktree: input.at.worktree,

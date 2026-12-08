@@ -17,7 +17,7 @@ import { startCapacity } from "../turn/start-capacity";
 import { agyOccupant, startAgyChecked } from "./agy-start";
 import { type BaseInfo, resolveTaskBase } from "./base-ref";
 import { summarizeJudgement } from "./checker";
-import { cardLink, herdrOptionsFor, sshPromptTooLong, startHerdrAgent } from "./dispatch-herdr";
+import { cardLink, herdrOptionsFor, herdrPromptTooLong, startHerdrAgent } from "./dispatch-herdr";
 import {
 	acceptanceItems,
 	docsDirOf,
@@ -288,7 +288,7 @@ export async function startTask(deps: TaskDispatchDeps, input: TaskStartInput): 
 			roleSoul: taskSoulOf(deps),
 			...promptClockOf(deps),
 		});
-		started = await startAgyChecked(deps.ledger, row, () => startAgent(deps, row, prompt, input.task, true));
+		started = await startAgyChecked(deps.ledger, row, () => startAgent(deps, row, prompt, input.task, true), true);
 		if (!started.ok && started.unconfirmed !== true) return await fail(started.error);
 	} catch (error) {
 		return await fail(error instanceof Error ? error.message : String(error));
@@ -374,10 +374,10 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 			({ how, link, switched, suffix } = outcome);
 		} else if (alive.exists) {
 			const prompt = promptFor();
-			// A live agent's resume prompt has no cap and bypasses `taskTextProblem`; over ssh it rides as one
-			// quoted argv element, under the same budget as a remote start — refuse before sending (an ssh-omp
-			// prompt rides stdin, so only a remote herdr row is refused).
-			const tooLong = row.runtime === "herdr" && row.host !== null ? sshPromptTooLong(prompt) : undefined;
+			// A live agent's resume prompt has no cap and bypasses `taskTextProblem`; it rides as one argv
+			// element — quoted over ssh (the ssh budget), raw locally (the kernel's 128 KiB single-arg cap) —
+			// so refuse before sending. An ssh-omp prompt rides stdin, so only herdr rows are refused here.
+			const tooLong = row.runtime === "herdr" ? herdrPromptTooLong(prompt, row.host) : undefined;
 			if (tooLong !== undefined) return fail(`재개 실패: ${tooLong}`);
 			const sent = await runtime.prompt(row, prompt);
 			// Unconfirmed: herdr took the text but saw no start; the resume goes on (the sweep watches what follows).

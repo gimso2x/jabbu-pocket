@@ -517,6 +517,52 @@ describe("collectGates", () => {
 			expect(gateState("monitors_stalled")).toEqual({ state: "closed", detail: "overdue=0" });
 		});
 
+		/** An `at` one-shot due `overdueMs` ago, with `overlap` and `owed` owed predecessor events (the first `failed` when given). */
+		function seedAtMonitor(overdueMs: number, overlap: string, owed: number, failedHead = false): void {
+			seedDb((db) => {
+				db.run("ALTER TABLE monitors ADD COLUMN trigger_json TEXT");
+				db.run("ALTER TABLE monitors ADD COLUMN cursor_at INTEGER");
+				db.run("ALTER TABLE monitors ADD COLUMN overlap TEXT");
+				db.run(
+					"INSERT INTO monitors (id, name, enabled, created_at, updated_at, trigger_json, cursor_at, overlap) VALUES ('m1', 'n1', 1, ?, ?, ?, ?, ?)",
+					[now, now, `{"kind":"at","at":"${new Date(now - overdueMs).toISOString()}"}`, now, overlap],
+				);
+				for (let i = 0; i < owed; i++) {
+					db.run(
+						"INSERT INTO monitor_events (monitor_id, slot_at, stage, created_at, updated_at) VALUES ('m1', ?, ?, ?, ?)",
+						[now - overdueMs, failedHead && i === 0 ? "failed" : "admitted", now, now],
+					);
+				}
+			});
+		}
+
+		test("an overlap-held `at` one-shot (skip + owed predecessor) is waiting on purpose, not stalled (r62 monitor F5)", () => {
+			writeStamp(0);
+			writeFields("draining=0");
+			seedAtMonitor(2 * 3_600_000, "skip", 1);
+			expect(gateState("monitors_stalled")).toEqual({ state: "closed", detail: "overdue=0" });
+			// Without the owed predecessor the same row is a real stall.
+			resetDb();
+			seedAtMonitor(2 * 3_600_000, "skip", 0);
+			expect(gateState("monitors_stalled")).toEqual({ state: "open", detail: "overdue=1" });
+			// `queue` never holds a one-shot: it fires (and disables) past its predecessor, so it still counts.
+			resetDb();
+			seedAtMonitor(2 * 3_600_000, "queue", 1);
+			expect(gateState("monitors_stalled")).toEqual({ state: "open", detail: "overdue=1" });
+		});
+
+		test("a failed head holds only with a full backlog behind it (r62 monitor F5)", () => {
+			writeStamp(0);
+			writeFields("draining=0");
+			// Failed head, 2 owed total: `skipBlocked` is false, so the monitor is not held.
+			seedAtMonitor(2 * 3_600_000, "skip", 2, true);
+			expect(gateState("monitors_stalled")).toEqual({ state: "open", detail: "overdue=1" });
+			// Failed head, a full backlog (MONITOR_BACKLOG_MAX = 24) behind it: held, like an admitted head.
+			resetDb();
+			seedAtMonitor(2 * 3_600_000, "skip", 24, true);
+			expect(gateState("monitors_stalled")).toEqual({ state: "closed", detail: "overdue=0" });
+		});
+
 		test("old schema is closed schema=old; unparsable trigger counts as overdue; disabled never counts", () => {
 			writeStamp(0);
 			writeFields("draining=0");

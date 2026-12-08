@@ -369,8 +369,8 @@ export async function landTask(task: TaskRow, deps: TaskLandDeps): Promise<TaskL
 			}
 			if (landed.state === "blocked") return { state: "blocked", reason: clip(landed.reason) };
 			const held = deps.holdReason();
-			if (held !== undefined) return { state: "blocked", reason: clip(`머지는 됐지만 착지 보류: ${held}`) };
 			const notes = landed.cleanup === undefined ? [] : [landed.cleanup];
+			if (held !== undefined) notes.push(clip(`머지 중 착지 보류 발생: ${held}`));
 			try {
 				deps.ledger.transition(row.taskId, "done", "core-land", `코어 착지 ${baseBranch} ${sha.slice(0, 12)}`);
 			} catch (error) {

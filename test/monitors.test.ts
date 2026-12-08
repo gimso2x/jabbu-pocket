@@ -1157,7 +1157,7 @@ describe("monitors: verbatim delivery", () => {
 		expect(stages()).toEqual(["authored", "authored", "authored", "authored", "authored", "authored"]);
 	});
 
-	test("copyChannel gets one `<opRef>:copy` of the post", async () => {
+	test("copyChannel gets one `monitor-copy:<eventId>` of the post", async () => {
 		const { runOnce } = withRouter();
 		const monitor = verbatimMonitor(PAYLOAD, { copyChannel: COPY_CHANNEL });
 		clock.advance(MINUTE);
@@ -1167,7 +1167,7 @@ describe("monitors: verbatim delivery", () => {
 		const opRef = `monitor:${monitor.id}:${event?.eventId}:1:verbatim`;
 		expect(rows.map((row) => [row.opRef, row.threadRef, row.body])).toEqual([
 			[opRef, `${OWNER_DM}:-`, `⏰ relay\n${PAYLOAD}`],
-			[`${opRef}:copy`, `${COPY_CHANNEL}:-`, `⏰ relay\n${PAYLOAD}`],
+			[`monitor-copy:${event?.eventId}`, `${COPY_CHANNEL}:-`, `⏰ relay\n${PAYLOAD}`],
 		]);
 		expect(event?.deliveryId).toBe(rows[0]?.deliveryId);
 	});
@@ -1377,7 +1377,7 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		const rows = store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
 		expect(rows.map((row) => [row.opRef, row.threadRef, row.body])).toEqual([
 			[opRef, `${OWNER_DM}:-`, `⏰ brief\n${PAYLOAD}`],
-			[`${opRef}:copy`, `${COPY_CHANNEL}:-`, `⏰ brief\n${PAYLOAD}`],
+			[`monitor-copy:${event?.eventId}`, `${COPY_CHANNEL}:-`, `⏰ brief\n${PAYLOAD}`],
 		]);
 		expect([event?.stage, event?.payload, event?.answer, event?.deliveryId]).toEqual([
 			"authored",
@@ -1982,6 +1982,33 @@ describe("monitors: delivery expiry", () => {
 		expect(notices).toHaveLength(1);
 		expect(notices[0]?.body).toContain("delivery_expired");
 		expect(notices[0]?.threadRef).toBe(`${OWNER_DM}:-`);
+	});
+
+	test("a retried event posts its copy-channel copy only once", async () => {
+		behavior.respond = () => "disk 91%";
+		const monitor = cronMonitor("0 0 1 1 *", { name: "disk", copyChannel: COPY_CHANNEL });
+		const event = store.monitors.admitManual(monitor.id);
+		const current = () => store.monitors.getEvent(event.eventId) as MonitorEventRow;
+
+		await run();
+		await until(() => current().stage === "authored");
+		const copies = () =>
+			store
+				.listDeliveries({ originKey: monitorOrigin(monitor.id) })
+				.filter((row) => row.threadRef === `${COPY_CHANNEL}:-`);
+		expect(copies()).toHaveLength(1);
+
+		// Both deliveries sit pending for over a day: both expire, and the event fails onto the retry path.
+		clock.advance(25 * HOUR);
+		expect(store.sweepExpired()).toBe(2);
+		await run();
+		expect([current().stage, current().attempts, current().error]).toEqual(["failed", 1, "delivery_expired"]);
+		// Past the backoff the failed head runs again and answers anew: a second primary posts, the copy must not.
+		clock.advance(BACKOFF_1);
+		await run();
+		await until(() => current().stage === "authored");
+		expect(copies()).toHaveLength(1);
+		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) })).toHaveLength(3);
 	});
 });
 

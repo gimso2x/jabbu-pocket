@@ -3,13 +3,16 @@
 // PR 착지의 fetch·임시 ref·worktree 정리 연결. 원격 쪽은 fake host ops·git·pick seam으로 대체한다.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
+import type { ProcessRunner } from "../src/dispatch/omp";
+import { LaneInputError } from "../src/lanes/manager-constants";
 import { type LaneRemoteLaneSeams, laneHostPlan } from "../src/lanes/manager-host";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import { fetchLaneBranch, laneTempRefOf, remoteLaneLandOf, remoteLaneWorktree } from "../src/lanes/pr-land-remote";
 import { laneRemoteTargetOf } from "../src/lanes/remote-lane-target";
 import type { LaneRow } from "../src/lanes/status";
-import { type GitResult, type GitRunner, SHA_PATTERN } from "../src/lanes/verify";
+import { type GitResult, type GitRunner, SHA_PATTERN, VerifyUnavailableError } from "../src/lanes/verify";
 import { laneBranchOf } from "../src/lanes/worktree";
+import type { RemoteHostProbe } from "../src/ops/remote-capacity";
 import type { TaskHostOps } from "../src/tasks/host";
 import type { PickTaskHostInput, PickTaskHostResult } from "../src/tasks/host-picker";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
@@ -17,6 +20,28 @@ import { makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 const REMOTE_REPO = "/srv/work/repo";
+
+/** A healthy host probe for the fake remote host: 16GiB free, 100GiB disk, idle. */
+const HEALTHY_PROBE: RemoteHostProbe = {
+	host: "node2",
+	ssh: "node2",
+	reachable: true,
+	probedAt: 0,
+	freeMemBytes: 16 * 1024 ** 3,
+	totalMemBytes: 32 * 1024 ** 3,
+	freeMemRatio: 0.5,
+	load15: 0.5,
+	cpus: 4,
+	freeDiskBytes: 100 * 1024 ** 3,
+	totalDiskBytes: 200 * 1024 ** 3,
+	freeDiskRatio: 0.5,
+	activeWorkers: 0,
+	load1: 0.5,
+	load5: 0.5,
+	swapTotalMb: 0,
+	swapUsedMb: 0,
+	ompSessions: 0,
+};
 const HOST_ENTRY = {
 	ssh: "node2",
 	runtime: "ssh-omp",
@@ -35,6 +60,8 @@ interface Remote {
 	seams: LaneRemoteLaneSeams;
 	created: Array<{ repo: string; worktree: string; branch: string }>;
 	removed: Array<{ repo: string; worktree: string; branch: string }>;
+	/** Session dirs the ops removed (r65 F8: a close also removes the lane's remote session dir). */
+	sessionsRemoved: string[];
 	/** Every argv the remote git runner saw, and the ops' `runCheck` argvs. */
 	gitArgv: string[][];
 	checks: string[][];
@@ -50,6 +77,7 @@ function remoteSeams(
 ): Remote {
 	const created: Remote["created"] = [];
 	const removed: Remote["removed"] = [];
+	const sessionsRemoved: string[] = [];
 	const gitArgv: string[][] = [];
 	const checks: string[][] = [];
 	const head = { value: BASE };
@@ -63,6 +91,9 @@ function remoteSeams(
 		removeWorktree: async (input: { repo: string; worktree: string; branch: string }) => {
 			removed.push(input);
 			gone.value = true;
+		},
+		removeSessionDir: async (dir: string) => {
+			sessionsRemoved.push(dir);
 		},
 		removeRecords: async () => undefined,
 		commitOnTaskBranch: async () => "ok",
@@ -85,10 +116,19 @@ function remoteSeams(
 		if (argv.join(" ").includes("refs/heads/lane/")) return { code: gone.value ? 1 : 0, stdout: "", stderr: "" };
 		return claimVerifyAnswer(argv, head);
 	};
+	// The lane-start preflight's health script: this host is up, omp/profile/cwd all fine.
+	const run: ProcessRunner = async (cmd) => {
+		const script = cmd.at(-1) ?? "";
+		if (script.includes("PROFILE"))
+			return { code: 0, stdout: "OMP /bin/omp\nVER 1.0\nSDRUN ok\nCWD /srv/work/repo\nPROFILE ok\n", timedOut: false };
+		return { code: 0, stdout: "", timedOut: false };
+	};
+	const probe = async (): Promise<RemoteHostProbe> => HEALTHY_PROBE;
 	return {
-		seams: { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git },
+		seams: { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git, run, probe },
 		created,
 		removed,
+		sessionsRemoved,
 		gitArgv,
 		checks,
 		worktree: (laneId) => `${REMOTE_REPO}-${laneId.toLowerCase()}`,
@@ -98,6 +138,16 @@ function remoteSeams(
 
 function gitOk(stdout = ""): GitResult {
 	return { code: 0, stdout, stderr: "" };
+}
+
+/** Fake ssh `ProcessRunner` for `removeRemoteWorktree`: the ignored listing answers `ignored`, every removal step succeeds. */
+function fakeSshRun(ignored: string, calls: string[]): ProcessRunner {
+	return (async (argv: string[]) => {
+		const line = argv.join(" ");
+		calls.push(line);
+		if (line.includes("'ls-files'")) return { code: 0, stdout: ignored, timedOut: false };
+		return { code: 0, stdout: "", timedOut: false };
+	}) as ProcessRunner;
 }
 
 /** Minimal git answers so a remote claim of `head.value` against `BASE` verifies as done (clean tree, one new commit). */
@@ -118,7 +168,7 @@ function landMode(mode: "pr" | "ff"): LaneManagerDeps["landMode"] {
 }
 
 type HarnessExtra = Omit<Partial<LaneManagerDeps>, "remoteLane"> & {
-	remoteLane?: Pick<LaneRemoteLaneSeams, "pick" | "pool"> | undefined;
+	remoteLane?: Pick<LaneRemoteLaneSeams, "pick" | "pool" | "probe"> | undefined;
 };
 
 /** The live dispatch config a laneOffload start reads: lane offload on, the pr landing mapped. */
@@ -236,6 +286,113 @@ describe("remote lane lifecycle", () => {
 		forced.close();
 	});
 
+	test("a remote start with a full host refuses on capacity, then force with approval starts it", async () => {
+		const repo = makeRepo(repos);
+		const remotes = remoteSeams(repo);
+		const fullProbe = async (): Promise<RemoteHostProbe> => ({ ...HEALTHY_PROBE, activeWorkers: 99 });
+		const base: HarnessExtra = { landMode: landMode("pr"), remoteLane: { probe: fullProbe } };
+		const h = harness(base, remotes);
+		await expect(h.manager.start({ title: "Demo task", cwd: repo, channel: CHANNEL, host: "node2" })).rejects.toThrow(
+			"node2: activeWorkers 99/3",
+		);
+		expect(h.store.listLanes()).toHaveLength(0);
+		h.close();
+
+		const forced = harness({ ...base, requestApproval: async () => "approved" }, remotes);
+		const lane = await forced.manager.start({
+			title: "Demo task",
+			cwd: repo,
+			channel: CHANNEL,
+			host: "node2",
+			force: true,
+			parentOrigin: "jabbu/dm/owner",
+		});
+		expect(forced.store.getLane(lane.name)?.meta.host).toBe("node2");
+		forced.close();
+	});
+
+	test("an auto pick that falls back to local only because every remote failed says so in startNote", async () => {
+		const repo = makeRepo(repos);
+		const remotes = remoteSeams(repo);
+		const pick = async (): Promise<PickTaskHostResult> => ({
+			kind: "picked",
+			host: null,
+			repo,
+			reason: "auto",
+			auto: true,
+			candidates: [
+				{ host: "node2", passed: false, weight: 0, activeWorkers: 0, freeMemGiB: null, reason: "node2: unreachable" },
+				{ host: "local", passed: true, weight: 0, activeWorkers: 0, freeMemGiB: 16 },
+			],
+		});
+		const h = harness({ landMode: landMode("pr"), remoteLane: { pick, pool: poolOf() } }, remotes);
+		const lane = await h.manager.start({ title: "Demo task", cwd: repo, channel: CHANNEL });
+		expect(lane.startNote).toContain("원격 호스트 전원 실패로 로컬로 시작합니다: node2: unreachable");
+		expect(h.store.getLane(lane.name)?.meta.host).toBeUndefined();
+		h.close();
+	});
+
+	test("an auto pick that wins locally while a remote passed carries no fallback note", async () => {
+		const repo = makeRepo(repos);
+		const remotes = remoteSeams(repo);
+		const pick = async (): Promise<PickTaskHostResult> => ({
+			kind: "picked",
+			host: null,
+			repo,
+			reason: "auto",
+			auto: true,
+			candidates: [
+				{ host: "node2", passed: true, weight: 0, activeWorkers: 0, freeMemGiB: 16 },
+				{ host: "local", passed: true, weight: 0, activeWorkers: 0, freeMemGiB: 16 },
+			],
+		});
+		const h = harness({ landMode: landMode("pr"), remoteLane: { pick, pool: poolOf() } }, remotes);
+		const lane = await h.manager.start({ title: "Demo task", cwd: repo, channel: CHANNEL });
+		expect(lane.startNote ?? "").not.toContain("원격 호스트 전원 실패");
+		h.close();
+	});
+
+	test("a host that dies between preflight and the branch list refuses as input, not a raw ssh error", async () => {
+		const repo = makeRepo(repos);
+		const remotes = remoteSeams(repo, (argv, head) => {
+			if (argv.join(" ").includes("branch --list")) throw new VerifyUnavailableError("host unreachable: boom");
+			return claimVerifyAnswer(argv, head);
+		});
+		const h = harness({ landMode: landMode("pr") }, remotes);
+		const error = await h.manager
+			.start({ title: "Demo task", cwd: repo, channel: CHANNEL, host: "node2" })
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(LaneInputError);
+		expect((error as Error).message).toContain("호스트 node2에 닿지 않아 레인을 시작할 수 없습니다");
+		expect(h.store.listLanes()).toHaveLength(0);
+		expect(remotes.created).toHaveLength(0);
+		h.close();
+	});
+
+	test("laneRemoteTargetOf gives a herdr host lane no ssh-omp target", () => {
+		const row: LaneRow = {
+			name: "lane-1",
+			title: "t",
+			threadRef: "discord/ch/1/t",
+			originKey: "jabbu/work/lane-1",
+			cwd: "/srv/work/repo",
+			sessionDir: "/tmp/s",
+			status: "working",
+			history: [],
+			meta: {
+				startedAt: 1,
+				lastProgressAt: 1,
+				steerSeq: 0,
+				host: "node2",
+				remoteSessionDir: "/srv/jabbu/lanes/jabbu/work/1",
+			},
+			createdAt: 1,
+			updatedAt: 1,
+		};
+		const hosts: Record<string, DispatchHostConfig> = { node2: { ssh: "node2", runtime: "herdr" } };
+		expect(laneRemoteTargetOf(row, hosts)).toBeUndefined();
+	});
+
 	test("a failed start removes the host worktree through the plan's host ops", async () => {
 		const repo = makeRepo(repos);
 		// Only the remote HEAD read fails the start; the runner still answers the branch-namespace probes.
@@ -307,6 +464,7 @@ describe("remote lane lifecycle", () => {
 		expect(remotes.removed).toEqual([
 			{ repo: REMOTE_REPO, worktree: remotes.worktree(FIRST_LANE_ID), branch: laneBranchOf(FIRST_LANE_ID) },
 		]);
+		expect(remotes.sessionsRemoved).toEqual([`/srv/jabbu/lanes/jabbu/work/${lane.name}/e1`]);
 		h.close();
 	});
 
@@ -322,7 +480,13 @@ describe("remote lane lifecycle", () => {
 			candidates: [],
 			fallback: { host: null, repo },
 		});
-		const seams: LaneRemoteLaneSeams = { dispatchHosts: () => hostsOf(repo), pool, pick };
+		const seams: LaneRemoteLaneSeams = {
+			dispatchHosts: () => hostsOf(repo),
+			pool,
+			pick,
+			// r62 F6 probes the mapped path with `rev-parse --git-dir` at plan time: answer it like a checkout.
+			git: () => async () => gitOk(".git\n"),
+		};
 		const explicit = await laneHostPlan("node2", repo, seams, landMode("pr"));
 		expect(explicit.kind).toBe("remote");
 		expect(explicit.repo("/anywhere")).toBe(REMOTE_REPO);
@@ -371,8 +535,13 @@ describe("remote lane lifecycle", () => {
 				removed.push(input);
 			},
 		} as unknown as TaskHostOps;
+		const sshCalls: string[] = [];
+		const run: ProcessRunner = async (argv) => {
+			sshCalls.push(argv.join(" "));
+			return { code: 0, stdout: "", timedOut: false };
+		};
 		const landed = await remoteLaneLandOf({
-			seams: { dispatchHosts: () => hostsOf("/jabbu/repo"), ops: () => cleanupOps },
+			seams: { dispatchHosts: () => hostsOf("/jabbu/repo"), ops: () => cleanupOps, run },
 			prTools: tools as never,
 			git: localGit,
 			lane,
@@ -407,11 +576,17 @@ describe("remote lane lifecycle", () => {
 		const removed: Array<{ repo: string; worktree: string; branch: string }> = [];
 		const notes = await landed?.worktree.cleanUp();
 		expect(preserved).toHaveLength(1);
-		expect(removed).toEqual([{ repo: REMOTE_REPO, worktree: at.worktree, branch: at.branch }]);
+		expect(removed).toHaveLength(0); // the removal runs over ssh now, not through ops.removeWorktree
+		expect(sshCalls.some((line) => line.includes("'ls-files'"))).toBe(true);
+		expect(
+			sshCalls.some((line) => line.includes("'worktree'") && line.includes("'remove'") && line.includes(at.worktree)),
+		).toBe(true);
+		expect(sshCalls.some((line) => line.includes("'branch'") && line.includes("'-D'"))).toBe(true);
 		expect(notes).toBeUndefined();
 		expect(refShas.size).toBe(0); // the temporary ref is dropped
 
 		// A worktree whose head no longer matches the claim is left for the owner, not deleted.
+		const dirtyCalls: string[] = [];
 		const dirty = remoteLaneWorktree({
 			ops: {
 				headOf: async () => ({ sha: "9".repeat(40), clean: true }),
@@ -419,6 +594,8 @@ describe("remote lane lifecycle", () => {
 					removed.push(input);
 				},
 			} as unknown as TaskHostOps,
+			run: fakeSshRun("", dirtyCalls),
+			ssh: "node2",
 			localRepo: at.repo,
 			remoteRepo: REMOTE_REPO,
 			worktree: at.worktree,
@@ -430,7 +607,8 @@ describe("remote lane lifecycle", () => {
 		});
 		const dirtyNotes = await dirty.cleanUp();
 		expect(dirtyNotes).toContain("지우지 않았습니다");
-		expect(removed).toHaveLength(1);
+		expect(removed).toHaveLength(0);
+		expect(dirtyCalls).toHaveLength(0); // the drift return runs before any removal step
 	});
 
 	test("r65 remote-primitives F6: a worktree whose HEAD cannot be read is left alone, like the local twin", async () => {
@@ -450,6 +628,8 @@ describe("remote lane lifecycle", () => {
 					removed.push(input);
 				},
 			} as unknown as TaskHostOps,
+			run: fakeSshRun("", []),
+			ssh: "node2",
 			localRepo: "/jabbu/repo",
 			remoteRepo: REMOTE_REPO,
 			worktree: `${REMOTE_REPO}-l-x`,
@@ -468,6 +648,60 @@ describe("remote lane lifecycle", () => {
 		expect(preserved).toBe(0);
 		expect(removed).toHaveLength(0);
 		expect(dropped).toHaveLength(1); // the temporary ref is still dropped
+	});
+
+	test("r68 F7: cleanUp preserves evidence before refusing a drifted worktree", async () => {
+		let preserved = 0;
+		const calls: string[] = [];
+		const git: GitRunner = async () => gitOk();
+		const drifted = remoteLaneWorktree({
+			ops: { headOf: async () => ({ sha: "9".repeat(40), clean: true }) } as unknown as TaskHostOps,
+			run: fakeSshRun("", calls),
+			ssh: "node2",
+			localRepo: "/jabbu/repo",
+			remoteRepo: REMOTE_REPO,
+			worktree: `${REMOTE_REPO}-l-x`,
+			branch: "lane/x",
+			laneId: FIRST_LANE_ID,
+			sha: SHA,
+			git,
+			preserve: async () => {
+				preserved += 1;
+			},
+		});
+		const note = await drifted.cleanUp();
+		expect(note).toContain("지우지 않았습니다");
+		expect(preserved).toBe(1);
+		expect(calls).toHaveLength(0); // the drift return runs before any removal step
+	});
+
+	test("r68 F2: cleanUp leaves a worktree holding kept ignored files, and removes one holding only rebuilt output", async () => {
+		const git: GitRunner = async () => gitOk();
+		const base = {
+			ops: { headOf: async () => ({ sha: SHA, clean: true }) } as unknown as TaskHostOps,
+			ssh: "node2",
+			localRepo: "/jabbu/repo",
+			remoteRepo: REMOTE_REPO,
+			worktree: `${REMOTE_REPO}-l-x`,
+			branch: "lane/x",
+			laneId: FIRST_LANE_ID,
+			sha: SHA,
+			git,
+			preserve: async () => {},
+		};
+		const keptCalls: string[] = [];
+		const kept = remoteLaneWorktree({ ...base, run: fakeSshRun(".env\nnotes.txt\n", keptCalls) });
+		const keptNote = await kept.cleanUp();
+		expect(keptNote).toContain(".env");
+		expect(keptNote).toContain("지우지 않았습니다");
+		expect(keptCalls.some((line) => line.includes("'worktree'") && line.includes("'remove'"))).toBe(false);
+		expect(keptCalls.some((line) => line.includes("'branch'") && line.includes("'-D'"))).toBe(false);
+
+		const rebuiltCalls: string[] = [];
+		const rebuilt = remoteLaneWorktree({ ...base, run: fakeSshRun("node_modules/pkg/index.js\n", rebuiltCalls) });
+		expect(await rebuilt.cleanUp()).toBeUndefined();
+		expect(rebuiltCalls.some((line) => line.includes("'worktree'") && line.includes("'remove'"))).toBe(true);
+		expect(rebuiltCalls.some((line) => line.includes("'branch'") && line.includes("'-D'"))).toBe(true);
 	});
 
 	test("fetchLaneBranch rejects an ssh value that looks like an option and a failed fetch", async () => {

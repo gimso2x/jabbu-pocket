@@ -221,7 +221,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `src/omp/rpc-client.ts`, `src/omp/rpc-driver.ts`, `src/omp/driver.ts` | `bun run test:omp-mock`(토큰 비용 없음)으로 실제 omp RPC 계약 확인 |
 | `src/redact.ts`, `src/safety/**` | 비밀이 새는 길·승인을 우회하는 길이 생기지 않는지 적대 시험 추가 |
 | `src/channel/adapter.ts`, `src/channel/port.ts`, `src/channel/types.ts` | 어댑터 계약(선택 메서드 `openForumThread` 포함)이므로 Discord 어댑터와 테스트 전송(`src/discord/test-transport.ts`)을 같은 PR에서 맞춘다 |
-| `src/lanes/pr-land.ts`, `src/lanes/pr-land-steps.ts`, `src/lanes/land.ts`, `src/tasks/pr-land-task.ts`, `src/tasks/base-rewrite.ts` | I19. 착지 모델(`Land.tla`)이 덮는 파일이다(`LAND_COVERED`). 첫 행과 같은 절차로 모델을 확인하고, 착지가 두 번 일어나거나 빨간 기준에 머지되는 경우의 시험을 같이 넣는다 |
+| `src/lanes/pr-land.ts`, `src/lanes/pr-land-steps.ts`, `src/lanes/land.ts`, `src/lanes/land-outside.ts`, `src/tasks/pr-land-task.ts`, `src/tasks/base-rewrite.ts` | I19. 착지 모델(`Land.tla`)이 덮는 파일이다(`LAND_COVERED`). 첫 행과 같은 절차로 모델을 확인하고, 착지가 두 번 일어나거나 빨간 기준에 머지되는 경우의 시험을 같이 넣는다 |
 | `spec/tla/**`, `scripts/tla-covered.ts`, `src/tasks/protected-paths.ts` | 게이트 자신이다. 모델·덮는 목록·보호 목록을 줄이는 변경은 이유를 PR 본문에 적는다 |
 
 위 표의 백틱 경로는 `src/tasks/protected-paths.ts`의 글롭을 빠짐없이 담아야 한다(게이트: `src/dev/check-doc-drift-skeleton.ts`).

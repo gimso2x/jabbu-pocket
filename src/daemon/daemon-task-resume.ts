@@ -152,8 +152,9 @@ export function noteAgyTaskLimit(ctx: DaemonContext, info: TurnSettledInfo): voi
 	});
 }
 
-/** Handles turn settlement side effects: agy 429 task blocking and unreported work-lane utterance recovery. */
+/** Handles turn settlement side effects: the turn's pending approval input is dropped, agy 429 task blocking, and unreported work-lane utterance recovery. */
 export function handleTurnSettled(ctx: DaemonContext, info: TurnSettledInfo): void {
+	ctx.broker?.dropInput(info.originKey, "turn_ended");
 	noteAgyTaskLimit(ctx, info);
 	if (!isLaneOrigin(info.originKey)) return;
 	const lane = ctx.store?.getLaneByOrigin(info.originKey);

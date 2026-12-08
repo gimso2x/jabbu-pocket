@@ -25,6 +25,7 @@ import { createLogger } from "../src/log";
 import { FakeOmpDriver } from "../src/omp/fake-driver";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import { createSshRpcSpawn } from "../src/omp/ssh-rpc-spawn";
+import type { RemoteHostProbe } from "../src/ops/remote-capacity";
 import { redact } from "../src/redact";
 import type { TaskHostOps } from "../src/tasks/host";
 import type { PickTaskHostInput, PickTaskHostResult } from "../src/tasks/host-picker";
@@ -93,8 +94,52 @@ function remoteSeams(repo: string): Remote {
 		if (argv.join(" ").includes("refs/heads/lane/")) return { code: gone.value ? 1 : 0, stdout: "", stderr: "" };
 		return claimVerifyAnswer(argv, head);
 	};
+	/**
+	 * The ssh runner: the lane-start preflight's health script gets an "up" answer (omp/profile/cwd all fine); the
+	 * lane cleanup's removals (`removeRemoteWorktree`) see an empty ignored listing, the worktree removal marks the
+	 * worktree gone, and the branch deletion records the removed triple.
+	 */
+	let pendingWorktree: { repo: string; worktree: string } | undefined;
+	const run: ProcessRunner = async (argv) => {
+		const script = argv.at(-1) ?? "";
+		if (script.includes("PROFILE"))
+			return { code: 0, stdout: "OMP /bin/omp\nVER 1.0\nSDRUN ok\nCWD /srv/work/repo\nPROFILE ok\n", timedOut: false };
+		const words = argv.map((word) => word.replace(/^'|'$/g, ""));
+		if (words.includes("ls-files")) return { code: 0, stdout: "", timedOut: false };
+		if (words.includes("worktree")) {
+			pendingWorktree = { repo: words[words.indexOf("-C") + 1] ?? "", worktree: words.at(-2) ?? "" };
+			gone.value = true;
+			return { code: 0, stdout: "", timedOut: false };
+		}
+		if (words.includes("branch") && pendingWorktree !== undefined) {
+			removed.push({ ...pendingWorktree, branch: words.at(-2) ?? "" });
+			pendingWorktree = undefined;
+		}
+		return { code: 0, stdout: "", timedOut: false };
+	};
+	// The lane-start capacity probe: this host is idle (16GiB free, 100GiB disk, no workers).
+	const probe = async (): Promise<RemoteHostProbe> => ({
+		host: "node2",
+		ssh: "node2",
+		reachable: true,
+		probedAt: 0,
+		freeMemBytes: 16 * 1024 ** 3,
+		totalMemBytes: 32 * 1024 ** 3,
+		freeMemRatio: 0.5,
+		load15: 0.5,
+		cpus: 4,
+		freeDiskBytes: 100 * 1024 ** 3,
+		totalDiskBytes: 200 * 1024 ** 3,
+		freeDiskRatio: 0.5,
+		activeWorkers: 0,
+		load1: 0.5,
+		load5: 0.5,
+		swapTotalMb: 0,
+		swapUsedMb: 0,
+		ompSessions: 0,
+	});
 	return {
-		seams: { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git },
+		seams: { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git, run, probe },
 		created,
 		removed,
 		gitArgv,
@@ -431,7 +476,7 @@ describe("remote lane 4단계 E2E", () => {
 		expect(printedError).not.toContain("ssh -t");
 	});
 
-	test("(c2) 설정에 없는 호스트는 별칭으로 안내하고, 세션 디렉터리가 없으면 명령 없이 알린다", async () => {
+	test("(c2) 설정에 없는 호스트는 명령 없이 다시 등록하라고 알린다", async () => {
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => NOW }, "Asia/Seoul");
 		store.insertLane({
 			name: "demo-task",
@@ -446,7 +491,9 @@ describe("remote lane 4단계 E2E", () => {
 		const lines: string[] = [];
 		const code = await lanesCommand(["attach", "demo-task"], home.dir, { write: (line) => lines.push(line) });
 		expect(code).toBe(0);
-		expect(lines.join("\n")).toContain("ssh -t node2");
+		// The host key is not an ssh target: no guessed `ssh -t` command is printed, only the re-register note.
+		expect(lines.join("\n")).toContain("다시 등록");
+		expect(lines.join("\n")).not.toContain("ssh -t");
 	});
 });
 

@@ -10,7 +10,11 @@ import {
 	SESSION_TAIL_STDOUT_CAP,
 	SESSION_TAIL_TIMEOUT_MS,
 } from "../src/dispatch/omp";
-import { readRemoteNewestSessionFile, readRemoteToolCallResult } from "../src/dispatch/omp-remote-read";
+import {
+	readRemoteNewestSessionFile,
+	readRemoteSessionTotals,
+	readRemoteToolCallResult,
+} from "../src/dispatch/omp-remote-read";
 import {
 	endsWithQuestion,
 	type JsonRecord,
@@ -22,9 +26,13 @@ import {
 import {
 	newestSessionProgram,
 	parseNewestSessionOutput,
+	parseSummarizeSessionsOutput,
 	parseToolCallOutput,
+	type SummarizeSessionsOptions,
+	summarizeSessionsProgram,
 	toolCallProgram,
 } from "../src/omp/session-tail-remote";
+import { conversationSessionFiles, summarizeSessionFiles } from "../src/turn/usage";
 
 const dir = mkdtempSync(join(tmpdir(), "session-tail-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -324,5 +332,153 @@ describe("AC-4: the newest remote session file (r63 remote-primitives F1)", () =
 		expect(parseNewestSessionOutput(JSON.stringify({ path: "/s/a.jsonl" }))).toBe("/s/a.jsonl");
 		expect(newestSessionProgram("/srv/sessions")).toContain("def main():");
 		expect(newestSessionProgram("/srv/sessions")).not.toContain("/srv/sessions");
+	});
+});
+
+describe("AC-5: the remote session summarizer (r63 remote-primitives F2)", () => {
+	const usageRec = (cost: number, extra: Record<string, unknown> = {}) =>
+		JSON.stringify({
+			type: "message",
+			timestamp: "2026-12-08T03:00:00Z",
+			message: { role: "assistant", usage: { cost: { total: cost }, input: 100, output: 50, ...extra } },
+		});
+	const modelUsageRec = (cost: number, ts = "2026-12-08T03:00:00Z") =>
+		JSON.stringify({ type: "model_usage", timestamp: ts, usage: { cost: { total: cost }, input: 10, output: 5 } });
+
+	/** The remote summarizer run against this machine: the fake ssh runs the stdin program with local `python3 -`. */
+	async function viaSummarize(dir: string, options: SummarizeSessionsOptions = {}) {
+		return readRemoteSessionTotals("wsl", dir, options, async (_cmd, opts) =>
+			realProcessRunner(["python3", "-"], { stdin: opts.stdin, stdoutCap: opts.stdoutCap, timeoutMs: 30_000 }),
+		);
+	}
+
+	function sessionDir(name: string): string {
+		const originDir = join(dir, name);
+		mkdirSync(join(originDir, "e1"), { recursive: true });
+		writeFileSync(
+			join(originDir, "e1", "session.jsonl"),
+			[usageRec(0.15), modelUsageRec(0.25), "not json", "", usageRec(0.1, { cacheRead: 20 })].join("\n"),
+		);
+		return originDir;
+	}
+
+	test("sums the same totals as the local reader over the same files", async () => {
+		const originDir = sessionDir("sum-origin");
+		writeFileSync(join(originDir, "e1", "sub.jsonl"), `${modelUsageRec(0.5)}\n`);
+		const local = await summarizeSessionFiles(conversationSessionFiles(originDir));
+		const remote = await viaSummarize(originDir);
+		expect(remote.calls).toBe(local.calls);
+		expect(remote.costTotal).toBeCloseTo(local.costTotal, 10);
+		expect(remote.input).toBe(local.input);
+		expect(remote.files).toBe(local.files);
+		expect(remote.badLines).toBe(1);
+		expect(remote.byDay).toEqual([]);
+		expect(remote.mainModelUsage).toBeNull();
+	});
+
+	test("an empty dir is true zeros, not a failure", async () => {
+		const empty = join(dir, "sum-empty");
+		mkdirSync(empty, { recursive: true });
+		const totals = await viaSummarize(empty);
+		expect(totals.calls).toBe(0);
+		expect(totals.costTotal).toBe(0);
+		expect(totals.files).toBe(0);
+	});
+
+	test("from/to keeps only records whose timestamp parses inside the window", async () => {
+		const originDir = join(dir, "sum-window");
+		mkdirSync(join(originDir, "e1"), { recursive: true });
+		writeFileSync(
+			join(originDir, "e1", "session.jsonl"),
+			[
+				modelUsageRec(1, "2026-12-07T12:00:00Z"),
+				modelUsageRec(2, "2026-12-08T12:00:00Z"),
+				modelUsageRec(4, "2026-12-09T12:00:00Z"),
+				JSON.stringify({ type: "model_usage", usage: { cost: { total: 8 }, input: 1, output: 1 } }),
+				usageRec(16),
+			].join("\n"),
+		);
+		const from = Date.parse("2026-12-08T00:00:00Z");
+		const to = Date.parse("2026-12-08T23:59:59Z");
+		const totals = await viaSummarize(originDir, { from, to });
+		expect(totals.calls).toBe(2);
+		expect(totals.costTotal).toBeCloseTo(18, 10);
+		const all = await viaSummarize(originDir);
+		expect(all.calls).toBe(5);
+		expect(all.costTotal).toBeCloseTo(31, 10);
+	});
+
+	test("mainFile with model_usage counts only model_usage from the main file, sub-agents fully", async () => {
+		const originDir = join(dir, "sum-main");
+		const e1Dir = join(originDir, "e1");
+		mkdirSync(e1Dir, { recursive: true });
+		const main = join(e1Dir, "session.jsonl");
+		writeFileSync(main, [usageRec(1), modelUsageRec(2), usageRec(4)].join("\n"));
+		const stem = join(e1Dir, "session");
+		mkdirSync(stem, { recursive: true });
+		writeFileSync(join(stem, "sub.jsonl"), [usageRec(8), modelUsageRec(16)].join("\n"));
+		const totals = await viaSummarize(originDir, { mainFile: main, mainMode: "model_usage" });
+		expect(totals.calls).toBe(3);
+		expect(totals.costTotal).toBeCloseTo(26, 10);
+		expect(totals.mainModelUsage).toEqual({ cost: 2, calls: 1 });
+		expect(totals.files).toBe(2);
+	});
+
+	test("a missing main file is a failure, not zero", async () => {
+		await expect(viaSummarize(dir, { mainFile: join(dir, "nope.jsonl") })).rejects.toThrow("not found");
+	});
+
+	test("timezone splits the same totals by ledger day", async () => {
+		const originDir = join(dir, "sum-days");
+		mkdirSync(join(originDir, "e1"), { recursive: true });
+		writeFileSync(
+			join(originDir, "e1", "session.jsonl"),
+			[
+				modelUsageRec(1, "2026-12-07T14:00:00Z"),
+				modelUsageRec(2, "2026-12-07T15:00:00Z"),
+				modelUsageRec(4, "2026-12-07T20:00:00Z"),
+			].join("\n"),
+		);
+		const totals = await viaSummarize(originDir, { timezone: "Asia/Seoul" });
+		expect(totals.calls).toBe(3);
+		expect(totals.costTotal).toBeCloseTo(7, 10);
+		expect(totals.byDay).toEqual([
+			{ day: "20261207", cost: 1, calls: 1 },
+			{ day: "20261208", cost: 6, calls: 2 },
+		]);
+	});
+
+	test("a failed remote read throws: ssh exit, timeout, or an unknown zone", async () => {
+		await expect(
+			readRemoteSessionTotals("wsl", "/x", {}, async () => ({
+				code: 255,
+				stdout: "",
+				stderr: "no route",
+				timedOut: false,
+			})),
+		).rejects.toThrow("no route");
+		await expect(
+			readRemoteSessionTotals("wsl", "/x", {}, async () => ({ code: null, stdout: "", timedOut: true })),
+		).rejects.toThrow("timed out");
+		await expect(viaSummarize(dir, { timezone: "Not/AZone" })).rejects.toThrow();
+	});
+
+	test("parseSummarizeSessionsOutput: a program error throws, a null result is no call", () => {
+		expect(() => parseSummarizeSessionsOutput(JSON.stringify({ error: "boom" }))).toThrow("boom");
+		expect(() => parseSummarizeSessionsOutput("not json")).toThrow();
+		expect(parseSummarizeSessionsOutput(JSON.stringify({ calls: 1, costTotal: 0.5, files: 1, badLines: 0 }))).toEqual({
+			calls: 1,
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			costTotal: 0.5,
+			files: 1,
+			badLines: 0,
+			byDay: [],
+			mainModelUsage: null,
+		});
+		expect(summarizeSessionsProgram("/srv/sessions")).toContain("def main():");
+		expect(summarizeSessionsProgram("/srv/sessions")).not.toContain("/srv/sessions");
 	});
 });

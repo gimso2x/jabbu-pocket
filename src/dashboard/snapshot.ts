@@ -29,7 +29,7 @@ import { headlessStatusFromLedger, sshOmpAgentStatus } from "../tasks/runtime";
 import { localIso } from "../time";
 import { type BoardPromptRef, type BoardState, type BoardSummary, type BoardTaskRef, summarizeBoard } from "./board";
 import { withContextLoad } from "./context-load";
-import { type CostLedgerInfo, readCostLedger } from "./cost-ledger";
+import { type CostLedgerInfo, ledgerRemote, readCostLedger } from "./cost-ledger";
 import { type OverlapView, readEditOverlaps, shownOverlaps } from "./edit-overlap";
 import { type HostChecksInfo, readHostChecks } from "./host-checks";
 import { type HostMetricsInfo, readHostMetrics } from "./host-metrics";
@@ -50,7 +50,7 @@ import {
 } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
-import { mergedPeerHealthSection } from "./remote-peer-health";
+import { mergedPeerHealthSection, startRemotePeerHealth } from "./remote-peer-health";
 import { message, type Section, section } from "./section";
 import { createSessionModelReader } from "./session-model";
 import {
@@ -332,7 +332,9 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			deps.usageLimits === true && config !== undefined && hasPoolView(config)
 				? readDispatchPool(config, deps.run, deps.now, deps.homeDir, db)
 				: undefined;
-
+		void startRemotePeerHealth(deps.peers ?? [], { run, now: () => now });
+		const remote = ledgerRemote(config?.dispatchHosts, deps.run);
+		const costLedger = deps.usageLimits === true ? readCostLedger(deps.homeDir, deps.now, timezone, remote) : undefined;
 		const targets = herdrTargets(config);
 		// Run on first use only: with a live board and no open TASK on a host, that host's `herdr agent list` is not needed.
 		const listings = new Map<string, Promise<HerdrListing>>();
@@ -650,7 +652,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			...(hostChecks === undefined ? {} : { hostChecks: await hostChecks }),
 			...(opsStatus?.url === undefined ? {} : { hostChecksUrl: opsStatus.url }),
 			...(resolvedUsage === undefined ? {} : { usageLimits: resolvedUsage }),
-			...(deps.usageLimits === true ? { costLedger: await readCostLedger(deps.homeDir, deps.now, timezone) } : {}),
+			...(costLedger === undefined ? {} : { costLedger: await costLedger }),
 			...(hostMetrics === undefined ? {} : { hostMetrics: await hostMetrics }),
 			...(dispatchPool === undefined ? {} : { dispatchPool: await dispatchPool }),
 			...shownOverlaps((await editOverlaps).overlaps, await turns, await lanes),

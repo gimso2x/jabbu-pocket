@@ -5,11 +5,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
+import type { ProcessRunner } from "../src/dispatch/omp";
 import { MAX_EVIDENCE_FILE_BYTES } from "../src/lanes/manager-constants";
 import type { LaneRemoteLaneSeams } from "../src/lanes/manager-host";
 import { verifyProgressEvidence } from "../src/lanes/progress-evidence";
 import { type ProgressEvidenceReader, verifyRemoteFileEvidence } from "../src/lanes/progress-evidence-remote";
 import type { GitResult, GitRunner } from "../src/lanes/verify";
+import type { RemoteHostProbe } from "../src/ops/remote-capacity";
 import type { TaskHostOps } from "../src/tasks/host";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { makeRepo } from "./helpers/git-fixtures";
@@ -232,7 +234,36 @@ function remoteSeams(repo: string, files: Map<string, Uint8Array>): LaneRemoteLa
 		if (cmd.includes("merge-base")) return gitOk(BASE);
 		return gitOk();
 	};
-	return { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git };
+	// The lane-start preflight's health script: this host is up, omp/profile/cwd all fine.
+	// (Without a `run` seam the preflight would ssh for real and refuse the start.)
+	const run: ProcessRunner = async (cmd) => {
+		const script = cmd.at(-1) ?? "";
+		if (script.includes("PROFILE"))
+			return { code: 0, stdout: "OMP /bin/omp\nVER 1.0\nSDRUN ok\nCWD /srv/work/repo\nPROFILE ok\n", timedOut: false };
+		return { code: 0, stdout: "", timedOut: false };
+	};
+	// The lane-start capacity probe: this host is idle (16GiB free, 100GiB disk, no workers).
+	const probe = async (): Promise<RemoteHostProbe> => ({
+		host: "node2",
+		ssh: "node2",
+		reachable: true,
+		probedAt: 0,
+		freeMemBytes: 16 * 1024 ** 3,
+		totalMemBytes: 32 * 1024 ** 3,
+		freeMemRatio: 0.5,
+		load15: 0.5,
+		cpus: 4,
+		freeDiskBytes: 100 * 1024 ** 3,
+		totalDiskBytes: 200 * 1024 ** 3,
+		freeDiskRatio: 0.5,
+		activeWorkers: 0,
+		load1: 0.5,
+		load5: 0.5,
+		swapTotalMb: 0,
+		swapUsedMb: 0,
+		ompSessions: 0,
+	});
+	return { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git, run, probe };
 }
 
 let home: TestHome;

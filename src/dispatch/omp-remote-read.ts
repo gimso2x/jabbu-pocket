@@ -5,7 +5,11 @@ import type { ToolCallResult } from "../omp/session-tail";
 import {
 	newestSessionProgram,
 	parseNewestSessionOutput,
+	parseSummarizeSessionsOutput,
 	parseToolCallOutput,
+	type RemoteSessionTotals,
+	type SummarizeSessionsOptions,
+	summarizeSessionsProgram,
 	toolCallProgram,
 } from "../omp/session-tail-remote";
 import { herdrFailure } from "./herdr-output";
@@ -16,6 +20,18 @@ import {
 	SESSION_TAIL_STDOUT_CAP,
 	SESSION_TAIL_TIMEOUT_MS,
 } from "./omp";
+
+/**
+ * A remote lane's session target for the turn-cost and ledger readers: the ssh target and the host session dir the
+ * lane's session file lives in. The file itself still comes from `driver.state()`; this seam only says it is a host
+ * path, so no local reader ever opens it.
+ */
+export interface RemoteSessionTarget {
+	sshTarget: string;
+	sessionDir: string;
+	/** ssh runner (tests inject a fake); absent = the real runner. */
+	run?: ProcessRunner;
+}
 
 /**
  * {@link findToolCallResult} on a `dispatchHosts` machine: one ssh running `python3 -` with the lookup program (and
@@ -55,4 +71,25 @@ export async function readRemoteNewestSessionFile(
 	if (result.timedOut) throw new Error("session read timed out");
 	if (result.code !== 0) throw new Error(`session read failed: ${herdrFailure(result, 120)}`);
 	return parseNewestSessionOutput(result.stdout);
+}
+
+/**
+ * {@link summarizeSessionFiles} on a `dispatchHosts` machine: one ssh running `python3 -` with the summarizer
+ * program (and the dir + window inside it) on stdin. Throws when ssh or the read fails; an empty remote dir is true
+ * zeros, not a failure.
+ */
+export async function readRemoteSessionTotals(
+	sshTarget: string,
+	dir: string,
+	options: SummarizeSessionsOptions = {},
+	run: ProcessRunner = realProcessRunner,
+): Promise<RemoteSessionTotals> {
+	const result = await run(herdrSshArgv(sshTarget, "python3", ["-"]), {
+		stdin: summarizeSessionsProgram(dir, options),
+		stdoutCap: SESSION_TAIL_STDOUT_CAP,
+		timeoutMs: SESSION_TAIL_TIMEOUT_MS,
+	});
+	if (result.timedOut) throw new Error("session read timed out");
+	if (result.code !== 0) throw new Error(`session read failed: ${herdrFailure(result, 120)}`);
+	return parseSummarizeSessionsOutput(result.stdout);
 }

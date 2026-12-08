@@ -16,6 +16,7 @@ import {
 	renderTaskDetail,
 	renderTaskFacts,
 } from "./detail";
+import { detailHeadOf } from "./detail-head";
 import { hostChecksLevel, repoCountsText } from "./host-checks";
 import * as hmv from "./host-metrics-view";
 import {
@@ -59,7 +60,7 @@ import {
 import * as ops from "./ops-renderers";
 import * as opsViews from "./ops-views";
 import * as p0 from "./p0-renderers";
-import type { DashboardSnapshot, FlowChainInfo } from "./snapshot";
+import type { DashboardSnapshot } from "./snapshot";
 import {
 	APPROVAL_OUTCOME_WORDS,
 	APPROVAL_OUTCOMES,
@@ -72,6 +73,7 @@ import {
 	monitorTook,
 	openTurnsText,
 	TURN_LABELS,
+	TURN_STATE_LABELS,
 } from "./text";
 import { TRACE_CLIENT } from "./trace-client";
 import { flowDoing, renderFlow, renderTrace } from "./trace-view";
@@ -98,7 +100,7 @@ import {
  * `api/pane/*`). Every request is relative to the page, so any tunnel prefix works.
  */
 export const SCRIPT = `${stripClientComments(
-	`const GATE_LIMITS = ${JSON.stringify(GATE_LIMITS)}, TURN_LABELS = ${JSON.stringify(TURN_LABELS)}, JOB_LABELS = ${JSON.stringify(JOB_LABELS)}, MONITOR_STAGES = ${JSON.stringify(MONITOR_STAGES)}, APPROVAL_OUTCOMES = ${JSON.stringify(APPROVAL_OUTCOMES)}, APPROVAL_OUTCOME_WORDS = ${JSON.stringify(APPROVAL_OUTCOME_WORDS)};
+	`const GATE_LIMITS = ${JSON.stringify(GATE_LIMITS)}, TURN_LABELS = ${JSON.stringify(TURN_LABELS)}, TURN_STATE_LABELS = ${JSON.stringify(TURN_STATE_LABELS)}, JOB_LABELS = ${JSON.stringify(JOB_LABELS)}, MONITOR_STAGES = ${JSON.stringify(MONITOR_STAGES)}, APPROVAL_OUTCOMES = ${JSON.stringify(APPROVAL_OUTCOMES)}, APPROVAL_OUTCOME_WORDS = ${JSON.stringify(APPROVAL_OUTCOME_WORDS)};
 const esc = ${esc.toString()};
 const monitorTook = ${monitorTook.toString()};
 const gateText = ${gateText.toString()};
@@ -185,25 +187,7 @@ export function renderDashboardPage(snapshot: DashboardSnapshot, options: Dashbo
 					: diff !== undefined
 						? { kind: "diff" as const, id: diff }
 						: undefined;
-	const chainOf = (id: string | undefined): FlowChainInfo | undefined =>
-		id === undefined || !snapshot.flows?.ok
-			? undefined
-			: snapshot.flows.items.find((chain) => chain.tasks.some((step) => step.taskId === id));
-	let headHtml = "";
-	if (open?.kind === "card") {
-		const onBoard = live?.cards.find((entry) => entry.key === open.id);
-		const found = onBoard === undefined ? undefined : cardWithSay(snapshot, onBoard);
-		const owner = found?.taskId === undefined ? undefined : tasks.find((entry) => entry.taskId === found.taskId);
-		headHtml = renderDetailHead(open.id, found, owner, live?.generatedAt ?? 0, chainOf(found?.taskId));
-	} else if (open?.kind === "task") {
-		const key = live?.cards.find((entry) => entry.taskId === open.id)?.key;
-		const owner = tasks.find((entry) => entry.taskId === open.id);
-		headHtml = renderTaskDetail(open.id, owner, key, chainOf(open.id));
-	} else if (open?.kind === "item") {
-		headHtml = renderItemDetail(snapshot, view ?? "inbox", open.id);
-	} else if (open?.kind === "diff") {
-		headHtml = renderDiffDetail(open.id);
-	}
+	const { headHtml, cardChainHref } = detailHeadOf(snapshot, view, open, live, tasks);
 	const LABELS: Record<string, string> = { card: "카드 상세", task: "TASK 상세", diff: "변경 보기" };
 	const label = open === undefined ? "카드 상세" : (LABELS[open.kind] ?? "항목 상세");
 	const turnsList = view === "turns" && layout === "list";
@@ -224,7 +208,15 @@ export function renderDashboardPage(snapshot: DashboardSnapshot, options: Dashbo
 	const ownThread = thread && found?.install === undefined;
 	const threadTab = oldTurn && ownThread ? "trace" : "conv";
 	const tab = open?.kind === "card" || jobDetail ? "head" : thread ? threadTab : undefined;
-	const { barTitle, discordHref } = detailBarMeta(snapshot, view, open, found, headHtml, discordThreadHref);
+	const { barTitle, discordHref } = detailBarMeta(
+		snapshot,
+		view,
+		open,
+		found,
+		headHtml,
+		discordThreadHref,
+		cardChainHref,
+	);
 	const ui = {
 		...(view === undefined ? {} : { view }),
 		...(open === undefined ? {} : { selected: found?.originKey ?? open.id }),

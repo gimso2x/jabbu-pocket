@@ -45,4 +45,18 @@ describe("reapStaleBackupTmps", () => {
 		expect(reapStaleBackupTmps(dir)).toEqual([tmp]);
 		expect(existsSync(tmp)).toBe(false);
 	});
+
+	test("removes stale restore tmps and their sidecars, keeps young ones and look-alikes (r57 F1)", () => {
+		const uuid = "12345678-1234-1234-1234-123456789012";
+		const tmp = join(dir, `jabbu.db.restore-${uuid}.tmp`);
+		const sidecars = [`${tmp}-wal`, `${tmp}-shm`, `${tmp}-journal`];
+		const young = join(dir, "jabbu.db.restore-87654321-4321-4321-4321-210987654321.tmp");
+		const lookalike = join(dir, "jabbu.db.restore-not-a-uuid.tmp");
+		for (const path of [tmp, ...sidecars, young, lookalike]) writeFileSync(path, "partial");
+		for (const path of [tmp, ...sidecars]) age(path, 2);
+		expect(reapStaleBackupTmps(dir).sort()).toEqual([tmp, ...sidecars].sort());
+		for (const path of [tmp, ...sidecars]) expect(existsSync(path)).toBe(false);
+		expect(existsSync(young)).toBe(true);
+		expect(existsSync(lookalike)).toBe(true);
+	});
 });

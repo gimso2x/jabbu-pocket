@@ -421,7 +421,7 @@ describe("daemon: channel roots are isolated sessions", () => {
 		await boot(() => false, sessions, [a, b]);
 		await logs.waitFor(() => logs.count(/event=recovery_done /) > recoveries, "restart recovery");
 		expect(logs.lines.filter((line) => /event=recovery_done /.test(line)).at(-1)).toMatch(
-			/ answered=0 interrupted=2 continued=0$/,
+			/ answered=0 interrupted=2 continued=0 unknown=0$/,
 		);
 		await transport.waitForPosts((text) => text === INTERRUPTED_NOTICE, 2);
 		expect(

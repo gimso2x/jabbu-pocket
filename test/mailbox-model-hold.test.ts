@@ -49,6 +49,8 @@ class FakeClock {
 
 class HoldTestDriver extends FakeOmpDriver {
 	failSetModels = 0;
+	/** Reject `state()` like a wedged child whose `get_state` RPC times out. */
+	failState = false;
 	/** The call-site frames of every `state()` read so far (where the mailbox asked), and how many were made before the first prompt. */
 	stateReaders: string[] = [];
 	stateReadsAtFirstPrompt: number | undefined;
@@ -64,6 +66,7 @@ class HoldTestDriver extends FakeOmpDriver {
 
 	override async state(): Promise<OmpState> {
 		this.stateReaders.push(new Error().stack?.split("\n").slice(2, 6).join(" | ") ?? "");
+		if (this.failState) throw new OmpDriverError("request_timeout", "get_state timed out");
 		return super.state();
 	}
 
@@ -392,6 +395,26 @@ describe("OriginMailbox model hold", () => {
 		}
 	});
 
+	test("13. !model <pinned> releases the hold even when driver.state() cannot be read: the choice is judged from what setModel applied, not from a re-read", async () => {
+		const router = makeRouter();
+		try {
+			const { driver, row } = await heldFirstMessage(router);
+			driver.failState = true; // the get_state RPC times out from here on
+			const readsBefore = driver.stateReaders.length;
+
+			await router.route(msg(`!model ${GLM}`));
+			expect(driver.calls).toContain(`setModel:${GLM}`);
+			expect(driver.stateReaders.length).toBe(readsBefore);
+			expect(promptCalls(driver)).toEqual([promptCall("hello")]);
+			expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
+			expect(store.getCursor(holdCursor)).toBeUndefined();
+			driver.failState = false;
+			await settle(router, driver);
+		} finally {
+			await router.close();
+		}
+	});
+
 	test("4a. in one drain [message A, !model <pinned>, message B]: the command releases the hold and A goes out before B", async () => {
 		const router = makeRouter();
 		try {
@@ -607,6 +630,83 @@ describe("OriginMailbox model hold", () => {
 			expect(store.getInbound(third.platformMessageId)?.state).not.toBe("pending");
 			expect(holdWarnings()).toEqual([]);
 			expect(lines.some((line) => line.includes("event=refusal_fallback_restore_abandoned"))).toBe(true);
+			await settle(router, driver);
+		} finally {
+			await router.close();
+		}
+	});
+
+	test("14a. a bare !model listing keeps the pending refusal-fallback restore: the next turn still restores", async () => {
+		defaultModel = OPUS;
+		const router = makeRouter();
+		try {
+			await router.route(msg("turn 1"));
+			const driver = drivers[0];
+			if (!driver) throw new Error("missing driver");
+			fallbackEvent(driver, { reason: "Request failed: Refusal (cyber): Cyber safeguards flagged this message." });
+			await settle(router, driver);
+
+			await router.route(msg("!model")); // listing only: no choice took effect
+			await router.route(msg("turn 2"));
+			expect(driver.calls).toContain(`setModel:${OPUS}`);
+			expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
+			expect(warnings).toEqual([]);
+			await settle(router, driver);
+		} finally {
+			await router.close();
+		}
+	});
+
+	test("14b. an unpickable !model arg keeps the pending refusal-fallback restore: the next turn still restores", async () => {
+		defaultModel = OPUS;
+		const router = makeRouter();
+		try {
+			await router.route(msg("turn 1"));
+			const driver = drivers[0];
+			if (!driver) throw new Error("missing driver");
+			fallbackEvent(driver, { reason: "Request failed: Refusal (cyber): Cyber safeguards flagged this message." });
+			await settle(router, driver);
+
+			const bad = msg("!model zzz-no-such-model");
+			await router.route(bad);
+			expect(
+				deliveriesOf(bad.threadRef)
+					.map((d) => d.body)
+					.join("\n"),
+			).toContain("모델을 하나로 고를 수 없습니다");
+			expect(driver.calls.filter((c) => c.startsWith("setModel:"))).toEqual([]);
+			await router.route(msg("turn 2"));
+			expect(driver.calls).toContain(`setModel:${OPUS}`);
+			expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
+			expect(warnings).toEqual([]);
+			await settle(router, driver);
+		} finally {
+			await router.close();
+		}
+	});
+
+	test("14c. a busy-refused !model during a turn keeps the pending refusal-fallback restore", async () => {
+		defaultModel = OPUS;
+		const router = makeRouter();
+		try {
+			await router.route(msg("turn 1"));
+			const driver = drivers[0];
+			if (!driver) throw new Error("missing driver");
+			fallbackEvent(driver, { reason: "Request failed: Refusal (cyber): Cyber safeguards flagged this message." });
+			const busy = msg(`!model ${GLM}`);
+			await router.route(busy);
+			expect(
+				deliveriesOf(busy.threadRef)
+					.map((d) => d.body)
+					.join("\n"),
+			).toContain("작업 중에는 쓸 수 없습니다");
+			expect(driver.calls.filter((c) => c.startsWith("setModel:"))).toEqual([]);
+			await settle(router, driver);
+
+			await router.route(msg("turn 2"));
+			expect(driver.calls).toContain(`setModel:${OPUS}`);
+			expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
+			expect(warnings).toEqual([]);
 			await settle(router, driver);
 		} finally {
 			await router.close();

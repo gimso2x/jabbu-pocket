@@ -10,11 +10,12 @@ import { DiscordSocketTransport } from "../discord/socket-transport";
 import { FileFakeDiscordTransport } from "../discord/test-transport";
 import type { DiscordTransport } from "../discord/transport";
 import { ambientOpRef } from "../dispatch/audit";
-import { makeRemoteLaneTargetFor } from "../lanes/remote-lane-target";
+import { makeRemoteLaneDepsFor } from "../lanes/remote-lane-target";
 import { bootRuntime } from "../lanes/runtime";
 import { createLogger, type Logger, parseLogLevel } from "../log";
 import { AgyAccountPool } from "../omp/agy-account-pool";
 import { withOmpProfile } from "../omp/env";
+import { readConfigText } from "../ops/apply";
 import { type AggregatingLogger, createAggregatingLogger, startServiceAlive } from "../ops/log-hygiene";
 import { LogDirError, openLogSink } from "../ops/logfile";
 import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
@@ -45,10 +46,9 @@ export function splitModel(model: string | undefined): { provider?: string; mode
 
 /**
  * `env` and `baseEnv` of every bot RPC child (chat, lane, monitor and [TASK] worker turns share it). With `ompProfile`
- * the parent env loses `PI_CODING_AGENT_DIR` and gains `OMP_PROFILE`; without it `baseEnv` stays unset, so the driver
- * reads `process.env` as before. `PI_INTENT_TRACING=1`: omp 19 leaves tool-call intents off in RPC sessions unless
- * configured, and the live progress line shows each tool call by its intent. `OMP_HOST_DRIVER=jabbu-pocket`: the
- * owner's rule-guards extension judges only what reaches the chat (answers, notes next to `wait`/`ask`), not other text.
+ * the parent env loses `PI_CODING_AGENT_DIR` and gains `OMP_PROFILE`; without it `baseEnv` stays unset (the driver reads
+ * `process.env`). `PI_INTENT_TRACING=1`: omp 19 leaves tool-call intents off in RPC sessions, and the live progress line
+ * shows each call by its intent. `OMP_HOST_DRIVER=jabbu-pocket`: rule-guards judges only what reaches the chat.
  */
 export function botRpcEnv(
 	ompProfile: string | undefined,
@@ -157,8 +157,7 @@ export async function runDaemon(
 		}),
 		{ clock },
 	);
-	// Why the process ended, in jabbu.log too (not only Bun's journal output). Both lines are written synchronously:
-	// the process is gone right after them.
+	// Why the process ended, in jabbu.log too (not only Bun's journal); written synchronously, the process is gone right after.
 	const lastWords = createLogger({
 		clock,
 		redact,
@@ -180,7 +179,6 @@ export async function runDaemon(
 	process.on("uncaughtException", (error) => fatal("uncaughtException", error));
 	process.on("unhandledRejection", (reason) => fatal("unhandledRejection", reason));
 	process.on("exit", (code) => lastWords.info("daemon_exit", { code }));
-
 	const model = splitModel(config.model);
 	const personaFiles = {
 		persona: join(config.homeDir, "workspace", "persona.md"),
@@ -248,7 +246,7 @@ export async function runDaemon(
 			rotationContextFor: (origin) => daemon.rotationContextFor(origin),
 			botRpcEnv: withHostMark(botRpcEnv, config.homeDir),
 			taskDriver: (origin, sessionDir, rpcEnv) => daemon.taskDriver(origin, sessionDir, rpcEnv),
-			remoteLaneTargetFor: makeRemoteLaneTargetFor(() => daemon.store, dispatchHosts),
+			...makeRemoteLaneDepsFor(() => daemon.store, dispatchHosts),
 		}),
 	};
 	const daemon = new Daemon(daemonOptions);
@@ -281,8 +279,7 @@ export async function runDaemon(
 		} else {
 			log.error("daemon_start_failed", { ...errorFields(error) });
 		}
-		// The cleanup stop is bounded like the signal path's: a hung stop must not wedge the process with the
-		// lock held. The watchdog stays alive until the stop settles, so a stuck main thread is still killed.
+		// Bounded like the signal path's stop: a hung stop must not wedge the process with the lock held; the watchdog stays alive until it settles.
 		await stopBounded(() => daemon.stop(), shutdownTimeoutMs(env, 60_000), log);
 		watchdog.stop();
 		log.stop();
@@ -290,6 +287,9 @@ export async function runDaemon(
 		return shutdown.stopping ? 0 : 1;
 	}
 	configWatch = startConfigWatch({ homeDir: config.homeDir, daemon, log });
+	// A change saved after `bootConfigText` was read but before the watcher started is past its fingerprint: apply it once (r58 F1).
+	if (bootConfigText !== undefined && readConfigText(config.homeDir) !== bootConfigText)
+		reloadGuarded(daemon, log, "watch");
 	const stopAlive = startServiceAlive({ log, clock, snapshot: () => daemon.aliveFields() });
 	testFatal(env);
 	const code = await exited.promise;

@@ -1,17 +1,9 @@
 // UP-08: 안전한 omp 업데이터 — 스냅샷 → 후보 trial → 심볼릭 링크 원자 교체 → 설치점 확인 → 실패 시 자동 원복.
-import { randomUUID } from "node:crypto";
-import {
-	lstatSync,
-	readFileSync,
-	readlinkSync,
-	realpathSync,
-	renameSync,
-	rmSync,
-	statSync,
-	symlinkSync,
-} from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { lstatSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
+import { linkMovedFrom, passesThrough, swapSymlink } from "./omp-update-link";
+import { acquireOmpUpdateLock } from "./omp-update-lock";
 
 /** `<home>/omp-update.json`: the last update's install point, previous link target and version (`--rollback` reads it). */
 export const OMP_UPDATE_STATE = "omp-update.json";
@@ -90,19 +82,6 @@ export function readOmpUpdateSnapshot(homeDir: string): OmpUpdateSnapshot | unde
 	}
 }
 
-/** Re-points an install symlink at `target` atomically: link at an unpredictable side name, then rename(2) over it. */
-const swapSymlink = (path: string, target: string): void => {
-	// atomic-ok: an install-point re-point is a link swap via rename(2), not a state-file write
-	const side = `${path}.swap-${randomUUID()}`;
-	symlinkSync(target, side);
-	try {
-		renameSync(side, path);
-	} catch (error) {
-		rmSync(side, { force: true });
-		throw error;
-	}
-};
-
 /** The install point as it stands: existence, link text when it is a symlink, and the version it answers. */
 const exeInfo = async (deps: OmpUpdaterDeps, path: string): Promise<OmpExeInfo> => {
 	const st = lstatSync(path, { throwIfNoEntry: false });
@@ -117,19 +96,6 @@ const exeInfo = async (deps: OmpUpdaterDeps, path: string): Promise<OmpExeInfo> 
 		...(symlink ? { target: readlinkSync(path) } : {}),
 		version,
 	};
-};
-
-/** Whether following `path`'s symlinks passes through `target` (a candidate naming the install point itself). */
-const passesThrough = (path: string, target: string): boolean => {
-	let next = resolve(path);
-	const resolvedTarget = resolve(target);
-	for (let hop = 0; hop < 10; hop += 1) {
-		if (next === resolvedTarget) return true;
-		const st = lstatSync(next, { throwIfNoEntry: false });
-		if (st === undefined || !st.isSymbolicLink()) return false;
-		next = resolve(dirname(next), readlinkSync(next));
-	}
-	return false;
 };
 
 /** A candidate must be an existing executable file (a symlink to one is fine — `stat` follows). */
@@ -337,6 +303,17 @@ const applyUpdate = async (
 		deps.out(`omp_update ok executable=${current.path} version=${candidate.version}`);
 		return { ok: true, mode: "apply", current, candidate, steps, trial };
 	}
+	// The link may have moved under a concurrent run (or a hand edit): rolling back now would undo someone
+	// else's install, so skip the rollback and say so.
+	const moved = linkMovedFrom(current.path, candidate.path);
+	if (moved !== undefined) {
+		const detail = `ROLLBACK SKIPPED: link moved (now points at ${moved})`;
+		steps.push(detail);
+		deps.out(`omp_update stage=rollback skipped detail=${detail}`);
+		const error = `install-point check failed: ${verify.detail}; ${detail}`;
+		deps.out(`omp update failed: ${error}`);
+		return { ok: false, mode: "apply", current, candidate, steps, trial, rollback: { ok: false, detail }, error };
+	}
 	const rollback = await restore(deps, snap, steps);
 	const error = `install-point check failed: ${verify.detail}; ${rollback.ok ? `rolled back to ${snap.target}` : `ROLLBACK FAILED: ${rollback.detail}`}`;
 	deps.out(`omp update failed: ${error}`);
@@ -383,10 +360,16 @@ export async function runOmpUpdate(
 	opts: { mode: "dry-run" | "apply" | "rollback"; target?: string },
 ): Promise<OmpUpdateOutcome> {
 	try {
-		if (opts.mode === "rollback") return await runRollback(deps);
-		const { current, candidate, already } = await preflight(deps, opts);
-		if (opts.mode === "dry-run") return planDryRun(deps, current, candidate, already);
-		return await applyUpdate(deps, current, candidate, already);
+		// A dry-run touches nothing, so it takes no lock; apply/rollback hold the lock for the whole sequence.
+		const lock = opts.mode === "dry-run" ? undefined : acquireOmpUpdateLock(deps.homeDir, deps.now);
+		try {
+			if (opts.mode === "rollback") return await runRollback(deps);
+			const { current, candidate, already } = await preflight(deps, opts);
+			if (opts.mode === "dry-run") return planDryRun(deps, current, candidate, already);
+			return await applyUpdate(deps, current, candidate, already);
+		} finally {
+			lock?.release();
+		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		deps.out(`omp update failed: ${message}`);

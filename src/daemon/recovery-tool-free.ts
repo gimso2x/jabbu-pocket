@@ -14,13 +14,14 @@ export interface BootToolFreeDeps {
 }
 
 /**
- * 기동 복구 단계에서 `sending` 행과 커서가 있는 `uncertain` 행을 세션 저널과 대조해 도구 미호출 실패를 닫는다.
+ * 기동 복구 단계에서 `sending` 행과 `uncertain` 행을 세션 저널과 대조해 도구 미호출 실패를 닫는다.
+ * 커서가 없는 행은 파일 전체를 읽어 판정한다(`readSessionEntriesSince`의 크기 상한 안).
  * 디스크 `.jsonl` 파일을 먼저 확인해 불필요한 자식 프로세스 기동을 피하고, 파일이 없을 때만 `sending` 행용 드라이버를 연다.
  */
 export async function settleBootToolFreeRows(deps: BootToolFreeDeps): Promise<number> {
 	const { store, log } = deps;
 	const sending = store.listInbound({ state: "sending" });
-	const uncertain = store.listInbound({ state: "uncertain" }).filter((row) => row.entryCursor !== null);
+	const uncertain = store.listInbound({ state: "uncertain" });
 	if (sending.length === 0 && uncertain.length === 0) return 0;
 
 	const byOrigin = new Map<string, InboundRow[]>();

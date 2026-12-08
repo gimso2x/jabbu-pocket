@@ -8,6 +8,7 @@ import { openStore, type Store } from "../store/db";
 import { evictGoneMailboxes, type IdleKeepOptions, sweepIdleMailboxes } from "./idle-keep";
 import type { LiveView } from "./live-turn";
 import { type BoardNotice, type DriverFactory, type MailboxDeps, OriginMailbox } from "./mailbox";
+import type { RouterMailboxDeps } from "./mailbox-types";
 import { isThreadOrigin } from "./normalize";
 import type { InboundRecord, MailboxClock, StatusProvider } from "./types";
 
@@ -21,7 +22,7 @@ export function openBotStore(path: string, clock: MailboxClock, timezone: string
 	return openStore({ path, clock, timezone, redact });
 }
 
-export interface OriginRouterDeps extends Pick<MailboxDeps, "promptLanguage" | "sentAt"> {
+export interface OriginRouterDeps extends RouterMailboxDeps {
 	store: Store;
 	driverFactory: DriverFactory;
 	clock: MailboxClock;
@@ -93,8 +94,7 @@ export interface OriginRouterDeps extends Pick<MailboxDeps, "promptLanguage" | "
 	turnTimeouts?: MailboxDeps["turnTimeouts"];
 	/** Passed to every mailbox: the A-2 provider concurrency port shared daemon-wide (`MailboxDeps.providerConcurrency`). */
 	providerConcurrency?: MailboxDeps["providerConcurrency"];
-	/** Called when a turn/send fails with a provider quota/rate-limit error. */
-	onQuotaError?: MailboxDeps["onQuotaError"];
+	onQuotaError?: MailboxDeps["onQuotaError"]; // a turn/send failed with a provider quota/rate-limit error
 	/** Whether the bot is frozen; passed to every mailbox (`MailboxDeps.isFrozen`). */
 	isFrozen?: MailboxDeps["isFrozen"];
 	/** A held origin's driver started working on its own; passed per mailbox (`MailboxDeps.onHeldWork`). */

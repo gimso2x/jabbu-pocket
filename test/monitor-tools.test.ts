@@ -297,6 +297,21 @@ describe("jabbu_monitor_add / list / remove", () => {
 		await expect(remove({})).rejects.toThrow(/required/);
 	});
 
+	test("list renders an fswatch trigger by its last segment only, never the full root (r62 monitor F4)", async () => {
+		const { list } = tools();
+		ledger.addMonitor({
+			name: "fs",
+			trigger: { kind: "fswatch", root: "/srv/secret-parent/inbox", debounceMs: 10_000 },
+			instruction: "x",
+			overlap: "queue",
+			enabled: true,
+			deliver: "verbatim",
+		});
+		const text = await list({});
+		expect(text).toContain("[fswatch inbox debounce=10000ms]");
+		expect(text).not.toContain("secret-parent");
+	});
+
 	test("remove with both id and name refuses when they disagree; agreeing both still removes", async () => {
 		const { add, remove } = tools();
 		await add({ name: "alpha", trigger: AT, instruction: "x" });

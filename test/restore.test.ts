@@ -15,6 +15,7 @@ import {
 	rmSync,
 	statSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -121,6 +122,22 @@ describe("runRestore", () => {
 		expect(markerOf(join(result.plan.preRestoreDir, "jabbu.db"))).toBe("drifted");
 		expect(existsSync(join(home, "jabbu.lock"))).toBe(false); // lock released
 		expect(readdirSync(home).filter((n) => n.includes(".tmp"))).toEqual([]);
+	});
+
+	test("a stale restore tmp left by a killed run is reaped at the start (r57 F1)", async () => {
+		const file = goodBackupThenDrift();
+		// A kill mid-install leaves the tmp (+sidecar) beside the ledger; the next restore reaps it.
+		const orphan = join(home, "jabbu.db.restore-12345678-1234-1234-1234-123456789012.tmp");
+		writeFileSync(orphan, "orphaned copy");
+		writeFileSync(`${orphan}-wal`, "orphaned wal");
+		const past = new Date(Date.now() - 2 * 60 * 60 * 1000);
+		utimesSync(orphan, past, past);
+		utimesSync(`${orphan}-wal`, past, past);
+		const result = await runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon });
+		expect(result.applied).toBe(true);
+		expect(markerOf(join(home, "jabbu.db"))).toBe("good");
+		expect(existsSync(orphan)).toBe(false);
+		expect(existsSync(`${orphan}-wal`)).toBe(false);
 	});
 
 	test("a bare daily backup name resolves inside backups/", async () => {

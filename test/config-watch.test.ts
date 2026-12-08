@@ -73,3 +73,15 @@ test("run.ts order: watch starts after daemon.start and closes before daemon.sto
 	expect(daemonStop).toBeGreaterThan(signalStop);
 	expect(exitStop).toBeGreaterThan(watchStart);
 });
+
+test("run.ts order: a config change saved during boot is reloaded once the watcher starts", () => {
+	const lines = readFileSync(new URL("../src/daemon/run.ts", import.meta.url), "utf8").split("\n");
+	const watchStart = lines.findIndex((line) => line.includes("configWatch = startConfigWatch("));
+	expect(watchStart).toBeGreaterThan(-1);
+	const after = lines.slice(watchStart);
+	const catchUp = after.findIndex((line) => line.includes('reloadGuarded(daemon, log, "watch")'));
+	expect(catchUp).toBeGreaterThan(0);
+	expect(
+		after.slice(0, catchUp).some((line) => line.includes("readConfigText(config.homeDir) !== bootConfigText")),
+	).toBe(true);
+});

@@ -62,7 +62,7 @@ export interface DashboardServerOptions {
 	jobTrace?: (name: string) => TurnTrace;
 	/** `api/thread/conversation?origin=<key>[&before=<cursor>]`: one conversation's omp session, masked (read per
 	 * request, never cached); absent = 404 `conversation_disabled`. */
-	conversation?: (originKey: string, before?: string) => ThreadConversation;
+	conversation?: (originKey: string, before?: string) => ThreadConversation | Promise<ThreadConversation>;
 	/** `api/monitor/detail?id=<monitor id>`: one monitor's masked instruction, procedure file heads and last runs
 	 * (read per request, never cached); absent = 404 `monitor_detail_disabled`. */
 	monitorDetail?: (id: string) => MonitorDetail;
@@ -375,7 +375,7 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 			if (options.conversation === undefined) return jsonReply({ error: "conversation_disabled" }, 404, head);
 			let answer: ThreadConversation;
 			try {
-				answer = options.conversation(
+				answer = await options.conversation(
 					url.searchParams.get("origin") ?? "",
 					url.searchParams.get("before") || undefined,
 				);

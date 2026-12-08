@@ -8,10 +8,11 @@ import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispa
 import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { clearHostMetricsCache } from "../src/dashboard/host-metrics";
 import { renderDashboardMain } from "../src/dashboard/main-view";
-import { clearDispatchPoolCache } from "../src/dashboard/pool-nodes";
+import { clearDispatchPoolCache, readDispatchPool } from "../src/dashboard/pool-nodes";
+import { clearRemotePeerHealthCache } from "../src/dashboard/remote-peer-health";
 import { buildSnapshot } from "../src/dashboard/snapshot";
 import { DiscordChannel } from "../src/discord/channel";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { createRemoteProbeCache, GIB, parseRemoteProbeOutput, probeRemoteHost } from "../src/ops/remote-capacity";
 import { openStore } from "../src/store/db";
@@ -38,6 +39,8 @@ const probeStdout = (opts: {
 	freeMemGiB?: number;
 	totalMemGiB?: number;
 	load15?: number;
+	/** 1/5/15-minute loads: absent keeps the legacy single-number `LOAD` (load1/load5 null). */
+	lavg?: [number, number, number];
 	cpus?: number;
 	freeDiskGiB?: number;
 	totalDiskGiB?: number;
@@ -51,6 +54,9 @@ const probeStdout = (opts: {
 		`MEM MemTotal: ${totalMemKb}`,
 		`MEM MemAvailable: ${availMemKb}`,
 		`LOAD ${(opts.load15 ?? 0.4).toFixed(2)}`,
+		...(opts.lavg === undefined
+			? []
+			: [`LAVG ${opts.lavg[0].toFixed(2)} ${opts.lavg[1].toFixed(2)} ${opts.lavg[2].toFixed(2)}`]),
 		`CPUS ${opts.cpus ?? 4}`,
 		`DISK ${freeDisk} ${totalDisk}`,
 		`WORKERS ${opts.workers ?? 0}`,
@@ -920,6 +926,7 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 	beforeEach(() => {
 		clearHostMetricsCache();
 		clearDispatchPoolCache();
+		clearRemotePeerHealthCache();
 	});
 	afterEach(() => {
 		while (homes.length > 0) homes.pop()?.remove();
@@ -946,7 +953,13 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 				sshCalls += 1;
 				const host = cmd[cmd.indexOf("--") + 1];
 				if (host === "node3") return { code: 255, stdout: "", stderr: "Connection refused", timedOut: false };
-				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, totalMemGiB: 24, workers: 2 }), timedOut: false };
+				// Full probe (LAVG): a legacy LOAD-only answer leaves load1 null, so the rail would show
+				// "리소스 데이터 없음" instead of the metrics body asserted below (r57 F6).
+				return {
+					code: 0,
+					stdout: probeStdout({ freeMemGiB: 20, totalMemGiB: 24, workers: 2, lavg: [1.6, 0.9, 0.4] }),
+					timedOut: false,
+				};
 			}
 			return { code: 0, stdout: "", timedOut: false };
 		};
@@ -1034,6 +1047,163 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		);
 		expect(errInbox).toContain('aria-label="워커 풀"');
 		expect(errInbox).toContain("probe failed");
+	});
+
+	test("dashboard pool counts in-flight simple runs through the shared probe cache, surviving a re-probe", async () => {
+		let now = NOW;
+		const cache = createRemoteProbeCache();
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh")
+				return {
+					code: 0,
+					stdout: probeStdout({ freeMemGiB: 20, workers: 1, lavg: [1.6, 0.9, 0.4] }),
+					timedOut: false,
+				};
+			return { code: 0, stdout: "", timedOut: false };
+		};
+		const config: { dispatchPool: DispatchPoolConfig; dispatchHosts: Record<string, DispatchHostConfig> } = {
+			dispatchPool: { defaultAuto: true, localPenalty: 20, probeTtlMs: 20_000 },
+			dispatchHosts: {
+				node2: { ssh: "node2", runtime: "ssh-omp", pool: { enabled: true, maxWorkers: 3 } },
+			},
+		};
+		const node2Of = (section: Awaited<ReturnType<typeof readDispatchPool>>) =>
+			section.ok ? section.nodes.find((node) => node.host === "node2") : undefined;
+
+		const first = await readDispatchPool(config, run, () => now, "/home/worker", undefined, cache);
+		expect(node2Of(first)?.activeWorkers).toBe(1);
+
+		cache.noteSimpleStarted("node2");
+		cache.noteSimpleStarted("node2");
+		// Past both TTLs the pool re-probes, and the in-flight simple runs are still counted (r57 F2).
+		now += 25_000;
+		const reprobed = await readDispatchPool(config, run, () => now, "/home/worker", undefined, cache);
+		expect(node2Of(reprobed)?.activeWorkers).toBe(3);
+
+		cache.noteSimpleEnded("node2");
+		cache.noteSimpleEnded("node2");
+		now += 25_000;
+		const done = await readDispatchPool(config, run, () => now, "/home/worker", undefined, cache);
+		expect(node2Of(done)?.activeWorkers).toBe(1);
+	});
+
+	test("dispatchPool.probeTtlMs drives the pool section cache (0 re-probes on every read)", async () => {
+		const cache = createRemoteProbeCache();
+		let now = NOW;
+		let sshCalls = 0;
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh") {
+				sshCalls += 1;
+				return {
+					code: 0,
+					stdout: probeStdout({ freeMemGiB: 20, workers: 1, lavg: [1.6, 0.9, 0.4] }),
+					timedOut: false,
+				};
+			}
+			return { code: 0, stdout: "", timedOut: false };
+		};
+		const hosts: Record<string, DispatchHostConfig> = {
+			node2: { ssh: "node2", runtime: "ssh-omp", pool: { enabled: true, maxWorkers: 3 } },
+		};
+		const zero = { dispatchPool: { defaultAuto: true, probeTtlMs: 0 }, dispatchHosts: hosts };
+		await readDispatchPool(zero, run, () => now, "/home/worker", undefined, cache);
+		expect(sshCalls).toBe(1);
+		await readDispatchPool(zero, run, () => now, "/home/worker", undefined, cache);
+		expect(sshCalls).toBe(2);
+
+		// A 300s TTL serves the cache 25s later, past the 20s default (r57 F8).
+		const longTtl = { dispatchPool: { defaultAuto: true, probeTtlMs: 300_000 }, dispatchHosts: hosts };
+		await readDispatchPool(longTtl, run, () => now, "/home/worker", undefined, cache);
+		expect(sshCalls).toBe(3);
+		now += 25_000;
+		await readDispatchPool(longTtl, run, () => now, "/home/worker", undefined, cache);
+		expect(sshCalls).toBe(3);
+	});
+
+	test("a partial remote probe renders '리소스 데이터 없음' instead of zero-filled metrics", async () => {
+		const home = createDashboardHome();
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh")
+				// Legacy LOAD only: load1/load5 stay null, so the node carries no `hm` (r57 F6).
+				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, totalMemGiB: 24, workers: 2 }), timedOut: false };
+			return { code: 0, stdout: "", timedOut: false };
+		};
+		const snap = await buildSnapshot({
+			homeDir: home.dir,
+			repoDir: home.dir,
+			config: {
+				...home.config,
+				dispatchPool: { defaultAuto: true, localPenalty: 20 },
+				dispatchHosts: {
+					node2: { ssh: "node2", runtime: "ssh-omp", pool: { enabled: true, maxWorkers: 3 } },
+				},
+			},
+			timezone: "Asia/Seoul",
+			now: () => NOW,
+			callDaemon: async () => {
+				throw new Error("offline");
+			},
+			run,
+			ompVersion: async () => "omp 19.4.1",
+			hostOps: () => makeFakeHostOps(),
+			usageLimits: true,
+		});
+		expect(snap.dispatchPool?.ok).toBe(true);
+		if (snap.dispatchPool?.ok) {
+			const node2 = snap.dispatchPool.nodes.find((node) => node.host === "node2");
+			expect(node2?.reachable).toBe(true);
+			expect(node2?.hm).toBeUndefined();
+		}
+		const inboxHtml = renderDashboardMain(snap, undefined, NOW, { view: "inbox" });
+		expect(inboxHtml).toContain("리소스 데이터 없음");
+		expect(inboxHtml).not.toContain("가용 0.0 GB");
+		expect(inboxHtml).not.toContain("0.00 / 4코어");
+	});
+
+	test("remote peer probe starts before the daemon answers, overlapping the IPC", async () => {
+		const home = createDashboardHome();
+		let peerProbeCalls = 0;
+		const daemonGate = Promise.withResolvers<unknown>();
+		const peerGate = Promise.withResolvers<RunProcessResult>();
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh") {
+				peerProbeCalls += 1;
+				return peerGate.promise;
+			}
+			return { code: 0, stdout: "", timedOut: false };
+		};
+		const snapPromise = buildSnapshot({
+			homeDir: home.dir,
+			repoDir: home.dir,
+			config: { ...home.config },
+			timezone: "Asia/Seoul",
+			now: () => NOW,
+			callDaemon: () => daemonGate.promise,
+			run,
+			ompVersion: async () => "omp 19.4.1",
+			hostOps: () => makeFakeHostOps(),
+			usageLimits: true,
+			peers: [
+				{
+					name: "peer7",
+					home: "/home/peer7",
+					ssh: "peer7",
+					workspaceDir: "/home/peer7/workspace",
+					timezone: "Asia/Seoul",
+				},
+			],
+		});
+		// The probe starts during the snapshot's first synchronous stretch, while the daemon is still pending (r57 F7).
+		expect(peerProbeCalls).toBe(1);
+		daemonGate.reject(new Error("offline"));
+		peerGate.resolve({ code: 0, stdout: "LOCK 1\nHB -\nDB NOFILE\nSESSIONS 2\n", timedOut: false });
+		const snap = await snapPromise;
+		expect(snap.peerHealth?.ok).toBe(true);
+		if (snap.peerHealth?.ok) {
+			const peer7 = snap.peerHealth.items.find((item) => item.name === "peer7");
+			expect(peer7?.running).toBe(true);
+			expect(peer7?.sessions).toBe(2);
+		}
 	});
 });
 

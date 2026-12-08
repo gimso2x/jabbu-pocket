@@ -568,6 +568,8 @@ describe("boot last-good", () => {
 test("real daemon process: SIGHUP reloads config.json instead of stopping", async () => {
 	const spawned = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"));
 	await spawned.waitLog(/event=daemon_ready/);
+	// sleep-ok: lets run.ts finish the boot-window catch-up check, so this save is applied by SIGHUP
+	await Bun.sleep(500);
 	patchConfig({ recallEnabled: false, idleTimeoutMinutes: 45 });
 	spawned.signal("SIGHUP");
 	const line = await spawned.waitLog(/event=config_reloaded/);
@@ -577,7 +579,30 @@ test("real daemon process: SIGHUP reloads config.json instead of stopping", asyn
 	expect(JSON.parse((await runMain(home.dir, ["status", "--json"])).stdout)).toMatchObject({ daemonRunning: true });
 	spawned.signal("SIGTERM");
 	expect(await spawned.exited).toBe(0);
-});
+}, 20_000);
+
+test("real daemon process: a config change saved during boot is applied once the watcher starts", async () => {
+	const spawned = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), { JABBU_TEST_START_DELAY_MS: "2000" });
+	// `runtime_booted` is logged after `bootConfigText` was read but before the start delay ends, so a save here
+	// lands in the window the watcher never sees (r58 config-reload F1).
+	await spawned.waitLog(/event=runtime_booted/);
+	patchConfig({ recallEnabled: false });
+	const line = await spawned.waitLog(/event=config_reloaded/);
+	expect(line).toContain("trigger=watch");
+	expect(line).toContain("changed=recallEnabled");
+	// The `config_reloaded` line is logged before the reload records last-good: wait for the file.
+	const deadline = Date.now() + 5_000;
+	while (!existsSync(join(home.dir, "config.json.last-good"))) {
+		if (Date.now() > deadline) throw new Error("boot-window reload did not record last-good");
+		// sleep-ok: polls for the last-good write that follows the config_reloaded line, with a deadline
+		await Bun.sleep(25);
+	}
+	expect(readFileSync(join(home.dir, "config.json.last-good"), "utf8")).toBe(
+		readFileSync(join(home.dir, "config.json"), "utf8"),
+	);
+	spawned.signal("SIGTERM");
+	expect(await spawned.exited).toBe(0);
+}, 20_000);
 
 test("AC-9 (T-20261115-03): a reloaded lanes.models.middle reaches the next [TASK] through the running daemon's dispatch tool", async () => {
 	const transport = new WaitingDiscordTransport();

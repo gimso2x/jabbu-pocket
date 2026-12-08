@@ -145,6 +145,71 @@ describe("scanModifiedSince unit", () => {
 		batch.add("b.txt");
 		expect(batch.take()).toBe("b.txt");
 	});
+
+	test("ChangeBatch strips .. segments and a capped scan with no paths is ready with the note alone", () => {
+		const batch = new ChangeBatch({ debounceMs: 1000, monoNow: () => 0 });
+		batch.add("../outside.txt");
+		batch.add("sub/../../evil.txt");
+		batch.add("ok.txt");
+		expect(batch.take()).toBe("outside.txt\nsub/evil.txt\nok.txt");
+		const empty = new ChangeBatch({ debounceMs: 1000, monoNow: () => 0 });
+		expect(empty.ready()).toBe(false);
+		empty.markRestoreCapped();
+		expect(empty.ready()).toBe(true);
+		expect(empty.take()).toBe("… (restore scan capped at 20000 entries)");
+		expect(empty.ready()).toBe(false);
+	});
+
+	test("scan returns nothing when the root itself is a symlink", async () => {
+		const target = join(dir, "outside-root");
+		mkdirSync(target, { recursive: true });
+		writeFileSync(join(target, "evil.txt"), "evil");
+		setMtime(join(target, "evil.txt"), T0 + 1000);
+		const linkRoot = join(proj, "linkroot");
+		symlinkSync(target, linkRoot);
+		const res = await scanModifiedSince(linkRoot, T0, []);
+		expect(res).toEqual({ paths: [], capped: false });
+	});
+
+	test("scan skips a directory swapped to a symlink mid-scan and never returns outside paths", async () => {
+		const big = join(proj, "big");
+		mkdirSync(big, { recursive: true });
+		const outside = join(dir, "outside");
+		mkdirSync(outside, { recursive: true });
+		writeFileSync(join(outside, "evil.txt"), "evil");
+		setMtime(join(outside, "evil.txt"), T0 + 1000);
+		const victims: string[] = [];
+		for (let i = 0; i < 2000; i++) {
+			const v = join(big, `victim${i}`);
+			mkdirSync(v, { recursive: true });
+			const old = join(v, "old.txt");
+			writeFileSync(old, "old");
+			setMtime(old, T0 - 1000);
+			setMtime(v, T0 - 1000);
+			victims.push(v);
+		}
+		setMtime(big, T0 - 1000);
+		writeFileSync(join(proj, "good.txt"), "good");
+		setMtime(join(proj, "good.txt"), T0 + 1000);
+		// Swap every victim to a symlink to the outside tree while the scan is still walking `big` (the
+		// scan yields per lstat, so a timer fires mid-loop): victims already pushed are re-validated on pop.
+		// A pure microtask yield would run entirely before the scan's first I/O completes and prove nothing.
+		const swap = (async () => {
+			// sleep-ok: the swap must land while the scan is walking `big`, not before it starts
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			for (const v of victims) {
+				rmSync(v, { recursive: true, force: true });
+				symlinkSync(outside, v);
+			}
+		})();
+		const res = await scanModifiedSince(proj, T0, []);
+		await swap;
+		expect(res.capped).toBe(false);
+		// The swap rewrites `big`'s entries, so `big` itself is genuinely modified when the swap lands before the
+		// scan lstats it (a loaded runner); nothing under it, and nothing outside the root, may ever be returned.
+		expect(res.paths.filter((p) => p !== "big")).toEqual(["good.txt"]);
+		expect(res.paths.some((p) => p.startsWith("big/") || p.includes("..") || p.includes("evil"))).toBe(false);
+	});
 });
 
 describe("WatchSet restart mtime restore (AC-3)", () => {
@@ -217,6 +282,45 @@ describe("WatchSet restart mtime restore (AC-3)", () => {
 		expect(store.monitors.listEvents({ monitorId: row.id })[0]?.payload).toBe("after-fail.txt");
 		sched.stop();
 	});
+
+	test("capped restore with no matches fires the cap note alone and rescans after a watch failure", async () => {
+		// Push the fake clock past real file mtimes so no file matches: cursorAt is the creation wall time.
+		clock.advance(200 * 24 * 3_600_000);
+		const row = store.monitors.addMonitor({
+			name: "fs-capped-empty",
+			trigger: { kind: "fswatch", root: proj, debounceMs: 5000 },
+			instruction: "감시",
+			overlap: "queue",
+			enabled: true,
+			deliver: "verbatim",
+		});
+		for (let i = 0; i < WATCH_RESTORE_MAX_ENTRIES + 1; i++) writeFileSync(join(proj, `f${i}.txt`), "x");
+
+		const sched = makeScheduler();
+		await sched.tick();
+		await sched.idle();
+		clock.advance(5000);
+		await sched.tick();
+		await sched.idle();
+		const first = store.monitors.listEvents({ monitorId: row.id });
+		expect(first).toHaveLength(1);
+		expect(first[0]?.payload).toBe("… (restore scan capped at 20000 entries)");
+
+		// A watch failure restarts the watch; the capped scan runs again because `restored` was left unset.
+		watches[0]?.onError(new Error("boom"));
+		clock.advance(WATCH_RETRY_MS + 1000);
+		await sched.tick();
+		await sched.idle();
+		clock.advance(5000);
+		await sched.tick();
+		await sched.idle();
+		const second = store.monitors.listEvents({ monitorId: row.id });
+		expect(second).toHaveLength(2);
+		expect(second[1]?.payload).toBe("… (restore scan capped at 20000 entries)");
+		sched.stop();
+		// 20001 files: remove them here, under this test's bound, so the shared afterEach stays light.
+		rmSync(proj, { recursive: true, force: true });
+	}, 30_000);
 
 	test("exports WATCH_RESTORE_MAX_ENTRIES as 20000", () => {
 		expect(WATCH_RESTORE_MAX_ENTRIES).toBe(20_000);

@@ -497,10 +497,11 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		if (!snapshot || !snapshot.flows || !snapshot.flows.ok) return undefined;
 		return snapshot.flows.items.find((chain) => chain.tasks.some((step) => step.taskId === id));
 	}
-	/** The bar's Discord link follows the open conversation, flow step, or TASK, on every tab. */
+	/** The bar's Discord link follows the open conversation, flow step, TASK, or card's TASK, on every tab. */
 	function syncReplyLink() {
 		const thread = threadOpen() ? threadOf(open.id) : undefined;
-		const chain = !thread && open && (open.kind === "task" || (open.kind === "item" && ui.view === "flow")) ? chainOf(open.id) : undefined;
+		const flowOpen = open && (open.kind === "task" || open.kind === "card" || (open.kind === "item" && ui.view === "flow"));
+		const chain = !thread && flowOpen ? chainOf(open.kind === "card" ? cardOf(open.id)?.taskId : open.id) : undefined;
 		const link = document.getElementById("detail-discord");
 		if (!link) return;
 		const href = thread && snapshot ? discordThreadHref(snapshot.discordGuild, thread.originKey, thread.threadRef) : chain ? chain.discordHref : "";
@@ -519,7 +520,8 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		const raw = open && titleEl ? (titleEl.textContent || "").trim() : "";
 		const thread = threadOpen() ? threadOf(open.id) : undefined;
 		const bot = thread ? thread.install || (snapshot && snapshot.botName) || "" : "";
-		const text = thread && raw ? (bot ? bot + " · " : "") + raw + " · " + thread.latest.state : raw;
+		const stateWord = thread ? (TURN_STATE_LABELS[thread.latest.state] ?? thread.latest.state) : "";
+		const text = thread && raw ? (bot ? bot + " · " : "") + raw + " · " + stateWord : raw;
 		const tabbed = !!open && (open.kind === "card" || threadOpen() || jobOpen());
 		barTitle.textContent = text;
 		barTitle.hidden = !tabbed || tab === "head" || text === "";
@@ -585,7 +587,8 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		if (before) query.set("before", before);
 		const path = thread ? "api/thread/conversation" : "api/pane/" + kind;
 		const response = await fetchTimeout(path + "?" + query.toString(), { cache: "no-store" }, 8000);
-		if (!response.ok) throw new Error("HTTP " + response.status);
+		if (!response.ok)
+			throw new Error("HTTP " + response.status, { cause: (await response.json().catch(() => null))?.error });
 		return response.json();
 	}
 	/** A failed read shows one fixed Korean line; the raw failure goes to the console, never the screen. */
@@ -623,7 +626,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 			else if (mode === "first" || nearEnd) detail.scrollTop = detail.scrollHeight;
 		} catch (error) {
 			if (mine !== generation) return;
-			const failed = failedLine(error, "대화를 읽지 못했어요. 다시 시도해 주세요");
+			const failed = failedLine(error, error?.cause === "remote_session" ? "원격 레인의 세션 파일을 찾지 못했어요" : "대화를 읽지 못했어요. 다시 시도해 주세요");
 			if (mode === "first") note(conv, failed);
 			else if (mode === "older") {
 				// The read turns stay: only the button is re-enabled for a retry, and the failure is a toast.

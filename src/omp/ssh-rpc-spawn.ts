@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { profileExportLines, remoteShellQuote } from "../core/remote-shell";
 import type { Logger } from "../log";
+import { OmpDriverError } from "./driver";
 import { type RpcChild, type RpcSpawnOptions, spawnProcessGroup } from "./rpc-child";
 
 /**
@@ -48,8 +49,15 @@ export const sanitizeUnitPart = (value: string): string =>
 		.replace(/-+/g, "-")
 		.slice(0, 64);
 
-/** `jabbu-lane-<sanitized>` 형태의 단위 이름. */
-export const laneUnitName = (raw: string): string => `jabbu-lane-${sanitizeUnitPart(raw)}`;
+/**
+ * `jabbu-lane-<sanitized>-<hash8>` 형태의 단위 이름. 해시는 레인 식별자(seed)에서 뽑아 sanitize·절단 뒤에도 서로
+ * 다른 레인이 다른 단위를 갖는다. 이름 부분은 접미사(`-<hash8>`, 9자) 자리를 남기고 먼저 자른다.
+ */
+export const laneUnitName = (raw: string, seed: string = raw): string => {
+	const hash = createHash("sha256").update(seed).digest("hex").slice(0, 8);
+	const name = sanitizeUnitPart(raw).slice(0, 55).replace(/-+$/, "") || "lane";
+	return `jabbu-lane-${name}-${hash}`;
+};
 
 /** systemd 격리 설정: 단위 이름과 메모리 상한. */
 export interface SystemdIsolation {
@@ -215,10 +223,37 @@ export function sshStopUnitArgv(sshTarget: string, unit: string): string[] {
 	return sshArgv(sshTarget, `systemctl --user stop ${remoteShellQuote(unit)}`);
 }
 
+/**
+ * One `ssh <target> <ompBin> --version` before the spawn: a missing or broken remote omp fails fast with a named
+ * error instead of burning the 30s ready timeout on a child that can never become ready. The ssh `ConnectTimeout`
+ * bounds the probe; the exit code is the verdict (a missing `omp` exits 127, a broken one non-zero).
+ */
+export async function probeRemoteOmpRuntime(
+	sshTarget: string,
+	ompBin?: string,
+	spawn: (argv: string[]) => { exited: Promise<number | null> } = (argv) =>
+		Bun.spawn(argv, { stdio: ["ignore", "ignore", "ignore"] }),
+): Promise<void> {
+	let code: number | null;
+	try {
+		code = await spawn(sshArgv(sshTarget, `${remoteShellQuote(ompBin ?? "omp")} --version`)).exited;
+	} catch (error) {
+		throw new OmpDriverError(
+			"omp_executable_missing",
+			`remote omp check failed on ${sshTarget}: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+	if (code !== 0)
+		throw new OmpDriverError(
+			"omp_executable_missing",
+			`remote omp not runnable on ${sshTarget}: \`${ompBin ?? "omp"} --version\` exited ${code ?? "killed"}`,
+		);
+}
+
 /** A remote unit stop that runs past this is killed instead of hanging `driver.stop()` forever (a healthy `systemctl stop` takes seconds; a stuck one never returns). */
 const STOP_UNIT_TIMEOUT_MS = 30_000;
 
-/** Stops a remote unit over ssh; failures stay silent (the unit may already be gone). A stop past the timeout is killed, so the wait always ends. */
+/** Stops a remote unit over ssh; a non-zero exit rejects so the failure is observable (the unit may already be gone, but a failed stop must not look like a success). A stop past the timeout is killed, so the wait always ends. */
 async function stopSystemdUnit(
 	sshTarget: string,
 	unit: string,
@@ -228,16 +263,15 @@ async function stopSystemdUnit(
 	const child = spawn(sshStopUnitArgv(sshTarget, unit));
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		const finished = await Promise.race([
-			child.exited.then(
-				() => true,
-				() => true,
-			),
-			new Promise<boolean>((resolve) => {
-				timer = setTimeout(() => resolve(false), timeoutMs);
+		const code = await Promise.race([
+			child.exited,
+			new Promise<number>((resolve) => {
+				timer = setTimeout(() => resolve(-1), timeoutMs);
 			}),
 		]);
-		if (!finished) child.kill();
+		if (code === -1) child.kill();
+		else if (code !== 0)
+			throw new Error(`systemctl --user stop ${unit} failed (ssh exit ${typeof code === "number" ? code : "killed"})`);
 	} finally {
 		if (timer !== undefined) clearTimeout(timer);
 	}

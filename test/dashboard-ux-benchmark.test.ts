@@ -525,7 +525,7 @@ describe("P2 dashboard trace, diff, system & cost improvements", () => {
 		expect(html).toContain('<details class="diff-file" id="diff-f-1">');
 	});
 
-	test("P2 system & cost: summary strip, compact-ok on issue, per-day top drilldown & avg baseline", () => {
+	test("P2 system & cost: summary strip, compact-ok on issue, per-day top drilldown & avg baseline", async () => {
 		const sDir = join(tempDir, "sessions", encodeURIComponent("discord/ch/1/t/2"), "e1");
 		mkdirSync(sDir, { recursive: true });
 		const msg = (at: number, total: number) =>
@@ -538,7 +538,7 @@ describe("P2 dashboard trace, diff, system & cost improvements", () => {
 			join(sDir, "s.jsonl"),
 			`${JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "비용 작업" }] } })}\n${msg(NOW - DAY, 4)}${msg(NOW, 3)}`,
 		);
-		const { info } = updateCostLedger(tempDir, NOW, "Asia/Seoul");
+		const { info } = await updateCostLedger(tempDir, NOW, "Asia/Seoul");
 		expect(info.dayTop?.["11-25"]?.[0]).toMatchObject({ title: "비용 작업", kind: "대화", cost: 4 });
 		expect(info.dayTop?.["11-26"]?.[0]).toMatchObject({ title: "비용 작업", kind: "대화", cost: 3 });
 

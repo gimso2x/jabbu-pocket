@@ -58,7 +58,8 @@ import type { DiscordAdapterOptions } from "./adapter-options";
 
 export type { DiscordAdapterOptions } from "./adapter-options";
 
-import { DiscordBackfill, snowflakeTime } from "./backfill";
+import { type BackfillCursors, DiscordBackfill, snowflakeTime } from "./backfill";
+import { seedBackfillTarget } from "./backfill-targets";
 import { type Destination, type DiscordChannel, isThreadChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { ChatThreadStatus } from "./chat-thread-status";
 import { isLedgerKnownThread, throwIfThreadDeleted } from "./deleted-thread";
@@ -146,6 +147,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #gate: RetryAfterGate;
 	readonly #pump: DeliveryPump;
 	readonly #recovery: DiscordBackfill | undefined;
+	readonly #backfillCursors: BackfillCursors | undefined;
 	/** Recovered server roots that opened their thread until their scan notice picks one; `#seenInteractions` deduplicates replayed interactions. */
 	readonly #seenInteractions = new Set<string>();
 	readonly #threadNoticeSent = new Set<string>();
@@ -276,6 +278,7 @@ export class DiscordAdapter implements ChannelAdapter {
 						},
 						notify: (target) => this.#recoveryNotice(target),
 					});
+		this.#backfillCursors = recovery?.cursors;
 	}
 
 	get botUserId(): string | undefined {
@@ -608,6 +611,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		editedAt?: string,
 		fromBackfill = false,
 	): Promise<IngestOutcome> {
+		if (!fromBackfill) seedBackfillTarget(this.#backfillCursors, this.#clock.now(), event.channel_id);
 		if (!READ_TYPES.has(event.type)) return this.#drop(event, "subtype");
 		const botUserId = await this.#ready;
 		if (botUserId === undefined) return "dropped";
@@ -640,12 +644,9 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (place.conversationId === this.#logChannel) return this.#drop(event, "log_channel");
 			({ conversationId, threadId } = place);
 		}
-		// One thread's intake runs in arrival order: an edit must not overtake the original it fixes, and a
-		// reply must not record before the root that opened its thread (other threads run beside). A DM has no
-		// thread, so its messages share the conversation's top-level key: a file-carrying message whose download
-		// is slow must not be overtaken by the plain message after it.
-		// A thread reply waits out its root's placement first: the root resumes from its own placement (and
-		// takes its intake slot) before a waiter on that placement chain does, so the reply queues behind it.
+		// One thread's intake runs in arrival order: an edit must not overtake the original, a reply must not record before
+		// its root (other threads run beside). A DM shares the conversation's top-level key, so a slow download is not
+		// overtaken by the plain message after it. A thread reply first waits out its root's placement, so it queues behind the root.
 		if (threadId !== undefined) await this.#chains.get(`place:${conversationId}`);
 		const intakeKey = threadRefOf(conversationId, dm ? TOP_LEVEL_TS : (threadId ?? event.id));
 		return this.#chain(this.#chains, intakeKey, () =>

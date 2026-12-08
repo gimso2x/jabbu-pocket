@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { chargeSessionWindow } from "../src/core/mailbox-ledger";
 import type { MailboxDeps } from "../src/core/mailbox-types";
 import { readSessionEntriesSince } from "../src/core/tool-free-recovery";
+import { type ProcessRunner, realProcessRunner } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import type { OmpSessionDriver, OmpState } from "../src/omp/driver";
 import { redact } from "../src/redact";
@@ -150,5 +151,108 @@ describe("readSessionEntriesSince", () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("chargeSessionWindow with a remote lane (r63 remote-primitives F6)", () => {
+	/** The fake ssh: the stdin program runs with the local `python3 -`, ignoring the ssh target. */
+	const fakeSsh: ProcessRunner = async (_cmd, opts) =>
+		realProcessRunner(["python3", "-"], { stdin: opts.stdin, stdoutCap: opts.stdoutCap, timeoutMs: 30_000 });
+
+	let dir: string;
+	let remoteRoot: string;
+	let clock: FakeClock;
+	let store: Store;
+	let deps: MailboxDeps;
+	let charged: Array<{ cost: number; calls: number }>;
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "jabbu-ledger-remote-"));
+		remoteRoot = join(dir, "remote");
+		clock = new FakeClock(Date.UTC(2026, 10, 10, 12, 0, 0));
+		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
+		deps = {
+			originKey: ORIGIN,
+			store,
+			clock,
+			timezone: "Asia/Seoul",
+			log: createLogger({ sink: () => {}, clock, redact }),
+			remoteSessionTarget: () => ({ sshTarget: "node2", sessionDir: remoteRoot, run: fakeSsh }),
+		} as unknown as MailboxDeps;
+		charged = [];
+		const realAdd = store.addDailyUsage.bind(store);
+		store.addDailyUsage = (input) => {
+			charged.push({ cost: input.cost, calls: input.calls });
+			realAdd(input);
+		};
+	});
+
+	afterEach(() => {
+		store.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const stubDriver = (state: () => Promise<OmpState>): OmpSessionDriver => ({ state }) as unknown as OmpSessionDriver;
+
+	test("the host window sum is charged and the cursor is deleted, never advanced to the host file", async () => {
+		const from = clock.now();
+		const file = join(remoteRoot, "session.jsonl");
+		writeJsonl(file, [
+			{ type: "session", version: 3, id: "s1", timestamp: ts(from) },
+			mainCall("e1", from + 1_000, 0.4),
+			mainCall("e2", from + 2_000, 0.6),
+		]);
+		writeJsonl(join(remoteRoot, "session", "sub.jsonl"), [subCall(from + 1_500, 0.05)]);
+		clock.advance(60_000);
+		const driver = stubDriver(() =>
+			Promise.resolve({
+				sessionId: "s1",
+				sessionFile: file,
+				idle: true,
+				settled: true,
+				queuedMessageCount: 0,
+				messageCount: 3,
+			}),
+		);
+		await chargeSessionWindow(deps, { driver, opRef: "op-remote", fallbackAfterEntryId: null, from });
+		expect(charged).toEqual([{ cost: 1.05, calls: 3 }]);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+		expect(store.dailyCost(localDay(clock.now(), "Asia/Seoul"), ORIGIN)).toBeCloseTo(1.05, 6);
+	});
+
+	test("a host failure falls back to the live total and deletes the cursor", async () => {
+		const from = clock.now();
+		const file = join(remoteRoot, "session.jsonl");
+		writeJsonl(file, [mainCall("e1", from + 1_000, 0.4)]);
+		clock.advance(60_000);
+		const failingDeps = {
+			...deps,
+			remoteSessionTarget: () => ({
+				sshTarget: "node2",
+				sessionDir: remoteRoot,
+				run: (async () => {
+					throw new Error("ssh: connect to host node2: no route");
+				}) as ProcessRunner,
+			}),
+		} as unknown as MailboxDeps;
+		const driver = stubDriver(() =>
+			Promise.resolve({
+				sessionId: "s1",
+				sessionFile: file,
+				idle: true,
+				settled: true,
+				queuedMessageCount: 0,
+				messageCount: 1,
+			}),
+		);
+		await chargeSessionWindow(failingDeps, {
+			driver,
+			opRef: "op-remote-fail",
+			fallbackAfterEntryId: null,
+			from,
+			fallbackCost: 2,
+		});
+		expect(charged).toEqual([{ cost: 2, calls: 1 }]);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
 	});
 });
