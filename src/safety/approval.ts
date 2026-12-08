@@ -69,12 +69,17 @@ const DETAIL_SECTIONS: Array<{ key: keyof ApprovalDetail; label: string }> = [
 	{ key: "rollback", label: "되돌릴 수 없는 이유" },
 ];
 
-/** The filled sections, each redacted and cut to `FIELD_LIMIT`: the exact text the card shows and the ledger keeps. */
+const REVERSIBLE_ONLY =
+	/(?:되돌리기\s*가능|되돌릴\s*수\s*있|복구\s*가능|복구할\s*수\s*있|원복\s*가능|\b(?:reversible|can\s+be\s+(?:reverted|undone|rolled\s+back))\b)/i;
+const IRREVERSIBLE_CUE =
+	/(?:불가|없음|없습니다|없다|못\s*함|못함|어려움|어렵|안\s*됨|안됨|영구|되돌릴\s*수\s*없|복구할\s*수\s*없|\b(?:irreversible|cannot|can't|permanent|impossible|not\s+reversible)\b)/i;
+/** The filled sections, redacted and cut to `FIELD_LIMIT`; drops reversible-only `rollback` hints so cards never contradict the label. */
 function shownDetail(detail: ApprovalDetail | undefined): ApprovalDetail {
 	const shown: ApprovalDetail = {};
 	for (const { key } of DETAIL_SECTIONS) {
 		const value = detail?.[key];
 		if (value === undefined || value.trim() === "") continue;
+		if (key === "rollback" && REVERSIBLE_ONLY.test(value) && !IRREVERSIBLE_CUE.test(value)) continue;
 		shown[key] = cutCodePointSafe(redact(value), FIELD_LIMIT);
 	}
 	return shown;
@@ -84,10 +89,7 @@ function shownDetail(detail: ApprovalDetail | undefined): ApprovalDetail {
 const GITHUB_PUBLISH =
 	/\bgh\s+(?:(?:(?:issue|pr)\s+(?:create|comment|edit|close|reopen|review|merge)|release\s+(?:create|edit|upload)|gist\s+create|repo\s+(?:create|edit|rename))\b|api\b[^\n]*?(?:(?:-X|--method)[\s=]*(?:POST|PATCH|PUT|DELETE)\b|(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?:[\s=]|$)|(?:^|\s)graphql(?:\s|$)))/i;
 
-/**
- * The detail with `external` filled in when the caller left it empty but the action (or summary) publishes to GitHub,
- * so a public post never reaches the owner looking like an ordinary local approval.
- */
+/** Fill `external` when empty but the action/summary publishes to GitHub so public posts never look like local approvals. */
 function withExposure(summary: string, detail: ApprovalDetail | undefined): ApprovalDetail | undefined {
 	if (detail?.external !== undefined && detail.external.trim() !== "") return detail;
 	const hit = GITHUB_PUBLISH.exec(`${detail?.action ?? ""}\n${summary}`);
@@ -95,10 +97,7 @@ function withExposure(summary: string, detail: ApprovalDetail | undefined): Appr
 	return { ...detail, external: `GitHub에 게시합니다. 공개 저장소면 누구나 봅니다(감지: ${hit[0]})` };
 }
 
-/**
- * The card text: header (with the owner mention when the card is escalated, so it notifies) + the already-redacted,
- * already-cut summary, an optional `요청 위치` line, then one `• 라벨: 값` line per filled (already shown) section.
- */
+/** Card text: header (with owner mention when escalated), summary, optional `요청 위치`, and one `• 라벨: 값` line per filled section. */
 function renderCard(
 	shownSummary: string,
 	detail: ApprovalDetail,
