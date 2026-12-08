@@ -1436,6 +1436,76 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		});
 	});
 
+	describe("a /new read late acts only on what was sent before it", () => {
+		const sentAt = (times: Array<[{ platformMessageId: string }, number]>) => {
+			sentTimes = new Map(times.map(([row, at]) => [row.platformMessageId, at]));
+			router = buildRouter();
+		};
+		const epochOf = () => store.getOrigin(ORIGIN)?.epoch;
+
+		test("a turn started by a message sent after the /new keeps running, the /new row is consumed", async () => {
+			driverOptions = { holdTurns: true };
+			const job = msg("job");
+			const command = msg("/new-jabbu");
+			sentAt([
+				[command, 100],
+				[job, 200],
+			]);
+			const mailbox = router.mailbox(ORIGIN);
+			await router.route(job);
+			const driver = drivers[0] as SteerFailingDriver;
+			const epoch = epochOf();
+			await router.route(command);
+			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
+			expect(epochOf()).toBe(epoch);
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("dispatched");
+			expect(store.getInbound(command.platformMessageId)?.state).toBe("discarded");
+			expect(bodies()).toEqual([[`new:${command.platformMessageId}`, expect.stringContaining("그대로 둡니다")]]);
+			await untilFinal(mailbox, driver, () => driver.release());
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("answered");
+		});
+
+		test("a /new sent after the turn still cuts it and opens a new epoch", async () => {
+			driverOptions = { holdTurns: true };
+			const job = msg("job");
+			const command = msg("/new-jabbu");
+			sentAt([
+				[job, 100],
+				[command, 200],
+			]);
+			await router.route(job);
+			const driver = drivers[0] as SteerFailingDriver;
+			const epoch = epochOf() ?? 0;
+			await router.route(command);
+			expect(driver.calls.some((c) => c.startsWith("abort"))).toBe(true);
+			expect(epochOf()).toBe(epoch + 1);
+		});
+
+		test("a row sent after the /new keeps waiting and runs in the new epoch; earlier waiting rows are dropped", async () => {
+			driverOptions = { holdTurns: true };
+			failLeafIds = 2;
+			const first = msg("first");
+			const early = msg("!followup early");
+			const late = msg("!followup late");
+			const command = msg("/new-jabbu");
+			sentAt([
+				[first, 10],
+				[early, 20],
+				[command, 100],
+				[late, 150],
+			]);
+			await router.route(first);
+			await router.route(early);
+			await router.route(late);
+			const epoch = epochOf() ?? 0;
+			await router.route(command);
+			expect(epochOf()).toBe(epoch + 1);
+			expect(store.getInbound(early.platformMessageId)?.state).toBe("discarded");
+			expect(store.getInbound(command.platformMessageId)?.state).toBe("discarded");
+			expect(store.getInbound(late.platformMessageId)?.state).not.toBe("discarded");
+		});
+	});
+
 	test("an abort that throws: the child is stopped without another state() call, the answer stays, the next message reopens the same session", async () => {
 		driverOptions = { holdTurns: true, sessionFile: join(dir, "gone", "session.jsonl") };
 		const mailbox = router.mailbox(ORIGIN);

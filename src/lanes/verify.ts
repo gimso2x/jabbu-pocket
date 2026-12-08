@@ -188,8 +188,8 @@ export async function verifyClaim(
 			`uncommitted changes in ${top} (${files.length} path${files.length === 1 ? "" : "s"}): ${shown}${files.length > 10 ? "; ..." : ""}`,
 		);
 	}
-
-	const hidden = await hiddenChanges(git, top);
+	const hidden = await hiddenChanges(git, top, paths.diskStat);
+	if ("unavailable" in hidden) throw new VerifyUnavailableError(hidden.unavailable);
 	if ("failed" in hidden) reasons.push(hidden.failed);
 	else if (hidden.length > 0) {
 		reasons.push(
