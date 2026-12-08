@@ -14,6 +14,7 @@ import {
 	createSshRpcSpawn,
 	laneUnitName,
 	overlaySha256,
+	readOverlayUpload,
 	remoteOverlayPath,
 	remotePathArg,
 	type SshRpcSpawnInput,
@@ -180,6 +181,15 @@ test("overlayUpload seam decides the substitution; without it the local path sta
 		["/usr/local/bin/omp", "--config", local],
 	);
 	expect(withoutUpload).toContain(`'--config' '${local}'`);
+});
+
+test("an unreadable overlay file fails the remote script instead of falling back to the local path (r64 r-lists F3)", () => {
+	const dir = tempDir("jabbu-ssh-overlay-unreadable-");
+	const missing = join(dir, "gone.yml");
+	expect(() => readOverlayUpload(missing, "/srv/jabbu/lanes/overlays/x.yml")).toThrow("overlay_unreadable");
+	expect(() => buildRemoteScript(BASE_INPUT, ["/usr/local/bin/omp", "--config", missing])).toThrow(
+		"overlay_unreadable",
+	);
 });
 
 test("systemd-run wraps the exec with MemoryHigh/MemoryMax and keeps a plain exec fallback", () => {
