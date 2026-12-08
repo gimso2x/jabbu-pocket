@@ -35,9 +35,9 @@ export function snowflakeTime(id: string): number {
 	return Number((BigInt(id) >> 22n) + DISCORD_EPOCH_MS);
 }
 
-/** When the owner sent the message a row stands for: `<channel>:<snowflake>` (a resumed `cut-` row by its original id, an edited row by its edit time — the edit, not the original post, is what the turn answers; an unparseable edit time stays unknown, never the original snowflake time); handoffs, lanes and web ids are unknown. */
+/** When the owner sent the message a row stands for: `<channel>:<snowflake>` (a resumed `cut-` row by its original id, an edited row by its edit time — the edit, not the original post, is what the turn answers; an unparseable edit time stays unknown, never the original snowflake time; a `#handoff` row by its source message's snowflake — the thread is opened on that message); lanes and web ids are unknown. */
 export function discordSentAt(platformMessageId: string): number | undefined {
-	const [, flake, edit] = /^(?:cut-)?\d+:(\d+)(?:#edit:(.+))?$/.exec(platformMessageId) ?? [];
+	const [, flake, edit] = /^(?:cut-)?\d+:(\d+)(?:#(?:edit:(.+)|handoff))?$/.exec(platformMessageId) ?? [];
 	const at = edit !== undefined ? Date.parse(edit) : flake === undefined ? undefined : snowflakeTime(flake);
 	return at === undefined || Number.isNaN(at) ? undefined : at;
 }

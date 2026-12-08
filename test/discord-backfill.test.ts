@@ -113,9 +113,15 @@ afterEach(() => {
 describe("discordSentAt", () => {
 	test("<channel>:<snowflake> is the snowflake time; every other row id is unknown", () => {
 		expect(discordSentAt(`${DM}:100000000000000001`)).toBe(snowflakeTime("100000000000000001"));
-		for (const id of [`${DM}:100000000000000001#handoff`, "17", "lane:L-20261208-06", "task:T1", `${DM}:abc`]) {
+		for (const id of ["17", "lane:L-20261208-06", "task:T1", `${DM}:abc`]) {
 			expect(discordSentAt(id)).toBeUndefined();
 		}
+	});
+
+	test("r66 F2: a #handoff row reads by its source message's snowflake time", () => {
+		// The thread is opened on that message, so its time is the handoff's time: a handoff handed off after
+		// the stop survives `!stop` like any other post-stop steer.
+		expect(discordSentAt(`${DM}:100000000000000001#handoff`)).toBe(snowflakeTime("100000000000000001"));
 	});
 
 	test("r62 F5: an edited row reads by its edit time, not the original snowflake time", () => {
