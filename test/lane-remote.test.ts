@@ -221,7 +221,10 @@ describe("remote lane 4단계 E2E", () => {
 			if (target === undefined) return new FakeOmpDriver({ sessionDir, holdTurns: true });
 			return new RpcOmpDriver({
 				ompExecutable: "omp",
-				cwd: target.remoteSessionDir,
+				// The ssh child's local cwd is the local session dir, like production bot-driver: the remote
+				// session dir must never be mkdir'd here (r61 #1400 mkdirs cwd; /srv is root-owned in CI, so
+				// EACCES failed the background turn and the test hung at peer.command).
+				cwd: sessionDir,
 				sessionDir: target.remoteSessionDir,
 				env: { OMP_HOST_DRIVER: "jabbu-pocket" },
 				hostTools: [],
