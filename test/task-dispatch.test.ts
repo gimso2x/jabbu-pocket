@@ -1157,6 +1157,22 @@ describe("worker omp arguments (workerOmpArgs, dispatchHosts.<h>.ompArgs)", () =
 		expect(starts(h)).toEqual([[...BASE_START, "--", "--prewalk"]]);
 	});
 
+	test("a multi-line workerOmpArgs value refuses the start before herdr sees it (r64 r-lists F6)", async () => {
+		const h = harness({ workerOmpArgs: ["--append-system-prompt", "OWNER RULES\n두 번째 줄"] });
+		const result = await call(h, { taskSpec: GOOD_SPEC, task: "go" });
+		expect(result).toContain("herdr 시작 실패: 에이전트 인자에 줄바꿈이 있습니다");
+		expect(result).toContain("OWNER RULES");
+		expect(starts(h)).toEqual([]);
+	});
+
+	test("a multi-line host ompArgs value refuses a remote start the same way (r64 r-lists F6)", async () => {
+		const h = harness({ wslOmpArgs: ["--append-system-prompt", "HOST RULES\n두 번째 줄"] });
+		const result = await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
+		expect(result).toContain("herdr 시작 실패: 에이전트 인자에 줄바꿈이 있습니다");
+		expect(result).toContain("HOST RULES");
+		expect(starts(h)).toEqual([]);
+	});
+
 	test("[TASK] resume of a dead local agent restarts it with workerOmpArgs", async () => {
 		const h = harness({ workerOmpArgs: PREWALK });
 		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
