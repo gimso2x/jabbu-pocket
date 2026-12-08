@@ -152,9 +152,26 @@ export function remoteLaneWorktree(input: {
 	};
 }
 
+/** The remote branch tip is not the claim commit: the lane must claim completion again — a re-claim, not a
+ * landing failure, so the caller must not count it in the landing error budget. */
+export class RemoteClaimMismatchError extends Error {
+	readonly fetched: string;
+	readonly claimed: string;
+	constructor(fetched: string, claimed: string) {
+		super(
+			`원격 브랜치 끝(${fetched.slice(0, 12)})이 클레임 커밋(${claimed.slice(0, 12)})이 아닙니다 — 레인이 다시 완료를 주장해야 합니다`,
+		);
+		this.name = "RemoteClaimMismatchError";
+		this.fetched = fetched;
+		this.claimed = claimed;
+	}
+}
+
 /** The remote half of a remote lane's PR landing (`manager-pr-land`): the branch fetched into the local clone's
  * temporary ref (opening runs only — a poll reads GitHub only) and the `PrLandDeps.worktree` of the host worktree.
- * `undefined` when the lane is local. Throws when the host or its mapping is unknown — the landing reports it. */
+ * `undefined` when the lane is local. Throws when the host or its mapping is unknown, when the branch cannot be
+ * fetched (the landing never ran: the caller holds it as waiting, not a landing failure), and
+ * `RemoteClaimMismatchError` when the fetched tip is not the claim commit (the lane must claim again). */
 export async function remoteLaneLandOf(input: {
 	seams:
 		| {
@@ -187,10 +204,7 @@ export async function remoteLaneLandOf(input: {
 			tools: input.prTools,
 			git: input.git,
 		});
-		if (fetched !== input.at.sha)
-			throw new Error(
-				`원격 브랜치 끝(${fetched.slice(0, 12)})이 클레임 커밋(${input.at.sha.slice(0, 12)})이 아닙니다 — 레인이 다시 완료를 주장해야 합니다`,
-			);
+		if (fetched !== input.at.sha) throw new RemoteClaimMismatchError(fetched, input.at.sha);
 	}
 	return {
 		worktree: remoteLaneWorktree({
