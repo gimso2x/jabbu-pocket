@@ -4,17 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger } from "../src/log";
 import { type OmpDialogRequest, OmpDriverError, type OmpExitInfo, type OmpFinal } from "../src/omp/driver";
+import { type RpcChild, type RpcExit, spawnProcessGroup } from "../src/omp/rpc-child";
 import {
 	MAX_RPC_FRAME_BYTES,
 	OmpRpcClient,
 	RPC_CHUNK_PAYLOAD_BYTES,
-	type RpcChild,
 	RpcChunkAssembler,
 	RpcCommandError,
 	type RpcHostTool,
 	RpcProtocolError,
 	readLines,
-	spawnProcessGroup,
 } from "../src/omp/rpc-client";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import { redact } from "../src/redact";
@@ -679,6 +678,54 @@ describe("session commands", () => {
 		expect(failure).toBeInstanceOf(OmpDriverError);
 		expect(failure).toMatchObject({ code: "not_started", message: expect.stringContaining("omp exited (code 9)") });
 	});
+
+	test("onExit carries the signal, the uptime and the last stdout line read", async () => {
+		const peer = new FakeOmpPeer();
+		const client = await startedClient(peer);
+		const exit = Promise.withResolvers<RpcExit>();
+		client.onExit((info) => exit.resolve(info));
+		const read = Promise.withResolvers<void>();
+		client.onFrame(() => read.resolve());
+		peer.push({ type: "agent_end", stopReason: "error", errorMessage: "x" });
+		await within(read.promise, 2_000, "the frame being read");
+		peer.exitSignal = "SIGKILL";
+		peer.exit(null);
+		const info = await within(exit.promise, 2_000, "onExit");
+		expect(info.code).toBeNull();
+		expect(info.signal).toBe("SIGKILL");
+		expect(info.uptimeMs).toBeGreaterThanOrEqual(0);
+		expect(JSON.parse(info.stdoutLast ?? "{}")).toMatchObject({ type: "agent_end", stopReason: "error" });
+	});
+
+	test("a pending request of a child that died silent is rejected with the lifetime, not a blank", async () => {
+		const peer = new FakeOmpPeer();
+		peer.stderrText = "";
+		peer.replies.set("get_state", () => "hold");
+		const client = await startedClient(peer);
+		const pending = client.getState();
+		await peer.command((c) => c.type === "get_state");
+		peer.exit(1);
+		const failure = (await within(
+			pending.catch((error: unknown) => error),
+			2_000,
+			"the rejection",
+		)) as Error;
+		expect(failure.message).toMatch(/omp exited \(code 1\): no stderr, uptime \d+s/);
+		expect(failure.message).not.toMatch(/: $/);
+	});
+
+	test("the driver's exit info carries the signal and uptime", async () => {
+		const peer = new FakeOmpPeer();
+		const driver = await startedDriver(peer);
+		const exit = Promise.withResolvers<OmpExitInfo>();
+		driver.onExit((info) => exit.resolve(info));
+		peer.exitSignal = "SIGKILL";
+		peer.exit(null);
+		const info = await within(exit.promise, 2_000, "driver onExit");
+		expect(info.signal).toBe("SIGKILL");
+		expect(info.uptimeMs).toBeGreaterThanOrEqual(0);
+		expect(info.expected).toBe(false);
+	});
 });
 
 describe("rpc_chunk", () => {
@@ -925,7 +972,7 @@ describe("process group", () => {
 				env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
 			});
 			const exited = Promise.withResolvers<OmpExitInfo["code"]>();
-			client.onExit((code) => exited.resolve(code));
+			client.onExit((exit) => exited.resolve(exit.code));
 			await within(client.start(), 10_000, "start");
 			const pid = client.pid ?? 0;
 			expect(pid).toBeGreaterThan(0);
@@ -1006,14 +1053,15 @@ describe("stderr tail cuts keep whole surrogate pairs", () => {
 		const script = join(dir, "emit.js");
 		writeFileSync(
 			script,
-			'process.stderr.write("A".repeat(999) + "\\uD83D\\uDE00" + "B".repeat(65535), () => process.exit(1));\n',
+			'process.stderr.write("A".repeat(999) + "\\uD83D\\uDE00" + " ".repeat(65535), () => process.exit(1));\n',
 		);
 		const child = spawnProcessGroup([process.execPath, script], { cwd: dir, env: { PATH: "/usr/bin:/bin" } });
 		await child.exited;
 		const tail = child.stderr();
 		expect(tail.length).toBeLessThanOrEqual(64 * 1024);
 		expect(lone(tail)).toBe(false);
-		expect(tail.startsWith("B")).toBe(true);
+		// a leading space: the cut also drops the token run at its edge, which a run of letters would be entirely
+		expect(tail.startsWith(" ")).toBe(true);
 	});
 
 	test("the rolling tail stays pair-aligned as the window evicts across chunk appends", async () => {
@@ -1024,14 +1072,15 @@ describe("stderr tail cuts keep whole surrogate pairs", () => {
 		// evicts that half, leaving the LOW half orphaned at the edge until the guard drops it.
 		writeFileSync(
 			script,
-			'const w = (s, cb) => process.stderr.write(s, cb);\nw("A".repeat(999), () => w("\\uD83D\\uDE00", () => w("B".repeat(65534), () => w("B", () => process.exit(1)))));\n',
+			'const w = (s, cb) => process.stderr.write(s, cb);\nw("A".repeat(999), () => w("\\uD83D\\uDE00", () => w(" ".repeat(65534), () => w(" ", () => process.exit(1)))));\n',
 		);
 		const child = spawnProcessGroup([process.execPath, script], { cwd: dir, env: { PATH: "/usr/bin:/bin" } });
 		await child.exited;
 		const tail = child.stderr();
 		expect(tail.length).toBeLessThanOrEqual(64 * 1024);
 		expect(lone(tail)).toBe(false);
-		expect(tail.startsWith("B")).toBe(true);
+		// a leading space: the cut also drops the token run at its edge, which a run of letters would be entirely
+		expect(tail.startsWith(" ")).toBe(true);
 	});
 
 	test("the exit message's 2000-char cut drops an orphaned low half but keeps an aligned pair", async () => {

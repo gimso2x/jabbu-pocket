@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnProcessGroup } from "../src/omp/rpc-client";
+import { spawnProcessGroup } from "../src/omp/rpc-child";
 import { alive, until } from "./helpers/process-wait";
 
 /** A bounded hop-by-hop wait (one macrotask per hop, no fixed delay) until `ready` holds. */

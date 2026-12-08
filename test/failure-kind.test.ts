@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { classifyFailure, formatResetHint, PROVIDER_LIMIT } from "../src/core/failure-kind";
+import { classifyFailure, exitReason, formatResetHint, PROVIDER_LIMIT } from "../src/core/failure-kind";
 import { ownerFailureTail, toolFreeFailureTail } from "../src/core/failure-notice";
 import { isProviderLimit } from "../src/core/mailbox";
+import { ownerFailureSummary } from "../src/lanes/owner-alerts";
 
 describe("classifyFailure", () => {
 	test("provider_limit: zai 429 with reset timestamp extracts kind, limitScope=quota, and resetAt", () => {
@@ -238,6 +239,37 @@ describe("failure notices", () => {
 			"세션의 도구 호출 기록이 어긋나 이어갈 수 없습니다. `/new-jabbu`로 새 세션을 연 뒤 다시 보내 주세요",
 		);
 		expect(ownerFailureTail("HTTP 403 (reset after 2m)")).toBe("일시적 요청 속도 제한입니다. 2m 뒤 다시 보내 주세요");
+	});
+
+	test("omp_silent_exit: only a no-stderr omp_exited reason classifies as silent; signal deaths and bare codes do not", () => {
+		expect(classifyFailure("omp_exited code=1: no stderr, uptime 42s")).toEqual({ kind: "omp_silent_exit" });
+		expect(classifyFailure("omp_exited code=1: no stderr")).toEqual({ kind: "omp_silent_exit" });
+		expect(classifyFailure("omp_exited code=null by SIGKILL: no stderr, uptime 3s").kind).toBe("unknown");
+		expect(classifyFailure("omp_exited code=1: Error: 429 rate limit").kind).toBe("provider_limit");
+		expect(classifyFailure("omp_exited code=1").kind).toBe("unknown");
+	});
+
+	test("exitReason: empty stderr reads as no stderr with uptime, real stderr is trimmed", () => {
+		for (const stderr of ["", "  \n "]) {
+			const reason = exitReason("omp_exited code=1", { stderr, uptimeMs: 42_000 });
+			expect(reason).toBe("omp_exited code=1: no stderr, uptime 42s");
+			expect(reason.endsWith(": ")).toBe(false);
+		}
+		expect(exitReason("omp_exited code=1", { stderr: "", signal: "SIGTERM", uptimeMs: 42_000 })).toBe(
+			"omp_exited code=1 by SIGTERM: no stderr, uptime 42s",
+		);
+		expect(exitReason("omp_exited code=1", { stderr: "  boom \n" })).toBe("omp_exited code=1: boom");
+		expect(exitReason("omp_exited code=1", { stderr: "" })).not.toContain("uptime");
+	});
+
+	test("omp_silent_exit owner texts are dedicated, non-empty and do not echo the raw reason", () => {
+		const reason = "omp_exited code=1: no stderr, uptime 4s";
+		const tail = ownerFailureTail(reason);
+		expect(tail).not.toBe("");
+		expect(tail).not.toBe(ownerFailureTail("something unrecognized"));
+		const summary = ownerFailureSummary(reason);
+		expect(summary).not.toBe("");
+		expect(summary).not.toBe(reason);
 	});
 
 	test("toolFreeFailureTail gives actionable guidance across all failure kinds", () => {
