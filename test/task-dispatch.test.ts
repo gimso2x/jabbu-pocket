@@ -1594,6 +1594,20 @@ describe("agy worker trial (taskSpec worker: agy, config workerAgy)", () => {
 		expect(firstPrompts(h)[0]?.startsWith("# jabbu 워커 안내")).toBe(true);
 	});
 
+	test("the recorded start prompt is the bare prompt, not floors + prompt (r63 fresh-owner-code F3)", async () => {
+		const h = harness({ workerOmpArgs: ["--prewalk"] });
+		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
+		expect(h.prompts).toHaveLength(1);
+		expect(h.prompts[0]).toMatchObject({ host: null, kind: "start" });
+		// The dashboard's 마지막 지시 previews the first 120 chars: with floors + prompt recorded, every herdr
+		// start showed the same floors boilerplate instead of the actual instruction.
+		expect(h.prompts[0]?.text).not.toContain("# jabbu 워커 안내");
+		expect(h.prompts[0]?.text).toContain("너는 T-20261026-01 담당이다");
+		expect(h.prompts[0]?.text).toEndWith("go");
+		// The agent itself still gets floors + prompt.
+		expect(firstPrompts(h)[0]?.startsWith("# jabbu 워커 안내")).toBe(true);
+	});
+
 	test("AC-4: the agy first prompt opens with the worker floors and has no conversation-only line", async () => {
 		const h = harness({ agy: AGY });
 		await call(h, { taskSpec: L1, task: "go" });
