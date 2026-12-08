@@ -237,6 +237,17 @@ describe("collectBrief", () => {
 		rmSync(join(home, "jabbu.db"));
 		expect(brief().sections.every((s) => s.id === "gates")).toBe(true);
 	});
+
+	test("future-dated lane, task and approval outcomes are outside the brief window", () => {
+		const future = now + HOUR;
+		seedLane("future", [{ at: future, event: "landed" }]);
+		seedTask("T-20261202-01", "done", future);
+		seedApproval("future", "approved", future);
+		const report = brief();
+		expect(section(report, "lanes")).toBeUndefined();
+		expect(section(report, "tasks")).toBeUndefined();
+		expect(section(report, "approvals")).toBeUndefined();
+	});
 });
 
 describe("evaluation report section", () => {
@@ -287,6 +298,13 @@ describe("evaluation report section", () => {
 		writeFileSync(join(home, "evals", "reports", "20261201T235900Z.json"), "{not json");
 		const items = section(brief(), "eval")?.items ?? [];
 		expect(items.map((i) => i.text)).toEqual(["greet: 통과 5/5 (통과율 100%, 기준 80%)"]);
+	});
+
+	test("a future-dated newest report is ignored in favor of an in-window report", () => {
+		writeReport("20261201T230000Z.json", now - HOUR, [scenario("recent", true)]);
+		writeReport("20261202T010000Z.json", now + HOUR, [scenario("future", true)]);
+		const items = section(brief(), "eval")?.items ?? [];
+		expect(items.map((i) => i.text)).toEqual(["recent: 통과 5/5 (통과율 100%, 기준 80%)"]);
 	});
 
 	test("no directory, a report older than the window and an unreadable report all skip the section silently", () => {
