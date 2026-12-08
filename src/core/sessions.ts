@@ -19,7 +19,8 @@ export interface SavedSession {
 const HEAD_BYTES = 64 * 1024;
 const PREVIEW_CHARS = 60;
 
-function readHead(file: string): string {
+/** The first 64 KiB of a session file, as text (the head `describeSessionHead` reads). */
+export function readSessionHead(file: string): string {
 	const fd = openSync(file, "r");
 	try {
 		const buffer = Buffer.alloc(HEAD_BYTES);
@@ -50,10 +51,10 @@ function requestOf(prompt: string): string {
 }
 
 /** Session id and first user message from the first 64 KiB of a session file (complete lines only). */
-function describe(file: string): { id: string | undefined; preview: string } {
+export function describeSessionHead(head: string): { id: string | undefined; preview: string } {
 	let id: string | undefined;
 	let preview = "";
-	const lines = readHead(file).split("\n");
+	const lines = head.split("\n");
 	lines.pop(); // possibly cut off
 	for (const line of lines) {
 		const record = parseSessionLine(line);
@@ -93,7 +94,7 @@ export function listSavedSessions(originDir: string): SavedSession[] {
 				const stat = statSync(file, { throwIfNoEntry: false });
 				if (stat?.isFile() !== true || stat.nlink > 1) continue;
 				if (!realpathSync(file).startsWith(`${root}${sep}`)) continue;
-				const { id, preview } = describe(file);
+				const { id, preview } = describeSessionHead(readSessionHead(file));
 				sessions.push({
 					file,
 					id: id ?? name.slice(0, -".jsonl".length),

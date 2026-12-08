@@ -22,6 +22,7 @@ import { createLaneLander, type LandLane } from "../lanes/land";
 import { LaneManager } from "../lanes/manager";
 import { landModeOf, remoteLaneSeams } from "../lanes/manager-pr-land";
 import { createGateSlot } from "../lanes/qa";
+import { remoteSavedSessionsOf } from "../lanes/remote-lane-target";
 import { isLaneOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { watchDepsOf } from "../monitors/fs-watch";
@@ -472,6 +473,7 @@ export class Daemon {
 			log,
 			...this.#options.restart,
 		});
+		const dispatchHosts = () => this.#options.config.dispatchHosts;
 		this.#router = new OriginRouter({
 			store,
 			clock: this.#clock,
@@ -540,6 +542,7 @@ export class Daemon {
 			coldResumeRotateTokens: () => coldResumeTokens(this.#options.config),
 			onColdResumeRotated: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatColdResumeNotice(info)),
 			onLargeLaneSession: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatLargeLaneSessionNotice(info)),
+			remoteSavedSessions: remoteSavedSessionsOf(store, dispatchHosts, () => this.#lanes),
 			onSessionMismatch: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatSessionMismatchNotice(info)),
 			// A monitor's turn has no thread to warn: the log line is its record.
 			onTurnCostCap: (info) => {
@@ -560,10 +563,7 @@ export class Daemon {
 			launchRefusal: (originKey, driver) =>
 				isLaneOrigin(originKey) ? this.#lanes?.launchRefusal(originKey, driver) : undefined,
 			onLaunchRefused: (originKey, reason) => this.#lanes?.failLaunch(originKey, reason) ?? Promise.resolve(),
-			onTurnSettled: (info) => {
-				this.#approval.dropInput(info.originKey, "turn_ended");
-				handleTurnSettled(this.#ctx, info);
-			},
+			onTurnSettled: (info) => handleTurnSettled(this.#ctx, info),
 			onStallEscalate: (info) => notifyStall(this.#ctx, info),
 			dialogs: {
 				open: (originKey) => this.#approval.openDialogs(originKey),
