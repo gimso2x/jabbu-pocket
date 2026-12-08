@@ -1,4 +1,4 @@
-import { fenceCloseRun, fenceOpenRun } from "../channel/text";
+import { type FenceMark, fenceCloses, fenceOpen } from "../channel/fence";
 
 /** Splits any backtick run reaching `maxRun` with U+200B so wrapping code fences stay trackable by `chunkText`. */
 export function clampBacktickRuns(text: string, maxRun: number): string {
@@ -96,22 +96,22 @@ function convertInline(text: string, convert: (plain: string) => string): string
 }
 
 /**
- * Applies `convert` to text outside code fences and inline code spans. Line-head fences follow `fenceOpenRun` /
- * `fenceCloseRun` (so a 4-backtick fence wrapping 3-backtick lines keeps everything inside untouched).
+ * Applies `convert` to text outside code fences and inline code spans. Line-head fences (backtick or tilde) follow
+ * `fenceOpen` / `fenceCloses` (so a 4-backtick fence wrapping 3-backtick lines keeps everything inside untouched).
  */
 export function outsideCode(text: string, convert: (plain: string) => string): string {
 	const lines = text.split("\n");
 	const out: string[] = [];
 	let plain: string[] = [];
-	let fence = 0;
+	let fence: FenceMark | undefined;
 	const flushPlain = (): void => {
 		if (plain.length === 0) return;
 		out.push(convertInline(plain.join("\n"), convert));
 		plain = [];
 	};
 	for (const line of lines) {
-		if (fence === 0) {
-			const open = fenceOpenRun(line);
+		if (fence === undefined) {
+			const open = fenceOpen(line);
 			if (open !== undefined) {
 				flushPlain();
 				fence = open;
@@ -121,7 +121,7 @@ export function outsideCode(text: string, convert: (plain: string) => string): s
 			}
 		} else {
 			out.push(line);
-			if ((fenceCloseRun(line) ?? 0) >= fence) fence = 0;
+			if (fenceCloses(line, fence)) fence = undefined;
 		}
 	}
 	flushPlain();

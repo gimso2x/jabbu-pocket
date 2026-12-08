@@ -85,10 +85,13 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 			now: deps.clock.now(),
 			log: deps.log,
 		});
-		const remote = omp && isLaneOrigin(origin) ? deps.remoteLaneTargetFor?.(origin) : undefined;
+		const remote = isLaneOrigin(origin) ? deps.remoteLaneTargetFor?.(origin) : undefined;
+		// agy has no remote transport: a remote lane refuses here instead of starting locally on a
+		// path that only exists on the ssh host (or, worse, coincidentally exists here too).
+		if (remote !== undefined && config.agent === "agy")
+			throw new Error(`원격 레인은 agy와 함께 쓸 수 없습니다 (origin ${origin}, host ${remote.sshTarget})`);
 		// A lane with a host but no ssh-omp target (herdr host, or a vanished entry) never falls through to a
-		// local spawn: the turn is held with a clear error instead. This covers the agy path too (`remote` is
-		// always `undefined` there).
+		// local spawn: the turn is held with a clear error instead.
 		const laneHost = isLaneOrigin(origin) ? deps.laneHostFor?.(origin) : undefined;
 		if (remote === undefined && laneHost !== undefined)
 			throw new Error(`호스트 ${laneHost}의 레인은 ssh-omp 목적지가 없어 시작할 수 없습니다`);

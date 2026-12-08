@@ -4,9 +4,8 @@ import { copyFile, lstat, mkdir, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findToolCallResult } from "../omp/session-tail";
 import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
-import type { LaneFileEvidence, LaneProgressEvidence } from "./progress-evidence-types";
-
-export type ProgressEvidenceResult = { ok: true; value: LaneProgressEvidence } | { ok: false; reason: string };
+import { type ProgressEvidenceReader, verifyRemoteFileEvidence } from "./progress-evidence-remote";
+import type { LaneFileEvidence, LaneProgressEvidence, ProgressEvidenceResult } from "./progress-evidence-types";
 
 const sha256Of = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -28,6 +27,7 @@ export async function verifyProgressEvidence(
 	worktree: string,
 	evidence: unknown,
 	sessionFile?: string,
+	reader?: ProgressEvidenceReader,
 ): Promise<ProgressEvidenceResult> {
 	const given = typeof evidence === "object" && evidence !== null ? (evidence as Record<string, unknown>) : {};
 	const unknownKey = Object.keys(given).find((key) => key !== "file" && key !== "toolCallId");
@@ -40,6 +40,8 @@ export async function verifyProgressEvidence(
 	const file = given.file;
 	if (typeof file !== "string" || file.trim() === "")
 		return { ok: false, reason: "evidence.file (a file in the lane worktree) or evidence.toolCallId is required" };
+	// A remote lane's worktree is on its host: the host ops read it (the local fs below cannot see it at all).
+	if (reader !== undefined) return verifyRemoteFileEvidence(worktree, file, reader);
 	try {
 		const root = await realpath(worktree);
 		const path = isAbsolute(file) ? file : resolve(root, file);
@@ -63,13 +65,11 @@ export async function verifyProgressEvidence(
 		return { ok: true, value: { file: relative(root, path), sha256 } };
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
-		return {
-			ok: false,
-			reason:
-				code === "ENOENT"
-					? `evidence.file does not exist: ${file}`
-					: `evidence.file could not be read: ${code ?? "error"}`,
-		};
+		const reason =
+			code === "ENOENT"
+				? `evidence.file does not exist: ${file}`
+				: `evidence.file could not be read: ${code ?? "error"}`;
+		return { ok: false, reason };
 	}
 }
 

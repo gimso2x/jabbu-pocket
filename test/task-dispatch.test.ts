@@ -479,6 +479,19 @@ describe("jabbu_dispatch taskSpec: new task", () => {
 		expect(h.herdr.some((cmd) => cmd.includes("--cwd") && cmd.includes("/r/repo-t-20261026-01"))).toBe(true);
 	});
 
+	test("a remote start whose bare prompt fits validation but tops the ssh budget with the floors is refused early (r63 fresh-owner-code F2)", async () => {
+		// A 95,000-byte brief passes `taskTextProblem` (≤100,000) but needs the owner's approval card past the
+		// 64 KiB handoff gate; the built prompt + the 2,671-byte floors then quote to 101,570.
+		const h = harness({ approval: "approved" });
+		const out = await call(h, { taskSpec: GOOD_SPEC, task: "x".repeat(95_000), host: "wsl" });
+		expect(out).toContain(
+			"시작 실패: task가 너무 깁니다(지시문 98889바이트 + 워커 안내 2673바이트, ssh 상한 100000바이트)",
+		);
+		// No ssh call at all: the refusal happens in `startHerdrAgent`, before `herdrRemoteStart`.
+		expect(h.herdr.some((cmd) => cmd[0] === "ssh")).toBe(false);
+		expect(h.prompts).toEqual([]);
+	});
+
 	test("failures undo only what this call created", async () => {
 		const createFails = harness();
 		createFails.host.failCreate = "branch exists";
@@ -749,6 +762,33 @@ describe("jabbu_dispatch taskSpec: resume and read", () => {
 		const out = await call(h, { taskSpec: { id: "T-20261026-01" }, task: "리뷰 반영해" });
 		expect(out).toContain("살아 있는 에이전트에 재개 프롬프트를 보냈습니다(시작 확인 안 됨) (review → working)");
 		expect(h.ledger.require("T-20261026-01").status).toBe("working");
+	});
+
+	test("a dead-agent resume restart on a remote host is refused the same way when the floors push it over (r63 fresh-owner-code F2)", async () => {
+		const h = harness({ approval: "approved" });
+		await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
+		h.agents.clear(); // the agent is gone: the resume restarts it instead of prompting it
+		h.herdr.length = 0;
+		// The resume addition (95,000 bytes) passes `taskTextProblem` — past the 64 KiB handoff gate on the
+		// approval card — but the resume prompt + floors quote to 101,916.
+		const out = await call(h, { taskSpec: { id: "T-20261026-01" }, task: "x".repeat(95_000) });
+		expect(out).toContain(
+			"재개 실패: task가 너무 깁니다(지시문 99235바이트 + 워커 안내 2673바이트, ssh 상한 100000바이트)",
+		);
+		expect(h.herdr.some((cmd) => cmd[1] === "agent" && cmd[2] === "start")).toBe(false);
+	});
+
+	test("a live agent's resume prompt over the ssh budget is refused before sending (r63 fresh-owner-code F2)", async () => {
+		const h = harness({ approval: "approved" });
+		await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
+		h.herdr.length = 0;
+		h.prompts.length = 0;
+		// No floors on a live resume, so the addition must be longer: 96,000 bytes pass `taskTextProblem` but
+		// the resume prompt alone quotes to 100,237.
+		const out = await call(h, { taskSpec: { id: "T-20261026-01" }, task: "x".repeat(96_000) });
+		expect(out).toContain("재개 실패: task too long for ssh (100237 bytes quoted, limit 100000)");
+		expect(h.herdr.some((cmd) => cmd[1] === "agent" && cmd[2] === "prompt")).toBe(false);
+		expect(h.prompts).toEqual([]);
 	});
 
 	test("an unconfirmed follow-up (local or remote) says it was delivered without a seen start", async () => {
@@ -1551,6 +1591,20 @@ describe("agy worker trial (taskSpec worker: agy, config workerAgy)", () => {
 		expect(args.filter((arg) => arg === "--append-system-prompt")).toHaveLength(1);
 		expect(args).toContain("OWNER RULES");
 		expect(args.join("\n")).not.toContain("# jabbu 워커 안내");
+		expect(firstPrompts(h)[0]?.startsWith("# jabbu 워커 안내")).toBe(true);
+	});
+
+	test("the recorded start prompt is the bare prompt, not floors + prompt (r63 fresh-owner-code F3)", async () => {
+		const h = harness({ workerOmpArgs: ["--prewalk"] });
+		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
+		expect(h.prompts).toHaveLength(1);
+		expect(h.prompts[0]).toMatchObject({ host: null, kind: "start" });
+		// The dashboard's 마지막 지시 previews the first 120 chars: with floors + prompt recorded, every herdr
+		// start showed the same floors boilerplate instead of the actual instruction.
+		expect(h.prompts[0]?.text).not.toContain("# jabbu 워커 안내");
+		expect(h.prompts[0]?.text).toContain("너는 T-20261026-01 담당이다");
+		expect(h.prompts[0]?.text).toEndWith("go");
+		// The agent itself still gets floors + prompt.
 		expect(firstPrompts(h)[0]?.startsWith("# jabbu 워커 안내")).toBe(true);
 	});
 
