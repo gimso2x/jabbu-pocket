@@ -293,7 +293,7 @@ export async function startTask(deps: TaskDispatchDeps, input: TaskStartInput): 
 			roleSoul: taskSoulOf(deps),
 			...promptClockOf(deps),
 		});
-		started = await startAgyChecked(deps.ledger, row, () => startAgent(deps, row, prompt, true));
+		started = await startAgyChecked(deps.ledger, row, () => startAgent(deps, row, prompt, true), true);
 		if (!started.ok && started.unconfirmed !== true) return await fail(started.error);
 	} catch (error) {
 		return await fail(error instanceof Error ? error.message : String(error));
