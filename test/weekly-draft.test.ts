@@ -116,6 +116,20 @@ describe("appendOpsChangeExperiment", () => {
 		expect(() => recordOpsChange(log, config, { name: "x", action: "patch" }, NOW)).not.toThrow();
 		expect(events.at(-1)).toBe("ops_change_record_failed");
 	});
+
+	test("r62 F8: recordOpsChange records a rollback as 복원, not as an install", () => {
+		const events: string[] = [];
+		const log = {
+			info: (event: string, detail?: unknown) => void events.push(`${event}:${JSON.stringify(detail)}`),
+			warn: (event: string) => void events.push(event),
+		} as unknown as Parameters<typeof recordOpsChange>[0];
+		const config = { workspaceDir: dir, timezone: TZ };
+		recordOpsChange(log, config, { name: "old-skill", action: "rollback" }, NOW);
+		expect(events[0]).toStartWith("ops_change_recorded");
+		expect(readFileSync(experiments, "utf8")).toContain(
+			"- 2026-12-07 스킬 복원 `old-skill` — 롤백(자동 기록, 실험 아님)",
+		);
+	});
 });
 
 describe("weekly repair draft", () => {

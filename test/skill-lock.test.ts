@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { skillsCommand } from "../src/cli/skills";
 import { withSkillLock } from "../src/review/skill-io";
 import { readSkillLock, type SkillVerifyResult, verifySkillLock, writeSkillLock } from "../src/review/skill-lock";
-import { installSkill, skillDirOf } from "../src/review/skills";
+import { backupSkillRevision, installSkill, skillDirOf } from "../src/review/skills";
+import { makeHome } from "./helpers/bot-home";
 import { runCliCapture } from "./helpers/daemon-process";
 
 let dir: string;
@@ -310,5 +311,39 @@ describe("skills lock and verify CLI", () => {
 		expect(helpRes.code).toBe(0);
 		expect(helpRes.stderr).toContain("skills lock");
 		expect(helpRes.stderr).toContain("skills verify");
+	});
+});
+
+describe("skills rollback records the ops change (r62 F8)", () => {
+	test("a successful CLI rollback appends a skill-rollback line; a failed one records nothing", () => {
+		const home = makeHome("jabbu-skills-rollback-ops-");
+		const skillsDir = mkdtempSync(join(tmpdir(), "jabbu-skills-rollback-ops-skills-"));
+		try {
+			const skill = join(skillsDir, "demo");
+			mkdirSync(skill, { recursive: true });
+			writeFileSync(join(skill, "SKILL.md"), "v1");
+			backupSkillRevision(skill, Date.UTC(2026, 11, 7, 3, 0, 0));
+			writeFileSync(join(skill, "SKILL.md"), "v2");
+			const env = { JABBU_TEST_HOOKS: "1", JABBU_SKILLS_DIR: skillsDir, JABBU_HOME: home.dir };
+			const ok = captureOutput(() => skillsCommand(["rollback", "demo"], env));
+			expect(ok.code).toBe(0);
+			expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toBe("v1");
+			const ledger = join(home.dir, "workspace", "experiments.md");
+			expect(readFileSync(ledger, "utf8")).toContain("스킬 복원 `demo`");
+			// A rollback with no saved revision fails and records nothing more.
+			const bare = join(skillsDir, "bare");
+			mkdirSync(bare, { recursive: true });
+			writeFileSync(join(bare, "SKILL.md"), "only");
+			const failed = captureOutput(() => skillsCommand(["rollback", "bare"], env));
+			expect(failed.code).toBe(1);
+			expect(
+				readFileSync(ledger, "utf8")
+					.split("\n")
+					.filter((line) => line.includes("스킬 복원")),
+			).toHaveLength(1);
+		} finally {
+			home.remove();
+			rmSync(skillsDir, { recursive: true, force: true });
+		}
 	});
 });
