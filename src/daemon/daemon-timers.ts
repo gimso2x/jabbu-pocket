@@ -144,6 +144,34 @@ export function timerExpiryText(ctx: DaemonContext, row: FollowupRow): string {
 	return `⚠️ 타이머 ${row.label}이 예정 시각(${planned})보다 24시간 넘게 늦어 발사하지 않고 닫았습니다`;
 }
 
+/**
+ * A cron timer past its 24 h window skips just the missed occurrence instead of closing the series: its next
+ * occurrence moves to the first fire after now (as `claimOccurrence` does for a fired one). One-shots keep the
+ * close behaviour. The skipped row and its new due time, or `undefined` when it is not a cron timer past its time.
+ */
+export function skipMissedCronTimer(
+	ctx: DaemonContext,
+	id: number,
+	now: number,
+): { row: TimerRow; nextAt: number } | undefined {
+	const store = ctx.store;
+	if (store === undefined) return undefined;
+	const row = store.followups.timers.get(id);
+	if (row === undefined || row.cron === null || row.expiresAt > now) return undefined;
+	const zone = row.zone ?? ctx.options.config.timezone;
+	const nextAt = nextFire(parseCron(row.cron), zone, now);
+	if (nextAt === undefined) return undefined;
+	const moved = store.followups.timers.advancePastExpiry(id, nextAt, nextAt + EXPIRY_WINDOW_MS, now);
+	return moved === undefined ? undefined : { row, nextAt };
+}
+
+/** The skip warning of a cron timer that missed one occurrence (the series stays armed). */
+export function timerSkippedText(ctx: DaemonContext, row: TimerRow, nextAt: number): string {
+	const planned = formatLocal(row.dueAt ?? row.expiresAt - EXPIRY_WINDOW_MS, ctx.options.config.timezone);
+	const next = formatLocal(nextAt, ctx.options.config.timezone);
+	return `⚠️ 타이머 ${row.label} 한 회차를 건너뛰었습니다 — 예정 시각(${planned})이 24시간 넘게 지나 다음 회차(${next})에 울립니다`;
+}
+
 /** Sweep ①: occurrences claimed but never posted (`fired > injected`) are settled with one warning line each, once. */
 export async function settleMissedTimers(ctx: DaemonContext, io: TimerSweepIo): Promise<void> {
 	const store = ctx.store;

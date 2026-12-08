@@ -273,6 +273,24 @@ describe("timers on a daemon", () => {
 			await transport.waitForPosts((text) => text.includes(`${LABEL} 자동 후속이 1분 안에 안 왔습니다`));
 			expect(warnings("24시간 넘게")).toHaveLength(0);
 		});
+
+		test("a cron timer 24h past its time skips one occurrence with a notice and stays open", async () => {
+			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			clock.t += 25 * HOUR; // past the 24 h window of the first slot
+			expect(timers().due(clock.t)).toEqual([]);
+			await daemon.sweep();
+			await transport.waitForPosts((text) => text.includes("한 회차를 건너뛰었습니다"));
+			const row = openTimers()[0];
+			expect(row).toMatchObject({ id, fired: 0, injected: 0 });
+			expect(row?.dueAt).toBeGreaterThan(clock.t);
+			expect((row?.dueAt ?? 0) - clock.t).toBeLessThanOrEqual(10 * MIN);
+			expect(wakes()).toEqual([]);
+			// The next slot fires occurrence #1.
+			clock.t = row?.dueAt ?? clock.t;
+			await daemon.sweep();
+			expect(wakes()).toHaveLength(1);
+			expect(wakes()[0]).toStartWith("[자동 후속] 타이머 반복 #1");
+		});
 	});
 
 	describe("case 5: arm --in 30m", () => {

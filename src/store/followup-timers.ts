@@ -93,6 +93,27 @@ export class FollowupTimerLedger {
 		return Number(result.lastInsertRowid);
 	}
 
+	/** One open timer by id; `undefined` when it is closed, a wait row, or unknown. */
+	get(id: number): TimerRow | undefined {
+		const raw = this.#db.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND ${OPEN}`).get(id) as RawTimer | null;
+		return raw === null ? undefined : toTimer(raw);
+	}
+
+	/**
+	 * Moves an open cron timer past its expiry window to its next occurrence, without firing it; the row after the
+	 * move, or `undefined` when it is not an open cron timer past its time.
+	 */
+	advancePastExpiry(id: number, dueAt: number, expiresAt: number, now: number): TimerRow | undefined {
+		return this.#db.transaction((): TimerRow | undefined => {
+			const raw = this.#db
+				.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND ${OPEN} AND cron IS NOT NULL AND expires_at <= ?`)
+				.get(id, now) as RawTimer | null;
+			if (raw === null) return undefined;
+			this.#db.query("UPDATE followups SET due_at = ?, expires_at = ? WHERE id = ?").run(dueAt, expiresAt, id);
+			return toTimer({ ...raw, due_at: dueAt, expires_at: expiresAt });
+		})();
+	}
+
 	/** Open timers, optionally of one origin, by next occurrence (none left last), then id. */
 	open(origin?: string): TimerRow[] {
 		const sql = `SELECT ${COLUMNS} FROM followups WHERE ${OPEN} AND (? IS NULL OR origin = ?) ORDER BY due_at IS NULL, due_at, id`;
