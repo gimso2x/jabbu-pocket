@@ -1,6 +1,8 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import * as nodeFs from "node:fs";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TurnFailureEscalation } from "../src/core/mailbox";
@@ -686,6 +688,68 @@ describe("AC-2: daily ledger", () => {
 		expect(logLines.some((line) => line.includes("event=usage_daily_failed"))).toBe(false);
 	});
 
+	// r67 F1: the final charge reads the sub-agent transcripts through `sessionWindowCost`, which used to swallow
+	// their read errors. A transcript that cannot be read now logs `usage_daily_failed` and the main session's
+	// spend is still charged.
+	test("r67 F1: a turn whose sub-agent transcript cannot be read still charges the main session and logs usage_daily_failed", async () => {
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = join(dir, "sessions", "session.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		const before = [
+			{ id: "e1", type: "model_change", timestamp: new Date(turnStart - 60_000).toISOString() },
+			{
+				id: "e2",
+				type: "message",
+				timestamp: new Date(turnStart - 30_000).toISOString(),
+				message: { role: "assistant", usage: { cost: { total: 7 } } },
+			},
+			{ id: "e3", type: "message", timestamp: new Date(turnStart).toISOString(), message: { role: "user" } },
+			{
+				id: "e4",
+				type: "message",
+				timestamp: new Date(turnStart + 1_000).toISOString(),
+				message: { role: "assistant", usage: { cost: { total: 1 } } },
+			},
+		];
+		writeFileSync(sessionFile, `${before.map((record) => JSON.stringify(record)).join("\n")}\n`);
+		const subFile = join(dir, "sessions", "session", "sub-1.jsonl");
+		mkdirSync(dirname(subFile), { recursive: true });
+		writeFileSync(
+			subFile,
+			`${[
+				{ type: "model_usage", timestamp: new Date(turnStart + 2_000).toISOString(), usage: { cost: { total: 1.5 } } },
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		sessionStore = new FakeSessionStore();
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("하위 에이전트를 쓰는 턴");
+		driver.emitTestEvent(usageEvent(1));
+		clock.advance(10_000);
+		const original = { ...fsPromises };
+		await mock.module("node:fs/promises", () => ({
+			...original,
+			readFile: ((path: string, ...args: unknown[]) => {
+				if (path === subFile) throw new Error("EACCES: permission denied (injected)");
+				return (original.readFile as (...a: unknown[]) => unknown)(path, ...args);
+			}) as typeof fsPromises.readFile,
+		}));
+		try {
+			await finishTurn(driver);
+		} finally {
+			await mock.module("node:fs/promises", () => original);
+		}
+
+		const day = localDay(turnStart, "Asia/Seoul");
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1, 6);
+		expect(logLines.some((line) => line.includes("event=usage_daily_failed"))).toBe(true);
+		expect(logLines.some((line) => line.includes("event=usage_daily_failed") && line.includes("sub-1.jsonl"))).toBe(
+			true,
+		);
+	});
+
 	test("a turn straddling KST midnight charges each day its own spend, not all of it to the new day", async () => {
 		// 2026-11-10T14:59:00Z is 23:59 KST; the turn's two calls land on either side of midnight.
 		clock.t = Date.parse("2026-11-10T14:59:00Z");
@@ -746,6 +810,109 @@ describe("AC-2: daily ledger", () => {
 			timezone: "Asia/Seoul",
 		});
 		expect(got).toEqual({ cost: 4, calls: 3, lastEntryId: "a1", byDay: [{ day: "20261110", cost: 4, calls: 3 }] });
+	});
+
+	// r67 F1: the final charge used to pass `undefined` for `onReadError`, so an unreadable sub-agent
+	// transcript counted $0 with no trace. The read failure is now reported and the main session still charges.
+	test("r67 F1: an unreadable sub-agent transcript is reported to onReadError and counts $0", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		const sessionFile = join(dir, "sessions", "session.jsonl");
+		const stem = join(dir, "sessions", "session");
+		mkdirSync(stem, { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "u0", type: "message", timestamp: at(-1_000), message: { role: "user" } },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(1_000),
+					message: { role: "assistant", usage: { cost: { total: 1 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		const subFile = join(stem, "sub-a.jsonl");
+		writeFileSync(
+			subFile,
+			`${JSON.stringify({ type: "model_usage", timestamp: at(2_000), usage: { cost: { total: 5 } } })}\n`,
+		);
+		const original = { ...fsPromises };
+		const readErrors: string[] = [];
+		await mock.module("node:fs/promises", () => ({
+			...original,
+			readFile: ((path: string, ...args: unknown[]) => {
+				if (path === subFile) throw new Error("EACCES: permission denied (injected)");
+				return (original.readFile as (...a: unknown[]) => unknown)(path, ...args);
+			}) as typeof fsPromises.readFile,
+		}));
+		try {
+			const got = await sessionWindowCost({
+				sessionFile,
+				afterEntryId: "u0",
+				from: t0,
+				to: t0 + 10_000,
+				timezone: "Asia/Seoul",
+				onReadError: (file) => readErrors.push(file),
+			});
+			expect(got).toEqual({ cost: 1, calls: 1, lastEntryId: "a1", byDay: [{ day: "20261110", cost: 1, calls: 1 }] });
+			expect(readErrors).toEqual([subFile]);
+		} finally {
+			await mock.module("node:fs/promises", () => original);
+		}
+	});
+
+	// r67 F1: the `statSync` failure path (gone between listing and reading) is reported the same way.
+	test("r67 F1: a sub-agent transcript gone between listing and reading is reported to onReadError", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		const sessionFile = join(dir, "sessions", "session.jsonl");
+		const stem = join(dir, "sessions", "session");
+		mkdirSync(stem, { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "u0", type: "message", timestamp: at(-1_000), message: { role: "user" } },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(1_000),
+					message: { role: "assistant", usage: { cost: { total: 1 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		const subFile = join(stem, "sub-a.jsonl");
+		writeFileSync(
+			subFile,
+			`${JSON.stringify({ type: "model_usage", timestamp: at(2_000), usage: { cost: { total: 5 } } })}\n`,
+		);
+		const original = { ...nodeFs };
+		const readErrors: string[] = [];
+		await mock.module("node:fs", () => ({
+			...original,
+			statSync: ((path: string, ...args: unknown[]) => {
+				if (path === subFile) throw new Error("ENOENT: no such file or directory (injected)");
+				return (original.statSync as (...a: unknown[]) => unknown)(path, ...args);
+			}) as typeof nodeFs.statSync,
+		}));
+		try {
+			const got = await sessionWindowCost({
+				sessionFile,
+				afterEntryId: "u0",
+				from: t0,
+				to: t0 + 10_000,
+				timezone: "Asia/Seoul",
+				onReadError: (file) => readErrors.push(file),
+			});
+			expect(got).toEqual({ cost: 1, calls: 1, lastEntryId: "a1", byDay: [{ day: "20261110", cost: 1, calls: 1 }] });
+			expect(readErrors).toEqual([subFile]);
+		} finally {
+			await mock.module("node:fs", () => original);
+		}
 	});
 
 	test("bad lines (broken JSON, blank, a bare number) are skipped: only the good lines' cost is summed, no throw", async () => {
