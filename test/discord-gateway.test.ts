@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import type { GatewayLifecycleEvent } from "../src/discord/app-check";
+import { preflightApplication } from "../src/discord/app-check";
 import { DiscordGateway, type DiscordGatewayOptions, type GatewayTimers } from "../src/discord/gateway";
 import { resumeGatewayError, skippedFrameSeq } from "../src/discord/gateway-guard";
 import { DISCORD_INTENTS } from "../src/discord/gateway-op";
@@ -1579,6 +1580,44 @@ describe("DiscordSocketTransport", () => {
 		} finally {
 			void api500.stop(true);
 		}
+	});
+
+	test("r64 F3: a 429 with retry_after above the old 10 s per-wait cap succeeds inside the cumulative budget", async () => {
+		// The old per-wait cap burned all 3 attempts before a bucket with retry_after 25 s unparked (10 s + 10 s,
+		// then the third attempt still hit the parked bucket). The cumulative 60 s budget waits the full 25 s once.
+		let hits = 0;
+		const waits: number[] = [];
+		const rest = {
+			getCurrentApplication: async () => {
+				hits += 1;
+				if (hits === 1) throw new DiscordRateLimitedError(25_000);
+				return { flags: (1 << 18) | (1 << 19), interactionsEndpointUrl: undefined };
+			},
+		};
+		await preflightApplication(rest, { sleepMs: async (ms) => void waits.push(ms) }, {});
+		expect(hits).toBe(2);
+		expect(waits).toEqual([25_000]);
+	});
+
+	test("r64 F3: a bucket parked past the cumulative budget fails after one capped wait", async () => {
+		let hits = 0;
+		const waits: number[] = [];
+		const rest = {
+			getCurrentApplication: async () => {
+				hits += 1;
+				throw new DiscordRateLimitedError(70_000);
+			},
+		};
+		let refused: unknown;
+		try {
+			await preflightApplication(rest, { sleepMs: async (ms) => void waits.push(ms) }, {});
+		} catch (err) {
+			refused = err;
+		}
+		expect(refused).toBeInstanceOf(DiscordRateLimitedError);
+		// One 60 s wait spends the whole budget; the retry still hits the parked bucket and the budget is gone.
+		expect(hits).toBe(2);
+		expect(waits).toEqual([60_000]);
 	});
 
 	test("applies the configured display name once at start; a refused patch is logged, not fatal", async () => {
