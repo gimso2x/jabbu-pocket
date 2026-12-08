@@ -88,6 +88,17 @@ export function hostOpsOfLane(
 	return resolveTaskHost(host, { [host]: entry }, { run: seams?.run });
 }
 
+/** Whether `error` is a host dropped from `dispatchHosts` (`resolveTaskHost`'s `알 수 없는 호스트`): terminal, not a
+ * transient ssh failure — the call sites that catch it surface it once instead of retrying forever. */
+export function isUnknownHostError(error: unknown): boolean {
+	return error instanceof Error && error.message.startsWith("알 수 없는 호스트: ");
+}
+
+/** The reason a terminal outcome names for a host dropped from `dispatchHosts`. */
+export function unknownHostReason(host: string | undefined): string {
+	return `호스트 ${host ?? "(없음)"}가 dispatchHosts에 없습니다 — 호스트를 다시 등록하거나 레인을 로컬로 옮겨 주세요`;
+}
+
 const LANE_GIT_TIMEOUT_MS = 30_000;
 /** The most git output one remote call keeps; a longer one is unavailable, like the local capped runners. */
 const LANE_GIT_STDOUT_CAP = 512 * 1024;

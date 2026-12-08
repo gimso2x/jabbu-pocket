@@ -1,6 +1,6 @@
 import { readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { type MessageRef, renderMentions } from "../channel/port";
+import type { MessageRef } from "../channel/port";
 import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../channel/text";
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import { sessionToResume } from "../core/mailbox";
@@ -33,7 +33,7 @@ import {
 	openLaneThread,
 } from "./borrow-thread";
 import { gateLaneBrief } from "./brief-gate";
-import { type LaneCardView, laneSessionActionId } from "./card";
+import { laneSessionActionId } from "./card";
 import { computeLaneChanges } from "./changes";
 import { resolveClaimSha } from "./claim-sha";
 import { laneCost } from "./cost";
@@ -95,14 +95,17 @@ import {
 	confirmLaneForce,
 	type GitRunner,
 	hostOpsOfLane,
+	isUnknownHostError,
 	laneGitOf,
 	laneHostPlan,
 	laneWorktreeDirTaken,
 	preserveLaneArtifacts,
 	removeLaneWorktreeOf,
+	unknownHostReason,
 } from "./manager-host";
 import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
+import { heldByFreeze, type LaneReservationMessage, postLaneReservation, showLaneResult } from "./manager-result";
 import { detachSummary, discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
 import {
 	archiveForumPost,
@@ -126,7 +129,6 @@ import { laneRowIdsReportingOrphans } from "./orphans";
 import { closeIfLandedOutside, isUnlanded, markPushedOutside, type OutsideLandingCtx } from "./outside-landing";
 import { ownerOriginBlock } from "./owner-origin";
 import { type LaneProgressOptions, ownerQuestionOf, tickOwnerSilence } from "./owner-silence";
-import { tellParent } from "./parent-followup";
 import {
 	defaultPrTools,
 	type ExternalPrInput,
@@ -140,7 +142,7 @@ import {
 import { remoteGateFetchField } from "./pr-land-remote";
 import { PR_LAND_POLL_MS } from "./pr-land-steps";
 import { verifyProgressEvidence } from "./progress-evidence";
-import { moveCardPointer, nextGuardOnResume, resetRunMeta } from "./proof-card-guard";
+import { nextGuardOnResume, resetRunMeta } from "./proof-card-guard";
 import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
 import { claimRecoveryLane } from "./recovery-match";
 import { remoteToolCallReaderOf } from "./remote-lane-target";
@@ -1172,11 +1174,19 @@ export class LaneManager {
 			(await this.#deps.session.openFile(lane.originKey)) ??
 			(origin === undefined ? undefined : sessionToResume(origin));
 		// A remote lane's worktree is on its host: its evidence is read through the host's ops, not this machine's fs.
+		// A host dropped from `dispatchHosts` is terminal, not a crash: the worker hears `progress not recorded` once.
+		let ops: TaskHostOps | undefined;
+		try {
+			ops = lane.meta.host === undefined ? undefined : this.hostOpsFor(lane.meta.host);
+		} catch (error) {
+			if (!isUnknownHostError(error)) throw error;
+			return `progress not recorded: ${unknownHostReason(lane.meta.host)}`;
+		}
 		const evidence = await verifyProgressEvidence(
 			lane.meta.worktree ?? lane.cwd,
 			options.evidence,
 			sessionFile,
-			lane.meta.host === undefined ? undefined : this.hostOpsFor(lane.meta.host),
+			ops,
 			remoteToolCallReaderOf(this.#deps.remoteLane, lane),
 		);
 		if (!evidence.ok && options.needsOwner !== true) return `progress not recorded: ${evidence.reason}`;
@@ -1248,6 +1258,8 @@ export class LaneManager {
 				const git = this.#gitOf(lane, defaultGit);
 				result = await verify(claim, lane.cwd, baseSha, baseBranch, git, lanePathOpsOf(lane.meta.host));
 			} catch (error) {
+				// The claim's git also runs on the lane's host: a dropped host is terminal here too, not deferred.
+				if (isUnknownHostError(error)) return this.#notDoneHostGone(lane, error, fromTick);
 				log.warn("lane_verify_unavailable", { lane: name, error: String(error) });
 				store.patchLane(name, { event: "verify_unavailable", detail: String(error) }, {});
 				return { text: DEFERRED_REPLY };
@@ -1429,6 +1441,7 @@ export class LaneManager {
 		} catch (error) {
 			// A check killed by `stop()` is no host failure: nothing is recorded.
 			if (abort.signal.aborted) return { text: STOPPED_REPLY };
+			if (isUnknownHostError(error)) return this.#notDoneHostGone(lane, error, fromTick);
 			log.warn("lane_checks_unavailable", { lane: lane.name, error: String(error) });
 			store.patchLane(lane.name, { event: "checks_unavailable", detail: String(error) }, {});
 			return { text: DEFERRED_REPLY };
@@ -1720,14 +1733,26 @@ export class LaneManager {
 			try {
 				const lane = store.getLane(name);
 				if (this.#stopped || lane?.status !== "closed" || lane.meta.sha === undefined) return;
-				const ops = this.hostOpsFor(lane.meta.host);
+				// A host dropped from `dispatchHosts` is terminal: an inconclusive receipt, so `#announce` posts the card once.
+				let ops: TaskHostOps | undefined;
+				try {
+					ops = this.hostOpsFor(lane.meta.host);
+				} catch (error) {
+					if (!isUnknownHostError(error)) throw error;
+					ops = undefined;
+				}
 				this.#checkAborts.add(abort);
 				const reviewer = this.#deps.reviewer;
 				const fetchField = remoteGateFetchField(this.#deps, reviewer?.git, lane);
 				log.info("lane_review_started", { lane: name, sha: lane.meta.sha, model: review.model });
 				receipt =
-					reviewer === undefined
-						? noReviewerReceipt(lane.meta.sha, review.model, clock.now())
+					reviewer === undefined || ops === undefined
+						? noReviewerReceipt(
+								lane.meta.sha,
+								review.model,
+								clock.now(),
+								ops === undefined ? unknownHostReason(lane.meta.host) : undefined,
+							)
 						: await reviewLane(
 								{ lane, model: review.model, timeoutMs: review.timeoutMs, signal: abort.signal },
 								{
@@ -2855,19 +2880,8 @@ export class LaneManager {
 	}
 
 	/** Posts into the reservation's thread; false when the post failed (logged), so the caller tries again next tick. */
-	async #postReservation(
-		reservation: LaneReservation,
-		message: { text: string; buttons?: ReturnType<typeof buildReservationReadyMessage>["buttons"] },
-	): Promise<boolean> {
-		const route = this.#deps.channels.forThreadRef(reservation.threadRef);
-		if (route === undefined) return false;
-		try {
-			await route.port.post(route.target, { ...message, text: renderMentions(message.text, route.port) });
-			return true;
-		} catch (error) {
-			this.#deps.log.warn("lane_reservation_post_failed", { reservation: reservation.id, error: String(error) });
-			return false;
-		}
+	async #postReservation(reservation: LaneReservation, message: LaneReservationMessage): Promise<boolean> {
+		return postLaneReservation(this.#deps, reservation, message);
 	}
 
 	/**
@@ -2918,24 +2932,19 @@ export class LaneManager {
 	 * card (a notification, with the owner mention) when `fresh` — the old card then only points to the new one.
 	 */
 	async #showResult(lane: LaneRow, fresh: boolean): Promise<void> {
-		tellParent(this.#deps, lane);
-		const view: LaneCardView = { kind: "result", ownerUserId: ownerOf(this.#deps, lane) };
-		const old = lane.meta.land?.cardTs;
-		if (old !== undefined && !fresh) return editCard(this.#deps, lane, old, view);
-		const cardTs = await postCard(this.#deps, lane, view);
-		if (cardTs === undefined) {
-			if (old !== undefined) await editCard(this.#deps, lane, old, view);
-			return;
-		}
-		moveCardPointer(this.#deps.store, lane, cardTs);
-		if (old !== undefined) await editCard(this.#deps, lane, old, { kind: "superseded" });
+		await showLaneResult(this.#deps, lane, fresh);
 	}
 
 	/** A tick's not-done verdict reached while frozen: the claim stays `done-claimed` for the first tick after unfreeze. */
 	#heldByFreeze(name: string, fromTick: boolean): SettleOutcome | undefined {
-		if (!fromTick || this.#deps.frozen?.() === undefined) return undefined;
-		this.#deps.log.warn("lane_verdict_held_frozen", { lane: name });
-		return { text: "held while frozen" };
+		return heldByFreeze(this.#deps, name, fromTick);
+	}
+
+	/** A host dropped from `dispatchHosts` ends a verdict once: not-done with the reason, never deferred for a retry. */
+	async #notDoneHostGone(lane: LaneRow, error: unknown, fromTick: boolean): Promise<SettleOutcome> {
+		this.#deps.log.warn("lane_host_gone", { lane: lane.name, error: String(error) });
+		this.#deps.store.patchLane(lane.name, { event: "host_gone", detail: String(error) }, {});
+		return this.#heldByFreeze(lane.name, fromTick) ?? (await this.#notDone(lane, [unknownHostReason(lane.meta.host)]));
 	}
 
 	async #notDone(lane: LaneRow, reasons: string[]): Promise<SettleOutcome> {

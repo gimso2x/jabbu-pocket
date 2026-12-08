@@ -1,0 +1,58 @@
+// Manager-owned owner-facing posts the result card, the freeze guard and reservation posts share: they only need
+// `LaneManagerDeps`, so they live here and keep `manager.ts` inside its LOC limit (r66 F4).
+import { renderMentions } from "../channel/port";
+import type { LaneCardView } from "./card";
+import { editCard, ownerOf, postCard } from "./manager-thread-io";
+import type { LaneManagerDeps, SettleOutcome } from "./manager-types";
+import { tellParent } from "./parent-followup";
+import { moveCardPointer } from "./proof-card-guard";
+import type { buildReservationReadyMessage, LaneReservation } from "./reservations";
+import type { LaneRow } from "./status";
+
+/**
+ * Shows how the landing ended (`meta.land`). In place on the lane's card when somebody is watching it; as a new
+ * card (a notification, with the owner mention) when `fresh` — the old card then only points to the new one.
+ */
+export async function showLaneResult(deps: LaneManagerDeps, lane: LaneRow, fresh: boolean): Promise<void> {
+	tellParent(deps, lane);
+	const view: LaneCardView = { kind: "result", ownerUserId: ownerOf(deps, lane) };
+	const old = lane.meta.land?.cardTs;
+	if (old !== undefined && !fresh) return editCard(deps, lane, old, view);
+	const cardTs = await postCard(deps, lane, view);
+	if (cardTs === undefined) {
+		if (old !== undefined) await editCard(deps, lane, old, view);
+		return;
+	}
+	moveCardPointer(deps.store, lane, cardTs);
+	if (old !== undefined) await editCard(deps, lane, old, { kind: "superseded" });
+}
+
+/** A tick's not-done verdict reached while frozen: the claim stays `done-claimed` for the first tick after unfreeze. */
+export function heldByFreeze(deps: LaneManagerDeps, name: string, fromTick: boolean): SettleOutcome | undefined {
+	if (!fromTick || deps.frozen?.() === undefined) return undefined;
+	deps.log.warn("lane_verdict_held_frozen", { lane: name });
+	return { text: "held while frozen" };
+}
+
+/** What a reservation post carries: text, plus the ready card's buttons when there are any. */
+export interface LaneReservationMessage {
+	text: string;
+	buttons?: ReturnType<typeof buildReservationReadyMessage>["buttons"];
+}
+
+/** Posts into the reservation's thread; false when the post failed (logged), so the caller tries again next tick. */
+export async function postLaneReservation(
+	deps: LaneManagerDeps,
+	reservation: LaneReservation,
+	message: LaneReservationMessage,
+): Promise<boolean> {
+	const route = deps.channels.forThreadRef(reservation.threadRef);
+	if (route === undefined) return false;
+	try {
+		await route.port.post(route.target, { ...message, text: renderMentions(message.text, route.port) });
+		return true;
+	} catch (error) {
+		deps.log.warn("lane_reservation_post_failed", { reservation: reservation.id, error: String(error) });
+		return false;
+	}
+}
