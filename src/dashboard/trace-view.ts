@@ -282,7 +282,7 @@ export function renderFlow(answer: TurnTrace, state: TraceViewState): string {
 	};
 	const costOf = (span: TraceSpan): number =>
 		(span.cost ?? 0) + (span.children ?? []).reduce((sum, child) => sum + costOf(child), 0);
-	const cut = (text: string, length: number): string => 
+	const cut = (text: string, length: number): string =>
 		text.length > length ? `${cutCodePointSafe(text, length - 1)}…` : text;
 	const sigOf = (text: string): string => {
 		let hash = 5381;
