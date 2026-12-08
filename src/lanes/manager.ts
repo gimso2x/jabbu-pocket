@@ -2552,9 +2552,8 @@ export class LaneManager {
 					externalPr: { ...externalPr, branch: plan.value.pr.headRefName, prNumber: plan.value.pr.number },
 				});
 				// The lane commit is in the PR already: nothing goes out, so nothing to approve.
-				if (!plan.value.push) {
+				if (!plan.value.push)
 					return await published(plan.value.pr.url, plan.value.pr.headRefName, `${plan.value.pr.url} (이미 반영됨)`);
-				}
 			}
 			const branch = plan.value.kind === "update" ? plan.value.pr.headRefName : externalPr.branch;
 			const what = plan.value.kind === "update" ? `기존 PR #${plan.value.pr.number} 갱신` : "새 PR";
@@ -2724,9 +2723,8 @@ export class LaneManager {
 		const names = Array.isArray(input.after)
 			? input.after.map((name) => (typeof name === "string" ? name.trim() : ""))
 			: [];
-		if (names.length < 1 || names.length > RESERVATION_AFTER_MAX || names.some((name) => name === "")) {
+		if (names.length < 1 || names.length > RESERVATION_AFTER_MAX || names.some((name) => name === ""))
 			throw new LaneInputError(`after는 선행 레인 이름 1~${RESERVATION_AFTER_MAX}개여야 합니다.`);
-		}
 		if (new Set(names).size !== names.length) throw new LaneInputError("after에 같은 레인이 두 번 들어 있습니다.");
 		const { title } = normalizeLaneTitle(args.title);
 		if (title === "") throw new LaneInputError("작업 제목이 비어 있습니다.");
