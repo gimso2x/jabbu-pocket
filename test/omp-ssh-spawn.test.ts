@@ -6,6 +6,7 @@ import { createBotDriverFactory } from "../src/daemon/bot-driver";
 import { laneRemoteTargetOf, makeRemoteLaneTargetFor, type RemoteLaneTarget } from "../src/lanes/remote-lane-target";
 import type { LaneRow } from "../src/lanes/status";
 import { createLogger } from "../src/log";
+import { AgyOmpDriver } from "../src/omp/agy-driver";
 import type { RpcChild, RpcSpawnOptions } from "../src/omp/rpc-client";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import {
@@ -338,6 +339,47 @@ test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps l
 	const chat = factory("discord/ch/C1", join(h.dir, "sessions", "c1"));
 	expect(chat).toBeInstanceOf(RpcOmpDriver);
 	expect(peer.spawned).toHaveLength(1);
+});
+
+test("createBotDriverFactory refuses an agy remote lane instead of starting it locally (r64 r-lists F1)", () => {
+	const h = makeHome("jabbu-agy-remote-refuse-");
+	tempDirs.push(h.dir);
+	const clock = { now: () => 1_000_000 };
+	const factory = createBotDriverFactory({
+		getConfig: () => ({ ...h.config, agent: "agy", agyExecutable: "/bin/true" }),
+		secretsDir: join(h.dir, "secrets"),
+		personaFiles: {
+			persona: join(h.dir, "workspace", "persona.md"),
+			soul: join(h.dir, "workspace", "soul.md"),
+			owner: join(h.dir, "workspace", "owner.md"),
+			secrets: { secretsDir: join(h.dir, "secrets"), configFile: h.config.configPath },
+		},
+		onPersonaError: () => {},
+		clock,
+		log: createLogger({ sink: () => {}, clock, redact }),
+		ompModel: {},
+		cwdFor: () => h.config.workspaceDir,
+		peerTouched: () => false,
+		floorsSurfaceFor: () => ({}),
+		hostToolsFor: () => [],
+		answerDialogsFor: () => undefined,
+		rotationContextFor: () => null,
+		botRpcEnv: () => ({ env: {} }),
+		taskDriver: () => new RpcOmpDriver({ ompExecutable: "omp", cwd: h.dir, sessionDir: h.dir }),
+		remoteLaneTargetFor: (origin) =>
+			origin === "jabbu/work/lane-1"
+				? {
+						sshTarget: "worker@node2",
+						remoteCwd: "/srv/work/proj",
+						remoteSessionDir: "/srv/jabbu/lanes/lane-1/session",
+					}
+				: undefined,
+	});
+	expect(() => factory("jabbu/work/lane-1", join(h.dir, "sessions", "e1"))).toThrow(
+		"원격 레인은 agy와 함께 쓸 수 없습니다",
+	);
+	// A local agy lane still builds its driver (no remote target, no refusal).
+	expect(factory("jabbu/work/local-1", join(h.dir, "sessions", "e2"))).toBeInstanceOf(AgyOmpDriver);
 });
 
 test("remote driver creates the local cwd but not the remote session dir (r61 F2)", async () => {
