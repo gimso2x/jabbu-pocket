@@ -17,7 +17,8 @@ import {
 } from "../src/omp/driver";
 import { buildChildEnv } from "../src/omp/env";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
-import { leafIdViaCursor, RpcOmpDriver, type RpcOmpDriverOptions, TAIL_WAIT_MS } from "../src/omp/rpc-driver";
+import { RpcOmpDriver, type RpcOmpDriverOptions, TAIL_WAIT_MS } from "../src/omp/rpc-driver";
+import { leafIdViaCursor } from "../src/omp/rpc-helpers";
 import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import { redact } from "../src/redact";
 import type { HostToolDef } from "../src/safety/host-tools";

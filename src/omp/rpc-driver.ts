@@ -26,8 +26,6 @@ import { applySettlementTextRead } from "./rpc-settle";
 import { ExtensionUiTap } from "./rpc-ui-tap";
 import { checkOmpRuntime } from "./runtime-check";
 
-export { leafIdViaCursor };
-
 /**
  * Longest silence (no omp event) a turn waits after a `prompt_result` with `sessionSettled:false` before it ends
  * anyway (`tail_wait_timeout`, a normal end). Shorter than the monitor abort line `MONITOR_STALL_ABORT_MS` (20 min)
@@ -49,11 +47,9 @@ export const TAIL_WAIT_END_EVENT = "tail_wait_end";
  * Session-only omp events jabbu reads. `auto_retry_end` is here because a retry whose delay exceeds
  * `retry.maxDelayMs` with no fallback ends with `finalError` and no `auto_retry_start` before it.
  */
-const FORWARDED_SESSION_EVENTS: ReadonlySet<string> = new Set([
-	"auto_retry_start",
-	"auto_retry_end",
-	"retry_fallback_applied",
-]);
+const FORWARDED_SESSION_EVENTS: ReadonlySet<string> = new Set(
+	"auto_retry_start auto_retry_end retry_fallback_applied".split(" "),
+);
 
 export interface RpcOmpDriverOptions {
 	/** The omp executable (`JABBU_OMP_EXECUTABLE`): the package's `dist/cli.js` or the standalone binary. */
@@ -89,6 +85,8 @@ export interface RpcOmpDriverOptions {
 	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
 	/** The child runs on another host (an ssh spawn): `cwd`/`sessionDir` are its paths, so no local runtime check (`--version` runs there) and no local dirs are made here. */
 	remoteHost?: boolean;
+	/** Remote omp probe before the spawn (remoteHost only): fails fast with `omp_executable_missing` if the remote omp is broken. */
+	remoteRuntimeCheck?: () => Promise<void>;
 	/** Settlement read retry delays and wait override for deterministic tests. */
 	settlementRetryDelaysMs?: readonly number[];
 	settlementWait?: (ms: number) => Promise<void>;
@@ -149,6 +147,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		const dirs = options.remoteHost === true ? [options.cwd] : [options.cwd, options.sessionDir];
 		const problem = options.remoteHost === true ? undefined : await checkOmpRuntime(options.ompExecutable, env);
 		if (problem) throw new OmpDriverError(problem.code, problem.message);
+		if (options.remoteHost === true) await options.remoteRuntimeCheck?.();
 		for (const dir of dirs) mkdirSync(resolve(dir), { recursive: true });
 		// omp builds the `ask` tool only for a UI session; a child whose dialogs reach the owner runs `rpc-ui`.
 		const args = ["--mode", options.answerDialog === undefined ? "rpc" : "rpc-ui", "--no-title"];

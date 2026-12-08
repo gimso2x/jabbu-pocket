@@ -8,6 +8,7 @@ import { laneRemoteTargetOf, makeRemoteLaneTargetFor, type RemoteLaneTarget } fr
 import type { LaneRow } from "../src/lanes/status";
 import { createLogger } from "../src/log";
 import { AgyOmpDriver } from "../src/omp/agy-driver";
+import { OmpDriverError } from "../src/omp/driver";
 import type { RpcChild, RpcSpawnOptions } from "../src/omp/rpc-child";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import {
@@ -15,6 +16,7 @@ import {
 	createSshRpcSpawn,
 	laneUnitName,
 	overlaySha256,
+	probeRemoteOmpRuntime,
 	readOverlayUpload,
 	remoteOverlayPath,
 	remotePathArg,
@@ -385,6 +387,7 @@ test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps l
 	const overlayFile = join(h.dir, "overlay.yml");
 	writeFileSync(overlayFile, "model: m1\n");
 	const peer = new FakeOmpPeer();
+	const probed: string[] = [];
 	const target: RemoteLaneTarget = {
 		sshTarget: "worker@node2",
 		remoteCwd: "/srv/work/proj",
@@ -417,11 +420,15 @@ test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps l
 		taskDriver: () => new RpcOmpDriver({ ompExecutable: "omp", cwd: h.dir, sessionDir: h.dir }),
 		remoteLaneTargetFor: (origin) => (origin === "jabbu/work/lane-1" ? target : undefined),
 		remoteLaneSpawnChild: peer.spawn,
+		remoteOmpProbe: async (sshTarget) => {
+			probed.push(sshTarget);
+		},
 	});
 
 	const remoteDriver = factory("jabbu/work/lane-1", join(h.dir, "sessions", "e1"));
 	expect(remoteDriver).toBeInstanceOf(RpcOmpDriver);
 	await remoteDriver.start();
+	expect(probed).toEqual(["worker@node2"]);
 	const spawnArgv = peer.spawned[0]?.argv ?? [];
 	expect(spawnArgv[0]).toBe("ssh");
 	const script = unquoteRemote(spawnArgv[spawnArgv.length - 1] ?? "");
@@ -672,4 +679,92 @@ test("createSshRpcSpawn keeps a successful unit stop silent (r65 rpc-driver F4)"
 	const child = spawn(["/usr/local/bin/omp"]);
 	await child.cleanup();
 	expect(lines.some((line) => line.includes("event=ssh_rpc_unit_stop_failed"))).toBe(false);
+});
+
+test("probeRemoteOmpRuntime runs ssh <ompBin> --version and passes a healthy remote omp (r65 rpc-driver F5)", async () => {
+	const argvs: string[][] = [];
+	await probeRemoteOmpRuntime("worker@node2", "/opt/omp/bin/omp", (argv) => {
+		argvs.push(argv);
+		return { exited: Promise.resolve(0) };
+	});
+	expect(argvs).toEqual([sshArgv("worker@node2", "'/opt/omp/bin/omp' --version")]);
+	const defaultArgvs: string[][] = [];
+	await probeRemoteOmpRuntime("worker@node2", undefined, (argv) => {
+		defaultArgvs.push(argv);
+		return { exited: Promise.resolve(0) };
+	});
+	expect(defaultArgvs).toEqual([sshArgv("worker@node2", "'omp' --version")]);
+});
+
+test("probeRemoteOmpRuntime rejects with omp_executable_missing when the remote omp is broken (r65 rpc-driver F5)", async () => {
+	let caught: unknown;
+	try {
+		await probeRemoteOmpRuntime("worker@node2", "/opt/omp/bin/omp", () => ({ exited: Promise.resolve(127) }));
+	} catch (error) {
+		caught = error;
+	}
+	expect(caught).toBeInstanceOf(OmpDriverError);
+	expect((caught as OmpDriverError).code).toBe("omp_executable_missing");
+	expect((caught as OmpDriverError).message).toContain("worker@node2");
+	expect((caught as OmpDriverError).message).toContain("127");
+});
+
+test("probeRemoteOmpRuntime rejects with omp_executable_missing when the ssh itself fails (r65 rpc-driver F5)", async () => {
+	let caught: unknown;
+	try {
+		await probeRemoteOmpRuntime("worker@node2", undefined, () => {
+			throw new Error("ssh boom");
+		});
+	} catch (error) {
+		caught = error;
+	}
+	expect(caught).toBeInstanceOf(OmpDriverError);
+	expect((caught as OmpDriverError).code).toBe("omp_executable_missing");
+});
+
+test("remote driver fails fast with omp_executable_missing when the remote probe fails, without spawning (r65 rpc-driver F5)", async () => {
+	const dir = tempDir("jabbu-ssh-remote-probe-fail-");
+	const peer = new FakeOmpPeer();
+	const driver = new RpcOmpDriver({
+		ompExecutable: "omp",
+		cwd: dir,
+		sessionDir: join(dir, "remote-session"),
+		remoteHost: true,
+		remoteRuntimeCheck: async () => {
+			throw new OmpDriverError("omp_executable_missing", "remote omp not runnable on worker@node2");
+		},
+		spawn: peer.spawn,
+	});
+	let caught: unknown;
+	try {
+		await driver.start();
+	} catch (error) {
+		caught = error;
+	}
+	expect(caught).toBeInstanceOf(OmpDriverError);
+	expect((caught as OmpDriverError).code).toBe("omp_executable_missing");
+	expect(peer.spawned).toHaveLength(0);
+});
+
+test("remote driver starts when the remote probe passes (r65 rpc-driver F5)", async () => {
+	const dir = tempDir("jabbu-ssh-remote-probe-ok-");
+	const peer = new FakeOmpPeer();
+	let probed = false;
+	const driver = new RpcOmpDriver({
+		ompExecutable: "omp",
+		cwd: dir,
+		sessionDir: join(dir, "remote-session"),
+		remoteHost: true,
+		remoteRuntimeCheck: async () => {
+			probed = true;
+		},
+		spawn: peer.spawn,
+	});
+	await driver.start();
+	try {
+		expect(probed).toBe(true);
+		expect(peer.spawned).toHaveLength(1);
+	} finally {
+		await driver.stop();
+	}
 });

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { profileExportLines, remoteShellQuote } from "../core/remote-shell";
 import type { Logger } from "../log";
+import { OmpDriverError } from "./driver";
 import { type RpcChild, type RpcSpawnOptions, spawnProcessGroup } from "./rpc-child";
 
 /**
@@ -220,6 +221,33 @@ export function overlaySyncLine(upload: OverlayUpload): string {
 /** `ssh <옵션> -- <target> systemctl --user stop <unit>`: the unit lives on the remote host, not here. */
 export function sshStopUnitArgv(sshTarget: string, unit: string): string[] {
 	return sshArgv(sshTarget, `systemctl --user stop ${remoteShellQuote(unit)}`);
+}
+
+/**
+ * One `ssh <target> <ompBin> --version` before the spawn: a missing or broken remote omp fails fast with a named
+ * error instead of burning the 30s ready timeout on a child that can never become ready. The ssh `ConnectTimeout`
+ * bounds the probe; the exit code is the verdict (a missing `omp` exits 127, a broken one non-zero).
+ */
+export async function probeRemoteOmpRuntime(
+	sshTarget: string,
+	ompBin?: string,
+	spawn: (argv: string[]) => { exited: Promise<number | null> } = (argv) =>
+		Bun.spawn(argv, { stdio: ["ignore", "ignore", "ignore"] }),
+): Promise<void> {
+	let code: number | null;
+	try {
+		code = await spawn(sshArgv(sshTarget, `${remoteShellQuote(ompBin ?? "omp")} --version`)).exited;
+	} catch (error) {
+		throw new OmpDriverError(
+			"omp_executable_missing",
+			`remote omp check failed on ${sshTarget}: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+	if (code !== 0)
+		throw new OmpDriverError(
+			"omp_executable_missing",
+			`remote omp not runnable on ${sshTarget}: \`${ompBin ?? "omp"} --version\` exited ${code ?? "killed"}`,
+		);
 }
 
 /** A remote unit stop that runs past this is killed instead of hanging `driver.stop()` forever (a healthy `systemctl stop` takes seconds; a stuck one never returns). */
