@@ -30,7 +30,7 @@ import {
 	openMonitorLedger,
 } from "../src/monitors/ledger";
 import { specOfRow } from "../src/monitors/portable";
-import { CATCHUP_MAX_SLOTS, MonitorScheduler } from "../src/monitors/scheduler";
+import { CATCHUP_MAX_SLOTS, MAX_SKIPPED_RECORDED_PER_TICK, MonitorScheduler } from "../src/monitors/scheduler";
 import { MAX_SCRIPT_STDERR_TAIL_CHARS, runScript } from "../src/monitors/script";
 import { MONITOR_BACKLOG_MAX, MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../src/monitors/spec";
 import { OmpDriverError } from "../src/omp/driver";
@@ -510,13 +510,20 @@ describe("monitors: restart catch-up", () => {
 		const monitor = cronMonitor("* * * * *");
 		clock.advance(48 * HOUR);
 		const summary = await run();
-		const slots = store.monitors.listSlots(monitor.id);
+		const slots = () => store.monitors.listSlots(monitor.id);
+		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
+		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
 		expect(summary.claimed).toBe(24);
 		// 1439 too-old fires (first 24h, 1000 rowed) + 1417 over-limit fires (last 24h past the 24 replays).
 		expect(summary.skippedCatchUp).toBe(1439 + 1417);
-		expect(slots.filter((s) => s.state === "claimed")).toHaveLength(24);
-		expect(slots.filter((s) => s.reason === "catchup_age")).toHaveLength(1000);
-		expect(slots.filter((s) => s.reason === "catchup_limit")).toHaveLength(1417);
+		expect(slots().filter((s) => s.state === "claimed")).toHaveLength(24);
+		// One tick records only the per-tick cap; the rest carries over to the following ticks.
+		expect(age()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
+		expect(over()).toBe(0);
+		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1)
+			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
+		expect(age()).toBe(1000);
+		expect(over()).toBe(1417);
 		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
 	});
 
@@ -525,13 +532,29 @@ describe("monitors: restart catch-up", () => {
 		const monitor = cronMonitor("* * * * *");
 		clock.advance(366 * 24 * HOUR);
 		const summary = await run();
-		const slots = store.monitors.listSlots(monitor.id);
+		const slots = () => store.monitors.listSlots(monitor.id);
+		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
+		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
 		expect(summary.claimed).toBe(24);
 		// 1000 too-old rows + a tail count capped at 10_000, plus the 1417 over-limit fires of the last day.
 		expect(summary.skippedCatchUp).toBe(11_000 + 1417);
-		expect(slots.filter((s) => s.reason === "catchup_age")).toHaveLength(1000);
-		expect(slots.filter((s) => s.reason === "catchup_limit")).toHaveLength(1417);
+		expect(age()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
+		expect(over()).toBe(0);
+		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1)
+			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
+		expect(age()).toBe(1000);
+		expect(over()).toBe(1417);
 		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+	});
+
+	test("recordSkippedSlots records a batch in one call and leaves already-claimed slots alone", () => {
+		const monitor = cronMonitor("0 * * * *");
+		const batch = Array.from({ length: 300 }, (_, i) => ({ slotAt: T0 + i * MINUTE, reason: "catchup_age" }));
+		expect(store.monitors.recordSkippedSlots(monitor.id, batch)).toBe(300);
+		expect(store.monitors.listSlots(monitor.id)).toHaveLength(300);
+		expect(store.monitors.recordSkippedSlots(monitor.id, batch)).toBe(0);
+		expect(store.monitors.recordSkippedSlot(monitor.id, T0, "catchup_age")).toBe(false);
+		expect(store.monitors.recordSkippedSlot(monitor.id, T0 + 300 * MINUTE, "catchup_age")).toBe(true);
 	});
 });
 
