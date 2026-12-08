@@ -12,6 +12,7 @@ import { laneRemoteTargetOf } from "../src/lanes/remote-lane-target";
 import type { LaneRow } from "../src/lanes/status";
 import { type GitResult, type GitRunner, SHA_PATTERN, VerifyUnavailableError } from "../src/lanes/verify";
 import { laneBranchOf } from "../src/lanes/worktree";
+import type { RemoteHostProbe } from "../src/ops/remote-capacity";
 import type { TaskHostOps } from "../src/tasks/host";
 import type { PickTaskHostInput, PickTaskHostResult } from "../src/tasks/host-picker";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
@@ -19,6 +20,28 @@ import { makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 const REMOTE_REPO = "/srv/work/repo";
+
+/** A healthy host probe for the fake remote host: 16GiB free, 100GiB disk, idle. */
+const HEALTHY_PROBE: RemoteHostProbe = {
+	host: "node2",
+	ssh: "node2",
+	reachable: true,
+	probedAt: 0,
+	freeMemBytes: 16 * 1024 ** 3,
+	totalMemBytes: 32 * 1024 ** 3,
+	freeMemRatio: 0.5,
+	load15: 0.5,
+	cpus: 4,
+	freeDiskBytes: 100 * 1024 ** 3,
+	totalDiskBytes: 200 * 1024 ** 3,
+	freeDiskRatio: 0.5,
+	activeWorkers: 0,
+	load1: 0.5,
+	load5: 0.5,
+	swapTotalMb: 0,
+	swapUsedMb: 0,
+	ompSessions: 0,
+};
 const HOST_ENTRY = {
 	ssh: "node2",
 	runtime: "ssh-omp",
@@ -94,8 +117,9 @@ function remoteSeams(
 			return { code: 0, stdout: "OMP /bin/omp\nVER 1.0\nSDRUN ok\nCWD /srv/work/repo\nPROFILE ok\n", timedOut: false };
 		return { code: 0, stdout: "", timedOut: false };
 	};
+	const probe = async (): Promise<RemoteHostProbe> => HEALTHY_PROBE;
 	return {
-		seams: { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git, run },
+		seams: { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git, run, probe },
 		created,
 		removed,
 		gitArgv,
@@ -127,7 +151,7 @@ function landMode(mode: "pr" | "ff"): LaneManagerDeps["landMode"] {
 }
 
 type HarnessExtra = Omit<Partial<LaneManagerDeps>, "remoteLane"> & {
-	remoteLane?: Pick<LaneRemoteLaneSeams, "pick" | "pool"> | undefined;
+	remoteLane?: Pick<LaneRemoteLaneSeams, "pick" | "pool" | "probe"> | undefined;
 };
 
 /** The live dispatch config a laneOffload start reads: lane offload on, the pr landing mapped. */
@@ -243,6 +267,72 @@ describe("remote lane lifecycle", () => {
 		});
 		expect(forced.store.getLane(lane.name)?.meta.host).toBeUndefined();
 		forced.close();
+	});
+
+	test("a remote start with a full host refuses on capacity, then force with approval starts it", async () => {
+		const repo = makeRepo(repos);
+		const remotes = remoteSeams(repo);
+		const fullProbe = async (): Promise<RemoteHostProbe> => ({ ...HEALTHY_PROBE, activeWorkers: 99 });
+		const base: HarnessExtra = { landMode: landMode("pr"), remoteLane: { probe: fullProbe } };
+		const h = harness(base, remotes);
+		await expect(h.manager.start({ title: "Demo task", cwd: repo, channel: CHANNEL, host: "node2" })).rejects.toThrow(
+			"node2: activeWorkers 99/3",
+		);
+		expect(h.store.listLanes()).toHaveLength(0);
+		h.close();
+
+		const forced = harness({ ...base, requestApproval: async () => "approved" }, remotes);
+		const lane = await forced.manager.start({
+			title: "Demo task",
+			cwd: repo,
+			channel: CHANNEL,
+			host: "node2",
+			force: true,
+			parentOrigin: "jabbu/dm/owner",
+		});
+		expect(forced.store.getLane(lane.name)?.meta.host).toBe("node2");
+		forced.close();
+	});
+
+	test("an auto pick that falls back to local only because every remote failed says so in startNote", async () => {
+		const repo = makeRepo(repos);
+		const remotes = remoteSeams(repo);
+		const pick = async (): Promise<PickTaskHostResult> => ({
+			kind: "picked",
+			host: null,
+			repo,
+			reason: "auto",
+			auto: true,
+			candidates: [
+				{ host: "node2", passed: false, weight: 0, activeWorkers: 0, freeMemGiB: null, reason: "node2: unreachable" },
+				{ host: "local", passed: true, weight: 0, activeWorkers: 0, freeMemGiB: 16 },
+			],
+		});
+		const h = harness({ landMode: landMode("pr"), remoteLane: { pick, pool: poolOf() } }, remotes);
+		const lane = await h.manager.start({ title: "Demo task", cwd: repo, channel: CHANNEL });
+		expect(lane.startNote).toContain("원격 호스트 전원 실패로 로컬로 시작합니다: node2: unreachable");
+		expect(h.store.getLane(lane.name)?.meta.host).toBeUndefined();
+		h.close();
+	});
+
+	test("an auto pick that wins locally while a remote passed carries no fallback note", async () => {
+		const repo = makeRepo(repos);
+		const remotes = remoteSeams(repo);
+		const pick = async (): Promise<PickTaskHostResult> => ({
+			kind: "picked",
+			host: null,
+			repo,
+			reason: "auto",
+			auto: true,
+			candidates: [
+				{ host: "node2", passed: true, weight: 0, activeWorkers: 0, freeMemGiB: 16 },
+				{ host: "local", passed: true, weight: 0, activeWorkers: 0, freeMemGiB: 16 },
+			],
+		});
+		const h = harness({ landMode: landMode("pr"), remoteLane: { pick, pool: poolOf() } }, remotes);
+		const lane = await h.manager.start({ title: "Demo task", cwd: repo, channel: CHANNEL });
+		expect(lane.startNote ?? "").not.toContain("원격 호스트 전원 실패");
+		h.close();
 	});
 
 	test("a host that dies between preflight and the branch list refuses as input, not a raw ssh error", async () => {

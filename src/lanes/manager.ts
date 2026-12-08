@@ -143,7 +143,7 @@ import { moveCardPointer, nextGuardOnResume, resetRunMeta } from "./proof-card-g
 import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
 import { claimRecoveryLane } from "./recovery-match";
 import { remoteToolCallReaderOf } from "./remote-lane-target";
-import { laneBranchIdsChecked, preflightLaneStart } from "./remote-start-checks";
+import { laneBranchIdsChecked, preflightLaneStart, remoteLaneCapacity } from "./remote-start-checks";
 import {
 	blockerMessage,
 	blockerSignature,
@@ -491,11 +491,10 @@ export class LaneManager {
 			const { repo, baseBranch, sub } = found.value;
 			const plan = await laneHostPlan(startHostOf(input.host), repo, this.#deps.remoteLane, this.#deps.landMode);
 			await preflightLaneStart(plan, this.#deps.remoteLane);
-			const capacity = startCapacity(
-				this.#deps.hostLoad,
-				[diskHeadroom(repo, this.#deps.statfs)],
-				this.#deps.hostSessions,
-			);
+			const capacity =
+				plan.kind === "remote"
+					? await remoteLaneCapacity(plan, this.#deps.remoteLane)
+					: startCapacity(this.#deps.hostLoad, [diskHeadroom(repo, this.#deps.statfs)], this.#deps.hostSessions);
 			const quotaHold = this.#deps.quotaRefusal?.(model?.model);
 			const refusals = [...capacity.refusals, ...(plan.reasons ?? []), ...(quotaHold === undefined ? [] : [quotaHold])];
 			// `force` is the model's claim the owner ordered it: each refusal asks the owner on a card (no approver → refused).
@@ -670,6 +669,7 @@ export class LaneManager {
 			if (briefCut) log.warn("lane_brief_cut", { lane: lane.name, chars: fullBrief.length, kept: MAX_BRIEF_CHARS });
 			const notes = [
 				...(floored.note === undefined ? [] : [floored.note]),
+				...(plan.note === undefined ? [] : [plan.note]),
 				...(gateSuffix === "" ? [] : [gateSuffix.trim()]),
 				...(worker.note === undefined ? [] : [worker.note]),
 				...(capacity.warning === undefined ? [] : [capacity.warning]),
