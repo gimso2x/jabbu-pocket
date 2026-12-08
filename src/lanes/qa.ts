@@ -57,7 +57,7 @@ export interface LaneQaDeps {
 	inheritedEnv?: Record<string, string | undefined>;
 	fetchBranch?: () => Promise<void>;
 	/** Where a failed removal of a copy or the overlay is logged. */
-	log?: Pick<Logger, "warn">;
+	log?: Pick<Logger, "warn" | "info">;
 	remoteQa?: RemoteQaDeps;
 }
 
