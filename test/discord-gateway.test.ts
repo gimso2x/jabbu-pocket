@@ -6,6 +6,7 @@ import { resumeGatewayError, skippedFrameSeq } from "../src/discord/gateway-guar
 import { DISCORD_INTENTS } from "../src/discord/gateway-op";
 import { DiscordSocketTransport } from "../src/discord/socket-transport";
 import {
+	DiscordCallError,
 	type DiscordChannelInfo,
 	DiscordGatewayFatalError,
 	type DiscordHandlers,
@@ -1385,7 +1386,7 @@ describe("DiscordSocketTransport", () => {
 		}
 	});
 
-	test("an app with an Interactions Endpoint URL starts; the gateway gets a lifecycle error instead", async () => {
+	test("r62 F2+F6: an app with an Interactions Endpoint URL is refused at start instead of warning", async () => {
 		const h = startHarness();
 		harness = h;
 		const api = Bun.serve({
@@ -1402,22 +1403,181 @@ describe("DiscordSocketTransport", () => {
 				return Response.json({ id: BOT });
 			},
 		});
-		const lifecycle: GatewayLifecycleEvent[] = [];
+		try {
+			transport = new DiscordSocketTransport({ botToken: TOKEN }, { baseUrl: `http://localhost:${api.port}/api/v10` });
+			let refused: unknown;
+			try {
+				await transport.start({ message: async () => {}, interaction: async () => {} });
+			} catch (err) {
+				refused = err;
+			}
+			expect(refused).toBeInstanceOf(Error);
+			expect((refused as Error).message).toContain("Interactions Endpoint URL");
+			expect(h.conns).toHaveLength(0);
+			expect(transport.connectionState().state).toBe("down");
+		} finally {
+			void api.stop(true);
+		}
+	});
+
+	test("r62 F2: a 5xx preflight failure is retried and the start succeeds", async () => {
+		const h = startHarness();
+		harness = h;
+		let appHits = 0;
+		const waits: number[] = [];
+		const api = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me")) {
+					appHits += 1;
+					if (appHits === 1) return Response.json({ message: "Internal Server Error" }, { status: 500 });
+					return Response.json({ id: "app-id", flags: (1 << 18) | (1 << 19) });
+				}
+				return Response.json({ id: BOT });
+			},
+		});
 		try {
 			transport = new DiscordSocketTransport(
 				{ botToken: TOKEN },
-				{ baseUrl: `http://localhost:${api.port}/api/v10`, onLifecycle: (event) => lifecycle.push(event) },
+				{
+					baseUrl: `http://localhost:${api.port}/api/v10`,
+					sleepMs: async (ms) => {
+						waits.push(ms);
+					},
+				},
 			);
 			const started = await transport.start({ message: async () => {}, interaction: async () => {} });
 			expect(started).toEqual({ botUserId: BOT, applicationId: APP });
+			expect(appHits).toBe(2);
+			expect(waits).toEqual([1_000]);
 			expect(transport.connectionState().state).toBe("up");
-			expect(lifecycle).toContainEqual({
-				type: "error",
-				detail: "디스코드 앱에 Interactions Endpoint URL이 잡혀 있어 게이트웨이로 버튼 클릭이 오지 않습니다",
-			});
-			expect(lifecycle).toContainEqual({ type: "connected" });
 		} finally {
 			void api.stop(true);
+		}
+	});
+
+	test("r62 F2: a 429 preflight failure waits out retry_after and the start succeeds", async () => {
+		const h = startHarness();
+		harness = h;
+		let appHits = 0;
+		const waits: number[] = [];
+		const api = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me")) {
+					appHits += 1;
+					if (appHits === 1) return Response.json({ retry_after: 1 }, { status: 429 });
+					return Response.json({ id: "app-id", flags: (1 << 18) | (1 << 19) });
+				}
+				return Response.json({ id: BOT });
+			},
+		});
+		try {
+			transport = new DiscordSocketTransport(
+				{ botToken: TOKEN },
+				{
+					baseUrl: `http://localhost:${api.port}/api/v10`,
+					// A real wait: the REST layer's own bucket enforces retry_after in real time, so an instant
+					// fake sleep would hit the still-closed bucket on the retry.
+					sleepMs: async (ms) => {
+						waits.push(ms);
+						await Bun.sleep(ms);
+					},
+				},
+			);
+			const started = await transport.start({ message: async () => {}, interaction: async () => {} });
+			expect(started).toEqual({ botUserId: BOT, applicationId: APP });
+			expect(appHits).toBe(2);
+			expect(waits).toEqual([1_000]);
+			expect(transport.connectionState().state).toBe("up");
+		} finally {
+			void api.stop(true);
+		}
+	});
+
+	test("r62 F2: a definitive preflight failure fails at once, an ambiguous one exhausts its retries", async () => {
+		const h = startHarness();
+		harness = h;
+		// A 401 is definitive: one hit, no wait.
+		let appHits = 0;
+		const waits: number[] = [];
+		const api401 = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me")) {
+					appHits += 1;
+					return Response.json({ message: "Unauthorized" }, { status: 401 });
+				}
+				return Response.json({ id: BOT });
+			},
+		});
+		try {
+			transport = new DiscordSocketTransport(
+				{ botToken: TOKEN },
+				{
+					baseUrl: `http://localhost:${api401.port}/api/v10`,
+					sleepMs: async (ms) => {
+						waits.push(ms);
+					},
+				},
+			);
+			let refused: unknown;
+			try {
+				await transport.start({ message: async () => {}, interaction: async () => {} });
+			} catch (err) {
+				refused = err;
+			}
+			expect(refused).toBeInstanceOf(DiscordCallError);
+			expect((refused as DiscordCallError).kind).toBe("definitive");
+			expect(appHits).toBe(1);
+			expect(waits).toEqual([]);
+		} finally {
+			void api401.stop(true);
+		}
+		// A 500 is ambiguous: three hits, 1 s then 2 s of waiting, then the last failure surfaces.
+		appHits = 0;
+		waits.length = 0;
+		const api500 = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me")) {
+					appHits += 1;
+					return Response.json({ message: "Internal Server Error" }, { status: 500 });
+				}
+				return Response.json({ id: BOT });
+			},
+		});
+		try {
+			transport = new DiscordSocketTransport(
+				{ botToken: TOKEN },
+				{
+					baseUrl: `http://localhost:${api500.port}/api/v10`,
+					sleepMs: async (ms) => {
+						waits.push(ms);
+					},
+				},
+			);
+			let refused: unknown;
+			try {
+				await transport.start({ message: async () => {}, interaction: async () => {} });
+			} catch (err) {
+				refused = err;
+			}
+			expect(refused).toBeInstanceOf(DiscordCallError);
+			expect((refused as DiscordCallError).kind).toBe("ambiguous");
+			expect(appHits).toBe(3);
+			expect(waits).toEqual([1_000, 2_000]);
+			expect(h.conns).toHaveLength(0);
+		} finally {
+			void api500.stop(true);
 		}
 	});
 
