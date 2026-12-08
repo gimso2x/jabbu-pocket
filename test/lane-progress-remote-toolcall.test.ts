@@ -105,6 +105,23 @@ describe("lane progress: remote tool call evidence (r63 remote-primitives F1)", 
 		h.close();
 	});
 
+	test("after /new the discovery reads the new epoch dir, not the recorded e1 (r69 F6)", async () => {
+		const { h, lane } = await laneOnHost(undefined);
+		const e1Dir = join(remoteRoot, lane.originKey, "e1");
+		const e2Dir = join(remoteRoot, lane.originKey, "e2");
+		mkdirSync(e1Dir, { recursive: true });
+		mkdirSync(e2Dir, { recursive: true });
+		// A stale-epoch decoy: the call is absent here, so reading e1 would refuse the report.
+		writeFileSync(join(e1Dir, "old.jsonl"), call("other", "bash") + result("other", "stale"));
+		writeFileSync(join(e2Dir, "s.jsonl"), call("c2", "grep") + result("c2", "3 hits"));
+		h.store.newEpoch(lane.originKey, e2Dir);
+		expect(await h.manager.progress(lane.originKey, "searched", { evidence: { toolCallId: "c2" } })).toBe(
+			"progress recorded",
+		);
+		expect(h.store.getLane(lane.name)?.meta.milestoneEvidence).toMatchObject({ toolCallId: "c2", tool: "grep" });
+		h.close();
+	});
+
 	test("without a driver and without a host session file there is nothing to check", async () => {
 		const { h, lane } = await laneOnHost(undefined);
 		const reply = await h.manager.progress(lane.originKey, "no proof", { evidence: { toolCallId: "c1" } });

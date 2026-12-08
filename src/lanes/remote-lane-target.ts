@@ -94,13 +94,15 @@ export interface RemoteToolCallSeams {
 /**
  * A remote lane's tool-call evidence reader: its ssh target + remote session dir, or undefined for a local lane (or
  * an unresolvable host). The reader discovers the newest session file on the host when no driver runs; a running
- * driver's `state().sessionFile` is used instead.
+ * driver's `state().sessionFile` is used instead. `epoch` is the origin's live epoch: after `/new` the session dir
+ * is the `e<N>` dir of the new epoch, not the `e1` the lane meta recorded at start.
  */
 export function remoteToolCallReaderOf(
 	seams: RemoteToolCallSeams | undefined,
 	lane: LaneRow | undefined,
+	epoch?: number,
 ): RemoteToolCallReader | undefined {
-	const target = laneRemoteTargetOf(lane, seams?.dispatchHosts());
+	const target = laneRemoteTargetOf(lane, seams?.dispatchHosts(), epoch);
 	if (target === undefined) return undefined;
 	const run = seams?.run;
 	return {

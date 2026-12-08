@@ -124,7 +124,7 @@ import type {
 	LaneRequestOutcome,
 	SettleOutcome,
 } from "./manager-types";
-import { laneRowIdsReportingOrphans } from "./orphans";
+import { laneRowIdsReportingOrphans, remoteOrphanProbeOf } from "./orphans";
 import { ownerOriginBlock } from "./owner-origin";
 import { type LaneProgressOptions, ownerQuestionOf, tickOwnerSilence } from "./owner-silence";
 import { tellParent } from "./parent-followup";
@@ -497,7 +497,9 @@ export class LaneManager {
 			const branchIds = await laneBranchIdsOf(placed, repo, laneGitOf(this.#deps.remoteLane, placed.host, defaultGit));
 			if (store.countOpenLanes() + this.#starting >= this.#max) throw new LaneCapError(this.#max);
 			// No await between picking the id and reserving it: a concurrent start sees the reservation.
-			const rowIds = laneRowIdsReportingOrphans(store, repo, branchIds, log, this.#landProbes.orphansReported);
+			const reported = this.#landProbes.orphansReported;
+			const remoteOrphans = remoteOrphanProbeOf(this.hostOpsFor(placed.host), placed, repo);
+			const rowIds = await laneRowIdsReportingOrphans(store, repo, branchIds, log, reported, remoteOrphans);
 			const laneId = nextLaneId(
 				localDay(clock.now(), this.#deps.timezone),
 				(id) =>
@@ -1187,7 +1189,7 @@ export class LaneManager {
 			options.evidence,
 			sessionFile,
 			lane.meta.host === undefined ? undefined : this.hostOpsFor(lane.meta.host),
-			remoteToolCallReaderOf(this.#deps.remoteLane, lane),
+			remoteToolCallReaderOf(this.#deps.remoteLane, lane, origin?.epoch),
 		);
 		if (!evidence.ok && options.needsOwner !== true) return `progress not recorded: ${evidence.reason}`;
 		const recorded = evidence.ok
