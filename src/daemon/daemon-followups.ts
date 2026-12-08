@@ -82,7 +82,7 @@ export async function closeFollowupOnIngest(ctx: DaemonContext, id: number | und
 	if (row !== undefined) await settleThreads(ctx, [row.threadRef]);
 }
 
-/** `/new` and `!stop` end the thread's waiting: every open row of it closes. */
+/** `/new` and `!stop` end the thread's waiting: every open wait row of it closes (timers survive). */
 export function closeThreadFollowups(ctx: DaemonContext, threadRef: string, reason: FollowupCloseReason): void {
 	const rows = ctx.store?.followups.closeThread(threadRef, reason, ctx.clock.now()) ?? [];
 	if (rows.length > 0) void settleThreads(ctx, [threadRef]);
