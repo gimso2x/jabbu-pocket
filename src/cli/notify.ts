@@ -85,6 +85,12 @@ export async function followupCommand(
 				thread: { type: "string" },
 				label: { type: "string" },
 				"ttl-min": { type: "string" },
+				in: { type: "string" },
+				at: { type: "string" },
+				cron: { type: "string" },
+				zone: { type: "string" },
+				text: { type: "string" },
+				"close-on-peer-reply": { type: "boolean" },
 			},
 		});
 		const ttl = values["ttl-min"];
@@ -103,11 +109,25 @@ export async function followupCommand(
 				thread: values.thread,
 				label: values.label,
 				ttlMin: ttl === undefined ? undefined : Number(ttl),
+				in: values.in,
+				at: values.at,
+				cron: values.cron,
+				zone: values.zone,
+				text: values.text,
+				closeOnPeer: values["close-on-peer-reply"],
 			},
 			deps,
 		);
 		if ("code" in result) return result.code;
 		process.stdout.write(`${String(result.answer.id)}\n`);
+		if (typeof result.answer.next === "string") process.stderr.write(`next: ${result.answer.next}\n`);
+		return 0;
+	}
+	if (action === "list") {
+		const { values } = parseArgs({ args: rest, options: { origin: { type: "string" } } });
+		const result = await call("followup list", homeDir, { op: "followup_list", origin: values.origin }, deps);
+		if ("code" in result) return result.code;
+		process.stdout.write(`${String(result.answer.text)}\n`);
 		return 0;
 	}
 	const { positionals } = parseArgs({ args: rest, options: {}, allowPositionals: true });

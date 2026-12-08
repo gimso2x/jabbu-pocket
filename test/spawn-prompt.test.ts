@@ -719,13 +719,13 @@ const BOTH_GOLDEN: Record<string, string> = {
 	dmForbidden: "5eeb8fcc73a6af03e41f1ad383718490a9ec18ff9c7da62c0db17484f2275dd7",
 	dmNoHostTools: "15b78a2b1dbc1e70cce9e7163c659f0312993d2fdb513b264f685f0b4dbefd01",
 	dmNoZone: "1a155afee2b2f9270f8931cbe33a886734b87e351a48b7453a5bce115449bb96",
-	threadPeerTouched: "2ea0e06703a062cc43d45a5c59061d6d7854a436d90f56d3f6e909dd0ba43721",
-	threadNoLane: "9bbe16668a6fcdd7005014ef2c0b2fa23f58d6ad4d8deb5621b2721534a20014",
+	threadPeerTouched: "854dba8e6c164fa881c15ea191defe514c132e49433508e5ba3acb7a0b7b7708",
+	threadNoLane: "5b4fbf3cd6471a8c273f56ad3c9b7334a113a416c20f5fad42e9c40d37b74ad0",
 	lane: "daaf23962831f732702bac87c70debdddadcad450ed1191f12c93ba06bbf5423",
 	monitor: "766fde0d3a34aef8eb35b0451b96c662ff5230d36700450e82fe61c7cc978ac5",
 	worker: "56b3481a8a22143e1faeaafe9bdaf396d98a012519f8c11b0344f08f0f49f069",
 	peerNotice: "c24975ed954b24c98003d703a03d1ad8a4260a1681df3a3cedd5d5109d588563",
-	resume: "a83de656b4675d4f7c73e503eb82a30db701e7f1469304e7b76cbd32f40c2190",
+	resume: "9d308cf94678b7329604cf498e72cec582cf9b576b183b39a29ff8cdd9621447",
 };
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");

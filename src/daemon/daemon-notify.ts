@@ -4,6 +4,7 @@ import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { parseChatOrigin } from "../core/origin-key";
 import { isReportOrigin, reportThreadPattern } from "../ops/apply";
 import { adapterOfThread, type DaemonContext } from "./daemon-context";
+import { fireDueTimers, settleMissedTimers, timerExpiryText } from "./daemon-timers";
 import { NOTIFY_OP_PREFIX } from "./restart";
 
 export interface NotifyRequest {
@@ -56,11 +57,14 @@ export async function settleThreads(ctx: DaemonContext, threadRefs: Iterable<str
 
 /**
  * Sweep step: every open row past its time closes together with its one warning line (the same transaction), then the
- * threads that no longer wait settle. A repeated sweep or a restart finds the rows closed and warns no more.
+ * threads that no longer wait settle. A repeated sweep or a restart finds the rows closed and warns no more. Timers
+ * bracket it: undelivered occurrences settle first (so no expiry text closes them), due ones fire last.
  */
 export async function sweepFollowups(ctx: DaemonContext): Promise<void> {
 	const store = ctx.store;
 	if (store === undefined) return;
+	const io = { notice: recordReportNotice, settle: settleThreads };
+	await settleMissedTimers(ctx, io);
 	const now = ctx.clock.now();
 	const touched: string[] = [];
 	for (const id of store.followups.dueIds(now)) {
@@ -70,11 +74,15 @@ export async function sweepFollowups(ctx: DaemonContext): Promise<void> {
 			const notice = recordReportNotice(ctx, {
 				origin: expired.origin,
 				thread: parsed?.threadTs,
-				text: `⚠️ ${expired.label} 자동 후속이 ${minutes}분 안에 안 왔습니다`,
+				text:
+					expired.setAt === null
+						? `⚠️ ${expired.label} 자동 후속이 ${minutes}분 안에 안 왔습니다`
+						: timerExpiryText(ctx, expired),
 			});
 			if (!notice.ok) ctx.log.warn("followup_expiry_notice_failed", { id: expired.id, error: notice.error });
 		});
 		if (row !== undefined) touched.push(row.threadRef);
 	}
 	await settleThreads(ctx, touched);
+	await fireDueTimers(ctx, io);
 }
