@@ -518,6 +518,39 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
 	});
 
+	test("a wedged turn still charges the session file's unaccrued model_usage, not just the live total", async () => {
+		costCap = { turnUsd: 10 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = sessionWithSubAgent("sub-wedged-usage", [usageLine(turnStart + 2_000, 2)]);
+		// The turn's own call sits after the cursor the fake store reports as its leaf (`e2`); the
+		// `model_usage` record after it never produced a `message_end`, so the live total misses it.
+		seedSessionFile(sessionFile, turnStart, [
+			assistantEntry("a1", turnStart + 1_000, 0.5),
+			{
+				id: "mu1",
+				type: "model_usage",
+				timestamp: new Date(turnStart + 2_000).toISOString(),
+				usage: { cost: { total: 0.7 } },
+			},
+		]);
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("파일에만 남은 지출이 있는 멈춘 턴");
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file and reads sub-agent $2
+		// The owner's !stop aborts, and the abort throws: the turn settles wedged. `abortForStop` prefers
+		// `abortAndClearQueue`, so that is the one that must throw — overriding `abort` alone never reaches
+		// the wedged branch.
+		driver.abortAndClearQueue = async () => {
+			driver.calls.push("abort-rejected");
+			throw new OmpDriverError("rpc_error", "abort timed out");
+		};
+		await router.route(msg("!stop"));
+		await router.mailbox(ORIGIN).sweepIdle();
+		const day = localDay(clock.now(), "Asia/Seoul");
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3.2, 6); // live $0.5 + sub-agent $2 + model_usage $0.7
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+	});
+
 	test("a state-read failure still charges in-window sub-agent spend from the cached session file", async () => {
 		costCap = { turnUsd: 10 };
 		clock.t = Date.parse("2026-11-10T12:00:00Z");
