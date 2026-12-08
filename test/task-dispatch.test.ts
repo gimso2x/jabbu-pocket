@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import * as fc from "fast-check";
 import type { BranchRule, WorkerAgyConfig } from "../src/config";
 import { DiscordChannel } from "../src/discord/channel";
 import type { HerdrBoardConfig } from "../src/dispatch/board";
@@ -33,6 +34,7 @@ import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { ROOMY_STATFS } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { fakeMailbox } from "./helpers/local-task";
+import { assertAsyncProp } from "./helpers/prop";
 
 /** The [TASK] prompt after the worker floors that lead every herdr start's first prompt (`startHerdrAgent`). */
 const afterFloors = (prompt: string): string => {
@@ -477,6 +479,19 @@ describe("jabbu_dispatch taskSpec: new task", () => {
 		expect(h.herdr.some((cmd) => cmd.includes("--cwd") && cmd.includes("/r/repo-t-20261026-01"))).toBe(true);
 	});
 
+	test("a remote start whose bare prompt fits validation but tops the ssh budget with the floors is refused early (r63 fresh-owner-code F2)", async () => {
+		// A 95,000-byte brief passes `taskTextProblem` (≤100,000) but needs the owner's approval card past the
+		// 64 KiB handoff gate; the built prompt + the 2,671-byte floors then quote to 101,570.
+		const h = harness({ approval: "approved" });
+		const out = await call(h, { taskSpec: GOOD_SPEC, task: "x".repeat(95_000), host: "wsl" });
+		expect(out).toContain(
+			"시작 실패: task가 너무 깁니다(지시문 98889바이트 + 워커 안내 2673바이트, ssh 상한 100000바이트)",
+		);
+		// No ssh call at all: the refusal happens in `startHerdrAgent`, before `herdrRemoteStart`.
+		expect(h.herdr.some((cmd) => cmd[0] === "ssh")).toBe(false);
+		expect(h.prompts).toEqual([]);
+	});
+
 	test("failures undo only what this call created", async () => {
 		const createFails = harness();
 		createFails.host.failCreate = "branch exists";
@@ -747,6 +762,33 @@ describe("jabbu_dispatch taskSpec: resume and read", () => {
 		const out = await call(h, { taskSpec: { id: "T-20261026-01" }, task: "리뷰 반영해" });
 		expect(out).toContain("살아 있는 에이전트에 재개 프롬프트를 보냈습니다(시작 확인 안 됨) (review → working)");
 		expect(h.ledger.require("T-20261026-01").status).toBe("working");
+	});
+
+	test("a dead-agent resume restart on a remote host is refused the same way when the floors push it over (r63 fresh-owner-code F2)", async () => {
+		const h = harness({ approval: "approved" });
+		await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
+		h.agents.clear(); // the agent is gone: the resume restarts it instead of prompting it
+		h.herdr.length = 0;
+		// The resume addition (95,000 bytes) passes `taskTextProblem` — past the 64 KiB handoff gate on the
+		// approval card — but the resume prompt + floors quote to 101,916.
+		const out = await call(h, { taskSpec: { id: "T-20261026-01" }, task: "x".repeat(95_000) });
+		expect(out).toContain(
+			"재개 실패: task가 너무 깁니다(지시문 99235바이트 + 워커 안내 2673바이트, ssh 상한 100000바이트)",
+		);
+		expect(h.herdr.some((cmd) => cmd[1] === "agent" && cmd[2] === "start")).toBe(false);
+	});
+
+	test("a live agent's resume prompt over the ssh budget is refused before sending (r63 fresh-owner-code F2)", async () => {
+		const h = harness({ approval: "approved" });
+		await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
+		h.herdr.length = 0;
+		h.prompts.length = 0;
+		// No floors on a live resume, so the addition must be longer: 96,000 bytes pass `taskTextProblem` but
+		// the resume prompt alone quotes to 100,237.
+		const out = await call(h, { taskSpec: { id: "T-20261026-01" }, task: "x".repeat(96_000) });
+		expect(out).toContain("재개 실패: task too long for ssh (100237 bytes quoted, limit 100000)");
+		expect(h.herdr.some((cmd) => cmd[1] === "agent" && cmd[2] === "prompt")).toBe(false);
+		expect(h.prompts).toEqual([]);
 	});
 
 	test("an unconfirmed follow-up (local or remote) says it was delivered without a seen start", async () => {
@@ -1552,6 +1594,20 @@ describe("agy worker trial (taskSpec worker: agy, config workerAgy)", () => {
 		expect(firstPrompts(h)[0]?.startsWith("# jabbu 워커 안내")).toBe(true);
 	});
 
+	test("the recorded start prompt is the bare prompt, not floors + prompt (r63 fresh-owner-code F3)", async () => {
+		const h = harness({ workerOmpArgs: ["--prewalk"] });
+		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
+		expect(h.prompts).toHaveLength(1);
+		expect(h.prompts[0]).toMatchObject({ host: null, kind: "start" });
+		// The dashboard's 마지막 지시 previews the first 120 chars: with floors + prompt recorded, every herdr
+		// start showed the same floors boilerplate instead of the actual instruction.
+		expect(h.prompts[0]?.text).not.toContain("# jabbu 워커 안내");
+		expect(h.prompts[0]?.text).toContain("너는 T-20261026-01 담당이다");
+		expect(h.prompts[0]?.text).toEndWith("go");
+		// The agent itself still gets floors + prompt.
+		expect(firstPrompts(h)[0]?.startsWith("# jabbu 워커 안내")).toBe(true);
+	});
+
 	test("AC-4: the agy first prompt opens with the worker floors and has no conversation-only line", async () => {
 		const h = harness({ agy: AGY });
 		await call(h, { taskSpec: L1, task: "go" });
@@ -1579,6 +1635,63 @@ describe("agy worker trial (taskSpec worker: agy, config workerAgy)", () => {
 		);
 		expect(h.herdr).toEqual([]);
 		expect(h.ledger.list()).toEqual([]);
+	});
+
+	test("r61 F3: two concurrent agy resumes from review start one agent; the other is refused, its row stays review", async () => {
+		const h = harness({ agy: AGY });
+		await call(h, { taskSpec: L1, task: "go" });
+		h.ledger.transition("T-20261026-01", "review", "bot", "test");
+		await call(h, { taskSpec: L1, task: "go" });
+		h.ledger.transition("T-20261026-02", "review", "bot", "test");
+		h.agents.clear();
+		h.herdr.length = 0;
+		const [first, second] = await Promise.all([
+			call(h, { taskSpec: { id: "T-20261026-01" } }),
+			call(h, { taskSpec: { id: "T-20261026-02" } }),
+		]);
+		expect(starts(h).filter((args) => args[5] === "agy")).toHaveLength(1);
+		const refused = [first, second].find((out) => out.includes("동시 1개만"));
+		expect(refused).toBeDefined();
+		expect([first, second].find((out) => out.includes("같은 워크트리에서 새 에이전트를 시작했습니다"))).toBeDefined();
+		const statuses = h.ledger
+			.list()
+			.map((row) => row.status)
+			.sort();
+		expect(statuses).toEqual(["review", "working"]);
+	});
+
+	test("r61 F3: two concurrent agy starts never start two agy agents", async () => {
+		const h = harness({ agy: AGY });
+		const [first, second] = await Promise.all([
+			call(h, { taskSpec: L1, task: "go" }),
+			call(h, { taskSpec: L1, task: "go" }),
+		]);
+		expect(starts(h).filter((args) => args[5] === "agy")).toHaveLength(1);
+		const failures = [first, second].filter((out) => out.startsWith("시작 실패:"));
+		expect(failures.length).toBeLessThanOrEqual(1);
+		if (failures.length === 1) expect(failures[0]).toContain("동시 1개만");
+		else expect(starts(h).filter((args) => args[5] === "omp")).toHaveLength(1);
+	});
+
+	test("property (r61 F3): N concurrent agy resumes from review start exactly one agent", async () => {
+		await assertAsyncProp(
+			fc.asyncProperty(fc.integer({ min: 2, max: 4 }), async (n) => {
+				const h = harness({ agy: AGY });
+				for (let i = 1; i <= n; i++) {
+					await call(h, { taskSpec: L1, task: "go" });
+					h.ledger.transition(`T-20261026-0${i}`, "review", "bot", "test");
+				}
+				h.agents.clear();
+				h.herdr.length = 0;
+				const outs = await Promise.all(
+					Array.from({ length: n }, (_, i) => call(h, { taskSpec: { id: `T-20261026-0${i + 1}` } })),
+				);
+				expect(starts(h).filter((args) => args[5] === "agy")).toHaveLength(1);
+				expect(outs.filter((out) => out.includes("동시 1개만"))).toHaveLength(n - 1);
+				expect(h.ledger.list().filter((row) => row.status === "working")).toHaveLength(1);
+			}),
+			25,
+		);
 	});
 });
 

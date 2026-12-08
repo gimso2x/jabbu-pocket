@@ -1,4 +1,6 @@
 // `!council`의 협의 본체: 독립 답변 → 상호 비판(익명) → 종합, 세 단계로 유한하게 끝난다. 모델 호출은 주입(`CouncilCall`).
+
+import { cutCodePointSafe } from "../channel/text";
 import type { CouncilConfig } from "../config-council";
 import { redact } from "../redact";
 
@@ -115,7 +117,7 @@ export function oneLine(text: string): string {
 		}))
 		.filter((line) => line.clean !== "");
 	const line = (lines.find((candidate) => !candidate.heading) ?? lines[0])?.clean ?? "(빈 답)";
-	return line.length > 100 ? `${line.slice(0, 99)}…` : line;
+	return line.length > 100 ? `${cutCodePointSafe(line, 99)}…` : line;
 }
 
 function reasonOf(result: CouncilCallResult): string {

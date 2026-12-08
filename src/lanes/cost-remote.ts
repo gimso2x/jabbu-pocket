@@ -9,8 +9,13 @@ import type { UsageTotals } from "../turn/usage";
 import { laneRemoteTargetOf } from "./remote-lane-target";
 import type { LaneMeta, LaneRow } from "./status";
 
-/** What `laneCost` reads: the local session dir, or the remote lane's meta for the host branch. */
-export type LaneCostLane = Pick<LaneRow, "sessionDir"> & Partial<Pick<LaneRow, "meta" | "name" | "cwd">>;
+/** What `laneCost` reads: the local session dir, or the remote lane's meta for the host branch (only `host` and
+ * the remote session dir are ever read, so a partial meta is enough). */
+export type LaneCostLane = Pick<LaneRow, "sessionDir"> & {
+	meta?: Partial<LaneMeta>;
+	name?: string;
+	cwd?: string;
+};
 
 /** The seams a remote lane cost needs: the live `dispatchHosts` and the ssh runner. */
 export interface LaneCostRemoteSeams {
@@ -24,7 +29,7 @@ export interface LaneCostRemoteSeams {
  * host target, or the host cannot be read; never throws.
  */
 export async function remoteLaneCost(
-	lane: { meta?: LaneMeta; name?: string; cwd?: string },
+	lane: { meta?: Partial<LaneMeta>; name?: string; cwd?: string },
 	seams?: LaneCostRemoteSeams,
 ): Promise<UsageTotals | undefined> {
 	const target = laneRemoteTargetOf(lane, seams?.dispatchHosts());

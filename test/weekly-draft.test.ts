@@ -116,6 +116,20 @@ describe("appendOpsChangeExperiment", () => {
 		expect(() => recordOpsChange(log, config, { name: "x", action: "patch" }, NOW)).not.toThrow();
 		expect(events.at(-1)).toBe("ops_change_record_failed");
 	});
+
+	test("r62 F8: recordOpsChange records a rollback as 복원, not as an install", () => {
+		const events: string[] = [];
+		const log = {
+			info: (event: string, detail?: unknown) => void events.push(`${event}:${JSON.stringify(detail)}`),
+			warn: (event: string) => void events.push(event),
+		} as unknown as Parameters<typeof recordOpsChange>[0];
+		const config = { workspaceDir: dir, timezone: TZ };
+		recordOpsChange(log, config, { name: "old-skill", action: "rollback" }, NOW);
+		expect(events[0]).toStartWith("ops_change_recorded");
+		expect(readFileSync(experiments, "utf8")).toContain(
+			"- 2026-12-07 스킬 복원 `old-skill` — 롤백(자동 기록, 실험 아님)",
+		);
+	});
 });
 
 describe("weekly repair draft", () => {
@@ -161,7 +175,7 @@ describe("weekly repair draft", () => {
 	test("writes one draft per ISO week and never rewrites it", () => {
 		writeFileSync(
 			ledger,
-			`${seen("fix-a", "2026-12-01")}\n${seen("fix-a", "2026-12-02")}\n${seen("rule-b", "2026-11-20")}\n`,
+			`${seen("fix-a", "2026-12-01")}\n${seen("fix-a", "2026-12-02")}\n${seen("fix-a", "2026-12-03")}\n${seen("rule-b", "2026-11-20")}\n`,
 		);
 		const first = maybeWriteWeeklyRepairDraft({ ledgerPath: ledger, outputDir: dir, now: NOW, timeZone: TZ });
 		expect(first.status).toBe("written");
@@ -192,6 +206,46 @@ describe("weekly repair draft", () => {
 		expect(nextWeek.path).toBe(join(dir, "weekly-repair-draft-2026-W51.md"));
 	});
 
+	test("r62 F6: a candidate seen on fewer than 3 days never tops the draft", () => {
+		writeFileSync(ledger, `${seen("two-day", "2026-12-01")}\n${seen("two-day", "2026-12-02")}\n`);
+		expect(pickWeeklyRepairCandidate(parseLedger(readFileSync(ledger, "utf8")), NOW)).toBeUndefined();
+		expect(maybeWriteWeeklyRepairDraft({ ledgerPath: ledger, outputDir: dir, now: NOW, timeZone: TZ }).status).toBe(
+			"no-candidate",
+		);
+		expect(existsSync(join(dir, "weekly-repair-draft-2026-W50.md"))).toBe(false);
+	});
+
+	test("r62 F7: twice-rejected and proposed keys never top the draft; once-rejected stays eligible", () => {
+		const rejected = (key: string, day: string) =>
+			JSON.stringify({ v: 1, ts: `${day}T02:00:00Z`, key, event: "rejected" });
+		const proposed = (key: string, day: string) =>
+			JSON.stringify({ v: 1, ts: `${day}T02:00:00Z`, key, event: "proposed", via: "card" });
+		const lines = [
+			seen("twice-out", "2026-12-01"),
+			seen("twice-out", "2026-12-02"),
+			seen("twice-out", "2026-12-03"),
+			seen("twice-out", "2026-12-04"),
+			rejected("twice-out", "2026-12-04"),
+			rejected("twice-out", "2026-12-05"),
+			seen("open-card", "2026-12-01"),
+			seen("open-card", "2026-12-02"),
+			seen("open-card", "2026-12-03"),
+			seen("open-card", "2026-12-04"),
+			proposed("open-card", "2026-12-04"),
+			seen("once-out", "2026-12-01"),
+			seen("once-out", "2026-12-02"),
+			seen("once-out", "2026-12-03"),
+			rejected("once-out", "2026-12-04"),
+			seen("plain", "2026-12-01"),
+			seen("plain", "2026-12-02"),
+			seen("plain", "2026-12-03"),
+		];
+		writeFileSync(ledger, `${lines.join("\n")}\n`);
+		const cand = pickWeeklyRepairCandidate(parseLedger(readFileSync(ledger, "utf8")), NOW);
+		expect(cand?.key).toBe("once-out");
+		expect(cand?.distinctDays).toBe(3);
+	});
+
 	test("no ledger or no eligible candidate writes nothing", () => {
 		expect(maybeWriteWeeklyRepairDraft({ ledgerPath: ledger, outputDir: dir, now: NOW, timeZone: TZ }).status).toBe(
 			"no-candidate",
@@ -207,7 +261,10 @@ describe("weekly repair draft", () => {
 	});
 
 	test("the hourly sweep writes the draft once and does not rewrite it", () => {
-		writeFileSync(ledger, `${seen("fix-a", "2026-12-01")}\n${seen("fix-a", "2026-12-02")}\n`);
+		writeFileSync(
+			ledger,
+			`${seen("fix-a", "2026-12-01")}\n${seen("fix-a", "2026-12-02")}\n${seen("fix-a", "2026-12-03")}\n`,
+		);
 		writeFileSync(experiments, "# 실험 장부\n");
 		const events: string[] = [];
 		const clock = new FakeClock(NOW);

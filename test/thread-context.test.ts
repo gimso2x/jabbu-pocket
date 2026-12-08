@@ -3,7 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { OriginMailbox } from "../src/core/mailbox";
-import { ROTATION_CONTEXT_HEADER, THREAD_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
+import {
+	ownerThreadRootBlock,
+	ROTATION_CONTEXT_HEADER,
+	rotationContextBlock,
+	THREAD_CONTEXT_HEADER,
+	threadHeadLines,
+} from "../src/core/mailbox-thread-context";
 import { threadRefOfOrigin } from "../src/core/normalize";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
@@ -19,6 +25,7 @@ const CHANNEL = "discord/ch/300000000000000001";
 const THREAD = `${CHANNEL}/t/400000000000000222`;
 const REF = "300000000000000001:400000000000000222";
 const ROTATE = "@rotate";
+const NOTE = "[첨부: /home/dev/.jabbu/media/inbound/111_222/doc_1.txt (text/plain)]";
 
 function msg(originKey: string, threadRef: string, platformMessageId: string, text: string): InboundRecord {
 	return { platformMessageId, originKey, ownerVerified: true, text, threadRef };
@@ -225,6 +232,52 @@ describe("thread context injection", () => {
 		expect(threadRefOfOrigin(CHANNEL)).toBeUndefined();
 		expect(threadRefOfOrigin("discord/dm/200000000000000001")).toBeUndefined();
 		expect(threadRefOfOrigin("monitor/abc12345")).toBeUndefined();
+	});
+});
+
+describe("attachment washing in thread context", () => {
+	test("the thread-root line is washed; a foreign delivery stays raw (pinned)", () => {
+		const store = {
+			getThreadRootInbound: () => ({ createdAt: 1_000, textRef: `루트\n${NOTE}` }),
+			listThreadForeignDeliveries: () => [{ createdAt: 2_000, body: `봇 답\n${NOTE}` }],
+		} as never;
+		const lines = threadHeadLines(store, REF, CHANNEL, { platformMessageId: "C1:999.999" } as never);
+		expect(lines).toHaveLength(2);
+		expect(lines[0]).toContain("과거 첨부");
+		expect(lines[0]).toContain("doc_1.txt");
+		expect(lines[0]).not.toContain("/home/dev");
+		expect(lines[0]).not.toContain("[첨부: ");
+		// Foreign deliveries are pinned raw (test/thread-context.test.ts first test): only the root is washed.
+		expect(lines[1]).toContain(NOTE);
+	});
+
+	test("a rotation block washes the origin's own exchanges", () => {
+		const store = {
+			getOrigin: () => ({ sessionFile: undefined }),
+			listOriginExchanges: () => [
+				{ question: `질문\n${NOTE}`, answer: `답\n${NOTE}`, askedAt: 1_000, answeredAt: 2_000 },
+			],
+			getThreadRootInbound: () => undefined,
+			listThreadForeignDeliveries: () => [],
+		} as never;
+		const block = rotationContextBlock(store, THREAD, { epoch: 1, platformMessageId: "C1:999.999" } as never);
+		if (block === null) throw new Error("expected a rotation block");
+		expect(block.startsWith(`${ROTATION_CONTEXT_HEADER}\n`)).toBe(true);
+		expect(block).toContain("과거 첨부");
+		expect(block).toContain("doc_1.txt");
+		expect(block).not.toContain("/home/dev");
+		expect(block).not.toContain("[첨부: ");
+	});
+
+	test("an owner-thread root block washes the bot's own root post", () => {
+		const block = ownerThreadRootBlock(
+			{ ts: "1299999999999990000", text: `시작 글\n${NOTE}`, user: "bot", at: 1_700_000_000_000 },
+			REF,
+		);
+		expect(block).toContain("과거 첨부");
+		expect(block).toContain("doc_1.txt");
+		expect(block).not.toContain("/home/dev");
+		expect(block).not.toContain("[첨부: ");
 	});
 });
 

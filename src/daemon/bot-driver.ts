@@ -89,7 +89,11 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 			now: deps.clock.now(),
 			log: deps.log,
 		});
-		const remote = omp && isLaneOrigin(origin) ? deps.remoteLaneTargetFor?.(origin) : undefined;
+		const remote = isLaneOrigin(origin) ? deps.remoteLaneTargetFor?.(origin) : undefined;
+		// agy has no remote transport: a remote lane refuses here instead of starting locally on a
+		// path that only exists on the ssh host (or, worse, coincidentally exists here too).
+		if (remote !== undefined && config.agent === "agy")
+			throw new Error(`원격 레인은 agy와 함께 쓸 수 없습니다 (origin ${origin}, host ${remote.sshTarget})`);
 		// A remote lane's session dir is a path on the ssh host: the local spawn-prompt cache would only create it here.
 		if (omp && remote === undefined) recordSpawnPromptHash(deps.log, sessionDir, systemPrompt);
 		if (config.agent !== "agy") {
