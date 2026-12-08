@@ -47,7 +47,7 @@ import {
 } from "./mailbox-compaction-barrier";
 import { ConcurrencySlot } from "./mailbox-concurrency";
 import { ContextMemory, type LiveViewWithContext } from "./mailbox-context";
-import { judgeTurnCost, recordDailyCost, refreshTurnFileCost } from "./mailbox-cost";
+import { judgeTurnCost, liveTurnCost, recordDailyCost, refreshTurnFileCost } from "./mailbox-cost";
 import { RefusalFallbackTracker } from "./mailbox-fallback";
 import { toolActivityText } from "./mailbox-helpers";
 import { headTailReason, rotationCursorKey } from "./mailbox-log-text";
@@ -281,6 +281,7 @@ export class OriginMailbox {
 			busy: this.#turn !== undefined,
 			...(this.#driver?.pid === undefined ? {} : { ompPid: this.#driver.pid }),
 			...(this.#turn === undefined ? {} : { threadRef: this.#turn.threadRef }),
+			...(this.#turn === undefined ? {} : { liveCostUsd: liveTurnCost(this.#turn) }),
 		};
 	}
 
@@ -520,9 +521,7 @@ export class OriginMailbox {
 			}
 		} else if (event.type === "auto_retry_end") {
 			errorMessage = event.success === false ? event.finalError : undefined;
-		} else {
-			return false;
-		}
+		} else return false;
 		const turn = this.#turn;
 		if (typeof errorMessage !== "string" || !isProviderLimit(errorMessage) || !turn || turn.providerLimitSeen)
 			return true;

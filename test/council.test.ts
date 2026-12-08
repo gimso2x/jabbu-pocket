@@ -327,6 +327,70 @@ describe("createCouncilService", () => {
 			rmSync(home, { recursive: true, force: true });
 		}
 	});
+
+	// r69 F3: the ledger only holds settled turns, so a council request must also see the running turns'
+	// live spend, or it starts after the day's cap was already effectively reached.
+	test("a live turn's spend counts toward the daily cap: booked $8 + live $5 refuses at a $10 cap", async () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-council-live-"));
+		const ctx = {
+			options: {
+				config: {
+					homeDir: home,
+					timezone: "UTC",
+					council: { models: ["a/one", "b/two"] },
+					costCap: { dailyUsd: 10 },
+				},
+			},
+			clock: { now: () => 0 },
+			frozen: () => undefined,
+			store: { dailyCost: () => 8 },
+			router: {
+				busyOrigins: () => ["o1"],
+				mailbox: () => ({ state: { liveCostUsd: 5 } }),
+			},
+			log: { info: () => {}, warn: () => {} },
+		} as unknown as DaemonContext;
+		const service = createCouncilService(ctx, async () => ({ code: 1, stdout: "", stderr: "x" }) as never);
+		try {
+			const reply = await service.request("o", "t", "Q?");
+			expect(reply).toContain("시작하지 않았습니다");
+			expect(reply).toContain("하루 상한");
+			expect(reply).toContain("$13.00");
+			expect(reply).toContain("진행 중인 턴 $5.00 포함");
+			await service.idle();
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	test("live spend under the cap still starts the council", async () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-council-live-"));
+		const ctx = {
+			options: {
+				config: {
+					homeDir: home,
+					timezone: "UTC",
+					council: { models: ["a/one", "b/two"] },
+					costCap: { dailyUsd: 10 },
+				},
+			},
+			clock: { now: () => 0 },
+			frozen: () => undefined,
+			store: { dailyCost: () => 8 },
+			router: {
+				busyOrigins: () => ["o1"],
+				mailbox: () => ({ state: { liveCostUsd: 1 } }),
+			},
+			log: { info: () => {}, warn: () => {} },
+		} as unknown as DaemonContext;
+		const service = createCouncilService(ctx, async () => ({ code: 1, stdout: "", stderr: "x" }) as never);
+		try {
+			expect(await service.request("o", "t", "Q?")).toContain("협의를 시작했습니다");
+			await service.idle();
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("council config and command", () => {

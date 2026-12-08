@@ -639,6 +639,18 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3.2, 6); // file $0.5 + $0.7 + sub-agent $2
 		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
 	});
+
+	test("state reports the running turn's live spend for the council daily-cap gate", async () => {
+		costCap = { turnUsd: 10 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		router = buildRouter({ sessionFile: sessionWithSubAgent("sub-state-live", [usageLine(turnStart + 2_000, 2)]) });
+		const driver = await startTurn("진행 중 지출이 있는 턴");
+		await spendAndSweep(driver, 0.5); // live $0.5 + sub-agent $2 re-read
+		expect(router.mailbox(ORIGIN).state.liveCostUsd).toBeCloseTo(2.5, 6);
+		driver.release();
+		await router.mailbox(ORIGIN).sweepIdle();
+	});
 });
 
 describe("AC-2: daily ledger", () => {
@@ -968,6 +980,55 @@ describe("AC-2: daily ledger", () => {
 			calls: 2,
 		});
 		expect(readErrors).toEqual([]);
+	});
+
+	test("a timestamp-less sub-agent record charges to the charge day instead of dropping to $0", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const sessionFile = join(dir, "sessions", "undated.jsonl");
+		const stem = join(dir, "sessions", "undated");
+		mkdirSync(stem, { recursive: true });
+		writeFileSync(sessionFile, "");
+		// No `timestamp`: the priced record used to be skipped by `inWindowAt` in both the live and the
+		// final charge. It now falls back to the charge day, like the main file's `dayOf`.
+		writeFileSync(
+			join(stem, "sub-a.jsonl"),
+			`${JSON.stringify({ type: "model_usage", usage: { cost: { total: 2.5 } } })}\n`,
+		);
+		expect(await subAgentWindowCost({ sessionFile, from: t0, to: t0 + 10_000 })).toEqual({ cost: 2.5, calls: 1 });
+	});
+
+	test("sessionWindowCost charges a timestamp-less sub-agent record onto the charge day", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		const sessionFile = join(dir, "sessions", "session2.jsonl");
+		const stem = join(dir, "sessions", "session2");
+		mkdirSync(stem, { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "u0", type: "message", timestamp: at(-1_000), message: { role: "user" } },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(1_000),
+					message: { role: "assistant", usage: { cost: { total: 1 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		writeFileSync(
+			join(stem, "sub-a.jsonl"),
+			`${JSON.stringify({ type: "model_usage", usage: { cost: { total: 2.5 } } })}\n`,
+		);
+		const got = await sessionWindowCost({
+			sessionFile,
+			afterEntryId: "u0",
+			from: t0,
+			to: t0 + 10_000,
+			timezone: "Asia/Seoul",
+		});
+		expect(got).toEqual({ cost: 3.5, calls: 2, lastEntryId: "a1", byDay: [{ day: "20261110", cost: 3.5, calls: 2 }] });
 	});
 
 	test("a missing stem with the session file present is a turn without sub-agents: {0,0}, no error (r64 r-lists F7)", async () => {

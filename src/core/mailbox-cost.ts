@@ -7,7 +7,7 @@ import type { ActiveTurn, MailboxHost } from "./mailbox-types";
 
 // The ledger half (a finished turn's `usage_daily` charge) lives in `./mailbox-ledger`; these re-exports keep
 // the existing importers (`mailbox.ts`, `mailbox-commands.ts`) stable.
-export { chargeSessionWindow, recordDailyCost } from "./mailbox-ledger";
+export { chargeSessionWindow, liveTurnCost, recordDailyCost } from "./mailbox-ledger";
 
 /**
  * Applies `costCap.turnUsd` to the turn's total: its own assistant calls plus the in-window sub-agent transcripts
