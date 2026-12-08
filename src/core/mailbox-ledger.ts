@@ -156,6 +156,10 @@ export async function chargeSessionWindow(
 ): Promise<void> {
 	const { store, originKey, log, clock } = deps;
 	const key = chargedCursorKey(originKey);
+	// A sub-agent transcript the final charge cannot read counts $0: log it as `usage_daily_failed` (like the
+	// live path's `turn_subagent_cost_failed`) so the under-charge is visible and auditable.
+	const onReadError = (file: string, error: unknown): void =>
+		log.warn("usage_daily_failed", { origin: originKey, opRef: input.opRef, file, error: String(error) });
 	// The fallback wrapper tags the turn cursor with its side (`fallback:<id>`); the session file holds the bare
 	// id, so strip the tag once here for every window read below (including the barrier's pre-compact leaf).
 	const fallbackAfterEntryId =
@@ -189,6 +193,7 @@ export async function chargeSessionWindow(
 					to: clock.now(),
 					timezone: deps.timezone,
 					cache: input.subAgentCache,
+					onReadError,
 				});
 				const cost = Math.max(window.cost, liveCost);
 				// Calls follow the same winner as cost: the file's main-session calls are not dropped just
@@ -242,6 +247,7 @@ export async function chargeSessionWindow(
 			to,
 			timezone: deps.timezone,
 			cache: input.subAgentCache,
+			onReadError,
 		});
 	let window: WindowCost;
 	try {
