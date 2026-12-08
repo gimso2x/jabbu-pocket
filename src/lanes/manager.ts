@@ -1000,8 +1000,8 @@ export class LaneManager {
 		);
 		let cost: { usd: number; calls: number } | undefined;
 		try {
-			const totals = await laneCost(lane);
-			cost = { usd: totals.costTotal, calls: totals.calls };
+			const totals = await laneCost(lane, this.#deps.remoteLane);
+			cost = totals === undefined ? undefined : { usd: totals.costTotal, calls: totals.calls };
 		} catch (error) {
 			log.warn("lane_cost_failed", { lane: name, error: String(error) });
 		}

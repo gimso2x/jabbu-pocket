@@ -6,7 +6,7 @@ import type { ProcessRunner } from "../dispatch/omp";
 import { readRemoteNewestSessionFile, readRemoteToolCallResult } from "../dispatch/omp-remote-read";
 import { laneUnitName } from "../omp/ssh-rpc-spawn";
 import type { RemoteToolCallReader } from "./progress-evidence-remote";
-import type { LaneRow } from "./status";
+import type { LaneMeta, LaneRow } from "./status";
 
 /** 원격 레인의 omp 세션을 띄울 곳: ssh 대상·원격 작업 디렉터리·세션 디렉터리와 격리 설정. */
 export interface RemoteLaneTarget {
@@ -28,7 +28,7 @@ export interface RemoteLaneTarget {
 
 /** 레인 하나의 원격 목적지. host·원격 세션 디렉터리가 없거나 설정에 없는 호스트면 `undefined`(로컬 레인). */
 export function laneRemoteTargetOf(
-	lane: LaneRow | undefined,
+	lane: { meta?: LaneMeta; name?: string; cwd?: string } | undefined,
 	hosts: Record<string, DispatchHostConfig> | undefined,
 ): RemoteLaneTarget | undefined {
 	const meta = lane?.meta;

@@ -5,6 +5,7 @@
 // Unlike `LAST_ASSISTANT_PY`, the tool-call lookup has no byte cap — a reported call may be old, so it scans to the
 // file's start and returns only the one match.
 
+import { num, type UsageTotals } from "../turn/usage";
 import { type JsonRecord, parseSessionLine, type ToolCallResult } from "./session-tail";
 import { isRecord } from "./type-guards";
 
@@ -125,4 +126,204 @@ export function parseNewestSessionOutput(stdout: string): string | undefined {
 	if (parsed === undefined) throw new Error("newest session output is not JSON");
 	if (typeof parsed.error === "string") throw new Error(parsed.error);
 	return typeof parsed.path === "string" ? parsed.path : undefined;
+}
+
+/**
+ * The remote twin of {@link summarizeSessionFiles}, run as `python3 -` with this program on stdin (the argument is
+ * base64 JSON inside it, never an argv word). Walks `<dir>` recursively for `.jsonl` files (sorted, so the read
+ * order is deterministic) and sums {@link usageOf} records — assistant messages plus `model_usage` records — into
+ * one `UsageTotals` object. With `mainFile` set it reads only that file plus its sub-agent transcripts (under
+ * `<stem>`, down to `SUB_AGENT_DEPTH`, like `subAgentFiles`); with `mainMode: "model_usage"` the main file counts
+ * `model_usage` records, so the main model's compaction/extension calls are not double-counted against the live
+ * total. With `from`/`to` set only records whose string `timestamp` parses inside `[from, to]` count (a record
+ * without a parseable timestamp is out of the window, like `inWindow`); without them every usage record counts.
+ * With `timezone` set the same totals are split by ledger day (`byDay`, each record on its own timestamp's day, a
+ * timestamp-less record on the `to` day, or today when no `to` is given). Prints one JSON object — the totals plus
+ * `byDay` and `mainModelUsage` (`{cost, calls}` of the main file's `model_usage` records, else null) — or
+ * `{"error": "..."}` when the dir cannot be walked, the main file is missing, or the zone is unknown.
+ */
+export const SUMMARIZE_SESSIONS_PY = `
+import base64, json, os, sys
+from datetime import datetime, timezone as tz_utc
+def num(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return 0
+    if v != v or v == float("inf") or v == float("-inf"):
+        return 0
+    return v
+def parse_ts(s):
+    if not isinstance(s, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=tz_utc.utc)
+    return dt.timestamp() * 1000
+def usage_of(rec):
+    if not isinstance(rec, dict):
+        return None
+    t = rec.get("type")
+    usage = None
+    if t == "message":
+        msg = rec.get("message")
+        if isinstance(msg, dict) and msg.get("role") == "assistant":
+            usage = msg.get("usage")
+    elif t == "model_usage":
+        usage = rec.get("usage")
+    return usage if isinstance(usage, dict) else None
+def sub_agent_files(d, depth):
+    if depth >= 2 or not os.path.isdir(d):
+        return []
+    out = []
+    for name in sorted(os.listdir(d)):
+        if not name.endswith(".jsonl"):
+            continue
+        f = os.path.join(d, name)
+        if not os.path.isfile(f):
+            continue
+        out.append(f)
+        nested = f[:-6]
+        if os.path.isdir(nested):
+            out.extend(sub_agent_files(nested, depth + 1))
+    return out
+def main():
+    args = json.loads(base64.b64decode(ARGS).decode("utf-8"))
+    try:
+        tz = None
+        if args.get("timezone") is not None:
+            from zoneinfo import ZoneInfo
+            tz = ZoneInfo(args["timezone"])
+        main_file = args.get("mainFile")
+        main_mode = args.get("mainMode", "all")
+        if main_file is not None:
+            if not os.path.isfile(main_file):
+                print(json.dumps({"error": "main session file not found: " + main_file}))
+                return
+            files = [main_file]
+            stem = main_file[:-6] if main_file.endswith(".jsonl") else main_file
+            files.extend(sub_agent_files(stem, 0))
+        else:
+            files = []
+            for root, dirs, names in os.walk(args["dir"]):
+                dirs.sort()
+                for name in sorted(names):
+                    if name.endswith(".jsonl"):
+                        files.append(os.path.join(root, name))
+            files.sort()
+        frm = args.get("from")
+        to = args.get("to")
+        totals = {"calls": 0, "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "costTotal": 0, "files": 0, "badLines": 0}
+        by_day = {}
+        main_model = {"cost": 0, "calls": 0}
+        fallback_ms = to if to is not None else int(datetime.now(tz_utc.utc).timestamp() * 1000)
+        for path in files:
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError as error:
+                if path == main_file:
+                    print(json.dumps({"error": "main session file could not be read: " + str(error)}))
+                    return
+                continue
+            totals["files"] += 1
+            is_main = path == main_file
+            for line in text.splitlines():
+                if line.strip() == "":
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    totals["badLines"] += 1
+                    continue
+                usage = usage_of(rec)
+                if usage is None:
+                    continue
+                if is_main and main_mode == "model_usage" and not (isinstance(rec, dict) and rec.get("type") == "model_usage"):
+                    continue
+                ms = parse_ts(rec.get("timestamp") if isinstance(rec, dict) else None)
+                if frm is not None and (ms is None or ms < frm):
+                    continue
+                if to is not None and (ms is None or ms > to):
+                    continue
+                totals["calls"] += 1
+                totals["input"] += num(usage.get("input"))
+                totals["output"] += num(usage.get("output"))
+                totals["cacheRead"] += num(usage.get("cacheRead"))
+                totals["cacheWrite"] += num(usage.get("cacheWrite"))
+                cost = usage.get("cost")
+                totals["costTotal"] += num(cost.get("total") if isinstance(cost, dict) else None)
+                if is_main and main_mode == "model_usage":
+                    main_model["cost"] += num(cost.get("total") if isinstance(cost, dict) else None)
+                    main_model["calls"] += 1
+                if tz is not None:
+                    day = datetime.fromtimestamp((ms if ms is not None else fallback_ms) / 1000, tz=tz).strftime("%Y%m%d")
+                    bucket = by_day.get(day)
+                    if bucket is None:
+                        bucket = {"day": day, "cost": 0, "calls": 0}
+                        by_day[day] = bucket
+                    bucket["cost"] += num(cost.get("total") if isinstance(cost, dict) else None)
+                    bucket["calls"] += 1
+        out = dict(totals)
+        out["byDay"] = [by_day[day] for day in sorted(by_day)]
+        out["mainModelUsage"] = main_model if main_file is not None and main_mode == "model_usage" else None
+    except Exception as error:
+        out = {"error": str(error)}
+    sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode("utf-8"))
+`;
+
+/** What {@link SUMMARIZE_SESSIONS_PY} reads: a session dir, or one main file plus its sub-agent transcripts. */
+export interface SummarizeSessionsOptions {
+	/** Only records whose string `timestamp` parses inside `[from, to]` count (ms since epoch, each end optional). */
+	from?: number;
+	to?: number;
+	/** Split the same totals by ledger day in this zone (`byDay`); an unknown zone is a program error. */
+	timezone?: string;
+	/** One session file: read it plus its sub-agent transcripts instead of walking `dir`. */
+	mainFile?: string;
+	/** `"model_usage"`: the main file counts only its `model_usage` records (sub-agents still count fully). */
+	mainMode?: "all" | "model_usage";
+}
+
+/** The whole `python3 -` program for one session dir: {@link SUMMARIZE_SESSIONS_PY} with its argument, then the call. */
+export function summarizeSessionsProgram(dir: string, options: SummarizeSessionsOptions = {}): string {
+	const args = Buffer.from(JSON.stringify({ dir, ...options }), "utf8").toString("base64");
+	return `ARGS = "${args}"\n${SUMMARIZE_SESSIONS_PY}\nmain()\n`;
+}
+
+/** One window's totals plus the day split and, for a `model_usage` main file, that file's own model-usage totals. */
+export interface RemoteSessionTotals extends UsageTotals {
+	byDay: Array<{ day: string; cost: number; calls: number }>;
+	mainModelUsage: { cost: number; calls: number } | null;
+}
+
+const dayEntry = (value: unknown): { day: string; cost: number; calls: number } | undefined => {
+	if (!isRecord(value) || typeof value.day !== "string") return undefined;
+	return { day: value.day, cost: num(value.cost), calls: num(value.calls) };
+};
+
+/** {@link SUMMARIZE_SESSIONS_PY} output read back as totals; throws on an error or bad output. */
+export function parseSummarizeSessionsOutput(stdout: string): RemoteSessionTotals {
+	const parsed = parseSessionLine(stdout);
+	if (parsed === undefined) throw new Error("summarize sessions output is not JSON");
+	if (typeof parsed.error === "string") throw new Error(parsed.error);
+	if (!isRecord(parsed)) throw new Error("summarize sessions output is not a JSON object");
+	const byDay = Array.isArray(parsed.byDay) ? parsed.byDay.map(dayEntry).filter((entry) => entry !== undefined) : [];
+	const mainModelUsage =
+		isRecord(parsed.mainModelUsage) && parsed.mainModelUsage !== null
+			? { cost: num(parsed.mainModelUsage.cost), calls: num(parsed.mainModelUsage.calls) }
+			: null;
+	return {
+		calls: num(parsed.calls),
+		input: num(parsed.input),
+		output: num(parsed.output),
+		cacheRead: num(parsed.cacheRead),
+		cacheWrite: num(parsed.cacheWrite),
+		costTotal: num(parsed.costTotal),
+		files: num(parsed.files),
+		badLines: num(parsed.badLines),
+		byDay,
+		mainModelUsage,
+	};
 }
