@@ -89,11 +89,10 @@ const LANE_GIT_STDOUT_CAP = 512 * 1024;
 /** A `GitRunner` over a host's ssh target: clean stdout/stderr; a timeout, a cut or an unreachable ssh ends as
  * `VerifyUnavailableError` (the claim stays pending), a git exit code comes back as data. */
 function sshLaneGit(ssh: string, run: ProcessRunner | undefined, timeoutMs = LANE_GIT_TIMEOUT_MS): GitRunner {
-	const exec = run ?? realProcessRunner;
 	const env = dispatchEnv(process.env);
 	return async (args) => {
 		const cmd = sshCommand(ssh, ["git", "-c", "core.fsmonitor=false", ...args.map(remoteShellQuote)]);
-		const result = await exec(cmd, { timeoutMs, stdoutCap: LANE_GIT_STDOUT_CAP, env });
+		const result = await (run ?? realProcessRunner)(cmd, { timeoutMs, stdoutCap: LANE_GIT_STDOUT_CAP, env });
 		if (result.timedOut) throw new VerifyUnavailableError(`git timed out after ${timeoutMs}ms`);
 		if (result.truncated === true) throw new GitOutputCapError(LANE_GIT_STDOUT_CAP);
 		if (result.code === null || (result.code === SSH_FAILURE && isSshErrorText(result.stderr)))
@@ -311,21 +310,18 @@ export async function removeLaneWorktreeOf(
 	// "Never thrown" covers the resolution too: a host dropped from the config after the lane started throws out
 	// of `opsOf`/`laneGitOf` ("알 수 없는 호스트"), so both are resolved here — the worktree and branch are then
 	// reported as left, unremovable, instead of the throw reaching discard/failLaunch.
+	const warn = (e: unknown) => deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...at, error: String(e) });
 	let ops: TaskHostOps;
 	let git: GitRunner;
 	try {
 		ops = opsOf(laneHost);
 		git = laneGitOf(seams, laneHost, defaultGit);
 	} catch (error) {
-		deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...at, error: String(error) });
+		warn(error);
 		return [`worktree ${at.worktree}`, `브랜치 ${at.branch}`];
 	}
 	await preserveLaneArtifacts(deps, name, input.worktree, ops);
-	await ops
-		.removeWorktree(at)
-		.catch((error: unknown) =>
-			deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...at, error: String(error) }),
-		);
+	await ops.removeWorktree(at).catch(warn);
 	return laneLeftOfRow({ meta: { host: laneHost, remoteRepo: lane?.meta.remoteRepo } }, ops, git, at);
 }
 
@@ -344,8 +340,7 @@ export async function cleanupStartLeftovers(
 	// The stale entry lives in the placed checkout (the host's, for a remote lane): prune through the lane's git.
 	// A prune that cannot run (unknown host, unreachable ssh) changes nothing — the retry reports what stands.
 	try {
-		const prune = laneGitOf(seams, input.placed.host, defaultGit);
-		await prune(["-C", input.placed.repo(input.repo), "worktree", "prune"]);
+		await laneGitOf(seams, input.placed.host, defaultGit)(["-C", input.placed.repo(input.repo), "worktree", "prune"]);
 	} catch {
 		// The retry below reports what still stands.
 	}
