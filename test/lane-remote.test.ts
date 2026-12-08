@@ -18,7 +18,7 @@ import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { ProcRunner } from "../src/lanes/pr";
 import { PR_LAND_POLL_MS } from "../src/lanes/pr-land-steps";
 import { laneRemoteTargetOf } from "../src/lanes/remote-lane-target";
-import { type LaneMeta, laneOriginKey } from "../src/lanes/status";
+import { type LaneMeta, type LaneRow, laneOriginKey } from "../src/lanes/status";
 import { type GitResult, type GitRunner, SHA_PATTERN } from "../src/lanes/verify";
 import { laneBranchOf } from "../src/lanes/worktree";
 import { createLogger } from "../src/log";
@@ -490,3 +490,38 @@ function dashboardDb(): Database {
 		CREATE TABLE inbound (origin_key TEXT, state TEXT);`);
 	return db;
 }
+
+describe("laneRemoteTargetOf memory limits", () => {
+	/** A lane row on host node2 with a remote session dir; only the fields the target reads. */
+	const lane = (): LaneRow =>
+		({
+			name: "L-20270115-01",
+			cwd: "/srv/work/repo",
+			meta: { host: "node2", remoteSessionDir: "/srv/jabbu/lanes/l-1", startedAt: NOW, lastProgressAt: NOW },
+		}) as unknown as LaneRow;
+	const hosts = (entry: Partial<DispatchHostConfig>): Record<string, DispatchHostConfig> => ({
+		node2: { ssh: "node2", ...entry } as DispatchHostConfig,
+	});
+
+	test("pool-level limits bound the lane when the entry sets none (r68 F4)", () => {
+		const target = laneRemoteTargetOf(lane(), hosts({ pool: { enabled: true, memoryHigh: "2G", memoryMax: "3G" } }));
+		expect(target?.systemd?.memoryHigh).toBe("2G");
+		expect(target?.systemd?.memoryMax).toBe("3G");
+	});
+
+	test("entry-level limits win over pool limits, per field", () => {
+		const target = laneRemoteTargetOf(
+			lane(),
+			hosts({ memoryHigh: "1G", pool: { enabled: true, memoryHigh: "2G", memoryMax: "3G" } }),
+		);
+		expect(target?.systemd?.memoryHigh).toBe("1G");
+		expect(target?.systemd?.memoryMax).toBe("3G");
+	});
+
+	test("no limits anywhere leaves the systemd unit without memory bounds", () => {
+		const target = laneRemoteTargetOf(lane(), hosts({}));
+		expect(target?.systemd?.unit).toBeDefined();
+		expect(target?.systemd?.memoryHigh).toBeUndefined();
+		expect(target?.systemd?.memoryMax).toBeUndefined();
+	});
+});
