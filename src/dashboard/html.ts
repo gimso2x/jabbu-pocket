@@ -79,6 +79,7 @@ import { turnOf } from "./turn";
 import { stripClientComments } from "./ux-client";
 import {
 	buildTraceRows,
+	detailBarMeta,
 	renderApprovalCards,
 	renderDiffNav,
 	renderFlowCards,
@@ -87,7 +88,6 @@ import {
 	renderSysStrip,
 	renderTraceFilters,
 	renderTraceInspector,
-	renderViewTools,
 } from "./ux-renderers";
 
 /**
@@ -130,7 +130,7 @@ const formatTypicalRange = ${formatTypicalRange.toString()};
 const typicalNote = ${typicalNote.toString()};
 const hostChecksLevel = ${hostChecksLevel.toString()}, repoCountsText = ${repoCountsText.toString()};
 const usageLevel = ${usageLevel.toString()}, resetIn = ${resetIn.toString()}, monitorModelDetail = ${monitorModelDetail.toString()}, isMonitorTroubled = ${isMonitorTroubled.toString()}, monitorHealthBadges = ${monitorHealthBadges.toString()}, contextBar = ${contextBar.toString()}, costCardBody = ${costCardBody.toString()}, renderLimitsPop = ${renderLimitsPop.toString()};
-const renderStatusPop = ${renderStatusPop.toString()}, renderNavExtras = ${renderNavExtras.toString()}, renderViewTools = ${renderViewTools.toString()}, renderFlowCards = ${renderFlowCards.toString()}, renderApprovalCards = ${renderApprovalCards.toString()}, buildTraceRows = ${buildTraceRows.toString()}, renderTraceFilters = ${renderTraceFilters.toString()}, renderTraceInspector = ${renderTraceInspector.toString()}, renderDiffNav = ${renderDiffNav.toString()}, renderSysStrip = ${renderSysStrip.toString()}, renderInboxMachines = ${ops.renderInboxMachines.toString()}, renderTurnBotFilters = ${ops.renderTurnBotFilters.toString()}, renderPeerBotsCard = ${ops.renderPeerBotsCard.toString()}, renderSystemMachines = ${ops.renderSystemMachines.toString()}, isChannelMainOrigin = ${ops.isChannelMainOrigin.toString()}, isLaneOriginKey = ${ops.isLaneOriginKey.toString()}, laneLandBadge = ${ops.laneLandBadge.toString()}, effectiveLaneColumn = ${ops.effectiveLaneColumn.toString()}, channelDisplayTitle = ${ops.channelDisplayTitle.toString()}, renderTurnsView = ${ops.renderTurnsView.toString()}, fmtContextRatio = ${p0.fmtContextRatio.toString()}, renderHostMetricsBody = ${hmv.renderHostMetricsBody.toString()}, renderHostMetricsCard = ${p0.renderHostMetricsCard.toString()}, renderDispatchPoolBody = ${p0.renderDispatchPoolBody.toString()}, renderDispatchPoolCard = ${p0.renderDispatchPoolCard.toString()}, renderLiveRail = ${p0.renderLiveRail.toString()}, renderQuotaGrid = ${p0.renderQuotaGrid.toString()}, renderQuotaSection = ${p0.renderQuotaSection.toString()}, renderQuotaSysCard = ${p0.renderQuotaSysCard.toString()}, renderActiveCards = ${p0.renderActiveCards.toString()}, renderActiveTurnsSection = ${p0.renderActiveTurnsSection.toString()}, p0 = { fmtContextRatio, renderActiveTurnsSection, renderDispatchPoolCard, renderHostMetricsCard, renderLiveRail, renderQuotaSection, renderQuotaSysCard }, renderInboxPulse = ${ops.renderInboxPulse.toString()}, renderHerdrAgentsBlock = ${opsViews.renderHerdrAgentsBlock.toString()}, renderHostChecksCard = ${opsViews.renderHostChecksCard.toString()};
+const renderStatusPop = ${renderStatusPop.toString()}, renderNavExtras = ${renderNavExtras.toString()}, renderFlowCards = ${renderFlowCards.toString()}, renderApprovalCards = ${renderApprovalCards.toString()}, buildTraceRows = ${buildTraceRows.toString()}, renderTraceFilters = ${renderTraceFilters.toString()}, renderTraceInspector = ${renderTraceInspector.toString()}, renderDiffNav = ${renderDiffNav.toString()}, renderSysStrip = ${renderSysStrip.toString()}, renderInboxMachines = ${ops.renderInboxMachines.toString()}, renderTurnBotFilters = ${ops.renderTurnBotFilters.toString()}, renderPeerBotsCard = ${ops.renderPeerBotsCard.toString()}, renderSystemMachines = ${ops.renderSystemMachines.toString()}, isChannelMainOrigin = ${ops.isChannelMainOrigin.toString()}, isLaneOriginKey = ${ops.isLaneOriginKey.toString()}, laneLandBadge = ${ops.laneLandBadge.toString()}, effectiveLaneColumn = ${ops.effectiveLaneColumn.toString()}, channelDisplayTitle = ${ops.channelDisplayTitle.toString()}, renderTurnsView = ${ops.renderTurnsView.toString()}, fmtContextRatio = ${p0.fmtContextRatio.toString()}, renderHostMetricsBody = ${hmv.renderHostMetricsBody.toString()}, renderHostMetricsCard = ${p0.renderHostMetricsCard.toString()}, renderDispatchPoolBody = ${p0.renderDispatchPoolBody.toString()}, renderDispatchPoolCard = ${p0.renderDispatchPoolCard.toString()}, renderLiveRail = ${p0.renderLiveRail.toString()}, renderQuotaGrid = ${p0.renderQuotaGrid.toString()}, renderQuotaSection = ${p0.renderQuotaSection.toString()}, renderQuotaSysCard = ${p0.renderQuotaSysCard.toString()}, renderActiveCards = ${p0.renderActiveCards.toString()}, renderActiveTurnsSection = ${p0.renderActiveTurnsSection.toString()}, p0 = { fmtContextRatio, renderActiveTurnsSection, renderDispatchPoolCard, renderHostMetricsCard, renderLiveRail, renderQuotaSection, renderQuotaSysCard }, renderInboxPulse = ${ops.renderInboxPulse.toString()}, renderHerdrAgentsBlock = ${opsViews.renderHerdrAgentsBlock.toString()}, renderHostChecksCard = ${opsViews.renderHostChecksCard.toString()};
 const renderDashboardMain = ${renderDashboardMain.toString()};
 const renderTaskFacts = ${renderTaskFacts.toString()}, renderFlowChain = ${renderFlowChain.toString()}, discordThreadHref = ${discordThreadHref.toString()};
 const renderTaskDetail = ${renderTaskDetail.toString()}, renderDetailHead = ${renderDetailHead.toString()}, renderItemDetail = ${renderItemDetail.toString()};
@@ -225,9 +225,7 @@ export function renderDashboardPage(snapshot: DashboardSnapshot, options: Dashbo
 	const ownThread = thread && found?.install === undefined;
 	const threadTab = oldTurn && ownThread ? "trace" : "conv";
 	const tab = open?.kind === "card" || jobDetail ? "head" : thread ? threadTab : undefined;
-	const discordHref =
-		found === undefined ? "" : discordThreadHref(snapshot.discordGuild, found.originKey, found.threadRef);
-	const barTitle = /<h2 class="detail-title"[^>]*>([\s\S]*?)<\/h2>/.exec(headHtml)?.[1] ?? "";
+	const { barTitle, discordHref } = detailBarMeta(snapshot, view, open, found, headHtml, discordThreadHref);
 	const ui = {
 		...(view === undefined ? {} : { view }),
 		...(open === undefined ? {} : { selected: found?.originKey ?? open.id }),
@@ -259,7 +257,7 @@ ${open === undefined ? `<aside id="detail" class="detail" aria-label="${label}" 
 		tab === undefined || tab === "head" || barTitle === "" ? " hidden" : ""
 	}>${barTitle}</span><a id="detail-discord" class="button is-ghost detail-reply" href="${discordHref}"${
 		discordHref === "" ? " hidden" : ' target="_blank" rel="noopener noreferrer"'
-	}>디스코드에서 답하기</a><a class="detail-close" href="${back}" data-close>닫기 <kbd>Esc</kbd></a></div>
+	}>${found !== undefined ? "디스코드에서 답하기" : "디스코드에서 보기"}</a><a class="detail-close" href="${back}" data-close>닫기 <kbd>Esc</kbd></a></div>
 <div id="detail-tabs" class="tabs" role="tablist" aria-label="상세 보기"${tab === undefined ? " hidden" : ""}>${renderDetailTabs(
 		thread ? "thread" : jobDetail ? "job" : "card",
 		tab ?? "head",

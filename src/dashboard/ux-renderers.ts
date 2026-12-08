@@ -7,6 +7,27 @@ import type { TraceSpan } from "./trace";
  * Keep every function free of module-level imports other than `esc` (already shipped in `SCRIPT`).
  */
 
+/** Resolves sticky detail-bar title and Discord link for SSR page rendering. */
+export function detailBarMeta(
+	s: DashboardSnapshot,
+	view: string | undefined,
+	open: { kind: string; id: string } | undefined,
+	found: { install?: string; originKey: string; threadRef: string | null; latest: { state: string } } | undefined,
+	headHtml: string,
+	discordHrefOf: (guild: string | null | undefined, originKey: string, threadRef: string | null) => string,
+): { barTitle: string; discordHref: string } {
+	const flowItem = open?.kind === "task" || (open?.kind === "item" && view === "flow");
+	const chain =
+		flowItem && s.flows?.ok ? s.flows.items.find((c) => c.tasks.some((step) => step.taskId === open.id)) : undefined;
+	const discordHref = found
+		? discordHrefOf(s.discordGuild, found.originKey, found.threadRef)
+		: (chain?.discordHref ?? "");
+	const raw = /<h2 class="detail-title"[^>]*>([\s\S]*?)<\/h2>/.exec(headHtml)?.[1] ?? "";
+	const bot = found ? esc(found.install ?? s.botName ?? "") : "";
+	const barTitle = found ? `${bot ? `${bot} · ` : ""}${raw} · ${esc(found.latest.state)}` : raw;
+	return { barTitle, discordHref };
+}
+
 /** Compact topbar status summary `<details>` wrapping the full `.status-chips` badge tray. */
 export function renderStatusPop(d: DashboardSnapshot["daemon"], boardDown: boolean, chipsHtml: string): string {
 	const statusBad = !d.ok || !d.running || boardDown;
@@ -47,16 +68,6 @@ export function renderNavExtras(view: string, moreWarn: boolean, theme: string, 
 		`<button type="button" class="seg-item" data-theme-set="${mode}" aria-pressed="${theme === mode}">${text}</button>`;
 	const foot = `<div class="nav-foot"><div class="seg" role="group" aria-label="테마">${themeBtn("system", "시스템")}${themeBtn("light", "라이트")}${themeBtn("dark", "다크")}</div><button type="button" class="nav-help" data-help-open aria-label="단축키 도움말"><span>단축키</span><kbd>?</kbd></button></div>`;
 	return `${moreBtn}<div class="nav-sheet">${secondaryNav}${foot}</div>`;
-}
-
-/** Contextual Board | List switcher placed in the view header for inbox, list, and turns. */
-export function renderViewTools(hasLayout: boolean, boardHref: string, listHref: string, layout: string): string {
-	if (!hasLayout) return "";
-	return `<span class="view-tools"><div class="seg" role="group" aria-label="보기 방식"><a class="seg-item" href="${boardHref}" data-layout="board"${
-		layout === "board" ? ' aria-current="true"' : ""
-	}>보드</a><a class="seg-item" href="${listHref}" data-layout="list"${
-		layout === "list" ? ' aria-current="true"' : ""
-	}>목록</a></div></span>`;
 }
 
 /** Flow view cards: open chains expanded, completed chains folded into 1-line accordions with a toggle bar. */

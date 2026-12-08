@@ -593,9 +593,28 @@ describe("owner review link in a flow", () => {
 		);
 	});
 
-	test("no link without a review TASK or without a Discord thread", () => {
-		expect(renderFlowChain({ ...base, discordHref: href }, "", false)).not.toContain("flow-review");
+	test("non-review chain with Discord thread shows ghost link; no link without Discord thread", () => {
+		expect(renderFlowChain({ ...base, discordHref: href }, "", false)).toContain(
+			`<a class="button is-ghost is-sm" href="${href}" target="_blank" rel="noopener noreferrer">디스코드에서 보기</a>`,
+		);
 		expect(renderFlowChain(reviewing, "", false)).not.toContain("flow-review");
+	});
+
+	test("flow detail panel and sticky bar expose Discord link and in-place conversation link", async () => {
+		const snapshot = await buildSnapshot(deps());
+		if (!snapshot.flows?.ok) throw new Error("no flows");
+		const flows = snapshot.flows.items.map((item) => (item.threadRef === "A" ? { ...item, discordHref: href } : item));
+		const page = renderDashboardPage(
+			{ ...snapshot, flows: { ok: true, items: flows } },
+			{ view: "flow", item: "T-A1" },
+		);
+		const bar = /<div class="detail-bar">([\s\S]*?)<\/div>/.exec(page)?.[1] ?? "";
+		expect(bar).toContain(`id="detail-discord" class="button is-ghost detail-reply" href="${href}"`);
+		expect(bar).toContain(">디스코드에서 보기</a>");
+		const head = /<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-plan"/.exec(page)?.[1] ?? "";
+		expect(head).toContain(button);
+		expect(head).toContain('data-conversation="');
+		expect(head).toContain(">대화 보기</a>");
 	});
 
 	test("the snapshot links a chain only when its thread is a Discord thread with the one server id", async () => {
