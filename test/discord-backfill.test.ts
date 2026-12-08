@@ -7,7 +7,7 @@ import type { CoreSink, DeliverySource } from "../src/channel/types";
 import type { JabbuConfig } from "../src/config";
 import { Daemon } from "../src/daemon/daemon";
 import type { DiscordAdapter } from "../src/discord/adapter";
-import { snowflakeAt } from "../src/discord/backfill";
+import { discordSentAt, snowflakeAt, snowflakeTime } from "../src/discord/backfill";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { DiscordCallError, type DiscordMessageEvent, DiscordRateLimitedError } from "../src/discord/transport";
@@ -108,6 +108,22 @@ beforeEach(() => {
 afterEach(() => {
 	store.close();
 	home.remove();
+});
+
+describe("discordSentAt", () => {
+	test("<channel>:<snowflake> is the snowflake time; every other row id is unknown", () => {
+		expect(discordSentAt(`${DM}:100000000000000001`)).toBe(snowflakeTime("100000000000000001"));
+		for (const id of [
+			`${DM}:100000000000000001#edit:2026-12-08T00:00:00.000000+00:00`,
+			`${DM}:100000000000000001#handoff`,
+			"17",
+			"lane:L-20261208-06",
+			"task:T1",
+			`${DM}:abc`,
+		]) {
+			expect(discordSentAt(id)).toBeUndefined();
+		}
+	});
 });
 
 describe("recover()", () => {

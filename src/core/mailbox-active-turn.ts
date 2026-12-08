@@ -16,6 +16,7 @@ export function newActiveTurn(
 	return {
 		opRef,
 		threadRef: row.threadRef,
+		rootId: row.platformMessageId,
 		peer: turnPeerOf(row),
 		startedAt: clock.now(),
 		startedMono: clock.monoNow?.() ?? clock.now(),

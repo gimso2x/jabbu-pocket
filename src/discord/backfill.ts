@@ -35,6 +35,12 @@ export function snowflakeTime(id: string): number {
 	return Number((BigInt(id) >> 22n) + DISCORD_EPOCH_MS);
 }
 
+/** When the owner sent the message a row stands for: `<channel>:<snowflake>` only; edits, handoffs, lanes and web ids are unknown. */
+export function discordSentAt(platformMessageId: string): number | undefined {
+	const id = /^\d+:(\d+)$/.exec(platformMessageId)?.[1];
+	return id === undefined ? undefined : snowflakeTime(id);
+}
+
 /** The smallest snowflake of `ms`: `after=` it lists everything posted from that moment on. */
 export function snowflakeAt(ms: number): string {
 	const since = BigInt(Math.floor(ms)) - DISCORD_EPOCH_MS;
@@ -71,10 +77,7 @@ export interface DiscordBackfillDeps {
 	now(): number;
 	/** Read fresh at every pass. */
 	targets(): BackfillTarget[];
-	/**
-	 * Whether the adapter can take messages: false (the gateway never came up) skips the pass, since every message
-	 * would be dropped and the watermark would move over them.
-	 */
+	/** Whether the adapter can take messages: false (gateway never came up) skips the pass, or the watermark would move over dropped ones. */
 	ready(): Promise<boolean>;
 	/**
 	 * The channel as the adapter's cache knows it: `dm`, the server it belongs to (history rows carry none), or
@@ -98,10 +101,7 @@ function unreadable(err: unknown): boolean {
 	return err instanceof DiscordCallError && err.code !== undefined && UNREADABLE_CODES.has(err.code);
 }
 
-/**
- * Single-flight recovery. A channel the bot cannot read is quarantined for a day, kept in the ledger across restarts,
- * so a deleted channel or left server costs one failed read a day.
- */
+/** Single-flight recovery. An unreadable channel is quarantined for a day (kept in the ledger across restarts): one failed read a day. */
 export class DiscordBackfill extends SingleFlightBackfill {
 	readonly #deps: DiscordBackfillDeps;
 	/** Channel → epoch ms it was quarantined at; an entry older than `QUARANTINE_RETRY_MS` is dropped when next asked. */
