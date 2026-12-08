@@ -2798,6 +2798,32 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		return { lane, sha, base };
 	}
 
+	/** A lane whose claim is two commits on a detached HEAD, plus a further detached commit after the claim: an
+	 * outside squash of the detached tip takes the extra commit too, so the squashed tree is not the claim's tree
+	 * and neither the cherry line nor the single-tree probe can see the claim in it. */
+	async function detachedMultiClaim(
+		h: LaneHarness,
+		repo: string,
+	): Promise<{ lane: LaneRow; sha: string; tip: string; base: string }> {
+		const base = baseOf(repo);
+		const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		git(started.cwd, "checkout", "-q", "--detach", "HEAD");
+		commitIn(started.cwd, "b.txt");
+		const sha = commitIn(started.cwd, "c.txt");
+		const text = await h.manager.claimDone(started.originKey, {
+			repo: started.cwd,
+			commit: sha,
+			summary: "b.txt c.txt",
+		});
+		await h.settle();
+		expect(text).toContain("[not-done]");
+		const lane = requireLane(h, started.name);
+		expect(lane.status).toBe("not-done");
+		const tip = commitIn(started.cwd, "d.txt");
+		return { lane, sha, tip, base };
+	}
+
 	function expectLandedOutside(h: LaneHarness, lane: LaneRow, sha: string): void {
 		const row = requireLane(h, lane.name);
 		expect(row.status).toBe("closed");
@@ -3134,6 +3160,45 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		h.close();
 	});
 
+	test("(r57 F3) a detached-HEAD claim of two commits squash-merged with a later commit: the next tick closes it landed", async () => {
+		const { repo, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane, sha, tip } = await detachedMultiClaim(h, repo);
+		expect(git(repo, "cherry", base, sha)).toContain("+ ");
+		squashMerge(repo, tip);
+		git(repo, "push", "-q", "origin", base);
+		git(repo, "fetch", "-q", "origin");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		expect(requireLane(h, lane.name).meta.land?.pushed).toBe(`origin/${base}`);
+		h.close();
+	});
+
+	test("(r57 F3) the base moved ahead before the detached multi-commit squash: still closed landed", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane, sha, tip } = await detachedMultiClaim(h, repo);
+		// The base moves with unrelated work first: the squash's patch-id differs from the claim's, but the content is the same.
+		commitIn(repo, "unrelated.txt");
+		squashMerge(repo, tip);
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
+
+	test("(r57 F3) a detached multi-commit squash, then the worktree and branch removed by hand: closed landed, not discarded", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane, sha, tip } = await detachedMultiClaim(h, repo);
+		squashMerge(repo, tip);
+		rmSync(lane.meta.worktree ?? "", { recursive: true, force: true });
+		git(repo, "worktree", "prune");
+		git(repo, "branch", "-D", lane.meta.branch ?? "");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
+
 	test("(r55 F3) a merge-commit claim amended with a change that never reached the base: the lane stays", async () => {
 		const repo = makeRepo(repos);
 		const h = laneHarness(home.dir);
@@ -3156,6 +3221,19 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		// cherry test passes vacuously (no `+` line), and only the merge probe can tell the lane is not landed.
 		git(repo, "cherry-pick", b1);
 		expect(git(repo, "cherry", baseOf(repo), sha)).not.toContain("+ ");
+		await tick(h);
+		expectUntouched(h, lane, "not-done");
+		h.close();
+	});
+
+	test("(r57 F3) a co-squashed commit rewrote a claim file: the lane stays, the content check vetoes", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const { lane, tip } = await detachedMultiClaim(h, repo);
+		git(repo, "merge", "-q", "--squash", tip);
+		writeFileSync(join(repo, "b.txt"), "rewritten by the squash\n");
+		git(repo, "add", "--", "b.txt");
+		git(repo, "commit", "-q", "-m", "squashed (#1)");
 		await tick(h);
 		expectUntouched(h, lane, "not-done");
 		h.close();
