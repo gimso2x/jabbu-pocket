@@ -23,7 +23,8 @@ export interface RemoteLaneTarget {
 	systemd?: { unit: string; memoryHigh?: string; memoryMax?: string };
 }
 
-/** 레인 하나의 원격 목적지. host·원격 세션 디렉터리가 없거나 설정에 없는 호스트면 `undefined`(로컬 레인). */
+/** 레인 하나의 원격 목적지. host·원격 세션 디렉터리가 없거나 설정에 없는 호스트면 `undefined`(로컬 레인).
+ * herdr 호스트도 `undefined`: herdr 레인은 ssh-omp 목적지가 없고 로컬로 떨어지면 안 된다. */
 export function laneRemoteTargetOf(
 	lane: LaneRow | undefined,
 	hosts: Record<string, DispatchHostConfig> | undefined,
@@ -32,7 +33,7 @@ export function laneRemoteTargetOf(
 	const host = meta?.host;
 	if (meta === undefined || host === undefined || meta.remoteSessionDir === undefined) return undefined;
 	const entry = hosts?.[host];
-	if (entry === undefined) return undefined;
+	if (entry === undefined || entry.runtime === "herdr") return undefined;
 	const unit = laneUnitName(lane?.name ?? "lane");
 	const memory =
 		entry.memoryHigh === undefined && entry.memoryMax === undefined
@@ -62,4 +63,22 @@ export function makeRemoteLaneTargetFor(
 	getHosts: () => Record<string, DispatchHostConfig> | undefined,
 ): (origin: string) => RemoteLaneTarget | undefined {
 	return (origin) => laneRemoteTargetOf(getStore().getLaneByOrigin(origin), getHosts());
+}
+
+/** bot-driver의 `laneHostFor` seam을 만든다: 레인의 `meta.host`를 스토어에서 읽는다(설정이 아니라 레인 기록). */
+export function makeLaneHostFor(
+	getStore: () => { getLaneByOrigin(origin: string): LaneRow | undefined },
+): (origin: string) => string | undefined {
+	return (origin) => getStore().getLaneByOrigin(origin)?.meta.host;
+}
+
+/** bot-driver의 `remoteLaneTargetFor` + `laneHostFor` seam을 한 번에 만든다: `run.ts`가 한 줄로 펼친다. */
+export function makeRemoteLaneDepsFor(
+	getStore: () => { getLaneByOrigin(origin: string): LaneRow | undefined },
+	getHosts: () => Record<string, DispatchHostConfig> | undefined,
+) {
+	return {
+		remoteLaneTargetFor: makeRemoteLaneTargetFor(getStore, getHosts),
+		laneHostFor: makeLaneHostFor(getStore),
+	};
 }
