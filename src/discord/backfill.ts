@@ -123,9 +123,9 @@ export class DiscordBackfill extends SingleFlightBackfill {
 		const targets = new Map<string, BackfillTarget>();
 		for (const target of this.#deps.targets())
 			if (targets.get(target.channelId)?.dm === undefined) targets.set(target.channelId, target);
-		let scanned = 0;
-		let recovered = 0;
-		let skipped = 0;
+		let scanned = 0,
+			recovered = 0,
+			skipped = 0;
 		for (const target of targets.values()) {
 			if (this.#isQuarantined(target.channelId)) {
 				skipped += 1;
@@ -193,8 +193,8 @@ export class DiscordBackfill extends SingleFlightBackfill {
 	}
 
 	/**
-	 * Reads one channel oldest-first from its watermark, page after page, moving the watermark over handled messages.
-	 * Recorded ids go to `recovered`; `place.dm` ends up true for a DM. Resolves the number of messages read.
+	 * Reads one channel oldest-first from its watermark, page after page, moving the watermark over handled messages;
+	 * a pass that stops at the page cap schedules one follow-up pass. Recorded ids go to `recovered`; `place.dm` ends up true for a DM. Resolves the number of messages read.
 	 */
 	async #read(target: BackfillTarget, recovered: string[], place: { dm: boolean }): Promise<number> {
 		const { cursors, log } = this.#deps;
@@ -237,9 +237,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 				return done.scanned;
 			}
 			// Readable again (restored channel, re-invited bot): drop the day-long quarantine left by an earlier failure.
-			if (page === 0 && cursors.getCursor(discordQuarantineKey(target.channelId)) !== undefined) {
-				cursors.deleteCursor(discordQuarantineKey(target.channelId));
-			}
+			if (page === 0) cursors.deleteCursor(discordQuarantineKey(target.channelId));
 			done.scanned += messages.length;
 			const { batches, held } = this.#deps.preparePage?.(messages, carried, page + 1 < maxPages) ?? plainPage(messages);
 			carried = held;
@@ -285,6 +283,8 @@ export class DiscordBackfill extends SingleFlightBackfill {
 			// The cursor waits before a held answer: the next page is read past it, not from the cursor.
 			if (carried === undefined) cursors.setCursor(key, watermark);
 			if (messages.length < PAGE_LIMIT) break;
+			if (page === maxPages - 1) log.warn("backfill_page_capped", { target: key, watermark });
+			if (page === maxPages - 1) this.trigger();
 		}
 		return done.scanned;
 	}

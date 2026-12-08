@@ -163,7 +163,7 @@ describe("recover()", () => {
 		expect(store.getCursor(`dc:${DM}`)).toBe("100000000000000002");
 	});
 
-	test("pages of 100 follow `after`; a pass stops at maxPages and the next pass goes on from its watermark", async () => {
+	test("a pass that stops at maxPages schedules its own follow-up: one recover() reads all 250 (r66 F2)", async () => {
 		store.ensureOrigin(`discord/dm/${DM}`, join(home.dir, "s1"));
 		store.setCursor(`dc:${DM}`, WATERMARK);
 		const ids = Array.from({ length: 250 }, (_, i) => String(100_000_000_000_000_000n + BigInt(i + 1)));
@@ -176,13 +176,30 @@ describe("recover()", () => {
 		expect(calls("listMessages").map((c) => [c.after, c.limit])).toEqual([
 			[WATERMARK, 100],
 			[ids[99], 100],
+			[ids[199], 100],
 		]);
-		expect(inbound).toHaveLength(200);
-		expect(store.getCursor(`dc:${DM}`)).toBe(ids[199]);
-		await recover(adapter);
-		expect(calls("listMessages").map((c) => c.after)).toEqual([WATERMARK, ids[99], ids[199]]);
 		expect(inbound).toHaveLength(250);
 		expect(store.getCursor(`dc:${DM}`)).toBe(ids[249]);
+		expect(logs.some((line) => line.includes("event=backfill_page_capped") && line.includes(DM))).toBe(true);
+		await recover(adapter);
+		expect(calls("listMessages").map((c) => c.after)).toEqual([WATERMARK, ids[99], ids[199], ids[249]]);
+		expect(inbound).toHaveLength(250);
+		expect(store.getCursor(`dc:${DM}`)).toBe(ids[249]);
+	});
+
+	test("a pass ending on an exact page multiple follows up once and then stops (r66 F2)", async () => {
+		store.ensureOrigin(`discord/dm/${DM}`, join(home.dir, "s1"));
+		store.setCursor(`dc:${DM}`, WATERMARK);
+		const ids = Array.from({ length: 200 }, (_, i) => String(100_000_000_000_000_000n + BigInt(i + 1)));
+		transport.history.set(
+			DM,
+			ids.map((id) => dm(id)),
+		);
+		const adapter = await boot({ maxPages: 2 });
+		await recover(adapter);
+		expect(calls("listMessages").map((c) => c.after)).toEqual([WATERMARK, ids[99], ids[199]]);
+		expect(inbound).toHaveLength(200);
+		expect(store.getCursor(`dc:${DM}`)).toBe(ids[199]);
 	});
 
 	test("an unreadable channel (50001) is quarantined: the next pass skips it, the others go on", async () => {
