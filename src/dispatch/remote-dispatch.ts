@@ -232,7 +232,7 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 		});
 	}
 	const synced =
-		picked.kind === "picked" && picked.auto && resolvedHost !== null && resolvedHostEntry !== undefined
+		resolvedHost !== null && resolvedHostEntry !== undefined
 			? await syncLocalBaseToRemote({
 					localRepo: spec.repo,
 					remoteRepo: resolvedRepo,
