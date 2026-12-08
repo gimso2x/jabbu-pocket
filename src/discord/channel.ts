@@ -3,7 +3,7 @@ import type { ChannelPort, ConversationContext, MessageRef, OutboundMessage, Pos
 import { cutCodePointSafe } from "../channel/text";
 import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import type { Logger } from "../log";
-import { type ButtonValueLedger, buttonKeyPrefix, readButtonValues, writeButtonValues } from "./button-values";
+import { ButtonEditGuard, type ButtonValueLedger, buttonKeyPrefix, writeButtonValues } from "./button-values";
 import { type DiscordEmbed, embedMentionText } from "./card";
 import { buttonRows, componentRows } from "./components";
 import { toDiscordEmoji } from "./emoji";
@@ -18,6 +18,7 @@ import {
 	type AllowedMentions,
 	DiscordCallError,
 	type DiscordChannelInfo,
+	DiscordRateLimitedError,
 	type DiscordTransport,
 	MESSAGE_CONTENT_LIMIT,
 	type MessageReference,
@@ -67,6 +68,7 @@ export class DiscordChannel implements ChannelPort {
 	/** Channel each message is in, from posts and clicks: a message id alone does not say which thread holds it. */
 	readonly #messageChannels = new Map<string, string>();
 	#buttonValues: ButtonValueLedger | undefined;
+	#buttonEdits = new ButtonEditGuard();
 	/** Ledger-known threads (`useKnownThread`): a 404 for one is a deleted thread, not a not-yet-created one. */
 	#knownThread: ((threadRef: string) => boolean) | undefined;
 
@@ -235,16 +237,15 @@ export class DiscordChannel implements ChannelPort {
 		const buttons = clearComponents ? (msg.buttons ?? []) : undefined;
 		const selectMenus = clearComponents ? (msg.selectMenus ?? []) : undefined;
 		const components = clearComponents ? componentRows(buttons ?? [], selectMenus ?? []) : undefined;
-		// New values go down before the edit call: a click that races the edit reads the new ones. A
-		// definitive failure means Discord kept the old message, so the old values go back; ambiguous
-		// edits may still land, so their new values stay.
+		// New values go down before the edit call: a click that races the edit reads the new ones, while a
+		// retiring button's old value is held until the edit lands. A definitive failure — or a 429, which also means
+		// Discord kept the old message — puts the old values back; ambiguous edits may still land, so their new
+		// values stay. A restore only runs while no newer edit of the message has staged since.
 		const ledger = this.#buttonValues;
-		let restore: (() => void) | undefined;
-		if (ledger !== undefined && buttons !== undefined) {
-			const previous = readButtonValues(ledger, ref.messageId);
-			writeButtonValues(ledger, ref.messageId, buttons);
-			restore = () => writeButtonValues(ledger, ref.messageId, previous);
-		}
+		const staged =
+			ledger !== undefined && buttons !== undefined
+				? this.#buttonEdits.stage(ledger, ref.messageId, buttons)
+				: undefined;
 		try {
 			await this.transport.editMessage({
 				channelId: await this.#messageChannel(ref),
@@ -255,8 +256,11 @@ export class DiscordChannel implements ChannelPort {
 				...(embeds !== undefined ? { embeds } : clearComponents ? { embeds: [] } : {}),
 				...(components === undefined ? {} : { components }),
 			});
+			staged?.commit();
 		} catch (err) {
-			if (err instanceof DiscordCallError && err.kind === "definitive") restore?.();
+			const failed =
+				err instanceof DiscordRateLimitedError || (err instanceof DiscordCallError && err.kind === "definitive");
+			if (failed) staged?.restore();
 			throw err;
 		}
 	}
