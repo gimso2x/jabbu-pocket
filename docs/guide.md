@@ -769,7 +769,7 @@ bun src/main.ts followup disarm <id>   # 그 대기 행을 손으로 닫음(백�
 bun src/main.ts followup arm --origin discord/ch/<ID> --thread <메시지 ID> --label "…" (--in 30m | --at <ISO> | --cron '<5필드>' [--zone <IANA>]) --text "…" [--close-on-peer-reply]
                                   # 타이머: 그 시각에 `[자동 후속] 타이머 <라벨> #<n>: <text>`를 그 스레드에 오너 메시지로 올려 세션을 깨우고 id를 찍음(다음 발사 시각은 stderr `next:`)
                                   # --in/--at은 1분~7일 뒤, 셋 중 하나만. 메모 800자·라벨 80자(스레드 안 중복 불가)·대화당 열린 타이머 16개. cron이 걸린 스레드는 disarm까지 [waiting]
-                                  # 발사 한 번(회차)당 최대 한 번만 올림. 예정보다 24시간 넘게 늦으면 발사 없이 닫고 경고 한 줄. 60초 넘게 늦으면 `— N 늦음` 표시
+                                  # 발사 한 번(회차)당 최대 한 번만 올림. 예정보다 24시간 넘게 늦으면 발사 없이 닫고 경고 한 줄(일회성은 닫음, cron은 한 회차만 건너뛰고 다음 회차에 울린다는 경고 한 줄). 60초 넘게 늦으면 `— N 늦음` 표시
                                   # 재시작 드레인 중에는 발사를 미루고, 올리다 끊긴 회차는 다음 점검에서 경고 한 줄로 닫음(cron은 다음 회차 유지, 일회성은 닫음)
                                   # --close-on-peer-reply: 피어 봇이 그 스레드에 답하면 이 타이머를 닫음
 bun src/main.ts followup list [--origin discord/ch/<ID>]   # 열린 타이머: id·라벨·다음 시각·cron/once·발사 횟수·메모 앞부분(없으면 `타이머 없음`)

@@ -67,6 +67,8 @@ const bucketFor = (map: Record<string, DayShare>, day: string): DayShare => {
  *
  * `cache` is the turn's `SubAgentCostCache`: a transcript whose `(size, mtimeMs)` did not change is not parsed
  * again (the live total already read it through `subAgentWindowCost`); without one every transcript is read again.
+ * A transcript that cannot be read is reported to `onReadError` and counts 0 — the caller logs it, so a failed
+ * final-charge read leaves a trace instead of silently under-charging the day.
  */
 export async function sessionWindowCost(input: {
 	sessionFile: string;
@@ -75,6 +77,7 @@ export async function sessionWindowCost(input: {
 	to: number;
 	timezone: string;
 	cache?: SubAgentCostCache;
+	onReadError?: (file: string, error: unknown) => void;
 }): Promise<WindowCost> {
 	// 커서가 있으면 꼬리부터 읽는다: 커서 줄부터 끝까지만 파싱한다(보통 마지막 64 KiB 안). 커서가 없으면
 	// 전체를 읽어야 한다(타임스탬프 창은 파일 어디에나 있을 수 있다). 꼬리 레코드는 커서 줄이 0번이라
@@ -135,7 +138,7 @@ export async function sessionWindowCost(input: {
 	const stem = input.sessionFile.replace(/\.jsonl$/, "");
 	if (stem !== input.sessionFile && existsSync(stem)) {
 		for (const sub of subAgentFiles(stem, 0)) {
-			for (const call of (await cachedSubAgentCalls(sub, input.cache, undefined)) ?? []) {
+			for (const call of (await cachedSubAgentCalls(sub, input.cache, input.onReadError)) ?? []) {
 				if (!inWindowAt(call.at, input.from, input.to)) continue;
 				const bucket = bucketFor(byDay, ledgerDay(call.at, input.timezone));
 				bucket.cost += call.cost;
@@ -232,8 +235,11 @@ async function cachedSubAgentCalls(
 		const stat = statSync(file);
 		size = stat.size;
 		mtimeMs = stat.mtimeMs;
-	} catch {
-		return undefined; // gone between listing and reading (gc, a rotated transcript)
+	} catch (error) {
+		// Gone between listing and reading (gc, a rotated transcript): report it like a failed read, so the
+		// charge path can log the miss instead of silently counting $0 for this transcript.
+		onReadError?.(file, error);
+		return undefined;
 	}
 	const cached = cache?.files.get(file);
 	if (cached !== undefined && cached.size === size && cached.mtimeMs === mtimeMs) return cached.calls;

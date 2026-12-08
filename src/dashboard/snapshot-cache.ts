@@ -134,8 +134,10 @@ export function createStampedSnapshotCache(
 }
 
 /** The snapshot behind every request: reused for `ttlMs` after it was built, and requests that arrive while one is
- * being built wait for that same build. The timeout only bounds each waiter's wait: a build still running after
- * `buildTimeoutMs` stays shared until it settles, and only then may the next request start a new build.
+ * being built wait for that same build. A failed build is remembered the same long: reads inside the TTL get the same
+ * rejection instead of starting a new build each time, and only after the TTL may one rebuild be tried. The timeout
+ * only bounds each waiter's wait: a build still running after `buildTimeoutMs` stays shared until it settles, and
+ * only then may the next request start a new build.
  */
 export function createSnapshotCache(
 	build: () => Promise<DashboardSnapshot>,
@@ -144,18 +146,30 @@ export function createSnapshotCache(
 	buildTimeoutMs: number = SNAPSHOT_BUILD_TIMEOUT_MS,
 ): (() => Promise<DashboardSnapshot>) & { hasPending: () => boolean } {
 	let cached: { at: number; snapshot: DashboardSnapshot } | undefined;
+	let failed: { at: number; error: unknown } | undefined;
 	let pending: Promise<DashboardSnapshot> | undefined;
 	const read = (): Promise<DashboardSnapshot> => {
 		if (cached !== undefined) {
 			const age = now() - cached.at;
 			if (age >= 0 && age < ttlMs) return Promise.resolve(cached.snapshot);
 		}
+		if (failed !== undefined) {
+			const age = now() - failed.at;
+			if (age >= 0 && age < ttlMs) return Promise.reject(failed.error);
+		}
 		if (pending === undefined) {
 			pending = build()
-				.then((snapshot) => {
-					cached = { at: now(), snapshot };
-					return snapshot;
-				})
+				.then(
+					(snapshot) => {
+						cached = { at: now(), snapshot };
+						failed = undefined;
+						return snapshot;
+					},
+					(error: unknown) => {
+						failed = { at: now(), error };
+						throw error;
+					},
+				)
 				.finally(() => {
 					pending = undefined;
 				});

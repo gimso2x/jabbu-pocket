@@ -15,6 +15,7 @@ import { turnNoteRepos } from "../src/turn/turn-heads";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
+import { until } from "./helpers/process-wait";
 import { type WikiFixture, wikiFixture } from "./helpers/wiki-fixture";
 
 // Notes of conversation turns (committing, or answered with a substantive body):
@@ -513,17 +514,6 @@ describe("wiki turn notes from turn HEADs (daemon wiring)", () => {
 		daemon = d;
 		await d.start();
 		return d;
-	}
-
-	/** A bounded hop-by-hop wait (one macrotask per hop, no fixed delay) until `ready` holds. */
-	async function until(ready: () => boolean, what: string, hops = 2000): Promise<void> {
-		for (let hop = 0; hop < hops; hop += 1) {
-			if (ready()) return;
-			const { promise, resolve } = Promise.withResolvers<void>();
-			setTimeout(resolve, 0);
-			await promise;
-		}
-		throw new Error(`never happened: ${what}`);
 	}
 
 	/** The fake driver's reply step commits in `repo`, between the before and after heads. */

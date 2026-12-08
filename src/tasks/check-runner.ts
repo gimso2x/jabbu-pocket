@@ -103,7 +103,7 @@ export class TaskCheckRunner {
 	retain(keep: ReadonlySet<string>): void {
 		for (const taskId of [...this.#queue]) if (!keep.has(taskId)) this.#drop(taskId);
 		for (const taskId of [...this.#settled.keys()]) if (!keep.has(taskId)) this.#drop(taskId);
-		if (this.#running !== undefined && !keep.has(this.#running.taskId)) this.#running.controller.abort();
+		if (this.#running !== undefined && !keep.has(this.#running.taskId)) void this.cancel(this.#running.taskId);
 	}
 
 	/** Daemon stop: the queue is dropped and the running job killed; no result of it reaches the cache. */

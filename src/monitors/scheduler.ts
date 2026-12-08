@@ -305,9 +305,14 @@ export class MonitorScheduler {
 						homeDir: this.#deps.homeDir,
 						signal: controller.signal,
 					});
-					// Killed by shutdown (ours, or a signal to the whole unit): no state change, no claim — the
-					// next tick re-runs the check. Without this a check that finishes during the drain still claims.
+					// Killed by shutdown (ours, or a signal to the whole unit): no claim — the next tick
+					// re-runs the check. Without this a check that finishes during the drain still claims.
+					// The cursor moved before the run, so it is restored here (CAS on this run's start time):
+					// otherwise the interval gate would refuse the re-run until a full interval elapsed. A
+					// crash mid-check never reaches this line, so the moved cursor stays behind and no
+					// immediate rerun happens, as the pre-run comment wants.
 					if (result.aborted === true || this.#stopping) {
+						store.monitors.setCursor(monitor.id, monitor.cursorAt, now);
 						log.info("monitor_script_aborted", { monitor: monitor.id, exit: result.exitCode });
 						return;
 					}

@@ -1337,6 +1337,29 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toContain(`ECHO ${turn("job")}`);
 		});
 
+		test("r68 F3: 같은 밀리초에 온 작업은 스노우플레이크로 stop 이후로 본다", async () => {
+			driverOptions = { holdTurns: true };
+			// 하위 22비트만 다른 두 스노우플레이크는 잘린 ms가 같다.
+			const stopFlake = 1190000000000000000n;
+			const job = msg("job", { platformMessageId: `${CH_ID}:${stopFlake + 1n}` });
+			const stop = msg("!stop", { platformMessageId: `${CH_ID}:${stopFlake}` });
+			const at = Number((stopFlake >> 22n) + 1_420_070_400_000n);
+			sentAt([
+				[stop, at],
+				[job, at],
+			]);
+			const mailbox = router.mailbox(ORIGIN);
+			await router.route(job);
+			const driver = drivers[0] as SteerFailingDriver;
+			await router.route(stop);
+			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
+			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, STALE_STOP_TEXT]]);
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("dispatched");
+			await untilFinal(mailbox, driver, () => driver.release());
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("answered");
+			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toContain(`ECHO ${turn("job")}`);
+		});
+
 		test("the root row decides: an older steered row does not make the stop apply", async () => {
 			driverOptions = { holdTurns: true };
 			const root = msg("root");
@@ -1391,6 +1414,28 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			const opRef = `stop:${stop.platformMessageId}`;
 			expect(store.getInbound(before.platformMessageId)).toMatchObject({ state: "discarded", opRef });
 			expect(store.getInbound(after.platformMessageId)?.state).not.toBe("discarded");
+		});
+
+		test("r66 F2: a post-stop handoff survives the stop like any other post-stop steer", async () => {
+			// Behavioural pin only: the router here gets send times from the injected map. The `#handoff`
+			// parsing itself is pinned in test/discord-backfill.test.ts (`discordSentAt`).
+			driverOptions = { holdTurns: true };
+			failLeafIds = 2;
+			const first = msg("first");
+			const handoff = msg("follow-up handed to a thread", {
+				platformMessageId: `${DM_ID}:100000000000000001#handoff`,
+				threadRef: `${DM_ID}:100000000000000001#handoff`,
+			});
+			const stop = msg("!stop");
+			sentAt([
+				[first, 10],
+				[stop, 100],
+				[handoff, 150],
+			]);
+			await router.route(first);
+			await router.route(handoff);
+			await router.route(stop);
+			expect(store.getInbound(handoff.platformMessageId)?.state).not.toBe("discarded");
 		});
 
 		test("a stale stop with a root sent after it still cancels earlier waiting rows, one reply carries both notes", async () => {
