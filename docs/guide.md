@@ -693,7 +693,7 @@ bun src/main.ts monitors apply --dir <디렉터리> [--prune] [--dry-run]  # 내
   - `fire`(기본 `"edge"`): 성립하지 않던 상태(exit≠0, 또는 첫 관찰)에서 성립으로 바뀔 때 한 번만 발사하고, 다시 실패하면 재무장합니다. `"every"`는 성립한 검사마다 발사합니다.
   - `once: true`: 첫 발사 뒤 모니터가 꺼집니다(일회성 "…되면 알려줘"용).
   - `suppressUnchanged: true`: 성립한 실행의 stdout이 직전과 sha256까지 같으면 에이전트를 깨우지 않고 `no_change:<해시8>` 스킵으로 기록합니다. 해시는 에이전트 호출 전에 저장되므로 omp가 실패해도 같은 변경을 무한히 다시 알리지 않습니다. 다만 재무장 뒤(미성립 뒤 다시 성립)의 반복은 같은 stdout이어도 다시 발사합니다.
-  - **wake gate**: stdout 마지막 줄이 정확히 `{"wakeAgent": false}`면 에이전트 실행과 전달을 모두 건너뜁니다(`wake_gate` 스킵).
+  - **wake gate**: stdout 마지막 줄이 정확히 `{"wakeAgent": false}`면 에이전트 실행과 전달을 모두 건너뜁니다(`wake_gate` 스킵). 건너뛴 검사는 그 검사만 건너뛸 뿐, `edge`를 소진하지 않고 `once`도 끄지 않습니다 — 에이전트가 실제로 본 발사에서만 소진됩니다.
 - `fswatch`: `{"kind":"fswatch","root":"<절대 경로>","debounceMs":10000}`. 디렉터리 하나를 재귀로 감시하다가 `debounceMs`(정수 1000~300000, 기본 10000) 동안 조용해지면 한 번 발사합니다. `update`에서 `root`·`debounceMs`를 생략하면 이어받습니다. CLI(`monitors add|update`)로만 만들 수 있고 채팅 도구 `jabbu_monitor_add`는 `fswatch`를 거부합니다.
   - **경로 제한**: `root`는 존재하는 디렉터리이고 심볼릭 링크를 푼 실제 경로가 사용자 홈 아래여야 합니다(홈 자체는 안 됨). 봇 `secrets`·`~/.ssh` 같은 보호 경로와 `hostTools.extraForbiddenPaths` 안은 거부하고, 봇 홈 아래라면 `workspaceDir` 안일 때만 허용합니다. 등록할 때와 감시를 (재)시작할 때마다 검사합니다. `.git`·`node_modules` 아래 변경은 무시합니다.
   - **이식성(`@WORKSPACE@`)**: `monitors export`는 `workspaceDir` 아래의 `root`를 `@WORKSPACE@`로만 치환해 내보냅니다(`@SCRIPTS@`는 쓰지 않으며, `--with-files`도 감시 디렉터리는 복사하지 않습니다). `workspaceDir` 밖이면 경고와 함께 절대 경로를 그대로 둡니다. `monitors apply`는 `@WORKSPACE@`를 대상 홈의 `workspaceDir`로 복원한 뒤 `WatchGuard`로 검증하므로, 대상 디렉터리가 `apply` 전에 미리 존재해야 합니다.
