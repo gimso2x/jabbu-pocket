@@ -49,6 +49,14 @@ const SSH_COMMAND = "ssh -o BatchMode=yes -o ConnectTimeout=8";
 /** The local temporary ref a remote lane's branch is fetched into: the PR push's source, never a branch. */
 export const laneTempRefOf = (laneId: string): string => `refs/jabbu/lane/${laneId}`;
 
+/** Deletes a lane's temporary ref from the local clone, best-effort: a landing or gate fetch that settles on a
+ * mismatch must not leave it pinning the fetched objects against gc (a later attempt re-fetches). No local
+ * repo means no ref was ever fetched, so there is nothing to drop. */
+export async function dropLaneTempRef(git: GitRunner, localRepo: string | undefined, laneId: string): Promise<void> {
+	if (localRepo === undefined) return;
+	await git(["-C", localRepo, "update-ref", "-d", laneTempRefOf(laneId)]).catch(() => undefined);
+}
+
 /**
  * Fetches a remote lane's branch into the local clone's temporary ref and returns its tip: the PR landing pushes
  * `input.sha` from the local clone, which never has the remote branch's commits until this ran. Rejects when ssh or
@@ -112,10 +120,12 @@ export function remoteGateFetchField(
 				tools: deps.prTools,
 				git,
 			});
-			if (fetched !== sha)
+			if (fetched !== sha) {
+				await dropLaneTempRef(git ?? defaultGit, repo, lane.meta.laneId ?? lane.name);
 				throw new Error(
 					`원격 브랜치 끝(${fetched.slice(0, 12)})이 클레임 커밋(${sha.slice(0, 12)})이 아닙니다 — 레인이 다시 완료를 주장해야 합니다`,
 				);
+			}
 		},
 	};
 }
@@ -238,7 +248,10 @@ export async function remoteLaneLandOf(input: {
 			tools: input.prTools,
 			git: input.git,
 		});
-		if (fetched !== input.at.sha) throw new RemoteClaimMismatchError(fetched, input.at.sha);
+		if (fetched !== input.at.sha) {
+			await dropLaneTempRef(input.git ?? defaultGit, input.at.repo, input.lane.meta.laneId ?? input.lane.name);
+			throw new RemoteClaimMismatchError(fetched, input.at.sha);
+		}
 	}
 	return {
 		worktree: remoteLaneWorktree({

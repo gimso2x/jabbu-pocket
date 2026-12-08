@@ -17,6 +17,7 @@ import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import { type LaneArtifactDeps, laneLeftOfRow, preserveLaneArtifacts } from "./lane-artifacts";
 import type { LaneTree } from "./lane-tree";
 import { LaneInputError } from "./manager-constants";
+import { dropLaneTempRef } from "./pr-land-remote";
 import type { LaneLandMode } from "./pr-land-steps";
 import { defaultGit, GitOutputCapError, type GitRunner, VerifyUnavailableError } from "./verify";
 import { laneIdsOnBranches } from "./worktree";
@@ -318,6 +319,8 @@ export async function removeLaneWorktreeOf(
 		.catch((error: unknown) =>
 			deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...at, error: String(error) }),
 		);
+	// The lane's fetched branch is gone with its worktree: the local temp ref goes too (a later attempt re-fetches).
+	if (laneHost !== undefined) await dropLaneTempRef(defaultGit, lane?.meta.repo, lane?.meta.laneId ?? name);
 	return laneLeftOfRow({ meta: { host: laneHost, remoteRepo: lane?.meta.remoteRepo } }, ops, git, at);
 }
 

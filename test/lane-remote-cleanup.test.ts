@@ -1,7 +1,7 @@
 // r62 remote-lane F3: `removeLaneWorktreeOf` promises "never thrown" — a host dropped from the config after the
 // lane started throws out of the ops/git resolution, so it is caught here: a warn plus the worktree and branch
 // reported as left, instead of the throw reaching discard (raw RPC error) or failLaunch (a `working` zombie).
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
 	cleanupStartLeftovers,
 	type LaneArtifactDeps,
@@ -13,6 +13,14 @@ import type { GitRunner } from "../src/lanes/verify";
 import { VerifyUnavailableError } from "../src/lanes/verify";
 import type { LogFields } from "../src/log";
 import type { TaskHostOps } from "../src/tasks/host";
+import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
+import { removeRepoAndWorktrees } from "./helpers/lane-harness";
+
+const repos: string[] = [];
+
+afterEach(() => {
+	for (const repo of repos.splice(0)) removeRepoAndWorktrees(repo);
+});
 
 const REMOTE_REPO = "/srv/work/repo";
 const WORKTREE = "/srv/work/repo-l-20270115-01";
@@ -153,5 +161,63 @@ describe("cleanupStartLeftovers prunes the placed checkout (r65 remote-primitive
 		});
 		expect(prunes).toEqual([["-C", REMOTE_REPO, "worktree", "prune"]]);
 		expect(warnings).toHaveLength(0); // the retry cleared the stale entry: nothing left to report
+	});
+});
+
+describe("removeLaneWorktreeOf drops the lane temp ref on discard (r69 F5)", () => {
+	const REF = "refs/jabbu/lane/L-20270115-01";
+
+	function remoteLaneRow(localRepo: string): LaneRow {
+		const row = laneRow();
+		return {
+			...row,
+			meta: { ...row.meta, host: "node2", repo: localRepo, laneId: "L-20270115-01" },
+		};
+	}
+
+	function discardDeps() {
+		return {
+			ops: {
+				pathExists: async () => ({ ok: false, error: "host unreachable: boom" }),
+				removeWorktree: async () => undefined,
+			} as unknown as TaskHostOps,
+			seams: {
+				dispatchHosts: () => ({ node2: { ssh: "node2" } }),
+				git: (): GitRunner => async () => {
+					throw new VerifyUnavailableError("host unreachable: boom");
+				},
+			},
+		};
+	}
+
+	test("a remote lane's discard drops the ref from the local clone (a later attempt re-fetches)", async () => {
+		const localRepo = makeRepo(repos);
+		const sha = commitIn(localRepo, "a.txt");
+		git(localRepo, "update-ref", REF, sha);
+		expect(git(localRepo, "for-each-ref", "--format=%(refname)", "refs/jabbu/lane/")).toBe(REF);
+		const warnings: Array<{ event: string; fields?: LogFields }> = [];
+		const { ops, seams } = discardDeps();
+		const left = await removeLaneWorktreeOf(
+			depsOf(remoteLaneRow(localRepo), warnings),
+			seams,
+			() => ops,
+			"demo",
+			tree,
+			"node2",
+		);
+		expect(left).toEqual(LEFT);
+		expect(git(localRepo, "for-each-ref", "--format=%(refname)", "refs/jabbu/lane/")).toBe("");
+	});
+
+	test("a local lane's discard keeps its refs: it never fetched one", async () => {
+		const localRepo = makeRepo(repos);
+		const sha = commitIn(localRepo, "a.txt");
+		git(localRepo, "update-ref", REF, sha);
+		const warnings: Array<{ event: string; fields?: LogFields }> = [];
+		const { ops, seams } = discardDeps();
+		const row = remoteLaneRow(localRepo);
+		const local = { ...row, meta: { ...row.meta, host: undefined } };
+		await removeLaneWorktreeOf(depsOf(local, warnings), seams, () => ops, "demo", tree);
+		expect(git(localRepo, "for-each-ref", "--format=%(refname)", "refs/jabbu/lane/")).toBe(REF);
 	});
 });

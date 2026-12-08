@@ -54,13 +54,21 @@ describe("PrLandHost.run remote-landing read (r66 F1)", () => {
 	});
 
 	test("a fetched tip that is not the claim commit sends the lane back to work", async () => {
+		const gitArgv: string[][] = [];
 		const { host: h } = host({
 			remoteLane,
 			prTools: {
 				git: async () => ({ code: 0, stdout: "", stderr: "" }),
 				gh: async () => ({ code: 0, stdout: "", stderr: "" }),
 			},
-			prLandSeams: { git: async () => ({ code: 0, stdout: `${OTHER_SHA}\n`, stderr: "" }) },
+			prLandSeams: {
+				git: async (argv: string[]) => {
+					gitArgv.push(argv);
+					return argv.includes("rev-parse")
+						? { code: 0, stdout: `${OTHER_SHA}\n`, stderr: "" }
+						: { code: 0, stdout: "", stderr: "" };
+				},
+			},
 		});
 		const outcome = await h.run(lane(), mode, at);
 		expect(outcome).toEqual({
@@ -69,5 +77,7 @@ describe("PrLandHost.run remote-landing read (r66 F1)", () => {
 			notice: `원격 브랜치 끝(${OTHER_SHA.slice(0, 12)})이 클레임 커밋(${SHA.slice(0, 12)})이 아닙니다. 같은 브랜치에 새 커밋을 쌓은 뒤 다시 완료를 주장하세요.`,
 			prLand: { branch: at.branch },
 		});
+		// The mismatch settles without a landing: the temporary ref is dropped, not left pinning the fetch (r69 F5).
+		expect(gitArgv).toContainEqual(["-C", "/tmp/repo", "update-ref", "-d", "refs/jabbu/lane/L-1"]);
 	});
 });

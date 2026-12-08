@@ -94,13 +94,19 @@ describe("remoteGateFetchField (r66 F5)", () => {
 			git: async () => ({ code: 0, stdout: "", stderr: "" }),
 			gh: async () => ({ code: 0, stdout: "", stderr: "" }),
 		} as unknown as PrTools;
-		const moved: GitRunner = async () => ok(`${"c".repeat(40)}\n`);
+		const gitArgv: string[][] = [];
+		const moved: GitRunner = async (argv) => {
+			gitArgv.push(argv);
+			return ok(`${"c".repeat(40)}\n`);
+		};
 		const seams: Pick<LaneRemoteLaneSeams, "dispatchHosts"> = {
 			dispatchHosts: () => ({ node2: { ssh: "node2", runtime: "ssh-omp", laneSessionRoot: "/srv/jabbu/lanes" } }),
 		};
 		const deps = { remoteLane: seams, prTools } as unknown as LaneManagerDeps;
 		const field = remoteGateFetchField(deps, moved, remoteRow("/tmp/demo", SHA));
 		await expect(field.fetchBranch?.()).rejects.toThrow("클레임 커밋");
+		// The mismatch settles without a gate read: the temporary ref is dropped, not left pinning the fetch (r69 F5).
+		expect(gitArgv).toContainEqual(["-C", "/tmp/demo", "update-ref", "-d", `refs/jabbu/lane/${LANE_ID}`]);
 		const gone = remoteGateFetchField(
 			{ remoteLane: { dispatchHosts: () => ({}) } } as unknown as LaneManagerDeps,
 			moved,
