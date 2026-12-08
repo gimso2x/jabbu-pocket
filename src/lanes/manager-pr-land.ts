@@ -1,5 +1,5 @@
 import type { JabbuConfig } from "../config";
-import { redact } from "../redact";
+import { redact, redactThenClip } from "../redact";
 import type { TaskHostOps } from "../tasks/host";
 import { repoMatchesCommonDir } from "../tasks/repo-match";
 import type { LaneCardView } from "./card";
@@ -12,7 +12,7 @@ import type { LaneManagerDeps } from "./manager-types";
 import { isPollStep, reworkedPrLand, runPrLanding } from "./pr-land";
 import { prLandDeps } from "./pr-land-deps";
 import { runPrLandSerialized } from "./pr-land-queue";
-import { denylistOf, remoteLaneLandOf } from "./pr-land-remote";
+import { denylistOf, RemoteClaimMismatchError, remoteLaneLandOf } from "./pr-land-remote";
 import type { LaneLandMode, PrLandDeps } from "./pr-land-steps";
 import type { LanePrLand, PrLandOutcome } from "./pr-land-types";
 import type { LaneLand, LaneRow } from "./status";
@@ -100,18 +100,36 @@ export class PrLandHost {
 		}
 		// A remote lane's landing fetches its branch into the local clone and guards the host worktree via `worktree`
 		// (drift at the claim, the host's worktree/branch removal after the merge). A poll only reads GitHub.
-		const remote =
-			lane.meta.host === undefined
-				? undefined
-				: await remoteLaneLandOf({
-						seams: deps.remoteLane,
-						prTools: deps.prTools,
-						git: deps.prLandSeams?.git,
-						lane,
-						at: { repo: at.repo, worktree: at.worktree, branch: at.branch, sha: at.sha },
-						preserve: (ops) => this.#ctx.preserve(name, at.worktree, ops),
-						opening: !isPollStep(prLand),
-					});
+		// A failed remote read is not a landing failure — the landing never ran — so it never burns the landing
+		// error budget: a fetch/transport failure holds as waiting (the next tick fetches again), and a tip that
+		// is not the claim commit sends the lane back to work for a fresh claim.
+		let remote: { worktree: NonNullable<PrLandDeps["worktree"]> } | undefined;
+		try {
+			remote =
+				lane.meta.host === undefined
+					? undefined
+					: await remoteLaneLandOf({
+							seams: deps.remoteLane,
+							prTools: deps.prTools,
+							git: deps.prLandSeams?.git,
+							lane,
+							at: { repo: at.repo, worktree: at.worktree, branch: at.branch, sha: at.sha },
+							preserve: (ops) => this.#ctx.preserve(name, at.worktree, ops),
+							opening: !isPollStep(prLand),
+						});
+		} catch (error) {
+			if (error instanceof RemoteClaimMismatchError)
+				return {
+					kind: "rework",
+					reason: "원격 브랜치 끝이 클레임 커밋이 아닙니다",
+					notice: `원격 브랜치 끝(${error.fetched.slice(0, 12)})이 클레임 커밋(${error.claimed.slice(0, 12)})이 아닙니다. 같은 브랜치에 새 커밋을 쌓은 뒤 다시 완료를 주장하세요.`,
+					prLand: prLand ?? { branch: at.branch },
+				};
+			return {
+				kind: "waiting",
+				warn: redactThenClip(error instanceof Error ? error.message : String(error), 200),
+			};
+		}
 		return runPrLandSerialized(at.repo, () =>
 			runPrLanding(
 				{
