@@ -356,6 +356,13 @@ describe("dashboard inbox", () => {
 		expect(navOf(withLanes)).toContain('data-view="lanes"');
 	});
 
+	test("r62 F3: the sticky bar shows the turn state in Korean, not the raw code", () => {
+		const page = renderDashboardPage(SNAPSHOT, { view: "turns", item: "discord/dm/200000000000000001" });
+		const bar = /<div class="detail-bar">([\s\S]*?)<\/div>/.exec(page)?.[1] ?? "";
+		expect(bar).toContain("진행 중");
+		expect(bar).not.toContain("dispatched");
+	});
+
 	test("AC-3: a TASK with an agent is one row; an open TASK without one is a lone row under 내 차례", () => {
 		const html = renderDashboardMain(SNAPSHOT, BOARD, NOW);
 		const inbox = ["mine", "working", "read", "done"].map((id) => column(html, id)).join("");
@@ -658,7 +665,7 @@ describe("dashboard polish", () => {
 		// UX-001: sticky #detail-tabs and #detail-bar-title shown on non-head tabs (e.g. turns conversation tab).
 		const turnPage = renderDashboardPage(SNAPSHOT, { view: "turns", item: "discord/dm/200000000000000001" });
 		expect(turnPage).toContain(
-			'<span id="detail-bar-title" class="detail-bar-title">인박스 셸 손봐 줘 · dispatched</span>',
+			'<span id="detail-bar-title" class="detail-bar-title">인박스 셸 손봐 줘 · 진행 중</span>',
 		);
 		const cardPage = renderDashboardPage(SNAPSHOT, { board: BOARD, card: "w1:p1" });
 		expect(cardPage).toContain('<span id="detail-bar-title" class="detail-bar-title" hidden>pane w1:p1</span>');

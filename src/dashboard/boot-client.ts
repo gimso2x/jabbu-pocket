@@ -497,10 +497,13 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		if (!snapshot || !snapshot.flows || !snapshot.flows.ok) return undefined;
 		return snapshot.flows.items.find((chain) => chain.tasks.some((step) => step.taskId === id));
 	}
-	/** The bar's Discord link follows the open conversation, flow step, or TASK, on every tab. */
+	/** The bar's Discord link follows the open conversation, flow step, TASK, or card's TASK, on every tab. */
 	function syncReplyLink() {
 		const thread = threadOpen() ? threadOf(open.id) : undefined;
-		const chain = !thread && open && (open.kind === "task" || (open.kind === "item" && ui.view === "flow")) ? chainOf(open.id) : undefined;
+		const chain =
+			!thread && open && (open.kind === "task" || open.kind === "card" || (open.kind === "item" && ui.view === "flow"))
+				? chainOf(open.kind === "card" ? cardOf(open.id)?.taskId : open.id)
+				: undefined;
 		const link = document.getElementById("detail-discord");
 		if (!link) return;
 		const href = thread && snapshot ? discordThreadHref(snapshot.discordGuild, thread.originKey, thread.threadRef) : chain ? chain.discordHref : "";
@@ -519,7 +522,8 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		const raw = open && titleEl ? (titleEl.textContent || "").trim() : "";
 		const thread = threadOpen() ? threadOf(open.id) : undefined;
 		const bot = thread ? thread.install || (snapshot && snapshot.botName) || "" : "";
-		const text = thread && raw ? (bot ? bot + " · " : "") + raw + " · " + thread.latest.state : raw;
+		const stateWord = thread ? (TURN_STATE_LABELS[thread.latest.state] ?? thread.latest.state) : "";
+		const text = thread && raw ? (bot ? bot + " · " : "") + raw + " · " + stateWord : raw;
 		const tabbed = !!open && (open.kind === "card" || threadOpen() || jobOpen());
 		barTitle.textContent = text;
 		barTitle.hidden = !tabbed || tab === "head" || text === "";
