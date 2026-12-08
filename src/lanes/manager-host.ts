@@ -298,20 +298,26 @@ export async function removeLaneWorktreeOf(
 ): Promise<string[]> {
 	const lane = deps.store.getLane(name);
 	const laneHost = host ?? lane?.meta.host;
-	const ops = opsOf(laneHost);
 	const at = lane?.meta.remoteRepo === undefined ? input : { ...input, repo: lane.meta.remoteRepo };
+	// "Never thrown" covers the resolution too: a host dropped from the config after the lane started throws out
+	// of `opsOf`/`laneGitOf` ("알 수 없는 호스트"), so both are resolved here — the worktree and branch are then
+	// reported as left, unremovable, instead of the throw reaching discard/failLaunch.
+	let ops: TaskHostOps;
+	let git: GitRunner;
+	try {
+		ops = opsOf(laneHost);
+		git = laneGitOf(seams, laneHost, defaultGit);
+	} catch (error) {
+		deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...at, error: String(error) });
+		return [`worktree ${at.worktree}`, `브랜치 ${at.branch}`];
+	}
 	await preserveLaneArtifacts(deps, name, input.worktree, ops);
 	await ops
 		.removeWorktree(at)
 		.catch((error: unknown) =>
 			deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...at, error: String(error) }),
 		);
-	return laneLeftOfRow(
-		{ meta: { host: laneHost, remoteRepo: lane?.meta.remoteRepo } },
-		ops,
-		laneGitOf(seams, laneHost, defaultGit),
-		at,
-	);
+	return laneLeftOfRow({ meta: { host: laneHost, remoteRepo: lane?.meta.remoteRepo } }, ops, git, at);
 }
 
 /** Why a refused start left something behind: the removal is retried once after a worktree prune (`defaultGit` on
