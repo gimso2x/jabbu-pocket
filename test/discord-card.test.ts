@@ -416,6 +416,23 @@ describe("r23 F5: fitEmbed and messageOf mark silent truncation with …", () =>
 	});
 });
 
+describe("r66 fresh-owner-code F1: fitEmbed closes a tilde fence a cut leaves open", () => {
+	test("a description cut inside a ~~~ block ends with a closing ~~~ after …", () => {
+		const fitted = discordCard.fitEmbed({ description: `~~~\n${"x".repeat(5000)}\n~~~\nafter` });
+		expect(fitted.description?.length).toBeLessThanOrEqual(4096);
+		expect(fitted.description?.endsWith("\n~~~")).toBe(true);
+		expect(fitted.description).toContain("…");
+		expect(fitted.description?.match(/~~~/g)).toHaveLength(2);
+	});
+
+	test("a ``` line inside the tilde fence is not mistaken for a fence of its own", () => {
+		const fitted = discordCard.fitEmbed({ description: `~~~\ncode\n\`\`\`\n${"y".repeat(5000)}\n\`\`\`\n~~~\ntail` });
+		expect(fitted.description?.length).toBeLessThanOrEqual(4096);
+		expect(fitted.description?.match(/~~~/g)).toHaveLength(2);
+		expect(fitted.description).not.toMatch(/\n```$/);
+	});
+});
+
 describe("r26 F2: messageOf never cuts inside a markdown link or code span", () => {
 	test("a link straddling the 2000 boundary is dropped whole, with … marking the cut", () => {
 		const text = `${"x".repeat(1985)} [label here](https://example.com/some/path) tail`;
