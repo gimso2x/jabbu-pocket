@@ -20,6 +20,8 @@ export const WATCH_MAX_ACTIVE = 8;
 export const WATCH_MAX_DIRS = 4000;
 /** A failed watch is started again no earlier than this (monotonic). */
 export const WATCH_RETRY_MS = 60_000;
+/** A watch start (count + open + re-validate + restore scan) that takes longer than this fails instead of wedging. */
+export const WATCH_START_TIMEOUT_MS = 30_000;
 const HOUR_MS = 3_600_000;
 
 export interface WatchDeps {
@@ -29,6 +31,10 @@ export interface WatchDeps {
 	protectedPaths: () => readonly string[];
 	/** Test seam: opens the recursive watch (default `fsWatchStarter`). */
 	starter?: WatchStarter | undefined;
+	/** Test seam: bounds the async #start section (default `WATCH_START_TIMEOUT_MS`). */
+	startTimeoutMs?: number | undefined;
+	/** Test seam: the restart mtime restore scan (default `scanModifiedSince`). */
+	restoreScan?: typeof scanModifiedSince | undefined;
 }
 
 type WatchConfig = { homeDir: string; workspaceDir: string; hostTools?: { extraForbiddenPaths?: string[] } };
@@ -76,6 +82,8 @@ interface Entry {
 	gen: number;
 	batch: ChangeBatch;
 	handle?: WatchHandle | undefined;
+	/** The handle of a start still in progress: closed if the start fails or times out before it is accepted. */
+	startingHandle?: WatchHandle | undefined;
 	/** Resolved root and its identity at start; a different one later means the directory was replaced. */
 	root: string;
 	dev: number;
@@ -228,7 +236,9 @@ export class WatchSet {
 	#stop(entry: Entry): void {
 		entry.gen += 1;
 		entry.handle?.close();
+		entry.startingHandle?.close();
 		entry.handle = undefined;
+		entry.startingHandle = undefined;
 	}
 
 	#drop(id: string, entry: Entry): void {
@@ -239,6 +249,8 @@ export class WatchSet {
 	/** Stops the watch, records the error (logged once per distinct message) and backs off before the next start. */
 	#fail(id: string, entry: Entry, message: string): void {
 		this.#stop(entry);
+		entry.starting = false; // a start that failed (or timed out) is no longer starting: the next tick may retry
+		entry.restored = false; // the next start re-runs the restore scan for the dead window
 		entry.retryAt = this.#o.monoNow() + WATCH_RETRY_MS;
 		if (message !== entry.lastError) this.#o.log.warn("monitor_watch_error", { monitor: id, error: message });
 		entry.lastError = message;
@@ -256,51 +268,80 @@ export class WatchSet {
 		const gen = entry.gen;
 		const current = () => this.#entries.get(id) === entry && entry.gen === gen;
 		entry.starting = true;
-		this.#track(
-			(async () => {
-				let handle: WatchHandle | undefined;
-				try {
-					const root = resolveWatchRoot(entry.trigger.root, this.#guard());
-					const before = statSync(root); // identity at validation time, before the slow count
-					if ((await countDirs(root, WATCH_MAX_DIRS)) > WATCH_MAX_DIRS)
-						throw new Error(`watch root has more than ${WATCH_MAX_DIRS} directories`);
-					if (!current()) return;
-					const onChange = (rel: string) => {
-						if (current() && !entry.protected.some((p) => within(join(root, rel), p))) entry.batch.add(rel);
-					};
-					const onError = (error: unknown) => {
-						if (current()) this.#fail(id, entry, `watch error: ${errorText(error)}`);
-					};
-					handle = (watch.starter ?? fsWatchStarter)(root, onChange, onError);
-					// The root may have been swapped while starting: re-validate before accepting the handle.
-					const rootNow = resolveWatchRoot(entry.trigger.root, this.#guard());
-					const info = await stat(rootNow);
-					if (!current()) return handle.close(); // closed, edited or failed while starting: discard the result
-					if (rootNow !== root || info.dev !== before.dev || info.ino !== before.ino) {
-						handle.close();
-						throw new Error("watch root changed while starting");
-					}
-					if (!entry.restored) {
-						const since = Math.max(cursorAt, store.monitors.listSlots(id).at(-1)?.slotAt ?? 0);
-						const restored = await scanModifiedSince(root, since, watch.protectedPaths());
-						if (!current()) return handle.close();
-						for (const rel of restored.paths) entry.batch.add(rel);
-						if (restored.capped) {
-							if (restored.paths.length > 0) entry.batch.markRestoreCapped();
-							else this.#o.log.warn("monitor_watch_restore_capped", { monitor: id, limit: WATCH_RESTORE_MAX_ENTRIES });
-						}
-					}
-					if (!current()) return handle.close();
-					Object.assign(entry, { handle, root, dev: info.dev, ino: info.ino, lastError: undefined, restored: true });
-					store.monitors.clearCheckError(id);
-				} catch (error) {
-					handle?.close();
-					if (current()) this.#fail(id, entry, `watch start failed: ${errorText(error)}`);
-				} finally {
-					entry.starting = false;
+		const work = (async () => {
+			let handle: WatchHandle | undefined;
+			try {
+				const root = resolveWatchRoot(entry.trigger.root, this.#guard());
+				const before = statSync(root); // identity at validation time, before the slow count
+				if ((await countDirs(root, WATCH_MAX_DIRS)) > WATCH_MAX_DIRS)
+					throw new Error(`watch root has more than ${WATCH_MAX_DIRS} directories`);
+				if (!current()) return;
+				const onChange = (rel: string) => {
+					if (current() && !entry.protected.some((p) => within(join(root, rel), p))) entry.batch.add(rel);
+				};
+				const onError = (error: unknown) => {
+					if (current()) this.#fail(id, entry, `watch error: ${errorText(error)}`);
+				};
+				handle = (watch.starter ?? fsWatchStarter)(root, onChange, onError);
+				entry.startingHandle = handle;
+				// The root may have been swapped while starting: re-validate before accepting the handle.
+				const rootNow = resolveWatchRoot(entry.trigger.root, this.#guard());
+				const info = await stat(rootNow);
+				if (!current()) return handle.close(); // closed, edited or failed while starting: discard the result
+				if (rootNow !== root || info.dev !== before.dev || info.ino !== before.ino) {
+					handle.close();
+					throw new Error("watch root changed while starting");
 				}
-			})(),
-		);
+				if (!entry.restored) {
+					const since = Math.max(cursorAt, store.monitors.listSlots(id).at(-1)?.slotAt ?? 0);
+					const restored = await (watch.restoreScan ?? scanModifiedSince)(root, since, watch.protectedPaths());
+					if (!current()) return handle.close();
+					for (const rel of restored.paths) entry.batch.add(rel);
+					if (restored.capped) {
+						if (restored.paths.length > 0) entry.batch.markRestoreCapped();
+						else this.#o.log.warn("monitor_watch_restore_capped", { monitor: id, limit: WATCH_RESTORE_MAX_ENTRIES });
+					}
+				}
+				if (!current()) return handle.close();
+				Object.assign(entry, {
+					handle,
+					root,
+					dev: info.dev,
+					ino: info.ino,
+					lastError: undefined,
+					restored: true,
+					startingHandle: undefined,
+				});
+				store.monitors.clearCheckError(id);
+			} catch (error) {
+				handle?.close();
+				if (current()) this.#fail(id, entry, `watch start failed: ${errorText(error)}`);
+			} finally {
+				// Only this generation clears `starting`: a timed-out start's late completion must not clear the
+				// flag of a retry that has since begun (the #fail path already cleared it for this generation).
+				if (current()) entry.starting = false;
+			}
+		})();
+		this.#track(this.#startTimed(id, entry, current, work, watch.startTimeoutMs ?? WATCH_START_TIMEOUT_MS));
+	}
+
+	/**
+	 * Races the async start against a timeout: a hung count/stat/restore scan takes the #fail path (60 s retry +
+	 * streak) instead of wedging the entry with `starting` set forever. The timed-out work keeps running in the
+	 * background, but its generation checks discard the late result.
+	 */
+	async #startTimed(
+		id: string,
+		entry: Entry,
+		current: () => boolean,
+		work: Promise<void>,
+		timeoutMs: number,
+	): Promise<void> {
+		const timeout = Promise.withResolvers<boolean>();
+		const timer = setTimeout(() => timeout.resolve(true), timeoutMs);
+		const timedOut = await Promise.race([work.then(() => false), timeout.promise]);
+		clearTimeout(timer);
+		if (timedOut && current()) this.#fail(id, entry, `watch start timed out after ${timeoutMs} ms`);
 	}
 
 	/** One quiet batch becomes one claimed slot: skipped while frozen or unroutable, held while over the hourly cap. */
