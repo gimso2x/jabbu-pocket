@@ -82,8 +82,8 @@ export function backgroundResumeLine(
 	const target = `<이 턴 머리의 ${INJECT_TARGET_HEAD} 줄 값 그대로>`;
 	if (!isArmableThread(originKey)) return plainResumeLine(jabbuCli(env), target, language);
 	const line = koBoth(
-		`- 10분 넘는 작업을 턴 안에서 기다리면 이 스레드와 재시작이 막힌다(그 안쪽은 턴에서). 아래 inject와 같은 명령·대상으로 \`followup arm --label '<작업>'\`(id 출력), 분리 실행해 단계마다 \`notify --text '[진행] n/m <단계>'\`, 끝날 때(성패 모두) \`${jabbuCli(env)} inject ${target} --as-owner --followup-id <id> --text '[자동 후속] <작업> 끝남(<결과>). 다음: <일>'\`을 걸고 보고 후 턴을 끝낸다. 기동 실패면 \`followup disarm <id>\`.`,
-		`Work under ~10 min runs in the turn; waiting in it on longer work blocks this thread and the restart drain: followup arm (same command and target as the inject) gives an id; run detached, have the script post each step with notify --text '[진행] n/m <step>', chain the inject with --followup-id <id> to its end, report, end the turn; disarm <id> if it never started.`,
+		`- 10분 넘게 턴에서 기다리면 스레드·재시작이 막힘. inject와 같은 명령·대상으로 \`followup arm --label '<작업>'\`(id 출력), 분리 실행·단계별 \`notify --text '[진행] n/m <단계>'\`, 끝에(성패 모두) \`${jabbuCli(env)} inject ${target} --as-owner --followup-id <id> --text '[자동 후속] <작업> 끝(<결과>)'\`·턴 종료. 안 뜨면 \`followup disarm <id>\`. \`followup arm --in <시간> --text '…'\`: 그때 스레드 깨움.`,
+		`Work under ~10 min runs in the turn; longer waits in it block this thread and restarts: followup arm (same command/target as the inject) gives an id; run detached, notify --text '[진행] n/m <step>' per step, chain the inject with --followup-id <id> at its end, end the turn; disarm <id> if it never started. followup arm --in <dur> --text '…' wakes this thread then.`,
 	);
 	return say(line, language);
 }

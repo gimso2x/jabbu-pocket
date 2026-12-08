@@ -80,6 +80,11 @@ export const NOTIFY_USAGE = `  notify --origin discord/<dm|ch>/ID --text <t> [--
 export const FOLLOWUP_USAGE = `  followup arm --origin discord/ch/ID --thread <message id> --label <t> [--ttl-min N]
                                  marks the thread [waiting] after its turn until the job's \`inject … --followup-id <id>\` arrives
                                  (prints the id; default ttl 360 minutes, then a warning line posts and the mark ends)
+  followup arm --origin discord/ch/ID --thread <message id> --label <t> (--in 30m | --at <ISO> | --cron '<5 fields>' [--zone <IANA>])
+               --text '<wake text>' [--close-on-peer-reply]
+                                 timer: posts \`[자동 후속] 타이머 <t> #<n>: <text>\` into the thread at that time (once per occurrence;
+                                 --in/--at 1 min..7 days ahead; prints the id, then \`next: <time>\` on stderr)
+  followup list [--origin <o>]   open timers: id, label, next time, cron/once, fired count
   followup disarm <id>           ends that wait by hand (the job did not start, or was cancelled)
 `;
 

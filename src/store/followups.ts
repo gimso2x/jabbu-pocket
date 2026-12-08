@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { FollowupTimerLedger } from "./followup-timers";
 
 /**
  * Armed background follow-ups: one row per detached job whose end will inject a `[자동 후속]` turn into a thread.
@@ -12,12 +13,35 @@ export const FOLLOWUPS_DDL = `CREATE TABLE IF NOT EXISTS followups (
 	armed_at INTEGER NOT NULL,
 	expires_at INTEGER NOT NULL,
 	closed_at INTEGER,
-	close_reason TEXT
+	close_reason TEXT,
+	due_at INTEGER,
+	note TEXT,
+	cron TEXT,
+	zone TEXT,
+	set_at INTEGER,
+	fired INTEGER NOT NULL DEFAULT 0,
+	injected INTEGER NOT NULL DEFAULT 0,
+	close_on_peer INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS followups_open_thread ON followups(thread_ref) WHERE closed_at IS NULL;
 CREATE INDEX IF NOT EXISTS followups_open_expiry ON followups(expires_at) WHERE closed_at IS NULL;`;
 
-export type FollowupCloseReason = "injected" | "disarmed" | "expired" | "reset";
+/**
+ * The timer columns of schema 18 as `[name, declaration]`: `migrateSchema` adds the ones a schema-17 table lacks.
+ * Keep in step with `FOLLOWUPS_DDL`.
+ */
+export const FOLLOWUP_TIMER_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+	["due_at", "INTEGER"],
+	["note", "TEXT"],
+	["cron", "TEXT"],
+	["zone", "TEXT"],
+	["set_at", "INTEGER"],
+	["fired", "INTEGER NOT NULL DEFAULT 0"],
+	["injected", "INTEGER NOT NULL DEFAULT 0"],
+	["close_on_peer", "INTEGER NOT NULL DEFAULT 0"],
+];
+
+export type FollowupCloseReason = "injected" | "disarmed" | "expired" | "reset" | "fired" | "peer_reply" | "missed";
 
 export interface FollowupRow {
 	id: number;
@@ -26,6 +50,10 @@ export interface FollowupRow {
 	label: string;
 	armedAt: number;
 	expiresAt: number;
+	/** Next occurrence of a timer; `null` for a wait row or a timer with nothing left to fire. */
+	dueAt: number | null;
+	/** When a timer was set; `null` for a wait row, so a row is a timer iff this is not `null`. */
+	setAt: number | null;
 }
 
 interface RawRow {
@@ -35,6 +63,8 @@ interface RawRow {
 	label: string;
 	armed_at: number;
 	expires_at: number;
+	due_at: number | null;
+	set_at: number | null;
 }
 
 const toRow = (raw: RawRow): FollowupRow => ({
@@ -44,16 +74,21 @@ const toRow = (raw: RawRow): FollowupRow => ({
 	label: raw.label,
 	armedAt: raw.armed_at,
 	expiresAt: raw.expires_at,
+	dueAt: raw.due_at,
+	setAt: raw.set_at,
 });
 
-const COLUMNS = "id, origin, thread_ref, label, armed_at, expires_at";
+const COLUMNS = "id, origin, thread_ref, label, armed_at, expires_at, due_at, set_at";
 
 /** The `followups` table. Every close is a compare-and-set on `closed_at IS NULL`, so a repeated close does nothing. */
 export class FollowupLedger {
 	readonly #db: Database;
+	/** The timer rows (`set_at IS NOT NULL`) of the same table. */
+	readonly timers: FollowupTimerLedger;
 
 	constructor(db: Database) {
 		this.#db = db;
+		this.timers = new FollowupTimerLedger(db);
 	}
 
 	arm(input: { origin: string; threadRef: string; label: string; now: number; ttlMs: number }): number {

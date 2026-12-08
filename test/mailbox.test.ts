@@ -66,6 +66,7 @@ import {
 	type FakeTurnMessage,
 } from "../src/omp/fake-driver";
 import { healSessionModelFile } from "../src/omp/session-heal";
+import { TOOLCALL_LEAK_NOTICE } from "../src/omp/tool-markup";
 import { redact } from "../src/redact";
 import { ApprovalBroker } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
@@ -2366,6 +2367,15 @@ describe("mailbox: finished answers and wait notes reach the thread before the t
 		await finish();
 		const notices = store.listDeliveries({ originKey: ORIGIN }).filter((d) => d.opRef.includes(":steer:"));
 		expect(notices.map((d) => d.body.split("\n")[1])).toEqual([`> ${NO_ANSWER}`]);
+	});
+
+	test("a leaked tool call as the answer reaches the steered thread's pointer as the notice, not the original", async () => {
+		const leak = 'bash{"command":"ls -la","i":"확인"}';
+		const { finish } = await heldTurn([{ role: "assistant", text: leak, stopReason: "stop" }]);
+		await router.route(msg("이것도", { threadRef: `${DM_ID}:700000000000000009` }));
+		await finish();
+		const notices = store.listDeliveries({ originKey: ORIGIN }).filter((d) => d.opRef.includes(":steer:"));
+		expect(notices.map((d) => d.body.split("\n")[1])).toEqual([`> ${TOOLCALL_LEAK_NOTICE}`]);
 	});
 
 	test("AC-4: toolUse text without wait and a wait note under 20 characters make no interim delivery", async () => {

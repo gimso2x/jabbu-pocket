@@ -1,7 +1,7 @@
 import { errorFields } from "../channel/text";
 import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
-import { alreadySent, closingAnswer, interimOf, NO_ANSWER, turnAnswerParts } from "../omp/answers";
+import { alreadySent, interimOf, NO_ANSWER } from "../omp/answers";
 import {
 	OmpDriverError,
 	type OmpEntry,
@@ -32,6 +32,7 @@ import { captureHeads, changedHeadRows, dropTurnHeads, saveTurnHeads } from "../
 import { classifyFailure } from "./failure-kind";
 import { type IdleKeepDeps, IdleKeeper, type IdleSweepContext } from "./idle-keep";
 import { newActiveTurn, turnSettledInfo } from "./mailbox-active-turn";
+import { collectTurnAnswer, toolcallLeakLogger } from "./mailbox-answer";
 import {
 	coldResumeContextBlock,
 	noticeColdResumeRotated,
@@ -719,7 +720,7 @@ export class OriginMailbox {
 		if (pending !== undefined && this.#recordInterim(turn, pending))
 			turn.lastInterimDeliveredAt = this.#deps.clock.now();
 		if (event.type !== "message_end") return;
-		const interim = interimOf(event.message);
+		const interim = interimOf(event.message, toolcallLeakLogger(this.#deps, turn));
 		if (interim?.kind === "answer") turn.pendingAnswer = interim.text;
 		else if (interim?.kind === "waitNote") this.#recordInterim(turn, interim.text);
 	}
@@ -1560,25 +1561,10 @@ export class OriginMailbox {
 	}
 
 	/** Collects every stop-ended answer since start cursor ending with `finalText`, minus interim deliveries. */
-	async #turnAnswer(
-		driver: OmpSessionDriver,
-		turn: ActiveTurn,
-		finalText: string,
-		skipEntries = false,
-	): Promise<{ body: string; whole: string }> {
-		const { store, originKey, log } = this.#deps;
-		if (originKey.startsWith(MONITOR_ORIGIN_PREFIX))
+	#turnAnswer(driver: OmpSessionDriver, turn: ActiveTurn, finalText: string, skipEntries = false) {
+		if (this.#deps.originKey.startsWith(MONITOR_ORIGIN_PREFIX))
 			return { body: finalText.trim() === "" ? NO_ANSWER : finalText, whole: finalText };
-		let parts: string[] = [];
-		if (!skipEntries) {
-			try {
-				parts = turnAnswerParts((await driver.entriesSince(turn.entryCursor ?? undefined)).entries);
-			} catch (error) {
-				log.warn("answer_entries_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
-			}
-		}
-		if (finalText.trim() !== "" && parts.at(-1)?.trim() !== finalText.trim()) parts.push(finalText);
-		return closingAnswer(parts, store.interimBodies(originKey, turn.opRef));
+		return collectTurnAnswer(this.#deps, driver, turn, finalText, skipEntries);
 	}
 
 	async #onExit(driver: OmpSessionDriver, info: OmpExitInfo): Promise<void> {
