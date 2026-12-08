@@ -1702,6 +1702,22 @@ describe("agy worker trial (taskSpec worker: agy, config workerAgy)", () => {
 		else expect(starts(h).filter((args) => args[5] === "omp")).toHaveLength(1);
 	});
 
+	test("r64 F1: two concurrent agy starts past a force-confirm gap start exactly one and keep its row", async () => {
+		// Both starts wait on the owner's force card (quota refusal) before registering, so both rows are in the
+		// ledger when the first queued agy check runs: without the fix both are refused (each sees the other as the
+		// occupant) and both registrations are discarded.
+		const h = harness({ agy: AGY, quota: "할당량 초과", approval: "approved" });
+		const [first, second] = await Promise.all([
+			call(h, { taskSpec: L1, task: "go", force: true }),
+			call(h, { taskSpec: L1, task: "go", force: true }),
+		]);
+		expect(starts(h).filter((args) => args[5] === "agy")).toHaveLength(1);
+		const failures = [first, second].filter((out) => out.startsWith("시작 실패:"));
+		expect(failures).toHaveLength(1);
+		expect(failures[0]).toContain("동시 1개만");
+		expect(h.ledger.list().filter((row) => row.status === "working")).toHaveLength(1);
+	});
+
 	test("property (r61 F3): N concurrent agy resumes from review start exactly one agent", async () => {
 		await assertAsyncProp(
 			fc.asyncProperty(fc.integer({ min: 2, max: 4 }), async (n) => {
