@@ -41,12 +41,14 @@ interface RawTimerRow {
 	closed_at: number | null;
 }
 
-/** A Discord fake a test can hook: a callback per post, and channels whose lookups answer 404. */
+/** A Discord fake a test can hook: a callback per post, channels whose lookups answer 404, and posts that throw. */
 class HookTransport extends WaitingDiscordTransport {
 	onPost: ((text: string) => void) | undefined;
 	readonly unreachable = new Set<string>();
+	postError: DiscordCallError | undefined;
 
 	override async createMessage(args: CreateMessageArgs): Promise<{ id: string }> {
+		if (this.postError !== undefined) throw this.postError;
 		this.onPost?.(args.content ?? "");
 		return super.createMessage(args);
 	}
@@ -246,6 +248,31 @@ describe("timers on a daemon", () => {
 			await daemon.sweep();
 			expect(wakes()).toHaveLength(2);
 			expect(wakes()[1]).toStartWith("[자동 후속] 타이머 반복 #2");
+		});
+	});
+
+	describe("case 3b: a slow fire does not stale the next row", () => {
+		test("the second timer's next occurrence is computed from after the first post", async () => {
+			await arm({ label: "첫째", cron: "*/10 * * * *", text: NOTE });
+			await arm({ label: "둘째", cron: "*/10 * * * *", text: NOTE });
+			clock.t += 12 * MIN; // both due at T0 + 10m; now is 2 min past
+			let tripped = false;
+			transport.onPost = (text) => {
+				if (tripped || !text.startsWith("🧪 inject")) return;
+				tripped = true;
+				clock.t += 11 * MIN; // the first post stalls past the next slot
+			};
+			await daemon.sweep();
+			transport.onPost = undefined;
+			expect(tripped).toBe(true);
+			expect(wakes()).toHaveLength(2);
+			const second = openTimers().find((row) => row.label === "둘째");
+			expect(second?.dueAt).toBe(T0 + 30 * MIN);
+			expect(second?.dueAt).toBeGreaterThan(clock.t);
+			// The next slot fires occurrence #2 for the second timer.
+			clock.t = second?.dueAt ?? clock.t;
+			await daemon.sweep();
+			expect(wakes().filter((text) => text.includes("둘째"))).toHaveLength(2);
 		});
 	});
 
@@ -459,6 +486,13 @@ describe("timers on a daemon", () => {
 			((await ipc({ op: "followup_list", ...extra })) as { ok: boolean; text: string }).text;
 		const labelsOf = (text: string) => text.split("\n").map((line) => line.split(" | ")[1]);
 
+		test("a note of astral characters is cut on a code-point boundary with a code-point count", async () => {
+			await armIn("10m", { label: "이모지", text: "🎉".repeat(150) });
+			const text = await list();
+			const line = text.split("\n").find((l) => l.includes(" | 이모지 | ")) ?? "";
+			expect(line).toContain(`${"🎉".repeat(60)}(150자)`);
+		});
+
 		test("lines come in due order, a long note is cut with its total, disarm removes, empty says 타이머 없음", async () => {
 			expect(await list()).toBe("타이머 없음");
 			const late = await armIn("90m", { label: "늦은", text: "x".repeat(300) });
@@ -500,6 +534,26 @@ describe("timers on a daemon", () => {
 			expect(await ipc({ op: "followup_disarm", id })).toEqual({ ok: true });
 			await transport.waitForCall(named("done"));
 			expect(titles().at(-1)).toBe("[done] 로그 회전");
+		});
+	});
+
+	describe("case 14: a cron timer in a gone thread closes", () => {
+		test("a 10003 post failure closes the timer as thread_gone; no further failures follow", async () => {
+			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			clock.t += 12 * MIN;
+			transport.postError = new DiscordCallError("definitive", "discord_http_404:10003 Unknown Channel", 404, 10003);
+			await daemon.sweep();
+			expect(openTimers()).toEqual([]);
+			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 0, close_reason: "thread_gone" });
+			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
+			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(wakes()).toEqual([]);
+			transport.postError = undefined;
+			await daemon.sweep();
+			await daemon.sweep();
+			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
+			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
 		});
 	});
 });

@@ -41,7 +41,15 @@ export const FOLLOWUP_TIMER_COLUMNS: ReadonlyArray<readonly [string, string]> = 
 	["close_on_peer", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
-export type FollowupCloseReason = "injected" | "disarmed" | "expired" | "reset" | "fired" | "peer_reply" | "missed";
+export type FollowupCloseReason =
+	| "injected"
+	| "disarmed"
+	| "expired"
+	| "reset"
+	| "fired"
+	| "peer_reply"
+	| "missed"
+	| "thread_gone";
 
 export interface FollowupRow {
 	id: number;

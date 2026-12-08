@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { errorFields } from "../channel/text";
+import { cutCodePointSafe, errorFields } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
 import { escapeDiscordMarkdown } from "../discord/format";
+import { DiscordCallError } from "../discord/transport";
 import { assertTimezone, nextFire, parseCron } from "../monitors/cron";
 import { parseAt } from "../monitors/spec";
 import { redact } from "../redact";
@@ -124,7 +125,9 @@ export function listTimers(ctx: DaemonContext, request: Record<string, unknown>)
 	const tz = ctx.options.config.timezone;
 	const lines = store.followups.timers.open(origin).map((row) => {
 		const note =
-			row.note.length > LIST_NOTE_SHOWN ? `${row.note.slice(0, LIST_NOTE_SHOWN)}(${row.note.length}자)` : row.note;
+			row.note.length > LIST_NOTE_SHOWN
+				? `${cutCodePointSafe(row.note, LIST_NOTE_SHOWN)}(${[...row.note].length}자)`
+				: row.note;
 		return [
 			`#${row.id}`,
 			row.label,
@@ -172,10 +175,12 @@ function lateText(lateMs: number): string {
 }
 
 /** One occurrence: claim its number in the ledger first, then post; a failed post stays `fired > injected` for sweep ①. */
-async function fireOne(ctx: DaemonContext, io: TimerSweepIo, row: TimerRow, now: number): Promise<void> {
+async function fireOne(ctx: DaemonContext, io: TimerSweepIo, row: TimerRow): Promise<void> {
 	const store = ctx.store;
 	const target = parseThreadRef(row.threadRef);
 	if (store === undefined || target === undefined) return;
+	// Read fresh per row: a slow post for an earlier row must not stale this row's next occurrence or its lateness.
+	const now = ctx.clock.now();
 	const timers = store.followups.timers;
 	const n = row.fired + 1;
 	const zone = row.zone ?? ctx.options.config.timezone;
@@ -197,6 +202,15 @@ async function fireOne(ctx: DaemonContext, io: TimerSweepIo, row: TimerRow, now:
 			return;
 		}
 	} catch (error) {
+		// The thread is gone (or the bot lost access to it): the timer can never fire there again, so it closes
+		// on the first definitive failure instead of warning once per occurrence forever.
+		if (error instanceof DiscordCallError && (error.code === 10003 || error.code === 50001)) {
+			if (store.followups.close(row.id, "thread_gone", ctx.clock.now()) !== undefined) {
+				ctx.log.warn("timer_thread_gone", { id: row.id, n, ...errorFields(error) });
+				await io.settle(ctx, [row.threadRef]);
+			}
+			return;
+		}
 		ctx.log.warn("timer_fire_failed", { id: row.id, n, ...errorFields(error) });
 		return;
 	}
@@ -214,6 +228,6 @@ export async function fireDueTimers(ctx: DaemonContext, io: TimerSweepIo): Promi
 	for (const row of store.followups.timers.due(now)) {
 		// A drain that began during the previous row's post must not claim (and so lose) this one.
 		if (draining()) return;
-		await fireOne(ctx, io, row, now);
+		await fireOne(ctx, io, row);
 	}
 }
