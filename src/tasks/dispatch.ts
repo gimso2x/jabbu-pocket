@@ -141,10 +141,10 @@ async function startAgent(
 	prompt: string,
 	closeOnPromptFailure = false,
 ): Promise<TaskStartResult> {
-	// An ssh-omp [TASK] start gets the same preflight a free-form remote start gets: a deleted worktree or a
-	// missing omp/profile refuses here instead of failing deep inside the start script. The row's worktree is
-	// already absolute, so only the refusal matters — the resolved path is not substituted in.
-	if (row.runtime === "ssh-omp" && row.host !== null) {
+	// A hosted [TASK] start gets the same preflight as a free-form remote start: a deleted worktree or a missing
+	// omp/profile refuses here instead of failing deep inside the start script. A herdr row only refuses on the
+	// herdr problems (never omp/profile); the worktree is already absolute, so only the refusal matters.
+	if (row.host !== null) {
 		const entry = hostEntryOf(deps, row.host);
 		if (entry === undefined) return { ok: false, error: `알 수 없는 호스트: ${row.host}` };
 		const checked = await checkRemoteStart({
