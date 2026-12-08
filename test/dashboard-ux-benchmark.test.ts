@@ -113,7 +113,7 @@ describe("P0 & P1 dashboard UX improvements", () => {
 		expect(html).toContain("data-nav-more");
 		expect(html).not.toContain('class="nav-count is-warn">!<');
 		expect(html).toContain('<div class="nav-sheet">');
-		expect(html).toContain('<span class="view-tools">');
+		expect(html).not.toContain('<span class="view-tools">');
 		expect(html).toContain('<div class="next-line">');
 		expect(html).not.toContain("is-single");
 		expect(PAGE_CSS).not.toContain("is-single");

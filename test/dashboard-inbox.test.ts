@@ -267,15 +267,14 @@ describe("dashboard inbox", () => {
 		expect(html).toMatch(/<header class="topbar"[^>]*>/);
 		expect(html).toMatch(/<nav class="crumbs" aria-label="위치"><span>jabbu<\/span>.*<span[^>]*>인박스<\/span><\/nav>/);
 		expect(html).toContain('class="status-chips"');
-		expect(html).toMatch(/data-layout="board"[^>]*>보드</);
-		expect(html).toMatch(/data-layout="list"[^>]*>목록</);
+		expect(html).not.toContain('data-layout="board"');
+		expect(html).not.toContain('data-layout="list"');
 		expect(html).toMatch(/<input[^>]*type="search"/);
 		const nav = /<nav class="sidenav"[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? "";
 		for (const [view, label, count] of [
 			["inbox", "인박스", 2],
 			["turns", "턴", 1],
 			["approvals", "승인 대기", 1],
-			["monitors", "모니터", 0],
 			["system", "시스템", 0],
 		] as const) {
 			expect(nav).toMatch(
@@ -283,30 +282,12 @@ describe("dashboard inbox", () => {
 			);
 		}
 		expect(nav).not.toContain('data-view="lanes"');
+		expect(nav).not.toContain('data-view="monitors"');
 		expect(renderDashboardMain(SNAPSHOT, BOARD, NOW, { view: "lanes" })).toContain('data-view="lanes"');
-		expect(
-			renderDashboardMain(
-				{
-					...SNAPSHOT,
-					lanes: {
-						ok: true,
-						items: [
-							{
-								name: "l1",
-								title: "레인",
-								originKey: "discord/dm/1",
-								status: "working",
-								cwd: "/w",
-								updatedAt: "2026-11-04T09:00:00+09:00",
-								uncertainCount: 0,
-							},
-						],
-					},
-				},
-				BOARD,
-				NOW,
-			),
-		).toContain('data-view="lanes"');
+		expect(renderDashboardMain(SNAPSHOT, BOARD, NOW, { view: "monitors" })).toContain('data-view="monitors"');
+		expect(renderDashboardMain(SNAPSHOT, BOARD, NOW, { view: "system" })).toContain(
+			'href="?view=monitors" data-view="monitors"',
+		);
 		// The one alert is a record, not an open gate: the alerts item carries no number.
 		expect(nav).toMatch(/data-view="alerts"[^>]*><span>알림<\/span><svg/);
 		// Without a board: the blocked TASK and the TASK in review are the owner's; the working one and the working
@@ -418,33 +399,17 @@ describe("dashboard inbox", () => {
 		expect(unknownTask).toMatch(/data-view="inbox"[^>]*aria-current="page"/);
 	});
 
-	test("AC-6: ?view=list draws one table, 내 차례 → 진행 중 → 읽을 것 → 확인함", async () => {
+	test("AC-6: ?view=list falls back to the inbox board in the same priority order", async () => {
 		const html = await (await fetch(`${serve()}/?view=list`)).text();
-		const head = /<thead>([\s\S]*?)<\/thead>/.exec(html)?.[1] ?? "";
-		expect([...head.matchAll(/<th[^>]*>(?:<button[^>]*>)?([^<]+)/g)].map((match) => match[1])).toEqual([
-			"상태",
-			"제목",
-			"머신",
-			"TASK",
-			"AC",
-			"경과",
-		]);
-		const order = [...html.matchAll(/<tr[^>]*data-row="([^"]+)"/g)].map((match) => match[1]);
-		// The TASK in review waits for the owner's decision: 내 차례, after the failed one.
-		expect(order).toEqual(["T-20261104-51", "T-20261104-52", "discord/dm/200000000000000001", "T-20261104-50"]);
-
-		const board = renderDashboardMain(SNAPSHOT, BOARD, NOW, { view: "list" });
-		const keys = [...board.matchAll(/<tr[^>]*data-row="([^"]+)"/g)].map((match) => match[1]);
-		// 내 차례 in the one order: failed (worker gone), blocked, the decision; a pane with no TASK is 확인함.
-		expect(keys).toEqual([
+		const order = [...html.matchAll(/<a[^>]*data-row="([^"]+)"/g)].map((match) => match[1]);
+		expect(order.slice(0, 4)).toEqual([
 			"T-20261104-51",
-			"w1:p2",
 			"T-20261104-52",
-			"w1:p1",
 			"discord/dm/200000000000000001",
-			"m-ssh:w9:p1",
-			"m-ssh:w9:p2",
+			"T-20261104-50",
 		]);
+		const board = renderDashboardMain(SNAPSHOT, BOARD, NOW, { view: "list" });
+		expect(board).toBe(renderDashboardMain(SNAPSHOT, BOARD, NOW, { view: "inbox" }));
 	});
 
 	test("AC-1 순번: failed first, then blocked by longest wait, then no agent card; the column and order-no agree", () => {
@@ -640,7 +605,9 @@ describe("dashboard polish", () => {
 	test("UX QA fixes: sticky detail tabs/title, contextual Board/List, non-gate alert records, system search, closed task AC and nested markdown ol", () => {
 		// UX-001: sticky #detail-tabs and #detail-bar-title shown on non-head tabs (e.g. turns conversation tab).
 		const turnPage = renderDashboardPage(SNAPSHOT, { view: "turns", item: "discord/dm/200000000000000001" });
-		expect(turnPage).toContain('<span id="detail-bar-title" class="detail-bar-title">인박스 셸 손봐 줘</span>');
+		expect(turnPage).toContain(
+			'<span id="detail-bar-title" class="detail-bar-title">인박스 셸 손봐 줘 · dispatched</span>',
+		);
 		const cardPage = renderDashboardPage(SNAPSHOT, { board: BOARD, card: "w1:p1" });
 		expect(cardPage).toContain('<span id="detail-bar-title" class="detail-bar-title" hidden>pane w1:p1</span>');
 		expect(STYLE).toMatch(/\.tabs\s*\{[^}]*position:\s*sticky/);
@@ -651,11 +618,8 @@ describe("dashboard polish", () => {
 		expect(SCRIPT).toContain('f: "flow"');
 		expect(fullPage).toContain('data-view="flow"');
 
-		// UX-003: Board | List segmented control appears only on inbox, list, and turns views.
-		for (const v of ["inbox", "list", "turns"]) {
-			expect(renderDashboardMain(SNAPSHOT, BOARD, NOW, { view: v })).toContain('data-layout="board"');
-		}
-		for (const v of ["monitors", "alerts", "system", "lanes", "approvals", "flow"]) {
+		// UX-003: Board | List segmented control is removed across all views.
+		for (const v of ["inbox", "list", "turns", "monitors", "alerts", "system", "lanes", "approvals", "flow"]) {
 			expect(renderDashboardMain(SNAPSHOT, BOARD, NOW, { view: v })).not.toContain('data-layout="board"');
 		}
 

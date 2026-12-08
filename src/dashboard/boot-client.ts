@@ -504,25 +504,29 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		if (!snapshot || !snapshot.flows || !snapshot.flows.ok) return undefined;
 		return snapshot.flows.items.find((chain) => chain.tasks.some((step) => step.taskId === id));
 	}
-	/** The bar's 디스코드에서 답하기 link follows the open conversation, on every tab. */
+	/** The bar's Discord link follows the open conversation, flow step, or TASK, on every tab. */
 	function syncReplyLink() {
 		const thread = threadOpen() ? threadOf(open.id) : undefined;
+		const chain = !thread && open && (open.kind === "task" || (open.kind === "item" && ui.view === "flow")) ? chainOf(open.id) : undefined;
 		const link = document.getElementById("detail-discord");
 		if (!link) return;
-		const href = thread && snapshot ? discordThreadHref(snapshot.discordGuild, thread.originKey, thread.threadRef) : "";
+		const href = thread && snapshot ? discordThreadHref(snapshot.discordGuild, thread.originKey, thread.threadRef) : chain ? chain.discordHref : "";
 		link.hidden = href === "";
 		if (href === "") return;
+		link.textContent = thread ? "디스코드에서 답하기" : "디스코드에서 보기";
 		link.setAttribute("href", href);
-		// Only the Discord link leaves for another site (a new tab).
 		link.setAttribute("target", "_blank");
 		link.setAttribute("rel", "noopener noreferrer");
 	}
-	/** The bar's context title shows the open conversation or card title while on non-head tabs. */
+	/** The bar's context title pins bot · title · state for conversations, or title on non-head tabs. */
 	function syncBarTitle() {
 		const barTitle = document.getElementById("detail-bar-title");
 		if (!barTitle) return;
 		const titleEl = document.getElementById("detail-title");
-		const text = open && titleEl ? (titleEl.textContent || "").trim() : "";
+		const raw = open && titleEl ? (titleEl.textContent || "").trim() : "";
+		const thread = threadOpen() ? threadOf(open.id) : undefined;
+		const bot = thread ? thread.install || (snapshot && snapshot.botName) || "" : "";
+		const text = thread && raw ? (bot ? bot + " · " : "") + raw + " · " + thread.latest.state : raw;
 		const tabbed = !!open && (open.kind === "card" || threadOpen() || jobOpen());
 		barTitle.textContent = text;
 		barTitle.hidden = !tabbed || tab === "head" || text === "";
@@ -965,8 +969,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 	// ---- Command Palette (⌘K / Ctrl+K) and Shortcut Help (?) ----
 	function buildCommands() {
 		const list = [
-			{ label: "보기: 에이전트 인박스 (Board)", sub: "g i", run: () => setView("inbox") },
-			{ label: "보기: 에이전트 목록 (List)", sub: "g l", run: () => setView("list") },
+			{ label: "보기: 에이전트 인박스", sub: "g i", run: () => setView("inbox") },
 			{ label: "보기: 턴", sub: "g t", run: () => setView("turns") },
 			{ label: "보기: 흐름", sub: "g f", run: () => setView("flow") },
 			...(!snapshot || !snapshot.lanes || !snapshot.lanes.ok || snapshot.lanes.items.length > 0
@@ -1193,21 +1196,10 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 				if (id) return show({ kind: kind, id: id }, "push");
 			}
 		}
-		const nav = target.closest("a[data-view], a[data-layout]");
+		const nav = target.closest("a[data-view]");
 		if (nav && snapshot && plain(event)) {
 			event.preventDefault();
-			const layout = nav.getAttribute("data-layout");
-			// On the turns view Board/List switch its own layout and keep the open conversation.
-			if (layout && ui.view === "turns") {
-				ui.layout = layout === "list" ? "list" : "";
-				if (ui.layout === "") {
-					ui.sort = "";
-					ui.desc = false;
-				}
-				history.pushState(history.state, "", toUrl(open));
-				return drawMain(true);
-			}
-			return setView(layout ? (layout === "list" ? "list" : "inbox") : nav.getAttribute("data-view"));
+			return setView(nav.getAttribute("data-view"));
 		}
 		if (target.closest("[data-close]")) {
 			event.preventDefault();
@@ -1302,7 +1294,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		if (gPending) {
 			gPending = false;
 			if (chordTimer) clearTimeout(chordTimer);
-			const G_MAP = { i: "inbox", l: "list", t: "turns", f: "flow", n: "lanes", a: "approvals", m: "monitors", e: "alerts", s: "system" };
+			const G_MAP = { i: "inbox", t: "turns", f: "flow", n: "lanes", a: "approvals", m: "monitors", e: "alerts", s: "system" };
 			const dest = G_MAP[event.key.toLowerCase()];
 			if (dest) {
 				event.preventDefault();
