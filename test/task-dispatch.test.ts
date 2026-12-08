@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import * as fc from "fast-check";
 import type { BranchRule, WorkerAgyConfig } from "../src/config";
 import { DiscordChannel } from "../src/discord/channel";
 import type { HerdrBoardConfig } from "../src/dispatch/board";
@@ -33,6 +34,7 @@ import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { ROOMY_STATFS } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { fakeMailbox } from "./helpers/local-task";
+import { assertAsyncProp } from "./helpers/prop";
 
 /** The [TASK] prompt after the worker floors that lead every herdr start's first prompt (`startHerdrAgent`). */
 const afterFloors = (prompt: string): string => {
@@ -1579,6 +1581,63 @@ describe("agy worker trial (taskSpec worker: agy, config workerAgy)", () => {
 		);
 		expect(h.herdr).toEqual([]);
 		expect(h.ledger.list()).toEqual([]);
+	});
+
+	test("r61 F3: two concurrent agy resumes from review start one agent; the other is refused, its row stays review", async () => {
+		const h = harness({ agy: AGY });
+		await call(h, { taskSpec: L1, task: "go" });
+		h.ledger.transition("T-20261026-01", "review", "bot", "test");
+		await call(h, { taskSpec: L1, task: "go" });
+		h.ledger.transition("T-20261026-02", "review", "bot", "test");
+		h.agents.clear();
+		h.herdr.length = 0;
+		const [first, second] = await Promise.all([
+			call(h, { taskSpec: { id: "T-20261026-01" } }),
+			call(h, { taskSpec: { id: "T-20261026-02" } }),
+		]);
+		expect(starts(h).filter((args) => args[5] === "agy")).toHaveLength(1);
+		const refused = [first, second].find((out) => out.includes("동시 1개만"));
+		expect(refused).toBeDefined();
+		expect([first, second].find((out) => out.includes("같은 워크트리에서 새 에이전트를 시작했습니다"))).toBeDefined();
+		const statuses = h.ledger
+			.list()
+			.map((row) => row.status)
+			.sort();
+		expect(statuses).toEqual(["review", "working"]);
+	});
+
+	test("r61 F3: two concurrent agy starts never start two agy agents", async () => {
+		const h = harness({ agy: AGY });
+		const [first, second] = await Promise.all([
+			call(h, { taskSpec: L1, task: "go" }),
+			call(h, { taskSpec: L1, task: "go" }),
+		]);
+		expect(starts(h).filter((args) => args[5] === "agy")).toHaveLength(1);
+		const failures = [first, second].filter((out) => out.startsWith("시작 실패:"));
+		expect(failures.length).toBeLessThanOrEqual(1);
+		if (failures.length === 1) expect(failures[0]).toContain("동시 1개만");
+		else expect(starts(h).filter((args) => args[5] === "omp")).toHaveLength(1);
+	});
+
+	test("property (r61 F3): N concurrent agy resumes from review start exactly one agent", async () => {
+		await assertAsyncProp(
+			fc.asyncProperty(fc.integer({ min: 2, max: 4 }), async (n) => {
+				const h = harness({ agy: AGY });
+				for (let i = 1; i <= n; i++) {
+					await call(h, { taskSpec: L1, task: "go" });
+					h.ledger.transition(`T-20261026-0${i}`, "review", "bot", "test");
+				}
+				h.agents.clear();
+				h.herdr.length = 0;
+				const outs = await Promise.all(
+					Array.from({ length: n }, (_, i) => call(h, { taskSpec: { id: `T-20261026-0${i + 1}` } })),
+				);
+				expect(starts(h).filter((args) => args[5] === "agy")).toHaveLength(1);
+				expect(outs.filter((out) => out.includes("동시 1개만"))).toHaveLength(n - 1);
+				expect(h.ledger.list().filter((row) => row.status === "working")).toHaveLength(1);
+			}),
+			25,
+		);
 	});
 });
 

@@ -692,6 +692,67 @@ describe("monitors: dispatch concurrency", () => {
 		expect(second.dispatched).toBe(1);
 		expect(prompts()).toHaveLength(5);
 	});
+
+	test("at most four script checks run at once; the fifth due check waits for the next tick", async () => {
+		const script = writeScript("blocking.sh", '#!/bin/sh\necho $$ > "$1"\nread line < "$2"\necho done\n');
+		const pidFiles: string[] = [];
+		const gates: string[] = [];
+		const ids: string[] = [];
+		for (let i = 0; i < 5; i++) {
+			const pidFile = join(dir, `script-cap-${i}.pid`);
+			const gate = join(dir, `script-cap-${i}.fifo`);
+			expect(spawnSync("mkfifo", [gate]).status).toBe(0);
+			pidFiles.push(pidFile);
+			gates.push(gate);
+			ids.push(
+				store.monitors.addMonitor({
+					name: `script-cap-${i}`,
+					trigger: { kind: "script", command: [script, pidFile, gate], intervalMs: MINUTE },
+					instruction: "x",
+					overlap: "queue",
+					enabled: true,
+				}).id,
+			);
+		}
+		const startedCount = () => pidFiles.filter((pidFile) => existsSync(pidFile)).length;
+		const waitStarted = (count: number) =>
+			new Promise<void>((resolve) => {
+				const watcher = watch(dir, () => {
+					if (startedCount() >= count) {
+						watcher.close();
+						resolve();
+					}
+				});
+				if (startedCount() >= count) {
+					watcher.close();
+					resolve();
+				}
+			});
+		const release = (path: string) => {
+			const fd = openSync(path, "w");
+			writeSync(fd, "go\n");
+			closeSync(fd);
+		};
+		clock.advance(MINUTE);
+		await scheduler.tick();
+		await waitStarted(4);
+		expect(startedCount()).toBe(4);
+		const heldIndex = pidFiles.findIndex((pidFile) => !existsSync(pidFile));
+		expect(heldIndex).toBeGreaterThanOrEqual(0);
+		// The deferred check never started, so its cursor never moved: it is still due.
+		for (let i = 0; i < 5; i++)
+			expect(store.monitors.getMonitor(ids[i] as string)?.cursorAt).toBe(i === heldIndex ? T0 : T0 + MINUTE);
+		// Freeing one slot does not start the held check on its own; the next tick does.
+		const runningIndex = pidFiles.findIndex((pidFile) => existsSync(pidFile));
+		release(gates[runningIndex] as string);
+		await until(() => store.monitors.listEvents().length === 1);
+		expect(startedCount()).toBe(4);
+		await scheduler.tick();
+		await waitStarted(5);
+		expect(startedCount()).toBe(5);
+		for (let i = 0; i < gates.length; i++) if (i !== runningIndex) release(gates[i] as string);
+		await scheduler.idle();
+	});
 });
 
 describe("monitors: per-fire session", () => {
@@ -1046,6 +1107,31 @@ describe("monitors: verbatim delivery", () => {
 			"⏰ relay\nfirst",
 		]);
 		expect(stages()).toEqual(["authored", "authored", "authored"]);
+	});
+
+	test("a verbatim backlog settles at most four per tick; the rest stay admitted for the next tick", async () => {
+		const { routed, runOnce } = withRouter(true);
+		const monitor = verbatimMonitor("first");
+		for (let i = 0; i < 6; i++) store.monitors.admitManual(monitor.id, `queued ${i}`);
+		await runOnce();
+		expect(routed).toEqual([]);
+		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((row) => row.body)).toEqual([
+			"⏰ relay\nqueued 0",
+			"⏰ relay\nqueued 1",
+			"⏰ relay\nqueued 2",
+			"⏰ relay\nqueued 3",
+		]);
+		expect(stages()).toEqual(["authored", "authored", "authored", "authored", "admitted", "admitted"]);
+		await runOnce();
+		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((row) => row.body)).toEqual([
+			"⏰ relay\nqueued 0",
+			"⏰ relay\nqueued 1",
+			"⏰ relay\nqueued 2",
+			"⏰ relay\nqueued 3",
+			"⏰ relay\nqueued 4",
+			"⏰ relay\nqueued 5",
+		]);
+		expect(stages()).toEqual(["authored", "authored", "authored", "authored", "authored", "authored"]);
 	});
 
 	test("copyChannel gets one `<opRef>:copy` of the post", async () => {

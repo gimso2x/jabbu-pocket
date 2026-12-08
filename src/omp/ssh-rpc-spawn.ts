@@ -189,10 +189,15 @@ export function overlaySyncLine(upload: OverlayUpload): string {
 	].join(" ");
 }
 
-/** `systemctl --user stop <unit>`; 실패는 조용히 넘긴다(단위가 이미 없을 수 있다). */
-async function stopSystemdUnit(unit: string): Promise<void> {
+/** `ssh <옵션> -- <target> systemctl --user stop <unit>`: the unit lives on the remote host, not here. */
+export function sshStopUnitArgv(sshTarget: string, unit: string): string[] {
+	return sshArgv(sshTarget, `systemctl --user stop ${remoteShellQuote(unit)}`);
+}
+
+/** Stops a remote unit over ssh; failures stay silent (the unit may already be gone). */
+async function stopSystemdUnit(sshTarget: string, unit: string): Promise<void> {
 	const { promise, resolve } = Promise.withResolvers<void>();
-	const child = Bun.spawn(["systemctl", "--user", "stop", unit], { stdio: ["ignore", "ignore", "ignore"] });
+	const child = Bun.spawn(sshStopUnitArgv(sshTarget, unit), { stdio: ["ignore", "ignore", "ignore"] });
 	void child.exited.then(
 		() => resolve(),
 		() => resolve(),
@@ -220,7 +225,7 @@ export function createSshRpcSpawn(input: SshRpcSpawnInput): (argv: string[], opt
 			}
 			stopped = true;
 			try {
-				await (input.stopUnit ?? stopSystemdUnit)(unit);
+				await (input.stopUnit ?? ((u: string) => stopSystemdUnit(input.sshTarget, u)))(unit);
 			} catch (error) {
 				input.log?.warn("ssh_rpc_unit_stop_failed", { unit, error: String(error) });
 			}

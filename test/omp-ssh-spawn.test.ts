@@ -1,12 +1,12 @@
 import { afterAll, expect, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
 import { createBotDriverFactory } from "../src/daemon/bot-driver";
 import { laneRemoteTargetOf, makeRemoteLaneTargetFor, type RemoteLaneTarget } from "../src/lanes/remote-lane-target";
 import type { LaneRow } from "../src/lanes/status";
 import { createLogger } from "../src/log";
-import type { RpcChild } from "../src/omp/rpc-client";
+import type { RpcChild, RpcSpawnOptions } from "../src/omp/rpc-client";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import {
 	buildRemoteScript,
@@ -17,10 +17,11 @@ import {
 	remoteOverlayPath,
 	type SshRpcSpawnInput,
 	sshArgv,
+	sshStopUnitArgv,
 } from "../src/omp/ssh-rpc-spawn";
 import { redact } from "../src/redact";
 import { makeHome } from "./helpers/bot-home";
-import { FakeOmpPeer } from "./helpers/fake-omp-rpc";
+import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { unquoteRemote } from "./helpers/ssh-words";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
@@ -367,4 +368,136 @@ test("a lane with a host but no ssh-omp target holds the turn instead of spawnin
 	// A local lane and a plain chat still build their drivers (no host, no hold).
 	expect(ompFactory("jabbu/work/local-1", join(h.dir, "sessions", "e2"))).toBeInstanceOf(RpcOmpDriver);
 	expect(ompFactory("discord/ch/C1", join(h.dir, "sessions", "c1"))).toBeInstanceOf(RpcOmpDriver);
+});
+
+test("remote driver creates the local cwd but not the remote session dir (r61 F2)", async () => {
+	const dir = tempDir("jabbu-ssh-remote-cwd-");
+	const peer = new FakeOmpPeer();
+	const cwd = join(dir, "sessions", "e1");
+	const driver = new RpcOmpDriver({
+		ompExecutable: "omp",
+		cwd,
+		sessionDir: join(dir, "remote-session"),
+		remoteHost: true,
+		spawn: peer.spawn,
+	});
+	await driver.start();
+	try {
+		expect(existsSync(cwd)).toBe(true);
+		expect(existsSync(join(dir, "remote-session"))).toBe(false);
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("remote driver passes session paths to omp as-is; local driver resolves them (r61 F7)", async () => {
+	const dir = tempDir("jabbu-ssh-remote-path-");
+	const peer = new FakeOmpPeer();
+	const driver = new RpcOmpDriver({
+		ompExecutable: "omp",
+		cwd: dir,
+		sessionDir: "lanes/lane-1/session",
+		remoteHost: true,
+		spawn: peer.spawn,
+	});
+	await driver.start();
+	try {
+		await driver.openSession();
+		expect(peer.commands.find((c) => c.type === "open_session")?.sessionDir).toBe("lanes/lane-1/session");
+		await driver.switchSession("other/session");
+		expect(peer.commands.find((c) => c.type === "switch_session")?.sessionPath).toBe("other/session");
+	} finally {
+		await driver.stop();
+	}
+
+	// A local driver still resolves a relative session dir (against the process cwd, as before).
+	const localPeer = new FakeOmpPeer();
+	const local = new RpcOmpDriver({
+		ompExecutable: fakeOmpExecutable(dir),
+		cwd: dir,
+		sessionDir: "s",
+		spawn: localPeer.spawn,
+	});
+	await local.start();
+	try {
+		await local.openSession();
+		expect(localPeer.commands.find((c) => c.type === "open_session")?.sessionDir).toBe(resolve("s"));
+	} finally {
+		await local.stop();
+	}
+});
+
+test("driver stop() awaits the spawn cleanup (r61 F3)", async () => {
+	const dir = tempDir("jabbu-ssh-cleanup-");
+	const peer = new FakeOmpPeer();
+	const cleaned: string[] = [];
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const spawn = (argv: string[], options: RpcSpawnOptions): RpcChild => {
+		const child = peer.spawn(argv, options);
+		return {
+			...child,
+			cleanup: async () => {
+				cleaned.push("cleanup");
+				await gate;
+			},
+		};
+	};
+	const driver = new RpcOmpDriver({
+		ompExecutable: fakeOmpExecutable(dir),
+		cwd: dir,
+		sessionDir: join(dir, "s"),
+		spawn,
+	});
+	await driver.start();
+	let stopped = false;
+	const stopping = driver.stop().then(() => {
+		stopped = true;
+	});
+	for (let i = 0; i < 20; i++) await Promise.resolve();
+	expect(stopped).toBe(false);
+	expect(cleaned).toEqual(["cleanup"]);
+	release();
+	await stopping;
+	expect(stopped).toBe(true);
+});
+
+test("driver stop() logs a throwing spawn cleanup as a warning and still stops (r61 F3)", async () => {
+	const dir = tempDir("jabbu-ssh-cleanup-throw-");
+	const peer = new FakeOmpPeer();
+	const lines: string[] = [];
+	const clock = { now: () => 1_000_000 };
+	const log = createLogger({
+		sink: (line) => lines.push(line),
+		clock,
+		redact,
+	});
+	const spawn = (argv: string[], options: RpcSpawnOptions): RpcChild => {
+		const child = peer.spawn(argv, options);
+		return {
+			...child,
+			cleanup: async () => {
+				throw new Error("unit stop boom");
+			},
+		};
+	};
+	const driver = new RpcOmpDriver({
+		ompExecutable: fakeOmpExecutable(dir),
+		cwd: dir,
+		sessionDir: join(dir, "s"),
+		spawn,
+		log,
+	});
+	await driver.start();
+	await driver.stop();
+	expect(lines.some((line) => line.includes("event=ssh_rpc_unit_stop_failed"))).toBe(true);
+});
+
+test("default unit stop runs systemctl over ssh (r61 F3)", () => {
+	const argv = sshStopUnitArgv("worker@node2", "jabbu-lane-lane-1");
+	expect(argv[0]).toBe("ssh");
+	expect(argv).toContain("--");
+	expect(argv.slice(-2)).toEqual(["worker@node2", "systemctl --user stop 'jabbu-lane-lane-1'"]);
 });
