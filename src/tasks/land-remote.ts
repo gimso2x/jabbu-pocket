@@ -9,7 +9,7 @@ import type { GitRunner } from "../lanes/verify";
 import { redactThenClip } from "../redact";
 import { branchProblem } from "./branch";
 import { resolveTaskHost, type TaskHostOps } from "./host";
-import { removeRemoteWorktree, syncRemoteBase, WORKTREE_DIR_GONE } from "./host-sync";
+import { removeRemoteWorktree, syncRemoteBase } from "./host-sync";
 import { baseBranchOf, isAncestor, rejudge, type TaskLandDeps } from "./land";
 import type { TaskRow } from "./ledger";
 import { taskHostOf } from "./records";
@@ -158,6 +158,11 @@ export async function prepareRemote(
 	return judged === undefined ? { sha, baseBranch, repo: mode.localRepo } : { stop: judged };
 }
 
+/** A HEAD read failure the removal below already handles: the host is down (it reports the host as unreachable) or
+ * the worktree is already gone (it tolerates that and still runs branch -D and the base sync). Classified on the
+ * unclipped message: the note clips to 200 chars, which can cut the evidence for long tmp paths. */
+const HEAD_FAILURE_PASSES_THROUGH = /host unreachable|cannot change to|is not a working tree/i;
+
 /**
  * `PrLandDeps.worktree` of a task on a host: `drift` reads the host worktree's HEAD again, `cleanUp` is 6.4 in its
  * order — the temporary ref, the host's worktree and branch, the host's base branch — and returns what was not done.
@@ -175,11 +180,12 @@ export function remoteWorktree(
 	mode: RemoteLandMode,
 	at: { sha: string; baseBranch: string; slug?: string | undefined; beforeCleanup?: PrLandDeps["beforeCleanup"] },
 ): NonNullable<PrLandDeps["worktree"]> {
-	const readHead = async (): Promise<{ sha: string; clean: boolean } | { failed: string }> => {
+	const readHead = async (): Promise<{ sha: string; clean: boolean } | { failed: string; passThrough: boolean }> => {
 		try {
 			return await hostOpsOf(env.config, row.host, env.run).headOf(row.worktree);
 		} catch (error) {
-			return { failed: redactThenClip(error instanceof Error ? error.message : String(error), 200) };
+			const message = error instanceof Error ? error.message : String(error);
+			return { failed: redactThenClip(message, 200), passThrough: HEAD_FAILURE_PASSES_THROUGH.test(message) };
 		}
 	};
 	const drift = async () => {
@@ -201,7 +207,7 @@ export function remoteWorktree(
 			const head = await readHead();
 			if ("failed" in head) {
 				await env.git(["-C", mode.localRepo, "update-ref", "-d", tempRefOf(row.taskId)]).catch(() => undefined);
-				if (!/host unreachable/.test(head.failed) && !WORKTREE_DIR_GONE.test(head.failed))
+				if (!head.passThrough)
 					return `원격 worktree HEAD를 읽지 못했습니다: ${head.failed} — 원격 worktree를 지우지 않았습니다: ${row.worktree}. 확인 뒤 손으로 지우세요`;
 			} else if (!head.clean || head.sha !== at.sha) {
 				// The temporary ref is the bot's own clone, not host state: dropping it best-effort keeps it from

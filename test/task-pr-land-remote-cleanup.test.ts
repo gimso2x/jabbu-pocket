@@ -80,9 +80,12 @@ function fakeHost(host: { headSha: string; status: string; failHead?: boolean; b
 		if (line.includes("worktree list")) return ok();
 		// `syncRemoteBase` reads the base branch after the removal: no such ref on the stub host.
 		if (line.includes("rev-parse") && line.includes("refs/heads/main")) return { ...ok(), code: 1 };
-		// A worktree already gone: its HEAD cannot be read (`git -C` cannot change into the missing dir).
-		if (host.failHead === true && line.includes("rev-parse") && line.includes("HEAD"))
-			return { ...ok(`fatal: cannot change to '${WORKTREE}': No such file or directory\n`), code: 1 };
+		// A worktree already gone: its HEAD cannot be read (`git -C` cannot change into the missing dir). The
+		// path comes from the command, so a long tmp path clips the failure the same way production does.
+		if (host.failHead === true && line.includes("rev-parse") && line.includes("HEAD")) {
+			const wt = /-C (\S+) rev-parse/.exec(line)?.[1] ?? WORKTREE;
+			return { ...ok(`fatal: cannot change to '${wt}': No such file or directory\n`), code: 1 };
+		}
 		// A worktree that stands but whose HEAD cannot be read (a corrupt ref): neither down nor gone.
 		if (host.badHead === true && line.includes("rev-parse") && line.includes("HEAD"))
 			return { ...ok("fatal: bad object HEAD\n"), code: 1 };
@@ -180,6 +183,18 @@ describe("r46 F1: remoteWorktree.cleanUp re-checks drift", () => {
 		expect(await wt.cleanUp()).toBeUndefined();
 		expect(removals).toHaveLength(2);
 		expect(removals[1]).toContain("branch -D");
+		// A long tmp path clips the HEAD failure in the note to 200 chars (the trailing "No such file or
+		// directory" is cut), but the pass-through is classified on the unclipped message, like the recovery
+		// fixture's paths.
+		const longWorktree = `/tmp/${"a".repeat(150)}/wt`;
+		const wt2 = remoteWorktree(e, { ...row(), worktree: longWorktree }, mode(), {
+			sha: SHA,
+			baseBranch: "main",
+			slug: "o/r",
+		});
+		expect(await wt2.cleanUp()).toBeUndefined();
+		expect(removals).toHaveLength(4);
+		expect(removals[3]).toContain("branch -D");
 	});
 
 	test("a worktree whose HEAD cannot be read is left alone, like the local twin (r67 F2)", async () => {
