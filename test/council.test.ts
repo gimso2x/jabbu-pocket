@@ -399,3 +399,21 @@ describe("oneLine surrogate safety", () => {
 		expect(out.endsWith("…")).toBe(true);
 	});
 });
+
+describe("default synth model after a fallback", () => {
+	test("a replaced models[0] is not asked to synthesize", async () => {
+		const stages: string[] = [];
+		const call: CouncilCall = async (input) => {
+			stages.push(`${input.stage}:${input.model}`);
+			if (input.model === "a/x") return { ok: false, output: "", failure: "down" };
+			return { ok: true, output: `ans ${input.model}` };
+		};
+		const out = await runCouncil({
+			config: { models: ["a/x", "b/y"], fallbacks: { "a/x": "z/w" } },
+			question: "Q?",
+			call,
+		});
+		expect(out.ok).toBe(true);
+		expect(stages.filter((s) => s.startsWith("synth:"))).toEqual(["synth:z/w"]);
+	});
+});
