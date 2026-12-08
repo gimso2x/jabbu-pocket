@@ -57,21 +57,73 @@ export function oversizedFrameError(bytes: number): string {
 	return `디스코드 게이트웨이 프레임이 1 MiB를 넘겨 연결을 끊습니다: ${bytes}B`;
 }
 
-/** The `s` of a frame too big to parse, read from its head only: Discord puts `op`/`s`/`t` before the payload, so the
- * sequence sits in the first bytes. Only the head before the `d` payload is scanned, so an `s` inside the payload
- * never counts; a missing or null `s`, or an older one, keeps the current sequence. A resume then starts past the
- * discarded frame instead of replaying it. */
+/** The `s` of a frame too big to parse, read from its top-level keys: Discord sends `op, d, s, t`, so the
+ * sequence sits after the payload, not before it. The text is walked once with depth tracking, so an `s` inside
+ * the payload never counts; a missing or null `s`, or an older one, keeps the current sequence. A resume then
+ * starts past the discarded frame instead of replaying it. */
 export function skippedFrameSeq(data: unknown, current: number | undefined): number | undefined {
-	let head: string | undefined;
-	if (typeof data === "string") head = data.slice(0, 512);
-	else if (data instanceof ArrayBuffer) head = new TextDecoder().decode(data.slice(0, 512));
+	let text: string | undefined;
+	if (typeof data === "string") text = data;
+	else if (data instanceof ArrayBuffer) text = new TextDecoder().decode(data);
 	else if (ArrayBuffer.isView(data))
-		head = new TextDecoder().decode(new Uint8Array(data.buffer, data.byteOffset, Math.min(512, data.byteLength)));
-	if (head === undefined) return current;
-	const payloadAt = head.search(/"d"\s*:/);
-	const match = /"s"\s*:\s*(\d+)/.exec(payloadAt === -1 ? head : head.slice(0, payloadAt));
-	const seq = match === null ? undefined : Number(match[1]);
+		text = new TextDecoder().decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+	if (text === undefined) return current;
+	const seq = topLevelSeq(text);
 	return seq !== undefined && (current === undefined || seq > current) ? seq : current;
+}
+
+/** The index of the closing quote of the string starting at `start`, or -1 when it never closes. A backslash
+ * always escapes the next character, so the scan stays inside the string. */
+function stringEnd(text: string, start: number): number {
+	let i = start + 1;
+	while (i < text.length) {
+		const ch = text.charAt(i);
+		if (ch === "\\") i += 2;
+		else if (ch === '"') return i;
+		else i++;
+	}
+	return -1;
+}
+
+/** The top-level `s` of a JSON object text, or undefined when it is missing, null, or not a number. Strings are
+ * skipped whole and brackets tracked, so a key nested inside the `d` payload — or a string value that merely
+ * looks like an `s` key — never counts; only a depth-1 `"s"` followed by `:` is read. */
+function topLevelSeq(text: string): number | undefined {
+	let depth = 0;
+	let i = 0;
+	while (i < text.length) {
+		const ch = text.charAt(i);
+		if (ch === '"') {
+			const end = stringEnd(text, i);
+			if (end === -1) return undefined;
+			if (depth === 1 && text.slice(i, end + 1) === '"s"') {
+				let j = end + 1;
+				while (j < text.length && isJsonSpace(text.charAt(j))) j++;
+				if (text.charAt(j) === ":") {
+					j++;
+					while (j < text.length && isJsonSpace(text.charAt(j))) j++;
+					let k = j;
+					while (k < text.length && text.charAt(k) >= "0" && text.charAt(k) <= "9") k++;
+					if (k === j) return undefined;
+					return Number(text.slice(j, k));
+				}
+			}
+			i = end + 1;
+			continue;
+		}
+		if (ch === "{" || ch === "[") depth++;
+		else if (ch === "}" || ch === "]") {
+			depth--;
+			if (depth === 0) return undefined;
+		}
+		i++;
+	}
+	return undefined;
+}
+
+/** JSON whitespace: space, tab, newline, carriage return. */
+function isJsonSpace(ch: string): boolean {
+	return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
 }
 
 /** The one refusal line every out-of-allowlist resume URL gets, so the log can grep it. */
@@ -95,6 +147,10 @@ function parseGatewayUrl(value: string | undefined): GatewayUrl | undefined {
 	if (value === undefined) return undefined;
 	try {
 		const parsed = new URL(value);
+		// A query or fragment can carry credentials outside userinfo (the allowlist's "credentials refuse at
+		// once" rule), so any of them refuses the URL outright. The stored URLs never carry either: the
+		// version/encoding query is added at connect time only (`withQuery` in `gateway.ts`).
+		if (parsed.search !== "" || parsed.hash !== "") return undefined;
 		// `hostname` lower cases the host and brackets IPv6; the brackets come off before the loopback test.
 		const host = parsed.hostname.replace(/^\[/, "").replace(/\]$/, "");
 		return {
@@ -109,9 +165,10 @@ function parseGatewayUrl(value: string | undefined): GatewayUrl | undefined {
 	}
 }
 
-/** A resume URL is followed only when it belongs with the base lookup: credentials refuse at once, a loopback
- * base (tests, tunnels) may resume on a loopback ws/wss address only, and the production base only on wss with
- * the discord.gg host family. Anything else — or an unreadable base or resume — refuses with one fixed line. */
+/** A resume URL is followed only when it belongs with the base lookup: credentials refuse at once (userinfo,
+ * query or fragment — the stored URLs never carry a query or fragment), a loopback base (tests, tunnels) may
+ * resume on a loopback ws/wss address only, and the production base only on wss with the discord.gg host
+ * family. Anything else — or an unreadable base or resume — refuses with one fixed line. */
 export function resumeGatewayError(url: string | undefined, baseUrl: string | undefined): string | undefined {
 	const base = parseGatewayUrl(baseUrl);
 	const resume = parseGatewayUrl(url);

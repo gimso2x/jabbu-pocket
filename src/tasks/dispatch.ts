@@ -17,7 +17,7 @@ import { startCapacity } from "../turn/start-capacity";
 import { agyOccupant, startAgyChecked } from "./agy-start";
 import { type BaseInfo, resolveTaskBase } from "./base-ref";
 import { summarizeJudgement } from "./checker";
-import { herdrOptionsFor, sshPromptTooLong, startHerdrAgent } from "./dispatch-herdr";
+import { cardLink, herdrOptionsFor, sshPromptTooLong, startHerdrAgent } from "./dispatch-herdr";
 import {
 	acceptanceItems,
 	docsDirOf,
@@ -35,7 +35,7 @@ import type { TaskLedger, TaskRow } from "./ledger";
 import { buildAcceptedCard, postToThread, setStatusReaction, type TaskChatLog } from "./notify";
 import { buildTaskPrompt, resumeCheckLines } from "./prompt";
 import { promptClockOf } from "./prompt-clock";
-import { notePrompt, taskSoulOf } from "./prompt-notes";
+import { noteInstruction, resumeNoteText, taskSoulOf } from "./prompt-notes";
 import { readResumeCheck, recordsRootFor, rollbackRecords, settled } from "./records";
 import { promptDocsOf, writeTaskDocs } from "./records-docs";
 import { restatedHash } from "./resume-check";
@@ -134,11 +134,12 @@ function runtimeOf(deps: TaskDispatchDeps, row: TaskRow): TaskRuntime {
 	});
 }
 
-/** Starts the task's worker in its worktree with `prompt` (a herdr start keeps its prompt itself; a headless one here). */
+/** Starts the task's worker in its worktree with `prompt`; records the dashboard prompt from `noteText` (the session's instruction itself). */
 async function startAgent(
 	deps: TaskDispatchDeps,
 	row: TaskRow,
 	prompt: string,
+	noteText?: string,
 	closeOnPromptFailure = false,
 ): Promise<TaskStartResult> {
 	// A hosted [TASK] start gets the same preflight as a free-form remote start: a deleted worktree or a missing
@@ -160,19 +161,13 @@ async function startAgent(
 		if (!checked.ok) return { ok: false, error: checked.error };
 	}
 	const started = await runtimeOf(deps, row).start(row, prompt, closeOnPromptFailure);
-	if (started.ok && row.runtime !== "herdr")
-		notePrompt(deps, { host: row.host, agent: row.agent, kind: "start", text: prompt, originKey: deps.originKey });
+	if (started.ok) noteInstruction(deps, row, "start", noteText, prompt);
 	return started;
 }
 
 /** Re-exported for the dispatch callers (`tool.ts`, `remote-dispatch.ts`): the lookup lives in `./agy-start` now,
  * next to the start guard, so this file does not import a cycle back from it. */
 export { agyOccupant };
-
-/** The board card of a just-started agent; `undefined` when no board is configured. */
-async function cardLink(deps: TaskDispatchDeps, row: TaskRow, paneId: string): Promise<string | undefined> {
-	return deps.boardLink === undefined || row.runtime !== "herdr" ? undefined : deps.boardLink(row.host, paneId);
-}
 
 interface TaskStartInput {
 	spec: NewTaskSpec;
@@ -293,7 +288,7 @@ export async function startTask(deps: TaskDispatchDeps, input: TaskStartInput): 
 			roleSoul: taskSoulOf(deps),
 			...promptClockOf(deps),
 		});
-		started = await startAgyChecked(deps.ledger, row, () => startAgent(deps, row, prompt, true));
+		started = await startAgyChecked(deps.ledger, row, () => startAgent(deps, row, prompt, input.task, true));
 		if (!started.ok && started.unconfirmed !== true) return await fail(started.error);
 	} catch (error) {
 		return await fail(error instanceof Error ? error.message : String(error));
@@ -354,6 +349,7 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 	const alive = await runtime.exists(row);
 	if (!alive.ok) return `재개 실패: ${alive.error}`;
 	const switchTo = input.switchTo;
+	const resumeNote = resumeNoteText(input.task, restated);
 	const promptFor = (handoff?: string): string =>
 		buildTaskPrompt({
 			mode: "resume",
@@ -373,7 +369,7 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 	let suffix = "";
 	try {
 		if (switchTo !== undefined && (switchTo.model !== row.workerModel || switchTo.tier !== row.tier)) {
-			const outcome = await resumeOnOtherWorker(deps, { row, ops, runtime, alive: alive.exists, switchTo, promptFor });
+			const outcome = await resumeOnOtherWorker(deps, { row, ops, runtime, alive, switchTo, promptFor }, resumeNote);
 			if (typeof outcome === "string") return fail(outcome);
 			({ how, link, switched, suffix } = outcome);
 		} else if (alive.exists) {
@@ -386,7 +382,7 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 			const sent = await runtime.prompt(row, prompt);
 			// Unconfirmed: herdr took the text but saw no start; the resume goes on (the sweep watches what follows).
 			if (!sent.ok && sent.unconfirmed !== true) return fail(`재개 실패: ${sent.error ?? "unknown"}`);
-			notePrompt(deps, { host: row.host, agent: row.agent, kind: "followup", text: prompt, originKey: deps.originKey });
+			noteInstruction(deps, row, "followup", resumeNote, prompt);
 			how = `살아 있는 에이전트에 재개 프롬프트를 보냈습니다${sent.ok ? "" : "(시작 확인 안 됨)"}`;
 		} else {
 			// A dead agy worker comes back as agy or not at all: one task never mixes worker kinds.
@@ -398,7 +394,7 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 			const present = await ops.pathExists(row.worktree);
 			if (!present.ok) return fail(`재개 실패: ${present.error}`);
 			if (!present.value) return fail(`재개 실패: 워크트리가 없습니다: ${row.worktree}`);
-			const started = await startAgyChecked(deps.ledger, row, () => startAgent(deps, row, promptFor()));
+			const started = await startAgyChecked(deps.ledger, row, () => startAgent(deps, row, promptFor(), resumeNote));
 			if (!started.ok && started.unconfirmed !== true) return fail(`재개 실패: ${started.error}`);
 			how = `같은 워크트리에서 새 에이전트를 시작했습니다${!started.ok ? "(시작 확인 안 됨)" : ""}`;
 			link = await cardLink(deps, row, started.ok ? started.paneId : "");
@@ -440,12 +436,13 @@ async function resumeOnOtherWorker(
 		row: TaskRow;
 		ops: TaskHostOps & TaskResumeOps;
 		runtime: TaskRuntime;
-		alive: boolean;
+		alive: { ok: true; exists: boolean };
 		switchTo: WorkerTier;
 		promptFor(handoff: string): string;
 	},
+	note: string | undefined,
 ): Promise<string | { how: string; link: string | undefined; switched: string; suffix: string }> {
-	const { row, ops, runtime, switchTo } = input;
+	const { row, ops, runtime, switchTo, alive } = input;
 	const busy = agyModelOf(switchTo.model) === undefined ? undefined : agyOccupant(deps.ledger, row.taskId);
 	if (busy !== undefined) return `재개 안 함: agy 워커는 동시 1개만 — ${busy}가 점유 중입니다(working·blocked).`;
 	const present = await ops.pathExists(row.worktree);
@@ -453,7 +450,7 @@ async function resumeOnOtherWorker(
 	if (!present.value) return `재개 실패: 워크트리가 없습니다: ${row.worktree}`;
 	const docsDir = docsDirOf(row);
 	const progress = await settled(() => ops.readFile(`${docsDir}/PROGRESS.md`));
-	const screen = input.alive ? await runtime.read(row) : undefined;
+	const screen = alive.exists ? await runtime.read(row) : undefined;
 	const from = `${row.tier ?? "?"}(${row.workerModel ?? "기본 모델"})`;
 	const to = `${switchTo.tier}(${switchTo.model ?? "기본 모델"})`;
 	const brief = buildHandoffBrief({
@@ -464,7 +461,7 @@ async function resumeOnOtherWorker(
 		screen: screen?.ok === true ? screen.output : undefined,
 	});
 	const gate = deps.gateBrief === undefined ? undefined : await deps.gateBrief(brief);
-	if (input.alive) {
+	if (alive.exists) {
 		const closed = await runtime.close(row);
 		if (!closed.ok) return `재개 실패: 이전 워커를 닫지 못했습니다: ${closed.error}`;
 	}
@@ -472,7 +469,7 @@ async function resumeOnOtherWorker(
 	const worker = { tier: switchTo.tier, tierReason: switchTo.tierReason, tierConfidence: null };
 	deps.ledger.setWorker(row.taskId, { ...worker, model: switchTo.model });
 	const next: TaskRow = { ...row, ...worker, workerModel: switchTo.model };
-	const started = await startAgyChecked(deps.ledger, next, () => startAgent(deps, next, input.promptFor(brief)));
+	const started = await startAgyChecked(deps.ledger, next, () => startAgent(deps, next, input.promptFor(brief), note));
 	if (!started.ok && started.unconfirmed !== true) {
 		deps.ledger.setWorker(row.taskId, { tier, tierReason, model, tierConfidence });
 		deps.log.warn("task_resume_model_switch_failed", { task: row.taskId, from, to, error: started.error });

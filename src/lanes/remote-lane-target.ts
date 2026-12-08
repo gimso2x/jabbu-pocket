@@ -1,6 +1,6 @@
 // 원격 작업 레인(2단계)의 전송 목적지: 레인 meta의 host·원격 필드와 `dispatchHosts` 설정을 `ssh-rpc-spawn` 입력으로
 // 엮는다. bot-driver의 `remoteLaneTargetFor` seam과 run.ts의 배선이 쓴다(1단계 시작 거부 경계는 그대로 둔다).
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import type { ProcessRunner } from "../dispatch/omp";
 import { readRemoteNewestSessionFile, readRemoteToolCallResult } from "../dispatch/omp-remote-read";
@@ -26,10 +26,18 @@ export interface RemoteLaneTarget {
 	systemd?: { unit: string; memoryHigh?: string; memoryMax?: string };
 }
 
+/** The remote session dir for an origin epoch: lane meta records `e1` at start, and `/new` bumps the ledger epoch, so
+ * the driver follows the epoch instead of writing every epoch's session into `e1`. A dir whose last component is
+ * not an `e<N>` epoch is left alone — it was not made by the lane plan. */
+export function remoteSessionDirForEpoch(dir: string, epoch: number): string {
+	return /^e\d+$/.test(basename(dir)) ? join(dirname(dir), `e${epoch}`) : dir;
+}
+
 /** 레인 하나의 원격 목적지. host·원격 세션 디렉터리가 없거나 설정에 없는 호스트면 `undefined`(로컬 레인). */
 export function laneRemoteTargetOf(
 	lane: LaneRow | undefined,
 	hosts: Record<string, DispatchHostConfig> | undefined,
+	epoch?: number,
 ): RemoteLaneTarget | undefined {
 	const meta = lane?.meta;
 	const host = meta?.host;
@@ -51,7 +59,8 @@ export function laneRemoteTargetOf(
 		sshTarget: entry.ssh,
 		// The lane's cwd is already the remote path (a lane in a repository sub directory included).
 		remoteCwd: lane?.cwd ?? meta.remoteWorktree ?? entry.workDir ?? "~",
-		remoteSessionDir: meta.remoteSessionDir,
+		remoteSessionDir:
+			epoch === undefined ? meta.remoteSessionDir : remoteSessionDirForEpoch(meta.remoteSessionDir, epoch),
 		...(entry.laneSessionRoot === undefined ? {} : { overlayDir: join(entry.laneSessionRoot, "overlays") }),
 		...(entry.ompBin === undefined ? {} : { ompBin: entry.ompBin }),
 		...(entry.ompProfile === undefined ? {} : { ompProfile: entry.ompProfile }),
@@ -64,10 +73,16 @@ export function laneRemoteTargetOf(
  * 데몬 reload가 `config`를 통째로 바꿔도(`dispatchHosts` 포함) 기동 때 값에 묶이지 않고 새 호스트 설정을 따른다.
  */
 export function makeRemoteLaneTargetFor(
-	getStore: () => { getLaneByOrigin(origin: string): LaneRow | undefined },
+	getStore: () => {
+		getLaneByOrigin(origin: string): LaneRow | undefined;
+		getOrigin(originKey: string): { epoch: number } | undefined;
+	},
 	getHosts: () => Record<string, DispatchHostConfig> | undefined,
 ): (origin: string) => RemoteLaneTarget | undefined {
-	return (origin) => laneRemoteTargetOf(getStore().getLaneByOrigin(origin), getHosts());
+	return (origin) => {
+		const store = getStore();
+		return laneRemoteTargetOf(store.getLaneByOrigin(origin), getHosts(), store.getOrigin(origin)?.epoch);
+	};
 }
 
 /** The seams a remote tool-call reader needs: the live `dispatchHosts` and the ssh runner. */

@@ -338,7 +338,7 @@ describe("remote lane 4단계 E2E", () => {
 				return { ...okProc("OMP /bin/omp\nVER omp/3\nSDRUN ok\nCWD /srv/work\nPROFILE skip\n"), timedOut: false };
 			return {
 				...okProc(
-					"MEM MemTotal: 1000000\nMEM MemAvailable: 500000\nLOAD 0.1\nCPUS 2\nDISK 1000 2000\nWORKERS 1\nSESSIONS 5\n",
+					"MEM MemTotal: 1000000\nMEM MemAvailable: 500000\nLOAD 0.1\nCPUS 2\nDISK 1000 2000\nWORKERS 2\nSESSIONS 5\n",
 				),
 				timedOut: false,
 			};
@@ -353,7 +353,8 @@ describe("remote lane 4단계 E2E", () => {
 		expect(section.ok).toBe(true);
 		const nodes = section.ok ? section.nodes : [];
 		const by = Object.fromEntries(nodes.map((n) => [n.host, n]));
-		// 로컬 노드: 로컬 TASK 1 + 로컬 레인 1. node2: probe WORKERS 1 + 원격 레인 1(로컬과 중복 없음).
+		// 로컬 노드: 로컬 TASK 1 + 로컬 레인 1. node2: probe WORKERS 2 — TASK 1 + 원격 레인 1(프로브가 레인 단위까지
+		// 세므로 대시보드는 원장 레인 수를 더하지 않는다 — 더하면 한 레인이 두 번 세진다).
 		expect(by.local?.activeWorkers).toBe(2);
 		expect(by.node2?.activeWorkers).toBe(2);
 		expect(by.node2?.ompSessions).toBe(5);
@@ -363,13 +364,16 @@ describe("remote lane 4단계 E2E", () => {
 		expect(lanesByName["remote-lane"]?.host).toBe("node2");
 		expect(lanesByName["own-lane"]?.host).toBeUndefined();
 
-		// trace는 meta.host를 읽고(문자열만), 숫자 host 행은 리스트에서 제외된다.
+		// trace는 meta.host를 읽고(문자열만), 숫자 host 행도 리스트에 남고 host만 비워진다(r66 F4).
 		const trace = readTraceLanes(db, 0, NOW + 1);
 		const remoteLane = trace.lanes.find((lane) => lane.name === "remote-lane");
 		const ownLane = trace.lanes.find((lane) => lane.name === "own-lane");
+		const corruptLane = trace.lanes.find((lane) => lane.name === "corrupt-lane");
 		expect(laneTraceInfo(remoteLane?.meta ?? { startedAt: 0, lastProgressAt: 0, steerSeq: 0 }).host).toBe("node2");
 		expect(laneTraceInfo(ownLane?.meta ?? { startedAt: 0, lastProgressAt: 0, steerSeq: 0 }).host).toBeUndefined();
-		expect(trace.skipped).toBe(1);
+		expect(corruptLane).toBeDefined();
+		expect(laneTraceInfo(corruptLane?.meta ?? { startedAt: 0, lastProgressAt: 0, steerSeq: 0 }).host).toBeUndefined();
+		expect(trace.skipped).toBe(0);
 		db.close();
 	});
 

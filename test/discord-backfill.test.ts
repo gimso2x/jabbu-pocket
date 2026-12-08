@@ -113,9 +113,15 @@ afterEach(() => {
 describe("discordSentAt", () => {
 	test("<channel>:<snowflake> is the snowflake time; every other row id is unknown", () => {
 		expect(discordSentAt(`${DM}:100000000000000001`)).toBe(snowflakeTime("100000000000000001"));
-		for (const id of [`${DM}:100000000000000001#handoff`, "17", "lane:L-20261208-06", "task:T1", `${DM}:abc`]) {
+		for (const id of ["17", "lane:L-20261208-06", "task:T1", `${DM}:abc`]) {
 			expect(discordSentAt(id)).toBeUndefined();
 		}
+	});
+
+	test("r66 F2: a #handoff row reads by its source message's snowflake time", () => {
+		// The thread is opened on that message, so its time is the handoff's time: a handoff handed off after
+		// the stop survives `!stop` like any other post-stop steer.
+		expect(discordSentAt(`${DM}:100000000000000001#handoff`)).toBe(snowflakeTime("100000000000000001"));
 	});
 
 	test("r62 F5: an edited row reads by its edit time, not the original snowflake time", () => {
@@ -163,7 +169,7 @@ describe("recover()", () => {
 		expect(store.getCursor(`dc:${DM}`)).toBe("100000000000000002");
 	});
 
-	test("pages of 100 follow `after`; a pass stops at maxPages and the next pass goes on from its watermark", async () => {
+	test("a pass that stops at maxPages schedules its own follow-up: one recover() reads all 250 (r66 F2)", async () => {
 		store.ensureOrigin(`discord/dm/${DM}`, join(home.dir, "s1"));
 		store.setCursor(`dc:${DM}`, WATERMARK);
 		const ids = Array.from({ length: 250 }, (_, i) => String(100_000_000_000_000_000n + BigInt(i + 1)));
@@ -176,13 +182,30 @@ describe("recover()", () => {
 		expect(calls("listMessages").map((c) => [c.after, c.limit])).toEqual([
 			[WATERMARK, 100],
 			[ids[99], 100],
+			[ids[199], 100],
 		]);
-		expect(inbound).toHaveLength(200);
-		expect(store.getCursor(`dc:${DM}`)).toBe(ids[199]);
-		await recover(adapter);
-		expect(calls("listMessages").map((c) => c.after)).toEqual([WATERMARK, ids[99], ids[199]]);
 		expect(inbound).toHaveLength(250);
 		expect(store.getCursor(`dc:${DM}`)).toBe(ids[249]);
+		expect(logs.some((line) => line.includes("event=backfill_page_capped") && line.includes(DM))).toBe(true);
+		await recover(adapter);
+		expect(calls("listMessages").map((c) => c.after)).toEqual([WATERMARK, ids[99], ids[199], ids[249]]);
+		expect(inbound).toHaveLength(250);
+		expect(store.getCursor(`dc:${DM}`)).toBe(ids[249]);
+	});
+
+	test("a pass ending on an exact page multiple follows up once and then stops (r66 F2)", async () => {
+		store.ensureOrigin(`discord/dm/${DM}`, join(home.dir, "s1"));
+		store.setCursor(`dc:${DM}`, WATERMARK);
+		const ids = Array.from({ length: 200 }, (_, i) => String(100_000_000_000_000_000n + BigInt(i + 1)));
+		transport.history.set(
+			DM,
+			ids.map((id) => dm(id)),
+		);
+		const adapter = await boot({ maxPages: 2 });
+		await recover(adapter);
+		expect(calls("listMessages").map((c) => c.after)).toEqual([WATERMARK, ids[99], ids[199]]);
+		expect(inbound).toHaveLength(200);
+		expect(store.getCursor(`dc:${DM}`)).toBe(ids[199]);
 	});
 
 	test("an unreadable channel (50001) is quarantined: the next pass skips it, the others go on", async () => {

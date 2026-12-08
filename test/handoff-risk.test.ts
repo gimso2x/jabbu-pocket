@@ -1063,6 +1063,26 @@ describe("shell redirection & separator boundaries (Cataly #529 parity)", () => 
 		}
 	});
 
+	test("redirection targets with a space (quoted or $'…') and the bare - target still fold", () => {
+		const cases: ReadonlyArray<readonly [string, string]> = [
+			['git 2> "my file" push --force', "git_push_force"],
+			["git 2> 'my file' push --force", "git_push_force"],
+			["git 2> $'my file' push --force", "git_push_force"],
+			["git 2> - push --force", "git_push_force"],
+			['git 2>"my file" push --force', "git_push_force"],
+		];
+		for (const [brief, rule] of cases) {
+			const scan = scanHandoffBrief(brief);
+			expect({ brief, verdict: scan.verdict, rules: rulesOf(brief) }).toEqual({
+				brief,
+				verdict: "high_risk",
+				rules: [rule],
+			});
+		}
+		// No destructive subcommand after the folded target: still clear.
+		expect(scanHandoffBrief('git 2> "my file" status').verdict).toBe("clear");
+	});
+
 	test("repeated redirection tokens in SEGMENT do not cause superlinear backtracking", () => {
 		const brief = `git reset ${">&>".repeat(3000)}`;
 		const baseline = `git echo ${">&>".repeat(3000)}`;

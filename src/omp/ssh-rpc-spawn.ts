@@ -25,8 +25,18 @@ export function remotePathArg(path: string): string {
 	return remoteShellQuote(path);
 }
 
-/** 로컬 overlay 파일의 sha256(16진). 파일을 못 읽으면 던진다(원격 동기화 불가). */
-export const overlaySha256 = (file: string): string => createHash("sha256").update(readFileSync(file)).digest("hex");
+/** 읽을 수 없는 overlay 파일의 오류: 원격 `--config`가 무의미한 로컬 경로로 조용히 떨어지지 않게 던진다. */
+const overlayUnreadable = (file: string, error: unknown): Error =>
+	new Error(`overlay_unreadable: ${file} (${(error as NodeJS.ErrnoException).code ?? String(error)})`);
+
+/** 로컬 overlay 파일의 sha256(16진). 파일을 못 읽으면 `overlay_unreadable`을 던진다(원격 동기화 불가). */
+export const overlaySha256 = (file: string): string => {
+	try {
+		return createHash("sha256").update(readFileSync(file)).digest("hex");
+	} catch (error) {
+		throw overlayUnreadable(file, error);
+	}
+};
 
 /** 원격 overlay 경로: `<overlayDir>/<sha>.yml`. 같은 내용은 같은 경로라 캐시 히트다. */
 export const remoteOverlayPath = (overlayDir: string, sha: string): string => `${overlayDir}/${sha}.yml`;
@@ -105,9 +115,9 @@ export const SSH_OPTIONS: readonly string[] = [
 	"-o",
 	"BatchMode=yes",
 	"-o",
-	"ServerAliveInterval=15",
+	"ServerAliveInterval=10",
 	"-o",
-	"ServerAliveCountMax=3",
+	"ServerAliveCountMax=2",
 	"-o",
 	"ConnectTimeout=10",
 ];
@@ -117,12 +127,12 @@ export function sshArgv(sshTarget: string, remoteCommand: string): string[] {
 	return ["ssh", ...SSH_OPTIONS, "--", sshTarget, remoteCommand];
 }
 
-/** 기본 overlay 업로드: 로컬 파일을 읽어 base64로. 파일이 없으면 `undefined`(치환 생략). */
-export function readOverlayUpload(localFile: string, remotePath: string): OverlayUpload | undefined {
+/** 기본 overlay 업로드: 로컬 파일을 읽어 base64로. 파일을 못 읽으면 `overlay_unreadable`을 던진다. */
+export function readOverlayUpload(localFile: string, remotePath: string): OverlayUpload {
 	try {
 		return { remotePath, base64: readFileSync(localFile).toString("base64") };
-	} catch {
-		return undefined; // catch-ok: overlay 파일을 못 읽으면 원격 치환을 생략한다(로컬 경로 유지)
+	} catch (error) {
+		throw overlayUnreadable(localFile, error);
 	}
 }
 
@@ -175,18 +185,13 @@ export function buildRemoteScript(input: SshRpcSpawnInput, argv: readonly string
 	].join(" && ");
 }
 
-/** 로컬 `--config` 값의 원격 목적지: sha256 경로(업로드 준비) 또는 로컬 값 그대로. */
+/** 로컬 `--config` 값의 원격 목적지: sha256 경로(업로드 준비). 파일을 못 읽으면 던진다; seam이 `undefined`를 돌려줄 때만 로컬 값을 그대로 둔다. */
 function configTargetPath(input: SshRpcSpawnInput, local: string, uploads: OverlayUpload[]): string {
-	let sha: string;
-	try {
-		sha = overlaySha256(local);
-	} catch {
-		return local; // catch-ok: 해시를 못 내면 원격 치환을 생략한다(로컬 경로 유지)
-	}
+	const sha = overlaySha256(local);
 	const remotePath = remoteOverlayPath(input.overlayDir ?? DEFAULT_OVERLAY_DIR, sha);
 	const upload = (input.overlayUpload ?? readOverlayUpload)(local, remotePath);
-	if (upload !== undefined) uploads.push(upload);
-	else return local;
+	if (upload === undefined) return local;
+	uploads.push(upload);
 	return remotePath;
 }
 

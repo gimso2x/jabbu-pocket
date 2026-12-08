@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { type DispatchHostConfig, type DispatchPoolConfig, trimTrailing } from "../config-dispatch-hosts";
-import { profileExportLines } from "../ops/host-health";
+import { type HostHealthCache, profileExportLines } from "../ops/host-health";
 import {
 	DEFAULT_PROBE_TIMEOUT_MS,
 	DEFAULT_PROBE_TTL_MS,
@@ -28,6 +28,7 @@ import {
 	remoteShellQuote,
 	runOmpPrint,
 } from "./omp";
+import { checkRemoteStart } from "./remote-preflight";
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -43,6 +44,8 @@ export interface SimpleOffloadContext {
 	diskHeadroom?: ((path: string) => DiskView) | undefined;
 	hostSessions?: SessionCeilingGate | undefined;
 	probeCache?: RemoteProbeCache | undefined;
+	/** Host health cache for the preflight (absent: the daemon-wide cache). */
+	healthCache?: HostHealthCache | undefined;
 	now?: (() => number) | undefined;
 	log: {
 		info(event: string, fields?: Record<string, unknown>): void;
@@ -134,7 +137,9 @@ function buildRemotePrintScript(
 		"trap 'rm -rf \"$TMPDIR\"' EXIT HUP INT TERM",
 		`RAW=${remoteShellQuote(entry.workDir ?? "~")}`,
 		`case "$RAW" in ""|"~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#~/}" ;; *) WD="$RAW" ;; esac`,
-		'[ -d "$WD" ] || WD="$HOME"',
+		// A missing workdir fails the run instead of silently substituting $HOME: the preflight in
+		// `runSimpleWithOffload` refuses it first, and this guards the dir vanishing between the check and the run.
+		'[ -d "$WD" ] || exit 1',
 		'cat > "$TMPDIR/prompt.txt"',
 		'chmod 600 "$TMPDIR/prompt.txt"',
 		`printf '%s' ${remoteShellQuote(b64(options.systemPromptAppendix))} | base64 -d > "$TMPDIR/appendix.txt" && chmod 600 "$TMPDIR/appendix.txt"`,
@@ -194,6 +199,9 @@ async function runRemoteOmpPrint(entry: DispatchHostConfig, options: OmpPrintOpt
 /**
  * Executes `mode: "simple"` (`omp -p --no-session`) on the best `ssh-omp` remote pool host when
  * `dispatchPool.simpleOffload` is enabled, falling back to local execution on SSH failures or local path references.
+ * A picked host first passes the shared remote-start preflight (`checkRemoteStart`): a missing workdir (or a
+ * missing omp/profile, or an unreachable host) refuses the offload and the run goes local instead of running in
+ * the host's `$HOME` or failing on the host.
  */
 export async function runSimpleWithOffload(
 	options: OmpPrintOptions,
@@ -202,27 +210,45 @@ export async function runSimpleWithOffload(
 	const picked = await pickSimpleHost(options, ctx);
 	if (picked !== null) {
 		ctx.log.info("dispatch_simple", { origin: ctx.originKey, host: picked.host, score: picked.score });
-		// A simple run is a real worker on the host: reserve capacity until it ends, so the next pick sees it
-		// (the probe only counts `jabbu-w-*` task units). Released before any local fallback runs.
-		const cache = ctx.probeCache ?? defaultRemoteProbeCache;
-		cache.noteSimpleStarted(picked.host);
-		let remote: OmpPrintResult;
-		try {
-			remote = await runRemoteOmpPrint(picked.entry, options);
-		} finally {
-			cache.noteSimpleEnded(picked.host);
-		}
-		// A 255 here is ssh's own failure: the wrapper remaps omp's own 255 to 254 (`buildRemotePrintScript`), so a
-		// remote omp failure never falls back to a second, local run of the same task.
-		if (!remote.timedOut && !options.signal?.aborted && (remote.code === SSH_FAILURE || remote.code === null)) {
-			ctx.log.warn("dispatch_simple_remote_fallback", {
+		const checked = await checkRemoteStart({
+			host: picked.host,
+			entry: picked.entry,
+			cwd: picked.entry.workDir ?? "~",
+			workspaceDir: ctx.workspaceDir,
+			...(options.ompProfile === undefined ? {} : { botOmpProfile: options.ompProfile }),
+			...(options.run === undefined ? {} : { run: options.run }),
+			...(ctx.now === undefined ? {} : { now: ctx.now }),
+			...(ctx.healthCache === undefined ? {} : { cache: ctx.healthCache }),
+		});
+		if (!checked.ok) {
+			ctx.log.warn("dispatch_simple_remote_refused", {
 				origin: ctx.originKey,
 				host: picked.host,
-				error: remote.failure ?? "ssh_failed",
+				error: checked.error,
 			});
 		} else {
-			ctx.log.info("dispatch_simple_done", { ok: remote.ok, code: remote.code, host: picked.host });
-			return remote;
+			// A simple run is a real worker on the host: reserve capacity until it ends, so the next pick sees it
+			// (the probe only counts `jabbu-w-*` task units). Released before any local fallback runs.
+			const cache = ctx.probeCache ?? defaultRemoteProbeCache;
+			cache.noteSimpleStarted(picked.host);
+			let remote: OmpPrintResult;
+			try {
+				remote = await runRemoteOmpPrint(picked.entry, options);
+			} finally {
+				cache.noteSimpleEnded(picked.host);
+			}
+			// A 255 here is ssh's own failure: the wrapper remaps omp's own 255 to 254 (`buildRemotePrintScript`), so a
+			// remote omp failure never falls back to a second, local run of the same task.
+			if (!remote.timedOut && !options.signal?.aborted && (remote.code === SSH_FAILURE || remote.code === null)) {
+				ctx.log.warn("dispatch_simple_remote_fallback", {
+					origin: ctx.originKey,
+					host: picked.host,
+					error: remote.failure ?? "ssh_failed",
+				});
+			} else {
+				ctx.log.info("dispatch_simple_done", { ok: remote.ok, code: remote.code, host: picked.host });
+				return remote;
+			}
 		}
 	} else {
 		ctx.log.info("dispatch_simple", { origin: ctx.originKey });

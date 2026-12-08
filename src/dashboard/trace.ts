@@ -394,7 +394,11 @@ function findWorkers(
 	for (const lane of lanes) {
 		const { meta, history } = lane;
 		if (meta.parentOrigin !== originKey) continue;
-		const closed = lane.status === "working" ? undefined : history.findLast((entry) => entry.event === "closed")?.at;
+		// Most finished lanes have no `closed` event: end the bar (and the window) at the last history event, not now.
+		const closed =
+			lane.status === "working"
+				? undefined
+				: (history.findLast((entry) => entry.event === "closed")?.at ?? history.at(-1)?.at);
 		const status = LANE_SPAN_STATUS[lane.status];
 		const laneFile = sessionOf(lane.session_dir);
 		// A lane created before the turn joins only when it worked inside the window, like a TASK prompted here.

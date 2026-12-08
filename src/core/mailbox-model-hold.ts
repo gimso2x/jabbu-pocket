@@ -23,14 +23,20 @@ function baseOf(selector: string): string {
 
 /**
  * Whether the model omp reports is the one the owner chose. Thinking levels are not compared; case is (model IDs are
- * case-sensitive); an `@vendor` route on the expected side only is ignored.
+ * case-sensitive); an `@vendor` route on one side only is ignored, and when both sides name one it must match.
  */
 export function sameModelBase(expected: string, active: string): boolean {
 	const want = baseOf(expected);
 	const got = baseOf(active);
 	if (want === got) return true;
-	const at = want.indexOf("@");
-	return at !== -1 && !got.includes("@") && want.slice(0, at) === got;
+	const wantAt = want.indexOf("@");
+	const gotAt = got.indexOf("@");
+	if (wantAt === -1 && gotAt === -1) return false;
+	const wantBase = wantAt === -1 ? want : want.slice(0, wantAt);
+	const gotBase = gotAt === -1 ? got : got.slice(0, gotAt);
+	if (wantBase !== gotBase) return false;
+	// One side names no route: the route is ignored. Both sides name one: it must match.
+	return wantAt === -1 || gotAt === -1 || want.slice(wantAt) === got.slice(gotAt);
 }
 
 function oneLine(text: string | undefined): string {

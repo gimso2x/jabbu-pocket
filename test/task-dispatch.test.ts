@@ -848,7 +848,7 @@ describe("jabbu_dispatch taskSpec: resume and read", () => {
 		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
 		const kinds = () => h.prompts.map((input) => [input.host, input.agent, input.kind, input.originKey]);
 		expect(kinds()).toEqual([[null, "t-20261026-01", "start", "discord/ch/111111111111111111/t/222222222222222222"]]);
-		expect(h.prompts[0]?.text).toContain("T-20261026-01");
+		expect(h.prompts[0]?.text).toBe("go");
 		await call(h, { taskSpec: { id: "T-20261026-01" }, task: "리뷰 반영해" });
 		h.promptStalled.value = true;
 		await call(h, { taskSpec: { id: "T-20261026-01" }, task: "또" });
@@ -861,6 +861,21 @@ describe("jabbu_dispatch taskSpec: resume and read", () => {
 			[null, "t-20261026-01", "start", "discord/ch/111111111111111111/t/222222222222222222"],
 		]);
 		expect(h.prompts[1]?.text).toEndWith("리뷰 반영해");
+	});
+
+	test("a resume records the new instruction; a bare resume records PROGRESS's restated line (r65 fresh-owner-code F1)", async () => {
+		const h = await started();
+		await call(h, { taskSpec: { id: "T-20261026-01" }, task: "리뷰 반영해" });
+		expect(h.prompts).toHaveLength(2);
+		expect(h.prompts[1]?.text).toBe("리뷰 반영해");
+		// A resume with no new instruction: the preview shows what the work is, not the built resume prompt.
+		const path = `${docsDirUnder("/r/repo-t-20261026-01", "T-20261026-01")}/PROGRESS.md`;
+		h.host.files.set(path, (h.host.files.get(path) ?? "").replace("restated:", "restated: 회전 / S2 / 테스트"));
+		h.agents.clear();
+		await call(h, { taskSpec: { id: "T-20261026-01" } });
+		expect(h.prompts).toHaveLength(3);
+		expect(h.prompts[2]).toMatchObject({ kind: "start" });
+		expect(h.prompts[2]?.text).toBe("회전 / S2 / 테스트");
 	});
 
 	test("AC-5: a remote TASK start is recorded under its host; a failed agent start records nothing", async () => {
@@ -1610,16 +1625,14 @@ describe("agy worker trial (taskSpec worker: agy, config workerAgy)", () => {
 		expect(firstPrompts(h)[0]?.startsWith("# jabbu 워커 안내")).toBe(true);
 	});
 
-	test("the recorded start prompt is the bare prompt, not floors + prompt (r63 fresh-owner-code F3)", async () => {
+	test("the recorded start prompt is the instruction itself, not the built prompt (r65 fresh-owner-code F1)", async () => {
 		const h = harness({ workerOmpArgs: ["--prewalk"] });
 		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
 		expect(h.prompts).toHaveLength(1);
 		expect(h.prompts[0]).toMatchObject({ host: null, kind: "start" });
-		// The dashboard's 마지막 지시 previews the first 120 chars: with floors + prompt recorded, every herdr
-		// start showed the same floors boilerplate instead of the actual instruction.
-		expect(h.prompts[0]?.text).not.toContain("# jabbu 워커 안내");
-		expect(h.prompts[0]?.text).toContain("너는 T-20261026-01 담당이다");
-		expect(h.prompts[0]?.text).toEndWith("go");
+		// The dashboard's 마지막 지시 previews the first 120 chars: #1451 recorded the built prompt, whose
+		// ~3.9 KB header puts the instruction last, so the preview showed boilerplate instead of it.
+		expect(h.prompts[0]?.text).toBe("go");
 		// The agent itself still gets floors + prompt.
 		expect(firstPrompts(h)[0]?.startsWith("# jabbu 워커 안내")).toBe(true);
 	});

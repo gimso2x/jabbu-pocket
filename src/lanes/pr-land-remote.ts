@@ -4,6 +4,7 @@ import type { ProcessRunner } from "../dispatch/omp";
 import { redactThenClip } from "../redact";
 import type { TaskHostOps } from "../tasks/host";
 import { resolveTaskHost } from "../tasks/host";
+import type { LaneManagerDeps } from "./manager-types";
 import type { PrTools } from "./pr";
 import { defaultPrTools } from "./pr";
 import { failureOf, type LaneLandMode, type PrLandDeps } from "./pr-land-steps";
@@ -86,6 +87,39 @@ export async function fetchLaneBranch(input: {
 	return sha;
 }
 
+/** The `fetchBranch` field a gate's deps get for a remote lane: fetching the lane branch into the local clone's
+ * temporary ref, so the review diff and the local QA copy can read the claim commit — the local clone never has it
+ * until this ran. `{}` for a local lane (or one without a recorded repo/branch: the gate's own guards answer then).
+ * The fetch rejects when the host is gone from `dispatchHosts` or the fetched tip is not the claim commit. */
+export function remoteGateFetchField(
+	deps: Pick<LaneManagerDeps, "remoteLane" | "prTools">,
+	git: GitRunner | undefined,
+	lane: LaneRow,
+): { fetchBranch?: () => Promise<void> } {
+	const { host, repo, branch, sha } = lane.meta;
+	if (host === undefined || repo === undefined || branch === undefined || sha === undefined) return {};
+	return {
+		fetchBranch: async () => {
+			const hosts = deps.remoteLane?.dispatchHosts();
+			const entry = hosts !== undefined && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
+			if (entry === undefined) throw new Error(`원격 레인의 호스트 ${host} 설정을 읽을 수 없습니다(dispatchHosts)`);
+			const fetched = await fetchLaneBranch({
+				localRepo: repo,
+				remoteRepo: lane.meta.remoteRepo ?? repo,
+				branch,
+				laneId: lane.meta.laneId ?? lane.name,
+				ssh: entry.ssh,
+				tools: deps.prTools,
+				git,
+			});
+			if (fetched !== sha)
+				throw new Error(
+					`원격 브랜치 끝(${fetched.slice(0, 12)})이 클레임 커밋(${sha.slice(0, 12)})이 아닙니다 — 레인이 다시 완료를 주장해야 합니다`,
+				);
+		},
+	};
+}
+
 /** `PrLandDeps.worktree` of a remote lane: `drift` reads the host worktree's HEAD at the claim; `cleanUp` is the
  * close's order — the recorded file evidence first (`preserve`), then the temporary ref and the host's worktree and
  * branch — and returns what was not done (the owner's next note). A worktree that can be read and drifted is left
@@ -152,9 +186,26 @@ export function remoteLaneWorktree(input: {
 	};
 }
 
+/** The remote branch tip is not the claim commit: the lane must claim completion again — a re-claim, not a
+ * landing failure, so the caller must not count it in the landing error budget. */
+export class RemoteClaimMismatchError extends Error {
+	readonly fetched: string;
+	readonly claimed: string;
+	constructor(fetched: string, claimed: string) {
+		super(
+			`원격 브랜치 끝(${fetched.slice(0, 12)})이 클레임 커밋(${claimed.slice(0, 12)})이 아닙니다 — 레인이 다시 완료를 주장해야 합니다`,
+		);
+		this.name = "RemoteClaimMismatchError";
+		this.fetched = fetched;
+		this.claimed = claimed;
+	}
+}
+
 /** The remote half of a remote lane's PR landing (`manager-pr-land`): the branch fetched into the local clone's
  * temporary ref (opening runs only — a poll reads GitHub only) and the `PrLandDeps.worktree` of the host worktree.
- * `undefined` when the lane is local. Throws when the host or its mapping is unknown — the landing reports it. */
+ * `undefined` when the lane is local. Throws when the host or its mapping is unknown, when the branch cannot be
+ * fetched (the landing never ran: the caller holds it as waiting, not a landing failure), and
+ * `RemoteClaimMismatchError` when the fetched tip is not the claim commit (the lane must claim again). */
 export async function remoteLaneLandOf(input: {
 	seams:
 		| {
@@ -187,10 +238,7 @@ export async function remoteLaneLandOf(input: {
 			tools: input.prTools,
 			git: input.git,
 		});
-		if (fetched !== input.at.sha)
-			throw new Error(
-				`원격 브랜치 끝(${fetched.slice(0, 12)})이 클레임 커밋(${input.at.sha.slice(0, 12)})이 아닙니다 — 레인이 다시 완료를 주장해야 합니다`,
-			);
+		if (fetched !== input.at.sha) throw new RemoteClaimMismatchError(fetched, input.at.sha);
 	}
 	return {
 		worktree: remoteLaneWorktree({

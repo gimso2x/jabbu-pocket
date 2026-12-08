@@ -2670,6 +2670,25 @@ test("five image notes send four image blocks and one signal line naming the cap
 	await driver.stop();
 });
 
+test("a read-failed note still gets a signal line naming the true total (r68 F2)", async () => {
+	const harness = makeHarness();
+	const { inboundRoot, note, data } = inboundPng(harness);
+	const gone = `[첨부: ${join(inboundRoot, "m1", "gone.png")} (image/png)]`;
+	const driver = harness.make({ inboundRoot });
+	await driver.start();
+	const text = `두 장 봐줘\n${gone}\n${note}`;
+	const done = nextFinal(driver);
+	await driver.prompt(text);
+	expect(await done).toMatchObject({ status: "completed" });
+	expect(sent(harness, "session/prompt").map((params) => params.prompt)).toEqual([
+		[
+			{ type: "text", text: `${text}\n[첨부 2개 중 1개만 이미지로 첨부됨 — 나머지는 경로로 직접 열어 본다]` },
+			{ type: "image", mimeType: "image/png", data },
+		],
+	]);
+	await driver.stop();
+});
+
 test("steered text's image goes with the follow-up prompt; a child without promptCapabilities.image gets none", async () => {
 	const harness = makeHarness();
 	const { inboundRoot, note, data } = inboundPng(harness);
