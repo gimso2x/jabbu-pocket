@@ -216,6 +216,56 @@ test("createSshRpcSpawn without systemd never stops a unit", async () => {
 	expect(stopped).toEqual([]);
 });
 
+test("createSshRpcSpawn kills a stuck unit stop after the timeout instead of hanging cleanup (r64 F2)", async () => {
+	const unit = laneUnitName("lane-1");
+	const recorder = spawnRecorder();
+	const killed: string[] = [];
+	const stopArgvs: string[][] = [];
+	const never = Promise.withResolvers<unknown>();
+	const spawn = createSshRpcSpawn({
+		...BASE_INPUT,
+		systemd: { unit },
+		spawnChild: recorder.spawn,
+		spawnStopUnit: (argv) => {
+			stopArgvs.push(argv);
+			return {
+				exited: never.promise,
+				kill: () => {
+					killed.push(unit);
+				},
+			};
+		},
+		stopTimeoutMs: 10,
+	});
+	const child = spawn(["/usr/local/bin/omp"]);
+	const started = Date.now();
+	await child.cleanup();
+	expect(Date.now() - started).toBeLessThan(5_000);
+	expect(stopArgvs).toEqual([sshStopUnitArgv(BASE_INPUT.sshTarget, unit)]);
+	expect(killed).toEqual([unit]);
+});
+
+test("createSshRpcSpawn leaves a fast unit stop alone (r64 F2)", async () => {
+	const unit = laneUnitName("lane-1");
+	const recorder = spawnRecorder();
+	const killed: string[] = [];
+	const spawn = createSshRpcSpawn({
+		...BASE_INPUT,
+		systemd: { unit },
+		spawnChild: recorder.spawn,
+		spawnStopUnit: () => ({
+			exited: Promise.resolve(0),
+			kill: () => {
+				killed.push(unit);
+			},
+		}),
+		stopTimeoutMs: 10,
+	});
+	const child = spawn(["/usr/local/bin/omp"]);
+	await child.cleanup();
+	expect(killed).toEqual([]);
+});
+
 const REMOTE_LANE: LaneRow = {
 	name: "lane-1",
 	title: "t",
