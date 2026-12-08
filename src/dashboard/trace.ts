@@ -13,7 +13,7 @@ import type { BoardCard } from "./board";
 import { readTailJsonlRecordsSince, readTailJsonlRecordsUntil } from "./jsonl";
 import { hasSecretsSegment, isAllowedJobCwd, type JobInfo, jobAllowedRoots, readJobFile } from "./snapshot-jobs";
 import { columnsOf, readApprovals } from "./trace-approvals";
-import { laneActiveInWindow, readTraceLanes } from "./trace-lanes";
+import { laneActiveInWindow, laneTraceInfo, readTraceLanes } from "./trace-lanes";
 import {
 	BRIEF_PREVIEW_CHARS,
 	lastUserAt,
@@ -84,6 +84,8 @@ export interface TraceWorker {
 	tierReason: string | null;
 	/** 0..1; a stored value that is not a number in that range reads null. */
 	tierConfidence: number | null;
+	/** `dispatchHosts` host of a remote lane worker; absent on a local one. */
+	host?: string;
 }
 
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "replied";
@@ -410,12 +412,7 @@ function findWorkers(
 				laneBrief === undefined
 					? undefined
 					: { text: laneBrief.text, bytes: laneBrief.bytes, preview: laneBrief.preview },
-			info: {
-				source: "lane",
-				tier: meta.tier ?? null,
-				tierReason: meta.tierReason === undefined ? null : maskText(meta.tierReason),
-				tierConfidence: readTierConfidence(meta.tierConfidence),
-			},
+			info: { source: "lane", ...laneTraceInfo(meta) },
 		});
 	}
 	return { workers, skippedLanes };

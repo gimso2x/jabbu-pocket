@@ -116,7 +116,7 @@ describe("dashboard pool health", () => {
 			}
 			return { code: 0, stdout: probe, timedOut: false };
 		};
-		const section = await readDispatchPool({ dispatchHosts: entries }, run, () => 1_000, home, 0);
+		const section = await readDispatchPool({ dispatchHosts: entries }, run, () => 1_000, home, undefined);
 		const nodes = section.ok ? section.nodes : [];
 		const by = Object.fromEntries(nodes.map((n) => [n.host, n]));
 		expect(by.up?.health).toEqual({ checkedAt: 1_000, ok: true, problems: [], ompVersion: "omp/3" });

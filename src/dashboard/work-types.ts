@@ -111,6 +111,8 @@ export interface LaneInfo {
 	landState?: string;
 	prUrl?: string;
 	repo?: string;
+	/** `dispatchHosts` host a remote lane runs on (`meta.host`); absent on a local lane. */
+	host?: string;
 }
 
 /**
