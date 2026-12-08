@@ -254,7 +254,15 @@ export class WatchSet {
 		entry.retryAt = this.#o.monoNow() + WATCH_RETRY_MS;
 		if (message !== entry.lastError) this.#o.log.warn("monitor_watch_error", { monitor: id, error: message });
 		entry.lastError = message;
-		this.#o.store.monitors.recordCheckError(id, message);
+		// The ledger write must not throw out of the error path: #fail runs inside the tracked watch start, and a
+		// rejection there is unhandled, which the daemon's fatal handler turns into a process exit (one failing
+		// watch would take the daemon down). A store fault (SQLITE_BUSY past busy_timeout, SQLITE_FULL, a closed
+		// DB) is logged and the 60 s retry above still stands.
+		try {
+			this.#o.store.monitors.recordCheckError(id, message);
+		} catch (error) {
+			this.#o.log.error("monitor_watch_store_failed", { monitor: id, ...errorFields(error) });
+		}
 	}
 
 	#start(id: string, entry: Entry, cursorAt: number): void {
