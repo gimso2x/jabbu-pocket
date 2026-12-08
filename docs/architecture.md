@@ -246,7 +246,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 ## 6. 여러 PR이 동시에 들어올 때
 
-`main`은 PR 필수·선형 이력(squash만 허용)이다. 이 줄과 아래 `strict` 줄은 저장소 밖의 GitHub 설정이라 게이트가 없다(2026-12-06에 설정을 읽어 확인했다. 설정을 바꾸면 이 절을 같이 고친다). 필수 체크(`test`·`e2e-omp-mock`, 묶음 이름 `ci-required`)는 PR 브랜치 기준으로 돌므로, 서로 모르는 두 PR이 각각 초록이어도 합친 결과는 검사되지 않았을 수 있다. 그래서:
+`main`은 PR 필수·선형 이력(squash만 허용)이다. 이 줄과 아래 `strict` 줄은 저장소 밖의 GitHub 설정이라 게이트가 없다(2026-12-06에 설정을 읽어 확인했다. 설정을 바꾸면 이 절을 같이 고친다). 필수 체크(`test`·`static`·`e2e-omp-mock`, 묶음 이름 `ci-required`)는 PR 브랜치 기준으로 돌므로, 서로 모르는 두 PR이 각각 초록이어도 합친 결과는 검사되지 않았을 수 있다. 그래서:
 
 1. **머지 직전에 최신 `main`을 브랜치에 합치고(merge, rebase·force push 아님) CI가 다시 초록일 때 머지한다.** 오래된 기준의 초록은 증거가 아니다. 여러 PR을 이어 머지할 때는 그 사이마다 `bun scripts/main-green.ts --wait`로 직전 머지의 main CI가 초록인지 보고, 빨간 main 위에는 main을 고치는 PR만 합친다.
 2. **한 PR은 한 가지 일만 한다.** 리팩터와 동작 변경, 서로 다른 결함 수정을 섞지 않는다.
@@ -379,7 +379,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 ## 12. 게이트 목록
 
-`bun run check`는 아래를 차례로 돌리고 하나라도 실패하면 멈춘다. CI(`.github/workflows/ci.yml`)의 필수 잡 `test`가 이것과 `bun run knip`, `bun scripts/check-repo-hygiene.ts`, 전체 시험, `bun scripts/tla-check.ts --strict`를 돌린다.
+`bun run check`는 아래를 차례로 돌리고 하나라도 실패하면 멈춘다. CI(`.github/workflows/ci.yml`)의 필수 잡 `static`이 이것과 `bun run knip`, `bun scripts/check-repo-hygiene.ts`, `bun scripts/tla-check.ts --strict`를 돌리고, 필수 잡 `test`가 전체 시험을 같은 시각에 따로 돌린다.
 
 | 게이트 | 막는 것 | 기준선·표지 |
 | --- | --- | --- |
