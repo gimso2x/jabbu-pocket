@@ -22,6 +22,7 @@ import { createLaneLander, type LandLane } from "../lanes/land";
 import { LaneManager } from "../lanes/manager";
 import { landModeOf, remoteLaneSeams } from "../lanes/manager-pr-land";
 import { createGateSlot } from "../lanes/qa";
+import { makeRemoteSessionTargetFor } from "../lanes/remote-lane-target";
 import { isLaneOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { watchDepsOf } from "../monitors/fs-watch";
@@ -472,6 +473,7 @@ export class Daemon {
 			log,
 			...this.#options.restart,
 		});
+		const hosts = () => this.#options.config.dispatchHosts;
 		this.#router = new OriginRouter({
 			store,
 			clock: this.#clock,
@@ -483,6 +485,7 @@ export class Daemon {
 			sessionBackupsRoot: join(config.homeDir, "session-backups"),
 			statusProvider: (originKey) => this.#statusText(originKey),
 			usageProvider: botUsageProvider(() => this.#options.config, store, sessionsRoot),
+			remoteSessionTarget: makeRemoteSessionTargetFor(() => store, hosts),
 			// Read on every turn: a reload replaces this.#options.config, a captured local config would not follow it.
 			recallEnabled: () => this.#options.config.recallEnabled !== false,
 			// Same test as the driver factory (run.ts): only an omp child gets the host tools.

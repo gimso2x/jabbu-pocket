@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import type { ConversationContext } from "../channel/port";
+import type { RemoteSessionTarget } from "../dispatch/omp-remote-read";
 import { isTaskOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
@@ -200,6 +201,8 @@ export interface MailboxDeps {
 	/** Thread readers per platform, for the context a peer request or an owner's first reply to a bot post needs; a platform without one (or no map) gets none. */
 	threadSource?: ReadonlyMap<ChatPlatform, ThreadSource>;
 	log: Logger;
+	/** Remote lane target (`sessionFile` is a host path): turn cost and the ledger sum it over ssh; absent = local. */
+	remoteSessionTarget?: (originKey: string) => RemoteSessionTarget | undefined;
 	/** Session directory for an origin epoch; epoch 1 is used when the origin is first created. */
 	sessionDirFor: (originKey: string, epoch: number) => string;
 	/** Config default model (`provider/id`); fallback when a restored session's model no longer exists. */
@@ -485,8 +488,7 @@ export interface ActiveTurn {
  * may already have created a new file in the dir.
  */
 export function sessionToResume(origin: OriginRow): string | undefined {
-	if (origin.sessionFile !== null) return origin.sessionFile;
-	return existsSync(origin.sessionDir) ? newestSessionFile(origin.sessionDir) : undefined;
+	return origin.sessionFile ?? (existsSync(origin.sessionDir) ? newestSessionFile(origin.sessionDir) : undefined);
 }
 
 /**

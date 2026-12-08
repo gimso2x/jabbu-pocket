@@ -22,6 +22,18 @@ import {
 } from "./omp";
 
 /**
+ * A remote lane's session target for the turn-cost and ledger readers: the ssh target and the host session dir the
+ * lane's session file lives in. The file itself still comes from `driver.state()`; this seam only says it is a host
+ * path, so no local reader ever opens it.
+ */
+export interface RemoteSessionTarget {
+	sshTarget: string;
+	sessionDir: string;
+	/** ssh runner (tests inject a fake); absent = the real runner. */
+	run?: ProcessRunner;
+}
+
+/**
  * {@link findToolCallResult} on a `dispatchHosts` machine: one ssh running `python3 -` with the lookup program (and
  * the path + id inside it) on stdin. Undefined when the session holds no `toolResult` with that id; throws when ssh
  * or the read fails.
