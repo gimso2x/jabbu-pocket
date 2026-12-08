@@ -654,18 +654,19 @@ export class MonitorLedger {
 				payload: input.payload,
 				...(suppressReason === undefined ? {} : { forceSkipReason: suppressReason }),
 			});
-			// An overlap skip never reached the agent: its output is not "seen" (else the next identical one is `no_change`),
-			// and its edge stays armed (else the condition's fire is lost until it flips unmet and back). The exemption
-			// keys on the overlap rule firing, not on the absence of a suppress reason: a forced skip alone still
-			// stands (the script itself decided not to wake), but an overlap skip restores the edge even when the
-			// check was also suppressed.
+			// A skipped check never reached the agent: its output is not "seen" (else the next identical one is
+			// `no_change`), and its edge stays armed (else the condition's fire is lost until it flips unmet and
+			// back). An overlap skip restores for any fire, even when the check was also suppressed (r65 F2); a forced
+			// skip alone (wake gate, no_change) restores only for `edge` — for `every` the gated check still records
+			// the met state and hash.
 			const overlapSkipped = claim.status === "skipped_overlap" && claim.overlapSkipped;
-			if (overlapSkipped && input.outcome === "met")
+			if (claim.status === "skipped_overlap" && input.outcome === "met" && (overlapSkipped || fire === "edge"))
 				this.#db
 					.query("UPDATE monitors SET last_output_hash = ?, last_script_state = ? WHERE id = ?")
 					.run(monitor.lastOutputHash, monitor.lastScriptState, monitor.id);
-			if (once && (claim.status === "admitted" || (claim.status === "skipped_overlap" && !overlapSkipped)))
-				this.setEnabled(monitor.id, false);
+			// A one-shot is spent only by a fire the agent actually saw: a skipped check — overlap or forced —
+			// leaves the monitor enabled.
+			if (once && claim.status === "admitted") this.setEnabled(monitor.id, false);
 			return claim;
 		})();
 	}
