@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import * as fc from "fast-check";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import type { DaemonStore } from "../src/daemon/daemon-store";
 import { createAfterSweep, type LogOnce } from "../src/daemon/task-host-removed";
@@ -11,6 +12,7 @@ import { TaskLedger } from "../src/tasks/ledger";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { assertAsyncProp } from "./helpers/prop";
 
 const CHANNEL = "111111111111111111";
 const THREAD = "222222222222222222";
@@ -86,5 +88,21 @@ describe("removed-host notice (r61 F4)", () => {
 		expect("review:1:1" in notices).toBe(true);
 		r.ledger.clearNotice(r.row.taskId, "host-removed:node2");
 		expect("review:1:1" in r.ledger.require(r.row.taskId).notices).toBe(true);
+	});
+
+	test("property (r61 F4): the notice count equals the number of removal episodes", async () => {
+		await assertAsyncProp(
+			fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 6 }), async (present) => {
+				const r = rig();
+				for (const isPresent of present) {
+					if (isPresent) r.dispatchHosts.node2 = {};
+					else delete r.dispatchHosts.node2;
+					await r.afterSweep();
+				}
+				const episodes = present.filter((isPresent, i) => !isPresent && (i === 0 || present[i - 1])).length;
+				expect(r.notices()).toHaveLength(episodes);
+			}),
+			25,
+		);
 	});
 });
