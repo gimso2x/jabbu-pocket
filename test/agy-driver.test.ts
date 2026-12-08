@@ -22,6 +22,7 @@ import {
 import { turnAnswerParts } from "../src/omp/answers";
 import { OmpDriverError, type OmpEvent, type OmpExitInfo, type OmpFinal } from "../src/omp/driver";
 import { redact } from "../src/redact";
+import { until } from "./helpers/process-wait";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { within } from "./helpers/within";
 
@@ -153,17 +154,6 @@ function nextEvent(driver: AgyOmpDriver, match: (event: OmpEvent) => boolean): P
 		resolve(event);
 	});
 	return promise;
-}
-
-/** A bounded hop-by-hop wait (one macrotask per hop, no fixed delay) until `ready` holds. */
-async function until(ready: () => boolean, what: string, hops = 2000): Promise<void> {
-	for (let hop = 0; hop < hops; hop += 1) {
-		if (ready()) return;
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	}
-	throw new Error(`never happened: ${what}`);
 }
 
 function alive(pid: number): boolean {
