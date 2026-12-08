@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { errorFields, errorText, oneLine } from "../channel/text";
 import { TOP_LEVEL_TS, threadRefOf, wrapQuoted } from "../core/normalize";
 import type { InboundRecord, MailboxClock } from "../core/types";
@@ -11,9 +10,10 @@ import { commandFailure } from "./command-failure";
 import { countFiresBetween, firesBetween } from "./cron";
 import { type WatchDeps, WatchSet } from "./fs-watch";
 import { type MonitorEventRow, type MonitorRow, monitorOrigin, NO_REPORT, SILENT, toMonitor } from "./ledger";
+import { buildProcedureBlocks } from "./procedure-blocks";
 import { runScript } from "./script";
 import { freshEpochIfIdle, SessionRoller } from "./session-roll";
-import { MAX_PROCEDURE_BYTES, parseAt, resolveProcedureFile, SCRIPT_TIMEOUT_MS } from "./spec";
+import { parseAt, SCRIPT_TIMEOUT_MS } from "./spec";
 
 /** A restart replays at most this many due cron slots (the newest) ... */
 export const CATCHUP_MAX_SLOTS = 24;
@@ -22,8 +22,12 @@ export const CATCHUP_MAX_AGE_MS = 24 * 60 * 60_000;
 /** Bounds the work of recording skipped slots after a very long outage. */
 const MAX_OLD_SKIPPED_RECORDED = 1000;
 const MAX_RECENT_SLOTS = 2000;
+/** Skipped slots recorded per monitor per tick: the rest carries over to the next tick (one transaction each). */
+export const MAX_SKIPPED_RECORDED_PER_TICK = 256;
 /** At most this many monitor turns run at once; further heads wait for the next tick. */
 const MAX_MONITOR_TURNS = 4;
+const MAX_MONITOR_SCRIPTS = MAX_MONITOR_TURNS, // script checks share the turn cap's count
+	MAX_MONITOR_VERBATIM = MAX_MONITOR_TURNS; // verbatim settlements share the turn cap's count
 
 export interface MonitorSchedulerDeps {
 	store: Store;
@@ -64,51 +68,6 @@ export interface TickSummary {
 /** Reason prefix of events a frozen tick records instead of firing. */
 const FROZEN_SKIP = "frozen";
 
-/**
- * The procedure files of one fire, read now: one block per file, a `읽기 실패` line for an unreadable one (the fire
- * goes on), and a truncation marker past `MAX_PROCEDURE_BYTES`; a path that left its root counts as unreadable.
- */
-export function buildProcedureBlocks(
-	files: readonly string[],
-	roots: { workspaceDir: string; scriptsRoot: string },
-): string {
-	let remaining = MAX_PROCEDURE_BYTES;
-	const blocks: string[] = [];
-	for (const file of files) {
-		const head = `[절차 파일 ${file}]`;
-		if (remaining <= 0) {
-			blocks.push(`${head} 건너뜀: 절차 파일 합계 ${MAX_PROCEDURE_BYTES / 1024}KiB 제한 초과`);
-			continue;
-		}
-		try {
-			const real = resolveProcedureFile(file, roots.workspaceDir, roots.scriptsRoot);
-			const size = statSync(real).size;
-			const buffer = Buffer.alloc(Math.min(size, remaining));
-			const fd = openSync(real, "r");
-			let read = 0;
-			try {
-				while (read < buffer.length) {
-					const n = readSync(fd, buffer, read, buffer.length - read, read);
-					if (n === 0) break;
-					read += n;
-				}
-			} finally {
-				closeSync(fd);
-			}
-			remaining -= read;
-			const cut = size > read;
-			let text = buffer.subarray(0, read).toString("utf8");
-			// A cut inside a multi-byte character leaves one replacement character at the end.
-			if (cut) text = text.replace(/\uFFFD$/, "");
-			blocks.push(
-				`${head}\n${text}${cut ? `\n…[잘림: 파일 ${size}바이트 중 ${read}바이트만 포함, 합계 ${MAX_PROCEDURE_BYTES / 1024}KiB 제한]` : ""}`,
-			);
-		} catch (error) {
-			blocks.push(`${head} 읽기 실패: ${error instanceof Error ? error.message : String(error)}`);
-		}
-	}
-	return blocks.join("\n\n");
-}
 /** The turn text of one fire: instruction, procedure files, fenced payload, the NO_REPORT rule. */
 export function buildMonitorPrompt(
 	monitor: Pick<MonitorRow, "name" | "instruction">,
@@ -143,6 +102,8 @@ export class MonitorScheduler {
 	readonly #unroutableWarned = new Set<number>(); // events held for lack of an owner home, warned once each
 	readonly #unroutableSkippedWarned = new Set<string>(); // monitors warned about skipping slots while unroutable
 	readonly #heldAt = new Set<string>(); // due `at` monitors already logged as held during the current freeze
+	/** Skipped slots not yet recorded, per monitor: bounded (one tick's catch-up at most) and inert while the monitor is disabled or gone — a re-enabled monitor drains them, a deleted one never records them. */
+	readonly #pendingSkipped = new Map<string, Array<{ slotAt: number; reason: string }>>();
 	/** Monotonic clock for the freeze-lift grace age (r50 F6); observes the frozen→unfrozen transition. */
 	readonly #liftClock: FreezeLiftClock;
 	readonly #commands = new Set<AbortController>(); // aborts of the cron commands running now; `stop()` fires them all
@@ -260,15 +221,22 @@ export class MonitorScheduler {
 		const recent = firesBetween(cron, trigger.timezone, from, now, MAX_RECENT_SLOTS);
 		const run = recent.slice(-CATCHUP_MAX_SLOTS);
 		const overLimit = recent.slice(0, recent.length - run.length);
-		for (const slot of tooOld) store.monitors.recordSkippedSlot(monitor.id, slot, "catchup_age");
-		for (const slot of overLimit) store.monitors.recordSkippedSlot(monitor.id, slot, "catchup_limit");
 		// No channel and no owner home yet: claiming would queue an event behind a head that can never dispatch, so a
 		// recurring monitor grows an admitted backlog that replays every stale fire once the owner writes. Skip the
 		// slots instead; the next slot fires once routable. One-shot `at` monitors still wait (AC-A3).
 		const unroutable = skip === undefined && (monitor.channel ?? store.ownerHome()?.conversationId) === undefined;
-		for (const slot of run)
-			if (unroutable) store.monitors.recordSkippedSlot(monitor.id, slot, "unroutable");
-			else this.#claim(monitor, slot, summary, skip);
+		// Skipped slots are recorded in one transaction, capped per tick: a long outage's backlog drains over the
+		// following ticks (the cursor already moved, so nothing is ever re-claimed or double-counted).
+		const skippedSlots: Array<{ slotAt: number; reason: string }> = [...(this.#pendingSkipped.get(monitor.id) ?? [])];
+		for (const slotAt of tooOld) skippedSlots.push({ slotAt, reason: "catchup_age" });
+		for (const slotAt of overLimit) skippedSlots.push({ slotAt, reason: "catchup_limit" });
+		if (unroutable) for (const slotAt of run) skippedSlots.push({ slotAt, reason: "unroutable" });
+		const recorded = skippedSlots.slice(0, MAX_SKIPPED_RECORDED_PER_TICK);
+		const carried = skippedSlots.slice(MAX_SKIPPED_RECORDED_PER_TICK);
+		if (recorded.length > 0) store.monitors.recordSkippedSlots(monitor.id, recorded);
+		if (carried.length > 0) this.#pendingSkipped.set(monitor.id, carried);
+		else this.#pendingSkipped.delete(monitor.id);
+		for (const slot of run) if (!unroutable) this.#claim(monitor, slot, summary, skip);
 		// A span with no slot needs no cursor move: the next fire after the old cursor and after `now` is the same.
 		if (tooOld.length + recent.length > 0) store.monitors.setCursor(monitor.id, now, monitor.cursorAt);
 		const skipped = tooOldCount + overLimit.length;
@@ -320,6 +288,7 @@ export class MonitorScheduler {
 		const { effective } = this.#guard.guard(now, this.#deps.clock); // interval gate runs on guarded now (r50 F3a)
 		if (effective < monitor.cursorAt + trigger.intervalMs || this.#scriptsRunning.has(monitor.id) || this.#stopping)
 			return;
+		if (this.#scriptsRunning.size >= MAX_MONITOR_SCRIPTS) return; // global cap: the due check waits for the next tick
 		const { store, log } = this.#deps;
 		// The cursor moves before the run, so a crash mid-check never causes an immediate rerun.
 		store.monitors.setCursor(monitor.id, now, monitor.cursorAt);
@@ -399,13 +368,13 @@ export class MonitorScheduler {
 		// `monitor_dispatch` for a fire that never ran.
 		if (this.#stopping) return 0;
 		let dispatched = 0;
-		for (let pass = this.#dispatchPass(); ; pass = this.#dispatchPass()) {
+		for (let pass = this.#dispatchPass(0); ; pass = this.#dispatchPass(pass.verbatimSettled)) {
 			dispatched += pass.dispatched;
 			if (!pass.settledVerbatim) return dispatched;
 		}
 	}
 
-	#dispatchPass(): { dispatched: number; settledVerbatim: boolean } {
+	#dispatchPass(verbatimSettled: number): { dispatched: number; settledVerbatim: boolean; verbatimSettled: number } {
 		const { store, router, clock, log } = this.#deps;
 		let dispatched = 0,
 			settledVerbatim = false;
@@ -443,8 +412,9 @@ export class MonitorScheduler {
 					continue;
 				}
 				if (monitor.deliver === "verbatim") {
-					const delivered = this.#deliverVerbatim(monitor, event);
+					const delivered = verbatimSettled < MAX_MONITOR_VERBATIM && this.#deliverVerbatim(monitor, event);
 					if (delivered) dispatched += 1;
+					if (delivered) verbatimSettled += 1;
 					if (delivered) settledVerbatim = true;
 					continue;
 				}
@@ -481,7 +451,7 @@ export class MonitorScheduler {
 				log.error("monitor_dispatch_failed", { monitor: monitor.id, event: event.eventId, error: String(error) });
 			}
 		}
-		return { dispatched, settledVerbatim };
+		return { dispatched, settledVerbatim, verbatimSettled };
 	}
 
 	/**

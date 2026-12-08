@@ -2,6 +2,7 @@ import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { agentSkillsRoot, NAME_PATTERN, rollbackSkill } from "../review/skills";
 import { skillsLockCommand } from "./skills-lock";
+import { recordSkillRollback } from "./skills-ops";
 import { SKILLS_USAGE } from "./usage";
 
 /** `jabbu-pocket skills <rollback|lock|verify>` 실행기. */
@@ -26,6 +27,7 @@ export function skillsCommand(args: string[], env: Record<string, string | undef
 		process.stderr.write(`skills rollback failed: ${error instanceof Error ? error.message : String(error)}\n`);
 		return 1;
 	}
+	recordSkillRollback(env, name);
 	process.stdout.write(`skill rollback name=${name} revision=${basename(revision)}\n`);
 	return 0;
 }

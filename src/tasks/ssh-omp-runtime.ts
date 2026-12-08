@@ -46,9 +46,28 @@ export interface SshOmpOptions {
 
 export const isSshOmpHost = (entry: DispatchHostConfig | undefined): boolean => entry?.runtime === "ssh-omp";
 
-/** Appends `--append-system-prompt <floors>` unless the args already carry one (an owner-configured one wins). */
+/**
+ * Appends `--append-system-prompt <floors>`; when the args already carry one, the floors join the owner's value
+ * in that single flag instead of dropping them — a herdr start always applies the floors (#1445), so an ssh-omp
+ * start must too. One combined flag is safe under either omp duplicate-flag semantic (concatenate or last-wins).
+ * A flag with no usable value (last, or followed by another flag) keeps its place and the floors ride a second
+ * flag: the config is malformed there, and omp will say so.
+ */
 export function withWorkerFloors(args: readonly string[] | undefined, floors: string): string[] {
-	return args?.includes("--append-system-prompt") ? [...args] : [...(args ?? []), "--append-system-prompt", floors];
+	const base = [...(args ?? [])];
+	const at = base.findIndex((arg) => arg === "--append-system-prompt" || arg.startsWith("--append-system-prompt="));
+	if (at === -1) return [...base, "--append-system-prompt", floors];
+	const flag = base[at] as string;
+	if (flag.includes("=")) {
+		const combined = [...base];
+		combined[at] = `${flag}\n\n${floors}`;
+		return combined;
+	}
+	const owner = base[at + 1];
+	if (owner === undefined || owner.startsWith("-")) return [...base, "--append-system-prompt", floors];
+	const combined = [...base];
+	combined[at + 1] = `${owner}\n\n${floors}`;
+	return combined;
 }
 
 export const hasSshOmpHost = (hosts: Record<string, DispatchHostConfig> | undefined): boolean =>

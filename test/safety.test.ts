@@ -598,6 +598,58 @@ describe("ApprovalBroker", () => {
 		await r2;
 	});
 
+	test("r62 F1: 복원·롤백·취소 가능 rollback text is omitted", async () => {
+		const result = broker.request(CHANNEL, "단일 커밋 되돌리기", undefined, {
+			rollback: "롤백 가능, 복원도 가능하고 실행 전에는 취소 가능",
+		});
+		await transport.shown.promise;
+		expect(createdContent()).not.toContain("되돌릴 수 없는 이유");
+		timers.fireAll();
+		await result;
+	});
+
+	test("r62 F1: English reversible phrasings are omitted", async () => {
+		const result = broker.request(CHANNEL, "single commit revert", undefined, {
+			rollback: "can be restored, could be reverted, undoable",
+		});
+		await transport.shown.promise;
+		expect(createdContent()).not.toContain("되돌릴 수 없는 이유");
+		timers.fireAll();
+		await result;
+	});
+
+	test("r62 F2: rollback text with a partial-loss caveat is preserved", async () => {
+		const result = broker.request(CHANNEL, "부분 복구", undefined, {
+			rollback: "복구 가능하나 일부 데이터는 손실됨",
+		});
+		await transport.shown.promise;
+		expect(createdContent()).toContain("• 되돌릴 수 없는 이유: 복구 가능하나 일부 데이터는 손실됨");
+		timers.fireAll();
+		await result;
+	});
+
+	test("r62 F2: rollback text with a remaining-trace caveat is preserved", async () => {
+		const result = broker.request(CHANNEL, "기록 남는 되돌리기", undefined, {
+			rollback: "되돌리기 가능하지만 로그·감사 기록은 남음, 복구 가능성은 낮음",
+		});
+		await transport.shown.promise;
+		expect(createdContent()).toContain(
+			"• 되돌릴 수 없는 이유: 되돌리기 가능하지만 로그·감사 기록은 남음, 복구 가능성은 낮음",
+		);
+		timers.fireAll();
+		await result;
+	});
+
+	test("r62 F2: English partial-loss rollback text is preserved", async () => {
+		const result = broker.request(CHANNEL, "partial revert", undefined, {
+			rollback: "can be reversed, but some data will be lost",
+		});
+		await transport.shown.promise;
+		expect(createdContent()).toContain("• 되돌릴 수 없는 이유: can be reversed, but some data will be lost");
+		timers.fireAll();
+		await result;
+	});
+
 	test("a gh publish command without `external` still gets the 🌐 title and a leading exposure section", async () => {
 		const result = broker.request(CHANNEL, "업스트림에 버그 이슈 등록", undefined, {
 			action: "gh issue create --repo can1357/oh-my-pi --title 'x' --body-file /tmp/b.md",

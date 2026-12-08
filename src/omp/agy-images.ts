@@ -93,29 +93,44 @@ async function readImage(path: string, root: string): Promise<AcpImageBlock | Sk
 	}
 }
 
+/** What `promptImageBlocks` returns: the image blocks, and the noted paths past the cap that got no bytes. */
+export interface PromptImageResult {
+	blocks: AcpImageBlock[];
+	overLimit: string[];
+}
+
+/** One line appended to the sent text when notes past the cap got no bytes; "" when all were attached. */
+export function overLimitNote(total: number, attached: number): string {
+	return total <= attached
+		? ""
+		: `\n[첨부 ${total}개 중 ${attached}개만 이미지로 첨부됨 — 나머지는 경로로 직접 열어 본다]`;
+}
+
 /**
  * The image blocks for the attachment notes in `text` (see the file comment); none without `inboundRoot` or when it
  * does not exist. Every skipped note is logged `agy.acp.image_skipped` with its reason, the taken ones together as
- * `agy.acp.image_attached`.
+ * `agy.acp.image_attached`. Notes past the cap come back in `overLimit` so the caller can say so in the sent text.
  */
 export async function promptImageBlocks(
 	text: string,
 	inboundRoot: string | undefined,
 	log?: Logger,
 	origin?: string,
-): Promise<AcpImageBlock[]> {
-	if (inboundRoot === undefined) return [];
+): Promise<PromptImageResult> {
+	if (inboundRoot === undefined) return { blocks: [], overLimit: [] };
 	const paths = notedImagePaths(text);
-	if (paths.length === 0) return [];
+	if (paths.length === 0) return { blocks: [], overLimit: [] };
 	let root: string;
 	try {
 		root = await realpath(inboundRoot);
 	} catch {
-		return [];
+		return { blocks: [], overLimit: [] };
 	}
 	const blocks: AcpImageBlock[] = [];
+	const overLimit: string[] = [];
 	for (const path of paths) {
 		const read = blocks.length < MAX_PROMPT_IMAGES ? await readImage(path, root) : "over_limit";
+		if (read === "over_limit") overLimit.push(path);
 		if (typeof read === "string") log?.info("agy.acp.image_skipped", { origin, path, reason: read });
 		else blocks.push(read);
 	}
@@ -123,5 +138,5 @@ export async function promptImageBlocks(
 		const bytes = blocks.reduce((sum, block) => sum + Buffer.byteLength(block.data, "base64"), 0);
 		log?.info("agy.acp.image_attached", { origin, count: blocks.length, bytes });
 	}
-	return blocks;
+	return { blocks, overLimit };
 }

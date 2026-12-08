@@ -391,3 +391,11 @@ describe("oneLine", () => {
 		expect(oneLine("가".repeat(120))).toHaveLength(100);
 	});
 });
+
+describe("oneLine surrogate safety", () => {
+	test("a cut that lands inside an emoji does not leave a lone surrogate", () => {
+		const out = oneLine(`${"a".repeat(98)}😀 뒤`);
+		expect(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(out)).toBe(false);
+		expect(out.endsWith("…")).toBe(true);
+	});
+});

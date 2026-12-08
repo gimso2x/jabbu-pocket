@@ -113,16 +113,21 @@ afterEach(() => {
 describe("discordSentAt", () => {
 	test("<channel>:<snowflake> is the snowflake time; every other row id is unknown", () => {
 		expect(discordSentAt(`${DM}:100000000000000001`)).toBe(snowflakeTime("100000000000000001"));
-		for (const id of [
-			`${DM}:100000000000000001#edit:2026-12-08T00:00:00.000000+00:00`,
-			`${DM}:100000000000000001#handoff`,
-			"17",
-			"lane:L-20261208-06",
-			"task:T1",
-			`${DM}:abc`,
-		]) {
+		for (const id of [`${DM}:100000000000000001#handoff`, "17", "lane:L-20261208-06", "task:T1", `${DM}:abc`]) {
 			expect(discordSentAt(id)).toBeUndefined();
 		}
+	});
+
+	test("r62 F5: an edited row reads by its edit time, not the original snowflake time", () => {
+		// The edit, not the original post, is what the turn answers: a stop sent before the edit is stale.
+		expect(discordSentAt(`${DM}:100000000000000001#edit:2026-12-08T00:00:00.000000+00:00`)).toBe(
+			Date.parse("2026-12-08T00:00:00.000000+00:00"),
+		);
+		expect(discordSentAt(`cut-${DM}:100000000000000001#edit:2026-12-08T00:00:00.000000+00:00`)).toBe(
+			Date.parse("2026-12-08T00:00:00.000000+00:00"),
+		);
+		// An unparseable edit time stays unknown (fail-safe: the stop applies), like any other unknown id.
+		expect(discordSentAt(`${DM}:100000000000000001#edit:not-a-time`)).toBeUndefined();
 	});
 });
 
