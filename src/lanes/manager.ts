@@ -89,7 +89,13 @@ import {
 	STATE_TEXT,
 	STOPPED_REPLY,
 } from "./manager-constants";
-import { hostOpsOfLane, laneBaseSha, remoteLaneMeta, remoteLaneStartPaths } from "./manager-host";
+import {
+	hostOpsOfLane,
+	laneBaseSha,
+	preflightRemoteLaneStart,
+	remoteLaneMeta,
+	remoteLaneStartPaths,
+} from "./manager-host";
 import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
 import { detachSummary, discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
@@ -512,6 +518,7 @@ export class LaneManager {
 			const branch = laneBranchOf(laneId);
 			const startHost = startHostOf(input.host);
 			const remote = remoteLaneStartPaths(this.#deps.remoteLane, startHost, repo, laneId);
+			await preflightRemoteLaneStart(this.#deps.remoteLane, remote);
 			// Root and status are mrkdwn: the model's title must not mention anyone (`<!channel>` stays text).
 			const shown = escapeMrkdwn(title);
 			this.#starting += 1;
@@ -767,9 +774,8 @@ export class LaneManager {
 					editCard(this.#deps, reopened, cardTs, { kind: "rework", reason: "오너가 레인을 다시 열었습니다." }),
 				);
 			}
-		} else if (lane.status === "done-claimed") {
+		} else if (lane.status === "done-claimed")
 			store.transitionLane(lane.name, "working", { event: "owner_reply" }, { claim: undefined });
-		}
 	}
 
 	/**
@@ -2550,9 +2556,8 @@ export class LaneManager {
 					externalPr: { ...externalPr, branch: plan.value.pr.headRefName, prNumber: plan.value.pr.number },
 				});
 				// The lane commit is in the PR already: nothing goes out, so nothing to approve.
-				if (!plan.value.push) {
+				if (!plan.value.push)
 					return await published(plan.value.pr.url, plan.value.pr.headRefName, `${plan.value.pr.url} (이미 반영됨)`);
-				}
 			}
 			const branch = plan.value.kind === "update" ? plan.value.pr.headRefName : externalPr.branch;
 			const what = plan.value.kind === "update" ? `기존 PR #${plan.value.pr.number} 갱신` : "새 PR";
@@ -2668,19 +2673,17 @@ export class LaneManager {
 			}
 			if (head.sha !== checksHead)
 				return { handled: false, text: "HEAD가 마지막 검사 커밋이 아닙니다 — 레인이 새 커밋을 냈습니다." };
-			if (!head.clean) {
+			if (!head.clean)
 				return {
 					handled: false,
 					text: "worktree에 커밋하지 않은 변경이 있습니다 — 모두 커밋한 뒤 다시 시도해 주세요.",
 				};
-			}
 			const current = store.getLane(name);
 			if (current?.status !== "not-done")
 				return { handled: false, text: `닫을 상태가 아닙니다 (${current?.status ?? "레인 없음"}).` };
 			const currentFailed = failedChecksOf(current);
-			if (current.meta.checks?.head !== checksHead || currentFailed.length === 0) {
+			if (current.meta.checks?.head !== checksHead || currentFailed.length === 0)
 				return { handled: false, text: "그사이 검사 상태가 바뀌어 닫지 않았습니다." };
-			}
 			if (
 				this.#settling.has(name) ||
 				this.#coreRebasing.has(current.originKey) ||
@@ -2722,9 +2725,8 @@ export class LaneManager {
 		const names = Array.isArray(input.after)
 			? input.after.map((name) => (typeof name === "string" ? name.trim() : ""))
 			: [];
-		if (names.length < 1 || names.length > RESERVATION_AFTER_MAX || names.some((name) => name === "")) {
+		if (names.length < 1 || names.length > RESERVATION_AFTER_MAX || names.some((name) => name === ""))
 			throw new LaneInputError(`after는 선행 레인 이름 1~${RESERVATION_AFTER_MAX}개여야 합니다.`);
-		}
 		if (new Set(names).size !== names.length) throw new LaneInputError("after에 같은 레인이 두 번 들어 있습니다.");
 		const { title } = normalizeLaneTitle(args.title);
 		if (title === "") throw new LaneInputError("작업 제목이 비어 있습니다.");
@@ -2897,9 +2899,8 @@ export class LaneManager {
 	async #tickReservations(): Promise<void> {
 		const { store, clock } = this.#deps;
 		this.#recoverStartedReservations();
-		for (const reservation of store.listLaneReservations(["expired"])) {
+		for (const reservation of store.listLaneReservations(["expired"]))
 			if (reservation.notice === EXPIRY_UNANNOUNCED) await this.#announceExpiry(reservation);
-		}
 		for (const reservation of store.listLaneReservations(["waiting", "ready"])) {
 			if (clock.now() >= reservation.expiresAt) {
 				await this.#expireReservation(reservation);
@@ -2919,9 +2920,8 @@ export class LaneManager {
 			if (signature === (reservation.notice ?? "")) continue;
 			if (signature === "") {
 				store.moveLaneReservation(reservation.id, ["waiting"], "waiting", { notice: null });
-			} else if (await this.#postReservation(reservation, blockerMessage(reservation, verdict.blockers))) {
+			} else if (await this.#postReservation(reservation, blockerMessage(reservation, verdict.blockers)))
 				store.moveLaneReservation(reservation.id, ["waiting"], "waiting", { notice: signature });
-			}
 		}
 	}
 

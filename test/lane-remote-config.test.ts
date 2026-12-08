@@ -12,12 +12,13 @@ import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { DiscordChannel } from "../src/discord/channel";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import { LaneManager } from "../src/lanes/manager";
-import { laneBaseSha, remoteLaneMeta, remoteLaneStartPaths } from "../src/lanes/manager-host";
+import { laneBaseSha, preflightRemoteLaneStart, remoteLaneMeta, remoteLaneStartPaths } from "../src/lanes/manager-host";
 import type { LaneSessionOps } from "../src/lanes/manager-session";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { LaneMeta } from "../src/lanes/status";
 import { buildWorkStartTool } from "../src/lanes/tools";
 import { createLogger } from "../src/log";
+import type { HostHealth, HostHealthCache } from "../src/ops/host-health";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { worktreePathOf } from "../src/tasks/docs";
@@ -209,6 +210,12 @@ describe("LaneManager remote-host boundary and hostOpsFor", () => {
 			channels: registryOf(new DiscordChannel(new WaitingDiscordTransport(), { ownerUserId: OWNER })),
 			clock: { now: () => NOW },
 			log: createLogger({ sink: () => {}, clock: { now: () => NOW }, redact }),
+			// The start-capacity gate reads live host memory: pin it roomy so the tests never trip on this VM's load.
+			hostLoad: {
+				loadavg: () => [0, 0, 0],
+				cpuCount: () => 4,
+				meminfo: () => "MemTotal:       8000000 kB\nMemAvailable:   7000000 kB\n",
+			},
 			sessionsRoot: join(home.dir, "sessions"),
 			route: async () => {},
 			stopWhenIdle: async () => {},
@@ -221,6 +228,22 @@ describe("LaneManager remote-host boundary and hostOpsFor", () => {
 	}
 
 	const fakeOps = (): TaskHostOps => ({ headOf: async () => ({ sha: SHA, clean: true }) }) as unknown as TaskHostOps;
+
+	/** A healthy host-health cache for remote-start tests: the preflight passes without touching ssh. */
+	const healthyCache: HostHealthCache = {
+		read: async () => ({
+			host: "node2",
+			ssh: "node2",
+			checkedAt: NOW,
+			reachable: true,
+			ok: true,
+			problems: [],
+			ompVersion: "1.0",
+			resolvedCwd: "/srv/repo",
+		}),
+		readMany: async () => new Map(),
+		clear: () => {},
+	};
 
 	test('host omitted or "local" passes the boundary and fails later at the plain local start checks', async () => {
 		const plain = mkdtempSync(join(tmpdir(), "jabbu-not-a-repo-"));
@@ -392,6 +415,7 @@ describe("LaneManager remote-host boundary and hostOpsFor", () => {
 						},
 					}),
 					ops: () => ops,
+					healthCache: healthyCache,
 				},
 			});
 			const lane = await manager.start({ title: "t", cwd: repo, channel: CHANNEL, host: "node2" });
@@ -443,6 +467,7 @@ describe("LaneManager remote-host boundary and hostOpsFor", () => {
 						},
 					}),
 					ops: () => ops,
+					healthCache: healthyCache,
 				},
 			});
 			await expect(manager.start({ title: "t", cwd: repo, channel: CHANNEL, host: "node2" })).rejects.toThrow(
@@ -452,6 +477,59 @@ describe("LaneManager remote-host boundary and hostOpsFor", () => {
 			const created = calls.find((call) => call.op === "create")?.input;
 			const removed = calls.filter((call) => call.op === "remove").map((call) => call.input);
 			expect(removed).toEqual([created]);
+		} finally {
+			for (const r of repos) removeRepoAndWorktrees(r);
+		}
+	});
+
+	test("a remote start on an unhealthy host is refused before any worktree is made", async () => {
+		const repos: string[] = [];
+		const repo = makeRepo(repos);
+		try {
+			const calls: Array<{ op: string; input: unknown }> = [];
+			const ops = {
+				createWorktree: async (input: unknown) => {
+					calls.push({ op: "create", input });
+					return { ok: true as const, value: null };
+				},
+				headOf: async () => ({ sha: SHA, clean: true }),
+				removeWorktree: async (input: unknown) => {
+					calls.push({ op: "remove", input });
+				},
+			} as unknown as TaskHostOps;
+			const manager = build({
+				remoteLane: {
+					dispatchHosts: () => ({
+						node2: {
+							ssh: "node2",
+							runtime: "ssh-omp",
+							laneSessionRoot: "/srv/jabbu/lanes",
+							repos: { [repo]: "/srv/repo" },
+						},
+					}),
+					ops: () => ops,
+					healthCache: {
+						read: async (): Promise<HostHealth> => ({
+							host: "node2",
+							ssh: "node2",
+							checkedAt: NOW,
+							reachable: false,
+							ok: false,
+							problems: ["ssh"],
+							ompVersion: null,
+							resolvedCwd: null,
+							error: "no route",
+						}),
+						readMany: async () => new Map(),
+						clear: () => {},
+					},
+				},
+			});
+			await expect(manager.start({ title: "t", cwd: repo, channel: CHANNEL, host: "node2" })).rejects.toThrow(
+				"호스트 node2가 레인을 시작할 수 없습니다",
+			);
+			expect(calls).toEqual([]);
+			expect(store.listLanes()).toHaveLength(0);
 		} finally {
 			for (const r of repos) removeRepoAndWorktrees(r);
 		}
@@ -503,5 +581,51 @@ describe("remote lane start paths (r61 remote-lane F1+F2)", () => {
 			remoteWorktree: "/srv/jabbu-pocket-l-20261207-01",
 			remoteSessionDir: "/srv/jabbu/lanes/jabbu%2Fwork%2Ftest/e1",
 		});
+	});
+
+	test("preflightRemoteLaneStart refuses an unhealthy host at the remote repo and skips local lanes", async () => {
+		const seen: (string | undefined)[] = [];
+		const cache = (health: HostHealth): HostHealthCache => ({
+			read: async (_host, _entry, opts) => {
+				seen.push(opts?.cwd);
+				return health;
+			},
+			readMany: async () => new Map(),
+			clear: () => {},
+		});
+		const remote = remoteLaneStartPaths(seams, "node2", "/home/me/jabbu-pocket", "L-20261207-01");
+		const unhealthy: HostHealth = {
+			host: "node2",
+			ssh: "node2",
+			checkedAt: NOW,
+			reachable: false,
+			ok: false,
+			problems: ["ssh"],
+			ompVersion: null,
+			resolvedCwd: null,
+			error: "no route",
+		};
+		await expect(preflightRemoteLaneStart({ healthCache: cache(unhealthy) }, remote)).rejects.toThrow(
+			"호스트 node2가 레인을 시작할 수 없습니다: ssh (no route)",
+		);
+		expect(seen).toEqual(["/srv/jabbu-pocket"]);
+		const healthy: HostHealth = {
+			...unhealthy,
+			reachable: true,
+			ok: true,
+			problems: [],
+			ompVersion: "1.0",
+			resolvedCwd: "/srv/jabbu-pocket",
+			error: undefined,
+		};
+		await preflightRemoteLaneStart({ healthCache: cache(healthy) }, remote);
+		const never: HostHealthCache = {
+			read: async () => {
+				throw new Error("health check must not run for a local lane");
+			},
+			readMany: async () => new Map(),
+			clear: () => {},
+		};
+		await preflightRemoteLaneStart({ healthCache: never }, undefined);
 	});
 });

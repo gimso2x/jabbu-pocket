@@ -4,6 +4,7 @@ import type { JabbuConfig } from "../config";
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import { sessionDirFor } from "../core/origin";
 import type { ProcessRunner } from "../dispatch/omp";
+import { defaultHostHealthCache, type HostHealthCache } from "../ops/host-health";
 import { worktreePathOf } from "../tasks/docs";
 import { resolveTaskHost, type TaskHostOps } from "../tasks/host";
 import { resolveRemoteRepo } from "../tasks/remote-repo";
@@ -27,6 +28,8 @@ export interface LaneRemoteLaneSeams {
 	dispatchHosts: () => JabbuConfig["dispatchHosts"] | undefined;
 	run?: ProcessRunner;
 	ops?: (host: string) => TaskHostOps;
+	/** Health cache for the lane-start preflight (test seam; default the shared cache). */
+	healthCache?: HostHealthCache;
 }
 
 /** Host ops of the lane's host: `undefined` is the given default ops; a remote host resolves through `dispatchHosts`
@@ -87,6 +90,27 @@ export function remoteLaneStartPaths(
 		remoteWorktree,
 		tree: { repo: remoteRepo, worktree: remoteWorktree, branch: laneBranchOf(laneId) },
 	};
+}
+
+/**
+ * Preflight for a remote lane start: the host must be healthy (reachable, omp present, the remote repo usable)
+ * before anything is created on it. Uses the shared health cache, so a start right after a health check does not
+ * ssh twice; the seams' runner (when set) drives the check. Refuses with `LaneInputError` when the host is not ok;
+ * a local lane is a no-op.
+ */
+export async function preflightRemoteLaneStart(
+	seams: Pick<LaneRemoteLaneSeams, "run" | "healthCache"> | undefined,
+	remote: RemoteLaneStartPaths | undefined,
+): Promise<void> {
+	if (remote === undefined) return;
+	const health = await (seams?.healthCache ?? defaultHostHealthCache).read(remote.host, remote.entry, {
+		cwd: remote.remoteRepo,
+		...(seams?.run !== undefined ? { run: seams.run } : {}),
+	});
+	if (!health.ok)
+		throw new LaneInputError(
+			`호스트 ${remote.host}가 레인을 시작할 수 없습니다: ${health.problems.join(", ")}${health.error === undefined ? "" : ` (${health.error})`}`,
+		);
 }
 
 /** HEAD of the new worktree: the lane host's `headOf` for a remote lane, the local `resolveBaseSha` otherwise. Throws

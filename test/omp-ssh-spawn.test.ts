@@ -249,6 +249,19 @@ test("laneRemoteTargetOf maps lane meta + dispatchHosts; absent host or unknown 
 	expect(laneRemoteTargetOf(REMOTE_LANE, undefined)).toBeUndefined();
 });
 
+test("laneRemoteTargetOf returns no target for a herdr runtime host (only an explicit herdr opts out)", () => {
+	const herdrHost: LaneRow = { ...REMOTE_LANE, meta: { ...REMOTE_LANE.meta, host: "node-herdr" } };
+	expect(
+		laneRemoteTargetOf(herdrHost, {
+			...HOSTS,
+			"node-herdr": { ssh: "worker@node-herdr", runtime: "herdr", laneSessionRoot: "/srv/jabbu/lanes" },
+		}),
+	).toBeUndefined();
+	expect(
+		laneRemoteTargetOf(REMOTE_LANE, { node2: { ssh: "worker@node2", laneSessionRoot: "/srv/jabbu/lanes" } }),
+	).toBeDefined();
+});
+
 test("makeRemoteLaneTargetFor reads the host map on every call (reload swaps dispatchHosts)", () => {
 	let hosts: Record<string, DispatchHostConfig> | undefined = HOSTS;
 	const targetFor = makeRemoteLaneTargetFor(

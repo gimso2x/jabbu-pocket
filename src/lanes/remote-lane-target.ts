@@ -33,6 +33,8 @@ export function laneRemoteTargetOf(
 	if (meta === undefined || host === undefined || meta.remoteSessionDir === undefined) return undefined;
 	const entry = hosts?.[host];
 	if (entry === undefined) return undefined;
+	// herdr runtime lanes run under herdr, not ssh-omp: no ssh-omp target exists for them.
+	if (entry.runtime === "herdr") return undefined;
 	const unit = laneUnitName(lane?.name ?? "lane");
 	const memory =
 		entry.memoryHigh === undefined && entry.memoryMax === undefined
