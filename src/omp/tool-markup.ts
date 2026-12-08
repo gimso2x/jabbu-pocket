@@ -65,7 +65,18 @@ function cutOrphanArguments(text: string): { text: string; cut: boolean } {
 	return { text: out, cut };
 }
 
-/** Whether any line outside code fences is exactly a leaked call (inline-code lines start with a backtick and never match). */
+/** A line whose trailing `{…}` (after other text on the same line) parses as a leaked call argument: `command`+`i` or `__parseError`. Only those signatures qualify, so a legitimate JSON answer is untouched. */
+function trailingLeakJson(line: string): string | undefined {
+	const t = line.trimEnd();
+	if (!t.endsWith("}")) return undefined;
+	for (let at = t.indexOf("{"); at !== -1; at = t.indexOf("{", at + 1)) {
+		const obj = parseObject(t.slice(at));
+		if (obj !== undefined && ("__parseError" in obj || ("command" in obj && "i" in obj))) return t;
+	}
+	return undefined;
+}
+
+/** Whether any line outside code fences is exactly a leaked call (inline-code lines start with a backtick and never match), or ends with a leaked call's JSON after other text. */
 function hasLeakLine(text: string): string | undefined {
 	let fence: string | undefined;
 	for (const line of text.split("\n")) {
@@ -74,7 +85,8 @@ function hasLeakLine(text: string): string | undefined {
 			fence = fence === undefined ? mark : fence === mark ? undefined : fence;
 			continue;
 		}
-		if (fence === undefined && toolcallLeakKind(line) !== undefined) return line.trim();
+		if (fence === undefined && (toolcallLeakKind(line) !== undefined || trailingLeakJson(line) !== undefined))
+			return line.trim();
 	}
 	return undefined;
 }
