@@ -30,7 +30,7 @@ import {
 	openMonitorLedger,
 } from "../src/monitors/ledger";
 import { specOfRow } from "../src/monitors/portable";
-import { CATCHUP_MAX_SLOTS, MonitorScheduler } from "../src/monitors/scheduler";
+import { CATCHUP_MAX_SLOTS, MAX_SKIPPED_RECORDED_PER_TICK, MonitorScheduler } from "../src/monitors/scheduler";
 import { MAX_SCRIPT_STDERR_TAIL_CHARS, runScript } from "../src/monitors/script";
 import { MONITOR_BACKLOG_MAX, MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../src/monitors/spec";
 import { OmpDriverError } from "../src/omp/driver";
@@ -510,13 +510,20 @@ describe("monitors: restart catch-up", () => {
 		const monitor = cronMonitor("* * * * *");
 		clock.advance(48 * HOUR);
 		const summary = await run();
-		const slots = store.monitors.listSlots(monitor.id);
+		const slots = () => store.monitors.listSlots(monitor.id);
+		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
+		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
 		expect(summary.claimed).toBe(24);
 		// 1439 too-old fires (first 24h, 1000 rowed) + 1417 over-limit fires (last 24h past the 24 replays).
 		expect(summary.skippedCatchUp).toBe(1439 + 1417);
-		expect(slots.filter((s) => s.state === "claimed")).toHaveLength(24);
-		expect(slots.filter((s) => s.reason === "catchup_age")).toHaveLength(1000);
-		expect(slots.filter((s) => s.reason === "catchup_limit")).toHaveLength(1417);
+		expect(slots().filter((s) => s.state === "claimed")).toHaveLength(24);
+		// One tick records only the per-tick cap; the rest carries over to the following ticks.
+		expect(age()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
+		expect(over()).toBe(0);
+		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1)
+			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
+		expect(age()).toBe(1000);
+		expect(over()).toBe(1417);
 		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
 	});
 
@@ -525,13 +532,29 @@ describe("monitors: restart catch-up", () => {
 		const monitor = cronMonitor("* * * * *");
 		clock.advance(366 * 24 * HOUR);
 		const summary = await run();
-		const slots = store.monitors.listSlots(monitor.id);
+		const slots = () => store.monitors.listSlots(monitor.id);
+		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
+		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
 		expect(summary.claimed).toBe(24);
 		// 1000 too-old rows + a tail count capped at 10_000, plus the 1417 over-limit fires of the last day.
 		expect(summary.skippedCatchUp).toBe(11_000 + 1417);
-		expect(slots.filter((s) => s.reason === "catchup_age")).toHaveLength(1000);
-		expect(slots.filter((s) => s.reason === "catchup_limit")).toHaveLength(1417);
+		expect(age()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
+		expect(over()).toBe(0);
+		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1)
+			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
+		expect(age()).toBe(1000);
+		expect(over()).toBe(1417);
 		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+	});
+
+	test("recordSkippedSlots records a batch in one call and leaves already-claimed slots alone", () => {
+		const monitor = cronMonitor("0 * * * *");
+		const batch = Array.from({ length: 300 }, (_, i) => ({ slotAt: T0 + i * MINUTE, reason: "catchup_age" }));
+		expect(store.monitors.recordSkippedSlots(monitor.id, batch)).toBe(300);
+		expect(store.monitors.listSlots(monitor.id)).toHaveLength(300);
+		expect(store.monitors.recordSkippedSlots(monitor.id, batch)).toBe(0);
+		expect(store.monitors.recordSkippedSlot(monitor.id, T0, "catchup_age")).toBe(false);
+		expect(store.monitors.recordSkippedSlot(monitor.id, T0 + 300 * MINUTE, "catchup_age")).toBe(true);
 	});
 });
 
@@ -691,6 +714,67 @@ describe("monitors: dispatch concurrency", () => {
 		const second = await run();
 		expect(second.dispatched).toBe(1);
 		expect(prompts()).toHaveLength(5);
+	});
+
+	test("at most four script checks run at once; the fifth due check waits for the next tick", async () => {
+		const script = writeScript("blocking.sh", '#!/bin/sh\necho $$ > "$1"\nread line < "$2"\necho done\n');
+		const pidFiles: string[] = [];
+		const gates: string[] = [];
+		const ids: string[] = [];
+		for (let i = 0; i < 5; i++) {
+			const pidFile = join(dir, `script-cap-${i}.pid`);
+			const gate = join(dir, `script-cap-${i}.fifo`);
+			expect(spawnSync("mkfifo", [gate]).status).toBe(0);
+			pidFiles.push(pidFile);
+			gates.push(gate);
+			ids.push(
+				store.monitors.addMonitor({
+					name: `script-cap-${i}`,
+					trigger: { kind: "script", command: [script, pidFile, gate], intervalMs: MINUTE },
+					instruction: "x",
+					overlap: "queue",
+					enabled: true,
+				}).id,
+			);
+		}
+		const startedCount = () => pidFiles.filter((pidFile) => existsSync(pidFile)).length;
+		const waitStarted = (count: number) =>
+			new Promise<void>((resolve) => {
+				const watcher = watch(dir, () => {
+					if (startedCount() >= count) {
+						watcher.close();
+						resolve();
+					}
+				});
+				if (startedCount() >= count) {
+					watcher.close();
+					resolve();
+				}
+			});
+		const release = (path: string) => {
+			const fd = openSync(path, "w");
+			writeSync(fd, "go\n");
+			closeSync(fd);
+		};
+		clock.advance(MINUTE);
+		await scheduler.tick();
+		await waitStarted(4);
+		expect(startedCount()).toBe(4);
+		const heldIndex = pidFiles.findIndex((pidFile) => !existsSync(pidFile));
+		expect(heldIndex).toBeGreaterThanOrEqual(0);
+		// The deferred check never started, so its cursor never moved: it is still due.
+		for (let i = 0; i < 5; i++)
+			expect(store.monitors.getMonitor(ids[i] as string)?.cursorAt).toBe(i === heldIndex ? T0 : T0 + MINUTE);
+		// Freeing one slot does not start the held check on its own; the next tick does.
+		const runningIndex = pidFiles.findIndex((pidFile) => existsSync(pidFile));
+		release(gates[runningIndex] as string);
+		await until(() => store.monitors.listEvents().length === 1);
+		expect(startedCount()).toBe(4);
+		await scheduler.tick();
+		await waitStarted(5);
+		expect(startedCount()).toBe(5);
+		for (let i = 0; i < gates.length; i++) if (i !== runningIndex) release(gates[i] as string);
+		await scheduler.idle();
 	});
 });
 
@@ -1046,6 +1130,31 @@ describe("monitors: verbatim delivery", () => {
 			"⏰ relay\nfirst",
 		]);
 		expect(stages()).toEqual(["authored", "authored", "authored"]);
+	});
+
+	test("a verbatim backlog settles at most four per tick; the rest stay admitted for the next tick", async () => {
+		const { routed, runOnce } = withRouter(true);
+		const monitor = verbatimMonitor("first");
+		for (let i = 0; i < 6; i++) store.monitors.admitManual(monitor.id, `queued ${i}`);
+		await runOnce();
+		expect(routed).toEqual([]);
+		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((row) => row.body)).toEqual([
+			"⏰ relay\nqueued 0",
+			"⏰ relay\nqueued 1",
+			"⏰ relay\nqueued 2",
+			"⏰ relay\nqueued 3",
+		]);
+		expect(stages()).toEqual(["authored", "authored", "authored", "authored", "admitted", "admitted"]);
+		await runOnce();
+		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((row) => row.body)).toEqual([
+			"⏰ relay\nqueued 0",
+			"⏰ relay\nqueued 1",
+			"⏰ relay\nqueued 2",
+			"⏰ relay\nqueued 3",
+			"⏰ relay\nqueued 4",
+			"⏰ relay\nqueued 5",
+		]);
+		expect(stages()).toEqual(["authored", "authored", "authored", "authored", "authored", "authored"]);
 	});
 
 	test("copyChannel gets one `<opRef>:copy` of the post", async () => {
@@ -2383,6 +2492,69 @@ describe("monitors: script edge triggering", () => {
 		await until(() => store.monitors.listEvents().every((event) => answered(event) || event.stage === "skipped"));
 		setFlag(false);
 		await interval();
+		setFlag(true);
+		await interval();
+		expect(events()).toBe(3);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+	});
+
+	test("edge stays armed when its first met check is skipped by overlap; it fires once the head settles", async () => {
+		const monitor = addWatch({ overlap: "skip" });
+		// A manual fire still owing: the next met check claims skipped_overlap, not admitted.
+		const manual = store.monitors.admitManual(monitor.id);
+		expect(manual.stage).toBe("admitted");
+		setFlag(true);
+		await interval();
+		expect(events()).toBe(2);
+		expect(store.monitors.listEvents().map((event) => event.stage)).toEqual(["dispatched", "skipped"]);
+		// The skipped check must not consume the edge: the state is restored to its pre-check value, not met.
+		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBeNull();
+		// Settle the manual turn; the next met check fires without an intervening unmet.
+		drivers[0]?.release();
+		await until(() => store.monitors.listEvents().every((event) => answered(event) || event.stage === "skipped"));
+		await interval();
+		expect(events()).toBe(3);
+	});
+
+	test("once stays enabled when a suppressed met check is skipped by overlap; it fires once the head settles", async () => {
+		// The script gates its own wake on a second flag file, so the same monitor can run a suppressed met
+		// check (gate on) and a waking one (gate off).
+		const gated = writeScript(
+			"gated-flag.sh",
+			'#!/bin/sh\n[ -f "$1" ] || exit 1\n[ -f "$2" ] && echo \'{"wakeAgent": false}\'\nexit 0\n',
+		);
+		const gate = () => join(dir, "gate");
+		const setGate = (on: boolean) => (on ? writeFileSync(gate(), "x") : rmSync(gate(), { force: true }));
+		const monitor = store.monitors.addMonitor(
+			parseMonitorSpec(
+				{
+					name: "flagwatch",
+					trigger: { kind: "script", command: [gated, flag(), gate()], intervalMs: MINUTE, once: true },
+					instruction: "report the flag",
+					overlap: "skip",
+				},
+				{ scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" },
+			),
+		);
+		// A manual fire still owing: the next met check claims skipped_overlap, not admitted.
+		const manual = store.monitors.admitManual(monitor.id);
+		expect(manual.stage).toBe("admitted");
+		setFlag(true);
+		setGate(true);
+		await interval();
+		expect(events()).toBe(2);
+		expect(store.monitors.listEvents().map((event) => event.stage)).toEqual(["dispatched", "skipped"]);
+		// The overlap skip never reached the agent, so the suppression must not consume the edge or the once shot.
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(true);
+		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBeNull();
+		expect(store.monitors.getMonitor(monitor.id)?.lastOutputHash).toBeNull();
+		// Settle the manual turn, re-arm the edge, and the next waking met check fires normally and disables.
+		drivers[0]?.release();
+		await until(() => store.monitors.listEvents().every((event) => answered(event) || event.stage === "skipped"));
+		setFlag(false);
+		setGate(false);
+		await interval();
+		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBe("unmet");
 		setFlag(true);
 		await interval();
 		expect(events()).toBe(3);

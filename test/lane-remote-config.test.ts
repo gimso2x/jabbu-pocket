@@ -12,6 +12,7 @@ import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { DiscordChannel } from "../src/discord/channel";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import { LaneManager } from "../src/lanes/manager";
+import { remoteLaneSeams } from "../src/lanes/manager-host";
 import type { LaneSessionOps } from "../src/lanes/manager-session";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { LaneMeta } from "../src/lanes/status";
@@ -60,6 +61,22 @@ describe("remote lane config (laneOffload·laneSessionRoot)", () => {
 		expect(plan.changed).toEqual(["dispatchPool"]);
 		expect(plan.restartRequired).toEqual([]);
 		expect(plan.next.dispatchPool?.laneOffload).toBe(false);
+	});
+
+	test("remoteLaneSeams reads the config the daemon holds now, so a reload that replaces it reaches the seams", () => {
+		const loaded = loadConfig(writeRawConfig({}));
+		let current = loaded;
+		const seams = remoteLaneSeams(() => current);
+		expect(seams.dispatchHosts?.()?.node2).toBeUndefined();
+
+		const plan = planReload(loaded, {
+			...loaded,
+			dispatchHosts: { node2: { ssh: "node2", runtime: "ssh-omp", workDir: "/srv/work" } },
+			dispatchPool: { laneOffload: true },
+		});
+		current = plan.next; // the daemon's reload swaps the whole config object
+		expect(seams.dispatchHosts?.()?.node2?.ssh).toBe("node2");
+		expect(seams.pool?.().dispatchPool?.laneOffload).toBe(true);
 	});
 
 	test("laneSessionRoot must be an absolute path like recordsDir (relative, .. and ~ rejected)", () => {

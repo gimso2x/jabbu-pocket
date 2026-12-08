@@ -35,7 +35,11 @@ async function checkDispatchHosts(config: JabbuConfig, run: ProcessRunner): Prom
 					env: dispatchEnv(process.env),
 				}),
 				isSshOmp
-					? sshOmpCheckHost(host.ssh, host.ompBin ?? "omp", run, DISPATCH_HOST_CHECK_MS)
+					? // the remote's stdout is the detail: escaped here, once, like the herdr branch's own detail
+						sshOmpCheckHost(host.ssh, host.ompBin ?? "omp", run, DISPATCH_HOST_CHECK_MS).then((check) => ({
+							...check,
+							detail: escapeControl(check.detail),
+						}))
 					: checkHerdrIntegration(herdrSshArgv(host.ssh, host.herdrBin ?? "herdr", ["integration", "status"]), run),
 			]);
 			const label = isSshOmp ? "ssh-omp runtime" : "herdr omp integration";

@@ -89,7 +89,8 @@ export async function fetchLaneBranch(input: {
 /** `PrLandDeps.worktree` of a remote lane: `drift` reads the host worktree's HEAD at the claim; `cleanUp` is the
  * close's order — the recorded file evidence first (`preserve`), then the temporary ref and the host's worktree and
  * branch — and returns what was not done (the owner's next note). A worktree that can be read and drifted is left
- * for the owner, like the local twin; one that cannot be read still goes through the removal. */
+ * for the owner, like the local twin; one that cannot be read is left too — an unreadable HEAD proves nothing about
+ * the merged sha or the tree's cleanliness. */
 export function remoteLaneWorktree(input: {
 	ops: TaskHostOps;
 	localRepo: string;
@@ -124,7 +125,11 @@ export function remoteLaneWorktree(input: {
 		},
 		cleanUp: async () => {
 			const head = await readHead();
-			if (!("failed" in head) && (!head.clean || head.sha !== input.sha)) {
+			if ("failed" in head) {
+				await dropRef().catch(() => undefined);
+				return `원격 worktree HEAD를 읽지 못했습니다: ${head.failed} — 원격 worktree를 지우지 않았습니다: ${input.worktree}. 확인 뒤 손으로 지우세요`;
+			}
+			if (!head.clean || head.sha !== input.sha) {
 				await dropRef().catch(() => undefined);
 				return head.clean
 					? `원격 worktree HEAD(${head.sha.slice(0, 12)})가 착지한 커밋이 아니어서 지우지 않았습니다: ${input.worktree} — 확인 뒤 손으로 지우세요`

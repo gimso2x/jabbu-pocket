@@ -1,4 +1,4 @@
-import { lstatSync, type Stats } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 
 /** The one git call `hiddenChanges` needs (`GitRunner` of `verify.ts`, which imports this file). */
@@ -6,10 +6,32 @@ type Git = (args: string[]) => Promise<{ code: number; stdout: string; stderr: s
 
 const HIDDEN_PATHS_MAX = 200;
 
+/** What `hiddenChanges` reads of a path on the lane's disk. */
+interface DiskEntry {
+	symlink: boolean;
+	executable: boolean;
+}
+
+/**
+ * `lstat` of one path on the disk the lane's git works on: the entry, `undefined` when nothing is there, or
+ * `"unavailable"` when that disk cannot be read from here (a remote host's disk is not the bot's).
+ */
+export type DiskStat = (path: string) => Promise<DiskEntry | undefined | "unavailable">;
+
+/** The bot's own disk. */
+export const localDiskStat: DiskStat = async (path) => {
+	try {
+		const stats = lstatSync(path);
+		return { symlink: stats.isSymbolicLink(), executable: (stats.mode & 0o100) !== 0 };
+	} catch {
+		return undefined;
+	}
+};
+
 /** The git mode a path on disk has: a symlink, or a file with or without its owner's execute bit. */
-function diskMode(stats: Stats, fileMode: boolean): string {
-	if (stats.isSymbolicLink()) return "120000";
-	return fileMode && (stats.mode & 0o100) !== 0 ? "100755" : "100644";
+function diskMode(entry: DiskEntry, fileMode: boolean): string {
+	if (entry.symlink) return "120000";
+	return fileMode && entry.executable ? "100755" : "100644";
 }
 
 /**
@@ -17,9 +39,20 @@ function diskMode(stats: Stats, fileMode: boolean): string {
  * differs from `HEAD`'s in content or in mode (the execute bit, unless `core.fileMode` is off, or a symlink in place
  * of a file: `hash-object` follows a link, so its content alone can match) — a path missing on disk differs only
  * under assume-unchanged; a sparse checkout leaves skip-worktree paths out on purpose. `{ failed }` when git cannot
- * say. Status alone calls such a tree clean.
+ * say. Status alone calls such a tree clean. A `stat` of another host's disk may answer `{ unavailable }` when it
+ * cannot read a flagged path: not a change, but not a clean tree either.
  */
-export async function hiddenChanges(git: Git, dir: string): Promise<string[] | { failed: string }> {
+export async function hiddenChanges(git: Git, dir: string): Promise<string[] | { failed: string }>;
+export async function hiddenChanges(
+	git: Git,
+	dir: string,
+	stat: DiskStat,
+): Promise<string[] | { failed: string } | { unavailable: string }>;
+export async function hiddenChanges(
+	git: Git,
+	dir: string,
+	stat: DiskStat = localDiskStat,
+): Promise<string[] | { failed: string } | { unavailable: string }> {
 	const flagged = await git(["-C", dir, "ls-files", "-v", "-s", "-z"]);
 	if (flagged.code !== 0) return { failed: `git ls-files failed in ${dir}: ${flagged.stderr.trim().split("\n")[0]}` };
 	const changed: string[] = [];
@@ -33,12 +66,8 @@ export async function hiddenChanges(git: Git, dir: string): Promise<string[] | {
 		const mode = entry.slice(2, tab).split(" ")[0];
 		const path = entry.slice(tab + 1);
 		const onDisk = join(dir, path);
-		let stats: Stats | undefined;
-		try {
-			stats = lstatSync(onDisk);
-		} catch {
-			stats = undefined;
-		}
+		const stats = await stat(onDisk);
+		if (stats === "unavailable") return { unavailable: `cannot read ${path} on the lane's host` };
 		const skipWorktree = tag === "S" || tag === "s";
 		if (stats === undefined) {
 			if (!skipWorktree) changed.push(path);

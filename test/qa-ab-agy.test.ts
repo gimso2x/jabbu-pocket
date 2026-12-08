@@ -28,9 +28,9 @@ describe("qa-ab agy·스레드 맥락 수정", () => {
 		const n1 = `[첨부: ${f1} (image/png)]`;
 		const n2 = `[첨부: ${f2} (image/png)]`;
 		const text = ["````md", "```", n1, "````", n2].join("\n");
-		const blocks = await promptImageBlocks(text, inbound);
+		const { blocks } = await promptImageBlocks(text, inbound);
 		expect(blocks).toEqual([{ type: "image", mimeType: "image/png", data: Buffer.from(PNG_B).toString("base64") }]);
-		expect(await promptImageBlocks(["````md", "```", n1, "````"].join("\n"), inbound)).toEqual([]);
+		expect((await promptImageBlocks(["````md", "```", n1, "````"].join("\n"), inbound)).blocks).toEqual([]);
 	});
 
 	test("#15: threadContextBlock folds newlines in the thread root so an embedded attachment note is not standalone", async () => {
@@ -63,7 +63,7 @@ describe("qa-ab agy·스레드 맥락 수정", () => {
 		expect(replyRow.row).toBeDefined();
 		const block = threadContextBlock(store, thrOrigin, replyRow.row);
 		expect(block).not.toBeNull();
-		expect(await promptImageBlocks(block ?? "", inbound)).toEqual([]);
+		expect((await promptImageBlocks(block ?? "", inbound)).blocks).toEqual([]);
 		store.close();
 	});
 

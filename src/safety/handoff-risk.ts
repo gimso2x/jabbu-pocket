@@ -7,6 +7,7 @@
 import { posix } from "node:path";
 import { escapeRegExp, pushesProtected, REMOTE_WRITE_HIGH_RISK_RULES, remoteWriteHits } from "./handoff-remote-vcs";
 import { INVISIBLE } from "./injection";
+import { foldHeadRedirects } from "./redirect-fold";
 import { type Edit, edited, inLine, replaced, type Spelling, shellSpelling } from "./shell-spelling";
 
 export type HandoffVerdict = "clear" | "advisory" | "high_risk";
@@ -1012,7 +1013,10 @@ function scanLine(text: string, line: number, branches: readonly string[], cwd: 
 	const findings: HandoffFinding[] = [];
 	const scanned = new Set<string>();
 	const sqlRead = /\$'/.test(text) ? shellSpelling(rendered, " ") : undefined;
-	for (const spelling of [written, shellRead(written), shellRead(rendered), ...(sqlRead ? [sqlRead] : [])]) {
+	const readings = [written, shellRead(written), shellRead(rendered)];
+	// The folded readings come after the plain ones: a redirect target is only hidden from the rules that read it as a command.
+	const folded = readings.map(foldHeadRedirects);
+	for (const spelling of [...readings, ...folded, ...(sqlRead ? [sqlRead] : [])]) {
 		if (scanned.has(spelling.text)) continue;
 		scanned.add(spelling.text);
 		for (const finding of scanSpelling(spelling, line, branches, text, cwd)) {

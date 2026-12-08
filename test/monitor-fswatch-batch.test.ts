@@ -113,6 +113,17 @@ describe("ChangeBatch paths", () => {
 		expect(lines[lines.length - 1]).toBe(`… and ${within + 20_000 - WATCH_PAYLOAD_LINES} more`);
 	});
 
+	test("one hot path re-added past the overflow cap counts once, not per sighting", () => {
+		const { batch } = makeBatch();
+		const within = WATCH_TRACKED_MAX + WATCH_OVERFLOW_MAX;
+		for (let i = 0; i < within; i++) batch.add(`d/f${i}`);
+		for (let i = 0; i < 5000; i++) batch.add("d/hot.log");
+		expect(batch.size).toBe(within + 1);
+		const lines = batch.take().split("\n");
+		expect(lines.length).toBe(WATCH_PAYLOAD_LINES + 1);
+		expect(lines[lines.length - 1]).toBe(`… and ${within + 1 - WATCH_PAYLOAD_LINES} more`);
+	});
+
 	test("control characters stay on one payload line per path", () => {
 		const { batch } = makeBatch();
 		for (const p of ["a\nb", "c\rd", "e\tf", "g\x1bh", "i\\j"]) batch.add(p);

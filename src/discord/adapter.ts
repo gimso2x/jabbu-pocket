@@ -471,7 +471,11 @@ export class DiscordAdapter implements ChannelAdapter {
 			const message = interaction.message;
 			// Discord refused the ACK, so the owner saw this click fail: running the action would execute it blind,
 			// and the owner's re-click would run it a second time. An ambiguous failure may have landed, so it runs.
-			if ((await respond({ type: DEFERRED_UPDATE_MESSAGE })) === "failed-definitive") return;
+			if ((await respond({ type: DEFERRED_UPDATE_MESSAGE })) === "failed-definitive") {
+				// The action never ran: a gateway replay of this id must not read as a duplicate.
+				this.#seenInteractions.delete(interaction.id);
+				return;
+			}
 			if (customId === undefined || message === undefined) return;
 			try {
 				this.#port.rememberMessage(message.id, message.channel_id);
