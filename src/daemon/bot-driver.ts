@@ -3,7 +3,7 @@ import type { JabbuConfig } from "../config";
 import type { DriverFactory } from "../core/mailbox";
 import type { MailboxClock } from "../core/types";
 import { realProcessRunner } from "../dispatch/omp";
-import type { RemoteLaneTarget } from "../lanes/remote-lane-target";
+import type { LaneRemoteResolution } from "../lanes/remote-lane-target";
 import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
@@ -47,7 +47,7 @@ export interface BotDriverFactoryDeps {
 	botRpcEnv: (ompProfile: string | undefined) => TaskRpcEnv;
 	taskDriver: (originKey: string, sessionDir: string, rpcEnv: TaskRpcEnv) => OmpSessionDriver;
 	/** A lane origin's remote ssh-omp target (`dispatchHosts` + lane meta): its omp child runs over ssh stdio. */
-	remoteLaneTargetFor?: (originKey: string) => RemoteLaneTarget | undefined;
+	remoteLaneTargetFor?: (originKey: string) => LaneRemoteResolution;
 	/** 테스트 seam: `createSshRpcSpawn`이 띄울 로컬 ssh 프로세스 자리(기본 `spawnProcessGroup`). */
 	remoteLaneSpawnChild?: SshRpcSpawnInput["spawnChild"];
 }
@@ -83,7 +83,15 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 			now: deps.clock.now(),
 			log: deps.log,
 		});
-		const remote = isLaneOrigin(origin) ? deps.remoteLaneTargetFor?.(origin) : undefined;
+		const resolved = isLaneOrigin(origin) ? deps.remoteLaneTargetFor?.(origin) : undefined;
+		// A remote lane whose host vanished from dispatchHosts is refused here instead of starting locally on a
+		// path that only exists on the ssh host (or, worse, coincidentally exists here too): the #1465 refusal
+		// only fired when the target resolved, so a vanished host silently fell through to the local driver.
+		if (resolved?.kind === "unresolvable")
+			throw new Error(
+				`원격 레인의 호스트를 찾을 수 없습니다 (origin ${origin}, host ${resolved.host}) — dispatchHosts에서 사라진 호스트라 로컬로 시작하지 않습니다`,
+			);
+		const remote = resolved?.kind === "remote" ? resolved.target : undefined;
 		// agy has no remote transport: a remote lane refuses here instead of starting locally on a
 		// path that only exists on the ssh host (or, worse, coincidentally exists here too).
 		if (remote !== undefined && config.agent === "agy")

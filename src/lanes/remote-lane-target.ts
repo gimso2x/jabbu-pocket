@@ -23,7 +23,35 @@ export interface RemoteLaneTarget {
 	systemd?: { unit: string; memoryHigh?: string; memoryMax?: string };
 }
 
-/** 레인 하나의 원격 목적지. host·원격 세션 디렉터리가 없거나 설정에 없는 호스트면 `undefined`(로컬 레인). */
+/** A lane origin's remote destination, or why it has none. `local` is a lane with no remote meta; `remote` is a
+ * resolved ssh target; `unresolvable` names a host the lane's meta carries but `dispatchHosts` no longer has — the
+ * lane must be refused, never started locally on a path that only exists on that host (or coincidentally exists
+ * here too). */
+export type LaneRemoteResolution =
+	| { kind: "local" }
+	| { kind: "remote"; target: RemoteLaneTarget }
+	| { kind: "unresolvable"; host: string };
+
+/**
+ * Whether a lane runs locally, remotely, or on a host that vanished from `dispatchHosts`. `laneRemoteTargetOf`
+ * alone cannot tell the first from the third (both are `undefined`); the driver factory uses this one so an
+ * unresolvable remote lane is refused instead of starting locally.
+ */
+export function resolveLaneRemoteTarget(
+	lane: LaneRow | undefined,
+	hosts: Record<string, DispatchHostConfig> | undefined,
+): LaneRemoteResolution {
+	const meta = lane?.meta;
+	const host = meta?.host;
+	if (meta === undefined || host === undefined || meta.remoteSessionDir === undefined) return { kind: "local" };
+	const target = laneRemoteTargetOf(lane, hosts);
+	return target === undefined ? { kind: "unresolvable", host } : { kind: "remote", target };
+}
+
+/**
+ * 레인 하나의 원격 목적지. host·원격 세션 디렉터리가 없거나 설정에 없는 호스트면 `undefined` — 로컬 레인과
+ * 호스트가 사라진 원격 레인을 구분하지 않으므로, 구분이 필요하면 `resolveLaneRemoteTarget`을 쓴다.
+ */
 export function laneRemoteTargetOf(
 	lane: LaneRow | undefined,
 	hosts: Record<string, DispatchHostConfig> | undefined,
@@ -56,10 +84,11 @@ export function laneRemoteTargetOf(
 /**
  * bot-driver의 `remoteLaneTargetFor` seam을 만든다. 스토어와 호스트 맵을 값이 아니라 getter로 받아 호출 때마다 읽는다:
  * 데몬 reload가 `config`를 통째로 바꿔도(`dispatchHosts` 포함) 기동 때 값에 묶이지 않고 새 호스트 설정을 따른다.
+ * 호스트가 사라진 원격 레인은 `unresolvable`로 돌려준다 — 드라이버가 로컬로 시작하지 않고 거부한다.
  */
 export function makeRemoteLaneTargetFor(
 	getStore: () => { getLaneByOrigin(origin: string): LaneRow | undefined },
 	getHosts: () => Record<string, DispatchHostConfig> | undefined,
-): (origin: string) => RemoteLaneTarget | undefined {
-	return (origin) => laneRemoteTargetOf(getStore().getLaneByOrigin(origin), getHosts());
+): (origin: string) => LaneRemoteResolution {
+	return (origin) => resolveLaneRemoteTarget(getStore().getLaneByOrigin(origin), getHosts());
 }

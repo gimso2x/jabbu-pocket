@@ -3,7 +3,13 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
 import { createBotDriverFactory } from "../src/daemon/bot-driver";
-import { laneRemoteTargetOf, makeRemoteLaneTargetFor, type RemoteLaneTarget } from "../src/lanes/remote-lane-target";
+import {
+	type LaneRemoteResolution,
+	laneRemoteTargetOf,
+	makeRemoteLaneTargetFor,
+	type RemoteLaneTarget,
+	resolveLaneRemoteTarget,
+} from "../src/lanes/remote-lane-target";
 import type { LaneRow } from "../src/lanes/status";
 import { createLogger } from "../src/log";
 import { AgyOmpDriver } from "../src/omp/agy-driver";
@@ -266,15 +272,29 @@ test("laneRemoteTargetOf maps lane meta + dispatchHosts; absent host or unknown 
 	expect(laneRemoteTargetOf(REMOTE_LANE, undefined)).toBeUndefined();
 });
 
+test("resolveLaneRemoteTarget tells a local lane from a remote lane whose host vanished (r67 r-lists F2)", () => {
+	expect(resolveLaneRemoteTarget(REMOTE_LANE, HOSTS)).toEqual({
+		kind: "remote",
+		target: expect.objectContaining({ sshTarget: "worker@node2" }),
+	});
+	const noHost: LaneRow = { ...REMOTE_LANE, meta: { startedAt: 1, lastProgressAt: 1, steerSeq: 0 } };
+	expect(resolveLaneRemoteTarget(noHost, HOSTS)).toEqual({ kind: "local" });
+	const unknownHost: LaneRow = { ...REMOTE_LANE, meta: { ...REMOTE_LANE.meta, host: "node3" } };
+	expect(resolveLaneRemoteTarget(unknownHost, HOSTS)).toEqual({ kind: "unresolvable", host: "node3" });
+	// The host map itself gone (a reload with no dispatchHosts) is the same refusal, not a local lane.
+	expect(resolveLaneRemoteTarget(REMOTE_LANE, undefined)).toEqual({ kind: "unresolvable", host: "node2" });
+	expect(resolveLaneRemoteTarget(undefined, HOSTS)).toEqual({ kind: "local" });
+});
+
 test("makeRemoteLaneTargetFor reads the host map on every call (reload swaps dispatchHosts)", () => {
 	let hosts: Record<string, DispatchHostConfig> | undefined = HOSTS;
 	const targetFor = makeRemoteLaneTargetFor(
 		() => ({ getLaneByOrigin: () => REMOTE_LANE }),
 		() => hosts,
 	);
-	expect(targetFor("o")).toBeDefined();
+	expect(targetFor("o").kind).toBe("remote");
 	hosts = undefined;
-	expect(targetFor("o")).toBeUndefined();
+	expect(targetFor("o")).toEqual({ kind: "unresolvable", host: "node2" });
 });
 
 test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps local/chat origins untouched", async () => {
@@ -315,7 +335,7 @@ test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps l
 		rotationContextFor: () => null,
 		botRpcEnv: () => ({ env: { OMP_HOST_DRIVER: "jabbu-pocket" } }),
 		taskDriver: () => new RpcOmpDriver({ ompExecutable: "omp", cwd: h.dir, sessionDir: h.dir }),
-		remoteLaneTargetFor: (origin) => (origin === "jabbu/work/lane-1" ? target : undefined),
+		remoteLaneTargetFor: (origin) => (origin === "jabbu/work/lane-1" ? { kind: "remote", target } : { kind: "local" }),
 		remoteLaneSpawnChild: peer.spawn,
 	});
 
@@ -369,17 +389,63 @@ test("createBotDriverFactory refuses an agy remote lane instead of starting it l
 		remoteLaneTargetFor: (origin) =>
 			origin === "jabbu/work/lane-1"
 				? {
-						sshTarget: "worker@node2",
-						remoteCwd: "/srv/work/proj",
-						remoteSessionDir: "/srv/jabbu/lanes/lane-1/session",
+						kind: "remote",
+						target: {
+							sshTarget: "worker@node2",
+							remoteCwd: "/srv/work/proj",
+							remoteSessionDir: "/srv/jabbu/lanes/lane-1/session",
+						},
 					}
-				: undefined,
+				: { kind: "local" },
 	});
 	expect(() => factory("jabbu/work/lane-1", join(h.dir, "sessions", "e1"))).toThrow(
 		"원격 레인은 agy와 함께 쓸 수 없습니다",
 	);
 	// A local agy lane still builds its driver (no remote target, no refusal).
 	expect(factory("jabbu/work/local-1", join(h.dir, "sessions", "e2"))).toBeInstanceOf(AgyOmpDriver);
+});
+
+test("createBotDriverFactory refuses a remote lane whose host vanished instead of starting it locally (r67 r-lists F2)", () => {
+	const h = makeHome("jabbu-vanished-host-refuse-");
+	tempDirs.push(h.dir);
+	const clock = { now: () => 1_000_000 };
+	const deps = {
+		secretsDir: join(h.dir, "secrets"),
+		personaFiles: {
+			persona: join(h.dir, "workspace", "persona.md"),
+			soul: join(h.dir, "workspace", "soul.md"),
+			owner: join(h.dir, "workspace", "owner.md"),
+			secrets: { secretsDir: join(h.dir, "secrets"), configFile: h.config.configPath },
+		},
+		onPersonaError: () => {},
+		clock,
+		log: createLogger({ sink: () => {}, clock, redact }),
+		ompModel: {},
+		cwdFor: () => h.config.workspaceDir,
+		peerTouched: () => false,
+		floorsSurfaceFor: () => ({}),
+		hostToolsFor: () => [],
+		answerDialogsFor: () => undefined,
+		rotationContextFor: () => null,
+		botRpcEnv: () => ({ env: {} }),
+		taskDriver: () => new RpcOmpDriver({ ompExecutable: "omp", cwd: h.dir, sessionDir: h.dir }),
+		remoteLaneTargetFor: (origin: string): LaneRemoteResolution =>
+			origin === "jabbu/work/lane-1" ? { kind: "unresolvable", host: "node2" } : { kind: "local" },
+	};
+	const factory = createBotDriverFactory({ ...deps, getConfig: () => ({ ...h.config, ompProfile: undefined }) });
+	expect(() => factory("jabbu/work/lane-1", join(h.dir, "sessions", "e1"))).toThrow(
+		"원격 레인의 호스트를 찾을 수 없습니다",
+	);
+	// A local lane still builds its driver (no remote target, no refusal).
+	expect(factory("jabbu/work/local-1", join(h.dir, "sessions", "e2"))).toBeInstanceOf(RpcOmpDriver);
+	// The refusal fires before the agent branch: an agy config reports the vanished host, not the agy refusal.
+	const agyFactory = createBotDriverFactory({
+		...deps,
+		getConfig: () => ({ ...h.config, agent: "agy", agyExecutable: "/bin/true" }),
+	});
+	expect(() => agyFactory("jabbu/work/lane-1", join(h.dir, "sessions", "e1"))).toThrow(
+		"원격 레인의 호스트를 찾을 수 없습니다",
+	);
 });
 
 test("remote driver creates the local cwd but not the remote session dir (r61 F2)", async () => {
