@@ -611,7 +611,6 @@ export class DiscordAdapter implements ChannelAdapter {
 		editedAt?: string,
 		fromBackfill = false,
 	): Promise<IngestOutcome> {
-		if (!fromBackfill) seedBackfillTarget(this.#backfillCursors, this.#clock.now(), event.channel_id);
 		if (!READ_TYPES.has(event.type)) return this.#drop(event, "subtype");
 		const botUserId = await this.#ready;
 		if (botUserId === undefined) return "dropped";
@@ -644,6 +643,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (place.conversationId === this.#logChannel) return this.#drop(event, "log_channel");
 			({ conversationId, threadId } = place);
 		}
+		if (!fromBackfill) seedBackfillTarget(this.#backfillCursors, this.#clock.now(), event.channel_id); // after the gates: only a taken message enrols its channel (r70 F7)
 		// One thread's intake runs in arrival order: an edit must not overtake the original, a reply must not record before
 		// its root (other threads run beside). A DM shares the conversation's top-level key, so a slow download is not
 		// overtaken by the plain message after it. A thread reply first waits out its root's placement, so it queues behind the root.

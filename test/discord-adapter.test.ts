@@ -2671,4 +2671,46 @@ describe("backfill seeding (r66 F3)", () => {
 		await transport.emitMessage(message("또 옴", { channel_id: DM, guild_id: undefined }));
 		expect(keys.get(`dc:${DM}`)).toBe("999999999999999999");
 	});
+
+	describe("dropped messages leave no cursor (r70 F7)", () => {
+		// The seed must run only once a message passed the owner + guild + log-channel gates: a channel
+		// a dropped message enrolled would stay a backfill target forever, its watermark advancing on
+		// every recovery pass, even though the ingest drops everything from it.
+		test("a stranger's message in an allowlisted guild leaves no cursor", async () => {
+			const { cursors, keys } = mapCursors();
+			await adapter({ guildIds: [GUILD], recovery: { cursors, targets: () => [] } });
+			await transport.emitMessage(message(`<@${BOT}> 나도`, { author: { id: STRANGER } }));
+			expect(keys.get(`dc:${CH}`)).toBeUndefined();
+		});
+
+		test("a message in a guild outside guildIds leaves no cursor", async () => {
+			const { cursors, keys } = mapCursors();
+			await adapter({ guildIds: [GUILD], recovery: { cursors, targets: () => [] } });
+			await transport.emitMessage(message(`<@${BOT}> 남의 서버`, { guild_id: OTHER_GUILD }));
+			expect(keys.get(`dc:${CH}`)).toBeUndefined();
+		});
+
+		test("an owner message in the log channel leaves no cursor", async () => {
+			const LOG = "222222222222222222";
+			transport.setChannel({ id: LOG, type: 0, guildId: GUILD });
+			const { cursors, keys } = mapCursors();
+			await adapter({ logChannel: LOG, recovery: { cursors, targets: () => [] } });
+			await transport.emitMessage(message(`<@${BOT}> 이거 해줘`, { channel_id: LOG }));
+			expect(keys.get(`dc:${LOG}`)).toBeUndefined();
+		});
+
+		test("the bot's own post leaves no cursor", async () => {
+			const { cursors, keys } = mapCursors();
+			await adapter({ recovery: { cursors, targets: () => [] } });
+			await transport.emitMessage(message("봇 공지", { author: { id: BOT } }));
+			expect(keys.get(`dc:${CH}`)).toBeUndefined();
+		});
+
+		test("an owner message in an allowlisted guild channel is still seeded", async () => {
+			const { cursors, keys } = mapCursors();
+			await adapter({ guildIds: [GUILD], recovery: { cursors, targets: () => [] } });
+			await transport.emitMessage(message(`<@${BOT}> 여기는 대화`, { channel_id: CH }));
+			expect(keys.get(`dc:${CH}`)).toBe(snowflakeAt(1_800_000_000_000 - BOOTSTRAP_LOOKBACK_MS));
+		});
+	});
 });
