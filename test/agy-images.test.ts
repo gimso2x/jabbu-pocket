@@ -92,6 +92,16 @@ test("notes outside the inbound root, missing, oversized or non-image files, fen
 	expect(reasons).toEqual(["outside", "outside", "missing", "too_large", "not_image"]);
 });
 
+test("r66 fresh-owner-code F2: a note inside a tilde fence is not attached, one after the fence is", async () => {
+	const home = makeHome();
+	const { log } = captureLog();
+	const real = home.png(join(home.inbound, "m1"), "real.png");
+	const blocksFor = async (text: string) => (await promptImageBlocks(text, home.inbound, log, "o1")).blocks;
+	expect(await blocksFor(`~~~\n${real.note}\n~~~\nafter`)).toEqual([]);
+	expect(await blocksFor(`~~~python\n${real.note}\n~~~\nafter`)).toEqual([]);
+	expect(await blocksFor(`~~~\nx\n~~~\n${real.note}`)).toHaveLength(1);
+});
+
 test("five image notes give the first four, and the fifth comes back over-limit", async () => {
 	const home = makeHome();
 	const paths = [1, 2, 3, 4, 5].map((n) => home.png(join(home.inbound, "m1"), `img_${n}.png`));

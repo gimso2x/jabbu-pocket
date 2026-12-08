@@ -1,13 +1,14 @@
 import { type FenceMark, fenceCloses, fenceOpen } from "../channel/fence";
 
-/** Splits any backtick run reaching `maxRun` with U+200B so wrapping code fences stay trackable by `chunkText`. */
-export function clampBacktickRuns(text: string, maxRun: number): string {
+/** Splits any backtick or tilde run reaching `maxRun` with U+200B so wrapping code fences stay trackable by `chunkText`. */
+export function clampFenceRuns(text: string, maxRun: number): string {
 	if (maxRun < 2) return text;
 	let out = "";
 	let run = 0;
+	let runChar = "";
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i] as string;
-		if (ch === "`") {
+		if ((ch === "`" || ch === "~") && ch === runChar) {
 			if (run === maxRun - 1) {
 				out += "\u200B";
 				run = 0;
@@ -16,7 +17,8 @@ export function clampBacktickRuns(text: string, maxRun: number): string {
 			run += 1;
 		} else {
 			out += ch;
-			run = 0;
+			run = ch === "`" || ch === "~" ? 1 : 0;
+			runChar = ch;
 		}
 	}
 	return out;

@@ -149,14 +149,6 @@ export function chunkText(
 	return kept.length > 0 ? kept : [chunks[0] ?? ""];
 }
 
-/** The backtick count of a line opening a fence (up to 3 spaces, 3+ backticks, an info string without backticks);
- * `undefined` when it opens none. The one line-head rule every renderer's fence handling shares. */
-export const fenceOpenRun = (line: string): number | undefined => /^ {0,3}(`{3,})[^`]*$/.exec(line)?.[1]?.length;
-
-/** The backtick count of a line closing a fence (up to 3 spaces, backticks alone, optional trailing spaces and CR);
- * `undefined` when it closes none. A fence closes only on a line at least as long as its opening run. */
-export const fenceCloseRun = (line: string): number | undefined => /^ {0,3}(`+)[ \t]*\r?$/.exec(line)?.[1]?.length;
-
 /** How a thread's ⏳ status message and 👀 reaction end: normal close, failure, a cancelled wait, or an answer the
  * delivery ledger gave up on (ambiguous send, retries spent, expired). */
 export type FinalOutcome = "done" | "failed" | "cancelled" | "undelivered";

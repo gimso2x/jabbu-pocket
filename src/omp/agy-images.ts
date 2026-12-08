@@ -1,6 +1,6 @@
 import { open, realpath, stat } from "node:fs/promises";
 import { sniffImageMime } from "../channel/attachments";
-import { fenceCloseRun, fenceOpenRun } from "../channel/text";
+import { type FenceMark, fenceCloses, fenceOpen } from "../channel/fence";
 import type { Logger } from "../log";
 import { isInside } from "../safety/inside";
 
@@ -33,7 +33,7 @@ const MAGIC_HEAD_BYTES = 12;
 /** Paths of the image notes that stand alone on a line outside fences and quoted blocks, in order. */
 function notedImagePaths(text: string): string[] {
 	const paths: string[] = [];
-	let fence = 0;
+	let fence: FenceMark | undefined;
 	let quoteEnd: string | undefined;
 	for (const line of text.split("\n")) {
 		const trimmed = line.trim();
@@ -41,11 +41,11 @@ function notedImagePaths(text: string): string[] {
 			if (trimmed === quoteEnd) quoteEnd = undefined;
 			continue;
 		}
-		if (fence > 0) {
-			if ((fenceCloseRun(line) ?? 0) >= fence) fence = 0;
+		if (fence !== undefined) {
+			if (fenceCloses(line, fence)) fence = undefined;
 			continue;
 		}
-		const open = fenceOpenRun(line);
+		const open = fenceOpen(line);
 		if (open !== undefined) {
 			fence = open;
 			continue;
