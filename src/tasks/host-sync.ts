@@ -54,7 +54,8 @@ const failureOf = (result: RemoteResult, what: string): string =>
 	`${what} 실패: ${redactThenClip(result.lines.find((line) => /error|fatal/i.test(line)) ?? result.lines[0] ?? `exit ${result.code}`, LINE_MAX)}`;
 
 /** `git ls-files` listing every path git ignores in a worktree; a wholly ignored directory is one `dir/` line. */
-const IGNORED_LIST_ARGS = ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory"];
+const FILE_LIST_ARGS = ["ls-files", "--others", "--ignored", "--exclude-standard"];
+const IGNORED_LIST_ARGS = [...FILE_LIST_ARGS, "--directory"];
 /** Ignored paths a cleanup may delete: dependency, build and cache output that is made again from the sources. */
 const REBUILT_DIRS = new Set([
 	"node_modules",
@@ -75,16 +76,35 @@ const REBUILT_DIRS = new Set([
 const REBUILT_FILE = /(?:\.pyc|\.pyo|\.tsbuildinfo|(?:^|\/)\.DS_Store)$/;
 const KEPT_SHOWN = 5;
 
+/** The harness's live state at the worktree root (rewritten each session, never read after a merge), and the directory line git lists for it. */
+const HARNESS_STATE = ["doc/boulder.json", "doc/ulw-execute", "doc/super-run"];
+const isHarnessState = (path: string): boolean => {
+	const bare = path.replace(/\/$/, "");
+	return HARNESS_STATE.some((state) => bare === state || bare.startsWith(`${state}/`));
+};
+const isRebuilt = (path: string): boolean =>
+	REBUILT_FILE.test(path) || path.split("/").some((part) => REBUILT_DIRS.has(part));
+
 /**
  * The paths of an `IGNORED_LIST_ARGS` listing a cleanup must not delete unseen (a `.env`, local data, a worker's
- * notes): every ignored path but rebuilt output (`REBUILT_DIRS` anywhere in the path, `REBUILT_FILE`).
+ * notes): every ignored path but rebuilt output and the harness's state. A directory line that holds harness state
+ * (`doc/`) is replaced by its files (`relist`, no `--directory`); one that cannot be listed stays as a kept path.
  */
-function keptIgnoredOf(listing: string): string[] {
-	return listing
-		.split("\n")
-		.map((line) => line.trim())
-		.filter((path) => path !== "")
-		.filter((path) => !REBUILT_FILE.test(path) && !path.split("/").some((part) => REBUILT_DIRS.has(part)));
+async function keptIgnoredOf(listing: string, relist: (dir: string) => Promise<string | undefined>): Promise<string[]> {
+	const lines = (text: string) =>
+		text
+			.split("\n")
+			.map((line) => line.trim())
+			.filter((line) => line !== "");
+	const kept: string[] = [];
+	for (const path of lines(listing)) {
+		if (isHarnessState(path) || isRebuilt(path)) continue;
+		const inner =
+			path.endsWith("/") && HARNESS_STATE.some((state) => state.startsWith(path)) ? await relist(path) : undefined;
+		if (inner === undefined) kept.push(path);
+		else kept.push(...lines(inner).filter((file) => !isHarnessState(file) && !isRebuilt(file)));
+	}
+	return kept;
 }
 
 /** Why the worktree stays: the kept ignored paths (count and the first few). */
@@ -103,7 +123,10 @@ export async function keptIgnoredNote(
 	const listed = await git(["-C", dir, ...IGNORED_LIST_ARGS]);
 	if (listed.code !== 0)
 		return `git ls-files 실패(${dir}): ${redactThenClip(listed.stderr.trim().split("\n")[0] ?? "", LINE_MAX)} — worktree를 지우지 않았습니다. 확인 뒤 손으로 지우세요`;
-	const kept = keptIgnoredOf(listed.stdout);
+	const kept = await keptIgnoredOf(listed.stdout, async (sub) => {
+		const inner = await git(["-C", dir, ...FILE_LIST_ARGS, "--", sub]);
+		return inner.code === 0 ? inner.stdout : undefined;
+	});
 	return kept.length === 0 ? undefined : keptReason(kept, dir);
 }
 
@@ -125,7 +148,13 @@ export async function removeRemoteWorktree(
 	if (ignored.down) return unreachable(ignored);
 	if (ignored.code !== 0 && !alreadyGone(ignored.lines, WORKTREE_DIR_GONE))
 		return `${failureOf(ignored, "git ls-files")} — worktree를 지우지 않았습니다`;
-	const kept = ignored.code === 0 ? keptIgnoredOf(ignored.lines.join("\n")) : [];
+	const kept =
+		ignored.code === 0
+			? await keptIgnoredOf(ignored.lines.join("\n"), async (sub) => {
+					const inner = await remote(run, sshTarget, ["git", "-C", worktree, ...FILE_LIST_ARGS, "--", sub]);
+					return inner.code === 0 ? inner.lines.join("\n") : undefined;
+				})
+			: [];
 	if (kept.length > 0) return keptReason(kept, worktree);
 	let first: string | undefined;
 	const steps: [string, string[]][] = [
