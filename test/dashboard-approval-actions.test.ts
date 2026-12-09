@@ -59,7 +59,7 @@ describe("ApprovalBroker web direct actions", () => {
 		const { broker, store, cleanup } = makeBroker();
 		try {
 			const wait = broker.request("300000000000000001", "배포 승인 요청");
-			await Bun.sleep(10);
+			await new Promise((resolve) => setImmediate(resolve));
 			const id = "300000000000000001:1";
 			expect(store.getApproval(id)?.status).toBe("pending");
 			expect(broker.describeLive(id)).toEqual({
@@ -83,7 +83,7 @@ describe("ApprovalBroker web direct actions", () => {
 		const { broker, cleanup } = makeBroker();
 		try {
 			const wait = broker.ask("300000000000000001", "질문입니다");
-			await Bun.sleep(10);
+			await new Promise((resolve) => setImmediate(resolve));
 			const id = "300000000000000001:1";
 			expect(broker.replyFromWeb(id, "A안으로 진행해 주세요")).toBe(true);
 			const outcome = await wait;
