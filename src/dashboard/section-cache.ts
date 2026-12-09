@@ -1,3 +1,4 @@
+import { cutCodePointSafe } from "../channel/text";
 import { redact } from "../redact";
 import type { Section } from "./section";
 
@@ -5,7 +6,7 @@ const ERROR_CHARS = 200;
 
 /** An outside error text as a card shows it: redacted, one line, cut. */
 export function cleanError(text: string): string {
-	return redact(text).replace(/\s+/g, " ").trim().slice(0, ERROR_CHARS);
+	return cutCodePointSafe(redact(text).replace(/\s+/g, " ").trim(), ERROR_CHARS);
 }
 
 /**
