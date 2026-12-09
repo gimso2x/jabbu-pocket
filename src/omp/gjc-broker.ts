@@ -15,6 +15,16 @@ export interface GjcCliOptions {
 	readonly cwd: string;
 	readonly env: Record<string, string>;
 	readonly timeoutMs: number;
+	/** Request body for `--json-input-stdin`: bodies carry MCP bearer tokens, so they never sit on an argv. */
+	readonly stdin?: string;
+}
+
+/** One HTTP MCP server a session is created with: gjc's own `session.create` wire shape (`mcpServers[]`). */
+export interface GjcMcpServer {
+	readonly type: "http";
+	readonly name: string;
+	readonly url: string;
+	readonly headers: Record<string, string>;
 }
 
 /** Runs `gjc <argv>` to completion; resolves (never rejects) with the exit code and both streams. */
@@ -54,7 +64,7 @@ const defaultCli: GjcCliRunner = async (argv, options) => {
 	const child = Bun.spawn([...argv], {
 		cwd: options.cwd,
 		env: options.env,
-		stdin: "ignore",
+		stdin: options.stdin === undefined ? "ignore" : new Response(options.stdin),
 		stdout: "pipe",
 		stderr: "pipe",
 		timeout: options.timeoutMs,
@@ -150,8 +160,8 @@ export class GjcBroker {
 		return this.#options.executable ?? "gjc";
 	}
 
-	#run(args: readonly string[], timeoutMs = CALL_TIMEOUT_MS): Promise<GjcCliResult> {
-		return this.#cli([this.#executable, ...args], { cwd: this.#options.cwd, env: this.#env, timeoutMs });
+	#run(args: readonly string[], timeoutMs = CALL_TIMEOUT_MS, stdin?: string): Promise<GjcCliResult> {
+		return this.#cli([this.#executable, ...args], { cwd: this.#options.cwd, env: this.#env, timeoutMs, stdin });
 	}
 
 	/** `gjc --version`; `supported` is the minimum-version verdict. */
@@ -168,18 +178,22 @@ export class GjcBroker {
 		return Array.isArray(sessions) ? sessions.length : 0;
 	}
 
+	/**
+	 * `session.create`: the one place a session gets its MCP servers and its model (`modelId` = `provider/id`, the
+	 * "selected" column of `gjc models`; a name gjc does not know fails with `operation_failed`).
+	 */
 	async createSession(input: {
 		idempotencyKey: string;
 		cwd: string;
-		preset?: string;
-		mcpConfigPath?: string;
+		modelId?: string;
+		mcpServers?: readonly GjcMcpServer[];
 	}): Promise<{ sessionId: string }> {
-		const body = {
+		const body = JSON.stringify({
 			cwd: input.cwd,
 			readinessTimeoutMs: READINESS_TIMEOUT_MS,
-			...(input.preset === undefined ? {} : { modelPreset: input.preset }),
-			...(input.mcpConfigPath === undefined ? {} : { mcpConfigPath: input.mcpConfigPath }),
-		};
+			...(input.modelId === undefined ? {} : { modelId: input.modelId }),
+			...(input.mcpServers === undefined || input.mcpServers.length === 0 ? {} : { mcpServers: input.mcpServers }),
+		});
 		const run = await this.#run(
 			[
 				"sdk",
@@ -190,10 +204,10 @@ export class GjcBroker {
 				"session.create",
 				"--idempotency-key",
 				input.idempotencyKey,
-				"--json-input",
-				JSON.stringify(body),
+				"--json-input-stdin",
 			],
 			CREATE_TIMEOUT_MS,
+			body,
 		);
 		const sessionId = resultOf("session.create", run).sessionId;
 		if (typeof sessionId !== "string" || sessionId === "")
@@ -201,12 +215,18 @@ export class GjcBroker {
 		return { sessionId };
 	}
 
-	async resumeSession(sessionId: string): Promise<void> {
-		const run = await this.#run(
-			["sdk", "session", "raw", "control", sessionId, "--op", "session.resume", "--json-input", "{}"],
-			CREATE_TIMEOUT_MS,
-		);
-		resultOf("session.resume", run);
+	/**
+	 * The "selected" model ids of `gjc models` (`provider/id`); undefined when the table has no such column (an
+	 * output this build does not know), so a caller never reports a model missing because of a parse.
+	 */
+	async models(): Promise<string[] | undefined> {
+		const run = await this.#run(["models"], CALL_TIMEOUT_MS);
+		const ids: string[] = [];
+		for (const line of run.stdout.split("\n")) {
+			const cells = line.trim().split(/\s{2,}/);
+			if (cells.length >= 5 && /^[\w.-]+\/\S+$/.test(cells[1] ?? "")) ids.push(cells[1] ?? "");
+		}
+		return ids.length === 0 ? undefined : ids;
 	}
 
 	/** The broker's view of a session; undefined when it no longer serves that id. */

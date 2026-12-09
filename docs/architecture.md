@@ -58,8 +58,8 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | 데몬 → omp 자식 | 공개 stdio RPC 프레임 | omp 내부 구현(import하지 않는다). 자식은 데몬과 같은 유닉스 사용자라 OS 권한으로는 격리되지 않는다 | `src/omp/rpc-client.ts`, `src/omp/env.ts`(`buildChildEnv`: 자식 환경에서 예약 접두 변수 제거), `src/safety/prompt.ts`(바닥글) |
 | omp 자식 → 데몬 | 호스트 도구 호출(`HostToolDef`)뿐 | 도구 인자(비밀 경로·위험 명령·피어가 건드린 대화). 되돌릴 수 없는 일은 승인 카드로 오너에게 돌린다 | `src/safety/host-tools.ts`, `src/safety/approval.ts`, `src/safety/forbidden-paths.ts` |
 | agy 자식 → 데몬(로컬 MCP) | `127.0.0.1` 루프백 + origin별 1회용 Bearer 토큰 | 비-루프백 `Host` 머리말, cross-site 요청, 도구 인자(`hostToolsFor` 가드 그대로 통과) | `src/daemon/host-mcp-server.ts`, `src/dashboard/host-guard.ts` |
-| gjc 자식 → 데몬(로컬 MCP) | agy와 같다: `127.0.0.1` 루프백 + origin별 1회용 Bearer 토큰(세션 생성 때 `0600` 파일로 전달, 정지 시 삭제·폐기) | agy와 같다 | `src/daemon/host-mcp-server.ts`, `src/omp/gjc-binding.ts` |
-| 데몬 → 공유 gjc 브로커 | `gjc sdk session ...` CLI와 세션별 `gjc sdk serve --stdio` 릴레이(자식 환경에서 `JABBU_*`·`SLACK_*`·`GAJAEWAY_HOME` 제거) | 브로커·데몬 프로세스 종료(`session-host-internal`만 종료), 메시지 문구로 오류 분류 | `src/omp/gjc-broker.ts`, `src/omp/gjc-contract.ts` |
+| gjc 자식 → 데몬(로컬 MCP) | agy와 같다: `127.0.0.1` 루프백 + origin별 1회용 Bearer 토큰(세션 생성 본문 `mcpServers`로 전달, 자식 정지 시 폐기) | agy와 같다 | `src/daemon/host-mcp-server.ts`, `src/omp/gjc-binding.ts` |
+| 데몬 → 공유 gjc 브로커 | `gjc sdk session ...` CLI(요청 본문은 stdin)와 세션별 `gjc sdk serve --stdio` 릴레이(자식 환경에서 `JABBU_*`·`SLACK_*`·`GAJAEWAY_HOME` 제거) | 브로커·데몬 프로세스 종료(`session-host-internal`만 종료), 메시지 문구로 오류 분류, 멈춘 세션의 되살림(gjc가 거부: 세션은 드라이버 수명) | `src/omp/gjc-broker.ts`, `src/omp/gjc-contract.ts` |
 | 로컬 프로세스 → 데몬 | 같은 사용자의 `0600` 유닉스 소켓 | 루프백 밖의 HTTP, 허용하지 않은 `Host` 머리말, 인증·CSRF 없는 웹 쓰기 | `src/daemon/ipc.ts`, `src/dashboard/host-guard.ts`, `src/web/auth.ts` |
 | 데몬 → Discord 포럼 | 오너가 설정한 `channels.discord.laneForumId`가 요청 대화와 같은 서버의 포럼 | 다른 서버·포럼 아닌 채널(조용히 레인 채널로 넘어가지 않고 거부), 태그를 추측해 붙이는 일, 모호하게 실패한 글 생성의 재시도. 새 REST 쓰기 길 `POST /channels/{forum}/threads`는 멘션을 달지 않고, 선택 메서드 `ChannelPort.openForumThread`는 redacting 래퍼가 이름·시작 글을 마스킹한 뒤 넘긴다 | `src/discord/forum-post.ts`, `src/discord/forum-tags.ts`, `src/config-lane-forum.ts`, `src/channel/registry.ts` |
 | 데몬 → 원격 호스트 | 오너가 설정한 `dispatchHosts`의 ssh 대상 | 원격이 돌려준 글(로컬 워커 결과와 같은 증거 판정을 거친다). | `src/tasks/ssh-omp-runtime.ts`, `src/config-dispatch-hosts.ts` |
@@ -191,7 +191,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I10 | 루프백 밖으로 여는 HTTP는 없다. `bind`는 `127.0.0.1`·`::1`만 허용한다(설정과 명령줄에서 거른다). 이 서버는 모든 요청의 `Host` 머리말을 먼저 보고, 현황판 라우트는 GET·HEAD만 받으며, 상태를 바꾸는 라우트는 선택 웹 대화 것뿐이고 모두 인증 + CSRF 뒤에 있다. 데몬 IPC는 `0600` 유닉스 소켓, 데몬은 홈마다 하나(잠금) | `src/dashboard/server.ts`, `src/dashboard/host-guard.ts`, `src/web/auth.ts`, `src/config.ts`, `src/cli/dashboard.ts`, `src/daemon/ipc.ts`, `src/daemon/lock.ts` | `test/config.test.ts`, `test/dashboard.test.ts`, `test/dashboard-cli.test.ts`, `test/lock.test.ts`, `test/web-auth.test.ts`, `test/daemon.test.ts` |
 | I11 | 되돌릴 수 없거나 밖으로 나가는 일은 승인 카드를 거친다. 승인 장부는 영속이고 두 번 눌러도 한 번만 반영한다 | `src/safety/approval.ts`, `src/safety/answer-ledger.ts` | `test/approval-durable.test.ts`. "그런 일이 모두 카드를 거친다"는 쪽은 게이트 없음(리뷰) |
 | I12 | 새 설정 키는 `LIVE_FIELDS`·`RESTART_FIELDS`·`CLI_FIELDS` 중 하나에 넣는다. 지운 키는 조용히 무시하지 않고 거부한다. `config.json` 저장(파일 감시)·SIGHUP·`reload`는 같은 `reloadConfig` 규칙으로 반영한다 | `src/daemon/reload-fields.ts`, `src/daemon/reload.ts`(`UnclassifiedField`), `src/config-removed-keys.ts` | 컴파일(`bun run check`의 tsc), `test/reload.test.ts`, `test/config.test.ts` |
-| I13 | 모듈 사이 import 순환 0건, 금지된 계층 역참조 신규 0건(§2.1), `src` 파일 줄 수는 기준선+5줄 이하(새 파일 400줄), 쓰이지 않는 export 없음(`@public` 제외), 빈 catch·`as unknown as`·손으로 짠 tmp+rename 신규 0건, 문서가 말하는 명령·설정 키·경로·링크·게이트가 코드에 있음 | `src/dev/check-loc.ts`, `src/dev/check-layers.ts`, `src/dev/check-patterns.ts`, `src/dev/check-doc-drift.ts` | `bun run check`, `bun run knip` |
+| I13 | 모듈 사이 import 순환 0건, 금지된 계층 역참조 신규 0건(§2.1), `src` 파일 줄 수는 기준선+5줄 이하(새 파일 400줄), `src`·`scripts` 총줄과 `test` 총줄은 상한 이하(올림은 오너만 붙이는 `loc-raise` 라벨), 쓰이지 않는 export 없음(`@public` 제외), 빈 catch·`as unknown as`·손으로 짠 tmp+rename 신규 0건, 문서가 말하는 명령·설정 키·경로·링크·게이트가 코드에 있음 | `src/dev/check-loc.ts`, `src/dev/loc-total.ts`, `src/dev/check-layers.ts`, `src/dev/check-patterns.ts`, `src/dev/check-doc-drift.ts` | `bun run check`, `bun run knip` |
 | I14 | 시험은 시간 운에 기대지 않는다(고정 sleep 금지) | `src/dev/test-sleeps.ts` | `bun run check`, `test/test-sleeps.test.ts` |
 | I15 | 같은 플랫폼 메시지 id는 inbound 행 하나가 된다. 다시 들어오면 첫 행을 두고, 내용이 다르면 충돌로 적는다 | `src/store/db.ts`(`recordInbound`) | `test/mailbox.test.ts`, `test/channel-routing.test.ts` |
 | I16 | 세션 epoch가 오르면(`!new` 등) 옛 자식이 뒤늦게 낸 답은 버리고(지금 자식·지금 턴의 답만 받는다), 옛 epoch에서 돌던 행은 닫아 답을 만들지 않는다. epoch 올림과 pending 행 처리(버리거나 새 epoch로 옮김)는 한 트랜잭션이다 | `src/store/db-epoch.ts`, `src/core/mailbox.ts`(`final_ignored`) | `test/mailbox.test.ts`, `test/store.test.ts` |
@@ -259,6 +259,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | --- | --- |
 | `SCHEMA_VERSION`(`src/store/schema-version.ts`) | 스키마 PR은 한 번에 하나만 연다. 먼저 머지된 PR이 번호를 가지고, 뒤 PR은 최신 `main` 위에서 다시 1 올리고 주석의 버전 목록도 이어 쓴다 |
 | `src/dev/loc-baseline.json` | 손으로 합치지 않는다. `git checkout origin/main -- src/dev/loc-baseline.json`으로 main 본을 받은 뒤 `bun src/dev/check-loc.ts --update`로 줄어든 파일만 내린다. 기준선은 내려가기만 하고, 넘으면 파일을 나눈다 |
+| `src/dev/loc-total.json` | 손으로 합치지 않는다. main 본을 받은 뒤 `bun src/dev/check-loc.ts --update`로 내린다. 상한은 내려가기만 한다. 넘으면 같은 PR에서 같은 양을 빼고, 올리려면 오너가 PR에 `loc-raise` 라벨을 붙여야 CI(`static`)가 통과한다(본문 선언으로는 통과하지 않는다) |
 | `src/dev/layer-baseline.json`, `src/dev/pattern-baseline.json` | 같은 식으로 main 본을 받은 뒤 `bun src/dev/check-layers.ts --update`, `bun src/dev/check-patterns.ts --update`. 내려가기만 한다 |
 | `spec/tla/mailbox/covered.blobs`, `spec/tla/land/covered.blobs` | 손으로 합치지 않는다. main 본을 받은 뒤, 합친 트리에서 `bun scripts/tla-check.ts --strict` 통과 → `bun scripts/tla-covered.ts --record` |
 | 이 문서의 예산표(§8) | 두 PR이 같은 예산을 올렸으면 합친 트리에서 `bun run check`가 말하는 지금 값으로 맞춘다. 예산을 올린 이유는 두 PR 본문에 각각 남는다 |
@@ -388,7 +389,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | --- | --- | --- |
 | biome, tsc | 형식·린트·타입 오류, import 순환 | `biome.json` |
 | `src/dev/test-sleeps.ts` | 시험에 새로 넣은 고정 sleep | `// sleep-ok: <이유>` |
-| `src/dev/check-loc.ts` | 기준선+5줄을 넘는 `src` 파일, 400줄을 넘는 새 파일 | `src/dev/loc-baseline.json` |
+| `src/dev/check-loc.ts` | 기준선+5줄을 넘는 `src` 파일, 400줄을 넘는 새 파일, 상한을 넘는 `src`·`scripts` 총줄과 `test` 총줄(`.ts`·`.mts`·`.js`를 센다. `.json`·`.snap` 같은 생성 파일·픽스처는 세지 않는다), PR에서 `loc-raise` 라벨 없이 올린 상한 | `src/dev/loc-baseline.json`, `src/dev/loc-total.json`, 라벨 `loc-raise` |
 | `src/dev/check-layers.ts` | §2.1 표의 계층 역참조, omp 패키지 import | `src/dev/layer-baseline.json` |
 | `src/dev/check-patterns.ts` | 빈 catch, `as unknown as`, 손으로 짠 tmp+rename | `src/dev/pattern-baseline.json`, `// catch-ok:`, `// atomic-ok:` |
 | `scripts/tla-covered.ts` | TLA+ 모델이 덮는 파일을 모델 확인 없이 바꾸기 | `spec/tla/mailbox/covered.blobs`, `spec/tla/land/covered.blobs` |
