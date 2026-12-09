@@ -72,13 +72,9 @@ export function scoreHost(input: {
 	isLocal: boolean;
 	localPenalty: number;
 }): number {
-	return (
-		input.freeMemGiB * 10 -
-		input.activeWorkers * 25 -
-		(input.load15 / Math.max(1, input.cpus)) * 15 +
-		input.weight -
-		(input.isLocal ? input.localPenalty : 0)
-	);
+	const { freeMemGiB, activeWorkers, load15, cpus, weight, isLocal, localPenalty } = input;
+	const loadTerm = (load15 / Math.max(1, cpus)) * 15;
+	return freeMemGiB * 10 - activeWorkers * 25 - loadTerm + weight - (isLocal ? localPenalty : 0);
 }
 
 export interface CandidateEval {
@@ -128,6 +124,11 @@ export type PickTaskHostResult =
 			fallback: { host: string | null; repo: string };
 	  };
 
+/** A refused candidate: the early exits (unreachable, unreadable memory, no local runtime) share this shape. */
+function refusedEval(host: string, weight: number, activeWorkers: number, repo: string, reason: string): CandidateEval {
+	return { host, passed: false, weight, activeWorkers, freeMemGiB: null, repo, reason };
+}
+
 export function evaluateRemote(
 	host: string,
 	entry: DispatchHostConfig,
@@ -143,38 +144,25 @@ export function evaluateRemote(
 	if (probe === undefined || !probe.reachable) {
 		return {
 			reachableMapped: false,
-			eval: {
-				host,
-				passed: false,
-				weight,
-				activeWorkers: 0,
-				freeMemGiB: null,
-				repo,
-				reason: `${host}: unreachable${probe?.error ? ` (${probe.error})` : ""}`,
-			},
+			eval: refusedEval(host, weight, 0, repo, `${host}: unreachable${probe?.error ? ` (${probe.error})` : ""}`),
 		};
 	}
 
 	const freeMemGiB = probe.freeMemBytes === null ? null : probe.freeMemBytes / GIB;
 	const freeDiskGiB = probe.freeDiskBytes === null ? null : probe.freeDiskBytes / GIB;
+	// Herdr agents run in tmux panes of the host's shared workspace, so the probe's unit count never sees them;
+	// their omp rpc sessions are the only worker signal — fold them into the gated count for herdr-runtime hosts.
+	const activeWorkers = probe.activeWorkers + (entry.runtime === "herdr" ? (probe.ompSessions ?? 0) : 0);
 	if (freeMemGiB === null || probe.freeMemRatio === null) {
 		return {
 			reachableMapped: true,
-			eval: {
-				host,
-				passed: false,
-				weight,
-				activeWorkers: probe.activeWorkers,
-				freeMemGiB: null,
-				repo,
-				reason: `${host}: 메모리 조회 실패`,
-			},
+			eval: refusedEval(host, weight, activeWorkers, repo, `${host}: 메모리 조회 실패`),
 		};
 	}
 
 	const score = scoreHost({
 		freeMemGiB,
-		activeWorkers: probe.activeWorkers,
+		activeWorkers,
 		load15: probe.load15 ?? 0,
 		cpus: probe.cpus ?? 1,
 		weight,
@@ -182,26 +170,19 @@ export function evaluateRemote(
 		localPenalty,
 	});
 
-	const failures: string[] = [];
-	if (freeMemGiB < minFreeMemGiB) {
-		failures.push(`여유 메모리 ${freeMemGiB.toFixed(1)}GiB (기준 ${minFreeMemGiB}GiB)`);
-	}
-	if (probe.freeMemRatio < START_MEM_AVAILABLE_MIN_RATIO) {
-		failures.push(
-			`여유 메모리 ${Math.floor(probe.freeMemRatio * 100)}% (기준 ${Math.floor(START_MEM_AVAILABLE_MIN_RATIO * 100)}%)`,
-		);
-	}
-	if (freeDiskGiB !== null && freeDiskGiB < minFreeDiskGiB) {
-		failures.push(`여유 디스크 ${freeDiskGiB.toFixed(1)}GiB (기준 ${minFreeDiskGiB}GiB)`);
-	}
-	if (probe.freeDiskRatio !== null && probe.freeDiskRatio < DISK_MIN_FREE_RATIO) {
-		failures.push(
-			`여유 디스크 ${Math.floor(probe.freeDiskRatio * 100)}% (기준 ${Math.floor(DISK_MIN_FREE_RATIO * 100)}%)`,
-		);
-	}
-	if (probe.activeWorkers >= maxWorkers) {
-		failures.push(`activeWorkers ${probe.activeWorkers}/${maxWorkers}`);
-	}
+	const failures = [
+		freeMemGiB < minFreeMemGiB ? `여유 메모리 ${freeMemGiB.toFixed(1)}GiB (기준 ${minFreeMemGiB}GiB)` : undefined,
+		probe.freeMemRatio < START_MEM_AVAILABLE_MIN_RATIO
+			? `여유 메모리 ${Math.floor(probe.freeMemRatio * 100)}% (기준 ${Math.floor(START_MEM_AVAILABLE_MIN_RATIO * 100)}%)`
+			: undefined,
+		freeDiskGiB !== null && freeDiskGiB < minFreeDiskGiB
+			? `여유 디스크 ${freeDiskGiB.toFixed(1)}GiB (기준 ${minFreeDiskGiB}GiB)`
+			: undefined,
+		probe.freeDiskRatio !== null && probe.freeDiskRatio < DISK_MIN_FREE_RATIO
+			? `여유 디스크 ${Math.floor(probe.freeDiskRatio * 100)}% (기준 ${Math.floor(DISK_MIN_FREE_RATIO * 100)}%)`
+			: undefined,
+		activeWorkers >= maxWorkers ? `activeWorkers ${activeWorkers}/${maxWorkers}` : undefined,
+	].filter((failure): failure is string => failure !== undefined);
 
 	return {
 		reachableMapped: true,
@@ -210,7 +191,7 @@ export function evaluateRemote(
 			passed: failures.length === 0,
 			score,
 			weight,
-			activeWorkers: probe.activeWorkers,
+			activeWorkers,
 			freeMemGiB,
 			repo,
 			...(failures.length === 0 ? {} : { reason: `${host}: ${failures.join("; ")}` }),
@@ -305,15 +286,10 @@ export async function pickTaskHost(input: PickTaskHostInput): Promise<PickTaskHo
 	const candidates: CandidateEval[] = [];
 	const toProbe: Array<{ host: string; entry: DispatchHostConfig; repo: string }> = [];
 
-	const skipped = (host: string, weight: number, reason: string, repo?: string): CandidateEval => ({
-		host,
-		passed: false,
-		weight,
-		activeWorkers: 0,
-		freeMemGiB: null,
-		...(repo === undefined ? {} : { repo }),
-		reason,
-	});
+	const skipped = (host: string, weight: number, reason: string, repo?: string): CandidateEval =>
+		repo === undefined
+			? { host, passed: false, weight, activeWorkers: 0, freeMemGiB: null, reason }
+			: refusedEval(host, weight, 0, repo, reason);
 	for (const [host, entry] of Object.entries(dispatchHosts ?? {})) {
 		if (entry.pool?.enabled !== true) continue;
 		const weight = entry.pool.weight ?? 0;
@@ -334,18 +310,15 @@ export async function pickTaskHost(input: PickTaskHostInput): Promise<PickTaskHo
 	}
 
 	const cache = input.probeCache ?? defaultRemoteProbeCache;
-	const probes =
-		toProbe.length === 0
-			? new Map<string, RemoteHostProbe>()
-			: await cache.probeMany(
-					toProbe.map((item) => [item.host, item.entry] as const),
-					{
-						timeoutMs,
-						ttlMs,
-						...(input.run === undefined ? {} : { run: input.run }),
-						...(input.now === undefined ? {} : { now: input.now }),
-					},
-				);
+	const probes = await cache.probeMany(
+		toProbe.map((item) => [item.host, item.entry] as const),
+		{
+			timeoutMs,
+			ttlMs,
+			...(input.run === undefined ? {} : { run: input.run }),
+			...(input.now === undefined ? {} : { now: input.now }),
+		},
+	);
 
 	const reachableMappedRemotes: CandidateEval[] = [];
 	for (const item of toProbe) {
@@ -355,19 +328,9 @@ export async function pickTaskHost(input: PickTaskHostInput): Promise<PickTaskHo
 	}
 
 	const localActive = input.localActiveWorkers ?? 0;
-	if (!input.localRunnable) {
-		candidates.push({
-			host: "local",
-			passed: false,
-			weight: 0,
-			activeWorkers: localActive,
-			freeMemGiB: null,
-			repo: specRepo,
-			reason: "local: 로컬 워커 런타임 없음",
-		});
-	} else {
-		candidates.push(evaluateLocal(input, dirname(specRepo), localPenalty, specRepo));
-	}
+	if (!input.localRunnable)
+		candidates.push(refusedEval("local", 0, localActive, specRepo, "local: 로컬 워커 런타임 없음"));
+	else candidates.push(evaluateLocal(input, dirname(specRepo), localPenalty, specRepo));
 
 	const passing = candidates.filter((candidate) => candidate.passed).sort(compareCandidates);
 	const winner = passing[0];

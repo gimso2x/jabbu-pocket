@@ -366,8 +366,8 @@ describe("remote-capacity probe & TTL cache", () => {
 		const first = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now });
 		expect(first.activeWorkers).toBe(1);
 
-		cache.noteSimpleStarted("node2");
-		cache.noteSimpleStarted("node2");
+		cache.noteInflightStarted("node2");
+		cache.noteInflightStarted("node2");
 		const reserved = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
 		expect(reserved.activeWorkers).toBe(3);
 
@@ -376,13 +376,27 @@ describe("remote-capacity probe & TTL cache", () => {
 		const reprobed = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now });
 		expect(reprobed.activeWorkers).toBe(3);
 
-		cache.noteSimpleEnded("node2");
+		cache.noteInflightEnded("node2");
 		const oneLeft = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
 		expect(oneLeft.activeWorkers).toBe(2);
-		cache.noteSimpleEnded("node2");
-		cache.noteSimpleEnded("node2"); // ending twice never goes negative
+		cache.noteInflightEnded("node2");
+		cache.noteInflightEnded("node2"); // ending twice never goes negative
 		const done = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
 		expect(done.activeWorkers).toBe(1);
+	});
+
+	test("inflightCount reports the live reservation count and never goes negative (r74 F2)", () => {
+		const cache = createRemoteProbeCache();
+		expect(cache.inflightCount("node2")).toBe(0);
+		cache.noteInflightStarted("node2");
+		cache.noteInflightStarted("node2");
+		expect(cache.inflightCount("node2")).toBe(2);
+		expect(cache.inflightCount("node3")).toBe(0);
+		cache.noteInflightEnded("node2");
+		expect(cache.inflightCount("node2")).toBe(1);
+		cache.noteInflightEnded("node2");
+		cache.noteInflightEnded("node2"); // ending twice never goes negative
+		expect(cache.inflightCount("node2")).toBe(0);
 	});
 });
 
@@ -1078,15 +1092,15 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		const first = await readDispatchPool(config, run, () => now, "/home/worker", undefined, cache);
 		expect(node2Of(first)?.activeWorkers).toBe(1);
 
-		cache.noteSimpleStarted("node2");
-		cache.noteSimpleStarted("node2");
+		cache.noteInflightStarted("node2");
+		cache.noteInflightStarted("node2");
 		// Past both TTLs the pool re-probes, and the in-flight simple runs are still counted (r57 F2).
 		now += 25_000;
 		const reprobed = await readDispatchPool(config, run, () => now, "/home/worker", undefined, cache);
 		expect(node2Of(reprobed)?.activeWorkers).toBe(3);
 
-		cache.noteSimpleEnded("node2");
-		cache.noteSimpleEnded("node2");
+		cache.noteInflightEnded("node2");
+		cache.noteInflightEnded("node2");
 		now += 25_000;
 		const done = await readDispatchPool(config, run, () => now, "/home/worker", undefined, cache);
 		expect(node2Of(done)?.activeWorkers).toBe(1);

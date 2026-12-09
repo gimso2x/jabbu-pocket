@@ -55,9 +55,11 @@ export interface RemoteProbeCache {
 		opts?: RemoteProbeOptions,
 	): Promise<Map<string, RemoteHostProbe>>;
 	noteWorkerStarted(host: string): void;
-	/** Optimistic reservation for a simple (`omp -p`) run: counted in `activeWorkers` until `noteSimpleEnded`. */
-	noteSimpleStarted(host: string): void;
-	noteSimpleEnded(host: string): void;
+	/** Optimistic reservation for a worker the probe cannot see yet (a simple (`omp -p`) run, or a [TASK] pick awaiting start): counted in `activeWorkers` until `noteInflightEnded`. */
+	noteInflightStarted(host: string): void;
+	noteInflightEnded(host: string): void;
+	/** In-flight reservations for `host` (picked but not started yet). */
+	inflightCount(host: string): number;
 	clear(): void;
 }
 
@@ -273,14 +275,14 @@ export async function probeRemoteHost(
 export function createRemoteProbeCache(): RemoteProbeCache {
 	const cached = new Map<string, { ssh: string; workDir: string | undefined; probe: RemoteHostProbe }>();
 	const inflight = new Map<string, Promise<RemoteHostProbe>>();
-	/** Simple (`omp -p`) runs in flight per host: the probe counts `jabbu-w-*` task and `jabbu-lane-*` lane units, so
-	 * these are added to `activeWorkers` on every return (a fresh probe would otherwise forget them at the TTL
-	 * boundary). */
-	const simpleInflight = new Map<string, number>();
+	/** Workers in flight per host that the probe cannot see yet — simple (`omp -p`) runs (no task unit) and
+	 * [TASK] picks reserved at pick time (not started yet): added to `activeWorkers` on every return (a fresh
+	 * probe would otherwise forget them at the TTL boundary). */
+	const inflightExtra = new Map<string, number>();
 
-	/** `probe` with this host's in-flight simple runs counted in `activeWorkers`. */
-	const withSimple = (host: string, probe: RemoteHostProbe): RemoteHostProbe => {
-		const extra = simpleInflight.get(host) ?? 0;
+	/** `probe` with this host's in-flight workers counted in `activeWorkers`. */
+	const withInflight = (host: string, probe: RemoteHostProbe): RemoteHostProbe => {
+		const extra = inflightExtra.get(host) ?? 0;
 		return extra === 0 ? probe : { ...probe, activeWorkers: probe.activeWorkers + extra };
 	};
 
@@ -301,7 +303,7 @@ export function createRemoteProbeCache(): RemoteProbeCache {
 				nowMs - hit.probe.probedAt >= 0 &&
 				nowMs - hit.probe.probedAt < ttlMs
 			) {
-				return withSimple(host, hit.probe);
+				return withInflight(host, hit.probe);
 			}
 		}
 		const key = `${host}\0${entry.ssh}\0${entry.workDir ?? ""}`;
@@ -310,7 +312,7 @@ export function createRemoteProbeCache(): RemoteProbeCache {
 		const promise = probeRemoteHost(host, entry, opts)
 			.then((probe) => {
 				if (ttlMs > 0) cached.set(host, { ssh: entry.ssh, workDir: entry.workDir, probe });
-				return withSimple(host, probe);
+				return withInflight(host, probe);
 			})
 			.finally(() => {
 				if (inflight.get(key) === promise) inflight.delete(key);
@@ -323,38 +325,37 @@ export function createRemoteProbeCache(): RemoteProbeCache {
 		entries: ReadonlyArray<readonly [string, Pick<DispatchHostConfig, "ssh" | "workDir">]>,
 		opts: RemoteProbeOptions = {},
 	): Promise<Map<string, RemoteHostProbe>> {
-		const results = await Promise.all(
-			entries.map(async ([host, entry]) => [host, await probeHost(host, entry, opts)] as const),
+		return new Map(
+			await Promise.all(entries.map(async ([host, entry]) => [host, await probeHost(host, entry, opts)] as const)),
 		);
-		return new Map(results);
 	}
 
 	function noteWorkerStarted(host: string): void {
 		const hit = cached.get(host);
-		if (hit === undefined || !hit.probe.reachable) return;
-		cached.set(host, {
-			...hit,
-			probe: { ...hit.probe, activeWorkers: hit.probe.activeWorkers + 1 },
-		});
+		if (hit?.probe.reachable)
+			cached.set(host, { ...hit, probe: { ...hit.probe, activeWorkers: hit.probe.activeWorkers + 1 } });
 	}
 
-	function noteSimpleStarted(host: string): void {
-		simpleInflight.set(host, (simpleInflight.get(host) ?? 0) + 1);
+	function noteInflightStarted(host: string): void {
+		inflightExtra.set(host, (inflightExtra.get(host) ?? 0) + 1);
 	}
 
-	function noteSimpleEnded(host: string): void {
-		const next = (simpleInflight.get(host) ?? 0) - 1;
-		if (next <= 0) simpleInflight.delete(host);
-		else simpleInflight.set(host, next);
+	function noteInflightEnded(host: string): void {
+		const next = (inflightExtra.get(host) ?? 0) - 1;
+		if (next <= 0) inflightExtra.delete(host);
+		else inflightExtra.set(host, next);
+	}
+	function inflightCount(host: string): number {
+		return inflightExtra.get(host) ?? 0;
 	}
 
 	function clear(): void {
 		cached.clear();
 		inflight.clear();
-		simpleInflight.clear();
+		inflightExtra.clear();
 	}
 
-	return { probeHost, probeMany, noteWorkerStarted, noteSimpleStarted, noteSimpleEnded, clear };
+	return { probeHost, probeMany, noteWorkerStarted, noteInflightStarted, noteInflightEnded, inflightCount, clear };
 }
 
 export const defaultRemoteProbeCache = createRemoteProbeCache();

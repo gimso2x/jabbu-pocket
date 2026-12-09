@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispatch-hosts";
 import { reviewerDeps } from "../src/daemon/daemon-reviewer";
 import type { ProcessRunner } from "../src/dispatch/omp";
-import { dispatchNewTaskSpec } from "../src/dispatch/remote-dispatch";
+import { dispatchNewTaskSpec, type NewTaskSpecDispatchInput } from "../src/dispatch/remote-dispatch";
 import { referencesLocalWorkspace, runSimpleWithOffload } from "../src/dispatch/simple-remote";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { qaDepsOf, runQa } from "../src/lanes/qa";
@@ -923,4 +923,195 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 		expect(pushArgv).toHaveLength(1);
 		expect(pushArgv[0]?.join(" ")).toContain("node2:/remote/node2/repo");
 	});
+
+	test("two overlapping dispatches share one host only once: the second pick is refused (r74 F2)", async () => {
+		const localRepo = makeRepo(repos, "jabbu-r74-f2-local-");
+		const unpushedSha = commitIn(localRepo, "local-only.txt");
+		const hosts: Record<string, DispatchHostConfig> = {
+			node2: {
+				...node2Host,
+				pool: { ...node2Host.pool, enabled: true, maxWorkers: 1 },
+				repos: { [localRepo]: "/remote/node2/repo" },
+			},
+		};
+		const cache = createRemoteProbeCache();
+		const logs: string[] = [];
+		const probeGate = Promise.withResolvers<void>();
+		const probeStarted = Promise.withResolvers<void>();
+		const gate1 = Promise.withResolvers<void>();
+		const gateWorkReached = Promise.withResolvers<void>();
+		let gateWork2Called = false;
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh" && (cmd.at(-1) ?? "").includes("/proc/meminfo")) {
+				// Both dispatches share this one in-flight probe: they evaluate the same snapshot.
+				probeStarted.resolve();
+				await probeGate.promise;
+				return { code: 0, stdout: probeStdout({ workers: 0 }), stderr: "", timedOut: false };
+			}
+			if (cmd[0] === "git" && cmd.includes("push")) {
+				return { code: 128, stdout: "", stderr: "ssh push failed", timedOut: false };
+			}
+			return { code: 0, stdout: `${unpushedSha}\n`, stderr: "", timedOut: false };
+		};
+		const base: Omit<NewTaskSpecDispatchInput, "rawHost" | "gateWork"> = {
+			spec: {
+				title: "concurrent pick test",
+				risk: "L2",
+				goal: "verify concurrent pick",
+				scope: ["a.ts"],
+				exclusions: [],
+				acceptance: ["ok"],
+				repo: localRepo,
+			},
+			workerKind: undefined,
+			task: "실행",
+			force: false,
+			herdrOn: false,
+			hosts,
+			dispatchPool: { defaultAuto: true },
+			laneLand: undefined,
+			laneModels: undefined,
+			workerAgy: undefined,
+			probeCache: cache,
+			run,
+			homeDir: "/tmp/jabbu-test",
+			originKey: "discord/ch/100",
+			herdrOffMessage: "herdr off",
+			taskDeps: {
+				originKey: "discord/ch/100",
+				workspaceDir: "/tmp/ws",
+				secretsDir: "/tmp/sec",
+				contextMap: undefined,
+				timezone: "Asia/Seoul",
+				now: () => 1_700_000_000_000,
+				ledger: { listActive: () => [] } as unknown as Parameters<typeof dispatchNewTaskSpec>[0]["taskDeps"]["ledger"],
+				threadRef: () => "100:200",
+				rootText: () => "req",
+				channels: new Map() as never,
+				hostOps: () => {
+					throw new Error("should not reach startTask");
+				},
+				gateBrief: async () => ({ suffix: "", approved: false }),
+				log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
+			},
+			signal: new AbortController().signal,
+		};
+		// Dispatch 1 starts the probe; dispatch 2 attaches to the same in-flight probe.
+		const p1 = dispatchNewTaskSpec({
+			...base,
+			rawHost: "auto",
+			gateWork: async () => {
+				gateWorkReached.resolve();
+				await gate1.promise;
+				return { suffix: "", approved: false };
+			},
+		});
+		await probeStarted.promise;
+		const p2 = dispatchNewTaskSpec({
+			...base,
+			rawHost: "auto",
+			gateWork: async () => {
+				gateWork2Called = true;
+				return { suffix: "", approved: false };
+			},
+		});
+		// The shared probe resolves: both picks see 0 workers, but only the first reservation fits maxWorkers 1.
+		probeGate.resolve();
+		const res2 = await p2;
+		expect(res2).toBe("시작 거부: node2: activeWorkers 2/1");
+		expect(gateWork2Called).toBe(false);
+		// Release dispatch 1: its sync push fails, so it ends in a start failure (and releases its reservation).
+		await gateWorkReached.promise;
+		gate1.resolve();
+		const res1 = await p1;
+		expect(res1).toContain("시작 실패: 원격 베이스 커밋 동기화 실패");
+		expect(logs).toContain("dispatch_remote_base_sync_failed");
+		expect(cache.inflightCount("node2")).toBe(0);
+	}, 15000);
+
+	test("a force-confirmed refused pick reserves its fallback host until the start ends (r74 F7)", async () => {
+		const localRepo = makeRepo(repos, "jabbu-r74-f7-local-");
+		const unpushedSha = commitIn(localRepo, "local-only.txt");
+		const hosts: Record<string, DispatchHostConfig> = {
+			node2: {
+				...node2Host,
+				pool: { ...node2Host.pool, enabled: true, maxWorkers: 1 },
+				repos: { [localRepo]: "/remote/node2/repo" },
+			},
+		};
+		const cache = createRemoteProbeCache();
+		const entry = { ssh: "node2", workDir: "/home/u/work" };
+		const logs: string[] = [];
+		const syncReached = Promise.withResolvers<void>();
+		const releaseSync = Promise.withResolvers<void>();
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh" && (cmd.at(-1) ?? "").includes("/proc/meminfo")) {
+				return { code: 0, stdout: probeStdout({ workers: 1 }), stderr: "", timedOut: false };
+			}
+			if (cmd[0] === "git" && cmd.includes("push")) {
+				syncReached.resolve();
+				await releaseSync.promise;
+				return { code: 128, stdout: "", stderr: "ssh push failed", timedOut: false };
+			}
+			return { code: 0, stdout: `${unpushedSha}\n`, stderr: "", timedOut: false };
+		};
+		const p = dispatchNewTaskSpec({
+			rawHost: "auto",
+			spec: {
+				title: "force confirm test",
+				risk: "L2",
+				goal: "verify force confirm reservation",
+				scope: ["a.ts"],
+				exclusions: [],
+				acceptance: ["ok"],
+				repo: localRepo,
+			},
+			workerKind: undefined,
+			task: "실행",
+			force: true,
+			herdrOn: false,
+			hosts,
+			dispatchPool: { defaultAuto: true },
+			laneLand: undefined,
+			laneModels: undefined,
+			workerAgy: undefined,
+			probeCache: cache,
+			run,
+			homeDir: "/tmp/jabbu-test",
+			originKey: "discord/ch/100",
+			herdrOffMessage: "herdr off",
+			taskDeps: {
+				originKey: "discord/ch/100",
+				workspaceDir: "/tmp/ws",
+				secretsDir: "/tmp/sec",
+				contextMap: undefined,
+				timezone: "Asia/Seoul",
+				now: () => 1_700_000_000_000,
+				ledger: { listActive: () => [] } as unknown as Parameters<typeof dispatchNewTaskSpec>[0]["taskDeps"]["ledger"],
+				threadRef: () => "100:200",
+				rootText: () => "req",
+				channels: new Map() as never,
+				hostOps: () => {
+					throw new Error("should not reach startTask");
+				},
+				gateBrief: async () => ({ suffix: "", approved: false }),
+				confirmForce: async () => true,
+				log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
+			},
+			gateWork: async () => ({ suffix: "", approved: false }),
+			signal: new AbortController().signal,
+		});
+		await syncReached.promise;
+		// The confirmed fallback start holds a reservation: raw 1 worker + 1 reservation.
+		const midSync = await cache.probeHost("node2", entry, { ttlMs: 20_000, run });
+		expect(midSync.activeWorkers).toBe(2);
+		releaseSync.resolve();
+		const res = await p;
+		expect(res).toContain("시작 실패: 원격 베이스 커밋 동기화 실패");
+		expect(logs).toContain("dispatch_remote_base_sync_failed");
+		// The reservation is released when the start ends.
+		const after = await cache.probeHost("node2", entry, { ttlMs: 20_000, run });
+		expect(after.activeWorkers).toBe(1);
+		expect(cache.inflightCount("node2")).toBe(0);
+	}, 15000);
 });
