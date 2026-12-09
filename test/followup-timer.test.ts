@@ -33,6 +33,8 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const LABEL = "코드 지도";
 const NOTE = "점검해";
+const OTHER = "444444444444444444"; // gitleaks:allow (fake snowflake)
+const FOREIGN_THREAD = "555555555555555555"; // gitleaks:allow (fake snowflake)
 const TIMER_COLUMNS = [
 	"due_at",
 	"note",
@@ -88,6 +90,8 @@ describe("timers on a daemon", () => {
 		const made = new HookTransport();
 		made.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 		made.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD, name: TITLE });
+		made.setChannel({ id: OTHER, type: 0, guildId: GUILD });
+		made.setChannel({ id: FOREIGN_THREAD, type: 11, parentId: OTHER, guildId: GUILD, name: TITLE });
 		return made;
 	}
 
@@ -222,6 +226,26 @@ describe("timers on a daemon", () => {
 			expect(seventeenth.ok).toBe(false);
 			expect(seventeenth.error).toContain("16");
 			expect(openTimers()).toHaveLength(16);
+		});
+
+		test("a thread of another channel is refused at arm time (r74 F1)", async () => {
+			const answer = (await arm({ thread: FOREIGN_THREAD, in: "10m", text: NOTE })) as {
+				ok: boolean;
+				error?: string;
+			};
+			expect(answer.ok).toBe(false);
+			expect(answer.error).toContain("not a thread of");
+			expect(openAll()).toBe(0);
+		});
+
+		test("a thread of its own channel still arms (r74 F1)", async () => {
+			const answer = (await arm({ origin: `discord/ch/${OTHER}`, thread: FOREIGN_THREAD, in: "10m", text: NOTE })) as {
+				ok: boolean;
+				id?: number;
+			};
+			expect(answer.ok).toBe(true);
+			expect(openTimers()).toHaveLength(1);
+			expect(daemon.store.followups.openCount(`${OTHER}:${FOREIGN_THREAD}`)).toBe(1);
 		});
 
 		test("no --in/--at/--cron is the old wait branch: a wait row, no timer", async () => {
