@@ -1754,10 +1754,7 @@ export class LaneManager {
 				this.#checkAborts.delete(abort);
 				free();
 			}
-			if (abort.signal.aborted) {
-				log.info("lane_review_stopped", { lane: name });
-				return;
-			}
+			if (abort.signal.aborted) return log.info("lane_review_stopped", { lane: name });
 			const current = store.getLane(name);
 			if (current?.meta.sha !== receipt.sha) {
 				log.info("lane_review_stale", { lane: name, sha: receipt.sha });
@@ -1844,10 +1841,7 @@ export class LaneManager {
 				this.#checkAborts.delete(abort);
 				free();
 			}
-			if (abort.signal.aborted) {
-				log.info("lane_qa_stopped", { lane: name });
-				return;
-			}
+			if (abort.signal.aborted) return log.info("lane_qa_stopped", { lane: name });
 			const current = store.getLane(name);
 			const land = current?.meta.land;
 			if (
