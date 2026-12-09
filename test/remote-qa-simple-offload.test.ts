@@ -16,6 +16,7 @@ import type { GitRunner } from "../src/lanes/verify";
 import { createHostHealthCache } from "../src/ops/host-health";
 import { createRemoteProbeCache } from "../src/ops/remote-capacity";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
+import { pickTaskHost } from "../src/tasks/host-picker";
 import { syncLocalBaseToRemote } from "../src/tasks/remote-base-sync";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
@@ -446,7 +447,96 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 		const directLocal = await runQa({ subject, policy }, qaDeps);
 		expect(directLocal.verdict).toBe("PASS");
 		expect(localRuns).toBe(2);
-	});
+	}, 15000);
+
+	test("a remote QA holds its pick-time reservation through setup: a second pick on the same host is refused (r74 F3)", async () => {
+		const { dir, repo, sha, policy, subject } = qaFixture();
+		const hosts: Record<string, DispatchHostConfig> = {
+			node2: {
+				...node2Host,
+				pool: { ...node2Host.pool, enabled: true, maxWorkers: 1 },
+				repos: { [repo]: "/remote/node2/repo" },
+			},
+		};
+		const cache = createRemoteProbeCache();
+		const entry = { ssh: "node2", workDir: "/home/u/work" };
+		const setupReached = Promise.withResolvers<void>();
+		const setupGate = Promise.withResolvers<void>();
+		const gitRunner: GitRunner = async (args) => {
+			if (args.includes("push")) return { code: 0, stdout: "", stderr: "" };
+			if (args[2] === "rev-parse" && args[3] === "--verify") return { code: 0, stdout: `${sha}\n`, stderr: "" };
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		const run: ProcessRunner = async (cmd) => {
+			const script = cmd.at(-1) ?? "";
+			const rawScript = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
+			if (rawScript.includes("/proc/meminfo")) {
+				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
+			}
+			if (rawScript.includes("worktree add")) {
+				// Block at setup: noteWorkerStarted has not run yet, so only the pick-time reservation counts.
+				setupReached.resolve();
+				await setupGate.promise;
+				return {
+					code: 0,
+					stdout: `JABBU_QA_HEAD=${sha}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`,
+					stderr: "",
+					timedOut: false,
+				};
+			}
+			if (rawScript.includes("systemd-run")) {
+				return { code: 0, stdout: '{"verdict":"PASS","findings":["remote ok"]}', stderr: "", timedOut: false };
+			}
+			return { code: 0, stdout: "", stderr: "", timedOut: false };
+		};
+		const deps = attachRemoteQa(
+			{
+				ompBin: "/bin/omp-local",
+				systemPromptAppendix: "FLOORS",
+				worktreesDir: join(dir, "qa-worktrees"),
+				overlaysDir: join(dir, "reviews"),
+				now: () => 1_700_000_000_000,
+				git: gitRunner,
+				run,
+			},
+			{
+				dispatchPool: () => ({ qaOffload: true, qaFallbackLocal: false }),
+				dispatchHosts: () => hosts,
+				probeCache: cache,
+			},
+		);
+		const p = runQa({ subject, policy }, deps);
+		await setupReached.promise;
+		// The QA is blocked at setup with its reservation held: raw 0 workers + 1 reservation.
+		const mid = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => 1_700_000_000_000 });
+		expect(mid.activeWorkers).toBe(1);
+		const second = await pickTaskHost({
+			requestedHost: "auto",
+			specRepo: repo,
+			herdrOn: false,
+			localRunnable: false,
+			dispatchPool: { qaOffload: true, qaFallbackLocal: false },
+			dispatchHosts: hosts,
+			probeCache: cache,
+			run,
+			now: () => 1_700_000_000_000,
+		});
+		expect(second.kind).toBe("refused");
+		if (second.kind === "refused") {
+			expect(second.reasons).toContain("node2: activeWorkers 1/1");
+		}
+		setupGate.resolve();
+		const res = await p;
+		expect(res.verdict).toBe("PASS");
+		// The reservation was converted to a started-worker bump at exec, and the bump lives only in the
+		// cached probe: a fresh probe past the TTL sees no reservation left behind.
+		const after = await cache.probeHost("node2", entry, {
+			ttlMs: 20_000,
+			run,
+			now: () => 1_700_000_000_000 + 25_000,
+		});
+		expect(after.activeWorkers).toBe(0);
+	}, 15000);
 });
 
 describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatchTool)", () => {
