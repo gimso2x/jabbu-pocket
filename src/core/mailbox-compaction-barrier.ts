@@ -92,7 +92,7 @@ export class PreCompactionBarrier {
 		escalated: boolean;
 		status: string;
 	} {
-		const { clock, log, originKey } = deps;
+		const { log, originKey } = deps;
 		if (this.#compactUnsupported) return { queued: false, escalated: false, status: "unsupported" };
 		if (this.#escalated) return { queued: false, escalated: true, status: "escalated" };
 		if (this.#awaitingResolution) {
@@ -102,20 +102,11 @@ export class PreCompactionBarrier {
 				this.#escalated = true;
 				this.#pending = undefined;
 				this.#skippedAuto = 0;
-				log.warn("compaction_barrier_escalated", {
-					origin: originKey,
-					reason: "context_overflow",
-					unresolved: this.#unresolved,
-				});
+				this.#logEscalated(log, originKey, "context_overflow");
 				return { queued: false, escalated: true, status: "escalated" };
 			}
 		}
-		const armed = this.arm("context_overflow", clock.now());
-		log.info(armed.queued ? "compaction_barrier_armed" : "compaction_barrier_coalesced", {
-			origin: originKey,
-			reason: "context_overflow",
-			status: armed.status,
-		});
+		const armed = this.armWithLog("context_overflow", deps);
 		return { queued: armed.queued, escalated: false, status: armed.status };
 	}
 
@@ -297,12 +288,12 @@ export class PreCompactionBarrier {
 		});
 		if (this.#unresolved < COMPACTION_BARRIER_MAX_UNRESOLVED) return "failed";
 		this.#escalated = true;
-		log.warn("compaction_barrier_escalated", {
-			origin: originKey,
-			reason,
-			unresolved: this.#unresolved,
-		});
+		this.#logEscalated(log, originKey, reason);
 		return "escalated";
+	}
+
+	#logEscalated(log: Logger, originKey: string, reason: string): void {
+		log.warn("compaction_barrier_escalated", { origin: originKey, reason, unresolved: this.#unresolved });
 	}
 }
 
@@ -363,7 +354,13 @@ export async function compactCommand(
 	}
 	host.markCompacted();
 	host.deps.log.info("compacted", { origin: host.deps.originKey, tokens_before: result.tokensBefore });
-	await chargeSessionWindow(host.deps, { driver, opRef, fallbackAfterEntryId: leafBefore, from: compactStartedAt });
+	// The compaction already succeeded: a ledger/store failure charging its cost is not a
+	// compaction failure (r72 F4) — log it as usage_daily_failed and still return the compacted summary.
+	try {
+		await chargeSessionWindow(host.deps, { driver, opRef, fallbackAfterEntryId: leafBefore, from: compactStartedAt });
+	} catch (error) {
+		host.deps.log.warn("usage_daily_failed", { origin: host.deps.originKey, opRef, error: String(error) });
+	}
 	const summary = preview(result.summary);
 	return `🗜 컨텍스트를 압축했습니다 (압축 전 약 ${result.tokensBefore.toLocaleString("en-US")} 토큰).${summary === "" ? "" : `\n요약: ${summary}`}`;
 }

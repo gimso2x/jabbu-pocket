@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { coalescePendingCompacts, PreCompactionBarrier } from "../src/core/mailbox-compaction-barrier";
+import { coalescePendingCompacts, compactCommand, PreCompactionBarrier } from "../src/core/mailbox-compaction-barrier";
 import { RefusalFallbackTracker } from "../src/core/mailbox-fallback";
 import {
 	assertSessionCreateAllowed,
@@ -14,6 +14,7 @@ import {
 	SessionCreateHeldError,
 } from "../src/core/mailbox-session-guard";
 import { applyFastSetting, applyOriginSettings, FAST_CURSOR_PREFIX } from "../src/core/mailbox-settings";
+import type { MailboxDeps, MailboxHost } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { COMMAND_TEXT, type InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
@@ -665,6 +666,42 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 		expect(settled(c2.platformMessageId)).toBe("answered");
 		expect(settled(c3.platformMessageId)).toBe("answered");
 		expect(settled(follow.platformMessageId)).toBe("pending");
+	});
+
+	test("compactCommand: a ledger failure after a successful compact() still returns the compacted summary (r72 F4)", async () => {
+		const d = new GuardTestDriver({ sessionFile: join(dir, "r72-f4-session.jsonl") });
+		await d.start();
+		try {
+			// The only throw surface in chargeSessionWindow's main path is the store read
+			// (`store.getCursor`): compact() itself succeeds, only the ledger read fails.
+			const throwingStore = new Proxy(store, {
+				get(target, prop) {
+					if (prop === "getCursor")
+						return () => {
+							throw new Error("store down");
+						};
+					const value = Reflect.get(target, prop);
+					return typeof value === "function" ? value.bind(target) : value;
+				},
+			});
+			const deps = {
+				originKey: ORIGIN,
+				clock,
+				log: log(),
+				store: throwingStore,
+				timezone: "Asia/Seoul",
+			} as unknown as MailboxDeps;
+			const host = {
+				deps,
+				ensureDriver: async () => d,
+				markCompacted: () => {},
+			} as unknown as MailboxHost;
+			const summary = await compactCommand(host, "", "compact:r72-f4", "th:r72-f4");
+			expect(summary).toContain("🗜 컨텍스트를 압축했습니다");
+			expect(lines.some((l) => l.includes("usage_daily_failed"))).toBe(true);
+		} finally {
+			await d.stop();
+		}
 	});
 
 	test("RpcOmpDriver.compact coalesces concurrent calls and clears slot on error and stop()", async () => {
