@@ -11,6 +11,7 @@ import { FULL_HASH, SSH_FAILURE, sshCommand } from "../tasks/host";
 import { pickTaskHost } from "../tasks/host-picker";
 import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import type { GateQaInput, LaneQaDeps } from "./qa";
+import { sweepStaleRemoteQa } from "./qa-remote-sweep";
 import { type GateSubject, REVIEW_OVERLAY_YAML } from "./review";
 import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
 import { defaultGit, type GitRunner } from "./verify";
@@ -18,10 +19,10 @@ import { defaultGit, type GitRunner } from "./verify";
 const OUTPUT_MAX = 64_000;
 const SETUP_TIMEOUT_MS = 60_000;
 const CLEANUP_TIMEOUT_MS = 30_000;
-/** A QA run never lives this long (its `timeoutMs` caps it): older dirs/refs cannot belong to a running QA. */
-const QA_SWEEP_MAX_AGE_MIN = 24 * 60;
-const QA_SWEEP_MAX_AGE_S = 24 * 60 * 60;
-const SWEEP_TIMEOUT_MS = 30_000;
+/** Delay before the cleanup's one retry: a flaky host at cleanup time must not leak a whole QA checkout. */
+const CLEANUP_RETRY_DELAY_MS = 1_000;
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface RemoteQaDeps {
 	dispatchPool: () => DispatchPoolConfig | undefined;
@@ -134,61 +135,31 @@ async function cleanupRemoteQa(input: {
 		'git -C "$REMOTE_REPO" worktree prune 2>/dev/null || true',
 		`git -C "$REMOTE_REPO" update-ref -d ${remoteShellQuote(input.remoteRef)} 2>/dev/null || true`,
 	].join("\n");
-	try {
-		const run = input.deps.run ?? realProcessRunner;
-		await run(sshCommand(input.sshTarget, ["bash", "-lc", remoteShellQuote(cleanScript)]), {
-			timeoutMs: CLEANUP_TIMEOUT_MS,
-			env: dispatchEnv(input.deps.inheritedEnv ?? process.env),
-		});
-	} catch (error) {
-		input.deps.log?.warn("lane_qa_remote_cleanup_failed", {
-			id: input.subjectId,
-			host: input.hostName,
-			qaDir: `~/.jabbu-qa/${input.runKey}`,
-			remoteRef: input.remoteRef,
-			error: String(error).slice(0, 200),
-		});
+	// The cleanup script exits 0 whenever ssh reaches the host (every step is `|| true`), so any other outcome
+	// means the cleanup never ran: retry once after a short delay, then log. Whatever still survives is
+	// collected by the next QA run's stale-artifact sweep (`sweepStaleRemoteQa`).
+	const run = input.deps.run ?? realProcessRunner;
+	let lastError = "";
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			const res = await run(sshCommand(input.sshTarget, ["bash", "-lc", remoteShellQuote(cleanScript)]), {
+				timeoutMs: CLEANUP_TIMEOUT_MS,
+				env: dispatchEnv(input.deps.inheritedEnv ?? process.env),
+			});
+			if (!res.timedOut && res.code === 0) return;
+			lastError = res.timedOut ? "timed out" : `exit ${res.code ?? "null"}`;
+		} catch (error) {
+			lastError = String(error).slice(0, 200);
+		}
+		if (attempt === 0) await sleep(CLEANUP_RETRY_DELAY_MS);
 	}
-}
-
-/** Best-effort sweep of stale (>1d) remote-QA dirs and refs on a host before the next QA run. */
-async function sweepStaleRemoteQa(input: {
-	sshTarget: string;
-	remoteRepo: string;
-	hostName: string;
-	deps: LaneQaDeps;
-}): Promise<void> {
-	const script = [
-		'QA_ROOT="$HOME/.jabbu-qa"',
-		`REMOTE_REPO=${remoteShellQuote(input.remoteRepo)}; case "$REMOTE_REPO" in "~") REMOTE_REPO="$HOME" ;; "~/"*) REMOTE_REPO="$HOME/\${REMOTE_REPO#~/}" ;; esac`,
-		'[ -d "$QA_ROOT" ] || exit 0',
-		`find "$QA_ROOT" -mindepth 1 -maxdepth 1 -type d -mmin +${QA_SWEEP_MAX_AGE_MIN} -print0 | while IFS= read -r -d '' dir; do key=$(basename "$dir"); rm -rf "$dir"; git -C "$REMOTE_REPO" update-ref -d "refs/jabbu/qa/$key" 2>/dev/null || true; printf 'SWEPT %s\\n' "$key"; done`,
-		"NOW=$(date +%s)",
-		`git -C "$REMOTE_REPO" for-each-ref --format='%(refname) %(creatordate:unix)' refs/jabbu/qa/ 2>/dev/null | while read -r ref created; do key=\${ref#refs/jabbu/qa/}; [ -d "$QA_ROOT/$key" ] && continue; [ $((NOW - created)) -gt ${QA_SWEEP_MAX_AGE_S} ] || continue; git -C "$REMOTE_REPO" update-ref -d "$ref" 2>/dev/null || true; printf 'SWEPT-REF %s\\n' "$key"; done`,
-	].join("\n");
-	try {
-		const run = input.deps.run ?? realProcessRunner;
-		const res = await run(sshCommand(input.sshTarget, ["bash", "-lc", remoteShellQuote(script)]), {
-			timeoutMs: SWEEP_TIMEOUT_MS,
-			env: dispatchEnv(input.deps.inheritedEnv ?? process.env),
-		});
-		if (res.code !== 0 || res.timedOut) throw new Error(`sweep ssh failed: ${shortErr(res)}`);
-		const swept = (prefix: string): string[] =>
-			res.stdout
-				.split("\n")
-				.map((line) => line.trim())
-				.filter((line) => line.startsWith(prefix))
-				.map((line) => line.slice(prefix.length));
-		const dirs = swept("SWEPT ");
-		const refs = swept("SWEPT-REF ");
-		if (dirs.length > 0 || refs.length > 0)
-			input.deps.log?.info("lane_qa_remote_swept", { host: input.hostName, dirs, refs });
-	} catch (error) {
-		input.deps.log?.warn("lane_qa_remote_sweep_failed", {
-			host: input.hostName,
-			error: String(error).slice(0, 200),
-		});
-	}
+	input.deps.log?.warn("lane_qa_remote_cleanup_failed", {
+		id: input.subjectId,
+		host: input.hostName,
+		qaDir: `~/.jabbu-qa/${input.runKey}`,
+		remoteRef: input.remoteRef,
+		error: lastError,
+	});
 }
 
 /** Builds the receipt constructors of one QA run; assign `held.runtime` once the worker runtime is known. */
