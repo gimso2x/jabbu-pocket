@@ -151,9 +151,7 @@ async function cleanupRemoteQa(input: {
 	}
 }
 
-/** Best-effort sweep of a host's stale remote-QA leftovers (a failed cleanup's `~/.jabbu-qa/<runKey>` dir + ref,
- * which nothing ever revisits): the next successful QA on the same host runs this first. Dirs older than a day go
- * with their ref; refs older than a day whose dir is gone (aborted between push and setup) go on their own. */
+/** Best-effort sweep of stale (>1d) remote-QA dirs and refs on a host before the next QA run. */
 async function sweepStaleRemoteQa(input: {
 	sshTarget: string;
 	remoteRepo: string;
@@ -208,10 +206,7 @@ export function receiptBuilders(sha: string, model: string, now: () => number) {
 	return { receipt, inconclusive: (reason: string): LaneQa => receipt("inconclusive", [], reason), held };
 }
 
-/**
- * Runs `taskAutoLand.qa` on a remote `ssh-omp` node when `dispatchPool.qaOffload` is enabled.
- * Returns `undefined` when local QA should run instead (disabled or `qaFallbackLocal` triggered).
- */
+/** Runs `taskAutoLand.qa` on a remote `ssh-omp` node when `qaOffload` is enabled; `undefined` falls back locally. */
 export async function runRemoteQa(
 	input: GateQaInput,
 	deps: LaneQaDeps,
@@ -269,8 +264,7 @@ export async function runRemoteQa(
 			return inconclusive(`안전하지 않은 원격 QA 호스트: ${hostName}`);
 		}
 
-		// A failed cleanup leaves the whole ~/.jabbu-qa/<runKey> dir + ref on the host, and nothing ever revisits
-		// it: the next successful QA on this host sweeps the stale ones first (best-effort, never fails the QA).
+		// Best-effort sweep of stale (>1d) remote-QA leftovers on this host.
 		await sweepStaleRemoteQa({ sshTarget: entry.ssh, remoteRepo, hostName, deps });
 
 		const safeId = subject.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40) || "qa";
@@ -281,8 +275,7 @@ export async function runRemoteQa(
 		const git: GitRunner = deps.git ?? defaultGit;
 		const run = deps.run ?? realProcessRunner;
 
-		/** The pushed ref and QA dir go on every exit past the push — the `finally` below, and the abort
-		 * return just under it (a push that already landed must not leak its ref when the run is cut off). */
+		// Drop pushed ref and QA dir on every exit past the push (finally + abort return).
 		const cleanup = (): Promise<void> =>
 			cleanupRemoteQa({
 				sshTarget: entry.ssh,

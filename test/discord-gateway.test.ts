@@ -832,7 +832,7 @@ describe("DiscordGateway", () => {
 		const timers = new FakeTimers();
 		const { gw, rec } = make(h, timers);
 		await gw.start();
-		await proveStable(h, timers, rec, 0);
+		await proveStable(h, timers, rec, 0, gw);
 		h.conns[0]?.ws.close(4003, "Not authenticated");
 		await h.until(() => rec.reconnects.length === 1);
 		timers.advance(100);

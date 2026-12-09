@@ -13,7 +13,6 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openMonitorLedger } from "../src/monitors/ledger";
 import { applyMonitors, exportMonitors, PortableApplyError } from "../src/monitors/portable";

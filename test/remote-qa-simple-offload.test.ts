@@ -360,7 +360,7 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 		expect(failed?.fields.host).toBe("node3");
 		const qaDir = String(failed?.fields.qaDir ?? "");
 		const remoteRef = String(failed?.fields.remoteRef ?? "");
-		expect(qaDir).toMatch(/^\~\/\.jabbu-qa\/.+/);
+		expect(qaDir).toMatch(/^~\/\.jabbu-qa\/.+/);
 		expect(remoteRef).toBe(`refs/jabbu/qa/${qaDir.slice("~/.jabbu-qa/".length)}`);
 		const swept = infos.find((i) => i.event === "lane_qa_remote_swept");
 		expect(swept?.fields).toMatchObject({ host: "node3", dirs: ["stale-1"], refs: ["stale-2"] });

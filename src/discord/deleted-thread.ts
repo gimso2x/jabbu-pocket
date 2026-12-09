@@ -44,14 +44,16 @@ export function isLedgerKnownThread(core: CoreSink, threadRef: string): boolean 
 export function isKnownThread(
 	core: CoreSink,
 	threadRef: string,
-	wasManagedThread: ((threadRef: string) => boolean) | undefined,
-	isManagedThread?: (threadRef: string) => boolean,
-	openFollowups?: (threadRef: string) => number,
+	checks?: {
+		wasManagedThread?: (threadRef: string) => boolean;
+		isManagedThread?: (threadRef: string) => boolean;
+		openFollowups?: (threadRef: string) => number;
+	},
 ): boolean {
 	return (
 		isLedgerKnownThread(core, threadRef) ||
-		wasManagedThread?.(threadRef) === true ||
-		isManagedThread?.(threadRef) === true ||
-		(openFollowups?.(threadRef) ?? 0) > 0
+		checks?.wasManagedThread?.(threadRef) === true ||
+		checks?.isManagedThread?.(threadRef) === true ||
+		(checks?.openFollowups?.(threadRef) ?? 0) > 0
 	);
 }
