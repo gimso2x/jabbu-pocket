@@ -9,6 +9,7 @@ import type { LaneManagerDeps } from "./manager-types";
 import type { PrTools } from "./pr";
 import { defaultPrTools } from "./pr";
 import { failureOf, type LaneLandMode, type PrLandDeps } from "./pr-land-steps";
+import type { LanePrLand, PrLandOutcome } from "./pr-land-types";
 import type { LaneRow } from "./status";
 import { defaultGit, type GitRunner } from "./verify";
 
@@ -91,7 +92,8 @@ export async function fetchLaneBranch(input: {
 /** The `fetchBranch` field a gate's deps get for a remote lane: fetching the lane branch into the local clone's
  * temporary ref, so the review diff and the local QA copy can read the claim commit — the local clone never has it
  * until this ran. `{}` for a local lane (or one without a recorded repo/branch: the gate's own guards answer then).
- * The fetch rejects when the host is gone from `dispatchHosts` or the fetched tip is not the claim commit. */
+ * The fetch rejects when the host is gone from `dispatchHosts` or the fetched tip is not the claim commit
+ * (`RemoteClaimMismatchError`, like the landing's fetch: the gates let it through for the manager's rework). */
 export function remoteGateFetchField(
 	deps: Pick<LaneManagerDeps, "remoteLane" | "prTools">,
 	git: GitRunner | undefined,
@@ -113,10 +115,7 @@ export function remoteGateFetchField(
 				tools: deps.prTools,
 				git,
 			});
-			if (fetched !== sha)
-				throw new Error(
-					`원격 브랜치 끝(${fetched.slice(0, 12)})이 클레임 커밋(${sha.slice(0, 12)})이 아닙니다 — 레인이 다시 완료를 주장해야 합니다`,
-				);
+			if (fetched !== sha) throw new RemoteClaimMismatchError(fetched, sha);
 		},
 	};
 }
@@ -257,6 +256,21 @@ export class RemoteClaimMismatchError extends Error {
 		this.fetched = fetched;
 		this.claimed = claimed;
 	}
+}
+
+/** The landing's rework outcome for a claim mismatch: the lane goes back to work on the same branch with the
+ * re-claim notice. The landing and the review/QA gates build the same outcome, so a mismatch reworks the lane
+ * no matter which step finds it first. */
+export function claimMismatchRework(
+	error: RemoteClaimMismatchError,
+	prLand: LanePrLand,
+): Extract<PrLandOutcome, { kind: "rework" }> {
+	return {
+		kind: "rework",
+		reason: "원격 브랜치 끝이 클레임 커밋이 아닙니다",
+		notice: `원격 브랜치 끝(${error.fetched.slice(0, 12)})이 클레임 커밋(${error.claimed.slice(0, 12)})이 아닙니다. 같은 브랜치에 새 커밋을 쌓은 뒤 다시 완료를 주장하세요.`,
+		prLand,
+	};
 }
 
 /** The remote half of a remote lane's PR landing (`manager-pr-land`): the branch fetched into the local clone's

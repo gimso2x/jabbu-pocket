@@ -1745,6 +1745,8 @@ export class LaneManager {
 									...fetchField,
 								},
 							);
+			} catch (error) {
+				return void (await this.#prLand.reworkMismatchOrThrow(name, error));
 			} finally {
 				this.#checkAborts.delete(abort);
 				free();
@@ -1833,6 +1835,8 @@ export class LaneManager {
 								{ lane, policy: qa, signal: abort.signal },
 								qaDepsOf({ ...reviewer, ...fetchField }, this.#deps.qaWorktreesDir, () => clock.now(), log),
 							);
+			} catch (error) {
+				return void (await this.#prLand.reworkMismatchOrThrow(name, error));
 			} finally {
 				this.#checkAborts.delete(abort);
 				free();

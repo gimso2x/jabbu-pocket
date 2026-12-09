@@ -12,7 +12,7 @@ import type { LaneManagerDeps } from "./manager-types";
 import { isPollStep, reworkedPrLand, runPrLanding } from "./pr-land";
 import { prLandDeps } from "./pr-land-deps";
 import { runPrLandSerialized } from "./pr-land-queue";
-import { denylistOf, RemoteClaimMismatchError, remoteLaneLandOf } from "./pr-land-remote";
+import { claimMismatchRework, denylistOf, RemoteClaimMismatchError, remoteLaneLandOf } from "./pr-land-remote";
 import type { LaneLandMode, PrLandDeps } from "./pr-land-steps";
 import type { LanePrLand, PrLandOutcome } from "./pr-land-types";
 import type { LaneLand, LaneRow } from "./status";
@@ -118,13 +118,7 @@ export class PrLandHost {
 							opening: !isPollStep(prLand),
 						});
 		} catch (error) {
-			if (error instanceof RemoteClaimMismatchError)
-				return {
-					kind: "rework",
-					reason: "원격 브랜치 끝이 클레임 커밋이 아닙니다",
-					notice: `원격 브랜치 끝(${error.fetched.slice(0, 12)})이 클레임 커밋(${error.claimed.slice(0, 12)})이 아닙니다. 같은 브랜치에 새 커밋을 쌓은 뒤 다시 완료를 주장하세요.`,
-					prLand: prLand ?? { branch: at.branch },
-				};
+			if (error instanceof RemoteClaimMismatchError) return claimMismatchRework(error, prLand ?? { branch: at.branch });
 			return {
 				kind: "waiting",
 				warn: redactThenClip(error instanceof Error ? error.message : String(error), 200),
@@ -208,6 +202,26 @@ export class PrLandHost {
 			case "rework":
 				return this.#rework(lane, outcome.reason, outcome.notice, outcome.prLand);
 		}
+	}
+
+	/** A review/QA gate fetch that found a moved tip: the same rework the landing gives a mismatch — the lane
+	 * goes back to work with the re-claim notice. A lane that moved on meanwhile (reopened, another claim) is
+	 * left alone: the mismatch belongs to the claim the gate read. */
+	async reworkClaimMismatch(name: string, error: RemoteClaimMismatchError): Promise<void> {
+		const lane = this.#ctx.deps.store.getLane(name);
+		if (lane?.status !== "closed" || lane.meta.sha !== error.claimed) return;
+		await this.settle(
+			lane,
+			claimMismatchRework(error, lane.meta.land?.prLand ?? { branch: lane.meta.branch ?? "" }),
+			false,
+		);
+	}
+
+	/** A gate fetch's error: a claim mismatch reworks the lane; anything else is rethrown, so the gate's own
+	 * failure handling (an inconclusive receipt) still sees it. */
+	async reworkMismatchOrThrow(name: string, error: unknown): Promise<void> {
+		if (!(error instanceof RemoteClaimMismatchError)) throw error;
+		await this.reworkClaimMismatch(name, error);
 	}
 
 	/** The lane works again on the same branch; its thread gets the failure once (`notice`), the lane a prompt. */

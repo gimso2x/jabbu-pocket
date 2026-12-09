@@ -186,9 +186,8 @@ export const checkLines = (checks: readonly TaskCheck[]): string[] =>
 	);
 
 /** The reviewer's prompt: spec → diff → re-run checks → the lane's own report (for comparison only). */
-export function buildReviewPrompt(input: { lane: LaneRow; diff: string; diffPath: string }): string {
-	return reviewPrompt({ subject: laneSubject(input.lane), diff: input.diff, diffPath: input.diffPath });
-}
+export const buildReviewPrompt = (input: { lane: LaneRow; diff: string; diffPath: string }): string =>
+	reviewPrompt({ subject: laneSubject(input.lane), diff: input.diff, diffPath: input.diffPath });
 
 /** `buildReviewPrompt` of any subject. */
 function reviewPrompt(input: { subject: GateSubject; diff: string; diffPath: string }): string {
@@ -267,7 +266,7 @@ export function parseReviewVerdict(
 /** A review confidence as cards and events show it: two decimals (`0.80`). */
 export const formatConfidence = (confidence: number): string => confidence.toFixed(2);
 
-/** Reviews the lane's claim commit once; resolves with its receipt and never throws. */
+/** Reviews the lane's claim commit once; resolves with its receipt and never throws — except a claim-mismatch fetch error, which propagates for the manager's rework. */
 export function reviewLane(input: LaneReviewInput, deps: LaneReviewDeps): Promise<LaneReview> {
 	const { lane, ...rest } = input;
 	return reviewSubject({ subject: laneSubject(lane), ...rest }, deps);
@@ -280,7 +279,7 @@ export interface GateReviewInput {
 	signal?: AbortSignal;
 }
 
-/** Reviews the subject's commit once; resolves with its receipt and never throws. */
+/** Reviews the subject's commit once; resolves with its receipt and never throws — except a claim-mismatch fetch error, which propagates for the manager's rework (matched by name: importing the error's module would close an import cycle through manager-types). */
 export async function reviewSubject(input: GateReviewInput, deps: LaneReviewDeps): Promise<LaneReview> {
 	const { subject, model } = input;
 	const { sha } = subject;
@@ -346,6 +345,7 @@ export async function reviewSubject(input: GateReviewInput, deps: LaneReviewDeps
 		const reviewed = receipt(parsed.verdict, parsed.notes);
 		return parsed.confidence === undefined ? reviewed : { ...reviewed, confidence: parsed.confidence };
 	} catch (error) {
+		if (error instanceof Error && error.name === "RemoteClaimMismatchError") throw error;
 		return inconclusive(`리뷰 실행 실패: ${String(error).slice(0, 200)}`);
 	}
 }

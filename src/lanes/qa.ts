@@ -152,7 +152,7 @@ export function parseQaVerdict(output: string): { verdict: "PASS" | "FAIL"; find
 	};
 }
 
-/** Runs the QA of the lane's claim commit once; resolves with its receipt and never throws. */
+/** Runs the QA of the lane's claim commit once; resolves with its receipt and never throws — except a claim-mismatch fetch error, which propagates for the manager's rework. */
 export function runLaneQa(input: LaneQaInput, deps: LaneQaDeps): Promise<LaneQa> {
 	const { lane, ...rest } = input;
 	return runQa({ subject: laneSubject(lane), ...rest }, deps);
@@ -164,7 +164,7 @@ export interface GateQaInput {
 	signal?: AbortSignal;
 }
 
-/** Runs the QA of the subject's commit once; resolves with its receipt and never throws. */
+/** Runs the QA of the subject's commit once; resolves with its receipt and never throws — except a claim-mismatch fetch error, which propagates for the manager's rework (matched by name: importing the error's module would close an import cycle through manager-types). */
 export async function runQa(input: GateQaInput, deps: LaneQaDeps): Promise<LaneQa> {
 	const remote = await runRemoteQa(input, deps, qaPrompt, parseQaVerdict);
 	if (remote !== undefined) return remote;
@@ -244,6 +244,7 @@ export async function runQa(input: GateQaInput, deps: LaneQaDeps): Promise<LaneQ
 			await removeQaWorktree(copy, git, deps.log);
 		}
 	} catch (error) {
+		if (error instanceof Error && error.name === "RemoteClaimMismatchError") throw error;
 		return inconclusive(`QA 실행 실패: ${String(error).slice(0, 200)}`);
 	}
 }

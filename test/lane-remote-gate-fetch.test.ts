@@ -9,7 +9,7 @@ import type { ProcessRunner } from "../src/dispatch/process-runner";
 import type { LaneRemoteLaneSeams } from "../src/lanes/manager-host";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { PrTools } from "../src/lanes/pr";
-import { remoteGateFetchField } from "../src/lanes/pr-land-remote";
+import { RemoteClaimMismatchError, remoteGateFetchField } from "../src/lanes/pr-land-remote";
 import { type LaneQaDeps, runQa } from "../src/lanes/qa";
 import { type GateSubject, type LaneReviewDeps, reviewSubject } from "../src/lanes/review";
 import type { LaneRow } from "../src/lanes/status";
@@ -189,6 +189,37 @@ describe("the gates fetch before they read the local clone (r66 F5)", () => {
 		removeRepoAndWorktrees(dir);
 	});
 
+	test("review: a claim-mismatch fetch propagates instead of an inconclusive receipt (r70 F3)", async () => {
+		const dir = makeRepo([]);
+		const sha = commitIn(dir, "a.txt");
+		const subject: GateSubject = {
+			id: LANE_ID,
+			title: "review",
+			brief: "a.txt를 만든다",
+			acceptance: [{ id: "AC-1", text: CHECK_A }],
+			sha,
+			baseBranch: "main",
+			repo: dir,
+			worktree: dir,
+			claim: undefined,
+			checks: [],
+		};
+		const deps: LaneReviewDeps = {
+			ompBin: "/bin/omp-fake",
+			systemPromptAppendix: "FLOORS",
+			reviewsDir: join(dir, "reviews"),
+			headOf: async () => ({ sha, clean: true }),
+			fetchBranch: async () => {
+				throw new RemoteClaimMismatchError("c".repeat(40), sha);
+			},
+			now: () => LANE_START,
+		};
+		await expect(reviewSubject({ subject, model: "test/reviewer", timeoutMs: 60_000 }, deps)).rejects.toBeInstanceOf(
+			RemoteClaimMismatchError,
+		);
+		removeRepoAndWorktrees(dir);
+	});
+
 	test("QA: worktree add fails until the fetch, then PASS", async () => {
 		const dir = makeRepo([]);
 		const sha = commitIn(dir, "a.txt");
@@ -236,6 +267,50 @@ describe("the gates fetch before they read the local clone (r66 F5)", () => {
 		const receipt = await runQa({ subject, policy }, deps);
 		expect(fetchCalls).toBe(1);
 		expect(receipt.verdict).toBe("PASS");
+		removeRepoAndWorktrees(dir);
+	});
+
+	test("QA: a claim-mismatch fetch propagates instead of an inconclusive receipt (r70 F3)", async () => {
+		const dir = makeRepo([]);
+		const sha = commitIn(dir, "a.txt");
+		const overlay = join(dir, "qa.omp.yml");
+		writeFileSync(overlay, "modelRoles:\n  default: zai/qa\n");
+		const git: GitRunner = async (argv) => {
+			if (argv.includes("rev-parse")) return ok(`${sha}\n`);
+			return ok("");
+		};
+		const run: ProcessRunner = async () => ({
+			code: 0,
+			stdout: '{"verdict":"PASS","findings":[]}',
+			stderr: "",
+			timedOut: false,
+		});
+		const subject: GateSubject = {
+			id: LANE_ID,
+			title: "qa",
+			brief: "a.txt를 만든다",
+			acceptance: [{ id: "AC-1", text: CHECK_A }],
+			sha,
+			baseBranch: "main",
+			repo: dir,
+			worktree: dir,
+			claim: undefined,
+			checks: [],
+		};
+		const policy: AutoLandPolicy["qa"] & {} = { minRisk: "L3", overlay, model: "zai/qa", timeoutMs: 30_000 };
+		const deps: LaneQaDeps = {
+			ompBin: "/bin/omp-fake",
+			systemPromptAppendix: "FLOORS",
+			worktreesDir: join(dir, "qa-worktrees"),
+			overlaysDir: join(dir, "reviews"),
+			now: () => LANE_START,
+			fetchBranch: async () => {
+				throw new RemoteClaimMismatchError("c".repeat(40), sha);
+			},
+			run,
+			git,
+		};
+		await expect(runQa({ subject, policy }, deps)).rejects.toBeInstanceOf(RemoteClaimMismatchError);
 		removeRepoAndWorktrees(dir);
 	});
 });
@@ -354,6 +429,128 @@ describe("the manager fetches for a remote lane, never for a local one (r66 F5)"
 		expect(fetchArgv[0]).toContain(`+refs/heads/${lane.meta.branch}:refs/jabbu/lane/${lane.meta.laneId}`);
 		expect(after?.meta.review?.verdict).toBe("CLEAR");
 		expect(after?.meta.review?.reason).toBeUndefined();
+		h.close();
+	});
+
+	test("review of a remote lane with a moved tip reworks the lane instead of an inconclusive receipt (r70 F3)", async () => {
+		const repo = makeRepo(repos);
+		let fetched = false;
+		const fetchArgv: string[][] = [];
+		const prTools = {
+			git: async (argv: string[]) => {
+				fetchArgv.push(argv);
+				fetched = true;
+				return { code: 0, stdout: "", stderr: "" };
+			},
+			gh: async () => ({ code: 0, stdout: "", stderr: "" }),
+		} as unknown as PrTools;
+		let claimSha = "";
+		const moved = "c".repeat(40);
+		const git: GitRunner = async (argv) => {
+			if (argv.includes("rev-parse") && argv.some((part) => part.startsWith("refs/jabbu/lane/")))
+				return ok(`${moved}\n`);
+			if (argv.includes("merge-base") || argv.includes("diff")) return fetched ? ok("diff --git a/a.txt\n") : fail();
+			if (argv.includes("rev-parse")) return ok(`${BASE}\n`);
+			return fail();
+		};
+		const run: ProcessRunner = async () => ({
+			code: 0,
+			stdout: "좋다\nCONFIDENCE: 0.90\nVERDICT: CLEAR",
+			stderr: "",
+			timedOut: false,
+		});
+		const ops = {
+			headOf: async () => ({ sha: claimSha, clean: true }),
+		} as unknown as TaskHostOps;
+		const remoteLane: LaneRemoteLaneSeams = {
+			dispatchHosts: () => ({ node2: { ssh: "node2", runtime: "ssh-omp", laneSessionRoot: "/srv/jabbu/lanes" } }),
+			ops: () => ops,
+		};
+		let flipped = false;
+		const policy: AutoLandPolicy = {
+			repos: [repo],
+			maxRisk: "L2",
+			review: { model: "test/reviewer", timeoutMs: 60_000 },
+		};
+		const flippingPolicy = (): AutoLandPolicy => {
+			if (!flipped) {
+				flipped = true;
+				for (const row of h.store.listLanes())
+					h.store.patchLane(row.name, undefined, { host: "node2", remoteRepo: repo });
+			}
+			return policy;
+		};
+		const h = harness(run, git, { autoLandPolicy: flippingPolicy, prTools, remoteLane });
+		const { lane, sha } = await closeLane(h, repo);
+		claimSha = sha;
+		await h.settle();
+		const after = h.store.getLane(lane.name);
+		expect(fetchArgv).toHaveLength(1);
+		expect(after?.status).toBe("working");
+		expect(after?.meta.review).toBeUndefined();
+		expect(after?.meta.sha).toBeUndefined();
+		expect(after?.history.some((event) => event.event === "pr_land_rework")).toBe(true);
+		h.close();
+	});
+
+	test("QA of a remote lane with a moved tip reworks the lane (r70 F3)", async () => {
+		const repo = makeRepo(repos);
+		const overlay = join(repo, "qa.omp.yml");
+		writeFileSync(overlay, "modelRoles:\n  default: zai/qa\n");
+		const fetchArgv: string[][] = [];
+		const prTools = {
+			git: async (argv: string[]) => {
+				fetchArgv.push(argv);
+				return { code: 0, stdout: "", stderr: "" };
+			},
+			gh: async () => ({ code: 0, stdout: "", stderr: "" }),
+		} as unknown as PrTools;
+		let claimSha = "";
+		const moved = "c".repeat(40);
+		const git: GitRunner = async (argv) => {
+			if (argv.includes("rev-parse") && argv.some((part) => part.startsWith("refs/jabbu/lane/")))
+				return ok(`${moved}\n`);
+			if (argv.includes("worktree") && argv.includes("add")) return fail();
+			if (argv.includes("rev-parse")) return ok(`${BASE}\n`);
+			return ok("");
+		};
+		const run: ProcessRunner = async () => ({
+			code: 0,
+			stdout: '{"verdict":"PASS","findings":[]}',
+			stderr: "",
+			timedOut: false,
+		});
+		const ops = {
+			headOf: async () => ({ sha: claimSha, clean: true }),
+		} as unknown as TaskHostOps;
+		const remoteLane: LaneRemoteLaneSeams = {
+			dispatchHosts: () => ({ node2: { ssh: "node2", runtime: "ssh-omp", laneSessionRoot: "/srv/jabbu/lanes" } }),
+			ops: () => ops,
+		};
+		let flipped = false;
+		const policy: AutoLandPolicy = {
+			repos: [repo],
+			maxRisk: "L2",
+			qa: { minRisk: "L2", overlay, model: "zai/qa", timeoutMs: 30_000 },
+		};
+		const flippingPolicy = (): AutoLandPolicy => {
+			if (!flipped) {
+				flipped = true;
+				for (const row of h.store.listLanes())
+					h.store.patchLane(row.name, undefined, { host: "node2", remoteRepo: repo });
+			}
+			return policy;
+		};
+		const h = harness(run, git, { autoLandPolicy: flippingPolicy, prTools, remoteLane });
+		const { lane, sha } = await closeLane(h, repo);
+		claimSha = sha;
+		await h.settle();
+		const after = h.store.getLane(lane.name);
+		expect(fetchArgv).toHaveLength(1);
+		expect(after?.status).toBe("working");
+		expect(after?.meta.qa).toBeUndefined();
+		expect(after?.meta.sha).toBeUndefined();
+		expect(after?.history.some((event) => event.event === "pr_land_rework")).toBe(true);
 		h.close();
 	});
 
