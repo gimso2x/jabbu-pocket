@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { maskCheckErrorMessage } from "../src/monitors/monitor-text";
-import { displayWatchRoot } from "../src/redact";
 
 describe("monitor display masking", () => {
 	test("maskCheckErrorMessage keeps the first line only and masks local paths", () => {
@@ -18,11 +17,5 @@ describe("monitor display masking", () => {
 			"watch error: token=[REDACTED] at <path>",
 		);
 		expect(maskCheckErrorMessage(`watch error: ${"x".repeat(150)}`)).toHaveLength(120);
-	});
-
-	test("displayWatchRoot shows the last segment only", () => {
-		expect(displayWatchRoot("/srv/secret-parent/inbox")).toBe("inbox");
-		expect(displayWatchRoot("/srv/parent/docs")).toBe("docs");
-		expect(displayWatchRoot("/")).toBe("/");
 	});
 });

@@ -29,7 +29,6 @@ import {
 } from "../lanes/remote-lane-target";
 import { isLaneOrigin } from "../lanes/status";
 import type { Logger } from "../log";
-import { watchDepsOf } from "../monitors/fs-watch";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { MonitorScheduler } from "../monitors/scheduler";
 import { latestRotationContext } from "../omp/agy-quota";
@@ -660,7 +659,6 @@ export class Daemon {
 			workspaceDir: config.workspaceDir,
 			homeDir: config.homeDir,
 			frozen: this.#frozen,
-			watch: watchDepsOf(() => this.#options.config), // read live: a reload replaces the config
 		});
 		this.#monitors.start();
 

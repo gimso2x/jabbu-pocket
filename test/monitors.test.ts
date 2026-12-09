@@ -2844,9 +2844,10 @@ describe("monitors: spec validation", () => {
 });
 
 describe("monitors: rows of a removed trigger kind", () => {
-	test("a stored webhook or watcher row is unsupported: no next fire, no event on any tick, described as 지원 안 함", async () => {
-		const kinds = ["webhook", "watcher"] as const;
-		const ids = kinds.map((kind) => {
+	const wasKinds = ["webhook", "watcher", "fswatch"] as const;
+
+	test("a stored webhook, watcher or fswatch row is unsupported: no next fire, no event on any tick, described as 지원 안 함", async () => {
+		const ids = wasKinds.map((kind) => {
 			const row = cronMonitor("* * * * *", { name: kind });
 			const db = new Database(join(dir, "jabbu.db"));
 			db.run("UPDATE monitors SET trigger_json = ? WHERE id = ?", [
@@ -2858,7 +2859,7 @@ describe("monitors: rows of a removed trigger kind", () => {
 			db.close();
 			return row.id;
 		});
-		for (const [index, was] of kinds.entries()) {
+		for (const [index, was] of wasKinds.entries()) {
 			const row = store.monitors.getMonitor(ids[index] as string);
 			if (row === undefined) throw new Error("monitor gone");
 			expect(row.trigger).toEqual({ kind: "unsupported", was });
@@ -2876,9 +2877,9 @@ describe("monitors: rows of a removed trigger kind", () => {
 
 	test("a spec naming the removed kinds is rejected", () => {
 		const ctx = { scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" };
-		for (const kind of ["webhook", "watcher"]) {
+		for (const kind of wasKinds) {
 			expect(() => parseMonitorSpec({ name: "n", trigger: { kind }, instruction: "x" }, ctx)).toThrow(
-				'trigger.kind must be "cron", "at", "script" or "fswatch"',
+				'trigger.kind must be "cron", "at" or "script"',
 			);
 		}
 	});

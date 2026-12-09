@@ -197,7 +197,7 @@ export const RESTORE_USAGE = `  restore <backup-db-path> [--yes]
 export const CHECK_BACKUP_MIGRATES_USAGE =
 	"  check-backup-migrates <backup> [--home <dir>]   exit 0 when this checkout's code can open that backup (1 cannot)\n";
 
-export const MONITORS_USAGE = `  monitors add --json <spec>     create a monitor ({name, trigger (cron|at|script|fswatch {root, debounceMs? 1000-300000}; a cron with command [+timeoutMs] runs that script per slot and needs deliver "verbatim"), instruction, overlap?, enabled?, channel?, copyChannel?, model?, thinking?, deliver?, procedureFiles? (<=5 files in the workspace or scripts dir, re-read on every fire)}
+export const MONITORS_USAGE = `  monitors add --json <spec>     create a monitor ({name, trigger (cron|at|script; a cron with command [+timeoutMs] runs that script per slot and needs deliver "verbatim"), instruction, overlap?, enabled?, channel?, copyChannel?, model?, thinking?, deliver?, procedureFiles? (<=5 files in the workspace or scripts dir, re-read on every fire)}
   monitors list [--json]         monitors with effective time zone and next fire
   monitors update <id|name> --json <patch>   change fields (a new trigger restarts its schedule)
   monitors show <id|name>        one monitor as JSON

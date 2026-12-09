@@ -7,7 +7,7 @@ export interface UnsupportedTrigger {
 	was: string;
 }
 
-const SUPPORTED_KINDS: readonly string[] = ["cron", "at", "script", "fswatch"];
+const SUPPORTED_KINDS: readonly string[] = ["cron", "at", "script"];
 
 /** A row's `trigger_json`: a kind this build does not know reads as {@link UnsupportedTrigger}. */
 export function parseStoredTrigger(json: string): MonitorTrigger | UnsupportedTrigger {

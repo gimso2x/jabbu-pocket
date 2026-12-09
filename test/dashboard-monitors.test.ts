@@ -177,6 +177,7 @@ describe("dashboard monitors snapshot", () => {
 				trigger: { kind: "script", command: ["/srv/scripts/check.sh", "--secret-arg"], intervalMs: 5 * MINUTE },
 			},
 			{ id: "w1", name: "훅", trigger: { kind: "webhook", id: "hook-id", token: "hook-token-value" } },
+			{ id: "f1", name: "옛감시", trigger: { kind: "fswatch", root: "/srv/secret-parent/inbox" } }, // unsupported stored row
 		]);
 		const { items, json } = await monitorsOf();
 		expect(Object.fromEntries(items.map((item) => [item.name, item.schedule]))).toEqual({
@@ -190,12 +191,13 @@ describe("dashboard monitors snapshot", () => {
 			한번: "한 번 · 11-07 09:30",
 			조건: "조건 감시 · 5분마다",
 			훅: "지원 안 함 (webhook)",
+			옛감시: "지원 안 함 (fswatch)",
 		});
 		expect(byName(items, "매일").cron).toBe("30 7 * * * (Asia/Seoul)");
 		expect(byName(items, "UTC").cron).toBe("30 22 * * * (UTC)");
 		expect(byName(items, "한번").cron).toBeNull();
 		// The script command and the webhook secret stay out of the snapshot.
-		for (const leak of ["--secret-arg", "hook-token-value"]) expect(json).not.toContain(leak);
+		for (const leak of ["--secret-arg", "hook-token-value", "secret-parent"]) expect(json).not.toContain(leak);
 	});
 
 	test("AC-2: summary is the masked first sentence (80 chars); the rest and event bodies stay out", async () => {
@@ -900,34 +902,24 @@ describe("dashboard peer monitors", () => {
 	});
 });
 
-describe("fswatch dashboard display and checkError (UP-11 2차)", () => {
-	test("fswatch monitorSchedule shows only the last directory segment and quiet duration", async () => {
-		addMonitors([
-			{
-				id: "fs-sec",
-				name: "인박스",
-				trigger: { kind: "fswatch", root: "/srv/secret-parent/inbox", debounceMs: 10_000 },
-			},
-			{ id: "fs-min", name: "분단위", trigger: { kind: "fswatch", root: "/srv/parent/docs", debounceMs: 120_000 } },
-			{ id: "fs-ms", name: "밀리초", trigger: { kind: "fswatch", root: "/srv/parent/raw", debounceMs: 1500 } },
-			{ id: "fs-root", name: "루트폴백", trigger: { kind: "fswatch", root: "/", debounceMs: 5000 } },
-		]);
-		const snapshot = await buildSnapshot(deps());
-		expect(snapshot.monitors.ok).toBe(true);
-		if (!snapshot.monitors.ok) return;
-		const byId = new Map(snapshot.monitors.items.map((m) => [m.id, m]));
-		expect(byId.get("fs-sec")?.schedule).toBe("파일 감시 · inbox · 조용하면 10초");
-		expect(byId.get("fs-sec")?.schedule).not.toContain("secret-parent");
-		expect(byId.get("fs-min")?.schedule).toBe("파일 감시 · docs · 조용하면 2분");
-		expect(byId.get("fs-ms")?.schedule).toBe("파일 감시 · raw · 조용하면 1500ms");
-		expect(byId.get("fs-root")?.schedule).toBe("파일 감시 · / · 조용하면 5초");
-	});
-
+describe("dashboard monitor checkError", () => {
 	test("lastCheckError populates masked checkError, renders danger badge with title, and increments troubled count", async () => {
 		addMonitors([
-			{ id: "err-1", name: "단발오류", trigger: { kind: "fswatch", root: "/srv/a/watch1", debounceMs: 10_000 } },
-			{ id: "err-3", name: "연속오류", trigger: { kind: "fswatch", root: "/srv/a/watch2", debounceMs: 10_000 } },
-			{ id: "ok-1", name: "정상감시", trigger: { kind: "fswatch", root: "/srv/a/watch3", debounceMs: 10_000 } },
+			{
+				id: "err-1",
+				name: "단발오류",
+				trigger: { kind: "script", command: ["/srv/scripts/watch1.sh"], intervalMs: 5 * MINUTE },
+			},
+			{
+				id: "err-3",
+				name: "연속오류",
+				trigger: { kind: "script", command: ["/srv/scripts/watch2.sh"], intervalMs: 5 * MINUTE },
+			},
+			{
+				id: "ok-1",
+				name: "정상감시",
+				trigger: { kind: "script", command: ["/srv/scripts/watch3.sh"], intervalMs: 5 * MINUTE },
+			},
 		]);
 		const db = new Database(join(home, "jabbu.db"), { strict: true });
 		db.run("UPDATE monitors SET last_check_error = ?, last_check_error_at = ?, check_error_streak = ? WHERE id = ?", [

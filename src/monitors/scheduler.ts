@@ -8,7 +8,6 @@ import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import type { Store } from "../store/db";
 import { commandFailure } from "./command-failure";
 import { countFiresBetween, firesBetween } from "./cron";
-import { type WatchDeps, WatchSet } from "./fs-watch";
 import { type MonitorEventRow, type MonitorRow, monitorOrigin, NO_REPORT, SILENT, toMonitor } from "./ledger";
 import { buildProcedureBlocks } from "./procedure-blocks";
 import { runScript } from "./script";
@@ -53,8 +52,6 @@ export interface MonitorSchedulerDeps {
 	 * do not run, and a due one-shot `at` monitor is held (not claimed, still enabled) so it fires once after unfreeze.
 	 */
 	frozen?: (() => FreezeState | undefined) | undefined;
-	/** `fswatch` bounds (user home, protected paths, test starter); defaults to the user's home. */
-	watch?: WatchDeps | undefined;
 }
 export interface TickSummary {
 	claimed: number;
@@ -110,12 +107,10 @@ export class MonitorScheduler {
 	#guard = new JumpGuardedClock(); // jump-guarded effective now for the script interval gate (r50 F3a)
 	#stopping = false; // set by `stop()`: no new cron command starts, so the daemon's shutdown never waits for one
 	readonly #rolls = new SessionRoller(); // idle-fenced rolls for oversized / failure-streaked sessions (session-roll)
-	readonly #watches: WatchSet;
 
 	constructor(deps: MonitorSchedulerDeps) {
 		this.#deps = deps;
 		this.#liftClock = new FreezeLiftClock(deps.monoNow);
-		this.#watches = new WatchSet(deps, (task) => this.#track(task));
 	}
 
 	/**
@@ -124,7 +119,6 @@ export class MonitorScheduler {
 	 */
 	stop(): void {
 		this.#stopping = true;
-		this.#watches.close();
 		for (const command of this.#commands) command.abort();
 	}
 
@@ -194,7 +188,6 @@ export class MonitorScheduler {
 			}
 		}
 		if (skip !== FROZEN_SKIP) this.#heldAt.clear(); // held one-shots are consumed by the first unfrozen pass (#claimAt)
-		if (!this.#stopping) this.#watches.tick(monitors, skip, summary);
 		summary.dispatched = this.#dispatchReady();
 		await this.#rolls.sweep(monitors, this.#deps);
 		return summary;
