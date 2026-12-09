@@ -175,6 +175,148 @@ describe("chargeSessionWindow", () => {
 		expect(charged).toEqual([{ cost: 1.2, calls: 2 }]);
 		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${file}\tm2`);
 	});
+
+	test("F5 (r74): a first charge that lands nothing parks the cursor at the failed window's start", async () => {
+		const from = clock.now();
+		const file = join(dir, "session.jsonl");
+		writeJsonl(file, [
+			{ type: "session", version: 3, id: "s1", timestamp: ts(from) },
+			{ id: "u0", type: "message", timestamp: ts(from), message: { role: "user", content: [] } },
+			mainCall("a1", from + 1_000, 1),
+		]);
+		writeJsonl(join(dir, "session", "sub.jsonl"), [subCall(from + 2_000, 2)]);
+		clock.advance(60_000);
+		// The first charge's store write fails once: nothing lands and no cursor is saved.
+		const realCharge = store.chargeDailyUsage.bind(store);
+		let failedOnce = false;
+		store.chargeDailyUsage = (input, cursorKey, cursorValue) => {
+			if (!failedOnce) {
+				failedOnce = true;
+				throw new Error("store write failed");
+			}
+			realCharge(input, cursorKey, cursorValue);
+		};
+		const driver = stubDriver(() =>
+			Promise.resolve({
+				sessionId: "s1",
+				sessionFile: file,
+				idle: true,
+				settled: true,
+				queuedMessageCount: 0,
+				messageCount: 3,
+			}),
+		);
+		await chargeSessionWindow(deps, { driver, opRef: "op-r74-f5", fallbackAfterEntryId: "u0", from });
+		// Nothing of the $3 window landed, but the park writes a $0 row that moves the cursor.
+		expect(charged).toEqual([{ cost: 0, calls: 0 }]);
+		expect(store.dailyCost(localDay(clock.now(), "Asia/Seoul"), ORIGIN)).toBe(0);
+		// The cursor is parked at the failed window's start instead of staying absent.
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${file}\tu0`);
+		// The next turn writes its own call and charges: the failed turn's $1 is recovered through the
+		// parked cursor, plus its own $0.25 and the $2 sub-agent spend (r72 F1).
+		writeJsonl(file, [
+			{ type: "session", version: 3, id: "s1", timestamp: ts(from) },
+			{ id: "u0", type: "message", timestamp: ts(from), message: { role: "user", content: [] } },
+			mainCall("a1", from + 1_000, 1),
+			mainCall("a2", from + 3_000, 0.25),
+		]);
+		clock.advance(60_000);
+		await chargeSessionWindow(deps, { driver, opRef: "op-r74-f5-retry", fallbackAfterEntryId: "a1", from });
+		expect(charged).toEqual([
+			{ cost: 0, calls: 0 },
+			{ cost: 3.25, calls: 3 },
+		]);
+		expect(store.dailyCost(localDay(clock.now(), "Asia/Seoul"), ORIGIN)).toBeCloseTo(3.25, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${file}\ta2`);
+	});
+
+	test("F5 (r74): a landed first charge does not park the cursor, so the retry charges only its own spend", async () => {
+		const from = clock.now();
+		const file = join(dir, "session.jsonl");
+		writeJsonl(file, [
+			{ type: "session", version: 3, id: "s1", timestamp: ts(from) },
+			{ id: "u0", type: "message", timestamp: ts(from), message: { role: "user", content: [] } },
+			mainCall("a1", from + 1_000, 1),
+		]);
+		// No sub-agent spend in this control: the retry re-reads timestamp-windowed sub spend at this base
+		// (pre-#1680: no cursorAt anchor), so a sub fixture would double-count here and mask the park
+		// assertion. The sub-agent interaction is covered by the main F5 test above.
+		clock.advance(60_000);
+		const driver = stubDriver(() =>
+			Promise.resolve({
+				sessionId: "s1",
+				sessionFile: file,
+				idle: true,
+				settled: true,
+				queuedMessageCount: 0,
+				messageCount: 3,
+			}),
+		);
+		await chargeSessionWindow(deps, { driver, opRef: "op-r74-f5-ok", fallbackAfterEntryId: "u0", from });
+		expect(charged).toEqual([{ cost: 1, calls: 1 }]);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${file}\ta1`);
+		writeJsonl(file, [
+			{ type: "session", version: 3, id: "s1", timestamp: ts(from) },
+			{ id: "u0", type: "message", timestamp: ts(from), message: { role: "user", content: [] } },
+			mainCall("a1", from + 1_000, 1),
+			mainCall("a2", from + 3_000, 0.25),
+		]);
+		clock.advance(60_000);
+		await chargeSessionWindow(deps, { driver, opRef: "op-r74-f5-ok-retry", fallbackAfterEntryId: "a1", from });
+		expect(charged).toEqual([
+			{ cost: 1, calls: 1 },
+			{ cost: 0.25, calls: 1 },
+		]);
+		expect(store.dailyCost(localDay(clock.now(), "Asia/Seoul"), ORIGIN)).toBeCloseTo(1.25, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${file}\ta2`);
+	});
+
+	test("F5 (r74): a fallback charge that lands deletes the cursor, so the next turn charges only its own spend", async () => {
+		const from = clock.now();
+		const file = join(dir, "session.jsonl");
+		writeJsonl(file, [
+			{ type: "session", version: 3, id: "s1", timestamp: ts(from) },
+			{ id: "u0", type: "message", timestamp: ts(from), message: { role: "user", content: [] } },
+			mainCall("a1", from + 1_000, 1),
+		]);
+		// No sub-agent spend here; see the landed-charge control above.
+		clock.advance(60_000);
+		const failing = stubDriver(() => Promise.reject(new Error("child gone")));
+		await chargeSessionWindow(deps, {
+			driver: failing,
+			opRef: "op-r74-f5-fallback",
+			fallbackAfterEntryId: "u0",
+			from,
+			fallbackCost: 1,
+			sessionFile: file,
+		});
+		expect(charged).toEqual([{ cost: 1, calls: 1 }]);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+		writeJsonl(file, [
+			{ type: "session", version: 3, id: "s1", timestamp: ts(from) },
+			{ id: "u0", type: "message", timestamp: ts(from), message: { role: "user", content: [] } },
+			mainCall("a1", from + 1_000, 1),
+			mainCall("a2", from + 3_000, 0.25),
+		]);
+		clock.advance(60_000);
+		const driver = stubDriver(() =>
+			Promise.resolve({
+				sessionId: "s1",
+				sessionFile: file,
+				idle: true,
+				settled: true,
+				queuedMessageCount: 0,
+				messageCount: 4,
+			}),
+		);
+		await chargeSessionWindow(deps, { driver, opRef: "op-r74-f5-fallback-retry", fallbackAfterEntryId: "a1", from });
+		expect(charged).toEqual([
+			{ cost: 1, calls: 1 },
+			{ cost: 0.25, calls: 1 },
+		]);
+		expect(store.dailyCost(localDay(clock.now(), "Asia/Seoul"), ORIGIN)).toBeCloseTo(1.25, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${file}\ta2`);
+	});
 });
 
 describe("readSessionEntriesSince", () => {

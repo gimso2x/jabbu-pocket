@@ -157,10 +157,11 @@ function chargeWindowDays(
 	opRef: string,
 	byDay: Array<{ day: string; cost: number; calls: number }>,
 	cursor?: { key: string; value: string | null },
-): void {
+): number {
 	for (const [index, day] of byDay.entries()) {
-		if (!addDailyUsage(deps, opRef, day.cost, day.calls, index === 0 ? cursor : undefined, day.day)) break;
+		if (!addDailyUsage(deps, opRef, day.cost, day.calls, index === 0 ? cursor : undefined, day.day)) return index;
 	}
+	return byDay.length;
 }
 
 /**
@@ -312,5 +313,10 @@ export async function chargeSessionWindow(
 		addDailyUsage(deps, input.opRef, 0, 0, cursor);
 		return;
 	}
-	chargeWindowDays(deps, input.opRef, window.byDay, cursor);
+	const landed = chargeWindowDays(deps, input.opRef, window.byDay, cursor);
+	if (landed === 0 && preferred === undefined && fallbackAfterEntryId !== null) {
+		// The window was read but its charge landed nothing and no cursor existed (r74 F5): park the charged cursor at
+		// the failed window's start with a $0 increment, so the retry re-reads it. The entries after it were never charged.
+		addDailyUsage(deps, input.opRef, 0, 0, { key, value: `${file}\t${fallbackAfterEntryId}` });
+	}
 }
