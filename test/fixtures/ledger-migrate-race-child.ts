@@ -3,7 +3,7 @@
 // (the test releases both children at once), then runs the real migrateTaskSchema / migrateMonitorSchema
 // and prints "ok". A child that loses the ADD COLUMN race exits nonzero with `duplicate column name`.
 import { Database } from "bun:sqlite";
-import { migrateMonitorSchema } from "../../src/monitors/ledger";
+import { migrateMonitorSchema } from "../../src/monitors/monitor-schema";
 import { migrateTaskSchema } from "../../src/tasks/ledger-schema";
 
 const [kind, path] = process.argv.slice(2) as ["task" | "monitor", string];

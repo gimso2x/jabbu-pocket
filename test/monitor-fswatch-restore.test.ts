@@ -27,6 +27,7 @@ let routed: InboundRecord[];
 let watches: FakeWatch[];
 let failStart: string | undefined;
 let protectedPaths: string[];
+let restoreScanLimit: number | undefined;
 
 const starter: WatchStarter = (root, onChange, onError) => {
 	if (failStart !== undefined) throw new Error(failStart);
@@ -41,6 +42,7 @@ const starter: WatchStarter = (root, onChange, onError) => {
 
 function makeScheduler(): MonitorScheduler {
 	const log = createLogger({ sink: (line) => logLines.push(line), clock, redact });
+	const limit = restoreScanLimit;
 	return new MonitorScheduler({
 		store,
 		router: {
@@ -55,7 +57,18 @@ function makeScheduler(): MonitorScheduler {
 		scriptsRoot: join(botHome, "scripts"),
 		workspaceDir: join(botHome, "workspace"),
 		homeDir: botHome,
-		watch: { userHome, protectedPaths: () => protectedPaths, starter },
+		watch: {
+			userHome,
+			protectedPaths: () => protectedPaths,
+			starter,
+			...(limit === undefined
+				? {}
+				: {
+						// Stand in for WATCH_RESTORE_MAX_ENTRIES: the real scan, capped small.
+						restoreScan: async (root, sinceMs, paths, _limit, resume) =>
+							scanModifiedSince(root, sinceMs, paths, limit, resume),
+					}),
+		},
 	});
 }
 
@@ -76,6 +89,7 @@ beforeEach(() => {
 	watches = [];
 	failStart = undefined;
 	protectedPaths = [];
+	restoreScanLimit = undefined;
 	store = openStore({ timezone: "UTC", path: join(botHome, "jabbu.db"), clock, redact });
 	store.setOwnerHome({ platform: "discord", conversationId: "100000000000000001" });
 });
@@ -135,6 +149,41 @@ describe("scanModifiedSince unit", () => {
 		const noHits = await scanModifiedSince(proj, T0 + 5000, [], 3);
 		expect(noHits.capped).toBe(true);
 		expect(noHits.paths).toEqual([]);
+	});
+
+	test("resumeAfter continues past the frontier without recounting visited entries", async () => {
+		for (const name of ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]) {
+			const f = join(proj, name);
+			writeFileSync(f, "x");
+			setMtime(f, T0 + 1000);
+		}
+		const first = await scanModifiedSince(proj, T0, [], 3);
+		expect(first).toEqual({ paths: ["a.txt", "b.txt", "c.txt"], capped: true, frontier: "c.txt" });
+		// A file created after the first scan ran, sorting before the frontier, is still reported;
+		// the files the first scan already reported are not reported again.
+		const outage = join(proj, "0.txt");
+		writeFileSync(outage, "x");
+		setMtime(outage, T0 + 3000);
+		const second = await scanModifiedSince(proj, T0, [], 3, { after: "c.txt", scannedAt: T0 + 2000 });
+		expect(second).toEqual({ paths: ["0.txt", "d.txt", "e.txt"], capped: false });
+	});
+
+	test("resumeAfter descends into a directory that holds the frontier and skips fully-visited ones", async () => {
+		const aDir = join(proj, "a");
+		const bDir = join(proj, "b");
+		mkdirSync(aDir, { recursive: true });
+		mkdirSync(bDir, { recursive: true });
+		for (const f of [join(aDir, "f1.txt"), join(aDir, "f2.txt"), join(bDir, "f1.txt"), join(proj, "top.txt")]) {
+			writeFileSync(f, "x");
+			setMtime(f, T0 + 1000);
+		}
+		setMtime(aDir, T0 + 1000);
+		setMtime(bDir, T0 + 1000);
+		// Sorted walk order visits the root's entries first, so the first scan caps there.
+		const first = await scanModifiedSince(proj, T0, [], 3);
+		expect(first).toEqual({ paths: ["a", "b", "top.txt"], capped: true, frontier: "top.txt" });
+		const second = await scanModifiedSince(proj, T0, [], 3, { after: "top.txt", scannedAt: T0 + 2000 });
+		expect(second).toEqual({ paths: ["a/f1.txt", "a/f2.txt", "b/f1.txt"], capped: false });
 	});
 
 	test("ChangeBatch.markRestoreCapped appends cap note once and clears on take()", () => {
@@ -306,7 +355,55 @@ describe("WatchSet restart mtime restore (AC-3)", () => {
 		expect(first).toHaveLength(1);
 		expect(first[0]?.payload).toBe("… (restore scan capped at 20000 entries)");
 
-		// A watch failure restarts the watch; the capped scan runs again because `restored` was left unset.
+		// A watch failure restarts the watch; the resumed scan covers the rest of the tree (one file left) and
+		// finds nothing, so it clears the progress and fires no second cap note.
+		watches[0]?.onError(new Error("boom"));
+		clock.advance(WATCH_RETRY_MS + 1000);
+		await sched.tick();
+		await sched.idle();
+		clock.advance(5000);
+		await sched.tick();
+		await sched.idle();
+		const second = store.monitors.listEvents({ monitorId: row.id });
+		expect(second).toHaveLength(1);
+		expect(store.monitors.getRestoreState(row.id)).toBeNull();
+		sched.stop();
+		// 20001 files: remove them here, under this test's bound, so the shared afterEach stays light.
+		rmSync(proj, { recursive: true, force: true });
+	}, 30_000);
+
+	test("capped restore with matches in the tail reports the tail on the next watch restart (r70 F4)", async () => {
+		restoreScanLimit = 3;
+		const row = store.monitors.addMonitor({
+			name: "fs-capped-tail",
+			trigger: { kind: "fswatch", root: proj, debounceMs: 5000 },
+			instruction: "감시",
+			overlap: "queue",
+			enabled: true,
+			deliver: "verbatim",
+		});
+		for (const name of ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]) {
+			const f = join(proj, name);
+			writeFileSync(f, "x");
+			setMtime(f, T0 + 2000);
+		}
+		const sched = makeScheduler();
+		clock.advance(3000);
+		await sched.tick();
+		await sched.idle();
+		expect(store.monitors.listSlots(row.id)).toHaveLength(0);
+		clock.advance(5000);
+		await sched.tick();
+		await sched.idle();
+		const first = store.monitors.listEvents({ monitorId: row.id });
+		expect(first).toHaveLength(1);
+		expect(first[0]?.payload?.endsWith("… (restore scan capped at 20000 entries)")).toBe(true);
+		expect(first[0]?.payload?.split("\n")).toHaveLength(4);
+
+		// A file created while the watch is down, sorting before the frontier, must still be reported.
+		const outage = join(proj, "0.txt");
+		writeFileSync(outage, "x");
+		setMtime(outage, T0 + 10_000);
 		watches[0]?.onError(new Error("boom"));
 		clock.advance(WATCH_RETRY_MS + 1000);
 		await sched.tick();
@@ -316,11 +413,60 @@ describe("WatchSet restart mtime restore (AC-3)", () => {
 		await sched.idle();
 		const second = store.monitors.listEvents({ monitorId: row.id });
 		expect(second).toHaveLength(2);
-		expect(second[1]?.payload).toBe("… (restore scan capped at 20000 entries)");
+		// The tail (d, e) plus the outage file (0) — the already-reported head (a, b, c) is not reported again.
+		expect(second[1]?.payload).toBe("0.txt\nd.txt\ne.txt");
+
+		// A further restart reports no file again: the tail was reported once. The scan still caps (the tree
+		// holds more entries than the seam limit), so it re-fires only its cap note.
+		watches[1]?.onError(new Error("boom"));
+		clock.advance(WATCH_RETRY_MS + 1000);
+		await sched.tick();
+		await sched.idle();
+		clock.advance(5000);
+		await sched.tick();
+		await sched.idle();
+		const third = store.monitors.listEvents({ monitorId: row.id });
+		expect(third).toHaveLength(3);
+		expect(third[2]?.payload).toBe("… (restore scan capped at 20000 entries)");
 		sched.stop();
-		// 20001 files: remove them here, under this test's bound, so the shared afterEach stays light.
-		rmSync(proj, { recursive: true, force: true });
-	}, 30_000);
+	});
+
+	test("capped restore survives a daemon restart: the new scheduler resumes past the frontier (r70 F4)", async () => {
+		restoreScanLimit = 3;
+		const row = store.monitors.addMonitor({
+			name: "fs-capped-daemon",
+			trigger: { kind: "fswatch", root: proj, debounceMs: 5000 },
+			instruction: "감시",
+			overlap: "queue",
+			enabled: true,
+			deliver: "verbatim",
+		});
+		for (const name of ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]) {
+			const f = join(proj, name);
+			writeFileSync(f, "x");
+			setMtime(f, T0 + 2000);
+		}
+		const sched1 = makeScheduler();
+		clock.advance(3000);
+		await sched1.tick();
+		await sched1.idle();
+		clock.advance(5000);
+		await sched1.tick();
+		await sched1.idle();
+		expect(store.monitors.listEvents({ monitorId: row.id })).toHaveLength(1);
+		sched1.stop();
+
+		const sched2 = makeScheduler();
+		await sched2.tick();
+		await sched2.idle();
+		clock.advance(5000);
+		await sched2.tick();
+		await sched2.idle();
+		const events = store.monitors.listEvents({ monitorId: row.id });
+		expect(events).toHaveLength(2);
+		expect(events[1]?.payload).toBe("d.txt\ne.txt");
+		sched2.stop();
+	});
 
 	test("exports WATCH_RESTORE_MAX_ENTRIES as 20000", () => {
 		expect(WATCH_RESTORE_MAX_ENTRIES).toBe(20_000);

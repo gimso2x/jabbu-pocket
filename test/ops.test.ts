@@ -44,7 +44,7 @@ import { renderStatusText } from "../src/daemon/status-render";
 import type { EditMessageArgs } from "../src/discord/transport";
 import { herdrSshArgv, type ProcessRunner, type RunProcessResult } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
-import { MONITOR_SCHEMA } from "../src/monitors/ledger";
+import { MONITOR_SCHEMA } from "../src/monitors/monitor-schema";
 import { OmpDriverError, type OmpEvent, type OmpState } from "../src/omp/driver";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { readStamp, runBackup, STAMP_FILE } from "../src/ops/backup";

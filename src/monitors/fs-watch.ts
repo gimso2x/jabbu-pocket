@@ -7,7 +7,7 @@ import type { MailboxClock } from "../core/types";
 import type { Logger } from "../log";
 import { protectedDirs } from "../safety/forbidden-paths";
 import type { Store } from "../store/db";
-import { scanModifiedSince, WATCH_RESTORE_MAX_ENTRIES } from "./fs-watch-restore";
+import { restoreScanStart, restoreStateAfter, scanModifiedSince, WATCH_RESTORE_MAX_ENTRIES } from "./fs-watch-restore";
 import { type FsWatchTrigger, resolveWatchRoot, type WatchGuard } from "./fs-watch-spec";
 import type { MonitorRow } from "./ledger";
 import { ChangeBatch, fsWatchStarter, type WatchHandle, type WatchStarter } from "./watch-batch";
@@ -298,11 +298,10 @@ export class WatchSet {
 					handle.close();
 					throw new Error("watch root changed while starting");
 				}
-				let restoredCapped = false;
 				if (!entry.restored) {
-					// The greatest slot only: slot rows are never pruned, so reading them all grows with age.
-					const since = Math.max(cursorAt, store.monitors.maxSlotAt(id));
-					const restored = await (watch.restoreScan ?? scanModifiedSince)(root, since, watch.protectedPaths());
+					const { since, resume, previous } = restoreScanStart(store.monitors, id, cursorAt, root);
+					const scan = watch.restoreScan ?? scanModifiedSince;
+					const restored = await scan(root, since, watch.protectedPaths(), undefined, resume);
 					if (!current()) return handle.close();
 					for (const rel of restored.paths) entry.batch.add(rel);
 					if (restored.capped) {
@@ -312,8 +311,9 @@ export class WatchSet {
 						if (restored.paths.length === 0)
 							this.#o.log.warn("monitor_watch_restore_capped", { monitor: id, limit: WATCH_RESTORE_MAX_ENTRIES });
 					}
-					// A capped scan leaves `restored` unset: the next (re)start scans again (one scan per start).
-					restoredCapped = restored.capped;
+					// A capped scan leaves `restored` unset: the next (re)start resumes past its frontier.
+					entry.restored = !restored.capped;
+					store.monitors.setRestoreState(id, restoreStateAfter(previous, restored, since, root, this.#o.clock.now()));
 				}
 				if (!current()) return handle.close();
 				Object.assign(entry, {
@@ -322,7 +322,6 @@ export class WatchSet {
 					dev: info.dev,
 					ino: info.ino,
 					lastError: undefined,
-					restored: !restoredCapped,
 					startingHandle: undefined,
 				});
 				store.monitors.clearCheckError(id);
