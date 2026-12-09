@@ -254,7 +254,7 @@ export class Daemon {
 				return daemon.#hostMcp;
 			},
 			requestIdleSweep: () => daemon.#startIdleSweep(),
-			quotaRefusal: (model) => daemon.#quota.refusalFor(model),
+			quotaRefusal: (model, originKey) => daemon.#quota.refusalFor(model, originKey),
 			isQuotaHeld: (originKey) => daemon.#quota.holdReasonForOrigin(originKey) !== undefined,
 		};
 		this.#inbound = new DaemonInbound(this.#ctx);
@@ -637,7 +637,7 @@ export class Daemon {
 				ceiling: resolvedCeiling(gateOptionsFromConfig(config).hostSessionCeiling),
 				onPressure: () => this.#startIdleSweep(),
 			},
-			quotaRefusal: (model) => this.#quota.refusalFor(model),
+			quotaRefusal: (model, originKey) => this.#quota.refusalFor(model, originKey),
 			...(this.#options.hostLoad === undefined ? {} : { hostLoad: this.#options.hostLoad }),
 			...(this.#options.statfs === undefined ? {} : { statfs: this.#options.statfs }),
 			...(this.#options.verifyClaim === undefined ? {} : { verify: this.#options.verifyClaim }),

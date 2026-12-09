@@ -21,8 +21,9 @@ export interface CouncilServiceDeps {
 	post: (input: { originKey: string; threadRef: string; opRef: string; text: string }) => void;
 	/** 동결 중이면 그 안내 문구. */
 	frozenReason: () => string | undefined;
-	/** 모델 하나의 쿼터 보류 문구(`quotaGate`). */
-	quotaRefusal: (model: string) => string | undefined;
+	/** 모델 하나의 쿼터 보류 문구(`quotaGate`). originKey를 넘기면 그 대화방에 기록된
+	 * 프로바이더 미상(`*`) 보류까지 본다. */
+	quotaRefusal: (model: string, originKey?: string) => string | undefined;
 	/** 하루 비용 상한(`costCap.dailyUsd`)을 넘었으면 그 안내 문구. */
 	costRefusal: () => string | undefined;
 	/** 호출이 쓴 비용을 하루 비용 장부(`usage_daily`)에 더한다. 호출마다 바로 불러 `costCap` 판정이 진행 중 지출을 본다. */
@@ -54,7 +55,7 @@ export class CouncilService {
 		if (frozen !== undefined) return `협의를 시작하지 않았습니다. ${frozen}`;
 		const synthModel = settings.synthModel ?? settings.models[0] ?? "";
 		for (const model of new Set([...settings.models, synthModel])) {
-			const held = quotaRefusal(model);
+			const held = quotaRefusal(model, originKey);
 			if (held !== undefined) return `협의를 시작하지 않았습니다. ${model}: ${held}`;
 		}
 		const spent = costRefusal();
@@ -85,6 +86,7 @@ export class CouncilService {
 		const outcome: CouncilOutcome = await runCouncil({
 			config: settings,
 			question,
+			quotaRefusal: (model) => this.#deps.quotaRefusal(model, originKey),
 			call: async (input) => {
 				const result = await this.#deps.call(input);
 				const cost = result.costUsd ?? 0;

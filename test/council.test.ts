@@ -7,10 +7,13 @@ import { councilOf } from "../src/config-council";
 import { parseCommand } from "../src/core/types";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { createCouncilService } from "../src/daemon/daemon-council";
+import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
 import { LIVE_FIELDS } from "../src/daemon/reload-fields";
 import { type CouncilCall, type CouncilCallInput, oneLine, runCouncil } from "../src/dispatch/council";
 import { COUNCIL_UNCONFIGURED_TEXT, CouncilService, type CouncilServiceDeps } from "../src/dispatch/council-run";
 import { runOmpPrintJson } from "../src/dispatch/omp-json";
+import { createLogger } from "../src/log";
+import { redact } from "../src/redact";
 
 const MODELS = ["a/one", "b/two", "c/three"];
 
@@ -99,6 +102,21 @@ describe("runCouncil", () => {
 		expect(calls.filter((c) => c.stage === "critique").map((c) => c.model)).toEqual(["a/one", "z/spare", "c/three"]);
 		expect(outcome.text).toContain("• z/spare(B) [b/two 실패(429 usage limit)로 대체]: answer from z-spare");
 		expect(outcome.report).toContain("## z/spare (B) — b/two 실패(429 usage limit)로 대체");
+	});
+
+	test("a fallback model under a quota hold is never called and the participant stays failed", async () => {
+		const { call, calls } = fakeCall({ "b/two": "429 usage limit" });
+		const outcome = await runCouncil({
+			config: { models: MODELS, fallbacks: { "b/two": "z/spare" } },
+			question: "Q?",
+			call,
+			quotaRefusal: (m) => (m === "z/spare" ? "쿼터 보류" : undefined),
+		});
+		expect(outcome.ok).toBe(true);
+		expect(calls.some((c) => c.model === "z/spare")).toBe(false);
+		expect(calls.filter((c) => c.stage === "critique").map((c) => c.model)).toEqual(["a/one", "c/three"]);
+		expect(outcome.text).toContain("• b/two: ⚠ 실패(429 usage limit) — 제외");
+		expect(outcome.text).not.toContain("z/spare");
 	});
 
 	test("a timed-out model retries on its fallback; one without a fallback is not retried; a failed fallback is marked", async () => {
@@ -235,6 +253,74 @@ describe("CouncilService", () => {
 		await service.idle();
 		expect(calls).toEqual([]);
 		expect(posts).toEqual([]);
+	});
+
+	test("a held fallback is never called through the service; the participant stays failed", async () => {
+		const seen: CouncilCallInput[] = [];
+		const { service, posts } = harness({
+			config: () => ({ models: MODELS, fallbacks: { "b/two": "z/spare" } }),
+			call: async (input) => {
+				seen.push(input);
+				if (input.model === "b/two" && input.stage === "answer")
+					return { ok: false, output: "", failure: "429 usage limit" };
+				return { ok: true, output: `${input.stage} from ${input.model.replace("/", "-")}` };
+			},
+			quotaRefusal: (m: string) => (m === "z/spare" ? "쿼터 보류" : undefined),
+		});
+		expect(await service.request("o", "t", "Q?")).toContain("협의를 시작했습니다");
+		await service.idle();
+		expect(seen.some((c) => c.model === "z/spare")).toBe(false);
+		expect(posts.at(-1)?.text).toContain("• b/two: ⚠ 실패(429 usage limit) — 제외");
+		expect(posts.at(-1)?.text).not.toContain("z/spare");
+	});
+
+	test("a wildcard (*) hold for this origin refuses council from that origin only", async () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-council-star-hold-"));
+		try {
+			const now = Date.parse("2026-11-26T06:00:00Z");
+			const logs: string[] = [];
+			const config = {
+				homeDir: home,
+				timezone: "Asia/Seoul",
+				model: "plainmodel", // no "/" → the failing turn's provider is unknown
+				quotaGate: { holdPct: 95, pollMinutes: 5 },
+			};
+			const ctx = {
+				get options() {
+					return { config };
+				},
+				clock: { now: () => now },
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
+			} as unknown as DaemonContext;
+			const gate = new DaemonQuotaGate(ctx);
+			gate.noteQuotaError({
+				originKey: "origin-star",
+				threadRef: "t",
+				reason: "[1310][Weekly/Monthly Limit Exhausted]",
+			});
+			// Control: the same hold blocks a regular turn for this origin, and no other origin.
+			expect(gate.holdReasonForOrigin("origin-star")).toBeDefined();
+			expect(gate.holdReasonForOrigin("origin-other")).toBeUndefined();
+			// Without the origin the wildcard hold is invisible to a model-only refusal check.
+			expect(gate.refusalFor("a/one")).toBeUndefined();
+			expect(gate.refusalFor("a/one", "origin-star")).toBeDefined();
+
+			const { service, calls, posts } = harness({
+				config: () => ({ models: MODELS }),
+				quotaRefusal: (model, originKey) => gate.refusalFor(model, originKey),
+			});
+			const reply = await service.request("origin-star", "t", "Q?");
+			expect(reply).toContain("시작하지 않았습니다");
+			await service.idle();
+			expect(calls).toEqual([]);
+			expect(posts).toEqual([]);
+			// Another origin is not held: its council starts.
+			expect(await service.request("origin-other", "t", "Q?")).toContain("협의를 시작했습니다");
+			await service.idle();
+			expect(calls.length).toBeGreaterThan(0);
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
 	});
 
 	test("a failed council is reported as a failure result", async () => {

@@ -77,7 +77,7 @@ export function createCouncilService(ctx: DaemonContext, run?: ProcessRunner): C
 			const state = ctx.frozen();
 			return state === undefined ? undefined : frozenMessage(state);
 		},
-		quotaRefusal: (model) => ctx.quotaRefusal?.(model),
+		quotaRefusal: (model, originKey) => ctx.quotaRefusal?.(model, originKey),
 		costRefusal: () => {
 			const cap = ctx.options.config.costCap?.dailyUsd;
 			if (cap === undefined) return undefined;
