@@ -151,14 +151,12 @@ export class DiscordBackfill extends SingleFlightBackfill {
 		return true;
 	}
 
-	/** The first failure warns; the daily retry of a channel still unreadable is logged as info only. */
+	/** A channel that cannot be read (deleted or revoked) is skipped for a day; logged as info. */
 	#quarantine(key: string, channelId: string, error: string): void {
 		const at = this.#deps.now();
-		const again = this.#deps.cursors.getCursor(discordQuarantineKey(channelId)) !== undefined;
 		this.#quarantined.set(channelId, at);
 		this.#deps.cursors.setCursor(discordQuarantineKey(channelId), String(at));
-		if (again) this.#deps.log.info("backfill_requarantined", { target: key, error });
-		else this.#deps.log.warn("backfill_quarantined", { target: key, error });
+		this.#deps.log.info("backfill_quarantined", { target: key, error });
 	}
 
 	/** One channel's scan, then the recovery notice when it recorded anything. */

@@ -201,9 +201,8 @@ export async function sessionWindowCost(input: {
 /**
  * The live half of a turn's total: the priced calls of its sub-agent transcripts (`<stem>/<name>.jsonl`, down to
  * `SUB_AGENT_DEPTH`) whose `timestamp` falls inside `[from, to]`, split by ledger day in `byDay` like
- * `sessionWindowCost`. A missing sub-agent directory is a turn without sub-agents (cost 0, no error) — unless the
- * session file itself is missing too: then the file is gone or lives elsewhere, so the {0,0} is unknown, not spent
- * 0, and is reported to `onReadError`.
+ * `sessionWindowCost`. A missing sub-agent directory is a turn without sub-agents (cost 0, no error), also when
+ * omp has not written the session file yet.
  * `cache` keeps each transcript's `(size, mtimeMs)` and its calls, so a file that did not change is not parsed
  * again; a transcript that cannot be read is reported to `onReadError` and counts 0.
  */
@@ -217,11 +216,7 @@ export async function subAgentWindowCost(input: {
 }): Promise<Omit<WindowCost, "lastEntryId">> {
 	const byDay: Record<string, DayShare> = {};
 	const stem = input.sessionFile.replace(/\.jsonl$/, "");
-	if (stem === input.sessionFile || !existsSync(stem)) {
-		if (stem !== input.sessionFile && !existsSync(input.sessionFile))
-			input.onReadError?.(stem, new Error(`sub-agent session dir missing: ${stem}`));
-		return { cost: 0, calls: 0, byDay: [] };
-	}
+	if (stem === input.sessionFile || !existsSync(stem)) return { cost: 0, calls: 0, byDay: [] };
 	for (const file of subAgentFiles(stem)) {
 		const calls = await cachedSubAgentCalls(file, input.cache, input.onReadError);
 		for (const call of calls ?? []) {
