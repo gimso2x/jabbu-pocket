@@ -150,12 +150,15 @@ export function timerExpiryText(ctx: DaemonContext, row: FollowupRow): string {
 /**
  * A cron timer past its 24 h window skips just the missed occurrence instead of closing the series: its next
  * occurrence moves to the first fire after now (as `claimOccurrence` does for a fired one). One-shots keep the
- * close behaviour. The skipped row and its new due time, or `undefined` when it is not a cron timer past its time.
+ * close behaviour. `whileAdvanced` records the skip warning inside the move's transaction (the `expire()` pattern),
+ * so a warning that fails to record rolls the move back. The skipped row and its new due time, or `undefined`
+ * when it is not a cron timer past its time.
  */
 export function skipMissedCronTimer(
 	ctx: DaemonContext,
 	id: number,
 	now: number,
+	whileAdvanced: (row: TimerRow, nextAt: number) => void,
 ): { row: TimerRow; nextAt: number } | undefined {
 	const store = ctx.store;
 	if (store === undefined) return undefined;
@@ -164,7 +167,7 @@ export function skipMissedCronTimer(
 	const zone = row.zone ?? ctx.options.config.timezone;
 	const nextAt = nextFire(parseCron(row.cron), zone, now);
 	if (nextAt === undefined) return undefined;
-	const moved = store.followups.timers.advancePastExpiry(id, nextAt, nextAt + EXPIRY_WINDOW_MS, now);
+	const moved = store.followups.timers.advancePastExpiry(id, nextAt, nextAt + EXPIRY_WINDOW_MS, now, whileAdvanced);
 	return moved === undefined ? undefined : { row, nextAt };
 }
 
@@ -180,18 +183,21 @@ export async function settleMissedTimers(ctx: DaemonContext, io: TimerSweepIo): 
 	const store = ctx.store;
 	if (store === undefined) return;
 	const closedThreads: string[] = [];
-	for (const { row, n, closed } of store.followups.timers.settleMissed(ctx.clock.now())) {
+	// The warning is recorded inside the settle's transaction (the `expire()` pattern): a notice that fails to record
+	// throws, the settle rolls back, and the next sweep retries it instead of losing the warning forever.
+	const { settled, failed } = store.followups.timers.settleMissed(ctx.clock.now(), ({ row, n }) => {
+		const notice = io.notice(ctx, {
+			origin: row.origin,
+			thread: parseThreadRef(row.threadRef)?.threadTs,
+			text: `⚠️ 타이머 ${row.label} #${n} 발사가 끝까지 가지 못했습니다`,
+		});
+		if (!notice.ok) throw new Error(`missed-timer notice not recorded: ${notice.error}`);
+	});
+	for (const { row, closed } of settled) {
 		if (closed) closedThreads.push(row.threadRef);
-		try {
-			const notice = io.notice(ctx, {
-				origin: row.origin,
-				thread: parseThreadRef(row.threadRef)?.threadTs,
-				text: `⚠️ 타이머 ${row.label} #${n} 발사가 끝까지 가지 못했습니다`,
-			});
-			if (!notice.ok) ctx.log.warn("timer_missed_notice_failed", { id: row.id, error: notice.error });
-		} catch (error) {
-			ctx.log.warn("timer_missed_notice_failed", { id: row.id, ...errorFields(error) });
-		}
+	}
+	for (const { row, error } of failed) {
+		ctx.log.warn("timer_missed_notice_failed", { id: row.id, ...errorFields(error) });
 	}
 	await io.settle(ctx, closedThreads);
 }
@@ -231,8 +237,13 @@ async function fireOne(ctx: DaemonContext, io: TimerSweepIo, row: TimerRow): Pro
 		}
 	} catch (error) {
 		// The thread is gone (or the bot lost access to it): the timer can never fire there again, so it closes
-		// on the first definitive failure instead of warning once per occurrence forever.
-		if (error instanceof DiscordCallError && (error.code === 10003 || error.code === 50001)) {
+		// on the first definitive failure instead of warning once per occurrence forever. A definitive 404 covers
+		// both the transport-level 10003 and the port's own codeless `destination()` throw for a thread the gateway
+		// reported deleted or the ledger knows is gone.
+		if (
+			error instanceof DiscordCallError &&
+			(error.code === 10003 || error.code === 50001 || (error.kind === "definitive" && error.status === 404))
+		) {
 			if (store.followups.close(row.id, "thread_gone", ctx.clock.now()) !== undefined) {
 				ctx.log.warn("timer_thread_gone", { id: row.id, n, ...errorFields(error) });
 				await io.settle(ctx, [row.threadRef]);

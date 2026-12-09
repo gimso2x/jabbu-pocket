@@ -4,14 +4,12 @@ import {
 	existsSync,
 	linkSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openMonitorLedger } from "../src/monitors/ledger";
 import { applyMonitors, exportMonitors } from "../src/monitors/portable";
@@ -26,17 +24,14 @@ import { runBounded } from "./helpers/bounded-child";
 import { runCliCapture } from "./helpers/daemon-process";
 import { STALE_EXPORT } from "./helpers/monitor-export";
 import { isRoot } from "./helpers/privileges";
+import { disposableTempDir } from "./helpers/tracked-temp-dir";
 
 // qa-z ops/store fixes: backup, gc and monitor export items.
 
 const NOW = new Date(2026, 10, 23, 4, 30, 0);
 const cleanups: Array<() => void> = [];
 
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-	return dir;
-}
+const tempDir = (prefix: string): string => disposableTempDir(cleanups, prefix);
 
 afterEach(() => {
 	for (const cleanup of cleanups.splice(0).reverse()) cleanup();

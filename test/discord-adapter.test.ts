@@ -745,6 +745,42 @@ describe("peer bots", () => {
 		expect(logged("reason=peer_not_mentioned")).toBe(true);
 	});
 
+	test("a waiting peer post records before a newer owner message in the same thread (r71 F4)", async () => {
+		// Record order across both sinks: the ledger's turn order is the order onInbound/onPeerInbound run.
+		const recorded: Array<"peer" | "owner"> = [];
+		const base = core();
+		await adapter({
+			core: {
+				...base,
+				onInbound: (message) => {
+					recorded.push("owner");
+					return base.onInbound?.(message);
+				},
+				onPeerInbound: (message, hop) => {
+					recorded.push("peer");
+					peers.push({ message, hop });
+					return {};
+				},
+				onPeerSeen: (seen) => void peerSeen.push(seen),
+			},
+			peerBots: [{ userId: PEER, name: "떡" }],
+			peerPartWaitMs: 300,
+		});
+		const peer = peerMessage(`<@${BOT}> 검토 부탁`, { channel_id: THREAD });
+		const waiting = transport.emitMessage(peer);
+		// Microtask order puts the peer post on its thread's intake chain before the owner post arrives, so no
+		// polling is needed to stage the race: the owner must wait out the peer's part-wait.
+		for (let i = 0; i < 200; i++) await Promise.resolve();
+		const owner = message(`<@${BOT}> 그 검토에 추가해줘`, { channel_id: THREAD });
+		const ownerDone = transport.emitMessage(owner);
+		await waiting;
+		await ownerDone;
+		expect(peers).toHaveLength(1);
+		expect(inbound).toHaveLength(1);
+		expect(BigInt(peer.id) < BigInt(owner.id)).toBe(true);
+		expect(recorded).toEqual(["peer", "owner"]);
+	});
+
 	test("a reply in a thread (nickname mention, no bot flag) keeps the thread's keys and opens no thread", async () => {
 		await peerAdapter();
 		const reply = peerMessage(`<@!${BOT}> 이어서`, { channel_id: THREAD, author: { id: PEER } });
@@ -2115,6 +2151,21 @@ describe("inline reply channels (channels.discord.inlineReplyChannels)", () => {
 		expect(lookups(root.id)).toHaveLength(0);
 	});
 
+	test("r69 F5: a thread opened from a marked root while the gateway was down is read as a thread after a new session", async () => {
+		await adapter(inlineOptions());
+		const root = message(`<@${BOT}> 질문`);
+		await transport.emitMessage(root);
+		expect(lookups(root.id)).toHaveLength(0);
+		// The gateway drops and reconnects with a new session: the thread-create event is lost.
+		transport.emitReady({ resumed: false });
+		// The thread was opened while the gateway was down: no channel event arrived, but the thread exists now.
+		transport.setChannel({ id: root.id, type: 11, parentId: CH, guildId: GUILD });
+		await transport.emitMessage(message(`<@${BOT}> 스레드에서`, { channel_id: root.id }));
+		expect(inbound.at(-1)?.originKey).toBe(`discord/ch/${CH}/t/${root.id}`);
+		// One lookup re-learns the channel after the reconnect; the mark is not trusted.
+		expect(lookups(root.id)).toHaveLength(1);
+	});
+
 	test("recovery reads a thread opened from a marked body root as a server thread, not a DM", async () => {
 		const root = message(`<@${BOT}> 질문`);
 		const cursors = new Map<string, string>([[`dc:${root.id}`, "1"]]);
@@ -2355,6 +2406,44 @@ describe("deleted threads", () => {
 		expect(confirmed).toEqual([1]);
 	});
 
+	test("r70 F8: a lane thread on an inline root fails instead of replying in the channel", async () => {
+		// The lane opened its thread on the inline root, whose row is under the channel origin — the AC-5
+		// exception misfires without the lane signal, so the live lane row must prove the thread existed.
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		const { source, failed, queue } = deliverySource();
+		const made = await adapter({ deliveries: source, isManagedThread: (ref) => ref === threadRef });
+		queue.push({ deliveryId: 1, originKey: "jabbu/work/test-lane", threadRef, body: "답입니다", redelivered: false });
+		await made.pumpDeliveries();
+		expect(answers()).toHaveLength(0);
+		expect(failed).toEqual([{ id: 1, outcome: "definitive" }]);
+	});
+
+	test("r70 F8: a port post to a lane thread on a channel-origin root throws instead of replying", async () => {
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		await adapter({ isManagedThread: (ref) => ref === threadRef });
+		await expect(port.post({ conversationId: CH, threadId }, { text: "마커" })).rejects.toThrow(
+			"discord thread deleted",
+		);
+		expect(calls("createMessage")).toHaveLength(0);
+	});
+
+	test("r70 F2: a port post to a thread with an open follow-up throws even when its row has a channel origin", async () => {
+		// The timer's own row is the only proof the thread existed — it must override the channel-origin veto,
+		// or a timer armed in a thread the bot never recorded inbound in leaks into the parent channel.
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		await adapter({ openFollowups: (ref) => (ref === threadRef ? 1 : 0) });
+		await expect(port.post({ conversationId: CH, threadId }, { text: "마커" })).rejects.toThrow(
+			"discord thread deleted",
+		);
+		expect(calls("createMessage")).toHaveLength(0);
+	});
+
 	test("after a restart a ledger-known thread's notice stays out of the parent channel", async () => {
 		const threadId = "700000000000000009";
 		const threadRef = `${CH}:${threadId}`;
@@ -2410,6 +2499,112 @@ describe("deleted threads", () => {
 			channelId: CH,
 			messageReference: { messageId: threadId },
 		});
+	});
+
+	test("r71 F5: a closed lane's thread fails instead of replying in the channel", async () => {
+		// The lane closed, so `isManagedThread` is false and no open follow-up exists — all three of #1603's arms
+		// fail. Only the lane row itself (open or closed) proves the thread existed.
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		const { source, failed, queue } = deliverySource();
+		const made = await adapter({
+			deliveries: source,
+			isManagedThread: () => false,
+			openFollowups: () => 0,
+			wasManagedThread: (ref) => ref === threadRef,
+		});
+		queue.push({ deliveryId: 1, originKey: "jabbu/work/test-lane", threadRef, body: "답입니다", redelivered: false });
+		await made.pumpDeliveries();
+		expect(answers()).toHaveLength(0);
+		expect(failed).toEqual([{ id: 1, outcome: "definitive" }]);
+	});
+
+	test("r71 F5: a done task's thread fails instead of replying in the channel", async () => {
+		// Same shape for a done `[TASK]` thread: its row is closed, so the live signal is false, but the row
+		// itself still proves the thread existed.
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		const { source, failed, queue } = deliverySource();
+		const made = await adapter({
+			deliveries: source,
+			isManagedThread: () => false,
+			openFollowups: () => 0,
+			wasManagedThread: (ref) => ref === threadRef,
+		});
+		queue.push({ deliveryId: 1, originKey: "jabbu/task/test-agent", threadRef, body: "답입니다", redelivered: false });
+		await made.pumpDeliveries();
+		expect(answers()).toHaveLength(0);
+		expect(failed).toEqual([{ id: 1, outcome: "definitive" }]);
+	});
+
+	test("r71 F5: a port post to a closed lane's thread throws instead of replying", async () => {
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		await adapter({
+			isManagedThread: () => false,
+			openFollowups: () => 0,
+			wasManagedThread: (ref) => ref === threadRef,
+		});
+		await expect(port.post({ conversationId: CH, threadId }, { text: "마커" })).rejects.toThrow(
+			"discord thread deleted",
+		);
+		expect(calls("createMessage")).toHaveLength(0);
+	});
+
+	test("r71 F5: an open lane's thread still fails instead of replying in the channel", async () => {
+		// Control: the ever-managed signal is status-blind — an open lane's row proves the thread just as a closed
+		// lane's does.
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		const { source, failed, queue } = deliverySource();
+		const made = await adapter({
+			deliveries: source,
+			isManagedThread: (ref) => ref === threadRef,
+			openFollowups: () => 0,
+			wasManagedThread: (ref) => ref === threadRef,
+		});
+		queue.push({ deliveryId: 1, originKey: "jabbu/work/test-lane", threadRef, body: "답입니다", redelivered: false });
+		await made.pumpDeliveries();
+		expect(answers()).toHaveLength(0);
+		expect(failed).toEqual([{ id: 1, outcome: "definitive" }]);
+	});
+
+	test("r71 F5: a lane-origin delivery with no lane or task row still replies in the channel", async () => {
+		// Control: the signal is actually consulted — a lane-origin delivery whose thread no lane or task ever
+		// owned keeps the reply fallback instead of failing unconditionally.
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		const { source, failed, confirmed, queue } = deliverySource();
+		const made = await adapter({ deliveries: source, wasManagedThread: () => false });
+		queue.push({ deliveryId: 1, originKey: "jabbu/work/test-lane", threadRef, body: "답입니다", redelivered: false });
+		await made.pumpDeliveries();
+		expect(answers()).toHaveLength(1);
+		expect(answers()[0]?.channelId).toBe(CH);
+		expect(answers()[0]?.messageReference).toEqual({ messageId: threadId });
+		expect(failed).toHaveLength(0);
+		expect(confirmed).toEqual([1]);
+	});
+
+	test("r71 F5: a root command still replies when the new wiring is present but answers false", async () => {
+		// The AC-5 shape under the new wiring: a root command has no lane/task row, so the ever-managed signal
+		// answers false and the reply fallback stays.
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		const { source, failed, confirmed, queue } = deliverySource();
+		const made = await adapter({ deliveries: source, wasManagedThread: () => false });
+		queue.push({ deliveryId: 1, originKey: `discord/ch/${CH}`, threadRef, body: "답입니다", redelivered: false });
+		await made.pumpDeliveries();
+		expect(answers()).toHaveLength(1);
+		expect(answers()[0]?.channelId).toBe(CH);
+		expect(answers()[0]?.messageReference).toEqual({ messageId: threadId });
+		expect(failed).toHaveLength(0);
+		expect(confirmed).toEqual([1]);
 	});
 });
 
@@ -2670,5 +2865,47 @@ describe("backfill seeding (r66 F3)", () => {
 		await adapter({ recovery: { cursors, targets: () => [] } });
 		await transport.emitMessage(message("또 옴", { channel_id: DM, guild_id: undefined }));
 		expect(keys.get(`dc:${DM}`)).toBe("999999999999999999");
+	});
+
+	describe("dropped messages leave no cursor (r70 F7)", () => {
+		// The seed must run only once a message passed the owner + guild + log-channel gates: a channel
+		// a dropped message enrolled would stay a backfill target forever, its watermark advancing on
+		// every recovery pass, even though the ingest drops everything from it.
+		test("a stranger's message in an allowlisted guild leaves no cursor", async () => {
+			const { cursors, keys } = mapCursors();
+			await adapter({ guildIds: [GUILD], recovery: { cursors, targets: () => [] } });
+			await transport.emitMessage(message(`<@${BOT}> 나도`, { author: { id: STRANGER } }));
+			expect(keys.get(`dc:${CH}`)).toBeUndefined();
+		});
+
+		test("a message in a guild outside guildIds leaves no cursor", async () => {
+			const { cursors, keys } = mapCursors();
+			await adapter({ guildIds: [GUILD], recovery: { cursors, targets: () => [] } });
+			await transport.emitMessage(message(`<@${BOT}> 남의 서버`, { guild_id: OTHER_GUILD }));
+			expect(keys.get(`dc:${CH}`)).toBeUndefined();
+		});
+
+		test("an owner message in the log channel leaves no cursor", async () => {
+			const LOG = "222222222222222222";
+			transport.setChannel({ id: LOG, type: 0, guildId: GUILD });
+			const { cursors, keys } = mapCursors();
+			await adapter({ logChannel: LOG, recovery: { cursors, targets: () => [] } });
+			await transport.emitMessage(message(`<@${BOT}> 이거 해줘`, { channel_id: LOG }));
+			expect(keys.get(`dc:${LOG}`)).toBeUndefined();
+		});
+
+		test("the bot's own post leaves no cursor", async () => {
+			const { cursors, keys } = mapCursors();
+			await adapter({ recovery: { cursors, targets: () => [] } });
+			await transport.emitMessage(message("봇 공지", { author: { id: BOT } }));
+			expect(keys.get(`dc:${CH}`)).toBeUndefined();
+		});
+
+		test("an owner message in an allowlisted guild channel is still seeded", async () => {
+			const { cursors, keys } = mapCursors();
+			await adapter({ guildIds: [GUILD], recovery: { cursors, targets: () => [] } });
+			await transport.emitMessage(message(`<@${BOT}> 여기는 대화`, { channel_id: CH }));
+			expect(keys.get(`dc:${CH}`)).toBe(snowflakeAt(1_800_000_000_000 - BOOTSTRAP_LOOKBACK_MS));
+		});
 	});
 });

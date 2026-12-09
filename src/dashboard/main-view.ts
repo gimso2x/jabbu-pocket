@@ -336,7 +336,6 @@ export function renderDashboardMain(
 			count === undefined ? "" : `<span class="count-chip">${esc(count)}</span>`
 		}${extra}${clearBtn}</div>`;
 
-	const viewTools = "";
 	/** The four group counts, the same line on the inbox and the list. */
 	const groupSum = `<p class="badges group-sum">${GROUPS.map(
 		([id, label]) =>
@@ -399,7 +398,7 @@ export function renderDashboardMain(
 			!idleInbox && showExtra ? p0.renderActiveTurnsSection(s, ago, dur, badge, live !== undefined) : "";
 		const quotaBlock = showExtra ? p0.renderQuotaSection(s.usageLimits, clock) : "";
 		const rail = showExtra ? p0.renderLiveRail(s, ago) : "";
-		const top = `${head("에이전트 인박스", undefined, `<span class="view-sum">확인 필요 <b>${attention.length}</b></span>${staleHead}${machines}${viewTools}`)}${banners.join("")}${nextLine()}`;
+		const top = `${head("에이전트 인박스", undefined, `<span class="view-sum">확인 필요 <b>${attention.length}</b></span>${staleHead}${machines}`)}${banners.join("")}${nextLine()}`;
 		const bodyInner = `${hits === 0 ? nothing : ""}${idleInbox ? pulse : groupSum}${activeBlock}<div class="groups${idleInbox ? " is-idle-inbox" : ""}">${columns}</div>${quotaBlock}${agents}`;
 		return `${top}${rail === "" ? bodyInner : `<div class="dash-home has-rail"><div class="dash-main">${bodyInner}</div>${rail}</div>`}`;
 	};
@@ -436,7 +435,6 @@ export function renderDashboardMain(
 		if (view === "turns") {
 			return renderTurnsView(s, ui, d, clock, {
 				head,
-				viewTools,
 				banners,
 				failed,
 				nothing,

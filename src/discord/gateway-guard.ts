@@ -1,11 +1,20 @@
 // Guards for the Discord gateway connection: the timing constants and reconnect plan the client runs on,
-// the inbound frame size cap and the allowlist a resume gateway URL must pass. No socket of its own.
+// the inbound frame size cap, the version/encoding query a gateway URL carries, and the allowlist a resume
+// gateway URL must pass. No socket of its own.
 
 /** No HELLO this long after connecting, or no READY/RESUMED this long after HELLO: closed, retried after the backoff. */
 export const HELLO_TIMEOUT_MS = 30_000;
 
 /** The longest delay a timer takes (2^31-1 ms); above it the runtime clamps to 1 ms, a beat per millisecond. Discord sends about 41250. */
 export const MAX_HEARTBEAT_MS = 2 ** 31 - 1;
+
+/** The gateway URL with the API version and encoding query (`v=10`, `encoding=json`) a connect adds. */
+export function withQuery(url: string): string {
+	const parsed = new URL(url);
+	if (!parsed.searchParams.has("v")) parsed.searchParams.set("v", "10");
+	if (!parsed.searchParams.has("encoding")) parsed.searchParams.set("encoding", "json");
+	return parsed.toString();
+}
 
 /** A connection counts as stable once it was acknowledged and has been up this long since READY/RESUMED. */
 export const STABLE_MS = 60_000;
@@ -16,8 +25,8 @@ export const RATE_LIMITED_WAIT_MS = 60_000;
 /** Client-side close code that keeps the session resumable (1000/1001 would end it). */
 export const RESUMABLE_CLOSE = 4900;
 
-/** Close codes after which the session cannot be resumed: 4006 invalid session, 4007 invalid seq, 4009 session timed out. */
-export const NEW_SESSION_CLOSE: ReadonlySet<number> = new Set([4006, 4007, 4009]);
+/** Close codes after which the session cannot be resumed: 4003 not authenticated, 4006 invalid session, 4007 invalid seq, 4009 session timed out. */
+export const NEW_SESSION_CLOSE: ReadonlySet<number> = new Set([4003, 4006, 4007, 4009]);
 
 /** Inbound frames past this size (1 MiB) are dropped before parsing; the session resumes past the frame. */
 export const MAX_GATEWAY_FRAME_BYTES = 1_048_576;

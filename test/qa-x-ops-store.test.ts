@@ -1,16 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	utimesSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
 import { openMonitorLedger } from "../src/monitors/ledger";
@@ -22,6 +12,7 @@ import { gcSessions } from "../src/ops/gc";
 import { runRestore } from "../src/ops/restore";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { killSpawned, runMain } from "./helpers/daemon-process";
+import { disposableTempDir } from "./helpers/tracked-temp-dir";
 
 const cleanups: Array<() => void> = [];
 
@@ -30,11 +21,7 @@ afterEach(() => {
 	for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-	return dir;
-}
+const tempDir = (prefix: string): string => disposableTempDir(cleanups, prefix);
 
 function home(prefix: string): TestHome {
 	const h = makeHome(prefix);

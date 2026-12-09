@@ -43,7 +43,7 @@ export function redactHistoricalAttachments(text: string): string {
 
 /**
  * The newest copy of a file named `<prefix>_<fileKey>.<ext>` anywhere under the inbound `root`, or undefined.
- * At most 1,000 entries are scanned; a reused copy keeps its mtime, so the 24h sweep still expires it on schedule.
+ * At most 1,000 matching copies are scanned; a reused copy keeps its mtime, so the 24h sweep still expires it on schedule.
  */
 export async function findExistingInboundFile(
 	root: string,
@@ -51,8 +51,13 @@ export async function findExistingInboundFile(
 	prefix: string,
 ): Promise<string | undefined> {
 	let best: { path: string; mtimeMs: number } | undefined;
-	for (const name of (await readdir(root, { recursive: true }).catch(() => [] as string[])).slice(0, 1000)) {
-		if (!basename(name).startsWith(`${prefix}_${fileKey}.`)) continue;
+	// The cap bounds matches, not raw entries: it used to slice the whole listing first, so a newest copy
+	// past the first 1,000 entries hid behind the slice and came back as a stale copy (or a re-download).
+	const wanted = `${prefix}_${fileKey}.`;
+	const matches = (await readdir(root, { recursive: true }).catch(() => [] as string[]))
+		.filter((name) => basename(name).startsWith(wanted))
+		.slice(0, 1000);
+	for (const name of matches) {
 		const path = join(root, name);
 		const mtimeMs = await stat(path)
 			.then((s) => (s.isFile() ? s.mtimeMs : -1))

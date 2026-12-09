@@ -7,14 +7,12 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openMonitorLedger } from "../src/monitors/ledger";
 import { applyMonitors, exportMonitors, PortableApplyError } from "../src/monitors/portable";
@@ -22,6 +20,7 @@ import { parseMonitorSpec } from "../src/monitors/spec";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
 import { isRoot } from "./helpers/privileges";
+import { disposableTempDir } from "./helpers/tracked-temp-dir";
 
 const cleanups: Array<() => void> = [];
 
@@ -38,11 +37,7 @@ function home(prefix: string): TestHome {
 	return h;
 }
 
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-	return dir;
-}
+const tempDir = (prefix: string): string => disposableTempDir(cleanups, prefix);
 
 function ledgerOf(h: TestHome) {
 	const ledger = openMonitorLedger(join(h.dir, "jabbu.db"));

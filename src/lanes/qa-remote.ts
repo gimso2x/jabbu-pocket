@@ -18,6 +18,10 @@ import { defaultGit, type GitRunner } from "./verify";
 const OUTPUT_MAX = 64_000;
 const SETUP_TIMEOUT_MS = 60_000;
 const CLEANUP_TIMEOUT_MS = 30_000;
+/** A QA run never lives this long (its `timeoutMs` caps it): older dirs/refs cannot belong to a running QA. */
+const QA_SWEEP_MAX_AGE_MIN = 24 * 60;
+const QA_SWEEP_MAX_AGE_S = 24 * 60 * 60;
+const SWEEP_TIMEOUT_MS = 30_000;
 
 export interface RemoteQaDeps {
 	dispatchPool: () => DispatchPoolConfig | undefined;
@@ -140,6 +144,48 @@ async function cleanupRemoteQa(input: {
 		input.deps.log?.warn("lane_qa_remote_cleanup_failed", {
 			id: input.subjectId,
 			host: input.hostName,
+			qaDir: `~/.jabbu-qa/${input.runKey}`,
+			remoteRef: input.remoteRef,
+			error: String(error).slice(0, 200),
+		});
+	}
+}
+
+/** Best-effort sweep of stale (>1d) remote-QA dirs and refs on a host before the next QA run. */
+async function sweepStaleRemoteQa(input: {
+	sshTarget: string;
+	remoteRepo: string;
+	hostName: string;
+	deps: LaneQaDeps;
+}): Promise<void> {
+	const script = [
+		'QA_ROOT="$HOME/.jabbu-qa"',
+		`REMOTE_REPO=${remoteShellQuote(input.remoteRepo)}; case "$REMOTE_REPO" in "~") REMOTE_REPO="$HOME" ;; "~/"*) REMOTE_REPO="$HOME/\${REMOTE_REPO#~/}" ;; esac`,
+		'[ -d "$QA_ROOT" ] || exit 0',
+		`find "$QA_ROOT" -mindepth 1 -maxdepth 1 -type d -mmin +${QA_SWEEP_MAX_AGE_MIN} -print0 | while IFS= read -r -d '' dir; do key=$(basename "$dir"); rm -rf "$dir"; git -C "$REMOTE_REPO" update-ref -d "refs/jabbu/qa/$key" 2>/dev/null || true; printf 'SWEPT %s\\n' "$key"; done`,
+		"NOW=$(date +%s)",
+		`git -C "$REMOTE_REPO" for-each-ref --format='%(refname) %(creatordate:unix)' refs/jabbu/qa/ 2>/dev/null | while read -r ref created; do key=\${ref#refs/jabbu/qa/}; [ -d "$QA_ROOT/$key" ] && continue; [ $((NOW - created)) -gt ${QA_SWEEP_MAX_AGE_S} ] || continue; git -C "$REMOTE_REPO" update-ref -d "$ref" 2>/dev/null || true; printf 'SWEPT-REF %s\\n' "$key"; done`,
+	].join("\n");
+	try {
+		const run = input.deps.run ?? realProcessRunner;
+		const res = await run(sshCommand(input.sshTarget, ["bash", "-lc", remoteShellQuote(script)]), {
+			timeoutMs: SWEEP_TIMEOUT_MS,
+			env: dispatchEnv(input.deps.inheritedEnv ?? process.env),
+		});
+		if (res.code !== 0 || res.timedOut) throw new Error(`sweep ssh failed: ${shortErr(res)}`);
+		const swept = (prefix: string): string[] =>
+			res.stdout
+				.split("\n")
+				.map((line) => line.trim())
+				.filter((line) => line.startsWith(prefix))
+				.map((line) => line.slice(prefix.length));
+		const dirs = swept("SWEPT ");
+		const refs = swept("SWEPT-REF ");
+		if (dirs.length > 0 || refs.length > 0)
+			input.deps.log?.info("lane_qa_remote_swept", { host: input.hostName, dirs, refs });
+	} catch (error) {
+		input.deps.log?.warn("lane_qa_remote_sweep_failed", {
+			host: input.hostName,
 			error: String(error).slice(0, 200),
 		});
 	}
@@ -160,10 +206,7 @@ export function receiptBuilders(sha: string, model: string, now: () => number) {
 	return { receipt, inconclusive: (reason: string): LaneQa => receipt("inconclusive", [], reason), held };
 }
 
-/**
- * Runs `taskAutoLand.qa` on a remote `ssh-omp` node when `dispatchPool.qaOffload` is enabled.
- * Returns `undefined` when local QA should run instead (disabled or `qaFallbackLocal` triggered).
- */
+/** Runs `taskAutoLand.qa` on a remote `ssh-omp` node when `qaOffload` is enabled; `undefined` falls back locally. */
 export async function runRemoteQa(
 	input: GateQaInput,
 	deps: LaneQaDeps,
@@ -221,6 +264,9 @@ export async function runRemoteQa(
 			return inconclusive(`안전하지 않은 원격 QA 호스트: ${hostName}`);
 		}
 
+		// Best-effort sweep of stale (>1d) remote-QA leftovers on this host.
+		await sweepStaleRemoteQa({ sshTarget: entry.ssh, remoteRepo, hostName, deps });
+
 		const safeId = subject.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40) || "qa";
 		const runKey = `${safeId}-${sha.slice(0, 12)}-${randomUUID().slice(0, 8)}`;
 		const remoteRef = `refs/jabbu/qa/${runKey}`;
@@ -228,6 +274,19 @@ export async function runRemoteQa(
 		const address = (remoteQa.address ?? ((ssh, r) => `${ssh}:${r}`))(entry.ssh, remoteRepo);
 		const git: GitRunner = deps.git ?? defaultGit;
 		const run = deps.run ?? realProcessRunner;
+
+		// Drop pushed ref and QA dir on every exit past the push (finally + abort return).
+		const cleanup = (): Promise<void> =>
+			cleanupRemoteQa({
+				sshTarget: entry.ssh,
+				remoteRepo,
+				remoteRef,
+				runKey,
+				unitName,
+				subjectId: subject.id,
+				hostName,
+				deps,
+			});
 
 		const pushed = await git([
 			"-c",
@@ -241,7 +300,10 @@ export async function runRemoteQa(
 			address,
 			`+${sha}:${remoteRef}`,
 		]);
-		if (aborted()) return inconclusive("중단됨");
+		if (aborted()) {
+			await cleanup();
+			return inconclusive("중단됨");
+		}
 		if (pushed.code !== 0) {
 			if (pool.qaFallbackLocal === true) {
 				deps.log?.warn("lane_qa_remote_fallback", { id: subject.id, host: hostName, stage: "push" });
@@ -328,16 +390,7 @@ export async function runRemoteQa(
 			if ("reason" in parsed) return inconclusive(parsed.reason);
 			return receipt(parsed.verdict, parsed.findings);
 		} finally {
-			await cleanupRemoteQa({
-				sshTarget: entry.ssh,
-				remoteRepo,
-				remoteRef,
-				runKey,
-				unitName,
-				subjectId: subject.id,
-				hostName,
-				deps,
-			});
+			await cleanup();
 		}
 	} catch (error) {
 		return inconclusive(`원격 QA 실행 실패: ${String(error).slice(0, 200)}`);

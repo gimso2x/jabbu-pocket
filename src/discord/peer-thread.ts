@@ -1,3 +1,4 @@
+import { cutCodePointSafe } from "../channel/text";
 import type { DeliveryItem } from "../channel/types";
 import { parseChatOrigin } from "../core/origin-key";
 import type { Logger } from "../log";
@@ -18,7 +19,7 @@ export function peerThreadTitle(body: string): string {
 			.replace(/[*_`~]/g, "")
 			.replace(/\s+/g, " ")
 			.trim();
-		if (line !== "") return line.slice(0, THREAD_NAME_MAX);
+		if (line !== "") return cutCodePointSafe(line, THREAD_NAME_MAX);
 	}
 	return "검토 스레드";
 }

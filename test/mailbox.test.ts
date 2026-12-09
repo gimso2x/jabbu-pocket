@@ -1648,6 +1648,10 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			type: "message_end",
 			message: { role: "assistant", content: [], usage: { input: 1, output: 1, cost: { total: 1.25 } } },
 		});
+		// The file-cost refresh runs off the actor's chain and now caches the session file even without a
+		// turn cap (r69 F1): let it finish before the snapshot, so the assertion below pins only the `!stop`
+		// settlement making no further `state()` call.
+		await mailbox.sweepIdle();
 		old.failAbort = true;
 		const sessionDir = store.getOrigin(ORIGIN)?.sessionDir;
 		const statesBefore = old.stateCalls;
@@ -4655,12 +4659,14 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 			await mailbox.sweepIdle();
 			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te8`);
 
-			// /compact window-read failure (driver.state() throws) deletes the cursor without breaking the reply.
+			// /compact window-read failure (driver.state() throws) keeps the cursor without breaking the
+			// reply (r70 F1: nothing was read or charged, so the next charge retries the window from e8
+			// instead of losing the spend behind it — turn 5 below picks up e9–e14, 1.5).
 			store.addDailyUsage = realAddDailyUsage;
 			driver.failState = true;
 			await r.route(msg("/compact-jabbu"));
 			await mailbox.sweepIdle();
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te8`);
 			expect(store.listDeliveries({ originKey: ORIGIN }).at(-1)?.body).toContain("압축했습니다");
 
 			// Re-establish cursor, then trigger wedged !stop (failAbort): turn.costUsd fallback charges and deletes the cursor.
@@ -4677,7 +4683,7 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 			await r.route(msg("!stop"));
 			await mailbox.sweepIdle();
 			expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.6, 6);
+			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3.85, 6);
 		} finally {
 			await r.close();
 		}

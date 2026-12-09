@@ -512,6 +512,8 @@ export interface MailboxState {
 	ompPid?: number;
 	/** Thread of the running turn's lead message; absent when no turn runs. */
 	threadRef?: string;
+	/** Priced spend of the running turn (live total + file re-reads); absent when no turn runs. */
+	liveCostUsd?: number;
 }
 
 /** What `pauseTurn` re-read after stopping the turn: each false item is named in the owner's answer. */
