@@ -253,12 +253,23 @@ export class PreCompactionBarrier {
 				reason: barrier.reason,
 				tokens_before: result.tokensBefore,
 			});
-			await chargeSessionWindow(deps, {
-				driver,
-				opRef: `precompact:${barrier.armedAt}`,
-				fallbackAfterEntryId: leafBefore,
-				from: startedAt,
-			});
+			// The compaction already succeeded: a ledger/store failure charging its cost is not a
+			// compaction failure (r71 F4) — log it as usage_daily_failed and still report "ran",
+			// so it never consumes the barrier's unresolved budget or escalates it.
+			try {
+				await chargeSessionWindow(deps, {
+					driver,
+					opRef: `precompact:${barrier.armedAt}`,
+					fallbackAfterEntryId: leafBefore,
+					from: startedAt,
+				});
+			} catch (error) {
+				log.warn("usage_daily_failed", {
+					origin: originKey,
+					opRef: `precompact:${barrier.armedAt}`,
+					error: String(error),
+				});
+			}
 			return "ran";
 		} catch (error) {
 			return this.#handleFailure(driver, error, barrier.reason, log, originKey);
@@ -321,7 +332,10 @@ export function coalescePendingCompacts(
 	if (startIdx === -1) return 0;
 	let coalesced = 0;
 	for (const next of rows.slice(startIdx + 1)) {
-		if (next.state !== "pending") continue;
+		// "Immediately after" ends the run at the first non-pending row: a dispatched/sending row is
+		// still running its own compact(), so a pending row behind it must not merge into the
+		// finished one (r71 F8).
+		if (next.state !== "pending") break;
 		if (next.peerUserId !== null || parseCommand(next.textRef)?.kind !== "compact") break;
 		const opRef = `compact:${next.platformMessageId}`;
 		// The drain keeps the rows it listed, so the claim is the staleness test: a row another writer took first is skipped.
