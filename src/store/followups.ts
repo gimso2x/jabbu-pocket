@@ -123,14 +123,12 @@ export class FollowupLedger {
 
 	/** Closes one open row; the row it closed, or `undefined` when it is unknown or was closed already. */
 	close(id: number, reason: FollowupCloseReason, now: number): FollowupRow | undefined {
-		return this.#db.transaction((): FollowupRow | undefined => {
-			const raw = this.#db
-				.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND closed_at IS NULL`)
-				.get(id) as RawRow | null;
-			if (raw === null) return undefined;
-			this.#db.query("UPDATE followups SET closed_at = ?, close_reason = ? WHERE id = ?").run(now, reason, id);
-			return toRow(raw);
-		})();
+		const raw = this.#db
+			.query(
+				`UPDATE followups SET closed_at = ?, close_reason = ? WHERE id = ? AND closed_at IS NULL RETURNING ${COLUMNS}`,
+			)
+			.get(now, reason, id) as RawRow | null;
+		return raw === null ? undefined : toRow(raw);
 	}
 
 	/**
@@ -139,16 +137,11 @@ export class FollowupLedger {
 	 * The rows it closed.
 	 */
 	closeThread(threadRef: string, reason: FollowupCloseReason, now: number): FollowupRow[] {
-		return this.#db.transaction((): FollowupRow[] => {
-			const openWaits = "thread_ref = ? AND closed_at IS NULL AND set_at IS NULL";
-			const raws = this.#db
-				.query(`SELECT ${COLUMNS} FROM followups WHERE ${openWaits} ORDER BY id`)
-				.all(threadRef) as RawRow[];
-			this.#db
-				.query(`UPDATE followups SET closed_at = ?, close_reason = ? WHERE ${openWaits}`)
-				.run(now, reason, threadRef);
-			return raws.map(toRow);
-		})();
+		const openWaits = "thread_ref = ? AND closed_at IS NULL AND set_at IS NULL";
+		const raws = this.#db
+			.query(`UPDATE followups SET closed_at = ?, close_reason = ? WHERE ${openWaits} RETURNING ${COLUMNS}`)
+			.all(now, reason, threadRef) as RawRow[];
+		return raws.map(toRow);
 	}
 
 	/** Ids of the open rows whose time is up. */

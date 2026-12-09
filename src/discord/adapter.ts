@@ -720,11 +720,8 @@ export class DiscordAdapter implements ChannelAdapter {
 				mentionFree: this.#mentionFree.has(conversationId),
 			});
 			if (!addressed) return this.#drop(event, "not_addressed");
-		} else {
-			const cardReply =
-				editedAt === undefined
-					? await this.#processCardReply(event, conversationId, undefined, text, spot, injected)
-					: undefined;
+		} else if (editedAt === undefined) {
+			const cardReply = await this.#processCardReply(event, conversationId, undefined, text, spot, injected);
 			if (cardReply !== undefined) return cardReply;
 		}
 		if (editedAt !== undefined)
@@ -1159,6 +1156,10 @@ export class DiscordAdapter implements ChannelAdapter {
 
 	/** A follow-up closed while no turn runs: see `ChatThreadStatus.settle`. */
 	settleThread = (ref: string): Promise<void> => this.#threadStatus.settle(ref);
+
+	/** Whether Discord says `threadId` is a thread: a 404 (or a top-level channel) is not one. */
+	isThread = (threadId: string): Promise<boolean> =>
+		this.#port.channelInfo(threadId, false).then((info) => info !== undefined && isThreadChannel(info));
 
 	/**
 	 * Marks the turn finished: the status message is deleted (`delete`: the answer carries the footer) or becomes
