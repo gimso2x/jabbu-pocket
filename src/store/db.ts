@@ -50,7 +50,6 @@ import {
 	type InboundRow,
 	type InboundSql,
 	type LaneReservationSql,
-	type LaneSql,
 	type OriginRow,
 	type OriginSettings,
 	type RecallCandidate,
@@ -70,6 +69,7 @@ import { inboundIdentity } from "./inbound-identity";
 import { countIncident, incidentSignature, resolveIncidents } from "./incidents";
 import { LaneBoardStore } from "./lane-board";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "./lane-duration";
+import { listLaneRows } from "./lane-list";
 import { checkSchemaVersion, stampSchemaVersion } from "./schema-version";
 import {
 	assertInboundTransition,
@@ -134,10 +134,6 @@ const DELIVERY_COUNT_SQL = "SELECT state, COUNT(*) AS n FROM deliveries GROUP BY
 /** Pending owner notices on one thread for one normalized error, oldest first. */
 const PENDING_AGGREGATE_SQL =
 	"SELECT * FROM deliveries WHERE thread_ref = ? AND state = 'pending' AND op_ref LIKE ? ORDER BY delivery_id";
-
-/** The day's biggest spenders, largest first. */
-const TOP_DAILY_ORIGINS_SQL =
-	"SELECT origin_key AS originKey, cost FROM usage_daily WHERE day = ? ORDER BY cost DESC, origin_key LIMIT ?";
 
 const PEER_INBOUND_SQL = "SELECT 1 FROM inbound WHERE origin_key = ? AND peer_user_id IS NOT NULL LIMIT 1";
 
@@ -267,6 +263,8 @@ export class Store {
 	/** Rows `sweepExpired` expired that no adapter took yet (`takeExpired`); taking one marks it in the ledger (`expired_handed_at`), so a restart hands it over no more. Re-seeded from untaken `expired` rows at open, so a restart before any pump took them does not lose their status finish. */
 	private expiredUnfinished: DeliveryRow[] = [];
 	private peerCallPolicy: PeerCallPolicy | undefined;
+	/** Closed lanes the lane tick found settled (name → `updated_at` read, see `tickLanes`); any write to a lane forgets it. */
+	readonly settledLanes = new Map<string, number>();
 
 	/**
 	 * Start and config reload: confirmed deliveries from now on are recorded as peer calls under `policy`. `undefined`
@@ -515,26 +513,6 @@ export class Store {
 	}
 
 	/**
-	 * Threads the bot answered in recently on one chat platform's origins (deliveries carry `<channel>:<rootTs>`),
-	 * newest first — backfill thread targets. The 7-day window and cap mirror the upstream participated-thread
-	 * tracking. Top-level posts (`<channel>:-`: slash-command answers, log-channel copies) have no thread to read, so
-	 * they are never targets.
-	 */
-	listThreadTargets(platform: ChatPlatform, since: number, limit: number): Array<{ channel: string; rootTs: string }> {
-		const rows = this.db
-			.query(
-				`SELECT origin_key, thread_ref, MAX(created_at) AS last FROM deliveries
-				 WHERE thread_ref IS NOT NULL AND thread_ref NOT LIKE ? AND origin_key LIKE ? AND created_at >= ?
-				 GROUP BY origin_key, thread_ref ORDER BY last DESC LIMIT ?`,
-			)
-			.all(`%:${TOP_LEVEL_TS}`, `${platform}/%`, since, limit) as Array<{ origin_key: string; thread_ref: string }>;
-		return rows
-			.map((row) => parseThreadRef(row.thread_ref))
-			.filter((parsed): parsed is { channel: string; threadTs: string } => parsed !== undefined)
-			.map((parsed) => ({ channel: parsed.channel, rootTs: parsed.threadTs }));
-	}
-
-	/**
 	 * `/new`: bump the epoch, switch session dir, discard still-pending inbound of the old epoch. With `opRef` the
 	 * discarded rows are linked to that op, so the command's delivery also finishes their thread status messages.
 	 */
@@ -714,15 +692,6 @@ export class Store {
 		return claimPendingDispatched(this.db, platformMessageId, input, this.clock.now());
 	}
 
-	/** pending -> sending: the write-ahead right before a prompt or steer, with the leafId cursor taken before it. */
-	markSending(platformMessageId: string, entryCursor: string | null): InboundRow {
-		assertInboundTransition(this.requireInbound(platformMessageId).state, "sending");
-		this.db
-			.query("UPDATE inbound SET state = 'sending', entry_cursor = ? WHERE platform_message_id = ?")
-			.run(entryCursor, platformMessageId);
-		return this.requireInbound(platformMessageId);
-	}
-
 	/** Every `sending` row (of one origin, or all) -> uncertain: a send that never got its outcome is never repeated. */
 	parkSending(originKey?: string): InboundRow[] {
 		const rows = this.listInbound({ originKey, state: "sending" });
@@ -826,13 +795,13 @@ export class Store {
 	 * Recall candidates of one conversation space (its platform read from the id), newest first: owner messages and confirmed first-part bot
 	 * answers (never a peer bot turn's answer, matched via its inbound row's op_ref) of the last 90 days whose origin AND thread both belong to `channel` (a DM origin's steer pointer into
 	 * a channel thread is excluded by the origin test), other than the `excludeThreadRef` thread and top-level posts.
-	 * Chat commands, command answers, failure notices and steer pointers are dropped after the query.
+	 * Chat commands, command answers, failure notices and steer pointers are dropped after the query. Thread origins are a key range and `+state` keeps `deliveries_state_next` out, so both sides read by origin_key.
 	 */
 	listRecallCandidates(channel: string, excludeThreadRef: string, limit: number): RecallCandidate[] {
 		const platform = platformOfConversationId(channel);
 		if (platform === undefined) return [];
 		const chEsc = channel.replace(/[\\%_]/g, (c) => `\\${c}`);
-		const scope = `(origin_key = $dm OR origin_key = $chKey OR origin_key LIKE $threads ESCAPE '\\')
+		const scope = `(origin_key = $dm OR origin_key = $chKey OR (origin_key >= $threadsFrom AND origin_key < $threadsTo))
 			AND thread_ref LIKE $chEsc || ':%' ESCAPE '\\' AND thread_ref <> $ch || ':-' AND thread_ref <> $exclude
 			AND created_at >= $since`;
 		const rows = this.db
@@ -841,13 +810,14 @@ export class Store {
 				 FROM inbound WHERE ${scope} AND state <> 'discarded' AND peer_user_id IS NULL
 				 UNION ALL
 				 SELECT 'delivery' AS kind, origin_key AS originKey, thread_ref AS threadRef, created_at AS createdAt, substr(body, 1, 1200) AS text, op_ref AS opRef
-				 FROM deliveries WHERE ${scope} AND state = 'confirmed' AND part = 0 AND NOT EXISTS (SELECT 1 FROM inbound i2 WHERE i2.op_ref = deliveries.op_ref AND i2.thread_ref = deliveries.thread_ref AND i2.peer_user_id IS NOT NULL)
+				 FROM deliveries WHERE ${scope} AND +state = 'confirmed' AND part = 0 AND NOT EXISTS (SELECT 1 FROM inbound i2 WHERE i2.op_ref = deliveries.op_ref AND i2.thread_ref = deliveries.thread_ref AND i2.peer_user_id IS NOT NULL)
 				 ORDER BY created_at DESC LIMIT $limit`,
 			)
 			.all({
 				$dm: `${platform}/dm/${channel}`,
 				$chKey: `${platform}/ch/${channel}`,
-				$threads: `${platform}/ch/${chEsc}/t/%`,
+				$threadsFrom: `${platform}/ch/${channel}/t/`,
+				$threadsTo: `${platform}/ch/${channel}/t0`,
 				$ch: channel,
 				$chEsc: chEsc,
 				$exclude: excludeThreadRef,
@@ -1450,11 +1420,6 @@ export class Store {
 		return row?.cost ?? 0;
 	}
 
-	/** The day's biggest spenders, largest first. */
-	topDailyOrigins(day: string, limit: number): Array<{ originKey: string; cost: number }> {
-		return this.db.query(TOP_DAILY_ORIGINS_SQL).all(day, limit) as Array<{ originKey: string; cost: number }>;
-	}
-
 	// ---- `ask` questions the deadline answered (src/safety/choice.ts) ----
 
 	/** Records one `ask` question that closed unanswered and what omp's fallback picked for it. */
@@ -1993,11 +1958,8 @@ export class Store {
 		return this.#row("SELECT * FROM lanes WHERE origin_key = ?", toLane, originKey);
 	}
 
-	listLanes(filter: { status?: LaneStatus } = {}): LaneRow[] {
-		const rows = this.db
-			.query("SELECT * FROM lanes WHERE (?1 IS NULL OR status = ?1) ORDER BY created_at, name")
-			.all(filter.status ?? null) as LaneSql[];
-		return rows.map(toLane);
+	listLanes(filter: { status?: LaneStatus; settled?: ReadonlyMap<string, number> } = {}): LaneRow[] {
+		return listLaneRows(this.db, filter).map(toLane);
 	}
 
 	/** Durations (ms) of recently closed lanes ({@link laneDurationSamples}). */
@@ -2035,6 +1997,7 @@ export class Store {
 		metaPatch: Partial<LaneMeta>,
 	): LaneRow {
 		const now = this.clock.now();
+		this.settledLanes.delete(current.name);
 		const history = [...current.history];
 		if (entry !== undefined)
 			history.push({ ...entry, ...(entry.detail === undefined ? {} : { detail: this.redact(entry.detail) }), at: now });

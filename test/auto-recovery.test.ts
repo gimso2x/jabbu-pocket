@@ -708,14 +708,14 @@ describe("mailbox & recovery tool-free auto-closure", () => {
 			textRef: r1.text,
 			threadRef: r1.threadRef,
 		});
-		store.markSending(r1.platformMessageId, "e2");
+		store.claimSending(r1.platformMessageId, "e2");
 		store.recordInbound({
 			originKey: ORIGIN,
 			platformMessageId: r2.platformMessageId,
 			textRef: r2.text,
 			threadRef: r2.threadRef,
 		});
-		store.markSending(r2.platformMessageId, "e4");
+		store.claimSending(r2.platformMessageId, "e4");
 
 		writeJsonl(sessionFile, [
 			{ id: "e1", type: "model_change" },
@@ -755,7 +755,7 @@ describe("mailbox & recovery tool-free auto-closure", () => {
 			threadRef: "200000000000000099:mem-1",
 		};
 		store.recordInbound(memRow);
-		store.markSending("mem-1", "e2");
+		store.claimSending("mem-1", "e2");
 
 		const memSessions = new FakeSessionStore();
 		const opened = memSessions.open(memDir);

@@ -51,10 +51,11 @@ export const TAIL_WAIT_END_EVENT = "tail_wait_end";
 
 /**
  * Session-only omp events jabbu reads. `auto_retry_end` is here because a retry whose delay exceeds
- * `retry.maxDelayMs` with no fallback ends with `finalError` and no `auto_retry_start` before it.
+ * `retry.maxDelayMs` with no fallback ends with `finalError` and no `auto_retry_start` before it. The two
+ * `auto_compaction_*` events feed the mailbox's "compacting" flag and the cache-miss `compaction` reason.
  */
 const FORWARDED_SESSION_EVENTS: ReadonlySet<string> = new Set(
-	"auto_retry_start auto_retry_end retry_fallback_applied".split(" "),
+	"auto_retry_start auto_retry_end retry_fallback_applied auto_compaction_start auto_compaction_end".split(" "),
 );
 
 export class RpcOmpDriver implements OmpSessionDriver {
