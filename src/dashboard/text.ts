@@ -55,7 +55,7 @@ export const JOB_LABELS: Record<Exclude<JobHealth, "ok"> | Exclude<JobState, "fa
 /** A monitor event stage's word and dot tone (list and panel). Shipped to the page like `TURN_LABELS`. */
 export const MONITOR_STAGES: Record<string, [string, string]> = {
 	delivered: ["전달", "is-ok"],
-	no_report: ["조용히 끝남", "is-quiet"],
+	no_report: ["보고 없음", "is-quiet"],
 	failed: ["실패", "is-fail"],
 	failed_no_retry: ["실패", "is-fail"],
 	admitted: ["대기", "is-run"],

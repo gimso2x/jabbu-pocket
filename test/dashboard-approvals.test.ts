@@ -386,7 +386,7 @@ describe("dashboard approvals", () => {
 		const html = renderDashboardMain(snapshot, undefined, NOW, { view: "approvals" });
 		const text = html.replace(/<[^>]*>/g, " ");
 		expect(text).toContain("기다리는 승인이 없어요");
-		for (const word of ["최근 7일", "승인 1", "거절 1", "답장 1", "만료 1", "답까지 중앙값 2분 0초", "최근 결정"]) {
+		for (const word of ["최근 7일", "승인 1", "거절 1", "답장 1", "만료 1", "응답 중앙값 2분 0초", "최근 결정"]) {
 			expect(text).toContain(word);
 		}
 		const decided = html.slice(html.indexOf('data-list="decided"'));

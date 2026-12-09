@@ -91,7 +91,7 @@ async function runHostChecks(
 		return fail("JSON이 아닌 출력");
 	}
 	const info = parseReport(parsed, now());
-	return typeof info === "string" ? fail(`모양이 다름: ${info}`) : { ok: true, ...info };
+	return typeof info === "string" ? fail(`응답 형식 오류: ${info}`) : { ok: true, ...info };
 }
 
 /** The report, or the path of the first field that does not match. */
@@ -164,7 +164,7 @@ function repoCounts(repos: unknown): RepoCounts {
 
 /** The repository counts as one phrase; self-contained, it is also shipped in the page script. */
 export function repoCountsText(counts: { unpushed: number; dirty: number; stash: number }): string {
-	return `안 올림 ${counts.unpushed} · 미커밋 ${counts.dirty} · stash ${counts.stash}`;
+	return `미푸시 ${counts.unpushed} · 미커밋 ${counts.dirty} · stash ${counts.stash}`;
 }
 
 /**

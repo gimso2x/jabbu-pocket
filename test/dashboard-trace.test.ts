@@ -943,9 +943,9 @@ describe("flow view", () => {
 
 		test("done and failed add the last step or the error; a long line is cut at 70", () => {
 			expect(flowDoing(span("W", "subagent", 0, "done", { children: [tool("a", 1000, "마지막 도구")] }))).toBe(
-				"끝남 · 마지막 도구",
+				"완료 · 마지막 도구",
 			);
-			expect(flowDoing(span("W", "subagent", 0, "done"))).toBe("끝남");
+			expect(flowDoing(span("W", "subagent", 0, "done"))).toBe("완료");
 			expect(
 				flowDoing(span("W", "subagent", 0, "failed", { error: "exit 1", children: [tool("a", 1000, "도구")] })),
 			).toBe("실패 · exit 1");

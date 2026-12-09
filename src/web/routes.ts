@@ -10,6 +10,7 @@ import {
 	readWebMessages,
 	readWebThreads,
 } from "../store/web-messages";
+import { routeWebApprovalLive, routeWebApprovalPost } from "./approval-routes";
 import {
 	authenticateWebRequest,
 	createWebAuthState,
@@ -285,6 +286,13 @@ export async function handleWebRequest(
 			return forwardDaemonOp(target.callDaemon, payload, commonHeaders, ctx.options.onError, WEB_TASK_IPC_TIMEOUT_MS);
 		}
 
+		const apprPost = routeWebApprovalPost(pathname, target, ctx.bots[0], body.value, commonHeaders, {
+			jsonReply,
+			forwardDaemonOp,
+			onError: ctx.options.onError,
+		});
+		if (apprPost !== undefined) return apprPost;
+
 		if (route.WEB_NEW.test(pathname)) {
 			return forwardDaemonOp(
 				target.callDaemon,
@@ -332,6 +340,13 @@ export async function handleWebRequest(
 
 	const target = resolveBotTarget(ctx.bots, url.searchParams.get("bot"));
 	if (target === undefined) return jsonReply({ error: "invalid_bot" }, 400, head, commonHeaders);
+
+	const apprLive = routeWebApprovalLive(request, pathname, target, ctx.bots[0], head, ctx.auth, commonHeaders, {
+		jsonReply,
+		forwardDaemonOp,
+		onError: ctx.options.onError,
+	});
+	if (apprLive !== undefined) return apprLive;
 
 	if (route.WEB_CONVERSATIONS.test(pathname)) {
 		const csrf = issueCsrfCookie(request, ctx.auth);

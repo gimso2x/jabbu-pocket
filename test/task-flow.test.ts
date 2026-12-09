@@ -244,10 +244,10 @@ describe("taskFlowStatus", () => {
 	test("r42 F2: a lost agent is fixed on reach, so a review task stages as 오너 리뷰 차례", () => {
 		const notices = { "lost:1": min(3), "reached:a": min(5) };
 		const moves: Move[] = [["working", "review", "bot", "reached", 5]];
-		expect(flow("review", notices, moves).agent).toBe("fixed Outcome 도달");
+		expect(flow("review", notices, moves).agent).toBe("fixed 완료 조건 충족");
 		expect(stageOf("review", notices, moves)).toEqual({
 			label: "오너 리뷰 차례",
-			msg: "Outcome 도달 · 머지 대기",
+			msg: "완료 조건 충족 · 머지 대기",
 			tone: "wait",
 		});
 	});
@@ -297,7 +297,7 @@ describe("taskStage", () => {
 
 	test("review: 오너 리뷰 차례, wait", () => {
 		const stage = stageOf("review", { "reached:a": min(3) }, [["working", "review", "bot", "reached", 3]]);
-		expect(stage).toEqual({ label: "오너 리뷰 차례", msg: "Outcome 도달 · 머지 대기", tone: "wait" });
+		expect(stage).toEqual({ label: "오너 리뷰 차례", msg: "완료 조건 충족 · 머지 대기", tone: "wait" });
 	});
 
 	test("a silent working task with no progress record stages as 구현 중, not 진행 기록 중 (r24 F5)", () => {

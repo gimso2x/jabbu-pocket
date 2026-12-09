@@ -84,7 +84,7 @@ export function renderFlowCards(
 	const at = (iso: string | null | undefined): string => (iso ? iso.slice(5, 16).replace("T", " ") : "-");
 	const openCount = chains.filter((chain) => chain.here !== null).length;
 	const closedCount = chains.length - openCount;
-	const bar = `<div class="flow-bar"><span class="view-sum">진행 중 <b>${openCount}</b> · 끝남 <b>${closedCount}</b></span>${
+	const bar = `<div class="flow-bar"><span class="view-sum">진행 중 <b>${openCount}</b> · 완료 <b>${closedCount}</b></span>${
 		closedCount > 1
 			? '<button type="button" class="button is-ghost is-sm" data-flow-closed-toggle aria-expanded="false">완료 모두 펼치기</button>'
 			: ""
@@ -99,7 +99,7 @@ export function renderFlowCards(
 		if (!closed) {
 			return `<section class="flow-card" data-thread="${esc(chain.threadRef)}"><h2 class="flow-title"><span>${esc(
 				chain.title,
-			)}</span><small>${chain.done}/${chain.total} 끝남</small></h2><p class="flow-meta">${esc(
+			)}</span><small>${chain.done}/${chain.total} 완료</small></h2><p class="flow-meta">${esc(
 				meta,
 			)}</p>${body}</section>`;
 		}
@@ -116,7 +116,7 @@ export function renderFlowCards(
 			hasSel ? " open" : ""
 		}><summary class="flow-fold-sum"><h2 class="flow-title"><span>${esc(
 			chain.title,
-		)}</span><small>${chain.done}/${chain.total} 끝남</small></h2><span class="flow-meta">${esc(meta)}</span>${
+		)}</span><small>${chain.done}/${chain.total} 완료</small></h2><span class="flow-meta">${esc(meta)}</span>${
 			hints === "" ? "" : `<span class="flow-tasks" title="${esc(hints)}">${esc(hints)}</span>`
 		}</summary>${body}</details></section>`;
 	});

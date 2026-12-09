@@ -98,7 +98,7 @@ export function renderTaskFacts(task: TaskInfo): string {
 		const shown = (folded > 0 ? 1 : 0) + n - folded;
 		const keepTo = n > 9 && shown > 6 ? Math.min(n, c + 2) : n;
 		cells.push({ text: "스펙", state: "done" });
-		if (folded > 0) cells.push({ text: `${list[0]?.id}–${list[folded - 1]?.id} 끝남`, state: "done" });
+		if (folded > 0) cells.push({ text: `${list[0]?.id}–${list[folded - 1]?.id} 완료`, state: "done" });
 		for (let index = folded; index < keepTo; index += 1) {
 			const step = list[index];
 			if (step === undefined) continue;
@@ -113,7 +113,7 @@ export function renderTaskFacts(task: TaskInfo): string {
 			state: finished || review ? "done" : "todo",
 		});
 		cells.push({ text: "리뷰", state: finished ? "done" : review ? "now" : "todo" });
-		cells.push({ text: "착지", state: finished ? "done" : "todo" });
+		cells.push({ text: "머지·반영", state: finished ? "done" : "todo" });
 		const nowCell = cells.findIndex((cell) => cell.state === "now");
 		const redAt = !blocked ? -1 : nowCell >= 0 ? nowCell : cells.findIndex((cell) => cell.text.startsWith("판정 "));
 		const items = cells
@@ -251,7 +251,7 @@ export function renderFlowChain(chain: FlowChainInfo, focus: string, panel: bool
 			: `<p class="flow-review"><a class="${chain.tasks.some((step) => step.status === "review") ? "button" : "button is-ghost is-sm"}" href="${esc(chain.discordHref)}" target="_blank" rel="noopener noreferrer">디스코드에서 보기</a></p>`;
 	const body = `<p class="flow-now"><b>지금</b> ${esc(chain.now)}</p>${review}<div class="flow-row">${requestBox}${groups}</div>`;
 	return panel
-		? `<section class="detail-flow" aria-label="흐름"><h3 class="h3">흐름 <small>${chain.done}/${chain.total} 끝남</small></h3>${body}</section>`
+		? `<section class="detail-flow" aria-label="흐름"><h3 class="h3">흐름 <small>${chain.done}/${chain.total} 완료</small></h3>${body}</section>`
 		: body;
 }
 
@@ -271,7 +271,7 @@ export function renderTaskDetail(
 	const TONES: Record<string, [string, string]> = {
 		working: ["진행 중", "is-info"],
 		blocked: ["막힘", "is-warning"],
-		review: ["검토 대기", "is-warning"],
+		review: ["리뷰 대기", "is-warning"],
 		done: ["완료", "is-success"],
 		cancelled: ["취소", ""],
 	};
@@ -340,7 +340,7 @@ export function renderDetailHead(
 	const lines = [
 		`${esc(card.machineName)} · ${esc(card.workspaceLabel)} · ${esc(card.tabLabel)} · ${esc(card.agent)}`,
 		card.cwd ? esc(card.cwd) : "",
-		card.since === 0 ? `이 상태가 된 시각 - · 카드 ${esc(card.key)}` : `이 상태로 ${ago}부터 · 카드 ${esc(card.key)}`,
+		card.since === 0 ? `상태 변경 시각 - · 카드 ${esc(card.key)}` : `${ago}부터 유지 중 · 카드 ${esc(card.key)}`,
 	]
 		.filter((line) => line !== "")
 		.map((line) => `<p class="lead">${line}</p>`)
@@ -479,7 +479,7 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 				],
 				["시작", at(job.startedAt)],
 				["마지막 갱신", at(job.updatedAt)],
-				["마지막 갱신 뒤", dur(job.ageMs)],
+				["갱신 경과", dur(job.ageMs)],
 				["pid", job.pid === undefined ? "-" : `<code>${esc(job.pid)}</code>`],
 				["스레드", esc(job.thread ?? "-")],
 				["로그", job.log === undefined ? "-" : `<code>${esc(job.log)}</code>`],
@@ -538,9 +538,9 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 				["요청", latest.preview === null ? "-" : esc(latest.preview)],
 				["시작", at(latest.createdAt)],
 				["경과", dur(latest.ageMs)],
-				["마지막 이벤트 뒤", dur(latest.silentMs)],
+				["마지막 이벤트 경과", dur(latest.silentMs)],
 				["스레드", esc(thread.threadRef ?? "-")],
-				["입수 번호", esc(latest.inboundId)],
+				["수신 ID", esc(latest.inboundId)],
 				["턴", esc(`${thread.turnCount}${thread.openCount > 0 ? ` · ${openTurnsText(thread)}` : ""}`)],
 				["대화", `<code>${esc(thread.originKey)}</code>`],
 			])}${cmd}${chain === undefined ? "" : renderFlowChain(chain, "", true)}<h3 class="h2">최근 턴</h3><ol class="turn-recent" aria-label="최근 턴 (누르면 트레이스)">${recent}</ol>`;
@@ -594,7 +594,7 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 				...(lane.install ? ([["봇", esc(lane.install)]] as [string, string][]) : []),
 				["이름", esc(lane.name)],
 				["상태", esc(lane.status)],
-				...(lane.landState ? ([["착지 상태", esc(lane.landState)]] as [string, string][]) : []),
+				...(lane.landState ? ([["머지 상태", esc(lane.landState)]] as [string, string][]) : []),
 				["cwd", `<code>${esc(lane.cwd)}</code>`],
 				["갱신", at(lane.updatedAt)],
 			];
@@ -655,7 +655,7 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 						: `<p class="lead">${
 								item.originKey?.startsWith("discord/") ? "디스코드" : "채팅"
 							}의 승인 메시지에서 승인하거나 거절해요.</p>`
-			}<details class="detail-internal"><summary>내부 정보</summary><dl class="facts"><dt>승인 ID</dt><dd><code>${esc(
+			}${"status" in item ? "" : `<section class="appr-act" data-approval-act aria-label="바로 응답"><div class="appr-act-btns" data-approval-btns></div><form class="appr-act-form" data-approval-form hidden><textarea name="text" rows="2" aria-label="직접 답변 입력" placeholder="직접 답변을 입력하세요"></textarea><div class="appr-act-bar"><button type="submit" class="button">답변 보내기</button></div></form><p class="note-sub" data-approval-note role="status"></p></section>`}<details class="detail-internal"><summary>내부 정보</summary><dl class="facts"><dt>승인 ID</dt><dd><code>${esc(
 				item.approvalId,
 			)}</code></dd><dt>대화</dt><dd><code>${esc(item.originKey ?? "-")}</code></dd></dl></details>`;
 		}
@@ -667,13 +667,13 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 			const sends = [
 				monitor.destination,
 				...(monitor.copyTo === null ? [] : [`사본 ${monitor.copyTo}`]),
-				monitor.deliver === "verbatim" ? "원문 그대로" : "턴으로 답",
+				monitor.deliver === "verbatim" ? "원문 그대로" : "에이전트 응답",
 			];
 			// Snapshot facts now; the rest once the page has read `api/monitor/detail`.
 			return `${show(monitor.name, [
 				["일정", `${esc(monitor.schedule)}${monitor.cron === null ? "" : ` <code>${esc(monitor.cron)}</code>`}`],
 				["다음 실행", at(monitor.nextFireAt)],
-				["겹침 정책", monitor.overlap === "skip" ? "건너뜀" : "줄 세움"],
+				["겹침 정책", monitor.overlap === "skip" ? "건너뜀" : "순차 대기"],
 				["보내는 곳", esc(sends.join(" · "))],
 				["모델", esc(monitorModelDetail(monitor))],
 				[
@@ -682,7 +682,7 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 						[
 							...(monitor.running ? ["실행 중"] : []),
 							...(monitor.failStreak > 0 ? [`연속 실패 ${monitor.failStreak}회`] : []),
-							monitor.openIncidents > 0 ? `열린 사건 ${monitor.openIncidents}` : "열린 사건 없음",
+							monitor.openIncidents > 0 ? `열린 인시던트 ${monitor.openIncidents}` : "열린 인시던트 없음",
 						].join(" · "),
 					),
 				],
@@ -691,7 +691,7 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 					esc(
 						[
 							`전달 ${monitor.stats.delivered}`,
-							`조용히 끝남 ${monitor.stats.quiet}`,
+							`보고 없음 ${monitor.stats.quiet}`,
 							`실패 ${monitor.stats.failed}`,
 							...(monitor.stats.skipped > 0 ? [`건너뜀 ${monitor.stats.skipped}`] : []),
 							...(monitor.stats.medianMs === null ? [] : [`정기 실행 중앙값 ${monitorTook(monitor.stats.medianMs)}`]),
@@ -749,7 +749,7 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 				["마지막", at(alert.lastAt)],
 			];
 			if (text.gate !== undefined) {
-				rows.push(["게이트 detail", gate === undefined ? "-" : `<code>${esc(gate.detail)}</code>`]);
+				rows.push(["게이트 상세", gate === undefined ? "-" : `<code>${esc(gate.detail)}</code>`]);
 			}
 			return show(text.title, rows);
 		}
@@ -802,7 +802,7 @@ export function renderMonitorDetail(body: unknown): string {
 	)}</pre>${files}<h3 class="h2">최근 실행</h3>${
 		runs.length === 0
 			? '<p class="note">실행 기록이 아직 없어요.</p>'
-			: `<table class="mon-runs"><thead><tr><th scope="col">예정 시각</th><th scope="col">결과</th><th scope="col">끝날 때까지</th><th scope="col">비고</th></tr></thead><tbody>${runs.join(
+			: `<table class="mon-runs"><thead><tr><th scope="col">예정 시각</th><th scope="col">결과</th><th scope="col">소요 시간</th><th scope="col">비고</th></tr></thead><tbody>${runs.join(
 					"",
 				)}</tbody></table>`
 	}`;
@@ -843,7 +843,7 @@ export function renderDiffDetail(subject: string, body?: unknown): string {
 	);
 	return `${head}<p class="lead">파일 ${answer.files.length}개 · +${added} −${deleted} · ${esc(String(answer.base ?? "").slice(0, 12))} → ${esc(
 		String(answer.sha ?? "").slice(0, 12),
-	)}</p>${answer.truncated ? '<p class="note">너무 커서 일부가 잘렸어요 (잘림).</p>' : ""}${renderDiffNav(answer.files)}${files.join("")}`;
+	)}</p>${answer.truncated ? '<p class="note">변경 분량이 커서 일부를 생략했어요.</p>' : ""}${renderDiffNav(answer.files)}${files.join("")}`;
 }
 
 /**

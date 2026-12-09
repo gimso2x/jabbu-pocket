@@ -876,8 +876,8 @@ describe("dashboard turn context", () => {
 		]) {
 			expect(html).toContain(`>${label}<`);
 		}
-		expect(html).toContain("진행 중인 턴 2개가 끝나면 재시작합니다 (가장 오래된 턴 경과 1시간 0분)");
-		expect(html).toContain("그동안 들어온 요청은 재시작 뒤 처리됩니다.");
+		expect(html).toContain("진행 중인 턴 2개가 끝나면 재시작해요 (가장 오래된 턴 경과 1시간 0분)");
+		expect(html).toContain("그동안 들어온 요청은 재시작 후 처리돼요.");
 		const detail = renderItemDetail(draining, "turns", "4");
 		for (const fact of ["명령", "재시작 대기", "/new-jabbu", "/followup-jabbu 이어서 해 줘"])
 			expect(detail).toContain(fact);

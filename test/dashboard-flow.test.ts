@@ -251,7 +251,7 @@ describe("flows snapshot", () => {
 		expect(a.title).toBe("PR 1 고쳐 줘 [REDACTED] 둘째 줄");
 		expect(a.originKey).toBe(originOf("A"));
 		expect(a.place).toBe("Discord 채널 300000000000000001 스레드");
-		expect(a.tasks[2]?.stage).toEqual({ label: "오너 리뷰 차례", msg: "Outcome 도달 · 머지 대기", tone: "wait" });
+		expect(a.tasks[2]?.stage).toEqual({ label: "오너 리뷰 차례", msg: "완료 조건 충족 · 머지 대기", tone: "wait" });
 
 		const b = chain(flows, "B");
 		expect(b.here).toBe("T-B1");
@@ -295,7 +295,7 @@ describe("flows snapshot", () => {
 		expect(flows.map((item) => item.threadRef)).toEqual(["B", "A", "E", "D", "G"]);
 		const g = chain(flows, "G");
 		expect(g.here).toBeNull();
-		expect(g.now).toBe("모두 끝남 · 마지막 close 11-10 09:59");
+		expect(g.now).toBe("모두 완료 · 마지막 종료 11-10 09:59");
 	});
 });
 
@@ -331,7 +331,7 @@ describe("flow view", () => {
 		expect(page).not.toContain(TOKEN);
 		expect(JSON.stringify(snapshot)).not.toContain(TOKEN);
 		expect(html).not.toContain("https://example.test/pr/1");
-		expect(html).toContain("1/3 끝남");
+		expect(html).toContain("1/3 완료");
 		// The flow view is in the side nav, current on its own page.
 		expect(html).toContain('data-view="flow" aria-current="page"');
 		// The request box opens its conversation in the turns view; a TASK box opens its panel here.
@@ -347,7 +347,7 @@ describe("flow view", () => {
 
 		// The turns panel of thread A: its three TASKs, 1/3 끝남, 지금 여기 on the working one, no box selected.
 		const turn = chainOf(headOf(renderDashboardPage(snapshot, { view: "turns", item: originOf("A") })));
-		expect(turn).toContain("1/3 끝남");
+		expect(turn).toContain("1/3 완료");
 		for (const id of ["T-A1", "T-A2", "T-A3"]) expect(turn).toContain(`<b>${id}</b>`);
 		expect(turn.split('class="flow-here-chip"').length - 1).toBe(1);
 		expect(turn).toMatch(/class="flow-box t-run is-here" href="\?view=flow&amp;item=T-A2"/);
@@ -357,7 +357,7 @@ describe("flow view", () => {
 
 		// The TASK panel of the review TASK: the same chain with its own box selected.
 		const task = chainOf(headOf(renderDashboardPage(snapshot, { task: "T-A3" })));
-		expect(task).toContain("1/3 끝남");
+		expect(task).toContain("1/3 완료");
 		expect(task).toMatch(
 			/class="flow-box t-wait is-selected" href="\?view=flow&amp;item=T-A3"[^>]*aria-current="true"/,
 		);
@@ -785,7 +785,7 @@ describe("a TASK's step band", () => {
 	test("AC-2b: 12 steps fold the done run before the current step and the steps past the next two", () => {
 		expect(bandOf(renderTaskFacts(taskOf(12, 7, "S8 구현")))).toEqual([
 			"스펙:done",
-			"S1–S6 끝남:done",
+			"S1–S6 완료:done",
 			"S7:done",
 			"S8:now+here",
 			"S9",
@@ -793,7 +793,7 @@ describe("a TASK's step band", () => {
 			"+2 남음",
 			"판정 1/8",
 			"리뷰",
-			"착지",
+			"머지·반영",
 		]);
 		// With S2 current nothing before it folds.
 		const early = bandOf(renderTaskFacts(taskOf(12, 1, "S2")));
@@ -803,7 +803,16 @@ describe("a TASK's step band", () => {
 
 	test("AC-4: a working TASK's band marks only its current step and shows the AC count", () => {
 		const html = renderTaskFacts(taskOf(4, 2, "S3: 구현"));
-		expect(bandOf(html)).toEqual(["스펙:done", "S1:done", "S2:done", "S3:now+here", "S4", "판정 1/8", "리뷰", "착지"]);
+		expect(bandOf(html)).toEqual([
+			"스펙:done",
+			"S1:done",
+			"S2:done",
+			"S3:now+here",
+			"S4",
+			"판정 1/8",
+			"리뷰",
+			"머지·반영",
+		]);
 		const band = /<ol class="band"[\s\S]*?<\/ol>/.exec(html)?.[0] ?? "";
 		expect(band.split("지금 여기").length - 1).toBe(1);
 		// The band comes before the AC and step lists.
@@ -841,7 +850,7 @@ describe("a TASK's step band", () => {
 		expect(bandOf(renderTaskFacts(taskOf(3, 3, "S3", { status: "review" }))).slice(-3)).toEqual([
 			"판정 1/8:done",
 			"리뷰:now+here",
-			"착지",
+			"머지·반영",
 		]);
 		expect(renderTaskFacts(taskOf(3, 1, "S2", { status: "cancelled" }))).toContain('<ol class="band is-dim"');
 	});

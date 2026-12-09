@@ -14,7 +14,7 @@ export function isLaneOriginKey(key: string): boolean {
 export function laneLandBadge(landState: string | undefined): [string, string] | undefined {
 	if (landState === "pending") return ["머지 대기", "is-warning"];
 	if (landState === "pr-open") return ["PR 열림", "is-info"];
-	if (landState === "blocked") return ["착지 막힘", "is-warning"];
+	if (landState === "blocked") return ["머지 막힘", "is-warning"];
 	if (landState === "merged-not-pushed") return ["푸시 안 됨", "is-warning"];
 	return undefined;
 }
