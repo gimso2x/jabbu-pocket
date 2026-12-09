@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { cutCodePointSafe } from "../channel/text";
 import { readSweepHeartbeat } from "../daemon/heartbeat";
 import { holderAlive } from "../daemon/lock";
 import type { Gate, GateState, GatesOptions } from "../ops/gates";
@@ -131,7 +132,7 @@ export function readPeerHealth(
 		const dbPath = join(peer.home, "jabbu.db");
 		let turns24h: PeerHealthInfo["turns24h"];
 		let openAlerts = 0;
-		let error = peer.configError ? redact(peer.configError).slice(0, ERROR_CHARS) : undefined;
+		let error = peer.configError ? cutCodePointSafe(redact(peer.configError), ERROR_CHARS) : undefined;
 		if (existsSync(dbPath)) {
 			try {
 				const db = readDb(dbPath);
@@ -153,11 +154,13 @@ export function readPeerHealth(
 				}
 				openAlerts = safeCount(db, "SELECT COUNT(*) AS n FROM alert_incidents WHERE status = 'alerted'");
 			} catch (err) {
-				const msg = redact(err instanceof Error ? err.message : String(err))
-					.replace(/\s+/g, " ")
-					.trim()
-					.slice(0, ERROR_CHARS);
-				error = error === undefined ? msg : `${error}; ${msg}`.slice(0, ERROR_CHARS);
+				const msg = cutCodePointSafe(
+					redact(err instanceof Error ? err.message : String(err))
+						.replace(/\s+/g, " ")
+						.trim(),
+					ERROR_CHARS,
+				);
+				error = error === undefined ? msg : cutCodePointSafe(`${error}; ${msg}`, ERROR_CHARS);
 			}
 		} else {
 			error = error === undefined ? "jabbu.db가 없음" : error;
