@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
+import * as fc from "fast-check";
 import type { GatewayLifecycleEvent } from "../src/discord/app-check";
 import { preflightApplication } from "../src/discord/app-check";
 import { DiscordGateway, type DiscordGatewayOptions, type GatewayTimers } from "../src/discord/gateway";
@@ -17,6 +18,7 @@ import {
 	DiscordRateLimitedError,
 	type DiscordRole,
 } from "../src/discord/transport";
+import { assertAsyncProp } from "./helpers/prop";
 
 const WAIT_MS = 5_000;
 // Not a real token: assembled at runtime so no token-shaped literal sits in the repo.
@@ -1710,6 +1712,109 @@ describe("DiscordSocketTransport", () => {
 		// One 60 s wait spends the whole budget; the retry still hits the parked bucket and the budget is gone.
 		expect(hits).toBe(2);
 		expect(waits).toEqual([60_000]);
+	});
+
+	test("r70 F3: a stop during preflight leaves no live gateway, and a later start works", async () => {
+		const h = startHarness();
+		harness = h;
+		let releasePreflight!: () => void;
+		let notePreflightHit!: () => void;
+		const preflightGate = new Promise<void>((resolve) => {
+			releasePreflight = resolve;
+		});
+		// The REST hit itself resolves this: `h.until` only wakes on gateway events, never on a REST hit.
+		const preflightHit = new Promise<void>((resolve) => {
+			notePreflightHit = resolve;
+		});
+		const api = Bun.serve({
+			port: 0,
+			async fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me")) {
+					notePreflightHit();
+					await preflightGate;
+					return Response.json({ id: "app-id", flags: (1 << 18) | (1 << 19) });
+				}
+				return Response.json({ id: BOT });
+			},
+		});
+		try {
+			transport = new DiscordSocketTransport({ botToken: TOKEN }, { baseUrl: `http://localhost:${api.port}/api/v10` });
+			const starting = transport.start({ message: async () => {}, interaction: async () => {} });
+			await preflightHit;
+			await transport.stop();
+			releasePreflight();
+			let refused: unknown;
+			try {
+				await starting;
+			} catch (err) {
+				refused = err;
+			}
+			expect(refused).toBeInstanceOf(Error);
+			expect((refused as Error).message).toBe("discord transport stopped before start");
+			expect(h.conns).toHaveLength(0);
+			expect(transport.connectionState().state).toBe("down");
+			// The stopped start left no stale gateway behind: a fresh start connects.
+			const started = await transport.start({ message: async () => {}, interaction: async () => {} });
+			expect(started).toEqual({ botUserId: BOT, applicationId: APP });
+			expect(h.conns).toHaveLength(1);
+			expect(transport.connectionState().state).toBe("up");
+		} finally {
+			void api.stop(true);
+		}
+	});
+
+	test("r70 F3 (property): a stop during any preflight retry wait leaves no live gateway", async () => {
+		await assertAsyncProp(
+			fc.asyncProperty(fc.integer({ min: 1, max: 2 }), async (stopAtAttempt) => {
+				const h = startHarness();
+				let appHits = 0;
+				const waits: number[] = [];
+				const api = Bun.serve({
+					port: 0,
+					fetch(req) {
+						const url = new URL(req.url);
+						if (url.pathname.endsWith("/gateway/bot"))
+							return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+						if (url.pathname.endsWith("/oauth2/applications/@me")) {
+							appHits += 1;
+							if (appHits <= 2) return Response.json({ message: "Internal Server Error" }, { status: 500 });
+							return Response.json({ id: "app-id", flags: (1 << 18) | (1 << 19) });
+						}
+						return Response.json({ id: BOT });
+					},
+				});
+				let stoppedTransport: DiscordSocketTransport | undefined;
+				try {
+					stoppedTransport = new DiscordSocketTransport(
+						{ botToken: TOKEN },
+						{
+							baseUrl: `http://localhost:${api.port}/api/v10`,
+							sleepMs: async (ms) => {
+								waits.push(ms);
+								if (waits.length === stopAtAttempt) await stoppedTransport?.stop();
+							},
+						},
+					);
+					let refused: unknown;
+					try {
+						await stoppedTransport.start({ message: async () => {}, interaction: async () => {} });
+					} catch (err) {
+						refused = err;
+					}
+					expect(refused).toBeInstanceOf(Error);
+					expect((refused as Error).message).toBe("discord transport stopped before start");
+					expect(h.conns).toHaveLength(0);
+					expect(stoppedTransport.connectionState().state).toBe("down");
+				} finally {
+					await stoppedTransport?.stop();
+					h.stop();
+					void api.stop(true);
+				}
+			}),
+			10,
+		);
 	});
 
 	test("applies the configured display name once at start; a refused patch is logged, not fatal", async () => {
