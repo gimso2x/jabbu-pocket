@@ -102,9 +102,10 @@ describe("timers on a daemon", () => {
 	}
 
 	/** Stops the daemon and starts a new one on the same home with a fresh adapter (an empty channel cache). */
-	async function restart(): Promise<void> {
+	async function restart(prepare?: (next: HookTransport) => void): Promise<void> {
 		await daemon.stop();
 		transport = newTransport();
+		prepare?.(transport);
 		daemon = await boot(transport);
 	}
 
@@ -754,8 +755,7 @@ describe("timers on a daemon", () => {
 			await inject("알림 전에 온 글");
 			await transport.waitForCall((call) => call.method === "createMessage" && call.channelId === THREAD);
 			expect(daemon.store.hasInboundThread(THREAD_REF)).toBe(true);
-			await restart();
-			transport.unreachable.add(THREAD);
+			await restart((next) => next.unreachable.add(THREAD));
 			clock.t += 12 * MIN;
 			await daemon.sweep();
 			expect(openTimers()).toEqual([]);
