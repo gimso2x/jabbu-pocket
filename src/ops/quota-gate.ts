@@ -39,7 +39,7 @@ export interface QuotaGateSnapshot {
 	held: ProviderHold[];
 }
 
-export type QuotaRefusalCheck = (model: string | undefined) => string | undefined;
+export type QuotaRefusalCheck = (model: string | undefined, originKey?: string) => string | undefined;
 
 const clampPct = (value: number): number => Math.max(0, Math.min(100, value));
 
