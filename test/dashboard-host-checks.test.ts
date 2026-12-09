@@ -24,6 +24,7 @@ import {
 import { snapshotReader } from "../src/dashboard/snapshot-assembly";
 import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/dispatch/omp";
 import type { Gate } from "../src/ops/gates";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 /** 2026-11-13 17:00 KST. */
 const NOW = Date.parse("2026-11-13T08:00:00Z");
@@ -130,23 +131,12 @@ const withOps = (url?: string): DashboardConfig => ({
 });
 
 function deps(overrides: Partial<SnapshotDeps> = {}): SnapshotDeps {
-	return {
+	return stubSnapshotDeps({
 		homeDir: home,
-		repoDir: "/srv/jabbu",
-		timezone: "Asia/Seoul",
-		config: undefined,
 		now: () => NOW,
-		callDaemon: async () => {
-			throw new Error("no daemon");
-		},
 		run: fakeRun(json(threeHosts())).run,
-		ompVersion: async () => "omp-stub 0.0.0",
-		hostOps: () => {
-			throw new Error("no hosts");
-		},
-		collectGates: () => [],
 		...overrides,
-	};
+	});
 }
 
 const system = (snapshot: DashboardSnapshot): string =>

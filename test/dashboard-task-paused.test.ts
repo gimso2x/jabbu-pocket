@@ -6,6 +6,7 @@ import { renderTaskDetail } from "../src/dashboard/detail";
 import { SCRIPT } from "../src/dashboard/html";
 import { buildSnapshot, type SnapshotDeps, type TaskInfo } from "../src/dashboard/snapshot";
 import { openStore } from "../src/store/db";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 const NOW = Date.parse("2026-11-26T00:00:00Z");
 const TASK_ID = "T-20261126-01";
@@ -73,22 +74,10 @@ describe("snapshot pausedAt follows the ledger's pause and unpause marks", () =>
 			acceptance: [],
 			runtime: "headless",
 		});
-		const deps: SnapshotDeps = {
+		const deps: SnapshotDeps = stubSnapshotDeps({
 			homeDir: home,
-			repoDir: "/srv/jabbu",
-			timezone: "Asia/Seoul",
-			config: undefined,
 			now: () => now,
-			callDaemon: async () => {
-				throw new Error("no daemon");
-			},
-			run: async () => ({ code: 1, stdout: "", timedOut: false }),
-			ompVersion: async () => "omp-stub 0.0.0",
-			hostOps: () => {
-				throw new Error("no hosts");
-			},
-			collectGates: () => [],
-		};
+		});
 		const read = async () => {
 			const snapshot = await buildSnapshot(deps);
 			if (!snapshot.tasks.ok) throw new Error("tasks section missing");

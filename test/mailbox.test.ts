@@ -76,6 +76,7 @@ import { openStore, type Store } from "../src/store/db";
 import { localDay } from "../src/time";
 import type { GitRunner } from "../src/turn/turn-heads";
 import { registryOf } from "./helpers/channels";
+import { ListeningDriver } from "./helpers/listening-driver";
 
 class FakeClock {
 	t = 1_000_000;
@@ -2978,23 +2979,7 @@ describe("mailbox: session resume check", () => {
 });
 
 /** Can deliver an event at a moment the test picks, e.g. from inside a final listener. */
-class LoopDriver extends FakeOmpDriver {
-	readonly #listeners = new Set<(event: OmpEvent) => void>();
-
-	override onEvent(listener: (event: OmpEvent) => void): () => void {
-		this.#listeners.add(listener);
-		const off = super.onEvent(listener);
-		return () => {
-			this.#listeners.delete(listener);
-			off();
-		};
-	}
-
-	/** Test control: the child reports `event` now. */
-	emitEvent(event: OmpEvent): void {
-		for (const listener of this.#listeners) listener(event);
-	}
-}
+class LoopDriver extends ListeningDriver {}
 
 describe("mailbox: tool repeat loop (stuck-loop)", () => {
 	const LOOP_ORIGIN = "discord/dm/200000000000000011";

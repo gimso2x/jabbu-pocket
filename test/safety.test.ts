@@ -577,118 +577,56 @@ describe("ApprovalBroker", () => {
 		await result;
 	});
 
-	test("reversible-only rollback text is omitted so the card does not contradict its label", async () => {
-		const r1 = broker.request(CHANNEL, "공개 저장소 PR 생성", undefined, {
-			external: "공개 GitHub 저장소",
-			rollback: "git revert로 단일 squash 커밋 되돌리기 가능",
-		});
+	/** The created card's content for a `rollback` hint: reversible-only wording is dropped, a caveat keeps it. */
+	const ROLLBACK_LABEL = "되돌릴 수 없는 이유";
+	type RollbackDetail = { rollback: string; external?: string };
+	const rollbackCard = async (summary: string, detail: RollbackDetail): Promise<string> => {
+		const result = broker.request(CHANNEL, summary, undefined, detail);
 		await transport.shown.promise;
-		expect(createdContent()).not.toContain("되돌릴 수 없는 이유");
-		timers.fireAll();
-		await r1;
-	});
-
-	test("rollback text with an irreversibility caveat is preserved", async () => {
-		const r2 = broker.request(CHANNEL, "공개 PR 게시", undefined, {
-			external: "공개 GitHub 저장소",
-			rollback: "gh pr close로 닫아도 이미 본 사람은 되돌릴 수 없음",
-		});
-		await transport.shown.promise;
-		expect(createdContent()).toContain("• 되돌릴 수 없는 이유: gh pr close로 닫아도 이미 본 사람은 되돌릴 수 없음");
-		timers.fireAll();
-		await r2;
-	});
-
-	test("r62 F1: 복원·롤백·취소 가능 rollback text is omitted", async () => {
-		const result = broker.request(CHANNEL, "단일 커밋 되돌리기", undefined, {
-			rollback: "롤백 가능, 복원도 가능하고 실행 전에는 취소 가능",
-		});
-		await transport.shown.promise;
-		expect(createdContent()).not.toContain("되돌릴 수 없는 이유");
+		const content = createdContent();
 		timers.fireAll();
 		await result;
+		return content;
+	};
+	const PUBLIC = "공개 GitHub 저장소";
+
+	test.each<[string, string, RollbackDetail]>([
+		[
+			"reversible-only",
+			"공개 저장소 PR 생성",
+			{ external: PUBLIC, rollback: "git revert로 단일 squash 커밋 되돌리기 가능" },
+		],
+		[
+			"r62 F1 ko 복원·롤백·취소 가능",
+			"단일 커밋 되돌리기",
+			{ rollback: "롤백 가능, 복원도 가능하고 실행 전에는 취소 가능" },
+		],
+		["r62 F1 en reversible", "single commit revert", { rollback: "can be restored, could be reverted, undoable" }],
+		[
+			"r63 F3 ko 할 수 있",
+			"단일 커밋 복원",
+			{ rollback: "복원할 수 있음, 롤백할 수 있고 실행 전에는 취소할 수 있음, 원복할 수 있음" },
+		],
+		["r63 F3 en can-be-cancelled", "cancel the deploy", { rollback: "the deploy can be cancelled before it starts" }],
+	])("rollback text is omitted so the card does not contradict its label: %s", async (_name, summary, detail) => {
+		expect(await rollbackCard(summary, detail)).not.toContain(ROLLBACK_LABEL);
 	});
 
-	test("r62 F1: English reversible phrasings are omitted", async () => {
-		const result = broker.request(CHANNEL, "single commit revert", undefined, {
-			rollback: "can be restored, could be reverted, undoable",
-		});
-		await transport.shown.promise;
-		expect(createdContent()).not.toContain("되돌릴 수 없는 이유");
-		timers.fireAll();
-		await result;
+	test.each<[string, string, RollbackDetail]>([
+		["caveat", "공개 PR 게시", { external: PUBLIC, rollback: "gh pr close로 닫아도 이미 본 사람은 되돌릴 수 없음" }],
+		["r62 F2 ko partial loss", "부분 복구", { rollback: "복구 가능하나 일부 데이터는 손실됨" }],
+		[
+			"r62 F2 ko remaining trace",
+			"기록 남는 되돌리기",
+			{ rollback: "되돌리기 가능하지만 로그·감사 기록은 남음, 복구 가능성은 낮음" },
+		],
+		["r62 F2 en partial loss", "partial revert", { rollback: "can be reversed, but some data will be lost" }],
+		["r63 F3 ko 남습니다", "기록 남는 복구", { rollback: "복구 가능하지만 기록이 남습니다" }],
+		["r63 F3 ko 낮습니다", "낮은 복구 가능성", { rollback: "되돌리기 가능하지만 복구 가능성은 낮습니다" }],
+	])("rollback text with a caveat is preserved: %s", async (_name, summary, detail) => {
+		expect(await rollbackCard(summary, detail)).toContain(`• ${ROLLBACK_LABEL}: ${detail.rollback}`);
 	});
 
-	test("r62 F2: rollback text with a partial-loss caveat is preserved", async () => {
-		const result = broker.request(CHANNEL, "부분 복구", undefined, {
-			rollback: "복구 가능하나 일부 데이터는 손실됨",
-		});
-		await transport.shown.promise;
-		expect(createdContent()).toContain("• 되돌릴 수 없는 이유: 복구 가능하나 일부 데이터는 손실됨");
-		timers.fireAll();
-		await result;
-	});
-
-	test("r62 F2: rollback text with a remaining-trace caveat is preserved", async () => {
-		const result = broker.request(CHANNEL, "기록 남는 되돌리기", undefined, {
-			rollback: "되돌리기 가능하지만 로그·감사 기록은 남음, 복구 가능성은 낮음",
-		});
-		await transport.shown.promise;
-		expect(createdContent()).toContain(
-			"• 되돌릴 수 없는 이유: 되돌리기 가능하지만 로그·감사 기록은 남음, 복구 가능성은 낮음",
-		);
-		timers.fireAll();
-		await result;
-	});
-
-	test("r62 F2: English partial-loss rollback text is preserved", async () => {
-		const result = broker.request(CHANNEL, "partial revert", undefined, {
-			rollback: "can be reversed, but some data will be lost",
-		});
-		await transport.shown.promise;
-		expect(createdContent()).toContain("• 되돌릴 수 없는 이유: can be reversed, but some data will be lost");
-		timers.fireAll();
-		await result;
-	});
-	test("r63 F3: 복원·롤백·취소·원복 할 수 있 rollback text is omitted", async () => {
-		const result = broker.request(CHANNEL, "단일 커밋 복원", undefined, {
-			rollback: "복원할 수 있음, 롤백할 수 있고 실행 전에는 취소할 수 있음, 원복할 수 있음",
-		});
-		await transport.shown.promise;
-		expect(createdContent()).not.toContain("되돌릴 수 없는 이유");
-		timers.fireAll();
-		await result;
-	});
-
-	test("r63 F3: English can-be-cancelled rollback text is omitted", async () => {
-		const result = broker.request(CHANNEL, "cancel the deploy", undefined, {
-			rollback: "the deploy can be cancelled before it starts",
-		});
-		await transport.shown.promise;
-		expect(createdContent()).not.toContain("되돌릴 수 없는 이유");
-		timers.fireAll();
-		await result;
-	});
-
-	test("r63 F3: rollback text with a 남습니다 caveat is preserved", async () => {
-		const result = broker.request(CHANNEL, "기록 남는 복구", undefined, {
-			rollback: "복구 가능하지만 기록이 남습니다",
-		});
-		await transport.shown.promise;
-		expect(createdContent()).toContain("• 되돌릴 수 없는 이유: 복구 가능하지만 기록이 남습니다");
-		timers.fireAll();
-		await result;
-	});
-
-	test("r63 F3: rollback text with a 낮습니다 caveat is preserved", async () => {
-		const result = broker.request(CHANNEL, "낮은 복구 가능성", undefined, {
-			rollback: "되돌리기 가능하지만 복구 가능성은 낮습니다",
-		});
-		await transport.shown.promise;
-		expect(createdContent()).toContain("• 되돌릴 수 없는 이유: 되돌리기 가능하지만 복구 가능성은 낮습니다");
-		timers.fireAll();
-		await result;
-	});
 	test("a gh publish command without `external` still gets the 🌐 title and a leading exposure section", async () => {
 		const result = broker.request(CHANNEL, "업스트림에 버그 이슈 등록", undefined, {
 			action: "gh issue create --repo can1357/oh-my-pi --title 'x' --body-file /tmp/b.md",

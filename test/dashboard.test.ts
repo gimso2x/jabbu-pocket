@@ -25,6 +25,7 @@ import type { TaskHostOps } from "../src/tasks/host";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { FakeClock } from "./helpers/fake-clock";
 import { writeStampAt } from "./helpers/gates-ledger";
+import { emptyStatus } from "./helpers/status-report";
 import { within } from "./helpers/within";
 
 const NOW = Date.parse("2026-11-04T00:00:00Z");
@@ -238,10 +239,8 @@ function fakeRunner(options: { remoteFails?: boolean } = {}): FakeRunner {
 	};
 }
 
-const STATUS: StatusReport = {
+const STATUS: StatusReport = emptyStatus({
 	ompVersion: "omp 9.9.9",
-	timezone: "Asia/Seoul",
-	daemonRunning: true,
 	origins: [
 		{ originKey: "discord/dm/200000000000000001", epoch: 1, ompPid: 42, busy: true },
 		{ originKey: "discord/ch/300000000000000001", epoch: 1, ompPid: null, busy: false },
@@ -249,8 +248,7 @@ const STATUS: StatusReport = {
 	ledger: { pending: 0, inflight: 1, confirmed: 5, ambiguous: 0, expired: 0 },
 	inbound: { pending: 1, dispatched: 1, answered: 1, failed_notified: 0, discarded: 0, uncertain: 0 },
 	monitors: { count: 1, next: null },
-	openGates: [],
-};
+});
 
 function deps(overrides: Partial<SnapshotDeps> = {}): SnapshotDeps & { ipcCalls: number } {
 	const result = {

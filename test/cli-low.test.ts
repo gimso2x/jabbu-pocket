@@ -15,6 +15,7 @@ const MAIN = join(import.meta.dir, "..", "src", "main.ts");
 
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runCliCapture, runMain } from "./helpers/daemon-process";
+import { emptyStatus } from "./helpers/status-report";
 
 let home: TestHome;
 beforeEach(() => {
@@ -217,17 +218,9 @@ describe("CLI commands without a daemon", () => {
 	test("status warns when the daemon version differs from this checkout", async () => {
 		const server = startIpcServer(join(home.dir, "jabbu.sock"), async () => ({
 			ok: true,
-			status: {
-				ompVersion: "omp/0.0.0-stub",
+			status: emptyStatus({
 				version: "0.0.0-old",
-				timezone: "Asia/Seoul",
-				daemonRunning: true,
-				origins: [],
-				ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-				inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-				monitors: { count: 0, next: null },
-				openGates: [],
-			},
+			}),
 		}));
 		try {
 			const run = await runCliCapture(home.dir, ["status", "--json"]);
@@ -302,18 +295,10 @@ describe("CLI commands without a daemon", () => {
 	test("status warns when the daemon head differs from this checkout (r34 F4)", async () => {
 		const server = startIpcServer(join(home.dir, "jabbu.sock"), async () => ({
 			ok: true,
-			status: {
-				ompVersion: "omp/0.0.0-stub",
+			status: emptyStatus({
 				version: "0.2.0",
 				head: "0000000000000000000000000000000000000000",
-				timezone: "Asia/Seoul",
-				daemonRunning: true,
-				origins: [],
-				ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-				inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-				monitors: { count: 0, next: null },
-				openGates: [],
-			},
+			}),
 		}));
 		try {
 			const run = await runCliCapture(home.dir, ["status", "--json"]);
@@ -331,18 +316,10 @@ describe("CLI commands without a daemon", () => {
 			.trim();
 		const server = startIpcServer(join(home.dir, "jabbu.sock"), async () => ({
 			ok: true,
-			status: {
-				ompVersion: "omp/0.0.0-stub",
+			status: emptyStatus({
 				version: packageVersion(),
 				head,
-				timezone: "Asia/Seoul",
-				daemonRunning: true,
-				origins: [],
-				ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-				inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-				monitors: { count: 0, next: null },
-				openGates: [],
-			},
+			}),
 		}));
 		try {
 			const run = await runCliCapture(home.dir, ["status", "--json"]);
@@ -356,18 +333,10 @@ describe("CLI commands without a daemon", () => {
 	test("status falls back to the version warning when the daemon head is unknown (r34 F4)", async () => {
 		const server = startIpcServer(join(home.dir, "jabbu.sock"), async () => ({
 			ok: true,
-			status: {
-				ompVersion: "omp/0.0.0-stub",
+			status: emptyStatus({
 				version: "0.0.0-old",
 				head: "unknown",
-				timezone: "Asia/Seoul",
-				daemonRunning: true,
-				origins: [],
-				ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-				inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-				monitors: { count: 0, next: null },
-				openGates: [],
-			},
+			}),
 		}));
 		try {
 			const run = await runCliCapture(home.dir, ["status", "--json"]);
