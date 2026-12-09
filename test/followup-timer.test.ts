@@ -111,17 +111,16 @@ describe("timers on a daemon", () => {
 	/** A daemon with no channel bound, so `recordReportNotice` fails with `{ok:false}` (`discord is not configured`). */
 	async function bootBare(): Promise<Daemon> {
 		const sessions = new FakeSessionStore();
-		const started = new Daemon({
-			...daemonTestOptions(),
-			config: config(),
-			channels: [],
-			clock,
-			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			sweepMs: 3_600_000,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		const started = new Daemon(
+			testDaemonOptions({
+				config: config(),
+				channels: [],
+				clock,
+				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+				sweepMs: 3_600_000,
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			}),
+		);
 		await started.start();
 		return started;
 	}
