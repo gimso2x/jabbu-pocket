@@ -69,9 +69,8 @@ export function gateCardHooks(
 				open?.state === "pr-open"
 			) {
 				const done = buildAutoLandCard(row, judgement, open, link, end.gate);
-				if (card === undefined || !(await editThreadCard(channels, log, card, { ...done, buttons: [] }))) {
+				if (card === undefined || !(await editThreadCard(channels, log, card, { ...done, buttons: [] })))
 					await env.post(done);
-				}
 				return;
 			}
 			if (open?.state === "rework") {

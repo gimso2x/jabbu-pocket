@@ -1355,4 +1355,47 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 		expect(resolveRemoteRepo(subDir, "oci2", entry)).toBeUndefined();
 		expect(resolveRemoteRepo(lookAlike, "oci2", entry)).toBeUndefined();
 	});
+
+	test("core.worktree: case-insensitive key, quoted values with escapes, and trailing comments (r69 F3)", () => {
+		const root = makeTempRoot();
+		const main = join(root, "main");
+		const spaced = join(root, "with space");
+		const quoted = join(root, 'a"b');
+		const backslash = join(join(root, "main.git"), "C:\\repo");
+		const mainGit = join(root, "main.git");
+		const wtGit = join(root, "wt-git");
+		const wt = join(root, "wt");
+		mkdirSync(mainGit, { recursive: true });
+		mkdirSync(wtGit, { recursive: true });
+		mkdirSync(wt, { recursive: true });
+		writeFileSync(join(wtGit, "commondir"), "../main.git\n");
+		writeFileSync(join(wt, ".git"), `gitdir: ${wtGit}\n`);
+		const entry = {
+			repos: {
+				[main]: "/remote/main",
+				[spaced]: "/remote/spaced",
+				[quoted]: "/remote/quoted",
+				[backslash]: "/remote/backslash",
+			},
+		};
+		/** A git-config quoting of a path: backslashes and quotes escaped, the value wrapped in quotes. */
+		const quote = (path: string): string => `"${path.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+		const resolve = (config: string): string | undefined => {
+			writeFileSync(join(mainGit, "config"), config);
+			return resolveRemoteRepo(wt, "oci2", entry);
+		};
+
+		// The key is case-insensitive (git config keys are); a relative value resolves against the git dir.
+		expect(resolve(`[core]\n\tWorktree = ${main}\n`)).toBe("/remote/main");
+		expect(resolve("[core]\n\tworktree = ../main\n")).toBe("/remote/main");
+		// A quoted value keeps its space; an escaped quote inside it unescapes; a trailing comment is ignored.
+		expect(resolve(`[core]\n\tworktree = ${quote(spaced)}\n`)).toBe("/remote/spaced");
+		expect(resolve(`[core]\n\tworktree = ${quote(quoted)} # the checkout\n`)).toBe("/remote/quoted");
+		// An unquoted value still ends at the comment (the old behaviour).
+		expect(resolve(`[core]\n\tworktree = ${main} ; a comment\n`)).toBe("/remote/main");
+		// A doubled backslash inside quotes is one backslash (a Windows-style path).
+		expect(resolve(`[core]\n\tworktree = ${quote("C:\\repo")}\n`)).toBe("/remote/backslash");
+		// Outside [core] the key means nothing.
+		expect(resolve(`[other]\n\tworktree = ${main}\n`)).toBeUndefined();
+	});
 });

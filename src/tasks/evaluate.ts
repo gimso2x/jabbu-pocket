@@ -150,9 +150,8 @@ async function queuedTaskChecks(
 	if (!head.clean) return { deferred: UNCOMMITTED };
 	const stored = cache.read(row.taskId);
 	const cached = stored?.head === head.sha ? stored.results : [];
-	if (requests.every((request) => cached.some((result) => result.signal === request.signal))) {
+	if (requests.every((request) => cached.some((result) => result.signal === request.signal)))
 		return runTaskChecks(row, ops, cache, requests, undefined, head);
-	}
 	const state = runner.request(row.taskId, head.sha);
 	if (state.state === "settled") return state.run;
 	if (state.state === "failed") throw new Error(state.error);
