@@ -156,7 +156,7 @@
 	"src/omp/fake-driver.ts": 438,
 	"src/omp/form.ts": 564,
 	"src/omp/rpc-client.ts": 597,
-	"src/omp/rpc-driver.ts": 454,
+	"src/omp/rpc-driver.ts": 452,
 	"src/omp/runtime-check.ts": 152,
 	"src/omp/session-dir.ts": 36,
 	"src/omp/session-heal.ts": 87,
