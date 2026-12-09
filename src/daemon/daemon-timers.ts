@@ -150,12 +150,15 @@ export function timerExpiryText(ctx: DaemonContext, row: FollowupRow): string {
 /**
  * A cron timer past its 24 h window skips just the missed occurrence instead of closing the series: its next
  * occurrence moves to the first fire after now (as `claimOccurrence` does for a fired one). One-shots keep the
- * close behaviour. The skipped row and its new due time, or `undefined` when it is not a cron timer past its time.
+ * close behaviour. `whileAdvanced` records the skip warning inside the move's transaction (the `expire()` pattern),
+ * so a warning that fails to record rolls the move back. The skipped row and its new due time, or `undefined`
+ * when it is not a cron timer past its time.
  */
 export function skipMissedCronTimer(
 	ctx: DaemonContext,
 	id: number,
 	now: number,
+	whileAdvanced: (row: TimerRow, nextAt: number) => void,
 ): { row: TimerRow; nextAt: number } | undefined {
 	const store = ctx.store;
 	if (store === undefined) return undefined;
@@ -164,7 +167,7 @@ export function skipMissedCronTimer(
 	const zone = row.zone ?? ctx.options.config.timezone;
 	const nextAt = nextFire(parseCron(row.cron), zone, now);
 	if (nextAt === undefined) return undefined;
-	const moved = store.followups.timers.advancePastExpiry(id, nextAt, nextAt + EXPIRY_WINDOW_MS, now);
+	const moved = store.followups.timers.advancePastExpiry(id, nextAt, nextAt + EXPIRY_WINDOW_MS, now, whileAdvanced);
 	return moved === undefined ? undefined : { row, nextAt };
 }
 
