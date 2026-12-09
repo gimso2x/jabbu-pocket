@@ -367,7 +367,11 @@ export async function probeLandedOutside(
 	remote?: { fetchBranch: () => Promise<string>; clean: () => Promise<boolean> },
 ): Promise<{ sha: string; pushed: boolean } | undefined> {
 	if (treeGone) {
-		if (remote !== undefined) await remote.fetchBranch();
+		// Best-effort: the branch is gone, so the fetch usually fails — but the claim's objects are usually
+		// already local from an earlier probe, and `claimInBase` needs no branch. A failed fetch must not abort
+		// the probe (r57 F1 on the local path): when the objects are absent `claimInBase` returns `undefined`
+		// on its own, and the caller then closes the lane as tree-gone when nothing stands.
+		if (remote !== undefined) await remote.fetchBranch().catch(() => undefined);
 		return claimInBase(git, { repo: input.repo, baseBranch: input.baseBranch, claim: input.claim });
 	}
 	if (remote === undefined) return landedOutside(git, input);

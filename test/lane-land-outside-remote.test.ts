@@ -54,6 +54,32 @@ describe("probeLandedOutside for a remote lane", () => {
 		expect(found).toEqual({ sha: claim, pushed: false });
 	});
 
+	test("a failed fetch with the tree gone still detects the merged branch (claimInBase needs no branch)", async () => {
+		const { repo, base, claim } = setup();
+		git(repo, "checkout", "-q", "main");
+		git(repo, "merge", "-q", "--no-ff", "lane/x", "-m", "merge lane");
+		const failingFetch = {
+			fetchBranch: async (): Promise<string> => {
+				throw new Error("원격 브랜치 fetch 실패");
+			},
+			clean: async () => true,
+		};
+		const found = await probeLandedOutside(gitRunner, inputOf(repo, base, claim), true, failingFetch);
+		expect(found).toEqual({ sha: claim, pushed: false });
+	});
+
+	test("a failed fetch with the tree gone and an unlanded claim returns undefined instead of throwing", async () => {
+		const { repo, base, claim } = setup();
+		const failingFetch = {
+			fetchBranch: async (): Promise<string> => {
+				throw new Error("원격 브랜치 fetch 실패");
+			},
+			clean: async () => true,
+		};
+		const found = await probeLandedOutside(gitRunner, inputOf(repo, base, claim), true, failingFetch);
+		expect(found).toBeUndefined();
+	});
+
 	test("a squash-merged tip is detected when the tree stands and the host worktree is clean", async () => {
 		const { repo, base, claim } = setup();
 		const tip = commitIn(repo, "more.txt");
