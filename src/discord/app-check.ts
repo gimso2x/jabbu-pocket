@@ -1,7 +1,8 @@
 // Preflight of the bot's application record before a gateway session starts: the intent flags decide whether
 // Discord accepts the connection at all, the interactions endpoint decides where button clicks would go.
 
-import { DiscordCallError, DiscordGatewayFatalError, type DiscordHandlers, DiscordRateLimitedError } from "./transport";
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
+import { DiscordGatewayFatalError, type DiscordHandlers } from "./transport";
 
 /** The application fields the preflight reads; both may be absent (a stub answer still counts as an answer). */
 export interface ApplicationInfo {

@@ -1,9 +1,9 @@
 import { resolve } from "node:path";
 import type { JabbuConfig } from "../config";
 import { runDoctor } from "../daemon/doctor";
-import type { RunProcessResult } from "../dispatch/omp";
-import { dispatchEnv, herdrSshArgv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
+import { dispatchEnv, herdrSshArgv, realProcessRunner } from "../dispatch/omp";
 import { escapeControl } from "../escape-control";
+import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { sshOmpCheckHost } from "../tasks/ssh-omp-runtime";
 import { loadConfigIfPresent } from "./home-config";
 import { stripExtensionPath } from "./linear-text";

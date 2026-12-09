@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { statSync } from "node:fs";
-import type { LaneHistoryEntry, LaneMeta, LaneStatus } from "../lanes/status";
+import type { LaneMeta } from "../store/lane-meta";
+import type { LaneHistoryEntry, LaneStatus } from "../store/lane-rows";
 import { readTierConfidence } from "../tasks/docs";
 import { maskText } from "./trace-transcript";
 

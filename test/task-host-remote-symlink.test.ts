@@ -11,7 +11,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ProcessRunner, type RunProcessResult, remoteShellQuote } from "../src/dispatch/omp";
+import { remoteShellQuote } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { createTaskHostOps } from "../src/tasks/host";
 import {
 	parseRemoteRead,

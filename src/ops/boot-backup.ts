@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
 import type { JabbuConfig } from "../config";
-import type { BackupOptions, BackupResult } from "../ops/backup";
+import type { BackupOptions, BackupResult } from "./backup";
 
 /** What the boot-backup worker posts back: the backup result, or its failure as a string. */
 export type BootBackupWorkerMessage = { ok: true; result: BackupResult } | { ok: false; error: string };

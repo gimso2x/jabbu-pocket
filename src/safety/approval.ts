@@ -5,13 +5,13 @@ import { type ChatPlatform, parseChatOrigin, platformOfConversationId } from "..
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import type { CardAnswerStore } from "../store/card-answers";
-import { ownerTurnInfo, type WebOwnerTurnInfo } from "../web/notify";
 import { type AnswerLedgerContext, answerSeen, recordAnswer } from "./answer-ledger";
 import { cutCard } from "./approval-cut";
 import { cardRefs, ExpiryRetryQueue, editCardRef } from "./approval-expire";
 import { deadlineNote, mirrorNote } from "./approval-notes";
 import type { ChoiceCard, ChoiceCardHandle, ChoicePending, ChoiceResult, ChoiceSource } from "./choice-types";
 import { OwnerClicks } from "./owner-clicks";
+import { ownerTurnInfo, type WebOwnerTurnInfo } from "./owner-turn-info";
 
 export type ApprovalDecision = "approve" | "deny";
 export type ApprovalOutcome = "approved" | "denied" | "timeout";

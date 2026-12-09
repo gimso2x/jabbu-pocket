@@ -2,9 +2,7 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
 import { callDaemon } from "../src/daemon/ipc";
-import type { StatusReport } from "../src/daemon/status";
 import { renderItemDetail } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
@@ -18,8 +16,10 @@ import {
 	taskDurationSamples,
 } from "../src/dashboard/snapshot";
 import { createSnapshotCache, SNAPSHOT_TTL_MS } from "../src/dashboard/snapshot-cache";
-import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
+import { SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
 import { OFFSITE_STAMP_FILE } from "../src/ops/offsite";
+import type { StatusReport } from "../src/ops/status";
 import { openStore } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
 import { makeHome, type TestHome } from "./helpers/bot-home";

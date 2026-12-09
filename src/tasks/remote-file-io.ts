@@ -1,10 +1,5 @@
-import {
-	DEFAULT_STDOUT_CAP,
-	isSshErrorText,
-	type ProcessRunner,
-	type RunProcessResult,
-	remoteShellQuote,
-} from "../dispatch/omp";
+import { DEFAULT_STDOUT_CAP, isSshErrorText, remoteShellQuote } from "../dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
 
 /**

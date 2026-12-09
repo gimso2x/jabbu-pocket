@@ -4,16 +4,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
 import type { CoreSink, DeliverySource } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { DiscordChannel } from "../src/discord/channel";
-import {
-	type CreateMessageArgs,
-	DiscordCallError,
-	type DiscordMessageEvent,
-	DiscordRateLimitedError,
-	deliveryNonce,
-} from "../src/discord/transport";
+import { type CreateMessageArgs, type DiscordMessageEvent, deliveryNonce } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import { INTERIM_INFIX, openStore, type Store } from "../src/store/db";

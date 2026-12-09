@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { collectAwayRooms, isAway, renderAwayDigest } from "../src/brief/away";
 import type { BriefReport } from "../src/brief/types";
+import { snowflakeAt } from "../src/channel/discord-ids";
 import { awayOf, parseAwayAfter } from "../src/config-away";
 import { ConfigError } from "../src/config-validate";
-import { snowflakeAt } from "../src/discord/backfill";
 import type { DiscordMessageEvent } from "../src/discord/transport";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 

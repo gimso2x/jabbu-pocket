@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { continuePrompt } from "../src/daemon/recovery";
+import { continuePrompt } from "../src/ops/recovery-restart-cut";
 
 const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const quoted = (approval: string): string =>

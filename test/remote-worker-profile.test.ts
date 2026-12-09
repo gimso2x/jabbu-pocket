@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, loadConfig } from "../src/config";
 import { clearDispatchPoolCache, readDispatchPool } from "../src/dashboard/pool-nodes";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { defaultHostHealthCache } from "../src/ops/host-health";
 import { sshOmpHostOptions } from "../src/tasks/ssh-omp-runtime";
 import { buildRunnerScript } from "../src/tasks/ssh-omp-scripts";

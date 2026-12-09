@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { remoteHostDispatch } from "../src/dispatch/remote-dispatch";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import {
 	buildHostHealthScript,
 	checkHostHealth,

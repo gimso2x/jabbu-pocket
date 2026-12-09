@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
+import { callDaemon } from "../src/daemon/ipc";
 import { SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { buildSnapshot, type DashboardConfig, type SnapshotDeps } from "../src/dashboard/snapshot";
@@ -18,7 +19,7 @@ import {
 	USAGE_LIMITS_TTL_MS,
 	type UsageLimitsConfig,
 } from "../src/dashboard/usage-limits";
-import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 /** 2026-11-16 12:00 KST. */
@@ -294,7 +295,12 @@ describe("AC-1: source isolation and the 15-minute cache", () => {
 		expect(fake.calls).toHaveLength(3);
 		// The daemon's assembly leaves it off; the dashboard CLI's turns it on.
 		const assembled = (usageLimits?: boolean) =>
-			assembleSnapshotDeps({ homeDir: home, config: undefined, ...(usageLimits === undefined ? {} : { usageLimits }) });
+			assembleSnapshotDeps({
+				homeDir: home,
+				config: undefined,
+				callDaemon,
+				...(usageLimits === undefined ? {} : { usageLimits }),
+			});
 		expect(assembled().usageLimits).toBeUndefined();
 		expect(assembled(true).usageLimits).toBe(true);
 	});

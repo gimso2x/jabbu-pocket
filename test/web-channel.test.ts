@@ -6,7 +6,6 @@ import { join } from "node:path";
 import type { ChannelBinding } from "../src/channel/adapter";
 import { type JabbuConfig, WEB_OWNER_USER_ID } from "../src/config";
 import { chatOriginKey } from "../src/core/origin-key";
-import { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { startDashboardServer } from "../src/dashboard/server";
 import { DiscordBinding } from "../src/discord/binding";
@@ -23,7 +22,7 @@ import { WebChannel } from "../src/web/channel";
 import type { WebDashboardOptions } from "../src/web/routes";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 class ManualScheduler {
 	readonly #callbacks = new Map<number, { fn: () => void; ms: number }>();
@@ -204,13 +203,11 @@ function createTestEnv(
 	});
 	const drivers: FakeOmpDriver[] = [];
 	const sessions = new FakeSessionStore();
-	const daemon = new Daemon({
-		...daemonTestOptions(),
+	const daemon = testDaemon({
 		config,
 		channels: [...(options.extraChannels ?? []), new WebBinding()],
 		log,
 		clock,
-		ompVersion: "omp-test 0",
 		bootId: "boot-web-ch",
 		gateSweepMs: 0,
 		taskSweepMs: 0,

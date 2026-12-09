@@ -73,8 +73,14 @@ export class GjcRelayLink {
 		const frame = await reply;
 		if (frame.ok === true) return recordOf(frame.result) ?? {};
 		const error = recordOf(frame.error);
-		const code = typeof error?.code === "string" ? ` (${error.code})` : "";
-		throw new OmpDriverError("rpc_error", `gjc ${name} failed${code}: ${String(error?.message ?? "")}`);
+		const code = typeof error?.code === "string" ? error.code : undefined;
+		throw new OmpDriverError(
+			"rpc_error",
+			`gjc ${name} failed${code ? ` (${code})` : ""}: ${String(error?.message ?? "")}`,
+			{
+				rpcCode: code,
+			},
+		);
 	}
 
 	close(): void {

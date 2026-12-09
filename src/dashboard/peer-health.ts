@@ -2,9 +2,9 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { readSweepHeartbeat } from "../daemon/heartbeat";
-import { holderAlive } from "../daemon/lock";
+import { holderAlive } from "../lock";
 import type { Gate, GateState, GatesOptions } from "../ops/gates";
+import { readSweepHeartbeat } from "../ops/heartbeat";
 import { HeartbeatObserver, judgeSweepHeartbeat } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import {

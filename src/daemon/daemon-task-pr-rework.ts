@@ -1,4 +1,4 @@
-import type { LanePrLand } from "../lanes/pr-land-types";
+import type { LanePrLand } from "../lane-meta-deps";
 import { defaultGit, type GitRunner } from "../lanes/verify";
 import { hostOpsOf } from "../tasks/land-remote";
 import type { TaskRow } from "../tasks/ledger";

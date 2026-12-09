@@ -25,32 +25,33 @@ import { isProviderLimit, type ProviderLimitInfo, type StallEscalation, type Tur
 import { toolActivityText } from "../src/core/mailbox-helpers";
 import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
-import type { InboundRecord } from "../src/core/types";
 import {
 	FIRST_EVENT_STALL_MS,
+	type InboundRecord,
 	MONITOR_STALL_ABORT_MS,
 	STALL_MS,
 	STALL_NOTIFY_COUNT,
 	STALL_NOTIFY_MS,
 	STALL_RELEASE_MS,
 } from "../src/core/types";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { GATE_RESOLVE_CLOSED_SWEEPS } from "../src/daemon/daemon-constants";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { checkBackupBundle, runDoctor } from "../src/daemon/doctor";
-import { SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
 import { callDaemon } from "../src/daemon/ipc";
 import { renderStatusText } from "../src/daemon/status-render";
 import type { EditMessageArgs } from "../src/discord/transport";
-import { herdrSshArgv, type ProcessRunner, type RunProcessResult } from "../src/dispatch/omp";
+import { herdrSshArgv } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import { MONITOR_SCHEMA } from "../src/monitors/ledger";
 import { OmpDriverError, type OmpEvent, type OmpState } from "../src/omp/driver";
 import { type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { readStamp, runBackup, STAMP_FILE } from "../src/ops/backup";
 import { BackupError } from "../src/ops/backup-error";
 import { collectGates, INBOUND_STARVATION_MS, SWEEP_STALLED_MS, TURNS_FAILING_WINDOW_MS } from "../src/ops/gates";
 import { gcSessions } from "../src/ops/gc";
+import { SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
 import { LOG_FILES, LOG_MAX_BYTES, LogDirError, openLogSink, rotatingFileSink } from "../src/ops/logfile";
 import { redact } from "../src/redact";
 import { ALERT_INCIDENT_REPEAT_MS, type Store } from "../src/store/db";
@@ -68,7 +69,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
 import { FakeClock } from "./helpers/fake-clock";
 import { ListeningDriver } from "./helpers/listening-driver";
@@ -839,14 +840,11 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 		context?: FakeOmpDriverOptions["context"],
 	): Promise<void> {
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			clock,
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new OpsDriver({
 					sessionDir,
@@ -1110,8 +1108,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	): void {
 		const sessions = new FakeSessionStore();
 		const failPrompts = options.failPrompts ?? 0;
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			clock,
@@ -1119,8 +1116,6 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 			// performance.now(), and a fake-clock advance would look like a clock jump (r48 F1/F2).
 			monoNow: () => clock.now(),
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			bootBackup:
 				options.defaultBootBackup === true
 					? undefined
@@ -2643,14 +2638,11 @@ describe.each([
 		clock.t = Date.now();
 		const prompts: string[] = [];
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			clock,
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new OpsDriver({ sessionDir, store: sessions });
 				const prompt = driver.prompt.bind(driver);
@@ -2695,14 +2687,11 @@ describe.each([
 		clock.t = Date.now();
 		const prompts: string[] = [];
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			clock,
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new OpsDriver({ sessionDir, store: sessions });
 				const prompt = driver.prompt.bind(driver);

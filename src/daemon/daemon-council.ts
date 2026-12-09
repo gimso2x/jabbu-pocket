@@ -2,9 +2,9 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CouncilService } from "../dispatch/council-run";
-import type { ProcessRunner } from "../dispatch/omp";
 import { runOmpPrintJson } from "../dispatch/omp-json";
 import { REVIEW_OVERLAY_YAML, REVIEW_TOOLS } from "../lanes/review";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { frozenMessage } from "../ops/freeze";
 import { headlessFloorsPrompt } from "../safety/prompt";
 import { ledgerDay } from "../turn/cost-cap";

@@ -2,12 +2,12 @@ import { setSystemTime } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Daemon } from "../../src/daemon/daemon";
-import type { ProcessRunner } from "../../src/dispatch/omp";
+import type { Daemon } from "../../src/daemon/daemon";
 import type { PrLandCrashPoint } from "../../src/lanes/pr-land-steps";
 import { defaultGit, type GitRunner } from "../../src/lanes/verify";
 import { createLogger } from "../../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../../src/omp/fake-driver";
+import type { ProcessRunner } from "../../src/omp/process-runner-types";
 import { redact } from "../../src/redact";
 import { checkLeaks } from "../../src/release/leak-check";
 import type { TaskJudgement } from "../../src/tasks/checker";
@@ -16,7 +16,7 @@ import type { TaskEvaluation } from "../../src/tasks/evaluate";
 import { landTask } from "../../src/tasks/land";
 import type { TaskRow } from "../../src/tasks/ledger";
 import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./bot-home";
-import { daemonTestOptions } from "./disk";
+import { testDaemon } from "./disk";
 import { FakeGh } from "./fake-gh";
 import { git } from "./git-fixtures";
 
@@ -191,8 +191,7 @@ export class TaskPrWorld {
 			}));
 			return { code: 0, stdout: cmd.includes("list") ? JSON.stringify({ result: { agents } }) : "{}", timedOut: false };
 		};
-		this.daemon = new Daemon({
-			...daemonTestOptions(),
+		this.daemon = testDaemon({
 			config: {
 				...this.home.config,
 				herdr: { bin: "herdr" },
@@ -202,8 +201,6 @@ export class TaskPrWorld {
 			},
 			channels: [discordBinding(this.transport)],
 			log: createLogger({ sink: (line) => this.logLines.push(line), clock: this.clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			clock: this.clock,
 			taskSweepMs: 0,
 			herdrRun,

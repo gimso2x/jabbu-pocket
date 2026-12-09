@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
+import type { LanePrLand, PrStep } from "../src/lane-meta-deps";
 import { type PrLandCtx, PrLandHost } from "../src/lanes/manager-pr-land";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { PrTools } from "../src/lanes/pr";
@@ -14,9 +15,9 @@ import {
 	type PrLandInput,
 	viewPr,
 } from "../src/lanes/pr-land-steps";
-import type { LanePrLand, PrStep } from "../src/lanes/pr-land-types";
-import type { LaneLand, LaneRow } from "../src/lanes/status";
 import { checkLeaks } from "../src/release/leak-check";
+import type { LaneLand } from "../src/store/lane-meta";
+import type { LaneRow } from "../src/store/lane-rows";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { FakeGh } from "./helpers/fake-gh";
 import { git, makeRepo } from "./helpers/git-fixtures";

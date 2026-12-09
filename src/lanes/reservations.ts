@@ -1,6 +1,5 @@
-import type { ActionButton } from "../channel/port";
-import { mentionToken } from "../channel/port";
-import type { LaneRow } from "./status";
+import { type ActionButton, mentionToken } from "../channel/port";
+import type { LaneReservation, LaneRow } from "../store/lane-rows";
 
 /**
  * Lane start reservations: `jabbu_work_start` with `after` stores the start arguments
@@ -12,26 +11,6 @@ import type { LaneRow } from "./status";
 export const RESERVATION_TTL_MS = 24 * 60 * 60_000;
 /** Prerequisite lanes one reservation may wait for. */
 export const RESERVATION_AFTER_MAX = 3;
-
-export type ReservationState = "waiting" | "ready" | "started" | "cancelled" | "expired";
-
-export interface LaneReservation {
-	id: number;
-	originKey: string;
-	/** The conversation the reservation was made in: where its cards and notices go. */
-	threadRef: string;
-	repo: string;
-	after: string[];
-	/** The `jabbu_work_start` arguments frozen at reservation time (`manager.start` input without `parentOrigin`). */
-	startArgs: Record<string, unknown>;
-	state: ReservationState;
-	/** Signature of the last blocker notice posted, so one blocker is announced once; null when none stands. */
-	notice: string | null;
-	/** The lane a `started` reservation opened. */
-	laneName: string | null;
-	createdAt: number;
-	expiresAt: number;
-}
 
 /** Why a prerequisite lane does not let the reservation go ahead; the first three hold it until the owner acts. */
 export type AfterBlocker = "discarded" | "blocked" | "merged-not-pushed" | "missing";

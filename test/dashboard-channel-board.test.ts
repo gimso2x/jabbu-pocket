@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
+import { taskOriginKey } from "../src/core/origin-prefixes";
 import type { BoardView } from "../src/dashboard/board";
 import { renderItemDetail, renderTaskDetail } from "../src/dashboard/detail";
 import { SCRIPT } from "../src/dashboard/html";
@@ -12,7 +13,6 @@ import { renderDashboardMain } from "../src/dashboard/main-view";
 import { resolvePeers } from "../src/dashboard/peers";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { renderTaskWork, withoutTaskThreads } from "../src/dashboard/task-work-client";
-import { taskOriginKey } from "../src/lanes/status";
 import { openStore } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
 

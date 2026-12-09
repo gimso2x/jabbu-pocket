@@ -1,11 +1,10 @@
 import type { DeliveryItem, DeliverySource } from "../channel/types";
 import { type JabbuConfig, primaryOwnerUserId } from "../config";
 import type { ChatPlatform } from "../core/origin-key";
-import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
+import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
+import type { CrashPoint } from "../crash";
 import { AMBIGUOUS_NOTICE_OP_PREFIX, INTERIM_INFIX, LOG_COPY_SUFFIX, PEER_SILENCE_OP_PREFIX } from "../store/db";
 import type { DeliveryRow } from "../store/db-rows";
-import type { CrashPoint } from "./crash";
 import type { DaemonStore } from "./daemon-store";
 import { isSideOpRef } from "./restart";
 

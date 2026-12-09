@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RESTART_DRAINING_TEXT } from "../src/core/types";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import {
 	RESTART_LAUNCH_GUARD_MS,
@@ -27,7 +27,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const BUN = "/h/.bun/bin/bun";
 const PATH_ENV = "/h/.bun/bin:/usr/bin";
@@ -296,12 +296,10 @@ describe("!restart through the daemon", () => {
 
 	async function boot(holdTurns = false): Promise<Daemon> {
 		discord = new WaitingDiscordTransport();
-		const started = new Daemon({
-			...daemonTestOptions(),
+		const started = testDaemon({
 			config: home.config,
 			channels: [discordBinding(discord)],
 			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
-			ompVersion: "omp-test 0",
 			bootId: `boot-${Math.random()}`,
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,

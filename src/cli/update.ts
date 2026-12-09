@@ -1,8 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { currentBootId, holderAlive, pidAlive } from "../daemon/lock";
-import { processStartedAt } from "../daemon/proc-start";
+import { currentBootId, holderAlive, pidAlive } from "../lock";
 import {
 	applyPathEnv,
 	findBun,
@@ -16,6 +15,7 @@ import { APPLY_LOCK_FILE, parseApplyLock } from "../ops/apply-lock";
 import { backupStamp } from "../ops/backup";
 import { ensureDeps } from "../ops/deps";
 import type { Runner } from "../ops/run-types";
+import { processStartedAt } from "../proc-start";
 import { UPDATE_USAGE } from "./usage";
 
 /** Checkout holding this very file's `src/main.ts` (src/cli/update.ts → repo root). */

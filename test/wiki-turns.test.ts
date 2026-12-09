@@ -3,7 +3,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { realProcessRunner } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
@@ -13,7 +13,7 @@ import type { Store } from "../src/store/db";
 import { acceptanceItems } from "../src/tasks/docs";
 import { turnNoteRepos } from "../src/turn/turn-heads";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { until } from "./helpers/process-wait";
 import { type WikiFixture, wikiFixture } from "./helpers/wiki-fixture";
@@ -498,14 +498,11 @@ describe("wiki turn notes from turn HEADs (daemon wiring)", () => {
 
 	async function boot(config: JabbuConfig, driver: FakeOmpDriverOptions = {}): Promise<Daemon> {
 		instance = new FakeOmpDriver({ ...driver, sessionDir: join(home.dir, "s"), store: new FakeSessionStore() });
-		const d = new Daemon({
-			...daemonTestOptions(),
+		const d = testDaemon({
 			config,
 			channels: [discordBinding(transport)],
 			clock: { now: () => Date.now() },
 			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact: (text) => text }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
 			taskSweepMs: 0,

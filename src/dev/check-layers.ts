@@ -5,24 +5,25 @@ import { dirname, join, relative, resolve } from "node:path";
 const BASELINE = "src/dev/layer-baseline.json";
 const FORBIDDEN_PACKAGES = /^@(?:oh-my-pi|earendil-works)\//;
 const words = (text: string) => text.split(" ");
-const UPPER = words("daemon dashboard lanes tasks cli dispatch flow monitors review wiki");
-const ALL_RUNTIME_LAYERS = words(
-	"(root) channel cli core daemon dashboard discord dispatch flow lanes monitors omp ops release review safety store tasks turn web wiki",
-);
+/** `docs/architecture.md` §2.1 그림의 층(위 → 아래: 진입·배선·표면·작업·코어·기반). `src/main.ts`는 진입층 `main`이다. */
+export const LAYER_ROWS: readonly (readonly string[])[] = [
+	"main cli",
+	"daemon",
+	"discord web dashboard",
+	"monitors dispatch tasks lanes flow review wiki ops onboarding brief pr",
+	"store channel omp safety core turn",
+	"(root) release",
+].map(words);
+/** 같은 줄 안에서도 막는 방향(그림 전체로 넓히기 전부터 막던 것). */
+const SAME_ROW_FORBIDDEN: Record<string, readonly string[]> = { discord: ["web", "dashboard"], web: ["discord"] };
 
-/** 계층(디렉터리)마다 import하면 안 되는 계층. `docs/architecture.md`의 계층 규칙 표와 같아야 한다(`check-doc-drift-skeleton.ts`). */
-export const FORBIDDEN_LAYERS: Record<string, ReadonlySet<string>> = {
-	store: new Set([...UPPER, "ops"]),
-	channel: new Set([...UPPER, "discord", "web", "ops"]),
-	omp: new Set([...UPPER, "ops"]),
-	core: new Set(["daemon", "dashboard", "cli", "discord", "web", "lanes", "monitors", "tasks", "ops"]),
-	turn: new Set([...UPPER, "discord", "web", "ops"]),
-	ops: new Set(["daemon", "cli"]),
-	safety: new Set(["daemon", "dashboard", "cli", "discord", "ops"]),
-	discord: new Set(["web", "daemon", "dashboard", "cli"]),
-	web: new Set(["discord", "cli"]),
-	dev: new Set(ALL_RUNTIME_LAYERS),
-};
+/** 계층(디렉터리)마다 import하면 안 되는 계층: 위 층 전부 + 같은 줄 예외. `docs/architecture.md`의 계층 규칙 표와 같아야 한다(`check-doc-drift-skeleton.ts`). */
+export const FORBIDDEN_LAYERS: Record<string, ReadonlySet<string>> = Object.fromEntries([
+	...LAYER_ROWS.flatMap((row, i) =>
+		row.map((layer) => [layer, new Set([...LAYER_ROWS.slice(0, i).flat(), ...(SAME_ROW_FORBIDDEN[layer] ?? [])])]),
+	),
+	["dev", new Set(LAYER_ROWS.flat())],
+]);
 
 const REGEX_PREV_KEYWORDS = new Set(
 	words("await case default delete do else export in instanceof new of return throw typeof void yield"),
@@ -288,7 +289,7 @@ export function scanImportSpecifiers(code: string): string[] {
 
 function layerOf(srcRelative: string): string {
 	const slash = srcRelative.indexOf("/");
-	return slash === -1 ? "(root)" : srcRelative.slice(0, slash);
+	return srcRelative === "main.ts" ? "main" : slash === -1 ? "(root)" : srcRelative.slice(0, slash);
 }
 
 /** `root/src` 아래 `.ts` 파일에서 I7 금지 패키지(`hard`)와 계층 역참조(`edges`)를 수집한다. */
@@ -300,6 +301,7 @@ export function scanLayerIssues(root: string): LayerIssues {
 	for (const file of files) {
 		const fromLayer = layerOf(file.slice("src/".length));
 		const deny = FORBIDDEN_LAYERS[fromLayer];
+		if (deny === undefined) hard.add(`${file} (층 번호 없는 계층 ${fromLayer}: LAYER_ROWS에 넣으세요)`);
 		const code = readFileSync(join(root, file), "utf8");
 		for (const spec of scanImportSpecifiers(code)) {
 			if (FORBIDDEN_PACKAGES.test(spec)) {
