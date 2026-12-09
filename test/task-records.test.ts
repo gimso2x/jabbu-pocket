@@ -758,9 +758,10 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 			ok: true,
 			value: Buffer.from("hi"),
 		});
-		// The single-step python read is the only call; no separate symlink guard runs first.
+		// The single-step python read is the only call; no separate symlink guard runs first. The `within`
+		// base rides along so the program re-checks it by realpath (r72 F5).
 		expect(calls).toHaveLength(1);
-		expect(calls[0]?.slice(7)).toEqual(remoteReadArgv("/srv/work/file"));
+		expect(calls[0]?.slice(7)).toEqual(remoteReadArgv("/srv/work/file", "/srv/work"));
 	});
 });
 
