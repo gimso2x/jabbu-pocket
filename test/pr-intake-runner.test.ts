@@ -643,14 +643,44 @@ describe("pr-intake CLI", () => {
 			errChunks.push(String(chunk));
 			return true;
 		}) as typeof process.stderr.write;
+		const gitCalls: string[][] = [];
 		try {
-			const code = await prIntakeCommand(["--dry-run"], home, { ports: () => Promise.resolve(ports) });
+			const code = await prIntakeCommand(["--dry-run"], home, {
+				ports: () => Promise.resolve(ports),
+				git: (argv) => {
+					gitCalls.push(argv);
+					return Promise.resolve({ code: 0, stdout: "https://github.com/owner/repo.git\n", stderr: "" });
+				},
+			});
 			expect(code).toBe(0);
 		} finally {
 			process.stderr.write = errWrite;
 		}
+		expect(gitCalls).toEqual([["remote", "get-url", "origin"]]);
 		const err = errChunks.join("");
-		expect(err).toMatch(/pr-intake: --repo가 없어 이 체크아웃의 origin에서 저장소를 가져왔다: \S+\/\S+/);
+		expect(err).toContain("pr-intake: --repo가 없어 이 체크아웃의 origin에서 저장소를 가져왔다: owner/repo ");
+	});
+
+	it("--repo가 없고 origin이 GitHub 저장소가 아니면 사용법 오류로 2를 돌려준다", async () => {
+		const { ports } = makePorts([
+			{ pr: 7, title: "깨끗한 PR", headSha: "sha-7", checksState: "pass", detail: detailOf(7) },
+		]);
+		const errChunks: string[] = [];
+		const errWrite = process.stderr.write;
+		process.stderr.write = ((chunk: string) => {
+			errChunks.push(String(chunk));
+			return true;
+		}) as typeof process.stderr.write;
+		try {
+			const code = await prIntakeCommand(["--dry-run"], home, {
+				ports: () => Promise.resolve(ports),
+				git: () => Promise.resolve({ code: 2, stdout: "", stderr: "error: No such remote 'origin'\n" }),
+			});
+			expect(code).toBe(2);
+		} finally {
+			process.stderr.write = errWrite;
+		}
+		expect(errChunks.join("")).toContain("pr-intake: --repo가 필요하다");
 	});
 
 	it("--repo를 주면 origin 경고가 나가지 않는다 (r68 F1)", async () => {

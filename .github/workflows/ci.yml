@@ -199,7 +199,7 @@ jobs:
           wsl-version: "2"
           use-cache: "false"
           wsl-shell-user: runner
-          additional-packages: curl git unzip ca-certificates
+          additional-packages: curl git unzip ca-certificates sqlite3
           wsl-conf: |
             [boot]
             systemd=true

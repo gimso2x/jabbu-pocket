@@ -10,12 +10,12 @@ import type { LiveView } from "./live-turn";
 import { type BoardNotice, type DriverFactory, type MailboxDeps, OriginMailbox } from "./mailbox";
 import type { RouterMailboxDeps } from "./mailbox-types";
 import { isThreadOrigin } from "./normalize";
+import { originDirName } from "./origin-dir";
 import type { InboundRecord, MailboxClock, StatusProvider } from "./types";
 
 /** One session directory per origin epoch (`/new` starts a new one, so old epochs can be garbage collected). */
-export function sessionDirFor(sessionsRoot: string, originKey: string, epoch: number): string {
-	return join(sessionsRoot, encodeURIComponent(originKey), `e${epoch}`);
-}
+export const sessionDirFor = (sessionsRoot: string, originKey: string, epoch: number): string =>
+	join(sessionsRoot, originDirName(originKey), `e${epoch}`);
 
 /** The store with the todo 4 redactor wired in: every stored body, text and error is masked. */
 export function openBotStore(path: string, clock: MailboxClock, timezone: string): Store {

@@ -149,6 +149,7 @@ import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, u
 import { claimRecoveryLane } from "./recovery-match";
 import { remoteToolCallReaderOf } from "./remote-lane-target";
 import { laneBranchIdsChecked, preflightLaneStart, remoteLaneCapacity } from "./remote-start-checks";
+import { supersedeLaneReservations } from "./reservation-supersede";
 import {
 	blockerMessage,
 	blockerSignature,
@@ -638,6 +639,7 @@ export class LaneManager {
 					model: model?.model,
 					tier: worker.tier,
 				});
+				supersedeLaneReservations(this.#deps, { repo, title, name: lane.name });
 				if (floored.note !== undefined)
 					log.info("lane_risk_floor_raised", { lane: lane.name, from: risk, to: floored.risk });
 				this.#send(
@@ -2284,7 +2286,8 @@ export class LaneManager {
 
 	/**
 	 * Discards a closed lane unmerged (the owner's `폐기` button or `폐기해`): its worktree and branch go, the claim
-	 * commit stays in the repository's object store until git prunes it. Only a `pending` or `blocked` landing takes it.
+	 * commit stays in the repository's object store until git prunes it. Only a `pending` or `blocked` landing takes it,
+	 * or a `not-done` lane (its claim refused, e.g. no new commit): that one is closed as discarded.
 	 */
 	async discard(name: string): Promise<LaneRequestOutcome> {
 		const { store, log } = this.#deps;
@@ -2292,24 +2295,25 @@ export class LaneManager {
 		const land = lane?.meta.land;
 		const { repo, worktree, branch } = lane?.meta ?? {};
 		if (
-			lane?.status !== "closed" ||
-			land === undefined ||
-			(land.state !== "pending" && land.state !== "blocked") ||
+			lane === undefined ||
+			(lane.status !== "not-done" &&
+				(lane.status !== "closed" || (land?.state !== "pending" && land?.state !== "blocked"))) ||
 			repo === undefined ||
 			worktree === undefined ||
 			branch === undefined
 		)
 			return { handled: false, text: `폐기할 상태가 아닙니다 (${land?.state ?? lane?.status ?? "레인 없음"}).` };
 		if (this.#landing.has(name)) return { handled: false, text: "머지가 진행 중이라 폐기할 수 없습니다." };
-		if (land.requestedBy !== undefined) return { handled: false, text: "머지가 예약돼 있어 폐기할 수 없습니다." };
-		if (this.#deps.laneBusy?.(lane.originKey) === true) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
+		if (land?.requestedBy !== undefined) return { handled: false, text: "머지가 예약돼 있어 폐기할 수 없습니다." };
+		const busy = (): boolean => this.#deps.laneBusy?.(lane.originKey) === true || this.#settling.has(name);
+		if (busy()) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
 		this.#landing.add(name);
 		try {
 			await this.#stopQa(name);
 			// An idle child of this lane still has the worktree as its cwd.
 			await this.#deps.stopWhenIdle(lane.originKey);
 			// A turn may have started while the discard was prepared: leave the worktree, the owner retries.
-			if (this.#deps.laneBusy?.(lane.originKey) === true) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
+			if (busy()) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
 			const left = await this.#removeLaneWorktree(name, { repo, worktree, branch });
 			// The branch too: a surviving `lane/*` branch burns the lane id and nothing else would report it.
 			if (left.length > 0) {
@@ -2318,6 +2322,7 @@ export class LaneManager {
 			}
 			// The landing's draft is not needed: like the blocked path, drop it with the discard.
 			this.#deps.wikiNotes?.laneDropDraft(lane);
+			if (lane.status === "not-done") store.transitionLane(name, "closed", { event: "closed", detail: "오너 폐기" });
 			const row = this.#patchLand(
 				name,
 				{ state: "discarded", reason: undefined, requestedBy: undefined },
