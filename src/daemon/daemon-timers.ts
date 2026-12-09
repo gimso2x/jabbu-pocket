@@ -180,18 +180,21 @@ export async function settleMissedTimers(ctx: DaemonContext, io: TimerSweepIo): 
 	const store = ctx.store;
 	if (store === undefined) return;
 	const closedThreads: string[] = [];
-	for (const { row, n, closed } of store.followups.timers.settleMissed(ctx.clock.now())) {
+	// The warning is recorded inside the settle's transaction (the `expire()` pattern): a notice that fails to record
+	// throws, the settle rolls back, and the next sweep retries it instead of losing the warning forever.
+	const { settled, failed } = store.followups.timers.settleMissed(ctx.clock.now(), ({ row, n }) => {
+		const notice = io.notice(ctx, {
+			origin: row.origin,
+			thread: parseThreadRef(row.threadRef)?.threadTs,
+			text: `⚠️ 타이머 ${row.label} #${n} 발사가 끝까지 가지 못했습니다`,
+		});
+		if (!notice.ok) throw new Error(`missed-timer notice not recorded: ${notice.error}`);
+	});
+	for (const { row, closed } of settled) {
 		if (closed) closedThreads.push(row.threadRef);
-		try {
-			const notice = io.notice(ctx, {
-				origin: row.origin,
-				thread: parseThreadRef(row.threadRef)?.threadTs,
-				text: `⚠️ 타이머 ${row.label} #${n} 발사가 끝까지 가지 못했습니다`,
-			});
-			if (!notice.ok) ctx.log.warn("timer_missed_notice_failed", { id: row.id, error: notice.error });
-		} catch (error) {
-			ctx.log.warn("timer_missed_notice_failed", { id: row.id, ...errorFields(error) });
-		}
+	}
+	for (const { row, error } of failed) {
+		ctx.log.warn("timer_missed_notice_failed", { id: row.id, ...errorFields(error) });
 	}
 	await io.settle(ctx, closedThreads);
 }

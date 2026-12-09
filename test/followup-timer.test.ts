@@ -375,6 +375,37 @@ describe("timers on a daemon", () => {
 		});
 	});
 
+	describe("case 7b: a missed notice that fails to record leaves the row open", () => {
+		test("recordAnswer throwing keeps the row open; the next sweep warns once and closes it", async () => {
+			const { id } = await armIn("2m");
+			clock.t += 3 * MIN;
+			// The claimed row is the post-crash state case 7 pins; no restart is needed to reach it.
+			expect(timers().claimOccurrence(id, 0, null)).toBe(true);
+			// Fault the notice write the way a full disk would: recordAnswer throws, so the settle's transaction
+			// must roll back and the row stays open for the next sweep.
+			const store = daemon.store;
+			const recordAnswer = store.recordAnswer.bind(store);
+			store.recordAnswer = () => {
+				throw new Error("SQLITE_FULL: database or disk is full (test fault)");
+			};
+			try {
+				await daemon.sweep();
+			} finally {
+				store.recordAnswer = recordAnswer;
+			}
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
+			expect(logs.some((line) => line.includes("timer_missed_notice_failed"))).toBe(true);
+			expect(timers().open()[0]).toMatchObject({ id, fired: 1, injected: 0 });
+			// The next sweep records the warning and closes the row; no second warning follows.
+			await daemon.sweep();
+			await transport.waitForPosts((text) => text.includes("발사가 끝까지 가지 못했습니다"));
+			expect(warnings(`타이머 ${LABEL} #1 발사가 끝까지 가지 못했습니다`)).toHaveLength(1);
+			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 1, close_reason: "missed" });
+			await daemon.sweep();
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(1);
+		}, 15_000);
+	});
+
 	describe("case 8: drain", () => {
 		test("draining holds the fire, undrained fires it once", async () => {
 			await armIn("2m");
@@ -668,6 +699,31 @@ describe("ledger", () => {
 		const closed = timers.arm(input("둘"));
 		expect(store?.followups.close(closed, "disarmed", T0)).toBeDefined();
 		expect(timers.claimOccurrence(closed, 0, null)).toBe(false);
+	});
+
+	test("case 7b: settleMissed warns inside the settle transaction — a failed warning leaves the row open", () => {
+		const { timers } = open().followups;
+		const id = timers.arm(input("하나"));
+		expect(timers.claimOccurrence(id, 0, null)).toBe(true);
+		const failed = timers.settleMissed(T0, () => {
+			throw new Error("SQLITE_FULL (test fault)");
+		});
+		// A failed warning rolls the settle back: the row stays open for the next sweep.
+		expect(timers.open()[0]).toMatchObject({ id, fired: 1, injected: 0 });
+		expect(failed.settled).toEqual([]);
+		expect(failed.failed).toHaveLength(1);
+		expect(failed.failed[0]?.row.id).toBe(id);
+		// A succeeding warning settles it: closed as missed, warned once.
+		const warned: number[] = [];
+		const done = timers.settleMissed(T0, ({ row }) => {
+			warned.push(row.id);
+		});
+		expect(done.failed).toEqual([]);
+		expect(done.settled).toHaveLength(1);
+		expect(done.settled[0]).toMatchObject({ n: 1, closed: true });
+		expect(warned).toEqual([id]);
+		expect(timers.open()).toEqual([]);
+		expect(store?.followups.close(id, "disarmed", T0)).toBeUndefined();
 	});
 
 	test("case 11: a schema-17 ledger opens, gains the timer columns and the due index, and its old row reads dueAt null", () => {
