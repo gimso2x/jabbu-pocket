@@ -13,12 +13,12 @@ import {
 	gateSummaryCacheFor,
 	openGatesOf,
 } from "../src/daemon/gate-summary-cache";
-import type { StatusReport } from "../src/daemon/status";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { STAMP_FILE } from "../src/ops/backup";
 import { writeFreeze } from "../src/ops/freeze";
 import type { Gate } from "../src/ops/gates";
+import type { StatusReport } from "../src/ops/status";
 import { redact } from "../src/redact";
 import { Store } from "../src/store/db";
 import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";

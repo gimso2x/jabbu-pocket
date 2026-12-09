@@ -7,7 +7,7 @@ import { doctorCommand } from "../src/cli/index";
 import { openBotStore } from "../src/core/origin";
 import { startIpcServer } from "../src/daemon/ipc";
 import { packageVersion } from "../src/daemon/package-version";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { acceptanceItems } from "../src/tasks/docs";
 import { openTaskLedger } from "../src/tasks/ledger";
 

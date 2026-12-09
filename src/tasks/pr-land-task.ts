@@ -1,9 +1,9 @@
 import type { JabbuConfig } from "../config";
 import type { LaneLandRepoConfig } from "../config-validate";
+import type { LanePrLand } from "../lane-meta-deps";
 import { landModeOf } from "../lanes/manager-pr-land";
 import { defaultPrTools, type ProcRunner, type PrTools } from "../lanes/pr";
 import { failureOf, type LaneLandMode, type PrLandInput, requiredChecksOf } from "../lanes/pr-land-steps";
-import type { LanePrLand } from "../lanes/pr-land-types";
 import { defaultGit, type GitRunner } from "../lanes/verify";
 import type { Logger } from "../log";
 import { redact } from "../redact";

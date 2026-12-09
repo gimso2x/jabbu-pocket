@@ -6,13 +6,13 @@ import { dispatchEnv, ompPrintArgs, realProcessRunner, remoteShellQuote } from "
 import { profileExportLines } from "../ops/host-health";
 import { defaultRemoteProbeCache, type RemoteProbeCache } from "../ops/remote-capacity";
 import { redactThenClip } from "../redact";
+import type { LaneQa, ReceiptRuntime } from "../store/lane-meta";
 import { FULL_HASH, SSH_FAILURE, sshCommand } from "../tasks/host";
 import { pickTaskHost } from "../tasks/host-picker";
 import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import type { GateQaInput, LaneQaDeps } from "./qa";
 import { type GateSubject, REVIEW_OVERLAY_YAML } from "./review";
 import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
-import type { LaneQa, ReceiptRuntime } from "./status";
 import { defaultGit, type GitRunner } from "./verify";
 
 const OUTPUT_MAX = 64_000;

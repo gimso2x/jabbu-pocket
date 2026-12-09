@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { herdrReadAgent, type ProcessRunner, realProcessRunner } from "../src/dispatch/omp";
+import { herdrReadAgent, realProcessRunner } from "../src/dispatch/omp";
 import { buildDispatchTool, type DispatchToolDeps } from "../src/dispatch/tool";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { localTask } from "./helpers/local-task";
 
 const AKIA = `AKIA${"QWERTYUIOPASDFGH"}`;

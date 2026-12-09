@@ -1,26 +1,26 @@
+import { DiscordCallError } from "../channel/discord-errors";
 import { type GatewayLifecycleEvent, preflightApplication } from "./app-check";
 import { downloadDiscordAttachment } from "./attachments";
 import type { CreateForumPostArgs } from "./forum-tags";
 import { DiscordGateway } from "./gateway";
 import { DiscordRest } from "./rest";
 import type { PatchChannelArgs } from "./thread-status";
-import {
-	type CreateMessageArgs,
-	DiscordCallError,
-	type DiscordChannelInfo,
-	type DiscordGatewayFatalError,
-	type DiscordHandlers,
-	type DiscordMessageEvent,
-	type DiscordTransport,
-	type DownloadAttachmentArgs,
-	type EditMessageArgs,
-	type FollowupInteractionArgs,
-	type ListMessagesArgs,
-	type MessageTarget,
-	type ReactionArgs,
-	type RespondInteractionArgs,
-	type StartThreadArgs,
-	type UploadFileArgs,
+import type {
+	CreateMessageArgs,
+	DiscordChannelInfo,
+	DiscordGatewayFatalError,
+	DiscordHandlers,
+	DiscordMessageEvent,
+	DiscordTransport,
+	DownloadAttachmentArgs,
+	EditMessageArgs,
+	FollowupInteractionArgs,
+	ListMessagesArgs,
+	MessageTarget,
+	ReactionArgs,
+	RespondInteractionArgs,
+	StartThreadArgs,
+	UploadFileArgs,
 } from "./transport";
 
 export interface DiscordSocketTransportOptions {

@@ -1,6 +1,7 @@
 /** Shapes of herdr's JSON outputs (outside-controlled data, read at one boundary). */
+
+import type { RunProcessResult } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
-import type { RunProcessResult } from "./process-runner";
 export type HerdrAgentList = {
 	result?: {
 		agents?: Array<{

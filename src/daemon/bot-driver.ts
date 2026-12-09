@@ -1,8 +1,7 @@
 import type { JabbuConfig } from "../config";
 import type { DriverFactory } from "../core/mailbox";
 import { sessionDirFor } from "../core/origin";
-import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
+import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import type { OmpSessionDriver } from "../omp/driver";
 import { spawnSystemPrompt } from "../safety/prompt";
 import type { Store } from "../store/db";

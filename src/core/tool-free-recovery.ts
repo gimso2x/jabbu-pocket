@@ -1,8 +1,6 @@
 // 세션 저널(.jsonl)을 역추적해 도구 호출이 전혀 없었던 실패 턴만 증명하고 재전송 없이 안전 종료한다.
 import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
-import { isTaskOrigin } from "../lanes/status";
 import type { Logger } from "../log";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { untagCursor } from "../omp/agy-fallback-parts";
 import { entryText, type OmpEntry } from "../omp/driver";
 import { isRecord } from "../omp/type-guards";
@@ -12,6 +10,7 @@ import type { InboundRow } from "../store/db-rows";
 import { readSessionTailLinesSync } from "../turn/session-tail";
 import { classifyFailure, type FailureKind } from "./failure-kind";
 import { toolFreeFailureTail } from "./failure-notice";
+import { isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { isTurnPromptFor, promptTextOf } from "./types";
 
 export const TOOL_FREE_OP_PREFIX = "failed:toolfree:";

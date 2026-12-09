@@ -30,7 +30,7 @@ import {
 import { syncProfile } from "../src/cli/omp-sync";
 import { loadConfig } from "../src/config";
 import { countOmpModels } from "../src/daemon/doctor-omp";
-import type { RunProcessOptions, RunProcessResult } from "../src/dispatch/omp";
+import type { RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import { defaultDiskPaths } from "../src/ops/disk-gate";
 import { withSkillLock } from "../src/review/skill-io";
 

@@ -6,13 +6,13 @@ import { AgyOmpDriver } from "../omp/agy-driver";
 import { AgyFallbackDriver } from "../omp/agy-fallback-driver";
 import type { OmpSessionDriver } from "../omp/driver";
 import { RpcOmpDriver } from "../omp/rpc-driver";
+import { readVersion } from "../ops/read-version";
 import {
 	type AgentRuntime,
 	type CreateOriginDriverInput,
 	type DoctorReportFn,
 	withUnattendedEnv,
 } from "./runtime-types";
-import { readVersion } from "./tools";
 
 export const agyRuntime: AgentRuntime = {
 	kind: "agy",

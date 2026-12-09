@@ -2,6 +2,7 @@ import { type ActionButton, mentionToken } from "../channel/port";
 import { cutCodePointSafe, escapeMrkdwn } from "../channel/text";
 import { diffViewLink } from "../dispatch/board";
 import { cardReason, redact } from "../redact";
+import type { LaneRow } from "../store/lane-rows";
 import { formatTypicalRange, type TypicalDuration } from "../store/turn-duration";
 import { PR_MERGE_LABEL, type TaskCard } from "../tasks/notify";
 import { shownHits } from "../tasks/protected-paths";
@@ -12,7 +13,7 @@ import { REVIEW_BLOCK } from "./land";
 import { evidenceLabel } from "./progress-evidence";
 import { formatConfidence } from "./review";
 import { uncertainLine } from "./send-fence";
-import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, type LaneRow, OWNER_ACCEPTED } from "./status";
+import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED } from "./status";
 
 /**
  * The Outcome card of a closed work lane, in the lane's thread: what the lane claimed, what the core re-ran, and the

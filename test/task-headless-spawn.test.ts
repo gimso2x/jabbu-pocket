@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openBotStore } from "../src/core/origin";
-import { taskOriginKey } from "../src/lanes/status";
+import { taskOriginKey } from "../src/core/origin-prefixes";
 import { makeHome, OWNER, OWNER_DM, type TestHome } from "./helpers/bot-home";
 import { killSpawned, spawnDaemon } from "./helpers/daemon-process";
 

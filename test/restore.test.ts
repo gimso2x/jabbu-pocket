@@ -21,7 +21,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { restoreCommand } from "../src/cli/restore";
-import { acquireLock } from "../src/daemon/lock";
+import { acquireLock } from "../src/lock";
 import { runBackup } from "../src/ops/backup";
 import { RestoreError, runRestore } from "../src/ops/restore";
 import { installError, migrationCheckError, verifyRestoreCopy } from "../src/ops/restore-verify";

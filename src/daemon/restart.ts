@@ -4,8 +4,8 @@
 import { join } from "node:path";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import { parseChatOrigin, platformOfConversationId } from "../core/origin-key";
+import { isLaneOrigin } from "../core/origin-prefixes";
 import { STATUS_SIDE_SUFFIX } from "../core/types";
-import { isLaneOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import {
 	APPLY_UNIT_PREFIX,

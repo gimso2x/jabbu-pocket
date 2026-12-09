@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
-import { herdrSshArgv, type ProcessRunner } from "../dispatch/omp";
+import { herdrSshArgv } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { type AssistantTail, pendingToolCall, readLastAssistant, sessionPathOf } from "../omp/session-tail";
 import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";

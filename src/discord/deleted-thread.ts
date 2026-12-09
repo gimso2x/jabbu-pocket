@@ -2,10 +2,10 @@
 // one: fail it instead of replying in the parent channel, where the thread-scoped answer would leak into the
 // channel body. Tombstones (`DiscordChannel.noteDeleted`) cover deletions seen while running; this covers a restart
 // in between, when the tombstones are gone but the ledger still knows the thread.
+import { DiscordCallError } from "../channel/discord-errors";
 import type { CoreSink } from "../channel/types";
 import { isThreadOrigin, threadRefOf } from "../core/normalize";
 import type { DiscordChannel } from "./channel";
-import { DiscordCallError } from "./transport";
 
 /**
  * Throws a definitive error when the delivery's thread is one the ledger knows that Discord no longer has. Only a

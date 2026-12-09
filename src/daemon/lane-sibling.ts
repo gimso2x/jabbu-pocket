@@ -1,7 +1,7 @@
 import { inboundLane } from "../lanes/borrow-thread";
-import type { LaneRow } from "../lanes/status";
 import { type ClosedLaneMessage, type LaneTrigger, parseLaneTrigger } from "../lanes/trigger";
 import { laneTriggerRefusal } from "../lanes/trigger-format";
+import type { LaneRow } from "../store/lane-rows";
 
 /** A `작업:` first line: a trigger that names an absolute path, or the refusal for a `~` or relative path. */
 export type LaneTriggerLine = { kind: "start"; trigger: LaneTrigger } | { kind: "refused"; text: string };

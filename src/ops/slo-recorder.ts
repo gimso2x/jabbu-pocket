@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { readdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { currentBootId, holderAlive, pidAlive } from "../daemon/lock";
+import { currentBootId, holderAlive, pidAlive } from "../lock";
 import type { Logger } from "../log";
 import { APPLY_LOCK_FILE, parseApplyLock } from "./apply-lock";
 import { SLO_RESTART_WINDOW_MS, SLO_TICK_MS } from "./slo";

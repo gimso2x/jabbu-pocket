@@ -3,11 +3,11 @@
 // exactly where the dead process stopped: the checkout, the lock it left, the receipt it did not write.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { SweepHeartbeat } from "../../src/daemon/heartbeat";
 import { type ApplyDeps, type ApplyOptions, type ApplyReceipt, runApply } from "../../src/ops/apply";
 import type { BackupResult } from "../../src/ops/backup";
 import { DEPS_MARKER, depsHash } from "../../src/ops/deps";
 import type { Gate } from "../../src/ops/gates";
+import type { SweepHeartbeat } from "../../src/ops/heartbeat";
 import type { RunResult } from "../../src/ops/run-types";
 
 /** The world of one crash test: absolute paths, and the receipt name that stays the same across runs. */

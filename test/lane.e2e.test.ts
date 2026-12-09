@@ -4,7 +4,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { LaneHistoryEntry, LaneMeta, LaneStatus } from "../src/lanes/status";
+import type { LaneMeta } from "../src/store/lane-meta";
+import type { LaneHistoryEntry, LaneStatus } from "../src/store/lane-rows";
 import { localDay } from "../src/time";
 import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
 import {

@@ -3,6 +3,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, HOME_MODE, type JabbuConfig, loadConfig } from "../config";
 import { escapeControl } from "../escape-control";
+import { checkLogs } from "../ops/log-health";
+import { readVersion } from "../ops/read-version";
 import { checkCoreDumpLimit } from "./core-dump";
 import {
 	checkBackupBundle,
@@ -19,10 +21,8 @@ import { checkExperimentsArchiveSize, checkExperimentsSize } from "./doctor-expe
 import { checkOrphanOmp } from "./doctor-orphan-check";
 import { checkConfigRepos } from "./doctor-repos";
 import { checkSupervisorDefault } from "./doctor-supervisor";
-import { checkLogs } from "./log-health";
 import { bunFloorNote } from "./package-version";
 import { getRuntime } from "./runtime";
-import { readVersion } from "./tools";
 
 export { checkBackupBundle, checkCodeRollbackJournal, checkDiscord, checkInjectedFiles, checkRecordsBackup };
 

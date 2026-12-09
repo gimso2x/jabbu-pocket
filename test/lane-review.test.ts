@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
 import { parseThreadRef } from "../src/core/normalize";
 import type { Daemon } from "../src/daemon/daemon";
-import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/dispatch/omp";
+import type { TaskRisk } from "../src/lane-meta-deps";
 import {
 	createLaneLander,
 	type LandLane,
@@ -26,13 +26,13 @@ import {
 	reviewLane,
 } from "../src/lanes/review";
 import { bootRuntime, overlayHash } from "../src/lanes/runtime";
-import type { LaneRow } from "../src/lanes/status";
 import { defaultGit, type GitRunner } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
+import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import { byteLength, redact } from "../src/redact";
+import type { LaneRow } from "../src/store/lane-rows";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
-import type { TaskRisk } from "../src/tasks/docs";
 import { createTaskHostOps } from "../src/tasks/host";
 import {
 	CHANNEL,
