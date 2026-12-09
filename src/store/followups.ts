@@ -121,6 +121,14 @@ export class FollowupLedger {
 		return this.#db.query("SELECT 1 FROM followups WHERE thread_ref = ? LIMIT 1").get(threadRef) !== null;
 	}
 
+	/** Thread refs (`<channel>:<thread>`) with an open row, each once: threads the recovery must still read. */
+	openThreadRefs(): string[] {
+		const rows = this.#db
+			.query("SELECT DISTINCT thread_ref AS ref FROM followups WHERE closed_at IS NULL")
+			.all() as Array<{ ref: string }>;
+		return rows.map((row) => row.ref);
+	}
+
 	/** Closes one open row; the row it closed, or `undefined` when it is unknown or was closed already. */
 	close(id: number, reason: FollowupCloseReason, now: number): FollowupRow | undefined {
 		return this.#db.transaction((): FollowupRow | undefined => {

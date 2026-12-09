@@ -869,8 +869,9 @@ describe("timers on a daemon", () => {
 			// No owner message in the thread first: the timer's own row is the only record the thread ever
 			// existed. After a restart — when the gateway tombstones are gone — its 404 is still a deleted
 			// thread, not a not-yet-created one, so the marker must not leak into the parent channel.
-			await restart();
-			transport.unreachable.add(THREAD);
+			// The deletion predates the restart: the restart's recovery pass reads open follow-up threads
+			// (r74 F2), so a thread deleted only after it would be cached and the sweep would see no 404.
+			await restart((next) => next.unreachable.add(THREAD));
 			clock.t += 12 * MIN;
 			await daemon.sweep();
 			expect(openTimers()).toEqual([]);

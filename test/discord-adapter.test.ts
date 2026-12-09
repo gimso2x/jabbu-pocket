@@ -1,5 +1,6 @@
 // Discord inbound: the owner gate, addressing, thread creation, 👀 and the ⏳ status,
 // all on FakeDiscordTransport.
+import { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,6 +21,7 @@ import { mergeBackfillPeerParts } from "../src/discord/peer-posts";
 import { DiscordGatewayFatalError, type DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
+import { FOLLOWUPS_DDL, FollowupLedger } from "../src/store/followups";
 import { PendingDiscordTransport } from "./helpers/bot-home";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 
@@ -30,6 +32,13 @@ const GUILD = "300000000000000001";
 const OTHER_GUILD = "300000000000000002";
 const CH = "111111111111111111";
 const DM = "123456789012345678";
+
+/** A fresh follow-up ledger on an in-memory database (no rows unless armed). */
+function followupsLedger(): FollowupLedger {
+	const db = new Database(":memory:");
+	db.exec(FOLLOWUPS_DDL);
+	return new FollowupLedger(db);
+}
 
 let transport: FakeDiscordTransport;
 let port: DiscordChannel;
@@ -2852,6 +2861,7 @@ describe("backfill seeding (r66 F3)", () => {
 				listCursorKeys: (prefix: string) => [...keys.keys()].filter((key) => key.startsWith(prefix)),
 				listOrigins: () => [],
 				listLanes: () => [],
+				followups: followupsLedger(),
 			}),
 		).toContainEqual({ channelId: NEW_DM });
 	});
@@ -2904,5 +2914,42 @@ describe("backfill seeding (r66 F3)", () => {
 			await transport.emitMessage(message(`<@${BOT}> 여기는 대화`, { channel_id: CH }));
 			expect(keys.get(`dc:${CH}`)).toBe(snowflakeAt(1_800_000_000_000 - BOOTSTRAP_LOOKBACK_MS));
 		});
+	});
+});
+
+describe("backfill targets from open follow-ups (r74 F2)", () => {
+	const THREAD = "222222222222222222"; // gitleaks:allow (fake snowflake)
+	const targets = (followups: FollowupLedger) =>
+		discordBackfillTargets({ listCursorKeys: () => [], listOrigins: () => [], listLanes: () => [], followups });
+
+	test("an open follow-up thread is a target even with no origin, cursor or lane", () => {
+		const followups = followupsLedger();
+		followups.arm({ origin: `discord/ch/${CH}`, threadRef: `${CH}:${THREAD}`, label: "대기", now: 0, ttlMs: 60_000 });
+		expect(targets(followups)).toContainEqual({ channelId: THREAD, dm: false });
+	});
+
+	test("a closed follow-up thread is not a target", () => {
+		const followups = followupsLedger();
+		const id = followups.arm({
+			origin: `discord/ch/${CH}`,
+			threadRef: `${CH}:${THREAD}`,
+			label: "대기",
+			now: 0,
+			ttlMs: 60_000,
+		});
+		followups.close(id, "disarmed", 1);
+		expect(targets(followups)).toEqual([]);
+	});
+
+	test("a non-Discord follow-up ref is not a target", () => {
+		const followups = followupsLedger();
+		followups.arm({
+			origin: `discord/ch/${CH}`,
+			threadRef: `w_abcdefgh:${THREAD}`,
+			label: "대기",
+			now: 0,
+			ttlMs: 60_000,
+		});
+		expect(targets(followups)).toEqual([]);
 	});
 });
