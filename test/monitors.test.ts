@@ -1594,11 +1594,8 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 				const [event] = store.monitors.listEvents({ monitorId: monitor.id });
 				const env = keysOf(event?.answer);
 				expect([...env.keys()].filter((key) => !allowed.includes(key))).toEqual([]);
-				expect([env.get("HOME"), env.get("JABBU_HOME"), env.get("JABBU_MONITOR_ID")]).toEqual([
-					process.env.HOME,
-					dir,
-					monitor.id,
-				]);
+				// The event answer is redacted, and redact() masks the user's home directory path as `~`.
+				expect([env.get("HOME"), env.get("JABBU_HOME"), env.get("JABBU_MONITOR_ID")]).toEqual(["~", dir, monitor.id]);
 				expect(env.has("PATH") && env.has("LANG")).toBe(true);
 			}
 		} finally {
