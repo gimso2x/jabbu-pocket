@@ -12,7 +12,6 @@ export interface RpcOmpDriverOptions {
 	ompExecutable: string;
 	cwd: string;
 	sessionDir: string;
-	lastAnswerDir?: string;
 	provider?: string;
 	model?: string;
 	thinking?: string;
@@ -39,10 +38,6 @@ export interface RpcOmpDriverOptions {
 	log?: Logger;
 	/** Process launcher (tests: an in-memory RPC peer); default a new process group of the executable. */
 	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
-	/** The child runs on another host (an ssh spawn): `cwd`/`sessionDir` are its paths, so no local runtime check (`--version` runs there) and no local dirs are made here. */
-	remoteHost?: boolean;
-	/** Remote omp probe before the spawn (remoteHost only): fails fast with `omp_executable_missing` if the remote omp is broken. */
-	remoteRuntimeCheck?: () => Promise<void>;
 	/** Settlement read retry delays and wait override for deterministic tests. */
 	settlementRetryDelaysMs?: readonly number[];
 	settlementWait?: (ms: number) => Promise<void>;

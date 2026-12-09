@@ -16,7 +16,6 @@ import { OmpDriverError } from "../src/omp/driver";
 import { INJECT_TARGET_HEAD } from "../src/safety/inject-target";
 import { recordSpawnPrompt } from "../src/turn/cache-miss-cause";
 import { ColdResumeHarness, MIN, MODEL, ORIGIN, usageEvent } from "./helpers/cold-resume-harness";
-import { until } from "./helpers/process-wait";
 
 let h: ColdResumeHarness;
 
@@ -431,38 +430,6 @@ describe("cold-resume rotation", () => {
 			const file = writeSessionFile(lane, h.clock.now() - MIN, 101_000);
 			truncateSync(file, SESSION_ROTATE_MAX_BYTES - 1);
 			await h.turn("레인", lane);
-			expect(h.largeLanes).toHaveLength(0);
-		});
-
-		test("a remote lane at the ceiling warns its thread once, from the host's stat", async () => {
-			h = new ColdResumeHarness({
-				tokens: 100_000,
-				remoteLaneSessionSize: async () => ({
-					file: "/host/remote-big-session.jsonl",
-					bytes: SESSION_ROTATE_MAX_BYTES,
-				}),
-			});
-			const lane = laneOriginKey("remote-big");
-			await h.turn("레인", lane);
-			await until(() => h.largeLanes.length === 1, "remote lane warning");
-			await h.turn("레인 다음 턴", lane);
-			expect(epochOf(lane)).toBe(1);
-			expect(h.largeLanes.map((info) => info.sessionBytes)).toEqual([SESSION_ROTATE_MAX_BYTES]);
-			expect(formatLargeLaneSessionNotice(h.largeLanes[0] ?? { sessionBytes: 0 })).toContain("32MB");
-		});
-
-		test("a remote lane under the ceiling is not warned", async () => {
-			let calls = 0;
-			h = new ColdResumeHarness({
-				tokens: 100_000,
-				remoteLaneSessionSize: async () => {
-					calls += 1;
-					return { file: "/host/remote-small-session.jsonl", bytes: SESSION_ROTATE_MAX_BYTES - 1 };
-				},
-			});
-			const lane = laneOriginKey("remote-small");
-			await h.turn("레인", lane);
-			await until(() => calls === 1, "remote lane stat called");
 			expect(h.largeLanes).toHaveLength(0);
 		});
 	});

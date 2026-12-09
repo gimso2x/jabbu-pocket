@@ -125,9 +125,7 @@ export async function thinkingCommand(host: MailboxHost, arg: string, threadRef:
 
 export async function resumeCommand(host: MailboxHost, arg: string, threadRef: string): Promise<string> {
 	const { store, originKey, log } = host.deps;
-	// A remote lane's sessions live on its host: list them there, else the local session dir.
-	const remote = await host.deps.remoteSavedSessions?.(originKey);
-	const sessions = remote ?? listSavedSessions(dirname(host.deps.sessionDirFor(originKey, 1)));
+	const sessions = listSavedSessions(dirname(host.deps.sessionDirFor(originKey, 1)));
 	const driver = host.driver();
 	// A wedged child must not turn the listing into a `[turn failed]` notice: the current session is just unknown.
 	const current = driver ? (await driver.state().catch(() => undefined))?.sessionFile : undefined;

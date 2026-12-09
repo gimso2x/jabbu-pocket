@@ -2,7 +2,6 @@ import type { LaneModelTier } from "../model-tiers";
 import { StoreError } from "../store/transitions";
 import type { TaskCheck } from "../tasks/checker";
 import type { AcceptanceItem, TaskRisk } from "../tasks/docs";
-import type { LaneRemoteFields } from "./manager-host";
 import type { LanePrLand } from "./pr-land-types";
 import type { LaneProgressEvidence } from "./progress-evidence-types";
 import type { WorkflowChoice } from "./workflow";
@@ -225,7 +224,7 @@ export interface LanePrWatch {
 }
 
 /** Runtime facts of a lane that are not registry columns (kept as one JSON column). */
-export interface LaneMeta extends LaneRemoteFields {
+export interface LaneMeta {
 	/** `⏳ title · mm:ss` message in the lane thread. */
 	statusTs?: string;
 	/** Start of the current working period (reset when a closed lane is reopened). */

@@ -40,14 +40,7 @@ export const SESSION_ROTATE_MAX_BYTES = 32 * 1024 * 1024;
 
 type RotationDeps = Pick<
 	MailboxDeps,
-	| "store"
-	| "originKey"
-	| "clock"
-	| "log"
-	| "sessionDirFor"
-	| "coldResumeRotateTokens"
-	| "onLargeLaneSession"
-	| "remoteLaneSessionSize"
+	"store" | "originKey" | "clock" | "log" | "sessionDirFor" | "coldResumeRotateTokens" | "onLargeLaneSession"
 >;
 
 /** What a rotation leaves for the turn's first prompt: the old epoch and the session file it ran in. */
@@ -124,7 +117,7 @@ export function rotateOnColdResume(
 ): ColdResumeRotation | undefined {
 	const { store, originKey, clock, log } = deps;
 	if (isLaneOrigin(originKey)) {
-		void warnLargeLaneSession(deps, row.threadRef);
+		warnLargeLaneSession(deps, row.threadRef);
 		return undefined;
 	}
 	const tokens = deps.coldResumeRotateTokens?.() ?? 0;
@@ -181,25 +174,18 @@ const warnedLaneSessions = new Set<string>();
 
 /**
  * Warns a lane's thread once when its session file has reached `SESSION_ROTATE_MAX_BYTES`: a lane never rotates (its
- * work lives in the session), so the owner decides. A remote lane's session lives on its host, so when no local
- * session file exists the driver-reported file is stat on the host (size only) instead; without that dep, or when
- * the host cannot stat it, a remote lane is not warned — today's behaviour. A failing stat or notice is logged and
- * never stops the turn. The local stat runs before any await, so a local lane is warned synchronously as before.
+ * work lives in the session), so the owner decides. A failing stat or notice is logged and never stops the turn.
  */
-async function warnLargeLaneSession(deps: RotationDeps, threadRef: string): Promise<void> {
-	const { store, originKey, log, onLargeLaneSession, remoteLaneSessionSize } = deps;
+function warnLargeLaneSession(deps: RotationDeps, threadRef: string): void {
+	const { store, originKey, log, onLargeLaneSession } = deps;
 	if (onLargeLaneSession === undefined) return;
 	try {
 		const origin = store.getOrigin(originKey);
 		const file = origin === undefined ? undefined : sessionToResume(origin);
-		const remote =
-			file === undefined && remoteLaneSessionSize !== undefined ? await remoteLaneSessionSize(originKey) : undefined;
-		const remoteFile = remote?.file;
-		const sessionBytes = file !== undefined && existsSync(file) ? statSync(file).size : (remote?.bytes ?? 0);
-		const warnedFile = file ?? remoteFile;
-		if (warnedFile === undefined || warnedLaneSessions.has(warnedFile)) return;
+		if (file === undefined || warnedLaneSessions.has(file)) return;
+		const sessionBytes = existsSync(file) ? statSync(file).size : 0;
 		if (sessionBytes < SESSION_ROTATE_MAX_BYTES) return;
-		warnedLaneSessions.add(warnedFile);
+		warnedLaneSessions.add(file);
 		log.warn("lane_session_large", { origin: originKey, sessionBytes });
 		onLargeLaneSession({ originKey, threadRef, sessionBytes });
 	} catch (error) {

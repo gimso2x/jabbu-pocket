@@ -104,7 +104,6 @@ export interface LaneReviewDeps {
 	reviewsDir: string;
 	/** HEAD of the lane's worktree (it must be the claim commit). */
 	headOf(worktree: string): Promise<{ sha: string; clean: boolean }>;
-	fetchBranch?: () => Promise<void>;
 	now(): number;
 	run?: ProcessRunner;
 	git?: GitRunner;
@@ -306,7 +305,6 @@ export async function reviewSubject(input: GateReviewInput, deps: LaneReviewDeps
 	try {
 		const head = await deps.headOf(worktree);
 		if (head.sha !== sha) return inconclusive(`worktree HEAD ${head.sha.slice(0, 12)}가 클레임 커밋이 아님`);
-		await deps.fetchBranch?.();
 		const git = deps.git ?? defaultGit;
 		// Not `meta.baseSha`: `!reopen` moves it to the previous claim, and the review must see the lane's whole work.
 		const base = await git(["-C", repo, "merge-base", `refs/heads/${baseBranch}`, sha]);

@@ -2,7 +2,6 @@ import { subAgentWindowCost } from "../turn/cost-cap";
 import { mainModelUsageCost } from "../turn/main-model-usage";
 import { TURN_STOP_RATIO, turnCapStopReason, turnCapWarnText } from "../turn/turn-cap";
 import { abortCostCap } from "./mailbox-cost-abort";
-import { refreshRemoteTurnFileCost } from "./mailbox-cost-remote";
 
 /** Injected so tests use `FakeOmpDriver`; production builds an `RpcOmpDriver` for (origin, sessionDir). */
 import type { ActiveTurn, MailboxHost } from "./mailbox-types";
@@ -43,10 +42,6 @@ export function refreshTurnFileCost(host: MailboxHost, turn: ActiveTurn): void {
 	if (host.deps.costCap?.()?.turnUsd === undefined) return;
 	host.background("turn_subagent_cost_failed", async () => {
 		if (host.turn() !== turn) return;
-		if (await refreshRemoteTurnFileCost(host, turn)) {
-			judgeTurnCost(host, turn);
-			return;
-		}
 		const { originKey, log, clock } = host.deps;
 		let file = turn.subAgentSessionFile;
 		if (file === undefined) {

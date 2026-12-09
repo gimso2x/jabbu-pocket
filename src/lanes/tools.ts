@@ -25,7 +25,6 @@ export function buildWorkStartTool(
 			properties: {
 				title: { type: "string", description: "Short title shown on the thread" },
 				cwd: { type: "string", description: "Absolute path of the project directory (inside a git repository)" },
-				host: { type: "string", description: 'A `dispatchHosts` host; omit or "local" for this machine' },
 				brief: { type: "string", description: "What the lane must do" },
 				acceptance: {
 					type: "array",
@@ -121,7 +120,6 @@ export function buildWorkStartTool(
 				brief: typeof params.brief === "string" ? params.brief : undefined,
 				channel,
 				...{ acceptance, risk, scope, model, tierReason, tierConfidence, externalPr, workflow },
-				...(params.host === undefined ? {} : { host: params.host }),
 			};
 			if (params.after !== undefined) {
 				const reservation = await manager.reserve({

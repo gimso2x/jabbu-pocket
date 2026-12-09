@@ -37,8 +37,6 @@ export function msg(text: string, originKey = ORIGIN): InboundRecord {
 export interface RouterKnobs {
 	/** Omitted: the mailbox gets no `coldResumeRotateTokens` option at all. */
 	tokens?: number;
-	/** Omitted: a remote lane is never warned for its session size. */
-	remoteLaneSessionSize?: (originKey: string) => Promise<{ file: string; bytes: number } | undefined>;
 }
 
 /**
@@ -89,7 +87,6 @@ export class ColdResumeHarness {
 			onColdResumeRotated: (info) => this.rotated.push(info),
 			onLargeLaneSession: (info) => this.largeLanes.push(info),
 			...(knobs.tokens === undefined ? {} : { coldResumeRotateTokens: () => knobs.tokens ?? 0 }),
-			...(knobs.remoteLaneSessionSize === undefined ? {} : { remoteLaneSessionSize: knobs.remoteLaneSessionSize }),
 			driverFactory: (_origin, sessionDir) => {
 				recordSpawnPrompt(sessionDir, this.spawnPrompt);
 				this.factoryDirs.push(sessionDir);

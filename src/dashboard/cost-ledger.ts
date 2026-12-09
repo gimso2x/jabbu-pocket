@@ -1,12 +1,8 @@
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, type Stats, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
-import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import { previewLine } from "../core/preview-line";
 import { CURRENT_REQUEST_MARKER } from "../core/types";
-import type { ProcessRunner } from "../dispatch/omp";
-import { readRemoteSessionTotals } from "../dispatch/omp-remote-read";
-import { type RemoteLaneHost, remoteLaneHosts } from "../lanes/remote-lane-target";
 import { LANE_ORIGIN_PREFIX, TASK_ORIGIN_PREFIX } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { isRecord } from "../omp/type-guards";
@@ -26,9 +22,6 @@ import { sectionCache } from "./section-cache";
 export const COST_LEDGER_TTL_MS = 15 * 60_000;
 const DAYS = 7;
 const TOP = 5;
-
-/** The synthetic origin of one host's remote lane sessions in the ledger (`lane/remote:<sshTarget>`). */
-const REMOTE_ORIGIN_PREFIX = "lane/remote:";
 
 /** Per local day (`YYYYMMDD`): cost in dollars and the cache-write part of it. */
 type DayCosts = Record<string, { cost: number; cacheWrite: number }>;
@@ -56,10 +49,6 @@ export interface CostLedgerInfo {
 	total: number;
 	/** Cache-write cost over all cost of the seven days, 0–100. */
 	cacheWritePct: number;
-	/** Hosts whose lane sessions were added to this card (remote totals included). */
-	remoteHosts?: string[];
-	/** Hosts whose remote totals could not be read (unknown, not $0). */
-	unverifiedHosts?: string[];
 }
 
 export const costLedgerFile = (home: string): string => join(home, "state", "cost-ledger.json");
@@ -130,7 +119,7 @@ const originOf = (sessionsRoot: string, file: string): string =>
 
 function kindOf(origin: string): CostSessionKind {
 	if (origin.startsWith(TASK_ORIGIN_PREFIX)) return "TASK";
-	if (origin.startsWith(LANE_ORIGIN_PREFIX) || origin.startsWith(REMOTE_ORIGIN_PREFIX)) return "레인";
+	if (origin.startsWith(LANE_ORIGIN_PREFIX)) return "레인";
 	return origin.startsWith(MONITOR_ORIGIN_PREFIX) ? "모니터" : "대화";
 }
 
@@ -164,33 +153,14 @@ function titleOf(origin: string, files: string[]): string {
 	return origin;
 }
 
-/** Where the ledger reads remote totals from: every host with a lane session root. */
-export interface CostLedgerRemote {
-	hosts: RemoteLaneHost[];
-	run?: ProcessRunner;
-}
-
-/** The remote ledger input from `dispatchHosts`: every host with a lane session root, or undefined when none. */
-export function ledgerRemote(
-	hosts: Record<string, DispatchHostConfig> | undefined,
-	run?: ProcessRunner,
-): CostLedgerRemote | undefined {
-	const list = remoteLaneHosts(hosts);
-	return list.length === 0 ? undefined : { hosts: list, run };
-}
-
 /**
  * One refresh of the ledger: reads the appended bytes of every session file touched within the seven days, saves the
- * offsets and returns the card with the bytes read. Days and files older than the window are dropped. With `remote`,
- * each host's lane sessions are summed over ssh (inside the 15-minute section cache) and added per day under a
- * synthetic `lane/remote:<sshTarget>` origin; a host that cannot be read is reported unverified, never $0. Remote
- * sums are in-memory only — the offset state still covers local files alone.
+ * offsets and returns the card with the bytes read. Days and files older than the window are dropped.
  */
 export async function updateCostLedger(
 	home: string,
 	now: number,
 	timezone: string,
-	remote?: CostLedgerRemote,
 ): Promise<{ info: CostLedgerInfo; bytesRead: number }> {
 	const sessionsRoot = join(home, "sessions");
 	const stateFile = costLedgerFile(home);
@@ -245,47 +215,7 @@ export async function updateCostLedger(
 		}
 		perOrigin.set(origin, session);
 	}
-	// Remote lane sessions, summed on each host over the same window: one synthetic origin per host, so the top
-	// sessions and day drilldowns name it like a lane. Days outside the seven are dropped, like the local cut.
-	const remoteHosts: string[] = [];
-	const unverifiedHosts: string[] = [];
-	if (remote !== undefined) {
-		for (const host of remote.hosts) {
-			remoteHosts.push(host.sshTarget);
-			const read = await readRemoteSessionTotals(
-				host.sshTarget,
-				host.laneSessionRoot,
-				{ from: now - (DAYS + 1) * 86_400_000, to: now, timezone },
-				remote.run,
-			).then(
-				(totals) => ({ ok: true as const, totals }),
-				() => ({ ok: false as const }),
-			);
-			if (!read.ok) {
-				unverifiedHosts.push(host.sshTarget);
-				continue;
-			}
-			const totals = read.totals;
-			const origin = `${REMOTE_ORIGIN_PREFIX}${host.sshTarget}`;
-			const session = perOrigin.get(origin) ?? { cost: 0, files: [] };
-			for (const entry of totals.byDay) {
-				if (!dayKeys.includes(entry.day)) continue;
-				perDay.set(entry.day, (perDay.get(entry.day) ?? 0) + entry.cost);
-				session.cost += entry.cost;
-				let dayMap = perDayOrigin.get(entry.day);
-				if (dayMap === undefined) {
-					dayMap = new Map();
-					perDayOrigin.set(entry.day, dayMap);
-				}
-				dayMap.set(origin, (dayMap.get(origin) ?? 0) + entry.cost);
-			}
-			perOrigin.set(origin, session);
-		}
-	}
 	const titles = new Map<string, string>();
-	for (const host of remoteHosts) {
-		if (!unverifiedHosts.includes(host)) titles.set(`${REMOTE_ORIGIN_PREFIX}${host}`, `원격 레인 (${host})`);
-	}
 	const titleFor = (origin: string): string => {
 		const cached = titles.get(origin);
 		if (cached !== undefined) return cached;
@@ -325,8 +255,6 @@ export async function updateCostLedger(
 			...(Object.keys(dayTop).length > 0 ? { dayTop } : {}),
 			total,
 			cacheWritePct: total === 0 ? 0 : Math.round((cacheWrite / total) * 100),
-			...(remote === undefined ? {} : { remoteHosts }),
-			...(unverifiedHosts.length > 0 ? { unverifiedHosts } : {}),
 		},
 		bytesRead,
 	};
@@ -335,15 +263,10 @@ export async function updateCostLedger(
 const cache = sectionCache<CostLedgerInfo>(COST_LEDGER_TTL_MS);
 
 /** The card's section, computed at most once per {@link COST_LEDGER_TTL_MS} per home (the hidden tab polls every minute). */
-export function readCostLedger(
-	home: string,
-	now: () => number,
-	timezone: string,
-	remote?: CostLedgerRemote,
-): Promise<Section<CostLedgerInfo>> {
+export function readCostLedger(home: string, now: () => number, timezone: string): Promise<Section<CostLedgerInfo>> {
 	return cache.read(home, now, async () => ({
 		ok: true,
-		...(await updateCostLedger(home, now(), timezone, remote)).info,
+		...(await updateCostLedger(home, now(), timezone)).info,
 	}));
 }
 

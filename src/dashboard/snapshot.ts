@@ -29,7 +29,7 @@ import { headlessStatusFromLedger, sshOmpAgentStatus } from "../tasks/runtime";
 import { localIso } from "../time";
 import { type BoardPromptRef, type BoardState, type BoardSummary, type BoardTaskRef, summarizeBoard } from "./board";
 import { withContextLoad } from "./context-load";
-import { type CostLedgerInfo, ledgerRemote, readCostLedger } from "./cost-ledger";
+import { type CostLedgerInfo, readCostLedger } from "./cost-ledger";
 import { type OverlapView, readEditOverlaps, shownOverlaps } from "./edit-overlap";
 import { type HostChecksInfo, readHostChecks } from "./host-checks";
 import { type HostMetricsInfo, readHostMetrics } from "./host-metrics";
@@ -333,8 +333,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 				? readDispatchPool(config, deps.run, deps.now, deps.homeDir, db)
 				: undefined;
 		void startRemotePeerHealth(deps.peers ?? [], { run, now: () => now });
-		const remote = ledgerRemote(config?.dispatchHosts, deps.run);
-		const costLedger = deps.usageLimits === true ? readCostLedger(deps.homeDir, deps.now, timezone, remote) : undefined;
+		const costLedger = deps.usageLimits === true ? readCostLedger(deps.homeDir, deps.now, timezone) : undefined;
 		const targets = herdrTargets(config);
 		// Run on first use only: with a live board and no open TASK on a host, that host's `herdr agent list` is not needed.
 		const listings = new Map<string, Promise<HerdrListing>>();

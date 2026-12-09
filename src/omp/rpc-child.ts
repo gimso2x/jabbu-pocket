@@ -35,8 +35,6 @@ export interface RpcChild {
 	signalCode?: () => string | null;
 	/** Signals the child and everything it started. */
 	signal(signal: "SIGTERM" | "SIGKILL"): void;
-	/** Optional teardown the driver runs on stop (e.g. stops a remote systemd unit). */
-	cleanup?: () => Promise<void>;
 }
 
 export interface RpcSpawnOptions {

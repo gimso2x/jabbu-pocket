@@ -1,18 +1,13 @@
 import type { JabbuConfig } from "../config";
-import { redact, redactThenClip } from "../redact";
-import type { TaskHostOps } from "../tasks/host";
+import { redact } from "../redact";
 import { repoMatchesCommonDir } from "../tasks/repo-match";
 import type { LaneCardView } from "./card";
-import { remoteLaneSeams } from "./manager-host";
-
-export { remoteLaneSeams };
-
 import type { LandResult } from "./land";
 import type { LaneManagerDeps } from "./manager-types";
 import { isPollStep, reworkedPrLand, runPrLanding } from "./pr-land";
 import { prLandDeps } from "./pr-land-deps";
 import { runPrLandSerialized } from "./pr-land-queue";
-import { denylistOf, RemoteClaimMismatchError, remoteLaneLandOf } from "./pr-land-remote";
+import { denylistOf } from "./pr-land-remote";
 import type { LaneLandMode, PrLandDeps } from "./pr-land-steps";
 import type { LanePrLand, PrLandOutcome } from "./pr-land-types";
 import type { LaneLand, LaneRow } from "./status";
@@ -35,7 +30,7 @@ export interface PrLandCtx {
 	deps: LaneManagerDeps;
 	removeWorktree: PrLandDeps["removeWorktree"];
 	patchLand(name: string, patch: Partial<LaneLand>, entry?: { event: string; detail?: string }): LaneRow;
-	preserve(name: string, worktree: string, ops?: TaskHostOps): Promise<void>;
+	preserve(name: string, worktree: string): Promise<void>;
 	sync(row: LaneRow): Promise<LaneRow>;
 	showResult(row: LaneRow, fresh: boolean): Promise<void>;
 	editCard(row: LaneRow, cardTs: string, view: LaneCardView): Promise<void>;
@@ -68,7 +63,7 @@ export class PrLandHost {
 		this.#abort.abort();
 	}
 
-	/** One run of the lane's PR landing from its saved step; rejects when git, gh or the host cannot run.
+	/** One run of the lane's PR landing from its saved step; rejects when git or gh cannot run.
 	 * Runs of the same repository are serialized (`runPrLandSerialized`): two lanes landing to one repo
 	 * must not race for the local base sync. */
 	async run(
@@ -98,38 +93,6 @@ export class PrLandHost {
 				...(prLand === undefined ? {} : { prLand }),
 			});
 		}
-		// A remote lane's landing fetches its branch into the local clone and guards the host worktree via `worktree`
-		// (drift at the claim, the host's worktree/branch removal after the merge). A poll only reads GitHub.
-		// A failed remote read is not a landing failure — the landing never ran — so it never burns the landing
-		// error budget: a fetch/transport failure holds as waiting (the next tick fetches again), and a tip that
-		// is not the claim commit sends the lane back to work for a fresh claim.
-		let remote: { worktree: NonNullable<PrLandDeps["worktree"]> } | undefined;
-		try {
-			remote =
-				lane.meta.host === undefined
-					? undefined
-					: await remoteLaneLandOf({
-							seams: deps.remoteLane,
-							prTools: deps.prTools,
-							git: deps.prLandSeams?.git,
-							lane,
-							at: { repo: at.repo, worktree: at.worktree, branch: at.branch, sha: at.sha },
-							preserve: (ops) => this.#ctx.preserve(name, at.worktree, ops),
-							opening: !isPollStep(prLand),
-						});
-		} catch (error) {
-			if (error instanceof RemoteClaimMismatchError)
-				return {
-					kind: "rework",
-					reason: "원격 브랜치 끝이 클레임 커밋이 아닙니다",
-					notice: `원격 브랜치 끝(${error.fetched.slice(0, 12)})이 클레임 커밋(${error.claimed.slice(0, 12)})이 아닙니다. 같은 브랜치에 새 커밋을 쌓은 뒤 다시 완료를 주장하세요.`,
-					prLand: prLand ?? { branch: at.branch },
-				};
-			return {
-				kind: "waiting",
-				warn: redactThenClip(error instanceof Error ? error.message : String(error), 200),
-			};
-		}
 		return runPrLandSerialized(at.repo, () =>
 			runPrLanding(
 				{
@@ -148,7 +111,6 @@ export class PrLandHost {
 					signal: this.#abort.signal,
 					removeWorktree: this.#ctx.removeWorktree,
 					beforeCleanup: () => this.#ctx.preserve(name, at.worktree),
-					...(remote === undefined ? {} : { worktree: remote.worktree }),
 					now: () => deps.clock.now(),
 					save: (saved) => void this.#ctx.patchLand(name, { prLand: saved }),
 				}),

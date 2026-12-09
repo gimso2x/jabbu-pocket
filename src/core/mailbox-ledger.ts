@@ -10,7 +10,6 @@ import {
 } from "../turn/cost-cap";
 import { mainModelUsageCost } from "../turn/main-model-usage";
 import { chargedCursorKey, parseChargedCursor } from "./mailbox-helpers";
-import { remoteSessionWindowCost } from "./mailbox-ledger-remote";
 import type { ActiveTurn, MailboxDeps } from "./mailbox-types";
 
 /** In-window sub-agent spend from a known session file, without asking the driver; 0 when the file is unknown. */
@@ -74,13 +73,6 @@ export async function recordDailyCost(
 		return;
 	}
 	if (wedged) {
-		// A remote lane's session file is a host path: nothing of it is read here, so its wedged charge is the
-		// live total alone, with the cursor deleted.
-		if (deps.remoteSessionTarget?.(originKey) !== undefined) {
-			log.info("usage_daily_live", { origin: originKey, opRef: turn.opRef, reason: "child_stopped" });
-			addDailyUsage(deps, turn.opRef, turn.costUsd, 1, { key: chargedCursorKey(originKey), value: null });
-			return;
-		}
 		// The child is being stopped, so its state is not asked again — but the sub-agent transcripts and the
 		// main session file are local files: charge their in-window spend too, or the wedged turn drops it for
 		// good (no later turn re-charges a closed window). The live own total stays as pinned (mailbox.test.ts
@@ -177,8 +169,6 @@ function chargeWindowDays(
  * midnight charges each day its own spend (`window.byDay`, earliest first): the cursor moves with the first day's
  * write, so a failure there leaves the whole window uncharged for a clean retry, and a later day failing loses only
  * that day's sliver, never double-counts the days already charged. A window with no spend still advances the cursor.
- * When the origin is a remote lane (`deps.remoteSessionTarget`), the window is summed on the host over `[from, to]`
- * instead of the cursor, and the cursor is deleted with the charge so a later local read cannot recount it.
  */
 export async function chargeSessionWindow(
 	deps: MailboxDeps,
@@ -277,25 +267,6 @@ export async function chargeSessionWindow(
 		return;
 	}
 	const to = clock.now();
-	const remote = deps.remoteSessionTarget?.(originKey);
-	if (remote !== undefined) {
-		// The session file is a host path: the window is summed on the host, never read locally. A host failure
-		// falls back to the live total (the cached file is never a host path, so its sub-agent re-read is 0).
-		let remoteWindow: WindowCost;
-		try {
-			remoteWindow = await remoteSessionWindowCost(deps, remote, file, input.from, to);
-		} catch (error) {
-			log.warn("usage_daily_failed", { origin: originKey, opRef: input.opRef, file, error: String(error) });
-			await chargeFallback();
-			return;
-		}
-		if (remoteWindow.byDay.length === 0) {
-			addDailyUsage(deps, input.opRef, 0, 0, { key, value: null });
-			return;
-		}
-		chargeWindowDays(deps, input.opRef, remoteWindow.byDay, { key, value: null });
-		return;
-	}
 	const saved = parseChargedCursor(store.getCursor(key));
 	const preferred = saved !== undefined && saved.sessionFile === file ? saved.entryId : undefined;
 	const readWindow = (afterEntryId: string | null): Promise<WindowCost> =>

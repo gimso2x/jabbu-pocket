@@ -1,6 +1,6 @@
 /**
  * 원격 셸에 넘길 한 단어·환경 줄을 만드는 순수 헬퍼. `src/dispatch/omp.ts`와 `src/ops/host-health.ts`가 여기서
- * 정의를 가져가 다시 내보내고, `src/omp/` 계층(원격 레인 트랜스포트)은 계층 게이트 때문에 dispatch·ops를 import할 수
+ * 정의를 가져가 다시 내보내고, `src/omp/` 계층(원격 세션 읽기)은 계층 게이트 때문에 dispatch·ops를 import할 수
  * 없어 이 모듈을 직접 쓴다. 의존성이 없어 어느 계층에서나 안전하다.
  */
 

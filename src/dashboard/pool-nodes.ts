@@ -120,33 +120,15 @@ function countLocalActiveTasks(db: Database | undefined): number {
 	}
 }
 
-/** Working lanes per host: `local` counts lanes without `meta.host`, `byHost` the remote lanes of each host. */
-export interface LaneWorkerCounts {
-	local: number;
-	byHost: Record<string, number>;
-}
-
-const NO_LANES: LaneWorkerCounts = { local: 0, byHost: {} };
-
-/** Counts `working` lanes by their `meta.host` from a readonly database handle; an unreadable or old ledger counts none. */
-export function countLanesByHost(db: Database | undefined): LaneWorkerCounts {
-	if (db === undefined) return NO_LANES;
+/** Counts `working` lanes from a readonly database handle; an unreadable or old ledger counts none. */
+function countWorkingLanes(db: Database | undefined): number {
+	if (db === undefined) return 0;
 	try {
-		const rows = db
-			.query<{ n: number; host: unknown }, []>(
-				"SELECT COUNT(*) AS n, CASE WHEN json_valid(meta) THEN json_extract(meta, '$.host') END AS host FROM lanes WHERE status = 'working' GROUP BY host",
-			)
-			.all();
-		const counts: LaneWorkerCounts = { local: 0, byHost: {} };
-		for (const row of rows) {
-			// A host that is not text is a corrupt meta: it counts nowhere, not on local.
-			if (typeof row.host === "string" && row.host !== "") counts.byHost[row.host] = row.n;
-			else if (row.host === null || row.host === "") counts.local += row.n;
-		}
-		return counts;
+		const row = db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM lanes WHERE status = 'working'").get();
+		return row?.n ?? 0;
 	} catch {
 		// catch-ok: older or test DB without lanes table reports no lane workers
-		return NO_LANES;
+		return 0;
 	}
 }
 
@@ -224,8 +206,7 @@ function toRemotePoolNode(host: string, entry: DispatchHostConfig, probe: Remote
 	return hasMetrics ? { ...node, hm: hmOf(node) } : node;
 }
 
-/** Reads local + remote pool node capacity (probe-TTL cache for SSH probes, fresh local worker counts from the ledger).
- * Remote workers — task units and lane units alike — come from the probe, so a lane shows within one probe TTL. */
+/** Reads local + remote pool node capacity (probe-TTL cache for SSH probes, fresh local worker counts from the ledger). */
 export async function readDispatchPool(
 	config: {
 		dispatchPool?: DispatchPoolConfig;
@@ -240,10 +221,8 @@ export async function readDispatchPool(
 	 * along, so the pool card and the picker see the same `activeWorkers`. */
 	probeCache: RemoteProbeCache = defaultRemoteProbeCache,
 ): Promise<Section<DispatchPoolInfo>> {
-	// Local workers are fresh per call; the probe already counts remote lane units, so only the local lane count
-	// is added here — adding the remote ledger count again would count every remote lane twice.
-	const laneWorkers = countLanesByHost(db);
-	const localWorkers = countLocalActiveTasks(db) + laneWorkers.local;
+	// Local workers are fresh per call, from the ledger; remote workers come from the probe.
+	const localWorkers = countLocalActiveTasks(db) + countWorkingLanes(db);
 	const remoteEntries = Object.entries(config.dispatchHosts ?? {}).filter(([, entry]) => isPoolHost(entry));
 	const cacheKey = `${homeDir}|${JSON.stringify(remoteEntries)}`;
 	const timeoutMs = config.dispatchPool?.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;

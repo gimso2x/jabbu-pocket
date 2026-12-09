@@ -29,19 +29,6 @@ test("writeOmpLastAnswer files {opRef, text} as omp-last-answer.json, 0600", () 
 	}
 });
 
-test("writeOmpLastAnswer honors lastAnswerDir over sessionDir", () => {
-	const d = dir();
-	const answers = join(d, "answers");
-	try {
-		mkdirSync(answers);
-		writeOmpLastAnswer({ lastAnswerDir: answers, sessionDir: d }, { opRef: "op-1", status: "completed", text: "답" });
-		expect(existsSync(join(answers, OMP_LAST_ANSWER_FILE))).toBe(true);
-		expect(existsSync(join(d, OMP_LAST_ANSWER_FILE))).toBe(false);
-	} finally {
-		rmSync(d, { recursive: true, force: true });
-	}
-});
-
 test("writeOmpLastAnswer skips error and empty finals, like the agy writer", () => {
 	const d = dir();
 	try {

@@ -157,8 +157,8 @@ export async function sessionWindowCost(input: {
 /**
  * The live half of a turn's total: the priced calls of its sub-agent transcripts (`<stem>/<name>.jsonl`, down to
  * `SUB_AGENT_DEPTH`) whose `timestamp` falls inside `[from, to]`. A missing sub-agent directory is a turn without
- * sub-agents (cost 0, no error) — unless the session file itself is missing too: then the file lives elsewhere
- * (a remote lane's host-side path), so the {0,0} is unknown, not spent 0, and is reported to `onReadError`.
+ * sub-agents (cost 0, no error) — unless the session file itself is missing too: then the file is gone or lives
+ * elsewhere, so the {0,0} is unknown, not spent 0, and is reported to `onReadError`.
  * `cache` keeps each transcript's `(size, mtimeMs)` and its calls, so a file that did not change is not parsed
  * again; a transcript that cannot be read is reported to `onReadError` and counts 0.
  */

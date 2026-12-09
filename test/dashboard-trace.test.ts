@@ -405,7 +405,7 @@ describe("delegated workers in the turn trace", () => {
 
 	test("a finished lane without a closed event ends its bar at its last history event, not now (r67 F5)", () => {
 		seed("answered", 20_000);
-		// No session file: a remote lane's session_dir is not on this host, so the span is bar-only and its end is
+		// No session file: the span is bar-only and its end is
 		// the bar end.
 		addLane("lane-done", 4000, { parent: ORIGIN, status: "done-claimed" });
 		withDb((db) =>

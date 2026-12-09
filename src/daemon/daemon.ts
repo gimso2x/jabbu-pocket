@@ -20,13 +20,8 @@ import { setLocalHerdrBin } from "../dispatch/omp";
 import { boardNoticeFor } from "../lanes/board-notice";
 import { createLaneLander, type LandLane } from "../lanes/land";
 import { LaneManager } from "../lanes/manager";
-import { landModeOf, remoteLaneSeams } from "../lanes/manager-pr-land";
+import { landModeOf } from "../lanes/manager-pr-land";
 import { createGateSlot } from "../lanes/qa";
-import {
-	makeRemoteSessionTargetFor,
-	remoteLaneSessionSizeOf,
-	remoteSavedSessionsOf,
-} from "../lanes/remote-lane-target";
 import { isLaneOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
@@ -439,7 +434,6 @@ export class Daemon {
 			driverFactory: (origin, dir) => this.#makeDriver(origin, dir),
 			homeDir: config.homeDir,
 			now: () => this.#clock.now(),
-			remoteHosts: () => this.#options.config.dispatchHosts,
 			lockRepos: (originKey) => {
 				try {
 					return [this.cwdFor(originKey)];
@@ -470,7 +464,6 @@ export class Daemon {
 			log,
 			...this.#options.restart,
 		});
-		const hosts = () => this.#options.config.dispatchHosts;
 		this.#router = new OriginRouter({
 			store,
 			clock: this.#clock,
@@ -482,7 +475,6 @@ export class Daemon {
 			sessionBackupsRoot: join(config.homeDir, "session-backups"),
 			statusProvider: (originKey) => this.#statusText(originKey),
 			usageProvider: botUsageProvider(() => this.#options.config, store, sessionsRoot),
-			remoteSessionTarget: makeRemoteSessionTargetFor(() => store, hosts),
 			// Read on every turn: a reload replaces this.#options.config, a captured local config would not follow it.
 			recallEnabled: () => this.#options.config.recallEnabled !== false,
 			// Same test as the driver factory (run.ts): only an omp child gets the host tools.
@@ -536,12 +528,6 @@ export class Daemon {
 			coldResumeRotateTokens: () => coldResumeTokens(this.#options.config),
 			onColdResumeRotated: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatColdResumeNotice(info)),
 			onLargeLaneSession: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatLargeLaneSessionNotice(info)),
-			remoteLaneSessionSize: remoteLaneSessionSizeOf(
-				store,
-				() => this.#router,
-				() => this.#lanes,
-			),
-			remoteSavedSessions: remoteSavedSessionsOf(store, hosts, () => this.#lanes),
 			onSessionMismatch: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatSessionMismatchNotice(info)),
 			// A monitor's turn has no thread to warn: the log line is its record.
 			onTurnWarning: (info) => {
@@ -630,7 +616,6 @@ export class Daemon {
 			// A turn still starting counts as busy: `state.busy` is set only once the prompt resolves.
 			laneBusy: (originKey) => this.#router?.mailbox(originKey).turnPending ?? false,
 			laneModels: () => this.#options.config.lanes?.models,
-			remoteLane: remoteLaneSeams(() => this.#options.config), // live readers, like laneModels
 			ownerSilenceMinutes: () => OWNER_SILENCE_MINUTES,
 			// A merged lane's non-blocking leftovers (`leftovers`) go to followups.jsonl; a closing lane's file evidence to lanes/.
 			followupsFile: join(config.homeDir, "followups.jsonl"),

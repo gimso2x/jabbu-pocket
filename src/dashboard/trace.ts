@@ -84,8 +84,6 @@ export interface TraceWorker {
 	tierReason: string | null;
 	/** 0..1; a stored value that is not a number in that range reads null. */
 	tierConfidence: number | null;
-	/** `dispatchHosts` host of a remote lane worker; absent on a local one. */
-	host?: string;
 }
 
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "replied";

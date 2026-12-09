@@ -197,10 +197,8 @@ export interface MailboxDeps {
 	/** Thread readers per platform, for the context a peer request or an owner's first reply to a bot post needs; a platform without one (or no map) gets none. */
 	threadSource?: ReadonlyMap<ChatPlatform, ThreadSource>;
 	log: Logger;
-	remoteSessionTarget?: (originKey: string) => import("../dispatch/omp-remote-read").RemoteSessionTarget | undefined; // sessionFile is a host path; cost summed over ssh
 	/** Session directory for an origin epoch; epoch 1 is used when the origin is first created. */
 	sessionDirFor: (originKey: string, epoch: number) => string;
-	remoteSavedSessions?: (originKey: string) => Promise<import("./sessions").SavedSession[] | undefined>; // newest first
 	/** Config default model (`provider/id`); fallback when a restored session's model no longer exists. */
 	defaultModel?: string;
 	/** Config default thinking level; restored after a refusal fallback when the origin sets none. */
@@ -235,7 +233,6 @@ export interface MailboxDeps {
 	onColdResumeRotated?: (info: ColdCacheInfo) => void;
 	/** A lane's session file reached `SESSION_ROTATE_MAX_BYTES` (lanes never rotate); once per session file per process. */
 	onLargeLaneSession?: (info: { originKey: string; threadRef: string; sessionBytes: number }) => void;
-	remoteLaneSessionSize?: (originKey: string) => Promise<{ file: string; bytes: number } | undefined>; // stat on the host
 	/** True while a restart drain runs: messages are recorded `pending` only — no new turn, no steer, no command. */
 	isDraining?: () => boolean;
 	/** True while held (paused lane): pending rows wait until resumed (`!` commands still run). */
@@ -525,10 +522,7 @@ export interface PauseCheck {
 	settled: boolean;
 }
 
-export type RouterMailboxDeps = Pick<
-	MailboxDeps,
-	"promptLanguage" | "sentAt" | "remoteLaneSessionSize" | "remoteSavedSessions" | "remoteSessionTarget"
->;
+export type RouterMailboxDeps = Pick<MailboxDeps, "promptLanguage" | "sentAt">;
 
 /**
  * What the moved mailbox parts (`mailbox-cost.ts`, `mailbox-commands.ts`) read and call on the

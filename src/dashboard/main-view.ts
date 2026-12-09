@@ -474,14 +474,13 @@ export function renderDashboardMain(
 			const lanes = s.lanes;
 			if (!lanes.ok) return `${head("레인", undefined)}${banners.join("")}${failed(lanes.error)}`;
 			const rows = lanes.items
-				.filter((lane) => hit(lane.title, lane.name, lane.repo, lane.cwd, lane.install, lane.landState, lane.host))
+				.filter((lane) => hit(lane.title, lane.name, lane.repo, lane.cwd, lane.install, lane.landState))
 				.map((lane) => {
 					const land = laneLandBadge(lane.landState);
 					return row(
 						lane.name,
 						[
 							...(lane.install ? [badge(lane.install, "")] : []),
-							...(lane.host === undefined ? [] : [badge(`@${lane.host}`, "")]),
 							state(lane.status),
 							...(land === undefined ? [] : [badge(land[0], land[1])]),
 							...overlapOf(lane.originKey),

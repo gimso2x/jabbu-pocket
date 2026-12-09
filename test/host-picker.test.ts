@@ -192,6 +192,11 @@ describe("dispatchPool config & live reload", () => {
 		const badCases: Array<[Record<string, unknown>, string]> = [
 			[{ dispatchPool: "bad" }, "dispatchPool"],
 			[{ dispatchPool: { unknownKey: true } }, "dispatchPool.unknownKey"],
+			[{ dispatchPool: { laneOffload: true } }, "dispatchPool.laneOffload"],
+			[
+				{ dispatchHosts: { node2: { ssh: "node2", runtime: "ssh-omp", laneSessionRoot: "/tmp/lanes" } } },
+				"dispatchHosts.node2.laneSessionRoot",
+			],
 			[{ dispatchPool: { defaultAuto: "yes" } }, "dispatchPool.defaultAuto"],
 			[{ dispatchPool: { probeTimeoutMs: 100 } }, "dispatchPool.probeTimeoutMs"],
 			[{ dispatchPool: { probeTtlMs: -1 } }, "dispatchPool.probeTtlMs"],

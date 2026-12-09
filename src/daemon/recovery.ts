@@ -14,7 +14,6 @@ import type { InboundRow } from "../store/db-rows";
 import { type CommittedTurn, flushDeadTurnHeads, sweepOrphanTurnHeads } from "../turn/turn-heads";
 import { taskClosed } from "./daemon-task-resume";
 import { indexLockOf } from "./index-lock";
-import { type RemoteScopeDeps, reapRemoteScope, sweepRemoteScopes } from "./recovery-remote";
 import { CONTINUE_NOTICE, continuePrompt, type RestartCutEntry, readRestartCut } from "./recovery-restart-cut";
 import { settleBootToolFreeRows } from "./recovery-tool-free";
 
@@ -33,7 +32,7 @@ export {
 	writeRestartCut,
 } from "./recovery-restart-cut";
 
-export interface RecoveryDeps extends RemoteScopeDeps {
+export interface RecoveryDeps {
 	store: Store;
 	driverFactory: DriverFactory;
 	log: Logger;
@@ -68,8 +67,6 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 	};
 	result.toolFreeClosed = (await settleBootToolFreeRows(deps)) || undefined;
 	settleDeadProcessRows(store, log, (deps.now ?? Date.now)());
-	// Remote lanes first: a leaked ssh-omp scope must be stopped before any second omp starts on the same host dir.
-	await sweepRemoteScopes(deps);
 	sweepOrphanTurnHeads({ store, log });
 	const byOrigin = new Map<string, Map<string, InboundRow[]>>();
 	for (const row of store.listInbound({ state: "dispatched" })) {
@@ -85,8 +82,6 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 		let openError: unknown;
 		if (origin) {
 			try {
-				// A live remote scope is reaped (or refuses) before a second omp starts on this origin.
-				await reapRemoteScope(deps, originKey);
 				driver = deps.driverFactory(originKey, origin.sessionDir);
 				await driver.start();
 				const check = await openOriginSession(driver, origin, sessionToResume(origin));
@@ -120,15 +115,13 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					}
 				}
 				// The durable last-answer file (op_ref-checked) is consulted whenever the cursor path left no answer:
-				// a cursor failure of any kind, or entries compacted away after the turn finished. Not on a remote lane
-				// (its answer is on the host).
-				if (parts === undefined && origin !== undefined && lane?.meta.host === undefined)
+				// a cursor failure of any kind, or entries compacted away after the turn finished.
+				if (parts === undefined && origin !== undefined)
 					parts = lastAnswerParts(origin.sessionDir, opRef, promptText, monitor);
 				const resumable =
 					parts === undefined &&
 					cursorRead &&
 					!monitor &&
-					lane?.meta.host === undefined &&
 					!COMMAND_OP_REF.test(opRef) &&
 					(lane?.status !== "closed" || isClosedLaneQuestion(lead.textRef)) &&
 					!taskClosed(store.tasks, originKey) &&

@@ -18,8 +18,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 const stringOrAbsent = (value: unknown): boolean => value === undefined || typeof value === "string";
 
-/** `meta` an object whose text fields the trace reads are text; `history` an array of `{at: number, event: string}`.
- * `host` is display-only, so it is not shape-gated here: a corrupt value degrades to absent in `laneTraceInfo`. */
+/** `meta` an object whose text fields the trace reads are text; `history` an array of `{at: number, event: string}`. */
 function shaped(meta: unknown, history: unknown): meta is LaneMeta {
 	return (
 		isObject(meta) &&
@@ -29,22 +28,19 @@ function shaped(meta: unknown, history: unknown): meta is LaneMeta {
 	);
 }
 
-/** The tier facts of a lane row the trace worker card shows, plus the remote host (`dispatchHosts` name; absent on a local lane). */
+/** The tier facts of a lane row the trace worker card shows. */
 export interface LaneTierInfo {
 	tier: string | null;
 	tierReason: string | null;
 	tierConfidence: number | null;
-	host?: string;
 }
 
-/** The trace worker facts of a lane row: its tier judgement, plus the remote host of a remote lane. A corrupt
- * (non-string) `host` degrades to absent — the host is display-only and must never hide the row. */
+/** The trace worker facts of a lane row: its tier judgement. */
 export function laneTraceInfo(meta: LaneMeta): LaneTierInfo {
 	return {
 		tier: meta.tier ?? null,
 		tierReason: meta.tierReason === undefined ? null : maskText(meta.tierReason),
 		tierConfidence: readTierConfidence(meta.tierConfidence),
-		...(typeof meta.host === "string" ? { host: meta.host } : {}),
 	};
 }
 
