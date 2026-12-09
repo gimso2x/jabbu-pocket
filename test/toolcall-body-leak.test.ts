@@ -75,7 +75,22 @@ describe("toolcall body leak: detection", () => {
 	});
 
 	test("AC-2: plain braces and non-JSON after a name are not a leak", () => {
-		for (const text of ["config{ 설명 }", '{"a":1}', "foo {}", "[1,2]"]) expect(stripToolCallMarkup(text)).toBe(text);
+		for (const text of ["config{ 설명 }", '{"a":1}', "foo {}", "[1,2]", 'plain","note":"ok"}'])
+			expect(stripToolCallMarkup(text)).toBe(text);
+	});
+
+	test("truncated JSON string tail from eval/bash becomes the notice", () => {
+		const truncated =
+			'(wt)/src/dashboard/approval-action-client.ts`);\\nprint(body);","language":"js","timeout":30,"title":"Print source"}';
+		expect(stripToolCallMarkup(truncated)).toBe(NOTICE);
+		expect(leakKinds(truncated)).toEqual(["truncated_json"]);
+	});
+
+	test("corrupted DeepSeek cend/newline token cuts a following leaked call while keeping leading prose", () => {
+		const corrupted =
+			'Behavior matches the original.<｜\n\n｜tool▁calls▁cend｜>\nbash{"command":"bun test","i":"Find duplicates"}';
+		expect(stripToolCallMarkup(corrupted)).toBe("Behavior matches the original.");
+		expect(stripToolCallMarkup("18 bytes는 얇습니다.<｜\n｜tool▁calls▁begin｜>\n")).toBe("18 bytes는 얇습니다.");
 	});
 });
 

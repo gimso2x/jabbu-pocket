@@ -1,27 +1,28 @@
 const PIPE = "[|\\uFF5C]";
+const PIPES = `(?:${PIPE}\\s*)+`;
 const GAP = "[\\u2581_\\s]*";
-/** DeepSeek chat-template tool tokens (`<｜tool▁calls▁begin｜>`, ASCII-pipe and `__` variants seen from gateways) and DSML tags. */
+/** DeepSeek chat-template tool tokens (`<｜tool▁calls▁begin｜>`, ASCII-pipe, doubled-pipe/newline, `cend` typo, and `__` variants seen from gateways) and DSML tags. */
 const TOOL_TOKEN_SOURCE = [
-	`<\\s*\\/?\\s*${PIPE}\\s*tool${GAP}(?:calls?|outputs?)${GAP}(?:begin|end)\\s*${PIPE}\\s*>`,
-	`<\\s*\\/?\\s*${PIPE}\\s*tool${GAP}sep\\s*${PIPE}\\s*>`,
-	`<\\s*\\/?\\s*${PIPE}\\s*DSML\\s*${PIPE}\\s*(?:tool_calls|invoke|parameter)\\b[^<>]*>`,
+	`<\\s*\\/?\\s*${PIPES}tool${GAP}(?:calls?|outputs?)${GAP}(?:begin|c?end)\\s*${PIPES}>`,
+	`<\\s*\\/?\\s*${PIPES}tool${GAP}sep\\s*${PIPES}>`,
+	`<\\s*\\/?\\s*${PIPES}DSML\\s*${PIPES}(?:tool_calls|invoke|parameter)\\b[^<>]*>`,
 ].join("|");
 const TOOL_TOKEN = new RegExp(TOOL_TOKEN_SOURCE, "u");
 const TOOL_TOKENS = new RegExp(TOOL_TOKEN_SOURCE, "gu");
 const TOOL_OPEN = new RegExp(
-	`<\\s*${PIPE}\\s*tool${GAP}calls?${GAP}begin\\s*${PIPE}\\s*>|<\\s*${PIPE}\\s*DSML\\s*${PIPE}\\s*(?:tool_calls|invoke)\\b`,
+	`<\\s*${PIPES}tool${GAP}calls?${GAP}begin\\s*${PIPES}>|<\\s*${PIPES}DSML\\s*${PIPES}(?:tool_calls|invoke)\\b`,
 	"u",
 );
 const TOOL_CLOSES = new RegExp(
-	`<\\s*\\/?\\s*${PIPE}\\s*tool${GAP}calls?${GAP}end\\s*${PIPE}\\s*>|<\\s*\\/\\s*${PIPE}\\s*DSML\\s*${PIPE}\\s*(?:tool_calls|invoke)\\s*>`,
+	`<\\s*\\/?\\s*${PIPES}tool${GAP}calls?${GAP}c?end\\s*${PIPES}>|<\\s*\\/\\s*${PIPES}DSML\\s*${PIPES}(?:tool_calls|invoke)\\s*>`,
 	"gu",
 );
 
 /** Replaces a message that is only a leaked tool call (see {@link toolcallLeakKind}). */
 export const TOOLCALL_LEAK_NOTICE = "⚠️ 모델이 도구 호출을 글로 내보내 가렸습니다 — 다시 보내 주세요.";
 
-/** The leak shape that was found: `name_json`, `parse_error`, `command_i` (the whole body is one, replaced by the notice); `orphan_end` (a closing token with no opening one cut its argument JSON and nothing else was left, replaced); `mixed`: a leak-shaped line inside other text (logged, never cut). */
-export type ToolcallLeakKind = "name_json" | "parse_error" | "command_i" | "orphan_end" | "mixed";
+/** The leak shape that was found: `name_json`, `parse_error`, `command_i`, `truncated_json` (the whole body is one, replaced by the notice); `orphan_end` (a closing token with no opening one cut its argument JSON and nothing else was left, replaced); `mixed`: a leak-shaped line inside other text (logged, never cut). */
+export type ToolcallLeakKind = "name_json" | "parse_error" | "command_i" | "truncated_json" | "orphan_end" | "mixed";
 export type ToolcallLeakHandler = (leak: { kind: ToolcallLeakKind; raw: string }) => void;
 
 const NAME_JSON = /^[A-Za-z_][\w.-]*(\{[\s\S]*\})$/u;
@@ -38,22 +39,38 @@ function parseObject(text: string): Record<string, unknown> | undefined {
 	}
 }
 
-/** Signature of a leaked tool call when `text` (a whole body or line, ends trimmed) is exactly one: `name{json}`, a JSON object with `__parseError`, or one with both `command` and `i`. */
+/** Signature of a leaked tool call when `text` (a whole body or line, ends trimmed) is exactly one: `name{json}`, a JSON object with `__parseError`, one with both `command` and `i`, or a truncated JSON string-value tail ending with known tool-call fields. */
 function toolcallLeakKind(text: string): Exclude<ToolcallLeakKind, "orphan_end" | "mixed"> | undefined {
 	const t = text.trim();
 	const named = NAME_JSON.exec(t);
 	if (named?.[1] !== undefined && parseObject(named[1]) !== undefined) return "name_json";
 	const obj = t.startsWith("{") ? parseObject(t) : undefined;
-	if (obj === undefined) return undefined;
-	if ("__parseError" in obj) return "parse_error";
-	return "command" in obj && "i" in obj ? "command_i" : undefined;
+	if (obj !== undefined) {
+		if ("__parseError" in obj) return "parse_error";
+		return "command" in obj && "i" in obj ? "command_i" : undefined;
+	}
+	if (!t.endsWith("}")) return undefined;
+	const tail = parseObject(`{"_":"${t}`);
+	if (tail === undefined) return undefined;
+	if (
+		"__parseError" in tail ||
+		typeof tail.i === "string" ||
+		((tail.language === "js" || tail.language === "py") && ("title" in tail || "timeout" in tail))
+	)
+		return "truncated_json";
+	return undefined;
 }
 
-/** The text with the argument JSON of every closing token that has no opening token before it cut (`{…}</｜tool▁call▁end｜>`, optionally led by the tool name). */
+/** The text with the argument JSON of every closing token that has no opening token before it cut (`{…}</｜tool▁call▁end｜>`, optionally led by the tool name, or a leaked call immediately following a stray closing token). */
 function cutOrphanArguments(text: string): { text: string; cut: boolean } {
 	let out = text;
 	let cut = false;
 	for (const close of [...out.matchAll(TOOL_CLOSES)].reverse()) {
+		const afterIdx = close.index + close[0].length;
+		if (toolcallLeakKind(out.slice(afterIdx)) !== undefined) {
+			out = out.slice(0, afterIdx);
+			cut = true;
+		}
 		const before = out.slice(0, close.index);
 		for (const open of before.matchAll(/(?:[A-Za-z_][\w.-]*)?\{/gu)) {
 			if (toolcallLeakKind(before.slice(open.index)) === undefined) continue;
