@@ -61,7 +61,8 @@ function buildRunnerScript(runKey: string, ompBin: string, model: string, ompPro
 		...profileExportLines(ompProfile),
 		`QA_DIR="$HOME/.jabbu-qa/${runKey}"`,
 		'cd "$QA_DIR/copy" || exit 1',
-		`exec ${remoteShellQuote(ompBin)} -p --no-session --config "$QA_DIR/isolation.omp.yml" --no-extensions --no-skills --no-rules --no-context-files --config "$QA_DIR/policy.omp.yml" --append-system-prompt "$(cat "$QA_DIR/appendix.txt")" --model ${remoteShellQuote(model)} -- "$(cat "$QA_DIR/prompt.txt")"`,
+		// omp's own 255 is the same byte as ssh's failure code on the wire: remap it so the caller only falls back to a local run on a genuine ssh 255 (simple-remote r51 F3 does the same in its wrapper).
+		`${remoteShellQuote(ompBin)} -p --no-session --config "$QA_DIR/isolation.omp.yml" --no-extensions --no-skills --no-rules --no-context-files --config "$QA_DIR/policy.omp.yml" --append-system-prompt "$(cat "$QA_DIR/appendix.txt")" --model ${remoteShellQuote(model)} -- "$(cat "$QA_DIR/prompt.txt")"; rc=$?; if [ "$rc" = 255 ]; then echo "omp exited 255 (remapped to 254: ssh failure is 255)" >&2; rc=254; fi; exit "$rc"`,
 	].join("\n");
 }
 
@@ -106,7 +107,8 @@ function buildExecScript(runKey: string, unitName: string, entry: DispatchHostCo
 		`QA_DIR="$HOME/.jabbu-qa/${runKey}"`,
 		'cat > "$QA_DIR/prompt.txt"',
 		'chmod 600 "$QA_DIR/prompt.txt"',
-		"if command -v systemd-run >/dev/null 2>&1; then",
+		// Probe systemd-run with a trivial run first: a present-but-broken one (no user bus) must fall through to the direct run below, and a bare `systemd-run … || exec …` would re-run the QA whenever omp itself failed (`--wait` returns the payload's code).
+		`if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --quiet --wait --pipe --collect --unit=${remoteShellQuote(unitName.replace(/\.service$/, "-probe.service"))} -- /bin/true; then`,
 		`  exec systemd-run --user --quiet --wait --pipe --collect --unit=${remoteShellQuote(unitName)}${propFlags === "" ? "" : ` ${propFlags}`} -- "$QA_DIR/run-qa.sh"`,
 		"fi",
 		'exec "$QA_DIR/run-qa.sh"',
@@ -127,11 +129,9 @@ async function cleanupRemoteQa(input: {
 		`QA_DIR="$HOME/.jabbu-qa/${input.runKey}"`,
 		'COPY="$QA_DIR/copy"',
 		`REMOTE_REPO=${remoteShellQuote(input.remoteRepo)}; case "$REMOTE_REPO" in "~") REMOTE_REPO="$HOME" ;; "~/"*) REMOTE_REPO="$HOME/\${REMOTE_REPO#~/}" ;; esac`,
-		`systemctl --user stop ${remoteShellQuote(input.unitName)} 2>/dev/null || true`,
-		`systemctl --user reset-failed ${remoteShellQuote(input.unitName)} 2>/dev/null || true`,
-		'git -C "$REMOTE_REPO" worktree remove --force "$COPY" 2>/dev/null || true',
+		`systemctl --user stop ${remoteShellQuote(input.unitName)} 2>/dev/null || true; systemctl --user reset-failed ${remoteShellQuote(input.unitName)} 2>/dev/null || true`,
+		`git -C "$REMOTE_REPO" worktree remove --force "$COPY" 2>/dev/null || true; git -C "$REMOTE_REPO" worktree prune 2>/dev/null || true`,
 		'rm -rf "$QA_DIR" 2>/dev/null || true',
-		'git -C "$REMOTE_REPO" worktree prune 2>/dev/null || true',
 		`git -C "$REMOTE_REPO" update-ref -d ${remoteShellQuote(input.remoteRef)} 2>/dev/null || true`,
 	].join("\n");
 	try {
