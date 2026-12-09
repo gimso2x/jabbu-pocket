@@ -17,7 +17,7 @@ import { buildDispatchTool } from "../src/dispatch/tool";
 import { createRemoteProbeCache, GIB, parseRemoteProbeOutput, probeRemoteHost } from "../src/ops/remote-capacity";
 import { openStore } from "../src/store/db";
 import type { HostResult, ProgressLag, TaskHostOps, TaskResumeOps } from "../src/tasks/host";
-import { pickTaskHost, resolveRemoteRepo, scoreHost } from "../src/tasks/host-picker";
+import { evaluateRemote, pickTaskHost, resolveRemoteRepo, scoreHost } from "../src/tasks/host-picker";
 import { TaskLedger } from "../src/tasks/ledger";
 import { resolveWorktreeMainRepo } from "../src/tasks/remote-repo";
 import { sshOmpHostOptions } from "../src/tasks/ssh-omp-runtime";
@@ -678,6 +678,57 @@ describe("host-picker invariants", () => {
 			expect(lowRes.reasons.some((r) => r.includes("node2: 여유 디스크"))).toBe(true);
 			expect(lowRes.reasons.some((r) => r.includes("local: 로컬 워커 런타임 없음"))).toBe(true);
 		}
+	});
+
+	test("herdr host: omp rpc sessions count as workers, so a busy herdr host trips maxWorkers (r72 F2)", () => {
+		const probe = parseRemoteProbeOutput(
+			"nodeH",
+			"nodeH",
+			`${probeStdout({ freeMemGiB: 20, workers: 0 })}\nSESSIONS 3`,
+			NOW,
+		);
+		expect(probe.activeWorkers).toBe(0);
+		expect(probe.ompSessions).toBe(3);
+		const entry: DispatchHostConfig = {
+			ssh: "nodeH",
+			runtime: "herdr",
+			pool: { enabled: true, weight: 0, maxWorkers: 3, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
+		};
+		const { eval: ev } = evaluateRemote("nodeH", entry, "/remote/repo", probe, 20);
+		expect(ev.activeWorkers).toBe(3);
+		expect(ev.passed).toBe(false);
+		expect(ev.reason).toContain("activeWorkers 3/3");
+	});
+
+	test("herdr host below the cap still passes, and ssh-omp hosts do not count sessions (r72 F2)", () => {
+		const probe = parseRemoteProbeOutput(
+			"nodeH",
+			"nodeH",
+			`${probeStdout({ freeMemGiB: 20, workers: 0 })}\nSESSIONS 2`,
+			NOW,
+		);
+		const herdrEntry: DispatchHostConfig = {
+			ssh: "nodeH",
+			runtime: "herdr",
+			pool: { enabled: true, weight: 0, maxWorkers: 3, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
+		};
+		const herdr = evaluateRemote("nodeH", herdrEntry, "/remote/repo", probe, 20).eval;
+		expect(herdr.activeWorkers).toBe(2);
+		expect(herdr.passed).toBe(true);
+		// The same probe without sessions scores 50 points higher (2 workers × 25): sessions penalise the score.
+		const idle = evaluateRemote(
+			"nodeH",
+			herdrEntry,
+			"/remote/repo",
+			parseRemoteProbeOutput("nodeH", "nodeH", probeStdout({ freeMemGiB: 20, workers: 0 }), NOW),
+			20,
+		).eval;
+		expect(idle.score ?? 0).toBeCloseTo((herdr.score ?? 0) + 50, 5);
+		// ssh-omp hosts run their workers as units: sessions are not workers there.
+		const sshEntry: DispatchHostConfig = { ...herdrEntry, runtime: "ssh-omp" };
+		const ssh = evaluateRemote("nodeH", sshEntry, "/remote/repo", probe, 20).eval;
+		expect(ssh.activeWorkers).toBe(0);
+		expect(ssh.passed).toBe(true);
 	});
 });
 
