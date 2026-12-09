@@ -36,6 +36,7 @@ import type { ProcessRunner } from "../src/dispatch/omp";
 import { parseBrowserPs, parseMemoryPressure } from "../src/ops/host-signals";
 import { openStore } from "../src/store/db";
 import { makeHome } from "./helpers/bot-home";
+import { emptyStatus } from "./helpers/status-report";
 
 const NOW = Date.parse("2026-11-27T14:00:00+09:00");
 const MINUTE = 60_000;
@@ -897,16 +898,12 @@ describe("host session per-bot breakdown", () => {
 	});
 });
 
-const PROBE_STATUS: StatusReport = {
+const PROBE_STATUS: StatusReport = emptyStatus({
 	ompVersion: "omp 9.9.9",
-	timezone: "Asia/Seoul",
-	daemonRunning: true,
 	origins: [{ originKey: "discord/dm/200000000000000001", epoch: 1, ompPid: 42, busy: false }],
 	ledger: { pending: 0, inflight: 0, confirmed: 5, ambiguous: 0, expired: 0 },
 	inbound: { pending: 0, dispatched: 0, answered: 1, failed_notified: 0, discarded: 0, uncertain: 0 },
-	monitors: { count: 0, next: null },
-	openGates: [],
-};
+});
 
 const remotePeerOf = (home: string): PeerInstall & { ssh: string } => ({
 	name: "bot-r",

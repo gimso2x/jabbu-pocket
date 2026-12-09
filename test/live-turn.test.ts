@@ -10,11 +10,12 @@ import { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { createLogger } from "../src/log";
 import type { OmpEvent } from "../src/omp/driver";
-import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
+import { type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearSecretIndex, indexSecretValue, redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
+import { ListeningDriver } from "./helpers/listening-driver";
 
 const T = (text: string) => expect.objectContaining({ text, state: "running" });
 
@@ -160,22 +161,7 @@ describe("LiveTurn", () => {
 });
 
 /** A fake child whose events the test sends at the moment it picks. */
-class LiveDriver extends FakeOmpDriver {
-	readonly #listeners = new Set<(event: OmpEvent) => void>();
-
-	override onEvent(listener: (event: OmpEvent) => void): () => void {
-		this.#listeners.add(listener);
-		const off = super.onEvent(listener);
-		return () => {
-			this.#listeners.delete(listener);
-			off();
-		};
-	}
-
-	emitEvent(event: OmpEvent): void {
-		for (const listener of this.#listeners) listener(event);
-	}
-}
+class LiveDriver extends ListeningDriver {}
 
 describe("OriginMailbox live view", () => {
 	const ORIGIN = "discord/dm/200000000000000002";

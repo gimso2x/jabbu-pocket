@@ -16,6 +16,7 @@ import { renderContext, renderProgress } from "../src/tasks/docs";
 import { TaskLedger } from "../src/tasks/ledger";
 import { buildTaskPrompt } from "../src/tasks/prompt";
 import { ledgerDay } from "../src/turn/cost-cap";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 const NY = "America/New_York";
 /** 2026-11-12T00:00:00Z: 2026-11-11 19:00 in New York (EST, -05:00), 09:00 on the 12th in Seoul. */
@@ -136,22 +137,14 @@ describe("AC-4: written times carry the configured zone's offset (America/New_Yo
 	});
 
 	test("dashboard snapshot generatedAt", async () => {
-		const snapshot = await buildSnapshot({
-			homeDir: home,
-			repoDir: home,
-			timezone: NY,
-			config: undefined,
-			now: () => T,
-			callDaemon: async () => {
-				throw new Error("no daemon");
-			},
-			run: async () => ({ code: 1, stdout: "", timedOut: false }),
-			ompVersion: async () => "omp-stub 0.0.0",
-			hostOps: () => {
-				throw new Error("no hosts");
-			},
-			collectGates: () => [],
-		});
+		const snapshot = await buildSnapshot(
+			stubSnapshotDeps({
+				homeDir: home,
+				repoDir: home,
+				timezone: NY,
+				now: () => T,
+			}),
+		);
 		expect(snapshot.generatedAt).toBe("2026-11-11T19:00:00-05:00");
 		expect(snapshot.timezone).toBe(NY);
 	});

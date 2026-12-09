@@ -15,6 +15,7 @@ import { STYLE } from "../src/dashboard/style";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { OmpState } from "../src/omp/driver";
 import { openStore } from "../src/store/db";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");
 const ORIGIN = "discord/ch/300000000000000001/t/100000000000000001";
@@ -60,24 +61,15 @@ function finish(state: "answered" | "failed_notified" = "answered"): void {
 
 /** `live` answers with `context` (or a bare view, or null); every other op fails like a missing daemon. */
 function deps(live: unknown): SnapshotDeps {
-	return {
+	return stubSnapshotDeps({
 		homeDir: home,
-		repoDir: "/srv/jabbu",
-		timezone: "Asia/Seoul",
-		config: undefined,
 		now: () => NOW,
 		usageLimits: true,
 		callDaemon: async (_socket, request) => {
 			if (live === undefined || opOf(request) !== "live") throw new Error("no daemon");
 			return { ok: true, live };
 		},
-		run: async () => ({ code: 1, stdout: "", timedOut: false }),
-		ompVersion: async () => "omp-stub 0.0.0",
-		hostOps: () => {
-			throw new Error("no hosts");
-		},
-		collectGates: () => [],
-	};
+	});
 }
 
 const opOf = (request: unknown): unknown =>

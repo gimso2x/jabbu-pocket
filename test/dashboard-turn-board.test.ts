@@ -16,6 +16,7 @@ import { readThreadConversation } from "../src/dashboard/thread-conversation";
 import { snowflakeAt } from "../src/discord/backfill";
 import { openStore } from "../src/store/db";
 import { localIso } from "../src/time";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 const NOW = Date.parse("2026-11-05T10:00:00Z");
 const MINUTE = 60_000;
@@ -29,22 +30,10 @@ afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 /** A home with only a database: the turns section is under test, the other sections may fail. */
 function deps(): SnapshotDeps {
-	return {
+	return stubSnapshotDeps({
 		homeDir: home,
-		repoDir: "/srv/jabbu",
-		timezone: "Asia/Seoul",
-		config: undefined,
 		now: () => NOW,
-		callDaemon: async () => {
-			throw new Error("no daemon");
-		},
-		run: async () => ({ code: 1, stdout: "", timedOut: false }),
-		ompVersion: async () => "omp-stub 0.0.0",
-		hostOps: () => {
-			throw new Error("no hosts");
-		},
-		collectGates: () => [],
-	};
+	});
 }
 
 interface Row {

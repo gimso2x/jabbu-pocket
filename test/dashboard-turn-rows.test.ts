@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSnapshot } from "../src/dashboard/snapshot";
 import { openStore } from "../src/store/db";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 // The turn board reads a thread's first row and its open rows from its recent rows when those are the whole thread,
 // and from the ledger when the thread is longer: both ways must show the same card.
@@ -56,22 +57,12 @@ test("a thread longer than its recent rows and one within them both show their f
 		{ origin: short, text: "기다리는 요청", state: "pending", createdAt: NOW - 8 * MINUTE },
 		{ origin: short, text: "보내는 중인 요청", state: "sending", createdAt: NOW - 7 * MINUTE },
 	]);
-	const snapshot = await buildSnapshot({
-		homeDir: home,
-		repoDir: "/srv/jabbu",
-		timezone: "Asia/Seoul",
-		config: undefined,
-		now: () => NOW,
-		callDaemon: async () => {
-			throw new Error("no daemon");
-		},
-		run: async () => ({ code: 1, stdout: "", timedOut: false }),
-		ompVersion: async () => "omp-stub 0.0.0",
-		hostOps: () => {
-			throw new Error("no hosts");
-		},
-		collectGates: () => [],
-	});
+	const snapshot = await buildSnapshot(
+		stubSnapshotDeps({
+			homeDir: home,
+			now: () => NOW,
+		}),
+	);
 	if (!snapshot.turns.ok) throw new Error(`turns section failed: ${snapshot.turns.error}`);
 	const a = snapshot.turns.threads.find((item) => item.originKey === long);
 	const b = snapshot.turns.threads.find((item) => item.originKey === short);

@@ -26,7 +26,7 @@ import type { HerdrAgentStatusResult } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import { MONITOR_ORIGIN_PREFIX } from "../src/monitors/ledger";
 import type { OmpEntry, OmpEvent, OmpState } from "../src/omp/driver";
-import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
+import { type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { TAIL_WAIT_END_EVENT, TAIL_WAIT_START_EVENT } from "../src/omp/rpc-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
@@ -40,11 +40,11 @@ import { OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { FakeClock } from "./helpers/fake-clock";
+import { ListeningDriver } from "./helpers/listening-driver";
 
-class GuardDriver extends FakeOmpDriver {
+class GuardDriver extends ListeningDriver {
 	failLeafIds = 0;
 	stopped = false;
-	readonly #listeners = new Set<(event: OmpEvent) => void>();
 
 	override async leafId(): Promise<string | null> {
 		if (this.failLeafIds > 0 && this.calls.some((c) => c.startsWith("prompt:"))) {
@@ -58,22 +58,9 @@ class GuardDriver extends FakeOmpDriver {
 		return super.state();
 	}
 
-	override onEvent(listener: (event: OmpEvent) => void): () => void {
-		this.#listeners.add(listener);
-		const off = super.onEvent(listener);
-		return () => {
-			this.#listeners.delete(listener);
-			off();
-		};
-	}
-
 	override async stop(): Promise<void> {
 		this.stopped = true;
 		await super.stop();
-	}
-
-	fire(event: OmpEvent): void {
-		for (const listener of this.#listeners) listener(event);
 	}
 }
 
@@ -637,18 +624,18 @@ describe("OriginRouter stall probe, event isolation, and long-turn progress", ()
 
 		// Foreign opRef events and uncorrelated idle/lifecycle hints arrive well past EVENT_PERSIST_MS.
 		clock.advance(120_000);
-		driver.fire({ type: TAIL_WAIT_START_EVENT, opRef: "other-op" });
-		driver.fire({ type: TAIL_WAIT_START_EVENT });
-		driver.fire({ type: "message_update", opRef: "other-op" });
-		driver.fire({ type: "tool_execution_start", opRef: "other-op", toolName: "bash" });
-		driver.fire({ type: "agent_end", opRef: "other-op" });
-		driver.fire({ type: "agent_end" });
-		driver.fire({ type: "agent_failed" });
-		driver.fire({ type: "session_settled" });
-		driver.fire({ type: "queue_update" });
-		driver.fire({ type: "notice" });
-		driver.fire({ type: "activity", idle: true });
-		driver.fire({ type: "activity", state: "idle" });
+		driver.emitEvent({ type: TAIL_WAIT_START_EVENT, opRef: "other-op" });
+		driver.emitEvent({ type: TAIL_WAIT_START_EVENT });
+		driver.emitEvent({ type: "message_update", opRef: "other-op" });
+		driver.emitEvent({ type: "tool_execution_start", opRef: "other-op", toolName: "bash" });
+		driver.emitEvent({ type: "agent_end", opRef: "other-op" });
+		driver.emitEvent({ type: "agent_end" });
+		driver.emitEvent({ type: "agent_failed" });
+		driver.emitEvent({ type: "session_settled" });
+		driver.emitEvent({ type: "queue_update" });
+		driver.emitEvent({ type: "notice" });
+		driver.emitEvent({ type: "activity", idle: true });
+		driver.emitEvent({ type: "activity", state: "idle" });
 
 		expect(lines.some((l) => l.includes("event=stall_cleared"))).toBe(false);
 		expect(progressEvents.every((p) => p.progress.tools === 0)).toBe(true);
@@ -662,9 +649,9 @@ describe("OriginRouter stall probe, event isolation, and long-turn progress", ()
 		clock.advance(STALL_MS);
 		router.sweepStalls();
 		clock.advance(MONITOR_STALL_ABORT_MS - STALL_MS - 60_000);
-		monitorDriver.fire({ type: "agent_end" });
-		monitorDriver.fire({ type: "activity", idle: true });
-		monitorDriver.fire({ type: "agent_end", opRef: "stale-op" });
+		monitorDriver.emitEvent({ type: "agent_end" });
+		monitorDriver.emitEvent({ type: "activity", idle: true });
+		monitorDriver.emitEvent({ type: "agent_end", opRef: "stale-op" });
 		clock.advance(60_000);
 		router.sweepStalls();
 		await until(() => store.monitors.getEvent(eventId)?.stage === "failed");
@@ -673,7 +660,7 @@ describe("OriginRouter stall probe, event isolation, and long-turn progress", ()
 		// Correlated agent_end on the conversation turn clears stall and updates last_event_at.
 		const opRef = router.mailbox(ORIGIN).turnOpRef;
 		if (!opRef) throw new Error("missing conversation opRef");
-		driver.fire({ type: "agent_end", opRef });
+		driver.emitEvent({ type: "agent_end", opRef });
 		expect(lines.some((l) => l.includes("event=stall_cleared"))).toBe(true);
 		expect(lastEventAt(ORIGIN)).toBe(clock.now());
 	});
@@ -685,12 +672,12 @@ describe("OriginRouter stall probe, event isolation, and long-turn progress", ()
 		const opRef = router.mailbox(ORIGIN).turnOpRef;
 		if (!driver || !opRef) throw new Error("missing driver or opRef");
 
-		driver.fire({
+		driver.emitEvent({
 			type: "message_end",
 			message: { role: "assistant", content: [{ type: "text", text: "1차 답변" }], stopReason: "stop" },
 		});
-		driver.fire({ type: TAIL_WAIT_START_EVENT, opRef });
-		driver.fire({ type: "agent_end", awaitingAsyncWork: true });
+		driver.emitEvent({ type: TAIL_WAIT_START_EVENT, opRef });
+		driver.emitEvent({ type: "agent_end", awaitingAsyncWork: true });
 		expect(lines.some((l) => l.includes("event=interim_recorded"))).toBe(true);
 	});
 
@@ -703,17 +690,17 @@ describe("OriginRouter stall probe, event isolation, and long-turn progress", ()
 		if (!driver || !opRef) throw new Error("missing driver or opRef");
 
 		expect(mailbox.lastTurnWorkAt).toBeUndefined();
-		driver.fire({ type: "tool_execution_update" });
+		driver.emitEvent({ type: "tool_execution_update" });
 		expect(mailbox.lastTurnWorkAt).toBeUndefined();
-		driver.fire({ type: "tool_execution_end", opRef: "foreign-op" });
-		driver.fire({ type: "agent_end" });
+		driver.emitEvent({ type: "tool_execution_end", opRef: "foreign-op" });
+		driver.emitEvent({ type: "agent_end" });
 		expect(mailbox.lastTurnWorkAt).toBeUndefined();
 
 		const keepAliveThroughRelease = (d: GuardDriver): void => {
 			const steps = Math.ceil(STALL_RELEASE_MS / 60_000);
 			for (let step = 0; step < steps; step++) {
 				clock.advance(60_000);
-				d.fire({ type: "tool_execution_update" });
+				d.emitEvent({ type: "tool_execution_update" });
 			}
 			router.sweepStalls();
 		};
@@ -723,7 +710,7 @@ describe("OriginRouter stall probe, event isolation, and long-turn progress", ()
 			clock.advance(STALL_MS);
 			expect(router.sweepStalls()).toBe(1);
 			clock.advance(10_000);
-			driver.fire({ type: "tool_execution_end" });
+			driver.emitEvent({ type: "tool_execution_end" });
 			expect(mailbox.lastTurnWorkAt).toBe(clock.now());
 			keepAliveThroughRelease(driver);
 		}
@@ -748,7 +735,7 @@ describe("OriginRouter stall probe, event isolation, and long-turn progress", ()
 			expect(router.sweepStalls()).toBe(1);
 			if (round < STALL_NOTIFY_COUNT - 1) {
 				clock.advance(10_000);
-				driver.fire({ type: "tool_execution_update" });
+				driver.emitEvent({ type: "tool_execution_update" });
 				keepAliveThroughRelease(driver);
 			}
 		}
@@ -764,7 +751,7 @@ describe("OriginRouter stall probe, event isolation, and long-turn progress", ()
 		if (!driver) throw new Error("missing driver");
 		// A-1: output marks the first response, so the turn is judged on the stream clock from here (a monitor turn
 		// with no output at all is the first-event phase and stalls at FIRST_EVENT_STALL_MS instead).
-		driver.fire({ type: "message_update" });
+		driver.emitEvent({ type: "message_update" });
 
 		// Wall jumps +25 min while only 1 min of real (monotonic) time passes: a healthy, streaming turn.
 		clock.advanceWall(25 * 60_000);
@@ -808,7 +795,7 @@ describe("OriginRouter stall probe, event isolation, and long-turn progress", ()
 		// Wall jumps +25 min (30 s of real time); a correlated event clears the stall.
 		clock.advanceWall(25 * 60_000);
 		clock.advanceMono(30_000);
-		driver.fire({ type: "tool_execution_end", opRef });
+		driver.emitEvent({ type: "tool_execution_end", opRef });
 		expect(lines.some((l) => l.includes("event=stall_cleared"))).toBe(true);
 		// `lastWorkAt` stays a wall stamp: the task sweeper reads it as wall time.
 		expect(mailbox.lastTurnWorkAt).toBe(clock.now());

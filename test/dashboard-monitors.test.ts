@@ -13,6 +13,7 @@ import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src
 import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
 import { openStore } from "../src/store/db";
 import { localIso } from "../src/time";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 /** 2026-11-06 01:00 KST (a Friday). */
 const NOW = Date.parse("2026-11-05T16:00:00Z");
@@ -115,24 +116,13 @@ function addEvents(monitorId: string, events: Ev[]): void {
 
 /** A home with only a database (and config channels): the monitors section is under test. */
 function deps(): SnapshotDeps {
-	return {
+	return stubSnapshotDeps({
 		homeDir: home,
-		repoDir: "/srv/jabbu",
-		timezone: "Asia/Seoul",
 		config: {
 			channels: { discord: { logChannelId: "678901234567890123", escalationChannelId: "789012345678901234" } },
 		},
 		now: () => NOW,
-		callDaemon: async () => {
-			throw new Error("no daemon");
-		},
-		run: async () => ({ code: 1, stdout: "", timedOut: false }),
-		ompVersion: async () => "omp-stub 0.0.0",
-		hostOps: () => {
-			throw new Error("no hosts");
-		},
-		collectGates: () => [],
-	};
+	});
 }
 
 async function monitorsOf(): Promise<{ snapshot: DashboardSnapshot; items: MonitorInfo[]; json: string }> {
