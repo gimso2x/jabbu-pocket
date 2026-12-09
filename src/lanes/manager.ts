@@ -733,9 +733,8 @@ export class LaneManager {
 					editCard(this.#deps, reopened, cardTs, { kind: "rework", reason: "오너가 레인을 다시 열었습니다." }),
 				);
 			}
-		} else if (lane.status === "done-claimed") {
+		} else if (lane.status === "done-claimed")
 			store.transitionLane(lane.name, "working", { event: "owner_reply" }, { claim: undefined });
-		}
 	}
 
 	/**
@@ -1497,16 +1496,17 @@ export class LaneManager {
 		);
 		this.#deps.log.info("lane_closed", { lane: lane.name, sha });
 		const rendered = await this.#sync(closed, "transition");
-		// The turn that made the claim still delivers its closing report before the child stops.
-		void this.#deps
-			.stopWhenIdle(lane.originKey)
-			.catch((error: unknown) => this.#deps.log.error("lane_stop_failed", { lane: lane.name, ...errorFields(error) }));
-		if (lands) this.#spawn(lane.name, () => this.#announce(lane.name));
 		const prefix = held === OWNER_ACCEPTED ? `오너 수락으로 닫았습니다: 커밋 ${sha}.` : `검증 통과: 커밋 ${sha}.`;
-		return {
-			text: `${prefix} 레인 ${lane.name}을 닫았습니다.${lands ? ` ${branch}를 ${baseBranch}에 합치는 일은 코어와 오너가 합니다(스레드의 Outcome 카드).` : ""}`,
-			row: rendered,
-		};
+		// The turn that made the claim still delivers its closing report before the child stops; the stop is awaited, so a failed stop comes back as a failure text, not a success claim.
+		let text = `${prefix} 레인 ${lane.name}을 닫았습니다.${lands ? ` ${branch}를 ${baseBranch}에 합치는 일은 코어와 오너가 합니다(스레드의 Outcome 카드).` : ""}`;
+		try {
+			await this.#deps.stopWhenIdle(lane.originKey);
+		} catch (error) {
+			this.#deps.log.error("lane_stop_failed", { lane: lane.name, ...errorFields(error) });
+			text = `레인 ${lane.name}은 닫았지만 자식 에이전트를 멈추지 못했습니다(커밋 ${sha}) — 계속 돌 수 있으니 확인해 주세요.`;
+		}
+		if (lands) this.#spawn(lane.name, () => this.#announce(lane.name));
+		return { text, row: rendered };
 	}
 
 	/** `[reason]` while an apply code rollback holds auto-merge (`autoland.hold`, logged `task_autoland_held`); `[]` otherwise. */
