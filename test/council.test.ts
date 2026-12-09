@@ -428,6 +428,7 @@ describe("council config and command", () => {
 		["council.fallbacks", { models: ["a/x", "b/y"], fallbacks: { "c/z": "d/w" } }],
 		["council.fallbacks", { models: ["a/x", "b/y"], fallbacks: { "b/y": "a/x" } }],
 		["council.fallbacks", { models: ["a/x", "b/y"], fallbacks: { "b/y": "bad model" } }],
+		["council.fallbacks", { models: ["a/x", "b/y", "c/z"], fallbacks: { "a/x": "d/w", "b/y": "d/w" } }],
 		["council.fallbacks", { models: ["a/x", "b/y"], fallbacks: ["c/z"] }],
 		["council.extra", { models: ["a/x", "b/y"], extra: 1 }],
 		["council", "a/x"],
