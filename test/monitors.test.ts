@@ -18,6 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { OriginRouter, sessionDirFor } from "../src/core/origin";
+import { monitorOrigin } from "../src/core/origin-prefixes";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import {
@@ -25,7 +26,6 @@ import {
 	type EventStage,
 	MONITOR_INCIDENT_REPEAT_MS,
 	type MonitorEventRow,
-	monitorOrigin,
 	nextFireOf,
 	openMonitorLedger,
 } from "../src/monitors/ledger";
@@ -484,6 +484,33 @@ describe("monitors: freeze switch", () => {
 		await until(() => store.monitors.listEvents().filter(answered).length === 1);
 		expect(prompts()).toHaveLength(1);
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+	});
+});
+
+describe("monitors: at re-enable (r70 F5)", () => {
+	test("re-enabling a spent one-shot `at` monitor logs monitor_at_already_fired, fires nothing, and disables it again", async () => {
+		const monitor = store.monitors.addMonitor({
+			name: "once",
+			trigger: { kind: "at", at: new Date(T0 + MINUTE).toISOString() },
+			instruction: "do it",
+			overlap: "queue",
+			enabled: true,
+		});
+		clock.advance(2 * MINUTE);
+		expect((await run()).claimed).toBe(1);
+		await until(() => store.monitors.listEvents().filter(answered).length === 1);
+		expect(prompts()).toHaveLength(1);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+
+		// The owner re-enables it; the trigger is unchanged, so the slot is the one it already fired.
+		store.monitors.updateMonitor(monitor.id, { ...specOfRow(monitor), enabled: true });
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(true);
+		clock.advance(MINUTE);
+		expect(await run()).toMatchObject({ claimed: 0, dispatched: 0 });
+		expect(prompts()).toHaveLength(1);
+		expect(store.monitors.listEvents()).toHaveLength(1);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+		expect(logLines.filter((line) => line.includes("event=monitor_at_already_fired"))).toHaveLength(1);
 	});
 });
 
@@ -1157,7 +1184,7 @@ describe("monitors: verbatim delivery", () => {
 		expect(stages()).toEqual(["authored", "authored", "authored", "authored", "authored", "authored"]);
 	});
 
-	test("copyChannel gets one `<opRef>:copy` of the post", async () => {
+	test("copyChannel gets one `monitor-copy:<eventId>` of the post", async () => {
 		const { runOnce } = withRouter();
 		const monitor = verbatimMonitor(PAYLOAD, { copyChannel: COPY_CHANNEL });
 		clock.advance(MINUTE);
@@ -1167,7 +1194,7 @@ describe("monitors: verbatim delivery", () => {
 		const opRef = `monitor:${monitor.id}:${event?.eventId}:1:verbatim`;
 		expect(rows.map((row) => [row.opRef, row.threadRef, row.body])).toEqual([
 			[opRef, `${OWNER_DM}:-`, `⏰ relay\n${PAYLOAD}`],
-			[`${opRef}:copy`, `${COPY_CHANNEL}:-`, `⏰ relay\n${PAYLOAD}`],
+			[`monitor-copy:${event?.eventId}`, `${COPY_CHANNEL}:-`, `⏰ relay\n${PAYLOAD}`],
 		]);
 		expect(event?.deliveryId).toBe(rows[0]?.deliveryId);
 	});
@@ -1377,7 +1404,7 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		const rows = store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
 		expect(rows.map((row) => [row.opRef, row.threadRef, row.body])).toEqual([
 			[opRef, `${OWNER_DM}:-`, `⏰ brief\n${PAYLOAD}`],
-			[`${opRef}:copy`, `${COPY_CHANNEL}:-`, `⏰ brief\n${PAYLOAD}`],
+			[`monitor-copy:${event?.eventId}`, `${COPY_CHANNEL}:-`, `⏰ brief\n${PAYLOAD}`],
 		]);
 		expect([event?.stage, event?.payload, event?.answer, event?.deliveryId]).toEqual([
 			"authored",
@@ -1982,6 +2009,33 @@ describe("monitors: delivery expiry", () => {
 		expect(notices).toHaveLength(1);
 		expect(notices[0]?.body).toContain("delivery_expired");
 		expect(notices[0]?.threadRef).toBe(`${OWNER_DM}:-`);
+	});
+
+	test("a retried event posts its copy-channel copy only once", async () => {
+		behavior.respond = () => "disk 91%";
+		const monitor = cronMonitor("0 0 1 1 *", { name: "disk", copyChannel: COPY_CHANNEL });
+		const event = store.monitors.admitManual(monitor.id);
+		const current = () => store.monitors.getEvent(event.eventId) as MonitorEventRow;
+
+		await run();
+		await until(() => current().stage === "authored");
+		const copies = () =>
+			store
+				.listDeliveries({ originKey: monitorOrigin(monitor.id) })
+				.filter((row) => row.threadRef === `${COPY_CHANNEL}:-`);
+		expect(copies()).toHaveLength(1);
+
+		// Both deliveries sit pending for over a day: both expire, and the event fails onto the retry path.
+		clock.advance(25 * HOUR);
+		expect(store.sweepExpired()).toBe(2);
+		await run();
+		expect([current().stage, current().attempts, current().error]).toEqual(["failed", 1, "delivery_expired"]);
+		// Past the backoff the failed head runs again and answers anew: a second primary posts, the copy must not.
+		clock.advance(BACKOFF_1);
+		await run();
+		await until(() => current().stage === "authored");
+		expect(copies()).toHaveLength(1);
+		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) })).toHaveLength(3);
 	});
 });
 
@@ -2817,9 +2871,10 @@ describe("monitors: spec validation", () => {
 });
 
 describe("monitors: rows of a removed trigger kind", () => {
-	test("a stored webhook or watcher row is unsupported: no next fire, no event on any tick, described as 지원 안 함", async () => {
-		const kinds = ["webhook", "watcher"] as const;
-		const ids = kinds.map((kind) => {
+	const wasKinds = ["webhook", "watcher", "fswatch"] as const;
+
+	test("a stored webhook, watcher or fswatch row is unsupported: no next fire, no event on any tick, described as 지원 안 함", async () => {
+		const ids = wasKinds.map((kind) => {
 			const row = cronMonitor("* * * * *", { name: kind });
 			const db = new Database(join(dir, "jabbu.db"));
 			db.run("UPDATE monitors SET trigger_json = ? WHERE id = ?", [
@@ -2831,7 +2886,7 @@ describe("monitors: rows of a removed trigger kind", () => {
 			db.close();
 			return row.id;
 		});
-		for (const [index, was] of kinds.entries()) {
+		for (const [index, was] of wasKinds.entries()) {
 			const row = store.monitors.getMonitor(ids[index] as string);
 			if (row === undefined) throw new Error("monitor gone");
 			expect(row.trigger).toEqual({ kind: "unsupported", was });
@@ -2849,9 +2904,9 @@ describe("monitors: rows of a removed trigger kind", () => {
 
 	test("a spec naming the removed kinds is rejected", () => {
 		const ctx = { scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" };
-		for (const kind of ["webhook", "watcher"]) {
+		for (const kind of wasKinds) {
 			expect(() => parseMonitorSpec({ name: "n", trigger: { kind }, instruction: "x" }, ctx)).toThrow(
-				'trigger.kind must be "cron", "at", "script" or "fswatch"',
+				'trigger.kind must be "cron", "at" or "script"',
 			);
 		}
 	});

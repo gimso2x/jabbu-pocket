@@ -12,13 +12,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
-import { Daemon } from "../src/daemon/daemon";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { Daemon } from "../src/daemon/daemon";
 import type { PrTools } from "../src/lanes/pr";
 import type { PrLandCrashPoint } from "../src/lanes/pr-land-steps";
 import { defaultGit, type GitRunner } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import { checkLeaks } from "../src/release/leak-check";
 import { acceptanceItems, docsDirOf, renderProgress, renderSpec } from "../src/tasks/docs";
@@ -29,7 +29,7 @@ import { remoteIntegrityBase } from "../src/tasks/land-remote";
 import type { TaskRow } from "../src/tasks/ledger";
 import { integrityBaseOf } from "../src/tasks/pr-land-task";
 import { discordBinding, GUILD, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { FakeGh } from "./helpers/fake-gh";
 import { git } from "./helpers/git-fixtures";
 import { CHANNEL, commitFiles, initRepoOf, landElsewhere, passed, SLUG, THREAD } from "./helpers/task-pr-harness";
@@ -168,8 +168,7 @@ class RemoteWorld {
 		const gitleaks = join(this.root, "gitleaks");
 		writeFileSync(gitleaks, "#!/bin/sh\nexit 0\n");
 		chmodSync(gitleaks, 0o755);
-		this.daemon = new Daemon({
-			...daemonTestOptions(),
+		this.daemon = testDaemon({
 			config: {
 				...this.home.config,
 				herdr: { bin: "herdr" },
@@ -179,8 +178,6 @@ class RemoteWorld {
 			},
 			channels: [discordBinding(this.transport)],
 			log: createLogger({ sink: () => {}, clock: this.clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			clock: this.clock,
 			taskSweepMs: 0,
 			herdrRun: this.#herdrRun(),
@@ -733,6 +730,19 @@ describe("원격 merge-base: 워커가 base를 merge한 뒤 무결성 diff의 �
 		const w = await start();
 		const merged = mergedTask(w);
 		expect(await remoteIntegrityBase(env(w), merged.row)).toBe(merged.baseSide);
+		expect(git(w.repo, "for-each-ref", "refs/jabbu")).toBe("");
+	});
+
+	test("원격 merge-base: fetch는 됐는데 rev-parse가 실패해도 임시 ref를 남기지 않는다 (r70 F6)", async () => {
+		const w = await start();
+		const merged = mergedTask(w);
+		// The fetch lands the temp ref, then its rev-parse reads nothing back: the probe fails, and the ref
+		// it already wrote must still be dropped instead of pinning the fetched objects against gc.
+		const failingRevParse: GitRunner = async (args) =>
+			args.includes("rev-parse") && args.some((arg) => arg.startsWith("refs/jabbu/task/"))
+				? { code: 0, stdout: "", stderr: "" }
+				: defaultGit(args);
+		expect(await remoteIntegrityBase({ ...env(w), git: failingRevParse }, merged.row)).toBeUndefined();
 		expect(git(w.repo, "for-each-ref", "refs/jabbu")).toBe("");
 	});
 

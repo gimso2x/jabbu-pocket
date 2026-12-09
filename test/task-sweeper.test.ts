@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as fc from "fast-check";
 import { previewLine } from "../src/core/preview-line";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
 import { DiscordChannel } from "../src/discord/channel";
 import { type HerdrAgentStatusResult, realProcessRunner, setLocalHerdrBin } from "../src/dispatch/omp";
@@ -53,7 +53,7 @@ import { discordBinding, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscor
 import { registryOf } from "./helpers/channels";
 import { killSpawned, runMain } from "./helpers/daemon-process";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { git as gitFixture } from "./helpers/git-fixtures";
 import { assertAsyncProp } from "./helpers/prop";
 
@@ -2137,8 +2137,7 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 		herdrTimeouts = [];
 		herdrAgents = [];
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			herdrRun: async (cmd, opts) => {
 				herdrCalls.push(cmd);
 				herdrTimeouts.push(opts.timeoutMs);
@@ -2149,8 +2148,6 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 			channels: [discordBinding(transport)],
 			clock,
 			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			taskSweepMs: 0,
 			gateSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
@@ -2266,15 +2263,12 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 	test("with herdrBoard.url the daemon's Outcome card links the dashboard diff view of the task", async () => {
 		await daemon.stop();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			herdrRun: async () => ({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }),
 			config: { ...home.config, herdr: {}, herdrBoard: { url: "https://board.test/", api: "http://127.0.0.1:9" } },
 			channels: [discordBinding(transport)],
 			clock,
 			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			taskSweepMs: 0,
 			gateSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
@@ -2346,8 +2340,7 @@ describe("daemon: herdr off (config without herdr)", () => {
 		const lines: string[] = [];
 		const herdrCalls: string[][] = [];
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			herdrRun: async (cmd) => {
 				herdrCalls.push(cmd);
 				return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
@@ -2356,7 +2349,6 @@ describe("daemon: herdr off (config without herdr)", () => {
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			clock,
 			log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
 			bootId: "boot-herdr-off",
 			taskSweepMs: 0,
 			gateSweepMs: 0,
@@ -3301,7 +3293,7 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 		const [result] = await r.sweeper.sweep();
 		expect(result?.actions).toEqual(["block retry failed", "working → blocked, 🚧", "blocked notice"]);
 		expect(sent.filter((text) => text.startsWith(BLOCK_RETRY_HEAD))).toHaveLength(1);
-		expect(marks(r, "blockretry:")).toEqual([`blockretry:${T0 + 5 * MIN}`]);
+		expect(marks(r, "blockretry:")).toEqual([]);
 		expect(r.ledger.require(r.row.taskId).status).toBe("blocked");
 		expect(added(r)).toEqual(["🚧"]);
 		expect(texts(r)).toHaveLength(1);
@@ -3310,6 +3302,47 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 		await r.sweeper.sweep();
 		expect(sent.filter((text) => text.startsWith(BLOCK_RETRY_HEAD))).toHaveLength(1);
 		expect(texts(r)).toHaveLength(1);
+	});
+
+	// r67 F2: a failed send must not consume one of the 3 retry windows. Three failed sends in one resume
+	// window leave the budget untouched, so the fourth block still gets its retry prompt (the old code recorded
+	// the mark before the send, so the fourth block went straight to the card with no prompt attempted).
+	test("r67 F2: three failed retry sends leave the budget untouched — the fourth block still gets a retry prompt", async () => {
+		const sent: string[] = [];
+		let failuresLeft = 3;
+		const r = rig({
+			remind: async (_row, text) => {
+				sent.push(text);
+				if (failuresLeft > 0) {
+					failuresLeft -= 1;
+					return { ok: false, error: "agent_gone" };
+				}
+				return { ok: true };
+			},
+		});
+		const block = async (): Promise<readonly string[] | undefined> => {
+			r.next.value = blocked();
+			const [result] = await r.sweeper.sweep();
+			return result?.actions;
+		};
+		const unblock = async (): Promise<void> => {
+			r.next.value = { ok: true, judgement: judgement({ updatedAtMs: r.clock.ms }) };
+			await r.sweeper.sweep();
+			expect(r.ledger.require(r.row.taskId).status).toBe("working");
+		};
+		for (let i = 0; i < 3; i += 1) {
+			r.clock.ms = T0 + (5 + i * 10) * MIN;
+			expect(await block()).toEqual(["block retry failed", "working → blocked, 🚧", "blocked notice"]);
+			expect(marks(r, "blockretry:")).toEqual([]);
+			r.clock.ms += 5 * MIN;
+			await unblock();
+		}
+		r.clock.ms = T0 + 40 * MIN;
+		expect(await block()).toEqual(["block retry to agent"]);
+		expect(sent.filter((text) => text.startsWith(BLOCK_RETRY_HEAD))).toHaveLength(4);
+		expect(marks(r, "blockretry:")).toEqual([`blockretry:${T0 + 40 * MIN}`]);
+		expect(r.ledger.require(r.row.taskId).status).toBe("working");
+		expect(texts(r)).toHaveLength(3);
 	});
 
 	test("AC-7: a frozen or owner-paused task goes to the card at once, without a retry", async () => {

@@ -1,12 +1,5 @@
-import type { JabbuConfig } from "./config";
-
-/** `ownerSilenceFallbackMinutes` when the key is left out. */
-export const OWNER_SILENCE_DEFAULT_MINUTES = 30;
-
-/** Minutes an owner question waits before the recommendation goes ahead; 0: the fallback is off. */
-export function ownerSilenceFallbackMinutes(config: Pick<JabbuConfig, "ownerSilenceFallbackMinutes">): number {
-	return config.ownerSilenceFallbackMinutes ?? OWNER_SILENCE_DEFAULT_MINUTES;
-}
+/** Minutes an owner question waits before the recommendation goes ahead. */
+export const OWNER_SILENCE_MINUTES = 30;
 
 /** The prompt a lane or [TASK] gets when its reversible question stayed unanswered for `minutes`. */
 export const silencePrompt = (minutes: number, recommend: string): string =>

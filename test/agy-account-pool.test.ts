@@ -19,7 +19,7 @@ import { ROTATION_CONTEXT_HEADER, THREAD_QUESTION_LINE, THREAD_ROOT_LINE } from 
 import { openBotStore } from "../src/core/origin";
 import { createBotDriverFactory } from "../src/daemon/bot-driver";
 import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
-import { renderStatusText, type StatusReport } from "../src/daemon/status";
+import { renderStatusText } from "../src/daemon/status-render";
 import { createLogger } from "../src/log";
 import { AgyAccountPool } from "../src/omp/agy-account-pool";
 import { AgyOmpDriver } from "../src/omp/agy-driver";
@@ -31,9 +31,11 @@ import {
 	QUOTA_RESET_BUFFER_MS,
 } from "../src/omp/agy-quota";
 import { FakeOmpDriver } from "../src/omp/fake-driver";
+import type { StatusReport } from "../src/ops/status";
 import { redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { makeHome } from "./helpers/bot-home";
+import { emptyStatus } from "./helpers/status-report";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const tempDirs: string[] = [];
@@ -407,21 +409,14 @@ test("AgyAccountPool syncs external JSON state, merges with Math.max on save, an
 });
 
 test("renderStatusText formats agyAccounts line with blocked reset time", () => {
-	const baseReport: StatusReport = {
+	const baseReport: StatusReport = emptyStatus({
 		ompVersion: "19.1.1",
-		timezone: "Asia/Seoul",
-		daemonRunning: true,
-		origins: [],
-		ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-		inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-		monitors: { count: 0, next: null },
-		openGates: [],
 		agyAccounts: {
 			current: "acct2",
 			total: 3,
 			blocked: [{ name: "acct1", until: Date.UTC(2026, 10, 24, 23, 52, 0) }],
 		},
-	};
+	});
 	const rendered = renderStatusText(baseReport);
 	expect(rendered).toContain("agy 계정: acct2 (총 3개 · 막힘: acct1 ");
 	expect(rendered).toContain("2026-11-25 08:52");
@@ -447,16 +442,9 @@ test("renderStatusText formats agyAccounts line with blocked reset time", () => 
 });
 
 test("renderStatusText shows the daemon version when the report carries it, nothing when it does not (r36 F5)", () => {
-	const baseReport: StatusReport = {
+	const baseReport: StatusReport = emptyStatus({
 		ompVersion: "19.1.1",
-		timezone: "Asia/Seoul",
-		daemonRunning: true,
-		origins: [],
-		ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-		inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-		monitors: { count: 0, next: null },
-		openGates: [],
-	};
+	});
 	expect(renderStatusText({ ...baseReport, version: "0.2.0" })).toContain("데몬 버전 0.2.0");
 	expect(renderStatusText(baseReport)).not.toContain("데몬 버전");
 });

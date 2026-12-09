@@ -1,7 +1,10 @@
-import { DISCORD_LANE_CHANNEL_MISSING } from "../lanes/trigger";
-import { type Bilingual, bi, enFirst, heading, koBoth, koOnly, type PromptLanguage, say } from "./prompt-language";
+import { type Bilingual, bi, enFirst, heading, koBoth, koOnly, type PromptLanguage, say } from "../prompt-language";
 
 // The code-defined lines of the safety floors, each in both languages (`Bilingual`); `prompt.ts` picks the language.
+
+/** Why a Discord DM opens no lane: a lane lives in a server-channel thread, and the DM has none to name. */
+export const DISCORD_LANE_CHANNEL_MISSING =
+	"Discord DM에서 레인을 열려면 config `channels.discord.laneChannelId`(레인을 열 서버 텍스트 채널 id)가 필요합니다. 서버 채널·스레드에서 요청하면 그 채널에 열립니다.";
 
 /** Sessions whose omp dialogs reach the owner as chat cards: `ask` is fine, and this is what an unanswered one does. */
 export const ASK_ALLOWED_LINE = koOnly(

@@ -93,6 +93,36 @@ export class FollowupTimerLedger {
 		return Number(result.lastInsertRowid);
 	}
 
+	/** One open timer by id; `undefined` when it is closed, a wait row, or unknown. */
+	get(id: number): TimerRow | undefined {
+		const raw = this.#db.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND ${OPEN}`).get(id) as RawTimer | null;
+		return raw === null ? undefined : toTimer(raw);
+	}
+
+	/**
+	 * Moves an open cron timer past its expiry window to its next occurrence, without firing it; the row after the
+	 * move, or `undefined` when it is not an open cron timer past its time. `whileAdvanced` records the skip warning
+	 * inside the same transaction (the `expire()` pattern): a warning that fails to record rolls the move back, so
+	 * the row stays unmoved for the next sweep instead of losing its warning forever.
+	 */
+	advancePastExpiry(
+		id: number,
+		dueAt: number,
+		expiresAt: number,
+		now: number,
+		whileAdvanced: (row: TimerRow, nextAt: number) => void,
+	): TimerRow | undefined {
+		return this.#db.transaction((): TimerRow | undefined => {
+			const raw = this.#db
+				.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND ${OPEN} AND cron IS NOT NULL AND expires_at <= ?`)
+				.get(id, now) as RawTimer | null;
+			if (raw === null) return undefined;
+			this.#db.query("UPDATE followups SET due_at = ?, expires_at = ? WHERE id = ?").run(dueAt, expiresAt, id);
+			whileAdvanced(toTimer(raw), dueAt);
+			return toTimer({ ...raw, due_at: dueAt, expires_at: expiresAt });
+		})();
+	}
+
 	/** Open timers, optionally of one origin, by next occurrence (none left last), then id. */
 	open(origin?: string): TimerRow[] {
 		const sql = `SELECT ${COLUMNS} FROM followups WHERE ${OPEN} AND (? IS NULL OR origin = ?) ORDER BY due_at IS NULL, due_at, id`;
@@ -163,31 +193,51 @@ export class FollowupTimerLedger {
 
 	/**
 	 * Settles every open row whose claimed occurrence never reached the thread (`fired > injected`): `injected` catches
-	 * up so it is reported once, and a one-shot (no cron) closes as `missed` in the same transaction. Each row has its
-	 * own transaction; the rows it changed, with `n` the occurrence number.
+	 * up so it is reported once, and a one-shot (no cron) closes as `missed` in the same transaction. `whileSettled`
+	 * records the row's warning inside that same transaction (the `expire()` pattern): a warning that fails to record
+	 * rolls the settle back, so the row stays open for the next sweep instead of losing its warning forever. Each row
+	 * has its own transaction; the rows it settled and the rows whose warning failed, with `n` the occurrence number.
 	 */
-	settleMissed(now: number): Array<{ row: TimerRow; n: number; closed: boolean }> {
+	settleMissed(
+		now: number,
+		whileSettled: (settled: { row: TimerRow; n: number; closed: boolean }) => void,
+	): {
+		settled: Array<{ row: TimerRow; n: number; closed: boolean }>;
+		failed: Array<{ row: TimerRow; n: number; error: unknown }>;
+	} {
 		const ids = this.#db
 			.query(`SELECT id FROM followups WHERE ${OPEN} AND fired > injected ORDER BY id`)
 			.all() as Array<{ id: number }>;
 		const settled: Array<{ row: TimerRow; n: number; closed: boolean }> = [];
+		const failed: Array<{ row: TimerRow; n: number; error: unknown }> = [];
 		for (const { id } of ids) {
-			const one = this.#db.transaction((): { row: TimerRow; n: number; closed: boolean } | undefined => {
+			try {
+				const one = this.#db.transaction((): { row: TimerRow; n: number; closed: boolean } | undefined => {
+					const raw = this.#db
+						.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND ${OPEN} AND fired > injected`)
+						.get(id) as RawTimer | null;
+					if (raw === null) return undefined;
+					const result = this.#db
+						.query("UPDATE followups SET injected = fired WHERE id = ? AND injected < fired AND closed_at IS NULL")
+						.run(id);
+					if (result.changes !== 1) return undefined;
+					const closed = raw.cron === null;
+					if (closed)
+						this.#db.query("UPDATE followups SET closed_at = ?, close_reason = 'missed' WHERE id = ?").run(now, id);
+					const done = { row: toTimer(raw), n: raw.fired, closed };
+					whileSettled(done);
+					return done;
+				})();
+				if (one !== undefined) settled.push(one);
+			} catch (error) {
+				// The warning failed, so the row's transaction rolled back: report the still-open row and leave it
+				// for the next sweep instead of closing it without its warning.
 				const raw = this.#db
 					.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND ${OPEN} AND fired > injected`)
 					.get(id) as RawTimer | null;
-				if (raw === null) return undefined;
-				const result = this.#db
-					.query("UPDATE followups SET injected = fired WHERE id = ? AND injected < fired AND closed_at IS NULL")
-					.run(id);
-				if (result.changes !== 1) return undefined;
-				const closed = raw.cron === null;
-				if (closed)
-					this.#db.query("UPDATE followups SET closed_at = ?, close_reason = 'missed' WHERE id = ?").run(now, id);
-				return { row: toTimer(raw), n: raw.fired, closed };
-			})();
-			if (one !== undefined) settled.push(one);
+				if (raw !== null) failed.push({ row: toTimer(raw), n: raw.fired, error });
+			}
 		}
-		return settled;
+		return { settled, failed };
 	}
 }

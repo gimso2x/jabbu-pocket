@@ -105,6 +105,17 @@ describe("turn trace reader", () => {
 		expect(pending?.detail).toBe("응답 생성 중");
 	});
 
+	test("an uncertain turn stays live: its root runs and its unanswered tool is not failed (r67 F7)", () => {
+		seed("uncertain");
+		put(sessionFile, assistant("a1", 1000, 2000, { stopReason: "toolUse", content: [call("t1", "bash", "x")] }));
+		const trace = traceOf();
+		expect([trace.live, trace.root.status, trace.root.end]).toEqual([true, "running", undefined]);
+		expect((trace.root.children ?? []).map(shape)).toEqual([
+			["a1", "llm", "done", 1000, 2000],
+			["t1", "tool", "running", 2000, undefined],
+		]);
+	});
+
 	test("a finished turn stops at the next dispatch, fails a tool call never answered and ends with its last span", () => {
 		seed("answered", 20_000);
 		put(sessionFile, assistant("a1", 1000, 2000, { stopReason: "toolUse", content: [call("t1", "bash", "x")] }));
@@ -390,6 +401,29 @@ describe("delegated workers in the turn trace", () => {
 			expect(doing).not.toContain("끝남");
 			expect(doing).not.toContain("실패");
 		}
+	});
+
+	test("a finished lane without a closed event ends its bar at its last history event, not now (r67 F5)", () => {
+		seed("answered", 20_000);
+		// No session file: the span is bar-only and its end is
+		// the bar end.
+		addLane("lane-done", 4000, { parent: ORIGIN, status: "done-claimed" });
+		withDb((db) =>
+			db.run("UPDATE lanes SET history = ? WHERE name = 'lane-done'", [
+				JSON.stringify([
+					{ at: T0 + 4000, event: "created" },
+					{ at: T0 + 12_000, event: "claim" },
+				]),
+			]),
+		);
+		const trace = traceOf();
+		expect(byId(trace, "L-lane-done") && shape(byId(trace, "L-lane-done") as TraceSpan)).toEqual([
+			"L-lane-done",
+			"subagent",
+			"done",
+			4000,
+			12_000,
+		]);
 	});
 
 	test("only this turn's workers: another window, another origin, a lane without or with another parentOrigin stay out; a followup-only TASK joins with starts at or after 0", () => {

@@ -3,7 +3,7 @@ import { cpus, loadavg } from "node:os";
 import { dirname } from "node:path";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
 import type { LaneLandRepoConfig } from "../config-validate";
-import type { ProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import {
 	DEFAULT_MAX_WORKERS,
 	DEFAULT_MIN_FREE_DISK_GIB,
@@ -267,6 +267,22 @@ export async function pickTaskHost(input: PickTaskHostInput): Promise<PickTaskHo
 		return { kind: "picked", host: null, repo: specRepo, reason: "explicit:local", auto: false, candidates: [] };
 	}
 	if (requestedHost !== undefined && requestedHost !== "auto") {
+		const entry = dispatchHosts?.[requestedHost];
+		if (entry !== undefined) {
+			const mappedRepo = resolveRemoteRepo(specRepo, requestedHost, entry, lanesLand);
+			if (mappedRepo === undefined && Object.keys(entry.repos ?? {}).length > 0)
+				throw new Error(
+					`호스트 ${requestedHost}에 이 저장소의 매핑이 없습니다(dispatchHosts repos·lanes.land.remotes)`,
+				);
+			return {
+				kind: "picked",
+				host: requestedHost,
+				repo: mappedRepo ?? specRepo,
+				reason: `explicit:${requestedHost}`,
+				auto: false,
+				candidates: [],
+			};
+		}
 		return {
 			kind: "picked",
 			host: requestedHost,

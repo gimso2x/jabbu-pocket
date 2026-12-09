@@ -70,7 +70,7 @@ export function answerPrompt(question: string): string {
 }
 
 function labeled(items: ReadonlyArray<{ label: string; text: string }>): string {
-	return items.map((item) => `### ${item.label}\n${item.text.slice(0, ANSWER_CLIP)}`).join("\n\n");
+	return items.map((item) => `### ${item.label}\n${cutCodePointSafe(item.text, ANSWER_CLIP)}`).join("\n\n");
 }
 
 export function critiquePrompt(
@@ -206,7 +206,15 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 		.filter((p) => p.critique !== undefined)
 		.map((p) => ({ label: p.label ?? "", text: p.critique ?? "" }));
 	// 기본 종합 모델은 models[0]이되, 그 모델이 실패해 대체됐으면 대체 모델(죽은 모델에 종합을 맡기지 않는다).
-	const synthModel = config.synthModel ?? alive[0]?.model ?? config.models[0] ?? "";
+	// 명시한 종합 모델도 마찬가지: 대체됐으면 대체 모델, 대체마저 실패했으면 살아남은 첫 모델.
+	const replacedSynth =
+		config.synthModel === undefined ? undefined : participants.find((p) => p.replaced?.model === config.synthModel);
+	const synthModel =
+		replacedSynth !== undefined
+			? replacedSynth.answer !== undefined
+				? replacedSynth.model
+				: (alive[0]?.model ?? config.models[0] ?? "")
+			: (config.synthModel ?? alive[0]?.model ?? config.models[0] ?? "");
 	const synth = await run(synthModel, "synth", synthPrompt(question, answers, critiques));
 	if (!synth.ok) {
 		return finish(false, `협의 실패: 종합(${synthModel})이 ${reasonOf(synth)}`, participants, "");

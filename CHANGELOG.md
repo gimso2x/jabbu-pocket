@@ -4,7 +4,44 @@
 
 ## Unreleased
 
+- 대화 에이전트: `"agent": "gjc"`로 대화를 Gajae Code(`gjc >= 0.17.5`, 검증 상한 0.18)로 구동합니다. 공유 gjc 브로커에 대화마다 세션을 만들고 `gjc sdk serve --stdio` 릴레이로 턴을 주고받으며, 모델은 `gjc/<provider>/<id>`, 설정은 `runtime.gjc`(`executable`·`agentDir`)입니다. gjc가 멈춘 세션을 되살리지 못하게 막으므로 재시작 뒤에는 회전 요약을 실은 새 세션으로 이어 갑니다. 질문 카드·`!compact`·thinking 전환·`!usage`는 지원하지 않습니다.
+- 호스트 도구: 데몬이 루프백 MCP 서버를 띄워 agy·gjc 대화에도 omp와 같은 호스트 도구(`discord_send_file`·`jabbu_request_approval`·`jabbu_dispatch` 등)를 대화별 1회용 토큰으로 넘깁니다. agy 대화의 "호스트 도구 없음" 제한이 풀립니다.
+- 문서: 사용 설명서에 [대화 에이전트 고르기](docs/guide.md#대화-에이전트-고르기)(omp·agy·gjc 비교표)를 더하고, README 문서 표에 설계 문서(설계 코어·화면 기능 지도·성능 측정) 줄을 더했습니다.
+
+## 0.2.5 — 2026-12-09
+
+> ⚠️ DB 스키마 변동 없음(19 유지). 원격 작업 레인·`fswatch` 모니터 트리거·미사용 CLI(`eval`·`trace-inputs`·`skills lock|verify`)·루트 설정 키 5개를 제거했습니다. `config.json`에 `dispatchPool.laneOffload`나 `dispatchHosts.<호스트>.laneSessionRoot`가 남아 있으면 로드를 거부하니 올리기 전에 지우세요.
+
+- 레인: 원격 작업 레인을 없앴습니다. 작업 레인은 언제나 이 호스트에서 돌고, `jabbu_work_start`의 `host`는 도구 스키마에서 빠졌으며 그래도 보내면 `remote_lane_removed`로 거부합니다. 설정 키 `dispatchPool.laneOffload`와 `dispatchHosts.<호스트>.laneSessionRoot`는 없어져 남아 있으면 `config_invalid field=dispatchPool.laneOffload`로 로드를 거부하니 올리기 전에 지우세요. 옛 장부 행의 호스트 필드는 읽지 않고 로컬 레인으로 봅니다. `[TASK]` ssh-omp 런타임, 원격 QA, 단순 위임 오프로드와 `dispatchHosts`·`dispatchPool`의 다른 키는 그대로입니다.
+- 모니터: 쓰는 설치가 없던 `fswatch`(디렉터리 변경) 트리거를 지웠습니다. 새로 만들거나 `monitors apply`로 적용하면 거부되고, DB에 남은 옛 행은 목록에 `지원 안 함 (fswatch)`로 보이며 발사하지 않습니다. 같은 감시는 `script` 트리거로 짤 수 있습니다.
+- 설정: 어느 설치도 쓰지 않던 루트 키 5개(`agyMcpServers`·`ownerSilenceFallbackMinutes`·`providerConcurrency`·`earlyForegroundReply`·`candidates`)를 지우고 기본 동작으로 고정합니다. 남은 config.json에 이 키가 있으면 `unknown_key` 경고만 나고 무시됩니다. `providerConcurrency`·`earlyForegroundReply`·`agyMcpServers`는 기능 자체가 없어집니다.
+- 레인 착지: PR 모드(`lanes.land.<저장소>.mode = "pr"`)에서는 무결성 승인·확인 불가 승인·오너 수락·범위 밖 파일이 독립 리뷰와 자동 PR 생성을 막지 않게 완화했습니다(동결·오너 멈춤·일반 검사 실패·리뷰 BLOCK·위험도 초과 차단은 유지).
+- 리뷰: `REVIEW.md` 규칙·PR 위험 점수 분류기·PR 템플릿을 보강했습니다.
+- 현황판·정리: 비밀값 색인 세대 번호로 요청 미리보기를 빌드 사이에도 재사용하고, 쓰지 않던 `eval`·`trace-inputs`·`skills lock|verify` CLI와 하네스를 제거했습니다. `test-wsl` 환경 의존 실패와 `floorsScenarios`의 `JABBU_HOME` 의존을 고쳤습니다.
+
+## 0.2.4 — 2026-12-09
+
+> ⚠️ DB 스키마 18 → 19. 이 버전으로 올린 뒤 0.2.3으로 되돌리려면 이 버전이 만든 백업으로 `jabbu-pocket restore`가 필요합니다.
+
+- 세션 폴더: 긴 한글 레인 제목이 URL 인코딩으로 255바이트를 넘어 `ENAMETOOLONG`으로 턴마다 실패하던 문제를 고쳤습니다. 한도를 넘는 이름만 앞부분과 해시로 줄이고, 기존 폴더 이름은 그대로입니다.
+- 레인: 같은 제목 레인을 바로 시작하면 대기 중인 예약을 취소하고, 미완료로 끝난 레인도 스레드의 폐기로 닫습니다. 원격 레인은 확인할 수 없는 경로가 있으면 기약 없이 미루지 않고 실패로 알리며, 풀의 메모리 한도를 대신 씁니다.
+- 작업·타이머: 시작 중에 오너가 닫은 agy 작업을 되돌리지 않고, 중단된 검사 작업의 낡은 표시를 지우며, 너무 큰 기록 문서는 메모로 옮겨 미러가 멈추지 않습니다. 24시간 넘게 늦은 cron 타이머는 그 회차만 건너뜁니다.
+- 현황판·성능: 피어 DB 읽기 연결과 세션 폴더 스캔을 빌드 사이에 재사용하고, 스냅샷 캐시는 가진 값을 먼저 답합니다. 닫힌 레인의 tick 정리를 건너뛰고 압축 이벤트를 메일박스로 전달합니다.
+- 레인 게시판: `jabbu_board_post`에 `mentions`(레인 이름 최대 3개)를 더해 멘션된 레인을 깨우고(10분 제한, 글 본문 없는 코어 안내 한 줄), 다음 턴 알림에는 멘션 글을 `@나`로 먼저 싣습니다. DB 스키마 18 → 19(`board_posts.mentions`).
+
+## 0.2.3 — 2026-12-09
+
+> ⚠️ DB 스키마 17 → 18. 이 버전으로 올린 뒤 0.2.2로 되돌리려면 이 버전이 만든 백업으로 `jabbu-pocket restore`가 필요합니다. 운영 설치는 이제 릴리즈 태그만 따라가는 별도 폴더(`~/opt/jabbu`)를 권합니다.
+
+- 설치: `install.sh` 한 줄(`curl -fsSL …/install.sh | bash`)로 최신 안정 릴리즈를 받고 의존성 설치·`jb` 연결까지 합니다(`JABBU_DIR`·`JABBU_TAG`).
+- 업데이트: `jabbu-pocket update`(짧은 이름 `jb update`)가 최신 안정 릴리즈 태그로 로컬 main을 올리고 의존성을 설치한 뒤 새 코드의 `apply`로 반영합니다(`--tag`·`--no-restart`·`--json`). README·사용 설명서의 설치·업데이트 안내를 릴리즈 기준으로 고쳤습니다.
 - 스레드 타이머: `followup arm --in|--at|--cron --text`로 이 스레드를 정해진 시각에 깨우고(회차당 한 번, 24시간 넘게 늦으면 닫음), `followup list`로 보고 `followup disarm`으로 닫습니다(DB 스키마 17 → 18)
+- 모델 보류: 대화에 고정한 모델과 실제 모델이 다르면 대화를 보류하고 알리며, 폴백으로 모델이 바뀌면 바뀐 모델 이름을 스레드에 한 번 알립니다.
+- 원격 레인: 원격 도구 호출·진행 증거를 ssh로 읽고, 원격 유닛 정지에 시한을 두며, ssh 기동(오버레이 동기화·`~/` 경로·ConnectTimeout)을 단단히 하고, 설정을 다시 읽은 뒤 새 `dispatchHosts`·`dispatchPool`을 봅니다. 원격 레인 비용은 $0이 아니라 모름으로 표시합니다.
+- 작업·워커: herdr [TASK]도 원격 사전 검사를 거치고, 워커 바닥글을 마지막 `--append-system-prompt`에 합치며, agy 기동을 줄 세우고, 되돌아간 리뷰 작업 알림을 도달마다 한 번으로 줄였습니다.
+- 안전·답변: 승인 카드 되돌리기 문구 판정을 넓히고, 글로 흘린 도구 호출 본문을 안내 문구로 가리며, 이모지 중간 자르기와 과거 첨부 핸들 노출을 막았습니다.
+- 모니터·Discord: 겹쳐 건너뛴 검사가 엣지를 잃지 않고, 게이트 깜빡임·같은 오류 알림을 한 번으로 묶습니다. Discord 어댑터의 429 대기 예산, ACK 실패, 버튼 복원, 포럼 공개 범위, 큰 게이트웨이 프레임 처리를 고쳤습니다.
+- 운영·정리: 무출력 omp 종료의 원인 단서를 로그에 남기고, 이벤트 루프 지연 측정을 250ms 간격으로 줄였으며, 현황판 빌드 핫 경로·아침 브리핑 시각 경계를 고쳤습니다. CI는 정적 검사·TLA+를 `static` 잡으로 나눠 나란히 돌립니다.
 
 ## 0.2.2 — 2026-12-08
 
@@ -59,7 +96,7 @@
 - 대화: 거부 폴백으로 바뀐 모델·thinking이 다음 턴에 설정값으로 돌아옵니다.
 - 수선: v0.2.0 뒤 수선 커밋 536개, 대부분 QA 라운드(r24~r39, qa-ae·qa-af)에서 나온 결함입니다(영역별 많은 순: Discord 41, 작업 레인 34, [TASK] 32, 안전 32, 현황판 27, omp 24, 데몬 21, 모니터 20, 웹 19).
 - 개발: 야간 품질 게이트(`.github/workflows/nightly-quality.yml`). 매일 04:15 KST에 무작위 seed 속성 테스트(`pbt-nightly`), 적대 변형 시나리오 코퍼스 생성과 핫스팟 표(`fuzz-hotspots`), 헤드리스 UI 스모크(`ui-smoke`)를 돌립니다. PBT seed는 job summary에 남아 그대로 재현되고, UI 스크린샷은 7일 아티팩트로 남습니다.
-- 개발: 이력 품질 지표 `bun scripts/quality-metrics.ts`(테스트 동반율·revert·수정 커밋 범위·파일 손길 나이 14일 보정 재수정률(그 파일을 마지막으로 만진 지 14일 안에 다시 고친 비율)·결함 종류 재발), 핫스팟 표 `bun scripts/hotspot-review.ts`(반복 수정이 많은 디렉터리와 그 PR이 적을 `Gate:`·`Class:`), 시나리오 퍼징 `bun scripts/scenario-fuzz.ts`(시드 결정론, 생성물은 진짜 파서로 검증). 셋 다 모델을 부르지 않고 보고만 합니다.
+- 개발: 이력 품질 지표 `bun scripts/quality-metrics.ts`(테스트 동반율·revert·수정 커밋 범위·파일 손길 나이 14일 보정 재수정률(그 파일을 마지막으로 만진 지 14일 안에 다시 고친 비율)·결함 종류 재발), 핫스팟 표 `bun scripts/hotspot-review.ts`(반복 수정이 많은 디렉터리와 그 PR이 적을 `Gate:`·`Class:`). 둘 다 모델을 부르지 않고 보고만 합니다.
 - 개발: 착지 TLA+ 모델(`spec/tla/land/`). `LandAtMostOnce`·`NoMergeOnRedMain`·`HeldNotRetried`·`StaleBaseReworked`(게이트가 기준 앞섬을 본 실행은 머지하지 않음 — 게이트 뒤에 앞선 기준은 지금 코드처럼 그대로 머지)를 `Land.tla`로 모델링하고 일부러 깬 cfg 4개로 각 규칙을 잡습니다. `scripts/tla-check.ts`와 `scripts/tla-covered.ts`가 모델 둘(메일박스·착지)을 함께 돌리고, `covered.blobs`도 모델마다 따로 기록합니다.
 - 정리: 손으로 짠 tmp+rename 원자적 쓰기 11곳을 `src/atomic-write.ts`의 `writeFileAtomic`으로 모았습니다(패턴 기준선 24→8건, 손으로 짠 원자적 쓰기 17→1건). 디렉터리·다단계 교체라 그대로 둔 4개 파일은 `// atomic-ok:` 표지를 붙였습니다. 반복 결함 종류(`src/dev/finding-classes.json`)를 3개에서 10개로 늘려 safety·lanes·dashboard·monitors·daemon·web·tasks의 반복 지적을 기록했습니다.
 - 역할별 soul: `<홈>/workspace/souls/<role>.md`(`lane`·`task`·`review`·`monitor`, 역할당 4KB)를 그 역할의 세션에 `[역할 정체성(<role>)]` 절로 붙입니다. `monitor.md`는 모니터의 기본 `soul.md`를 대신하고, `task.md`는 [TASK] 워커 프롬프트 본문에 실려 원격 호스트에도 갑니다. 파일이 없으면 동작이 그대로이고, doctor가 알 수 없는 role 파일을 경고합니다.

@@ -1,34 +1,8 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { killTree } from "../core/terminate-tree";
+import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { recordProcessCall } from "./audit";
-
-export interface RunProcessResult {
-	code: number | null;
-	stdout: string;
-	/** Tail of stderr; herdr writes its `{"error":{code,message}}` here. Fakes may leave it out. */
-	stderr?: string;
-	timedOut: boolean;
-	/** Killed by an abort signal: "deadline" when the aborting signal timed out, "caller" otherwise. Fakes may leave it out. */
-	aborted?: "deadline" | "caller";
-	/** Stdout hit the collection cap and later output was dropped: `stdout` is a prefix, not the whole. Fakes may leave it out. */
-	truncated?: boolean;
-}
-
-export interface RunProcessOptions {
-	cwd?: string;
-	timeoutMs?: number;
-	/** Collects up to this many stdout characters; a longer tail is cut, the run still succeeds. */
-	stdoutCap?: number;
-	/** Drops Slack and bot credential prefixes plus inherited git overrides, like every other child jabbu spawns. */
-	env?: Record<string, string>;
-	/** Aborting it kills the whole process tree like the timeout does (`timedOut` stays false); the run still resolves. */
-	signal?: AbortSignal;
-	/** Written to the child's stdin, which is then closed (absent: stdin is not connected). */
-	stdin?: string;
-}
-
-export type ProcessRunner = (cmd: string[], opts: RunProcessOptions) => Promise<RunProcessResult>;
 
 /** Default stdout collection cap; callers that legitimately need more (a whole task-branch diff) pass `stdoutCap`. */
 export const DEFAULT_STDOUT_CAP = 64_000;

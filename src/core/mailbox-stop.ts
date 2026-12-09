@@ -3,10 +3,88 @@ import type { OmpSessionDriver } from "../omp/driver";
 import type { InboundRow } from "../store/db-rows";
 import type { MailboxDeps } from "./mailbox-types";
 
-/** Whether a row was sent after the `!stop` (both send times known and strictly later); unknown times never count as later. */
-export function sentAfterOf(sentAt: MailboxDeps["sentAt"], stopId: string): (platformMessageId: string) => boolean {
+/** The raw Discord snowflake inside a plain `<channel>:<snowflake>` id (a resumed `cut-` row by its original id); `undefined` for handoffs, lanes, web ids — and for edited rows, whose `#edit:` time is not a snowflake. */
+function snowflakeOf(platformMessageId: string): bigint | undefined {
+	const [, flake] = /^(?:cut-)?\d+:(\d+)$/.exec(platformMessageId) ?? [];
+	if (flake === undefined) return undefined;
+	try {
+		return BigInt(flake);
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Rows whose id carries no Discord snowflake, so `sentAt` can never know when they were sent: web (`w_<hex>:<rowid>`),
+ * lane steer/parent (`lane:<name>:…`) and slash commands (`slash:<channel>:<hex>`). Their only time is ingest time
+ * (`inbound.created_at`). Discord-derived ids (`<channel>:<snowflake>`, `cut-…`, `#edit:…`, `#handoff`) are excluded:
+ * their send time comes from the snowflake, or stays unknown by design — never from ingest time.
+ */
+function liveOnlyId(platformMessageId: string): boolean {
+	return (
+		platformMessageId.startsWith("w_") ||
+		platformMessageId.startsWith("lane:") ||
+		platformMessageId.startsWith("slash:")
+	);
+}
+
+/**
+ * Whether a row was sent after the `!stop` (both send times known and strictly later); unknown times never count as
+ * later. A row with no send time but a live-only id falls back to its ingest time (`createdAtOf`), so a web/lane/slash
+ * turn is not killed by a stop sent before it. The stop's own time NEVER falls back: a late-read stop's arrival time
+ * would make it look fresh and resurrect the #1412 bug — an unknown stop time means the stop applies.
+ */
+export function sentAfterOf(
+	sentAt: MailboxDeps["sentAt"],
+	stopId: string,
+	createdAtOf?: (platformMessageId: string) => number | undefined,
+): (platformMessageId: string) => boolean {
 	const stopAt = sentAt?.(stopId);
-	return (id) => stopAt !== undefined && (sentAt?.(id) ?? Number.NEGATIVE_INFINITY) > stopAt;
+	const stopFlake = snowflakeOf(stopId);
+	return (id) => {
+		// Snowflakes order within a millisecond too: comparing truncated ms would call a steer sent in the same
+		// millisecond as the stop "not after" and discard it with the stopped turn. Fall back to ms when either
+		// side is not a plain Discord id (an edited row is judged by its edit time, as before).
+		if (stopFlake !== undefined) {
+			const flake = snowflakeOf(id);
+			if (flake !== undefined) return flake > stopFlake;
+		}
+		return (
+			stopAt !== undefined &&
+			(sentAt?.(id) ?? (liveOnlyId(id) ? createdAtOf?.(id) : undefined) ?? Number.NEGATIVE_INFINITY) > stopAt
+		);
+	};
+}
+
+/**
+ * Pending rows a late-read `!stop` cancels: by send time across all pending when the stop's send time is known
+ * (a row sent before the stop but recorded after it — a slow attachment download, a drain-held row — still counts),
+ * else the rows recorded before the stop.
+ */
+function earlierPendingIds(
+	sentAt: MailboxDeps["sentAt"],
+	pendingIds: readonly string[],
+	stopId: string,
+	createdAtOf?: (platformMessageId: string) => number | undefined,
+): Set<string> {
+	if (sentAt?.(stopId) === undefined) {
+		return new Set(pendingIds.slice(0, Math.max(pendingIds.indexOf(stopId), 0)));
+	}
+	const sentAfterStop = sentAfterOf(sentAt, stopId, createdAtOf);
+	return new Set(pendingIds.filter((id) => id !== stopId && !sentAfterStop(id)));
+}
+
+/** What a late-read `!stop` acts on: the rows sent after it (spared) and the earlier pending ids it cancels. */
+export function stopScopeOf(
+	sentAt: MailboxDeps["sentAt"],
+	pendingIds: readonly string[],
+	stopId: string,
+	createdAtOf?: (platformMessageId: string) => number | undefined,
+): { sentAfterStop: (platformMessageId: string) => boolean; earlier: Set<string> } {
+	return {
+		sentAfterStop: sentAfterOf(sentAt, stopId, createdAtOf),
+		earlier: earlierPendingIds(sentAt, pendingIds, stopId, createdAtOf),
+	};
 }
 
 /** Aborts the running turn; a failed abort stops the child. `droppedSteers` = steers the model never saw. */

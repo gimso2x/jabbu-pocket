@@ -1,8 +1,9 @@
 import { statSync } from "node:fs";
 import { sessionToResume } from "../core/mailbox-types";
+import { monitorOrigin } from "../core/origin-prefixes";
 import type { Logger } from "../log";
 import type { OriginRow } from "../store/db-rows";
-import { type EventStage, type MonitorEventRow, type MonitorRow, monitorOrigin } from "./ledger";
+import type { EventStage, MonitorEventRow, MonitorRow } from "./ledger";
 
 /** A monitor session file this large rolls at the next idle tick: long lives must not outgrow one context cheaply. */
 export const SESSION_ROLL_MAX_BYTES = 2 * 1024 * 1024;

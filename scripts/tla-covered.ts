@@ -12,6 +12,7 @@ export const COVERED = [
 	"src/core/mailbox-commands.ts",
 	"src/core/mailbox-sending.ts",
 	"src/core/mailbox-park.ts",
+	"src/core/mailbox-model-hold.ts",
 	"src/store/transitions.ts",
 	"src/store/db.ts",
 	"src/daemon/recovery.ts",
@@ -23,6 +24,7 @@ export const LAND_COVERED = [
 	"src/lanes/pr-land.ts",
 	"src/lanes/pr-land-steps.ts",
 	"src/lanes/land.ts",
+	"src/lanes/land-outside.ts",
 	"src/tasks/pr-land-task.ts",
 	"src/tasks/base-rewrite.ts",
 ] as const;

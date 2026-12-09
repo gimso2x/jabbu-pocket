@@ -1,3 +1,5 @@
+import { APPROVAL_OUTCOME_WORDS, APPROVAL_OUTCOMES } from "../core/approval-outcomes";
+import { GATE_LIMITS, gateText } from "../ops/gate-text";
 import { formatTypicalRange, typicalNote } from "../store/turn-duration";
 import { appAssets, PAGE_CSS } from "./assets";
 import type { BoardPanel } from "./board";
@@ -16,6 +18,7 @@ import {
 	renderTaskDetail,
 	renderTaskFacts,
 } from "./detail";
+import { detailHeadOf } from "./detail-head";
 import { hostChecksLevel, repoCountsText } from "./host-checks";
 import * as hmv from "./host-metrics-view";
 import {
@@ -59,23 +62,20 @@ import {
 import * as ops from "./ops-renderers";
 import * as opsViews from "./ops-views";
 import * as p0 from "./p0-renderers";
-import type { DashboardSnapshot, FlowChainInfo } from "./snapshot";
+import type { DashboardSnapshot } from "./snapshot";
 import {
-	APPROVAL_OUTCOME_WORDS,
-	APPROVAL_OUTCOMES,
 	alertText,
 	esc,
-	GATE_LIMITS,
-	gateText,
 	JOB_LABELS,
 	MONITOR_STAGES,
 	monitorTook,
 	openTurnsText,
 	TURN_LABELS,
+	TURN_STATE_LABELS,
 } from "./text";
 import { TRACE_CLIENT } from "./trace-client";
 import { flowDoing, renderFlow, renderTrace } from "./trace-view";
-import { turnOf } from "./turn";
+import { cardSay, turnOf } from "./turn";
 import { stripClientComments } from "./ux-client";
 import {
 	buildTraceRows,
@@ -98,7 +98,7 @@ import {
  * `api/pane/*`). Every request is relative to the page, so any tunnel prefix works.
  */
 export const SCRIPT = `${stripClientComments(
-	`const GATE_LIMITS = ${JSON.stringify(GATE_LIMITS)}, TURN_LABELS = ${JSON.stringify(TURN_LABELS)}, JOB_LABELS = ${JSON.stringify(JOB_LABELS)}, MONITOR_STAGES = ${JSON.stringify(MONITOR_STAGES)}, APPROVAL_OUTCOMES = ${JSON.stringify(APPROVAL_OUTCOMES)}, APPROVAL_OUTCOME_WORDS = ${JSON.stringify(APPROVAL_OUTCOME_WORDS)};
+	`const GATE_LIMITS = ${JSON.stringify(GATE_LIMITS)}, TURN_LABELS = ${JSON.stringify(TURN_LABELS)}, TURN_STATE_LABELS = ${JSON.stringify(TURN_STATE_LABELS)}, JOB_LABELS = ${JSON.stringify(JOB_LABELS)}, MONITOR_STAGES = ${JSON.stringify(MONITOR_STAGES)}, APPROVAL_OUTCOMES = ${JSON.stringify(APPROVAL_OUTCOMES)}, APPROVAL_OUTCOME_WORDS = ${JSON.stringify(APPROVAL_OUTCOME_WORDS)};
 const esc = ${esc.toString()};
 const monitorTook = ${monitorTook.toString()};
 const gateText = ${gateText.toString()};
@@ -120,6 +120,7 @@ const UNREAD_KEY = ${JSON.stringify(UNREAD_KEY)};
 const UNREAD_KEEP_MS = ${JSON.stringify(UNREAD_KEEP_MS)};
 const UNREAD_MAX = ${JSON.stringify(UNREAD_MAX)};
 const readUnread = ${readUnread.toString()};
+const cardSay = ${cardSay.toString()};
 const entrySig = ${entrySig.toString()};
 const unreadIds = ${unreadIds.toString()};
 const unreadReady = ${unreadReady.toString()};
@@ -163,11 +164,15 @@ export interface DashboardPageOptions {
 	layout?: string;
 	/** `?stale=` of the request (`1`: the inbox and list show 방치 panes only). */
 	stale?: string;
+	/** `?q=` / `?sort=` / `?desc=` of the request: the search text, turns-list sort key and direction. */
+	q?: string;
+	sort?: string;
+	desc?: string;
 }
 
 /** The whole page: first render on the server (readable without JavaScript), then the inline script. */
 export function renderDashboardPage(snapshot: DashboardSnapshot, options: DashboardPageOptions = {}): string {
-	const { board, view, card, task, item, diff, layout, stale } = options;
+	const { board, view, card, task, item, diff, layout, stale, q, sort, desc } = options;
 	const live = board?.ok === true ? board : undefined;
 	const tasks = snapshot.tasks.ok ? snapshot.tasks.items : [];
 	const open =
@@ -180,33 +185,9 @@ export function renderDashboardPage(snapshot: DashboardSnapshot, options: Dashbo
 					: diff !== undefined
 						? { kind: "diff" as const, id: diff }
 						: undefined;
-	const chainOf = (id: string | undefined): FlowChainInfo | undefined =>
-		id === undefined || !snapshot.flows?.ok
-			? undefined
-			: snapshot.flows.items.find((chain) => chain.tasks.some((step) => step.taskId === id));
-	let headHtml = "";
-	if (open?.kind === "card") {
-		const onBoard = live?.cards.find((entry) => entry.key === open.id);
-		const found = onBoard === undefined ? undefined : cardWithSay(snapshot, onBoard);
-		const owner = found?.taskId === undefined ? undefined : tasks.find((entry) => entry.taskId === found.taskId);
-		headHtml = renderDetailHead(open.id, found, owner, live?.generatedAt ?? 0, chainOf(found?.taskId));
-	} else if (open?.kind === "task") {
-		const key = live?.cards.find((entry) => entry.taskId === open.id)?.key;
-		const owner = tasks.find((entry) => entry.taskId === open.id);
-		headHtml = renderTaskDetail(open.id, owner, key, chainOf(open.id));
-	} else if (open?.kind === "item") {
-		headHtml = renderItemDetail(snapshot, view ?? "inbox", open.id);
-	} else if (open?.kind === "diff") {
-		headHtml = renderDiffDetail(open.id);
-	}
-	const label =
-		open === undefined || open.kind === "card"
-			? "카드 상세"
-			: open.kind === "task"
-				? "TASK 상세"
-				: open.kind === "diff"
-					? "변경 보기"
-					: "항목 상세";
+	const { headHtml, cardChainHref } = detailHeadOf(snapshot, view, open, live, tasks);
+	const LABELS: Record<string, string> = { card: "카드 상세", task: "TASK 상세", diff: "변경 보기" };
+	const label = open === undefined ? "카드 상세" : (LABELS[open.kind] ?? "항목 상세");
 	const turnsList = view === "turns" && layout === "list";
 	const back =
 		view !== undefined && /^(list|turns|flow|lanes|approvals|monitors|alerts|system)$/.test(view)
@@ -225,12 +206,25 @@ export function renderDashboardPage(snapshot: DashboardSnapshot, options: Dashbo
 	const ownThread = thread && found?.install === undefined;
 	const threadTab = oldTurn && ownThread ? "trace" : "conv";
 	const tab = open?.kind === "card" || jobDetail ? "head" : thread ? threadTab : undefined;
-	const { barTitle, discordHref } = detailBarMeta(snapshot, view, open, found, headHtml, discordThreadHref);
+	const { barTitle, discordHref } = detailBarMeta(
+		snapshot,
+		view,
+		open,
+		found,
+		headHtml,
+		discordThreadHref,
+		cardChainHref,
+	);
 	const ui = {
 		...(view === undefined ? {} : { view }),
 		...(open === undefined ? {} : { selected: found?.originKey ?? open.id }),
 		...(turnsList ? { layout: "list" } : {}),
 		...(stale === "1" ? { stale: true } : {}),
+		// The first paint already filters and sorts like the client would (`sort` is validated to a known key in
+		// the route; the turns view would fall back to `state` anyway — see `TURN_SORTS` in channel-board.ts).
+		...(q === undefined ? {} : { q }),
+		...(sort === undefined ? {} : { sort }),
+		...(desc === "1" ? { desc: true } : {}),
 	};
 	const signal = tabSignal(snapshot, board, false);
 	return `<!doctype html>

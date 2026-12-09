@@ -1,4 +1,4 @@
-import { DiscordCallError } from "./transport";
+import { DiscordCallError } from "../channel/discord-errors";
 
 /** Largest Discord response body accepted: success/error bodies are small (a 100-message list is the largest). */
 export const DISCORD_BODY_MAX_BYTES = 2 * 1024 * 1024;

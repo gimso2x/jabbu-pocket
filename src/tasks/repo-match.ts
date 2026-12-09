@@ -1,4 +1,5 @@
-import { dispatchEnv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
+import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 
 /**
  * Whether the repository at `path` is one of `repos` (`taskAutoLand.repos`): the same git common directory (`git

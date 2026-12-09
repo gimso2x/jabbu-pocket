@@ -1,20 +1,15 @@
 /**
- * Boundary between jabbu and one `omp --mode rpc` child process.
- *
- * One driver instance owns at most one child process and one conversation
- * (`sessionDir`). Implementations: `RpcOmpDriver` (real omp), `AgyOmpDriver`
- * (Antigravity CLI as the child) and `FakeOmpDriver` (tests; mirrors the real
- * semantics listed below).
+ * Boundary between jabbu and one `omp --mode rpc` child process. One driver instance owns at most one child process
+ * and one conversation (`sessionDir`). Implementations: `RpcOmpDriver` (real omp), `AgyOmpDriver` (Antigravity CLI as
+ * the child) and `FakeOmpDriver` (tests; mirrors the real semantics listed below).
  *
  * Semantics every implementation MUST keep:
- * - `entriesSince(since)` returns the entries strictly after the entry whose id
- *   is `since`, plus the current `leafId`; an unknown `since` rejects with
- *   `OmpDriverError.code === "unknown_since"` (never "all entries").
+ * - `entriesSince(since)` returns the entries strictly after the entry whose id is `since`, plus the current
+ *   `leafId`; an unknown `since` rejects with `OmpDriverError.code === "unknown_since"` (never "all entries").
  * - `entriesSince()` with no cursor returns every entry in append order.
  * - `leafId()` is `null` for a session without entries.
- * - `prompt` resolves with an `opRef` once the prompt is admitted; the turn's
- *   outcome arrives later through `onFinal` carrying the same `opRef`, and
- *   never before `prompt` has resolved.
+ * - `prompt` resolves with an `opRef` once the prompt is admitted; the turn's outcome arrives later through `onFinal`
+ *   carrying the same `opRef`, and never before `prompt` has resolved.
  */
 
 import type { FormModel, FormSubmission } from "./form";
@@ -158,8 +153,6 @@ export interface OmpFinal {
 	droppedSteers?: number;
 	/** What the turn spent, from a driver without a priced session file (agy); omp leaves it unset. */
 	usage?: OmpTurnUsage;
-	/** True when foreground reply settled early while background session work remained unsettled. */
-	backgroundPending?: boolean;
 }
 
 /** Token spend of one turn as the agent CLI reported it per model call; no price (agy reports none). */
@@ -223,6 +216,10 @@ export interface OmpExitInfo {
 	/** True when `stop()` was requested; false means the child died on its own. */
 	expected: boolean;
 	stderr: string;
+	/** These three only where the runtime reports them (the omp RPC child: `RpcExit` in `rpc-child.ts`). */
+	signal?: string | null;
+	uptimeMs?: number;
+	stdoutLast?: string;
 }
 
 /** One entry of omp's `get_available_commands`: `source` is where it comes from (`extension`, `prompt`, `skill`…). */

@@ -6,17 +6,16 @@ import {
 	type HerdrInterruptResult,
 	type HerdrPromptResult,
 	OWNER_NAME_PATTERN,
-	type ProcessRunner,
-	type RunProcessResult,
 	readRemoteLastAssistant,
 	realProcessRunner,
 	remoteShellQuote,
 	START_HERDR_TIMEOUT_MS,
 } from "../dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { lastAnswerOf } from "../omp/session-tail";
+import type { PromptLanguage } from "../prompt-language";
 import { redact, redactThenClip } from "../redact";
 import { buildWorkerFloorsPrompt } from "../safety/prompt";
-import type { PromptLanguage } from "../safety/prompt-language";
 import { sshCommand } from "./host";
 import type { TaskRow } from "./ledger";
 import { buildRunnerScript, systemdLaunchLines } from "./ssh-omp-scripts";
@@ -210,12 +209,14 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 						);
 			const runner = buildRunnerScript(dirExpr, opts.ompBin ?? "omp", agentArgs, opts.ompProfile);
 			const { workdirExpr, props } = workdirAndProps(row.worktree, opts);
+			// No `rm -f` here (unlike interrupt/close): a prompt queued while the worker was dead was already
+			// recorded as delivered-but-unstarted, and the runner drains it after the resume prompt — the new
+			// `0000-start.txt` sorts first, so the queued prompt is never read before the resume.
 			const script = [
 				"set -eu",
 				`DIR="${dirExpr}"`,
 				'mkdir -p "$DIR/session" "$DIR/pending"',
 				'chmod 700 "$DIR" "$DIR/session" "$DIR/pending"',
-				'rm -f "$DIR/pending/"*.txt',
 				workdirExpr,
 				'printf "%s" "$WD" > "$DIR/workdir.txt"',
 				'cat > "$DIR/pending/0000-start.txt.tmp"',

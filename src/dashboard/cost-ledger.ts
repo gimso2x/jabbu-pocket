@@ -1,10 +1,9 @@
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, type Stats, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
+import { LANE_ORIGIN_PREFIX, MONITOR_ORIGIN_PREFIX, TASK_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { previewLine } from "../core/preview-line";
 import { CURRENT_REQUEST_MARKER } from "../core/types";
-import { LANE_ORIGIN_PREFIX, TASK_ORIGIN_PREFIX } from "../lanes/status";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { isRecord } from "../omp/type-guards";
 import { localDay } from "../time";
 import { allSessionFiles, num, usageOf } from "../turn/usage";
@@ -157,11 +156,11 @@ function titleOf(origin: string, files: string[]): string {
  * One refresh of the ledger: reads the appended bytes of every session file touched within the seven days, saves the
  * offsets and returns the card with the bytes read. Days and files older than the window are dropped.
  */
-export function updateCostLedger(
+export async function updateCostLedger(
 	home: string,
 	now: number,
 	timezone: string,
-): { info: CostLedgerInfo; bytesRead: number } {
+): Promise<{ info: CostLedgerInfo; bytesRead: number }> {
 	const sessionsRoot = join(home, "sessions");
 	const stateFile = costLedgerFile(home);
 	const state = loadState(stateFile);
@@ -264,7 +263,10 @@ const cache = sectionCache<CostLedgerInfo>(COST_LEDGER_TTL_MS);
 
 /** The card's section, computed at most once per {@link COST_LEDGER_TTL_MS} per home (the hidden tab polls every minute). */
 export function readCostLedger(home: string, now: () => number, timezone: string): Promise<Section<CostLedgerInfo>> {
-	return cache.read(home, now, async () => ({ ok: true, ...updateCostLedger(home, now(), timezone).info }));
+	return cache.read(home, now, async () => ({
+		ok: true,
+		...(await updateCostLedger(home, now(), timezone)).info,
+	}));
 }
 
 /** Test seam: the module-level card cache is keyed by a fixed key and has no TTL a test can wait out, so tests drop it. */

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import { splitCards, tableToAscii } from "../src/channel/card";
+import { DiscordCallError } from "../src/channel/discord-errors";
 import type { CoreSink, DeliverySource, InboundMessage } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { DiscordBackfill, QUARANTINE_RETRY_MS } from "../src/discord/backfill";
@@ -9,7 +10,7 @@ import { DiscordChannel } from "../src/discord/channel";
 import { escapeDiscordMarkdown, mrkdwnToDiscord } from "../src/discord/format";
 import { DiscordGateway, type GatewayTimers } from "../src/discord/gateway";
 import { DiscordSocketTransport } from "../src/discord/socket-transport";
-import { DiscordCallError, type DiscordHandlers, type DiscordMessageEvent } from "../src/discord/transport";
+import type { DiscordHandlers, DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
@@ -118,6 +119,26 @@ describe("4. a 404 on a message id is not remembered as a missing channel", () =
 		transport.setChannel({ id: messageId, type: 11, parentId: CH, guildId: GUILD });
 		expect(await channel.destination(CH, messageId)).toEqual({ channelId: messageId });
 		expect(await channel.channelInfo(messageId)).toMatchObject({ id: messageId, type: 11 });
+	});
+});
+
+describe("r69 F5. forgetMarks() drops plain-message marks after a reconnect that did not resume", () => {
+	test("a guildId-less server entry is dropped; DMs, server channels and threads are kept", async () => {
+		const transport = new FakeDiscordTransport({ botUserId: BOT });
+		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
+		const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
+		const threadId = "700000000000000009";
+		const dmId = "800000000000000009";
+		// The inline body root, cached as a server channel with no server.
+		channel.remember({ id: threadId, type: 0 });
+		channel.remember({ id: dmId, type: 1 });
+		channel.forgetMarks();
+		// The mark is gone, so the next read asks Discord again.
+		transport.setChannel({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
+		expect(await channel.channelInfo(threadId)).toMatchObject({ id: threadId, type: 11 });
+		// A DM and a server channel survive the sweep.
+		expect(await channel.channelInfo(dmId)).toMatchObject({ id: dmId, type: 1 });
+		expect(await channel.channelInfo(CH)).toMatchObject({ id: CH, type: 0, guildId: GUILD });
 	});
 });
 

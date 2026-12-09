@@ -47,6 +47,8 @@ export function ownerFailureSummary(reason: string): string {
 			return "세션 도구 이력이 어긋나 새 정리가 필요합니다";
 		case "transient":
 			return "일시적인 네트워크 또는 서버 오류가 이어졌습니다";
+		case "omp_silent_exit":
+			return "omp가 오류 출력 없이 스스로 끝났습니다";
 		default: {
 			const clipped = clipOwnerWords(reason, 90);
 			return clipped === "" ? "실행 오류가 반복됐습니다" : clipped;

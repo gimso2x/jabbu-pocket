@@ -3,21 +3,21 @@ import { basename, dirname, join } from "node:path";
 import type { ChannelPort, OutboundMessage } from "../src/channel/port";
 import type { JabbuConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { LaneManager } from "../src/lanes/manager";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { RESERVATION_TTL_MS, reservationActionId } from "../src/lanes/reservations";
-import type { LaneRow } from "../src/lanes/status";
 import { buildWorkStartTool } from "../src/lanes/tools";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import type { LaneRow } from "../src/store/lane-rows";
 import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -161,6 +161,19 @@ describe("reservations over the lane manager", () => {
 		expect(h.store.getLaneReservation(ready.id)?.state).toBe("cancelled");
 		expect((await h.manager.startReservation(ready.id)).handled).toBeFalse();
 		expect(h.manager.cancelReservation(999).handled).toBeFalse();
+	});
+
+	test("a lane started directly under a reservation's title cancels that reservation; another title keeps waiting", async () => {
+		const a = await lane("first");
+		const same = await reserve(a, ["first"]);
+		const other = await reserve(a, ["first"], { title: "other step" });
+		const direct = await lane("next step");
+		expect(h.store.getLaneReservation(same.id)).toMatchObject({ state: "cancelled", laneName: direct.name });
+		expect(h.store.getLaneReservation(other.id)?.state).toBe("waiting");
+		land("first", "landed");
+		await tick();
+		expect(cards()).toHaveLength(1);
+		expect((await h.manager.startReservation(same.id)).handled).toBeFalse();
 	});
 
 	test("24 hours: a waiting and a ready reservation expire with one notice each; a late ▶ 시작 starts nothing", async () => {
@@ -473,13 +486,10 @@ describe("reservations inside the daemon: the tool and the buttons", () => {
 	async function boot(): Promise<Daemon> {
 		const discordConfig = home.config.channels.discord as NonNullable<JabbuConfig["channels"]["discord"]>;
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: { ...home.config, channels: { discord: { ...discordConfig, laneChannelId: LANE_CH } } },
 			channels: [new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }))],
 			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			stopDrainMs: 10,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});

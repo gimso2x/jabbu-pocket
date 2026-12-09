@@ -1,4 +1,4 @@
-import { nextFire, parseCron } from "./cron";
+import { nextFire, parseCron } from "../cron";
 import type { MonitorRow } from "./ledger";
 import { parseAt } from "./spec";
 
@@ -11,7 +11,7 @@ export function nextFireOf(row: MonitorRow): number | null {
 	if (trigger.kind === "cron") return nextFire(parseCron(trigger.schedule), trigger.timezone, row.cursorAt) ?? null;
 	// A stored `at` is always a UTC ISO string (`…Z`), so the fallback zone is never consulted.
 	if (trigger.kind === "at") return parseAt(trigger.at, "UTC");
-	if (trigger.kind === "unsupported" || trigger.kind === "fswatch") return null;
+	if (trigger.kind === "unsupported") return null;
 	const next = row.cursorAt + trigger.intervalMs;
 	// A row stored before `intervalMs` had an upper bound may point past what a `Date` can hold.
 	return Number.isFinite(new Date(next).getTime()) ? next : null;
@@ -33,7 +33,6 @@ export function describeMonitorTrigger(row: MonitorRow, formatAt: (at: string) =
 	}
 	if (trigger.kind === "at") return `at ${formatAt(trigger.at)}`;
 	if (trigger.kind === "unsupported") return `지원 안 함 (${trigger.was})`;
-	if (trigger.kind === "fswatch") return `fswatch ${trigger.root} debounce=${trigger.debounceMs}ms`;
 	const { fire = "edge", once = false } = trigger;
 	return `script ${trigger.command.join(" ")} every ${trigger.intervalMs / 1000}s fire=${fire}${once ? " once" : ""}${fire === "every" ? "" : ` state=${row.lastScriptState ?? "-"}`}`;
 }

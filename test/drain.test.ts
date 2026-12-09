@@ -2,16 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { waitForDrain } from "../src/cli/drain";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DRAIN_DEFERRED_COMMAND_TEXT } from "../src/daemon/daemon-constants";
 import { callDaemon } from "../src/daemon/ipc";
-import {
-	CONTINUE_NOTICE,
-	CONTINUE_PROMPT,
-	INTERRUPTED_NOTICE,
-	RESTART_CUT_FILE,
-	type RestartCut,
-} from "../src/daemon/recovery";
+import { INTERRUPTED_NOTICE } from "../src/daemon/recovery";
 import {
 	RESTART_NOTICE_FILE,
 	RESTART_NOTICE_STALE_MS,
@@ -21,6 +15,7 @@ import {
 import { renderStatusText } from "../src/daemon/status-render";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
+import { CONTINUE_NOTICE, CONTINUE_PROMPT, RESTART_CUT_FILE, type RestartCut } from "../src/ops/recovery-restart-cut";
 import { redact } from "../src/redact";
 import { RESTART_CUT_CARD_TEXT } from "../src/safety/approval";
 import {
@@ -35,7 +30,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { echoes, turnPrompt } from "./helpers/turn-prompt";
 
 const DM = OWNER_DM;
@@ -69,8 +64,7 @@ async function boot(holdTurns: boolean): Promise<Daemon> {
 	transport = new WaitingDiscordTransport();
 	transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 	transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
-	const started = new Daemon({
-		...daemonTestOptions(),
+	const started = testDaemon({
 		config: home.config,
 		channels: [discordBinding(transport)],
 		clock,
@@ -82,7 +76,6 @@ async function boot(holdTurns: boolean): Promise<Daemon> {
 			clock,
 			redact,
 		}),
-		ompVersion: "omp-test 0",
 		bootId: `boot-${drivers.length}`,
 		sweepMs: 3_600_000, // sweeps are driven by the test
 		gateSweepMs: 0,
@@ -489,7 +482,7 @@ describe("drain_cut", () => {
 		).toEqual(["1700000000000000001"]);
 		expect(transport.posts((text) => text === INTERRUPTED_NOTICE)).toEqual([]);
 		expect(daemon.store.getInbound(`cut-${DM}:1700000000000000001`)?.state).toBe("answered");
-		expect(logs.filter((line) => /event=recovery_done .* continued=1$/.test(line))).toHaveLength(1);
+		expect(logs.filter((line) => /event=recovery_done .* continued=1 unknown=0$/.test(line))).toHaveLength(1);
 	});
 
 	test("a failed write answers no ok and leaves the cards alone; no drain answers no ok either", async () => {

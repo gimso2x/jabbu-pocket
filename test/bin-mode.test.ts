@@ -36,7 +36,7 @@ describe("every command this repository installs can be run", () => {
 		});
 	}
 
-	test("package.json names src/main.ts as the one jabbu-pocket bin", () => {
-		expect(pkg.bin).toEqual({ "jabbu-pocket": "src/main.ts" });
+	test("package.json names src/main.ts as the bin of jabbu-pocket and its short name jb", () => {
+		expect(pkg.bin).toEqual({ "jabbu-pocket": "src/main.ts", jb: "src/main.ts" });
 	});
 });

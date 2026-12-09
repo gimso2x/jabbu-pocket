@@ -1,9 +1,11 @@
 import { type JabbuConfig, primaryOwnerUserId } from "../config";
 import { boardCardLink, diffViewLink } from "../dispatch/board";
-import { herdrAgentPane, type ProcessRunner, readRemoteLastAssistant, realProcessRunner } from "../dispatch/omp";
+import { herdrAgentPane, readRemoteLastAssistant, realProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { lastAnswerOf, readLastAssistant } from "../omp/session-tail";
 import { readAutoLandHold } from "../ops/apply";
 import { HerdrHealthProbe } from "../ops/herdr-health";
+import { OWNER_SILENCE_MINUTES } from "../owner-silence";
 import type { TaskCheckRunner } from "../tasks/check-runner";
 import { evaluateTask } from "../tasks/evaluate";
 import type { TaskGateHooks } from "../tasks/gate";
@@ -144,7 +146,7 @@ export function createTaskSweep(
 		autoLandReady: () => deps.landReady(),
 		channels: ctx.channels,
 		ownerUserId: primaryOwnerUserId(config.channels),
-		ownerSilenceConfig: () => ctx.options.config,
+		ownerSilenceMinutes: () => OWNER_SILENCE_MINUTES,
 		now: () => ctx.clock.now(),
 		log,
 	});

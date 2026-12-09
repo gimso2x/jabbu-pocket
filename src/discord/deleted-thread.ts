@@ -2,10 +2,10 @@
 // one: fail it instead of replying in the parent channel, where the thread-scoped answer would leak into the
 // channel body. Tombstones (`DiscordChannel.noteDeleted`) cover deletions seen while running; this covers a restart
 // in between, when the tombstones are gone but the ledger still knows the thread.
+import { DiscordCallError } from "../channel/discord-errors";
 import type { CoreSink } from "../channel/types";
 import { isThreadOrigin, threadRefOf } from "../core/normalize";
 import type { DiscordChannel } from "./channel";
-import { DiscordCallError } from "./transport";
 
 /**
  * Throws a definitive error when the delivery's thread is one the ledger knows that Discord no longer has. Only a
@@ -35,4 +35,25 @@ export function isLedgerKnownThread(core: CoreSink, threadRef: string): boolean 
 	if (core.inboundOrigin === undefined) return false;
 	const origin = core.inboundOrigin(threadRef);
 	return origin === undefined || isThreadOrigin(origin);
+}
+
+/**
+ * Whether `threadRef` is a thread that existed: the ledger knows it, a lane or [TASK] owned it
+ * (`wasManagedThread` / `isManagedThread`), or a timer/followup row is open (`openFollowups`).
+ */
+export function isKnownThread(
+	core: CoreSink,
+	threadRef: string,
+	checks?: {
+		wasManagedThread?: (threadRef: string) => boolean;
+		isManagedThread?: (threadRef: string) => boolean;
+		openFollowups?: (threadRef: string) => number;
+	},
+): boolean {
+	return (
+		isLedgerKnownThread(core, threadRef) ||
+		checks?.wasManagedThread?.(threadRef) === true ||
+		checks?.isManagedThread?.(threadRef) === true ||
+		(checks?.openFollowups?.(threadRef) ?? 0) > 0
+	);
 }

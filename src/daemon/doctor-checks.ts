@@ -6,10 +6,10 @@ import { escapeControl } from "../escape-control";
 import { CODE_ROLLBACK_JOURNAL, type CodeRollbackJournal, readCodeRollbackJournal } from "../ops/apply";
 import { BUNDLE_SOURCES, readStamp } from "../ops/backup";
 import { BACKUP_FUTURE_TOLERANCE_MS, BACKUP_MAX_AGE_MS } from "../ops/gates";
+import { readSweepHeartbeat } from "../ops/heartbeat";
 import { type HeartbeatObserver, judgeSweepHeartbeat } from "../ops/heartbeat-clock";
 import { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, SOUL_MAX_BYTES } from "../safety/prompt";
 import { CONTEXT_MAP_MAX_BYTES, ROLE_SOUL_MAX_BYTES, ROLE_SOUL_ROLES } from "../safety/prompt-files";
-import { readSweepHeartbeat } from "./heartbeat";
 
 export const modeOf = (path: string): number => statSync(path).mode & 0o777;
 export const octal = (mode: number): string => `0${mode.toString(8)}`;

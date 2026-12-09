@@ -27,13 +27,6 @@ describe("r26 F7: a corrupt jabbu.db", () => {
 		expect(run.stderr).not.toContain("SQLiteError");
 	});
 
-	test("trace-inputs names the file instead of a raw SQLiteError", async () => {
-		const run = await runMain(home.dir, ["trace-inputs", "1"]);
-		expect(run.code, run.stderr).toBe(1);
-		expect(run.stderr).toBe("trace-inputs: jabbu.db cannot be opened: file is not a database\n");
-		expect(run.stderr).not.toContain("SQLiteError");
-	});
-
 	test("status still degrades to its ledger_unreadable report on the same home", async () => {
 		const run = await runMain(home.dir, ["status"]);
 		expect(run.code, run.stderr).toBe(0);

@@ -1,8 +1,10 @@
 // Which Discord channels the missed-message recovery reads.
+import { BOOTSTRAP_LOOKBACK_MS } from "../channel/backfill";
+import { snowflakeAt } from "../channel/discord-ids";
 import { parseThreadRef } from "../core/normalize";
 import { parseChatOrigin, platformOfConversationId } from "../core/origin-key";
 import type { Store } from "../store/db";
-import { type BackfillTarget, discordCursorKey } from "./backfill";
+import { type BackfillCursors, type BackfillTarget, discordCursorKey } from "./backfill";
 
 /**
  * Every Discord channel to read for missed messages: a stored watermark keeps its channel a target after `jabbu-pocket gc`
@@ -33,4 +35,17 @@ export function discordBackfillTargets(
 					: [];
 			}),
 	];
+}
+
+/**
+ * First sight of a channel on the live gateway: it becomes a backfill target, so a message posted there while
+ * the gateway was down is still recovered on the next pass. Seeds the bootstrap watermark (the same one a
+ * channel with no stored cursor reads from) — never the seen message's own id, or messages posted before it
+ * while the gateway was down would be skipped. A channel that already has a cursor keeps it; no cursors
+ * configured, no-op. Live path only, never the backfill ingest itself.
+ */
+export function seedBackfillTarget(cursors: BackfillCursors | undefined, nowMs: number, channelId: string): void {
+	if (cursors === undefined) return;
+	const key = discordCursorKey(channelId);
+	if (cursors.getCursor(key) === undefined) cursors.setCursor(key, snowflakeAt(nowMs - BOOTSTRAP_LOOKBACK_MS));
 }

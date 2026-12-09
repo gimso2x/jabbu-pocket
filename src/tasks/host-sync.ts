@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
-import { type ProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { remoteShellQuote } from "../dispatch/omp";
 import { githubRepoOfUrl } from "../lanes/pr";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
-import { branchProblem } from "./branch";
-import { TASK_PATH_PATTERN } from "./docs";
+import { branchProblem, TASK_PATH_PATTERN } from "../ref-safety";
 import { SSH_FAILURE, sshCommand } from "./host";
 
 /**

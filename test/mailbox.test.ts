@@ -32,6 +32,7 @@ import {
 } from "../src/core/mailbox-notices";
 import type { MailboxDeps, TurnHeadsDeps } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
+import { laneOriginKey, monitorOrigin } from "../src/core/origin-prefixes";
 import {
 	COMMAND_OP_REF,
 	CURRENT_REQUEST_MARKER,
@@ -43,9 +44,7 @@ import {
 	RESTART_REFUSED_TEXT,
 } from "../src/core/types";
 import { isSideOpRef } from "../src/daemon/restart";
-import { laneOriginKey } from "../src/lanes/status";
 import { createLogger } from "../src/log";
-import { monitorOrigin } from "../src/monitors/ledger";
 import { parseAgySessionStem } from "../src/omp/agy-quota";
 import { INTERIM_CLOSING, NO_ANSWER } from "../src/omp/answers";
 import {
@@ -76,6 +75,7 @@ import { openStore, type Store } from "../src/store/db";
 import { localDay } from "../src/time";
 import type { GitRunner } from "../src/turn/turn-heads";
 import { registryOf } from "./helpers/channels";
+import { ListeningDriver } from "./helpers/listening-driver";
 
 class FakeClock {
 	t = 1_000_000;
@@ -195,8 +195,8 @@ class SteerFailingDriver extends FakeOmpDriver {
 			off();
 		};
 	}
-	crashWith(code: number | null, stderr: string): void {
-		for (const listener of [...this.#exits]) listener({ code, expected: false, stderr });
+	crashWith(code: number | null, stderr: string, extra: Partial<OmpExitInfo> = {}): void {
+		for (const listener of [...this.#exits]) listener({ code, expected: false, stderr, ...extra });
 	}
 	override async availableModels(): Promise<string[]> {
 		return this.stale
@@ -1337,6 +1337,29 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toContain(`ECHO ${turn("job")}`);
 		});
 
+		test("r68 F3: 같은 밀리초에 온 작업은 스노우플레이크로 stop 이후로 본다", async () => {
+			driverOptions = { holdTurns: true };
+			// 하위 22비트만 다른 두 스노우플레이크는 잘린 ms가 같다.
+			const stopFlake = 1190000000000000000n;
+			const job = msg("job", { platformMessageId: `${CH_ID}:${stopFlake + 1n}` });
+			const stop = msg("!stop", { platformMessageId: `${CH_ID}:${stopFlake}` });
+			const at = Number((stopFlake >> 22n) + 1_420_070_400_000n);
+			sentAt([
+				[stop, at],
+				[job, at],
+			]);
+			const mailbox = router.mailbox(ORIGIN);
+			await router.route(job);
+			const driver = drivers[0] as SteerFailingDriver;
+			await router.route(stop);
+			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
+			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, STALE_STOP_TEXT]]);
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("dispatched");
+			await untilFinal(mailbox, driver, () => driver.release());
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("answered");
+			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toContain(`ECHO ${turn("job")}`);
+		});
+
 		test("the root row decides: an older steered row does not make the stop apply", async () => {
 			driverOptions = { holdTurns: true };
 			const root = msg("root");
@@ -1393,6 +1416,28 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			expect(store.getInbound(after.platformMessageId)?.state).not.toBe("discarded");
 		});
 
+		test("r66 F2: a post-stop handoff survives the stop like any other post-stop steer", async () => {
+			// Behavioural pin only: the router here gets send times from the injected map. The `#handoff`
+			// parsing itself is pinned in test/discord-backfill.test.ts (`discordSentAt`).
+			driverOptions = { holdTurns: true };
+			failLeafIds = 2;
+			const first = msg("first");
+			const handoff = msg("follow-up handed to a thread", {
+				platformMessageId: `${DM_ID}:100000000000000001#handoff`,
+				threadRef: `${DM_ID}:100000000000000001#handoff`,
+			});
+			const stop = msg("!stop");
+			sentAt([
+				[first, 10],
+				[stop, 100],
+				[handoff, 150],
+			]);
+			await router.route(first);
+			await router.route(handoff);
+			await router.route(stop);
+			expect(store.getInbound(handoff.platformMessageId)?.state).not.toBe("discarded");
+		});
+
 		test("a stale stop with a root sent after it still cancels earlier waiting rows, one reply carries both notes", async () => {
 			driverOptions = { holdTurns: true };
 			failLeafIds = 2;
@@ -1411,6 +1456,92 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
 			expect(store.getInbound(waiting.platformMessageId)?.state).toBe("discarded");
 			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, `${STALE_STOP_TEXT} 대기 1개를 취소했습니다.`]]);
+		});
+
+		test("r63 F1: a web turn ingested after the stop was sent survives a late-read stop", async () => {
+			driverOptions = { holdTurns: true };
+			// The web row carries no send time; its ingest time is the clock at route time (1_000_000).
+			const job = msg("job", { platformMessageId: "w_0123456789abcdef:1" });
+			const stop = msg("!stop");
+			sentAt([[stop, 999_900]]);
+			const mailbox = router.mailbox(ORIGIN);
+			await router.route(job);
+			const driver = drivers[0] as SteerFailingDriver;
+			await router.route(stop);
+			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
+			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, STALE_STOP_TEXT]]);
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("dispatched");
+			await untilFinal(mailbox, driver, () => driver.release());
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("answered");
+		});
+
+		test("r63 F1: a stop sent after a web row was ingested still stops its turn", async () => {
+			driverOptions = { holdTurns: true };
+			const job = msg("job", { platformMessageId: "w_0123456789abcdef:1" });
+			const stop = msg("!stop");
+			sentAt([[stop, 1_000_100]]);
+			const mailbox = router.mailbox(ORIGIN);
+			await router.route(job);
+			const driver = drivers[0] as SteerFailingDriver;
+			await router.route(stop);
+			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual(["abortAndClearQueue"]);
+			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, OWNER_STOPPED_TEXT]]);
+			await mailbox.sweepIdle();
+		});
+
+		test("r62 F3: a row sent before the stop but recorded after it is cancelled", async () => {
+			driverOptions = { holdTurns: true };
+			const stop = msg("!stop");
+			const early = msg("early attachment message");
+			const trigger = msg("trigger");
+			sentAt([
+				[early, 10],
+				[stop, 100],
+				[trigger, 150],
+			]);
+			// A restart drain holds both rows pending: the stop was recorded first, the early row second
+			// (the attachment download finished after the stop arrived), and the stop runs only when the drain ends.
+			router.draining = true;
+			await router.route(stop);
+			await router.route(early);
+			router.draining = false;
+			await router.route(trigger);
+			const opRef = `stop:${stop.platformMessageId}`;
+			expect(store.getInbound(early.platformMessageId)).toMatchObject({ state: "discarded", opRef });
+			expect(store.getInbound(trigger.platformMessageId)?.state).not.toBe("discarded");
+			expect(bodies()).toEqual([
+				[`stop:${stop.platformMessageId}`, `${NOTHING_TO_STOP_TEXT} 대기 1개를 취소했습니다.`],
+			]);
+			const mailbox = router.mailbox(ORIGIN);
+			// The discarded early row's dispatch ensures (then drops) a driver before its claim fails; the
+			// trigger's turn runs on the last driver.
+			const driver = drivers.at(-1) as SteerFailingDriver;
+			await untilFinal(mailbox, driver, () => driver.release());
+			expect(store.getInbound(trigger.platformMessageId)?.state).toBe("answered");
+			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toContain(`ECHO ${turn("trigger")}`);
+		});
+
+		test("r62 F4: a resumed (cut-) turn root is judged by its original send time", async () => {
+			// Behavioural pin only: the router here gets send times from the injected map. The `cut-` parsing
+			// itself is pinned in test/discord-backfill.test.ts (`discordSentAt`).
+			driverOptions = { holdTurns: true };
+			const job = msg("job");
+			job.platformMessageId = `cut-${job.platformMessageId}`; // a resumed turn's root keeps the cut- row id
+			const stop = msg("!stop");
+			sentAt([
+				[stop, 100],
+				[job, 200],
+			]);
+			const mailbox = router.mailbox(ORIGIN);
+			await router.route(job);
+			const driver = drivers[0] as SteerFailingDriver;
+			await router.route(stop);
+			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
+			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, STALE_STOP_TEXT]]);
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("dispatched");
+			await untilFinal(mailbox, driver, () => driver.release());
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("answered");
+			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toContain(`ECHO ${turn("job")}`);
 		});
 
 		test("r62 F5: a turn rooted at an edited row is judged by its edit time", async () => {
@@ -1516,6 +1647,10 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			type: "message_end",
 			message: { role: "assistant", content: [], usage: { input: 1, output: 1, cost: { total: 1.25 } } },
 		});
+		// The file-cost refresh runs off the actor's chain and now caches the session file even without a
+		// turn cap (r69 F1): let it finish before the snapshot, so the assertion below pins only the `!stop`
+		// settlement making no further `state()` call.
+		await mailbox.sweepIdle();
 		old.failAbort = true;
 		const sessionDir = store.getOrigin(ORIGIN)?.sessionDir;
 		const statesBefore = old.stateCalls;
@@ -1598,7 +1733,7 @@ describe("mailbox: stale model self-heal", () => {
 		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("hello")]);
 	});
 
-	test("a chat-chosen model the provider removed is skipped and kept; the heal still repairs the session", async () => {
+	test("a chat-chosen model the provider removed is skipped and kept; the heal repairs the session and the chat holds", async () => {
 		driverOptions = { models: ["zai/glm-5.3-flash"], restoredModel: "exampleproxy/glm-5.3-flash" };
 		defaultModel = "zai/glm-5.3-flash";
 		router = buildRouter();
@@ -1614,7 +1749,11 @@ describe("mailbox: stale model self-heal", () => {
 		expect(store.getOrigin(ORIGIN)?.model).toBe("exampleproxy/glm-5.3-flash");
 		// ...and the session's stale active model is still healed to the config default.
 		expect(logLines.some((line) => line.includes("model_stale_replaced"))).toBe(true);
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("hello")]);
+		// The pinned model is not the one running: the chat holds its message (pending, nothing prompted) and asks once.
+		expect(logLines.some((line) => line.includes("model_hold"))).toBe(true);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([]);
+		expect(store.getInbound(a.platformMessageId)?.state).toBe("pending");
+		expect(store.getCursor(`model_hold:${ORIGIN}`)).toBe("exampleproxy/glm-5.3-flash|zai/glm-5.3-flash");
 	});
 
 	test("no valid fallback -> model_stale_no_fallback warn, never fatal", async () => {
@@ -1780,6 +1919,31 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 		}
 		expect(escalations).toHaveLength(0);
 		expect(drivers).toHaveLength(1); // the child itself was never restarted, nor the session reopened
+	});
+
+	test("a heal to the config default is told to the hold: pinning that model afterwards holds nothing", async () => {
+		driverOptions = { models: ["fake/alpha", "fake/beta"], restoredModel: "fake/alpha" };
+		defaultModel = "fake/beta";
+		router = buildRouter();
+		await router.route(msg("fine first"));
+		await router.mailbox(ORIGIN).sweepIdle(); // first turn completes (success resets the count)
+		const driver = drivers[0] as SteerFailingDriver;
+
+		driver.stale = true; // the provider removed fake/alpha while the child was running
+		await router.route(msg("failing one"));
+		// The message that met the failure is lost, but the heal switched the live child to the default.
+		expect(driver.calls).toContain("setModel:fake/beta");
+		expect(escalations).toHaveLength(0);
+
+		// The owner pins exactly the model the heal just applied: the child already runs it, so the next message must go out.
+		store.ensureOrigin(ORIGIN, sessionDirFor(join(dir, "sessions"), ORIGIN, 1));
+		store.setOriginSettings(ORIGIN, { model: "fake/beta" });
+		driver.stale = false;
+		const next = msg("next one");
+		await router.route(next);
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(store.getInbound(next.platformMessageId)?.state).toBe("answered");
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toContain(P("next one"));
 	});
 
 	test("a prompt that finds its driver stopped (not_started) is retried once on a new driver (qa-l #63)", async () => {
@@ -2818,23 +2982,7 @@ describe("mailbox: session resume check", () => {
 });
 
 /** Can deliver an event at a moment the test picks, e.g. from inside a final listener. */
-class LoopDriver extends FakeOmpDriver {
-	readonly #listeners = new Set<(event: OmpEvent) => void>();
-
-	override onEvent(listener: (event: OmpEvent) => void): () => void {
-		this.#listeners.add(listener);
-		const off = super.onEvent(listener);
-		return () => {
-			this.#listeners.delete(listener);
-			off();
-		};
-	}
-
-	/** Test control: the child reports `event` now. */
-	emitEvent(event: OmpEvent): void {
-		for (const listener of this.#listeners) listener(event);
-	}
-}
+class LoopDriver extends ListeningDriver {}
 
 describe("mailbox: tool repeat loop (stuck-loop)", () => {
 	const LOOP_ORIGIN = "discord/dm/200000000000000011";
@@ -4510,12 +4658,14 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 			await mailbox.sweepIdle();
 			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te8`);
 
-			// /compact window-read failure (driver.state() throws) deletes the cursor without breaking the reply.
+			// /compact window-read failure (driver.state() throws) keeps the cursor without breaking the
+			// reply (r70 F1: nothing was read or charged, so the next charge retries the window from e8
+			// instead of losing the spend behind it — turn 5 below picks up e9–e14, 1.5).
 			store.addDailyUsage = realAddDailyUsage;
 			driver.failState = true;
 			await r.route(msg("/compact-jabbu"));
 			await mailbox.sweepIdle();
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te8`);
 			expect(store.listDeliveries({ originKey: ORIGIN }).at(-1)?.body).toContain("압축했습니다");
 
 			// Re-establish cursor, then trigger wedged !stop (failAbort): turn.costUsd fallback charges and deletes the cursor.
@@ -4532,7 +4682,7 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 			await r.route(msg("!stop"));
 			await mailbox.sweepIdle();
 			expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.6, 6);
+			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3.85, 6);
 		} finally {
 			await r.close();
 		}
@@ -4753,6 +4903,39 @@ describe("mailbox: turn failure kinds and turn_failed logs", () => {
 		expect(logLine).toBeDefined();
 		expect(logLine).toContain("kind=provider_limit");
 		expect(logLine).toContain("omp_exited code=1");
+	});
+
+	test("silent omp exit logs signal/uptime/stdoutLast/session, classifies omp_silent_exit, and keeps the path out of the owner notice", async () => {
+		const sessionFile = join(dir, "silent", "session.jsonl");
+		driverOptions = { holdTurns: true, sessionFile };
+		const mailbox = router.mailbox(ORIGIN);
+		await router.route(msg("crash test"));
+		const driver = drivers.at(-1) as SteerFailingDriver;
+		driver.crashWith(1, "", { signal: null, uptimeMs: 42_000, stdoutLast: '{"type":"agent_end"}' });
+		await mailbox.sweepIdle();
+
+		const exitLine = logLines.find((line) => line.includes("event=omp_exit"));
+		expect(exitLine).toBeDefined();
+		expect(exitLine).toContain("signal=null");
+		expect(exitLine).toContain("uptimeMs=42000");
+		expect(exitLine).toContain("stdoutLast=");
+		expect(exitLine).toContain("agent_end");
+		expect(exitLine).toContain(sessionFile);
+
+		const failedLine = logLines.find((line) => line.includes("event=turn_failed"));
+		expect(failedLine).toBeDefined();
+		expect(failedLine).toContain("kind=omp_silent_exit");
+		const reason = /reason="([^"]*)"/.exec(failedLine ?? "")?.[1] ?? "";
+		expect(reason).toContain("no stderr");
+		expect(reason.endsWith(": ")).toBe(false);
+
+		const bodies = store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body);
+		expect(bodies).toHaveLength(1);
+		expect(bodies[0]).toStartWith("[turn failed] omp_exited code=1");
+		expect(bodies[0]).not.toContain(sessionFile);
+		expect(bodies[0]).not.toContain(dir);
+		expect(bodies[0]).not.toContain("/home/");
+		expect(bodies[0]).not.toContain(tmpdir());
 	});
 
 	test("omp exit with long stderr logs its head and tail with a truncation marker", async () => {

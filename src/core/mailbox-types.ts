@@ -1,8 +1,6 @@
 import { existsSync } from "node:fs";
 import type { ConversationContext } from "../channel/port";
-import { isTaskOrigin } from "../lanes/status";
 import type { Logger } from "../log";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { differingSession } from "../omp/agy-quota";
 import { OmpDriverError, type OmpFinal, type OmpSessionDriver, type TodoPhase } from "../omp/driver";
 import { newestSessionFile } from "../omp/session-heal";
@@ -11,13 +9,13 @@ import type { InboundRow, OriginRow } from "../store/db-rows";
 import type { TypicalDuration } from "../store/turn-duration";
 import type { CacheMiss } from "../turn/cache-monitor";
 import type { SubAgentCostCache } from "../turn/cost-cap";
-import type { ProviderConcurrencyPort } from "../turn/provider-concurrency";
 import type { GitRunner } from "../turn/turn-heads";
 import { PROVIDER_LIMIT } from "./failure-kind";
 import type { LiveTurn } from "./live-turn";
 import type { TurnPeer } from "./mailbox-notices";
 import type { ThreadSource } from "./mailbox-thread-context";
 import type { ChatPlatform } from "./origin-key";
+import { isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import type { StuckDetector } from "./stuck";
 import {
 	CONTINUE_ID_PREFIX,
@@ -174,7 +172,7 @@ export interface MailboxDeps {
 	clock: MailboxClock;
 	/** The bot's zone (`config.timezone`): the daily cost ledger day and recalled rows' dates. */
 	timezone: string;
-	promptLanguage?: import("../safety/prompt-language").PromptLanguage;
+	promptLanguage?: import("../prompt-language").PromptLanguage;
 	statusProvider: StatusProvider;
 	/** `/usage-jabbu` answer: token and cost totals of jabbu's session files, then `omp usage` account limits; absent = not wired. */
 	usageProvider?: (originKey: string) => Promise<string>;
@@ -195,8 +193,6 @@ export interface MailboxDeps {
 	costCap?: () => { turnUsd?: number; dailyUsd?: number } | undefined;
 	/** Live `turnTimeouts` from config (A-1): first-event stall and monitor first-event abort ceilings; absent = defaults. */
 	turnTimeouts?: () => TurnTimeouts | undefined;
-	/** A-2 provider-wide simultaneous turn cap shared across mailboxes (tracker + provider resolve); absent = no cap. */
-	providerConcurrency?: ProviderConcurrencyPort;
 	/** Thread readers per platform, for the context a peer request or an owner's first reply to a bot post needs; a platform without one (or no map) gets none. */
 	threadSource?: ReadonlyMap<ChatPlatform, ThreadSource>;
 	log: Logger;
@@ -253,7 +249,7 @@ export interface MailboxDeps {
 	/** A turn is being aborted for a tool repeat loop; at most once per turn, only when the abort still owns the turn (a final that settled it first sends nothing). Called on the actor chain, so it must never await the platform. */
 	onStuckLoop?: (info: StuckLoopInfo) => void;
 	/** A turn first reached `costCap.turnUsd` (once per turn): a warning for the turn's thread, the turn keeps running. Called on the actor chain, so it must never await the platform. */
-	onTurnCostCap?: (info: { originKey: string; threadRef: string; text: string }) => void;
+	onTurnWarning?: (info: { originKey: string; threadRef: string; text: string }) => void;
 	/** omp dialogs (select/confirm/input/editor/ask cards) waiting on the owner; absent: messages never answer one. */
 	dialogs?: OpenDialogs;
 	/** Task-list phases planted with `set_todos` right before the first prompt of a freshly created session (never on a continued session). Only the lane wiring sets it; `undefined` plants nothing. A failure is a warning only. */
@@ -352,10 +348,7 @@ export const RECENT_TOOLS = 3;
 /** Owner messages steered into one turn at most (later ones wait); follows dinobot-labs/dinobot fc54718 (설계 참고, 코드 미복사). */
 export const MAX_STEERS = 4;
 
-/**
- * To-do summary of the omp to-do list tool's result (`details: {op, phases}`); undefined for `view` reads,
- * errors and shapes it does not know.
- */
+/** To-do summary of the omp to-do list tool's result (`details: {op, phases}`); undefined for `view` reads, errors and shapes it does not know. */
 export function todoProgress(result: unknown): TurnProgress["todo"] | undefined {
 	if (typeof result !== "object" || result === null || !("details" in result)) return undefined;
 	const details = result.details;
@@ -427,10 +420,7 @@ export interface ActiveTurn {
 	subAgentSessionFile: string | undefined;
 	/** The turn reached `turnUsd` and its thread got the warning: once per turn. */
 	costSoftSent: boolean;
-	/**
-	 * Set when the turn was aborted at 3x `turnUsd`: its own `aborted` final settles the turn with this reason
-	 * (`cost_cap: …`) and no failure count. No second abort.
-	 */
+	/** Set when the turn was aborted at 3x `turnUsd`: its own `aborted` final settles the turn with this reason (`cost_cap: …`) and no failure count. No second abort. */
 	costStopReason: string | undefined;
 	/** The turn's spend is already in `usage_daily` (`#recordDailyCost`): a turn is charged once, by its final or its exit. */
 	costRecorded: boolean;
@@ -485,8 +475,7 @@ export interface ActiveTurn {
  * may already have created a new file in the dir.
  */
 export function sessionToResume(origin: OriginRow): string | undefined {
-	if (origin.sessionFile !== null) return origin.sessionFile;
-	return existsSync(origin.sessionDir) ? newestSessionFile(origin.sessionDir) : undefined;
+	return origin.sessionFile ?? (existsSync(origin.sessionDir) ? newestSessionFile(origin.sessionDir) : undefined);
 }
 
 /**
@@ -522,6 +511,8 @@ export interface MailboxState {
 	ompPid?: number;
 	/** Thread of the running turn's lead message; absent when no turn runs. */
 	threadRef?: string;
+	/** Priced spend of the running turn (live total + file re-reads); absent when no turn runs. */
+	liveCostUsd?: number;
 }
 
 /** What `pauseTurn` re-read after stopping the turn: each false item is named in the owner's answer. */
@@ -531,6 +522,8 @@ export interface PauseCheck {
 	/** The driver (when one is running) reported no streaming and no queued message left (`OmpState.settled`). */
 	settled: boolean;
 }
+
+export type RouterMailboxDeps = Pick<MailboxDeps, "promptLanguage" | "sentAt">;
 
 /**
  * What the moved mailbox parts (`mailbox-cost.ts`, `mailbox-commands.ts`) read and call on the
@@ -550,8 +543,7 @@ export interface MailboxHost {
 	frozenHold(row: InboundRow): boolean;
 	/** `/queue retry`: the command's end runs a drain so the row it made pending goes out. */
 	requestRedrain(): void;
+	noteModelApplied?(model: string): void; // `!model <x>` applied this model (the `setModel` return)
 	/** Reason queued turns are held by a provider quota limit; absent when open. */
 	quotaHoldReason(): string | undefined;
-	/** This origin's provider concurrency-cap wait line (`/queue-jabbu`); absent when not waiting. */
-	concurrencyHoldReason(): string | undefined;
 }

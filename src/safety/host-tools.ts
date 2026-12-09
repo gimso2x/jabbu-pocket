@@ -3,10 +3,9 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import type { ChannelRegistry } from "../channel/registry";
 import { type ChatPlatform, parseChatOrigin, platformOfConversationId } from "../core/origin-key";
-import { buildDispatchTool, type DispatchToolDeps } from "../dispatch/tool";
 import type { Logger } from "../log";
 import { maskKnownFragments, redact, secretShapes } from "../redact";
-import type { ApprovalBroker, ApprovalDetail } from "./approval";
+import type { ApprovalBroker, ApprovalDetail, ApprovalResult } from "./approval";
 import { protectedDirs } from "./forbidden-paths";
 import { isInside } from "./inside";
 import { sendFileToolName } from "./prompt";
@@ -113,33 +112,20 @@ export interface HostToolDeps {
 	 * knows platform ts values, the host owns them). Absent/unresolvable → the channel's main view.
 	 */
 	threadTs?: () => string | undefined;
-	/** `omp` binary for the dispatch tool's simple mode; the tool is registered only for chat origins. */
-	ompExecutable?: string;
-	/** Config `ompProfile` of the dispatch tool's simple `omp -p` run. */
-	ompProfile?: string;
-	/** Config `ompConfigOverlay`: the `--config` of the dispatch tool's simple `omp -p` run. */
-	ompConfigOverlay?: string;
+	/** The dispatch tool around this module's approval card (the daemon wires `dispatch/tool`); chat origins only. */
+	dispatchTool?: (approve: DispatchApprove) => HostToolDef;
 	/** Home of the user running the bot (tests override); default `os.homedir()`. */
 	userHome?: string;
 	/** Read on every upload (a reload changes it): config `hostTools.extraForbiddenPaths`, refused on top of the built-ins. */
 	extraForbiddenPaths?: () => readonly string[];
-	/** Dispatch tool config getters: pool policy, remote hosts, land remotes, worker args/models/agy, board. */
-	dispatchPool?: DispatchToolDeps["dispatchPool"];
-	dispatchHosts?: DispatchToolDeps["dispatchHosts"];
-	laneLand?: DispatchToolDeps["laneLand"];
-	workerOmpArgs?: DispatchToolDeps["workerOmpArgs"];
-	laneModels?: DispatchToolDeps["laneModels"];
-	workerAgy?: DispatchToolDeps["workerAgy"];
-	herdrBoard?: DispatchToolDeps["herdrBoard"];
-	/** [TASK] state docs for the dispatch tool's `taskSpec`. */
-	tasks?: DispatchToolDeps["tasks"];
-	/** The dispatch tool's record of prompts herdr took (dashboard 마지막 지시). */
-	recordPrompt?: DispatchToolDeps["recordPrompt"];
-	/** Freeze switch for the dispatch tool (`<home>/FROZEN`). */
-	frozen?: DispatchToolDeps["frozen"];
-	/** Config `herdr`: absent → the dispatch tool is simple-only. */
-	herdr?: DispatchToolDeps["herdr"];
 }
+
+/** The owner approval card of a high_risk dispatch brief, on the session's conversation. */
+export type DispatchApprove = (
+	summary: string,
+	detail: ApprovalDetail,
+	signal?: AbortSignal,
+) => Promise<ApprovalResult>;
 
 /** Throws with a reason when the file must not be uploaded; returns the resolved real path otherwise. */
 export function checkUploadable(
@@ -204,23 +190,18 @@ export function buildHostTools(deps: HostToolDeps): HostToolDef[] {
 		return channel;
 	};
 	// The dispatch tool is a chat-surface feature: DM and channel sessions only (lanes, monitors, review never).
-	const dispatchDeps: DispatchToolDeps | undefined =
-		deps.ompExecutable !== undefined && chatOrigin !== undefined
-			? {
-					...deps,
-					ompExecutable: deps.ompExecutable,
-					// A high_risk herdr brief asks the owner on the same card as `jabbu_request_approval`.
-					approve: (summary, detail, signal) => {
-						const target = needChannel();
-						return deps.broker.ask(target, summary, {
-							signal,
-							detail,
-							origin: { originKey: deps.originKey, channel: target, threadTs: deps.threadTs?.() },
-						});
-					},
-				}
+	const dispatch =
+		deps.dispatchTool !== undefined && chatOrigin !== undefined
+			? // A high_risk herdr brief asks the owner on the same card as `jabbu_request_approval`.
+				deps.dispatchTool((summary, detail, signal) => {
+					const target = needChannel();
+					return deps.broker.ask(target, summary, {
+						signal,
+						detail,
+						origin: { originKey: deps.originKey, channel: target, threadTs: deps.threadTs?.() },
+					});
+				})
 			: undefined;
-	const dispatch = dispatchDeps === undefined ? undefined : buildDispatchTool(dispatchDeps);
 	return [
 		...(dispatch === undefined ? [] : [dispatch]),
 		// Only where the platform's port can upload. Upload and approval post into the session's conversation: a

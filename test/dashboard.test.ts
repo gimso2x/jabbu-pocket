@@ -2,9 +2,7 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
 import { callDaemon } from "../src/daemon/ipc";
-import type { StatusReport } from "../src/daemon/status";
 import { renderItemDetail } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
@@ -18,13 +16,16 @@ import {
 	taskDurationSamples,
 } from "../src/dashboard/snapshot";
 import { createSnapshotCache, SNAPSHOT_TTL_MS } from "../src/dashboard/snapshot-cache";
-import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
+import { SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
 import { OFFSITE_STAMP_FILE } from "../src/ops/offsite";
+import type { StatusReport } from "../src/ops/status";
 import { openStore } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { FakeClock } from "./helpers/fake-clock";
 import { writeStampAt } from "./helpers/gates-ledger";
+import { emptyStatus } from "./helpers/status-report";
 import { within } from "./helpers/within";
 
 const NOW = Date.parse("2026-11-04T00:00:00Z");
@@ -238,10 +239,8 @@ function fakeRunner(options: { remoteFails?: boolean } = {}): FakeRunner {
 	};
 }
 
-const STATUS: StatusReport = {
+const STATUS: StatusReport = emptyStatus({
 	ompVersion: "omp 9.9.9",
-	timezone: "Asia/Seoul",
-	daemonRunning: true,
 	origins: [
 		{ originKey: "discord/dm/200000000000000001", epoch: 1, ompPid: 42, busy: true },
 		{ originKey: "discord/ch/300000000000000001", epoch: 1, ompPid: null, busy: false },
@@ -249,8 +248,7 @@ const STATUS: StatusReport = {
 	ledger: { pending: 0, inflight: 1, confirmed: 5, ambiguous: 0, expired: 0 },
 	inbound: { pending: 1, dispatched: 1, answered: 1, failed_notified: 0, discarded: 0, uncertain: 0 },
 	monitors: { count: 1, next: null },
-	openGates: [],
-};
+});
 
 function deps(overrides: Partial<SnapshotDeps> = {}): SnapshotDeps & { ipcCalls: number } {
 	const result = {
@@ -1129,7 +1127,7 @@ describe("dashboard review fixes", () => {
 		expect(builds).toBe(1);
 	});
 
-	test("a build that fails (not just times out) clears pending, so the next call starts a new build", async () => {
+	test("a failed build is remembered for the TTL: reads inside it get the same rejection, and only after it may one rebuild start (r67 F6)", async () => {
 		const good = await buildSnapshot(deps());
 		let builds = 0;
 		const cache = createSnapshotCache(
@@ -1143,6 +1141,11 @@ describe("dashboard review fixes", () => {
 			50,
 		);
 		await expect(within(cache(), 2_000, "the failed build")).rejects.toThrow("boom");
+		// Inside the TTL the failure is remembered, not rebuilt: the same rejection, no new build.
+		await expect(within(cache(), 2_000, "the remembered failure")).rejects.toThrow("boom");
+		expect(builds).toBe(1);
+		// After the TTL one rebuild is allowed, and a success clears the remembered failure.
+		clock.advance(SNAPSHOT_TTL_MS + 1);
 		expect(await within(cache(), 2_000, "the retry build")).toBe(good);
 		expect(builds).toBe(2);
 	});

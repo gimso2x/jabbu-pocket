@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { StatusReport } from "../src/daemon/status";
 import type { BoardPanel } from "../src/dashboard/board";
 import { clearContextLoad, withContextLoad } from "../src/dashboard/context-load";
 import {
@@ -32,10 +31,12 @@ import { homeChangeStamp } from "../src/dashboard/snapshot-cache";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { UsageLimitsInfo } from "../src/dashboard/usage-limits";
 import { applyAgyBlockedOverlay, readAgyBlockedOverlay } from "../src/dashboard/usage-limits-agy";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { parseBrowserPs, parseMemoryPressure } from "../src/ops/host-signals";
+import type { StatusReport } from "../src/ops/status";
 import { openStore } from "../src/store/db";
 import { makeHome } from "./helpers/bot-home";
+import { emptyStatus } from "./helpers/status-report";
 
 const NOW = Date.parse("2026-11-27T14:00:00+09:00");
 const MINUTE = 60_000;
@@ -897,16 +898,12 @@ describe("host session per-bot breakdown", () => {
 	});
 });
 
-const PROBE_STATUS: StatusReport = {
+const PROBE_STATUS: StatusReport = emptyStatus({
 	ompVersion: "omp 9.9.9",
-	timezone: "Asia/Seoul",
-	daemonRunning: true,
 	origins: [{ originKey: "discord/dm/200000000000000001", epoch: 1, ompPid: 42, busy: false }],
 	ledger: { pending: 0, inflight: 0, confirmed: 5, ambiguous: 0, expired: 0 },
 	inbound: { pending: 0, dispatched: 0, answered: 1, failed_notified: 0, discarded: 0, uncertain: 0 },
-	monitors: { count: 0, next: null },
-	openGates: [],
-};
+});
 
 const remotePeerOf = (home: string): PeerInstall & { ssh: string } => ({
 	name: "bot-r",
@@ -1144,6 +1141,49 @@ describe("remote peer health probe", () => {
 			].join("\n"),
 		});
 		expect(out).toContain("SESSIONS 3");
+	});
+
+	test("remote probe script emits the DB row in the parser's comma form, end to end on a real jabbu.db (r67 F8)", () => {
+		const peer = join(tempDir, "home", "peer-f8");
+		mkdirSync(peer, { recursive: true });
+		openStore({
+			timezone: "Asia/Seoul",
+			path: join(peer, "jabbu.db"),
+			clock: { now: () => NOW },
+			redact: (text) => text,
+		}).close();
+		const db = new Database(join(peer, "jabbu.db"), { strict: true });
+		try {
+			const row = (id: string, state: string) =>
+				db.run(
+					"INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at, last_event_at) VALUES (?, 'discord/dm/200000000000000001', 1, 'x', ?, ?, ?, ?)",
+					[id, state, NOW - HOUR, NOW - HOUR, NOW - MINUTE],
+				);
+			row("m1", "answered");
+			row("m2", "answered");
+			row("m3", "pending");
+			row("m4", "failed_notified");
+			db.run(
+				"INSERT INTO alert_incidents (scope, signature, status, first_at, last_at, alerted_at) VALUES ('s1', 'a', 'alerted', ?, ?, ?)",
+				[NOW - HOUR, NOW - MINUTE, NOW - MINUTE],
+			);
+			db.run(
+				"INSERT INTO alert_incidents (scope, signature, status, first_at, last_at, alerted_at) VALUES ('s2', 'b', 'alerted', ?, ?, ?)",
+				[NOW - HOUR, NOW - MINUTE, NOW - MINUTE],
+			);
+			db.run(
+				"INSERT INTO alert_incidents (scope, signature, status, first_at, last_at, alerted_at) VALUES ('s3', 'c', 'resolved', ?, ?, ?)",
+				[NOW - HOUR, NOW - MINUTE, NOW - MINUTE],
+			);
+		} finally {
+			db.close();
+		}
+		const out = runProbeScript(buildRemotePeerProbeScript(peer, 1_000), { home: join(tempDir, "home") });
+		// sqlite3's default list separator is `|`; the script must emit the comma form the parser splits on.
+		expect(out).toContain("DB 2,1,1 2");
+		const health = parseRemotePeerProbeOutput("bot-r", "bot-r.host", out, NOW);
+		expect(health.turns24h).toEqual({ answered: 2, open: 1, failed: 1 });
+		expect(health.openAlerts).toBe(2);
 	});
 
 	test("remote probe script refuses a lock whose pid was reused after the lock was written", () => {

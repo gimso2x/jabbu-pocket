@@ -1,7 +1,7 @@
 // main 초록 게이트: PR을 연달아 머지할 때 직전 머지의 main CI(필수 job을 묶는 `ci-required`)가 초록인지 본다.
 // 사용: `bun scripts/main-green.ts [--wait]`. 종료 코드 0 초록, 1 빨강, 2 아직 결과 없음(`--wait`이면 `ci-required`가 끝날 때까지 기다린다).
 
-/** 필수 job(`test`·`e2e-omp-mock`)을 묶어 판정하는 CI job 이름. */
+/** 필수 job(`test`·`static`·`e2e-omp-mock`)을 묶어 판정하는 CI job 이름. */
 export const GATE_JOB = "ci-required";
 
 export type MainVerdict = "green" | "red" | "pending";

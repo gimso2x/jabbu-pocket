@@ -2,6 +2,7 @@ import type { WorkerAgyConfig } from "../config";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
 import type { LaneLandRepoConfig } from "../config-validate";
 import type { LaneModelTiers } from "../model-tiers";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { defaultRemoteProbeCache, type RemoteProbeCache } from "../ops/remote-capacity";
 import { redact } from "../redact";
 import type { HerdrPromptInput } from "../store/db-rows";
@@ -27,7 +28,6 @@ import {
 	herdrPromptExisting,
 	herdrReadAgent,
 	OWNER_NAME_PATTERN,
-	type ProcessRunner,
 	START_HERDR_TIMEOUT_MS,
 } from "./omp";
 import { preflightedStart } from "./remote-preflight";
@@ -232,7 +232,7 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 		});
 	}
 	const synced =
-		picked.kind === "picked" && picked.auto && resolvedHost !== null && resolvedHostEntry !== undefined
+		resolvedHost !== null && resolvedHostEntry !== undefined
 			? await syncLocalBaseToRemote({
 					localRepo: spec.repo,
 					remoteRepo: resolvedRepo,

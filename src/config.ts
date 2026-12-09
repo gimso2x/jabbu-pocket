@@ -2,12 +2,11 @@ import { spawnSync } from "node:child_process";
 import { closeSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { validAllowedHosts } from "./allowed-hosts";
 import {
 	type AgyAccountsConfig,
-	type AgyMcpServer,
 	agyAccountsOf,
 	agyExecutableOf,
-	agyMcpServersOf,
 	type DashboardUsageLimitsConfig,
 	modelThinkingOf,
 	usageLimitsOf,
@@ -25,21 +24,14 @@ import {
 	dispatchHostsOf,
 	dispatchPoolOf,
 	herdrOf,
-	warnLaneOffloadWithoutHosts,
 } from "./config-dispatch-hosts";
 import { assertNoDuplicateKeys } from "./config-json";
 import { parseLaneForumId } from "./config-lane-forum";
 import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief";
-import {
-	costCapOf,
-	providerConcurrencyOf,
-	type QuotaGateConfig,
-	quotaGateOf,
-	type TurnTimeoutsConfig,
-	turnTimeoutsOf,
-} from "./config-quota";
+import { costCapOf, type QuotaGateConfig, quotaGateOf, type TurnTimeoutsConfig, turnTimeoutsOf } from "./config-quota";
 import { SLACK_KEYS } from "./config-removed-keys";
 import { ROOT_KEYS } from "./config-root-keys";
+import { type RuntimeConfig, runtimeOf } from "./config-runtime";
 import {
 	asRecord,
 	ConfigError,
@@ -60,17 +52,16 @@ import {
 	requiredString,
 } from "./config-validate";
 import { parseWebChannel, WEB_OWNER_USER_ID, type WebChannelConfig } from "./config-web";
-import { validAllowedHosts } from "./dashboard/host-guard";
+import type { LaneReviewConfident } from "./lane-meta-deps";
+import { TASK_RISKS, type TaskRisk } from "./lane-meta-deps";
 import type { LaneModelTiers } from "./model-tiers";
-import type { PromptLanguage } from "./safety/prompt-language";
-import type { LaneReviewConfident } from "./tasks/auto-land-policy";
-import { TASK_RISKS, type TaskRisk } from "./tasks/docs";
+import type { PromptLanguage } from "./prompt-language";
 import { hostTimezone, isTimezone } from "./time";
 
 export type { BranchRule, DispatchHostConfig, DispatchPoolConfig };
 export { ConfigError, WEB_OWNER_USER_ID, type WebChannelConfig };
-/** Which child process powers a conversation: omp's RPC child (default) or the Antigravity CLI (`agy`). */
-export type AgentKind = "omp" | "agy";
+/** Which child process powers a conversation: omp's RPC child (default), the Antigravity CLI (`agy`) or Gajae Code (`gjc`). */
+export type AgentKind = "omp" | "agy" | "gjc";
 
 /** `channels.discord`: present → the daemon also talks on Discord (Gateway + REST with the bot token). */
 export interface DiscordChannelConfig extends AwayConfig {
@@ -187,8 +178,8 @@ export interface JabbuConfig {
 	agyExecutable?: string;
 	/** Account pool for `agent: "agy"` (`order` + token files + `--app-data-dir` isolation). */
 	agyAccounts?: AgyAccountsConfig;
-	/** stdio MCP servers each agy conversation gets on `session/new|resume` (`config-agy.ts`); absent = none. */
-	agyMcpServers?: AgyMcpServer[];
+	/** Settings of the non-omp agent runtimes (`runtime.gjc` for `agent: "gjc"`). */
+	runtime?: RuntimeConfig;
 	model?: string;
 	thinking?: string;
 	sessionRetentionDays?: number;
@@ -203,8 +194,6 @@ export interface JabbuConfig {
 	/** Keeps idle conversation children resident until 50% context, binary change, or pressure (default true; false for `agent: "agy"`). */
 	idleKeepResident?: boolean;
 	idStart?: number; // first daily [TASK]/lane number: bots sharing a records repo or repo split the day (default 1)
-	/** Minutes a reversible owner question waits before recommendation goes ahead; 0 disables. Default 30. */
-	ownerSilenceFallbackMinutes?: number;
 	/** Peer input cap per thread: more than `turns` peer messages within `windowMinutes` are dropped. Default 3 per 30. */
 	peerHopLimit?: { turns: number; windowMinutes: number };
 	/** Host-wide ceiling of running omp RPC sessions (all users); default 8, 0 disables. Applies from next boot. */
@@ -215,8 +204,6 @@ export interface JabbuConfig {
 	costCap?: { turnUsd?: number; dailyUsd?: number };
 	/** Turn timeouts (A-1): `firstEventSeconds` 10..600 (first-output stall), `monitorFirstEventAbortSeconds` 30..1200. */
 	turnTimeouts?: TurnTimeoutsConfig;
-	/** Provider-wide simultaneous turn cap (A-2): `{"anthropic": 2}`; lowercase keys, integers 1..64, unset key = unlimited. */
-	providerConcurrency?: Record<string, number>;
 	/** Per-provider quota gate for new lanes and [TASK] starts (`holdPct`, `pollMinutes`, `providers`). */
 	quotaGate?: QuotaGateConfig;
 	morningBrief?: MorningBriefConfig;
@@ -270,8 +257,6 @@ export interface JabbuConfig {
 	restartNotice?: boolean;
 	/** Prepend channel-scoped recall of earlier conversation rows to a turn prompt that points at the past. Default true. */
 	recallEnabled?: boolean;
-	/** Emit foreground final once `prompt_result` completes with text even while background jobs stay unsettled; default false. */
-	earlyForegroundReply?: boolean;
 	/**
 	 * Work-unit result notes for the wiki (`src/wiki`): `client` is the wiki client root holding `integrations/omp/omp-wiki-session-note.py`,
 	 * `agentDir` the omp agent dir whose `wiki-outbox/` it drains (default `~/.omp/agent`), `repos` limits the notes to
@@ -303,15 +288,6 @@ export interface JabbuConfig {
 	};
 	/** `jabbu-pocket apply` (CLI only). `codeRollback`: code fate when a failed apply's config rollback fails too; see `CodeRollbackMode`. */
 	apply?: { codeRollback?: CodeRollbackMode };
-	/** Improvement-candidate ledger (`<workspace>/candidates.jsonl`): a problem the self-retro saw on `minDays` distinct days within `windowDays` is raised as an owner approval card (`mode` "card", default, at most `maxOpenCards` at once) or a #log line ("log"); a candidate noticed or rejected once comes back after `snoozeDays`. Unset fields take the defaults in `src/review/candidates.ts` (enabled, card, 3, 14, 1, 7). */
-	candidates?: {
-		enabled?: boolean;
-		mode?: "log" | "card";
-		minDays?: number;
-		windowDays?: number;
-		maxOpenCards?: number;
-		snoozeDays?: number;
-	};
 }
 
 /** An ssh alias or `user@host`: never starts with `-` (no option injection), no spaces or shell characters. */
@@ -691,8 +667,9 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		throw new ConfigError("config_invalid", ompConfigOverlay, `field=ompConfigOverlay ${problem}`);
 
 	const agent = root.agent;
-	if (agent !== undefined && agent !== "omp" && agent !== "agy")
-		throw new ConfigError("config_invalid", configPath, "field=agent (omp·agy만; claude 에이전트는 제거됨)");
+	if (agent !== undefined && agent !== "omp" && agent !== "agy" && agent !== "gjc")
+		throw new ConfigError("config_invalid", configPath, "field=agent (omp·agy·gjc만; claude 에이전트는 제거됨)");
+	const runtime = runtimeOf(configPath, root.runtime);
 	const agyExecutable = agyExecutableOf(configPath, root);
 	const agyAccounts = agyAccountsOf(configPath, root.agyAccounts);
 
@@ -706,14 +683,12 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const coldResumeRotateTokens = optionalInt(configPath, root, "coldResumeRotateTokens", 0);
 	const idleKeepResident = root.idleKeepResident;
 	if (idleKeepResident !== undefined && typeof idleKeepResident !== "boolean") invalid(configPath, "idleKeepResident");
-	const ownerSilenceFallbackMinutes = optionalInt(configPath, root, "ownerSilenceFallbackMinutes", 0);
 	const hostSessionCeiling = optionalInt(configPath, root, "hostSessionCeiling", 0);
 
 	const channels = parseChannels(configPath, root, home);
 
 	const costCap = costCapOf(configPath, root.costCap);
 	const turnTimeouts = turnTimeoutsOf(configPath, root.turnTimeouts);
-	const providerConcurrency = providerConcurrencyOf(configPath, root.providerConcurrency);
 	const quotaGate = quotaGateOf(configPath, root.quotaGate);
 	const morningBrief = morningBriefOf(configPath, root.morningBrief);
 	const council = councilOf(configPath, root.council);
@@ -763,14 +738,12 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 
 	const dispatchPool = dispatchPoolOf(configPath, root.dispatchPool);
 	const dispatchHosts = dispatchHostsOf(configPath, root.dispatchHosts, warnings);
-	warnLaneOffloadWithoutHosts(dispatchPool, dispatchHosts, warnings);
 	checkLaneLandRemotes(configPath, keptLanes.land as Record<string, LaneLandRepoConfig> | undefined, dispatchHosts);
 	if (root.recordsRepo !== undefined && !isRecordsPath(root.recordsRepo)) invalid(configPath, "recordsRepo");
 	const workerOmpArgs = optionalArgList(configPath, root, "workerOmpArgs");
 	const workerAgy = workerAgyOf(configPath, root.workerAgy);
-	const agyMcpServers = agyMcpServersOf(configPath, root.agyMcpServers);
-	// The agy pool and MCP servers are only built when `agent` is "agy"; with "omp" they would be silently dead.
-	if (agent !== "agy" && (agyAccounts !== undefined || agyMcpServers !== undefined)) invalid(configPath, "agent");
+	// The agy pool is only built when `agent` is "agy"; with "omp" it would be silently dead.
+	if (agent !== "agy" && agyAccounts !== undefined) invalid(configPath, "agent");
 
 	const offsiteRaw = root.offsite;
 	let offsite: JabbuConfig["offsite"];
@@ -923,7 +896,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 
 	const restartNotice = optionalBool(configPath, root, "restartNotice");
 	const recallEnabled = optionalBool(configPath, root, "recallEnabled");
-	const earlyForegroundReply = optionalBool(configPath, root, "earlyForegroundReply");
 	const hostToolsRaw = root.hostTools;
 	let hostTools: JabbuConfig["hostTools"];
 	if (hostToolsRaw !== undefined) {
@@ -1023,34 +995,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		validateDashboardExtras(configPath, record);
 	}
 
-	const candidatesRaw = root.candidates;
-	let candidates: NonNullable<JabbuConfig["candidates"]> | undefined;
-	if (candidatesRaw !== undefined) {
-		const record = asRecord(candidatesRaw);
-		if (record === undefined) invalid(configPath, "candidates");
-		candidates = {};
-		for (const key of Object.keys(record)) {
-			const value = record[key];
-			if (key === "enabled") {
-				if (typeof value !== "boolean") invalid(configPath, "candidates.enabled");
-				candidates.enabled = value;
-			} else if (key === "mode") {
-				if (value !== "log" && value !== "card") invalid(configPath, "candidates.mode");
-				candidates.mode = value;
-			} else if (key === "minDays" || key === "windowDays" || key === "maxOpenCards" || key === "snoozeDays") {
-				if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 100_000)
-					invalid(configPath, `candidates.${key}`);
-				candidates[key] = value;
-			} else {
-				invalid(configPath, `candidates.${key}`);
-			}
-		}
-		// A `minDays` larger than the window can never be due (at most `windowDays` distinct days are counted);
-		// unset keys take the defaults (3 / 14 — see `DEFAULT_CANDIDATES`), so compare the resolved values.
-		const { minDays, windowDays } = candidates;
-		if ((minDays ?? 3) > (windowDays ?? 14)) invalid(configPath, "candidates.minDays");
-	}
-
 	const config: JabbuConfig = {
 		schemaVersion: 1,
 		homeDir: home,
@@ -1069,24 +1013,22 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	if (promptLanguage !== undefined) config.promptLanguage = promptLanguage;
 	if (agyExecutable !== undefined) config.agyExecutable = agyExecutable;
 	if (agyAccounts !== undefined) config.agyAccounts = agyAccounts;
-	if (agyMcpServers !== undefined) config.agyMcpServers = agyMcpServers;
+	if (runtime !== undefined) config.runtime = runtime;
 	if (ompProfile !== undefined) config.ompProfile = ompProfile;
 	if (ompConfigOverlay !== undefined) config.ompConfigOverlay = ompConfigOverlay;
 	if (sessionRetentionDays !== undefined) config.sessionRetentionDays = sessionRetentionDays;
 	if (offsite !== undefined) config.offsite = offsite;
 	const plain = { maxBundleBytes, idleTimeoutMinutes, idleKeepResident, idStart, hostSessionCeiling };
 	for (const [key, value] of Object.entries(plain)) if (value !== undefined) Object.assign(config, { [key]: value });
-	for (const [k, v] of Object.entries({ restartNotice, recallEnabled, earlyForegroundReply }))
+	for (const [k, v] of Object.entries({ restartNotice, recallEnabled }))
 		if (v !== undefined) config[k as "restartNotice"] = v;
 	if (coldResumeRotateTokens !== undefined) config.coldResumeRotateTokens = coldResumeRotateTokens;
-	if (ownerSilenceFallbackMinutes !== undefined) config.ownerSilenceFallbackMinutes = ownerSilenceFallbackMinutes;
 	if (peerHopLimit !== undefined) config.peerHopLimit = peerHopLimit as { turns: number; windowMinutes: number };
 	if (peerSilenceAlert !== undefined) config.peerSilenceAlert = peerSilenceAlert;
 	// Same shape as the `plain` loop above: only set the keys the file actually gave.
 	for (const [key, value] of Object.entries({
 		costCap,
 		turnTimeouts,
-		providerConcurrency,
 		quotaGate,
 		morningBrief,
 		council,
@@ -1094,7 +1036,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		if (value !== undefined) Object.assign(config, { [key]: value });
 	if (hostTools !== undefined) config.hostTools = hostTools;
 	if (wikiNotes !== undefined) config.wikiNotes = wikiNotes;
-	if (candidates !== undefined) config.candidates = candidates;
 	if (apply !== undefined) config.apply = apply;
 	if (dashboard !== undefined) {
 		const dash = dashboard as NonNullable<JabbuConfig["dashboard"]>;

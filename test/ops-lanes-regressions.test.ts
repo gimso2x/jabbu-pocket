@@ -5,13 +5,10 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { doctorCommand } from "../src/cli/index";
-import type { ProcessRunner } from "../src/dispatch/omp";
-import { type DiskStat, hiddenChanges } from "../src/lanes/hidden-changes";
-import { VerifyUnavailableError, verifyClaim } from "../src/lanes/verify";
-import { remotePathOps } from "../src/lanes/verify-paths";
 import { openMonitorLedger } from "../src/monitors/ledger";
 import { applyMonitors, PortableApplyError } from "../src/monitors/portable";
 import { MAX_MONITORS, parseMonitorSpec } from "../src/monitors/spec";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { runBackup } from "../src/ops/backup";
 import { runRestore } from "../src/ops/restore";
 import { openStore } from "../src/store/db";
@@ -164,36 +161,5 @@ describe("restore: pre-restore generations", () => {
 		const { home, source } = backupOutsideHome();
 		writeFileSync(join(home, "backups"), "not a directory");
 		await expect(runRestore({ homeDir: home, source, yes: true, probeDaemon: noDaemon })).rejects.toThrow(/ENOTDIR/);
-	});
-});
-
-describe("hidden changes on a remote lane", () => {
-	const SHA = "a".repeat(40);
-	const flaggedLs = `h 100644 ${"b".repeat(40)} 0\ta.ts\0`;
-	const fakeGit = (lsFiles: string) => async (args: string[]) => {
-		const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
-		if (args.includes("--show-toplevel")) return ok("/remote/wt\n");
-		if (args.includes("status")) return ok("");
-		if (args.includes("ls-files")) return ok(lsFiles);
-		if (args.includes("cat-file")) return ok("");
-		return ok(`${SHA}\n`);
-	};
-	const claim = { repo: "/remote/wt", commit: SHA, summary: "done" };
-
-	test("a flagged path on a host whose disk cannot be statted holds the claim instead of rejecting it", async () => {
-		const git = fakeGit(flaggedLs);
-		await expect(verifyClaim(claim, "/remote/wt", undefined, undefined, git, remotePathOps)).rejects.toBeInstanceOf(
-			VerifyUnavailableError,
-		);
-	});
-
-	test("hiddenChanges asks the injected stat, not the local disk", async () => {
-		const git = fakeGit(flaggedLs);
-		const missing: DiskStat = async () => undefined;
-		const down: DiskStat = async () => "unavailable";
-		expect(await hiddenChanges(git, "/remote/wt", missing)).toEqual(["a.ts"]);
-		expect(await hiddenChanges(git, "/remote/wt", down)).toEqual({ unavailable: expect.any(String) });
-		const skipWorktree = fakeGit(`S 100644 ${"b".repeat(40)} 0\ta.ts\0`);
-		expect(await hiddenChanges(skipWorktree, "/remote/wt", missing)).toEqual([]);
 	});
 });

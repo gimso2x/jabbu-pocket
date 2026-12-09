@@ -1,12 +1,12 @@
+import { TASK_RISKS } from "../lane-meta-deps";
 import { LANE_MODEL_TIERS } from "../model-tiers";
 import type { HostToolDef } from "../safety/host-tools";
-import { TASK_RISKS } from "../tasks/docs";
+import { WORKFLOW_NAMES } from "../workflow-names";
 import { borrowThreadOf, isBorrowedInPlace, startToolReply } from "./borrow-thread";
 import type { LaneManager } from "./manager";
 import { LaneInputError } from "./manager-constants";
 import { RESERVATION_AFTER_MAX } from "./reservations";
 import { SILENCE_PROPERTIES, silenceParams, stringParam } from "./tool-params";
-import { WORKFLOW_NAMES } from "./workflow-names";
 
 /** Offered to chat sessions: starts a work lane in `channel` (like the `작업: <제목> @<경로>` message); on Discord a thread. */
 export function buildWorkStartTool(
@@ -25,7 +25,6 @@ export function buildWorkStartTool(
 			properties: {
 				title: { type: "string", description: "Short title shown on the thread" },
 				cwd: { type: "string", description: "Absolute path of the project directory (inside a git repository)" },
-				host: { type: "string", description: 'A `dispatchHosts` host; omit or "local" for this machine' },
 				brief: { type: "string", description: "What the lane must do" },
 				acceptance: {
 					type: "array",
@@ -121,7 +120,6 @@ export function buildWorkStartTool(
 				brief: typeof params.brief === "string" ? params.brief : undefined,
 				channel,
 				...{ acceptance, risk, scope, model, tierReason, tierConfidence, externalPr, workflow },
-				...(params.host === undefined ? {} : { host: params.host }),
 			};
 			if (params.after !== undefined) {
 				const reservation = await manager.reserve({

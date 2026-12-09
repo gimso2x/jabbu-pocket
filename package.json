@@ -1,6 +1,6 @@
 {
 	"name": "jabbu-pocket",
-	"version": "0.2.2",
+	"version": "0.2.5",
 	"private": true,
 	"license": "MIT",
 	"type": "module",
@@ -9,7 +9,8 @@
 		"bun": ">=1.4.4"
 	},
 	"bin": {
-		"jabbu-pocket": "src/main.ts"
+		"jabbu-pocket": "src/main.ts",
+		"jb": "src/main.ts"
 	},
 	"scripts": {
 		"test": "scripts/heavy-run -- bun test --parallel=3",

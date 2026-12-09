@@ -67,6 +67,8 @@ const bucketFor = (map: Record<string, DayShare>, day: string): DayShare => {
  *
  * `cache` is the turn's `SubAgentCostCache`: a transcript whose `(size, mtimeMs)` did not change is not parsed
  * again (the live total already read it through `subAgentWindowCost`); without one every transcript is read again.
+ * A transcript that cannot be read is reported to `onReadError` and counts 0 — the caller logs it, so a failed
+ * final-charge read leaves a trace instead of silently under-charging the day.
  */
 export async function sessionWindowCost(input: {
 	sessionFile: string;
@@ -75,6 +77,7 @@ export async function sessionWindowCost(input: {
 	to: number;
 	timezone: string;
 	cache?: SubAgentCostCache;
+	onReadError?: (file: string, error: unknown) => void;
 }): Promise<WindowCost> {
 	// 커서가 있으면 꼬리부터 읽는다: 커서 줄부터 끝까지만 파싱한다(보통 마지막 64 KiB 안). 커서가 없으면
 	// 전체를 읽어야 한다(타임스탬프 창은 파일 어디에나 있을 수 있다). 꼬리 레코드는 커서 줄이 0번이라
@@ -135,9 +138,9 @@ export async function sessionWindowCost(input: {
 	const stem = input.sessionFile.replace(/\.jsonl$/, "");
 	if (stem !== input.sessionFile && existsSync(stem)) {
 		for (const sub of subAgentFiles(stem, 0)) {
-			for (const call of (await cachedSubAgentCalls(sub, input.cache, undefined)) ?? []) {
+			for (const call of (await cachedSubAgentCalls(sub, input.cache, input.onReadError)) ?? []) {
 				if (!inWindowAt(call.at, input.from, input.to)) continue;
-				const bucket = bucketFor(byDay, ledgerDay(call.at, input.timezone));
+				const bucket = bucketFor(byDay, ledgerDay(Number.isFinite(call.at) ? call.at : input.to, input.timezone));
 				bucket.cost += call.cost;
 				bucket.calls += 1;
 			}
@@ -154,8 +157,8 @@ export async function sessionWindowCost(input: {
 /**
  * The live half of a turn's total: the priced calls of its sub-agent transcripts (`<stem>/<name>.jsonl`, down to
  * `SUB_AGENT_DEPTH`) whose `timestamp` falls inside `[from, to]`. A missing sub-agent directory is a turn without
- * sub-agents (cost 0, no error) — unless the session file itself is missing too: then the file lives elsewhere
- * (a remote lane's host-side path), so the {0,0} is unknown, not spent 0, and is reported to `onReadError`.
+ * sub-agents (cost 0, no error) — unless the session file itself is missing too: then the file is gone or lives
+ * elsewhere, so the {0,0} is unknown, not spent 0, and is reported to `onReadError`.
  * `cache` keeps each transcript's `(size, mtimeMs)` and its calls, so a file that did not change is not parsed
  * again; a transcript that cannot be read is reported to `onReadError` and counts 0.
  */
@@ -202,7 +205,11 @@ export function createSubAgentCostCache(): SubAgentCostCache {
 	return { files: new Map() };
 }
 
-const inWindowAt = (at: number, from: number, to: number): boolean => Number.isFinite(at) && at >= from && at <= to;
+/** In-window when `at` falls in `[from, to]`; a timestamp-less call falls back to the charge day (`to`), like the main file's `dayOf` — it is charged, never silently dropped. */
+const inWindowAt = (at: number, from: number, to: number): boolean => {
+	const ms = Number.isFinite(at) ? at : to;
+	return ms >= from && ms <= to;
+};
 
 /**
  * The `<stem>/<name>.jsonl` files of a session, down to `SUB_AGENT_DEPTH`: one level per call, then each
@@ -232,8 +239,11 @@ async function cachedSubAgentCalls(
 		const stat = statSync(file);
 		size = stat.size;
 		mtimeMs = stat.mtimeMs;
-	} catch {
-		return undefined; // gone between listing and reading (gc, a rotated transcript)
+	} catch (error) {
+		// Gone between listing and reading (gc, a rotated transcript): report it like a failed read, so the
+		// charge path can log the miss instead of silently counting $0 for this transcript.
+		onReadError?.(file, error);
+		return undefined;
 	}
 	const cached = cache?.files.get(file);
 	if (cached !== undefined && cached.size === size && cached.mtimeMs === mtimeMs) return cached.calls;

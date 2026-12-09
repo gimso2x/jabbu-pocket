@@ -40,7 +40,7 @@ function row(originKey = "o1"): string {
 
 function sending(originKey = "o1"): string {
 	const id = row(originKey);
-	store.markSending(id, `cursor-${id}`);
+	store.claimSending(id, `cursor-${id}`);
 	return id;
 }
 
@@ -60,23 +60,18 @@ describe("inbound transitions with sending", () => {
 		}
 	});
 
-	test("markSending writes the state and the cursor; only from pending", () => {
-		const id = row();
-		expect(store.markSending(id, "leaf-7")).toMatchObject({ state: "sending", entryCursor: "leaf-7", opRef: null });
-		invalid(() => store.markSending(id, "again"));
-		const dispatched = row();
-		store.markDispatched(dispatched, { opRef: "op", entryCursor: null });
-		invalid(() => store.markSending(dispatched, null));
-		const parked = row();
-		store.markUncertain(parked, "steer_threw");
-		invalid(() => store.markSending(parked, null));
-	});
-
 	test("a claim takes a row only while it is pending: undefined means another writer went first", () => {
 		const steered = row();
 		expect(store.claimSending(steered, "leaf-3")).toMatchObject({ state: "sending", entryCursor: "leaf-3" });
 		expect(store.claimSending(steered, "leaf-4")).toBeUndefined();
 		expect(store.getInbound(steered)).toMatchObject({ state: "sending", entryCursor: "leaf-3" });
+		const dispatched = row();
+		store.markDispatched(dispatched, { opRef: "op", entryCursor: null });
+		expect(store.claimSending(dispatched, "leaf-5")).toBeUndefined();
+		const parked = row();
+		store.markUncertain(parked, "steer_threw");
+		expect(store.claimSending(parked, "leaf-6")).toBeUndefined();
+		expect(store.getInbound(parked)).toMatchObject({ state: "uncertain", entryCursor: null });
 		const command = row();
 		expect(store.claimDispatched(command, { opRef: "status:1", entryCursor: null })).toMatchObject({
 			state: "dispatched",

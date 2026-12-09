@@ -73,9 +73,9 @@ describe("환경변수", () => {
 
 describe("모듈 지도", () => {
 	test("지도에 없는 src 디렉터리를 잡고, 있으면 잡지 않는다", () => {
-		const map = doc("docs/architecture.md", "| `src/core/` | 코어 |\n| `src/ops/`, `src/eval/` | 운영 |");
-		expect(tokens(checkModuleMap(["core", "ops", "brief", "eval"], map))).toEqual(["src/brief/"]);
-		expect(checkModuleMap(["core", "ops", "eval"], map)).toEqual([]);
+		const map = doc("docs/architecture.md", "| `src/core/` | 코어 |\n| `src/ops/`, `src/dev/` | 운영 |");
+		expect(tokens(checkModuleMap(["core", "ops", "brief", "dev"], map))).toEqual(["src/brief/"]);
+		expect(checkModuleMap(["core", "ops", "dev"], map)).toEqual([]);
 	});
 });
 

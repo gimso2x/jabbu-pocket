@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
 import { DiscordChannel } from "../src/discord/channel";
-import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
+import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import type { HostResult, ProgressLag, TaskHostOps, TaskResumeOps } from "../src/tasks/host";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { runtimeFor } from "../src/tasks/runtime";
@@ -513,6 +513,44 @@ describe("sshOmpRuntime lifecycle (r51 F4-F7)", () => {
 		const closed = recording(() => ({ code: 0, stdout: "", timedOut: false }));
 		expect(await rtOf(closed.run).close(row)).toEqual({ ok: true });
 		expect(closed.scripts[0]).toContain('rm -f "$DIR/pending/"*.txt');
+	});
+
+	test("start keeps a queued unconfirmed prompt: the runner drains it after the resume prompt (r69 F3)", async () => {
+		// A tiny pending-dir model: the fake applies the script's file moves to a set, so the test sees what
+		// survives start() instead of only what the script says.
+		const pending = new Set<string>();
+		const apply = (script: string): void => {
+			for (const line of script.split("\n")) {
+				const moved = /^mv "\$DIR\/pending\/([^"]+)" "\$DIR\/pending\/([^"]+)"$/.exec(line.trim());
+				if (moved !== null && moved[2] !== undefined) pending.add(moved[2]);
+				if (line.includes('rm -f "$DIR/pending/"*.txt')) pending.clear();
+			}
+		};
+		const run: ProcessRunner = async (cmd) => {
+			const script = cmd[0] === "ssh" ? unquoteRemote(cmd.at(-1) ?? "") : "";
+			apply(script);
+			if (script.includes("0000-start")) return { code: 0, stdout: "", timedOut: false };
+			if (script.includes('cat > "$DIR/pending/')) return { code: 255, stdout: "QUEUED\n", timedOut: false };
+			if (script.includes("ActiveState")) return { code: 0, stdout: "inactive\n", timedOut: false };
+			return { code: 0, stdout: "", timedOut: false };
+		};
+		const rt = rtOf(run);
+		// The prompt queues first, then its relaunch fails: delivered-but-unstarted, not undelivered.
+		const queued = await rt.prompt(row, "followup while dead");
+		expect(queued).toEqual({
+			ok: false,
+			error: expect.stringContaining("queued but relaunch failed"),
+			unconfirmed: true,
+		});
+		expect(pending.size).toBe(1);
+		const started = await rt.start(row, "resume prompt");
+		expect(started).toEqual({ ok: true, paneId: "" });
+		// The queued prompt survives start(); the resume prompt sorts first (0000-) and drains after it.
+		expect(pending.has("0000-start.txt")).toBe(true);
+		expect(pending.size).toBe(2);
+		// interrupt/close still wipe: the same model shows the queued file gone after either.
+		expect(await rt.interrupt(row)).toMatchObject({ confirmed: true });
+		expect(pending.size).toBe(0);
 	});
 
 	test("close stops detached and decides from the state re-read, like interrupt (r56 D-F1)", async () => {

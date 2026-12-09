@@ -76,7 +76,7 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 			case "doctor":
 				return await doctorCommand(homeDir, (line) => process.stdout.write(`${line}\n`));
 			case "gc":
-				return (await import("./gc")).gcCommand(rest, homeDir);
+				return await (await import("./gc")).gcCommand(rest, homeDir);
 			case "backup":
 				return await (await import("./backup")).backupCommand(rest, homeDir);
 			case "check-backup-migrates":
@@ -103,6 +103,8 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return (await import("./deliveries")).deliveriesCommand(rest, homeDir);
 			case "apply":
 				return await (await import("./apply")).applyCommand(rest, homeDir, env);
+			case "update":
+				return await (await import("./update")).updateCommand(rest, homeDir, env);
 			case "omp":
 				return await (await import("./omp")).ompCommand(rest, homeDir, env);
 			case "pr-intake":
@@ -125,12 +127,8 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return (await import("./skillmap")).skillmapCommand(rest, homeDir);
 			case "brief":
 				return (await import("./brief")).briefCommand(rest, homeDir, await hostLoadDeps(env));
-			case "eval":
-				return await (await import("./eval")).evalCommand(rest, homeDir, env);
 			case "dashboard":
 				return await (await import("./dashboard")).dashboardCommand(rest, homeDir);
-			case "trace-inputs":
-				return (await import("./trace-inputs")).traceInputsCommand(rest, homeDir, env);
 			default:
 				if ((command === "version" || command === "--version") && rest.length === 0) return versionCommand();
 				process.stderr.write((await import("./help")).USAGE);

@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { failureNoticeBody, isProviderLimitFailureNotice } from "../channel/failure-notice";
 import type { JabbuConfig } from "../config";
 import { isAutonomousRow } from "../core/mailbox";
-import { readSweepHeartbeat } from "../daemon/heartbeat";
-import { currentBootId, holderAlive } from "../daemon/lock";
-import { nextFireOf, toMonitor } from "../monitors/ledger";
+import { currentBootId, holderAlive } from "../lock";
+import { HEAD_STAGE_SQL, nextFireOf, PENDING_COUNT_SQL, toMonitor } from "../monitors/ledger";
+import { MONITOR_BACKLOG_MAX } from "../monitors/spec";
 import { checkOmpRuntimeSync } from "../omp/runtime-check";
 import { formatLedgerErrorDetail } from "../store/sqlite-error";
 import { localDay } from "../time";
@@ -16,6 +16,7 @@ import { APPLY_LOCK_FILE, parseApplyLock } from "./apply-lock";
 import { readStamp } from "./backup";
 import { defaultDiskPaths, diskGate, openLaneRepos } from "./disk-gate";
 import { readFreeze, readUnfrozenAt } from "./freeze";
+import { readSweepHeartbeat } from "./heartbeat";
 import { type HeartbeatObserver, sweepStalledGate } from "./heartbeat-clock";
 import { HERDR_HEALTH_STALE_MS, HERDR_UNREACHABLE_AFTER, readHerdrHealth } from "./herdr-health";
 import { OFFSITE_STAMP_FILE } from "./offsite";
@@ -201,8 +202,7 @@ function drainOrphanedGate(
 	if (holder === undefined) return gate(name, false, lockText === undefined ? "apply=none" : "apply_lock=unreadable");
 	const startedAt = Date.parse(holder.startedAt);
 	// A reused pid started after the lock was written, so it is not the holder (same check as apply-lock-wait).
-	const recordedStartedAt = Number.isNaN(startedAt) ? undefined : startedAt;
-	if (holderAlive(holder.pid, holder.bootId, isAlive, currentBootId(), recordedStartedAt))
+	if (holderAlive(holder.pid, holder.bootId, isAlive, currentBootId(), Number.isNaN(startedAt) ? undefined : startedAt))
 		return gate(name, false, `apply=${holder.stamp} running`);
 	const minutes = Number.isNaN(startedAt) ? undefined : Math.max(0, Math.floor((now - startedAt) / 60_000));
 	const orphaned = Number.isNaN(startedAt) || now - startedAt >= DRAIN_ORPHANED_MS;
@@ -235,11 +235,21 @@ function dailySpend(db: Database, day: string): number {
 	return row?.cost ?? 0;
 }
 
+/** Whether a `skip` fire would be skipped by an owed predecessor — the gate's read-only mirror of `MonitorLedger.skipBlocked`. */
+function monitorSkipBlocked(db: Database, monitorId: string): boolean {
+	if (!tableExists(db, "monitor_events")) return false;
+	const head = db.query(HEAD_STAGE_SQL).get(monitorId) as { stage: string } | null;
+	if (head === null) return false;
+	if (head.stage !== "failed") return true;
+	return ((db.query(PENDING_COUNT_SQL).get(monitorId) as { n: number } | null)?.n ?? 0) >= MONITOR_BACKLOG_MAX;
+}
+
 /**
  * Enabled monitors whose next fire is 15+ minutes past. Closed while draining (drain stops monitor ticks), while frozen
  * (the freeze holds every monitor back on purpose; the `frozen` gate reports it) and for a heartbeat without the
  * `draining` field (a daemon older than this gate: ops-check runs the new CLI against it). Unknown without a stamp. A fire the freeze held back
  * counts as due at the unfreeze (`thawedAt`, derived from raw wall `now`), so it only opens if it still has not fired 15 minutes after it.
+ * An `at` one-shot held by an owed predecessor (overlap=skip) is waiting on purpose, not stalled, so it never counts.
  * The overdue comparison itself runs on the jump-guarded `windowNow`.
  */
 function monitorsStalled(
@@ -255,19 +265,22 @@ function monitorsStalled(
 	if (heartbeat.draining) return gate(name, false, "draining");
 	if (frozen) return gate(name, false, "frozen");
 	const requiredCols = ["trigger_json", "cursor_at", "enabled"];
-	if (!tableExists(db, "monitors") || !requiredCols.every((c) => columnExists(db, "monitors", c))) {
+	if (!tableExists(db, "monitors") || !requiredCols.every((c) => columnExists(db, "monitors", c)))
 		return gate(name, false, "schema=old");
-	}
 	let overdue = 0;
 	for (const raw of db.query("SELECT * FROM monitors WHERE enabled = 1").all()) {
 		let next: number | null;
+		let held = false;
 		try {
-			next = nextFireOf(toMonitor(raw as Parameters<typeof toMonitor>[0]));
+			const monitor = toMonitor(raw as Parameters<typeof toMonitor>[0]);
+			next = nextFireOf(monitor);
+			// An `at` one-shot held by an owed predecessor (overlap=skip) waits on purpose, not a stall.
+			held = monitor.trigger.kind === "at" && monitor.overlap === "skip" && monitorSkipBlocked(db, monitor.id);
 		} catch {
 			overdue++; // an unparseable enabled row can never fire, so it counts as overdue
 			continue;
 		}
-		if (next === null) continue;
+		if (next === null || held) continue;
 		const due = thawedAt !== undefined && next < thawedAt ? thawedAt : next;
 		if (due <= windowNow - MONITOR_OVERDUE_MS) overdue++;
 	}
@@ -315,26 +328,21 @@ export function collectGates(options: GatesOptions): Gate[] {
 	const gates: Gate[] = [];
 
 	const stamp = readStamp(join(homeDir, "backups"));
-	if (stamp === undefined) {
-		gates.push(gate("backup_age", true, "stamp=missing"));
-	} else if (stamp.file !== undefined && !existsSync(join(homeDir, "backups", stamp.file))) {
-		// The stamp is the only record of the backup: a file deleted after the run (operator cleanup, a prune bug,
-		// disk corruption) must open the gate, not keep reporting a fresh backup. Existence only — no hash here.
+	// The stamp is the only record of the backup: a file deleted after the run (operator cleanup, a prune bug,
+	// disk corruption) must open the gate, not keep reporting a fresh backup. Existence only — no hash here.
+	if (stamp === undefined) gates.push(gate("backup_age", true, "stamp=missing"));
+	else if (stamp.file !== undefined && !existsSync(join(homeDir, "backups", stamp.file)))
 		gates.push(gate("backup_age", true, "file=missing"));
-	} else {
+	else {
 		const age = now - stamp.ts.getTime();
-		if (age < -BACKUP_FUTURE_TOLERANCE_MS) {
-			gates.push(gate("backup_age", true, "ts_in_future"));
-		} else {
-			gates.push(gate("backup_age", age > BACKUP_MAX_AGE_MS, `hours=${(age / 3_600_000).toFixed(1)}`));
-		}
+		if (age < -BACKUP_FUTURE_TOLERANCE_MS) gates.push(gate("backup_age", true, "ts_in_future"));
+		else gates.push(gate("backup_age", age > BACKUP_MAX_AGE_MS, `hours=${(age / 3_600_000).toFixed(1)}`));
 	}
 
 	if (options.offsiteConfigured === true) {
 		const offsite = readStamp(join(homeDir, "backups"), OFFSITE_STAMP_FILE);
-		if (offsite === undefined) {
-			gates.push(gate("offsite_age", true, "stamp=missing"));
-		} else {
+		if (offsite === undefined) gates.push(gate("offsite_age", true, "stamp=missing"));
+		else {
 			const age = now - offsite.ts.getTime();
 			if (age < -BACKUP_FUTURE_TOLERANCE_MS) gates.push(gate("offsite_age", true, "ts_in_future"));
 			else gates.push(gate("offsite_age", age > BACKUP_MAX_AGE_MS, `hours=${(age / 3_600_000).toFixed(1)}`));
@@ -344,10 +352,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 	// Filesystem-based like backup_age: reports even with an unreadable ledger. No stamp ever (fresh install) is unknown, the "cannot judge" stance, not health.
 	const heartbeat = readSweepHeartbeat(homeDir);
 	gates.push(
-		sweepStalledGate(homeDir, heartbeat, now, {
-			observer: options.heartbeatObserver,
-			monoNow: options.monoNow,
-		}),
+		sweepStalledGate(homeDir, heartbeat, now, { observer: options.heartbeatObserver, monoNow: options.monoNow }),
 	);
 
 	// Discord only when configured. A stamp without the discord field is not health: a Discord daemon always reports it.
@@ -357,14 +362,13 @@ export function collectGates(options: GatesOptions): Gate[] {
 		else if (heartbeat.discord.state === "up") gates.push(gate("discord_disconnected", false, "discord=up"));
 		else {
 			const downMs = now - heartbeat.discord.since.getTime();
-			const state = heartbeat.discord.state;
 			gates.push(
 				downMs < -BACKUP_FUTURE_TOLERANCE_MS
-					? gate("discord_disconnected", true, `discord=${state} ts_in_future`)
+					? gate("discord_disconnected", true, `discord=${heartbeat.discord.state} ts_in_future`)
 					: gate(
 							"discord_disconnected",
 							downMs >= SOCKET_DOWN_MS,
-							`discord=${state} minutes=${Math.max(0, Math.floor(downMs / 60_000))}`,
+							`discord=${heartbeat.discord.state} minutes=${Math.max(0, Math.floor(downMs / 60_000))}`,
 						),
 			);
 		}
@@ -389,14 +393,12 @@ export function collectGates(options: GatesOptions): Gate[] {
 	const herdr = readHerdrHealth(homeDir);
 	if (herdr !== undefined) {
 		const age = now - herdr.ts.getTime();
-		if (age > HERDR_HEALTH_STALE_MS || age < -BACKUP_FUTURE_TOLERANCE_MS) {
-			// A future-dated stamp is untrustworthy (clock jump, hand edit), like a stale one: nothing to judge.
+		// A future-dated stamp is untrustworthy (clock jump, hand edit), like a stale one: nothing to judge.
+		if (age > HERDR_HEALTH_STALE_MS || age < -BACKUP_FUTURE_TOLERANCE_MS)
 			gates.push(gate("herdr_unreachable", false, age < 0 ? "ts_in_future" : "stamp=stale"));
-		} else if (herdr.fails >= HERDR_UNREACHABLE_AFTER) {
+		else if (herdr.fails >= HERDR_UNREACHABLE_AFTER)
 			gates.push(gate("herdr_unreachable", true, `fails=${herdr.fails} since=${herdr.since}`));
-		} else {
-			gates.push(gate("herdr_unreachable", false, "ok"));
-		}
+		else gates.push(gate("herdr_unreachable", false, "ok"));
 	}
 
 	if (options.ompExecutable !== undefined) gates.push(ompRuntimeGate(options.ompExecutable));
@@ -440,10 +442,9 @@ export function collectGates(options: GatesOptions): Gate[] {
 		);
 		ledger.push(gate("inbound_starved", starved > 0, `silent_old=${starved}`));
 
-		if (heartbeat?.draining === true) {
-			// A restart drain holds pending rows on purpose; the next process dispatches them.
-			ledger.push(gate("origin_silent", false, "draining"));
-		} else if (!["origin_key", "created_at"].every((c) => columnExists(db as Database, "inbound", c))) {
+		// A restart drain holds pending rows on purpose; the next process dispatches them.
+		if (heartbeat?.draining === true) ledger.push(gate("origin_silent", false, "draining"));
+		else if (!["origin_key", "created_at"].every((c) => columnExists(db as Database, "inbound", c))) {
 			// A pre-migration ledger must stay readable, never throw (same stance as the other column guards).
 			ledger.push(gate("origin_silent", false, "schema=old"));
 		} else {
@@ -570,9 +571,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 		const failedTurns =
 			columnExists(db, "deliveries", "body") && columnExists(db, "deliveries", "created_at")
 				? (
-						db.query(`SELECT body FROM deliveries WHERE created_at > ${failingSince}`).all() as Array<{
-							body: string;
-						}>
+						db.query(`SELECT body FROM deliveries WHERE created_at > ${failingSince}`).all() as Array<{ body: string }>
 					).filter((row) => failureNoticeBody(row.body) && !isProviderLimitFailureNotice(row.body)).length
 				: 0;
 		ledger.push(gate("turns_failing", failedTurns >= TURNS_FAILING_THRESHOLD, `recent=${failedTurns}`));

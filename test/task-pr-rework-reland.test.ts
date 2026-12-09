@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { reworkRecord, stoppedRecord } from "../src/daemon/daemon-task-pr-rework";
 import { DiscordChannel } from "../src/discord/channel";
-import type { RunProcessResult } from "../src/dispatch/omp";
+import type { RunProcessResult } from "../src/omp/process-runner-types";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
 import type { TaskJudgement } from "../src/tasks/checker";
 import { acceptanceItems } from "../src/tasks/docs";

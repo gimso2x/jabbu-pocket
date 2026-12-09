@@ -58,10 +58,12 @@ import type { DiscordAdapterOptions } from "./adapter-options";
 
 export type { DiscordAdapterOptions } from "./adapter-options";
 
-import { DiscordBackfill, snowflakeTime } from "./backfill";
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
+import { type BackfillCursors, DiscordBackfill, snowflakeTime } from "./backfill";
+import { seedBackfillTarget } from "./backfill-targets";
 import { type Destination, type DiscordChannel, isThreadChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { ChatThreadStatus } from "./chat-thread-status";
-import { isLedgerKnownThread, throwIfThreadDeleted } from "./deleted-thread";
+import { isKnownThread, throwIfThreadDeleted } from "./deleted-thread";
 import { backfillEditAt, EDIT_WINDOW_MS } from "./edit-window";
 import { toDiscordEmoji } from "./emoji";
 import { type AttachmentDeps, collectDiscordAttachments } from "./inbound-attachments";
@@ -69,16 +71,14 @@ import { InlineRoots } from "./inline-root";
 import { ackInteraction } from "./interaction-ack";
 import { type DiscordParts, renderDiscordMessages } from "./messages";
 import { capQuoted } from "./parts";
-import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts } from "./peer-posts";
+import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts, peerText } from "./peer-posts";
 import { peerThreadPromoter } from "./peer-thread";
 import { workingThreadName } from "./thread-status";
 import {
-	DiscordCallError,
 	type DiscordHandlers,
 	type DiscordInteraction,
 	type DiscordMessageEvent,
 	type DiscordMessageUpdate,
-	DiscordRateLimitedError,
 	type DiscordTransport,
 	deliveryNonce,
 	MESSAGE_CONTENT_LIMIT,
@@ -146,6 +146,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #gate: RetryAfterGate;
 	readonly #pump: DeliveryPump;
 	readonly #recovery: DiscordBackfill | undefined;
+	readonly #backfillCursors: BackfillCursors | undefined;
 	/** Recovered server roots that opened their thread until their scan notice picks one; `#seenInteractions` deduplicates replayed interactions. */
 	readonly #seenInteractions = new Set<string>();
 	readonly #threadNoticeSent = new Set<string>();
@@ -168,7 +169,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#port = options.channel;
 		this.#transport = options.channel.transport;
 		this.#core = options.core;
-		this.#port.useKnownThread((threadRef) => isLedgerKnownThread(this.#core, threadRef));
+		this.#port.useKnownThread((threadRef) => isKnownThread(this.#core, threadRef, options));
 		this.#owner = options.ownerUserId;
 		this.#clock = options.clock;
 		this.#log = options.log;
@@ -260,22 +261,21 @@ export class DiscordAdapter implements ChannelAdapter {
 								hold,
 							),
 						ingest: async (event) => {
-							let opened = false;
+							const opened: string[] = [];
 							const outcome = await this.#processMessage(
 								event,
 								[],
 								false,
-								() => {
-									opened = true;
-								},
+								() => opened.push(event.id),
 								undefined,
 								true,
 							);
-							if (opened && outcome === "recorded") this.#recoveredThreads.add(event.id);
+							if (opened.length > 0 && outcome === "recorded") this.#recoveredThreads.add(event.id);
 							return outcome;
 						},
 						notify: (target) => this.#recoveryNotice(target),
 					});
+		this.#backfillCursors = recovery?.cursors;
 	}
 
 	get botUserId(): string | undefined {
@@ -294,8 +294,12 @@ export class DiscordAdapter implements ChannelAdapter {
 			messageUpdate: (event) => this.handleMessageUpdate(event),
 			interaction: (interaction) => this.handleInteraction(interaction),
 			// A new session lost the events in between (a resume replays them). The first Ready comes before start()
-			// has the bot id: that one is the daemon's own startup recover().
-			ready: ({ resumed }) => void (!resumed && this.#botUserId !== undefined && this.recover()),
+			// has the bot id: that one is the daemon's own startup recover(). Marks go first: a thread may have replaced one.
+			ready: ({ resumed }) => {
+				if (resumed || this.#botUserId === undefined) return;
+				this.#inline.forgetAllMarks();
+				this.recover();
+			},
 			fatal: (error) => void (this.#startReturned && this.#onFatal?.(error)),
 			channel: (info) => this.#inline.remember(info),
 			channelGone: (id) => this.#port.noteDeleted(id),
@@ -372,8 +376,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		if (input.kind === "ch" && conversation === undefined)
 			return this.#drop({ id: input.messageId, channel_id: input.conversationId }, "channel_lookup_failed");
 		const inChannel = conversation?.guildId !== undefined;
-		const isDm = input.kind === "dm" || !inChannel;
-		if (isDm) this.#port.remember({ id: input.conversationId, type: DM_CHANNEL });
+		if (input.kind === "dm" || !inChannel) this.#port.remember({ id: input.conversationId, type: DM_CHANNEL });
 		const dest = await this.#port.destination(input.conversationId, input.threadId);
 		return this.#processMessage(
 			{
@@ -640,12 +643,10 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (place.conversationId === this.#logChannel) return this.#drop(event, "log_channel");
 			({ conversationId, threadId } = place);
 		}
-		// One thread's intake runs in arrival order: an edit must not overtake the original it fixes, and a
-		// reply must not record before the root that opened its thread (other threads run beside). A DM has no
-		// thread, so its messages share the conversation's top-level key: a file-carrying message whose download
-		// is slow must not be overtaken by the plain message after it.
-		// A thread reply waits out its root's placement first: the root resumes from its own placement (and
-		// takes its intake slot) before a waiter on that placement chain does, so the reply queues behind it.
+		if (!fromBackfill) seedBackfillTarget(this.#backfillCursors, this.#clock.now(), event.channel_id); // after the gates: only a taken message enrols its channel (r70 F7)
+		// One thread's intake runs in arrival order: an edit must not overtake the original, a reply must not record before
+		// its root (other threads run beside). A DM shares the conversation's top-level key, so a slow download is not
+		// overtaken by the plain message after it. A thread reply first waits out its root's placement, so it queues behind the root.
 		if (threadId !== undefined) await this.#chains.get(`place:${conversationId}`);
 		const intakeKey = threadRefOf(conversationId, dm ? TOP_LEVEL_TS : (threadId ?? event.id));
 		return this.#chain(this.#chains, intakeKey, () =>
@@ -858,56 +859,54 @@ export class DiscordAdapter implements ChannelAdapter {
 			return drop("peer_not_mentioned");
 		}
 		if (this.#core.onPeerInbound === undefined) return drop("peer_unsupported");
-		const content = fromBackfill ? event.content : await this.#peerParts.gather(partKey, event.content);
+		// The gather starts now so split parts keep joining while the post waits for its intake slot; the wait itself
+		// is awaited inside the chain, so a newer owner post queues behind this one instead of recording first (r71 F4).
+		const gathered = fromBackfill ? Promise.resolve(event.content) : this.#peerParts.gather(partKey, event.content);
 		const { conversationId, threadId } = await this.#serverPlace(event);
 		if (conversationId === this.#logChannel) return drop("log_channel");
 		// A root's keys are those of the thread the owner path would open from it (Discord: thread id = message id).
 		const root = threadId ?? event.id;
 		const threadRef = threadRefOf(conversationId, root);
-		// Before the hop cap: a post dropped there still shows the peer is awake.
-		this.#core.onPeerSeen?.({ threadRef, peerUserId: peer.userId, at: snowflakeTime(event.id) });
-		let text = content;
-		for (const token of tokens) text = text.split(token).join(" ");
-		text = text.trim();
-		const quoted = capQuoted(
-			(event.embeds ?? [])
-				.flatMap((embed) => [embed.title, embed.description])
-				.filter((part): part is string => typeof part === "string" && part !== ""),
-		);
-		const opensThread = threadId === undefined && this.#core.knowsThread?.(threadRef) !== true;
-		const result = normalizePeerInbound({
-			peer,
-			text,
-			quoted,
-			platformMessageId: threadRefOf(conversationId, event.id),
-			// A peer's text is fenced, never a command: its origin is always the thread's.
-			originKey: originKeyForMessage(conversationId, "channel", event.id, threadId, "", "discord"),
-			threadRef,
-		});
-		if (!result.accept) return drop(result.reason);
-		const { inbound } = result;
-		// Thread first, record second (owner-path order): a refused thread leaves no peer turn, no backfill.
-		try {
-			if (opensThread) await this.#startThread(conversationId, event, text, false);
-		} catch {
-			return drop("thread_start_failed");
-		}
-		const refused = await recordPeerInbound(this.#core, this.#log, inbound, this.#peerHopLimit, drop, () =>
-			this.postNotice(conversationId, PEER_HOP_NOTICE, root),
-		); // A root gets the cap notice as a reply, no thread.
-		if (refused !== undefined && refused !== "held") return refused;
-		// A frozen bot only records the peer's message: no ⏳ status for a turn that will not run now.
-		if (refused === undefined) {
-			await this.#beginStatus(
+		return this.#chain(this.#chains, threadRef, async () => {
+			const content = await gathered;
+			// Before the hop cap: a post dropped there still shows the peer is awake.
+			this.#core.onPeerSeen?.({ threadRef, peerUserId: peer.userId, at: snowflakeTime(event.id) });
+			const { text, quoted } = peerText(content, tokens, event.embeds);
+			const opensThread = threadId === undefined && this.#core.knowsThread?.(threadRef) !== true;
+			const result = normalizePeerInbound({
+				peer,
+				text,
+				quoted,
+				platformMessageId: threadRefOf(conversationId, event.id),
+				// A peer's text is fenced, never a command: its origin is always the thread's.
+				originKey: originKeyForMessage(conversationId, "channel", event.id, threadId, "", "discord"),
 				threadRef,
-				conversationId,
-				root,
-				{ channelId: event.channel_id, messageId: event.id },
-				inbound.originKey,
-				{ showStatus: true },
-			);
-		}
-		return "recorded";
+			});
+			if (!result.accept) return drop(result.reason);
+			const { inbound } = result;
+			// Thread first, record second (owner-path order): a refused thread leaves no peer turn, no backfill.
+			try {
+				if (opensThread) await this.#startThread(conversationId, event, text, false);
+			} catch {
+				return drop("thread_start_failed");
+			}
+			const refused = await recordPeerInbound(this.#core, this.#log, inbound, this.#peerHopLimit, drop, () =>
+				this.postNotice(conversationId, PEER_HOP_NOTICE, root),
+			); // A root gets the cap notice as a reply, no thread.
+			if (refused !== undefined && refused !== "held") return refused;
+			// A frozen bot only records the peer's message: no ⏳ status for a turn that will not run now.
+			if (refused === undefined) {
+				await this.#beginStatus(
+					threadRef,
+					conversationId,
+					root,
+					{ channelId: event.channel_id, messageId: event.id },
+					inbound.originKey,
+					{ showStatus: true },
+				);
+			}
+			return "recorded";
+		});
 	}
 
 	/** A server message's conversation (a thread's parent) and thread (undefined at a channel root). */

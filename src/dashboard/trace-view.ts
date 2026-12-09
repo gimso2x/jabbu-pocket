@@ -1,5 +1,6 @@
 import { cutCodePointSafe } from "../channel/text";
-import { APPROVAL_OUTCOME_WORDS, esc } from "./text";
+import { APPROVAL_OUTCOME_WORDS } from "../core/approval-outcomes";
+import { esc } from "./text";
 import type { SpanKind, SpanStatus, TraceSpan, TurnTrace } from "./trace";
 import { buildTraceRows, renderTraceFilters, renderTraceInspector } from "./ux-renderers";
 
@@ -361,7 +362,7 @@ export function renderFlow(answer: TurnTrace, state: TraceViewState): string {
 			`is-worker is-${span.status}`,
 			`<span class="fl-kicker">${esc(span.name)}</span><span class="fl-title">${esc(span.model ?? "모델 미상")}</span><span class="fl-meta"><span class="badge">${esc(
 				info?.tier ?? "등급 없음",
-			)}</span>${info?.host === undefined ? "" : `<span class="badge">@${esc(info.host)}</span>`}${chip(span.status)}${cost === "" ? "" : `<span class="fl-cost">${esc(cost)}</span>`}</span>${
+			)}</span>${chip(span.status)}${cost === "" ? "" : `<span class="fl-cost">${esc(cost)}</span>`}</span>${
 				confidence === null
 					? '<span class="fl-confline is-none">판정 없음</span>'
 					: `<span class="fl-confline"><span class="fl-bar" role="img" aria-label="확신 ${percent}%"><i style="--w:${confidence.toFixed(

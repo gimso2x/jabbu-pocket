@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   workflow_dispatch:
 
 permissions:
@@ -21,6 +22,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The whole test suite. The static gates and the TLA+ models run beside it in `static`, so the required path
+  # waits for the longer of the two, not for their sum.
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -34,10 +37,37 @@ jobs:
         run: |
           bash scripts/ci-install-gitleaks.sh "$RUNNER_TEMP/bin"
           echo "JABBU_GITLEAKS=$RUNNER_TEMP/bin/gitleaks" >> "$GITHUB_ENV"
+      - run: bun test --parallel=3
+      - if: always() && !cancelled()
+        uses: ./.github/actions/check-clean-worktree
+
+  # What `test` does not run: check, knip, repository hygiene and the TLA+ models.
+  static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # Raising src/dev/loc-total.json needs the owner-only `loc-raise` label (read fresh, not from the event payload).
+      - name: loc-raise label
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          labels="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")')"
+          if [[ ",${labels}," == *",loc-raise,"* ]]; then echo "LOC_RAISE_LABEL=true" >> "$GITHUB_ENV"; fi
       - run: bun run check
+        env:
+          LOC_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       - run: bun run knip
       - run: bun scripts/check-repo-hygiene.ts
-      - run: bun test --parallel=3
       # TLA+ models (spec/tla/mailbox, spec/tla/land): --strict fails instead of skipping when Java is missing. Only the
       # pinned tla2tools.jar is cached (saved only on main); the script checks its sha256 either way.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -59,7 +89,8 @@ jobs:
       - if: always() && !cancelled()
         uses: ./.github/actions/check-clean-worktree
 
-  # The test job's steps without the TLA+ model check, on the arm64 image the daemon runs on (OCI aarch64).
+  # The static gates (without the TLA+ model check) and the test suite in one job, on the arm64 image the daemon
+  # runs on (OCI aarch64).
   # Not a required check.
   test-arm64:
     runs-on: ubuntu-24.04-arm
@@ -184,7 +215,7 @@ jobs:
           wsl-version: "2"
           use-cache: "false"
           wsl-shell-user: runner
-          additional-packages: curl git unzip ca-certificates
+          additional-packages: curl git unzip ca-certificates sqlite3
           wsl-conf: |
             [boot]
             systemd=true
@@ -265,13 +296,14 @@ jobs:
   ci-required:
     name: ci-required
     if: ${{ always() }}
-    needs: [test, e2e-omp-mock]
+    needs: [test, static, e2e-omp-mock]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require essential CI jobs to succeed
         env:
           TEST_RESULT: ${{ needs.test.result }}
+          STATIC_RESULT: ${{ needs.static.result }}
           E2E_RESULT: ${{ needs.e2e-omp-mock.result }}
         run: |
-          test "$TEST_RESULT" = success && test "$E2E_RESULT" = success
+          test "$TEST_RESULT" = success && test "$STATIC_RESULT" = success && test "$E2E_RESULT" = success

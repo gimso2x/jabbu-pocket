@@ -1,6 +1,7 @@
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { discordThreadHref } from "../channel/discord-ids";
 import { previewLine } from "../core/preview-line";
 import { discordSentAt } from "../discord/backfill";
 import { type FlowTransition, taskFlowStatus, taskStage } from "../flow/task-flow";
@@ -12,10 +13,10 @@ import { type ReadTask, readTaskSql, type TaskRow, type TaskSql } from "../tasks
 import { headlessStatusFromLedger } from "../tasks/runtime";
 import { localIso } from "../time";
 import type { PeerInstall } from "./peers";
+import { readDb } from "./read-db";
 import { sharedTaskEvalMemo } from "./task-eval-memo";
 import { taskTurnFields } from "./turn";
 import {
-	discordThreadHref,
 	extractRepoName,
 	FLOW_WINDOW_MS,
 	type FlowChainInfo,
@@ -70,14 +71,10 @@ function withPeerDb<T>(peer: PeerInstall, fn: (db: Database) => T): T | undefine
 	if (peer.ssh !== undefined) return undefined;
 	const dbPath = join(peer.home, "jabbu.db");
 	if (!existsSync(dbPath)) return undefined;
-	let peerDb: Database | undefined;
 	try {
-		peerDb = new Database(dbPath, { readonly: true, strict: true });
-		return fn(peerDb);
+		return fn(readDb(dbPath));
 	} catch {
 		return undefined;
-	} finally {
-		peerDb?.close();
 	}
 }
 
@@ -95,7 +92,6 @@ interface LaneQueryRow {
 	land_state: string | null;
 	pr_url: string | null;
 	repo: string | null;
-	host: string | null;
 }
 
 function readInstallLanes(
@@ -117,7 +113,6 @@ function readInstallLanes(
 		CASE WHEN json_valid(meta) THEN json_extract(meta, '$.land.state') END AS land_state,
 		CASE WHEN json_valid(meta) THEN COALESCE(json_extract(meta, '$.land.prLand.url'), json_extract(meta, '$.pr.url')) END AS pr_url,
 		CASE WHEN json_valid(meta) THEN json_extract(meta, '$.repo') END AS repo,
-		CASE WHEN json_valid(meta) THEN json_extract(meta, '$.host') END AS host,
 		(SELECT COUNT(*) FROM inbound WHERE inbound.origin_key = lanes.origin_key AND inbound.state = 'uncertain') AS uncertain_count
 		FROM lanes
 		WHERE status != 'closed'
@@ -149,7 +144,6 @@ function readInstallLanes(
 				...(landState === undefined ? {} : { landState }),
 				...(prUrl === undefined ? {} : { prUrl }),
 				...(repo === undefined ? {} : { repo }),
-				...(r.host === null || r.host === "" ? {} : { host: r.host }),
 			},
 		};
 	});
@@ -230,10 +224,8 @@ export async function readPeerTasks(
 		if (peer.ssh !== undefined) continue;
 		const dbPath = join(peer.home, "jabbu.db");
 		if (!existsSync(dbPath)) continue;
-		let peerDb: Database | undefined;
 		try {
-			peerDb = new Database(dbPath, { readonly: true, strict: true });
-			const db = peerDb;
+			const db = readDb(dbPath);
 			const durationOf = makeDurationOf(() => db, opts.now);
 			const openRows = tryRows<TaskSql>(
 				db,
@@ -283,8 +275,6 @@ export async function readPeerTasks(
 				closedAll.push({ closedAt: read.row.closedAt ?? 0, info: baseTask(read, opts.timezone, peer.name) });
 		} catch {
 			// Skip unreadable peer DB so own snapshot sections remain intact.
-		} finally {
-			peerDb?.close();
 		}
 	}
 	closedAll.sort((a, b) => b.closedAt - a.closedAt);

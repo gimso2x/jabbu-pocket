@@ -1,16 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscordChannelConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { createLaneLander, type LandLane, type LandRequest, laneLandBlockers } from "../src/lanes/land";
-import { type LaneRow, OWNER_ACCEPTED } from "../src/lanes/status";
-import { isOwnerAcceptText } from "../src/lanes/trigger";
+import { OWNER_ACCEPTED } from "../src/lanes/status";
+import { notDoneLaneCommand } from "../src/lanes/trigger";
 import { defaultGit } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import type { LaneRow } from "../src/store/lane-rows";
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import {
 	CHANNEL,
@@ -22,7 +23,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -100,16 +101,42 @@ async function notDoneWithFailedCheck(
 	return { lane, sha };
 }
 
-describe("isOwnerAcceptText (AC-1)", () => {
-	test("exact '닫아' with surrounding whitespace only is true; phrases and other commands are false", () => {
-		expect(isOwnerAcceptText("닫아")).toBe(true);
-		expect(isOwnerAcceptText(" 닫아 ")).toBe(true);
-		expect(isOwnerAcceptText("  닫아\n")).toBe(true);
-		expect(isOwnerAcceptText("닫아 줘")).toBe(false);
-		expect(isOwnerAcceptText("닫아?")).toBe(false);
-		expect(isOwnerAcceptText("닫아야 하나")).toBe(false);
-		expect(isOwnerAcceptText("")).toBe(false);
-		expect(isOwnerAcceptText("머지해")).toBe(false);
+describe("notDoneLaneCommand (AC-1)", () => {
+	test("exact '닫아' / '폐기해' with surrounding whitespace only; phrases and other commands are none", () => {
+		const command = (text: string) => notDoneLaneCommand("not-done", text);
+		expect(command("닫아")).toBe("accept");
+		expect(command(" 닫아 ")).toBe("accept");
+		expect(command("  닫아\n")).toBe("accept");
+		expect(command(" 폐기해\n")).toBe("discard");
+		expect(command("닫아 줘")).toBeUndefined();
+		expect(command("닫아?")).toBeUndefined();
+		expect(command("닫아야 하나")).toBeUndefined();
+		expect(command("폐기해야 하나?")).toBeUndefined();
+		expect(command("")).toBeUndefined();
+		expect(command("머지해")).toBeUndefined();
+		expect(notDoneLaneCommand("working", "폐기해")).toBeUndefined();
+		expect(notDoneLaneCommand("paused", "닫아")).toBeUndefined();
+	});
+});
+
+describe("LaneManager.discard on a not-done lane", () => {
+	test("removes the worktree and branch and closes the lane as discarded; a working lane is refused", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir, { repoMatches: async () => true, ownerUserId: OWNER });
+		const working = await h.manager.start({ title: "still-working", cwd: repo, channel: CHANNEL });
+		await h.settle();
+		expect((await h.manager.discard(working.name)).handled).toBe(false);
+
+		const { lane } = await notDoneWithFailedCheck(h, repo);
+		const outcome = await h.manager.discard(lane.name);
+		await h.settle();
+		expect(outcome.handled).toBe(true);
+		const closed = requireLane(h, lane.name);
+		expect(closed.status).toBe("closed");
+		expect(closed.meta.land?.state).toBe("discarded");
+		expect(existsSync(lane.cwd)).toBe(false);
+		expect(git(repo, "branch", "--list", lane.meta.branch ?? "").trim()).toBe("");
+		h.close();
 	});
 });
 
@@ -409,16 +436,13 @@ describe("daemon thread '닫아' routing (AC-3)", () => {
 		const drivers = new Map<string, FakeOmpDriver>();
 		const clock = { now: () => Date.now() };
 		const logs: string[] = [];
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: {
 				...home.config,
 				channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
 			},
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions });
 				drivers.set(origin, driver);

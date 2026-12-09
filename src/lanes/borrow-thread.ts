@@ -3,10 +3,10 @@ import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { GRAMMAR, parseChatOrigin } from "../core/origin-key";
 import type { Logger } from "../log";
 import type { Store } from "../store/db";
+import type { LaneRow } from "../store/lane-rows";
 import { LaneInputError } from "./manager-constants";
 import { archiveThreadOf } from "./manager-thread-io";
 import type { LaneManagerDeps } from "./manager-types";
-import type { LaneRow } from "./status";
 import { type ClosedLaneMessage, classifyClosedLaneMessage } from "./trigger";
 
 export interface BorrowThreadRequest {

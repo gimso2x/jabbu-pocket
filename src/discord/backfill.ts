@@ -6,24 +6,19 @@ import {
 	MAX_PAGES,
 	SingleFlightBackfill,
 } from "../channel/backfill";
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
+import { DISCORD_EPOCH_MS, snowflakeAt } from "../channel/discord-ids";
 import { errorFields, errorText } from "../channel/text";
 import type { IngestOutcome } from "../channel/types";
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import { type BackfillBatch, type BackfillPage, plainPage } from "./backfill-page";
-import {
-	DiscordCallError,
-	type DiscordMessageEvent,
-	DiscordRateLimitedError,
-	type DiscordTransport,
-} from "./transport";
+import type { DiscordMessageEvent, DiscordTransport } from "./transport";
 
 /** Discord's `limit` maximum for a channel's message list. */
 export const PAGE_LIMIT = 100;
 /** Discord JSON error codes of a channel the bot cannot read: Unknown Channel, Missing Access. */
 const UNREADABLE_CODES: ReadonlySet<number> = new Set([10003, 50001]);
-/** First millisecond of the Discord epoch (2015-01-01T00:00:00Z); a snowflake's top 42 bits count from here. */
-const DISCORD_EPOCH_MS = 1_420_070_400_000n;
 
 /** The watermark key of a channel; the removed Slack backfill used `ch:` / `thr:`, so the two never share a row. */
 export function discordCursorKey(channelId: string): string {
@@ -35,17 +30,11 @@ export function snowflakeTime(id: string): number {
 	return Number((BigInt(id) >> 22n) + DISCORD_EPOCH_MS);
 }
 
-/** When the owner sent the message a row stands for: `<channel>:<snowflake>` (a resumed `cut-` row by its original id, an edited row by its edit time — the edit, not the original post, is what the turn answers; an unparseable edit time stays unknown, never the original snowflake time); handoffs, lanes and web ids are unknown. */
+/** When the owner sent the message a row stands for: `<channel>:<snowflake>` (a resumed `cut-` row by its original id, an edited row by its edit time — the edit, not the original post, is what the turn answers; an unparseable edit time stays unknown, never the original snowflake time; a `#handoff` row by its source message's snowflake — the thread is opened on that message); lanes and web ids are unknown. */
 export function discordSentAt(platformMessageId: string): number | undefined {
-	const [, flake, edit] = /^(?:cut-)?\d+:(\d+)(?:#edit:(.+))?$/.exec(platformMessageId) ?? [];
+	const [, flake, edit] = /^(?:cut-)?\d+:(\d+)(?:#(?:edit:(.+)|handoff))?$/.exec(platformMessageId) ?? [];
 	const at = edit !== undefined ? Date.parse(edit) : flake === undefined ? undefined : snowflakeTime(flake);
 	return at === undefined || Number.isNaN(at) ? undefined : at;
-}
-
-/** The smallest snowflake of `ms`: `after=` it lists everything posted from that moment on. */
-export function snowflakeAt(ms: number): string {
-	const since = BigInt(Math.floor(ms)) - DISCORD_EPOCH_MS;
-	return String(since > 0n ? since << 22n : 0n);
 }
 
 /**
@@ -123,9 +112,9 @@ export class DiscordBackfill extends SingleFlightBackfill {
 		const targets = new Map<string, BackfillTarget>();
 		for (const target of this.#deps.targets())
 			if (targets.get(target.channelId)?.dm === undefined) targets.set(target.channelId, target);
-		let scanned = 0;
-		let recovered = 0;
-		let skipped = 0;
+		let scanned = 0,
+			recovered = 0,
+			skipped = 0;
 		for (const target of targets.values()) {
 			if (this.#isQuarantined(target.channelId)) {
 				skipped += 1;
@@ -193,8 +182,8 @@ export class DiscordBackfill extends SingleFlightBackfill {
 	}
 
 	/**
-	 * Reads one channel oldest-first from its watermark, page after page, moving the watermark over handled messages.
-	 * Recorded ids go to `recovered`; `place.dm` ends up true for a DM. Resolves the number of messages read.
+	 * Reads one channel oldest-first from its watermark, page after page, moving the watermark over handled messages;
+	 * a pass that stops at the page cap schedules one follow-up pass. Recorded ids go to `recovered`; `place.dm` ends up true for a DM. Resolves the number of messages read.
 	 */
 	async #read(target: BackfillTarget, recovered: string[], place: { dm: boolean }): Promise<number> {
 		const { cursors, log } = this.#deps;
@@ -237,9 +226,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 				return done.scanned;
 			}
 			// Readable again (restored channel, re-invited bot): drop the day-long quarantine left by an earlier failure.
-			if (page === 0 && cursors.getCursor(discordQuarantineKey(target.channelId)) !== undefined) {
-				cursors.deleteCursor(discordQuarantineKey(target.channelId));
-			}
+			if (page === 0) cursors.deleteCursor(discordQuarantineKey(target.channelId));
 			done.scanned += messages.length;
 			const { batches, held } = this.#deps.preparePage?.(messages, carried, page + 1 < maxPages) ?? plainPage(messages);
 			carried = held;
@@ -285,6 +272,8 @@ export class DiscordBackfill extends SingleFlightBackfill {
 			// The cursor waits before a held answer: the next page is read past it, not from the cursor.
 			if (carried === undefined) cursors.setCursor(key, watermark);
 			if (messages.length < PAGE_LIMIT) break;
+			if (page === maxPages - 1) log.warn("backfill_page_capped", { target: key, watermark });
+			if (page === maxPages - 1) this.trigger();
 		}
 		return done.scanned;
 	}

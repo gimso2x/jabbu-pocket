@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { claimCoveredByTip } from "../src/lanes/hidden-changes";
 import { LAND_PROBE_BACKSTOP_MS, LandProbeCache } from "../src/lanes/land-outside";
-import type { LaneRow } from "../src/lanes/status";
 import type { GitRunner } from "../src/lanes/verify";
+import type { LaneRow } from "../src/store/lane-rows";
 
 /** `rev-parse` answers for the refs the probe key reads; anything else is missing (exit 1). */
 function tipGit(tips: Record<string, string>): { git: GitRunner; calls: string[][] } {

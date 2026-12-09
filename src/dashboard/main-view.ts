@@ -1,4 +1,6 @@
 import { cutCodePointSafe } from "../channel/text";
+import { APPROVAL_OUTCOMES } from "../core/approval-outcomes";
+import { GATE_LIMITS, gateText } from "../ops/gate-text";
 import { typicalNote } from "../store/turn-duration";
 import type { HostSessionsInfo } from "../turn/host-sessions";
 import type { BoardPanel } from "./board";
@@ -20,7 +22,7 @@ import { renderHerdrAgentsBlock, renderHostChecksCard } from "./ops-views";
 import * as p0 from "./p0-renderers";
 import type { DashboardSnapshot } from "./snapshot";
 import type { MonitorInfo } from "./snapshot-monitors";
-import { APPROVAL_OUTCOMES, alertText, esc, GATE_LIMITS, gateText, MONITOR_STAGES, monitorTook } from "./text";
+import { alertText, esc, MONITOR_STAGES, monitorTook } from "./text";
 import { type Turn, type TurnGroup, turnOf } from "./turn";
 import { renderFlowCards, renderNavExtras, renderStatusPop, renderSysStrip } from "./ux-renderers";
 
@@ -336,7 +338,6 @@ export function renderDashboardMain(
 			count === undefined ? "" : `<span class="count-chip">${esc(count)}</span>`
 		}${extra}${clearBtn}</div>`;
 
-	const viewTools = "";
 	/** The four group counts, the same line on the inbox and the list. */
 	const groupSum = `<p class="badges group-sum">${GROUPS.map(
 		([id, label]) =>
@@ -399,7 +400,7 @@ export function renderDashboardMain(
 			!idleInbox && showExtra ? p0.renderActiveTurnsSection(s, ago, dur, badge, live !== undefined) : "";
 		const quotaBlock = showExtra ? p0.renderQuotaSection(s.usageLimits, clock) : "";
 		const rail = showExtra ? p0.renderLiveRail(s, ago) : "";
-		const top = `${head("에이전트 인박스", undefined, `<span class="view-sum">확인 필요 <b>${attention.length}</b></span>${staleHead}${machines}${viewTools}`)}${banners.join("")}${nextLine()}`;
+		const top = `${head("에이전트 인박스", undefined, `<span class="view-sum">확인 필요 <b>${attention.length}</b></span>${staleHead}${machines}`)}${banners.join("")}${nextLine()}`;
 		const bodyInner = `${hits === 0 ? nothing : ""}${idleInbox ? pulse : groupSum}${activeBlock}<div class="groups${idleInbox ? " is-idle-inbox" : ""}">${columns}</div>${quotaBlock}${agents}`;
 		return `${top}${rail === "" ? bodyInner : `<div class="dash-home has-rail"><div class="dash-main">${bodyInner}</div>${rail}</div>`}`;
 	};
@@ -436,7 +437,6 @@ export function renderDashboardMain(
 		if (view === "turns") {
 			return renderTurnsView(s, ui, d, clock, {
 				head,
-				viewTools,
 				banners,
 				failed,
 				nothing,
@@ -474,14 +474,13 @@ export function renderDashboardMain(
 			const lanes = s.lanes;
 			if (!lanes.ok) return `${head("레인", undefined)}${banners.join("")}${failed(lanes.error)}`;
 			const rows = lanes.items
-				.filter((lane) => hit(lane.title, lane.name, lane.repo, lane.cwd, lane.install, lane.landState, lane.host))
+				.filter((lane) => hit(lane.title, lane.name, lane.repo, lane.cwd, lane.install, lane.landState))
 				.map((lane) => {
 					const land = laneLandBadge(lane.landState);
 					return row(
 						lane.name,
 						[
 							...(lane.install ? [badge(lane.install, "")] : []),
-							...(lane.host === undefined ? [] : [badge(`@${lane.host}`, "")]),
 							state(lane.status),
 							...(land === undefined ? [] : [badge(land[0], land[1])]),
 							...overlapOf(lane.originKey),

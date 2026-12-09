@@ -700,4 +700,29 @@ describe("saveInboundAttachment cross-message reuse", () => {
 		expect(await findExistingInboundFile(inbound, "000000000000", "img")).toBeUndefined();
 		expect(await findExistingInboundFile(join(dir, "no-such"), "abcdef123456", "img")).toBeUndefined();
 	});
+
+	test("r70 F4: the newest copy is found even past the first 1,000 listing entries", async () => {
+		const inbound = join(dir, "media", "inbound");
+		const oldPath = join(inbound, "m1", "img_abcdef123456.png");
+		const newPath = join(inbound, "m2", "img_abcdef123456.png");
+		await fsPromises.mkdir(join(inbound, "m1"), { recursive: true });
+		await fsPromises.mkdir(join(inbound, "m2"), { recursive: true });
+		await fsPromises.writeFile(oldPath, PNG);
+		await fsPromises.writeFile(newPath, PNG);
+		await fsPromises.utimes(oldPath, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+		await fsPromises.utimes(newPath, new Date(1_700_000_001_000), new Date(1_700_000_001_000));
+		// 1,000 filler entries listed before the matching copies: the old cap sliced the whole listing
+		// first, so the newest copy hid behind it. The mocked readdir pins the order; stat stays real.
+		const original = { ...fsPromises };
+		const fillers = Array.from({ length: 1000 }, (_, i) => `filler-${String(i).padStart(4, "0")}.bin`);
+		await mock.module("node:fs/promises", () => ({
+			...original,
+			readdir: async () => [...fillers, "m1/img_abcdef123456.png", "m2/img_abcdef123456.png"],
+		}));
+		try {
+			expect(await findExistingInboundFile(inbound, "abcdef123456", "img")).toBe(newPath);
+		} finally {
+			await mock.module("node:fs/promises", () => original);
+		}
+	});
 });

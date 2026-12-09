@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { pidAlive } from "../daemon/lock";
-import type { LaneStatus } from "../lanes/status";
+import { pidAlive } from "../lock";
 import { ompSessionDirFor } from "../omp/session-dir";
 import { newestSessionFile } from "../omp/session-heal";
+import type { LaneStatus } from "../store/lane-rows";
 import { readTierConfidence } from "../tasks/docs";
 import type { TaskStatus } from "../tasks/ledger";
 import { agyModelOf } from "../tasks/worker-tier";
@@ -84,8 +84,6 @@ export interface TraceWorker {
 	tierReason: string | null;
 	/** 0..1; a stored value that is not a number in that range reads null. */
 	tierConfidence: number | null;
-	/** `dispatchHosts` host of a remote lane worker; absent on a local one. */
-	host?: string;
 }
 
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "replied";
@@ -126,9 +124,7 @@ export type TurnTrace =
 	  }
 	| { ok: false; error: TraceError };
 
-/**
- * The turn's root span over its transcript's spans and the workers it delegated to.
- */
+/** The turn's root span over its transcript's spans and the workers it delegated to. */
 function turnRoot(main: Transcript, live: boolean, failed: boolean, workers: TraceSpan[] = []): TraceSpan {
 	// The session goes on past the turn (memory notes, the next request): a finished turn ends with its last span
 	// (or its latest worker's end, when that runs longer).
@@ -394,7 +390,11 @@ function findWorkers(
 	for (const lane of lanes) {
 		const { meta, history } = lane;
 		if (meta.parentOrigin !== originKey) continue;
-		const closed = lane.status === "working" ? undefined : history.findLast((entry) => entry.event === "closed")?.at;
+		// Most finished lanes have no `closed` event: end the bar (and the window) at the last history event, not now.
+		const closed =
+			lane.status === "working"
+				? undefined
+				: (history.findLast((entry) => entry.event === "closed")?.at ?? history.at(-1)?.at);
 		const status = LANE_SPAN_STATUS[lane.status];
 		const laneFile = sessionOf(lane.session_dir);
 		// A lane created before the turn joins only when it worked inside the window, like a TASK prompted here.
@@ -531,7 +531,9 @@ export function readTurnTrace(homeDir: string, inboundId: number, now: number, w
 		const turn = locateTurn(db, inboundId);
 		if (!turn.ok) return turn;
 		const { startedAt, to } = turn;
-		const turnLive = turn.state === "dispatched";
+		// `uncertain` is live too: its delivery result is unknown (parked, never replayed), so the turn may still be
+		// running — like the turn board. A parked steer sharing the turn's op_ref must not freeze this trace as done.
+		const turnLive = turn.state === "dispatched" || turn.state === "uncertain";
 		// The live poll re-reads this every few seconds: trace from the tail reaching back to the dispatch.
 		const tail = readOrGone(() => readTailJsonlRecordsSince(turn.file, startedAt));
 		if ("gone" in tail) return { ok: false, error: "no_session" };
@@ -569,7 +571,7 @@ export function readTurnTrace(homeDir: string, inboundId: number, now: number, w
 	}
 }
 
-/** What `jabbu-pocket trace-inputs` reads of a turn: the session file and window, and the workers it delegated to. */
+/** What the turn-input trace reads of a turn: the session file and window, and the workers it delegated to. */
 export type TurnSource =
 	| {
 			ok: true;

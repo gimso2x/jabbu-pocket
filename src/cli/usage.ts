@@ -108,6 +108,16 @@ export const DELIVERIES_USAGE = `  deliveries list                held (ambiguou
   deliveries resend <id>         send it again (parts already posted are skipped); the daemon pumps it
 `;
 
+export const UPDATE_USAGE = `  update [--tag <vX.Y.Z>] [--no-restart] [--json] [--detach] [--timeout <min>] [--cut-after <min>] [--merged-at <iso>] [--stamp <YYYYMMDD-HHMMSS>] [--no-code-rollback] [--report-origin <discord/ch/<id>|discord/dm/<id>> --report-thread <message id> [--report-plain]]
+                                 move this checkout to the newest stable release (vX.Y.Z reachable from origin main; --tag picks
+                                 one, a pre-release too) and apply it: git fetch → checks (apply.lock free, no tracked change,
+                                 on main or on a code rollback's detached commit, target not the rolled-back cause, main an
+                                 ancestor of the target) → fast-forward main → install dependencies → a child \`apply\` of the new
+                                 code with the apply flags above. --no-restart stops after the install (no restart). Already on
+                                 the release: nothing changes. Exit: the child apply's code; 3 when a check refuses (nothing
+                                 changed); 1 on a git/tag/install failure; 2 on a usage error. --json: one JSON object on stdout.
+`;
+
 export const APPLY_USAGE = `  apply [--detach] [--stamp <YYYYMMDD-HHMMSS>] [--timeout <min>] [--cut-after <min>] [--merged-at <iso>] [--report-origin <discord/ch/<id>|discord/dm/<id>> --report-thread <message id> [--report-plain]] [--no-code-rollback] [--clear-rollback] [--allow-detached] [--json]
                                  precheck (main, HEAD==main, clean src, bun) → backup + config copy → with config ompProfile,
                                  jabbu-pocket omp sync (a failure stops here) → drain --wait (default 60 min) → systemctl --user
@@ -187,7 +197,7 @@ export const RESTORE_USAGE = `  restore <backup-db-path> [--yes]
 export const CHECK_BACKUP_MIGRATES_USAGE =
 	"  check-backup-migrates <backup> [--home <dir>]   exit 0 when this checkout's code can open that backup (1 cannot)\n";
 
-export const MONITORS_USAGE = `  monitors add --json <spec>     create a monitor ({name, trigger (cron|at|script|fswatch {root, debounceMs? 1000-300000}; a cron with command [+timeoutMs] runs that script per slot and needs deliver "verbatim"), instruction, overlap?, enabled?, channel?, copyChannel?, model?, thinking?, deliver?, procedureFiles? (<=5 files in the workspace or scripts dir, re-read on every fire)}
+export const MONITORS_USAGE = `  monitors add --json <spec>     create a monitor ({name, trigger (cron|at|script; a cron with command [+timeoutMs] runs that script per slot and needs deliver "verbatim"), instruction, overlap?, enabled?, channel?, copyChannel?, model?, thinking?, deliver?, procedureFiles? (<=5 files in the workspace or scripts dir, re-read on every fire)}
   monitors list [--json]         monitors with effective time zone and next fire
   monitors update <id|name> --json <patch>   change fields (a new trigger restarts its schedule)
   monitors show <id|name>        one monitor as JSON
@@ -217,13 +227,9 @@ export const LANES_USAGE = `  lanes watch <lane|origin> [--lines N]   follow a l
                                  wait meanwhile. The daemon must be running; if this process dies the lane is taken back
 `;
 
-export const SKILLS_LOCK_USAGE = `  skills lock [--dir <d>] [--file <f>] [--json]    pin SHA-256 checksums of installed skills into a lockfile
-  skills verify [--dir <d>] [--file <f>] [--strict] [--json]    verify skills against the lockfile and scan high-risk patterns
-`;
-
 export const SKILLS_USAGE = `  skills rollback <name>         restore an installed skill's previous revision (every install keeps the replaced
                                  SKILL.md under revisions/)
-${SKILLS_LOCK_USAGE}`;
+`;
 
 export const SKILLMAP_USAGE = `  skillmap [--days 30] [--write]  table of which tier and worker worked for which kind of finished [TASK]/lane work;
                                  --write also saves workspace/skill-map.md (generated; jabbu_dispatch points to it)
@@ -243,28 +249,11 @@ export const DASHBOARD_USAGE = `  dashboard [--port <n>] [--bind 127.0.0.1|::1]
                                  /api/pane/trace?card=<key>)
 `;
 
-export const TRACE_INPUTS_USAGE = `  trace-inputs <inboundId> [--call N] [--out <path>]
-                                 write a masked md that sets a turn's tool results beside what the model call N (default: the
-                                 last one) had of them (full, cut a/b lines, summary only after a compaction, another session)
-                                 and beside the briefs handed to sub-agents and workers (which identifiers of the result the
-                                 brief lacks); --out default <workspaceDir>/traces/<inboundId>.md, a relative --out is
-                                 relative to the cwd. Reads the omp session files read-only; secrets and personal data are masked
-`;
-
-export const EVAL_USAGE = `  eval [path…] [--model <m>] [--concurrency <n>]
-                                 run the bot's behavior scenarios: each run of a scenario (id, prompt, runs=5, threshold=0.8,
-                                 mustMatch/mustNotMatch/hardFail regexes) is one 'omp -p' in an empty session with the chat
-                                 prompt (floors, soul, owner, persona), read-only tools, no jabbu host tools. Paths are files or
-                                 directories of *.json (default <home>/evals/*.json). Prints passed/runs, rate, hardFail and
-                                 verdict per scenario and writes <home>/evals/reports/<UTC stamp>.json. --model defaults to
-                                 config model, --concurrency to 2. Exit 0 all scenarios ok, 1 some failed, 2 config or file error
-`;
-
 export const BRIEF_USAGE = `  brief [--since <12h|30m|2d>] [--json]
                                  read-only overnight summary without a model turn: finished/discarded/held lanes, done/failed/rework [TASK]s,
                                  approval card outcomes, what needs the owner now (open cards, handoff waits, failed_ambiguous and uncertain rows),
-                                 open health gates, the latest eval report; default window 24h; empty sections are left out
+                                 open health gates, default window 24h; empty sections are left out
 `;
 
 export const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${PR_INTAKE_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}${EVAL_USAGE}${BRIEF_USAGE}`;
+${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${PR_INTAKE_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${BRIEF_USAGE}`;

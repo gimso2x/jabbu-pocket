@@ -17,6 +17,7 @@ import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src
 import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
 import { openStore } from "../src/store/db";
 import type { HostSessionsInfo } from "../src/turn/host-sessions";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 const NOW = Date.parse("2026-11-26T12:00:00+09:00");
 const MINUTE = 60_000;
@@ -72,23 +73,11 @@ beforeEach(() => {
 afterEach(() => rmSync(tempDir, { recursive: true, force: true }));
 
 function baseDeps(home: string, extra: Partial<SnapshotDeps> = {}): SnapshotDeps {
-	return {
+	return stubSnapshotDeps({
 		homeDir: home,
-		repoDir: "/srv/jabbu",
-		timezone: "Asia/Seoul",
-		config: undefined,
 		now: () => NOW,
-		callDaemon: async () => {
-			throw new Error("no daemon");
-		},
-		run: async () => ({ code: 1, stdout: "", timedOut: false }),
-		ompVersion: async () => "omp-stub 0.0.0",
-		hostOps: () => {
-			throw new Error("no hosts");
-		},
-		collectGates: () => [],
 		...extra,
-	};
+	});
 }
 
 describe("dashboard operational UX and config", () => {

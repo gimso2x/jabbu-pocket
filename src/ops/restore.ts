@@ -1,9 +1,10 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { timezoneOfHome } from "../config";
-import { acquireLock, LockHeldError } from "../daemon/lock";
+import { acquireLock, LockHeldError } from "../lock";
 import { backupStamp, fsyncPath, PRE_RESTORE_KEEP, PRE_RESTORE_PATTERN, readStamp, sha256File } from "./backup";
 import { linkFile } from "./backup-files";
+import { reapStaleBackupTmps } from "./backup-reap";
 import { rollbackFailureSuffix } from "./restore-cleanup";
 import { resolveRestoreSource } from "./restore-source";
 import { installError, RestoreError, verifyRestoreCopy } from "./restore-verify";
@@ -73,6 +74,8 @@ function prunePreRestoreGenerations(backupsDir: string): void {
  */
 export async function runRestore(options: RestoreOptions): Promise<RestoreResult> {
 	const { homeDir } = options;
+	// A killed restore leaves its `jabbu.db.restore-<uuid>.tmp` beside the ledger; reap it before the lock (r57 F1).
+	reapStaleBackupTmps(homeDir);
 	const rename = options.rename ?? renameSync;
 	const source = resolveRestoreSource(homeDir, options.source);
 	// The stamp names the backup `runBackup` just verified: when it names this source and carries a hash, the file
@@ -105,12 +108,8 @@ export async function runRestore(options: RestoreOptions): Promise<RestoreResult
 		// the same name before either took the lock, and the second overwrote the first's parked ledger.
 		const preRestoreDir = freshPreRestoreDir(homeDir, stamp);
 		// Listed under the lock: a -wal a dying writer left while the probe ran would otherwise stay beside the new db.
-		const plan: RestorePlan = {
-			source,
-			target,
-			preRestoreDir,
-			moves: SIDECARS.map((suffix) => `${target}${suffix}`).filter((path) => existsSync(path)),
-		};
+		const moves = SIDECARS.map((suffix) => `${target}${suffix}`).filter((path) => existsSync(path));
+		const plan: RestorePlan = { source, target, preRestoreDir, moves };
 		if (!options.yes) return { applied: false, plan };
 		install(plan, rename, timezoneOfHome(homeDir));
 		// Daily retention stays with `pruneBackups` (backup only): the restore path just prunes its own generations.

@@ -1,4 +1,4 @@
-import type { LaneRow } from "./status";
+import type { LaneRow } from "../store/lane-rows";
 
 /** `repoMatchesCommonDir` or a test's stand-in: whether `path` is a work tree of one of `repos`. */
 export type RepoMatcher = (path: string, repos: readonly string[]) => Promise<boolean>;

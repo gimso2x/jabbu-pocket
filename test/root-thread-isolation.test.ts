@@ -10,7 +10,7 @@ import { THREAD_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
 import { normalizeInbound } from "../src/core/normalize";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { CURRENT_REQUEST_MARKER, type InboundRecord } from "../src/core/types";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { INTERRUPTED_NOTICE, recoverDispatched } from "../src/daemon/recovery";
 import type { DiscordInteraction, DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
@@ -29,7 +29,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -118,8 +118,7 @@ describe("daemon: channel roots are isolated sessions", () => {
 		const clock = { now: () => Date.now() };
 		const discord = home.config.channels.discord;
 		if (discord === undefined) throw new Error("makeHome has no channels.discord");
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: {
 				...home.config,
 				channels: { discord: { ...discord, mentionFreeChannels: [CH] } },
@@ -127,8 +126,6 @@ describe("daemon: channel roots are isolated sessions", () => {
 			},
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			stopDrainMs: 0,
 			driverFactory: (origin, sessionDir) => {
 				const driver = new FakeOmpDriver({
@@ -421,7 +418,7 @@ describe("daemon: channel roots are isolated sessions", () => {
 		await boot(() => false, sessions, [a, b]);
 		await logs.waitFor(() => logs.count(/event=recovery_done /) > recoveries, "restart recovery");
 		expect(logs.lines.filter((line) => /event=recovery_done /.test(line)).at(-1)).toMatch(
-			/ answered=0 interrupted=2 continued=0$/,
+			/ answered=0 interrupted=2 continued=0 unknown=0$/,
 		);
 		await transport.waitForPosts((text) => text === INTERRUPTED_NOTICE, 2);
 		expect(

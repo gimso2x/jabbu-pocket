@@ -26,6 +26,7 @@ export type CheckJobEnd =
 export type CheckRequestState =
 	| { state: "running" }
 	| { state: "queued"; position: number }
+	| { state: "stopped" }
 	/** The last job at this HEAD ended without a verdict less than `CHECK_RETRY_MS` ago: its run, or the error it threw. */
 	| { state: "settled"; run: TaskChecksRun }
 	| { state: "failed"; error: string };
@@ -71,16 +72,14 @@ export class TaskCheckRunner {
 
 	/** Asks for the task's checks at `head`: starts a job unless one is waiting or running, or just ended without a verdict. */
 	request(taskId: string, head: string): CheckRequestState {
+		if (this.#stopped) return { state: "stopped" };
 		const settled = this.#settled.get(taskId);
-		if (settled !== undefined) {
-			if (settled.head === head && this.#deps.now() - settled.at < CHECK_RETRY_MS) {
-				return "error" in settled.outcome
-					? { state: "failed", error: settled.outcome.error }
-					: { state: "settled", run: settled.outcome.run };
-			}
-			this.#settled.delete(taskId);
-		}
-		if (this.#running?.taskId !== taskId && !this.#queue.includes(taskId) && !this.#stopped) {
+		if (settled !== undefined && settled.head === head && this.#deps.now() - settled.at < CHECK_RETRY_MS)
+			return "error" in settled.outcome
+				? { state: "failed", error: settled.outcome.error }
+				: { state: "settled", run: settled.outcome.run };
+		if (settled !== undefined) this.#settled.delete(taskId);
+		if (this.#running?.taskId !== taskId && !this.#queue.includes(taskId)) {
 			this.#queue.push(taskId);
 			this.#heads.set(taskId, head);
 			this.#deps.log.info("task_checks_queued", { task: taskId, head: head.slice(0, 12) });
@@ -103,7 +102,7 @@ export class TaskCheckRunner {
 	retain(keep: ReadonlySet<string>): void {
 		for (const taskId of [...this.#queue]) if (!keep.has(taskId)) this.#drop(taskId);
 		for (const taskId of [...this.#settled.keys()]) if (!keep.has(taskId)) this.#drop(taskId);
-		if (this.#running !== undefined && !keep.has(this.#running.taskId)) this.#running.controller.abort();
+		if (this.#running !== undefined && !keep.has(this.#running.taskId)) void this.cancel(this.#running.taskId);
 	}
 
 	/** Daemon stop: the queue is dropped and the running job killed; no result of it reaches the cache. */

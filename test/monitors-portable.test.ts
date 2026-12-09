@@ -7,22 +7,20 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { watchGuardOf } from "../src/monitors/fs-watch-spec";
+import { join } from "node:path";
 import { openMonitorLedger } from "../src/monitors/ledger";
 import { applyMonitors, exportMonitors, PortableApplyError } from "../src/monitors/portable";
 import { parseMonitorSpec } from "../src/monitors/spec";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
 import { isRoot } from "./helpers/privileges";
+import { disposableTempDir } from "./helpers/tracked-temp-dir";
 
 const cleanups: Array<() => void> = [];
 
@@ -39,11 +37,7 @@ function home(prefix: string): TestHome {
 	return h;
 }
 
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-	return dir;
-}
+const tempDir = (prefix: string): string => disposableTempDir(cleanups, prefix);
 
 function ledgerOf(h: TestHome) {
 	const ledger = openMonitorLedger(join(h.dir, "jabbu.db"));
@@ -664,118 +658,5 @@ describe("monitors export atomicity (r21 F7)", () => {
 		} finally {
 			await mock.module("node:fs", () => originalFs);
 		}
-	});
-});
-
-describe("fswatch @WORKSPACE@ portability (UP-11 2차)", () => {
-	function watchCtx(h: TestHome, scriptsRoot = join(h.dir, "scripts")) {
-		return {
-			scriptsRoot,
-			workspaceDir: h.config.workspaceDir,
-			defaultTimezone: "Asia/Seoul",
-			watch: watchGuardOf({
-				homeDir: h.dir,
-				workspaceDir: h.config.workspaceDir,
-				userHome: dirname(h.dir),
-			}),
-		};
-	}
-
-	test("exports fswatch root with @WORKSPACE@ only (never @SCRIPTS@), skips dir copy on --with-files, and round-trips with WatchGuard", () => {
-		const h1 = home("jabbu-port-fs-a-");
-		const h2 = home("jabbu-port-fs-b-");
-		const inbox1 = join(h1.config.workspaceDir, "inbox=v1");
-		const nestedScripts = join(h1.config.workspaceDir, "scripts");
-		const watchedUnderScripts = join(nestedScripts, "drop");
-		mkdirSync(inbox1, { recursive: true });
-		mkdirSync(watchedUnderScripts, { recursive: true });
-		writeFileSync(join(inbox1, "sample.txt"), "hello\n");
-		writeFileSync(join(h1.config.workspaceDir, "proc.md"), "steps\n");
-
-		const ctx1 = watchCtx(h1, nestedScripts);
-		const ledger1 = ledgerOf(h1);
-		ledger1.addMonitor(
-			parseMonitorSpec(
-				{
-					name: "fs-inbox",
-					trigger: { kind: "fswatch", root: inbox1, debounceMs: 5000 },
-					instruction: "인박스 확인",
-					procedureFiles: ["proc.md"],
-				},
-				ctx1,
-			),
-		);
-		ledger1.addMonitor(
-			parseMonitorSpec(
-				{
-					name: "fs-scripts-overlap",
-					trigger: { kind: "fswatch", root: watchedUnderScripts, debounceMs: 10_000 },
-					instruction: "스크립트 겹침 확인",
-				},
-				ctx1,
-			),
-		);
-
-		const outDir = tempDir("jabbu-port-fs-out-");
-		const exp = exportMonitors(ledger1, outDir, ctx1, { withFiles: true });
-		expect(exp.written).toBe(2);
-		expect(exp.warnings).toEqual([]);
-
-		const exportedInbox = JSON.parse(readFileSync(join(outDir, "fs-inbox.json"), "utf8")) as {
-			trigger: { kind: string; root: string; debounceMs: number };
-		};
-		expect(exportedInbox.trigger).toEqual({ kind: "fswatch", root: "@WORKSPACE@/inbox=v1", debounceMs: 5000 });
-
-		const exportedOverlap = JSON.parse(readFileSync(join(outDir, "fs-scripts-overlap.json"), "utf8")) as {
-			trigger: { kind: string; root: string };
-		};
-		expect(exportedOverlap.trigger.root).toBe("@WORKSPACE@/scripts/drop");
-		expect(exportedOverlap.trigger.root).not.toContain("@SCRIPTS@");
-
-		// --with-files copies procedureFiles, never the watched directory
-		expect(existsSync(join(outDir, "files", "workspace", "proc.md"))).toBe(true);
-		expect(existsSync(join(outDir, "files", "workspace", "inbox=v1"))).toBe(false);
-
-		// Target home must have the watched directories pre-created (WatchGuard enforces existence)
-		const ctx2 = watchCtx(h2);
-		const ledger2 = ledgerOf(h2);
-		writeFileSync(join(h2.config.workspaceDir, "proc.md"), "steps\n");
-		expect(() => applyMonitors(ledger2, outDir, ctx2)).toThrow(PortableApplyError);
-
-		const inbox2 = join(h2.config.workspaceDir, "inbox=v1");
-		const drop2 = join(h2.config.workspaceDir, "scripts", "drop");
-		mkdirSync(inbox2, { recursive: true });
-		mkdirSync(drop2, { recursive: true });
-
-		const applied = applyMonitors(ledger2, outDir, ctx2);
-		expect(applied).toEqual({ added: 2, updated: 0, unchanged: 0, removed: 0, warnings: [] });
-		const appliedRow = ledger2.getMonitor("fs-inbox");
-		expect(appliedRow?.trigger).toEqual({ kind: "fswatch", root: inbox2, debounceMs: 5000 });
-
-		// Re-applying on the same home is unchanged
-		const again = applyMonitors(ledger2, outDir, ctx2);
-		expect(again).toEqual({ added: 0, updated: 0, unchanged: 2, removed: 0, warnings: [] });
-	});
-
-	test("CLI monitors export and apply pass WatchGuard through for fswatch", async () => {
-		const h = home("jabbu-port-fs-cli-");
-		const inbox = join(h.config.workspaceDir, "drop");
-		mkdirSync(inbox, { recursive: true });
-		const ctx = watchCtx(h);
-		ledgerOf(h).addMonitor(
-			parseMonitorSpec(
-				{ name: "cli-fs", trigger: { kind: "fswatch", root: inbox, debounceMs: 10_000 }, instruction: "감시" },
-				ctx,
-			),
-		);
-		const outDir = tempDir("jabbu-port-fs-cli-out-");
-		const env = { HOME: tmpdir() };
-		const exp = await runMain(h.dir, ["monitors", "export", "--dir", outDir], env);
-		expect(exp.code).toBe(0);
-		expect(exp.stdout).toContain("exported=1");
-
-		const app = await runMain(h.dir, ["monitors", "apply", "--dir", outDir], env);
-		expect(app.code).toBe(0);
-		expect(app.stdout).toContain("unchanged=1");
 	});
 });

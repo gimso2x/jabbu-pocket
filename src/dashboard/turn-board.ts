@@ -1,17 +1,18 @@
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { TOP_LEVEL_TS } from "../core/normalize";
+import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { previewMemo } from "../core/preview-line";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
 import { discordSentAt } from "../discord/backfill";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { INBOUND_STARVATION_MS } from "../ops/gates";
 import { redact } from "../redact";
 import type { ContextLoad } from "./context-load";
 import { readLaneTitleMap } from "./peer-work";
 import type { PeerInstall } from "./peers";
+import { readDb } from "./read-db";
 import type { SessionModel } from "./session-model";
 
 const TURN_LIMIT = 200;
@@ -375,10 +376,8 @@ export function buildTurnsSection(
 			peerErrors.push({ install: peer.name, error: "jabbu.db가 없음" });
 			continue;
 		}
-		let peerDb: Database | undefined;
 		try {
-			peerDb = new Database(peerDbPath, { readonly: true, strict: true });
-			const peerTurns = readInstallTurns(peerDb, {
+			const peerTurns = readInstallTurns(readDb(peerDbPath), {
 				...opts,
 				draining: false,
 				frozen: false,
@@ -391,8 +390,6 @@ export function buildTurnsSection(
 			const msg = error instanceof Error ? error.message : String(error);
 			const detail = redact(msg).replace(/\s+/g, " ").trim().slice(0, ERROR_CHARS);
 			peerErrors.push({ install: peer.name, error: `db를 읽지 못함: ${detail}` });
-		} finally {
-			peerDb?.close();
 		}
 	}
 	return { items, threads, ...(peerErrors.length === 0 ? {} : { peerErrors }) };

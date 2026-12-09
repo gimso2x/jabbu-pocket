@@ -7,7 +7,7 @@
 import * as p from "./failure-patterns";
 import { TRANSIENT } from "./stuck";
 
-export { PROVIDER_LIMIT } from "./failure-patterns";
+export { exitReason, PROVIDER_LIMIT } from "./failure-patterns";
 
 export type FailureKind =
 	| "provider_limit"
@@ -16,6 +16,7 @@ export type FailureKind =
 	| "model_rejected"
 	| "tool_history_rejected"
 	| "transient"
+	| "omp_silent_exit"
 	| "unknown";
 
 export interface FailureClassification {
@@ -40,15 +41,13 @@ export function formatResetHint(resetAt: string): string {
 	return `${hhmm ?? resetAt} 이후`;
 }
 
-/** Classifies a turn failure reason into one of the seven failure kinds. */
+/** Classifies a turn failure reason into one of the eight failure kinds. */
 export function classifyFailure(reason: string): FailureClassification {
 	if (p.PROMPT_FINGERPRINT_REJECTED.test(reason)) return { kind: "unknown" };
 	if (p.isBillingExhausted(reason) || p.PROVIDER_LIMIT.test(reason)) {
 		const limitScope = p.classifyLimitScope(reason);
 		const resetAt = extractResetAt(reason);
-		return resetAt === undefined
-			? { kind: "provider_limit", limitScope }
-			: { kind: "provider_limit", limitScope, resetAt };
+		return { kind: "provider_limit", limitScope, ...(resetAt === undefined ? {} : { resetAt }) };
 	}
 	if (p.CONTEXT_OVERFLOW.test(reason)) return { kind: "context_overflow" };
 	if (p.isSoftThrottle403(reason)) {
@@ -59,5 +58,6 @@ export function classifyFailure(reason: string): FailureClassification {
 	if (p.MODEL_REJECTED.test(reason)) return { kind: "model_rejected" };
 	if (p.TOOL_HISTORY_REJECTED.test(reason)) return { kind: "tool_history_rejected" };
 	if (TRANSIENT.test(reason) || p.SERVER_UNAVAILABLE.test(reason)) return { kind: "transient" };
+	if (p.OMP_SILENT_EXIT.test(reason)) return { kind: "omp_silent_exit" };
 	return { kind: "unknown" };
 }

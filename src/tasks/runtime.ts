@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import type { PauseCheck } from "../core/mailbox-types";
+import { taskOriginKey } from "../core/origin-prefixes";
 import type { InboundRecord } from "../core/types";
 import { parseHerdrAgents } from "../dispatch/herdr-output";
 import {
@@ -20,7 +21,6 @@ import {
 	isReportedStatus,
 	START_HERDR_TIMEOUT_MS,
 } from "../dispatch/omp";
-import { taskOriginKey } from "../lanes/status";
 import type { LogFields } from "../log";
 import { lastAnswerOf, readLastAssistant, sessionPathOf } from "../omp/session-tail";
 import { redact } from "../redact";

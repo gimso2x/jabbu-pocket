@@ -107,8 +107,8 @@ describe("inbound uncertain migration", () => {
 			}>
 		).map((row) => row.name);
 
-	test("SCHEMA_VERSION is 18", () => {
-		expect(SCHEMA_VERSION).toBe(18);
+	test("SCHEMA_VERSION is 19", () => {
+		expect(SCHEMA_VERSION).toBe(19);
 	});
 
 	test("a version-10 inbound table (no 'sending') is rebuilt: every column kept, uncertain rows too, sending accepted", () => {
@@ -135,7 +135,7 @@ describe("inbound uncertain migration", () => {
 		const parked = store.getInbound("m4");
 		expect(parked).toMatchObject({ state: "uncertain", uncertainReason: "steer_threw", uncertainAt: 6 });
 		expect(parked).toMatchObject({ entryCursor: "c4", threadRef: "t4", injected: true });
-		expect(store.markSending("m5", "c5")).toMatchObject({ state: "sending", entryCursor: "c5" });
+		expect(store.claimSending("m5", "c5")).toMatchObject({ state: "sending", entryCursor: "c5" });
 		store.close();
 
 		const db = new Database(path, { readonly: true });
@@ -379,13 +379,34 @@ describe("follow-up timer columns (schema 18)", () => {
 		store.close();
 		expect(row?.dueAt).toBeNull();
 		expect(row?.setAt).toBeNull();
-		expect(userVersion(path)).toBe(18);
+		expect(userVersion(path)).toBe(SCHEMA_VERSION);
 		const db = new Database(path, { readonly: true });
 		const columns = (db.query("PRAGMA table_info(followups)").all() as Array<{ name: string }>).map((c) => c.name);
 		const indexes = (db.query("PRAGMA index_list(followups)").all() as Array<{ name: string }>).map((i) => i.name);
 		db.close();
 		expect(columns).toEqual(expect.arrayContaining(["due_at", "note", "fired", "injected", "close_on_peer"]));
 		expect(indexes).toContain("followups_open_due");
+	});
+});
+
+describe("lane board mentions (schema 19)", () => {
+	test("a version-17 ledger gains board_posts.mentions on open, keeps its posts and stamps to 19", () => {
+		open().close();
+		const old = new Database(path);
+		old.run("ALTER TABLE board_posts DROP COLUMN mentions");
+		old.run(
+			"INSERT INTO board_posts (channel, author_origin, author_label, text, created_at) VALUES ('general', 'o', 'l', 'kept', 1)",
+		);
+		old.run("PRAGMA user_version = 18");
+		old.close();
+		open().close();
+		expect(userVersion(path)).toBe(SCHEMA_VERSION);
+		const db = new Database(path, { readonly: true });
+		const columns = (db.query("PRAGMA table_info(board_posts)").all() as Array<{ name: string }>).map((c) => c.name);
+		const row = db.query("SELECT text, mentions FROM board_posts").get() as { text: string; mentions: string | null };
+		db.close();
+		expect(columns).toContain("mentions");
+		expect(row).toEqual({ text: "kept", mentions: null });
 	});
 });
 

@@ -131,6 +131,50 @@ describe("chargeSessionWindow", () => {
 		expect(charged).toEqual([{ cost: 1, calls: 2 }]);
 		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${file}\te3`);
 	});
+
+	test("F1 (r70): a failed state() with no fallback keeps the charged cursor for retry", async () => {
+		const from = clock.now();
+		const file = join(dir, "session.jsonl");
+		writeJsonl(file, [
+			{ type: "session", version: 3, id: "s1", timestamp: ts(from) },
+			{ id: "e1", type: "model_change", timestamp: ts(from) },
+			{ id: "m1", type: "model_usage", timestamp: ts(from + 1_000), usage: { cost: { total: 0.5 } } },
+			{ id: "m2", type: "model_usage", timestamp: ts(from + 2_000), usage: { cost: { total: 0.7 } } },
+		]);
+		// The barrier already charged through e1; the compaction spend after it is uncharged.
+		store.setCursor(`charged:${ORIGIN}`, `${file}\te1`);
+		clock.advance(60_000);
+		// Barrier-shaped call: no fallbackCost, no sessionFile, and driver.state() throws.
+		const failing = stubDriver(() => Promise.reject(new Error("child gone")));
+		await chargeSessionWindow(deps, {
+			driver: failing,
+			opRef: "op-r70-f1",
+			fallbackAfterEntryId: "e1",
+			from,
+		});
+		// Nothing was read and nothing was charged, so the cursor must survive for the retry.
+		expect(charged).toEqual([]);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${file}\te1`);
+		// The retry reads the window from the kept cursor and charges the compaction spend.
+		const driver = stubDriver(() =>
+			Promise.resolve({
+				sessionId: "s1",
+				sessionFile: file,
+				idle: true,
+				settled: true,
+				queuedMessageCount: 0,
+				messageCount: 4,
+			}),
+		);
+		await chargeSessionWindow(deps, {
+			driver,
+			opRef: "op-r70-f1-retry",
+			fallbackAfterEntryId: "e1",
+			from,
+		});
+		expect(charged).toEqual([{ cost: 1.2, calls: 2 }]);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${file}\tm2`);
+	});
 });
 
 describe("readSessionEntriesSince", () => {

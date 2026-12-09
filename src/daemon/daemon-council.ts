@@ -2,9 +2,9 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CouncilService } from "../dispatch/council-run";
-import type { ProcessRunner } from "../dispatch/omp";
 import { runOmpPrintJson } from "../dispatch/omp-json";
 import { REVIEW_OVERLAY_YAML, REVIEW_TOOLS } from "../lanes/review";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { frozenMessage } from "../ops/freeze";
 import { headlessFloorsPrompt } from "../safety/prompt";
 import { ledgerDay } from "../turn/cost-cap";
@@ -12,6 +12,16 @@ import { usd } from "../turn/turn-cap";
 import { type DaemonContext, startedStore } from "./daemon-context";
 
 const COUNCIL_OUTPUT_MAX = 24_000;
+
+/** Priced spend of every running turn (the ledger only sees settled turns); 0 without a router. */
+function liveTurnSpend(ctx: DaemonContext): number {
+	const router = ctx.router;
+	if (router === undefined) return 0;
+	let total = 0;
+	// `busyOrigins` only lists origins that already have a mailbox, so `mailbox()` creates none here.
+	for (const originKey of router.busyOrigins()) total += router.mailbox(originKey).state.liveCostUsd ?? 0;
+	return total;
+}
 
 /** `!council`의 서비스: 설정은 호출 때마다 `ctx`에서 읽으므로 reload가 바로 반영된다. */
 export function createCouncilService(ctx: DaemonContext, run?: ProcessRunner): CouncilService {
@@ -71,8 +81,15 @@ export function createCouncilService(ctx: DaemonContext, run?: ProcessRunner): C
 		costRefusal: () => {
 			const cap = ctx.options.config.costCap?.dailyUsd;
 			if (cap === undefined) return undefined;
-			const spent = startedStore(ctx).dailyCost(ledgerDay(ctx.clock.now(), ctx.options.config.timezone));
-			return spent >= cap ? `오늘 비용이 하루 상한에 닿았습니다(${usd(spent)} / ${usd(cap)}).` : undefined;
+			// The ledger only holds settled turns: add the running turns' live spend, or a council could
+			// start after the day's cap was already effectively reached.
+			const day = ledgerDay(ctx.clock.now(), ctx.options.config.timezone);
+			const booked = startedStore(ctx).dailyCost(day);
+			const live = liveTurnSpend(ctx);
+			const spent = booked + live;
+			return spent >= cap
+				? `오늘 비용이 하루 상한에 닿았습니다(${usd(spent)} / ${usd(cap)}${live > 0 ? `, 진행 중인 턴 ${usd(live)} 포함` : ""}).`
+				: undefined;
 		},
 		saveReport: (stamp, report) => {
 			try {

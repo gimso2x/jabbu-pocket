@@ -82,7 +82,7 @@ export class GateSweep {
 					const peek = this.#flap.peekClose(gate.name, now);
 					const entered = counts && peek.entered;
 					const flapping = entered || this.#flap.isFlapping(gate.name, now);
-					if (entered) {
+					if (entered && !WINDOW_GATES.has(gate.name)) {
 						// One flapping notice instead of the per-cycle recovery DM; the incident stays standing.
 						if (!(await owner.adapter.postNotice(owner.channel, formatGateFlappingNotice(gate, peek.cycles)))) {
 							this.#ctx.log.warn("gate_flapping_notice_failed", { gate: gate.name });

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { ActionButton, ChannelPort, MessageRef, OutboundMessage, PostTarget } from "../src/channel/port";
 import { onboardingCommand } from "../src/cli/onboarding";
 import type { JabbuConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { withOnboarding } from "../src/daemon/daemon-onboarding";
 import { DiscordBinding } from "../src/discord/binding";
@@ -40,7 +40,7 @@ import { openStore, type Store } from "../src/store/db";
 import { ManualTimers } from "./helpers/approval-timers";
 import { CHANNEL, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;
 const quietLog = (sink: (line: string) => void = () => {}) => createLogger({ sink, clock: { now: () => 0 }, redact });
@@ -484,8 +484,7 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 
 	async function boot(config: JabbuConfig): Promise<Daemon> {
 		const clock = { now: () => Date.now() };
-		const started = new Daemon({
-			...daemonTestOptions(),
+		const started = testDaemon({
 			config,
 			channels: [
 				new DiscordBinding(new DiscordChannel(new WaitingDiscordTransport(), { ownerUserId: OWNER }), {
@@ -494,7 +493,6 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 			],
 			clock,
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
 			bootId: "boot-onboarding",
 			stopDrainMs: 0,
 			gateSweepMs: 0,

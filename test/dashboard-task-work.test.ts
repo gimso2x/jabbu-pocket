@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { taskOriginKey } from "../src/core/origin-prefixes";
 import { renderItemDetail, renderTaskDetail } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import { buildSnapshot, type FlowChainInfo, type SnapshotDeps, type TaskInfo } from "../src/dashboard/snapshot";
 import { renderTaskWork } from "../src/dashboard/task-work-client";
-import { taskOriginKey } from "../src/lanes/status";
 import { openStore } from "../src/store/db";
-import { emptySnapshot } from "./helpers/dashboard-snapshot";
+import { emptySnapshot, stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 const NOW = Date.parse("2026-11-26T00:00:00Z");
 const TASK_ID = "T-20261126-01";
@@ -153,22 +153,10 @@ describe("AC-1: snapshot", () => {
 			store.recordInbound({ originKey: origin, platformMessageId: id, textRef: "요청", threadRef: "ch:1" });
 		}
 		store.close();
-		const deps: SnapshotDeps = {
+		const deps: SnapshotDeps = stubSnapshotDeps({
 			homeDir: home,
-			repoDir: "/srv/jabbu",
-			timezone: "Asia/Seoul",
-			config: undefined,
 			now: () => NOW,
-			callDaemon: async () => {
-				throw new Error("no daemon");
-			},
-			run: async () => ({ code: 1, stdout: "", timedOut: false }),
-			ompVersion: async () => "omp-stub 0.0.0",
-			hostOps: () => {
-				throw new Error("no hosts");
-			},
-			collectGates: () => [],
-		};
+		});
 		const snapshot = await buildSnapshot(deps);
 		if (!snapshot.tasks.ok || !snapshot.turns.ok) throw new Error("sections missing");
 		const runtimeOf = (id: string) => snapshot.tasks.ok && snapshot.tasks.items.find((t) => t.taskId === id)?.runtime;

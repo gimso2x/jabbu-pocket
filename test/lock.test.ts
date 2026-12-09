@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { acquireLock, currentBootId, holderAlive, LockHeldError, pidAlive } from "../src/daemon/lock";
-import { processStartedAt } from "../src/daemon/proc-start";
+import { acquireLock, currentBootId, holderAlive, LockHeldError, pidAlive } from "../src/lock";
+import { processStartedAt } from "../src/proc-start";
 
 // The stale-lock reclaim is serialized by an exclusive `<lock>.reclaim` barrier.
 
@@ -67,7 +67,7 @@ describe("staged lock files", () => {
 			writeFileSync(
 				childFile,
 				[
-					`import { acquireLock } from ${JSON.stringify(resolve(import.meta.dir, "../src/daemon/lock.ts"))};`,
+					`import { acquireLock } from ${JSON.stringify(resolve(import.meta.dir, "../src/lock.ts"))};`,
 					`import { readdirSync } from "node:fs";`,
 					"let error = '';",
 					`try { acquireLock(${JSON.stringify(path)}); } catch (e) { error = String(e); }`,
@@ -92,7 +92,7 @@ describe("staged lock files", () => {
 		"three lost races throw LockHeldError, not a bare lock_unavailable",
 		async () => {
 			const path = join(dir, "jabbu.lock");
-			const module = resolve(import.meta.dir, "../src/daemon/lock.ts");
+			const module = resolve(import.meta.dir, "../src/lock.ts");
 			// A spoiler that re-plants a stale lock (earlier boot) as fast as it is reclaimed, so every link hits EEXIST.
 			const spoilerCode = `
 			import { existsSync, writeFileSync } from "node:fs";
@@ -227,7 +227,7 @@ describe("stale lock reclaim", () => {
 	test("starters racing over one stale lock: exactly one holds it", async () => {
 		const path = join(dir, "jabbu.lock");
 		staleLock(path);
-		const module = resolve(import.meta.dir, "../src/daemon/lock.ts");
+		const module = resolve(import.meta.dir, "../src/lock.ts");
 		// Each starter reports once, then holds (or not) until its stdin closes, so no winner releases before all reported.
 		const code = `
 			import { acquireLock } from ${JSON.stringify(module)};

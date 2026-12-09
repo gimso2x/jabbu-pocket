@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
+import * as fc from "fast-check";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
 import type { GatewayLifecycleEvent } from "../src/discord/app-check";
 import { preflightApplication } from "../src/discord/app-check";
 import { DiscordGateway, type DiscordGatewayOptions, type GatewayTimers } from "../src/discord/gateway";
@@ -7,16 +9,15 @@ import { resumeGatewayError, skippedFrameSeq } from "../src/discord/gateway-guar
 import { DISCORD_INTENTS } from "../src/discord/gateway-op";
 import { DiscordSocketTransport } from "../src/discord/socket-transport";
 import {
-	DiscordCallError,
 	type DiscordChannelInfo,
 	DiscordGatewayFatalError,
 	type DiscordHandlers,
 	type DiscordInteraction,
 	type DiscordMessageEvent,
 	type DiscordMessageUpdate,
-	DiscordRateLimitedError,
 	type DiscordRole,
 } from "../src/discord/transport";
+import { assertAsyncProp } from "./helpers/prop";
 
 const WAIT_MS = 5_000;
 // Not a real token: assembled at runtime so no token-shaped literal sits in the repo.
@@ -294,11 +295,23 @@ function make(
  * on the same socket, so the handler seeing it means the gateway has processed the ACK), then 60 s pass by the clock
  * alone (no timer fires, so no further beat finds the ACK missing).
  */
-async function proveStable(h: Harness, timers: FakeTimers, rec: Recorded, conn: number): Promise<void> {
+async function proveStable(
+	h: Harness,
+	timers: FakeTimers,
+	rec: Recorded,
+	conn: number,
+	gw: DiscordGateway,
+): Promise<void> {
 	timers.advance(250);
 	await h.until(() => heartbeats(h.conns[conn]).length >= 1);
 	const seen = rec.roles.length;
-	h.send(conn, { op: 0, t: "GUILD_ROLE_UPDATE", s: 90, d: { guild_id: "40", role: { id: "41" } } });
+	// The sequence must stay consecutive: a jump over the last good sequence is a gap, not a proof of life.
+	h.send(conn, {
+		op: 0,
+		t: "GUILD_ROLE_UPDATE",
+		s: (gw.session().seq ?? 0) + 1,
+		d: { guild_id: "40", role: { id: "41" } },
+	});
 	await h.until(() => rec.roles.length === seen + 1);
 	timers.now += 60_000;
 }
@@ -503,13 +516,13 @@ describe("DiscordGateway", () => {
 		await h.until(() => heartbeats(h.conns[0]).length === 1);
 		expect(heartbeats(h.conns[0])[0]?.d).toBe(1);
 		expect(timers.delays()).toEqual([INTERVAL]);
-		h.send(0, { op: 0, t: "TYPING_START", s: 7, d: {} });
-		// Wait until the client has seen s=7: answer it with a server heartbeat request (op 1), which is answered at once.
+		h.send(0, { op: 0, t: "TYPING_START", s: 2, d: {} });
+		// Wait until the client has seen s=2: answer it with a server heartbeat request (op 1), which is answered at once.
 		h.send(0, { op: 1, d: null });
 		await h.until(() => heartbeats(h.conns[0]).length === 2);
 		timers.advance(INTERVAL);
 		await h.until(() => heartbeats(h.conns[0]).length === 3);
-		expect(heartbeats(h.conns[0])[2]?.d).toBe(7);
+		expect(heartbeats(h.conns[0])[2]?.d).toBe(2);
 		expect(h.conns).toHaveLength(1);
 	});
 
@@ -523,7 +536,7 @@ describe("DiscordGateway", () => {
 		h.send(0, {
 			op: 0,
 			t: "MESSAGE_CREATE",
-			s: 5,
+			s: 2,
 			d: { id: "10", channel_id: "20", author: { id: "30" }, content: "hi", type: 0 },
 		});
 		await h.until(() => rec.messages.length === 1);
@@ -532,7 +545,7 @@ describe("DiscordGateway", () => {
 		timers.advance(INTERVAL);
 		await h.until(() => h.conns[0]?.closed === true && opsOf(h.conns[1]).includes(6));
 		expect(h.conns[1]?.path).toBe("/resume");
-		expect(h.conns[1]?.received.find((f) => f.op === 6)?.d).toEqual({ token: TOKEN, session_id: "sess-1", seq: 5 });
+		expect(h.conns[1]?.received.find((f) => f.op === 6)?.d).toEqual({ token: TOKEN, session_id: "sess-1", seq: 2 });
 		expect(h.conns[1]?.received.find((f) => f.op === 6)?.d).not.toHaveProperty("presence");
 		expect(opsOf(h.conns[1])).not.toContain(2);
 		await h.until(() => rec.ready.length === 2);
@@ -558,7 +571,39 @@ describe("DiscordGateway", () => {
 		expect(rec.ready[1]).toEqual({ resumed: true });
 	});
 
-	test("r62 F1: skippedFrameSeq reads s from the frame head only", () => {
+	test("r65 F1: an oversized dispatch in real wire order (d before s) is dropped but its s is kept", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		// Real Discord wire order is op, d, s, t: the sequence sits after a payload that alone exceeds 1 MiB.
+		const pad = "x".repeat(2 * 1024 * 1024);
+		h.conns[0]?.ws.send(`{"op":0,"d":{"id":"1","pad":"${pad}"},"s":7,"t":"GUILD_CREATE"}`);
+		await h.until(() => h.conns.length === 2 && opsOf(h.conns[1]).includes(6));
+		expect(h.conns[1]?.path).toBe("/resume");
+		expect(h.conns[1]?.received.find((f) => f.op === 6)?.d).toEqual({ token: TOKEN, session_id: "sess-1", seq: 7 });
+		expect(rec.snapshots).toEqual([]);
+		expect(rec.errors.some((e) => e.includes("1 MiB"))).toBe(true);
+		await h.until(() => rec.ready.length === 2);
+		expect(rec.ready[1]).toEqual({ resumed: true });
+	});
+
+	test("r65 F1: skippedFrameSeq reads s after a large d payload (real Discord wire order)", () => {
+		const real = (n: number): string =>
+			`{"op":0,"d":{"id":"1","pad":"${"x".repeat(2000)}"},"s":${n},"t":"GUILD_CREATE"}`;
+		expect(skippedFrameSeq(real(7), 1)).toBe(7);
+		// An older sequence never moves the sequence backwards.
+		expect(skippedFrameSeq(real(2), 5)).toBe(5);
+		// An `s` inside the payload still never counts, even when it is the only `s` after a huge `d`.
+		expect(skippedFrameSeq(`{"op":0,"d":{"s":99,"pad":"${"x".repeat(2000)}"},"t":"X"}`, 1)).toBe(1);
+		// A string value that looks like an `s` key does not stop the scan for the real one.
+		expect(skippedFrameSeq(`{"op":0,"t":"s","d":{"id":"1"},"s":8}`, 1)).toBe(8);
+		// An escaped quote inside the payload does not throw the scan off.
+		expect(skippedFrameSeq(`{"op":0,"d":{"id":"a\\"b","pad":"${"x".repeat(2000)}"},"s":9,"t":"X"}`, 1)).toBe(9);
+	});
+
+	test("r62 F1: skippedFrameSeq reads a top-level s and ignores one inside the payload", () => {
 		const head = (n: number): string =>
 			`{"op":0,"s":${n},"t":"GUILD_CREATE","d":{"id":"1","pad":"${"x".repeat(2000)}"}}`;
 		expect(skippedFrameSeq(head(7), 1)).toBe(7);
@@ -569,6 +614,63 @@ describe("DiscordGateway", () => {
 		expect(skippedFrameSeq(head(2), 5)).toBe(5);
 		expect(skippedFrameSeq(new TextEncoder().encode(head(9)).buffer as ArrayBuffer, 1)).toBe(9);
 		expect(skippedFrameSeq(undefined, 4)).toBe(4);
+	});
+
+	test("r70 F1: a dispatch sequence gap closes the socket and resumes from the last good sequence", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		// A consecutive dispatch is delivered with no reconnect.
+		h.send(0, {
+			op: 0,
+			t: "MESSAGE_CREATE",
+			s: 2,
+			d: { id: "1", channel_id: "2", author: { id: "3" }, content: "hi", type: 0 },
+		});
+		await h.until(() => rec.messages.length === 1);
+		expect(h.conns).toHaveLength(1);
+		// s jumps 2 → 4: the gap frame is not dispatched (Discord replays it after the resume), and the
+		// resume carries the last good sequence so the missed s=3 is replayed too.
+		h.send(0, {
+			op: 0,
+			t: "MESSAGE_CREATE",
+			s: 4,
+			d: { id: "2", channel_id: "2", author: { id: "3" }, content: "lost", type: 0 },
+		});
+		await h.until(() => h.conns.length === 2 && opsOf(h.conns[1]).includes(6));
+		expect(h.conns[1]?.path).toBe("/resume");
+		expect(h.conns[1]?.received.find((f) => f.op === 6)?.d).toEqual({ token: TOKEN, session_id: "sess-1", seq: 2 });
+		expect(rec.messages).toHaveLength(1);
+		expect(rec.reconnects).toEqual(["sequence gap"]);
+		await h.until(() => rec.ready.length === 2);
+		expect(rec.ready[1]).toEqual({ resumed: true });
+		expect(gw.session().seq).toBe(3);
+	});
+
+	test("r70 F1: an unparseable frame followed by a jump still resumes from the last good sequence", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		// The unparseable frame loses its dispatch with only a log line; the next frame's jump exposes the gap.
+		h.conns[0]?.ws.send("{not json");
+		h.send(0, {
+			op: 0,
+			t: "MESSAGE_CREATE",
+			s: 3,
+			d: { id: "1", channel_id: "2", author: { id: "3" }, content: "hi", type: 0 },
+		});
+		await h.until(() => h.conns.length === 2 && opsOf(h.conns[1]).includes(6));
+		expect(h.conns[1]?.received.find((f) => f.op === 6)?.d).toEqual({ token: TOKEN, session_id: "sess-1", seq: 1 });
+		expect(rec.messages).toHaveLength(0);
+		expect(rec.reconnects).toEqual(["sequence gap"]);
+		expect(rec.errors).toContain("unparseable discord gateway frame");
+		await h.until(() => rec.ready.length === 2);
+		expect(rec.ready[1]).toEqual({ resumed: true });
+		expect(gw.session().seq).toBe(2);
 	});
 
 	test("Reconnect (op 7) resumes at once", async () => {
@@ -614,7 +716,7 @@ describe("DiscordGateway", () => {
 		await h.until(() => rec.ready.length === 2);
 		expect(rec.ready[1]).toEqual({ resumed: true });
 		// The resumed connection proves stable, then drops on a close: the reconnect waits the (reset) backoff.
-		await proveStable(h, timers, rec, 1);
+		await proveStable(h, timers, rec, 1, gw);
 		h.conns[1]?.ws.close(4000, "Unknown error");
 		await h.until(() => rec.reconnects.length === 2);
 		expect(timers.delays().filter((ms) => ms !== 250 && ms !== INTERVAL)).toEqual([100]);
@@ -712,7 +814,7 @@ describe("DiscordGateway", () => {
 		await h.until(() => rec.ready.length === 2);
 		expect(gw.connectionState().state).toBe("up");
 
-		await proveStable(h, timers, rec, 1);
+		await proveStable(h, timers, rec, 1, gw);
 		h.conns[1]?.ws.close(4009, "Session timed out");
 		await h.until(() => rec.reconnects.length === 2);
 		const backoff = timers.delays().filter((ms) => ms !== 250 && ms !== INTERVAL);
@@ -721,6 +823,21 @@ describe("DiscordGateway", () => {
 		await h.until(() => opsOf(h.conns[2]).includes(2));
 		expect(h.conns[2]?.path).toBe("/gateway");
 		expect(opsOf(h.conns[2])).not.toContain(6);
+	});
+
+	test("close 4003 after Ready identifies anew instead of resuming (r69 F1)", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		await proveStable(h, timers, rec, 0, gw);
+		h.conns[0]?.ws.close(4003, "Not authenticated");
+		await h.until(() => rec.reconnects.length === 1);
+		timers.advance(100);
+		await h.until(() => opsOf(h.conns[1]).includes(2));
+		expect(h.conns[1]?.path).toBe("/gateway");
+		expect(opsOf(h.conns[1])).not.toContain(6);
 	});
 
 	test("a gateway url that is no URL is reported and looked up again after the backoff; start still resolves", async () => {
@@ -742,6 +859,51 @@ describe("DiscordGateway", () => {
 		expect(await started).toEqual({ botUserId: BOT, applicationId: APP });
 		expect(lookups).toBe(2);
 		expect(h.conns[0]?.path).toBe("/gateway");
+	});
+
+	test("a definitive gateway-url lookup failure after start is fatal on the third (r69 F6)", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		let lookups = 0;
+		const { gw, rec } = make(h, timers, {
+			url: async () => {
+				lookups += 1;
+				if (lookups === 1) return `ws://localhost:${h.port}/gateway`;
+				throw new DiscordCallError("definitive", "gateway lookup refused", 401);
+			},
+		});
+		await gw.start();
+		expect(lookups).toBe(1);
+		// Three connections that never reach Ready drop the cached URL and the session, so the next connect looks up again.
+		h.hello = false;
+		h.conns[0]?.ws.close(4000, "Unknown error");
+		await h.until(() => rec.reconnects.length === 1);
+		for (let i = 0; i < 3; i++) {
+			timers.advance(100 * 2 ** i);
+			await h.until(() => h.conns.length === 2 + i);
+			timers.advance(30_000);
+			await h.until(() => rec.reconnects.length === 2 + i);
+		}
+		// The first two refusals still retry; the third stops the gateway for good. Each refusal is reported
+		// before the retry is scheduled, so waiting for the report also flushes the scheduling microtask.
+		timers.advance(800);
+		await h.until(() => rec.errors.length === 1);
+		expect(lookups).toBe(2);
+		expect(rec.fatal).toHaveLength(0);
+		timers.advance(1_000);
+		await h.until(() => rec.errors.length === 2);
+		expect(lookups).toBe(3);
+		expect(rec.fatal).toHaveLength(0);
+		timers.advance(1_000);
+		await h.until(() => rec.fatal.length === 1);
+		expect(lookups).toBe(4);
+		expect(rec.fatal[0]?.code).toBe(4004);
+		expect(gw.connectionState().state).toBe("down");
+		expect(timers.delays()).toEqual([]);
+		timers.advance(60_000);
+		expect(h.conns).toHaveLength(4);
+		expect(lookups).toBe(4);
 	});
 
 	test("a resume url outside the allowlist drops the session: reported, then a new Identify on the gateway url", async () => {
@@ -830,7 +992,7 @@ describe("DiscordGateway", () => {
 		timers.advance(200);
 		await h.until(() => rec.ready.length === 3);
 		// Acknowledged and up for 60 s: the next loss starts from the base wait again.
-		await proveStable(h, timers, rec, 2);
+		await proveStable(h, timers, rec, 2, gw);
 		h.conns[2]?.ws.close(4000, "Unknown error");
 		await h.until(() => rec.reconnects.length === 3);
 		expect(timers.delays().filter((ms) => ms !== 250 && ms !== INTERVAL)).toEqual([100]);
@@ -1620,6 +1782,109 @@ describe("DiscordSocketTransport", () => {
 		expect(waits).toEqual([60_000]);
 	});
 
+	test("r70 F3: a stop during preflight leaves no live gateway, and a later start works", async () => {
+		const h = startHarness();
+		harness = h;
+		let releasePreflight!: () => void;
+		let notePreflightHit!: () => void;
+		const preflightGate = new Promise<void>((resolve) => {
+			releasePreflight = resolve;
+		});
+		// The REST hit itself resolves this: `h.until` only wakes on gateway events, never on a REST hit.
+		const preflightHit = new Promise<void>((resolve) => {
+			notePreflightHit = resolve;
+		});
+		const api = Bun.serve({
+			port: 0,
+			async fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me")) {
+					notePreflightHit();
+					await preflightGate;
+					return Response.json({ id: "app-id", flags: (1 << 18) | (1 << 19) });
+				}
+				return Response.json({ id: BOT });
+			},
+		});
+		try {
+			transport = new DiscordSocketTransport({ botToken: TOKEN }, { baseUrl: `http://localhost:${api.port}/api/v10` });
+			const starting = transport.start({ message: async () => {}, interaction: async () => {} });
+			await preflightHit;
+			await transport.stop();
+			releasePreflight();
+			let refused: unknown;
+			try {
+				await starting;
+			} catch (err) {
+				refused = err;
+			}
+			expect(refused).toBeInstanceOf(Error);
+			expect((refused as Error).message).toBe("discord transport stopped before start");
+			expect(h.conns).toHaveLength(0);
+			expect(transport.connectionState().state).toBe("down");
+			// The stopped start left no stale gateway behind: a fresh start connects.
+			const started = await transport.start({ message: async () => {}, interaction: async () => {} });
+			expect(started).toEqual({ botUserId: BOT, applicationId: APP });
+			expect(h.conns).toHaveLength(1);
+			expect(transport.connectionState().state).toBe("up");
+		} finally {
+			void api.stop(true);
+		}
+	});
+
+	test("r70 F3 (property): a stop during any preflight retry wait leaves no live gateway", async () => {
+		await assertAsyncProp(
+			fc.asyncProperty(fc.integer({ min: 1, max: 2 }), async (stopAtAttempt) => {
+				const h = startHarness();
+				let appHits = 0;
+				const waits: number[] = [];
+				const api = Bun.serve({
+					port: 0,
+					fetch(req) {
+						const url = new URL(req.url);
+						if (url.pathname.endsWith("/gateway/bot"))
+							return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+						if (url.pathname.endsWith("/oauth2/applications/@me")) {
+							appHits += 1;
+							if (appHits <= 2) return Response.json({ message: "Internal Server Error" }, { status: 500 });
+							return Response.json({ id: "app-id", flags: (1 << 18) | (1 << 19) });
+						}
+						return Response.json({ id: BOT });
+					},
+				});
+				let stoppedTransport: DiscordSocketTransport | undefined;
+				try {
+					stoppedTransport = new DiscordSocketTransport(
+						{ botToken: TOKEN },
+						{
+							baseUrl: `http://localhost:${api.port}/api/v10`,
+							sleepMs: async (ms) => {
+								waits.push(ms);
+								if (waits.length === stopAtAttempt) await stoppedTransport?.stop();
+							},
+						},
+					);
+					let refused: unknown;
+					try {
+						await stoppedTransport.start({ message: async () => {}, interaction: async () => {} });
+					} catch (err) {
+						refused = err;
+					}
+					expect(refused).toBeInstanceOf(Error);
+					expect((refused as Error).message).toBe("discord transport stopped before start");
+					expect(h.conns).toHaveLength(0);
+					expect(stoppedTransport.connectionState().state).toBe("down");
+				} finally {
+					await stoppedTransport?.stop();
+					h.stop();
+					void api.stop(true);
+				}
+			}),
+			10,
+		);
+	});
+
 	test("applies the configured display name once at start; a refused patch is logged, not fatal", async () => {
 		const h = startHarness();
 		harness = h;
@@ -1732,6 +1997,12 @@ describe("resumeGatewayError", () => {
 		["wss://gateway.discord.gg", undefined],
 		["wss://gateway.discord.gg", "::not a base::"],
 		["javascript:alert(1)", "wss://gateway.discord.gg"],
+		// r66 F8: a query or fragment can carry credentials outside userinfo, so it refuses on either side —
+		// the stored URLs never carry either (`withQuery` adds `?v=10&encoding=json` at connect time only).
+		["wss://gateway.discord.gg/?token=x", "wss://gateway.discord.gg"],
+		["wss://gateway.discord.gg/#frag", "wss://gateway.discord.gg"],
+		["ws://localhost:9/?x=1", "ws://localhost:9/gateway"],
+		["wss://gateway.discord.gg", "wss://gateway.discord.gg/?v=10"],
 	];
 	const allowed: Array<[string, string]> = [
 		["wss://discord.gg", "wss://gateway.discord.gg"],

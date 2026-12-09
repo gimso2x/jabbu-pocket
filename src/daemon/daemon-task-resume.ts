@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { COLD_RESUME_ROTATE_DEFAULT_TOKENS } from "../config";
 import { sessionToResume, type TurnSettledInfo } from "../core/mailbox-types";
 import { sessionDirFor } from "../core/origin";
+import { isLaneOrigin, isTaskOrigin, TASK_ORIGIN_PREFIX, taskOriginKey } from "../core/origin-prefixes";
 import type { HerdrRunnerOptions } from "../dispatch/omp";
-import { isLaneOrigin, isTaskOrigin, TASK_ORIGIN_PREFIX, taskOriginKey } from "../lanes/status";
 import { evaluateUnreportedLaneTurn } from "../lanes/turn-utterance";
 import { AGY_LAST_ANSWER_FILE } from "../omp/agy-print-answer";
 import { AgyPrintDriver } from "../omp/agy-print-driver";
@@ -17,7 +17,7 @@ import type { TaskDispatchDeps } from "../tasks/dispatch";
 import type { TaskLedger, TaskRow } from "../tasks/ledger";
 import { agyWorkspacesOf } from "../tasks/records-docs";
 import { runtimeFor, type TaskMailboxPort, type TaskRuntime } from "../tasks/runtime";
-import { sshOmpOptionsFromHost } from "../tasks/ssh-omp-runtime";
+import { sshOmpOptionsFromHost, withWorkerFloors } from "../tasks/ssh-omp-runtime";
 import { agyModelOf, agySecretsDirs, agySettings, withWorkerModel } from "../tasks/worker-tier";
 import { type DaemonContext, startedStore } from "./daemon-context";
 
@@ -58,6 +58,20 @@ export function taskMailboxPort(ctx: DaemonContext): TaskMailboxPort {
 export interface TaskRpcEnv {
 	env: Record<string, string>;
 	baseEnv?: Record<string, string | undefined>;
+}
+
+/**
+ * The headless resume's extra omp args: the worker floors joined into the owner's `--append-system-prompt`
+ * value as ONE flag (like #1448 for ssh starts) — omp's duplicate-flag semantics are unverified, and one
+ * combined flag is correct under either (concatenate or last-wins), so neither the floors nor the owner's
+ * prompt can be silently dropped for the resumed turn.
+ */
+export function headlessResumeArgs(
+	workerOmpArgs: readonly string[] | undefined,
+	workerModel: string | null,
+	floors: string,
+): string[] {
+	return withWorkerFloors(withWorkerModel(workerOmpArgs, workerModel), floors);
 }
 
 /**
@@ -102,11 +116,11 @@ export function taskDriver(
 		sessionDir,
 		...rpcEnv,
 		...(config.ompConfigOverlay === undefined ? {} : { overlayConfig: config.ompConfigOverlay }),
-		extraArgs: [
-			"--append-system-prompt",
+		extraArgs: headlessResumeArgs(
+			config.workerOmpArgs,
+			row.workerModel,
 			buildWorkerFloorsPrompt(secretsDir, row, config.promptLanguage),
-			...(withWorkerModel(config.workerOmpArgs, row.workerModel) ?? []),
-		],
+		),
 		hostTools: [],
 		log: ctx.log,
 	});
@@ -138,8 +152,9 @@ export function noteAgyTaskLimit(ctx: DaemonContext, info: TurnSettledInfo): voi
 	});
 }
 
-/** Handles turn settlement side effects: agy 429 task blocking and unreported work-lane utterance recovery. */
+/** Handles turn settlement side effects: the turn's pending approval input is dropped, agy 429 task blocking, and unreported work-lane utterance recovery. */
 export function handleTurnSettled(ctx: DaemonContext, info: TurnSettledInfo): void {
+	ctx.broker?.dropInput(info.originKey, "turn_ended");
 	noteAgyTaskLimit(ctx, info);
 	if (!isLaneOrigin(info.originKey)) return;
 	const lane = ctx.store?.getLaneByOrigin(info.originKey);

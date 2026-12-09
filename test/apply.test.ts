@@ -19,10 +19,9 @@ import { waitForDrain } from "../src/cli/drain";
 import { doctorCommand } from "../src/cli/index";
 import { APPLY_USAGE } from "../src/cli/usage";
 import { checkCodeRollbackJournal } from "../src/daemon/doctor";
-import type { SweepHeartbeat } from "../src/daemon/heartbeat";
-import { IpcNoResponse, startIpcServer } from "../src/daemon/ipc";
-import { currentBootId } from "../src/daemon/lock";
-import { RESTART_CUT_FILE } from "../src/daemon/recovery";
+import { startIpcServer } from "../src/daemon/ipc";
+import { IpcNoResponse } from "../src/ipc-errors";
+import { currentBootId } from "../src/lock";
 import {
 	type ApplyDeps,
 	type ApplyOptions,
@@ -45,6 +44,8 @@ import { createApplyLock, parseApplyLock, reclaimStaleApplyLock, releaseApplyLoc
 import type { BackupResult } from "../src/ops/backup";
 import { DEPS_MARKER, depsHash, ensureDeps, INSTALL_LOCK_FILE, INSTALL_LOCK_WAIT_MS } from "../src/ops/deps";
 import type { Gate } from "../src/ops/gates";
+import type { SweepHeartbeat } from "../src/ops/heartbeat";
+import { RESTART_CUT_FILE } from "../src/ops/recovery-restart-cut";
 import type { RunResult } from "../src/ops/run-types";
 import { SCHEMA_VERSION } from "../src/store/schema-version";
 import { within } from "./helpers/within";

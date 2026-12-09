@@ -2,11 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { copyFile, lstat, mkdir, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { LaneFileEvidence, LaneProgressEvidence } from "../lane-meta-deps";
 import { findToolCallResult } from "../omp/session-tail";
 import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
-import type { ProgressEvidenceReader, RemoteToolCallReader } from "./progress-evidence-remote";
-import { verifyRemoteFileEvidence, verifyRemoteToolCall } from "./progress-evidence-remote";
-import type { LaneFileEvidence, LaneProgressEvidence, ProgressEvidenceResult } from "./progress-evidence-types";
+import type { ProgressEvidenceResult } from "./progress-evidence-types";
 
 const sha256Of = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -28,8 +27,6 @@ export async function verifyProgressEvidence(
 	worktree: string,
 	evidence: unknown,
 	sessionFile?: string,
-	reader?: ProgressEvidenceReader,
-	toolCallReader?: RemoteToolCallReader,
 ): Promise<ProgressEvidenceResult> {
 	const given = typeof evidence === "object" && evidence !== null ? (evidence as Record<string, unknown>) : {};
 	const unknownKey = Object.keys(given).find((key) => key !== "file" && key !== "toolCallId");
@@ -39,15 +36,11 @@ export async function verifyProgressEvidence(
 		if (given.file !== undefined) return { ok: false, reason: "evidence takes either file or toolCallId, not both" };
 		if (typeof toolCallId !== "string" || toolCallId.trim() === "")
 			return { ok: false, reason: "evidence.toolCallId must be a non-empty string" };
-		// A remote lane's session lives on its host: the host-side lookup reads it (the local fs below cannot see it at all).
-		if (toolCallReader !== undefined) return verifyRemoteToolCall(toolCallId, sessionFile, toolCallReader);
 		return verifyToolCall(toolCallId, sessionFile);
 	}
 	const file = given.file;
 	if (typeof file !== "string" || file.trim() === "")
 		return { ok: false, reason: "evidence.file (a file in the lane worktree) or evidence.toolCallId is required" };
-	// A remote lane's worktree is on its host: the host ops read it (the local fs below cannot see it at all).
-	if (reader !== undefined) return verifyRemoteFileEvidence(worktree, file, reader);
 	try {
 		const root = await realpath(worktree);
 		const path = isAbsolute(file) ? file : resolve(root, file);

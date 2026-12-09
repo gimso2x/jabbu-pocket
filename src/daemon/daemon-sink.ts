@@ -4,18 +4,17 @@ import type { CoreSink } from "../channel/types";
 import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
 import { parseChatOrigin } from "../core/origin-key";
+import { taskOriginKey } from "../core/origin-prefixes";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
 import { borrowThreadOf, chatStartReplyFor } from "../lanes/borrow-thread";
 import { classifyLaneControl } from "../lanes/control";
 import type { LaneManager } from "../lanes/manager";
 import { LaneInputError } from "../lanes/manager-constants";
 import { parseReservationActionId, type ReservationAction } from "../lanes/reservations";
-import { type LaneRow, taskOriginKey } from "../lanes/status";
 import {
 	buildClosedLaneQuestion,
-	DISCORD_LANE_CHANNEL_MISSING,
-	isOwnerAcceptText,
 	type LaneTrigger,
+	notDoneLaneCommand,
 	parsePrCommand,
 	parsePrWatchCommand,
 } from "../lanes/trigger";
@@ -23,7 +22,9 @@ import { assertNoSpacedPath } from "../lanes/trigger-format";
 import { triggerWorkflow } from "../lanes/workflow";
 import { parsePickerActionId } from "../ops/picker";
 import { parseApprovalRetryActionId } from "../safety/approval";
+import { DISCORD_LANE_CHANNEL_MISSING } from "../safety/floors-text";
 import type { InboundRow } from "../store/db-rows";
+import type { LaneRow } from "../store/lane-rows";
 import { isTaskButtonActionId } from "../tasks/card-buttons";
 import type { TaskRow } from "../tasks/ledger";
 import { DaemonAway } from "./daemon-away";
@@ -105,7 +106,7 @@ export class DaemonInbound {
 				if (store.countPeerInboundSince(message.threadRef, 0) > 0)
 					store.setCursor(`${PEER_HOP_RESET_CURSOR}${message.threadRef}`, String(ctx.clock.now()));
 				const kind = parseCommand(message.text)?.kind;
-				// `/new` and `!stop` end the thread's waiting for any armed follow-up.
+				// `/new` and `!stop` end the thread's waiting for an armed follow-up wait (timers survive).
 				if (kind === "new" || kind === "stop") closeThreadFollowups(ctx, message.threadRef, "reset");
 				if (kind === "restart" || (kind === "status" && ctx.router?.draining === true)) {
 					// Ahead of every lane, task and drain branch: `!restart` and the read-only `!status` mid-drain answer at once.
@@ -140,8 +141,10 @@ export class DaemonInbound {
 					if (lane.status === "paused") this.#heldLaneNotice(lane);
 					// The core settles these itself; they never reach the lane's omp session.
 					const refusal = closedAs === "reopen" ? ctx.lanes?.reopenRefusal(lane) : undefined;
-					if (closedAs === "land" || closedAs === "discard") {
-						void this.#settleLaneCommand(row, lane.name, { kind: closedAs });
+					const laneCommand =
+						closedAs === "land" || closedAs === "discard" ? closedAs : notDoneLaneCommand(lane.status, message.text);
+					if (laneCommand !== undefined) {
+						void this.#settleLaneCommand(row, lane.name, { kind: laneCommand });
 						return {};
 					}
 					// `!pr …` marks the closed lane's work as a GitHub PR; the lane session never sees it.
@@ -152,10 +155,6 @@ export class DaemonInbound {
 							lane.name,
 							"problem" in prCommand ? { kind: "refused", text: prCommand.problem } : { kind: "pr", ...prCommand },
 						);
-						return {};
-					}
-					if (lane.status === "not-done" && isOwnerAcceptText(message.text)) {
-						void this.#settleLaneCommand(row, lane.name, { kind: "accept" });
 						return {};
 					}
 					if (refusal !== undefined) {
@@ -192,8 +191,9 @@ export class DaemonInbound {
 				return {};
 			},
 			onPeerInbound: (message, hop) => {
-				// Never the owner paths. A peer in a work lane's own thread is dropped before any row; in a borrowed one it goes on.
+				// Never the owner paths: a peer reply is an answer even when its turn is dropped, so its timers close here, before the gates below.
 				if (store.getInbound(message.platformMessageId) !== undefined) return { duplicate: true };
+				closeTimersOnPeerReply(ctx, message.threadRef);
 				const lane = store.getLaneByThread(message.threadRef);
 				if (lane !== undefined && lane.meta.borrowedThread !== true) return { dropped: "peer_in_lane_thread" };
 				const resetAt = store.getCursor(`${PEER_HOP_RESET_CURSOR}${message.threadRef}`);
@@ -215,7 +215,6 @@ export class DaemonInbound {
 					peerUserId: message.peer.userId,
 				});
 				if (!inserted) return { duplicate: true };
-				closeTimersOnPeerReply(ctx, message.threadRef);
 				if (ctx.frozen() !== undefined) {
 					// Recorded only: the mailbox holds autonomous rows while frozen, the first sweep after the unfreeze runs it.
 					log.info("frozen_deferred", { origin: message.originKey, id: row.platformMessageId });
@@ -352,7 +351,7 @@ export class DaemonInbound {
 	}
 
 	/**
-	 * `머지해` / `폐기해` in a closed lane's thread, `닫아` in a `not-done` lane's thread (or a `!reopen` the lane
+	 * `머지해` / `폐기해` in a closed lane's thread, `닫아` / `폐기해` in a `not-done` lane's thread (or a `!reopen` the lane
 	 * cannot take: `refusal`): settled with the core's own answer like a lane start — the lane's omp session never
 	 * sees it. The answer is recorded once the landing ended; a landing cut off by a restart is finished by the lane
 	 * tick and shown on the lane's card.

@@ -1,15 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { errorFields, errorText, oneLine } from "../channel/text";
 import { TOP_LEVEL_TS, threadRefOf, wrapQuoted } from "../core/normalize";
+import { monitorOrigin } from "../core/origin-prefixes";
 import type { InboundRecord, MailboxClock } from "../core/types";
+import { countFiresBetween, firesBetween } from "../cron";
 import type { Logger } from "../log";
 import { FreezeLiftClock, type FreezeState, readUnfrozenAt, readUnfrozenFrom } from "../ops/freeze";
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import type { Store } from "../store/db";
 import { commandFailure } from "./command-failure";
-import { countFiresBetween, firesBetween } from "./cron";
-import { type WatchDeps, WatchSet } from "./fs-watch";
-import { type MonitorEventRow, type MonitorRow, monitorOrigin, NO_REPORT, SILENT, toMonitor } from "./ledger";
+import { type MonitorEventRow, type MonitorRow, NO_REPORT, SILENT, toMonitor } from "./ledger";
 import { buildProcedureBlocks } from "./procedure-blocks";
 import { runScript } from "./script";
 import { freshEpochIfIdle, SessionRoller } from "./session-roll";
@@ -53,8 +53,6 @@ export interface MonitorSchedulerDeps {
 	 * do not run, and a due one-shot `at` monitor is held (not claimed, still enabled) so it fires once after unfreeze.
 	 */
 	frozen?: (() => FreezeState | undefined) | undefined;
-	/** `fswatch` bounds (user home, protected paths, test starter); defaults to the user's home. */
-	watch?: WatchDeps | undefined;
 }
 export interface TickSummary {
 	claimed: number;
@@ -110,12 +108,10 @@ export class MonitorScheduler {
 	#guard = new JumpGuardedClock(); // jump-guarded effective now for the script interval gate (r50 F3a)
 	#stopping = false; // set by `stop()`: no new cron command starts, so the daemon's shutdown never waits for one
 	readonly #rolls = new SessionRoller(); // idle-fenced rolls for oversized / failure-streaked sessions (session-roll)
-	readonly #watches: WatchSet;
 
 	constructor(deps: MonitorSchedulerDeps) {
 		this.#deps = deps;
 		this.#liftClock = new FreezeLiftClock(deps.monoNow);
-		this.#watches = new WatchSet(deps, (task) => this.#track(task));
 	}
 
 	/**
@@ -124,7 +120,6 @@ export class MonitorScheduler {
 	 */
 	stop(): void {
 		this.#stopping = true;
-		this.#watches.close();
 		for (const command of this.#commands) command.abort();
 	}
 
@@ -161,7 +156,12 @@ export class MonitorScheduler {
 	}
 
 	#track(task: Promise<void>): void {
-		const tracked = task.finally(() => this.#background.delete(tracked));
+		// Defence in depth: a tracked task that rejects anyway is logged here, never an unhandled rejection.
+		const tracked = task
+			.finally(() => this.#background.delete(tracked))
+			.catch((error: unknown) => {
+				this.#deps.log.error("monitor_tracked_failed", { ...errorFields(error) });
+			});
 		this.#background.add(tracked);
 	}
 
@@ -189,17 +189,17 @@ export class MonitorScheduler {
 			}
 		}
 		if (skip !== FROZEN_SKIP) this.#heldAt.clear(); // held one-shots are consumed by the first unfrozen pass (#claimAt)
-		if (!this.#stopping) this.#watches.tick(monitors, skip, summary);
 		summary.dispatched = this.#dispatchReady();
 		await this.#rolls.sweep(monitors, this.#deps);
 		return summary;
 	}
 
 	/** Claims one slot and counts it in the summary; a claim made while held counts as held back, not claimed. */
-	#claim(monitor: MonitorRow, slotAt: number, summary: TickSummary, skip: string | undefined): void {
+	#claim(monitor: MonitorRow, slotAt: number, summary: TickSummary, skip: string | undefined) {
 		const claim = this.#deps.store.monitors.claimSlot({ monitorId: monitor.id, slotAt, forceSkipReason: skip });
 		if (claim.status === "skipped_overlap") summary[skip === undefined ? "skippedOverlap" : "skippedFrozen"] += 1;
 		else if (skip === undefined && claim.status === "admitted") summary.claimed += 1;
+		return claim.status;
 	}
 
 	#claimCron(
@@ -261,11 +261,9 @@ export class MonitorScheduler {
 			this.#heldAt.add(monitor.id);
 			return;
 		}
-		// A freeze lifted while the daemon was down leaves no in-memory hold record; the lift stamp is the durable
-		// evidence. A slot that came due during the freeze effectively came due at the lift, so the catch-up age runs
-		// from there, but only for a day after the lift. A slot stale from before the freeze started was never held by
-		// it, so the grace needs the freeze's start stamp too; when that is missing (e.g. an unreadable FROZEN was
-		// lifted) the grace cannot be proven and does not apply.
+		// A freeze lifted while the daemon was down leaves no in-memory hold; the lift stamp is the durable evidence. A
+		// slot due during the freeze came due at the lift, so the catch-up age runs from there (a day at most). A slot
+		// stale from before the freeze was never held by it, so the grace also needs the freeze's start stamp.
 		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !this.#heldAt.has(monitor.id);
 		const unfrozenAt = stale ? readUnfrozenAt(this.#deps.homeDir) : undefined;
 		const frozenSince = unfrozenAt === undefined ? undefined : readUnfrozenFrom(this.#deps.homeDir);
@@ -279,7 +277,8 @@ export class MonitorScheduler {
 			// Held like the frozen one-shot: claiming would consume the slot as skipped and disabling would lose the only fire.
 			summary.skippedOverlap += 1;
 			return;
-		} else this.#claim(monitor, slotAt, summary, skip);
+		} else if (this.#claim(monitor, slotAt, summary, skip) === "duplicate")
+			log.info("monitor_at_already_fired", { monitor: monitor.id });
 		// One-shot: done whether it ran or was too late.
 		store.monitors.setEnabled(monitor.id, false);
 	}
@@ -305,9 +304,11 @@ export class MonitorScheduler {
 						homeDir: this.#deps.homeDir,
 						signal: controller.signal,
 					});
-					// Killed by shutdown (ours, or a signal to the whole unit): no state change, no claim — the
-					// next tick re-runs the check. Without this a check that finishes during the drain still claims.
+					// Killed by shutdown (ours, or a signal to the whole unit): no claim — the next tick re-runs the check.
+					// The cursor moved before the run, so it is restored here (CAS on this run's start time), else the
+					// interval gate would refuse the re-run for a full interval. A crash mid-check never reaches this line.
 					if (result.aborted === true || this.#stopping) {
+						store.monitors.setCursor(monitor.id, monitor.cursorAt, now);
 						log.info("monitor_script_aborted", { monitor: monitor.id, exit: result.exitCode });
 						return;
 					}
@@ -326,10 +327,8 @@ export class MonitorScheduler {
 						...(result.fired ? { hash: result.outputHash } : {}),
 						...(suppressReason === undefined ? {} : { suppressReason }),
 					});
-					// An unchanged, quiet check is the steady state; logging it every interval only adds noise. A met check
-					// counts as fired only when it claimed an event, so a steady edge-met check stays quiet while a
-					// `fire: "every"` one still logs. `lastScriptState` is the tick-time snapshot, i.e. the state before
-					// this check, because the claim above already moved it.
+					// An unchanged, quiet check is the steady state, not logged. A met check counts as fired only when it
+					// claimed an event; `lastScriptState` is the tick-time snapshot (the claim above already moved it).
 					const logIt =
 						(result.fired && claim !== undefined) ||
 						outcome !== monitor.lastScriptState ||

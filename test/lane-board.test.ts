@@ -6,10 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { OriginMailbox } from "../src/core/mailbox";
 import { OriginRouter, openBotStore } from "../src/core/origin";
+import { laneOriginKey } from "../src/core/origin-prefixes";
 import { CURRENT_REQUEST_MARKER, type InboundRecord, isTurnPromptFor } from "../src/core/types";
-import { Daemon } from "../src/daemon/daemon";
-import { BOARD_GENERAL, boardNoticeFor, boardRepoChannel, buildBoardTools } from "../src/lanes/board";
-import { laneOriginKey } from "../src/lanes/status";
+import type { Daemon } from "../src/daemon/daemon";
+import { BOARD_GENERAL, boardRepoChannel, buildBoardTools } from "../src/lanes/board";
+import { boardNoticeFor } from "../src/lanes/board-notice";
 import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
@@ -20,7 +21,7 @@ import { buildFloorsPrompt, peerTouchedTurnNotice } from "../src/safety/prompt";
 import type { Store } from "../src/store/db";
 import { LANE_BOARD_TEXT_MAX } from "../src/store/db-schema";
 import { CHANNEL, discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -367,6 +368,197 @@ describe("lane board notice in the next turn prompt", () => {
 	});
 });
 
+describe("lane board mentions in the notice", () => {
+	test("AC-5: the oldest of five unread posts mentions B: it leads the notice as @나, the other two places are the newest", () => {
+		const a = addLane("lane-a", REPO_1);
+		const b = addLane("lane-b", REPO_1);
+		addLane("lane-c", REPO_1);
+		return (async () => {
+			await board(a).post({ text: "CALL-B", mentions: ["lane-b"] });
+			for (const n of [2, 3, 4, 5]) await board(a).post({ text: `PLAIN-${n}` });
+			const notice = boardNoticeFor(store, b, () => FENCE);
+			expect(notice?.block).toStartWith("[jabbu 게시판] 새 글 5개");
+			expect(ids(notice?.block ?? "")).toEqual([1, 4, 5]);
+			expect(notice?.block).toContain(`#1 ${boardRepoChannel(REPO_1)} · lane-a · @나\nCALL-B`);
+			expect(notice?.block).not.toContain(`#4 ${boardRepoChannel(REPO_1)} · lane-a · @나`);
+			expect(notice?.block).toContain("나머지 2개는 jabbu_board_read로 읽는다");
+		})();
+	});
+
+	test("AC-5: three mentions fill every place; without mentions the notice is the newest three", async () => {
+		const a = addLane("lane-a", REPO_1);
+		const b = addLane("lane-b", REPO_1);
+		for (const n of [1, 2, 3, 4]) await board(a).post({ text: `CALL-${n}`, mentions: ["lane-b"] });
+		await board(a).post({ text: "PLAIN" });
+		expect(ids(boardNoticeFor(store, b, () => FENCE)?.block ?? "")).toEqual([2, 3, 4]);
+		const c = addLane("lane-c", REPO_1);
+		expect(ids(boardNoticeFor(store, c, () => FENCE)?.block ?? "")).toEqual([3, 4, 5]);
+		expect(boardNoticeFor(store, c, () => FENCE)?.block).not.toContain("@나");
+	});
+});
+
+describe("lane board mention wake", () => {
+	let home: TestHome;
+	const repos: string[] = [];
+
+	beforeEach(() => {
+		home = makeHome("jabbu-lane-board-wake-");
+	});
+
+	afterEach(() => {
+		home.remove();
+		for (const repo of repos.splice(0)) removeRepoAndWorktrees(repo);
+	});
+
+	/** Three lanes of one repository; `board(lane)` posts as that lane and wakes through the real manager. */
+	async function threeLanes(extra: Parameters<typeof laneHarness>[1] = {}) {
+		const h = laneHarness(home.dir, extra);
+		const repo = makeRepo(repos);
+		const lane = async (title: string) => h.manager.start({ title, cwd: repo, channel: CHANNEL });
+		const [a, b, c] = [await lane("레인 A"), await lane("레인 B"), await lane("레인 C")];
+		await h.settle();
+		const tools = (originKey: string) => {
+			const [post] = buildBoardTools(
+				h.store,
+				originKey,
+				() => FENCE,
+				(name, row) => h.manager.wakeForBoardMention(name, row),
+			);
+			if (post === undefined) throw new Error("post tool missing");
+			return (params: Record<string, unknown>) => post.execute(params, { signal });
+		};
+		const finish = async () => {
+			for (const driver of h.drivers.values()) driver.release();
+			await h.settle();
+			h.close();
+		};
+		return { h, a, b, c, tools, finish };
+	}
+
+	const wakeRows = (calls: string[]): string[] => calls.filter((call) => call.includes("에서 이 레인을 불렀다"));
+
+	test("AC-1: a resting lane gets one board-mention row: core words, no post body, the after hint", async () => {
+		const { h, a, b, tools, finish } = await threeLanes();
+		try {
+			h.drivers.get(b.originKey)?.release();
+			await h.settle();
+			const before = h.prompts(b.originKey).length;
+			const result = await tools(a.originKey)({ text: "SECRET-BODY-TEXT x.ts 바꿈", mentions: [b.name] });
+			await h.settle();
+			expect(result).toBe(
+				`posted #1 to ${boardRepoChannel(h.store.getLane(a.name)?.meta.repo ?? "")}; mentioned ${b.name}: woke`,
+			);
+			const rows = wakeRows(h.prompts(b.originKey));
+			expect(rows).toHaveLength(1);
+			expect(h.prompts(b.originKey)).toHaveLength(before + 1);
+			expect(rows[0]).toContain(`${a.name}가 #1에서 이 레인을 불렀다`);
+			expect(rows[0]).not.toContain("SECRET-BODY-TEXT");
+			expect(rows[0]).toContain("jabbu_board_read {after: 0}");
+			expect(h.logs.some((line) => line.includes("lane_board_wake") && line.includes("woke"))).toBe(true);
+		} finally {
+			await finish();
+		}
+	});
+
+	test("AC-2/3: a lane in a turn gets the row steered in; two posts at once wake once; 10 minutes on it wakes again", async () => {
+		const { h, a, b, c, tools, finish } = await threeLanes();
+		try {
+			const [first, second] = await Promise.all([
+				tools(a.originKey)({ text: "from a", mentions: [b.name] }),
+				tools(c.originKey)({ text: "from c", mentions: [b.name] }),
+			]);
+			await h.settle();
+			expect([first, second].filter((text) => text.endsWith(": woke"))).toHaveLength(1);
+			expect([first, second].filter((text) => text.endsWith(": throttled"))).toHaveLength(1);
+			expect(wakeRows(h.steers(b.originKey))).toHaveLength(1);
+			const stamp = h.store.getLane(b.name)?.meta.boardWakeAt;
+			expect(stamp).toBeDefined();
+
+			h.advance(10 * 60_000 - 1);
+			expect(await tools(a.originKey)({ text: "again", mentions: [b.name] })).toEndWith(": throttled");
+			expect(h.store.getLane(b.name)?.meta.boardWakeAt).toBe(stamp);
+			h.advance(1);
+			expect(await tools(a.originKey)({ text: "later", mentions: [b.name] })).toEndWith(": woke");
+			await h.settle();
+			expect(h.store.getLane(b.name)?.meta.boardWakeAt).toBe((stamp ?? 0) + 10 * 60_000);
+		} finally {
+			await finish();
+		}
+	});
+
+	test("AC-3/4: paused, done-claimed and frozen lanes are held and keep no stamp; a refused send is failed and takes its stamp back", async () => {
+		const { h, a, b, c, tools, finish } = await threeLanes();
+		try {
+			h.store.transitionLane(b.name, "paused", { event: "pause" });
+			h.store.transitionLane(c.name, "done-claimed", { event: "claim" });
+			const held = await tools(a.originKey)({ text: "x", mentions: [b.name, c.name] });
+			expect(held).toEndWith(`${b.name}: held, ${c.name}: held`);
+			expect(h.store.getLane(b.name)?.meta.boardWakeAt).toBeUndefined();
+			expect(h.store.getLane(c.name)?.meta.boardWakeAt).toBeUndefined();
+			expect(h.steers(b.originKey)).toEqual([]);
+
+			h.store.transitionLane(b.name, "working", { event: "resume" });
+			h.freeze(true);
+			expect(await tools(a.originKey)({ text: "y", mentions: [b.name] })).toEndWith(": held");
+			expect(h.store.getLane(b.name)?.meta.boardWakeAt).toBeUndefined();
+			h.freeze(false);
+		} finally {
+			await finish();
+		}
+	});
+
+	test("AC-3: a send the mailbox refuses is failed and leaves no stamp", async () => {
+		const { h, a, b, tools, finish } = await threeLanes({
+			routeFails: (record) => record.platformMessageId.includes(":board-mention:"),
+		});
+		try {
+			h.store.patchLane(b.name, undefined, { boardWakeAt: undefined });
+			expect(await tools(a.originKey)({ text: "x", mentions: [b.name] })).toEndWith(`${b.name}: failed`);
+			expect(h.store.getLane(b.name)?.meta.boardWakeAt).toBeUndefined();
+			expect(h.logs.some((line) => line.includes("lane_board_wake_failed"))).toBe(true);
+		} finally {
+			await finish();
+		}
+	});
+
+	test("AC-4: closed, unknown, own, other-repository names, more than three, and a conversation label are tool errors; duplicates count once", async () => {
+		const { h, a, b, c, tools, finish } = await threeLanes();
+		try {
+			const other = await h.manager.start({ title: "다른 저장소", cwd: makeRepo(repos), channel: CHANNEL });
+			h.store.transitionLane(c.name, "done-claimed", { event: "claim" });
+			h.store.transitionLane(c.name, "closed", { event: "closed" });
+			const post = tools(a.originKey);
+			await expect(post({ text: "x", mentions: [c.name] })).rejects.toThrow(`allowed: ${b.name}`);
+			await expect(post({ text: "x", mentions: ["no-such-lane"] })).rejects.toThrow("is not an open lane");
+			await expect(post({ text: "x", mentions: [a.name] })).rejects.toThrow("is not an open lane");
+			await expect(post({ text: "x", mentions: [other.name] })).rejects.toThrow("is not an open lane");
+			await expect(post({ text: "x", mentions: [`main:${OWNER_DM}`] })).rejects.toThrow("is not an open lane");
+			await expect(post({ text: "x", mentions: ["w", "x", "y", "z"] })).rejects.toThrow("at most 3");
+			await expect(post({ text: "x", mentions: [b.name, 7] })).rejects.toThrow("array of lane names");
+			expect(h.store.laneBoard.getPost(1)).toBeUndefined();
+			// The same name twice is one mention; an empty list is none.
+			expect(await post({ text: "dup", mentions: [b.name, b.name] })).toEndWith(`mentioned ${b.name}: woke`);
+			expect(await post({ text: "none", mentions: [] })).toEndWith(
+				`to ${boardRepoChannel(h.store.getLane(a.name)?.meta.repo ?? "")}`,
+			);
+			// `general` reaches the lane of another repository, too.
+			expect(await post({ text: "all", channel: BOARD_GENERAL, mentions: [other.name] })).toEndWith(
+				`${other.name}: woke`,
+			);
+			expect(h.store.laneBoard.getPost(1)?.mentions).toEqual([b.name]);
+			expect(h.store.laneBoard.getPost(2)?.mentions).toEqual([]);
+		} finally {
+			await finish();
+		}
+	});
+
+	test("without a wake callback a mention is stored and reported as stored", async () => {
+		const a = addLane("lane-a", REPO_1);
+		addLane("lane-b", REPO_1);
+		expect(await board(a).post({ text: "x", mentions: ["lane-b"] })).toEndWith("mentioned lane-b: stored");
+	});
+});
+
 describe("lane start prompt names same-repo lanes", () => {
 	let home: TestHome;
 	const repos: string[] = [];
@@ -425,13 +617,11 @@ describe("daemon: who gets the board tools", () => {
 
 	test("AC-6: an untouched DM has them; a peer-touched one and a removed-platform origin do not, and the peer notices say so", async () => {
 		const clock = { now: () => clockNow };
-		const started = new Daemon({
-			...daemonTestOptions(),
+		const started = testDaemon({
 			config: home.config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			clock,
 			log: createLogger({ sink: () => {}, clock, redact }),
-			ompVersion: "omp-test 0",
 			bootId: "boot-board",
 			stopDrainMs: 0,
 			sweepMs: 3_600_000,

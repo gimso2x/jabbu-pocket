@@ -13,12 +13,11 @@ import { isCard, messageOf } from "./message-of";
 
 export { messageOf } from "./message-of";
 
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { THREAD_NAME_MAX, threadPlace, threadStatusOf } from "./thread-status";
 import {
 	type AllowedMentions,
-	DiscordCallError,
 	type DiscordChannelInfo,
-	DiscordRateLimitedError,
 	type DiscordTransport,
 	MESSAGE_CONTENT_LIMIT,
 	type MessageReference,
@@ -119,6 +118,12 @@ export class DiscordChannel implements ChannelPort {
 		this.#channels.delete(id);
 	}
 
+	/** Drops cached plain-message marks after a reconnect that did not resume: a thread may have replaced one. */
+	forgetMarks(): void {
+		for (const [id, info] of this.#channels)
+			if (info !== null && info.guildId === undefined && !DM_TYPES.has(info.type)) this.#channels.delete(id);
+	}
+
 	forgetGuildChannels(guildId: string, keep: ReadonlySet<string>): void {
 		for (const [id, info] of this.#channels) if (info?.guildId === guildId && !keep.has(id)) this.#channels.delete(id);
 	}
@@ -150,10 +155,7 @@ export class DiscordChannel implements ChannelPort {
 		}
 	}
 
-	/**
-	 * Whether `id` is a DM or which server it is in; `undefined` on 404. An inline body root is cached as a server
-	 * channel with no server, and a thread opened from it later has the same id: such an entry is read again first.
-	 */
+	/** Whether `id` is a DM or which server it is in; `undefined` on 404. */
 	async locate(id: string): Promise<{ dm: true } | { dm: false; guildId: string } | undefined> {
 		let info = await this.channelInfo(id, false);
 		if (info !== undefined && info.guildId === undefined && !DM_TYPES.has(info.type)) {
@@ -220,8 +222,7 @@ export class DiscordChannel implements ChannelPort {
 			...(buttons.length === 0 && selectMenus.length === 0 ? {} : { components: componentRows(buttons, selectMenus) }),
 		});
 		this.rememberMessage(id, destination.channelId);
-		const ledger = this.#buttonValues;
-		if (buttons.length > 0 && ledger !== undefined) writeButtonValues(ledger, id, buttons);
+		if (buttons.length > 0 && this.#buttonValues !== undefined) writeButtonValues(this.#buttonValues, id, buttons);
 		return {
 			platform: "discord",
 			conversationId: target.conversationId,
@@ -235,16 +236,14 @@ export class DiscordChannel implements ChannelPort {
 		// Explicit `buttons`/`selectMenus` or a card without them clears earlier components (`components: []`).
 		const clearComponents = isCard(msg) || msg.buttons !== undefined || msg.selectMenus !== undefined;
 		const buttons = clearComponents ? (msg.buttons ?? []) : undefined;
-		const selectMenus = clearComponents ? (msg.selectMenus ?? []) : undefined;
-		const components = clearComponents ? componentRows(buttons ?? [], selectMenus ?? []) : undefined;
+		const components = clearComponents ? componentRows(buttons ?? [], msg.selectMenus ?? []) : undefined;
 		// New values go down before the edit call: a click that races the edit reads the new ones, while a
 		// retiring button's old value is held until the edit lands. A definitive failure — or a 429, which also means
 		// Discord kept the old message — puts the old values back; ambiguous edits may still land, so their new
 		// values stay. A restore only runs while no newer edit of the message has staged since.
-		const ledger = this.#buttonValues;
 		const staged =
-			ledger !== undefined && buttons !== undefined
-				? this.#buttonEdits.stage(ledger, ref.messageId, buttons)
+			this.#buttonValues !== undefined && buttons !== undefined
+				? this.#buttonEdits.stage(this.#buttonValues, ref.messageId, buttons)
 				: undefined;
 		try {
 			await this.transport.editMessage({

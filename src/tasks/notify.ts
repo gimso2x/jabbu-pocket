@@ -3,6 +3,7 @@ import { type ChannelPort, type MessageRef, mentionToken, type OutboundMessage, 
 import type { ChannelRegistry } from "../channel/registry";
 import { cutCodePointSafe } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
+import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
 import { confidentBand, type ReceiptNow, receiptBlockers, receiptNowOf } from "../lanes/land";
 import { formatConfidence } from "../lanes/review";
 import { cardReason, redact, redactThenClip } from "../redact";
@@ -33,7 +34,7 @@ import {
 	workerField,
 } from "./card-buttons";
 import type { TaskJudgement } from "./checker";
-import { docsDirOf, TASK_RISKS, type TaskRisk } from "./docs";
+import { docsDirOf } from "./docs";
 import type { TaskLandOutcome, TaskLandRebase } from "./land";
 import { TASK_STATUSES, type TaskGate, type TaskRow, type TaskStatus } from "./ledger";
 import { pathFloorBlockers } from "./protected-paths";

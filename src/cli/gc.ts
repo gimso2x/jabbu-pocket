@@ -3,13 +3,14 @@ import { DEFAULT_SESSION_RETENTION_DAYS, gcSessions } from "../ops/gc";
 import { hasHomeDatabase, loadConfigIfPresent } from "./home-config";
 
 /** `jabbu-pocket gc [--dry-run]`: removes what the retention windows have outlived and prints one line per removal. */
-export function gcCommand(args: string[], homeDir: string): number {
+export async function gcCommand(args: string[], homeDir: string): Promise<number> {
 	const { values } = parseArgs({ args, options: { "dry-run": { type: "boolean" } } });
 	if (!hasHomeDatabase("gc", homeDir)) return 1;
 	const dryRun = values["dry-run"] === true;
-	const retentionDays =
-		loadConfigIfPresent(homeDir, { checkTokens: false })?.sessionRetentionDays ?? DEFAULT_SESSION_RETENTION_DAYS;
-	const result = gcSessions({ homeDir, retentionDays, now: Date.now(), dryRun });
+	const config = loadConfigIfPresent(homeDir, { checkTokens: false });
+	const retentionDays = config?.sessionRetentionDays ?? DEFAULT_SESSION_RETENTION_DAYS;
+	const now = Date.now();
+	const result = gcSessions({ homeDir, retentionDays, now, dryRun });
 	const verb = dryRun ? "would_remove" : "removed";
 	for (const path of result.removed) process.stdout.write(`gc ${verb} path=${path}\n`);
 	for (const key of result.threadOriginsRemoved) process.stdout.write(`gc thread_${verb} origin=${key}\n`);

@@ -1,5 +1,5 @@
-import type { LaneReservation } from "./reservations";
-import type { LaneLand, LanePr, LaneRow } from "./status";
+import type { LaneLand, LanePr } from "../store/lane-meta";
+import type { LaneReservation, LaneRow } from "../store/lane-rows";
 
 export const DEFAULT_MAX_LANES = 4;
 /** The thread status message is edited at most this often (milestones excepted). */

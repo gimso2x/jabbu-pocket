@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DiscordCallError } from "../src/channel/discord-errors";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
 import { AUTO_FOLLOWUP_MAX_CHARS } from "../src/core/mailbox-types";
 import { parseThreadRef } from "../src/core/normalize";
-import { Daemon } from "../src/daemon/daemon";
-import { DiscordCallError } from "../src/discord/transport";
+import type { Daemon } from "../src/daemon/daemon";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import type { IntegrityRefusal } from "../src/lanes/integrity";
 import {
+	cleanUp,
 	createLaneLander,
+	type LandHooks,
 	type LandLane,
 	type LandRequest,
 	laneLandBlockers,
@@ -23,19 +25,15 @@ import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
 import { resetRunMeta } from "../src/lanes/proof-card-guard";
 import { appendFollowups } from "../src/lanes/scope";
-import {
-	INCONCLUSIVE_APPROVED,
-	type LaneChanges,
-	type LaneQa,
-	type LaneReview,
-	type LaneRow,
-} from "../src/lanes/status";
+import { INCONCLUSIVE_APPROVED } from "../src/lanes/status";
 import { classifyClosedLaneMessage } from "../src/lanes/trigger";
 import { defaultGit, type GitResult, type GitRunner, verifyClaim } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
+import type { LaneChanges, LaneQa, LaneReview } from "../src/store/lane-meta";
+import type { LaneRow } from "../src/store/lane-rows";
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import {
 	CHANNEL,
@@ -48,9 +46,9 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
-import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { LANE_START, type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
 
 // Lane landing: every git effect below is a real git repository in a temp
@@ -1004,6 +1002,60 @@ describe("landLane: push policy, refusal, serial landings, resume (AC-4)", () =>
 		h.close();
 	});
 
+	test("r57 F3: 원격이 이미 클레임보다 앞섰는데 그 tip 오브젝트가 로컬에 없어도, fetch 뒤 push 없이 landed", async () => {
+		const { repo, bare, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await closeLane(h, repo);
+		// Somebody else merges the claim to origin and lands one more commit on top; this repository never
+		// fetches, so the remote tip's objects are not held locally (`merge-base` would exit 128 on them).
+		const other = tempDir("jabbu-lane-land-other-");
+		git(other, "clone", "-q", bare, ".");
+		git(other, "fetch", "-q", repo, `refs/heads/${lane.meta.branch ?? ""}:refs/remotes/lane-branch`);
+		git(other, "merge", "-q", "--ff-only", "lane-branch");
+		commitIn(other, "ahead.txt");
+		git(other, "push", "-q", "origin", `HEAD:refs/heads/${base}`);
+		const ahead = headOf(bare, `refs/heads/${base}`);
+		expect(ahead).not.toBe(sha);
+		// The remote tip's objects are not held locally: `cat-file -e` fails on them.
+		expect(() => git(repo, "cat-file", "-e", `${ahead}^{commit}`)).toThrow();
+
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		const after = requireLane(h, lane.name);
+		expect(after.meta.land).toMatchObject({ state: "landed", pushed: `origin/${base}` });
+		expect(headOf(repo)).toBe(sha);
+		expect(headOf(bare, `refs/heads/${base}`)).toBe(ahead);
+		h.close();
+	});
+
+	test("r57 F5: 손 push 뒤 fetch 없이도 다음 틱이 merged-not-pushed를 landed로 바꾼다", async () => {
+		const { repo, bare, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await closeLane(h, repo);
+		// The push is refused: origin moved first.
+		const other = tempDir("jabbu-lane-land-clone-");
+		git(other, "clone", "-q", bare, ".");
+		commitIn(other, "theirs.txt");
+		git(other, "push", "-q", "origin", `HEAD:refs/heads/${base}`);
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("merged-not-pushed");
+
+		// The claim's patch reaches origin by cherry-pick from another clone; this repository never fetches,
+		// so its tracking ref still points at the old origin tip. (The lane branch is gone — `cleanUp` removed
+		// it after the merge — so the claim is fetched through the local main, which the merge moved to it.)
+		git(other, "fetch", "-q", repo, "main");
+		git(other, "cherry-pick", sha);
+		git(other, "push", "-q", "origin", `HEAD:refs/heads/${base}`);
+		expect(headOf(repo, `refs/remotes/origin/${base}`)).not.toBe(headOf(bare, `refs/heads/${base}`));
+		await h.manager.tick();
+		await h.settle();
+		const after = requireLane(h, lane.name);
+		expect(after.meta.land).toMatchObject({ state: "landed", pushed: `origin/${base}` });
+		expect(after.history.at(-1)).toMatchObject({ event: "landed", sha });
+		h.close();
+	});
+
 	test("commits made on the lane branch after the claim: nothing is merged or removed, state blocked", async () => {
 		const { repo, bare, base } = repoWithOrigin();
 		const before = headOf(repo);
@@ -1466,6 +1518,90 @@ describe("landLane: the lane worktree is checked before the merge and the cleanu
 		expect(headOf(bare, `refs/heads/${base}`)).toBe(sha);
 		expect(git(repo, "branch", "--list", lane.meta.branch ?? "")).toBe("");
 		h.close();
+	});
+});
+
+describe("cleanUp: a refused cleanup preserves the evidence first (r69 F2)", () => {
+	/** A real worktree on its own branch at `main`'s HEAD, with a recording removal and recording hooks. */
+	function setup(): {
+		repo: string;
+		worktree: string;
+		branch: string;
+		sha: string;
+		request: LandRequest;
+		removals: string[];
+		calls: string[];
+		hooks: LandHooks;
+		removeWorktree: (input: { repo: string; worktree: string; branch: string }) => Promise<void>;
+	} {
+		const repo = makeRepo(repos);
+		const worktree = join(tempDir("jabbu-cleanup-wt-"), "wt");
+		const branch = "lane-x";
+		git(repo, "worktree", "add", "-q", worktree, "-b", branch);
+		const sha = headOf(worktree);
+		const removals: string[] = [];
+		const calls: string[] = [];
+		return {
+			repo,
+			worktree,
+			branch,
+			sha,
+			request: { repo, worktree, branch, sha, baseBranch: "main", push: false },
+			removals,
+			calls,
+			hooks: {
+				beforeCleanup: async () => {
+					calls.push("beforeCleanup");
+				},
+				preserveEvidence: async () => {
+					calls.push("preserveEvidence");
+				},
+			},
+			removeWorktree: async (input) => {
+				removals.push(input.worktree);
+				await createTaskHostOps().removeWorktree(input);
+			},
+		};
+	}
+
+	test("drift in the worktree: the evidence is preserved, the worktree and its changes stay, and the note says so", async () => {
+		const s = setup();
+		writeFileSync(join(s.worktree, "late-wip.txt"), "wip\n");
+
+		const note = await cleanUp(defaultGit, s.request, { removeWorktree: s.removeWorktree }, s.hooks);
+
+		expect(note).toContain("미커밋 변경 1건");
+		expect(note).toContain("worktree를 지우지 않았습니다");
+		expect(s.calls).toEqual(["preserveEvidence"]);
+		expect(s.removals).toHaveLength(0);
+		expect(existsSync(s.worktree)).toBe(true);
+		expect(git(s.worktree, "status", "--porcelain")).toContain("late-wip.txt");
+	});
+
+	test("kept ignored files: the evidence is preserved, the worktree stays, and the note names the file", async () => {
+		const s = setup();
+		writeFileSync(join(s.repo, ".git", "info", "exclude"), ".env\n");
+		writeFileSync(join(s.worktree, ".env"), "LOCAL=1\n");
+
+		const note = await cleanUp(defaultGit, s.request, { removeWorktree: s.removeWorktree }, s.hooks);
+
+		expect(note).toContain("git이 무시하는 파일 1건(.env)");
+		expect(s.calls).toEqual(["preserveEvidence"]);
+		expect(s.removals).toHaveLength(0);
+		expect(existsSync(join(s.worktree, ".env"))).toBe(true);
+		expect(git(s.repo, "branch", "--list", s.branch)).not.toBe("");
+	});
+
+	test("a clean worktree: beforeCleanup runs, the evidence hook does not, and the worktree and branch go", async () => {
+		const s = setup();
+
+		const note = await cleanUp(defaultGit, s.request, { removeWorktree: s.removeWorktree }, s.hooks);
+
+		expect(note).toBeUndefined();
+		expect(s.calls).toEqual(["beforeCleanup"]);
+		expect(s.removals).toEqual([s.worktree]);
+		expect(existsSync(s.worktree)).toBe(false);
+		expect(git(s.repo, "branch", "--list", s.branch)).toBe("");
 	});
 });
 
@@ -2601,13 +2737,10 @@ describe("merge and discard by the owner (AC-6)", () => {
 			const { repo, bare, base } = repoWithOrigin();
 			const sessions = new FakeSessionStore();
 			const clock = { now: () => Date.now() };
-			const daemon = new Daemon({
-				...daemonTestOptions(),
+			const daemon = testDaemon({
 				config: herdrBoard === undefined ? laneConfig() : { ...laneConfig(), herdrBoard },
 				channels: [discordBinding(transport)],
 				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-				ompVersion: "omp-test 0",
-				bootId: "boot",
 				landLane: counted.land,
 				driverFactory: (origin, sessionDir) => {
 					const driver = new FakeOmpDriver({ sessionDir, store: sessions });
@@ -2796,6 +2929,32 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		const lane = requireLane(h, started.name);
 		expect(lane.status).toBe("not-done");
 		return { lane, sha, base };
+	}
+
+	/** A lane whose claim is two commits on a detached HEAD, plus a further detached commit after the claim: an
+	 * outside squash of the detached tip takes the extra commit too, so the squashed tree is not the claim's tree
+	 * and neither the cherry line nor the single-tree probe can see the claim in it. */
+	async function detachedMultiClaim(
+		h: LaneHarness,
+		repo: string,
+	): Promise<{ lane: LaneRow; sha: string; tip: string; base: string }> {
+		const base = baseOf(repo);
+		const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		git(started.cwd, "checkout", "-q", "--detach", "HEAD");
+		commitIn(started.cwd, "b.txt");
+		const sha = commitIn(started.cwd, "c.txt");
+		const text = await h.manager.claimDone(started.originKey, {
+			repo: started.cwd,
+			commit: sha,
+			summary: "b.txt c.txt",
+		});
+		await h.settle();
+		expect(text).toContain("[not-done]");
+		const lane = requireLane(h, started.name);
+		expect(lane.status).toBe("not-done");
+		const tip = commitIn(started.cwd, "d.txt");
+		return { lane, sha, tip, base };
 	}
 
 	function expectLandedOutside(h: LaneHarness, lane: LaneRow, sha: string): void {
@@ -3134,6 +3293,45 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		h.close();
 	});
 
+	test("(r57 F3) a detached-HEAD claim of two commits squash-merged with a later commit: the next tick closes it landed", async () => {
+		const { repo, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane, sha, tip } = await detachedMultiClaim(h, repo);
+		expect(git(repo, "cherry", base, sha)).toContain("+ ");
+		squashMerge(repo, tip);
+		git(repo, "push", "-q", "origin", base);
+		git(repo, "fetch", "-q", "origin");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		expect(requireLane(h, lane.name).meta.land?.pushed).toBe(`origin/${base}`);
+		h.close();
+	});
+
+	test("(r57 F3) the base moved ahead before the detached multi-commit squash: still closed landed", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane, sha, tip } = await detachedMultiClaim(h, repo);
+		// The base moves with unrelated work first: the squash's patch-id differs from the claim's, but the content is the same.
+		commitIn(repo, "unrelated.txt");
+		squashMerge(repo, tip);
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
+
+	test("(r57 F3) a detached multi-commit squash, then the worktree and branch removed by hand: closed landed, not discarded", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane, sha, tip } = await detachedMultiClaim(h, repo);
+		squashMerge(repo, tip);
+		rmSync(lane.meta.worktree ?? "", { recursive: true, force: true });
+		git(repo, "worktree", "prune");
+		git(repo, "branch", "-D", lane.meta.branch ?? "");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
+
 	test("(r55 F3) a merge-commit claim amended with a change that never reached the base: the lane stays", async () => {
 		const repo = makeRepo(repos);
 		const h = laneHarness(home.dir);
@@ -3156,6 +3354,19 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		// cherry test passes vacuously (no `+` line), and only the merge probe can tell the lane is not landed.
 		git(repo, "cherry-pick", b1);
 		expect(git(repo, "cherry", baseOf(repo), sha)).not.toContain("+ ");
+		await tick(h);
+		expectUntouched(h, lane, "not-done");
+		h.close();
+	});
+
+	test("(r57 F3) a co-squashed commit rewrote a claim file: the lane stays, the content check vetoes", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const { lane, tip } = await detachedMultiClaim(h, repo);
+		git(repo, "merge", "-q", "--squash", tip);
+		writeFileSync(join(repo, "b.txt"), "rewritten by the squash\n");
+		git(repo, "add", "--", "b.txt");
+		git(repo, "commit", "-q", "-m", "squashed (#1)");
 		await tick(h);
 		expectUntouched(h, lane, "not-done");
 		h.close();
@@ -3323,6 +3534,132 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		git(repo, "branch", "-D", lane.meta.branch ?? "");
 		await tick(h);
 		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
+
+	test("r57 F1: only the branch removed by hand after an outside merge: the next tick still closes it landed", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await notDoneLane(h, repo);
+		git(repo, "merge", "-q", "--ff-only", lane.meta.branch ?? "");
+		// Detached HEAD: the claim commit, no branch checked out anywhere, so the owner can delete the branch.
+		git(lane.meta.worktree ?? "", "checkout", "-q", "--detach", "HEAD");
+		git(repo, "branch", "-D", lane.meta.branch ?? "");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		expect(h.logs.some((line) => line.includes("lane_external_land_check_failed"))).toBe(false);
+		h.close();
+	});
+
+	test("r57 F1: worktree gone and the claim squash-merged in several commits: the next tick closes it landed", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const base = baseOf(repo);
+		const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		commitIn(started.cwd, "b.txt");
+		const sha = commitIn(started.cwd, "c.txt");
+		const text = await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "b+c" });
+		await h.settle();
+		expect(text).toContain("[not-done]");
+		const lane = requireLane(h, started.name);
+		expect(lane.status).toBe("not-done");
+		// A squash merge of two commits: no single-commit cherry line catches it, only the squash probe does.
+		git(repo, "merge", "-q", "--squash", lane.meta.branch ?? "");
+		git(repo, "commit", "-q", "-m", "squash b+c");
+		expect(baseOf(repo)).toBe(base);
+		rmSync(lane.meta.worktree ?? "", { recursive: true, force: true });
+		git(repo, "worktree", "prune");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		expect(h.logs.some((line) => line.includes("lane_external_land_check_failed"))).toBe(false);
+		h.close();
+	});
+
+	test("r57 F2: a failing wiki note after the landed patch still removes the worktree and records a retry note", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir, {
+			wikiNotes: {
+				laneDraft: async () => undefined,
+				laneDropDraft: () => undefined,
+				laneLanded: async () => {
+					throw new Error("wiki down");
+				},
+			},
+		});
+		const { lane, sha } = await notDoneLane(h, repo);
+		git(repo, "merge", "-q", "--ff-only", lane.meta.branch ?? "");
+		await tick(h);
+		const row = requireLane(h, lane.name);
+		expect(row.status).toBe("closed");
+		expect(row.meta.land?.state).toBe("landed");
+		expect(row.meta.land?.cleanup).toContain("정리 재시도 필요");
+		expect(row.meta.sha).toBe(sha);
+		expect(existsSync(lane.meta.worktree ?? "")).toBe(false);
+		expect(git(lane.meta.repo ?? "", "branch", "--list", lane.meta.branch ?? "")).toBe("");
+		expect(h.logs.some((line) => line.includes("lane_external_land_settle_failed"))).toBe(true);
+		h.close();
+	});
+
+	test("r57 F4: a reopen→reclaim→reclose during the probe keeps the new close, no stale landed patch", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await notDoneLane(h, repo);
+		git(repo, "merge", "-q", "--ff-only", lane.meta.branch ?? "");
+		// A closed lane whose landing is still pending: the probe may find the old claim landed.
+		h.store.transitionLane(lane.name, "closed", { event: "closed" }, { land: { state: "pending", attempts: 0 } });
+		const originalGetLane = h.store.getLane.bind(h.store);
+		let probeReads = 0;
+		let interleaved = false;
+		let sha2 = "";
+		h.store.getLane = ((name: string) => {
+			const row = originalGetLane(name);
+			if (
+				!interleaved &&
+				name === lane.name &&
+				new Error().stack?.includes("closeIfLandedOutside") === true &&
+				++probeReads === 2
+			) {
+				interleaved = true;
+				const current = originalGetLane(name);
+				if (current === undefined) return row;
+				// The owner cycle inside the probe window: reopen, new work, claim and close again.
+				h.store.transitionLane(
+					name,
+					"working",
+					{ event: "reopened" },
+					{ ...resetRunMeta(current.meta, LANE_START), land: undefined, baseSha: current.meta.sha },
+				);
+				sha2 = commitIn(current.meta.worktree ?? "", "d.txt");
+				h.store.transitionLane(
+					name,
+					"done-claimed",
+					{ event: "claim" },
+					{
+						sha: sha2,
+						claim: { repo: current.meta.worktree ?? "", commit: sha2, summary: "d.txt", claimedAt: LANE_START },
+					},
+				);
+				h.store.transitionLane(name, "closed", { event: "closed" }, { land: { state: "pending", attempts: 0 } });
+				return originalGetLane(name);
+			}
+			return row;
+		}) as typeof h.store.getLane;
+		try {
+			await tick(h);
+		} finally {
+			h.store.getLane = originalGetLane;
+		}
+		expect(interleaved).toBe(true);
+		expect(sha2).not.toBe(sha);
+		const row = requireLane(h, lane.name);
+		expect(row.status).toBe("closed");
+		expect(row.meta.land?.state).toBe("pending");
+		expect(row.meta.sha).toBe(sha2);
+		expect(row.history.at(-1)?.event).toBe("closed");
+		expect(existsSync(lane.meta.worktree ?? "")).toBe(true);
+		expect(git(lane.meta.repo ?? "", "branch", "--list", lane.meta.branch ?? "")).not.toBe("");
+		expect(h.logs.some((line) => line.includes("lane_landed_outside"))).toBe(false);
 		h.close();
 	});
 });

@@ -618,6 +618,48 @@ describe("TaskCheckRunner: the sweep never waits for a check process", () => {
 		expect(r.done).toEqual([]);
 	});
 
+	test("r68 F6: retain() clears the stale mark of the aborted running job, so the next job runs fresh", async () => {
+		const runA: TaskChecksRun = { head: HEAD, results: [] };
+		const now = { ms: T0 };
+		let calls = 0;
+		const done: string[] = [];
+		const secondStarted = gate();
+		const doneGate = gate();
+		const runner = new TaskCheckRunner({
+			execute: async (_taskId, signal) => {
+				calls += 1;
+				if (calls === 1) return { kind: "stale", head: HEAD, run: runA };
+				if (calls === 2) {
+					secondStarted.open();
+					await untilAborted(signal);
+				}
+				if (calls === 3) return { kind: "stale", head: HEAD, run: runA };
+				return { kind: "done", head: HEAD, ok: true };
+			},
+			onDone: (taskId) => {
+				done.push(taskId);
+				doneGate.open();
+			},
+			now: () => now.ms,
+			log,
+		});
+		runner.request("T-1", HEAD);
+		await secondStarted.promise;
+		// The task left working/blocked/review while its second job runs: retain aborts it.
+		runner.retain(new Set());
+		// The aborted job's `finally` clears `#running` a few microtasks after the abort lands; re-request
+		// until the fresh job starts (a request while it still runs returns "running" without queueing).
+		for (let i = 0; i < 10 && calls < 3; i++) {
+			runner.request("T-1", HEAD);
+			await Promise.resolve();
+		}
+		expect(calls).toBe(3);
+		// The third job's stale end must re-queue and run a fourth job — not settle on the phantom run.
+		await doneGate.promise;
+		expect(calls).toBe(4);
+		expect(done).toEqual(["T-1"]);
+	});
+
 	test("stop kills the running job and drops the queue", async () => {
 		const events: string[] = [];
 		const r = rig(2, async (_worktree, signal) => {
@@ -633,6 +675,19 @@ describe("TaskCheckRunner: the sweep never waits for a check process", () => {
 		await r.runner.stop();
 		expect(events).toEqual(["start", "stopped"]);
 		expect(r.done).toEqual([]);
+	});
+
+	test("r69 F8: request() after stop() reports stopped, and the judgement says so instead of 'check 대기 0번째'", async () => {
+		const r = rig(3, async () => ({ code: 0, output: "0 fail" }));
+		await r.runner.stop();
+		const row = r.fix.rows[0] as TaskRow;
+		expect(r.runner.request(row.taskId, HEAD)).toEqual({ state: "stopped" });
+		const results = await r.sweeper.sweep();
+		expect(results.map((result) => result.judgement?.pendingChecks)).toEqual([
+			"check 중단됨",
+			"check 중단됨",
+			"check 중단됨",
+		]);
 	});
 
 	test("AC-4: landing stops the task's checks first and rebases only after they are gone", async () => {

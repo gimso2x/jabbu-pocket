@@ -12,15 +12,14 @@ import {
 	peerSilenceMinutes,
 	readDiscordToken,
 } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
 import { CLI_FIELDS, LIVE_FIELDS, planReload, RESTART_FIELDS } from "../src/daemon/reload";
 import { channelBindings } from "../src/daemon/run";
 import { landModeOfRemote } from "../src/lanes/pr-land-remote";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
+import { PROMPT_LANGUAGES } from "../src/prompt-language";
 import { redact } from "../src/redact";
-import { PROMPT_LANGUAGES } from "../src/safety/prompt-language";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 let home: string;
@@ -275,18 +274,14 @@ describe("loadConfig", () => {
 		expect(err.message).toContain("field=agyExecutable");
 	});
 
-	test("agyAccounts and agyMcpServers load with agent agy, and are refused with the default agent omp", () => {
+	test("agyAccounts loads with agent agy, and is refused with the default agent omp", () => {
 		const accounts = { dir: "/srv/agy-accounts" };
-		const servers = [{ name: "mcp", command: "/usr/local/bin/mcp", args: ["--fast"], env: [] }];
-		writeConfig(baseConfig({ agent: "agy", agyAccounts: accounts, agyMcpServers: servers }));
+		writeConfig(baseConfig({ agent: "agy", agyAccounts: accounts }));
 		const cfg = loadConfig(home);
 		expect(cfg.agyAccounts).toEqual(accounts);
-		expect(cfg.agyMcpServers).toEqual(servers);
 		writeConfig(baseConfig({ agyAccounts: accounts }));
 		expect(catchError(() => loadConfig(home)).message).toContain("field=agent");
-		writeConfig(baseConfig({ agyMcpServers: servers }));
-		expect(catchError(() => loadConfig(home)).message).toContain("field=agent");
-		writeConfig(baseConfig({ agent: "omp", agyAccounts: accounts, agyMcpServers: servers }));
+		writeConfig(baseConfig({ agent: "omp", agyAccounts: accounts }));
 		expect(catchError(() => loadConfig(home)).message).toContain("field=agent");
 		// `agyExecutable` stays usable with agent omp: [TASK] workers with `workerModel: agy:<model>` need it.
 		writeConfig(baseConfig({ agyExecutable: "/home/u/.local/bin/agy" }));
@@ -415,32 +410,6 @@ describe("loadConfig", () => {
 		expect(err.message).toContain(`field=${field}`);
 	});
 
-	test("recallEnabled is optional and accepts a boolean", () => {
-		expect(loadConfig(home).recallEnabled).toBeUndefined();
-		writeConfig(baseConfig({ recallEnabled: false }));
-		expect(loadConfig(home).recallEnabled).toBe(false);
-		writeConfig(baseConfig({ recallEnabled: true }));
-		expect(loadConfig(home).recallEnabled).toBe(true);
-	});
-
-	test("idleKeepResident is optional and accepts a boolean", () => {
-		expect(loadConfig(home).idleKeepResident).toBeUndefined();
-		writeConfig(baseConfig({ idleKeepResident: false }));
-		expect(loadConfig(home).idleKeepResident).toBe(false);
-	});
-
-	test("AC-5: idStart is optional and accepts 1..9000", () => {
-		expect(loadConfig(home).idStart).toBeUndefined();
-		writeConfig(baseConfig({ idStart: 101 }));
-		expect(loadConfig(home).idStart).toBe(101);
-	});
-
-	test("peerHopLimit is optional and read as written", () => {
-		expect(loadConfig(home).peerHopLimit).toBeUndefined();
-		writeConfig(baseConfig({ peerHopLimit: { turns: 2, windowMinutes: 10 } }));
-		expect(loadConfig(home).peerHopLimit).toEqual({ turns: 2, windowMinutes: 10 });
-	});
-
 	test("peerSilenceAlert AC-5: default 10 minutes, 0 and 1440 accepted, a live field", () => {
 		const loaded = loadConfig(home);
 		expect(loaded.peerSilenceAlert).toBeUndefined();
@@ -455,30 +424,39 @@ describe("loadConfig", () => {
 		expect(RESTART_FIELDS as readonly string[]).not.toContain("peerSilenceAlert");
 	});
 
-	test("costCap is optional, keeps only the ceilings given, and reload treats it as live", () => {
-		expect(loadConfig(home).costCap).toBeUndefined();
-		writeConfig(baseConfig({ costCap: { turnUsd: 20 } }));
-		expect(loadConfig(home).costCap).toEqual({ turnUsd: 20 });
-		writeConfig(baseConfig({ costCap: { turnUsd: 20, dailyUsd: 300 } }));
-		expect(loadConfig(home).costCap).toEqual({ turnUsd: 20, dailyUsd: 300 });
-	});
-
-	test("candidates.minDays larger than windowDays is rejected; equal or smaller loads", () => {
-		writeConfig(baseConfig({ candidates: { minDays: 3, windowDays: 14 } }));
-		expect(loadConfig(home).candidates).toEqual({ minDays: 3, windowDays: 14 });
-		writeConfig(baseConfig({ candidates: { minDays: 14, windowDays: 14 } }));
-		expect(loadConfig(home).candidates).toEqual({ minDays: 14, windowDays: 14 });
-		writeConfig(baseConfig({ candidates: { minDays: 14, windowDays: 3 } }));
-		expect(catchError(() => loadConfig(home)).message).toContain("field=candidates.minDays");
-	});
-
-	test("candidates.minDays above the default windowDays is rejected even when windowDays is unset", () => {
-		writeConfig(baseConfig({ candidates: { minDays: 20 } }));
-		expect(catchError(() => loadConfig(home)).message).toContain("field=candidates.minDays");
-		writeConfig(baseConfig({ candidates: { minDays: 14 } }));
-		expect(loadConfig(home).candidates).toEqual({ minDays: 14 });
-		writeConfig(baseConfig({ candidates: { minDays: 20, windowDays: 30 } }));
-		expect(loadConfig(home).candidates).toEqual({ minDays: 20, windowDays: 30 });
+	test.each([
+		["recallEnabled is optional and accepts a boolean", {}, "recallEnabled", [false, true]],
+		["idleKeepResident is optional and accepts a boolean", {}, "idleKeepResident", [false]],
+		["AC-5: idStart is optional and accepts 1..9000", {}, "idStart", [101]],
+		["peerHopLimit is optional and read as written", {}, "peerHopLimit", [{ turns: 2, windowMinutes: 10 }]],
+		[
+			"costCap is optional, keeps only the ceilings given, and reload treats it as live",
+			{},
+			"costCap",
+			[{ turnUsd: 20 }, { turnUsd: 20, dailyUsd: 300 }],
+		],
+		[
+			"workerAgy loads as given; absent stays absent",
+			{ herdr: {} },
+			"workerAgy",
+			[{ model: "gemini-4-hydrogen-high" }],
+		],
+		[
+			"is optional; ssh alias / user@host and absolute or ~/ remoteDir are accepted, keep defaults off",
+			{},
+			"offsite",
+			[
+				{ ssh: "backup-box", remoteDir: "~/jabbu-backups" },
+				{ ssh: "ubuntu@10.0.0.5", remoteDir: "/srv/jabbu", keep: 7 },
+			],
+		],
+	] as const)("%s", (_name, base, key, givens) => {
+		writeConfig(baseConfig(base));
+		expect(loadConfig(home)[key]).toBeUndefined();
+		for (const given of givens) {
+			writeConfig(baseConfig({ ...base, [key]: given }));
+			expect(loadConfig(home)[key]).toEqual(given);
+		}
 	});
 
 	test("lanes.completionNudges was removed: any value loads with one config_key_ignored warning and is dropped", () => {
@@ -1029,14 +1007,6 @@ describe("channels.discord", () => {
 });
 
 describe("offsite", () => {
-	test("is optional; ssh alias / user@host and absolute or ~/ remoteDir are accepted, keep defaults off", () => {
-		expect(loadConfig(home).offsite).toBeUndefined();
-		writeConfig(baseConfig({ offsite: { ssh: "backup-box", remoteDir: "~/jabbu-backups" } }));
-		expect(loadConfig(home).offsite).toEqual({ ssh: "backup-box", remoteDir: "~/jabbu-backups" });
-		writeConfig(baseConfig({ offsite: { ssh: "ubuntu@10.0.0.5", remoteDir: "/srv/jabbu", keep: 7 } }));
-		expect(loadConfig(home).offsite).toEqual({ ssh: "ubuntu@10.0.0.5", remoteDir: "/srv/jabbu", keep: 7 });
-	});
-
 	test.each([
 		[{ ssh: "-oProxyCommand=x", remoteDir: "/srv/x" }, "offsite.ssh"],
 		[{ ssh: "host name", remoteDir: "/srv/x" }, "offsite.ssh"],
@@ -1174,13 +1144,6 @@ describe("herdr", () => {
 		expect(err.message).toContain(field);
 	});
 
-	test("workerAgy loads as given; absent stays absent", () => {
-		writeConfig(baseConfig({ herdr: {} }));
-		expect(loadConfig(home).workerAgy).toBeUndefined();
-		writeConfig(baseConfig({ herdr: {}, workerAgy: { model: "gemini-4-hydrogen-high" } }));
-		expect(loadConfig(home).workerAgy).toEqual({ model: "gemini-4-hydrogen-high" });
-	});
-
 	test.each([
 		["a string workerAgy", { workerAgy: "gemini" }, "(field=workerAgy)"],
 		["a missing model", { workerAgy: {} }, "(field=workerAgy.model)"],
@@ -1192,36 +1155,7 @@ describe("herdr", () => {
 		expect(err.message).toContain(field);
 	});
 
-	test("agyMcpServers loads as given; absent stays absent", () => {
-		expect(loadConfig(home).agyMcpServers).toBeUndefined();
-		const servers = [
-			{ name: "mcp", command: "/usr/local/bin/mcp", args: ["--fast"], env: [{ name: "X", value: "y" }] },
-		];
-		writeConfig(baseConfig({ agent: "agy", agyMcpServers: servers }));
-		expect(loadConfig(home).agyMcpServers).toEqual(servers);
-	});
-
 	test.each([
-		[
-			"an empty-string arg",
-			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", args: [""] }] },
-			"(field=agyMcpServers[0].args)",
-		],
-		[
-			"a NUL byte in an arg",
-			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", args: ["a\u0000b"] }] },
-			"(field=agyMcpServers[0].args)",
-		],
-		[
-			"a NUL byte in an env value",
-			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", env: [{ name: "X", value: "a\u0000b" }] }] },
-			"(field=agyMcpServers[0].env[0])",
-		],
-		[
-			"a control character in an env name",
-			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", env: [{ name: "X\u0001", value: "y" }] }] },
-			"(field=agyMcpServers[0].env[0])",
-		],
 		[
 			"a NUL byte in a usageLimits omp argv",
 			{ dashboard: { port: 7331, usageLimits: { omp: [["omp", "a\u0000b"]] } } },
@@ -1602,13 +1536,10 @@ describe("Discord-only: no other platform configured", () => {
 		expect(channels.map((binding) => binding.port.platform)).toEqual(["discord"]);
 
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config,
 			channels,
 			log,
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			gateSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
@@ -1756,6 +1687,22 @@ describe("qa-l low config (#1 #2 #3 #19)", () => {
 			writeConfig(baseConfig({ [key]: key === "webhook" ? { port: 8123 } : { repos: [], roots: [] } }));
 			const loaded = loadConfig(home);
 			expect(loaded.warnings).toContainEqual({ field: key, reason: "unknown_key" });
+			expect(key in loaded).toBe(false);
+		}
+	});
+
+	test("the fixed-default keys were removed: each loads with one unknown_key warning and is dropped", () => {
+		const removed = {
+			agyMcpServers: [],
+			ownerSilenceFallbackMinutes: 0,
+			providerConcurrency: { anthropic: 2 },
+			earlyForegroundReply: true,
+			candidates: { mode: "log" },
+		};
+		for (const [key, value] of Object.entries(removed)) {
+			writeConfig(baseConfig({ [key]: value }));
+			const loaded = loadConfig(home);
+			expect(loaded.warnings).toEqual([{ field: key, reason: "unknown_key" }]);
 			expect(key in loaded).toBe(false);
 		}
 	});

@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
+import { type CronSchedule, parseCron } from "../cron";
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import { countIncident, resolveIncidents } from "../store/incidents";
 import { checkSchemaVersion } from "../store/schema-version";
-import { type CronSchedule, parseCron } from "./cron";
 import {
 	MAX_MONITORS,
 	MONITOR_BACKLOG_MAX,
@@ -23,10 +23,8 @@ export { describeMonitorTrigger, monitorOptionSuffixes, nextFireOf } from "./mon
 export const NO_REPORT = "NO_REPORT";
 /** Entire-response / first-line / last-line answer that skips the chat delivery. */
 export const SILENT = "[SILENT]";
-export const MONITOR_ORIGIN_PREFIX = "monitor/";
 /** The same monitor failing with the same normalized error re-alerts after this long, not on every fire. */
 export const MONITOR_INCIDENT_REPEAT_MS = 24 * 60 * 60_000;
-export const monitorOrigin = (monitorId: string): string => `${MONITOR_ORIGIN_PREFIX}${monitorId}`;
 /** The whole-response / first-line / last-line markers that keep a monitor answer off the chat delivery. */
 const SILENT_MARKERS: ReadonlySet<string> = new Set([NO_REPORT, SILENT]);
 const isMarkerLine = (line: string | undefined): boolean => SILENT_MARKERS.has(line?.trim() ?? "");
@@ -300,8 +298,8 @@ const toEvent = (r: EventSql): MonitorEventRow => ({
 
 /** Events that still owe an authoring turn: a new fire behind them is queued (or skipped, per `overlap`). */
 const OWING = "('admitted','dispatched','failed')";
-const HEAD_STAGE_SQL = `SELECT event_id, stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`;
-const PENDING_COUNT_SQL = `SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING}`;
+export const HEAD_STAGE_SQL = `SELECT event_id, stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`;
+export const PENDING_COUNT_SQL = `SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING}`;
 const DISPATCHABLE_SQL = `SELECT * FROM monitor_events e WHERE stage IN ${OWING} AND event_id = (SELECT MIN(event_id) FROM monitor_events WHERE monitor_id = e.monitor_id AND stage IN ${OWING}) ORDER BY event_id`;
 const SKIP_EVENT_SQL =
 	"UPDATE monitor_events SET stage = 'skipped', next_attempt_at = NULL, error = ?, updated_at = ? WHERE event_id = ? AND stage IN ('admitted','failed')";
@@ -654,18 +652,19 @@ export class MonitorLedger {
 				payload: input.payload,
 				...(suppressReason === undefined ? {} : { forceSkipReason: suppressReason }),
 			});
-			// An overlap skip never reached the agent: its output is not "seen" (else the next identical one is `no_change`),
-			// and its edge stays armed (else the condition's fire is lost until it flips unmet and back). The exemption
-			// keys on the overlap rule firing, not on the absence of a suppress reason: a forced skip alone still
-			// stands (the script itself decided not to wake), but an overlap skip restores the edge even when the
-			// check was also suppressed.
+			// A skipped check never reached the agent: its output is not "seen" (else the next identical one is
+			// `no_change`), and its edge stays armed (else the condition's fire is lost until it flips unmet and
+			// back). An overlap skip restores for any fire, even when the check was also suppressed (r65 F2); a forced
+			// skip alone (wake gate, no_change) restores only for `edge` — for `every` the gated check still records
+			// the met state and hash.
 			const overlapSkipped = claim.status === "skipped_overlap" && claim.overlapSkipped;
-			if (overlapSkipped && input.outcome === "met")
+			if (claim.status === "skipped_overlap" && input.outcome === "met" && (overlapSkipped || fire === "edge"))
 				this.#db
 					.query("UPDATE monitors SET last_output_hash = ?, last_script_state = ? WHERE id = ?")
 					.run(monitor.lastOutputHash, monitor.lastScriptState, monitor.id);
-			if (once && (claim.status === "admitted" || (claim.status === "skipped_overlap" && !overlapSkipped)))
-				this.setEnabled(monitor.id, false);
+			// A one-shot is spent only by a fire the agent actually saw: a skipped check — overlap or forced —
+			// leaves the monitor enabled.
+			if (once && claim.status === "admitted") this.setEnabled(monitor.id, false);
 			return claim;
 		})();
 	}

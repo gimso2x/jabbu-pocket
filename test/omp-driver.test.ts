@@ -1,11 +1,12 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { StallEscalation } from "../src/core/mailbox";
 import { OWNER_STOPPED_TEXT } from "../src/core/mailbox-notices";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { MONITOR_STALL_ABORT_MS, STALL_NOTIFY_MS } from "../src/core/types";
 import { createLogger } from "../src/log";
+import { OMP_LAST_ANSWER_FILE } from "../src/omp/agy-last-answer";
 import {
 	type OmpDialogAnswerer,
 	type OmpDialogResponse,
@@ -16,7 +17,8 @@ import {
 } from "../src/omp/driver";
 import { buildChildEnv } from "../src/omp/env";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
-import { leafIdViaCursor, RpcOmpDriver, type RpcOmpDriverOptions, TAIL_WAIT_MS } from "../src/omp/rpc-driver";
+import { RpcOmpDriver, type RpcOmpDriverOptions, TAIL_WAIT_MS } from "../src/omp/rpc-driver";
+import { leafIdViaCursor } from "../src/omp/rpc-helpers";
 import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import { redact } from "../src/redact";
 import type { HostToolDef } from "../src/safety/host-tools";
@@ -497,8 +499,11 @@ test("ExtensionUiTap: a prompt that never answers leaves no command_output for t
 });
 
 /** A driver over a fake peer, with its finals, warn log lines and a barrier that proves earlier stdout was read. */
-async function startPeerDriver(peer = new FakeOmpPeer(), extra: Partial<RpcOmpDriverOptions> = {}) {
-	const dir = tempDir("jabbu-peer-");
+async function startPeerDriver(
+	peer = new FakeOmpPeer(),
+	extra: Partial<RpcOmpDriverOptions> = {},
+	dir = tempDir("jabbu-peer-"),
+) {
 	const warns: string[] = [];
 	const driver = new RpcOmpDriver({
 		ompExecutable: fakeOmpExecutable(dir),
@@ -536,7 +541,7 @@ async function startPeerDriver(peer = new FakeOmpPeer(), extra: Partial<RpcOmpDr
 		peer.push({ type: "extension_ui_request", method: "notify", id });
 		return seen.promise;
 	};
-	return { driver, peer, finals, untilFinals, warns, readAll };
+	return { driver, peer, finals, untilFinals, warns, readAll, dir };
 }
 
 const promptResult = (id: string, status: string, extra: Record<string, unknown> = {}) => ({
@@ -1639,6 +1644,89 @@ describe("osa-session-settled: the mailbox side of the wait", () => {
 			]);
 		} finally {
 			await harness.close();
+		}
+	});
+});
+
+describe("RpcOmpDriver durable answer record (r66 F1)", () => {
+	test("a completed turn files its answer (+opRef) in omp-last-answer.json, 0600", async () => {
+		const peer = new FakeOmpPeer();
+		peer.replies.set("prompt", () => "hold");
+		const { driver, finals, untilFinals, dir } = await startPeerDriver(peer);
+		try {
+			const promptPromise = driver.prompt("hello");
+			const command = await peer.command((c) => c.type === "prompt");
+			peer.push(promptResult(command.id ?? "", "completed"));
+			peer.respond(command, { data: { agentInvoked: true } });
+			const opRef = await promptPromise;
+			await untilFinals(1);
+			expect(finals[0]).toEqual({ opRef, status: "completed", text: "fake assistant text" });
+			expect(JSON.parse(readFileSync(join(dir, "s", OMP_LAST_ANSWER_FILE), "utf8"))).toEqual({
+				opRef,
+				text: "fake assistant text",
+			});
+			expect(statSync(join(dir, "s", OMP_LAST_ANSWER_FILE)).mode & 0o777).toBe(0o600);
+		} finally {
+			await driver.stop();
+		}
+	});
+
+	test("a slash-command final files the command output, never the last assistant text", async () => {
+		const peer = new FakeOmpPeer();
+		peer.replies.set("prompt", () => "hold");
+		peer.replies.set("get_last_assistant_text", () => ({ data: { text: "previous turn answer" } }));
+		const { driver, finals, untilFinals, dir } = await startPeerDriver(peer);
+		try {
+			const promptPromise = driver.prompt("/usage");
+			const command = await peer.command((c) => c.type === "prompt");
+			peer.push({ type: "command_output", text: "Usage: 12 requests" });
+			peer.respond(command, { data: { agentInvoked: false } });
+			const opRef = await promptPromise;
+			await untilFinals(1);
+			expect(finals[0]).toEqual({ opRef, status: "completed", text: "Usage: 12 requests" });
+			expect(JSON.parse(readFileSync(join(dir, "s", OMP_LAST_ANSWER_FILE), "utf8"))).toEqual({
+				opRef,
+				text: "Usage: 12 requests",
+			});
+		} finally {
+			await driver.stop();
+		}
+	});
+
+	test("a failed answer write only warns (omp.answer_failed) and still delivers the final", async () => {
+		const peer = new FakeOmpPeer();
+		peer.replies.set("prompt", () => "hold");
+		const { driver, finals, untilFinals, warns, dir } = await startPeerDriver(peer);
+		mkdirSync(join(dir, "s", OMP_LAST_ANSWER_FILE), { recursive: true });
+		try {
+			const promptPromise = driver.prompt("hello");
+			const command = await peer.command((c) => c.type === "prompt");
+			peer.push(promptResult(command.id ?? "", "completed"));
+			peer.respond(command, { data: { agentInvoked: true } });
+			await promptPromise;
+			await untilFinals(1);
+			expect(finals[0]).toMatchObject({ status: "completed", text: "fake assistant text" });
+			expect(warns.some((line) => line.includes("omp.answer_failed"))).toBe(true);
+		} finally {
+			await driver.stop();
+		}
+	});
+
+	test("an error final files nothing: no completed answer exists to record", async () => {
+		const peer = new FakeOmpPeer();
+		peer.replies.set("prompt", () => "hold");
+		const { driver, finals, untilFinals, dir } = await startPeerDriver(peer);
+		try {
+			const promptPromise = driver.prompt("second");
+			const command = await peer.command((c) => c.type === "prompt");
+			peer.push(promptResult(command.id ?? "", "error", { error: { message: "boom" } }));
+			peer.respond(command, { data: {} });
+			await promptPromise;
+			await untilFinals(1);
+			expect(finals[0]).toMatchObject({ status: "error", text: "" });
+			expect(existsSync(join(dir, "s", OMP_LAST_ANSWER_FILE))).toBe(false);
+		} finally {
+			await driver.stop();
 		}
 	});
 });

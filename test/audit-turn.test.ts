@@ -2,14 +2,14 @@
 // caused (dispatch-audit.jsonl `turn`) can be grouped and matched with that turn's log lines.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import type { CreateMessageArgs } from "../src/discord/transport";
 import { type AuditContext, auditContext } from "../src/dispatch/audit";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { discordBinding, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;
 const SUMMARY = "force push main";
@@ -35,8 +35,7 @@ beforeEach(async () => {
 	transport = new ContextTransport();
 	turnStarted = Promise.withResolvers<string>();
 	driver = new FakeOmpDriver({ sessionDir: join(home.dir, "s"), store: new FakeSessionStore(), holdTurns: true });
-	daemon = new Daemon({
-		...daemonTestOptions(),
+	daemon = testDaemon({
 		config: home.config,
 		channels: [discordBinding(transport)],
 		log: createLogger({
@@ -47,8 +46,6 @@ beforeEach(async () => {
 			clock: { now: () => Date.now() },
 			redact,
 		}),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
 		driverFactory: () => driver,
 	});
 	await daemon.start();

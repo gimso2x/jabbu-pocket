@@ -13,14 +13,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
 import type { OmpFinal, OmpSessionDriver } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { writeFreeze } from "../src/ops/freeze";
 import { redact } from "../src/redact";
 import { withSkillLock } from "../src/review/skill-io";
-import { verifySkillLock, writeSkillLock } from "../src/review/skill-lock";
 import {
 	backupSkillRevision,
 	buildSkillReviewPrompt,
@@ -41,7 +40,7 @@ import {
 import { injectTargetLine } from "../src/safety/inject-target";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { killSpawned, runMain } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 let dir: string;
 
@@ -782,14 +781,12 @@ describe("skill revisions (install safety net)", () => {
 		expect(readFileSync(join(path, "SKILL.md"), "utf8")).toBe("v2");
 	});
 
-	test("rollback recovers a stale rollback-tmp orphan as a revision instead of leaving it to pollute verify", () => {
+	test("rollback recovers a stale rollback-tmp orphan as a revision instead of leaving it behind", () => {
 		const path = skillDir();
 		expect(backupSkillRevision(path, 1_700_000_000_000)).toBeUndefined();
 		writeFileSync(join(path, "SKILL.md"), "v1", { mode: 0o600 });
 		expect(backupSkillRevision(path, 1_700_000_500_000)).toBeDefined();
 		writeFileSync(join(path, "SKILL.md"), "v2", { mode: 0o600 });
-		const lockPath = join(path, "lock.json");
-		writeSkillLock(path, lockPath);
 		// A rollback killed between its two renames leaves the previous revision in an orphan temp file.
 		writeFileSync(join(path, "SKILL.md.00000000-0000-4000-8000-000000000000.rollback-tmp"), "v0", {
 			mode: 0o600,
@@ -802,7 +799,6 @@ describe("skill revisions (install safety net)", () => {
 				.map((p) => readFileSync(p, "utf8"))
 				.sort(),
 		).toEqual(["v1", "v2"]);
-		expect(verifySkillLock(path, lockPath).added).toEqual([]);
 	});
 
 	test("install and rollback refuse while another writer holds the skill lock", () => {
@@ -890,8 +886,7 @@ describe("!distill (daemon)", () => {
 	async function boot(opts: { stopDrainMs?: number } = {}): Promise<Daemon> {
 		const sessions = new FakeSessionStore();
 		const clock = { now: () => Date.now() };
-		const started = new Daemon({
-			...daemonTestOptions(),
+		const started = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			clock,
@@ -903,7 +898,6 @@ describe("!distill (daemon)", () => {
 				clock,
 				redact,
 			}),
-			ompVersion: "omp-test 0",
 			bootId: "boot-distill",
 			stopDrainMs: opts.stopDrainMs ?? 0,
 			sweepMs: 3_600_000,
