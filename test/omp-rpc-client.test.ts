@@ -18,6 +18,7 @@ import {
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import { redact } from "../src/redact";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
+import { until } from "./helpers/process-wait";
 import { within } from "./helpers/within";
 
 const root = mkdtempSync(join(tmpdir(), "jabbu-rpc-client-"));
@@ -695,6 +696,24 @@ describe("session commands", () => {
 		expect(info.signal).toBe("SIGKILL");
 		expect(info.uptimeMs).toBeGreaterThanOrEqual(0);
 		expect(JSON.parse(info.stdoutLast ?? "{}")).toMatchObject({ type: "agent_end", stopReason: "error" });
+	});
+
+	test("onExit carries the stdout read: total, longest line and time since the last", async () => {
+		const peer = new FakeOmpPeer();
+		const client = await startedClient(peer);
+		const exit = Promise.withResolvers<RpcExit>();
+		client.onExit((info) => exit.resolve(info));
+		const frames: string[] = [];
+		client.onFrame(() => frames.push("x"));
+		const lines = [{ type: "a" }, { type: "bb", pad: "p".repeat(5000) }];
+		for (const line of lines) peer.push(line);
+		await until(() => frames.length === 2, "both frames read");
+		peer.exit(1);
+		const info = await within(exit.promise, 2_000, "onExit");
+		const sizes = lines.map((line) => JSON.stringify(line).length);
+		expect(info.maxFrame).toBe(Math.max(...sizes));
+		expect(info.readBytes).toBeGreaterThanOrEqual(sizes.reduce((a, b) => a + b, 0));
+		expect(info.sinceLastMs).toBeGreaterThanOrEqual(0);
 	});
 
 	test("a pending request of a child that died silent is rejected with the lifetime, not a blank", async () => {

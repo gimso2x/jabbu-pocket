@@ -31,13 +31,12 @@ export {
 
 /*
  * omp's stdio RPC, spoken directly: no file of the omp package is imported (types included), so an omp executable is
- * whatever `ompExecutable` names — the package's `dist/cli.js` or the standalone binary `omp update` installs.
+ * whatever `ompExecutable` names (`dist/cli.js` or the standalone binary).
  *
- * Wire (omp 19, `--mode rpc` / `rpc-ui`): one JSON object per stdout line. The child first writes `ready`; when it
- * offers protocol 2 the client sends `negotiate_protocol` and from then on a logical frame longer than one line
- * (1 MiB) arrives as consecutive `rpc_chunk` lines (base64 slices of its UTF-8 JSON, at most 256 KiB each, 64 MiB in
- * all). Commands carry an `id` the `response` echoes; everything else is an event or a request from the child
- * (`host_tool_call`, `host_tool_cancel`, `extension_ui_request`).
+ * Wire (omp 19, `--mode rpc` / `rpc-ui`): one JSON object per stdout line, `ready` first. With protocol 2 (after
+ * `negotiate_protocol`) a frame over 1 MiB arrives as consecutive `rpc_chunk` lines (base64 slices of its UTF-8 JSON,
+ * at most 256 KiB each, 64 MiB in all). Commands carry an `id` the `response` echoes; everything else is an event or
+ * a request from the child (`host_tool_call`, `host_tool_cancel`, `extension_ui_request`).
  */
 
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -80,8 +79,7 @@ export interface PromptResultFrame {
 	id?: string;
 	status: "completed" | "aborted" | "error";
 	error?: { message: string };
-	/** omp's settle predicate when the agent yielded: `false` means background work (a job, a queued message) may
-	 * still open runs of its own, and `session_settled` follows once it drains. */
+	/** omp's settle predicate when the agent yielded: `false` means background work may still open runs (`session_settled` follows). */
 	sessionSettled?: boolean;
 }
 
@@ -159,10 +157,7 @@ export interface OmpRpcClientOptions {
 	terminationGraceMs?: number;
 }
 
-/**
- * One omp child over stdio RPC. `start()` spawns it and resolves once it is ready (protocol negotiated, host tools
- * registered); `stop()` ends the process group. Not restartable: a new child is a new client.
- */
+/** One omp child over stdio RPC: `start()` resolves once it is ready; `stop()` ends the process group. Not restartable. */
 export class OmpRpcClient {
 	readonly #options: OmpRpcClientOptions;
 	#child: RpcChild | undefined;
@@ -182,9 +177,12 @@ export class OmpRpcClient {
 	readonly #sessionListeners = new Set<(event: OmpEvent) => void>();
 	readonly #promptResultListeners = new Set<(frame: PromptResultFrame) => void>();
 	readonly #exitListeners = new Set<(exit: RpcExit) => void>();
-	/** Spawn time (lifetime in the exit report) and the last stdout line read (`stdoutLast`). */
+	/** Spawn time and stdout read so far (exit report): last line, total bytes, biggest line, time of the last one. */
 	#spawnedAt = 0;
 	#lastLine: string | undefined;
+	#readBytes = 0;
+	#maxFrame = 0;
+	#lastAt = 0;
 	readonly #protocolErrorListeners = new Set<(error: RpcProtocolError) => void>();
 	#ready: PromiseWithResolvers<Record<string, unknown>> | undefined;
 
@@ -277,7 +275,7 @@ export class OmpRpcClient {
 			const kill = setTimeout(() => child.signal("SIGKILL"), this.#options.terminationGraceMs ?? TERMINATION_GRACE_MS);
 			await child.exited.catch(() => null);
 			clearTimeout(kill);
-			// The group may be gone already — and its pgid reused. Only signal stragglers while the group is still there.
+			// The group may be gone (pgid reused): only signal stragglers while it is still there.
 			try {
 				process.kill(-child.pid, 0);
 				child.signal("SIGKILL");
@@ -291,7 +289,15 @@ export class OmpRpcClient {
 	#onExit(child: RpcChild, code: number | null): void {
 		const signal = child.signalCode?.() ?? null;
 		const stdoutLast = stdoutLastOf(this.#lastLine);
-		const exit: RpcExit = { code, signal, uptimeMs: Date.now() - this.#spawnedAt, stderr: child.stderr() };
+		const exit: RpcExit = {
+			code,
+			signal,
+			uptimeMs: Date.now() - this.#spawnedAt,
+			stderr: child.stderr(),
+			readBytes: this.#readBytes,
+			maxFrame: this.#maxFrame,
+			sinceLastMs: Date.now() - (this.#lastAt || this.#spawnedAt),
+		};
 		if (stdoutLast !== undefined) exit.stdoutLast = stdoutLast;
 		this.#ready?.reject(new Error(exitMessage(exit, " before ready")));
 		const message = exitMessage(exit);
@@ -323,6 +329,9 @@ export class OmpRpcClient {
 				if (line.trim() === "") continue;
 				if (this.#exitError !== undefined) return;
 				this.#lastLine = line;
+				this.#readBytes += line.length;
+				this.#maxFrame = Math.max(this.#maxFrame, line.length);
+				this.#lastAt = Date.now();
 				const value = parseObject(line);
 				if (value === undefined) {
 					this.#options.onUnreadable?.(line);
@@ -378,16 +387,14 @@ export class OmpRpcClient {
 		const { id, toolCallId, toolName } = frame;
 		const args = frame.arguments;
 		if (typeof id !== "string" || typeof toolCallId !== "string" || typeof toolName !== "string" || !isRecord(args)) {
-			// A malformed frame is answered when it can still be addressed by `id`; without a usable `id`
-			// it stays silent (it already reached the frame listeners) and the hook records it for the log.
+			// Answered when it can still be addressed by `id`; else silent (listeners saw it) and the hook logs it.
 			const reason =
 				typeof toolCallId !== "string" ? "toolCallId" : typeof toolName !== "string" ? "toolName" : "arguments";
 			if (typeof id === "string") this.#toolError(id, `malformed host_tool_call: ${reason} has the wrong type`);
 			else this.#options.onMalformedToolCall?.(JSON.stringify(frame).slice(0, 200));
 			return;
 		}
-		// A re-delivered frame replays the stored result instead of running the tool twice; a
-		// duplicate still in flight is ignored — the running call answers it.
+		// A re-delivered frame replays the stored result; a duplicate still in flight is ignored.
 		if (this.#completedToolCalls.has(id)) {
 			this.#writeQuiet({ type: "host_tool_result", id, ...this.#completedToolCalls.get(id) });
 			return;
@@ -398,9 +405,7 @@ export class OmpRpcClient {
 			this.#toolError(id, `Host tool "${toolName}" is not registered`);
 			return;
 		}
-		// The schema promises `additionalProperties: false`; enforce it here, where every tool call
-		// arrives, instead of trusting omp to. A typo'd key (`nam`, `hst`, `breif`) is refused with
-		// its name instead of silently taking the wrong path with the key dropped.
+		// Enforce the schema's `additionalProperties: false` here: a typo'd key is refused by name, not dropped.
 		const unknownParam = unknownToolParam(tool, args);
 		if (unknownParam !== undefined) {
 			this.#toolError(id, `unknown parameter "${unknownParam}" for host tool "${toolName}"`);
@@ -426,7 +431,7 @@ export class OmpRpcClient {
 		}
 	}
 
-	/** One frame to the child outside request tracking (dialog answers, `set_ask_dialog`, tool results). */
+	/** One frame to the child outside request tracking (dialog answers, tool results). */
 	write(frame: Record<string, unknown>): void {
 		if (!this.#child) throw new OmpDriverError("not_started", "rpc client not started");
 		this.#child.write(`${JSON.stringify(frame)}\n`);
@@ -441,7 +446,7 @@ export class OmpRpcClient {
 		}
 	}
 
-	/** An `isError` `host_tool_result` for `id` (unknown tool, unknown parameter, throwing tool); the result is kept for replay. */
+	/** An `isError` `host_tool_result` for `id`; the result is kept for replay. */
 	#toolError(id: string, text: string): void {
 		const result: RpcToolResult = { content: [{ type: "text", text }], details: {} };
 		this.#rememberToolCall(id, result, true);
@@ -455,9 +460,7 @@ export class OmpRpcClient {
 			this.#completedToolCalls.delete(this.#completedToolCalls.keys().next().value as string);
 	}
 
-	/** One command out; `timeoutMs` overrides the client default: 0 means no timer. `compact` needs that — its
-	 * response carries an LLM summary call, so 30 s is a normal, not a stuck, answer; a request that never comes back
-	 * still ends at the child's exit (`#rejectAll`) or `stop()`. */
+	/** One command out; `timeoutMs` overrides the client default (0: no timer, for `compact`'s slow LLM answer). */
 	#request(command: Record<string, unknown> & { type: string }, timeoutMs?: number): Promise<Response> {
 		if (this.#exitError) return Promise.reject(this.#exitError);
 		const id = `req_${++this.#requestId}`;
