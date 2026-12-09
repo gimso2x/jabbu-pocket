@@ -287,6 +287,16 @@ describe("collectLaneDiff after a rebase (qa50b H-5)", () => {
 		expect(classifyLaneCompletion({ summary: "feature added", diff })).toEqual([]);
 	});
 
+	test("a local base behind origin's: commits the lane merged from origin's base are not judged", async () => {
+		const { dir, base0, head } = rebasedLane();
+		// The lane lands by PR: `origin/main` moved, the shared repository's local `main` was not pulled yet.
+		git(dir, "update-ref", "refs/remotes/origin/main", git(dir, "rev-parse", "main"));
+		git(dir, "update-ref", "refs/heads/main", base0);
+		const { diff } = await collectLaneDiff(dir, { baseSha: base0, baseBranch: "main" }, head);
+		expect(diff).toContain("+++ b/feature.ts");
+		expect(diff).not.toContain("basework.test.ts");
+	});
+
 	test("the lane's own skipped test, even in a base-side file, is still judged", async () => {
 		const { dir, base0 } = rebasedLane();
 		const head = commit(
@@ -480,6 +490,54 @@ describe("undeclared_feature_removal", () => {
 		expect(declared("")).toEqual([CAT]);
 	});
 
+	test("a whole file the declared text names is deleted on purpose; whole-file deletion not declared still asks", () => {
+		const gone = (file: string): string =>
+			[
+				`diff --git a/${file} b/${file}`,
+				`--- a/${file}`,
+				"+++ /dev/null",
+				"@@ -1,1 +0,0 @@",
+				"-export const score = 1;",
+			].join("\n");
+		const verdict = (diff: string, declared: string) =>
+			classifyLaneCompletion({ summary: "done", diff, declared }).map((r) => r.category);
+		const f = "src/eval/run.ts";
+		expect(verdict(gone(f), `## 범위\n- 삭제: \`${f}\``)).toEqual([]);
+		expect(verdict(gone(f), "## 범위\n- 삭제: `src/eval/other.ts`")).toEqual([CAT]);
+		expect(verdict(diffOf(f, "-export const score = 1;"), `- 삭제: \`${f}\``)).toEqual([CAT]);
+		for (const line of [
+			`- 수정: \`${f}\``,
+			`## 제외\n- \`${f}\``,
+			`\`${f}\`는 건드리지 않는다`,
+			`삭제하지 않는다: \`${f}\``,
+		])
+			expect(verdict(gone(f), line)).toEqual([CAT]);
+	});
+
+	test("plan path cap: absolute and relative spellings of one plan count once, the cap keeps the first five", async () => {
+		const root = mkdtempSync(join(tmpdir(), "plan-cap-"));
+		try {
+			mkdirSync(join(root, "doc/plans"), { recursive: true });
+			for (let i = 1; i <= 7; i++) writeFileSync(join(root, `doc/plans/p${i}.md`), `PLAN-${i}`);
+			const brief = [
+				`${root}/doc/plans/p1.md`,
+				"doc/plans/p1.md",
+				"doc/plans/p2.md",
+				`${root}/doc/plans/p3.md`,
+				"doc/plans/p4.md",
+				`${root}/doc/plans/p5.md`,
+				"doc/plans/p6.md",
+				`${root}/doc/plans/p7.md`,
+			].join(" ");
+			const lane = { cwd: root, meta: { brief, worktree: root } } as unknown as LaneRow;
+			const text = await laneDeclared(lane);
+			for (const n of [1, 2, 3, 4, 5]) expect(text).toContain(`PLAN-${n}`);
+			for (const n of [6, 7]) expect(text).not.toContain(`PLAN-${n}`);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	test("planPathsIn takes repository plan paths once, not other paths or a longer suffix", () => {
 		expect(
 			planPathsIn(
@@ -613,6 +671,17 @@ describe("qa-z lane integrity edges", () => {
 			const lane = { cwd: worktree, meta: { brief: "doc/plans/x.md", worktree } } as unknown as LaneRow;
 			expect(await laneDeclared(lane, records)).toContain("기록 저장소 계획");
 			expect(await laneDeclared(lane)).not.toContain("기록 저장소 계획");
+			// The 2026-12 lanes named the spec by absolute path, so it was never read and every removal asked the owner.
+			const absolute = {
+				cwd: worktree,
+				meta: { brief: `스펙 ${records}/doc/plans/x.md`, worktree },
+			} as unknown as LaneRow;
+			expect(await laneDeclared(absolute, records)).toContain("기록 저장소 계획");
+			const elsewhere = {
+				cwd: worktree,
+				meta: { brief: "스펙 /other/doc/plans/x.md", worktree },
+			} as unknown as LaneRow;
+			expect(await laneDeclared(elsewhere, records)).not.toContain("기록 저장소 계획");
 		} finally {
 			rmSync(worktree, { recursive: true, force: true });
 			rmSync(records, { recursive: true, force: true });
