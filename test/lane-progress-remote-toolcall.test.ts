@@ -105,6 +105,26 @@ describe("lane progress: remote tool call evidence (r63 remote-primitives F1)", 
 		h.close();
 	});
 
+	test("after /new the newest session file of the host epoch dir is discovered (r71 F1)", async () => {
+		const { h, lane } = await laneOnHost(undefined);
+		const e1 = join(remoteRoot, lane.originKey, "e1");
+		const e2 = join(remoteRoot, lane.originKey, "e2");
+		mkdirSync(e1, { recursive: true });
+		mkdirSync(e2, { recursive: true });
+		writeFileSync(join(e1, "old.jsonl"), call("c1", "bash") + result("c1", "old run"));
+		writeFileSync(join(e2, "s.jsonl"), call("c2", "grep") + result("c2", "3 hits"));
+		h.store.newEpoch(lane.originKey, join(home.dir, "sessions", lane.originKey, "e2"));
+		expect(await h.manager.progress(lane.originKey, "searched", { evidence: { toolCallId: "c2" } })).toBe(
+			"progress recorded",
+		);
+		expect(h.store.getLane(lane.name)?.meta.milestoneEvidence).toMatchObject({ toolCallId: "c2", tool: "grep" });
+		// The pre-`/new` call is no longer evidence: discovery follows the live epoch, not the frozen e1 dir.
+		const stale = await h.manager.progress(lane.originKey, "old run", { evidence: { toolCallId: "c1" } });
+		expect(stale).toStartWith("progress not recorded: ");
+		expect(stale).toContain("no finished tool call c1");
+		h.close();
+	});
+
 	test("without a driver and without a host session file there is nothing to check", async () => {
 		const { h, lane } = await laneOnHost(undefined);
 		const reply = await h.manager.progress(lane.originKey, "no proof", { evidence: { toolCallId: "c1" } });

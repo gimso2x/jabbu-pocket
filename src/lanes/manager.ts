@@ -1172,7 +1172,7 @@ export class LaneManager {
 			options.evidence,
 			sessionFile,
 			ops,
-			remoteToolCallReaderOf(this.#deps.remoteLane, lane),
+			remoteToolCallReaderOf(this.#deps.remoteLane, lane, origin?.epoch),
 		);
 		if (!evidence.ok && options.needsOwner !== true) return `progress not recorded: ${evidence.reason}`;
 		const recorded = evidence.ok
