@@ -923,4 +923,32 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 		expect(pushArgv).toHaveLength(1);
 		expect(pushArgv[0]?.join(" ")).toContain("node2:/remote/node2/repo");
 	});
+
+	test("a local branch named origin/foo is synced, not mistaken for the tracking ref (r72 F3)", async () => {
+		// Origin repo O: branch foo at C2. Local repo L: a local branch literally named origin/foo at B.
+		const origin = makeRepo(repos, "jabbu-r72-origin-");
+		git(origin, "checkout", "-b", "foo");
+		const c2 = commitIn(origin, "foo.txt");
+		git(origin, "checkout", "main");
+		const local = makeRepo(repos, "jabbu-r72-local-");
+		git(local, "remote", "add", "origin", "https://example.invalid/repo.git");
+		git(local, "checkout", "-b", "origin/foo");
+		const b = commitIn(local, "local-only.txt");
+		git(local, "checkout", "main");
+		expect(b).not.toBe(c2);
+		const synced = await syncLocalBaseToRemote({
+			localRepo: local,
+			remoteRepo: origin,
+			sshTarget: "node2",
+			baseRef: "origin/foo",
+			address: (_ssh, remote) => remote,
+		});
+		expect(synced.ok).toBe(true);
+		if (!synced.ok) return;
+		// The local tip (not the remote's foo) is pushed to a temporary ref.
+		expect(synced.syncedSha).toBe(b);
+		expect(git(origin, "for-each-ref", "refs/jabbu/base")).not.toBe("");
+		await synced.cleanup?.();
+		expect(git(origin, "for-each-ref", "refs/jabbu/base")).toBe("");
+	});
 });

@@ -1,7 +1,7 @@
 // The send write-ahead of an inbound row: `sending` is recorded right before a prompt or steer, so a send whose outcome
 // never reached the ledger (a restart cut, kill -9, a `request_timeout` the child may have read) is parked as
 // `uncertain` instead of being sent twice. Missing one input beats running it twice.
-import { OmpDriverError } from "../omp/driver";
+import { OmpDriverError, type OmpSessionDriver } from "../omp/driver";
 import type { InboundRow } from "../store/db-rows";
 import { type MailboxDeps, sessionToResume } from "./mailbox-types";
 import {
@@ -54,6 +54,15 @@ export function settleDeadProcessRows(store: MailboxDeps["store"], log: MailboxD
  * first, send nothing) or `failed` (the write itself failed, so nothing may be sent — the row stays pending).
  */
 export type SendClaim = "claimed" | "taken" | "failed";
+
+/** Cursor read before anything is sent: a failure (logged as `event`) means nothing reached the child; `undefined` leaves the row pending. */
+export async function readEntryCursor(deps: SendDeps, driver: OmpSessionDriver, row: InboundRow, event: string) {
+	try {
+		return await driver.leafId();
+	} catch (error) {
+		deps.log.warn(event, { origin: deps.originKey, id: row.platformMessageId, action: "defer", error: String(error) });
+	}
+}
 
 /**
  * The claim and write-ahead in one statement: pending -> sending right before a prompt or steer, only while the row is

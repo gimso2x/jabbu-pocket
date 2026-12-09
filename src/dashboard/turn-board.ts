@@ -8,11 +8,11 @@ import { previewMemo } from "../core/preview-line";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
 import { discordSentAt } from "../discord/backfill";
 import { INBOUND_STARVATION_MS } from "../ops/gates";
-import { redact } from "../redact";
 import type { ContextLoad } from "./context-load";
 import { readLaneTitleMap } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { readDb } from "./read-db";
+import { cleanError } from "./section-cache";
 import type { SessionModel } from "./session-model";
 
 const TURN_LIMIT = 200;
@@ -20,7 +20,6 @@ const TURN_LIMIT = 200;
 const THREAD_WINDOW_MS = 24 * 3_600_000;
 const THREAD_LIMIT = 200;
 const THREAD_RECENT = 20;
-const ERROR_CHARS = 200;
 
 const TURN_COLUMNS = `inbound_id, platform_message_id, origin_key, text_ref, thread_ref, created_at, dispatched_at,
 	last_event_at, CASE state WHEN 'sending' THEN 'dispatched' ELSE state END AS state`;
@@ -388,7 +387,7 @@ export function buildTurnsSection(
 			threads.push(...peerTurns.threads);
 		} catch (error) {
 			const msg = error instanceof Error ? error.message : String(error);
-			const detail = redact(msg).replace(/\s+/g, " ").trim().slice(0, ERROR_CHARS);
+			const detail = cleanError(msg);
 			peerErrors.push({ install: peer.name, error: `db를 읽지 못함: ${detail}` });
 		}
 	}
