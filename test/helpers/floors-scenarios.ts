@@ -21,13 +21,22 @@ const SURFACE: FloorsSurface = {
 
 /** Every floors text the prompt builders can give for the fixed inputs below, by scenario name; `language` undefined = the default. */
 export function floorsScenarios(language?: PromptLanguage): Record<string, string> {
-	return Object.fromEntries(
-		Object.entries(rawScenarios(language)).map(([name, text]) => [
-			name,
-			// The bun and checkout paths differ per machine.
-			text.replaceAll(JABBU_MAIN, "<MAIN>").replaceAll(JABBU_BUN, "<BUN>"),
-		]),
-	);
+	// The resume line names the detached CLI call for the daemon home (`jabbuCli(process.env)`), so a developer
+	// shell's `JABBU_HOME` would change these texts (and the golden hashes pinned from them) per machine. Build
+	// with it unset: the pinned text is the env-independent one any plain checkout produces, CI included.
+	const home = process.env.JABBU_HOME;
+	delete process.env.JABBU_HOME;
+	try {
+		return Object.fromEntries(
+			Object.entries(rawScenarios(language)).map(([name, text]) => [
+				name,
+				// The bun and checkout paths differ per machine.
+				text.replaceAll(JABBU_MAIN, "<MAIN>").replaceAll(JABBU_BUN, "<BUN>"),
+			]),
+		);
+	} finally {
+		if (home !== undefined) process.env.JABBU_HOME = home;
+	}
 }
 
 function rawScenarios(language?: PromptLanguage): Record<string, string> {
