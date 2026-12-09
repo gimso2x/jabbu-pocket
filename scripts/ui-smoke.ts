@@ -19,6 +19,7 @@ import type { JabbuConfig } from "../src/config";
 import { callDaemon } from "../src/daemon/ipc";
 import { snapshotReader } from "../src/dashboard/snapshot-assembly";
 import { startDashboardServer } from "../src/dashboard/server";
+import "../src/monitors/store-ledgers";
 import { redact } from "../src/redact";
 import { openStore } from "../src/store/db";
 import { threadIdForMessage } from "../src/store/web-messages";

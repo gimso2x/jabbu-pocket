@@ -158,7 +158,7 @@ export function buildStatus(
 		origins,
 		ledger: ledgerFrom(deliveryCounts),
 		inbound,
-		monitors: summarizeMonitorRows(store.listMonitorRows()),
+		monitors: summarizeMonitorRows(store.monitors.listMonitorRows()),
 		openGates,
 	};
 }

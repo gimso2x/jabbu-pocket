@@ -1,14 +1,17 @@
+import type { ChannelAdapter } from "../channel/adapter";
 import { MAX_INBOUND_FILES } from "../channel/attachments";
-import { GRAMMAR } from "../core/origin-key";
-import type { DaemonContext } from "../daemon/daemon-context";
+import type { JabbuConfig } from "../config";
+import { type ChatPlatform, GRAMMAR } from "../core/origin-key";
 import { WebAdapter } from "./adapter";
 import { validateWebAttachmentPath } from "./upload";
 
 const CONTROL_CHARS = /\p{Cc}/u;
 const TITLE_MAX_LEN = 200;
+/** The daemon state the web side reads (`DaemonContext` narrowed: `web` sits below `daemon`). */
+export type WebDaemonView = { options: { config: JabbuConfig }; adapters: ReadonlyMap<ChatPlatform, ChannelAdapter> };
 
 /** Handles `web_new`, `web_send`, and `web_action` IPC ops from the dashboard server. */
-export async function handleWebIpc(ctx: DaemonContext, request: Record<string, unknown>): Promise<unknown> {
+export async function handleWebIpc(ctx: WebDaemonView, request: Record<string, unknown>): Promise<unknown> {
 	const adapter = ctx.adapters.get("web");
 	if (!(adapter instanceof WebAdapter)) return { ok: false, error: "web_disabled" };
 

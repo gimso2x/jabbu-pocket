@@ -2,6 +2,7 @@ import { afterAll } from "bun:test";
 import { appendFileSync, chmodSync, type Dirent, lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import "../src/monitors/store-ledgers";
 
 export const SCRATCH_DIR_PREFIX = "jabbu-test-";
 const SCRATCH_DIR_PATTERN = /^jabbu-test-(\d+)-/;

@@ -5,6 +5,7 @@ import { rmSync } from "node:fs";
 import { Daemon } from "../../src/daemon/daemon";
 import { callDaemon } from "../../src/daemon/ipc";
 import { createLogger } from "../../src/log";
+import "../../src/monitors/store-ledgers";
 import { FakeOmpDriver, FakeSessionStore } from "../../src/omp/fake-driver";
 import { redact } from "../../src/redact";
 import { discordBinding, makeHome, OWNER_DM, WaitingDiscordTransport } from "../../test/helpers/bot-home";
