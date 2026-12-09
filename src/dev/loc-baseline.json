@@ -97,7 +97,7 @@
 	"src/dev/test-sleeps.ts": 59,
 	"src/discord/adapter.ts": 1270,
 	"src/discord/attachments.ts": 22,
-	"src/discord/backfill.ts": 280,
+	"src/discord/backfill.ts": 278,
 	"src/discord/binding.ts": 84,
 	"src/discord/card.ts": 183,
 	"src/discord/channel.ts": 330,
