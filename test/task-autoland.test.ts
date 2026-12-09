@@ -23,7 +23,7 @@ import { GATE_STALE_REASON, gateRuntimeKey, type TaskGateEnd, type TaskGateHooks
 import { landTask, type TaskLandResult } from "../src/tasks/land";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { migrateTaskSchema } from "../src/tasks/ledger-schema";
-import { autoLandBlockers, buildReachedCard, holdingIntegrityWarnings } from "../src/tasks/notify";
+import { autoLandBlockers, buildReachedCard } from "../src/tasks/notify";
 import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
 
@@ -345,24 +345,6 @@ describe("autoLandBlockers: re-run checks", () => {
 			"보호 구역 변경: 등록 위험 L2 < 경로 하한 L3 (src/safety/approval.ts, src/redact.ts, src/store/db.ts 외 1개)",
 		]);
 		expect(autoLandBlockers(row, withFloor("L2", hits), policy, true)).toEqual([]);
-	});
-
-	test("an unproven claim word alone holds an L3 task but not an L0–L2 one; other warnings hold every risk", () => {
-		const claim = "무결성 unproven_claim_word: summary: 테스트가 모두 통과했습니다";
-		const guard = "무결성 guard_deletion: test/x.test.ts";
-		const warned = (warnings: string[]): TaskJudgement => ({ ...judgementWith([pass]), integrityWarnings: warnings });
-		const row = seedTask();
-		expect(row.risk).toBe("L2");
-		expect(autoLandBlockers({ ...row, risk: "L3" }, warned([claim]), { ...policy, maxRisk: "L3" }, true)).toEqual([
-			"무결성 경고 1건",
-		]);
-		for (const risk of ["L0", "L1", "L2"] as const) {
-			const low = { ...row, risk };
-			expect(autoLandBlockers(low, warned([claim]), policy, true)).toEqual([]);
-			expect(autoLandBlockers(low, warned([claim, guard]), policy, true)).toEqual(["무결성 경고 1건"]);
-		}
-		expect(holdingIntegrityWarnings("L2", [claim, guard])).toEqual([guard]);
-		expect(holdingIntegrityWarnings("L3", [claim])).toEqual([claim]);
 	});
 });
 

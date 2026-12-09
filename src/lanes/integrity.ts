@@ -12,7 +12,6 @@ export interface IntegrityRefusal {
 		| "stub_implementation"
 		| "coordination_file_change"
 		| "guard_deletion_without_adversarial_regression"
-		| "unproven_claim_word"
 		| "undeclared_feature_removal"
 		| "lane_diff_unavailable";
 	excerpt: string;
@@ -53,10 +52,6 @@ const TEST_DECLARATION =
 export const NEGATIVE_TEST = /\b(?:refuses?|rejects?|denies?|blocks?|invalid)|권한 없음|거부/i;
 /** NEGATIVE_TEST for deleted source lines, minus the plural noun "blocks" (a list of text blocks, not a case). */
 const SOURCE_NEGATIVE = /\b(?:refuses?|rejects?|denies?|invalid)|\bblock(?!s\b)|권한 없음|거부/i;
-const CLAIM_WORD =
-	/(?:통과|검증 완료|수정 완료|고쳤|해결됐|해결됨|(?<![A-Za-z0-9_-])(?:verified|passing|passed|fixed|green)(?![A-Za-z0-9_-]))/i;
-const COMMAND_TOKEN =
-	/(?<![A-Za-z0-9_-])(?:bun\s+(?:run\s+)?(?:test|check|typecheck|x)|bunx|(?<![A-Za-z0-9_/.-])(?:tsc|biome)(?!\.\w)|(?:npm|yarn|pnpm)\s+(?:run\s+)?test|pytest|go\s+test|cargo\s+test|make\s+test|vitest|jest|git(?=\s))(?![A-Za-z0-9_-])/i;
 /** A script file whose export declarations are public API; re-export lists and other languages are not judged. */
 const EXPORT_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
 const EXPORT_DECLARATION =
@@ -261,7 +256,6 @@ function refusal(
 			"삭제한 가드/부정 테스트를 복원하거나, 같은 동작을 증명하는 부정 케이스 테스트를 추가하세요.",
 		undeclared_feature_removal:
 			"지운 export/꺼 둔 기능을 되살리거나, 의도한 삭제면 완료 보고나 스펙(doc/plans)에 그 이름을 적으세요(꺼 둔 줄은 같은 줄에 이슈 번호).",
-		unproven_claim_word: "보고의 '통과/검증됨' 주장에 실제 실행한 검증 명령(bun test 등)을 함께 적으세요.",
 		coordination_file_change: "작업 조정 파일의 변경은 완료 주장에 포함되지 않습니다. 레인/작업 커밋에서 되돌리세요.",
 		lane_diff_unavailable:
 			"base 브랜치를 읽지 못해 레인의 변경을 가려낼 수 없습니다. base 브랜치가 저장소에 있는지 확인하고 다시 완료를 알리세요.",
@@ -361,10 +355,6 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 	const switchedOff = removedExport ?? featureOff;
 	if (switchedOff !== undefined)
 		refusals.push(refusal("undeclared_feature_removal", switchedOff.file, switchedOff.text));
-
-	if (summary !== "" && CLAIM_WORD.test(summary) && !COMMAND_TOKEN.test(summary)) {
-		refusals.push(refusal("unproven_claim_word", "summary", summary));
-	}
 
 	return capRefusals(refusals);
 }
