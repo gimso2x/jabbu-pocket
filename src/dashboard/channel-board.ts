@@ -26,7 +26,6 @@ export interface TurnsViewUi {
 
 export interface TurnsViewHelpers {
 	head: (title: string, count: number | string | undefined, extra?: string) => string;
-	viewTools: string;
 	banners: string[];
 	failed: (error: string) => string;
 	nothing: string;
@@ -88,8 +87,7 @@ export function renderTurnsView(
 			? ""
 			: `<details class="closed" id="closed"><summary>끝난 백그라운드 작업 <span class="count-chip">${doneJobs.length}</span></summary><div class="rows">${doneJobs.map(jobRow).join("")}</div></details>`;
 	const runningJobs = jobs.ok ? jobs.items.filter((job) => job.state === "running").length : 0;
-	if (!turns.ok)
-		return `${h.head("턴", undefined, h.viewTools)}${h.banners.join("")}${h.failed(turns.error)}${jobTop}${jobDone}`;
+	if (!turns.ok) return `${h.head("턴", undefined)}${h.banners.join("")}${h.failed(turns.error)}${jobTop}${jobDone}`;
 
 	const draining = d.ok && (d.drain !== undefined || d.heartbeat?.draining === true);
 	const holding = turns.items.filter((turn) => turn.blocksRestart);
@@ -146,7 +144,7 @@ export function renderTurnsView(
 	const bg = runningJobs > 0 ? ` · <a href="#jobs">백그라운드 작업 <b>${runningJobs}</b></a>` : "";
 	const sum =
 		q === "" ? `진행 중 스레드 <b>${openThreads}</b>` : `검색 결과 <b>${threads.length + extraLanes.length}</b>건`;
-	const title = h.head("턴", undefined, `<span class="view-sum">${sum}${bg}</span>${h.viewTools}`);
+	const title = h.head("턴", undefined, `<span class="view-sum">${sum}${bg}</span>`);
 	if (turns.threads.length === 0 && allExtraLanes.length === 0) {
 		return liveJobs.length > 0
 			? `${title}${h.banners.join("")}${drainLine}${peerLead}${jobTop}${jobDone}`
