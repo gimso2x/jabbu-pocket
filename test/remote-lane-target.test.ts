@@ -72,7 +72,9 @@ function sizeOf(input: {
 	stat?: { size: number; mtimeMs: number } | undefined;
 	/** `null`: the ops have no statFiles at all. */
 	statFiles?: TaskHostOps["statFiles"] | null;
+	listSessionFiles?: TaskHostOps["listSessionFiles"];
 	hostOpsFor?: (host: string | undefined) => TaskHostOps;
+	hosts?: Record<string, DispatchHostConfig>;
 }): ReturnType<typeof remoteLaneSessionSizeOf> {
 	const ops = {
 		...(input.statFiles === null
@@ -80,11 +82,13 @@ function sizeOf(input: {
 			: {
 					statFiles: input.statFiles ?? (async () => ({ ok: true as const, value: [input.stat] })),
 				}),
+		...(input.listSessionFiles === undefined ? {} : { listSessionFiles: input.listSessionFiles }),
 	} as TaskHostOps;
 	return remoteLaneSessionSizeOf(
 		{ getLaneByOrigin: () => input.lane },
 		() => ({ openSessionFile: async () => input.file }),
 		() => ({ hostOpsFor: input.hostOpsFor ?? (() => ops) }),
+		() => input.hosts ?? { h1: { ssh: "user@h1", laneSessionRoot: "/srv/jabbu/lanes" } },
 	);
 }
 
@@ -109,14 +113,73 @@ describe("remoteLaneSessionSizeOf", () => {
 				},
 			}),
 			() => ({ hostOpsFor: () => undefined as never }),
+			() => ({ h1: { ssh: "user@h1" } }),
 		);
 		await expect(size("lane/test")).resolves.toBeUndefined();
 		expect(opened).toBe(0);
 	});
 
-	test("a remote lane with no child is undefined", async () => {
+	test("a remote lane with no child and no list op is undefined", async () => {
 		const size = sizeOf({
 			lane: row({ host: HOST, repo: "r", remoteSessionDir: "/home/user/.omp/sessions" }),
+		});
+		await expect(size("lane/test")).resolves.toBeUndefined();
+	});
+
+	test("with no child, the newest listed session file is stat'ed (cold resume after a restart)", async () => {
+		const newest = "/srv/jabbu/lanes/lane-1/e2/2026-12-09T00-00-00-000Z_aaa.jsonl";
+		const older = "/srv/jabbu/lanes/lane-1/e1/2026-12-08T00-00-00-000Z_bbb.jsonl";
+		let listedDir: string | undefined;
+		let statPaths: readonly string[] | undefined;
+		const size = sizeOf({
+			lane: row({ host: HOST, repo: "r", remoteSessionDir: "/srv/jabbu/lanes/lane-1/e1" }),
+			statFiles: async (paths) => {
+				statPaths = paths;
+				return {
+					ok: true as const,
+					value: paths.map((path) => (path === newest ? { size: 33 * 1024 * 1024, mtimeMs: 2 } : undefined)),
+				};
+			},
+			listSessionFiles: async (dir) => {
+				listedDir = dir;
+				return {
+					ok: true as const,
+					value: [
+						{ epochDir: "e2", path: newest, mtimeMs: 2, head: "" },
+						{ epochDir: "e1", path: older, mtimeMs: 1, head: "" },
+					],
+				};
+			},
+		});
+		await expect(size("lane/test")).resolves.toEqual({ file: newest, bytes: 33 * 1024 * 1024 });
+		expect(listedDir).toBe("/srv/jabbu/lanes/lane-1");
+		expect(statPaths).toEqual([newest]);
+	});
+
+	test("with no child and no listed session file, undefined", async () => {
+		const size = sizeOf({
+			lane: row({ host: HOST, repo: "r", remoteSessionDir: "/srv/jabbu/lanes/lane-1/e1" }),
+			listSessionFiles: async () => ({ ok: true as const, value: [] }),
+		});
+		await expect(size("lane/test")).resolves.toBeUndefined();
+	});
+
+	test("with no child and a failed listing, undefined", async () => {
+		const size = sizeOf({
+			lane: row({ host: HOST, repo: "r", remoteSessionDir: "/srv/jabbu/lanes/lane-1/e1" }),
+			listSessionFiles: async () => ({ ok: false as const, error: "host unreachable" }),
+		});
+		await expect(size("lane/test")).resolves.toBeUndefined();
+	});
+
+	test("with no child, undefined when the newest file cannot be stat'ed", async () => {
+		const size = sizeOf({
+			lane: row({ host: HOST, repo: "r", remoteSessionDir: "/srv/jabbu/lanes/lane-1/e1" }),
+			statFiles: async () => ({ ok: false as const, error: "host unreachable" }),
+			listSessionFiles: async () => ({
+				ok: true as const,
+				value: [{ epochDir: "e2", path: "/srv/jabbu/lanes/lane-1/e2/x.jsonl", mtimeMs: 2, head: "" }],
+			}),
 		});
 		await expect(size("lane/test")).resolves.toBeUndefined();
 	});

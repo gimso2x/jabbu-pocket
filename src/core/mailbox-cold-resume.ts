@@ -182,9 +182,11 @@ const warnedLaneSessions = new Set<string>();
 /**
  * Warns a lane's thread once when its session file has reached `SESSION_ROTATE_MAX_BYTES`: a lane never rotates (its
  * work lives in the session), so the owner decides. A remote lane's session lives on its host, so when no local
- * session file exists the driver-reported file is stat on the host (size only) instead; without that dep, or when
- * the host cannot stat it, a remote lane is not warned — today's behaviour. A failing stat or notice is logged and
- * never stops the turn. The local stat runs before any await, so a local lane is warned synchronously as before.
+ * session file exists — unpinned, or pinned to a host path by `/resume-jabbu` — the driver-reported file is stat on
+ * the host (size only) instead, and the seam falls back to the lane's newest remote session file when no driver
+ * runs; without that dep, or when the host cannot stat it, a remote lane is not warned — today's behaviour. A
+ * failing stat or notice is logged and never stops the turn. The local stat runs before any await, so a local lane
+ * is warned synchronously as before.
  */
 async function warnLargeLaneSession(deps: RotationDeps, threadRef: string): Promise<void> {
 	const { store, originKey, log, onLargeLaneSession, remoteLaneSessionSize } = deps;
@@ -192,11 +194,17 @@ async function warnLargeLaneSession(deps: RotationDeps, threadRef: string): Prom
 	try {
 		const origin = store.getOrigin(originKey);
 		const file = origin === undefined ? undefined : sessionToResume(origin);
+		// A pinned file that is not on this machine (a host path from `/resume-jabbu`) is not a local file: the
+		// remote stat still runs for it. Gating on `file === undefined` alone left such a lane unwarned.
 		const remote =
-			file === undefined && remoteLaneSessionSize !== undefined ? await remoteLaneSessionSize(originKey) : undefined;
+			(file === undefined || !existsSync(file)) && remoteLaneSessionSize !== undefined
+				? await remoteLaneSessionSize(originKey)
+				: undefined;
 		const remoteFile = remote?.file;
 		const sessionBytes = file !== undefined && existsSync(file) ? statSync(file).size : (remote?.bytes ?? 0);
-		const warnedFile = file ?? remoteFile;
+		// The warned-once key is the file actually stat'ed: the driver-reported (or discovered) remote file when
+		// the remote stat ran, else the pinned/local file.
+		const warnedFile = remoteFile ?? file;
 		if (warnedFile === undefined || warnedLaneSessions.has(warnedFile)) return;
 		if (sessionBytes < SESSION_ROTATE_MAX_BYTES) return;
 		warnedLaneSessions.add(warnedFile);

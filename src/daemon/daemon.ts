@@ -545,6 +545,7 @@ export class Daemon {
 				store,
 				() => this.#router,
 				() => this.#lanes,
+				hosts,
 			),
 			remoteSavedSessions: remoteSavedSessionsOf(store, hosts, () => this.#lanes),
 			onSessionMismatch: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatSessionMismatchNotice(info)),

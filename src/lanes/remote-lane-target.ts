@@ -170,27 +170,44 @@ export function makeRemoteLaneDepsFor(
 /**
  * A remote lane's session size on its host, for the large-session warning (`warnLargeLaneSession`): the
  * driver-reported file (`openSessionFile`, the running or idle child's file), stat through the lane's host ops —
- * size only, never content. `undefined` for a local lane, a lane with no child, or a file the host cannot stat;
- * the caller then warns nothing, like today. Never throws: an unknown host or an unreachable one is `undefined`.
+ * size only, never content. With no driver (cold resume after a restart) the lane's newest remote session file is
+ * discovered with the same listing `/resume-jabbu` uses (`remoteSavedSessionsOf`) and stat instead, so the warning
+ * does not silently read 0 bytes. `undefined` for a local lane, a lane with no session file anywhere, or a file the
+ * host cannot stat; the caller then warns nothing, like today. Never throws: an unknown host or an unreachable one
+ * is `undefined`.
  */
 export function remoteLaneSessionSizeOf(
 	store: { getLaneByOrigin: (originKey: string) => LaneRow | undefined },
 	getRouter: () => { openSessionFile: (originKey: string) => Promise<string | undefined> } | undefined,
 	getLanes: () => { hostOpsFor: (host: string | undefined) => TaskHostOps } | undefined,
+	getHosts: () => Record<string, DispatchHostConfig> | undefined,
 ): (originKey: string) => Promise<{ file: string; bytes: number } | undefined> {
 	return async (originKey) => {
 		try {
 			const lane = store.getLaneByOrigin(originKey);
 			if (lane?.meta.host === undefined) return undefined;
-			const file = await getRouter()?.openSessionFile(originKey);
-			if (file === undefined) return undefined;
-			const stats = await getLanes()?.hostOpsFor(lane.meta.host).statFiles?.([file]);
-			const size = stats?.ok === true ? stats.value?.[0]?.size : undefined;
-			return size === undefined ? undefined : { file, bytes: size };
+			const ops = getLanes()?.hostOpsFor(lane.meta.host);
+			if (ops === undefined) return undefined;
+			const reported = await getRouter()?.openSessionFile(originKey);
+			if (reported !== undefined) return statHostFile(ops, reported);
+			// No driver: discover the newest remote session file (the listing needs no driver) and stat that.
+			const target = laneRemoteTargetOf(lane, getHosts());
+			if (target === undefined) return undefined;
+			const listed = await ops.listSessionFiles?.(dirname(target.remoteSessionDir));
+			const newest = listed?.ok === true ? listed.value[0] : undefined;
+			if (newest === undefined) return undefined;
+			return statHostFile(ops, newest.path);
 		} catch {
 			return undefined;
 		}
 	};
+}
+
+/** Stats one host path through the lane's host ops (size only, never content); `undefined` when it cannot be stat'ed. */
+async function statHostFile(ops: TaskHostOps, file: string): Promise<{ file: string; bytes: number } | undefined> {
+	const stats = await ops.statFiles?.([file]);
+	const size = stats?.ok === true ? stats.value?.[0]?.size : undefined;
+	return size === undefined ? undefined : { file, bytes: size };
 }
 
 /**

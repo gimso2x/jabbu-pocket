@@ -465,6 +465,50 @@ describe("cold-resume rotation", () => {
 			await until(() => calls === 1, "remote lane stat called");
 			expect(h.largeLanes).toHaveLength(0);
 		});
+
+		test("a remote lane with a pinned host session file warns from the host's stat", async () => {
+			let calls = 0;
+			h = new ColdResumeHarness({
+				tokens: 100_000,
+				remoteLaneSessionSize: async () => {
+					calls += 1;
+					// The first turn is unpinned and small; the pinned turn is at the ceiling.
+					return calls === 1
+						? { file: "/host/pinned-session.jsonl", bytes: SESSION_ROTATE_MAX_BYTES - 1 }
+						: { file: "/host/pinned-session.jsonl", bytes: SESSION_ROTATE_MAX_BYTES };
+				},
+			});
+			const lane = laneOriginKey("remote-pinned");
+			await h.turn("레인", lane);
+			await until(() => calls === 1, "unpinned remote lane stat called");
+			expect(h.largeLanes).toHaveLength(0);
+			// `/resume-jabbu` pins the picked host path; a local `existsSync` can never see it.
+			h.store.pinSessionFile(lane, "/host/pinned-session.jsonl");
+			await h.turn("레인 다음 턴", lane);
+			await until(() => calls === 2, "pinned remote lane stat called");
+			await until(() => h.largeLanes.length === 1, "pinned remote lane warning");
+			expect(epochOf(lane)).toBe(1);
+			expect(h.largeLanes.map((info) => info.sessionBytes)).toEqual([SESSION_ROTATE_MAX_BYTES]);
+		});
+
+		test("a lane with a pinned local session file warns from the local stat, never a host stat", async () => {
+			let calls = 0;
+			h = new ColdResumeHarness({
+				tokens: 100_000,
+				remoteLaneSessionSize: async () => {
+					calls += 1;
+					return { file: "/host/never.jsonl", bytes: SESSION_ROTATE_MAX_BYTES };
+				},
+			});
+			const lane = laneOriginKey("pinned-local");
+			const file = writeSessionFile(lane, h.clock.now() - MIN, 101_000);
+			truncateSync(file, SESSION_ROTATE_MAX_BYTES);
+			await h.turn("레인", lane);
+			h.store.pinSessionFile(lane, file);
+			await h.turn("레인 다음 턴", lane);
+			expect(calls).toBe(0);
+			expect(h.largeLanes.map((info) => info.sessionBytes)).toEqual([SESSION_ROTATE_MAX_BYTES]);
+		});
 	});
 });
 
