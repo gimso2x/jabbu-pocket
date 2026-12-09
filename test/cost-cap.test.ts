@@ -1189,6 +1189,33 @@ describe("AC-2: daily ledger", () => {
 		expect(await mainModelUsageCost({ sessionFile, from: t0, to: t0 + 10_000 })).toEqual({ cost: 3, calls: 2 });
 	});
 
+	// r71 F2: a timestamp-less `model_usage` counts in the live total. The ledger charges it at turn end
+	// (`dayOf` in cost-cap.ts drops it onto the charge day), so the live cap must see the same spend, or a
+	// turn's compaction/extension calls run past the cap unseen. An unparseable timestamp counts the same way.
+	test("mainModelUsageCost counts timestamp-less model_usage inside the window (r71 F2)", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		const sessionFile = join(dir, "sessions", "main-usage-undated.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ type: "model_usage", usage: { cost: { total: 2.5 } } },
+				{ type: "model_usage", timestamp: "not-a-date", usage: { cost: { total: 0.5 } } },
+				{ type: "model_usage", timestamp: at(1_000), usage: { cost: { total: 1.25 } } },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(2_000),
+					message: { role: "assistant", usage: { cost: { total: 9 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		expect(await mainModelUsageCost({ sessionFile, from: t0, to: t0 + 10_000 })).toEqual({ cost: 4.25, calls: 3 });
+	});
+
 	test("sessionWindowCost returns lastEntryId across non-usage entries, ignores session headers, and throws EntryNotFoundError", async () => {
 		const t0 = Date.parse("2026-11-10T12:00:00Z");
 		const at = (ms: number): string => new Date(t0 + ms).toISOString();

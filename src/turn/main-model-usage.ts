@@ -62,7 +62,9 @@ async function readTailLinesFrom(file: string, from: number): Promise<string[]> 
 /**
  * The priced `model_usage` records of the main session file whose `timestamp` falls inside `[from, to]`. Assistant
  * messages are excluded, so adding this to the live `costUsd` never double-counts them; records outside the window
- * (an earlier turn's compaction) never leak into this turn's live total. A missing file reads as no spend — the
+ * (an earlier turn's compaction) never leak into this turn's live total. A record without a parseable timestamp
+ * counts too: the ledger charges it at turn end (`dayOf` in cost-cap.ts drops it onto the charge day), so the live
+ * total must see the same spend or the cap judges less than the ledger will charge. A missing file reads as no spend — the
  * turn's own assistant calls are already accrued live — and a bad line is skipped like the other readers here.
  * Only the tail is read (see `readTailLinesFrom`): a long session pays a small tail scan per `message_end`,
  * not a full parse.
@@ -86,7 +88,9 @@ export async function mainModelUsageCost(input: {
 		const usage = usageOf(record);
 		if (usage === undefined) continue;
 		const at = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
-		if (!Number.isFinite(at) || at < input.from || at > input.to) continue;
+		// No parseable timestamp: the record lands on the charge day (`to`), like the ledger's `dayOf` — count
+		// it, or the live cap stays blind to spend the ledger will charge at turn end (r71 F2).
+		if (Number.isFinite(at) && (at < input.from || at > input.to)) continue;
 		totals.calls += 1;
 		totals.cost += num(usage.cost?.total);
 	}
