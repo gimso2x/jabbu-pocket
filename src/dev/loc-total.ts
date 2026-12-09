@@ -38,13 +38,14 @@ export function totalViolations(totals: LocTotals, cap: LocTotals): string[] {
 	);
 }
 
-/** test 상한이 현재 총줄 수 위로 두는 여유 비율(2%). 회귀 테스트 추가가 막히지 않게 하고, src는 여유 없이 정확히 묶는다. */
+/** 상한이 현재 총줄 수 위로 두는 여유 비율(src 1%, test 2%). 작은 수정·회귀 테스트 추가가 막히지 않게 하고 큰 팽창만 막는다. */
+const SRC_HEADROOM = 0.01;
 const TEST_HEADROOM = 0.02;
 
-/** 상한을 내리기만 한다: src는 `Math.min(상한, 현재)`, test는 현재 총줄 수의 2% 여유까지만 내린다. */
+/** 상한을 내리기만 한다: src는 현재 총줄 수의 1% 여유까지, test는 2% 여유까지만 내린다. */
 export function lowerTotals(totals: LocTotals, cap: LocTotals): LocTotals {
 	return {
-		srcLines: Math.min(cap.srcLines, totals.srcLines),
+		srcLines: Math.min(cap.srcLines, Math.ceil(totals.srcLines * (1 + SRC_HEADROOM))),
 		testLines: Math.min(cap.testLines, Math.ceil(totals.testLines * (1 + TEST_HEADROOM))),
 	};
 }

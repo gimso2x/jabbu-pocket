@@ -98,16 +98,19 @@ describe("loc-total", () => {
 		expect(totalViolations(cap, cap)).toEqual([]);
 	});
 
-	test("lowerTotals는 src를 정확한 값으로, test를 2% 여유까지만 내리고 올리지는 않는다", () => {
+	test("lowerTotals는 src를 1% 여유까지, test를 2% 여유까지만 내리고 올리지는 않는다", () => {
 		expect(lowerTotals({ srcLines: 90, testLines: 70 }, { srcLines: 100, testLines: 50 })).toEqual({
-			srcLines: 90,
+			srcLines: 91,
 			testLines: 50,
 		});
-		expect(lowerTotals({ srcLines: 90, testLines: 1000 }, { srcLines: 100, testLines: 2000 })).toEqual({
-			srcLines: 90,
+		expect(lowerTotals({ srcLines: 1000, testLines: 1000 }, { srcLines: 2000, testLines: 2000 })).toEqual({
+			srcLines: 1010,
 			testLines: 1020,
 		});
-		expect(lowerTotals({ srcLines: 90, testLines: 1000 }, { srcLines: 100, testLines: 1010 }).testLines).toBe(1010);
+		expect(lowerTotals({ srcLines: 1000, testLines: 1000 }, { srcLines: 1005, testLines: 1010 })).toEqual({
+			srcLines: 1005,
+			testLines: 1010,
+		});
 	});
 
 	test("raiseViolations는 라벨 없는 인상을 키마다 막고 라벨·하향·동일·기준 없음은 통과한다", () => {
@@ -191,7 +194,7 @@ describe("loc-total", () => {
 			const { dir } = setup(undefined, { srcLines: 10, testLines: 0 });
 			expect(quiet(() => checkTotals(dir, true, {}))).toEqual([]);
 			expect(JSON.parse(readFileSync(path.join(dir, "src/dev/loc-total.json"), "utf8"))).toEqual({
-				srcLines: 2,
+				srcLines: 3,
 				testLines: 0,
 			});
 		});

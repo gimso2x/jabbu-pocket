@@ -275,7 +275,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | --- | --- |
 | `SCHEMA_VERSION`(`src/store/schema-version.ts`) | 스키마 PR은 한 번에 하나만 연다. 먼저 머지된 PR이 번호를 가지고, 뒤 PR은 최신 `main` 위에서 다시 1 올리고 주석의 버전 목록도 이어 쓴다 |
 | `src/dev/loc-baseline.json` | 손으로 합치지 않는다. `git checkout origin/main -- src/dev/loc-baseline.json`으로 main 본을 받은 뒤 `bun src/dev/check-loc.ts --update`로 줄어든 파일만 내린다. 기준선은 내려가기만 하고, 넘으면 파일을 나눈다 |
-| `src/dev/loc-total.json` | 손으로 합치지 않는다. main 본을 받은 뒤 `bun src/dev/check-loc.ts --update`로 내린다. 상한은 내려가기만 한다. 넘으면 같은 PR에서 같은 양을 빼고, 올리려면 오너가 PR에 `loc-raise` 라벨을 붙여야 CI(`static`)가 통과한다(본문 선언으로는 통과하지 않는다) |
+| `src/dev/loc-total.json` | 손으로 합치지 않는다. main 본을 받은 뒤 `bun src/dev/check-loc.ts --update`로 내린다(`src` 1%·`test` 2% 여유). 상한은 내려가기만 한다. 상한을 넘으면 같은 PR에서 줄이고, 올리려면 오너가 PR에 `loc-raise` 라벨을 붙여야 CI(`static`)가 통과한다(본문 선언으로는 통과하지 않는다) |
 | `src/dev/layer-baseline.json`, `src/dev/pattern-baseline.json` | 같은 식으로 main 본을 받은 뒤 `bun src/dev/check-layers.ts --update`, `bun src/dev/check-patterns.ts --update`. 내려가기만 한다 |
 | `spec/tla/mailbox/covered.blobs`, `spec/tla/land/covered.blobs` | 손으로 합치지 않는다. main 본을 받은 뒤, 합친 트리에서 `bun scripts/tla-check.ts --strict` 통과 → `bun scripts/tla-covered.ts --record` |
 | 이 문서의 예산표(§8) | 두 PR이 같은 예산을 올렸으면 합친 트리에서 `bun run check`가 말하는 지금 값으로 맞춘다. 예산을 올린 이유는 두 PR 본문에 각각 남는다 |

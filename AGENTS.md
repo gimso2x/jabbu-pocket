@@ -33,5 +33,5 @@ jabbu-pocket 저장소에서 일하는 에이전트가 지킬 규칙이다. 개�
 - PR을 연달아 머지할 때는 머지할 때마다 `bun scripts/main-green.ts --wait`가 0으로 끝난 뒤 다음 PR을 합친다(직전 머지의 main `ci-required`가 초록). 빨강(1)이면 main을 고치는 PR만 머지한다.
 - `docs/architecture.md` §13 표에 있는 변경은 같은 PR에서 그 문서의 해당 절을 함께 고친다. 불변식(§3)을 바꾸면 게이트(테스트·TLA+ 모델)도 함께 고친다. §8의 id가 있는 예산은 지금 값과 같아야 한다: 개수를 늘리거나 줄이면 같은 PR에서 그 숫자를 고치고, 늘릴 때는 이유를 본문에 적는다.
 - PR 본문·코드 주석에서 불변식은 `I<번호>`, 결정은 `D<번호>`로 가리킨다.
-- `src`·`scripts` 총줄과 `test` 총줄은 `src/dev/loc-total.json` 상한을 넘을 수 없다(`bun src/dev/check-loc.ts`). 새 기능은 같은 PR에서 같은 양을 빼고 들어온다. 상한 올림은 오너만 붙이는 PR 라벨 `loc-raise`로만 통과하며, 에이전트·자동 레인·워커는 이 라벨을 붙이지 않는다.
+- `src`·`scripts` 총줄과 `test` 총줄은 `src/dev/loc-total.json` 상한을 넘을 수 없다(`bun src/dev/check-loc.ts`, `--update`는 src 1%·test 2% 여유까지만 내림). 상한을 넘는 큰 추가는 같은 PR에서 줄이거나 오너만 붙이는 PR 라벨 `loc-raise`로 통과하며, 에이전트·자동 레인·워커는 이 라벨을 붙이지 않는다.
 - 오너 승인 없이 push·npm publish·외부 배포를 하지 않는다.
