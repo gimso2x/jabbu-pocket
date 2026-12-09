@@ -1,16 +1,17 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { approvalTitle } from "../dashboard/approval-title";
-import { APPROVAL_OUTCOME_WORDS, gateText } from "../dashboard/text";
-import { discordThreadHref } from "../dashboard/work-types";
-import { LANE_ORIGIN_PREFIX, type LaneRow } from "../lanes/status";
+import { discordThreadHref } from "../channel/discord-ids";
+import { APPROVAL_OUTCOME_WORDS } from "../core/approval-outcomes";
+import { approvalTitle } from "../core/approval-title";
+import { LANE_ORIGIN_PREFIX } from "../core/origin-prefixes";
+import { gateText } from "../ops/gate-text";
 import { collectGates, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
 import { redact } from "../redact";
 import { type DeliverySql, type InboundSql, type LaneSql, toDelivery, toInbound, toLane } from "../store/db-rows";
+import type { LaneRow } from "../store/lane-rows";
 import { readTaskSql, type TaskRow, type TaskSql } from "../tasks/ledger";
 import { hasTable } from "../turn/gc-ledger";
-import { readEvalSection } from "./eval-section";
 import type { BriefItem, BriefReport, BriefSection, BriefSectionId } from "./types";
 
 /** 레인 history 이벤트 → 브리핑 문구. 착지·폐기·보류만 모은다. */
@@ -66,9 +67,9 @@ export function collectBrief(options: BriefOptions): BriefReport {
 				: [];
 			const lanes = hasTable(db, "lanes") ? (db.query("SELECT * FROM lanes").all() as LaneSql[]).map(toLane) : [];
 			const taskByThread = new Map(tasks.map((task) => [task.threadRef, task.taskId]));
-			addLanes(lanes, since, link, add);
-			addTasks(tasks, since, link, add);
-			if (hasTable(db, "approvals")) addApprovals(db, since, taskByThread, link, add);
+			addLanes(lanes, since, now, link, add);
+			addTasks(tasks, since, now, link, add);
+			if (hasTable(db, "approvals")) addApprovals(db, since, now, taskByThread, link, add);
 			addOpenWork(lanes, tasks, link, add);
 			if (hasTable(db, "deliveries")) addAmbiguous(db, link, add);
 			if (hasTable(db, "inbound")) addUncertain(db, link, add);
@@ -85,7 +86,6 @@ export function collectBrief(options: BriefOptions): BriefReport {
 		if (gate.state === "open")
 			add("gates", { text: `${gateText(gate.name).label}(${gate.detail}) — ${gateText(gate.name).todo}` });
 	}
-	for (const item of readEvalSection(homeDir, since)) add("eval", item);
 
 	const titles: Record<BriefSectionId, string> = {
 		lanes: "작업 레인",
@@ -93,7 +93,6 @@ export function collectBrief(options: BriefOptions): BriefReport {
 		approvals: "승인·질문 카드 처리 결과",
 		decisions: "지금 결정이 필요한 것",
 		gates: "열린 건강 게이트",
-		eval: "평가 보고서",
 	};
 	const out: BriefSection[] = [];
 	for (const id of Object.keys(titles) as BriefSectionId[]) {
@@ -119,11 +118,11 @@ function maskSections(sections: BriefSection[]): BriefSection[] {
 type Add = (id: BriefSectionId, item: BriefItem) => void;
 type Link = (originKey: string | null, threadRef: string | null) => string | undefined;
 
-function addLanes(lanes: LaneRow[], since: number, link: Link, add: Add): void {
+function addLanes(lanes: LaneRow[], since: number, until: number, link: Link, add: Add): void {
 	for (const lane of lanes) {
 		for (const entry of lane.history) {
 			const label = LANE_EVENTS[entry.event];
-			if (label === undefined || entry.at < since) continue;
+			if (label === undefined || entry.at < since || entry.at > until) continue;
 			const detail = entry.detail === undefined ? "" : ` — ${entry.detail}`;
 			add("lanes", {
 				text: `${lane.title}: ${label}${detail}`,
@@ -137,13 +136,13 @@ function addLanes(lanes: LaneRow[], since: number, link: Link, add: Add): void {
 
 const optionalLink = (url: string | undefined): { link?: string } => (url === undefined ? {} : { link: url });
 
-function addTasks(tasks: TaskRow[], since: number, link: Link, add: Add): void {
+function addTasks(tasks: TaskRow[], since: number, until: number, link: Link, add: Add): void {
 	for (const task of tasks) {
 		const closed = task.closedAt ?? task.updatedAt;
 		let label: string | undefined;
-		if (task.status === "done" && closed >= since) label = "완료";
-		else if (task.status === "cancelled" && closed >= since) label = "취소·실패";
-		else if (task.land?.state === "rework" && task.updatedAt >= since) label = "rework";
+		if (task.status === "done" && closed >= since && closed <= until) label = "완료";
+		else if (task.status === "cancelled" && closed >= since && closed <= until) label = "취소·실패";
+		else if (task.land?.state === "rework" && task.updatedAt >= since && task.updatedAt <= until) label = "rework";
 		if (label === undefined) continue;
 		const reason = task.land?.reason === undefined || label !== "rework" ? "" : ` — ${task.land.reason}`;
 		add("tasks", {
@@ -167,12 +166,19 @@ interface ApprovalSql {
 	origin_url: string | null;
 }
 
-function addApprovals(db: Database, since: number, taskByThread: Map<string, string>, link: Link, add: Add): void {
+function addApprovals(
+	db: Database,
+	since: number,
+	until: number,
+	taskByThread: Map<string, string>,
+	link: Link,
+	add: Add,
+): void {
 	const rows = db
 		.query(
-			"SELECT * FROM approvals WHERE status = 'pending' OR (decided_at IS NOT NULL AND decided_at >= ?) ORDER BY created_at",
+			"SELECT * FROM approvals WHERE status = 'pending' OR (decided_at IS NOT NULL AND decided_at >= ? AND decided_at <= ?) ORDER BY created_at",
 		)
-		.all(since) as ApprovalSql[];
+		.all(since, until) as ApprovalSql[];
 	for (const row of rows) {
 		const lane = laneOf(row.origin_key);
 		const taskId = row.origin_thread_ref === null ? undefined : taskByThread.get(row.origin_thread_ref);

@@ -1,3 +1,4 @@
+import { DiscordCallError } from "../channel/discord-errors";
 import type { MessageRef } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
 import type { Logger } from "../log";
@@ -5,7 +6,7 @@ import { mrkdwnToDiscord } from "./format";
 import { forumAudienceMismatch } from "./forum-audience";
 import type { ForumTag } from "./forum-tags";
 import { THREAD_NAME_MAX } from "./thread-status";
-import { DiscordCallError, type DiscordChannelInfo, type DiscordTransport, MESSAGE_CONTENT_LIMIT } from "./transport";
+import { type DiscordChannelInfo, type DiscordTransport, MESSAGE_CONTENT_LIMIT } from "./transport";
 
 /** Most tags Discord lets one forum post carry. */
 const MAX_POST_TAGS = 5;
@@ -63,6 +64,16 @@ export interface ForumPostHost {
 	log?: Pick<Logger, "warn">;
 }
 
+/** A channel read fresh from the transport, remembered for the cache; a 404 reads as "no such channel". */
+async function freshChannel(host: ForumPostHost, id: string): Promise<DiscordChannelInfo | undefined> {
+	const info = await host.transport.getChannel(id).catch((err) => {
+		if (err instanceof DiscordCallError && err.kind === "definitive" && err.status === 404) return undefined;
+		throw err;
+	});
+	if (info !== undefined) host.remember(info);
+	return info;
+}
+
 /**
  * Opens a lane thread as a post in the forum `forum.forumId`, which must be a forum of the same guild as `forum.from`
  * (the conversation that asked). The post is created exactly once: an ambiguous failure is reported, never retried.
@@ -78,16 +89,22 @@ export async function openForumLaneThread(
 	// The forum's tags and flags are read fresh at every lane start, bypassing the channel cache: a missed
 	// CHANNEL_UPDATE (or a lost one across a gateway resume) must not block lane starts until a restart. The fresh
 	// read is remembered, so the cache holds the new values afterwards. A 404 is still "no such forum".
-	const info = await host.transport.getChannel(forumId).catch((err) => {
-		if (err instanceof DiscordCallError && err.kind === "definitive" && err.status === 404) return undefined;
-		throw err;
-	});
-	if (info !== undefined) host.remember(info);
-	const from = await host.channelInfo(forum.from);
+	// The origin is read the same way: a stale cached origin would compare old overwrites against fresh forum ones.
+	const info = await freshChannel(host, forumId);
+	const from = await freshChannel(host, forum.from);
 	const guildId = info?.guildId;
 	if (info === undefined || !isForumChannel(info) || guildId === undefined || guildId !== from?.guildId)
 		throw new Error(`laneForumId가 같은 서버의 포럼이 아님: ${forumId}`);
-	if (forumAudienceMismatch(info, from)) {
+	// Effective audience includes the category: a channel's own overwrites win per (type, id) over its parent's.
+	// Both sides in the same category share one read.
+	const forumParent = info.parentId === undefined ? undefined : await freshChannel(host, info.parentId);
+	const originParent =
+		from.parentId === undefined
+			? undefined
+			: from.parentId === info.parentId
+				? forumParent
+				: await freshChannel(host, from.parentId);
+	if (forumAudienceMismatch(info, from, forumParent, originParent)) {
 		host.log?.warn("lane_forum_audience_mismatch", { forumId, originId: from.id });
 		throw new Error(`작업 포럼의 공개 범위가 원래 채널과 달라 포럼 글을 열지 않았습니다: ${forumId}`);
 	}

@@ -6,18 +6,23 @@ import { dispatchEnv, ompPrintArgs, realProcessRunner, remoteShellQuote } from "
 import { profileExportLines } from "../ops/host-health";
 import { defaultRemoteProbeCache, type RemoteProbeCache } from "../ops/remote-capacity";
 import { redactThenClip } from "../redact";
+import type { LaneQa, ReceiptRuntime } from "../store/lane-meta";
 import { FULL_HASH, SSH_FAILURE, sshCommand } from "../tasks/host";
 import { pickTaskHost } from "../tasks/host-picker";
 import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import type { GateQaInput, LaneQaDeps } from "./qa";
+import { sweepStaleRemoteQa } from "./qa-remote-sweep";
 import { type GateSubject, REVIEW_OVERLAY_YAML } from "./review";
 import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
-import type { LaneQa, ReceiptRuntime } from "./status";
 import { defaultGit, type GitRunner } from "./verify";
 
 const OUTPUT_MAX = 64_000;
 const SETUP_TIMEOUT_MS = 60_000;
 const CLEANUP_TIMEOUT_MS = 30_000;
+/** Delay before the cleanup's one retry: a flaky host at cleanup time must not leak a whole QA checkout. */
+const CLEANUP_RETRY_DELAY_MS = 1_000;
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface RemoteQaDeps {
 	dispatchPool: () => DispatchPoolConfig | undefined;
@@ -57,7 +62,8 @@ function buildRunnerScript(runKey: string, ompBin: string, model: string, ompPro
 		...profileExportLines(ompProfile),
 		`QA_DIR="$HOME/.jabbu-qa/${runKey}"`,
 		'cd "$QA_DIR/copy" || exit 1',
-		`exec ${remoteShellQuote(ompBin)} -p --no-session --config "$QA_DIR/isolation.omp.yml" --no-extensions --no-skills --no-rules --no-context-files --config "$QA_DIR/policy.omp.yml" --append-system-prompt "$(cat "$QA_DIR/appendix.txt")" --model ${remoteShellQuote(model)} -- "$(cat "$QA_DIR/prompt.txt")"`,
+		// omp's own 255 is the same byte as ssh's failure code on the wire: remap it so the caller only falls back to a local run on a genuine ssh 255 (simple-remote r51 F3 does the same in its wrapper).
+		`${remoteShellQuote(ompBin)} -p --no-session --config "$QA_DIR/isolation.omp.yml" --no-extensions --no-skills --no-rules --no-context-files --config "$QA_DIR/policy.omp.yml" --append-system-prompt "$(cat "$QA_DIR/appendix.txt")" --model ${remoteShellQuote(model)} -- "$(cat "$QA_DIR/prompt.txt")"; rc=$?; if [ "$rc" = 255 ]; then echo "omp exited 255 (remapped to 254: ssh failure is 255)" >&2; rc=254; fi; exit "$rc"`,
 	].join("\n");
 }
 
@@ -102,7 +108,8 @@ function buildExecScript(runKey: string, unitName: string, entry: DispatchHostCo
 		`QA_DIR="$HOME/.jabbu-qa/${runKey}"`,
 		'cat > "$QA_DIR/prompt.txt"',
 		'chmod 600 "$QA_DIR/prompt.txt"',
-		"if command -v systemd-run >/dev/null 2>&1; then",
+		// Probe systemd-run with a trivial run first: a present-but-broken one (no user bus) must fall through to the direct run below, and a bare `systemd-run … || exec …` would re-run the QA whenever omp itself failed (`--wait` returns the payload's code).
+		`if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --quiet --wait --pipe --collect --unit=${remoteShellQuote(unitName.replace(/\.service$/, "-probe.service"))} -- /bin/true; then`,
 		`  exec systemd-run --user --quiet --wait --pipe --collect --unit=${remoteShellQuote(unitName)}${propFlags === "" ? "" : ` ${propFlags}`} -- "$QA_DIR/run-qa.sh"`,
 		"fi",
 		'exec "$QA_DIR/run-qa.sh"',
@@ -123,26 +130,36 @@ async function cleanupRemoteQa(input: {
 		`QA_DIR="$HOME/.jabbu-qa/${input.runKey}"`,
 		'COPY="$QA_DIR/copy"',
 		`REMOTE_REPO=${remoteShellQuote(input.remoteRepo)}; case "$REMOTE_REPO" in "~") REMOTE_REPO="$HOME" ;; "~/"*) REMOTE_REPO="$HOME/\${REMOTE_REPO#~/}" ;; esac`,
-		`systemctl --user stop ${remoteShellQuote(input.unitName)} 2>/dev/null || true`,
-		`systemctl --user reset-failed ${remoteShellQuote(input.unitName)} 2>/dev/null || true`,
-		'git -C "$REMOTE_REPO" worktree remove --force "$COPY" 2>/dev/null || true',
+		`systemctl --user stop ${remoteShellQuote(input.unitName)} 2>/dev/null || true; systemctl --user reset-failed ${remoteShellQuote(input.unitName)} 2>/dev/null || true`,
+		`git -C "$REMOTE_REPO" worktree remove --force "$COPY" 2>/dev/null || true; git -C "$REMOTE_REPO" worktree prune 2>/dev/null || true`,
 		'rm -rf "$QA_DIR" 2>/dev/null || true',
-		'git -C "$REMOTE_REPO" worktree prune 2>/dev/null || true',
 		`git -C "$REMOTE_REPO" update-ref -d ${remoteShellQuote(input.remoteRef)} 2>/dev/null || true`,
 	].join("\n");
-	try {
-		const run = input.deps.run ?? realProcessRunner;
-		await run(sshCommand(input.sshTarget, ["bash", "-lc", remoteShellQuote(cleanScript)]), {
-			timeoutMs: CLEANUP_TIMEOUT_MS,
-			env: dispatchEnv(input.deps.inheritedEnv ?? process.env),
-		});
-	} catch (error) {
-		input.deps.log?.warn("lane_qa_remote_cleanup_failed", {
-			id: input.subjectId,
-			host: input.hostName,
-			error: String(error).slice(0, 200),
-		});
+	// The cleanup script exits 0 whenever ssh reaches the host (every step is `|| true`), so any other outcome
+	// means the cleanup never ran: retry once after a short delay, then log. Whatever still survives is
+	// collected by the next QA run's stale-artifact sweep (`sweepStaleRemoteQa`).
+	const run = input.deps.run ?? realProcessRunner;
+	let lastError = "";
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			const res = await run(sshCommand(input.sshTarget, ["bash", "-lc", remoteShellQuote(cleanScript)]), {
+				timeoutMs: CLEANUP_TIMEOUT_MS,
+				env: dispatchEnv(input.deps.inheritedEnv ?? process.env),
+			});
+			if (!res.timedOut && res.code === 0) return;
+			lastError = res.timedOut ? "timed out" : `exit ${res.code ?? "null"}`;
+		} catch (error) {
+			lastError = String(error).slice(0, 200);
+		}
+		if (attempt === 0) await sleep(CLEANUP_RETRY_DELAY_MS);
 	}
+	input.deps.log?.warn("lane_qa_remote_cleanup_failed", {
+		id: input.subjectId,
+		host: input.hostName,
+		qaDir: `~/.jabbu-qa/${input.runKey}`,
+		remoteRef: input.remoteRef,
+		error: lastError,
+	});
 }
 
 /** Builds the receipt constructors of one QA run; assign `held.runtime` once the worker runtime is known. */
@@ -160,10 +177,7 @@ export function receiptBuilders(sha: string, model: string, now: () => number) {
 	return { receipt, inconclusive: (reason: string): LaneQa => receipt("inconclusive", [], reason), held };
 }
 
-/**
- * Runs `taskAutoLand.qa` on a remote `ssh-omp` node when `dispatchPool.qaOffload` is enabled.
- * Returns `undefined` when local QA should run instead (disabled or `qaFallbackLocal` triggered).
- */
+/** Runs `taskAutoLand.qa` on a remote `ssh-omp` node when `qaOffload` is enabled; `undefined` falls back locally. */
 export async function runRemoteQa(
 	input: GateQaInput,
 	deps: LaneQaDeps,
@@ -221,6 +235,9 @@ export async function runRemoteQa(
 			return inconclusive(`안전하지 않은 원격 QA 호스트: ${hostName}`);
 		}
 
+		// Best-effort sweep of stale (>1d) remote-QA leftovers on this host.
+		await sweepStaleRemoteQa({ sshTarget: entry.ssh, remoteRepo, hostName, deps });
+
 		const safeId = subject.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40) || "qa";
 		const runKey = `${safeId}-${sha.slice(0, 12)}-${randomUUID().slice(0, 8)}`;
 		const remoteRef = `refs/jabbu/qa/${runKey}`;
@@ -228,6 +245,19 @@ export async function runRemoteQa(
 		const address = (remoteQa.address ?? ((ssh, r) => `${ssh}:${r}`))(entry.ssh, remoteRepo);
 		const git: GitRunner = deps.git ?? defaultGit;
 		const run = deps.run ?? realProcessRunner;
+
+		// Drop pushed ref and QA dir on every exit past the push (finally + abort return).
+		const cleanup = (): Promise<void> =>
+			cleanupRemoteQa({
+				sshTarget: entry.ssh,
+				remoteRepo,
+				remoteRef,
+				runKey,
+				unitName,
+				subjectId: subject.id,
+				hostName,
+				deps,
+			});
 
 		const pushed = await git([
 			"-c",
@@ -241,7 +271,10 @@ export async function runRemoteQa(
 			address,
 			`+${sha}:${remoteRef}`,
 		]);
-		if (aborted()) return inconclusive("중단됨");
+		if (aborted()) {
+			await cleanup();
+			return inconclusive("중단됨");
+		}
 		if (pushed.code !== 0) {
 			if (pool.qaFallbackLocal === true) {
 				deps.log?.warn("lane_qa_remote_fallback", { id: subject.id, host: hostName, stage: "push" });
@@ -328,16 +361,7 @@ export async function runRemoteQa(
 			if ("reason" in parsed) return inconclusive(parsed.reason);
 			return receipt(parsed.verdict, parsed.findings);
 		} finally {
-			await cleanupRemoteQa({
-				sshTarget: entry.ssh,
-				remoteRepo,
-				remoteRef,
-				runKey,
-				unitName,
-				subjectId: subject.id,
-				hostName,
-				deps,
-			});
+			await cleanup();
 		}
 	} catch (error) {
 		return inconclusive(`원격 QA 실행 실패: ${String(error).slice(0, 200)}`);

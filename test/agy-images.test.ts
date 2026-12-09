@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { saveInboundAttachment } from "../src/channel/attachments";
 import { createLogger, type Logger } from "../src/log";
-import { MAX_PROMPT_IMAGE_BYTES, promptImageBlocks } from "../src/omp/agy-images";
+import { MAX_PROMPT_IMAGE_BYTES, overLimitNote, promptImageBlocks } from "../src/omp/agy-images";
 import { redact } from "../src/redact";
 
 const tempDirs: string[] = [];
@@ -46,7 +46,7 @@ test("a standalone note of an inbound png becomes one image block with the sniff
 	const home = makeHome();
 	const { note } = home.png(join(home.inbound, "m1"), "img_a.png");
 	const { log, lines } = captureLog();
-	const blocks = await promptImageBlocks(`look at this\n  ${note}  \nthanks`, home.inbound, log, "o1");
+	const { blocks } = await promptImageBlocks(`look at this\n  ${note}  \nthanks`, home.inbound, log, "o1");
 	expect(blocks).toEqual([{ type: "image", mimeType: "image/png", data: Buffer.from(PNG).toString("base64") }]);
 	expect(lines.some((line) => line.includes("event=agy.acp.image_attached") && line.includes("count=1"))).toBe(true);
 });
@@ -54,7 +54,8 @@ test("a standalone note of an inbound png becomes one image block with the sniff
 test("notes outside the inbound root, missing, oversized or non-image files, fenced, quoted or inline notes give none", async () => {
 	const home = makeHome();
 	const { log, lines } = captureLog();
-	const blocksFor = (text: string, root = home.inbound) => promptImageBlocks(text, root, log, "o1");
+	const blocksFor = async (text: string, root = home.inbound) =>
+		(await promptImageBlocks(text, root, log, "o1")).blocks;
 
 	const briefing = home.png(join(home.media, "briefing"), "brief.png");
 	expect(await blocksFor(briefing.note)).toEqual([]);
@@ -78,7 +79,7 @@ test("notes outside the inbound root, missing, oversized or non-image files, fen
 	expect(await blocksFor(`<<<quoted-ab12>>>\n${real.note}\n<<<end-quoted-ab12>>>`)).toEqual([]);
 	expect(await blocksFor(`<<<quoted-ab12>>>\nno end marker\n${real.note}`)).toEqual([]);
 	expect(await blocksFor(`see ${real.note} here`)).toEqual([]);
-	expect(await promptImageBlocks(real.note, undefined, log)).toEqual([]);
+	expect(await promptImageBlocks(real.note, undefined, log)).toEqual({ blocks: [], overLimit: [], skipped: [] });
 	expect(await blocksFor(real.note, join(home.media, "no-such-inbound"))).toEqual([]);
 
 	// The same note outside the fence and the quote is taken.
@@ -91,12 +92,64 @@ test("notes outside the inbound root, missing, oversized or non-image files, fen
 	expect(reasons).toEqual(["outside", "outside", "missing", "too_large", "not_image"]);
 });
 
-test("five image notes give the first four", async () => {
+test("r66 fresh-owner-code F2: a note inside a tilde fence is not attached, one after the fence is", async () => {
 	const home = makeHome();
-	const notes = [1, 2, 3, 4, 5].map((n) => home.png(join(home.inbound, "m1"), `img_${n}.png`).note);
+	const { log } = captureLog();
+	const real = home.png(join(home.inbound, "m1"), "real.png");
+	const blocksFor = async (text: string) => (await promptImageBlocks(text, home.inbound, log, "o1")).blocks;
+	expect(await blocksFor(`~~~\n${real.note}\n~~~\nafter`)).toEqual([]);
+	expect(await blocksFor(`~~~python\n${real.note}\n~~~\nafter`)).toEqual([]);
+	expect(await blocksFor(`~~~\nx\n~~~\n${real.note}`)).toHaveLength(1);
+});
+
+test("five image notes give the first four, and the fifth comes back over-limit", async () => {
+	const home = makeHome();
+	const paths = [1, 2, 3, 4, 5].map((n) => home.png(join(home.inbound, "m1"), `img_${n}.png`));
 	const { log, lines } = captureLog();
-	expect(await promptImageBlocks(notes.join("\n"), home.inbound, log)).toHaveLength(4);
+	const result = await promptImageBlocks(paths.map((p) => p.note).join("\n"), home.inbound, log);
+	expect(result.blocks).toHaveLength(4);
+	expect(result.overLimit).toHaveLength(1);
+	expect(result.overLimit[0]).toBe(paths[4]?.path);
+	expect(result.skipped).toEqual([]);
 	expect(lines.filter((line) => line.includes("reason=over_limit"))).toHaveLength(1);
+	// The signal line names the cap; nothing is appended when all notes were attached.
+	expect(overLimitNote(5, 4)).toBe("\n[첨부 5개 중 4개만 이미지로 첨부됨 — 나머지는 경로로 직접 열어 본다]");
+	expect(overLimitNote(4, 4)).toBe("");
+});
+
+test("read-failed notes come back in skipped, so the total counts every noted path (r68 F2)", async () => {
+	const home = makeHome();
+	const paths = [1, 2, 3, 4].map((n) => home.png(join(home.inbound, "m1"), `ok_${n}.png`));
+	const gone = [
+		`[첨부: ${join(home.inbound, "m1", "gone-a.png")} (image/png)]`,
+		`[첨부: ${join(home.inbound, "m1", "gone-b.png")} (image/png)]`,
+	];
+	const fifth = home.png(join(home.inbound, "m1"), "ok_5.png");
+	const { log } = captureLog();
+	// 7 notes: 2 fail to read, 4 attach, 1 over the cap — the old code said "5개 중 4개".
+	// (The failed notes come first: after 4 attachments the cap labels later notes over-limit.)
+	const result = await promptImageBlocks(
+		[...gone, ...paths.map((p) => p.note), fifth.note].join("\n"),
+		home.inbound,
+		log,
+	);
+	expect(result.blocks).toHaveLength(4);
+	expect(result.overLimit).toHaveLength(1);
+	expect(result.skipped).toHaveLength(2);
+	expect(result.blocks.length + result.overLimit.length + result.skipped.length).toBe(7);
+	expect(overLimitNote(7, 4)).toContain("[첨부 7개 중 4개만");
+});
+
+test("skipped-only notes still come back in skipped, so the caller appends a note (r68 F2)", async () => {
+	const home = makeHome();
+	const ok = home.png(join(home.inbound, "m1"), "ok.png");
+	const gone = `[첨부: ${join(home.inbound, "m1", "gone.png")} (image/png)]`;
+	const { log } = captureLog();
+	const result = await promptImageBlocks([ok.note, gone].join("\n"), home.inbound, log);
+	expect(result.blocks).toHaveLength(1);
+	expect(result.overLimit).toEqual([]);
+	expect(result.skipped).toHaveLength(1);
+	expect(overLimitNote(2, 1)).toContain("[첨부 2개 중 1개만");
 });
 
 test("the note saveInboundAttachment writes is read back as one image", async () => {
@@ -112,7 +165,7 @@ test("the note saveInboundAttachment writes is read back as one image", async ()
 			writeFileSync(destPath, PNG);
 		},
 	});
-	const blocks = await promptImageBlocks(`사진 봐줘\n${note}`, home.inbound, log);
+	const blocks = (await promptImageBlocks(`사진 봐줘\n${note}`, home.inbound, log)).blocks;
 	expect(blocks).toHaveLength(1);
 	expect(blocks[0]?.mimeType).toBe("image/png");
 });

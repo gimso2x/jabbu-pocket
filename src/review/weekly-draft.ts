@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
 import type { Logger } from "../log";
 import { redact } from "../redact";
-import { type Candidate, dateIn, foldCandidates } from "./candidates";
+import { type Candidate, DEFAULT_CANDIDATES, dateIn, foldCandidates } from "./candidates";
 import { DAY_MS, type LedgerEvent, parseLedger } from "./ledger";
 
 /**
@@ -17,12 +17,20 @@ import { DAY_MS, type LedgerEvent, parseLedger } from "./ledger";
 /** Heading of the non-experiment section in `experiments.md`; `## ` ends the entry above it, so rotation keeps it. */
 export const OPS_SECTION = "## 운영 변경 기록";
 
-export type OpsChangeKind = "skill-install" | "skill-patch" | "apply" | "omp-update" | "omp-superkit" | "config-reload";
+export type OpsChangeKind =
+	| "skill-install"
+	| "skill-patch"
+	| "skill-rollback"
+	| "apply"
+	| "omp-update"
+	| "omp-superkit"
+	| "config-reload";
 
 /**
  * Routine automatic refreshes stay out of the ledger: apply receipts (`apply-*.json`), `omp`·`omp-superkit` updates
  * and a config `reload` are scheduled echoes of the install itself, so recording them would recreate the noise this
- * helper removes. Only the owner-approved skill install or patch (the approval card) earns a line.
+ * helper removes. Only an owner-approved skill install or patch (the approval card) or an owner-run skill rollback
+ * earns a line.
  */
 const ROUTINE_REFRESH: readonly OpsChangeKind[] = ["apply", "omp-update", "omp-superkit", "config-reload"];
 
@@ -30,7 +38,7 @@ export const isRoutineRefresh = (kind: OpsChangeKind): boolean => ROUTINE_REFRES
 
 export interface OpsChange {
 	kind: OpsChangeKind;
-	/** Skill name for `skill-install`·`skill-patch`. */
+	/** Skill name for `skill-install`·`skill-patch`·`skill-rollback`. */
 	name?: string;
 	now: number;
 	timeZone: string;
@@ -39,8 +47,9 @@ export interface OpsChange {
 /** The one line for `change`, or undefined when the change is a routine refresh (or has no name to record). */
 export function renderOpsChangeLine(change: OpsChange): string | undefined {
 	if (isRoutineRefresh(change.kind) || change.name === undefined || change.name === "") return undefined;
-	const verb = change.kind === "skill-install" ? "신설" : "갱신";
-	return `- ${dateIn(change.now, change.timeZone)} 스킬 ${verb} \`${change.name}\` — 승인 카드 설치(자동 기록, 실험 아님)`;
+	const verb = change.kind === "skill-install" ? "신설" : change.kind === "skill-rollback" ? "복원" : "갱신";
+	const via = change.kind === "skill-rollback" ? "롤백" : "승인 카드 설치";
+	return `- ${dateIn(change.now, change.timeZone)} 스킬 ${verb} \`${change.name}\` — ${via}(자동 기록, 실험 아님)`;
 }
 
 /** Appends `line` as the last line of the ops section, creating the section at the end of the file when absent. */
@@ -82,18 +91,23 @@ export function appendOpsChangeExperiment(path: string, change: OpsChange): stri
 }
 
 /**
- * Records an owner-approved skill install in the ledger. A failed write is logged and never undoes the install, and an
- * exempt or already-recorded change logs nothing.
+ * Records an owner-approved skill install or an owner-run skill rollback in the ledger. A failed write is logged and
+ * never undoes the install or rollback, and an exempt or already-recorded change logs nothing.
  */
 export function recordOpsChange(
 	log: Logger,
 	config: { workspaceDir: string; timezone: string },
-	proposal: { name: string; action: "create" | "patch" },
+	proposal: { name: string; action: "create" | "patch" | "rollback" },
 	now: number,
 ): void {
 	try {
 		const line = appendOpsChangeExperiment(join(config.workspaceDir, "experiments.md"), {
-			kind: proposal.action === "create" ? "skill-install" : "skill-patch",
+			kind:
+				proposal.action === "create"
+					? "skill-install"
+					: proposal.action === "rollback"
+						? "skill-rollback"
+						: "skill-patch",
 			name: proposal.name,
 			now,
 			timeZone: config.timezone,
@@ -136,11 +150,20 @@ export function weeklyDraftFileName(ms: number, timeZone: string): string {
 
 /**
  * The week's top repair candidate: repeated `rule`·`fix` problems inside the window, most distinct days first, ties by
- * key. Approved keys are left out (their repair is already registered as an experiment).
+ * key. Only keys the card system would still raise: at least `minDays` distinct days, not approved, not already
+ * proposed (its card is open or snoozed), and not twice-rejected (the card system never asks about those again).
+ * Once-rejected keys stay eligible, like `dueCandidates`.
  */
 export function pickWeeklyRepairCandidate(events: LedgerEvent[], now: number): Candidate | undefined {
 	return foldCandidates(events, now, { windowDays: WEEKLY_DRAFT_WINDOW_DAYS })
-		.filter((cand) => REPAIR_KINDS[cand.kind] === true && cand.status !== "approved")
+		.filter(
+			(cand) =>
+				REPAIR_KINDS[cand.kind] === true &&
+				cand.distinctDays >= DEFAULT_CANDIDATES.minDays &&
+				cand.status !== "approved" &&
+				cand.status !== "proposed" &&
+				!(cand.status === "rejected" && cand.rejections >= 2),
+		)
 		.sort((a, b) => b.distinctDays - a.distinctDays || a.key.localeCompare(b.key))[0];
 }
 

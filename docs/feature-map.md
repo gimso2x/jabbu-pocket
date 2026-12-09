@@ -11,7 +11,6 @@
 | 경로 | 종류 | 인증 | 필수 요소 |
 | --- | --- | --- | --- |
 | `/` | page | none | `#main[data-board]`, `.topbar`, `nav.sidenav`, `main#view`, `#detail`, `#search`, `#cmd-palette`, `#kb-help` |
-| `/?view=list` | page | none | `main#view`, `.view-head` |
 | `/?view=turns` | page | none | `main#view`, `.view-head` |
 | `/?view=turns&layout=list` | page | none | `main#view`, `.view-head` |
 | `/?view=flow` | page | none | `main#view`, `.view-head` |
@@ -35,7 +34,7 @@
 
 | 경로 | 내용 |
 | --- | --- |
-| `/` | 현황판 페이지. 쿼리 `view`(`inbox` 기본·`list`·`turns`·`flow`·`lanes`·`approvals`·`monitors`·`alerts`·`system`), `card`·`task`·`item`·`diff`(상세 패널을 그 대상으로 연 채 시작), `layout=list`(턴을 표로), `stale=1`(인박스·목록에서 방치 pane만). 모르는 `view`는 인박스. `view=chat`은 웹 대화(아래)로 간다 |
+| `/` | 현황판 페이지. 쿼리 `view`(`inbox` 기본·`turns`·`flow`·`lanes`·`approvals`·`monitors`·`alerts`·`system`), `card`·`task`·`item`·`diff`(상세 패널을 그 대상으로 연 채 시작), `layout=list`(턴을 표로), `stale=1`(인박스에서 방치 pane만). 모르는 `view`는 인박스. `view=chat`은 웹 대화(아래)로 간다 |
 | `/api/snapshot` | 스냅샷 JSON(`hidden=1`은 숨은 탭의 폴링). 15초마다 페이지가 다시 읽는다 |
 | `/healthz`, `/manifest.webmanifest`, `/icons/<이름>.png` | 상태 한 줄, 웹 앱 매니페스트, 아이콘 |
 | `/api/turn/<id>/trace`, `/api/job/trace?name=`, `/api/pane/trace` | 턴·백그라운드 잡·카드의 트레이스 |
@@ -61,8 +60,7 @@
 
 | `view` | 제목(`h1.view-title`) | 요소·동작 |
 | --- | --- | --- |
-| `inbox` | 에이전트 인박스 | 그룹 `section.grp#col-mine`(내 차례)·`#col-working`(진행 중)·`#col-read`(읽을 것)·`#col-done`(확인함). 에이전트 패널·TASK뿐 아니라 확인 필요/진행 중 대화(자신·피어 봇, `a[data-conversation]`)도 포함. 그룹별 `더 보기` `details#more-<그룹>`, `details#closed`(최근 닫힘). 확인 필요 개수 `.view-sum`, 다음 할 일 줄, 방치 필터 칩, 보드/목록 전환 `.view-tools` |
-| `list` | 에이전트 목록 | 같은 항목을 `table.list`로(항목이 없으면 `.empty-box`). 그룹 합계 `.group-sum` |
+| `inbox` | 에이전트 인박스 | 그룹 `section.grp#col-mine`(내 차례)·`#col-working`(진행 중)·`#col-read`(읽을 것)·`#col-done`(확인함). 에이전트 패널·TASK뿐 아니라 확인 필요/진행 중 대화(자신·피어 봇, `a[data-conversation]`)도 포함. 그룹별 `더 보기` `details#more-<그룹>`, `details#closed`(최근 닫힘). 확인 필요 개수 `.view-sum`, 다음 할 일 줄, 방치 필터 칩 |
 | `turns` | 턴 | 채널·대화별 턴 보드, `layout=list`면 표. 대화 상세는 개요·대화·트레이스 탭, 잡 상세는 개요·트레이스 |
 | `flow` | 흐름 | 열린 TASK가 있는 요청의 TASK 사슬. 막힌(blocked) TASK가 있으면 탭 경고 |
 | `lanes` | 레인 | 레인 목록(레인이 없으면 탭에서 숨김) |

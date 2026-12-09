@@ -1,0 +1,119 @@
+import { accessSync, constants, existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { JabbuConfig } from "../config";
+import { AgyOmpDriver } from "../omp/agy-driver";
+import { AgyFallbackDriver } from "../omp/agy-fallback-driver";
+import type { OmpSessionDriver } from "../omp/driver";
+import { RpcOmpDriver } from "../omp/rpc-driver";
+import { readVersion } from "../ops/read-version";
+import {
+	type AgentRuntime,
+	type CreateOriginDriverInput,
+	type DoctorReportFn,
+	withUnattendedEnv,
+} from "./runtime-types";
+
+export const agyRuntime: AgentRuntime = {
+	kind: "agy",
+	capabilities: {
+		hostTools: true,
+		hostMcp: true,
+		ownerDialogs: false,
+		usageMetering: false,
+	},
+
+	async readBootVersion(): Promise<string> {
+		return "unknown";
+	},
+
+	async assertRunnable(): Promise<void> {
+		// agy spawns no omp child at boot
+	},
+
+	async runDoctorChecks(config: JabbuConfig, report: DoctorReportFn): Promise<void> {
+		const given = config.agyExecutable ?? "agy";
+		try {
+			const executable = given.includes("/") ? given : (Bun.which(given) ?? "");
+			if (executable === "") throw new Error("not on PATH");
+			accessSync(executable, constants.X_OK);
+			const version = await readVersion([executable, "--version"]);
+			report(version !== "unknown", "agy", `${executable} ${version}`);
+		} catch {
+			report(false, "agy", `${given} not executable`);
+		}
+		const credentials = join(homedir(), ".gemini", "oauth_creds.json");
+		const present = existsSync(credentials);
+		report(present, "agy auth", present ? `${credentials} present` : `no ${credentials} (run: agy, then sign in)`);
+		if (config.agyAccounts !== undefined) {
+			const order = join(config.agyAccounts.dir, "order");
+			let readable = false;
+			try {
+				accessSync(order, constants.R_OK);
+				readable = statSync(order).isFile();
+			} catch {} // catch-ok: unreadable stays false
+			report(
+				readable,
+				"agy accounts",
+				readable
+					? `${order} readable`
+					: `${order} is not a readable file (check "agyAccounts.dir" in ${config.configPath})`,
+			);
+		}
+	},
+
+	resolveDefaultProvider(provider: string | undefined): string | undefined {
+		return provider === undefined || provider === "agy" ? "agy" : provider;
+	},
+
+	createDriver(input: CreateOriginDriverInput): OmpSessionDriver {
+		const { deps, config, origin, sessionDir, systemPrompt, unattended, mcpReg } = input;
+		const overlayConfig = config.ompConfigOverlay;
+		const agy = new AgyOmpDriver({
+			agyExecutable: config.agyExecutable ?? "agy",
+			cwd: deps.cwdFor(origin),
+			sessionDir,
+			...(deps.agyModel === undefined ? {} : { model: deps.agyModel }),
+			...(config.thinking === undefined ? {} : { thinking: config.thinking }),
+			systemPrompt,
+			...(mcpReg === undefined ? {} : { mcpServers: [mcpReg.descriptor], onStop: () => mcpReg.revoke() }),
+			...(deps.agyPool === undefined ? {} : { accounts: deps.agyPool }),
+			autoResumeMidTurn: () => deps.getConfig().agyAccounts?.autoResumeMidTurn === true,
+			rotationContext: () => deps.rotationContextFor(origin),
+			timezone: config.timezone,
+			now: () => deps.clock.now(),
+			log: deps.log,
+			originKey: origin,
+			inboundRoot: join(config.homeDir, "media", "inbound"),
+		});
+		const fallbackModel = config.agyAccounts?.fallbackModel;
+		if (fallbackModel === undefined) return agy;
+		return new AgyFallbackDriver({
+			agy,
+			createFallback: () =>
+				new RpcOmpDriver({
+					ompExecutable: config.ompExecutable,
+					cwd: deps.cwdFor(origin),
+					sessionDir: join(sessionDir, "omp-fallback"),
+					provider: fallbackModel.slice(0, fallbackModel.indexOf("/")),
+					model: fallbackModel.slice(fallbackModel.indexOf("/") + 1),
+					...(config.thinking === undefined ? {} : { thinking: config.thinking }),
+					...withUnattendedEnv(deps.botRpcEnv(config.ompProfile), unattended),
+					...(overlayConfig === undefined ? {} : { overlayConfig }),
+					extraArgs: ["--append-system-prompt", systemPrompt],
+					hostTools: [],
+					log: deps.log,
+				}),
+			fallbackModel,
+			...(deps.agyPool === undefined ? {} : { accounts: deps.agyPool }),
+			now: () => deps.clock.now(),
+			rotationContext: () => deps.rotationContextFor(origin),
+			log: deps.log,
+			originKey: origin,
+		});
+	},
+
+	async readUsageSummary(): Promise<string> {
+		return "agy 세션은 집계하지 않습니다";
+	},
+};

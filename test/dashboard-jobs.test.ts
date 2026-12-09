@@ -12,6 +12,7 @@ import type { JobInfo } from "../src/dashboard/snapshot-jobs";
 import { readCardTrace, readCwdTrace, readJobTrace, readJobTraceByName, type TurnTrace } from "../src/dashboard/trace";
 import { ompSessionDirFor } from "../src/omp/session-dir";
 import { openStore } from "../src/store/db";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 const NOW = Date.parse("2026-11-04T13:50:00Z");
 const MINUTE = 60_000;
@@ -26,24 +27,13 @@ afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 /** A home with no database: only the `jobs` section is under test, every other section may fail. */
 function deps(overrides: Partial<SnapshotDeps> = {}): SnapshotDeps {
-	return {
+	return stubSnapshotDeps({
 		homeDir: home,
-		repoDir: "/srv/jabbu",
-		timezone: "Asia/Seoul",
-		config: undefined,
 		now: () => NOW,
-		callDaemon: async () => {
-			throw new Error("no daemon");
-		},
 		run: async (cmd) => ({ code: cmd[0] === "systemctl" ? 0 : 1, stdout: "", timedOut: false }),
-		ompVersion: async () => "omp-stub 0.0.0",
-		hostOps: () => {
-			throw new Error("no hosts");
-		},
-		collectGates: () => [],
 		isAlive: (pid) => pid === LIVE_PID,
 		...overrides,
-	};
+	});
 }
 
 const iso = (ms: number): string => new Date(ms).toISOString();

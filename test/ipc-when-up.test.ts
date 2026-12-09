@@ -21,11 +21,11 @@ import {
 	DAEMON_RETRY_MS,
 	IPC_MAX_LINE_BYTES,
 	IpcBadReply,
-	IpcNoResponse,
 	IpcNotListening,
 	startIpcServer,
 } from "../src/daemon/ipc";
 import { overCap } from "../src/daemon/ipc-pump";
+import { IpcNoResponse } from "../src/ipc-errors";
 
 /** A fake clock the fake sleep moves. */
 function clock() {

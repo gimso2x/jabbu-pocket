@@ -4,6 +4,7 @@ import { redact } from "../redact";
 import type { FollowupCloseReason } from "../store/followups";
 import type { DaemonContext } from "./daemon-context";
 import { settleThreads } from "./daemon-notify";
+import { armTimer, listTimers } from "./daemon-timers";
 
 /** Default and upper bound of `followup arm --ttl-min`. */
 const DEFAULT_TTL_MIN = 360;
@@ -30,12 +31,15 @@ function arm(ctx: DaemonContext, request: Record<string, unknown>): unknown {
 	if (!ctx.adapters.has(ref.platform)) return { ok: false, error: `${ref.platform} is not configured` };
 	const text = redact(label.replace(/\s+/g, " ").trim()).slice(0, LABEL_MAX);
 	if (text === "") return { ok: false, error: "followup arm needs a non-empty label" };
+	const threadRef = threadRefOf(ref.conversationId, thread);
+	if (request.in !== undefined || request.at !== undefined || request.cron !== undefined)
+		return armTimer(ctx, request, { origin, threadRef, label: text });
 	const minutes = ttlMin === undefined ? DEFAULT_TTL_MIN : ttlMin;
 	if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 1 || minutes > MAX_TTL_MIN)
 		return { ok: false, error: `followup arm ttl is 1..${MAX_TTL_MIN} minutes` };
 	const id = store.followups.arm({
 		origin,
-		threadRef: threadRefOf(ref.conversationId, thread),
+		threadRef,
 		label: text,
 		now: ctx.clock.now(),
 		ttlMs: minutes * 60_000,
@@ -58,7 +62,14 @@ async function disarm(ctx: DaemonContext, request: Record<string, unknown>): Pro
 export function followupIpc(ctx: DaemonContext, request: Record<string, unknown>): Promise<unknown> | undefined {
 	if (request.op === "followup_arm") return Promise.resolve(arm(ctx, request));
 	if (request.op === "followup_disarm") return disarm(ctx, request);
+	if (request.op === "followup_list") return Promise.resolve(listTimers(ctx, request));
 	return undefined;
+}
+
+/** A peer bot's post in the thread closes its `--close-on-peer-reply` timers; the thread then settles (fire-and-forget). */
+export function closeTimersOnPeerReply(ctx: DaemonContext, threadRef: string): void {
+	const rows = ctx.store?.followups.timers.closeOnPeerReply(threadRef, ctx.clock.now()) ?? [];
+	if (rows.length > 0) void settleThreads(ctx, [threadRef]);
 }
 
 /**
@@ -71,7 +82,7 @@ export async function closeFollowupOnIngest(ctx: DaemonContext, id: number | und
 	if (row !== undefined) await settleThreads(ctx, [row.threadRef]);
 }
 
-/** `/new` and `!stop` end the thread's waiting: every open row of it closes. */
+/** `/new` and `!stop` end the thread's waiting: every open wait row of it closes (timers survive). */
 export function closeThreadFollowups(ctx: DaemonContext, threadRef: string, reason: FollowupCloseReason): void {
 	const rows = ctx.store?.followups.closeThread(threadRef, reason, ctx.clock.now()) ?? [];
 	if (rows.length > 0) void settleThreads(ctx, [threadRef]);

@@ -1,6 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { APPROVALS_DDL, INBOUND_THREAD_INDEX_DDL, LANES_DDL } from "./db-schema";
 import { columnsOf, migrateInbound } from "./db-sending";
+import { FOLLOWUPS_DUE_INDEX_DDL } from "./followup-timers";
+import { FOLLOWUP_TIMER_COLUMNS } from "./followups";
 import { dropRemovedTables } from "./removed-tables";
 import { migrateOldNames } from "./rename-migration";
 import { WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL } from "./web-messages";
@@ -28,6 +30,12 @@ export function migrateSchema(db: Database): void {
 	]) {
 		if (!columns.some((c) => c.name === column)) db.run(`ALTER TABLE inbound ADD COLUMN ${column} ${ddl}`);
 	}
+	// Schema 18: a schema-17 `followups` table lacks the timer columns; the due index needs them, so it comes after.
+	const followupColumns = new Set(columnsOf(db, "followups"));
+	for (const [column, ddl] of FOLLOWUP_TIMER_COLUMNS) {
+		if (!followupColumns.has(column)) db.run(`ALTER TABLE followups ADD COLUMN ${column} ${ddl}`);
+	}
+	db.run(FOLLOWUPS_DUE_INDEX_DDL);
 	const deliveryColumns = db.query("PRAGMA table_info(deliveries)").all() as Array<{ name: string }>;
 	if (!deliveryColumns.some((column) => column.name === "sent_parts"))
 		db.run("ALTER TABLE deliveries ADD COLUMN sent_parts INTEGER");
@@ -38,6 +46,7 @@ export function migrateSchema(db: Database): void {
 	if (!columnsOf(db, "web_messages").includes("delivery_key"))
 		db.run("ALTER TABLE web_messages ADD COLUMN delivery_key TEXT");
 	db.run(WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL);
+	if (!columnsOf(db, "board_posts").includes("mentions")) db.run("ALTER TABLE board_posts ADD COLUMN mentions TEXT");
 	dropRemovedTables(db, [...DROPPED_AT_13, ...DROPPED_AT_15]);
 	db.run("UPDATE inbound SET thread_ref = platform_message_id WHERE thread_ref IS NULL");
 	db.run(INBOUND_THREAD_INDEX_DDL);

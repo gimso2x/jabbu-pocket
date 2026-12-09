@@ -1,9 +1,9 @@
 import { resolve } from "node:path";
 import type { JabbuConfig } from "../config";
 import { runDoctor } from "../daemon/doctor";
-import type { RunProcessResult } from "../dispatch/omp";
-import { dispatchEnv, herdrSshArgv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
+import { dispatchEnv, herdrSshArgv, realProcessRunner } from "../dispatch/omp";
 import { escapeControl } from "../escape-control";
+import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { sshOmpCheckHost } from "../tasks/ssh-omp-runtime";
 import { loadConfigIfPresent } from "./home-config";
 import { stripExtensionPath } from "./linear-text";
@@ -35,7 +35,11 @@ async function checkDispatchHosts(config: JabbuConfig, run: ProcessRunner): Prom
 					env: dispatchEnv(process.env),
 				}),
 				isSshOmp
-					? sshOmpCheckHost(host.ssh, host.ompBin ?? "omp", run, DISPATCH_HOST_CHECK_MS)
+					? // the remote's stdout is the detail: escaped here, once, like the herdr branch's own detail
+						sshOmpCheckHost(host.ssh, host.ompBin ?? "omp", run, DISPATCH_HOST_CHECK_MS).then((check) => ({
+							...check,
+							detail: escapeControl(check.detail),
+						}))
 					: checkHerdrIntegration(herdrSshArgv(host.ssh, host.herdrBin ?? "herdr", ["integration", "status"]), run),
 			]);
 			const label = isSshOmp ? "ssh-omp runtime" : "herdr omp integration";

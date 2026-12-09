@@ -1,7 +1,8 @@
 import { redact } from "../redact";
+import { nearlySame } from "./answer-dedupe";
 import { entryText, type OmpEntry } from "./driver";
 import { isProceduralInterim } from "./interim-speech";
-import { stripToolCallMarkup } from "./tool-markup";
+import { stripToolCallMarkup, type ToolcallLeakHandler } from "./tool-markup";
 
 /** Turn-end body when the turn had no answer at all. */
 export const NO_ANSWER = "(응답 없음)";
@@ -14,12 +15,12 @@ export const INTERIM_CLOSING = "✅ 위 답으로 마칩니다";
  * non-assistant messages are left out, and an answer that nearly repeats the one right before it replaces it (the later
  * one is the latest wording), so a reminder-continued turn that re-writes its report sends it once.
  */
-export function turnAnswerParts(entries: readonly OmpEntry[]): string[] {
+export function turnAnswerParts(entries: readonly OmpEntry[], onLeak?: ToolcallLeakHandler): string[] {
 	const parts: string[] = [];
 	for (const entry of entries) {
 		if (entry.type !== "message" || entry.message?.role !== "assistant" || entry.message.stopReason !== "stop")
 			continue;
-		const text = stripToolCallMarkup(entryText(entry));
+		const text = stripToolCallMarkup(entryText(entry), onLeak);
 		if (text.trim() === "") continue;
 		const previous = parts.at(-1);
 		if (previous !== undefined && nearlySame(previous, text)) parts.pop();
@@ -38,11 +39,14 @@ export const WAIT_NOTE_MIN_CHARS = 20;
  * the owner must read before choosing) — `waitNote`, except a pure procedural relay, which `isProceduralInterim`
  * drops. Text is extracted like `entryText`: text blocks only, verbatim.
  */
-export function interimOf(message: unknown): { kind: "answer" | "waitNote"; text: string } | undefined {
+export function interimOf(
+	message: unknown,
+	onLeak?: ToolcallLeakHandler,
+): { kind: "answer" | "waitNote"; text: string } | undefined {
 	if (typeof message !== "object" || message === null) return undefined;
 	const { role, content, stopReason } = message as { role?: unknown; content?: unknown; stopReason?: unknown };
 	if (role !== "assistant") return undefined;
-	const text = stripToolCallMarkup(entryText({ id: "", type: "message", message: { content } }));
+	const text = stripToolCallMarkup(entryText({ id: "", type: "message", message: { content } }), onLeak);
 	if (stopReason === "stop") return text.trim() === "" ? undefined : { kind: "answer", text };
 	if (stopReason !== "toolUse" || !Array.isArray(content)) return undefined;
 	const waits = content.some(
@@ -75,22 +79,4 @@ export function closingAnswer(parts: readonly string[], sent: readonly string[])
 	const left = parts.filter((part) => !alreadySent(part, sent) && !alreadySent(redact(part), sent));
 	const body = left.length > 0 ? left.join("\n\n") : sent.length > 0 ? INTERIM_CLOSING : NO_ANSWER;
 	return { body, whole: parts.length > 0 ? parts.join("\n\n") : body };
-}
-
-/** Bigram Dice at or above which `turnAnswerParts` lets a later answer replace the one before it (the later one is sent). */
-const NEAR_DUPLICATE_DICE = 0.9;
-
-/** Whether two answers are the same up to whitespace or a small edit. */
-function nearlySame(a: string, b: string): boolean {
-	const [x, y] = [a, b].map((t) => t.replace(/\s+/g, " ").trim()) as [string, string];
-	if (x === y) return true;
-	if (x.length < 2 || y.length < 2) return false;
-	const left = new Map<string, number>();
-	for (let i = 0; i < x.length - 1; i++) left.set(x.slice(i, i + 2), (left.get(x.slice(i, i + 2)) ?? 0) + 1);
-	let shared = 0;
-	for (let i = 0; i < y.length - 1; i++) {
-		const gram = y.slice(i, i + 2);
-		if ((left.get(gram) ?? 0) > 0 && ++shared) left.set(gram, (left.get(gram) ?? 0) - 1);
-	}
-	return (2 * shared) / (x.length + y.length - 2) >= NEAR_DUPLICATE_DICE;
 }

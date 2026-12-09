@@ -1,14 +1,8 @@
+import type { TaskCheck, TaskCheckRequest } from "../lane-meta-deps";
 import { planPathsIn } from "../lanes/declared";
 import { type OldBlockAt, oldBlockLookup } from "../lanes/old-block-lookup";
 import type { TaskCheckRunner } from "./check-runner";
-import {
-	checkTask,
-	type TaskCheck,
-	type TaskCheckRequest,
-	type TaskChecksPending,
-	type TaskChecksRun,
-	type TaskJudgement,
-} from "./checker";
+import { checkTask, type TaskChecksPending, type TaskChecksRun, type TaskJudgement } from "./checker";
 import { docsDirOf } from "./docs";
 import type { TaskHostOps } from "./host";
 import type { TaskChecks, TaskLedger, TaskRow } from "./ledger";
@@ -156,12 +150,12 @@ async function queuedTaskChecks(
 	if (!head.clean) return { deferred: UNCOMMITTED };
 	const stored = cache.read(row.taskId);
 	const cached = stored?.head === head.sha ? stored.results : [];
-	if (requests.every((request) => cached.some((result) => result.signal === request.signal))) {
+	if (requests.every((request) => cached.some((result) => result.signal === request.signal)))
 		return runTaskChecks(row, ops, cache, requests, undefined, head);
-	}
 	const state = runner.request(row.taskId, head.sha);
 	if (state.state === "settled") return state.run;
 	if (state.state === "failed") throw new Error(state.error);
+	if (state.state === "stopped") return { pending: "check 중단됨" };
 	return { pending: state.state === "running" ? "check 실행 중" : `check 대기 ${state.position}번째` };
 }
 
@@ -210,9 +204,8 @@ export async function evaluateTask(
 		const [spec, progress, outcome] = await Promise.all(
 			["spec.md", "PROGRESS.md", "outcome.md"].map((name) => ops.readFile(`${dir}/${name}`)),
 		);
-		for (const read of [spec, progress, outcome]) {
+		for (const read of [spec, progress, outcome])
 			if (read === undefined || !read.ok) return { ok: false, error: read?.ok === false ? read.error : "read failed" };
-		}
 		const text = (read: typeof spec): string | undefined => (read?.ok ? read.value : undefined);
 		// The integrity read's diff also gives the branch's protected-path floor (the auto-merge's `pathFloorBlockers`).
 		let changed: string[] | undefined;

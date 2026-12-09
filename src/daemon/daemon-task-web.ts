@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { taskOriginKey } from "../core/origin-prefixes";
 import { gateHandoff } from "../dispatch/tool";
-import { taskOriginKey } from "../lanes/status";
 import type { LogFields } from "../log";
 import { redact } from "../redact";
 import { followupTask } from "../tasks/followup";

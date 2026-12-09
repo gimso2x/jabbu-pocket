@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type PrLandCtx, PrLandHost } from "../src/lanes/manager-pr-land";
-import type { LaneLand, LaneRow } from "../src/lanes/status";
+import type { LaneLand } from "../src/store/lane-meta";
+import type { LaneRow } from "../src/store/lane-rows";
 
 // A waiting poll is a successful, non-terminal run: it resets the consecutive land-error budget (guide: "세 번
 // 연속"), as the task side deletes its counter on every successful run. No fixture: `settle` is stubbed at the

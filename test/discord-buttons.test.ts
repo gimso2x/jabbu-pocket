@@ -1,10 +1,11 @@
 // Discord buttons: `ActionButton`s go out as Action Rows of button components, with
 // Discord's limits (5 per row, 80-char labels, 100-char custom ids), and `buttons: []` clears them.
 import { beforeEach, describe, expect, test } from "bun:test";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
 import type { ActionButton } from "../src/channel/port";
 import type { ButtonValueLedger } from "../src/discord/button-values";
 import { DiscordChannel } from "../src/discord/channel";
-import { DiscordCallError, type EditMessageArgs } from "../src/discord/transport";
+import type { EditMessageArgs } from "../src/discord/transport";
 import { approvalActionId, choiceActionId } from "../src/safety/approval";
 import { taskMergeActionId, taskRecommendActionId } from "../src/tasks/notify";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
@@ -165,6 +166,78 @@ describe("button values across an edit", () => {
 		const redo = { text: "다시", buttons: [{ ...button(2), value: "새 값" }] };
 		await expect(port.edit(ref, redo)).rejects.toThrow("edit lost");
 		expect(port.buttonValue(ref.messageId, "jabbu:test:2")).toBe("새 값");
+		// The retiring value is held, not dropped: the edit may not have landed, so the old button may still be up.
+		expect(port.buttonValue(ref.messageId, "jabbu:test:1")).toBe("이전 값");
+	});
+
+	test("r62 F7: a retiring button's value stays readable until the edit lands, then drops", async () => {
+		let seenWhileEditing: string | undefined;
+		class ObservingTransport extends FakeDiscordTransport {
+			override async editMessage(args: EditMessageArgs): Promise<void> {
+				seenWhileEditing = port.buttonValue(args.messageId, "jabbu:test:1");
+				await super.editMessage(args);
+			}
+		}
+		transport = new ObservingTransport();
+		transport.setChannel({ id: DM, type: 1 });
+		port = new DiscordChannel(transport, { ownerUserId: OWNER });
+		port.useButtonValues(memoryLedger());
+		const ref = await port.post(
+			{ conversationId: DM },
+			{ text: "카드", buttons: [{ actionId: "jabbu:test:1", label: "버튼 1", value: "이전 값" }] },
+		);
+		await port.edit(ref, { text: "다시", buttons: [{ ...button(2), value: "새 값" }] });
+		expect(seenWhileEditing).toBe("이전 값");
 		expect(port.buttonValue(ref.messageId, "jabbu:test:1")).toBeUndefined();
+		expect(port.buttonValue(ref.messageId, "jabbu:test:2")).toBe("새 값");
+	});
+
+	test("r62 F5: a stale restore from an overlapped edit cannot clobber a newer edit's values", async () => {
+		let releaseA!: () => void;
+		const gateA = new Promise<void>((resolve) => {
+			releaseA = resolve;
+		});
+		class GatedTransport extends FakeDiscordTransport {
+			#edits = 0;
+			override async editMessage(args: EditMessageArgs): Promise<void> {
+				this.#edits += 1;
+				if (this.#edits === 1) {
+					// The first edit waits until the test lets it through, then fails definitively.
+					await gateA;
+					throw new DiscordCallError("definitive", "discord_http_404:10003", 404);
+				}
+				await super.editMessage(args);
+			}
+		}
+		transport = new GatedTransport();
+		transport.setChannel({ id: DM, type: 1 });
+		port = new DiscordChannel(transport, { ownerUserId: OWNER });
+		port.useButtonValues(memoryLedger());
+		const ref = await port.post(
+			{ conversationId: DM },
+			{ text: "카드", buttons: [{ actionId: "jabbu:test:1", label: "버튼 1", value: "P0" }] },
+		);
+		const editA = port.edit(ref, { text: "A", buttons: [{ ...button(2), value: "VA" }] });
+		// B stages while A is still in flight, then lands.
+		await port.edit(ref, { text: "B", buttons: [{ ...button(3), value: "VB" }] });
+		expect(port.buttonValue(ref.messageId, "jabbu:test:3")).toBe("VB");
+		// A now fails definitively: its restore must not bring P0 back over VB.
+		releaseA();
+		await expect(editA).rejects.toThrow("discord_http_404");
+		expect(port.buttonValue(ref.messageId, "jabbu:test:3")).toBe("VB");
+		expect(port.buttonValue(ref.messageId, "jabbu:test:1")).toBeUndefined();
+		expect(port.buttonValue(ref.messageId, "jabbu:test:2")).toBeUndefined();
+	});
+
+	test("r62 F8: a 429 edit failure restores the previous values", async () => {
+		const ref = await port.post(
+			{ conversationId: DM },
+			{ text: "카드", buttons: [{ actionId: "jabbu:test:1", label: "버튼 1", value: "이전 값" }] },
+		);
+		transport.failNext.editMessage = [new DiscordRateLimitedError(1_000)];
+		const redo = { text: "다시", buttons: [{ ...button(2), value: "새 값" }] };
+		await expect(port.edit(ref, redo)).rejects.toBeInstanceOf(DiscordRateLimitedError);
+		expect(port.buttonValue(ref.messageId, "jabbu:test:1")).toBe("이전 값");
+		expect(port.buttonValue(ref.messageId, "jabbu:test:2")).toBeUndefined();
 	});
 });

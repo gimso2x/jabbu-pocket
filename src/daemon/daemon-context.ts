@@ -16,10 +16,10 @@ import type { AutoLandPolicy } from "../tasks/auto-land-policy";
 import type { TaskCheckRunner } from "../tasks/check-runner";
 import type { TaskGateRunner } from "../tasks/gate";
 import type { TaskSweeper } from "../tasks/sweeper";
-import type { ProviderConcurrencyTracker } from "../turn/provider-concurrency";
 import type { WikiNotes } from "../wiki/notes";
 import type { DaemonStore } from "./daemon-store";
 import type { DaemonOptions } from "./daemon-types";
+import type { HostMcpServer } from "./host-mcp-server";
 
 /** Live state of one `Daemon` read via getters so reload updates apply immediately. */
 export interface DaemonContext {
@@ -40,11 +40,11 @@ export interface DaemonContext {
 	readonly checkRunner: TaskCheckRunner | undefined;
 	readonly remoteCheckRunner: TaskCheckRunner | undefined;
 	readonly taskSweeper: TaskSweeper | undefined;
+	readonly hostMcp?: HostMcpServer | undefined;
 	/** Starts one idle sweep now (a lane or [TASK] start was refused for sessions or memory); a sweep already running absorbs it. */
 	readonly requestIdleSweep: () => void;
-	readonly quotaRefusal?: (model: string | undefined) => string | undefined;
+	readonly quotaRefusal?: (model: string | undefined, originKey?: string) => string | undefined;
 	readonly isQuotaHeld?: (originKey: string) => boolean;
-	readonly providerConcurrency?: ProviderConcurrencyTracker;
 	/** The cut the last `drain_cut` recorded, if any; `drain_cut_status` answers with it for the matching apply stamp. */
 	lastDrainCut?: { applyStamp: string; opRefs: number; approvals: number };
 }

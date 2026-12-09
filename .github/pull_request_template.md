@@ -4,10 +4,13 @@
 
 무엇이 어떻게 바뀌었는지, 왜 필요한지 적습니다. 관련 이슈 번호가 있으면 함께 적습니다.
 
+- 전 → 후(같은 상황 한 줄씩):
+
 ## Evidence
 
 - 수정 전 재현 / 수정 후 확인:
 - 마지막 수정 뒤 다시 돌린 명령:
+- 위험 점수(`bun scripts/pr-risk-score.ts --base main --head HEAD`):
 - 실행 환경과 대역(`mock` / `loopback` / `live`):
 - 건너뛴 검사나 확인하지 못한 표면:
 - [ ] `bun test`와 `bun run check`를 마지막 수정 뒤에 다시 돌렸습니다.

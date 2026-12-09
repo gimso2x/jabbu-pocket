@@ -1,4 +1,5 @@
 import { parseChatOrigin } from "../core/origin-key";
+import { isPersonaOrigin } from "../core/persona-origin";
 import type { Logger } from "../log";
 import type { HostToolDef } from "../safety/host-tools";
 import { formatLocal, offsetLabel } from "../time";
@@ -10,10 +11,6 @@ import {
 	nextFireOf,
 } from "./ledger";
 import { MAX_MONITORS, MonitorSpecError, parseMonitorSpec } from "./spec";
-
-/** Only the owner-DM persona session registers monitors; monitor and lane sessions never get these tools. */
-export const isPersonaOrigin = (originKey: string): boolean =>
-	parseChatOrigin(originKey)?.kind === "dm" && parseChatOrigin(originKey)?.threadId === undefined;
 
 export interface MonitorToolDeps {
 	originKey: string;

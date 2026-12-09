@@ -1,13 +1,15 @@
 import type { JabbuConfig } from "../config";
-import { type ProcessRunner, realProcessRunner } from "../dispatch/omp";
+import { realProcessRunner } from "../dispatch/omp";
+import type { LanePrLand } from "../lane-meta-deps";
+import type { LandHooks } from "../lanes/land";
 import { landModeOf } from "../lanes/manager-pr-land";
 import type { PrTools } from "../lanes/pr";
 import { landModeOfRemote, type RemoteLandMode } from "../lanes/pr-land-remote";
 import { failureOf, type LaneLandMode, type PrLandDeps } from "../lanes/pr-land-steps";
-import type { LanePrLand } from "../lanes/pr-land-types";
 import type { GitRunner } from "../lanes/verify";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
-import { branchProblem } from "./branch";
+import { branchProblem } from "../ref-safety";
 import { resolveTaskHost, type TaskHostOps } from "./host";
 import { removeRemoteWorktree, syncRemoteBase } from "./host-sync";
 import { baseBranchOf, isAncestor, rejudge, type TaskLandDeps } from "./land";
@@ -113,10 +115,8 @@ export async function fetchTaskBranch(env: RemoteLandEnv, row: TaskRow, mode: Re
 
 async function fetchBase(env: RemoteLandEnv, mode: RemoteLandMode, baseBranch: string): Promise<void> {
 	const remote = mode.config.remote ?? "origin";
-	const fetched = await env.tools.git(["-C", mode.localRepo, "fetch", remote, baseBranch], {
-		cwd: mode.localRepo,
-		signal: new AbortController().signal,
-	});
+	const opts = { cwd: mode.localRepo, signal: new AbortController().signal };
+	const fetched = await env.tools.git(["-C", mode.localRepo, "fetch", remote, baseBranch], opts);
 	if (fetched.code !== 0) throw new Error(`git fetch ${remote} ${baseBranch} 실패: ${failureOf(fetched)}`);
 }
 
@@ -149,33 +149,40 @@ export async function prepareRemote(
 	}
 	const tracking = `refs/remotes/${mode.config.remote ?? "origin"}/${baseBranch}`;
 	const base = (await env.git(["-C", mode.localRepo, "merge-base", tracking, sha])).stdout.trim();
-	const tipOf = async () => {
-		const now = await ops.headOf(row.worktree);
-		return now.clean ? now.sha : "dirty";
-	};
+	const tipOf = async () => ops.headOf(row.worktree).then((now) => (now.clean ? now.sha : "dirty"));
 	const judged = await rejudge(row, sha, deps, tipOf, base === "" ? undefined : base);
 	if (judged !== undefined) await dropTempRef(env, mode, row);
 	return judged === undefined ? { sha, baseBranch, repo: mode.localRepo } : { stop: judged };
 }
 
+/** A HEAD read failure the removal below already handles: the host is down (it reports the host as unreachable) or
+ * the worktree is already gone (it tolerates that and still runs branch -D and the base sync). Classified on the
+ * unclipped message: the note clips to 200 chars, which can cut the evidence for long tmp paths. */
+const HEAD_FAILURE_PASSES_THROUGH = /host unreachable|cannot change to|is not a working tree/i;
+
 /**
  * `PrLandDeps.worktree` of a task on a host: `drift` reads the host worktree's HEAD again, `cleanUp` is 6.4 in its
  * order — the temporary ref, the host's worktree and branch, the host's base branch — and returns what was not done.
  * `cleanUp` re-checks the host HEAD first, like the local twin in `lanes/land.ts`: a worktree that can be read and
- * drifted is left for the owner instead of being wiped with `--force`; a worktree that cannot be read (host down,
- * already gone) still goes through the removal, which tolerates a gone worktree and reports the host itself.
+ * drifted is left for the owner instead of being wiped with `--force`; one whose HEAD cannot be read is left too,
+ * unless the host is down or the worktree is already gone — the removal below already handles both (it reports an
+ * unreachable host in its own note, and tolerates a gone worktree so branch -D and the base sync still run, which a
+ * crash-recovery tick relies on to finish). An unreadable HEAD proves nothing about the merged sha or the tree's
+ * cleanliness, so removing it unverified could delete unlanded work. A refused cleanup still settles the landing as
+ * `landed` (the note is the record), like the lane fix in `pr-land-remote.ts`.
  */
 export function remoteWorktree(
 	env: RemoteLandEnv,
 	row: TaskRow,
 	mode: RemoteLandMode,
-	at: { sha: string; baseBranch: string; slug?: string | undefined; beforeCleanup?: PrLandDeps["beforeCleanup"] },
+	at: { sha: string; baseBranch: string; slug?: string | undefined } & LandHooks,
 ): NonNullable<PrLandDeps["worktree"]> {
-	const readHead = async (): Promise<{ sha: string; clean: boolean } | { failed: string }> => {
+	const readHead = async (): Promise<{ sha: string; clean: boolean } | { failed: string; passThrough: boolean }> => {
 		try {
 			return await hostOpsOf(env.config, row.host, env.run).headOf(row.worktree);
 		} catch (error) {
-			return { failed: redactThenClip(error instanceof Error ? error.message : String(error), 200) };
+			const message = error instanceof Error ? error.message : String(error);
+			return { failed: redactThenClip(message, 200), passThrough: HEAD_FAILURE_PASSES_THROUGH.test(message) };
 		}
 	};
 	const drift = async () => {
@@ -188,19 +195,28 @@ export function remoteWorktree(
 		drift,
 		async cleanUp() {
 			// A worktree that can be read and drifted is left for the owner, like the local twin in `lanes/land.ts`.
-			// A worktree that cannot be read (host down, already gone) does NOT stop the cleanup: the removal below
-			// tolerates a gone worktree (branch -D still runs) and reports an unreachable host in its own note,
-			// which a crash-recovery tick relies on to finish.
+			// A worktree whose HEAD cannot be read is left too — unless the host is down or the worktree is
+			// already gone, which the removal below already handles (it reports the unreachable host, and tolerates
+			// a gone worktree so branch -D and the base sync still run). An unreadable HEAD proves nothing about
+			// the merged sha or the tree's cleanliness, so removing it unverified could delete unlanded work. The
+			// temporary ref is the bot's own clone, not host state: dropping it best-effort keeps it from pinning
+			// the fetched objects even though the host worktree is left alone.
 			const head = await readHead();
-			if (!("failed" in head)) {
-				if (!head.clean || head.sha !== at.sha) {
-					// The temporary ref is the bot's own clone, not host state: dropping it best-effort keeps it from
-					// pinning the fetched objects even though the host worktree is left alone.
-					await env.git(["-C", mode.localRepo, "update-ref", "-d", tempRefOf(row.taskId)]).catch(() => undefined);
-					if (!head.clean)
-						return `원격 worktree에 미커밋 변경이 있습니다. — 원격 worktree를 지우지 않았습니다: ${row.worktree}. 확인 뒤 손으로 지우세요`;
-					return `원격 worktree HEAD(${head.sha.slice(0, 12)})가 착지한 커밋이 아니어서 지우지 않았습니다: ${row.worktree} — 확인 뒤 손으로 지우세요`;
+			if ("failed" in head) {
+				await env.git(["-C", mode.localRepo, "update-ref", "-d", tempRefOf(row.taskId)]).catch(() => undefined);
+				if (!head.passThrough) {
+					// The refused-cleanup twin of beforeCleanup (land.ts:143): collect the draft while the worktree still exists.
+					await at.preserveEvidence?.();
+					return `원격 worktree HEAD를 읽지 못했습니다: ${head.failed} — 원격 worktree를 지우지 않았습니다: ${row.worktree}. 확인 뒤 손으로 지우세요`;
 				}
+			} else if (!head.clean || head.sha !== at.sha) {
+				// The temporary ref is the bot's own clone, not host state: dropping it best-effort keeps it from
+				// pinning the fetched objects even though the host worktree is left alone.
+				await env.git(["-C", mode.localRepo, "update-ref", "-d", tempRefOf(row.taskId)]).catch(() => undefined);
+				await at.preserveEvidence?.();
+				if (!head.clean)
+					return `원격 worktree에 미커밋 변경이 있습니다. — 원격 worktree를 지우지 않았습니다: ${row.worktree}. 확인 뒤 손으로 지우세요`;
+				return `원격 worktree HEAD(${head.sha.slice(0, 12)})가 착지한 커밋이 아니어서 지우지 않았습니다: ${row.worktree} — 확인 뒤 손으로 지우세요`;
 			}
 			await at.beforeCleanup?.();
 			const run = env.run ?? realProcessRunner;
@@ -210,11 +226,10 @@ export function remoteWorktree(
 				notes.push(`임시 ref ${tempRefOf(row.taskId)} 삭제 실패: ${dropped.stderr.trim().slice(0, 120)}`);
 			const input = { repo: mode.remoteRepo, worktree: row.worktree, branch: row.branch };
 			const removed = await removeRemoteWorktree(run, mode.ssh, input);
-			if (removed !== undefined) {
+			if (removed !== undefined)
 				notes.push(
 					`원격 ${row.host} 정리 필요 — ${removed} (손으로: git -C ${input.repo} worktree remove --force ${input.worktree}; git -C ${input.repo} branch -D ${input.branch})`,
 				);
-			}
 			const synced = await syncRemoteBase(run, mode.ssh, {
 				host: String(row.host),
 				repo: mode.remoteRepo,
@@ -240,9 +255,10 @@ export async function remoteIntegrityBase(env: RemoteLandEnv, row: TaskRow): Pro
 		const baseBranch = await baseBranchOf(env.git, mode.localRepo);
 		if (baseBranch === undefined) return undefined;
 		await fetchBase(env, mode, baseBranch);
-		const tip = await fetchTaskBranch(env, row, mode);
-		// A read-only probe: nothing after it reads the ref (a landing re-fetches), so it never leaves one behind.
+		// The fetch is inside the try: it writes the temp ref before its rev-parse reads it back, so a fetch
+		// that lands the ref but fails the read still drops it in the `finally` below — a probe never leaves one.
 		try {
+			const tip = await fetchTaskBranch(env, row, mode);
 			const tracking = `refs/remotes/${mode.config.remote ?? "origin"}/${baseBranch}`;
 			const merged = (await env.git(["-C", mode.localRepo, "merge-base", tracking, tip])).stdout.trim();
 			if (merged === "" || merged === row.baseSha) return undefined;

@@ -1,5 +1,5 @@
-// Secret masking. Byte budgets are applied AFTER masking, on the UTF-8 serialized text the consumer receives:
-// masking can grow a string (xoxb-a -> [REDACTED]), so a pre-mask size check would be bypassable.
+// Secret masking (byte budgets apply AFTER masking, since redaction can grow strings).
+import { maskHomePath } from "./redact-home";
 
 export const REDACTED = "[REDACTED]";
 
@@ -62,6 +62,7 @@ const IGNORED = /[\s\0'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034
 const IGNORED_CHAR = /[\s\0'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/;
 
 const secretWindows = new Set<string>();
+export let secretIndexGeneration = 0; // moves on every index change: `previewMemo` drops results of an older index
 
 function normalize(text: string): string {
 	return text.replace(IGNORED, "");
@@ -103,9 +104,9 @@ function urlEncodedForms(text: string): string[] {
 
 function addWindows(form: string): void {
 	const normalized = normalize(form);
-	if (normalized.length < WINDOW) return;
 	for (let start = 0; start + WINDOW <= normalized.length; start++)
 		secretWindows.add(normalized.slice(start, start + WINDOW));
+	secretIndexGeneration += 1;
 }
 
 /**
@@ -133,6 +134,7 @@ export function indexSecretValue(raw: string): boolean {
 /** Test seam: the indexed secret windows are module-level state shared by every test, so tests drop them to start empty. */
 export function clearSecretIndex(): void {
 	secretWindows.clear();
+	secretIndexGeneration += 1;
 }
 
 /**
@@ -231,7 +233,7 @@ const URL_USERINFO_PATTERN = /(?<![A-Za-z0-9+.-])([A-Za-z0-9+.-]+:\/\/[^\s/:@?#]
 const URL_SIGNED_QUERY_PATTERN =
 	/([?&](?:X-Amz-Signature|X-Amz-Security-Token|X-Goog-Signature|Signature|sig|token|access_token|api[_-]?key|client[_-]?secret|password|passwd|secret)=)[^&\s#"'<>)]+/gi;
 
-export const redact: Redactor = (text) =>
+const redactSecrets: Redactor = (text) =>
 	maskKnownFragments(
 		maskWrappedShapes(text)
 			.replace(SECRET_PATTERN, REDACTED)
@@ -241,6 +243,7 @@ export const redact: Redactor = (text) =>
 			.replace(URL_USERINFO_PATTERN, `$1${REDACTED}`)
 			.replace(URL_SIGNED_QUERY_PATTERN, `$1${REDACTED}`),
 	);
+export const redact: Redactor = (text) => maskHomePath(redactSecrets(text));
 
 export { maskPersonal } from "./redact-personal";
 
@@ -250,6 +253,7 @@ export const redactThenClip = (text: string, max: number): string => {
 	return /[\uD800-\uDBFF]$/.test(clipped) ? clipped.slice(0, -1) : clipped;
 };
 
+/** A watch root as a display surface shows it: the last segment only (`/` stays `/`), secrets redacted. */
 /** A gate receipt's reason as a card shows it: masked, at most 200 characters, `?` when there is none. */
 export const cardReason = (reason = "?"): string => redactThenClip(reason, 200);
 

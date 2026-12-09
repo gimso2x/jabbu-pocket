@@ -1,12 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { dispatchEnv, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { dispatchEnv, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import type { GitRunner } from "../lanes/verify";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
 import { FULL_HASH, sshCommand } from "./host";
 
 const GIT_TIMEOUT_MS = 60_000;
 const CLEANUP_TIMEOUT_MS = 20_000;
+/** Delay before the cleanup's one retry: a flaky host at cleanup time must not leak a temp base ref. */
+const CLEANUP_RETRY_DELAY_MS = 1_000;
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface SyncLocalBaseInput {
 	localRepo: string;
@@ -41,11 +46,13 @@ export async function syncLocalBaseToRemote(input: SyncLocalBaseInput): Promise<
 	if (input.baseRef.includes("/")) {
 		const remotes = await execGit(["-C", input.localRepo, "remote"]);
 		if (remotes.code === 0) {
-			const hasRemotePrefix = remotes.stdout
-				.split("\n")
-				.map((line) => line.trim())
-				.some((name) => name !== "" && input.baseRef.startsWith(`${name}/`));
-			if (hasRemotePrefix) return { ok: true };
+			const names = remotes.stdout.split("\n").map((line) => line.trim());
+			const hasRemotePrefix = names.some((name) => name !== "" && input.baseRef.startsWith(`${name}/`));
+			if (hasRemotePrefix) {
+				// A local branch literally named <remote>/<name> shadows the tracking ref: skip only when the ref really is the tracking ref.
+				const full = await execGit(["-C", input.localRepo, "rev-parse", "--symbolic-full-name", input.baseRef]);
+				if (full.code === 0 && full.stdout.trim() === `refs/remotes/${input.baseRef}`) return { ok: true };
+			}
 		}
 	}
 
@@ -80,12 +87,15 @@ export async function syncLocalBaseToRemote(input: SyncLocalBaseInput): Promise<
 	}
 
 	const cleanup = async (): Promise<void> => {
-		try {
-			if (input.address !== undefined && input.run === undefined) {
-				await execGit(["-C", input.remoteRepo, "update-ref", "-d", tempRef]);
-			} else {
+		// One attempt: true when the ref deletion ran (a local git call has no `timedOut` field).
+		const attempt = async (): Promise<boolean> => {
+			try {
+				if (input.address !== undefined && input.run === undefined) {
+					const res = await execGit(["-C", input.remoteRepo, "update-ref", "-d", tempRef]);
+					return res.code === 0;
+				}
 				const run = input.run ?? realProcessRunner;
-				await run(
+				const res = await run(
 					sshCommand(input.sshTarget, [
 						"git",
 						"-C",
@@ -96,10 +106,17 @@ export async function syncLocalBaseToRemote(input: SyncLocalBaseInput): Promise<
 					]),
 					{ timeoutMs: CLEANUP_TIMEOUT_MS, env: dispatchEnv(process.env) },
 				);
+				return !res.timedOut && res.code === 0;
+			} catch {
+				return false;
 			}
-		} catch {
-			// catch-ok: best-effort cleanup of temporary remote base ref
-		}
+		};
+		// Catch-ok, best-effort cleanup of the temporary remote base ref: one retry covers a flaky host at
+		// cleanup time, and the next QA run on the host sweeps stale `refs/jabbu/base/*` refs from its
+		// remote repo (`sweepStaleRemoteQa`).
+		if (await attempt()) return;
+		await sleep(CLEANUP_RETRY_DELAY_MS);
+		await attempt();
 	};
 
 	return { ok: true, syncedSha: localSha, cleanup };

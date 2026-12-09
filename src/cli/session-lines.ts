@@ -4,6 +4,7 @@
  * instead of the whole file, and the rendering moved with it so the split has no import cycle.
  */
 import { closeSync, openSync, readSync } from "node:fs";
+import { cutCodePointSafe } from "../channel/text";
 import { readTailJsonlRecordsUntil, TAIL_WINDOW_BYTES } from "../dashboard/jsonl";
 import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";
@@ -12,7 +13,7 @@ const PREVIEW_CHARS = 200;
 
 const preview = (text: string): string => {
 	const flat = redact(text).replace(/\s+/g, " ").trim();
-	return flat.length > PREVIEW_CHARS ? `${flat.slice(0, PREVIEW_CHARS - 1)}…` : flat;
+	return flat.length > PREVIEW_CHARS ? `${cutCodePointSafe(flat, PREVIEW_CHARS - 1)}…` : flat;
 };
 
 function textOf(content: unknown): string {

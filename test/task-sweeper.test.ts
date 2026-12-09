@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as fc from "fast-check";
 import { previewLine } from "../src/core/preview-line";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
 import { DiscordChannel } from "../src/discord/channel";
 import { type HerdrAgentStatusResult, realProcessRunner, setLocalHerdrBin } from "../src/dispatch/omp";
@@ -52,8 +53,9 @@ import { discordBinding, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscor
 import { registryOf } from "./helpers/channels";
 import { killSpawned, runMain } from "./helpers/daemon-process";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { git as gitFixture } from "./helpers/git-fixtures";
+import { assertAsyncProp } from "./helpers/prop";
 
 const formatAgentWaitingNotice = (...args: Parameters<typeof buildAgentWaitingCard>): string =>
 	buildAgentWaitingCard(...args).text;
@@ -1417,7 +1419,7 @@ describe("TaskSweeper", () => {
 		expect(r.reminders).toHaveLength(NUDGE_MAX);
 	});
 
-	test("AC-5: a task left in review is brought up again at 24 and 48 hours, once each, without judging it", async () => {
+	test("AC-5: a task left in review is brought up again at 24 and 48 hours, once each, judged once per re-alert day", async () => {
 		const r = rig();
 		r.next.value = { ok: true, judgement: reachedJudgement() };
 		await r.sweeper.sweep();
@@ -1448,7 +1450,92 @@ describe("TaskSweeper", () => {
 		await r.sweeper.sweep();
 		expect(waiting()).toHaveLength(2);
 		expect(waiting()[1]).toStartWith("🔍 리뷰 대기 48시간 · 로그 회전");
-		expect([r.evaluations.count, r.statusCalls.count]).toEqual([evaluated, asked]);
+		expect([r.evaluations.count, r.statusCalls.count]).toEqual([evaluated + 2, asked]); // one re-judge per re-alert day
+	});
+
+	test("AC-5b: a review task whose outcome regressed is told once per reach at the daily re-alert, and stays in review", async () => {
+		const r = rig();
+		r.next.value = { ok: true, judgement: reachedJudgement() };
+		await r.sweeper.sweep();
+		expect(r.ledger.require(r.row.taskId).status).toBe("review");
+		// The docs regress after the reach: the next daily re-alert re-judges and tells the owner once.
+		r.next.value = {
+			ok: true,
+			judgement: reachedJudgement({ reached: false, problems: ["AC-1: 조건"], reachKey: "k-regressed" }),
+		};
+		r.clock.ms = T0 + REVIEW_REALERT_MS + 3 * MIN;
+		const [result] = await r.sweeper.sweep();
+		expect(result?.actions).toEqual(["regression notice", "review re-alert"]);
+		const regressed = () => posts(r).filter((p) => textOf(p).includes("Outcome 미도달"));
+		expect(regressed()).toHaveLength(1);
+		expect(textOf(regressed()[0])).toContain("AC-1: 조건");
+		expect(r.ledger.require(r.row.taskId).status).toBe("review");
+		// A second sweep the same day re-judges nothing and tells the regression no second time.
+		const evaluated = r.evaluations.count;
+		await r.sweeper.sweep();
+		expect(r.evaluations.count).toBe(evaluated);
+		expect(regressed()).toHaveLength(1);
+		// The next day re-judges once more (same reach: still one regression notice) and re-alerts.
+		r.clock.ms = T0 + 2 * REVIEW_REALERT_MS + MIN;
+		await r.sweeper.sweep();
+		expect(r.evaluations.count).toBe(evaluated + 1);
+		expect(regressed()).toHaveLength(1);
+	});
+
+	test("r64 F3: a regressed review task is told once even when the unreached state changes between re-alert days", async () => {
+		const r = rig();
+		r.next.value = { ok: true, judgement: reachedJudgement() };
+		await r.sweeper.sweep();
+		expect(r.ledger.require(r.row.taskId).status).toBe("review");
+		// Day 1: the docs regress; the re-alert tells the regression once.
+		r.next.value = {
+			ok: true,
+			judgement: reachedJudgement({ reached: false, problems: ["AC-1: 조건"], reachKey: "k-regressed" }),
+		};
+		r.clock.ms = T0 + REVIEW_REALERT_MS + 3 * MIN;
+		await r.sweeper.sweep();
+		const regressed = () => posts(r).filter((p) => textOf(p).includes("Outcome 미도달"));
+		expect(regressed()).toHaveLength(1);
+		// Day 2: the unreached state changed (a new head, new check results), so its digest differs — but it is the
+		// same regressed reach, so no second regression notice goes out.
+		r.next.value = {
+			ok: true,
+			judgement: reachedJudgement({ reached: false, problems: ["AC-2: 조건"], reachKey: "k-regressed-2" }),
+		};
+		r.clock.ms = T0 + 2 * REVIEW_REALERT_MS + MIN;
+		await r.sweeper.sweep();
+		expect(regressed()).toHaveLength(1);
+	});
+
+	test("property (r61 F2): a regressed review task is told once per reach, at most once per re-alert day", async () => {
+		await assertAsyncProp(
+			fc.asyncProperty(fc.boolean(), fc.integer({ min: 0, max: 3 }), async (reached, days) => {
+				const r = rig();
+				r.next.value = { ok: true, judgement: reachedJudgement() };
+				await r.sweeper.sweep();
+				r.next.value = {
+					ok: true,
+					judgement: reachedJudgement({ reached, problems: reached ? [] : ["AC-1: 조건"] }),
+				};
+				r.clock.ms = T0 + days * REVIEW_REALERT_MS + 3 * MIN;
+				const before = r.evaluations.count;
+				const [result] = await r.sweeper.sweep();
+				const regressed = posts(r).filter((p) => textOf(p).includes("Outcome 미도달"));
+				// The daily re-alert re-judges once (whatever the verdict); only a regressed one is told.
+				expect(r.evaluations.count).toBe(before + (days >= 1 ? 1 : 0));
+				if (days >= 1 && !reached) {
+					expect(regressed).toHaveLength(1);
+					expect(result?.actions).toContain("regression notice");
+				} else {
+					expect(regressed).toHaveLength(0);
+					expect(result?.actions ?? []).not.toContain("regression notice");
+				}
+				// A second sweep the same day never re-judges and never re-tells the regression.
+				await r.sweeper.sweep();
+				expect(r.evaluations.count).toBe(before + (days >= 1 ? 1 : 0));
+				expect(posts(r).filter((p) => textOf(p).includes("Outcome 미도달"))).toHaveLength(regressed.length);
+			}),
+		);
 	});
 
 	test("AC-5: the review re-alert is posted while frozen, and a resumed task (working again) is not re-alerted", async () => {
@@ -2001,6 +2088,31 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 		expect(posts(r)).toEqual([]);
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 	});
+	test("#resumeGate ⑥: a review task whose judgement no longer reaches does not restart the gate", async () => {
+		const { r, gates } = bandRig({ risk: "L3", gatePending: async () => true });
+		inReview(r);
+		r.next.value = { ok: true, judgement: reachedJudgement({ reached: false, problems: ["AC-1: 조건"] }) };
+		await r.sweeper.sweep();
+		expect(r.evaluations.count).toBe(1); // the checks ran again for the subject
+		expect(gates).toEqual([]);
+		expect(posts(r)).toEqual([]);
+		expect(r.ledger.require(r.row.taskId).status).toBe("review");
+	});
+
+	test("property (r61 F1): #resumeGate restarts the gate exactly when the re-judgement reaches", async () => {
+		await assertAsyncProp(
+			fc.asyncProperty(fc.boolean(), async (reached) => {
+				const { r, gates } = bandRig({ risk: "L3", gatePending: async () => true });
+				inReview(r);
+				r.next.value = {
+					ok: true,
+					judgement: reachedJudgement({ reached, problems: reached ? [] : ["AC-1: 조건"], checks: PASSED }),
+				};
+				await r.sweeper.sweep();
+				expect(gates).toHaveLength(reached ? 1 : 0);
+			}),
+		);
+	});
 });
 
 describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
@@ -2025,8 +2137,7 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 		herdrTimeouts = [];
 		herdrAgents = [];
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			herdrRun: async (cmd, opts) => {
 				herdrCalls.push(cmd);
 				herdrTimeouts.push(opts.timeoutMs);
@@ -2037,8 +2148,6 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 			channels: [discordBinding(transport)],
 			clock,
 			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			taskSweepMs: 0,
 			gateSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
@@ -2154,15 +2263,12 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 	test("with herdrBoard.url the daemon's Outcome card links the dashboard diff view of the task", async () => {
 		await daemon.stop();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			herdrRun: async () => ({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }),
 			config: { ...home.config, herdr: {}, herdrBoard: { url: "https://board.test/", api: "http://127.0.0.1:9" } },
 			channels: [discordBinding(transport)],
 			clock,
 			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			taskSweepMs: 0,
 			gateSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
@@ -2234,8 +2340,7 @@ describe("daemon: herdr off (config without herdr)", () => {
 		const lines: string[] = [];
 		const herdrCalls: string[][] = [];
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			herdrRun: async (cmd) => {
 				herdrCalls.push(cmd);
 				return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
@@ -2244,7 +2349,6 @@ describe("daemon: herdr off (config without herdr)", () => {
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			clock,
 			log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
 			bootId: "boot-herdr-off",
 			taskSweepMs: 0,
 			gateSweepMs: 0,
@@ -3189,7 +3293,7 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 		const [result] = await r.sweeper.sweep();
 		expect(result?.actions).toEqual(["block retry failed", "working → blocked, 🚧", "blocked notice"]);
 		expect(sent.filter((text) => text.startsWith(BLOCK_RETRY_HEAD))).toHaveLength(1);
-		expect(marks(r, "blockretry:")).toEqual([`blockretry:${T0 + 5 * MIN}`]);
+		expect(marks(r, "blockretry:")).toEqual([]);
 		expect(r.ledger.require(r.row.taskId).status).toBe("blocked");
 		expect(added(r)).toEqual(["🚧"]);
 		expect(texts(r)).toHaveLength(1);
@@ -3198,6 +3302,47 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 		await r.sweeper.sweep();
 		expect(sent.filter((text) => text.startsWith(BLOCK_RETRY_HEAD))).toHaveLength(1);
 		expect(texts(r)).toHaveLength(1);
+	});
+
+	// r67 F2: a failed send must not consume one of the 3 retry windows. Three failed sends in one resume
+	// window leave the budget untouched, so the fourth block still gets its retry prompt (the old code recorded
+	// the mark before the send, so the fourth block went straight to the card with no prompt attempted).
+	test("r67 F2: three failed retry sends leave the budget untouched — the fourth block still gets a retry prompt", async () => {
+		const sent: string[] = [];
+		let failuresLeft = 3;
+		const r = rig({
+			remind: async (_row, text) => {
+				sent.push(text);
+				if (failuresLeft > 0) {
+					failuresLeft -= 1;
+					return { ok: false, error: "agent_gone" };
+				}
+				return { ok: true };
+			},
+		});
+		const block = async (): Promise<readonly string[] | undefined> => {
+			r.next.value = blocked();
+			const [result] = await r.sweeper.sweep();
+			return result?.actions;
+		};
+		const unblock = async (): Promise<void> => {
+			r.next.value = { ok: true, judgement: judgement({ updatedAtMs: r.clock.ms }) };
+			await r.sweeper.sweep();
+			expect(r.ledger.require(r.row.taskId).status).toBe("working");
+		};
+		for (let i = 0; i < 3; i += 1) {
+			r.clock.ms = T0 + (5 + i * 10) * MIN;
+			expect(await block()).toEqual(["block retry failed", "working → blocked, 🚧", "blocked notice"]);
+			expect(marks(r, "blockretry:")).toEqual([]);
+			r.clock.ms += 5 * MIN;
+			await unblock();
+		}
+		r.clock.ms = T0 + 40 * MIN;
+		expect(await block()).toEqual(["block retry to agent"]);
+		expect(sent.filter((text) => text.startsWith(BLOCK_RETRY_HEAD))).toHaveLength(4);
+		expect(marks(r, "blockretry:")).toEqual([`blockretry:${T0 + 40 * MIN}`]);
+		expect(r.ledger.require(r.row.taskId).status).toBe("working");
+		expect(texts(r)).toHaveLength(3);
 	});
 
 	test("AC-7: a frozen or owner-paused task goes to the card at once, without a retry", async () => {

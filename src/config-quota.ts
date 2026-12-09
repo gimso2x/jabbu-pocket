@@ -108,21 +108,3 @@ export function turnTimeoutsOf(configPath: string, value: unknown): TurnTimeouts
 		...(monitorFirstEventAbortSeconds === undefined ? {} : { monitorFirstEventAbortSeconds }),
 	};
 }
-
-const PROVIDER_CONCURRENCY_VALUE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-
-/** `providerConcurrency`: 소문자 프로바이더 키, 값 1..64 정수. 키가 없는 프로바이더는 무제한. */
-export function providerConcurrencyOf(configPath: string, value: unknown): Record<string, number> | undefined {
-	if (value === undefined) return undefined;
-	const record = asRecord(value);
-	if (record === undefined) invalid(configPath, "providerConcurrency");
-	const limits: Record<string, number> = {};
-	for (const [key, limit] of Object.entries(record)) {
-		if (!PROVIDER_CONCURRENCY_VALUE.test(key)) invalid(configPath, `providerConcurrency.${key}`);
-		if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 64) {
-			invalid(configPath, `providerConcurrency.${key}`);
-		}
-		limits[key] = limit;
-	}
-	return Object.keys(limits).length === 0 ? undefined : limits;
-}

@@ -14,8 +14,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { defaultGit, type GitResult, type GitRunner } from "../src/lanes/verify";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { startTask, type TaskDispatchDeps } from "../src/tasks/dispatch";
 import { acceptanceItems, docsDirUnder, renderProgress, renderSpec, taskDocsCommitTitle } from "../src/tasks/docs";
 import { evaluateTask, memoryTaskChecks } from "../src/tasks/evaluate";
@@ -106,6 +106,10 @@ function rig(ops: TaskHostOps & TaskResumeOps, over: Partial<TaskDispatchDeps> =
 		const unquote = (word: string): string => (word.startsWith("'") && word.endsWith("'") ? word.slice(1, -1) : word);
 		const args = cmd[0] === "ssh" ? cmd.slice(cmd.indexOf("--") + 2).map(unquote) : cmd;
 		const ok = (stdout = "{}") => ({ code: 0, stdout, timedOut: false });
+		// The [TASK] preflight's health script: this host is up, omp/profile/cwd all fine. Without it the
+		// unparsable answer falls back to a direct `realpath`, which this fake also cannot answer.
+		if (args[0] === "bash" && args[2] !== undefined && args[2].includes("PROFILE"))
+			return ok("OMP /bin/omp\nVER 1.0\nSDRUN ok\nCWD /r/repo\nPROFILE skip\n");
 		if (args[1] === "agent" && args[2] === "list") return ok(JSON.stringify({ result: { agents: [] } }));
 		if (args[1] === "workspace" && args[2] === "list") return ok(JSON.stringify({ result: { workspaces: [] } }));
 		if ((args[1] === "workspace" || args[1] === "tab") && args[2] === "create") {
@@ -375,6 +379,33 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		} finally {
 			await mock.module("node:fs", () => originalFs);
 		}
+	});
+
+	test("원격: a document past the 64 KiB read cap is mirrored as a one-line note naming it, and the mirror no longer stalls (r68 F4)", async () => {
+		const remote = fakeRemote();
+		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		const row = r.ledger.require(TASK_ID);
+		const input = { recordsRepo, message: `docs(task): ${TASK_ID} working 기록` };
+
+		expect(await mirrorRecords(row, remote, input)).toEqual({ state: "clean" });
+		const progress = `${row.docsDir}/PROGRESS.md`;
+		const oversized = {
+			...remote,
+			readFile: async (path: string): Promise<HostResult<string | undefined>> =>
+				path === progress ? { ok: false, error: `${path} is too large to read` } : remote.readFile(path),
+		};
+		const noted = await mirrorRecords(row, oversized, input);
+		expect(noted).toMatchObject({ state: "committed" });
+		const localProgress = readFileSync(join(docsDirUnder(recordsRepo, TASK_ID), "PROGRESS.md"), "utf8");
+		expect(localProgress).toContain("PROGRESS.md");
+		expect(localProgress).toContain("is too large to read");
+		// The other documents still mirror, and the note does not re-warn: the next round is clean.
+		expect(await mirrorRecords(row, oversized, input)).toEqual({ state: "clean" });
+		// When the host copy shrinks back under the cap, its real content mirrors again.
+		remote.files.set(progress, "# 진행\n");
+		expect(await mirrorRecords(row, remote, input)).toMatchObject({ state: "committed" });
+		expect(readFileSync(join(docsDirUnder(recordsRepo, TASK_ID), "PROGRESS.md"), "utf8")).toBe("# 진행\n");
 	});
 
 	test("원격: two concurrent mirrors never commit a mixed snapshot (r35 F3)", async () => {
@@ -727,9 +758,10 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 			ok: true,
 			value: Buffer.from("hi"),
 		});
-		// The single-step python read is the only call; no separate symlink guard runs first.
+		// The single-step python read is the only call; no separate symlink guard runs first. The `within`
+		// base rides along so the program re-checks it by realpath (r72 F5).
 		expect(calls).toHaveLength(1);
-		expect(calls[0]?.slice(7)).toEqual(remoteReadArgv("/srv/work/file"));
+		expect(calls[0]?.slice(7)).toEqual(remoteReadArgv("/srv/work/file", "/srv/work"));
 	});
 });
 

@@ -1,8 +1,9 @@
 import { cutCodePointSafe, errorFields } from "../channel/text";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { threadRefOfOrigin } from "../core/normalize";
+import type { LaneLandState, LaneRow } from "../store/lane-rows";
 import type { LaneManagerDeps } from "./manager-types";
-import type { LaneLandState, LaneRow } from "./status";
+import { laneRunSeq } from "./proof-card-guard";
 
 /** How a landing ended, as the parent conversation's `[자동 후속]` says it; states still moving have no label. */
 const PARENT_LAND_LABEL: Partial<Record<LaneLandState, string>> = {
@@ -15,8 +16,9 @@ const PARENT_LAND_LABEL: Partial<Record<LaneLandState, string>> = {
 /**
  * A landing that ended (landed, merged-not-pushed, blocked, discarded) wakes the conversation that started the lane
  * (`meta.parentOrigin`) with one `[자동 후속]` row, so the session that delegated the work reviews and reports it
- * instead of waiting on nothing. The row id carries the state: showing the same result again is an inbound duplicate,
- * a later state (merged-not-pushed → landed) is a new row. A `lane:` id is autonomous work (held while frozen, I18).
+ * instead of waiting on nothing. The row id carries the state and the landing's run sequence (`guard.landRunSeq`,
+ * snapshotted at close, else the lane's current run): re-showing the same landing is an inbound duplicate, while a
+ * reopened lane's new landing is a new row. A `lane:` id is autonomous work (held while frozen, I18).
  * Not awaited: a busy parent takes it when its turn ends.
  */
 export function tellParent(deps: Pick<LaneManagerDeps, "store" | "log" | "route">, lane: LaneRow): void {
@@ -38,7 +40,7 @@ export function tellParent(deps: Pick<LaneManagerDeps, "store" | "log" | "route"
 		"다음: 이 대화에서 맡긴 일의 결과(커밋·PR·시험)를 직접 확인하고 짧게 보고한다.";
 	deps
 		.route({
-			platformMessageId: `lane:${lane.name}:parent:${land.state}`,
+			platformMessageId: `lane:${lane.name}:parent:${land.state}:${lane.meta.guard?.landRunSeq ?? laneRunSeq(lane)}`,
 			originKey: parent,
 			ownerVerified: true,
 			text,

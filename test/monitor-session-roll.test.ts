@@ -2,14 +2,16 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { monitorOrigin } from "../src/core/origin-prefixes";
 import { createLogger, type Logger } from "../src/log";
-import { type MonitorEventRow, type MonitorRow, monitorOrigin } from "../src/monitors/ledger";
+import type { MonitorEventRow, MonitorRow } from "../src/monitors/ledger";
 import { MonitorScheduler } from "../src/monitors/scheduler";
 import {
 	consecutiveTurnFailures,
 	freshEpochIfIdle,
 	SESSION_ROLL_FAILURE_LIMIT,
 	SESSION_ROLL_MAX_BYTES,
+	SESSION_ROLL_STREAK_LIMIT,
 	SessionRoller,
 	sessionBytesOf,
 } from "../src/monitors/session-roll";
@@ -152,6 +154,29 @@ describe("sessionBytesOf", () => {
 	});
 });
 
+describe("streakEvents (F2: bounded streak read)", () => {
+	test("returns only the failures since the last success, newest first, capped at the limit", () => {
+		const monitor = monitorOf();
+		failOnce(monitor.id, 1);
+		failOnce(monitor.id, 2);
+		succeedOnce(monitor.id, 3);
+		failOnce(monitor.id, 4);
+		failOnce(monitor.id, 5);
+		const rows = store.monitors.streakEvents(monitor.id, 10);
+		expect(rows).toHaveLength(2);
+		expect(rows.map((r) => [r.stage, r.attempts])).toEqual([
+			["failed_no_retry", 1],
+			["failed_no_retry", 1],
+		]);
+		// Only stage + attempts are read: no payloads, no other columns.
+		expect(rows.map((r) => Object.keys(r).sort())).toEqual([
+			["attempts", "stage"],
+			["attempts", "stage"],
+		]);
+		expect(store.monitors.streakEvents(monitor.id, 1)).toHaveLength(1);
+	});
+});
+
 describe("SessionRoller sweep", () => {
 	test("a healthy monitor is never rolled", async () => {
 		const monitor = monitorOf();
@@ -237,6 +262,32 @@ describe("SessionRoller sweep", () => {
 		failOnce(monitor.id, 7);
 		await roller.sweep([monitor], { store, router: fake.router, log });
 		expect(fake.rolled).toHaveLength(2); // a full fresh streak rolls again
+	});
+
+	test("the roller reads only the bounded streak, never the full event history", async () => {
+		const monitor = monitorOf();
+		const origin = originWithSession(monitor.id, 0);
+		const seen: Array<{ monitorId: string; limit: number }> = [];
+		const fakeStore = {
+			getOrigin: (key: string) => (key === monitorOrigin(monitor.id) ? origin : undefined),
+			monitors: {
+				streakEvents: (monitorId: string, limit: number) => {
+					seen.push({ monitorId, limit });
+					return [
+						{ stage: "failed_no_retry" as const, attempts: 1 },
+						{ stage: "failed_no_retry" as const, attempts: 1 },
+						{ stage: "failed_no_retry" as const, attempts: 1 },
+					];
+				},
+				listEvents: (): never => {
+					throw new Error("listEvents must not be called by the roller");
+				},
+			},
+		};
+		const fake = rollFake();
+		await new SessionRoller().sweep([monitor], { store: fakeStore, router: fake.router, log });
+		expect(seen).toEqual([{ monitorId: monitor.id, limit: SESSION_ROLL_STREAK_LIMIT }]);
+		expect(fake.rolled).toEqual([monitorOrigin(monitor.id)]);
 	});
 
 	test("a disabled monitor is not swept and a custom failure limit is honored", async () => {

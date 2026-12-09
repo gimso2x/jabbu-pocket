@@ -1,13 +1,16 @@
 import { statSync } from "node:fs";
 import { sessionToResume } from "../core/mailbox-types";
+import { monitorOrigin } from "../core/origin-prefixes";
 import type { Logger } from "../log";
 import type { OriginRow } from "../store/db-rows";
-import { type MonitorEventRow, type MonitorRow, monitorOrigin } from "./ledger";
+import type { EventStage, MonitorEventRow, MonitorRow } from "./ledger";
 
 /** A monitor session file this large rolls at the next idle tick: long lives must not outgrow one context cheaply. */
 export const SESSION_ROLL_MAX_BYTES = 2 * 1024 * 1024;
 /** Consecutive failed turn attempts (since the last success) that roll the session at the next idle tick. */
 export const SESSION_ROLL_FAILURE_LIMIT = 3;
+/** Newest events the streak read may scan: past this the streak is a lower bound (the roll threshold is unaffected). */
+export const SESSION_ROLL_STREAK_LIMIT = 256;
 
 /** Turn stages that end a failure streak: a completed successful turn (report delivered or none needed). */
 const SUCCESS_STAGES: Record<string, true> = { authored: true, delivered: true, no_report: true };
@@ -17,7 +20,8 @@ const FAILURE_STAGES: Record<string, true> = { failed: true, failed_no_retry: tr
 /** Store surface the roller reads (a full `Store` satisfies it structurally). */
 export interface SessionRollStore {
 	getOrigin(originKey: string): OriginRow | undefined;
-	monitors: { listEvents(filter?: { monitorId?: string }): MonitorEventRow[] };
+	/** Bounded streak read: newest-first `(stage, attempts)` since the last success, capped at `limit`. */
+	monitors: { streakEvents(monitorId: string, limit: number): Array<{ stage: EventStage; attempts: number }> };
 }
 
 /** Router surface the roller needs (the scheduler's `deps.router` satisfies it). */
@@ -48,10 +52,10 @@ export function sessionBytesOf(origin: OriginRow): number {
 
 /**
  * Failed turn attempts of one monitor since its last completed success: the streak a session roll reacts to. `events`
- * is `listEvents({ monitorId })` (ascending); scanned newest → oldest until the first success stage. `admitted`,
- * `dispatched` and `skipped` rows are neither: a running or held event does not end the streak behind it.
+ * is ascending (the streak read's newest-first rows, reversed); scanned newest → oldest until the first success stage.
+ * `admitted`, `dispatched` and `skipped` rows are neither: a running or held event does not end the streak behind it.
  */
-export function consecutiveTurnFailures(events: readonly MonitorEventRow[]): number {
+export function consecutiveTurnFailures(events: ReadonlyArray<Pick<MonitorEventRow, "stage" | "attempts">>): number {
 	let streak = 0;
 	for (let index = events.length - 1; index >= 0; index -= 1) {
 		const event = events[index];
@@ -106,7 +110,11 @@ export class SessionRoller {
 			const originKey = monitorOrigin(monitor.id);
 			const origin = store.getOrigin(originKey);
 			if (origin === undefined) continue;
-			const streak = consecutiveTurnFailures(store.monitors.listEvents({ monitorId: monitor.id }));
+			// Bounded read, not the whole history: only the streak tail (newest first) is scanned, reversed back to
+			// ascending for `consecutiveTurnFailures`.
+			const streak = consecutiveTurnFailures(
+				store.monitors.streakEvents(monitor.id, SESSION_ROLL_STREAK_LIMIT).toReversed(),
+			);
 			const rolled = this.#rolledAtStreak.get(monitor.id);
 			if (rolled !== undefined && streak < rolled) this.#rolledAtStreak.delete(monitor.id);
 			const bytes = sessionBytesOf(origin);

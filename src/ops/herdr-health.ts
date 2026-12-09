@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
-import type { ProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { readStampFields } from "./stamp";
 
 /** `<home>/herdr-health`: the daemon's last local `herdr status server` result, read by the `herdr_unreachable` gate. */

@@ -34,6 +34,29 @@ describe("normalizePeerInbound with Discord keys", () => {
 });
 
 describe("peerThreadContextBlock with snowflakes", () => {
+	test("an attachment note in the root and in a peer post is washed, not handed to the peer live", () => {
+		const note = "[첨부: /home/dev/.jabbu/media/inbound/111_222/doc_1.txt (text/plain)]";
+		const x = 1300000000000000000n;
+		const messages: ThreadMessage[] = [
+			{ ts: "1299999999999990000", text: `root\n${note}`, user: OWNER, at: 1_700_000_000_000 },
+			{ ts: String(x), text: "self last post", user: SELF, botId: SELF, at: 1_700_000_001_000 },
+			{ ts: String(x + 1n), text: `peer note\n${note}`, user: PEER, botId: PEER, at: 1_700_000_002_000 },
+			{ ts: String(x + 2n), text: "current request", user: PEER, botId: PEER, at: 1_700_000_003_000 },
+		];
+		const block = peerThreadContextBlock(
+			messages,
+			SELF,
+			String(x + 2n),
+			`${CONV}:1299999999999990000`,
+			"0123456789abcdef",
+		);
+		expect(block).not.toBeNull();
+		expect(block).toContain("과거 첨부");
+		expect(block).toContain("doc_1.txt");
+		expect(block).not.toContain("/home/dev");
+		expect(block).not.toContain("[첨부: ");
+	});
+
 	test("ids one apart past 2^53 stay ordered: the peer post after this bot's last one is in, the rest out", () => {
 		// 1.3e18 is a multiple of 256 (the double spacing there): X, X+1 and X+2 all read as the same Number.
 		const x = 1300000000000000000n;

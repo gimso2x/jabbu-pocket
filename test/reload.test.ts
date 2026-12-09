@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tasksCommand } from "../src/cli/tasks";
 import { reloadGuarded } from "../src/daemon/config-watch";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { LIVE_FIELDS, planReload, RESTART_FIELDS } from "../src/daemon/reload";
 import { createLogger } from "../src/log";
@@ -34,7 +34,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { echoes } from "./helpers/turn-prompt";
 
@@ -60,13 +60,11 @@ async function startReloadDaemon(
 ): Promise<Daemon> {
 	const clock = { now: () => Date.now() };
 	const sessions = new FakeSessionStore();
-	const started = new Daemon({
-		...daemonTestOptions(),
+	const started = testDaemon({
 		config: home.config,
 		channels: [discordBinding(new WaitingDiscordTransport())],
 		clock,
 		log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
 		bootId,
 		sweepMs: 3_600_000,
 		gateSweepMs: 0,
@@ -486,13 +484,11 @@ test("reloading a config that turns wikiNotes on backfills the last three days o
 				: [];
 		const clock = { now: () => Date.now() };
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			clock,
 			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
 			bootId: "boot-reload-wiki",
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
@@ -568,6 +564,8 @@ describe("boot last-good", () => {
 test("real daemon process: SIGHUP reloads config.json instead of stopping", async () => {
 	const spawned = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"));
 	await spawned.waitLog(/event=daemon_ready/);
+	// sleep-ok: lets run.ts finish the boot-window catch-up check, so this save is applied by SIGHUP
+	await Bun.sleep(500);
 	patchConfig({ recallEnabled: false, idleTimeoutMinutes: 45 });
 	spawned.signal("SIGHUP");
 	const line = await spawned.waitLog(/event=config_reloaded/);
@@ -577,7 +575,30 @@ test("real daemon process: SIGHUP reloads config.json instead of stopping", asyn
 	expect(JSON.parse((await runMain(home.dir, ["status", "--json"])).stdout)).toMatchObject({ daemonRunning: true });
 	spawned.signal("SIGTERM");
 	expect(await spawned.exited).toBe(0);
-});
+}, 20_000);
+
+test("real daemon process: a config change saved during boot is applied once the watcher starts", async () => {
+	const spawned = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), { JABBU_TEST_START_DELAY_MS: "2000" });
+	// `runtime_booted` is logged after `bootConfigText` was read but before the start delay ends, so a save here
+	// lands in the window the watcher never sees (r58 config-reload F1).
+	await spawned.waitLog(/event=runtime_booted/);
+	patchConfig({ recallEnabled: false });
+	const line = await spawned.waitLog(/event=config_reloaded/);
+	expect(line).toContain("trigger=watch");
+	expect(line).toContain("changed=recallEnabled");
+	// The `config_reloaded` line is logged before the reload records last-good: wait for the file.
+	const deadline = Date.now() + 5_000;
+	while (!existsSync(join(home.dir, "config.json.last-good"))) {
+		if (Date.now() > deadline) throw new Error("boot-window reload did not record last-good");
+		// sleep-ok: polls for the last-good write that follows the config_reloaded line, with a deadline
+		await Bun.sleep(25);
+	}
+	expect(readFileSync(join(home.dir, "config.json.last-good"), "utf8")).toBe(
+		readFileSync(join(home.dir, "config.json"), "utf8"),
+	);
+	spawned.signal("SIGTERM");
+	expect(await spawned.exited).toBe(0);
+}, 20_000);
 
 test("AC-9 (T-20261115-03): a reloaded lanes.models.middle reaches the next [TASK] through the running daemon's dispatch tool", async () => {
 	const transport = new WaitingDiscordTransport();

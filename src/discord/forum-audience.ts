@@ -37,7 +37,28 @@ export function overwritesMatch(
 	return left.length === right.length && left.every((line, index) => line === right[index]);
 }
 
-/** 포럼이 원본 채널과 공개 범위가 다른지: 오버라이트 집합이 하나라도 다르면 참이다. */
-export function forumAudienceMismatch(forum: DiscordChannelInfo, origin: DiscordChannelInfo): boolean {
-	return !overwritesMatch(forum.permissionOverwrites, origin.permissionOverwrites);
+/** The overwrites that actually apply to a channel: its category's, with the channel's own entries winning per
+ * (type, id). A channel without a category parent just uses its own. */
+export function effectiveOverwrites(
+	info: DiscordChannelInfo,
+	parent: DiscordChannelInfo | undefined,
+): readonly ChannelOverwrite[] | undefined {
+	const base = parent?.permissionOverwrites;
+	const own = info.permissionOverwrites;
+	if (base === undefined) return own;
+	if (own === undefined) return base;
+	const merged = new Map<string, ChannelOverwrite>();
+	for (const item of base) merged.set([item.type, item.id].join("\u0000"), item);
+	for (const item of own) merged.set([item.type, item.id].join("\u0000"), item);
+	return [...merged.values()];
+}
+
+/** 포럼이 원본 채널과 공개 범위가 다른지: 카테고리 부모까지 포함한 실효 오버라이트 집합이 하나라도 다르면 참이다. */
+export function forumAudienceMismatch(
+	forum: DiscordChannelInfo,
+	origin: DiscordChannelInfo,
+	forumParent?: DiscordChannelInfo | undefined,
+	originParent?: DiscordChannelInfo | undefined,
+): boolean {
+	return !overwritesMatch(effectiveOverwrites(forum, forumParent), effectiveOverwrites(origin, originParent));
 }

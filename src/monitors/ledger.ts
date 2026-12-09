@@ -1,10 +1,16 @@
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
+import { type CronSchedule, parseCron } from "../cron";
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import { countIncident, resolveIncidents } from "../store/incidents";
+import {
+	CHECK_ERROR_ALERT_STREAK,
+	type CheckErrorAlert,
+	isSilentAnswer,
+	type MonitorSettlement,
+} from "../store/monitor-settlement";
 import { checkSchemaVersion } from "../store/schema-version";
-import { type CronSchedule, nextFire, parseCron } from "./cron";
 import {
 	MAX_MONITORS,
 	MONITOR_BACKLOG_MAX,
@@ -14,34 +20,14 @@ import {
 	MonitorSpecError,
 	type MonitorThinking,
 	type MonitorTrigger,
-	parseAt,
 } from "./spec";
 import { parseStoredTrigger, type UnsupportedTrigger } from "./stored-trigger";
 
-export const NO_REPORT = "NO_REPORT";
-/** Entire-response / first-line / last-line answer that skips the chat delivery. */
-export const SILENT = "[SILENT]";
-export const MONITOR_ORIGIN_PREFIX = "monitor/";
+/** Pure row presentation lives in `./monitor-describe` (ledger.ts is at its LOC limit); re-exported here so callers keep one import. */
+export { describeMonitorTrigger, monitorOptionSuffixes, nextFireOf } from "./monitor-describe";
+
 /** The same monitor failing with the same normalized error re-alerts after this long, not on every fire. */
 export const MONITOR_INCIDENT_REPEAT_MS = 24 * 60 * 60_000;
-export const monitorOrigin = (monitorId: string): string => `${MONITOR_ORIGIN_PREFIX}${monitorId}`;
-/** The whole-response / first-line / last-line markers that keep a monitor answer off the chat delivery. */
-const SILENT_MARKERS: ReadonlySet<string> = new Set([NO_REPORT, SILENT]);
-const isMarkerLine = (line: string | undefined): boolean => SILENT_MARKERS.has(line?.trim() ?? "");
-/** Whether the first or last line of the answer is `NO_REPORT` / `[SILENT]` (the monitor has nothing to deliver). */
-export const isSilentAnswer = (answer: string): boolean => {
-	const lines = answer.trim().split("\n");
-	return isMarkerLine(lines[0]) || isMarkerLine(lines[lines.length - 1]);
-};
-
-/** The answer without its leading / trailing `NO_REPORT` / `[SILENT]` marker lines (what a silent copy keeps). */
-export const withoutMarkerLines = (answer: string): string => {
-	const lines = answer.trim().split("\n");
-	if (isMarkerLine(lines[0])) lines.shift();
-	if (isMarkerLine(lines[lines.length - 1])) lines.pop();
-	return lines.join("\n").trim();
-};
-
 /** Delay before retry n (1-based) of a failed event: 10 minutes, 1 hour, 4 hours. A 4th failure is final. */
 export const RETRY_BACKOFF_MS: readonly number[] = [10 * 60_000, 60 * 60_000, 4 * 60 * 60_000];
 
@@ -117,7 +103,7 @@ export interface MonitorEventRow {
 }
 
 export type ClaimResult =
-	| { status: "admitted" | "skipped_overlap"; event: MonitorEventRow }
+	| { status: "admitted" | "skipped_overlap"; event: MonitorEventRow; overlapSkipped: boolean }
 	| { status: "duplicate" | "missing" | "disabled" };
 
 export const MONITOR_SCHEMA = `
@@ -298,65 +284,18 @@ const toEvent = (r: EventSql): MonitorEventRow => ({
 
 /** Events that still owe an authoring turn: a new fire behind them is queued (or skipped, per `overlap`). */
 const OWING = "('admitted','dispatched','failed')";
-const HEAD_STAGE_SQL = `SELECT stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`;
-const PENDING_COUNT_SQL = `SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING}`;
+export const HEAD_STAGE_SQL = `SELECT event_id, stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`;
+export const PENDING_COUNT_SQL = `SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING}`;
 const DISPATCHABLE_SQL = `SELECT * FROM monitor_events e WHERE stage IN ${OWING} AND event_id = (SELECT MIN(event_id) FROM monitor_events WHERE monitor_id = e.monitor_id AND stage IN ${OWING}) ORDER BY event_id`;
 const SKIP_EVENT_SQL =
 	"UPDATE monitor_events SET stage = 'skipped', next_attempt_at = NULL, error = ?, updated_at = ? WHERE event_id = ? AND stage IN ('admitted','failed')";
 const MARK_DISPATCHED_SQL =
 	"UPDATE monitor_events SET stage = 'dispatched', inbound_id = ?, next_attempt_at = NULL, updated_at = ? WHERE event_id = ? AND stage IN ('admitted','failed')";
-const CLEAR_CHECK_ERROR_SQL =
-	"UPDATE monitors SET last_check_error = NULL, last_check_error_at = NULL, check_error_streak = 0 WHERE id = ? AND check_error_streak > 0";
 const CLOSE_CHECK_ERROR_SQL =
 	"UPDATE monitors SET last_check_error = NULL, last_check_error_at = NULL, check_error_streak = 0 WHERE id = ?";
-
-/** The next time `row` can fire, or `null` (disabled, finished one-shot, no match, past the `Date` range). */
-export function nextFireOf(row: MonitorRow): number | null {
-	if (!row.enabled) return null;
-	const { trigger } = row;
-	if (trigger.kind === "cron") return nextFire(parseCron(trigger.schedule), trigger.timezone, row.cursorAt) ?? null;
-	// A stored `at` is always a UTC ISO string (`…Z`), so the fallback zone is never consulted.
-	if (trigger.kind === "at") return parseAt(trigger.at, "UTC");
-	if (trigger.kind === "unsupported" || trigger.kind === "fswatch") return null;
-	const next = row.cursorAt + trigger.intervalMs;
-	// A row stored before `intervalMs` had an upper bound may point past what a `Date` can hold.
-	return Number.isFinite(new Date(next).getTime()) ? next : null;
-}
-
-/**
- * The `[...]` trigger text of a monitor row, shared by the CLI `monitors list` and the `jabbu_monitor_list` tool — the
- * single place a trigger kind is described. `formatAt` renders an `at` trigger's stored ISO instant (the CLI keeps it
- * raw, the tool shows the bot's wall clock); a script monitor with fire=edge shows its last check state.
- */
-export function describeMonitorTrigger(row: MonitorRow, formatAt: (at: string) => string): string {
-	const { trigger } = row;
-	if (trigger.kind === "cron") {
-		const command =
-			trigger.command === undefined
-				? ""
-				: ` command=${trigger.command.join(" ")}${trigger.timeoutMs === undefined ? "" : ` timeout=${trigger.timeoutMs / 1000}s`}`;
-		return `cron "${trigger.schedule}" ${trigger.timezone}${command}`;
-	}
-	if (trigger.kind === "at") return `at ${formatAt(trigger.at)}`;
-	if (trigger.kind === "unsupported") return `지원 안 함 (${trigger.was})`;
-	if (trigger.kind === "fswatch") return `fswatch ${trigger.root} debounce=${trigger.debounceMs}ms`;
-	const { fire = "edge", once = false } = trigger;
-	return `script ${trigger.command.join(" ")} every ${trigger.intervalMs / 1000}s fire=${fire}${once ? " once" : ""}${fire === "every" ? "" : ` state=${row.lastScriptState ?? "-"}`}`;
-}
-
-/** The `channel=` / `copyChannel=` / `model=` / `thinking=` tail of a monitor row, each part prefixed by `sep`. */
-export function monitorOptionSuffixes(
-	row: Pick<MonitorRow, "channel" | "copyChannel" | "model" | "thinking" | "procedureFiles">,
-	sep: string,
-): string {
-	return [
-		row.channel === null ? "" : `${sep}channel=${row.channel}`,
-		row.copyChannel === null ? "" : `${sep}copyChannel=${row.copyChannel}`,
-		row.model === null ? "" : `${sep}model=${row.model}`,
-		row.thinking === null ? "" : `${sep}thinking=${row.thinking}`,
-		row.procedureFiles.length === 0 ? "" : `${sep}procedureFiles=${row.procedureFiles.length}`,
-	].join("");
-}
+const CLEAR_CHECK_ERROR_SQL = `${CLOSE_CHECK_ERROR_SQL} AND check_error_streak > 0`;
+/** Newest-first `(stage, attempts)` of one monitor since its last completed success: only what the failure streak reads. */
+const STREAK_EVENTS_SQL = `SELECT stage, attempts FROM monitor_events WHERE monitor_id = ? AND stage IN ('failed','failed_no_retry') AND event_id > (SELECT COALESCE(MAX(event_id), 0) FROM monitor_events WHERE monitor_id = ? AND stage IN ('authored','delivered','no_report')) ORDER BY event_id DESC LIMIT ?`;
 
 const procedureJson = (spec: MonitorSpec): string | null =>
 	spec.procedureFiles === undefined || spec.procedureFiles.length === 0 ? null : JSON.stringify(spec.procedureFiles);
@@ -383,20 +322,6 @@ export interface SettleFailure {
 	terminal: boolean;
 }
 
-/** Check errors in a row that tell the owner (once per streak; a good check ends the streak). */
-export const CHECK_ERROR_ALERT_STREAK = 3;
-
-/** A script check or watch that kept failing (`CHECK_ERROR_ALERT_STREAK` in a row). */
-export interface CheckErrorAlert {
-	monitorId: string;
-	monitorName: string;
-	/** The latest error, redacted. */
-	error: string;
-	streak: number;
-	/** How often this incident alerted (>1: it came back after its repeat window). */
-	count: number;
-}
-
 export interface SettleAnswer {
 	event: MonitorEventRow;
 	monitorName: string;
@@ -405,7 +330,7 @@ export interface SettleAnswer {
 }
 
 /** Durable monitor state (definitions, claimed slots, event pipeline) on any handle: the CLI's own needs no `Store`. */
-export class MonitorLedger {
+export class MonitorLedger implements MonitorSettlement {
 	readonly #db: Database;
 	readonly #clock: MonitorClock;
 	#guard = new JumpGuardedClock(); // jump-guarded effective now for the backoff gate (r50 F3b)
@@ -442,9 +367,8 @@ export class MonitorLedger {
 	}
 
 	cron(schedule: string): CronSchedule {
-		const parsed = this.#cronCache.get(schedule) ?? parseCron(schedule);
-		this.#cronCache.set(schedule, parsed);
-		return parsed;
+		if (!this.#cronCache.has(schedule)) this.#cronCache.set(schedule, parseCron(schedule));
+		return this.#cronCache.get(schedule) as CronSchedule;
 	}
 
 	#emit(eventId: number): void {
@@ -488,8 +412,13 @@ export class MonitorLedger {
 		return row ? toMonitor(row) : undefined;
 	}
 
+	/** Raw monitor rows for the live status report: one bad row must not kill `!status` (each row is parsed by the caller). */
+	listMonitorRows(): MonitorSql[] {
+		return this.#db.query("SELECT * FROM monitors ORDER BY created_at, id").all() as MonitorSql[];
+	}
+
 	listMonitors(): MonitorRow[] {
-		return (this.#db.query("SELECT * FROM monitors ORDER BY created_at, id").all() as MonitorSql[]).map(toMonitor);
+		return this.listMonitorRows().map(toMonitor);
 	}
 
 	/**
@@ -589,6 +518,8 @@ export class MonitorLedger {
 		/** Records the event as skipped with this reason prefix — a fired check that must not wake the agent. */
 		forceSkipReason?: string | undefined;
 	}): ClaimResult {
+		// Whether the overlap rule itself skipped this claim — set inside the transaction, read by the caller below.
+		let overlapSkip = false;
 		const eventId = this.#db.transaction((): ClaimResult | number => {
 			const monitor = this.getMonitor(input.monitorId);
 			if (!monitor) return { status: "missing" };
@@ -600,18 +531,22 @@ export class MonitorLedger {
 				)
 				.run(monitor.id, input.slotAt, now);
 			if (inserted.changes === 0) return { status: "duplicate" };
-			const predecessor = this.#db
-				.query(
-					`SELECT event_id, stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`,
-				)
-				.get(monitor.id) as { event_id: number; stage: string } | null;
-			const skipBlocked = this.skipBlocked(monitor.id);
-			const skip =
-				input.forceSkipReason !== undefined ||
+			const predecessor = this.#db.query(HEAD_STAGE_SQL).get(monitor.id) as {
+				event_id: number;
+				stage: string;
+			} | null;
+			// The predecessor is the head event `skipBlocked` reads, so its rule is evaluated here, not re-queried.
+			const skipBlocked =
+				predecessor !== null &&
+				(predecessor.stage !== "failed" || this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
+			// The overlap rule apart from a forced skip, so a caller can tell a check the agent never saw (overlap)
+			// from one the script itself suppressed (force skip): the two skips have opposite edge semantics.
+			overlapSkip =
 				(monitor.overlap === "skip" && skipBlocked && input.manual !== true) ||
 				(monitor.overlap === "queue" &&
 					input.manual !== true &&
 					this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
+			const skip = input.forceSkipReason !== undefined || overlapSkip;
 			const payload =
 				input.forceSkipReason === undefined ? input.payload : `${input.forceSkipReason}\n${input.payload ?? ""}`;
 			const result = this.#db
@@ -633,7 +568,11 @@ export class MonitorLedger {
 		if (typeof eventId !== "number") return eventId;
 		const event = this.requireEvent(eventId);
 		this.#emit(eventId);
-		return { status: event.stage === "skipped" ? "skipped_overlap" : "admitted", event };
+		return {
+			status: event.stage === "skipped" ? "skipped_overlap" : "admitted",
+			event,
+			overlapSkipped: overlapSkip,
+		};
 	}
 
 	/**
@@ -689,11 +628,19 @@ export class MonitorLedger {
 				payload: input.payload,
 				...(suppressReason === undefined ? {} : { forceSkipReason: suppressReason }),
 			});
-			// An overlap skip never reached the agent: its output is not "seen" (else the next identical one is `no_change`).
-			if (claim.status === "skipped_overlap" && !suppressReason && input.outcome === "met")
-				this.#db.query("UPDATE monitors SET last_output_hash = ? WHERE id = ?").run(monitor.lastOutputHash, monitor.id);
-			if (once && (claim.status === "admitted" || (claim.status === "skipped_overlap" && suppressReason !== undefined)))
-				this.setEnabled(monitor.id, false);
+			// A skipped check never reached the agent: its output is not "seen" (else the next identical one is
+			// `no_change`), and its edge stays armed (else the condition's fire is lost until it flips unmet and
+			// back). An overlap skip restores for any fire, even when the check was also suppressed (r65 F2); a forced
+			// skip alone (wake gate, no_change) restores only for `edge` — for `every` the gated check still records
+			// the met state and hash.
+			const overlapSkipped = claim.status === "skipped_overlap" && claim.overlapSkipped;
+			if (claim.status === "skipped_overlap" && input.outcome === "met" && (overlapSkipped || fire === "edge"))
+				this.#db
+					.query("UPDATE monitors SET last_output_hash = ?, last_script_state = ? WHERE id = ?")
+					.run(monitor.lastOutputHash, monitor.lastScriptState, monitor.id);
+			// A one-shot is spent only by a fire the agent actually saw: a skipped check — overlap or forced —
+			// leaves the monitor enabled.
+			if (once && claim.status === "admitted") this.setEnabled(monitor.id, false);
 			return claim;
 		})();
 	}
@@ -765,12 +712,22 @@ export class MonitorLedger {
 
 	/** Records a slot that is deliberately not run (catch-up bounds). Returns false when it was already claimed. */
 	recordSkippedSlot(monitorId: string, slotAt: number, reason: string): boolean {
-		const inserted = this.#db
-			.query(
-				"INSERT INTO monitor_slots (monitor_id, slot_at, state, reason, created_at) VALUES (?, ?, 'skipped', ?, ?) ON CONFLICT DO NOTHING",
-			)
-			.run(monitorId, slotAt, reason, this.#clock.now());
-		return inserted.changes === 1;
+		return this.recordSkippedSlots(monitorId, [{ slotAt, reason }]) === 1;
+	}
+
+	/**
+	 * Records many skipped slots in one transaction (one prepared INSERT, reused): the catch-up path's bulk write.
+	 * Returns how many were inserted; slots already claimed stay untouched.
+	 */
+	recordSkippedSlots(monitorId: string, slots: ReadonlyArray<{ slotAt: number; reason: string }>): number {
+		if (slots.length === 0) return 0;
+		const now = this.#clock.now();
+		const insert = this.#db.query(
+			"INSERT INTO monitor_slots (monitor_id, slot_at, state, reason, created_at) VALUES (?, ?, 'skipped', ?, ?) ON CONFLICT DO NOTHING",
+		);
+		return this.#db.transaction((): number =>
+			slots.reduce((n, slot) => n + insert.run(monitorId, slot.slotAt, slot.reason, now).changes, 0),
+		)();
 	}
 
 	/** Manual fire (`monitors test`): never skipped by overlap and never collides with a real slot. */
@@ -789,12 +746,14 @@ export class MonitorLedger {
 		return rows.map((r) => ({ slotAt: r.slot_at, state: r.state, reason: r.reason }));
 	}
 
-	/** The greatest claimed slot, without reading the whole slot history. */
-	maxSlotAt(monitorId: string): number {
-		const rows = this.#db
-			.query("SELECT MAX(slot_at) AS m FROM monitor_slots WHERE monitor_id = ?")
-			.values(monitorId) as Array<[number | null]>;
-		return rows[0]?.[0] ?? 0;
+	/** Drain resume: greatest recorded over-limit slot, recorded age rows, and total recorded rows (r72 F2). */
+	skippedResume(monitorId: string, afterSlotAt: number): { limitMark: number; ageCount: number; already: number } {
+		const sql =
+			"SELECT MAX(slot_at) FILTER (WHERE reason = 'catchup_limit') AS l, COUNT(*) FILTER (WHERE reason = 'catchup_age') AS a, COUNT(*) AS n FROM monitor_slots WHERE monitor_id = ? AND state = 'skipped' AND slot_at > ?";
+		const row = this.#db
+			.query<{ l: number | null; a: number; n: number }, [string, number]>(sql)
+			.get(monitorId, afterSlotAt);
+		return { limitMark: row?.l ?? afterSlotAt, ageCount: row?.a ?? 0, already: row?.n ?? 0 };
 	}
 
 	/** Wall times of the last hour's fires: seeds the hourly cap (slot rows cannot tell admitted from skipped). */
@@ -827,6 +786,17 @@ export class MonitorLedger {
 			)
 			.all(filter.monitorId ?? null, filter.stage ?? null) as EventSql[];
 		return rows.map(toEvent);
+	}
+
+	/**
+	 * Newest-first `(stage, attempts)` of one monitor since its last completed success, capped at `limit`: only what
+	 * the failure streak reads — no payloads, no full history. Past the cap the streak is a lower bound (the roll
+	 * threshold is unaffected: a capped streak still reports at least the limit's worth of failures).
+	 */
+	streakEvents(monitorId: string, limit: number): Array<{ stage: EventStage; attempts: number }> {
+		return this.#db
+			.query<{ stage: EventStage; attempts: number }, [string, string, number]>(STREAK_EVENTS_SQL)
+			.all(monitorId, monitorId, limit);
 	}
 
 	/**

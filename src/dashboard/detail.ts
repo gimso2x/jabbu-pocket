@@ -1,21 +1,13 @@
+import { discordThreadHref } from "../channel/discord-ids";
+import { APPROVAL_OUTCOMES } from "../core/approval-outcomes";
 import { typicalNote } from "../store/turn-duration";
 import type { BoardCard } from "./board";
 import type { MonitorDetailRun, MonitorProcedure } from "./monitor-detail";
 import { monitorModelDetail } from "./monitor-model";
 import type { DashboardSnapshot, FlowChainInfo, TaskInfo } from "./snapshot";
 import { renderTaskWork } from "./task-work-client";
-import {
-	APPROVAL_OUTCOMES,
-	alertText,
-	esc,
-	JOB_LABELS,
-	MONITOR_STAGES,
-	monitorTook,
-	openTurnsText,
-	TURN_LABELS,
-} from "./text";
+import { alertText, esc, JOB_LABELS, MONITOR_STAGES, monitorTook, openTurnsText, TURN_LABELS } from "./text";
 import { renderApprovalCards, renderDiffNav } from "./ux-renderers";
-import { discordThreadHref } from "./work-types";
 
 export { discordThreadHref };
 
@@ -602,7 +594,6 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 				...(lane.install ? ([["봇", esc(lane.install)]] as [string, string][]) : []),
 				["이름", esc(lane.name)],
 				["상태", esc(lane.status)],
-				...(lane.host === undefined ? [] : ([["호스트", esc(lane.host)]] as [string, string][])),
 				...(lane.landState ? ([["머지 상태", esc(lane.landState)]] as [string, string][]) : []),
 				["cwd", `<code>${esc(lane.cwd)}</code>`],
 				["갱신", at(lane.updatedAt)],

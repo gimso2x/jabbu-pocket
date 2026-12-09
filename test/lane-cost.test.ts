@@ -5,7 +5,9 @@ import { dirname, join } from "node:path";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { laneCost } from "../src/lanes/cost";
 import { detachSummary } from "../src/lanes/manager-text";
-import type { LaneRow } from "../src/lanes/status";
+import { withCost } from "../src/lanes/manager-thread-io";
+import type { LaneManagerDeps } from "../src/lanes/manager-types";
+import type { LaneRow } from "../src/store/lane-rows";
 import { conversationSessionFiles, summarizeSessionFiles } from "../src/turn/usage";
 import { commitIn, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
@@ -59,12 +61,12 @@ describe("laneCost (AC-1)", () => {
 		const fakeLane = { sessionDir: e1Dir };
 		const result = await laneCost(fakeLane);
 
-		expect(result.calls).toBe(3);
-		expect(result.costTotal).toBeCloseTo(0.5, 4);
-		expect(result.costTotal).toBe(expectedTotals.costTotal);
-		expect(result.calls).toBe(expectedTotals.calls);
-		expect(result.input).toBe(expectedTotals.input);
-		expect(result.output).toBe(expectedTotals.output);
+		expect(result?.calls).toBe(3);
+		expect(result?.costTotal).toBeCloseTo(0.5, 4);
+		expect(result?.costTotal).toBe(expectedTotals.costTotal);
+		expect(result?.calls).toBe(expectedTotals.calls);
+		expect(result?.input).toBe(expectedTotals.input);
+		expect(result?.output).toBe(expectedTotals.output);
 	});
 
 	test("returns zeroes without error when no session files exist", async () => {
@@ -87,6 +89,20 @@ describe("laneCost (AC-1)", () => {
 		const empty = await laneCost({ sessionDir: "" });
 		expect(empty.calls).toBe(0);
 		expect(empty.costTotal).toBe(0);
+	});
+
+	test("withCost sets cost for a local lane", async () => {
+		const originDir = join(root, "sessions", "lane-origin-withcost");
+		const e1Dir = join(originDir, "e1");
+		mkdirSync(e1Dir, { recursive: true });
+		const rec = JSON.stringify({
+			type: "message",
+			message: { role: "assistant", usage: { cost: { total: 0.9 }, input: 10, output: 5 } },
+		});
+		writeFileSync(join(e1Dir, "session.jsonl"), `${rec}\n`);
+		const deps = { log: { warn: () => undefined } } as unknown as LaneManagerDeps;
+		const local = { name: "local", sessionDir: e1Dir, meta: {} } as unknown as LaneRow;
+		expect((await withCost(deps, local, { kind: "ask" })).cost).toEqual({ usd: 0.9, calls: 1 });
 	});
 });
 

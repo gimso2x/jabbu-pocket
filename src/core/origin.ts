@@ -1,27 +1,28 @@
 import { join } from "node:path";
 import type { ConversationContext } from "../channel/port";
-import type { LaneSessionOps } from "../lanes/manager-types";
 import type { Logger } from "../log";
 import type { OmpSessionDriver, OmpState, TodoPhase } from "../omp/driver";
 import { redact } from "../redact";
 import { openStore, type Store } from "../store/db";
 import { evictGoneMailboxes, type IdleKeepOptions, sweepIdleMailboxes } from "./idle-keep";
+import type { LaneSessionOps } from "./lane-session-port";
 import type { LiveView } from "./live-turn";
 import { type BoardNotice, type DriverFactory, type MailboxDeps, OriginMailbox } from "./mailbox";
+import type { RouterMailboxDeps } from "./mailbox-types";
 import { isThreadOrigin } from "./normalize";
+import { originDirName } from "./origin-dir";
 import type { InboundRecord, MailboxClock, StatusProvider } from "./types";
 
 /** One session directory per origin epoch (`/new` starts a new one, so old epochs can be garbage collected). */
-export function sessionDirFor(sessionsRoot: string, originKey: string, epoch: number): string {
-	return join(sessionsRoot, encodeURIComponent(originKey), `e${epoch}`);
-}
+export const sessionDirFor = (sessionsRoot: string, originKey: string, epoch: number): string =>
+	join(sessionsRoot, originDirName(originKey), `e${epoch}`);
 
 /** The store with the todo 4 redactor wired in: every stored body, text and error is masked. */
 export function openBotStore(path: string, clock: MailboxClock, timezone: string): Store {
 	return openStore({ path, clock, timezone, redact });
 }
 
-export interface OriginRouterDeps extends Pick<MailboxDeps, "promptLanguage" | "sentAt"> {
+export interface OriginRouterDeps extends RouterMailboxDeps {
 	store: Store;
 	driverFactory: DriverFactory;
 	clock: MailboxClock;
@@ -74,7 +75,7 @@ export interface OriginRouterDeps extends Pick<MailboxDeps, "promptLanguage" | "
 	/** Thread notice for a turn aborted on a tool repeat loop; see `MailboxDeps`. */
 	onStuckLoop?: MailboxDeps["onStuckLoop"];
 	/** Thread warning for a turn that reached `costCap.turnUsd`; see `MailboxDeps`. */
-	onTurnCostCap?: MailboxDeps["onTurnCostCap"];
+	onTurnWarning?: MailboxDeps["onTurnWarning"];
 	/** Owner dialogs a plain message may answer; see `MailboxDeps.dialogs`. */
 	dialogs?: MailboxDeps["dialogs"];
 	/** Turn HEADs for the wiki turn notes; passed to every mailbox (`MailboxDeps.turnHeads`). */
@@ -91,10 +92,7 @@ export interface OriginRouterDeps extends Pick<MailboxDeps, "promptLanguage" | "
 	quotaHoldReason?: (originKey: string) => string | undefined;
 	/** Passed to every mailbox: live `turnTimeouts` for the A-1 first-event stall (`MailboxDeps.turnTimeouts`). */
 	turnTimeouts?: MailboxDeps["turnTimeouts"];
-	/** Passed to every mailbox: the A-2 provider concurrency port shared daemon-wide (`MailboxDeps.providerConcurrency`). */
-	providerConcurrency?: MailboxDeps["providerConcurrency"];
-	/** Called when a turn/send fails with a provider quota/rate-limit error. */
-	onQuotaError?: MailboxDeps["onQuotaError"];
+	onQuotaError?: MailboxDeps["onQuotaError"]; // a turn/send failed with a provider quota/rate-limit error
 	/** Whether the bot is frozen; passed to every mailbox (`MailboxDeps.isFrozen`). */
 	isFrozen?: MailboxDeps["isFrozen"];
 	/** A held origin's driver started working on its own; passed per mailbox (`MailboxDeps.onHeldWork`). */

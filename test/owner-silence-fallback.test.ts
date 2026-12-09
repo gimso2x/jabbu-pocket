@@ -1,5 +1,5 @@
 // T-20261122-06: a reversible lane question with a recommendation
-// goes ahead on it once after `ownerSilenceFallbackMinutes`; anything else keeps waiting.
+// goes ahead on it once after `OWNER_SILENCE_MINUTES`; anything else keeps waiting.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
@@ -38,7 +38,7 @@ async function askedLane(h: LaneHarness, ask: { reversible?: boolean; recommend?
 
 describe("lane owner silence fallback", () => {
 	test("AC-1: a reversible question with a recommendation goes ahead once after the window, never before", async () => {
-		const h = laneHarness(home.dir, { ownerSilenceConfig: () => ({ ownerSilenceFallbackMinutes: 30 }) });
+		const h = laneHarness(home.dir, { ownerSilenceMinutes: () => 30 });
 		const lane = await askedLane(h, { reversible: true, recommend: "A로 진행" });
 		h.advance(30 * MINUTE - 1);
 		await h.manager.tick();
@@ -65,17 +65,17 @@ describe("lane owner silence fallback", () => {
 	});
 
 	test("AC-1: a restart keeps the deadline and the once-only mark", async () => {
-		const first = laneHarness(home.dir, { ownerSilenceConfig: () => ({ ownerSilenceFallbackMinutes: 30 }) });
+		const first = laneHarness(home.dir, { ownerSilenceMinutes: () => 30 });
 		const lane = await askedLane(first, { reversible: true, recommend: "A로 진행" });
 		first.close();
 		// The daemon was down past the deadline: the first tick of the next process meets it.
-		const second = laneHarness(home.dir, { ownerSilenceConfig: () => ({ ownerSilenceFallbackMinutes: 30 }) });
+		const second = laneHarness(home.dir, { ownerSilenceMinutes: () => 30 });
 		second.advance(45 * MINUTE);
 		await second.manager.tick();
 		await second.settle();
 		expect(silencePrompts(second, lane.originKey)).toHaveLength(1);
 		second.close();
-		const third = laneHarness(home.dir, { ownerSilenceConfig: () => ({ ownerSilenceFallbackMinutes: 30 }) });
+		const third = laneHarness(home.dir, { ownerSilenceMinutes: () => 30 });
 		third.advance(120 * MINUTE);
 		await third.manager.tick();
 		await third.settle();
@@ -85,7 +85,7 @@ describe("lane owner silence fallback", () => {
 	});
 
 	test("AC-1: without reversible or without a recommendation the question keeps waiting", async () => {
-		const h = laneHarness(home.dir, { ownerSilenceConfig: () => ({ ownerSilenceFallbackMinutes: 30 }) });
+		const h = laneHarness(home.dir, { ownerSilenceMinutes: () => 30 });
 		const lanes = [
 			await askedLane(h, {}),
 			await askedLane(h, { recommend: "A로 진행" }),
@@ -103,7 +103,7 @@ describe("lane owner silence fallback", () => {
 	});
 
 	test("AC-1: 0 minutes turns the fallback off", async () => {
-		const h = laneHarness(home.dir, { ownerSilenceConfig: () => ({ ownerSilenceFallbackMinutes: 0 }) });
+		const h = laneHarness(home.dir, { ownerSilenceMinutes: () => 0 });
 		const lane = await askedLane(h, { reversible: true, recommend: "A로 진행" });
 		h.advance(600 * MINUTE);
 		await h.manager.tick();
@@ -113,7 +113,7 @@ describe("lane owner silence fallback", () => {
 	});
 
 	test("AC-1: the owner's word before the deadline answers the question; after it the word still reaches the lane", async () => {
-		const h = laneHarness(home.dir, { ownerSilenceConfig: () => ({ ownerSilenceFallbackMinutes: 30 }) });
+		const h = laneHarness(home.dir, { ownerSilenceMinutes: () => 30 });
 		const answered = await askedLane(h, { reversible: true, recommend: "A로 진행" });
 		const late = await askedLane(h, { reversible: true, recommend: "B로 진행" });
 		h.advance(10 * MINUTE);
@@ -141,7 +141,7 @@ describe("lane owner silence fallback", () => {
 	});
 
 	test("AC-1: a paused lane waits for the owner's resume instead of taking the recommendation", async () => {
-		const h = laneHarness(home.dir, { ownerSilenceConfig: () => ({ ownerSilenceFallbackMinutes: 30 }) });
+		const h = laneHarness(home.dir, { ownerSilenceMinutes: () => 30 });
 		const lane = await askedLane(h, { reversible: true, recommend: "A로 진행" });
 		await h.manager.pause(lane.name, "owner-message");
 		h.advance(60 * MINUTE);
@@ -151,7 +151,7 @@ describe("lane owner silence fallback", () => {
 		h.close();
 	});
 	test("qa-z #47: the time held by 멈춰 is not silence — the window starts again at 계속", async () => {
-		const h = laneHarness(home.dir, { ownerSilenceConfig: () => ({ ownerSilenceFallbackMinutes: 30 }) });
+		const h = laneHarness(home.dir, { ownerSilenceMinutes: () => 30 });
 		const lane = await askedLane(h, { reversible: true, recommend: "A로 진행" });
 		await h.manager.pause(lane.name, "owner-message");
 		h.advance(60 * MINUTE);
@@ -168,7 +168,7 @@ describe("lane owner silence fallback", () => {
 
 	test("qa-z #49: a fallback prompt the lane never received is not announced as going ahead", async () => {
 		const h = laneHarness(home.dir, {
-			ownerSilenceConfig: () => ({ ownerSilenceFallbackMinutes: 30 }),
+			ownerSilenceMinutes: () => 30,
 			routeFails: (record) => record.text.includes(SILENCE),
 		});
 		const lane = await askedLane(h, { reversible: true, recommend: "A로 진행" });
@@ -189,10 +189,10 @@ describe("lane owner silence fallback", () => {
 	test("qa-z #100: an answer that lands while the tick is on an earlier lane stops the fallback of the answered one", async () => {
 		let answer: (() => void) | undefined;
 		const h = laneHarness(home.dir, {
-			ownerSilenceConfig: () => {
+			ownerSilenceMinutes: () => {
 				answer?.();
 				answer = undefined;
-				return { ownerSilenceFallbackMinutes: 30 };
+				return 30;
 			},
 		});
 		const first = await h.manager.start({ title: "first", cwd: makeRepo(repos), channel: CHANNEL });

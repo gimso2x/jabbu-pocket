@@ -1,36 +1,18 @@
-// r59 remote-lane F8: `startHostOf` treats "LOCAL"/"Local" as this machine and refuses control characters without
-// echoing them into the error message (a control character can never name a configured host).
+// Work lanes always run on this machine: a `host` other than blank/"local" is refused with `remote_lane_removed`.
 import { describe, expect, test } from "bun:test";
-import { parseStartArgs, startHostOf } from "../src/lanes/start-args";
+import { parseStartArgs } from "../src/lanes/start-args";
 
-describe("startHostOf (r59 remote-lane F8)", () => {
-	test('"LOCAL" and "Local" (and surrounding blanks) are this machine, like "local"', () => {
-		expect(startHostOf("LOCAL")).toBeUndefined();
-		expect(startHostOf("Local")).toBeUndefined();
-		expect(startHostOf("  local  ")).toBeUndefined();
-		expect(startHostOf("")).toBeUndefined();
-		expect(startHostOf(undefined)).toBeUndefined();
-		expect(startHostOf("node2")).toBe("node2");
+describe("parseStartArgs host (remote lanes removed)", () => {
+	test('blank, absent and any-case "local" are accepted', () => {
+		expect(() => parseStartArgs({ host: "local" }, undefined)).not.toThrow();
+		expect(() => parseStartArgs({ host: "LOCAL" }, undefined)).not.toThrow();
+		expect(() => parseStartArgs({ host: "  local  " }, undefined)).not.toThrow();
+		expect(() => parseStartArgs({ host: "" }, undefined)).not.toThrow();
+		expect(() => parseStartArgs({}, undefined)).not.toThrow();
 	});
 
-	test("a host with a control character is refused without echoing the value", () => {
-		expect(() => startHostOf("node\n2")).toThrow("host에 제어 문자를 쓸 수 없습니다.");
-		try {
-			startHostOf("node\n2");
-			expect.unreachable();
-		} catch (error) {
-			expect((error as Error).message).toBe("host에 제어 문자를 쓸 수 없습니다.");
-			expect((error as Error).message).not.toContain("\n");
-		}
-		expect(() => startHostOf("node\t2")).toThrow("host에 제어 문자를 쓸 수 없습니다.");
-	});
-
-	test("the start boundary sees LOCAL as local and still names an unknown host plainly", () => {
-		// "LOCAL" passes the host boundary entirely: no host refusal is raised.
-		expect(() => parseStartArgs({ host: "LOCAL" }, undefined, undefined)).not.toThrow();
-		expect(() => parseStartArgs({ host: "node\n2" }, undefined, undefined)).toThrow(
-			"host에 제어 문자를 쓸 수 없습니다.",
-		);
-		expect(() => parseStartArgs({ host: "ghost" }, undefined, undefined)).toThrow("알 수 없는 호스트: ghost");
+	test('host "build-box" is refused with remote_lane_removed', () => {
+		expect(() => parseStartArgs({ host: "build-box" }, undefined)).toThrow("remote_lane_removed");
+		expect(() => parseStartArgs({ host: "auto" }, undefined)).toThrow("remote_lane_removed");
 	});
 });

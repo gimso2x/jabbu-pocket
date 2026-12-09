@@ -9,11 +9,11 @@ import { join } from "node:path";
 import { COMMAND_TEXT } from "../src/core/types";
 import { buildLaneOutcomeCard, type LaneCardView } from "../src/lanes/card";
 import { type FenceStore, fenceUncertain, uncertainCount } from "../src/lanes/send-fence";
-import type { LaneRow } from "../src/lanes/status";
 import type { VerifyResult } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import type { InboundRow } from "../src/store/db-rows";
+import type { LaneRow } from "../src/store/lane-rows";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
@@ -137,7 +137,7 @@ describe("parked rows of the lane's origin fence the core's steers (AC-1~AC-3)",
 	});
 
 	test("AC-1: the silence fallback is fenced too, and like any held send it reports not delivered", async () => {
-		const h = laneHarness(home.dir, { ownerSilenceConfig: () => ({ ownerSilenceFallbackMinutes: 30 }) });
+		const h = laneHarness(home.dir, { ownerSilenceMinutes: () => 30 });
 		const lane = await h.manager.start({ title: "silence-fenced", cwd: makeRepo(repos), channel: CHANNEL });
 		await h.settle();
 		await h.manager.progress(lane.originKey, "A로 할까요 B로 할까요?", {

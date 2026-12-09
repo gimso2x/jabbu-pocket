@@ -67,6 +67,8 @@ export function fenceSafeCut(text: string, cut: number): number {
 export function findLinkSpans(segment: string, baseOffset = 0): Array<readonly [number, number]> {
 	const spans: Array<readonly [number, number]> = [];
 	const stack: Array<{ spanStart: number; bracketStart: number; isImage: boolean }> = [];
+	// Position of the first `)` at or after the last URL start; it only moves forward, so all lookups cost O(n) together.
+	let nextClose = segment.indexOf(")");
 	for (let i = 0; i < segment.length; i++) {
 		const ch = segment[i];
 		if (ch === "\n") {
@@ -92,8 +94,8 @@ export function findLinkSpans(segment: string, baseOffset = 0): Array<readonly [
 		const labelLen = i - open.bracketStart - 1;
 		if (labelLen < 1 || labelLen > LINK_LABEL_MAX || segment[i + 1] !== "(") continue;
 		const urlStart = i + 2;
-		const firstClose = segment.indexOf(")", urlStart);
-		if (firstClose === -1 || firstClose - urlStart > LINK_URL_MAX) continue;
+		if (nextClose !== -1 && nextClose < urlStart) nextClose = segment.indexOf(")", urlStart);
+		if (nextClose === -1 || nextClose - urlStart > LINK_URL_MAX) continue;
 		let depth = 1;
 		let k = urlStart;
 		const maxEnd = Math.min(segment.length, urlStart + LINK_URL_MAX + 1);

@@ -1,26 +1,26 @@
+import { DiscordCallError } from "../channel/discord-errors";
 import { type GatewayLifecycleEvent, preflightApplication } from "./app-check";
 import { downloadDiscordAttachment } from "./attachments";
 import type { CreateForumPostArgs } from "./forum-tags";
 import { DiscordGateway } from "./gateway";
 import { DiscordRest } from "./rest";
 import type { PatchChannelArgs } from "./thread-status";
-import {
-	type CreateMessageArgs,
-	DiscordCallError,
-	type DiscordChannelInfo,
-	type DiscordGatewayFatalError,
-	type DiscordHandlers,
-	type DiscordMessageEvent,
-	type DiscordTransport,
-	type DownloadAttachmentArgs,
-	type EditMessageArgs,
-	type FollowupInteractionArgs,
-	type ListMessagesArgs,
-	type MessageTarget,
-	type ReactionArgs,
-	type RespondInteractionArgs,
-	type StartThreadArgs,
-	type UploadFileArgs,
+import type {
+	CreateMessageArgs,
+	DiscordChannelInfo,
+	DiscordGatewayFatalError,
+	DiscordHandlers,
+	DiscordMessageEvent,
+	DiscordTransport,
+	DownloadAttachmentArgs,
+	EditMessageArgs,
+	FollowupInteractionArgs,
+	ListMessagesArgs,
+	MessageTarget,
+	ReactionArgs,
+	RespondInteractionArgs,
+	StartThreadArgs,
+	UploadFileArgs,
 } from "./transport";
 
 export interface DiscordSocketTransportOptions {
@@ -34,6 +34,8 @@ export interface DiscordSocketTransportOptions {
 	/** A non-retryable gateway close: Discord stops, the rest of the daemon keeps running. */
 	onFatal?: (error: DiscordGatewayFatalError) => void;
 	onLifecycle?: (event: GatewayLifecycleEvent) => void;
+	/** Wait between preflight retries (tests inject an instant one); defaults to a real timer. */
+	sleepMs?: (ms: number) => Promise<void>;
 }
 
 /** Gateway + REST. The token is passed in by the caller (read from its secret file by config); never logged here. */
@@ -83,6 +85,7 @@ export class DiscordSocketTransport implements DiscordTransport {
 		let ids: { botUserId: string; applicationId: string };
 		try {
 			await preflightApplication(this.#rest, this.#options, handlers);
+			if (this.#gateway !== gateway) throw new Error("discord transport stopped before start"); // a stop during preflight already stopped this gateway and cleared the slot
 			ids = await gateway.start();
 		} catch (err) {
 			// Failed start leaves no stale gateway so a later start() creates a fresh one.
@@ -96,6 +99,7 @@ export class DiscordSocketTransport implements DiscordTransport {
 				// Logged, not fatal: the failure reaches the structured log as `discord_display_name_failed` (`onLifecycle`).
 				.catch((err: Error) => lifecycle({ type: "display_name_failed", detail: err.message }));
 		}
+		if (this.#gateway !== gateway) throw new Error("discord transport stopped before start"); // a stop during the start must not report success
 		return ids;
 	}
 

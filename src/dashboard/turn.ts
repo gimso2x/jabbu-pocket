@@ -1,7 +1,9 @@
+import { cutCodePointSafe } from "../channel/text";
 import { redact } from "../redact";
 import { digest, type TaskJudgement } from "../tasks/checker";
 import { type TaskRow, taskPausedAt } from "../tasks/ledger";
 import type { TaskLandRecord } from "../tasks/ledger-schema";
+import type { BoardCard } from "./board";
 import type { InboxEntry } from "./inbox";
 
 /**
@@ -44,6 +46,26 @@ export interface TaskTurnFields {
 }
 
 /**
+ * A card's say as a bounded one-line digest: its question, its asks' questions, its blocked reason and its last say,
+ * whitespace-flattened and cut at 120 chars; `""` when the card said nothing, so a silent card keeps its old read
+ * signature (no one-time re-notify for every card). Self-contained (shipped to the page).
+ */
+export function cardSay(card: BoardCard | undefined): string {
+	if (card === undefined) return "";
+	const say = [
+		card.question ?? "",
+		...(card.asks ?? []).map((ask) => ask.question),
+		card.blocked ?? "",
+		card.lastSay ?? "",
+	]
+		.join(" ")
+		.replace(/\s+/g, " ")
+		.trim()
+		.slice(0, 120);
+	return say === "" ? "" : `|${say}`;
+}
+
+/**
  * The one state judgement of an inbox entry ({@link TurnGroup}). `unread` only moves a pane that reported done from
  * 확인함 to 읽을 것; a 내 차례 entry stays there read or not (the owner answers on Discord, not by opening it).
  * The reason line never carries the judge's own wording (`diff too large`). Self-contained (shipped to the page).
@@ -56,7 +78,7 @@ export function turnOf(entry: InboxEntry, unread = false): Turn {
 			.replace(/\s+/g, " ")
 			.trim()
 			.replace(/diff too large/gi, "diff 상한 초과");
-		return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat;
+		return flat.length > 120 ? `${cutCodePointSafe(flat, 119)}…` : flat;
 	};
 	const turn = (group: TurnGroup, word: string, reason?: string, question?: string): Turn => ({
 		group,

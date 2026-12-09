@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { DiscordChannel } from "../src/discord/channel";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { TaskHostOps, TaskResumeOps } from "../src/tasks/host";
 import { TaskLedger } from "../src/tasks/ledger";
 import { diskHeadroom, IDLE_HOST_LOAD } from "../src/turn/host-resources";

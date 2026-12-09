@@ -4,17 +4,19 @@ import type { ChannelBinding } from "../channel/adapter";
 import { errorCause } from "../channel/error-fields";
 import { errorFields } from "../channel/text";
 import { type JabbuConfig, readDiscordToken } from "../config";
+import { crashHook } from "../crash";
 import { DiscordBinding } from "../discord/binding";
 import { DiscordChannel } from "../discord/channel";
 import { DiscordSocketTransport } from "../discord/socket-transport";
 import { FileFakeDiscordTransport } from "../discord/test-transport";
 import type { DiscordTransport } from "../discord/transport";
 import { ambientOpRef } from "../dispatch/audit";
-import { makeRemoteLaneTargetFor } from "../lanes/remote-lane-target";
 import { bootRuntime } from "../lanes/runtime";
+import { acquireLock, type Lock, LockHeldError } from "../lock";
 import { createLogger, type Logger, parseLogLevel } from "../log";
 import { AgyAccountPool } from "../omp/agy-account-pool";
 import { withOmpProfile } from "../omp/env";
+import { readConfigText } from "../ops/apply";
 import { type AggregatingLogger, createAggregatingLogger, startServiceAlive } from "../ops/log-hygiene";
 import { LogDirError, openLogSink } from "../ops/logfile";
 import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
@@ -25,14 +27,12 @@ import { NewerSchemaError, SCHEMA_VERSION } from "../store/schema-version";
 import { WebBinding } from "../web/binding";
 import { createBotDriverFactory } from "./bot-driver";
 import { reloadGuarded, startConfigWatch } from "./config-watch";
-import { crashHook } from "./crash";
 import { Daemon } from "./daemon";
 import { withHostMark } from "./daemon-orphan-sweep";
 import { refuseMissingWorkspace } from "./doctor-checks";
-import { acquireLock, type Lock, LockHeldError } from "./lock";
 import { createResilientLogSink } from "./log-sink";
-import { assertOmpRunnable, checkOmpVersion } from "./omp-boot";
 import { shutdownTimeoutMs, testFatal, testStartDelayMs, testStartStall } from "./run-test-hooks";
+import { getRuntime } from "./runtime";
 import { createShutdown, stopBounded } from "./shutdown";
 import { startWatchdog, watchdogStallMs } from "./watchdog";
 
@@ -45,10 +45,9 @@ export function splitModel(model: string | undefined): { provider?: string; mode
 
 /**
  * `env` and `baseEnv` of every bot RPC child (chat, lane, monitor and [TASK] worker turns share it). With `ompProfile`
- * the parent env loses `PI_CODING_AGENT_DIR` and gains `OMP_PROFILE`; without it `baseEnv` stays unset, so the driver
- * reads `process.env` as before. `PI_INTENT_TRACING=1`: omp 19 leaves tool-call intents off in RPC sessions unless
- * configured, and the live progress line shows each tool call by its intent. `OMP_HOST_DRIVER=jabbu-pocket`: the
- * owner's rule-guards extension judges only what reaches the chat (answers, notes next to `wait`/`ask`), not other text.
+ * the parent env loses `PI_CODING_AGENT_DIR` and gains `OMP_PROFILE`; without it `baseEnv` stays unset (the driver reads
+ * `process.env`). `PI_INTENT_TRACING=1`: omp 19 leaves tool-call intents off in RPC sessions, and the live progress line
+ * shows each call by its intent. `OMP_HOST_DRIVER=jabbu-pocket`: rule-guards judges only what reaches the chat.
  */
 export function botRpcEnv(
 	ompProfile: string | undefined,
@@ -72,7 +71,7 @@ function discordBindings(config: JabbuConfig, env: Record<string, string | undef
 						...(discord.displayName === undefined ? {} : { displayName: discord.displayName }),
 						onLifecycle: (event) => {
 							if (event.type === "connected") log.info("discord_gateway_connected", { detail: event.detail });
-							if (event.type === "reconnecting") log.warn("discord_gateway_reconnecting", { reason: event.detail });
+							if (event.type === "reconnecting") log.info("discord_gateway_reconnecting", { reason: event.detail });
 							if (event.type === "display_name_failed")
 								log.warn("discord_display_name_failed", { error: event.detail });
 							if (event.type === "error") log.warn("discord_gateway_error", { error: event.detail });
@@ -157,8 +156,7 @@ export async function runDaemon(
 		}),
 		{ clock },
 	);
-	// Why the process ended, in jabbu.log too (not only Bun's journal output). Both lines are written synchronously:
-	// the process is gone right after them.
+	// Why the process ended, in jabbu.log too (not only Bun's journal); written synchronously, the process is gone right after.
 	const lastWords = createLogger({
 		clock,
 		redact,
@@ -180,7 +178,6 @@ export async function runDaemon(
 	process.on("uncaughtException", (error) => fatal("uncaughtException", error));
 	process.on("unhandledRejection", (reason) => fatal("unhandledRejection", reason));
 	process.on("exit", (code) => lastWords.info("daemon_exit", { code }));
-
 	const model = splitModel(config.model);
 	const personaFiles = {
 		persona: join(config.homeDir, "workspace", "persona.md"),
@@ -199,10 +196,10 @@ export async function runDaemon(
 		return daemon.stop();
 	};
 	const shutdown = createShutdown({ stop: stopAll, log, env, exited });
-	const hostLoad = testHostLoad(env); // test-only idle host, behind JABBU_TEST_HOOKS=1
-	const statfs = testStatfs(env); // test-only roomy disk, behind JABBU_TEST_HOOKS=1
-	const ompVersion = config.agent === "agy" ? "unknown" : await checkOmpVersion(config, log); // agy spawns no omp
-	// What every review, QA and check receipt of this run is recorded on: omp, the source checkout commit, OS and arch.
+	const hostLoad = testHostLoad(env);
+	const statfs = testStatfs(env);
+	const agentRuntime = getRuntime(config.agent);
+	const ompVersion = await agentRuntime.readBootVersion(config, log);
 	const runtime = await bootRuntime({ omp: ompVersion, sourceDir: join(import.meta.dir, "..", ".."), log });
 	log.info("runtime_booted", { omp: runtime.omp, source: runtime.source });
 	const agyPool =
@@ -214,7 +211,6 @@ export async function runDaemon(
 					log,
 				})
 			: undefined;
-	const dispatchHosts = () => daemonOptions.config.dispatchHosts; // reload가 config를 바꾸므로 호출 때마다 읽는다
 	const daemonOptions: ConstructorParameters<typeof Daemon>[0] = {
 		config,
 		bootConfigText,
@@ -244,11 +240,11 @@ export async function runDaemon(
 			peerTouched: (origin) => daemon.peerTouched(origin),
 			floorsSurfaceFor: (origin) => daemon.floorsSurfaceFor(origin),
 			hostToolsFor: (origin) => daemon.hostToolsFor(origin),
+			registerHostMcp: (origin, tools) => daemon.hostMcp?.register(origin, tools),
 			answerDialogsFor: (origin) => daemon.answerDialogsFor(origin),
 			rotationContextFor: (origin) => daemon.rotationContextFor(origin),
 			botRpcEnv: withHostMark(botRpcEnv, config.homeDir),
 			taskDriver: (origin, sessionDir, rpcEnv) => daemon.taskDriver(origin, sessionDir, rpcEnv),
-			remoteLaneTargetFor: makeRemoteLaneTargetFor(() => daemon.store, dispatchHosts),
 		}),
 	};
 	const daemon = new Daemon(daemonOptions);
@@ -266,7 +262,7 @@ export async function runDaemon(
 	testStartStall(env);
 	try {
 		await testStartDelayMs(env);
-		if (config.agent !== "agy") await assertOmpRunnable(config, ompVersion);
+		await agentRuntime.assertRunnable(config, ompVersion);
 		await daemon.start();
 	} catch (error) {
 		if (shutdown.stopping) log.info("daemon_start_interrupted", { ...errorFields(error) });
@@ -281,8 +277,7 @@ export async function runDaemon(
 		} else {
 			log.error("daemon_start_failed", { ...errorFields(error) });
 		}
-		// The cleanup stop is bounded like the signal path's: a hung stop must not wedge the process with the
-		// lock held. The watchdog stays alive until the stop settles, so a stuck main thread is still killed.
+		// Bounded like the signal path's stop: a hung stop must not wedge the process with the lock held; the watchdog stays alive until it settles.
 		await stopBounded(() => daemon.stop(), shutdownTimeoutMs(env, 60_000), log);
 		watchdog.stop();
 		log.stop();
@@ -290,6 +285,9 @@ export async function runDaemon(
 		return shutdown.stopping ? 0 : 1;
 	}
 	configWatch = startConfigWatch({ homeDir: config.homeDir, daemon, log });
+	// A change saved after `bootConfigText` was read but before the watcher started is past its fingerprint: apply it once (r58 F1).
+	if (bootConfigText !== undefined && readConfigText(config.homeDir) !== bootConfigText)
+		reloadGuarded(daemon, log, "watch");
 	const stopAlive = startServiceAlive({ log, clock, snapshot: () => daemon.aliveFields() });
 	testFatal(env);
 	const code = await exited.promise;

@@ -3,27 +3,20 @@
  * for the files the agent edits. Renderer and parser live together so the format has one definition.
  */
 import { cutCodePointSafe } from "../channel/text";
+import type { AcceptanceItem } from "../lane-meta-deps";
+import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
 import { LANE_MODEL_TIERS, type LaneModelTier } from "../model-tiers";
 import { redact } from "../redact";
+import { TASK_PATH_PATTERN } from "../ref-safety";
 import { localIso } from "../time";
 import { type BaseInfo, baseFrontmatter, baseLine, parseBranchBase } from "./base-ref";
 import { assertCheckPlacement, checkSignalsOf, parseChecks, type Signal, SignalSyntaxError } from "./signals";
 import { TaskSpecError } from "./spec-error";
 
-export const TASK_RISKS = ["L0", "L1", "L2", "L3", "L4"] as const;
-export type TaskRisk = (typeof TASK_RISKS)[number];
-
 export const TASK_ID_PATTERN = /^T-\d{8}-\d{2,}$/;
 const NEW_SPEC_KEY =
 	/^(title|risk|goal|scope|exclusions|acceptance|falsePasses|repo|background|assumptions|tier|tierReason|tierConfidence|branch|base)$/;
-/** Absolute, shell-inert path: it is interpolated into ssh command lines, so nothing else is accepted. */
-export const TASK_PATH_PATTERN = /^\/[A-Za-z0-9_./-]+$/;
 const MAX_ORIGINAL_CHARS = 8_000;
-
-export interface AcceptanceItem {
-	id: string;
-	text: string;
-}
 
 /** What the session hands to `jabbu_dispatch taskSpec` for a new task. */
 export interface NewTaskSpec {
@@ -275,9 +268,9 @@ export const stripAcPrefix = (text: string): string => text.replace(/^AC-\d+\s*[
 export const acceptanceItems = (texts: readonly string[]): AcceptanceItem[] =>
 	texts.map((text, index) => ({ id: `AC-${index + 1}`, text: stripAcPrefix(criterionLine(text)) }));
 
-export function renderContext(meta: TaskDocsMeta, spec: NewTaskSpec, original: string): string {
+export function renderContext(doc: TaskDocsMeta, spec: NewTaskSpec, original: string): string {
 	return [
-		`# ${meta.taskId} 컨텍스트`,
+		`# ${doc.taskId} 컨텍스트`,
 		"## 요청 원문",
 		cutCodePointSafe(original.trim(), MAX_ORIGINAL_CHARS),
 		"## 배경",
@@ -285,8 +278,8 @@ export function renderContext(meta: TaskDocsMeta, spec: NewTaskSpec, original: s
 		"## 가정",
 		spec.assumptions ?? "(없음)",
 		"## 메타",
-		`- 요청 위치: ${meta.threadLink} · 등록: ${localIso(meta.registeredAt, meta.timezone)} · 위험등급: ${spec.risk}`,
-		`- 레포: ${meta.hostLabel}:${meta.repo} · 워크트리: ${meta.worktree} (branch ${meta.branch}) · 에이전트: ${meta.agent}${meta.base === undefined ? "" : ` · ${baseLine(meta.base)}`}`,
+		`- 요청 위치: ${doc.threadLink} · 등록: ${localIso(doc.registeredAt, doc.timezone)} · 위험등급: ${spec.risk}`,
+		`- 레포: ${doc.hostLabel}:${doc.repo} · 워크트리: ${doc.worktree} (branch ${doc.branch}) · 에이전트: ${doc.agent}${doc.base === undefined ? "" : ` · ${baseLine(doc.base)}`}`,
 		"",
 	].join("\n");
 }
@@ -294,14 +287,14 @@ export function renderContext(meta: TaskDocsMeta, spec: NewTaskSpec, original: s
 const bullets = (items: readonly string[]): string[] =>
 	items.length === 0 ? ["- (없음)"] : items.map((item) => `- ${item}`);
 
-export function renderSpec(meta: TaskDocsMeta, spec: NewTaskSpec, acceptance: readonly AcceptanceItem[]): string {
+export function renderSpec(doc: TaskDocsMeta, spec: NewTaskSpec, acceptance: readonly AcceptanceItem[]): string {
 	return [
 		"---",
-		`task: ${meta.taskId}`,
+		`task: ${doc.taskId}`,
 		`title: ${spec.title}`,
 		`risk: ${spec.risk}`,
-		`repo: ${meta.hostLabel}:${meta.repo}`,
-		...baseFrontmatter(meta.base),
+		`repo: ${doc.hostLabel}:${doc.repo}`,
+		...baseFrontmatter(doc.base),
 		"---",
 		"# 목표",
 		spec.goal,

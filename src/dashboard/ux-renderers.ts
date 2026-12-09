@@ -1,10 +1,11 @@
 import type { DashboardSnapshot, FlowChainInfo } from "./snapshot";
-import { esc } from "./text";
+import { esc, TURN_STATE_LABELS } from "./text";
 import type { TraceSpan } from "./trace";
 
 /**
- * Self-contained UX helper renderers shipped into `SCRIPT` (`html.ts`) beside `renderDashboardMain`.
- * Keep every function free of module-level imports other than `esc` (already shipped in `SCRIPT`).
+ * Self-contained UX helper renderers shipped into `SCRIPT` (`html.ts`) beside `renderDashboardMain`. Keep every
+ * function shipped there free of module-level imports other than `esc` (already shipped in `SCRIPT`); `detailBarMeta`
+ * is the exception — it runs on the server only, so it may use `TURN_STATE_LABELS` too.
  */
 
 /** Resolves sticky detail-bar title and Discord link for SSR page rendering. */
@@ -15,16 +16,20 @@ export function detailBarMeta(
 	found: { install?: string; originKey: string; threadRef: string | null; latest: { state: string } } | undefined,
 	headHtml: string,
 	discordHrefOf: (guild: string | null | undefined, originKey: string, threadRef: string | null) => string,
+	/** A card open's flow Discord link (`html.ts` already resolved its chain); "" otherwise. */
+	chainDiscordHref = "",
 ): { barTitle: string; discordHref: string } {
 	const flowItem = open?.kind === "task" || (open?.kind === "item" && view === "flow");
 	const chain =
 		flowItem && s.flows?.ok ? s.flows.items.find((c) => c.tasks.some((step) => step.taskId === open.id)) : undefined;
 	const discordHref = found
 		? discordHrefOf(s.discordGuild, found.originKey, found.threadRef)
-		: (chain?.discordHref ?? "");
+		: (chain?.discordHref ?? chainDiscordHref);
 	const raw = /<h2 class="detail-title"[^>]*>([\s\S]*?)<\/h2>/.exec(headHtml)?.[1] ?? "";
 	const bot = found ? esc(found.install ?? s.botName ?? "") : "";
-	const barTitle = found ? `${bot ? `${bot} · ` : ""}${raw} · ${esc(found.latest.state)}` : raw;
+	const barTitle = found
+		? `${bot ? `${bot} · ` : ""}${raw} · ${esc(TURN_STATE_LABELS[found.latest.state] ?? found.latest.state)}`
+		: raw;
 	return { barTitle, discordHref };
 }
 

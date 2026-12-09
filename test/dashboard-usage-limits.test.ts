@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
+import { callDaemon } from "../src/daemon/ipc";
 import { SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { buildSnapshot, type DashboardConfig, type SnapshotDeps } from "../src/dashboard/snapshot";
@@ -18,7 +19,8 @@ import {
 	USAGE_LIMITS_TTL_MS,
 	type UsageLimitsConfig,
 } from "../src/dashboard/usage-limits";
-import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 /** 2026-11-16 12:00 KST. */
 const NOW = Date.parse("2026-11-16T03:00:00Z");
@@ -277,23 +279,14 @@ describe("AC-1: source isolation and the 15-minute cache", () => {
 	test("a snapshot without deps.usageLimits never runs a limit command", async () => {
 		const fake = fakeRun(healthy);
 		const config: DashboardConfig = { dashboard: { port: 7331, usageLimits: CONFIG } };
-		const base = (extra: Partial<SnapshotDeps>): SnapshotDeps => ({
-			homeDir: home,
-			repoDir: "/srv/jabbu",
-			timezone: "Asia/Seoul",
-			config,
-			now: () => NOW,
-			callDaemon: async () => {
-				throw new Error("no daemon");
-			},
-			run: fake.run,
-			ompVersion: async () => "omp-stub 0.0.0",
-			hostOps: () => {
-				throw new Error("no hosts");
-			},
-			collectGates: () => [],
-			...extra,
-		});
+		const base = (extra: Partial<SnapshotDeps>): SnapshotDeps =>
+			stubSnapshotDeps({
+				homeDir: home,
+				config,
+				now: () => NOW,
+				run: fake.run,
+				...extra,
+			});
 		const off = await buildSnapshot(base({}));
 		expect("usageLimits" in off).toBe(false);
 		expect(fake.calls).toHaveLength(0);
@@ -302,7 +295,12 @@ describe("AC-1: source isolation and the 15-minute cache", () => {
 		expect(fake.calls).toHaveLength(3);
 		// The daemon's assembly leaves it off; the dashboard CLI's turns it on.
 		const assembled = (usageLimits?: boolean) =>
-			assembleSnapshotDeps({ homeDir: home, config: undefined, ...(usageLimits === undefined ? {} : { usageLimits }) });
+			assembleSnapshotDeps({
+				homeDir: home,
+				config: undefined,
+				callDaemon,
+				...(usageLimits === undefined ? {} : { usageLimits }),
+			});
 		expect(assembled().usageLimits).toBeUndefined();
 		expect(assembled(true).usageLimits).toBe(true);
 	});
@@ -420,23 +418,15 @@ describe("AC-1: config validation", () => {
 
 	test("absent usageLimits: no section, no card", async () => {
 		const fake = fakeRun(healthy);
-		const snapshot = await buildSnapshot({
-			homeDir: home,
-			repoDir: "/srv/jabbu",
-			timezone: "Asia/Seoul",
-			config: { dashboard: { port: 7331 } },
-			now: () => NOW,
-			callDaemon: async () => {
-				throw new Error("no daemon");
-			},
-			run: fake.run,
-			ompVersion: async () => "omp-stub 0.0.0",
-			hostOps: () => {
-				throw new Error("no hosts");
-			},
-			collectGates: () => [],
-			usageLimits: true,
-		});
+		const snapshot = await buildSnapshot(
+			stubSnapshotDeps({
+				homeDir: home,
+				config: { dashboard: { port: 7331 } },
+				now: () => NOW,
+				run: fake.run,
+				usageLimits: true,
+			}),
+		);
 		expect(snapshot.usageLimits).toBeUndefined();
 		expect(renderDashboardMain(snapshot, undefined, NOW, { view: "system" })).not.toContain("limits-pop");
 		expect(fake.calls).toHaveLength(0);
@@ -446,23 +436,15 @@ describe("AC-1: config validation", () => {
 describe("AC-1: html strip", () => {
 	async function snapshotWith(answers: Record<string, Partial<RunProcessResult>>) {
 		const fake = fakeRun(answers);
-		return buildSnapshot({
-			homeDir: home,
-			repoDir: "/srv/jabbu",
-			timezone: "Asia/Seoul",
-			config: { dashboard: { port: 7331, usageLimits: CONFIG } },
-			now: () => NOW,
-			callDaemon: async () => {
-				throw new Error("no daemon");
-			},
-			run: fake.run,
-			ompVersion: async () => "omp-stub 0.0.0",
-			hostOps: () => {
-				throw new Error("no hosts");
-			},
-			collectGates: () => [],
-			usageLimits: true,
-		});
+		return buildSnapshot(
+			stubSnapshotDeps({
+				homeDir: home,
+				config: { dashboard: { port: 7331, usageLimits: CONFIG } },
+				now: () => NOW,
+				run: fake.run,
+				usageLimits: true,
+			}),
+		);
 	}
 	// The top bar's limit chips and their panel: everything from the pop to the header's end.
 	const strip = (html: string) => /<div class="limits-pop">[\s\S]*?(?=<div class="top-tools">)/.exec(html)?.[0] ?? "";

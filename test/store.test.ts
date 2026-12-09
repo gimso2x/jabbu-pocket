@@ -704,36 +704,6 @@ describe("latestInboundThread", () => {
 	});
 });
 
-describe("backfill thread targets", () => {
-	test("top-level posts (`<C>:-`: slash answers, log copies) are never thread targets", () => {
-		const store = openStore({
-			timezone: "Asia/Seoul",
-			path: dbPath,
-			clock,
-			redact: maskTest,
-			logChannel: { discord: "CLOG" },
-		});
-		opened.push(store);
-		const origin = "discord/ch/300000000000000001";
-		const channel = "300000000000000001";
-		store.ensureOrigin(origin, "/s/c1");
-		// A completion answer in a thread also writes its log-channel copy on `CLOG:-`.
-		store.recordAnswer({
-			originKey: origin,
-			opRef: "op1",
-			threadRef: `${channel}:700000000000000001`,
-			parts: ["✅ 완료 · done"],
-		});
-		store.recordAnswer({
-			originKey: origin,
-			opRef: `new:slash:${channel}:x`,
-			threadRef: `${channel}:-`,
-			parts: ["🆕"],
-		});
-		expect(store.listThreadTargets("discord", 0, 200)).toEqual([{ channel, rootTs: "700000000000000001" }]);
-	});
-});
-
 describe("reopen", () => {
 	test("inflight rows are re-queued with redelivered=1 when the DB file is reopened", () => {
 		const first = open();
@@ -935,6 +905,7 @@ describe("ledger query plans", () => {
 		);
 		expect(plan).toContain("inbound");
 		expect(plan).not.toContain("SCAN inbound");
+		expect(plan).not.toContain("deliveries_state_next");
 	});
 
 	test("interimBodies: the op prefix is an index range on op_ref, only that op's interims", () => {

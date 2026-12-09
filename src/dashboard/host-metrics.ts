@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { cpus, freemem, loadavg, totalmem } from "node:os";
-import type { ProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import {
 	type BrowserBreakdown,
 	cpuPctOf,

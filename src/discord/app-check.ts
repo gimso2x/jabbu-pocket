@@ -1,6 +1,7 @@
 // Preflight of the bot's application record before a gateway session starts: the intent flags decide whether
 // Discord accepts the connection at all, the interactions endpoint decides where button clicks would go.
 
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { DiscordGatewayFatalError, type DiscordHandlers } from "./transport";
 
 /** The application fields the preflight reads; both may be absent (a stub answer still counts as an answer). */
@@ -30,10 +31,13 @@ export function messageContentIntentError(flags: number | undefined): DiscordGat
 	return new DiscordGatewayFatalError(4014, INTENT_REASON);
 }
 
-/** A lifecycle warning for an app whose button clicks go to its own HTTP endpoint instead of the gateway. */
-export function interactionsEndpointWarning(url: string | undefined): string | undefined {
+/** A fatal start refusal when the app routes button clicks to its own HTTP endpoint instead of the gateway:
+ * every button would silently die, so the start fails like the 4014 intent refusal instead of warning into the log. */
+export function interactionsEndpointError(url: string | undefined): Error | undefined {
 	return url !== undefined && url !== ""
-		? "디스코드 앱에 Interactions Endpoint URL이 잡혀 있어 게이트웨이로 버튼 클릭이 오지 않습니다"
+		? new Error(
+				"디스코드 앱에 Interactions Endpoint URL이 잡혀 있어 게이트웨이로 버튼 클릭이 오지 않습니다. 개발자 포털에서 URL을 지워야 버튼이 동작합니다",
+			)
 		: undefined;
 }
 
@@ -51,24 +55,59 @@ interface PreflightRest {
 interface PreflightOptions {
 	onFatal?: (error: DiscordGatewayFatalError) => void;
 	onLifecycle?: (event: GatewayLifecycleEvent) => void;
+	/** Wait between preflight retries; tests inject an instant one, production waits on a real timer. */
+	sleepMs?: (ms: number) => Promise<void>;
 }
 
-/** Runs once before the first gateway connection: a blocked app fails the start, an endpoint URL only warns. */
+/** Preflight tries this many times before a transient failure fails the start. */
+const PREFLIGHT_ATTEMPTS = 3;
+/** Wait after an ambiguous (5xx/network) preflight failure, doubled on the second retry. */
+const PREFLIGHT_AMBIGUOUS_WAIT_MS = 1_000;
+/** A 429's retry_after is respected, but a parked bucket never stalls the boot longer than this in total: the cap
+ * is a cumulative budget, not a per-wait one — capping each wait instead burns all 3 attempts before a bucket with
+ * retry_after above ~20 s unparks (see #1427 review comment issuecomment-7504935971). */
+const PREFLIGHT_RATE_LIMIT_WAIT_BUDGET_MS = 60_000;
+
+/** The preflight read, retried while the failure is transient: a 429 waits out `retry_after` within the cumulative
+ * 60 s budget, a 5xx/network failure waits 1 s, then 2 s. A definitive refusal (4xx: bad token, no access) fails at
+ * once — retrying cannot help. */
+async function getApplicationWithRetry(rest: PreflightRest, options: PreflightOptions): Promise<ApplicationInfo> {
+	const sleep = options.sleepMs ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+	let attempt = 0;
+	let rateLimitWaitedMs = 0;
+	for (;;) {
+		try {
+			return await rest.getCurrentApplication();
+		} catch (err) {
+			attempt += 1;
+			let wait: number | undefined;
+			if (err instanceof DiscordRateLimitedError) {
+				const remaining = PREFLIGHT_RATE_LIMIT_WAIT_BUDGET_MS - rateLimitWaitedMs;
+				if (remaining <= 0) throw err;
+				wait = Math.min(err.retryAfterMs, remaining);
+				rateLimitWaitedMs += wait;
+			} else if (err instanceof DiscordCallError && err.kind === "ambiguous") {
+				wait = PREFLIGHT_AMBIGUOUS_WAIT_MS * attempt;
+			}
+			if (wait === undefined || attempt >= PREFLIGHT_ATTEMPTS) throw err;
+			await sleep(wait);
+		}
+	}
+}
+
+/** Runs before the first gateway connection: a blocked app fails the start, and so does an endpoint URL. */
 export async function preflightApplication(
 	rest: PreflightRest,
 	options: PreflightOptions,
 	handlers: Pick<DiscordHandlers, "fatal">,
 ): Promise<void> {
-	const app = await rest.getCurrentApplication();
+	const app = await getApplicationWithRetry(rest, options);
 	const fatal = messageContentIntentError(app.flags);
 	if (fatal !== undefined) {
 		options.onFatal?.(fatal);
 		handlers.fatal?.(fatal);
 		throw fatal;
 	}
-	const warning = interactionsEndpointWarning(app.interactionsEndpointUrl);
-	if (warning !== undefined) {
-		const onLifecycle = options.onLifecycle ?? (() => {});
-		onLifecycle({ type: "error", detail: warning });
-	}
+	const endpoint = interactionsEndpointError(app.interactionsEndpointUrl);
+	if (endpoint !== undefined) throw endpoint;
 }

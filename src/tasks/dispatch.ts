@@ -3,20 +3,21 @@ import type { ChannelRegistry } from "../channel/registry";
 import type { DispatchHostConfig } from "../config";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import type { BoardLinkResolver } from "../dispatch/board";
-import type { ProcessRunner } from "../dispatch/omp";
 import { checkRemoteStart } from "../dispatch/remote-preflight";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import type { HostHealthCache } from "../ops/host-health";
 import type { QuotaRefusalCheck } from "../ops/quota-gate";
+import type { PromptLanguage } from "../prompt-language";
 import { redact } from "../redact";
 import type { PersonaFiles } from "../safety/prompt-files";
-import type { PromptLanguage } from "../safety/prompt-language";
 import type { HerdrPromptInput } from "../store/db-rows";
 import { type DiskView, diskHeadroom, type HostLoadReader } from "../turn/host-resources";
 import type { SessionCeilingGate } from "../turn/host-sessions";
 import { startCapacity } from "../turn/start-capacity";
+import { agyOccupant, startAgyChecked } from "./agy-start";
 import { type BaseInfo, resolveTaskBase } from "./base-ref";
 import { summarizeJudgement } from "./checker";
-import { herdrOptionsFor, startHerdrAgent } from "./dispatch-herdr";
+import { cardLink, herdrOptionsFor, herdrPromptTooLong, startHerdrAgent } from "./dispatch-herdr";
 import {
 	acceptanceItems,
 	docsDirOf,
@@ -34,7 +35,7 @@ import type { TaskLedger, TaskRow } from "./ledger";
 import { buildAcceptedCard, postToThread, setStatusReaction, type TaskChatLog } from "./notify";
 import { buildTaskPrompt, resumeCheckLines } from "./prompt";
 import { promptClockOf } from "./prompt-clock";
-import { notePrompt, taskSoulOf } from "./prompt-notes";
+import { noteInstruction, resumeNoteText, taskSoulOf } from "./prompt-notes";
 import { readResumeCheck, recordsRootFor, rollbackRecords, settled } from "./records";
 import { promptDocsOf, writeTaskDocs } from "./records-docs";
 import { restatedHash } from "./resume-check";
@@ -133,17 +134,18 @@ function runtimeOf(deps: TaskDispatchDeps, row: TaskRow): TaskRuntime {
 	});
 }
 
-/** Starts the task's worker in its worktree with `prompt` (a herdr start keeps its prompt itself; a headless one here). */
+/** Starts the task's worker in its worktree with `prompt`; records the dashboard prompt from `noteText` (the session's instruction itself). */
 async function startAgent(
 	deps: TaskDispatchDeps,
 	row: TaskRow,
 	prompt: string,
+	noteText?: string,
 	closeOnPromptFailure = false,
 ): Promise<TaskStartResult> {
-	// An ssh-omp [TASK] start gets the same preflight a free-form remote start gets: a deleted worktree or a
-	// missing omp/profile refuses here instead of failing deep inside the start script. The row's worktree is
-	// already absolute, so only the refusal matters — the resolved path is not substituted in.
-	if (row.runtime === "ssh-omp" && row.host !== null) {
+	// A hosted [TASK] start gets the same preflight as a free-form remote start: a deleted worktree or a missing
+	// omp/profile refuses here instead of failing deep inside the start script. A herdr row only refuses on the
+	// herdr problems (never omp/profile); the worktree is already absolute, so only the refusal matters.
+	if (row.host !== null) {
 		const entry = hostEntryOf(deps, row.host);
 		if (entry === undefined) return { ok: false, error: `알 수 없는 호스트: ${row.host}` };
 		const checked = await checkRemoteStart({
@@ -159,20 +161,13 @@ async function startAgent(
 		if (!checked.ok) return { ok: false, error: checked.error };
 	}
 	const started = await runtimeOf(deps, row).start(row, prompt, closeOnPromptFailure);
-	if (started.ok && row.runtime !== "herdr")
-		notePrompt(deps, { host: row.host, agent: row.agent, kind: "start", text: prompt, originKey: deps.originKey });
+	if (started.ok) noteInstruction(deps, row, "start", noteText, prompt);
 	return started;
 }
 
-/** The agy worker trial runs one task at a time: the agy task (other than `except`) still working or blocked, if any. */
-export function agyOccupant(ledger: TaskLedger, except?: string): string | undefined {
-	return ledger.listActive().find((row) => row.taskId !== except && agyModelOf(row.workerModel) !== undefined)?.taskId;
-}
-
-/** The board card of a just-started agent; `undefined` when no board is configured. */
-async function cardLink(deps: TaskDispatchDeps, row: TaskRow, paneId: string): Promise<string | undefined> {
-	return deps.boardLink === undefined || row.runtime !== "herdr" ? undefined : deps.boardLink(row.host, paneId);
-}
+/** Re-exported for the dispatch callers (`tool.ts`, `remote-dispatch.ts`): the lookup lives in `./agy-start` now,
+ * next to the start guard, so this file does not import a cycle back from it. */
+export { agyOccupant };
 
 interface TaskStartInput {
 	spec: NewTaskSpec;
@@ -293,7 +288,7 @@ export async function startTask(deps: TaskDispatchDeps, input: TaskStartInput): 
 			roleSoul: taskSoulOf(deps),
 			...promptClockOf(deps),
 		});
-		started = await startAgent(deps, row, prompt, true);
+		started = await startAgyChecked(deps.ledger, row, () => startAgent(deps, row, prompt, input.task, true), true);
 		if (!started.ok && started.unconfirmed !== true) return await fail(started.error);
 	} catch (error) {
 		return await fail(error instanceof Error ? error.message : String(error));
@@ -354,6 +349,7 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 	const alive = await runtime.exists(row);
 	if (!alive.ok) return `재개 실패: ${alive.error}`;
 	const switchTo = input.switchTo;
+	const resumeNote = resumeNoteText(input.task, restated);
 	const promptFor = (handoff?: string): string =>
 		buildTaskPrompt({
 			mode: "resume",
@@ -373,15 +369,20 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 	let suffix = "";
 	try {
 		if (switchTo !== undefined && (switchTo.model !== row.workerModel || switchTo.tier !== row.tier)) {
-			const outcome = await resumeOnOtherWorker(deps, { row, ops, runtime, alive: alive.exists, switchTo, promptFor });
+			const outcome = await resumeOnOtherWorker(deps, { row, ops, runtime, alive, switchTo, promptFor }, resumeNote);
 			if (typeof outcome === "string") return fail(outcome);
 			({ how, link, switched, suffix } = outcome);
 		} else if (alive.exists) {
 			const prompt = promptFor();
+			// A live agent's resume prompt has no cap and bypasses `taskTextProblem`; it rides as one argv
+			// element — quoted over ssh (the ssh budget), raw locally (the kernel's 128 KiB single-arg cap) —
+			// so refuse before sending. An ssh-omp prompt rides stdin, so only herdr rows are refused here.
+			const tooLong = row.runtime === "herdr" ? herdrPromptTooLong(prompt, row.host) : undefined;
+			if (tooLong !== undefined) return fail(`재개 실패: ${tooLong}`);
 			const sent = await runtime.prompt(row, prompt);
 			// Unconfirmed: herdr took the text but saw no start; the resume goes on (the sweep watches what follows).
 			if (!sent.ok && sent.unconfirmed !== true) return fail(`재개 실패: ${sent.error ?? "unknown"}`);
-			notePrompt(deps, { host: row.host, agent: row.agent, kind: "followup", text: prompt, originKey: deps.originKey });
+			noteInstruction(deps, row, "followup", resumeNote, prompt);
 			how = `살아 있는 에이전트에 재개 프롬프트를 보냈습니다${sent.ok ? "" : "(시작 확인 안 됨)"}`;
 		} else {
 			// A dead agy worker comes back as agy or not at all: one task never mixes worker kinds.
@@ -393,7 +394,7 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 			const present = await ops.pathExists(row.worktree);
 			if (!present.ok) return fail(`재개 실패: ${present.error}`);
 			if (!present.value) return fail(`재개 실패: 워크트리가 없습니다: ${row.worktree}`);
-			const started = await startAgent(deps, row, promptFor());
+			const started = await startAgyChecked(deps.ledger, row, () => startAgent(deps, row, promptFor(), resumeNote));
 			if (!started.ok && started.unconfirmed !== true) return fail(`재개 실패: ${started.error}`);
 			how = `같은 워크트리에서 새 에이전트를 시작했습니다${!started.ok ? "(시작 확인 안 됨)" : ""}`;
 			link = await cardLink(deps, row, started.ok ? started.paneId : "");
@@ -435,12 +436,13 @@ async function resumeOnOtherWorker(
 		row: TaskRow;
 		ops: TaskHostOps & TaskResumeOps;
 		runtime: TaskRuntime;
-		alive: boolean;
+		alive: { ok: true; exists: boolean };
 		switchTo: WorkerTier;
 		promptFor(handoff: string): string;
 	},
+	note: string | undefined,
 ): Promise<string | { how: string; link: string | undefined; switched: string; suffix: string }> {
-	const { row, ops, runtime, switchTo } = input;
+	const { row, ops, runtime, switchTo, alive } = input;
 	const busy = agyModelOf(switchTo.model) === undefined ? undefined : agyOccupant(deps.ledger, row.taskId);
 	if (busy !== undefined) return `재개 안 함: agy 워커는 동시 1개만 — ${busy}가 점유 중입니다(working·blocked).`;
 	const present = await ops.pathExists(row.worktree);
@@ -448,7 +450,7 @@ async function resumeOnOtherWorker(
 	if (!present.value) return `재개 실패: 워크트리가 없습니다: ${row.worktree}`;
 	const docsDir = docsDirOf(row);
 	const progress = await settled(() => ops.readFile(`${docsDir}/PROGRESS.md`));
-	const screen = input.alive ? await runtime.read(row) : undefined;
+	const screen = alive.exists ? await runtime.read(row) : undefined;
 	const from = `${row.tier ?? "?"}(${row.workerModel ?? "기본 모델"})`;
 	const to = `${switchTo.tier}(${switchTo.model ?? "기본 모델"})`;
 	const brief = buildHandoffBrief({
@@ -459,7 +461,7 @@ async function resumeOnOtherWorker(
 		screen: screen?.ok === true ? screen.output : undefined,
 	});
 	const gate = deps.gateBrief === undefined ? undefined : await deps.gateBrief(brief);
-	if (input.alive) {
+	if (alive.exists) {
 		const closed = await runtime.close(row);
 		if (!closed.ok) return `재개 실패: 이전 워커를 닫지 못했습니다: ${closed.error}`;
 	}
@@ -467,7 +469,7 @@ async function resumeOnOtherWorker(
 	const worker = { tier: switchTo.tier, tierReason: switchTo.tierReason, tierConfidence: null };
 	deps.ledger.setWorker(row.taskId, { ...worker, model: switchTo.model });
 	const next: TaskRow = { ...row, ...worker, workerModel: switchTo.model };
-	const started = await startAgent(deps, next, input.promptFor(brief));
+	const started = await startAgyChecked(deps.ledger, next, () => startAgent(deps, next, input.promptFor(brief), note));
 	if (!started.ok && started.unconfirmed !== true) {
 		deps.ledger.setWorker(row.taskId, { tier, tierReason, model, tierConfidence });
 		deps.log.warn("task_resume_model_switch_failed", { task: row.taskId, from, to, error: started.error });

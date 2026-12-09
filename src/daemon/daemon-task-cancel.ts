@@ -1,3 +1,4 @@
+import { cutCodePointSafe } from "../channel/text";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import {
 	buildCancelConfirmCard,
@@ -70,7 +71,7 @@ async function handleTaskFixAction(
 	messageTs: string | undefined,
 ): Promise<void> {
 	const { ctx } = host;
-	const reason = (value ?? "").replace(/\s+/g, " ").trim().slice(0, RECOMMEND_VALUE_MAX);
+	const reason = cutCodePointSafe((value ?? "").replace(/\s+/g, " ").trim(), RECOMMEND_VALUE_MAX);
 	const key = cardKey(taskId, channel, messageTs);
 	if (host.settledCards.has(key) || host.pendingCards.has(key)) {
 		ctx.log.info("task_fix_ignored", { task: taskId, reason: "duplicate" });
@@ -119,8 +120,9 @@ async function handleTaskRecommendAction(
 ): Promise<void> {
 	const { ctx } = host;
 	const log = ctx.log;
-	const recommend = (value ?? "").replace(/\s+/g, " ").trim().slice(0, RECOMMEND_VALUE_MAX);
-	const short = recommend.length > 120 ? `${recommend.slice(0, 119)}…` : recommend;
+	const flat = (value ?? "").replace(/\s+/g, " ").trim();
+	const recommend = cutCodePointSafe(flat, RECOMMEND_VALUE_MAX);
+	const short = recommend.length > 120 ? `${cutCodePointSafe(recommend, 119)}…` : recommend;
 	const key = cardKey(taskId, channel, messageTs);
 	if (host.settledCards.has(key) || host.pendingCards.has(key)) {
 		log.info("task_recommend_ignored", { task: taskId, reason: "duplicate" });

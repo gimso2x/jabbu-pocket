@@ -3,7 +3,6 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { oneLine } from "../channel/text";
 import { type JabbuConfig, loadConfig } from "../config";
-import { watchGuardOf } from "../monitors/fs-watch-spec";
 import {
 	describeMonitorTrigger,
 	type MonitorLedger,
@@ -11,6 +10,7 @@ import {
 	monitorOptionSuffixes,
 	nextFireOf,
 } from "../monitors/ledger";
+import { maskCheckErrorMessage } from "../monitors/monitor-text";
 import { PortableApplyError, type PortableContext, specBaseOfRow, specOfRow } from "../monitors/portable";
 import { PortableUsageError } from "../monitors/portable-files";
 import { runScript } from "../monitors/script";
@@ -49,7 +49,7 @@ function describe(row: MonitorRow, schedule: Schedule): string {
 	const checkError =
 		row.lastCheckError === null || row.lastCheckErrorAt === null
 			? ""
-			: `  checkError(x${row.checkErrorStreak})=${oneLine(row.lastCheckError, 120)} @ ${formatLocal(row.lastCheckErrorAt, schedule.effectiveTimezone)} ${schedule.effectiveTimezone}`;
+			: `  checkError(x${row.checkErrorStreak})=${oneLine(maskCheckErrorMessage(row.lastCheckError), 120)} @ ${formatLocal(row.lastCheckErrorAt, schedule.effectiveTimezone)} ${schedule.effectiveTimezone}`;
 	// The CLI keeps an `at` trigger's stored ISO string raw and separates fields with two spaces; the trigger text and
 	// option suffixes come from the shared ledger helpers (the host tool uses the same rules with its own parameters).
 	return `${row.id}  ${row.enabled ? "on " : "off"}  ${row.name}  [${describeMonitorTrigger(row, (at) => at)}]  overlap=${row.overlap}${monitorOptionSuffixes(row, "  ")}${row.deliver === "verbatim" ? "  deliver=verbatim" : ""}  next=${next}${checkError}`;
@@ -132,13 +132,11 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 	const config = configOf(homeDir);
 	// `test` runs checks where the sweep does (cwd = config.workspaceDir); a home without a usable config uses the home.
 	const workspaceDir = config?.workspaceDir ?? homeDir;
-	const extraForbiddenPaths = () => config?.hostTools?.extraForbiddenPaths ?? [];
 	const ctx = {
 		scriptsRoot,
 		workspaceDir,
-		// A home without a usable config takes the zone a config without `timezone` gets and no watch guard: with the home as the workspace the bot-home rule would admit `sessions/`.
+		// A home without a usable config takes the zone a config without `timezone` gets.
 		defaultTimezone: config?.timezone ?? hostTimezone(),
-		watch: config === undefined ? undefined : watchGuardOf({ homeDir, workspaceDir, extraForbiddenPaths }),
 	};
 	if (!["export", "apply", "add", "list", "show", "update", "remove", "test"].includes(sub ?? "")) {
 		// No subcommand is a usage error; an unknown one is a one-line usage error like every other command.

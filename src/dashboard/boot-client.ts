@@ -227,24 +227,17 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${APPROVAL
 	const threadSign = (thread) => (thread ? thread.updatedAt + "|" + thread.latest.inboundId + "|" + thread.latest.state : "");
 	const taskById = (id) =>
 		snapshot && snapshot.tasks.ok ? snapshot.tasks.items.find((task) => task.taskId === id) : undefined;
+	const rowLink = (element) =>
+		element.matches("a") ? element : element.querySelector("a[data-row-link]") || element.querySelector("a");
 	const rowOf = (id) => {
-		for (const element of main.querySelectorAll("[data-row]")) {
-			if (element.getAttribute("data-row") === id) {
-				return element.matches("a") ? element : element.querySelector("a[data-row-link]") || element.querySelector("a");
-			}
-		}
-		return null;
+		const element = [...main.querySelectorAll("[data-row]")].find((row) => row.getAttribute("data-row") === id);
+		return element ? rowLink(element) : null;
 	};
-	const visibleRows = () => {
-		const out = [];
-		for (const element of main.querySelectorAll("[data-row]")) {
-			const closedDetails = element.closest("details:not([open])");
-			if (closedDetails) continue;
-			const link = element.matches("a") ? element : element.querySelector("a[data-row-link]") || element.querySelector("a");
-			if (link) out.push({ id: element.getAttribute("data-row"), link });
-		}
-		return out;
-	};
+	const visibleRows = () =>
+		[...main.querySelectorAll("[data-row]")]
+			.filter((element) => !element.closest("details:not([open])"))
+			.map((element) => ({ id: element.getAttribute("data-row"), link: rowLink(element) }))
+			.filter((row) => row.link);
 	const note = (target, text) => {
 		const line = document.createElement("p");
 		line.className = "note";
@@ -505,10 +498,11 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${APPROVAL
 		if (!snapshot || !snapshot.flows || !snapshot.flows.ok) return undefined;
 		return snapshot.flows.items.find((chain) => chain.tasks.some((step) => step.taskId === id));
 	}
-	/** The bar's Discord link follows the open conversation, flow step, or TASK, on every tab. */
+	/** The bar's Discord link follows the open conversation, flow step, TASK, or card's TASK, on every tab. */
 	function syncReplyLink() {
 		const thread = threadOpen() ? threadOf(open.id) : undefined;
-		const chain = !thread && open && (open.kind === "task" || (open.kind === "item" && ui.view === "flow")) ? chainOf(open.id) : undefined;
+		const flowOpen = open && (open.kind === "task" || open.kind === "card" || (open.kind === "item" && ui.view === "flow"));
+		const chain = !thread && flowOpen ? chainOf(open.kind === "card" ? cardOf(open.id)?.taskId : open.id) : undefined;
 		const link = document.getElementById("detail-discord");
 		if (!link) return;
 		const href = thread && snapshot ? discordThreadHref(snapshot.discordGuild, thread.originKey, thread.threadRef) : chain ? chain.discordHref : "";
@@ -527,7 +521,8 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${APPROVAL
 		const raw = open && titleEl ? (titleEl.textContent || "").trim() : "";
 		const thread = threadOpen() ? threadOf(open.id) : undefined;
 		const bot = thread ? thread.install || (snapshot && snapshot.botName) || "" : "";
-		const text = thread && raw ? (bot ? bot + " · " : "") + raw + " · " + thread.latest.state : raw;
+		const stateWord = thread ? (TURN_STATE_LABELS[thread.latest.state] ?? thread.latest.state) : "";
+		const text = thread && raw ? (bot ? bot + " · " : "") + raw + " · " + stateWord : raw;
 		const tabbed = !!open && (open.kind === "card" || threadOpen() || jobOpen());
 		barTitle.textContent = text;
 		barTitle.hidden = !tabbed || tab === "head" || text === "";
@@ -593,7 +588,8 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${APPROVAL
 		if (before) query.set("before", before);
 		const path = thread ? "api/thread/conversation" : "api/pane/" + kind;
 		const response = await fetchTimeout(path + "?" + query.toString(), { cache: "no-store" }, 8000);
-		if (!response.ok) throw new Error("HTTP " + response.status);
+		if (!response.ok)
+			throw new Error("HTTP " + response.status, { cause: (await response.json().catch(() => null))?.error });
 		return response.json();
 	}
 	/** A failed read shows one fixed Korean line; the raw failure goes to the console, never the screen. */
@@ -632,8 +628,13 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${APPROVAL
 		} catch (error) {
 			if (mine !== generation) return;
 			const failed = failedLine(error, "대화를 읽지 못했어요. 다시 시도해 주세요");
-			if (mode !== "refresh") note(conv, failed);
-			else if (liveKept) {
+			if (mode === "first") note(conv, failed);
+			else if (mode === "older") {
+				// The read turns stay: only the button is re-enabled for a retry, and the failure is a toast.
+				const more = conv.querySelector("[data-before]");
+				if (more) more.disabled = false;
+				showToast(failed);
+			} else if (liveKept) {
 				liveFail = failed;
 				drawLive();
 			}
@@ -1096,7 +1097,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${APPROVAL
 		if (!target.closest("#event-stack")) stackEl.classList.remove("is-open");
 		if (!target.closest(".limits-pop")) closeLimits();
 		const runToastAct = () => { const fn = toastUndo; toastUndo = null; if (toastTimer) clearTimeout(toastTimer); toast.hidden = true; if (fn) fn(); };
-		if (uxHandleClick(target, event, document, { copyText, showToast, runToastAct, setBot: (v) => { ui.bot = v; drawMain(false); } })) return;
+		if (uxHandleClick(target, event, document, { copyText, showToast, runToastAct, setBot: (v) => { ui.bot = v; syncUrl(); drawMain(false); } })) return;
 		if (handleLimitsClick(target, event, document)) return;
 		if (target.closest("[data-es-close]")) {
 			event.preventDefault();

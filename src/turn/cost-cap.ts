@@ -20,6 +20,10 @@ export interface WindowCost {
 	lastEntryId?: string;
 	/** The same totals split by ledger day (`timezone`), earliest first — empty when the window spent nothing. */
 	byDay: Array<{ day: string; cost: number; calls: number }>;
+	/** Set when `chargeTrailing` settled usage past the last id-bearing record: how many parsed records sit
+	 * after that record's line, so the caller can move the charged cursor to the file end (`lastEntryId` plus
+	 * this offset) and the settled usage is never charged twice. */
+	endOffset?: number;
 }
 
 /** `sessionWindowCost` could not find `afterEntryId` inside an existing session file. */
@@ -45,19 +49,32 @@ export function ledgerDay(ms: number, timezone: string): string {
 }
 
 /** One day's share of a window's cost, keyed by ledger day; `bucketFor` returns a day's bucket, creating it when first seen. */
-type DayShare = { cost: number; calls: number };
-const bucketFor = (map: Record<string, DayShare>, day: string): DayShare => {
+export type DayShare = { cost: number; calls: number };
+export const bucketFor = (map: Record<string, DayShare>, day: string): DayShare => {
 	const bucket = map[day] ?? { cost: 0, calls: 0 };
 	map[day] = bucket;
 	return bucket;
 };
 
+/** Totals from per-day buckets, earliest first. */
+export function daySplitTotals(byDay: Record<string, DayShare>): Omit<WindowCost, "lastEntryId"> {
+	const totals: Omit<WindowCost, "lastEntryId"> = { cost: 0, calls: 0, byDay: [] };
+	for (const [day, sub] of Object.entries(byDay).sort(([a], [b]) => (a < b ? -1 : 1))) {
+		totals.cost += sub.cost;
+		totals.calls += sub.calls;
+		totals.byDay.push({ day, cost: sub.cost, calls: sub.calls });
+	}
+	return totals;
+}
+
 /**
  * The cost of one turn, from the session files it wrote (`src/turn/usage.ts` rules: assistant `message.usage` plus
  * `model_usage` records). The turn's own session counts the entries after `afterEntryId` (the leaf read right before
  * the prompt), so an earlier turn's spend never repeats; sub-agent transcripts (`<stem>/<name>.jsonl`, the files omp
- * writes beside a session) count the records whose `timestamp` falls inside the turn window. Without a cursor (an
- * empty session) the turn's own records are windowed by `timestamp` too.
+ * writes beside a session) count the records after the cursor entry's own `timestamp` — the cursor predates the
+ * turn, so a retry re-reading from the kept cursor with the retrying turn's `from` still recovers the failed
+ * window's sub-agent spend instead of dropping it (r72 F1). Without a cursor (an empty session) the turn's own
+ * records are windowed by `timestamp` too, and so are the sub-agent transcripts, from `from`.
  *
  * `byDay` splits the same totals by ledger day (`timezone`): each record lands on the day of its own `timestamp`,
  * so a turn straddling midnight charges each day its own spend instead of all of it to the new day.
@@ -67,14 +84,30 @@ const bucketFor = (map: Record<string, DayShare>, day: string): DayShare => {
  *
  * `cache` is the turn's `SubAgentCostCache`: a transcript whose `(size, mtimeMs)` did not change is not parsed
  * again (the live total already read it through `subAgentWindowCost`); without one every transcript is read again.
+ * A transcript that cannot be read is reported to `onReadError` and counts 0 — the caller logs it, so a failed
+ * final-charge read leaves a trace instead of silently under-charging the day.
+ *
+ * `chargeTrailing` settles usage past the last id-bearing record instead of holding it for a later id that may
+ * never come (r71 F7); `endOffset` then reports how many parsed records sit after that record, so the caller can
+ * move the charged cursor to the file end. `afterEntryOffset` skips that many already-settled records after the
+ * cursor line on the next read. Without a cursor the trailing settle is skipped: the timestamp window bounds the
+ * re-read there instead.
  */
 export async function sessionWindowCost(input: {
 	sessionFile: string;
 	afterEntryId: string | null;
+	/** Parsed records after `afterEntryId`'s line already settled by a trailing charge (`lastEntryId` plus this
+	 * many): skipped on the next read, so settled usage is never charged twice. The file is append-only, so the
+	 * prefix parses identically on every read. */
+	afterEntryOffset?: number;
 	from: number;
 	to: number;
 	timezone: string;
 	cache?: SubAgentCostCache;
+	onReadError?: (file: string, error: unknown) => void;
+	/** Settle usage past the last id-bearing record instead of holding it (r71 F7): without a later id the hold
+	 * would drop it for good, so the charge that sees the file end takes it and reports `endOffset`. */
+	chargeTrailing?: boolean;
 }): Promise<WindowCost> {
 	// 커서가 있으면 꼬리부터 읽는다: 커서 줄부터 끝까지만 파싱한다(보통 마지막 64 KiB 안). 커서가 없으면
 	// 전체를 읽어야 한다(타임스탬프 창은 파일 어디에나 있을 수 있다). 꼬리 레코드는 커서 줄이 0번이라
@@ -86,25 +119,24 @@ export async function sessionWindowCost(input: {
 		if (!tail.found) throw new EntryNotFoundError(input.afterEntryId, input.sessionFile);
 		records = [...jsonlRecords(tail.lines.join("\n"))];
 		start = 1;
+		// A trailing charge already settled the records after the cursor line up to `afterEntryOffset`:
+		// drop them (cursor line included) so the next charge starts at the first unsettled record.
+		if (input.afterEntryOffset !== undefined && input.afterEntryOffset > 0) {
+			records = records.slice(input.afterEntryOffset + 1);
+			start = 0;
+		}
 	} else {
 		records = [...jsonlRecords(await readFile(input.sessionFile, "utf8"))];
 	}
 	const inWindow = (record: unknown): boolean => {
-		if (typeof record !== "object" || record === null || !("timestamp" in record)) return false;
-		const at: unknown = record.timestamp;
-		if (typeof at !== "string") return false;
-		const ms = Date.parse(at);
-		return Number.isFinite(ms) && ms >= input.from && ms <= input.to;
+		const at = timestampOf(record);
+		return at !== undefined && at >= input.from && at <= input.to;
 	};
 	// The ledger day of one record's own timestamp; a record without a parseable timestamp lands on the charge
 	// day (`to`), as a single-day charge does today.
-	const dayOf = (record: unknown): string => {
-		const raw = typeof record === "object" && record !== null && "timestamp" in record ? record.timestamp : undefined;
-		const at = typeof raw === "string" ? Date.parse(raw) : Number.NaN;
-		return ledgerDay(Number.isFinite(at) ? at : input.to, input.timezone);
-	};
-	const totals: WindowCost = { cost: 0, calls: 0, byDay: [] };
+	const dayOf = (record: unknown): string => ledgerDay(timestampOf(record) ?? input.to, input.timezone);
 	let lastEntryId: string | undefined;
+	let lastEntryIndex = -1;
 	// Usage past the last id-bearing record in range is not covered by the cursor the charge advances to, so it
 	// would be charged again on the next turn: hold it until an id-bearing record covers it (its own id covers
 	// its own usage), and let the next charge pick up what is still held then. Held usage keeps its own day, so
@@ -122,6 +154,7 @@ export async function sessionWindowCost(input: {
 		const id = entryIdOf(record);
 		if (id !== undefined && (input.afterEntryId !== null ? index >= start - 1 : inWindow(record))) {
 			lastEntryId = id;
+			lastEntryIndex = index;
 			for (const [day, sub] of Object.entries(pendingDays)) {
 				const bucket = bucketFor(byDay, day);
 				bucket.cost += sub.cost;
@@ -130,52 +163,70 @@ export async function sessionWindowCost(input: {
 			pendingDays = {};
 		}
 	}
-	if (lastEntryId !== undefined) totals.lastEntryId = lastEntryId;
-
-	const stem = input.sessionFile.replace(/\.jsonl$/, "");
-	if (stem !== input.sessionFile && existsSync(stem)) {
-		for (const sub of subAgentFiles(stem, 0)) {
-			for (const call of (await cachedSubAgentCalls(sub, input.cache, undefined)) ?? []) {
-				if (!inWindowAt(call.at, input.from, input.to)) continue;
-				const bucket = bucketFor(byDay, ledgerDay(call.at, input.timezone));
-				bucket.cost += call.cost;
-				bucket.calls += 1;
+	let endOffset: number | undefined;
+	if (input.chargeTrailing === true && input.afterEntryId !== null && lastEntryId !== undefined) {
+		const held = Object.entries(pendingDays);
+		if (held.length > 0) {
+			for (const [day, sub] of held) {
+				const bucket = bucketFor(byDay, day);
+				bucket.cost += sub.cost;
+				bucket.calls += sub.calls;
 			}
+			pendingDays = {};
+			endOffset = records.length - 1 - lastEntryIndex;
 		}
 	}
-	for (const [day, sub] of Object.entries(byDay).sort(([a], [b]) => (a < b ? -1 : 1))) {
-		totals.cost += sub.cost;
-		totals.calls += sub.calls;
-		totals.byDay.push({ day, cost: sub.cost, calls: sub.calls });
+	const cursorAt = input.afterEntryId === null ? undefined : timestampOf(records[start - 1]);
+	const sub = await subAgentWindowCost({
+		sessionFile: input.sessionFile,
+		from: cursorAt ?? input.from,
+		to: input.to,
+		timezone: input.timezone,
+		cache: input.cache,
+		onReadError: input.onReadError,
+	});
+	for (const day of sub.byDay) {
+		const bucket = bucketFor(byDay, day.day);
+		bucket.cost += day.cost;
+		bucket.calls += day.calls;
 	}
+	const totals: WindowCost = {
+		...daySplitTotals(byDay),
+		...(lastEntryId === undefined ? {} : { lastEntryId }),
+		...(endOffset === undefined ? {} : { endOffset }),
+	};
 	return totals;
 }
 
 /**
  * The live half of a turn's total: the priced calls of its sub-agent transcripts (`<stem>/<name>.jsonl`, down to
- * `SUB_AGENT_DEPTH`) whose `timestamp` falls inside `[from, to]`. A missing sub-agent directory is a turn without
- * sub-agents (cost 0, no error). `cache` keeps each transcript's `(size, mtimeMs)` and its calls, so a file that did
- * not change is not parsed again; a transcript that cannot be read is reported to `onReadError` and counts 0.
+ * `SUB_AGENT_DEPTH`) whose `timestamp` falls inside `[from, to]`, split by ledger day in `byDay` like
+ * `sessionWindowCost`. A missing sub-agent directory is a turn without sub-agents (cost 0, no error), also when
+ * omp has not written the session file yet.
+ * `cache` keeps each transcript's `(size, mtimeMs)` and its calls, so a file that did not change is not parsed
+ * again; a transcript that cannot be read is reported to `onReadError` and counts 0.
  */
 export async function subAgentWindowCost(input: {
 	sessionFile: string;
 	from: number;
 	to: number;
+	timezone: string;
 	cache?: SubAgentCostCache;
 	onReadError?: (file: string, error: unknown) => void;
-}): Promise<{ cost: number; calls: number }> {
-	const totals = { cost: 0, calls: 0 };
+}): Promise<Omit<WindowCost, "lastEntryId">> {
+	const byDay: Record<string, DayShare> = {};
 	const stem = input.sessionFile.replace(/\.jsonl$/, "");
-	if (stem === input.sessionFile || !existsSync(stem)) return totals;
-	for (const file of subAgentFiles(stem, 0)) {
+	if (stem === input.sessionFile || !existsSync(stem)) return { cost: 0, calls: 0, byDay: [] };
+	for (const file of subAgentFiles(stem)) {
 		const calls = await cachedSubAgentCalls(file, input.cache, input.onReadError);
 		for (const call of calls ?? []) {
 			if (!inWindowAt(call.at, input.from, input.to)) continue;
-			totals.calls += 1;
-			totals.cost += call.cost;
+			const bucket = bucketFor(byDay, ledgerDay(Number.isFinite(call.at) ? call.at : input.to, input.timezone));
+			bucket.cost += call.cost;
+			bucket.calls += 1;
 		}
 	}
-	return totals;
+	return daySplitTotals(byDay);
 }
 
 /** One priced call of a sub-agent transcript: `at` is `Date.parse` of its `timestamp` (NaN when it has none). */
@@ -196,25 +247,31 @@ export function createSubAgentCostCache(): SubAgentCostCache {
 	return { files: new Map() };
 }
 
-const inWindowAt = (at: number, from: number, to: number): boolean => Number.isFinite(at) && at >= from && at <= to;
+/** The `timestamp` of one record as ms, undefined when it has none or it does not parse. */
+export const timestampOf = (record: unknown): number | undefined => {
+	if (typeof record !== "object" || record === null || !("timestamp" in record)) return undefined;
+	const at = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
+	return Number.isFinite(at) ? at : undefined;
+};
+
+/** In-window when `at` falls in `[from, to]`; a timestamp-less call falls back to the charge day (`to`), like the main file's `dayOf` — it is charged, never silently dropped. */
+const inWindowAt = (at: number, from: number, to: number): boolean => {
+	const ms = Number.isFinite(at) ? at : to;
+	return ms >= from && ms <= to;
+};
 
 /**
  * The `<stem>/<name>.jsonl` files of a session, down to `SUB_AGENT_DEPTH`: one level per call, then each
  * transcript's own `<name>/` directory one level deeper, so every file is listed exactly once.
  */
-function subAgentFiles(dir: string, depth: number): string[] {
-	if (depth >= SUB_AGENT_DEPTH || !existsSync(dir)) return [];
-	const out: string[] = [];
-	for (const rel of new Bun.Glob("*.jsonl").scanSync({ cwd: dir })) {
-		const file = join(dir, rel);
-		out.push(file);
-		const nested = file.replace(/\.jsonl$/, "");
-		if (existsSync(nested)) out.push(...subAgentFiles(nested, depth + 1));
-	}
-	return out;
+function subAgentFiles(dir: string): string[] {
+	if (!existsSync(dir)) return [];
+	return [...new Bun.Glob("**/*.jsonl").scanSync({ cwd: dir })]
+		.filter((rel) => rel.split(/[\\/]/).length <= SUB_AGENT_DEPTH)
+		.map((rel) => join(dir, rel));
 }
 
-/** One transcript's priced calls, through `cache` when given: an unchanged `(size, mtimeMs)` skips the read. */
+/** One transcript's priced calls, through `cache` when given: an unchanged `(size, mtimeMs)` skips the read; undefined when it could not be read (`onReadError` hears why). */
 async function cachedSubAgentCalls(
 	file: string,
 	cache: SubAgentCostCache | undefined,
@@ -226,21 +283,14 @@ async function cachedSubAgentCalls(
 		const stat = statSync(file);
 		size = stat.size;
 		mtimeMs = stat.mtimeMs;
-	} catch {
-		return undefined; // gone between listing and reading (gc, a rotated transcript)
+	} catch (error) {
+		// Gone between listing and reading (gc, a rotated transcript): report it like a failed read, so the
+		// charge path can log the miss instead of silently counting $0 for this transcript.
+		onReadError?.(file, error);
+		return undefined;
 	}
 	const cached = cache?.files.get(file);
 	if (cached !== undefined && cached.size === size && cached.mtimeMs === mtimeMs) return cached.calls;
-	const calls = await subAgentCalls(file, onReadError);
-	if (calls !== undefined) cache?.files.set(file, { size, mtimeMs, calls });
-	return calls;
-}
-
-/** The priced calls of one sub-agent transcript; undefined when it could not be read (`onReadError` hears why). */
-async function subAgentCalls(
-	file: string,
-	onReadError?: (file: string, error: unknown) => void,
-): Promise<SubAgentCall[] | undefined> {
 	let text: string;
 	try {
 		text = await readFile(file, "utf8");
@@ -252,12 +302,8 @@ async function subAgentCalls(
 	for (const record of jsonlRecords(text)) {
 		const usage = usageOf(record);
 		if (usage === undefined) continue;
-		let at = Number.NaN;
-		if (typeof record === "object" && record !== null && "timestamp" in record) {
-			const timestamp: unknown = record.timestamp;
-			if (typeof timestamp === "string") at = Date.parse(timestamp);
-		}
-		calls.push({ at, cost: num(usage.cost?.total) });
+		calls.push({ at: timestampOf(record) ?? Number.NaN, cost: num(usage.cost?.total) });
 	}
+	cache?.files.set(file, { size, mtimeMs, calls });
 	return calls;
 }

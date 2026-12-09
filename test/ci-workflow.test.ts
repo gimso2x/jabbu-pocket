@@ -20,7 +20,7 @@ type Step = {
 	with?: Record<string, unknown>;
 };
 const LINUX_CORE_JOB_IDS = ["test", "test-arm64", "e2e-omp-mock", "e2e-omp-mock-arm64"] as const;
-const WORKTREE_GUARDED_JOB_IDS = [...LINUX_CORE_JOB_IDS, "test-wsl", "test-windows-smoke"] as const;
+const WORKTREE_GUARDED_JOB_IDS = [...LINUX_CORE_JOB_IDS, "static", "test-wsl", "test-windows-smoke"] as const;
 const JOB_IDS = [...WORKTREE_GUARDED_JOB_IDS, "finding-gate", "ci-required"] as const;
 type JobId = (typeof JOB_IDS)[number];
 type Job = {
@@ -130,6 +130,32 @@ describe("ci.yml", () => {
 		}
 	});
 
+	test("the LOC total cap raise is gated on a freshly read loc-raise label, only in the static job", () => {
+		expect(workflow.on.pull_request).toEqual({
+			types: ["opened", "synchronize", "reopened", "edited", "labeled", "unlabeled"],
+		});
+		const job = workflow.jobs.static;
+		expect(job.permissions).toEqual({ contents: "read", "pull-requests": "read" });
+		expect(job.steps[0]?.with).toEqual({ "fetch-depth": 0, "persist-credentials": false });
+		const labelIdx = job.steps.findIndex((step) => step.name === "loc-raise label");
+		expect(job.steps[labelIdx - 1]?.uses).toBe("./.github/actions/setup");
+		const label = job.steps[labelIdx];
+		expect(label?.if).toBe("github.event_name == 'pull_request'");
+		expect(label?.run).toContain("gh pr view");
+		expect(label?.run).toContain("--json labels");
+		expect(label?.run).toContain("loc-raise");
+		expect(label?.run).toContain("LOC_RAISE_LABEL=true");
+		const check = job.steps[labelIdx + 1];
+		expect(check?.run).toBe("bun run check");
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
+		expect(check?.env).toEqual({ LOC_BASE_SHA: "${{ github.event.pull_request.base.sha }}" });
+		for (const id of Object.keys(workflow.jobs) as JobId[]) {
+			if (id === "static") continue;
+			expect(workflow.jobs[id].steps.some((step) => step.env?.LOC_BASE_SHA !== undefined)).toBe(false);
+			expect(workflow.jobs[id].permissions).toBeUndefined();
+		}
+	});
+
 	test.each(JOB_IDS)("job %s runs on a pinned runner image with a timeout", (job) => {
 		expect(workflow.jobs[job]["runs-on"]).toMatch(/^(?:ubuntu-\d+\.\d+(?:-arm)?|windows-\d+)$/);
 		expect(workflow.jobs[job]["timeout-minutes"]).toBeGreaterThan(0);
@@ -191,6 +217,7 @@ describe("ci.yml", () => {
 	test("all CI jobs keep their structure, hygiene gate, multi-env coverage and clean-worktree guard", () => {
 		expect(Object.keys(workflow.jobs)).toEqual([
 			"test",
+			"static",
 			"test-arm64",
 			"e2e-omp-mock",
 			"e2e-omp-mock-arm64",
@@ -216,24 +243,39 @@ describe("ci.yml", () => {
 			"./.github/actions/setup",
 			'bun scripts/check-finding-gate.ts --event "$GITHUB_EVENT_PATH"',
 		]);
+		// The suite and the static gates are two jobs that run side by side; together they hold what one job held.
 		expect(workflow.jobs.test.steps.map((step) => step.run ?? step.uses)).toEqual([
 			expect.stringContaining("actions/checkout@"),
 			"./.github/actions/setup",
 			expect.stringContaining("ci-install-gitleaks.sh"),
+			"bun test --parallel=3",
+			"./.github/actions/check-clean-worktree",
+		]);
+		expect(workflow.jobs.static["runs-on"]).toBe("ubuntu-24.04");
+		expect(workflow.jobs.static.needs).toBeUndefined();
+		expect(workflow.jobs.static.steps.map((step) => step.run ?? step.uses)).toEqual([
+			expect.stringContaining("actions/checkout@"),
+			"./.github/actions/setup",
+			expect.stringContaining("gh pr view"),
 			"bun run check",
 			"bun run knip",
 			"bun scripts/check-repo-hygiene.ts",
-			"bun test --parallel=3",
 			expect.stringContaining("actions/setup-java@"),
 			expect.stringContaining("actions/cache/restore@"),
 			"bun scripts/tla-check.ts --strict",
 			expect.stringContaining("actions/cache/save@"),
 			"./.github/actions/check-clean-worktree",
 		]);
-		expect(workflow.jobs["test-arm64"].steps).toEqual([
-			...workflow.jobs.test.steps.slice(0, 7),
-			workflow.jobs.test.steps.at(-1) as Step,
-		]);
+		// arm64 keeps both halves in one job (not a required check), without the TLA+ models.
+		// The static `bun run check` step carries the LOC raise env (PR base sha), so the gate steps compare by command.
+		const gateRuns = ["bun run check", "bun run knip", "bun scripts/check-repo-hygiene.ts"];
+		expect(workflow.jobs["test-arm64"].steps.slice(0, 3)).toEqual(workflow.jobs.test.steps.slice(0, 3));
+		expect(workflow.jobs["test-arm64"].steps.slice(3, 6).map((step) => step.run)).toEqual(gateRuns);
+		expect(workflow.jobs["test-arm64"].steps.slice(3, 6).some((step) => step.env !== undefined)).toBe(false);
+		expect(workflow.jobs["test-arm64"].steps.slice(6)).toEqual(workflow.jobs.test.steps.slice(3));
+		expect(
+			workflow.jobs.static.steps.filter((step) => step.run && gateRuns.includes(step.run)).map((s) => s.run),
+		).toEqual(gateRuns);
 		expect(workflow.jobs["e2e-omp-mock-arm64"].steps).toEqual(workflow.jobs["e2e-omp-mock"].steps);
 
 		const wslSteps = workflow.jobs["test-wsl"].steps;
@@ -270,13 +312,14 @@ describe("ci.yml", () => {
 		const required = workflow.jobs["ci-required"];
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
 		expect(required.if).toBe("${{ always() }}");
-		expect(required.needs).toEqual(["test", "e2e-omp-mock"]);
+		expect(required.needs).toEqual(["test", "static", "e2e-omp-mock"]);
 		expect(required.steps[0]?.run).toContain('test "$TEST_RESULT" = success');
+		expect(required.steps[0]?.run).toContain('test "$STATIC_RESULT" = success');
 		expect(required.steps[0]?.run).toContain('test "$E2E_RESULT" = success');
 	});
 
-	test("the test job installs temurin 21, runs TLA+ strictly, and caches tla2tools with main-only save", () => {
-		const steps = workflow.jobs.test.steps;
+	test("the static job installs temurin 21, runs TLA+ strictly, and caches tla2tools with main-only save", () => {
+		const steps = workflow.jobs.static.steps;
 		const java = steps.find((step) => step.uses?.startsWith("actions/setup-java@"));
 		expect(java?.with).toEqual({ distribution: "temurin", "java-version": "21" });
 		const check = steps.findIndex((step) => step.run === "bun scripts/tla-check.ts --strict");
@@ -291,7 +334,8 @@ describe("ci.yml", () => {
 		expect(save?.if).toContain("refs/heads/main");
 		expect(save?.if).toContain("pull_request");
 		expect(save?.if).toContain("tla-cache.outputs.cache-hit != 'true'");
-		for (const job of ["test-arm64", "e2e-omp-mock", "e2e-omp-mock-arm64", "test-wsl", "test-windows-smoke"] as const)
+		const others = ["test", "test-arm64", "e2e-omp-mock", "e2e-omp-mock-arm64", "test-wsl", "test-windows-smoke"];
+		for (const job of others as JobId[])
 			expect(workflow.jobs[job].steps.some((step) => step.run?.includes("tla-check"))).toBe(false);
 	});
 
@@ -466,7 +510,6 @@ describe("nightly-quality.yml", () => {
 		expect(
 			pbt.steps.some((step) => step.run?.includes("JABBU_PROP_SEED=") && step.run?.includes("bun run test:prop")),
 		).toBe(true);
-		expect(fuzz.steps.some((step) => step.run?.includes("scripts/scenario-fuzz.ts"))).toBe(true);
 		expect(fuzz.steps.some((step) => step.run?.includes("scripts/hotspot-review.ts"))).toBe(true);
 		expect(ui.steps.some((step) => step.run?.includes("bun run ui-smoke"))).toBe(true);
 		expect(ui.steps.some((step) => step.uses?.startsWith("actions/upload-artifact@"))).toBe(true);

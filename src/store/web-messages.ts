@@ -209,10 +209,6 @@ export class WebMessageStore {
 		return listWebMessagesDb(this.#db, conversation, opts);
 	}
 
-	listConversations(limit = 50): WebConversationSummary[] {
-		return listWebConversationsDb(this.#db, limit);
-	}
-
 	/** Base names of every file a message row names; the media sweep keeps the uploads among them. */
 	referencedFileNames(): Set<string> {
 		return referencedWebFileNames(this.#db);

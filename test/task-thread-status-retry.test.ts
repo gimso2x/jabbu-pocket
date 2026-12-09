@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { DiscordRateLimitedError } from "../src/channel/discord-errors";
 import type { ChannelRegistry } from "../src/channel/registry";
 import { taskThreadStatusSync } from "../src/daemon/task-thread-status";
-import { DiscordRateLimitedError } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import type { TaskLedger, TaskRow } from "../src/tasks/ledger";
@@ -30,7 +30,7 @@ function rig() {
 	} as unknown as ChannelRegistry;
 	const row = () => ({ threadRef: THREAD, status }) as unknown as TaskRow;
 	const sync = taskThreadStatusSync({
-		tasks: { listActive: () => [row()], listInReview: () => [] } as unknown as TaskLedger,
+		tasks: { listActive: () => [row()], listInReview: () => [], listClosedSince: () => [] } as unknown as TaskLedger,
 		channels,
 		clock: { now: () => now },
 		log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),

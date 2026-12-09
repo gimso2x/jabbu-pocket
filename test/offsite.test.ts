@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { readStamp, STAMP_FILE } from "../src/ops/backup";
 import { collectGates } from "../src/ops/gates";
 import { OFFSITE_STAMP_FILE, OffsiteError, runOffsite } from "../src/ops/offsite";
@@ -58,6 +58,8 @@ interface Fake {
 	/** Makes the remote `ls -1` / `rm -f` of the retention pass fail. */
 	failLs: boolean;
 	failRm: boolean;
+	/** Makes the remote `mv` of a `.part` fail. */
+	failMv: boolean;
 }
 
 /** A remote host simulated on the local disk: the ssh command strings are interpreted, scp copies the file. */
@@ -68,6 +70,7 @@ function fakeRemote(): Fake {
 		failCopy: false,
 		failLs: false,
 		failRm: false,
+		failMv: false,
 		run: async () => ({ code: 1, stdout: "", timedOut: false }),
 	};
 	const ok = (stdout = "") => ({ code: 0, stdout, timedOut: false });
@@ -93,6 +96,7 @@ function fakeRemote(): Fake {
 			return ok(`${sha(readFileSync(path))}  ${path}\n`);
 		}
 		if (command.startsWith("mv -f -- ")) {
+			if (fake.failMv) return { code: 1, stdout: "Permission denied", timedOut: false };
 			const [from, to] = words.slice(-2) as [string, string];
 			copyFileSync(from, to);
 			rmSync(from);
@@ -214,6 +218,58 @@ describe("runOffsite", () => {
 		}).catch((e: unknown) => e);
 		expect(error).toBeInstanceOf(OffsiteError);
 		expect((error as OffsiteError).code).toBe("sha_mismatch");
+		expect(readdirSync(remote)).toEqual([]);
+		expect(existsSync(join(home, "backups", OFFSITE_STAMP_FILE))).toBe(false);
+	});
+
+	test("a local db that drifted from its stamp fails instead of reporting present (r57 F2)", async () => {
+		seedLocal();
+		// The remote already holds the stamped (old) bytes, so the old stamp-trusting code reported `present`.
+		mkdirSync(remote, { recursive: true });
+		writeFileSync(join(remote, DB), "db-bytes");
+		writeFileSync(join(remote, BUNDLE), "bundle-bytes");
+		writeFileSync(join(home, "backups", DB), "drifted-db-bytes");
+		const fake = fakeRemote();
+		const error = await runOffsite({
+			homeDir: home,
+			target: { ssh: "box", remoteDir: remote },
+			run: fake.run,
+			env: {},
+		}).catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(OffsiteError);
+		expect((error as OffsiteError).code).toBe("local_drift");
+		expect(existsSync(join(home, "backups", OFFSITE_STAMP_FILE))).toBe(false);
+		expect(readFileSync(join(remote, DB), "utf8")).toBe("db-bytes");
+	});
+
+	test("a drifted local db with nothing remote fails as local drift, not sha_mismatch (r57 F2)", async () => {
+		seedLocal();
+		writeFileSync(join(home, "backups", DB), "drifted-db-bytes");
+		const fake = fakeRemote();
+		const error = await runOffsite({
+			homeDir: home,
+			target: { ssh: "box", remoteDir: remote },
+			run: fake.run,
+			env: {},
+		}).catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(OffsiteError);
+		expect((error as OffsiteError).code).toBe("local_drift");
+		expect(fake.calls.some((cmd) => cmd[0] === "scp")).toBe(false);
+		expect(existsSync(join(home, "backups", OFFSITE_STAMP_FILE))).toBe(false);
+	});
+
+	test("a failed remote rename removes the .part instead of leaving it (r57 F3)", async () => {
+		seedLocal();
+		const fake = fakeRemote();
+		fake.failMv = true;
+		const error = await runOffsite({
+			homeDir: home,
+			target: { ssh: "box", remoteDir: remote },
+			run: fake.run,
+			env: {},
+		}).catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(OffsiteError);
+		expect((error as OffsiteError).code).toBe("ssh_failed");
 		expect(readdirSync(remote)).toEqual([]);
 		expect(existsSync(join(home, "backups", OFFSITE_STAMP_FILE))).toBe(false);
 	});

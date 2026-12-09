@@ -2,8 +2,14 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { retryAfterDelayMs, sniffImageMime } from "../src/channel/attachments";
+import { dirname, join } from "node:path";
+import { findExistingInboundFile } from "../src/channel/attachment-scope";
+import {
+	type AttachmentDownload,
+	retryAfterDelayMs,
+	saveInboundAttachment,
+	sniffImageMime,
+} from "../src/channel/attachments";
 import type { CoreSink, DeliverySource } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { discordCdnAllowed, downloadDiscordAttachment } from "../src/discord/attachments";
@@ -532,7 +538,8 @@ describe("attachment injection flag (adapter)", () => {
 			content_type: "application/octet-stream",
 		};
 		transport.downloads.set(TEXT_URL, new TextEncoder().encode("배포 전에 로그 확인 부탁"));
-		transport.downloads.set(BIN_URL, new TextEncoder().encode(ATTACK));
+		// A binary body (a NUL byte) is not scanned; the same words in a text body are (safety-regressions).
+		transport.downloads.set(BIN_URL, new TextEncoder().encode(`${ATTACK}\0`));
 		await transport.emitMessage(fileShare("700000000000000300", [textFile(), bin]));
 		await adapter.stop();
 		expect(inbound[0]).not.toContain("⚠️");
@@ -641,5 +648,81 @@ describe("collectDiscordAttachments size pre-check", () => {
 		expect(downloads).toBe(1);
 		expect(notes[0]).toContain("(image/png)]");
 		expect(notes[0]).not.toContain("첨부 실패");
+	});
+});
+
+describe("saveInboundAttachment cross-message reuse", () => {
+	test("the same file sent in a new message reuses the earlier copy: one download, same bytes, mtime kept", async () => {
+		const inbound = join(dir, "media", "inbound");
+		const log = createLogger({ sink: () => undefined, clock: { now: () => 1_800_000_000_150 }, redact });
+		let downloads = 0;
+		const download: AttachmentDownload = async ({ destPath }) => {
+			downloads++;
+			await fsPromises.mkdir(dirname(destPath), { recursive: true });
+			await fsPromises.writeFile(destPath, PNG);
+		};
+		const file = {
+			id: "400000000000000002",
+			name: "pic.png",
+			mimetype: "image/png",
+			url: "https://cdn.discordapp.com/attachments/300000000000000001/400000000000000002/pic.png",
+		};
+		const save = (message: string) =>
+			saveInboundAttachment({ file, dir: join(inbound, message), where: { message }, log, download });
+
+		const first = await save("m1");
+		expect(downloads).toBe(1);
+		const firstPath = /\[첨부: (.+) \(image\/png\)\]/.exec(first)?.[1];
+		if (firstPath === undefined) throw new Error(`no note path in ${first}`);
+		expect(firstPath).toContain(join("inbound", "m1"));
+		const before = (await fsPromises.stat(firstPath)).mtimeMs;
+
+		const second = await save("m2");
+		expect(downloads).toBe(1);
+		expect(second).toContain(firstPath);
+		expect(second).not.toContain(join(inbound, "m2"));
+		expect((await fsPromises.stat(firstPath)).mtimeMs).toBe(before);
+		// No duplicate bytes: the second message's directory was never created.
+		expect(existsSync(join(inbound, "m2"))).toBe(false);
+	});
+
+	test("findExistingInboundFile picks the newest copy, and undefined when there is none", async () => {
+		const inbound = join(dir, "media", "inbound");
+		const oldPath = join(inbound, "m1", "img_abcdef123456.png");
+		const newPath = join(inbound, "m2", "img_abcdef123456.png");
+		await fsPromises.mkdir(join(inbound, "m1"), { recursive: true });
+		await fsPromises.mkdir(join(inbound, "m2"), { recursive: true });
+		await fsPromises.writeFile(oldPath, PNG);
+		await fsPromises.writeFile(newPath, PNG);
+		await fsPromises.utimes(oldPath, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+		await fsPromises.utimes(newPath, new Date(1_700_000_001_000), new Date(1_700_000_001_000));
+		expect(await findExistingInboundFile(inbound, "abcdef123456", "img")).toBe(newPath);
+		expect(await findExistingInboundFile(inbound, "000000000000", "img")).toBeUndefined();
+		expect(await findExistingInboundFile(join(dir, "no-such"), "abcdef123456", "img")).toBeUndefined();
+	});
+
+	test("r70 F4: the newest copy is found even past the first 1,000 listing entries", async () => {
+		const inbound = join(dir, "media", "inbound");
+		const oldPath = join(inbound, "m1", "img_abcdef123456.png");
+		const newPath = join(inbound, "m2", "img_abcdef123456.png");
+		await fsPromises.mkdir(join(inbound, "m1"), { recursive: true });
+		await fsPromises.mkdir(join(inbound, "m2"), { recursive: true });
+		await fsPromises.writeFile(oldPath, PNG);
+		await fsPromises.writeFile(newPath, PNG);
+		await fsPromises.utimes(oldPath, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+		await fsPromises.utimes(newPath, new Date(1_700_000_001_000), new Date(1_700_000_001_000));
+		// 1,000 filler entries listed before the matching copies: the old cap sliced the whole listing
+		// first, so the newest copy hid behind it. The mocked readdir pins the order; stat stays real.
+		const original = { ...fsPromises };
+		const fillers = Array.from({ length: 1000 }, (_, i) => `filler-${String(i).padStart(4, "0")}.bin`);
+		await mock.module("node:fs/promises", () => ({
+			...original,
+			readdir: async () => [...fillers, "m1/img_abcdef123456.png", "m2/img_abcdef123456.png"],
+		}));
+		try {
+			expect(await findExistingInboundFile(inbound, "abcdef123456", "img")).toBe(newPath);
+		} finally {
+			await mock.module("node:fs/promises", () => original);
+		}
 	});
 });

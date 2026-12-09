@@ -28,9 +28,13 @@ async function notifyRemovedHosts(ctx: DaemonContext, store: DaemonStore, logOnc
 	const { log } = ctx;
 	try {
 		for (const row of [...store.tasks.listActive(), ...store.tasks.listInReview()]) {
-			if (taskHostConfigured(ctx, row)) continue;
-			logOnce("task_host_removed", row, row.host ?? "local");
 			const key = `host-removed:${row.host ?? "local"}`;
+			if (taskHostConfigured(ctx, row)) {
+				// A re-added host's rows return to the sweep: drop the notice key so a second removal tells again.
+				if (key in store.tasks.require(row.taskId).notices) store.tasks.clearNotice(row.taskId, key);
+				continue;
+			}
+			logOnce("task_host_removed", row, row.host ?? "local");
 			if (key in store.tasks.require(row.taskId).notices) continue;
 			const posted = await postToThread(
 				ctx.channels,

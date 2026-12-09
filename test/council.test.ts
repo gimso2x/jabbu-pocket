@@ -7,10 +7,13 @@ import { councilOf } from "../src/config-council";
 import { parseCommand } from "../src/core/types";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { createCouncilService } from "../src/daemon/daemon-council";
+import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
 import { LIVE_FIELDS } from "../src/daemon/reload-fields";
 import { type CouncilCall, type CouncilCallInput, oneLine, runCouncil } from "../src/dispatch/council";
 import { COUNCIL_UNCONFIGURED_TEXT, CouncilService, type CouncilServiceDeps } from "../src/dispatch/council-run";
 import { runOmpPrintJson } from "../src/dispatch/omp-json";
+import { createLogger } from "../src/log";
+import { redact } from "../src/redact";
 
 const MODELS = ["a/one", "b/two", "c/three"];
 
@@ -99,6 +102,21 @@ describe("runCouncil", () => {
 		expect(calls.filter((c) => c.stage === "critique").map((c) => c.model)).toEqual(["a/one", "z/spare", "c/three"]);
 		expect(outcome.text).toContain("• z/spare(B) [b/two 실패(429 usage limit)로 대체]: answer from z-spare");
 		expect(outcome.report).toContain("## z/spare (B) — b/two 실패(429 usage limit)로 대체");
+	});
+
+	test("a fallback model under a quota hold is never called and the participant stays failed", async () => {
+		const { call, calls } = fakeCall({ "b/two": "429 usage limit" });
+		const outcome = await runCouncil({
+			config: { models: MODELS, fallbacks: { "b/two": "z/spare" } },
+			question: "Q?",
+			call,
+			quotaRefusal: (m) => (m === "z/spare" ? "쿼터 보류" : undefined),
+		});
+		expect(outcome.ok).toBe(true);
+		expect(calls.some((c) => c.model === "z/spare")).toBe(false);
+		expect(calls.filter((c) => c.stage === "critique").map((c) => c.model)).toEqual(["a/one", "c/three"]);
+		expect(outcome.text).toContain("• b/two: ⚠ 실패(429 usage limit) — 제외");
+		expect(outcome.text).not.toContain("z/spare");
 	});
 
 	test("a timed-out model retries on its fallback; one without a fallback is not retried; a failed fallback is marked", async () => {
@@ -237,6 +255,74 @@ describe("CouncilService", () => {
 		expect(posts).toEqual([]);
 	});
 
+	test("a held fallback is never called through the service; the participant stays failed", async () => {
+		const seen: CouncilCallInput[] = [];
+		const { service, posts } = harness({
+			config: () => ({ models: MODELS, fallbacks: { "b/two": "z/spare" } }),
+			call: async (input) => {
+				seen.push(input);
+				if (input.model === "b/two" && input.stage === "answer")
+					return { ok: false, output: "", failure: "429 usage limit" };
+				return { ok: true, output: `${input.stage} from ${input.model.replace("/", "-")}` };
+			},
+			quotaRefusal: (m: string) => (m === "z/spare" ? "쿼터 보류" : undefined),
+		});
+		expect(await service.request("o", "t", "Q?")).toContain("협의를 시작했습니다");
+		await service.idle();
+		expect(seen.some((c) => c.model === "z/spare")).toBe(false);
+		expect(posts.at(-1)?.text).toContain("• b/two: ⚠ 실패(429 usage limit) — 제외");
+		expect(posts.at(-1)?.text).not.toContain("z/spare");
+	});
+
+	test("a wildcard (*) hold for this origin refuses council from that origin only", async () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-council-star-hold-"));
+		try {
+			const now = Date.parse("2026-11-26T06:00:00Z");
+			const logs: string[] = [];
+			const config = {
+				homeDir: home,
+				timezone: "Asia/Seoul",
+				model: "plainmodel", // no "/" → the failing turn's provider is unknown
+				quotaGate: { holdPct: 95, pollMinutes: 5 },
+			};
+			const ctx = {
+				get options() {
+					return { config };
+				},
+				clock: { now: () => now },
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
+			} as unknown as DaemonContext;
+			const gate = new DaemonQuotaGate(ctx);
+			gate.noteQuotaError({
+				originKey: "origin-star",
+				threadRef: "t",
+				reason: "[1310][Weekly/Monthly Limit Exhausted]",
+			});
+			// Control: the same hold blocks a regular turn for this origin, and no other origin.
+			expect(gate.holdReasonForOrigin("origin-star")).toBeDefined();
+			expect(gate.holdReasonForOrigin("origin-other")).toBeUndefined();
+			// Without the origin the wildcard hold is invisible to a model-only refusal check.
+			expect(gate.refusalFor("a/one")).toBeUndefined();
+			expect(gate.refusalFor("a/one", "origin-star")).toBeDefined();
+
+			const { service, calls, posts } = harness({
+				config: () => ({ models: MODELS }),
+				quotaRefusal: (model, originKey) => gate.refusalFor(model, originKey),
+			});
+			const reply = await service.request("origin-star", "t", "Q?");
+			expect(reply).toContain("시작하지 않았습니다");
+			await service.idle();
+			expect(calls).toEqual([]);
+			expect(posts).toEqual([]);
+			// Another origin is not held: its council starts.
+			expect(await service.request("origin-other", "t", "Q?")).toContain("협의를 시작했습니다");
+			await service.idle();
+			expect(calls.length).toBeGreaterThan(0);
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
 	test("a failed council is reported as a failure result", async () => {
 		const { service, posts } = harness({ call: async () => ({ ok: false, output: "", failure: "종료 코드 1" }) });
 		await service.request("o", "t", "Q?");
@@ -267,6 +353,27 @@ describe("council cost accounting", () => {
 		await service.request("o", "t", "Q?");
 		await service.idle();
 		expect(charges).toEqual([]);
+	});
+
+	test("a daily cap hit mid-run stops further calls and reports the answers so far", async () => {
+		const { call, calls } = fakeCall();
+		const charges: Array<{ originKey: string; costUsd: number; calls: number }> = [];
+		const { service, posts } = harness({
+			call: async (input) => {
+				const result = await call(input);
+				return { ...result, costUsd: 0.5, calls: 1 };
+			},
+			charge: (originKey, costUsd, n) => void charges.push({ originKey, costUsd, calls: n }),
+			costRefusal: () => (charges.length === 0 ? undefined : "오늘 비용이 하루 상한에 닿았습니다"),
+		});
+		await service.request("o", "t", "Q?");
+		await service.idle();
+		// The three answers run; the cap flips after the first charge, so no critique or synth call follows.
+		expect(calls.map((c) => c.stage)).toEqual(["answer", "answer", "answer"]);
+		expect(charges).toHaveLength(3);
+		expect(posts.at(-1)?.text).toContain("answer from a-one");
+		expect(posts.at(-1)?.text).toContain("오늘 비용이 하루 상한에 닿았습니다");
+		expect(posts.at(-1)?.text).toContain("비용 약 $1.50");
 	});
 
 	test("omp json mode: runOmpPrintJson reads the final answer and summed cost", async () => {
@@ -327,6 +434,161 @@ describe("createCouncilService", () => {
 			rmSync(home, { recursive: true, force: true });
 		}
 	});
+
+	// r69 F3: the ledger only holds settled turns, so a council request must also see the running turns'
+	// live spend, or it starts after the day's cap was already effectively reached.
+	test("a live turn's spend counts toward the daily cap: booked $8 + live $5 refuses at a $10 cap", async () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-council-live-"));
+		const ctx = {
+			options: {
+				config: {
+					homeDir: home,
+					timezone: "UTC",
+					council: { models: ["a/one", "b/two"] },
+					costCap: { dailyUsd: 10 },
+				},
+			},
+			clock: { now: () => 0 },
+			frozen: () => undefined,
+			store: { dailyCost: () => 8 },
+			router: {
+				busyOrigins: () => ["o1"],
+				mailbox: () => ({ state: { liveCostUsd: 5 } }),
+			},
+			log: { info: () => {}, warn: () => {} },
+		} as unknown as DaemonContext;
+		const service = createCouncilService(ctx, async () => ({ code: 1, stdout: "", stderr: "x" }) as never);
+		try {
+			const reply = await service.request("o", "t", "Q?");
+			expect(reply).toContain("시작하지 않았습니다");
+			expect(reply).toContain("하루 상한");
+			expect(reply).toContain("$13.00");
+			expect(reply).toContain("진행 중인 턴 $5.00 포함");
+			await service.idle();
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	test("live spend under the cap still starts the council", async () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-council-live-"));
+		const ctx = {
+			options: {
+				config: {
+					homeDir: home,
+					timezone: "UTC",
+					council: { models: ["a/one", "b/two"] },
+					costCap: { dailyUsd: 10 },
+				},
+			},
+			clock: { now: () => 0 },
+			frozen: () => undefined,
+			store: { dailyCost: () => 8 },
+			router: {
+				busyOrigins: () => ["o1"],
+				mailbox: () => ({ state: { liveCostUsd: 1 } }),
+			},
+			log: { info: () => {}, warn: () => {} },
+		} as unknown as DaemonContext;
+		const service = createCouncilService(ctx, async () => ({ code: 1, stdout: "", stderr: "x" }) as never);
+		try {
+			expect(await service.request("o", "t", "Q?")).toContain("협의를 시작했습니다");
+			await service.idle();
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("createCouncilService failed-charge retry (r71 F6)", () => {
+	/** A store whose `addDailyUsage` throws for the first `failures` writes, then lands them. */
+	function chargeHarness(failures: number, dailyUsd?: number) {
+		const recorded: Array<{ day: string; originKey: string; cost: number; calls: number }> = [];
+		const warns: string[] = [];
+		let remaining = failures;
+		const home = mkdtempSync(join(tmpdir(), "jabbu-council-charge-"));
+		const log = {
+			info: () => {},
+			warn: (event: string) => void warns.push(event),
+		};
+		const stdout = JSON.stringify({
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "answer" }],
+				usage: { cost: { total: 0.5 } },
+			},
+		});
+		const ctx = {
+			options: {
+				config: {
+					homeDir: home,
+					timezone: "UTC",
+					council: { models: ["a/one", "b/two"] },
+					...(dailyUsd === undefined ? {} : { costCap: { dailyUsd } }),
+				},
+			},
+			clock: { now: () => 1_000 },
+			frozen: () => undefined,
+			store: {
+				addDailyUsage(input: { day: string; originKey: string; cost: number; calls: number }) {
+					if (remaining > 0) {
+						remaining -= 1;
+						throw new Error("db locked");
+					}
+					recorded.push(input);
+				},
+				dailyCost: (day: string, originKey?: string) =>
+					recorded
+						.filter((r) => r.day === day && (originKey === undefined || r.originKey === originKey))
+						.reduce((sum, r) => sum + r.cost, 0),
+				recordAnswer: () => {},
+			},
+			get log() {
+				return log;
+			},
+		} as unknown as DaemonContext;
+		const service = createCouncilService(ctx, async () => ({ code: 0, stdout, timedOut: false }) as never);
+		return {
+			service,
+			recorded,
+			warns,
+			cleanup: () => rmSync(home, { recursive: true, force: true }),
+		};
+	}
+
+	test("a failed charge is retried on the next call and eventually lands", async () => {
+		const { service, recorded, warns, cleanup } = chargeHarness(1);
+		try {
+			expect(await service.request("o", "t", "Q?")).toContain("협의를 시작했습니다");
+			await service.idle();
+			// 2 answers + 2 critiques + synth, 0.5 each; the first write failed and was retried.
+			expect(recorded).toHaveLength(5);
+			expect(recorded.reduce((sum, r) => sum + r.cost, 0)).toBeCloseTo(2.5);
+			expect(recorded.reduce((sum, r) => sum + r.calls, 0)).toBe(5);
+			expect(recorded.every((r) => r.originKey === "o")).toBe(true);
+			expect(warns.filter((event) => event === "usage_daily_failed")).toHaveLength(1);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("charges still pending when the store keeps failing count toward the next costRefusal", async () => {
+		const { service, recorded, warns, cleanup } = chargeHarness(Number.POSITIVE_INFINITY, 2);
+		try {
+			expect(await service.request("o", "t", "Q?")).toContain("협의를 시작했습니다");
+			await service.idle();
+			expect(recorded).toEqual([]);
+			// Per-call costRefusal (#1660) stops call 5 once 4 pending charges ($2.00) hit the $2 cap: 1+2+3+4 = 10 attempts.
+			expect(warns.filter((event) => event === "usage_daily_failed")).toHaveLength(10);
+			// The store reads $0, but the 4 × $0.50 pending charges are $2.00 — at the $2 cap.
+			const reply = await service.request("o", "t", "Q again?");
+			expect(reply).toContain("시작하지 않았습니다");
+			expect(reply).toContain("하루 상한");
+		} finally {
+			cleanup();
+		}
+	});
 });
 
 describe("council config and command", () => {
@@ -364,6 +626,7 @@ describe("council config and command", () => {
 		["council.fallbacks", { models: ["a/x", "b/y"], fallbacks: { "c/z": "d/w" } }],
 		["council.fallbacks", { models: ["a/x", "b/y"], fallbacks: { "b/y": "a/x" } }],
 		["council.fallbacks", { models: ["a/x", "b/y"], fallbacks: { "b/y": "bad model" } }],
+		["council.fallbacks", { models: ["a/x", "b/y", "c/z"], fallbacks: { "a/x": "d/w", "b/y": "d/w" } }],
 		["council.fallbacks", { models: ["a/x", "b/y"], fallbacks: ["c/z"] }],
 		["council.extra", { models: ["a/x", "b/y"], extra: 1 }],
 		["council", "a/x"],
@@ -389,5 +652,64 @@ describe("oneLine", () => {
 		expect(oneLine("# 제목만")).toBe("제목만");
 		expect(oneLine("\n  \n")).toBe("(빈 답)");
 		expect(oneLine("가".repeat(120))).toHaveLength(100);
+	});
+});
+
+describe("oneLine surrogate safety", () => {
+	test("a cut that lands inside an emoji does not leave a lone surrogate", () => {
+		const out = oneLine(`${"a".repeat(98)}😀 뒤`);
+		expect(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(out)).toBe(false);
+		expect(out.endsWith("…")).toBe(true);
+	});
+});
+
+describe("default synth model after a fallback", () => {
+	test("a replaced models[0] is not asked to synthesize", async () => {
+		const stages: string[] = [];
+		const call: CouncilCall = async (input) => {
+			stages.push(`${input.stage}:${input.model}`);
+			if (input.model === "a/x") return { ok: false, output: "", failure: "down" };
+			return { ok: true, output: `ans ${input.model}` };
+		};
+		const out = await runCouncil({
+			config: { models: ["a/x", "b/y"], fallbacks: { "a/x": "z/w" } },
+			question: "Q?",
+			call,
+		});
+		expect(out.ok).toBe(true);
+		expect(stages.filter((s) => s.startsWith("synth:"))).toEqual(["synth:z/w"]);
+	});
+
+	test("an explicitly configured synthModel that was replaced synthesizes on its substitute", async () => {
+		const stages: string[] = [];
+		const call: CouncilCall = async (input) => {
+			stages.push(`${input.stage}:${input.model}`);
+			if (input.model === "a/x") return { ok: false, output: "", failure: "down" };
+			return { ok: true, output: `ans ${input.model}` };
+		};
+		const out = await runCouncil({
+			config: { models: ["a/x", "b/y", "c/z"], fallbacks: { "a/x": "d/w" }, synthModel: "a/x", critiqueRounds: 0 },
+			question: "Q?",
+			call,
+		});
+		expect(out.ok).toBe(true);
+		expect(stages).toEqual(["answer:a/x", "answer:b/y", "answer:c/z", "answer:d/w", "synth:d/w"]);
+		expect(out.text).toContain("종합 d/w");
+	});
+
+	test("when the substitute of the configured synthModel also failed, synthesis falls back to the first survivor", async () => {
+		const stages: string[] = [];
+		const call: CouncilCall = async (input) => {
+			stages.push(`${input.stage}:${input.model}`);
+			if (input.model === "a/x" || input.model === "d/w") return { ok: false, output: "", failure: "down" };
+			return { ok: true, output: `ans ${input.model}` };
+		};
+		const out = await runCouncil({
+			config: { models: ["a/x", "b/y", "c/z"], fallbacks: { "a/x": "d/w" }, synthModel: "a/x", critiqueRounds: 0 },
+			question: "Q?",
+			call,
+		});
+		expect(out.ok).toBe(true);
+		expect(stages.filter((s) => s.startsWith("synth:"))).toEqual(["synth:b/y"]);
 	});
 });

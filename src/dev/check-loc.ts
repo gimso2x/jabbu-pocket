@@ -1,6 +1,7 @@
-// 줄 수 래칫: src 트리 `.ts` 줄 수가 기준선·새 파일 한도를 넘으면 실패한다.
+// 줄 수 래칫: src 트리 `.ts` 줄 수가 기준선·새 파일 한도를 넘거나 test 총줄 수가 loc-total.json 상한을 넘으면 실패한다.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { checkTotals, countLines } from "./loc-total";
 
 /** 기준선에 없는 새 파일이 넘을 수 없는 줄 수. */
 export const NEW_FILE_MAX = 400;
@@ -10,11 +11,6 @@ export const LOC_SLACK = 5;
 export type LocCounts = Record<string, number>;
 
 const BASELINE = "src/dev/loc-baseline.json";
-
-/** 텍스트의 줄 수. 끝 개행은 빈 줄을 더하지 않는다(`"a\n"`은 1줄). */
-export function countLines(text: string): number {
-	return text === "" ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
-}
 
 /** `root` 아래 src 트리의 `.ts` 파일 줄 수. 키는 `root` 기준 상대경로이고 이름순이다. */
 export function scanLoc(root: string): LocCounts {
@@ -48,9 +44,10 @@ export function lowerBaseline(counts: LocCounts, baseline: LocCounts): LocCounts
 
 if (import.meta.main) {
 	const repo = join(import.meta.dir, "..", "..");
+	const update = process.argv.includes("--update");
 	const baseline = JSON.parse(readFileSync(join(repo, ...BASELINE.split("/")), "utf8")) as LocCounts;
 	const counts = scanLoc(repo);
-	if (process.argv.includes("--update")) {
+	if (update) {
 		const next = lowerBaseline(counts, baseline);
 		writeFileSync(join(repo, ...BASELINE.split("/")), `${JSON.stringify(next, null, "\t")}\n`);
 		console.log(`[check-loc] 기준선 하향 ${Object.keys(next).filter((f) => next[f] !== baseline[f]).length}건`);
@@ -60,8 +57,8 @@ if (import.meta.main) {
 			console.log(`[check-loc] 줄어든 파일 ${shrank.length}개 — bun src/dev/check-loc.ts --update로 기준선을 내리세요`);
 	}
 	const over = locViolations(counts, baseline);
-	for (const line of over) console.error(line);
 	const hint = `[check-loc] ${over.length}건 초과. 파일을 줄이거나 나누세요(기준선은 ${BASELINE}, 올리지 않습니다).`;
-	if (over.length > 0) console.error(hint);
-	process.exitCode = over.length > 0 ? 1 : 0;
+	const failures = [...over, ...(over.length > 0 ? [hint] : []), ...checkTotals(repo, update)];
+	for (const line of failures) console.error(line);
+	process.exitCode = failures.length > 0 ? 1 : 0;
 }

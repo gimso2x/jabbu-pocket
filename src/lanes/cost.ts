@@ -1,6 +1,6 @@
 import { dirname } from "node:path";
+import type { LaneRow } from "../store/lane-rows";
 import { conversationSessionFiles, summarizeSessionFiles, type UsageTotals } from "../turn/usage";
-import type { LaneRow } from "./status";
 
 /**
  * Totals token and cost across every session JSONL of the lane's origin directory (all epochs and subagents).

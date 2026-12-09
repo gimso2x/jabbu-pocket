@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openBotStore } from "../src/core/origin";
-import { readStatusFromDb } from "../src/daemon/status";
+import { readStatusFromDb } from "../src/ops/status";
 
 let dir: string;
 beforeEach(() => {

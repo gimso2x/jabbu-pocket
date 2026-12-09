@@ -1,4 +1,4 @@
-import { redact } from "../redact";
+import { redact, secretIndexGeneration } from "../redact";
 import { INJECTION_WARNING_HEAD } from "../safety/injection";
 import { QUOTED_HEADER } from "./normalize";
 import { extractPeerPreview } from "./preview-peer";
@@ -45,6 +45,40 @@ export function previewLine(text: string, fallback?: string, limit = PREVIEW_CHA
 		const name = fallback === undefined ? files.filter((f) => f !== "").join(", ") : redact(fallback).trim();
 		line = name === "" ? "[첨부]" : `[첨부] ${name.replace(/\s+/g, " ")}`;
 	}
-	const chars = Array.from(line);
-	return chars.length > limit ? `${chars.slice(0, limit - 1).join("")}…` : line;
+	// Count code points only as far as the cap: a request can be kilobytes long and the line keeps `limit` of them.
+	let count = 0;
+	let at = 0;
+	let keep = 0; // UTF-16 length of the first `limit - 1` code points
+	for (const char of line) {
+		if (count === limit - 1) keep = at;
+		count += 1;
+		if (count > limit) return `${line.slice(0, keep)}…`;
+		at += char.length;
+	}
+	return line;
+}
+
+/** Most distinct texts the memo keeps; a full memo starts over. A key is a whole request (up to 7.5 KB). */
+const MEMO_LIMIT = 1024;
+let lines = new Map<string, string>();
+let linesGeneration = secretIndexGeneration;
+
+/**
+ * A {@link previewLine} that makes each distinct text's line once, also across snapshot builds: the dashboard shows the
+ * same requests build after build. The lines depend on the secret index, so a memo made under an older index is dropped
+ * whole (a secret indexed since must mask the line), and the memo is dropped when it is full.
+ */
+export function previewMemo(): (text: string) => string {
+	return (text) => {
+		if (linesGeneration !== secretIndexGeneration || lines.size >= MEMO_LIMIT) {
+			lines = new Map();
+			linesGeneration = secretIndexGeneration;
+		}
+		let line = lines.get(text);
+		if (line === undefined) {
+			line = previewLine(text);
+			lines.set(text, line);
+		}
+		return line;
+	};
 }

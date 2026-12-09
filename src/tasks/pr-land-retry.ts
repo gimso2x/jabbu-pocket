@@ -1,8 +1,8 @@
 import type { ChannelRegistry } from "../channel/registry";
+import { TASK_RISKS } from "../lane-meta-deps";
 import type { AutoLandPolicy } from "./auto-land-policy";
 import { CANCEL_NOTE, cancelButton, FIX_NOTE, fixButton } from "./card-buttons";
 import { digest } from "./checker";
-import { TASK_RISKS } from "./docs";
 import type { TaskLandOutcome } from "./land";
 import type { TaskLedger, TaskRow } from "./ledger";
 import { buildMergeSettledCard, postToThread, type TaskCard, type TaskChatLog, taskMergeActionId } from "./notify";

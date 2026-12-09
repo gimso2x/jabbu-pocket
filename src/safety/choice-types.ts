@@ -165,7 +165,8 @@ export const DETAIL_SECTIONS: Array<{ key: keyof ApprovalDetail; label: string }
 ];
 
 export const REVERSIBLE_ONLY =
-	/(?:되돌리기\s*가능|되돌릴\s*수\s*있|복구\s*가능|복구할\s*수\s*있|원복\s*가능|\b(?:reversible|can\s+be\s+(?:reverted|undone|rolled\s+back))\b)/i;
+	/(?:되돌리기\s*가능|되돌릴\s*수\s*있|복구\s*가능|복구할\s*수\s*있|원복\s*가능|복원\s*가능|롤백\s*가능|취소\s*가능|(?:복원|롤백|취소|원복)할\s*수\s*있|\b(?:reversible|undoable|revertible|restorable|(?:can|could)\s+be\s+(?:reverted|undone|rolled\s+back|reversed|restored|cancelled|canceled))\b)/i;
 export const IRREVERSIBLE_CUE =
-	/(?:불가|없음|없습니다|없다|못\s*함|못함|어려움|어렵|안\s*됨|안됨|영구|되돌릴\s*수\s*없|복구할\s*수\s*없|\b(?:irreversible|cannot|can't|permanent|impossible|not\s+reversible)\b)/i;
+	/(?:불가|없음|없습니다|없다|못\s*함|못함|어려움|어렵|안\s*됨|안됨|영구|손실|일부|부분|남(?:음|습니다)|낮(?:음|습니다)|되돌릴\s*수\s*없|복구할\s*수\s*없|\b(?:irreversible|cannot|can't|permanent|impossible|not\s+reversible|lost)\b)/i;
+export const NONE_EXTERNAL = /^\s*(?:없음|없습니다|해당\s*없음|none|n\/a)\s*$/i;
 /** The filled sections, redacted and cut to `FIELD_LIMIT`; drops reversible-only `rollback` hints so cards never contradict the label. */

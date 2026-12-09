@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { cutCodePointSafe } from "../channel/text";
 import { isRecord } from "../omp/type-guards";
 import { byteLength, maskPersonal, redact } from "../redact";
 import { iterJsonlRecords, readJsonlRecords, readJsonlRecordsCounted } from "./jsonl";
@@ -31,7 +32,7 @@ export const oneLineText = (value: unknown, limit: number): string | undefined =
 	if (typeof value !== "string") return undefined;
 	const line = maskText(value).replace(/\s+/g, " ").trim();
 	if (line === "") return undefined;
-	return line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
+	return line.length > limit ? `${cutCodePointSafe(line, limit - 1)}…` : line;
 };
 const text = oneLineText;
 

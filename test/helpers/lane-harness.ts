@@ -83,15 +83,15 @@ export type LaneHarnessExtra = Partial<
 		| "attachStartedAt"
 		| "wikiNotes"
 		| "requestApproval"
+		| "stopWhenIdle"
 		| "prTools"
 		| "landMode"
-		| "remoteLane"
 		| "laneForumId"
 		| "prLandSeams"
 		| "hostLoad"
 		| "hostSessions"
 		| "laneModels"
-		| "ownerSilenceConfig"
+		| "ownerSilenceMinutes"
 		| "statfs"
 	>
 > & {

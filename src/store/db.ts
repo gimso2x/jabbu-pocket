@@ -10,30 +10,11 @@ import {
 	parseChatOrigin,
 	platformOfConversationId,
 } from "../core/origin-key";
+import { isTaskOrigin, LANE_ORIGIN_PREFIX, MONITOR_ORIGIN_PREFIX, monitorOrigin } from "../core/origin-prefixes";
 import { previewLine } from "../core/preview-line";
 import { COMMAND_OP_REF, parseCommand } from "../core/types";
-import type { LaneReservation, ReservationState } from "../lanes/reservations";
-import {
-	assertLaneTransition,
-	isTaskOrigin,
-	LANE_ORIGIN_PREFIX,
-	type LaneHistoryEntry,
-	type LaneMeta,
-	type LaneRow,
-	type LaneStatus,
-} from "../lanes/status";
-import {
-	CHECK_ERROR_ALERT_STREAK,
-	type CheckErrorAlert,
-	MONITOR_ORIGIN_PREFIX,
-	MonitorLedger,
-	type MonitorRow,
-	type MonitorSql,
-	monitorOrigin,
-	withoutMarkerLines,
-} from "../monitors/ledger";
+import { stripToolCallMarkup } from "../omp/tool-markup";
 import type { ApprovalDetail, ApprovalInput, AutoChoiceInput, ExpiredApproval } from "../safety/approval";
-import { TaskLedger } from "../tasks/ledger";
 import { type CardAnswerVerdict, insertCardAnswer, judgeCardAnswer } from "./card-answers";
 import { claimPendingDispatched, claimPendingSending, type DispatchInput, markRowDispatched } from "./db-claim";
 import { type DeliveryConflict, DeliveryConflictTracker, sha12 } from "./db-delivery-conflict";
@@ -49,7 +30,6 @@ import {
 	type InboundRow,
 	type InboundSql,
 	type LaneReservationSql,
-	type LaneSql,
 	type OriginRow,
 	type OriginSettings,
 	type RecallCandidate,
@@ -61,7 +41,6 @@ import {
 	toWikiTurn,
 	type WikiTurnInput,
 	type WikiTurnRow,
-	type WikiTurnSql,
 } from "./db-rows";
 import { PEER_CALL_KEEP_MS, SCHEMA } from "./db-schema";
 import { deliveryClaimWhere, hasEarlierPendingDelivery } from "./delivery-claim";
@@ -70,6 +49,23 @@ import { inboundIdentity } from "./inbound-identity";
 import { countIncident, incidentSignature, resolveIncidents } from "./incidents";
 import { LaneBoardStore } from "./lane-board";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "./lane-duration";
+import { listLaneRows } from "./lane-list";
+import type { LaneMeta } from "./lane-meta";
+import {
+	assertLaneTransition,
+	type LaneHistoryEntry,
+	type LaneReservation,
+	type LaneRow,
+	type LaneStatus,
+	type ReservationState,
+} from "./lane-rows";
+import {
+	CHECK_ERROR_ALERT_STREAK,
+	type CheckErrorAlert,
+	type MonitorChannels,
+	type MonitorSettlement,
+	withoutMarkerLines,
+} from "./monitor-settlement";
 import { checkSchemaVersion, stampSchemaVersion } from "./schema-version";
 import {
 	assertInboundTransition,
@@ -88,7 +84,6 @@ import { WebMessageStore } from "./web-messages";
 const EMPTY_ANSWER = "(응답 없음)";
 /** Op ref suffix of the copy delivery of a completion report / monitor event (same origin, distinct unique key). */
 export const LOG_COPY_SUFFIX = ":log-copy";
-const MONITOR_COPY_SUFFIX = ":copy";
 /** Op ref infix of the pointer a steered message's own thread gets (`<opRef>:steer:<n>`). */
 const STEER_NOTICE_SUFFIX = ":steer:";
 const STEER_NOTICE_HEAD = "↪ 이 요청은 진행 중이던 작업에 합쳐져서 답을 다른 스레드에 올렸어";
@@ -132,6 +127,10 @@ const OWNER_INBOUND_COUNT_SQL = "SELECT COUNT(*) AS n FROM inbound WHERE peer_us
 /** Per-state delivery row counts (`GROUP BY`). */
 const DELIVERY_COUNT_SQL = "SELECT state, COUNT(*) AS n FROM deliveries GROUP BY state";
 
+/** Pending owner notices on one thread for one normalized error, oldest first. */
+const PENDING_AGGREGATE_SQL =
+	"SELECT * FROM deliveries WHERE thread_ref = ? AND state = 'pending' AND op_ref LIKE ? ORDER BY delivery_id";
+
 const PEER_INBOUND_SQL = "SELECT 1 FROM inbound WHERE origin_key = ? AND peer_user_id IS NOT NULL LIMIT 1";
 
 const PEER_INBOUND_SINCE_SQL =
@@ -156,6 +155,10 @@ export const PEER_SILENCE_OP_PREFIX = "peer-silence:";
 export const MONITOR_NOTICE_OP_PREFIX = "monitor-notice:";
 /** Op ref prefix of a check-error notice (`monitor-check-error:<ms>`). */
 export const MONITOR_CHECK_ERROR_OP_PREFIX = "monitor-check-error:";
+/** Cross-monitor aggregation (r61 F6): monitors alerting on the same normalized error share one owner notice while the first notice is still pending. */
+const MONITOR_NOTICE_AGGREGATE_MS = 10 * 60_000;
+/** Key no monitor id can be (`m` + 8 hex): the aggregate identity of a normalized error across monitors. */
+const MONITOR_AGGREGATE_KEY = "*";
 /** Op ref prefix of the one owner notice a held delivery gets (`ambiguous-notice:<delivery_id>`); like a peer alert it never finishes a thread's status. */
 export const AMBIGUOUS_NOTICE_OP_PREFIX = "ambiguous-notice:";
 
@@ -219,6 +222,31 @@ const MAX_LANE_HISTORY = 200;
 
 type DailyUsageInput = { day: string; originKey: string; cost: number; calls: number };
 
+/** Whether a recall row is bookkeeping (a chat command, command answer, failure notice or steer pointer). */
+const isRecallBookkeeping = (row: { kind: string; text: string; opRef: string | null }): boolean =>
+	row.kind === "inbound"
+		? parseCommand(row.text) !== undefined
+		: (row.opRef !== null && COMMAND_OP_REF.test(row.opRef)) ||
+			row.text.startsWith(STEER_NOTICE_HEAD) ||
+			failureNoticeBody(row.text);
+
+/** Permalink suffix for a thread answer, or "" at the top level. */
+const threadLink = (ref: { channel: string; threadTs: string } | undefined): string =>
+	ref === undefined || ref.threadTs === TOP_LEVEL_TS ? "" : `${THREAD_LINK_PREFIX}${ref.channel}:${ref.threadTs}}}`;
+
+/** Parameters a multi-row select accepts. */
+type SqlParams = (string | number | null)[];
+
+/** Monitor ledger hooks the store answers: a check-error alert to post, and whether it has a destination. */
+type MonitorAlerts = { onCheckErrorAlert: (alert: CheckErrorAlert) => void; canAlert: (monitorId: string) => boolean };
+/** Builds the ledgers above the store on its connection (db, options, alerts); they become `store.monitors` / `store.tasks`. */
+type LedgerMaker = (db: Database, o: StoreOptions, a: MonitorAlerts) => { monitors: MonitorSettlement; tasks: object };
+let makeLedgers: LedgerMaker | undefined;
+/** `monitors/store-ledgers` registers the maker on import and types the two fields (`declare module`): the store cannot import a layer above it. */
+export function registerStoreLedgers(make: LedgerMaker): void {
+	makeLedgers = make;
+}
+
 export class Store {
 	private readonly db: Database;
 	private readonly clock: StoreClock;
@@ -226,10 +254,8 @@ export class Store {
 	private readonly hooks: NonNullable<StoreOptions["hooks"]>;
 	/** Deliveries that were inflight when the previous process died; re-queued with redelivered=1 at open. */
 	readonly recoveredInflight: number;
-	/** Monitor definitions, slots and events; shares this connection so answers settle in the same transaction. */
-	readonly monitors: MonitorLedger;
-	/** [TASK] registry; shares this connection. */
-	readonly tasks: TaskLedger;
+	/** `store.monitors` seen as the settlement view; shares this connection so answers settle in the same transaction. */
+	private readonly settlement: MonitorSettlement;
 	readonly web: WebMessageStore;
 	/** Lane board posts and per-reader cursors; shares this connection. */
 	readonly laneBoard: LaneBoardStore;
@@ -241,6 +267,8 @@ export class Store {
 	/** Rows `sweepExpired` expired that no adapter took yet (`takeExpired`); taking one marks it in the ledger (`expired_handed_at`), so a restart hands it over no more. Re-seeded from untaken `expired` rows at open, so a restart before any pump took them does not lose their status finish. */
 	private expiredUnfinished: DeliveryRow[] = [];
 	private peerCallPolicy: PeerCallPolicy | undefined;
+	/** Closed lanes the lane tick found settled (name → `updated_at` read, see `tickLanes`); any write to a lane forgets it. */
+	readonly settledLanes = new Map<string, number>();
 
 	/**
 	 * Start and config reload: confirmed deliveries from now on are recorded as peer calls under `policy`. `undefined`
@@ -284,17 +312,17 @@ export class Store {
 		this.db.run(SCHEMA);
 		try {
 			migrateSchema(this.db);
+			if (makeLedgers === undefined) throw new Error("store ledgers not registered: import monitors/store-ledgers");
+			const ledgers = makeLedgers(this.db, options, {
+				onCheckErrorAlert: (alert) => this.postCheckErrorNotice(alert),
+				canAlert: (id) => Boolean(this.alertChannels.discord ?? this.ownerHome()) || this.noteUnroutableCheckError(id),
+			});
+			this.settlement = ledgers.monitors;
+			Object.assign(this, ledgers);
 		} catch (error) {
 			this.db.close();
 			throw error;
 		}
-		this.monitors = new MonitorLedger(this.db, {
-			clock: options.clock,
-			redact: options.redact,
-			onCheckErrorAlert: (alert) => this.postCheckErrorNotice(alert),
-			canAlert: (id) => Boolean(this.alertChannels.discord ?? this.ownerHome()) || this.noteUnroutableCheckError(id),
-		});
-		this.tasks = new TaskLedger(this.db, { clock: options.clock, timezone: options.timezone });
 		this.web = new WebMessageStore(this.db, options.clock, options.redact);
 		this.laneBoard = new LaneBoardStore(this.db, options.clock, options.redact);
 		this.followups = new FollowupLedger(this.db);
@@ -327,6 +355,11 @@ export class Store {
 	#row<Sql, Row>(sql: string, convert: (row: Sql) => Row, ...params: Array<string | number>): Row | undefined {
 		const row = this.db.query(sql).get(...params) as Sql | null;
 		return row ? convert(row) : undefined;
+	}
+
+	/** Rows of a multi-row query, converted. */
+	private selectRows<Sql, Row>(sql: string, convert: (row: Sql) => Row, ...params: SqlParams): Row[] {
+		return (this.db.query(sql).all(...params) as Sql[]).map(convert);
 	}
 
 	getOrigin(originKey: string): OriginRow | undefined {
@@ -460,17 +493,10 @@ export class Store {
 		return this.db.transaction((): ExpiredApproval[] => {
 			const rows = this.db
 				.query(
-					`SELECT approval_id, channel, message_ts, summary, origin_thread_ref, mirror_ref FROM approvals
+					`SELECT approval_id AS approvalId, channel, message_ts AS messageTs, summary, origin_thread_ref AS originThreadRef, mirror_ref AS mirrorRef FROM approvals
 					 WHERE status = 'pending' AND (${due ? "expires_at <= ?" : "1 = 1"})`,
 				)
-				.all(...(due ? [now] : [])) as Array<{
-				approval_id: string;
-				channel: string;
-				message_ts: string;
-				summary: string;
-				origin_thread_ref: string | null;
-				mirror_ref: string | null;
-			}>;
+				.all(...(due ? [now] : [])) as ExpiredApproval[];
 			if (rows.length === 0) return [];
 			this.db
 				.query(
@@ -478,14 +504,7 @@ export class Store {
 					 WHERE status = 'pending' AND (${due ? "expires_at <= ?" : "1 = 1"})`,
 				)
 				.run(...(due ? [now, now] : [now]));
-			return rows.map((row) => ({
-				approvalId: row.approval_id,
-				channel: row.channel,
-				messageTs: row.message_ts,
-				summary: row.summary,
-				originThreadRef: row.origin_thread_ref,
-				mirrorRef: row.mirror_ref,
-			}));
+			return rows;
 		})();
 	}
 
@@ -495,26 +514,6 @@ export class Store {
 			.query("SELECT origin_key FROM origins WHERE origin_key LIKE ? ORDER BY origin_key")
 			.all(`${platform}/%`) as Array<{ origin_key: string }>;
 		return rows.map((row) => row.origin_key);
-	}
-
-	/**
-	 * Threads the bot answered in recently on one chat platform's origins (deliveries carry `<channel>:<rootTs>`),
-	 * newest first — backfill thread targets. The 7-day window and cap mirror the upstream participated-thread
-	 * tracking. Top-level posts (`<channel>:-`: slash-command answers, log-channel copies) have no thread to read, so
-	 * they are never targets.
-	 */
-	listThreadTargets(platform: ChatPlatform, since: number, limit: number): Array<{ channel: string; rootTs: string }> {
-		const rows = this.db
-			.query(
-				`SELECT origin_key, thread_ref, MAX(created_at) AS last FROM deliveries
-				 WHERE thread_ref IS NOT NULL AND thread_ref NOT LIKE ? AND origin_key LIKE ? AND created_at >= ?
-				 GROUP BY origin_key, thread_ref ORDER BY last DESC LIMIT ?`,
-			)
-			.all(`%:${TOP_LEVEL_TS}`, `${platform}/%`, since, limit) as Array<{ origin_key: string; thread_ref: string }>;
-		return rows
-			.map((row) => parseThreadRef(row.thread_ref))
-			.filter((parsed): parsed is { channel: string; threadTs: string } => parsed !== undefined)
-			.map((parsed) => ({ channel: parsed.channel, rootTs: parsed.threadTs }));
 	}
 
 	/**
@@ -548,14 +547,11 @@ export class Store {
 	/** `null` clears a setting (back to the omp default); `undefined` leaves it unchanged. */
 	setOriginSettings(originKey: string, settings: Partial<OriginSettings>): OriginRow {
 		const origin = this.requireOrigin(originKey);
+		const model = settings.model === undefined ? origin.model : settings.model;
+		const thinking = settings.thinking === undefined ? origin.thinking : settings.thinking;
 		this.db
 			.query("UPDATE origins SET model = ?, thinking = ?, updated_at = ? WHERE origin_key = ?")
-			.run(
-				settings.model === undefined ? origin.model : settings.model,
-				settings.thinking === undefined ? origin.thinking : settings.thinking,
-				this.clock.now(),
-				originKey,
-			);
+			.run(model, thinking, this.clock.now(), originKey);
 		return this.requireOrigin(originKey);
 	}
 
@@ -586,6 +582,7 @@ export class Store {
 		originKey: string;
 		platformMessageId: string;
 		textRef: string;
+		identityText?: string; // duplicate-check text when `textRef` wraps the message (closed-lane prefix)
 		threadRef?: string;
 		/** Set only for a peer bot's row (taints the origin: see `originHasPeerInbound`). */
 		peerUserId?: string | null;
@@ -615,7 +612,8 @@ export class Store {
 			);
 		const row = this.requireInbound(input.platformMessageId);
 		if (result.changes === 1) return { inserted: true, row, conflict: false };
-		if (inboundIdentity(row.textRef) === inboundIdentity(text)) return { inserted: false, row, conflict: false };
+		const same = inboundIdentity(this.redact(input.identityText ?? input.textRef));
+		if (inboundIdentity(row.textRef) === same) return { inserted: false, row, conflict: false };
 		this.db
 			.query("INSERT INTO inbound_conflicts (platform_message_id, origin_key, created_at) VALUES (?, ?, ?)")
 			.run(input.platformMessageId, input.originKey, this.clock.now());
@@ -640,25 +638,24 @@ export class Store {
 
 	/**
 	 * Inbound rows in arrival order. Each filter combination has its own fixed SQL: an `(? IS NULL OR …)` predicate
-	 * cannot use an index, so the 15-second pending sweep would scan the whole table. With `limit`, only the
-	 * newest owner rows after `after` come back (newest first), for bounded evidence reads.
+	 * cannot use an index (the 15-second pending sweep would scan the table). With `limit`: newest owner rows after `after`.
 	 */
 	listInbound(filter: { originKey?: string; state?: InboundState; after?: number; limit?: number } = {}): InboundRow[] {
 		const { originKey, state, after, limit } = filter;
-		const rows = (
-			originKey !== undefined && limit !== undefined
-				? this.db.query(OWNER_SAID_SQL).all(originKey, after ?? Number.MIN_SAFE_INTEGER, limit)
-				: originKey !== undefined && state !== undefined
-					? this.db
-							.query("SELECT * FROM inbound WHERE origin_key = ? AND state = ? ORDER BY inbound_id")
-							.all(originKey, state)
-					: originKey !== undefined
-						? this.db.query("SELECT * FROM inbound WHERE origin_key = ? ORDER BY inbound_id").all(originKey)
-						: state !== undefined
-							? this.db.query("SELECT * FROM inbound WHERE state = ? ORDER BY inbound_id").all(state)
-							: this.db.query("SELECT * FROM inbound ORDER BY inbound_id").all()
-		) as InboundSql[];
-		return rows.map(toInbound);
+		return originKey !== undefined && limit !== undefined
+			? this.selectRows(OWNER_SAID_SQL, toInbound, originKey, after ?? Number.MIN_SAFE_INTEGER, limit)
+			: originKey !== undefined && state !== undefined
+				? this.selectRows(
+						"SELECT * FROM inbound WHERE origin_key = ? AND state = ? ORDER BY inbound_id",
+						toInbound,
+						originKey,
+						state,
+					)
+				: originKey !== undefined
+					? this.selectRows("SELECT * FROM inbound WHERE origin_key = ? ORDER BY inbound_id", toInbound, originKey)
+					: state !== undefined
+						? this.selectRows("SELECT * FROM inbound WHERE state = ? ORDER BY inbound_id", toInbound, state)
+						: this.selectRows("SELECT * FROM inbound ORDER BY inbound_id", toInbound);
 	}
 
 	/** Per-state inbound row counts (`GROUP BY`, `sending` counted as dispatched); /status counts without loading rows. */
@@ -698,15 +695,6 @@ export class Store {
 	}
 	claimDispatched(platformMessageId: string, input: DispatchInput): InboundRow | undefined {
 		return claimPendingDispatched(this.db, platformMessageId, input, this.clock.now());
-	}
-
-	/** pending -> sending: the write-ahead right before a prompt or steer, with the leafId cursor taken before it. */
-	markSending(platformMessageId: string, entryCursor: string | null): InboundRow {
-		assertInboundTransition(this.requireInbound(platformMessageId).state, "sending");
-		this.db
-			.query("UPDATE inbound SET state = 'sending', entry_cursor = ? WHERE platform_message_id = ?")
-			.run(entryCursor, platformMessageId);
-		return this.requireInbound(platformMessageId);
 	}
 
 	/** Every `sending` row (of one origin, or all) -> uncertain: a send that never got its outcome is never repeated. */
@@ -812,28 +800,29 @@ export class Store {
 	 * Recall candidates of one conversation space (its platform read from the id), newest first: owner messages and confirmed first-part bot
 	 * answers (never a peer bot turn's answer, matched via its inbound row's op_ref) of the last 90 days whose origin AND thread both belong to `channel` (a DM origin's steer pointer into
 	 * a channel thread is excluded by the origin test), other than the `excludeThreadRef` thread and top-level posts.
-	 * Chat commands, command answers, failure notices and steer pointers are dropped after the query.
+	 * Chat commands, command answers, failure notices and steer pointers are dropped after the query. Thread origins are a key range and `+state` keeps `deliveries_state_next` out, so both sides read by origin_key.
 	 */
 	listRecallCandidates(channel: string, excludeThreadRef: string, limit: number): RecallCandidate[] {
 		const platform = platformOfConversationId(channel);
 		if (platform === undefined) return [];
 		const chEsc = channel.replace(/[\\%_]/g, (c) => `\\${c}`);
-		const scope = `(origin_key = $dm OR origin_key = $chKey OR origin_key LIKE $threads ESCAPE '\\')
+		const scope = `(origin_key = $dm OR origin_key = $chKey OR (origin_key >= $threadsFrom AND origin_key < $threadsTo))
 			AND thread_ref LIKE $chEsc || ':%' ESCAPE '\\' AND thread_ref <> $ch || ':-' AND thread_ref <> $exclude
 			AND created_at >= $since`;
 		const rows = this.db
 			.query(
-				`SELECT 'inbound' AS kind, origin_key, thread_ref, created_at, substr(text_ref, 1, 1200) AS text, op_ref
+				`SELECT 'inbound' AS kind, origin_key AS originKey, thread_ref AS threadRef, created_at AS createdAt, substr(text_ref, 1, 1200) AS text, op_ref AS opRef
 				 FROM inbound WHERE ${scope} AND state <> 'discarded' AND peer_user_id IS NULL
 				 UNION ALL
-				 SELECT 'delivery' AS kind, origin_key, thread_ref, created_at, substr(body, 1, 1200) AS text, op_ref
-				 FROM deliveries WHERE ${scope} AND state = 'confirmed' AND part = 0 AND NOT EXISTS (SELECT 1 FROM inbound i2 WHERE i2.op_ref = deliveries.op_ref AND i2.thread_ref = deliveries.thread_ref AND i2.peer_user_id IS NOT NULL)
+				 SELECT 'delivery' AS kind, origin_key AS originKey, thread_ref AS threadRef, created_at AS createdAt, substr(body, 1, 1200) AS text, op_ref AS opRef
+				 FROM deliveries WHERE ${scope} AND +state = 'confirmed' AND part = 0 AND NOT EXISTS (SELECT 1 FROM inbound i2 WHERE i2.op_ref = deliveries.op_ref AND i2.thread_ref = deliveries.thread_ref AND i2.peer_user_id IS NOT NULL)
 				 ORDER BY created_at DESC LIMIT $limit`,
 			)
 			.all({
 				$dm: `${platform}/dm/${channel}`,
 				$chKey: `${platform}/ch/${channel}`,
-				$threads: `${platform}/ch/${chEsc}/t/%`,
+				$threadsFrom: `${platform}/ch/${channel}/t/`,
+				$threadsTo: `${platform}/ch/${channel}/t0`,
 				$ch: channel,
 				$chEsc: chEsc,
 				$exclude: excludeThreadRef,
@@ -841,31 +830,13 @@ export class Store {
 				$limit: limit,
 			}) as Array<{
 			kind: RecallCandidate["kind"];
-			origin_key: string;
-			thread_ref: string;
-			created_at: number;
+			originKey: string;
+			threadRef: string;
+			createdAt: number;
 			text: string;
-			op_ref: string | null;
+			opRef: string | null;
 		}>;
-		const candidates: RecallCandidate[] = [];
-		for (const row of rows) {
-			const bookkeeping =
-				row.kind === "inbound"
-					? parseCommand(row.text) !== undefined
-					: (row.op_ref !== null && COMMAND_OP_REF.test(row.op_ref)) ||
-						row.text.startsWith(STEER_NOTICE_HEAD) ||
-						failureNoticeBody(row.text);
-			if (bookkeeping) continue;
-			candidates.push({
-				kind: row.kind,
-				originKey: row.origin_key,
-				threadRef: row.thread_ref,
-				createdAt: row.created_at,
-				text: row.text,
-				opRef: row.op_ref,
-			});
-		}
-		return candidates;
+		return rows.filter((row) => !isRecallBookkeeping(row));
 	}
 
 	/**
@@ -935,9 +906,8 @@ export class Store {
 			const task = isTaskOrigin(input.originKey);
 			if (!task) this.deliveryConflicts.checkParts(input.originKey, input.opRef, input.parts.length);
 			const rows = task ? [] : input.parts.map((b, part) => this.insertDelivery(input, part, b));
-			const whole = input.answer ?? input.parts.join("\n");
-			this.notifySteeredThreads(input, steered, whole);
-			this.copyCompletion(input, whole);
+			this.notifySteeredThreads(input, steered, input.answer ?? input.parts.join("\n"));
+			this.copyCompletion(input, input.answer ?? input.parts.join("\n"));
 			return rows;
 		})();
 	}
@@ -997,16 +967,13 @@ export class Store {
 		body: string,
 	): void {
 		if (threads.length === 0) return;
-		const answered = parseThreadRef(input.threadRef);
-		const link =
-			answered === undefined || answered.threadTs === TOP_LEVEL_TS
-				? ""
-				: `${THREAD_LINK_PREFIX}${answered.channel}:${answered.threadTs}}}`;
+		const link = threadLink(parseThreadRef(input.threadRef));
+		const quoted = stripToolCallMarkup(body);
 		threads.forEach((threadRef, n) => {
 			this.insertDelivery(
 				{ originKey: input.originKey, opRef: `${input.opRef}${STEER_NOTICE_SUFFIX}${n}`, threadRef },
 				0,
-				`${STEER_NOTICE_HEAD}\n> ${cutCodePointSafe((body.split("\n").find((line) => line.trim() !== "") ?? "").trim(), 200)}${link}`,
+				`${STEER_NOTICE_HEAD}\n> ${cutCodePointSafe((quoted.split("\n").find((line) => line.trim() !== "") ?? "").trim(), 200)}${link}`,
 			);
 		});
 	}
@@ -1033,10 +1000,7 @@ export class Store {
 			: parseChatOrigin(input.originKey)?.kind === "dm"
 				? "DM"
 				: `<#${channel}>`;
-		const link =
-			requested === undefined || requested.threadTs === TOP_LEVEL_TS
-				? ""
-				: `${THREAD_LINK_PREFIX}${requested.channel}:${requested.threadTs}}}`;
+		const link = threadLink(requested);
 		this.insertDelivery(
 			{
 				originKey: input.originKey,
@@ -1086,14 +1050,8 @@ export class Store {
 		injected: boolean;
 	}): { inserted: boolean } {
 		return this.db.transaction(() => {
-			const { inserted } = this.recordInbound({
-				originKey: input.originKey,
-				platformMessageId: input.platformMessageId,
-				textRef: input.textRef,
-				threadRef: input.threadRef,
-				peerUserId: input.peerUserId,
-				injected: input.injected,
-			});
+			// recordInbound reads only the resume-row fields of this input (opRef/notice are for the failure below).
+			const { inserted } = this.recordInbound(input);
 			this.recordTurnFailure(input);
 			return { inserted };
 		})();
@@ -1101,10 +1059,6 @@ export class Store {
 
 	// ---- monitors ----
 
-	/** Raw monitor rows for the live status report: one bad row must not kill `!status` (each row is parsed by the caller). */
-	listMonitorRows(): MonitorSql[] {
-		return this.db.query("SELECT * FROM monitors ORDER BY created_at, id").all() as MonitorSql[];
-	}
 	/**
 	 * The owner's live DM origin key on `platform` (`<platform>/dm/<id>`), newest by updated_at — undefined before the
 	 * owner ever DM'd there.
@@ -1199,19 +1153,15 @@ export class Store {
 					this.failMonitorEvent(eventId, "[turn failed] empty_answer");
 					continue;
 				}
-				const settled = this.monitors.settleAnswered(eventId, text);
+				const settled = this.settlement.settleAnswered(eventId, text);
 				if (settled === undefined) continue;
 				// A monitor that ran to a normal answer is healthy: its open incidents resolve.
-				this.monitors.resolveMonitorIncidents(settled.event.monitorId);
-				const monitor = this.monitors.getMonitor(settled.event.monitorId);
+				this.settlement.resolveMonitorIncidents(settled.event.monitorId);
+				const monitor = this.settlement.getMonitor(settled.event.monitorId);
 				if (!settled.report) {
 					// Every settled event of a copy-channel monitor also lands there once, whether or not it was reported.
-					this.insertMonitorCopy(
-						input,
-						part,
-						monitor,
-						`⏰ ${settled.monitorName}\n${withoutMarkerLines(text) || "알릴 내용 없음"}`,
-					);
+					const copy = `⏰ ${settled.monitorName}\n${withoutMarkerLines(text) || "알릴 내용 없음"}`;
+					this.insertMonitorCopy({ ...input, eventId }, part, monitor, copy);
 					continue;
 				}
 				const report = this.postMonitorReport(input, part, eventId, settled.monitorName, monitor, text);
@@ -1229,19 +1179,13 @@ export class Store {
 	 */
 	deliverMonitorVerbatim(eventId: number, opRef: string, output?: string): boolean {
 		return this.db.transaction((): boolean => {
-			const settled = this.monitors.settleVerbatim(eventId, opRef, output);
+			const settled = this.settlement.settleVerbatim(eventId, opRef, output);
 			if (settled === undefined) return false;
-			this.monitors.resolveMonitorIncidents(settled.event.monitorId);
+			this.settlement.resolveMonitorIncidents(settled.event.monitorId);
 			if (!settled.report) return true;
-			const monitor = this.monitors.getMonitor(settled.event.monitorId);
-			this.postMonitorReport(
-				{ originKey: monitorOrigin(settled.event.monitorId), opRef },
-				0,
-				eventId,
-				settled.monitorName,
-				monitor,
-				settled.event.answer ?? "",
-			);
+			const monitor = this.settlement.getMonitor(settled.event.monitorId);
+			const input = { originKey: monitorOrigin(settled.event.monitorId), opRef };
+			this.postMonitorReport(input, 0, eventId, settled.monitorName, monitor, settled.event.answer ?? "");
 			return true;
 		})();
 	}
@@ -1255,7 +1199,7 @@ export class Store {
 		part: number,
 		eventId: number,
 		monitorName: string,
-		monitor: MonitorRow | undefined,
+		monitor: MonitorChannels | undefined,
 		text: string,
 	): DeliveryRow | undefined {
 		const channel = monitor?.channel;
@@ -1267,23 +1211,24 @@ export class Store {
 				? undefined
 				: this.insertDelivery({ originKey: input.originKey, opRef: input.opRef, threadRef }, part, body);
 		if (row === undefined) this.failMonitorEvent(eventId, "[report failed] no owner home");
-		else this.monitors.attachDelivery(eventId, row.deliveryId);
-		this.insertMonitorCopy(input, part, monitor, body);
+		else this.settlement.attachDelivery(eventId, row.deliveryId);
+		this.insertMonitorCopy({ ...input, eventId }, part, monitor, body);
 		return row;
 	}
 
-	/** A top-level copy (`<opRef>:copy`) of a settled monitor event in the monitor's copy channel, if it has one. */
+	/** A top-level copy (`monitor-copy:<eventId>`) of a settled monitor event in the monitor's copy channel, if it has one.
+	 * Keyed by the event, not the attempt: a retry re-settles under a new opRef, so an attempt-keyed copy would re-post. */
 	private insertMonitorCopy(
-		input: { originKey: string; opRef: string },
+		input: { originKey: string; opRef: string; eventId: number },
 		part: number,
-		monitor: MonitorRow | undefined,
+		monitor: MonitorChannels | undefined,
 		body: string,
 	): void {
 		if (!monitor?.copyChannel) return;
 		this.insertDelivery(
 			{
 				originKey: input.originKey,
-				opRef: `${input.opRef}${MONITOR_COPY_SUFFIX}`,
+				opRef: `monitor-copy:${input.eventId}`,
 				threadRef: threadRefOf(monitor.copyChannel, TOP_LEVEL_TS),
 			},
 			part,
@@ -1301,29 +1246,61 @@ export class Store {
 		})();
 	}
 
+	/** The pending notice on `threadRef` for the same normalized error (its op ref carries `:<aggregateKey>`), still inside the aggregation window — unless `alreadyFolded` says this monitor is already in it. */
+	private pendingAggregateNotice(
+		threadRef: string,
+		prefix: string,
+		aggregateKey: string,
+		alreadyFolded: (row: DeliveryRow) => boolean,
+	): DeliveryRow | undefined {
+		const now = this.clock.now();
+		const rows = this.db.query(PENDING_AGGREGATE_SQL).all(threadRef, `${prefix}%:${aggregateKey}%`) as DeliverySql[];
+		return rows.map(toDelivery).find((r) => now - r.createdAt <= MONITOR_NOTICE_AGGREGATE_MS && !alreadyFolded(r));
+	}
+
+	/** Folds one more monitor into a pending aggregated notice (its name joins the first line, the op ref gains the fold segment so an expiry re-arms it); undefined when the notice left `pending` meanwhile. */
+	private foldIntoNotice(row: DeliveryRow, monitorName: string, foldSegment: string): DeliveryRow | undefined {
+		const match = / · 영향받은 모니터 (\d+)개$/.exec(row.body);
+		const count = (match === null ? 1 : Number(match[1])) + 1;
+		const body = row.body.replace(/^⏰ ([^\n]*)/, `⏰ $1, ${monitorName}`).replace(/ · 영향받은 모니터 \d+개$/, "");
+		const changed = this.db
+			.query("UPDATE deliveries SET body = ?, op_ref = ? WHERE delivery_id = ? AND state = 'pending'")
+			.run(this.redact(`${body} · 영향받은 모니터 ${count}개`), `${row.opRef}${foldSegment}`, row.deliveryId).changes;
+		return changed === 1 ? this.requireDelivery(row.deliveryId) : undefined;
+	}
+
 	/**
 	 * Counts one failed attempt; the final failure (retries spent, or the first one with `retry: false`) posts a single
 	 * notice to the owner DM.
 	 */
 	failMonitorEvent(eventId: number, error: string, options: { retry?: boolean } = {}): DeliveryRow | undefined {
 		return this.db.transaction(() => {
-			const settled = this.monitors.settleFailed(eventId, error, options);
+			const settled = this.settlement.settleFailed(eventId, error, options);
 			if (!settled?.terminal) return undefined;
 			// Without an owner destination the incident is not consumed: a later failure must still alert.
-			const opRef = `${MONITOR_NOTICE_OP_PREFIX}${eventId}`;
+			const incidentError = settled.event.error ?? error;
+			const aggregateKey = incidentSignature(MONITOR_AGGREGATE_KEY, incidentError);
+			const opRef = `${MONITOR_NOTICE_OP_PREFIX}${eventId}:${aggregateKey}`;
 			const target = { originKey: monitorOrigin(settled.event.monitorId), opRef };
 			const threadRef = this.ownerAlertThreadRef(target);
 			if (threadRef === undefined) return undefined;
 			// Same monitor + same normalized error inside the repeat window stays quiet. The incident is counted under
 			// the error as the event stores it, so this notice (`monitor-notice:<event>`) can name it back on expiry.
-			const incident = this.monitors.recordMonitorIncident(
-				settled.event.monitorId,
-				settled.event.error ?? error,
-				this.clock.now(),
-			);
+			const incident = this.settlement.recordMonitorIncident(settled.event.monitorId, incidentError, this.clock.now());
 			if (!incident.notify) return undefined;
 			const reason = error.replace(/^\[(?:turn|command) failed\]\s*/, "").replace(/\s+—.*$/, "");
 			const repeat = incident.count > 1 ? ` · 반복 ${incident.count}회차` : "";
+			// Another monitor already alerting on this error folds in: one notice names every affected monitor.
+			// The first monitor is the notice's origin; folded ones are named in its op ref.
+			const monitorId = settled.event.monitorId;
+			const alreadyFolded = (row: DeliveryRow): boolean =>
+				row.originKey === monitorOrigin(monitorId) ||
+				row.opRef.slice(MONITOR_NOTICE_OP_PREFIX.length).split(":").includes(monitorId);
+			const pending = this.pendingAggregateNotice(threadRef, MONITOR_NOTICE_OP_PREFIX, aggregateKey, alreadyFolded);
+			if (pending !== undefined) {
+				const folded = this.foldIntoNotice(pending, settled.monitorName, `:${eventId}:${settled.event.monitorId}`);
+				if (folded !== undefined) return folded;
+			}
 			return this.insertDelivery(
 				{ ...target, threadRef },
 				0,
@@ -1343,12 +1320,19 @@ export class Store {
 
 	/** A script check or watch that keeps failing: one notice at the top of the owner home, like a failed_no_retry one. */
 	private postCheckErrorNotice(alert: CheckErrorAlert): void {
-		// The op ref ends with the incident's signature: the notice's expiry resolves that incident and no other.
+		// The op ref carries the incident's signature (its expiry resolves that incident) and the error's aggregate
+		// key, so a second monitor failing on the same error folds into this notice while it is still pending.
 		const signature = incidentSignature(alert.monitorId, `check_error: ${alert.error}`);
-		const opRef = `${MONITOR_CHECK_ERROR_OP_PREFIX}${this.clock.now()}:${signature}`;
+		const aggregateKey = incidentSignature(MONITOR_AGGREGATE_KEY, `check_error: ${alert.error}`);
+		const opRef = `${MONITOR_CHECK_ERROR_OP_PREFIX}${this.clock.now()}:${signature}:${aggregateKey}`;
 		const target = { originKey: monitorOrigin(alert.monitorId), opRef };
 		const threadRef = this.ownerAlertThreadRef(target);
 		if (threadRef === undefined) return;
+		const pending = this.pendingAggregateNotice(threadRef, MONITOR_CHECK_ERROR_OP_PREFIX, aggregateKey, (row) =>
+			row.opRef.slice(MONITOR_CHECK_ERROR_OP_PREFIX.length).split(":").includes(signature),
+		);
+		const foldSegment = `:${alert.monitorId}:${signature}`;
+		if (pending !== undefined && this.foldIntoNotice(pending, alert.monitorName, foldSegment) !== undefined) return;
 		const repeat = alert.count > 1 ? ` · 반복 ${alert.count}회차` : "";
 		this.insertDelivery(
 			{ ...target, threadRef },
@@ -1367,21 +1351,32 @@ export class Store {
 	 */
 	private rearmExpiredNotice(row: DeliveryRow): void {
 		if (row.opRef.startsWith(MONITOR_NOTICE_OP_PREFIX)) {
-			const event = this.monitors.getEvent(Number(row.opRef.slice(MONITOR_NOTICE_OP_PREFIX.length)));
-			// Only the failure the notice stood for (the event's stored error) resolves; the monitor's other incidents stand.
-			if (event !== undefined && event.error !== null)
-				this.monitors.resolveMonitorIncidents(event.monitorId, incidentSignature(event.monitorId, event.error));
+			// The op ref lists every event the notice stands for at even segments (first, then folded, each followed
+			// by its monitor id): each one's incident resolves. The monitor's other incidents stand.
+			const parts = row.opRef.slice(MONITOR_NOTICE_OP_PREFIX.length).split(":");
+			for (const [i, part] of parts.entries()) {
+				if (i % 2 === 1) continue;
+				const event = this.settlement.getEvent(Number(part));
+				if (event !== undefined && event.error !== null)
+					this.settlement.resolveMonitorIncidents(event.monitorId, incidentSignature(event.monitorId, event.error));
+			}
 		} else if (row.opRef.startsWith(MONITOR_CHECK_ERROR_OP_PREFIX) && row.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) {
 			const monitorId = row.originKey.slice(MONITOR_ORIGIN_PREFIX.length);
 			// The streak lives in the ledger's table on this same connection, so it is re-armed here inside the
 			// ledger's transaction: the streak and the incident resolve together, or neither does. The incident is the
 			// one the op ref carries (a notice from before it carried one resolves them all, as it used to).
-			const signature = row.opRef.slice(MONITOR_CHECK_ERROR_OP_PREFIX.length).split(":")[1];
-			this.monitors.transaction(() => {
-				const rearmed = this.db
-					.query("UPDATE monitors SET check_error_streak = ? WHERE id = ? AND check_error_streak >= ?")
-					.run(CHECK_ERROR_ALERT_STREAK - 1, monitorId, CHECK_ERROR_ALERT_STREAK).changes;
-				if (rearmed > 0) this.monitors.resolveMonitorIncidents(monitorId, signature);
+			// An aggregated notice re-arms every monitor it folded in: their (id, signature) pairs follow the
+			// aggregate key in the op ref.
+			const parts = row.opRef.slice(MONITOR_CHECK_ERROR_OP_PREFIX.length).split(":");
+			const rearms: Array<[string, string]> = [[monitorId, parts[1] ?? ""]];
+			for (let i = 3; i + 1 < parts.length; i += 2) rearms.push([parts[i] ?? "", parts[i + 1] ?? ""]);
+			this.settlement.transaction(() => {
+				for (const [id, signature] of rearms) {
+					const rearmed = this.db
+						.query("UPDATE monitors SET check_error_streak = ? WHERE id = ? AND check_error_streak >= ?")
+						.run(CHECK_ERROR_ALERT_STREAK - 1, id, CHECK_ERROR_ALERT_STREAK).changes;
+					if (rearmed > 0) this.settlement.resolveMonitorIncidents(id, signature);
+				}
 			});
 		} else if (row.opRef.startsWith(PEER_SILENCE_OP_PREFIX)) {
 			// The alert's first call names its group; a re-alert's `:<ms>` suffix is stripped back to it.
@@ -1426,14 +1421,6 @@ export class Store {
 		return row?.cost ?? 0;
 	}
 
-	/** The day's biggest spenders, largest first. */
-	topDailyOrigins(day: string, limit: number): Array<{ originKey: string; cost: number }> {
-		const rows = this.db
-			.query("SELECT origin_key, cost FROM usage_daily WHERE day = ? ORDER BY cost DESC, origin_key LIMIT ?")
-			.all(day, limit) as Array<{ origin_key: string; cost: number }>;
-		return rows.map((row) => ({ originKey: row.origin_key, cost: row.cost }));
-	}
-
 	// ---- `ask` questions the deadline answered (src/safety/choice.ts) ----
 
 	/** Records one `ask` question that closed unanswered and what omp's fallback picked for it. */
@@ -1466,17 +1453,11 @@ export class Store {
 	 */
 	recordHerdrPrompt(input: HerdrPromptInput): void {
 		const now = this.clock.now();
+		const preview = previewLine(input.text, undefined, HERDR_PROMPT_PREVIEW_CHARS);
 		this.db.transaction(() => {
 			this.db
 				.query("INSERT INTO herdr_prompts (host, agent, kind, preview, origin_key, at) VALUES (?, ?, ?, ?, ?, ?)")
-				.run(
-					input.host ?? "",
-					input.agent,
-					input.kind,
-					previewLine(input.text, undefined, HERDR_PROMPT_PREVIEW_CHARS),
-					input.originKey,
-					now,
-				);
+				.run(input.host ?? "", input.agent, input.kind, preview, input.originKey, now);
 			this.db
 				.query(
 					"DELETE FROM herdr_prompts WHERE agent = ? AND id NOT IN (SELECT id FROM herdr_prompts WHERE agent = ? ORDER BY id DESC LIMIT ?)",
@@ -1551,9 +1532,7 @@ export class Store {
 	}
 	/** Turns not yet part of a written note, oldest first. */
 	listUnsentWikiTurns(): WikiTurnRow[] {
-		return (
-			this.db.query("SELECT * FROM wiki_turn_notes WHERE sent_at IS NULL ORDER BY ended_at, id").all() as WikiTurnSql[]
-		).map(toWikiTurn);
+		return this.selectRows("SELECT * FROM wiki_turn_notes WHERE sent_at IS NULL ORDER BY ended_at, id", toWikiTurn);
 	}
 	markWikiTurnsSent(ids: readonly number[]): void {
 		const mark = this.db.query("UPDATE wiki_turn_notes SET sent_at = ? WHERE id = ?");
@@ -1588,12 +1567,12 @@ export class Store {
 	}
 
 	listDeliveries(filter: { originKey?: string; state?: DeliveryState } = {}): DeliveryRow[] {
-		const rows = this.db
-			.query(
-				"SELECT * FROM deliveries WHERE (?1 IS NULL OR origin_key = ?1) AND (?2 IS NULL OR state = ?2) ORDER BY delivery_id",
-			)
-			.all(filter.originKey ?? null, filter.state ?? null) as DeliverySql[];
-		return rows.map(toDelivery);
+		return this.selectRows(
+			"SELECT * FROM deliveries WHERE (?1 IS NULL OR origin_key = ?1) AND (?2 IS NULL OR state = ?2) ORDER BY delivery_id",
+			toDelivery,
+			filter.originKey ?? null,
+			filter.state ?? null,
+		);
 	}
 
 	/**
@@ -1622,7 +1601,7 @@ export class Store {
 	): Array<{ question: string; askedAt: number; answer: string; answeredAt: number }> {
 		const rows = this.db
 			.query(
-				`SELECT i.text_ref AS question, i.created_at AS asked_at, d.body AS answer, d.created_at AS answered_at
+				`SELECT i.text_ref AS question, i.created_at AS askedAt, d.body AS answer, d.created_at AS answeredAt
 				 FROM deliveries d JOIN inbound i ON i.inbound_id = (
 					SELECT MIN(inbound_id) FROM inbound WHERE origin_key = d.origin_key AND op_ref = d.op_ref AND epoch = ?
 				 )
@@ -1631,18 +1610,11 @@ export class Store {
 			)
 			.all(epoch, originKey, limit) as Array<{
 			question: string;
-			asked_at: number;
+			askedAt: number;
 			answer: string;
-			answered_at: number;
+			answeredAt: number;
 		}>;
-		return rows
-			.map((row) => ({
-				question: row.question,
-				askedAt: row.asked_at,
-				answer: row.answer,
-				answeredAt: row.answered_at,
-			}))
-			.reverse();
+		return rows.reverse();
 	}
 
 	/** Per-state delivery row counts (`GROUP BY`); lets /status count without loading every body. */
@@ -1723,12 +1695,8 @@ export class Store {
 	claimDue(limit = 20, platform?: ChatPlatform): DeliveryRow[] {
 		const now = this.clock.now();
 		this.sweepExpired();
-		return this.db.transaction(() =>
-			this.selectDeliveries(deliveryClaimWhere(platform), [now, limit])
-				// The SQL predicate already selects the platform; the filter stays as a belt-and-braces check.
-				.filter((row) => platform === undefined || platformOfThreadRef(row.threadRef) === platform)
-				.map((row) => this.applyEvent(row, "claim", now)),
-		)();
+		const claim = (row: DeliveryRow): DeliveryRow => this.applyEvent(row, "claim", now);
+		return this.db.transaction(() => this.selectDeliveries(deliveryClaimWhere(platform), [now, limit]).map(claim))();
 	}
 
 	/** The send went out; in the same transaction the peer bots it mentions become calls (`recordPeerCalls`). */
@@ -1957,7 +1925,6 @@ export class Store {
 		meta: LaneMeta;
 	}): LaneRow {
 		const now = this.clock.now();
-		const history: LaneHistoryEntry[] = [{ at: now, event: "created" }];
 		this.db.transaction(() => {
 			this.ensureOrigin(input.originKey, input.sessionDir);
 			this.db
@@ -1971,7 +1938,7 @@ export class Store {
 					input.originKey,
 					input.cwd,
 					input.sessionDir,
-					JSON.stringify(history),
+					JSON.stringify([{ at: now, event: "created" }]),
 					JSON.stringify(input.meta),
 					now,
 					now,
@@ -1992,11 +1959,8 @@ export class Store {
 		return this.#row("SELECT * FROM lanes WHERE origin_key = ?", toLane, originKey);
 	}
 
-	listLanes(filter: { status?: LaneStatus } = {}): LaneRow[] {
-		const rows = this.db
-			.query("SELECT * FROM lanes WHERE (?1 IS NULL OR status = ?1) ORDER BY created_at, name")
-			.all(filter.status ?? null) as LaneSql[];
-		return rows.map(toLane);
+	listLanes(filter: { status?: LaneStatus; settled?: ReadonlyMap<string, number> } = {}): LaneRow[] {
+		return listLaneRows(this.db, filter).map(toLane);
 	}
 
 	/** Durations (ms) of recently closed lanes ({@link laneDurationSamples}). */
@@ -2034,19 +1998,18 @@ export class Store {
 		metaPatch: Partial<LaneMeta>,
 	): LaneRow {
 		const now = this.clock.now();
-		const history = entry
-			? [
-					...current.history,
-					{ ...entry, ...(entry.detail === undefined ? {} : { detail: this.redact(entry.detail) }), at: now },
-				].slice(-MAX_LANE_HISTORY)
-			: current.history;
+		this.settledLanes.delete(current.name);
+		const history = [...current.history];
+		if (entry !== undefined)
+			history.push({ ...entry, ...(entry.detail === undefined ? {} : { detail: this.redact(entry.detail) }), at: now });
+		const capped = history.slice(-MAX_LANE_HISTORY);
 		const meta = { ...current.meta, ...metaPatch };
 		// A closed lane stays closed: its `updated_at` is its close time, so patching it (e.g. discarding its
 		// land record) must not move it — `laneDurationSamples` reads `updated_at - created_at` as the duration.
 		const updatedAt = current.status === "closed" && status === "closed" ? current.updatedAt : now;
 		this.db
 			.query("UPDATE lanes SET status = ?, history = ?, meta = ?, updated_at = ? WHERE name = ?")
-			.run(status, JSON.stringify(history), JSON.stringify(meta), updatedAt, current.name);
+			.run(status, JSON.stringify(capped), JSON.stringify(meta), updatedAt, current.name);
 		return this.requireLane(current.name);
 	}
 

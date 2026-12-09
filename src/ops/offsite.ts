@@ -2,7 +2,8 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import { isOffsiteDir, OFFSITE_SSH } from "../config";
-import { dispatchEnv, type ProcessRunner, type RunProcessResult, realProcessRunner } from "../dispatch/omp";
+import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { BACKUP_FILE_PATTERN, DEFAULT_KEEP, readStamp, sha256File } from "./backup";
 import { pruneRemoteRetention } from "./offsite-retention";
 
@@ -22,6 +23,7 @@ export type OffsiteErrorCode =
 	| "ssh_failed"
 	| "copy_failed"
 	| "sha_mismatch"
+	| "local_drift"
 	| "stamp_failed";
 
 export class OffsiteError extends Error {
@@ -67,17 +69,15 @@ export interface OffsiteResult {
 }
 
 function newest(names: string[], pattern: RegExp): string | undefined {
-	return names
-		.filter((name) => pattern.test(name))
-		.sort()
-		.at(-1);
+	const matching = names.filter((name) => pattern.test(name));
+	return matching.sort().at(-1);
 }
 
 /**
  * Copies the newest local db snapshot and its same-generation bundle to `<ssh>:<remoteDir>`. Each file goes to `<name>.part`, is hashed
- * on the remote with `sha256sum`, and is renamed to its final name only when that hash equals the local one (the
- * backup stamp's for the stamped file, a fresh hash otherwise). The retention pass then touches only names matching
- * the strict daily patterns. The local `offsite.ok` stamp is written last and atomically, so it never claims a copy that was not verified — and its `ts=` dates the content the remote holds (the local stamp's `ts`, or the db file's mtime), not the copy run.
+ * on the remote with `sha256sum`, and is renamed to its final name only when that hash equals the local one, always
+ * hashed fresh from the file — a stamp hash that disagrees means the local copy drifted and fails the run. The retention
+ * pass then touches only names matching the strict daily patterns. The local `offsite.ok` stamp is written last and atomically, so it never claims a copy that was not verified — and its `ts=` dates the content the remote holds (the local stamp's `ts`, or the db file's mtime), not the copy run.
  * A no-op re-check therefore cannot keep `offsite_age` closed while the copy goes stale.
  * Throws `OffsiteError`; a failed run leaves the previous stamp untouched.
  */
@@ -110,18 +110,19 @@ export async function runOffsite(options: OffsiteOptions): Promise<OffsiteResult
 	const bundleName = ownBundle !== undefined && localNames.includes(ownBundle) ? ownBundle : undefined;
 
 	const items = [{ name: dbName, sha256: stamp?.file === dbName ? stamp.sha256 : undefined }];
-	if (bundleName !== undefined) {
+	if (bundleName !== undefined)
 		items.push({ name: bundleName, sha256: stamp?.bundle === bundleName ? stamp.bundleSha256 : undefined });
-	}
-	const hashOf = (item: { name: string; sha256: string | undefined }): string =>
-		item.sha256 !== undefined && SHA256_HEX.test(item.sha256) ? item.sha256 : sha256File(join(backupsDir, item.name));
-	const files = items.map((item) => ({ name: item.name, sha256: hashOf(item) }));
+	// Always hash the file itself: a stamp hash that disagrees means the local copy drifted after the backup
+	// (bit rot, an operator edit), and neither shipping the drifted bytes nor calling them `present` is honest.
+	const files = items.map((item) => ({ name: item.name, sha256: sha256File(join(backupsDir, item.name)) }));
+	for (const [i, item] of items.entries())
+		if (item.sha256 !== undefined && SHA256_HEX.test(item.sha256) && item.sha256 !== files[i]?.sha256)
+			throw new OffsiteError("local_drift", `${item.name} stamp=${item.sha256} local=${files[i]?.sha256}`);
 
 	// `~/x` stays unquoted so the remote shell expands it (the charset is safe); scp has no tilde, so its path is
 	// the same place relative to the login directory.
 	// Repeated slashes collapse first (isOffsiteDir judged the collapsed path), so `~//x` stays relative for scp.
 	const dir = target.remoteDir.replace(/\/{2,}/g, "/").replace(/\/+$/, "");
-	const scpBase = dir.replace(/^~\//, "");
 	const remote = (command: string, timeoutMs = STEP_TIMEOUT_MS) =>
 		run(["ssh", ...SSH_OPTIONS, "--", target.ssh, command], { env, timeoutMs });
 	const fail = (code: OffsiteErrorCode, what: string, result: RunProcessResult) =>
@@ -150,6 +151,10 @@ export async function runOffsite(options: OffsiteOptions): Promise<OffsiteResult
 			continue;
 		}
 		const part = `${final}.part`;
+		const failPart = async (error: OffsiteError): Promise<never> => {
+			await remote(`rm -f -- ${part}`);
+			throw error;
+		};
 		const copy = await run(
 			[
 				"scp",
@@ -159,21 +164,18 @@ export async function runOffsite(options: OffsiteOptions): Promise<OffsiteResult
 				...SSH_OPTIONS,
 				"--",
 				join(backupsDir, file.name),
-				`${target.ssh}:${scpBase}/${file.name}.part`,
+				`${target.ssh}:${dir.replace(/^~\//, "")}/${file.name}.part`,
 			],
 			{ env, timeoutMs: COPY_TIMEOUT_MS },
 		);
-		if (copy.code !== 0) {
-			await remote(`rm -f -- ${part}`);
-			throw fail("copy_failed", `scp ${file.name}`, copy);
-		}
+		if (copy.code !== 0) await failPart(fail("copy_failed", `scp ${file.name}`, copy));
 		const got = await remoteSha(part);
-		if (got !== file.sha256) {
-			await remote(`rm -f -- ${part}`);
-			throw new OffsiteError("sha_mismatch", `${file.name} local=${file.sha256} remote=${got ?? "unreadable"}`);
-		}
+		if (got !== file.sha256)
+			await failPart(
+				new OffsiteError("sha_mismatch", `${file.name} local=${file.sha256} remote=${got ?? "unreadable"}`),
+			);
 		const moved = await remote(`mv -f -- ${part} ${final}`);
-		if (moved.code !== 0) throw fail("ssh_failed", `rename ${file.name}`, moved);
+		if (moved.code !== 0) await failPart(fail("ssh_failed", `rename ${file.name}`, moved));
 		results.push({ ...file, status: "uploaded" });
 	}
 

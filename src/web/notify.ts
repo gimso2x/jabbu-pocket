@@ -1,28 +1,13 @@
 import { parseChatOrigin, platformOfConversationId } from "../core/origin-key";
-import type { DaemonContext } from "../daemon/daemon-context";
+import type { Logger } from "../log";
 import { redact } from "../redact";
+import type { WebOwnerTurnInfo } from "../safety/owner-turn-info";
+import type { Store } from "../store/db";
 import { slugOfBotHome } from "./bots";
+import type { WebDaemonView } from "./ipc";
 
-export interface WebOwnerTurnInfo {
-	kind: "approval" | "choice";
-	channel: string;
-	messageId: string;
-	summary: string;
-	originKey?: string | undefined;
-}
-
-/** Builds a `WebOwnerTurnInfo` payload concisely for callers with strict LOC budgets. */
-export function ownerTurnInfo(
-	kind: "approval" | "choice",
-	channel: string,
-	messageId: string,
-	summary: string,
-	originKey?: string,
-): WebOwnerTurnInfo {
-	return { kind, channel, messageId, summary, ...(originKey === undefined ? {} : { originKey }) };
-}
-
-function webChatLink(ctx: DaemonContext, info: WebOwnerTurnInfo): string {
+type WebNotifyView = WebDaemonView & { log: Logger; store: Pick<Store, "ownerDmOrigin"> | undefined };
+function webChatLink(ctx: WebNotifyView, info: WebOwnerTurnInfo): string {
 	const host = ctx.options.config.dashboard?.allowedHosts?.[0];
 	const parsed = info.originKey === undefined ? undefined : parseChatOrigin(info.originKey);
 	const bot = slugOfBotHome(ctx.options.config.homeDir, "");
@@ -34,7 +19,7 @@ function webChatLink(ctx: DaemonContext, info: WebOwnerTurnInfo): string {
 }
 
 /** Sends a best-effort one-line Discord DM when a web conversation awaits owner approval or choice. */
-export function notifyWebOwnerTurn(ctx: DaemonContext, info: WebOwnerTurnInfo): void {
+export function notifyWebOwnerTurn(ctx: WebNotifyView, info: WebOwnerTurnInfo): void {
 	if (platformOfConversationId(info.channel) !== "web") return;
 	const discord = ctx.adapters.get("discord");
 	if (discord === undefined || discord.connectionState()?.state === "down") {

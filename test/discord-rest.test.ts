@@ -2,8 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
 import { DiscordRest } from "../src/discord/rest";
-import { DiscordCallError, DiscordRateLimitedError, deliveryNonce, UPLOAD_LIMIT_BYTES } from "../src/discord/transport";
+import { deliveryNonce, UPLOAD_LIMIT_BYTES } from "../src/discord/transport";
 
 // Not a real token: assembled at runtime so no token-shaped literal sits in the repo.
 const TOKEN = ["TEST", "discord", "token"].join(".");
@@ -255,6 +256,20 @@ describe("DiscordRest", () => {
 		]);
 		expect(JSON.parse(server.seen[2]?.body ?? "")).toEqual({ content: "x", components: [] });
 		expect(JSON.parse(server.seen[4]?.body ?? "")).toEqual({ name: "질문", auto_archive_duration: 1440 });
+	});
+
+	test("listMessages with a non-numeric id throws a classified DiscordCallError, not a raw TypeError (r64 r-lists F8)", async () => {
+		server = startServer(() =>
+			Response.json([
+				{ id: "123", content: "ok" },
+				{ id: "not-a-snowflake", content: "?" },
+			]),
+		);
+		const client = rest(server.base);
+		const error = await caught(client.listMessages({ channelId: CHANNEL }));
+		expect(error).toBeInstanceOf(DiscordCallError);
+		expect((error as DiscordCallError).kind).toBe("definitive");
+		expect((error as Error).message).toContain("non-numeric id: not-a-snowflake");
 	});
 
 	test("a later 429 on the same route does not shorten the block a longer one already set", async () => {

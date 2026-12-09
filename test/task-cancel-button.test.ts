@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger } from "../src/log";
@@ -26,7 +26,7 @@ import {
 } from "../src/tasks/notify";
 import { GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111";
 const THREAD = "222222222222222222";
@@ -53,13 +53,10 @@ beforeEach(async () => {
 	transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
 	port = new DiscordChannel(transport, { ownerUserId: OWNER });
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
+	daemon = testDaemon({
 		config: home.config,
 		channels: [new DiscordBinding(port)],
 		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
 		taskLand: async (row, deps) => {
 			landCalls += 1;
 			return customLand !== undefined ? customLand(row, deps) : landTask(row, deps);

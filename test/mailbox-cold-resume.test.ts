@@ -9,9 +9,8 @@ import {
 	SESSION_ROTATE_MAX_BYTES,
 } from "../src/core/mailbox-cold-resume";
 import { ROTATION_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
+import { laneOriginKey, monitorOrigin, taskOriginKey } from "../src/core/origin-prefixes";
 import type { InboundRecord } from "../src/core/types";
-import { laneOriginKey, taskOriginKey } from "../src/lanes/status";
-import { monitorOrigin } from "../src/monitors/ledger";
 import { OmpDriverError } from "../src/omp/driver";
 import { INJECT_TARGET_HEAD } from "../src/safety/inject-target";
 import { recordSpawnPrompt } from "../src/turn/cache-miss-cause";
@@ -128,7 +127,7 @@ describe("cold-resume rotation", () => {
 		});
 	});
 
-	test("AC-4: the rotated first prompt carries the previous epoch's exchanges whole, its session file, and ends with the request", async () => {
+	test("AC-4: the rotated first prompt carries the previous epoch's exchanges whole, names no session file, and ends with the request", async () => {
 		h = new ColdResumeHarness({ tokens: 100_000 });
 		const previousFile = writeSessionFile(ORIGIN, h.clock.now() - 5 * MIN, 101_000);
 		const longAnswer = "가나다라마바사아자차".repeat(30); // 300 Korean characters
@@ -139,7 +138,9 @@ describe("cold-resume rotation", () => {
 		expect(rotatedPrompt.startsWith(`prompt:${ROTATION_CONTEXT_HEADER}\n`)).toBe(true);
 		expect(rotatedPrompt).toContain("- 받은 질문(");
 		expect(rotatedPrompt).toContain(`${longAnswer}`);
-		expect(rotatedPrompt).toContain(`- 이전 세션 파일(필요하면 read로 직접 열어 본다): ${previousFile}`);
+		// The raw previous session file is never named: its live attachment handles must not reach the prompt.
+		expect(rotatedPrompt).not.toContain("이전 세션 파일");
+		expect(rotatedPrompt).not.toContain(previousFile);
 		expect(rotatedPrompt.endsWith("\n\n[현재 요청]\n지금 요청입니다")).toBe(true);
 		const block = rotatedPrompt.slice("prompt:".length, rotatedPrompt.indexOf("\n\n[현재 요청]\n"));
 		expect(block.length).toBeLessThanOrEqual(ROTATION_BLOCK_MAX_CHARS);
@@ -186,7 +187,8 @@ describe("cold-resume rotation", () => {
 		const retriedPrompt = promptsOf().at(-1) ?? "";
 		expect(retriedPrompt.startsWith(`prompt:${ROTATION_CONTEXT_HEADER}\n`)).toBe(true);
 		expect(retriedPrompt).toContain(`${longAnswer}`);
-		expect(retriedPrompt).toContain(`- 이전 세션 파일(필요하면 read로 직접 열어 본다): ${previousFile}`);
+		expect(retriedPrompt).not.toContain("이전 세션 파일");
+		expect(retriedPrompt).not.toContain(previousFile);
 		expect(h.rotated).toHaveLength(1); // the rotation notice went out once, on the first attempt
 		expect(promptsOf().filter((prompt) => prompt.endsWith("지금 요청입니다"))).toHaveLength(1);
 	});

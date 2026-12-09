@@ -28,6 +28,7 @@ const WALLCLOCK_OK = /\/\/\s*wallclock-ok:\s*\S/;
 const MONOTONIC_FILES = [
 	"src/core/origin.ts",
 	"src/daemon/daemon-sweeps.ts",
+	"src/daemon/daemon-pending-sweep.ts",
 	"src/ops/gates.ts",
 	"src/daemon/ipc-pump.ts",
 	"src/daemon/watchdog-worker.ts",

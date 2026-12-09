@@ -1,21 +1,22 @@
 import type { Database } from "bun:sqlite";
 import { cpus, loadavg } from "node:os";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
-import type { ProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import type { HostHealth } from "../ops/host-health";
 import { type BrowserBreakdown, cpuPctOf, readBrowserBreakdown, readMemoryPressure } from "../ops/host-signals";
 import {
 	DEFAULT_MAX_WORKERS,
 	DEFAULT_PROBE_TIMEOUT_MS,
+	defaultRemoteProbeCache,
 	GIB,
-	probeRemoteHost,
 	type RemoteHostProbe,
+	type RemoteProbeCache,
 } from "../ops/remote-capacity";
 import { diskHeadroom } from "../turn/host-resources";
 import { DEFAULT_HOST_SESSION_CEILING, ompRpcSessions } from "../turn/host-sessions";
 import { type HostMetricsBodyView, readMeminfo, round2 } from "./host-metrics";
 import { withPoolHealth } from "./pool-health";
-import type { Section } from "./section";
+import { type Section, section } from "./section";
 import { sectionCache } from "./section-cache";
 
 export const POOL_CACHE_TTL_MS = 20_000;
@@ -57,10 +58,23 @@ export interface DispatchPoolInfo {
 	nodes: PoolNodeInfo[];
 }
 
-const cache = sectionCache<DispatchPoolInfo>(POOL_CACHE_TTL_MS);
+/** One section cache per probe TTL: `probeTtlMs` is read per snapshot, and a cache built with one TTL cannot
+ * serve another. `probeTtlMs: 0` never reaches a cache (every read re-probes). */
+const sectionCaches = new Map<number, ReturnType<typeof sectionCache<DispatchPoolInfo>>>();
+const sectionCacheFor = (ttlMs: number): ReturnType<typeof sectionCache<DispatchPoolInfo>> => {
+	const found = sectionCaches.get(ttlMs);
+	if (found !== undefined) return found;
+	const created = sectionCache<DispatchPoolInfo>(ttlMs);
+	sectionCaches.set(ttlMs, created);
+	return created;
+};
 
 /** Test seam: clears cached pool probes between dashboard tests. */
-export const clearDispatchPoolCache = (): void => cache.clear();
+export const clearDispatchPoolCache = (): void => {
+	for (const entry of sectionCaches.values()) entry.clear();
+	// The pool probes through the shared probe cache (r57 F2), so its answers must go too.
+	defaultRemoteProbeCache.clear();
+};
 
 const round1 = (value: number): number => Math.round(value * 10) / 10;
 
@@ -106,33 +120,15 @@ function countLocalActiveTasks(db: Database | undefined): number {
 	}
 }
 
-/** Working lanes per host: `local` counts lanes without `meta.host`, `byHost` the remote lanes of each host. */
-export interface LaneWorkerCounts {
-	local: number;
-	byHost: Record<string, number>;
-}
-
-const NO_LANES: LaneWorkerCounts = { local: 0, byHost: {} };
-
-/** Counts `working` lanes by their `meta.host` from a readonly database handle; an unreadable or old ledger counts none. */
-export function countLanesByHost(db: Database | undefined): LaneWorkerCounts {
-	if (db === undefined) return NO_LANES;
+/** Counts `working` lanes from a readonly database handle; an unreadable or old ledger counts none. */
+function countWorkingLanes(db: Database | undefined): number {
+	if (db === undefined) return 0;
 	try {
-		const rows = db
-			.query<{ n: number; host: unknown }, []>(
-				"SELECT COUNT(*) AS n, CASE WHEN json_valid(meta) THEN json_extract(meta, '$.host') END AS host FROM lanes WHERE status = 'working' GROUP BY host",
-			)
-			.all();
-		const counts: LaneWorkerCounts = { local: 0, byHost: {} };
-		for (const row of rows) {
-			// A host that is not text is a corrupt meta: it counts nowhere, not on local.
-			if (typeof row.host === "string" && row.host !== "") counts.byHost[row.host] = row.n;
-			else if (row.host === null || row.host === "") counts.local += row.n;
-		}
-		return counts;
+		const row = db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM lanes WHERE status = 'working'").get();
+		return row?.n ?? 0;
 	} catch {
 		// catch-ok: older or test DB without lanes table reports no lane workers
-		return NO_LANES;
+		return 0;
 	}
 }
 
@@ -203,10 +199,14 @@ function toRemotePoolNode(host: string, entry: DispatchHostConfig, probe: Remote
 		ompSessions: probe.ompSessions,
 		...(probe.error === undefined ? {} : { error: probe.error }),
 	};
-	return { ...node, hm: hmOf(node) };
+	// A partial probe must not render as an idle host: `hmOf` fills the missing fields with 0 ("0.00 / 4코어 · 0%",
+	// "100% 여유", "가용 0.0 GB"), so only a probe with load, cpu count and memory all present gets `hm`; the live
+	// rail then falls through to its "리소스 데이터 없음" branch instead.
+	const hasMetrics = probe.load1 !== null && probe.cpus !== null && probe.freeMemBytes !== null;
+	return hasMetrics ? { ...node, hm: hmOf(node) } : node;
 }
 
-/** Reads local + remote pool node capacity (20s cache for SSH probes, fresh worker counts from the ledger). */
+/** Reads local + remote pool node capacity (probe-TTL cache for SSH probes, fresh local worker counts from the ledger). */
 export async function readDispatchPool(
 	config: {
 		dispatchPool?: DispatchPoolConfig;
@@ -217,20 +217,31 @@ export async function readDispatchPool(
 	now: () => number,
 	homeDir: string,
 	db: Database | undefined,
+	/** Shared probe cache (default {@link defaultRemoteProbeCache}): the picker's optimistic simple-run counts ride
+	 * along, so the pool card and the picker see the same `activeWorkers`. */
+	probeCache: RemoteProbeCache = defaultRemoteProbeCache,
 ): Promise<Section<DispatchPoolInfo>> {
-	// Local workers are fresh per call; remote lane counts are added outside the 20s probe cache, so both move at once.
-	const laneWorkers = countLanesByHost(db);
-	const localWorkers = countLocalActiveTasks(db) + laneWorkers.local;
+	// Local workers are fresh per call, from the ledger; remote workers come from the probe.
+	const localWorkers = countLocalActiveTasks(db) + countWorkingLanes(db);
 	const remoteEntries = Object.entries(config.dispatchHosts ?? {}).filter(([, entry]) => isPoolHost(entry));
 	const cacheKey = `${homeDir}|${JSON.stringify(remoteEntries)}`;
 	const timeoutMs = config.dispatchPool?.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+	const ttlMs = config.dispatchPool?.probeTtlMs ?? POOL_CACHE_TTL_MS;
 	const localPenalty = config.dispatchPool?.localPenalty ?? 20;
 	const localLabel = config.dispatchPool?.localLabel;
-	const section = await cache.read(cacheKey, now, async () => {
+	const build = async (): Promise<Section<DispatchPoolInfo>> => {
 		const local = await buildLocalNode(run, homeDir, localWorkers, config.hostSessionCeiling, localPenalty, localLabel);
+		const probes = await probeCache.probeMany(
+			remoteEntries.map(([host, entry]) => [host, entry] as const),
+			{ timeoutMs, ttlMs, run, now },
+		);
 		const remotes = await Promise.all(
 			remoteEntries.map(async ([host, entry]) =>
-				toRemotePoolNode(host, entry, await probeRemoteHost(host, entry, { timeoutMs, run, now })),
+				toRemotePoolNode(
+					host,
+					entry,
+					probes.get(host) ?? (await probeCache.probeHost(host, entry, { timeoutMs, ttlMs, run, now })),
+				),
 			),
 		);
 		return {
@@ -238,12 +249,14 @@ export async function readDispatchPool(
 			defaultAuto: config.dispatchPool?.defaultAuto === true,
 			nodes: [local, ...(await withPoolHealth(remoteEntries, remotes, config.dispatchPool, run, now))],
 		};
-	});
-	if (!section.ok) return section;
+	};
+	// `probeTtlMs: 0` means probe on every read, like the picker's `ttlMs > 0` branch.
+	const pooled = ttlMs === 0 ? await section(build) : await sectionCacheFor(ttlMs).read(cacheKey, now, build);
+	if (!pooled.ok) return pooled;
 	return {
 		ok: true,
 		defaultAuto: config.dispatchPool?.defaultAuto === true,
-		nodes: section.nodes.map((node) =>
+		nodes: pooled.nodes.map((node) =>
 			node.host === "local"
 				? {
 						...node,
@@ -251,7 +264,7 @@ export async function readDispatchPool(
 						maxWorkers: config.hostSessionCeiling ?? DEFAULT_HOST_SESSION_CEILING,
 						weight: -localPenalty,
 					}
-				: { ...node, activeWorkers: node.activeWorkers + (laneWorkers.byHost[node.host] ?? 0) },
+				: node,
 		),
 	};
 }

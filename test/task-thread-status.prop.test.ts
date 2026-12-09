@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
 import type { ChannelRegistry } from "../src/channel/registry";
 import { taskThreadStatusSync } from "../src/daemon/task-thread-status";
-import { DiscordCallError, DiscordRateLimitedError } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import type { TaskLedger, TaskRow } from "../src/tasks/ledger";
@@ -47,6 +47,7 @@ describe("[TASK] thread rename 429 queue properties (r59 F3)", () => {
 					tasks: {
 						listActive: () => [{ threadRef: THREAD, status }] as unknown as TaskRow[],
 						listInReview: () => [],
+						listClosedSince: () => [],
 					} as unknown as TaskLedger,
 					channels,
 					clock: { now: () => now },

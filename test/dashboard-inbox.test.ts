@@ -304,6 +304,65 @@ describe("dashboard inbox", () => {
 		}
 	});
 
+	test("r62 F1: the shortcut help no longer advertises the removed list view", () => {
+		const page = renderDashboardPage(SNAPSHOT, { board: BOARD });
+		expect(page).not.toContain("에이전트 목록 (List)");
+		expect(page).not.toContain("<kbd>g</kbd> <kbd>l</kbd>");
+		expect(page).not.toContain("에이전트 인박스 (Board)");
+		expect(page).toContain(
+			'<div class="help-row"><span>에이전트 인박스</span><span><kbd>g</kbd> <kbd>i</kbd></span></div>',
+		);
+	});
+
+	test("r62 F4: a failed lanes/monitors section stays in the nav with its warning; a non-empty lanes section too", () => {
+		const navOf = (snapshot: DashboardSnapshot): string => {
+			const html = renderDashboardMain(snapshot, BOARD, NOW, {});
+			return /<nav class="sidenav"[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? "";
+		};
+		// Empty and healthy: hidden, as before.
+		expect(navOf(SNAPSHOT)).not.toContain('data-view="lanes"');
+		expect(navOf(SNAPSHOT)).not.toContain('data-view="monitors"');
+		// A failed section is visible so the failure can be reached, with the warning count.
+		const failed = {
+			...SNAPSHOT,
+			lanes: { ok: false as const, error: "lane read failed" },
+			monitors: { ok: false as const, error: "monitor read failed" },
+		};
+		const failedNav = navOf(failed);
+		expect(failedNav).toContain('data-view="lanes"');
+		expect(failedNav).toContain('data-view="monitors"');
+		expect(failedNav).toMatch(/data-view="lanes"[^>]*><span>레인<\/span><span class="nav-count is-warn">0<\/span>/);
+		expect(failedNav).toMatch(
+			/data-view="monitors"[^>]*><span>모니터<\/span><span class="nav-count is-warn">0<\/span>/,
+		);
+		// A healthy section with lanes is visible too (the pre-#1399 empty-only rule).
+		const withLanes = {
+			...SNAPSHOT,
+			lanes: {
+				ok: true as const,
+				items: [
+					{
+						name: "L-1",
+						originKey: "jabbu/work/L-1",
+						title: "lane one",
+						status: "working",
+						cwd: "/srv/work",
+						updatedAt: "2026-11-04T09:00:00+09:00",
+						uncertainCount: 0,
+					},
+				],
+			},
+		};
+		expect(navOf(withLanes)).toContain('data-view="lanes"');
+	});
+
+	test("r62 F3: the sticky bar shows the turn state in Korean, not the raw code", () => {
+		const page = renderDashboardPage(SNAPSHOT, { view: "turns", item: "discord/dm/200000000000000001" });
+		const bar = /<div class="detail-bar">([\s\S]*?)<\/div>/.exec(page)?.[1] ?? "";
+		expect(bar).toContain("진행 중");
+		expect(bar).not.toContain("dispatched");
+	});
+
 	test("AC-3: a TASK with an agent is one row; an open TASK without one is a lone row under 내 차례", () => {
 		const html = renderDashboardMain(SNAPSHOT, BOARD, NOW);
 		const inbox = ["mine", "working", "read", "done"].map((id) => column(html, id)).join("");
@@ -606,7 +665,7 @@ describe("dashboard polish", () => {
 		// UX-001: sticky #detail-tabs and #detail-bar-title shown on non-head tabs (e.g. turns conversation tab).
 		const turnPage = renderDashboardPage(SNAPSHOT, { view: "turns", item: "discord/dm/200000000000000001" });
 		expect(turnPage).toContain(
-			'<span id="detail-bar-title" class="detail-bar-title">인박스 셸 손봐 줘 · dispatched</span>',
+			'<span id="detail-bar-title" class="detail-bar-title">인박스 셸 손봐 줘 · 진행 중</span>',
 		);
 		const cardPage = renderDashboardPage(SNAPSHOT, { board: BOARD, card: "w1:p1" });
 		expect(cardPage).toContain('<span id="detail-bar-title" class="detail-bar-title" hidden>pane w1:p1</span>');

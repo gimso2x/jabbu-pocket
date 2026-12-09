@@ -1,4 +1,4 @@
-import { lstatSync, type Stats } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 
 /** The one git call `hiddenChanges` needs (`GitRunner` of `verify.ts`, which imports this file). */
@@ -6,10 +6,26 @@ type Git = (args: string[]) => Promise<{ code: number; stdout: string; stderr: s
 
 const HIDDEN_PATHS_MAX = 200;
 
+/** What `hiddenChanges` reads of a path on the lane's disk. */
+interface DiskEntry {
+	symlink: boolean;
+	executable: boolean;
+}
+
+/** `lstat` of one path on the bot's own disk: the entry, or `undefined` when nothing is there. */
+const localDiskStat = async (path: string): Promise<DiskEntry | undefined> => {
+	try {
+		const stats = lstatSync(path);
+		return { symlink: stats.isSymbolicLink(), executable: (stats.mode & 0o100) !== 0 };
+	} catch {
+		return undefined;
+	}
+};
+
 /** The git mode a path on disk has: a symlink, or a file with or without its owner's execute bit. */
-function diskMode(stats: Stats, fileMode: boolean): string {
-	if (stats.isSymbolicLink()) return "120000";
-	return fileMode && (stats.mode & 0o100) !== 0 ? "100755" : "100644";
+function diskMode(entry: DiskEntry, fileMode: boolean): string {
+	if (entry.symlink) return "120000";
+	return fileMode && entry.executable ? "100755" : "100644";
 }
 
 /**
@@ -33,12 +49,7 @@ export async function hiddenChanges(git: Git, dir: string): Promise<string[] | {
 		const mode = entry.slice(2, tab).split(" ")[0];
 		const path = entry.slice(tab + 1);
 		const onDisk = join(dir, path);
-		let stats: Stats | undefined;
-		try {
-			stats = lstatSync(onDisk);
-		} catch {
-			stats = undefined;
-		}
+		const stats = await localDiskStat(onDisk);
 		const skipWorktree = tag === "S" || tag === "s";
 		if (stats === undefined) {
 			if (!skipWorktree) changed.push(path);

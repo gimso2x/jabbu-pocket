@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { acquireLock } from "../daemon/lock";
+import { acquireLock } from "../lock";
 
 export interface SafeSkillPathOpts {
 	requireFile?: boolean;
@@ -26,11 +26,11 @@ export function stageTempPath(target: string, tag: string): string {
 }
 
 /**
- * The inter-process lock for one skill (`<agent>/.skill-locks/<name>.lock`): next to the skills root, outside the
- * hashed tree, so the lock file itself never shows up in `skills lock` / `verify`.
+ * The inter-process lock for one skill (`<agent>/.skill_locks/<name>.lock`): next to the skills root, outside the
+ * hashed tree, so the lock file itself never shows up in a skill content hash.
  */
 export function skillLockPath(dir: string): string {
-	return join(dirname(dirname(dir)), ".skill-locks", `${basename(dir)}.lock`);
+	return join(dirname(dirname(dir)), ".skill_locks", `${basename(dir)}.lock`);
 }
 
 /**

@@ -26,7 +26,6 @@ export interface TurnsViewUi {
 
 export interface TurnsViewHelpers {
 	head: (title: string, count: number | string | undefined, extra?: string) => string;
-	viewTools: string;
 	banners: string[];
 	failed: (error: string) => string;
 	nothing: string;
@@ -88,8 +87,7 @@ export function renderTurnsView(
 			? ""
 			: `<details class="closed" id="closed"><summary>끝난 백그라운드 작업 <span class="count-chip">${doneJobs.length}</span></summary><div class="rows">${doneJobs.map(jobRow).join("")}</div></details>`;
 	const runningJobs = jobs.ok ? jobs.items.filter((job) => job.state === "running").length : 0;
-	if (!turns.ok)
-		return `${h.head("턴", undefined, h.viewTools)}${h.banners.join("")}${h.failed(turns.error)}${jobTop}${jobDone}`;
+	if (!turns.ok) return `${h.head("턴", undefined)}${h.banners.join("")}${h.failed(turns.error)}${jobTop}${jobDone}`;
 
 	const draining = d.ok && (d.drain !== undefined || d.heartbeat?.draining === true);
 	const holding = turns.items.filter((turn) => turn.blocksRestart);
@@ -101,6 +99,16 @@ export function renderTurnsView(
 					: `진행 중인 턴 ${holding.length}개가 끝나면 재시작해요 (가장 오래된 턴 경과 ${dur(oldest)}).`
 			} 그동안 들어온 요청은 재시작 후 처리돼요.</span></p>`
 		: "";
+	// A peer whose turns could not be read leaves no thread behind, so without this notice the install silently
+	// vanishes from the board (monitors show the same failure the same way).
+	const peerLead = (turns.peerErrors ?? [])
+		.map(
+			(peer) =>
+				`<div class="notice is-danger">${badge("읽기 실패", "is-danger")}<span>${esc(
+					`${peer.install} 턴을 읽지 못함(${peer.error})`,
+				)}</span></div>`,
+		)
+		.join("");
 
 	const laneList = s.lanes.ok ? s.lanes.items : [];
 	const laneByOrigin = new Map(laneList.map((lane) => [lane.originKey, lane]));
@@ -136,11 +144,11 @@ export function renderTurnsView(
 	const bg = runningJobs > 0 ? ` · <a href="#jobs">백그라운드 작업 <b>${runningJobs}</b></a>` : "";
 	const sum =
 		q === "" ? `진행 중 스레드 <b>${openThreads}</b>` : `검색 결과 <b>${threads.length + extraLanes.length}</b>건`;
-	const title = h.head("턴", undefined, `<span class="view-sum">${sum}${bg}</span>${h.viewTools}`);
+	const title = h.head("턴", undefined, `<span class="view-sum">${sum}${bg}</span>`);
 	if (turns.threads.length === 0 && allExtraLanes.length === 0) {
 		return liveJobs.length > 0
-			? `${title}${h.banners.join("")}${drainLine}${jobTop}${jobDone}`
-			: `${title}${h.banners.join("")}${drainLine}${jobTop}<div class="empty-box"><p class="note">최근 24시간 턴이 없어요</p><p class="note-sub">채팅 대화나 모니터에서 새 턴이 시작되면 실시간으로 표시돼요.</p></div>${jobDone}`;
+			? `${title}${h.banners.join("")}${drainLine}${peerLead}${jobTop}${jobDone}`
+			: `${title}${h.banners.join("")}${drainLine}${peerLead}${jobTop}<div class="empty-box"><p class="note">최근 24시간 턴이 없어요</p><p class="note-sub">채팅 대화나 모니터에서 새 턴이 시작되면 실시간으로 표시돼요.</p></div>${jobDone}`;
 	}
 
 	const THREAD_RANK: Record<ThreadCol, number> = { attention: 0, working: 1, done: 2 };
@@ -298,7 +306,7 @@ export function renderTurnsView(
 		...allExtraLanes.map((l) => ({ column: effectiveLaneColumn(l), install: l.install })),
 	];
 	const botFilters = h.botFilters(filterItems, bot, ownBot);
-	const lead = `${h.banners.join("")}${drainLine}${botFilters}${threads.length === 0 && extraLanes.length === 0 ? h.nothing || '<div class="empty-box" role="status"><p class="note">선택한 필터와 맞는 스레드가 없어요</p></div>' : ""}`;
+	const lead = `${h.banners.join("")}${drainLine}${peerLead}${botFilters}${threads.length === 0 && extraLanes.length === 0 ? h.nothing || '<div class="empty-box" role="status"><p class="note">선택한 필터와 맞는 스레드가 없어요</p></div>' : ""}`;
 	if (ui.layout === "list") {
 		const TURN_SORTS: Array<[string, string]> = [
 			["state", "상태"],

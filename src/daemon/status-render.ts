@@ -6,8 +6,8 @@ import { chatOriginKey, parseChatOrigin } from "../core/origin-key";
 import type { OmpState } from "../omp/driver";
 import type { ReadinessReport } from "../ops/functional-readiness";
 import { renderSloLines } from "../ops/slo-render";
+import type { MonitorsStatus, OriginStatus, StatusReport } from "../ops/status";
 import { formatLocal } from "../time";
-import type { MonitorsStatus, OriginStatus, StatusReport } from "./status";
 
 function renderMonitorsLine(monitors: MonitorsStatus, timezone: string): string {
 	if (monitors.count === 0) return "모니터 0개";
@@ -104,13 +104,6 @@ export function renderStatusText(report: StatusReport & { readiness?: ReadinessR
 					: `막힘: ${blocked.map((entry) => `${entry.name} ${formatLocal(entry.until, report.timezone)}`).join(", ")}`;
 			lines.push(`agy 계정: ${current ?? "-"} (총 ${total}개 · ${blockedText})`);
 		}
-	}
-	if (report.providerConcurrency !== undefined) {
-		const providers = Object.entries(report.providerConcurrency);
-		const text = providers
-			.map(([provider, slot]) => `${provider} ${slot.inFlight}/${slot.limit} 실행 · 대기 ${slot.waiting}`)
-			.join(" · ");
-		lines.push(`프로바이더 동시 턴: ${text}`);
 	}
 	if (report.openGates.length === 0) lines.push("자가진단 게이트 이상 없음");
 	else {

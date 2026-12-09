@@ -130,7 +130,8 @@ export function changedHeadRows(
 }
 
 /** The cursor holding a turn's before-HEADs: `wiki-turn-heads:<opRef>`, so its commits survive a restart. */
-const turnHeadsCursorKey = (opRef: string): string => `wiki-turn-heads:${opRef}`;
+const TURN_HEADS_CURSOR_PREFIX = "wiki-turn-heads:";
+const turnHeadsCursorKey = (opRef: string): string => `${TURN_HEADS_CURSOR_PREFIX}${opRef}`;
 
 /** Persists a turn's before-HEADs under its op_ref; nothing when there are none to keep. */
 export function saveTurnHeads(
@@ -203,4 +204,37 @@ export async function flushDeadTurnHeads(
 	} catch (error) {
 		deps.log.warn("turn_head_failed", { origin: originKey, opRef, error: String(error) });
 	}
+}
+
+/**
+ * Drops `wiki-turn-heads:` cursors whose turn has no live row left. A record-then-delete crash window (a turn
+ * recorded, then the process died before its cursor was dropped) leaves an orphan cursor behind, and nothing else
+ * consumes it: the row is already settled, so no later boot re-reads it. Only a `pending`/`sending`/`dispatched`
+ * row keeps a cursor — a live turn's before-HEADs must survive for its own record. Runs at boot, before any new
+ * turn starts, so it never races a live turn. Returns how many cursors were dropped.
+ */
+export function sweepOrphanTurnHeads(deps: {
+	store: {
+		listCursorKeys(prefix: string): string[];
+		listInbound(): Array<{ opRef: string | null; state: string }>;
+		deleteCursor(key: string): void;
+	};
+	log: Logger;
+}): number {
+	const live = new Set(
+		deps.store
+			.listInbound()
+			.filter((row) => row.state === "pending" || row.state === "sending" || row.state === "dispatched")
+			.map((row) => row.opRef)
+			.filter((opRef): opRef is string => opRef !== null),
+	);
+	let swept = 0;
+	for (const key of deps.store.listCursorKeys(TURN_HEADS_CURSOR_PREFIX)) {
+		const opRef = key.slice(TURN_HEADS_CURSOR_PREFIX.length);
+		if (live.has(opRef)) continue;
+		deps.store.deleteCursor(key);
+		swept += 1;
+		deps.log.info("turn_head_orphan_swept", { opRef });
+	}
+	return swept;
 }

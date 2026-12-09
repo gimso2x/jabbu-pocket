@@ -1,7 +1,6 @@
-import type { AgyMcpServer } from "../config-agy";
 import type { Logger } from "../log";
 import type { AgyAccountEntry, AgyAccountPool } from "./agy-account-pool";
-import { type AgyAcpClient, resolveAgyExecutable } from "./agy-acp-client";
+import { type AcpMcpServerHttp, type AgyAcpClient, resolveAgyExecutable } from "./agy-acp-client";
 import type { NoticeScanState } from "./agy-notice";
 import * as Quota from "./agy-quota";
 import * as Resume from "./agy-resume";
@@ -27,8 +26,6 @@ export interface AgyOmpDriverOptions {
 	env?: Record<string, string>;
 	/** Floors + persona text, appended to agy's system prompt of every session. */
 	systemPrompt?: string;
-	/** MCP servers each `session/new|resume` passes; read at every start (a reload applies from the next one). */
-	mcpServers?: () => readonly AgyMcpServer[] | undefined;
 	/** Parent environment source (tests); default `process.env`. */
 	baseEnv?: Record<string, string | undefined>;
 	startupTimeoutMs?: number; // how long each start request (`initialize`, session, config) may take
@@ -51,6 +48,8 @@ export interface AgyOmpDriverOptions {
 	geminiDir?: string;
 	/** Provides thread/exchange context when switching to a fresh account session. */
 	rotationContext?: () => string | null;
+	mcpServers?: readonly AcpMcpServerHttp[];
+	onStop?: () => void;
 	timezone?: string;
 	now?: () => number;
 }

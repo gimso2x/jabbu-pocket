@@ -1,23 +1,16 @@
 import { existsSync, readFileSync } from "node:fs";
-import { type CrashPoint, crashHook } from "../daemon/crash";
+import { type CrashPoint, crashHook } from "../crash";
+import { type LaneReviewConfident, TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
 import { cardReason } from "../redact";
-import { type AutoLandPolicy, checkBlockers, type LaneReviewConfident } from "../tasks/auto-land-policy";
-import { TASK_RISKS, type TaskRisk } from "../tasks/docs";
+import type { LaneQa, LaneReview, RuntimeIdentity } from "../store/lane-meta";
+import type { LaneRow } from "../store/lane-rows";
+import { type AutoLandPolicy, checkBlockers } from "../tasks/auto-land-policy";
 import { keptIgnoredNote } from "../tasks/host-sync";
-import { claimCoveredByTip, hiddenChanges, hiddenResetNote, liveCheckoutRefusal } from "./hidden-changes";
+import { hiddenChanges, hiddenResetNote, liveCheckoutRefusal } from "./hidden-changes";
 import { laneTreeLeft, leftoverCleanup } from "./lane-tree";
-import { mergeClaimPatched, mergesAccounted } from "./merge-claim";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
 import { currentRuntime, gateChangedOf, overlayHash, receiptStale } from "./runtime";
-import {
-	INCONCLUSIVE_APPROVED,
-	INTEGRITY_APPROVED,
-	type LaneQa,
-	type LaneReview,
-	type LaneRow,
-	OWNER_ACCEPTED,
-	type RuntimeIdentity,
-} from "./status";
+import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED } from "./status";
 import { defaultGit, type GitResult, type GitRunner, gitRunner } from "./verify";
 import { DEFAULT_LANE_RISK } from "./worktree";
 
@@ -60,8 +53,9 @@ export type LandResult =
 export interface LandHooks {
 	/** Called right after the base branch moved, with what it pointed to before (durable undo information). */
 	onMerged?(preSha: string): void;
-	/** Awaited right before the worktree is removed (not when the cleanup is refused); must not throw. */
+	/** Awaited right before the worktree is removed (not when the cleanup is refused); must not throw. `preserveEvidence` is the refused-cleanup twin: awaited before a refused cleanup returns (drift, kept ignored files), so the lane's recorded evidence is preserved even when the worktree is left. */
 	beforeCleanup?(): Promise<void>;
+	preserveEvidence?(): Promise<void>;
 }
 
 export type LandLane = (request: LandRequest, hooks?: LandHooks) => Promise<LandResult>;
@@ -82,7 +76,7 @@ export interface LanderDeps {
 const blocked = (reason: string): LandResult => ({ state: "blocked", reason: reason.slice(0, REASON_MAX) });
 
 /** The line of a failed git call worth showing: the one that says rejected/error/fatal, else the first. */
-function failureLine(result: GitResult): string {
+export function failureLine(result: GitResult): string {
 	const lines = `${result.stderr}\n${result.stdout}`
 		.split("\n")
 		.map((line) => line.trim())
@@ -138,14 +132,17 @@ export async function cleanUp(
 ): Promise<string | undefined> {
 	const { repo, worktree, branch, sha } = request;
 	const drift = await worktreeDrift(git, worktree, sha);
-	if (drift !== undefined) {
-		if ("failed" in drift)
-			return `${drift.failed} — worktree를 지우지 않았습니다: ${worktree}. 확인 뒤 손으로 지우세요`;
-		const what = "dirty" in drift ? `미커밋 변경 ${drift.dirty.length}건` : `HEAD ${drift.head.slice(0, 12)}`;
-		return `${what}이 있어 worktree를 지우지 않았습니다: ${worktree} — 확인 뒤 손으로 지우세요`;
+	const kept = drift === undefined ? await keptIgnoredNote(git, worktree) : undefined;
+	if (drift !== undefined || kept !== undefined) {
+		await hooks.preserveEvidence?.();
+		if (drift !== undefined) {
+			if ("failed" in drift)
+				return `${drift.failed} — worktree를 지우지 않았습니다: ${worktree}. 확인 뒤 손으로 지우세요`;
+			const what = "dirty" in drift ? `미커밋 변경 ${drift.dirty.length}건` : `HEAD ${drift.head.slice(0, 12)}`;
+			return `${what}이 있어 worktree를 지우지 않았습니다: ${worktree} — 확인 뒤 손으로 지우세요`;
+		}
+		return kept;
 	}
-	const kept = await keptIgnoredNote(git, worktree);
-	if (kept !== undefined) return kept;
 	await hooks.beforeCleanup?.();
 	await deps.removeWorktree({ repo, worktree, branch });
 	const left = await laneTreeLeft(git, { repo, worktree, branch });
@@ -165,6 +162,24 @@ export async function checkoutOf(git: GitRunner, repo: string, baseBranch: strin
 }
 
 /**
+ * Whether `sha` is an ancestor of `remoteSha`: a 128 from `merge-base` means an object is missing locally (the remote
+ * moved since the last fetch), so the base ref is fetched once and the check is asked again. 128 is "unknown", never
+ * "not an ancestor"; a fetch that fails leaves it unknown (`false` — the caller falls back to its push attempt).
+ */
+export async function ancestorOf(
+	git: GitRunner,
+	repo: string,
+	baseBranch: string,
+	sha: string,
+	remoteSha: string,
+): Promise<boolean> {
+	const first = await git(["-C", repo, "merge-base", "--is-ancestor", sha, remoteSha]);
+	if (first.code === 0) return true;
+	if (first.code !== 128 || (await git(["-C", repo, "fetch", "origin", baseBranch])).code !== 0) return false;
+	return (await git(["-C", repo, "merge-base", "--is-ancestor", sha, `refs/remotes/origin/${baseBranch}`])).code === 0;
+}
+
+/**
  * One push of the claim to `origin/<baseBranch>`, skipped when `origin` already has it. `undefined` = the repository
  * has no `origin` (nothing to push to); `{ refused }` = `origin` could not be read or refused the push.
  */
@@ -181,8 +196,7 @@ async function pushOnce(
 	const remoteSha = listed.stdout.trim().split(/\s+/)[0] ?? "";
 	if (remoteSha === sha) return { pushed };
 	// `origin` already past the claim (a landing that pushed and was cut off, then more work landed): nothing to push.
-	if (remoteSha !== "" && (await git(["-C", repo, "merge-base", "--is-ancestor", sha, remoteSha])).code === 0)
-		return { pushed };
+	if (remoteSha !== "" && (await ancestorOf(pushGit, repo, baseBranch, sha, remoteSha))) return { pushed };
 	const result = await pushGit(["-C", repo, "push", "origin", `${sha}:refs/heads/${baseBranch}`]);
 	return result.code === 0 ? { pushed } : { refused: failureLine(result) };
 }
@@ -382,97 +396,6 @@ async function abortRebase(
 	}
 }
 
-/** Branch reflog subjects of a commit made on that branch (not a reset, pull or the branch's creation). A merge commit counts — `merge <branch>: …` — since merging the base in to catch up is ordinary branch work; it is still gated by the later checks (every branch commit in the base branch as-is or by equal patch). */
-const MADE_ON_BRANCH = /^(commit|commit \(amend\)|merge[^:]*|rebase( -i)? \(finish\)|cherry-pick):/;
-export const CLAIM_SHA = /^[0-9a-f]{7,64}$/;
-
-export interface ExternalLandInput {
-	repo: string;
-	worktree: string;
-	branch: string;
-	baseBranch: string;
-	/** The commit the lane's current working period started from (`meta.baseSha`). */
-	baseSha: string;
-	/** The last claim's commit as the lane named it. */
-	claim: string;
-}
-
-/**
- * Whether a lane's work reached its base branch outside the lane: the claim carries work (commits beyond `baseSha`,
- * made on the lane branch per its reflog — or, for a claim on a detached HEAD, in the base branch as it is or by an
- * equal patch); the claim is in the base branch as it is or by an equal patch (A), or the branch tip, made on the
- * branch, is in it as it is (B — a rebase that changed the claim's patch, then the tip merged, touching the claim's
- * files) or by equal patches (C — the same, cherry-picked or rebased onto a moved base); and nothing on the branch is
- * missing from it, the worktree clean. Returns the claim sha and whether `origin/<baseBranch>` has the work too.
- */
-export async function externallyLanded(
-	git: GitRunner,
-	input: ExternalLandInput,
-): Promise<{ sha: string; pushed: boolean } | undefined> {
-	const { repo, worktree, branch, baseBranch, baseSha } = input;
-	const run = async (args: string[], ok: readonly number[] = [0]): Promise<GitResult> => {
-		const result = await git(["-C", repo, ...args]);
-		if (!ok.includes(result.code)) throw new Error(`git ${args.join(" ")}: ${failureLine(result)}`);
-		return result;
-	};
-	if (!CLAIM_SHA.test(input.claim)) return undefined;
-	const claimed = await run(["rev-parse", "--verify", "-q", `${input.claim}^{commit}`], [0, 1]);
-	if (claimed.code !== 0) return undefined;
-	const sha = claimed.stdout.trim();
-	const tip = (await run(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`])).stdout.trim();
-	const reflog = (await run(["reflog", "show", "--format=%H %gs", `refs/heads/${branch}`])).stdout.split("\n");
-	const madeOnBranch = (commit: string): boolean =>
-		MADE_ON_BRANCH.test(reflog.find((line) => line.startsWith(`${commit} `))?.slice(commit.length + 1) ?? "");
-	// A claim made on a detached HEAD is in no branch reflog: judge the claim itself (as it is or by an equal patch),
-	// like `claimInBase` does for a gone tree. The `landedIn`/`allIn` checks below still gate on the branch tip; a
-	// cherry that cannot run (no merge base) counts as "not in the base".
-	const cherryInBase = await run(["cherry", `refs/heads/${baseBranch}`, sha], [0, 1, 128]);
-	const inBase = cherryInBase.code === 0 && !cherryInBase.stdout.split("\n").some((l) => l.startsWith("+"));
-	if (!madeOnBranch(sha) && !inBase) return undefined;
-	if (Number((await run(["rev-list", "--count", `${baseSha}..${sha}`])).stdout.trim()) < 1) return undefined;
-	const isAncestor = async (c: string, ref: string) =>
-		(await run(["merge-base", "--is-ancestor", c, ref], [0, 1])).code === 0;
-	const allIn = async (ref: string, c: string) =>
-		!(await run(["cherry", ref, c])).stdout.split("\n").some((l) => l.startsWith("+")) &&
-		(await mergesAccounted(git, repo, ref, c));
-	const tipStandsIn = madeOnBranch(tip) && (await claimCoveredByTip(git, repo, baseSha, sha, tip));
-	const landedIn = async (ref: string): Promise<boolean> =>
-		((await isAncestor(sha, ref)) || (await allIn(ref, sha)) || tipStandsIn) && (await allIn(ref, tip));
-	if (!(await landedIn(`refs/heads/${baseBranch}`))) return undefined;
-	if (existsSync(worktree)) {
-		const status = await statusOf(git, worktree);
-		if ("failed" in status) throw new Error(status.failed);
-		if (status.dirty.length > 0) return undefined;
-	}
-	const origin = `refs/remotes/origin/${baseBranch}`;
-	const tracked = (await run(["rev-parse", "--verify", "-q", `${origin}^{commit}`], [0, 1])).code === 0;
-	return { sha, pushed: tracked && (await landedIn(origin)) };
-}
-
-/**
- * Whether the work of a `merged-not-pushed` lane reached `origin/<baseBranch>` later (pushed by hand, or after a
- * rebase onto a base branch someone else pushed): `sha` is in the local tracking ref as it is or by an equal patch.
- * Only the tracking ref is read — nothing is fetched. Throws when git fails.
- */
-export async function pushedOutside(
-	git: GitRunner,
-	input: { repo: string; baseBranch: string; sha: string },
-): Promise<boolean> {
-	const origin = `refs/remotes/origin/${input.baseBranch}`;
-	const run = async (args: string[], ok: readonly number[] = [0]): Promise<GitResult> => {
-		const result = await git(["-C", input.repo, ...args]);
-		if (!ok.includes(result.code)) throw new Error(`git ${args.join(" ")}: ${failureLine(result)}`);
-		return result;
-	};
-	if ((await run(["rev-parse", "--verify", "-q", `${origin}^{commit}`], [0, 1])).code !== 0) return false;
-	if ((await run(["cat-file", "-e", `${input.sha}^{commit}`], [0, 1, 128])).code !== 0) return false;
-	if ((await run(["merge-base", "--is-ancestor", input.sha, origin], [0, 1])).code === 0) return true;
-	// Only the claim's own line counts (a merge claim has no cherry line): a merge claim counts by its own equal patch instead.
-	const cherry = (await run(["cherry", origin, input.sha])).stdout.split("\n");
-	if (cherry.some((line) => line.slice(2) === input.sha && line.startsWith("-"))) return true;
-	return mergeClaimPatched(git, input.repo, origin, input.sha);
-}
-
 /**
  * `landLane` with the landings of one repository run one after the other: two lanes, or a lane and a [TASK] sharing
  * the daemon's one lander, never race for a base branch.
@@ -557,14 +480,10 @@ export function receiptStaleOf(
 	});
 }
 
-/**
- * Whether `taskAutoLand.qa` is set and `risk` (a lane's `DEFAULT_LANE_RISK` without one, a task's own) is at its
- * `minRisk` or above.
- */
+/** Whether `taskAutoLand.qa` is set and `risk` is at its `minRisk` or above. */
 export function laneQaRisk(risk: TaskRisk, policy: AutoLandPolicy): boolean {
 	const qa = policy.qa;
-	if (qa === undefined) return false;
-	return TASK_RISKS.indexOf(risk) >= TASK_RISKS.indexOf(qa.minRisk);
+	return qa !== undefined && TASK_RISKS.indexOf(risk) >= TASK_RISKS.indexOf(qa.minRisk);
 }
 
 /**
@@ -576,9 +495,8 @@ export function confidentBand(risk: TaskRisk | undefined, policy: AutoLandPolicy
 	const confident = policy.review?.confident;
 	if (confident === undefined || risk === undefined) return undefined;
 	const rank = TASK_RISKS.indexOf(risk);
-	return rank > TASK_RISKS.indexOf(policy.maxRisk) && rank <= TASK_RISKS.indexOf(confident.maxRisk)
-		? confident
-		: undefined;
+	if (rank <= TASK_RISKS.indexOf(policy.maxRisk) || rank > TASK_RISKS.indexOf(confident.maxRisk)) return undefined;
+	return confident;
 }
 
 /**
@@ -634,6 +552,7 @@ export function laneLandBlockers(
 	repoMatched: boolean,
 	frozen: boolean,
 	now: ReceiptNow = receiptNowOf(policy),
+	prMode = false,
 ): string[] {
 	const blockers: string[] = [];
 	// An external PR lane is published as a PR, never merged into its base branch.
@@ -644,23 +563,27 @@ export function laneLandBlockers(
 	// Above `maxRisk` and outside the confident band: the risk alone holds it, and no review is expected.
 	const unreviewable = band === undefined && TASK_RISKS.indexOf(risk) > TASK_RISKS.indexOf(policy.maxRisk);
 	if (unreviewable) blockers.push(`위험 ${risk} > ${policy.maxRisk}`);
+	const held = lane.meta.land?.autoLandHeld;
+	const ownerApprovedHeld = held === INTEGRITY_APPROVED || held === INCONCLUSIVE_APPROVED || held === OWNER_ACCEPTED;
 	const recorded = lane.meta.checks;
 	const checks = recorded !== undefined && recorded.head === lane.meta.sha ? recorded.results : [];
 	if (checks.length === 0) blockers.push("재실행 검사 없음");
-	else blockers.push(...checkBlockers(checks));
-	const held = lane.meta.land?.autoLandHeld;
-	if (held !== undefined) {
+	else if (!(prMode && held === OWNER_ACCEPTED)) {
+		const cb = checkBlockers(checks);
 		blockers.push(
-			held === INTEGRITY_APPROVED || held === INCONCLUSIVE_APPROVED || held === OWNER_ACCEPTED
-				? `${held}으로 통과`
-				: held,
+			...(prMode && held === INCONCLUSIVE_APPROVED ? cb.filter((b) => !b.startsWith("재실행 검사 확인 불가")) : cb),
 		);
+	}
+	if (held !== undefined && !(prMode && ownerApprovedHeld)) {
+		blockers.push(ownerApprovedHeld ? `${held}으로 통과` : held);
 	}
 	// The close's scope check (`checkLaneScope`): a check that could not list the files is no pass.
 	const { scopeError, scopeViolations, leftovers } = lane.meta;
-	if (scopeError !== undefined) blockers.push(`범위 검사 실패(${scopeError})`);
-	else if (scopeViolations !== undefined && scopeViolations.length > 0) {
-		blockers.push(`범위 밖 파일 ${scopeViolations.length}개`);
+	if (!prMode) {
+		if (scopeError !== undefined) blockers.push(`범위 검사 실패(${scopeError})`);
+		else if (scopeViolations !== undefined && scopeViolations.length > 0) {
+			blockers.push(`범위 밖 파일 ${scopeViolations.length}개`);
+		}
 	}
 	const blocking = (leftovers ?? []).filter((item) => item.blocking).length;
 	if (blocking > 0) blockers.push(`막는 남은 일 ${blocking}개`);

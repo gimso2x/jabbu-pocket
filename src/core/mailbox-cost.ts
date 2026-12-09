@@ -1,13 +1,14 @@
 import { subAgentWindowCost } from "../turn/cost-cap";
 import { mainModelUsageCost } from "../turn/main-model-usage";
 import { TURN_STOP_RATIO, turnCapStopReason, turnCapWarnText } from "../turn/turn-cap";
+import { abortCostCap } from "./mailbox-cost-abort";
 
 /** Injected so tests use `FakeOmpDriver`; production builds an `RpcOmpDriver` for (origin, sessionDir). */
 import type { ActiveTurn, MailboxHost } from "./mailbox-types";
 
 // The ledger half (a finished turn's `usage_daily` charge) lives in `./mailbox-ledger`; these re-exports keep
 // the existing importers (`mailbox.ts`, `mailbox-commands.ts`) stable.
-export { chargeSessionWindow, recordDailyCost } from "./mailbox-ledger";
+export { chargeSessionWindow, liveTurnCost, recordDailyCost } from "./mailbox-ledger";
 
 /**
  * Applies `costCap.turnUsd` to the turn's total: its own assistant calls plus the in-window sub-agent transcripts
@@ -30,7 +31,7 @@ export function judgeTurnCost(host: MailboxHost, turn: ActiveTurn): void {
 	turn.costSoftSent = true;
 	const { log, originKey } = host.deps;
 	log.info("cost_cap_turn_soft", { origin: originKey, opRef: turn.opRef, cost: spent, cap });
-	host.deps.onTurnCostCap?.({ originKey, threadRef: turn.threadRef, text: turnCapWarnText(cap, spent) });
+	host.deps.onTurnWarning?.({ originKey, threadRef: turn.threadRef, text: turnCapWarnText(cap, spent) });
 }
 
 /**
@@ -38,10 +39,9 @@ export function judgeTurnCost(host: MailboxHost, turn: ActiveTurn): void {
  * `#accrueTurnCost`), then judges. Off the actor's chain (file reads); a failure logs `turn_subagent_cost_failed`.
  */
 export function refreshTurnFileCost(host: MailboxHost, turn: ActiveTurn): void {
-	if (host.deps.costCap?.()?.turnUsd === undefined) return;
 	host.background("turn_subagent_cost_failed", async () => {
 		if (host.turn() !== turn) return;
-		const { originKey, log, clock } = host.deps;
+		const { originKey, log, clock, timezone } = host.deps;
 		let file = turn.subAgentSessionFile;
 		if (file === undefined) {
 			const driver = host.driver();
@@ -59,6 +59,7 @@ export function refreshTurnFileCost(host: MailboxHost, turn: ActiveTurn): void {
 			sessionFile: file,
 			from: turn.startedAt,
 			to: clock.now(),
+			timezone,
 			cache: turn.subAgentCache,
 			onReadError: (path, error) =>
 				log.warn("turn_subagent_cost_failed", {
@@ -70,32 +71,9 @@ export function refreshTurnFileCost(host: MailboxHost, turn: ActiveTurn): void {
 		});
 		if (host.turn() !== turn) return;
 		turn.subAgentUsd = window.cost;
-		const main = await mainModelUsageCost({ sessionFile: file, from: turn.startedAt, to: clock.now() });
+		const main = await mainModelUsageCost({ sessionFile: file, from: turn.startedAt, to: clock.now(), timezone });
 		if (host.turn() !== turn) return;
 		turn.mainModelUsageUsd = main.cost;
 		judgeTurnCost(host, turn);
 	});
-}
-
-/**
- * Aborts a turn that passed 3x its ceiling and settles it through the normal final path with the `cost_cap`
- * reason (a failure notice to the thread, but no failure count: `#onFinal` skips `#noteTurnFailure`). A final that
- * settled the turn first wins; this then does nothing. An abort that failed stops the child before the drain.
- */
-export async function abortCostCap(host: MailboxHost, turn: ActiveTurn, cap: number): Promise<void> {
-	const driver = host.driver();
-	if (!driver || host.turn() !== turn) return;
-	const { originKey, log } = host.deps;
-	const spent = turn.costUsd + turn.subAgentUsd + turn.mainModelUsageUsd;
-	const reason = turn.costStopReason ?? turnCapStopReason(cap, spent);
-	log.warn("cost_cap_turn_stop", { origin: originKey, opRef: turn.opRef, cost: spent, cap });
-	let stopFirst = false;
-	try {
-		await driver.abort();
-	} catch (error) {
-		stopFirst = true;
-		log.warn("cost_cap_abort_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
-	}
-	if (host.turn() !== turn || host.driver() !== driver) return;
-	await host.onFinal(driver, { opRef: turn.opRef, status: "aborted", text: "", error: reason }, stopFirst);
 }

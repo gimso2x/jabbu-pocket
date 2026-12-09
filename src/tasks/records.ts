@@ -137,7 +137,8 @@ async function commitNow(
  * A remote task's records (its host's `recordsDir`) copied over `<recordsRepo>/docs/tasks/<id>` and committed there,
  * including the spec's `doc/plans` files. The remote copy is the original; a host that cannot be read skips this
  * round (`skipped`), the local snapshot stays. A document gone from the host is removed from the local copy (a read
- * that failed is not a missing document) — but all four gone at once means the host directory itself is gone, not four
+ * that failed is not a missing document; a read that failed only for size mirrors a one-line note naming it
+ * instead of skipping the round) — but all four gone at once means the host directory itself is gone, not four
  * deletions: the mirror skips then, so the local snapshot survives exactly when the first copy vanished. The mirror
  * is staged beside the task directory and swapped in by the commit queue's prepare step, so a failed write leaves the
  * local copy untouched and a commit never captures a half-written directory. Stale staging dirs (a kill between
@@ -155,9 +156,9 @@ export async function mirrorRecords(
 	const missing: string[] = [];
 	for (const name of TASK_DOC_NAMES) {
 		const read = await ops.readFile(`${row.docsDir}/${name}`);
-		if (!read.ok) return { state: "skipped", error: read.error };
-		if (read.value !== undefined) texts.push([name, read.value]);
-		else missing.push(name);
+		if (!read.ok && !read.error.endsWith(" is too large to read")) return { state: "skipped", error: read.error };
+		if ((!read.ok ? read.error : read.value) === undefined) missing.push(name);
+		else texts.push([name, (!read.ok ? read.error : read.value) as string]);
 	}
 	if (missing.length === TASK_DOC_NAMES.length) {
 		const dir = await ops.pathExists(row.docsDir);
@@ -171,9 +172,9 @@ export async function mirrorRecords(
 	for (const path of planPathsIn(spec)) {
 		const name = path.slice("doc/plans/".length);
 		const read = await ops.readFile(`${row.docsDir}/plans/${name}`);
-		if (!read.ok) return { state: "skipped", error: read.error };
-		if (read.value !== undefined) planTexts.push([name, read.value]);
-		else missingPlans.push(name);
+		if (!read.ok && !read.error.endsWith(" is too large to read")) return { state: "skipped", error: read.error };
+		if ((!read.ok ? read.error : read.value) === undefined) missingPlans.push(name);
+		else planTexts.push([name, (!read.ok ? read.error : read.value) as string]);
 	}
 	const staging = join(input.recordsRepo, "docs", "tasks", `.tmp-${row.taskId}-${randomUUID()}`);
 	try {

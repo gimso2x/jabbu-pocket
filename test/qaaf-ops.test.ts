@@ -1,12 +1,12 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DeliveryPump, type DeliverySender } from "../src/channel/pump";
 import type { DeliveryItem, DeliverySource } from "../src/channel/types";
+import { monitorOrigin } from "../src/core/origin-prefixes";
 import { createLogger } from "../src/log";
-import { type MonitorRow, monitorOrigin, openMonitorLedger } from "../src/monitors/ledger";
+import { type MonitorRow, openMonitorLedger } from "../src/monitors/ledger";
 import { exportMonitors, type PortableContext } from "../src/monitors/portable";
 import { parseMonitorSpec } from "../src/monitors/spec";
 import { pruneSessionBackups } from "../src/ops/session-backups";
@@ -23,6 +23,7 @@ import {
 } from "../src/turn/cache-monitor";
 import { diskHeadroom, diskLow } from "../src/turn/host-resources";
 import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
+import { disposableTempDir } from "./helpers/tracked-temp-dir";
 
 const cleanups: Array<() => void> = [];
 
@@ -30,11 +31,7 @@ afterEach(() => {
 	for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-	return dir;
-}
+const tempDir = (prefix: string): string => disposableTempDir(cleanups, prefix);
 
 function tempHome(prefix: string): TestHome {
 	const h = makeHome(prefix);

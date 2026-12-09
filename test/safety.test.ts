@@ -13,11 +13,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { Daemon } from "../src/daemon/daemon";
+import { monitorOrigin } from "../src/core/origin-prefixes";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordChannel } from "../src/discord/channel";
 import type { DiscordInteraction } from "../src/discord/transport";
+import { buildDispatchTool } from "../src/dispatch/tool";
 import { createLogger } from "../src/log";
-import { monitorOrigin } from "../src/monitors/ledger";
 import { buildChildEnv } from "../src/omp/env";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearSecretIndex, indexSecretValue, redact } from "../src/redact";
@@ -61,7 +62,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const CHANNEL = OWNER_DM;
 const ORIGIN = `discord/dm/${CHANNEL}`;
@@ -256,7 +257,8 @@ describe("floors prompt answer format", () => {
 
 	test("Discord chat sessions are told to run long jobs detached and resume through an inject into this conversation", () => {
 		// The target is the turn's `[inject 대상]` line (`injectTargetLine`), not text in the system prompt: one prompt per channel.
-		for (const originKey of ["discord/ch/1/t/2", "discord/dm/3", "discord/dm/3/t/4"]) {
+		// A DM and a channel without a thread get the plain inject line (safety-regressions); `followup arm` is for a thread.
+		for (const originKey of ["discord/ch/1/t/2"]) {
 			const line = backgroundResumeLine(originKey, {});
 			expect(line).toContain(
 				`\`${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN} inject <이 턴 머리의 ${INJECT_TARGET_HEAD} 줄 값 그대로> --as-owner --followup-id <id> --text '[자동 후속]`,
@@ -576,26 +578,54 @@ describe("ApprovalBroker", () => {
 		await result;
 	});
 
-	test("reversible-only rollback text is omitted so the card does not contradict its label", async () => {
-		const r1 = broker.request(CHANNEL, "공개 저장소 PR 생성", undefined, {
-			external: "공개 GitHub 저장소",
-			rollback: "git revert로 단일 squash 커밋 되돌리기 가능",
-		});
+	/** The created card's content for a `rollback` hint: reversible-only wording is dropped, a caveat keeps it. */
+	const ROLLBACK_LABEL = "되돌릴 수 없는 이유";
+	type RollbackDetail = { rollback: string; external?: string };
+	const rollbackCard = async (summary: string, detail: RollbackDetail): Promise<string> => {
+		const result = broker.request(CHANNEL, summary, undefined, detail);
 		await transport.shown.promise;
-		expect(createdContent()).not.toContain("되돌릴 수 없는 이유");
+		const content = createdContent();
 		timers.fireAll();
-		await r1;
+		await result;
+		return content;
+	};
+	const PUBLIC = "공개 GitHub 저장소";
+
+	test.each<[string, string, RollbackDetail]>([
+		[
+			"reversible-only",
+			"공개 저장소 PR 생성",
+			{ external: PUBLIC, rollback: "git revert로 단일 squash 커밋 되돌리기 가능" },
+		],
+		[
+			"r62 F1 ko 복원·롤백·취소 가능",
+			"단일 커밋 되돌리기",
+			{ rollback: "롤백 가능, 복원도 가능하고 실행 전에는 취소 가능" },
+		],
+		["r62 F1 en reversible", "single commit revert", { rollback: "can be restored, could be reverted, undoable" }],
+		[
+			"r63 F3 ko 할 수 있",
+			"단일 커밋 복원",
+			{ rollback: "복원할 수 있음, 롤백할 수 있고 실행 전에는 취소할 수 있음, 원복할 수 있음" },
+		],
+		["r63 F3 en can-be-cancelled", "cancel the deploy", { rollback: "the deploy can be cancelled before it starts" }],
+	])("rollback text is omitted so the card does not contradict its label: %s", async (_name, summary, detail) => {
+		expect(await rollbackCard(summary, detail)).not.toContain(ROLLBACK_LABEL);
 	});
 
-	test("rollback text with an irreversibility caveat is preserved", async () => {
-		const r2 = broker.request(CHANNEL, "공개 PR 게시", undefined, {
-			external: "공개 GitHub 저장소",
-			rollback: "gh pr close로 닫아도 이미 본 사람은 되돌릴 수 없음",
-		});
-		await transport.shown.promise;
-		expect(createdContent()).toContain("• 되돌릴 수 없는 이유: gh pr close로 닫아도 이미 본 사람은 되돌릴 수 없음");
-		timers.fireAll();
-		await r2;
+	test.each<[string, string, RollbackDetail]>([
+		["caveat", "공개 PR 게시", { external: PUBLIC, rollback: "gh pr close로 닫아도 이미 본 사람은 되돌릴 수 없음" }],
+		["r62 F2 ko partial loss", "부분 복구", { rollback: "복구 가능하나 일부 데이터는 손실됨" }],
+		[
+			"r62 F2 ko remaining trace",
+			"기록 남는 되돌리기",
+			{ rollback: "되돌리기 가능하지만 로그·감사 기록은 남음, 복구 가능성은 낮음" },
+		],
+		["r62 F2 en partial loss", "partial revert", { rollback: "can be reversed, but some data will be lost" }],
+		["r63 F3 ko 남습니다", "기록 남는 복구", { rollback: "복구 가능하지만 기록이 남습니다" }],
+		["r63 F3 ko 낮습니다", "낮은 복구 가능성", { rollback: "되돌리기 가능하지만 복구 가능성은 낮습니다" }],
+	])("rollback text with a caveat is preserved: %s", async (_name, summary, detail) => {
+		expect(await rollbackCard(summary, detail)).toContain(`• ${ROLLBACK_LABEL}: ${detail.rollback}`);
 	});
 
 	test("a gh publish command without `external` still gets the 🌐 title and a leading exposure section", async () => {
@@ -662,6 +692,20 @@ describe("ApprovalBroker", () => {
 			await plain;
 		}
 	});
+
+	test("a model-written `external` of 없음/없습니다/none stays a 🔐 card with no exposure line (r64 r-lists F4)", async () => {
+		for (const external of ["없음", "없습니다", "해당 없음", "none", "N/A"]) {
+			transport = new ButtonTransport();
+			broker = make();
+			const result = broker.request(CHANNEL, "로컬 정리", undefined, { external, action: "git status" });
+			await transport.shown.promise;
+			const text = createdContent();
+			expect(text.startsWith("🔐 승인 요청\n"), external).toBe(true);
+			expect(text).not.toContain("🌐 외부 공개");
+			timers.fireAll();
+			await result;
+		}
+	});
 });
 
 describe("host tools", () => {
@@ -698,7 +742,8 @@ describe("host tools", () => {
 				timers,
 				store: memoryApprovalStore(),
 			}),
-			ompExecutable: "/omp",
+			dispatchTool: (approve) =>
+				buildDispatchTool({ originKey, ompExecutable: "/omp", log: quietLog(), homeDir, workspaceDir, approve }),
 			log: quietLog(),
 			homeDir,
 			workspaceDir,
@@ -814,8 +859,8 @@ describe("host tools", () => {
 		const monitor = build("monitor/m1").find((tool) => tool.name === "jabbu_dispatch");
 		expect(lane).toBeUndefined();
 		expect(monitor).toBeUndefined();
-		// No ompExecutable → not registered (defensive: daemon always passes one for chat origins).
-		const withoutOmp = build(ORIGIN, { ompExecutable: undefined });
+		// No dispatch tool builder → not registered (the daemon passes one for chat origins).
+		const withoutOmp = build(ORIGIN, { dispatchTool: undefined });
 		expect(withoutOmp.find((tool) => tool.name === "jabbu_dispatch")).toBeUndefined();
 		// A thread session is a chat surface too: dispatch registers and the parent channel resolves.
 		const thread = build(THREAD_ORIGIN).find((tool) => tool.name === "jabbu_dispatch");
@@ -1211,13 +1256,10 @@ describe("approval through the daemon (adapter owner gate, logs)", () => {
 	test("a non-owner click does nothing; the owner's click resolves the tool and logs approval_click", async () => {
 		const transport = new ButtonTransport();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		await daemon.start();
@@ -1260,13 +1302,10 @@ describe("file upload thread routing (daemon)", () => {
 	test("a DM upload lands in the origin's newest inbound thread; a lane's upload in the lane thread", async () => {
 		const transport = new WaitingDiscordTransport();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			log: quietLog(),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		await daemon.start();
@@ -1306,8 +1345,7 @@ describe("file upload thread routing (daemon)", () => {
 		const sessions = new FakeSessionStore();
 		const drivers: FakeOmpDriver[] = [];
 		const steerDelivered = Promise.withResolvers<void>();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			log: createLogger({
@@ -1317,8 +1355,6 @@ describe("file upload thread routing (daemon)", () => {
 				clock,
 				redact,
 			}),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
 				drivers.push(driver);

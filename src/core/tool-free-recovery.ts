@@ -1,8 +1,6 @@
 // 세션 저널(.jsonl)을 역추적해 도구 호출이 전혀 없었던 실패 턴만 증명하고 재전송 없이 안전 종료한다.
 import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
-import { isTaskOrigin } from "../lanes/status";
 import type { Logger } from "../log";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { untagCursor } from "../omp/agy-fallback-parts";
 import { entryText, type OmpEntry } from "../omp/driver";
 import { isRecord } from "../omp/type-guards";
@@ -12,6 +10,7 @@ import type { InboundRow } from "../store/db-rows";
 import { readSessionTailLinesSync } from "../turn/session-tail";
 import { classifyFailure, type FailureKind } from "./failure-kind";
 import { toolFreeFailureTail } from "./failure-notice";
+import { isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { isTurnPromptFor, promptTextOf } from "./types";
 
 export const TOOL_FREE_OP_PREFIX = "failed:toolfree:";
@@ -43,20 +42,27 @@ function parseEntryLine(line: string): OmpEntry | undefined {
 	}
 }
 
+/** 커서 없이 세션 파일 전체를 읽을 때의 상한: 넘으면 그 행은 증명하지 않고 오너 경로로 남긴다 (r57 F-3). */
+const FULL_READ_MAX_BYTES = 4 * 1024 * 1024;
+
 /**
  * 세션 `.jsonl` 파일에서 `since` 이후 엔트리만 읽는다.
  * 파일이 없거나 `since` 커서를 못 찾거나 tail에 손상·잘린 줄이 하나라도 있으면 `undefined`(fail-closed)를 반환한다.
  * 커서가 있으면 꼬리부터 읽는다: 커서 앞의 손상된 줄은 잘려 나가므로 결과에 영향을 주지 않고, 꼬리 창의
- * 첫 줄이 경계에서 잘렸을 수 있어 버린다. 커서가 없으면(`since`가 비어 있으면) 전체를 읽는다.
+ * 첫 줄이 경계에서 잘렸을 수 있어 버린다. 커서가 없으면(`since`가 비어 있으면) 전체를 읽는다 — 단 수 MB를
+ * 넘는 파일은 건너뛰고 `undefined`를 반환해 그 행을 오너 경로로 남긴다.
  */
 export function readSessionEntriesSince(sessionFile: string, since?: string | null): OmpEntry[] | undefined {
-	if (statSync(sessionFile, { throwIfNoEntry: false })?.isFile() !== true) return undefined;
+	const stat = statSync(sessionFile, { throwIfNoEntry: false });
+	if (stat?.isFile() !== true) return undefined;
 	let lines: string[];
 	if (typeof since === "string" && since !== "") {
 		// The fallback wrapper tags the cursor with its side (`fallback:<id>`); the file holds the bare id.
 		const tail = readSessionTailLinesSync(sessionFile, untagCursor(since)?.id ?? since);
 		if (!tail.found) return undefined;
 		lines = tail.lines.slice(1); // 커서 줄 자체는 제외한다
+	} else if (stat.size > FULL_READ_MAX_BYTES) {
+		return undefined;
 	} else {
 		lines = readFileSync(sessionFile, "utf8").split(/\r?\n/);
 	}

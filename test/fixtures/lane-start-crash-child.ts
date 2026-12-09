@@ -1,4 +1,5 @@
 // Starts a lane and kills itself after its worktree exists but before the registry row is written.
+import "../../src/monitors/store-ledgers";
 import { CHANNEL } from "../helpers/bot-home";
 import { laneHarness } from "../helpers/lane-harness";
 

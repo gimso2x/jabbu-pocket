@@ -3,22 +3,24 @@
 // path (the ledger's duplicate check stops replays) and moves the watermark to the newest handled id.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
+import { snowflakeAt } from "../src/channel/discord-ids";
 import type { CoreSink, DeliverySource } from "../src/channel/types";
 import type { JabbuConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
+import { laneOriginKey } from "../src/core/origin-prefixes";
+import type { Daemon } from "../src/daemon/daemon";
 import type { DiscordAdapter } from "../src/discord/adapter";
-import { discordSentAt, snowflakeAt, snowflakeTime } from "../src/discord/backfill";
+import { discordSentAt, snowflakeTime } from "../src/discord/backfill";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
-import { DiscordCallError, type DiscordMessageEvent, DiscordRateLimitedError } from "../src/discord/transport";
-import { laneOriginKey } from "../src/lanes/status";
+import type { DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { echoes } from "./helpers/turn-prompt";
 
 const STRANGER = "100000000000000002";
@@ -111,18 +113,31 @@ afterEach(() => {
 });
 
 describe("discordSentAt", () => {
-	test("<channel>:<snowflake> is the snowflake time; every other row id is unknown", () => {
+	test("<channel>:<snowflake> is the snowflake time; a resumed cut- row reads by its original id; every other row id is unknown", () => {
 		expect(discordSentAt(`${DM}:100000000000000001`)).toBe(snowflakeTime("100000000000000001"));
-		for (const id of [
-			`${DM}:100000000000000001#edit:2026-12-08T00:00:00.000000+00:00`,
-			`${DM}:100000000000000001#handoff`,
-			"17",
-			"lane:L-20261208-06",
-			"task:T1",
-			`${DM}:abc`,
-		]) {
+		// r62 F4: a resumed turn's root is `cut-<original id>`, so its send time is the original's.
+		expect(discordSentAt(`cut-${DM}:100000000000000001`)).toBe(snowflakeTime("100000000000000001"));
+		for (const id of ["17", "lane:L-20261208-06", "task:T1", `${DM}:abc`]) {
 			expect(discordSentAt(id)).toBeUndefined();
 		}
+	});
+
+	test("r66 F2: a #handoff row reads by its source message's snowflake time", () => {
+		// The thread is opened on that message, so its time is the handoff's time: a handoff handed off after
+		// the stop survives `!stop` like any other post-stop steer.
+		expect(discordSentAt(`${DM}:100000000000000001#handoff`)).toBe(snowflakeTime("100000000000000001"));
+	});
+
+	test("r62 F5: an edited row reads by its edit time, not the original snowflake time", () => {
+		// The edit, not the original post, is what the turn answers: a stop sent before the edit is stale.
+		expect(discordSentAt(`${DM}:100000000000000001#edit:2026-12-08T00:00:00.000000+00:00`)).toBe(
+			Date.parse("2026-12-08T00:00:00.000000+00:00"),
+		);
+		expect(discordSentAt(`cut-${DM}:100000000000000001#edit:2026-12-08T00:00:00.000000+00:00`)).toBe(
+			Date.parse("2026-12-08T00:00:00.000000+00:00"),
+		);
+		// An unparseable edit time stays unknown (fail-safe: the stop applies), like any other unknown id.
+		expect(discordSentAt(`${DM}:100000000000000001#edit:not-a-time`)).toBeUndefined();
 	});
 });
 
@@ -158,7 +173,7 @@ describe("recover()", () => {
 		expect(store.getCursor(`dc:${DM}`)).toBe("100000000000000002");
 	});
 
-	test("pages of 100 follow `after`; a pass stops at maxPages and the next pass goes on from its watermark", async () => {
+	test("a pass that stops at maxPages schedules its own follow-up: one recover() reads all 250 (r66 F2)", async () => {
 		store.ensureOrigin(`discord/dm/${DM}`, join(home.dir, "s1"));
 		store.setCursor(`dc:${DM}`, WATERMARK);
 		const ids = Array.from({ length: 250 }, (_, i) => String(100_000_000_000_000_000n + BigInt(i + 1)));
@@ -171,13 +186,30 @@ describe("recover()", () => {
 		expect(calls("listMessages").map((c) => [c.after, c.limit])).toEqual([
 			[WATERMARK, 100],
 			[ids[99], 100],
+			[ids[199], 100],
 		]);
-		expect(inbound).toHaveLength(200);
-		expect(store.getCursor(`dc:${DM}`)).toBe(ids[199]);
-		await recover(adapter);
-		expect(calls("listMessages").map((c) => c.after)).toEqual([WATERMARK, ids[99], ids[199]]);
 		expect(inbound).toHaveLength(250);
 		expect(store.getCursor(`dc:${DM}`)).toBe(ids[249]);
+		expect(logs.some((line) => line.includes("event=backfill_page_capped") && line.includes(DM))).toBe(true);
+		await recover(adapter);
+		expect(calls("listMessages").map((c) => c.after)).toEqual([WATERMARK, ids[99], ids[199], ids[249]]);
+		expect(inbound).toHaveLength(250);
+		expect(store.getCursor(`dc:${DM}`)).toBe(ids[249]);
+	});
+
+	test("a pass ending on an exact page multiple follows up once and then stops (r66 F2)", async () => {
+		store.ensureOrigin(`discord/dm/${DM}`, join(home.dir, "s1"));
+		store.setCursor(`dc:${DM}`, WATERMARK);
+		const ids = Array.from({ length: 200 }, (_, i) => String(100_000_000_000_000_000n + BigInt(i + 1)));
+		transport.history.set(
+			DM,
+			ids.map((id) => dm(id)),
+		);
+		const adapter = await boot({ maxPages: 2 });
+		await recover(adapter);
+		expect(calls("listMessages").map((c) => c.after)).toEqual([WATERMARK, ids[99], ids[199]]);
+		expect(inbound).toHaveLength(200);
+		expect(store.getCursor(`dc:${DM}`)).toBe(ids[199]);
 	});
 
 	test("an unreadable channel (50001) is quarantined: the next pass skips it, the others go on", async () => {
@@ -236,17 +268,14 @@ describe("recover()", () => {
 		expect(calls("getChannel").filter((c) => c.channelId === LOCKED)).toHaveLength(1);
 		expect(logs.some((line) => line.includes("event=backfill_quarantined"))).toBe(false);
 
-		// A day later still gone: read once more, re-marked, logged as info and not warned again.
+		// A day later still gone: read once more, re-marked, logged as info only.
 		store.setCursor(`bfq:dc:${LOCKED}`, String(Date.now() - 24 * 60 * 60 * 1000));
 		transport.failNext.getChannel = [
 			new DiscordCallError("definitive", "discord_http_404:10003 Unknown Channel", 404, 10003),
 		];
 		logs = [];
 		await recover(await boot());
-		expect(logs.some((line) => line.includes("event=backfill_requarantined") && line.includes("level=info"))).toBe(
-			true,
-		);
-		expect(logs.some((line) => line.includes("event=backfill_quarantined"))).toBe(false);
+		expect(logs.some((line) => line.includes("event=backfill_quarantined") && line.includes("level=info"))).toBe(true);
 
 		// A day later the channel is back: it is read and the quarantine row is gone.
 		store.setCursor(`bfq:dc:${LOCKED}`, String(Date.now() - 24 * 60 * 60 * 1000));
@@ -528,13 +557,11 @@ describe("daemon start", () => {
 		discord.history.set(DM, [dm("100000000000000001", OWNER, "자는 동안 보낸 질문")]);
 		const sessions = new FakeSessionStore();
 		const clock = { now: () => Date.now() };
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config,
 			channels: [new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }))],
 			clock,
 			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
 			bootId: "boot-backfill",
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});

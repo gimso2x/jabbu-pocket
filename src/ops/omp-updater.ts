@@ -1,17 +1,9 @@
 // UP-08: 안전한 omp 업데이터 — 스냅샷 → 후보 trial → 심볼릭 링크 원자 교체 → 설치점 확인 → 실패 시 자동 원복.
-import { randomUUID } from "node:crypto";
-import {
-	lstatSync,
-	readFileSync,
-	readlinkSync,
-	realpathSync,
-	renameSync,
-	rmSync,
-	statSync,
-	symlinkSync,
-} from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { lstatSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
+import { linkMovedFrom, passesThrough, swapSymlink } from "./omp-update-link";
+import { acquireOmpUpdateLock } from "./omp-update-lock";
 
 /** `<home>/omp-update.json`: the last update's install point, previous link target and version (`--rollback` reads it). */
 export const OMP_UPDATE_STATE = "omp-update.json";
@@ -64,7 +56,7 @@ export interface OmpUpdaterDeps {
 	versionOf: (exe: string) => Promise<string>;
 	/** The bot's trial for an executable (runtime check, one RPC turn, one `omp -p`). */
 	trial: (exe: string) => Promise<{ ok: boolean; detail: string }>;
-	/** Short install-point check after the swap (runtime check + `--version`); absent: `--version` through the link. */
+	/** Short install-point check after swap or rollback (runtime check + `--version`); absent: `--version` through the link. */
 	verifyInstall?: (exe: string) => Promise<{ ok: boolean; detail: string }>;
 	/** PATH lookup of `omp` for the default candidate; null when PATH has none. */
 	ompOnPath: () => string | null;
@@ -90,19 +82,6 @@ export function readOmpUpdateSnapshot(homeDir: string): OmpUpdateSnapshot | unde
 	}
 }
 
-/** Re-points an install symlink at `target` atomically: link at an unpredictable side name, then rename(2) over it. */
-const swapSymlink = (path: string, target: string): void => {
-	// atomic-ok: an install-point re-point is a link swap via rename(2), not a state-file write
-	const side = `${path}.swap-${randomUUID()}`;
-	symlinkSync(target, side);
-	try {
-		renameSync(side, path);
-	} catch (error) {
-		rmSync(side, { force: true });
-		throw error;
-	}
-};
-
 /** The install point as it stands: existence, link text when it is a symlink, and the version it answers. */
 const exeInfo = async (deps: OmpUpdaterDeps, path: string): Promise<OmpExeInfo> => {
 	const st = lstatSync(path, { throwIfNoEntry: false });
@@ -117,19 +96,6 @@ const exeInfo = async (deps: OmpUpdaterDeps, path: string): Promise<OmpExeInfo> 
 		...(symlink ? { target: readlinkSync(path) } : {}),
 		version,
 	};
-};
-
-/** Whether following `path`'s symlinks passes through `target` (a candidate naming the install point itself). */
-const passesThrough = (path: string, target: string): boolean => {
-	let next = resolve(path);
-	const resolvedTarget = resolve(target);
-	for (let hop = 0; hop < 10; hop += 1) {
-		if (next === resolvedTarget) return true;
-		const st = lstatSync(next, { throwIfNoEntry: false });
-		if (st === undefined || !st.isSymbolicLink()) return false;
-		next = resolve(dirname(next), readlinkSync(next));
-	}
-	return false;
 };
 
 /** A candidate must be an existing executable file (a symlink to one is fine — `stat` follows). */
@@ -227,48 +193,31 @@ const restore = async (
 		deps.out(`omp_update stage=rollback ok=false detail=${detail}`);
 		return { ok: false, detail };
 	}
-	// The version read IS the rollback verification: a target that answers no version is a dangling link, not a
-	// restored install, so its failure is a failed rollback (never a successful one with "unknown" pencilled in).
-	let version: string;
-	try {
-		version = await deps.versionOf(snap.executable);
-	} catch (error) {
-		const detail = error instanceof Error ? error.message : String(error);
-		const failed = `restored link to ${snap.target} but --version failed: ${detail}`;
+	const check = await checkInstall(deps, snap.executable).catch((error) => ({
+		ok: false,
+		detail: String(error instanceof Error ? error.message : error),
+	}));
+	if (!check.ok) {
+		const failed = `restored link to ${snap.target} but ${deps.verifyInstall ? "" : "--version failed: "}${check.detail}`;
 		steps.push(`rollback failed: ${failed}`);
 		deps.out(`omp_update stage=rollback ok=false detail=${failed}`);
 		return { ok: false, detail: failed };
 	}
-	steps.push(`rollback to ${snap.target} (version ${version})`);
-	deps.out(`omp_update stage=rollback ok=true target=${snap.target} version=${version}`);
-	return { ok: true, detail: `restored ${snap.target} (version ${version})` };
+	steps.push(`rollback to ${snap.target} (version ${check.detail})`);
+	deps.out(`omp_update stage=rollback ok=true target=${snap.target} version=${check.detail}`);
+	return { ok: true, detail: `restored ${snap.target} (version ${check.detail})` };
 };
-
 /**
- * The short install-point check after a swap: the link resolves and the binary answers. The full trial already ran
- * against the candidate, so this only proves the installed link serves it. `verifyInstall` (the CLI's runtime check
- * + `--version`) wins when provided; otherwise `--version` through the link is the check.
+ * The short install-point check (after a swap, and on a rollback's restored link): the link resolves and the binary
+ * answers. `verifyInstall` (runtime check + `--version`) wins when provided; otherwise `--version` is the check.
  */
-const verifyInstallPoint = async (
-	deps: OmpUpdaterDeps,
-	exe: OmpExeInfo,
-	steps: string[],
-): Promise<{ ok: boolean; detail: string }> => {
-	let result: { ok: boolean; detail: string };
-	if (deps.verifyInstall !== undefined) {
-		result = await deps.verifyInstall(exe.path);
-	} else {
-		try {
-			result = { ok: true, detail: await deps.versionOf(exe.path) };
-		} catch (error) {
-			result = { ok: false, detail: error instanceof Error ? error.message : String(error) };
-		}
+const checkInstall = async (deps: OmpUpdaterDeps, exe: string): Promise<{ ok: boolean; detail: string }> => {
+	if (deps.verifyInstall !== undefined) return deps.verifyInstall(exe);
+	try {
+		return { ok: true, detail: await deps.versionOf(exe) };
+	} catch (error) {
+		return { ok: false, detail: error instanceof Error ? error.message : String(error) };
 	}
-	steps.push(`verify ${exe.path}: ${result.ok ? "ok" : `failed (${result.detail})`}`);
-	deps.out(
-		`omp_update stage=verify ok=${result.ok}${result.ok ? ` version=${result.detail}` : ` detail=${result.detail}`}`,
-	);
-	return result;
 };
 
 const applyUpdate = async (
@@ -332,10 +281,25 @@ const applyUpdate = async (
 	}
 	steps.push(`swap link ${snap.target} -> ${candidate.path}`);
 	deps.out(`omp_update stage=swap from=${snap.target} to=${candidate.path}`);
-	const verify = await verifyInstallPoint(deps, current, steps);
+	const verify = await checkInstall(deps, current.path);
+	steps.push(`verify ${current.path}: ${verify.ok ? "ok" : `failed (${verify.detail})`}`);
+	deps.out(
+		`omp_update stage=verify ok=${verify.ok}${verify.ok ? ` version=${verify.detail}` : ` detail=${verify.detail}`}`,
+	);
 	if (verify.ok) {
 		deps.out(`omp_update ok executable=${current.path} version=${candidate.version}`);
 		return { ok: true, mode: "apply", current, candidate, steps, trial };
+	}
+	// The link may have moved under a concurrent run (or a hand edit): rolling back now would undo someone
+	// else's install, so skip the rollback and say so.
+	const moved = linkMovedFrom(current.path, candidate.path);
+	if (moved !== undefined) {
+		const detail = `ROLLBACK SKIPPED: link moved (now points at ${moved})`;
+		steps.push(detail);
+		deps.out(`omp_update stage=rollback skipped detail=${detail}`);
+		const error = `install-point check failed: ${verify.detail}; ${detail}`;
+		deps.out(`omp update failed: ${error}`);
+		return { ok: false, mode: "apply", current, candidate, steps, trial, rollback: { ok: false, detail }, error };
 	}
 	const rollback = await restore(deps, snap, steps);
 	const error = `install-point check failed: ${verify.detail}; ${rollback.ok ? `rolled back to ${snap.target}` : `ROLLBACK FAILED: ${rollback.detail}`}`;
@@ -383,10 +347,16 @@ export async function runOmpUpdate(
 	opts: { mode: "dry-run" | "apply" | "rollback"; target?: string },
 ): Promise<OmpUpdateOutcome> {
 	try {
-		if (opts.mode === "rollback") return await runRollback(deps);
-		const { current, candidate, already } = await preflight(deps, opts);
-		if (opts.mode === "dry-run") return planDryRun(deps, current, candidate, already);
-		return await applyUpdate(deps, current, candidate, already);
+		// A dry-run touches nothing, so it takes no lock; apply/rollback hold the lock for the whole sequence.
+		const lock = opts.mode === "dry-run" ? undefined : acquireOmpUpdateLock(deps.homeDir, deps.now);
+		try {
+			if (opts.mode === "rollback") return await runRollback(deps);
+			const { current, candidate, already } = await preflight(deps, opts);
+			if (opts.mode === "dry-run") return planDryRun(deps, current, candidate, already);
+			return await applyUpdate(deps, current, candidate, already);
+		} finally {
+			lock?.release();
+		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		deps.out(`omp update failed: ${message}`);

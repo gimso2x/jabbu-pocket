@@ -1,8 +1,10 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
+import { monitorOrigin } from "../core/origin-prefixes";
 import { previewLine } from "../core/preview-line";
-import { type MonitorRow, type MonitorSql, monitorOrigin, nextFireOf, toMonitor } from "../monitors/ledger";
+import { type MonitorRow, type MonitorSql, nextFireOf, toMonitor } from "../monitors/ledger";
+import { maskCheckErrorMessage } from "../monitors/monitor-text";
 import type { MonitorDeliver, MonitorOverlap } from "../monitors/spec";
 import { redact } from "../redact";
 import { formatLocal } from "../time";
@@ -178,12 +180,6 @@ function monitorSchedule(trigger: MonitorRow["trigger"], timezone: string): stri
 			const every = trigger.intervalMs;
 			return `조건 감시 · ${every % 60_000 === 0 ? `${every / 60_000}분` : `${every / 1000}초`}마다`;
 		}
-		case "fswatch": {
-			const dir = redact(basename(trigger.root) || trigger.root);
-			const d = trigger.debounceMs;
-			const quiet = d % 60_000 === 0 ? `${d / 60_000}분` : d % 1000 === 0 ? `${d / 1000}초` : `${d}ms`;
-			return `파일 감시 · ${dir} · 조용하면 ${quiet}`;
-		}
 		case "unsupported":
 			return `지원 안 함 (${trigger.was})`;
 	}
@@ -298,11 +294,7 @@ function monitorInfos(
 				? {}
 				: {
 						checkError: {
-							message: redact(
-								(monitor.lastCheckError.split(/\r?\n/, 1)[0] ?? "")
-									.trim()
-									.replace(/(?:~\/|\/)[^\s"'`,;:()[\]{}]+/g, "<path>"),
-							).slice(0, 120),
+							message: maskCheckErrorMessage(monitor.lastCheckError),
 							streak: monitor.checkErrorStreak,
 							at: monitor.lastCheckErrorAt === null ? "" : iso(monitor.lastCheckErrorAt),
 						},

@@ -1,5 +1,12 @@
-import { captureTree, type ProcessTree, type ProcStat, signalTree } from "../core/terminate-tree";
 import { type OmpCommand, OmpDriverError, type OmpEntries, type OmpEvent, type TodoPhase } from "./driver";
+import {
+	exitMessage,
+	type RpcChild,
+	type RpcExit,
+	type RpcSpawnOptions,
+	spawnProcessGroup,
+	stdoutLastOf,
+} from "./rpc-child";
 import { asResponse, errorText, normalizeToolResult, type Response, unknownToolParam } from "./rpc-frames";
 import {
 	MAX_RPC_FRAME_BYTES,
@@ -24,23 +31,18 @@ export {
 
 /*
  * omp's stdio RPC, spoken directly: no file of the omp package is imported (types included), so an omp executable is
- * whatever `ompExecutable` names — the package's `dist/cli.js` or the standalone binary `omp update` installs.
+ * whatever `ompExecutable` names (`dist/cli.js` or the standalone binary).
  *
- * Wire (omp 19, `--mode rpc` / `rpc-ui`): one JSON object per stdout line. The child first writes `ready`; when it
- * offers protocol 2 the client sends `negotiate_protocol` and from then on a logical frame longer than one line
- * (1 MiB) arrives as consecutive `rpc_chunk` lines (base64 slices of its UTF-8 JSON, at most 256 KiB each, 64 MiB in
- * all). Commands carry an `id` the `response` echoes; everything else is an event or a request from the child
- * (`host_tool_call`, `host_tool_cancel`, `extension_ui_request`).
+ * Wire (omp 19, `--mode rpc` / `rpc-ui`): one JSON object per stdout line, `ready` first. With protocol 2 (after
+ * `negotiate_protocol`) a frame over 1 MiB arrives as consecutive `rpc_chunk` lines (base64 slices of its UTF-8 JSON,
+ * at most 256 KiB each, 64 MiB in all). Commands carry an `id` the `response` echoes; everything else is an event or
+ * a request from the child (`host_tool_call`, `host_tool_cancel`, `extension_ui_request`).
  */
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const READY_TIMEOUT_MS = 30_000;
 /** How long the process group gets between SIGTERM and SIGKILL. */
-const TERMINATION_GRACE_MS = 1_000;
-/** Bytes of the child's stderr kept for exit reports. */
-const STDERR_TAIL_BYTES = 64 * 1024;
-// A kept tail can start mid-pair; the orphaned low half at the window edge goes.
-const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
+const TERMINATION_GRACE_MS = 15_000;
 
 const COMPLETED_TOOL_CALLS_MAX = 100;
 
@@ -77,8 +79,7 @@ export interface PromptResultFrame {
 	id?: string;
 	status: "completed" | "aborted" | "error";
 	error?: { message: string };
-	/** omp's settle predicate when the agent yielded: `false` means background work (a job, a queued message) may
-	 * still open runs of its own, and `session_settled` follows once it drains. */
+	/** omp's settle predicate when the agent yielded: `false` means background work may still open runs (`session_settled` follows). */
 	sessionSettled?: boolean;
 }
 
@@ -126,69 +127,6 @@ export interface RpcHostTool {
 	): Promise<string | RpcToolResult> | string | RpcToolResult;
 }
 
-/** The child process as the client drives it; tests substitute an in-memory peer. */
-export interface RpcChild {
-	readonly pid: number;
-	readonly stdout: ReadableStream<Uint8Array>;
-	/** Writes one serialized line; throws when the pipe is gone. */
-	write(line: string): void;
-	/** The last `STDERR_TAIL_BYTES` of stderr. */
-	stderr(): string;
-	/** Exit code, null when a signal ended it. */
-	readonly exited: Promise<number | null>;
-	/** Signals the child and everything it started. */
-	signal(signal: "SIGTERM" | "SIGKILL"): void;
-}
-
-export interface RpcSpawnOptions {
-	cwd: string;
-	env: Record<string, string>;
-}
-
-/** Spawns `argv` as the leader of a new process group (`detached`), so `signal` reaches the tools and subagents omp
- * started as well. What of them left the group (`setsid`, its own `detached` spawn) is reached by pid: the tree is
- * re-read from `/proc` before every signal and unioned with the members already recorded (the leader may be gone by then). */
-export function spawnProcessGroup(argv: string[], options: RpcSpawnOptions): RpcChild {
-	const child = Bun.spawn(argv, {
-		cwd: options.cwd,
-		env: options.env,
-		stdin: "pipe",
-		stdout: "pipe",
-		stderr: "pipe",
-		detached: true,
-	});
-	let tail = "";
-	let tree: ProcessTree | undefined;
-	void (async () => {
-		const decoder = new TextDecoder();
-		try {
-			for await (const chunk of child.stderr) {
-				tail = (tail + decoder.decode(chunk, { stream: true })).slice(-STDERR_TAIL_BYTES).replace(CUT_LOW_HALF, "");
-			}
-		} catch {
-			// stderr closes with the child
-		}
-	})();
-	return {
-		pid: child.pid,
-		stdout: child.stdout,
-		write(line) {
-			child.stdin.write(line);
-			child.stdin.flush();
-		},
-		stderr: () => tail,
-		exited: child.exited,
-		signal(signal) {
-			const fresh = captureTree(child.pid);
-			const members = new Map<number, ProcStat>();
-			for (const member of fresh.members) members.set(member.pid, member);
-			for (const member of tree?.members ?? []) members.set(member.pid, member);
-			tree = { leaderPid: child.pid, members: [...members.values()] };
-			signalTree(tree, signal);
-		},
-	};
-}
-
 const PROMPT_STATUSES: ReadonlySet<unknown> = new Set(["completed", "aborted", "error"]);
 
 /** A prompt_result frame as the turn's end; a status omp did not send (or sent as anything else) ends it as an error. */
@@ -215,14 +153,11 @@ export interface OmpRpcClientOptions {
 	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
 	/** Response deadline per command (tests); default 30 s. */
 	requestTimeoutMs?: number;
-	/** SIGTERM→SIGKILL grace (tests); default 1 s. */
+	/** SIGTERM→SIGKILL grace (tests); default 15 s. */
 	terminationGraceMs?: number;
 }
 
-/**
- * One omp child over stdio RPC. `start()` spawns it and resolves once it is ready (protocol negotiated, host tools
- * registered); `stop()` ends the process group. Not restartable: a new child is a new client.
- */
+/** One omp child over stdio RPC: `start()` resolves once it is ready; `stop()` ends the process group. Not restartable. */
 export class OmpRpcClient {
 	readonly #options: OmpRpcClientOptions;
 	#child: RpcChild | undefined;
@@ -241,7 +176,13 @@ export class OmpRpcClient {
 	readonly #eventListeners = new Set<(event: OmpEvent) => void>();
 	readonly #sessionListeners = new Set<(event: OmpEvent) => void>();
 	readonly #promptResultListeners = new Set<(frame: PromptResultFrame) => void>();
-	readonly #exitListeners = new Set<(code: number | null, stderr: string) => void>();
+	readonly #exitListeners = new Set<(exit: RpcExit) => void>();
+	/** Spawn time and stdout read so far (exit report): last line, total bytes, biggest line, time of the last one. */
+	#spawnedAt = 0;
+	#lastLine: string | undefined;
+	#readBytes = 0;
+	#maxFrame = 0;
+	#lastAt = 0;
 	readonly #protocolErrorListeners = new Set<(error: RpcProtocolError) => void>();
 	#ready: PromiseWithResolvers<Record<string, unknown>> | undefined;
 
@@ -266,6 +207,7 @@ export class OmpRpcClient {
 		const options = this.#options;
 		const spawn = options.spawn ?? spawnProcessGroup;
 		const child = spawn([options.executable, ...options.args], { cwd: options.cwd, env: options.env });
+		this.#spawnedAt = Date.now();
 		this.#child = child;
 		const ready = Promise.withResolvers<Record<string, unknown>>();
 		this.#ready = ready;
@@ -333,7 +275,7 @@ export class OmpRpcClient {
 			const kill = setTimeout(() => child.signal("SIGKILL"), this.#options.terminationGraceMs ?? TERMINATION_GRACE_MS);
 			await child.exited.catch(() => null);
 			clearTimeout(kill);
-			// The group may be gone already — and its pgid reused. Only signal stragglers while the group is still there.
+			// The group may be gone (pgid reused): only signal stragglers while it is still there.
 			try {
 				process.kill(-child.pid, 0);
 				child.signal("SIGKILL");
@@ -345,8 +287,20 @@ export class OmpRpcClient {
 	}
 
 	#onExit(child: RpcChild, code: number | null): void {
-		this.#ready?.reject(new Error(`omp exited (code ${code}) before ready: ${child.stderr()}`));
-		const message = `omp exited (code ${code}): ${child.stderr().slice(-2_000).replace(CUT_LOW_HALF, "")}`;
+		const signal = child.signalCode?.() ?? null;
+		const stdoutLast = stdoutLastOf(this.#lastLine);
+		const exit: RpcExit = {
+			code,
+			signal,
+			uptimeMs: Date.now() - this.#spawnedAt,
+			stderr: child.stderr(),
+			readBytes: this.#readBytes,
+			maxFrame: this.#maxFrame,
+			sinceLastMs: Date.now() - (this.#lastAt || this.#spawnedAt),
+		};
+		if (stdoutLast !== undefined) exit.stdoutLast = stdoutLast;
+		this.#ready?.reject(new Error(exitMessage(exit, " before ready")));
+		const message = exitMessage(exit);
 		this.#exitError = new OmpDriverError("not_started", message);
 		this.#rejectAll(new Error(message));
 		if (this.#stopping === undefined) {
@@ -358,7 +312,7 @@ export class OmpRpcClient {
 				this.#options.terminationGraceMs ?? TERMINATION_GRACE_MS,
 			);
 		}
-		for (const listener of this.#exitListeners) listener(code, child.stderr());
+		for (const listener of this.#exitListeners) listener(exit);
 	}
 
 	#rejectAll(error: Error): void {
@@ -374,6 +328,10 @@ export class OmpRpcClient {
 			for await (const line of readLines(child.stdout)) {
 				if (line.trim() === "") continue;
 				if (this.#exitError !== undefined) return;
+				this.#lastLine = line;
+				this.#readBytes += line.length;
+				this.#maxFrame = Math.max(this.#maxFrame, line.length);
+				this.#lastAt = Date.now();
 				const value = parseObject(line);
 				if (value === undefined) {
 					this.#options.onUnreadable?.(line);
@@ -429,16 +387,14 @@ export class OmpRpcClient {
 		const { id, toolCallId, toolName } = frame;
 		const args = frame.arguments;
 		if (typeof id !== "string" || typeof toolCallId !== "string" || typeof toolName !== "string" || !isRecord(args)) {
-			// A malformed frame is answered when it can still be addressed by `id`; without a usable `id`
-			// it stays silent (it already reached the frame listeners) and the hook records it for the log.
+			// Answered when it can still be addressed by `id`; else silent (listeners saw it) and the hook logs it.
 			const reason =
 				typeof toolCallId !== "string" ? "toolCallId" : typeof toolName !== "string" ? "toolName" : "arguments";
 			if (typeof id === "string") this.#toolError(id, `malformed host_tool_call: ${reason} has the wrong type`);
 			else this.#options.onMalformedToolCall?.(JSON.stringify(frame).slice(0, 200));
 			return;
 		}
-		// A re-delivered frame replays the stored result instead of running the tool twice; a
-		// duplicate still in flight is ignored — the running call answers it.
+		// A re-delivered frame replays the stored result; a duplicate still in flight is ignored.
 		if (this.#completedToolCalls.has(id)) {
 			this.#writeQuiet({ type: "host_tool_result", id, ...this.#completedToolCalls.get(id) });
 			return;
@@ -449,9 +405,7 @@ export class OmpRpcClient {
 			this.#toolError(id, `Host tool "${toolName}" is not registered`);
 			return;
 		}
-		// The schema promises `additionalProperties: false`; enforce it here, where every tool call
-		// arrives, instead of trusting omp to. A typo'd key (`nam`, `hst`, `breif`) is refused with
-		// its name instead of silently taking the wrong path with the key dropped.
+		// Enforce the schema's `additionalProperties: false` here: a typo'd key is refused by name, not dropped.
 		const unknownParam = unknownToolParam(tool, args);
 		if (unknownParam !== undefined) {
 			this.#toolError(id, `unknown parameter "${unknownParam}" for host tool "${toolName}"`);
@@ -477,7 +431,7 @@ export class OmpRpcClient {
 		}
 	}
 
-	/** One frame to the child outside request tracking (dialog answers, `set_ask_dialog`, tool results). */
+	/** One frame to the child outside request tracking (dialog answers, tool results). */
 	write(frame: Record<string, unknown>): void {
 		if (!this.#child) throw new OmpDriverError("not_started", "rpc client not started");
 		this.#child.write(`${JSON.stringify(frame)}\n`);
@@ -492,7 +446,7 @@ export class OmpRpcClient {
 		}
 	}
 
-	/** An `isError` `host_tool_result` for `id` (unknown tool, unknown parameter, throwing tool); the result is kept for replay. */
+	/** An `isError` `host_tool_result` for `id`; the result is kept for replay. */
 	#toolError(id: string, text: string): void {
 		const result: RpcToolResult = { content: [{ type: "text", text }], details: {} };
 		this.#rememberToolCall(id, result, true);
@@ -506,9 +460,7 @@ export class OmpRpcClient {
 			this.#completedToolCalls.delete(this.#completedToolCalls.keys().next().value as string);
 	}
 
-	/** One command out; `timeoutMs` overrides the client default: 0 means no timer. `compact` needs that — its
-	 * response carries an LLM summary call, so 30 s is a normal, not a stuck, answer; a request that never comes back
-	 * still ends at the child's exit (`#rejectAll`) or `stop()`. */
+	/** One command out; `timeoutMs` overrides the client default (0: no timer, for `compact`'s slow LLM answer). */
 	#request(command: Record<string, unknown> & { type: string }, timeoutMs?: number): Promise<Response> {
 		if (this.#exitError) return Promise.reject(this.#exitError);
 		const id = `req_${++this.#requestId}`;
@@ -537,32 +489,23 @@ export class OmpRpcClient {
 		return response.data as T; // the shape each command answers with (rpc-types.ts of omp 19)
 	}
 
-	stderr(): string {
-		return this.#child?.stderr() ?? "";
-	}
+	stderr = (): string => this.#child?.stderr() ?? "";
 
 	/** Every decoded frame, before it is routed (chunked frames reassembled). */
-	onFrame(listener: (frame: Record<string, unknown>) => void): () => void {
-		return this.#listen(this.#frameListeners, listener);
-	}
+	onFrame = (listener: (frame: Record<string, unknown>) => void): (() => void) =>
+		this.#listen(this.#frameListeners, listener);
 
-	onEvent(listener: (event: OmpEvent) => void): () => void {
-		return this.#listen(this.#eventListeners, listener);
-	}
+	onEvent = (listener: (event: OmpEvent) => void): (() => void) => this.#listen(this.#eventListeners, listener);
 
 	/** Session events, agent events included. */
-	onSessionEvent(listener: (event: OmpEvent) => void): () => void {
-		return this.#listen(this.#sessionListeners, listener);
-	}
+	onSessionEvent = (listener: (event: OmpEvent) => void): (() => void) =>
+		this.#listen(this.#sessionListeners, listener);
 
-	onPromptResult(listener: (frame: PromptResultFrame) => void): () => void {
-		return this.#listen(this.#promptResultListeners, listener);
-	}
+	onPromptResult = (listener: (frame: PromptResultFrame) => void): (() => void) =>
+		this.#listen(this.#promptResultListeners, listener);
 
 	/** The child exited (on its own or through `stop()`). */
-	onExit(listener: (code: number | null, stderr: string) => void): () => void {
-		return this.#listen(this.#exitListeners, listener);
-	}
+	onExit = (listener: (exit: RpcExit) => void): (() => void) => this.#listen(this.#exitListeners, listener);
 
 	/** The stream broke the protocol; the client is stopping the child. */
 	onProtocolError(listener: (error: RpcProtocolError) => void): () => void {

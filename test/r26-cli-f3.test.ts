@@ -4,6 +4,7 @@ import { openBotStore } from "../src/core/origin";
 import { startIpcServer } from "../src/daemon/ipc";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runMain } from "./helpers/daemon-process";
+import { emptyStatus } from "./helpers/status-report";
 
 let home: TestHome;
 beforeEach(() => {
@@ -15,16 +16,9 @@ afterEach(() => home.remove());
 /** A well-formed daemon status report, shaped like `isStatusReport` requires. */
 const GOOD_STATUS = {
 	ok: true,
-	status: {
+	status: emptyStatus({
 		ompVersion: "omp/9.9.9-fake",
-		timezone: "Asia/Seoul",
-		daemonRunning: true,
-		origins: [],
-		ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-		inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-		monitors: { count: 0, next: null },
-		openGates: [],
-	},
+	}),
 };
 
 describe("r26 F3: status with a malformed daemon answer", () => {

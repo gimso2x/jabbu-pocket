@@ -1,12 +1,12 @@
 import type { ActionButton, MessageRef } from "../channel/port";
 import { parseThreadRef, platformOfThreadRef } from "../core/normalize";
+import type { LaneRow } from "../store/lane-rows";
 import { typicalLaneDuration } from "../store/turn-duration";
 import { cardMessage } from "../tasks/notify";
 import { buildLaneOutcomeCard, type LaneCardView } from "./card";
 import { laneCost } from "./cost";
 import type { LaneManagerDeps } from "./manager-types";
 import { uncertainCount } from "./send-fence";
-import type { LaneRow } from "./status";
 
 /** Stateless thread and card input/output of the lane manager: reads `deps` only, logs failures, never throws. */
 
@@ -114,11 +114,13 @@ export function dressed(deps: LaneManagerDeps, lane: LaneRow, view: LaneCardView
 	return { ...view, ...(typical === undefined ? {} : { typical }), ...(uncertain === 0 ? {} : { uncertain }) };
 }
 
-/** Augments a card view with the lane worker session's cost totals; on failure leaves cost undefined and logs lane_cost_failed. */
+/** Augments a card view with the lane worker session's cost totals; on failure leaves cost undefined (and logs
+ * lane_cost_failed). */
 export async function withCost(deps: LaneManagerDeps, lane: LaneRow, view: LaneCardView): Promise<LaneCardView> {
 	if (view.cost !== undefined) return view;
 	try {
-		return await laneCost(lane).then((totals) => ({ ...view, cost: { usd: totals.costTotal, calls: totals.calls } }));
+		const totals = await laneCost(lane);
+		return { ...view, cost: { usd: totals.costTotal, calls: totals.calls } };
 	} catch (error) {
 		deps.log.warn("lane_cost_failed", { lane: lane.name, error: String(error) });
 		return view;

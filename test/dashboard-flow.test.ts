@@ -1,10 +1,12 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { snowflakeAt } from "../src/channel/discord-ids";
 import { QUOTED_HEADER } from "../src/core/normalize";
 import { previewLine } from "../src/core/preview-line";
+import type { BoardView } from "../src/dashboard/board";
 import { discordThreadHref, renderFlowChain, renderTaskFacts } from "../src/dashboard/detail";
-import { renderDashboardPage } from "../src/dashboard/html";
+import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import {
 	buildSnapshot,
 	type DashboardSnapshot,
@@ -17,6 +19,7 @@ import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { openStore } from "../src/store/db";
 import { formatTypicalRange, typicalNote } from "../src/store/turn-duration";
 import type { TaskHostOps } from "../src/tasks/host";
+import { localIso } from "../src/time";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 
 const NOW = Date.parse("2026-11-10T01:00:00Z");
@@ -472,6 +475,18 @@ describe("request preview without jabbu's quote wrapping", () => {
 		expect(chain(flowsOf(await buildSnapshot(deps())), "D").title).toBe("[첨부] title T-D1");
 	});
 
+	test("r63 F5: a backfilled flow request shows its send time, not its ingest time", async () => {
+		const sentAt = NOW - 8 * DAY;
+		const db = new Database(dbPath, { strict: true });
+		db.run(
+			`INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, thread_ref)
+			 VALUES (?, ?, 1, ?, 'answered', ?, 'D')`,
+			[`300000000000000001:${snowflakeAt(sentAt)}`, originOf("D"), "늦게 읽힌 요청", NOW],
+		);
+		db.close();
+		expect(chain(flowsOf(await buildSnapshot(deps())), "D").requestedAt).toBe(localIso(sentAt, "Asia/Seoul"));
+	});
+
 	test("AC-3 (f): inline Markdown markers (bold, code, strike, link, heading/subtext) leave plain text", () => {
 		expect(previewLine("에이전트 요청 · ⚠️ **수정 필요** · 높음 4")).toBe("에이전트 요청 · ⚠️ 수정 필요 · 높음 4");
 		expect(previewLine("`jabbu-pocket` 비교 보고서 2건(`c8fbe7b` 기준)")).toBe(
@@ -615,6 +630,60 @@ describe("owner review link in a flow", () => {
 		expect(head).toContain(button);
 		expect(head).toContain('data-conversation="');
 		expect(head).toContain(">대화 보기</a>");
+	});
+
+	test("r62 F2: a card panel's sticky bar links to its TASK's flow Discord thread", async () => {
+		const snapshot = await buildSnapshot(deps());
+		if (!snapshot.flows?.ok) throw new Error("no flows");
+		const flows = snapshot.flows.items.map((item) => (item.threadRef === "A" ? { ...item, discordHref: href } : item));
+		const card = (key: string, taskId: string): BoardView["cards"][number] => ({
+			key,
+			local: true,
+			machineId: "local",
+			machineName: "oci",
+			paneId: key.replace(/^w1:/, ""),
+			workspaceId: "w1",
+			workspaceLabel: "main",
+			tabLabel: "tab",
+			paneLabel: `pane ${key}`,
+			name: `agent-${key}`,
+			agent: "omp",
+			status: "working",
+			column: "working",
+			unknown: false,
+			since: NOW - 5 * MIN,
+			cwd: "/srv/work",
+			taskId,
+		});
+		const board: BoardView = {
+			ok: true,
+			generatedAt: NOW,
+			machines: [{ id: "local", name: "oci", connected: true }],
+			cards: [card("w1:p1", "T-A1"), card("w1:p2", "T-B1")],
+		};
+		const withHref = { ...snapshot, flows: { ok: true as const, items: flows } };
+		const barOf = (page: string): string => /<div class="detail-bar">([\s\S]*?)<\/div>/.exec(page)?.[1] ?? "";
+		// The card's TASK is in chain A, which has the Discord thread: the bar links to it.
+		const bar = barOf(renderDashboardPage(withHref, { board, card: "w1:p1" }));
+		expect(bar).toContain(`id="detail-discord" class="button is-ghost detail-reply" href="${href}"`);
+		expect(bar).toContain(">디스코드에서 보기</a>");
+		// The other card's TASK is in chain B, which has no Discord thread: the link stays hidden.
+		expect(barOf(renderDashboardPage(withHref, { board, card: "w1:p2" }))).toMatch(/id="detail-discord"[^>]* hidden>/);
+	});
+
+	test("r62 F2+F3: the shipped client script carries the card link branch and the state labels", () => {
+		expect(SCRIPT).toContain("cardOf(open.id)?.taskId");
+		expect(SCRIPT).toContain("TURN_STATE_LABELS[thread.latest.state]");
+		expect(SCRIPT).toContain('"pending":"대기"');
+		expect(SCRIPT).toContain('"dispatched":"진행 중"');
+	});
+
+	test("r62 F3: the sticky bar shows the turn state in Korean, not the raw code", async () => {
+		const snapshot = await buildSnapshot(deps());
+		const page = renderDashboardPage(snapshot, { view: "turns", item: originOf("A") });
+		const bar = /<div class="detail-bar">([\s\S]*?)<\/div>/.exec(page)?.[1] ?? "";
+		expect(bar).toContain("답함");
+		expect(bar).not.toContain("answered");
 	});
 
 	test("the snapshot links a chain only when its thread is a Discord thread with the one server id", async () => {

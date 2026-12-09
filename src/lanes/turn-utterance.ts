@@ -1,11 +1,12 @@
 import { existsSync } from "node:fs";
+import { isLaneOrigin } from "../core/origin-prefixes";
 import { entryText } from "../omp/driver";
 import { newestSessionFile } from "../omp/session-heal";
 import { messageOf, parseSessionLine, SESSION_TAIL_MAX_BYTES } from "../omp/session-tail";
 import { scanLinesBackward } from "../omp/tail-scan";
 import { stripToolCallMarkup } from "../omp/tool-markup";
+import type { LaneRow } from "../store/lane-rows";
 import { clipOwnerWords } from "./owner-alerts";
-import { isLaneOrigin, type LaneRow } from "./status";
 
 /** Events in `lane.history` that count as an explicit report/status transition during the turn. */
 const REPORT_EVENTS = new Set([

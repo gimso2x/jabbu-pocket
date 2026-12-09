@@ -41,12 +41,17 @@ export class DiscordBinding implements ChannelBinding {
 			peerBots: discord.peerBots,
 			peerHopLimit: deps.config.peerHopLimit,
 			isTaskRoot: (threadRef) => store.tasks.isTaskRoot(threadRef),
-			isManagedThread: (threadRef) => {
-				const lane = store.getLaneByThread(threadRef);
-				if (lane !== undefined && lane.status !== "closed") return true;
-				return store.tasks.getByThread(threadRef).some((row) => row.status !== "done");
-			},
+			isManagedThread: (threadRef) =>
+				(store.getLaneByThread(threadRef)?.status ?? "closed") !== "closed" ||
+				store.tasks.getByThread(threadRef).some((row) => row.status !== "done"),
+			// Status-blind: a closed lane's or done task's row still proves its thread existed, so a 404 for it
+			// after a restart is a deleted thread, not a not-yet-created one.
+			wasManagedThread: (threadRef) =>
+				store.getLaneByThread(threadRef) !== undefined || store.tasks.getByThread(threadRef).length > 0,
 			openFollowups: (threadRef) => store.followups.openCount(threadRef),
+			// Status-blind like `wasManagedThread`: a closed row still proves its thread existed, so a
+			// notice recorded in the same transaction that closed the row is not replied in the parent.
+			hasFollowups: (threadRef) => store.followups.hasRow(threadRef),
 			onInboundFailure: () => adapter.recover(),
 			startWaitMs: this.#options.startWaitMs,
 			peerPartWaitMs: this.#options.peerPartWaitMs,
@@ -75,9 +80,8 @@ export class DiscordBinding implements ChannelBinding {
 		for (let page = 0; page < THREAD_CONTEXT_MAX_PAGES; page++) {
 			const messages = await transport.listMessages({ channelId: threadTs, after, limit: THREAD_PAGE_LIMIT });
 			out.push(...messages.map(threadMessage));
-			const last = messages.at(-1);
-			if (last === undefined || messages.length < THREAD_PAGE_LIMIT) break;
-			after = last.id;
+			after = messages.at(-1)?.id ?? after;
+			if (messages.length < THREAD_PAGE_LIMIT) break;
 		}
 		return out;
 	};

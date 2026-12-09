@@ -9,9 +9,12 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { ompPrintArgs, type ProcessRunner, runOmpPrint } from "../dispatch/omp";
+import { ompPrintArgs, runOmpPrint } from "../dispatch/omp";
 import type { Logger } from "../log";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redact } from "../redact";
+import type { LaneQa } from "../store/lane-meta";
+import type { LaneRow } from "../store/lane-rows";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
 import { clipGateSections } from "./gate-sections";
 import { type RemoteQaDeps, receiptBuilders, remoteQaField, runRemoteQa } from "./qa-remote";
@@ -24,7 +27,6 @@ import {
 	REVIEW_OVERLAY_YAML,
 } from "./review";
 import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
-import type { LaneQa, LaneRow } from "./status";
 import { defaultGit, type GitRunner } from "./verify";
 
 /**
@@ -56,7 +58,7 @@ export interface LaneQaDeps {
 	git?: GitRunner;
 	inheritedEnv?: Record<string, string | undefined>;
 	/** Where a failed removal of a copy or the overlay is logged. */
-	log?: Pick<Logger, "warn">;
+	log?: Pick<Logger, "warn" | "info">;
 	remoteQa?: RemoteQaDeps;
 }
 

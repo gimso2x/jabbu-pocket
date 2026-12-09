@@ -1,4 +1,6 @@
 // `!council`의 협의 본체: 독립 답변 → 상호 비판(익명) → 종합, 세 단계로 유한하게 끝난다. 모델 호출은 주입(`CouncilCall`).
+
+import { cutCodePointSafe } from "../channel/text";
 import type { CouncilConfig } from "../config-council";
 import { redact } from "../redact";
 
@@ -58,6 +60,8 @@ export interface CouncilInput {
 	signal?: AbortSignal;
 	/** 단계가 끝날 때마다 한 줄(채팅 진행 알림용). */
 	progress?: (line: string) => void;
+	/** 대체 모델 호출 전 쿼터 보류 문구: 보류 중이면 그 대체는 부르지 않고 참여자를 실패로 남긴다. */
+	quotaRefusal?: (model: string) => string | undefined;
 }
 
 const ANSWER_RULES =
@@ -68,7 +72,7 @@ export function answerPrompt(question: string): string {
 }
 
 function labeled(items: ReadonlyArray<{ label: string; text: string }>): string {
-	return items.map((item) => `### ${item.label}\n${item.text.slice(0, ANSWER_CLIP)}`).join("\n\n");
+	return items.map((item) => `### ${item.label}\n${cutCodePointSafe(item.text, ANSWER_CLIP)}`).join("\n\n");
 }
 
 export function critiquePrompt(
@@ -115,7 +119,7 @@ export function oneLine(text: string): string {
 		}))
 		.filter((line) => line.clean !== "");
 	const line = (lines.find((candidate) => !candidate.heading) ?? lines[0])?.clean ?? "(빈 답)";
-	return line.length > 100 ? `${line.slice(0, 99)}…` : line;
+	return line.length > 100 ? `${cutCodePointSafe(line, 99)}…` : line;
 }
 
 function reasonOf(result: CouncilCallResult): string {
@@ -136,7 +140,6 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 	const { config, question, call, signal, progress } = input;
 	const timeoutMs = (config.timeoutSec ?? COUNCIL_DEFAULT_TIMEOUT_SEC) * 1000;
 	const rounds = config.critiqueRounds ?? 1;
-	const synthModel = config.synthModel ?? config.models[0] ?? "";
 	const participants: CouncilParticipant[] = config.models.map((model) => ({ model }));
 	const run = (model: string, stage: CouncilStage, task: string) =>
 		safeCall(call, { model, stage, task, timeoutMs, ...(signal === undefined ? {} : { signal }) });
@@ -150,10 +153,13 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 		else p.failure = result === undefined ? "실행 실패" : reasonOf(result);
 	});
 	// (a') 대체: 실패(한도 소진·시간 초과 등)한 모델은 설정한 대체 모델로 한 번 다시 묻는다.
+	// 단, 대체 모델이 쿼터 보류 중이면 부르지 않고 참여자를 원래 실패 그대로 남긴다
+	// (대체된 모델이 비판·종합 단계에 그대로 쓰이므로, 검사를 빼면 우회가 협의 전체로 퍼진다).
 	const retried = participants.filter((p) => p.failure !== undefined && config.fallbacks?.[p.model] !== undefined);
 	await Promise.all(
 		retried.map(async (p) => {
 			const fallback = config.fallbacks?.[p.model] ?? "";
+			if (input.quotaRefusal?.(fallback) !== undefined) return;
 			const result = await run(fallback, "answer", prompt);
 			p.replaced = { model: p.model, failure: p.failure ?? "" };
 			p.model = fallback;
@@ -204,6 +210,16 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 	const critiques = alive
 		.filter((p) => p.critique !== undefined)
 		.map((p) => ({ label: p.label ?? "", text: p.critique ?? "" }));
+	// 기본 종합 모델은 models[0]이되, 그 모델이 실패해 대체됐으면 대체 모델(죽은 모델에 종합을 맡기지 않는다).
+	// 명시한 종합 모델도 마찬가지: 대체됐으면 대체 모델, 대체마저 실패했으면 살아남은 첫 모델.
+	const replacedSynth =
+		config.synthModel === undefined ? undefined : participants.find((p) => p.replaced?.model === config.synthModel);
+	const synthModel =
+		replacedSynth !== undefined
+			? replacedSynth.answer !== undefined
+				? replacedSynth.model
+				: (alive[0]?.model ?? config.models[0] ?? "")
+			: (config.synthModel ?? alive[0]?.model ?? config.models[0] ?? "");
 	const synth = await run(synthModel, "synth", synthPrompt(question, answers, critiques));
 	if (!synth.ok) {
 		return finish(false, `협의 실패: 종합(${synthModel})이 ${reasonOf(synth)}`, participants, "");

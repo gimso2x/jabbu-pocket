@@ -1,9 +1,10 @@
 // Lane threads as forum posts: channel parsing, tag choice, the one-shot post creation and its REST body.
 import { describe, expect, test } from "bun:test";
+import { DiscordCallError } from "../src/channel/discord-errors";
 import { DiscordChannel } from "../src/discord/channel";
 import { chooseTags, isForumChannel, requiresTag } from "../src/discord/forum-post";
 import { DiscordRest } from "../src/discord/rest";
-import { DiscordCallError, type DiscordChannelInfo, parseChannelInfo } from "../src/discord/transport";
+import { type DiscordChannelInfo, parseChannelInfo } from "../src/discord/transport";
 import type { LogFields } from "../src/log";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 
@@ -207,6 +208,54 @@ describe("DiscordChannel.openForumThread", () => {
 		expect(posts(transport)).toHaveLength(1);
 		expect(ref.threadId).toBeTruthy();
 		expect(transport.count("addThreadMember")).toBe(1);
+	});
+
+	test("r62 F4: lane start reads the origin fresh, not from a stale cache", async () => {
+		const overwrites = [{ id: GUILD, type: 0, allow: "1024", deny: "2048" }];
+		const { transport, channel } = setup(forum({ permissionOverwrites: overwrites }));
+		// The cache remembers the origin with different overwrites; the origin now matches the forum.
+		channel.remember({
+			id: FROM,
+			type: 0,
+			guildId: GUILD,
+			permissionOverwrites: [{ id: GUILD, type: 0, allow: "2048", deny: "0" }],
+		});
+		transport.setChannel({ id: FROM, type: 0, guildId: GUILD, permissionOverwrites: overwrites });
+		const ref = await channel.openForumThread(forumRef, "제목", "글");
+		expect(posts(transport)).toHaveLength(1);
+		expect(ref.threadId).toBeTruthy();
+		expect(transport.calls.filter((call) => call.method === "getChannel" && call.channelId === FROM)).toHaveLength(1);
+		// The fresh read also refreshes the cache.
+		expect(await channel.channelInfo(FROM)).toMatchObject({ permissionOverwrites: overwrites });
+	});
+
+	test("r62 F3: a category overwrite the origin hides behind but the forum does not refuses", async () => {
+		const CAT_OPEN = "333333333333333333";
+		const CAT_CLOSED = "444444444444444444";
+		const denyEveryone = [{ id: GUILD, type: 0, allow: "0", deny: "1024" }];
+		// Channel overwrites are identical (both empty); the origin's category denies @everyone, the forum's does not.
+		const { transport, channel } = setup(forum({ parentId: CAT_OPEN, permissionOverwrites: [] }));
+		transport.setChannel({ id: FROM, type: 0, guildId: GUILD, parentId: CAT_CLOSED, permissionOverwrites: [] });
+		transport.setChannel({ id: CAT_OPEN, type: 4, guildId: GUILD, permissionOverwrites: [] });
+		transport.setChannel({ id: CAT_CLOSED, type: 4, guildId: GUILD, permissionOverwrites: denyEveryone });
+		const got = await channel.openForumThread(forumRef, "제목", "글").catch((e: Error) => e.message);
+		expect(got).toBe(`작업 포럼의 공개 범위가 원래 채널과 달라 포럼 글을 열지 않았습니다: ${FORUM}`);
+		expect(posts(transport)).toEqual([]);
+	});
+
+	test("r62 F3: a channel overwrite wins over its shared category's for the same target", async () => {
+		const CAT = "333333333333333333";
+		const denyEveryone = [{ id: GUILD, type: 0, allow: "0", deny: "1024" }];
+		const openEveryone = [{ id: GUILD, type: 0, allow: "1024", deny: "0" }];
+		// Both sides sit in the same closed category; both channels override it open for @everyone.
+		const { transport, channel } = setup(forum({ parentId: CAT, permissionOverwrites: openEveryone }));
+		transport.setChannel({ id: FROM, type: 0, guildId: GUILD, parentId: CAT, permissionOverwrites: openEveryone });
+		transport.setChannel({ id: CAT, type: 4, guildId: GUILD, permissionOverwrites: denyEveryone });
+		const ref = await channel.openForumThread(forumRef, "제목", "글");
+		expect(posts(transport)).toHaveLength(1);
+		expect(ref.threadId).toBeTruthy();
+		// The shared parent is read once.
+		expect(transport.calls.filter((c) => c.method === "getChannel" && c.channelId === CAT)).toHaveLength(1);
 	});
 
 	test("overwrites known on only one side refuse, since the other is unknown", async () => {

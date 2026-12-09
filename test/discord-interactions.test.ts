@@ -5,12 +5,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
+import { snowflakeAt } from "../src/channel/discord-ids";
 import { DENIED_TEXT } from "../src/channel/text";
 import type { CoreSink, DeliverySource } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
-import { snowflakeAt } from "../src/discord/backfill";
 import { DiscordChannel } from "../src/discord/channel";
-import { DiscordCallError, type DiscordInteraction, DiscordRateLimitedError } from "../src/discord/transport";
+import type { DiscordInteraction } from "../src/discord/transport";
 import { lanePauseActionId } from "../src/lanes/card";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
@@ -359,6 +360,18 @@ describe("ACK retries", () => {
 		await transport.emitInteraction(click(RECOMMEND_ID, { id: card, channelId: THREAD }));
 		expect(responses()).toHaveLength(1);
 		expect(actions).toHaveLength(0);
+	});
+
+	test("a definitive ACK failure does not poison the id: the gateway replay runs the action (r64 r-lists F5)", async () => {
+		const { port } = await boot();
+		const card = await threadCard(port);
+		const id = String(BigInt(snowflakeAt(NOW)) + 999n);
+		transport.failNext.respondInteraction = [new DiscordCallError("definitive", "discord_http_404:10062", 404, 10062)];
+		await transport.emitInteraction(click(RECOMMEND_ID, { id: card, channelId: THREAD }, { id }));
+		expect(actions).toHaveLength(0);
+		// The gateway replays the same interaction id; the action never ran, so it must not read as a duplicate.
+		await transport.emitInteraction(click(RECOMMEND_ID, { id: card, channelId: THREAD }, { id }));
+		expect(actions).toHaveLength(1);
 	});
 });
 

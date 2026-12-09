@@ -1,7 +1,27 @@
 import { describe, expect, test } from "bun:test";
-import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { remoteShellQuote } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { createTaskHostOps } from "../src/tasks/host";
-import { REMOTE_READ_PROGRAM, REMOTE_WRITE_PROGRAM } from "../src/tasks/remote-file-io";
+import {
+	parseRemoteRead,
+	REMOTE_READ_PROGRAM,
+	REMOTE_WRITE_PROGRAM,
+	remoteReadArgv,
+	remoteWriteArgv,
+	remoteWriteError,
+} from "../src/tasks/remote-file-io";
 
 type Reply = Partial<RunProcessResult>;
 type Script = (words: string[]) => Reply | undefined;
@@ -114,6 +134,150 @@ describe("remote writeFile refuses a dangling symlink (r45 F1 note, r51 F1: one 
 		const ops = createTaskHostOps({ sshTarget: "wsl", run });
 		expect(await ops.writeFile(docPath, "progress\n")).toEqual({ ok: true, value: null });
 		expect(calls).toHaveLength(1);
+	});
+});
+
+describe("r72 F5: remote read/write programs refuse a symlinked parent directory", () => {
+	/** A root under the resolved tmpdir (macOS symlinks /var), with `real/` and `link → real/`. */
+	function linkedRoot(): { root: string; real: string; link: string } {
+		const root = mkdtempSync(join(realpathSync(tmpdir()), "r72-sym-"));
+		const real = join(root, "real");
+		mkdirSync(real);
+		const link = join(root, "link");
+		symlinkSync(real, link);
+		return { root, real, link };
+	}
+
+	test("a write through a symlinked parent is refused with the base, and without one", () => {
+		const { root, real, link } = linkedRoot();
+		try {
+			const encoded = Buffer.from("hello", "utf8").toString("base64");
+			for (const args of [
+				[REMOTE_WRITE_PROGRAM, join(link, "note.txt"), encoded, root],
+				[REMOTE_WRITE_PROGRAM, join(link, "note.txt"), encoded],
+			]) {
+				const res = Bun.spawnSync(["python3", "-c", ...args], { stdout: "pipe", stderr: "pipe" });
+				expect(res.exitCode).toBe(1);
+				expect(res.stdout.toString().trim()).toBe("ERROR SYMLINK");
+			}
+			expect(existsSync(join(real, "note.txt"))).toBe(false);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("a read through a symlinked parent is refused with the base, and without one", () => {
+		const { root, real, link } = linkedRoot();
+		try {
+			writeFileSync(join(real, "note.txt"), "secret-data");
+			for (const args of [
+				[REMOTE_READ_PROGRAM, join(link, "note.txt"), root],
+				[REMOTE_READ_PROGRAM, join(link, "note.txt")],
+			]) {
+				const res = Bun.spawnSync(["python3", "-c", ...args], { stdout: "pipe", stderr: "pipe" });
+				expect(res.exitCode).toBe(1);
+				expect(res.stdout.toString().trim()).toBe("ERROR SYMLINK");
+			}
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("a write and read through a real parent with the base still land", () => {
+		const { root } = linkedRoot();
+		try {
+			const plain = join(root, "plain");
+			mkdirSync(plain);
+			const encoded = Buffer.from("hello", "utf8").toString("base64");
+			const written = Bun.spawnSync(["python3", "-c", REMOTE_WRITE_PROGRAM, join(plain, "a.txt"), encoded, root], {
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			expect(written.exitCode).toBe(0);
+			expect(readFileSync(join(plain, "a.txt"), "utf8")).toBe("hello");
+			const read = Bun.spawnSync(["python3", "-c", REMOTE_READ_PROGRAM, join(plain, "a.txt"), root], {
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			expect(read.exitCode).toBe(0);
+			expect(read.stdout.toString().trim()).toBe(`OK ${encoded}`);
+			const missing = Bun.spawnSync(["python3", "-c", REMOTE_READ_PROGRAM, join(plain, "nope.txt"), root], {
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			expect(missing.exitCode).toBe(0);
+			expect(missing.stdout.toString().trim()).toBe("MISSING");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("a path outside the base is refused without touching it", () => {
+		const { root } = linkedRoot();
+		const outside = mkdtempSync(join(realpathSync(tmpdir()), "r72-out-"));
+		try {
+			const encoded = Buffer.from("hello", "utf8").toString("base64");
+			const read = Bun.spawnSync(["python3", "-c", REMOTE_READ_PROGRAM, join(outside, "o.txt"), root], {
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			expect(read.exitCode).toBe(1);
+			expect(read.stdout.toString().trim()).toBe("ERROR OUTSIDE");
+			const written = Bun.spawnSync(["python3", "-c", REMOTE_WRITE_PROGRAM, join(outside, "o2.txt"), encoded, root], {
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			expect(written.exitCode).toBe(1);
+			expect(written.stdout.toString().trim()).toBe("ERROR OUTSIDE");
+			expect(existsSync(join(outside, "o2.txt"))).toBe(false);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+			rmSync(outside, { recursive: true, force: true });
+		}
+	});
+
+	test("the argv carries the base, and the parsers map the new tags", () => {
+		expect(remoteReadArgv(PATH, "/home/u/wt")).toEqual([
+			"python3",
+			"-c",
+			remoteShellQuote(REMOTE_READ_PROGRAM),
+			remoteShellQuote(PATH),
+			remoteShellQuote("/home/u/wt"),
+		]);
+		expect(remoteWriteArgv(PATH, "aGVsbG8=", "/home/u/wt")).toEqual([
+			"python3",
+			"-c",
+			remoteShellQuote(REMOTE_WRITE_PROGRAM),
+			remoteShellQuote(PATH),
+			remoteShellQuote("aGVsbG8="),
+			remoteShellQuote("/home/u/wt"),
+		]);
+		expect(parseRemoteRead(PATH, { code: 1, stdout: "ERROR OUTSIDE\n", stderr: "" })).toEqual({
+			kind: "error",
+			message: `${PATH} is outside the lane worktree`,
+		});
+		expect(remoteWriteError(PATH, { code: 1, stdout: "ERROR SYMLINK\n", stderr: "" })).toBe(
+			`write ${PATH} failed: a parent directory is a symbolic link`,
+		);
+		expect(remoteWriteError(PATH, { code: 1, stdout: "ERROR OUTSIDE\n", stderr: "" })).toBe(
+			`write ${PATH} failed: outside the lane worktree`,
+		);
+	});
+
+	test("readBytes with a base sends it over ssh; readFile sends none", async () => {
+		const { run, calls } = fake((words) =>
+			words[0] === "python3" ? { code: 0, stdout: `OK ${Buffer.from("bytes").toString("base64")}\n` } : undefined,
+		);
+		const ops = createTaskHostOps({ sshTarget: "wsl", run });
+		expect(await ops.readBytes("/home/u/wt/results.json", "/home/u/wt")).toEqual({
+			ok: true,
+			value: Buffer.from("bytes"),
+		});
+		expect(await ops.readFile(PATH)).toEqual({ ok: true, value: "bytes" });
+		expect(calls.map((call) => call.words)).toEqual([
+			["python3", "-c", REMOTE_READ_PROGRAM, "/home/u/wt/results.json", "/home/u/wt"],
+			["python3", "-c", REMOTE_READ_PROGRAM, PATH],
+		]);
 	});
 });
 

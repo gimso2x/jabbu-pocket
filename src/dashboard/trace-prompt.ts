@@ -2,7 +2,7 @@ import { PURPOSE_HEADER, ROTATION_CONTEXT_HEADER, THREAD_CONTEXT_HEADER } from "
 import { QUOTED_HEADER } from "../core/normalize";
 import { RECALL_HEADER } from "../core/recall";
 import { CURRENT_REQUEST_MARKER } from "../core/types";
-import { BOARD_NOTICE_HEAD } from "../lanes/board";
+import { BOARD_NOTICE_HEAD } from "../lanes/board-notice";
 import { byteLength } from "../redact";
 import { INJECT_TARGET_HEAD } from "../safety/inject-target";
 import { INJECTION_WARNING_HEAD } from "../safety/injection";

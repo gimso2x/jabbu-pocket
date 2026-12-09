@@ -7,13 +7,13 @@ import { OriginMailbox } from "../src/core/mailbox";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
 import { proveToolFreeFailure, readSessionEntriesSince, TOOL_FREE_OP_PREFIX } from "../src/core/tool-free-recovery";
 import { composeTurnPrompt, type InboundRecord } from "../src/core/types";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { PENDING_ALERT_AFTER } from "../src/daemon/daemon-constants";
 import { recoverDispatched } from "../src/daemon/recovery";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { createLogger, type Logger } from "../src/log";
 import type { OmpEntry, OmpFinal } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { UsageResponse } from "../src/omp/usage-json";
 import { FALLBACK_QUOTA_RELEASE_MS, writeQuotaLift } from "../src/ops/quota-gate";
 import {
@@ -34,7 +34,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { SendFaultDriver } from "./helpers/send-fault-driver";
 
 const BASE_NOW = Date.parse("2026-11-27T01:00:00Z");
@@ -708,14 +708,14 @@ describe("mailbox & recovery tool-free auto-closure", () => {
 			textRef: r1.text,
 			threadRef: r1.threadRef,
 		});
-		store.markSending(r1.platformMessageId, "e2");
+		store.claimSending(r1.platformMessageId, "e2");
 		store.recordInbound({
 			originKey: ORIGIN,
 			platformMessageId: r2.platformMessageId,
 			textRef: r2.text,
 			threadRef: r2.threadRef,
 		});
-		store.markSending(r2.platformMessageId, "e4");
+		store.claimSending(r2.platformMessageId, "e4");
 
 		writeJsonl(sessionFile, [
 			{ id: "e1", type: "model_change" },
@@ -755,7 +755,7 @@ describe("mailbox & recovery tool-free auto-closure", () => {
 			threadRef: "200000000000000099:mem-1",
 		};
 		store.recordInbound(memRow);
-		store.markSending("mem-1", "e2");
+		store.claimSending("mem-1", "e2");
 
 		const memSessions = new FakeSessionStore();
 		const opened = memSessions.open(memDir);
@@ -809,6 +809,44 @@ describe("mailbox & recovery tool-free auto-closure", () => {
 		await settled.promise;
 		await mb.close();
 		expect(store.getInbound(r2.platformMessageId)?.state).toBe("discarded");
+	});
+
+	test("boot recovery closes a null-cursor uncertain row proven tool-free from the journal (r57 F-3)", async () => {
+		const sDir = sessionDirFor(join(dir, "sessions"), ORIGIN, 1);
+		mkdirSync(sDir, { recursive: true });
+		store.ensureOrigin(ORIGIN, sDir);
+		const sessionFile = join(sDir, "boot.jsonl");
+
+		const row = msg("커서 없는 도구 미호출 실패");
+		store.recordInbound({
+			originKey: ORIGIN,
+			platformMessageId: row.platformMessageId,
+			textRef: row.text,
+			threadRef: row.threadRef,
+		});
+		store.markUncertain(row.platformMessageId, "send_interrupted");
+		expect(store.getInbound(row.platformMessageId)?.entryCursor).toBeNull();
+
+		writeJsonl(sessionFile, [
+			{ id: "e1", type: "model_change" },
+			{ id: "e2", type: "message", message: { role: "user", content: [{ type: "text", text: row.text }] } },
+			{
+				id: "e3",
+				type: "message",
+				message: { role: "assistant", content: [], stopReason: "error", errorMessage: "rate_limit" },
+			},
+		]);
+
+		const res = await recoverDispatched({
+			store,
+			driverFactory: (_o, sd) => new FakeOmpDriver({ sessionDir: sd, store: new FakeSessionStore() }),
+			log,
+		});
+		expect(res).toEqual({ answered: 0, interrupted: 0, continued: 0, toolFreeClosed: 1 });
+		expect(store.getInbound(row.platformMessageId)).toMatchObject({
+			state: "discarded",
+			opRef: `${TOOL_FREE_OP_PREFIX}${row.platformMessageId}`,
+		});
 	});
 });
 
@@ -881,8 +919,7 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 		}> => {
 			const drivers = new Map<string, ControllableDriver>();
 			const waiters = new Map<string, Array<(drv: ControllableDriver) => void>>();
-			const daemon = new Daemon({
-				...daemonTestOptions(),
+			const daemon = testDaemon({
 				config,
 				channels: [discordBinding(transport)],
 				driverFactory: (originKey, sessionDir) => {
@@ -1015,8 +1052,7 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 		const clock = { now: () => now };
 		const drivers = new Map<string, ControllableDriver>();
 		const waiters = new Map<string, Array<(drv: ControllableDriver) => void>>();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config,
 			channels: [discordBinding(transport)],
 			driverFactory: (originKey, sessionDir) => {

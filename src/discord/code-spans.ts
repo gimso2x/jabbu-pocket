@@ -1,13 +1,14 @@
-import { fenceCloseRun, fenceOpenRun } from "../channel/text";
+import { type FenceMark, fenceCloses, fenceOpen } from "../channel/fence";
 
-/** Splits any backtick run reaching `maxRun` with U+200B so wrapping code fences stay trackable by `chunkText`. */
-export function clampBacktickRuns(text: string, maxRun: number): string {
+/** Splits any backtick or tilde run reaching `maxRun` with U+200B so wrapping code fences stay trackable by `chunkText`. */
+export function clampFenceRuns(text: string, maxRun: number): string {
 	if (maxRun < 2) return text;
 	let out = "";
 	let run = 0;
+	let runChar = "";
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i] as string;
-		if (ch === "`") {
+		if ((ch === "`" || ch === "~") && ch === runChar) {
 			if (run === maxRun - 1) {
 				out += "\u200B";
 				run = 0;
@@ -16,7 +17,8 @@ export function clampBacktickRuns(text: string, maxRun: number): string {
 			run += 1;
 		} else {
 			out += ch;
-			run = 0;
+			run = ch === "`" || ch === "~" ? 1 : 0;
+			runChar = ch;
 		}
 	}
 	return out;
@@ -96,22 +98,22 @@ function convertInline(text: string, convert: (plain: string) => string): string
 }
 
 /**
- * Applies `convert` to text outside code fences and inline code spans. Line-head fences follow `fenceOpenRun` /
- * `fenceCloseRun` (so a 4-backtick fence wrapping 3-backtick lines keeps everything inside untouched).
+ * Applies `convert` to text outside code fences and inline code spans. Line-head fences (backtick or tilde) follow
+ * `fenceOpen` / `fenceCloses` (so a 4-backtick fence wrapping 3-backtick lines keeps everything inside untouched).
  */
 export function outsideCode(text: string, convert: (plain: string) => string): string {
 	const lines = text.split("\n");
 	const out: string[] = [];
 	let plain: string[] = [];
-	let fence = 0;
+	let fence: FenceMark | undefined;
 	const flushPlain = (): void => {
 		if (plain.length === 0) return;
 		out.push(convertInline(plain.join("\n"), convert));
 		plain = [];
 	};
 	for (const line of lines) {
-		if (fence === 0) {
-			const open = fenceOpenRun(line);
+		if (fence === undefined) {
+			const open = fenceOpen(line);
 			if (open !== undefined) {
 				flushPlain();
 				fence = open;
@@ -121,7 +123,7 @@ export function outsideCode(text: string, convert: (plain: string) => string): s
 			}
 		} else {
 			out.push(line);
-			if ((fenceCloseRun(line) ?? 0) >= fence) fence = 0;
+			if (fenceCloses(line, fence)) fence = undefined;
 		}
 	}
 	flushPlain();

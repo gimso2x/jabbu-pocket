@@ -3,25 +3,21 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../config";
-import { readSweepHeartbeat } from "../daemon/heartbeat";
-import { IpcNoResponse } from "../daemon/ipc";
-import { pidAlive } from "../daemon/lock";
-import {
-	type DrainCounts,
-	type MonitorsStatus,
-	type OpenGateSummary,
-	readStatusFromDb,
-	type StatusReport,
-} from "../daemon/status";
 import { boardCardLink } from "../dispatch/board";
-import { herdrAgentStatus, type ProcessRunner, type RunProcessResult } from "../dispatch/omp";
+import { herdrAgentStatus } from "../dispatch/omp";
 import { heavyRunPaths, readHeavyRunStates } from "../heavy-run";
+import { IpcNoResponse } from "../ipc-errors";
+import { pidAlive } from "../lock";
+import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { readLockStartedAt } from "../ops/apply";
 import { readStamp } from "../ops/backup";
+import type { DrainCounts } from "../ops/drain-types";
 import type { FreezeState } from "../ops/freeze";
 import { BACKUP_FUTURE_TOLERANCE_MS } from "../ops/gate-thresholds";
 import { collectGates, type Gate, type GateState, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
+import { readSweepHeartbeat } from "../ops/heartbeat";
 import { OFFSITE_STAMP_FILE } from "../ops/offsite";
+import { type MonitorsStatus, type OpenGateSummary, readStatusFromDb, type StatusReport } from "../ops/status";
 import { redact } from "../redact";
 import type { TaskHostOps } from "../tasks/host";
 import { type ReadTask, readTaskSql, type TaskRow, type TaskSql } from "../tasks/ledger";
@@ -50,7 +46,7 @@ import {
 } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
-import { mergedPeerHealthSection } from "./remote-peer-health";
+import { mergedPeerHealthSection, startRemotePeerHealth } from "./remote-peer-health";
 import { message, type Section, section } from "./section";
 import { createSessionModelReader } from "./session-model";
 import {
@@ -332,7 +328,8 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			deps.usageLimits === true && config !== undefined && hasPoolView(config)
 				? readDispatchPool(config, deps.run, deps.now, deps.homeDir, db)
 				: undefined;
-
+		void startRemotePeerHealth(deps.peers ?? [], { run, now: () => now });
+		const costLedger = deps.usageLimits === true ? readCostLedger(deps.homeDir, deps.now, timezone) : undefined;
 		const targets = herdrTargets(config);
 		// Run on first use only: with a live board and no open TASK on a host, that host's `herdr agent list` is not needed.
 		const listings = new Map<string, Promise<HerdrListing>>();
@@ -650,7 +647,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			...(hostChecks === undefined ? {} : { hostChecks: await hostChecks }),
 			...(opsStatus?.url === undefined ? {} : { hostChecksUrl: opsStatus.url }),
 			...(resolvedUsage === undefined ? {} : { usageLimits: resolvedUsage }),
-			...(deps.usageLimits === true ? { costLedger: await readCostLedger(deps.homeDir, deps.now, timezone) } : {}),
+			...(costLedger === undefined ? {} : { costLedger: await costLedger }),
 			...(hostMetrics === undefined ? {} : { hostMetrics: await hostMetrics }),
 			...(dispatchPool === undefined ? {} : { dispatchPool: await dispatchPool }),
 			...shownOverlaps((await editOverlaps).overlaps, await turns, await lanes),

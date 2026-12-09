@@ -1,5 +1,5 @@
-import type { ProcessRunner } from "../dispatch/omp";
 import { dispatchEnv, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { SWEEP_STALLED_MS } from "../ops/gate-thresholds";
 import { redactThenClip } from "../redact";
 import { type PeerHealthInfo, readBotHealth } from "./peer-health";
@@ -57,7 +57,7 @@ export function buildRemotePeerProbeScript(homeDir: string, sinceMs: number): st
 		'DB="$H/jabbu.db"',
 		'if [ -f "$DB" ]; then',
 		"  if command -v sqlite3 >/dev/null 2>&1; then",
-		"    ROW=$(cd \"$H\" && sqlite3 \"file:jabbu.db?mode=ro\" \"SELECT COALESCE(SUM(CASE WHEN state='answered' THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN state IN ('pending','sending','dispatched','uncertain') THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN state='failed_notified' THEN 1 ELSE 0 END),0) FROM inbound WHERE COALESCE(last_event_at, dispatched_at, created_at) >= $SINCE; SELECT COUNT(*) FROM alert_incidents WHERE status='alerted';\" 2>/dev/null | tr \"\\n\" \" \")",
+		"    ROW=$(cd \"$H\" && sqlite3 -separator \",\" \"file:jabbu.db?mode=ro\" \"SELECT COALESCE(SUM(CASE WHEN state='answered' THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN state IN ('pending','sending','dispatched','uncertain') THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN state='failed_notified' THEN 1 ELSE 0 END),0) FROM inbound WHERE COALESCE(last_event_at, dispatched_at, created_at) >= $SINCE; SELECT COUNT(*) FROM alert_incidents WHERE status='alerted';\" 2>/dev/null | tr \"\\n\" \" \")",
 		"    if [ -n \"$ROW\" ]; then printf 'DB %s\\n' \"$ROW\"; else printf 'DB ERR\\n'; fi",
 		"  else printf 'DB NOSQL\\n'; fi",
 		"else printf 'DB NOFILE\\n'; fi",
@@ -231,6 +231,19 @@ export function probeRemotePeerHealth(
 /** Test seam: forget every cached remote peer answer. */
 export function clearRemotePeerHealthCache(): void {
 	defaultRemotePeerHealth.clear();
+}
+
+/** Starts the remote peer probes now, so the snapshot build overlaps them with the daemon IPC. The later
+ * {@link mergedPeerHealthSection} call reuses the in-flight (or cached) answer through the shared probe cache,
+ * so this promise is intentionally not awaited here. Never rejects (a failed probe is failed health). */
+export function startRemotePeerHealth(
+	peers: readonly PeerInstall[],
+	opts: { run: ProcessRunner; now: () => number },
+): Promise<PeerHealthInfo[]> {
+	return probeRemotePeerHealth(
+		peers.filter((peer): peer is PeerInstall & { ssh: string } => peer.ssh !== undefined),
+		opts,
+	);
 }
 
 /** Assembles the peerHealth section: this bot and its local peers read from this host's filesystem, then remote peers

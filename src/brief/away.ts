@@ -1,7 +1,6 @@
 // 자리비움 다이제스트: 오너가 한동안 조용했던 사이 지정한 Discord 방들에 쌓인 메시지를 모델 없이 집계해 글로 만든다.
 
-import { snowflakeAt } from "../discord/backfill";
-import type { DiscordTransport } from "../discord/transport";
+import { snowflakeAt } from "../channel/discord-ids";
 import { redactThenClip } from "../redact";
 import { renderBrief } from "./render";
 import type { BriefReport } from "./types";
@@ -38,8 +37,10 @@ export interface AwayRoomsReport {
 	more: boolean;
 }
 
+/** 여기서 읽는 `listMessages` 결과의 필드만(brief는 discord 아래 층이라 `DiscordTransport`를 import하지 않는다). */
+type AwayMessage = { id: string; author: { id: string }; content: string };
 export interface CollectAwayArgs {
-	transport: Pick<DiscordTransport, "listMessages">;
+	transport: { listMessages(args: { channelId: string; after?: string; limit: number }): Promise<AwayMessage[]> };
 	rooms: readonly string[];
 	sinceMs: number;
 	ownerUserId: string;

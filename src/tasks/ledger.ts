@@ -1,19 +1,11 @@
 import { constants, Database } from "bun:sqlite";
 import { pathToFileURL } from "node:url";
-import type { LaneQa, LaneReview } from "../lanes/status";
+import type { AcceptanceItem, TaskRisk } from "../lane-meta-deps";
 import type { LaneModelTier } from "../model-tiers";
+import type { LaneQa, LaneReview } from "../store/lane-meta";
 import { checkSchemaVersion } from "../store/schema-version";
 import { localDay } from "../time";
-import {
-	type AcceptanceItem,
-	agentNameOf,
-	branchOf,
-	docsDirUnder,
-	formatTaskId,
-	readTierConfidence,
-	type TaskRisk,
-	worktreePathOf,
-} from "./docs";
+import { agentNameOf, branchOf, docsDirUnder, formatTaskId, readTierConfidence, worktreePathOf } from "./docs";
 import { migrateTaskSchema, type TaskLandRecord, writeTx } from "./ledger-schema";
 import { BOT_TRANSITIONS, HUMAN_ONLY } from "./ledger-transitions";
 import { pruneNotices } from "./sweeper-notices";
@@ -381,9 +373,8 @@ export class TaskLedger {
 	pauseTask(taskId: string): TaskRow {
 		return writeTx(this.#db, () => {
 			const row = this.require(taskId);
-			if (row.status !== "working" && row.status !== "blocked") {
+			if (row.status !== "working" && row.status !== "blocked")
 				throw new TaskTransitionError(`${taskId}: ${row.status} 작업은 멈출 수 없습니다(working·blocked만)`);
-			}
 			if (this.isPaused(row)) return row;
 			return this.#writePauseMark(row, "pause", "unpause");
 		});
@@ -415,21 +406,16 @@ export class TaskLedger {
 		return writeTx(this.#db, () => {
 			const row = this.require(taskId);
 			if (row.status === to) return row;
-			if (actor === "bot" && HUMAN_ONLY.includes(to)) {
+			if (actor === "bot" && HUMAN_ONLY.includes(to))
 				throw new TaskTransitionError(`${taskId}: ${to}는 사람의 close로만 갈 수 있습니다`);
-			}
-			if (row.status === "done" || row.status === "cancelled") {
+			if (row.status === "done" || row.status === "cancelled")
 				throw new TaskTransitionError(`${taskId}: 이미 ${row.status}로 닫힌 작업입니다`);
-			}
-			if (actor === "core-land" && !(row.status === "review" && to === "done")) {
+			if (actor === "core-land" && !(row.status === "review" && to === "done"))
 				throw new TaskTransitionError(`${taskId}: 코어 착지는 review → done만 옮깁니다(${row.status} → ${to})`);
-			}
-			if (actor === "human" && !HUMAN_ONLY.includes(to)) {
+			if (actor === "human" && !HUMAN_ONLY.includes(to))
 				throw new TaskTransitionError(`${taskId}: 사람은 done·cancelled로만 옮깁니다`);
-			}
-			if (actor === "bot" && !BOT_TRANSITIONS[row.status].includes(to)) {
+			if (actor === "bot" && !BOT_TRANSITIONS[row.status].includes(to))
 				throw new TaskTransitionError(`${taskId}: ${row.status} → ${to} 전이는 허용되지 않습니다`);
-			}
 			const now = this.#clock.now();
 			this.#db
 				.query("UPDATE tasks SET status = ?, updated_at = ?, closed_at = ? WHERE task_id = ?")
@@ -467,6 +453,16 @@ export class TaskLedger {
 			const notices = pruneNotices({ ...row.notices, [key]: this.#clock.now() }, this.#clock.now());
 			this.#db.query("UPDATE tasks SET notices_json = ? WHERE task_id = ?").run(JSON.stringify(notices), taskId);
 			return true;
+		});
+	}
+
+	/** Drops a notice key so the next sweep tells it again (a re-added host's second removal). */
+	clearNotice(taskId: string, key: string): void {
+		writeTx(this.#db, () => {
+			const notices = { ...this.require(taskId).notices };
+			if (!(key in notices)) return;
+			delete notices[key];
+			this.#db.query("UPDATE tasks SET notices_json = ? WHERE task_id = ?").run(JSON.stringify(notices), taskId);
 		});
 	}
 

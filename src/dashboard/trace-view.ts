@@ -1,4 +1,6 @@
-import { APPROVAL_OUTCOME_WORDS, esc } from "./text";
+import { cutCodePointSafe } from "../channel/text";
+import { APPROVAL_OUTCOME_WORDS } from "../core/approval-outcomes";
+import { esc } from "./text";
 import type { SpanKind, SpanStatus, TraceSpan, TurnTrace } from "./trace";
 import { buildTraceRows, renderTraceFilters, renderTraceInspector } from "./ux-renderers";
 
@@ -230,7 +232,7 @@ export function renderTrace(answer: TurnTrace, state: TraceViewState): string {
  * Self-contained (shipped to the page).
  */
 export function flowDoing(span: TraceSpan): string {
-	const cut = (text: string): string => (text.length > 70 ? `${text.slice(0, 69)}…` : text);
+	const cut = (text: string): string => (text.length > 70 ? `${cutCodePointSafe(text, 69)}…` : text);
 	const own: TraceSpan[] = [];
 	const collect = (list: TraceSpan[] | undefined): void =>
 		(list ?? []).forEach((child) => {
@@ -281,7 +283,8 @@ export function renderFlow(answer: TurnTrace, state: TraceViewState): string {
 	};
 	const costOf = (span: TraceSpan): number =>
 		(span.cost ?? 0) + (span.children ?? []).reduce((sum, child) => sum + costOf(child), 0);
-	const cut = (text: string, length: number): string => (text.length > length ? `${text.slice(0, length - 1)}…` : text);
+	const cut = (text: string, length: number): string =>
+		text.length > length ? `${cutCodePointSafe(text, length - 1)}…` : text;
 	const sigOf = (text: string): string => {
 		let hash = 5381;
 		for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
@@ -359,7 +362,7 @@ export function renderFlow(answer: TurnTrace, state: TraceViewState): string {
 			`is-worker is-${span.status}`,
 			`<span class="fl-kicker">${esc(span.name)}</span><span class="fl-title">${esc(span.model ?? "모델 미상")}</span><span class="fl-meta"><span class="badge">${esc(
 				info?.tier ?? "등급 없음",
-			)}</span>${info?.host === undefined ? "" : `<span class="badge">@${esc(info.host)}</span>`}${chip(span.status)}${cost === "" ? "" : `<span class="fl-cost">${esc(cost)}</span>`}</span>${
+			)}</span>${chip(span.status)}${cost === "" ? "" : `<span class="fl-cost">${esc(cost)}</span>`}</span>${
 				confidence === null
 					? '<span class="fl-confline is-none">판정 없음</span>'
 					: `<span class="fl-confline"><span class="fl-bar" role="img" aria-label="확신 ${percent}%"><i style="--w:${confidence.toFixed(

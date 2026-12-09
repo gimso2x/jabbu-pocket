@@ -4,8 +4,9 @@
 // and its JSON is formatted into the Korean lines the chat shows. The token/cost totals stay where they are
 // (src/turn/usage.ts, read from jabbu's own session files): an unsupported or failing usage response must not take them
 // down, so `renderLimits` returns its own "확인 실패" line instead of throwing.
-import type { ProcessRunner, RunProcessOptions } from "../dispatch/omp";
+
 import { redact, redactThenClip } from "../redact";
+import type { ProcessRunner, RunProcessOptions } from "./process-runner-types";
 
 /** The ceiling of one metered window, as much of it as the formatter reads. */
 export interface UsageLimit {

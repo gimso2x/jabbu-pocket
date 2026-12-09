@@ -7,7 +7,6 @@ import { redact, redactThenClip } from "../redact";
 import { docsDirOf } from "./docs";
 import type { TaskEvaluation } from "./evaluate";
 import type { TaskLedger, TaskRow } from "./ledger";
-import { holdingIntegrityWarnings } from "./notify";
 import { commitRecords, insideWorktree, recordsRootOf } from "./records";
 
 /**
@@ -270,9 +269,8 @@ export async function refreshEvidence(
 	if (stale.size === 0) return { sha: newSha };
 	const oldIds = await gitPatchIds(worktree, ["--no-walk", ...new Set(stale.values())]);
 	const candidates = new Map<string, string>();
-	for (const [commit, id] of await gitPatchIds(worktree, [`${baseRef}..${newSha}`])) {
+	for (const [commit, id] of await gitPatchIds(worktree, [`${baseRef}..${newSha}`]))
 		if (!candidates.has(id)) candidates.set(id, commit);
-	}
 	const replacements = new Map<string, string>();
 	const unpaired: string[] = [];
 	for (const [token, full] of stale) {
@@ -317,9 +315,7 @@ export async function rejudge(
 	if (!evaluation.ok) return `판정 오류: ${evaluation.error}`;
 	const { problems, integrityWarnings } = evaluation.judgement;
 	if (problems.length > 0) return `재판정 문제: ${problems[0]}`;
-	// Risk L0 is only the lowest rung that exempts claim words: a button click exempts them at any risk.
-	const holding = holdingIntegrityWarnings(deps.mode === "button" ? "L0" : row.risk, integrityWarnings);
-	if (holding.length > 0) return `무결성 경고: ${holding[0]}`;
+	if (integrityWarnings.length > 0) return `무결성 경고: ${integrityWarnings[0]}`;
 	const tip = await tipOf();
 	if (tip !== sha) return `검증 뒤 브랜치가 움직임(${sha.slice(0, 12)} → ${tip.slice(0, 12) || "없음"})`;
 	return undefined;
@@ -369,8 +365,8 @@ export async function landTask(task: TaskRow, deps: TaskLandDeps): Promise<TaskL
 			}
 			if (landed.state === "blocked") return { state: "blocked", reason: clip(landed.reason) };
 			const held = deps.holdReason();
-			if (held !== undefined) return { state: "blocked", reason: clip(`머지는 됐지만 착지 보류: ${held}`) };
 			const notes = landed.cleanup === undefined ? [] : [landed.cleanup];
+			if (held !== undefined) notes.push(clip(`머지 중 착지 보류 발생: ${held}`));
 			try {
 				deps.ledger.transition(row.taskId, "done", "core-land", `코어 착지 ${baseBranch} ${sha.slice(0, 12)}`);
 			} catch (error) {

@@ -30,10 +30,9 @@ import {
 import { syncProfile } from "../src/cli/omp-sync";
 import { loadConfig } from "../src/config";
 import { countOmpModels } from "../src/daemon/doctor-omp";
-import type { RunProcessOptions, RunProcessResult } from "../src/dispatch/omp";
+import type { RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import { defaultDiskPaths } from "../src/ops/disk-gate";
 import { withSkillLock } from "../src/review/skill-io";
-import { verifySkillLock, writeSkillLock } from "../src/review/skill-lock";
 
 let root: string;
 let home: string;
@@ -811,13 +810,8 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(stashed).toHaveLength(1);
 		expect(stashed[0]?.startsWith("deleted-")).toBe(true);
 		expect(readFileSync(join(revisions, stashed[0] as string, "notes.md"), "utf8")).toBe("bot notes\n");
-		// The stash adds no rollback candidate (no top-level .md file) and `skills verify` skips revisions/,
-		// so a lock taken over the tree still verifies after another file lands under revisions/.
+		// The stash adds no rollback candidate (no top-level .md file).
 		expect(readdirSync(revisions).filter((name) => name.endsWith(".md"))).toEqual([]);
-		const lockPath = join(root, "skills.lock");
-		writeSkillLock(join(target, "managed-skills"), lockPath);
-		put(join(revisions, "deleted-2099", "extra.md"), "extra\n");
-		expect(verifySkillLock(join(target, "managed-skills"), lockPath).ok).toBe(true);
 	});
 
 	test("a dir-to-file type change in a managed skill records the removal and stashes the old subtree (r52 F1)", () => {

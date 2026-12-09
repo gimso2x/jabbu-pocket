@@ -13,7 +13,6 @@ import { isRecord } from "../omp/type-guards";
 import type { OriginRow } from "../store/db-rows";
 import { TASK_ID_PATTERN } from "../tasks/docs";
 import { orUnreadable } from "./db-error";
-import { remoteLaneAttachGuidance } from "./lanes-attach-remote";
 import { sourceAgentDir } from "./omp-sync";
 import { readRange, summarizeEntry, tailBacklog } from "./session-lines";
 import { LANES_USAGE } from "./usage";
@@ -281,8 +280,6 @@ async function attachCommand(args: string[], homeDir: string, deps: LanesDeps): 
 	}
 	const wait = values.wait === true;
 	const config = loadConfig(homeDir, { checkTokens: false });
-	// A remote lane is never handed over locally (its session files live on its host): print the manual ssh command.
-	if (remoteLaneAttachGuidance(homeDir, lane, config.dispatchHosts, write)) return 0;
 	const socket = join(homeDir, "jabbu.sock");
 	if (!existsSync(socket)) {
 		error("lanes attach: the daemon is not running (no jabbu.sock); attach needs it to release the lane");

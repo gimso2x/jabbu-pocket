@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { DiscordChannel } from "../src/discord/channel";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import type { LaneModelTiers } from "../src/model-tiers";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { ApprovalResult } from "../src/safety/approval";
 import type { HostResult, TaskHostOps, TaskResumeOps } from "../src/tasks/host";
 import { TaskLedger } from "../src/tasks/ledger";
@@ -158,14 +158,10 @@ describe("TASK resume on another worker tier", () => {
 		const start = startsOf(h.herdr);
 		expect(start).toHaveLength(1);
 		const args = start[0] as string[];
-		// A resume restart is a [TASK] start on herdr-omp, so it carries the worker floors (r51 F1).
-		expect(args.slice(args.indexOf("--") + 1)).toEqual([
-			"--model",
-			OPUS,
-			"--append-system-prompt",
-			expect.stringContaining("# jabbu 워커 안내"),
-		]);
+		// A resume restart is a [TASK] start on herdr-omp: its floors lead the first prompt, not an argument.
+		expect(args.slice(args.indexOf("--") + 1)).toEqual(["--model", OPUS]);
 		const prompt = (promptsOf(h.herdr)[0] as string[])[4] as string;
+		expect(prompt.startsWith("# jabbu 워커 안내")).toBe(true);
 		expect(prompt).toContain("인계:");
 		expect(prompt).toContain("current: S2");
 		expect(prompt).toContain(`docs/tasks/${TASK_ID}/spec.md`);

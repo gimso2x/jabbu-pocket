@@ -71,7 +71,7 @@ describe("web: attachment notes", () => {
 		expect(inboundTexts[0]).toBe(`이거 봐줘\n[첨부: ${image} (image/png)]`);
 
 		// The note the adapter writes is the shape `promptImageBlocks` reads: the image reaches the model.
-		const blocks = await promptImageBlocks(inboundTexts[0] ?? "", inboundRoot);
+		const { blocks } = await promptImageBlocks(inboundTexts[0] ?? "", inboundRoot);
 		expect(blocks).toHaveLength(1);
 		expect(blocks[0]?.mimeType).toBe("image/png");
 	});

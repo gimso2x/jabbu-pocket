@@ -48,5 +48,10 @@
 		"title": "TASK 검사·스윕이 실행 시점·예산·순서에서 어긋남(미뤄진 check의 HEAD·60분 예산·게이트 착지 대기·스윕 순서)",
 		"count": 5,
 		"examples": [659, 669, 752, 754, 778]
+	},
+	"discord-deleted-thread-fallback": {
+		"title": "삭제된 스레드로의 전달이 부모 채널 답글로 새는 것(장부에 남은 레인·타이머 신호를 몰라서)",
+		"count": 1,
+		"examples": [1603]
 	}
 }

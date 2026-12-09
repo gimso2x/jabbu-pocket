@@ -95,7 +95,7 @@ describe("qa-ac config·cli·ops·prompt 수정", () => {
 		expect(timeouts).toEqual([20_000, START_HERDR_TIMEOUT_MS]); // no explicit timeout: the start-path bound, not herdrRun's 120 s default
 	});
 
-	test("#2: sessionRetentionDays와 candidates 정수 옵션에 상한(100_000)을 적용한다", () => {
+	test("#2: sessionRetentionDays 정수 옵션에 상한(100_000)을 적용한다", () => {
 		const home = makeHome("jabbu-qa-ac-int-");
 		try {
 			const cfgPath = join(home.dir, "config.json");
@@ -104,8 +104,6 @@ describe("qa-ac config·cli·ops·prompt 수정", () => {
 			expect(loadConfig(home.dir).sessionRetentionDays).toBe(100_000);
 			for (const bad of [1e308, 2 ** 53, 100_001]) {
 				writeFileSync(cfgPath, JSON.stringify({ ...base, sessionRetentionDays: bad }));
-				expect(() => loadConfig(home.dir)).toThrow(/config_invalid/);
-				writeFileSync(cfgPath, JSON.stringify({ ...base, candidates: { minDays: bad } }));
 				expect(() => loadConfig(home.dir)).toThrow(/config_invalid/);
 			}
 		} finally {

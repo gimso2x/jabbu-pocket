@@ -1,4 +1,5 @@
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import {
 	defaultHostHealthCache,
 	type HostHealth,
@@ -6,7 +7,7 @@ import {
 	type HostHealthProblem,
 } from "../ops/host-health";
 import type { SshOmpRow } from "../tasks/ssh-omp-runtime";
-import { dispatchEnv, herdrRemoteStart, type ProcessRunner, realProcessRunner, remoteShellQuote } from "./omp";
+import { dispatchEnv, herdrRemoteStart, realProcessRunner, remoteShellQuote } from "./omp";
 import { secretsCwdProblem } from "./secrets-cwd";
 
 type StartResult = { ok: true; paneId: string } | { ok: false; error: string };

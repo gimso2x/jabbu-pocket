@@ -1,17 +1,16 @@
-import type { JabbuConfig } from "../config";
-import { ownerSilenceFallbackMinutes, silenceFailedNotice, silenceNotice, silencePrompt } from "../owner-silence";
+import { silenceFailedNotice, silenceNotice, silencePrompt } from "../owner-silence";
 import type { TaskJudgement } from "./checker";
 import type { TaskLedger, TaskRow } from "./ledger";
 import { blockedNoticeKey, silenceNoticeKey } from "./sweeper-notices";
 
 /**
  * A reversible owner question (`needs_owner: yes` + `fallback_ok: yes` + `recommend`) the owner left unanswered for
- * `ownerSilenceFallbackMinutes` after its card went up: the agent gets one prompt to go on with the recommendation and
+ * `OWNER_SILENCE_MINUTES` after its card went up: the agent gets one prompt to go on with the recommendation and
  * the thread one line. Keyed by the block and its reason in the ledger (recorded only after the line went out, so a
  * failed post is tried again on the next sweep). A frozen bot or a paused task waits.
  */
 export async function silenceFallback(
-	deps: { ledger: TaskLedger; config?: Pick<JabbuConfig, "ownerSilenceFallbackMinutes">; frozen: boolean },
+	deps: { ledger: TaskLedger; minutes?: number; frozen: boolean },
 	act: { remind(text: string): Promise<boolean>; post(text: string): Promise<boolean> },
 	row: TaskRow,
 	judgement: TaskJudgement,
@@ -19,7 +18,7 @@ export async function silenceFallback(
 	now: number,
 ): Promise<string | undefined> {
 	const { ledger } = deps;
-	const minutes = deps.config === undefined ? 0 : ownerSilenceFallbackMinutes(deps.config);
+	const minutes = deps.minutes ?? 0;
 	const recommend = judgement.decision.recommend;
 	if (minutes <= 0 || !judgement.needsOwner || !judgement.decision.fallbackOk || recommend === "") return undefined;
 	const fresh = ledger.require(row.taskId);

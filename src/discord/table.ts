@@ -2,7 +2,7 @@
 import { type FenceMark, fenceCloses, fenceOpen } from "../channel/fence";
 import { tableEndAt } from "../channel/text";
 import { splitRowCells } from "../channel/text-row";
-import { clampBacktickRuns } from "./code-spans";
+import { clampFenceRuns } from "./code-spans";
 
 /** Bounded inline-span regex (matches `format.ts`/legacy table cell stripper in linear time on hostile input). */
 const HEADER_INLINE =
@@ -21,13 +21,13 @@ export function stripTableHeaderMarkdown(header: string): string {
 		)
 		.replace(/[\r\n]+/g, " ")
 		.trim();
-	return clampBacktickRuns(stripped, 3);
+	return clampFenceRuns(stripped, 3);
 }
 
-/** Normalizes newlines and breaks up 3+ backtick runs inside stacked cells while keeping inline Discord markdown. */
+/** Normalizes newlines and breaks up 3+ backtick or tilde runs inside stacked cells while keeping inline Discord markdown. */
 export function sanitizeStackedCell(cell: string): string {
 	const collapsed = cell.replace(/[\r\n]+/g, " ").trim();
-	return clampBacktickRuns(collapsed, 3);
+	return clampFenceRuns(collapsed, 3);
 }
 
 /** Formats parsed GFM table headers and rows into mobile-readable stacked Markdown blocks. */

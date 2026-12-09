@@ -18,6 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { OriginRouter, sessionDirFor } from "../src/core/origin";
+import { monitorOrigin } from "../src/core/origin-prefixes";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import {
@@ -25,12 +26,11 @@ import {
 	type EventStage,
 	MONITOR_INCIDENT_REPEAT_MS,
 	type MonitorEventRow,
-	monitorOrigin,
 	nextFireOf,
 	openMonitorLedger,
 } from "../src/monitors/ledger";
 import { specOfRow } from "../src/monitors/portable";
-import { CATCHUP_MAX_SLOTS, MonitorScheduler } from "../src/monitors/scheduler";
+import { CATCHUP_MAX_SLOTS, MAX_SKIPPED_RECORDED_PER_TICK, MonitorScheduler } from "../src/monitors/scheduler";
 import { MAX_SCRIPT_STDERR_TAIL_CHARS, runScript } from "../src/monitors/script";
 import { MONITOR_BACKLOG_MAX, MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../src/monitors/spec";
 import { OmpDriverError } from "../src/omp/driver";
@@ -487,6 +487,33 @@ describe("monitors: freeze switch", () => {
 	});
 });
 
+describe("monitors: at re-enable (r70 F5)", () => {
+	test("re-enabling a spent one-shot `at` monitor logs monitor_at_already_fired, fires nothing, and disables it again", async () => {
+		const monitor = store.monitors.addMonitor({
+			name: "once",
+			trigger: { kind: "at", at: new Date(T0 + MINUTE).toISOString() },
+			instruction: "do it",
+			overlap: "queue",
+			enabled: true,
+		});
+		clock.advance(2 * MINUTE);
+		expect((await run()).claimed).toBe(1);
+		await until(() => store.monitors.listEvents().filter(answered).length === 1);
+		expect(prompts()).toHaveLength(1);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+
+		// The owner re-enables it; the trigger is unchanged, so the slot is the one it already fired.
+		store.monitors.updateMonitor(monitor.id, { ...specOfRow(monitor), enabled: true });
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(true);
+		clock.advance(MINUTE);
+		expect(await run()).toMatchObject({ claimed: 0, dispatched: 0 });
+		expect(prompts()).toHaveLength(1);
+		expect(store.monitors.listEvents()).toHaveLength(1);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+		expect(logLines.filter((line) => line.includes("event=monitor_at_already_fired"))).toHaveLength(1);
+	});
+});
+
 describe("monitors: restart catch-up", () => {
 	test("hourly monitor down for 30h: newest 24 slots run, the 6 older ones are recorded as skipped", async () => {
 		behavior.holdTurns = true;
@@ -510,13 +537,80 @@ describe("monitors: restart catch-up", () => {
 		const monitor = cronMonitor("* * * * *");
 		clock.advance(48 * HOUR);
 		const summary = await run();
-		const slots = store.monitors.listSlots(monitor.id);
+		const slots = () => store.monitors.listSlots(monitor.id);
+		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
+		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
 		expect(summary.claimed).toBe(24);
 		// 1439 too-old fires (first 24h, 1000 rowed) + 1417 over-limit fires (last 24h past the 24 replays).
 		expect(summary.skippedCatchUp).toBe(1439 + 1417);
-		expect(slots.filter((s) => s.state === "claimed")).toHaveLength(24);
-		expect(slots.filter((s) => s.reason === "catchup_age")).toHaveLength(1000);
-		expect(slots.filter((s) => s.reason === "catchup_limit")).toHaveLength(1417);
+		expect(slots().filter((s) => s.state === "claimed")).toHaveLength(24);
+		// One tick records only the per-tick cap; the rest carries over to the following ticks.
+		expect(age()).toBe(0);
+		expect(over()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
+		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1)
+			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
+		expect(age()).toBe(1000);
+		expect(over()).toBe(1417);
+		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+	});
+
+	test("minutely monitor down for 48h: a restart mid-drain still records every skipped slot", async () => {
+		behavior.holdTurns = true;
+		const monitor = cronMonitor("* * * * *");
+		clock.advance(48 * HOUR);
+		const summary = await run();
+		const slots = () => store.monitors.listSlots(monitor.id);
+		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
+		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
+		expect(summary.claimed).toBe(24);
+		// 1439 too-old fires (first 24h, 1000 rowed) + 1417 over-limit fires (last 24h past the 24 replays).
+		expect(summary.skippedCatchUp).toBe(1439 + 1417);
+		expect(slots().filter((s) => s.state === "claimed")).toHaveLength(24);
+		// One tick records only the per-tick cap; the rest carries over to the following ticks.
+		expect(age()).toBe(0);
+		expect(over()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
+		// The cursor stays at the outage's start, not `now`: the drain resumes from the rows already recorded.
+		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(T0);
+		// Restart mid-drain: a new scheduler on the same store, same clock — the in-memory carry is gone.
+		scheduler.stop();
+		scheduler = new MonitorScheduler({
+			store,
+			router,
+			clock,
+			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+			scriptsRoot: scriptsRoot(),
+			workspaceDir: join(dir, "workspace"),
+			homeDir: dir,
+			frozen: () => frozenState,
+		});
+		scheduler.start();
+		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1)
+			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
+		expect(age()).toBe(1000);
+		expect(over()).toBe(1417);
+		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+	});
+
+	test("r72 F2: a clock that advances between drain ticks loses over-limit slots", async () => {
+		behavior.holdTurns = true;
+		const monitor = cronMonitor("* * * * *");
+		clock.advance(48 * HOUR);
+		const summary = await run();
+		const slots = () => store.monitors.listSlots(monitor.id);
+		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
+		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
+		expect(summary.claimed).toBe(24);
+		expect(summary.skippedCatchUp).toBe(1439 + 1417);
+		expect(age()).toBe(0);
+		expect(over()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
+		// Production sweeps run every 15 s, so the clock moves between drain ticks: the over-limit list
+		// rotates as `windowStart` slides, and each section resumes from its own recorded watermark (r72 F2).
+		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1) {
+			clock.advance(MINUTE);
+			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
+		}
+		expect(age()).toBe(1000);
+		expect(over()).toBe(1417);
 		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
 	});
 
@@ -525,13 +619,29 @@ describe("monitors: restart catch-up", () => {
 		const monitor = cronMonitor("* * * * *");
 		clock.advance(366 * 24 * HOUR);
 		const summary = await run();
-		const slots = store.monitors.listSlots(monitor.id);
+		const slots = () => store.monitors.listSlots(monitor.id);
+		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
+		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
 		expect(summary.claimed).toBe(24);
 		// 1000 too-old rows + a tail count capped at 10_000, plus the 1417 over-limit fires of the last day.
 		expect(summary.skippedCatchUp).toBe(11_000 + 1417);
-		expect(slots.filter((s) => s.reason === "catchup_age")).toHaveLength(1000);
-		expect(slots.filter((s) => s.reason === "catchup_limit")).toHaveLength(1417);
+		expect(age()).toBe(0);
+		expect(over()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
+		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1)
+			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
+		expect(age()).toBe(1000);
+		expect(over()).toBe(1417);
 		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+	});
+
+	test("recordSkippedSlots records a batch in one call and leaves already-claimed slots alone", () => {
+		const monitor = cronMonitor("0 * * * *");
+		const batch = Array.from({ length: 300 }, (_, i) => ({ slotAt: T0 + i * MINUTE, reason: "catchup_age" }));
+		expect(store.monitors.recordSkippedSlots(monitor.id, batch)).toBe(300);
+		expect(store.monitors.listSlots(monitor.id)).toHaveLength(300);
+		expect(store.monitors.recordSkippedSlots(monitor.id, batch)).toBe(0);
+		expect(store.monitors.recordSkippedSlot(monitor.id, T0, "catchup_age")).toBe(false);
+		expect(store.monitors.recordSkippedSlot(monitor.id, T0 + 300 * MINUTE, "catchup_age")).toBe(true);
 	});
 });
 
@@ -691,6 +801,67 @@ describe("monitors: dispatch concurrency", () => {
 		const second = await run();
 		expect(second.dispatched).toBe(1);
 		expect(prompts()).toHaveLength(5);
+	});
+
+	test("at most four script checks run at once; the fifth due check waits for the next tick", async () => {
+		const script = writeScript("blocking.sh", '#!/bin/sh\necho $$ > "$1"\nread line < "$2"\necho done\n');
+		const pidFiles: string[] = [];
+		const gates: string[] = [];
+		const ids: string[] = [];
+		for (let i = 0; i < 5; i++) {
+			const pidFile = join(dir, `script-cap-${i}.pid`);
+			const gate = join(dir, `script-cap-${i}.fifo`);
+			expect(spawnSync("mkfifo", [gate]).status).toBe(0);
+			pidFiles.push(pidFile);
+			gates.push(gate);
+			ids.push(
+				store.monitors.addMonitor({
+					name: `script-cap-${i}`,
+					trigger: { kind: "script", command: [script, pidFile, gate], intervalMs: MINUTE },
+					instruction: "x",
+					overlap: "queue",
+					enabled: true,
+				}).id,
+			);
+		}
+		const startedCount = () => pidFiles.filter((pidFile) => existsSync(pidFile)).length;
+		const waitStarted = (count: number) =>
+			new Promise<void>((resolve) => {
+				const watcher = watch(dir, () => {
+					if (startedCount() >= count) {
+						watcher.close();
+						resolve();
+					}
+				});
+				if (startedCount() >= count) {
+					watcher.close();
+					resolve();
+				}
+			});
+		const release = (path: string) => {
+			const fd = openSync(path, "w");
+			writeSync(fd, "go\n");
+			closeSync(fd);
+		};
+		clock.advance(MINUTE);
+		await scheduler.tick();
+		await waitStarted(4);
+		expect(startedCount()).toBe(4);
+		const heldIndex = pidFiles.findIndex((pidFile) => !existsSync(pidFile));
+		expect(heldIndex).toBeGreaterThanOrEqual(0);
+		// The deferred check never started, so its cursor never moved: it is still due.
+		for (let i = 0; i < 5; i++)
+			expect(store.monitors.getMonitor(ids[i] as string)?.cursorAt).toBe(i === heldIndex ? T0 : T0 + MINUTE);
+		// Freeing one slot does not start the held check on its own; the next tick does.
+		const runningIndex = pidFiles.findIndex((pidFile) => existsSync(pidFile));
+		release(gates[runningIndex] as string);
+		await until(() => store.monitors.listEvents().length === 1);
+		expect(startedCount()).toBe(4);
+		await scheduler.tick();
+		await waitStarted(5);
+		expect(startedCount()).toBe(5);
+		for (let i = 0; i < gates.length; i++) if (i !== runningIndex) release(gates[i] as string);
+		await scheduler.idle();
 	});
 });
 
@@ -1048,7 +1219,32 @@ describe("monitors: verbatim delivery", () => {
 		expect(stages()).toEqual(["authored", "authored", "authored"]);
 	});
 
-	test("copyChannel gets one `<opRef>:copy` of the post", async () => {
+	test("a verbatim backlog settles at most four per tick; the rest stay admitted for the next tick", async () => {
+		const { routed, runOnce } = withRouter(true);
+		const monitor = verbatimMonitor("first");
+		for (let i = 0; i < 6; i++) store.monitors.admitManual(monitor.id, `queued ${i}`);
+		await runOnce();
+		expect(routed).toEqual([]);
+		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((row) => row.body)).toEqual([
+			"⏰ relay\nqueued 0",
+			"⏰ relay\nqueued 1",
+			"⏰ relay\nqueued 2",
+			"⏰ relay\nqueued 3",
+		]);
+		expect(stages()).toEqual(["authored", "authored", "authored", "authored", "admitted", "admitted"]);
+		await runOnce();
+		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((row) => row.body)).toEqual([
+			"⏰ relay\nqueued 0",
+			"⏰ relay\nqueued 1",
+			"⏰ relay\nqueued 2",
+			"⏰ relay\nqueued 3",
+			"⏰ relay\nqueued 4",
+			"⏰ relay\nqueued 5",
+		]);
+		expect(stages()).toEqual(["authored", "authored", "authored", "authored", "authored", "authored"]);
+	});
+
+	test("copyChannel gets one `monitor-copy:<eventId>` of the post", async () => {
 		const { runOnce } = withRouter();
 		const monitor = verbatimMonitor(PAYLOAD, { copyChannel: COPY_CHANNEL });
 		clock.advance(MINUTE);
@@ -1058,7 +1254,7 @@ describe("monitors: verbatim delivery", () => {
 		const opRef = `monitor:${monitor.id}:${event?.eventId}:1:verbatim`;
 		expect(rows.map((row) => [row.opRef, row.threadRef, row.body])).toEqual([
 			[opRef, `${OWNER_DM}:-`, `⏰ relay\n${PAYLOAD}`],
-			[`${opRef}:copy`, `${COPY_CHANNEL}:-`, `⏰ relay\n${PAYLOAD}`],
+			[`monitor-copy:${event?.eventId}`, `${COPY_CHANNEL}:-`, `⏰ relay\n${PAYLOAD}`],
 		]);
 		expect(event?.deliveryId).toBe(rows[0]?.deliveryId);
 	});
@@ -1268,7 +1464,7 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		const rows = store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
 		expect(rows.map((row) => [row.opRef, row.threadRef, row.body])).toEqual([
 			[opRef, `${OWNER_DM}:-`, `⏰ brief\n${PAYLOAD}`],
-			[`${opRef}:copy`, `${COPY_CHANNEL}:-`, `⏰ brief\n${PAYLOAD}`],
+			[`monitor-copy:${event?.eventId}`, `${COPY_CHANNEL}:-`, `⏰ brief\n${PAYLOAD}`],
 		]);
 		expect([event?.stage, event?.payload, event?.answer, event?.deliveryId]).toEqual([
 			"authored",
@@ -1458,11 +1654,8 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 				const [event] = store.monitors.listEvents({ monitorId: monitor.id });
 				const env = keysOf(event?.answer);
 				expect([...env.keys()].filter((key) => !allowed.includes(key))).toEqual([]);
-				expect([env.get("HOME"), env.get("JABBU_HOME"), env.get("JABBU_MONITOR_ID")]).toEqual([
-					process.env.HOME,
-					dir,
-					monitor.id,
-				]);
+				// The event answer is redacted, and redact() masks the user's home directory path as `~`.
+				expect([env.get("HOME"), env.get("JABBU_HOME"), env.get("JABBU_MONITOR_ID")]).toEqual(["~", dir, monitor.id]);
 				expect(env.has("PATH") && env.has("LANG")).toBe(true);
 			}
 		} finally {
@@ -1873,6 +2066,33 @@ describe("monitors: delivery expiry", () => {
 		expect(notices).toHaveLength(1);
 		expect(notices[0]?.body).toContain("delivery_expired");
 		expect(notices[0]?.threadRef).toBe(`${OWNER_DM}:-`);
+	});
+
+	test("a retried event posts its copy-channel copy only once", async () => {
+		behavior.respond = () => "disk 91%";
+		const monitor = cronMonitor("0 0 1 1 *", { name: "disk", copyChannel: COPY_CHANNEL });
+		const event = store.monitors.admitManual(monitor.id);
+		const current = () => store.monitors.getEvent(event.eventId) as MonitorEventRow;
+
+		await run();
+		await until(() => current().stage === "authored");
+		const copies = () =>
+			store
+				.listDeliveries({ originKey: monitorOrigin(monitor.id) })
+				.filter((row) => row.threadRef === `${COPY_CHANNEL}:-`);
+		expect(copies()).toHaveLength(1);
+
+		// Both deliveries sit pending for over a day: both expire, and the event fails onto the retry path.
+		clock.advance(25 * HOUR);
+		expect(store.sweepExpired()).toBe(2);
+		await run();
+		expect([current().stage, current().attempts, current().error]).toEqual(["failed", 1, "delivery_expired"]);
+		// Past the backoff the failed head runs again and answers anew: a second primary posts, the copy must not.
+		clock.advance(BACKOFF_1);
+		await run();
+		await until(() => current().stage === "authored");
+		expect(copies()).toHaveLength(1);
+		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) })).toHaveLength(3);
 	});
 });
 
@@ -2389,6 +2609,69 @@ describe("monitors: script edge triggering", () => {
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
 	});
 
+	test("edge stays armed when its first met check is skipped by overlap; it fires once the head settles", async () => {
+		const monitor = addWatch({ overlap: "skip" });
+		// A manual fire still owing: the next met check claims skipped_overlap, not admitted.
+		const manual = store.monitors.admitManual(monitor.id);
+		expect(manual.stage).toBe("admitted");
+		setFlag(true);
+		await interval();
+		expect(events()).toBe(2);
+		expect(store.monitors.listEvents().map((event) => event.stage)).toEqual(["dispatched", "skipped"]);
+		// The skipped check must not consume the edge: the state is restored to its pre-check value, not met.
+		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBeNull();
+		// Settle the manual turn; the next met check fires without an intervening unmet.
+		drivers[0]?.release();
+		await until(() => store.monitors.listEvents().every((event) => answered(event) || event.stage === "skipped"));
+		await interval();
+		expect(events()).toBe(3);
+	});
+
+	test("once stays enabled when a suppressed met check is skipped by overlap; it fires once the head settles", async () => {
+		// The script gates its own wake on a second flag file, so the same monitor can run a suppressed met
+		// check (gate on) and a waking one (gate off).
+		const gated = writeScript(
+			"gated-flag.sh",
+			'#!/bin/sh\n[ -f "$1" ] || exit 1\n[ -f "$2" ] && echo \'{"wakeAgent": false}\'\nexit 0\n',
+		);
+		const gate = () => join(dir, "gate");
+		const setGate = (on: boolean) => (on ? writeFileSync(gate(), "x") : rmSync(gate(), { force: true }));
+		const monitor = store.monitors.addMonitor(
+			parseMonitorSpec(
+				{
+					name: "flagwatch",
+					trigger: { kind: "script", command: [gated, flag(), gate()], intervalMs: MINUTE, once: true },
+					instruction: "report the flag",
+					overlap: "skip",
+				},
+				{ scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" },
+			),
+		);
+		// A manual fire still owing: the next met check claims skipped_overlap, not admitted.
+		const manual = store.monitors.admitManual(monitor.id);
+		expect(manual.stage).toBe("admitted");
+		setFlag(true);
+		setGate(true);
+		await interval();
+		expect(events()).toBe(2);
+		expect(store.monitors.listEvents().map((event) => event.stage)).toEqual(["dispatched", "skipped"]);
+		// The overlap skip never reached the agent, so the suppression must not consume the edge or the once shot.
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(true);
+		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBeNull();
+		expect(store.monitors.getMonitor(monitor.id)?.lastOutputHash).toBeNull();
+		// Settle the manual turn, re-arm the edge, and the next waking met check fires normally and disables.
+		drivers[0]?.release();
+		await until(() => store.monitors.listEvents().every((event) => answered(event) || event.stage === "skipped"));
+		setFlag(false);
+		setGate(false);
+		await interval();
+		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBe("unmet");
+		setFlag(true);
+		await interval();
+		expect(events()).toBe(3);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+	});
+
 	test("once with every also stops after the first fire; re-enabling re-arms", async () => {
 		const monitor = addWatch({ fire: "every", once: true });
 		setFlag(true);
@@ -2645,9 +2928,10 @@ describe("monitors: spec validation", () => {
 });
 
 describe("monitors: rows of a removed trigger kind", () => {
-	test("a stored webhook or watcher row is unsupported: no next fire, no event on any tick, described as 지원 안 함", async () => {
-		const kinds = ["webhook", "watcher"] as const;
-		const ids = kinds.map((kind) => {
+	const wasKinds = ["webhook", "watcher", "fswatch"] as const;
+
+	test("a stored webhook, watcher or fswatch row is unsupported: no next fire, no event on any tick, described as 지원 안 함", async () => {
+		const ids = wasKinds.map((kind) => {
 			const row = cronMonitor("* * * * *", { name: kind });
 			const db = new Database(join(dir, "jabbu.db"));
 			db.run("UPDATE monitors SET trigger_json = ? WHERE id = ?", [
@@ -2659,7 +2943,7 @@ describe("monitors: rows of a removed trigger kind", () => {
 			db.close();
 			return row.id;
 		});
-		for (const [index, was] of kinds.entries()) {
+		for (const [index, was] of wasKinds.entries()) {
 			const row = store.monitors.getMonitor(ids[index] as string);
 			if (row === undefined) throw new Error("monitor gone");
 			expect(row.trigger).toEqual({ kind: "unsupported", was });
@@ -2677,9 +2961,9 @@ describe("monitors: rows of a removed trigger kind", () => {
 
 	test("a spec naming the removed kinds is rejected", () => {
 		const ctx = { scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" };
-		for (const kind of ["webhook", "watcher"]) {
+		for (const kind of wasKinds) {
 			expect(() => parseMonitorSpec({ name: "n", trigger: { kind }, instruction: "x" }, ctx)).toThrow(
-				'trigger.kind must be "cron", "at", "script" or "fswatch"',
+				'trigger.kind must be "cron", "at" or "script"',
 			);
 		}
 	});

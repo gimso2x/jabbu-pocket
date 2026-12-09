@@ -1,9 +1,12 @@
 // T-20261125-08 item 4: the seven-day cost ledger — byte offsets per session file, a shrunk file read again,
 // per-day costs, the costliest sessions with their kind, the cache-write share and the 15-minute cache.
+
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { originDirName } from "../src/core/origin-dir";
 import {
 	COST_LEDGER_TTL_MS,
 	clearCostLedgerCache,
@@ -14,6 +17,7 @@ import { SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { STYLE } from "../src/dashboard/style";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 /** 2026-11-25 12:00 KST. */
 const NOW = Date.parse("2026-11-25T03:00:00Z");
@@ -43,50 +47,50 @@ beforeEach(() => {
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 describe("AC-5: offsets", () => {
-	test("the second run reads only the appended bytes; a truncated file is read from the start", () => {
+	test("the second run reads only the appended bytes; a truncated file is read from the start", async () => {
 		const file = session("discord/ch/1/t/2");
 		const first = user("배포 점검") + call(NOW - DAY, 1.5, 0.5) + call(NOW, 2);
 		writeFileSync(file, first);
-		const one = updateCostLedger(home, NOW, TZ);
+		const one = await updateCostLedger(home, NOW, TZ);
 		expect(one.bytesRead).toBe(Buffer.byteLength(first));
 		expect(one.info.total).toBeCloseTo(3.5);
 
 		const more = call(NOW, 0.25);
 		appendFileSync(file, more);
-		const two = updateCostLedger(home, NOW, TZ);
+		const two = await updateCostLedger(home, NOW, TZ);
 		expect(two.bytesRead).toBe(Buffer.byteLength(more));
 		expect(two.info.total).toBeCloseTo(3.75);
 
-		expect(updateCostLedger(home, NOW, TZ).bytesRead).toBe(0);
+		expect((await updateCostLedger(home, NOW, TZ)).bytesRead).toBe(0);
 
 		const shorter = call(NOW, 1);
 		writeFileSync(file, shorter);
-		const three = updateCostLedger(home, NOW, TZ);
+		const three = await updateCostLedger(home, NOW, TZ);
 		expect(three.bytesRead).toBe(Buffer.byteLength(shorter));
 		expect(three.info.total).toBeCloseTo(1);
 	});
 
-	test("a torn last line waits for its newline", () => {
+	test("a torn last line waits for its newline", async () => {
 		const file = session("discord/ch/1/t/2");
 		const whole = call(NOW, 1);
 		const torn = call(NOW, 2);
 		writeFileSync(file, whole + torn.slice(0, 20));
-		expect(updateCostLedger(home, NOW, TZ).info.total).toBeCloseTo(1);
+		expect((await updateCostLedger(home, NOW, TZ)).info.total).toBeCloseTo(1);
 		appendFileSync(file, torn.slice(20));
-		const next = updateCostLedger(home, NOW, TZ);
+		const next = await updateCostLedger(home, NOW, TZ);
 		expect(next.bytesRead).toBe(Buffer.byteLength(torn));
 		expect(next.info.total).toBeCloseTo(3);
 	});
 });
 
 describe("AC-5: the card", () => {
-	test("seven days oldest first, top sessions with their kind, the cache-write share", () => {
+	test("seven days oldest first, top sessions with their kind, the cache-write share", async () => {
 		writeFileSync(session("discord/ch/1/t/2"), user("배포 점검") + call(NOW - DAY, 4, 2) + call(NOW, 1));
 		writeFileSync(session("jabbu/work/ui-fix"), call(NOW, 3, 1));
 		writeFileSync(session("jabbu/task/t-1"), call(NOW, 2));
 		writeFileSync(session("monitor/m1"), call(NOW - 2 * DAY, 0.5));
 		writeFileSync(session("discord/ch/1/t/3"), call(NOW - 10 * DAY, 9));
-		const { info } = updateCostLedger(home, NOW, TZ);
+		const { info } = await updateCostLedger(home, NOW, TZ);
 		expect(info.days.map((d) => d.day)).toEqual(["11-19", "11-20", "11-21", "11-22", "11-23", "11-24", "11-25"]);
 		expect(info.days.map((d) => d.cost)).toEqual([0, 0, 0, 0, 0.5, 4, 6]);
 		expect(info.top).toEqual([
@@ -99,11 +103,30 @@ describe("AC-5: the card", () => {
 		expect(info.cacheWritePct).toBe(29);
 	});
 
-	test("the window walks calendar days: the 23-hour DST spring-forward day is not skipped", () => {
+	test("r71 F3: a long-title lane's cost shows its full title, not the shortened dir's garbled head", async () => {
+		// The 2026-12-09 lane whose session dir is shortened (279 encoded bytes): decoding the dir name back
+		// gives the head + `~hash`, not the title — the store row maps the dir back to the full title.
+		const title = "다이어트-16-9-현황판-요청-미리보기를-빌드-사이에도-재사용하기-비밀값";
+		const dir = originDirName(`jabbu/work/${title}`);
+		const file = join(home, "sessions", dir, "e1", "s.jsonl");
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, call(NOW, 1.5));
+		const db = new Database(join(home, "jabbu.db"), { create: true });
+		try {
+			db.run("CREATE TABLE lanes (title TEXT, session_dir TEXT)");
+			db.run("INSERT INTO lanes (title, session_dir) VALUES (?, ?)", [title, join(home, "sessions", dir, "e1")]);
+		} finally {
+			db.close();
+		}
+		const { info } = await updateCostLedger(home, NOW, TZ);
+		expect(info.top).toEqual([{ title, kind: "레인", cost: 1.5 }]);
+	});
+
+	test("the window walks calendar days: the 23-hour DST spring-forward day is not skipped", async () => {
 		// 2026-03-09 00:30 in New York (EDT); 2026-03-08 is the 23-hour day the clocks jump over.
 		const nyNow = Date.parse("2026-03-09T04:30:00Z");
 		writeFileSync(session("discord/ch/1/t/2"), call(Date.parse("2026-03-08T12:00:00Z"), 7));
-		const { info } = updateCostLedger(home, nyNow, "America/New_York");
+		const { info } = await updateCostLedger(home, nyNow, "America/New_York");
 		expect(info.days.map((d) => d.day)).toEqual(["03-03", "03-04", "03-05", "03-06", "03-07", "03-08", "03-09"]);
 		expect(info.days.map((d) => d.cost)).toEqual([0, 0, 0, 0, 0, 7, 0]);
 		expect(info.total).toBeCloseTo(7);
@@ -122,23 +145,12 @@ describe("AC-5: the card", () => {
 
 describe("the system view's 7일 비용 card", () => {
 	const snapshotOf = (usageLimits: boolean): Promise<DashboardSnapshot> => {
-		const deps: SnapshotDeps = {
+		const deps: SnapshotDeps = stubSnapshotDeps({
 			homeDir: home,
-			repoDir: "/srv/jabbu",
 			timezone: TZ,
-			config: undefined,
 			now: () => NOW,
 			...(usageLimits ? { usageLimits } : {}),
-			callDaemon: async () => {
-				throw new Error("no daemon");
-			},
-			run: async () => ({ code: 1, stdout: "", timedOut: false }),
-			ompVersion: async () => "omp-stub 0.0.0",
-			hostOps: () => {
-				throw new Error("no hosts");
-			},
-			collectGates: () => [],
-		};
+		});
 		return buildSnapshot(deps);
 	};
 	const cardOf = (html: string): string =>

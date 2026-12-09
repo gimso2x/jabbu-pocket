@@ -1,11 +1,11 @@
-import { existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { cutCodePointSafe } from "../channel/text";
 import { newestSessionFile } from "../omp/session-heal";
 import { isRecord } from "../omp/type-guards";
 import { maskPersonal, redact } from "../redact";
 import * as agy from "./agy-conversation";
 import { readTailJsonlRecordsUntil } from "./jsonl";
-import { readJsonlRecords } from "./trace-transcript";
+import { contentOf, messageOf, subAgentAnswers, type TaskCall, textOf, timeOf } from "./sub-agent-answers";
 
 /**
  * One conversation's omp session for the dashboard's 대화 tab, in the shape `renderConversation` draws: the user's
@@ -39,73 +39,16 @@ export type ThreadConversation =
 
 type Json = Record<string, unknown>;
 
-const timeOf = (entry: Json): number => Date.parse(typeof entry.timestamp === "string" ? entry.timestamp : "");
-const messageOf = (entry: Json): Json | undefined =>
-	entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
 /** Secrets, then personal data. */
 const mask = (text: string): string => maskPersonal(redact(text));
-/** Masked first, then cut: a secret is never left half-visible by the cut. */
-const cut = (text: string, limit: number): string => mask(text).slice(0, limit);
-const contentOf = (message: Json): unknown[] => {
-	const content = message.content;
-	return Array.isArray(content) ? content : typeof content === "string" ? [{ type: "text", text: content }] : [];
-};
-const textOf = (message: Json): string =>
-	contentOf(message)
-		.filter((part): part is Json => isRecord(part) && part.type === "text" && typeof part.text === "string")
-		.map((part) => part.text as string)
-		.join("\n");
+/** Masked first, then cut: a secret is never left half-visible by the cut; the cut is code-point safe, so no lone surrogate survives it. */
+const cut = (text: string, limit: number): string => cutCodePointSafe(mask(text), limit);
 
 /** A `task` call's agent names in `tasks` order. */
 const taskNames = (call: Json): string[] =>
 	isRecord(call.arguments) && Array.isArray(call.arguments.tasks)
 		? call.arguments.tasks.flatMap((task) => (isRecord(task) && typeof task.name === "string" ? [task.name] : []))
 		: [];
-
-interface TaskCall {
-	id: string;
-	at: number;
-	names: string[];
-}
-
-/**
- * Sub-agents of the session (`<stem>/<name>.jsonl`) each matched to one `task` call: of the calls naming it, the
- * latest one started no later than the sub-agent's first record. Only the sub-agent's last assistant text is kept;
- * files no call names are left out.
- */
-function subAgentAnswers(stem: string, calls: TaskCall[]): Map<string, Array<{ name: string; text: string }>> {
-	const answers = new Map<string, Array<{ name: string; text: string }>>();
-	if (calls.length === 0 || !existsSync(stem)) return answers;
-	const named = new Set(calls.flatMap((call) => call.names));
-	for (const file of readdirSync(stem)) {
-		if (!file.endsWith(".jsonl")) continue;
-		const name = file.slice(0, -".jsonl".length);
-		if (!named.has(name)) continue;
-		const entries = readJsonlRecords(join(stem, file));
-		const start = entries.map(timeOf).find((at) => !Number.isNaN(at));
-		if (start === undefined) continue;
-		let owner: TaskCall | undefined;
-		for (const call of calls) {
-			if (call.names.includes(name) && call.at <= start && (owner === undefined || call.at >= owner.at)) owner = call;
-		}
-		if (owner === undefined) continue;
-		const last =
-			entries
-				.filter((entry) => messageOf(entry)?.role === "assistant")
-				.map((entry) => textOf(messageOf(entry) ?? {}))
-				.filter((text) => text.trim() !== "")
-				.at(-1) ?? "";
-		if (last === "") continue;
-		const list = answers.get(owner.id) ?? [];
-		list.push({ name, text: last });
-		answers.set(owner.id, list);
-	}
-	// `tasks` order within each call.
-	for (const call of calls) {
-		answers.get(call.id)?.sort((a, b) => call.names.indexOf(a.name) - call.names.indexOf(b.name));
-	}
-	return answers;
-}
 
 /** A dialog turn: the user message that opened it (absent for what precedes the first one) and what followed. */
 interface Dialog {
@@ -144,13 +87,31 @@ function buildDialogs(entries: Json[]): { dialogs: Dialog[]; results: Map<string
 	return { dialogs, results, calls };
 }
 
+/** One conversation page: the ok arm of {@link ThreadConversation}. */
+export type ConversationPage = Extract<ThreadConversation, { ok: true }>;
+
+/** Whether `records` already hold the requested page (plus one guard dialog). */
+export function conversationPageCovered(records: Json[], before?: string): boolean {
+	const dialogs = buildDialogs(records).dialogs;
+	return (before === undefined ? dialogs.length : dialogs.findIndex((d) => d.firstId === before)) > CONVERSATION_PAGE;
+}
+
 /** One session file as dialog turns, a page of {@link CONVERSATION_PAGE} ending before entry `before` (or at the end). */
-export function readSessionConversation(file: string, before?: string): Extract<ThreadConversation, { ok: true }> {
+export function readSessionConversation(file: string, before?: string): ConversationPage {
 	// The page is the last turns: read the file's tail, widening the window until the page (plus one guard dialog) is covered.
-	const { records: entries, wholeFile } = readTailJsonlRecordsUntil(file, (records) => {
-		const dialogs = buildDialogs(records).dialogs;
-		return (before === undefined ? dialogs.length : dialogs.findIndex((d) => d.firstId === before)) > CONVERSATION_PAGE;
-	});
+	const { records: entries, wholeFile } = readTailJsonlRecordsUntil(file, (records) =>
+		conversationPageCovered(records, before),
+	);
+	return conversationFromRecords(entries, wholeFile, before, file.replace(/\.jsonl$/, ""));
+}
+
+/** Dialog turns from records already read, as the page ending before `before`. */
+export function conversationFromRecords(
+	entries: Json[],
+	wholeFile: boolean,
+	before?: string,
+	stem?: string,
+): ConversationPage {
 	const { dialogs, results, calls } = buildDialogs(entries);
 	const end = before === undefined ? dialogs.length : dialogs.findIndex((dialog) => dialog.firstId === before);
 	const stop = Math.max(0, end);
@@ -163,10 +124,14 @@ export function readSessionConversation(file: string, before?: string): Extract<
 			),
 		),
 	);
-	const subs = subAgentAnswers(
-		file.replace(/\.jsonl$/, ""),
-		calls.filter((call) => pageCalls.has(call.id)),
-	);
+	// A remote session has no local sub-agent stem: its `task` calls render without the appended last answers.
+	const subs =
+		stem === undefined
+			? new Map<string, Array<{ name: string; text: string }>>()
+			: subAgentAnswers(
+					stem,
+					calls.filter((call) => pageCalls.has(call.id)),
+				);
 
 	const toolPart = (call: Json): ConversationPart => {
 		const name = typeof call.name === "string" ? mask(call.name) : "tool";

@@ -5,7 +5,6 @@ import { type ChatPlatform, parseChatOrigin, platformOfConversationId } from "..
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import type { CardAnswerStore } from "../store/card-answers";
-import { ownerTurnInfo, type WebOwnerTurnInfo } from "../web/notify";
 import { type AnswerLedgerContext, answerSeen, recordAnswer } from "./answer-ledger";
 import { cutCard } from "./approval-cut";
 import { cardRefs, ExpiryRetryQueue, editCardRef } from "./approval-expire";
@@ -23,6 +22,7 @@ import {
 	DETAIL_SECTIONS,
 	describeApprovalLive,
 	IRREVERSIBLE_CUE,
+	NONE_EXTERNAL,
 	parseWebApprovalAction,
 	REVERSIBLE_ONLY,
 	webAnswerId,
@@ -31,6 +31,7 @@ import {
 export type { ApprovalDetail, ApprovalOrigin, CardReplyResult };
 
 import { OwnerClicks } from "./owner-clicks";
+import { ownerTurnInfo, type WebOwnerTurnInfo } from "./owner-turn-info";
 
 export type ApprovalDecision = "approve" | "deny";
 export type ApprovalOutcome = "approved" | "denied" | "timeout";
@@ -46,12 +47,12 @@ const SUMMARY_LIMIT = 2500;
 const FIELD_LIMIT = 400;
 const CARD_LIMIT = 2900;
 
-/** The filled sections, redacted and cut to `FIELD_LIMIT`; drops reversible-only `rollback` hints so cards never contradict the label. */
+/** The filled sections, redacted and cut to `FIELD_LIMIT`; drops reversible-only `rollback` hints and none-ish `external` values so cards never contradict the label. (`취소 가능` counts only as a rollback-context phrase: a pre-run cancel.) */
 function shownDetail(detail: ApprovalDetail | undefined): ApprovalDetail {
 	const shown: ApprovalDetail = {};
 	for (const { key } of DETAIL_SECTIONS) {
 		const value = detail?.[key];
-		if (value === undefined || value.trim() === "") continue;
+		if (value === undefined || value.trim() === "" || (key === "external" && NONE_EXTERNAL.test(value))) continue;
 		if (key === "rollback" && REVERSIBLE_ONLY.test(value) && !IRREVERSIBLE_CUE.test(value)) continue;
 		shown[key] = cutCodePointSafe(redact(value), FIELD_LIMIT);
 	}

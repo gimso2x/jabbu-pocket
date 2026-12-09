@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { assertTimezone, CronError, countFiresBetween, firesBetween, nextFire, parseCron } from "../src/monitors/cron";
+import {
+	assertTimezone,
+	CronError,
+	countFiresBetween,
+	firesBetween,
+	nextFire,
+	parseCron,
+	wallClock,
+} from "../src/cron";
 import { zonedToUtc } from "../src/monitors/zoned-time";
 import { formatLocal } from "../src/time";
 
@@ -236,5 +244,49 @@ describe("cron: parse errors", () => {
 	test("unknown time zone is rejected", () => {
 		expect(() => assertTimezone("Mars/Olympus")).toThrow(CronError);
 		expect(() => assertTimezone("Asia/Seoul")).not.toThrow();
+	});
+});
+
+describe("cron: a jump inside the hour lands where a minute-by-minute walk does", () => {
+	/** The reference: every minute after `after` judged on its own wall clock (day and month fields are `*`). */
+	const walk = (source: string, zone: string, after: number): number | undefined => {
+		const cron = parseCron(source);
+		for (let t = (Math.floor(after / 60_000) + 1) * 60_000; t < after + 3 * 86_400_000; t += 60_000) {
+			const w = wallClock(t, zone);
+			if (cron.hours.has(w.hour) && cron.minutes.has(w.minute)) return t;
+		}
+		return undefined;
+	};
+	// Days a clock changes in 2026: by 30 minutes (Lord Howe), on a half-hour offset (St. John's), at 02:45 (Chatham).
+	const days = ["2026-03-08", "2026-04-04", "2026-09-26", "2026-10-03", "2026-11-01"];
+	test.each(["Australia/Lord_Howe", "America/St_Johns", "Pacific/Chatham", "Asia/Seoul"])("%s", (zone) => {
+		for (const day of days) {
+			const from = utc(`${day}T00:00:00Z`);
+			for (let n = 0, at = from; at < from + 36 * 3_600_000; n += 1, at += 97 * 60_000) {
+				// The hour-bound one walks up to a day in the reference, so it is asked at every sixth start only.
+				const sources = ["2,47,50 * * * *", "29,31 * * * *", ...(n % 6 === 0 ? ["59 1-3 * * *"] : [])];
+				for (const source of sources) {
+					expect([source, at, nextFire(parseCron(source), zone, at)]).toEqual([source, at, walk(source, zone, at)]);
+				}
+			}
+		}
+	});
+
+	// Caracas went from 02:30 to 03:00 on 2016-05-01 (07:00Z): the minute numbers break inside the hour, so a jump
+	// from 02:10 by "50 minutes to :00" would land on 03:30 and skip the 03:00 fire.
+	test("a half-hour shift inside the hour is walked, not jumped", () => {
+		const from = utc("2016-05-01T05:00:00Z");
+		for (let at = from; at < from + 4 * 3_600_000; at += 60_000) {
+			for (const source of ["0 * * * *", "2,47,50 * * * *"]) {
+				expect([source, at, nextFire(parseCron(source), "America/Caracas", at)]).toEqual([
+					source,
+					at,
+					walk(source, "America/Caracas", at),
+				]);
+			}
+		}
+		expect(nextFire(parseCron("0 * * * *"), "America/Caracas", utc("2016-05-01T06:40:00Z"))).toBe(
+			utc("2016-05-01T07:00:00Z"),
+		);
 	});
 });

@@ -9,12 +9,13 @@ import { type PeerInstall, resolvePeers } from "../src/dashboard/peers";
 import { cacheSlowCommands, SLOW_COMMAND_TTL_MS } from "../src/dashboard/run-cache";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import {
+	createSnapshotCache,
 	createStampedSnapshotCache,
 	homeChangeStamp,
 	SNAPSHOT_MAX_AGE_MS,
 	SNAPSHOT_TTL_MS,
 } from "../src/dashboard/snapshot-cache";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { within } from "./helpers/within";
 
 const ok = { code: 0, stdout: "x", stderr: "", timedOut: false };
@@ -86,7 +87,7 @@ describe("stamped snapshot cache", () => {
 		expect(state.builds).toBe(2);
 	});
 
-	test("a change is shown at the first read after ten seconds, and not rebuilt inside them", async () => {
+	test("a change is not rebuilt inside ten seconds; the first read after them is answered from the old build and shows the new one at the next", async () => {
 		const { clock, state, read } = make();
 		await read();
 		state.stamp = "b";
@@ -94,6 +95,8 @@ describe("stamped snapshot cache", () => {
 		await read();
 		expect(state.builds).toBe(1);
 		clock.t += 5_000;
+		expect((await read()).generatedAt).toBe("1");
+		await read.idle();
 		expect((await read()).generatedAt).toBe("2");
 		clock.t += 20_000;
 		await read();
@@ -139,6 +142,54 @@ describe("stamped snapshot cache", () => {
 		await Promise.resolve();
 		expect((await within(read(), 2_000, "the rebuilt build")).generatedAt).toBe("2");
 		expect(state.builds).toBe(2);
+	});
+
+	test("a failed build is remembered for the TTL: reads inside it do not rebuild, the next one after it does (r67 F6)", async () => {
+		const clock = { t: 100_000 };
+		let builds = 0;
+		const read = createSnapshotCache(
+			async () => {
+				builds += 1;
+				if (builds < 3) throw new Error("peer db broken");
+				return { generatedAt: "ok" } as unknown as DashboardSnapshot;
+			},
+			() => clock.t,
+		);
+		await expect(read()).rejects.toThrow("peer db broken");
+		await expect(read()).rejects.toThrow("peer db broken");
+		expect(builds).toBe(1);
+		clock.t += SNAPSHOT_TTL_MS;
+		await expect(read()).rejects.toThrow("peer db broken");
+		expect(builds).toBe(2);
+		clock.t += SNAPSHOT_TTL_MS;
+		expect((await read()).generatedAt).toBe("ok");
+		expect(builds).toBe(3);
+		// The success is cached for the TTL, like before.
+		await read();
+		expect(builds).toBe(3);
+	});
+
+	test("a failed stamped build is not retried inside the max age, then rebuilds once (r67 F6)", async () => {
+		const clock = { t: 100_000 };
+		let builds = 0;
+		const read = createStampedSnapshotCache(
+			async () => {
+				builds += 1;
+				throw new Error("peer db broken");
+			},
+			() => clock.t,
+			() => "a",
+		);
+		await expect(read()).rejects.toThrow("peer db broken");
+		await expect(read()).rejects.toThrow("peer db broken");
+		expect(builds).toBe(1);
+		// Past the 10 s TTL but inside the 60 s max age, the stamped wrapper still serves the remembered failure.
+		clock.t += SNAPSHOT_TTL_MS;
+		await expect(read()).rejects.toThrow("peer db broken");
+		expect(builds).toBe(1);
+		clock.t += SNAPSHOT_MAX_AGE_MS;
+		await expect(read()).rejects.toThrow("peer db broken");
+		expect(builds).toBe(2);
 	});
 });
 

@@ -52,7 +52,11 @@ export function createOmpMockEnv(baseUrl: string): OmpMockEnv {
 	for (const dir of [agentDir, workspace, sessionsRoot, home]) mkdirSync(dir, { recursive: true });
 	writeFileSync(join(agentDir, "models.yml"), mockModelsYml(baseUrl));
 	// Skills off: each discovered skill costs one background "compress description" request to the smol model.
-	writeFileSync(join(agentDir, "config.yml"), "skills:\n  enabled: false\n");
+	// Compaction at 50k tokens (the model window is 128k), mid-turn like production: only a `[[usage:…]]` script reaches it.
+	writeFileSync(
+		join(agentDir, "config.yml"),
+		"skills:\n  enabled: false\ncompaction:\n  enabled: true\n  midTurnEnabled: true\n  asyncEnabled: true\n  thresholdTokens: 50000\n",
+	);
 	return {
 		root,
 		agentDir,

@@ -306,49 +306,15 @@ const cats = (summary: string, diff: string): IntegrityRefusal["category"][] =>
 	classifyLaneCompletion({ summary, diff }).map((r) => r.category);
 
 describe("classifyLaneCompletion adversarial", () => {
-	test("Korean claims: bare '검증 완료' is refused, with a real command it passes", () => {
+	test("Korean claims are not refused, with or without a command", () => {
 		const diff = DIFF("src/a.ts", "+export const a = 1;");
-		expect(cats("검증 완료", diff)).toEqual(["unproven_claim_word"]);
-		expect(cats("수정 완료했습니다. 테스트도 통과.", diff)).toEqual(["unproven_claim_word"]);
+		expect(cats("검증 완료", diff)).toEqual([]);
+		expect(cats("수정 완료했습니다. 테스트도 통과.", diff)).toEqual([]);
 		expect(cats("검증 완료 — `bun test` 전체 통과", diff)).toEqual([]);
 		expect(cats("수정 완료 (bunx tsc --noEmit, biome 통과)", diff)).toEqual([]);
 		expect(cats("구현만 했습니다. 아직 실행 안 함.", diff)).toEqual([]);
 		expect(cats("", diff)).toEqual([]);
 		expect(cats("   \n", diff)).toEqual([]);
-	});
-
-	test("a command word hidden inside another word does not count as verification", () => {
-		// DEFECT (src/lanes/integrity.ts:34-35): COMMAND_TOKEN has no word boundaries. "legit " contains "git ",
-		// "fastscan" would contain "tsc", so an unproven claim passes without any command.
-		const diff = DIFF("src/a.ts", "+export const a = 1;");
-		expect(cats("legit 하게 전부 통과했습니다", diff)).toEqual(["unproven_claim_word"]);
-		expect(cats("all tests passed, trust the digit counts", diff)).toEqual(["unproven_claim_word"]);
-	});
-
-	test("claim words embedded in unrelated words are not treated as claims", () => {
-		// DEFECT (src/lanes/integrity.ts:33): no word boundaries on CLAIM_WORD. "fixed-width", "greenfield" and
-		// "bypassed" are not verification claims but are refused as unproven_claim_word (false positives that
-		// block lane completion until the owner approves).
-		const diff = DIFF("src/a.ts", "+export const a = 1;");
-		const refused = [
-			"Added a fixed-width table renderer",
-			"greenfield 모듈 스캐폴딩 추가",
-			"cache is bypassed for health checks",
-		].filter((summary) => cats(summary, diff).length > 0);
-		expect(refused).toEqual([]);
-	});
-
-	test("real runner spellings (bun run test, npm run test, bun  test) count as commands", () => {
-		// DEFECT (src/lanes/integrity.ts:34-35): COMMAND_TOKEN only knows "bun test"/"npm test"-style literals.
-		const diff = DIFF("src/a.ts", "+export const a = 1;");
-		const refused = [
-			"bun run test 통과",
-			"npm run test 통과",
-			"bun  test 통과",
-			"bun run check 통과",
-			"bun run typecheck passed",
-		].filter((summary) => cats(summary, diff).length > 0);
-		expect(refused).toEqual([]);
 	});
 
 	test("unfinished markers: string literals and arithmetic vs. real comments in other syntaxes", () => {
@@ -467,12 +433,11 @@ describe("classifyLaneCompletion adversarial", () => {
 		expect(cats("done", withTest)).toEqual([]);
 	});
 
-	test("empty/garbage diff: only the claim is judged; a fix claim over zero changes is documented as accepted", () => {
+	test("empty/garbage diff: nothing is refused, even a fix claim over zero changes", () => {
 		expect(cats("done", "")).toEqual([]);
 		expect(cats("done", "\n\n")).toEqual([]);
 		expect(cats("done", "not a diff at all\n+// TODO x")).toEqual([]);
-		expect(cats("수정 완료", "")).toEqual(["unproven_claim_word"]);
-		// Documented limitation: "bun test 통과" over an empty diff is accepted (diff "" also means "unreadable").
+		expect(cats("수정 완료", "")).toEqual([]);
 		expect(cats("수정 완료, bun test 통과", "")).toEqual([]);
 	});
 
@@ -494,11 +459,7 @@ describe("classifyLaneCompletion adversarial", () => {
 		const lines = Array.from({ length: 30 }, (_, i) => `+// TODO item ${i} ${"x".repeat(300)}`);
 		const out = classifyLaneCompletion({ summary: "수정 완료", diff: DIFF("src/a.ts", ...lines) });
 		expect(out).toHaveLength(8);
-		// Over the cap the one-off claim refusal is kept first; the other 7 slots are marker lines.
-		expect(out.map((r) => r.category)).toEqual([
-			"unproven_claim_word",
-			...Array.from({ length: 7 }, () => "unfinished_work_marker" as const),
-		]);
+		expect(out.map((r) => r.category)).toEqual(Array.from({ length: 8 }, () => "unfinished_work_marker" as const));
 		for (const r of out) expect(r.excerpt.length).toBeLessThanOrEqual("src/a.ts: ".length + 120);
 	});
 

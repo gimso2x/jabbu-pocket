@@ -6,7 +6,7 @@ import { AgyAcpClient, acpSessionParams, resolveAgyExecutable } from "./agy-acp-
 import { type AcpConfigOption, AGY_PROVIDER, acpUsageOf, configOptionsOf, num, recordOf, str } from "./agy-acp-wire";
 import { hasAgyFingerprint } from "./agy-cloak";
 import { AgyEntryLog } from "./agy-entries";
-import { promptImageBlocks } from "./agy-images";
+import { overLimitNote, promptImageBlocks } from "./agy-images";
 import { writeAgyLastAnswer } from "./agy-last-answer";
 import { appendTurnChunk, resetTurnText, warnConversationLost } from "./agy-notice";
 import * as Quota from "./agy-quota";
@@ -179,10 +179,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			this.#ended.add(client);
 			client.kill("SIGKILL");
 			await client.gone;
-			if (turn.rateLimit !== undefined) {
-				await this.#handleQuotaSwitch(turn, client);
-				return;
-			}
+			if (turn.rateLimit !== undefined) return this.#handleQuotaSwitch(turn, client);
 			this.#abortTurn(turn, "cancel unanswered; agy killed");
 		})();
 		return turn.cancelling;
@@ -324,29 +321,28 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	}
 
 	async stop(): Promise<void> {
-		this.#started = false;
-		this.#toolKeepalive.clear();
-		const turn = this.#turn;
-		noteDroppedSteers(this.#options, "agy.acp.stop_steers_dropped", turn, this.#queued);
-		this.#turn = undefined;
-		this.#queued = [];
-		// The running turn gets its final first (a listener still attached learns how it ended); then the child dies.
-		if (turn !== undefined) this.#abortTurn(turn, "driver stopped");
-		if (this.#launching !== undefined) await this.#endClient(this.#launching, STOP_GRACE_MS); // else #respawning waits out its timeouts
-		await this.#respawning;
-		const client = this.#client;
-		this.#stopping = true;
-		this.#client = undefined;
-		if (client) await this.#endClient(client, STOP_GRACE_MS);
+		try {
+			this.#started = false;
+			this.#toolKeepalive.clear();
+			const turn = this.#turn;
+			noteDroppedSteers(this.#options, "agy.acp.stop_steers_dropped", turn, this.#queued);
+			this.#turn = undefined;
+			this.#queued = [];
+			if (turn !== undefined) this.#abortTurn(turn, "driver stopped");
+			if (this.#launching !== undefined) await this.#endClient(this.#launching, STOP_GRACE_MS);
+			await this.#respawning;
+			const client = this.#client;
+			this.#stopping = true;
+			this.#client = undefined;
+			if (client) await this.#endClient(client, STOP_GRACE_MS);
+		} finally {
+			this.#options.onStop?.();
+		}
 	}
-
-	/** Ends a child on purpose (its exit is no crash): SIGTERM to its group, SIGKILL after `graceMs`. */
 	#endClient(client: AgyAcpClient, graceMs: number): Promise<void> {
 		this.#ended.add(client);
 		return client.end(graceMs);
 	}
-
-	// ---- child lifecycle ----
 
 	#requireStarted(): void {
 		if (!this.#started) throw new OmpDriverError("not_started", "driver not started");
@@ -667,10 +663,13 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		const prompt: Array<Record<string, unknown>> = [{ type: "text", text }];
 		const { inboundRoot, log, originKey } = this.#options;
 		if (!this.#imageInput || inboundRoot === undefined) return void this.#request(client, turn, prompt, entry);
-		void promptImageBlocks(text, inboundRoot, log, originKey).then((images) => {
+		void promptImageBlocks(text, inboundRoot, log, originKey).then(({ blocks, overLimit, skipped }) => {
 			if (this.#turn !== turn) return;
-			if (!turn.abortRequested) return this.#request(client, turn, [...prompt, ...images], entry);
-			this.#abortTurn(turn);
+			if (turn.abortRequested) return this.#abortTurn(turn);
+			const unattached = overLimit.length + skipped.length;
+			if (unattached > 0)
+				(prompt[0] as { text: string }).text += overLimitNote(blocks.length + unattached, blocks.length);
+			return this.#request(client, turn, [...prompt, ...blocks], entry);
 		});
 	}
 

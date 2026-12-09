@@ -6,14 +6,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { Store } from "../src/store/db";
 import { ledgerDay } from "../src/turn/cost-cap";
 import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { echoes } from "./helpers/turn-prompt";
 
 const DISCORD_DM = "123456789012345678"; // gitleaks:allow (fake snowflake)
@@ -39,13 +39,10 @@ async function boot(config: JabbuConfig): Promise<void> {
 	discord = new WaitingDiscordTransport();
 	discord.setChannel({ id: DISCORD_CH, type: 0, guildId: GUILD });
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
+	daemon = testDaemon({
 		config,
 		channels: [discordBinding(discord)],
 		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
 		gateSweepMs: 1,
 		driverFactory: (origin, sessionDir) => {
 			driverOrigins.push(origin);
@@ -181,7 +178,7 @@ describe("owner DM features before the owner has written anywhere", () => {
 				evidence: `reflections/${day(back)}.md#1`,
 				summary: "디스코드 후보 반복",
 			});
-		const config = discordOnly({ candidates: { mode: "card" } });
+		const config = discordOnly({});
 		writeFileSync(join(config.workspaceDir, "candidates.jsonl"), `${[1, 2, 3].map(seen).join("\n")}\n`);
 		await boot(config);
 		await answer("700000000000000021", "안녕");

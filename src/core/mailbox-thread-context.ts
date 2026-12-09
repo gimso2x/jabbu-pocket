@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { redactHistoricalAttachments } from "../channel/attachment-scope";
 import { byteLength, redact, truncateUtf8 } from "../redact";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
@@ -25,8 +26,7 @@ export const THREAD_CONTEXT_TIMEOUT_MS = 10_000;
  */
 export function threadContextBlock(store: Store, originKey: string, current: InboundRow): string | null {
 	const threadRef = threadRefOfOrigin(originKey);
-	if (threadRef === undefined) return null;
-	const lines = threadHeadLines(store, threadRef, originKey, current);
+	const lines = threadRef === undefined ? [] : threadHeadLines(store, threadRef, originKey, current);
 	if (lines.length === 0) return null;
 	const head = [THREAD_CONTEXT_HEADER, `스레드 ${threadRef} — 이 세션 밖(채널 세션 등)에서 주고받은 앞부분:`];
 	return [...head, ...lines].join("\n");
@@ -64,13 +64,11 @@ export function rotationContextBlock(store: Store, originKey: string, current: I
 	// include both epochs, oldest first overall, so a rotation shortly after `/resume-jabbu` still re-feeds them.
 	const resumed = /\/e(\d+)\/[^/]+$/.exec(store.getOrigin(originKey)?.sessionFile ?? "")?.[1];
 	const epochs = [...new Set([current.epoch, ...(resumed === undefined ? [] : [Number(resumed)])])];
-	const exchanges = epochs
-		.flatMap((epoch) => store.listOriginExchanges(originKey, epoch, MAX_ROTATION_EXCHANGES))
-		.sort((a, b) => a.answeredAt - b.answeredAt)
-		.slice(-MAX_ROTATION_EXCHANGES);
-	for (const exchange of exchanges) {
-		lines.push(`${THREAD_QUESTION_LINE}(${iso(exchange.askedAt)}): ${previewLine(exchange.question)}`);
-		lines.push(`${OWN_ANSWER_LINE}(${iso(exchange.answeredAt)}): ${previewLine(exchange.answer)}`);
+	const exchanges = epochs.flatMap((epoch) => store.listOriginExchanges(originKey, epoch, MAX_ROTATION_EXCHANGES));
+	exchanges.sort((a, b) => a.answeredAt - b.answeredAt);
+	for (const exchange of exchanges.slice(-MAX_ROTATION_EXCHANGES)) {
+		lines.push(`${THREAD_QUESTION_LINE}(${iso(exchange.askedAt)}): ${washedPreview(exchange.question)}`);
+		lines.push(`${OWN_ANSWER_LINE}(${iso(exchange.answeredAt)}): ${washedPreview(exchange.answer)}`);
 	}
 	if (lines.length === 0) return null;
 	return [ROTATION_CONTEXT_HEADER, ...lines].join("\n");
@@ -81,15 +79,19 @@ export function threadHeadLines(store: Store, threadRef: string, originKey: stri
 	const lines: string[] = [];
 	const root = store.getThreadRootInbound(threadRef, current.platformMessageId);
 	if (root !== undefined)
-		lines.push(`${THREAD_ROOT_LINE}(${iso(root.createdAt)}): ${previewLine(root.textRef, MAX_THREAD_ROOT_CHARS)}`);
+		lines.push(`${THREAD_ROOT_LINE}(${iso(root.createdAt)}): ${washedPreview(root.textRef, MAX_THREAD_ROOT_CHARS)}`);
 	for (const delivery of store.listThreadForeignDeliveries(threadRef, originKey, MAX_THREAD_ANSWERS))
-		lines.push(`${THREAD_ANSWER_LINE}(${iso(delivery.createdAt)}): ${previewLine(delivery.body)}`);
+		lines.push(`${THREAD_ANSWER_LINE}(${iso(delivery.createdAt)}): ${washedPreview(delivery.body)}`);
 	return lines;
 }
 
-/** A quoted message as one short context line. */
+/** A quoted message as one short context line; `washedPreview` is the same, with past attachment handles washed out. */
 function previewLine(text: string, max = THREAD_ANSWER_PREVIEW_CHARS): string {
 	return truncateUtf8(text, max).replace(/\s+/g, " ").trim();
+}
+
+function washedPreview(text: string, max = THREAD_ANSWER_PREVIEW_CHARS): string {
+	return previewLine(redactHistoricalAttachments(text), max);
 }
 
 /** One message of a thread as the mailbox reads it (`MailboxDeps.threadSource`). */
@@ -150,7 +152,7 @@ export function peerThreadContextBlock(
 	const render = (m: ThreadMessage): string => {
 		const who = m.user === selfUserId ? "이 봇" : (m.user ?? m.botId ?? "알 수 없음").replace(/[^A-Za-z0-9_]/g, "");
 		const ms = m.at ?? Number(m.ts) * 1000;
-		return `[${who} ${Number.isFinite(ms) ? new Date(ms).toISOString() : m.ts}]\n${truncateUtf8(redact(m.text), PEER_CONTEXT_MESSAGE_CHARS)}`;
+		return `[${who} ${Number.isFinite(ms) ? new Date(ms).toISOString() : m.ts}]\n${truncateUtf8(redactHistoricalAttachments(redact(m.text)), PEER_CONTEXT_MESSAGE_CHARS)}`;
 	};
 	const entries = picked.map(render);
 	while (entries.length > 1 && byteLength(entries.join("\n")) > PEER_CONTEXT_MAX_BYTES) entries.splice(1, 1);
@@ -162,10 +164,7 @@ export function peerThreadContextBlock(
 /** Context line of an owner reply's thread whose root is this bot's own post; starts with `THREAD_ANSWER_LINE` so it is scanned. */
 export function ownerThreadRootBlock(root: ThreadMessage, threadRef: string): string {
 	const ms = root.at ?? Number(root.ts) * 1000;
-	const preview = truncateUtf8(redact(root.text), MAX_THREAD_ROOT_CHARS).replace(/\s+/g, " ").trim();
-	return [
-		THREAD_CONTEXT_HEADER,
-		`스레드 ${threadRef} — 이 스레드를 연 것은 이 봇의 글이다:`,
-		`${THREAD_ANSWER_LINE}(시작 글, ${Number.isFinite(ms) ? new Date(ms).toISOString() : root.ts}): ${preview}`,
-	].join("\n");
+	const preview = washedPreview(redact(root.text), MAX_THREAD_ROOT_CHARS);
+	const when = Number.isFinite(ms) ? new Date(ms).toISOString() : root.ts;
+	return `${THREAD_CONTEXT_HEADER}\n스레드 ${threadRef} — 이 스레드를 연 것은 이 봇의 글이다:\n${THREAD_ANSWER_LINE}(시작 글, ${when}): ${preview}`;
 }

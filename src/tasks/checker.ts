@@ -1,23 +1,16 @@
 import { createHash } from "node:crypto";
 import { cutCodePointSafe } from "../channel/text";
+import type { AcceptanceItem, TaskCheck, TaskCheckRequest, TaskRisk } from "../lane-meta-deps";
 import { classifyLaneCompletion, type IntegrityRefusal } from "../lanes/integrity";
 import { coordinationRefusals } from "../lanes/lane-diff";
 import type { OldBlockAt } from "../lanes/old-block-lookup";
 import { redactThenClip } from "../redact";
-import {
-	type AcceptanceItem,
-	oneLine,
-	type ProgressStep,
-	parseOutcome,
-	parseProgress,
-	parseSpec,
-	stripAcPrefix,
-	type TaskRisk,
-} from "./docs";
+import { oneLine, type ProgressStep, parseOutcome, parseProgress, parseSpec, stripAcPrefix } from "./docs";
 import { parseIsoMs } from "./iso-ms";
 import { checkSignalsOf } from "./signals";
 
 export const COMMIT_HASH = /^[0-9a-f]{7,40}$/;
+const COMMIT_CHECK_POOL = 4; // `commitCheck` runs at most this many at once, so one judgement cannot stall the sweep
 const TEST_EVIDENCE = /\S.*(?:→|->)\s*\S/;
 
 export interface CheckInput {
@@ -50,19 +43,6 @@ const BLOCKING_INTEGRITY: ReadonlySet<IntegrityRefusal["category"]> = new Set([
 ]);
 const INTEGRITY_EXCERPT_MAX = 160;
 const INTEGRITY_ERROR_MAX = 120;
-
-/** One signal of one criterion's `[check: …]`, as registered. */
-export interface TaskCheckRequest {
-	id: string;
-	signal: string;
-}
-
-export interface TaskCheck extends TaskCheckRequest {
-	ok: boolean;
-	detail: string;
-	/** Timed out (`SignalCheck.inconclusive`): not ok, but no violation either. */
-	inconclusive?: true;
-}
 
 /** `deferred`: the checks were not run (e.g. uncommitted changes) and this is why; otherwise every result at `head`. A
  * deferred run carries the HEAD it ran at, so the retry suppression can tell it from a run at another HEAD. */
@@ -159,21 +139,16 @@ export async function checkTask(input: CheckInput): Promise<TaskJudgement> {
 	if (progress === undefined) problems.push("PROGRESS.md를 읽을 수 없습니다");
 	if (outcome === undefined) problems.push("outcome.md를 읽을 수 없습니다");
 
-	let specChanged = false;
-	if (specDoc !== undefined) {
-		const same =
-			specDoc.hasAcceptanceSection &&
-			specDoc.malformed.length === 0 &&
-			specDoc.acceptance.length === input.snapshot.length &&
-			specDoc.acceptance.every((item, index) => {
-				const registered = input.snapshot[index] as AcceptanceItem;
-				return item.id === registered.id && oneLine(item.text) === oneLine(registered.text);
-			});
-		if (!same) {
-			specChanged = true;
-			problems.push("spec.md 수락기준이 등록 스냅샷과 다릅니다(개수·ID·문구)");
-		}
-	}
+	const same =
+		specDoc?.hasAcceptanceSection &&
+		specDoc.malformed.length === 0 &&
+		specDoc.acceptance.length === input.snapshot.length &&
+		specDoc.acceptance.every((item, index) => {
+			const registered = input.snapshot[index] as AcceptanceItem;
+			return item.id === registered.id && oneLine(item.text) === oneLine(registered.text);
+		});
+	const specChanged = specDoc !== undefined && !same;
+	if (specDoc !== undefined && !same) problems.push("spec.md 수락기준이 등록 스냅샷과 다릅니다(개수·ID·문구)");
 
 	const checkedIds = new Set(specDoc?.acceptance.filter((item) => item.checked).map((item) => item.id));
 	const evidence: Record<string, string[]> = {};
@@ -209,13 +184,17 @@ export async function checkTask(input: CheckInput): Promise<TaskJudgement> {
 		evidence[item.id] = lines;
 	}
 
-	for (const hash of commits) {
-		// Anything but a commit the task itself made is an unmet condition, never a pass.
-		const found = await input.commitCheck(hash);
-		if (found === "missing") problems.push(`commit ${hash}가 워크트리 저장소에 없습니다`);
-		else if (found === "not_on_branch")
-			problems.push(`commit ${hash}는 task 브랜치(기준점 base_sha 이후)의 새 커밋이 아닙니다`);
-		else if (found === "no_base") problems.push(`task 기준점(base_sha)이 없어 commit ${hash}를 확인할 수 없습니다`);
+	// Anything but a commit the task itself made is an unmet condition, never a pass.
+	for (let at = 0, hashes = [...commits]; at < hashes.length; at += COMMIT_CHECK_POOL) {
+		const batch = hashes.slice(at, at + COMMIT_CHECK_POOL);
+		const found = await Promise.all(batch.map((hash) => input.commitCheck(hash)));
+		batch.forEach((hash, index) => {
+			if (found[index] === "missing") problems.push(`commit ${hash}가 워크트리 저장소에 없습니다`);
+			else if (found[index] === "not_on_branch")
+				problems.push(`commit ${hash}는 task 브랜치(기준점 base_sha 이후)의 새 커밋이 아닙니다`);
+			else if (found[index] === "no_base")
+				problems.push(`task 기준점(base_sha)이 없어 commit ${hash}를 확인할 수 없습니다`);
+		});
 	}
 
 	const status = progress?.status ?? "";

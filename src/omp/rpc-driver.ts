@@ -1,11 +1,9 @@
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import type { Logger } from "../log";
-import type { HostToolDef } from "../safety/host-tools";
+import { writeOmpLastAnswer } from "./agy-last-answer";
 import {
 	type OmpCommand,
 	type OmpCompactResult,
-	type OmpDialogAnswerer,
 	OmpDriverError,
 	type OmpEntries,
 	type OmpEvent,
@@ -17,21 +15,23 @@ import {
 	type TodoPhase,
 } from "./driver";
 import { buildChildEnv } from "./env";
+import type { RpcExit } from "./rpc-child";
+import { OmpRpcClient, type PromptResultFrame, type RpcProtocolError } from "./rpc-client";
 import {
-	OmpRpcClient,
-	type PromptResultFrame,
-	type RpcChild,
-	type RpcProtocolError,
-	type RpcSpawnOptions,
-} from "./rpc-client";
-import { UnsettledTurnCoordinator } from "./rpc-early-reply";
-import { leafIdViaCursor, listen, singleFlight, stateOf, type TurnEnd, toDriverError } from "./rpc-helpers";
+	leafIdViaCursor,
+	listen,
+	type RpcOmpDriverOptions,
+	singleFlight,
+	stateOf,
+	type TurnEnd,
+	toDriverError,
+} from "./rpc-helpers";
 import { applySettlementTextRead } from "./rpc-settle";
 import { ExtensionUiTap } from "./rpc-ui-tap";
+import { UnsettledTurnCoordinator } from "./rpc-unsettled-tail";
 import { checkOmpRuntime } from "./runtime-check";
 
-export { leafIdViaCursor };
-
+export type { RpcOmpDriverOptions } from "./rpc-helpers";
 /**
  * Longest silence (no omp event) a turn waits after a `prompt_result` with `sessionSettled:false` before it ends
  * anyway (`tail_wait_timeout`, a normal end). Shorter than the monitor abort line `MONITOR_STALL_ABORT_MS` (20 min)
@@ -51,53 +51,12 @@ export const TAIL_WAIT_END_EVENT = "tail_wait_end";
 
 /**
  * Session-only omp events jabbu reads. `auto_retry_end` is here because a retry whose delay exceeds
- * `retry.maxDelayMs` with no fallback ends with `finalError` and no `auto_retry_start` before it.
+ * `retry.maxDelayMs` with no fallback ends with `finalError` and no `auto_retry_start` before it. The two
+ * `auto_compaction_*` events feed the mailbox's "compacting" flag and the cache-miss `compaction` reason.
  */
-const FORWARDED_SESSION_EVENTS: ReadonlySet<string> = new Set([
-	"auto_retry_start",
-	"auto_retry_end",
-	"retry_fallback_applied",
-]);
-
-export interface RpcOmpDriverOptions {
-	/** The omp executable (`JABBU_OMP_EXECUTABLE`): the package's `dist/cli.js` or the standalone binary. */
-	ompExecutable: string;
-	cwd: string;
-	sessionDir: string;
-	provider?: string;
-	model?: string;
-	thinking?: string;
-	/** jabbu-owned `--config` overlay file, only when needed. */
-	overlayConfig?: string;
-	/** Extra child env, e.g. `{ OMP_WIKI_NOTE_DISABLE: "1" }`. `SLACK_`/`JABBU_` keys are rejected. */
-	env?: Record<string, string>;
-	extraArgs?: string[];
-	/** Host tools registered with `set_host_tools` on start (executed by this process). */
-	hostTools?: HostToolDef[];
-	/** Parent environment source (tests); default `process.env`. */
-	baseEnv?: Record<string, string | undefined>;
-	/**
-	 * Owner answers to omp's select/confirm/input/editor/ask dialogs (chat cards). With it the driver opts in to the
-	 * `ask` dialog (`set_ask_dialog enabled:true`) and spawns `--mode rpc-ui` so omp offers the `ask` tool; without it
-	 * the child stays headless `rpc` and every dialog is cancelled at once.
-	 */
-	answerDialog?: OmpDialogAnswerer;
-	/** Silence cap of the wait for an unsettled session's runs; default `TAIL_WAIT_MS`. */
-	tailWaitMs?: number;
-	/** `get_state` interval during that wait; default `TAIL_POLL_MS`. */
-	tailPollMs?: number;
-	/** Where `omp_stream_unreadable` and `omp_tool_call_malformed` warnings go. */
-	log?: Logger;
-	/** Process launcher (tests: an in-memory RPC peer); default a new process group of the executable. */
-	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
-	/** The child runs on another host (an ssh spawn): `cwd`/`sessionDir` are its paths, so no local runtime check (`--version` runs there) and no local dirs are made here. */
-	remoteHost?: boolean;
-	/** Settlement read retry delays and wait override for deterministic tests. */
-	settlementRetryDelaysMs?: readonly number[];
-	settlementWait?: (ms: number) => Promise<void>;
-	/** Emit foreground final as soon as `prompt_result` completes with text even when `sessionSettled:false`. */
-	earlyForegroundReply?: boolean | (() => boolean);
-}
+const FORWARDED_SESSION_EVENTS: ReadonlySet<string> = new Set(
+	"auto_retry_start auto_retry_end retry_fallback_applied auto_compaction_start auto_compaction_end".split(" "),
+);
 
 export class RpcOmpDriver implements OmpSessionDriver {
 	readonly #options: RpcOmpDriverOptions;
@@ -108,6 +67,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	/** The client whose child is (or was last) running: its exit and stream reports count until `stop()` ends. */
 	#active: OmpRpcClient | undefined;
 	#stopping = false;
+	/** The stop() in flight: a re-entering stop() awaits it instead of returning. */
+	#stopPromise: Promise<void> | undefined;
 	/** The live child exited: a `#finalize` read that fails then is a dead session, not a slow one. */
 	#exited = false;
 	readonly #finalListeners = new Set<(final: OmpFinal) => void>();
@@ -148,12 +109,9 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	async #startInner(): Promise<void> {
 		const options = this.#options;
 		const env = buildChildEnv(options.env, options.baseEnv);
-		if (options.remoteHost !== true) {
-			const problem = await checkOmpRuntime(options.ompExecutable, env);
-			if (problem) throw new OmpDriverError(problem.code, problem.message);
-
-			for (const dir of [options.cwd, options.sessionDir]) mkdirSync(resolve(dir), { recursive: true });
-		}
+		const problem = await checkOmpRuntime(options.ompExecutable, env);
+		if (problem) throw new OmpDriverError(problem.code, problem.message);
+		for (const dir of [options.cwd, options.sessionDir]) mkdirSync(resolve(dir), { recursive: true });
 		// omp builds the `ask` tool only for a UI session; a child whose dialogs reach the owner runs `rpc-ui`.
 		const args = ["--mode", options.answerDialog === undefined ? "rpc" : "rpc-ui", "--no-title"];
 		if (options.provider) args.push("--provider", options.provider);
@@ -163,8 +121,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		if (options.thinking) args.push("--thinking", options.thinking);
 		args.push(...(options.extraArgs ?? []));
 
-		// No `#stopping = false` here: start() already cleared it, and a stop() issued while the runtime check above
-		// awaited must survive — re-clearing it would report the deliberate teardown as an unexpected exit.
+		// No `#stopping = false` here: start() cleared it, and a stop() issued during the runtime check above must survive.
 		this.#exited = false;
 		const client: OmpRpcClient = new OmpRpcClient({
 			executable: options.ompExecutable,
@@ -186,18 +143,16 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			(event) => this.#emit(event),
 			(frame) => this.#writeRaw(client, frame),
 			options.answerDialog,
-			(id, output) => {
-				if (this.#active === client) this.#onLocalCommand(id, output);
-			},
+			(id, output) => this.#onLocalCommand(client, id, output),
 		);
 		this.#tap = tap;
 		this.#active = client;
 		// Not in #unsubscribers: the exit of a child being stopped is still reported (expected: true).
-		client.onExit((code, stderr) => {
+		client.onExit((exit) => {
 			tap.close();
 			if (this.#active !== client) return;
 			this.#unsettled.clear();
-			this.#emitExit(code, stderr);
+			this.#emitExit(exit);
 		});
 		this.#unsubscribers = [
 			client.onFrame((frame) => tap.frame(frame)),
@@ -229,8 +184,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			return;
 		}
 		this.#client = client;
-		// `ask` arrives as one dialog only when someone answers it; otherwise explicit false, so a default change cannot
-		// enable a dialog nobody answers.
+		// `ask` is a dialog only when someone answers it; else explicit false, so a default change cannot enable one.
 		this.#writeRaw(client, {
 			type: "set_ask_dialog",
 			id: `jabbu-ask-dialog-${options.answerDialog !== undefined ? "on" : "off"}`,
@@ -251,12 +205,13 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		}
 	}
 
-	#emitExit(code: number | null, stderr: string): void {
+	#emitExit(exit: RpcExit): void {
 		this.#exited = true;
-		for (const listener of this.#exitListeners) listener({ code, expected: this.#stopping, stderr });
+		for (const listener of this.#exitListeners) listener({ ...exit, expected: this.#stopping });
 	}
 
 	#emitFinal(final: OmpFinal): void {
+		writeOmpLastAnswer(this.#options, final); // durable before emit: all final paths, not just #finalize
 		for (const listener of this.#finalListeners) listener(final);
 	}
 
@@ -272,9 +227,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		this.#early.clear();
 		for (const opRef of opRefs)
 			this.#emitFinal({ opRef, status: "error", text: "", error: `omp stream broken: ${error.message}` });
-		void this.stop().catch((stopError: unknown) =>
-			this.#options.log?.warn("omp_stop_failed", { error: String(stopError) }),
-		);
+		void this.stop().catch((e: unknown) => this.#options.log?.warn("omp_stop_failed", { error: String(e) }));
 	}
 
 	#onPromptResult(frame: PromptResultFrame): void {
@@ -294,12 +247,10 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	#onUnsettledComplete(opRef: string): void {
 		const client = this.#client;
 		if (client === undefined) return;
-		const opt = this.#options.earlyForegroundReply;
-		const early = typeof opt === "function" ? opt() : opt === true;
-		this.#unsettled.start(opRef, early, {
-			...this.#settlementReadOpts(opRef, client),
+		this.#unsettled.start(opRef, {
+			isStopped: () => this.#stopping || this.#client !== client,
+			log: this.#options.log,
 			getState: async () => stateOf(await client.getState()),
-			isAdmitted: (id) => this.#admitted.has(id),
 			isHoldOpen: () =>
 				this.#tap?.open === true
 					? "tail_wait_dialog_open"
@@ -311,10 +262,6 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			startEvent: TAIL_WAIT_START_EVENT,
 			endEvent: TAIL_WAIT_END_EVENT,
 			emitEvent: (event) => this.#emit(event),
-			emitFinal: (id, final) => {
-				this.#admitted.delete(id);
-				this.#emitFinal(final);
-			},
 			endTurn: (id, end) => this.#endTurn(id, end),
 		});
 	}
@@ -337,7 +284,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	 * A prompt omp ran as a local slash command: no `prompt_result` will come, so it ends here, completed with the
 	 * command's output. The last assistant text is not read — it is the previous turn's answer.
 	 */
-	#onLocalCommand(id: string, output: string): void {
+	#onLocalCommand(client: OmpRpcClient, id: string, output: string): void {
+		if (this.#active !== client) return; // a stale tap's command belongs to a previous child
 		const deliver = () => {
 			this.#admitted.delete(id);
 			this.#emitFinal({ opRef: id, status: "completed", text: output });
@@ -373,6 +321,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		}
 	}
 
+	#sessionPath = (f: string): string => resolve(f);
 	#require(): OmpRpcClient {
 		if (!this.#client) throw new OmpDriverError("not_started", "driver not started");
 		return this.#client;
@@ -408,8 +357,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	}
 
 	steer = async (text: string): Promise<void> => {
-		if (this.#finalizing.size > 0 || this.#unsettled.probeActive)
-			throw new OmpDriverError("rpc_error", "steer rejected: final pending");
+		if (this.#finalizing.size > 0) throw new OmpDriverError("rpc_error", "steer rejected: final pending");
 		await this.#call((c) => c.steer(text));
 	};
 
@@ -427,18 +375,16 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	newSession = (): Promise<{ cancelled: boolean }> => this.#call((c) => c.newSession());
 
 	async openSession(): Promise<OmpOpenResult> {
-		const result = await this.#call((client) => client.openSession(resolve(this.#options.sessionDir)));
+		const result = await this.#call((client) => client.openSession(this.#sessionPath(this.#options.sessionDir)));
 		return { resumed: result.resumed, sessionId: result.sessionId };
 	}
 
 	state = async (): Promise<OmpState> => stateOf(await this.#call((client) => client.getState()));
 
-	switchSession = (f: string): Promise<{ cancelled: boolean }> => this.#call((c) => c.switchSession(resolve(f)));
+	switchSession = (f: string) => this.#call((c) => c.switchSession(this.#sessionPath(f)));
 
-	async availableModels(): Promise<string[]> {
-		const models = await this.#call((client) => client.getAvailableModels());
-		return models.map((model) => `${model.provider}/${model.id}`);
-	}
+	availableModels = async (): Promise<string[]> =>
+		(await this.#call((c) => c.getAvailableModels())).map((m) => `${m.provider}/${m.id}`);
 
 	async setModel(model: string): Promise<string> {
 		const slash = model.indexOf("/");
@@ -449,12 +395,12 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	}
 
 	/** omp 19.1+ lists the selectors (with `auto`) in `get_state`; older omp only through its separate query. */
-	async thinkingLevels(): Promise<string[]> {
+	thinkingLevels = async (): Promise<string[]> => {
 		const { thinkingLevels } = await this.#call((client) => client.getState());
-		if (Array.isArray(thinkingLevels) && thinkingLevels.every((level) => typeof level === "string"))
-			return thinkingLevels;
-		return this.#call((client) => client.getAvailableThinkingLevels());
-	}
+		return Array.isArray(thinkingLevels) && thinkingLevels.every((level) => typeof level === "string")
+			? thinkingLevels
+			: this.#call((client) => client.getAvailableThinkingLevels());
+	};
 
 	availableCommands = (): Promise<OmpCommand[]> => this.#call((c) => c.getAvailableCommands());
 
@@ -463,9 +409,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	setFastMode = (enabled: boolean): Promise<{ enabled: boolean; active: boolean }> =>
 		this.#call((client) => client.setFastMode(enabled));
 
-	async setTodos(phases: TodoPhase[]): Promise<void> {
-		await this.#call((c) => c.setTodos(phases));
-	}
+	setTodos = (phases: TodoPhase[]): Promise<void> => this.#call((c) => c.setTodos(phases)).then(() => undefined);
 
 	compact = (instructions?: string): Promise<OmpCompactResult> =>
 		singleFlight(this.#compacting, () => this.#call((client) => client.compact(instructions)));
@@ -479,19 +423,30 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	onEvent = (fn: (event: OmpEvent) => void): (() => void) => listen(this.#eventListeners, fn);
 	onExit = (fn: (info: OmpExitInfo) => void): (() => void) => listen(this.#exitListeners, fn);
 
-	async stop(): Promise<void> {
+	/** Ends the child. Single-flighted: a re-entering stop() awaits the in-flight one instead of returning while it runs. */
+	stop(): Promise<void> {
+		this.#stopPromise ??= this.#stopInner().finally(() => {
+			this.#stopPromise = undefined;
+		});
+		return this.#stopPromise;
+	}
+
+	async #stopInner(): Promise<void> {
 		this.#stopping = true;
 		this.#compacting.current = undefined;
 		await this.#starting?.catch(() => undefined);
 		const client = this.#client;
 		if (!client) return;
 		this.#client = undefined;
-		this.#unsettled.clear();
-		for (const off of this.#unsubscribers) off();
-		this.#unsubscribers = [];
-		await client.stop();
-		this.#admitted.clear();
-		this.#early.clear();
-		if (this.#active === client) this.#active = undefined;
+		try {
+			this.#unsettled.clear();
+			for (const off of this.#unsubscribers) off();
+			this.#unsubscribers = [];
+			await client.stop();
+		} finally {
+			this.#admitted.clear();
+			this.#early.clear();
+			if (this.#active === client) this.#active = undefined;
+		}
 	}
 }

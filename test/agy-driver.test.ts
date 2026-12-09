@@ -2,11 +2,8 @@ import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgyMcpServer, agyMcpServersOf } from "../src/config-agy";
-import { ConfigError } from "../src/config-validate";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { STALL_MS } from "../src/core/types";
-import { LIVE_FIELDS } from "../src/daemon/reload";
 import { createLogger, type Logger } from "../src/log";
 import { AgyAccountPool } from "../src/omp/agy-account-pool";
 import { AGY_ACP_ARGS, AgyAcpClient, watchChildExit } from "../src/omp/agy-acp-client";
@@ -22,6 +19,7 @@ import {
 import { turnAnswerParts } from "../src/omp/answers";
 import { OmpDriverError, type OmpEvent, type OmpExitInfo, type OmpFinal } from "../src/omp/driver";
 import { redact } from "../src/redact";
+import { until } from "./helpers/process-wait";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { within } from "./helpers/within";
 
@@ -54,7 +52,6 @@ interface MakeOptions {
 	env?: Record<string, string>;
 	log?: Logger;
 	toolKeepalive?: AgyToolKeepaliveOptions;
-	mcpServers?: () => AgyMcpServer[];
 	cancelTimeoutMs?: number;
 	accounts?: AgyAccountPool;
 	autoResumeMidTurn?: AgyOmpDriverOptions["autoResumeMidTurn"];
@@ -97,7 +94,6 @@ function makeHarness(): Harness {
 				...(options.systemPrompt === undefined ? {} : { systemPrompt: options.systemPrompt }),
 				...(options.log === undefined ? {} : { log: options.log, originKey: "discord/ch/C1/t/T1" }),
 				...(options.toolKeepalive === undefined ? {} : { toolKeepalive: options.toolKeepalive }),
-				...(options.mcpServers === undefined ? {} : { mcpServers: options.mcpServers }),
 				...(options.cancelTimeoutMs === undefined ? {} : { cancelTimeoutMs: options.cancelTimeoutMs }),
 				...(options.accounts === undefined ? {} : { accounts: options.accounts }),
 				...(options.autoResumeMidTurn === undefined ? {} : { autoResumeMidTurn: options.autoResumeMidTurn }),
@@ -153,17 +149,6 @@ function nextEvent(driver: AgyOmpDriver, match: (event: OmpEvent) => boolean): P
 		resolve(event);
 	});
 	return promise;
-}
-
-/** A bounded hop-by-hop wait (one macrotask per hop, no fixed delay) until `ready` holds. */
-async function until(ready: () => boolean, what: string, hops = 2000): Promise<void> {
-	for (let hop = 0; hop < hops; hop += 1) {
-		if (ready()) return;
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	}
-	throw new Error(`never happened: ${what}`);
 }
 
 function alive(pid: number): boolean {
@@ -1115,47 +1100,6 @@ test("a turn without a usage_update does not report the previous turn's contextT
 	expect(blindFinal.usage).toMatchObject({ calls: 1, rotated: false });
 	expect(blindFinal.usage?.contextTokens).toBeUndefined();
 	await driver.stop();
-});
-
-test("agyMcpServers reach session/new and session/load; a reload's new list applies from the next start", async () => {
-	const harness = makeHarness();
-	let servers = [
-		{ name: "wiki", command: "/usr/bin/wiki-mcp", args: ["--stdio"], env: [{ name: "WIKI_HOME", value: "/w" }] },
-	];
-	const driver = harness.make({ mcpServers: () => servers });
-	await driver.start();
-	await driver.stop();
-	servers = [];
-	const resumed = harness.make({ mcpServers: () => servers });
-	await resumed.start();
-	expect(await resumed.openSession()).toMatchObject({ resumed: true });
-	await resumed.stop();
-	expect(sent(harness, "session/new").map((params) => params.mcpServers)).toEqual([
-		[{ name: "wiki", command: "/usr/bin/wiki-mcp", args: ["--stdio"], env: [{ name: "WIKI_HOME", value: "/w" }] }],
-	]);
-	expect(sent(harness, "session/load").map((params) => params.mcpServers)).toEqual([[]]);
-	expect(LIVE_FIELDS as readonly string[]).toContain("agyMcpServers");
-});
-
-test("agyMcpServers config: defaults filled, reserved env prefixes and malformed entries refused", () => {
-	expect(agyMcpServersOf("/c.json", undefined)).toBeUndefined();
-	expect(agyMcpServersOf("/c.json", [{ name: "w", command: "wiki" }])).toEqual([
-		{ name: "w", command: "wiki", args: [], env: [] },
-	]);
-	for (const prefix of ["SLACK_", "JABBU_", "LD_", "DYLD_"]) {
-		const bad = [{ name: "w", command: "wiki", env: [{ name: `${prefix}X`, value: "1" }] }];
-		expect(() => agyMcpServersOf("/c.json", bad)).toThrow(ConfigError);
-	}
-	for (const bad of [
-		{},
-		[{ command: "wiki" }],
-		[{ name: "w", command: "" }],
-		[{ name: "w", command: "wiki", args: [1] }],
-		[{ name: "w", command: "wiki", env: { A: "1" } }],
-		[{ name: "w", command: "wiki", extra: true }],
-	]) {
-		expect(() => agyMcpServersOf("/c.json", bad)).toThrow(ConfigError);
-	}
 });
 
 test("steer while a turn runs is sent as the next session/prompt within the same turn", async () => {
@@ -2635,6 +2579,57 @@ test("an attached inbound png goes with the prompt as an image block; plain text
 	// The entry keeps the text only, never the image bytes.
 	const users = (await driver.entriesSince()).entries.filter((entry) => entry.message?.role === "user");
 	expect(users.map((entry) => entry.message?.content)).toEqual([text, "plain"]);
+	await driver.stop();
+});
+
+test("five image notes send four image blocks and one signal line naming the cap", async () => {
+	const harness = makeHarness();
+	const inboundRoot = join(harness.root, "media", "inbound");
+	mkdirSync(join(inboundRoot, "m1"), { recursive: true });
+	const bytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4, 5, 6, 7, 8]);
+	const notes = [1, 2, 3, 4, 5].map((n) => {
+		const path = join(inboundRoot, "m1", `img_${n}.png`);
+		writeFileSync(path, bytes);
+		return `[첨부: ${path} (image/png)]`;
+	});
+	const driver = harness.make({ inboundRoot });
+	await driver.start();
+	const text = `다섯 장 봐줘\n${notes.join("\n")}`;
+	const done = nextFinal(driver);
+	await driver.prompt(text);
+	expect(await done).toMatchObject({ status: "completed" });
+	const data = Buffer.from(bytes).toString("base64");
+	expect(sent(harness, "session/prompt").map((params) => params.prompt)).toEqual([
+		[
+			{ type: "text", text: `${text}\n[첨부 5개 중 4개만 이미지로 첨부됨 — 나머지는 경로로 직접 열어 본다]` },
+			{ type: "image", mimeType: "image/png", data },
+			{ type: "image", mimeType: "image/png", data },
+			{ type: "image", mimeType: "image/png", data },
+			{ type: "image", mimeType: "image/png", data },
+		],
+	]);
+	// The entry keeps the original text only, without the signal line.
+	const users = (await driver.entriesSince()).entries.filter((entry) => entry.message?.role === "user");
+	expect(users.map((entry) => entry.message?.content)).toEqual([text]);
+	await driver.stop();
+});
+
+test("a read-failed note still gets a signal line naming the true total (r68 F2)", async () => {
+	const harness = makeHarness();
+	const { inboundRoot, note, data } = inboundPng(harness);
+	const gone = `[첨부: ${join(inboundRoot, "m1", "gone.png")} (image/png)]`;
+	const driver = harness.make({ inboundRoot });
+	await driver.start();
+	const text = `두 장 봐줘\n${gone}\n${note}`;
+	const done = nextFinal(driver);
+	await driver.prompt(text);
+	expect(await done).toMatchObject({ status: "completed" });
+	expect(sent(harness, "session/prompt").map((params) => params.prompt)).toEqual([
+		[
+			{ type: "text", text: `${text}\n[첨부 2개 중 1개만 이미지로 첨부됨 — 나머지는 경로로 직접 열어 본다]` },
+			{ type: "image", mimeType: "image/png", data },
+		],
+	]);
 	await driver.stop();
 });
 

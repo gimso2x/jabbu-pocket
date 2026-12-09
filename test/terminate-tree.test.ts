@@ -15,7 +15,7 @@ import {
 } from "../src/core/terminate-tree";
 import { GitOutputCapError, gitRunner } from "../src/lanes/verify";
 import { runScript } from "../src/monitors/script";
-import { spawnProcessGroup } from "../src/omp/rpc-client";
+import { spawnProcessGroup } from "../src/omp/rpc-child";
 import { within } from "./helpers/within";
 
 const root = mkdtempSync(join(tmpdir(), "jabbu-terminate-tree-"));

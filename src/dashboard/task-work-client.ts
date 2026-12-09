@@ -1,4 +1,4 @@
-import { isTaskOrigin } from "../lanes/status";
+import { isTaskOrigin } from "../core/origin-prefixes";
 import type { TaskRow } from "../tasks/ledger";
 import type { DashboardSnapshot, TaskInfo } from "./snapshot";
 import { esc } from "./text";

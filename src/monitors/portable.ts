@@ -17,7 +17,7 @@ import {
 	writeMonitorFile,
 } from "./portable-files";
 import { copyPortableFiles, type PortableCopyTarget } from "./portable-io";
-import { type MonitorSpec, MonitorSpecError, parseMonitorSpec, type SpecContext } from "./spec";
+import { MAX_MONITORS, type MonitorSpec, MonitorSpecError, parseMonitorSpec, type SpecContext } from "./spec";
 
 /**
  * Host-independent monitor files (`jabbu-pocket monitors export|apply`): one JSON file per monitor holding only the spec
@@ -61,10 +61,10 @@ function portableSpec(
 	onOutside: (path: string) => void = () => {},
 ): Record<string, unknown> {
 	const roots = placeholderRootsOf(ctx.scriptsRoot, ctx.workspaceDir, true);
-	const pathToPortable = (path: string, wsOnly = false): string => {
+	const pathToPortable = (path: string): string => {
 		// A relative value spelled like a placeholder gets one more `@`, so apply does not mistake it for one.
 		if (!isAbsolute(path)) return PLACEHOLDER_LIKE.test(path) ? `@${path}` : path;
-		const inside = underRoot(path, wsOnly ? roots.filter((r) => r.placeholder === WORKSPACE_PLACEHOLDER) : roots);
+		const inside = underRoot(path, roots);
 		if (inside === undefined) {
 			onOutside(path);
 			return path;
@@ -94,8 +94,6 @@ function portableSpec(
 		};
 	} else if (trigger.kind === "at") {
 		portableTrigger = { kind: "at", at: trigger.at };
-	} else if (trigger.kind === "fswatch") {
-		portableTrigger = { kind: "fswatch", root: pathToPortable(trigger.root, true), debounceMs: trigger.debounceMs };
 	} else {
 		// Rows stored before fire/once/suppressUnchanged existed read as their defaults.
 		portableTrigger = {
@@ -262,7 +260,6 @@ function resolvePlaceholders(input: Record<string, unknown>, ctx: PortableContex
 		const t = { ...(trigger as Record<string, unknown>) };
 		if (Array.isArray(t.command)) t.command = t.command.map(toLocal);
 		else if (t.command !== undefined) t.command = toLocal(t.command);
-		if (t.kind === "fswatch" && typeof t.root === "string") t.root = pathToLocal(t.root);
 		out.trigger = t;
 	}
 	if (Array.isArray(input.procedureFiles)) out.procedureFiles = input.procedureFiles.map(toLocal);
@@ -356,11 +353,16 @@ export function applyMonitors(
 			`--prune held: ${skipped} *.json entr${skipped === 1 ? "y is" : "ies are"} not regular files, no monitor removed`,
 		);
 	const removals = options.prune && !pruneHeld ? [...existing.values()].filter((row) => !seen.has(row.name)) : [];
+	// The cap is a ledger rule `addMonitor` enforces; checked here too so a dry run says what the real apply will do.
+	const total = existing.size + adds.length - removals.length;
+	if (total > MAX_MONITORS)
+		throw new PortableApplyError([`monitors are capped at ${MAX_MONITORS}: this apply would leave ${total}`]);
 	if (!options.dryRun) {
 		ledger.transaction(() => {
+			// Removals first: a --prune swap at the cap needs the freed slots.
+			for (const row of removals) ledger.removeMonitor(row.id);
 			for (const spec of adds) ledger.addMonitor(spec);
 			for (const { id, spec } of updates) ledger.updateMonitor(id, spec);
-			for (const row of removals) ledger.removeMonitor(row.id);
 		});
 	}
 	return { added: adds.length, updated: updates.length, unchanged, removed: removals.length, warnings };

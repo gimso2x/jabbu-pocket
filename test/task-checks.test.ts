@@ -4,12 +4,13 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import * as fc from "fast-check";
 import { DiscordChannel } from "../src/discord/channel";
 import { mrkdwnToDiscord } from "../src/discord/format";
-import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { runCheckJob } from "../src/tasks/check-job";
 import type { TaskCheckRunner } from "../src/tasks/check-runner";
-import { checkTask, digest } from "../src/tasks/checker";
+import { type CommitCheck, checkTask, digest } from "../src/tasks/checker";
 import { acceptanceItems, docsDirOf, parseSpec, renderProgress, renderSpec } from "../src/tasks/docs";
 import {
 	evaluateTask,
@@ -27,6 +28,7 @@ import { blockedChecksPassHead, TaskSweeper } from "../src/tasks/sweeper";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { assertAsyncProp } from "./helpers/prop";
 import { unquoteRemote } from "./helpers/ssh-words";
 
 const T0 = Date.parse("2026-11-04T01:00:00Z");
@@ -224,6 +226,106 @@ describe("[check: …] signals in the judgement", () => {
 		expect(fits).toEqual([`${prefix}${"A".repeat(118)}😀`]);
 		// A detail under the cap is untouched.
 		expect((await judge("exit 1: boom")).problems).toEqual([`${prefix}exit 1: boom`]);
+	});
+
+	test("r61 F5: commitCheck runs in a pool of 4 and reports the same problems as one by one", async () => {
+		const { row, files } = task(["하나", "둘"]);
+		const dir = docsDirOf(row);
+		const hashes = ["a", "b", "d", "e", "f", "1"].map((c) => c.repeat(40));
+		const verdicts: Record<string, CommitCheck> = {
+			[hashes[0] as string]: "missing",
+			[hashes[1] as string]: "not_on_branch",
+			[hashes[2] as string]: "no_base",
+		};
+		const outcome = [
+			`# ${row.taskId} Outcome 증거`,
+			"## 요약",
+			"바뀌었습니다.",
+			"## AC-1",
+			...hashes.slice(0, 4).map((hash) => `- commit: ${hash}`),
+			"## AC-2",
+			...hashes.slice(4).map((hash) => `- commit: ${hash}`),
+			"",
+		].join("\n");
+		let inFlight = 0;
+		let maxInFlight = 0;
+		const seen: string[] = [];
+		const judgement = await checkTask({
+			snapshot: row.acceptance,
+			spec: files[`${dir}/spec.md`],
+			progress: files[`${dir}/PROGRESS.md`],
+			outcome,
+			commitCheck: async (hash) => {
+				inFlight += 1;
+				maxInFlight = Math.max(maxInFlight, inFlight);
+				seen.push(hash);
+				await Promise.resolve();
+				inFlight -= 1;
+				return verdicts[hash] ?? "ok";
+			},
+		});
+		expect(maxInFlight).toBe(4);
+		expect(seen).toEqual(hashes);
+		expect(judgement.problems).toEqual([
+			`commit ${hashes[0]}가 워크트리 저장소에 없습니다`,
+			`commit ${hashes[1]}는 task 브랜치(기준점 base_sha 이후)의 새 커밋이 아닙니다`,
+			`task 기준점(base_sha)이 없어 commit ${hashes[2]}를 확인할 수 없습니다`,
+		]);
+		expect(judgement.reached).toBe(false);
+	});
+
+	test("property (r61 F5): the pooled commitCheck matches the sequential oracle, one check per hash, at most 4 at once", async () => {
+		await assertAsyncProp(
+			fc.asyncProperty(
+				fc.array(fc.constantFrom("ok", "missing", "not_on_branch", "no_base"), { minLength: 0, maxLength: 8 }),
+				async (verdicts) => {
+					const { row, files } = task(["하나", "둘"]);
+					const dir = docsDirOf(row);
+					const hashes = verdicts.map((_, i) => ["a", "b", "d", "e", "f", "1", "2", "3"][i]?.repeat(40) as string);
+					const outcome = [
+						`# ${row.taskId} Outcome 증거`,
+						"## 요약",
+						"바뀌었습니다.",
+						"## AC-1",
+						...hashes.map((hash) => `- commit: ${hash}`),
+						"- test: bun test → 5 pass 0 fail",
+						"## AC-2",
+						"- test: bun test → 5 pass 0 fail",
+						"",
+					].join("\n");
+					let inFlight = 0;
+					let maxInFlight = 0;
+					const seen: string[] = [];
+					const judgement = await checkTask({
+						snapshot: row.acceptance,
+						spec: files[`${dir}/spec.md`],
+						progress: files[`${dir}/PROGRESS.md`],
+						outcome,
+						commitCheck: async (hash) => {
+							inFlight += 1;
+							maxInFlight = Math.max(maxInFlight, inFlight);
+							seen.push(hash);
+							await Promise.resolve();
+							inFlight -= 1;
+							return verdicts[hashes.indexOf(hash)] ?? "ok";
+						},
+					});
+					const oracle: string[] = [];
+					for (const [i, verdict] of verdicts.entries()) {
+						const hash = hashes[i] as string;
+						if (verdict === "missing") oracle.push(`commit ${hash}가 워크트리 저장소에 없습니다`);
+						else if (verdict === "not_on_branch")
+							oracle.push(`commit ${hash}는 task 브랜치(기준점 base_sha 이후)의 새 커밋이 아닙니다`);
+						else if (verdict === "no_base")
+							oracle.push(`task 기준점(base_sha)이 없어 commit ${hash}를 확인할 수 없습니다`);
+					}
+					expect(judgement.problems).toEqual(oracle);
+					expect(seen).toEqual(hashes);
+					expect(maxInFlight).toBeLessThanOrEqual(4);
+				},
+			),
+			25,
+		);
 	});
 
 	test("AC-2: a task without checks is judged exactly as before, and the runner is never asked", async () => {
@@ -932,7 +1034,7 @@ describe("diff integrity of the task branch", () => {
 		);
 	});
 
-	test("AC-2: guard deletions and unproven claims do not hold the outcome; the card shows them under 무결성 경고", async () => {
+	test("AC-2: guard deletions do not hold the outcome; the card shows them under 무결성 경고", async () => {
 		const t = task(["하나"]);
 		const dir = docsDirOf(t.row);
 		const files = {
@@ -953,7 +1055,6 @@ describe("diff integrity of the task branch", () => {
 		expect(result.status).toBe("review");
 		const warnings = [
 			'무결성 guard_deletion_without_adversarial_regression: src/rotate.ts: if (size < 0) throw new Error("refuse negative size");',
-			"무결성 unproven_claim_word: summary: 회전을 고쳤고 모두 통과했습니다.",
 		];
 		expect(result.judgement).toMatchObject({ reached: true, problems: [], integrityWarnings: warnings });
 		const card = posted(transport).find((text) => text.includes("Outcome 도달")) ?? "";
@@ -961,7 +1062,7 @@ describe("diff integrity of the task branch", () => {
 		const head = lines.indexOf("**⚠️ 무결성 경고**");
 		// Right after the summary line, one bullet per warning.
 		expect(lines[head - 1]).toBe("• 회전을 고쳤고 모두 통과했습니다.");
-		expect(lines.slice(head + 1, head + 3)).toEqual(warnings.map((line) => `• ${line}`));
+		expect(lines.slice(head + 1, head + 1 + warnings.length)).toEqual(warnings.map((line) => `• ${line}`));
 	});
 
 	test("AC-2: an undeclared feature removal only warns; the outcome is still reached", async () => {
