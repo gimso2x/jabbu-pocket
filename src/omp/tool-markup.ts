@@ -1,20 +1,26 @@
 const PIPE = "[|\\uFF5C]";
 const PIPES = `(?:${PIPE}\\s*)+`;
 const GAP = "[\\u2581_\\s]*";
-/** DeepSeek chat-template tool tokens (`<｜tool▁calls▁begin｜>`, ASCII-pipe, doubled-pipe/newline, `cend` typo, and `__` variants seen from gateways) and DSML tags. */
+/** `calls`/`call`, repeated when a gateway garbles it (`tool▁calls▁calls▁end`). */
+const CALLS = `(?:calls?${GAP})+`;
+/** The pipes before `tool`: a gateway sometimes drops them (`<\n\ntool▁calls▁begin｜>`); the closing pipe stays required. */
+const LEAD = `(?:${PIPE}\\s*)*`;
+/** DeepSeek chat-template tool tokens (`<｜tool▁calls▁begin｜>`, ASCII-pipe, doubled-pipe/newline, dropped leading pipe, `cend` and repeated-`calls` typos, a bare `<｜tool▁call｜>` opener, and `__` variants seen from gateways), DSML tags, and a token cut off at the end of the text (`…<｜`). */
 const TOOL_TOKEN_SOURCE = [
-	`<\\s*\\/?\\s*${PIPES}tool${GAP}(?:calls?|outputs?)${GAP}(?:begin|c?end)\\s*${PIPES}>`,
-	`<\\s*\\/?\\s*${PIPES}tool${GAP}sep\\s*${PIPES}>`,
+	`<\\s*\\/?\\s*${LEAD}tool${GAP}(?:${CALLS}|outputs?${GAP})(?:begin|c?end)?\\s*${PIPES}>`,
+	`<\\s*\\/?\\s*${LEAD}tool${GAP}sep\\s*${PIPES}>`,
 	`<\\s*\\/?\\s*${PIPES}DSML\\s*${PIPES}(?:tool_calls|invoke|parameter)\\b[^<>]*>`,
+	`<\\s*${PIPES}$`,
 ].join("|");
 const TOOL_TOKEN = new RegExp(TOOL_TOKEN_SOURCE, "u");
 const TOOL_TOKENS = new RegExp(TOOL_TOKEN_SOURCE, "gu");
+/** An opening token: `begin`, or a bare `<｜tool▁call｜>`/`<｜tool▁calls｜>` (no `begin`/`end`) that DeepSeek emits in place of one. */
 const TOOL_OPEN = new RegExp(
-	`<\\s*${PIPES}tool${GAP}calls?${GAP}begin\\s*${PIPES}>|<\\s*${PIPES}DSML\\s*${PIPES}(?:tool_calls|invoke)\\b`,
+	`<\\s*${LEAD}tool${GAP}${CALLS}(?:begin)?\\s*${PIPES}>|<\\s*${PIPES}DSML\\s*${PIPES}(?:tool_calls|invoke)\\b`,
 	"u",
 );
 const TOOL_CLOSES = new RegExp(
-	`<\\s*\\/?\\s*${PIPES}tool${GAP}calls?${GAP}c?end\\s*${PIPES}>|<\\s*\\/\\s*${PIPES}DSML\\s*${PIPES}(?:tool_calls|invoke)\\s*>`,
+	`<\\s*\\/?\\s*${LEAD}tool${GAP}${CALLS}c?end\\s*${PIPES}>|<\\s*\\/\\s*${PIPES}DSML\\s*${PIPES}(?:tool_calls|invoke)\\s*>`,
 	"gu",
 );
 

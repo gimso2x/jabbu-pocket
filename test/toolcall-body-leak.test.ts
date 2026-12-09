@@ -92,6 +92,30 @@ describe("toolcall body leak: detection", () => {
 		expect(stripToolCallMarkup(corrupted)).toBe("Behavior matches the original.");
 		expect(stripToolCallMarkup("18 bytes는 얇습니다.<｜\n｜tool▁calls▁begin｜>\n")).toBe("18 bytes는 얇습니다.");
 	});
+
+	test("repeated-calls typo token cuts a following leaked call", () => {
+		const text = 'Tests pass.<｜tool▁calls▁calls▁end｜>\nbash{"command":"bun test","i":"Run tests"}';
+		expect(stripToolCallMarkup(text)).toBe("Tests pass.");
+	});
+
+	test("bare <｜tool▁call｜> / <｜tool▁calls｜> opener cuts the call after it", () => {
+		const call = 'eval{"code":"const wt = 1;\\nprint(wt)","language":"js","timeout":120,"title":"Run tests"}';
+		expect(stripToolCallMarkup(`<｜tool▁call｜>${call}`)).toBe("");
+		expect(stripToolCallMarkup(`Checking now.<｜tool▁call｜>${call}`)).toBe("Checking now.");
+		expect(stripToolCallMarkup(`Checking now.\n<｜tool▁calls｜>${call}`)).toBe("Checking now.");
+	});
+
+	test("token with a dropped leading pipe, and a token cut off at the end, are removed", () => {
+		expect(stripToolCallMarkup("게이트 상태를 측정하겠습니다.<\n\ntool▁calls▁begin｜>")).toBe(
+			"게이트 상태를 측정하겠습니다.",
+		);
+		expect(stripToolCallMarkup("스크립트를 확정합니다.<｜")).toBe("스크립트를 확정합니다.");
+	});
+
+	test("tool tokens named in prose without pipes stay", () => {
+		const text = "DeepSeek은 tool_call 토큰과 <tool▁call> 같은 표식을 씁니다.";
+		expect(stripToolCallMarkup(text)).toBe(text);
+	});
 });
 
 describe("toolcall body leak: lane notice and steer pointer", () => {
