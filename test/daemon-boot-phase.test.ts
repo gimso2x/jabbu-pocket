@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { renderStatusText, type StatusReport } from "../src/daemon/status";
 import { createLogger } from "../src/log";
@@ -7,7 +7,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { type BackupResult, runBackup } from "../src/ops/backup";
 import { redact } from "../src/redact";
 import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 let home: TestHome;
 let daemons: Daemon[];
@@ -36,20 +36,18 @@ describe("daemon boot phase", () => {
 		const release = Promise.withResolvers<BackupResult>();
 		let capturedOptions: Parameters<typeof runBackup>[0] | undefined;
 
-		const daemon = new Daemon(
-			testDaemonOptions({
-				config: home.config,
-				channels: [discordBinding(new WaitingDiscordTransport())],
-				log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
-				bootId: "boot-phase-test",
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
-				bootBackup: async (options) => {
-					capturedOptions = options;
-					started.resolve();
-					return release.promise;
-				},
-			}),
-		);
+		const daemon = testDaemon({
+			config: home.config,
+			channels: [discordBinding(new WaitingDiscordTransport())],
+			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
+			bootId: "boot-phase-test",
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
+			bootBackup: async (options) => {
+				capturedOptions = options;
+				started.resolve();
+				return release.promise;
+			},
+		});
 		daemons.push(daemon);
 
 		const startPromise = daemon.start();

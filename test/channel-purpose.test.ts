@@ -7,7 +7,7 @@ import type { ConversationContext } from "../src/channel/port";
 import type { JabbuConfig } from "../src/config";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
@@ -22,7 +22,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const CH = "111111111111111111"; // gitleaks:allow (fake snowflake)
 const PEER = "200000000000000001"; // gitleaks:allow (fake snowflake)
@@ -47,20 +47,18 @@ async function boot(): Promise<void> {
 	discord = new WaitingDiscordTransport();
 	discord.setChannel({ id: CH, type: 0, guildId: GUILD });
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon(
-		testDaemonOptions({
-			config,
-			channels: [discordBinding(discord)],
-			log: createLogger({ sink: () => {}, clock, redact }),
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: false });
-				drivers.push(driver);
-				return driver;
-			},
-		}),
-	);
+	daemon = testDaemon({
+		config,
+		channels: [discordBinding(discord)],
+		log: createLogger({ sink: () => {}, clock, redact }),
+		gateSweepMs: 0,
+		taskSweepMs: 0,
+		driverFactory: (_origin, sessionDir) => {
+			const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: false });
+			drivers.push(driver);
+			return driver;
+		},
+	});
 	await daemon.start();
 }
 

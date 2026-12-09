@@ -12,7 +12,6 @@ import {
 	peerSilenceMinutes,
 	readDiscordToken,
 } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
 import { CLI_FIELDS, LIVE_FIELDS, planReload, RESTART_FIELDS } from "../src/daemon/reload";
 import { channelBindings } from "../src/daemon/run";
 import { landModeOfRemote } from "../src/lanes/pr-land-remote";
@@ -20,7 +19,7 @@ import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { PROMPT_LANGUAGES } from "../src/safety/prompt-language";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 let home: string;
@@ -1537,15 +1536,13 @@ describe("Discord-only: no other platform configured", () => {
 		expect(channels.map((binding) => binding.port.platform)).toEqual(["discord"]);
 
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon(
-			testDaemonOptions({
-				config,
-				channels,
-				log,
-				gateSweepMs: 0,
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			}),
-		);
+		const daemon = testDaemon({
+			config,
+			channels,
+			log,
+			gateSweepMs: 0,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
 		try {
 			await daemon.start();
 		} finally {

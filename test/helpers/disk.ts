@@ -1,3 +1,4 @@
+import { Daemon } from "../../src/daemon/daemon";
 import type { DaemonOptions } from "../../src/daemon/daemon-types";
 import { ROOMY_STATFS } from "../../src/ops/test-host-hooks";
 import { IDLE_HOST_LOAD } from "../../src/turn/host-resources";
@@ -15,4 +16,9 @@ type TestDaemonOverrides = Omit<DaemonOptions, "ompVersion" | "bootId"> &
  */
 export function testDaemonOptions(over: TestDaemonOverrides): DaemonOptions {
 	return { hostLoad: IDLE_HOST_LOAD, statfs: ROOMY_STATFS, ompVersion: "omp-test 0", bootId: "boot", ...over };
+}
+
+/** `new Daemon(testDaemonOptions(over))`: same defaults, so a test passes only what it depends on. */
+export function testDaemon(over: TestDaemonOverrides): Daemon {
+	return new Daemon(testDaemonOptions(over));
 }

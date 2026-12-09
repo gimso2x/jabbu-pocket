@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { dispatchEnv } from "../src/dispatch/omp";
 import { createLaneLander, type LandLane, type LandRequest } from "../src/lanes/land";
 import { defaultGit } from "../src/lanes/verify";
@@ -17,7 +17,7 @@ import { createTaskHostOps } from "../src/tasks/host";
 import { landTask, type TaskLandDeps, taskLandHold } from "../src/tasks/land";
 import type { TaskRow } from "../src/tasks/ledger";
 import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111";
 const THREAD = "222222222222222222";
@@ -65,18 +65,16 @@ beforeEach(async () => {
 	const transport = new WaitingDiscordTransport();
 	transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 	transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
-	daemon = new Daemon(
-		testDaemonOptions({
-			config: home.config,
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: () => {}, clock, redact }),
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			taskLand: (row, deps) => {
-				landCalls += 1;
-				return landTask(row, { ...deps, judge: (task) => judge(task) });
-			},
-		}),
-	);
+	daemon = testDaemon({
+		config: home.config,
+		channels: [discordBinding(transport)],
+		log: createLogger({ sink: () => {}, clock, redact }),
+		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		taskLand: (row, deps) => {
+			landCalls += 1;
+			return landTask(row, { ...deps, judge: (task) => judge(task) });
+		},
+	});
 	await daemon.start();
 });
 

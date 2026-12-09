@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tasksCommand } from "../src/cli/tasks";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { dispatchEnv } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
@@ -14,7 +14,7 @@ import { acceptanceItems, docsDirOf } from "../src/tasks/docs";
 import { landTask, type TaskLandDeps } from "../src/tasks/land";
 import type { TaskRow } from "../src/tasks/ledger";
 import { CHANNEL, discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 // The wiki result note of a [TASK]: the core's landing, `tasks close --as
 // done` with its `tasks_sync`, and a close made while the daemon was down. Real git, a real daemon, a fake client
@@ -43,22 +43,20 @@ const noteOf = (taskId: string) =>
 
 function newDaemon(): Daemon {
 	const sessions = new FakeSessionStore();
-	return new Daemon(
-		testDaemonOptions({
-			config: home.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			log: createLogger({ sink: () => {}, clock, redact }),
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			taskLand: (row, deps: TaskLandDeps) =>
-				landTask(row, {
-					...deps,
-					judge: async () => ({
-						ok: true,
-						judgement: { problems: [], integrityWarnings: [] } as Partial<TaskJudgement> as TaskJudgement,
-					}),
+	return testDaemon({
+		config: home.config,
+		channels: [discordBinding(new WaitingDiscordTransport())],
+		log: createLogger({ sink: () => {}, clock, redact }),
+		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		taskLand: (row, deps: TaskLandDeps) =>
+			landTask(row, {
+				...deps,
+				judge: async () => ({
+					ok: true,
+					judgement: { problems: [], integrityWarnings: [] } as Partial<TaskJudgement> as TaskJudgement,
 				}),
-		}),
-	);
+			}),
+	});
 }
 
 beforeEach(async () => {

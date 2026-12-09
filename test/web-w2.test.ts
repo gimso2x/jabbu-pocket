@@ -14,7 +14,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { chatOriginKey } from "../src/core/origin-key";
-import { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { startDashboardServer } from "../src/dashboard/server";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
@@ -35,7 +34,7 @@ import { OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 class BrokenDiscordTransport extends FakeDiscordTransport {
 	override async start(): Promise<never> {
@@ -336,19 +335,17 @@ describe("AC-6: /api/web/upload size cap, secret-path refusal, and IPC path-only
 		const clock = { now: () => Date.now() };
 		const log = createLogger({ sink: () => undefined, clock, redact });
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon(
-			testDaemonOptions({
-				config: home.config,
-				channels: [new WebBinding()],
-				log,
-				clock,
-				bootId: "boot-w2-sec",
-				gateSweepMs: 0,
-				taskSweepMs: 0,
-				sweepMs: 3_600_000,
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			}),
-		);
+		const daemon = testDaemon({
+			config: home.config,
+			channels: [new WebBinding()],
+			log,
+			clock,
+			bootId: "boot-w2-sec",
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			sweepMs: 3_600_000,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
 		cleanups.push(() => daemon.stop());
 		await daemon.start();
 
@@ -640,20 +637,18 @@ describe("Spec §6: Discord DM notification when web conversation awaits owner a
 			redact,
 		});
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon(
-			testDaemonOptions({
-				config: home.config,
-				channels: [new DiscordBinding(new DiscordChannel(transport, { ownerUserId: OWNER })), new WebBinding()],
-				log,
-				clock,
-				bootId: "boot-w2-notify",
-				gateSweepMs: 0,
-				taskSweepMs: 0,
-				sweepMs: 3_600_000,
-				stopDrainMs: 250,
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true }),
-			}),
-		);
+		const daemon = testDaemon({
+			config: home.config,
+			channels: [new DiscordBinding(new DiscordChannel(transport, { ownerUserId: OWNER })), new WebBinding()],
+			log,
+			clock,
+			bootId: "boot-w2-notify",
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			sweepMs: 3_600_000,
+			stopDrainMs: 250,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true }),
+		});
 		cleanups.push(() => daemon.stop());
 		await daemon.start();
 		// Seed owner's Discord DM origin so `store.ownerDmOrigin("discord")` resolves.
@@ -738,22 +733,20 @@ describe("Spec §6: Discord DM notification when web conversation awaits owner a
 
 		// Broken Discord still skips cleanly without failing web turn
 		const webOnlyHome = createHome(true);
-		const brokenDaemon = new Daemon(
-			testDaemonOptions({
-				config: webOnlyHome.config,
-				channels: [
-					new DiscordBinding(new DiscordChannel(new BrokenDiscordTransport(), { ownerUserId: OWNER })),
-					new WebBinding(),
-				],
-				log,
-				clock,
-				bootId: "boot-w2-broken",
-				gateSweepMs: 0,
-				taskSweepMs: 0,
-				sweepMs: 3_600_000,
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			}),
-		);
+		const brokenDaemon = testDaemon({
+			config: webOnlyHome.config,
+			channels: [
+				new DiscordBinding(new DiscordChannel(new BrokenDiscordTransport(), { ownerUserId: OWNER })),
+				new WebBinding(),
+			],
+			log,
+			clock,
+			bootId: "boot-w2-broken",
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			sweepMs: 3_600_000,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
 		cleanups.push(() => brokenDaemon.stop());
 		await brokenDaemon.start();
 		const brokenConv = (await callDaemon(brokenDaemon.socketPath, { op: "web_new", title: "단절" })) as {

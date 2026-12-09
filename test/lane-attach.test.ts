@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSy
 import { join } from "node:path";
 import { lanesCommand } from "../src/cli/lanes";
 import { LANES_USAGE } from "../src/cli/usage";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DEFAULT_SWEEP_MS } from "../src/daemon/heartbeat";
 import { callDaemon } from "../src/daemon/ipc";
 import { parseLaneActionId } from "../src/lanes/card";
@@ -23,7 +23,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -124,29 +124,27 @@ describe("lane attach / detach through the daemon", () => {
 
 	async function startDaemon(): Promise<Daemon> {
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon(
-			testDaemonOptions({
-				config: {
-					...home.config,
-					channels: {
-						discord: {
-							...(home.config.channels.discord as NonNullable<typeof home.config.channels.discord>),
-							laneChannelId: CHANNEL,
-						},
+		daemon = testDaemon({
+			config: {
+				...home.config,
+				channels: {
+					discord: {
+						...(home.config.channels.discord as NonNullable<typeof home.config.channels.discord>),
+						laneChannelId: CHANNEL,
 					},
 				},
-				channels: [discordBinding(transport)],
-				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => Date.now() }, redact }),
-				stopDrainMs: 10,
-				pidAlive: (pid) => alivePids.has(pid),
-				attachStartedAt: (pid) => startedAt.get(pid),
-				driverFactory: (_origin, sessionDir) => {
-					const driver = new FileSessionDriver({ sessionDir, store: sessions, holdTurns: true });
-					drivers.push(driver);
-					return driver;
-				},
-			}),
-		);
+			},
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => Date.now() }, redact }),
+			stopDrainMs: 10,
+			pidAlive: (pid) => alivePids.has(pid),
+			attachStartedAt: (pid) => startedAt.get(pid),
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new FileSessionDriver({ sessionDir, store: sessions, holdTurns: true });
+				drivers.push(driver);
+				return driver;
+			},
+		});
 		await daemon.start();
 		return daemon;
 	}

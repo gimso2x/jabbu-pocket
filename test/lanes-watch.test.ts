@@ -6,7 +6,7 @@ import { type DaemonAnswer, lanesCommand } from "../src/cli/lanes";
 import { summarizeEntry } from "../src/cli/session-lines";
 import { LANES_USAGE } from "../src/cli/usage";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
@@ -14,7 +14,7 @@ import { ompSessionDirFor } from "../src/omp/session-dir";
 import { redact } from "../src/redact";
 import { TASK_SCHEMA } from "../src/tasks/ledger-schema";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const LANE = "watch-lane";
 const LANE_ORIGIN = `jabbu/work/${LANE}`;
@@ -323,25 +323,23 @@ describe("daemon session_file op", () => {
 		const drivers: FakeOmpDriver[] = [];
 		const started = Promise.withResolvers<void>();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon(
-			testDaemonOptions({
-				config: home.config,
-				channels: [discordBinding(new WaitingDiscordTransport())],
-				log: createLogger({
-					sink: (line) => {
-						if (line.includes("event=turn_start")) started.resolve();
-					},
-					clock: { now: () => Date.now() },
-					redact,
-				}),
-				bootId: "kernel-boot-id",
-				driverFactory: (_origin, sessionDir) => {
-					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true, sessionFile: openFile });
-					drivers.push(driver);
-					return driver;
+		daemon = testDaemon({
+			config: home.config,
+			channels: [discordBinding(new WaitingDiscordTransport())],
+			log: createLogger({
+				sink: (line) => {
+					if (line.includes("event=turn_start")) started.resolve();
 				},
+				clock: { now: () => Date.now() },
+				redact,
 			}),
-		);
+			bootId: "kernel-boot-id",
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true, sessionFile: openFile });
+				drivers.push(driver);
+				return driver;
+			},
+		});
 		expect(await callDaemon(daemon.socketPath, { op: "session_file", origin: ORIGIN }).catch(() => "down")).toBe(
 			"down",
 		);

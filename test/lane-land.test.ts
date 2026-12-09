@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
 import { AUTO_FOLLOWUP_MAX_CHARS } from "../src/core/mailbox-types";
 import { parseThreadRef } from "../src/core/normalize";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordCallError } from "../src/discord/transport";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import type { IntegrityRefusal } from "../src/lanes/integrity";
@@ -50,7 +50,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { LANE_START, type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
@@ -2741,19 +2741,17 @@ describe("merge and discard by the owner (AC-6)", () => {
 			const { repo, bare, base } = repoWithOrigin();
 			const sessions = new FakeSessionStore();
 			const clock = { now: () => Date.now() };
-			const daemon = new Daemon(
-				testDaemonOptions({
-					config: herdrBoard === undefined ? laneConfig() : { ...laneConfig(), herdrBoard },
-					channels: [discordBinding(transport)],
-					log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-					landLane: counted.land,
-					driverFactory: (origin, sessionDir) => {
-						const driver = new FakeOmpDriver({ sessionDir, store: sessions });
-						drivers.set(origin, driver);
-						return driver;
-					},
-				}),
-			);
+			const daemon = testDaemon({
+				config: herdrBoard === undefined ? laneConfig() : { ...laneConfig(), herdrBoard },
+				channels: [discordBinding(transport)],
+				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+				landLane: counted.land,
+				driverFactory: (origin, sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions });
+					drivers.set(origin, driver);
+					return driver;
+				},
+			});
 			daemons.push(daemon);
 			await daemon.start();
 			await daemon.inject({ origin: `discord/dm/${OWNER_DM}`, asOwner: true, text: `작업: ask @${repo}` });

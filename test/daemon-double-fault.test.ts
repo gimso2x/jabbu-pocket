@@ -3,7 +3,7 @@
 // recovery settle write itself throws, no notice may go out before the write succeeds. Complements the
 // single-fault "lane settle failure" describe in daemon.test.ts.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { UNKNOWN_NOTICE } from "../src/daemon/recovery";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
@@ -16,7 +16,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const BOOT_ID = "kernel-boot-id";
 const clock = { now: () => Date.now() };
@@ -66,15 +66,13 @@ function logTap(): { lines: string[]; sink: (line: string) => void; until(needle
 }
 
 function newDaemon(transport: WaitingDiscordTransport, tap: ReturnType<typeof logTap>): Daemon {
-	const daemon = new Daemon(
-		testDaemonOptions({
-			config: home.config,
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: tap.sink, clock, redact }),
-			bootId: BOOT_ID,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		}),
-	);
+	const daemon = testDaemon({
+		config: home.config,
+		channels: [discordBinding(transport)],
+		log: createLogger({ sink: tap.sink, clock, redact }),
+		bootId: BOOT_ID,
+		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+	});
 	daemons.push(daemon);
 	return daemon;
 }

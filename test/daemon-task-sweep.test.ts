@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { acceptanceItems, docsDirOf, renderProgress, renderSpec } from "../src/tasks/docs";
 import type { TaskRow } from "../src/tasks/ledger";
 import { discordBinding, GUILD, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 const CHANNEL = "111111111111111111";
@@ -80,45 +80,43 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 		let probeWaits = 0;
 		let probeReleases = 0;
 		let probeAgent = "";
-		const daemon = new Daemon(
-			testDaemonOptions({
-				herdrRun: async (cmd) => {
-					if (cmd.includes("agent") && cmd.includes("list")) {
-						if (gateProbes) {
-							probeWaits += 1;
-							const gate = Promise.withResolvers<void>();
-							probeGate = gate;
-							poke();
-							await gate.promise;
-						}
-						return {
-							code: 0,
-							stdout: JSON.stringify({ result: { agents: [{ name: probeAgent, agent_status: "working" }] } }),
-							timedOut: false,
-						};
-					}
-					return { code: 0, stdout: "", timedOut: false };
-				},
-				config: { ...home.config, herdr: { bin: "herdr" } },
-				channels: [discordBinding(transport)],
-				clock,
-				log: createLogger({
-					sink: (line) => {
-						lines.push(line);
+		const daemon = testDaemon({
+			herdrRun: async (cmd) => {
+				if (cmd.includes("agent") && cmd.includes("list")) {
+					if (gateProbes) {
+						probeWaits += 1;
+						const gate = Promise.withResolvers<void>();
+						probeGate = gate;
 						poke();
-					},
-					clock,
-					redact,
-				}),
-				bootId: "boot-task-sweep",
-				taskSweepMs,
-				gateSweepMs: 0,
-				pendingRetryMs: 0,
-				stopDrainMs: 250,
-				sweepMs: 3_600_000, // sweeps are driven by the test
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+						await gate.promise;
+					}
+					return {
+						code: 0,
+						stdout: JSON.stringify({ result: { agents: [{ name: probeAgent, agent_status: "working" }] } }),
+						timedOut: false,
+					};
+				}
+				return { code: 0, stdout: "", timedOut: false };
+			},
+			config: { ...home.config, herdr: { bin: "herdr" } },
+			channels: [discordBinding(transport)],
+			clock,
+			log: createLogger({
+				sink: (line) => {
+					lines.push(line);
+					poke();
+				},
+				clock,
+				redact,
 			}),
-		);
+			bootId: "boot-task-sweep",
+			taskSweepMs,
+			gateSweepMs: 0,
+			pendingRetryMs: 0,
+			stopDrainMs: 250,
+			sweepMs: 3_600_000, // sweeps are driven by the test
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
 		daemons.push(daemon);
 		await daemon.start();
 		const repo = makeRepo(repos);

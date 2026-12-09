@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { JabbuConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { titledThreadName, withoutThreadWord } from "../src/discord/thread-status";
@@ -19,7 +19,7 @@ import { redact } from "../src/redact";
 import { floorsSystemPrompt } from "../src/safety/prompt";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -71,22 +71,20 @@ async function boot(discord: WaitingDiscordTransport, laneChannelId?: string): P
 	const config = home.config;
 	const discordConfig = config.channels.discord as NonNullable<JabbuConfig["channels"]["discord"]>;
 	const sessions = new FakeSessionStore();
-	const daemon = new Daemon(
-		testDaemonOptions({
-			config: {
-				...config,
-				channels: {
-					...config.channels,
-					discord: { ...discordConfig, ...(laneChannelId === undefined ? {} : { laneChannelId }) },
-				},
+	const daemon = testDaemon({
+		config: {
+			...config,
+			channels: {
+				...config.channels,
+				discord: { ...discordConfig, ...(laneChannelId === undefined ? {} : { laneChannelId }) },
 			},
-			channels: [new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }))],
-			log: createLogger({ sink: () => undefined, clock: { now: () => now }, redact }),
-			clock: { now: () => now },
-			stopDrainMs: 10,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		}),
-	);
+		},
+		channels: [new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }))],
+		log: createLogger({ sink: () => undefined, clock: { now: () => now }, redact }),
+		clock: { now: () => now },
+		stopDrainMs: 10,
+		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+	});
 	daemons.push(daemon);
 	await daemon.start();
 	return daemon;

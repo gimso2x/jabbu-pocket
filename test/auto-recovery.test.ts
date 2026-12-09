@@ -7,7 +7,7 @@ import { OriginMailbox } from "../src/core/mailbox";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
 import { proveToolFreeFailure, readSessionEntriesSince, TOOL_FREE_OP_PREFIX } from "../src/core/tool-free-recovery";
 import { composeTurnPrompt, type InboundRecord } from "../src/core/types";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { PENDING_ALERT_AFTER } from "../src/daemon/daemon-constants";
 import { recoverDispatched } from "../src/daemon/recovery";
 import type { ProcessRunner } from "../src/dispatch/omp";
@@ -34,7 +34,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { SendFaultDriver } from "./helpers/send-fault-driver";
 
 const BASE_NOW = Date.parse("2026-11-27T01:00:00Z");
@@ -919,33 +919,31 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 		}> => {
 			const drivers = new Map<string, ControllableDriver>();
 			const waiters = new Map<string, Array<(drv: ControllableDriver) => void>>();
-			const daemon = new Daemon(
-				testDaemonOptions({
-					config,
-					channels: [discordBinding(transport)],
-					driverFactory: (originKey, sessionDir) => {
-						const drv = new ControllableDriver({
-							sessionDir,
-							store: sessions,
-							holdTurns: true,
-							models: ["anthropic/claude-opus-5-5", "zai/glm-5.4"],
-						});
-						drivers.set(originKey, drv);
-						for (const waiter of waiters.get(originKey) ?? []) waiter(drv);
-						waiters.delete(originKey);
-						return drv;
-					},
-					log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-					ompVersion: "0.0.0-test",
-					bootId: "boot-rec",
-					clock,
-					sweepMs: 3_600_000,
-					gateSweepMs: 0,
-					taskSweepMs: 0,
-					pendingRetryMs: 1,
-					usageLimitsRun,
-				}),
-			);
+			const daemon = testDaemon({
+				config,
+				channels: [discordBinding(transport)],
+				driverFactory: (originKey, sessionDir) => {
+					const drv = new ControllableDriver({
+						sessionDir,
+						store: sessions,
+						holdTurns: true,
+						models: ["anthropic/claude-opus-5-5", "zai/glm-5.4"],
+					});
+					drivers.set(originKey, drv);
+					for (const waiter of waiters.get(originKey) ?? []) waiter(drv);
+					waiters.delete(originKey);
+					return drv;
+				},
+				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+				ompVersion: "0.0.0-test",
+				bootId: "boot-rec",
+				clock,
+				sweepMs: 3_600_000,
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+				pendingRetryMs: 1,
+				usageLimitsRun,
+			});
 			daemons.push(daemon);
 			await daemon.start();
 			const waitDriver = (originKey: string): Promise<ControllableDriver> => {
@@ -1054,32 +1052,30 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 		const clock = { now: () => now };
 		const drivers = new Map<string, ControllableDriver>();
 		const waiters = new Map<string, Array<(drv: ControllableDriver) => void>>();
-		const daemon = new Daemon(
-			testDaemonOptions({
-				config,
-				channels: [discordBinding(transport)],
-				driverFactory: (originKey, sessionDir) => {
-					const drv = new ControllableDriver({
-						sessionDir,
-						store: sessions,
-						holdTurns: true,
-						models: ["anthropic/claude-opus-5-5"],
-					});
-					drivers.set(originKey, drv);
-					for (const waiter of waiters.get(originKey) ?? []) waiter(drv);
-					waiters.delete(originKey);
-					return drv;
-				},
-				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-				ompVersion: "0.0.0-test",
-				bootId: "boot-rl",
-				clock,
-				sweepMs: 3_600_000,
-				gateSweepMs: 0,
-				taskSweepMs: 0,
-				pendingRetryMs: 1,
-			}),
-		);
+		const daemon = testDaemon({
+			config,
+			channels: [discordBinding(transport)],
+			driverFactory: (originKey, sessionDir) => {
+				const drv = new ControllableDriver({
+					sessionDir,
+					store: sessions,
+					holdTurns: true,
+					models: ["anthropic/claude-opus-5-5"],
+				});
+				drivers.set(originKey, drv);
+				for (const waiter of waiters.get(originKey) ?? []) waiter(drv);
+				waiters.delete(originKey);
+				return drv;
+			},
+			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+			ompVersion: "0.0.0-test",
+			bootId: "boot-rl",
+			clock,
+			sweepMs: 3_600_000,
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			pendingRetryMs: 1,
+		});
 		daemons.push(daemon);
 		await daemon.start();
 		const waitDriver = (originKey: string): Promise<ControllableDriver> => {

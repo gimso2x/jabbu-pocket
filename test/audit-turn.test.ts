@@ -2,14 +2,14 @@
 // caused (dispatch-audit.jsonl `turn`) can be grouped and matched with that turn's log lines.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import type { CreateMessageArgs } from "../src/discord/transport";
 import { type AuditContext, auditContext } from "../src/dispatch/audit";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { discordBinding, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;
 const SUMMARY = "force push main";
@@ -35,21 +35,19 @@ beforeEach(async () => {
 	transport = new ContextTransport();
 	turnStarted = Promise.withResolvers<string>();
 	driver = new FakeOmpDriver({ sessionDir: join(home.dir, "s"), store: new FakeSessionStore(), holdTurns: true });
-	daemon = new Daemon(
-		testDaemonOptions({
-			config: home.config,
-			channels: [discordBinding(transport)],
-			log: createLogger({
-				sink: (line) => {
-					const opRef = /event=turn_start .*opRef=(\S+)/.exec(line)?.[1];
-					if (opRef !== undefined) turnStarted.resolve(opRef);
-				},
-				clock: { now: () => Date.now() },
-				redact,
-			}),
-			driverFactory: () => driver,
+	daemon = testDaemon({
+		config: home.config,
+		channels: [discordBinding(transport)],
+		log: createLogger({
+			sink: (line) => {
+				const opRef = /event=turn_start .*opRef=(\S+)/.exec(line)?.[1];
+				if (opRef !== undefined) turnStarted.resolve(opRef);
+			},
+			clock: { now: () => Date.now() },
+			redact,
 		}),
-	);
+		driverFactory: () => driver,
+	});
 	await daemon.start();
 });
 

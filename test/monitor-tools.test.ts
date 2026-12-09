@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openBotStore } from "../src/core/origin";
-import { Daemon } from "../src/daemon/daemon";
 import { readStatusFromDb, summarizeMonitors } from "../src/daemon/status";
 import { renderStatusText } from "../src/daemon/status-render";
 import { laneOriginKey } from "../src/lanes/status";
@@ -22,7 +21,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { ROOMY_STATFS, testDaemonOptions } from "./helpers/disk";
+import { ROOMY_STATFS, testDaemon } from "./helpers/disk";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;
 const CHANNEL_ORIGIN = `discord/ch/${CHANNEL}`;
@@ -331,14 +330,12 @@ describe("who gets the tools", () => {
 
 	test("the daemon registers them for the owner DM only", async () => {
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon(
-			testDaemonOptions({
-				config: home.config,
-				channels: [discordBinding(new WaitingDiscordTransport())],
-				log,
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			}),
-		);
+		const daemon = testDaemon({
+			config: home.config,
+			channels: [discordBinding(new WaitingDiscordTransport())],
+			log,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
 		await daemon.start();
 		try {
 			const names = (origin: string) => daemon.hostToolsFor(origin).map((tool) => tool.name);
@@ -354,14 +351,12 @@ describe("who gets the tools", () => {
 		const sessions = new FakeSessionStore();
 		const discordDm = ORIGIN;
 		const discordThread = `${CHANNEL_ORIGIN}/t/222222222222222222`;
-		const daemon = new Daemon(
-			testDaemonOptions({
-				config: home.config,
-				channels: [discordBinding(new WaitingDiscordTransport())],
-				log,
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			}),
-		);
+		const daemon = testDaemon({
+			config: home.config,
+			channels: [discordBinding(new WaitingDiscordTransport())],
+			log,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
 		await daemon.start();
 		try {
 			const names = (origin: string) => daemon.hostToolsFor(origin).map((tool) => tool.name);

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } from "../src/config";
 import { chatOriginKey, GRAMMAR, parseChatOrigin, platformOfConversationId } from "../src/core/origin-key";
-import { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { channelBindings } from "../src/daemon/run";
 import { WEB_LANE_REFUSED } from "../src/daemon/thread-target";
@@ -15,7 +14,7 @@ import { redact } from "../src/redact";
 import { readWebMessages } from "../src/store/web-messages";
 import { makeHome } from "./helpers/bot-home";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 let home = "";
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -116,19 +115,17 @@ describe("AC-1: web channel optionality and standalone daemon boot", () => {
 		expect(channels.map((binding) => binding.port.platform)).toEqual(["web"]);
 
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon(
-			testDaemonOptions({
-				config,
-				channels,
-				log,
-				clock,
-				bootId: "boot-web-only",
-				gateSweepMs: 0,
-				taskSweepMs: 0,
-				sweepMs: 3_600_000,
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			}),
-		);
+		const daemon = testDaemon({
+			config,
+			channels,
+			log,
+			clock,
+			bootId: "boot-web-only",
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			sweepMs: 3_600_000,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
 		cleanups.push(() => daemon.stop());
 		await daemon.start();
 
@@ -235,27 +232,25 @@ describe("AC-3: web origin grammar and lane refusal", () => {
 		});
 		const prompts: string[] = [];
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon(
-			testDaemonOptions({
-				config,
-				channels: channelBindings(config, {}, log),
-				log,
-				clock,
-				bootId: "boot-web-lane",
-				gateSweepMs: 0,
-				taskSweepMs: 0,
-				sweepMs: 3_600_000,
-				driverFactory: (_origin, sessionDir) =>
-					new FakeOmpDriver({
-						sessionDir,
-						store: sessions,
-						respond: (prompt) => {
-							prompts.push(prompt);
-							return `ECHO ${prompt}`;
-						},
-					}),
-			}),
-		);
+		const daemon = testDaemon({
+			config,
+			channels: channelBindings(config, {}, log),
+			log,
+			clock,
+			bootId: "boot-web-lane",
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			sweepMs: 3_600_000,
+			driverFactory: (_origin, sessionDir) =>
+				new FakeOmpDriver({
+					sessionDir,
+					store: sessions,
+					respond: (prompt) => {
+						prompts.push(prompt);
+						return `ECHO ${prompt}`;
+					},
+				}),
+		});
 		cleanups.push(() => daemon.stop());
 		await daemon.start();
 

@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
 import { buildLaneOutcomeCard, laneHoldActionId, lanePublishActionId, parseLaneActionId } from "../src/lanes/card";
 import { EXTERNAL_PR_LANE, laneLandBlockers } from "../src/lanes/land";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
@@ -32,7 +31,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
@@ -815,18 +814,16 @@ describe("through the daemon: `!pr` in a closed lane's thread", () => {
 		const sessions = new FakeSessionStore();
 		const drivers = new Map<string, FakeOmpDriver>();
 		const clock = { now: () => Date.now() };
-		const daemon = new Daemon(
-			testDaemonOptions({
-				config: laneConfig(),
-				channels: [discordBinding(transport)],
-				log: createLogger({ sink: () => undefined, clock, redact }),
-				driverFactory: (origin, sessionDir) => {
-					const driver = new FakeOmpDriver({ sessionDir, store: sessions });
-					drivers.set(origin, driver);
-					return driver;
-				},
-			}),
-		);
+		const daemon = testDaemon({
+			config: laneConfig(),
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: () => undefined, clock, redact }),
+			driverFactory: (origin, sessionDir) => {
+				const driver = new FakeOmpDriver({ sessionDir, store: sessions });
+				drivers.set(origin, driver);
+				return driver;
+			},
+		});
 		try {
 			await daemon.start();
 			await daemon.inject({ origin: `discord/dm/${OWNER_DM}`, asOwner: true, text: `작업: ask @${repo}` });

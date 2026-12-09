@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tasksCommand } from "../src/cli/tasks";
 import { tasksLand } from "../src/cli/tasks-land";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { type LandEntryHost, landReviewed } from "../src/daemon/daemon-task-land-entry";
 import { callDaemon, startIpcServer } from "../src/daemon/ipc";
@@ -21,7 +21,7 @@ import type { TaskEvaluation } from "../src/tasks/evaluate";
 import { landTask, type TaskLandDeps } from "../src/tasks/land";
 import type { TaskRow } from "../src/tasks/ledger";
 import { GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111";
 const THREAD = "222222222222222222";
@@ -68,20 +68,18 @@ beforeEach(async () => {
 	transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 	transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon(
-		testDaemonOptions({
-			config: home.config,
-			channels: [new DiscordBinding(new DiscordChannel(transport, { ownerUserId: OWNER }), { peerPartWaitMs: 0 })],
-			log: createLogger({ sink: () => {}, clock, redact }),
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			taskLand: async (row, deps) => {
-				landModes.push(deps.mode);
-				landEntered.resolve();
-				await landGate;
-				return landTask(row, { ...deps, judge: () => judge() });
-			},
-		}),
-	);
+	daemon = testDaemon({
+		config: home.config,
+		channels: [new DiscordBinding(new DiscordChannel(transport, { ownerUserId: OWNER }), { peerPartWaitMs: 0 })],
+		log: createLogger({ sink: () => {}, clock, redact }),
+		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		taskLand: async (row, deps) => {
+			landModes.push(deps.mode);
+			landEntered.resolve();
+			await landGate;
+			return landTask(row, { ...deps, judge: () => judge() });
+		},
+	});
 	await daemon.start();
 });
 

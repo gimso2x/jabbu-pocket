@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { PR_LAND_POLL_MS, type PrLandCrashPoint } from "../src/lanes/pr-land-steps";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
@@ -13,7 +13,7 @@ import { acceptanceItems } from "../src/tasks/docs";
 import { landTask } from "../src/tasks/land";
 import type { TaskLandRecord } from "../src/tasks/ledger-schema";
 import { discordBinding, GUILD, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { FakeGh } from "./helpers/fake-gh";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
@@ -111,44 +111,42 @@ async function boot(): Promise<{ world: World; start: (crashAt: PrLandCrashPoint
 	transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 	transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
 	const start = async (crashAt: PrLandCrashPoint | undefined): Promise<Daemon> => {
-		const daemon = new Daemon(
-			testDaemonOptions({
-				config,
-				channels: [discordBinding(transport)],
-				clock,
-				log: createLogger({ sink: () => undefined, clock, redact }),
-				taskSweepMs: 0,
-				gateSweepMs: 0,
-				herdrRun: async () => ({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }),
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-				// The re-judgement is counted: a recovery must never run it.
-				taskLand: (row, deps) =>
-					landTask(row, {
-						...deps,
-						judge: async () => {
-							judged.calls += 1;
-							return {
-								ok: true,
-								judgement: { problems: [], integrityWarnings: [] } as Partial<TaskJudgement> as TaskJudgement,
-							};
-						},
-					}),
-				prLand: {
-					tools: fake.tools,
-					seams: {
-						git: (args) => fake.tools.git(args, { cwd: repo, signal: AbortSignal.timeout(60_000) }),
-						checkLeaks,
-						gitleaks,
-						crash: (point) => {
-							if (point === crashAt && deaths.length === 0) {
-								deaths.push(point);
-								throw new Died(point);
-							}
-						},
+		const daemon = testDaemon({
+			config,
+			channels: [discordBinding(transport)],
+			clock,
+			log: createLogger({ sink: () => undefined, clock, redact }),
+			taskSweepMs: 0,
+			gateSweepMs: 0,
+			herdrRun: async () => ({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }),
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			// The re-judgement is counted: a recovery must never run it.
+			taskLand: (row, deps) =>
+				landTask(row, {
+					...deps,
+					judge: async () => {
+						judged.calls += 1;
+						return {
+							ok: true,
+							judgement: { problems: [], integrityWarnings: [] } as Partial<TaskJudgement> as TaskJudgement,
+						};
+					},
+				}),
+			prLand: {
+				tools: fake.tools,
+				seams: {
+					git: (args) => fake.tools.git(args, { cwd: repo, signal: AbortSignal.timeout(60_000) }),
+					checkLeaks,
+					gitleaks,
+					crash: (point) => {
+						if (point === crashAt && deaths.length === 0) {
+							deaths.push(point);
+							throw new Died(point);
+						}
 					},
 				},
-			}),
-		);
+			},
+		});
 		daemons.push(daemon);
 		await daemon.start();
 		return daemon;

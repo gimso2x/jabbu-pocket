@@ -10,7 +10,7 @@ import { THREAD_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
 import { normalizeInbound } from "../src/core/normalize";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { CURRENT_REQUEST_MARKER, type InboundRecord } from "../src/core/types";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { INTERRUPTED_NOTICE, recoverDispatched } from "../src/daemon/recovery";
 import type { DiscordInteraction, DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
@@ -29,7 +29,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -118,29 +118,27 @@ describe("daemon: channel roots are isolated sessions", () => {
 		const clock = { now: () => Date.now() };
 		const discord = home.config.channels.discord;
 		if (discord === undefined) throw new Error("makeHome has no channels.discord");
-		daemon = new Daemon(
-			testDaemonOptions({
-				config: {
-					...home.config,
-					channels: { discord: { ...discord, mentionFreeChannels: [CH] } },
-					herdr: {},
-				},
-				channels: [discordBinding(transport)],
-				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-				stopDrainMs: 0,
-				driverFactory: (origin, sessionDir) => {
-					const driver = new FakeOmpDriver({
-						sessionDir,
-						store: sessions,
-						holdTurns: hold(origin),
-						respond: (text, steers) =>
-							`ECHO ${[requestOf(`prompt:${text}`), ...steers.map((steer) => requestOf(`steer:${steer}`))].map((call) => call.slice(call.indexOf(":") + 1)).join(" | ")}`,
-					});
-					drivers.set(origin, driver);
-					return driver;
-				},
-			}),
-		);
+		daemon = testDaemon({
+			config: {
+				...home.config,
+				channels: { discord: { ...discord, mentionFreeChannels: [CH] } },
+				herdr: {},
+			},
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+			stopDrainMs: 0,
+			driverFactory: (origin, sessionDir) => {
+				const driver = new FakeOmpDriver({
+					sessionDir,
+					store: sessions,
+					holdTurns: hold(origin),
+					respond: (text, steers) =>
+						`ECHO ${[requestOf(`prompt:${text}`), ...steers.map((steer) => requestOf(`steer:${steer}`))].map((call) => call.slice(call.indexOf(":") + 1)).join(" | ")}`,
+				});
+				drivers.set(origin, driver);
+				return driver;
+			},
+		});
 		await daemon.start();
 	}
 

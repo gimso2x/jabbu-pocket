@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { openBotStore } from "../src/core/origin";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { startIpcServer } from "../src/daemon/ipc";
 import { readStatusFromDb } from "../src/daemon/status";
 import { createLogger } from "../src/log";
@@ -13,7 +13,7 @@ import { openTaskLedger, TaskLedger } from "../src/tasks/ledger";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { runCliCapture } from "./helpers/daemon-process";
-import { ROOMY_STATFS, testDaemonOptions } from "./helpers/disk";
+import { ROOMY_STATFS, testDaemon } from "./helpers/disk";
 
 let home: TestHome;
 const stops: Array<() => void> = [];
@@ -201,18 +201,16 @@ describe("inject origin ids (qa-j n26)", () => {
 	beforeEach(async () => {
 		ownerHome = makeHome("jabbu-inject-ids-");
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon(
-			testDaemonOptions({
-				config: ownerHome.config,
-				channels: [discordBinding(new WaitingDiscordTransport())],
-				clock: { now: () => Date.now() },
-				log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact: (text) => text }),
-				sweepMs: 3_600_000,
-				gateSweepMs: 0,
-				taskSweepMs: 0,
-				driverFactory: () => new FakeOmpDriver({ sessionDir: join(ownerHome.dir, "s"), store: sessions }),
-			}),
-		);
+		daemon = testDaemon({
+			config: ownerHome.config,
+			channels: [discordBinding(new WaitingDiscordTransport())],
+			clock: { now: () => Date.now() },
+			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact: (text) => text }),
+			sweepMs: 3_600_000,
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			driverFactory: () => new FakeOmpDriver({ sessionDir: join(ownerHome.dir, "s"), store: sessions }),
+		});
 		await daemon.start();
 	});
 	afterEach(async () => {

@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ChannelBinding } from "../src/channel/adapter";
 import type { JabbuConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { readSweepHeartbeat } from "../src/daemon/heartbeat";
 import { renderStatusText } from "../src/daemon/status";
 import { DiscordBinding } from "../src/discord/binding";
@@ -13,7 +13,7 @@ import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { makeHome, OWNER, PendingDiscordTransport, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { echoes } from "./helpers/turn-prompt";
 
 const DISCORD_DM = "123456789012345678"; // gitleaks:allow (fake snowflake)
@@ -63,21 +63,19 @@ async function boot(
 	if (discord !== undefined) {
 		channels.push(new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }), discordOptions));
 	}
-	daemon = new Daemon(
-		testDaemonOptions({
-			config,
-			channels,
-			log: createLogger({
-				sink: (line) => {
-					logs.push(line);
-					for (const waiter of [...logWaiters]) waiter();
-				},
-				clock,
-				redact,
-			}),
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+	daemon = testDaemon({
+		config,
+		channels,
+		log: createLogger({
+			sink: (line) => {
+				logs.push(line);
+				for (const waiter of [...logWaiters]) waiter();
+			},
+			clock,
+			redact,
 		}),
-	);
+		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+	});
 	await daemon.start();
 }
 

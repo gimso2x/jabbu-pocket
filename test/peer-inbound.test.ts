@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { PEER_HOP_NOTICE } from "../src/channel/inbound";
 import { normalizePeerInbound, originKeyForMessage, threadRefOf } from "../src/core/normalize";
 import { isTurnPromptFor, parseCommand, promptTextOf } from "../src/core/types";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import type { DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
@@ -31,7 +31,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 
 const PEER = "200000000000000001";
@@ -211,33 +211,31 @@ describe("daemon: peer bot input", () => {
 		const peerBots = [{ userId: PEER, name: "떡" }];
 		const discord = home.config.channels.discord;
 		if (discord === undefined) throw new Error("makeHome without channels.discord");
-		const started = new Daemon(
-			testDaemonOptions({
-				config: {
-					...home.config,
-					channels: {
-						...home.config.channels,
-						discord: { ...discord, mentionFreeChannels: [CH], peerBots, laneChannelId: CH },
-					},
-					...config,
+		const started = testDaemon({
+			config: {
+				...home.config,
+				channels: {
+					...home.config.channels,
+					discord: { ...discord, mentionFreeChannels: [CH], peerBots, laneChannelId: CH },
 				},
-				channels: [discordBinding(transport, { peerBots })],
-				clock,
-				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-				bootId: "boot-peer",
-				stopDrainMs: 0,
-				sweepMs: 3_600_000,
-				gateSweepMs: 0,
-				taskSweepMs: 0,
-				driverFactory: (origin, sessionDir) => {
-					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: hold });
-					// The same call the real driver factory makes, at the moment the child is created.
-					const defs = (daemon ?? started).hostToolsFor(origin);
-					built.push({ origin, tools: defs.map((t) => t.name), defs, driver });
-					return driver;
-				},
-			}),
-		);
+				...config,
+			},
+			channels: [discordBinding(transport, { peerBots })],
+			clock,
+			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+			bootId: "boot-peer",
+			stopDrainMs: 0,
+			sweepMs: 3_600_000,
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			driverFactory: (origin, sessionDir) => {
+				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: hold });
+				// The same call the real driver factory makes, at the moment the child is created.
+				const defs = (daemon ?? started).hostToolsFor(origin);
+				built.push({ origin, tools: defs.map((t) => t.name), defs, driver });
+				return driver;
+			},
+		});
 		daemon = started;
 		await started.start();
 		return started;

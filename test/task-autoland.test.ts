@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TOP_LEVEL_TS } from "../src/core/normalize";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordCallError } from "../src/discord/transport";
 import { dispatchEnv, type ProcessRunner, type RunProcessResult } from "../src/dispatch/omp";
 import { receiptNowOf } from "../src/lanes/land";
@@ -23,7 +23,7 @@ import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { migrateTaskSchema } from "../src/tasks/ledger-schema";
 import { autoLandBlockers, buildReachedCard, holdingIntegrityWarnings } from "../src/tasks/notify";
 import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111";
 const THREAD = "222222222222222222";
@@ -64,14 +64,12 @@ beforeEach(async () => {
 	logs = [];
 	transport = threadTransport();
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon(
-		testDaemonOptions({
-			config: home.config,
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		}),
-	);
+	daemon = testDaemon({
+		config: home.config,
+		channels: [discordBinding(transport)],
+		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+	});
 	await daemon.start();
 });
 
@@ -208,25 +206,23 @@ describe("daemon autoLand: core landing seam (task-core-land)", () => {
 		gate = undefined;
 		entered = Promise.withResolvers<void>();
 		const sessions = new FakeSessionStore();
-		gated = new Daemon(
-			testDaemonOptions({
-				config: gatedHome.config,
-				channels: [discordBinding(gatedTransport)],
-				log: createLogger({ sink: () => {}, clock, redact }),
-				// Every turn stays running: a handed-off "머지해" turn is still going while the test calls again.
-				driverFactory: (_origin, sessionDir) => {
-					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
-					drivers.push(driver);
-					return driver;
-				},
-				taskLand: async (row) => {
-					landCalls.push(row);
-					entered.resolve();
-					if (gate !== undefined) await gate;
-					return answer;
-				},
-			}),
-		);
+		gated = testDaemon({
+			config: gatedHome.config,
+			channels: [discordBinding(gatedTransport)],
+			log: createLogger({ sink: () => {}, clock, redact }),
+			// Every turn stays running: a handed-off "머지해" turn is still going while the test calls again.
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
+				drivers.push(driver);
+				return driver;
+			},
+			taskLand: async (row) => {
+				landCalls.push(row);
+				entered.resolve();
+				if (gate !== undefined) await gate;
+				return answer;
+			},
+		});
 		await gated.start();
 	});
 
@@ -432,30 +428,28 @@ describe("[TASK] review·QA gate (task-review-qa-gate)", () => {
 			}
 			return answers.qa;
 		};
-		gd = new Daemon(
-			testDaemonOptions({
-				config: {
-					...gh.config,
-					taskAutoLand: {
-						repos: [repo],
-						review: { model: "rev/model", confident: { maxRisk: "L3", minConfidence: 0.8 } },
-						qa: { overlay, model: QA_MODEL },
-					},
+		gd = testDaemon({
+			config: {
+				...gh.config,
+				taskAutoLand: {
+					repos: [repo],
+					review: { model: "rev/model", confident: { maxRisk: "L3", minConfidence: 0.8 } },
+					qa: { overlay, model: QA_MODEL },
 				},
-				channels: [discordBinding(gt)],
-				log: createLogger({ sink: () => {}, clock, redact }),
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
-				laneReviewRun: run,
-				taskLand: async (row, deps) => {
-					order.push("land");
-					if (landHold !== undefined) {
-						landEntered.resolve();
-						await landHold;
-					}
-					return landTask(row, { ...deps, judge: async () => ({ ok: true, judgement: clean([]) }) });
-				},
-			}),
-		);
+			},
+			channels: [discordBinding(gt)],
+			log: createLogger({ sink: () => {}, clock, redact }),
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
+			laneReviewRun: run,
+			taskLand: async (row, deps) => {
+				order.push("land");
+				if (landHold !== undefined) {
+					landEntered.resolve();
+					await landHold;
+				}
+				return landTask(row, { ...deps, judge: async () => ({ ok: true, judgement: clean([]) }) });
+			},
+		});
 		await gd.start();
 	});
 
@@ -789,39 +783,37 @@ describe("원격 pr 직접 autoLand·오너 머지 버튼(AC-11f)", () => {
 		ghCalls = [];
 		gitCalls = [];
 		gateCalls = [];
-		rd = new Daemon(
-			testDaemonOptions({
-				config: {
-					...rh.config,
-					dispatchHosts: { wsl: { ssh: "wsl-ssh", workDir: "/w" } },
-					lanes: { land: { "/r/local": { mode: "pr", remotes: { wsl: "/r/repo" } } } },
-					taskAutoLand: {
-						repos: ["/r/local"],
-						review: { model: "rev/model", confident: { maxRisk: "L3", minConfidence: 0.8 } },
-						qa: { overlay: QA_OVERLAY, model: "zai/test-qa:high" },
+		rd = testDaemon({
+			config: {
+				...rh.config,
+				dispatchHosts: { wsl: { ssh: "wsl-ssh", workDir: "/w" } },
+				lanes: { land: { "/r/local": { mode: "pr", remotes: { wsl: "/r/repo" } } } },
+				taskAutoLand: {
+					repos: ["/r/local"],
+					review: { model: "rev/model", confident: { maxRisk: "L3", minConfidence: 0.8 } },
+					qa: { overlay: QA_OVERLAY, model: "zai/test-qa:high" },
+				},
+			},
+			channels: [discordBinding(rt)],
+			log: createLogger({ sink: () => {}, clock, redact }),
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
+			taskLand: async (row) => {
+				landCalls.push(row);
+				return { state: "pr-open", url: "https://github.com/acme/widgets/pull/7" };
+			},
+			prLand: {
+				tools: {
+					git: async (argv) => {
+						gitCalls.push(argv);
+						return { code: 1, stdout: "", stderr: "forbidden" };
+					},
+					gh: async (argv) => {
+						ghCalls.push(argv);
+						return { code: 1, stdout: "", stderr: "forbidden" };
 					},
 				},
-				channels: [discordBinding(rt)],
-				log: createLogger({ sink: () => {}, clock, redact }),
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
-				taskLand: async (row) => {
-					landCalls.push(row);
-					return { state: "pr-open", url: "https://github.com/acme/widgets/pull/7" };
-				},
-				prLand: {
-					tools: {
-						git: async (argv) => {
-							gitCalls.push(argv);
-							return { code: 1, stdout: "", stderr: "forbidden" };
-						},
-						gh: async (argv) => {
-							ghCalls.push(argv);
-							return { code: 1, stdout: "", stderr: "forbidden" };
-						},
-					},
-				},
-			}),
-		);
+			},
+		});
 		await rd.start();
 	});
 
@@ -943,18 +935,16 @@ describe("autoLand re-judgement reuses the ledger check cache (r41 F1)", () => {
 		home = makeHome("jabbu-autoland-cache-home-");
 		transport = threadTransport();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon(
-			testDaemonOptions({
-				config: home.config,
-				channels: [discordBinding(transport)],
-				log: createLogger({ sink: () => {}, clock, redact }),
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-				taskLand: async (_row, deps) => {
-					evaluations.push(await deps.judge(_row));
-					return { state: "blocked", reason: "seam" };
-				},
-			}),
-		);
+		daemon = testDaemon({
+			config: home.config,
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: () => {}, clock, redact }),
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			taskLand: async (_row, deps) => {
+				evaluations.push(await deps.judge(_row));
+				return { state: "blocked", reason: "seam" };
+			},
+		});
 		await daemon.start();
 	});
 

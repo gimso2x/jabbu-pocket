@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as fc from "fast-check";
 import { previewLine } from "../src/core/preview-line";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
 import { DiscordChannel } from "../src/discord/channel";
 import { type HerdrAgentStatusResult, realProcessRunner, setLocalHerdrBin } from "../src/dispatch/omp";
@@ -53,7 +53,7 @@ import { discordBinding, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscor
 import { registryOf } from "./helpers/channels";
 import { killSpawned, runMain } from "./helpers/daemon-process";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { git as gitFixture } from "./helpers/git-fixtures";
 import { assertAsyncProp } from "./helpers/prop";
 
@@ -2137,23 +2137,21 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 		herdrTimeouts = [];
 		herdrAgents = [];
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon(
-			testDaemonOptions({
-				herdrRun: async (cmd, opts) => {
-					herdrCalls.push(cmd);
-					herdrTimeouts.push(opts.timeoutMs);
-					const agents = herdrAgents.map((name) => ({ name, pane_id: `p-${name}`, agent_status: "idle" }));
-					return { code: 0, stdout: JSON.stringify({ result: { agents } }), timedOut: false };
-				},
-				config: { ...home.config, herdr: {} },
-				channels: [discordBinding(transport)],
-				clock,
-				log: createLogger({ sink: () => undefined, clock, redact }),
-				taskSweepMs: 0,
-				gateSweepMs: 0,
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			}),
-		);
+		daemon = testDaemon({
+			herdrRun: async (cmd, opts) => {
+				herdrCalls.push(cmd);
+				herdrTimeouts.push(opts.timeoutMs);
+				const agents = herdrAgents.map((name) => ({ name, pane_id: `p-${name}`, agent_status: "idle" }));
+				return { code: 0, stdout: JSON.stringify({ result: { agents } }), timedOut: false };
+			},
+			config: { ...home.config, herdr: {} },
+			channels: [discordBinding(transport)],
+			clock,
+			log: createLogger({ sink: () => undefined, clock, redact }),
+			taskSweepMs: 0,
+			gateSweepMs: 0,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
 		await daemon.start();
 	});
 
@@ -2265,18 +2263,16 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 	test("with herdrBoard.url the daemon's Outcome card links the dashboard diff view of the task", async () => {
 		await daemon.stop();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon(
-			testDaemonOptions({
-				herdrRun: async () => ({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }),
-				config: { ...home.config, herdr: {}, herdrBoard: { url: "https://board.test/", api: "http://127.0.0.1:9" } },
-				channels: [discordBinding(transport)],
-				clock,
-				log: createLogger({ sink: () => undefined, clock, redact }),
-				taskSweepMs: 0,
-				gateSweepMs: 0,
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			}),
-		);
+		daemon = testDaemon({
+			herdrRun: async () => ({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }),
+			config: { ...home.config, herdr: {}, herdrBoard: { url: "https://board.test/", api: "http://127.0.0.1:9" } },
+			channels: [discordBinding(transport)],
+			clock,
+			log: createLogger({ sink: () => undefined, clock, redact }),
+			taskSweepMs: 0,
+			gateSweepMs: 0,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
 		await daemon.start();
 		const row = registerWithDocs(true);
 		await daemon.sweepTasks();
@@ -2344,22 +2340,20 @@ describe("daemon: herdr off (config without herdr)", () => {
 		const lines: string[] = [];
 		const herdrCalls: string[][] = [];
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon(
-			testDaemonOptions({
-				herdrRun: async (cmd) => {
-					herdrCalls.push(cmd);
-					return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
-				},
-				config,
-				channels: [discordBinding(new WaitingDiscordTransport())],
-				clock,
-				log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
-				bootId: "boot-herdr-off",
-				taskSweepMs: 0,
-				gateSweepMs: 0,
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			}),
-		);
+		daemon = testDaemon({
+			herdrRun: async (cmd) => {
+				herdrCalls.push(cmd);
+				return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
+			},
+			config,
+			channels: [discordBinding(new WaitingDiscordTransport())],
+			clock,
+			log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
+			bootId: "boot-herdr-off",
+			taskSweepMs: 0,
+			gateSweepMs: 0,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
 		await daemon.start();
 		return { lines, herdrCalls, daemon };
 	}

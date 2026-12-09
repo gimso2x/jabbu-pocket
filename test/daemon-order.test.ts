@@ -5,12 +5,12 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { ChannelBinding } from "../src/channel/adapter";
 import { openBotStore } from "../src/core/origin";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { until } from "./helpers/process-wait";
 
 const DEAD = `discord/dm/${OWNER_DM}`; // an origin whose dispatched row a dead process left behind
@@ -98,25 +98,23 @@ function build(opts: {
 	driver?: (sessionDir: string) => FakeOmpDriver;
 	stopDrainMs?: number;
 }): Daemon {
-	const built: Daemon = new Daemon(
-		testDaemonOptions({
-			config: home.config,
-			channels: [opts.binding],
-			log: createLogger({
-				sink: (line) => {
-					for (const name of ["daemon_start", "recovery_done", "daemon_ready", "daemon_stop"])
-						if (line.includes(`event=${name}`)) events.push(`log ${name}`);
-				},
-				clock,
-				redact,
-			}),
-			...(opts.stopDrainMs === undefined ? {} : { stopDrainMs: opts.stopDrainMs }),
-			driverFactory: (origin, sessionDir) => {
-				events.push(`driver ${origin === DEAD ? "recovery" : "fresh"} socket=${existsSync(built.socketPath)}`);
-				return opts.driver?.(sessionDir) ?? new FakeOmpDriver({ sessionDir, store: sessions });
+	const built: Daemon = testDaemon({
+		config: home.config,
+		channels: [opts.binding],
+		log: createLogger({
+			sink: (line) => {
+				for (const name of ["daemon_start", "recovery_done", "daemon_ready", "daemon_stop"])
+					if (line.includes(`event=${name}`)) events.push(`log ${name}`);
 			},
+			clock,
+			redact,
 		}),
-	);
+		...(opts.stopDrainMs === undefined ? {} : { stopDrainMs: opts.stopDrainMs }),
+		driverFactory: (origin, sessionDir) => {
+			events.push(`driver ${origin === DEAD ? "recovery" : "fresh"} socket=${existsSync(built.socketPath)}`);
+			return opts.driver?.(sessionDir) ?? new FakeOmpDriver({ sessionDir, store: sessions });
+		},
+	});
 	return built;
 }
 

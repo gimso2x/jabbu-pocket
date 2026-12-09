@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscordChannelConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { WEB_LANE_REFUSED } from "../src/daemon/thread-target";
 import type { LaneRow } from "../src/lanes/status";
 import { isClosedLaneQuestion } from "../src/lanes/trigger";
@@ -22,7 +22,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -54,23 +54,21 @@ afterEach(async () => {
 
 /** Lanes open in the server channel; a DM conversation asks for them there. */
 async function startDaemon(): Promise<Daemon> {
-	const daemon = new Daemon(
-		testDaemonOptions({
-			config: {
-				...home.config,
-				channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
-				// A lane start must not depend on how many omp sessions this machine runs right now.
-				hostSessionCeiling: 0,
-			},
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			driverFactory: (origin, sessionDir) => {
-				const driver = new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() });
-				drivers.set(origin, driver);
-				return driver;
-			},
-		}),
-	);
+	const daemon = testDaemon({
+		config: {
+			...home.config,
+			channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
+			// A lane start must not depend on how many omp sessions this machine runs right now.
+			hostSessionCeiling: 0,
+		},
+		channels: [discordBinding(transport)],
+		log: createLogger({ sink: () => undefined, clock, redact }),
+		driverFactory: (origin, sessionDir) => {
+			const driver = new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() });
+			drivers.set(origin, driver);
+			return driver;
+		},
+	});
 	daemons.push(daemon);
 	await daemon.start();
 	return daemon;

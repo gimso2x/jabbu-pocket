@@ -3,7 +3,7 @@
 // injected instructions — and a read past the deadline only costs the context.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { THREAD_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import type { DiscordBinding } from "../src/discord/binding";
 import type { DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
@@ -11,7 +11,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { discordBinding, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { turnPrompt } from "./helpers/turn-prompt";
 
 const BOT = "500000000000000000";
@@ -39,25 +39,23 @@ async function boot(threadContextTimeoutMs?: number): Promise<void> {
 	if (configured === undefined) throw new Error("makeHome without channels.discord");
 	const sessions = new FakeSessionStore();
 	const clock = { now: () => Date.now() };
-	daemon = new Daemon(
-		testDaemonOptions({
-			config: { ...home.config, channels: { ...home.config.channels, discord: { ...configured, peerBots } } },
-			channels: [discordBinding(discord, { peerBots })],
-			clock,
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			bootId: "boot-discord-ctx",
-			...(threadContextTimeoutMs === undefined ? {} : { threadContextTimeoutMs }),
-			stopDrainMs: 0,
-			sweepMs: 3_600_000,
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new FakeOmpDriver({ sessionDir, store: sessions });
-				drivers.push(driver);
-				return driver;
-			},
-		}),
-	);
+	daemon = testDaemon({
+		config: { ...home.config, channels: { ...home.config.channels, discord: { ...configured, peerBots } } },
+		channels: [discordBinding(discord, { peerBots })],
+		clock,
+		log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+		bootId: "boot-discord-ctx",
+		...(threadContextTimeoutMs === undefined ? {} : { threadContextTimeoutMs }),
+		stopDrainMs: 0,
+		sweepMs: 3_600_000,
+		gateSweepMs: 0,
+		taskSweepMs: 0,
+		driverFactory: (_origin, sessionDir) => {
+			const driver = new FakeOmpDriver({ sessionDir, store: sessions });
+			drivers.push(driver);
+			return driver;
+		},
+	});
 	await daemon.start();
 }
 

@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordChannel } from "../src/discord/channel";
 import type { DiscordInteraction } from "../src/discord/transport";
 import { createLogger } from "../src/log";
@@ -61,7 +61,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const CHANNEL = OWNER_DM;
 const ORIGIN = `discord/dm/${CHANNEL}`;
@@ -1254,14 +1254,12 @@ describe("approval through the daemon (adapter owner gate, logs)", () => {
 	test("a non-owner click does nothing; the owner's click resolves the tool and logs approval_click", async () => {
 		const transport = new ButtonTransport();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon(
-			testDaemonOptions({
-				config: home.config,
-				channels: [discordBinding(transport)],
-				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			}),
-		);
+		daemon = testDaemon({
+			config: home.config,
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
 		await daemon.start();
 		const approval = daemon
 			.hostToolsFor(ORIGIN)
@@ -1302,14 +1300,12 @@ describe("file upload thread routing (daemon)", () => {
 	test("a DM upload lands in the origin's newest inbound thread; a lane's upload in the lane thread", async () => {
 		const transport = new WaitingDiscordTransport();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon(
-			testDaemonOptions({
-				config: home.config,
-				channels: [discordBinding(transport)],
-				log: quietLog(),
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			}),
-		);
+		daemon = testDaemon({
+			config: home.config,
+			channels: [discordBinding(transport)],
+			log: quietLog(),
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
 		await daemon.start();
 		await transport.emitMessage(ownerMessage("700000000000000001", "흐름 다이어그램 그려줘"));
 		const file = join(home.config.workspaceDir, "flow.html");
@@ -1347,24 +1343,22 @@ describe("file upload thread routing (daemon)", () => {
 		const sessions = new FakeSessionStore();
 		const drivers: FakeOmpDriver[] = [];
 		const steerDelivered = Promise.withResolvers<void>();
-		daemon = new Daemon(
-			testDaemonOptions({
-				config: home.config,
-				channels: [discordBinding(transport)],
-				log: createLogger({
-					sink: (line) => {
-						if (line.includes("event=steer_delivered")) steerDelivered.resolve();
-					},
-					clock,
-					redact,
-				}),
-				driverFactory: (_origin, sessionDir) => {
-					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
-					drivers.push(driver);
-					return driver;
+		daemon = testDaemon({
+			config: home.config,
+			channels: [discordBinding(transport)],
+			log: createLogger({
+				sink: (line) => {
+					if (line.includes("event=steer_delivered")) steerDelivered.resolve();
 				},
+				clock,
+				redact,
 			}),
-		);
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
+				drivers.push(driver);
+				return driver;
+			},
+		});
 		await daemon.start();
 		const running = await daemon.inject({ origin: ORIGIN, asOwner: true, text: "long task" });
 		await transport.waitForPosts((text) => text.startsWith("⏳"), 1);

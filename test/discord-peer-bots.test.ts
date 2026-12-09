@@ -6,7 +6,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { ChannelBinding } from "../src/channel/adapter";
 import type { JabbuConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger } from "../src/log";
@@ -15,7 +15,7 @@ import { writeFreeze } from "../src/ops/freeze";
 import { redact } from "../src/redact";
 import { type FloorsSurface, spawnSystemPrompt } from "../src/safety/prompt";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const PEER = "200000000000000001";
 const STRANGER = "200000000000000009";
@@ -117,30 +117,28 @@ async function boot(config: JabbuConfig, discord: WaitingDiscordTransport, hold 
 		}),
 	];
 	const clock = { now: () => Date.now() };
-	const started = new Daemon(
-		testDaemonOptions({
-			config,
-			channels,
-			clock,
-			log: createLogger({
-				sink: (line) => {
-					lines.push(line);
-					for (const waiter of [...waiters]) waiter();
-				},
-				clock,
-				redact,
-			}),
-			bootId: "boot-discord-peer",
-			stopDrainMs: 0,
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			driverFactory: (origin, sessionDir) => {
-				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: hold });
-				built.push({ origin, tools: (daemon ?? started).hostToolsFor(origin).map((t) => t.name), driver });
-				return driver;
+	const started = testDaemon({
+		config,
+		channels,
+		clock,
+		log: createLogger({
+			sink: (line) => {
+				lines.push(line);
+				for (const waiter of [...waiters]) waiter();
 			},
+			clock,
+			redact,
 		}),
-	);
+		bootId: "boot-discord-peer",
+		stopDrainMs: 0,
+		gateSweepMs: 0,
+		taskSweepMs: 0,
+		driverFactory: (origin, sessionDir) => {
+			const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: hold });
+			built.push({ origin, tools: (daemon ?? started).hostToolsFor(origin).map((t) => t.name), driver });
+			return driver;
+		},
+	});
 	daemon = started;
 	await started.start();
 	return started;

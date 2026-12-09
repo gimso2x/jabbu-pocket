@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import type { PrTools } from "../src/lanes/pr";
 import type { PrLandCrashPoint } from "../src/lanes/pr-land-steps";
@@ -29,7 +29,7 @@ import { remoteIntegrityBase } from "../src/tasks/land-remote";
 import type { TaskRow } from "../src/tasks/ledger";
 import { integrityBaseOf } from "../src/tasks/pr-land-task";
 import { discordBinding, GUILD, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { FakeGh } from "./helpers/fake-gh";
 import { git } from "./helpers/git-fixtures";
 import { CHANNEL, commitFiles, initRepoOf, landElsewhere, passed, SLUG, THREAD } from "./helpers/task-pr-harness";
@@ -168,53 +168,51 @@ class RemoteWorld {
 		const gitleaks = join(this.root, "gitleaks");
 		writeFileSync(gitleaks, "#!/bin/sh\nexit 0\n");
 		chmodSync(gitleaks, 0o755);
-		this.daemon = new Daemon(
-			testDaemonOptions({
-				config: {
-					...this.home.config,
-					herdr: { bin: "herdr" },
-					recordsRepo: this.records,
-					dispatchHosts: { [HOST]: { ssh: SSH_TARGET, workDir: this.root } },
-					lanes: { land: { [this.repo]: entry } },
-				},
-				channels: [discordBinding(this.transport)],
-				log: createLogger({ sink: () => {}, clock: this.clock, redact }),
-				clock: this.clock,
-				taskSweepMs: 0,
-				herdrRun: this.#herdrRun(),
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: this.#sessions }),
-				taskLand: (row, deps) =>
-					landTask(row, {
-						...deps,
-						git: gitSeam,
-						judge: (task, options) => {
-							this.events.push("judge");
-							this.judgeCalls.push({ row: task, options });
-							return this.judge === undefined ? deps.judge(task, options) : this.judge(task, options);
-						},
-					}),
-				prLand: {
-					tools,
-					seams: {
-						git: gitSeam,
-						// The host's repository is a local path here.
-						address: (ssh, repo) => {
-							this.addresses.push([ssh, repo]);
-							return repo;
-						},
-						gitleaks,
-						checkLeaks: (input) => {
-							this.leakInputs.push(input);
-							return checkLeaks(input);
-						},
-						crash: (point) => {
-							this.crashes.push(point);
-							this.onCrash?.(point);
-						},
+		this.daemon = testDaemon({
+			config: {
+				...this.home.config,
+				herdr: { bin: "herdr" },
+				recordsRepo: this.records,
+				dispatchHosts: { [HOST]: { ssh: SSH_TARGET, workDir: this.root } },
+				lanes: { land: { [this.repo]: entry } },
+			},
+			channels: [discordBinding(this.transport)],
+			log: createLogger({ sink: () => {}, clock: this.clock, redact }),
+			clock: this.clock,
+			taskSweepMs: 0,
+			herdrRun: this.#herdrRun(),
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: this.#sessions }),
+			taskLand: (row, deps) =>
+				landTask(row, {
+					...deps,
+					git: gitSeam,
+					judge: (task, options) => {
+						this.events.push("judge");
+						this.judgeCalls.push({ row: task, options });
+						return this.judge === undefined ? deps.judge(task, options) : this.judge(task, options);
+					},
+				}),
+			prLand: {
+				tools,
+				seams: {
+					git: gitSeam,
+					// The host's repository is a local path here.
+					address: (ssh, repo) => {
+						this.addresses.push([ssh, repo]);
+						return repo;
+					},
+					gitleaks,
+					checkLeaks: (input) => {
+						this.leakInputs.push(input);
+						return checkLeaks(input);
+					},
+					crash: (point) => {
+						this.crashes.push(point);
+						this.onCrash?.(point);
 					},
 				},
-			}),
-		);
+			},
+		});
 		await this.daemon.start();
 	}
 

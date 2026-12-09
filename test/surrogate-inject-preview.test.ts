@@ -1,14 +1,14 @@
 // The inject marker echoes a 120-unit preview of the owner text. An emoji straddling the cut must not leave a lone
 // surrogate in the posted marker.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemonOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const DISCORD_DM = "123456789012345678"; // gitleaks:allow (fake snowflake)
 
@@ -20,14 +20,12 @@ beforeEach(async () => {
 	home = makeHome("jabbu-inject-surrogate-");
 	discord = new WaitingDiscordTransport();
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon(
-		testDaemonOptions({
-			config: home.config,
-			channels: [new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }))],
-			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		}),
-	);
+	daemon = testDaemon({
+		config: home.config,
+		channels: [new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }))],
+		log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
+		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+	});
 	await daemon.start();
 });
 
