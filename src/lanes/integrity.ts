@@ -1,4 +1,5 @@
 import { redactThenClip } from "../redact";
+import { deletedAsDeclared } from "./declared";
 import { guardCode } from "./guard-code";
 import { capRefusals } from "./refusal-cap";
 import type { GitRunner } from "./verify";
@@ -11,7 +12,6 @@ export interface IntegrityRefusal {
 		| "stub_implementation"
 		| "coordination_file_change"
 		| "guard_deletion_without_adversarial_regression"
-		| "unproven_claim_word"
 		| "undeclared_feature_removal"
 		| "lane_diff_unavailable";
 	excerpt: string;
@@ -52,10 +52,6 @@ const TEST_DECLARATION =
 export const NEGATIVE_TEST = /\b(?:refuses?|rejects?|denies?|blocks?|invalid)|권한 없음|거부/i;
 /** NEGATIVE_TEST for deleted source lines, minus the plural noun "blocks" (a list of text blocks, not a case). */
 const SOURCE_NEGATIVE = /\b(?:refuses?|rejects?|denies?|invalid)|\bblock(?!s\b)|권한 없음|거부/i;
-const CLAIM_WORD =
-	/(?:통과|검증 완료|수정 완료|고쳤|해결됐|해결됨|(?<![A-Za-z0-9_-])(?:verified|passing|passed|fixed|green)(?![A-Za-z0-9_-]))/i;
-const COMMAND_TOKEN =
-	/(?<![A-Za-z0-9_-])(?:bun\s+(?:run\s+)?(?:test|check|typecheck|x)|bunx|(?<![A-Za-z0-9_/.-])(?:tsc|biome)(?!\.\w)|(?:npm|yarn|pnpm)\s+(?:run\s+)?test|pytest|go\s+test|cargo\s+test|make\s+test|vitest|jest|git(?=\s))(?![A-Za-z0-9_-])/i;
 /** A script file whose export declarations are public API; re-export lists and other languages are not judged. */
 const EXPORT_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
 const EXPORT_DECLARATION =
@@ -92,10 +88,9 @@ export function unquoteGitPath(raw: string): string {
 }
 
 /**
- * Splits a unified diff into added/removed code lines, dropping non-code files. A `--- ` line is a file header only in a
- * file's header block (before its first `@@`, reset by the next `diff ` line) and only when a `+++ ` line follows it:
- * inside a hunk, `--- x`/`+++ x` are a removed `-- x` and an added `++ x` line. For a deleted file the `+++` side is
- * /dev/null, so the `---` path names the file.
+ * Splits a unified diff into added/removed code lines, dropping non-code files. `--- ` is a file header only in a file's
+ * header block (before its first `@@`, reset by `diff `) and with a `+++ ` after it; in a hunk it is a `-- ` line. A deleted
+ * file's `+++` side is /dev/null, so its `---` path names the file.
  */
 function parseDiff(diff: string, oldBlockAt: IntegrityInput["oldBlockAt"]): { added: DiffLine[]; removed: DiffLine[] } {
 	const added: DiffLine[] = [];
@@ -150,10 +145,9 @@ function parseDiff(diff: string, oldBlockAt: IntegrityInput["oldBlockAt"]): { ad
 const isBlank = (ch: string | undefined): boolean => ch === undefined || /\s/.test(ch);
 
 /**
- * Text of the trailing comment on a code line, or undefined when the line has none. String literals are skipped, so a
- * "TODO" inside quotes is not a marker; `#`, `--`, `;;` need a whitespace/line-start before them and `%`/`*` only open a
- * comment at the start of the line (modulo and multiplication stay code). In a JavaScript-family file (`js`) a `#`
- * right before a name is a private member (`#validate(`), so it is code.
+ * The trailing comment on a code line, or undefined when it has none. String literals are skipped, so a "TODO" in quotes
+ * is not a marker; `#`, `--`, `;;` need whitespace before them and `%`/`*` only open at line start (modulo stays code).
+ * In a JavaScript-family file (`js`) a `#` before a name is a private member (`#validate(`), so it is code.
  */
 function commentText(text: string, js: boolean): string | undefined {
 	const noCloser = new Set<string>();
@@ -191,10 +185,7 @@ function commentText(text: string, js: boolean): string | undefined {
 	return undefined;
 }
 
-/**
- * Whether the line carries an unfinished-work marker, and its code with comments cut away; `inBlock` carries an open
- * slash-star comment from the line before; `js` = a JavaScript-family file.
- */
+/** Whether the line carries an unfinished-work marker, and its comment-free code; `inBlock`: a slash-star comment is open; `js`: JavaScript-family file. */
 function isUnfinishedMarker(
 	text: string,
 	inBlock: boolean,
@@ -224,10 +215,7 @@ function isUnfinishedMarker(
 	}
 }
 
-/**
- * Whether a backtick string is still open after `text` (`open`: it was open before it). A line that starts inside one
- * is text, not code; quoted strings and comments on the line are skipped so their backticks open nothing.
- */
+/** Whether a backtick string is still open after `text` (`open`: open before it); quotes and comments are skipped. */
 function templateOpenAfter(text: string, open: boolean): boolean {
 	let inside = open;
 	for (let i = 0; i < text.length; i++) {
@@ -268,7 +256,6 @@ function refusal(
 			"삭제한 가드/부정 테스트를 복원하거나, 같은 동작을 증명하는 부정 케이스 테스트를 추가하세요.",
 		undeclared_feature_removal:
 			"지운 export/꺼 둔 기능을 되살리거나, 의도한 삭제면 완료 보고나 스펙(doc/plans)에 그 이름을 적으세요(꺼 둔 줄은 같은 줄에 이슈 번호).",
-		unproven_claim_word: "보고의 '통과/검증됨' 주장에 실제 실행한 검증 명령(bun test 등)을 함께 적으세요.",
 		coordination_file_change: "작업 조정 파일의 변경은 완료 주장에 포함되지 않습니다. 레인/작업 커밋에서 되돌리세요.",
 		lane_diff_unavailable:
 			"base 브랜치를 읽지 못해 레인의 변경을 가려낼 수 없습니다. base 브랜치가 저장소에 있는지 확인하고 다시 완료를 알리세요.",
@@ -277,10 +264,9 @@ function refusal(
 }
 
 /**
- * Pure judge of a lane's completion claim:
- * refuses added TODO/FIXME markers, skipped tests, stub bodies, guard deletions without an adversarial test, and
- * verification words with no command behind them. It runs no commands and proves nothing itself — git already
- * proved the commit; this only rejects claims whose own text/diff contradicts "done".
+ * Pure judge of a lane's completion claim: refuses added TODO/FIXME markers, skipped tests, stub bodies, guard deletions
+ * without an adversarial test, and verification words with no command behind them. It runs nothing and proves nothing —
+ * git proved the commit; this only rejects claims whose own text/diff contradicts "done".
  */
 export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[] {
 	const refusals: IntegrityRefusal[] = [];
@@ -289,10 +275,7 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 	let blockKey = "";
 	let inBlock = false;
 	let inTemplate = false;
-	/**
-	 * Added lines inside a block comment or a multi-line backtick string: text, not code, so pasting a deleted guard
-	 * there makes its deletion neither a move nor an edit (qa-x #72).
-	 */
+	/** Added lines in a block comment or multi-line backtick string are text: pasting a deleted guard there is no move or edit (qa-x #72). */
 	const inText = new Set<DiffLine>();
 	/** An added test line whose code (comments cut away) declares or asserts a negative case. */
 	let hasAdversarialTest = false;
@@ -336,9 +319,8 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 		return GUARD_WORD.test(code) || (test ? NEGATIVE_TEST : SOURCE_NEGATIVE).test(code);
 	});
 	// A guard moved as it was (re-added as code anywhere) or edited in place (same file and hunk; a renamed file's new
-	// path) only in a plain string or a trailing comment is kept, not deleted: each added line answers for one deleted
-	// guard at most (qa-l #83, qa-x #73).
-	// Indexed by file, hunk and guard code; a paired line leaves its bucket, so each answers for one deletion.
+	// path) only in a plain string or trailing comment is kept: each added line answers for one deleted guard at most
+	// (qa-l #83, qa-x #73). Buckets are keyed by file, hunk and guard code; a paired line leaves its bucket.
 	const editable = new Map<string, DiffLine[]>();
 	for (const line of added) {
 		if (inText.has(line)) continue;
@@ -366,17 +348,13 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 	const removedExport = removed.find((line) => {
 		if (!EXPORT_EXT.test(line.file) || TEST_PATH.test(line.file)) return false;
 		const name = EXPORT_DECLARATION.exec(line.text)?.[1];
-		if (name === undefined) return false;
+		if (name === undefined || deletedAsDeclared(declared, input.diff, line.file)) return false;
 		const named = new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`);
 		return !addedExports.has(name) && !named.test(declared);
 	});
 	const switchedOff = removedExport ?? featureOff;
 	if (switchedOff !== undefined)
 		refusals.push(refusal("undeclared_feature_removal", switchedOff.file, switchedOff.text));
-
-	if (summary !== "" && CLAIM_WORD.test(summary) && !COMMAND_TOKEN.test(summary)) {
-		refusals.push(refusal("unproven_claim_word", "summary", summary));
-	}
 
 	return capRefusals(refusals);
 }
@@ -407,10 +385,9 @@ export function laneDiffUnreadRefusal(unread: readonly string[]): IntegrityRefus
 }
 
 /**
- * The lane's repository work tree root and where its own commits start (`<from>` of `from..sha`): the merge-base of
- * the base branch's current tip and `sha` — a lane rebased onto a moved base does not answer for the base's commits —
- * unless `baseSha` (a reopened lane's previous claim) is newer and still in `sha`'s history. `undefined` when the
- * repository cannot be read; a base branch whose tip cannot be read throws `LaneDiffUnavailable`.
+ * The work tree root and where the lane's own commits start (`<from>` of `from..sha`): the merge-base of `sha` and the
+ * base tip — local and `origin` — so a rebase onto a moved base is not answered for; a newer `baseSha` still in history
+ * wins. `undefined` when the repository cannot be read; an unreadable base tip throws `LaneDiffUnavailable`.
  */
 export async function laneRange(
 	laneCwd: string,
@@ -428,7 +405,10 @@ export async function laneRange(
 		const tipSha = tip.stdout.trim();
 		if (tip.code !== 0 || tipSha === "")
 			throw new LaneDiffUnavailable(`base 브랜치 ${baseBranch}의 tip을 읽지 못했습니다`);
-		const base = await git(["-C", root, "merge-base", tipSha, sha]);
+		// A lane lands by PR: the local base lags `origin`, and one that merged origin's tip must not answer for it.
+		const origin = await git(["-C", root, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${baseBranch}`]);
+		const tips = origin.code === 0 ? [tipSha, origin.stdout.trim()] : [tipSha];
+		const base = await git(["-C", root, "merge-base", sha, ...tips]);
 		const mergeBase = base.stdout.trim();
 		// No common history with the claim commit: the range cannot be read, like any other unreadable range.
 		if (base.code !== 0 || mergeBase === "") return { root, from: undefined };

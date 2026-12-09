@@ -375,7 +375,7 @@ describe("dashboard inbox", () => {
 		expect(mine).toContain('data-card="w1:p2"');
 		// A closed TASK is no row: only a row of the folded "최근 닫힘" list at the bottom of 확인함.
 		expect(anchor(html, 'data-task="T-20261103-09"')).toStartWith('<a class="closed-row"');
-		expect(column(html, "done")).toMatch(/최근 닫힘 <span class="count-chip">1<\/span>/);
+		expect(column(html, "done")).toMatch(/최근 닫힌 항목 <span class="count-chip">1<\/span>/);
 	});
 
 	test("AC-4: a TASK row shows its title, then TASK ID, one state word and its PROGRESS step as the reason", () => {
@@ -451,7 +451,7 @@ describe("dashboard inbox", () => {
 		expect(approvals).toMatch(/<nav class="crumbs"[^>]*>.*승인 대기<\/span><\/nav>/);
 
 		const bogus = await (await fetch(`${base}/?view=nope`)).text();
-		expect(bogus).toContain("모르는 보기");
+		expect(bogus).toContain("알 수 없는 보기");
 		expect(bogus).toMatch(/data-view="inbox"[^>]*aria-current="page"/);
 		const unknownTask = await (await fetch(`${base}/?task=T-19990101-01`)).text();
 		expect(unknownTask).toContain("지금 목록에 없는 TASK");
@@ -630,7 +630,7 @@ describe("dashboard polish", () => {
 		expect(page).toContain('data-copy="task/T-20261104-50"');
 
 		const noMatch = renderDashboardMain(SNAPSHOT, BOARD, NOW, { q: "없는검색어123" });
-		expect(noMatch).toContain("'없는검색어123'와 맞는 항목이 없어요.");
+		expect(noMatch).toContain("'없는검색어123'에 일치하는 항목이 없어요.");
 		expect(noMatch).toContain("data-clear-search");
 		// A search dims the rows it leaves out instead of dropping them, so the groups keep their place.
 		expect(noMatch).toContain('id="col-working"');
@@ -694,7 +694,7 @@ describe("dashboard polish", () => {
 		expect(sysHit).not.toContain('data-card="ledger"');
 		expect(sysHit).toContain("data-clear-search");
 		const sysMiss = renderDashboardMain(SNAPSHOT, BOARD, NOW, { view: "system", q: "없는시스템항목" });
-		expect(sysMiss).toContain("'없는시스템항목'와 맞는 항목이 없어요.");
+		expect(sysMiss).toContain("'없는시스템항목'에 일치하는 항목이 없어요.");
 
 		// UX-006: closed task detail displays AC count without -/N or 0% meter; nested markdown <ol> preserves top-level numbering.
 		const closedDetail = renderTaskDetail(

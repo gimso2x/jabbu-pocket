@@ -335,7 +335,7 @@ function buildFlowsFromDb(
 		let line: string;
 		if (here === undefined) {
 			const closedAt = Math.max(...list.map((row) => row.closedAt ?? row.updatedAt));
-			line = `모두 끝남 · 마지막 close ${iso(closedAt).slice(5, 16).replace("T", " ")}`;
+			line = `모두 완료 · 마지막 종료 ${iso(closedAt).slice(5, 16).replace("T", " ")}`;
 		} else {
 			const stage = steps.find((step) => step.taskId === prefixId(here.taskId))?.stage;
 			const msg = Array.from((stage?.msg ?? "").replace(/\s+/g, " ").trim());

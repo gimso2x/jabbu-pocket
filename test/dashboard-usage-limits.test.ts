@@ -347,7 +347,7 @@ describe("AC-1: source isolation and the 15-minute cache", () => {
 			},
 			{
 				payload: { reports: [] },
-				expected: "모양이 다름: reports",
+				expected: "응답 형식 오류: reports",
 			},
 		];
 		for (const c of cases) {

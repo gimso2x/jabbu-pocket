@@ -135,7 +135,6 @@ import type {
 	LaneRequestOutcome,
 	SettleOutcome,
 } from "./manager-types";
-import { laneRowIdsReportingOrphans } from "./orphans";
 import { closeIfLandedOutside, isUnlanded, markPushedOutside, type OutsideLandingCtx } from "./outside-landing";
 import { ownerOriginBlock } from "./owner-origin";
 import { type LaneProgressOptions, ownerQuestionOf, tickOwnerSilence } from "./owner-silence";
@@ -503,7 +502,9 @@ export class LaneManager {
 			const branchIds = await laneIdsOnBranches(repo);
 			if (store.countOpenLanes() + this.#starting >= this.#max) throw new LaneCapError(this.#max);
 			// No await between picking the id and reserving it: a concurrent start sees the reservation.
-			const rowIds = laneRowIdsReportingOrphans(store, repo, branchIds, log, this.#landProbes.orphansReported);
+			const rowIds = new Set(
+				store.listLanes().flatMap((lane) => (lane.meta.laneId === undefined ? [] : [lane.meta.laneId])),
+			);
 			const laneId = nextLaneId(
 				localDay(clock.now(), this.#deps.timezone),
 				(id) => rowIds.has(id) || branchIds.has(id) || this.#reservedLaneIds.has(id) || laneWorktreeDirTaken(repo, id),
