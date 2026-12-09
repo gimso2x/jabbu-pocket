@@ -61,6 +61,18 @@ export function autonomousDialogAnswer(request: OmpDialogRequest): OmpDialogResp
 	return undefined;
 }
 
+/** {@link autonomousDialogAnswer} when the running turn refuses `request` ({@link isAutonomousDialogRefused}), else undefined. */
+export function autonomousDialogRefusal(
+	store: Pick<Store, "listInbound"> | undefined,
+	mailbox: Pick<OriginMailbox, "turnOpRef"> | undefined,
+	originKey: string,
+	request: OmpDialogRequest,
+): OmpDialogResponse | undefined {
+	return isAutonomousDialogRefused(store, mailbox, originKey, request.method)
+		? autonomousDialogAnswer(request)
+		: undefined;
+}
+
 /**
  * Runs one host tool call of `originKey`'s child. Inside the origin's mailbox (when it has one) the call rests stall
  * detection and counts as unfinished drain work. Every process call it makes, background ones it starts included, is

@@ -4,6 +4,7 @@ import { createBotDriverFactory, isUnattendedOrigin, withUnattendedEnv } from ".
 import {
 	AUTONOMOUS_DIALOG_NOTICE,
 	autonomousDialogAnswer,
+	autonomousDialogRefusal,
 	isAutonomousDialogRefused,
 	PEER_DISPATCH_DENIED,
 	runHostTool,
@@ -153,6 +154,15 @@ describe("unattended guards", () => {
 			expect(turnAutonomyOf(store, injBox, origin)).toEqual({ autonomous: true, peer: false });
 			expect(isAutonomousDialogRefused(store, injBox, origin, "ask")).toBe(true);
 			expect(isAutonomousDialogRefused(store, injBox, origin, "form")).toBe(true);
+			const injAsk = {
+				method: "ask" as const,
+				id: "q",
+				questions: [{ id: "a", question: "?", options: [{ label: "예" }] }],
+			};
+			expect(autonomousDialogRefusal(store, injBox, origin, injAsk)).toEqual({
+				answers: [{ id: "a", selectedOptions: [], customInput: AUTONOMOUS_DIALOG_NOTICE }],
+			});
+			expect(autonomousDialogRefusal(store, peerBox, origin, injAsk)).toBeUndefined();
 			await expect(runHostTool(injBox, origin, async () => "ok", { toolName: "jabbu_dispatch", store })).resolves.toBe(
 				"ok",
 			);
