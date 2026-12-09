@@ -93,6 +93,7 @@ export function createCouncilService(ctx: DaemonContext, run?: ProcessRunner): C
 			// The ledger only holds settled turns: add the running turns' live spend, or a council could
 			// start after the day's cap was already effectively reached.
 			const day = ledgerDay(ctx.clock.now(), ctx.options.config.timezone);
+			const booked = startedStore(ctx).dailyCost(day);
 			const live = liveTurnSpend(ctx);
 			// 아직 장부에 안 오른 오늘 대기분도 더한다: 재시도 전에 들어온 판정이 하루 합계를 과소평가하지 않게 한다.
 			const pendingToday = pendingCharges.filter((p) => p.day === day).reduce((sum, p) => sum + p.cost, 0);
