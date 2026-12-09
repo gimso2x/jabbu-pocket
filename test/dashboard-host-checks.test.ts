@@ -181,7 +181,7 @@ describe("AC-2: three hosts, counts only, no repository name anywhere", () => {
 		expect(card).toContain('data-check="oci:timer-kiro"');
 		expect(card).toContain('data-check="wsl:repo-risk"');
 		expect(card).not.toContain("chrome-cdp");
-		expect(card).toContain("안 올림 2 · 미커밋 1 · stash 3");
+		expect(card).toContain("미푸시 2 · 미커밋 1 · stash 3");
 		expect(card).toContain('<a class="sys-link" href="https://hub.example.test/"');
 		expect(levelOf(card)).toBe("문제");
 
@@ -197,7 +197,7 @@ describe("AC-2: three hosts, counts only, no repository name anywhere", () => {
 		Object.assign(wsl, { state: "ok", ok: true });
 		const snapshot = await buildSnapshot(deps({ config: withOps(), run: fakeRun(json(report)).run }));
 		const card = hostsCard(system(snapshot)) ?? "";
-		expect(card).toContain("<dt>WSL</dt><dd>정상 2/2 · 1분 전 · 저장소 안 올림 2 · 미커밋 1 · stash 3</dd>");
+		expect(card).toContain("<dt>WSL</dt><dd>정상 2/2 · 1분 전 · 저장소 미푸시 2 · 미커밋 1 · stash 3</dd>");
 		expect(card).not.toContain("<a ");
 		expect(JSON.stringify(snapshot)).not.toContain(SECRET);
 	});
@@ -275,7 +275,7 @@ describe("AC-4: an unreadable report", () => {
 		["timeout", { code: null, stdout: "", timedOut: true }, "5초 안에 끝나지 않음"],
 		["empty output", { stdout: "  \n" }, "빈 출력"],
 		["broken JSON", { stdout: '{"hosts": [' }, "JSON이 아닌 출력"],
-		["hosts not an array", json({ hosts: {} }), "모양이 다름: hosts"],
+		["hosts not an array", json({ hosts: {} }), "응답 형식 오류: hosts"],
 		["a host field of the wrong type", json({ hosts: [{ host: "x", online: "yes", checks: [] }] }), "hosts[0].online"],
 		[
 			"an unknown check state",

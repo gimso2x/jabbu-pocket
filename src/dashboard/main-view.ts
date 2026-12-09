@@ -134,7 +134,7 @@ export function renderDashboardMain(
 		unknown: ["알 수 없음", ""],
 		cancelled: ["취소", ""],
 		blocked: ["막힘", "is-warning"],
-		review: ["검토 대기", "is-warning"],
+		review: ["리뷰 대기", "is-warning"],
 		"not-done": ["미완료", "is-warning"],
 		paused: ["멈춤", "is-warning"],
 		done: ["완료", "is-success"],
@@ -146,7 +146,7 @@ export function renderDashboardMain(
 		answered: ["답함", "is-success"],
 		failed_notified: ["실패", "is-danger"],
 		discarded: ["버림", ""],
-		no_report: ["조용히 끝남", ""],
+		no_report: ["보고 없음", ""],
 		skipped: ["건너뜀", ""],
 		admitted: ["대기", ""],
 		authored: ["작성됨", "is-info"],
@@ -161,7 +161,7 @@ export function renderDashboardMain(
 		return known === undefined ? badge(`${prefix}${name || "?"}`, "") : badge(`${prefix}${known[0]}`, known[1]);
 	};
 	const failed = (error: string): string =>
-		`<div class="notice is-danger">${badge("읽기 실패", "is-danger")}<span>${esc(error)}</span><span class="notice-next">다음 행동: DB 파일 권한이나 디스크 상태를 확인한 뒤 새로고침하세요.</span></div>`;
+		`<div class="notice is-danger">${badge("읽기 실패", "is-danger")}<span>${esc(error)}</span><span class="notice-next">다음 행동: DB 파일 권한이나 디스크 상태를 확인한 뒤 새로고침해 주세요.</span></div>`;
 	/** A to-do line: escaped, backtick spans as `<code>`. */
 	const cmd = (text: string): string => esc(text).replace(/`([^`]+)`/g, "<code>$1</code>");
 
@@ -305,13 +305,13 @@ export function renderDashboardMain(
 	}
 	if (board !== undefined && !board.ok) {
 		banners.push(
-			`<div class="notice is-danger">${badge("에이전트 보드 연결 안 됨", "is-danger")}<span>herdr-web-ui에 다시 붙는 중이에요 (${esc(board.error)}). TASK는 마지막으로 읽은 워커 상태로 보여요.</span><span class="notice-next">다음 행동: herdr-web-ui 서비스(${esc(board.origin ? board.origin.replace(/^https?:\/\//, "").replace(/\/+$/, "") : "127.0.0.1:7317")})와 연결 상태를 확인하거나 자동 재연결을 잠시 기다려 주세요.</span></div>`,
+			`<div class="notice is-danger">${badge("에이전트 보드 연결 안 됨", "is-danger")}<span>herdr-web-ui에 다시 연결하는 중이에요 (${esc(board.error)}). TASK는 마지막으로 읽은 워커 상태로 보여요.</span><span class="notice-next">다음 행동: herdr-web-ui 서비스(${esc(board.origin ? board.origin.replace(/^https?:\/\//, "").replace(/\/+$/, "") : "127.0.0.1:7317")})와 연결 상태를 확인하거나 자동 재연결을 잠시 기다려 주세요.</span></div>`,
 		);
 	}
 	if (!s.tasks.ok) banners.push(failed(s.tasks.error));
 	if (asked !== view) {
 		banners.push(
-			`<p class="notice is-warning" role="status">${badge("안내", "is-warning")}<span>모르는 보기 '${esc(asked)}'예요. 인박스를 보여 드려요. 왼쪽 내비나 ⌘K 명령 팔레트에서 다른 보기를 고를 수 있어요.</span></p>`,
+			`<p class="notice is-warning" role="status">${badge("안내", "is-warning")}<span>알 수 없는 보기 '${esc(asked)}'예요. 인박스를 보여 드려요. 왼쪽 내비나 ⌘K 명령 팔레트에서 다른 보기를 고를 수 있어요.</span></p>`,
 		);
 	}
 	const clearBtn =
@@ -331,7 +331,7 @@ export function renderDashboardMain(
 				q !== "" ? "검색어와 방치 필터를 모두 만족하는 항목이 없어요" : "방치된 패널이 없어요"
 			}</p><p class="note-sub">다음 행동: 방치 필터를 끄면 모든 항목이 다시 보여요.</p>${staleOffBtn}</div>`
 		: q !== ""
-			? `<div class="empty-box" role="status"><p class="note">'${esc(ui.q)}'와 맞는 항목이 없어요.</p><p class="note-sub">다음 행동: 검색어를 지우거나(Esc) 다른 제목·TASK ID·머신 이름으로 다시 검색해 보세요.</p><button type="button" class="button is-ghost is-sm" data-clear-search>검색어 지우기 (Esc)</button></div>`
+			? `<div class="empty-box" role="status"><p class="note">'${esc(ui.q)}'에 일치하는 항목이 없어요.</p><p class="note-sub">다음 행동: 검색어를 지우거나(Esc) 다른 제목·TASK ID·머신 이름으로 다시 검색해 보세요.</p><button type="button" class="button is-ghost is-sm" data-clear-search>검색어 지우기 (Esc)</button></div>`
 			: "";
 	const head = (title: string, count: number | string | undefined, extra = ""): string =>
 		`<div class="view-head"><h1 class="view-title">${esc(title)}</h1>${
@@ -369,7 +369,7 @@ export function renderDashboardMain(
 			const recent =
 				id !== "done" || closed.length === 0 || idleInbox
 					? ""
-					: `<details class="closed" id="closed"${q !== "" ? " open" : ""}><summary>최근 닫힘 <span class="count-chip">${closed.length}</span></summary>${closed
+					: `<details class="closed" id="closed"${q !== "" ? " open" : ""}><summary>최근 닫힌 항목 <span class="count-chip">${closed.length}</span></summary>${closed
 							.map(
 								(task) =>
 									`<a class="closed-row" ${linkOf({ kind: "task", id: task.taskId })} data-row="${esc(task.taskId)}"><b>${esc(
@@ -466,7 +466,7 @@ export function renderDashboardMain(
 				shown.length === 0
 					? flows.items.length > 0
 						? nothing
-						: '<div class="empty-box"><p class="note">최근 7일 안에 TASK가 있는 요청이 없어요</p><p class="note-sub">요청이 TASK로 등록되면 여기에 고리로 표시됩니다.</p></div>'
+						: '<div class="empty-box"><p class="note">최근 7일 안에 TASK가 있는 요청이 없어요</p><p class="note-sub">요청이 TASK로 등록되면 여기에 흐름으로 표시돼요.</p></div>'
 					: renderFlowCards(shown, selected, renderFlowChain)
 			}`;
 		}
@@ -497,7 +497,7 @@ export function renderDashboardMain(
 				rows,
 				lanes.items.length,
 				"열린 레인이 없어요",
-				"채팅에서 '작업: <제목> @<경로>'로 작업 레인을 열면 여기에 표시됩니다.",
+				"채팅에서 '작업: <제목> @<경로>'로 작업 레인을 열면 여기에 표시돼요.",
 			);
 		}
 		if (view === "approvals") {
@@ -532,7 +532,7 @@ export function renderDashboardMain(
 							`거절 ${stats.denied}`,
 							...(stats.replied > 0 ? [`답장 ${stats.replied}`] : []),
 							`만료 ${stats.expired}`,
-							...(stats.medianAnswerMs === null ? [] : [`답까지 중앙값 ${monitorTook(stats.medianAnswerMs)}`]),
+							...(stats.medianAnswerMs === null ? [] : [`응답 중앙값 ${monitorTook(stats.medianAnswerMs)}`]),
 						]
 							.map((text) => `<span>${esc(text)}</span>`)
 							.join("")}</p>`;
@@ -563,7 +563,7 @@ export function renderDashboardMain(
 				rows,
 				approvals.items.length,
 				"기다리는 승인이 없어요",
-				"승인이 필요한 작업이 올라오면 채팅 승인 카드와 함께 여기에 표시됩니다.",
+				"승인이 필요한 작업이 올라오면 채팅 승인 카드와 함께 여기에 표시돼요.",
 				lead,
 			)}${
 				decided.length === 0
@@ -591,7 +591,7 @@ export function renderDashboardMain(
 			const GROUPS: Array<[string, string]> = [
 				["today", `오늘 ${today.slice(5)}`],
 				["tomorrow", `내일 ${tomorrow.slice(5)}`],
-				["later", "그 뒤"],
+				["later", "이후"],
 				["none", "예정 없음"],
 			];
 			const stageOf = (stage: string): [string, string] => MONITOR_STAGES[stage] ?? [stage || "?", ""];
@@ -677,7 +677,7 @@ export function renderDashboardMain(
 					: `<p class="list-lead">${[
 							`오늘 남은 실행 ${monitors.items.filter((monitor) => dayOf(monitor) === "today").length}`,
 							`최근 ${monitors.items[0]?.stats.days ?? 0}일 전달 ${sum((monitor) => monitor.stats.delivered)}`,
-							`조용히 끝남 ${sum((monitor) => monitor.stats.quiet)}`,
+							`보고 없음 ${sum((monitor) => monitor.stats.quiet)}`,
 							...(skippedRuns > 0 ? [`건너뜀 ${skippedRuns}`] : []),
 						]
 							.map((text) => `<span>${esc(text)}</span>`)
@@ -698,7 +698,7 @@ export function renderDashboardMain(
 				rows,
 				monitors.items.length,
 				"켜진 모니터가 없어요",
-				"jabbu-pocket monitors add로 등록한 정기·조건 모니터가 여기에 표시됩니다.",
+				"jabbu-pocket monitors add로 등록한 정기·조건 모니터가 여기에 표시돼요.",
 				lead,
 			);
 		}
@@ -735,7 +735,7 @@ export function renderDashboardMain(
 				});
 			if (alerts.items.length > 0 && !alerts.items.some((alert) => alert.gateState === "open")) {
 				banners.push(
-					`<p class="notice" role="status">${badge("안내", "")}<span>지금 열린 알림은 없습니다. 아래는 아직 정리되지 않은 기록입니다.</span></p>`,
+					`<p class="notice" role="status">${badge("안내", "")}<span>지금 열린 알림은 없어요. 아래는 아직 정리되지 않은 기록이에요.</span></p>`,
 				);
 			}
 			const lines = s.overlaps?.lines ?? [];
@@ -744,7 +744,7 @@ export function renderDashboardMain(
 				[...lines.filter((line) => hit(line)).map(overlapRow), ...rows],
 				alerts.items.length + lines.length,
 				"열린 알림이 없어요",
-				"데몬이나 모니터에서 반복 실패 인시던트가 발생하면 여기에 모입니다.",
+				"데몬이나 모니터에서 반복 실패 인시던트가 발생하면 여기에 모여요.",
 			);
 		}
 		// system: one card per area, each headed by a dot and a word (정상/주의/문제) so colour is never alone.
@@ -792,7 +792,7 @@ export function renderDashboardMain(
 						"상태",
 						d.running ? "켜짐" : `${d.noAnswer ? "응답 없음" : d.badAnswer ? "응답 오류" : "꺼짐"} · DB에서 읽음`,
 					],
-					["시작 뒤", d.started ? `${dur(d.started.ageMs)} · ${at(d.started.at)}부터` : "-"],
+					["가동 시간", d.started ? `${dur(d.started.ageMs)} · ${at(d.started.at)}부터` : "-"],
 					["커밋", d.commit ? `<code>${esc(d.commit)}</code>` : "-"],
 					["omp", esc(d.ompVersion)],
 					["대화", `${d.origins}개 중 ${d.busy}개 작업 중`],
@@ -818,7 +818,7 @@ export function renderDashboardMain(
 				gateway.state === "up" ? "ok" : "bad",
 				facts([
 					["게이트웨이", gateway.state === "up" ? "연결" : "끊김"],
-					["그 뒤", `${dur(clock - msOf(gateway.since))} · ${at(gateway.since)}부터`],
+					["경과", `${dur(clock - msOf(gateway.since))} · ${at(gateway.since)}부터`],
 				]),
 			);
 		}
@@ -839,7 +839,7 @@ export function renderDashboardMain(
 				"스윕·하트비트",
 				beat.ageMs > GATE_LIMITS.sweepStalledMs ? "warn" : "ok",
 				facts([
-					["나이", `${dur(beat.ageMs)} 전 · ${at(beat.at)}`],
+					["마지막 기록", `${dur(beat.ageMs)} 전 · ${at(beat.at)}`],
 					["loop", beat.loopMs === undefined ? "-" : `${beat.loopMs}ms`],
 					["기준", `${dur(GATE_LIMITS.sweepStalledMs)} 넘으면 주의`],
 				]),
@@ -856,7 +856,7 @@ export function renderDashboardMain(
 					["대기", String(d.ledger.pending)],
 					["보내는 중", String(d.ledger.inflight)],
 					["확인", String(d.ledger.confirmed)],
-					["모호", String(d.ledger.ambiguous)],
+					["불확실", String(d.ledger.ambiguous)],
 					["만료", String(d.ledger.expired)],
 				]),
 			);
@@ -961,7 +961,7 @@ export function renderDashboardMain(
 			facts([
 				[
 					"모니터",
-					`${monitorCount}개${peerMonitors > 0 ? `(+다른 봇 ${peerMonitors})` : ""}${troubled > 0 ? ` · 사건 ${troubled}` : ""} <a class="sys-link" href="?view=monitors" data-view="monitors">상세 보기 →</a>`,
+					`${monitorCount}개${peerMonitors > 0 ? `(+다른 봇 ${peerMonitors})` : ""}${troubled > 0 ? ` · 인시던트 ${troubled}` : ""} <a class="sys-link" href="?view=monitors" data-view="monitors">상세 보기 →</a>`,
 				],
 				["herdr 머신", machines],
 			]),
@@ -1077,7 +1077,7 @@ export function renderDashboardMain(
 					heavy.waiting.length === 0
 						? "<li>대기 없음</li>"
 						: heavy.waiting.map((item) => `<li>${esc(item.label)} <b>${dur(item.waitedMs)}</b></li>`).join("")
-				}<li class="heavy-note">표시는 대기 시작 순서이고 실제 실행 순서는 보장되지 않습니다.</li></ul></details>`
+				}<li class="heavy-note">표시 순서는 대기 시작 기준이며, 실제 실행 순서는 달라질 수 있어요.</li></ul></details>`
 			: "";
 	const topbar = `<header class="topbar"><nav class="crumbs" aria-label="위치"><span>jabbu</span><span aria-hidden="true">/</span><span aria-current="page">${esc(
 		viewLabel,

@@ -324,7 +324,7 @@ describe("dashboard alerts & system screens", () => {
 
 		const quiet = await buildSnapshot(deps({ collectGates: () => gatesWith() }));
 		const calm = renderDashboardMain(quiet, undefined, NOW, { view: "alerts" });
-		expect(calm).toContain("지금 열린 알림은 없습니다. 아래는 아직 정리되지 않은 기록입니다");
+		expect(calm).toContain("지금 열린 알림은 없어요. 아래는 아직 정리되지 않은 기록이에요");
 		expect(calm).not.toContain("지금 열림");
 		// No open alert: the badge carries no number (the records stay in the list).
 		expect(navChip(calm, "alerts")).toBe("");

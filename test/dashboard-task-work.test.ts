@@ -112,7 +112,7 @@ describe("AC-1: 작업 내역 panel", () => {
 		) as { renderTaskWork: typeof renderTaskWork };
 		expect(client.renderTaskWork(task())).toBe(renderTaskWork(task()));
 		// The read-only wording the page shows when the web chat sign-in is missing (AC-5's 강등).
-		expect(SCRIPT).toContain("개입은 웹 대화 인증이 필요합니다(디스코드로 가능)");
+		expect(SCRIPT).toContain("개입하려면 웹 대화 인증이 필요해요(디스코드에서도 가능해요)");
 		expect(SCRIPT).toContain('fetchTimeout("api/web/conversations"');
 	});
 });
