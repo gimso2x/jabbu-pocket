@@ -273,10 +273,11 @@ async function pickedHostPlan(
 
 /**
  * Where a lane start runs (`LaneManager.start`): an explicit remote host is vetted here (registration, `ssh-omp`,
- * `laneSessionRoot`, a `lanes.land` pr repository, a repo mapping), the auto pick (`host` omitted with
- * `dispatchPool.laneOffload`, or `host: "auto"`) goes through `pickTaskHost` and falls back to local for a repository
- * whose landing mode is not `pr` (it lands as local FF). A refused pool comes back as `pool-refused` — the caller
- * folds `reasons` into the tight-host refusal (a forced start then uses the fallback host).
+ * `laneSessionRoot`, a `lanes.land` pr repository, a repo mapping) and still goes local while `dispatchPool.laneOffload`
+ * is off — the switch covers every lane, not just the auto pick. The auto pick (`host` omitted, or `host: "auto"`)
+ * goes through `pickTaskHost` and falls back to local for a repository whose landing mode is not `pr` (it lands as
+ * local FF). A refused pool comes back as `pool-refused` — the caller folds `reasons` into the tight-host refusal
+ * (a forced start then uses the fallback host).
  */
 export async function laneHostPlan(
 	host: string | undefined,
@@ -288,6 +289,10 @@ export async function laneHostPlan(
 	const land = landMode === undefined ? undefined : await landMode(repo);
 	if (host !== undefined && host !== "auto") {
 		const entry = explicitHostEntry(seams?.dispatchHosts(), host);
+		// The `laneOffload` switch is unconditional (guide: off means every lane runs here): an explicit host
+		// goes local too. The host is vetted first, so an unknown host still refuses instead of starting local.
+		if (config?.dispatchPool !== undefined && config.dispatchPool.laneOffload !== true)
+			return localPlan(`laneOffload이 꺼져 있어 호스트 ${host} 대신 이 호스트에서 시작합니다`);
 		if (land?.config.mode !== "pr")
 			throw new LaneInputError(
 				`원격 레인은 lanes.land의 착지 모드가 pr인 저장소만 시작할 수 있습니다(${host}) — 이 저장소를 pr 착지로 바꾸거나 host를 빼세요`,

@@ -504,6 +504,35 @@ describe("remote lane lifecycle", () => {
 		expect(local.kind).toBe("local"); // the non-pr repository falls back to local
 	});
 
+	test("laneHostPlan: an explicit host honors laneOffload too — off (or omitted) starts local (r71 F1)", async () => {
+		const repo = makeRepo(repos);
+		const off: LaneRemoteLaneSeams["pool"] = () => ({
+			dispatchPool: { laneOffload: false },
+			lanes: { land: { "/jabbu/repo": { mode: "pr" } } },
+		});
+		const seams: LaneRemoteLaneSeams = {
+			dispatchHosts: () => hostsOf(repo),
+			pool: off,
+			// The git probe must never run: the switch is checked before the host is probed.
+			git: () => async () => {
+				throw new Error("probe must not run while laneOffload is off");
+			},
+		};
+		const local = await laneHostPlan("node2", repo, seams, landMode("pr"));
+		expect(local.kind).toBe("local");
+		expect(local.host).toBeUndefined();
+		expect(local.note).toContain("laneOffload");
+		// Omitted laneOffload is off too (guide: `false`거나 생략이면 모든 레인이 이 호스트에서 돕니다).
+		const omitted: LaneRemoteLaneSeams["pool"] = () => ({
+			dispatchPool: {},
+			lanes: { land: { "/jabbu/repo": { mode: "pr" } } },
+		});
+		const omittedPlan = await laneHostPlan("node2", repo, { ...seams, pool: omitted }, landMode("pr"));
+		expect(omittedPlan.kind).toBe("local");
+		// The host is still vetted first: an unknown host refuses instead of silently starting local.
+		await expect(laneHostPlan("nope", repo, seams, landMode("pr"))).rejects.toThrow("알 수 없는 호스트");
+	});
+
 	test("remoteLaneLandOf fetches the branch into the temp ref, refuses a moved head, and cleans up", async () => {
 		const fetched: string[][] = [];
 		const tools = {
