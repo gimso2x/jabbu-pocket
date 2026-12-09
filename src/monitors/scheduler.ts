@@ -209,8 +209,8 @@ export class MonitorScheduler {
 		const { store, log } = this.#deps;
 		const cron = store.monitors.cron(trigger.schedule);
 		const windowStart = now - CATCHUP_MAX_AGE_MS;
-		// Rows already recorded for this outage are the list's prefix (recorded oldest-first); the rest is still owed.
-		const already = store.monitors.countSkippedAfter(monitor.id, monitor.cursorAt);
+		// Drain resume state: each section resumes from its own recorded watermark, not a global count (r72 F2).
+		const { limitMark, ageCount, already } = store.monitors.skippedResume(monitor.id, monitor.cursorAt);
 		const tooOld = firesBetween(cron, trigger.timezone, monitor.cursorAt, windowStart - 1, MAX_OLD_SKIPPED_RECORDED);
 		// Rows are capped, the skipped count is not: count beyond the 1000th only when the cap was hit, and only on
 		// the first sighting — a drain tick reports nothing new, so its tail count is never used.
@@ -226,14 +226,15 @@ export class MonitorScheduler {
 		// slots instead; the next slot fires once routable. One-shot `at` monitors still wait (AC-A3).
 		const unroutable = skip === undefined && (monitor.channel ?? store.ownerHome()?.conversationId) === undefined;
 		// Skipped slots are recorded in one transaction, capped per tick: a long outage's backlog drains over the
-		// following ticks. The cursor stays at the outage's start until the drain finishes, so a restart recomputes
-		// the same list and resumes from the rows already recorded instead of losing the rest (r71 F7).
+		// following ticks. The over-limit section drains first (its rows leave the rebuilt list as `windowStart`
+		// slides); each section resumes from its own recorded watermark (r72 F2). The cursor stays at the outage's start.
+		const limitOwed = overLimit.filter((slotAt) => slotAt > limitMark);
 		const skippedSlots: Array<{ slotAt: number; reason: string }> = [];
-		for (const slotAt of tooOld) skippedSlots.push({ slotAt, reason: "catchup_age" });
-		for (const slotAt of overLimit) skippedSlots.push({ slotAt, reason: "catchup_limit" });
+		for (const slotAt of limitOwed) skippedSlots.push({ slotAt, reason: "catchup_limit" });
+		for (const slotAt of tooOld.slice(ageCount)) skippedSlots.push({ slotAt, reason: "catchup_age" });
 		if (unroutable) for (const slotAt of run) skippedSlots.push({ slotAt, reason: "unroutable" });
-		const recorded = skippedSlots.slice(already, already + MAX_SKIPPED_RECORDED_PER_TICK);
-		const carried = skippedSlots.slice(already + MAX_SKIPPED_RECORDED_PER_TICK);
+		const recorded = skippedSlots.slice(0, MAX_SKIPPED_RECORDED_PER_TICK);
+		const carried = skippedSlots.slice(MAX_SKIPPED_RECORDED_PER_TICK);
 		if (recorded.length > 0) store.monitors.recordSkippedSlots(monitor.id, recorded);
 		for (const slot of run) if (!unroutable) this.#claim(monitor, slot, summary, skip);
 		// A span with no slot needs no cursor move: the next fire after the old cursor and after `now` is the same.
