@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+- 대화 에이전트: `"agent": "gjc"`로 대화를 Gajae Code(`gjc >= 0.17.5`, 검증 상한 0.18)로 구동합니다. 공유 gjc 브로커에 대화마다 세션을 만들고 `gjc sdk serve --stdio` 릴레이로 턴을 주고받으며, 모델은 `gjc/<provider>/<id>`, 설정은 `runtime.gjc`(`executable`·`agentDir`)입니다. gjc가 멈춘 세션을 되살리지 못하게 막으므로 재시작 뒤에는 회전 요약을 실은 새 세션으로 이어 갑니다. 질문 카드·`!compact`·thinking 전환·`!usage`는 지원하지 않습니다.
+- 호스트 도구: 데몬이 루프백 MCP 서버를 띄워 agy·gjc 대화에도 omp와 같은 호스트 도구(`discord_send_file`·`jabbu_request_approval`·`jabbu_dispatch` 등)를 대화별 1회용 토큰으로 넘깁니다. agy 대화의 "호스트 도구 없음" 제한이 풀립니다.
+- 문서: 사용 설명서에 [대화 에이전트 고르기](docs/guide.md#대화-에이전트-고르기)(omp·agy·gjc 비교표)를 더하고, README 문서 표에 설계 문서(설계 코어·화면 기능 지도·성능 측정) 줄을 더했습니다.
+
 ## 0.2.5 — 2026-12-09
 
 > ⚠️ DB 스키마 변동 없음(19 유지). 원격 작업 레인·`fswatch` 모니터 트리거·미사용 CLI(`eval`·`trace-inputs`·`skills lock|verify`)·루트 설정 키 5개를 제거했습니다. `config.json`에 `dispatchPool.laneOffload`나 `dispatchHosts.<호스트>.laneSessionRoot`가 남아 있으면 로드를 거부하니 올리기 전에 지우세요.
