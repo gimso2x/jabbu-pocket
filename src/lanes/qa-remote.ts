@@ -11,6 +11,7 @@ import { FULL_HASH, SSH_FAILURE, sshCommand } from "../tasks/host";
 import { pickTaskHost } from "../tasks/host-picker";
 import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import type { GateQaInput, LaneQaDeps } from "./qa";
+import { sweepStaleRemoteQa } from "./qa-remote-sweep";
 import { type GateSubject, REVIEW_OVERLAY_YAML } from "./review";
 import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
 import { defaultGit, type GitRunner } from "./verify";
@@ -18,10 +19,10 @@ import { defaultGit, type GitRunner } from "./verify";
 const OUTPUT_MAX = 64_000;
 const SETUP_TIMEOUT_MS = 60_000;
 const CLEANUP_TIMEOUT_MS = 30_000;
-/** A QA run never lives this long (its `timeoutMs` caps it): older dirs/refs cannot belong to a running QA. */
-const QA_SWEEP_MAX_AGE_MIN = 24 * 60;
-const QA_SWEEP_MAX_AGE_S = 24 * 60 * 60;
-const SWEEP_TIMEOUT_MS = 30_000;
+/** Delay before the cleanup's one retry: a flaky host at cleanup time must not leak a whole QA checkout. */
+const CLEANUP_RETRY_DELAY_MS = 1_000;
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface RemoteQaDeps {
 	dispatchPool: () => DispatchPoolConfig | undefined;
@@ -61,7 +62,8 @@ function buildRunnerScript(runKey: string, ompBin: string, model: string, ompPro
 		...profileExportLines(ompProfile),
 		`QA_DIR="$HOME/.jabbu-qa/${runKey}"`,
 		'cd "$QA_DIR/copy" || exit 1',
-		`exec ${remoteShellQuote(ompBin)} -p --no-session --config "$QA_DIR/isolation.omp.yml" --no-extensions --no-skills --no-rules --no-context-files --config "$QA_DIR/policy.omp.yml" --append-system-prompt "$(cat "$QA_DIR/appendix.txt")" --model ${remoteShellQuote(model)} -- "$(cat "$QA_DIR/prompt.txt")"`,
+		// omp's own 255 is the same byte as ssh's failure code on the wire: remap it so the caller only falls back to a local run on a genuine ssh 255 (simple-remote r51 F3 does the same in its wrapper).
+		`${remoteShellQuote(ompBin)} -p --no-session --config "$QA_DIR/isolation.omp.yml" --no-extensions --no-skills --no-rules --no-context-files --config "$QA_DIR/policy.omp.yml" --append-system-prompt "$(cat "$QA_DIR/appendix.txt")" --model ${remoteShellQuote(model)} -- "$(cat "$QA_DIR/prompt.txt")"; rc=$?; if [ "$rc" = 255 ]; then echo "omp exited 255 (remapped to 254: ssh failure is 255)" >&2; rc=254; fi; exit "$rc"`,
 	].join("\n");
 }
 
@@ -106,7 +108,8 @@ function buildExecScript(runKey: string, unitName: string, entry: DispatchHostCo
 		`QA_DIR="$HOME/.jabbu-qa/${runKey}"`,
 		'cat > "$QA_DIR/prompt.txt"',
 		'chmod 600 "$QA_DIR/prompt.txt"',
-		"if command -v systemd-run >/dev/null 2>&1; then",
+		// Probe systemd-run with a trivial run first: a present-but-broken one (no user bus) must fall through to the direct run below, and a bare `systemd-run … || exec …` would re-run the QA whenever omp itself failed (`--wait` returns the payload's code).
+		`if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --quiet --wait --pipe --collect --unit=${remoteShellQuote(unitName.replace(/\.service$/, "-probe.service"))} -- /bin/true; then`,
 		`  exec systemd-run --user --quiet --wait --pipe --collect --unit=${remoteShellQuote(unitName)}${propFlags === "" ? "" : ` ${propFlags}`} -- "$QA_DIR/run-qa.sh"`,
 		"fi",
 		'exec "$QA_DIR/run-qa.sh"',
@@ -127,68 +130,36 @@ async function cleanupRemoteQa(input: {
 		`QA_DIR="$HOME/.jabbu-qa/${input.runKey}"`,
 		'COPY="$QA_DIR/copy"',
 		`REMOTE_REPO=${remoteShellQuote(input.remoteRepo)}; case "$REMOTE_REPO" in "~") REMOTE_REPO="$HOME" ;; "~/"*) REMOTE_REPO="$HOME/\${REMOTE_REPO#~/}" ;; esac`,
-		`systemctl --user stop ${remoteShellQuote(input.unitName)} 2>/dev/null || true`,
-		`systemctl --user reset-failed ${remoteShellQuote(input.unitName)} 2>/dev/null || true`,
-		'git -C "$REMOTE_REPO" worktree remove --force "$COPY" 2>/dev/null || true',
+		`systemctl --user stop ${remoteShellQuote(input.unitName)} 2>/dev/null || true; systemctl --user reset-failed ${remoteShellQuote(input.unitName)} 2>/dev/null || true`,
+		`git -C "$REMOTE_REPO" worktree remove --force "$COPY" 2>/dev/null || true; git -C "$REMOTE_REPO" worktree prune 2>/dev/null || true`,
 		'rm -rf "$QA_DIR" 2>/dev/null || true',
-		'git -C "$REMOTE_REPO" worktree prune 2>/dev/null || true',
 		`git -C "$REMOTE_REPO" update-ref -d ${remoteShellQuote(input.remoteRef)} 2>/dev/null || true`,
 	].join("\n");
-	try {
-		const run = input.deps.run ?? realProcessRunner;
-		await run(sshCommand(input.sshTarget, ["bash", "-lc", remoteShellQuote(cleanScript)]), {
-			timeoutMs: CLEANUP_TIMEOUT_MS,
-			env: dispatchEnv(input.deps.inheritedEnv ?? process.env),
-		});
-	} catch (error) {
-		input.deps.log?.warn("lane_qa_remote_cleanup_failed", {
-			id: input.subjectId,
-			host: input.hostName,
-			qaDir: `~/.jabbu-qa/${input.runKey}`,
-			remoteRef: input.remoteRef,
-			error: String(error).slice(0, 200),
-		});
+	// The cleanup script exits 0 whenever ssh reaches the host (every step is `|| true`), so any other outcome
+	// means the cleanup never ran: retry once after a short delay, then log. Whatever still survives is
+	// collected by the next QA run's stale-artifact sweep (`sweepStaleRemoteQa`).
+	const run = input.deps.run ?? realProcessRunner;
+	let lastError = "";
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			const res = await run(sshCommand(input.sshTarget, ["bash", "-lc", remoteShellQuote(cleanScript)]), {
+				timeoutMs: CLEANUP_TIMEOUT_MS,
+				env: dispatchEnv(input.deps.inheritedEnv ?? process.env),
+			});
+			if (!res.timedOut && res.code === 0) return;
+			lastError = res.timedOut ? "timed out" : `exit ${res.code ?? "null"}`;
+		} catch (error) {
+			lastError = String(error).slice(0, 200);
+		}
+		if (attempt === 0) await sleep(CLEANUP_RETRY_DELAY_MS);
 	}
-}
-
-/** Best-effort sweep of stale (>1d) remote-QA dirs and refs on a host before the next QA run. */
-async function sweepStaleRemoteQa(input: {
-	sshTarget: string;
-	remoteRepo: string;
-	hostName: string;
-	deps: LaneQaDeps;
-}): Promise<void> {
-	const script = [
-		'QA_ROOT="$HOME/.jabbu-qa"',
-		`REMOTE_REPO=${remoteShellQuote(input.remoteRepo)}; case "$REMOTE_REPO" in "~") REMOTE_REPO="$HOME" ;; "~/"*) REMOTE_REPO="$HOME/\${REMOTE_REPO#~/}" ;; esac`,
-		'[ -d "$QA_ROOT" ] || exit 0',
-		`find "$QA_ROOT" -mindepth 1 -maxdepth 1 -type d -mmin +${QA_SWEEP_MAX_AGE_MIN} -print0 | while IFS= read -r -d '' dir; do key=$(basename "$dir"); rm -rf "$dir"; git -C "$REMOTE_REPO" update-ref -d "refs/jabbu/qa/$key" 2>/dev/null || true; printf 'SWEPT %s\\n' "$key"; done`,
-		"NOW=$(date +%s)",
-		`git -C "$REMOTE_REPO" for-each-ref --format='%(refname) %(creatordate:unix)' refs/jabbu/qa/ 2>/dev/null | while read -r ref created; do key=\${ref#refs/jabbu/qa/}; [ -d "$QA_ROOT/$key" ] && continue; [ $((NOW - created)) -gt ${QA_SWEEP_MAX_AGE_S} ] || continue; git -C "$REMOTE_REPO" update-ref -d "$ref" 2>/dev/null || true; printf 'SWEPT-REF %s\\n' "$key"; done`,
-	].join("\n");
-	try {
-		const run = input.deps.run ?? realProcessRunner;
-		const res = await run(sshCommand(input.sshTarget, ["bash", "-lc", remoteShellQuote(script)]), {
-			timeoutMs: SWEEP_TIMEOUT_MS,
-			env: dispatchEnv(input.deps.inheritedEnv ?? process.env),
-		});
-		if (res.code !== 0 || res.timedOut) throw new Error(`sweep ssh failed: ${shortErr(res)}`);
-		const swept = (prefix: string): string[] =>
-			res.stdout
-				.split("\n")
-				.map((line) => line.trim())
-				.filter((line) => line.startsWith(prefix))
-				.map((line) => line.slice(prefix.length));
-		const dirs = swept("SWEPT ");
-		const refs = swept("SWEPT-REF ");
-		if (dirs.length > 0 || refs.length > 0)
-			input.deps.log?.info("lane_qa_remote_swept", { host: input.hostName, dirs, refs });
-	} catch (error) {
-		input.deps.log?.warn("lane_qa_remote_sweep_failed", {
-			host: input.hostName,
-			error: String(error).slice(0, 200),
-		});
-	}
+	input.deps.log?.warn("lane_qa_remote_cleanup_failed", {
+		id: input.subjectId,
+		host: input.hostName,
+		qaDir: `~/.jabbu-qa/${input.runKey}`,
+		remoteRef: input.remoteRef,
+		error: lastError,
+	});
 }
 
 /** Builds the receipt constructors of one QA run; assign `held.runtime` once the worker runtime is known. */

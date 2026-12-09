@@ -7,10 +7,7 @@ const MINUTE_MS = 60_000;
 const SEARCH_LIMIT_MS = 5 * 366 * 24 * 60 * MINUTE_MS;
 
 export class CronError extends Error {
-	constructor(message: string) {
-		super(message);
-		this.name = "CronError";
-	}
+	override name = "CronError";
 }
 
 export interface CronSchedule {

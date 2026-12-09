@@ -8,6 +8,10 @@ import { FULL_HASH, sshCommand } from "./host";
 
 const GIT_TIMEOUT_MS = 60_000;
 const CLEANUP_TIMEOUT_MS = 20_000;
+/** Delay before the cleanup's one retry: a flaky host at cleanup time must not leak a temp base ref. */
+const CLEANUP_RETRY_DELAY_MS = 1_000;
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface SyncLocalBaseInput {
 	localRepo: string;
@@ -83,12 +87,15 @@ export async function syncLocalBaseToRemote(input: SyncLocalBaseInput): Promise<
 	}
 
 	const cleanup = async (): Promise<void> => {
-		try {
-			if (input.address !== undefined && input.run === undefined) {
-				await execGit(["-C", input.remoteRepo, "update-ref", "-d", tempRef]);
-			} else {
+		// One attempt: true when the ref deletion ran (a local git call has no `timedOut` field).
+		const attempt = async (): Promise<boolean> => {
+			try {
+				if (input.address !== undefined && input.run === undefined) {
+					const res = await execGit(["-C", input.remoteRepo, "update-ref", "-d", tempRef]);
+					return res.code === 0;
+				}
 				const run = input.run ?? realProcessRunner;
-				await run(
+				const res = await run(
 					sshCommand(input.sshTarget, [
 						"git",
 						"-C",
@@ -99,10 +106,17 @@ export async function syncLocalBaseToRemote(input: SyncLocalBaseInput): Promise<
 					]),
 					{ timeoutMs: CLEANUP_TIMEOUT_MS, env: dispatchEnv(process.env) },
 				);
+				return !res.timedOut && res.code === 0;
+			} catch {
+				return false;
 			}
-		} catch {
-			// catch-ok: best-effort cleanup of temporary remote base ref
-		}
+		};
+		// Catch-ok, best-effort cleanup of the temporary remote base ref: one retry covers a flaky host at
+		// cleanup time, and the next QA run on the host sweeps stale `refs/jabbu/base/*` refs from its
+		// remote repo (`sweepStaleRemoteQa`).
+		if (await attempt()) return;
+		await sleep(CLEANUP_RETRY_DELAY_MS);
+		await attempt();
 	};
 
 	return { ok: true, syncedSha: localSha, cleanup };
