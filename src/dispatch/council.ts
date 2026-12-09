@@ -60,6 +60,8 @@ export interface CouncilInput {
 	signal?: AbortSignal;
 	/** 단계가 끝날 때마다 한 줄(채팅 진행 알림용). */
 	progress?: (line: string) => void;
+	/** 대체 모델 호출 전 쿼터 보류 문구: 보류 중이면 그 대체는 부르지 않고 참여자를 실패로 남긴다. */
+	quotaRefusal?: (model: string) => string | undefined;
 }
 
 const ANSWER_RULES =
@@ -121,8 +123,7 @@ export function oneLine(text: string): string {
 }
 
 function reasonOf(result: CouncilCallResult): string {
-	if (result.timedOut === true) return "시간 초과";
-	return result.failure ?? "실행 실패";
+	return result.timedOut === true ? "시간 초과" : (result.failure ?? "실행 실패");
 }
 
 async function safeCall(call: CouncilCall, input: CouncilCallInput): Promise<CouncilCallResult> {
@@ -137,10 +138,14 @@ async function safeCall(call: CouncilCall, input: CouncilCallInput): Promise<Cou
 export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 	const { config, question, call, signal, progress } = input;
 	const timeoutMs = (config.timeoutSec ?? COUNCIL_DEFAULT_TIMEOUT_SEC) * 1000;
-	const rounds = config.critiqueRounds ?? 1;
 	const participants: CouncilParticipant[] = config.models.map((model) => ({ model }));
-	const run = (model: string, stage: CouncilStage, task: string) =>
-		safeCall(call, { model, stage, task, timeoutMs, ...(signal === undefined ? {} : { signal }) });
+	// 비판·종합은 run이 호출 전에 보류를 다시 검사한다(답변은 시작 관문·대체가 맡는다).
+	const run = (model: string, stage: CouncilStage, task: string): Promise<CouncilCallResult> => {
+		const refusal = stage === "answer" ? undefined : input.quotaRefusal?.(model);
+		return refusal === undefined
+			? safeCall(call, { model, stage, task, timeoutMs, ...(signal === undefined ? {} : { signal }) })
+			: Promise.resolve({ ok: false, output: "", failure: refusal });
+	};
 
 	// (a) 독립 답변: 같은 질문만, 서로의 답 없이 병렬로.
 	const prompt = answerPrompt(question);
@@ -170,15 +175,13 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 	});
 	progress?.(`1/3 독립 답변 ${alive.length}/${participants.length}개 도착.`);
 	if (alive.length < 2) {
-		const reasons = participants
-			.filter((p) => p.failure !== undefined)
-			.map((p) => `${p.model}: ${p.failure}`)
-			.join(", ");
+		const failed = participants.filter((p) => p.failure !== undefined);
+		const reasons = failed.map((p) => `${p.model}: ${p.failure}`).join(", ");
 		return finish(false, `협의 실패: 답한 모델이 ${alive.length}개뿐입니다(최소 2개). ${reasons}`, participants, "");
 	}
 
 	// (b) 상호 비판: 자기 것을 뺀 다른 답을 익명 표지로만 보여 준다.
-	if (rounds > 0) {
+	if ((config.critiqueRounds ?? 1) > 0) {
 		const critiqued = await Promise.all(
 			alive.map((p) =>
 				run(
@@ -231,15 +234,14 @@ function finish(ok: boolean, main: string, participants: CouncilParticipant[], s
 	});
 	const head = ok ? `🧑‍⚖️ 협의 결과 · 종합 ${synthModel}` : "🧑‍⚖️ 협의가 끝나지 못했습니다";
 	const text = redact(`${head}\n\n${main.trim()}\n\n**모델별 요약**\n${lines.join("\n")}`);
-	const sections = participants.map((p) =>
-		[
+	const sections = participants.map((p) => {
+		const parts = [
 			`## ${p.model}${p.label === undefined ? "" : ` (${p.label})`}${p.replaced === undefined ? "" : ` — ${p.replaced.model} 실패(${p.replaced.failure})로 대체`}`,
 			p.answer === undefined ? `실패: ${p.failure ?? ""}` : `### 독립 답변\n${p.answer}`,
-			p.critique === undefined ? "" : `### 비판\n${p.critique}`,
-		]
-			.filter((part) => part !== "")
-			.join("\n\n"),
-	);
+		];
+		if (p.critique !== undefined && p.critique !== "") parts.push(`### 비판\n${p.critique}`);
+		return parts.join("\n\n");
+	});
 	const report = redact(`# 협의 원문\n\n## 종합\n\n${main.trim()}\n\n${sections.join("\n\n")}\n`);
 	return { ok, text, report, participants };
 }

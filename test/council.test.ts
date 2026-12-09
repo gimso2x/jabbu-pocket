@@ -8,7 +8,13 @@ import { parseCommand } from "../src/core/types";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { createCouncilService } from "../src/daemon/daemon-council";
 import { LIVE_FIELDS } from "../src/daemon/reload-fields";
-import { type CouncilCall, type CouncilCallInput, oneLine, runCouncil } from "../src/dispatch/council";
+import {
+	type CouncilCall,
+	type CouncilCallInput,
+	type CouncilStage,
+	oneLine,
+	runCouncil,
+} from "../src/dispatch/council";
 import { COUNCIL_UNCONFIGURED_TEXT, CouncilService, type CouncilServiceDeps } from "../src/dispatch/council-run";
 import { runOmpPrintJson } from "../src/dispatch/omp-json";
 
@@ -25,6 +31,18 @@ function fakeCall(fail: Record<string, string> = {}) {
 		return { ok: true, output: `${input.stage} from ${input.model.replace("/", "-")}` };
 	};
 	return { call, calls };
+}
+
+/** Fake runner that flips the hold on once every call of `stage` has returned: a quota hold recorded mid-council by a concurrent live turn. */
+function stagedHold(stage: CouncilStage) {
+	const { call, calls } = fakeCall();
+	let held = false;
+	const staged: CouncilCall = async (input) => {
+		const result = await call(input);
+		if (input.stage === stage && calls.filter((c) => c.stage === stage).length === MODELS.length) held = true;
+		return result;
+	};
+	return { call: staged, calls, isHeld: () => held };
 }
 
 describe("runCouncil", () => {
@@ -153,6 +171,48 @@ describe("runCouncil", () => {
 		const second = fakeCall();
 		await runCouncil({ config: { models: MODELS, timeoutSec: 30 }, question: "Q?", call: second.call });
 		expect(second.calls[0]?.timeoutMs).toBe(30_000);
+	});
+
+	test("a quota hold recorded after the answers skips the critique and synthesis calls", async () => {
+		const staged = stagedHold("answer");
+		const outcome = await runCouncil({
+			config: { models: MODELS },
+			question: "Q?",
+			call: staged.call,
+			quotaRefusal: (m) => (staged.isHeld() ? `쿼터 보류(${m})` : undefined),
+		});
+		expect(outcome.ok).toBe(false);
+		expect(staged.calls.filter((c) => c.stage === "critique")).toEqual([]);
+		expect(staged.calls.filter((c) => c.stage === "synth")).toEqual([]);
+		expect(outcome.text).toContain("종합(a/one)이 쿼터 보류(a/one)");
+	});
+
+	test("a quota hold recorded after the critique skips only the synthesis", async () => {
+		const staged = stagedHold("critique");
+		const outcome = await runCouncil({
+			config: { models: MODELS },
+			question: "Q?",
+			call: staged.call,
+			quotaRefusal: (m) => (staged.isHeld() ? `쿼터 보류(${m})` : undefined),
+		});
+		expect(outcome.ok).toBe(false);
+		expect(staged.calls.filter((c) => c.stage === "critique")).toHaveLength(MODELS.length);
+		expect(staged.calls.filter((c) => c.stage === "synth")).toEqual([]);
+		expect(outcome.text).toContain("종합(a/one)이 쿼터 보류(a/one)");
+	});
+
+	test("a quota hold on one model skips only its critique and the synthesis still runs", async () => {
+		const staged = stagedHold("answer");
+		const outcome = await runCouncil({
+			config: { models: MODELS },
+			question: "Q?",
+			call: staged.call,
+			quotaRefusal: (m) => (staged.isHeld() && m === "b/two" ? "쿼터 보류" : undefined),
+		});
+		expect(outcome.ok).toBe(true);
+		expect(staged.calls.filter((c) => c.stage === "critique").map((c) => c.model)).toEqual(["a/one", "c/three"]);
+		expect(staged.calls.filter((c) => c.stage === "synth")).toHaveLength(1);
+		expect(outcome.text).toContain("(비판 실패: 쿼터 보류)");
 	});
 });
 
