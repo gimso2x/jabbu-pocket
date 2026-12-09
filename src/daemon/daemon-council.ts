@@ -100,7 +100,6 @@ export function createCouncilService(ctx: DaemonContext, run?: ProcessRunner): C
 			return spent >= cap
 				? `오늘 비용이 하루 상한에 닿았습니다(${usd(spent)} / ${usd(cap)}${live > 0 ? `, 진행 중인 턴 ${usd(live)} 포함` : ""}).`
 				: undefined;
-
 		},
 		saveReport: (stamp, report) => {
 			try {
