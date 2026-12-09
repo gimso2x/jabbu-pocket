@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispatch-hosts";
@@ -8,8 +9,8 @@ import type { ProcessRunner } from "../src/dispatch/omp";
 import { dispatchNewTaskSpec } from "../src/dispatch/remote-dispatch";
 import { referencesLocalWorkspace, runSimpleWithOffload } from "../src/dispatch/simple-remote";
 import { buildDispatchTool } from "../src/dispatch/tool";
-import { qaDepsOf, runQa } from "../src/lanes/qa";
-import { attachRemoteQa } from "../src/lanes/qa-remote";
+import { type LaneQaDeps, qaDepsOf, runQa } from "../src/lanes/qa";
+import { attachRemoteQa, sweepStaleRemoteQa } from "../src/lanes/qa-remote";
 import { type GateSubject, REVIEW_OVERLAY_YAML } from "../src/lanes/review";
 import { bootRuntime, currentRuntime, overlayHash, receiptStale } from "../src/lanes/runtime";
 import type { GitRunner } from "../src/lanes/verify";
@@ -922,5 +923,135 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 		expect(logs).toContain("dispatch_remote_base_sync_failed");
 		expect(pushArgv).toHaveLength(1);
 		expect(pushArgv[0]?.join(" ")).toContain("node2:/remote/node2/repo");
+	});
+});
+
+describe("r74 F1: the sweep ages refs by reflog, and setup builds the worktree from the sha", () => {
+	test("setup builds the worktree from the claim sha, never the ref name", async () => {
+		const { dir, sha, policy, subject, hosts } = qaFixture();
+		const setupScripts: string[] = [];
+		const unquote = (word: string): string =>
+			word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word;
+		const run: ProcessRunner = async (cmd) => {
+			const rawScript = unquote(cmd.at(-1) ?? "");
+			if (rawScript.includes("/proc/meminfo"))
+				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
+			if (rawScript.includes("mmin +")) return { code: 0, stdout: "", stderr: "", timedOut: false };
+			if (rawScript.includes("worktree add --quiet --detach")) {
+				setupScripts.push(rawScript);
+				return {
+					code: 0,
+					stdout: `JABBU_QA_HEAD=${sha}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`,
+					stderr: "",
+					timedOut: false,
+				};
+			}
+			if (rawScript.includes("systemd-run"))
+				return { code: 0, stdout: '{"verdict":"PASS","findings":[]}', stderr: "", timedOut: false };
+			return { code: 0, stdout: "", stderr: "", timedOut: false };
+		};
+		const gitRunner: GitRunner = async (args) => {
+			if (args.includes("push")) return { code: 0, stdout: "", stderr: "" };
+			if (args[2] === "rev-parse" && args[3] === "--verify") return { code: 0, stdout: `${sha}\n`, stderr: "" };
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		const deps = attachRemoteQa(
+			{
+				ompBin: "/bin/omp-local",
+				systemPromptAppendix: "FLOORS",
+				worktreesDir: join(dir, "qa-worktrees"),
+				overlaysDir: join(dir, "reviews"),
+				now: () => 1_700_000_000_000,
+				git: gitRunner,
+				run,
+				log: { warn: () => {}, info: () => {} },
+			},
+			{
+				dispatchPool: () => ({ qaOffload: true, qaFallbackLocal: false }),
+				dispatchHosts: () => hosts,
+				probeCache: createRemoteProbeCache(),
+			},
+		);
+		const res = await runQa({ subject, policy }, deps);
+		expect(res.verdict).toBe("PASS");
+		expect(setupScripts).toHaveLength(1);
+		// The setup must not depend on the pushed ref surviving until it runs: a sweep between the push and
+		// the setup used to delete the ref (its target commit is old) and `worktree add` failed with exit 128.
+		expect(setupScripts[0]).toContain(`worktree add --quiet --detach "$COPY" '${sha}'`);
+		expect(setupScripts[0]).not.toContain("refs/jabbu/qa/");
+	});
+
+	test("a freshly pushed ref at an old commit survives the sweep (reflog, not creatordate)", async () => {
+		const home = tmpDir();
+		mkdirSync(join(home, ".jabbu-qa"), { recursive: true });
+		const repo = makeRepo(repos);
+		// An old claim commit: `%(creatordate)` reads its date, so the unpatched sweep deletes the ref.
+		const emptyConfig = join(tmpDir(), "gitconfig");
+		writeFileSync(emptyConfig, "");
+		const oldEnv = {
+			...process.env,
+			GIT_AUTHOR_DATE: "2025-01-01T00:00:00Z",
+			GIT_COMMITTER_DATE: "2025-01-01T00:00:00Z",
+			GIT_CONFIG_NOSYSTEM: "1",
+			GIT_CONFIG_GLOBAL: emptyConfig,
+		};
+		writeFileSync(join(repo, "old.ts"), "old\n");
+		git(repo, "add", "--", "old.ts");
+		const committed = spawnSync(
+			"git",
+			[
+				"-C",
+				repo,
+				"-c",
+				"user.name=fixture",
+				"-c",
+				"user.email=fixture@jabbu.invalid",
+				"-c",
+				"commit.gpgsign=false",
+				"commit",
+				"-q",
+				"-m",
+				"old",
+			],
+			{ encoding: "utf8", env: oldEnv },
+		);
+		expect(committed.status).toBe(0);
+		const oldSha = git(repo, "rev-parse", "HEAD");
+		const qaKey = "testlane-abc123-11111111";
+		const baseKey = "tmp-22222222";
+		git(repo, "update-ref", `refs/jabbu/qa/${qaKey}`, oldSha);
+		git(repo, "update-ref", `refs/jabbu/base/${baseKey}`, oldSha);
+		expect(git(repo, "for-each-ref", "--format=%(creatordate:unix)", "refs/jabbu/qa/")).toBe("1735689600");
+		expect(git(repo, "log", "-g", "-1", "--format=%ct", `refs/jabbu/qa/${qaKey}`)).toBe("");
+		const infos: Array<{ event: string; fields: Record<string, unknown> }> = [];
+		const run: ProcessRunner = async (cmd) => {
+			const script = cmd.at(-1) ?? "";
+			const raw = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
+			const res = spawnSync("bash", ["-lc", raw], {
+				encoding: "utf8",
+				env: { ...process.env, HOME: home },
+			});
+			return { code: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "", timedOut: false };
+		};
+		await sweepStaleRemoteQa({
+			sshTarget: "node3",
+			remoteRepo: repo,
+			hostName: "node3",
+			deps: {
+				run,
+				log: {
+					info: (event: string, fields?: Record<string, unknown>) => infos.push({ event, fields: fields ?? {} }),
+					warn: () => {},
+				},
+			} as unknown as LaneQaDeps,
+		});
+		// No reflog exists for a pushed refs/jabbu/* ref, so the sweep must fail closed and keep both refs
+		// (the base ref is kept trivially on this base: fork main has no base-ref loop yet — the owner
+		// re-ports that half to `qa-remote-sweep.ts` at "Update branch").
+		expect(git(repo, "show-ref", "--verify", `refs/jabbu/qa/${qaKey}`)).toBe(`${oldSha} refs/jabbu/qa/${qaKey}`);
+		expect(git(repo, "show-ref", "--verify", `refs/jabbu/base/${baseKey}`)).toBe(
+			`${oldSha} refs/jabbu/base/${baseKey}`,
+		);
+		expect(infos.filter((i) => i.event === "lane_qa_remote_swept")).toEqual([]);
 	});
 });

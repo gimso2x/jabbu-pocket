@@ -68,13 +68,14 @@ function buildRunnerScript(runKey: string, ompBin: string, model: string, ompPro
 function buildSetupScript(input: {
 	runKey: string;
 	remoteRepo: string;
-	remoteRef: string;
+	/** The claim commit: the worktree is built from the sha, never the ref name — a sweep deleting the ref between push and setup cannot break it (exit 128). */
+	sha: string;
 	policyOverlay: string;
 	appendix: string;
 	runnerScript: string;
 }): string {
 	const qRepo = remoteShellQuote(input.remoteRepo);
-	const qRef = remoteShellQuote(input.remoteRef);
+	const qSha = remoteShellQuote(input.sha);
 	return [
 		"set -e",
 		'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"',
@@ -83,7 +84,7 @@ function buildSetupScript(input: {
 		`REMOTE_REPO=${qRepo}
 		case "$REMOTE_REPO" in "~") REMOTE_REPO="$HOME" ;; "~/"*) REMOTE_REPO="$HOME/\${REMOTE_REPO#~/}" ;; esac`,
 		'mkdir -p "$QA_DIR" && chmod 700 "$QA_DIR"',
-		`git -C "$REMOTE_REPO" worktree add --quiet --detach "$COPY" ${qRef}`,
+		`git -C "$REMOTE_REPO" worktree add --quiet --detach "$COPY" ${qSha}`,
 		'HEAD=$(git -C "$COPY" rev-parse HEAD)',
 		'if [ -d "$REMOTE_REPO/node_modules" ] && [ ! -e "$COPY/node_modules" ]; then ln -s "$REMOTE_REPO/node_modules" "$COPY/node_modules"; fi',
 		`printf '%s' ${remoteShellQuote(b64(REVIEW_OVERLAY_YAML))} | base64 -d > "$QA_DIR/isolation.omp.yml" && chmod 600 "$QA_DIR/isolation.omp.yml"`,
@@ -151,8 +152,10 @@ async function cleanupRemoteQa(input: {
 	}
 }
 
-/** Best-effort sweep of stale (>1d) remote-QA dirs and refs on a host before the next QA run. */
-async function sweepStaleRemoteQa(input: {
+/** Best-effort sweep of stale (>1d) remote-QA dirs and refs on a host before the next QA run. A ref is
+ * aged by its reflog date (`git log -g -1 --format=%ct`), never `%(creatordate)` — that is the target commit's
+ * date, so a fresh ref at an old commit would read as stale; a ref with no reflog is never deleted. */
+export async function sweepStaleRemoteQa(input: {
 	sshTarget: string;
 	remoteRepo: string;
 	hostName: string;
@@ -164,7 +167,7 @@ async function sweepStaleRemoteQa(input: {
 		'[ -d "$QA_ROOT" ] || exit 0',
 		`find "$QA_ROOT" -mindepth 1 -maxdepth 1 -type d -mmin +${QA_SWEEP_MAX_AGE_MIN} -print0 | while IFS= read -r -d '' dir; do key=$(basename "$dir"); rm -rf "$dir"; git -C "$REMOTE_REPO" update-ref -d "refs/jabbu/qa/$key" 2>/dev/null || true; printf 'SWEPT %s\\n' "$key"; done`,
 		"NOW=$(date +%s)",
-		`git -C "$REMOTE_REPO" for-each-ref --format='%(refname) %(creatordate:unix)' refs/jabbu/qa/ 2>/dev/null | while read -r ref created; do key=\${ref#refs/jabbu/qa/}; [ -d "$QA_ROOT/$key" ] && continue; [ $((NOW - created)) -gt ${QA_SWEEP_MAX_AGE_S} ] || continue; git -C "$REMOTE_REPO" update-ref -d "$ref" 2>/dev/null || true; printf 'SWEPT-REF %s\\n' "$key"; done`,
+		`git -C "$REMOTE_REPO" for-each-ref --format='%(refname)' refs/jabbu/qa/ 2>/dev/null | while read -r ref; do key=\${ref#refs/jabbu/qa/}; [ -d "$QA_ROOT/$key" ] && continue; created=$(git -C "$REMOTE_REPO" log -g -1 --format=%ct "$ref" 2>/dev/null || true); [ -n "$created" ] || continue; [ $((NOW - created)) -gt ${QA_SWEEP_MAX_AGE_S} ] || continue; git -C "$REMOTE_REPO" update-ref -d "$ref" 2>/dev/null || true; printf 'SWEPT-REF %s\\n' "$key"; done`,
 	].join("\n");
 	try {
 		const run = input.deps.run ?? realProcessRunner;
@@ -173,14 +176,9 @@ async function sweepStaleRemoteQa(input: {
 			env: dispatchEnv(input.deps.inheritedEnv ?? process.env),
 		});
 		if (res.code !== 0 || res.timedOut) throw new Error(`sweep ssh failed: ${shortErr(res)}`);
-		const swept = (prefix: string): string[] =>
-			res.stdout
-				.split("\n")
-				.map((line) => line.trim())
-				.filter((line) => line.startsWith(prefix))
-				.map((line) => line.slice(prefix.length));
-		const dirs = swept("SWEPT ");
-		const refs = swept("SWEPT-REF ");
+		const out = res.stdout.split("\n").map((line) => line.trim());
+		const dirs = out.filter((line) => line.startsWith("SWEPT ")).map((line) => line.slice("SWEPT ".length));
+		const refs = out.filter((line) => line.startsWith("SWEPT-REF ")).map((line) => line.slice("SWEPT-REF ".length));
 		if (dirs.length > 0 || refs.length > 0)
 			input.deps.log?.info("lane_qa_remote_swept", { host: input.hostName, dirs, refs });
 	} catch (error) {
@@ -320,7 +318,7 @@ export async function runRemoteQa(
 			const setupScript = buildSetupScript({
 				runKey,
 				remoteRepo,
-				remoteRef,
+				sha,
 				policyOverlay,
 				appendix: deps.systemPromptAppendix,
 				runnerScript,
