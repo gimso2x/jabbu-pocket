@@ -258,7 +258,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		const alert = lines.filter((l) => l.includes("event=stall_alert"));
 		expect(alert).toHaveLength(1);
 		expect(alert[0]).toMatch(
-			/ level=warn event=stall_alert origin=discord\/dm\/200000000000000001 silentMs=60000 opRef=\S+ phase=first_event$/,
+			/ level=info event=stall_alert origin=discord\/dm\/200000000000000001 silentMs=60000 opRef=\S+ phase=first_event$/,
 		);
 		expect(stalls).toEqual([
 			{ originKey: ORIGIN, threadRef: turn?.threadRef ?? "missing", stalled: true, silentMs: FIRST_EVENT_STALL_MS },
