@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
+import { approvalTitle } from "../core/approval-title";
 import { redact } from "../redact";
-import { approvalTitle } from "./approval-title";
 import { originLabel } from "./peer-work";
 import { median } from "./snapshot-monitors";
 import { rows } from "./turn-board";

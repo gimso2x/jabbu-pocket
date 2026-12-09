@@ -5,7 +5,7 @@
 설치부터 운영까지 jabbu-pocket의 모든 동작을 정리한 레퍼런스입니다. 예전 이름에서 옮겨 오는 방법은 [CHANGELOG](../CHANGELOG.md)에 있습니다.
 
 - **시작하기:** [요구 사항](#요구-사항) · [코어와 설치본](#코어와-설치본) · [설치](#설치) · [설정 파일](#5-설정-파일-jabbuconfigjson) · [서비스 등록](#7-서비스-등록) · [AI 에이전트에게 설치 맡기기](#ai-에이전트에게-설치-맡기기)
-- **쓰기:** [대화](#대화) · [명령](#명령) · [승인](#승인) · [질문 카드](#질문-카드) · [페르소나와 답변 형식](#페르소나와-답변-형식) · [agy 에이전트](#agy-에이전트) · [Discord](#discord선택)
+- **쓰기:** [대화](#대화) · [명령](#명령) · [승인](#승인) · [질문 카드](#질문-카드) · [페르소나와 답변 형식](#페르소나와-답변-형식) · [대화 에이전트(omp·agy·gjc)](#대화-에이전트-고르기) · [Discord](#discord선택)
 - **맡기기:** [작업 위임](#작업-위임) · [`[TASK]` 상태 문서](#task-상태-문서) · [`[TASK]` 자동 머지](#task-자동-머지) · [작업 레인](#작업-레인) · [모니터](#모니터)
 - **운영:** [CLI](#운영) · [현황판](#현황판) · [동결(킬스위치)](#동결킬스위치) · [재시작과 drain](#재시작과-drain) · [설정 반영](#재시작-없이-설정-반영) · [놓친 메시지 백필](#놓친-메시지-백필) · [건강 게이트](#건강-게이트와-자가-보고) · [캐시 감시·파일 겹침](#프롬프트-캐시-감시와-task-파일-겹침-알림) · [백업](#백업) · [스킬 리뷰](#스킬-리뷰)
 - **그 밖:** [보안 메모](#보안-메모) · [개발](#개발)
@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | 대화 | DM·채널·채널 스레드별 독립 대화, 일하는 중 끼워 넣기(steer)·`!followup`, 끝맺은 답의 턴 중간 전달, 첨부 받기·파일 올리기, `card` 펜스 카드(embed), 진행 상태 메시지, 같은 도구 반복 감지, 같은 대화 공간의 지난 대화 자동 회상, 전달·첨부 자료의 인젝션 경고 | [대화](#대화) |
 | Discord(선택) | 오너 한 명의 Discord DM·서버 채널 대화(멘션하면 스레드), `!` 명령·진행 표시·승인·질문·TASK 카드 버튼·카드(embed)·파일·놓친 메시지 백필·`doctor` 점검, DM 모니터, 서버 채널 스레드의 작업 레인 | [Discord](#discord선택) |
-| 대화 에이전트 | omp(기본) 대신 Antigravity CLI(`"agent": "agy"`)나 Gajae Code(`"agent": "gjc"`)로 대화를 구동 | [agy 에이전트](#agy-에이전트)·[gjc 에이전트](#gjc-에이전트) |
+| 대화 에이전트 | omp(기본) 대신 Antigravity CLI(`"agent": "agy"`)나 Gajae Code(`"agent": "gjc"`)로 대화를 구동 | [대화 에이전트 고르기](#대화-에이전트-고르기) |
 | 채팅 명령 | 모델·thinking 전환, 컨텍스트 압축, 옛 세션 이어가기, 대기열 보기·취소, 새 대화, 토큰·비용 사용량, 턴만 멈추기(`!stop`), 모델 없는 재시작(`!restart`) | [명령](#명령) |
 | 비용 상한 | 턴 상한(스레드 경고, 3배에서 중단)·하루 상한(`cost_cap` 게이트 알림만, 모니터는 계속 돎) | [설정](#5-설정-파일-jabbuconfigjson) `costCap` |
 | 승인 | 되돌릴 수 없거나 밖으로 나가는 작업 전 승인 버튼(구조화된 카드, 외부 공개 `🌐` 카드, 영속 장부, escalation 채널과 요청 스레드 사본, 다시 요청 버튼, 카드 스레드 답장) | [승인](#승인) |
@@ -49,6 +49,7 @@
 
   jabbu-pocket는 `omp --version`이 `omp/<버전>`을 내는 실행 파일이면 패키지 launcher(`dist/cli.js`)든 단독 실행 파일이든 RPC 자식으로 띄웁니다.
 - (선택) 대화 에이전트를 Antigravity CLI로 쓰려면(`"agent": "agy"`) `agy --version`이 응답하고 `agy`를 한 번 실행해 Google 로그인을 마쳐야 합니다. omp는 여전히 설치돼 있어야 합니다. 자세한 차이는 [agy 에이전트](#agy-에이전트) 참고
+- (선택) 대화 에이전트를 Gajae Code로 쓰려면(`"agent": "gjc"`) `gjc --version`이 0.17.5 이상이어야 하고, 설정할 모델이 `gjc models`에 보여야 합니다. omp는 여전히 설치돼 있어야 합니다. 자세한 차이는 [gjc 에이전트](#gjc-에이전트) 참고
 - 채팅 앱 하나 이상: Discord 봇을 만들고 서버에 초대할 권한
 - (선택) 원격 위임에는 대상 호스트로의 ssh(`BatchMode`)가 필요합니다. `runtime: "ssh-omp"` 원격 호스트와 로컬 `[TASK]`·헤드리스 agy 워커는 herdr 없이 돕니다. `runtime: "herdr"` 원격 호스트, `herdrBoard`, herdr 폴백 agy 워커에만 herdr와 config `"herdr": {}`가 필요합니다. [herdr(선택)](#herdr선택) 참고.
 
@@ -138,9 +139,9 @@ Discord를 쓰지 않으면 이 절을 건너뜁니다. 나중에 채널을 끊�
 | `promptLanguage` | 아니요 | 시스템 프롬프트 안전 바닥글(절대 하지 않는 일·도구·답변 형식·워커 안내)의 언어. `"both"`(기본, 키가 없어도 같음): 문장마다 한국어 다음에 영어를 붙이는 지금 형태이고 바이트가 그대로입니다. `"ko"`: 한국어만 보내 바닥글이 `"both"`보다 35% 이상 짧아집니다(한국어만 쓰는 봇의 호출마다 캐시 읽기 비용이 줄어듭니다). `"en"`: 영어만 보내며 정보는 한국어와 같습니다. 그 밖의 값은 `config_invalid field=promptLanguage`입니다. 페르소나·soul·owner 파일과 온보딩 줄은 이 키와 무관합니다. 바꾸면 이미 고정된 대화의 바닥글(`pinned-owner-docs.txt`)은 캐시가 식거나 `!new`로 새 epoch를 열 때 바뀝니다. 재시작해야 반영됩니다 |
 | `agent` | 아니요 | 대화를 구동할 자식 에이전트: `"omp"`(기본), `"agy"`, `"gjc"`. 그 밖의 값(제거된 `"claude"` 포함)은 설정 오류입니다. [agy 에이전트](#agy-에이전트)·[gjc 에이전트](#gjc-에이전트) 참고 |
 | `agyExecutable` | 아니요 | `agent`가 `"agy"`일 때 쓸 Antigravity CLI 절대경로. 비우면 자식 PATH에서 `agy`를 찾습니다 |
-| `runtime` | 아니요 | 다른 에이전트 런타임의 설정. 지금은 `{"gjc": {"executable"?, "agentDir"?, "preset"?, "terminateHostOnStop"?}}`만 받으며 `agent`가 `"gjc"`일 때 읽습니다. `executable`은 gjc 절대경로(비우면 PATH의 `gjc`), `agentDir`은 자식에 `GJC_CODING_AGENT_DIR`로 넘길 gjc 에이전트 디렉터리, `preset`은 새 세션의 모델 프리셋, `terminateHostOnStop`(기본 true)은 대화 자식이 멈출 때 그 세션의 호스트 프로세스도 끝낼지입니다. 다른 키는 설정 오류이며 재시작이 필요합니다. [gjc 에이전트](#gjc-에이전트) 참고 |
+| `runtime` | 아니요 | 다른 에이전트 런타임의 설정. 지금은 `{"gjc": {"executable"?, "agentDir"?}}`만 받으며 `agent`가 `"gjc"`일 때 읽습니다. `executable`은 gjc 절대경로(비우면 PATH의 `gjc`), `agentDir`은 자식에 `GJC_CODING_AGENT_DIR`로 넘길 gjc 에이전트 디렉터리(`~/` 또는 절대 경로)입니다. 다른 키는 설정 오류이며 재시작이 필요합니다. [gjc 에이전트](#gjc-에이전트) 참고 |
 | `agyAccounts` | 아니요 | `{"dir": "~/.agy-accounts", "appDataPrefix"?, "statePath"?, "autoResumeMidTurn"?, "fallbackModel"?}`. `agent`가 `"agy"`일 때 `dir/order`와 `<이름>.token`으로 계정을 `--app-data-dir` 격리 전환합니다. `statePath`(선택, `~/` 또는 절대 파일 경로, 기본 `<homeDir>/agy-quota-state.json`)로 차단 상태 JSON 경로를 외부 스크립트와 공유할 수 있으며, `autoResumeMidTurn`(선택 불리언, 기본 `false`)을 켜면 도구 실행 뒤 429 한도 시 읽기·로컬 편집·비파괴 셸 명령만 쓴 턴에 한해 다음 계정으로 1회 자동 이어하기를 수행합니다(`reload`로 바로 반영), `fallbackModel`(선택, omp 모델 id `provider/id`)을 주면 모든 계정이 한도로 막혀 턴을 시작할 수 없을 때 그 턴을 같은 대화의 omp 세션(그 모델, 호스트 도구 없이)으로 돌리고 답 끝에 `-# agy 계정이 모두 한도라 <모델>으로 답함`을 붙이며, 계정이 하나라도 풀리면 다음 턴부터 agy로 돌아갑니다(새 대화 드라이버부터 반영) |
-| `model`, `thinking` | 아니요 | 봇 세션에 쓸 모델·thinking 수준. 비우면 omp 기본값을 씁니다 (`agent`가 `"agy"`면 `agy/<agy models의 id>`) |
+| `model`, `thinking` | 아니요 | 봇 세션에 쓸 모델·thinking 수준. 비우면 omp 기본값을 씁니다 (`agent`가 `"agy"`면 `agy/<agy models의 id>`, `"gjc"`면 `gjc/<provider>/<id>`) |
 | `sessionRetentionDays` | 아니요 | `jabbu-pocket gc`가 이전 대화 세션과 오래 쉰 채널 스레드 세션을 지우기까지의 일수(기본 30). 아직 처리되지 않은(pending·dispatched) 메시지가 있는 대화방은 기간이 지나도 지우지 않고, 세션 폴더가 아직 없는 대화방은 원장 행의 갱신 시각으로 판단합니다. 세션 폴더 자리에 심링크가 있으면 그 대화방은 건드리지 않습니다. 원장에서는 90일 지난 끝난 수신 기록(`inbound=`)과 함께, 대화방 원장 행이 이미 지워진 끝난 수신 기록을 기간과 무관하게 지웁니다(`inbound_orphans=`, 대기 중인 승인 카드가 걸린 스레드는 남김). `--dry-run`은 지울 개수만 셉니다 |
 | `idleTimeoutMinutes` | 아니요 | 이 시간(분) 동안 쓰지 않은 omp 프로세스를 내림 후보로 봅니다. 세션은 유지되고 다음 메시지에서 다시 띄웁니다(기본 30, `0`이면 끄기). 대화 자식은 `idleKeepResident`가 켜져 있으면 조건이 맞을 때만 내리고, 레인은 이 시간이 지나면 바로 내립니다. 모니터 자식은 일이 끝나고 2분(이 값이 더 짧으면 이 값) 뒤 내리고, `0`이면 모니터도 내리지 않습니다 |
 | `idleKeepResident` | 아니요 | 기본 `true`. 쉬는 시간이 `idleTimeoutMinutes`를 넘은 대화 자식을 곧바로 내리지 않고, ① 컨텍스트 사용률 50% 이상(알 수 없으면 해당 없음) ② 띄운 뒤 `ompExecutable`이 가리키는 파일이 바뀜(새 omp 반영) ③ 호스트 압박(omp 세션 수 ≥ `hostSessionCeiling`이면 오래 쉰 자식부터 상한 미만이 될 때까지, 호스트·cgroup 메모리 여유 10% 미만이면 sweep마다 1개)일 때만 내립니다. 유휴 뒤 첫 메시지의 콜드 스타트(약 5초)를 줄이기 위한 것입니다. `agent: "agy"` 봇은 기본 `false`입니다. agy 자식은 omp 세션이 아니어서 세션 상한이 쉬는 자식 수를 묶지 못하고, 내려도 세션 수가 줄지 않기 때문입니다. agy 봇이 `true`로 켜면 호스트 압박은 메모리만 봅니다. 로그 `idle_stop`의 `reason`은 `context`·`omp_changed`·`host_pressure`·`legacy`이고, 남겨 둔 쉬는 구간은 `idle_kept`로 한 번만 찍습니다. `false`면 예전처럼 쉬는 시간이 지나면 무조건 내립니다(`reason=legacy`). 레인·TASK 시작이 세션 상한이나 메모리로 거부되면 sweep을 바로 한 번 돌립니다. 데몬 재시작 때 적용됩니다 |
@@ -408,18 +409,34 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)을 띄우�
 - **백필 동작**: [놓친 메시지 백필](#놓친-메시지-백필)은 허용된 피어 봇의 멘션 글도 복구하지만, 분할 답장 대기(8초)는 건너뛰고 각 글을 바로 기록합니다.
 - **설정**: 목록은 `channels.discord.peerBots`(snowflake, 재시작 필요)에 두고, 상한은 같은 `peerHopLimit`을 씁니다. 피어 봇이 프롬프트에 `이 대화의 피어 봇: <name> = <멘션>` 줄로 들어갑니다. 설정은 [Discord 안내 7절](discord.md#7-피어-봇두-번째-jabbu-pocket)을 봅니다.
 
-### gjc 에이전트
+### 대화 에이전트 고르기
 
-`"agent": "gjc"`를 넣으면 대화를 Gajae Code(`gjc`)의 SDK 세션으로 구동합니다. 대화(오리진)마다 세션 하나를 공유 gjc 브로커(`gjc sdk session ...`)에 만들고, 그 세션에 `gjc sdk serve --stdio` 릴레이 하나를 붙여 턴을 주고받습니다. 세션 ID와 epoch는 대화 세션 디렉터리의 `gjc-session.json`에 저장되어 데몬을 다시 띄워도 같은 세션을 `session.resume`으로 이어 갑니다. gjc 패키지는 import하지 않고 프로세스 경계(CLI·stdio·로컬 MCP)만 씁니다.
+대화(DM·채널·스레드)를 구동하는 자식 에이전트는 `config.json`의 `agent` 하나로 고릅니다. 기본은 omp이고, `"agy"`(Antigravity CLI)나 `"gjc"`(Gajae Code)로 바꿀 수 있습니다. 바꾸면 재시작해야 반영됩니다. 어느 쪽을 골라도 `[TASK]` 워커·단순 위임(`omp -p`)·레인 리뷰·omp 모니터는 omp로 돌기 때문에 omp는 계속 설치돼 있어야 합니다.
+
+| | omp(기본) | agy | gjc |
+| --- | --- | --- | --- |
+| 설정 | 없음 | `"agent": "agy"`, `agyExecutable`, `agyAccounts` | `"agent": "gjc"`, `runtime.gjc` |
+| 모델 표기 | `<provider>/<id>` | `agy/<id>` | `gjc/<provider>/<id>` |
+| 자식 프로세스 | 대화마다 omp RPC 자식 | 대화마다 `agy acp` 자식 | 공유 gjc 브로커의 세션 + 대화마다 `gjc sdk serve --stdio` 릴레이 |
+| 호스트 도구(`jabbu_*`·`discord_send_file` 등) | RPC로 직접 등록 | 데몬의 루프백 MCP 서버 | 데몬의 루프백 MCP 서버 |
+| 질문·폼 카드(`ask` 등) | 됨 | 안 됨 | 안 됨 |
+| `!compact` | 됨 | 안 됨(70% 넘으면 새 세션으로 교체) | 안 됨 |
+| `!usage` 사용량 집계·쿼터 게이트 | 됨 | 안 됨 | 안 됨 |
+| 재시작 뒤 이어가기 | 세션 파일 | `session/load` | 안 됨(새 세션에 회전 요약을 실어 엶) |
+
+#### gjc 에이전트
+
+`"agent": "gjc"`를 넣으면 대화를 Gajae Code(`gjc`)의 SDK 세션으로 구동합니다. 대화(오리진)마다 세션 하나를 공유 gjc 브로커(`gjc sdk session ...`)에 만들고, 그 세션에 `gjc sdk serve --stdio` 릴레이 하나를 붙여 턴을 주고받습니다. gjc 패키지는 import하지 않고 프로세스 경계(CLI·stdio·로컬 MCP)만 씁니다.
 
 - **전제**: `gjc >= 0.17.5`(그보다 낮으면 부팅을 거부하고 `doctor`가 실패로 표시합니다). 검증한 상한(0.18)보다 새 버전은 경고만 남기고 돕니다. omp는 다른 용도(TASK 워커 등)로 여전히 설치돼 있어야 합니다.
-- **설정**: `"agent": "gjc"`, 선택으로 `"runtime": {"gjc": {...}}`와 `"model": "gjc/<프리셋>"`.
-- **호스트 도구**: `jabbu_*` 도구는 데몬의 루프백 MCP 서버로 노출되며, 세션을 만들 때 `0600` 파일 `host-mcp.json`(엔드포인트와 1회용 Bearer 토큰)을 넘기고 자식이 멈추면 파일을 지우고 토큰을 폐기합니다.
-- **메모리**: 세션 호스트(`session-host-internal`)는 세션당 약 530~740MB를 씁니다. 그래서 `idleKeepResident`는 gjc에서 기본 꺼져 있고, 자식이 멈출 때 이 세션의 호스트만 끝냅니다(공유 브로커와 데몬은 건드리지 않습니다). 다음 턴은 세션을 이어 받습니다.
-- **오류 처리**: 오류는 메시지 문구가 아니라 구조화된 code로만 가릅니다. 세션 키가 오염됐다는 code(`idempotency_conflict`, `spawn_failed` 등)는 다음 epoch로 정확히 1번만 다시 묶습니다.
-- **omp와 다른 점**: 질문·폼 카드(`ownerDialogs`)·`/compact`·thinking 전환·사용량 집계(`/usage-jabbu`)·쿼터 게이트·온보딩은 지원하지 않습니다. 중간에 끼워 넣기(steer)와 중단(abort)은 지원합니다.
+- **설정**: `"agent": "gjc"`, 선택으로 `"runtime": {"gjc": {...}}`와 `"model": "gjc/<provider>/<id>"`. 모델 ID는 `gjc models`의 "selected" 열 그대로입니다(예: `gjc/openrouter/deepseek/deepseek-chat`). `doctor`는 설정한 모델이 그 목록에 있는지도 점검합니다.
+- **세션 수명**: 세션은 그 대화의 드라이버와 함께 삽니다. 자식이 멈출 때(유휴 정지·재시작) 그 세션의 호스트 프로세스를 끝내고, 다음 턴에는 새 세션을 엽니다. gjc는 master 권한 없는 호출자가 멈춘 세션을 되살리는 것을 허용하지 않으므로(`session.resume` → `authorization_denied`) 이전 세션을 이어가지 못합니다. 대신 새 세션의 첫 프롬프트에 그 대화의 회전 요약(최근 질문·답과 스레드 머리)을 실어 보냅니다. `!new`는 요약 없이 깨끗한 세션을 엽니다. `!resume`으로 옛 gjc 세션은 열 수 없습니다.
+- **호스트 도구**: `jabbu_*` 도구는 데몬의 루프백 MCP 서버로 노출되며, 세션을 만들 때 `mcpServers`(엔드포인트와 1회용 Bearer 토큰)로 넘깁니다. 토큰은 자식이 멈추면 폐기됩니다.
+- **메모리**: 세션 호스트(`session-host-internal`)는 세션당 약 530~740MB를 씁니다. 그래서 `idleKeepResident`는 gjc에서 기본 꺼져 있고, 자식이 멈출 때 이 세션의 호스트만 끝냅니다(공유 브로커와 데몬은 건드리지 않습니다).
+- **오류 처리**: 오류는 메시지 문구가 아니라 구조화된 code로만 가릅니다. 세션 키가 오염됐다는 code(`idempotency_conflict`, `spawn_failed` 등)는 다음 epoch로 정확히 1번만 다시 묶습니다. 턴이 실패하면 호스트의 일반 문구 대신 공급자가 준 오류(예: `400 unknown provider for model …`)를 보여 줍니다.
+- **omp와 다른 점**: 질문·폼 카드(`ownerDialogs`)·`!compact`·thinking 전환·사용량 집계(`!usage`)·쿼터 게이트·온보딩은 지원하지 않습니다. 중간에 끼워 넣기(steer)와 중단(abort)은 지원합니다. `!model`은 세션에 설정된 모델 하나만 보여 주며, `gjc/<provider>/<id>`로 바꿉니다.
 
-### agy 에이전트
+#### agy 에이전트
 
 `"agent": "agy"`를 넣으면 대화를 Antigravity CLI의 ACP 자식 프로세스(`agy acp --disable-telemetry --dangerously-skip-permissions`, 표준 입출력 JSON-RPC)로 구동합니다. 대화(오리진)마다 자식 하나입니다. 모델은 `"model": "agy/<id>"`로 정합니다(`agy models`가 보여 주는 id). config의 `model`에는 effort 접미사가 붙은 id(예: `agy/gemini-3.8-flash-high`)도 됩니다. agy의 모델 목록에 그 id가 없고 접미사를 뗀 id가 있으면, 뗀 모델을 그 thinking 수준으로 씁니다.
 
@@ -435,7 +452,7 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)을 띄우�
 
 omp 에이전트와의 차이:
 
-- **권한**: 헤드리스 agy는 확인이 필요한 도구를 자동 거부하고 허용 규칙이 접두 매칭뿐이라, 자식을 `--dangerously-skip-permissions`로 띄웁니다. 승인 카드 연동은 없고, 바닥 규칙은 시스템 프롬프트로만 전달됩니다.
+- **권한**: 헤드리스 agy는 확인이 필요한 도구를 자동 거부하고 허용 규칙이 접두 매칭뿐이라, 자식을 `--dangerously-skip-permissions`로 띄웁니다. agy 자체 확인 창은 승인 카드로 이어지지 않으며, 바닥 규칙은 시스템 프롬프트로 전달되고 승인 카드는 호스트 도구 `jabbu_request_approval`로 띄웁니다(아래 호스트 도구).
 - **시스템 프롬프트**: 바닥 규칙·페르소나는 세션을 열 때(`session/new`·`session/load`) `_meta.antigravity.systemPrompt.append`로 agy 시스템 프롬프트 뒤에 붙습니다. 대화 메시지에는 섞이지 않습니다.
 - **세션 이어가기**: agy 세션 id를 `<세션 디렉터리>/agy-conversation.json`에 저장하고, 다시 띄울 때 `session/load`로 잇습니다(다시 재생되는 이전 기록은 무시). 포인터가 없거나 agy가 거절하면 `session/new`로 새로 엽니다. `!new`은 포인터를 지우고 새 세션으로 띄웁니다.
 - **모델·thinking**: 자식을 다시 띄우지 않고 지금 세션에 `session/set_config_option`으로 바꿉니다. `!model`은 지금 세션이 내놓는 `model` 값 그대로의 `agy/<id>`만 받습니다(접미사 붙은 id는 config에서만 풀어 줌). `!thinking`은 `low|medium|high|xhigh` 가운데 그 모델의 `thought_level`이 내놓는 값만 받습니다. `thought_level`이 없는 모델(오케스트레이터 등)은 thinking 없이 돌고, config의 thinking은 무시하며 로그 `agy.acp.thinking_unsupported`를 남깁니다. config의 모델·thinking을 agy가 받지 않으면 자식 시작이 실패합니다.
@@ -443,7 +460,8 @@ omp 에이전트와의 차이:
 - **자식 교체**: `!new`·`!resume`처럼 자식을 다시 띄우는 명령은 이전 agy 프로세스가 끝나기를 기다린 뒤 새로 띄워, 두 프로세스가 같은 세션을 동시에 열지 않습니다. 그때 돌던 턴은 중단(`agy restarted (<사유>)`)으로 마감됩니다.
 - **세션 교체(로테이션)**: agy 세션은 압축할 수 없습니다. 턴이 끝났을 때 컨텍스트 사용량이 창의 70% 이상이면 포인터와 자식을 내려 다음 턴을 새 세션으로 시작합니다(로그 `agy_conversation_rotated`).
 - **설정 오버레이**: `ompConfigOverlay`는 agy 대화·모니터 턴(agy 자식)에는 적용되지 않고 omp RPC 자식(`jabbu_dispatch` 단순 위임·레인 리뷰·omp 모니터)에만 붙습니다.
-- **미지원**: `!compact`(거절 안내), 사용량 집계(`!usage`), 호스트 도구(`discord_send_file`·`jabbu_dispatch`·모니터·`ask`). 그래서 agy 세션의 시스템 프롬프트에는 호스트 도구(파일 업로드·승인 카드·모니터·위임·레인) 안내 대신 "호스트 도구 없음" 한 줄과 도구 없는 승인 바닥글(하기 전에 답으로 묻기)이 들어갑니다.
+- **호스트 도구**: omp 대화와 같은 호스트 도구 목록(`discord_send_file`·`jabbu_dispatch`·승인 카드·모니터·레인 등)을 데몬의 루프백 MCP 서버로 받습니다. 세션을 열 때 ACP `mcpServers`(엔드포인트와 대화별 1회용 Bearer 토큰)로 넘기고, 자식이 멈추면 토큰을 폐기합니다. MCP 등록이 없으면 시스템 프롬프트에 호스트 도구 안내 대신 "호스트 도구 없음" 한 줄과 도구 없는 승인 바닥글(하기 전에 답으로 묻기)이 들어갑니다.
+- **미지원**: `!compact`(거절 안내), 사용량 집계(`!usage`), 질문 카드(`ask`).
 
 ### Discord(선택)
 

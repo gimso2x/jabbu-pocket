@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Logger } from "../log";
-import type { LaneQa, LaneReview, ReceiptRuntime, RuntimeIdentity } from "./status";
+import type { LaneQa, LaneReview, ReceiptRuntime, RuntimeIdentity } from "../store/lane-meta";
 import { defaultGit, type GitRunner } from "./verify";
 
 /**

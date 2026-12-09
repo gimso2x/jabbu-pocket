@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { LaneRow } from "../store/lane-rows";
 import { claimCoveredByTip } from "./hidden-changes";
 import { failureLine, statusOf } from "./land";
 import { mergeClaimPatched, mergesAccounted } from "./merge-claim";
-import type { LaneRow } from "./status";
 import type { GitResult, GitRunner } from "./verify";
 
 /** `git -C <repo> <args>` that throws unless the exit code is allowed. */

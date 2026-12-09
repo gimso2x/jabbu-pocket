@@ -1,5 +1,5 @@
 import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
-import type { ProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { defaultHostHealthCache } from "../ops/host-health";
 import type { PoolNodeInfo } from "./pool-nodes";
 

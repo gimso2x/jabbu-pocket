@@ -3,7 +3,8 @@
 // same approval. The fix records consumption durably with the store's cursor KV (`approval_retry:<id>`).
 // The test fails the mirror's redraw edit, restarts the daemon, and clicks the surviving mirror button.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { DiscordCallError, type EditMessageArgs } from "../src/discord/transport";
+import { DiscordCallError } from "../src/channel/discord-errors";
+import type { EditMessageArgs } from "../src/discord/transport";
 import { ApprovalRetryHarness, actionIds, contextText, ESC } from "./helpers/approval-retry";
 import { OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 

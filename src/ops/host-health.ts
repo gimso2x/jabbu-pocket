@@ -1,6 +1,7 @@
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import { profileExportLines } from "../core/remote-shell";
-import { dispatchEnv, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { dispatchEnv, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
 
 export { profileExportLines };

@@ -1,9 +1,10 @@
 // UP-01: the bot's own thread is opened by the bot, so the owner is not a member of it until it is added.
 // A refused invite (403, no thread-members scope) must never fail the thread the rest of the lane runs in.
 import { afterEach, describe, expect, test } from "bun:test";
+import { DiscordCallError } from "../src/channel/discord-errors";
 import { DiscordChannel } from "../src/discord/channel";
 import { DiscordRest } from "../src/discord/rest";
-import { DiscordCallError, type DiscordTransport } from "../src/discord/transport";
+import type { DiscordTransport } from "../src/discord/transport";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 
 const OWNER = "100000000000000001";

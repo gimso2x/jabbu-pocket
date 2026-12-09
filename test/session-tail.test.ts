@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	herdrAgentStatus,
-	type RunProcessOptions,
 	readRemoteLastAssistant,
 	realProcessRunner,
 	SESSION_TAIL_STDOUT_CAP,
 	SESSION_TAIL_TIMEOUT_MS,
 } from "../src/dispatch/omp";
+import type { RunProcessOptions } from "../src/omp/process-runner-types";
 import {
 	endsWithQuestion,
 	type JsonRecord,

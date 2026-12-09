@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { StatusReport } from "../src/daemon/status";
 import type { BoardPanel } from "../src/dashboard/board";
 import { clearContextLoad, withContextLoad } from "../src/dashboard/context-load";
 import {
@@ -32,8 +31,9 @@ import { homeChangeStamp } from "../src/dashboard/snapshot-cache";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { UsageLimitsInfo } from "../src/dashboard/usage-limits";
 import { applyAgyBlockedOverlay, readAgyBlockedOverlay } from "../src/dashboard/usage-limits-agy";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { parseBrowserPs, parseMemoryPressure } from "../src/ops/host-signals";
+import type { StatusReport } from "../src/ops/status";
 import { openStore } from "../src/store/db";
 import { makeHome } from "./helpers/bot-home";
 import { emptyStatus } from "./helpers/status-report";

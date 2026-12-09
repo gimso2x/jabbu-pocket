@@ -2,9 +2,9 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { openBotStore } from "../src/core/origin";
-import { buildStatus, readStatusFromDb } from "../src/daemon/status";
 import { createLogger } from "../src/log";
 import { buildMonitorTools } from "../src/monitors/tools";
+import { buildStatus, readStatusFromDb } from "../src/ops/status";
 import { redact } from "../src/redact";
 import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
 

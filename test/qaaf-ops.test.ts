@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync 
 import { join } from "node:path";
 import { DeliveryPump, type DeliverySender } from "../src/channel/pump";
 import type { DeliveryItem, DeliverySource } from "../src/channel/types";
+import { monitorOrigin } from "../src/core/origin-prefixes";
 import { createLogger } from "../src/log";
-import { type MonitorRow, monitorOrigin, openMonitorLedger } from "../src/monitors/ledger";
+import { type MonitorRow, openMonitorLedger } from "../src/monitors/ledger";
 import { exportMonitors, type PortableContext } from "../src/monitors/portable";
 import { parseMonitorSpec } from "../src/monitors/spec";
 import { pruneSessionBackups } from "../src/ops/session-backups";

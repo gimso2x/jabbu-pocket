@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { parseThreadRef } from "../core/normalize";
 import type { LogFields, Logger } from "../log";
+import type { LaneClaim } from "../store/lane-meta";
+import type { LaneRow } from "../store/lane-rows";
 import { laneDeclared } from "./declared";
 import {
 	classifyLaneCompletion,
@@ -12,7 +14,6 @@ import {
 } from "./integrity";
 import { collectLaneDiff, coordinationRefusals, type LaneDiff } from "./lane-diff";
 import { capRefusals, refusalCardLines } from "./refusal-cap";
-import type { LaneClaim, LaneRow } from "./status";
 import { cappedDiffGit } from "./verify";
 
 /** The events by which the owner steps into a lane that has claimed done: a reply, a pause, a reopen. */

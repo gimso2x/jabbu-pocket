@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { cutCodePointSafe } from "../channel/text";
 import { redact } from "../redact";
+import type { LaneRow } from "../store/lane-rows";
 import { LaneInputError, MAX_TITLE_CHARS } from "./manager-constants";
-import type { LaneRow } from "./status";
 
 /** Refusal for a `작업:` first line that aimed at `@<절대경로>` with `~` or a relative path (`./`, `../`). */
 const LANE_TRIGGER_FORMAT_TEXT =

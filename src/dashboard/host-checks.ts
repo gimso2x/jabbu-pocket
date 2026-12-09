@@ -1,4 +1,4 @@
-import type { ProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";
 import type { Section } from "./section";

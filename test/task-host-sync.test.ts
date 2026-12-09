@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { removeRemoteWorktree, syncRemoteBase } from "../src/tasks/host-sync";
 
 /** The remote side of a call: ssh's argv minus `ssh -o … -o … -- <target>` and the trailing `2>&1`, quotes taken off. */

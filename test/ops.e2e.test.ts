@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { StatusReport } from "../src/daemon/status";
+import type { StatusReport } from "../src/ops/status";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import {
 	expectNoProcessesMentioning,

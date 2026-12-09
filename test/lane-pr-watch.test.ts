@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
 import { DiscordChannel } from "../src/discord/channel";
 import { type PrWatchCtx, PrWatchRunner } from "../src/lanes/manager-pr-watch";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
@@ -16,11 +15,11 @@ import {
 	prWatchLine,
 	prWatchPass,
 } from "../src/lanes/pr-watch";
-import type { LanePrWatch } from "../src/lanes/status";
 import { parsePrWatchCommand } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import type { LanePrWatch } from "../src/store/lane-meta";
 import {
 	CHANNEL,
 	discordBinding,
@@ -32,7 +31,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { LANE_START, type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -850,13 +849,10 @@ describe("레인 매니저 통합(가짜 gh)", () => {
 			...home.config,
 			channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
 		};
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config,
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions });
 				drivers.set(origin, driver);

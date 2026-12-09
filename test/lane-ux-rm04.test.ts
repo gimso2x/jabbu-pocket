@@ -8,6 +8,7 @@ import { ChannelRegistry } from "../src/channel/registry";
 import type { DiscordChannelConfig } from "../src/config";
 import type { TurnSettledInfo } from "../src/core/mailbox";
 import { OriginRouter, openBotStore } from "../src/core/origin";
+import { isLaneOrigin, taskOriginKey } from "../src/core/origin-prefixes";
 import { STALL_NOTIFY_MS } from "../src/core/types";
 import { Daemon } from "../src/daemon/daemon";
 import type { DaemonContext } from "../src/daemon/daemon-context";
@@ -20,17 +21,17 @@ import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { clipOwnerWords, formatLaneOwnerAlert } from "../src/lanes/owner-alerts";
 import { laneStopActionId } from "../src/lanes/proof-card-guard";
-import { isLaneOrigin, type LaneRow, taskOriginKey } from "../src/lanes/status";
 import { evaluateUnreportedLaneTurn, lastTurnUtterance } from "../src/lanes/turn-utterance";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import type { LaneRow } from "../src/store/lane-rows";
 import { TASK_STOP_NOTE, taskStopActionId } from "../src/tasks/card-buttons";
 import { acceptanceItems } from "../src/tasks/docs";
 import { buildAcceptedCard } from "../src/tasks/notify";
 import { CHANNEL, GUILD, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -97,18 +98,15 @@ async function bootDaemon(
 			discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL },
 		},
 	};
-	const options: DaemonOptions = {
-		...daemonTestOptions(),
+	const options: DaemonOptions = testDaemonOptions({
 		config,
 		channels: bindings,
 		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
 		clock,
 		stopDrainMs: 10,
 		driverFactory: (_origin, sessionDir) =>
 			new FakeOmpDriver({ sessionDir, store: sessions, ...(opts.holdTurns ? { holdTurns: true } : {}) }),
-	};
+	});
 	const daemon = new Daemon(options);
 	daemons.push(daemon);
 	await daemon.start();

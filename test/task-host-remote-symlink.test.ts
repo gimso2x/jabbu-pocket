@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { createTaskHostOps } from "../src/tasks/host";
 import { REMOTE_READ_PROGRAM, REMOTE_WRITE_PROGRAM } from "../src/tasks/remote-file-io";
 

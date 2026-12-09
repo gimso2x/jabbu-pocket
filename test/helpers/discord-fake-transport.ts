@@ -1,27 +1,27 @@
+import { DiscordCallError } from "../../src/channel/discord-errors";
 import { downloadDiscordAttachment } from "../../src/discord/attachments";
 import type { CreateForumPostArgs } from "../../src/discord/forum-tags";
 import { FAKE_ID_BASE } from "../../src/discord/test-transport";
 import type { PatchChannelArgs } from "../../src/discord/thread-status";
-import {
-	type CreateMessageArgs,
-	DiscordCallError,
-	type DiscordChannelInfo,
-	type DiscordGatewayFatalError,
-	type DiscordHandlers,
-	type DiscordInteraction,
-	type DiscordMessageEvent,
-	type DiscordMessageUpdate,
-	type DiscordRole,
-	type DiscordTransport,
-	type DownloadAttachmentArgs,
-	type EditMessageArgs,
-	type FollowupInteractionArgs,
-	type ListMessagesArgs,
-	type MessageTarget,
-	type ReactionArgs,
-	type RespondInteractionArgs,
-	type StartThreadArgs,
-	type UploadFileArgs,
+import type {
+	CreateMessageArgs,
+	DiscordChannelInfo,
+	DiscordGatewayFatalError,
+	DiscordHandlers,
+	DiscordInteraction,
+	DiscordMessageEvent,
+	DiscordMessageUpdate,
+	DiscordRole,
+	DiscordTransport,
+	DownloadAttachmentArgs,
+	EditMessageArgs,
+	FollowupInteractionArgs,
+	ListMessagesArgs,
+	MessageTarget,
+	ReactionArgs,
+	RespondInteractionArgs,
+	StartThreadArgs,
+	UploadFileArgs,
 } from "../../src/discord/transport";
 
 /** Thread channel type Discord gives a thread started from a message in a text channel (PUBLIC_THREAD). */

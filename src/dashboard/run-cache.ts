@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import type { ProcessRunner, RunProcessResult } from "../dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 
 /** How long a slow command's answer is reused. Numbers and listings may be this late; state changes ride other paths. */
 export const SLOW_COMMAND_TTL_MS = 60_000;

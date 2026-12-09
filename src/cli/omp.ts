@@ -6,9 +6,10 @@ import { type JabbuConfig, loadConfig } from "../config";
 import { withHostMark } from "../daemon/daemon-orphan-sweep";
 import { countOmpModels } from "../daemon/doctor-omp";
 import { botRpcEnv, splitModel } from "../daemon/run";
-import { dispatchEnv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
+import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
 import type { OmpFinal } from "../omp/driver";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { checkOmpRuntime, type OmpRuntimeProblem } from "../omp/runtime-check";
 import { lastSyncText, profileAgentDir, runProfileSync, sourceAgentDir, syncProfile, userHomeOf } from "./omp-sync";
@@ -20,7 +21,6 @@ export { profileAgentDir, runProfileSync, sourceAgentDir } from "./omp-sync";
 
 const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/;
 const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
-
 /** The trial prompt of `omp trial` (RPC turn and `omp -p`): the answer must contain `OK`. */
 export const TRIAL_PROMPT = "정확히 OK 라고만 답해(다른 글자 없이)";
 const TRIAL_TIMEOUT_MS = 120_000;

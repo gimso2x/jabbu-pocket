@@ -1,7 +1,7 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { timezoneOfHome } from "../config";
-import { acquireLock, LockHeldError } from "../daemon/lock";
+import { acquireLock, LockHeldError } from "../lock";
 import { backupStamp, fsyncPath, PRE_RESTORE_KEEP, PRE_RESTORE_PATTERN, readStamp, sha256File } from "./backup";
 import { linkFile } from "./backup-files";
 import { reapStaleBackupTmps } from "./backup-reap";

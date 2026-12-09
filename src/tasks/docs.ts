@@ -3,27 +3,20 @@
  * for the files the agent edits. Renderer and parser live together so the format has one definition.
  */
 import { cutCodePointSafe } from "../channel/text";
+import type { AcceptanceItem } from "../lane-meta-deps";
+import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
 import { LANE_MODEL_TIERS, type LaneModelTier } from "../model-tiers";
 import { redact } from "../redact";
+import { TASK_PATH_PATTERN } from "../ref-safety";
 import { localIso } from "../time";
 import { type BaseInfo, baseFrontmatter, baseLine, parseBranchBase } from "./base-ref";
 import { assertCheckPlacement, checkSignalsOf, parseChecks, type Signal, SignalSyntaxError } from "./signals";
 import { TaskSpecError } from "./spec-error";
 
-export const TASK_RISKS = ["L0", "L1", "L2", "L3", "L4"] as const;
-export type TaskRisk = (typeof TASK_RISKS)[number];
-
 export const TASK_ID_PATTERN = /^T-\d{8}-\d{2,}$/;
 const NEW_SPEC_KEY =
 	/^(title|risk|goal|scope|exclusions|acceptance|falsePasses|repo|background|assumptions|tier|tierReason|tierConfidence|branch|base)$/;
-/** Absolute, shell-inert path: it is interpolated into ssh command lines, so nothing else is accepted. */
-export const TASK_PATH_PATTERN = /^\/[A-Za-z0-9_./-]+$/;
 const MAX_ORIGINAL_CHARS = 8_000;
-
-export interface AcceptanceItem {
-	id: string;
-	text: string;
-}
 
 /** What the session hands to `jabbu_dispatch taskSpec` for a new task. */
 export interface NewTaskSpec {

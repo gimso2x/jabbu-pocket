@@ -1,6 +1,6 @@
 import { join } from "node:path";
+import type { LaneRow } from "../store/lane-rows";
 import { readRegularFile } from "../tasks/read-regular-file";
-import type { LaneRow } from "./status";
 
 /** How many plan files one task or lane brings in as declared text. */
 const MAX_DECLARED_PLANS = 5;

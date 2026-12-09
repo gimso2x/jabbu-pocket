@@ -1,14 +1,15 @@
 import type { JabbuConfig } from "../config";
 import type { Logger } from "../log";
 import type { OmpSessionDriver } from "../omp/driver";
-import { GjcBroker } from "../omp/gjc-broker";
+import { GjcBroker, type GjcMcpServer } from "../omp/gjc-broker";
 import {
 	isGjcVersionSupported,
 	isVerifiedGjcVersion,
 	MIN_GJC_VERSION,
 	VERIFIED_GJC_THROUGH,
 } from "../omp/gjc-contract";
-import { GjcDriver } from "../omp/gjc-driver";
+import { GjcDriver, gjcModelIdOf } from "../omp/gjc-driver";
+import type { McpServerRegistration } from "./host-mcp-server";
 import type { AgentRuntime, CreateOriginDriverInput, DoctorReportFn } from "./runtime-types";
 
 function brokerOf(config: JabbuConfig, cwd: string): GjcBroker {
@@ -18,6 +19,17 @@ function brokerOf(config: JabbuConfig, cwd: string): GjcBroker {
 		...(gjc?.executable === undefined ? {} : { executable: gjc.executable }),
 		...(gjc?.agentDir === undefined ? {} : { agentDir: gjc.agentDir }),
 	});
+}
+
+/** The daemon's host-tool MCP endpoint in the shape `session.create` takes (`mcpServers[]`). */
+function mcpServerOf(registration: McpServerRegistration): GjcMcpServer {
+	const { descriptor } = registration;
+	return {
+		type: "http",
+		name: descriptor.name,
+		url: descriptor.url,
+		headers: Object.fromEntries(descriptor.headers.map((header) => [header.name, header.value])),
+	};
 }
 
 export const gjcRuntime: AgentRuntime = {
@@ -44,7 +56,7 @@ export const gjcRuntime: AgentRuntime = {
 		const broker = brokerOf(config, config.workspaceDir);
 		try {
 			const { version, supported } = await broker.checkVersion();
-			const verified = isVerifiedGjcVersion(version);
+			const verified = supported && isVerifiedGjcVersion(version);
 			report(
 				supported,
 				"gjc",
@@ -61,6 +73,12 @@ export const gjcRuntime: AgentRuntime = {
 		} catch (error) {
 			report(false, "gjc broker", String(error));
 		}
+		// A model gjc does not know fails every session create with an opaque `operation_failed`.
+		const modelId = gjcModelIdOf(config.model);
+		if (modelId === undefined) return;
+		const known = await broker.models().catch(() => undefined);
+		if (known === undefined) return;
+		report(known.includes(modelId), "gjc model", known.includes(modelId) ? modelId : `${modelId} not in "gjc models"`);
 	},
 
 	resolveDefaultProvider(provider: string | undefined): string | undefined {
@@ -69,17 +87,17 @@ export const gjcRuntime: AgentRuntime = {
 
 	createDriver(input: CreateOriginDriverInput): OmpSessionDriver {
 		const { deps, config, origin, sessionDir, systemPrompt, mcpReg } = input;
-		const gjc = config.runtime?.gjc;
+		const modelId = gjcModelIdOf(config.model);
 		const cwd = deps.cwdFor(origin);
 		return new GjcDriver({
 			broker: brokerOf(config, cwd),
 			originKey: origin,
 			cwd,
 			sessionDir,
-			systemPrompt,
-			...(gjc?.preset === undefined ? {} : { preset: gjc.preset }),
-			...(gjc?.terminateHostOnStop === undefined ? {} : { terminateHostOnStop: gjc.terminateHostOnStop }),
-			...(mcpReg === undefined ? {} : { mcpDescriptor: mcpReg.descriptor, onStop: () => mcpReg.revoke() }),
+			...(modelId === undefined ? {} : { modelId }),
+			...(mcpReg === undefined ? {} : { mcpServers: [mcpServerOf(mcpReg)], onStop: () => mcpReg.revoke() }),
+			...(systemPrompt === "" ? {} : { systemPrompt }),
+			rotationContext: () => deps.rotationContextFor(origin),
 			log: deps.log,
 		});
 	},

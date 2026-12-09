@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { Store } from "../store/db";
-import type { LaneLand, LaneRow } from "./status";
+import type { LaneLand } from "../store/lane-meta";
+import type { LaneRow } from "../store/lane-rows";
 import type { GitRunner } from "./verify";
 
 /** A lane's repository, worktree and branch — the three paths a lane-tree operation needs. */

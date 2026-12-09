@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { taskChangedPaths } from "../src/tasks/progress-evidence";
 import { git, makeRepo } from "./helpers/git-fixtures";
 

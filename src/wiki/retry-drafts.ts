@@ -1,5 +1,5 @@
-import type { LaneRow } from "../lanes/status";
 import type { Store } from "../store/db";
+import type { LaneRow } from "../store/lane-rows";
 
 /**
  * Retries task/lane notes whose write failed: the draft is kept until it is sent, so a broken wiki client no longer

@@ -13,6 +13,7 @@ import {
 import type { ActiveTurn } from "../src/core/mailbox-types";
 import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
 import { OriginRouter, openBotStore } from "../src/core/origin";
+import { MONITOR_ORIGIN_PREFIX } from "../src/core/origin-prefixes";
 import {
 	composeTurnPrompt,
 	type InboundRecord,
@@ -24,7 +25,6 @@ import {
 import { DiscordChannel } from "../src/discord/channel";
 import type { HerdrAgentStatusResult } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
-import { MONITOR_ORIGIN_PREFIX } from "../src/monitors/ledger";
 import type { OmpEntry, OmpEvent, OmpState } from "../src/omp/driver";
 import { type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { TAIL_WAIT_END_EVENT, TAIL_WAIT_START_EVENT } from "../src/omp/rpc-driver";

@@ -6,7 +6,7 @@ import { LiveTurn } from "../src/core/live-turn";
 import { OriginMailbox, type TurnProgress } from "../src/core/mailbox";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { createLogger } from "../src/log";
 import type { OmpEvent } from "../src/omp/driver";
@@ -14,7 +14,7 @@ import { type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-dri
 import { clearSecretIndex, indexSecretValue, redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { ListeningDriver } from "./helpers/listening-driver";
 
 const T = (text: string) => expect.objectContaining({ text, state: "running" });
@@ -328,8 +328,7 @@ describe("daemon live op", () => {
 		const drivers: LiveDriver[] = [];
 		const started = Promise.withResolvers<void>();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			log: createLogger({
@@ -339,7 +338,6 @@ describe("daemon live op", () => {
 				clock: { now: () => Date.now() },
 				redact,
 			}),
-			ompVersion: "omp-test 0",
 			bootId: "kernel-boot-id",
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new LiveDriver({ sessionDir, store: sessions, holdTurns: true });

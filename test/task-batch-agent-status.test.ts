@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { TaskRow } from "../src/tasks/ledger";
 import { batchAgentStatuses } from "../src/tasks/runtime";
 
