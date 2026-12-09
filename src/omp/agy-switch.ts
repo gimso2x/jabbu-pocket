@@ -1,6 +1,6 @@
 import type { Logger } from "../log";
 import type { AgyAccountEntry, AgyAccountPool } from "./agy-account-pool";
-import { type AgyAcpClient, resolveAgyExecutable } from "./agy-acp-client";
+import { type AcpMcpServerHttp, type AgyAcpClient, resolveAgyExecutable } from "./agy-acp-client";
 import type { NoticeScanState } from "./agy-notice";
 import * as Quota from "./agy-quota";
 import * as Resume from "./agy-resume";
@@ -48,6 +48,8 @@ export interface AgyOmpDriverOptions {
 	geminiDir?: string;
 	/** Provides thread/exchange context when switching to a fresh account session. */
 	rotationContext?: () => string | null;
+	mcpServers?: readonly AcpMcpServerHttp[];
+	onStop?: () => void;
 	timezone?: string;
 	now?: () => number;
 }

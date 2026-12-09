@@ -321,29 +321,28 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	}
 
 	async stop(): Promise<void> {
-		this.#started = false;
-		this.#toolKeepalive.clear();
-		const turn = this.#turn;
-		noteDroppedSteers(this.#options, "agy.acp.stop_steers_dropped", turn, this.#queued);
-		this.#turn = undefined;
-		this.#queued = [];
-		// The running turn gets its final first (a listener still attached learns how it ended); then the child dies.
-		if (turn !== undefined) this.#abortTurn(turn, "driver stopped");
-		if (this.#launching !== undefined) await this.#endClient(this.#launching, STOP_GRACE_MS); // else #respawning waits out its timeouts
-		await this.#respawning;
-		const client = this.#client;
-		this.#stopping = true;
-		this.#client = undefined;
-		if (client) await this.#endClient(client, STOP_GRACE_MS);
+		try {
+			this.#started = false;
+			this.#toolKeepalive.clear();
+			const turn = this.#turn;
+			noteDroppedSteers(this.#options, "agy.acp.stop_steers_dropped", turn, this.#queued);
+			this.#turn = undefined;
+			this.#queued = [];
+			if (turn !== undefined) this.#abortTurn(turn, "driver stopped");
+			if (this.#launching !== undefined) await this.#endClient(this.#launching, STOP_GRACE_MS);
+			await this.#respawning;
+			const client = this.#client;
+			this.#stopping = true;
+			this.#client = undefined;
+			if (client) await this.#endClient(client, STOP_GRACE_MS);
+		} finally {
+			this.#options.onStop?.();
+		}
 	}
-
-	/** Ends a child on purpose (its exit is no crash): SIGTERM to its group, SIGKILL after `graceMs`. */
 	#endClient(client: AgyAcpClient, graceMs: number): Promise<void> {
 		this.#ended.add(client);
 		return client.end(graceMs);
 	}
-
-	// ---- child lifecycle ----
 
 	#requireStarted(): void {
 		if (!this.#started) throw new OmpDriverError("not_started", "driver not started");

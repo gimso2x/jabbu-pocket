@@ -20,6 +20,7 @@ import type { Store } from "../store/db";
 import { recordSpawnPrompt } from "../turn/cache-miss-cause";
 import { allSessionFiles, conversationSessionFiles, renderUsage, summarizeSessionFiles } from "../turn/usage";
 import type { TaskRpcEnv } from "./daemon-task-resume";
+import type { McpServerRegistration } from "./host-mcp-server";
 
 export interface BotDriverFactoryDeps {
 	getConfig: () => JabbuConfig;
@@ -42,6 +43,7 @@ export interface BotDriverFactoryDeps {
 	peerTouched: (originKey: string) => boolean;
 	floorsSurfaceFor: (originKey: string) => FloorsSurface;
 	hostToolsFor: (originKey: string) => HostToolDef[];
+	registerHostMcp?: (originKey: string, tools: readonly HostToolDef[]) => McpServerRegistration | undefined;
 	answerDialogsFor: (originKey: string) => OmpDialogAnswerer | undefined;
 	rotationContextFor: (originKey: string) => string | null;
 	botRpcEnv: (ompProfile: string | undefined) => TaskRpcEnv;
@@ -62,6 +64,8 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 		if (isTaskOrigin(origin))
 			return deps.taskDriver(origin, sessionDir, withUnattendedEnv(deps.botRpcEnv(config.ompProfile), true)); // the row picks it
 		const omp = config.agent !== "agy";
+		const mcpReg = omp ? undefined : deps.registerHostMcp?.(origin, deps.hostToolsFor(origin));
+		const hasHostTools = omp || mcpReg !== undefined;
 		const overlayConfig = config.ompConfigOverlay;
 		const answerDialog = omp ? deps.answerDialogsFor(origin) : undefined;
 		const systemPrompt = spawnSystemPrompt({
@@ -72,9 +76,9 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 			onPersonaError: deps.onPersonaError,
 			herdr: config.herdr !== undefined,
 			ownerDialogs: answerDialog !== undefined,
-			peerTouched: omp && deps.peerTouched(origin),
+			peerTouched: hasHostTools && deps.peerTouched(origin),
 			surface: deps.floorsSurfaceFor(origin),
-			hostTools: omp,
+			hostTools: hasHostTools,
 			...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
 			now: deps.clock.now(),
 			log: deps.log,
@@ -102,6 +106,7 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 			...(deps.agyModel === undefined ? {} : { model: deps.agyModel }),
 			...(config.thinking === undefined ? {} : { thinking: config.thinking }),
 			systemPrompt,
+			...(mcpReg === undefined ? {} : { mcpServers: [mcpReg.descriptor], onStop: () => mcpReg.revoke() }),
 			...(deps.agyPool === undefined ? {} : { accounts: deps.agyPool }),
 			autoResumeMidTurn: () => deps.getConfig().agyAccounts?.autoResumeMidTurn === true,
 			rotationContext: () => deps.rotationContextFor(origin),
