@@ -62,6 +62,7 @@ const IGNORED = /[\s\0'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034
 const IGNORED_CHAR = /[\s\0'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/;
 
 const secretWindows = new Set<string>();
+export let secretIndexGeneration = 0; // moves on every index change: `previewMemo` drops results of an older index
 
 function normalize(text: string): string {
 	return text.replace(IGNORED, "");
@@ -103,9 +104,9 @@ function urlEncodedForms(text: string): string[] {
 
 function addWindows(form: string): void {
 	const normalized = normalize(form);
-	if (normalized.length < WINDOW) return;
 	for (let start = 0; start + WINDOW <= normalized.length; start++)
 		secretWindows.add(normalized.slice(start, start + WINDOW));
+	secretIndexGeneration += 1;
 }
 
 /**
@@ -133,6 +134,7 @@ export function indexSecretValue(raw: string): boolean {
 /** Test seam: the indexed secret windows are module-level state shared by every test, so tests drop them to start empty. */
 export function clearSecretIndex(): void {
 	secretWindows.clear();
+	secretIndexGeneration += 1;
 }
 
 /**

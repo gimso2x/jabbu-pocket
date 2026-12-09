@@ -184,7 +184,7 @@
 	"src/ops/restore.ts": 164,
 	"src/ops/run-types.ts": 21,
 	"src/ops/stamp.ts": 33,
-	"src/redact.ts": 287,
+	"src/redact.ts": 289,
 	"src/review/candidates.ts": 274,
 	"src/review/skills.ts": 490,
 	"src/safety/approval.ts": 1112,
