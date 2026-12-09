@@ -14,12 +14,13 @@ const SWEEP_TIMEOUT_MS = 30_000;
  * later sync reuses, and the QA run's remote repo is the host checkout those refs were pushed to. A base ref
  * younger than the cutoff is kept: a sync's ref lives only minutes, so the cutoff never catches a live one.
  * `refs/jabbu/task/*` and `refs/jabbu/rewrite/*` are deliberately not swept here — live task/land code owns them.
+ * The dispatch start calls this too, so task-only hosts (which never run a QA) collect leaked base refs (r73 F3).
  */
 export async function sweepStaleRemoteQa(input: {
 	sshTarget: string;
 	remoteRepo: string;
 	hostName: string;
-	deps: LaneQaDeps;
+	deps: Pick<LaneQaDeps, "run" | "inheritedEnv" | "log">;
 }): Promise<void> {
 	const script = [
 		'QA_ROOT="$HOME/.jabbu-qa"',
@@ -29,6 +30,8 @@ export async function sweepStaleRemoteQa(input: {
 		"NOW=$(date +%s)",
 		`git -C "$REMOTE_REPO" for-each-ref --format='%(refname) %(creatordate:unix)' refs/jabbu/qa/ 2>/dev/null | while read -r ref created; do key=\${ref#refs/jabbu/qa/}; [ -d "$QA_ROOT/$key" ] && continue; [ $((NOW - created)) -gt ${QA_SWEEP_MAX_AGE_S} ] || continue; git -C "$REMOTE_REPO" update-ref -d "$ref" 2>/dev/null || true; printf 'SWEPT-REF %s\\n' "$key"; done`,
 		`git -C "$REMOTE_REPO" for-each-ref --format='%(refname) %(creatordate:unix)' refs/jabbu/base/ 2>/dev/null | while read -r ref created; do key=\${ref#refs/jabbu/base/}; [ $((NOW - created)) -gt ${QA_SWEEP_MAX_AGE_S} ] || continue; git -C "$REMOTE_REPO" update-ref -d "$ref" 2>/dev/null || true; printf 'SWEPT-REF %s\\n' "$key"; done`,
+		// A removed worktree's HEAD keeps its commits pinned until prune runs (r73 F2).
+		`git -C "$REMOTE_REPO" worktree prune 2>/dev/null || true`,
 	].join("\n");
 	try {
 		const run = input.deps.run ?? realProcessRunner;

@@ -372,6 +372,7 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 		expect(sshScripts[sweepIdx]?.script).toContain('find "$QA_ROOT"');
 		expect(sshScripts[sweepIdx]?.script).toContain("for-each-ref");
 		expect(sshScripts[sweepIdx]?.script).toContain("refs/jabbu/base/");
+		expect(sshScripts[sweepIdx]?.script).toContain("worktree prune");
 
 		// Run 2: the sweep itself fails — the QA still passes and the failure is logged, not thrown.
 		warns.length = 0;
@@ -1213,5 +1214,128 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 		expect(atGate).toEqual([1]);
 		const after = await cache.probeHost("node2", node2Host, { run, now });
 		expect(after.activeWorkers).toBe(0);
+	});
+
+	test("cleanup reports false when both delete attempts fail, and the leaked ref stays (r73 F3)", async () => {
+		const localRepo = makeRepo(repos, "jabbu-r73-cleanup-");
+		const remoteRepo = makeRepo(repos, "jabbu-r73-remote-cleanup-");
+		const unpushedSha = commitIn(localRepo, "unpushed.txt");
+		const cleanupCalls: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh") {
+				cleanupCalls.push(cmd);
+				return { code: 255, stdout: "", stderr: "Connection reset", timedOut: false };
+			}
+			// Local git calls (push + rev-parse) run against the stand-in repos.
+			const dir = cmd[cmd.indexOf("-C") + 1] as string;
+			const rest = cmd.slice(cmd.indexOf("-C") + 2);
+			try {
+				return { code: 0, stdout: git(dir, ...rest), stderr: "", timedOut: false };
+			} catch (error) {
+				const err = error as { status?: unknown; stderr?: unknown };
+				return {
+					code: typeof err.status === "number" ? err.status : 1,
+					stdout: "",
+					stderr: String(err.stderr ?? error),
+					timedOut: false,
+				};
+			}
+		};
+		const synced = await syncLocalBaseToRemote({
+			localRepo,
+			remoteRepo,
+			sshTarget: "node2",
+			baseRef: "HEAD",
+			address: (_ssh, remote) => remote,
+			run,
+		});
+		expect(synced.ok).toBe(true);
+		if (!synced.ok) return;
+		expect(synced.syncedSha).toBe(unpushedSha);
+		expect(git(remoteRepo, "for-each-ref", "refs/jabbu/base")).not.toBe("");
+
+		expect(await synced.cleanup?.()).toBe(false);
+		expect(cleanupCalls).toHaveLength(2);
+		expect(git(remoteRepo, "for-each-ref", "refs/jabbu/base")).not.toBe("");
+	}, 15000);
+
+	test("dispatch runs the QA sweep before base sync, so a leaked temp ref is collected on task-only hosts (r73 F3)", async () => {
+		const localRepo = makeRepo(repos, "jabbu-r73-sweep-");
+		const unpushedSha = commitIn(localRepo, "local-only.txt");
+		const hosts: Record<string, DispatchHostConfig> = {
+			node2: { ...node2Host, repos: { [localRepo]: "/remote/node2/repo" } },
+		};
+		const logs: string[] = [];
+		const calls: string[] = [];
+		const sweepScripts: string[] = [];
+		const unquote = (word: string): string =>
+			word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word;
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh" && (cmd.at(-1) ?? "").includes("/proc/meminfo")) {
+				return { code: 0, stdout: probeStdout(), stderr: "", timedOut: false };
+			}
+			if (cmd[0] === "ssh") {
+				calls.push("sweep");
+				sweepScripts.push(unquote(cmd.at(-1) ?? ""));
+			}
+			if (cmd[0] === "git" && cmd.includes("push")) {
+				calls.push("push");
+				return { code: 128, stdout: "", stderr: "ssh push failed", timedOut: false };
+			}
+			return { code: 0, stdout: `${unpushedSha}\n`, stderr: "", timedOut: false };
+		};
+
+		const res = await dispatchNewTaskSpec({
+			rawHost: "auto",
+			spec: {
+				title: "sweep before sync test",
+				risk: "L2",
+				goal: "verify dispatch sweep",
+				scope: ["a.ts"],
+				exclusions: [],
+				acceptance: ["ok"],
+				repo: localRepo,
+			},
+			workerKind: undefined,
+			task: "실행",
+			force: false,
+			herdrOn: false,
+			hosts,
+			dispatchPool: { defaultAuto: true },
+			laneLand: undefined,
+			laneModels: undefined,
+			workerAgy: undefined,
+			probeCache: createRemoteProbeCache(),
+			run,
+			homeDir: "/tmp/jabbu-test",
+			originKey: "discord/ch/100",
+			herdrOffMessage: "herdr off",
+			taskDeps: {
+				originKey: "discord/ch/100",
+				workspaceDir: "/tmp/ws",
+				secretsDir: "/tmp/sec",
+				contextMap: undefined,
+				timezone: "Asia/Seoul",
+				now: () => 1_700_000_000_000,
+				ledger: { listActive: () => [] } as unknown as Parameters<typeof dispatchNewTaskSpec>[0]["taskDeps"]["ledger"],
+				threadRef: () => "100:200",
+				rootText: () => "req",
+				channels: new Map() as never,
+				hostOps: () => {
+					throw new Error("should not reach startTask");
+				},
+				gateBrief: async () => ({ suffix: "", approved: false }),
+				log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
+			},
+			gateWork: async () => ({ suffix: "", approved: false }),
+			signal: new AbortController().signal,
+		});
+		expect(res).toContain("시작 실패: 원격 베이스 커밋 동기화 실패");
+		expect(logs).toContain("dispatch_remote_base_sync_failed");
+		// Exactly one sweep ssh call, before the push that fails.
+		expect(calls).toEqual(["sweep", "push"]);
+		expect(sweepScripts).toHaveLength(1);
+		expect(sweepScripts[0]).toContain("refs/jabbu/base/");
+		expect(sweepScripts[0]).toContain("worktree prune");
 	});
 });
