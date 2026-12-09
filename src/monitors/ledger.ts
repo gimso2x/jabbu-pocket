@@ -397,9 +397,8 @@ export class MonitorLedger {
 	}
 
 	cron(schedule: string): CronSchedule {
-		const parsed = this.#cronCache.get(schedule) ?? parseCron(schedule);
-		this.#cronCache.set(schedule, parsed);
-		return parsed;
+		if (!this.#cronCache.has(schedule)) this.#cronCache.set(schedule, parseCron(schedule));
+		return this.#cronCache.get(schedule) as CronSchedule;
 	}
 
 	#emit(eventId: number): void {
@@ -751,11 +750,9 @@ export class MonitorLedger {
 		const insert = this.#db.query(
 			"INSERT INTO monitor_slots (monitor_id, slot_at, state, reason, created_at) VALUES (?, ?, 'skipped', ?, ?) ON CONFLICT DO NOTHING",
 		);
-		return this.#db.transaction((): number => {
-			let inserted = 0;
-			for (const slot of slots) inserted += insert.run(monitorId, slot.slotAt, slot.reason, now).changes;
-			return inserted;
-		})();
+		return this.#db.transaction((): number =>
+			slots.reduce((n, slot) => n + insert.run(monitorId, slot.slotAt, slot.reason, now).changes, 0),
+		)();
 	}
 
 	/** Manual fire (`monitors test`): never skipped by overlap and never collides with a real slot. */
