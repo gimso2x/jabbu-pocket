@@ -150,6 +150,15 @@ export type RemoteHashOutcome =
 	| { kind: "missing" }
 	| { kind: "error"; message: string };
 
+/** The shared `ERROR <tag>` outcome of the read/hash programs (same tags, same messages). */
+function remoteErrorOutcome(path: string, tag: string, fallback: string): { kind: "error"; message: string } {
+	if (tag === "SYMLINK") return { kind: "error", message: `${path} is a symbolic link, not a regular file` };
+	if (tag === "NOTREG") return { kind: "error", message: `${path} is not a regular file` };
+	if (tag === "OUTSIDE") return { kind: "error", message: `${path} is outside the lane worktree` };
+	if (tag === "TOOLARGE") return { kind: "error", message: `${path} is too large to read` };
+	return { kind: "error", message: `${path} is unreadable on the host: ${redactThenClip(fallback, 120)}` };
+}
+
 /** Maps one `REMOTE_HASH_PROGRAM` run onto its sha256 (or the local `readRegularFile` error wording). */
 export function parseRemoteHash(
 	path: string,
@@ -162,14 +171,7 @@ export function parseRemoteHash(
 		if (/^[0-9a-f]{64}$/.test(hash)) return { kind: "ok", value: hash };
 	}
 	const tag = line.startsWith("ERROR ") ? line.slice(6) : "";
-	if (tag === "SYMLINK") return { kind: "error", message: `${path} is a symbolic link, not a regular file` };
-	if (tag === "NOTREG") return { kind: "error", message: `${path} is not a regular file` };
-	if (tag === "OUTSIDE") return { kind: "error", message: `${path} is outside the lane worktree` };
-	if (tag === "TOOLARGE") return { kind: "error", message: `${path} is too large to read` };
-	return {
-		kind: "error",
-		message: `${path} is unreadable on the host: ${redactThenClip(tag || result.stderr?.trim() || `exit ${result.code}`, 120)}`,
-	};
+	return remoteErrorOutcome(path, tag, tag || result.stderr?.trim() || `exit ${result.code}`);
 }
 
 /**
@@ -196,13 +198,7 @@ export function parseRemoteRead(
 	if (result.code === 0 && (line === "OK" || line.startsWith("OK ")))
 		return { kind: "ok", value: Buffer.from(line.slice(2).trim(), "base64") };
 	const tag = line.startsWith("ERROR ") ? line.slice(6) : "";
-	if (tag === "SYMLINK") return { kind: "error", message: `${path} is a symbolic link, not a regular file` };
-	if (tag === "NOTREG") return { kind: "error", message: `${path} is not a regular file` };
-	if (tag === "TOOLARGE") return { kind: "error", message: `${path} is too large to read` };
-	return {
-		kind: "error",
-		message: `${path} is unreadable on the host: ${redactThenClip(tag || result.stderr?.trim() || `exit ${result.code}`, 120)}`,
-	};
+	return remoteErrorOutcome(path, tag, tag || result.stderr?.trim() || `exit ${result.code}`);
 }
 
 /** Maps one failed `REMOTE_WRITE_PROGRAM` run onto the `write <path> failed: …` error (call only when it failed). */
@@ -214,20 +210,23 @@ export function remoteWriteError(path: string, result: Pick<RunProcessResult, "c
 }
 
 /**
- * `python3 -c` program (`sys.argv[1:]` are paths): stats each with the read program's guard — opens with
- * `O_RDONLY | O_NONBLOCK | O_NOFOLLOW` and `fstat`s the fd, so a symlink or a non-regular file is refused exactly
- * where a read would refuse it. Prints one line per path, in order: `OK <size> <mtimeMs>`, `MISSING`, or
- * `ERROR <tag>` (`SYMLINK`, `NOTREG`, or the open error). Never exits non-zero for a per-path outcome.
+ * `python3 -c` program (`sys.argv[1:]` are paths): stats each with the read program's guard — a symlinked
+ * parent directory is refused (walked to the root), then the file is opened with `O_RDONLY | O_NONBLOCK |
+ * O_NOFOLLOW` and `fstat`ed, so a symlink or a non-regular file is refused exactly where a read would refuse
+ * it. Prints one line per path, in order: `OK <size> <mtimeMs>`, `MISSING`, or `ERROR <tag>` (`SYMLINK`, `NOTREG`, or the open error). Never exits non-zero for a per-path outcome.
  */
 export const REMOTE_STAT_PROGRAM = [
 	"import errno, os, stat, sys",
 	"for p in sys.argv[1:]:",
+	"    d = os.path.dirname(os.path.abspath(p))",
+	"    ds = []",
+	"    while d != os.path.dirname(d):",
+	"        ds.append(d); d = os.path.dirname(d)",
+	"    if any(map(os.path.islink, ds)): print('ERROR SYMLINK'); continue",
 	"    try:",
 	"        fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)",
-	"    except FileNotFoundError:",
-	"        print('MISSING')",
-	"    except OSError as e:",
-	"        print('ERROR SYMLINK' if e.errno == errno.ELOOP else 'ERROR ' + (e.strerror or 'cannot open'))",
+	"    except FileNotFoundError: print('MISSING')",
+	"    except OSError as e: print('ERROR SYMLINK' if e.errno == errno.ELOOP else 'ERROR ' + (e.strerror or 'cannot open'))",
 	"    else:",
 	"        try:",
 	"            st = os.fstat(fd)",

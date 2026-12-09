@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
@@ -76,5 +77,28 @@ describe("r55 opt F4: TaskHostOps.statFiles", () => {
 		expect(stats?.ok).toBe(false);
 		if (stats?.ok !== false) throw new Error("stat unexpectedly succeeded");
 		expect(stats.error).toContain("host unreachable");
+	});
+
+	test("remote program: a symlinked parent directory is refused, like a read (r74 F6)", () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-stat-symlink-"));
+		try {
+			const real = join(dir, "real", "docs");
+			mkdirSync(real, { recursive: true });
+			const file = join(real, "spec.md");
+			writeFileSync(file, "hello world\n");
+			mkdirSync(join(dir, "wt"), { recursive: true });
+			symlinkSync(real, join(dir, "wt", "docs"));
+			const linked = join(dir, "wt", "docs", "spec.md");
+			const res = spawnSync("python3", ["-c", REMOTE_STAT_PROGRAM, linked, file], { encoding: "utf8" });
+			expect(res.status).toBe(0);
+			const lines = (res.stdout ?? "").trim().split("\n");
+			expect(lines).toHaveLength(2);
+			// The read program refuses this path with ERROR SYMLINK; the stat program used to follow the
+			// parent symlink and return the target's size/mtime instead.
+			expect(lines[0]).toBe("ERROR SYMLINK");
+			expect(lines[1]).toMatch(/^OK 12 \d+$/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
