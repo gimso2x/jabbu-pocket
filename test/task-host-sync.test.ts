@@ -1,6 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
-import { removeRemoteWorktree, syncRemoteBase } from "../src/tasks/host-sync";
+import { keptIgnoredNote, removeRemoteWorktree, syncRemoteBase } from "../src/tasks/host-sync";
 
 /** The remote side of a call: ssh's argv minus `ssh -o … -o … -- <target>` and the trailing `2>&1`, quotes taken off. */
 const remoteWords = (cmd: string[]): string[] =>
@@ -318,5 +321,75 @@ describe("syncRemoteBase", () => {
 		expect(seen.length).toBeGreaterThan(0);
 		for (const words of seen) for (const word of words) expect(word).toMatch(/^'.*'$/);
 		expect(seen[0]).toEqual(["'git'", "'-C'", `'${SYNC.repo}'`, "'remote'", "'get-url'", "'origin'"]);
+	});
+});
+
+describe("keptIgnoredNote: harness state is not worth keeping", () => {
+	const roots: string[] = [];
+	afterAll(() => {
+		for (const root of roots) rmSync(root, { recursive: true, force: true });
+	});
+	const git = async (args: string[]) => {
+		const proc = Bun.spawn(["git", ...args], { stdout: "pipe", stderr: "pipe" });
+		const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+		return { code: await proc.exited, stdout, stderr };
+	};
+	/** A real repository whose ignore rules cover the harness state, with `files` written (all ignored). */
+	async function worktree(files: string[]): Promise<string> {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-kept-"));
+		roots.push(dir);
+		await git(["-C", dir, "init", "-q"]);
+		writeFileSync(
+			join(dir, ".gitignore"),
+			"/doc/boulder.json\n/doc/ulw-execute/\n/doc/super-run/\n.env\nPROGRESS.md\ndoc/notes.md\nsub/doc/boulder.json\n",
+		);
+		for (const file of files) {
+			mkdirSync(dirname(join(dir, file)), { recursive: true });
+			writeFileSync(join(dir, file), "x\n");
+		}
+		return dir;
+	}
+	const HARNESS = ["doc/boulder.json", "doc/ulw-execute/a/state.json", "doc/super-run/run.json"];
+
+	test("only harness state (the listing carries a `doc/` line): nothing is kept", async () => {
+		const dir = await worktree(HARNESS);
+		expect(
+			(await git(["-C", dir, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory"])).stdout,
+		).toContain("doc/");
+		expect(await keptIgnoredNote(git, dir)).toBeUndefined();
+	});
+
+	for (const other of ["doc/notes.md", ".env", "PROGRESS.md", "sub/doc/boulder.json"]) {
+		test(`harness state beside ${other}: the reason names ${other} only`, async () => {
+			const dir = await worktree([...HARNESS, other]);
+			const note = await keptIgnoredNote(git, dir);
+			expect(note).toContain("git이 무시하는 파일 ");
+			expect(note).toContain(other);
+			expect(note?.replace(other, "")).not.toMatch(/[(; ]doc\/[;)]|ulw-execute|super-run/);
+		});
+	}
+
+	test("a remote listing of harness paths only does not block the cleanup", async () => {
+		const { run, calls } = fake((words) =>
+			has(words, "ls-files") && has(words, "--directory")
+				? { stdout: "doc/\ndoc/boulder.json\ndoc/ulw-execute/\n" }
+				: has(words, "ls-files")
+					? { stdout: "doc/boulder.json\ndoc/ulw-execute/a.json\n" }
+					: undefined,
+		);
+		expect(await removeRemoteWorktree(run, "wsl", REMOVE)).toBeUndefined();
+		expect(calls.map((call) => call.words.at(-1))).toContain("doc/");
+		expect(calls.some((call) => has(call.words, "branch"))).toBe(true);
+	});
+
+	test("a remote `doc/` holding another ignored file keeps it", async () => {
+		const { run } = fake((words) =>
+			has(words, "ls-files") && has(words, "--directory")
+				? { stdout: "doc/\n" }
+				: has(words, "ls-files")
+					? { stdout: "doc/boulder.json\ndoc/notes.md\n" }
+					: undefined,
+		);
+		expect(await removeRemoteWorktree(run, "wsl", REMOVE)).toContain("git이 무시하는 파일 1건(doc/notes.md)");
 	});
 });

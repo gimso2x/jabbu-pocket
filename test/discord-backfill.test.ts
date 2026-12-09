@@ -268,17 +268,14 @@ describe("recover()", () => {
 		expect(calls("getChannel").filter((c) => c.channelId === LOCKED)).toHaveLength(1);
 		expect(logs.some((line) => line.includes("event=backfill_quarantined"))).toBe(false);
 
-		// A day later still gone: read once more, re-marked, logged as info and not warned again.
+		// A day later still gone: read once more, re-marked, logged as info only.
 		store.setCursor(`bfq:dc:${LOCKED}`, String(Date.now() - 24 * 60 * 60 * 1000));
 		transport.failNext.getChannel = [
 			new DiscordCallError("definitive", "discord_http_404:10003 Unknown Channel", 404, 10003),
 		];
 		logs = [];
 		await recover(await boot());
-		expect(logs.some((line) => line.includes("event=backfill_requarantined") && line.includes("level=info"))).toBe(
-			true,
-		);
-		expect(logs.some((line) => line.includes("event=backfill_quarantined"))).toBe(false);
+		expect(logs.some((line) => line.includes("event=backfill_quarantined") && line.includes("level=info"))).toBe(true);
 
 		// A day later the channel is back: it is read and the quarantine row is gone.
 		store.setCursor(`bfq:dc:${LOCKED}`, String(Date.now() - 24 * 60 * 60 * 1000));

@@ -12,7 +12,7 @@ const ACCOUNT_NAME = /^[A-Za-z0-9_-]+$/;
 /** The last instant a Date holds; a block past it cannot be logged or shown. */
 const MAX_DATE_MS = 8.64e15;
 
-function tokenEmail(path: string): string | undefined {
+export function tokenEmail(path: string): string | undefined {
 	try {
 		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
 		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;

@@ -1118,9 +1118,9 @@ describe("AC-2: daily ledger", () => {
 		expect(readErrors).toEqual([]);
 	});
 
-	test("a missing stem whose session file is missing too reports the unknown {0,0} to onReadError (r64 r-lists F7)", async () => {
+	test("a new session omp has not written yet passes without a read error", async () => {
 		const t0 = Date.parse("2026-11-10T12:00:00Z");
-		const sessionFile = join(dir, "sessions", "remote-host.jsonl");
+		const sessionFile = join(dir, "sessions", "new-session.jsonl");
 		const readErrors: Array<{ file: string; error: unknown }> = [];
 		expect(
 			await subAgentWindowCost({
@@ -1131,9 +1131,7 @@ describe("AC-2: daily ledger", () => {
 				onReadError: (file, error) => readErrors.push({ file, error }),
 			}),
 		).toEqual({ cost: 0, calls: 0, byDay: [] });
-		expect(readErrors).toHaveLength(1);
-		expect(readErrors[0]?.file).toBe(join(dir, "sessions", "remote-host"));
-		expect(String(readErrors[0]?.error)).toContain("sub-agent session dir missing");
+		expect(readErrors).toEqual([]);
 	});
 
 	// r56 C-F3: `mainModelUsageCost` reads the tail, not the whole file. The fillers are priced `model_usage`

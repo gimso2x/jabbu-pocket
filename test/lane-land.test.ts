@@ -1592,6 +1592,22 @@ describe("cleanUp: a refused cleanup preserves the evidence first (r69 F2)", () 
 		expect(git(s.repo, "branch", "--list", s.branch)).not.toBe("");
 	});
 
+	test("only harness state is ignored: cleanUp returns undefined and the worktree and branch go", async () => {
+		const s = setup();
+		writeFileSync(join(s.repo, ".git", "info", "exclude"), "/doc/boulder.json\n/doc/ulw-execute/\n/doc/super-run/\n");
+		mkdirSync(join(s.worktree, "doc", "ulw-execute"), { recursive: true });
+		mkdirSync(join(s.worktree, "doc", "super-run"), { recursive: true });
+		writeFileSync(join(s.worktree, "doc", "boulder.json"), "{}\n");
+		writeFileSync(join(s.worktree, "doc", "ulw-execute", "s.json"), "{}\n");
+		writeFileSync(join(s.worktree, "doc", "super-run", "r.json"), "{}\n");
+
+		const note = await cleanUp(defaultGit, s.request, { removeWorktree: s.removeWorktree }, s.hooks);
+
+		expect(note).toBeUndefined();
+		expect(existsSync(s.worktree)).toBe(false);
+		expect(git(s.repo, "branch", "--list", s.branch)).toBe("");
+	});
+
 	test("a clean worktree: beforeCleanup runs, the evidence hook does not, and the worktree and branch go", async () => {
 		const s = setup();
 

@@ -134,7 +134,7 @@ function seedHome(repo: string, boardPort: number, port: number): { home: string
 		process.execPath,
 		[
 			"-e",
-			`import { openStore } from ${JSON.stringify(join(repo, "src", "store", "db"))};
+			`import ${JSON.stringify(join(repo, "src", "monitors", "store-ledgers"))}; import { openStore } from ${JSON.stringify(join(repo, "src", "store", "db"))};
 for (const path of ${JSON.stringify(ledgers)}) openStore({ timezone: "Asia/Seoul", path, clock: { now: () => Date.now() }, redact: (t) => t }).close();`,
 		],
 		{ encoding: "utf8" },
