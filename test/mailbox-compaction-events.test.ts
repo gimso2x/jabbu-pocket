@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PreCompactionBarrier } from "../src/core/mailbox-compaction-barrier";
+import { COMPACTION_BARRIER_STALE_MS, PreCompactionBarrier } from "../src/core/mailbox-compaction-barrier";
 import { COMPACTION_FAILED_REFRESH_MAX } from "../src/core/mailbox-stall";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { type InboundRecord, STALL_MS } from "../src/core/types";
@@ -48,6 +48,8 @@ describe("PreCompactionBarrier.observeEvent: omp's compaction events", () => {
 			{ type: "auto_compaction_end", aborted: false, skipped: true, willRetry: false },
 			{ type: "auto_compaction_end", aborted: false, willRetry: false, errorMessage: "trying the next method" },
 			{ type: "auto_compaction_end", result: RESULT, aborted: true },
+			// A `skipped` end never counts as a success even when it carries a `result`.
+			{ type: "auto_compaction_end", aborted: false, skipped: true, willRetry: false, result: RESULT },
 		];
 		for (const end of ends) expect(observe(end)).toEqual({ compacting: false, marked: 0 });
 	});
@@ -152,6 +154,15 @@ describe("mailbox with a fake omp child: compaction events", () => {
 				{ type: "auto_compaction_end", action: "context-full", aborted: false, skipped: true, willRetry: false },
 				{ type: "auto_compaction_start", reason: "threshold", action: "context-full" },
 				{ type: "auto_compaction_end", action: "context-full", aborted: false, willRetry: false, errorMessage: "x" },
+				{ type: "auto_compaction_start", reason: "threshold", action: "context-full" },
+				{
+					type: "auto_compaction_end",
+					action: "context-full",
+					aborted: false,
+					skipped: true,
+					willRetry: false,
+					result: RESULT,
+				},
 				usage(0, 30_000),
 			]);
 			expect(missReasons()).toEqual(["unexplained"]);
@@ -205,6 +216,11 @@ describe("mailbox with a fake omp child: compaction events", () => {
 			["aborted", { type: "auto_compaction_end", aborted: true, willRetry: false }],
 			["skipped", { type: "auto_compaction_end", aborted: false, skipped: true, willRetry: false }],
 			["errorMessage only", FAILED_END],
+			// A `skipped` end with a `result` still did nothing: the barrier is not consumed by it.
+			[
+				"skipped with a result",
+				{ type: "auto_compaction_end", aborted: false, skipped: true, willRetry: false, result: RESULT },
+			],
 		];
 
 		for (const [label, end] of ENDS) {
@@ -243,8 +259,26 @@ describe("mailbox with a fake omp child: compaction events", () => {
 				expect(compactCalls(first)).toBe(0);
 				await finishTurn();
 			}
+			// The end never came and the start is now stale, so the barrier force-runs.
+			clock.advance(COMPACTION_BARRIER_STALE_MS + 1);
 			await startTurn();
 			expect(logged("compaction_barrier_skipped_auto")).toBe(2);
+			expect(compactCalls(first)).toBe(1);
+			await finishTurn();
+		});
+
+		test("a fresh auto-compaction start keeps the barrier waiting past the cap, a stale one runs", async () => {
+			const first = await armedWhileAutoCompacting();
+			for (const expected of [1, 2, 3]) {
+				await startTurn();
+				expect(logged("compaction_barrier_skipped_auto")).toBe(expected);
+				expect(compactCalls(first)).toBe(0);
+				await finishTurn();
+			}
+			// The start is now stale: the next turn start force-runs the barrier.
+			clock.advance(COMPACTION_BARRIER_STALE_MS + 1);
+			await startTurn();
+			expect(logged("compaction_barrier_skipped_auto")).toBe(3);
 			expect(compactCalls(first)).toBe(1);
 			await finishTurn();
 		});
@@ -319,6 +353,30 @@ describe("mailbox with a fake omp child: compaction events", () => {
 			clock.advance(STALL_MS - 20_000);
 			current.emitTestEvent(AUTO_START);
 			current.emitTestEvent(FAILED_END);
+			clock.advance(20_000);
+			expect(router.sweepStalls()).toBe(1);
+			expect(stalls()).toBe(1);
+		});
+
+		test("a skipped end that carries a result still counts as a failed compaction for the stall clock", async () => {
+			const current = await streamingTurn();
+			const skippedWithResult: OmpEvent = {
+				type: "auto_compaction_end",
+				aborted: false,
+				skipped: true,
+				willRetry: false,
+				result: RESULT,
+			};
+			for (let i = 0; i < COMPACTION_FAILED_REFRESH_MAX; i++) {
+				clock.advance(STALL_MS - 20_000);
+				current.emitTestEvent(AUTO_START);
+				current.emitTestEvent(skippedWithResult);
+				expect(router.sweepStalls()).toBe(0);
+			}
+			// The attempts past the cap are hints: the silence runs on from the last one that counted.
+			clock.advance(STALL_MS - 20_000);
+			current.emitTestEvent(AUTO_START);
+			current.emitTestEvent(skippedWithResult);
 			clock.advance(20_000);
 			expect(router.sweepStalls()).toBe(1);
 			expect(stalls()).toBe(1);

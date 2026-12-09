@@ -584,7 +584,7 @@ export class OriginMailbox {
 			// A nudge after the wait must not count the silence from before it.
 			if (!waiting) turn.stallClearedAt = this.#deps.clock.now();
 		}
-		const compacting = this.#compaction.observeEvent(event, () => this.#cache.markCompacted());
+		const compacting = this.#compaction.observeEvent(event, () => this.#cache.markCompacted(), this.#deps.clock.now());
 		if (compacting !== undefined) this.#autoCompacting = compacting;
 		if (event.type === "message_end") this.#observeCache(event.message);
 		if (event.type === "message_end" && turn) this.#accrueTurnCost(turn, event.message);

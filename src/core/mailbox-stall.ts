@@ -289,7 +289,8 @@ const failedCompactionEnds = new WeakMap<ActiveTurn, number>();
 function compactionEventCorrelation(event: OmpEvent, turn: ActiveTurn): DriverEventCorrelation {
 	const failed = failedCompactionEnds.get(turn) ?? 0;
 	if (event.type === "auto_compaction_start") return failed >= COMPACTION_FAILED_REFRESH_MAX ? "hint" : "activity";
-	if (event.aborted !== true && isRecord(event.result)) return "activity";
+	// A `skipped` end never counts as a success even when it carries a `result`: the attempt did nothing.
+	if (event.aborted !== true && event.skipped !== true && isRecord(event.result)) return "activity";
 	failedCompactionEnds.set(turn, failed + 1);
 	return failed + 1 > COMPACTION_FAILED_REFRESH_MAX ? "hint" : "activity";
 }
