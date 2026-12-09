@@ -718,4 +718,39 @@ describe("remote lane lifecycle", () => {
 			}),
 		).rejects.toThrow("fetch 실패");
 	});
+
+	test("r71 F2: fetchLaneBranch drops the temp ref when the fetched tip cannot be read back", async () => {
+		const ref = laneTempRefOf(FIRST_LANE_ID);
+		const refShas = new Map<string, string>();
+		const tools = {
+			git: async (argv: string[]) => {
+				// The fetch writes the temp ref, like the real git fetch does.
+				if (argv.join(" ").includes("fetch")) refShas.set(ref, SHA);
+				return { code: 0, stdout: "", stderr: "" };
+			},
+		};
+		const dropped: string[] = [];
+		const git: GitRunner = async (argv) => {
+			const cmd = argv.join(" ");
+			if (cmd.includes("rev-parse")) return { code: 1, stdout: "", stderr: "" }; // the ref cannot be read back
+			if (cmd.includes("update-ref -d")) {
+				dropped.push(cmd);
+				refShas.delete(ref);
+			}
+			return gitOk();
+		};
+		await expect(
+			fetchLaneBranch({
+				localRepo: "/jabbu/repo",
+				remoteRepo: REMOTE_REPO,
+				branch: "lane/x",
+				laneId: FIRST_LANE_ID,
+				ssh: "node2",
+				tools: tools as never,
+				git,
+			}),
+		).rejects.toThrow("읽을 수 없음");
+		expect(dropped).toHaveLength(1); // the temp ref is dropped, not left pinning the fetched objects
+		expect(refShas.size).toBe(0);
+	});
 });

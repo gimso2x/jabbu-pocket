@@ -53,7 +53,8 @@ export const laneTempRefOf = (laneId: string): string => `refs/jabbu/lane/${lane
 /**
  * Fetches a remote lane's branch into the local clone's temporary ref and returns its tip: the PR landing pushes
  * `input.sha` from the local clone, which never has the remote branch's commits until this ran. Rejects when ssh or
- * git fails — the landing's caller counts it in its own error budget and retries.
+ * git fails — the landing's caller counts it in its own error budget and retries. A fetch whose tip cannot be read
+ * back drops the temp ref before rejecting, so the fetched ref does not stay behind pinning its objects against gc.
  */
 export async function fetchLaneBranch(input: {
 	localRepo: string;
@@ -83,8 +84,22 @@ export async function fetchLaneBranch(input: {
 	);
 	if (fetched.code !== 0) throw new Error(`원격 브랜치 fetch 실패: ${failureOf(fetched)}`);
 	const git = input.git ?? defaultGit;
-	const sha = (await git(["-C", input.localRepo, "rev-parse", "--verify", "-q", `${ref}^{commit}`])).stdout.trim();
-	if (sha === "") throw new Error(`fetch한 ${ref}를 읽을 수 없음`);
+	/** The fetch wrote the temp ref; a read-back failure must not leave it behind (best-effort — the caller
+	 * already gets the throw, and a drop that fails too changes nothing about that). */
+	const dropRef = async (): Promise<void> => {
+		await git(["-C", input.localRepo, "update-ref", "-d", ref]).catch(() => undefined);
+	};
+	let sha: string;
+	try {
+		sha = (await git(["-C", input.localRepo, "rev-parse", "--verify", "-q", `${ref}^{commit}`])).stdout.trim();
+	} catch (error) {
+		await dropRef();
+		throw error;
+	}
+	if (sha === "") {
+		await dropRef();
+		throw new Error(`fetch한 ${ref}를 읽을 수 없음`);
+	}
 	return sha;
 }
 
