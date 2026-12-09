@@ -152,11 +152,11 @@ async function cleanupRemoteQa(input: {
 }
 
 /** Best-effort sweep of stale (>1d) remote-QA dirs and refs on a host before the next QA run. */
-async function sweepStaleRemoteQa(input: {
+export async function sweepStaleRemoteQa(input: {
 	sshTarget: string;
 	remoteRepo: string;
 	hostName: string;
-	deps: LaneQaDeps;
+	deps: Pick<LaneQaDeps, "run" | "inheritedEnv" | "log">;
 }): Promise<void> {
 	const script = [
 		'QA_ROOT="$HOME/.jabbu-qa"',
@@ -165,6 +165,11 @@ async function sweepStaleRemoteQa(input: {
 		`find "$QA_ROOT" -mindepth 1 -maxdepth 1 -type d -mmin +${QA_SWEEP_MAX_AGE_MIN} -print0 | while IFS= read -r -d '' dir; do key=$(basename "$dir"); rm -rf "$dir"; git -C "$REMOTE_REPO" update-ref -d "refs/jabbu/qa/$key" 2>/dev/null || true; printf 'SWEPT %s\\n' "$key"; done`,
 		"NOW=$(date +%s)",
 		`git -C "$REMOTE_REPO" for-each-ref --format='%(refname) %(creatordate:unix)' refs/jabbu/qa/ 2>/dev/null | while read -r ref created; do key=\${ref#refs/jabbu/qa/}; [ -d "$QA_ROOT/$key" ] && continue; [ $((NOW - created)) -gt ${QA_SWEEP_MAX_AGE_S} ] || continue; git -C "$REMOTE_REPO" update-ref -d "$ref" 2>/dev/null || true; printf 'SWEPT-REF %s\\n' "$key"; done`,
+		// Stale temp base refs (`refs/jabbu/base/*`, #1655): the QA sweep is their only backstop on QA hosts,
+		// and the dispatch-start sweep below is their backstop on task-only hosts (r73 F3).
+		`git -C "$REMOTE_REPO" for-each-ref --format='%(refname) %(creatordate:unix)' refs/jabbu/base/ 2>/dev/null | while read -r ref created; do key=\${ref#refs/jabbu/base/}; [ $((NOW - created)) -gt ${QA_SWEEP_MAX_AGE_S} ] || continue; git -C "$REMOTE_REPO" update-ref -d "$ref" 2>/dev/null || true; printf 'SWEPT-REF %s\\n' "$key"; done`,
+		// A removed worktree's HEAD keeps its commits pinned until prune runs (r73 F2).
+		`git -C "$REMOTE_REPO" worktree prune 2>/dev/null || true`,
 	].join("\n");
 	try {
 		const run = input.deps.run ?? realProcessRunner;
@@ -173,14 +178,9 @@ async function sweepStaleRemoteQa(input: {
 			env: dispatchEnv(input.deps.inheritedEnv ?? process.env),
 		});
 		if (res.code !== 0 || res.timedOut) throw new Error(`sweep ssh failed: ${shortErr(res)}`);
-		const swept = (prefix: string): string[] =>
-			res.stdout
-				.split("\n")
-				.map((line) => line.trim())
-				.filter((line) => line.startsWith(prefix))
-				.map((line) => line.slice(prefix.length));
-		const dirs = swept("SWEPT ");
-		const refs = swept("SWEPT-REF ");
+		const lines = res.stdout.split("\n").map((line) => line.trim());
+		const dirs = lines.filter((line) => line.startsWith("SWEPT ")).map((line) => line.slice("SWEPT ".length));
+		const refs = lines.filter((line) => line.startsWith("SWEPT-REF ")).map((line) => line.slice("SWEPT-REF ".length));
 		if (dirs.length > 0 || refs.length > 0)
 			input.deps.log?.info("lane_qa_remote_swept", { host: input.hostName, dirs, refs });
 	} catch (error) {

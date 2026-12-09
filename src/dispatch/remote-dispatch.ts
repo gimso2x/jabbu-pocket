@@ -1,6 +1,7 @@
 import type { WorkerAgyConfig } from "../config";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
 import type { LaneLandRepoConfig } from "../config-validate";
+import { sweepStaleRemoteQa } from "../lanes/qa-remote";
 import type { LaneModelTiers } from "../model-tiers";
 import { defaultRemoteProbeCache, type RemoteProbeCache } from "../ops/remote-capacity";
 import { redact } from "../redact";
@@ -189,13 +190,9 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 	// Before the approval card: a refused branch/base must not raise one (nothing is reserved yet).
 	resolveTaskBranch(resolvedHostEntry?.branchRules, resolvedRepo, spec.branch);
 	resolveTaskBase(resolvedHostEntry?.branchRules, resolvedRepo, spec.base);
-	const topics = [
-		spec.title,
-		spec.goal,
-		...spec.scope,
-		...(spec.background === undefined ? [] : [spec.background]),
-		...(spec.assumptions === undefined ? [] : [spec.assumptions]),
-	];
+	const topics = [spec.title, spec.goal, ...spec.scope];
+	if (spec.background !== undefined) topics.push(spec.background);
+	if (spec.assumptions !== undefined) topics.push(spec.assumptions);
 	const refusePoolNow = picked.kind === "refused" && (!force || taskDeps.confirmForce === undefined);
 	const gate = refusePoolNow
 		? { suffix: "", approved: false }
@@ -231,6 +228,14 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 			reason: picked.reason,
 		});
 	}
+	// Task-only hosts never see a QA run: sweep here so leaked temp base refs are collected (r73 F3).
+	if (resolvedHost !== null && resolvedHostEntry !== undefined)
+		await sweepStaleRemoteQa({
+			sshTarget: resolvedHostEntry.ssh,
+			remoteRepo: resolvedRepo,
+			hostName: resolvedHost,
+			deps: { ...(input.run === undefined ? {} : { run: input.run }), log: taskDeps.log },
+		});
 	const synced =
 		resolvedHost !== null && resolvedHostEntry !== undefined
 			? await syncLocalBaseToRemote({
@@ -260,7 +265,8 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 				force,
 			});
 		} finally {
-			await synced.cleanup?.();
+			if ((await synced.cleanup?.()) === false)
+				taskDeps.log.warn("dispatch_remote_base_cleanup_failed", { host: resolvedHost, repo: resolvedRepo });
 		}
 	})();
 	if (resolvedHost !== null && !started.startsWith("시작 실패:") && !started.startsWith("시작 거부:")) {
