@@ -582,6 +582,7 @@ export class Store {
 		originKey: string;
 		platformMessageId: string;
 		textRef: string;
+		identityText?: string; // duplicate-check text when `textRef` wraps the message (closed-lane prefix)
 		threadRef?: string;
 		/** Set only for a peer bot's row (taints the origin: see `originHasPeerInbound`). */
 		peerUserId?: string | null;
@@ -611,7 +612,8 @@ export class Store {
 			);
 		const row = this.requireInbound(input.platformMessageId);
 		if (result.changes === 1) return { inserted: true, row, conflict: false };
-		if (inboundIdentity(row.textRef) === inboundIdentity(text)) return { inserted: false, row, conflict: false };
+		const same = inboundIdentity(this.redact(input.identityText ?? input.textRef));
+		if (inboundIdentity(row.textRef) === same) return { inserted: false, row, conflict: false };
 		this.db
 			.query("INSERT INTO inbound_conflicts (platform_message_id, origin_key, created_at) VALUES (?, ?, ?)")
 			.run(input.platformMessageId, input.originKey, this.clock.now());
@@ -636,8 +638,7 @@ export class Store {
 
 	/**
 	 * Inbound rows in arrival order. Each filter combination has its own fixed SQL: an `(? IS NULL OR …)` predicate
-	 * cannot use an index, so the 15-second pending sweep would scan the whole table. With `limit`, only the
-	 * newest owner rows after `after` come back (newest first), for bounded evidence reads.
+	 * cannot use an index (the 15-second pending sweep would scan the table). With `limit`: newest owner rows after `after`.
 	 */
 	listInbound(filter: { originKey?: string; state?: InboundState; after?: number; limit?: number } = {}): InboundRow[] {
 		const { originKey, state, after, limit } = filter;
