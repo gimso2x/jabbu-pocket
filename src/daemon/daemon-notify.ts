@@ -75,18 +75,25 @@ export async function sweepFollowups(ctx: DaemonContext): Promise<void> {
 	const touched: string[] = [];
 	for (const id of store.followups.dueIds(now)) {
 		// A cron timer past its window skips just the missed occurrence (the series stays armed); only a
-		// one-shot or a wait closes here.
-		const skipped = skipMissedCronTimer(ctx, id, now);
-		if (skipped !== undefined) {
-			const parsed = parseThreadRef(skipped.row.threadRef);
-			const notice = recordReportNotice(ctx, {
-				origin: skipped.row.origin,
-				thread: parsed?.threadTs,
-				text: timerSkippedText(ctx, skipped.row, skipped.nextAt),
+		// one-shot or a wait closes here. The skip warning is recorded inside the move's transaction (the
+		// `expire()` pattern): a notice that fails to record throws, the move rolls back, and the next sweep
+		// retries it instead of losing the warning forever.
+		let skipped: ReturnType<typeof skipMissedCronTimer>;
+		try {
+			skipped = skipMissedCronTimer(ctx, id, now, (row, nextAt) => {
+				const parsed = parseThreadRef(row.threadRef);
+				const notice = recordReportNotice(ctx, {
+					origin: row.origin,
+					thread: parsed?.threadTs,
+					text: timerSkippedText(ctx, row, nextAt),
+				});
+				if (!notice.ok) throw new Error(`skip notice not recorded: ${notice.error}`);
 			});
-			if (!notice.ok) ctx.log.warn("followup_skip_notice_failed", { id: skipped.row.id, error: notice.error });
+		} catch (error) {
+			ctx.log.warn("followup_skip_notice_failed", { id, ...errorFields(error) });
 			continue;
 		}
+		if (skipped !== undefined) continue;
 		const row = store.followups.expire(id, now, (expired) => {
 			const parsed = parseThreadRef(expired.threadRef);
 			const minutes = Math.round((expired.expiresAt - expired.armedAt) / 60_000);
@@ -98,7 +105,9 @@ export async function sweepFollowups(ctx: DaemonContext): Promise<void> {
 						? `⚠️ ${expired.label} 자동 후속이 ${minutes}분 안에 안 왔습니다`
 						: timerExpiryText(ctx, expired),
 			});
-			if (!notice.ok) ctx.log.warn("followup_expiry_notice_failed", { id: expired.id, error: notice.error });
+			// A notice that fails to record throws, so the close rolls back and the next sweep retries it
+			// instead of losing the warning forever (the `expire()` hook already runs inside its transaction).
+			if (!notice.ok) throw new Error(`expiry notice not recorded: ${notice.error}`);
 		});
 		if (row !== undefined) touched.push(row.threadRef);
 	}

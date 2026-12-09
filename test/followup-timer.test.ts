@@ -108,6 +108,24 @@ describe("timers on a daemon", () => {
 		daemon = await boot(transport);
 	}
 
+	/** A daemon with no channel bound, so `recordReportNotice` fails with `{ok:false}` (`discord is not configured`). */
+	async function bootBare(): Promise<Daemon> {
+		const sessions = new FakeSessionStore();
+		const started = new Daemon({
+			...daemonTestOptions(),
+			config: config(),
+			channels: [],
+			clock,
+			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: "boot",
+			sweepMs: 3_600_000,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
+		await started.start();
+		return started;
+	}
+
 	beforeEach(async () => {
 		home = makeHome("jabbu-followup-timer-");
 		clock = {
@@ -318,6 +336,62 @@ describe("timers on a daemon", () => {
 			expect(wakes()).toHaveLength(1);
 			expect(wakes()[0]).toStartWith("[자동 후속] 타이머 반복 #1");
 		});
+	});
+
+	describe("case 4b: a failed skip/expiry notice leaves the row open", () => {
+		/** Reboots with no channel bound, so the notice fails with `{ok:false}`; `restart()` brings the channel back. */
+		async function bootFaulty(): Promise<void> {
+			await daemon.stop();
+			daemon = await bootBare();
+		}
+
+		test("a failed skip notice leaves the cron row unmoved; the next sweep warns once and skips", async () => {
+			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			clock.t += 25 * HOUR; // past the 24 h window of the first slot
+			const before = openTimers()[0];
+			await bootFaulty();
+			await daemon.sweep();
+			expect(warnings("한 회차를 건너뛰었습니다")).toHaveLength(0);
+			expect(logs.some((line) => line.includes("followup_skip_notice_failed"))).toBe(true);
+			// The skip rolled back: the row is still past its window, unmoved, for the next sweep.
+			expect(openTimers()[0]).toMatchObject({
+				id,
+				fired: 0,
+				injected: 0,
+				dueAt: before?.dueAt,
+				expiresAt: before?.expiresAt,
+			});
+			// The retry sweep (channel back) records the warning and skips once; no second warning follows.
+			await restart();
+			await daemon.sweep();
+			await transport.waitForPosts((text) => text.includes("한 회차를 건너뛰었습니다"));
+			expect(warnings("한 회차를 건너뛰었습니다")).toHaveLength(1);
+			const row = openTimers()[0];
+			expect(row).toMatchObject({ id, fired: 0, injected: 0 });
+			expect(row?.dueAt).toBeGreaterThan(clock.t);
+			await daemon.sweep();
+			expect(warnings("한 회차를 건너뛰었습니다")).toHaveLength(1);
+		}, 15_000);
+
+		test("a failed expiry notice leaves the row open; the next sweep warns once and closes it", async () => {
+			const { id } = await armIn("2m");
+			clock.t += 2 * MIN + DAY + 1000;
+			await bootFaulty();
+			await daemon.sweep();
+			expect(warnings("24시간 넘게 늦어")).toHaveLength(0);
+			expect(logs.some((line) => line.includes("followup_expiry_notice_failed"))).toBe(false);
+			expect(logs.some((line) => line.includes("sweep_failed"))).toBe(true);
+			expect(openTimers()).toHaveLength(1);
+			expect(rawRow(id)).toMatchObject({ fired: 0, close_reason: null });
+			// The retry sweep (channel back) records the warning and closes the row; no second warning follows.
+			await restart();
+			await daemon.sweep();
+			await transport.waitForPosts((text) => text.includes("24시간 넘게 늦어 발사하지 않고 닫았습니다"));
+			expect(warnings("24시간 넘게 늦어")).toHaveLength(1);
+			expect(rawRow(id)).toMatchObject({ fired: 0, close_reason: "expired" });
+			await daemon.sweep();
+			expect(warnings("24시간 넘게 늦어")).toHaveLength(1);
+		}, 15_000);
 	});
 
 	describe("case 5: arm --in 30m", () => {
@@ -668,6 +742,32 @@ describe("ledger", () => {
 		const closed = timers.arm(input("둘"));
 		expect(store?.followups.close(closed, "disarmed", T0)).toBeDefined();
 		expect(timers.claimOccurrence(closed, 0, null)).toBe(false);
+	});
+
+	test("case 4b: advancePastExpiry runs its callback inside the move — a failed warning leaves the row unmoved", () => {
+		const { timers } = open().followups;
+		const id = timers.arm({ ...input("반복"), cron: "*/10 * * * *", zone: "Asia/Seoul" });
+		const before = timers.open()[0];
+		expect(() =>
+			timers.advancePastExpiry(id, T0 + 20 * MIN, T0 + 20 * MIN + DAY, T0 + DAY + 11 * MIN, () => {
+				throw new Error("SQLITE_FULL (test fault)");
+			}),
+		).toThrow("SQLITE_FULL");
+		// A failed warning rolls the move back: the row stays unmoved for the next sweep.
+		expect(timers.open()[0]).toMatchObject({ id, dueAt: before?.dueAt, expiresAt: before?.expiresAt });
+		// A succeeding callback moves it: the warning ran once, with the pre-move row.
+		const warned: Array<{ id: number; nextAt: number }> = [];
+		const moved = timers.advancePastExpiry(
+			id,
+			T0 + 20 * MIN,
+			T0 + 20 * MIN + DAY,
+			T0 + DAY + 11 * MIN,
+			(row, nextAt) => {
+				warned.push({ id: row.id, nextAt });
+			},
+		);
+		expect(moved).toMatchObject({ id, dueAt: T0 + 20 * MIN, expiresAt: T0 + 20 * MIN + DAY });
+		expect(warned).toEqual([{ id, nextAt: T0 + 20 * MIN }]);
 	});
 
 	test("case 11: a schema-17 ledger opens, gains the timer columns and the due index, and its old row reads dueAt null", () => {

@@ -101,15 +101,24 @@ export class FollowupTimerLedger {
 
 	/**
 	 * Moves an open cron timer past its expiry window to its next occurrence, without firing it; the row after the
-	 * move, or `undefined` when it is not an open cron timer past its time.
+	 * move, or `undefined` when it is not an open cron timer past its time. `whileAdvanced` records the skip warning
+	 * inside the same transaction (the `expire()` pattern): a warning that fails to record rolls the move back, so
+	 * the row stays unmoved for the next sweep instead of losing its warning forever.
 	 */
-	advancePastExpiry(id: number, dueAt: number, expiresAt: number, now: number): TimerRow | undefined {
+	advancePastExpiry(
+		id: number,
+		dueAt: number,
+		expiresAt: number,
+		now: number,
+		whileAdvanced: (row: TimerRow, nextAt: number) => void,
+	): TimerRow | undefined {
 		return this.#db.transaction((): TimerRow | undefined => {
 			const raw = this.#db
 				.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND ${OPEN} AND cron IS NOT NULL AND expires_at <= ?`)
 				.get(id, now) as RawTimer | null;
 			if (raw === null) return undefined;
 			this.#db.query("UPDATE followups SET due_at = ?, expires_at = ? WHERE id = ?").run(dueAt, expiresAt, id);
+			whileAdvanced(toTimer(raw), dueAt);
 			return toTimer({ ...raw, due_at: dueAt, expires_at: expiresAt });
 		})();
 	}
