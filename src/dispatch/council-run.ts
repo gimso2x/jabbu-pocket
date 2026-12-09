@@ -1,5 +1,6 @@
 // `!council` 시작 관문과 진행 알림: 설정·동결·쿼터·비용 상한·origin당 하나를 확인한 뒤 협의를 백그라운드로 돌린다.
 import type { CouncilConfig } from "../config-council";
+import { classifyFailure } from "../core/failure-kind";
 import type { Logger } from "../log";
 import { usd } from "../turn/turn-cap";
 import { type CouncilCall, type CouncilOutcome, runCouncil } from "./council";
@@ -23,6 +24,7 @@ export interface CouncilServiceDeps {
 	frozenReason: () => string | undefined;
 	/** 모델 하나의 쿼터 보류 문구(`quotaGate`). */
 	quotaRefusal: (model: string) => string | undefined;
+	noteQuotaError?: (info: { originKey: string; threadRef: string; model?: string; reason: string }) => void;
 	/** 하루 비용 상한(`costCap.dailyUsd`)을 넘었으면 그 안내 문구. */
 	costRefusal: () => string | undefined;
 	/** 호출이 쓴 비용을 하루 비용 장부(`usage_daily`)에 더한다. 호출마다 바로 불러 `costCap` 판정이 진행 중 지출을 본다. */
@@ -63,30 +65,33 @@ export class CouncilService {
 		const opRef = `${COUNCIL_OP_PREFIX}${stamp}`;
 		const post = (suffix: string, text: string): void =>
 			this.#deps.post({ originKey, threadRef, opRef: `${opRef}:${suffix}`, text });
-		const task = this.#run(originKey, settings, question, post, stamp).catch((error) =>
+		const task = this.#run(originKey, threadRef, settings, question, post, stamp).catch((error) =>
 			log.warn("council_failed", { origin: originKey, error: String(error) }),
 		);
 		const tracked = task.finally(() => this.#running.delete(originKey));
 		this.#running.set(originKey, tracked);
 		log.info("council_started", { origin: originKey, models: settings.models.length });
-		const rounds = settings.critiqueRounds ?? 1;
-		return `🧑‍⚖️ 협의를 시작했습니다: 모델 ${settings.models.length}개 · 독립 답변${rounds > 0 ? " → 상호 비판" : ""} → 종합(${synthModel}). 끝나면 이 스레드에 결과를 올립니다.`;
+		return `🧑‍⚖️ 협의를 시작했습니다: 모델 ${settings.models.length}개 · 독립 답변${(settings.critiqueRounds ?? 1) > 0 ? " → 상호 비판" : ""} → 종합(${synthModel}). 끝나면 이 스레드에 결과를 올립니다.`;
 	}
 
 	async #run(
 		originKey: string,
+		threadRef: string,
 		settings: CouncilConfig,
 		question: string,
 		post: (suffix: string, text: string) => void,
 		stamp: string,
 	): Promise<void> {
-		let step = 0;
-		let spent = 0;
+		let step = 0,
+			spent = 0;
 		const outcome: CouncilOutcome = await runCouncil({
 			config: settings,
 			question,
 			call: async (input) => {
 				const result = await this.#deps.call(input);
+				// 협의 자체의 한도 실패도 보류로 기록한다 — #1691의 재검사와 다음 시작 관문이 보게 하려고 (`rate_limited`는 `noteQuotaError`가 건너뛴다).
+				if (!result.ok && result.failure !== undefined && classifyFailure(result.failure).kind === "provider_limit")
+					this.#deps.noteQuotaError?.({ originKey, threadRef, model: input.model, reason: result.failure });
 				const cost = result.costUsd ?? 0;
 				if (cost > 0 || (result.calls ?? 0) > 0) {
 					spent += cost;
