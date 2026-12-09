@@ -1,7 +1,8 @@
 // `TaskHostOps.hashFile`: the sha256 of a regular file on the host, hashed where the file lives instead of pulled
 // over ssh — the evidence verifier's 10 MiB cap, not the read program's 64 KiB one. Kept out of `host.ts` (its
 // line ratchet is full) and built from the same pieces the read path uses.
-import { isSshErrorText, type ProcessRunner } from "../dispatch/omp";
+import { isSshErrorText } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
 import { TASK_PATH_PATTERN } from "./docs";
 import { hashRegularFile } from "./read-regular-file";

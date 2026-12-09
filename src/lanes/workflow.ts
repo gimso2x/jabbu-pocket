@@ -1,26 +1,16 @@
+import {
+	leadingWorkflow,
+	nativeWord,
+	WORKFLOW_NAMES,
+	type WorkflowChoice,
+	type WorkflowName,
+	workflowNamed,
+} from "../workflow-names";
 import { LaneInputError } from "./manager-constants";
-import { leadingWorkflow, WORKFLOW_NAMES, type WorkflowName, workflowNamed } from "./workflow-names";
 
 // Ported from omp-superagent src/workflow.ts (c11a6e4), checked against omp-superkit super.ts: the SUPER
 // workflows (their ULW spellings as legacy aliases), Superstack, and native jevify are recognised, never arbitrary mentions or skill
 // prose in a brief. A lane prompt needs only the first line, so the runtime-context fence of that file is not carried over.
-
-/** The head's pick (`jabbu_work_start` `workflow`): the name goes on the prompt's first line, the reason is shown. */
-export interface WorkflowChoice {
-	name: WorkflowName;
-	reason: string;
-}
-
-const nativeWords =
-	/(?<![\p{L}\p{N}_./\\-])(?<!::)(?:ultrathink|orchestrate|workflowz|jevify)(?![\p{L}\p{N}_/\\-])(?!\.[\p{L}\p{N}_-])(?!\()/u;
-/** The omp keyword each workflow adds after its name (`jevify`, `superstack`, and plain `super` add none). */
-const nativeWord: Partial<Record<WorkflowName, string>> = {
-	"super-plan": "ultrathink",
-	"super-loop": "orchestrate",
-	"super-run": "orchestrate",
-	"super-graph": "workflowz",
-	"super-research": "workflowz",
-};
 
 /**
  * `jabbu_work_start` `workflow` as the tool received it; `undefined` = none chosen. A legacy ULW name (a reservation
@@ -59,16 +49,6 @@ export function triggerWorkflow(brief: string): { choice: WorkflowChoice; brief:
 
 /** The workflow's SUPER command (`jevify` is omp's own notice, not a command). */
 export const isUlwWorkflow = (name: WorkflowName): boolean => name !== "jevify";
-
-/**
- * First line of a lane prompt: the workflow name, then omp's default keyword for it unless the brief already carries
- * a native keyword of its own. `undefined` = no workflow chosen, no line.
- */
-export function workflowLine(name: WorkflowName | undefined, brief: string | undefined): string | undefined {
-	if (name === undefined) return undefined;
-	const keyword = nativeWord[name];
-	return keyword === undefined || nativeWords.test(brief ?? "") ? name : `${name} ${keyword}`;
-}
 
 /**
  * Whether omp's `get_available_commands` lists the workflow's extension command (exact name, `source` extension).

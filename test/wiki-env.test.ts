@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { herdrRemoteStart, herdrStartAgent, type ProcessRunner } from "../src/dispatch/omp";
+import { herdrRemoteStart, herdrStartAgent } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 
 // The herdr start argv: `--env` goes to `workspace create` / `tab create` only
 // when the caller asks, so an ordinary dispatch is unchanged.

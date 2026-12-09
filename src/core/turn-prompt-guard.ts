@@ -1,6 +1,5 @@
-import { workflowLine } from "../lanes/workflow";
-import { isSuperstackControl, leadingWorkflow } from "../lanes/workflow-names";
 import { INJECTION_WARNING_HEAD } from "../safety/injection";
+import { isSuperstackControl, leadingWorkflow, workflowLine } from "../workflow-names";
 
 /**
  * The backtick fence for a text: longer than any backtick run inside (at least three), so the text cannot close it.

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type BranchRule, loadConfig } from "../src/config";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { baseProblem, parseBranchBase, resolveTaskBase } from "../src/tasks/base-ref";
 import { createTaskHostOps } from "../src/tasks/host";
 import { TaskSpecError } from "../src/tasks/spec-error";

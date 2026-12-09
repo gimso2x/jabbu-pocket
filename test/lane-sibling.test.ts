@@ -6,12 +6,12 @@ import { join } from "node:path";
 import type { DiscordChannelConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
 import { WEB_LANE_REFUSED } from "../src/daemon/thread-target";
-import type { LaneRow } from "../src/lanes/status";
 import { isClosedLaneQuestion } from "../src/lanes/trigger";
 import { laneTriggerRefusal } from "../src/lanes/trigger-format";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import type { LaneRow } from "../src/store/lane-rows";
 import {
 	CHANNEL,
 	discordBinding,

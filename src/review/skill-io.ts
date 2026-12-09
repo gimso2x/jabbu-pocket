@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { acquireLock } from "../daemon/lock";
+import { acquireLock } from "../lock";
 
 export interface SafeSkillPathOpts {
 	requireFile?: boolean;

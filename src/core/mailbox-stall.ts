@@ -1,4 +1,3 @@
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { turnAnswerParts } from "../omp/answers";
 import { entryText, type OmpEntry, type OmpEvent } from "../omp/driver";
 import { TAIL_WAIT_END_EVENT, TAIL_WAIT_START_EVENT } from "../omp/rpc-driver";
@@ -12,6 +11,7 @@ import {
 	type StallPhase,
 	sessionToResume,
 } from "./mailbox-types";
+import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { hasToolBlock, readSessionEntriesSince } from "./tool-free-recovery";
 import {
 	FIRST_EVENT_STALL_MS,

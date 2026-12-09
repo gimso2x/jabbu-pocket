@@ -1,11 +1,11 @@
 import { join } from "node:path";
 import type { ConversationContext } from "../channel/port";
-import type { LaneSessionOps } from "../lanes/manager-types";
 import type { Logger } from "../log";
 import type { OmpSessionDriver, OmpState, TodoPhase } from "../omp/driver";
 import { redact } from "../redact";
 import { openStore, type Store } from "../store/db";
 import { evictGoneMailboxes, type IdleKeepOptions, sweepIdleMailboxes } from "./idle-keep";
+import type { LaneSessionOps } from "./lane-session-port";
 import type { LiveView } from "./live-turn";
 import { type BoardNotice, type DriverFactory, type MailboxDeps, OriginMailbox } from "./mailbox";
 import type { RouterMailboxDeps } from "./mailbox-types";

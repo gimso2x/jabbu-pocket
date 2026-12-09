@@ -1,5 +1,6 @@
 import type { ActionButton } from "../channel/port";
-import type { LaneMeta, LaneRow } from "./status";
+import type { LaneMeta } from "../store/lane-meta";
+import type { LaneRow } from "../store/lane-rows";
 
 export const LANE_STOP_ACTION_PREFIX = "jabbu:lane:stop:";
 const LANE_NAME = /^[a-z0-9가-힣-]{1,64}$/;

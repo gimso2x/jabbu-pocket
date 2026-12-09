@@ -2,7 +2,8 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import { isOffsiteDir, OFFSITE_SSH } from "../config";
-import { dispatchEnv, type ProcessRunner, type RunProcessResult, realProcessRunner } from "../dispatch/omp";
+import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { BACKUP_FILE_PATTERN, DEFAULT_KEEP, readStamp, sha256File } from "./backup";
 import { pruneRemoteRetention } from "./offsite-retention";
 

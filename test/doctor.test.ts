@@ -9,10 +9,10 @@ import { checkBackupBundle, checkDiscord, checkInjectedFiles, runDoctor } from "
 import { checkDiscordGateway, checkSweepHeartbeat } from "../src/daemon/doctor-checks";
 import { countOmpModels, listOmpModels, readJudgeRole } from "../src/daemon/doctor-omp";
 import { checkConfigRepos } from "../src/daemon/doctor-repos";
-import { SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
 import { readVersion } from "../src/daemon/tools";
 import { STAMP_FILE } from "../src/ops/backup";
 import { SWEEP_STALLED_MS } from "../src/ops/gates";
+import { SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";

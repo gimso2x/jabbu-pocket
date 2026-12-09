@@ -3,24 +3,20 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../config";
-import { readSweepHeartbeat } from "../daemon/heartbeat";
-import { IpcNoResponse } from "../daemon/ipc";
-import { pidAlive } from "../daemon/lock";
-import {
-	type DrainCounts,
-	type MonitorsStatus,
-	type OpenGateSummary,
-	readStatusFromDb,
-	type StatusReport,
-} from "../daemon/status";
+import { type MonitorsStatus, type OpenGateSummary, readStatusFromDb, type StatusReport } from "../daemon/status";
 import { boardCardLink } from "../dispatch/board";
-import { herdrAgentStatus, type ProcessRunner, type RunProcessResult } from "../dispatch/omp";
+import { herdrAgentStatus } from "../dispatch/omp";
 import { heavyRunPaths, readHeavyRunStates } from "../heavy-run";
+import { IpcNoResponse } from "../ipc-errors";
+import { pidAlive } from "../lock";
+import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { readLockStartedAt } from "../ops/apply";
 import { readStamp } from "../ops/backup";
+import type { DrainCounts } from "../ops/drain-types";
 import type { FreezeState } from "../ops/freeze";
 import { BACKUP_FUTURE_TOLERANCE_MS } from "../ops/gate-thresholds";
 import { collectGates, type Gate, type GateState, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
+import { readSweepHeartbeat } from "../ops/heartbeat";
 import { OFFSITE_STAMP_FILE } from "../ops/offsite";
 import { redact } from "../redact";
 import type { TaskHostOps } from "../tasks/host";

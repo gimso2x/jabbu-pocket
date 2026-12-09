@@ -1,4 +1,4 @@
-import type { AcceptanceItem } from "./docs";
+import type { AcceptanceItem } from "../store/lane-meta-deps";
 import type { SignalCheck } from "./signals";
 
 /** A task's `[check:]` results, bound to the HEAD they ran at: reused only while the worktree is still there. */

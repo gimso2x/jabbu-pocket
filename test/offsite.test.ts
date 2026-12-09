@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { readStamp, STAMP_FILE } from "../src/ops/backup";
 import { collectGates } from "../src/ops/gates";
 import { OFFSITE_STAMP_FILE, OffsiteError, runOffsite } from "../src/ops/offsite";

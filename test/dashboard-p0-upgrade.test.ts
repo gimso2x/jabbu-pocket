@@ -32,7 +32,7 @@ import { homeChangeStamp } from "../src/dashboard/snapshot-cache";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { UsageLimitsInfo } from "../src/dashboard/usage-limits";
 import { applyAgyBlockedOverlay, readAgyBlockedOverlay } from "../src/dashboard/usage-limits-agy";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { parseBrowserPs, parseMemoryPressure } from "../src/ops/host-signals";
 import { openStore } from "../src/store/db";
 import { makeHome } from "./helpers/bot-home";

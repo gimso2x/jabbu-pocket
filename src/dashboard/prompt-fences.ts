@@ -1,5 +1,4 @@
-import { workflowLine } from "../lanes/workflow";
-import { leadingWorkflow } from "../lanes/workflow-names";
+import { leadingWorkflow, workflowLine } from "../workflow-names";
 
 const QUOTED_FENCE = /<<<quoted-([^>\n]*)>>>[\s\S]*?<<<end-quoted-\1>>>/g;
 

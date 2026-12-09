@@ -12,7 +12,8 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { dispatchEnv, type ProcessRunner } from "../dispatch/omp";
+import { dispatchEnv } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redact } from "../redact";
 import { protectedDirs } from "../safety/forbidden-paths";
 import { isInside } from "../safety/inside";

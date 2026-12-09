@@ -14,10 +14,10 @@ import {
 import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize, sep } from "node:path";
 import { buildChildEnv } from "../omp/env";
+import type { LaneExternalPr } from "../store/lane-meta";
 import { branchProblem } from "../tasks/branch";
 import { oneLine } from "../tasks/docs";
 import { runTreeProc } from "./proc-runner";
-import type { LaneExternalPr } from "./status";
 
 /**
  * Publishing a closed lane's work as a GitHub pull request: the push to the

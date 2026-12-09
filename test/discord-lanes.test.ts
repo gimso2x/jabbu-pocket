@@ -12,11 +12,11 @@ import { titledThreadName, withoutThreadWord } from "../src/discord/thread-statu
 import { DiscordCallError } from "../src/discord/transport";
 import { laneDiscardActionId, laneMergeActionId, lanePauseActionId, laneResumeActionId } from "../src/lanes/card";
 import { PROGRESS_INTERVAL_MS } from "../src/lanes/manager-constants";
-import type { LaneRow } from "../src/lanes/status";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { floorsSystemPrompt } from "../src/safety/prompt";
+import type { LaneRow } from "../src/store/lane-rows";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";

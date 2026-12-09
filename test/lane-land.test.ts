@@ -25,19 +25,15 @@ import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
 import { resetRunMeta } from "../src/lanes/proof-card-guard";
 import { appendFollowups } from "../src/lanes/scope";
-import {
-	INCONCLUSIVE_APPROVED,
-	type LaneChanges,
-	type LaneQa,
-	type LaneReview,
-	type LaneRow,
-} from "../src/lanes/status";
+import { INCONCLUSIVE_APPROVED } from "../src/lanes/status";
 import { classifyClosedLaneMessage } from "../src/lanes/trigger";
 import { defaultGit, type GitResult, type GitRunner, verifyClaim } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
+import type { LaneChanges, LaneQa, LaneReview } from "../src/store/lane-meta";
+import type { LaneRow } from "../src/store/lane-rows";
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import {
 	CHANNEL,

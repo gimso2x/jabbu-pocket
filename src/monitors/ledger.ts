@@ -23,10 +23,8 @@ export { describeMonitorTrigger, monitorOptionSuffixes, nextFireOf } from "./mon
 export const NO_REPORT = "NO_REPORT";
 /** Entire-response / first-line / last-line answer that skips the chat delivery. */
 export const SILENT = "[SILENT]";
-export const MONITOR_ORIGIN_PREFIX = "monitor/";
 /** The same monitor failing with the same normalized error re-alerts after this long, not on every fire. */
 export const MONITOR_INCIDENT_REPEAT_MS = 24 * 60 * 60_000;
-export const monitorOrigin = (monitorId: string): string => `${MONITOR_ORIGIN_PREFIX}${monitorId}`;
 /** The whole-response / first-line / last-line markers that keep a monitor answer off the chat delivery. */
 const SILENT_MARKERS: ReadonlySet<string> = new Set([NO_REPORT, SILENT]);
 const isMarkerLine = (line: string | undefined): boolean => SILENT_MARKERS.has(line?.trim() ?? "");

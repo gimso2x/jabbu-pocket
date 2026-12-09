@@ -51,7 +51,7 @@ export interface DispatchToolDeps {
 	/** Config `workerAgy`, read at every new [TASK] and agy start; absent → `taskSpec.worker: "agy"` runs on omp. */
 	workerAgy?: () => WorkerAgyConfig | undefined;
 	/** Test seam: process runner override. */
-	run?: import("./omp").ProcessRunner;
+	run?: import("../omp/process-runner-types").ProcessRunner;
 	/** herdr-web-ui task board (`config.herdrBoard`): started agents get a card link; absent → no links. */
 	herdrBoard?: HerdrBoardConfig;
 	/** [TASK] state docs (`taskSpec`); absent → `taskSpec` is refused and dispatch is exactly the plain flow. */

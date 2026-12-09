@@ -7,15 +7,16 @@ import * as fc from "fast-check";
 import type { BranchRule, WorkerAgyConfig } from "../src/config";
 import { DiscordChannel } from "../src/discord/channel";
 import type { HerdrBoardConfig } from "../src/dispatch/board";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { START_HERDR_TIMEOUT_MS } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import type { LaneModelTiers } from "../src/model-tiers";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { ApprovalDetail, ApprovalResult } from "../src/safety/approval";
 import type { HostToolDef } from "../src/safety/host-tools";
 import type { HerdrPromptInput } from "../src/store/db-rows";
+import type { TaskRisk } from "../src/store/lane-meta-deps";
 import { type TaskJudgement, taskChecksOf } from "../src/tasks/checker";
-import { acceptanceItems, docsDirOf, docsDirUnder, type TaskRisk } from "../src/tasks/docs";
+import { acceptanceItems, docsDirOf, docsDirUnder } from "../src/tasks/docs";
 import {
 	createTaskHostOps,
 	type HostResult,

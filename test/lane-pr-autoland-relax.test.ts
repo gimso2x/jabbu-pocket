@@ -1,14 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { laneLandBlockers } from "../src/lanes/land";
-import {
-	INCONCLUSIVE_APPROVED,
-	INTEGRITY_APPROVED,
-	type LaneMeta,
-	type LaneRow,
-	OWNER_ACCEPTED,
-	OWNER_PAUSE_HELD,
-} from "../src/lanes/status";
+import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED, OWNER_PAUSE_HELD } from "../src/lanes/status";
+import type { LaneMeta } from "../src/store/lane-meta";
+import type { LaneRow } from "../src/store/lane-rows";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { commitIn, makeRepo } from "./helpers/git-fixtures";

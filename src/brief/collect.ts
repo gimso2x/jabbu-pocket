@@ -1,13 +1,14 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { LANE_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { approvalTitle } from "../dashboard/approval-title";
 import { APPROVAL_OUTCOME_WORDS, gateText } from "../dashboard/text";
 import { discordThreadHref } from "../dashboard/work-types";
-import { LANE_ORIGIN_PREFIX, type LaneRow } from "../lanes/status";
 import { collectGates, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
 import { redact } from "../redact";
 import { type DeliverySql, type InboundSql, type LaneSql, toDelivery, toInbound, toLane } from "../store/db-rows";
+import type { LaneRow } from "../store/lane-rows";
 import { readTaskSql, type TaskRow, type TaskSql } from "../tasks/ledger";
 import { hasTable } from "../turn/gc-ledger";
 import type { BriefItem, BriefReport, BriefSection, BriefSectionId } from "./types";

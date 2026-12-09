@@ -3,11 +3,11 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Daemon } from "../../src/daemon/daemon";
-import type { ProcessRunner } from "../../src/dispatch/omp";
 import type { PrLandCrashPoint } from "../../src/lanes/pr-land-steps";
 import { defaultGit, type GitRunner } from "../../src/lanes/verify";
 import { createLogger } from "../../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../../src/omp/fake-driver";
+import type { ProcessRunner } from "../../src/omp/process-runner-types";
 import { redact } from "../../src/redact";
 import { checkLeaks } from "../../src/release/leak-check";
 import type { TaskJudgement } from "../../src/tasks/checker";

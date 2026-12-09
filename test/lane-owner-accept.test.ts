@@ -5,12 +5,13 @@ import type { DiscordChannelConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { createLaneLander, type LandLane, type LandRequest, laneLandBlockers } from "../src/lanes/land";
-import { type LaneRow, OWNER_ACCEPTED } from "../src/lanes/status";
+import { OWNER_ACCEPTED } from "../src/lanes/status";
 import { notDoneLaneCommand } from "../src/lanes/trigger";
 import { defaultGit } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import type { LaneRow } from "../src/store/lane-rows";
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import {
 	CHANNEL,

@@ -1,10 +1,10 @@
 import type { Logger } from "../log";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { OmpDriverError, type OmpSessionDriver } from "../omp/driver";
 import type { Store } from "../store/db";
 import type { OriginRow } from "../store/db-rows";
 import { clearPresetFailure, isPresetAbandoned, recordPresetFailure } from "./mailbox-session-guard";
 import type { MailboxHost, PickerCommandKind } from "./mailbox-types";
+import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { COMMAND_TEXT, type CommandKind, type ParsedCommand } from "./types";
 
 const PICKER_KINDS: ReadonlySet<CommandKind> = new Set(["model", "thinking", "fast", "usage-reset"]);

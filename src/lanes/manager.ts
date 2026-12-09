@@ -4,15 +4,30 @@ import type { MessageRef } from "../channel/port";
 import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../channel/text";
 import { sessionToResume } from "../core/mailbox";
 import { parseThreadRef, threadRefOf } from "../core/normalize";
-import { pidAlive } from "../daemon/lock";
-import { processStartedAt, startedAtMatches } from "../daemon/proc-start";
+import { laneOriginKey } from "../core/origin-prefixes";
+import { pidAlive } from "../lock";
 import type { OmpSessionDriver, TodoPhase } from "../omp/driver";
 import { frozenMessage } from "../ops/freeze";
+import { processStartedAt, startedAtMatches } from "../proc-start";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
 import type { LaneBoardPost } from "../store/lane-board";
+import type {
+	LaneAttach,
+	LaneChanges,
+	LaneChecksInconclusive,
+	LaneClaim,
+	LaneExternalPr,
+	LaneLand,
+	LaneMeta,
+	LanePr,
+	LaneQa,
+	LaneReview,
+} from "../store/lane-meta";
+import type { TaskCheck } from "../store/lane-meta-deps";
+import type { LaneReservation, LaneRow, LaneStatus } from "../store/lane-rows";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
-import { type TaskCheck, type TaskChecksRun, taskChecksOf } from "../tasks/checker";
+import { type TaskChecksRun, taskChecksOf } from "../tasks/checker";
 import { oneLine, worktreePathOf } from "../tasks/docs";
 import { runWorktreeChecks } from "../tasks/evaluate";
 import { createTaskHostOps, type TaskHostOps } from "../tasks/host";
@@ -146,7 +161,6 @@ import {
 	buildReservationReadyMessage,
 	expiredNotice,
 	judgeAfter,
-	type LaneReservation,
 	RESERVATION_AFTER_MAX,
 	RESERVATION_TTL_MS,
 } from "./reservations";
@@ -156,26 +170,7 @@ import { openLanesOfRepo, type RepoMatcher, sameRepo } from "./same-repo";
 import { appendFollowups, checkLaneScope, parseLaneLeftovers } from "./scope";
 import { sendToLane } from "./send-fence";
 import { parseStartArgs } from "./start-args";
-import {
-	INCONCLUSIVE_APPROVED,
-	INTEGRITY_APPROVED,
-	isCoreSteerId,
-	type LaneAttach,
-	type LaneChanges,
-	type LaneChecksInconclusive,
-	type LaneClaim,
-	type LaneExternalPr,
-	type LaneLand,
-	type LaneMeta,
-	type LanePr,
-	type LaneQa,
-	type LaneReview,
-	type LaneRow,
-	type LaneStatus,
-	laneOriginKey,
-	OWNER_ACCEPTED,
-	OWNER_PAUSE_HELD,
-} from "./status";
+import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, isCoreSteerId, OWNER_ACCEPTED, OWNER_PAUSE_HELD } from "./status";
 import { syncLane } from "./sync";
 import { tickLanes } from "./tick-lanes";
 import {

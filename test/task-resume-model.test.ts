@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { DiscordChannel } from "../src/discord/channel";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import type { LaneModelTiers } from "../src/model-tiers";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { ApprovalResult } from "../src/safety/approval";
 import type { HostResult, TaskHostOps, TaskResumeOps } from "../src/tasks/host";
 import { TaskLedger } from "../src/tasks/ledger";

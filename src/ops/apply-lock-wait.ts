@@ -1,7 +1,7 @@
 // Taking `<home>/apply.lock` for one apply: a live holder is waited for (no drain, no restart meanwhile), a stale one
 // taken over. Running past the limit changes nothing and fails, leaving the holder's lock alone.
-import { currentBootId, holderAlive } from "../daemon/lock";
-import { processStartedAt } from "../daemon/proc-start";
+import { currentBootId, holderAlive } from "../lock";
+import { processStartedAt } from "../proc-start";
 import { type ApplyLockInfo, createApplyLock, errorCode, parseApplyLock, reclaimStaleApplyLock } from "./apply-lock";
 import { readRegularText } from "./stamp";
 

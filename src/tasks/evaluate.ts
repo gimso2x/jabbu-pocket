@@ -1,14 +1,8 @@
 import { planPathsIn } from "../lanes/declared";
 import { type OldBlockAt, oldBlockLookup } from "../lanes/old-block-lookup";
+import type { TaskCheck, TaskCheckRequest } from "../store/lane-meta-deps";
 import type { TaskCheckRunner } from "./check-runner";
-import {
-	checkTask,
-	type TaskCheck,
-	type TaskCheckRequest,
-	type TaskChecksPending,
-	type TaskChecksRun,
-	type TaskJudgement,
-} from "./checker";
+import { checkTask, type TaskChecksPending, type TaskChecksRun, type TaskJudgement } from "./checker";
 import { docsDirOf } from "./docs";
 import type { TaskHostOps } from "./host";
 import type { TaskChecks, TaskLedger, TaskRow } from "./ledger";

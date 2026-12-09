@@ -54,8 +54,8 @@ import { parseWebChannel, WEB_OWNER_USER_ID, type WebChannelConfig } from "./con
 import { validAllowedHosts } from "./dashboard/host-guard";
 import type { LaneModelTiers } from "./model-tiers";
 import type { PromptLanguage } from "./safety/prompt-language";
+import { TASK_RISKS, type TaskRisk } from "./store/lane-meta-deps";
 import type { LaneReviewConfident } from "./tasks/auto-land-policy";
-import { TASK_RISKS, type TaskRisk } from "./tasks/docs";
 import { hostTimezone, isTimezone } from "./time";
 
 export type { BranchRule, DispatchHostConfig, DispatchPoolConfig };

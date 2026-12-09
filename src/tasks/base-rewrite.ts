@@ -5,8 +5,8 @@
 // are re-paired by patch id (`refreshEvidence`). Any miss puts the branch back at its old tip and stops for the owner.
 import type { ProcRunner, PrTools } from "../lanes/pr";
 import { failureOf } from "../lanes/pr-land-steps";
-import type { LanePrLand } from "../lanes/pr-land-types";
 import type { GitRunner } from "../lanes/verify";
+import type { LanePrLand } from "../store/lane-meta-deps";
 import { isAncestor, refreshEvidence } from "./land";
 import { refreshTlaCovered } from "./land-tla-covered";
 import type { TaskRow } from "./ledger";

@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type BranchRule, loadConfig } from "../src/config";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { branchProblem, branchRuleFor, resolveTaskBranch } from "../src/tasks/branch";
 import { createTaskHostOps } from "../src/tasks/host";
 import { removeRemoteWorktree } from "../src/tasks/host-sync";

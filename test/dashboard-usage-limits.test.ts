@@ -18,7 +18,7 @@ import {
 	USAGE_LIMITS_TTL_MS,
 	type UsageLimitsConfig,
 } from "../src/dashboard/usage-limits";
-import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 /** 2026-11-16 12:00 KST. */

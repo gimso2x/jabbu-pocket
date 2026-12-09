@@ -14,9 +14,10 @@ import {
 	type PrLandInput,
 	viewPr,
 } from "../src/lanes/pr-land-steps";
-import type { LanePrLand, PrStep } from "../src/lanes/pr-land-types";
-import type { LaneLand, LaneRow } from "../src/lanes/status";
 import { checkLeaks } from "../src/release/leak-check";
+import type { LaneLand } from "../src/store/lane-meta";
+import type { LanePrLand, PrStep } from "../src/store/lane-meta-deps";
+import type { LaneRow } from "../src/store/lane-rows";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { FakeGh } from "./helpers/fake-gh";
 import { git, makeRepo } from "./helpers/git-fixtures";
