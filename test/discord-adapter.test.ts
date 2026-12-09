@@ -609,6 +609,7 @@ describe("peer bots", () => {
 		verdict: (message: PeerInboundMessage) => PeerInboundOutcome = () => ({}),
 		options: Partial<DiscordAdapterOptions> = {},
 		onPeerNoticeFailed?: (threadRef: string) => void,
+		onPeerArrived?: (threadRef: string) => void,
 	): Promise<DiscordAdapter> {
 		const base = core();
 		return adapter({
@@ -629,6 +630,7 @@ describe("peer bots", () => {
 					return outcome;
 				},
 				...(onPeerNoticeFailed === undefined ? {} : { onPeerNoticeFailed }),
+				...(onPeerArrived === undefined ? {} : { onPeerArrived }),
 				onPeerSeen: (seen) => void peerSeen.push(seen),
 				knowsThread: (threadRef) => base.knowsThread?.(threadRef) === true || knownPeerThreads.has(threadRef),
 			},
@@ -740,6 +742,19 @@ describe("peer bots", () => {
 		await transport.emitMessage(peerMessage("다 했어", { channel_id: THREAD }));
 		expect(peers).toHaveLength(1);
 		expect(logged("reason=peer_not_mentioned")).toBe(true);
+	});
+
+	test("a mentioned peer post arrives before its parts finish gathering (r73 F2)", async () => {
+		const arrived: string[] = [];
+		await peerAdapter(undefined, { peerPartWaitMs: 300 }, undefined, (threadRef) => void arrived.push(threadRef));
+		const first = peerMessage(`<@${BOT}> 검토 부탁`, { channel_id: THREAD });
+		const waiting = transport.emitMessage(first);
+		// The chain callback has run by now (same staging as the r71 F4 test), but the 300 ms part-wait has not.
+		for (let i = 0; i < 200; i++) await Promise.resolve();
+		expect(arrived).toEqual([`${CH}:${THREAD}`]);
+		expect(peers).toHaveLength(0);
+		await waiting;
+		expect(peers).toHaveLength(1);
 	});
 
 	test("a waiting peer post records before a newer owner message in the same thread (r71 F4)", async () => {

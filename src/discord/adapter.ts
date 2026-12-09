@@ -868,6 +868,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		const root = threadId ?? event.id;
 		const threadRef = threadRefOf(conversationId, root);
 		return this.#chain(this.#chains, threadRef, async () => {
+			this.#core.onPeerArrived?.(threadRef);
 			const content = await gathered;
 			// Before the hop cap: a post dropped there still shows the peer is awake.
 			this.#core.onPeerSeen?.({ threadRef, peerUserId: peer.userId, at: snowflakeTime(event.id) });

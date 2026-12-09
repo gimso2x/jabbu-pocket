@@ -211,13 +211,10 @@ export class FollowupTimerLedger {
 	closeOnPeerReply(threadRef: string, now: number): TimerRow[] {
 		return this.#db.transaction((): TimerRow[] => {
 			const raws = this.#db
-				.query(`SELECT ${COLUMNS} FROM followups WHERE ${OPEN} AND thread_ref = ? AND close_on_peer = 1 ORDER BY id`)
-				.all(threadRef) as RawTimer[];
-			for (const raw of raws) {
-				this.#db
-					.query("UPDATE followups SET closed_at = ?, close_reason = 'peer_reply' WHERE id = ? AND closed_at IS NULL")
-					.run(now, raw.id);
-			}
+				.query(
+					`UPDATE followups SET closed_at = ?, close_reason = 'peer_reply' WHERE ${OPEN} AND thread_ref = ? AND close_on_peer = 1 RETURNING ${COLUMNS}`,
+				)
+				.all(now, threadRef) as RawTimer[];
 			return raws.map(toTimer);
 		})();
 	}
