@@ -30,7 +30,8 @@ export const gjcRuntime: AgentRuntime = {
 	},
 
 	async readBootVersion(config: JabbuConfig, log: Logger): Promise<string> {
-		const { version, supported } = await brokerOf(config, config.workspaceDir).checkVersion();
+		const broker = brokerOf(config, config.workspaceDir);
+		const { version, supported } = await broker.checkVersion().catch(() => ({ version: "unknown", supported: false }));
 		if (supported && !isVerifiedGjcVersion(version))
 			log.warn("gjc_version_unverified", { version, verifiedThrough: VERIFIED_GJC_THROUGH });
 		return version;
