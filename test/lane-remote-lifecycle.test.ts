@@ -645,7 +645,48 @@ describe("remote lane lifecycle", () => {
 		expect(note).toContain("HEAD를 읽지 못했습니다");
 		expect(note).toContain("지우지 않았습니다");
 		expect(note).toContain("손으로 지우세요");
-		expect(preserved).toBe(0);
+		// r70 F3: preserve is attempted even when HEAD cannot be read — the real preserve never throws
+		// (a dead host just records artifact_copy_failed per file), so the count only proves the attempt.
+		expect(preserved).toBe(1);
+		expect(removed).toHaveLength(0);
+		expect(dropped).toHaveLength(1); // the temporary ref is still dropped
+	});
+
+	test("r70 F3: cleanUp preserves evidence when HEAD is unreadable for git-local reasons", async () => {
+		const removed: Array<{ repo: string; worktree: string; branch: string }> = [];
+		const dropped: string[] = [];
+		const git: GitRunner = async (argv) => {
+			if (argv.join(" ").includes("update-ref -d")) dropped.push(argv.join(" "));
+			return gitOk();
+		};
+		const copied: string[] = [];
+		const corruptHead = remoteLaneWorktree({
+			ops: {
+				headOf: async () => {
+					throw new Error("cannot read HEAD of /srv/wt: git rev-parse HEAD failed");
+				},
+				removeWorktree: async (input: { repo: string; worktree: string; branch: string }) => {
+					removed.push(input);
+				},
+			} as unknown as TaskHostOps,
+			run: fakeSshRun("", []),
+			ssh: "node2",
+			localRepo: "/jabbu/repo",
+			remoteRepo: REMOTE_REPO,
+			worktree: `${REMOTE_REPO}-l-x`,
+			branch: "lane/x",
+			laneId: FIRST_LANE_ID,
+			sha: SHA,
+			git,
+			preserve: async () => {
+				copied.push("evidence.txt");
+			},
+		});
+		const note = await corruptHead.cleanUp();
+		expect(note).toContain("HEAD를 읽지 못했습니다");
+		expect(note).toContain("지우지 않았습니다");
+		expect(note).toContain("손으로 지우세요");
+		expect(copied).toEqual(["evidence.txt"]);
 		expect(removed).toHaveLength(0);
 		expect(dropped).toHaveLength(1); // the temporary ref is still dropped
 	});

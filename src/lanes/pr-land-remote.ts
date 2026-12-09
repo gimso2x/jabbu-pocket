@@ -208,6 +208,11 @@ export function remoteLaneWorktree(input: {
 		cleanUp: async () => {
 			const head = await readHead();
 			if ("failed" in head) {
+				// Preserve runs even here: it never throws (a dead host just records copy problems), and the
+				// evidence files are still readable when only HEAD is broken — a corrupt .git/HEAD or a
+				// rev-parse failure, not a dead host. The worktree is left either way, but the evidence is
+				// on record before the owner is told to delete it by hand.
+				await input.preserve(input.ops);
 				await dropRef().catch(() => undefined);
 				return `원격 worktree HEAD를 읽지 못했습니다: ${head.failed} — 원격 worktree를 지우지 않았습니다: ${input.worktree}. 확인 뒤 손으로 지우세요`;
 			}
