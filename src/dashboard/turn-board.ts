@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { cutCodePointSafe } from "../channel/text";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { TOP_LEVEL_TS } from "../core/normalize";
 import { previewMemo } from "../core/preview-line";
@@ -388,7 +389,7 @@ export function buildTurnsSection(
 			threads.push(...peerTurns.threads);
 		} catch (error) {
 			const msg = error instanceof Error ? error.message : String(error);
-			const detail = redact(msg).replace(/\s+/g, " ").trim().slice(0, ERROR_CHARS);
+			const detail = cutCodePointSafe(redact(msg).replace(/\s+/g, " ").trim(), ERROR_CHARS);
 			peerErrors.push({ install: peer.name, error: `db를 읽지 못함: ${detail}` });
 		}
 	}
