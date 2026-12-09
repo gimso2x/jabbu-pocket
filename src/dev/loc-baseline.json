@@ -35,7 +35,7 @@
 	"src/core/mailbox-purpose.ts": 43,
 	"src/core/mailbox-thread-context.ts": 166,
 	"src/core/mailbox-types.ts": 548,
-	"src/core/mailbox.ts": 1783,
+	"src/core/mailbox.ts": 1777,
 	"src/core/normalize.ts": 195,
 	"src/core/origin-key.ts": 70,
 	"src/core/origin.ts": 245,
