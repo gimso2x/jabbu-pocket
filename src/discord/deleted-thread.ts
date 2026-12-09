@@ -36,3 +36,16 @@ export function isLedgerKnownThread(core: CoreSink, threadRef: string): boolean 
 	const origin = core.inboundOrigin(threadRef);
 	return origin === undefined || isThreadOrigin(origin);
 }
+
+/**
+ * Whether `threadRef` is a thread that existed: the ledger knows it, or a lane or [TASK] ever owned it. The
+ * lane/task signal is status-blind on purpose — a closed lane's or done task's row still proves its thread
+ * existed — while a root command has no lane/task row at all, so it keeps the reply fallback (AC-5).
+ */
+export function isKnownThread(
+	core: CoreSink,
+	threadRef: string,
+	wasManagedThread: ((threadRef: string) => boolean) | undefined,
+): boolean {
+	return isLedgerKnownThread(core, threadRef) || wasManagedThread?.(threadRef) === true;
+}
