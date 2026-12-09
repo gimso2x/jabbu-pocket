@@ -79,7 +79,7 @@ export interface ThreadInfo {
 	kind: TurnKind;
 	/** The thread's first turn as one masked line; a monitor's name for monitor threads. */
 	title: string;
-	/** attention: an open turn is stalled, or none is open and the last failed · working: a turn is open · done. */
+	/** attention: an open turn is stalled, or none is open and the last failed (not on a closed lane) · working: a turn is open · done. */
 	column: ThreadColumn;
 	latest: ThreadTurn & Pick<TurnInfo, "ageMs" | "silentMs" | "stalled" | "waitReason">;
 	/** Turns open or active within {@link THREAD_WINDOW_MS}. */
@@ -187,6 +187,10 @@ function readInstallTurns(
 				).map((r) => r.origin_key)
 			: [],
 	);
+	// A done-claimed lane's open turn waits on the core's verdict (checks, or an integrity card stored without origin).
+	const lanes = rows<{ origin_key: string; status: string }>(handle, "SELECT origin_key, status FROM lanes");
+	const laneStatus = new Map(lanes.map((l) => [l.origin_key, l.status]));
+	for (const l of lanes) if (l.status === "done-claimed") waitingOnOwner.add(l.origin_key);
 	const running = new Set(open.filter((r) => r.state === "dispatched").map((r) => r.origin_key));
 	const previewOf = previewMemo(); // one request is shown by several queries of a build
 	const turnOf = (r: TurnSql): TurnInfo => {
@@ -319,7 +323,7 @@ function readInstallTurns(
 		const column: ThreadColumn =
 			stalledCount > 0 ||
 			openTurns.some((turn) => turn.state === "uncertain") ||
-			(openTurns.length === 0 && latest.state === "failed_notified")
+			(openTurns.length === 0 && latest.state === "failed_notified" && laneStatus.get(key) !== "closed")
 				? "attention"
 				: openTurns.length > 0 || threadJobs.length > 0
 					? "working"
