@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { CONTINUE_PROMPT } from "../src/daemon/recovery";
+import { CONTINUE_PROMPT } from "../src/ops/recovery-restart-cut";
 
 /**
  * A turn the planned restart cut leaves its session with an assistant `toolCall` that has no `toolResult`. jabbu does

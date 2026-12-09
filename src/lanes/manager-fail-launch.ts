@@ -1,10 +1,11 @@
 // A refused lane launch: the lane closes as failed. Split out of `manager.ts` (line ratchet): the manager keeps
 // the public `failLaunch` wrapper, the body lives here.
 import { parseThreadRef } from "../core/normalize";
+import type { LaneLand } from "../store/lane-meta";
+import type { LaneRow } from "../store/lane-rows";
 import { type LaneTree, leftoverCleanup } from "./lane-tree";
 import { archiveThreadOf, postInThread } from "./manager-thread-io";
 import type { LaneManagerDeps } from "./manager-types";
-import type { LaneLand, LaneRow } from "./status";
 import { closedDrawn } from "./sync";
 
 /** What `failLaneLaunch` needs beyond the manager deps: the worktree removal and the status sync. */

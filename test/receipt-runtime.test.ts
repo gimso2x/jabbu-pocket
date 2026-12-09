@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { QA_STALE, REVIEW_STALE, receiptBlockers, receiptNowOf } from "../src/lanes/land";
 import { runQa } from "../src/lanes/qa";
 import { type GateSubject, REVIEW_OVERLAY_YAML, reviewSubject } from "../src/lanes/review";
@@ -20,9 +19,10 @@ import {
 	runtimeKey,
 	type StaleContext,
 } from "../src/lanes/runtime";
-import type { LaneQa, LaneReview, ReceiptRuntime, RuntimeIdentity } from "../src/lanes/status";
 import { defaultGit, type GitRunner } from "../src/lanes/verify";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { byteLength } from "../src/redact";
+import type { LaneQa, LaneReview, ReceiptRuntime, RuntimeIdentity } from "../src/store/lane-meta";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
 import { gateRuntimeKey, taskGateStep } from "../src/tasks/gate";
 import { gateReceiptLines } from "../src/tasks/notify";

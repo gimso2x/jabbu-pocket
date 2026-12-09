@@ -6,8 +6,6 @@
 import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { redactHistoricalAttachments } from "../channel/attachment-scope";
 import { COLD_RESUME_ROTATE_DEFAULT_TOKENS, type JabbuConfig } from "../config";
-import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { SESSION_TAIL_MAX_BYTES } from "../omp/session-tail";
 import type { InboundRow } from "../store/db-rows";
 import {
@@ -26,6 +24,7 @@ import {
 import { type MailboxDeps, sessionToResume } from "./mailbox-types";
 import { threadRefOfOrigin } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
+import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 
 /** The rotation block's ceiling in characters; the oldest exchanges go first. */
 export const ROTATION_BLOCK_MAX_CHARS = 8000;

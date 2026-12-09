@@ -3,7 +3,7 @@ import { cpus, loadavg } from "node:os";
 import { dirname } from "node:path";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
 import type { LaneLandRepoConfig } from "../config-validate";
-import type { ProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import {
 	DEFAULT_MAX_WORKERS,
 	DEFAULT_MIN_FREE_DISK_GIB,

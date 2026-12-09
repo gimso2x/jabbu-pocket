@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
-import { dispatchEnv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
-import type { LaneRow } from "../lanes/status";
+import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
+import type { AcceptanceItem } from "../lane-meta-deps";
 import type { Logger } from "../log";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
 import type { WikiTurnRow } from "../store/db-rows";
-import { type AcceptanceItem, parseOutcome, parseSpec, specSection } from "../tasks/docs";
+import type { LaneRow } from "../store/lane-rows";
+import { parseOutcome, parseSpec, specSection } from "../tasks/docs";
 import type { TaskRow } from "../tasks/ledger";
 import { gitCommonDir, repoMatchesCommonDir } from "../tasks/repo-match";
 import { localDay } from "../time";

@@ -1,5 +1,6 @@
 import { remoteShellQuote } from "../core/remote-shell";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
+import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { type AssistantTail, lastAssistantProgram, parseLastAssistantOutput, sessionPathOf } from "../omp/session-tail";
 import { redact, redactThenClip } from "../redact";
 import {
@@ -12,9 +13,8 @@ import {
 	parseHerdrError,
 	parseHerdrJson,
 } from "./herdr-output";
-import { CUT_LOW_HALF, type ProcessRunner, type RunProcessResult, realProcessRunner } from "./process-runner";
+import { CUT_LOW_HALF, realProcessRunner } from "./process-runner";
 
-export type { ProcessRunner, RunProcessOptions, RunProcessResult } from "./process-runner";
 export { DEFAULT_STDOUT_CAP, realProcessRunner } from "./process-runner";
 export { remoteShellQuote };
 

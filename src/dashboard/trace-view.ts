@@ -1,5 +1,6 @@
 import { cutCodePointSafe } from "../channel/text";
-import { APPROVAL_OUTCOME_WORDS, esc } from "./text";
+import { APPROVAL_OUTCOME_WORDS } from "../core/approval-outcomes";
+import { esc } from "./text";
 import type { SpanKind, SpanStatus, TraceSpan, TurnTrace } from "./trace";
 import { buildTraceRows, renderTraceFilters, renderTraceInspector } from "./ux-renderers";
 

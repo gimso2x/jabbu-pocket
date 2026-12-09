@@ -130,6 +130,32 @@ describe("ci.yml", () => {
 		}
 	});
 
+	test("the LOC total cap raise is gated on a freshly read loc-raise label, only in the static job", () => {
+		expect(workflow.on.pull_request).toEqual({
+			types: ["opened", "synchronize", "reopened", "edited", "labeled", "unlabeled"],
+		});
+		const job = workflow.jobs.static;
+		expect(job.permissions).toEqual({ contents: "read", "pull-requests": "read" });
+		expect(job.steps[0]?.with).toEqual({ "fetch-depth": 0, "persist-credentials": false });
+		const labelIdx = job.steps.findIndex((step) => step.name === "loc-raise label");
+		expect(job.steps[labelIdx - 1]?.uses).toBe("./.github/actions/setup");
+		const label = job.steps[labelIdx];
+		expect(label?.if).toBe("github.event_name == 'pull_request'");
+		expect(label?.run).toContain("gh pr view");
+		expect(label?.run).toContain("--json labels");
+		expect(label?.run).toContain("loc-raise");
+		expect(label?.run).toContain("LOC_RAISE_LABEL=true");
+		const check = job.steps[labelIdx + 1];
+		expect(check?.run).toBe("bun run check");
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
+		expect(check?.env).toEqual({ LOC_BASE_SHA: "${{ github.event.pull_request.base.sha }}" });
+		for (const id of Object.keys(workflow.jobs) as JobId[]) {
+			if (id === "static") continue;
+			expect(workflow.jobs[id].steps.some((step) => step.env?.LOC_BASE_SHA !== undefined)).toBe(false);
+			expect(workflow.jobs[id].permissions).toBeUndefined();
+		}
+	});
+
 	test.each(JOB_IDS)("job %s runs on a pinned runner image with a timeout", (job) => {
 		expect(workflow.jobs[job]["runs-on"]).toMatch(/^(?:ubuntu-\d+\.\d+(?:-arm)?|windows-\d+)$/);
 		expect(workflow.jobs[job]["timeout-minutes"]).toBeGreaterThan(0);
@@ -230,6 +256,7 @@ describe("ci.yml", () => {
 		expect(workflow.jobs.static.steps.map((step) => step.run ?? step.uses)).toEqual([
 			expect.stringContaining("actions/checkout@"),
 			"./.github/actions/setup",
+			expect.stringContaining("gh pr view"),
 			"bun run check",
 			"bun run knip",
 			"bun scripts/check-repo-hygiene.ts",
@@ -240,11 +267,15 @@ describe("ci.yml", () => {
 			"./.github/actions/check-clean-worktree",
 		]);
 		// arm64 keeps both halves in one job (not a required check), without the TLA+ models.
-		expect(workflow.jobs["test-arm64"].steps).toEqual([
-			...workflow.jobs.test.steps.slice(0, 3),
-			...workflow.jobs.static.steps.slice(2, 5),
-			...workflow.jobs.test.steps.slice(3),
-		]);
+		// The static `bun run check` step carries the LOC raise env (PR base sha), so the gate steps compare by command.
+		const gateRuns = ["bun run check", "bun run knip", "bun scripts/check-repo-hygiene.ts"];
+		expect(workflow.jobs["test-arm64"].steps.slice(0, 3)).toEqual(workflow.jobs.test.steps.slice(0, 3));
+		expect(workflow.jobs["test-arm64"].steps.slice(3, 6).map((step) => step.run)).toEqual(gateRuns);
+		expect(workflow.jobs["test-arm64"].steps.slice(3, 6).some((step) => step.env !== undefined)).toBe(false);
+		expect(workflow.jobs["test-arm64"].steps.slice(6)).toEqual(workflow.jobs.test.steps.slice(3));
+		expect(
+			workflow.jobs.static.steps.filter((step) => step.run && gateRuns.includes(step.run)).map((s) => s.run),
+		).toEqual(gateRuns);
 		expect(workflow.jobs["e2e-omp-mock-arm64"].steps).toEqual(workflow.jobs["e2e-omp-mock"].steps);
 
 		const wslSteps = workflow.jobs["test-wsl"].steps;

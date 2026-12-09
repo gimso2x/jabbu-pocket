@@ -1,4 +1,6 @@
 import { cutCodePointSafe } from "../channel/text";
+import { APPROVAL_OUTCOMES } from "../core/approval-outcomes";
+import { GATE_LIMITS, gateText } from "../ops/gate-text";
 import { typicalNote } from "../store/turn-duration";
 import type { HostSessionsInfo } from "../turn/host-sessions";
 import type { BoardPanel } from "./board";
@@ -20,7 +22,7 @@ import { renderHerdrAgentsBlock, renderHostChecksCard } from "./ops-views";
 import * as p0 from "./p0-renderers";
 import type { DashboardSnapshot } from "./snapshot";
 import type { MonitorInfo } from "./snapshot-monitors";
-import { APPROVAL_OUTCOMES, alertText, esc, GATE_LIMITS, gateText, MONITOR_STAGES, monitorTook } from "./text";
+import { alertText, esc, MONITOR_STAGES, monitorTook } from "./text";
 import { type Turn, type TurnGroup, turnOf } from "./turn";
 import { renderFlowCards, renderNavExtras, renderStatusPop, renderSysStrip } from "./ux-renderers";
 

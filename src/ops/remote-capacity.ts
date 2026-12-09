@@ -1,5 +1,6 @@
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
-import { dispatchEnv, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { dispatchEnv, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
 import { type BrowserBreakdown, parseBrowserPs, parseMemoryPressure } from "./host-signals";
 

@@ -1,9 +1,8 @@
 import { classifyFailure } from "../core/failure-kind";
 import type { ProviderLimitInfo, StallEscalation, TurnFailureEscalation } from "../core/mailbox";
+import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { formatLaneOwnerAlert, type LaneAlertKind } from "../lanes/owner-alerts";
 import { laneStopButton } from "../lanes/proof-card-guard";
-import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { redact } from "../redact";
 import { taskStopButton } from "../tasks/card-buttons";
 import { type DaemonContext, ownerTarget } from "./daemon-context";

@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { cpus, loadavg } from "node:os";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
-import type { ProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import type { HostHealth } from "../ops/host-health";
 import { type BrowserBreakdown, cpuPctOf, readBrowserBreakdown, readMemoryPressure } from "../ops/host-signals";
 import {

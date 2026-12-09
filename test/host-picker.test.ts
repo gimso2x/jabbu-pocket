@@ -12,8 +12,8 @@ import { clearDispatchPoolCache, readDispatchPool } from "../src/dashboard/pool-
 import { clearRemotePeerHealthCache } from "../src/dashboard/remote-peer-health";
 import { buildSnapshot } from "../src/dashboard/snapshot";
 import { DiscordChannel } from "../src/discord/channel";
-import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { createRemoteProbeCache, GIB, parseRemoteProbeOutput, probeRemoteHost } from "../src/ops/remote-capacity";
 import { openStore } from "../src/store/db";
 import type { HostResult, ProgressLag, TaskHostOps, TaskResumeOps } from "../src/tasks/host";

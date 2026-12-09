@@ -1,9 +1,10 @@
 import { cutCodePointSafe } from "../channel/text";
+import type { LaneLand } from "../store/lane-meta";
+import type { LaneRow } from "../store/lane-rows";
 import { CLAIM_SHA, type LandProbeCache, probeLandedOutside, pushedOutside } from "./land-outside";
 import { closeLaneTreeGone, type LaneTree, laneTreeLeft, leftoverCleanup } from "./lane-tree";
 import { archiveForumPost } from "./manager-thread-io";
 import type { LaneManagerDeps } from "./manager-types";
-import type { LaneLand, LaneRow } from "./status";
 import { defaultGit } from "./verify";
 
 /** What the outside-landing checks need of their lane manager. */

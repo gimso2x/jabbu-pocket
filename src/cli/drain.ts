@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { callDaemon, IpcNoResponse } from "../daemon/ipc";
-import type { DrainCounts } from "../daemon/status";
+import { callDaemon } from "../daemon/ipc";
+import { IpcNoResponse } from "../ipc-errors";
+import type { DrainCounts, DrainWaitResult } from "../ops/drain-types";
 
 /** How often `drain --wait` re-reads the daemon's counts. */
 const POLL_MS = 1_000;
@@ -29,11 +30,6 @@ export interface DrainWaitOptions {
 	/** Called once after the drain is requested, before the wait loop. */
 	onStarted?: (counts: DrainCounts) => void;
 }
-
-export type DrainWaitResult =
-	| { ok: true; cut?: true; counts: DrainCounts }
-	| { ok: false; reason: "cancelled_elsewhere" | "timeout"; counts: DrainCounts }
-	| { ok: false; reason: "unreachable"; error: string };
 
 /** Starts a drain and waits until nothing is unfinished; on timeout the drain is cancelled. Shared by `drain --wait` and `apply`. */
 export async function waitForDrain(options: DrainWaitOptions): Promise<DrainWaitResult> {

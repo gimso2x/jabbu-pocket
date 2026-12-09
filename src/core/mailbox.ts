@@ -1,6 +1,4 @@
 import { errorFields } from "../channel/text";
-import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { alreadySent, interimOf, NO_ANSWER } from "../omp/answers";
 import {
 	OmpDriverError,
@@ -108,20 +106,25 @@ import {
 	type ThreadSource,
 	threadContextBlock,
 } from "./mailbox-thread-context";
-import type { ActiveTurn, MailboxDeps, MailboxHost, MailboxState, PauseCheck } from "./mailbox-types";
 import {
+	type ActiveTurn,
 	DEFAULT_ESCALATE_AFTER,
 	failureSign,
 	isAutonomousRow,
 	isModelFailureSign,
 	isProviderLimit,
 	MAX_STEERS,
+	type MailboxDeps,
+	type MailboxHost,
+	type MailboxState,
+	type PauseCheck,
 	RECENT_TOOLS,
 	sessionToResume,
 	todoProgress,
 } from "./mailbox-types";
 import { parseThreadRef, TOP_LEVEL_TS } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
+import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { buildRecallBlock } from "./recall";
 import { epochDirIsFresh } from "./sessions";
 import { type StuckHit, stuckCancelReason, stuckSteerText } from "./stuck";

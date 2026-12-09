@@ -1,12 +1,14 @@
 import { existsSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import { dispatchEnv, isSshErrorText, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { dispatchEnv, isSshErrorText, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
+import { TASK_PATH_PATTERN } from "../ref-safety";
 import { createBasedWorktree } from "./base-ref";
 import { assertBranchSafe } from "./branch";
 import type { CommitCheck } from "./checker";
-import { TASK_PATH_PATTERN, taskDocsCommitTitle } from "./docs";
+import { taskDocsCommitTitle } from "./docs";
 import { isFullTestArgv } from "./full-test";
 import { hashFileOf } from "./host-hash";
 import { hiddenOnHost } from "./host-hidden";

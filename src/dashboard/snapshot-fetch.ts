@@ -1,7 +1,7 @@
 // Request-sharing and reply-shape helpers of the dashboard snapshot build (moved out of snapshot.ts to keep it lean;
 // both are snapshot-internal, nothing else imports them).
 
-import type { StatusReport } from "../daemon/status";
+import type { StatusReport } from "../ops/status";
 
 /** GETs of one URL inside one snapshot share one request (the board's `/api/machines` once for every TASK link). */
 export function sharedFetch(fetcher: typeof fetch): typeof fetch {

@@ -1,6 +1,7 @@
 // Discord Gateway v10 client on Bun's global WebSocket (JSON encoding, one shard, no compression).
 // The reconnect skeleton is shared (src/channel/socket-base.ts); here: op codes, heartbeat ACKs, resume, fatal closes.
 
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { SocketBase, type SocketTimers } from "../channel/socket-base";
 import { record, usableDispatch } from "./gateway-frames";
 import {
@@ -21,13 +22,11 @@ import {
 } from "./gateway-guard";
 import { DISCORD_INTENTS, OP } from "./gateway-op";
 import {
-	DiscordCallError,
 	DiscordGatewayFatalError,
 	type DiscordHandlers,
 	type DiscordInteraction,
 	type DiscordMessageEvent,
 	type DiscordMessageUpdate,
-	DiscordRateLimitedError,
 	type DiscordRole,
 	FATAL_CLOSE_CODES,
 	parseChannelInfo,

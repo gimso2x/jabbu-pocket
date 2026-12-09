@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import type { InboundRow } from "../store/db-rows";
 import { compactCommand } from "./mailbox-compaction-barrier";
 import { pickOption } from "./mailbox-helpers";
@@ -9,6 +8,7 @@ import { clearPresetFailure, clearSessionCreateBudget } from "./mailbox-session-
 import { fastCommand, usageResetCommand } from "./mailbox-settings";
 import { MAX_LISTED, type MailboxHost, minutes, preview } from "./mailbox-types";
 import { platformOfThreadRef } from "./normalize";
+import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { pickResumeSession, recordResumeSnapshot } from "./resume-pick";
 import { listSavedSessions } from "./sessions";
 import { COMMAND_TEXT, type ParsedCommand, parseCommand, RESTART_DRAINING_TEXT, RESTART_REFUSED_TEXT } from "./types";

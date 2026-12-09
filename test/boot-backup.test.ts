@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startBootBackup } from "../src/daemon/boot-backup";
 import { readStamp } from "../src/ops/backup";
+import { startBootBackup } from "../src/ops/boot-backup";
 
 let home: string;
 

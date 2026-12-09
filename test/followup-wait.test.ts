@@ -1,6 +1,6 @@
 // `followup arm|disarm`, `inject --followup-id` and the TTL sweep against a real daemon on a fake Discord and a fake clock.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { closeFollowupOnIngest } from "../src/daemon/daemon-followups";
 import { callDaemon } from "../src/daemon/ipc";
@@ -10,7 +10,7 @@ import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111"; // gitleaks:allow (fake snowflake)
 const THREAD = "222222222222222222"; // gitleaks:allow (fake snowflake)
@@ -35,14 +35,11 @@ function newTransport(threadName: string): WaitingDiscordTransport {
 
 async function boot(over: WaitingDiscordTransport): Promise<Daemon> {
 	const sessions = new FakeSessionStore();
-	const started = new Daemon({
-		...daemonTestOptions(),
+	const started = testDaemon({
 		config: home.config,
 		channels: [new DiscordBinding(new DiscordChannel(over, { ownerUserId: OWNER }))],
 		clock,
 		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
 		sweepMs: 3_600_000,
 		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 	});

@@ -3,7 +3,7 @@
 // holds for an `ask` choice card, and a settled card is not routed to the asking conversation either.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import type { DiscordInteraction } from "../src/discord/transport";
 import { createLogger } from "../src/log";
@@ -20,7 +20,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { until } from "./helpers/process-wait";
 import { echoes } from "./helpers/turn-prompt";
 
@@ -42,14 +42,11 @@ beforeEach(async () => {
 	replySeq = 0;
 	clickSeq = 0;
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
+	daemon = testDaemon({
 		config: home.config,
 		channels: [discordBinding(transport)],
 		clock: { now: () => Date.now() },
 		log: createLogger({ sink: (line) => lines.push(line), clock: { now: () => Date.now() }, redact: (text) => text }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
 		sweepMs: 3_600_000,
 		gateSweepMs: 0,
 		taskSweepMs: 0,

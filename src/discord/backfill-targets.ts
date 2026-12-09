@@ -1,9 +1,10 @@
 // Which Discord channels the missed-message recovery reads.
 import { BOOTSTRAP_LOOKBACK_MS } from "../channel/backfill";
+import { snowflakeAt } from "../channel/discord-ids";
 import { parseThreadRef } from "../core/normalize";
 import { parseChatOrigin, platformOfConversationId } from "../core/origin-key";
 import type { Store } from "../store/db";
-import { type BackfillCursors, type BackfillTarget, discordCursorKey, snowflakeAt } from "./backfill";
+import { type BackfillCursors, type BackfillTarget, discordCursorKey } from "./backfill";
 
 /**
  * Every Discord channel to read for missed messages: a stored watermark keeps its channel a target after `jabbu-pocket gc`

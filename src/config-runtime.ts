@@ -10,17 +10,13 @@ export interface GjcRuntimeConfig {
 	executable?: string;
 	/** gjc agent directory handed to the child as `GJC_CODING_AGENT_DIR`; default is gjc's own (`~/.gjc/agent`). */
 	agentDir?: string;
-	/** Model preset a new session starts with. */
-	preset?: string;
-	/** End the conversation's session host (~0.5 GB RSS) when its child stops; the next turn resumes the session. Default true. */
-	terminateHostOnStop?: boolean;
 }
 
 export interface RuntimeConfig {
 	gjc?: GjcRuntimeConfig;
 }
 
-const GJC_KEYS = new Set(["executable", "agentDir", "preset", "terminateHostOnStop"]);
+const GJC_KEYS = new Set(["executable", "agentDir"]);
 
 function absoluteDir(configPath: string, field: string, raw: string): string {
 	if (CONTROL_CHARS.test(raw)) invalid(configPath, field);
@@ -36,15 +32,9 @@ function gjcOf(configPath: string, value: unknown): GjcRuntimeConfig {
 	const executable = optionalString(configPath, record, "executable", "runtime.gjc.executable");
 	if (executable !== undefined && !isAbsolute(executable)) invalid(configPath, "runtime.gjc.executable");
 	const agentDir = optionalString(configPath, record, "agentDir", "runtime.gjc.agentDir");
-	const preset = optionalString(configPath, record, "preset", "runtime.gjc.preset");
-	const terminateHostOnStop = record.terminateHostOnStop;
-	if (terminateHostOnStop !== undefined && typeof terminateHostOnStop !== "boolean")
-		invalid(configPath, "runtime.gjc.terminateHostOnStop");
 	return {
 		...(executable === undefined ? {} : { executable }),
 		...(agentDir === undefined ? {} : { agentDir: absoluteDir(configPath, "runtime.gjc.agentDir", agentDir) }),
-		...(preset === undefined ? {} : { preset }),
-		...(terminateHostOnStop === undefined ? {} : { terminateHostOnStop }),
 	};
 }
 

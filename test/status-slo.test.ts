@@ -3,10 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openBotStore } from "../src/core/origin";
-import { readStatusFromDb, renderStatusText } from "../src/daemon/status";
+import { renderStatusText } from "../src/daemon/status-render";
 import type { Logger } from "../src/log";
 import { SloRecorder } from "../src/ops/slo-recorder";
 import { failureCauseOf } from "../src/ops/slo-store";
+import { readStatusFromDb } from "../src/ops/status";
 
 const NOW = Date.now();
 let dir: string;

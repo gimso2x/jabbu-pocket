@@ -1,5 +1,5 @@
 // 데몬 공용 프로바이더 해석: daemon-quota의 보류 계산이 쓰는 단일 출처.
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
+import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { providerOfModel } from "../ops/quota-gate";
 import type { DaemonContext } from "./daemon-context";
 import { taskOfOrigin } from "./daemon-task-resume";
