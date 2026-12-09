@@ -1560,6 +1560,9 @@ export class OriginMailbox {
 			signal: info.signal,
 			uptimeMs: info.uptimeMs,
 			stdoutLast: info.stdoutLast,
+			readBytes: info.readBytes,
+			maxFrame: info.maxFrame,
+			sinceLastMs: info.sinceLastMs,
 			session,
 		});
 		const turn = this.#turn;

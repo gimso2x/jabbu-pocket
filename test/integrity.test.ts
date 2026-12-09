@@ -180,12 +180,6 @@ describe("classifyLaneCompletion", () => {
 		expect(categories("done", DIFF("src/a.rs", `+    ${macro("unimplemented")}`))).toEqual(["stub_implementation"]);
 	});
 
-	test("a path fragment containing tsc is not a verification command (qa-i-low 121)", () => {
-		expect(categories("변경: src/tsc.ts 문구 정리, 검증 완료", "")).toEqual(["unproven_claim_word"]);
-		expect(categories("tsc --noEmit 통과", "")).toEqual([]);
-		expect(categories("bun x biome check 통과", "")).toEqual([]);
-	});
-
 	test("guard deletions in php, c, c# and vue files are judged (qa-i-low 122)", () => {
 		for (const file of ["src/auth.php", "src/auth.c", "src/Auth.cs", "src/Auth.vue", "src/auth.swift"]) {
 			const diff = `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +0,0 @@\n-if (!allowed) throw denied;`;
@@ -240,8 +234,8 @@ describe("classifyLaneCompletion", () => {
 		expect(categories("done", twoHunks)).toEqual([GUARD]);
 	});
 
-	test("verification words without a command are refused", () => {
-		expect(categories("테스트 통과, 수정 완료", "")).toEqual(["unproven_claim_word"]);
+	test("claim words alone are not refused", () => {
+		expect(categories("테스트 통과, 수정 완료", "")).toEqual([]);
 		expect(categories("bun test 통과, 수정 완료", "")).toEqual([]);
 		expect(categories("평범한 요약", "")).toEqual([]);
 	});

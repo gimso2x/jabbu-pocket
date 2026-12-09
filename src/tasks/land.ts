@@ -7,7 +7,6 @@ import { redact, redactThenClip } from "../redact";
 import { docsDirOf } from "./docs";
 import type { TaskEvaluation } from "./evaluate";
 import type { TaskLedger, TaskRow } from "./ledger";
-import { holdingIntegrityWarnings } from "./notify";
 import { commitRecords, insideWorktree, recordsRootOf } from "./records";
 
 /**
@@ -316,9 +315,7 @@ export async function rejudge(
 	if (!evaluation.ok) return `판정 오류: ${evaluation.error}`;
 	const { problems, integrityWarnings } = evaluation.judgement;
 	if (problems.length > 0) return `재판정 문제: ${problems[0]}`;
-	// Risk L0 is only the lowest rung that exempts claim words: a button click exempts them at any risk.
-	const holding = holdingIntegrityWarnings(deps.mode === "button" ? "L0" : row.risk, integrityWarnings);
-	if (holding.length > 0) return `무결성 경고: ${holding[0]}`;
+	if (integrityWarnings.length > 0) return `무결성 경고: ${integrityWarnings[0]}`;
 	const tip = await tipOf();
 	if (tip !== sha) return `검증 뒤 브랜치가 움직임(${sha.slice(0, 12)} → ${tip.slice(0, 12) || "없음"})`;
 	return undefined;

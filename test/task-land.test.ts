@@ -374,38 +374,16 @@ describe("landTask deps (real git)", () => {
 	});
 
 	describe("button click vs. integrity warnings (L3 task)", () => {
-		const claim = "무결성 unproven_claim_word: summary: 테스트가 모두 통과했습니다";
 		const l3 = (row: TaskRow): TaskRow => ({ ...row, risk: "L3" });
-
-		test("button: an unproven claim word alone does not hand the landing back", async () => {
-			const { row } = seed();
-			const result = await landTask(
-				l3(row),
-				deps({ mode: "button", judge: async () => passed({ integrityWarnings: [claim] }) }),
-			);
-			expect(result.state).toBe("landed");
-		});
-
-		test("auto: the same claim word at L3 still hands it back", async () => {
-			const { row } = seed();
-			const result = await landTask(
-				l3(row),
-				deps({ mode: "auto", judge: async () => passed({ integrityWarnings: [claim] }) }),
-			);
-			expect(result).toMatchObject({
-				state: "handoff",
-				reason: expect.stringContaining("무결성 경고: 무결성 unproven_claim_word"),
-			});
-		});
 
 		test.each([
 			"무결성 guard_deletion_without_adversarial_regression: test/x.test.ts",
 			"무결성 undeclared_feature_removal: src/x.ts",
-		])("button: %s still hands it back, even beside a claim word", async (warning) => {
+		])("button: %s still hands it back", async (warning) => {
 			const { row } = seed();
 			const result = await landTask(
 				l3(row),
-				deps({ mode: "button", judge: async () => passed({ integrityWarnings: [claim, warning] }) }),
+				deps({ mode: "button", judge: async () => passed({ integrityWarnings: [warning] }) }),
 			);
 			expect(result).toMatchObject({ state: "handoff", reason: expect.stringContaining(warning) });
 		});

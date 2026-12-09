@@ -3,17 +3,12 @@ import { redact, truncateUtf8 } from "../redact";
 import { parseObject } from "./rpc-stream";
 import { isRecord } from "./type-guards";
 
-/*
- * The omp child process the RPC client drives, and what is kept of it for the exit report: the exit code and signal,
- * how long it lived, its stderr tail and the last stdout line it wrote (`omp_exit` log, `rejectAll` message).
- */
+// The omp child the RPC client drives, and what the exit report keeps of it (`omp_exit` log, `rejectAll` message).
 
 /** Bytes of the child's stderr kept for exit reports. */
 const STDERR_TAIL_BYTES = 64 * 1024;
-// A kept tail can start mid-pair; the orphaned low half at the window edge goes.
+// A cut tail loses an orphaned low surrogate half, and the token run at its edge (its matched head is gone).
 const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
-// A kept tail can also start inside a token: a key cut there has lost the head its shape is matched by, so the run
-// of token characters at the cut edge goes too.
 const CUT_TOKEN_RUN = /^[A-Za-z0-9_+/=.-]+/;
 /** Bytes of the last stdout line an exit report keeps. */
 export const STDOUT_LAST_BYTES = 500;
@@ -42,7 +37,7 @@ export interface RpcSpawnOptions {
 	env: Record<string, string>;
 }
 
-/** How an omp child ended, as the client reports it to its exit listeners. */
+/** How an omp child ended, as the client reports it to its exit listeners (`readBytes`/`maxFrame`: stdout characters read, total/longest line). */
 export interface RpcExit {
 	code: number | null;
 	/** The signal that ended it, null when it exited by itself (or the peer cannot tell). */
@@ -50,6 +45,9 @@ export interface RpcExit {
 	/** Milliseconds from spawn to the exit being seen. */
 	uptimeMs: number;
 	stderr: string;
+	readBytes: number;
+	maxFrame: number;
+	sinceLastMs: number;
 	/** The last stdout line read before the exit was seen, reduced by `stdoutLastOf`; absent when it wrote none. */
 	stdoutLast?: string;
 }
@@ -59,10 +57,7 @@ export function keepTail(text: string, max: number): string {
 	return text.length <= max ? text : text.slice(-max).replace(CUT_LOW_HALF, "").replace(CUT_TOKEN_RUN, "");
 }
 
-/**
- * The last stdout line as an exit report keeps it, at most `STDOUT_LAST_BYTES`: of a frame only `STDOUT_FIELDS`
- * (strings masked, then cut), of anything else (a crash print) the whole line masked first, then cut.
- */
+/** The last stdout line an exit report keeps, at most `STDOUT_LAST_BYTES`: a frame's `STDOUT_FIELDS` only, else the whole line; masked, then cut. */
 export function stdoutLastOf(line: string | undefined): string | undefined {
 	if (line === undefined) return undefined;
 	const frame = parseObject(line);
@@ -76,20 +71,16 @@ export function stdoutLastOf(line: string | undefined): string | undefined {
 	return truncateUtf8(JSON.stringify(kept), STDOUT_LAST_BYTES);
 }
 
-/**
- * `omp exited (code 1): <stderr tail>`. With no stderr the signal and lifetime stand in for the blank
- * (`omp exited (code 1): no stderr, uptime 42s`), so a log line never ends on an empty reason.
- */
-export function exitMessage(exit: RpcExit, when = ""): string {
+/** `omp exited (code 1): <stderr tail>`; with no stderr the signal and lifetime stand in (`no stderr, uptime 42s`). */
+export function exitMessage(exit: Pick<RpcExit, "code" | "signal" | "uptimeMs" | "stderr">, when = ""): string {
 	const signal = exit.signal === null ? "" : ` by ${exit.signal}`;
 	const stderr = keepTail(exit.stderr, 2_000).trim();
 	const detail = stderr === "" ? `no stderr, uptime ${Math.round(exit.uptimeMs / 1000)}s` : stderr;
 	return `omp exited (code ${exit.code})${signal}${when}: ${detail}`;
 }
 
-/** Spawns `argv` as the leader of a new process group (`detached`), so `signal` reaches the tools and subagents omp
- * started as well. What of them left the group (`setsid`, its own `detached` spawn) is reached by pid: the tree is
- * re-read from `/proc` before every signal and unioned with the members already recorded (the leader may be gone by then). */
+/** Spawns `argv` as a new process group leader, so `signal` reaches the tools and subagents omp started. Those that left
+ * the group (`setsid`, own `detached` spawn) are reached by pid: the tree is re-read from `/proc` before every signal. */
 export function spawnProcessGroup(argv: string[], options: RpcSpawnOptions): RpcChild {
 	const child = Bun.spawn(argv, {
 		cwd: options.cwd,
