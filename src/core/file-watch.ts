@@ -12,7 +12,7 @@ export interface WatchTimers {
 	clearInterval(handle: unknown): void;
 }
 
-/** The part of `fs.FSWatcher` the watcher uses. */
+/** The part of the `node:fs` watcher handle the watcher uses. */
 export interface WatchHandle {
 	close(): void;
 	on(event: "error", listener: (error: unknown) => void): unknown;

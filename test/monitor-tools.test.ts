@@ -160,7 +160,7 @@ describe("jabbu_monitor_add / list / remove", () => {
 		expect(lines.find((line) => line.includes('"relay"'))).toContain(" deliver=verbatim ");
 		expect(lines.find((line) => line.includes('"one"'))).toContain(" deliver=turn ");
 		await expect(add({ name: "bad", trigger: AT, instruction: "x", deliver: "verbatim" })).rejects.toThrow(
-			/script or fswatch trigger/,
+			/script trigger/,
 		);
 	});
 
@@ -295,21 +295,6 @@ describe("jabbu_monitor_add / list / remove", () => {
 		expect(ledger.listMonitors()).toHaveLength(1);
 		await expect(remove({ name: "daily" })).rejects.toThrow(/not found/);
 		await expect(remove({})).rejects.toThrow(/required/);
-	});
-
-	test("list renders an fswatch trigger by its last segment only, never the full root (r62 monitor F4)", async () => {
-		const { list } = tools();
-		ledger.addMonitor({
-			name: "fs",
-			trigger: { kind: "fswatch", root: "/srv/secret-parent/inbox", debounceMs: 10_000 },
-			instruction: "x",
-			overlap: "queue",
-			enabled: true,
-			deliver: "verbatim",
-		});
-		const text = await list({});
-		expect(text).toContain("[fswatch inbox debounce=10000ms]");
-		expect(text).not.toContain("secret-parent");
 	});
 
 	test("remove with both id and name refuses when they disagree; agreeing both still removes", async () => {
@@ -496,7 +481,7 @@ describe("removed trigger kinds and procedureFiles through the tool", () => {
 		const { add } = tools2();
 		for (const kind of ["webhook", "watcher"]) {
 			await expect(add({ name: kind, trigger: { kind }, instruction: "x" })).rejects.toThrow(
-				'trigger.kind must be "cron", "at", "script" or "fswatch"',
+				'trigger.kind must be "cron", "at" or "script"',
 			);
 		}
 		expect(ledger.listMonitors()).toEqual([]);

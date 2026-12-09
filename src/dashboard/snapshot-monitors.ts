@@ -5,7 +5,7 @@ import { previewLine } from "../core/preview-line";
 import { type MonitorRow, type MonitorSql, monitorOrigin, nextFireOf, toMonitor } from "../monitors/ledger";
 import { maskCheckErrorMessage } from "../monitors/monitor-text";
 import type { MonitorDeliver, MonitorOverlap } from "../monitors/spec";
-import { displayWatchRoot, redact } from "../redact";
+import { redact } from "../redact";
 import { formatLocal } from "../time";
 import type { PeerInstall } from "./peers";
 import { ERROR_CHARS, message } from "./section";
@@ -178,12 +178,6 @@ function monitorSchedule(trigger: MonitorRow["trigger"], timezone: string): stri
 		case "script": {
 			const every = trigger.intervalMs;
 			return `조건 감시 · ${every % 60_000 === 0 ? `${every / 60_000}분` : `${every / 1000}초`}마다`;
-		}
-		case "fswatch": {
-			const dir = displayWatchRoot(trigger.root);
-			const d = trigger.debounceMs;
-			const quiet = d % 60_000 === 0 ? `${d / 60_000}분` : d % 1000 === 0 ? `${d / 1000}초` : `${d}ms`;
-			return `파일 감시 · ${dir} · 조용하면 ${quiet}`;
 		}
 		case "unsupported":
 			return `지원 안 함 (${trigger.was})`;

@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- 모니터: 쓰는 설치가 없던 `fswatch`(디렉터리 변경) 트리거를 지웠습니다. 새로 만들거나 `monitors apply`로 적용하면 거부되고, DB에 남은 옛 행은 목록에 `지원 안 함 (fswatch)`로 보이며 발사하지 않습니다. 같은 감시는 `script` 트리거로 짤 수 있습니다.
 - 설정: 어느 설치도 쓰지 않던 루트 키 5개(`agyMcpServers`·`ownerSilenceFallbackMinutes`·`providerConcurrency`·`earlyForegroundReply`·`candidates`)를 지우고 기본 동작으로 고정합니다. 남은 config.json에 이 키가 있으면 `unknown_key` 경고만 나고 무시됩니다. `providerConcurrency`·`earlyForegroundReply`·`agyMcpServers`는 기능 자체가 없어집니다.
 
 ## 0.2.4 — 2026-12-09

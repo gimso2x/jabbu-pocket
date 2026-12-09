@@ -253,7 +253,6 @@ export const redactThenClip = (text: string, max: number): string => {
 };
 
 /** A watch root as a display surface shows it: the last segment only (`/` stays `/`), secrets redacted. */
-export const displayWatchRoot = (root: string): string => redact(root.split("/").filter(Boolean).at(-1) || root);
 /** A gate receipt's reason as a card shows it: masked, at most 200 characters, `?` when there is none. */
 export const cardReason = (reason = "?"): string => redactThenClip(reason, 200);
 

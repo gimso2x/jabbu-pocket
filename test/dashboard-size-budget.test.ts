@@ -13,7 +13,7 @@ const KIB = 1024;
 // 2026-12-02 Pulso visual refresh: raised style budget to 15.5 KiB for hero KPI contour glows, floating mobile pill dock, and thick meter polish.
 // 2026-12-04 inbox conversations: raised script budget to 80.5 KiB for the conversation rows (unread signature, turn-detail opening, stack link).
 // 2026-12-07 live rail worker pool: raised script budget to 81 KiB for multi-host dispatch pool nodes in the live status rail.
-// 2026-12-08 UP-11 2차 fswatch: raised script budget to 81.5 KiB for monitor checkError badge and monitor-model helpers.
+// 2026-12-08 UP-11 2차: raised script budget to 81.5 KiB for monitor checkError badge and monitor-model helpers.
 const STYLE_GZIP_BUDGET = 15.5 * KIB;
 const SCRIPT_GZIP_BUDGET = 81.5 * KIB;
 

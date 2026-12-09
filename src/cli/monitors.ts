@@ -3,8 +3,6 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { oneLine } from "../channel/text";
 import { type JabbuConfig, loadConfig } from "../config";
-import { testFswatchRestore } from "../monitors/fs-watch-restore";
-import { watchGuardOf } from "../monitors/fs-watch-spec";
 import {
 	describeMonitorTrigger,
 	type MonitorLedger,
@@ -134,13 +132,11 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 	const config = configOf(homeDir);
 	// `test` runs checks where the sweep does (cwd = config.workspaceDir); a home without a usable config uses the home.
 	const workspaceDir = config?.workspaceDir ?? homeDir;
-	const extraForbiddenPaths = () => config?.hostTools?.extraForbiddenPaths ?? [];
 	const ctx = {
 		scriptsRoot,
 		workspaceDir,
-		// A home without a usable config takes the zone a config without `timezone` gets and no watch guard: with the home as the workspace the bot-home rule would admit `sessions/`.
+		// A home without a usable config takes the zone a config without `timezone` gets.
 		defaultTimezone: config?.timezone ?? hostTimezone(),
-		watch: config === undefined ? undefined : watchGuardOf({ homeDir, workspaceDir, extraForbiddenPaths }),
 	};
 	if (!["export", "apply", "add", "list", "show", "update", "remove", "test"].includes(sub ?? "")) {
 		// No subcommand is a usage error; an unknown one is a one-line usage error like every other command.
@@ -216,7 +212,6 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 			return 0;
 		}
 		let payload: string | undefined;
-		let restoreScan: Awaited<ReturnType<typeof testFswatchRestore>> | undefined;
 		if (row.trigger.kind === "script") {
 			const result = await runScript(row.trigger.command, {
 				scriptsRoot,
@@ -241,14 +236,12 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 			}
 			payload = result.stdout;
 		}
-		if (row.trigger.kind === "fswatch") restoreScan = await testFswatchRestore(row, ledger, ctx.watch);
-		const event = ledger.admitManual(row.id, restoreScan?.payload ?? payload);
+		const event = ledger.admitManual(row.id, payload);
 		// While frozen the daemon skips this event instead of prompting it; say so (the exit code stays 0).
 		out({
 			fired: true,
 			eventId: event.eventId,
 			stage: event.stage,
-			...(restoreScan === undefined ? {} : { restorePaths: restoreScan.paths, restoreCapped: restoreScan.capped }),
 			...(readFreeze(homeDir) === undefined ? {} : { frozen: true }),
 		});
 		return 0;

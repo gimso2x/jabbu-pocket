@@ -26,7 +26,7 @@
 | 완료 사본 | `✅ 완료`로 시작하는 답을 #log 채널에 사본으로 남김 | [설정](#5-설정-파일-jabbuconfigjson) `channels.discord.logChannelId` |
 | 작업 위임 | `jabbu_dispatch` — 단발(`omp -p`)·장기(데몬 Mailbox 워커)·원격 호스트(`ssh-omp`·herdr), `[TASK]` 상태 문서와 1분 스윕, 머지·추천대로 버튼, 개인 저장소 자동 머지(`taskAutoLand`), 같은 저장소 TASK 파일 겹침 알림 | [작업 위임](#작업-위임) |
 | 작업 레인 | `작업: <제목> @<경로>`로 레인 스레드, 레인마다 전용 worktree·브랜치, 커밋과 `[check: …]` 재실행으로 검증되는 완료, Outcome 카드의 `머지`·`폐기` 버튼, 코어가 하는 ff 머지·push·정리, 개인 저장소 자동 머지(`taskAutoLand`) | [작업 레인](#작업-레인) |
-| 모니터 | cron·한 번·스크립트 조건·디렉터리 변경(fswatch) 트리거, 채널 게시·사본, 모델 고정, 절차 파일, 턴 없이 그대로 전달(verbatim), 실패 재시도·인시던트, 설치본 저장소로 내보내기·적용 | [모니터](#모니터) |
+| 모니터 | cron·한 번·스크립트 조건 트리거, 채널 게시·사본, 모델 고정, 절차 파일, 턴 없이 그대로 전달(verbatim), 실패 재시도·인시던트, 설치본 저장소로 내보내기·적용 | [모니터](#모니터) |
 | 현황판 | 루프백 전용 읽기 전용 웹 현황판: 인박스·턴 보드(대화·생성 중 글·트레이스)·TASK 흐름 고리·모니터·승인 대기·알림·시스템 | [현황판](#현황판) |
 | 신뢰성 | 재시작 뒤 대화 유지·답 복구, 놓친 메시지 백필, 멈춘 대기 메시지 재시도, 건강 게이트와 자가 보고, drain 재시작과 재시작 알림, 재시작 없는 설정 반영, 프롬프트 캐시 미스·식은 캐시 알림 | [운영](#운영) |
 | 아침 브리핑 | `jabbu-pocket brief`와 정기 발송(`morningBrief`): 밤사이 레인·TASK·카드 결과, 지금 오너가 정할 일, 열린 게이트를 모델 턴 없이 요약 | [아침 브리핑](#아침-브리핑) |
@@ -689,14 +689,6 @@ bun src/main.ts monitors apply --dir <디렉터리> [--prune] [--dry-run]  # 내
   - `once: true`: 첫 발사 뒤 모니터가 꺼집니다(일회성 "…되면 알려줘"용).
   - `suppressUnchanged: true`: 성립한 실행의 stdout이 직전과 sha256까지 같으면 에이전트를 깨우지 않고 `no_change:<해시8>` 스킵으로 기록합니다. 해시는 에이전트 호출 전에 저장되므로 omp가 실패해도 같은 변경을 무한히 다시 알리지 않습니다. 다만 재무장 뒤(미성립 뒤 다시 성립)의 반복은 같은 stdout이어도 다시 발사합니다.
   - **wake gate**: stdout 마지막 줄이 정확히 `{"wakeAgent": false}`면 에이전트 실행과 전달을 모두 건너뜁니다(`wake_gate` 스킵). 건너뛴 검사는 그 검사만 건너뛸 뿐, `edge`를 소진하지 않고 `once`도 끄지 않습니다 — 에이전트가 실제로 본 발사에서만 소진됩니다.
-- `fswatch`: `{"kind":"fswatch","root":"<절대 경로>","debounceMs":10000}`. 디렉터리 하나를 재귀로 감시하다가 `debounceMs`(정수 1000~300000, 기본 10000) 동안 조용해지면 한 번 발사합니다. `update`에서 `root`·`debounceMs`를 생략하면 이어받습니다. CLI(`monitors add|update`)로만 만들 수 있고 채팅 도구 `jabbu_monitor_add`는 `fswatch`를 거부합니다.
-  - **경로 제한**: `root`는 존재하는 디렉터리이고 심볼릭 링크를 푼 실제 경로가 사용자 홈 아래여야 합니다(홈 자체는 안 됨). 봇 `secrets`·`~/.ssh` 같은 보호 경로와 `hostTools.extraForbiddenPaths` 안은 거부하고, 봇 홈 아래라면 `workspaceDir` 안일 때만 허용합니다. 등록할 때와 감시를 (재)시작할 때마다 검사합니다. `.git`·`node_modules` 아래 변경은 무시합니다.
-  - **이식성(`@WORKSPACE@`)**: `monitors export`는 `workspaceDir` 아래의 `root`를 `@WORKSPACE@`로만 치환해 내보냅니다(`@SCRIPTS@`는 쓰지 않으며, `--with-files`도 감시 디렉터리는 복사하지 않습니다). `workspaceDir` 밖이면 경고와 함께 절대 경로를 그대로 둡니다. `monitors apply`는 `@WORKSPACE@`를 대상 홈의 `workspaceDir`로 복원한 뒤 `WatchGuard`로 검증하므로, 대상 디렉터리가 `apply` 전에 미리 존재해야 합니다.
-  - **현황판 표시**: 모니터 목록에서 전체 경로 대신 마지막 디렉터리 이름과 조용함 기준 시간(`파일 감시 · <dir> · 조용하면 <n초|n분>`)을 보여 줍니다. 감시·점검 오류(`lastCheckError`)가 있으면 절대 경로를 `<path>`로 가린 배지(`점검 오류` / `점검 오류 ×N`)와 상단 이상 카운트에 표시합니다.
-  - **재시작 mtime 복원**: 데몬이 재시작해 감시를 처음 열 때 비동기 mtime 스캔으로 `Math.floor(mtimeMs) > max(cursorAt, 마지막 슬롯 시각)`인 파일·하위 디렉터리를 배치에 복원합니다. 심볼릭 링크·`.git`·`node_modules`·보호 경로는 건너뛰며, 방문 항목이 `WATCH_RESTORE_MAX_ENTRIES`(20,000건)를 넘으면 중단하고 복원된 항목이 있을 때만 payload 끝에 상한 표시를 붙입니다. 한계: `root` 바로 아래 파일 삭제는 mtime만으로 감지하지 못하고, 스캔 상한(20,000건)을 넘긴 항목은 복원되지 않습니다.
-  - **payload**: 바뀐 상대 경로를 줄마다 하나(제어문자는 이스케이프), 최대 50줄이고 넘으면 `… and N more`입니다. 실제 지연은 `debounceMs` + 데몬 점검 주기 최대 15초입니다. 계속 바뀌어도 첫 변경 10분 뒤에는 모인 것으로 발사합니다.
-  - **상한**: 모니터마다 한 시간에 최대 6번 발사하고 넘친 변경은 버리지 않고 한 번 더 합쳐 뒤에 발사합니다. 감시는 데몬 전체에서 8개, root 하나당 디렉터리 4000개까지입니다.
-  - **주의**: 지시(`instruction`)가 감시 중인 디렉터리에 쓰면 그 변경이 다시 발사를 부르는 되먹임이 됩니다. 판단이 필요 없으면 `deliver: "verbatim"`으로 경로 목록만 올리세요.
 
 ### 옵션
 
@@ -717,7 +709,7 @@ bun src/main.ts monitors apply --dir <디렉터리> [--prune] [--dry-run]  # 내
 
 - **매 발사 새 세션**: 모니터가 쉬고 있으면 발사마다 새 세션으로 시작합니다(`!new`(또는 `/new-jabbu`)와 같은 방식). 쌓인 컨텍스트를 매번 다시 내지 않기 위해서이고, 모니터의 상태는 파일과 스크립트 출력에 둡니다. 앞 턴이 도는 중에 대기열로 들어온 발사는 그 세션을 이어 씁니다.
 - **응답 억제**: 답의 첫 줄이나 마지막 줄(한 줄짜리 답이면 답 전체)이 `NO_REPORT` 또는 `[SILENT]`면 두 마커 모두 같은 규칙으로 게시하지 않고 결과만 저장합니다.
-- **`deliver: "verbatim"`**(script·fswatch 트리거, 또는 `command` 있는 cron 트리거 — 이쪽은 필수이고 실패 재시도가 없습니다. 트리거 절 참고): 발사된 이벤트의 payload(스크립트 stdout 그대로)를 omp 턴 없이 `⏰ <이름>\n<payload>`로 바로 올리므로 모델·provider 장애가 전달을 막지 않습니다. 채널·사본·재시도·전달 확인은 턴 모니터와 같고, 쌓인 이벤트는 한 점검 주기에 차례로 모두 나갑니다. payload를 가공하지 않고 `NO_REPORT`·`[SILENT]`도 해석하지 않습니다(빈 payload만 `no_report`). `instruction`은 필수이지만 설명으로만 남고 `model`·`thinking`은 저장만 됩니다. verbatim 모니터의 trigger를 script·fswatch가 아닌 것으로 바꾸려면 같은 update에서 `"deliver":"turn"`을 함께 줍니다.
+- **`deliver: "verbatim"`**(script 트리거, 또는 `command` 있는 cron 트리거 — 이쪽은 필수이고 실패 재시도가 없습니다. 트리거 절 참고): 발사된 이벤트의 payload(스크립트 stdout 그대로)를 omp 턴 없이 `⏰ <이름>\n<payload>`로 바로 올리므로 모델·provider 장애가 전달을 막지 않습니다. 채널·사본·재시도·전달 확인은 턴 모니터와 같고, 쌓인 이벤트는 한 점검 주기에 차례로 모두 나갑니다. payload를 가공하지 않고 `NO_REPORT`·`[SILENT]`도 해석하지 않습니다(빈 payload만 `no_report`). `instruction`은 필수이지만 설명으로만 남고 `model`·`thinking`은 저장만 됩니다. verbatim 모니터의 trigger를 script가 아닌 것으로 바꾸려면 같은 update에서 `"deliver":"turn"`을 함께 줍니다.
 - **실패**: 10분·1시간·4시간 뒤 재시도하고(`command` 있는 cron은 재시도 없이 첫 실패에서 멈춤), 그래도 실패하면 알림을 한 번 보내고 멈춥니다(`failed_no_retry`). 빈 답도 실패로 셉니다. 같은 모니터가 같은 오류(지속시간과 4자리 이상 숫자는 정규화하고, 3자리 코드는 그대로 비교)로 다시 실패하면 24시간 안에는 조용하고, 성공 실행이 인시던트를 해소하면 다음 실패부터 다시 알립니다.
 - `!status`과 `jabbu-pocket status`는 모니터 개수와 다음 발사(이름·봇 시간대 시각)를 보여 줍니다.
 - 같은 출력에 7일 가용성 두 줄이 붙습니다(`status --json`은 `slo` 객체: `availabilityPct`·`unplannedGaps`·`maxGapMs`·`restarts`·`failedTurnsByCause`). 데몬이 스윕 때 5분마다 살아 있음 행을 `~/.jabbu/slo.db`(`jabbu.db`와 따로)에 한 번의 동기 쓰기로 남기고, 시작할 때 `boot`와 진행 중이거나 30분 안에 시작한 `apply`의 재시작 창을 기록합니다. 15분을 넘게 비면 공백이고, 재시작 창 안의 공백은 세지 않습니다(그 밖은 계획 밖 공백). 실패 턴은 7일 `failed_notified` 입수 행의 알림 글로 한도·루프·재시작·기타를 나누며, 알림이 없는 TASK 워커 턴은 기타입니다. 15분 안에 끝난 재시작은 공백이 아니라 재시작 수에만 들어갑니다. 기록이 없으면 가용성은 `기록 없음`(null)입니다.
