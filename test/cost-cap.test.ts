@@ -1235,7 +1235,7 @@ describe("AC-2: daily ledger", () => {
 		expect(await mainModelUsageCost({ sessionFile, from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" })).toEqual({
 			cost: 4.25,
 			calls: 3,
-			byDay: [{ day: "2026-11-10", cost: 4.25, calls: 3 }],
+			byDay: [{ day: "20261110", cost: 4.25, calls: 3 }],
 		});
 	});
 
