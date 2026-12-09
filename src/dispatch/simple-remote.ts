@@ -230,12 +230,12 @@ export async function runSimpleWithOffload(
 			// A simple run is a real worker on the host: reserve capacity until it ends, so the next pick sees it
 			// (the probe only counts `jabbu-w-*` task units). Released before any local fallback runs.
 			const cache = ctx.probeCache ?? defaultRemoteProbeCache;
-			cache.noteSimpleStarted(picked.host);
+			cache.noteInflightStarted(picked.host);
 			let remote: OmpPrintResult;
 			try {
 				remote = await runRemoteOmpPrint(picked.entry, options);
 			} finally {
-				cache.noteSimpleEnded(picked.host);
+				cache.noteInflightEnded(picked.host);
 			}
 			// A 255 here is ssh's own failure: the wrapper remaps omp's own 255 to 254 (`buildRemotePrintScript`), so a
 			// remote omp failure never falls back to a second, local run of the same task.

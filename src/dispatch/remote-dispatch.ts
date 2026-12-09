@@ -11,7 +11,7 @@ import { agyOccupant, startTask, type TaskDispatchDeps, taskSummaryLine } from "
 import type { NewTaskSpec } from "../tasks/docs";
 import { pickTaskHost } from "../tasks/host-picker";
 import { notePrompt } from "../tasks/prompt-notes";
-import { syncLocalBaseToRemote } from "../tasks/remote-base-sync";
+import { type SyncLocalBaseResult, syncLocalBaseToRemote } from "../tasks/remote-base-sync";
 import { applyRiskFloor } from "../tasks/risk-floor";
 import {
 	hasSshOmpHost,
@@ -196,10 +196,20 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 		...(spec.background === undefined ? [] : [spec.background]),
 		...(spec.assumptions === undefined ? [] : [spec.assumptions]),
 	];
+	// Reserve the picked host before the approval card, so a second pick during the approval wait sees this
+	// worker: a TTL-independent cache counter, released on every non-start path, converted on success (r73 F6).
+	const cache = input.probeCache ?? defaultRemoteProbeCache;
+	const reservedHost = picked.kind === "picked" && picked.auto && resolvedHost !== null ? resolvedHost : null;
+	if (reservedHost !== null) cache.noteInflightStarted(reservedHost);
 	const refusePoolNow = picked.kind === "refused" && (!force || taskDeps.confirmForce === undefined);
 	const gate = refusePoolNow
 		? { suffix: "", approved: false }
-		: await input.gateWork(task === undefined || task === "" ? undefined : [task, ...topics].join("\n"), input.signal);
+		: await input
+				.gateWork(task === undefined || task === "" ? undefined : [task, ...topics].join("\n"), input.signal)
+				.catch((error: unknown) => {
+					if (reservedHost !== null) cache.noteInflightEnded(reservedHost);
+					throw error;
+				});
 	const approvedRisk = gate.approved && ["L0", "L1", "L2"].includes(spec.risk) ? "L3" : spec.risk;
 	const floored = applyRiskFloor(approvedRisk, topics);
 	if (floored.note !== undefined)
@@ -231,17 +241,25 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 			reason: picked.reason,
 		});
 	}
-	const synced =
-		resolvedHost !== null && resolvedHostEntry !== undefined
-			? await syncLocalBaseToRemote({
-					localRepo: spec.repo,
-					remoteRepo: resolvedRepo,
-					sshTarget: resolvedHostEntry.ssh,
-					baseRef: resolveTaskBase(resolvedHostEntry.branchRules, resolvedRepo, spec.base),
-					...(input.run === undefined ? {} : { run: input.run }),
-				})
-			: { ok: true as const };
+	// A sync throw (runner failure) is a start failure too: release the reservation, don't leak it.
+	let synced: SyncLocalBaseResult;
+	try {
+		synced =
+			resolvedHost !== null && resolvedHostEntry !== undefined
+				? await syncLocalBaseToRemote({
+						localRepo: spec.repo,
+						remoteRepo: resolvedRepo,
+						sshTarget: resolvedHostEntry.ssh,
+						baseRef: resolveTaskBase(resolvedHostEntry.branchRules, resolvedRepo, spec.base),
+						...(input.run === undefined ? {} : { run: input.run }),
+					})
+				: { ok: true as const };
+	} catch (error) {
+		if (reservedHost !== null) cache.noteInflightEnded(reservedHost);
+		throw error;
+	}
 	if (!synced.ok) {
+		if (reservedHost !== null) cache.noteInflightEnded(reservedHost);
 		taskDeps.log.warn("dispatch_remote_base_sync_failed", { host: resolvedHost, repo: spec.repo, error: synced.error });
 		return `시작 실패: ${synced.error}`;
 	}
@@ -261,10 +279,11 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 			});
 		} finally {
 			await synced.cleanup?.();
+			if (reservedHost !== null) cache.noteInflightEnded(reservedHost);
 		}
 	})();
 	if (resolvedHost !== null && !started.startsWith("시작 실패:") && !started.startsWith("시작 거부:")) {
-		(input.probeCache ?? defaultRemoteProbeCache).noteWorkerStarted(resolvedHost);
+		cache.noteWorkerStarted(resolvedHost);
 	}
 	return redact(started) + (floored.note === undefined ? "" : `\n${floored.note}`) + gate.suffix;
 }

@@ -17,7 +17,7 @@ import { buildDispatchTool } from "../src/dispatch/tool";
 import { createRemoteProbeCache, GIB, parseRemoteProbeOutput, probeRemoteHost } from "../src/ops/remote-capacity";
 import { openStore } from "../src/store/db";
 import type { HostResult, ProgressLag, TaskHostOps, TaskResumeOps } from "../src/tasks/host";
-import { pickTaskHost, resolveRemoteRepo, scoreHost } from "../src/tasks/host-picker";
+import { evaluateRemote, pickTaskHost, resolveRemoteRepo, scoreHost } from "../src/tasks/host-picker";
 import { TaskLedger } from "../src/tasks/ledger";
 import { resolveWorktreeMainRepo } from "../src/tasks/remote-repo";
 import { sshOmpHostOptions } from "../src/tasks/ssh-omp-runtime";
@@ -366,8 +366,8 @@ describe("remote-capacity probe & TTL cache", () => {
 		const first = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now });
 		expect(first.activeWorkers).toBe(1);
 
-		cache.noteSimpleStarted("node2");
-		cache.noteSimpleStarted("node2");
+		cache.noteInflightStarted("node2");
+		cache.noteInflightStarted("node2");
 		const reserved = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
 		expect(reserved.activeWorkers).toBe(3);
 
@@ -376,11 +376,41 @@ describe("remote-capacity probe & TTL cache", () => {
 		const reprobed = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now });
 		expect(reprobed.activeWorkers).toBe(3);
 
-		cache.noteSimpleEnded("node2");
+		cache.noteInflightEnded("node2");
 		const oneLeft = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
 		expect(oneLeft.activeWorkers).toBe(2);
-		cache.noteSimpleEnded("node2");
-		cache.noteSimpleEnded("node2"); // ending twice never goes negative
+		cache.noteInflightEnded("node2");
+		cache.noteInflightEnded("node2"); // ending twice never goes negative
+		const done = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
+		expect(done.activeWorkers).toBe(1);
+	});
+
+	test("pick-time reservations count in activeWorkers until released, surviving a re-probe past the TTL (r73 F6)", async () => {
+		let now = NOW;
+		const run: ProcessRunner = async () => ({
+			code: 0,
+			stdout: probeStdout({ freeMemGiB: 20, workers: 1 }),
+			timedOut: false,
+		});
+		const cache = createRemoteProbeCache();
+		const entry = { ssh: "node2", workDir: "~/work" };
+		const first = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now });
+		expect(first.activeWorkers).toBe(1);
+
+		// A [TASK] pick reserves its slot until the worker starts; the next pick sees it.
+		cache.noteInflightStarted("node2");
+		const reserved = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
+		expect(reserved.activeWorkers).toBe(2);
+
+		// The approval wait outlasts the probe TTL, but the reservation is a separate counter: a fresh
+		// probe past the TTL still counts it (the probe only sees units, not the pending worker).
+		now += 25_000;
+		const reprobed = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now });
+		expect(reprobed.activeWorkers).toBe(2);
+
+		// A failed/refused start releases the reservation; ending twice never goes negative.
+		cache.noteInflightEnded("node2");
+		cache.noteInflightEnded("node2");
 		const done = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
 		expect(done.activeWorkers).toBe(1);
 	});
@@ -629,6 +659,48 @@ describe("host-picker invariants", () => {
 		);
 	});
 
+	test("a pick-time reservation fills the host for the next pick, and releasing it frees the slot again (r73 F6)", async () => {
+		const cache = createRemoteProbeCache();
+		const run: ProcessRunner = async () => ({
+			code: 0,
+			stdout: probeStdout({ freeMemGiB: 16, totalMemGiB: 24, workers: 0 }),
+			timedOut: false,
+		});
+		const hosts: Record<string, DispatchHostConfig> = {
+			node2: {
+				ssh: "node2",
+				runtime: "ssh-omp",
+				workDir: "/home/worker/work",
+				pool: { enabled: true, weight: 10, maxWorkers: 1, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
+				repos: { "/home/worker/work/jabbu-pocket": "/home/worker/work/jabbu-pocket" },
+			},
+		};
+		const common = {
+			requestedHost: undefined,
+			specRepo: "/home/worker/work/jabbu-pocket",
+			herdrOn: false,
+			localRunnable: false,
+			dispatchPool: { defaultAuto: true, probeTtlMs: 20_000 } satisfies DispatchPoolConfig,
+			dispatchHosts: hosts,
+			probeCache: cache,
+			run,
+			now: () => NOW,
+		};
+		const first = await pickTaskHost(common);
+		expect(first).toMatchObject({ kind: "picked", host: "node2", auto: true });
+		// The dispatch caller reserves the pick until the worker starts (or the start fails).
+		cache.noteInflightStarted("node2");
+		const second = await pickTaskHost(common);
+		expect(second.kind).toBe("refused");
+		if (second.kind === "refused") {
+			expect(second.reasons.some((r) => r.includes("node2: activeWorkers 1/1"))).toBe(true);
+		}
+		// A failed start releases the reservation: the slot opens again.
+		cache.noteInflightEnded("node2");
+		const third = await pickTaskHost(common);
+		expect(third).toMatchObject({ kind: "picked", host: "node2", auto: true });
+	});
+
 	test("refuses with per-node reasons when all candidates violate capacity floors", async () => {
 		const run: ProcessRunner = async (cmd) => {
 			const host = cmd[cmd.indexOf("--") + 1];
@@ -678,6 +750,75 @@ describe("host-picker invariants", () => {
 			expect(lowRes.reasons.some((r) => r.includes("node2: 여유 디스크"))).toBe(true);
 			expect(lowRes.reasons.some((r) => r.includes("local: 로컬 워커 런타임 없음"))).toBe(true);
 		}
+	});
+
+	test("herdr host: omp rpc sessions count as workers, so a busy herdr host trips maxWorkers (r72 F2)", () => {
+		const probe = parseRemoteProbeOutput(
+			"nodeH",
+			"nodeH",
+			`${probeStdout({ freeMemGiB: 20, workers: 0 })}\nSESSIONS 3`,
+			NOW,
+		);
+		expect(probe.activeWorkers).toBe(0);
+		expect(probe.ompSessions).toBe(3);
+		const entry: DispatchHostConfig = {
+			ssh: "nodeH",
+			runtime: "herdr",
+			pool: { enabled: true, weight: 0, maxWorkers: 3, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
+		};
+		const { eval: ev } = evaluateRemote("nodeH", entry, "/remote/repo", probe, 20);
+		expect(ev.activeWorkers).toBe(3);
+		expect(ev.passed).toBe(false);
+		expect(ev.reason).toContain("activeWorkers 3/3");
+	});
+
+	test("herdr host below the cap still passes, and ssh-omp hosts do not count sessions (r72 F2)", () => {
+		const probe = parseRemoteProbeOutput(
+			"nodeH",
+			"nodeH",
+			`${probeStdout({ freeMemGiB: 20, workers: 0 })}\nSESSIONS 2`,
+			NOW,
+		);
+		const herdrEntry: DispatchHostConfig = {
+			ssh: "nodeH",
+			runtime: "herdr",
+			pool: { enabled: true, weight: 0, maxWorkers: 3, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
+		};
+		const herdr = evaluateRemote("nodeH", herdrEntry, "/remote/repo", probe, 20).eval;
+		expect(herdr.activeWorkers).toBe(2);
+		expect(herdr.passed).toBe(true);
+		// The same probe without sessions scores 50 points higher (2 workers × 25): sessions penalise the score.
+		const idle = evaluateRemote(
+			"nodeH",
+			herdrEntry,
+			"/remote/repo",
+			parseRemoteProbeOutput("nodeH", "nodeH", probeStdout({ freeMemGiB: 20, workers: 0 }), NOW),
+			20,
+		).eval;
+		expect(idle.score ?? 0).toBeCloseTo((herdr.score ?? 0) + 50, 5);
+		// ssh-omp hosts run their workers as units: sessions are not workers there.
+		const sshEntry: DispatchHostConfig = { ...herdrEntry, runtime: "ssh-omp" };
+		const ssh = evaluateRemote("nodeH", sshEntry, "/remote/repo", probe, 20).eval;
+		expect(ssh.activeWorkers).toBe(0);
+		expect(ssh.passed).toBe(true);
+	});
+
+	test("herdr host without a runtime still counts omp sessions (r73 F1)", () => {
+		const probe = parseRemoteProbeOutput(
+			"nodeH",
+			"nodeH",
+			`${probeStdout({ freeMemGiB: 20, workers: 0 })}\nSESSIONS 3`,
+			NOW,
+		);
+		// No `runtime` key: the guide's default is herdr, so the #1672 fold must apply here too.
+		const entry: DispatchHostConfig = {
+			ssh: "nodeH",
+			pool: { enabled: true, weight: 0, maxWorkers: 3, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
+		};
+		const { eval: ev } = evaluateRemote("nodeH", entry, "/remote/repo", probe, 20);
+		expect(ev.activeWorkers).toBe(3);
+		expect(ev.passed).toBe(false);
+		expect(ev.reason).toContain("activeWorkers 3/3");
 	});
 });
 
@@ -1078,15 +1219,15 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		const first = await readDispatchPool(config, run, () => now, "/home/worker", undefined, cache);
 		expect(node2Of(first)?.activeWorkers).toBe(1);
 
-		cache.noteSimpleStarted("node2");
-		cache.noteSimpleStarted("node2");
+		cache.noteInflightStarted("node2");
+		cache.noteInflightStarted("node2");
 		// Past both TTLs the pool re-probes, and the in-flight simple runs are still counted (r57 F2).
 		now += 25_000;
 		const reprobed = await readDispatchPool(config, run, () => now, "/home/worker", undefined, cache);
 		expect(node2Of(reprobed)?.activeWorkers).toBe(3);
 
-		cache.noteSimpleEnded("node2");
-		cache.noteSimpleEnded("node2");
+		cache.noteInflightEnded("node2");
+		cache.noteInflightEnded("node2");
 		now += 25_000;
 		const done = await readDispatchPool(config, run, () => now, "/home/worker", undefined, cache);
 		expect(node2Of(done)?.activeWorkers).toBe(1);

@@ -72,13 +72,9 @@ export function scoreHost(input: {
 	isLocal: boolean;
 	localPenalty: number;
 }): number {
-	return (
-		input.freeMemGiB * 10 -
-		input.activeWorkers * 25 -
-		(input.load15 / Math.max(1, input.cpus)) * 15 +
-		input.weight -
-		(input.isLocal ? input.localPenalty : 0)
-	);
+	const { freeMemGiB, activeWorkers, load15, cpus, weight, isLocal, localPenalty } = input;
+	const loadTerm = (load15 / Math.max(1, cpus)) * 15;
+	return freeMemGiB * 10 - activeWorkers * 25 - loadTerm + weight - (isLocal ? localPenalty : 0);
 }
 
 export interface CandidateEval {
@@ -128,6 +124,11 @@ export type PickTaskHostResult =
 			fallback: { host: string | null; repo: string };
 	  };
 
+/** A refused remote candidate: the two early exits (unreachable, unreadable memory) share this shape. */
+function refusedEval(host: string, weight: number, activeWorkers: number, repo: string, reason: string): CandidateEval {
+	return { host, passed: false, weight, activeWorkers, freeMemGiB: null, repo, reason };
+}
+
 export function evaluateRemote(
 	host: string,
 	entry: DispatchHostConfig,
@@ -143,38 +144,25 @@ export function evaluateRemote(
 	if (probe === undefined || !probe.reachable) {
 		return {
 			reachableMapped: false,
-			eval: {
-				host,
-				passed: false,
-				weight,
-				activeWorkers: 0,
-				freeMemGiB: null,
-				repo,
-				reason: `${host}: unreachable${probe?.error ? ` (${probe.error})` : ""}`,
-			},
+			eval: refusedEval(host, weight, 0, repo, `${host}: unreachable${probe?.error ? ` (${probe.error})` : ""}`),
 		};
 	}
 
 	const freeMemGiB = probe.freeMemBytes === null ? null : probe.freeMemBytes / GIB;
 	const freeDiskGiB = probe.freeDiskBytes === null ? null : probe.freeDiskBytes / GIB;
+	// Herdr agents run in tmux panes of the host's shared workspace, so the probe's unit count never sees them;
+	// their omp rpc sessions are the only worker signal — fold them in for every runtime except `ssh-omp`.
+	const activeWorkers = probe.activeWorkers + (!isSshOmpHost(entry) ? (probe.ompSessions ?? 0) : 0);
 	if (freeMemGiB === null || probe.freeMemRatio === null) {
 		return {
 			reachableMapped: true,
-			eval: {
-				host,
-				passed: false,
-				weight,
-				activeWorkers: probe.activeWorkers,
-				freeMemGiB: null,
-				repo,
-				reason: `${host}: 메모리 조회 실패`,
-			},
+			eval: refusedEval(host, weight, activeWorkers, repo, `${host}: 메모리 조회 실패`),
 		};
 	}
 
 	const score = scoreHost({
 		freeMemGiB,
-		activeWorkers: probe.activeWorkers,
+		activeWorkers,
 		load15: probe.load15 ?? 0,
 		cpus: probe.cpus ?? 1,
 		weight,
@@ -199,9 +187,7 @@ export function evaluateRemote(
 			`여유 디스크 ${Math.floor(probe.freeDiskRatio * 100)}% (기준 ${Math.floor(DISK_MIN_FREE_RATIO * 100)}%)`,
 		);
 	}
-	if (probe.activeWorkers >= maxWorkers) {
-		failures.push(`activeWorkers ${probe.activeWorkers}/${maxWorkers}`);
-	}
+	if (activeWorkers >= maxWorkers) failures.push(`activeWorkers ${activeWorkers}/${maxWorkers}`);
 
 	return {
 		reachableMapped: true,
@@ -210,7 +196,7 @@ export function evaluateRemote(
 			passed: failures.length === 0,
 			score,
 			weight,
-			activeWorkers: probe.activeWorkers,
+			activeWorkers,
 			freeMemGiB,
 			repo,
 			...(failures.length === 0 ? {} : { reason: `${host}: ${failures.join("; ")}` }),
