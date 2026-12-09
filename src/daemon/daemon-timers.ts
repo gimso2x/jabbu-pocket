@@ -231,8 +231,13 @@ async function fireOne(ctx: DaemonContext, io: TimerSweepIo, row: TimerRow): Pro
 		}
 	} catch (error) {
 		// The thread is gone (or the bot lost access to it): the timer can never fire there again, so it closes
-		// on the first definitive failure instead of warning once per occurrence forever.
-		if (error instanceof DiscordCallError && (error.code === 10003 || error.code === 50001)) {
+		// on the first definitive failure instead of warning once per occurrence forever. A definitive 404 covers
+		// both the transport-level 10003 and the port's own codeless `destination()` throw for a thread the gateway
+		// reported deleted or the ledger knows is gone.
+		if (
+			error instanceof DiscordCallError &&
+			(error.code === 10003 || error.code === 50001 || (error.kind === "definitive" && error.status === 404))
+		) {
 			if (store.followups.close(row.id, "thread_gone", ctx.clock.now()) !== undefined) {
 				ctx.log.warn("timer_thread_gone", { id: row.id, n, ...errorFields(error) });
 				await io.settle(ctx, [row.threadRef]);
