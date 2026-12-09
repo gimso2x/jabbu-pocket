@@ -1132,4 +1132,86 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 		await synced.cleanup?.();
 		expect(git(origin, "for-each-ref", "refs/jabbu/base")).toBe("");
 	});
+
+	test("an auto pick reserves the host at the gate and releases it when the start throws (r73 F6)", async () => {
+		const localRepo = makeRepo(repos, "jabbu-m3-reserve-");
+		const unpushedSha = commitIn(localRepo, "local-only.txt");
+		const hosts: Record<string, DispatchHostConfig> = {
+			node2: {
+				...node2Host,
+				pool: { enabled: true, weight: 10, maxWorkers: 1, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
+				repos: { [localRepo]: "/remote/node2/repo" },
+			},
+		};
+		const cache = createRemoteProbeCache();
+		const now = () => 1_700_000_000_000;
+		const atGate: number[] = [];
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh" && (cmd.at(-1) ?? "").includes("/proc/meminfo")) {
+				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
+			}
+			if (cmd[0] === "git" && cmd.includes("push")) {
+				return { code: 0, stdout: "", stderr: "", timedOut: false };
+			}
+			return { code: 0, stdout: `${unpushedSha}\n`, stderr: "", timedOut: false };
+		};
+		const taskDeps = {
+			originKey: "discord/ch/100",
+			workspaceDir: "/tmp/ws",
+			secretsDir: "/tmp/sec",
+			contextMap: undefined,
+			timezone: "Asia/Seoul",
+			now,
+			dispatchHosts: hosts,
+			ledger: { listActive: () => [] } as unknown as Parameters<typeof dispatchNewTaskSpec>[0]["taskDeps"]["ledger"],
+			threadRef: () => "100:200",
+			rootText: () => "req",
+			channels: new Map() as never,
+			hostOps: () => {
+				throw new Error("start boom");
+			},
+			gateBrief: async () => ({ suffix: "", approved: false }),
+			log: { info: () => {}, warn: () => {} },
+		};
+		// The start throws inside startTask: the dispatch rejects, but the reservation must be released.
+		await expect(
+			dispatchNewTaskSpec({
+				rawHost: "auto",
+				spec: {
+					title: "reserve test",
+					risk: "L2",
+					goal: "verify pick reservation",
+					scope: ["a.ts"],
+					exclusions: [],
+					acceptance: ["ok"],
+					repo: localRepo,
+				},
+				workerKind: undefined,
+				task: "실행",
+				force: false,
+				herdrOn: false,
+				hosts,
+				dispatchPool: { defaultAuto: true },
+				laneLand: undefined,
+				laneModels: undefined,
+				workerAgy: undefined,
+				probeCache: cache,
+				run,
+				homeDir: "/tmp/jabbu-test",
+				originKey: "discord/ch/100",
+				herdrOffMessage: "herdr off",
+				taskDeps,
+				gateWork: async () => {
+					// The pick is already reserved by the time the approval card shows.
+					const probe = await cache.probeHost("node2", node2Host, { run, now });
+					atGate.push(probe.activeWorkers);
+					return { suffix: "", approved: false };
+				},
+				signal: new AbortController().signal,
+			}),
+		).rejects.toThrow("start boom");
+		expect(atGate).toEqual([1]);
+		const after = await cache.probeHost("node2", node2Host, { run, now });
+		expect(after.activeWorkers).toBe(0);
+	});
 });
