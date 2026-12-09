@@ -9,9 +9,8 @@ import {
 	SESSION_ROTATE_MAX_BYTES,
 } from "../src/core/mailbox-cold-resume";
 import { ROTATION_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
+import { laneOriginKey, monitorOrigin, taskOriginKey } from "../src/core/origin-prefixes";
 import type { InboundRecord } from "../src/core/types";
-import { laneOriginKey, taskOriginKey } from "../src/lanes/status";
-import { monitorOrigin } from "../src/monitors/ledger";
 import { OmpDriverError } from "../src/omp/driver";
 import { INJECT_TARGET_HEAD } from "../src/safety/inject-target";
 import { recordSpawnPrompt } from "../src/turn/cache-miss-cause";

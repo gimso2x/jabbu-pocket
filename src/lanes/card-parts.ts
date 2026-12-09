@@ -1,5 +1,6 @@
 import { escapeMrkdwn } from "../channel/text";
-import type { LaneChanges, LaneRow } from "./status";
+import type { LaneChanges } from "../store/lane-meta";
+import type { LaneRow } from "../store/lane-rows";
 
 /** What a `land: "pr"` merge does, as the cards say it. */
 export const PR_MERGE_STEPS = "누출 검사 → PR → CI → squash 머지 → 로컬 ff";

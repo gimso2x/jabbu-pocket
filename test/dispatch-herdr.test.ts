@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { buildWorkerFloorsPrompt } from "../src/safety/prompt";
 import type { TaskDispatchDeps } from "../src/tasks/dispatch";
 import {

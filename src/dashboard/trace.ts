@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { pidAlive } from "../daemon/lock";
-import type { LaneStatus } from "../lanes/status";
+import { pidAlive } from "../lock";
 import { ompSessionDirFor } from "../omp/session-dir";
 import { newestSessionFile } from "../omp/session-heal";
+import type { LaneStatus } from "../store/lane-rows";
 import { readTierConfidence } from "../tasks/docs";
 import type { TaskStatus } from "../tasks/ledger";
 import { agyModelOf } from "../tasks/worker-tier";

@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { linuxProc, type ProcSource } from "../core/terminate-tree";
+import { holderAlive, type LockInfo } from "../lock";
 import { findOrphans, linuxProcDetails, type ProcDetails } from "../ops/orphan-reaper";
 import { hostHomeMark } from "./daemon-orphan-sweep";
-import { holderAlive, type LockInfo } from "./lock";
 
 /** Test seams; the defaults read the real `/proc`. */
 export interface OrphanCheckDeps {

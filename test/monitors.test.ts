@@ -18,6 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { OriginRouter, sessionDirFor } from "../src/core/origin";
+import { monitorOrigin } from "../src/core/origin-prefixes";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import {
@@ -25,7 +26,6 @@ import {
 	type EventStage,
 	MONITOR_INCIDENT_REPEAT_MS,
 	type MonitorEventRow,
-	monitorOrigin,
 	nextFireOf,
 	openMonitorLedger,
 } from "../src/monitors/ledger";

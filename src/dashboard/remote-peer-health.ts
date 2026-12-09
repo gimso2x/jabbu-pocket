@@ -1,5 +1,5 @@
-import type { ProcessRunner } from "../dispatch/omp";
 import { dispatchEnv, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { SWEEP_STALLED_MS } from "../ops/gate-thresholds";
 import { redactThenClip } from "../redact";
 import { type PeerHealthInfo, readBotHealth } from "./peer-health";

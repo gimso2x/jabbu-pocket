@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import * as fc from "fast-check";
 import { DiscordChannel } from "../src/discord/channel";
 import { mrkdwnToDiscord } from "../src/discord/format";
-import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { runCheckJob } from "../src/tasks/check-job";
 import type { TaskCheckRunner } from "../src/tasks/check-runner";
 import { type CommitCheck, checkTask, digest } from "../src/tasks/checker";

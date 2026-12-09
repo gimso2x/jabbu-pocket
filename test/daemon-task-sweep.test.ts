@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { acceptanceItems, docsDirOf, renderProgress, renderSpec } from "../src/tasks/docs";
 import type { TaskRow } from "../src/tasks/ledger";
 import { discordBinding, GUILD, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 const CHANNEL = "111111111111111111";
@@ -80,8 +80,7 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 		let probeWaits = 0;
 		let probeReleases = 0;
 		let probeAgent = "";
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			herdrRun: async (cmd) => {
 				if (cmd.includes("agent") && cmd.includes("list")) {
 					if (gateProbes) {
@@ -110,7 +109,6 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 				clock,
 				redact,
 			}),
-			ompVersion: "omp-test 0",
 			bootId: "boot-task-sweep",
 			taskSweepMs,
 			gateSweepMs: 0,

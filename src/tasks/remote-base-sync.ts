@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { dispatchEnv, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { dispatchEnv, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import type { GitRunner } from "../lanes/verify";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
 import { FULL_HASH, sshCommand } from "./host";
 

@@ -1,6 +1,7 @@
 import type { BranchRule } from "../config";
 import { redact, redactThenClip } from "../redact";
-import { assertBranchSafe, branchProblem, branchRuleFor, parseBranchArg } from "./branch";
+import { baseProblem, COMMIT_ID } from "../ref-safety";
+import { assertBranchSafe, branchRuleFor, parseBranchArg } from "./branch";
 import { TaskSpecError } from "./spec-error";
 
 /** The base a task's worktree forks from when neither `taskSpec.base` nor a branch rule names one. */
@@ -10,15 +11,6 @@ export const DEFAULT_BASE = "HEAD";
 export interface BaseInfo {
 	ref: string;
 	sha: string;
-}
-
-const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-
-/** Why `base` must not reach git, `undefined` when it may: a commit id, or a ref under the branch-name safety rules. */
-export function baseProblem(base: string): string | undefined {
-	// `HEAD` is a ref, not a branch name: the default base (`DEFAULT_BASE`) and a valid `taskSpec.base`.
-	if (COMMIT_ID.test(base) || base === "HEAD") return undefined;
-	return branchProblem(base)?.replace("브랜치 이름", "기준 ref");
 }
 
 /** `taskSpec.branch` and `taskSpec.base` as given (new registrations only), each trimmed; absent ones are left out. A secret-shaped one is refused: both reach git and the task documents verbatim. Ref safety is judged by {@link resolveTaskBase}. */

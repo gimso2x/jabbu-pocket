@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import * as fc from "fast-check";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
 import type { GatewayLifecycleEvent } from "../src/discord/app-check";
 import { preflightApplication } from "../src/discord/app-check";
 import { DiscordGateway, type DiscordGatewayOptions, type GatewayTimers } from "../src/discord/gateway";
@@ -8,14 +9,12 @@ import { resumeGatewayError, skippedFrameSeq } from "../src/discord/gateway-guar
 import { DISCORD_INTENTS } from "../src/discord/gateway-op";
 import { DiscordSocketTransport } from "../src/discord/socket-transport";
 import {
-	DiscordCallError,
 	type DiscordChannelInfo,
 	DiscordGatewayFatalError,
 	type DiscordHandlers,
 	type DiscordInteraction,
 	type DiscordMessageEvent,
 	type DiscordMessageUpdate,
-	DiscordRateLimitedError,
 	type DiscordRole,
 } from "../src/discord/transport";
 import { assertAsyncProp } from "./helpers/prop";

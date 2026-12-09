@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openBotStore } from "../src/core/origin";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
-import type { LaneRow } from "../src/lanes/status";
 import { laneDurationSamples } from "../src/store/lane-duration";
+import type { LaneRow } from "../src/store/lane-rows";
 import { typicalDuration } from "../src/store/turn-duration";
 
 const NOW = Date.parse("2026-11-21T00:00:00Z");

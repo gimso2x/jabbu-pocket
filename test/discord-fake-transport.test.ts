@@ -3,10 +3,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Glob } from "bun";
+import { DiscordCallError } from "../src/channel/discord-errors";
 import { toDiscordEmoji, UnknownEmojiError } from "../src/discord/emoji";
 import { FileFakeDiscordTransport } from "../src/discord/test-transport";
 import type { DiscordHandlers, DiscordInteraction, DiscordMessageEvent } from "../src/discord/transport";
-import { DiscordCallError } from "../src/discord/transport";
 import { STATUS_REACTIONS } from "../src/tasks/notify";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 

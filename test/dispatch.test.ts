@@ -15,8 +15,6 @@ import {
 	herdrRemoteStart,
 	herdrSshArgv,
 	herdrStartAgent,
-	type ProcessRunner,
-	type RunProcessResult,
 	realProcessRunner,
 	remoteShellQuote,
 	runOmpPrint,
@@ -24,6 +22,7 @@ import {
 } from "../src/dispatch/omp";
 import { buildDispatchTool, type DispatchToolDeps, LONG_WORK_ROUTE } from "../src/dispatch/tool";
 import { buildWorkStartTool } from "../src/lanes/tools";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import type { ApprovalResult } from "../src/safety/approval";
 import { HANDOFF_SCAN_BYTES } from "../src/safety/handoff-risk";
 import { openStore } from "../src/store/db";

@@ -1,9 +1,10 @@
 // Lane threads as forum posts: channel parsing, tag choice, the one-shot post creation and its REST body.
 import { describe, expect, test } from "bun:test";
+import { DiscordCallError } from "../src/channel/discord-errors";
 import { DiscordChannel } from "../src/discord/channel";
 import { chooseTags, isForumChannel, requiresTag } from "../src/discord/forum-post";
 import { DiscordRest } from "../src/discord/rest";
-import { DiscordCallError, type DiscordChannelInfo, parseChannelInfo } from "../src/discord/transport";
+import { type DiscordChannelInfo, parseChannelInfo } from "../src/discord/transport";
 import type { LogFields } from "../src/log";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 

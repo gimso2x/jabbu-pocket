@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { SweepHeartbeat } from "../src/daemon/heartbeat";
 import { BOOT_BACKUP_MAX_WAIT_MS, TRANSPORTS_TIMEOUT_MS, waitTransports } from "../src/ops/apply-wait";
+import type { SweepHeartbeat } from "../src/ops/heartbeat";
 
 const POLL_MS = 1_000;
 const RESTART_AT = 1_000_000;

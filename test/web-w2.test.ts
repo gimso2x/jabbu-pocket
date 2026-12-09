@@ -14,7 +14,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { chatOriginKey } from "../src/core/origin-key";
-import { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { startDashboardServer } from "../src/dashboard/server";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
@@ -35,7 +34,7 @@ import { OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 class BrokenDiscordTransport extends FakeDiscordTransport {
 	override async start(): Promise<never> {
@@ -336,13 +335,11 @@ describe("AC-6: /api/web/upload size cap, secret-path refusal, and IPC path-only
 		const clock = { now: () => Date.now() };
 		const log = createLogger({ sink: () => undefined, clock, redact });
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: home.config,
 			channels: [new WebBinding()],
 			log,
 			clock,
-			ompVersion: "omp-test 0",
 			bootId: "boot-w2-sec",
 			gateSweepMs: 0,
 			taskSweepMs: 0,
@@ -640,13 +637,11 @@ describe("Spec §6: Discord DM notification when web conversation awaits owner a
 			redact,
 		});
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: home.config,
 			channels: [new DiscordBinding(new DiscordChannel(transport, { ownerUserId: OWNER })), new WebBinding()],
 			log,
 			clock,
-			ompVersion: "omp-test 0",
 			bootId: "boot-w2-notify",
 			gateSweepMs: 0,
 			taskSweepMs: 0,
@@ -738,8 +733,7 @@ describe("Spec §6: Discord DM notification when web conversation awaits owner a
 
 		// Broken Discord still skips cleanly without failing web turn
 		const webOnlyHome = createHome(true);
-		const brokenDaemon = new Daemon({
-			...daemonTestOptions(),
+		const brokenDaemon = testDaemon({
 			config: webOnlyHome.config,
 			channels: [
 				new DiscordBinding(new DiscordChannel(new BrokenDiscordTransport(), { ownerUserId: OWNER })),
@@ -747,7 +741,6 @@ describe("Spec §6: Discord DM notification when web conversation awaits owner a
 			],
 			log,
 			clock,
-			ompVersion: "omp-test 0",
 			bootId: "boot-w2-broken",
 			gateSweepMs: 0,
 			taskSweepMs: 0,

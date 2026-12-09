@@ -1,4 +1,4 @@
-import type { LaneQa, LaneReview } from "./status";
+import type { LaneQa, LaneReview } from "../store/lane-meta";
 
 /** The receipt when no reviewer runner is configured: inconclusive, never a throw. */
 export function noReviewerReceipt(sha: string, model: string, at: number): LaneReview {
