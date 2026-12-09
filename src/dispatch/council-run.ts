@@ -83,11 +83,20 @@ export class CouncilService {
 	): Promise<void> {
 		let step = 0;
 		let spent = 0;
+		// 진행 중 상한: 시작 관문만으로는 협의 도중 장부에 쌓인 지출을 못 본다. 호출마다
+		// costRefusal()을 다시 읽어 상한에 닿으면 남은 호출을 일으키지 않고 그 호출을 실패로
+		// 돌린다 — runCouncil은 실패한 호출을 그 모델의 실패로 처리해 지금까지의 답을 보고한다.
+		let capped: string | undefined;
 		const outcome: CouncilOutcome = await runCouncil({
 			config: settings,
 			question,
 			quotaRefusal: (model) => this.#deps.quotaRefusal(model, originKey),
 			call: async (input) => {
+				const refusal = this.#deps.costRefusal();
+				if (refusal !== undefined) {
+					capped ??= refusal;
+					return { ok: false, output: "", failure: refusal };
+				}
 				const result = await this.#deps.call(input);
 				const cost = result.costUsd ?? 0;
 				if (cost > 0 || (result.calls ?? 0) > 0) {
@@ -99,6 +108,7 @@ export class CouncilService {
 			signal: this.#abort.signal,
 			progress: (line) => post(`step${++step}`, `⏳ ${line}`),
 		});
+		if (capped !== undefined) this.#deps.log.warn("council_cost_capped", { origin: originKey, reason: capped });
 		const path = this.#deps.saveReport(stamp, outcome.report);
 		const costLine = spent > 0 ? `\n\n비용 약 ${usd(spent)}(오늘 비용 집계에 포함)` : "";
 		post("done", `${outcome.text}${costLine}${path === undefined ? "" : `\n원문: \`${path}\``}`);
