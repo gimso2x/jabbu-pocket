@@ -39,7 +39,6 @@ export function judgeTurnCost(host: MailboxHost, turn: ActiveTurn): void {
  * `#accrueTurnCost`), then judges. Off the actor's chain (file reads); a failure logs `turn_subagent_cost_failed`.
  */
 export function refreshTurnFileCost(host: MailboxHost, turn: ActiveTurn): void {
-	if (host.deps.costCap?.()?.turnUsd === undefined) return;
 	host.background("turn_subagent_cost_failed", async () => {
 		if (host.turn() !== turn) return;
 		const { originKey, log, clock } = host.deps;

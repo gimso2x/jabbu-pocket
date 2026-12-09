@@ -384,10 +384,7 @@ export class OriginMailbox {
 		} else if (!this.#stalled && turn.stallShown && now - turn.stallClearedAt >= STALL_RELEASE_MS) {
 			turn.stallShown = false;
 			log.info("stall_released", { origin: originKey, opRef: turn.opRef, count: turn.stallCount });
-			if (shouldResetStallOnRelease(originKey, turn)) {
-				turn.stallCount = 0;
-				turn.stallSilentMs = 0;
-			}
+			if (shouldResetStallOnRelease(originKey, turn)) turn.stallCount = turn.stallSilentMs = 0;
 			onStall?.({ originKey, threadRef: turn.threadRef, stalled: false, silentMs });
 		}
 		void judgeStallTurn({
@@ -1755,12 +1752,14 @@ export class OriginMailbox {
 		this.#wakeTurnEndWaiters();
 		const driver = this.#driver;
 		if (driver) {
+			let wedged = false;
 			try {
 				await driver.abort();
 			} catch (error) {
+				wedged = true;
 				log.warn("new_abort_failed", { origin: originKey, error: String(error) });
 			}
-			if (turn) await recordDailyCost(this.#deps, driver, turn);
+			if (turn) await recordDailyCost(this.#deps, driver, turn, wedged);
 			await this.#stopDriver();
 		}
 		if (turn) await this.#recordHeadsAfter(turn);

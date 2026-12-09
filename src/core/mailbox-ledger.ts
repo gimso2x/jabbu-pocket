@@ -77,9 +77,10 @@ export async function recordDailyCost(
 		// main session file are local files: charge their in-window spend too, or the wedged turn drops it for
 		// good (no later turn re-charges a closed window). The live own total stays as pinned (mailbox.test.ts
 		// AC-4). The main file is re-read fresh rather than trusting the in-memory `turn.mainModelUsageUsd`:
-		// `refreshTurnFileCost` early-returns without a configured cost cap, so that value is 0 on uncapped
-		// installs. The three sources are disjoint (`mainModelUsageCost` excludes assistant messages; the
-		// sub-agent transcripts are separate files), and the deleted cursor prevents any later re-charge.
+		// the refresh caches the session file on any turn, capped or not, but only after the turn's first
+		// file-cost event — a turn wedged before one still has 0 there. The three sources are disjoint
+		// (`mainModelUsageCost` excludes assistant messages; the sub-agent transcripts are separate files),
+		// and the deleted cursor prevents any later re-charge.
 		const sub = await subAgentSpend({
 			file: turn.subAgentSessionFile,
 			from: turn.startedAt,
