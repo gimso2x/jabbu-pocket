@@ -107,6 +107,22 @@ describe("r67 F4: pruneRemoteSessions", () => {
 		expect(result.retained).toEqual([pinned, "/remote/node2/sess/e5/2026_live.jsonl"]);
 	});
 
+	test("the live-file fallback reads the epoch-current dir, not the frozen e1 (r70 F1)", async () => {
+		const removed: string[] = [];
+		const files = [
+			stat("e1", "/remote/node2/sess/e1/2026_old.jsonl", STALE),
+			stat("e1", "/remote/node2/sess/e1/2026_newer.jsonl", STALE + 1000),
+			stat("e5", "/remote/node2/sess/e5/2026_live.jsonl", FRESH),
+		];
+		const result = await pruneRemoteSessions({
+			lanes: [lane({ originKey: "discord/dm/1", sessionDir: "/remote/node2/sess/e5" })],
+			cutoff: CUTOFF,
+			opsFor: () => fakeOps(files, removed),
+		});
+		expect(result.removed).toEqual(["/remote/node2/sess/e1"]);
+		expect(result.retained).toEqual(["/remote/node2/sess/e5/2026_live.jsonl"]);
+	});
+
 	test("dry run lists removals without calling remove", async () => {
 		const removed: string[] = [];
 		const files = [
@@ -194,6 +210,64 @@ describe("r67 F4: gcRemoteSessions", () => {
 		// Epoch 3 with a pinned file in e1.
 		store.newEpoch(originKey, "/remote/node2/sess/e1", undefined, "/remote/node2/sess/e1/2026_live.jsonl");
 		store.newEpoch(originKey, "/remote/node2/sess/e1", undefined, "/remote/node2/sess/e1/2026_live.jsonl");
+		const b64 = (text: string): string => Buffer.from(text, "utf8").toString("base64");
+		const calls: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			const words = cmd
+				.slice(7)
+				.map((word) => (word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word));
+			calls.push(words);
+			if (words[0] === "python3")
+				return {
+					code: 0,
+					stdout: [
+						`F ${STALE} ${b64("e1")} ${b64("/remote/node2/sess/e1/2026_old.jsonl")}`,
+						`F ${FRESH} ${b64("e1")} ${b64("/remote/node2/sess/e1/2026_live.jsonl")}`,
+					].join("\n"),
+					timedOut: false,
+				} satisfies RunProcessResult;
+			return { code: 0, stdout: "", timedOut: false } satisfies RunProcessResult;
+		};
+		const result = await gcRemoteSessions({
+			homeDir: dir,
+			dispatchHosts: { node2: { ssh: "node2" } },
+			cutoff: CUTOFF,
+			run,
+		});
+		expect(result.removed).toEqual(["/remote/node2/sess/e1/2026_old.jsonl"]);
+		expect(result.retained).toEqual(["/remote/node2/sess/e1/2026_live.jsonl"]);
+		expect(result.skipped).toEqual([]);
+		expect(calls.some((words) => words[0] === "rm" && words.includes("/remote/node2/sess/e1/2026_old.jsonl"))).toBe(
+			true,
+		);
+		expect(calls.some((words) => words[0] === "rm" && words.includes("/remote/node2/sess/e1/2026_live.jsonl"))).toBe(
+			false,
+		);
+	});
+
+	test("a closed lane's previous epochs prune like an open lane's (r70 F1)", async () => {
+		const originKey = "discord/dm/200000000000000001";
+		store.insertLane({
+			name: "lane-1",
+			title: "lane",
+			threadRef: "111:222222222222222222",
+			originKey,
+			cwd: dir,
+			sessionDir: join(dir, "sessions", "lane-1"),
+			meta: {
+				startedAt: 0,
+				lastProgressAt: 0,
+				steerSeq: 0,
+				host: "node2",
+				remoteSessionDir: "/remote/node2/sess/e1",
+			},
+		});
+		// Epoch 3 with a pinned file in e1, then the lane closes (working -> done-claimed -> closed).
+		store.newEpoch(originKey, "/remote/node2/sess/e1", undefined, "/remote/node2/sess/e1/2026_live.jsonl");
+		store.newEpoch(originKey, "/remote/node2/sess/e1", undefined, "/remote/node2/sess/e1/2026_live.jsonl");
+		store.transitionLane("lane-1", "done-claimed", { event: "claim" });
+		store.transitionLane("lane-1", "closed", { event: "close" });
+		expect(store.getLane("lane-1")?.status).toBe("closed");
 		const b64 = (text: string): string => Buffer.from(text, "utf8").toString("base64");
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {

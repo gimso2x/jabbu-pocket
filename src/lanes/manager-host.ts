@@ -354,10 +354,10 @@ export async function removeLaneWorktreeOf(
 	await preserveLaneArtifacts(deps, name, input.worktree, ops);
 	await ops.removeWorktree(at).catch(warn);
 	const left = await laneLeftOfRow({ meta: { host: laneHost, remoteRepo: lane?.meta.remoteRepo } }, ops, git, at);
-	// A remote lane's session dir is not the worktree: it leaked on every close (r65 F8). Same never-thrown rule.
+	// A remote lane's session dirs are not the worktree: they leaked on every close (r65 F8, r70 F1). Same never-thrown rule.
 	const dir = lane?.meta.remoteSessionDir;
 	if (dir === undefined) return left;
-	if (!(await removeRemoteSessionDirOf(deps, name, at, ops, dir))) left.push(`세션 디렉터리 ${dir}`);
+	for (const kept of await removeRemoteSessionDirOf(deps, name, at, ops, dir)) left.push(`세션 디렉터리 ${kept}`);
 	return left;
 }
 

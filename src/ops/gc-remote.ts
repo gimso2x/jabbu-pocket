@@ -14,8 +14,10 @@ export interface RemoteGcLane {
 	/** The pinned/live session file (`origins.session_file`); null when the lane never pinned one. */
 	sessionFile: string | null;
 	host: string;
-	/** The lane's current remote session dir (`meta.remoteSessionDir`; `e1` on main, `e<N>` after #1509). */
+	/** The lane's frozen start session dir (`meta.remoteSessionDir`, `e1`); the epoch-current dir is `sessionDir`. */
 	remoteSessionDir: string;
+	/** The epoch-current session dir (`origins.session_dir`); the live-file fallback's dir when set. */
+	sessionDir?: string;
 }
 
 export interface RemoteGcResult {
@@ -56,7 +58,7 @@ export async function pruneRemoteSessions(input: {
 			continue;
 		}
 		const files = listed.value;
-		const liveDir = lane.remoteSessionDir;
+		const liveDir = lane.sessionDir ?? lane.remoteSessionDir;
 		const liveFile =
 			lane.sessionFile ??
 			files
@@ -108,8 +110,9 @@ export async function pruneRemoteSessions(input: {
 }
 
 /**
- * The `jabbu-pocket gc` remote pass: live (non-closed) remote lanes from the ledger, pruned through their hosts'
- * ops. A home without a ledger, or without a lanes table, has nothing to prune. An unconfigured host is skipped.
+ * The `jabbu-pocket gc` remote pass: remote lanes from the ledger, pruned through their hosts' ops — closed lanes
+ * too, like the local pass (their previous epochs are pruned the same way). A home without a ledger, or without a
+ * lanes table, has nothing to prune. An unconfigured host is skipped.
  */
 export async function gcRemoteSessions(options: {
 	homeDir: string;
@@ -127,9 +130,15 @@ export async function gcRemoteSessions(options: {
 	try {
 		const rows = db
 			.query(
-				"SELECT l.origin_key, l.meta, o.epoch, o.session_file FROM lanes l JOIN origins o ON o.origin_key = l.origin_key WHERE l.status != 'closed'",
+				"SELECT l.origin_key, l.meta, o.epoch, o.session_dir, o.session_file FROM lanes l JOIN origins o ON o.origin_key = l.origin_key",
 			)
-			.all() as Array<{ origin_key: string; meta: string; epoch: number; session_file: string | null }>;
+			.all() as Array<{
+			origin_key: string;
+			meta: string;
+			epoch: number;
+			session_dir: string;
+			session_file: string | null;
+		}>;
 		lanes = rows.flatMap((row) => {
 			let meta: { host?: string; remoteSessionDir?: string };
 			try {
@@ -145,6 +154,7 @@ export async function gcRemoteSessions(options: {
 					sessionFile: row.session_file,
 					host: meta.host,
 					remoteSessionDir: meta.remoteSessionDir,
+					sessionDir: row.session_dir,
 				},
 			];
 		});

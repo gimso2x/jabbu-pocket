@@ -45,7 +45,7 @@ export interface TaskHostOps {
 	removeWorktree(input: { repo: string; worktree: string; branch: string }): Promise<void>;
 	/** Removal of a failed start's records directory (a `…/docs/tasks/<id>` path only); throws when `rm` fails, so the caller can say which side survived. */
 	removeRecords(dir: string): Promise<void>;
-	/** Removal of a remote lane's session dir (a `<laneSessionRoot>/<originKey>/e1` path only); throws when `rm` fails, so the caller can say what survived. Absent on ops that cannot remove one — their callers report the dir as left. */
+	/** Removal of a remote lane's session dir (an `<laneSessionRoot>/<originKey>/e<N>` path only); throws when `rm` fails, so the caller can say what survived. Absent on ops that cannot remove one — their callers report the dir as left. */
 	removeSessionDir?(dir: string): Promise<void>;
 	/** Creates parent directories; refuses to overwrite an existing file. */
 	writeFile(path: string, content: string): Promise<HostResult<null>>;
@@ -225,7 +225,7 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 
 		async removeSessionDir(dir) {
 			assertPath(dir);
-			if (!/\/e1$/.test(dir)) throw new Error(`unsafe session dir: ${dir}`);
+			if (!/\/e\d+$/.test(dir)) throw new Error(`unsafe session dir: ${dir}`);
 			await mustRemove(["rm", "-rf", "--", dir], `session dir ${dir}`, async () => true, IO_TIMEOUT_MS);
 		},
 

@@ -128,6 +128,25 @@ describe("remote lane conversation", () => {
 		expect(ssh.calls[0]?.maxBytes).toBe(1 << 20);
 	});
 
+	test("reads a bumped lane's e2 session after /new, not only the frozen e1 (r70 F2)", async () => {
+		const home = join(root, "home");
+		const e2File = "/home/worker/.jabbu/sessions/lane-x/e2/a1b2c3d4.jsonl";
+		seedHome(home, e2File, { host: HOST, remoteSessionDir: REMOTE_DIR });
+		const ssh = fakeSshRun(sessionText);
+		const answer = await readThreadConversationAsync(home, ORIGIN, undefined, {
+			dispatchHosts,
+			run: ssh.run,
+		});
+		expect(answer.ok).toBe(true);
+		if (answer.ok) {
+			expect(answer.turns.map((turn) => [turn.role, turn.parts[0]])).toEqual([
+				["user", { kind: "text", text: "원격 질문" }],
+				["assistant", { kind: "text", text: "원격 답변" }],
+			]);
+		}
+		expect(ssh.calls).toHaveLength(1);
+	});
+
 	test("asks the daemon for the session file when nothing is pinned", async () => {
 		const home = join(root, "home");
 		seedHome(home, null, { host: HOST, remoteSessionDir: REMOTE_DIR });

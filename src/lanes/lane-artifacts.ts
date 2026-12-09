@@ -2,7 +2,7 @@
 // `<lanesDir>/<레인>/artifacts/`에 남긴다. 레인이 원격 호스트에 있으면 host ops로 읽고, 로컬이면 fs로 읽는다.
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Logger } from "../log";
 import type { Store } from "../store/db";
 import type { TaskHostOps } from "../tasks/host";
@@ -156,9 +156,11 @@ async function remoteLaneTreeLeft(ops: TaskHostOps, git: GitRunner, tree: LaneTr
 }
 
 /**
- * Removes a remote lane's session dir on its host (`<laneSessionRoot>/<originKey>/e1`): the worktree removal never
- * touched it, so every closed lane leaked its session transcripts on the host forever (r65 F8). Never throws — a
- * failure (or ops without the removal) warns here and the caller reports the dir as left, like the worktree.
+ * Removes a remote lane's session dirs on its host (every `e<N>` under the lane's origin dir): the meta records
+ * only the frozen `e1` dir from the start, so removing just it leaked every epoch a `/new` bump created (r70 F1).
+ * The dirs come from the host's own listing, so an epoch with no files is still covered by the frozen dir itself;
+ * without a listing the frozen dir is removed alone, like before. Never throws — a failure (or ops without the
+ * removal) warns here and the caller reports the dir as left, like the worktree. Returns the dirs still there.
  */
 export async function removeRemoteSessionDirOf(
 	deps: LaneArtifactDeps,
@@ -166,16 +168,32 @@ export async function removeRemoteSessionDirOf(
 	at: LaneTree,
 	ops: TaskHostOps,
 	dir: string,
-): Promise<boolean> {
+): Promise<string[]> {
 	if (ops.removeSessionDir === undefined) {
 		deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...at, error: "no session dir removal" });
-		return false;
+		return [dir];
 	}
-	try {
-		await ops.removeSessionDir(dir);
-		return true;
-	} catch (error) {
-		deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...at, error: String(error) });
-		return false;
+	const left: string[] = [];
+	for (const epochDir of await epochDirsOf(ops, dir)) {
+		try {
+			await ops.removeSessionDir(epochDir);
+		} catch (error) {
+			deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...at, error: String(error) });
+			left.push(epochDir);
+		}
 	}
+	return left;
+}
+
+/** The epoch dirs to remove for a close: every `e<N>` the host lists under the origin dir, plus the frozen dir
+ * itself (an epoch with no files leaves no listing behind). A listing the ops cannot run falls back to the
+ * frozen dir alone. */
+async function epochDirsOf(ops: TaskHostOps, dir: string): Promise<string[]> {
+	const originDir = dirname(dir);
+	const dirs = new Set<string>([dir]);
+	if (ops.listRemoteSessionFileStats === undefined) return [...dirs];
+	const listed = await ops.listRemoteSessionFileStats(originDir).catch(() => undefined);
+	if (listed === undefined || !listed.ok) return [...dirs];
+	for (const file of listed.value) dirs.add(dirname(file.path));
+	return [...dirs];
 }

@@ -6,7 +6,8 @@ import type { ProcessRunner } from "../src/dispatch/omp";
 import { type LaneArtifactDeps, removeLaneWorktreeOf } from "../src/lanes/manager-host";
 import type { LaneRow } from "../src/lanes/status";
 import type { LogFields } from "../src/log";
-import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
+import { createTaskHostOps, type HostResult, type TaskHostOps } from "../src/tasks/host";
+import type { SessionFileStat } from "../src/tasks/remote-session-io";
 
 const REMOTE_REPO = "/srv/work/repo";
 const WORKTREE = "/srv/work/repo-l-20270115-01";
@@ -49,13 +50,18 @@ function depsOf(lane: LaneRow, warnings: Array<{ event: string; fields?: LogFiel
 
 const tree = { repo: REMOTE_REPO, worktree: WORKTREE, branch: BRANCH };
 
-function opsOf(removed: string[], removeSessionDir?: (dir: string) => Promise<void>): TaskHostOps {
+function opsOf(
+	removed: string[],
+	removeSessionDir?: (dir: string) => Promise<void>,
+	listStats?: () => Promise<HostResult<readonly SessionFileStat[]>>,
+): TaskHostOps {
 	return {
 		pathExists: async () => ({ ok: true, value: false }),
 		removeWorktree: async (input: { worktree: string }) => {
 			removed.push(`worktree ${input.worktree}`);
 		},
 		...(removeSessionDir === undefined ? {} : { removeSessionDir }),
+		...(listStats === undefined ? {} : { listRemoteSessionFileStats: listStats }),
 	} as unknown as TaskHostOps;
 }
 
@@ -139,6 +145,95 @@ describe("removeLaneWorktreeOf removes the remote session dir (r65 F8)", () => {
 		expect(left).toEqual([]);
 		expect(warnings).toEqual([]);
 	});
+
+	test("a bumped lane's every epoch dir is removed with the worktree, nothing left (r70 F1)", async () => {
+		const warnings: Array<{ event: string; fields?: LogFields }> = [];
+		const removed: string[] = [];
+		const e2 = "/srv/jabbu/lanes/jabbu/work/demo/e2";
+		const e3 = "/srv/jabbu/lanes/jabbu/work/demo/e3";
+		const left = await removeLaneWorktreeOf(
+			depsOf(laneRow(SESSION_DIR), warnings),
+			seams,
+			() =>
+				opsOf(
+					removed,
+					async (dir) => {
+						removed.push(`session ${dir}`);
+					},
+					async () => ({
+						ok: true as const,
+						value: [
+							{ epochDir: "e1", path: `${SESSION_DIR}/a.jsonl`, mtimeMs: 1 },
+							{ epochDir: "e2", path: `${e2}/b.jsonl`, mtimeMs: 2 },
+							{ epochDir: "e3", path: `${e3}/c.jsonl`, mtimeMs: 3 },
+						],
+					}),
+				),
+			"demo",
+			tree,
+			"wsl",
+		);
+		expect(removed).toEqual([`worktree ${WORKTREE}`, `session ${SESSION_DIR}`, `session ${e2}`, `session ${e3}`]);
+		expect(left).toEqual([]);
+		expect(warnings).toEqual([]);
+	});
+
+	test("a listing the host cannot run falls back to the frozen dir alone (r70 F1)", async () => {
+		const warnings: Array<{ event: string; fields?: LogFields }> = [];
+		const removed: string[] = [];
+		const left = await removeLaneWorktreeOf(
+			depsOf(laneRow(SESSION_DIR), warnings),
+			seams,
+			() =>
+				opsOf(
+					removed,
+					async (dir) => {
+						removed.push(`session ${dir}`);
+					},
+					async () => ({ ok: false as const, error: "host unreachable" }),
+				),
+			"demo",
+			tree,
+			"wsl",
+		);
+		expect(removed).toEqual([`worktree ${WORKTREE}`, `session ${SESSION_DIR}`]);
+		expect(left).toEqual([]);
+		expect(warnings).toEqual([]);
+	});
+
+	test("a failed epoch removal warns and reports only that dir as left (r70 F1)", async () => {
+		const warnings: Array<{ event: string; fields?: LogFields }> = [];
+		const removed: string[] = [];
+		const e2 = "/srv/jabbu/lanes/jabbu/work/demo/e2";
+		const e3 = "/srv/jabbu/lanes/jabbu/work/demo/e3";
+		const left = await removeLaneWorktreeOf(
+			depsOf(laneRow(SESSION_DIR), warnings),
+			seams,
+			() =>
+				opsOf(
+					removed,
+					async (dir) => {
+						if (dir === e2) throw new Error("rm: permission denied");
+						removed.push(`session ${dir}`);
+					},
+					async () => ({
+						ok: true as const,
+						value: [
+							{ epochDir: "e1", path: `${SESSION_DIR}/a.jsonl`, mtimeMs: 1 },
+							{ epochDir: "e2", path: `${e2}/b.jsonl`, mtimeMs: 2 },
+							{ epochDir: "e3", path: `${e3}/c.jsonl`, mtimeMs: 3 },
+						],
+					}),
+				),
+			"demo",
+			tree,
+			"wsl",
+		);
+		expect(removed).toEqual([`worktree ${WORKTREE}`, `session ${SESSION_DIR}`, `session ${e3}`]);
+		expect(left).toEqual([`세션 디렉터리 ${e2}`]);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]?.event).toBe("lane_worktree_cleanup_failed");
+	});
 });
 
 describe("removeSessionDir host op (r65 F8)", () => {
@@ -152,7 +247,7 @@ describe("removeSessionDir host op (r65 F8)", () => {
 		).resolves.toBe(undefined);
 	});
 
-	test("only a session dir (`/e1`) is removed; anything else is refused before rm runs", async () => {
+	test("only an epoch dir (`/e<N>`) is removed; anything else is refused before rm runs (r70 F1)", async () => {
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (argv) => {
 			calls.push(argv);
@@ -160,8 +255,10 @@ describe("removeSessionDir host op (r65 F8)", () => {
 		};
 		const ops = createTaskHostOps({ run });
 		await expect(ops.removeSessionDir?.("/srv/jabbu/lanes/jabbu/work/demo")).rejects.toThrow("unsafe session dir");
+		await expect(ops.removeSessionDir?.("/srv/jabbu/lanes/jabbu/work/demo/e1x")).rejects.toThrow("unsafe session dir");
 		await expect(ops.removeSessionDir?.("/srv/jabbu/lanes/jabbu/work/demo/e1")).resolves.toBe(undefined);
-		expect(calls).toHaveLength(1);
+		await expect(ops.removeSessionDir?.("/srv/jabbu/lanes/jabbu/work/demo/e2")).resolves.toBe(undefined);
+		expect(calls).toHaveLength(2);
 		expect(calls[0]?.join(" ")).toContain("rm -rf");
 	});
 });

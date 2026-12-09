@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { errorText, oneLine } from "../channel/text";
 import { callDaemon } from "../daemon/ipc";
 import { herdrSshArgv, type ProcessRunner, realProcessRunner, SESSION_TAIL_TIMEOUT_MS } from "../dispatch/omp";
@@ -100,9 +100,9 @@ function remoteTailRecords(tail: RemoteTail): Json[] {
 	return records;
 }
 
-/** A remote path inside the lane's remote session dir; anything else is not the remote session file. */
-function remoteSessionPath(file: string | null, remoteSessionDir: string): string | undefined {
-	return file?.startsWith(`${remoteSessionDir}/`) ? file : undefined;
+/** A remote path inside the lane's remote session origin dir (any epoch); anything else is not the remote session file. */
+function remoteSessionPath(file: string | null, originDir: string): string | undefined {
+	return file?.startsWith(`${originDir}/`) ? file : undefined;
 }
 
 /** The `session_file` op's answer (the file the origin's running child has open); null when the daemon cannot say. */
@@ -180,11 +180,14 @@ export async function readThreadConversationAsync(
 	if (fields === undefined) return { ok: false, error: "no_session" };
 	const sshTarget = opts?.dispatchHosts?.[fields.host]?.ssh;
 	if (sshTarget === undefined) return { ok: false, error: "remote_session" };
+	// The meta dir is the frozen `e1` from the start: after a `/new` bump the pinned and live files live in `e2+`,
+	// so containment is checked against the origin dir, which covers every epoch (r70 F2).
+	const originDir = dirname(fields.remoteSessionDir);
 	const sessionFile =
-		remoteSessionPath(found.sessionFile, fields.remoteSessionDir) ??
+		remoteSessionPath(found.sessionFile, originDir) ??
 		remoteSessionPath(
 			await daemonSessionFile(target.homeDir, target.originKey, opts?.askDaemon ?? callDaemon),
-			fields.remoteSessionDir,
+			originDir,
 		);
 	if (sessionFile === undefined) return { ok: false, error: "remote_session" };
 	const run = opts?.run ?? realProcessRunner;
