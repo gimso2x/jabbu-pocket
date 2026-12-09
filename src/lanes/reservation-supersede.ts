@@ -1,8 +1,7 @@
+import type { LaneReservation, LaneRow } from "../store/lane-rows";
 import type { LaneManagerDeps } from "./manager-types";
 import { briefMatches } from "./recovery-match";
-import type { LaneReservation } from "./reservations";
 import { parseLaneScope } from "./scope";
-import type { LaneRow } from "./status";
 import { parseLaneAcceptance } from "./worktree";
 
 /**
