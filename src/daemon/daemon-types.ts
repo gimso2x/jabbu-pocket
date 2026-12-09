@@ -2,18 +2,18 @@ import type { ChannelBinding } from "../channel/adapter";
 import type { JabbuConfig } from "../config";
 import type { DriverFactory } from "../core/mailbox";
 import type { MailboxClock } from "../core/types";
-import type { ProcessRunner } from "../dispatch/omp";
+import type { CrashPoint } from "../crash";
 import type { LandLane } from "../lanes/land";
 import type { PrTools } from "../lanes/pr";
 import type { PrLandSeams } from "../lanes/pr-land-steps";
 import type { ClaimEvidence, VerifyResult } from "../lanes/verify";
 import type { Logger } from "../log";
 import type { AgyAccountPool, AgyAccountsStatus } from "../omp/agy-account-pool";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import type { BackupOptions, BackupResult } from "../ops/backup";
 import type { TaskLandDeps, TaskLandResult } from "../tasks/land";
 import type { TaskRow } from "../tasks/ledger";
 import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
-import type { CrashPoint } from "./crash";
 import type { RestartLauncherDeps } from "./restart";
 
 export interface DaemonOptions {

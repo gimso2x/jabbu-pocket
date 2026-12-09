@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clampPct, collectAgyAccounts, parseAgy } from "../src/dashboard/usage-limits-agy";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 
 const ARGV = ["agy", "-p", "/usage"];
 

@@ -1,6 +1,4 @@
 import { errorFields } from "../channel/text";
-import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { alreadySent, interimOf, NO_ANSWER } from "../omp/answers";
 import {
 	OmpDriverError,
@@ -70,6 +68,7 @@ import {
 	beginSend,
 	parkInterruptedSends,
 	REFUSED_OP_PREFIX,
+	readEntryCursor,
 	settleFailedSend,
 	settleTimedOutSend,
 } from "./mailbox-sending";
@@ -108,20 +107,25 @@ import {
 	type ThreadSource,
 	threadContextBlock,
 } from "./mailbox-thread-context";
-import type { ActiveTurn, MailboxDeps, MailboxHost, MailboxState, PauseCheck } from "./mailbox-types";
 import {
+	type ActiveTurn,
 	DEFAULT_ESCALATE_AFTER,
 	failureSign,
 	isAutonomousRow,
 	isModelFailureSign,
 	isProviderLimit,
 	MAX_STEERS,
+	type MailboxDeps,
+	type MailboxHost,
+	type MailboxState,
+	type PauseCheck,
 	RECENT_TOOLS,
 	sessionToResume,
 	todoProgress,
 } from "./mailbox-types";
 import { parseThreadRef, TOP_LEVEL_TS } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
+import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { buildRecallBlock } from "./recall";
 import { epochDirIsFresh } from "./sessions";
 import { type StuckHit, stuckCancelReason, stuckSteerText } from "./stuck";
@@ -939,19 +943,9 @@ export class OriginMailbox {
 			const driver = this.#driver;
 			const ended = (): "settled" | "final" | undefined =>
 				this.#turn !== turn || this.#driver !== driver ? "settled" : turn.finalArrived ? "final" : undefined;
-			// Before the steer nothing was sent: a throw or ended turn leaves the row pending (safe to retry). From the steer on it is parked `uncertain`.
-			let entryCursor: string | null;
-			try {
-				entryCursor = await driver.leafId();
-			} catch (error) {
-				log.warn("steer_failed", {
-					origin: originKey,
-					id: row.platformMessageId,
-					action: "defer",
-					error: String(error),
-				});
-				return "pending";
-			}
+			// Before the steer nothing was sent: a failed read leaves the row pending (safe to retry). From the steer on it is parked `uncertain`.
+			const entryCursor = await readEntryCursor(this.#deps, driver, row, "steer_failed");
+			if (entryCursor === undefined) return "pending";
 			const late = ended();
 			if (late !== undefined) {
 				log.info("steer_turn_ended", { origin: originKey, id: row.platformMessageId, opRef: turn.opRef, late });
@@ -1111,8 +1105,8 @@ export class OriginMailbox {
 		if (refusal !== undefined && (await this.#refuseLaunch(row, await refusal))) return true;
 		// Before `#firstTurnPrompt` clears the fresh flag: a continued session already has its todos.
 		if (this.#freshSession) await this.#plantTodos(driver);
-		// Read the cursor right before the prompt: extensions append entries after open.
-		const entryCursor = await driver.leafId();
+		const entryCursor = await readEntryCursor(this.#deps, driver, row, "open_turn_cursor_failed");
+		if (entryCursor === undefined) return false;
 		// Before the prompt, not after: the first tool call would otherwise race the capture and land in no turn's note.
 		const headsBefore = await this.#captureHeadsBefore(originKey);
 		const board = this.#deps.boardNotice?.();

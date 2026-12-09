@@ -6,7 +6,7 @@ import { LOC_SLACK, locViolations, lowerBaseline, NEW_FILE_MAX, scanLoc } from "
 import {
 	checkTotals,
 	countLines,
-	type LocTotals,
+	type LocCap,
 	lowerTotals,
 	raiseViolations,
 	scanTotals,
@@ -61,7 +61,7 @@ describe("check-loc", () => {
 
 	test("저장소의 현재 총줄 수는 loc-total.json 상한을 넘지 않는다", () => {
 		const repo = path.join(import.meta.dir, "..");
-		const cap = JSON.parse(readFileSync(path.join(repo, "src/dev/loc-total.json"), "utf8")) as LocTotals;
+		const cap = JSON.parse(readFileSync(path.join(repo, "src/dev/loc-total.json"), "utf8")) as LocCap;
 		expect(totalViolations(scanTotals(repo), cap)).toEqual([]);
 	});
 });
@@ -87,42 +87,29 @@ describe("loc-total", () => {
 		expect(scanTotals(dir)).toEqual({ srcLines: 6, testLines: 5 });
 	});
 
-	test("totalViolations는 상한을 넘은 키만 보고하고 상한과 같으면 통과한다", () => {
-		const cap = { srcLines: 100, testLines: 50 };
-		expect(totalViolations({ srcLines: 101, testLines: 50 }, cap)).toEqual([
-			"src 총줄 101줄 > 상한 100줄 (src/dev/loc-total.json)",
-		]);
+	test("totalViolations는 test 상한만 검사하고 src 총줄은 제한하지 않는다", () => {
+		const cap = { testLines: 50 };
+		expect(totalViolations({ srcLines: 999999, testLines: 50 }, cap)).toEqual([]);
 		expect(totalViolations({ srcLines: 100, testLines: 51 }, cap)).toEqual([
 			"test 총줄 51줄 > 상한 50줄 (src/dev/loc-total.json)",
 		]);
-		expect(totalViolations(cap, cap)).toEqual([]);
 	});
 
-	test("lowerTotals는 src를 정확한 값으로, test를 2% 여유까지만 내리고 올리지는 않는다", () => {
-		expect(lowerTotals({ srcLines: 90, testLines: 70 }, { srcLines: 100, testLines: 50 })).toEqual({
-			srcLines: 90,
-			testLines: 50,
-		});
-		expect(lowerTotals({ srcLines: 90, testLines: 1000 }, { srcLines: 100, testLines: 2000 })).toEqual({
-			srcLines: 90,
-			testLines: 1020,
-		});
-		expect(lowerTotals({ srcLines: 90, testLines: 1000 }, { srcLines: 100, testLines: 1010 }).testLines).toBe(1010);
+	test("lowerTotals는 test 상한만 2% 여유까지 내리고 올리지는 않는다", () => {
+		expect(lowerTotals({ srcLines: 90, testLines: 70 }, { testLines: 50 })).toEqual({ testLines: 50 });
+		expect(lowerTotals({ srcLines: 90, testLines: 1000 }, { testLines: 2000 })).toEqual({ testLines: 1020 });
+		expect(lowerTotals({ srcLines: 90, testLines: 1000 }, { testLines: 1010 }).testLines).toBe(1010);
 	});
 
-	test("raiseViolations는 라벨 없는 인상을 키마다 막고 라벨·하향·동일·기준 없음은 통과한다", () => {
-		const base = { srcLines: 100, testLines: 50 };
-		expect(raiseViolations({ srcLines: 101, testLines: 50 }, base, false)).toEqual([
-			"src 상한 100→101줄 인상: 소유자 전용 GitHub 라벨 loc-raise가 필요합니다 (src/dev/loc-total.json)",
-		]);
-		expect(raiseViolations({ srcLines: 100, testLines: 51 }, base, false)).toEqual([
+	test("raiseViolations는 라벨 없는 test 상한 인상을 막고 라벨·하향·동일·기준 없음은 통과한다", () => {
+		const base = { testLines: 50 };
+		expect(raiseViolations({ testLines: 51 }, base, false)).toEqual([
 			"test 상한 50→51줄 인상: 소유자 전용 GitHub 라벨 loc-raise가 필요합니다 (src/dev/loc-total.json)",
 		]);
-		expect(raiseViolations({ srcLines: 101, testLines: 51 }, base, false)).toHaveLength(2);
-		expect(raiseViolations({ srcLines: 101, testLines: 51 }, base, true)).toEqual([]);
-		expect(raiseViolations({ srcLines: 90, testLines: 40 }, base, false)).toEqual([]);
+		expect(raiseViolations({ testLines: 51 }, base, true)).toEqual([]);
+		expect(raiseViolations({ testLines: 40 }, base, false)).toEqual([]);
 		expect(raiseViolations(base, base, false)).toEqual([]);
-		expect(raiseViolations({ srcLines: 999, testLines: 999 }, undefined, false)).toEqual([]);
+		expect(raiseViolations({ testLines: 999 }, undefined, false)).toEqual([]);
 	});
 
 	describe("checkTotals LOC_BASE_SHA", () => {
@@ -138,8 +125,8 @@ describe("loc-total", () => {
 			if (r.exitCode !== 0) throw new Error(r.stderr.toString());
 			return r.stdout.toString().trim();
 		};
-		const capFile = (cap: LocTotals) => `${JSON.stringify(cap)}\n`;
-		const setup = (baseCap: LocTotals | undefined, headCap: LocTotals) => {
+		const capFile = (cap: Record<string, number>) => `${JSON.stringify(cap)}\n`;
+		const setup = (baseCap: Record<string, number> | undefined, headCap: LocCap) => {
 			const dir = mkdtempSync(path.join(root, "git-"));
 			git(dir, "init", "-q");
 			write(dir, "src/a.ts", "1\n2\n");
@@ -161,37 +148,41 @@ describe("loc-total", () => {
 		};
 
 		test("기준 커밋에 loc-total.json이 없으면 인상 검사를 건너뛴다", () => {
-			const { dir, sha } = setup(undefined, { srcLines: 10, testLines: 10 });
+			const { dir, sha } = setup(undefined, { testLines: 10 });
 			expect(quiet(() => checkTotals(dir, false, { LOC_BASE_SHA: sha }))).toEqual([]);
 		});
 
-		test("기준보다 큰 상한은 라벨이 없으면 실패하고 LOC_RAISE_LABEL=true면 통과한다", () => {
-			const { dir, sha } = setup({ srcLines: 5, testLines: 10 }, { srcLines: 10, testLines: 10 });
+		test("기준보다 큰 test 상한은 라벨이 없으면 실패하고 LOC_RAISE_LABEL=true면 통과한다", () => {
+			const { dir, sha } = setup({ srcLines: 1, testLines: 5 }, { testLines: 10 });
 			const failed = quiet(() => checkTotals(dir, false, { LOC_BASE_SHA: sha }));
 			expect(failed).toHaveLength(1);
-			expect(failed[0]).toContain("src 상한 5→10줄");
+			expect(failed[0]).toContain("test 상한 5→10줄");
 			expect(quiet(() => checkTotals(dir, false, { LOC_BASE_SHA: sha, LOC_RAISE_LABEL: "false" }))).toHaveLength(1);
 			expect(quiet(() => checkTotals(dir, false, { LOC_BASE_SHA: sha, LOC_RAISE_LABEL: "true" }))).toEqual([]);
 		});
 
+		test("기준 커밋에 예전 srcLines가 있어도 srcLines를 뺀 새 상한은 라벨 없이 통과한다", () => {
+			const { dir, sha } = setup({ srcLines: 1, testLines: 10 }, { testLines: 10 });
+			expect(quiet(() => checkTotals(dir, false, { LOC_BASE_SHA: sha }))).toEqual([]);
+		});
+
 		test("LOC_BASE_SHA가 없으면 인상 검사를 하지 않는다", () => {
-			const { dir } = setup({ srcLines: 5, testLines: 10 }, { srcLines: 10, testLines: 10 });
+			const { dir } = setup({ testLines: 5 }, { testLines: 10 });
 			expect(quiet(() => checkTotals(dir, false, {}))).toEqual([]);
 		});
 
 		test("저장소에 없는 sha는 오류 줄을 돌려준다", () => {
-			const { dir } = setup({ srcLines: 5, testLines: 10 }, { srcLines: 10, testLines: 10 });
+			const { dir } = setup({ testLines: 5 }, { testLines: 10 });
 			const bad = "0123456789abcdef0123456789abcdef01234567";
 			const failed = quiet(() => checkTotals(dir, false, { LOC_BASE_SHA: bad }));
 			expect(failed).toHaveLength(1);
 			expect(failed[0]).toContain(bad);
 		});
 
-		test("--update는 상한을 내리기만 한다", () => {
-			const { dir } = setup(undefined, { srcLines: 10, testLines: 0 });
+		test("--update는 test 상한만 내리고 srcLines는 쓰지 않는다", () => {
+			const { dir } = setup(undefined, { testLines: 10 });
 			expect(quiet(() => checkTotals(dir, true, {}))).toEqual([]);
 			expect(JSON.parse(readFileSync(path.join(dir, "src/dev/loc-total.json"), "utf8"))).toEqual({
-				srcLines: 2,
 				testLines: 0,
 			});
 		});

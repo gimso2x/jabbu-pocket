@@ -19,6 +19,8 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { sniffImageMime } from "../src/channel/attachments";
+import { DiscordCallError } from "../src/channel/discord-errors";
+import { snowflakeAt } from "../src/channel/discord-ids";
 import type { CoreSink, DeliverySource, IngestOutcome } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { discordCdnAllowed, downloadDiscordAttachment } from "../src/discord/attachments";
@@ -28,10 +30,9 @@ import {
 	DiscordBackfill,
 	type DiscordBackfillDeps,
 	discordCursorKey,
-	snowflakeAt,
 } from "../src/discord/backfill";
 import { DiscordChannel } from "../src/discord/channel";
-import { type DiscordAttachment, DiscordCallError, type DiscordMessageEvent } from "../src/discord/transport";
+import type { DiscordAttachment, DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { MEDIA_MAX_AGE_MS, pruneMediaFiles } from "../src/ops/media";
 import { redact } from "../src/redact";

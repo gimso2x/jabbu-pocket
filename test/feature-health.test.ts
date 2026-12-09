@@ -4,13 +4,13 @@ import type { AdapterLoss } from "../src/daemon/adapter-loss";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { FeatureHealth } from "../src/daemon/feature-health";
-import type { StatusReport } from "../src/daemon/status";
 import { createLogger } from "../src/log";
 import {
 	READINESS_FAILURE_THRESHOLD,
 	READINESS_WINDOW_MS,
 	type ReadinessReport,
 } from "../src/ops/functional-readiness";
+import type { StatusReport } from "../src/ops/status";
 import { redact } from "../src/redact";
 
 const T0 = 3_000_000;

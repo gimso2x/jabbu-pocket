@@ -6,7 +6,7 @@ import { laneCost } from "../src/lanes/cost";
 import { detachSummary } from "../src/lanes/manager-text";
 import { withCost } from "../src/lanes/manager-thread-io";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
-import type { LaneRow } from "../src/lanes/status";
+import type { LaneRow } from "../src/store/lane-rows";
 import { conversationSessionFiles, summarizeSessionFiles } from "../src/turn/usage";
 import { commitIn, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";

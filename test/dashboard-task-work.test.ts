@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { taskOriginKey } from "../src/core/origin-prefixes";
 import { renderItemDetail, renderTaskDetail } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import { buildSnapshot, type FlowChainInfo, type SnapshotDeps, type TaskInfo } from "../src/dashboard/snapshot";
 import { renderTaskWork } from "../src/dashboard/task-work-client";
-import { taskOriginKey } from "../src/lanes/status";
 import { openStore } from "../src/store/db";
 import { emptySnapshot, stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";

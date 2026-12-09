@@ -6,12 +6,12 @@
 import { errorText, oneLine } from "../channel/text";
 import type { ReadinessReport } from "../ops/functional-readiness";
 import { FunctionalReadiness } from "../ops/functional-readiness";
+import type { StatusReport } from "../ops/status";
 import { redact } from "../redact";
 import { AdapterDownAlert } from "./adapter-down-alert";
 import type { AdapterLoss } from "./adapter-loss";
 import { stampDiscordState } from "./adapter-loss";
 import { type DaemonContext, ownerTarget } from "./daemon-context";
-import type { StatusReport } from "./status";
 
 /**
  * One `sweep()` beat of the reliability loop: judges the heartbeat connection stamp and delivers the owed

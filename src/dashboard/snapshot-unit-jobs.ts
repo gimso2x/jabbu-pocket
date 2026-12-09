@@ -1,4 +1,4 @@
-import type { ProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { parseSystemctlShow, parseUnixTimestamp } from "../ops/apply";
 import { localIso } from "../time";
 import { JOB_DETAIL_CHARS, JOB_NAME, JOB_TITLE_CHARS, type JobInfo, jobText } from "./snapshot-jobs";

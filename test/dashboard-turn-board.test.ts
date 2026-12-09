@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { snowflakeAt } from "../src/channel/discord-ids";
 import { BOOT_CLIENT } from "../src/dashboard/boot-client";
 import { buildUrlState, parseUrlState } from "../src/dashboard/client-ui-helpers";
 import { renderConversation, renderItemDetail } from "../src/dashboard/detail";
@@ -12,7 +13,6 @@ import { resolvePeers } from "../src/dashboard/peers";
 import { startDashboardServer } from "../src/dashboard/server";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { readThreadConversation } from "../src/dashboard/thread-conversation";
-import { snowflakeAt } from "../src/discord/backfill";
 import { openStore } from "../src/store/db";
 import { localIso } from "../src/time";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
@@ -238,6 +238,47 @@ describe("turn board snapshot", () => {
 		const html = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
 		expect(html).toContain("전달 불확실");
 		expect(renderDashboardMain(snapshot, undefined, NOW, { view: "lanes" })).toContain("보류 2건");
+	});
+
+	test("a closed lane's last failure leaves 확인 필요; a done-claimed lane's silent turn is not stalled", async () => {
+		const [closed, claimed, open] = ["jabbu/work/old", "jabbu/work/claimed", "jabbu/work/live"];
+		seed([
+			{
+				origin: closed,
+				text: "폐기된 레인",
+				state: "failed_notified",
+				createdAt: NOW - HOUR,
+				dispatchedAt: NOW - HOUR,
+			},
+			{ origin: open, text: "열린 레인", state: "failed_notified", createdAt: NOW - HOUR, dispatchedAt: NOW - HOUR },
+			{
+				origin: claimed,
+				text: "판정 대기",
+				state: "dispatched",
+				createdAt: NOW - 40 * MINUTE,
+				dispatchedAt: NOW - 40 * MINUTE,
+			},
+		]);
+		const db = new Database(join(home, "jabbu.db"), { strict: true });
+		const lanes: Array<[string, string, string]> = [
+			["old", closed, "closed"],
+			["claimed", claimed, "done-claimed"],
+			["live", open, "working"],
+		];
+		for (const [name, origin, status] of lanes)
+			db.run(
+				`INSERT INTO lanes (name, title, thread_ref, origin_key, cwd, session_dir, status, history, meta, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, '/srv/repo', '/srv/s', ?, '[]', '{}', ?, ?)`,
+				[name, name, `300000000000000009:${name}`, origin, status, NOW, NOW],
+			);
+		db.close();
+		const threads = threadsOf(await buildSnapshot(deps()));
+		const shown = [closed, open, claimed].map((key) => threads.find((t) => t.originKey === key));
+		expect(shown.map((thread) => [thread?.column, thread?.stalledCount])).toEqual([
+			["done", 0],
+			["attention", 0],
+			["working", 0],
+		]);
 	});
 
 	test("a lane's progress evidence shows as the row tooltip; a lane without it has none", async () => {

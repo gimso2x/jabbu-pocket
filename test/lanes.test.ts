@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
 import { ChannelRegistry } from "../src/channel/registry";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
 import type { Daemon } from "../src/daemon/daemon";
 import { DiscordChannel } from "../src/discord/channel";
-import { DiscordCallError, DiscordRateLimitedError } from "../src/discord/transport";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { LaneManager } from "../src/lanes/manager";
 import {

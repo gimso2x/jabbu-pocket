@@ -1,13 +1,15 @@
 import type { JabbuConfig } from "../config";
-import { type ProcessRunner, realProcessRunner } from "../dispatch/omp";
+import { realProcessRunner } from "../dispatch/omp";
+import type { LanePrLand } from "../lane-meta-deps";
+import type { LandHooks } from "../lanes/land";
 import { landModeOf } from "../lanes/manager-pr-land";
 import type { PrTools } from "../lanes/pr";
 import { landModeOfRemote, type RemoteLandMode } from "../lanes/pr-land-remote";
 import { failureOf, type LaneLandMode, type PrLandDeps } from "../lanes/pr-land-steps";
-import type { LanePrLand } from "../lanes/pr-land-types";
 import type { GitRunner } from "../lanes/verify";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
-import { branchProblem } from "./branch";
+import { branchProblem } from "../ref-safety";
 import { resolveTaskHost, type TaskHostOps } from "./host";
 import { removeRemoteWorktree, syncRemoteBase } from "./host-sync";
 import { baseBranchOf, isAncestor, rejudge, type TaskLandDeps } from "./land";
@@ -113,10 +115,8 @@ export async function fetchTaskBranch(env: RemoteLandEnv, row: TaskRow, mode: Re
 
 async function fetchBase(env: RemoteLandEnv, mode: RemoteLandMode, baseBranch: string): Promise<void> {
 	const remote = mode.config.remote ?? "origin";
-	const fetched = await env.tools.git(["-C", mode.localRepo, "fetch", remote, baseBranch], {
-		cwd: mode.localRepo,
-		signal: new AbortController().signal,
-	});
+	const opts = { cwd: mode.localRepo, signal: new AbortController().signal };
+	const fetched = await env.tools.git(["-C", mode.localRepo, "fetch", remote, baseBranch], opts);
 	if (fetched.code !== 0) throw new Error(`git fetch ${remote} ${baseBranch} 실패: ${failureOf(fetched)}`);
 }
 
@@ -149,10 +149,7 @@ export async function prepareRemote(
 	}
 	const tracking = `refs/remotes/${mode.config.remote ?? "origin"}/${baseBranch}`;
 	const base = (await env.git(["-C", mode.localRepo, "merge-base", tracking, sha])).stdout.trim();
-	const tipOf = async () => {
-		const now = await ops.headOf(row.worktree);
-		return now.clean ? now.sha : "dirty";
-	};
+	const tipOf = async () => ops.headOf(row.worktree).then((now) => (now.clean ? now.sha : "dirty"));
 	const judged = await rejudge(row, sha, deps, tipOf, base === "" ? undefined : base);
 	if (judged !== undefined) await dropTempRef(env, mode, row);
 	return judged === undefined ? { sha, baseBranch, repo: mode.localRepo } : { stop: judged };
@@ -178,7 +175,7 @@ export function remoteWorktree(
 	env: RemoteLandEnv,
 	row: TaskRow,
 	mode: RemoteLandMode,
-	at: { sha: string; baseBranch: string; slug?: string | undefined; beforeCleanup?: PrLandDeps["beforeCleanup"] },
+	at: { sha: string; baseBranch: string; slug?: string | undefined } & LandHooks,
 ): NonNullable<PrLandDeps["worktree"]> {
 	const readHead = async (): Promise<{ sha: string; clean: boolean } | { failed: string; passThrough: boolean }> => {
 		try {
@@ -207,12 +204,16 @@ export function remoteWorktree(
 			const head = await readHead();
 			if ("failed" in head) {
 				await env.git(["-C", mode.localRepo, "update-ref", "-d", tempRefOf(row.taskId)]).catch(() => undefined);
-				if (!head.passThrough)
+				if (!head.passThrough) {
+					// The refused-cleanup twin of beforeCleanup (land.ts:143): collect the draft while the worktree still exists.
+					await at.preserveEvidence?.();
 					return `원격 worktree HEAD를 읽지 못했습니다: ${head.failed} — 원격 worktree를 지우지 않았습니다: ${row.worktree}. 확인 뒤 손으로 지우세요`;
+				}
 			} else if (!head.clean || head.sha !== at.sha) {
 				// The temporary ref is the bot's own clone, not host state: dropping it best-effort keeps it from
 				// pinning the fetched objects even though the host worktree is left alone.
 				await env.git(["-C", mode.localRepo, "update-ref", "-d", tempRefOf(row.taskId)]).catch(() => undefined);
+				await at.preserveEvidence?.();
 				if (!head.clean)
 					return `원격 worktree에 미커밋 변경이 있습니다. — 원격 worktree를 지우지 않았습니다: ${row.worktree}. 확인 뒤 손으로 지우세요`;
 				return `원격 worktree HEAD(${head.sha.slice(0, 12)})가 착지한 커밋이 아니어서 지우지 않았습니다: ${row.worktree} — 확인 뒤 손으로 지우세요`;
@@ -225,11 +226,10 @@ export function remoteWorktree(
 				notes.push(`임시 ref ${tempRefOf(row.taskId)} 삭제 실패: ${dropped.stderr.trim().slice(0, 120)}`);
 			const input = { repo: mode.remoteRepo, worktree: row.worktree, branch: row.branch };
 			const removed = await removeRemoteWorktree(run, mode.ssh, input);
-			if (removed !== undefined) {
+			if (removed !== undefined)
 				notes.push(
 					`원격 ${row.host} 정리 필요 — ${removed} (손으로: git -C ${input.repo} worktree remove --force ${input.worktree}; git -C ${input.repo} branch -D ${input.branch})`,
 				);
-			}
 			const synced = await syncRemoteBase(run, mode.ssh, {
 				host: String(row.host),
 				repo: mode.remoteRepo,

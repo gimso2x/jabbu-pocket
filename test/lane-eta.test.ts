@@ -3,8 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { openBotStore } from "../src/core/origin";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
-import type { LaneRow } from "../src/lanes/status";
 import { laneDurationSamples } from "../src/store/lane-duration";
+import type { LaneRow } from "../src/store/lane-rows";
 import { typicalDuration } from "../src/store/turn-duration";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 

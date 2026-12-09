@@ -7,8 +7,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listOmpModels } from "../src/daemon/doctor-omp";
-import { readVersion } from "../src/daemon/tools";
 import { checkOmpRuntime } from "../src/omp/runtime-check";
+import { readVersion } from "../src/ops/read-version";
 import { runGit } from "../src/turn/turn-heads";
 
 /** A stand-in executable that leaves its process group (setsid) and then sleeps, recording the sleeper's pid. */

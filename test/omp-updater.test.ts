@@ -238,9 +238,17 @@ describe("runOmpUpdate apply", () => {
 		const f = fake();
 		const deps = updaterDeps(f);
 		// The old binary vanishes before rollback: the link is restored but points at nothing.
-		deps.verifyInstall = async () => {
-			rmSync(v1);
-			return { ok: false, detail: "no version" };
+		let calls = 0;
+		deps.verifyInstall = async (exe) => {
+			if (++calls === 1) {
+				rmSync(v1);
+				return { ok: false, detail: "no version" };
+			}
+			try {
+				return { ok: true, detail: await deps.versionOf(exe) };
+			} catch (err) {
+				return { ok: false, detail: `--version failed: ${err instanceof Error ? err.message : String(err)}` };
+			}
 		};
 		const outcome = await runOmpUpdate(deps, { mode: "apply", target: v2 });
 		expect(outcome.ok).toBe(false);
@@ -383,6 +391,18 @@ describe("runOmpUpdate rollback", () => {
 		expect(outcome.ok).toBe(false);
 		expect(outcome.error).toContain("rollback failed");
 		expect(outcome.error).toContain("--version failed");
+		expect(existsSync(state())).toBe(true);
+		expect(readlinkSync(link)).toBe(v1);
+	});
+
+	test("manual rollback runs verifyInstall (runtimeCheck) and keeps snapshot on failure", async () => {
+		const f = fake();
+		await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v2 });
+		const deps = updaterDeps(f);
+		deps.verifyInstall = async () => ({ ok: false, detail: "runtime_check_failed incompatible config" });
+		const outcome = await runOmpUpdate(deps, { mode: "rollback" });
+		expect(outcome.ok).toBe(false);
+		expect(outcome.error).toContain("runtime_check_failed incompatible config");
 		expect(existsSync(state())).toBe(true);
 		expect(readlinkSync(link)).toBe(v1);
 	});

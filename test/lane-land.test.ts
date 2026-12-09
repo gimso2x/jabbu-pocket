@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DiscordCallError } from "../src/channel/discord-errors";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
 import { AUTO_FOLLOWUP_MAX_CHARS } from "../src/core/mailbox-types";
 import { parseThreadRef } from "../src/core/normalize";
 import type { Daemon } from "../src/daemon/daemon";
-import { DiscordCallError } from "../src/discord/transport";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import type { IntegrityRefusal } from "../src/lanes/integrity";
 import {
@@ -25,19 +25,15 @@ import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
 import { resetRunMeta } from "../src/lanes/proof-card-guard";
 import { appendFollowups } from "../src/lanes/scope";
-import {
-	INCONCLUSIVE_APPROVED,
-	type LaneChanges,
-	type LaneQa,
-	type LaneReview,
-	type LaneRow,
-} from "../src/lanes/status";
+import { INCONCLUSIVE_APPROVED } from "../src/lanes/status";
 import { classifyClosedLaneMessage } from "../src/lanes/trigger";
 import { defaultGit, type GitResult, type GitRunner, verifyClaim } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
+import type { LaneChanges, LaneQa, LaneReview } from "../src/store/lane-meta";
+import type { LaneRow } from "../src/store/lane-rows";
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import {
 	CHANNEL,
@@ -1594,6 +1590,22 @@ describe("cleanUp: a refused cleanup preserves the evidence first (r69 F2)", () 
 		expect(s.removals).toHaveLength(0);
 		expect(existsSync(join(s.worktree, ".env"))).toBe(true);
 		expect(git(s.repo, "branch", "--list", s.branch)).not.toBe("");
+	});
+
+	test("only harness state is ignored: cleanUp returns undefined and the worktree and branch go", async () => {
+		const s = setup();
+		writeFileSync(join(s.repo, ".git", "info", "exclude"), "/doc/boulder.json\n/doc/ulw-execute/\n/doc/super-run/\n");
+		mkdirSync(join(s.worktree, "doc", "ulw-execute"), { recursive: true });
+		mkdirSync(join(s.worktree, "doc", "super-run"), { recursive: true });
+		writeFileSync(join(s.worktree, "doc", "boulder.json"), "{}\n");
+		writeFileSync(join(s.worktree, "doc", "ulw-execute", "s.json"), "{}\n");
+		writeFileSync(join(s.worktree, "doc", "super-run", "r.json"), "{}\n");
+
+		const note = await cleanUp(defaultGit, s.request, { removeWorktree: s.removeWorktree }, s.hooks);
+
+		expect(note).toBeUndefined();
+		expect(existsSync(s.worktree)).toBe(false);
+		expect(git(s.repo, "branch", "--list", s.branch)).toBe("");
 	});
 
 	test("a clean worktree: beforeCleanup runs, the evidence hook does not, and the worktree and branch go", async () => {

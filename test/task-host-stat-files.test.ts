@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { createTaskHostOps } from "../src/tasks/host";
 import { REMOTE_STAT_PROGRAM } from "../src/tasks/remote-file-io";
 import { useTempDirs } from "./helpers/tracked-temp-dir";

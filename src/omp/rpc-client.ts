@@ -43,7 +43,7 @@ export {
 const REQUEST_TIMEOUT_MS = 30_000;
 const READY_TIMEOUT_MS = 30_000;
 /** How long the process group gets between SIGTERM and SIGKILL. */
-const TERMINATION_GRACE_MS = 1_000;
+const TERMINATION_GRACE_MS = 15_000;
 
 const COMPLETED_TOOL_CALLS_MAX = 100;
 
@@ -155,7 +155,7 @@ export interface OmpRpcClientOptions {
 	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
 	/** Response deadline per command (tests); default 30 s. */
 	requestTimeoutMs?: number;
-	/** SIGTERM→SIGKILL grace (tests); default 1 s. */
+	/** SIGTERM→SIGKILL grace (tests); default 15 s. */
 	terminationGraceMs?: number;
 }
 

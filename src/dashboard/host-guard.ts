@@ -9,14 +9,6 @@ export function hostNameOf(header: string | null): string | undefined {
 	return name === undefined ? undefined : name.toLowerCase().replace(/\.$/, "");
 }
 
-/** A config `allowedHosts` value: an array of bare host names (no scheme, port, path or spaces). */
-export function validAllowedHosts(value: unknown): value is string[] {
-	return (
-		Array.isArray(value) &&
-		value.every((host) => typeof host === "string" && /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i.test(host))
-	);
-}
-
 /** The host names a request may carry: loopback plus the configured extras (a tunnel's public name). */
 export function hostAllowlist(extra: readonly string[] = []): ReadonlySet<string> {
 	return new Set([...LOOPBACK_HOSTS, ...extra.map((host) => host.toLowerCase())]);

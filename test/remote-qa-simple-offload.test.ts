@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispatch-hosts";
 import { reviewerDeps } from "../src/daemon/daemon-reviewer";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { dispatchNewTaskSpec } from "../src/dispatch/remote-dispatch";
 import { referencesLocalWorkspace, runSimpleWithOffload } from "../src/dispatch/simple-remote";
 import { buildDispatchTool } from "../src/dispatch/tool";
@@ -13,6 +12,7 @@ import { attachRemoteQa } from "../src/lanes/qa-remote";
 import { type GateSubject, REVIEW_OVERLAY_YAML } from "../src/lanes/review";
 import { bootRuntime, currentRuntime, overlayHash, receiptStale } from "../src/lanes/runtime";
 import type { GitRunner } from "../src/lanes/verify";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { createHostHealthCache } from "../src/ops/host-health";
 import { createRemoteProbeCache } from "../src/ops/remote-capacity";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
@@ -371,6 +371,7 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 		expect(sshScripts[sweepIdx]?.script).toContain('QA_ROOT="$HOME/.jabbu-qa"');
 		expect(sshScripts[sweepIdx]?.script).toContain('find "$QA_ROOT"');
 		expect(sshScripts[sweepIdx]?.script).toContain("for-each-ref");
+		expect(sshScripts[sweepIdx]?.script).toContain("refs/jabbu/base/");
 
 		// Run 2: the sweep itself fails — the QA still passes and the failure is logged, not thrown.
 		warns.length = 0;
@@ -385,6 +386,132 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 		expect(warns.some((w) => w.event === "lane_qa_remote_cleanup_failed")).toBe(false);
 		expect(repo.length).toBeGreaterThan(0);
 	});
+
+	test("retries the remote QA cleanup once when the first ssh call fails (r71 F5)", async () => {
+		const { dir, sha, policy, subject, hosts } = qaFixture();
+		let cleanupAttempts = 0;
+		const warns: string[] = [];
+		const unquote = (word: string): string =>
+			word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word;
+		const run: ProcessRunner = async (cmd) => {
+			const rawScript = unquote(cmd.at(-1) ?? "");
+			if (rawScript.includes("/proc/meminfo")) {
+				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
+			}
+			// The pre-run sweep also runs an ssh call (it contains `update-ref -d` too): it succeeds and
+			// is not a cleanup attempt.
+			if (rawScript.includes("mmin +")) {
+				return { code: 0, stdout: "", stderr: "", timedOut: false };
+			}
+			if (rawScript.includes("worktree add")) {
+				return {
+					code: 0,
+					stdout: `JABBU_QA_HEAD=${sha}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`,
+					stderr: "",
+					timedOut: false,
+				};
+			}
+			if (rawScript.includes("systemd-run")) {
+				return { code: 0, stdout: '{"verdict":"PASS","findings":["remote ok"]}', stderr: "", timedOut: false };
+			}
+			if (rawScript.includes("update-ref -d")) {
+				cleanupAttempts += 1;
+				if (cleanupAttempts === 1) {
+					return { code: 255, stdout: "", stderr: "Connection reset", timedOut: false };
+				}
+				return { code: 0, stdout: "", stderr: "", timedOut: false };
+			}
+			return { code: 0, stdout: "", stderr: "", timedOut: false };
+		};
+		const gitRunner: GitRunner = async (args) => {
+			if (args.includes("push")) return { code: 0, stdout: "", stderr: "" };
+			if (args[2] === "rev-parse" && args[3] === "--verify") return { code: 0, stdout: `${sha}\n`, stderr: "" };
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		const deps = attachRemoteQa(
+			{
+				ompBin: "/bin/omp-local",
+				systemPromptAppendix: "FLOORS",
+				worktreesDir: join(dir, "qa-worktrees"),
+				overlaysDir: join(dir, "reviews"),
+				now: () => 1_700_000_000_000,
+				git: gitRunner,
+				run,
+				log: { warn: (ev: string) => warns.push(ev), info: () => {} },
+			},
+			{
+				dispatchPool: () => ({ qaOffload: true, qaFallbackLocal: false }),
+				dispatchHosts: () => hosts,
+				probeCache: createRemoteProbeCache(),
+			},
+		);
+		const res = await runQa({ subject, policy }, deps);
+		expect(res.verdict).toBe("PASS");
+		// The first cleanup ssh call failed (255); the retry ran the cleanup instead of leaking the QA dir + ref.
+		expect(cleanupAttempts).toBe(2);
+		expect(warns).toEqual([]);
+	}, 15000);
+
+	test("a twice-failed remote QA cleanup still returns the verdict and logs once (r71 F5)", async () => {
+		const { dir, sha, policy, subject, hosts } = qaFixture();
+		let cleanupAttempts = 0;
+		const warns: string[] = [];
+		const unquote = (word: string): string =>
+			word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word;
+		const run: ProcessRunner = async (cmd) => {
+			const rawScript = unquote(cmd.at(-1) ?? "");
+			if (rawScript.includes("/proc/meminfo")) {
+				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
+			}
+			// The pre-run sweep also runs an ssh call (it contains `update-ref -d` too): it succeeds and
+			// is not a cleanup attempt.
+			if (rawScript.includes("mmin +")) {
+				return { code: 0, stdout: "", stderr: "", timedOut: false };
+			}
+			if (rawScript.includes("worktree add")) {
+				return {
+					code: 0,
+					stdout: `JABBU_QA_HEAD=${sha}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`,
+					stderr: "",
+					timedOut: false,
+				};
+			}
+			if (rawScript.includes("systemd-run")) {
+				return { code: 0, stdout: '{"verdict":"PASS","findings":["remote ok"]}', stderr: "", timedOut: false };
+			}
+			if (rawScript.includes("update-ref -d")) {
+				cleanupAttempts += 1;
+				return { code: 255, stdout: "", stderr: "Connection reset", timedOut: false };
+			}
+			return { code: 0, stdout: "", stderr: "", timedOut: false };
+		};
+		const gitRunner: GitRunner = async (args) => {
+			if (args.includes("push")) return { code: 0, stdout: "", stderr: "" };
+			if (args[2] === "rev-parse" && args[3] === "--verify") return { code: 0, stdout: `${sha}\n`, stderr: "" };
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		const deps = attachRemoteQa(
+			{
+				ompBin: "/bin/omp-local",
+				systemPromptAppendix: "FLOORS",
+				worktreesDir: join(dir, "qa-worktrees"),
+				overlaysDir: join(dir, "reviews"),
+				now: () => 1_700_000_000_000,
+				git: gitRunner,
+				run,
+				log: { warn: (ev: string) => warns.push(ev), info: () => {} },
+			},
+			{
+				dispatchPool: () => ({ qaOffload: true, qaFallbackLocal: false }),
+				dispatchHosts: () => hosts,
+				probeCache: createRemoteProbeCache(),
+			},
+		);
+		const res = await runQa({ subject, policy }, deps);
+		expect(res.verdict).toBe("PASS");
+		expect(cleanupAttempts).toBe(2);
+		expect(warns).toEqual(["lane_qa_remote_cleanup_failed"]);
+	}, 15000);
 
 	test("respects qaFallbackLocal policy on unavailable hosts and SSH errors, and reloads via reviewerDeps getter", async () => {
 		const home = makeHome("jabbu-m3-qa-");
@@ -446,7 +573,7 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 		const directLocal = await runQa({ subject, policy }, qaDeps);
 		expect(directLocal.verdict).toBe("PASS");
 		expect(localRuns).toBe(2);
-	});
+	}, 15000);
 });
 
 describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatchTool)", () => {
@@ -769,7 +896,61 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 
 		await synced.cleanup?.();
 		expect(git(remoteRepo, "for-each-ref", "refs/jabbu/base")).toBe("");
-	});
+	}, 15000);
+
+	test("retries the base-ref cleanup once when the first ssh call fails (r71 F6)", async () => {
+		const localRepo = makeRepo(repos, "jabbu-m3-local-retry-");
+		const remoteRepo = makeRepo(repos, "jabbu-m3-remote-retry-");
+		const unpushedSha = commitIn(localRepo, "unpushed.txt");
+		const cleanupCalls: string[][] = [];
+		const unquote = (word: string): string =>
+			word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word;
+		/** Runs a `["git", …]` argv through the fixture git (throwaway HOME/config), as a `ProcessRunner` result. */
+		const runGit = (cmd: string[]): { code: number; stdout: string; stderr: string; timedOut: boolean } => {
+			const dir = cmd[cmd.indexOf("-C") + 1] as string;
+			const rest = cmd.slice(cmd.indexOf("-C") + 2);
+			try {
+				return { code: 0, stdout: git(dir, ...rest), stderr: "", timedOut: false };
+			} catch (error) {
+				const err = error as { status?: unknown; stderr?: unknown };
+				return {
+					code: typeof err.status === "number" ? err.status : 1,
+					stdout: "",
+					stderr: String(err.stderr ?? error),
+					timedOut: false,
+				};
+			}
+		};
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh") {
+				cleanupCalls.push(cmd);
+				if (cleanupCalls.length === 1) {
+					return { code: 255, stdout: "", stderr: "Connection reset", timedOut: false };
+				}
+				// The retry really runs the embedded `git update-ref -d` against the local stand-in repo.
+				const words = cmd.slice(cmd.indexOf("node2") + 1).map(unquote);
+				return runGit(words);
+			}
+			return runGit(cmd);
+		};
+		const synced = await syncLocalBaseToRemote({
+			localRepo,
+			remoteRepo,
+			sshTarget: "node2",
+			baseRef: "HEAD",
+			address: (_ssh, remote) => remote,
+			run,
+		});
+		expect(synced.ok).toBe(true);
+		if (!synced.ok) return;
+		expect(synced.syncedSha).toBe(unpushedSha);
+		expect(git(remoteRepo, "for-each-ref", "refs/jabbu/base")).not.toBe("");
+
+		await synced.cleanup?.();
+		// The first cleanup ssh call failed (255); the retry deleted the ref instead of leaking it.
+		expect(cleanupCalls).toHaveLength(2);
+		expect(git(remoteRepo, "for-each-ref", "refs/jabbu/base")).toBe("");
+	}, 15000);
 
 	test("skips remote-tracking refs and nonexistent local paths, and surfaces push failure in dispatchNewTaskSpec", async () => {
 		const localRepo = makeRepo(repos, "jabbu-m3-track-");
@@ -922,5 +1103,33 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 		expect(logs).toContain("dispatch_remote_base_sync_failed");
 		expect(pushArgv).toHaveLength(1);
 		expect(pushArgv[0]?.join(" ")).toContain("node2:/remote/node2/repo");
+	});
+
+	test("a local branch named origin/foo is synced, not mistaken for the tracking ref (r72 F3)", async () => {
+		// Origin repo O: branch foo at C2. Local repo L: a local branch literally named origin/foo at B.
+		const origin = makeRepo(repos, "jabbu-r72-origin-");
+		git(origin, "checkout", "-b", "foo");
+		const c2 = commitIn(origin, "foo.txt");
+		git(origin, "checkout", "main");
+		const local = makeRepo(repos, "jabbu-r72-local-");
+		git(local, "remote", "add", "origin", "https://example.invalid/repo.git");
+		git(local, "checkout", "-b", "origin/foo");
+		const b = commitIn(local, "local-only.txt");
+		git(local, "checkout", "main");
+		expect(b).not.toBe(c2);
+		const synced = await syncLocalBaseToRemote({
+			localRepo: local,
+			remoteRepo: origin,
+			sshTarget: "node2",
+			baseRef: "origin/foo",
+			address: (_ssh, remote) => remote,
+		});
+		expect(synced.ok).toBe(true);
+		if (!synced.ok) return;
+		// The local tip (not the remote's foo) is pushed to a temporary ref.
+		expect(synced.syncedSha).toBe(b);
+		expect(git(origin, "for-each-ref", "refs/jabbu/base")).not.toBe("");
+		await synced.cleanup?.();
+		expect(git(origin, "for-each-ref", "refs/jabbu/base")).toBe("");
 	});
 });

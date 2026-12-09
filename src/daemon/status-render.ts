@@ -6,8 +6,8 @@ import { chatOriginKey, parseChatOrigin } from "../core/origin-key";
 import type { OmpState } from "../omp/driver";
 import type { ReadinessReport } from "../ops/functional-readiness";
 import { renderSloLines } from "../ops/slo-render";
+import type { MonitorsStatus, OriginStatus, StatusReport } from "../ops/status";
 import { formatLocal } from "../time";
-import type { MonitorsStatus, OriginStatus, StatusReport } from "./status";
 
 function renderMonitorsLine(monitors: MonitorsStatus, timezone: string): string {
 	if (monitors.count === 0) return "모니터 0개";

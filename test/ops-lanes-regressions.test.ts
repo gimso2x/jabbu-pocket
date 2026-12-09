@@ -5,10 +5,10 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { doctorCommand } from "../src/cli/index";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { openMonitorLedger } from "../src/monitors/ledger";
 import { applyMonitors, PortableApplyError } from "../src/monitors/portable";
 import { MAX_MONITORS, parseMonitorSpec } from "../src/monitors/spec";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { runBackup } from "../src/ops/backup";
 import { runRestore } from "../src/ops/restore";
 import { openStore } from "../src/store/db";

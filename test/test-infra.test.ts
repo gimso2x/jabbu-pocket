@@ -7,7 +7,8 @@ import { chmodSync, lstatSync, mkdirSync, realpathSync, rmSync, symlinkSync, uti
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { renderUnit, unitsCommand } from "../src/cli/units";
-import { dispatchEnv, herdrSshArgv, type ProcessRunner, remoteShellQuote, runOmpPrint } from "../src/dispatch/omp";
+import { dispatchEnv, herdrSshArgv, remoteShellQuote, runOmpPrint } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { createTaskHostOps } from "../src/tasks/host";
 import { FakeClock } from "./helpers/fake-clock";
 import { git, makeRepo } from "./helpers/git-fixtures";

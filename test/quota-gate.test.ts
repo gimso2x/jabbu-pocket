@@ -10,11 +10,11 @@ import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
 import { LIVE_FIELDS } from "../src/daemon/reload";
 import { DiscordChannel } from "../src/discord/channel";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { LaneManager } from "../src/lanes/manager";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { UsageResponse } from "../src/omp/usage-json";
 import {
 	clearQuotaLift,

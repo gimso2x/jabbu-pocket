@@ -6,24 +6,19 @@ import {
 	MAX_PAGES,
 	SingleFlightBackfill,
 } from "../channel/backfill";
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
+import { DISCORD_EPOCH_MS, snowflakeAt } from "../channel/discord-ids";
 import { errorFields, errorText } from "../channel/text";
 import type { IngestOutcome } from "../channel/types";
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import { type BackfillBatch, type BackfillPage, plainPage } from "./backfill-page";
-import {
-	DiscordCallError,
-	type DiscordMessageEvent,
-	DiscordRateLimitedError,
-	type DiscordTransport,
-} from "./transport";
+import type { DiscordMessageEvent, DiscordTransport } from "./transport";
 
 /** Discord's `limit` maximum for a channel's message list. */
 export const PAGE_LIMIT = 100;
 /** Discord JSON error codes of a channel the bot cannot read: Unknown Channel, Missing Access. */
 const UNREADABLE_CODES: ReadonlySet<number> = new Set([10003, 50001]);
-/** First millisecond of the Discord epoch (2015-01-01T00:00:00Z); a snowflake's top 42 bits count from here. */
-const DISCORD_EPOCH_MS = 1_420_070_400_000n;
 
 /** The watermark key of a channel; the removed Slack backfill used `ch:` / `thr:`, so the two never share a row. */
 export function discordCursorKey(channelId: string): string {
@@ -40,12 +35,6 @@ export function discordSentAt(platformMessageId: string): number | undefined {
 	const [, flake, edit] = /^(?:cut-)?\d+:(\d+)(?:#(?:edit:(.+)|handoff))?$/.exec(platformMessageId) ?? [];
 	const at = edit !== undefined ? Date.parse(edit) : flake === undefined ? undefined : snowflakeTime(flake);
 	return at === undefined || Number.isNaN(at) ? undefined : at;
-}
-
-/** The smallest snowflake of `ms`: `after=` it lists everything posted from that moment on. */
-export function snowflakeAt(ms: number): string {
-	const since = BigInt(Math.floor(ms)) - DISCORD_EPOCH_MS;
-	return String(since > 0n ? since << 22n : 0n);
 }
 
 /**
@@ -162,14 +151,12 @@ export class DiscordBackfill extends SingleFlightBackfill {
 		return true;
 	}
 
-	/** The first failure warns; the daily retry of a channel still unreadable is logged as info only. */
+	/** A channel that cannot be read (deleted or revoked) is skipped for a day; logged as info. */
 	#quarantine(key: string, channelId: string, error: string): void {
 		const at = this.#deps.now();
-		const again = this.#deps.cursors.getCursor(discordQuarantineKey(channelId)) !== undefined;
 		this.#quarantined.set(channelId, at);
 		this.#deps.cursors.setCursor(discordQuarantineKey(channelId), String(at));
-		if (again) this.#deps.log.info("backfill_requarantined", { target: key, error });
-		else this.#deps.log.warn("backfill_quarantined", { target: key, error });
+		this.#deps.log.info("backfill_quarantined", { target: key, error });
 	}
 
 	/** One channel's scan, then the recovery notice when it recorded anything. */

@@ -21,14 +21,15 @@ export const FOLLOWUPS_DDL = `CREATE TABLE IF NOT EXISTS followups (
 	set_at INTEGER,
 	fired INTEGER NOT NULL DEFAULT 0,
 	injected INTEGER NOT NULL DEFAULT 0,
-	close_on_peer INTEGER NOT NULL DEFAULT 0
+	close_on_peer INTEGER NOT NULL DEFAULT 0,
+	fired_marker_ts TEXT
 );
 CREATE INDEX IF NOT EXISTS followups_open_thread ON followups(thread_ref) WHERE closed_at IS NULL;
 CREATE INDEX IF NOT EXISTS followups_open_expiry ON followups(expires_at) WHERE closed_at IS NULL;`;
 
 /**
- * The timer columns of schema 18 as `[name, declaration]`: `migrateSchema` adds the ones a schema-17 table lacks.
- * Keep in step with `FOLLOWUPS_DDL`.
+ * The timer columns of schema 18, plus the fired marker of schema 20, as `[name, declaration]`: `migrateSchema`
+ * adds the ones a schema-17 table lacks. Keep in step with `FOLLOWUPS_DDL`.
  */
 export const FOLLOWUP_TIMER_COLUMNS: ReadonlyArray<readonly [string, string]> = [
 	["due_at", "INTEGER"],
@@ -39,6 +40,7 @@ export const FOLLOWUP_TIMER_COLUMNS: ReadonlyArray<readonly [string, string]> = 
 	["fired", "INTEGER NOT NULL DEFAULT 0"],
 	["injected", "INTEGER NOT NULL DEFAULT 0"],
 	["close_on_peer", "INTEGER NOT NULL DEFAULT 0"],
+	["fired_marker_ts", "TEXT"],
 ];
 
 export type FollowupCloseReason =
@@ -114,6 +116,11 @@ export class FollowupLedger {
 		return row.n;
 	}
 
+	/** Whether any follow-up of the thread was ever armed, open or closed: the thread existed. */
+	hasRow(threadRef: string): boolean {
+		return this.#db.query("SELECT 1 FROM followups WHERE thread_ref = ? LIMIT 1").get(threadRef) !== null;
+	}
+
 	/** Closes one open row; the row it closed, or `undefined` when it is unknown or was closed already. */
 	close(id: number, reason: FollowupCloseReason, now: number): FollowupRow | undefined {
 		return this.#db.transaction((): FollowupRow | undefined => {
@@ -133,15 +140,12 @@ export class FollowupLedger {
 	 */
 	closeThread(threadRef: string, reason: FollowupCloseReason, now: number): FollowupRow[] {
 		return this.#db.transaction((): FollowupRow[] => {
+			const openWaits = "thread_ref = ? AND closed_at IS NULL AND set_at IS NULL";
 			const raws = this.#db
-				.query(
-					`SELECT ${COLUMNS} FROM followups WHERE thread_ref = ? AND closed_at IS NULL AND set_at IS NULL ORDER BY id`,
-				)
+				.query(`SELECT ${COLUMNS} FROM followups WHERE ${openWaits} ORDER BY id`)
 				.all(threadRef) as RawRow[];
 			this.#db
-				.query(
-					"UPDATE followups SET closed_at = ?, close_reason = ? WHERE thread_ref = ? AND closed_at IS NULL AND set_at IS NULL",
-				)
+				.query(`UPDATE followups SET closed_at = ?, close_reason = ? WHERE ${openWaits}`)
 				.run(now, reason, threadRef);
 			return raws.map(toRow);
 		})();

@@ -6,12 +6,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DiscordCallError } from "../src/channel/discord-errors";
 import type { JabbuConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon, type IpcServer, startIpcServer } from "../src/daemon/ipc";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
-import { type CreateMessageArgs, DiscordCallError, type DiscordChannelInfo } from "../src/discord/transport";
+import type { CreateMessageArgs, DiscordChannelInfo } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
@@ -32,7 +33,17 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const LABEL = "코드 지도";
 const NOTE = "점검해";
-const TIMER_COLUMNS = ["due_at", "note", "cron", "zone", "set_at", "fired", "injected", "close_on_peer"];
+const TIMER_COLUMNS = [
+	"due_at",
+	"note",
+	"cron",
+	"zone",
+	"set_at",
+	"fired",
+	"injected",
+	"close_on_peer",
+	"fired_marker_ts",
+];
 
 interface RawTimerRow {
 	fired: number;
@@ -46,9 +57,15 @@ class HookTransport extends WaitingDiscordTransport {
 	onPost: ((text: string) => void) | undefined;
 	readonly unreachable = new Set<string>();
 	postError: DiscordCallError | undefined;
+	/** Throw `postError` only for posts whose text starts with this prefix; the rest post normally. */
+	postErrorPrefix: string | undefined;
 
 	override async createMessage(args: CreateMessageArgs): Promise<{ id: string }> {
-		if (this.postError !== undefined) throw this.postError;
+		if (
+			this.postError !== undefined &&
+			(this.postErrorPrefix === undefined || (args.content ?? "").startsWith(this.postErrorPrefix))
+		)
+			throw this.postError;
 		this.onPost?.(args.content ?? "");
 		return super.createMessage(args);
 	}
@@ -475,6 +492,65 @@ describe("timers on a daemon", () => {
 		}, 15_000);
 	});
 
+	describe("case 7c: ingest returned, markInjected never ran", () => {
+		/**
+		 * A crash between `ingestOwnerText` returning and `markInjected`: the turn is recorded (the wake is in
+		 * the ledger) but `injected` never catches up. Stubbing `markInjected` to a no-op leaves exactly that
+		 * durable state; the restart then runs the settler on it.
+		 */
+		function faultMarkInjected(): () => void {
+			const ledger = daemon.store.followups.timers;
+			const markInjected = ledger.markInjected.bind(ledger);
+			ledger.markInjected = () => false;
+			return () => {
+				ledger.markInjected = markInjected;
+			};
+		}
+
+		test("a one-shot whose turn was recorded closes as fired, with no missed warning", async () => {
+			const { id } = await armIn("2m");
+			clock.t += 3 * MIN;
+			const restore = faultMarkInjected();
+			await daemon.sweep();
+			restore();
+			expect(wakes()).toHaveLength(1);
+			expect(openTimers()[0]).toMatchObject({ id, fired: 1, injected: 0 });
+			await restart();
+			await daemon.sweep();
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toEqual([]);
+			// The notice is recorded synchronously and delivered by the pump afterwards, so the recorded
+			// deliveries — not the posts so far — are what prove no warning was raised.
+			expect(daemon.store.listDeliveries().filter((d) => d.body.includes("발사가 끝까지 가지 못했습니다"))).toEqual([]);
+			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 1, close_reason: "fired" });
+			expect(openTimers()).toEqual([]);
+			await daemon.sweep();
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toEqual([]);
+		});
+
+		test("a cron occurrence whose turn was recorded stays open with injected caught up, silently", async () => {
+			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			clock.t += 12 * MIN;
+			const restore = faultMarkInjected();
+			await daemon.sweep();
+			restore();
+			expect(wakes()).toHaveLength(1);
+			expect(openTimers()[0]).toMatchObject({ id, fired: 1, injected: 0 });
+			await restart();
+			await daemon.sweep();
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toEqual([]);
+			// The notice is recorded synchronously and delivered by the pump afterwards, so the recorded
+			// deliveries — not the posts so far — are what prove no warning was raised.
+			expect(daemon.store.listDeliveries().filter((d) => d.body.includes("발사가 끝까지 가지 못했습니다"))).toEqual([]);
+			expect(openTimers()[0]).toMatchObject({ id, fired: 1, injected: 1 });
+			// The next slot still fires occurrence #2.
+			const row = openTimers()[0];
+			clock.t = row?.dueAt ?? clock.t;
+			await daemon.sweep();
+			expect(wakes()).toHaveLength(2);
+			expect(wakes()[1]).toStartWith("[자동 후속] 타이머 반복 #2");
+		});
+	});
+
 	describe("case 8: drain", () => {
 		test("draining holds the fire, undrained fires it once", async () => {
 			await armIn("2m");
@@ -557,6 +633,30 @@ describe("timers on a daemon", () => {
 			await daemon.sweep();
 			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(1);
 			expect(openTimers()).toHaveLength(1);
+		});
+	});
+
+	describe("case 8b: the status post fails after the turn was recorded", () => {
+		test("a refused ⏳ post is contained: the occurrence is still marked injected, with no missed warning", async () => {
+			const { id } = await armIn("2m");
+			clock.t += 3 * MIN;
+			// The ⏳ status post is the `begin` step of `recordInbound`, after the inbound row is recorded and
+			// the turn dispatched. A refused post is contained by the status machinery (`status_create_failed`,
+			// `status-message.ts`) and never throws out of `ingestOwnerText`, so the fire completes normally;
+			// the `fireOne` catch guard covers any other post-record throw instead.
+			transport.postError = new DiscordCallError("ambiguous", "discord_http_500:500 Internal Server Error", 500);
+			transport.postErrorPrefix = "⏳";
+			await daemon.sweep();
+			transport.postError = undefined;
+			transport.postErrorPrefix = undefined;
+			expect(logs.some((line) => line.includes("status_create_failed"))).toBe(true);
+			expect(wakes()).toHaveLength(1);
+			expect(logs.some((line) => line.includes("timer_fire_failed"))).toBe(false);
+			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 1, close_reason: "fired" });
+			expect(openTimers()).toEqual([]);
+			await daemon.sweep();
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toEqual([]);
+			expect(wakes()).toHaveLength(1);
 		});
 	});
 
@@ -788,6 +888,47 @@ describe("timers on a daemon", () => {
 			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
 		});
 	});
+
+	describe("case 15: an expiry warning for a deleted thread never leaks into the parent", () => {
+		test("r72 F1: a one-shot expiry notice for a thread deleted after a restart fails definitively, not in the parent", async () => {
+			const { id } = await armIn("2m");
+			// No owner message in the thread first: the timer's own row is the only record the thread ever
+			// existed — and the expiry closes it in the same transaction that records the warning, so by
+			// delivery time no open follow-up is left to prove the thread existed.
+			await restart((next) => next.unreachable.add(THREAD));
+			clock.t += 2 * MIN + DAY + 1000;
+			await daemon.sweep();
+			expect(rawRow(id)).toMatchObject({ fired: 0, close_reason: "expired" });
+			// The notice is recorded by the first sweep and pumped by the second: it must fail definitively
+			// instead of replying in the parent channel to the dead thread root.
+			await daemon.sweep();
+			expect(warnings("24시간 넘게 늦어")).toHaveLength(0);
+			expect(transport.calls.filter((call) => call.method === "createMessage" && call.channelId === CHANNEL)).toEqual(
+				[],
+			);
+			const [notice] = daemon.store.listDeliveries({ originKey: ORIGIN });
+			expect(notice).toMatchObject({ state: "pending", attempts: 1, threadRef: THREAD_REF });
+			expect(notice?.opRef.startsWith("notify:")).toBe(true);
+			expect(notice?.lastError).toContain("discord thread deleted");
+		});
+
+		test("r72 F1: a wait row's expiry notice for a thread deleted after a restart fails the same way", async () => {
+			await arm({ ttlMin: 1 });
+			await restart((next) => next.unreachable.add(THREAD));
+			clock.t += 61 * MIN;
+			await daemon.sweep();
+			expect(openAll()).toBe(0);
+			await daemon.sweep();
+			expect(warnings("자동 후속이 1분 안에 안 왔습니다")).toHaveLength(0);
+			expect(transport.calls.filter((call) => call.method === "createMessage" && call.channelId === CHANNEL)).toEqual(
+				[],
+			);
+			const [notice] = daemon.store.listDeliveries({ originKey: ORIGIN });
+			expect(notice).toMatchObject({ state: "pending", attempts: 1, threadRef: THREAD_REF });
+			expect(notice?.opRef.startsWith("notify:")).toBe(true);
+			expect(notice?.lastError).toContain("discord thread deleted");
+		});
+	});
 });
 
 describe("ledger", () => {
@@ -834,6 +975,23 @@ describe("ledger", () => {
 		const closed = timers.arm(input("둘"));
 		expect(store?.followups.close(closed, "disarmed", T0)).toBeDefined();
 		expect(timers.claimOccurrence(closed, 0, null)).toBe(false);
+	});
+
+	test("case 2b: recordFiredMarker links an occurrence to its marker; markInjected clears it", () => {
+		const { timers } = open().followups;
+		const id = timers.arm(input("하나"));
+		expect(timers.claimOccurrence(id, 0, null)).toBe(true);
+		expect(timers.unsettledMarked()).toEqual([]);
+		const marker = `${CHANNEL}:${THREAD}`;
+		expect(timers.recordFiredMarker(id, 2, marker)).toBe(false);
+		expect(timers.recordFiredMarker(id, 1, marker)).toBe(true);
+		const marked = timers.unsettledMarked();
+		expect(marked).toHaveLength(1);
+		expect(marked[0]).toMatchObject({ id, fired: 1, injected: 0, firedMarkerTs: marker });
+		expect(timers.recordFiredMarker(id, 1, marker)).toBe(true);
+		expect(timers.markInjected(id, 1)).toBe(true);
+		expect(timers.unsettledMarked()).toEqual([]);
+		expect(timers.recordFiredMarker(id, 1, marker)).toBe(false);
 	});
 
 	test("case 7b: settleMissed warns inside the settle transaction — a failed warning leaves the row open", () => {

@@ -56,7 +56,7 @@ export interface OmpUpdaterDeps {
 	versionOf: (exe: string) => Promise<string>;
 	/** The bot's trial for an executable (runtime check, one RPC turn, one `omp -p`). */
 	trial: (exe: string) => Promise<{ ok: boolean; detail: string }>;
-	/** Short install-point check after the swap (runtime check + `--version`); absent: `--version` through the link. */
+	/** Short install-point check after swap or rollback (runtime check + `--version`); absent: `--version` through the link. */
 	verifyInstall?: (exe: string) => Promise<{ ok: boolean; detail: string }>;
 	/** PATH lookup of `omp` for the default candidate; null when PATH has none. */
 	ompOnPath: () => string | null;
@@ -193,48 +193,31 @@ const restore = async (
 		deps.out(`omp_update stage=rollback ok=false detail=${detail}`);
 		return { ok: false, detail };
 	}
-	// The version read IS the rollback verification: a target that answers no version is a dangling link, not a
-	// restored install, so its failure is a failed rollback (never a successful one with "unknown" pencilled in).
-	let version: string;
-	try {
-		version = await deps.versionOf(snap.executable);
-	} catch (error) {
-		const detail = error instanceof Error ? error.message : String(error);
-		const failed = `restored link to ${snap.target} but --version failed: ${detail}`;
+	const check = await checkInstall(deps, snap.executable).catch((error) => ({
+		ok: false,
+		detail: String(error instanceof Error ? error.message : error),
+	}));
+	if (!check.ok) {
+		const failed = `restored link to ${snap.target} but ${deps.verifyInstall ? "" : "--version failed: "}${check.detail}`;
 		steps.push(`rollback failed: ${failed}`);
 		deps.out(`omp_update stage=rollback ok=false detail=${failed}`);
 		return { ok: false, detail: failed };
 	}
-	steps.push(`rollback to ${snap.target} (version ${version})`);
-	deps.out(`omp_update stage=rollback ok=true target=${snap.target} version=${version}`);
-	return { ok: true, detail: `restored ${snap.target} (version ${version})` };
+	steps.push(`rollback to ${snap.target} (version ${check.detail})`);
+	deps.out(`omp_update stage=rollback ok=true target=${snap.target} version=${check.detail}`);
+	return { ok: true, detail: `restored ${snap.target} (version ${check.detail})` };
 };
-
 /**
- * The short install-point check after a swap: the link resolves and the binary answers. The full trial already ran
- * against the candidate, so this only proves the installed link serves it. `verifyInstall` (the CLI's runtime check
- * + `--version`) wins when provided; otherwise `--version` through the link is the check.
+ * The short install-point check (after a swap, and on a rollback's restored link): the link resolves and the binary
+ * answers. `verifyInstall` (runtime check + `--version`) wins when provided; otherwise `--version` is the check.
  */
-const verifyInstallPoint = async (
-	deps: OmpUpdaterDeps,
-	exe: OmpExeInfo,
-	steps: string[],
-): Promise<{ ok: boolean; detail: string }> => {
-	let result: { ok: boolean; detail: string };
-	if (deps.verifyInstall !== undefined) {
-		result = await deps.verifyInstall(exe.path);
-	} else {
-		try {
-			result = { ok: true, detail: await deps.versionOf(exe.path) };
-		} catch (error) {
-			result = { ok: false, detail: error instanceof Error ? error.message : String(error) };
-		}
+const checkInstall = async (deps: OmpUpdaterDeps, exe: string): Promise<{ ok: boolean; detail: string }> => {
+	if (deps.verifyInstall !== undefined) return deps.verifyInstall(exe);
+	try {
+		return { ok: true, detail: await deps.versionOf(exe) };
+	} catch (error) {
+		return { ok: false, detail: error instanceof Error ? error.message : String(error) };
 	}
-	steps.push(`verify ${exe.path}: ${result.ok ? "ok" : `failed (${result.detail})`}`);
-	deps.out(
-		`omp_update stage=verify ok=${result.ok}${result.ok ? ` version=${result.detail}` : ` detail=${result.detail}`}`,
-	);
-	return result;
 };
 
 const applyUpdate = async (
@@ -298,7 +281,11 @@ const applyUpdate = async (
 	}
 	steps.push(`swap link ${snap.target} -> ${candidate.path}`);
 	deps.out(`omp_update stage=swap from=${snap.target} to=${candidate.path}`);
-	const verify = await verifyInstallPoint(deps, current, steps);
+	const verify = await checkInstall(deps, current.path);
+	steps.push(`verify ${current.path}: ${verify.ok ? "ok" : `failed (${verify.detail})`}`);
+	deps.out(
+		`omp_update stage=verify ok=${verify.ok}${verify.ok ? ` version=${verify.detail}` : ` detail=${verify.detail}`}`,
+	);
 	if (verify.ok) {
 		deps.out(`omp_update ok executable=${current.path} version=${candidate.version}`);
 		return { ok: true, mode: "apply", current, candidate, steps, trial };

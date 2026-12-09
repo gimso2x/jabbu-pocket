@@ -20,7 +20,7 @@ import {
 	type SnapshotDeps,
 } from "../src/dashboard/snapshot";
 import { snapshotReader } from "../src/dashboard/snapshot-assembly";
-import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import type { Gate } from "../src/ops/gates";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";

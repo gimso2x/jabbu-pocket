@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { type LaneMeta, laneOriginKey } from "../src/lanes/status";
+import { laneOriginKey } from "../src/core/origin-prefixes";
 import { closedTexts } from "../src/lanes/sync";
 import { closedSettled, tickLanes } from "../src/lanes/tick-lanes";
 import type { Store } from "../src/store/db";
+import type { LaneMeta } from "../src/store/lane-meta";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { laneHarness } from "./helpers/lane-harness";
 

@@ -18,6 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { OriginRouter, sessionDirFor } from "../src/core/origin";
+import { monitorOrigin } from "../src/core/origin-prefixes";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import {
@@ -25,7 +26,6 @@ import {
 	type EventStage,
 	MONITOR_INCIDENT_REPEAT_MS,
 	type MonitorEventRow,
-	monitorOrigin,
 	nextFireOf,
 	openMonitorLedger,
 } from "../src/monitors/ledger";
@@ -545,10 +545,70 @@ describe("monitors: restart catch-up", () => {
 		expect(summary.skippedCatchUp).toBe(1439 + 1417);
 		expect(slots().filter((s) => s.state === "claimed")).toHaveLength(24);
 		// One tick records only the per-tick cap; the rest carries over to the following ticks.
-		expect(age()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
-		expect(over()).toBe(0);
+		expect(age()).toBe(0);
+		expect(over()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
 		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1)
 			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
+		expect(age()).toBe(1000);
+		expect(over()).toBe(1417);
+		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+	});
+
+	test("minutely monitor down for 48h: a restart mid-drain still records every skipped slot", async () => {
+		behavior.holdTurns = true;
+		const monitor = cronMonitor("* * * * *");
+		clock.advance(48 * HOUR);
+		const summary = await run();
+		const slots = () => store.monitors.listSlots(monitor.id);
+		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
+		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
+		expect(summary.claimed).toBe(24);
+		// 1439 too-old fires (first 24h, 1000 rowed) + 1417 over-limit fires (last 24h past the 24 replays).
+		expect(summary.skippedCatchUp).toBe(1439 + 1417);
+		expect(slots().filter((s) => s.state === "claimed")).toHaveLength(24);
+		// One tick records only the per-tick cap; the rest carries over to the following ticks.
+		expect(age()).toBe(0);
+		expect(over()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
+		// The cursor stays at the outage's start, not `now`: the drain resumes from the rows already recorded.
+		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(T0);
+		// Restart mid-drain: a new scheduler on the same store, same clock — the in-memory carry is gone.
+		scheduler.stop();
+		scheduler = new MonitorScheduler({
+			store,
+			router,
+			clock,
+			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+			scriptsRoot: scriptsRoot(),
+			workspaceDir: join(dir, "workspace"),
+			homeDir: dir,
+			frozen: () => frozenState,
+		});
+		scheduler.start();
+		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1)
+			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
+		expect(age()).toBe(1000);
+		expect(over()).toBe(1417);
+		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+	});
+
+	test("r72 F2: a clock that advances between drain ticks loses over-limit slots", async () => {
+		behavior.holdTurns = true;
+		const monitor = cronMonitor("* * * * *");
+		clock.advance(48 * HOUR);
+		const summary = await run();
+		const slots = () => store.monitors.listSlots(monitor.id);
+		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
+		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
+		expect(summary.claimed).toBe(24);
+		expect(summary.skippedCatchUp).toBe(1439 + 1417);
+		expect(age()).toBe(0);
+		expect(over()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
+		// Production sweeps run every 15 s, so the clock moves between drain ticks: the over-limit list
+		// rotates as `windowStart` slides, and each section resumes from its own recorded watermark (r72 F2).
+		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1) {
+			clock.advance(MINUTE);
+			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
+		}
 		expect(age()).toBe(1000);
 		expect(over()).toBe(1417);
 		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
@@ -565,8 +625,8 @@ describe("monitors: restart catch-up", () => {
 		expect(summary.claimed).toBe(24);
 		// 1000 too-old rows + a tail count capped at 10_000, plus the 1417 over-limit fires of the last day.
 		expect(summary.skippedCatchUp).toBe(11_000 + 1417);
-		expect(age()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
-		expect(over()).toBe(0);
+		expect(age()).toBe(0);
+		expect(over()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
 		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1)
 			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
 		expect(age()).toBe(1000);
@@ -1594,11 +1654,8 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 				const [event] = store.monitors.listEvents({ monitorId: monitor.id });
 				const env = keysOf(event?.answer);
 				expect([...env.keys()].filter((key) => !allowed.includes(key))).toEqual([]);
-				expect([env.get("HOME"), env.get("JABBU_HOME"), env.get("JABBU_MONITOR_ID")]).toEqual([
-					process.env.HOME,
-					dir,
-					monitor.id,
-				]);
+				// The event answer is redacted, and redact() masks the user's home directory path as `~`.
+				expect([env.get("HOME"), env.get("JABBU_HOME"), env.get("JABBU_MONITOR_ID")]).toEqual(["~", dir, monitor.id]);
 				expect(env.has("PATH") && env.has("LANG")).toBe(true);
 			}
 		} finally {

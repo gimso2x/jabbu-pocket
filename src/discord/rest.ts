@@ -1,5 +1,6 @@
 import { stat } from "node:fs/promises";
 import { basename } from "node:path";
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { type ApplicationInfo, parseApplicationInfo } from "./app-check";
 import type { CreateForumPostArgs } from "./forum-tags";
 import { readCappedResponseText } from "./response-body";
@@ -7,10 +8,8 @@ import { GLOBAL_EXEMPT, routeKey } from "./rest-route";
 import {
 	type AllowedMentions,
 	type CreateMessageArgs,
-	DiscordCallError,
 	type DiscordChannelInfo,
 	type DiscordMessageEvent,
-	DiscordRateLimitedError,
 	type EditMessageArgs,
 	type FollowupInteractionArgs,
 	type ListMessagesArgs,

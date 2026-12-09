@@ -3,16 +3,16 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { TOP_LEVEL_TS } from "../core/normalize";
+import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { previewMemo } from "../core/preview-line";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
 import { discordSentAt } from "../discord/backfill";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { INBOUND_STARVATION_MS } from "../ops/gates";
-import { redact } from "../redact";
 import type { ContextLoad } from "./context-load";
 import { readLaneTitleMap } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { readDb } from "./read-db";
+import { cleanError } from "./section-cache";
 import type { SessionModel } from "./session-model";
 
 const TURN_LIMIT = 200;
@@ -20,7 +20,6 @@ const TURN_LIMIT = 200;
 const THREAD_WINDOW_MS = 24 * 3_600_000;
 const THREAD_LIMIT = 200;
 const THREAD_RECENT = 20;
-const ERROR_CHARS = 200;
 
 const TURN_COLUMNS = `inbound_id, platform_message_id, origin_key, text_ref, thread_ref, created_at, dispatched_at,
 	last_event_at, CASE state WHEN 'sending' THEN 'dispatched' ELSE state END AS state`;
@@ -80,7 +79,7 @@ export interface ThreadInfo {
 	kind: TurnKind;
 	/** The thread's first turn as one masked line; a monitor's name for monitor threads. */
 	title: string;
-	/** attention: an open turn is stalled, or none is open and the last failed · working: a turn is open · done. */
+	/** attention: an open turn is stalled, or none is open and the last failed (not on a closed lane) · working: a turn is open · done. */
 	column: ThreadColumn;
 	latest: ThreadTurn & Pick<TurnInfo, "ageMs" | "silentMs" | "stalled" | "waitReason">;
 	/** Turns open or active within {@link THREAD_WINDOW_MS}. */
@@ -188,6 +187,10 @@ function readInstallTurns(
 				).map((r) => r.origin_key)
 			: [],
 	);
+	// A done-claimed lane's open turn waits on the core's verdict (checks, or an integrity card stored without origin).
+	const lanes = rows<{ origin_key: string; status: string }>(handle, "SELECT origin_key, status FROM lanes");
+	const laneStatus = new Map(lanes.map((l) => [l.origin_key, l.status]));
+	for (const l of lanes) if (l.status === "done-claimed") waitingOnOwner.add(l.origin_key);
 	const running = new Set(open.filter((r) => r.state === "dispatched").map((r) => r.origin_key));
 	const previewOf = previewMemo(); // one request is shown by several queries of a build
 	const turnOf = (r: TurnSql): TurnInfo => {
@@ -247,20 +250,12 @@ function readInstallTurns(
 	const ACTIVE = "COALESCE(last_event_at, dispatched_at, created_at)";
 	const threadModel = (key: string): SessionModel | undefined => {
 		try {
-			const [origin] = rows<{
-				session_dir: string;
-				session_file: string | null;
-				model: string | null;
-				thinking: string | null;
-			}>(handle, "SELECT session_dir, session_file, model, thinking FROM origins WHERE origin_key = ?", key);
-			return origin === undefined
-				? undefined
-				: sessionModel({
-						sessionDir: origin.session_dir,
-						sessionFile: origin.session_file,
-						model: origin.model,
-						thinking: origin.thinking,
-					});
+			const [origin] = rows<Parameters<typeof sessionModel>[0]>(
+				handle,
+				"SELECT session_dir AS sessionDir, session_file AS sessionFile, model, thinking FROM origins WHERE origin_key = ?",
+				key,
+			);
+			return origin === undefined ? undefined : sessionModel(origin);
 		} catch {
 			return undefined;
 		}
@@ -320,7 +315,7 @@ function readInstallTurns(
 		const column: ThreadColumn =
 			stalledCount > 0 ||
 			openTurns.some((turn) => turn.state === "uncertain") ||
-			(openTurns.length === 0 && latest.state === "failed_notified")
+			(openTurns.length === 0 && latest.state === "failed_notified" && laneStatus.get(key) !== "closed")
 				? "attention"
 				: openTurns.length > 0 || threadJobs.length > 0
 					? "working"
@@ -388,7 +383,7 @@ export function buildTurnsSection(
 			threads.push(...peerTurns.threads);
 		} catch (error) {
 			const msg = error instanceof Error ? error.message : String(error);
-			const detail = redact(msg).replace(/\s+/g, " ").trim().slice(0, ERROR_CHARS);
+			const detail = cleanError(msg);
 			peerErrors.push({ install: peer.name, error: `db를 읽지 못함: ${detail}` });
 		}
 	}

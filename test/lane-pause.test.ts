@@ -9,13 +9,13 @@ import { PENDING_ALERT_AFTER } from "../src/daemon/daemon-constants";
 import { classifyLaneControl } from "../src/lanes/control";
 import { laneLandBlockers } from "../src/lanes/land";
 import { CLAIM_GRACE_MS, PROGRESS_INTERVAL_MS } from "../src/lanes/manager-constants";
-import type { LaneRow } from "../src/lanes/status";
 import type { VerifyResult } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import type { OmpState } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { collectGates, LANE_STUCK_MS, ORIGIN_SILENT_MS } from "../src/ops/gates";
 import { redact } from "../src/redact";
+import type { LaneRow } from "../src/store/lane-rows";
 import {
 	CHANNEL,
 	discordBinding,

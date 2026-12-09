@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import type { TaskRisk } from "../src/tasks/docs";
+import type { TaskRisk } from "../src/lane-meta-deps";
 import { pathRiskFloor, shownHits } from "../src/tasks/protected-paths";
 
 export interface DiffStat {

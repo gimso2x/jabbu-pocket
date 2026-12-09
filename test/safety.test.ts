@@ -13,11 +13,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
+import { monitorOrigin } from "../src/core/origin-prefixes";
 import type { Daemon } from "../src/daemon/daemon";
 import { DiscordChannel } from "../src/discord/channel";
 import type { DiscordInteraction } from "../src/discord/transport";
+import { buildDispatchTool } from "../src/dispatch/tool";
 import { createLogger } from "../src/log";
-import { monitorOrigin } from "../src/monitors/ledger";
 import { buildChildEnv } from "../src/omp/env";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearSecretIndex, indexSecretValue, redact } from "../src/redact";
@@ -741,7 +742,8 @@ describe("host tools", () => {
 				timers,
 				store: memoryApprovalStore(),
 			}),
-			ompExecutable: "/omp",
+			dispatchTool: (approve) =>
+				buildDispatchTool({ originKey, ompExecutable: "/omp", log: quietLog(), homeDir, workspaceDir, approve }),
 			log: quietLog(),
 			homeDir,
 			workspaceDir,
@@ -857,8 +859,8 @@ describe("host tools", () => {
 		const monitor = build("monitor/m1").find((tool) => tool.name === "jabbu_dispatch");
 		expect(lane).toBeUndefined();
 		expect(monitor).toBeUndefined();
-		// No ompExecutable → not registered (defensive: daemon always passes one for chat origins).
-		const withoutOmp = build(ORIGIN, { ompExecutable: undefined });
+		// No dispatch tool builder → not registered (the daemon passes one for chat origins).
+		const withoutOmp = build(ORIGIN, { dispatchTool: undefined });
 		expect(withoutOmp.find((tool) => tool.name === "jabbu_dispatch")).toBeUndefined();
 		// A thread session is a chat surface too: dispatch registers and the parent channel resolves.
 		const thread = build(THREAD_ORIGIN).find((tool) => tool.name === "jabbu_dispatch");

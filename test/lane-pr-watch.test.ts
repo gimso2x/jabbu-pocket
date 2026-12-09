@@ -15,11 +15,11 @@ import {
 	prWatchLine,
 	prWatchPass,
 } from "../src/lanes/pr-watch";
-import type { LanePrWatch } from "../src/lanes/status";
 import { parsePrWatchCommand } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import type { LanePrWatch } from "../src/store/lane-meta";
 import {
 	CHANNEL,
 	discordBinding,

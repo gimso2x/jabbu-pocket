@@ -1,5 +1,6 @@
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
-import { dispatchEnv, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { dispatchEnv, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
 import { type BrowserBreakdown, parseBrowserPs, parseMemoryPressure } from "./host-signals";
 
@@ -71,8 +72,7 @@ export function buildRemoteProbeScript(workDir?: string): string {
 		`case "$RAW" in ""|"~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#"~/"}" ;; *) WD="$RAW" ;; esac`,
 		'[ -d "$WD" ] || WD="$HOME"',
 		"awk '/^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SwapTotal|SwapFree):/{printf \"MEM %s %s\\n\",$1,$2}' /proc/meminfo 2>/dev/null || true",
-		"awk '{printf \"LOAD %s\\n\",$3}' /proc/loadavg 2>/dev/null || true",
-		"awk '{printf \"LAVG %s %s %s\\n\",$1,$2,$3}' /proc/loadavg 2>/dev/null || true",
+		"awk '{printf \"LOAD %s\\nLAVG %s %s %s\\n\",$3,$1,$2,$3}' /proc/loadavg 2>/dev/null || true",
 		"awk '{printf \"PRESS %s\\n\",$0}' /proc/pressure/memory 2>/dev/null || true",
 		'printf "CPUS %s\\n" "$(nproc 2>/dev/null || echo 1)"',
 		'df -P -B1 "$WD" 2>/dev/null | awk \'NR==2{printf "DISK %s %s\\n",$4,$2}\' || true',

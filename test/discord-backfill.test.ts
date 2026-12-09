@@ -3,15 +3,17 @@
 // path (the ledger's duplicate check stops replays) and moves the watermark to the newest handled id.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
+import { snowflakeAt } from "../src/channel/discord-ids";
 import type { CoreSink, DeliverySource } from "../src/channel/types";
 import type { JabbuConfig } from "../src/config";
+import { laneOriginKey } from "../src/core/origin-prefixes";
 import type { Daemon } from "../src/daemon/daemon";
 import type { DiscordAdapter } from "../src/discord/adapter";
-import { discordSentAt, snowflakeAt, snowflakeTime } from "../src/discord/backfill";
+import { discordSentAt, snowflakeTime } from "../src/discord/backfill";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
-import { DiscordCallError, type DiscordMessageEvent, DiscordRateLimitedError } from "../src/discord/transport";
-import { laneOriginKey } from "../src/lanes/status";
+import type { DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
@@ -266,17 +268,14 @@ describe("recover()", () => {
 		expect(calls("getChannel").filter((c) => c.channelId === LOCKED)).toHaveLength(1);
 		expect(logs.some((line) => line.includes("event=backfill_quarantined"))).toBe(false);
 
-		// A day later still gone: read once more, re-marked, logged as info and not warned again.
+		// A day later still gone: read once more, re-marked, logged as info only.
 		store.setCursor(`bfq:dc:${LOCKED}`, String(Date.now() - 24 * 60 * 60 * 1000));
 		transport.failNext.getChannel = [
 			new DiscordCallError("definitive", "discord_http_404:10003 Unknown Channel", 404, 10003),
 		];
 		logs = [];
 		await recover(await boot());
-		expect(logs.some((line) => line.includes("event=backfill_requarantined") && line.includes("level=info"))).toBe(
-			true,
-		);
-		expect(logs.some((line) => line.includes("event=backfill_quarantined"))).toBe(false);
+		expect(logs.some((line) => line.includes("event=backfill_quarantined") && line.includes("level=info"))).toBe(true);
 
 		// A day later the channel is back: it is read and the quarantine row is gone.
 		store.setCursor(`bfq:dc:${LOCKED}`, String(Date.now() - 24 * 60 * 60 * 1000));

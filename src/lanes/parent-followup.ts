@@ -1,9 +1,9 @@
 import { cutCodePointSafe, errorFields } from "../channel/text";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { threadRefOfOrigin } from "../core/normalize";
+import type { LaneLandState, LaneRow } from "../store/lane-rows";
 import type { LaneManagerDeps } from "./manager-types";
 import { laneRunSeq } from "./proof-card-guard";
-import type { LaneLandState, LaneRow } from "./status";
 
 /** How a landing ended, as the parent conversation's `[자동 후속]` says it; states still moving have no label. */
 const PARENT_LAND_LABEL: Partial<Record<LaneLandState, string>> = {

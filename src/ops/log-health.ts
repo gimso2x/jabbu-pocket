@@ -1,6 +1,6 @@
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { LOG_FILES } from "../ops/logfile";
+import { LOG_FILES } from "./logfile";
 
 /** Live log file facts, read cheaply; `undefined` when the daemon has never started in the home. */
 export interface LogHealth {

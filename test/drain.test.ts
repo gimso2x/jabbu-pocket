@@ -5,13 +5,7 @@ import { waitForDrain } from "../src/cli/drain";
 import type { Daemon } from "../src/daemon/daemon";
 import { DRAIN_DEFERRED_COMMAND_TEXT } from "../src/daemon/daemon-constants";
 import { callDaemon } from "../src/daemon/ipc";
-import {
-	CONTINUE_NOTICE,
-	CONTINUE_PROMPT,
-	INTERRUPTED_NOTICE,
-	RESTART_CUT_FILE,
-	type RestartCut,
-} from "../src/daemon/recovery";
+import { INTERRUPTED_NOTICE } from "../src/daemon/recovery";
 import {
 	RESTART_NOTICE_FILE,
 	RESTART_NOTICE_STALE_MS,
@@ -21,6 +15,7 @@ import {
 import { renderStatusText } from "../src/daemon/status-render";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
+import { CONTINUE_NOTICE, CONTINUE_PROMPT, RESTART_CUT_FILE, type RestartCut } from "../src/ops/recovery-restart-cut";
 import { redact } from "../src/redact";
 import { RESTART_CUT_CARD_TEXT } from "../src/safety/approval";
 import {

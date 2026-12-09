@@ -1,4 +1,5 @@
 import { CI_GRACE_MS, CI_TIMEOUT_MS } from "../config-validate";
+import type { LanePrLand, PrLandOutcome, PrStep } from "../lane-meta-deps";
 import { cleanUp, worktreeDrift } from "./land";
 import { githubRepoOfUrl } from "./pr";
 import { type CiRead, readCi } from "./pr-ci";
@@ -25,7 +26,6 @@ import {
 	tryViewPr,
 	viewPr,
 } from "./pr-land-steps";
-import type { LanePrLand, PrLandOutcome, PrStep } from "./pr-land-types";
 import { ghApiOf } from "./pr-watch";
 
 /** Own-repository landing: leak check, push, PR, pinned squash merge after CI, base sync, cleanup; steps persist via deps.save and resume without duplicates. */

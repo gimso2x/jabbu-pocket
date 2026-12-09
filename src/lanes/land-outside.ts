@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { LaneRow } from "../store/lane-rows";
 import { claimCoveredByTip } from "./hidden-changes";
 import { failureLine, statusOf } from "./land";
 import { mergeClaimPatched, mergesAccounted } from "./merge-claim";
-import type { LaneRow } from "./status";
 import type { GitResult, GitRunner } from "./verify";
 
 /** `git -C <repo> <args>` that throws unless the exit code is allowed. */
@@ -139,8 +139,6 @@ export class LandProbeCache {
 	readonly #probes = new Map<string, { key: string; at: number }>();
 	/** The `lane:sha:cause` triples whose `land_blocked` was already told: the same claim sha blocking for a new cause is a new block. */
 	readonly #toldLandBlocked = new Set<string>();
-	/** Per repo, the orphan worktrees last warned about (see `orphans.ts`): the same set again is the same warning. */
-	readonly orphansReported = new Map<string, string[]>();
 
 	/** Whether `name`'s claim at `sha` blocked for this cause for the first time (remembers it): a changed cause tells history and the log again, a re-request of the same block does not. */
 	firstLandBlocked(name: string, sha: string, reason: string): boolean {

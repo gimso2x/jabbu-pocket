@@ -1,10 +1,16 @@
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
+import { type CronSchedule, parseCron } from "../cron";
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import { countIncident, resolveIncidents } from "../store/incidents";
+import {
+	CHECK_ERROR_ALERT_STREAK,
+	type CheckErrorAlert,
+	isSilentAnswer,
+	type MonitorSettlement,
+} from "../store/monitor-settlement";
 import { checkSchemaVersion } from "../store/schema-version";
-import { type CronSchedule, parseCron } from "./cron";
 import {
 	MAX_MONITORS,
 	MONITOR_BACKLOG_MAX,
@@ -20,30 +26,8 @@ import { parseStoredTrigger, type UnsupportedTrigger } from "./stored-trigger";
 /** Pure row presentation lives in `./monitor-describe` (ledger.ts is at its LOC limit); re-exported here so callers keep one import. */
 export { describeMonitorTrigger, monitorOptionSuffixes, nextFireOf } from "./monitor-describe";
 
-export const NO_REPORT = "NO_REPORT";
-/** Entire-response / first-line / last-line answer that skips the chat delivery. */
-export const SILENT = "[SILENT]";
-export const MONITOR_ORIGIN_PREFIX = "monitor/";
 /** The same monitor failing with the same normalized error re-alerts after this long, not on every fire. */
 export const MONITOR_INCIDENT_REPEAT_MS = 24 * 60 * 60_000;
-export const monitorOrigin = (monitorId: string): string => `${MONITOR_ORIGIN_PREFIX}${monitorId}`;
-/** The whole-response / first-line / last-line markers that keep a monitor answer off the chat delivery. */
-const SILENT_MARKERS: ReadonlySet<string> = new Set([NO_REPORT, SILENT]);
-const isMarkerLine = (line: string | undefined): boolean => SILENT_MARKERS.has(line?.trim() ?? "");
-/** Whether the first or last line of the answer is `NO_REPORT` / `[SILENT]` (the monitor has nothing to deliver). */
-export const isSilentAnswer = (answer: string): boolean => {
-	const lines = answer.trim().split("\n");
-	return isMarkerLine(lines[0]) || isMarkerLine(lines[lines.length - 1]);
-};
-
-/** The answer without its leading / trailing `NO_REPORT` / `[SILENT]` marker lines (what a silent copy keeps). */
-export const withoutMarkerLines = (answer: string): string => {
-	const lines = answer.trim().split("\n");
-	if (isMarkerLine(lines[0])) lines.shift();
-	if (isMarkerLine(lines[lines.length - 1])) lines.pop();
-	return lines.join("\n").trim();
-};
-
 /** Delay before retry n (1-based) of a failed event: 10 minutes, 1 hour, 4 hours. A 4th failure is final. */
 export const RETRY_BACKOFF_MS: readonly number[] = [10 * 60_000, 60 * 60_000, 4 * 60 * 60_000];
 
@@ -338,20 +322,6 @@ export interface SettleFailure {
 	terminal: boolean;
 }
 
-/** Check errors in a row that tell the owner (once per streak; a good check ends the streak). */
-export const CHECK_ERROR_ALERT_STREAK = 3;
-
-/** A script check or watch that kept failing (`CHECK_ERROR_ALERT_STREAK` in a row). */
-export interface CheckErrorAlert {
-	monitorId: string;
-	monitorName: string;
-	/** The latest error, redacted. */
-	error: string;
-	streak: number;
-	/** How often this incident alerted (>1: it came back after its repeat window). */
-	count: number;
-}
-
 export interface SettleAnswer {
 	event: MonitorEventRow;
 	monitorName: string;
@@ -360,7 +330,7 @@ export interface SettleAnswer {
 }
 
 /** Durable monitor state (definitions, claimed slots, event pipeline) on any handle: the CLI's own needs no `Store`. */
-export class MonitorLedger {
+export class MonitorLedger implements MonitorSettlement {
 	readonly #db: Database;
 	readonly #clock: MonitorClock;
 	#guard = new JumpGuardedClock(); // jump-guarded effective now for the backoff gate (r50 F3b)
@@ -397,9 +367,8 @@ export class MonitorLedger {
 	}
 
 	cron(schedule: string): CronSchedule {
-		const parsed = this.#cronCache.get(schedule) ?? parseCron(schedule);
-		this.#cronCache.set(schedule, parsed);
-		return parsed;
+		if (!this.#cronCache.has(schedule)) this.#cronCache.set(schedule, parseCron(schedule));
+		return this.#cronCache.get(schedule) as CronSchedule;
 	}
 
 	#emit(eventId: number): void {
@@ -443,8 +412,13 @@ export class MonitorLedger {
 		return row ? toMonitor(row) : undefined;
 	}
 
+	/** Raw monitor rows for the live status report: one bad row must not kill `!status` (each row is parsed by the caller). */
+	listMonitorRows(): MonitorSql[] {
+		return this.#db.query("SELECT * FROM monitors ORDER BY created_at, id").all() as MonitorSql[];
+	}
+
 	listMonitors(): MonitorRow[] {
-		return (this.#db.query("SELECT * FROM monitors ORDER BY created_at, id").all() as MonitorSql[]).map(toMonitor);
+		return this.listMonitorRows().map(toMonitor);
 	}
 
 	/**
@@ -751,11 +725,9 @@ export class MonitorLedger {
 		const insert = this.#db.query(
 			"INSERT INTO monitor_slots (monitor_id, slot_at, state, reason, created_at) VALUES (?, ?, 'skipped', ?, ?) ON CONFLICT DO NOTHING",
 		);
-		return this.#db.transaction((): number => {
-			let inserted = 0;
-			for (const slot of slots) inserted += insert.run(monitorId, slot.slotAt, slot.reason, now).changes;
-			return inserted;
-		})();
+		return this.#db.transaction((): number =>
+			slots.reduce((n, slot) => n + insert.run(monitorId, slot.slotAt, slot.reason, now).changes, 0),
+		)();
 	}
 
 	/** Manual fire (`monitors test`): never skipped by overlap and never collides with a real slot. */
@@ -774,12 +746,14 @@ export class MonitorLedger {
 		return rows.map((r) => ({ slotAt: r.slot_at, state: r.state, reason: r.reason }));
 	}
 
-	/** The greatest claimed slot, without reading the whole slot history. */
-	maxSlotAt(monitorId: string): number {
-		const rows = this.#db
-			.query("SELECT MAX(slot_at) AS m FROM monitor_slots WHERE monitor_id = ?")
-			.values(monitorId) as Array<[number | null]>;
-		return rows[0]?.[0] ?? 0;
+	/** Drain resume: greatest recorded over-limit slot, recorded age rows, and total recorded rows (r72 F2). */
+	skippedResume(monitorId: string, afterSlotAt: number): { limitMark: number; ageCount: number; already: number } {
+		const sql =
+			"SELECT MAX(slot_at) FILTER (WHERE reason = 'catchup_limit') AS l, COUNT(*) FILTER (WHERE reason = 'catchup_age') AS a, COUNT(*) AS n FROM monitor_slots WHERE monitor_id = ? AND state = 'skipped' AND slot_at > ?";
+		const row = this.#db
+			.query<{ l: number | null; a: number; n: number }, [string, number]>(sql)
+			.get(monitorId, afterSlotAt);
+		return { limitMark: row?.l ?? afterSlotAt, ageCount: row?.a ?? 0, already: row?.n ?? 0 };
 	}
 
 	/** Wall times of the last hour's fires: seeds the hourly cap (slot rows cannot tell admitted from skipped). */
