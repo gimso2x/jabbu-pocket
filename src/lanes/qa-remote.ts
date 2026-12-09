@@ -229,6 +229,20 @@ export async function runRemoteQa(
 		const git: GitRunner = deps.git ?? defaultGit;
 		const run = deps.run ?? realProcessRunner;
 
+		/** The pushed ref and QA dir go on every exit past the push — the `finally` below, and the abort
+		 * return just under it (a push that already landed must not leak its ref when the run is cut off). */
+		const cleanup = (): Promise<void> =>
+			cleanupRemoteQa({
+				sshTarget: entry.ssh,
+				remoteRepo,
+				remoteRef,
+				runKey,
+				unitName,
+				subjectId: subject.id,
+				hostName,
+				deps,
+			});
+
 		const pushed = await git([
 			"-c",
 			"core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=8",
@@ -241,7 +255,10 @@ export async function runRemoteQa(
 			address,
 			`+${sha}:${remoteRef}`,
 		]);
-		if (aborted()) return inconclusive("중단됨");
+		if (aborted()) {
+			await cleanup();
+			return inconclusive("중단됨");
+		}
 		if (pushed.code !== 0) {
 			if (pool.qaFallbackLocal === true) {
 				deps.log?.warn("lane_qa_remote_fallback", { id: subject.id, host: hostName, stage: "push" });
@@ -328,16 +345,7 @@ export async function runRemoteQa(
 			if ("reason" in parsed) return inconclusive(parsed.reason);
 			return receipt(parsed.verdict, parsed.findings);
 		} finally {
-			await cleanupRemoteQa({
-				sshTarget: entry.ssh,
-				remoteRepo,
-				remoteRef,
-				runKey,
-				unitName,
-				subjectId: subject.id,
-				hostName,
-				deps,
-			});
+			await cleanup();
 		}
 	} catch (error) {
 		return inconclusive(`원격 QA 실행 실패: ${String(error).slice(0, 200)}`);

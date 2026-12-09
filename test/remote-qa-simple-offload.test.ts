@@ -149,12 +149,14 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 		const { dir, repo, sha, policy, subject, hosts } = qaFixture();
 		const pushCalls: string[][] = [];
 		const sshScripts: Array<{ host: string; script: string; stdin?: string }> = [];
-		let mode: "PASS" | "FAIL" | "TIMEOUT" | "ABORT" | "BAD_HEAD" = "PASS";
+		let mode: "PASS" | "FAIL" | "TIMEOUT" | "ABORT" | "ABORT_AFTER_PUSH" | "BAD_HEAD" = "PASS";
 		const abortCtrl = new AbortController();
+		let pushAbort: AbortController | undefined;
 
 		const gitRunner: GitRunner = async (args) => {
 			if (args.includes("push")) {
 				pushCalls.push(args);
+				pushAbort?.abort();
 				return { code: 0, stdout: "", stderr: "" };
 			}
 			if (args[2] === "rev-parse" && args[3] === "--verify") {
@@ -254,14 +256,34 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 			}),
 		).toBeUndefined();
 
-		for (const nextMode of ["FAIL", "TIMEOUT", "ABORT", "BAD_HEAD"] as const) {
+		for (const nextMode of ["FAIL", "TIMEOUT", "ABORT", "ABORT_AFTER_PUSH", "BAD_HEAD"] as const) {
 			mode = nextMode;
 			sshScripts.length = 0;
-			const r = await runQa({ subject, policy, ...(nextMode === "ABORT" ? { signal: abortCtrl.signal } : {}) }, deps);
+			const pushesBefore = pushCalls.length;
+			// The push itself aborts this controller, so the run is cut off after the push landed but before
+			// the try whose `finally` cleans up — the pushed ref must still be dropped (r70 F4).
+			const signalCtrl = nextMode === "ABORT_AFTER_PUSH" ? new AbortController() : undefined;
+			pushAbort = signalCtrl;
+			const r = await runQa(
+				{
+					subject,
+					policy,
+					...(nextMode === "ABORT"
+						? { signal: abortCtrl.signal }
+						: signalCtrl === undefined
+							? {}
+							: { signal: signalCtrl.signal }),
+				},
+				deps,
+			);
 			if (nextMode === "FAIL") expect(r.verdict).toBe("FAIL");
 			else expect(r.verdict).toBe("inconclusive");
 			if (nextMode === "TIMEOUT") expect(r.reason).toBe("시간 초과");
 			if (nextMode === "ABORT") expect(r.reason).toBe("중단됨");
+			if (nextMode === "ABORT_AFTER_PUSH") {
+				expect(r.reason).toBe("중단됨");
+				expect(pushCalls).toHaveLength(pushesBefore + 1);
+			}
 			if (nextMode === "BAD_HEAD") expect(r.reason).toContain("클레임 커밋이 아님");
 			expect(sshScripts.some((s) => s.script.includes("update-ref -d"))).toBe(true);
 		}
