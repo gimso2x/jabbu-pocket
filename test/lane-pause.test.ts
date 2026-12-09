@@ -4,7 +4,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscordChannelConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { PENDING_ALERT_AFTER } from "../src/daemon/daemon-constants";
 import { classifyLaneControl } from "../src/lanes/control";
 import { laneLandBlockers } from "../src/lanes/land";
@@ -26,7 +26,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { LANE_START, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -146,8 +146,7 @@ describe("lanes inside the daemon: pause settles in the core (AC-2, AC-4, AC-5, 
 	async function startDaemon(
 		options: { hold?: boolean; pendingRetryMs?: number; clock?: { now(): number } } = {},
 	): Promise<Daemon> {
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: {
 				...home.config,
 				channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
@@ -156,8 +155,6 @@ describe("lanes inside the daemon: pause settles in the core (AC-2, AC-4, AC-5, 
 			...(options.clock === undefined ? {} : { clock: options.clock }),
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			stopDrainMs: 10,
 			driverFactory: (origin, sessionDir) => {
 				const driver = new FakeOmpDriver({

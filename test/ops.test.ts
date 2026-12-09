@@ -34,7 +34,7 @@ import {
 	STALL_NOTIFY_MS,
 	STALL_RELEASE_MS,
 } from "../src/core/types";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { GATE_RESOLVE_CLOSED_SWEEPS } from "../src/daemon/daemon-constants";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { checkBackupBundle, runDoctor } from "../src/daemon/doctor";
@@ -68,7 +68,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
 import { FakeClock } from "./helpers/fake-clock";
 import { ListeningDriver } from "./helpers/listening-driver";
@@ -839,14 +839,11 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 		context?: FakeOmpDriverOptions["context"],
 	): Promise<void> {
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			clock,
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new OpsDriver({
 					sessionDir,
@@ -1110,8 +1107,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	): void {
 		const sessions = new FakeSessionStore();
 		const failPrompts = options.failPrompts ?? 0;
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			clock,
@@ -1119,8 +1115,6 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 			// performance.now(), and a fake-clock advance would look like a clock jump (r48 F1/F2).
 			monoNow: () => clock.now(),
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			bootBackup:
 				options.defaultBootBackup === true
 					? undefined
@@ -2643,14 +2637,11 @@ describe.each([
 		clock.t = Date.now();
 		const prompts: string[] = [];
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			clock,
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new OpsDriver({ sessionDir, store: sessions });
 				const prompt = driver.prompt.bind(driver);
@@ -2695,14 +2686,11 @@ describe.each([
 		clock.t = Date.now();
 		const prompts: string[] = [];
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			clock,
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new OpsDriver({ sessionDir, store: sessions });
 				const prompt = driver.prompt.bind(driver);

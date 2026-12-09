@@ -29,7 +29,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { echoBody, echoes, turnPrompt } from "./helpers/turn-prompt";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;
@@ -55,12 +55,10 @@ afterEach(async () => {
 
 /** A registered (stopped in afterEach) daemon on the test home; `over` replaces any default option. */
 function buildDaemon(over: Partial<DaemonOptions> = {}, sink: string[] | ((line: string) => void) = []): Daemon {
-	const daemon = new Daemon({
-		...daemonTestOptions(),
+	const daemon = testDaemon({
 		config: home.config,
 		channels: [discordBinding(new WaitingDiscordTransport())],
 		log: createLogger({ sink: Array.isArray(sink) ? (line) => sink.push(line) : sink, clock, redact }),
-		ompVersion: "omp-test 0",
 		bootId: BOOT_ID,
 		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		...over,
@@ -466,13 +464,11 @@ describe("delivery sweep", () => {
 		const clock = new FakeClock();
 		clock.t = Date.now();
 		const lines: string[] = [];
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: home.config,
 			channels: [], // no adapter at all: expiry and recovery must not depend on one
 			clock,
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
 			bootId: BOOT_ID,
 			sweepMs: 3_600_000, // sweeps are driven by the test
 			gateSweepMs: 0,
@@ -910,12 +906,10 @@ describe("stop() during start()", () => {
 		const entered = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		const transport = new WaitingDiscordTransport();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
 			bootId: BOOT_ID,
 			sweepMs: 20,
 			driverFactory: (_origin, sessionDir) => {
@@ -1028,12 +1022,10 @@ describe("stop() during start()", () => {
 describe("sweep timer overlap guard", () => {
 	test("ticks while a sweep runs are shed, never queued", async () => {
 		const transport = new WaitingDiscordTransport();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
 			bootId: BOOT_ID,
 			sweepMs: 20,
 			stopDrainMs: 200,

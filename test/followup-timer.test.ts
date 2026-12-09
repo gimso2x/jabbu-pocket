@@ -7,7 +7,7 @@ import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon, type IpcServer, startIpcServer } from "../src/daemon/ipc";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
@@ -18,7 +18,7 @@ import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { BOT, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { runCliCapture } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111"; // gitleaks:allow (fake snowflake)
 const THREAD = "222222222222222222"; // gitleaks:allow (fake snowflake)
@@ -86,14 +86,11 @@ describe("timers on a daemon", () => {
 	async function boot(over: HookTransport): Promise<Daemon> {
 		const sessions = new FakeSessionStore();
 		const channel = new DiscordChannel(over, { ownerUserId: OWNER, peerBots: [{ userId: PEER }] });
-		const started = new Daemon({
-			...daemonTestOptions(),
+		const started = testDaemon({
 			config: config(),
 			channels: [new DiscordBinding(channel, { peerPartWaitMs: 0 })],
 			clock,
 			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			sweepMs: 3_600_000,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
@@ -112,14 +109,11 @@ describe("timers on a daemon", () => {
 	/** A daemon with no channel bound, so `recordReportNotice` fails with `{ok:false}` (`discord is not configured`). */
 	async function bootBare(): Promise<Daemon> {
 		const sessions = new FakeSessionStore();
-		const started = new Daemon({
-			...daemonTestOptions(),
+		const started = testDaemon({
 			config: config(),
 			channels: [],
 			clock,
 			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			sweepMs: 3_600_000,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { OriginMailbox } from "../src/core/mailbox";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { CURRENT_REQUEST_MARKER, type InboundRecord, isTurnPromptFor } from "../src/core/types";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { BOARD_GENERAL, boardRepoChannel, buildBoardTools } from "../src/lanes/board";
 import { boardNoticeFor } from "../src/lanes/board-notice";
 import { laneOriginKey } from "../src/lanes/status";
@@ -21,7 +21,7 @@ import { buildFloorsPrompt, peerTouchedTurnNotice } from "../src/safety/prompt";
 import type { Store } from "../src/store/db";
 import { LANE_BOARD_TEXT_MAX } from "../src/store/db-schema";
 import { CHANNEL, discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -617,13 +617,11 @@ describe("daemon: who gets the board tools", () => {
 
 	test("AC-6: an untouched DM has them; a peer-touched one and a removed-platform origin do not, and the peer notices say so", async () => {
 		const clock = { now: () => clockNow };
-		const started = new Daemon({
-			...daemonTestOptions(),
+		const started = testDaemon({
 			config: home.config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			clock,
 			log: createLogger({ sink: () => {}, clock, redact }),
-			ompVersion: "omp-test 0",
 			bootId: "boot-board",
 			stopDrainMs: 0,
 			sweepMs: 3_600_000,

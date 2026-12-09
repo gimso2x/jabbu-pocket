@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import type { PrTools } from "../src/lanes/pr";
 import type { PrLandCrashPoint } from "../src/lanes/pr-land-steps";
@@ -29,7 +29,7 @@ import { remoteIntegrityBase } from "../src/tasks/land-remote";
 import type { TaskRow } from "../src/tasks/ledger";
 import { integrityBaseOf } from "../src/tasks/pr-land-task";
 import { discordBinding, GUILD, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { FakeGh } from "./helpers/fake-gh";
 import { git } from "./helpers/git-fixtures";
 import { CHANNEL, commitFiles, initRepoOf, landElsewhere, passed, SLUG, THREAD } from "./helpers/task-pr-harness";
@@ -168,8 +168,7 @@ class RemoteWorld {
 		const gitleaks = join(this.root, "gitleaks");
 		writeFileSync(gitleaks, "#!/bin/sh\nexit 0\n");
 		chmodSync(gitleaks, 0o755);
-		this.daemon = new Daemon({
-			...daemonTestOptions(),
+		this.daemon = testDaemon({
 			config: {
 				...this.home.config,
 				herdr: { bin: "herdr" },
@@ -179,8 +178,6 @@ class RemoteWorld {
 			},
 			channels: [discordBinding(this.transport)],
 			log: createLogger({ sink: () => {}, clock: this.clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			clock: this.clock,
 			taskSweepMs: 0,
 			herdrRun: this.#herdrRun(),

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join } from "node:path";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
 import { parseThreadRef } from "../src/core/normalize";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/dispatch/omp";
 import {
 	createLaneLander,
@@ -44,7 +44,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -1189,16 +1189,13 @@ describe("through the daemon: #autoLandPolicy hands taskAutoLand.review to the l
 		});
 		const sessions = new FakeSessionStore();
 		const clock = { now: () => Date.now() };
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: {
 				...laneConfig(),
 				taskAutoLand: { repos: [repo], review: { model: "daemon/model" } },
 			},
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: () => {}, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			landLane: async () => ({ state: "landed", preSha: "unknown" }),
 			laneReviewRun: fake.run,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
@@ -1240,8 +1237,7 @@ describe("through the daemon: #autoLandPolicy hands taskAutoLand.review to the l
 		const sessions = new FakeSessionStore();
 		const clock = { now: () => Date.now() };
 		const landed: string[] = [];
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: {
 				...laneConfig(),
 				taskAutoLand: {
@@ -1251,8 +1247,6 @@ describe("through the daemon: #autoLandPolicy hands taskAutoLand.review to the l
 			},
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: () => {}, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			landLane: async (request) => {
 				landed.push(request.branch);
 				return { state: "landed", preSha: "unknown" };

@@ -30,7 +30,7 @@ import { acceptanceItems } from "../src/tasks/docs";
 import { buildAcceptedCard } from "../src/tasks/notify";
 import { CHANNEL, GUILD, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -97,18 +97,15 @@ async function bootDaemon(
 			discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL },
 		},
 	};
-	const options: DaemonOptions = {
-		...daemonTestOptions(),
+	const options: DaemonOptions = testDaemonOptions({
 		config,
 		channels: bindings,
 		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
 		clock,
 		stopDrainMs: 10,
 		driverFactory: (_origin, sessionDir) =>
 			new FakeOmpDriver({ sessionDir, store: sessions, ...(opts.holdTurns ? { holdTurns: true } : {}) }),
-	};
+	});
 	const daemon = new Daemon(options);
 	daemons.push(daemon);
 	await daemon.start();

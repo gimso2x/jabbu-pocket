@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { CONTINUE_PROMPT } from "../src/daemon/recovery";
 import { DiscordCallError } from "../src/discord/transport";
@@ -13,7 +13,7 @@ import { clearFreeze, writeFreeze } from "../src/ops/freeze";
 import { redact } from "../src/redact";
 import type { TaskRow } from "../src/tasks/ledger";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 /** The owner's DM origin and the thread (starter message) the [TASK] cards land in. */
@@ -116,8 +116,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 		const checks = new Set<() => void>();
 		let skew = 0;
 		const clock = { now: () => Date.now() + skew };
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			herdrRun: async (cmd) => {
 				herdrCalls.push(cmd);
 				throw new Error(`herdr must not run: ${cmd.join(" ")}`);
@@ -133,7 +132,6 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 				clock,
 				redact,
 			}),
-			ompVersion: "omp-test 0",
 			bootId: "boot-task-headless",
 			// The [TASK] start gate (memory·disk) never depends on this machine: CI runners refuse on their own numbers.
 			taskSweepMs: 0,

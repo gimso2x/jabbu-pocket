@@ -3,55 +3,23 @@
 // instead, and the monitor fires again at its next slot once routable. One-shot `at` monitors still wait
 // (AC-A3 in test/owner-home.test.ts); only the recurring path skips.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createLogger } from "../src/log";
-import { MonitorScheduler } from "../src/monitors/scheduler";
-import { redact } from "../src/redact";
-import { openStore, type Store } from "../src/store/db";
-import { FakeClock } from "./helpers/fake-clock";
+import { type MonitorRig, makeMonitorRig } from "./helpers/monitor-rig";
 
 const T0 = Date.UTC(2026, 5, 1, 0, 0, 0);
 const MINUTE = 60_000;
 
-let dir: string;
-let clock: FakeClock;
-let store: Store;
-let scheduler: MonitorScheduler;
-let logLines: string[];
-
+let rig: MonitorRig;
+// No owner home: no DM origin, no inbound row, no `!home` — `ownerHome()` is undefined.
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "jabbu-monitors-unroutable-"));
-	mkdirSync(join(dir, "scripts"));
-	mkdirSync(join(dir, "workspace"));
-	clock = new FakeClock(T0);
-	logLines = [];
-	const log = createLogger({ sink: (line) => logLines.push(line), clock, redact });
-	// No owner home: no DM origin, no inbound row, no `!home` — `ownerHome()` is undefined.
-	store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
-	scheduler = new MonitorScheduler({
-		store,
-		router: { route: async () => {}, newEpochIfIdle: async () => false },
-		clock,
-		log,
-		scriptsRoot: join(dir, "scripts"),
-		workspaceDir: join(dir, "workspace"),
-		homeDir: dir,
-	});
-	scheduler.start();
+	rig = makeMonitorRig("jabbu-monitors-unroutable-", T0);
 });
+afterEach(() => rig.cleanup());
 
-afterEach(async () => {
-	await scheduler.idle();
-	store.close();
-	rmSync(dir, { recursive: true, force: true });
-});
-
-const unroutableSkipped = (): string[] => logLines.filter((line) => line.includes("reason=unroutable"));
+const unroutableSkipped = (): string[] => rig.logLines.filter((line) => line.includes("reason=unroutable"));
 
 describe("monitors: unroutable recurring monitor", () => {
 	test("due cron slots are skipped, not queued, while there is nowhere to report to", async () => {
+		const { store, clock, scheduler } = rig;
 		const monitor = store.monitors.addMonitor({
 			name: "watch",
 			trigger: { kind: "cron", schedule: "* * * * *", timezone: "UTC" },
@@ -69,7 +37,7 @@ describe("monitors: unroutable recurring monitor", () => {
 		expect(store.monitors.listSlots(monitor.id).filter((slot) => slot.reason === "unroutable")).toHaveLength(3);
 		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
 		expect(unroutableSkipped()).toHaveLength(1);
-		expect(logLines.filter((line) => line.includes("event=owner_notice_unroutable"))).toEqual([]);
+		expect(rig.logLines.filter((line) => line.includes("event=owner_notice_unroutable"))).toEqual([]);
 
 		// A second tick keeps skipping without warning again.
 		clock.advance(MINUTE);
@@ -91,6 +59,7 @@ describe("monitors: unroutable recurring monitor", () => {
 	});
 
 	test("a channelled cron monitor still claims while there is no owner home", async () => {
+		const { store, clock, scheduler } = rig;
 		const monitor = store.monitors.addMonitor({
 			name: "watch",
 			trigger: { kind: "cron", schedule: "* * * * *", timezone: "UTC" },
@@ -109,6 +78,7 @@ describe("monitors: unroutable recurring monitor", () => {
 	});
 
 	test("an admitted event warns once no matter how many ticks pass while it stays unroutable", async () => {
+		const { store, clock, scheduler } = rig;
 		// A one-shot waits (unlike a recurring monitor, its slot is not skipped as unroutable), so its
 		// admitted event sits in the dispatch pass tick after tick — and the warn-once prune sweep runs
 		// on every pass. The entry must survive while the event still owes a dispatch.
@@ -127,6 +97,6 @@ describe("monitors: unroutable recurring monitor", () => {
 			expect(summary.dispatched).toBe(0);
 		}
 		expect(store.monitors.listEvents().map((event) => event.stage)).toEqual(["admitted"]);
-		expect(logLines.filter((line) => line.includes("event=owner_notice_unroutable"))).toHaveLength(1);
+		expect(rig.logLines.filter((line) => line.includes("event=owner_notice_unroutable"))).toHaveLength(1);
 	});
 });

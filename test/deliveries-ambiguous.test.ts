@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeliveryPump, type DeliverySender } from "../src/channel/pump";
 import type { DeliveryItem, DeliverySource } from "../src/channel/types";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordCallError } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { openMonitorLedger } from "../src/monitors/ledger";
@@ -16,7 +16,7 @@ import { redact } from "../src/redact";
 import { openDeliveryLedger, openStore, type Store } from "../src/store/db";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { runCliCapture } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { FakeClock } from "./helpers/fake-clock";
 
 const OWNER = "100000000000000001";
@@ -432,12 +432,10 @@ describe("the daemon holds and notices (real pump, real adapter)", () => {
 
 	async function startDaemonOn(home: TestHome, transport: WaitingDiscordTransport): Promise<Daemon> {
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
 			bootId: BOOT_ID,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});

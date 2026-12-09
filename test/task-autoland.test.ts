@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TOP_LEVEL_TS } from "../src/core/normalize";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordCallError } from "../src/discord/transport";
 import { dispatchEnv, type ProcessRunner, type RunProcessResult } from "../src/dispatch/omp";
 import { receiptNowOf } from "../src/lanes/land";
@@ -23,7 +23,7 @@ import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { migrateTaskSchema } from "../src/tasks/ledger-schema";
 import { autoLandBlockers, buildReachedCard, holdingIntegrityWarnings } from "../src/tasks/notify";
 import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111";
 const THREAD = "222222222222222222";
@@ -64,13 +64,10 @@ beforeEach(async () => {
 	logs = [];
 	transport = threadTransport();
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
+	daemon = testDaemon({
 		config: home.config,
 		channels: [discordBinding(transport)],
 		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
 		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 	});
 	await daemon.start();
@@ -209,13 +206,10 @@ describe("daemon autoLand: core landing seam (task-core-land)", () => {
 		gate = undefined;
 		entered = Promise.withResolvers<void>();
 		const sessions = new FakeSessionStore();
-		gated = new Daemon({
-			...daemonTestOptions(),
+		gated = testDaemon({
 			config: gatedHome.config,
 			channels: [discordBinding(gatedTransport)],
 			log: createLogger({ sink: () => {}, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			// Every turn stays running: a handed-off "머지해" turn is still going while the test calls again.
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
@@ -434,8 +428,7 @@ describe("[TASK] review·QA gate (task-review-qa-gate)", () => {
 			}
 			return answers.qa;
 		};
-		gd = new Daemon({
-			...daemonTestOptions(),
+		gd = testDaemon({
 			config: {
 				...gh.config,
 				taskAutoLand: {
@@ -446,8 +439,6 @@ describe("[TASK] review·QA gate (task-review-qa-gate)", () => {
 			},
 			channels: [discordBinding(gt)],
 			log: createLogger({ sink: () => {}, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
 			laneReviewRun: run,
 			taskLand: async (row, deps) => {
@@ -792,8 +783,7 @@ describe("원격 pr 직접 autoLand·오너 머지 버튼(AC-11f)", () => {
 		ghCalls = [];
 		gitCalls = [];
 		gateCalls = [];
-		rd = new Daemon({
-			...daemonTestOptions(),
+		rd = testDaemon({
 			config: {
 				...rh.config,
 				dispatchHosts: { wsl: { ssh: "wsl-ssh", workDir: "/w" } },
@@ -806,8 +796,6 @@ describe("원격 pr 직접 autoLand·오너 머지 버튼(AC-11f)", () => {
 			},
 			channels: [discordBinding(rt)],
 			log: createLogger({ sink: () => {}, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
 			taskLand: async (row) => {
 				landCalls.push(row);
@@ -947,13 +935,10 @@ describe("autoLand re-judgement reuses the ledger check cache (r41 F1)", () => {
 		home = makeHome("jabbu-autoland-cache-home-");
 		transport = threadTransport();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: () => {}, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 			taskLand: async (_row, deps) => {
 				evaluations.push(await deps.judge(_row));

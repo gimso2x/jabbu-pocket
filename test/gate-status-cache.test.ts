@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { GateSweep } from "../src/daemon/daemon-sweeps";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
@@ -22,7 +22,7 @@ import type { Gate } from "../src/ops/gates";
 import { redact } from "../src/redact";
 import { Store } from "../src/store/db";
 import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const NOW = Date.parse("2026-12-07T01:00:00Z");
 const gate = (name: string, state: Gate["state"]): Gate => ({ name, state, detail: `${name}=detail` });
@@ -201,13 +201,10 @@ describe("daemon status() serves the gate cache", () => {
 			...home.config,
 			channels: { discord: { ...home.config.channels.discord, alertChannelId: "alert-channel" } },
 		} as JabbuConfig;
-		const d = new Daemon({
-			...daemonTestOptions(),
+		const d = testDaemon({
 			config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			clock,
 			monoNow: () => mono,
 			gateSweepMs,

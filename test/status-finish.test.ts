@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { openBotStore } from "../src/core/origin";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { readStatusFromDb } from "../src/daemon/status";
 import { renderStatusText } from "../src/daemon/status-render";
 import type { CreateMessageArgs, EditMessageArgs, MessageTarget, ReactionArgs } from "../src/discord/transport";
@@ -11,7 +11,7 @@ import { redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions, ROOMY_STATFS } from "./helpers/disk";
+import { ROOMY_STATFS, testDaemon } from "./helpers/disk";
 import { turnPrompt } from "./helpers/turn-prompt";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;
@@ -136,13 +136,10 @@ async function boot(
 	extra: Pick<FakeOmpDriverOptions, "script" | "messageEvents"> & { sweepMs?: number } = {},
 ): Promise<Daemon> {
 	const { sweepMs, ...driverExtra } = extra;
-	const d = new Daemon({
-		...daemonTestOptions(),
+	const d = testDaemon({
 		config: home.config,
 		channels: [discordBinding(transport)],
 		log: createLogger({ sink: () => undefined, clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
 		...(sweepMs === undefined ? {} : { sweepMs }),
 		driverFactory: (_origin, sessionDir) => {
 			const driver = new SteerSignalDriver({

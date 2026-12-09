@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { waitForDrain } from "../src/cli/drain";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DRAIN_DEFERRED_COMMAND_TEXT } from "../src/daemon/daemon-constants";
 import { callDaemon } from "../src/daemon/ipc";
 import {
@@ -35,7 +35,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { echoes, turnPrompt } from "./helpers/turn-prompt";
 
 const DM = OWNER_DM;
@@ -69,8 +69,7 @@ async function boot(holdTurns: boolean): Promise<Daemon> {
 	transport = new WaitingDiscordTransport();
 	transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 	transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
-	const started = new Daemon({
-		...daemonTestOptions(),
+	const started = testDaemon({
 		config: home.config,
 		channels: [discordBinding(transport)],
 		clock,
@@ -82,7 +81,6 @@ async function boot(holdTurns: boolean): Promise<Daemon> {
 			clock,
 			redact,
 		}),
-		ompVersion: "omp-test 0",
 		bootId: `boot-${drivers.length}`,
 		sweepMs: 3_600_000, // sweeps are driven by the test
 		gateSweepMs: 0,

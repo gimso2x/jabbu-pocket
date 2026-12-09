@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { DiscordCallError } from "../src/discord/transport";
@@ -9,7 +9,7 @@ import { redact } from "../src/redact";
 import { acceptanceItems } from "../src/tasks/docs";
 import type { TaskRow } from "../src/tasks/ledger";
 import { GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111";
 const THREAD = "222222222222222222";
@@ -28,13 +28,10 @@ beforeEach(async () => {
 	transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD, name: "로그 회전" });
 	transport.setChannel({ id: OTHER, type: 11, parentId: CHANNEL, guildId: GUILD, name: "다른 일" });
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
+	daemon = testDaemon({
 		config: home.config,
 		channels: [new DiscordBinding(new DiscordChannel(transport, { ownerUserId: OWNER }))],
 		log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => Date.now() }, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
 		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 	});
 	await daemon.start();

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { runCli } from "../src/cli/index";
 import { loadConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { PENDING_ALERT_AFTER } from "../src/daemon/daemon-constants";
 import { CONTINUE_PROMPT } from "../src/daemon/recovery";
 import { auditContext, createDispatchAudit, describeCall, installProcessAudit } from "../src/dispatch/audit";
@@ -18,7 +18,7 @@ import { collectGates, ORIGIN_SILENT_MS } from "../src/ops/gates";
 import { redact } from "../src/redact";
 import { SKILL_REVIEW_ORIGIN } from "../src/review/skills";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { isRoot } from "./helpers/privileges";
 import { echoes } from "./helpers/turn-prompt";
 
@@ -315,13 +315,10 @@ describe("daemon under freeze", () => {
 		writeFreeze(home.dir, { reason: "test", by: "cli", now: Date.now() });
 		const sessions = new FakeSessionStore();
 		const transport = new WaitingDiscordTransport();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		await daemon.start();
@@ -339,13 +336,10 @@ describe("daemon under freeze", () => {
 
 		const transport = new WaitingDiscordTransport();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: loaded,
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			gateSweepMs: 0,
 			taskSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
@@ -360,14 +354,11 @@ describe("daemon under freeze", () => {
 		const lines: string[] = [];
 		const origins: string[] = [];
 		const clock = { now: () => Date.now() };
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			clock,
 			log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
 			taskSweepMs: 0,
@@ -426,8 +417,7 @@ describe("autonomous rows under freeze", () => {
 	const boot = async (): Promise<Daemon> => {
 		const sessions = new FakeSessionStore();
 		const clock = { now: () => t };
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			clock,
@@ -439,8 +429,6 @@ describe("autonomous rows under freeze", () => {
 				clock,
 				redact,
 			}),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
 			taskSweepMs: 0,

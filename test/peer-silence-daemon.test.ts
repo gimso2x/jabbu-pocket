@@ -4,14 +4,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ChannelBinding } from "../src/channel/adapter";
 import type { JabbuConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { snowflakeAt } from "../src/discord/backfill";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { PEER_SILENCE_OP_PREFIX } from "../src/store/db";
 import { discordBinding, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const PEER = "200000000000000001";
 const GUILD = "300000000000000001";
@@ -60,8 +60,7 @@ async function boot(config: JabbuConfig, discord: WaitingDiscordTransport): Prom
 	const sessions = new FakeSessionStore();
 	const channels: ChannelBinding[] = [discordBinding(discord, { peerBots: config.channels.discord?.peerBots })];
 	const clock = { now: () => now };
-	const started = new Daemon({
-		...daemonTestOptions(),
+	const started = testDaemon({
 		config,
 		channels,
 		clock,
@@ -73,7 +72,6 @@ async function boot(config: JabbuConfig, discord: WaitingDiscordTransport): Prom
 			clock,
 			redact,
 		}),
-		ompVersion: "omp-test 0",
 		bootId: "boot-peer-silence",
 		stopDrainMs: 0,
 		gateSweepMs: 0,
