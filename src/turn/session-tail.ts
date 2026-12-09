@@ -23,7 +23,7 @@ export interface SessionTail {
 }
 
 /** 창 텍스트를 줄로 나눈다. 끝 개행이 만든 빈 꼬리는 줄이 아니니 빼고, 창 시작점이 0보다 크면 첫 줄은 경계에서 잘렸을 수 있어 버린다. */
-function tailWindowLines(text: string, start: number): string[] {
+export function tailWindowLines(text: string, start: number): string[] {
 	const lines = text.split("\n");
 	if (lines[lines.length - 1] === "") lines.pop();
 	return start === 0 ? lines : lines.slice(1);
