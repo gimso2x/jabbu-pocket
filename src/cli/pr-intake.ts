@@ -22,6 +22,8 @@ const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 export interface PrIntakeCliDeps {
 	ports?: () => Promise<PrIntakePorts>;
 	stdout?: (line: string) => void;
+	/** `--repo`가 없을 때 origin을 읽는 git. 테스트는 체크아웃의 실제 원격 대신 가짜를 준다. */
+	git?: ProcRunner;
 }
 
 /** 객체로 온 JSON 값을 기록으로만 받는다. 배열과 원시값은 버린다. */
@@ -359,7 +361,7 @@ export async function prIntakeCommand(args: string[], homeDir: string, deps?: Pr
 	}
 	let repoFromOrigin = false;
 	if (repo === undefined) {
-		const remote = await defaultPrTools.git(["remote", "get-url", "origin"], {
+		const remote = await (deps?.git ?? defaultPrTools.git)(["remote", "get-url", "origin"], {
 			cwd: REPO_ROOT,
 			signal: new AbortController().signal,
 		});
