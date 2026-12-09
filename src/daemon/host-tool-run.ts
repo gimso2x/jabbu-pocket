@@ -1,5 +1,6 @@
 import type { OriginMailbox } from "../core/mailbox";
 import { auditContext } from "../dispatch/audit";
+import type { OmpDialogRequest, OmpDialogResponse } from "../omp/driver";
 import type { HostToolDef } from "../safety/host-tools";
 import type { Store } from "../store/db";
 
@@ -20,7 +21,7 @@ export function turnAutonomyOf(
 	return { autonomous: true, peer: rows.some((row) => row.peerUserId !== null) };
 }
 
-/** Cancels auto-selecting dialogs (`ask`/`form`) during autonomous (peer/injected) turns so timeout never picks defaults. */
+/** Refuses auto-selecting dialogs (`ask`/`form`) during autonomous (peer/injected) turns so timeout never picks defaults. */
 export function isAutonomousDialogRefused(
 	store: Pick<Store, "listInbound"> | undefined,
 	mailbox: Pick<OriginMailbox, "turnOpRef"> | undefined,
@@ -28,6 +29,36 @@ export function isAutonomousDialogRefused(
 	method: string,
 ): boolean {
 	return (method === "ask" || method === "form") && turnAutonomyOf(store, mailbox, originKey).autonomous;
+}
+
+/** The free-text answer every question of a refused autonomous dialog gets. */
+export const AUTONOMOUS_DIALOG_NOTICE =
+	"[jabbu] 오너가 보낸 글이 아닌 턴(자동 후속·피어 봇)이라 카드를 띄우지 않았고 답도 없습니다. 아무 선택지도 고르지 말고, 이 질문은 최종 답변 끝에 글로 적은 뒤 턴을 끝내세요.";
+
+/**
+ * The answer to a refused autonomous `ask`/`form`: each question carries {@link AUTONOMOUS_DIALOG_NOTICE} as its
+ * free-text ("Other") answer and selects nothing. omp hands that back to the model and the turn goes on; a `cancelled`
+ * answer would make omp abort the whole turn instead.
+ */
+export function autonomousDialogAnswer(request: OmpDialogRequest): OmpDialogResponse | undefined {
+	if (request.method === "ask")
+		return {
+			answers: request.questions.map((question) => ({
+				id: question.id,
+				selectedOptions: [],
+				customInput: AUTONOMOUS_DIALOG_NOTICE,
+			})),
+		};
+	if (request.method === "form")
+		return {
+			data: Object.fromEntries(
+				request.form.fields.map((field) => [
+					field.name,
+					field.kind === "choice" && field.multi ? [AUTONOMOUS_DIALOG_NOTICE] : AUTONOMOUS_DIALOG_NOTICE,
+				]),
+			),
+		};
+	return undefined;
 }
 
 /**

@@ -17,7 +17,7 @@ import { approvalOf, type DaemonContext } from "./daemon-context";
 import { onboardingSurface, withOnboarding } from "./daemon-onboarding";
 import { taskMailboxPort, taskOfOrigin } from "./daemon-task-resume";
 import { buildOpenThreadTool, isInlineChannelOrigin } from "./daemon-thread-handoff";
-import { isAutonomousDialogRefused, wrapHostTools } from "./host-tool-run";
+import { autonomousDialogAnswer, isAutonomousDialogRefused, wrapHostTools } from "./host-tool-run";
 import { inlineBorrowThreadRef, laneChannelOf, uploadThreadTs } from "./thread-target";
 
 /** Longest wait for the recorded deliveries before a dialog card goes out anyway. */
@@ -205,7 +205,10 @@ export function answerDialogsFor(
 	return (request, signal) => {
 		const threadTs = uploadThreadTs(ctx, originKey, lane?.threadRef);
 		const mailbox = ctx.router?.mailbox(originKey);
-		if (isAutonomousDialogRefused(ctx.store, mailbox, originKey, request.method)) return Promise.resolve(undefined);
+		if (isAutonomousDialogRefused(ctx.store, mailbox, originKey, request.method)) {
+			ctx.log.info("dialog_refused_autonomous", { origin: originKey, method: request.method });
+			return Promise.resolve(autonomousDialogAnswer(request));
+		}
 		const opRef = mailbox?.turnOpRef;
 		const ask = async () => {
 			const late = Promise.withResolvers<"late">();

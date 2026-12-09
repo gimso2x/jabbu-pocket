@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { createBotDriverFactory, isUnattendedOrigin, withUnattendedEnv } from "../src/daemon/bot-driver";
 import {
+	AUTONOMOUS_DIALOG_NOTICE,
+	autonomousDialogAnswer,
 	isAutonomousDialogRefused,
 	PEER_DISPATCH_DENIED,
 	runHostTool,
@@ -10,6 +12,7 @@ import {
 import { botRpcEnv } from "../src/daemon/run";
 import { createLogger } from "../src/log";
 import type { OmpSessionDriver } from "../src/omp/driver";
+import { parseForm } from "../src/omp/form";
 import { redact } from "../src/redact";
 import { openStore } from "../src/store/db";
 import type { InboundRow } from "../src/store/db-rows";
@@ -161,5 +164,35 @@ describe("unattended guards", () => {
 			store.close();
 			home.remove();
 		}
+	});
+
+	test("a refused autonomous ask/form is answered with the notice as free text, never cancelled (cancel aborts the turn)", () => {
+		expect(
+			autonomousDialogAnswer({
+				method: "ask",
+				id: "d1",
+				questions: [
+					{ id: "a", question: "레인으로 열까요?", options: [{ label: "예" }, { label: "아니오" }], recommended: 0 },
+					{ id: "b", question: "어느 쪽?", options: [{ label: "왼쪽" }], multi: true },
+				],
+			}),
+		).toEqual({
+			answers: [
+				{ id: "a", selectedOptions: [], customInput: AUTONOMOUS_DIALOG_NOTICE },
+				{ id: "b", selectedOptions: [], customInput: AUTONOMOUS_DIALOG_NOTICE },
+			],
+		});
+
+		const form = parseForm(
+			'<form><fieldset><legend>진행?</legend><label><input type="radio" name="go" value="yes" checked> 예</label><label><input type="radio" name="go" value="no"> 아니오</label></fieldset>' +
+				'<fieldset><legend>대상</legend><label><input type="checkbox" name="what" value="x"> X</label><label><input type="checkbox" name="what" value="y"> Y</label></fieldset>' +
+				'<label>메모 <input type="text" name="note"></label></form>',
+		);
+		if (form === undefined) throw new Error("form did not parse");
+		expect(autonomousDialogAnswer({ method: "form", id: "d2", form })).toEqual({
+			data: { go: AUTONOMOUS_DIALOG_NOTICE, what: [AUTONOMOUS_DIALOG_NOTICE], note: AUTONOMOUS_DIALOG_NOTICE },
+		});
+
+		expect(autonomousDialogAnswer({ method: "confirm", id: "d3", title: "t", message: "m" })).toBeUndefined();
 	});
 });
