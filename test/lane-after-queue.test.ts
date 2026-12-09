@@ -163,6 +163,19 @@ describe("reservations over the lane manager", () => {
 		expect(h.manager.cancelReservation(999).handled).toBeFalse();
 	});
 
+	test("a lane started directly under a reservation's title cancels that reservation; another title keeps waiting", async () => {
+		const a = await lane("first");
+		const same = await reserve(a, ["first"]);
+		const other = await reserve(a, ["first"], { title: "other step" });
+		const direct = await lane("next step");
+		expect(h.store.getLaneReservation(same.id)).toMatchObject({ state: "cancelled", laneName: direct.name });
+		expect(h.store.getLaneReservation(other.id)?.state).toBe("waiting");
+		land("first", "landed");
+		await tick();
+		expect(cards()).toHaveLength(1);
+		expect((await h.manager.startReservation(same.id)).handled).toBeFalse();
+	});
+
 	test("24 hours: a waiting and a ready reservation expire with one notice each; a late ▶ 시작 starts nothing", async () => {
 		const a = await lane("first");
 		const waiting = await reserve(a, ["first"]);

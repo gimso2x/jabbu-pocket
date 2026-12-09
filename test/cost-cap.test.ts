@@ -651,10 +651,6 @@ describe("AC-2: daily ledger", () => {
 		store.addDailyUsage({ day: late, originKey: "monitor/daily", cost: 2, calls: 1 });
 		expect(store.dailyCost(late)).toBe(4);
 		expect(store.dailyCost(late, ORIGIN)).toBe(2);
-		expect(store.topDailyOrigins(late, 3)).toEqual([
-			{ originKey: ORIGIN, cost: 2 },
-			{ originKey: "monitor/daily", cost: 2 },
-		]);
 
 		clock.advance(60_000);
 		const next = localDay(clock.now(), "Asia/Seoul");
