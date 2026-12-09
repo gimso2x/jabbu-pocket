@@ -745,6 +745,42 @@ describe("peer bots", () => {
 		expect(logged("reason=peer_not_mentioned")).toBe(true);
 	});
 
+	test("a waiting peer post records before a newer owner message in the same thread (r71 F4)", async () => {
+		// Record order across both sinks: the ledger's turn order is the order onInbound/onPeerInbound run.
+		const recorded: Array<"peer" | "owner"> = [];
+		const base = core();
+		await adapter({
+			core: {
+				...base,
+				onInbound: (message) => {
+					recorded.push("owner");
+					return base.onInbound?.(message);
+				},
+				onPeerInbound: (message, hop) => {
+					recorded.push("peer");
+					peers.push({ message, hop });
+					return {};
+				},
+				onPeerSeen: (seen) => void peerSeen.push(seen),
+			},
+			peerBots: [{ userId: PEER, name: "떡" }],
+			peerPartWaitMs: 300,
+		});
+		const peer = peerMessage(`<@${BOT}> 검토 부탁`, { channel_id: THREAD });
+		const waiting = transport.emitMessage(peer);
+		// Microtask order puts the peer post on its thread's intake chain before the owner post arrives, so no
+		// polling is needed to stage the race: the owner must wait out the peer's part-wait.
+		for (let i = 0; i < 200; i++) await Promise.resolve();
+		const owner = message(`<@${BOT}> 그 검토에 추가해줘`, { channel_id: THREAD });
+		const ownerDone = transport.emitMessage(owner);
+		await waiting;
+		await ownerDone;
+		expect(peers).toHaveLength(1);
+		expect(inbound).toHaveLength(1);
+		expect(BigInt(peer.id) < BigInt(owner.id)).toBe(true);
+		expect(recorded).toEqual(["peer", "owner"]);
+	});
+
 	test("a reply in a thread (nickname mention, no bot flag) keeps the thread's keys and opens no thread", async () => {
 		await peerAdapter();
 		const reply = peerMessage(`<@!${BOT}> 이어서`, { channel_id: THREAD, author: { id: PEER } });

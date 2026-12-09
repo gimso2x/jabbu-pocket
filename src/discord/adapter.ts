@@ -70,7 +70,7 @@ import { InlineRoots } from "./inline-root";
 import { ackInteraction } from "./interaction-ack";
 import { type DiscordParts, renderDiscordMessages } from "./messages";
 import { capQuoted } from "./parts";
-import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts } from "./peer-posts";
+import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts, peerText } from "./peer-posts";
 import { peerThreadPromoter } from "./peer-thread";
 import { workingThreadName } from "./thread-status";
 import {
@@ -860,56 +860,54 @@ export class DiscordAdapter implements ChannelAdapter {
 			return drop("peer_not_mentioned");
 		}
 		if (this.#core.onPeerInbound === undefined) return drop("peer_unsupported");
-		const content = fromBackfill ? event.content : await this.#peerParts.gather(partKey, event.content);
+		// The gather starts now so split parts keep joining while the post waits for its intake slot; the wait itself
+		// is awaited inside the chain, so a newer owner post queues behind this one instead of recording first (r71 F4).
+		const gathered = fromBackfill ? Promise.resolve(event.content) : this.#peerParts.gather(partKey, event.content);
 		const { conversationId, threadId } = await this.#serverPlace(event);
 		if (conversationId === this.#logChannel) return drop("log_channel");
 		// A root's keys are those of the thread the owner path would open from it (Discord: thread id = message id).
 		const root = threadId ?? event.id;
 		const threadRef = threadRefOf(conversationId, root);
-		// Before the hop cap: a post dropped there still shows the peer is awake.
-		this.#core.onPeerSeen?.({ threadRef, peerUserId: peer.userId, at: snowflakeTime(event.id) });
-		let text = content;
-		for (const token of tokens) text = text.split(token).join(" ");
-		text = text.trim();
-		const quoted = capQuoted(
-			(event.embeds ?? [])
-				.flatMap((embed) => [embed.title, embed.description])
-				.filter((part): part is string => typeof part === "string" && part !== ""),
-		);
-		const opensThread = threadId === undefined && this.#core.knowsThread?.(threadRef) !== true;
-		const result = normalizePeerInbound({
-			peer,
-			text,
-			quoted,
-			platformMessageId: threadRefOf(conversationId, event.id),
-			// A peer's text is fenced, never a command: its origin is always the thread's.
-			originKey: originKeyForMessage(conversationId, "channel", event.id, threadId, "", "discord"),
-			threadRef,
-		});
-		if (!result.accept) return drop(result.reason);
-		const { inbound } = result;
-		// Thread first, record second (owner-path order): a refused thread leaves no peer turn, no backfill.
-		try {
-			if (opensThread) await this.#startThread(conversationId, event, text, false);
-		} catch {
-			return drop("thread_start_failed");
-		}
-		const refused = await recordPeerInbound(this.#core, this.#log, inbound, this.#peerHopLimit, drop, () =>
-			this.postNotice(conversationId, PEER_HOP_NOTICE, root),
-		); // A root gets the cap notice as a reply, no thread.
-		if (refused !== undefined && refused !== "held") return refused;
-		// A frozen bot only records the peer's message: no ⏳ status for a turn that will not run now.
-		if (refused === undefined) {
-			await this.#beginStatus(
+		return this.#chain(this.#chains, threadRef, async () => {
+			const content = await gathered;
+			// Before the hop cap: a post dropped there still shows the peer is awake.
+			this.#core.onPeerSeen?.({ threadRef, peerUserId: peer.userId, at: snowflakeTime(event.id) });
+			const { text, quoted } = peerText(content, tokens, event.embeds);
+			const opensThread = threadId === undefined && this.#core.knowsThread?.(threadRef) !== true;
+			const result = normalizePeerInbound({
+				peer,
+				text,
+				quoted,
+				platformMessageId: threadRefOf(conversationId, event.id),
+				// A peer's text is fenced, never a command: its origin is always the thread's.
+				originKey: originKeyForMessage(conversationId, "channel", event.id, threadId, "", "discord"),
 				threadRef,
-				conversationId,
-				root,
-				{ channelId: event.channel_id, messageId: event.id },
-				inbound.originKey,
-				{ showStatus: true },
-			);
-		}
-		return "recorded";
+			});
+			if (!result.accept) return drop(result.reason);
+			const { inbound } = result;
+			// Thread first, record second (owner-path order): a refused thread leaves no peer turn, no backfill.
+			try {
+				if (opensThread) await this.#startThread(conversationId, event, text, false);
+			} catch {
+				return drop("thread_start_failed");
+			}
+			const refused = await recordPeerInbound(this.#core, this.#log, inbound, this.#peerHopLimit, drop, () =>
+				this.postNotice(conversationId, PEER_HOP_NOTICE, root),
+			); // A root gets the cap notice as a reply, no thread.
+			if (refused !== undefined && refused !== "held") return refused;
+			// A frozen bot only records the peer's message: no ⏳ status for a turn that will not run now.
+			if (refused === undefined) {
+				await this.#beginStatus(
+					threadRef,
+					conversationId,
+					root,
+					{ channelId: event.channel_id, messageId: event.id },
+					inbound.originKey,
+					{ showStatus: true },
+				);
+			}
+			return "recorded";
+		});
 	}
 
 	/** A server message's conversation (a thread's parent) and thread (undefined at a channel root). */
