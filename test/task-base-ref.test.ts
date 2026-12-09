@@ -50,11 +50,12 @@ const create = (run: ProcessRunner, base?: string) =>
 const WORKTREE_ADD = ["git", "-C", REPO, "worktree", "add", "--no-track", "-b", BRANCH, WORKTREE, SHA];
 
 describe("AC-1: remote worktree creation order", () => {
-	test("origin/master: remote → fetch → rev-parse → worktree add --no-track from the sha", async () => {
+	test("origin/master: remote → shadow check → fetch → rev-parse → worktree add --no-track from the sha", async () => {
 		const { calls, run } = recorder(happy("origin\n"));
 		expect(await create(run, "origin/master")).toEqual({ ok: true, value: null });
 		expect(calls).toEqual([
 			["git", "-C", REPO, "remote"],
+			["git", "-C", REPO, "rev-parse", "--symbolic-full-name", "origin/master"],
 			["git", "-C", REPO, "fetch", "--quiet", "origin", "+refs/heads/master:refs/remotes/origin/master"],
 			["git", "-C", REPO, "rev-parse", "--verify", "--quiet", "origin/master^{commit}"],
 			WORKTREE_ADD,
@@ -64,7 +65,7 @@ describe("AC-1: remote worktree creation order", () => {
 	test("origin/feature/202611-x fetches the whole branch name after the remote", async () => {
 		const { calls, run } = recorder(happy("origin\nupstream\n"));
 		await create(run, "origin/feature/202611-x");
-		expect(calls[1]).toEqual([
+		expect(calls[2]).toEqual([
 			"git",
 			"-C",
 			REPO,
@@ -73,7 +74,7 @@ describe("AC-1: remote worktree creation order", () => {
 			"origin",
 			"+refs/heads/feature/202611-x:refs/remotes/origin/feature/202611-x",
 		]);
-		expect(calls[2]).toEqual([
+		expect(calls[3]).toEqual([
 			"git",
 			"-C",
 			REPO,
@@ -87,7 +88,7 @@ describe("AC-1: remote worktree creation order", () => {
 	test("the longest remote name wins", async () => {
 		const { calls, run } = recorder(happy("team\nteam/fork\n"));
 		await create(run, "team/fork/dev");
-		expect(calls[1]?.slice(4)).toEqual(["--quiet", "team/fork", "+refs/heads/dev:refs/remotes/team/fork/dev"]);
+		expect(calls[2]?.slice(4)).toEqual(["--quiet", "team/fork", "+refs/heads/dev:refs/remotes/team/fork/dev"]);
 	});
 
 	test("a local feature/202611-x (no remote prefix) is not fetched", async () => {
@@ -109,6 +110,23 @@ describe("AC-1: remote worktree creation order", () => {
 	test("a local branch of the same name is still a valid base", async () => {
 		const { run } = recorder(staleTracking("refs/heads/origin/master"));
 		expect(await create(run, "origin/master")).toEqual({ ok: true, value: null });
+	});
+
+	test("a local branch named origin/foo is not overwritten by fetching the remote's foo (r72 F3)", async () => {
+		const { calls, run } = recorder((git) =>
+			git[3] === "remote"
+				? { code: 0, stdout: "origin\n" }
+				: git[3] === "rev-parse" && git[4] === "--symbolic-full-name"
+					? { code: 0, stdout: "refs/heads/origin/foo\n" }
+					: git[3] === "fetch"
+						? { code: 128, stdout: "fatal: couldn't find remote ref" }
+						: git[3] === "rev-parse"
+							? { code: 0, stdout: `${SHA}\n` }
+							: { code: 0, stdout: "" },
+		);
+		// The remote has no such branch: without the shadow check the fetch would fail the whole creation.
+		expect(await create(run, "origin/foo")).toEqual({ ok: true, value: null });
+		expect(calls.some((c) => c[3] === "fetch")).toBe(false);
 	});
 
 	test("an ambiguous name (no full name) is not refused", async () => {
