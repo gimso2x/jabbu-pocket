@@ -479,6 +479,97 @@ describe("createCouncilService", () => {
 	});
 });
 
+describe("createCouncilService failed-charge retry (r71 F6)", () => {
+	/** A store whose `addDailyUsage` throws for the first `failures` writes, then lands them. */
+	function chargeHarness(failures: number, dailyUsd?: number) {
+		const recorded: Array<{ day: string; originKey: string; cost: number; calls: number }> = [];
+		const warns: string[] = [];
+		let remaining = failures;
+		const home = mkdtempSync(join(tmpdir(), "jabbu-council-charge-"));
+		const log = {
+			info: () => {},
+			warn: (event: string) => void warns.push(event),
+		};
+		const stdout = JSON.stringify({
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "answer" }],
+				usage: { cost: { total: 0.5 } },
+			},
+		});
+		const ctx = {
+			options: {
+				config: {
+					homeDir: home,
+					timezone: "UTC",
+					council: { models: ["a/one", "b/two"] },
+					...(dailyUsd === undefined ? {} : { costCap: { dailyUsd } }),
+				},
+			},
+			clock: { now: () => 1_000 },
+			frozen: () => undefined,
+			store: {
+				addDailyUsage(input: { day: string; originKey: string; cost: number; calls: number }) {
+					if (remaining > 0) {
+						remaining -= 1;
+						throw new Error("db locked");
+					}
+					recorded.push(input);
+				},
+				dailyCost: (day: string, originKey?: string) =>
+					recorded
+						.filter((r) => r.day === day && (originKey === undefined || r.originKey === originKey))
+						.reduce((sum, r) => sum + r.cost, 0),
+				recordAnswer: () => {},
+			},
+			get log() {
+				return log;
+			},
+		} as unknown as DaemonContext;
+		const service = createCouncilService(ctx, async () => ({ code: 0, stdout, timedOut: false }) as never);
+		return {
+			service,
+			recorded,
+			warns,
+			cleanup: () => rmSync(home, { recursive: true, force: true }),
+		};
+	}
+
+	test("a failed charge is retried on the next call and eventually lands", async () => {
+		const { service, recorded, warns, cleanup } = chargeHarness(1);
+		try {
+			expect(await service.request("o", "t", "Q?")).toContain("협의를 시작했습니다");
+			await service.idle();
+			// 2 answers + 2 critiques + synth, 0.5 each; the first write failed and was retried.
+			expect(recorded).toHaveLength(5);
+			expect(recorded.reduce((sum, r) => sum + r.cost, 0)).toBeCloseTo(2.5);
+			expect(recorded.reduce((sum, r) => sum + r.calls, 0)).toBe(5);
+			expect(recorded.every((r) => r.originKey === "o")).toBe(true);
+			expect(warns.filter((event) => event === "usage_daily_failed")).toHaveLength(1);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("charges still pending when the store keeps failing count toward the next costRefusal", async () => {
+		const { service, recorded, warns, cleanup } = chargeHarness(Number.POSITIVE_INFINITY, 2);
+		try {
+			expect(await service.request("o", "t", "Q?")).toContain("협의를 시작했습니다");
+			await service.idle();
+			expect(recorded).toEqual([]);
+			// Every charge call retries all pending charges once: 1+2+3+4+5 attempts, each still failing.
+			expect(warns.filter((event) => event === "usage_daily_failed")).toHaveLength(15);
+			// The store reads $0, but the 5 × $0.50 pending charges are $2.50 — past the $2 cap.
+			const reply = await service.request("o", "t", "Q again?");
+			expect(reply).toContain("시작하지 않았습니다");
+			expect(reply).toContain("하루 상한");
+		} finally {
+			cleanup();
+		}
+	});
+});
+
 describe("council config and command", () => {
 	const path = "/home/config.json";
 	const reason = (value: unknown): string | undefined => {
