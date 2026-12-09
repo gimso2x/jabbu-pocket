@@ -127,12 +127,8 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return (await import("./skillmap")).skillmapCommand(rest, homeDir);
 			case "brief":
 				return (await import("./brief")).briefCommand(rest, homeDir, await hostLoadDeps(env));
-			case "eval":
-				return await (await import("./eval")).evalCommand(rest, homeDir, env);
 			case "dashboard":
 				return await (await import("./dashboard")).dashboardCommand(rest, homeDir);
-			case "trace-inputs":
-				return (await import("./trace-inputs")).traceInputsCommand(rest, homeDir, env);
 			default:
 				if ((command === "version" || command === "--version") && rest.length === 0) return versionCommand();
 				process.stderr.write((await import("./help")).USAGE);

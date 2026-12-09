@@ -132,7 +132,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/web/` | 접근 토큰·CSRF 보호 뒤의 오너 전용 웹 대화 | `adapter.ts`, `auth.ts`, `routes.ts` |
 | `src/review/`, `src/wiki/` | 스킬 리뷰·개선 후보, 위키 노트 outbox | — |
 | `src/onboarding/` | 첫 실행 온보딩 상태와 그동안의 쓰기 도구 가드 | `state.ts`, `guard.ts`, `tools.ts` |
-| `src/brief/`, `src/eval/` | 모델 턴 없이 만드는 아침 브리핑, 봇 대화 프롬프트의 시나리오 평가 | `away.ts`, `collect.ts`, `render.ts`, `run.ts`, `scenario.ts` |
+| `src/brief/` | 모델 턴 없이 만드는 아침 브리핑 | `away.ts`, `collect.ts`, `render.ts` |
 | `src/release/` | 공개로 나가는 변경의 누출 검사 | `leak-check.ts` |
 | `src/config*.ts` | 설정 읽기·검증·옛 키 거부 | `config.ts`, `config-validate.ts`, `config-root-keys.ts`, `config-lane-forum.ts` |
 | `src/dev/`, `scripts/` | 저장소 게이트(§12) | `check-loc.ts`, `check-layers.ts`, `check-patterns.ts`, `test-sleeps.ts`, `check-doc-drift.ts`, `scripts/tla-covered.ts` |
@@ -145,7 +145,7 @@ import는 아래 그림의 아래쪽으로만 향한다. 위쪽이 필요하면 
 진입     main.ts · cli
 배선     daemon
 표면     discord · web · dashboard
-작업     monitors · dispatch · tasks · lanes · flow · review · wiki · ops · onboarding · brief · eval · pr
+작업     monitors · dispatch · tasks · lanes · flow · review · wiki · ops · onboarding · brief · pr
 코어     store · channel · omp · safety · core · turn
 기반     src 바로 아래 파일(config · log · redact · time · atomic-write) · release
    (dev는 어느 런타임 층도 import하지 않는다)
@@ -305,7 +305,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | CLI 짧은 명령 콜드 스타트 | 0.31초(`status`, 2026-12-07) | 0.5초 | 같은 호스트에서 번갈아 9회 | 없음 |
 | `bun run check` 걸리는 시간 | 7초대 | 15초 | `time bun run check` | 없음 |
 | **편하다** | | | | |
-| CLI 최상위 명령 (`cli-commands`) | 34 | 34 | 사용법 출력의 명령 수 | `bun run check` |
+| CLI 최상위 명령 (`cli-commands`) | 32 | 32 | 사용법 출력의 명령 수 | `bun run check` |
 | 채팅 명령 (`chat-commands`) | 15 | 15 | `COMMAND_TEXT`의 키 수 | `bun run check` |
 | 설정 최상위 키 (`config-root-keys`) | 48 | 48 | `ROOT_KEYS`의 원소 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 12 | 12 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |

@@ -21,11 +21,8 @@ on:
       - test/helpers/prop.ts
       - test/*.prop.test.ts
       - scripts/ui-smoke.ts
-      - scripts/scenario-fuzz.ts
       - scripts/hotspot-review.ts
       - scripts/quality-metrics.ts
-      - src/eval/**
-      - examples/evals/**
       - docs/feature-map.md
       - src/dashboard/**
       - src/web/**
@@ -79,27 +76,14 @@ jobs:
           # 핫스팟 표는 git 이력(--commits 500)을 센다. 얕은 클론(깊이 1)이면 커밋 1개만 보인다.
           fetch-depth: 0
       - uses: ./.github/actions/setup
-      # 모델을 부르지 않는 절반: 적대 변형 시나리오 코퍼스를 만들고(진짜 파서로 검증) 핫스팟 표를 낸다.
-      # 생성물을 실제 omp로 돌리는 것은 모델 비용이 들어 오너가 `jabbu-pocket eval <코퍼스>`로 한다.
-      - name: Generate the fuzz corpus and the hotspot table
+      - name: Hotspot table
         run: |
           set -euo pipefail
-          SEED=$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')
           {
-            echo "## 시나리오 퍼징 + 핫스팟 (seed $SEED)"
-            echo ""
-            bun scripts/scenario-fuzz.ts --seed "$SEED" --variants 4 --out "$RUNNER_TEMP/fuzz"
+            echo "## 핫스팟"
             echo ""
             bun scripts/hotspot-review.ts --top 10 --commits 500
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload the fuzz corpus
-        if: always() && !cancelled()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: scenario-fuzz-${{ github.run_id }}
-          path: ${{ runner.temp }}/fuzz
-          retention-days: 7
-          if-no-files-found: ignore
       - name: Check clean worktree
         if: always() && !cancelled()
         uses: ./.github/actions/check-clean-worktree
