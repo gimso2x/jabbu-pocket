@@ -18,6 +18,10 @@ import { defaultGit, type GitRunner } from "./verify";
 const OUTPUT_MAX = 64_000;
 const SETUP_TIMEOUT_MS = 60_000;
 const CLEANUP_TIMEOUT_MS = 30_000;
+/** A QA run never lives this long (its `timeoutMs` caps it): older dirs/refs cannot belong to a running QA. */
+const QA_SWEEP_MAX_AGE_MIN = 24 * 60;
+const QA_SWEEP_MAX_AGE_S = 24 * 60 * 60;
+const SWEEP_TIMEOUT_MS = 30_000;
 
 export interface RemoteQaDeps {
 	dispatchPool: () => DispatchPoolConfig | undefined;
@@ -140,6 +144,50 @@ async function cleanupRemoteQa(input: {
 		input.deps.log?.warn("lane_qa_remote_cleanup_failed", {
 			id: input.subjectId,
 			host: input.hostName,
+			qaDir: `~/.jabbu-qa/${input.runKey}`,
+			remoteRef: input.remoteRef,
+			error: String(error).slice(0, 200),
+		});
+	}
+}
+
+/** Best-effort sweep of a host's stale remote-QA leftovers (a failed cleanup's `~/.jabbu-qa/<runKey>` dir + ref,
+ * which nothing ever revisits): the next successful QA on the same host runs this first. Dirs older than a day go
+ * with their ref; refs older than a day whose dir is gone (aborted between push and setup) go on their own. */
+async function sweepStaleRemoteQa(input: {
+	sshTarget: string;
+	remoteRepo: string;
+	hostName: string;
+	deps: LaneQaDeps;
+}): Promise<void> {
+	const script = [
+		'QA_ROOT="$HOME/.jabbu-qa"',
+		`REMOTE_REPO=${remoteShellQuote(input.remoteRepo)}; case "$REMOTE_REPO" in "~") REMOTE_REPO="$HOME" ;; "~/"*) REMOTE_REPO="$HOME/\${REMOTE_REPO#~/}" ;; esac`,
+		'[ -d "$QA_ROOT" ] || exit 0',
+		`find "$QA_ROOT" -mindepth 1 -maxdepth 1 -type d -mmin +${QA_SWEEP_MAX_AGE_MIN} -print0 | while IFS= read -r -d '' dir; do key=$(basename "$dir"); rm -rf "$dir"; git -C "$REMOTE_REPO" update-ref -d "refs/jabbu/qa/$key" 2>/dev/null || true; printf 'SWEPT %s\\n' "$key"; done`,
+		"NOW=$(date +%s)",
+		`git -C "$REMOTE_REPO" for-each-ref --format='%(refname) %(creatordate:unix)' refs/jabbu/qa/ 2>/dev/null | while read -r ref created; do key=\${ref#refs/jabbu/qa/}; [ -d "$QA_ROOT/$key" ] && continue; [ $((NOW - created)) -gt ${QA_SWEEP_MAX_AGE_S} ] || continue; git -C "$REMOTE_REPO" update-ref -d "$ref" 2>/dev/null || true; printf 'SWEPT-REF %s\\n' "$key"; done`,
+	].join("\n");
+	try {
+		const run = input.deps.run ?? realProcessRunner;
+		const res = await run(sshCommand(input.sshTarget, ["bash", "-lc", remoteShellQuote(script)]), {
+			timeoutMs: SWEEP_TIMEOUT_MS,
+			env: dispatchEnv(input.deps.inheritedEnv ?? process.env),
+		});
+		if (res.code !== 0 || res.timedOut) throw new Error(`sweep ssh failed: ${shortErr(res)}`);
+		const swept = (prefix: string): string[] =>
+			res.stdout
+				.split("\n")
+				.map((line) => line.trim())
+				.filter((line) => line.startsWith(prefix))
+				.map((line) => line.slice(prefix.length));
+		const dirs = swept("SWEPT ");
+		const refs = swept("SWEPT-REF ");
+		if (dirs.length > 0 || refs.length > 0)
+			input.deps.log?.info("lane_qa_remote_swept", { host: input.hostName, dirs, refs });
+	} catch (error) {
+		input.deps.log?.warn("lane_qa_remote_sweep_failed", {
+			host: input.hostName,
 			error: String(error).slice(0, 200),
 		});
 	}
@@ -220,6 +268,10 @@ export async function runRemoteQa(
 		if (entry === undefined || !isSshOmpHost(entry) || entry.ssh.startsWith("-")) {
 			return inconclusive(`안전하지 않은 원격 QA 호스트: ${hostName}`);
 		}
+
+		// A failed cleanup leaves the whole ~/.jabbu-qa/<runKey> dir + ref on the host, and nothing ever revisits
+		// it: the next successful QA on this host sweeps the stale ones first (best-effort, never fails the QA).
+		await sweepStaleRemoteQa({ sshTarget: entry.ssh, remoteRepo, hostName, deps });
 
 		const safeId = subject.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40) || "qa";
 		const runKey = `${safeId}-${sha.slice(0, 12)}-${randomUUID().slice(0, 8)}`;

@@ -56,7 +56,7 @@ export interface LaneQaDeps {
 	git?: GitRunner;
 	inheritedEnv?: Record<string, string | undefined>;
 	/** Where a failed removal of a copy or the overlay is logged. */
-	log?: Pick<Logger, "warn">;
+	log?: Pick<Logger, "warn" | "info">;
 	remoteQa?: RemoteQaDeps;
 }
 
