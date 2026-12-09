@@ -1,12 +1,12 @@
 import type { ActionButton, MessageRef } from "../channel/port";
 import { parseThreadRef, platformOfThreadRef } from "../core/normalize";
+import type { LaneRow } from "../store/lane-rows";
 import { typicalLaneDuration } from "../store/turn-duration";
 import { cardMessage } from "../tasks/notify";
 import { buildLaneOutcomeCard, type LaneCardView } from "./card";
 import { laneCost } from "./cost";
 import type { LaneManagerDeps } from "./manager-types";
 import { uncertainCount } from "./send-fence";
-import type { LaneRow } from "./status";
 
 /** Stateless thread and card input/output of the lane manager: reads `deps` only, logs failures, never throws. */
 

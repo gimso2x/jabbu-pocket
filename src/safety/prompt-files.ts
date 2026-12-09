@@ -1,8 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, type Stats, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import { chatPlatformOf } from "../core/origin-key";
-import { isLaneOrigin } from "../lanes/status";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
+import { isLaneOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { truncateUtf8 } from "../redact";
 import { inodesUnder } from "./secret-inodes";
 

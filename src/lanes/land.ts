@@ -1,22 +1,16 @@
 import { existsSync, readFileSync } from "node:fs";
-import { type CrashPoint, crashHook } from "../daemon/crash";
+import { type CrashPoint, crashHook } from "../crash";
+import { type LaneReviewConfident, TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
 import { cardReason } from "../redact";
-import { type AutoLandPolicy, checkBlockers, type LaneReviewConfident } from "../tasks/auto-land-policy";
-import { TASK_RISKS, type TaskRisk } from "../tasks/docs";
+import type { LaneQa, LaneReview, RuntimeIdentity } from "../store/lane-meta";
+import type { LaneRow } from "../store/lane-rows";
+import { type AutoLandPolicy, checkBlockers } from "../tasks/auto-land-policy";
 import { keptIgnoredNote } from "../tasks/host-sync";
 import { hiddenChanges, hiddenResetNote, liveCheckoutRefusal } from "./hidden-changes";
 import { laneTreeLeft, leftoverCleanup } from "./lane-tree";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
 import { currentRuntime, gateChangedOf, overlayHash, receiptStale } from "./runtime";
-import {
-	INCONCLUSIVE_APPROVED,
-	INTEGRITY_APPROVED,
-	type LaneQa,
-	type LaneReview,
-	type LaneRow,
-	OWNER_ACCEPTED,
-	type RuntimeIdentity,
-} from "./status";
+import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED } from "./status";
 import { defaultGit, type GitResult, type GitRunner, gitRunner } from "./verify";
 import { DEFAULT_LANE_RISK } from "./worktree";
 

@@ -1,14 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHostMcpServer } from "../src/daemon/host-mcp-server";
 import { createLogger } from "../src/log";
 import type { OmpEvent, OmpFinal } from "../src/omp/driver";
-import { GjcBinding, type GjcBrokerPort } from "../src/omp/gjc-binding";
-import { GjcBroker, type GjcCliRunner, type GjcRelayProcess } from "../src/omp/gjc-broker";
+import { GjcBroker, type GjcCliRunner, type GjcMcpServer, type GjcRelayProcess } from "../src/omp/gjc-broker";
 import { GjcError } from "../src/omp/gjc-contract";
-import { GjcDriver } from "../src/omp/gjc-driver";
+import { GjcDriver, gjcModelIdOf } from "../src/omp/gjc-driver";
 import type { HostToolDef } from "../src/safety/host-tools";
 
 const silentLog = createLogger({ clock: { now: () => 0 }, redact: (s) => s, sink: () => {} });
@@ -20,17 +19,28 @@ class FakeRelay implements GjcRelayProcess {
 	autoReply = true;
 	#line: ((line: string) => void) | undefined;
 	#exit: ((code: number | null) => void) | undefined;
+	#nextWrite: ReturnType<typeof Promise.withResolvers<Record<string, unknown>>> | undefined;
+
+	/** Resolves with the next request frame the driver writes (the hello goes by first). */
+	waitWrite(): Promise<Record<string, unknown>> {
+		this.#nextWrite = Promise.withResolvers<Record<string, unknown>>();
+		return this.#nextWrite.promise;
+	}
 
 	write(line: string): void {
 		const frame = JSON.parse(line) as Record<string, unknown>;
 		this.written.push(frame);
+		if (typeof frame.id === "string") {
+			this.#nextWrite?.resolve(frame);
+			this.#nextWrite = undefined;
+		}
 		if (frame.type === "hello") this.push({ type: "hello", connectionId: "conn-1" });
 		else if (this.autoReply && typeof frame.id === "string")
 			this.push({
 				type: "control_response",
 				id: frame.id,
 				ok: true,
-				result: { receipt: { commandId: "cmd-1", turnId: "turn-1" } },
+				result: { commandId: "cmd-1", turnId: "turn-1", accepted: true },
 			});
 	}
 	onLine(listener: (line: string) => void): void {
@@ -49,14 +59,28 @@ class FakeRelay implements GjcRelayProcess {
 		this.#exit?.(code);
 	}
 	ops(): string[] {
-		return this.written.map((frame) => String(frame.operation ?? "")).filter((op) => op !== "");
+		return this.written.flatMap((frame) => (typeof frame.operation === "string" ? [frame.operation] : []));
+	}
+	inputs(op: string): Array<Record<string, unknown>> {
+		return this.written
+			.filter((frame) => frame.operation === op)
+			.map((frame) => frame.input as Record<string, unknown>);
 	}
 }
 
-interface FakeBroker extends GjcBrokerPort {
-	creates: Array<{ idempotencyKey: string; mcpConfigPath?: string }>;
+interface Created {
+	idempotencyKey: string;
+	modelId?: string;
+	mcpServers?: readonly GjcMcpServer[];
+}
+
+interface FakeBroker {
+	creates: Created[];
 	terminated: string[];
 	relay: FakeRelay;
+	createSession(input: Created): Promise<{ sessionId: string }>;
+	spawnRelay(): FakeRelay;
+	terminateHost(sessionId: string): Promise<"terminated" | "already_gone" | "refused">;
 }
 
 function fakeBroker(createFailures: string[] = []): FakeBroker {
@@ -67,14 +91,10 @@ function fakeBroker(createFailures: string[] = []): FakeBroker {
 		terminated: [],
 		relay,
 		async createSession(input) {
-			broker.creates.push({ idempotencyKey: input.idempotencyKey, mcpConfigPath: input.mcpConfigPath });
+			broker.creates.push(input);
 			const code = failures.shift();
 			if (code !== undefined) throw new GjcError(`create failed: ${code}`, code);
 			return { sessionId: `sess-${broker.creates.length}` };
-		},
-		async resumeSession() {},
-		async inspectSession() {
-			return { live: true };
 		},
 		spawnRelay: () => relay,
 		async terminateHost(sessionId) {
@@ -95,11 +115,13 @@ afterEach(() => {
 	while (dirs.length > 0) rmSync(dirs.pop() as string, { recursive: true, force: true });
 });
 
-function driverOf(broker: FakeBroker, extra: Partial<ConstructorParameters<typeof GjcDriver>[0]> = {}) {
+const optionsOf = (broker: FakeBroker, extra: Partial<ConstructorParameters<typeof GjcDriver>[0]> = {}) => {
 	const sessionDir = tmp();
-	return new GjcDriver({ broker, originKey: "discord:dm:1", cwd: tmp(), sessionDir, ...extra });
-}
-
+	return { broker, originKey: "discord:dm:1", cwd: tmp(), sessionDir, ...extra };
+};
+const driverOf = (broker: FakeBroker, extra: Partial<ConstructorParameters<typeof GjcDriver>[0]> = {}) =>
+	new GjcDriver(optionsOf(broker, extra));
+const epochs = (broker: FakeBroker) => broker.creates.map((c) => c.idempotencyKey.slice(-3));
 const nextFinal = (driver: GjcDriver): Promise<OmpFinal> =>
 	new Promise((resolve) => {
 		const off = driver.onFinal((final) => {
@@ -107,20 +129,26 @@ const nextFinal = (driver: GjcDriver): Promise<OmpFinal> =>
 			resolve(final);
 		});
 	});
+const ids = { commandId: "cmd-1", turnId: "turn-1" };
 
 describe("GjcDriver session binding", () => {
-	test("a condemned idempotency key rebinds to the next epoch exactly once", async () => {
-		const broker = fakeBroker(["idempotency_conflict"]);
+	test("a first start creates the epoch-0 session under a key hashed from the origin", async () => {
+		const broker = fakeBroker();
 		const driver = driverOf(broker);
 		await driver.start();
-		expect(broker.creates.map((c) => c.idempotencyKey.slice(-3))).toEqual(["-e0", "-e1"]);
-		expect((await driver.state()).sessionId).toBe("sess-2");
+		expect(broker.creates[0]?.idempotencyKey).toMatch(/^jabbu-[0-9a-f]{16}-e0$/);
+		expect((await driver.state()).sessionId).toBe("sess-1");
+	});
+
+	test("a condemned idempotency key rebinds to the next epoch exactly once", async () => {
+		const broker = fakeBroker(["idempotency_conflict"]);
+		await driverOf(broker).start();
+		expect(epochs(broker)).toEqual(["-e0", "-e1"]);
 	});
 
 	test("a second rebindable failure is returned, not retried again", async () => {
 		const broker = fakeBroker(["spawn_failed", "spawn_failed", "spawn_failed"]);
-		const driver = driverOf(broker);
-		await expect(driver.start()).rejects.toMatchObject({ code: "spawn_failed" });
+		await expect(driverOf(broker).start()).rejects.toMatchObject({ code: "spawn_failed" });
 		expect(broker.creates).toHaveLength(2);
 	});
 
@@ -130,15 +158,51 @@ describe("GjcDriver session binding", () => {
 		expect(broker.creates).toHaveLength(1);
 	});
 
-	test("a session the broker no longer serves is recreated under the next epoch", async () => {
+	test("the next start ends the previous session's host, creates the next one and seeds its first prompt", async () => {
 		const broker = fakeBroker();
-		const sessionDir = tmp();
-		const options = { broker, originKey: "discord:dm:1", cwd: tmp(), sessionDir };
-		await new GjcDriver(options).start();
-		broker.inspectSession = async () => undefined;
-		const again = new GjcDriver(options);
-		await again.start();
-		expect(broker.creates.map((c) => c.idempotencyKey.slice(-3))).toEqual(["-e0", "-e1"]);
+		const options = optionsOf(broker, { rotationContext: () => "회전 요약: 앞서 정리된 문맥" });
+		const first = new GjcDriver(options);
+		await first.start();
+		await first.stop();
+		expect(broker.terminated).toEqual(["sess-1"]);
+		const second = new GjcDriver(options);
+		await second.start();
+		expect(epochs(broker)).toEqual(["-e0", "-e1"]);
+		await second.prompt("hello");
+		broker.relay.push({ type: "agent_end", ...ids });
+		await second.prompt("again");
+		const sent = broker.relay.inputs("turn.prompt").map((input) => input.text as string);
+		expect(sent[0]).toContain("회전 요약: 앞서 정리된 문맥");
+		expect(sent[0]?.endsWith("hello")).toBe(true);
+		expect(sent[1]).toBe("again");
+	});
+
+	test("an origin's first session carries no rotation context even when one is available", async () => {
+		const broker = fakeBroker();
+		const driver = driverOf(broker, { rotationContext: () => "회전 요약" });
+		await driver.start();
+		await driver.prompt("hello");
+		expect(broker.relay.inputs("turn.prompt")[0]?.text).toBe("hello");
+	});
+
+	test("/new binds a fresh session without history or rotation context", async () => {
+		const broker = fakeBroker();
+		const driver = driverOf(broker, { rotationContext: () => "회전 요약" });
+		await driver.start();
+		await driver.newSession();
+		expect(epochs(broker)).toEqual(["-e0", "-e1"]);
+		expect(broker.terminated).toEqual(["sess-1"]);
+		await driver.prompt("fresh");
+		expect(broker.relay.inputs("turn.prompt")[0]?.text).toBe("fresh");
+	});
+
+	test("open and switch never report a resumed session", async () => {
+		const broker = fakeBroker();
+		const driver = driverOf(broker);
+		await driver.start();
+		expect(await driver.openSession()).toEqual({ resumed: false, sessionId: "sess-1" });
+		expect(await driver.switchSession("sess-9")).toEqual({ cancelled: false, resumed: false });
+		expect(broker.creates).toHaveLength(1);
 	});
 });
 
@@ -151,24 +215,43 @@ describe("GjcDriver turns", () => {
 		driver.onEvent((event) => events.push(event));
 		const opRef = await driver.prompt("hello");
 		const done = nextFinal(driver);
-		const ids = { commandId: "cmd-1", turnId: "turn-1" };
 		broker.relay.push({ type: "agent_start", ...ids });
 		broker.relay.push({ type: "event", kind: "agent_start", payload: {}, generation: 1, seq: 1, ...ids });
 		broker.relay.push({
 			type: "event",
 			kind: "message_end",
-			payload: {
-				event_type: "message_end",
-				event: { message: { role: "assistant", content: [{ type: "text", text: "hi" }] } },
-			},
+			payload: { event: { message: { role: "assistant", content: [{ type: "text", text: "hi" }] } } },
 			...ids,
 		});
 		broker.relay.push({ type: "agent_end", ...ids });
 		broker.relay.push({ type: "event", kind: "agent_end", payload: {}, ...ids });
-		const final = await done;
-		expect(final).toMatchObject({ opRef, status: "completed", text: "hi" });
+		expect(await done).toMatchObject({ opRef, status: "completed", text: "hi" });
 		expect(events.filter((event) => event.type === "agent_start")).toHaveLength(1);
 		expect(events.filter((event) => event.type === "message_end")).toHaveLength(1);
+		expect(events.filter((event) => event.type === "agent_end")).toHaveLength(1);
+	});
+
+	test("the host's echo of the prompt and its context rows are not delivered as events", async () => {
+		const broker = fakeBroker();
+		const driver = driverOf(broker);
+		await driver.start();
+		const events: OmpEvent[] = [];
+		driver.onEvent((event) => events.push(event));
+		await driver.prompt("hello");
+		broker.relay.push({
+			type: "event",
+			kind: "message_end",
+			payload: { event: { message: { role: "user", content: [] } } },
+			...ids,
+		});
+		broker.relay.push({
+			type: "event",
+			kind: "message_end",
+			payload: { event: { message: { role: "custom", content: [] } } },
+			...ids,
+		});
+		expect(events).toEqual([]);
+		expect((await driver.entriesSince()).entries.map((entry) => entry.message?.role)).toEqual(["user"]);
 	});
 
 	test("a frame of another turn is dropped", async () => {
@@ -182,6 +265,24 @@ describe("GjcDriver turns", () => {
 		expect(events).toHaveLength(0);
 	});
 
+	test("a failed turn reports the provider's own error rather than the host's generic one", async () => {
+		const broker = fakeBroker();
+		const driver = driverOf(broker);
+		await driver.start();
+		await driver.prompt("hello");
+		const done = nextFinal(driver);
+		broker.relay.push({
+			type: "event",
+			kind: "message_end",
+			payload: {
+				event: { message: { role: "assistant", content: [], stopReason: "error", errorMessage: "400 unknown model" } },
+			},
+			...ids,
+		});
+		broker.relay.push({ type: "agent_failed", error: { code: "agent_error", message: "Agent run failed" }, ...ids });
+		expect(await done).toMatchObject({ status: "error", text: "", error: "400 unknown model" });
+	});
+
 	test("steer goes to the relay at once as turn.steer", async () => {
 		const broker = fakeBroker();
 		const driver = driverOf(broker);
@@ -189,10 +290,10 @@ describe("GjcDriver turns", () => {
 		await driver.prompt("go");
 		await driver.steer("also this");
 		expect(broker.relay.ops()).toEqual(["turn.prompt", "turn.steer"]);
-		expect(broker.relay.written.at(-1)?.input).toMatchObject({ text: "also this" });
+		expect(broker.relay.inputs("turn.steer")[0]).toMatchObject({ text: "also this" });
 	});
 
-	test("abort settles the turn as aborted once the grace passes without an answer", async () => {
+	test("abort sends an empty turn.abort and settles aborted once the grace passes without an answer", async () => {
 		const broker = fakeBroker();
 		const driver = driverOf(broker, { abortGraceMs: 10 });
 		await driver.start();
@@ -201,7 +302,7 @@ describe("GjcDriver turns", () => {
 		const done = nextFinal(driver);
 		await driver.abort();
 		expect(await done).toMatchObject({ status: "aborted" });
-		expect(broker.relay.ops()).toContain("turn.abort");
+		expect(broker.relay.inputs("turn.abort")).toEqual([{}]);
 		expect((await driver.state()).idle).toBe(true);
 	});
 
@@ -218,60 +319,65 @@ describe("GjcDriver turns", () => {
 		expect(exits).toEqual([expect.objectContaining({ expected: false })]);
 	});
 
-	test("the first prompt of a session carries the system preamble, later ones do not", async () => {
+	test("a session's first prompt carries the system preamble before its text, later ones do not", async () => {
 		const broker = fakeBroker();
 		const driver = driverOf(broker, { systemPrompt: "FLOORS" });
 		await driver.start();
 		await driver.prompt("one");
-		broker.relay.push({ type: "agent_end", commandId: "cmd-1", turnId: "turn-1" });
+		broker.relay.push({ type: "agent_end", ...ids });
 		await driver.prompt("two");
-		const sent = broker.relay.written
-			.filter((frame) => frame.operation === "turn.prompt")
-			.map((f) => (f.input as { text: string }).text);
-		expect(sent[0]).toBe("FLOORS\n\none");
-		expect(sent[1]).toBe("two");
+		expect(broker.relay.inputs("turn.prompt").map((input) => input.text)).toEqual(["FLOORS\n\none", "two"]);
+	});
+});
+
+describe("GjcDriver model", () => {
+	test("gjc/<provider>/<id> is the model id; any other prefix is not a gjc model", () => {
+		expect(gjcModelIdOf("gjc/gimso2xproxy/deepseek")).toBe("gimso2xproxy/deepseek");
+		expect(gjcModelIdOf("openrouter/x")).toBeUndefined();
+		expect(gjcModelIdOf("gjc/")).toBeUndefined();
+		expect(gjcModelIdOf(undefined)).toBeUndefined();
+	});
+
+	test("setModel runs model.set with provider/id and reports it as gjc/provider/id", async () => {
+		const broker = fakeBroker();
+		const driver = driverOf(broker);
+		await driver.start();
+		expect(await driver.setModel("gjc/a/b")).toBe("gjc/a/b");
+		expect(broker.relay.inputs("model.set")).toEqual([{ id: "a/b" }]);
+		expect(await driver.availableModels()).toEqual(["gjc/a/b"]);
+	});
+
+	test("a model gjc rejects is reported as not found", async () => {
+		const broker = fakeBroker();
+		const driver = driverOf(broker);
+		await driver.start();
+		broker.relay.autoReply = false;
+		const written = broker.relay.waitWrite();
+		const pending = driver.setModel("gjc/a/b");
+		broker.relay.push({
+			type: "control_response",
+			id: (await written).id,
+			ok: false,
+			error: { code: "invalid_input", message: "Model a/b was not found." },
+		});
+		await expect(pending).rejects.toThrow("Model not found: gjc/a/b");
+		await expect(driver.setModel("omp/a/b")).rejects.toThrow("Model not found: omp/a/b");
 	});
 });
 
 describe("GjcDriver stop and host tools", () => {
-	test("stop ends only this session's host, revokes the token and deletes the MCP config", async () => {
+	test("stop ends this session's host and revokes the token; a second stop changes nothing", async () => {
 		const broker = fakeBroker();
 		let revoked = 0;
-		const sessionDir = tmp();
-		const driver = new GjcDriver({
-			broker,
-			originKey: "discord:dm:1",
-			cwd: tmp(),
-			sessionDir,
-			mcpDescriptor: {
-				type: "http",
-				name: "jabbu-host-tools",
-				url: "http://127.0.0.1:1/mcp",
-				headers: [{ name: "Authorization", value: "Bearer t" }],
-			},
-			onStop: () => revoked++,
-		});
-		await driver.start();
-		const config = join(sessionDir, "host-mcp.json");
-		expect(broker.creates[0]?.mcpConfigPath).toBe(config);
-		expect(JSON.parse(readFileSync(config, "utf8")).mcpServers["jabbu-host-tools"].headers.Authorization).toBe(
-			"Bearer t",
-		);
-		await driver.stop();
-		expect(broker.terminated).toEqual(["sess-1"]);
-		expect(revoked).toBe(1);
-		expect(existsSync(config)).toBe(false);
-	});
-
-	test("terminateHostOnStop:false leaves the host running", async () => {
-		const broker = fakeBroker();
-		const driver = driverOf(broker, { terminateHostOnStop: false });
+		const driver = driverOf(broker, { onStop: () => revoked++ });
 		await driver.start();
 		await driver.stop();
-		expect(broker.terminated).toEqual([]);
+		await driver.stop();
+		expect(broker.terminated).toEqual(["sess-1", "sess-1"]);
+		expect(revoked).toBe(2);
 	});
 
-	test("the MCP config written for gjc authenticates against the daemon server until stop revokes it", async () => {
+	test("the MCP endpoint reaches session.create as gjc's mcpServers; the real server serves it until stop revokes it", async () => {
 		const server = startHostMcpServer(silentLog);
 		try {
 			const tool: HostToolDef = {
@@ -283,33 +389,23 @@ describe("GjcDriver stop and host tools", () => {
 			};
 			const reg = server.register("discord:dm:1", [tool]);
 			const broker = fakeBroker();
-			const sessionDir = tmp();
-			const driver = new GjcDriver({
-				broker,
-				originKey: "discord:dm:1",
-				cwd: tmp(),
-				sessionDir,
-				mcpDescriptor: reg.descriptor,
-				onStop: () => reg.revoke(),
-			});
+			const driver = driverOf(broker, { mcpServers: [mcpOf(reg.descriptor)], onStop: () => reg.revoke() });
 			await driver.start();
-			const written = JSON.parse(readFileSync(join(sessionDir, "host-mcp.json"), "utf8")).mcpServers[
-				"jabbu-host-tools"
-			] as {
-				url: string;
-				headers: Record<string, string>;
-			};
-			const call = (method: string, params?: unknown) =>
-				fetch(written.url, {
+			const sent = broker.creates[0]?.mcpServers?.[0];
+			const call = (method: string) =>
+				fetch(sent?.url ?? "", {
 					method: "POST",
-					headers: { "content-type": "application/json", ...written.headers },
-					body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+					headers: { "content-type": "application/json", ...(sent?.headers ?? {}) },
+					body: JSON.stringify({
+						jsonrpc: "2.0",
+						id: 1,
+						method,
+						params: method === "tools/call" ? { name: "jabbu_ping", arguments: {} } : {},
+					}),
 				});
-			const list = await call("tools/list");
-			expect(list.status).toBe(200);
-			expect(JSON.stringify(await list.json())).toContain("jabbu_ping");
-			const run = await call("tools/call", { name: "jabbu_ping", arguments: {} });
-			expect(JSON.stringify(await run.json())).toContain("pong");
+			expect(sent).toMatchObject({ type: "http", name: reg.descriptor.name, url: reg.descriptor.url });
+			expect(JSON.stringify(await (await call("tools/list")).json())).toContain("jabbu_ping");
+			expect(JSON.stringify(await (await call("tools/call")).json())).toContain("pong");
 			await driver.stop();
 			expect((await call("tools/list")).status).toBe(401);
 		} finally {
@@ -317,6 +413,19 @@ describe("GjcDriver stop and host tools", () => {
 		}
 	});
 });
+function mcpOf(descriptor: {
+	type: "http";
+	name: string;
+	url: string;
+	headers: ReadonlyArray<{ name: string; value: string }>;
+}): GjcMcpServer {
+	return {
+		type: "http",
+		name: descriptor.name,
+		url: descriptor.url,
+		headers: Object.fromEntries(descriptor.headers.map((header) => [header.name, header.value])),
+	};
+}
 
 describe("GjcBroker", () => {
 	test("child env drops JABBU_*, GAJAEWAY_HOME and SLACK_*, and injects the agent dir", async () => {
@@ -339,6 +448,36 @@ describe("GjcBroker", () => {
 		const env = seen[0] ?? {};
 		expect(Object.keys(env).filter((key) => /^(JABBU_|SLACK_|GAJAEWAY_HOME)/.test(key))).toEqual([]);
 		expect(env.GJC_CODING_AGENT_DIR).toBe("/tmp/agent");
+	});
+
+	test("session.create sends its body on stdin, MCP servers and model included", async () => {
+		const calls: Array<{ argv: readonly string[]; stdin?: string }> = [];
+		const cli: GjcCliRunner = async (argv, options) => {
+			calls.push({ argv, stdin: options.stdin });
+			return { code: 0, stdout: JSON.stringify({ ok: true, result: { sessionId: "s1" } }), stderr: "" };
+		};
+		const mcpServers: GjcMcpServer[] = [
+			{ type: "http", name: "jabbu-host-tools", url: "http://127.0.0.1:1/mcp", headers: { Authorization: "Bearer t" } },
+		];
+		const broker = new GjcBroker({ cwd: tmpdir(), cli });
+		expect(await broker.createSession({ idempotencyKey: "k", cwd: "/w", modelId: "p/m", mcpServers })).toEqual({
+			sessionId: "s1",
+		});
+		const call = calls[0] ?? { argv: [], stdin: "" };
+		expect(call.argv.slice(-1)).toEqual(["--json-input-stdin"]);
+		expect(call.argv.join(" ")).not.toContain("Bearer");
+		expect(JSON.parse(call.stdin ?? "{}")).toMatchObject({ cwd: "/w", modelId: "p/m", mcpServers });
+		await broker.createSession({ idempotencyKey: "k2", cwd: "/w" });
+		expect(JSON.parse(calls[1]?.stdin ?? "{}")).toEqual({ cwd: "/w", readinessTimeoutMs: 55000 });
+	});
+
+	test("models() reads the selected column of `gjc models`, and gives up on an unknown table", async () => {
+		const table =
+			"Canonical models\ncanonical  selected  variants  context  max-out\nfoo  bar/foo:free  1  1M  64K\na/b  c/d  2  1M  64K\n";
+		const brokerOf = (stdout: string) =>
+			new GjcBroker({ cwd: tmpdir(), cli: async () => ({ code: 0, stdout, stderr: "" }) });
+		expect(await brokerOf(table).models()).toEqual(["bar/foo:free", "c/d"]);
+		expect(await brokerOf("something else entirely").models()).toBeUndefined();
 	});
 
 	test("terminateHost signals only a session-host-internal process", async () => {
@@ -368,18 +507,5 @@ describe("GjcBroker", () => {
 		});
 		expect(await broker.inspectSession("s1")).toBeUndefined();
 		expect(await broker.terminateHost("s1")).toBe("already_gone");
-	});
-});
-
-describe("GjcBinding", () => {
-	test("markPrimed persists across a new binding of the same dir", async () => {
-		const broker = fakeBroker();
-		const options = { broker, originKey: "o", cwd: tmp(), sessionDir: tmp() };
-		const first = new GjcBinding(options);
-		await first.bind();
-		first.markPrimed();
-		const second = new GjcBinding(options);
-		expect(await second.bind()).toEqual({ resumed: true });
-		expect(second.pointer).toMatchObject({ sessionId: "sess-1", primed: true });
 	});
 });

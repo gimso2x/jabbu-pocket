@@ -1,8 +1,15 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { layerViolations, lowerLayerBaseline, scanImportSpecifiers, scanLayerIssues } from "../src/dev/check-layers";
+import {
+	FORBIDDEN_LAYERS,
+	LAYER_ROWS,
+	layerViolations,
+	lowerLayerBaseline,
+	scanImportSpecifiers,
+	scanLayerIssues,
+} from "../src/dev/check-layers";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -131,5 +138,63 @@ const loader = () => import("../flow/i");
 		const issues = scanLayerIssues(repo);
 		expect(layerViolations(issues, baseline)).toEqual([]);
 		expect(lowerLayerBaseline(issues.edges, baseline)).toEqual(baseline);
+	});
+
+	test("규칙은 §2.1 그림 전체를 따른다: 위 층은 모두 금지, 같은 줄은 기존 금지 셋만", () => {
+		const denied = [
+			["core", "tasks"],
+			["store", "lanes"],
+			["dashboard", "daemon"],
+			["brief", "dashboard"],
+			["(root)", "tasks"],
+			["lanes", "discord"],
+			["safety", "web"],
+			["discord", "web"],
+			["discord", "dashboard"],
+			["web", "discord"],
+		];
+		const allowed = [
+			["main", "cli"],
+			["daemon", "lanes"],
+			["lanes", "tasks"],
+			["tasks", "lanes"],
+			["dashboard", "ops"],
+		];
+		const forbids = ([from, to]: string[]) => FORBIDDEN_LAYERS[from ?? ""]?.has(to ?? "");
+		expect(denied.filter((pair) => !forbids(pair))).toEqual([]);
+		expect(allowed.filter(forbids)).toEqual([]);
+
+		// 파일 짝으로도 같다: `src/main.ts`는 `(root)`가 아니라 진입층 `main`이다.
+		const dir = makeTempRepo();
+		for (const layer of ["cli", "tasks", "core", "dashboard", "daemon"])
+			mkdirSync(path.join(dir, "src", layer), { recursive: true });
+		writeFileSync(path.join(dir, "src", "tasks", "t.ts"), "export const t = 1;\n");
+		writeFileSync(path.join(dir, "src", "cli", "c.ts"), "export const c = 1;\n");
+		writeFileSync(path.join(dir, "src", "daemon", "d.ts"), "export const d = 1;\n");
+		writeFileSync(path.join(dir, "src", "main.ts"), 'import "./cli/c";\n');
+		writeFileSync(path.join(dir, "src", "config.ts"), 'import "./tasks/t";\n');
+		writeFileSync(path.join(dir, "src", "core", "k.ts"), 'import "../tasks/t";\n');
+		writeFileSync(path.join(dir, "src", "dashboard", "v.ts"), 'import "../daemon/d";\n');
+		expect(scanLayerIssues(dir)).toEqual({
+			hard: [],
+			edges: ["src/config.ts -> src/tasks/t", "src/core/k.ts -> src/tasks/t", "src/dashboard/v.ts -> src/daemon/d"],
+		});
+	});
+
+	test("src 아래 모든 디렉터리가 층 번호를 갖고, 층 없는 디렉터리가 생기면 검사가 실패한다", () => {
+		const repo = path.join(import.meta.dir, "..");
+		const dirs = readdirSync(path.join(repo, "src"), { withFileTypes: true })
+			.filter((entry) => entry.isDirectory() && entry.name !== "dev")
+			.map((entry) => entry.name);
+		const layered = new Set(LAYER_ROWS.flat());
+		expect(dirs.filter((name) => !layered.has(name))).toEqual([]);
+		for (const name of ["brief", "onboarding", "pr"]) expect(layered.has(name)).toBe(true);
+
+		const dir = makeTempRepo();
+		mkdirSync(path.join(dir, "src", "newlayer"), { recursive: true });
+		writeFileSync(path.join(dir, "src", "newlayer", "n.ts"), "export const n = 1;\n");
+		const issues = scanLayerIssues(dir);
+		expect(issues.hard).toEqual(["src/newlayer/n.ts (층 번호 없는 계층 newlayer: LAYER_ROWS에 넣으세요)"]);
+		expect(layerViolations(issues, [])).toHaveLength(1);
 	});
 });

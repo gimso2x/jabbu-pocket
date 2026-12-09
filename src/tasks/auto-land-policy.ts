@@ -1,5 +1,4 @@
-import type { TaskCheck } from "./checker";
-import type { TaskRisk } from "./docs";
+import type { LaneReviewConfident, TaskCheck, TaskRisk } from "../lane-meta-deps";
 
 /** `taskAutoLand` as the sweep applies it: the repositories it covers and the highest risk it merges unasked. */
 export interface AutoLandPolicy {
@@ -21,15 +20,6 @@ export interface LaneQaPolicy {
 	overlay: string;
 	model: string;
 	timeoutMs: number;
-}
-
-/**
- * `taskAutoLand.review.confident`: a lane whose explicit risk is above `maxRisk` (policy) and at most this `maxRisk`
- * merges unasked on a `CLEAR` receipt whose confidence is at least `minConfidence`.
- */
-export interface LaneReviewConfident {
-	maxRisk: TaskRisk;
-	minConfidence: number;
 }
 
 /** The auto-merge blockers of re-run checks: failed (a violation) and inconclusive (timed out) counted apart. */

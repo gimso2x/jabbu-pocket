@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { snowflakeAt } from "../src/channel/discord-ids";
 import { QUOTED_HEADER } from "../src/core/normalize";
 import { previewLine } from "../src/core/preview-line";
 import type { BoardView } from "../src/dashboard/board";
@@ -14,7 +15,6 @@ import {
 	type TaskInfo,
 } from "../src/dashboard/snapshot";
 import { esc } from "../src/dashboard/text";
-import { snowflakeAt } from "../src/discord/backfill";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { openStore } from "../src/store/db";
 import { formatTypicalRange, typicalNote } from "../src/store/turn-duration";

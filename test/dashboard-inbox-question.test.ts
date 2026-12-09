@@ -7,7 +7,7 @@ import { renderDetailHead } from "../src/dashboard/detail";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import type { HerdrAgentInfo } from "../src/dashboard/snapshot-herdr";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 
 const NOW = Date.parse("2026-11-11T01:00:00Z");

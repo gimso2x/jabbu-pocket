@@ -3,9 +3,9 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { computeLaneChanges, laneChangedFiles } from "../src/lanes/changes";
 import { checkLaneScope, outsideScope, parseLaneLeftovers, parseLaneScope } from "../src/lanes/scope";
-import type { LaneLandState, LaneRow, LaneStatus } from "../src/lanes/status";
 import { defaultGit, type GitRunner } from "../src/lanes/verify";
 import { redact } from "../src/redact";
+import type { LaneLandState, LaneRow, LaneStatus } from "../src/store/lane-rows";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 // computeLaneChanges: real git repositories in temp directories; the lane

@@ -2,7 +2,7 @@
 // in that conversation, a click settles the waiting tool call through core.onAction, and the card is redrawn without buttons. A reply still settles it.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ChannelBinding } from "../src/channel/adapter";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import type { DiscordInteraction } from "../src/discord/transport";
@@ -12,7 +12,7 @@ import { redact } from "../src/redact";
 import { approvalActionId, choiceActionId } from "../src/safety/approval";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const DM = "123456789012345678";
 const ORIGIN = `discord/dm/${DM}`;
@@ -33,8 +33,7 @@ async function boot(approvalTimeoutMs?: number, escalationChannelId?: string): P
 	const config = home.config;
 	const discordConfig = config.channels.discord;
 	if (discordConfig === undefined) throw new Error("no discord config");
-	daemon = new Daemon({
-		...daemonTestOptions(),
+	daemon = testDaemon({
 		config: {
 			...config,
 			channels: {
@@ -44,8 +43,6 @@ async function boot(approvalTimeoutMs?: number, escalationChannelId?: string): P
 		},
 		channels,
 		log: createLogger({ sink: () => undefined, clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
 		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		...(approvalTimeoutMs === undefined ? {} : { approvalTimeoutMs }),
 	});

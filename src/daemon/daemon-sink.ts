@@ -4,16 +4,15 @@ import type { CoreSink } from "../channel/types";
 import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
 import { parseChatOrigin } from "../core/origin-key";
+import { taskOriginKey } from "../core/origin-prefixes";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
 import { borrowThreadOf, chatStartReplyFor } from "../lanes/borrow-thread";
 import { classifyLaneControl } from "../lanes/control";
 import type { LaneManager } from "../lanes/manager";
 import { LaneInputError } from "../lanes/manager-constants";
 import { parseReservationActionId, type ReservationAction } from "../lanes/reservations";
-import { type LaneRow, taskOriginKey } from "../lanes/status";
 import {
 	buildClosedLaneQuestion,
-	DISCORD_LANE_CHANNEL_MISSING,
 	type LaneTrigger,
 	notDoneLaneCommand,
 	parsePrCommand,
@@ -23,7 +22,9 @@ import { assertNoSpacedPath } from "../lanes/trigger-format";
 import { triggerWorkflow } from "../lanes/workflow";
 import { parsePickerActionId } from "../ops/picker";
 import { parseApprovalRetryActionId } from "../safety/approval";
+import { DISCORD_LANE_CHANNEL_MISSING } from "../safety/floors-text";
 import type { InboundRow } from "../store/db-rows";
+import type { LaneRow } from "../store/lane-rows";
 import { isTaskButtonActionId } from "../tasks/card-buttons";
 import type { TaskRow } from "../tasks/ledger";
 import { DaemonAway } from "./daemon-away";

@@ -3,9 +3,9 @@ import { collectBrief } from "../brief/collect";
 import { DEFAULT_AWAY_AFTER, parseAwayAfter } from "../config-away";
 import { isAutonomousRow } from "../core/mailbox-types";
 import { parseChatOrigin } from "../core/origin-key";
+import { isLaneOrigin } from "../core/origin-prefixes";
 import { parseCommand } from "../core/types";
 import { DiscordChannel } from "../discord/channel";
-import { isLaneOrigin } from "../lanes/status";
 import type { InboundRow } from "../store/db-rows";
 import { type DaemonContext, ownerTarget } from "./daemon-context";
 

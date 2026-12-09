@@ -1,4 +1,4 @@
-import type { RunProcessResult } from "../dispatch/omp";
+import type { RunProcessResult } from "../omp/process-runner-types";
 import { BACKUP_FILE_PATTERN, BUNDLE_FILE_PATTERN, retentionDoomed } from "./backup";
 
 /**

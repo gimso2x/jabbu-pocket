@@ -11,7 +11,7 @@ import {
 	optionalString,
 	SSH_TARGET,
 } from "./config-validate";
-import { baseProblem } from "./tasks/base-ref";
+import { baseProblem } from "./ref-safety";
 
 export type DispatchHostRuntime = "herdr" | "ssh-omp";
 

@@ -1,5 +1,5 @@
 import type { Store } from "../store/db";
-import type { LaneRow } from "./status";
+import type { LaneRow } from "../store/lane-rows";
 import { closedDrawn } from "./sync";
 
 /** A closed lane is remembered as settled only once its last write is this old (a same-millisecond rewrite or a clock set back is never missed). */

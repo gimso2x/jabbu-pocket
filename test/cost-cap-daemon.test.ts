@@ -1,13 +1,13 @@
 // The daily ceiling at the daemon level: it only warns (one `cost_cap` gate notice), and monitors keep firing.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
 import type { OmpEvent } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { ledgerDay } from "../src/turn/cost-cap";
 import { discordBinding, GUILD, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;
 const MINUTE = 60_000;
@@ -62,14 +62,11 @@ afterEach(async () => {
 /** A daemon over this home with the given ceilings; `sweepMs` is long so only explicit `sweep()` calls run (each one also runs the gate sweep). */
 async function boot(costCap: { turnUsd?: number; dailyUsd?: number }, holdTurns = false): Promise<Daemon> {
 	const sessions = new FakeSessionStore();
-	const d = new Daemon({
-		...daemonTestOptions(),
+	const d = testDaemon({
 		config: { ...home.config, costCap },
 		channels: [discordBinding(transport)],
 		clock,
 		log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
 		sweepMs: 3_600_000,
 		gateSweepMs: 1,
 		taskSweepMs: 0,

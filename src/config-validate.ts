@@ -2,8 +2,8 @@
 // messages carry the offending path and field names only, never file contents or values.
 import { isAbsolute } from "node:path";
 import { LANE_MODEL_TIERS } from "./model-tiers";
-import { PROMPT_LANGUAGES, type PromptLanguage } from "./safety/prompt-language";
-import { TASK_PATH_PATTERN } from "./tasks/docs";
+import { PROMPT_LANGUAGES, type PromptLanguage } from "./prompt-language";
+import { TASK_PATH_PATTERN } from "./ref-safety";
 
 export type ConfigErrorCode =
 	| "home_missing"

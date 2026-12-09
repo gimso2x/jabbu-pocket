@@ -4,9 +4,9 @@ import type { Section } from "./section";
 
 const ERROR_CHARS = 200;
 
-/** An outside error text as a card shows it: redacted, one line, cut. */
-export function cleanError(text: string): string {
-	return cutCodePointSafe(redact(text).replace(/\s+/g, " ").trim(), ERROR_CHARS);
+/** An outside error text as a card shows it: redacted, one line, cut at `max` characters. */
+export function cleanError(text: string, max = ERROR_CHARS): string {
+	return cutCodePointSafe(redact(text).replace(/\s+/g, " ").trim(), max);
 }
 
 /**

@@ -5,22 +5,19 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BOOTSTRAP_LOOKBACK_MS } from "../src/channel/backfill";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
+import { snowflakeAt } from "../src/channel/discord-ids";
 import { PEER_HOP_NOTICE } from "../src/channel/inbound";
 import type { PeerInboundOutcome } from "../src/channel/peer-outcome";
 import type { CoreSink, DeliveryItem, DeliverySource, InboundMessage, PeerInboundMessage } from "../src/channel/types";
 import { QUOTED_HEADER } from "../src/core/normalize";
 import { parseCommand } from "../src/core/types";
 import { DiscordAdapter, type DiscordAdapterOptions } from "../src/discord/adapter";
-import { type BackfillCursors, snowflakeAt, snowflakeTime } from "../src/discord/backfill";
+import { type BackfillCursors, snowflakeTime } from "../src/discord/backfill";
 import { discordBackfillTargets } from "../src/discord/backfill-targets";
 import { DiscordChannel } from "../src/discord/channel";
 import { mergeBackfillPeerParts } from "../src/discord/peer-posts";
-import {
-	DiscordCallError,
-	DiscordGatewayFatalError,
-	type DiscordMessageEvent,
-	DiscordRateLimitedError,
-} from "../src/discord/transport";
+import { DiscordGatewayFatalError, type DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import { PendingDiscordTransport } from "./helpers/bot-home";

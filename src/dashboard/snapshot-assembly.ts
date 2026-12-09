@@ -1,10 +1,9 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { JabbuConfig } from "../config";
-import { callDaemon } from "../daemon/ipc";
-import { readVersion } from "../daemon/tools";
 import { DEFAULT_BOARD_API } from "../dispatch/board";
 import { realProcessRunner } from "../dispatch/omp";
+import { readVersion } from "../ops/read-version";
 import { resolveTaskHost } from "../tasks/host";
 import { hostTimezone } from "../time";
 import { BoardSource, type BoardState } from "./board";
@@ -42,8 +41,8 @@ export interface SnapshotAssemblyOptions {
 	config: JabbuConfig | undefined;
 	/** Default `Date.now`. */
 	now?: () => number;
-	/** Default the daemon socket IPC; the daemon itself passes its own status instead of calling out. */
-	callDaemon?: SnapshotDeps["callDaemon"];
+	/** The daemon socket IPC (`daemon/ipc` `callDaemon`), passed by the caller: the dashboard layer does not import the daemon. */
+	callDaemon: SnapshotDeps["callDaemon"];
 	/** Default the real process runner; tests inject a fake. */
 	run?: SnapshotDeps["run"];
 	/** Checkout whose short HEAD is shown; defaults to this module's repository. */
@@ -70,7 +69,7 @@ export function assembleSnapshotDeps(options: SnapshotAssemblyOptions): Snapshot
 		timezone,
 		...(config?.dashboard?.peerHomes === undefined ? {} : { peers: resolvePeers(config.dashboard, timezone) }),
 		now,
-		callDaemon: options.callDaemon ?? callDaemon,
+		callDaemon: options.callDaemon,
 		run,
 		ompVersion: async () => (config === undefined ? "unknown" : await readVersion([config.ompExecutable, "--version"])),
 		hostOps: (host) => resolveTaskHost(host, config?.dispatchHosts, { run, recordsRepo: config?.recordsRepo }),

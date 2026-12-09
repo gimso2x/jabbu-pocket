@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { LanePrLand } from "../lanes/pr-land-types";
+import type { LanePrLand } from "../lane-meta-deps";
 
 /**
  * Where a task's own PR landing stands (`tasks.land_json`, `mode` pr only): `active` is being driven, `blocked` and

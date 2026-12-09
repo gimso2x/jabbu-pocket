@@ -4,14 +4,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscordChannelConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { WEB_LANE_REFUSED } from "../src/daemon/thread-target";
-import type { LaneRow } from "../src/lanes/status";
 import { isClosedLaneQuestion } from "../src/lanes/trigger";
 import { laneTriggerRefusal } from "../src/lanes/trigger-format";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import type { LaneRow } from "../src/store/lane-rows";
 import {
 	CHANNEL,
 	discordBinding,
@@ -22,7 +22,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -54,8 +54,7 @@ afterEach(async () => {
 
 /** Lanes open in the server channel; a DM conversation asks for them there. */
 async function startDaemon(): Promise<Daemon> {
-	const daemon = new Daemon({
-		...daemonTestOptions(),
+	const daemon = testDaemon({
 		config: {
 			...home.config,
 			channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
@@ -64,8 +63,6 @@ async function startDaemon(): Promise<Daemon> {
 		},
 		channels: [discordBinding(transport)],
 		log: createLogger({ sink: () => undefined, clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
 		driverFactory: (origin, sessionDir) => {
 			const driver = new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() });
 			drivers.set(origin, driver);

@@ -1,9 +1,9 @@
 import { join } from "node:path";
 import type { JabbuConfig } from "../config";
-import type { ProcessRunner } from "../dispatch/omp";
 import { attachRemoteQa } from "../lanes/qa-remote";
 import type { LaneReviewDeps } from "../lanes/review";
 import type { Logger } from "../log";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { headlessFloorsPrompt } from "../safety/prompt";
 import { roleSoulPrompt, soulFilesOf } from "../safety/prompt-files";
 

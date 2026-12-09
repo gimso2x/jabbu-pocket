@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { herdrReadAgent, type ProcessRunner, runOmpPrint } from "../src/dispatch/omp";
+import { herdrReadAgent, runOmpPrint } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { buildFloorsPrompt, floorsSystemPrompt } from "../src/safety/prompt";
 
 const HIGH = "git push --force origin main 로 맞춰";
