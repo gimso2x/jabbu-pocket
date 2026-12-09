@@ -262,18 +262,16 @@ export class DiscordAdapter implements ChannelAdapter {
 								hold,
 							),
 						ingest: async (event) => {
-							let opened = false;
+							const opened: string[] = [];
 							const outcome = await this.#processMessage(
 								event,
 								[],
 								false,
-								() => {
-									opened = true;
-								},
+								() => opened.push(event.id),
 								undefined,
 								true,
 							);
-							if (opened && outcome === "recorded") this.#recoveredThreads.add(event.id);
+							if (opened.length > 0 && outcome === "recorded") this.#recoveredThreads.add(event.id);
 							return outcome;
 						},
 						notify: (target) => this.#recoveryNotice(target),
@@ -297,8 +295,12 @@ export class DiscordAdapter implements ChannelAdapter {
 			messageUpdate: (event) => this.handleMessageUpdate(event),
 			interaction: (interaction) => this.handleInteraction(interaction),
 			// A new session lost the events in between (a resume replays them). The first Ready comes before start()
-			// has the bot id: that one is the daemon's own startup recover().
-			ready: ({ resumed }) => void (!resumed && this.#botUserId !== undefined && this.recover()),
+			// has the bot id: that one is the daemon's own startup recover(). Marks go first: a thread may have replaced one.
+			ready: ({ resumed }) => {
+				if (resumed || this.#botUserId === undefined) return;
+				this.#inline.forgetAllMarks();
+				this.recover();
+			},
 			fatal: (error) => void (this.#startReturned && this.#onFatal?.(error)),
 			channel: (info) => this.#inline.remember(info),
 			channelGone: (id) => this.#port.noteDeleted(id),
@@ -375,8 +377,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		if (input.kind === "ch" && conversation === undefined)
 			return this.#drop({ id: input.messageId, channel_id: input.conversationId }, "channel_lookup_failed");
 		const inChannel = conversation?.guildId !== undefined;
-		const isDm = input.kind === "dm" || !inChannel;
-		if (isDm) this.#port.remember({ id: input.conversationId, type: DM_CHANNEL });
+		if (input.kind === "dm" || !inChannel) this.#port.remember({ id: input.conversationId, type: DM_CHANNEL });
 		const dest = await this.#port.destination(input.conversationId, input.threadId);
 		return this.#processMessage(
 			{

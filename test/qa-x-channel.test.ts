@@ -121,6 +121,26 @@ describe("4. a 404 on a message id is not remembered as a missing channel", () =
 	});
 });
 
+describe("r69 F5. forgetMarks() drops plain-message marks after a reconnect that did not resume", () => {
+	test("a guildId-less server entry is dropped; DMs, server channels and threads are kept", async () => {
+		const transport = new FakeDiscordTransport({ botUserId: BOT });
+		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
+		const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
+		const threadId = "700000000000000009";
+		const dmId = "800000000000000009";
+		// The inline body root, cached as a server channel with no server.
+		channel.remember({ id: threadId, type: 0 });
+		channel.remember({ id: dmId, type: 1 });
+		channel.forgetMarks();
+		// The mark is gone, so the next read asks Discord again.
+		transport.setChannel({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
+		expect(await channel.channelInfo(threadId)).toMatchObject({ id: threadId, type: 11 });
+		// A DM and a server channel survive the sweep.
+		expect(await channel.channelInfo(dmId)).toMatchObject({ id: dmId, type: 1 });
+		expect(await channel.channelInfo(CH)).toMatchObject({ id: CH, type: 0, guildId: GUILD });
+	});
+});
+
 describe("5. the channel cache forgets the oldest entry past its cap", () => {
 	test("remembering past 1000 channels re-reads the evicted one", async () => {
 		const transport = new FakeDiscordTransport({ botUserId: BOT });
