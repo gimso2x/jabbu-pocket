@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -318,6 +318,37 @@ describe("AC-4: the newest remote session file (r63 remote-primitives F1)", () =
 		expect(await viaNewest(sessions)).toBe(newPath);
 	});
 
+	test("a symlinked .jsonl is never the newest session, even when it is newer (r70 F5)", async () => {
+		const sessions = join(dir, "sessions-link");
+		mkdirSync(sessions, { recursive: true });
+		const real = join(sessions, "real.jsonl");
+		writeFileSync(real, "{}\n");
+		const outside = join(dir, "outside.jsonl");
+		writeFileSync(outside, "{}\n");
+		symlinkSync(outside, join(sessions, "evil.jsonl"));
+		const now = new Date();
+		utimesSync(real, now, new Date(now.getTime() - 60_000));
+		utimesSync(outside, now, now);
+		expect(await viaNewest(sessions)).toBe(real);
+		// Only the symlink left: no session file at all, not the target's.
+		rmSync(real);
+		expect(await viaNewest(sessions)).toBeUndefined();
+	});
+
+	test("a hard-linked .jsonl is never the newest session (r70 F5)", async () => {
+		const sessions = join(dir, "sessions-hard");
+		mkdirSync(sessions, { recursive: true });
+		const real = join(sessions, "real.jsonl");
+		writeFileSync(real, "{}\n");
+		const outside = join(dir, "outside-hard.jsonl");
+		writeFileSync(outside, "{}\n");
+		linkSync(outside, join(sessions, "hard.jsonl"));
+		const now = new Date();
+		utimesSync(real, now, new Date(now.getTime() - 60_000));
+		utimesSync(outside, now, now);
+		expect(await viaNewest(sessions)).toBe(real);
+	});
+
 	test("an empty dir and a missing dir are no session file, not an error", async () => {
 		const empty = join(dir, "empty-sessions");
 		mkdirSync(empty, { recursive: true });
@@ -385,7 +416,7 @@ describe("AC-5: the remote session summarizer (r63 remote-primitives F2)", () =>
 		expect(totals.files).toBe(0);
 	});
 
-	test("from/to keeps only records whose timestamp parses inside the window", async () => {
+	test("from/to keeps records inside the window plus timestamp-less ones, which land on the to day (r70 F5 + scheduler F2)", async () => {
 		const originDir = join(dir, "sum-window");
 		mkdirSync(join(originDir, "e1"), { recursive: true });
 		writeFileSync(
@@ -401,11 +432,64 @@ describe("AC-5: the remote session summarizer (r63 remote-primitives F2)", () =>
 		const from = Date.parse("2026-12-08T00:00:00Z");
 		const to = Date.parse("2026-12-08T23:59:59Z");
 		const totals = await viaSummarize(originDir, { from, to });
-		expect(totals.calls).toBe(2);
-		expect(totals.costTotal).toBeCloseTo(18, 10);
+		expect(totals.calls).toBe(3);
+		expect(totals.costTotal).toBeCloseTo(26, 10);
+		const days = await viaSummarize(originDir, { from, to, timezone: "Asia/Seoul" });
+		expect(days.calls).toBe(3);
+		expect(days.costTotal).toBeCloseTo(26, 10);
+		expect(days.byDay).toEqual([
+			{ day: "20261208", cost: 18, calls: 2 },
+			{ day: "20261209", cost: 8, calls: 1 },
+		]);
 		const all = await viaSummarize(originDir);
 		expect(all.calls).toBe(5);
 		expect(all.costTotal).toBeCloseTo(31, 10);
+	});
+
+	test("a symlinked .jsonl — or a symlinked dir holding one — is not summed (r70 F5)", async () => {
+		const originDir = join(dir, "sum-link");
+		mkdirSync(join(originDir, "e1"), { recursive: true });
+		writeFileSync(join(originDir, "e1", "session.jsonl"), `${usageRec(1)}\n`);
+		const outside = join(dir, "outside-sum.jsonl");
+		writeFileSync(outside, `${usageRec(100)}\n`);
+		symlinkSync(outside, join(originDir, "e1", "evil.jsonl"));
+		const outsideDir = join(dir, "outside-dir");
+		mkdirSync(outsideDir, { recursive: true });
+		writeFileSync(join(outsideDir, "deep.jsonl"), `${usageRec(1000)}\n`);
+		symlinkSync(outsideDir, join(originDir, "e1", "linkdir"));
+		const totals = await viaSummarize(originDir);
+		expect(totals.calls).toBe(1);
+		expect(totals.costTotal).toBeCloseTo(1, 10);
+		expect(totals.files).toBe(1);
+	});
+
+	test("a symlinked main file is a failure, not a read of the target (r70 F5)", async () => {
+		const originDir = join(dir, "sum-main-link");
+		const e1Dir = join(originDir, "e1");
+		mkdirSync(e1Dir, { recursive: true });
+		const target = join(dir, "outside-main.jsonl");
+		writeFileSync(target, `${usageRec(1)}\n`);
+		const main = join(e1Dir, "session.jsonl");
+		symlinkSync(target, main);
+		await expect(viaSummarize(originDir, { mainFile: main })).rejects.toThrow("not found");
+	});
+
+	test("a symlinked sub-agent transcript is not summed (r70 F5)", async () => {
+		const originDir = join(dir, "sum-sub-link");
+		const e1Dir = join(originDir, "e1");
+		mkdirSync(e1Dir, { recursive: true });
+		const main = join(e1Dir, "session.jsonl");
+		writeFileSync(main, [usageRec(1)].join("\n"));
+		const stem = join(e1Dir, "session");
+		mkdirSync(stem, { recursive: true });
+		writeFileSync(join(stem, "real.jsonl"), [usageRec(2)].join("\n"));
+		const outside = join(dir, "outside-sub.jsonl");
+		writeFileSync(outside, [usageRec(100)].join("\n"));
+		symlinkSync(outside, join(stem, "evil.jsonl"));
+		const totals = await viaSummarize(originDir, { mainFile: main });
+		expect(totals.calls).toBe(2);
+		expect(totals.costTotal).toBeCloseTo(3, 10);
+		expect(totals.files).toBe(2);
 	});
 
 	test("mainFile with model_usage counts only model_usage from the main file, sub-agents fully", async () => {

@@ -94,14 +94,26 @@ export function parseToolCallOutput(stdout: string): ToolCallResult | undefined 
 /**
  * The newest session jsonl of a remote session dir, run as `python3 -` with this program on stdin (the `{"dir"}`
  * argument is base64 JSON inside it, never an argv word). Prints `{"path": "<newest .jsonl>"}` — `{"path": null}`
- * when the dir holds none, or is missing (a lane that never started a session) — or `{"error": "..."}`.
+ * when the dir holds none, or is missing (a lane that never started a session) — or `{"error": "..."}`. Only a
+ * real file of the dir counts (the list program's guard: no symlink, no hard link, real path inside the dir).
  */
 export const NEWEST_SESSION_PY = `
-import base64, json, os, sys
+import base64, json, os, stat, sys
+def guarded(path, root):
+    # The list program's guard: a real file of this dir only — no symlink (even one staying inside), no hard link,
+    # nothing whose real path leaves the dir. A symlink to another origin's session must never be the newest one.
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+        return False
+    return os.path.realpath(path).startswith(root + os.sep)
 def main():
     args = json.loads(base64.b64decode(ARGS).decode("utf-8"))
     try:
-        entries = [entry for entry in os.scandir(args["dir"]) if entry.is_file() and entry.name.endswith(".jsonl")]
+        root = os.path.realpath(args["dir"])
+        entries = [entry for entry in os.scandir(args["dir"]) if entry.name.endswith(".jsonl") and guarded(entry.path, root)]
         if not entries:
             out = {"path": None}
         else:
@@ -135,15 +147,17 @@ export function parseNewestSessionOutput(stdout: string): string | undefined {
  * one `UsageTotals` object. With `mainFile` set it reads only that file plus its sub-agent transcripts (under
  * `<stem>`, down to `SUB_AGENT_DEPTH`, like `subAgentFiles`); with `mainMode: "model_usage"` the main file counts
  * `model_usage` records, so the main model's compaction/extension calls are not double-counted against the live
- * total. With `from`/`to` set only records whose string `timestamp` parses inside `[from, to]` count (a record
- * without a parseable timestamp is out of the window, like `inWindow`); without them every usage record counts.
+ * total. With `from`/`to` set only records whose string `timestamp` parses inside `[from, to]` count, plus records
+ * without a parseable timestamp (in the window, like `inWindow`, landing on the `to` day in `byDay`); without them
+ * every usage record counts. Only real files of the dir count (the list program's guard: no symlink, no hard link,
+ * real path inside the dir); `mainFile` and sub-agent transcripts are guarded the same way.
  * With `timezone` set the same totals are split by ledger day (`byDay`, each record on its own timestamp's day, a
  * timestamp-less record on the `to` day, or today when no `to` is given). Prints one JSON object — the totals plus
  * `byDay` and `mainModelUsage` (`{cost, calls}` of the main file's `model_usage` records, else null) — or
  * `{"error": "..."}` when the dir cannot be walked, the main file is missing, or the zone is unknown.
  */
 export const SUMMARIZE_SESSIONS_PY = `
-import base64, json, os, sys
+import base64, json, os, stat, sys
 from datetime import datetime, timezone as tz_utc
 def num(v):
     if isinstance(v, bool) or not isinstance(v, (int, float)):
@@ -161,6 +175,15 @@ def parse_ts(s):
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=tz_utc.utc)
     return dt.timestamp() * 1000
+def guarded(path, root):
+    # The list program's guard, shared with NEWEST_SESSION_PY: a real file of this dir only.
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+        return False
+    return os.path.realpath(path).startswith(root + os.sep)
 def usage_of(rec):
     if not isinstance(rec, dict):
         return None
@@ -173,20 +196,22 @@ def usage_of(rec):
     elif t == "model_usage":
         usage = rec.get("usage")
     return usage if isinstance(usage, dict) else None
-def sub_agent_files(d, depth):
-    if depth >= 2 or not os.path.isdir(d):
+def sub_agent_files(d, depth, root):
+    try:
+        if depth >= 2 or not stat.S_ISDIR(os.lstat(d).st_mode):
+            return []
+    except OSError:
         return []
     out = []
     for name in sorted(os.listdir(d)):
         if not name.endswith(".jsonl"):
             continue
         f = os.path.join(d, name)
-        if not os.path.isfile(f):
+        if not guarded(f, root):
             continue
         out.append(f)
         nested = f[:-6]
-        if os.path.isdir(nested):
-            out.extend(sub_agent_files(nested, depth + 1))
+        out.extend(sub_agent_files(nested, depth + 1, root))
     return out
 def main():
     args = json.loads(base64.b64decode(ARGS).decode("utf-8"))
@@ -195,22 +220,26 @@ def main():
         if args.get("timezone") is not None:
             from zoneinfo import ZoneInfo
             tz = ZoneInfo(args["timezone"])
+        base = os.path.realpath(args["dir"])
         main_file = args.get("mainFile")
         main_mode = args.get("mainMode", "all")
         if main_file is not None:
-            if not os.path.isfile(main_file):
+            if not guarded(main_file, base):
                 print(json.dumps({"error": "main session file not found: " + main_file}))
                 return
             files = [main_file]
             stem = main_file[:-6] if main_file.endswith(".jsonl") else main_file
-            files.extend(sub_agent_files(stem, 0))
+            files.extend(sub_agent_files(stem, 0, base))
         else:
             files = []
             for root, dirs, names in os.walk(args["dir"]):
                 dirs.sort()
                 for name in sorted(names):
-                    if name.endswith(".jsonl"):
-                        files.append(os.path.join(root, name))
+                    if not name.endswith(".jsonl"):
+                        continue
+                    path = os.path.join(root, name)
+                    if guarded(path, base):
+                        files.append(path)
             files.sort()
         frm = args.get("from")
         to = args.get("to")
@@ -243,9 +272,9 @@ def main():
                 if is_main and main_mode == "model_usage" and not (isinstance(rec, dict) and rec.get("type") == "model_usage"):
                     continue
                 ms = parse_ts(rec.get("timestamp") if isinstance(rec, dict) else None)
-                if frm is not None and (ms is None or ms < frm):
+                if frm is not None and ms is not None and ms < frm:
                     continue
-                if to is not None and (ms is None or ms > to):
+                if to is not None and ms is not None and ms > to:
                     continue
                 totals["calls"] += 1
                 totals["input"] += num(usage.get("input"))
@@ -275,7 +304,7 @@ def main():
 
 /** What {@link SUMMARIZE_SESSIONS_PY} reads: a session dir, or one main file plus its sub-agent transcripts. */
 export interface SummarizeSessionsOptions {
-	/** Only records whose string `timestamp` parses inside `[from, to]` count (ms since epoch, each end optional). */
+	/** Only records whose string `timestamp` parses inside `[from, to]` count — plus records without a parseable timestamp, which land on the `to` day in `byDay` (ms since epoch, each end optional). */
 	from?: number;
 	to?: number;
 	/** Split the same totals by ledger day in this zone (`byDay`); an unknown zone is a program error. */
