@@ -105,13 +105,6 @@ export function renderStatusText(report: StatusReport & { readiness?: ReadinessR
 			lines.push(`agy 계정: ${current ?? "-"} (총 ${total}개 · ${blockedText})`);
 		}
 	}
-	if (report.providerConcurrency !== undefined) {
-		const providers = Object.entries(report.providerConcurrency);
-		const text = providers
-			.map(([provider, slot]) => `${provider} ${slot.inFlight}/${slot.limit} 실행 · 대기 ${slot.waiting}`)
-			.join(" · ");
-		lines.push(`프로바이더 동시 턴: ${text}`);
-	}
 	if (report.openGates.length === 0) lines.push("자가진단 게이트 이상 없음");
 	else {
 		lines.push(`자가진단 게이트 ${report.openGates.length}개 열림`);

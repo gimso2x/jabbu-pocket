@@ -1,4 +1,4 @@
-import { ownerSilenceFallbackMinutes, silenceFailedNotice, silenceNotice, silencePrompt } from "../owner-silence";
+import { silenceFailedNotice, silenceNotice, silencePrompt } from "../owner-silence";
 import { redact } from "../redact";
 import { MAX_MILESTONE_CHARS } from "./manager-constants";
 import type { LaneManagerDeps } from "./manager-types";
@@ -20,13 +20,13 @@ export function ownerQuestionOf(options: LaneProgressOptions, now: number): Lane
 }
 
 /**
- * A reversible owner question the owner left unanswered for `ownerSilenceFallbackMinutes` goes ahead on the lane's own
+ * A reversible owner question the owner left unanswered for `OWNER_SILENCE_MINUTES` goes ahead on the lane's own
  * recommendation: one prompt into the lane and one line in its thread. The time and the once-only mark are the lane
  * row's, so a restart neither forgets a question nor repeats the prompt (a deadline that passed while the daemon was
  * down is met by the first tick after). A lane that is not working (paused, closed) or a frozen bot waits.
  */
 export async function tickOwnerSilence(
-	deps: Pick<LaneManagerDeps, "store" | "log" | "frozen" | "ownerSilenceConfig">,
+	deps: Pick<LaneManagerDeps, "store" | "log" | "frozen" | "ownerSilenceMinutes">,
 	listed: LaneRow,
 	now: number,
 	notify: { send(text: string): Promise<boolean>; post(text: string): Promise<unknown> },
@@ -36,8 +36,7 @@ export async function tickOwnerSilence(
 	const lane = deps.store.getLane(listed.name);
 	if (lane === undefined) return;
 	const question = lane.meta.ownerQuestion;
-	const config = deps.ownerSilenceConfig?.();
-	const minutes = config === undefined ? 0 : ownerSilenceFallbackMinutes(config);
+	const minutes = deps.ownerSilenceMinutes?.() ?? 0;
 	if (question === undefined || question.fallbackAt !== undefined || minutes <= 0 || lane.status !== "working") return;
 	if (now - question.askedAt < minutes * 60_000 || deps.frozen?.() !== undefined) return;
 	// Marked before the prompt goes out: a failed send is not repeated.

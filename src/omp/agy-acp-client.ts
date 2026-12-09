@@ -1,6 +1,5 @@
 import { accessSync, constants } from "node:fs";
 import { resolve } from "node:path";
-import type { AgyMcpServer } from "../config-agy";
 import { captureTree, type ProcessTree, type ProcStat, signalTree } from "../core/terminate-tree";
 import type { Logger } from "../log";
 import { recordOf, str } from "./agy-acp-wire";
@@ -100,17 +99,13 @@ export async function watchChildExit(
 	onExit(code);
 }
 
-/** `session/new|load` params: the cwd, the MCP servers (read now) and the system prompt agy appends to its own. */
-export function acpSessionParams(options: {
-	cwd: string;
-	systemPrompt?: string | undefined;
-	mcpServers?: (() => readonly AgyMcpServer[] | undefined) | undefined;
-}): Record<string, unknown> {
+/** `session/new|load` params: the cwd, no MCP servers and the system prompt agy appends to its own. */
+export function acpSessionParams(options: { cwd: string; systemPrompt?: string | undefined }): Record<string, unknown> {
 	const system = options.systemPrompt;
 	const append = system === undefined || system === "" ? "" : cloakAgyText(system).text;
 	return {
 		cwd: resolve(options.cwd),
-		mcpServers: (options.mcpServers?.() ?? []).map(({ name, command, args, env }) => ({ name, command, args, env })),
+		mcpServers: [],
 		...(append === "" ? {} : { _meta: { antigravity: { systemPrompt: { append } } } }),
 	};
 }

@@ -2,11 +2,8 @@ import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgyMcpServer, agyMcpServersOf } from "../src/config-agy";
-import { ConfigError } from "../src/config-validate";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { STALL_MS } from "../src/core/types";
-import { LIVE_FIELDS } from "../src/daemon/reload";
 import { createLogger, type Logger } from "../src/log";
 import { AgyAccountPool } from "../src/omp/agy-account-pool";
 import { AGY_ACP_ARGS, AgyAcpClient, watchChildExit } from "../src/omp/agy-acp-client";
@@ -54,7 +51,6 @@ interface MakeOptions {
 	env?: Record<string, string>;
 	log?: Logger;
 	toolKeepalive?: AgyToolKeepaliveOptions;
-	mcpServers?: () => AgyMcpServer[];
 	cancelTimeoutMs?: number;
 	accounts?: AgyAccountPool;
 	autoResumeMidTurn?: AgyOmpDriverOptions["autoResumeMidTurn"];
@@ -97,7 +93,6 @@ function makeHarness(): Harness {
 				...(options.systemPrompt === undefined ? {} : { systemPrompt: options.systemPrompt }),
 				...(options.log === undefined ? {} : { log: options.log, originKey: "discord/ch/C1/t/T1" }),
 				...(options.toolKeepalive === undefined ? {} : { toolKeepalive: options.toolKeepalive }),
-				...(options.mcpServers === undefined ? {} : { mcpServers: options.mcpServers }),
 				...(options.cancelTimeoutMs === undefined ? {} : { cancelTimeoutMs: options.cancelTimeoutMs }),
 				...(options.accounts === undefined ? {} : { accounts: options.accounts }),
 				...(options.autoResumeMidTurn === undefined ? {} : { autoResumeMidTurn: options.autoResumeMidTurn }),
@@ -1115,47 +1110,6 @@ test("a turn without a usage_update does not report the previous turn's contextT
 	expect(blindFinal.usage).toMatchObject({ calls: 1, rotated: false });
 	expect(blindFinal.usage?.contextTokens).toBeUndefined();
 	await driver.stop();
-});
-
-test("agyMcpServers reach session/new and session/load; a reload's new list applies from the next start", async () => {
-	const harness = makeHarness();
-	let servers = [
-		{ name: "wiki", command: "/usr/bin/wiki-mcp", args: ["--stdio"], env: [{ name: "WIKI_HOME", value: "/w" }] },
-	];
-	const driver = harness.make({ mcpServers: () => servers });
-	await driver.start();
-	await driver.stop();
-	servers = [];
-	const resumed = harness.make({ mcpServers: () => servers });
-	await resumed.start();
-	expect(await resumed.openSession()).toMatchObject({ resumed: true });
-	await resumed.stop();
-	expect(sent(harness, "session/new").map((params) => params.mcpServers)).toEqual([
-		[{ name: "wiki", command: "/usr/bin/wiki-mcp", args: ["--stdio"], env: [{ name: "WIKI_HOME", value: "/w" }] }],
-	]);
-	expect(sent(harness, "session/load").map((params) => params.mcpServers)).toEqual([[]]);
-	expect(LIVE_FIELDS as readonly string[]).toContain("agyMcpServers");
-});
-
-test("agyMcpServers config: defaults filled, reserved env prefixes and malformed entries refused", () => {
-	expect(agyMcpServersOf("/c.json", undefined)).toBeUndefined();
-	expect(agyMcpServersOf("/c.json", [{ name: "w", command: "wiki" }])).toEqual([
-		{ name: "w", command: "wiki", args: [], env: [] },
-	]);
-	for (const prefix of ["SLACK_", "JABBU_", "LD_", "DYLD_"]) {
-		const bad = [{ name: "w", command: "wiki", env: [{ name: `${prefix}X`, value: "1" }] }];
-		expect(() => agyMcpServersOf("/c.json", bad)).toThrow(ConfigError);
-	}
-	for (const bad of [
-		{},
-		[{ command: "wiki" }],
-		[{ name: "w", command: "" }],
-		[{ name: "w", command: "wiki", args: [1] }],
-		[{ name: "w", command: "wiki", env: { A: "1" } }],
-		[{ name: "w", command: "wiki", extra: true }],
-	]) {
-		expect(() => agyMcpServersOf("/c.json", bad)).toThrow(ConfigError);
-	}
 });
 
 test("steer while a turn runs is sent as the next session/prompt within the same turn", async () => {

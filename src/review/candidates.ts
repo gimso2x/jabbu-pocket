@@ -8,8 +8,7 @@ export { appendEvent };
 /**
  * Improvement-candidate ledger: the self-retro appends one `seen` line per problem to
  * `<workspace>/candidates.jsonl`; the daemon folds it deterministically (no model call), and a problem seen on
- * `minDays` distinct days inside the window becomes a candidate — a #log line in `log` mode, an owner approval card in
- * `card` mode. Approval only registers an experiment skeleton in experiments.md; the fix itself is done separately.
+ * `minDays` distinct days inside the window becomes a candidate — an owner approval card. Approval only registers an experiment skeleton in experiments.md; the fix itself is done separately.
  * Each pass compacts the ledger first (`compactLedger` in `./ledger.ts`): the file is append-only, so
  * without pruning every 5-minute sweep would re-read history that can never become due again.
  */
@@ -17,8 +16,6 @@ export { appendEvent };
 export type CandidateStatus = "open" | "proposed" | "approved" | "rejected";
 
 export interface CandidatesSettings {
-	enabled: boolean;
-	mode: "log" | "card";
 	minDays: number;
 	windowDays: number;
 	maxOpenCards: number;
@@ -26,18 +23,11 @@ export interface CandidatesSettings {
 }
 
 export const DEFAULT_CANDIDATES: CandidatesSettings = {
-	enabled: true,
-	mode: "card",
 	minDays: 3,
 	windowDays: 14,
 	maxOpenCards: 1,
 	snoozeDays: 7,
 };
-
-/** `config.candidates` with every unset field at its default. */
-export function resolveCandidates(raw: Partial<CandidatesSettings> | undefined): CandidatesSettings {
-	return { ...DEFAULT_CANDIDATES, ...raw };
-}
 
 export interface Candidate {
 	key: string;
@@ -200,8 +190,6 @@ export interface CandidateRunDeps {
 	settings: CandidatesSettings;
 	timezone: string;
 	now(): number;
-	/** The #log channel line (the daemon log alone when there is no #log channel). */
-	postLog(text: string): Promise<void>;
 	/** Owner approval card (`ApprovalBroker.request`); undefined when no owner channel is known. */
 	requestApproval?: ((summary: string) => Promise<"approved" | "denied" | "timeout">) | undefined;
 	/** Ledger recorder (test seam): defaults to `appendEvent`. */
@@ -217,12 +205,12 @@ export interface CandidateGate {
 }
 
 /**
- * One pass: gates, fold, due, then a #log line (`log` mode) or approval cards (`card` mode, all awaited). Returns the
+ * One pass: gates, fold, due, then approval cards (all awaited). Returns the
  * keys raised. A card's `proposed` line is written before it is shown, so a timeout leaves the ledger as it was; a card request that throws instead writes `failed`, reopening the candidate at once.
  */
 export async function runCandidateProposals(deps: CandidateRunDeps, gate: CandidateGate): Promise<string[]> {
 	const { settings, log } = deps;
-	if (!settings.enabled || gate.frozen || gate.draining || gate.openCards > 0) return [];
+	if (gate.frozen || gate.draining || gate.openCards > 0) return [];
 	if (!existsSync(deps.ledgerPath)) return [];
 	const now = deps.now();
 	const events = compactLedger(deps.ledgerPath, now, settings, log);
@@ -240,21 +228,6 @@ export async function runCandidateProposals(deps: CandidateRunDeps, gate: Candid
 			return false;
 		}
 	};
-
-	if (settings.mode === "log") {
-		for (const cand of due) {
-			// Record first: a record failure must never post, and a post failure must not snooze.
-			if (!recordQuiet({ v: 1, ts: ts(), key: cand.key, event: "proposed", via: "log" })) continue;
-			try {
-				await deps.postLog(buildCandidateNote(cand));
-				log.info("candidate_proposed", { key: cand.key, via: "log", days: cand.distinctDays });
-			} catch (error) {
-				log.warn("candidate_post_failed", { key: cand.key, error: String(error) });
-				recordQuiet({ v: 1, ts: ts(), key: cand.key, event: "failed" });
-			}
-		}
-		return due.map((cand) => cand.key);
-	}
 
 	const request = deps.requestApproval;
 	if (request === undefined) {

@@ -152,7 +152,7 @@ jb update --no-restart     # 코드 반영과 의존성 설치까지만(재시�
 - **[비용 상한](docs/guide.md#5-설정-파일-jabbuconfigjson):** `costCap`은 턴·하루 상한 도달 시 알림만 보내며(턴은 상한의 3배에서만 중단), 현황판 비용 카드에서 확인할 수 있습니다.
 - **[프로바이더별 쿼터 게이트](docs/guide.md#5-설정-파일-jabbuconfigjson):** `quotaGate`는 `omp usage --json` 기준으로 한도를 넘긴 프로바이더의 새 레인·`[TASK]` 시작을 보류합니다(`mode: "warn"`이면 경보·기록 전용). 공급자 한도 오류로 보류된 대기열도 실제 여유 회복이 확인되면 자동 해제하며, `jabbu-pocket quota status|lift|clear`나 `!usage-reset`으로 수동 제어합니다.
 - **[자동 호스트 선택기·원격 ssh-omp](docs/guide.md#5-설정-파일-jabbuconfigjson):** `dispatchPool`·`dispatchHosts`로 `runtime: "ssh-omp"` 원격 노드와 로컬 여유 자원을 비교해 `host=auto`(또는 `defaultAuto: true`)로 `[TASK]`를 자동 배치합니다.
-- **[첫 응답 타임아웃·프로바이더 동시 턴 상한](docs/guide.md#5-설정-파일-jabbuconfigjson):** `turnTimeouts`·`providerConcurrency`로 첫 모델/도구 출력 전 침묵 한도(기본 60초·모니터 조기 중단 180초)와 프로바이더별 동시 턴 수 상한을 정합니다.
+- **[첫 응답 타임아웃](docs/guide.md#5-설정-파일-jabbuconfigjson):** `turnTimeouts`로 첫 모델/도구 출력 전 침묵 한도(기본 60초·모니터 조기 중단 180초)를 정합니다.
 - **[다중 모델 협의(`!council`)·아침 브리핑·오너 웹 대화](docs/guide.md#5-설정-파일-jabbuconfigjson):** `council`(2~4개 모델 독립 답변→익명 비판→종합, 실패 모델 `fallbacks` 재시도), `morningBrief`(모델 턴 없는 정기 요약), `channels.web`(Cloudflare Access·로컬 토큰+CSRF 인증 웹 대화)을 지원합니다.
 
 ## 작동 방식

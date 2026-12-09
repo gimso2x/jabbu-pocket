@@ -11,7 +11,6 @@ import type { InboundRow, OriginRow } from "../store/db-rows";
 import type { TypicalDuration } from "../store/turn-duration";
 import type { CacheMiss } from "../turn/cache-monitor";
 import type { SubAgentCostCache } from "../turn/cost-cap";
-import type { ProviderConcurrencyPort } from "../turn/provider-concurrency";
 import type { GitRunner } from "../turn/turn-heads";
 import { PROVIDER_LIMIT } from "./failure-kind";
 import type { LiveTurn } from "./live-turn";
@@ -195,8 +194,6 @@ export interface MailboxDeps {
 	costCap?: () => { turnUsd?: number; dailyUsd?: number } | undefined;
 	/** Live `turnTimeouts` from config (A-1): first-event stall and monitor first-event abort ceilings; absent = defaults. */
 	turnTimeouts?: () => TurnTimeouts | undefined;
-	/** A-2 provider-wide simultaneous turn cap shared across mailboxes (tracker + provider resolve); absent = no cap. */
-	providerConcurrency?: ProviderConcurrencyPort;
 	/** Thread readers per platform, for the context a peer request or an owner's first reply to a bot post needs; a platform without one (or no map) gets none. */
 	threadSource?: ReadonlyMap<ChatPlatform, ThreadSource>;
 	log: Logger;
@@ -554,6 +551,4 @@ export interface MailboxHost {
 	noteModelApplied?(model: string): void; // `!model <x>` applied this model (the `setModel` return)
 	/** Reason queued turns are held by a provider quota limit; absent when open. */
 	quotaHoldReason(): string | undefined;
-	/** This origin's provider concurrency-cap wait line (`/queue-jabbu`); absent when not waiting. */
-	concurrencyHoldReason(): string | undefined;
 }

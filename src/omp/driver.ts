@@ -153,8 +153,6 @@ export interface OmpFinal {
 	droppedSteers?: number;
 	/** What the turn spent, from a driver without a priced session file (agy); omp leaves it unset. */
 	usage?: OmpTurnUsage;
-	/** True when foreground reply settled early while background session work remained unsettled. */
-	backgroundPending?: boolean;
 }
 
 /** Token spend of one turn as the agent CLI reported it per model call; no price (agy reports none). */

@@ -275,18 +275,14 @@ describe("loadConfig", () => {
 		expect(err.message).toContain("field=agyExecutable");
 	});
 
-	test("agyAccounts and agyMcpServers load with agent agy, and are refused with the default agent omp", () => {
+	test("agyAccounts loads with agent agy, and is refused with the default agent omp", () => {
 		const accounts = { dir: "/srv/agy-accounts" };
-		const servers = [{ name: "mcp", command: "/usr/local/bin/mcp", args: ["--fast"], env: [] }];
-		writeConfig(baseConfig({ agent: "agy", agyAccounts: accounts, agyMcpServers: servers }));
+		writeConfig(baseConfig({ agent: "agy", agyAccounts: accounts }));
 		const cfg = loadConfig(home);
 		expect(cfg.agyAccounts).toEqual(accounts);
-		expect(cfg.agyMcpServers).toEqual(servers);
 		writeConfig(baseConfig({ agyAccounts: accounts }));
 		expect(catchError(() => loadConfig(home)).message).toContain("field=agent");
-		writeConfig(baseConfig({ agyMcpServers: servers }));
-		expect(catchError(() => loadConfig(home)).message).toContain("field=agent");
-		writeConfig(baseConfig({ agent: "omp", agyAccounts: accounts, agyMcpServers: servers }));
+		writeConfig(baseConfig({ agent: "omp", agyAccounts: accounts }));
 		expect(catchError(() => loadConfig(home)).message).toContain("field=agent");
 		// `agyExecutable` stays usable with agent omp: [TASK] workers with `workerModel: agy:<model>` need it.
 		writeConfig(baseConfig({ agyExecutable: "/home/u/.local/bin/agy" }));
@@ -461,24 +457,6 @@ describe("loadConfig", () => {
 		expect(loadConfig(home).costCap).toEqual({ turnUsd: 20 });
 		writeConfig(baseConfig({ costCap: { turnUsd: 20, dailyUsd: 300 } }));
 		expect(loadConfig(home).costCap).toEqual({ turnUsd: 20, dailyUsd: 300 });
-	});
-
-	test("candidates.minDays larger than windowDays is rejected; equal or smaller loads", () => {
-		writeConfig(baseConfig({ candidates: { minDays: 3, windowDays: 14 } }));
-		expect(loadConfig(home).candidates).toEqual({ minDays: 3, windowDays: 14 });
-		writeConfig(baseConfig({ candidates: { minDays: 14, windowDays: 14 } }));
-		expect(loadConfig(home).candidates).toEqual({ minDays: 14, windowDays: 14 });
-		writeConfig(baseConfig({ candidates: { minDays: 14, windowDays: 3 } }));
-		expect(catchError(() => loadConfig(home)).message).toContain("field=candidates.minDays");
-	});
-
-	test("candidates.minDays above the default windowDays is rejected even when windowDays is unset", () => {
-		writeConfig(baseConfig({ candidates: { minDays: 20 } }));
-		expect(catchError(() => loadConfig(home)).message).toContain("field=candidates.minDays");
-		writeConfig(baseConfig({ candidates: { minDays: 14 } }));
-		expect(loadConfig(home).candidates).toEqual({ minDays: 14 });
-		writeConfig(baseConfig({ candidates: { minDays: 20, windowDays: 30 } }));
-		expect(loadConfig(home).candidates).toEqual({ minDays: 20, windowDays: 30 });
 	});
 
 	test("lanes.completionNudges was removed: any value loads with one config_key_ignored warning and is dropped", () => {
@@ -1192,36 +1170,7 @@ describe("herdr", () => {
 		expect(err.message).toContain(field);
 	});
 
-	test("agyMcpServers loads as given; absent stays absent", () => {
-		expect(loadConfig(home).agyMcpServers).toBeUndefined();
-		const servers = [
-			{ name: "mcp", command: "/usr/local/bin/mcp", args: ["--fast"], env: [{ name: "X", value: "y" }] },
-		];
-		writeConfig(baseConfig({ agent: "agy", agyMcpServers: servers }));
-		expect(loadConfig(home).agyMcpServers).toEqual(servers);
-	});
-
 	test.each([
-		[
-			"an empty-string arg",
-			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", args: [""] }] },
-			"(field=agyMcpServers[0].args)",
-		],
-		[
-			"a NUL byte in an arg",
-			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", args: ["a\u0000b"] }] },
-			"(field=agyMcpServers[0].args)",
-		],
-		[
-			"a NUL byte in an env value",
-			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", env: [{ name: "X", value: "a\u0000b" }] }] },
-			"(field=agyMcpServers[0].env[0])",
-		],
-		[
-			"a control character in an env name",
-			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", env: [{ name: "X\u0001", value: "y" }] }] },
-			"(field=agyMcpServers[0].env[0])",
-		],
 		[
 			"a NUL byte in a usageLimits omp argv",
 			{ dashboard: { port: 7331, usageLimits: { omp: [["omp", "a\u0000b"]] } } },
@@ -1756,6 +1705,22 @@ describe("qa-l low config (#1 #2 #3 #19)", () => {
 			writeConfig(baseConfig({ [key]: key === "webhook" ? { port: 8123 } : { repos: [], roots: [] } }));
 			const loaded = loadConfig(home);
 			expect(loaded.warnings).toContainEqual({ field: key, reason: "unknown_key" });
+			expect(key in loaded).toBe(false);
+		}
+	});
+
+	test("the fixed-default keys were removed: each loads with one unknown_key warning and is dropped", () => {
+		const removed = {
+			agyMcpServers: [],
+			ownerSilenceFallbackMinutes: 0,
+			providerConcurrency: { anthropic: 2 },
+			earlyForegroundReply: true,
+			candidates: { mode: "log" },
+		};
+		for (const [key, value] of Object.entries(removed)) {
+			writeConfig(baseConfig({ [key]: value }));
+			const loaded = loadConfig(home);
+			expect(loaded.warnings).toEqual([{ field: key, reason: "unknown_key" }]);
 			expect(key in loaded).toBe(false);
 		}
 	});

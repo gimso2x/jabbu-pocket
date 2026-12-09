@@ -126,7 +126,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/tasks/`, `src/lanes/`, `src/dispatch/`, `src/flow/` | 작업 위임: `[TASK]` 상태 문서·스윕·착지, 작업 레인(worktree·PR 착지), `jabbu_dispatch`, 원격 호스트 위임, `!council` 협의 | `sweeper.ts`, `manager.ts`, `tool.ts`, `host-picker.ts`, `ssh-omp-runtime.ts`, `council.ts` |
 | `src/monitors/` | cron·at·script·fswatch 트리거 모니터 | `scheduler.ts`, `spec.ts` |
 | `src/pr/` | GitHub PR 자동 인테이크 상태머신(queued→reviewing→fixing→ready_to_merge→merged\|blocked\|skipped): 순수 전이·대상 선별·비신뢰 텍스트 세탁·스윕 러너 | `intake-state.ts`, `intake-order.ts`, `intake-runner.ts` |
-| `src/turn/` | 턴마다 코어가 부르는 계산: 비용 상한·턴 상한·동시 턴 상한·캐시 감시·시작 여유·사용량 읽기·턴 머리 기록 | `cost-cap.ts`, `turn-cap.ts`, `provider-concurrency.ts`, `cache-monitor.ts`, `start-capacity.ts`, `usage.ts`, `turn-heads.ts` |
+| `src/turn/` | 턴마다 코어가 부르는 계산: 비용 상한·턴 상한·캐시 감시·시작 여유·사용량 읽기·턴 머리 기록 | `cost-cap.ts`, `turn-cap.ts`, `cache-monitor.ts`, `start-capacity.ts`, `usage.ts`, `turn-heads.ts` |
 | `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결·쿼터 게이트 | `apply.ts`, `gates.ts`, `freeze.ts`, `quota-gate.ts` |
 | `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판(`channels.web`을 켜면 인증된 웹 대화 라우트를 같이 올린다) | `server.ts`, `snapshot.ts` |
 | `src/web/` | 접근 토큰·CSRF 보호 뒤의 오너 전용 웹 대화 | `adapter.ts`, `auth.ts`, `routes.ts` |
@@ -234,7 +234,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | --- | --- | --- | --- |
 | 채널 어댑터 | `ChannelAdapter`(`src/channel/adapter.ts`)와 `ChannelPort`(`src/channel/port.ts`) 구현. 전달은 공용 펌프(`src/channel/pump.ts`)에 플랫폼별 보내기 함수만 넘긴다 | origin 키의 플랫폼(`src/core/origin-key.ts`), 테스트 전송 | 어댑터 안에서 장부 상태를 직접 바꾸기, 자기만의 재시도 루프. 범위 밖 플랫폼은 §10 |
 | 에이전트 드라이버 | `OmpSessionDriver`(`src/omp/driver.ts`) 구현, 팩토리(`src/daemon/bot-driver.ts`)에 연결 | 가짜 드라이버(`src/omp/fake-driver.ts`)와 같은 계약 시험 | 메일박스가 드라이버 종류를 알게 하기 |
-| 모델 공급자 | jabbu에는 공급자 코드가 없다. omp 설정으로 더한다. jabbu가 아는 것은 캐시 TTL(`src/turn/cache-monitor.ts`), 동시 턴 상한(`src/turn/provider-concurrency.ts`), 쿼터 게이트(`src/ops/quota-gate.ts`)뿐이다 | 그 세 곳의 공급자 이름 처리 | 공급자 API를 jabbu에서 직접 부르기 |
+| 모델 공급자 | jabbu에는 공급자 코드가 없다. omp 설정으로 더한다. jabbu가 아는 것은 캐시 TTL(`src/turn/cache-monitor.ts`), 쿼터 게이트(`src/ops/quota-gate.ts`)뿐이다 | 그 두 곳의 공급자 이름 처리 | 공급자 API를 jabbu에서 직접 부르기 |
 | 호스트 도구 | `HostToolDef`(`src/safety/host-tools.ts`)로 정의하고 `src/daemon/daemon-host-tools.ts`에서 대화 종류별로 고른다 | 피어가 건드린 대화의 축소 목록, 사용 설명서, §8 `host-tools` 예산 | 도구 설명에 바닥글과 같은 규칙을 다시 적기(I26), 승인 없이 밖으로 나가는 도구 |
 | 모니터 트리거 | `src/monitors/spec.ts`의 트리거 합집합, `src/monitors/scheduler.ts` | 슬롯 한 번(I20), 동결(I18) | 모델 없이 끝낼 수 있는 트리거에 턴 끼우기(I27) |
 | 채팅 명령 | `src/core/types.ts`(`COMMAND_TEXT`·`parseCommand`), `src/core/mailbox-commands.ts` | 사용 설명서 명령 표, §8 `chat-commands` 예산 | 피어 봇의 글을 명령으로 읽기(I8) |
@@ -307,7 +307,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | **편하다** | | | | |
 | CLI 최상위 명령 (`cli-commands`) | 32 | 32 | 사용법 출력의 명령 수 | `bun run check` |
 | 채팅 명령 (`chat-commands`) | 15 | 15 | `COMMAND_TEXT`의 키 수 | `bun run check` |
-| 설정 최상위 키 (`config-root-keys`) | 48 | 48 | `ROOT_KEYS`의 원소 수 | `bun run check` |
+| 설정 최상위 키 (`config-root-keys`) | 43 | 43 | `ROOT_KEYS`의 원소 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 12 | 12 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 21 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |
 | 런타임 의존 패키지 (`runtime-deps`) | 2 | 2 | `package.json`의 `dependencies` 수 | `bun run check` |

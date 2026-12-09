@@ -1671,28 +1671,6 @@ describe("RpcOmpDriver durable answer record (r66 F1)", () => {
 		}
 	});
 
-	test("an early-foreground final files its answer too: the write is in #emitFinal, not #finalize", async () => {
-		const peer = new FakeOmpPeer();
-		peer.replies.set("get_last_assistant_text", () => ({ data: { text: "즉시 포그라운드 답장" } }));
-		const { driver, finals, untilFinals, dir } = await startPeerDriver(peer, {
-			earlyForegroundReply: true,
-			settlementRetryDelaysMs: [],
-			settlementWait: () => Promise.resolve(),
-		});
-		try {
-			const opRef = await driver.prompt("first");
-			peer.push(promptResult(opRef, "completed", { sessionSettled: false }));
-			await untilFinals(1);
-			expect(finals[0]).toEqual({ opRef, status: "completed", text: "즉시 포그라운드 답장", backgroundPending: true });
-			expect(JSON.parse(readFileSync(join(dir, "s", OMP_LAST_ANSWER_FILE), "utf8"))).toEqual({
-				opRef,
-				text: "즉시 포그라운드 답장",
-			});
-		} finally {
-			await driver.stop();
-		}
-	});
-
 	test("a slash-command final files the command output, never the last assistant text", async () => {
 		const peer = new FakeOmpPeer();
 		peer.replies.set("prompt", () => "hold");

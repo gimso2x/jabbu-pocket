@@ -5,7 +5,6 @@ import type { JabbuConfig } from "../config";
 
 /** Read by the running daemon on every use (after reload: the next inbound, card, answer, omp child or sweep). */
 export const LIVE_FIELDS = [
-	"ownerSilenceFallbackMinutes",
 	"dispatchPool",
 	"dispatchHosts",
 	"recordsRepo",
@@ -16,13 +15,10 @@ export const LIVE_FIELDS = [
 	"workerAgy",
 	// Account pool order/dir for `agent: "agy"`; read on each child spawn or turn-start check.
 	"agyAccounts",
-	// Each new agy session and each resume passes them (`AgyOmpDriverOptions.mcpServers`); a live conversation keeps its own.
-	"agyMcpServers",
 	"herdrBoard",
 	"taskAutoLand",
 	"restartNotice",
 	"recallEnabled",
-	"earlyForegroundReply",
 	"peerHopLimit",
 	// The peer silence sweep and the call recording read it after every reload.
 	"peerSilenceAlert",
@@ -33,8 +29,6 @@ export const LIVE_FIELDS = [
 	"costCap",
 	// A-1: the stall sweep reads `turnTimeouts` per sweep through a getter (`MailboxDeps.turnTimeouts`).
 	"turnTimeouts",
-	// A-2: the concurrency tracker reads the limits getter per acquire, so an edited cap applies at once.
-	"providerConcurrency",
 	// Each new conversation turn reads it through a getter (`coldResumeRotateTokens`), never a captured copy.
 	"coldResumeRotateTokens",
 	"quotaGate",
@@ -44,8 +38,6 @@ export const LIVE_FIELDS = [
 	"council",
 	// The lane manager reads `lanes.models` at every lane start.
 	"lanes",
-	// The candidate pass reads it on every sweep.
-	"candidates",
 ] as const satisfies ReadonlyArray<keyof JabbuConfig>;
 
 /** Bound when the daemon starts (tokens, socket, omp children, scheduler). */

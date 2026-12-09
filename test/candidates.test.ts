@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ConfigError, loadConfig } from "../src/config";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import {
@@ -14,7 +13,6 @@ import {
 	DEFAULT_CANDIDATES,
 	dueCandidates,
 	foldCandidates,
-	resolveCandidates,
 	runCandidateProposals,
 } from "../src/review/candidates";
 import {
@@ -66,7 +64,6 @@ const silentLog = createLogger({ sink: () => {}, clock: { now: () => NOW }, reda
 
 interface Harness {
 	deps: CandidateRunDeps;
-	notes: string[];
 	cards: string[];
 }
 
@@ -77,7 +74,6 @@ function harness(
 ): Harness {
 	const ledgerPath = join(dir, "candidates.jsonl");
 	writeFileSync(ledgerPath, events.map((e) => `${JSON.stringify(e)}\n`).join(""));
-	const notes: string[] = [];
 	const cards: string[] = [];
 	const deps: CandidateRunDeps = {
 		ledgerPath,
@@ -85,16 +81,13 @@ function harness(
 		settings: { ...S, ...settings },
 		timezone: "Asia/Seoul",
 		now: () => NOW,
-		postLog: async (text) => {
-			notes.push(text);
-		},
 		requestApproval: async (summary) => {
 			cards.push(summary);
 			return verdict === undefined ? "timeout" : verdict(readFileSync(ledgerPath, "utf8"));
 		},
 		log: silentLog,
 	};
-	return { deps, notes, cards };
+	return { deps, cards };
 }
 
 const OPEN: CandidateGate = { frozen: false, draining: false, openCards: 0 };
@@ -246,12 +239,7 @@ describe("redact", () => {
 		expect(note).not.toContain(gh);
 		expect(note).toContain("[개선 후보] leak fix 3일 반복");
 
-		const logRun = harness(events as LedgerEvent[], { mode: "log" });
-		await runCandidateProposals(logRun.deps, OPEN);
-		expect(logRun.notes).toHaveLength(1);
-		expect(logRun.notes[0]).not.toContain(token);
-
-		const cardRun = harness(events as LedgerEvent[], { mode: "card" }, () => "approved");
+		const cardRun = harness(events as LedgerEvent[], {}, () => "approved");
 		await runCandidateProposals(cardRun.deps, OPEN);
 		expect(cardRun.cards).toHaveLength(1);
 		expect(cardRun.cards[0]).not.toContain(token);
@@ -265,7 +253,7 @@ describe("approval flow", () => {
 	const PRIOR = "# 실험 장부\n\n## E-20261112-01 기존 항목\n- 판정: 효과\n";
 
 	test("approval flow: approved writes approved and appends an experiment; prior bytes unchanged", async () => {
-		const h = harness(seenDays("backfill-dead-origin", 3), { mode: "card" }, () => "approved");
+		const h = harness(seenDays("backfill-dead-origin", 3), {}, () => "approved");
 		writeFileSync(h.deps.experimentsPath, PRIOR);
 		expect(await runCandidateProposals(h.deps, OPEN)).toEqual(["backfill-dead-origin"]);
 		const events = ledger(h).slice(3);
@@ -282,7 +270,7 @@ describe("approval flow", () => {
 	});
 
 	test("approval flow: an experiment append failure still records the approval and never rejects the pass", async () => {
-		const h = harness([...seenDays("a", 3), ...seenDays("b", 3)], { mode: "card", maxOpenCards: 2 }, () => "approved");
+		const h = harness([...seenDays("a", 3), ...seenDays("b", 3)], { maxOpenCards: 2 }, () => "approved");
 		mkdirSync(h.deps.experimentsPath);
 		expect(await runCandidateProposals(h.deps, OPEN)).toEqual(["a", "b"]);
 		const approved = ledger(h).filter((e) => e.event === "approved");
@@ -292,7 +280,7 @@ describe("approval flow", () => {
 	});
 
 	test("approval flow: denied writes rejected only", async () => {
-		const h = harness(seenDays("a", 3), { mode: "card" }, () => "denied");
+		const h = harness(seenDays("a", 3), {}, () => "denied");
 		writeFileSync(h.deps.experimentsPath, PRIOR);
 		await runCandidateProposals(h.deps, OPEN);
 		expect(
@@ -305,7 +293,7 @@ describe("approval flow", () => {
 
 	test("approval flow: a timeout leaves the ledger as it was when the card went out", async () => {
 		let atCard = "";
-		const h = harness(seenDays("a", 3), { mode: "card" }, (text) => {
+		const h = harness(seenDays("a", 3), {}, (text) => {
 			atCard = text;
 			return "timeout";
 		});
@@ -317,7 +305,7 @@ describe("approval flow", () => {
 	});
 
 	test("approval flow: a card request that throws writes failed, so the candidate is due again at once", async () => {
-		const h = harness(seenDays("a", 3), { mode: "card" }, () => {
+		const h = harness(seenDays("a", 3), {}, () => {
 			throw new Error("broker post failed");
 		});
 		expect(await runCandidateProposals(h.deps, OPEN)).toEqual(["a"]);
@@ -331,7 +319,7 @@ describe("approval flow", () => {
 		expect(due(ledger(h))).toEqual(["a"]);
 	});
 	test("approval flow: a card-mode record failure shows no card, claims nothing and warns", async () => {
-		const h = harness(seenDays("a", 3), { mode: "card" }, () => "approved");
+		const h = harness(seenDays("a", 3), {}, () => "approved");
 		const captured: string[] = [];
 		h.deps.log = createLogger({ sink: (line) => captured.push(line), clock: { now: () => NOW }, redact });
 		h.deps.recordEvent = () => {
@@ -344,7 +332,7 @@ describe("approval flow", () => {
 	});
 
 	test("approval flow: an approved-append failure is warned instead of silently losing the approval", async () => {
-		const h = harness(seenDays("a", 3), { mode: "card" }, () => "approved");
+		const h = harness(seenDays("a", 3), {}, () => "approved");
 		const captured: string[] = [];
 		h.deps.log = createLogger({ sink: (line) => captured.push(line), clock: { now: () => NOW }, redact });
 		h.deps.recordEvent = (path, event) => {
@@ -360,82 +348,20 @@ describe("approval flow", () => {
 });
 
 describe("gate", () => {
-	const blocked: Array<[string, Partial<CandidatesSettings>, CandidateGate]> = [
-		["disabled", { enabled: false }, OPEN],
-		["frozen", {}, { ...OPEN, frozen: true }],
-		["draining", {}, { ...OPEN, draining: true }],
-		["card open", {}, { ...OPEN, openCards: 1 }],
+	const blocked: Array<[string, CandidateGate]> = [
+		["frozen", { ...OPEN, frozen: true }],
+		["draining", { ...OPEN, draining: true }],
+		["card open", { ...OPEN, openCards: 1 }],
 	];
-	for (const [name, settings, gate] of blocked) {
-		for (const mode of ["log", "card"] as const) {
-			test(`gate: ${name} (${mode}) raises nothing and leaves the ledger alone`, async () => {
-				const h = harness(seenDays("a", 3), { ...settings, mode }, () => "approved");
-				const before = readFileSync(h.deps.ledgerPath, "utf8");
-				expect(await runCandidateProposals(h.deps, gate)).toEqual([]);
-				expect(h.notes).toEqual([]);
-				expect(h.cards).toEqual([]);
-				expect(readFileSync(h.deps.ledgerPath, "utf8")).toBe(before);
-			});
-		}
+	for (const [name, gate] of blocked) {
+		test(`gate: ${name} raises nothing and leaves the ledger alone`, async () => {
+			const h = harness(seenDays("a", 3), {}, () => "approved");
+			const before = readFileSync(h.deps.ledgerPath, "utf8");
+			expect(await runCandidateProposals(h.deps, gate)).toEqual([]);
+			expect(h.cards).toEqual([]);
+			expect(readFileSync(h.deps.ledgerPath, "utf8")).toBe(before);
+		});
 	}
-
-	test("gate: log mode: one failed #log post does not abort the pass", async () => {
-		const h = harness([...seenDays("a", 3), ...seenDays("b", 3)], { mode: "log", maxOpenCards: 2 });
-		h.deps.postLog = async (text) => {
-			if (text.includes("[개선 후보] b ")) throw new Error("#log down");
-			h.notes.push(text);
-		};
-		expect(await runCandidateProposals(h.deps, OPEN)).toEqual(["a", "b"]);
-		expect(h.notes).toHaveLength(1);
-		expect(h.notes[0]).toContain("[개선 후보] a ");
-		// The proposed line is recorded before the post, so the failed post leaves a proposed line plus a
-		// failed line for b (not a bare missing record).
-		expect(ledger(h).filter((e) => e.event === "proposed")).toHaveLength(2);
-		expect(ledger(h).filter((e) => e.event === "failed")).toHaveLength(1);
-		expect(ledger(h).at(-1)).toMatchObject({ key: "b", event: "failed" });
-		// The failed candidate stays open, so the next pass raises it again.
-		expect(due(ledger(h))).toEqual(["b"]);
-	});
-
-	test("gate: log mode with a failing ledger record posts nothing and warns", async () => {
-		const h = harness(seenDays("a", 3), { mode: "log" });
-		const captured: string[] = [];
-		h.deps.log = createLogger({ sink: (line) => captured.push(line), clock: { now: () => NOW }, redact });
-		h.deps.recordEvent = () => {
-			throw new Error("ledger read-only");
-		};
-		expect(await runCandidateProposals(h.deps, OPEN)).toEqual(["a"]);
-		expect(h.notes).toEqual([]);
-		expect(captured.some((line) => line.includes("event=candidate_record_failed"))).toBe(true);
-		expect(ledger(h).map((e) => e.event)).toEqual(["seen", "seen", "seen"]);
-		// Nothing was recorded, so the candidate stays open and the next pass tries again instead of snoozing it.
-		expect(due(ledger(h))).toEqual(["a"]);
-	});
-
-	test("gate: log mode records failed when the post throws, so the candidate is due again at once", async () => {
-		const h = harness(seenDays("a", 3), { mode: "log" });
-		h.deps.postLog = async () => {
-			throw new Error("#log down");
-		};
-		expect(await runCandidateProposals(h.deps, OPEN)).toEqual(["a"]);
-		expect(h.notes).toEqual([]);
-		expect(ledger(h).map((e) => e.event)).toEqual(["seen", "seen", "seen", "proposed", "failed"]);
-		expect(fold(ledger(h))[0]?.status).toBe("open");
-		expect(due(ledger(h))).toEqual(["a"]);
-	});
-
-	test("gate: log mode posts one line and records proposed(via=log) without asking for approval", async () => {
-		const h = harness(seenDays("a", 3), { mode: "log" }, () => "approved");
-		expect(h.deps.settings.mode).toBe("log");
-		await runCandidateProposals(h.deps, OPEN);
-		expect(h.cards).toEqual([]);
-		expect(h.notes).toHaveLength(1);
-		expect(h.notes[0]).toStartWith("[개선 후보] a fix 3일 반복");
-		expect(ledger(h).at(-1)).toMatchObject({ event: "proposed", via: "log" });
-		// The next pass within snoozeDays raises nothing again.
-		await runCandidateProposals(h.deps, OPEN);
-		expect(h.notes).toHaveLength(1);
-	});
 
 	test("gate: a missing ledger raises nothing", async () => {
 		const h = harness([]);
@@ -616,10 +542,10 @@ describe("ledger compaction", () => {
 			seen("ghost", dayOf(NOW - 40 * DAY)),
 			...seenDays("live", 3),
 		];
-		const h = harness(events, { mode: "log" });
+		const h = harness(events, {}, () => "timeout");
 		await runCandidateProposals(h.deps, OPEN);
-		expect(h.notes).toHaveLength(1);
-		expect(h.notes[0]).toContain("live");
+		expect(h.cards).toHaveLength(1);
+		expect(h.cards[0]).toContain("live");
 		const afterText = readFileSync(h.deps.ledgerPath, "utf8");
 		expect(afterText).toContain(dayOf(NOW - 42 * DAY));
 		expect(afterText).not.toContain(dayOf(NOW - 41 * DAY));
@@ -727,51 +653,5 @@ describe("ledger append and config", () => {
 		writeFileSync(path, lines.join("\n"));
 		appendEvent(path, seen("a", "2026-11-11"));
 		expect(parseLedger(readFileSync(path, "utf8"))).toHaveLength(2001);
-	});
-
-	function writeHome(candidates: unknown): string {
-		const home = join(dir, "home");
-		rmSync(home, { recursive: true, force: true });
-		mkdirSync(home, { mode: 0o700 });
-		chmodSync(home, 0o700);
-		writeFileSync(
-			join(home, "config.json"),
-			JSON.stringify({
-				schemaVersion: 1,
-				channels: {
-					discord: {
-						ownerUserId: "100000000000000001",
-						applicationId: "600000000000000000",
-						botTokenFile: "secrets/discord-bot-token",
-					},
-				},
-				ompExecutable: "/usr/local/bin/omp",
-				workspaceDir: "workspace",
-				...(candidates === undefined ? {} : { candidates }),
-			}),
-		);
-		return home;
-	}
-
-	test("config candidates: defaults to card mode, accepts valid values, rejects unknown keys and bad values", () => {
-		expect(loadConfig(writeHome(undefined), { checkTokens: false }).candidates).toBeUndefined();
-		expect(resolveCandidates(undefined)).toEqual({
-			enabled: true,
-			mode: "card",
-			minDays: 3,
-			windowDays: 14,
-			maxOpenCards: 1,
-			snoozeDays: 7,
-		});
-		const ok = loadConfig(writeHome({ mode: "log", minDays: 2, enabled: false }), { checkTokens: false });
-		expect(resolveCandidates(ok.candidates)).toMatchObject({
-			mode: "log",
-			minDays: 2,
-			enabled: false,
-			windowDays: 14,
-		});
-		for (const bad of [{ mode: "loud" }, { minDays: 0 }, { windowDays: 1.5 }, { enabled: "yes" }, { extra: 1 }, []]) {
-			expect(() => loadConfig(writeHome(bad), { checkTokens: false })).toThrow(ConfigError);
-		}
 	});
 });

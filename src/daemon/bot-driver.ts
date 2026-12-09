@@ -119,7 +119,6 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 				extraArgs: ["--append-system-prompt", systemPrompt],
 				hostTools: deps.hostToolsFor(origin),
 				answerDialog,
-				earlyForegroundReply: () => deps.getConfig().earlyForegroundReply === true,
 				log: deps.log,
 				...(remote === undefined
 					? {}
@@ -150,7 +149,6 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 			...(deps.agyModel === undefined ? {} : { model: deps.agyModel }),
 			...(config.thinking === undefined ? {} : { thinking: config.thinking }),
 			systemPrompt,
-			mcpServers: () => deps.getConfig().agyMcpServers,
 			...(deps.agyPool === undefined ? {} : { accounts: deps.agyPool }),
 			autoResumeMidTurn: () => deps.getConfig().agyAccounts?.autoResumeMidTurn === true,
 			rotationContext: () => deps.rotationContextFor(origin),

@@ -43,7 +43,6 @@ export interface StatusReport {
 	drain?: DrainCounts;
 	/** Running omp RPC sessions on this host and ceiling (0 = off). */
 	hostSessions?: HostSessionsInfo;
-	providerConcurrency?: Record<string, { inFlight: number; limit: number; waiting: number }>; // A-2 실황(한도 설정 프로바이더만), 없으면 상한 없음
 	agyAccounts?: AgyAccountsStatus; // active and blocked aliases of the `agy` account pool, when enabled
 	/** Live log file (`<home>/logs/jabbu.log`): path, size and writability; absent before the first daemon start. */
 	log?: LogHealth;

@@ -2,7 +2,7 @@ import { basename, join } from "node:path";
 import { sessionDirFor } from "../core/origin";
 import { parseChatOrigin } from "../core/origin-key";
 import type { OmpSessionDriver } from "../omp/driver";
-import { resolveCandidates, runCandidateProposals } from "../review/candidates";
+import { DEFAULT_CANDIDATES, runCandidateProposals } from "../review/candidates";
 import {
 	installSkill,
 	readSessionDigest,
@@ -54,39 +54,31 @@ export class DaemonSkillReview {
 
 	/**
 	 * Improvement-candidate pass (`src/review/candidates.ts`): every `DEFAULT_GATE_SWEEP_MS` folds
-	 * `<workspace>/candidates.jsonl` and raises due candidates as a #log line or owner approval cards. Skipped while
+	 * `<workspace>/candidates.jsonl` and raises due candidates as owner approval cards. Skipped while
 	 * frozen, draining or a previous pass (its cards) is still running. The daemon never edits rules or persona here.
 	 */
 	maybeProposeCandidates(): void {
 		refreshSkillMap(this.#ctx, this.#stopped); // the daily skill map rides on the same sweep step
 		const config = this.#ctx.options.config;
-		const settings = resolveCandidates(config.candidates);
 		const gate = {
 			frozen: this.#ctx.frozen() !== undefined,
 			draining: this.#ctx.router?.draining === true,
 			openCards: this.#candidatePromise !== undefined ? 1 : 0,
 		};
-		if (!settings.enabled || this.#stopped || gate.frozen || gate.draining || gate.openCards > 0) return;
+		if (this.#stopped || gate.frozen || gate.draining || gate.openCards > 0) return;
 		if (this.#ctx.clock.now() - this.#lastCandidatePassAt < DEFAULT_GATE_SWEEP_MS) return;
 		this.#lastCandidatePassAt = this.#ctx.clock.now();
 		const dmOrigin = this.#ctx.store === undefined ? undefined : this.#ownerDmOrigin(this.#ctx.store);
 		const ownerChannel = dmOrigin === undefined ? undefined : parseChatOrigin(dmOrigin)?.conversationId;
-		const logChannel = config.channels.discord?.logChannelId;
 		const approvable = ownerChannel !== undefined && adapterOfConversation(this.#ctx, ownerChannel) !== undefined;
 		const dest = approvable ? ownerChannel : undefined;
 		this.#candidatePromise = runCandidateProposals(
 			{
 				ledgerPath: join(config.workspaceDir, "candidates.jsonl"),
 				experimentsPath: join(config.workspaceDir, "experiments.md"),
-				settings,
+				settings: DEFAULT_CANDIDATES,
 				timezone: config.timezone,
 				now: () => this.#ctx.clock.now(),
-				postLog: async (text) => {
-					const adapter = logChannel === undefined ? undefined : adapterOfConversation(this.#ctx, logChannel);
-					if (logChannel === undefined || adapter === undefined)
-						return void this.#ctx.log.info("candidate_note", { text });
-					await adapter.postNotice(logChannel, text);
-				},
 				requestApproval: dest === undefined ? undefined : (summary) => approvalOf(this.#ctx).request(dest, summary),
 				log: this.#ctx.log,
 			},
