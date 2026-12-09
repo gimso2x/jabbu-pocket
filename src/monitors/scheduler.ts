@@ -194,10 +194,11 @@ export class MonitorScheduler {
 	}
 
 	/** Claims one slot and counts it in the summary; a claim made while held counts as held back, not claimed. */
-	#claim(monitor: MonitorRow, slotAt: number, summary: TickSummary, skip: string | undefined): void {
+	#claim(monitor: MonitorRow, slotAt: number, summary: TickSummary, skip: string | undefined) {
 		const claim = this.#deps.store.monitors.claimSlot({ monitorId: monitor.id, slotAt, forceSkipReason: skip });
 		if (claim.status === "skipped_overlap") summary[skip === undefined ? "skippedOverlap" : "skippedFrozen"] += 1;
 		else if (skip === undefined && claim.status === "admitted") summary.claimed += 1;
+		return claim.status;
 	}
 
 	#claimCron(
@@ -275,7 +276,8 @@ export class MonitorScheduler {
 			// Held like the frozen one-shot: claiming would consume the slot as skipped and disabling would lose the only fire.
 			summary.skippedOverlap += 1;
 			return;
-		} else this.#claim(monitor, slotAt, summary, skip);
+		} else if (this.#claim(monitor, slotAt, summary, skip) === "duplicate")
+			log.info("monitor_at_already_fired", { monitor: monitor.id });
 		// One-shot: done whether it ran or was too late.
 		store.monitors.setEnabled(monitor.id, false);
 	}
