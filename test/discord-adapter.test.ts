@@ -2411,6 +2411,112 @@ describe("deleted threads", () => {
 			messageReference: { messageId: threadId },
 		});
 	});
+
+	test("r71 F5: a closed lane's thread fails instead of replying in the channel", async () => {
+		// The lane closed, so `isManagedThread` is false and no open follow-up exists — all three of #1603's arms
+		// fail. Only the lane row itself (open or closed) proves the thread existed.
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		const { source, failed, queue } = deliverySource();
+		const made = await adapter({
+			deliveries: source,
+			isManagedThread: () => false,
+			openFollowups: () => 0,
+			wasManagedThread: (ref) => ref === threadRef,
+		});
+		queue.push({ deliveryId: 1, originKey: "jabbu/work/test-lane", threadRef, body: "답입니다", redelivered: false });
+		await made.pumpDeliveries();
+		expect(answers()).toHaveLength(0);
+		expect(failed).toEqual([{ id: 1, outcome: "definitive" }]);
+	});
+
+	test("r71 F5: a done task's thread fails instead of replying in the channel", async () => {
+		// Same shape for a done `[TASK]` thread: its row is closed, so the live signal is false, but the row
+		// itself still proves the thread existed.
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		const { source, failed, queue } = deliverySource();
+		const made = await adapter({
+			deliveries: source,
+			isManagedThread: () => false,
+			openFollowups: () => 0,
+			wasManagedThread: (ref) => ref === threadRef,
+		});
+		queue.push({ deliveryId: 1, originKey: "jabbu/task/test-agent", threadRef, body: "답입니다", redelivered: false });
+		await made.pumpDeliveries();
+		expect(answers()).toHaveLength(0);
+		expect(failed).toEqual([{ id: 1, outcome: "definitive" }]);
+	});
+
+	test("r71 F5: a port post to a closed lane's thread throws instead of replying", async () => {
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		await adapter({
+			isManagedThread: () => false,
+			openFollowups: () => 0,
+			wasManagedThread: (ref) => ref === threadRef,
+		});
+		await expect(port.post({ conversationId: CH, threadId }, { text: "마커" })).rejects.toThrow(
+			"discord thread deleted",
+		);
+		expect(calls("createMessage")).toHaveLength(0);
+	});
+
+	test("r71 F5: an open lane's thread still fails instead of replying in the channel", async () => {
+		// Control: the ever-managed signal is status-blind — an open lane's row proves the thread just as a closed
+		// lane's does.
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		const { source, failed, queue } = deliverySource();
+		const made = await adapter({
+			deliveries: source,
+			isManagedThread: (ref) => ref === threadRef,
+			openFollowups: () => 0,
+			wasManagedThread: (ref) => ref === threadRef,
+		});
+		queue.push({ deliveryId: 1, originKey: "jabbu/work/test-lane", threadRef, body: "답입니다", redelivered: false });
+		await made.pumpDeliveries();
+		expect(answers()).toHaveLength(0);
+		expect(failed).toEqual([{ id: 1, outcome: "definitive" }]);
+	});
+
+	test("r71 F5: a lane-origin delivery with no lane or task row still replies in the channel", async () => {
+		// Control: the signal is actually consulted — a lane-origin delivery whose thread no lane or task ever
+		// owned keeps the reply fallback instead of failing unconditionally.
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		const { source, failed, confirmed, queue } = deliverySource();
+		const made = await adapter({ deliveries: source, wasManagedThread: () => false });
+		queue.push({ deliveryId: 1, originKey: "jabbu/work/test-lane", threadRef, body: "답입니다", redelivered: false });
+		await made.pumpDeliveries();
+		expect(answers()).toHaveLength(1);
+		expect(answers()[0]?.channelId).toBe(CH);
+		expect(answers()[0]?.messageReference).toEqual({ messageId: threadId });
+		expect(failed).toHaveLength(0);
+		expect(confirmed).toEqual([1]);
+	});
+
+	test("r71 F5: a root command still replies when the new wiring is present but answers false", async () => {
+		// The AC-5 shape under the new wiring: a root command has no lane/task row, so the ever-managed signal
+		// answers false and the reply fallback stays.
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		const { source, failed, confirmed, queue } = deliverySource();
+		const made = await adapter({ deliveries: source, wasManagedThread: () => false });
+		queue.push({ deliveryId: 1, originKey: `discord/ch/${CH}`, threadRef, body: "답입니다", redelivered: false });
+		await made.pumpDeliveries();
+		expect(answers()).toHaveLength(1);
+		expect(answers()[0]?.channelId).toBe(CH);
+		expect(answers()[0]?.messageReference).toEqual({ messageId: threadId });
+		expect(failed).toHaveLength(0);
+		expect(confirmed).toEqual([1]);
+	});
 });
 
 describe("openThread", () => {

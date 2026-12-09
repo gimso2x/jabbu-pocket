@@ -34,6 +34,8 @@ export interface DiscordAdapterOptions {
 	isTaskRoot?: ((threadRef: string) => boolean) | undefined;
 	/** Whether an open lane or [TASK] owns the thread's `[working]`/`[waiting]`/`[done]` title word. */
 	isManagedThread?: ((threadRef: string) => boolean) | undefined;
+	/** Whether any lane or [TASK] — open or closed — ever owned the thread: a closed lane's or done task's thread that 404s is deleted, not not-yet-created. */
+	wasManagedThread?: ((threadRef: string) => boolean) | undefined;
 	/** How many armed follow-ups of the thread are open: with any, a finished turn leaves `[waiting]`, not `[done]`. */
 	openFollowups?: ((threadRef: string) => number) | undefined;
 	/** Called after a live message failed as `inbound_failed` (the missed-message recovery trigger). */
