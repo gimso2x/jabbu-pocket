@@ -176,6 +176,74 @@ describe("reservations over the lane manager", () => {
 		expect((await h.manager.startReservation(same.id)).handled).toBeFalse();
 	});
 
+	test("r71 F1: a direct start whose first prompt fails to build leaves the reservation waiting", async () => {
+		h.close();
+		let failMatch = false;
+		h = laneHarness(home.dir, {
+			repoMatches: async () => {
+				if (failMatch) throw new Error("repo match unavailable");
+				return true;
+			},
+		});
+		const linked = join(dirname(repo), `${basename(repo)}-linked`);
+		git(repo, "worktree", "add", "-b", "linked-base", linked);
+		try {
+			const first = await lane("first", linked);
+			const reservation = await reserve(first, ["first"], { cwd: repo });
+			// The first prompt lists the linked-worktree lane as a same-repo lane: the matcher throws there.
+			failMatch = true;
+			await expect(h.manager.start({ title: "next step", cwd: repo, channel: CHANNEL })).rejects.toThrow(
+				"repo match unavailable",
+			);
+			await h.settle();
+			expect(h.store.getLaneReservation(reservation.id)).toMatchObject({ state: "waiting" });
+			expect(h.store.listLanes().find((row) => row.title === "next step")?.status).toBe("closed");
+		} finally {
+			git(repo, "worktree", "remove", "--force", linked);
+		}
+	});
+
+	test("r71 F2: titles that truncate to the same 120 chars are different work — only the hashed one is cancelled", async () => {
+		const a = await lane("first");
+		const shared = "a".repeat(120);
+		const one = await reserve(a, ["first"], { title: `${shared}-one` });
+		const two = await reserve(a, ["first"], { title: `${shared}-two` });
+		const direct = await lane(`${shared}-one`);
+		expect(h.store.getLaneReservation(one.id)).toMatchObject({ state: "cancelled", laneName: direct.name });
+		expect(h.store.getLaneReservation(two.id)?.state).toBe("waiting");
+	});
+
+	test("r71 F2: the same title reserved in another conversation is not cancelled by a direct start here", async () => {
+		const a = await lane("first");
+		const here = await reserve(a, ["first"]);
+		const elsewhere = await h.manager.reserve({
+			args: { title: "next step", cwd: repo, channel: CHANNEL, brief: "do the next thing" },
+			after: ["first"],
+			originKey: "discord/dm/2",
+			threadRef: a.threadRef,
+		});
+		await h.manager.start({ title: "next step", cwd: repo, channel: CHANNEL, parentOrigin: "discord/dm/1" });
+		await h.settle();
+		expect(h.store.getLaneReservation(here.id)?.state).toBe("cancelled");
+		expect(h.store.getLaneReservation(elsewhere.id)?.state).toBe("waiting");
+	});
+
+	test("r71 F2: the same title in the same conversation with a different brief is not cancelled", async () => {
+		const a = await lane("first");
+		const first = await reserve(a, ["first"], { brief: "do the first thing" });
+		const second = await reserve(a, ["first"], { brief: "do the second thing" });
+		await h.manager.start({
+			title: "next step",
+			cwd: repo,
+			channel: CHANNEL,
+			parentOrigin: "discord/dm/1",
+			brief: "do the first thing",
+		});
+		await h.settle();
+		expect(h.store.getLaneReservation(first.id)?.state).toBe("cancelled");
+		expect(h.store.getLaneReservation(second.id)?.state).toBe("waiting");
+	});
+
 	test("24 hours: a waiting and a ready reservation expire with one notice each; a late ▶ 시작 starts nothing", async () => {
 		const a = await lane("first");
 		const waiting = await reserve(a, ["first"]);

@@ -46,9 +46,9 @@ export function claimRecoveryLane(
 
 /**
  * A lane stores no brief when it started without one, and only the first `MAX_BRIEF_CHARS` of a longer one (plus a cut
- * note): the stored row starts with that cut.
+ * note): the stored row starts with that cut. Shared with `supersedeLaneReservations`, which narrows the same way.
  */
-function briefMatches(metaBrief: string | undefined, brief: string | undefined): boolean {
+export function briefMatches(metaBrief: string | undefined, brief: string | undefined): boolean {
 	if (brief === undefined || brief === "") return metaBrief === undefined;
 	if (metaBrief === undefined) return false;
 	if (metaBrief === brief) return true;
