@@ -9,7 +9,9 @@ import { DiscordCallError } from "../src/discord/transport";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import type { IntegrityRefusal } from "../src/lanes/integrity";
 import {
+	cleanUp,
 	createLaneLander,
+	type LandHooks,
 	type LandLane,
 	type LandRequest,
 	laneLandBlockers,
@@ -1520,6 +1522,90 @@ describe("landLane: the lane worktree is checked before the merge and the cleanu
 		expect(headOf(bare, `refs/heads/${base}`)).toBe(sha);
 		expect(git(repo, "branch", "--list", lane.meta.branch ?? "")).toBe("");
 		h.close();
+	});
+});
+
+describe("cleanUp: a refused cleanup preserves the evidence first (r69 F2)", () => {
+	/** A real worktree on its own branch at `main`'s HEAD, with a recording removal and recording hooks. */
+	function setup(): {
+		repo: string;
+		worktree: string;
+		branch: string;
+		sha: string;
+		request: LandRequest;
+		removals: string[];
+		calls: string[];
+		hooks: LandHooks;
+		removeWorktree: (input: { repo: string; worktree: string; branch: string }) => Promise<void>;
+	} {
+		const repo = makeRepo(repos);
+		const worktree = join(tempDir("jabbu-cleanup-wt-"), "wt");
+		const branch = "lane-x";
+		git(repo, "worktree", "add", "-q", worktree, "-b", branch);
+		const sha = headOf(worktree);
+		const removals: string[] = [];
+		const calls: string[] = [];
+		return {
+			repo,
+			worktree,
+			branch,
+			sha,
+			request: { repo, worktree, branch, sha, baseBranch: "main", push: false },
+			removals,
+			calls,
+			hooks: {
+				beforeCleanup: async () => {
+					calls.push("beforeCleanup");
+				},
+				preserveEvidence: async () => {
+					calls.push("preserveEvidence");
+				},
+			},
+			removeWorktree: async (input) => {
+				removals.push(input.worktree);
+				await createTaskHostOps().removeWorktree(input);
+			},
+		};
+	}
+
+	test("drift in the worktree: the evidence is preserved, the worktree and its changes stay, and the note says so", async () => {
+		const s = setup();
+		writeFileSync(join(s.worktree, "late-wip.txt"), "wip\n");
+
+		const note = await cleanUp(defaultGit, s.request, { removeWorktree: s.removeWorktree }, s.hooks);
+
+		expect(note).toContain("미커밋 변경 1건");
+		expect(note).toContain("worktree를 지우지 않았습니다");
+		expect(s.calls).toEqual(["preserveEvidence"]);
+		expect(s.removals).toHaveLength(0);
+		expect(existsSync(s.worktree)).toBe(true);
+		expect(git(s.worktree, "status", "--porcelain")).toContain("late-wip.txt");
+	});
+
+	test("kept ignored files: the evidence is preserved, the worktree stays, and the note names the file", async () => {
+		const s = setup();
+		writeFileSync(join(s.repo, ".git", "info", "exclude"), ".env\n");
+		writeFileSync(join(s.worktree, ".env"), "LOCAL=1\n");
+
+		const note = await cleanUp(defaultGit, s.request, { removeWorktree: s.removeWorktree }, s.hooks);
+
+		expect(note).toContain("git이 무시하는 파일 1건(.env)");
+		expect(s.calls).toEqual(["preserveEvidence"]);
+		expect(s.removals).toHaveLength(0);
+		expect(existsSync(join(s.worktree, ".env"))).toBe(true);
+		expect(git(s.repo, "branch", "--list", s.branch)).not.toBe("");
+	});
+
+	test("a clean worktree: beforeCleanup runs, the evidence hook does not, and the worktree and branch go", async () => {
+		const s = setup();
+
+		const note = await cleanUp(defaultGit, s.request, { removeWorktree: s.removeWorktree }, s.hooks);
+
+		expect(note).toBeUndefined();
+		expect(s.calls).toEqual(["beforeCleanup"]);
+		expect(s.removals).toEqual([s.worktree]);
+		expect(existsSync(s.worktree)).toBe(false);
+		expect(git(s.repo, "branch", "--list", s.branch)).toBe("");
 	});
 });
 

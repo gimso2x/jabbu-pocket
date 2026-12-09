@@ -59,8 +59,9 @@ export type LandResult =
 export interface LandHooks {
 	/** Called right after the base branch moved, with what it pointed to before (durable undo information). */
 	onMerged?(preSha: string): void;
-	/** Awaited right before the worktree is removed (not when the cleanup is refused); must not throw. */
+	/** Awaited right before the worktree is removed (not when the cleanup is refused); must not throw. `preserveEvidence` is the refused-cleanup twin: awaited before a refused cleanup returns (drift, kept ignored files), so the lane's recorded evidence is preserved even when the worktree is left. */
 	beforeCleanup?(): Promise<void>;
+	preserveEvidence?(): Promise<void>;
 }
 
 export type LandLane = (request: LandRequest, hooks?: LandHooks) => Promise<LandResult>;
@@ -137,14 +138,17 @@ export async function cleanUp(
 ): Promise<string | undefined> {
 	const { repo, worktree, branch, sha } = request;
 	const drift = await worktreeDrift(git, worktree, sha);
-	if (drift !== undefined) {
-		if ("failed" in drift)
-			return `${drift.failed} — worktree를 지우지 않았습니다: ${worktree}. 확인 뒤 손으로 지우세요`;
-		const what = "dirty" in drift ? `미커밋 변경 ${drift.dirty.length}건` : `HEAD ${drift.head.slice(0, 12)}`;
-		return `${what}이 있어 worktree를 지우지 않았습니다: ${worktree} — 확인 뒤 손으로 지우세요`;
+	const kept = drift === undefined ? await keptIgnoredNote(git, worktree) : undefined;
+	if (drift !== undefined || kept !== undefined) {
+		await hooks.preserveEvidence?.();
+		if (drift !== undefined) {
+			if ("failed" in drift)
+				return `${drift.failed} — worktree를 지우지 않았습니다: ${worktree}. 확인 뒤 손으로 지우세요`;
+			const what = "dirty" in drift ? `미커밋 변경 ${drift.dirty.length}건` : `HEAD ${drift.head.slice(0, 12)}`;
+			return `${what}이 있어 worktree를 지우지 않았습니다: ${worktree} — 확인 뒤 손으로 지우세요`;
+		}
+		return kept;
 	}
-	const kept = await keptIgnoredNote(git, worktree);
-	if (kept !== undefined) return kept;
 	await hooks.beforeCleanup?.();
 	await deps.removeWorktree({ repo, worktree, branch });
 	const left = await laneTreeLeft(git, { repo, worktree, branch });
@@ -488,8 +492,7 @@ export function receiptStaleOf(
  */
 export function laneQaRisk(risk: TaskRisk, policy: AutoLandPolicy): boolean {
 	const qa = policy.qa;
-	if (qa === undefined) return false;
-	return TASK_RISKS.indexOf(risk) >= TASK_RISKS.indexOf(qa.minRisk);
+	return qa !== undefined && TASK_RISKS.indexOf(risk) >= TASK_RISKS.indexOf(qa.minRisk);
 }
 
 /**
@@ -501,9 +504,8 @@ export function confidentBand(risk: TaskRisk | undefined, policy: AutoLandPolicy
 	const confident = policy.review?.confident;
 	if (confident === undefined || risk === undefined) return undefined;
 	const rank = TASK_RISKS.indexOf(risk);
-	return rank > TASK_RISKS.indexOf(policy.maxRisk) && rank <= TASK_RISKS.indexOf(confident.maxRisk)
-		? confident
-		: undefined;
+	if (rank <= TASK_RISKS.indexOf(policy.maxRisk) || rank > TASK_RISKS.indexOf(confident.maxRisk)) return undefined;
+	return confident;
 }
 
 /**
