@@ -144,6 +144,21 @@ describe("AC-2: the last assistant answer of a session file, local and remote al
 		).rejects.toThrow("timed out");
 		await expect(viaPython(join(dir, "missing.jsonl"))).rejects.toThrow("No such file");
 	});
+
+	test("a reader error never carries a path: the remote home stays on the host (r74 F4)", async () => {
+		const missing = join(dir, "missing.jsonl");
+		let thrown: unknown;
+		try {
+			await viaPython(missing);
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toBeInstanceOf(Error);
+		const message = (thrown as Error).message;
+		expect(message).toContain("No such file");
+		expect(message).not.toContain(missing);
+		expect(message).not.toContain(dir);
+	});
 });
 
 describe("herdrAgentStatus: the agent's session path", () => {
