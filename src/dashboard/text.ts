@@ -72,7 +72,6 @@ export function monitorTook(ms: number): string {
 	return minutes < 60 ? `${minutes}분 ${seconds % 60}초` : `${Math.floor(minutes / 60)}시간 ${minutes % 60}분`;
 }
 
-
 /** An alert row in words: its title, the thing to do and, for `gate:` rows, the gate. Shipped to the page. */
 export function alertText(scope: string): { title: string; todo: string; gate?: string } {
 	const cut = scope.indexOf(":");

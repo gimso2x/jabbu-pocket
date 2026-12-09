@@ -171,7 +171,7 @@ describe("collectAgyAccounts", () => {
 		const broken = result?.accounts.find((a) => a.name === "broken");
 		const weird = result?.accounts.find((a) => a.name === "weird");
 		if (broken !== undefined && !broken.ok) expect(broken.error).toBe("종료 코드 3: quota endpoint down");
-		if (weird !== undefined && !weird.ok) expect(weird.error).toContain("모양이 다름");
+		if (weird !== undefined && !weird.ok) expect(weird.error).toContain("응답 형식 오류");
 	});
 
 	test("the order file's current marker falls back to the current file when no active name is passed", async () => {

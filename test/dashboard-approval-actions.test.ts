@@ -10,6 +10,7 @@ import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { ApprovalBroker } from "../src/safety/approval";
 import { Store } from "../src/store/db";
 import { createWebRouterContext, handleWebRequest } from "../src/web/routes";
+import { until } from "./helpers/process-wait";
 
 function makeFakePort() {
 	let seq = 1;
@@ -59,8 +60,8 @@ describe("ApprovalBroker web direct actions", () => {
 		const { broker, store, cleanup } = makeBroker();
 		try {
 			const wait = broker.request("300000000000000001", "배포 승인 요청");
-			await Bun.sleep(10);
 			const id = "300000000000000001:1";
+			await until(() => broker.describeLive(id) !== undefined, "the approval card is pending");
 			expect(store.getApproval(id)?.status).toBe("pending");
 			expect(broker.describeLive(id)).toEqual({
 				kind: "approval",
@@ -83,8 +84,8 @@ describe("ApprovalBroker web direct actions", () => {
 		const { broker, cleanup } = makeBroker();
 		try {
 			const wait = broker.ask("300000000000000001", "질문입니다");
-			await Bun.sleep(10);
 			const id = "300000000000000001:1";
+			await until(() => broker.describeLive(id) !== undefined, "the agent card is pending");
 			expect(broker.replyFromWeb(id, "A안으로 진행해 주세요")).toBe(true);
 			const outcome = await wait;
 			expect(outcome).toEqual({ replied: "A안으로 진행해 주세요" });

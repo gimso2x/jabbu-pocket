@@ -62,7 +62,8 @@ describe("gzip (AC-1)", () => {
 	test("page, script, style and snapshot go out gzip-encoded under their budgets", async () => {
 		const budgets: Array<[string, number]> = [
 			["/", 20 * KIB],
-			[`/${assets.js.name}`, 80 * KIB],
+			// Mirrors the script budget in `dashboard-size-budget.test.ts` (81.5 KiB); keep them in step.
+			[`/${assets.js.name}`, 81.5 * KIB],
 			[`/${assets.css.name}`, 20 * KIB],
 			["/api/snapshot", 20 * KIB],
 		];
