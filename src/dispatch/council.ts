@@ -70,7 +70,7 @@ export function answerPrompt(question: string): string {
 }
 
 function labeled(items: ReadonlyArray<{ label: string; text: string }>): string {
-	return items.map((item) => `### ${item.label}\n${item.text.slice(0, ANSWER_CLIP)}`).join("\n\n");
+	return items.map((item) => `### ${item.label}\n${cutCodePointSafe(item.text, ANSWER_CLIP)}`).join("\n\n");
 }
 
 export function critiquePrompt(

@@ -46,7 +46,7 @@ import {
 	PreCompactionBarrier,
 } from "./mailbox-compaction-barrier";
 import { ContextMemory, type LiveViewWithContext } from "./mailbox-context";
-import { judgeTurnCost, recordDailyCost, refreshTurnFileCost } from "./mailbox-cost";
+import { judgeTurnCost, liveTurnCost, recordDailyCost, refreshTurnFileCost } from "./mailbox-cost";
 import { RefusalFallbackTracker } from "./mailbox-fallback";
 import { toolActivityText } from "./mailbox-helpers";
 import { headTailReason, rotationCursorKey } from "./mailbox-log-text";
@@ -278,6 +278,7 @@ export class OriginMailbox {
 			busy: this.#turn !== undefined,
 			...(this.#driver?.pid === undefined ? {} : { ompPid: this.#driver.pid }),
 			...(this.#turn === undefined ? {} : { threadRef: this.#turn.threadRef }),
+			...(this.#turn === undefined ? {} : { liveCostUsd: liveTurnCost(this.#turn) }),
 		};
 	}
 
@@ -384,10 +385,7 @@ export class OriginMailbox {
 		} else if (!this.#stalled && turn.stallShown && now - turn.stallClearedAt >= STALL_RELEASE_MS) {
 			turn.stallShown = false;
 			log.info("stall_released", { origin: originKey, opRef: turn.opRef, count: turn.stallCount });
-			if (shouldResetStallOnRelease(originKey, turn)) {
-				turn.stallCount = 0;
-				turn.stallSilentMs = 0;
-			}
+			if (shouldResetStallOnRelease(originKey, turn)) turn.stallCount = turn.stallSilentMs = 0;
 			onStall?.({ originKey, threadRef: turn.threadRef, stalled: false, silentMs });
 		}
 		void judgeStallTurn({
@@ -517,9 +515,7 @@ export class OriginMailbox {
 			}
 		} else if (event.type === "auto_retry_end") {
 			errorMessage = event.success === false ? event.finalError : undefined;
-		} else {
-			return false;
-		}
+		} else return false;
 		const turn = this.#turn;
 		if (typeof errorMessage !== "string" || !isProviderLimit(errorMessage) || !turn || turn.providerLimitSeen)
 			return true;
@@ -579,7 +575,7 @@ export class OriginMailbox {
 			// A nudge after the wait must not count the silence from before it.
 			if (!waiting) turn.stallClearedAt = this.#deps.clock.now();
 		}
-		const compacting = this.#compaction.observeEvent(event, () => this.#cache.markCompacted());
+		const compacting = this.#compaction.observeEvent(event, () => this.#cache.markCompacted(), this.#deps.clock.now());
 		if (compacting !== undefined) this.#autoCompacting = compacting;
 		if (event.type === "message_end") this.#observeCache(event.message);
 		if (event.type === "message_end" && turn) this.#accrueTurnCost(turn, event.message);
@@ -1755,12 +1751,14 @@ export class OriginMailbox {
 		this.#wakeTurnEndWaiters();
 		const driver = this.#driver;
 		if (driver) {
+			let wedged = false;
 			try {
 				await driver.abort();
 			} catch (error) {
+				wedged = true;
 				log.warn("new_abort_failed", { origin: originKey, error: String(error) });
 			}
-			if (turn) await recordDailyCost(this.#deps, driver, turn);
+			if (turn) await recordDailyCost(this.#deps, driver, turn, wedged);
 			await this.#stopDriver();
 		}
 		if (turn) await this.#recordHeadsAfter(turn);

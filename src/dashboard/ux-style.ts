@@ -24,7 +24,6 @@ export const UX_STYLE = `
   background: var(--c-surface); box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
 }
 
-.view-tools { margin-left: auto; display: inline-flex; align-items: center; gap: var(--sp-2); }
 .nav-foot {
   margin-top: auto; padding-top: var(--sp-2); border-top: 1px solid var(--c-line);
   display: flex; flex-direction: column; gap: var(--sp-2);

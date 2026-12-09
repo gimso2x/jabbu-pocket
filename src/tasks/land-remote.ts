@@ -255,9 +255,10 @@ export async function remoteIntegrityBase(env: RemoteLandEnv, row: TaskRow): Pro
 		const baseBranch = await baseBranchOf(env.git, mode.localRepo);
 		if (baseBranch === undefined) return undefined;
 		await fetchBase(env, mode, baseBranch);
-		const tip = await fetchTaskBranch(env, row, mode);
-		// A read-only probe: nothing after it reads the ref (a landing re-fetches), so it never leaves one behind.
+		// The fetch is inside the try: it writes the temp ref before its rev-parse reads it back, so a fetch
+		// that lands the ref but fails the read still drops it in the `finally` below — a probe never leaves one.
 		try {
+			const tip = await fetchTaskBranch(env, row, mode);
 			const tracking = `refs/remotes/${mode.config.remote ?? "origin"}/${baseBranch}`;
 			const merged = (await env.git(["-C", mode.localRepo, "merge-base", tracking, tip])).stdout.trim();
 			if (merged === "" || merged === row.baseSha) return undefined;

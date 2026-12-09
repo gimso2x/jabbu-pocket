@@ -30,7 +30,7 @@ function rig() {
 	} as unknown as ChannelRegistry;
 	const row = () => ({ threadRef: THREAD, status }) as unknown as TaskRow;
 	const sync = taskThreadStatusSync({
-		tasks: { listActive: () => [row()], listInReview: () => [] } as unknown as TaskLedger,
+		tasks: { listActive: () => [row()], listInReview: () => [], listClosedSince: () => [] } as unknown as TaskLedger,
 		channels,
 		clock: { now: () => now },
 		log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),

@@ -10,6 +10,7 @@ export const ROOT_KEYS = new Set([
 	"workspaceDir",
 	"agent",
 	"agyExecutable",
+	"runtime",
 	"agyAccounts",
 	"model",
 	"thinking",

@@ -140,7 +140,7 @@ export async function sessionWindowCost(input: {
 		for (const sub of subAgentFiles(stem, 0)) {
 			for (const call of (await cachedSubAgentCalls(sub, input.cache, input.onReadError)) ?? []) {
 				if (!inWindowAt(call.at, input.from, input.to)) continue;
-				const bucket = bucketFor(byDay, ledgerDay(call.at, input.timezone));
+				const bucket = bucketFor(byDay, ledgerDay(Number.isFinite(call.at) ? call.at : input.to, input.timezone));
 				bucket.cost += call.cost;
 				bucket.calls += 1;
 			}
@@ -205,7 +205,11 @@ export function createSubAgentCostCache(): SubAgentCostCache {
 	return { files: new Map() };
 }
 
-const inWindowAt = (at: number, from: number, to: number): boolean => Number.isFinite(at) && at >= from && at <= to;
+/** In-window when `at` falls in `[from, to]`; a timestamp-less call falls back to the charge day (`to`), like the main file's `dayOf` — it is charged, never silently dropped. */
+const inWindowAt = (at: number, from: number, to: number): boolean => {
+	const ms = Number.isFinite(at) ? at : to;
+	return ms >= from && ms <= to;
+};
 
 /**
  * The `<stem>/<name>.jsonl` files of a session, down to `SUB_AGENT_DEPTH`: one level per call, then each

@@ -14,6 +14,8 @@ interface Harness {
 	/** A developer clone that publishes commits and tags to `origin`. */
 	dev: string;
 	ensured: string[];
+	/** Queued `ensureDeps` outcomes, consumed in order; empty means `{ ok: true, detail: "fake" }`. */
+	ensureOutcomes: Array<{ ok: boolean; detail: string }>;
 	applied: string[][];
 	out: string[];
 	err: string[];
@@ -45,6 +47,7 @@ function makeHarness(): Harness {
 		repo,
 		dev,
 		ensured: [],
+		ensureOutcomes: [],
 		applied: [],
 		out: [],
 		err: [],
@@ -57,7 +60,7 @@ function makeHarness(): Harness {
 				bun: "bun",
 				ensureDeps: async (dir) => {
 					h.ensured.push(dir);
-					return { ok: true, detail: "fake" };
+					return h.ensureOutcomes.shift() ?? { ok: true, detail: "fake" };
 				},
 				spawnApply: async (argv, capture) => {
 					h.applied.push(argv);
@@ -117,14 +120,33 @@ describe("update: moving to a release", () => {
 		expect(h.applied).toHaveLength(0);
 	});
 
-	test("AC-2: already on the newest stable tag changes nothing", async () => {
+	test("AC-2: already on the newest stable tag changes nothing (the already path still checks the install)", async () => {
 		const h = harness;
 		checkout(h, "v0.0.1");
 		const before = h.state();
 		expect(await h.run()).toBe(0);
 		expect(h.state()).toEqual(before);
 		expect(text(h.out)).toContain("이미 최신");
-		expect(h.ensured).toHaveLength(0);
+		expect(h.ensured).toHaveLength(1);
+		expect(h.applied).toHaveLength(0);
+	});
+
+	test("AC-10 (r69 F2): a failed install is never `already` — the next run installs and finishes `updated`", async () => {
+		const h = harness;
+		checkout(h, "v0.0.1");
+		const v2 = h.release("two", "v0.0.2");
+		h.ensureOutcomes.push({ ok: false, detail: "bun install boom" });
+		expect(await h.run("--no-restart")).toBe(1);
+		expect(h.state().main).toBe(v2);
+		expect(text(h.err)).toContain("jb apply");
+
+		// Second run: the already-path install check fails once more, then the retry installs.
+		h.ensureOutcomes.push({ ok: false, detail: "bun install boom" }, { ok: true, detail: "fake" });
+		h.out.length = 0;
+		h.err.length = 0;
+		expect(await h.run("--json", "--no-restart")).toBe(0);
+		expect(JSON.parse(text(h.out)) as Record<string, unknown>).toMatchObject({ result: "updated", rc: 0 });
+		expect(h.ensured).toHaveLength(3);
 		expect(h.applied).toHaveLength(0);
 	});
 

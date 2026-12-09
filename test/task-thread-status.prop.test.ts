@@ -47,6 +47,7 @@ describe("[TASK] thread rename 429 queue properties (r59 F3)", () => {
 					tasks: {
 						listActive: () => [{ threadRef: THREAD, status }] as unknown as TaskRow[],
 						listInReview: () => [],
+						listClosedSince: () => [],
 					} as unknown as TaskLedger,
 					channels,
 					clock: { now: () => now },

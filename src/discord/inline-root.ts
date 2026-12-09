@@ -65,14 +65,14 @@ const SPLIT_REQUESTS: readonly RegExp[] = [
 export class InlineRoots {
 	readonly #channels: ReadonlySet<string>;
 	readonly #originOf: (platformMessageId: string) => string | undefined;
-	readonly #port: Pick<DiscordChannel, "remember" | "forget">;
+	readonly #port: Pick<DiscordChannel, "remember" | "forget" | "forgetMarks">;
 	readonly #marked = new Set<string>();
 
 	constructor(
 		options:
 			| { channels?: readonly string[] | undefined; originOf?: (platformMessageId: string) => string | undefined }
 			| undefined,
-		port: Pick<DiscordChannel, "remember" | "forget">,
+		port: Pick<DiscordChannel, "remember" | "forget" | "forgetMarks">,
 	) {
 		this.#channels = new Set(options?.channels ?? []);
 		this.#originOf = options?.originOf ?? (() => undefined);
@@ -92,6 +92,15 @@ export class InlineRoots {
 	/** Drops the plain-message mark after another path (e.g. peer-mention thread promotion) opens a thread on it. */
 	unmark(messageId: string): void {
 		this.#marked.delete(messageId);
+	}
+
+	/**
+	 * Drops every plain-message mark, in the port too: after a reconnect that did not resume, a thread may have
+	 * replaced one while the gateway was down, so the next read asks Discord again instead of trusting the mark.
+	 */
+	forgetAllMarks(): void {
+		this.#marked.clear();
+		this.#port.forgetMarks();
 	}
 
 	/** The origin recorded for the message in `channelId`: a root's edit goes where the root went. */

@@ -101,10 +101,29 @@ describe("timers on a daemon", () => {
 	}
 
 	/** Stops the daemon and starts a new one on the same home with a fresh adapter (an empty channel cache). */
-	async function restart(): Promise<void> {
+	async function restart(prepare?: (next: HookTransport) => void): Promise<void> {
 		await daemon.stop();
 		transport = newTransport();
+		prepare?.(transport);
 		daemon = await boot(transport);
+	}
+
+	/** A daemon with no channel bound, so `recordReportNotice` fails with `{ok:false}` (`discord is not configured`). */
+	async function bootBare(): Promise<Daemon> {
+		const sessions = new FakeSessionStore();
+		const started = new Daemon({
+			...daemonTestOptions(),
+			config: config(),
+			channels: [],
+			clock,
+			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: "boot",
+			sweepMs: 3_600_000,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
+		await started.start();
+		return started;
 	}
 
 	beforeEach(async () => {
@@ -319,6 +338,62 @@ describe("timers on a daemon", () => {
 		});
 	});
 
+	describe("case 4b: a failed skip/expiry notice leaves the row open", () => {
+		/** Reboots with no channel bound, so the notice fails with `{ok:false}`; `restart()` brings the channel back. */
+		async function bootFaulty(): Promise<void> {
+			await daemon.stop();
+			daemon = await bootBare();
+		}
+
+		test("a failed skip notice leaves the cron row unmoved; the next sweep warns once and skips", async () => {
+			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			clock.t += 25 * HOUR; // past the 24 h window of the first slot
+			const before = openTimers()[0];
+			await bootFaulty();
+			await daemon.sweep();
+			expect(warnings("한 회차를 건너뛰었습니다")).toHaveLength(0);
+			expect(logs.some((line) => line.includes("followup_skip_notice_failed"))).toBe(true);
+			// The skip rolled back: the row is still past its window, unmoved, for the next sweep.
+			expect(openTimers()[0]).toMatchObject({
+				id,
+				fired: 0,
+				injected: 0,
+				dueAt: before?.dueAt,
+				expiresAt: before?.expiresAt,
+			});
+			// The retry sweep (channel back) records the warning and skips once; no second warning follows.
+			await restart();
+			await daemon.sweep();
+			await transport.waitForPosts((text) => text.includes("한 회차를 건너뛰었습니다"));
+			expect(warnings("한 회차를 건너뛰었습니다")).toHaveLength(1);
+			const row = openTimers()[0];
+			expect(row).toMatchObject({ id, fired: 0, injected: 0 });
+			expect(row?.dueAt).toBeGreaterThan(clock.t);
+			await daemon.sweep();
+			expect(warnings("한 회차를 건너뛰었습니다")).toHaveLength(1);
+		}, 15_000);
+
+		test("a failed expiry notice leaves the row open; the next sweep warns once and closes it", async () => {
+			const { id } = await armIn("2m");
+			clock.t += 2 * MIN + DAY + 1000;
+			await bootFaulty();
+			await daemon.sweep();
+			expect(warnings("24시간 넘게 늦어")).toHaveLength(0);
+			expect(logs.some((line) => line.includes("followup_expiry_notice_failed"))).toBe(false);
+			expect(logs.some((line) => line.includes("sweep_failed"))).toBe(true);
+			expect(openTimers()).toHaveLength(1);
+			expect(rawRow(id)).toMatchObject({ fired: 0, close_reason: null });
+			// The retry sweep (channel back) records the warning and closes the row; no second warning follows.
+			await restart();
+			await daemon.sweep();
+			await transport.waitForPosts((text) => text.includes("24시간 넘게 늦어 발사하지 않고 닫았습니다"));
+			expect(warnings("24시간 넘게 늦어")).toHaveLength(1);
+			expect(rawRow(id)).toMatchObject({ fired: 0, close_reason: "expired" });
+			await daemon.sweep();
+			expect(warnings("24시간 넘게 늦어")).toHaveLength(1);
+		}, 15_000);
+	});
+
 	describe("case 5: arm --in 30m", () => {
 		test("nothing at +29m, exactly one wake at +30m, none on the next sweep", async () => {
 			await armIn("30m");
@@ -372,6 +447,37 @@ describe("timers on a daemon", () => {
 			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(1);
 			expect(wakes()).toEqual([]);
 		});
+	});
+
+	describe("case 7b: a missed notice that fails to record leaves the row open", () => {
+		test("recordAnswer throwing keeps the row open; the next sweep warns once and closes it", async () => {
+			const { id } = await armIn("2m");
+			clock.t += 3 * MIN;
+			// The claimed row is the post-crash state case 7 pins; no restart is needed to reach it.
+			expect(timers().claimOccurrence(id, 0, null)).toBe(true);
+			// Fault the notice write the way a full disk would: recordAnswer throws, so the settle's transaction
+			// must roll back and the row stays open for the next sweep.
+			const store = daemon.store;
+			const recordAnswer = store.recordAnswer.bind(store);
+			store.recordAnswer = () => {
+				throw new Error("SQLITE_FULL: database or disk is full (test fault)");
+			};
+			try {
+				await daemon.sweep();
+			} finally {
+				store.recordAnswer = recordAnswer;
+			}
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
+			expect(logs.some((line) => line.includes("timer_missed_notice_failed"))).toBe(true);
+			expect(timers().open()[0]).toMatchObject({ id, fired: 1, injected: 0 });
+			// The next sweep records the warning and closes the row; no second warning follows.
+			await daemon.sweep();
+			await transport.waitForPosts((text) => text.includes("발사가 끝까지 가지 못했습니다"));
+			expect(warnings(`타이머 ${LABEL} #1 발사가 끝까지 가지 못했습니다`)).toHaveLength(1);
+			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 1, close_reason: "missed" });
+			await daemon.sweep();
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(1);
+		}, 15_000);
 	});
 
 	describe("case 8: drain", () => {
@@ -620,6 +726,72 @@ describe("timers on a daemon", () => {
 			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
 			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
 		});
+
+		test("a gateway-reported deleted thread closes the timer as thread_gone on the first fire", async () => {
+			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			clock.t += 12 * MIN;
+			// Discord no longer has the thread (lookups 404) and the gateway reported THREAD_DELETE while running:
+			// the port's own `destination()` throws the codeless definitive 404, not a 10003 post failure.
+			transport.unreachable.add(THREAD);
+			transport.emitChannelGone(THREAD);
+			await daemon.sweep();
+			expect(openTimers()).toEqual([]);
+			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 0, close_reason: "thread_gone" });
+			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
+			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(wakes()).toEqual([]);
+			await daemon.sweep();
+			await daemon.sweep();
+			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
+			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
+		});
+
+		test("a ledger-known thread that 404s after a restart closes the timer as thread_gone", async () => {
+			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			// An owner message in the thread first: the ledger knows the thread, so after a restart — when the
+			// gateway tombstones are gone — its 404 is still a deleted thread, not a not-yet-created one.
+			await inject("알림 전에 온 글");
+			await transport.waitForCall((call) => call.method === "createMessage" && call.channelId === THREAD);
+			expect(daemon.store.hasInboundThread(THREAD_REF)).toBe(true);
+			await restart((next) => next.unreachable.add(THREAD));
+			clock.t += 12 * MIN;
+			await daemon.sweep();
+			expect(openTimers()).toEqual([]);
+			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 0, close_reason: "thread_gone" });
+			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
+			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(wakes()).toEqual([]);
+			await daemon.sweep();
+			await daemon.sweep();
+			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
+			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
+		});
+
+		test("r70 F2: a timer in a thread the ledger never recorded closes as thread_gone after a restart", async () => {
+			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			// No owner message in the thread first: the timer's own row is the only record the thread ever
+			// existed. After a restart — when the gateway tombstones are gone — its 404 is still a deleted
+			// thread, not a not-yet-created one, so the marker must not leak into the parent channel.
+			await restart();
+			transport.unreachable.add(THREAD);
+			clock.t += 12 * MIN;
+			await daemon.sweep();
+			expect(openTimers()).toEqual([]);
+			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 0, close_reason: "thread_gone" });
+			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
+			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(wakes()).toEqual([]);
+			expect(transport.calls.filter((call) => call.method === "createMessage" && call.channelId === CHANNEL)).toEqual(
+				[],
+			);
+			await daemon.sweep();
+			await daemon.sweep();
+			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
+			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
+		});
 	});
 });
 
@@ -667,6 +839,57 @@ describe("ledger", () => {
 		const closed = timers.arm(input("둘"));
 		expect(store?.followups.close(closed, "disarmed", T0)).toBeDefined();
 		expect(timers.claimOccurrence(closed, 0, null)).toBe(false);
+	});
+
+	test("case 7b: settleMissed warns inside the settle transaction — a failed warning leaves the row open", () => {
+		const { timers } = open().followups;
+		const id = timers.arm(input("하나"));
+		expect(timers.claimOccurrence(id, 0, null)).toBe(true);
+		const failed = timers.settleMissed(T0, () => {
+			throw new Error("SQLITE_FULL (test fault)");
+		});
+		// A failed warning rolls the settle back: the row stays open for the next sweep.
+		expect(timers.open()[0]).toMatchObject({ id, fired: 1, injected: 0 });
+		expect(failed.settled).toEqual([]);
+		expect(failed.failed).toHaveLength(1);
+		expect(failed.failed[0]?.row.id).toBe(id);
+		// A succeeding warning settles it: closed as missed, warned once.
+		const warned: number[] = [];
+		const done = timers.settleMissed(T0, ({ row }) => {
+			warned.push(row.id);
+		});
+		expect(done.failed).toEqual([]);
+		expect(done.settled).toHaveLength(1);
+		expect(done.settled[0]).toMatchObject({ n: 1, closed: true });
+		expect(warned).toEqual([id]);
+		expect(timers.open()).toEqual([]);
+		expect(store?.followups.close(id, "disarmed", T0)).toBeUndefined();
+	});
+
+	test("case 4b: advancePastExpiry runs its callback inside the move — a failed warning leaves the row unmoved", () => {
+		const { timers } = open().followups;
+		const id = timers.arm({ ...input("반복"), cron: "*/10 * * * *", zone: "Asia/Seoul" });
+		const before = timers.open()[0];
+		expect(() =>
+			timers.advancePastExpiry(id, T0 + 20 * MIN, T0 + 20 * MIN + DAY, T0 + DAY + 11 * MIN, () => {
+				throw new Error("SQLITE_FULL (test fault)");
+			}),
+		).toThrow("SQLITE_FULL");
+		// A failed warning rolls the move back: the row stays unmoved for the next sweep.
+		expect(timers.open()[0]).toMatchObject({ id, dueAt: before?.dueAt, expiresAt: before?.expiresAt });
+		// A succeeding callback moves it: the warning ran once, with the pre-move row.
+		const warned: Array<{ id: number; nextAt: number }> = [];
+		const moved = timers.advancePastExpiry(
+			id,
+			T0 + 20 * MIN,
+			T0 + 20 * MIN + DAY,
+			T0 + DAY + 11 * MIN,
+			(row, nextAt) => {
+				warned.push({ id: row.id, nextAt });
+			},
+		);
+		expect(moved).toMatchObject({ id, dueAt: T0 + 20 * MIN, expiresAt: T0 + 20 * MIN + DAY });
+		expect(warned).toEqual([{ id, nextAt: T0 + 20 * MIN }]);
 	});
 
 	test("case 11: a schema-17 ledger opens, gains the timer columns and the due index, and its old row reads dueAt null", () => {

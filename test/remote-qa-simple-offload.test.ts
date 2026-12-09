@@ -149,12 +149,14 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 		const { dir, repo, sha, policy, subject, hosts } = qaFixture();
 		const pushCalls: string[][] = [];
 		const sshScripts: Array<{ host: string; script: string; stdin?: string }> = [];
-		let mode: "PASS" | "FAIL" | "TIMEOUT" | "ABORT" | "BAD_HEAD" = "PASS";
+		let mode: "PASS" | "FAIL" | "TIMEOUT" | "ABORT" | "ABORT_AFTER_PUSH" | "BAD_HEAD" = "PASS";
 		const abortCtrl = new AbortController();
+		let pushAbort: AbortController | undefined;
 
 		const gitRunner: GitRunner = async (args) => {
 			if (args.includes("push")) {
 				pushCalls.push(args);
+				pushAbort?.abort();
 				return { code: 0, stdout: "", stderr: "" };
 			}
 			if (args[2] === "rev-parse" && args[3] === "--verify") {
@@ -241,7 +243,9 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 		expect(execCall?.stdin).toContain("클레임 커밋");
 		expect(execCall?.stdin).toContain("/home/u/.jabbu-qa/copy");
 
-		const cleanupCall = sshScripts.find((s) => s.script.includes("update-ref -d"));
+		const cleanupCall = sshScripts.find(
+			(s) => s.script.includes("update-ref -d") && s.script.includes("systemctl --user stop"),
+		);
 		expect(cleanupCall?.script).toContain("systemctl --user stop");
 		expect(cleanupCall?.script).toContain("worktree remove --force");
 		expect(cleanupCall?.script).toContain("worktree prune");
@@ -254,17 +258,131 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 			}),
 		).toBeUndefined();
 
-		for (const nextMode of ["FAIL", "TIMEOUT", "ABORT", "BAD_HEAD"] as const) {
+		for (const nextMode of ["FAIL", "TIMEOUT", "ABORT", "ABORT_AFTER_PUSH", "BAD_HEAD"] as const) {
 			mode = nextMode;
 			sshScripts.length = 0;
-			const r = await runQa({ subject, policy, ...(nextMode === "ABORT" ? { signal: abortCtrl.signal } : {}) }, deps);
+			const pushesBefore = pushCalls.length;
+			// The push itself aborts this controller, so the run is cut off after the push landed but before
+			// the try whose `finally` cleans up — the pushed ref must still be dropped (r70 F4).
+			const signalCtrl = nextMode === "ABORT_AFTER_PUSH" ? new AbortController() : undefined;
+			pushAbort = signalCtrl;
+			const r = await runQa(
+				{
+					subject,
+					policy,
+					...(nextMode === "ABORT"
+						? { signal: abortCtrl.signal }
+						: signalCtrl === undefined
+							? {}
+							: { signal: signalCtrl.signal }),
+				},
+				deps,
+			);
 			if (nextMode === "FAIL") expect(r.verdict).toBe("FAIL");
 			else expect(r.verdict).toBe("inconclusive");
 			if (nextMode === "TIMEOUT") expect(r.reason).toBe("시간 초과");
 			if (nextMode === "ABORT") expect(r.reason).toBe("중단됨");
+			if (nextMode === "ABORT_AFTER_PUSH") {
+				expect(r.reason).toBe("중단됨");
+				expect(pushCalls).toHaveLength(pushesBefore + 1);
+			}
 			if (nextMode === "BAD_HEAD") expect(r.reason).toContain("클레임 커밋이 아님");
 			expect(sshScripts.some((s) => s.script.includes("update-ref -d"))).toBe(true);
 		}
+		expect(repo.length).toBeGreaterThan(0);
+	});
+
+	test("a failed cleanup logs the leaked dir + ref, and the next QA on the host sweeps stale dirs (r69 F2)", async () => {
+		const { dir, repo, sha, policy, subject, hosts } = qaFixture();
+		const sshScripts: Array<{ host: string; script: string }> = [];
+		const warns: Array<{ event: string; fields: Record<string, unknown> }> = [];
+		const infos: Array<{ event: string; fields: Record<string, unknown> }> = [];
+		let cleanupFails = true;
+		let sweepFails = false;
+
+		const gitRunner: GitRunner = async (args) => {
+			if (args.includes("push")) return { code: 0, stdout: "", stderr: "" };
+			if (args[2] === "rev-parse" && args[3] === "--verify") return { code: 0, stdout: `${sha}\n`, stderr: "" };
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		const run: ProcessRunner = async (cmd) => {
+			const target = cmd[cmd.indexOf("--") + 1] ?? "";
+			const script = cmd.at(-1) ?? "";
+			const rawScript = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
+			if (rawScript.includes("/proc/meminfo"))
+				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
+			sshScripts.push({ host: target, script: rawScript });
+			if (rawScript.includes("mmin +")) {
+				if (sweepFails) throw new Error("ssh: sweep lost");
+				return { code: 0, stdout: "SWEPT stale-1\nSWEPT-REF stale-2\n", stderr: "", timedOut: false };
+			}
+			if (rawScript.includes("worktree add --quiet --detach"))
+				return {
+					code: 0,
+					stdout: `JABBU_QA_HEAD=${sha}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`,
+					stderr: "",
+					timedOut: false,
+				};
+			if (rawScript.includes("systemd-run"))
+				return { code: 0, stdout: '{"verdict":"PASS","findings":["remote ok"]}', stderr: "", timedOut: false };
+			if (rawScript.includes("update-ref -d")) {
+				if (cleanupFails) throw new Error("ssh: cleanup lost");
+				return { code: 0, stdout: "", stderr: "", timedOut: false };
+			}
+			return { code: 0, stdout: "", stderr: "", timedOut: false };
+		};
+		const deps = attachRemoteQa(
+			{
+				ompBin: "/bin/omp-local",
+				systemPromptAppendix: "FLOORS",
+				worktreesDir: join(dir, "qa-worktrees"),
+				overlaysDir: join(dir, "reviews"),
+				now: () => 1_700_000_000_000,
+				git: gitRunner,
+				run,
+				log: {
+					warn: (event: string, fields?: Record<string, unknown>) => warns.push({ event, fields: fields ?? {} }),
+					info: (event: string, fields?: Record<string, unknown>) => infos.push({ event, fields: fields ?? {} }),
+				},
+			},
+			{
+				dispatchPool: () => ({ qaOffload: true, qaFallbackLocal: false }),
+				dispatchHosts: () => hosts,
+				probeCache: createRemoteProbeCache(),
+			},
+		);
+
+		// Run 1: the QA passes but its cleanup ssh fails — the leak is logged with the dir + ref, and the sweep
+		// that ran first on the same host already reported the stale entries it found.
+		const first = await runQa({ subject, policy }, deps);
+		expect(first.verdict).toBe("PASS");
+		const failed = warns.find((w) => w.event === "lane_qa_remote_cleanup_failed");
+		expect(failed?.fields.host).toBe("node3");
+		const qaDir = String(failed?.fields.qaDir ?? "");
+		const remoteRef = String(failed?.fields.remoteRef ?? "");
+		expect(qaDir).toMatch(/^~\/\.jabbu-qa\/.+/);
+		expect(remoteRef).toBe(`refs/jabbu/qa/${qaDir.slice("~/.jabbu-qa/".length)}`);
+		const swept = infos.find((i) => i.event === "lane_qa_remote_swept");
+		expect(swept?.fields).toMatchObject({ host: "node3", dirs: ["stale-1"], refs: ["stale-2"] });
+		const sweepIdx = sshScripts.findIndex((s) => s.script.includes("mmin +"));
+		const setupIdx = sshScripts.findIndex((s) => s.script.includes("worktree add --quiet --detach"));
+		expect(sweepIdx).toBeGreaterThanOrEqual(0);
+		expect(sweepIdx).toBeLessThan(setupIdx);
+		expect(sshScripts[sweepIdx]?.script).toContain('QA_ROOT="$HOME/.jabbu-qa"');
+		expect(sshScripts[sweepIdx]?.script).toContain('find "$QA_ROOT"');
+		expect(sshScripts[sweepIdx]?.script).toContain("for-each-ref");
+
+		// Run 2: the sweep itself fails — the QA still passes and the failure is logged, not thrown.
+		warns.length = 0;
+		infos.length = 0;
+		sshScripts.length = 0;
+		cleanupFails = false;
+		sweepFails = true;
+		const second = await runQa({ subject, policy }, deps);
+		expect(second.verdict).toBe("PASS");
+		expect(warns.some((w) => w.event === "lane_qa_remote_sweep_failed")).toBe(true);
+		expect(infos.some((i) => i.event === "lane_qa_remote_swept")).toBe(false);
+		expect(warns.some((w) => w.event === "lane_qa_remote_cleanup_failed")).toBe(false);
 		expect(repo.length).toBeGreaterThan(0);
 	});
 

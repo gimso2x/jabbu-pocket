@@ -36,3 +36,24 @@ export function isLedgerKnownThread(core: CoreSink, threadRef: string): boolean 
 	const origin = core.inboundOrigin(threadRef);
 	return origin === undefined || isThreadOrigin(origin);
 }
+
+/**
+ * Whether `threadRef` is a thread that existed: the ledger knows it, a lane or [TASK] owned it
+ * (`wasManagedThread` / `isManagedThread`), or a timer/followup row is open (`openFollowups`).
+ */
+export function isKnownThread(
+	core: CoreSink,
+	threadRef: string,
+	checks?: {
+		wasManagedThread?: (threadRef: string) => boolean;
+		isManagedThread?: (threadRef: string) => boolean;
+		openFollowups?: (threadRef: string) => number;
+	},
+): boolean {
+	return (
+		isLedgerKnownThread(core, threadRef) ||
+		checks?.wasManagedThread?.(threadRef) === true ||
+		checks?.isManagedThread?.(threadRef) === true ||
+		(checks?.openFollowups?.(threadRef) ?? 0) > 0
+	);
+}

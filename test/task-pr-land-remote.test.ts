@@ -735,6 +735,19 @@ describe("원격 merge-base: 워커가 base를 merge한 뒤 무결성 diff의 �
 		expect(git(w.repo, "for-each-ref", "refs/jabbu")).toBe("");
 	});
 
+	test("원격 merge-base: fetch는 됐는데 rev-parse가 실패해도 임시 ref를 남기지 않는다 (r70 F6)", async () => {
+		const w = await start();
+		const merged = mergedTask(w);
+		// The fetch lands the temp ref, then its rev-parse reads nothing back: the probe fails, and the ref
+		// it already wrote must still be dropped instead of pinning the fetched objects against gc.
+		const failingRevParse: GitRunner = async (args) =>
+			args.includes("rev-parse") && args.some((arg) => arg.startsWith("refs/jabbu/task/"))
+				? { code: 0, stdout: "", stderr: "" }
+				: defaultGit(args);
+		expect(await remoteIntegrityBase({ ...env(w), git: failingRevParse }, merged.row)).toBeUndefined();
+		expect(git(w.repo, "for-each-ref", "refs/jabbu")).toBe("");
+	});
+
 	test("원격 merge-base: problems가 남은 판정에서는 지연 함수를 부르지 않아 fetch가 0회이고, 없으면 한 번 부른다", async () => {
 		const w = await start();
 		const { row, feature, baseSide } = mergedTask(w);

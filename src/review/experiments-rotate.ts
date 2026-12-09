@@ -75,7 +75,9 @@ function parseEntry(raw: string, start: number, head: RegExpMatchArray): Experim
  * Splits at `## E-<YYYYMMDD>-<NN>` lines outside fenced code blocks; the text before the first one is `head`,
  * untouched. A `## ` line that is not an entry heading (a subsection inside an entry) stays in the entry, so a
  * verdict written after it is still the entry's verdict — but after the last entry it opens a trailing non-entry
- * section (the ops log), which is no entry's and stays in the ledger.
+ * section (the ops log), which is no entry's and stays in the ledger. The verdict that extends the last entry
+ * must sit in the entry body or its first trailing subsection: a verdict-like line in a later trailing section
+ * is that section's, not the entry's, so an unjudged last entry is never judged by the ops log's line.
  */
 export function splitExperiments(text: string): { head: string; entries: ExperimentEntry[] } {
 	const starts: { at: number; match: RegExpMatchArray }[] = [];
@@ -92,14 +94,19 @@ export function splitExperiments(text: string): { head: string; entries: Experim
 		}
 		offset += line.length;
 	}
-	// After the last entry, a non-entry `## ` section that carries the entry's verdict line is the entry's subsection;
-	// the first one without it opens a trailing section (the ops log), which is no entry's.
+	// The last entry's verdict line is searched only up to the second non-entry `## ` heading after it: the
+	// entry body or its first trailing subsection may carry it, but a verdict-like line in a later trailing
+	// section (the ops log) must not extend the entry past that section's heading. With no verdict line there
+	// the entry is unjudged and ends at the first trailing heading — a verdict in a second subsection reads as
+	// unjudged rather than risking the ops log's line judging the entry.
 	const last = starts.at(-1)?.at ?? -1;
-	const lastVerdict = VERDICT_LINE_RE.exec(text.slice(last));
+	const trailing = others.filter((at) => at > last);
+	const verdictBound = trailing[1] ?? text.length;
+	const lastVerdict = last < 0 ? null : VERDICT_LINE_RE.exec(text.slice(last, verdictBound));
 	const tail =
 		last < 0
 			? text.length
-			: (others.filter((at) => at > last && (lastVerdict === null || last + lastVerdict.index < at))[0] ?? text.length);
+			: (trailing.filter((at) => lastVerdict === null || last + lastVerdict.index < at)[0] ?? text.length);
 	const entries = starts.map(({ at, match }, i) => parseEntry(text.slice(at, starts[i + 1]?.at ?? tail), at, match));
 	return { head: text.slice(0, starts[0]?.at ?? text.length), entries };
 }
@@ -148,6 +155,9 @@ export interface RotateDeps {
 	/** Test seam: runs after the conflict check, immediately before the rename — simulates a write landing in the
 	 * post-check window. */
 	afterCheck?: () => void;
+	/** Called when a write in the post-check window rewrote the ledger (its prefix no longer matches what was
+	 * read), so no tail was restored onto the new ledger. */
+	onTailConflict?: () => void;
 }
 
 export interface RotateResult {
@@ -203,7 +213,9 @@ function readFd(fd: number, size: number): string {
  * ones the plan selected, not a re-filter by id, so a duplicate id never moves an entry the plan kept. Both writes
  * are fsynced (file bytes, plus a best-effort directory fsync so the renames are durable), so the archive-first
  * ordering survives a power loss, not just a process death; a write that lands on the old file between the check
- * and the rename has its appended tail restored onto the new ledger.
+ * and the rename has its appended tail restored onto the new ledger, but only when the bytes before it still equal
+ * what was read (a true append) — a rewrite in that window restores nothing, so interior bytes of the rewritten
+ * file never land on the new ledger as garbage, and the rewrite is reported via `onTailConflict`.
  */
 export function rotateExperiments(deps: RotateDeps): RotateResult {
 	const cap = deps.capBytes ?? EXPERIMENTS_CAP_BYTES;
@@ -299,13 +311,19 @@ function rotateWithFd(deps: RotateDeps, fd: number, cap: number): RotateResult {
 	}
 	fsyncDirOf(deps.path);
 	// A write that landed on the old inode between the check and the rename: the rename discarded it, so restore
-	// the appended tail (bytes past what was read) onto the new ledger.
+	// the appended tail (bytes past what was read) onto the new ledger — but only a true append. A rewrite in the
+	// window replaces interior bytes, so bytes past `before.size` are interior bytes of the rewritten file, not
+	// an appended tail; restoring them would corrupt the new ledger. The prefix check tells them apart.
 	const after = fstatSync(fd);
 	if (after.size > before.size) {
-		const tail = Buffer.alloc(after.size - before.size);
-		let read = 0;
-		while (read < tail.length) read += readSync(fd, tail, read, tail.length - read, before.size + read);
-		appendFileSync(deps.path, tail);
+		if (readFd(fd, before.size) === text) {
+			const tail = Buffer.alloc(after.size - before.size);
+			let read = 0;
+			while (read < tail.length) read += readSync(fd, tail, read, tail.length - read, before.size + read);
+			appendFileSync(deps.path, tail);
+		} else {
+			deps.onTailConflict?.();
+		}
 	}
 	const keptBytes = statSync(deps.path).size;
 	return { status: "rotated", moved: moving.length, keptBytes, overCap: keptBytes > cap };
