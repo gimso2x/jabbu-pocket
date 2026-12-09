@@ -486,10 +486,7 @@ export function receiptStaleOf(
 	});
 }
 
-/**
- * Whether `taskAutoLand.qa` is set and `risk` (a lane's `DEFAULT_LANE_RISK` without one, a task's own) is at its
- * `minRisk` or above.
- */
+/** Whether `taskAutoLand.qa` is set and `risk` is at its `minRisk` or above. */
 export function laneQaRisk(risk: TaskRisk, policy: AutoLandPolicy): boolean {
 	const qa = policy.qa;
 	return qa !== undefined && TASK_RISKS.indexOf(risk) >= TASK_RISKS.indexOf(qa.minRisk);
