@@ -146,7 +146,7 @@ describe("P0 & P1 dashboard UX improvements", () => {
 		const html = renderDashboardMain(snap, undefined, NOW, { view: "flow" });
 		expect(html).not.toContain("flow-lead");
 		expect(html).toContain('class="flow-bar"');
-		expect(html).toContain("진행 중 <b>1</b> · 끝남 <b>2</b>");
+		expect(html).toContain("진행 중 <b>1</b> · 완료 <b>2</b>");
 		expect(html).toContain("data-flow-closed-toggle");
 		expect(html).toContain('<details class="flow-fold" id="flow-closed-1">');
 		expect(html).toContain('<details class="flow-fold" id="flow-closed-2">');

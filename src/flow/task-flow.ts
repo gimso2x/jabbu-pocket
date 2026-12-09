@@ -45,7 +45,7 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 			for (const node of JUDGE) set(node, "pass", "", at);
 			for (const node of ["build", "progress"]) if (!nodes.has(node)) set(node, "pass", "", at);
 			if (nodes.get("ownerReview")?.status === "fail") set("ownerReview", "fixed", "리뷰 반려", at);
-			if (nodes.get("agent")?.status === "fail") set("agent", "fixed", "Outcome 도달", at);
+			if (nodes.get("agent")?.status === "fail") set("agent", "fixed", "완료 조건 충족", at);
 		};
 		for (const node of review ? ["spec", "review", "dispatch"] : ["spec", "dispatch"]) {
 			set(node, "pass", "등록 전 단계 · 기록 없음", task.createdAt);
@@ -110,7 +110,7 @@ const NODE_NAMES: Record<string, string> = {
 	ac: "수락기준",
 	integrity: "무결성",
 	signals: "check 재실행",
-	outcome: "Outcome",
+	outcome: "완료 조건",
 	ownerReview: "오너 리뷰",
 	land: "머지·반영",
 };
@@ -145,7 +145,7 @@ export function taskStage(
 	const fail = byOrder(mine.filter((line) => line.status === "fail"))[0];
 	if (fail !== undefined)
 		return { label: `${NODE_NAMES[fail.node] ?? fail.node}에서 막힘`, msg: fail.msg, tone: "fail" };
-	if (task.status === "review") return { label: "오너 리뷰 차례", msg: "Outcome 도달 · 머지 대기", tone: "wait" };
+	if (task.status === "review") return { label: "오너 리뷰 차례", msg: "완료 조건 충족 · 머지 대기", tone: "wait" };
 	const running = byOrder(mine.filter((line) => line.status === "running"))[0];
 	return {
 		label: running === undefined ? "진행 중" : `${NODE_NAMES[running.node] ?? running.node} 중`,

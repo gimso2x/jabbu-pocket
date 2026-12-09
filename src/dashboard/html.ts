@@ -145,7 +145,7 @@ const renderMarkdown = ${renderMarkdown.toString()}, renderTrace = ${renderTrace
 const flowDoing = ${flowDoing.toString()};
 const renderFlow = ${renderFlow.toString()};
 ${stripClientComments(TRACE_CLIENT, true)}
-${stripClientComments(BOOT_CLIENT)}`.replace(/<\/script/gi, "<\\/script");
+${stripClientComments(BOOT_CLIENT).replace(/^\t{2,}/gm, "")}`.replace(/<\/script/gi, "<\\/script");
 
 export interface DashboardPageOptions {
 	/** The agent board (config has `herdrBoard`); absent = no board stream, TASKs only in the inbox. */
