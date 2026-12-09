@@ -1,26 +1,8 @@
 import { parseChatOrigin, platformOfConversationId } from "../core/origin-key";
 import type { DaemonContext } from "../daemon/daemon-context";
 import { redact } from "../redact";
+import type { WebOwnerTurnInfo } from "../safety/owner-turn-info";
 import { slugOfBotHome } from "./bots";
-
-export interface WebOwnerTurnInfo {
-	kind: "approval" | "choice";
-	channel: string;
-	messageId: string;
-	summary: string;
-	originKey?: string | undefined;
-}
-
-/** Builds a `WebOwnerTurnInfo` payload concisely for callers with strict LOC budgets. */
-export function ownerTurnInfo(
-	kind: "approval" | "choice",
-	channel: string,
-	messageId: string,
-	summary: string,
-	originKey?: string,
-): WebOwnerTurnInfo {
-	return { kind, channel, messageId, summary, ...(originKey === undefined ? {} : { originKey }) };
-}
 
 function webChatLink(ctx: DaemonContext, info: WebOwnerTurnInfo): string {
 	const host = ctx.options.config.dashboard?.allowedHosts?.[0];

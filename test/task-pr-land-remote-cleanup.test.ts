@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
 import type { PrTools } from "../src/lanes/pr";
 import type { RemoteLandMode } from "../src/lanes/pr-land-remote";
 import type { GitRunner } from "../src/lanes/verify";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { type RemoteLandEnv, remoteWorktree } from "../src/tasks/land-remote";
 import type { TaskRow } from "../src/tasks/ledger";
 

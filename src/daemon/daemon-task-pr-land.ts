@@ -1,10 +1,10 @@
+import type { LanePrLand, PrLandOutcome } from "../lane-meta-deps";
 import { defaultPrTools, type PrTools } from "../lanes/pr";
 import { BOUNCES_MAX, isPollStep, openPrLanding, reworkedPrLand, runPrLanding } from "../lanes/pr-land";
 import { prLandDeps } from "../lanes/pr-land-deps";
 import { runPrLandSerialized } from "../lanes/pr-land-queue";
 import type { RemoteLandMode } from "../lanes/pr-land-remote";
 import { type LaneLandMode, PR_LAND_POLL_MS, type PrLandDeps } from "../lanes/pr-land-steps";
-import type { LanePrLand, PrLandOutcome } from "../lanes/pr-land-types";
 import { defaultGit, type GitRunner } from "../lanes/verify";
 import { readAutoLandHold } from "../ops/apply";
 import { resumeTask } from "../tasks/dispatch";

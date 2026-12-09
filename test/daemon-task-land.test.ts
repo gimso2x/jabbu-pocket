@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonTaskLanding } from "../src/daemon/daemon-task-land";
 import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { TaskRow } from "../src/tasks/ledger";
 
 /** `closeTaskAgent` with a removed dispatch host: the guard, not the throw. */

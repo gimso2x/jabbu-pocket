@@ -1,14 +1,15 @@
 import type { JabbuConfig } from "../config";
-import { type ProcessRunner, realProcessRunner } from "../dispatch/omp";
+import { realProcessRunner } from "../dispatch/omp";
+import type { LanePrLand } from "../lane-meta-deps";
 import type { LandHooks } from "../lanes/land";
 import { landModeOf } from "../lanes/manager-pr-land";
 import type { PrTools } from "../lanes/pr";
 import { landModeOfRemote, type RemoteLandMode } from "../lanes/pr-land-remote";
 import { failureOf, type LaneLandMode, type PrLandDeps } from "../lanes/pr-land-steps";
-import type { LanePrLand } from "../lanes/pr-land-types";
 import type { GitRunner } from "../lanes/verify";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
-import { branchProblem } from "./branch";
+import { branchProblem } from "../ref-safety";
 import { resolveTaskHost, type TaskHostOps } from "./host";
 import { removeRemoteWorktree, syncRemoteBase } from "./host-sync";
 import { baseBranchOf, isAncestor, rejudge, type TaskLandDeps } from "./land";

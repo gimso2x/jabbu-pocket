@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { dispatchEnv, type ProcessRunner } from "../dispatch/omp";
+import { dispatchEnv } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 
 /** A task's own docs never count as a file overlap: every task writes its own `docs/tasks/<ID>/`. */
 export const TASK_DOCS_PREFIX = "docs/tasks/";

@@ -1,5 +1,5 @@
-import { BOOT_BACKUP_TIMEOUT_MS } from "../daemon/boot-backup";
-import type { SweepHeartbeat } from "../daemon/heartbeat";
+import { BOOT_BACKUP_TIMEOUT_MS } from "./boot-backup";
+import type { SweepHeartbeat } from "./heartbeat";
 
 /**
  * After `ready`, how long the new daemon gets to write a heartbeat (after the restart) with no chat transport down.

@@ -2,8 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
 import { DiscordRest } from "../src/discord/rest";
-import { DiscordCallError, DiscordRateLimitedError, deliveryNonce, UPLOAD_LIMIT_BYTES } from "../src/discord/transport";
+import { deliveryNonce, UPLOAD_LIMIT_BYTES } from "../src/discord/transport";
 
 // Not a real token: assembled at runtime so no token-shaped literal sits in the repo.
 const TOKEN = ["TEST", "discord", "token"].join(".");

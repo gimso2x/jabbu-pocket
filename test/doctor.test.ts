@@ -9,10 +9,10 @@ import { checkBackupBundle, checkDiscord, checkInjectedFiles, runDoctor } from "
 import { checkDiscordGateway, checkSweepHeartbeat } from "../src/daemon/doctor-checks";
 import { countOmpModels, listOmpModels, readJudgeRole } from "../src/daemon/doctor-omp";
 import { checkConfigRepos } from "../src/daemon/doctor-repos";
-import { SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
-import { readVersion } from "../src/daemon/tools";
 import { STAMP_FILE } from "../src/ops/backup";
 import { SWEEP_STALLED_MS } from "../src/ops/gates";
+import { SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
+import { readVersion } from "../src/ops/read-version";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
@@ -147,7 +147,7 @@ describe("doctor: omp --version probe env", () => {
 		const dump = join(home.dir, "env.txt");
 		envDumpingOmp(omp, dump);
 		const version = await inBunWithSecrets(
-			`import { readVersion } from ${JSON.stringify(join(SRC, "daemon", "tools"))};
+			`import { readVersion } from ${JSON.stringify(join(SRC, "ops", "read-version"))};
 			console.log(await readVersion([${JSON.stringify(omp)}, "--version"]));`,
 		);
 		expect(version).toBe("omp 9.9.9");

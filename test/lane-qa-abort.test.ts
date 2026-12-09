@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/dispatch/omp";
-import type { LaneRow } from "../src/lanes/status";
+import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
+import type { LaneRow } from "../src/store/lane-rows";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { git, makeRepo } from "./helpers/git-fixtures";

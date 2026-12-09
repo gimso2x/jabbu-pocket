@@ -1,5 +1,6 @@
 import { join } from "node:path";
-import { callDaemon, IpcNoResponse } from "../daemon/ipc";
+import { callDaemon } from "../daemon/ipc";
+import { IpcNoResponse } from "../ipc-errors";
 import { taskChecksOf } from "../tasks/checker";
 import type { TaskRow } from "../tasks/ledger";
 import { CHECK_TIMEOUT_MS } from "../tasks/signals";

@@ -9,7 +9,7 @@
 
 [![License](https://img.shields.io/badge/license-MIT-white?style=flat-square&labelColor=black)](LICENSE)
 [![Bun](https://img.shields.io/badge/bun-1.4.4%2B-f9f1e1?style=flat-square&labelColor=black&logo=bun)](https://bun.sh)
-[![Agent](https://img.shields.io/badge/agent-omp-58a6ff?style=flat-square&labelColor=black)](https://github.com/can1357/oh-my-pi)
+[![Agent](https://img.shields.io/badge/agent-omp%20%7C%20agy%20%7C%20gjc-58a6ff?style=flat-square&labelColor=black)](docs/guide.md#대화-에이전트-고르기)
 [![Workers](https://img.shields.io/badge/workers-herdr-bc8cff?style=flat-square&labelColor=black)](https://github.com/herdrdev/herdr)
 [![Discord](https://img.shields.io/badge/Discord-Gateway-5865F2?style=flat-square&labelColor=black&logo=discord)](https://discord.com/developers/docs/events/gateway)
 
@@ -19,7 +19,7 @@
 
 ---
 
-jabbu-pocket는 Discord DM과 채널에서 받은 요청을 내 서버의 [omp](https://github.com/can1357/oh-my-pi) 코딩 에이전트에게 넘기고, 답을 같은 스레드로 돌려줍니다. 되돌릴 수 없는 일은 버튼으로 승인을 묻고, 긴 작업은 워커에게 맡겨 검사 증거로 완료를 판정하며, 재시작이나 연결 끊김 뒤에도 메시지를 잃지 않고 이상이 생기면 스스로 알립니다. 봇의 안내·알림 문구와 문서는 한국어입니다.
+jabbu-pocket는 Discord DM과 채널에서 받은 요청을 내 서버의 [omp](https://github.com/can1357/oh-my-pi) 코딩 에이전트에게 넘기고, 답을 같은 스레드로 돌려줍니다. 대화를 맡을 에이전트는 omp(기본)·Antigravity CLI(agy)·Gajae Code(gjc) 가운데 고를 수 있습니다. 되돌릴 수 없는 일은 버튼으로 승인을 묻고, 긴 작업은 워커에게 맡겨 검사 증거로 완료를 판정하며, 재시작이나 연결 끊김 뒤에도 메시지를 잃지 않고 이상이 생기면 스스로 알립니다. 봇의 안내·알림 문구와 문서는 한국어입니다.
 
 > omp는 한 줄도 고치지 않고, 그 위에 채팅(Discord)·장부·승인·운영 계층을 얹습니다.
 
@@ -127,7 +127,7 @@ jb update --no-restart     # 코드 반영과 의존성 설치까지만(재시�
 ## 핵심 기능
 
 <table>
-<tr><td width="190"><b>스레드마다 독립 세션</b></td><td>DM·채널·스레드마다 컨텍스트가 섞이지 않는 omp 세션이 열립니다. 작업 중 끼워 넣기(steer)와 줄 세우기(<code>!followup</code>), 이미지·문서 첨부, 산출물 파일 업로드, 모델·thinking 전환, 컨텍스트 압축, 옛 세션 이어가기까지 Discord 대화창 안에서 처리합니다. 과거를 가리키는 말("저번에", "어제")에는 같은 대화 공간의 지난 기록을 찾아 붙입니다. 기본 대화 에이전트는 omp이며 Antigravity CLI(<code>"agent": "agy"</code>)로 바꿀 수 있습니다.</td></tr>
+<tr><td width="190"><b>스레드마다 독립 세션</b></td><td>DM·채널·스레드마다 컨텍스트가 섞이지 않는 omp 세션이 열립니다. 작업 중 끼워 넣기(steer)와 줄 세우기(<code>!followup</code>), 이미지·문서 첨부, 산출물 파일 업로드, 모델·thinking 전환, 컨텍스트 압축, 옛 세션 이어가기까지 Discord 대화창 안에서 처리합니다. 과거를 가리키는 말("저번에", "어제")에는 같은 대화 공간의 지난 기록을 찾아 붙입니다. 기본 대화 에이전트는 omp이며 Antigravity CLI(<code>"agent": "agy"</code>)나 Gajae Code(<code>"agent": "gjc"</code>)로 바꿀 수 있습니다. 어느 쪽이든 호스트 도구(파일 업로드·승인 카드·위임 등)는 그대로 쓰고, 차이는 <a href="docs/guide.md#대화-에이전트-고르기">대화 에이전트 고르기</a>에 표로 있습니다.</td></tr>
 <tr><td><b>승인 게이트</b></td><td>승인 카드는 되돌리기 어렵거나 밖으로 나가는 일(데이터 삭제·강제 push·키 변경·남이 쓰는 서비스 반영·공개 게시) 앞에서만 띄웁니다. 커밋·비공개 저장소 push·재시작·위임처럼 되돌릴 수 있는 일은 묻지 않고 처리한 뒤 보고에 되돌리는 법을 적습니다. 카드에는 할 일·이유·영향·되돌릴 수 없는 이유가 정리되며, 외부 공개 작업은 <code>🌐 외부 공개</code> 카드로 따로 드러납니다. 승인 채널에 올린 카드는 요청 스레드에도 사본으로 뜨고, 시간 초과로 끝난 카드에는 <code>다시 요청</code> 버튼이 남습니다. 승인 내역은 SQLite 장부에 저장되며, 더블클릭·재시작·시간 초과 모두 안전한 쪽(거부·만료)으로 처리합니다.</td></tr>
 <tr><td><b>질문 카드</b></td><td>omp가 선택지를 묻는 창(select·confirm·input·editor·<code>ask</code>)을 띄우면 그 스레드에 버튼 카드가 올라옵니다. 버튼을 누르거나 카드 스레드에 답장하면 그대로 omp의 답이 되고, 열린 질문이 하나뿐일 때는 같은 대화의 다음 일반 메시지가 답으로 전달됩니다. 마감까지 답이 없으면 omp와 같은 기본값으로 끝나며(<code>ask</code>는 추천 선택지, 없으면 첫 선택지로 자동 선택), 비밀값 입력 창은 채팅으로 받지 않고 바로 취소합니다. 자세한 내용은 <a href="docs/guide.md#질문-카드">질문 카드</a>를 참고하세요.</td></tr>
 <tr><td><b>작업 위임</b></td><td><code>jabbu_dispatch</code>로 단발 실행(<code>omp -p</code>)하거나 <code>[TASK]</code>를 붙여 워크트리·브랜치·스펙·진행 문서를 한 번에 만듭니다. 로컬 <code>[TASK]</code>는 herdr 없이 데몬이 레인과 같은 Mailbox의 omp RPC 자식으로 돌리고(재시작 재개 포함), 원격(ssh) <code>[TASK]</code>도 <code>ssh-omp</code> 런타임이면 herdr 없이 실행합니다. 선택 설치인 <code>herdr</code>는 herdr 런타임 원격 호스트·보드·agy 폴백과 기존 행에만 필요합니다. 1분 스윕이 LLM 없이 수락기준과 커밋·테스트 증거를 대조해 Outcome을 판정하며, 위험한 지시는 내보내기 전에 걸러 승인을 받습니다.</td></tr>
@@ -219,9 +219,10 @@ Discord에서 오너 한 명의 DM과 서버 채널 대화를 받습니다. 일�
 | | |
 | --- | --- |
 | **시작하기** | [요구 사항](docs/guide.md#요구-사항) · [설치](docs/guide.md#설치) · [설정 파일](docs/guide.md#5-설정-파일-jabbuconfigjson) · [서비스 등록](docs/guide.md#7-서비스-등록) · [AI 에이전트에게 설치 맡기기](docs/guide.md#ai-에이전트에게-설치-맡기기) · [Discord 봇 만들기](docs/discord.md) |
-| **쓰기** | [대화](docs/guide.md#대화) · [명령](docs/guide.md#명령) · [승인](docs/guide.md#승인) · [질문 카드](docs/guide.md#질문-카드) · [페르소나와 답변 형식](docs/guide.md#페르소나와-답변-형식) · [agy 에이전트](docs/guide.md#agy-에이전트) · [Discord](docs/guide.md#discord선택) |
+| **쓰기** | [대화](docs/guide.md#대화) · [명령](docs/guide.md#명령) · [승인](docs/guide.md#승인) · [질문 카드](docs/guide.md#질문-카드) · [페르소나와 답변 형식](docs/guide.md#페르소나와-답변-형식) · [대화 에이전트(omp·agy·gjc)](docs/guide.md#대화-에이전트-고르기) · [Discord](docs/guide.md#discord선택) |
 | **맡기기** | [작업 위임](docs/guide.md#작업-위임) · [`[TASK]` 상태 문서](docs/guide.md#task-상태-문서) · [`[TASK]` 자동 머지](docs/guide.md#task-자동-머지) · [작업 레인](docs/guide.md#작업-레인) · [모니터](docs/guide.md#모니터) |
 | **운영** | [CLI](docs/guide.md#운영) · [현황판(dashboard)](docs/guide.md#현황판) · [봇 전용 omp](docs/guide.md#봇-전용-omp-프로필과-업데이트-시험) · [재시작과 drain](docs/guide.md#재시작과-drain) · [건강 게이트](docs/guide.md#건강-게이트와-자가-보고) · [백업](docs/guide.md#백업) · [동결](docs/guide.md#동결킬스위치) |
+| **설계** | [설계 코어](docs/architecture.md)(모듈 지도·코어 불변식·하지 않는 것) · [화면 기능 지도](docs/feature-map.md) · [성능 측정](docs/measurements.md) |
 | **보안** | [보안 메모](docs/guide.md#보안-메모)(오너 게이트, 비밀 마스킹, 격리의 한계) · [취약점 보고](SECURITY.md) |
 | **기여** | [CONTRIBUTING.md](CONTRIBUTING.md) |
 

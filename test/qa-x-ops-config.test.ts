@@ -7,7 +7,7 @@ import { gatesCommand } from "../src/cli/gates";
 import { doctorCommand } from "../src/cli/index";
 import { ConfigError, loadConfig } from "../src/config";
 import { countOmpModels } from "../src/daemon/doctor-omp";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { checkOmpRuntimeSync } from "../src/omp/runtime-check";
 import { writeFreeze } from "../src/ops/freeze";
 import { collectGates, ORIGIN_SILENT_MS } from "../src/ops/gates";

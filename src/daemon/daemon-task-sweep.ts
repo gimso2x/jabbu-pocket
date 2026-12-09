@@ -1,6 +1,7 @@
 import { type JabbuConfig, primaryOwnerUserId } from "../config";
 import { boardCardLink, diffViewLink } from "../dispatch/board";
-import { herdrAgentPane, type ProcessRunner, readRemoteLastAssistant, realProcessRunner } from "../dispatch/omp";
+import { herdrAgentPane, readRemoteLastAssistant, realProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { lastAnswerOf, readLastAssistant } from "../omp/session-tail";
 import { readAutoLandHold } from "../ops/apply";
 import { HerdrHealthProbe } from "../ops/herdr-health";

@@ -1,3 +1,5 @@
+import type { LanePr } from "../store/lane-meta";
+import type { LaneRow } from "../store/lane-rows";
 import type { LaneManagerDeps, LaneRequestOutcome } from "./manager-types";
 import { defaultPrTools } from "./pr";
 import {
@@ -10,7 +12,6 @@ import {
 	prWatchLine,
 	prWatchPass,
 } from "./pr-watch";
-import type { LanePr, LaneRow } from "./status";
 
 /** What the watcher needs of its lane manager. */
 export interface PrWatchCtx {

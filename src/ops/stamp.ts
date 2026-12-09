@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 
 /**
- * Shared k=v stamp plumbing: the sweep heartbeat (`daemon/heartbeat.ts`) and the backup stamp (`ops/backup.ts`)
+ * Shared k=v stamp plumbing: the sweep heartbeat (`ops/heartbeat.ts`) and the backup stamp (`ops/backup.ts`)
  * write and read the same `k=v k=v` one-liner format, so the parser lives here once.
  */
 

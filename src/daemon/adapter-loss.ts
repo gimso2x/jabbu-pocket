@@ -2,17 +2,7 @@
 // are byte-identical to the platform being unconfigured, and a fatal gateway close leaves no user-facing trace.
 import { errorText, oneLine } from "../channel/text";
 import { DiscordGatewayFatalError } from "../discord/transport";
-
-/** A chat adapter the daemon dropped: the loss stays visible after the adapter itself is gone. */
-export interface DetachedAdapter {
-	platform: string;
-	/** ISO instant the adapter was dropped. */
-	at: string;
-	/** Fatal gateway close code when the loss came from one (e.g. 4004); absent otherwise. */
-	code?: number;
-	/** One-line loss reason. */
-	reason: string;
-}
+import type { DetachedAdapter } from "../ops/status";
 
 /** One dropped platform adapter, as Daemon keeps it in memory (`at` is `clock.now()`). */
 export interface AdapterLoss {

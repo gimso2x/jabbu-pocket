@@ -3,14 +3,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openBotStore } from "../src/core/origin";
-import { Daemon } from "../src/daemon/daemon";
-import { readStatusFromDb, summarizeMonitors } from "../src/daemon/status";
+import { laneOriginKey, monitorOrigin } from "../src/core/origin-prefixes";
 import { renderStatusText } from "../src/daemon/status-render";
-import { laneOriginKey } from "../src/lanes/status";
 import { createLogger } from "../src/log";
-import { type MonitorLedger, monitorOrigin, openMonitorLedger } from "../src/monitors/ledger";
+import { type MonitorLedger, openMonitorLedger } from "../src/monitors/ledger";
 import { buildMonitorTools } from "../src/monitors/tools";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
+import { readStatusFromDb, summarizeMonitors } from "../src/ops/status";
 import { redact } from "../src/redact";
 import { buildFloorsPrompt } from "../src/safety/prompt";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
@@ -22,7 +21,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions, ROOMY_STATFS } from "./helpers/disk";
+import { ROOMY_STATFS, testDaemon } from "./helpers/disk";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;
 const CHANNEL_ORIGIN = `discord/ch/${CHANNEL}`;
@@ -331,13 +330,10 @@ describe("who gets the tools", () => {
 
 	test("the daemon registers them for the owner DM only", async () => {
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			log,
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		await daemon.start();
@@ -355,13 +351,10 @@ describe("who gets the tools", () => {
 		const sessions = new FakeSessionStore();
 		const discordDm = ORIGIN;
 		const discordThread = `${CHANNEL_ORIGIN}/t/222222222222222222`;
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			log,
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		await daemon.start();

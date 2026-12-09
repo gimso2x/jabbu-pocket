@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { redactSelectMenus } from "../src/channel/components";
+import { DiscordCallError } from "../src/channel/discord-errors";
 import { DENIED_TEXT } from "../src/channel/text";
 import type { CoreSink, DeliverySource } from "../src/channel/types";
 import type { JabbuConfig } from "../src/config";
@@ -9,14 +10,12 @@ import { OriginMailbox } from "../src/core/mailbox";
 import { effectiveFastSetting, FAST_CURSOR_PREFIX, parseFastArg } from "../src/core/mailbox-settings";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
 import { parseCommand } from "../src/core/types";
-import { Daemon } from "../src/daemon/daemon";
 import { NamespacedDriver } from "../src/daemon/opref";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { DiscordChannel } from "../src/discord/channel";
 import { buttonRows, componentRows, selectMenuRows } from "../src/discord/components";
 import { renderDiscordParts } from "../src/discord/format";
 import { formatStackedTable, renderStackedTables, stripTableHeaderMarkdown } from "../src/discord/table";
-import { DiscordCallError } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { AgyAccountPool } from "../src/omp/agy-account-pool";
 import type { OmpFinal, OmpSessionDriver } from "../src/omp/driver";
@@ -28,7 +27,7 @@ import { executeQuotaReset } from "../src/ops/quota-reset";
 import { redact } from "../src/redact";
 import { discordBinding, GUILD, makeHome, OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { echoes } from "./helpers/turn-prompt";
 
@@ -463,8 +462,7 @@ describe("4. E2E Daemon SelectMenu 피커 흐름", () => {
 			});
 		};
 		const config = { ...home.config, ...(opts?.configPatch ?? {}) } as JabbuConfig;
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config,
 			channels: [discordBinding(transport)],
 			agyPool: opts?.agyPool,

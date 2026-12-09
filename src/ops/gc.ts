@@ -3,7 +3,7 @@ import { existsSync, lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isThreadOrigin } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
+import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { checkSchemaVersion } from "../store/schema-version";
 import * as ledgerGc from "../turn/gc-ledger";
 import { APPLY_RECEIPT_KEEP, pruneApplyReceipts } from "./apply-receipts";

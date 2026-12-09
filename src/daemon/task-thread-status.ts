@@ -1,7 +1,7 @@
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import type { ChannelRegistry } from "../channel/registry";
 import type { AdapterClock } from "../channel/types";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
-import { DiscordCallError, DiscordRateLimitedError } from "../discord/transport";
 import type { Logger } from "../log";
 import type { TaskLedger } from "../tasks/ledger";
 

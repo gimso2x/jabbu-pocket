@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { waitForDrain } from "../src/cli/drain";
-import { IpcNoResponse } from "../src/daemon/ipc";
+import { IpcNoResponse } from "../src/ipc-errors";
 
 const BUSY = { ok: true as const, draining: true, turns: 1, hostTools: 0, approvals: 0 };
 

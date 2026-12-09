@@ -6,8 +6,8 @@
 import { errorFields } from "../channel/text";
 import { COMMAND_TEXT } from "../core/types";
 import type { Store } from "../store/db";
+import type { LaneRow } from "../store/lane-rows";
 import type { LaneManagerDeps } from "./manager-types";
-import type { LaneRow } from "./status";
 
 /** The store slice the fence reads. */
 export type FenceStore = Pick<Store, "listInbound">;

@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { monitorOrigin } from "../src/core/origin-prefixes";
 import { createLogger, type Logger } from "../src/log";
-import { type MonitorEventRow, type MonitorRow, monitorOrigin } from "../src/monitors/ledger";
+import type { MonitorEventRow, MonitorRow } from "../src/monitors/ledger";
 import { MonitorScheduler } from "../src/monitors/scheduler";
 import {
 	consecutiveTurnFailures,

@@ -2,35 +2,24 @@ import { existsSync } from "node:fs";
 import { type DriverFactory, openOriginSession, sessionToResume } from "../core/mailbox";
 import { settleDeadProcessRows } from "../core/mailbox-sending";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
+import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, promptTextOf } from "../core/types";
 import { isClosedLaneQuestion } from "../lanes/trigger";
 import type { Logger } from "../log";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { finalAnswerParts, lastAnswerParts } from "../omp/agy-last-answer";
 import { closingAnswer } from "../omp/answers";
 import type { OmpSessionDriver } from "../omp/driver";
+import { CONTINUE_NOTICE, continuePrompt, type RestartCutEntry, readRestartCut } from "../ops/recovery-restart-cut";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
 import { type CommittedTurn, flushDeadTurnHeads, sweepOrphanTurnHeads } from "../turn/turn-heads";
 import { taskClosed } from "./daemon-task-resume";
 import { indexLockOf } from "./index-lock";
-import { CONTINUE_NOTICE, continuePrompt, type RestartCutEntry, readRestartCut } from "./recovery-restart-cut";
 import { settleBootToolFreeRows } from "./recovery-tool-free";
 
 export const INTERRUPTED_NOTICE = "[turn failed] interrupted_by_restart — 다시 보내 주세요";
 export const UNKNOWN_NOTICE =
 	"[turn failed] unknown_after_restart — 완료 여부를 알 수 없습니다. 이미 끝났을 수 있으니 확인한 뒤 다시 보내 주세요";
-
-export {
-	CONTINUE_NOTICE,
-	CONTINUE_PROMPT,
-	continuePrompt,
-	RESTART_CUT_FILE,
-	RESTART_CUT_MAX_AGE_MS,
-	type RestartCut,
-	type RestartCutEntry,
-	writeRestartCut,
-} from "./recovery-restart-cut";
 
 export interface RecoveryDeps {
 	store: Store;

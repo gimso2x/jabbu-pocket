@@ -1,3 +1,5 @@
+import { APPROVAL_OUTCOME_WORDS, APPROVAL_OUTCOMES } from "../core/approval-outcomes";
+import { GATE_LIMITS, gateText } from "../ops/gate-text";
 import { formatTypicalRange, typicalNote } from "../store/turn-duration";
 import { appAssets, PAGE_CSS } from "./assets";
 import type { BoardPanel } from "./board";
@@ -62,12 +64,8 @@ import * as opsViews from "./ops-views";
 import * as p0 from "./p0-renderers";
 import type { DashboardSnapshot } from "./snapshot";
 import {
-	APPROVAL_OUTCOME_WORDS,
-	APPROVAL_OUTCOMES,
 	alertText,
 	esc,
-	GATE_LIMITS,
-	gateText,
 	JOB_LABELS,
 	MONITOR_STAGES,
 	monitorTook,
