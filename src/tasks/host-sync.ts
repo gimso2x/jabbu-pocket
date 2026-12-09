@@ -76,33 +76,28 @@ const REBUILT_DIRS = new Set([
 const REBUILT_FILE = /(?:\.pyc|\.pyo|\.tsbuildinfo|(?:^|\/)\.DS_Store)$/;
 const KEPT_SHOWN = 5;
 
-/** The harness's live state at the worktree root (rewritten each session, never read after a merge), and the directory line git lists for it. */
 const HARNESS_STATE = ["doc/boulder.json", "doc/ulw-execute", "doc/super-run"];
-const isHarnessState = (path: string): boolean => {
-	const bare = path.replace(/\/$/, "");
-	return HARNESS_STATE.some((state) => bare === state || bare.startsWith(`${state}/`));
-};
+const isHarnessState = (path: string): boolean =>
+	HARNESS_STATE.some((state) => path.replace(/\/$/, "") === state || path.startsWith(`${state}/`));
 const isRebuilt = (path: string): boolean =>
-	REBUILT_FILE.test(path) || path.split("/").some((part) => REBUILT_DIRS.has(part));
+	REBUILT_FILE.test(path) || path.split("/").some((p) => REBUILT_DIRS.has(p));
+const pathsOf = (listing: string): string[] =>
+	listing
+		.split("\n")
+		.map((line) => line.trim())
+		.filter((line) => line !== "" && !isHarnessState(line) && !isRebuilt(line));
 
 /**
  * The paths of an `IGNORED_LIST_ARGS` listing a cleanup must not delete unseen (a `.env`, local data, a worker's
- * notes): every ignored path but rebuilt output and the harness's state. A directory line that holds harness state
- * (`doc/`) is replaced by its files (`relist`, no `--directory`); one that cannot be listed stays as a kept path.
+ * notes): every ignored path but rebuilt output and harness state. A directory line that holds harness state
+ * (`doc/`) is replaced by its files (`relist` lists it without `--directory`); one that cannot be listed stays kept.
  */
 async function keptIgnoredOf(listing: string, relist: (dir: string) => Promise<string | undefined>): Promise<string[]> {
-	const lines = (text: string) =>
-		text
-			.split("\n")
-			.map((line) => line.trim())
-			.filter((line) => line !== "");
 	const kept: string[] = [];
-	for (const path of lines(listing)) {
-		if (isHarnessState(path) || isRebuilt(path)) continue;
+	for (const path of pathsOf(listing)) {
 		const inner =
 			path.endsWith("/") && HARNESS_STATE.some((state) => state.startsWith(path)) ? await relist(path) : undefined;
-		if (inner === undefined) kept.push(path);
-		else kept.push(...lines(inner).filter((file) => !isHarnessState(file) && !isRebuilt(file)));
+		kept.push(...(inner === undefined ? [path] : pathsOf(inner)));
 	}
 	return kept;
 }
@@ -148,13 +143,10 @@ export async function removeRemoteWorktree(
 	if (ignored.down) return unreachable(ignored);
 	if (ignored.code !== 0 && !alreadyGone(ignored.lines, WORKTREE_DIR_GONE))
 		return `${failureOf(ignored, "git ls-files")} — worktree를 지우지 않았습니다`;
-	const kept =
-		ignored.code === 0
-			? await keptIgnoredOf(ignored.lines.join("\n"), async (sub) => {
-					const inner = await remote(run, sshTarget, ["git", "-C", worktree, ...FILE_LIST_ARGS, "--", sub]);
-					return inner.code === 0 ? inner.lines.join("\n") : undefined;
-				})
-			: [];
+	const kept = await keptIgnoredOf(ignored.code === 0 ? ignored.lines.join("\n") : "", async (sub) => {
+		const inner = await remote(run, sshTarget, ["git", "-C", worktree, ...FILE_LIST_ARGS, "--", sub]);
+		return inner.code === 0 ? inner.lines.join("\n") : undefined;
+	});
 	if (kept.length > 0) return keptReason(kept, worktree);
 	let first: string | undefined;
 	const steps: [string, string[]][] = [

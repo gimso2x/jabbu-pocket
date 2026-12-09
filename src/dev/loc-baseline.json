@@ -180,7 +180,7 @@
 	"src/ops/stamp.ts": 33,
 	"src/redact.ts": 289,
 	"src/review/candidates.ts": 274,
-	"src/review/skills.ts": 490,
+	"src/review/skills.ts": 482,
 	"src/safety/approval.ts": 1112,
 	"src/safety/choice-common.ts": 40,
 	"src/safety/choice.ts": 251,
