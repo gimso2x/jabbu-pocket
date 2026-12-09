@@ -35,6 +35,11 @@ async function subAgentSpend(input: {
 	}
 }
 
+/** Priced spend of a running turn: its live total plus the file re-reads (sub-agent + `model_usage`). */
+export function liveTurnCost(turn: ActiveTurn): number {
+	return turn.costUsd + turn.subAgentUsd + turn.mainModelUsageUsd;
+}
+
 /**
  * Adds the finished turn's priced cost (its own session after the `charged:` cursor or start cursor plus in-window
  * sub-agent transcripts) to `usage_daily`. When the session file cannot be read the fallback is the turn's live
