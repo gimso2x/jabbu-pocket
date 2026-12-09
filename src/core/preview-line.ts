@@ -1,4 +1,4 @@
-import { redact } from "../redact";
+import { redact, secretIndexGeneration } from "../redact";
 import { INJECTION_WARNING_HEAD } from "../safety/injection";
 import { QUOTED_HEADER } from "./normalize";
 import { extractPeerPreview } from "./preview-peer";
@@ -58,10 +58,22 @@ export function previewLine(text: string, fallback?: string, limit = PREVIEW_CHA
 	return line;
 }
 
-/** A {@link previewLine} that makes each distinct text's line once: one memo per pass over many rows (a snapshot build). */
+/** Most distinct texts the memo keeps; a full memo starts over. A key is a whole request (up to 7.5 KB). */
+const MEMO_LIMIT = 1024;
+let lines = new Map<string, string>();
+let linesGeneration = secretIndexGeneration;
+
+/**
+ * A {@link previewLine} that makes each distinct text's line once, also across snapshot builds: the dashboard shows the
+ * same requests build after build. The lines depend on the secret index, so a memo made under an older index is dropped
+ * whole (a secret indexed since must mask the line), and the memo is dropped when it is full.
+ */
 export function previewMemo(): (text: string) => string {
-	const lines = new Map<string, string>();
 	return (text) => {
+		if (linesGeneration !== secretIndexGeneration || lines.size >= MEMO_LIMIT) {
+			lines = new Map();
+			linesGeneration = secretIndexGeneration;
+		}
 		let line = lines.get(text);
 		if (line === undefined) {
 			line = previewLine(text);
