@@ -25,6 +25,7 @@ import {
 import { daemonTestOptions } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { within } from "./helpers/within";
 
 const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
 const CHECK_B = 'b.txt가 있다 [check: command ["sh","-c","test -f b.txt"]]';
@@ -137,6 +138,46 @@ describe("LaneManager.discard on a not-done lane", () => {
 		expect(git(repo, "branch", "--list", lane.meta.branch ?? "").trim()).toBe("");
 		h.close();
 	});
+
+	test("r71 F4: a steer arriving while the worktree is being removed starts no turn — it stays pending", async () => {
+		const repo = makeRepo(repos);
+		const entered = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const ops = createTaskHostOps();
+		const removeWorktree = ops.removeWorktree.bind(ops);
+		ops.removeWorktree = async (input) => {
+			entered.resolve();
+			await gate.promise;
+			return removeWorktree(input);
+		};
+		const h = laneHarness(home.dir, { hostOps: ops, repoMatches: async () => true, ownerUserId: OWNER });
+		const { lane } = await notDoneWithFailedCheck(h, repo);
+		const discarding = h.manager.discard(lane.name);
+		await within(entered.promise, 10_000, "removal started");
+		const text = "삭제 중에 보낸 조종";
+		await h.route({
+			platformMessageId: "owner-during-discard",
+			originKey: lane.originKey,
+			ownerVerified: true,
+			text,
+			threadRef: lane.threadRef,
+		});
+		const delivered = () => h.drivers.get(lane.originKey)?.calls.some((call) => call.includes(text)) ?? false;
+		expect(delivered()).toBe(false);
+		expect(h.store.listInbound({ originKey: lane.originKey, state: "pending" }).map((row) => row.textRef)).toContain(
+			text,
+		);
+		gate.resolve();
+		expect((await discarding).handled).toBe(true);
+		await h.settle();
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("discarded");
+		expect(existsSync(lane.cwd)).toBe(false);
+		expect(delivered()).toBe(false);
+		expect(h.store.listInbound({ originKey: lane.originKey, state: "pending" }).map((row) => row.textRef)).toContain(
+			text,
+		);
+		h.close();
+	}, 15_000);
 });
 
 describe("LaneManager.acceptByOwner and status hints (AC-2)", () => {

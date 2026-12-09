@@ -245,7 +245,7 @@ export class LaneManager {
 	readonly #reviewSlot: GateSlot;
 	/** Lanes whose channel was found unregistered by a draw: the skip is logged once per lane per process. */
 	readonly #unroutableWarned = new Set<string>();
-	/** Origins whose lane worktree the core is rebasing: their mailbox holds its rows (`isCoreRebasing`). */
+	/** Origins whose lane worktree is under an operation that forbids turns — a core rebase, or a discard removing it (the two never overlap: both hold `#landing`, and `discard` refuses under it). Their mailbox holds its rows (`isCoreRebasing`). */
 	readonly #coreRebasing = new Set<string>();
 	/** External PR publishes running in this process (also in `#landing`): `stop()` aborts them. */
 	readonly #publishing = new Map<string, AbortController>();
@@ -308,8 +308,8 @@ export class LaneManager {
 		while (this.#background.size > 0) await Promise.all([...this.#background]);
 	}
 
-	/** Whether the core is rebasing the worktree of this origin's lane right now: the origin's mailbox holds its
-	 * rows so no lane turn runs in the worktree meanwhile (the daemon's `isHeld`). */
+	/** Whether the core is rebasing the worktree of this origin's lane right now, or a discard is removing it:
+	 * the origin's mailbox holds its rows so no lane turn runs in the worktree meanwhile (the daemon's `isHeld`). */
 	isCoreRebasing(originKey: string): boolean {
 		return this.#coreRebasing.has(originKey);
 	}
@@ -2234,6 +2234,8 @@ export class LaneManager {
 		const busy = (): boolean => this.#deps.laneBusy?.(lane.originKey) === true || this.#settling.has(name);
 		if (busy()) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
 		this.#landing.add(name);
+		// Hold the lane against new turns across the removal (the rebase hold): a steer arriving now stays pending.
+		this.#coreRebasing.add(lane.originKey);
 		try {
 			await this.#stopQa(name);
 			// An idle child of this lane still has the worktree as its cwd.
@@ -2260,6 +2262,7 @@ export class LaneManager {
 			await archiveForumPost(this.#deps, row);
 			return { handled: true, text: discardText(branch, lane.meta.sha, lane.meta.pr?.url) };
 		} finally {
+			this.#coreRebasing.delete(lane.originKey);
 			this.#landing.delete(name);
 		}
 	}
@@ -2583,19 +2586,16 @@ export class LaneManager {
 			try {
 				head = await this.#ops.headOf(worktree);
 			} catch (error) {
-				return {
-					handled: false,
-					text: `worktree 상태를 확인하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`,
-				};
+				const detail = error instanceof Error ? error.message : String(error);
+				return { handled: false, text: `worktree 상태를 확인하지 못했습니다: ${detail}` };
 			}
 			if (head.sha !== checksHead)
 				return { handled: false, text: "HEAD가 마지막 검사 커밋이 아닙니다 — 레인이 새 커밋을 냈습니다." };
-			if (!head.clean) {
+			if (!head.clean)
 				return {
 					handled: false,
 					text: "worktree에 커밋하지 않은 변경이 있습니다 — 모두 커밋한 뒤 다시 시도해 주세요.",
 				};
-			}
 			const current = store.getLane(name);
 			if (current?.status !== "not-done")
 				return { handled: false, text: `닫을 상태가 아닙니다 (${current?.status ?? "레인 없음"}).` };
