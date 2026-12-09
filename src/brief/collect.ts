@@ -10,7 +10,6 @@ import { redact } from "../redact";
 import { type DeliverySql, type InboundSql, type LaneSql, toDelivery, toInbound, toLane } from "../store/db-rows";
 import { readTaskSql, type TaskRow, type TaskSql } from "../tasks/ledger";
 import { hasTable } from "../turn/gc-ledger";
-import { readEvalSection } from "./eval-section";
 import type { BriefItem, BriefReport, BriefSection, BriefSectionId } from "./types";
 
 /** 레인 history 이벤트 → 브리핑 문구. 착지·폐기·보류만 모은다. */
@@ -85,7 +84,6 @@ export function collectBrief(options: BriefOptions): BriefReport {
 		if (gate.state === "open")
 			add("gates", { text: `${gateText(gate.name).label}(${gate.detail}) — ${gateText(gate.name).todo}` });
 	}
-	for (const item of readEvalSection(homeDir, since, now)) add("eval", item);
 
 	const titles: Record<BriefSectionId, string> = {
 		lanes: "작업 레인",
@@ -93,7 +91,6 @@ export function collectBrief(options: BriefOptions): BriefReport {
 		approvals: "승인·질문 카드 처리 결과",
 		decisions: "지금 결정이 필요한 것",
 		gates: "열린 건강 게이트",
-		eval: "평가 보고서",
 	};
 	const out: BriefSection[] = [];
 	for (const id of Object.keys(titles) as BriefSectionId[]) {

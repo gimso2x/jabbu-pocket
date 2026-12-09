@@ -573,7 +573,7 @@ export function readTurnTrace(homeDir: string, inboundId: number, now: number, w
 	}
 }
 
-/** What `jabbu-pocket trace-inputs` reads of a turn: the session file and window, and the workers it delegated to. */
+/** What the turn-input trace reads of a turn: the session file and window, and the workers it delegated to. */
 export type TurnSource =
 	| {
 			ok: true;

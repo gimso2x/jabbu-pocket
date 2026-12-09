@@ -31,7 +31,6 @@ const COMMANDS = [
 	"tasks",
 	"skills",
 	"dashboard",
-	"trace-inputs",
 	"units",
 	"upload",
 	"daemon",

@@ -10,7 +10,7 @@ export interface BriefItem {
 	data?: Record<string, unknown>;
 }
 
-export type BriefSectionId = "lanes" | "tasks" | "approvals" | "decisions" | "gates" | "eval";
+export type BriefSectionId = "lanes" | "tasks" | "approvals" | "decisions" | "gates";
 
 export interface BriefSection {
 	id: BriefSectionId;
