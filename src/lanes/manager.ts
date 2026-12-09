@@ -1595,6 +1595,10 @@ export class LaneManager {
 				row.meta.land.cardTs === undefined &&
 				row.meta.land.requestedBy === undefined;
 			if (!waiting(lane)) return;
+			const repo = lane.meta.repo ?? lane.cwd;
+			const prMode =
+				lane.meta.land?.mode === "pr" ||
+				(lane.meta.externalPr === undefined && (await this.#deps.landMode?.(repo))?.config.mode === "pr");
 			const policy = this.#deps.autoLandPolicy?.();
 			let skipped: string[] | undefined;
 			if (policy !== undefined) {
@@ -1602,7 +1606,7 @@ export class LaneManager {
 				const now = receiptNowOf(policy);
 				const reviewStale = receiptStaleOf("review", lane.meta.review, now);
 				const qaStale = receiptStaleOf("qa", lane.meta.qa, now);
-				const matched = await this.#repoMatches(lane.meta.repo ?? lane.cwd, policy.repos);
+				const matched = await this.#repoMatches(repo, policy.repos);
 				const frozen = this.#deps.frozen?.() !== undefined;
 				const held = this.#autoLandHeld(name);
 				// The review is judged without both receipts (a QA reason would hold it forever: the QA waits for the review),
@@ -1616,7 +1620,7 @@ export class LaneManager {
 					review !== undefined &&
 					held.length === 0 &&
 					(lane.meta.review?.sha !== lane.meta.sha || reviewStale !== undefined) &&
-					laneLandBlockers(lane, gate, matched, frozen, now).length === 0
+					laneLandBlockers(lane, gate, matched, frozen, now, prMode).length === 0
 				) {
 					// Up to 30 minutes: in the background, so the tick that announces never waits for it.
 					this.#reviewing.add(name);
@@ -1631,22 +1635,17 @@ export class LaneManager {
 					held.length === 0 &&
 					(lane.meta.qa?.sha !== lane.meta.sha || qaStale !== undefined) &&
 					laneQaRisk(lane.meta.risk ?? DEFAULT_LANE_RISK, policy) &&
-					laneLandBlockers(lane, withoutQa, matched, frozen, now).length === 0
+					laneLandBlockers(lane, withoutQa, matched, frozen, now, prMode).length === 0
 				) {
 					if (qaStale !== undefined) log.info("receipt_stale", { lane: name, kind: "qa", reason: qaStale });
 					this.#startQa(name, qa, qaStale);
 					return;
 				}
-				skipped = [...held, ...laneLandBlockers(lane, policy, matched, frozen, now)];
+				skipped = [...held, ...laneLandBlockers(lane, policy, matched, frozen, now, prMode)];
 			}
 			const auto = skipped !== undefined && skipped.length === 0;
 			// The card says what the merge does, so a `lanes.land` mode `pr` is recorded before it goes up (see `#runLanding`).
-			const decided =
-				lane.meta.land?.mode !== undefined ||
-				lane.meta.externalPr !== undefined ||
-				(await this.#deps.landMode?.(lane.meta.repo ?? lane.cwd))?.config.mode !== "pr"
-					? lane
-					: this.#patchLand(name, { mode: "pr" });
+			const decided = lane.meta.land?.mode !== undefined || !prMode ? lane : this.#patchLand(name, { mode: "pr" });
 			// Once per claim commit (a restart keeps it): the row returned by the patch is what the first card shows.
 			const shown = decided.meta.changes?.sha === decided.meta.sha ? decided : await this.#recordChanges(decided);
 			const cardTs = await postCard(
@@ -2031,6 +2030,9 @@ export class LaneManager {
 		const by = land.requestedBy ?? "owner";
 		const policy = this.#deps.autoLandPolicy?.();
 		const matched = policy !== undefined && (await this.#repoMatches(repo, policy.repos));
+		// `lanes.land` is read when the landing begins (`land.mode` keeps it for the rest): `pr` lands through a PR, never asks.
+		const landMode = lane.meta.externalPr === undefined ? await this.#deps.landMode?.(repo) : undefined;
+		const prMode = land.mode === "pr" || landMode?.config.mode === "pr";
 		// An auto-merge (not the owner's request) is re-judged before git runs; `taskAutoLand` off withdraws it too.
 		if (by === "auto") {
 			await primeGateChanges(lane.meta);
@@ -2039,7 +2041,7 @@ export class LaneManager {
 					? [AUTO_LAND_OFF]
 					: [
 							...this.#autoLandHeld(name),
-							...laneLandBlockers(lane, policy, matched, this.#deps.frozen?.() !== undefined),
+							...laneLandBlockers(lane, policy, matched, this.#deps.frozen?.() !== undefined, undefined, prMode),
 						];
 			if (blockers.length > 0) {
 				const row = this.#patchLand(
@@ -2058,8 +2060,6 @@ export class LaneManager {
 				return `자동 머지 안 함: ${blockers.join(" · ")}`;
 			}
 		}
-		// `lanes.land` is read when the landing begins (`land.mode` keeps it for the rest): `pr` lands through a PR, never asks.
-		const landMode = lane.meta.externalPr === undefined ? await this.#deps.landMode?.(repo) : undefined;
 		const push = by === "owner" || matched;
 		// An auto-merge speaks up when it fails (nobody clicked anything); so does a landing the tick resumed.
 		const unattended = by === "auto" || resumed;
