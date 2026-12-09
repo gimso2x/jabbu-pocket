@@ -5,6 +5,7 @@ import { redact } from "../redact";
 import { isRefusalFallbackReason, NON_SESSION_ROLES, parseFallbackSelector } from "./mailbox-fallback";
 import { effectiveOriginSettings } from "./mailbox-settings";
 import type { MailboxDeps } from "./mailbox-types";
+import { originDirName } from "./origin-dir";
 
 type ModelHoldKind = "conversation" | "work" | "monitor";
 type HoldDeps = Pick<MailboxDeps, "log" | "originKey" | "store" | "defaultModel" | "onTurnWarning">;
@@ -227,7 +228,7 @@ export async function healSessionFileFor(
 	const file = origin.sessionFile ?? newestSessionFile(origin.sessionDir);
 	if (file === undefined) return undefined;
 	try {
-		const healed = healSessionModelFile(file, fallback, join(sessionBackupsRoot, encodeURIComponent(originKey)));
+		const healed = healSessionModelFile(file, fallback, join(sessionBackupsRoot, originDirName(originKey)));
 		if (healed !== undefined) {
 			log.warn("model_file_healed", { origin: originKey, from: healed.from, to: healed.to, file });
 			if (threadRef !== undefined) {
