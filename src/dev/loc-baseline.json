@@ -56,7 +56,7 @@
 	"src/daemon/daemon-task-sweep.ts": 149,
 	"src/daemon/daemon-types.ts": 105,
 	"src/daemon/daemon.ts": 1237,
-	"src/daemon/doctor.ts": 199,
+	"src/daemon/doctor.ts": 129,
 	"src/daemon/heartbeat.ts": 94,
 	"src/daemon/ipc.ts": 168,
 	"src/daemon/lock.ts": 187,

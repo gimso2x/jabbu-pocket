@@ -28,6 +28,7 @@ function onboardingApplies(ctx: DaemonContext, originKey: string, peerTouched: b
 		ctx.store !== undefined &&
 		!peerTouched &&
 		ctx.options.config.agent !== "agy" &&
+		ctx.options.config.agent !== "gjc" &&
 		parseChatOrigin(originKey) !== undefined
 	);
 }

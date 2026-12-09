@@ -486,10 +486,10 @@ export class Daemon {
 			// Read on every turn: a reload replaces this.#options.config, a captured local config would not follow it.
 			recallEnabled: () => this.#options.config.recallEnabled !== false,
 			// Same test as the driver factory (run.ts): only an omp child gets the host tools.
-			hostTools: () => this.#options.config.agent !== "agy",
+			hostTools: () => this.#options.config.agent !== "agy" && this.#options.config.agent !== "gjc",
 			// Only where the board tools are (`#hostToolSet`): an omp child of a lane or a peer-bot-free Discord conversation.
 			boardNotice: (originKey) =>
-				this.#options.config.agent === "agy" || this.peerTouched(originKey)
+				this.#options.config.agent === "agy" || this.#options.config.agent === "gjc" || this.peerTouched(originKey)
 					? undefined
 					: boardNoticeFor(store, originKey),
 			costCap: () => this.#options.config.costCap,
