@@ -1,8 +1,8 @@
 import { constants, Database } from "bun:sqlite";
 import { pathToFileURL } from "node:url";
+import type { AcceptanceItem, TaskRisk } from "../lane-meta-deps";
 import type { LaneModelTier } from "../model-tiers";
 import type { LaneQa, LaneReview } from "../store/lane-meta";
-import type { AcceptanceItem, TaskRisk } from "../store/lane-meta-deps";
 import { checkSchemaVersion } from "../store/schema-version";
 import { localDay } from "../time";
 import { agentNameOf, branchOf, docsDirUnder, formatTaskId, readTierConfidence, worktreePathOf } from "./docs";

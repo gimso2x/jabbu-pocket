@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import { ConfigError, type JabbuConfig } from "../config";
-import { gateText } from "../dashboard/text";
+import { gateText } from "../ops/gate-text";
 import { collectGates, type Gate, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
 import { loadConfigIfPresent } from "./home-config";
 

@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { type CrashPoint, crashHook } from "../crash";
+import { type LaneReviewConfident, TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
 import { cardReason } from "../redact";
 import type { LaneQa, LaneReview, RuntimeIdentity } from "../store/lane-meta";
-import { TASK_RISKS, type TaskRisk } from "../store/lane-meta-deps";
 import type { LaneRow } from "../store/lane-rows";
-import { type AutoLandPolicy, checkBlockers, type LaneReviewConfident } from "../tasks/auto-land-policy";
+import { type AutoLandPolicy, checkBlockers } from "../tasks/auto-land-policy";
 import { keptIgnoredNote } from "../tasks/host-sync";
 import { hiddenChanges, hiddenResetNote, liveCheckoutRefusal } from "./hidden-changes";
 import { laneTreeLeft, leftoverCleanup } from "./lane-tree";

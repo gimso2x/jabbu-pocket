@@ -1,6 +1,6 @@
+import { TASK_RISKS } from "../lane-meta-deps";
 import { LANE_MODEL_TIERS } from "../model-tiers";
 import type { HostToolDef } from "../safety/host-tools";
-import { TASK_RISKS } from "../store/lane-meta-deps";
 import { WORKFLOW_NAMES } from "../workflow-names";
 import { borrowThreadOf, isBorrowedInPlace, startToolReply } from "./borrow-thread";
 import type { LaneManager } from "./manager";

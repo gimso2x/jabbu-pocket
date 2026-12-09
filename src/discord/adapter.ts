@@ -58,6 +58,7 @@ import type { DiscordAdapterOptions } from "./adapter-options";
 
 export type { DiscordAdapterOptions } from "./adapter-options";
 
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { type BackfillCursors, DiscordBackfill, snowflakeTime } from "./backfill";
 import { seedBackfillTarget } from "./backfill-targets";
 import { type Destination, type DiscordChannel, isThreadChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
@@ -74,12 +75,10 @@ import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts, pee
 import { peerThreadPromoter } from "./peer-thread";
 import { workingThreadName } from "./thread-status";
 import {
-	DiscordCallError,
 	type DiscordHandlers,
 	type DiscordInteraction,
 	type DiscordMessageEvent,
 	type DiscordMessageUpdate,
-	DiscordRateLimitedError,
 	type DiscordTransport,
 	deliveryNonce,
 	MESSAGE_CONTENT_LIMIT,

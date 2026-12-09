@@ -14,6 +14,15 @@ export interface TaskCheck extends TaskCheckRequest {
 export const TASK_RISKS = ["L0", "L1", "L2", "L3", "L4"] as const;
 export type TaskRisk = (typeof TASK_RISKS)[number];
 
+/**
+ * `taskAutoLand.review.confident`: a lane whose explicit risk is above `maxRisk` (policy) and at most this `maxRisk`
+ * merges unasked on a `CLEAR` receipt whose confidence is at least `minConfidence`.
+ */
+export interface LaneReviewConfident {
+	maxRisk: TaskRisk;
+	minConfidence: number;
+}
+
 export interface AcceptanceItem {
 	id: string;
 	text: string;

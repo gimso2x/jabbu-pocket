@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { discordThreadHref } from "../channel/discord-ids";
 import { previewLine } from "../core/preview-line";
 import { discordSentAt } from "../discord/backfill";
 import { type FlowTransition, taskFlowStatus, taskStage } from "../flow/task-flow";
@@ -16,7 +17,6 @@ import { readDb } from "./read-db";
 import { sharedTaskEvalMemo } from "./task-eval-memo";
 import { taskTurnFields } from "./turn";
 import {
-	discordThreadHref,
 	extractRepoName,
 	FLOW_WINDOW_MS,
 	type FlowChainInfo,

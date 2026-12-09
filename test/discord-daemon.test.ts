@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ChannelBinding } from "../src/channel/adapter";
 import type { JabbuConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
-import { renderStatusText } from "../src/daemon/status";
+import { renderStatusText } from "../src/daemon/status-render";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { DiscordGatewayFatalError, type DiscordHandlers } from "../src/discord/transport";

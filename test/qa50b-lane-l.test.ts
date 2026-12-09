@@ -3,10 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listSavedSessions } from "../src/core/sessions";
-import { readStatusFromDb } from "../src/daemon/status";
 import { renderStatusText } from "../src/daemon/status-render";
 import { checkOmpRuntime } from "../src/omp/runtime-check";
 import { listsBefore, newestSessionFile } from "../src/omp/session-heal";
+import { readStatusFromDb } from "../src/ops/status";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { ROOMY_STATFS } from "./helpers/disk";
 

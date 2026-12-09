@@ -14,8 +14,8 @@ import {
 import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize, sep } from "node:path";
 import { buildChildEnv } from "../omp/env";
+import { branchProblem } from "../ref-safety";
 import type { LaneExternalPr } from "../store/lane-meta";
-import { branchProblem } from "../tasks/branch";
 import { oneLine } from "../tasks/docs";
 import { runTreeProc } from "./proc-runner";
 

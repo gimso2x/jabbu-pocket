@@ -42,9 +42,11 @@ import { createFreezeProbe, type FreezeState } from "../ops/freeze";
 import { gateOptionsFromConfig } from "../ops/gates";
 import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "../ops/heartbeat";
 import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-health";
+import { logHealth } from "../ops/log-health";
 import { type RestartCutEntry, writeRestartCut } from "../ops/recovery-restart-cut";
 import { tryCreateSloRecorder } from "../ops/slo-recorder";
 import { readSlo } from "../ops/slo-store";
+import { buildStatus, frozenField, type StatusReport } from "../ops/status";
 import { OWNER_SILENCE_MINUTES } from "../owner-silence";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
@@ -105,7 +107,6 @@ import { FeatureHealth } from "./feature-health";
 import { gateSummaryCacheFor } from "./gate-summary-cache";
 import { type HostMcpServer, startHostMcpServer } from "./host-mcp-server";
 import { type IpcServer, startIpcServer } from "./ipc";
-import { logHealth } from "./log-health";
 import { formatSessionMismatchNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
 import { checkoutHead, packageVersion } from "./package-version";
@@ -121,7 +122,6 @@ import {
 	RESTART_NOTICE_TEXT,
 	writeRestartMarker,
 } from "./restart-notice";
-import { buildStatus, frozenField, type StatusReport } from "./status";
 import { renderContextLine, renderStatusText } from "./status-render";
 
 const TASK_SWEEP_AGAIN_MAX = 2; // immediate re-passes of one sweepTasks call, past the first pass

@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { MessageRef } from "../channel/port";
 import { errorFields } from "../channel/text";
+import type { TaskRisk } from "../lane-meta-deps";
 import {
 	laneQaRisk,
 	QA_INCONCLUSIVE,
@@ -17,7 +18,6 @@ import { primeGateChanges, runtimeKey } from "../lanes/runtime";
 import { defaultGit, type GitRunner } from "../lanes/verify";
 import type { Logger } from "../log";
 import type { LaneQa, LaneReview } from "../store/lane-meta";
-import type { TaskRisk } from "../store/lane-meta-deps";
 import type { AutoLandPolicy } from "./auto-land-policy";
 import type { TaskJudgement } from "./checker";
 import { docsDirOf } from "./docs";

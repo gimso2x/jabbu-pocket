@@ -1,7 +1,7 @@
 // 아침 브리핑 설정(`config.morningBrief`)과 `--since` 기간 문자열 검증기.
 
 import { asRecord, invalid } from "./config-validate";
-import { CronError, parseCron } from "./monitors/cron";
+import { CronError, parseCron } from "./cron";
 
 /** 기본 발송 시각: 매일 09:00(설정 시간대). */
 export const DEFAULT_MORNING_BRIEF_CRON = "0 9 * * *";

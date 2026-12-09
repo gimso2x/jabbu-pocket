@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { cutCodePointSafe } from "../channel/text";
+import type { AcceptanceItem, TaskCheck, TaskCheckRequest, TaskRisk } from "../lane-meta-deps";
 import { classifyLaneCompletion, type IntegrityRefusal } from "../lanes/integrity";
 import { coordinationRefusals } from "../lanes/lane-diff";
 import type { OldBlockAt } from "../lanes/old-block-lookup";
 import { redactThenClip } from "../redact";
-import type { AcceptanceItem, TaskCheck, TaskCheckRequest, TaskRisk } from "../store/lane-meta-deps";
 import { oneLine, type ProgressStep, parseOutcome, parseProgress, parseSpec, stripAcPrefix } from "./docs";
 import { parseIsoMs } from "./iso-ms";
 import { checkSignalsOf } from "./signals";

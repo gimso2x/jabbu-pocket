@@ -5,6 +5,7 @@ import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../c
 import { sessionToResume } from "../core/mailbox";
 import { parseThreadRef, threadRefOf } from "../core/normalize";
 import { laneOriginKey } from "../core/origin-prefixes";
+import type { TaskCheck } from "../lane-meta-deps";
 import { pidAlive } from "../lock";
 import type { OmpSessionDriver, TodoPhase } from "../omp/driver";
 import { frozenMessage } from "../ops/freeze";
@@ -24,7 +25,6 @@ import type {
 	LaneQa,
 	LaneReview,
 } from "../store/lane-meta";
-import type { TaskCheck } from "../store/lane-meta-deps";
 import type { LaneReservation, LaneRow, LaneStatus } from "../store/lane-rows";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
 import { type TaskChecksRun, taskChecksOf } from "../tasks/checker";

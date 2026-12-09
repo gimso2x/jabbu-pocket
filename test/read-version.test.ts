@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readVersion } from "../src/daemon/tools";
+import { readVersion } from "../src/ops/read-version";
 
 test("a command that never ends gives `unknown` within 1 s of a 200 ms limit, and its process is gone", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-read-version-"));

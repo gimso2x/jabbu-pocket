@@ -1,1 +1,7 @@
-["src/store/db.ts -> src/monitors/ledger", "src/store/db.ts -> src/tasks/ledger"]
+[
+	"src/brief/away.ts -> src/discord/transport",
+	"src/store/db.ts -> src/monitors/ledger",
+	"src/store/db.ts -> src/tasks/ledger",
+	"src/web/ipc.ts -> src/daemon/daemon-context",
+	"src/web/notify.ts -> src/daemon/daemon-context"
+]

@@ -156,22 +156,38 @@ import는 아래 그림의 아래쪽으로만 향한다. 위쪽이 필요하면 
 
 `ops`는 작업 줄에 둔다. 운영 명령(apply·백업·복구·게이트)만 남았고, 코어가 부르는 계산은 `turn`(코어 줄), 원자적 파일 쓰기는 `atomic-write`(기반 줄)로 갈랐다. `ops`가 위로 import하는 `daemon`·`cli`는 없다(잠금·하트비트·부팅 백업 같은 공용 조각은 기반 줄과 `ops`로 내렸다).
 
-`src/dev/check-layers.ts`가 **막는** 것은 아래 표가 전부다. 이 표는 그 파일의 `FORBIDDEN_LAYERS`와 같아야 한다(게이트: `src/dev/check-doc-drift-skeleton.ts`). 표에 없는 방향에는 규칙이 없다.
+`src/dev/check-layers.ts`가 **막는** 것은 아래 표가 전부다. 표는 위 그림에서 계산한다(`LAYER_ROWS`): 각 층은 자기보다 위 층을 모두 import할 수 없다. 같은 줄 안의 계층끼리는 규칙이 없고, 표면 줄의 `discord`→`web`·`dashboard`와 `web`→`discord`만 따로 막는다. `src/main.ts`는 진입층 `main`이다. 층 번호가 없는 디렉터리에 파일이 생기면 검사가 실패한다. 이 표는 그 파일의 `FORBIDDEN_LAYERS`와 같아야 한다(게이트: `src/dev/check-doc-drift-skeleton.ts`).
 
 | 계층 | import하면 안 되는 계층 |
 | --- | --- |
-| `store` | `daemon` `dashboard` `lanes` `tasks` `cli` `dispatch` `flow` `monitors` `review` `wiki` `ops` |
-| `channel` | `daemon` `dashboard` `lanes` `tasks` `cli` `dispatch` `flow` `monitors` `review` `wiki` `discord` `web` `ops` |
-| `omp` | `daemon` `dashboard` `lanes` `tasks` `cli` `dispatch` `flow` `monitors` `review` `wiki` `ops` |
-| `core` | `daemon` `dashboard` `cli` `discord` `web` `lanes` `monitors` `tasks` `ops` |
-| `turn` | `daemon` `dashboard` `lanes` `tasks` `cli` `dispatch` `flow` `monitors` `review` `wiki` `discord` `web` `ops` |
-| `ops` | `daemon` `cli` |
-| `safety` | `daemon` `dashboard` `cli` `discord` `ops` |
-| `discord` | `web` `daemon` `dashboard` `cli` |
-| `web` | `discord` `cli` |
-| `dev` | `(root)` `channel` `cli` `core` `daemon` `dashboard` `discord` `dispatch` `flow` `lanes` `monitors` `omp` `ops` `release` `review` `safety` `store` `tasks` `turn` `web` `wiki` |
+| `main` | (없음) |
+| `cli` | (없음) |
+| `daemon` | `main` `cli` |
+| `discord` | `main` `cli` `daemon` `web` `dashboard` |
+| `web` | `main` `cli` `daemon` `discord` |
+| `dashboard` | `main` `cli` `daemon` |
+| `monitors` | `main` `cli` `daemon` `discord` `web` `dashboard` |
+| `dispatch` | `main` `cli` `daemon` `discord` `web` `dashboard` |
+| `tasks` | `main` `cli` `daemon` `discord` `web` `dashboard` |
+| `lanes` | `main` `cli` `daemon` `discord` `web` `dashboard` |
+| `flow` | `main` `cli` `daemon` `discord` `web` `dashboard` |
+| `review` | `main` `cli` `daemon` `discord` `web` `dashboard` |
+| `wiki` | `main` `cli` `daemon` `discord` `web` `dashboard` |
+| `ops` | `main` `cli` `daemon` `discord` `web` `dashboard` |
+| `onboarding` | `main` `cli` `daemon` `discord` `web` `dashboard` |
+| `brief` | `main` `cli` `daemon` `discord` `web` `dashboard` |
+| `pr` | `main` `cli` `daemon` `discord` `web` `dashboard` |
+| `store` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
+| `channel` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
+| `omp` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
+| `safety` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
+| `core` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
+| `turn` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
+| `(root)` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `store` `channel` `omp` `safety` `core` `turn` |
+| `release` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `store` `channel` `omp` `safety` `core` `turn` |
+| `dev` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `store` `channel` `omp` `safety` `core` `turn` `(root)` `release` |
 
-같은 검사가 omp 패키지 import(I7)도 막는다. 표가 막는 역참조 가운데 이미 있던 것은 `store/db.ts`가 장부를 직접 만드는 2건(`monitors/ledger`·`tasks/ledger`)만 `src/dev/layer-baseline.json`에 남았고 줄어들기만 한다(건수는 §8의 `layer-baseline` 행이 센다). 그림과 표의 차이는 §7에 적는다.
+같은 검사가 omp 패키지 import(I7)도 막는다. 표가 막는 역참조 가운데 이미 있던 것은 `src/dev/layer-baseline.json`에 남았고 줄어들기만 한다(건수는 §8의 `layer-baseline` 행이 센다): `store/db.ts`가 장부를 직접 만드는 2건(`monitors/ledger`·`tasks/ledger`), `web/ipc.ts`·`web/notify.ts`→`daemon/daemon-context`(`DaemonContext` 타입) 2건, `brief/away.ts`→`discord/transport`(`DiscordTransport` 타입) 1건이다. 남은 부채는 §7에 적는다.
 
 ## 3. 코어 불변식
 
@@ -220,9 +236,9 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `src/core/mailbox*.ts`, `src/store/transitions.ts`, `src/store/db.ts`, `src/daemon/recovery.ts`, `src/channel/pump.ts`. 이 가운데 메일박스 모델이 덮는 파일은 `scripts/tla-covered.ts`의 `COVERED` 목록이다 | `Mailbox.tla`가 바뀐 동작을 여전히 모델링하는지 보고, `bun scripts/tla-check.ts --strict`가 통과한 뒤에만 `bun scripts/tla-covered.ts --record`. 모델이 실패하면 기록하지 않는다. 모델이 다루는 소스를 새로 만들거나 쪼개면 `COVERED`에도 넣는다. 착지 모델(`spec/tla/land/Land.tla`)은 같은 스크립트의 `LAND_COVERED`를 같은 절차로 덮는다 |
 | 스키마를 정의하는 파일: `src/store/db-schema.ts`, `src/store/card-answers.ts`, `src/store/web-messages.ts`, `src/store/db-sending.ts`, `src/store/rename-migration.ts`, `src/store/removed-tables.ts`, `src/store/schema-version.ts`, `src/tasks/ledger-schema.ts`, `src/monitors/ledger.ts` | I6의 버전 올림과 이전 시험(§9) |
 | `src/release/leak-check.ts` | 누출 검사를 느슨하게 하는 변경(패턴 삭제·건너뛰기 조건 추가)은 그 이유와 대체 검사를 PR 본문에 적는다 |
-| `src/dashboard/server.ts`, `src/dashboard/host-guard.ts`, `src/web/auth.ts`, `src/web/routes.ts`, `src/daemon/ipc.ts`, `src/daemon/host-mcp-server.ts`, `src/lock.ts` | I10. 바인드 주소·권한·Host 검사·웹 인증/CSRF·잠금을 느슨하게 하지 않는다. 바꾸면 거부되는 경우의 시험을 같이 넣는다 |
+| `src/dashboard/server.ts`, `src/dashboard/host-guard.ts`, `src/allowed-hosts.ts`, `src/web/auth.ts`, `src/web/routes.ts`, `src/daemon/ipc.ts`, `src/daemon/host-mcp-server.ts`, `src/lock.ts` | I10. 바인드 주소·권한·Host 검사·웹 인증/CSRF·잠금을 느슨하게 하지 않는다. 바꾸면 거부되는 경우의 시험을 같이 넣는다 |
 | `src/omp/rpc-client.ts`, `src/omp/rpc-driver.ts`, `src/omp/driver.ts` | `bun run test:omp-mock`(토큰 비용 없음)으로 실제 omp RPC 계약 확인 |
-| `src/redact.ts`, `src/safety/**` | 비밀이 새는 길·승인을 우회하는 길이 생기지 않는지 적대 시험 추가 |
+| `src/redact.ts`, `src/safety/**`, `src/prompt-language.ts` | 비밀이 새는 길·승인을 우회하는 길이 생기지 않는지 적대 시험 추가 |
 | `src/channel/adapter.ts`, `src/channel/port.ts`, `src/channel/types.ts` | 어댑터 계약(선택 메서드 `openForumThread` 포함)이므로 Discord 어댑터와 테스트 전송(`src/discord/test-transport.ts`)을 같은 PR에서 맞춘다 |
 | `src/lanes/pr-land.ts`, `src/lanes/pr-land-steps.ts`, `src/lanes/land.ts`, `src/lanes/land-outside.ts`, `src/tasks/pr-land-task.ts`, `src/tasks/base-rewrite.ts` | I19. 착지 모델(`Land.tla`)이 덮는 파일이다(`LAND_COVERED`). 첫 행과 같은 절차로 모델을 확인하고, 착지가 두 번 일어나거나 빨간 기준에 머지되는 경우의 시험을 같이 넣는다 |
 | `spec/tla/**`, `scripts/tla-covered.ts`, `src/tasks/protected-paths.ts` | 게이트 자신이다. 모델·덮는 목록·보호 목록을 줄이는 변경은 이유를 PR 본문에 적는다 |
@@ -272,8 +288,8 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 부채는 숨기지 않고 여기에 적는다. 새 코드는 아래를 늘리지 않는다.
 
-- **계층.** 12-06에 §2.1의 그림으로 세면 아래쪽이 위쪽을 import하는 파일 쌍이 75개(계층 쌍 23개)였다. 17-8a가 `ops`→`daemon`·`cli`, `core`→`lanes`·`monitors`, `store`→`lanes`, `omp`→`dispatch`를 모두 0건으로 만들었다(상수·타입·잎 모듈을 아래층으로 내렸다). `turn`→`core` 1(`turn-heads.ts`)은 같은 줄 안의 방향이라 세지 않는다. 남은 큰 것은 `dashboard`→`daemon`이다. 게이트는 §2.1 표의 방향만 막고, 기준선에는 `store/db.ts`의 장부 생성 2건만 남았다. 표에 없는 방향(`dashboard`→`daemon` 등)에는 아직 규칙이 없다.
-- **그림 전체는 아직 규칙이 아니다.** `ops`를 가른 뒤 코어 층(`store`·`channel`·`omp`·`core`·`safety`)은 `ops`를, `turn`은 `ops`와 위층을 import하지 못하게 막는다(§2.1 표, 위반 0). `ops`를 import하는 계층은 8개(`brief`·`cli`·`daemon`·`dashboard`·`dispatch`·`lanes`·`monitors`·`tasks`, 111문)다. 남은 것은 `ops`→`daemon` 15·`ops`→`cli` 1과 `turn`→`core` 1(`turn-heads.ts`)이다. 그림의 나머지 방향(`dashboard`→`daemon` 등)은 D17대로 미뤘다.
+- **계층.** 12-06에 §2.1의 그림으로 세면 아래쪽이 위쪽을 import하는 파일 쌍이 75개(계층 쌍 23개)였다. 17-8a가 `ops`→`daemon`·`cli`, `core`→`lanes`·`monitors`, `store`→`lanes`, `omp`→`dispatch`를 0건으로 만들었고, 17-8c가 그림 전체를 규칙으로 올리며 드러난 24건 가운데 21건(`brief`→`discord`·`dashboard`, `dashboard`→`daemon`, `lanes`→`discord`, `safety`→`web`·`lanes`·`dispatch`·`monitors`, 기반 줄 `config*.ts`→위층)을 상수·타입·순수 함수를 아래로 내리거나 주입해 없앴다. 기준선에는 `store/db.ts`의 장부 생성 2건과 타입만 쓰는 3건(`web`→`daemon` 2, `brief`→`discord` 1)이 남았다. 그 3건은 `web`·`brief`가 선언하는 인터페이스로 풀 수 있지만 `src` 총줄 상한에 여유가 없어 남겼다.
+- **그림 전체가 규칙이다(17-8c).** §2.1 표는 그림에서 계산한다. 같은 줄 안의 방향(`lanes`↔`tasks`, `turn`→`core` 등)에는 규칙이 없다.
 - **장부를 직접 여는 파일.** `bun:sqlite`를 import하는 파일이 53개이고 그중 37개가 `src/store/` 밖에 있다(`dashboard` 14, `ops` 10, `cli` 5 등). 표 27개는 여섯 파일이 만든다(§4의 스키마 파일 아홉 가운데 `CREATE TABLE`이 있는 다섯과 `src/ops/slo-store.ts`. 나머지 넷은 열·이전·세대를 든다). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
 - **전이표 밖의 상태 쓰기.** `src/store/db-epoch.ts`의 pending→discarded와 `src/store/db.ts`의 `backToPending`은 허용된 전이지만 `assertInboundTransition`을 거치지 않고 SQL로 직접 쓴다(I5). 새 직접 쓰기를 더하지 않는다.
 - **TLA+가 덮지 않는 이웃 파일.** `src/core/mailbox-uncertain.ts`, `src/store/db-sending.ts`, `src/store/db-delivery-facts.ts`, `src/store/db-epoch.ts`는 I1·I4·I16의 동작을 일부 들고 있지만 `COVERED`에 없다.
@@ -321,7 +337,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 게이트 없는 불변식 (`ungated-invariants`) | 4 | 4 | §3에서 "게이트 없음"이 붙은 행 수 | `bun run check` |
 | 상한 없는 프롬프트 조각 (`uncapped-fragments`) | 3 | 3 | §1.3 표에서 상한 칸이 `상한 없음`인 행 수(오너 본문, 동적 바닥글, 도구 스키마) | `bun run check` |
 | 정했지만 코드가 아직 따르지 않는 규칙 (`pending-landings`) | 0 | 0 | 이 문서에서 착지 전 표시가 붙은 줄 수 | `bun run check` |
-| 계층 역참조 기준선 (`layer-baseline`) | 2 | 2 | `src/dev/layer-baseline.json`의 항목 수. 내려가기만 한다 | `bun run check`, `src/dev/check-layers.ts` |
+| 계층 역참조 기준선 (`layer-baseline`) | 5 | 5 | `src/dev/layer-baseline.json`의 항목 수. 내려가기만 한다 | `bun run check`, `src/dev/check-layers.ts` |
 
 재는 법에 스크립트가 없는 운영 지표는 그 스크립트가 들어올 때까지 예산이 아니라 목표다. 잡음이 큰 지연 지표는 CI 필수 게이트로 넣지 않고, 벤치 보고 끝에 `verdict:` 판정 줄만 단다(예산 안이면 `within budget`, 넘으면 넘은 지표와 배수, D16). 필수 게이트는 잡음이 없는 숫자(개수·추정 토큰)에만 건다.
 

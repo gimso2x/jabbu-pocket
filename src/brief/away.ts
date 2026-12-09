@@ -1,6 +1,6 @@
 // 자리비움 다이제스트: 오너가 한동안 조용했던 사이 지정한 Discord 방들에 쌓인 메시지를 모델 없이 집계해 글로 만든다.
 
-import { snowflakeAt } from "../discord/backfill";
+import { snowflakeAt } from "../channel/discord-ids";
 import type { DiscordTransport } from "../discord/transport";
 import { redactThenClip } from "../redact";
 import { renderBrief } from "./render";

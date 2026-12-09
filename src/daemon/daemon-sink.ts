@@ -13,7 +13,6 @@ import { LaneInputError } from "../lanes/manager-constants";
 import { parseReservationActionId, type ReservationAction } from "../lanes/reservations";
 import {
 	buildClosedLaneQuestion,
-	DISCORD_LANE_CHANNEL_MISSING,
 	type LaneTrigger,
 	notDoneLaneCommand,
 	parsePrCommand,
@@ -23,6 +22,7 @@ import { assertNoSpacedPath } from "../lanes/trigger-format";
 import { triggerWorkflow } from "../lanes/workflow";
 import { parsePickerActionId } from "../ops/picker";
 import { parseApprovalRetryActionId } from "../safety/approval";
+import { DISCORD_LANE_CHANNEL_MISSING } from "../safety/floors-text";
 import type { InboundRow } from "../store/db-rows";
 import type { LaneRow } from "../store/lane-rows";
 import { isTaskButtonActionId } from "../tasks/card-buttons";

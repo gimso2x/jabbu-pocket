@@ -1,8 +1,8 @@
 // Discord message components: Action Rows of Buttons (type 2) and String SelectMenus (type 3).
 import type { ActionSelectMenu } from "../channel/components";
+import { DiscordCallError } from "../channel/discord-errors";
 import type { ActionButton } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
-import { DiscordCallError } from "./transport";
 
 /** Buttons per Action Row and max Action Rows per message. */
 const ROW_BUTTONS = 5;

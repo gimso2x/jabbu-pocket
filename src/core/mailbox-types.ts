@@ -172,7 +172,7 @@ export interface MailboxDeps {
 	clock: MailboxClock;
 	/** The bot's zone (`config.timezone`): the daily cost ledger day and recalled rows' dates. */
 	timezone: string;
-	promptLanguage?: import("../safety/prompt-language").PromptLanguage;
+	promptLanguage?: import("../prompt-language").PromptLanguage;
 	statusProvider: StatusProvider;
 	/** `/usage-jabbu` answer: token and cost totals of jabbu's session files, then `omp usage` account limits; absent = not wired. */
 	usageProvider?: (originKey: string) => Promise<string>;

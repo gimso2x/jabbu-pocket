@@ -1,3 +1,4 @@
+import { DiscordCallError } from "../channel/discord-errors";
 import type { MessageRef } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
 import type { Logger } from "../log";
@@ -5,7 +6,7 @@ import { mrkdwnToDiscord } from "./format";
 import { forumAudienceMismatch } from "./forum-audience";
 import type { ForumTag } from "./forum-tags";
 import { THREAD_NAME_MAX } from "./thread-status";
-import { DiscordCallError, type DiscordChannelInfo, type DiscordTransport, MESSAGE_CONTENT_LIMIT } from "./transport";
+import { type DiscordChannelInfo, type DiscordTransport, MESSAGE_CONTENT_LIMIT } from "./transport";
 
 /** Most tags Discord lets one forum post carry. */
 const MAX_POST_TAGS = 5;

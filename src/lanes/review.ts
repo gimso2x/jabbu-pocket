@@ -1,11 +1,11 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type OmpPrintOptions, ompPrintArgs, runOmpPrint } from "../dispatch/omp";
+import type { AcceptanceItem, TaskCheck } from "../lane-meta-deps";
 import type { Logger } from "../log";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { byteLength, redact } from "../redact";
 import type { LaneReview, ReceiptRuntime } from "../store/lane-meta";
-import type { AcceptanceItem, TaskCheck } from "../store/lane-meta-deps";
 import type { LaneRow } from "../store/lane-rows";
 import { clipGateSections, diffCutNote, showDiff } from "./gate-sections";
 import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";

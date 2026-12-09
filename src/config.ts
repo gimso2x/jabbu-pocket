@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { closeSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { validAllowedHosts } from "./allowed-hosts";
 import {
 	type AgyAccountsConfig,
 	agyAccountsOf,
@@ -51,11 +52,10 @@ import {
 	requiredString,
 } from "./config-validate";
 import { parseWebChannel, WEB_OWNER_USER_ID, type WebChannelConfig } from "./config-web";
-import { validAllowedHosts } from "./dashboard/host-guard";
+import type { LaneReviewConfident } from "./lane-meta-deps";
+import { TASK_RISKS, type TaskRisk } from "./lane-meta-deps";
 import type { LaneModelTiers } from "./model-tiers";
-import type { PromptLanguage } from "./safety/prompt-language";
-import { TASK_RISKS, type TaskRisk } from "./store/lane-meta-deps";
-import type { LaneReviewConfident } from "./tasks/auto-land-policy";
+import type { PromptLanguage } from "./prompt-language";
 import { hostTimezone, isTimezone } from "./time";
 
 export type { BranchRule, DispatchHostConfig, DispatchPoolConfig };

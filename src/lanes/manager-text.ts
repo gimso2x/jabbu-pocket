@@ -1,6 +1,6 @@
 import type { ActionButton } from "../channel/port";
+import type { TaskCheck } from "../lane-meta-deps";
 import { THINKING_LEVELS } from "../monitors/spec";
-import type { TaskCheck } from "../store/lane-meta-deps";
 import type { LaneRow } from "../store/lane-rows";
 import { laneCostLine, lanePauseActionId, laneResumeActionId } from "./card";
 
