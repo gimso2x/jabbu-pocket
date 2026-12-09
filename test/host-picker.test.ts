@@ -1312,6 +1312,29 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 		expect(resolveWorktreeMainRepo(bareWt)).toBeUndefined();
 	});
 
+	test("r70 F6: a duplicate core.worktree keeps the last value, under a commented [core] header", () => {
+		const root = makeTempRoot();
+		const mainRepo = join(root, "sepwork-dup");
+		const sepGit = join(root, "sep-dup.git");
+		const wtDir = join(root, "sepwork-dup-plan");
+		git(root, "init", "-q", "--separate-git-dir", sepGit, "sepwork-dup");
+		writeFileSync(join(mainRepo, "README.md"), "hello\n");
+		git(mainRepo, "add", "--", "README.md");
+		git(mainRepo, "commit", "-q", "-m", "init");
+		git(mainRepo, "worktree", "add", "-q", wtDir);
+		git(mainRepo, "config", "core.worktree", mainRepo);
+		// Hand-edit the config the way a moved checkout leaves it: a stale line above the corrected one,
+		// and a trailing comment on the [core] header. The first value would map to the stale checkout.
+		const configPath = join(sepGit, "config");
+		const edited = readFileSync(configPath, "utf8")
+			.replace("[core]", "[core] # moved checkout")
+			.replace(`\tworktree = ${mainRepo}\n`, `\tworktree = /stale/old\n\tworktree = ${mainRepo}\n`);
+		writeFileSync(configPath, edited);
+		expect(resolveRemoteRepo(wtDir, "oci2", { repos: { [mainRepo]: "/remote/sepwork-dup" } })).toBe(
+			"/remote/sepwork-dup",
+		);
+	});
+
 	test("does not falsely match a submodule or a non-worktree look-alike directory", () => {
 		const root = makeTempRoot();
 		const mainRepo = join(root, "my-wiki");

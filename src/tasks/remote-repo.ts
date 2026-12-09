@@ -51,19 +51,24 @@ function coreWorktreeOf(gitDir: string): string | undefined {
 		return undefined;
 	}
 	let inCore = false;
+	let found: string | undefined;
 	for (const line of config.split("\n")) {
 		if (/^\s*\[/.test(line)) {
-			inCore = /^\s*\[core\]\s*$/i.test(line);
+			// A trailing comment on the header still names the section (`[core] # note`).
+			inCore = /^\s*\[core\]\s*(?:[#;].*)?$/i.test(line);
 			continue;
 		}
 		if (!inCore) continue;
 		const raw = /^\s*worktree\s*=\s*(.+?)\s*$/.exec(line)?.[1];
 		if (raw === undefined) continue;
 		const value = raw.startsWith('"') ? raw.replace(/^"(.*)"$/, "$1") : raw.replace(/\s*[#;].*$/, "");
-		if (value === "") return undefined;
-		return isAbsolute(value) ? resolve(value) : resolve(gitDir, value);
+		if (value === "") continue;
+		// Git is last-value-wins for a single-valued key: a hand-edited config keeps the stale line
+		// above the corrected one, and the first match would map the worktree to the old checkout.
+		found = value;
 	}
-	return undefined;
+	if (found === undefined) return undefined;
+	return isAbsolute(found) ? resolve(found) : resolve(gitDir, found);
 }
 
 function matchExactRemoteRepo(
