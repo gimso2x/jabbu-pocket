@@ -6,6 +6,7 @@ import { threadRefOf } from "../core/normalize";
 import type { Logger } from "../log";
 import { PAGE_LIMIT, snowflakeTime } from "./backfill";
 import { type BackfillBatch, type BackfillPage, plainPage } from "./backfill-page";
+import { capQuoted } from "./parts";
 import type { DiscordMessageEvent } from "./transport";
 
 /**
@@ -62,6 +63,23 @@ export class PeerParts {
 		parts.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0));
 		return [content, ...parts.map((part) => part.content)].join("\n");
 	}
+}
+
+/** A peer post's text with the bot's mention tokens stripped, and its quoted embeds capped. */
+export function peerText(
+	content: string,
+	tokens: readonly string[],
+	embeds: DiscordMessageEvent["embeds"],
+): { text: string; quoted: readonly string[] } {
+	let text = content;
+	for (const token of tokens) text = text.split(token).join(" ");
+	text = text.trim();
+	const quoted = capQuoted(
+		(embeds ?? [])
+			.flatMap((embed) => [embed.title, embed.description])
+			.filter((part): part is string => typeof part === "string" && part !== ""),
+	);
+	return { text, quoted };
 }
 
 /**
