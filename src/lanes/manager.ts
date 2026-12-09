@@ -537,12 +537,11 @@ export class LaneManager {
 				const { baseSha, laneCwd } = await laneHeadOf(this.#ops, worktree, sub);
 				const port = channels.portFor(input.channel);
 				// A borrowed thread is the conversation itself (or the owner's inline root with a new thread opened on it).
-				const forumId = this.#deps.laneForumId?.();
 				const place = {
 					channel: input.channel,
 					title: `[working] ${title}`,
 					shown,
-					forumId,
+					forumId: this.#deps.laneForumId?.(),
 					parentOrigin: input.parentOrigin,
 				};
 				const {
@@ -611,7 +610,6 @@ export class LaneManager {
 					model: model?.model,
 					tier: worker.tier,
 				});
-				supersedeLaneReservations(this.#deps, { repo, title, name: lane.name });
 				if (floored.note !== undefined)
 					log.info("lane_risk_floor_raised", { lane: lane.name, from: risk, to: floored.risk });
 				this.#send(
@@ -631,6 +629,8 @@ export class LaneManager {
 						sameRepoLanes: await openLanesOfRepo(store.listLanes(), lane.name, repo, this.#matcher),
 					}) + planLocations(input.brief, this.#deps.recordsRepo?.()),
 				);
+				// After the first prompt went out: a prompt that fails to build closes the lane in `failLaunch`, so the reservation must survive.
+				supersedeLaneReservations(this.#deps, lane.name);
 			} catch (error) {
 				if (lane !== undefined) {
 					await this.failLaunch(lane.originKey, cutCodePointSafe(oneLine(String(error)), 200)).catch(() => undefined);
@@ -2265,8 +2265,7 @@ export class LaneManager {
 	/** Merges `patch` into the lane's `meta.pr` (the last PR's url and branch stay; `reason` only when given). */
 	#patchPr(name: string, patch: LanePr, entry?: { event: string; detail?: string; sha?: string }): LaneRow {
 		const { store } = this.#deps;
-		const current = store.getLane(name)?.meta.pr;
-		return store.patchLane(name, entry, { pr: { ...current, reason: undefined, ...patch } });
+		return store.patchLane(name, entry, { pr: { ...store.getLane(name)?.meta.pr, reason: undefined, ...patch } });
 	}
 
 	/** Redraws a closed lane's Outcome card where it is (an external PR lane's follows `meta.pr`); none posted: nothing. */
@@ -2641,7 +2640,7 @@ export class LaneManager {
 		if (names.length < 1 || names.length > RESERVATION_AFTER_MAX || names.some((name) => name === ""))
 			throw new LaneInputError(`after는 선행 레인 이름 1~${RESERVATION_AFTER_MAX}개여야 합니다.`);
 		if (new Set(names).size !== names.length) throw new LaneInputError("after에 같은 레인이 두 번 들어 있습니다.");
-		const { title } = normalizeLaneTitle(args.title);
+		const { title, titleHash } = normalizeLaneTitle(args.title);
 		if (title === "") throw new LaneInputError("작업 제목이 비어 있습니다.");
 		parseStartArgs(args, this.#deps.laneModels?.());
 		if (names.includes(slugify(title))) {
@@ -2680,6 +2679,7 @@ export class LaneManager {
 			startArgs: {
 				...args,
 				title,
+				...(titleHash === undefined ? {} : { titleHash }),
 				...(args.brief === undefined ? {} : { brief: redact(args.brief) }),
 				...(typeof args.tierReason === "string" ? { tierReason: redact(args.tierReason) } : {}),
 			},
