@@ -18,7 +18,6 @@ import {
 	UNKNOWN_NOTICE,
 	writeRestartCut,
 } from "../src/daemon/recovery";
-import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
 import { laneOriginKey } from "../src/lanes/status";
 import { buildClosedLaneQuestion } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
@@ -26,7 +25,6 @@ import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
 import { INTERIM_CLOSING } from "../src/omp/answers";
 import { OmpDriverError, type OmpFinal, type OmpState } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore, type FakeTurnMessage } from "../src/omp/fake-driver";
-import { laneUnitName } from "../src/omp/ssh-rpc-spawn";
 import { redact } from "../src/redact";
 import { peerTouchedTurnNotice } from "../src/safety/prompt";
 import type { Store } from "../src/store/db";
@@ -643,43 +641,6 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 		expect(bodies().sort()).toEqual([CONTINUE_NOTICE, INTERRUPTED_NOTICE].sort());
 	});
 
-	test("a remote lane's cut turn is neither resumed nor asserted interrupted: its answer lives on the ssh host (r64 r-lists F2, r66 F4)", async () => {
-		const originKey = laneOriginKey("remote-1");
-		const localDir = join(dir, "sess-remote-1");
-		mkdirSync(localDir, { recursive: true });
-		// A local last-answer file filed under the turn's op_ref: the old code trusted it and would also
-		// resume the turn, re-running work that may already have finished on the host.
-		writeFileSync(join(localDir, AGY_LAST_ANSWER_FILE), JSON.stringify({ opRef: "op-r1", text: "로컬에 남은 답" }));
-		store.ensureOrigin(originKey, localDir);
-		store.insertLane({
-			name: "remote-1",
-			title: "remote-1",
-			threadRef: "300000000000000001:remote-1",
-			originKey,
-			cwd: "/srv/work/proj",
-			sessionDir: "sess/remote-1",
-			meta: {
-				startedAt: clock.now(),
-				lastProgressAt: clock.now(),
-				steerSeq: 0,
-				repo: "/work/repo",
-				host: "node2",
-				remoteSessionDir: "/srv/jabbu/lanes/remote-1/session",
-			},
-		});
-		store.recordInbound({
-			originKey,
-			platformMessageId: "r1",
-			textRef: "기능 C 구현",
-			threadRef: "300000000000000001:remote-1",
-		});
-		store.markDispatched("r1", { opRef: "op-r1", entryCursor: null });
-		writeCut([{ originKey, opRef: "op-r1" }]);
-		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
-		expect(resumeRows()).toHaveLength(0);
-		expect(bodies()).toEqual([UNKNOWN_NOTICE]);
-	});
-
 	test("a closed lane's question turn (plain and !followup) still resumes", async () => {
 		writeCut([
 			laneRow("asked", "q1", buildClosedLaneQuestion("뭐 바뀌었어?"), true),
@@ -1106,163 +1067,5 @@ describe("inbound.thread_ref migration", () => {
 		} finally {
 			migrated.close();
 		}
-	});
-});
-
-describe("recovery rule (2): remote-lane scopes (r61 F5)", () => {
-	const LANE_ORIGIN = laneOriginKey("demo");
-	// The lane's omp runs under the unit named from its name and origin (`laneRemoteTargetOf`).
-	const UNIT = laneUnitName("demo", LANE_ORIGIN);
-	const ACTIVE: RunProcessResult = { code: 0, stdout: "ActiveState=active\n", timedOut: false };
-	const INACTIVE: RunProcessResult = { code: 0, stdout: "ActiveState=inactive\n", timedOut: false };
-	const STOPPED: RunProcessResult = { code: 0, stdout: "", timedOut: false };
-
-	function insertRemoteLane() {
-		store.insertLane({
-			name: "demo",
-			title: "demo",
-			threadRef: "C:1",
-			originKey: LANE_ORIGIN,
-			cwd: "/tmp/demo",
-			sessionDir: SESSION_DIR,
-			meta: { startedAt: 0, lastProgressAt: 0, steerSeq: 0, host: "h1", remoteSessionDir: "/srv/jabbu/sessions/demo" },
-		});
-	}
-
-	function insertLocalLane() {
-		store.insertLane({
-			name: "demo",
-			title: "demo",
-			threadRef: "C:1",
-			originKey: LANE_ORIGIN,
-			cwd: "/tmp/demo",
-			sessionDir: SESSION_DIR,
-			meta: { startedAt: 0, lastProgressAt: 0, steerSeq: 0 },
-		});
-	}
-
-	/** Runs a turn on the lane origin in a "previous process" and leaves its dispatched row behind. */
-	async function dispatchedLaneTurn(id: string): Promise<void> {
-		const driver = new FakeOmpDriver({ sessionDir: SESSION_DIR, store: sessions });
-		await driver.start();
-		await driver.openSession();
-		const leaf = await driver.leafId();
-		const final = nextFinal(driver);
-		const opRef = await driver.prompt("이어서");
-		store.recordInbound({
-			originKey: LANE_ORIGIN,
-			platformMessageId: id,
-			textRef: "이어서",
-			threadRef: `demo:${id}`,
-		});
-		store.markDispatched(id, { opRef, entryCursor: leaf });
-		await final;
-		await driver.stop();
-	}
-
-	/** A scripted ssh runner: each call consumes the next scripted answer in order. */
-	function scriptedRun(script: (RunProcessResult | Error)[]) {
-		const calls: string[][] = [];
-		const run: ProcessRunner = async (argv) => {
-			calls.push(argv);
-			const next = script.shift();
-			if (next === undefined) throw new Error("unexpected ssh call");
-			if (next instanceof Error) throw next;
-			return next;
-		};
-		return { run, calls };
-	}
-
-	const remoteHosts = () => ({ h1: { ssh: "user@h1.example" } });
-	const isStop = (argv: string[]) => argv.includes("stop") && argv.includes(UNIT);
-	const isShow = (argv: string[]) => argv.includes("show") && argv.includes(UNIT);
-	const hasLog = (event: string) => logLines.some((line) => line.includes(event));
-
-	test("a live scope is stopped before the second omp starts (sweep, then the pre-spawn re-probe)", async () => {
-		insertRemoteLane();
-		await dispatchedLaneTurn("m1");
-		const { run, calls } = scriptedRun([ACTIVE, STOPPED, INACTIVE, INACTIVE]);
-		const result = await recoverDispatched({
-			store,
-			driverFactory: factory(),
-			log: log(),
-			remoteHosts,
-			remoteRun: run,
-		});
-		expect(calls.filter(isStop)).toHaveLength(1);
-		expect(calls.filter(isShow)).toHaveLength(3);
-		expect(calls[0]?.[6]).toBe("user@h1.example");
-		expect(calls[0]?.slice(7)).toEqual(["systemctl", "--user", "show", "-p", "ActiveState", UNIT]);
-		expect(drivers).toHaveLength(1);
-		expect(result.interrupted).toBe(0);
-		expect(hasLog("recovery_remote_scope_reaped")).toBe(true);
-	});
-
-	test("an unreachable host refuses the second omp: no driver starts, the turn's fate is reported unknown (r61 F5, r66 F4)", async () => {
-		insertRemoteLane();
-		await dispatchedLaneTurn("m1");
-		const unreachable = new Error("ssh: connect: no route");
-		const { run, calls } = scriptedRun([unreachable, unreachable]);
-		const result = await recoverDispatched({
-			store,
-			driverFactory: factory(),
-			log: log(),
-			remoteHosts,
-			remoteRun: run,
-		});
-		expect(calls).toHaveLength(2); // sweep probe, then the pre-spawn probe
-		expect(drivers).toHaveLength(0);
-		expect(result.interrupted).toBe(0);
-		expect(result.unknown).toBe(1);
-		expect(hasLog("recovery_remote_scope_check_failed")).toBe(true);
-		expect(hasLog("recovery_open_failed")).toBe(true);
-	});
-
-	test("the boot sweep reaps a live scope even when no turn is waiting", async () => {
-		insertRemoteLane();
-		const { run, calls } = scriptedRun([ACTIVE, STOPPED, INACTIVE]);
-		const result = await recoverDispatched({
-			store,
-			driverFactory: factory(),
-			log: log(),
-			remoteHosts,
-			remoteRun: run,
-		});
-		expect(calls.filter(isStop)).toHaveLength(1);
-		expect(drivers).toHaveLength(0);
-		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 0 });
-		expect(hasLog("recovery_remote_scope_reaped")).toBe(true);
-	});
-
-	test("an inactive scope is left alone and the driver starts", async () => {
-		insertRemoteLane();
-		await dispatchedLaneTurn("m1");
-		const { run, calls } = scriptedRun([INACTIVE, INACTIVE]);
-		const result = await recoverDispatched({
-			store,
-			driverFactory: factory(),
-			log: log(),
-			remoteHosts,
-			remoteRun: run,
-		});
-		expect(calls.filter(isStop)).toHaveLength(0);
-		expect(drivers).toHaveLength(1);
-		expect(result.interrupted).toBe(0);
-	});
-
-	test("a local lane never touches ssh", async () => {
-		insertLocalLane();
-		await dispatchedLaneTurn("m1");
-		const { run, calls } = scriptedRun([]);
-		const result = await recoverDispatched({
-			store,
-			driverFactory: factory(),
-			log: log(),
-			remoteHosts,
-			remoteRun: run,
-		});
-		expect(calls).toHaveLength(0);
-		expect(drivers).toHaveLength(1);
-		expect(result.interrupted).toBe(0);
 	});
 });

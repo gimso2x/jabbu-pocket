@@ -2,17 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
-import type { ProcessRunner } from "../src/dispatch/omp";
-import { realProcessRunner } from "../src/dispatch/omp";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { laneCost } from "../src/lanes/cost";
 import { detachSummary } from "../src/lanes/manager-text";
 import { withCost } from "../src/lanes/manager-thread-io";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { LaneRow } from "../src/lanes/status";
-import { createLogger } from "../src/log";
-import { redact } from "../src/redact";
 import { conversationSessionFiles, summarizeSessionFiles } from "../src/turn/usage";
 import { commitIn, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
@@ -65,7 +60,6 @@ describe("laneCost (AC-1)", () => {
 		// Passing actual lane.sessionDir pointing to .../e1
 		const fakeLane = { sessionDir: e1Dir };
 		const result = await laneCost(fakeLane);
-		if (result === undefined) throw new Error("a local lane must have totals");
 
 		expect(result?.calls).toBe(3);
 		expect(result?.costTotal).toBeCloseTo(0.5, 4);
@@ -81,7 +75,6 @@ describe("laneCost (AC-1)", () => {
 		mkdirSync(e1Dir, { recursive: true });
 
 		const result = await laneCost({ sessionDir: e1Dir });
-		if (result === undefined) throw new Error("a local lane must have totals");
 		expect(result.calls).toBe(0);
 		expect(result.costTotal).toBe(0);
 		expect(result.files).toBe(0);
@@ -90,31 +83,15 @@ describe("laneCost (AC-1)", () => {
 	test("returns zeroes without error when sessionDir is missing or non-existent", async () => {
 		const nonExistent = join(root, "non-existent", "e1");
 		const result = await laneCost({ sessionDir: nonExistent });
-		if (result === undefined) throw new Error("a local lane must have totals");
 		expect(result.calls).toBe(0);
 		expect(result.costTotal).toBe(0);
 
 		const empty = await laneCost({ sessionDir: "" });
-		if (empty === undefined) throw new Error("a local lane must have totals");
 		expect(empty.calls).toBe(0);
 		expect(empty.costTotal).toBe(0);
 	});
 
-	test("a remote lane's cost is unknown (undefined), never a false $0 from the empty local dir", async () => {
-		const originDir = join(root, "sessions", "lane-origin-remote");
-		const e1Dir = join(originDir, "e1");
-		mkdirSync(e1Dir, { recursive: true });
-		const rec = JSON.stringify({
-			type: "message",
-			message: { role: "assistant", usage: { cost: { total: 0.9 }, input: 10, output: 5 } },
-		});
-		writeFileSync(join(e1Dir, "session.jsonl"), `${rec}\n`);
-		// Even with a session file sitting in the local dir, a remote lane's cost is unknown: its real sessions
-		// are on the host, and the local dir must not be read as $0.
-		expect(await laneCost({ sessionDir: e1Dir, meta: { host: "node2" } })).toBeUndefined();
-	});
-
-	test("withCost leaves cost undefined for a remote lane and sets it for a local lane", async () => {
+	test("withCost sets cost for a local lane", async () => {
 		const originDir = join(root, "sessions", "lane-origin-withcost");
 		const e1Dir = join(originDir, "e1");
 		mkdirSync(e1Dir, { recursive: true });
@@ -124,8 +101,6 @@ describe("laneCost (AC-1)", () => {
 		});
 		writeFileSync(join(e1Dir, "session.jsonl"), `${rec}\n`);
 		const deps = { log: { warn: () => undefined } } as unknown as LaneManagerDeps;
-		const remote = { name: "remote", sessionDir: e1Dir, meta: { host: "node2" } } as unknown as LaneRow;
-		expect((await withCost(deps, remote, { kind: "ask" })).cost).toBeUndefined();
 		const local = { name: "local", sessionDir: e1Dir, meta: {} } as unknown as LaneRow;
 		expect((await withCost(deps, local, { kind: "ask" })).cost).toEqual({ usd: 0.9, calls: 1 });
 	});
@@ -316,94 +291,5 @@ describe("LaneManager cost wiring and failure fallback (AC-2 integration)", () =
 		const detached = await h.manager.detach(started.name, { sessionFile, newFiles: [], by: "cli" });
 		expect(detached.handled).toBe(true);
 		expect(detached.text).toContain("💰 워커 세션 $0.40 (호출 1회)");
-	});
-});
-
-describe("withCost remote wiring (r63 remote-primitives F2)", () => {
-	let root: string;
-
-	beforeEach(() => {
-		root = mkdtempSync(join(tmpdir(), "lane-cost-remote-"));
-	});
-
-	afterEach(() => {
-		rmSync(root, { recursive: true, force: true });
-	});
-
-	/** The fake ssh: the stdin program runs with the local `python3 -`, ignoring the ssh target. */
-	const fakeSsh: ProcessRunner = async (_cmd, opts) =>
-		realProcessRunner(["python3", "-"], { stdin: opts.stdin, stdoutCap: opts.stdoutCap, timeoutMs: 30_000 });
-
-	function remoteLane(originKey: string) {
-		const e1Dir = join(root, originKey, "e1");
-		mkdirSync(e1Dir, { recursive: true });
-		const rec = JSON.stringify({
-			type: "message",
-			message: { role: "assistant", usage: { cost: { total: 0.3 }, input: 100, output: 50 } },
-		});
-		writeFileSync(join(e1Dir, "session.jsonl"), `${rec}\n`);
-		return {
-			sessionDir: "/srv/sessions/origin/e1",
-			name: "L-20270115-01",
-			cwd: "/srv/work/repo",
-			meta: { startedAt: 0, lastProgressAt: 0, steerSeq: 0, host: "node2", remoteSessionDir: e1Dir },
-		};
-	}
-
-	function seams(run: ProcessRunner = fakeSsh) {
-		return {
-			dispatchHosts: (): Record<string, DispatchHostConfig> => ({
-				node2: { ssh: "node2", runtime: "ssh-omp", laneSessionRoot: root },
-			}),
-			run,
-		};
-	}
-
-	test("a remote lane's totals come from the host's origin dir", async () => {
-		const totals = await laneCost(remoteLane("jabbu/work/origin-1"), seams());
-		expect(totals?.calls).toBe(1);
-		expect(totals?.costTotal).toBeCloseTo(0.3, 10);
-		expect(totals?.files).toBe(1);
-	});
-
-	test("an unreachable host is unknown, never $0", async () => {
-		const totals = await laneCost(
-			remoteLane("jabbu/work/origin-2"),
-			seams(async () => {
-				throw new Error("ssh: connect to host node2: no route");
-			}),
-		);
-		expect(totals).toBeUndefined();
-	});
-
-	test("an empty remote dir is true zeros", async () => {
-		const lane = remoteLane("jabbu/work/origin-3");
-		rmSync(join(root, "jabbu/work/origin-3", "e1", "session.jsonl"));
-		const totals = await laneCost(lane, seams());
-		expect(totals?.calls).toBe(0);
-		expect(totals?.costTotal).toBe(0);
-		expect(totals?.files).toBe(0);
-	});
-
-	test("an unresolvable host and missing seams are unknown", async () => {
-		const lane = remoteLane("jabbu/work/origin-4");
-		expect(
-			await laneCost(lane, { dispatchHosts: () => ({ other: { ssh: "other", runtime: "ssh-omp" } }), run: fakeSsh }),
-		).toBeUndefined();
-		expect(await laneCost(lane)).toBeUndefined();
-	});
-
-	test("withCost carries the remote totals onto the card, and leaves cost off when the host is unknown", async () => {
-		const logs: string[] = [];
-		const log = createLogger({ sink: (line) => logs.push(line), clock: { now: () => 0 }, redact });
-		const deps = { log, remoteLane: seams() } as unknown as LaneManagerDeps;
-		const lane = remoteLane("jabbu/work/origin-5") as unknown as LaneRow;
-		const costed = await withCost(deps, lane, { kind: "ask" });
-		expect(costed.cost).toEqual({ usd: 0.3, calls: 1 });
-		const unreachable = {
-			log,
-			remoteLane: seams(async () => ({ code: 255, stdout: "", stderr: "no route", timedOut: false })),
-		} as unknown as LaneManagerDeps;
-		expect((await withCost(unreachable, lane, { kind: "ask" })).cost).toBeUndefined();
 	});
 });

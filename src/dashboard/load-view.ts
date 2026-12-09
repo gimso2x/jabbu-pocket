@@ -62,15 +62,9 @@ export function costCardBody(cost: Section<CostLedgerInfo>): string {
 		cost.total > 0
 			? `<div class="cost-meta"><span>일평균 ${usd(avg)} · 날짜 클릭 시 상세</span><button type="button" class="button is-ghost is-sm" data-cost-day-reset hidden>전체 7일</button></div>`
 			: "";
-	const remoteNote =
-		cost.remoteHosts === undefined || cost.remoteHosts.length === 0
-			? "이 기기 세션만 집계 (원격 호스트 제외)"
-			: cost.unverifiedHosts !== undefined && cost.unverifiedHosts.length > 0
-				? `원격 ${cost.unverifiedHosts.join(", ")} 확인 불가`
-				: "원격 호스트 포함";
 	return `${days}${meta}${top === "" ? "" : `<ul class="gate-list" data-cost-all>${top}</ul>`}${dayLists}${
 		cost.total > 0 ? '<p class="note-sub" data-cost-day-empty hidden>선택한 날짜에 집계된 세션 비용이 없어요</p>' : ""
-	}<p class="note">7일 합계 ${usd(cost.total)} · 캐시 쓰기 ${cost.cacheWritePct}% · ${remoteNote}</p>`;
+	}<p class="note">7일 합계 ${usd(cost.total)} · 캐시 쓰기 ${cost.cacheWritePct}% · 이 기기 세션만 집계 (원격 호스트 제외)</p>`;
 }
 
 /** `warn` under 20% remaining, `danger` under 5%; serialized into the page script, so it stays self-contained. */

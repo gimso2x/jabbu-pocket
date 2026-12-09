@@ -31,7 +31,7 @@ export interface ConversationTurn {
 	parts: ConversationPart[];
 }
 
-export type ConversationError = "no_database" | "unknown_origin" | "no_session" | "remote_session";
+export type ConversationError = "no_database" | "unknown_origin" | "no_session";
 
 export type ThreadConversation =
 	| { ok: true; turns: ConversationTurn[]; cursor?: string }
@@ -105,7 +105,7 @@ export function readSessionConversation(file: string, before?: string): Conversa
 	return conversationFromRecords(entries, wholeFile, before, file.replace(/\.jsonl$/, ""));
 }
 
-/** Dialog turns from records already read (a local tail, or a remote lane's), as the page ending before `before`. */
+/** Dialog turns from records already read, as the page ending before `before`. */
 export function conversationFromRecords(
 	entries: Json[],
 	wholeFile: boolean,

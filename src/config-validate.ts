@@ -33,13 +33,7 @@ export const LANE_REVIEW_TIMEOUT_MAX_MS = 1_800_000;
 
 export interface ConfigWarning {
 	field: string;
-	reason:
-		| "unknown_key"
-		| "unsafe_name"
-		| "unusable"
-		| "config_key_ignored"
-		| "unknown_thinking_level"
-		| "lane_offload_no_host";
+	reason: "unknown_key" | "unsafe_name" | "unusable" | "config_key_ignored" | "unknown_thinking_level";
 }
 
 /** `loadConfig` options: `checkTokens: false` skips reading the token files; `bootChecks: false` skips the boot-only existence checks (omp overlay, wiki repos) and the git-repo checks for `taskAutoLand.repos` / `lanes.land` keys — for a live-field reload, which validates `config.json` only, and for callers that report those repos themselves. */

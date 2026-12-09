@@ -196,11 +196,6 @@ export class OmpRpcClient {
 		return this.#child?.pid;
 	}
 
-	/** Runs the spawn's cleanup hook (e.g. stops a remote systemd unit); a missing hook is a no-op. */
-	cleanup(): Promise<void> {
-		return this.#child?.cleanup?.() ?? Promise.resolve();
-	}
-
 	/** A host tool call is waiting on this process (e.g. an owner approval card) and has not been cancelled. */
 	get hasActiveToolCall(): boolean {
 		for (const controller of this.#toolCalls.values()) {

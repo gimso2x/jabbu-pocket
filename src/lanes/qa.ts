@@ -55,7 +55,6 @@ export interface LaneQaDeps {
 	run?: ProcessRunner;
 	git?: GitRunner;
 	inheritedEnv?: Record<string, string | undefined>;
-	fetchBranch?: () => Promise<void>;
 	/** Where a failed removal of a copy or the overlay is logged. */
 	log?: Pick<Logger, "warn">;
 	remoteQa?: RemoteQaDeps;
@@ -78,7 +77,6 @@ export function qaDepsOf(
 		...(reviewer.run === undefined ? {} : { run: reviewer.run }),
 		...(reviewer.git === undefined ? {} : { git: reviewer.git }),
 		...(reviewer.inheritedEnv === undefined ? {} : { inheritedEnv: reviewer.inheritedEnv }),
-		...(reviewer.fetchBranch === undefined ? {} : { fetchBranch: reviewer.fetchBranch }),
 		...remoteQaField(reviewer),
 		log,
 	};
@@ -181,7 +179,6 @@ export async function runQa(input: GateQaInput, deps: LaneQaDeps): Promise<LaneQ
 		chmodSync(deps.worktreesDir, 0o700);
 		// Leftovers of an earlier run (a killed daemon) go first: QA runs one at a time, so every entry is stale.
 		await cleanQaWorktrees(deps.worktreesDir, git, deps.log);
-		await deps.fetchBranch?.();
 		const added = await git(["-C", repo, "worktree", "add", "--detach", copy, sha]);
 		if (added.code !== 0) return inconclusive(`QA 사본 생성 실패: ${added.stderr.trim().slice(0, 160)}`);
 		try {

@@ -62,21 +62,14 @@ export function writeAgyLastAnswer(
 /**
  * The omp driver's durable answer record: the same `{opRef, text}` shape as the agy file, under a distinct name so
  * it never collides with the print driver's plain-text `agy-last-answer.txt` (raw-read by the task `read` path).
- * `lastAnswerDir` is the origin's local session dir; for a remote lane its local epoch dir, never the remote path.
  */
 export const OMP_LAST_ANSWER_FILE = "omp-last-answer.json";
 
 export function writeOmpLastAnswer(
-	options: { lastAnswerDir?: string; sessionDir: string; log?: Logger },
+	options: { sessionDir: string; log?: Logger },
 	final: Pick<OmpFinal, "opRef" | "status" | "text">,
 ): void {
-	writeLastAnswerFile(
-		options.lastAnswerDir ?? options.sessionDir,
-		OMP_LAST_ANSWER_FILE,
-		final,
-		options.log,
-		"omp.answer_failed",
-	);
+	writeLastAnswerFile(options.sessionDir, OMP_LAST_ANSWER_FILE, final, options.log, "omp.answer_failed");
 }
 
 /**

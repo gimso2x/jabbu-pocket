@@ -79,7 +79,7 @@ export async function checkLaneScope(lane: LaneRow, sha: string, git?: GitRunner
 		return { scopeViolations: undefined, scopeError: scope.length === 0 ? undefined : "레인에 worktree가 없음" };
 	}
 	try {
-		const files = await laneChangedFiles(lane.meta.remoteRepo ?? repo, baseBranch, sha, git);
+		const files = await laneChangedFiles(repo, baseBranch, sha, git);
 		const outside = scope.length === 0 ? [] : outsideScope(files, scope);
 		return {
 			scopeViolations: outside.length === 0 ? undefined : outside.slice(0, SCOPE_VIOLATIONS_MAX).map((p) => redact(p)),

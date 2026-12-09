@@ -59,7 +59,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | omp 자식 → 데몬 | 호스트 도구 호출(`HostToolDef`)뿐 | 도구 인자(비밀 경로·위험 명령·피어가 건드린 대화). 되돌릴 수 없는 일은 승인 카드로 오너에게 돌린다 | `src/safety/host-tools.ts`, `src/safety/approval.ts`, `src/safety/forbidden-paths.ts` |
 | 로컬 프로세스 → 데몬 | 같은 사용자의 `0600` 유닉스 소켓 | 루프백 밖의 HTTP, 허용하지 않은 `Host` 머리말, 인증·CSRF 없는 웹 쓰기 | `src/daemon/ipc.ts`, `src/dashboard/host-guard.ts`, `src/web/auth.ts` |
 | 데몬 → Discord 포럼 | 오너가 설정한 `channels.discord.laneForumId`가 요청 대화와 같은 서버의 포럼 | 다른 서버·포럼 아닌 채널(조용히 레인 채널로 넘어가지 않고 거부), 태그를 추측해 붙이는 일, 모호하게 실패한 글 생성의 재시도. 새 REST 쓰기 길 `POST /channels/{forum}/threads`는 멘션을 달지 않고, 선택 메서드 `ChannelPort.openForumThread`는 redacting 래퍼가 이름·시작 글을 마스킹한 뒤 넘긴다 | `src/discord/forum-post.ts`, `src/discord/forum-tags.ts`, `src/config-lane-forum.ts`, `src/channel/registry.ts` |
-| 데몬 → 원격 호스트 | 오너가 설정한 `dispatchHosts`의 ssh 대상 | 원격이 돌려준 글(로컬 워커 결과와 같은 증거 판정을 거친다). 작업 레인의 omp 세션은 `ssh -T` stdio 파이프로 같은 대상에만 말한다 | `src/tasks/ssh-omp-runtime.ts`, `src/config-dispatch-hosts.ts`, `src/omp/ssh-rpc-spawn.ts` |
+| 데몬 → 원격 호스트 | 오너가 설정한 `dispatchHosts`의 ssh 대상 | 원격이 돌려준 글(로컬 워커 결과와 같은 증거 판정을 거친다). | `src/tasks/ssh-omp-runtime.ts`, `src/config-dispatch-hosts.ts` |
 | 비공개 → 공개 | 누출 검사를 통과한 diff | 토큰·개인 경로·denylist 낱말이 든 변경, 로그·DB·채팅으로 나가는 비밀 원문 | `src/release/leak-check.ts`, `src/redact.ts`, `src/safety/secret-index.ts` |
 
 ### 1.3 입력 계보
@@ -116,7 +116,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/main.ts`, `src/cli/` | 명령줄 진입점. 명령 모듈은 그 명령을 실행할 때 읽는다(§8 콜드 스타트). 사용법 줄은 잎 모듈 `usage.ts`에만 있어서 도움말이 명령 모듈을 읽지 않는다 | `src/cli/index.ts`, `help.ts`, `usage.ts` |
 | `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머를 묶고, 시작 시 복구·종료 시 drain. 대화별 호스트 도구 선택, 드라이버 팩토리 | `daemon.ts`, `recovery.ts`, `daemon-sink.ts`, `daemon-host-tools.ts`, `bot-driver.ts` |
 | `src/core/` | 대화 하나의 직렬 액터(`OriginMailbox`)와 origin 라우팅, 채팅 명령, 세션 epoch, 턴 글 조립, 회상, 자식 프로세스 트리 종료, 공용 파일 감시 | `mailbox.ts`, `origin.ts`, `mailbox-sending.ts`, `recall.ts`, `terminate-tree.ts`, `file-watch.ts` |
-| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다 | `driver.ts`(`OmpSessionDriver`), `rpc-client.ts`, `rpc-child.ts`(자식 프로세스·종료 보고), `rpc-driver.ts`, `ssh-rpc-spawn.ts`(원격 레인 ssh 트랜스포트), `agy-driver.ts`, `agy-fallback-driver.ts` |
+| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다 | `driver.ts`(`OmpSessionDriver`), `rpc-client.ts`, `rpc-child.ts`(자식 프로세스·종료 보고), `rpc-driver.ts`, `agy-driver.ts`, `agy-fallback-driver.ts` |
 | `src/channel/` | 플랫폼과 무관한 어댑터 계약과 공용 전달 펌프 | `adapter.ts`(`ChannelAdapter`), `port.ts`(`ChannelPort`), `types.ts`(`CoreSink`), `pump.ts` |
 | `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필), 포럼 글 레인(포럼 판정·태그 선택·글 열기) | `adapter.ts`, `forum-post.ts`, `forum-tags.ts` |
 | `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 | `db.ts`, `transitions.ts`, `schema-version.ts` |

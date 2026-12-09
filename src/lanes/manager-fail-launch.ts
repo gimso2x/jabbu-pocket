@@ -9,7 +9,7 @@ import { closedDrawn } from "./sync";
 
 /** What `failLaneLaunch` needs beyond the manager deps: the worktree removal and the status sync. */
 export interface FailLaunchSeams {
-	removeWorktree: (name: string, input: LaneTree, host?: string) => Promise<string[]>;
+	removeWorktree: (name: string, input: LaneTree) => Promise<string[]>;
 	sync: (lane: LaneRow, reason: "transition" | "milestone" | "tick") => Promise<LaneRow>;
 }
 

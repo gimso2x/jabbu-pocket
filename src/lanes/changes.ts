@@ -98,9 +98,7 @@ export async function computeLaneChanges(
 	others: readonly LaneRow[],
 	git: GitRunner = changesGit,
 ): Promise<LaneChanges> {
-	const { repo, baseBranch } = lane.meta;
-	// A remote lane's branch and its base live in the host's checkout, not in the local repository.
-	const at = lane.meta.remoteRepo ?? repo;
+	const { repo: at, baseBranch } = lane.meta;
 	const sha = lane.meta.sha ?? "";
 	const empty: LaneChanges = { sha, files: 0, insertions: 0, deletions: 0, top: [], overlaps: [], baseDrift: [] };
 	if (sha === "" || at === undefined || baseBranch === undefined) {
@@ -153,7 +151,7 @@ export async function computeLaneChanges(
 	for (const other of others) {
 		if (overlaps.length >= OVERLAP_LANES_MAX) break;
 		const { branch, baseBranch: otherBase } = other.meta;
-		const otherAt = other.meta.remoteRepo ?? other.meta.repo;
+		const otherAt = other.meta.repo;
 		if (other.name === lane.name || otherAt !== at || !stillUnmerged(other)) continue;
 		if (branch === undefined || otherBase === undefined) continue;
 		try {

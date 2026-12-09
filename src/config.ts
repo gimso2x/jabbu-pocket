@@ -23,7 +23,6 @@ import {
 	dispatchHostsOf,
 	dispatchPoolOf,
 	herdrOf,
-	warnLaneOffloadWithoutHosts,
 } from "./config-dispatch-hosts";
 import { assertNoDuplicateKeys } from "./config-json";
 import { parseLaneForumId } from "./config-lane-forum";
@@ -735,7 +734,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 
 	const dispatchPool = dispatchPoolOf(configPath, root.dispatchPool);
 	const dispatchHosts = dispatchHostsOf(configPath, root.dispatchHosts, warnings);
-	warnLaneOffloadWithoutHosts(dispatchPool, dispatchHosts, warnings);
 	checkLaneLandRemotes(configPath, keptLanes.land as Record<string, LaneLandRepoConfig> | undefined, dispatchHosts);
 	if (root.recordsRepo !== undefined && !isRecordsPath(root.recordsRepo)) invalid(configPath, "recordsRepo");
 	const workerOmpArgs = optionalArgList(configPath, root, "workerOmpArgs");

@@ -1693,29 +1693,6 @@ describe("RpcOmpDriver durable answer record (r66 F1)", () => {
 		}
 	});
 
-	test("lastAnswerDir moves the record: a remote lane's local epoch dir, not the (remote) sessionDir", async () => {
-		const peer = new FakeOmpPeer();
-		peer.replies.set("prompt", () => "hold");
-		const dir = tempDir("jabbu-peer-");
-		mkdirSync(join(dir, "answers"), { recursive: true });
-		const { driver, untilFinals } = await startPeerDriver(peer, { lastAnswerDir: join(dir, "answers") }, dir);
-		try {
-			const promptPromise = driver.prompt("hello");
-			const command = await peer.command((c) => c.type === "prompt");
-			peer.push(promptResult(command.id ?? "", "completed"));
-			peer.respond(command, { data: { agentInvoked: true } });
-			const opRef = await promptPromise;
-			await untilFinals(1);
-			expect(JSON.parse(readFileSync(join(dir, "answers", OMP_LAST_ANSWER_FILE), "utf8"))).toEqual({
-				opRef,
-				text: "fake assistant text",
-			});
-			expect(existsSync(join(dir, "s", OMP_LAST_ANSWER_FILE))).toBe(false);
-		} finally {
-			await driver.stop();
-		}
-	});
-
 	test("a failed answer write only warns (omp.answer_failed) and still delivers the final", async () => {
 		const peer = new FakeOmpPeer();
 		peer.replies.set("prompt", () => "hold");

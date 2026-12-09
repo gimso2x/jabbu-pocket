@@ -109,12 +109,9 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	async #startInner(): Promise<void> {
 		const options = this.#options;
 		const env = buildChildEnv(options.env, options.baseEnv);
-		// A remote lane's session dir is remote, but the local cwd (the ssh child's own cwd) must exist here.
-		const dirs = options.remoteHost === true ? [options.cwd] : [options.cwd, options.sessionDir];
-		const problem = options.remoteHost === true ? undefined : await checkOmpRuntime(options.ompExecutable, env);
+		const problem = await checkOmpRuntime(options.ompExecutable, env);
 		if (problem) throw new OmpDriverError(problem.code, problem.message);
-		if (options.remoteHost === true) await options.remoteRuntimeCheck?.();
-		for (const dir of dirs) mkdirSync(resolve(dir), { recursive: true });
+		for (const dir of [options.cwd, options.sessionDir]) mkdirSync(resolve(dir), { recursive: true });
 		// omp builds the `ask` tool only for a UI session; a child whose dialogs reach the owner runs `rpc-ui`.
 		const args = ["--mode", options.answerDialog === undefined ? "rpc" : "rpc-ui", "--no-title"];
 		if (options.provider) args.push("--provider", options.provider);
@@ -184,11 +181,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			for (const off of this.#unsubscribers) off();
 			this.#unsubscribers = [];
 			if (this.#active === client) this.#active = undefined;
-			try {
-				await client.stop();
-			} finally {
-				await this.#cleanup(client);
-			}
+			await client.stop();
 			return;
 		}
 		this.#client = client;
@@ -330,8 +323,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		}
 	}
 
-	/** A session path the remote host owns is used as-is; a local one is resolved against the local cwd. */
-	#sessionPath = (f: string): string => (this.#options.remoteHost === true ? f : resolve(f));
+	#sessionPath = (f: string): string => resolve(f);
 	#require(): OmpRpcClient {
 		if (!this.#client) throw new OmpDriverError("not_started", "driver not started");
 		return this.#client;
@@ -433,17 +425,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	onEvent = (fn: (event: OmpEvent) => void): (() => void) => listen(this.#eventListeners, fn);
 	onExit = (fn: (info: OmpExitInfo) => void): (() => void) => listen(this.#exitListeners, fn);
 
-	/** The spawn's cleanup (e.g. stopping a remote unit) runs awaited; a failing cleanup only warns. */
-	#cleanup(client: OmpRpcClient): Promise<void> {
-		return client
-			.cleanup()
-			.catch((error: unknown) => this.#options.log?.warn("ssh_rpc_unit_stop_failed", { error: String(error) }));
-	}
-
-	/**
-	 * Ends the child and its spawn cleanup. Single-flighted: a re-entering stop() awaits the in-flight one instead
-	 * of returning while the cleanup is still running.
-	 */
+	/** Ends the child. Single-flighted: a re-entering stop() awaits the in-flight one instead of returning while it runs. */
 	stop(): Promise<void> {
 		this.#stopPromise ??= this.#stopInner().finally(() => {
 			this.#stopPromise = undefined;
@@ -464,7 +446,6 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			this.#unsubscribers = [];
 			await client.stop();
 		} finally {
-			await this.#cleanup(client);
 			this.#admitted.clear();
 			this.#early.clear();
 			if (this.#active === client) this.#active = undefined;

@@ -13,13 +13,6 @@ import { hiddenOnHost } from "./host-hidden";
 import { progressLagOf } from "./host-progress-lag";
 import { readRegularFile } from "./read-regular-file";
 import { parseRemoteRead, remoteReadArgv, remoteWriteArgv, remoteWriteError, statRemote } from "./remote-file-io";
-import {
-	type ListedSessionFile,
-	listLocalSessionFiles,
-	listRemoteSessionFileStats,
-	listRemoteSessionFiles,
-	type SessionFileStat,
-} from "./remote-session-io";
 
 export type HostResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -45,20 +38,12 @@ export interface TaskHostOps {
 	removeWorktree(input: { repo: string; worktree: string; branch: string }): Promise<void>;
 	/** Removal of a failed start's records directory (a `…/docs/tasks/<id>` path only); throws when `rm` fails, so the caller can say which side survived. */
 	removeRecords(dir: string): Promise<void>;
-	/** Removal of a remote lane's session dir (a `<laneSessionRoot>/<originKey>/e1` path only); throws when `rm` fails, so the caller can say what survived. Absent on ops that cannot remove one — their callers report the dir as left. */
-	removeSessionDir?(dir: string): Promise<void>;
 	/** Creates parent directories; refuses to overwrite an existing file. */
 	writeFile(path: string, content: string): Promise<HostResult<null>>;
 	/** `value: undefined` = the file does not exist; an unreachable host, or a file that exists but cannot be read, is a failure, never "missing". */
 	readFile(path: string): Promise<HostResult<string | undefined>>;
 	/** `(size, mtimeMs)` of each path in one host round-trip (`undefined` = absent); a host failure is `ok: false`. Absent on readers that cannot stat — their callers read instead. */
 	statFiles?(paths: readonly string[]): Promise<HostResult<readonly ({ size: number; mtimeMs: number } | undefined)[]>>;
-	/** Session files under `<originDir>/e<N>/`, newest first, head (64 KiB) for the newest ten; failure is `ok: false` (caller lists locally). */
-	listSessionFiles?(originDir: string): Promise<HostResult<readonly ListedSessionFile[]>>;
-	/** Session files under `<originDir>/e<N>/` with mtimes only (gc); failure is `ok: false` (the caller skips the lane). */
-	listRemoteSessionFileStats?(originDir: string): Promise<HostResult<readonly SessionFileStat[]>>;
-	/** Removal of one session file (`<origin>/e<N>/*.jsonl`) or epoch dir; a failure is `ok: false` (gc skips it), never a throw. */
-	removeSession?(path: string): Promise<HostResult<null>>;
 	/**
 	 * `readFile` as the file's bytes (a `sha256` file check hashes them); over ssh they travel as base64. On the local host only
 	 * a regular file is read (a symlink, FIFO or device is a failure, never a wait) and `within` keeps the read inside
@@ -223,27 +208,6 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			await mustRemove(["rm", "-rf", "--", dir], `records ${dir}`, async () => true, IO_TIMEOUT_MS);
 		},
 
-		async removeSessionDir(dir) {
-			assertPath(dir);
-			if (!/\/e1$/.test(dir)) throw new Error(`unsafe session dir: ${dir}`);
-			await mustRemove(["rm", "-rf", "--", dir], `session dir ${dir}`, async () => true, IO_TIMEOUT_MS);
-		},
-
-		async removeSession(path) {
-			assertPath(path);
-			if (!/\/e\d+(\/[^/]+\.jsonl)?$/.test(path)) return { ok: false, error: `unsafe session path: ${path}` };
-			const result = await exec(["rm", "-rf", "--", path], IO_TIMEOUT_MS);
-			if (result.timedOut || result.code !== 0)
-				return { ok: false, error: `remove ${path} failed: ${redactThenClip(result.stdout.trim(), 120)}` };
-			return { ok: true, value: null };
-		},
-
-		async listRemoteSessionFileStats(originDir) {
-			assertPath(originDir);
-			if (sshTarget === undefined) return { ok: false, error: "local gc lists the session dir itself" };
-			return listRemoteSessionFileStats(run, (remote) => sshCommand(sshTarget, remote), originDir, IO_TIMEOUT_MS);
-		},
-
 		async writeFile(path, content) {
 			assertPath(path);
 			if (sshTarget === undefined)
@@ -270,12 +234,6 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			assertPath(...paths);
 			if (sshTarget === undefined) return { ok: true, value: paths.map(statOrUndefined) };
 			return statRemote(run, (remote) => sshCommand(sshTarget, remote), paths, IO_TIMEOUT_MS);
-		},
-
-		async listSessionFiles(originDir) {
-			assertPath(originDir);
-			if (sshTarget === undefined) return { ok: true, value: listLocalSessionFiles(originDir) };
-			return listRemoteSessionFiles(run, (remote) => sshCommand(sshTarget, remote), originDir, IO_TIMEOUT_MS);
 		},
 
 		async readBytes(path, within) {

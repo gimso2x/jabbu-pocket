@@ -275,9 +275,9 @@ export const stripAcPrefix = (text: string): string => text.replace(/^AC-\d+\s*[
 export const acceptanceItems = (texts: readonly string[]): AcceptanceItem[] =>
 	texts.map((text, index) => ({ id: `AC-${index + 1}`, text: stripAcPrefix(criterionLine(text)) }));
 
-export function renderContext(meta: TaskDocsMeta, spec: NewTaskSpec, original: string): string {
+export function renderContext(doc: TaskDocsMeta, spec: NewTaskSpec, original: string): string {
 	return [
-		`# ${meta.taskId} 컨텍스트`,
+		`# ${doc.taskId} 컨텍스트`,
 		"## 요청 원문",
 		cutCodePointSafe(original.trim(), MAX_ORIGINAL_CHARS),
 		"## 배경",
@@ -285,8 +285,8 @@ export function renderContext(meta: TaskDocsMeta, spec: NewTaskSpec, original: s
 		"## 가정",
 		spec.assumptions ?? "(없음)",
 		"## 메타",
-		`- 요청 위치: ${meta.threadLink} · 등록: ${localIso(meta.registeredAt, meta.timezone)} · 위험등급: ${spec.risk}`,
-		`- 레포: ${meta.hostLabel}:${meta.repo} · 워크트리: ${meta.worktree} (branch ${meta.branch}) · 에이전트: ${meta.agent}${meta.base === undefined ? "" : ` · ${baseLine(meta.base)}`}`,
+		`- 요청 위치: ${doc.threadLink} · 등록: ${localIso(doc.registeredAt, doc.timezone)} · 위험등급: ${spec.risk}`,
+		`- 레포: ${doc.hostLabel}:${doc.repo} · 워크트리: ${doc.worktree} (branch ${doc.branch}) · 에이전트: ${doc.agent}${doc.base === undefined ? "" : ` · ${baseLine(doc.base)}`}`,
 		"",
 	].join("\n");
 }
@@ -294,14 +294,14 @@ export function renderContext(meta: TaskDocsMeta, spec: NewTaskSpec, original: s
 const bullets = (items: readonly string[]): string[] =>
 	items.length === 0 ? ["- (없음)"] : items.map((item) => `- ${item}`);
 
-export function renderSpec(meta: TaskDocsMeta, spec: NewTaskSpec, acceptance: readonly AcceptanceItem[]): string {
+export function renderSpec(doc: TaskDocsMeta, spec: NewTaskSpec, acceptance: readonly AcceptanceItem[]): string {
 	return [
 		"---",
-		`task: ${meta.taskId}`,
+		`task: ${doc.taskId}`,
 		`title: ${spec.title}`,
 		`risk: ${spec.risk}`,
-		`repo: ${meta.hostLabel}:${meta.repo}`,
-		...baseFrontmatter(meta.base),
+		`repo: ${doc.hostLabel}:${doc.repo}`,
+		...baseFrontmatter(doc.base),
 		"---",
 		"# 목표",
 		spec.goal,
