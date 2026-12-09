@@ -113,6 +113,110 @@ function env(host: { headSha: string; status: string; failHead?: boolean; badHea
 	};
 }
 
+describe("r72 F4: remoteWorktree.cleanUp preserves evidence on refusal", () => {
+	test("a dirty host worktree collects the draft and does not run beforeCleanup", async () => {
+		const { env: e, removals } = env({ headSha: SHA, status: " M a.txt\n" });
+		let cleaned = 0;
+		let preserved = 0;
+		const wt = remoteWorktree(e, row(), mode(), {
+			sha: SHA,
+			baseBranch: "main",
+			slug: "o/r",
+			beforeCleanup: async () => {
+				cleaned += 1;
+			},
+			preserveEvidence: async () => {
+				preserved += 1;
+			},
+		});
+		const note = await wt.cleanUp();
+		expect(note).toContain("지우지 않았습니다");
+		expect(removals).toHaveLength(0);
+		expect(preserved).toBe(1);
+		expect(cleaned).toBe(0);
+	});
+
+	test("a moved host HEAD collects the draft", async () => {
+		const { env: e, removals } = env({ headSha: OTHER_SHA, status: "" });
+		let preserved = 0;
+		const wt = remoteWorktree(e, row(), mode(), {
+			sha: SHA,
+			baseBranch: "main",
+			slug: "o/r",
+			preserveEvidence: async () => {
+				preserved += 1;
+			},
+		});
+		const note = await wt.cleanUp();
+		expect(note).toContain("지우지 않았습니다");
+		expect(removals).toHaveLength(0);
+		expect(preserved).toBe(1);
+	});
+
+	test("an unreadable HEAD collects the draft, like the local twin", async () => {
+		const { env: e, removals } = env({ headSha: SHA, status: "", badHead: true });
+		let cleaned = 0;
+		let preserved = 0;
+		const wt = remoteWorktree(e, row(), mode(), {
+			sha: SHA,
+			baseBranch: "main",
+			slug: "o/r",
+			beforeCleanup: async () => {
+				cleaned += 1;
+			},
+			preserveEvidence: async () => {
+				preserved += 1;
+			},
+		});
+		const note = await wt.cleanUp();
+		expect(note).toContain("지우지 않았습니다");
+		expect(removals).toHaveLength(0);
+		expect(preserved).toBe(1);
+		expect(cleaned).toBe(0);
+	});
+
+	test("a clean host worktree runs beforeCleanup and not preserveEvidence", async () => {
+		const { env: e } = env({ headSha: SHA, status: "" });
+		let cleaned = 0;
+		let preserved = 0;
+		const wt = remoteWorktree(e, row(), mode(), {
+			sha: SHA,
+			baseBranch: "main",
+			slug: "o/r",
+			beforeCleanup: async () => {
+				cleaned += 1;
+			},
+			preserveEvidence: async () => {
+				preserved += 1;
+			},
+		});
+		expect(await wt.cleanUp()).toBeUndefined();
+		expect(cleaned).toBe(1);
+		expect(preserved).toBe(0);
+	});
+
+	test("an unreachable host passes through: no draft collection, beforeCleanup runs", async () => {
+		const { env: e } = env({ headSha: SHA, status: "", down: true });
+		let cleaned = 0;
+		let preserved = 0;
+		const wt = remoteWorktree(e, row(), mode(), {
+			sha: SHA,
+			baseBranch: "main",
+			slug: "o/r",
+			beforeCleanup: async () => {
+				cleaned += 1;
+			},
+			preserveEvidence: async () => {
+				preserved += 1;
+			},
+		});
+		const note = await wt.cleanUp();
+		expect(note).toContain("원격 호스트에 닿지 못함");
+		expect(cleaned).toBe(1);
+		expect(preserved).toBe(0);
+	});
+});
+
 describe("r46 F1: remoteWorktree.cleanUp re-checks drift", () => {
 	test("a dirty host worktree is left alone: note, no removal, beforeCleanup not run", async () => {
 		const { env: e, removals } = env({ headSha: SHA, status: " M a.txt\n" });

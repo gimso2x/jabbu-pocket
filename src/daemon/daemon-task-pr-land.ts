@@ -103,10 +103,9 @@ export class DaemonTaskPrLand {
 		const { tools, seams } = this.#ctx.options.prLand ?? {};
 		// The note's content is collected while the worktree still exists.
 		const beforeCleanup = () => this.#ctx.wikiNotes?.taskDraft(row) ?? Promise.resolve();
+		const at = remote === undefined ? undefined : { ...remote, beforeCleanup, preserveEvidence: beforeCleanup };
 		const worktree =
-			remote === undefined
-				? undefined
-				: remoteWorktree(this.#remoteEnv(seams?.git ?? defaultGit), row, remote.mode, { ...remote, beforeCleanup });
+			at === undefined ? undefined : remoteWorktree(this.#remoteEnv(seams?.git ?? defaultGit), row, at.mode, at);
 		return prLandDeps({
 			seams,
 			tools,
