@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OWNER_STOPPED_TEXT } from "../src/core/mailbox-notices";
 import { OriginRouter, openBotStore } from "../src/core/origin";
@@ -12,6 +10,9 @@ import { redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const ORIGIN = "discord/dm/200000000000000031";
 
@@ -81,7 +82,7 @@ function msg(text: string): InboundRecord {
 }
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "jabbu-steer-note-"));
+	dir = tempDir("jabbu-steer-note-");
 	clock = new FakeClock();
 	store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
 	drivers = [];
@@ -110,7 +111,6 @@ beforeEach(() => {
 afterEach(async () => {
 	await router.close();
 	store.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 describe("mailbox: owner visibility of the undelivered-steer note", () => {

@@ -1,6 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	type ChunkReader,
@@ -8,13 +7,14 @@ import {
 	type SessionModelOrigin,
 	TAIL_BYTES,
 } from "../src/dashboard/session-model";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 let dir: string;
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "jabbu-session-model-"));
+	dir = tempDir("jabbu-session-model-");
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
-
 const line = (value: unknown): string => `${JSON.stringify(value)}\n`;
 const modelChange = (model: string, fallback: boolean, role?: string): string =>
 	line({ type: "model_change", model, resolvedModelIsFallback: fallback, ...(role === undefined ? {} : { role }) });

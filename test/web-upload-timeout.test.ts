@@ -1,17 +1,14 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { readdirSync } from "node:fs";
 import { saveWebUpload, webUploadRoot } from "../src/web/upload";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 let home = "";
 
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-web-upload-timeout-"));
-});
-
-afterEach(() => {
-	rmSync(home, { recursive: true, force: true });
+	home = tempDir("jabbu-web-upload-timeout-");
 });
 
 function uploadRequest(body: Uint8Array | ReadableStream<Uint8Array>): Request {

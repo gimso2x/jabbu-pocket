@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { acceptanceItems, docsDirOf, renderOutcome, renderProgress, renderSpec } from "../src/tasks/docs";
@@ -13,6 +12,9 @@ import { REMOTE_READ_PROGRAM, REMOTE_WRITE_PROGRAM } from "../src/tasks/remote-f
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { killSpawned, runMain } from "./helpers/daemon-process";
 import { unquoteRemote } from "./helpers/ssh-words";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const base = {
 	title: "로그 정리",
@@ -450,10 +452,8 @@ describe("TaskLedger", () => {
 		};
 		let dir: string;
 		beforeEach(() => {
-			dir = mkdtempSync(join(tmpdir(), "jabbu-task-land-"));
+			dir = tempDir("jabbu-task-land-");
 		});
-		afterEach(() => rmSync(dir, { recursive: true, force: true }));
-
 		test("a database without land_json gains the column, a second open is a no-op, old rows read land null", () => {
 			const path = join(dir, "old.db");
 			const old = new Database(path, { create: true, strict: true });
@@ -692,10 +692,8 @@ describe("host ops (fake runner)", () => {
 	describe("local, real temp git repo", () => {
 		let dir: string;
 		beforeEach(() => {
-			dir = mkdtempSync(join(tmpdir(), "jabbu-task-host-"));
+			dir = tempDir("jabbu-task-host-");
 		});
-		afterEach(() => rmSync(dir, { recursive: true, force: true }));
-
 		test("worktree add, docs write/read, docs commit, rollback", async () => {
 			const repo = join(dir, "repo");
 			mkdirSync(repo);

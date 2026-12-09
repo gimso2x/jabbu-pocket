@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MEDIA_MAX_AGE_MS, pruneMediaFiles } from "../src/ops/media";
 import { pruneWebUploads, sweepMedia } from "../src/ops/media-prune";
@@ -8,6 +7,9 @@ import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { serveWebFile } from "../src/web/file-serve";
 import { saveWebUpload, webUploadRoot } from "../src/web/upload";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const NOW = 1_800_000_000_000;
 const OLD = (NOW - MEDIA_MAX_AGE_MS - 60_000) / 1000;
@@ -17,13 +19,12 @@ let home = "";
 let store: Store;
 
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-web-retention-"));
+	home = tempDir("jabbu-web-retention-");
 	store = openStore({ path: join(home, "jabbu.db"), timezone: "Asia/Seoul", clock: { now: () => NOW }, redact });
 });
 
 afterEach(() => {
 	store.close();
-	rmSync(home, { recursive: true, force: true });
 });
 
 function put(dir: string, name: string, mtimeSec: number): string {
@@ -125,15 +126,11 @@ describe("web uploads live as long as the chat message that shows them", () => {
 
 	test("a missing upload root, and a symlinked one that points elsewhere, are left alone", () => {
 		expect(pruneWebUploads(join(home, "media"), new Set(), NOW)).toBe(0);
-		const elsewhere = mkdtempSync(join(tmpdir(), "jabbu-web-retention-elsewhere-"));
-		try {
-			const outside = put(elsewhere, "doc_555555555555_dddddd.txt", OLD);
-			mkdirSync(join(home, "media", "inbound"), { recursive: true });
-			symlinkSync(elsewhere, webUploadRoot(home));
-			expect(pruneWebUploads(join(home, "media"), new Set(), NOW)).toBe(0);
-			expect(existsSync(outside)).toBe(true);
-		} finally {
-			rmSync(elsewhere, { recursive: true, force: true });
-		}
+		const elsewhere = tempDir("jabbu-web-retention-elsewhere-");
+		const outside = put(elsewhere, "doc_555555555555_dddddd.txt", OLD);
+		mkdirSync(join(home, "media", "inbound"), { recursive: true });
+		symlinkSync(elsewhere, webUploadRoot(home));
+		expect(pruneWebUploads(join(home, "media"), new Set(), NOW)).toBe(0);
+		expect(existsSync(outside)).toBe(true);
 	});
 });

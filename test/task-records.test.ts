@@ -1,17 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import * as fsSync from "node:fs";
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
 import { defaultGit, type GitResult, type GitRunner } from "../src/lanes/verify";
@@ -40,6 +30,9 @@ import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { git } from "./helpers/git-fixtures";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 // 기록 분리: with `recordsRepo` the four task documents live in the records checkout,
 // never on the task branch, and `base_sha` (the worktree's HEAD at creation) is the start of the task's own commits.
@@ -77,7 +70,7 @@ function initRepo(dir: string): string {
 }
 
 beforeEach(() => {
-	root = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-task-records-")));
+	root = realpathSync(tempDir("jabbu-task-records-"));
 	repo = initRepo(join(root, "repo"));
 	recordsRepo = initRepo(join(root, "records"));
 });

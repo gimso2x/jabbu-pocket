@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { readdirSync } from "node:fs";
 import { saveWebUpload, WEB_UPLOAD_MAX_BYTES, webUploadRoot } from "../src/web/upload";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
 import { within } from "./helpers/within";
+
+const tempDir = useTempDirs();
 
 /** How long any awaited event may take before the test fails (a bound, not a sleep). */
 const WAIT_MS = 5_000;
@@ -11,11 +12,7 @@ const WAIT_MS = 5_000;
 let home = "";
 
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-web-upload-serial-"));
-});
-
-afterEach(() => {
-	rmSync(home, { recursive: true, force: true });
+	home = tempDir("jabbu-web-upload-serial-");
 });
 
 // Lets the event loop run queued microtasks and one macrotask turn, so a second upload that is free

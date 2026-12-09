@@ -1,23 +1,19 @@
 // The monitor script payload and stderr tail cuts must not split a surrogate pair: the head cap and the
 // keep-the-gate cut drop only a trailing high half, and the stderr tail drops only a leading low half.
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { beforeEach, expect, test } from "bun:test";
 import { MAX_SCRIPT_OUTPUT_CHARS, MAX_SCRIPT_STDERR_TAIL_CHARS, runScript } from "../src/monitors/script";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
 import { writeExecScript } from "./helpers/write-exec-script";
+
+const tempDir = useTempDirs();
 
 const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const TRUNCATION_MARK = "\n...[truncated]...\n";
 
 let dir: string;
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "jabbu-monitors-script-surrogate-"));
+	dir = tempDir("jabbu-monitors-script-surrogate-");
 });
-afterEach(() => {
-	rmSync(dir, { recursive: true, force: true });
-});
-
 const writeScript = (name: string, body: string): string => writeExecScript(dir, name, body);
 
 test("the stdout payload cap drops only the trailing high half", async () => {

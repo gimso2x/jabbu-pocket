@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { issueCsrfCookie } from "../src/web/auth";
 import {
@@ -9,6 +8,9 @@ import {
 	handleWebRequest,
 	type WebDashboardOptions,
 } from "../src/web/routes";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const CSRF_SECRET = Buffer.from("0123456789abcdef0123456789abcdef");
 const LOCAL_TOKEN = "local-secret-token-xyz";
@@ -21,7 +23,7 @@ function setup(jsonReadTimeoutMs?: number): {
 	headers: Record<string, string>;
 	daemonCalls: unknown[];
 } {
-	home = mkdtempSync(join(tmpdir(), "jabbu-web-json-body-"));
+	home = tempDir("jabbu-web-json-body-");
 	mkdirSync(join(home, "state"), { mode: 0o700 });
 	const localTokenPath = join(home, "state", "web-local.token");
 	writeFileSync(localTokenPath, `${LOCAL_TOKEN}\n`, { mode: 0o600 });

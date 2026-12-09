@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DeliveryItem, DeliverySource } from "../src/channel/types";
 import type { DaemonContext } from "../src/daemon/daemon-context";
@@ -10,6 +9,9 @@ import { openStore, type Store } from "../src/store/db";
 import { WebAdapter } from "../src/web/adapter";
 import { WebChannel } from "../src/web/channel";
 import { handleWebIpc } from "../src/web/ipc";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
 
@@ -21,7 +23,7 @@ afterEach(() => {
 });
 
 function setup() {
-	const dir = mkdtempSync(join(tmpdir(), "jabbu-web-adapter-attach-"));
+	const dir = tempDir("jabbu-web-adapter-attach-");
 	dirs.push(dir);
 	const clock = {
 		t: 1_700_000_000_000,

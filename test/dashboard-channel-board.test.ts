@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { taskOriginKey } from "../src/core/origin-prefixes";
@@ -15,6 +14,9 @@ import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src
 import { renderTaskWork, withoutTaskThreads } from "../src/dashboard/task-work-client";
 import { openStore } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const NOW = Date.parse("2026-11-28T01:00:00Z");
 const MIN = 60_000;
@@ -27,14 +29,12 @@ let ownHome: string;
 let peerHome: string;
 
 beforeEach(() => {
-	tempRoot = mkdtempSync(join(tmpdir(), "jabbu-channel-board-"));
+	tempRoot = tempDir("jabbu-channel-board-");
 	ownHome = join(tempRoot, "own");
 	peerHome = join(tempRoot, "bot-b");
 	mkdirSync(ownHome, { recursive: true });
 	mkdirSync(peerHome, { recursive: true });
 });
-
-afterEach(() => rmSync(tempRoot, { recursive: true, force: true }));
 
 const stubHostOps = (): TaskHostOps =>
 	({

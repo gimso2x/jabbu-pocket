@@ -1,8 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
 import type { EditMessageArgs } from "../src/discord/transport";
@@ -27,7 +26,10 @@ import { CHANNEL, hasButtons, OWNER, OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { FakeClock } from "./helpers/fake-clock";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
 import { writeExecScript } from "./helpers/write-exec-script";
+
+const tempDir = useTempDirs();
 
 const T0 = Date.UTC(2026, 5, 1, 0, 0, 0);
 const MINUTE = 60_000;
@@ -42,7 +44,7 @@ const dbPath = () => join(dir, "jabbu.db");
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "jabbu-adv-monapp-"));
+	dir = tempDir("jabbu-adv-monapp-");
 	mkdirSync(scriptsRoot());
 	mkdirSync(join(dir, "workspace"));
 	clock = new FakeClock(T0);
@@ -64,7 +66,6 @@ beforeEach(() => {
 afterEach(async () => {
 	await scheduler.idle();
 	store.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 const writeScript = (name: string, body: string): string => writeExecScript(scriptsRoot(), name, body);

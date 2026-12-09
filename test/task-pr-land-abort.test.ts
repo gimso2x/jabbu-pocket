@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { realpathSync, rmSync } from "node:fs";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonTaskPrLand } from "../src/daemon/daemon-task-pr-land";
 import type { PrTools } from "../src/lanes/pr";
 import type { TaskRow } from "../src/tasks/ledger";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 /**
  * G7: the deps of a task PR landing carried `new AbortController().signal` — a controller nothing could
@@ -15,7 +16,7 @@ import type { TaskRow } from "../src/tasks/ledger";
  */
 describe("task PR landing stop signal", () => {
 	test("stop() aborts the signal an in-flight poll read is running with", async () => {
-		const repo = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-g7-")));
+		const repo = realpathSync(tempDir("jabbu-g7-"));
 		try {
 			execFileSync("git", ["init", "-q", "-b", "main", repo]);
 			const sha = "a".repeat(40);

@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runningStatusText } from "../src/channel/text";
 import { OriginMailbox, type TurnProgress } from "../src/core/mailbox";
@@ -15,6 +13,9 @@ import { redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const ORIGIN = "discord/dm/200000000000000021";
 const PEER = "100000000000000077";
@@ -94,7 +95,7 @@ const toolEnd = (id: string | undefined, command: string, isError = false): OmpE
 });
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "jabbu-steer-cap-"));
+	dir = tempDir("jabbu-steer-cap-");
 	clock = new FakeClock();
 	store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
 	opened = [];
@@ -106,7 +107,6 @@ beforeEach(() => {
 
 afterEach(() => {
 	store.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 describe("mailbox: steer cap", () => {

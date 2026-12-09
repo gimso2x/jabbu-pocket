@@ -1,13 +1,15 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LiveView } from "../src/core/live-turn";
 import { agyTranscriptFile, readAgyConversation, readThreadLive } from "../src/dashboard/agy-conversation";
 import { startDashboardServer } from "../src/dashboard/server";
 import { readThreadConversation } from "../src/dashboard/thread-conversation";
 import { openStore } from "../src/store/db";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const NOW = Date.parse("2026-11-26T10:00:00Z");
 const MINUTE = 60_000;
@@ -15,10 +17,8 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 
 let root: string;
 beforeEach(() => {
-	root = mkdtempSync(join(tmpdir(), "jabbu-agy-conv-"));
+	root = tempDir("jabbu-agy-conv-");
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
-
 function seedOrigin(home: string, originKey: string, sessionDir: string): void {
 	const dbPath = join(home, "jabbu.db");
 	mkdirSync(home, { recursive: true });
