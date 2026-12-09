@@ -781,6 +781,10 @@ export class MonitorLedger {
 			.values(monitorId) as Array<[number | null]>;
 		return rows[0]?.[0] ?? 0;
 	}
+	countSkippedAfter(monitorId: string, afterSlotAt: number): number {
+		const sql = "SELECT COUNT(*) AS n FROM monitor_slots WHERE monitor_id = ? AND state = 'skipped' AND slot_at > ?";
+		return this.#db.query<{ n: number }, [string, number]>(sql).get(monitorId, afterSlotAt)?.n ?? 0;
+	}
 
 	/** Wall times of the last hour's fires: seeds the hourly cap (slot rows cannot tell admitted from skipped). */
 	recentFireTimes(monitorId: string, since: number): number[] {

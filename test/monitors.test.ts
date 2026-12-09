@@ -554,6 +554,43 @@ describe("monitors: restart catch-up", () => {
 		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
 	});
 
+	test("minutely monitor down for 48h: a restart mid-drain still records every skipped slot", async () => {
+		behavior.holdTurns = true;
+		const monitor = cronMonitor("* * * * *");
+		clock.advance(48 * HOUR);
+		const summary = await run();
+		const slots = () => store.monitors.listSlots(monitor.id);
+		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
+		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
+		expect(summary.claimed).toBe(24);
+		// 1439 too-old fires (first 24h, 1000 rowed) + 1417 over-limit fires (last 24h past the 24 replays).
+		expect(summary.skippedCatchUp).toBe(1439 + 1417);
+		expect(slots().filter((s) => s.state === "claimed")).toHaveLength(24);
+		// One tick records only the per-tick cap; the rest carries over to the following ticks.
+		expect(age()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
+		expect(over()).toBe(0);
+		// The cursor stays at the outage's start, not `now`: the drain resumes from the rows already recorded.
+		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(T0);
+		// Restart mid-drain: a new scheduler on the same store, same clock — the in-memory carry is gone.
+		scheduler.stop();
+		scheduler = new MonitorScheduler({
+			store,
+			router,
+			clock,
+			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+			scriptsRoot: scriptsRoot(),
+			workspaceDir: join(dir, "workspace"),
+			homeDir: dir,
+			frozen: () => frozenState,
+		});
+		scheduler.start();
+		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1)
+			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
+		expect(age()).toBe(1000);
+		expect(over()).toBe(1417);
+		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+	});
+
 	test("minutely monitor down for 366 days: the tail count is capped instead of walking ~527k fires", async () => {
 		behavior.holdTurns = true;
 		const monitor = cronMonitor("* * * * *");
