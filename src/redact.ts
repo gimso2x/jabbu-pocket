@@ -233,9 +233,9 @@ const URL_USERINFO_PATTERN = /(?<![A-Za-z0-9+.-])([A-Za-z0-9+.-]+:\/\/[^\s/:@?#]
 const URL_SIGNED_QUERY_PATTERN =
 	/([?&](?:X-Amz-Signature|X-Amz-Security-Token|X-Goog-Signature|Signature|sig|token|access_token|api[_-]?key|client[_-]?secret|password|passwd|secret)=)[^&\s#"'<>)]+/gi;
 
-export const redact: Redactor = (text) =>
+const redactSecrets: Redactor = (text) =>
 	maskKnownFragments(
-		maskWrappedShapes(maskHomePath(text))
+		maskWrappedShapes(text)
 			.replace(SECRET_PATTERN, REDACTED)
 			.replace(JWT_PATTERN, REDACTED)
 			.replace(TOKEN_FIELD_PATTERN, `$1${REDACTED}`)
@@ -243,6 +243,7 @@ export const redact: Redactor = (text) =>
 			.replace(URL_USERINFO_PATTERN, `$1${REDACTED}`)
 			.replace(URL_SIGNED_QUERY_PATTERN, `$1${REDACTED}`),
 	);
+export const redact: Redactor = (text) => maskHomePath(redactSecrets(text));
 
 export { maskPersonal } from "./redact-personal";
 

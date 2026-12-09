@@ -193,9 +193,12 @@ const restore = async (
 		deps.out(`omp_update stage=rollback ok=false detail=${detail}`);
 		return { ok: false, detail };
 	}
-	const check = await checkInstall(deps, snap.executable);
+	const check = await checkInstall(deps, snap.executable).catch((error) => ({
+		ok: false,
+		detail: String(error instanceof Error ? error.message : error),
+	}));
 	if (!check.ok) {
-		const failed = `restored link to ${snap.target} but ${check.detail}`;
+		const failed = `restored link to ${snap.target} but ${deps.verifyInstall ? "" : "--version failed: "}${check.detail}`;
 		steps.push(`rollback failed: ${failed}`);
 		deps.out(`omp_update stage=rollback ok=false detail=${failed}`);
 		return { ok: false, detail: failed };
@@ -204,20 +207,16 @@ const restore = async (
 	deps.out(`omp_update stage=rollback ok=true target=${snap.target} version=${check.detail}`);
 	return { ok: true, detail: `restored ${snap.target} (version ${check.detail})` };
 };
-
 /**
- * The short install-point check (after a swap, and on the restored link of a rollback): the link resolves and the
- * binary answers. `verifyInstall` (the CLI's runtime check + `--version`) wins when provided; otherwise `--version`
- * through the link is the check. A throw is a failed check.
+ * The short install-point check (after a swap, and on a rollback's restored link): the link resolves and the binary
+ * answers. `verifyInstall` (runtime check + `--version`) wins when provided; otherwise `--version` is the check.
  */
 const checkInstall = async (deps: OmpUpdaterDeps, exe: string): Promise<{ ok: boolean; detail: string }> => {
+	if (deps.verifyInstall !== undefined) return deps.verifyInstall(exe);
 	try {
-		return deps.verifyInstall !== undefined
-			? await deps.verifyInstall(exe)
-			: { ok: true, detail: await deps.versionOf(exe) };
+		return { ok: true, detail: await deps.versionOf(exe) };
 	} catch (error) {
-		const detail = error instanceof Error ? error.message : String(error);
-		return { ok: false, detail: deps.verifyInstall === undefined ? `--version failed: ${detail}` : detail };
+		return { ok: false, detail: error instanceof Error ? error.message : String(error) };
 	}
 };
 
