@@ -14,8 +14,8 @@ import { type LaneRow, taskOriginKey } from "../lanes/status";
 import {
 	buildClosedLaneQuestion,
 	DISCORD_LANE_CHANNEL_MISSING,
-	isOwnerAcceptText,
 	type LaneTrigger,
+	notDoneLaneCommand,
 	parsePrCommand,
 	parsePrWatchCommand,
 } from "../lanes/trigger";
@@ -140,8 +140,10 @@ export class DaemonInbound {
 					if (lane.status === "paused") this.#heldLaneNotice(lane);
 					// The core settles these itself; they never reach the lane's omp session.
 					const refusal = closedAs === "reopen" ? ctx.lanes?.reopenRefusal(lane) : undefined;
-					if (closedAs === "land" || closedAs === "discard") {
-						void this.#settleLaneCommand(row, lane.name, { kind: closedAs });
+					const laneCommand =
+						closedAs === "land" || closedAs === "discard" ? closedAs : notDoneLaneCommand(lane.status, message.text);
+					if (laneCommand !== undefined) {
+						void this.#settleLaneCommand(row, lane.name, { kind: laneCommand });
 						return {};
 					}
 					// `!pr …` marks the closed lane's work as a GitHub PR; the lane session never sees it.
@@ -152,10 +154,6 @@ export class DaemonInbound {
 							lane.name,
 							"problem" in prCommand ? { kind: "refused", text: prCommand.problem } : { kind: "pr", ...prCommand },
 						);
-						return {};
-					}
-					if (lane.status === "not-done" && isOwnerAcceptText(message.text)) {
-						void this.#settleLaneCommand(row, lane.name, { kind: "accept" });
 						return {};
 					}
 					if (refusal !== undefined) {
@@ -352,7 +350,7 @@ export class DaemonInbound {
 	}
 
 	/**
-	 * `머지해` / `폐기해` in a closed lane's thread, `닫아` in a `not-done` lane's thread (or a `!reopen` the lane
+	 * `머지해` / `폐기해` in a closed lane's thread, `닫아` / `폐기해` in a `not-done` lane's thread (or a `!reopen` the lane
 	 * cannot take: `refusal`): settled with the core's own answer like a lane start — the lane's omp session never
 	 * sees it. The answer is recorded once the landing ended; a landing cut off by a restart is finished by the lane
 	 * tick and shown on the lane's card.
