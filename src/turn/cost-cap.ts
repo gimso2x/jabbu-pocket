@@ -234,7 +234,7 @@ const inWindowAt = (at: number, from: number, to: number): boolean => {
 function subAgentFiles(dir: string): string[] {
 	if (!existsSync(dir)) return [];
 	return [...new Bun.Glob("**/*.jsonl").scanSync({ cwd: dir })]
-		.filter((rel) => rel.split("/").length <= SUB_AGENT_DEPTH)
+		.filter((rel) => rel.split(/[\\/]/).length <= SUB_AGENT_DEPTH)
 		.map((rel) => join(dir, rel));
 }
 
