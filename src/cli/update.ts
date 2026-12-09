@@ -269,7 +269,14 @@ export async function updateCommand(
 	if (journal !== undefined && toSha === journal.head)
 		return refuse(`대상 ${toTag}가 코드 롤백의 원인 커밋 ${short(journal.head)}입니다; 고친 릴리즈를 기다리세요`);
 	const onMain = branch === "main" && headSha === mainSha;
-	if (onMain && mainSha === toSha) return finish({ result: "already", apply: "skipped", rc: 0 });
+	if (onMain && mainSha === toSha) {
+		// A previous run may have moved main and then failed the install: the checkout claims the new tag while its
+		// dependencies are missing, so `already` verifies the install instead of trusting the ref (r69 F2). When the
+		// install is not ok the run falls through to the normal path below, which re-installs and applies instead of
+		// reporting `already` with deps missing.
+		const installed = await deps.ensureDeps(repoDir);
+		if (installed.ok) return finish({ result: "already", apply: "skipped", rc: 0 });
+	}
 
 	const rolledBack = journal !== undefined && branch === "" && headSha === journal.lastGood;
 	if (!onMain && !rolledBack)
@@ -293,7 +300,8 @@ export async function updateCommand(
 
 	// New dependencies first: a release that imports a new package would fail the child apply at boot.
 	const installed = await deps.ensureDeps(repoDir);
-	if (!installed.ok) return fail(`의존성 설치 실패: ${installed.detail} (main은 이미 ${toTag}입니다)`);
+	if (!installed.ok)
+		return fail(`의존성 설치 실패: ${installed.detail} (main은 이미 ${toTag}입니다); jb apply로 다시 설치하세요`);
 	if (journal !== undefined && !json) deps.err("update: 다음 재시작(apply) 때 코드 롤백 기록이 정리됩니다\n");
 	if (values["no-restart"] === true) return finish({ result: "updated", apply: "skipped", rc: 0 });
 
