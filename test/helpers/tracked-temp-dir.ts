@@ -1,3 +1,4 @@
+import { afterAll } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,4 +22,21 @@ export function disposableTempDir(cleanups: (() => void)[], prefix: string): str
 	const dir = mkdtempSync(join(tmpdir(), prefix));
 	cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
 	return dir;
+}
+
+/**
+ * Call once at the top level of a test file: `const tempDir = useTempDirs();`. `tempDir(prefix)` makes a directory
+ * under the OS temp dir; every directory it made is removed in this file's `afterAll`, after all of the file's tests
+ * (and the `afterEach` hooks) ran. Not for tests that need the directory gone earlier or released late by a process.
+ */
+export function useTempDirs(): (prefix: string) => string {
+	const dirs: string[] = [];
+	afterAll(() => {
+		for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+	});
+	return (prefix) => {
+		const dir = mkdtempSync(join(tmpdir(), prefix));
+		dirs.push(dir);
+		return dir;
+	};
 }

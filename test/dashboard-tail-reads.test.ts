@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readAgyConversation } from "../src/dashboard/agy-conversation";
 import { readSessionConversation } from "../src/dashboard/thread-conversation";
 import { readSessionTrace } from "../src/dashboard/trace";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const T0 = Date.parse("2026-11-20T10:00:00Z");
 const iso = (ms: number): string => new Date(T0 + ms).toISOString();
@@ -38,7 +40,7 @@ const toolResultEntry = (callId: string, at: number, text: string) => ({
 
 /** 60 dialogs, ~100 KiB each: the last page must come from the file's tail, not a whole-file read. */
 function bigSessionFile(): string {
-	dir = mkdtempSync(join(tmpdir(), "jabbu-tail-reads-"));
+	dir = tempDir("jabbu-tail-reads-");
 	const file = join(dir, "s.jsonl");
 	const lines: string[] = [];
 	for (let n = 1; n <= 60; n += 1) {
@@ -83,7 +85,7 @@ describe("tail reads of large session files", () => {
 	});
 
 	test("readAgyConversation pages 60 turns from the tail", () => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-tail-reads-"));
+		dir = tempDir("jabbu-tail-reads-");
 		const file = join(dir, "transcript.jsonl");
 		const lines: string[] = [];
 		let step = 0;
@@ -116,7 +118,7 @@ describe("tail reads of large session files", () => {
 	});
 
 	test("readSessionTrace traces only the last turn of a large session", () => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-tail-reads-"));
+		dir = tempDir("jabbu-tail-reads-");
 		const file = join(dir, "s.jsonl");
 		const lines: string[] = [];
 		for (let n = 1; n <= 60; n += 1) {
@@ -137,7 +139,7 @@ describe("tail reads of large session files", () => {
 		// The kept entry sits before the 1 MiB tail; the tool result it kept arrives after it, so a full
 		// read counts 0 summarised tools while a tail read must report no count, not the `-1` fallback 1.
 		const build = (padded: boolean): string => {
-			dir = mkdtempSync(join(tmpdir(), "jabbu-tail-reads-"));
+			dir = tempDir("jabbu-tail-reads-");
 			const file = join(dir, "s.jsonl");
 			const lines: string[] = [JSON.stringify(userEntry("keep-me", 100, "kept"))];
 			if (padded) {
@@ -167,14 +169,13 @@ describe("tail reads of large session files", () => {
 			return (trace.root.children ?? []).find((span) => span.id === "a-after");
 		};
 		expect(afterOf(build(false))?.compactedTools).toBe(0);
-		rmSync(dir, { recursive: true, force: true });
 		dir = "";
 		expect(afterOf(build(true))?.compactedTools).toBeUndefined();
 	});
 
 	test("a tool result cut at 4000 units inside an emoji keeps no lone surrogate (r65 fresh-owner-code F4)", () => {
 		const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-		dir = mkdtempSync(join(tmpdir(), "jabbu-tail-reads-"));
+		dir = tempDir("jabbu-tail-reads-");
 		const file = join(dir, "s.jsonl");
 		const lines = [
 			JSON.stringify(userEntry("u1", 1000, "go")),
@@ -192,7 +193,7 @@ describe("tail reads of large session files", () => {
 	});
 
 	test("a session file that is gone reads as no_session, not a throw (r34 F8)", () => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-tail-reads-"));
+		dir = tempDir("jabbu-tail-reads-");
 		expect(readSessionTrace(join(dir, "gone.jsonl"), T0 + 1000, false)).toEqual({
 			ok: false,
 			error: "no_session",

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Daemon } from "../src/daemon/daemon";
 import { dispatchEnv } from "../src/dispatch/omp";
@@ -18,6 +17,9 @@ import { landTask, type TaskLandDeps, taskLandHold } from "../src/tasks/land";
 import type { TaskRow } from "../src/tasks/ledger";
 import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const CHANNEL = "111111111111111111";
 const THREAD = "222222222222222222";
@@ -43,7 +45,7 @@ let judge: (row: TaskRow) => Promise<TaskEvaluation>;
 let landCalls: number;
 
 beforeEach(async () => {
-	root = mkdtempSync(join(tmpdir(), "jabbu-task-land-"));
+	root = tempDir("jabbu-task-land-");
 	origin = join(root, "origin.git");
 	repo = join(root, "repo");
 	execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin], { env: dispatchEnv(process.env) });
@@ -81,7 +83,6 @@ beforeEach(async () => {
 afterEach(async () => {
 	await daemon.stop();
 	home.remove();
-	rmSync(root, { recursive: true, force: true });
 });
 
 const commitFile = (dir: string, name: string, text: string, message: string): string => {

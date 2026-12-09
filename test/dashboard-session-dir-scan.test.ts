@@ -1,34 +1,22 @@
 // A kept directory scan must answer what `existsSync(agy marker)` + `newestSessionFile` answer after every change.
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-	existsSync,
-	linkSync,
-	mkdirSync,
-	mkdtempSync,
-	rmSync,
-	symlinkSync,
-	unlinkSync,
-	utimesSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, linkSync, mkdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readEditOverlaps } from "../src/dashboard/edit-overlap";
 import { createSessionDirScanner } from "../src/dashboard/session-dir-scan";
 import { newestSessionFile } from "../src/omp/session-heal";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 let root: string;
 let dir: string;
 beforeEach(() => {
-	root = mkdtempSync(join(tmpdir(), "session-dir-scan-"));
+	root = tempDir("session-dir-scan-");
 	dir = join(root, "e1");
 	mkdirSync(dir);
 });
-afterEach(() => {
-	rmSync(root, { recursive: true, force: true });
-});
-
 const oracle = (d: string) => ({
 	agy: existsSync(join(d, "agy-conversation.json")),
 	newest: existsSync(d) ? newestSessionFile(d) : undefined,

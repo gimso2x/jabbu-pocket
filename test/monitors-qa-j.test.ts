@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { monitorOrigin, openMonitorLedger } from "../src/monitors/ledger";
 import { applyMonitors, exportMonitors, type PortableContext } from "../src/monitors/portable";
@@ -10,6 +9,9 @@ import { redact } from "../src/redact";
 import { openStore } from "../src/store/db";
 import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
 import { killSpawned, runCliCapture } from "./helpers/daemon-process";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const DM_ORIGIN = `discord/dm/${OWNER_DM}`;
 
@@ -17,7 +19,7 @@ let dir: string;
 let ctx: PortableContext;
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "jabbu-monitors-qa-j-"));
+	dir = tempDir("jabbu-monitors-qa-j-");
 	mkdirSync(join(dir, "scripts"));
 	mkdirSync(join(dir, "workspace"));
 	ctx = { scriptsRoot: join(dir, "scripts"), workspaceDir: join(dir, "workspace"), defaultTimezone: "Asia/Seoul" };
@@ -25,7 +27,6 @@ beforeEach(() => {
 
 afterEach(() => {
 	killSpawned();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 function ledger() {

@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonContext } from "../src/daemon/daemon-context";
@@ -12,6 +12,9 @@ import { TaskLedger } from "../src/tasks/ledger";
 import { TASK_SCHEMA } from "../src/tasks/ledger-schema";
 import { headlessRuntime, runtimeFor } from "../src/tasks/runtime";
 import { fakeMailbox, type LocalTask, localTask } from "./helpers/local-task";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const signal = new AbortController().signal;
 const dirs: string[] = [];
@@ -143,7 +146,7 @@ describe("headlessRuntime (AC-2)", () => {
 		expect(await runtime.read(row)).toEqual({ ok: true, output: "" });
 		mailbox.files.set(origin, join(tmpdir(), "jabbu-no-such-session.jsonl"));
 		expect(await runtime.read(row)).toEqual({ ok: true, output: "" });
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-headless-"));
+		const dir = tempDir("jabbu-headless-");
 		dirs.push(dir);
 		const file = join(dir, "s.jsonl");
 		const token = ["xox", "b-TEST-0-fakefake"].join("");
@@ -162,7 +165,7 @@ describe("headlessRuntime (AC-2)", () => {
 	});
 
 	test("AC-6: an agy row reads the print driver's last answer from the session dir, with no driver alive", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-headless-agy-"));
+		const dir = tempDir("jabbu-headless-agy-");
 		dirs.push(dir);
 		const token = ["xox", "b-TEST-0-fakefake"].join("");
 		writeFileSync(join(dir, AGY_LAST_ANSWER_FILE), `PROGRESS S2 끝 ${token}`);

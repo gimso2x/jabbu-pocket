@@ -1,13 +1,14 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openBotStore } from "../src/core/origin";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import type { LaneRow } from "../src/lanes/status";
 import { laneDurationSamples } from "../src/store/lane-duration";
 import { typicalDuration } from "../src/store/turn-duration";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const NOW = Date.parse("2026-11-21T00:00:00Z");
 const MIN = 60_000;
@@ -38,51 +39,47 @@ describe("lane ETA", () => {
 	});
 
 	test("patching a closed lane (discarding its land record) does not move its close time", () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-lane-eta-"));
+		const dir = tempDir("jabbu-lane-eta-");
+		let now = NOW - 60 * DAY_MS;
+		const clock = { now: () => now };
+		const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
 		try {
-			let now = NOW - 60 * DAY_MS;
-			const clock = { now: () => now };
-			const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
-			try {
-				const open = (name: string): void => {
-					store.insertLane({
-						name,
-						title: name,
-						threadRef: `1:${name}`,
-						originKey: `jabbu/work/${name}`,
-						cwd: "/c",
-						sessionDir: "/s",
-						meta: { startedAt: now, lastProgressAt: now, steerSeq: 0 },
-					});
-				};
-				const close = (name: string): number => {
-					store.transitionLane(name, "done-claimed", { event: "claim" });
-					store.transitionLane(name, "closed", { event: "closed" });
-					return now;
-				};
-				// Lane A: 10 minutes of work, closed 60 days ago; its land record is discarded today.
-				open("old");
-				now += 10 * MIN;
-				const oldClosedAt = close("old");
-				// Lane B: 20 minutes of work, closed 10 days ago; patched today too.
-				now = NOW - 10 * DAY_MS;
-				open("recent");
-				now += 20 * MIN;
-				const recentClosedAt = close("recent");
-				now = NOW;
-				for (const name of ["old", "recent"]) {
-					store.patchLane(name, { event: "discarded" }, { land: { state: "discarded", attempts: 0 } });
-				}
-				expect(store.getLane("old")?.updatedAt).toBe(oldClosedAt);
-				expect(store.getLane("recent")?.updatedAt).toBe(recentClosedAt);
-				// Only the recent lane is a sample, with its true 20-minute duration: the 60-day-old lane
-				// does not re-enter the window with an inflated 60-day duration.
-				expect(store.laneDurationSamples()).toEqual([20 * MIN]);
-			} finally {
-				store.close();
+			const open = (name: string): void => {
+				store.insertLane({
+					name,
+					title: name,
+					threadRef: `1:${name}`,
+					originKey: `jabbu/work/${name}`,
+					cwd: "/c",
+					sessionDir: "/s",
+					meta: { startedAt: now, lastProgressAt: now, steerSeq: 0 },
+				});
+			};
+			const close = (name: string): number => {
+				store.transitionLane(name, "done-claimed", { event: "claim" });
+				store.transitionLane(name, "closed", { event: "closed" });
+				return now;
+			};
+			// Lane A: 10 minutes of work, closed 60 days ago; its land record is discarded today.
+			open("old");
+			now += 10 * MIN;
+			const oldClosedAt = close("old");
+			// Lane B: 20 minutes of work, closed 10 days ago; patched today too.
+			now = NOW - 10 * DAY_MS;
+			open("recent");
+			now += 20 * MIN;
+			const recentClosedAt = close("recent");
+			now = NOW;
+			for (const name of ["old", "recent"]) {
+				store.patchLane(name, { event: "discarded" }, { land: { state: "discarded", attempts: 0 } });
 			}
+			expect(store.getLane("old")?.updatedAt).toBe(oldClosedAt);
+			expect(store.getLane("recent")?.updatedAt).toBe(recentClosedAt);
+			// Only the recent lane is a sample, with its true 20-minute duration: the 60-day-old lane
+			// does not re-enter the window with an inflated 60-day duration.
+			expect(store.laneDurationSamples()).toEqual([20 * MIN]);
 		} finally {
-			rmSync(dir, { recursive: true, force: true });
+			store.close();
 		}
 	});
 

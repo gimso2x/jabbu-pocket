@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { laneCost } from "../src/lanes/cost";
@@ -11,6 +10,9 @@ import type { LaneRow } from "../src/lanes/status";
 import { conversationSessionFiles, summarizeSessionFiles } from "../src/turn/usage";
 import { commitIn, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const CHANNEL = "100000000000000001";
 const GUILD = "200000000000000001";
@@ -19,11 +21,7 @@ describe("laneCost (AC-1)", () => {
 	let root: string;
 
 	beforeEach(() => {
-		root = mkdtempSync(join(tmpdir(), "lane-cost-test-"));
-	});
-
-	afterEach(() => {
-		rmSync(root, { recursive: true, force: true });
+		root = tempDir("lane-cost-test-");
 	});
 
 	test("sums costTotal and calls across all epochs and subagents from dirname(lane.sessionDir)", async () => {
@@ -188,7 +186,7 @@ describe("LaneManager cost wiring and failure fallback (AC-2 integration)", () =
 	let h: LaneHarness;
 
 	beforeEach(() => {
-		home = mkdtempSync(join(tmpdir(), "lane-cost-mgr-home-"));
+		home = tempDir("lane-cost-mgr-home-");
 		repos = [];
 		h = laneHarness(home);
 		h.transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
@@ -197,7 +195,6 @@ describe("LaneManager cost wiring and failure fallback (AC-2 integration)", () =
 	afterEach(() => {
 		h.close();
 		for (const r of repos) removeRepoAndWorktrees(r);
-		rmSync(home, { recursive: true, force: true });
 	});
 
 	test("posts card with cost calculated from sessions, or $0.00 (호출 0회) if no sessions", async () => {

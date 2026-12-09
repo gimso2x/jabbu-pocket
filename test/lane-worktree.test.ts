@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { laneLandBlockers } from "../src/lanes/land";
 import { LaneInputError } from "../src/lanes/manager-constants";
@@ -10,6 +9,9 @@ import { localDay } from "../src/time";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { LANE_START, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const DAY = localDay(LANE_START, "Asia/Seoul");
 
@@ -91,7 +93,7 @@ describe("lane start creates its own worktree and branch (AC-1)", () => {
 
 describe("lane start refusals and concurrency (AC-2)", () => {
 	test("a path outside any git repository is refused: no row, no thread, no worktree", async () => {
-		const plain = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-lane-plain-")));
+		const plain = realpathSync(tempDir("jabbu-lane-plain-"));
 		repos.push(plain);
 		const h = laneHarness(home.dir);
 		const refused = await h.manager.start({ title: "plain", cwd: plain, channel: CHANNEL }).catch((e: unknown) => e);

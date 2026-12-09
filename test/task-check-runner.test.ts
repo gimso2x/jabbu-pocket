@@ -1,8 +1,5 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, setSystemTime, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
 import { runCheckJob } from "../src/tasks/check-job";
 import { CHECK_RETRY_MS, type CheckJobEnd, TaskCheckRunner } from "../src/tasks/check-runner";
@@ -17,6 +14,9 @@ import { TaskSweeper } from "../src/tasks/sweeper";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const T0 = Date.parse("2026-11-20T01:00:00Z");
 const HEAD = "a".repeat(40);
@@ -711,7 +711,7 @@ describe("TaskCheckRunner: the sweep never waits for a check process", () => {
 			order.push(`git ${args[2]}`);
 			return { code: 1, stdout: "", stderr: "stop here" };
 		};
-		const worktree = mkdtempSync(join(tmpdir(), "check-runner-land-"));
+		const worktree = tempDir("check-runner-land-");
 		const row = { taskId: "T-1", status: "review", host: null, worktree, branch: "b", repo: "/r" } as TaskRow;
 		const landing = landTask(row, {
 			git,
@@ -727,7 +727,6 @@ describe("TaskCheckRunner: the sweep never waits for a check process", () => {
 		});
 		ended.open();
 		await landing;
-		rmSync(worktree, { recursive: true, force: true });
 		expect(order[0]).toBe("check stopped");
 		expect(order.slice(1).length).toBeGreaterThan(0);
 	});

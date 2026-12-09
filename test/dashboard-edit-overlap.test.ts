@@ -1,8 +1,7 @@
 // T-20261125-08 item 2: sessions that edit the same file (15 min) or the same checkout (10 min).
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	findOverlaps,
@@ -17,18 +16,17 @@ import { inboxAttention } from "../src/dashboard/inbox";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import type { DashboardSnapshot, TaskInfo, ThreadInfo } from "../src/dashboard/snapshot";
 import { turnOf } from "../src/dashboard/turn";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");
 const MIN = 60_000;
 
 let root: string;
 beforeEach(() => {
-	root = mkdtempSync(join(tmpdir(), "edit-overlap-"));
+	root = tempDir("edit-overlap-");
 });
-afterEach(() => {
-	rmSync(root, { recursive: true, force: true });
-});
-
 type Call = { tool: string; at: number; path?: string; paths?: string[]; command?: string };
 
 /** A session jsonl whose assistant messages hold one tool call each, as omp writes them. */

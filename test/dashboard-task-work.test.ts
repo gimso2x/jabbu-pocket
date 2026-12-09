@@ -1,6 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { renderItemDetail, renderTaskDetail } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
@@ -9,6 +7,9 @@ import { renderTaskWork } from "../src/dashboard/task-work-client";
 import { taskOriginKey } from "../src/lanes/status";
 import { openStore } from "../src/store/db";
 import { emptySnapshot, stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const NOW = Date.parse("2026-11-26T00:00:00Z");
 const TASK_ID = "T-20261126-01";
@@ -120,10 +121,8 @@ describe("AC-1: 작업 내역 panel", () => {
 describe("AC-1: snapshot", () => {
 	let home: string;
 	beforeEach(() => {
-		home = mkdtempSync(join(tmpdir(), "jabbu-task-work-"));
+		home = tempDir("jabbu-task-work-");
 	});
-	afterEach(() => rmSync(home, { recursive: true, force: true }));
-
 	test("TaskInfo.runtime is the row's runtime, and turns.threads carries no jabbu/task/ origin", async () => {
 		const store = openStore({
 			timezone: "Asia/Seoul",

@@ -1,8 +1,7 @@
 // Round 51 (quota & fallback): `chargeSessionWindow` and the session-file tail reader, tested directly
 // against a real store instead of through the mailbox harness.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { chargeSessionWindow } from "../src/core/mailbox-ledger";
 import type { MailboxDeps } from "../src/core/mailbox-types";
@@ -13,6 +12,9 @@ import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { localDay } from "../src/time";
 import { FakeClock } from "./helpers/fake-clock";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const ORIGIN = "discord/dm/200000000000000009";
 
@@ -47,7 +49,7 @@ describe("chargeSessionWindow", () => {
 	let charged: Array<{ cost: number; calls: number }>;
 
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-ledger-"));
+		dir = tempDir("jabbu-ledger-");
 		clock = new FakeClock(Date.UTC(2026, 10, 10, 12, 0, 0));
 		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
 		deps = {
@@ -67,7 +69,6 @@ describe("chargeSessionWindow", () => {
 
 	afterEach(() => {
 		store.close();
-		rmSync(dir, { recursive: true, force: true });
 	});
 
 	const stubDriver = (state: () => Promise<OmpState>): OmpSessionDriver => ({ state }) as unknown as OmpSessionDriver;
@@ -179,20 +180,16 @@ describe("chargeSessionWindow", () => {
 
 describe("readSessionEntriesSince", () => {
 	test("F6: side-tagged cursors read from the bare entry id", () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-tail-"));
-		try {
-			const file = join(dir, "session.jsonl");
-			writeJsonl(file, [
-				{ id: "e1", type: "message", timestamp: ts(1_000), message: { role: "user", content: [] } },
-				{ id: "e2", type: "message", timestamp: ts(2_000), message: { role: "assistant", content: [] } },
-				{ id: "e3", type: "message", timestamp: ts(3_000), message: { role: "assistant", content: [] } },
-			]);
-			expect(readSessionEntriesSince(file, "fallback:e1")?.map((entry) => entry.id)).toEqual(["e2", "e3"]);
-			expect(readSessionEntriesSince(file, "agy:e1")?.map((entry) => entry.id)).toEqual(["e2", "e3"]);
-			expect(readSessionEntriesSince(file, "e1")?.map((entry) => entry.id)).toEqual(["e2", "e3"]);
-			expect(readSessionEntriesSince(file, null)?.map((entry) => entry.id)).toEqual(["e1", "e2", "e3"]);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const dir = tempDir("jabbu-tail-");
+		const file = join(dir, "session.jsonl");
+		writeJsonl(file, [
+			{ id: "e1", type: "message", timestamp: ts(1_000), message: { role: "user", content: [] } },
+			{ id: "e2", type: "message", timestamp: ts(2_000), message: { role: "assistant", content: [] } },
+			{ id: "e3", type: "message", timestamp: ts(3_000), message: { role: "assistant", content: [] } },
+		]);
+		expect(readSessionEntriesSince(file, "fallback:e1")?.map((entry) => entry.id)).toEqual(["e2", "e3"]);
+		expect(readSessionEntriesSince(file, "agy:e1")?.map((entry) => entry.id)).toEqual(["e2", "e3"]);
+		expect(readSessionEntriesSince(file, "e1")?.map((entry) => entry.id)).toEqual(["e2", "e3"]);
+		expect(readSessionEntriesSince(file, null)?.map((entry) => entry.id)).toEqual(["e1", "e2", "e3"]);
 	});
 });

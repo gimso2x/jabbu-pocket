@@ -1,15 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
 import type { Daemon } from "../src/daemon/daemon";
@@ -33,6 +23,9 @@ import { testDaemon } from "./helpers/disk";
 import { FakeGh } from "./helpers/fake-gh";
 import { git } from "./helpers/git-fixtures";
 import { CHANNEL, commitFiles, initRepoOf, landElsewhere, passed, SLUG, THREAD } from "./helpers/task-pr-harness";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 // A reached [TASK] on a `dispatchHosts` host lands through a PR when `lanes.land[<local repo>].remotes[<host>]` names its
 // repository: the real daemon, real git in temp directories (the host's repository is
@@ -107,7 +100,7 @@ class RemoteWorld {
 
 	/** `entry`: the repository's `lanes.land` entry (default: pr with the host's repository as `remotes[h1]`). */
 	static async start(entry?: (hostRepo: string) => LandEntry): Promise<RemoteWorld> {
-		const root = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-task-pr-remote-")));
+		const root = realpathSync(tempDir("jabbu-task-pr-remote-"));
 		const { bare, repo, records } = initRepoOf(root);
 		// The host's own clone of the repository: the task's worktree and branch live here.
 		git(root, "clone", "-q", bare, "hostrepo");

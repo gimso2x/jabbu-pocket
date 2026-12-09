@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as fc from "fast-check";
@@ -56,6 +56,9 @@ import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fa
 import { testDaemon } from "./helpers/disk";
 import { git as gitFixture } from "./helpers/git-fixtures";
 import { assertAsyncProp } from "./helpers/prop";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const formatAgentWaitingNotice = (...args: Parameters<typeof buildAgentWaitingCard>): string =>
 	buildAgentWaitingCard(...args).text;
@@ -2132,7 +2135,7 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 		skew = 0;
 		home = makeHome("jabbu-task-daemon-");
 		transport = new WaitingDiscordTransport();
-		worktreeRoot = mkdtempSync(join(tmpdir(), "jabbu-task-wt-"));
+		worktreeRoot = tempDir("jabbu-task-wt-");
 		herdrCalls = [];
 		herdrTimeouts = [];
 		herdrAgents = [];
@@ -2159,7 +2162,6 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 		await daemon.stop();
 		killSpawned();
 		home.remove();
-		rmSync(worktreeRoot, { recursive: true, force: true });
 	});
 
 	/** A git command that must succeed (the task worktree is a real one: the sweep reads its branch diff). */
@@ -2893,7 +2895,7 @@ describe("taskChangedPaths", () => {
 	});
 
 	function repoOn(branch: string): string {
-		const repo = mkdtempSync(join(tmpdir(), "jabbu-overlap-"));
+		const repo = tempDir("jabbu-overlap-");
 		roots.push(repo);
 		gitFixture(repo, "init", "-q", "-b", branch);
 		writeFileSync(join(repo, "README.md"), "hello\n");
@@ -2926,9 +2928,8 @@ describe("taskChangedPaths", () => {
 
 	test("AC-4b: a clone uses origin/HEAD before main or master", async () => {
 		const upstream = repoOn("trunk");
-		const clone = mkdtempSync(join(tmpdir(), "jabbu-overlap-clone-"));
+		const clone = tempDir("jabbu-overlap-clone-");
 		roots.push(clone);
-		rmSync(clone, { recursive: true, force: true });
 		gitFixture(tmpdir(), "clone", "-q", upstream, clone);
 		work(clone);
 		expect(await taskChangedPaths(clone, realProcessRunner)).toEqual({
@@ -3998,7 +3999,7 @@ describe("TaskSweeper: 원격 pr TASK의 repoMatched(AC-11f)", () => {
 	});
 
 	function repoDir(): string {
-		const repo = mkdtempSync(join(tmpdir(), "jabbu-remote-pr-"));
+		const repo = tempDir("jabbu-remote-pr-");
 		roots.push(repo);
 		gitFixture(repo, "init", "-q", "-b", "main");
 		writeFileSync(join(repo, "README.md"), "hello\n");

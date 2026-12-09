@@ -1,24 +1,25 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { readWebWatermark } from "../src/store/web-messages";
 import { handleWebStream } from "../src/web/stream";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 let home = "";
 let store: Store;
 let tick = 1_800_000_000_000;
 
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-web-stream-"));
+	home = tempDir("jabbu-web-stream-");
 	store = openStore({ path: join(home, "jabbu.db"), timezone: "Asia/Seoul", clock: { now: () => tick++ }, redact });
 });
 
 afterEach(() => {
 	store.close();
-	rmSync(home, { recursive: true, force: true });
 });
 
 /** Runs `polls` stream polls from the given cursors and returns the message ids delivered, in order. */

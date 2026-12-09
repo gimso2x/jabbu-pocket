@@ -1,19 +1,15 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { beforeEach, describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { eventStream } from "../src/dashboard/event-stream";
 import { handleWebStream } from "../src/web/stream";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 let home = "";
 
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-web-stream-lifetime-"));
-});
-
-afterEach(() => {
-	rmSync(home, { recursive: true, force: true });
+	home = tempDir("jabbu-web-stream-lifetime-");
 });
 
 /** Opens a stream with the real `eventStream` and a `maxMs` lifetime; resolves true once the stream closes. */

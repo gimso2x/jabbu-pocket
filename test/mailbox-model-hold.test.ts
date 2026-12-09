@@ -1,15 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sameModelBase } from "../src/core/mailbox-model-hold";
 import { recordPresetFailure } from "../src/core/mailbox-session-guard";
@@ -23,6 +13,9 @@ import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../s
 import { redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const ORIGIN = "discord/dm/200000000000000001";
 const OPUS = "anthropic/claude-opus-5-5";
@@ -316,7 +309,7 @@ describe("OriginMailbox model hold", () => {
 	}
 
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-model-hold-"));
+		dir = tempDir("jabbu-model-hold-");
 		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
 		sessionStore = new FakeSessionStore();
 		drivers = [];
@@ -331,7 +324,6 @@ describe("OriginMailbox model hold", () => {
 
 	afterEach(() => {
 		store.close();
-		rmSync(dir, { recursive: true, force: true });
 	});
 
 	test("1. pinned model whose apply was abandoned holds the message: pending, no prompt, one warning, ⏸ in !queue", async () => {

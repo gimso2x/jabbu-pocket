@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyOriginSettings } from "../src/core/mailbox-settings";
 import { openBotStore } from "../src/core/origin";
@@ -8,6 +6,9 @@ import { createLogger } from "../src/log";
 import { FakeOmpDriver } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const ORIGIN = "discord/dm/200000000000000001";
 
@@ -18,13 +19,12 @@ describe("applyOriginSettings", () => {
 	const clock = { now: () => 1_000_000 };
 
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-settings-"));
+		dir = tempDir("jabbu-settings-");
 		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
 		lines = [];
 	});
 	afterEach(() => {
 		store.close();
-		rmSync(dir, { recursive: true, force: true });
 	});
 
 	test("a persisted thinking the model does not offer only warns and keeps the previous level", async () => {

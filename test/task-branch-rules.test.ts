@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type BranchRule, loadConfig } from "../src/config";
 import type { ProcessRunner } from "../src/dispatch/omp";
@@ -8,6 +7,9 @@ import { branchProblem, branchRuleFor, resolveTaskBranch } from "../src/tasks/br
 import { createTaskHostOps } from "../src/tasks/host";
 import { removeRemoteWorktree } from "../src/tasks/host-sync";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const HANGUL = "feature/202611-배너교체";
 const COMPANY: BranchRule = {
@@ -201,7 +203,7 @@ describe("AC-4: invalid branchRules are config errors", () => {
 describe("commitDocs under a repository commit-msg hook", () => {
 	let root: string;
 	beforeEach(() => {
-		root = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-branch-hook-")));
+		root = realpathSync(tempDir("jabbu-branch-hook-"));
 	});
 	afterEach(() => rmSync(root, { recursive: true, force: true }));
 

@@ -1,8 +1,6 @@
 // A-1 첫 응답(First-Event) vs 스트림 타임아웃 분리: 시작 프레임이 침묵 시계를 되감지 않는 것, first_event 국면의
 // stall_alert, 모니터 조기 중단(stallCount===0 가드 우회, totalSilentMs=mono-startedMono), 첫 응답 후 스트림 국면 전환.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	FIRST_RESPONSE_EVENT_TYPES,
@@ -28,6 +26,9 @@ import { FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { OWNER_DM } from "./helpers/bot-home";
 import { ListeningDriver } from "./helpers/listening-driver";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 class FakeClock {
 	t = 1_000_000;
@@ -121,7 +122,7 @@ describe("first-event stall phase on a live mailbox", () => {
 	}
 
 	function harness(turnTimeouts?: () => TurnTimeouts | undefined): void {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-first-event-"));
+		dir = tempDir("jabbu-first-event-");
 		clock = new FakeClock();
 		lines = [];
 		escalations = [];
@@ -189,7 +190,6 @@ describe("first-event stall phase on a live mailbox", () => {
 	afterEach(async () => {
 		await router.close();
 		store.close();
-		rmSync(dir, { recursive: true, force: true });
 	});
 
 	test("conversation: lifecycle frames do not refresh clocks; the first stall carries phase first_event", async () => {
@@ -248,7 +248,6 @@ describe("first-event stall phase on a live mailbox", () => {
 	test("monitor: the stallCount===0 guard is bypassed when the configured first-event stall is later than the abort", async () => {
 		await router.close();
 		store.close();
-		rmSync(dir, { recursive: true, force: true });
 		harness(() => ({ firstEventSeconds: 600, monitorFirstEventAbortSeconds: 30 }));
 
 		const { eventId } = setupMonitor();

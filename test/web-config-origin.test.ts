@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ConfigError, loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } from "../src/config";
 import { chatOriginKey, GRAMMAR, parseChatOrigin, platformOfConversationId } from "../src/core/origin-key";
@@ -15,6 +14,9 @@ import { readWebMessages } from "../src/store/web-messages";
 import { makeHome } from "./helpers/bot-home";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { testDaemon } from "./helpers/disk";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 let home = "";
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -25,7 +27,7 @@ function createWebHome(webConfig: unknown): {
 	workspaceDir: string;
 	configPath: string;
 } {
-	const dir = mkdtempSync(join(tmpdir(), "jabbu-web-cfg-"));
+	const dir = tempDir("jabbu-web-cfg-");
 	chmodSync(dir, 0o700);
 	const ompExecutable = join(dir, "fake-omp");
 	writeFileSync(ompExecutable, '#!/bin/sh\necho "omp/0.0.0-stub"\n', { mode: 0o755 });

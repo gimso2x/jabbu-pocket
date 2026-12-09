@@ -1,8 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TOP_LEVEL_TS } from "../src/core/normalize";
 import type { Daemon } from "../src/daemon/daemon";
@@ -24,6 +23,9 @@ import { migrateTaskSchema } from "../src/tasks/ledger-schema";
 import { autoLandBlockers, buildReachedCard, holdingIntegrityWarnings } from "../src/tasks/notify";
 import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const CHANNEL = "111111111111111111";
 const THREAD = "222222222222222222";
@@ -110,14 +112,12 @@ describe("daemon repoMatches (git common directory)", () => {
 	};
 
 	beforeEach(() => {
-		root = mkdtempSync(join(tmpdir(), "jabbu-autoland-git-"));
+		root = tempDir("jabbu-autoland-git-");
 		initRepo(join(root, "jabbu"));
 		git("-C", join(root, "jabbu"), "worktree", "add", "-q", join(root, "jabbu-t-1"), "-b", "task/T-1");
 		initRepo(join(root, "jabbux"));
 		symlinkSync(join(root, "jabbu"), join(root, "jabbu-link"));
 	});
-
-	afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 	test("AC-6: another worktree of the same repository matches; a look-alike separate repository does not", async () => {
 		const worktree = seedTask({ repo: join(root, "jabbu-t-1") });
@@ -396,7 +396,7 @@ describe("[TASK] review·QA gate (task-review-qa-gate)", () => {
 		}) as Partial<TaskJudgement> as TaskJudgement;
 
 	beforeEach(async () => {
-		root = mkdtempSync(join(tmpdir(), "jabbu-gate-"));
+		root = tempDir("jabbu-gate-");
 		repo = join(root, "repo");
 		execFileSync("git", ["init", "-q", "-b", "main", repo], { env: dispatchEnv(process.env) });
 		g(repo, "config", "user.name", "t");
@@ -456,7 +456,6 @@ describe("[TASK] review·QA gate (task-review-qa-gate)", () => {
 	afterEach(async () => {
 		await gd.stop();
 		gh.remove();
-		rmSync(root, { recursive: true, force: true });
 	});
 
 	/** A reached local task at `risk` with one commit on its branch, in review. */
@@ -918,7 +917,7 @@ describe("autoLand re-judgement reuses the ledger check cache (r41 F1)", () => {
 	};
 
 	beforeEach(async () => {
-		root = mkdtempSync(join(tmpdir(), "jabbu-autoland-cache-"));
+		root = tempDir("jabbu-autoland-cache-");
 		origin = join(root, "origin.git");
 		repo = join(root, "repo");
 		execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin], { env: dispatchEnv(process.env) });
@@ -951,7 +950,6 @@ describe("autoLand re-judgement reuses the ledger check cache (r41 F1)", () => {
 	afterEach(async () => {
 		await daemon.stop();
 		home.remove();
-		rmSync(root, { recursive: true, force: true });
 	});
 
 	/**
