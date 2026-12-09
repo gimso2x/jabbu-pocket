@@ -83,6 +83,7 @@ export type LaneHarnessExtra = Partial<
 		| "attachStartedAt"
 		| "wikiNotes"
 		| "requestApproval"
+		| "stopWhenIdle"
 		| "prTools"
 		| "landMode"
 		| "laneForumId"
