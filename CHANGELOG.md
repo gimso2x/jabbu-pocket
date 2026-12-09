@@ -4,9 +4,16 @@
 
 ## Unreleased
 
+## 0.2.5 — 2026-12-09
+
+> ⚠️ DB 스키마 변동 없음(19 유지). 원격 작업 레인·`fswatch` 모니터 트리거·미사용 CLI(`eval`·`trace-inputs`·`skills lock|verify`)·루트 설정 키 5개를 제거했습니다. `config.json`에 `dispatchPool.laneOffload`나 `dispatchHosts.<호스트>.laneSessionRoot`가 남아 있으면 로드를 거부하니 올리기 전에 지우세요.
+
 - 레인: 원격 작업 레인을 없앴습니다. 작업 레인은 언제나 이 호스트에서 돌고, `jabbu_work_start`의 `host`는 도구 스키마에서 빠졌으며 그래도 보내면 `remote_lane_removed`로 거부합니다. 설정 키 `dispatchPool.laneOffload`와 `dispatchHosts.<호스트>.laneSessionRoot`는 없어져 남아 있으면 `config_invalid field=dispatchPool.laneOffload`로 로드를 거부하니 올리기 전에 지우세요. 옛 장부 행의 호스트 필드는 읽지 않고 로컬 레인으로 봅니다. `[TASK]` ssh-omp 런타임, 원격 QA, 단순 위임 오프로드와 `dispatchHosts`·`dispatchPool`의 다른 키는 그대로입니다.
 - 모니터: 쓰는 설치가 없던 `fswatch`(디렉터리 변경) 트리거를 지웠습니다. 새로 만들거나 `monitors apply`로 적용하면 거부되고, DB에 남은 옛 행은 목록에 `지원 안 함 (fswatch)`로 보이며 발사하지 않습니다. 같은 감시는 `script` 트리거로 짤 수 있습니다.
 - 설정: 어느 설치도 쓰지 않던 루트 키 5개(`agyMcpServers`·`ownerSilenceFallbackMinutes`·`providerConcurrency`·`earlyForegroundReply`·`candidates`)를 지우고 기본 동작으로 고정합니다. 남은 config.json에 이 키가 있으면 `unknown_key` 경고만 나고 무시됩니다. `providerConcurrency`·`earlyForegroundReply`·`agyMcpServers`는 기능 자체가 없어집니다.
+- 레인 착지: PR 모드(`lanes.land.<저장소>.mode = "pr"`)에서는 무결성 승인·확인 불가 승인·오너 수락·범위 밖 파일이 독립 리뷰와 자동 PR 생성을 막지 않게 완화했습니다(동결·오너 멈춤·일반 검사 실패·리뷰 BLOCK·위험도 초과 차단은 유지).
+- 리뷰: `REVIEW.md` 규칙·PR 위험 점수 분류기·PR 템플릿을 보강했습니다.
+- 현황판·정리: 비밀값 색인 세대 번호로 요청 미리보기를 빌드 사이에도 재사용하고, 쓰지 않던 `eval`·`trace-inputs`·`skills lock|verify` CLI와 하네스를 제거했습니다. `test-wsl` 환경 의존 실패와 `floorsScenarios`의 `JABBU_HOME` 의존을 고쳤습니다.
 
 ## 0.2.4 — 2026-12-09
 
