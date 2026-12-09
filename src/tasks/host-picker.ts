@@ -157,6 +157,9 @@ export function evaluateRemote(
 
 	const freeMemGiB = probe.freeMemBytes === null ? null : probe.freeMemBytes / GIB;
 	const freeDiskGiB = probe.freeDiskBytes === null ? null : probe.freeDiskBytes / GIB;
+	// Herdr agents run in tmux panes of the host's shared workspace, so the probe's unit count never sees them;
+	// their omp rpc sessions are the only worker signal — fold them into the gated count for herdr-runtime hosts.
+	const activeWorkers = probe.activeWorkers + (entry.runtime === "herdr" ? (probe.ompSessions ?? 0) : 0);
 	if (freeMemGiB === null || probe.freeMemRatio === null) {
 		return {
 			reachableMapped: true,
@@ -164,7 +167,7 @@ export function evaluateRemote(
 				host,
 				passed: false,
 				weight,
-				activeWorkers: probe.activeWorkers,
+				activeWorkers,
 				freeMemGiB: null,
 				repo,
 				reason: `${host}: 메모리 조회 실패`,
@@ -174,7 +177,7 @@ export function evaluateRemote(
 
 	const score = scoreHost({
 		freeMemGiB,
-		activeWorkers: probe.activeWorkers,
+		activeWorkers,
 		load15: probe.load15 ?? 0,
 		cpus: probe.cpus ?? 1,
 		weight,
@@ -199,9 +202,7 @@ export function evaluateRemote(
 			`여유 디스크 ${Math.floor(probe.freeDiskRatio * 100)}% (기준 ${Math.floor(DISK_MIN_FREE_RATIO * 100)}%)`,
 		);
 	}
-	if (probe.activeWorkers >= maxWorkers) {
-		failures.push(`activeWorkers ${probe.activeWorkers}/${maxWorkers}`);
-	}
+	if (activeWorkers >= maxWorkers) failures.push(`activeWorkers ${activeWorkers}/${maxWorkers}`);
 
 	return {
 		reachableMapped: true,
@@ -210,7 +211,7 @@ export function evaluateRemote(
 			passed: failures.length === 0,
 			score,
 			weight,
-			activeWorkers: probe.activeWorkers,
+			activeWorkers,
 			freeMemGiB,
 			repo,
 			...(failures.length === 0 ? {} : { reason: `${host}: ${failures.join("; ")}` }),
