@@ -28,8 +28,7 @@ export function councilOf(configPath: string, value: unknown): CouncilConfig | u
 		!Array.isArray(models) ||
 		models.length < COUNCIL_MIN_MODELS ||
 		models.length > COUNCIL_MAX_MODELS ||
-		models.some((model) => typeof model !== "string" || !MODEL_ID.test(model)) ||
-		new Set(models).size !== models.length
+		models.some((model, i) => typeof model !== "string" || !MODEL_ID.test(model) || models.indexOf(model) !== i)
 	) {
 		invalid(configPath, "council.models");
 	}
@@ -53,7 +52,7 @@ export function councilOf(configPath: string, value: unknown): CouncilConfig | u
 	};
 }
 
-/** `council.fallbacks`: 키는 `models`에 있는 모델, 값은 `models`에 없는 모델 id. */
+/** `council.fallbacks`: 키는 `models`에 있는 모델, 값은 `models`에 없는 모델 id — 값은 서로 달라야 한다. */
 function fallbacksOf(configPath: string, value: unknown, models: string[]): Record<string, string> | undefined {
 	if (value === undefined) return undefined;
 	const record = asRecord(value);
@@ -68,5 +67,6 @@ function fallbacksOf(configPath: string, value: unknown, models: string[]): Reco
 			invalid(configPath, "council.fallbacks");
 		}
 	}
+	if (new Set(Object.values(record)).size !== Object.keys(record).length) invalid(configPath, "council.fallbacks");
 	return record as Record<string, string>;
 }
