@@ -197,10 +197,9 @@ export async function runDaemon(
 		return daemon.stop();
 	};
 	const shutdown = createShutdown({ stop: stopAll, log, env, exited });
-	const hostLoad = testHostLoad(env); // test-only idle host, behind JABBU_TEST_HOOKS=1
-	const statfs = testStatfs(env); // test-only roomy disk, behind JABBU_TEST_HOOKS=1
-	const ompVersion = config.agent === "agy" ? "unknown" : await checkOmpVersion(config, log); // agy spawns no omp
-	// What every review, QA and check receipt of this run is recorded on: omp, the source checkout commit, OS and arch.
+	const hostLoad = testHostLoad(env);
+	const statfs = testStatfs(env);
+	const ompVersion = config.agent === "agy" ? "unknown" : await checkOmpVersion(config, log);
 	const runtime = await bootRuntime({ omp: ompVersion, sourceDir: join(import.meta.dir, "..", ".."), log });
 	log.info("runtime_booted", { omp: runtime.omp, source: runtime.source });
 	const agyPool =
@@ -242,6 +241,7 @@ export async function runDaemon(
 			peerTouched: (origin) => daemon.peerTouched(origin),
 			floorsSurfaceFor: (origin) => daemon.floorsSurfaceFor(origin),
 			hostToolsFor: (origin) => daemon.hostToolsFor(origin),
+			registerHostMcp: (origin, tools) => daemon.hostMcp?.register(origin, tools),
 			answerDialogsFor: (origin) => daemon.answerDialogsFor(origin),
 			rotationContextFor: (origin) => daemon.rotationContextFor(origin),
 			botRpcEnv: withHostMark(botRpcEnv, config.homeDir),

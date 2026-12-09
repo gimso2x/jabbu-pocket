@@ -33,6 +33,7 @@ const ZONES: ReadonlyArray<{ floor: TaskRisk; globs: readonly string[] }> = [
 			"src/dashboard/host-guard.ts",
 			"src/web/routes.ts",
 			"src/daemon/ipc.ts",
+			"src/daemon/host-mcp-server.ts",
 			"src/daemon/lock.ts",
 			"src/omp/rpc-client.ts",
 			"src/omp/rpc-driver.ts",

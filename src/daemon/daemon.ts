@@ -107,6 +107,7 @@ import { discordPolicyOf } from "./discord-policy";
 import { FeatureHealth } from "./feature-health";
 import { gateSummaryCacheFor } from "./gate-summary-cache";
 import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "./heartbeat";
+import { type HostMcpServer, startHostMcpServer } from "./host-mcp-server";
 import { type IpcServer, startIpcServer } from "./ipc";
 import { pidAlive } from "./lock";
 import { logHealth } from "./log-health";
@@ -146,6 +147,7 @@ export class Daemon {
 	readonly #adapters = new Map<ChatPlatform, ChannelAdapter>(); // one adapter per bound platform, built at start
 	readonly #detachedAdapters = new Map<string, AdapterLoss>(); // tombstones of dropped adapters, kept for status/heartbeat/doctor
 	#ipc: IpcServer | undefined;
+	#hostMcp: HostMcpServer | undefined;
 	#timer: NodeJS.Timeout | undefined;
 	#taskSweeper: TaskSweeper | undefined;
 	#wikiNotes: WikiNotes | undefined;
@@ -253,6 +255,9 @@ export class Daemon {
 			get taskSweeper() {
 				return daemon.#taskSweeper;
 			},
+			get hostMcp() {
+				return daemon.#hostMcp;
+			},
 			requestIdleSweep: () => daemon.#startIdleSweep(),
 			quotaRefusal: (model) => daemon.#quota.refusalFor(model),
 			isQuotaHeld: (originKey) => daemon.#quota.holdReasonForOrigin(originKey) !== undefined,
@@ -293,6 +298,9 @@ export class Daemon {
 	}
 	hostToolsFor(originKey: string): HostToolDef[] {
 		return hostToolsFor(this.#ctx, originKey);
+	}
+	get hostMcp(): HostMcpServer | undefined {
+		return this.#hostMcp;
 	}
 	answerDialogsFor(originKey: string): OmpDialogAnswerer | undefined {
 		return answerDialogsFor(this.#ctx, originKey, () => this.pump());
@@ -734,9 +742,8 @@ export class Daemon {
 		this.#remoteCheckRunner = sweep.remoteCheckRunner;
 		this.#taskSweeper = sweep.taskSweeper;
 		this.#ipc = startIpcServer(this.socketPath, (request) => handleIpc(this.#ctx, this, this.#landing, request));
-		// After IPC (`apply`'s ready wait polls it during a ≤10 min backup), before the sweep timer (gate sees the stamp).
+		this.#hostMcp = startHostMcpServer(this.#log);
 		await this.#bootBackup();
-		// A stop that landed during the backup or the backfill ends the boot: no re-armed timer, no daemon_ready after it.
 		if (this.#stopped) throw new Error("daemon stopped before start");
 		// Rule (1): rows still pending in the ledger are dispatched again (a frozen bot's mailboxes hold autonomous rows).
 		this.#pending.noteFrozenHeld(store.listInbound({ state: "pending" }));
@@ -1202,11 +1209,10 @@ export class Daemon {
 	}
 
 	async #shutdown(): Promise<void> {
-		this.#bootBackupWorker?.terminate(); // a stop requested mid-backup ends the worker, so `start()` resumes
+		this.#bootBackupWorker?.terminate();
 		clearInterval(this.#timer);
-		// Drain in-flight away digest before adapters stop so posting and cursor restore still run.
 		await this.#boundedIdle(this.#inbound.idle(), "stop_away_timeout");
-		await this.#ipc?.stop();
+		await Promise.all([this.#ipc?.stop(), this.#hostMcp?.stop()]);
 		this.#lanes?.stop();
 		this.#landing.stop();
 		await this.#taskGates?.stop();
@@ -1221,7 +1227,6 @@ export class Daemon {
 		await this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout");
 		await this.#monitors?.idle();
 		await this.#drainRunningTurns();
-		// Bounded: `stop()`'s fence starts nothing new; this waits out an in-flight review (a candidate pass, writes done).
 		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 		await this.#morningBrief.idle();
 		await this.#quota.idle();

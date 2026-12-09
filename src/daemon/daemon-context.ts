@@ -19,6 +19,7 @@ import type { TaskSweeper } from "../tasks/sweeper";
 import type { WikiNotes } from "../wiki/notes";
 import type { DaemonStore } from "./daemon-store";
 import type { DaemonOptions } from "./daemon-types";
+import type { HostMcpServer } from "./host-mcp-server";
 
 /** Live state of one `Daemon` read via getters so reload updates apply immediately. */
 export interface DaemonContext {
@@ -39,6 +40,7 @@ export interface DaemonContext {
 	readonly checkRunner: TaskCheckRunner | undefined;
 	readonly remoteCheckRunner: TaskCheckRunner | undefined;
 	readonly taskSweeper: TaskSweeper | undefined;
+	readonly hostMcp?: HostMcpServer | undefined;
 	/** Starts one idle sweep now (a lane or [TASK] start was refused for sessions or memory); a sweep already running absorbs it. */
 	readonly requestIdleSweep: () => void;
 	readonly quotaRefusal?: (model: string | undefined) => string | undefined;
