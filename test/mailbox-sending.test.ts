@@ -15,6 +15,7 @@ import { FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { SendFaultDriver } from "./helpers/send-fault-driver";
 
 const ORIGIN = "discord/ch/300000000000000001/t/100000000000000001";
@@ -207,22 +208,13 @@ describe("the owner sees a send-interrupted row where uncertain rows already sho
 		const mailbox = await nextProcess();
 		expect(store.getInbound(row.platformMessageId)?.state).toBe("uncertain");
 
-		const snapshot = await buildSnapshot({
-			homeDir: dir,
-			repoDir: dir,
-			timezone: "Asia/Seoul",
-			config: undefined,
-			now: () => clock.now(),
-			callDaemon: async () => {
-				throw new Error("no daemon");
-			},
-			run: async () => ({ code: 1, stdout: "", timedOut: false }),
-			ompVersion: async () => "omp-stub 0.0.0",
-			hostOps: () => {
-				throw new Error("no hosts");
-			},
-			collectGates: () => [],
-		});
+		const snapshot = await buildSnapshot(
+			stubSnapshotDeps({
+				homeDir: dir,
+				repoDir: dir,
+				now: () => clock.now(),
+			}),
+		);
 		if (!snapshot.turns.ok) throw new Error(`turns section failed: ${snapshot.turns.error}`);
 		expect(snapshot.turns.items.map((turn) => [turn.state, turn.preview])).toEqual([
 			["uncertain", "두 번 돌면 안 되는 일"],

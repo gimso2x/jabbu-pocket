@@ -411,32 +411,6 @@ describe("loadConfig", () => {
 		expect(err.message).toContain(`field=${field}`);
 	});
 
-	test("recallEnabled is optional and accepts a boolean", () => {
-		expect(loadConfig(home).recallEnabled).toBeUndefined();
-		writeConfig(baseConfig({ recallEnabled: false }));
-		expect(loadConfig(home).recallEnabled).toBe(false);
-		writeConfig(baseConfig({ recallEnabled: true }));
-		expect(loadConfig(home).recallEnabled).toBe(true);
-	});
-
-	test("idleKeepResident is optional and accepts a boolean", () => {
-		expect(loadConfig(home).idleKeepResident).toBeUndefined();
-		writeConfig(baseConfig({ idleKeepResident: false }));
-		expect(loadConfig(home).idleKeepResident).toBe(false);
-	});
-
-	test("AC-5: idStart is optional and accepts 1..9000", () => {
-		expect(loadConfig(home).idStart).toBeUndefined();
-		writeConfig(baseConfig({ idStart: 101 }));
-		expect(loadConfig(home).idStart).toBe(101);
-	});
-
-	test("peerHopLimit is optional and read as written", () => {
-		expect(loadConfig(home).peerHopLimit).toBeUndefined();
-		writeConfig(baseConfig({ peerHopLimit: { turns: 2, windowMinutes: 10 } }));
-		expect(loadConfig(home).peerHopLimit).toEqual({ turns: 2, windowMinutes: 10 });
-	});
-
 	test("peerSilenceAlert AC-5: default 10 minutes, 0 and 1440 accepted, a live field", () => {
 		const loaded = loadConfig(home);
 		expect(loaded.peerSilenceAlert).toBeUndefined();
@@ -451,12 +425,39 @@ describe("loadConfig", () => {
 		expect(RESTART_FIELDS as readonly string[]).not.toContain("peerSilenceAlert");
 	});
 
-	test("costCap is optional, keeps only the ceilings given, and reload treats it as live", () => {
-		expect(loadConfig(home).costCap).toBeUndefined();
-		writeConfig(baseConfig({ costCap: { turnUsd: 20 } }));
-		expect(loadConfig(home).costCap).toEqual({ turnUsd: 20 });
-		writeConfig(baseConfig({ costCap: { turnUsd: 20, dailyUsd: 300 } }));
-		expect(loadConfig(home).costCap).toEqual({ turnUsd: 20, dailyUsd: 300 });
+	test.each([
+		["recallEnabled is optional and accepts a boolean", {}, "recallEnabled", [false, true]],
+		["idleKeepResident is optional and accepts a boolean", {}, "idleKeepResident", [false]],
+		["AC-5: idStart is optional and accepts 1..9000", {}, "idStart", [101]],
+		["peerHopLimit is optional and read as written", {}, "peerHopLimit", [{ turns: 2, windowMinutes: 10 }]],
+		[
+			"costCap is optional, keeps only the ceilings given, and reload treats it as live",
+			{},
+			"costCap",
+			[{ turnUsd: 20 }, { turnUsd: 20, dailyUsd: 300 }],
+		],
+		[
+			"workerAgy loads as given; absent stays absent",
+			{ herdr: {} },
+			"workerAgy",
+			[{ model: "gemini-4-hydrogen-high" }],
+		],
+		[
+			"is optional; ssh alias / user@host and absolute or ~/ remoteDir are accepted, keep defaults off",
+			{},
+			"offsite",
+			[
+				{ ssh: "backup-box", remoteDir: "~/jabbu-backups" },
+				{ ssh: "ubuntu@10.0.0.5", remoteDir: "/srv/jabbu", keep: 7 },
+			],
+		],
+	] as const)("%s", (_name, base, key, givens) => {
+		writeConfig(baseConfig(base));
+		expect(loadConfig(home)[key]).toBeUndefined();
+		for (const given of givens) {
+			writeConfig(baseConfig({ ...base, [key]: given }));
+			expect(loadConfig(home)[key]).toEqual(given);
+		}
 	});
 
 	test("lanes.completionNudges was removed: any value loads with one config_key_ignored warning and is dropped", () => {
@@ -1007,14 +1008,6 @@ describe("channels.discord", () => {
 });
 
 describe("offsite", () => {
-	test("is optional; ssh alias / user@host and absolute or ~/ remoteDir are accepted, keep defaults off", () => {
-		expect(loadConfig(home).offsite).toBeUndefined();
-		writeConfig(baseConfig({ offsite: { ssh: "backup-box", remoteDir: "~/jabbu-backups" } }));
-		expect(loadConfig(home).offsite).toEqual({ ssh: "backup-box", remoteDir: "~/jabbu-backups" });
-		writeConfig(baseConfig({ offsite: { ssh: "ubuntu@10.0.0.5", remoteDir: "/srv/jabbu", keep: 7 } }));
-		expect(loadConfig(home).offsite).toEqual({ ssh: "ubuntu@10.0.0.5", remoteDir: "/srv/jabbu", keep: 7 });
-	});
-
 	test.each([
 		[{ ssh: "-oProxyCommand=x", remoteDir: "/srv/x" }, "offsite.ssh"],
 		[{ ssh: "host name", remoteDir: "/srv/x" }, "offsite.ssh"],
@@ -1150,13 +1143,6 @@ describe("herdr", () => {
 		const err = catchError(() => loadConfig(home));
 		expect(err.code).toBe("config_invalid");
 		expect(err.message).toContain(field);
-	});
-
-	test("workerAgy loads as given; absent stays absent", () => {
-		writeConfig(baseConfig({ herdr: {} }));
-		expect(loadConfig(home).workerAgy).toBeUndefined();
-		writeConfig(baseConfig({ herdr: {}, workerAgy: { model: "gemini-4-hydrogen-high" } }));
-		expect(loadConfig(home).workerAgy).toEqual({ model: "gemini-4-hydrogen-high" });
 	});
 
 	test.each([

@@ -23,6 +23,7 @@ import {
 import { OFFSITE_STAMP_FILE } from "../src/ops/offsite";
 import { openStore } from "../src/store/db";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { emptyStatus } from "./helpers/status-report";
 
 const NOW = Date.parse("2026-11-04T03:00:00Z");
 const HOUR = 3_600_000;
@@ -53,16 +54,12 @@ const gatesWith = (...open: string[]): Gate[] =>
 		detail: name === "turns_failing" ? "recent=0 xoxb-TEST-0" : `${name}=detail`,
 	}));
 
-const STATUS: StatusReport = {
+const STATUS: StatusReport = emptyStatus({
 	ompVersion: "omp 9.9.9",
-	timezone: "Asia/Seoul",
-	daemonRunning: true,
 	origins: [{ originKey: "discord/dm/200000000000000001", epoch: 1, ompPid: 42, busy: false }],
 	ledger: { pending: 0, inflight: 0, confirmed: 5, ambiguous: 0, expired: 0 },
 	inbound: { pending: 0, dispatched: 0, answered: 1, failed_notified: 0, discarded: 0, uncertain: 0 },
-	monitors: { count: 0, next: null },
-	openGates: [],
-};
+});
 
 let home: TestHome;
 let dbPath: string;

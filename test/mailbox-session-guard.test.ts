@@ -17,20 +17,20 @@ import { applyFastSetting, applyOriginSettings, FAST_CURSOR_PREFIX } from "../sr
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { COMMAND_TEXT, type InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
-import { OmpDriverError, type OmpEvent, type OmpSessionDriver } from "../src/omp/driver";
+import { OmpDriverError, type OmpSessionDriver } from "../src/omp/driver";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
+import { ListeningDriver } from "./helpers/listening-driver";
 
-class GuardTestDriver extends FakeOmpDriver {
+class GuardTestDriver extends ListeningDriver {
 	openError: Error | undefined;
 	compactError: Error | undefined;
 	/** The compaction side this driver reports; `undefined` when it reports none. */
 	side: string | undefined;
-	readonly #listeners = new Set<(event: OmpEvent) => void>();
 	readonly #onPrompt?: (prompt: string) => void;
 
 	constructor(
@@ -64,19 +64,6 @@ class GuardTestDriver extends FakeOmpDriver {
 
 	compactSide(): string | undefined {
 		return this.side;
-	}
-
-	override onEvent(listener: (event: OmpEvent) => void): () => void {
-		this.#listeners.add(listener);
-		const off = super.onEvent(listener);
-		return () => {
-			this.#listeners.delete(listener);
-			off();
-		};
-	}
-
-	emitEvent(event: OmpEvent): void {
-		for (const fn of this.#listeners) fn(event);
 	}
 }
 

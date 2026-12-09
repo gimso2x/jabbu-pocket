@@ -199,7 +199,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I20 | 모니터의 한 슬롯(모니터, 예정 시각)은 사건 하나가 된다. 틱이 겹치거나 커서가 되감겨도 두 번 깨우지 않는다 | `src/monitors/ledger.ts`, `src/monitors/scheduler.ts` | `test/monitors.test.ts` |
 | I21 | 상태 파일은 임시 파일에 쓴 뒤 rename으로 바꾸고, 쓰는 길에서 심볼릭 링크를 따라가지 않는다. 손으로 짠 tmp+rename은 새로 넣지 않는다 | `src/atomic-write.ts` | `test/atomic-write.test.ts`, `src/dev/check-patterns.ts` |
 | I22 | 코드를 되돌릴 때 장부가 그 코드보다 새 스키마면, 다시 띄우기 전에 반영 직전 스냅샷으로 장부를 되돌린다. 못 되돌리면 띄우지 않고 복구 명령을 알린다 | `src/ops/apply-rollback-db.ts`, `src/ops/apply.ts`, `src/ops/restore-verify.ts` | `test/apply-rollback-db.test.ts`, `test/schema-version.test.ts` |
-| I23 | 마감·정지 판정(drain, 멈춘 턴, 게이트 평가, 동결 해제 유예)은 단조 시계로 잰다. 벽시계는 달력과 기록에만 쓴다 | `src/core/origin.ts`, `src/daemon/daemon-sweeps.ts`, `src/ops/gates.ts` | `test/gate-sweep-clock-jump.test.ts`, `test/heartbeat-clock.test.ts`, 검사 `src/dev/check-patterns.ts`(`wallclock-deadline`, 시험 `test/check-patterns.test.ts`)가 위 세 파일과 단조 시계 파일 목록(`MONOTONIC_FILES`)의 `Date.now()`·`new Date()`를 막는다. 게이트 없음: 목록 밖 파일과 시계를 감싼 함수 |
+| I23 | 마감·정지 판정(drain, 멈춘 턴, 게이트 평가, 동결 해제 유예)은 단조 시계로 잰다. 벽시계는 달력과 기록에만 쓴다 | `src/core/origin.ts`, `src/daemon/daemon-sweeps.ts`, `src/ops/gates.ts` | `test/gate-sweep.test.ts`, `test/heartbeat-clock.test.ts`, 검사 `src/dev/check-patterns.ts`(`wallclock-deadline`, 시험 `test/check-patterns.test.ts`)가 위 세 파일과 단조 시계 파일 목록(`MONOTONIC_FILES`)의 `Date.now()`·`new Date()`를 막는다. 게이트 없음: 목록 밖 파일과 시계를 감싼 함수 |
 | I24 | 자식을 끝낼 때는 프로세스 그룹과, 미리 적어 둔 그룹 밖 자손까지 끝낸다. 시작 시각이 같은 pid에만 신호를 보낸다 | `src/core/terminate-tree.ts` | `test/terminate-tree.test.ts` |
 | I25 | 시스템 프롬프트에서 대화 종류에 따라 바뀌는 글은 맨 끝의 동적 블록에만 둔다. 그 앞(정적 바닥글·오너 문서)은 같은 설치본의 같은 종류 대화에서 바이트까지 같다. 스레드·메시지마다 달라지는 값은 시스템 프롬프트가 아니라 턴 글에 싣는다 | `src/safety/prompt.ts`(`spawnSystemPrompt`, `FloorsDynamicLine`), `src/safety/inject-target.ts` | `test/spawn-prompt.test.ts`(동적 블록이 맨 끝에 온다, 동적 줄만 바뀌면 앞부분이 그대로다, 한 채널의 두 스레드는 글 전체가 바이트까지 같다) |
 | I26 | 프롬프트에 붙는 조각은 §1.3 표에 있고 상한 상수가 있거나 `상한 없음`으로 적혀 있다. 같은 지시를 바닥글과 도구 설명에 따로 적지 않는다(기준 문장은 한 곳) | `src/core/recall.ts`, `src/core/mailbox-thread-context.ts`, `src/safety/prompt-files.ts`, `src/safety/floors-text.ts` | 바닥글 총량은 `src/dev/prompt-size.ts`, 회상 상한은 `test/recall.test.ts`, 표의 상한 상수가 만드는 곳 파일에 있는지와 `상한 없음` 칸 수는 `src/dev/check-doc-drift-skeleton.ts`(`test/check-doc-drift-skeleton.test.ts`). 게이트 없음: 같은 지시의 중복, 표에 없는 새 조각 |
@@ -344,7 +344,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 - 사용 통계를 모아 밖으로 보내는 텔레메트리.
 - 사람이 손으로 확인해야 하는 수락 기준.
 - 범용 프레임워크·플러그인 API. 확장점(§5)은 이 저장소 안의 코드가 붙는 자리이고, 밖의 코드에 약속하는 안정 인터페이스가 아니다.
-- omp·agy 말고 세 번째 에이전트 런타임.
+- omp·agy·gjc 말고 네 번째 에이전트 런타임.
 - Windows 네이티브 데몬(Linux와 WSL2만. Windows는 정적 검사와 스모크만 돈다).
 - 모델을 따로 띄워 두는 감시자. 감시·점검·알림은 코드가 하고(I27), 판단이 필요할 때만 그 대화의 턴을 연다.
 

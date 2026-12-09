@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { type HeavyRunState, heavyRunPaths, writeHeavyRunState } from "../src/heavy-run";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 /** 2026-11-19 12:00 KST. */
 const NOW = Date.parse("2026-11-19T03:00:00Z");
@@ -27,22 +28,11 @@ afterEach(() => {
 });
 
 function deps(): SnapshotDeps {
-	return {
+	return stubSnapshotDeps({
 		homeDir: home,
-		repoDir: "/srv/jabbu",
-		timezone: "Asia/Seoul",
-		config: undefined,
 		now: () => NOW,
-		callDaemon: async () => {
-			throw new Error("no daemon");
-		},
 		run: async () => ({ code: 0, stdout: "", timedOut: false }),
-		ompVersion: async () => "omp-stub 0.0.0",
-		hostOps: () => {
-			throw new Error("no hosts");
-		},
-		collectGates: () => [],
-	};
+	});
 }
 
 const state = (pid: number, label: string, kind: "waiting" | "running", agoMs: number): HeavyRunState => ({

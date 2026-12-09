@@ -14,6 +14,7 @@ import { SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { STYLE } from "../src/dashboard/style";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 /** 2026-11-25 12:00 KST. */
 const NOW = Date.parse("2026-11-25T03:00:00Z");
@@ -122,23 +123,12 @@ describe("AC-5: the card", () => {
 
 describe("the system view's 7일 비용 card", () => {
 	const snapshotOf = (usageLimits: boolean): Promise<DashboardSnapshot> => {
-		const deps: SnapshotDeps = {
+		const deps: SnapshotDeps = stubSnapshotDeps({
 			homeDir: home,
-			repoDir: "/srv/jabbu",
 			timezone: TZ,
-			config: undefined,
 			now: () => NOW,
 			...(usageLimits ? { usageLimits } : {}),
-			callDaemon: async () => {
-				throw new Error("no daemon");
-			},
-			run: async () => ({ code: 1, stdout: "", timedOut: false }),
-			ompVersion: async () => "omp-stub 0.0.0",
-			hostOps: () => {
-				throw new Error("no hosts");
-			},
-			collectGates: () => [],
-		};
+		});
 		return buildSnapshot(deps);
 	};
 	const cardOf = (html: string): string =>

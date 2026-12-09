@@ -46,7 +46,7 @@ import { herdrSshArgv, type ProcessRunner, type RunProcessResult } from "../src/
 import { createLogger } from "../src/log";
 import { MONITOR_SCHEMA } from "../src/monitors/ledger";
 import { OmpDriverError, type OmpEvent, type OmpState } from "../src/omp/driver";
-import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
+import { type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { readStamp, runBackup, STAMP_FILE } from "../src/ops/backup";
 import { BackupError } from "../src/ops/backup-error";
 import { collectGates, INBOUND_STARVATION_MS, SWEEP_STALLED_MS, TURNS_FAILING_WINDOW_MS } from "../src/ops/gates";
@@ -71,6 +71,7 @@ import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
 import { daemonTestOptions } from "./helpers/disk";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
 import { FakeClock } from "./helpers/fake-clock";
+import { ListeningDriver } from "./helpers/listening-driver";
 import { isRoot } from "./helpers/privileges";
 import { echoes } from "./helpers/turn-prompt";
 
@@ -113,13 +114,12 @@ function writeOpsConfig(homeDir: string, extra: Record<string, unknown>): void {
 }
 
 /** Fake driver whose events, steer failures and prompt failures the test controls. */
-class OpsDriver extends FakeOmpDriver {
+class OpsDriver extends ListeningDriver {
 	/** Rejects the next cursor reads: nothing was sent yet, so the mailbox leaves the row pending. */
 	failLeafIds = 0;
 	failPrompts = 0;
 	/** Message a failing prompt throws; the default is the stale-model sign. */
 	failPromptMessage?: string;
-	readonly #listeners = new Set<(event: OmpEvent) => void>();
 
 	override async leafId(): Promise<string | null> {
 		if (this.failLeafIds > 0) {
@@ -142,20 +142,6 @@ class OpsDriver extends FakeOmpDriver {
 	override async state(): Promise<OmpState> {
 		if (this.failState) throw new OmpDriverError("rpc_error", "get_state timed out");
 		return super.state();
-	}
-
-	override onEvent(listener: (event: OmpEvent) => void): () => void {
-		this.#listeners.add(listener);
-		const off = super.onEvent(listener);
-		return () => {
-			this.#listeners.delete(listener);
-			off();
-		};
-	}
-
-	/** An omp event arriving from the child. */
-	fire(event: OmpEvent): void {
-		for (const listener of this.#listeners) listener(event);
 	}
 }
 
@@ -282,7 +268,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		expect(lines.filter((l) => l.includes("event=stall_alert"))).toHaveLength(1);
 
 		// The first output ends the first-event phase: later stalls run on the 120 s stream clock.
-		driver.fire({ type: "tool_execution_update" });
+		driver.emitEvent({ type: "tool_execution_update" });
 		expect(lines.some((l) => l.includes("event=stall_cleared"))).toBe(true);
 
 		clock.advance(STALL_MS - 1);
@@ -302,7 +288,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 			clock.advance(STALL_MS);
 			expect(router.sweepStalls()).toBe(1);
 			clock.advance(8 * 60_000);
-			driver.fire({ type: "tool_execution_update" });
+			driver.emitEvent({ type: "tool_execution_update" });
 			clock.advance(3 * 60_000 - STALL_MS); // below the release window: the next stall comes first
 		}
 		expect(lines.filter((l) => l.includes("event=stall_alert"))).toHaveLength(1);
@@ -318,9 +304,9 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		if (!driver) throw new Error("no driver was started");
 		clock.advance(STALL_MS);
 		router.sweepStalls();
-		driver.fire({ type: "tool_execution_update" });
+		driver.emitEvent({ type: "tool_execution_update" });
 		clock.advance(STALL_RELEASE_MS - 1);
-		driver.fire({ type: "tool_execution_update" }); // keeps the turn lively but is not a reason to release yet
+		driver.emitEvent({ type: "tool_execution_update" }); // keeps the turn lively but is not a reason to release yet
 		router.sweepStalls();
 		expect(stalls.map((s) => s.stalled)).toEqual([true]);
 		clock.advance(1);
@@ -338,7 +324,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 			clock.advance(STALL_MS);
 			router.sweepStalls();
 			clock.advance(60_000);
-			driver.fire({ type: "tool_execution_update" });
+			driver.emitEvent({ type: "tool_execution_update" });
 		}
 		expect(escalations).toHaveLength(1);
 		expect(escalations[0]).toMatchObject({ originKey: ORIGIN, kind: "notify", count: STALL_NOTIFY_COUNT });
@@ -360,7 +346,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 			clock.advance(STALL_MS);
 			router.sweepStalls();
 			clock.advance(60_000);
-			driver.fire({ type: "tool_execution_update" });
+			driver.emitEvent({ type: "tool_execution_update" });
 		}
 		expect(escalations).toHaveLength(1);
 		await Promise.resolve(); // let the re-arm (a promise continuation) land before the next check
@@ -386,7 +372,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 			clock.advance(STALL_MS);
 			router.sweepStalls();
 			clock.advance(60_000);
-			driver.fire({ type: "tool_execution_update" });
+			driver.emitEvent({ type: "tool_execution_update" });
 		}
 		expect(escalations).toHaveLength(1);
 		// The rejection takes two promise hops to reach the re-arm (await, then the catch on the voided call).
@@ -424,7 +410,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		for (let round = 0; round < 2; round++) {
 			clock.advance(STALL_MS);
 			router.sweepStalls();
-			driver.fire({ type: "tool_execution_update" });
+			driver.emitEvent({ type: "tool_execution_update" });
 		}
 		driver.release();
 		await untilLine(() => store.listInbound({ originKey: ORIGIN }).every((r) => r.state !== "dispatched"));
@@ -466,7 +452,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		const driver = drivers[0];
 		if (!driver) throw new Error("no driver was started");
 		// A-1: the first output puts the turn on the stream clock, which this test measures against.
-		driver.fire({ type: "message_update" });
+		driver.emitEvent({ type: "message_update" });
 
 		clock.advance(STALL_MS);
 		router.sweepStalls();
@@ -550,7 +536,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		const driver = drivers[0];
 		if (!driver) throw new Error("no driver was started");
 		// A-1: the first output puts the turn on the stream clock, so the tool rest is measured against STALL_MS.
-		driver.fire({ type: "message_update" });
+		driver.emitEvent({ type: "message_update" });
 		const mailbox = router.mailbox(ORIGIN);
 		const click = Promise.withResolvers<string>();
 		const approval = mailbox.trackHostTool(() => click.promise);
@@ -605,7 +591,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 
 		for (let i = 0; i < 4; i++) {
 			clock.advance(INBOUND_STARVATION_MS - 60_000);
-			driver.fire({ type: "tool_execution_update" });
+			driver.emitEvent({ type: "tool_execution_update" });
 		}
 		expect(starved()?.state).toBe("closed");
 
@@ -661,11 +647,11 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 			isError,
 			result: { content: [], details: { op, phases } },
 		});
-		driver.fire(todoEnd("view"));
-		driver.fire(todoEnd("done", true));
+		driver.emitEvent(todoEnd("view"));
+		driver.emitEvent(todoEnd("done", true));
 		expect(activities).toEqual([]);
-		driver.fire(todoEnd("start"));
-		driver.fire({ type: "auto_retry_start", attempt: 2, maxAttempts: 5, delayMs: 1, errorMessage: "timeout" });
+		driver.emitEvent(todoEnd("start"));
+		driver.emitEvent({ type: "auto_retry_start", attempt: 2, maxAttempts: 5, delayMs: 1, errorMessage: "timeout" });
 		await router.route(msg("추가 지시"));
 		const todo = { done: 1, total: 3, current: "카드" };
 		expect(activities.map((a) => a.progress)).toEqual([
@@ -694,8 +680,8 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		await untilLine(() => providerLimits.length >= 1);
 		const driver = drivers[0];
 		if (!driver) throw new Error("no driver was started");
-		driver.fire(retryStart(ZAI_LIMIT_ERROR));
-		driver.fire({ ...retryStart(ZAI_LIMIT_ERROR), attempt: 2 });
+		driver.emitEvent(retryStart(ZAI_LIMIT_ERROR));
+		driver.emitEvent({ ...retryStart(ZAI_LIMIT_ERROR), attempt: 2 });
 		expect(providerLimits).toEqual([
 			{ originKey: ORIGIN, threadRef: record.threadRef, attempt: 1, maxAttempts: 10, errorMessage: ZAI_LIMIT_ERROR },
 		]);
@@ -708,13 +694,13 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
 		const driver = drivers[0];
 		if (!driver) throw new Error("no driver was started");
-		driver.fire(retryStart(TIMEOUT_ERROR));
-		driver.fire(retryStart(undefined));
-		driver.fire(retryStart(429));
-		driver.fire({ type: "auto_retry_start", attempt: 1 });
-		driver.fire({ type: "auto_retry_end", success: false, attempt: 3 }); // no finalError
-		driver.fire({ type: "auto_retry_end", success: false, attempt: 3, finalError: 429 });
-		driver.fire({ type: "auto_retry_end", success: true, attempt: 2, finalError: "429 rate_limit_error" });
+		driver.emitEvent(retryStart(TIMEOUT_ERROR));
+		driver.emitEvent(retryStart(undefined));
+		driver.emitEvent(retryStart(429));
+		driver.emitEvent({ type: "auto_retry_start", attempt: 1 });
+		driver.emitEvent({ type: "auto_retry_end", success: false, attempt: 3 }); // no finalError
+		driver.emitEvent({ type: "auto_retry_end", success: false, attempt: 3, finalError: 429 });
+		driver.emitEvent({ type: "auto_retry_end", success: true, attempt: 2, finalError: "429 rate_limit_error" });
 		expect(providerLimits).toEqual([]);
 		expect(lines.some((l) => l.includes("event=provider_limit_hit"))).toBe(false);
 		driver.release();
@@ -726,13 +712,13 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
 		const driver = drivers[0];
 		if (!driver) throw new Error("no driver was started");
-		driver.fire({
+		driver.emitEvent({
 			type: "auto_retry_end",
 			success: false,
 			attempt: 3,
 			finalError: "exceeds retry.maxDelayMs … Original error: 429 rate_limit_error",
 		});
-		driver.fire(retryStart(ZAI_LIMIT_ERROR));
+		driver.emitEvent(retryStart(ZAI_LIMIT_ERROR));
 		expect(providerLimits).toEqual([
 			{
 				originKey: ORIGIN,
@@ -753,11 +739,11 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		clock.advance(STALL_MS);
 		expect(router.sweepStalls()).toBe(1);
 		expect(lines.some((l) => l.includes("event=stall_alert"))).toBe(true);
-		driver.fire(retryStart(ZAI_LIMIT_ERROR));
-		driver.fire({ type: "retry_fallback_applied", from: "zai/a", to: "zai/b", role: "default", reason: "429" });
+		driver.emitEvent(retryStart(ZAI_LIMIT_ERROR));
+		driver.emitEvent({ type: "retry_fallback_applied", from: "zai/a", to: "zai/b", role: "default", reason: "429" });
 		expect(lines.some((l) => l.includes("event=stall_cleared"))).toBe(false);
 		expect(lines.some((l) => l.includes("event=retry_fallback_applied") && l.includes("to=zai/b"))).toBe(true);
-		driver.fire({ type: "message_update" }); // a real event still clears it
+		driver.emitEvent({ type: "message_update" }); // a real event still clears it
 		expect(lines.some((l) => l.includes("event=stall_cleared"))).toBe(true);
 		driver.release();
 	});
@@ -890,13 +876,13 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 		expect(lines.some((l) => l.includes("event=stall_alert"))).toBe(true);
 
 		// Events resuming do not flip the text back at once (stalls of one turn are merged)...
-		driver.fire({ type: "message_update" });
+		driver.emitEvent({ type: "message_update" });
 		await daemon.sweep();
 		expect(transport.updates.at(-1)?.startsWith(STALL_STATUS_TEXT)).toBe(true);
 		// ...only a calm stretch of STALL_RELEASE_MS after the clearing event releases it.
 		const before = transport.updates.length;
 		clock.advance(STALL_RELEASE_MS);
-		driver.fire({ type: "message_update" });
+		driver.emitEvent({ type: "message_update" });
 		const released = transport.waitForUpdate((text) => text.startsWith("⏳ 작업 중"), before);
 		await daemon.sweep();
 		await released;
@@ -930,7 +916,7 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 		expect(stalled.slice(1)).toEqual(["▸ bash command=git status"]);
 
 		// Events resume: back to ⏳ with the last known activity.
-		driver.fire({ type: "message_update" });
+		driver.emitEvent({ type: "message_update" });
 		await transport.waitForUpdate((text) => text.startsWith("⏳ 작업 중") && text.includes("bash"));
 		driver.release();
 		await transport.waitForPosts((text) => echoes("long task")(text));
@@ -1396,7 +1382,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 				clock.advance(STALL_MS);
 				await daemon.sweep();
 				clock.advance(60_000);
-				driver.fire({ type: "tool_execution_update" });
+				driver.emitEvent({ type: "tool_execution_update" });
 			}
 			await Promise.resolve(); // let the failed post's re-arm land before the next check
 			expect(dropped).toBe(1);

@@ -18,6 +18,7 @@ import { resolvePeers } from "../src/dashboard/peers";
 import { closeReadDbs, readDb } from "../src/dashboard/read-db";
 import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { openStore } from "../src/store/db";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 // The dashboard keeps one read-only handle per peer database between snapshot builds. What matters to its users: the
 // handle shows what the daemon wrote since, follows a restored (renamed-over) file, does not hold back the daemon's WAL
@@ -175,22 +176,10 @@ describe("readDb", () => {
 
 describe("snapshot builds over peer databases", () => {
 	function deps(home: string, now: number): SnapshotDeps {
-		return {
+		return stubSnapshotDeps({
 			homeDir: home,
-			repoDir: "/srv/jabbu",
-			timezone: "Asia/Seoul",
-			config: undefined,
 			now: () => now,
-			callDaemon: async () => {
-				throw new Error("no daemon");
-			},
-			run: async () => ({ code: 1, stdout: "", timedOut: false }),
-			ompVersion: async () => "omp-stub 0.0.0",
-			hostOps: () => {
-				throw new Error("no hosts");
-			},
-			collectGates: () => [],
-		};
+		});
 	}
 
 	test("a peer's handle holds the same statements after each build, however the clock moves", async () => {

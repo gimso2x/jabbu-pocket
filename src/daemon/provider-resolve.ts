@@ -3,6 +3,7 @@ import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { providerOfModel } from "../ops/quota-gate";
 import type { DaemonContext } from "./daemon-context";
 import { taskOfOrigin } from "./daemon-task-resume";
+import { getRuntime } from "./runtime";
 
 /**
  * 한 대화의 유효 프로바이더: 레인·[TASK]·모니터·origin 모델 → 부모 origin 모델 → 기본 모델 순으로 읽는다.
@@ -27,6 +28,5 @@ export function effectiveProviderOfOrigin(ctx: DaemonContext, originKey: string)
 		}
 	}
 	const provider = providerOfModel(model ?? config.model);
-	if (config.agent === "agy" && (provider === undefined || provider === "agy")) return "agy";
-	return provider;
+	return getRuntime(config.agent).resolveDefaultProvider(provider);
 }

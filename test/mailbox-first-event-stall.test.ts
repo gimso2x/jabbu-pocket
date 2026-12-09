@@ -23,10 +23,11 @@ import {
 } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { MONITOR_ORIGIN_PREFIX } from "../src/monitors/ledger";
-import type { OmpEvent, OmpState } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
+import type { OmpState } from "../src/omp/driver";
+import { FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { OWNER_DM } from "./helpers/bot-home";
+import { ListeningDriver } from "./helpers/listening-driver";
 
 class FakeClock {
 	t = 1_000_000;
@@ -43,25 +44,9 @@ class FakeClock {
 	}
 }
 
-class FiredDriver extends FakeOmpDriver {
-	readonly #listeners = new Set<(event: OmpEvent) => void>();
-
-	override onEvent(listener: (event: OmpEvent) => void): () => void {
-		this.#listeners.add(listener);
-		const off = super.onEvent(listener);
-		return () => {
-			this.#listeners.delete(listener);
-			off();
-		};
-	}
-
+class FiredDriver extends ListeningDriver {
 	override async state(): Promise<OmpState> {
 		return super.state();
-	}
-
-	/** Test control: push one driver event through the mailbox's event subscription. */
-	fire(event: OmpEvent): void {
-		for (const listener of this.#listeners) listener(event);
 	}
 }
 
@@ -218,8 +203,8 @@ describe("first-event stall phase on a live mailbox", () => {
 		await until(() => lines.some((l) => l.includes("event=turn_start")));
 
 		// prompt() already emitted agent_start; two more start frames inside the first-event wait change nothing.
-		drivers[0]?.fire({ type: "turn_start" });
-		drivers[0]?.fire({ type: "message_start" });
+		drivers[0]?.emitEvent({ type: "turn_start" });
+		drivers[0]?.emitEvent({ type: "message_start" });
 
 		clock.advance(FIRST_EVENT_STALL_MS);
 		expect(router.sweepStalls()).toBe(1);
@@ -227,14 +212,14 @@ describe("first-event stall phase on a live mailbox", () => {
 		expect(alert).toContain("phase=first_event");
 
 		// More start frames during the stall must neither clear it nor restart the clock.
-		drivers[0]?.fire({ type: "agent_start" });
+		drivers[0]?.emitEvent({ type: "agent_start" });
 		clock.advance(30_000);
 		expect(router.sweepStalls()).toBe(0);
 		expect(lines.some((l) => l.includes("event=stall_cleared"))).toBe(false);
 		expect(escalations).toEqual([]); // a conversation turn is never aborted in this phase
 
 		// The first response marks firstResponseAt and switches later stalls to the stream phase.
-		drivers[0]?.fire({ type: "message_update" });
+		drivers[0]?.emitEvent({ type: "message_update" });
 		expect(lines.some((l) => l.includes("event=stall_cleared"))).toBe(true);
 		clock.advance(STALL_MS);
 		expect(router.sweepStalls()).toBe(1);
@@ -282,7 +267,7 @@ describe("first-event stall phase on a live mailbox", () => {
 		const { eventId } = setupMonitor();
 		await until(() => lines.some((l) => l.includes("event=turn_start")));
 
-		drivers[0]?.fire({ type: "message_update" });
+		drivers[0]?.emitEvent({ type: "message_update" });
 		clock.advance(MONITOR_STALL_ABORT_MS);
 		expect(router.sweepStalls()).toBe(1);
 		await until(() => store.monitors.getEvent(eventId)?.stage === "failed");
