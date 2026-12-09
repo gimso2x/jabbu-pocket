@@ -1,6 +1,6 @@
 import { gateHandoff } from "../dispatch/tool";
+import type { AcceptanceItem } from "../lane-meta-deps";
 import { frozenMessage } from "../ops/freeze";
-import type { AcceptanceItem } from "../tasks/docs";
 import type { BorrowThreadRequest } from "./borrow-thread";
 import { LaneInputError } from "./manager-constants";
 import type { LaneManagerDeps } from "./manager-types";

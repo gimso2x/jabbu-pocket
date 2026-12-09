@@ -1,5 +1,5 @@
-// Secret masking. Byte budgets are applied AFTER masking, on the UTF-8 serialized text the consumer receives:
-// masking can grow a string (xoxb-a -> [REDACTED]), so a pre-mask size check would be bypassable.
+// Secret masking (byte budgets apply AFTER masking, since redaction can grow strings).
+import { maskHomePath } from "./redact-home";
 
 export const REDACTED = "[REDACTED]";
 
@@ -233,7 +233,7 @@ const URL_USERINFO_PATTERN = /(?<![A-Za-z0-9+.-])([A-Za-z0-9+.-]+:\/\/[^\s/:@?#]
 const URL_SIGNED_QUERY_PATTERN =
 	/([?&](?:X-Amz-Signature|X-Amz-Security-Token|X-Goog-Signature|Signature|sig|token|access_token|api[_-]?key|client[_-]?secret|password|passwd|secret)=)[^&\s#"'<>)]+/gi;
 
-export const redact: Redactor = (text) =>
+const redactSecrets: Redactor = (text) =>
 	maskKnownFragments(
 		maskWrappedShapes(text)
 			.replace(SECRET_PATTERN, REDACTED)
@@ -243,6 +243,7 @@ export const redact: Redactor = (text) =>
 			.replace(URL_USERINFO_PATTERN, `$1${REDACTED}`)
 			.replace(URL_SIGNED_QUERY_PATTERN, `$1${REDACTED}`),
 	);
+export const redact: Redactor = (text) => maskHomePath(redactSecrets(text));
 
 export { maskPersonal } from "./redact-personal";
 

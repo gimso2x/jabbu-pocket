@@ -2,11 +2,12 @@ import { randomBytes } from "node:crypto";
 import { redactHistoricalAttachments } from "../channel/attachment-scope";
 import { wrapQuoted } from "../core/normalize";
 import { parseChatOrigin } from "../core/origin-key";
+import { isLaneOrigin } from "../core/origin-prefixes";
 import type { HostToolDef } from "../safety/host-tools";
 import type { Store } from "../store/db";
 import type { LaneBoardPost } from "../store/lane-board";
+import type { LaneRow } from "../store/lane-rows";
 import { type BoardWake, checkedMentions } from "./board-mentions";
-import { isLaneOrigin, type LaneRow } from "./status";
 
 /**
  * The lane board: lanes and the owner's Discord conversations of one bot share facts

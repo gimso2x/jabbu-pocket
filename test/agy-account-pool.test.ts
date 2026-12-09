@@ -19,7 +19,7 @@ import { ROTATION_CONTEXT_HEADER, THREAD_QUESTION_LINE, THREAD_ROOT_LINE } from 
 import { openBotStore } from "../src/core/origin";
 import { createBotDriverFactory } from "../src/daemon/bot-driver";
 import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
-import { renderStatusText, type StatusReport } from "../src/daemon/status";
+import { renderStatusText } from "../src/daemon/status-render";
 import { createLogger } from "../src/log";
 import { AgyAccountPool } from "../src/omp/agy-account-pool";
 import { AgyOmpDriver } from "../src/omp/agy-driver";
@@ -31,6 +31,7 @@ import {
 	QUOTA_RESET_BUFFER_MS,
 } from "../src/omp/agy-quota";
 import { FakeOmpDriver } from "../src/omp/fake-driver";
+import type { StatusReport } from "../src/ops/status";
 import { redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { makeHome } from "./helpers/bot-home";

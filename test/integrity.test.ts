@@ -3,12 +3,13 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ProcessRunner, realProcessRunner } from "../src/dispatch/omp";
+import { realProcessRunner } from "../src/dispatch/omp";
 import { laneDeclared, planPathsIn } from "../src/lanes/declared";
 import { classifyLaneCompletion, LaneDiffUnavailable, laneDiffUnavailableRefusal } from "../src/lanes/integrity";
 import { collectLaneDiff } from "../src/lanes/lane-diff";
-import type { LaneRow } from "../src/lanes/status";
 import { GitOutputCapError, gitRunner } from "../src/lanes/verify";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
+import type { LaneRow } from "../src/store/lane-rows";
 import { taskChangedPaths } from "../src/tasks/progress-evidence";
 
 const DIFF = (file: string, ...lines: string[]): string =>

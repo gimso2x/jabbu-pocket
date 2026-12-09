@@ -4,10 +4,11 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
 import { type ChatPlatform, chatPlatformOf } from "../core/origin-key";
-import { isLaneOrigin } from "../lanes/status";
+import { isLaneOrigin } from "../core/origin-prefixes";
+import { isPersonaOrigin } from "../core/persona-origin";
 import type { Logger } from "../log";
-import { isPersonaOrigin } from "../monitors/tools";
 import { newestSessionFile } from "../omp/session-heal";
+import { type Bilingual, BLANK, bi, heading, koBoth, koOnly, type PromptLanguage, say } from "../prompt-language";
 import { cacheCallOf, cacheTtlMs } from "../turn/cache-monitor";
 import {
 	APPROVAL_FLOOR,
@@ -38,7 +39,6 @@ import {
 	type PersonaFiles,
 	SOUL_MAX_BYTES,
 } from "./prompt-files";
-import { type Bilingual, BLANK, bi, heading, koBoth, koOnly, type PromptLanguage, say } from "./prompt-language";
 import { isArmableThread, plainResumeLine } from "./resume-line";
 
 export { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, type PersonaFiles, SOUL_MAX_BYTES };

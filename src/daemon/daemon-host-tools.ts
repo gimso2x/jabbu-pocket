@@ -2,20 +2,20 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseThreadRef, platformOfThreadRef } from "../core/normalize";
 import { parseChatOrigin } from "../core/origin-key";
+import { isLaneOrigin, isTaskOrigin } from "../core/origin-prefixes";
+import { isPersonaOrigin } from "../core/persona-origin";
 import { buildBoardTools } from "../lanes/board";
-import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
 import { buildLaneTools, buildWorkStartTool } from "../lanes/tools";
-import { buildMonitorTools, isPersonaOrigin } from "../monitors/tools";
+import { buildMonitorTools } from "../monitors/tools";
 import type { OmpDialogAnswerer } from "../omp/driver";
 import { answerDialog } from "../safety/choice";
 import { buildHostTools, type HostToolDef, PEER_TOOL_DENIED } from "../safety/host-tools";
 import type { FloorsSurface } from "../safety/prompt";
-import type { HerdrPromptInput } from "../store/db-rows";
 import { offsetLabel } from "../time";
-import { diskHeadroom, resolvedCeiling } from "../turn/host-resources";
 import { approvalOf, type DaemonContext } from "./daemon-context";
+import { dispatchToolOf } from "./daemon-dispatch-tool";
 import { onboardingSurface, withOnboarding } from "./daemon-onboarding";
-import { taskMailboxPort, taskOfOrigin } from "./daemon-task-resume";
+import { taskOfOrigin } from "./daemon-task-resume";
 import { buildOpenThreadTool, isInlineChannelOrigin } from "./daemon-thread-handoff";
 import { autonomousDialogRefusal, wrapHostTools } from "./host-tool-run";
 import { inlineBorrowThreadRef, laneChannelOf, uploadThreadTs } from "./thread-target";
@@ -113,49 +113,8 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 		homeDir: config.homeDir,
 		workspaceDir: config.workspaceDir,
 		extraForbiddenPaths: () => ctx.options.config.hostTools?.extraForbiddenPaths ?? [],
-		...(chatOrigin !== undefined ? { ompExecutable: config.ompExecutable } : {}),
-		...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
-		...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
-		...(config.ompConfigOverlay === undefined ? {} : { ompConfigOverlay: config.ompConfigOverlay }),
+		...(chatOrigin !== undefined ? { dispatchTool: dispatchToolOf(ctx, originKey) } : {}),
 		...(channel === undefined ? {} : { channel }),
-		dispatchPool: () => ctx.options.config.dispatchPool,
-		dispatchHosts: () => ctx.options.config.dispatchHosts,
-		laneLand: () => ctx.options.config.lanes?.land,
-		...(config.workerOmpArgs === undefined ? {} : { workerOmpArgs: config.workerOmpArgs }),
-		// A live setting like the lane manager's: each new [TASK] reads the config the last reload left.
-		laneModels: () => ctx.options.config.lanes?.models,
-		workerAgy: () => ctx.options.config.workerAgy,
-		...(config.herdrBoard === undefined ? {} : { herdrBoard: config.herdrBoard }),
-		...(config.herdr === undefined ? {} : { herdr: config.herdr }),
-		frozen: ctx.frozen,
-		...(ctx.store === undefined
-			? {}
-			: {
-					tasks: {
-						ledger: ctx.store.tasks,
-						threadRef: () =>
-							ctx.router?.mailbox(originKey).state.threadRef ?? ctx.store?.latestInboundThread(originKey),
-						rootText: (threadRef: string) => ctx.store?.getInbound(threadRef)?.textRef,
-						channels: ctx.channels,
-						headless: taskMailboxPort(ctx),
-						now: () => ctx.clock.now(),
-						timezone: config.timezone,
-						...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
-						...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
-						idStart: () => ctx.options.config.idStart, // live: each new [TASK] reads it
-						...(config.recordsRepo === undefined ? {} : { recordsRepo: config.recordsRepo }),
-						...(ctx.options.statfs === undefined
-							? {}
-							: { diskHeadroom: (path: string) => diskHeadroom(path, ctx.options.statfs) }),
-						...(ctx.options.hostLoad === undefined ? {} : { hostLoad: ctx.options.hostLoad }),
-						hostSessions: {
-							ceiling: resolvedCeiling(ctx.options.config.hostSessionCeiling),
-							onPressure: () => ctx.requestIdleSweep(),
-						},
-						...(ctx.quotaRefusal === undefined ? {} : { quotaRefusal: ctx.quotaRefusal }),
-					},
-					recordPrompt: (input: HerdrPromptInput) => ctx.store?.recordHerdrPrompt(input),
-				}),
 		// Resolved when the tool runs: the upload thread follows the origin's current conversation, not driver start.
 		threadTs: () => uploadThreadTs(ctx, originKey, lane?.threadRef),
 	});

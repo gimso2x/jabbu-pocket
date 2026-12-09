@@ -14,9 +14,7 @@ const REGEX_WORKER_CODE = `self.onmessage = (e) => {
 export function hasNonFiniteNumber(value: unknown): boolean {
 	if (typeof value === "number") return !Number.isFinite(value);
 	if (Array.isArray(value)) return value.some(hasNonFiniteNumber);
-	if (typeof value === "object" && value !== null) {
-		return Object.values(value).some(hasNonFiniteNumber);
-	}
+	if (typeof value === "object" && value !== null) return Object.values(value).some(hasNonFiniteNumber);
 	return false;
 }
 

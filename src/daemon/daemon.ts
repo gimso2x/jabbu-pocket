@@ -11,6 +11,7 @@ import type { ThreadSource } from "../core/mailbox-thread-context";
 import { threadRefOf } from "../core/normalize";
 import { OriginRouter, sessionDirFor } from "../core/origin";
 import { type ChatPlatform, parseChatOrigin, REMOVED_PLATFORM_PREFIXES } from "../core/origin-key";
+import { isLaneOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { COMMAND_OP_REF, type MailboxClock } from "../core/types";
 import { discordSentAt } from "../discord/backfill";
 import { escapeDiscordMarkdown } from "../discord/format";
@@ -22,9 +23,8 @@ import { createLaneLander, type LandLane } from "../lanes/land";
 import { LaneManager } from "../lanes/manager";
 import { landModeOf } from "../lanes/manager-pr-land";
 import { createGateSlot } from "../lanes/qa";
-import { isLaneOrigin } from "../lanes/status";
+import { pidAlive } from "../lock";
 import type { Logger } from "../log";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { MonitorScheduler } from "../monitors/scheduler";
 import { latestRotationContext } from "../omp/agy-quota";
 import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
@@ -37,11 +37,16 @@ import {
 	spawnRunner,
 } from "../ops/apply";
 import { readStamp } from "../ops/backup";
+import { type BootBackupHandle, startBootBackup } from "../ops/boot-backup";
 import { createFreezeProbe, type FreezeState } from "../ops/freeze";
 import { gateOptionsFromConfig } from "../ops/gates";
+import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "../ops/heartbeat";
 import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-health";
+import { logHealth } from "../ops/log-health";
+import { type RestartCutEntry, writeRestartCut } from "../ops/recovery-restart-cut";
 import { tryCreateSloRecorder } from "../ops/slo-recorder";
 import { readSlo } from "../ops/slo-store";
+import { buildStatus, frozenField, type StatusReport } from "../ops/status";
 import { OWNER_SILENCE_MINUTES } from "../owner-silence";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
@@ -63,7 +68,6 @@ import { turnNoteRepos } from "../turn/turn-heads";
 import { notifyWebOwnerTurn } from "../web/notify";
 import { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
-import { type BootBackupHandle, startBootBackup } from "./boot-backup";
 import { botUsageProvider } from "./bot-driver";
 import { DIALOG_AMBIGUOUS_NOTICE, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
 import {
@@ -101,15 +105,12 @@ import { sweepDeliveries } from "./delivery-sweep";
 import { discordPolicyOf } from "./discord-policy";
 import { FeatureHealth } from "./feature-health";
 import { gateSummaryCacheFor } from "./gate-summary-cache";
-import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "./heartbeat";
 import { type HostMcpServer, startHostMcpServer } from "./host-mcp-server";
 import { type IpcServer, startIpcServer } from "./ipc";
-import { pidAlive } from "./lock";
-import { logHealth } from "./log-health";
 import { formatSessionMismatchNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
 import { checkoutHead, packageVersion } from "./package-version";
-import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
+import { recoverDispatched } from "./recovery";
 import { currentReloadStep, planReload, type ReloadPlan, type ReloadResult, runStep as step } from "./reload";
 import { discardRemovedPlatformRows } from "./removed-platform";
 import { RestartLauncher } from "./restart";
@@ -121,7 +122,6 @@ import {
 	RESTART_NOTICE_TEXT,
 	writeRestartMarker,
 } from "./restart-notice";
-import { buildStatus, type DrainCounts, frozenField, type StatusReport } from "./status";
 import { renderContextLine, renderStatusText } from "./status-render";
 
 const TASK_SWEEP_AGAIN_MAX = 2; // immediate re-passes of one sweepTasks call, past the first pass
@@ -254,7 +254,7 @@ export class Daemon {
 				return daemon.#hostMcp;
 			},
 			requestIdleSweep: () => daemon.#startIdleSweep(),
-			quotaRefusal: (model) => daemon.#quota.refusalFor(model),
+			quotaRefusal: (model, originKey) => daemon.#quota.refusalFor(model, originKey),
 			isQuotaHeld: (originKey) => daemon.#quota.holdReasonForOrigin(originKey) !== undefined,
 		};
 		this.#inbound = new DaemonInbound(this.#ctx);
@@ -637,7 +637,7 @@ export class Daemon {
 				ceiling: resolvedCeiling(gateOptionsFromConfig(config).hostSessionCeiling),
 				onPressure: () => this.#startIdleSweep(),
 			},
-			quotaRefusal: (model) => this.#quota.refusalFor(model),
+			quotaRefusal: (model, originKey) => this.#quota.refusalFor(model, originKey),
 			...(this.#options.hostLoad === undefined ? {} : { hostLoad: this.#options.hostLoad }),
 			...(this.#options.statfs === undefined ? {} : { statfs: this.#options.statfs }),
 			...(this.#options.verifyClaim === undefined ? {} : { verify: this.#options.verifyClaim }),
@@ -972,7 +972,7 @@ export class Daemon {
 	}
 
 	/** Unfinished work a restart drain waits for (a running skill review counts as a turn). */
-	drainCounts(): DrainCounts {
+	drainCounts() {
 		return {
 			turns: (this.#router?.busyTurns() ?? 0) + (this.#review.reviewing ? 1 : 0),
 			hostTools: this.#router?.hostToolsRunning() ?? 0,

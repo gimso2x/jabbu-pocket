@@ -1,7 +1,7 @@
+import type { LanePrLand } from "../lane-meta-deps";
 import { checkLeaks, findGitleaks } from "../release/leak-check";
 import { defaultPrTools, type PrTools } from "./pr";
 import type { PrLandDeps, PrLandSeams } from "./pr-land-steps";
-import type { LanePrLand } from "./pr-land-types";
 import { defaultGit } from "./verify";
 
 /** What a caller of the PR landing supplies; everything else is the real git, gh, leak check and gitleaks (or a test seam). */

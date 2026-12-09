@@ -17,8 +17,7 @@ function versionOf(text: string): Version | undefined {
 
 /** The `major.minor.patch` in `gjc --version` output (`gjc/0.17.5`, `gjc v0.18.2`); undefined when there is none. */
 export function parseGjcVersion(output: string): string | undefined {
-	const parts = versionOf(output);
-	return parts === undefined ? undefined : parts.join(".");
+	return versionOf(output)?.join(".");
 }
 
 /** True when `version` is at least `MIN_GJC_VERSION`. */

@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { createTaskHostOps } from "../src/tasks/host";
 import { parseRemoteHash, REMOTE_HASH_PROGRAM, remoteHashArgv } from "../src/tasks/remote-file-io";
 

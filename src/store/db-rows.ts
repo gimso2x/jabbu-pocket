@@ -1,5 +1,5 @@
-import type { LaneReservation, ReservationState } from "../lanes/reservations";
-import type { LaneHistoryEntry, LaneMeta, LaneRow, LaneStatus } from "../lanes/status";
+import type { LaneMeta } from "./lane-meta";
+import type { LaneHistoryEntry, LaneReservation, LaneRow, LaneStatus, ReservationState } from "./lane-rows";
 import type { DeliveryState, InboundState, UncertainReason } from "./transitions";
 
 export interface OriginRow {

@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { monitorOrigin } from "../core/origin-prefixes";
 import { previewLine } from "../core/preview-line";
-import { type MonitorRow, type MonitorSql, monitorOrigin, nextFireOf, toMonitor } from "../monitors/ledger";
+import { type MonitorRow, type MonitorSql, nextFireOf, toMonitor } from "../monitors/ledger";
 import { maskCheckErrorMessage } from "../monitors/monitor-text";
 import type { MonitorDeliver, MonitorOverlap } from "../monitors/spec";
 import { redact } from "../redact";

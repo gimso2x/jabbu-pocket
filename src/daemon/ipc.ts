@@ -1,5 +1,6 @@
 import { chmodSync, lstatSync, rmSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
+import { IpcNoResponse } from "../ipc-errors";
 import {
 	armIdleTimer,
 	clearIdleTimer,
@@ -72,8 +73,6 @@ export function startIpcServer(path: string, handler: IpcHandler, options: IpcSe
 	};
 }
 
-/** The daemon took the request but gave no answer (timeout, or it closed first): it may still be acting on it. */
-export class IpcNoResponse extends Error {}
 /** The daemon answered, but the reply was not usable JSON (truncated or garbled): the request may have been applied. */
 export class IpcBadReply extends IpcNoResponse {}
 /** Nothing listened on the socket: the request never went out, so sending it again cannot repeat it. */

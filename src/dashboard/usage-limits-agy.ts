@@ -12,7 +12,9 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { dispatchEnv, type ProcessRunner } from "../dispatch/omp";
+import { dispatchEnv } from "../dispatch/omp";
+import { tokenEmail } from "../omp/agy-account-pool";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { redact } from "../redact";
 import { protectedDirs } from "../safety/forbidden-paths";
 import { isInside } from "../safety/inside";
@@ -119,17 +121,6 @@ function readCurrentFile(accountsDir: string): string | undefined {
 			.find((part) => part.trim() !== "")
 			?.trim();
 		return line === undefined ? undefined : redact(line).slice(0, ACCOUNT_CHARS);
-	} catch {
-		return undefined;
-	}
-}
-
-function tokenEmail(path: string): string | undefined {
-	try {
-		const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
-		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-		const email = (parsed as Record<string, unknown>).id_token_email;
-		return typeof email === "string" && email !== "" ? email : undefined;
 	} catch {
 		return undefined;
 	}

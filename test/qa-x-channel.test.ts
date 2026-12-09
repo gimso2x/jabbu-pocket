@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import { splitCards, tableToAscii } from "../src/channel/card";
+import { DiscordCallError } from "../src/channel/discord-errors";
 import type { CoreSink, DeliverySource, InboundMessage } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { DiscordBackfill, QUARANTINE_RETRY_MS } from "../src/discord/backfill";
@@ -9,7 +10,7 @@ import { DiscordChannel } from "../src/discord/channel";
 import { escapeDiscordMarkdown, mrkdwnToDiscord } from "../src/discord/format";
 import { DiscordGateway, type GatewayTimers } from "../src/discord/gateway";
 import { DiscordSocketTransport } from "../src/discord/socket-transport";
-import { DiscordCallError, type DiscordHandlers, type DiscordMessageEvent } from "../src/discord/transport";
+import type { DiscordHandlers, DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";

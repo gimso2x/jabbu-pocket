@@ -32,6 +32,7 @@ import {
 } from "../src/core/mailbox-notices";
 import type { MailboxDeps, TurnHeadsDeps } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
+import { laneOriginKey, monitorOrigin } from "../src/core/origin-prefixes";
 import {
 	COMMAND_OP_REF,
 	CURRENT_REQUEST_MARKER,
@@ -43,9 +44,7 @@ import {
 	RESTART_REFUSED_TEXT,
 } from "../src/core/types";
 import { isSideOpRef } from "../src/daemon/restart";
-import { laneOriginKey } from "../src/lanes/status";
 import { createLogger } from "../src/log";
-import { monitorOrigin } from "../src/monitors/ledger";
 import { parseAgySessionStem } from "../src/omp/agy-quota";
 import { INTERIM_CLOSING, NO_ANSWER } from "../src/omp/answers";
 import {
@@ -96,6 +95,8 @@ class SteerFailingDriver extends FakeOmpDriver {
 	failSteers = 0;
 	/** Rejects the next steer-time `leafId()` calls: the cursor read comes before the steer, so nothing was sent. */
 	failLeafIds = 0;
+	/** Rejects the next `leafId()` calls even before any prompt: the turn-start cursor read. */
+	failLeafIdsPrePrompt = 0;
 	stale = false;
 	/** Reject cursor reads like a session whose turn-start cursor is gone (`unknown_since`); `leafId()` still works. */
 	failEntriesSince = false;
@@ -111,6 +112,10 @@ class SteerFailingDriver extends FakeOmpDriver {
 	/** Resolves when a held `leafId()` / `steer()` is waiting on its gate. */
 	gateEntered = Promise.withResolvers<void>();
 	override async leafId(): Promise<string | null> {
+		if (this.failLeafIdsPrePrompt > 0) {
+			this.failLeafIdsPrePrompt--;
+			throw new OmpDriverError("rpc_error", "leafId refused");
+		}
 		// The turn's own prompt reads the cursor first: only reads after a prompt (the steers) are refused.
 		if (this.failLeafIds > 0 && this.calls.some((c) => c.startsWith("prompt:"))) {
 			this.failLeafIds--;
@@ -326,6 +331,7 @@ let drivers: SteerFailingDriver[];
 let driverOptions: FakeOmpDriverOptions;
 let failSteers: number;
 let failLeafIds: number;
+let failLeafIdsPrePrompt: number;
 let statusCalls: string[];
 /** `restartProvider` calls: (origin, threadRef). */
 let restartCalls: Array<[string, string]>;
@@ -398,6 +404,7 @@ function buildRouter(): OriginRouter {
 			);
 			driver.failSteers = failSteers;
 			driver.failLeafIds = failLeafIds;
+			driver.failLeafIdsPrePrompt = failLeafIdsPrePrompt;
 			drivers.push(driver);
 			return driver;
 		},
@@ -412,6 +419,7 @@ beforeEach(() => {
 	driverOptions = {};
 	failSteers = 0;
 	failLeafIds = 0;
+	failLeafIdsPrePrompt = 0;
 	statusCalls = [];
 	restartCalls = [];
 	logLines = [];
@@ -543,6 +551,28 @@ describe("mailbox: prompt vs steer", () => {
 			`ECHO ${turn("second")}`,
 		]);
 		expect(driver.calls).not.toContain("newSession");
+		expect(drivers).toHaveLength(1);
+	});
+
+	test("a cursor read that fails before the turn starts leaves the row pending and sends it on retry", async () => {
+		failLeafIdsPrePrompt = 1;
+		const mailbox = router.mailbox(ORIGIN);
+		const first = msg("hello");
+		await router.route(first);
+		const driver = drivers[0] as SteerFailingDriver;
+		// Nothing was sent: no prompt, no failure notice, no dispatch failure — the row still waits.
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([]);
+		expect(store.getInbound(first.platformMessageId)?.state).toBe("pending");
+		expect(store.listDeliveries({ originKey: ORIGIN })).toEqual([]);
+		expect(logLines.filter((line) => line.includes("dispatch_failed"))).toHaveLength(0);
+		expect(logLines.some((line) => line.includes("open_turn_cursor_failed"))).toBe(true);
+		// The retry reads the cursor again and sends the message as the next turn.
+		await mailbox.resumePending();
+		expect(store.getInbound(first.platformMessageId)?.state).toBe("dispatched");
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("hello")]);
+		await mailbox.sweepIdle();
+		expect(store.getInbound(first.platformMessageId)?.state).toBe("answered");
+		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([`ECHO ${turn("hello")}`]);
 		expect(drivers).toHaveLength(1);
 	});
 

@@ -1,5 +1,6 @@
 import { redact } from "../redact";
-import type { LaneChanges, LaneRow } from "./status";
+import type { LaneChanges } from "../store/lane-meta";
+import type { LaneRow } from "../store/lane-rows";
 import { type GitResult, type GitRunner, gitRunner } from "./verify";
 
 /**

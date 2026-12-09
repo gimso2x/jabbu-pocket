@@ -3,21 +3,21 @@ import { basename, dirname, join } from "node:path";
 import type { ChannelPort, OutboundMessage } from "../src/channel/port";
 import type { JabbuConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { LaneManager } from "../src/lanes/manager";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { RESERVATION_TTL_MS, reservationActionId } from "../src/lanes/reservations";
-import type { LaneRow } from "../src/lanes/status";
 import { buildWorkStartTool } from "../src/lanes/tools";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import type { LaneRow } from "../src/store/lane-rows";
 import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -174,6 +174,74 @@ describe("reservations over the lane manager", () => {
 		await tick();
 		expect(cards()).toHaveLength(1);
 		expect((await h.manager.startReservation(same.id)).handled).toBeFalse();
+	});
+
+	test("r71 F1: a direct start whose first prompt fails to build leaves the reservation waiting", async () => {
+		h.close();
+		let failMatch = false;
+		h = laneHarness(home.dir, {
+			repoMatches: async () => {
+				if (failMatch) throw new Error("repo match unavailable");
+				return true;
+			},
+		});
+		const linked = join(dirname(repo), `${basename(repo)}-linked`);
+		git(repo, "worktree", "add", "-b", "linked-base", linked);
+		try {
+			const first = await lane("first", linked);
+			const reservation = await reserve(first, ["first"], { cwd: repo });
+			// The first prompt lists the linked-worktree lane as a same-repo lane: the matcher throws there.
+			failMatch = true;
+			await expect(h.manager.start({ title: "next step", cwd: repo, channel: CHANNEL })).rejects.toThrow(
+				"repo match unavailable",
+			);
+			await h.settle();
+			expect(h.store.getLaneReservation(reservation.id)).toMatchObject({ state: "waiting" });
+			expect(h.store.listLanes().find((row) => row.title === "next step")?.status).toBe("closed");
+		} finally {
+			git(repo, "worktree", "remove", "--force", linked);
+		}
+	});
+
+	test("r71 F2: titles that truncate to the same 120 chars are different work — only the hashed one is cancelled", async () => {
+		const a = await lane("first");
+		const shared = "a".repeat(120);
+		const one = await reserve(a, ["first"], { title: `${shared}-one` });
+		const two = await reserve(a, ["first"], { title: `${shared}-two` });
+		const direct = await lane(`${shared}-one`);
+		expect(h.store.getLaneReservation(one.id)).toMatchObject({ state: "cancelled", laneName: direct.name });
+		expect(h.store.getLaneReservation(two.id)?.state).toBe("waiting");
+	});
+
+	test("r71 F2: the same title reserved in another conversation is not cancelled by a direct start here", async () => {
+		const a = await lane("first");
+		const here = await reserve(a, ["first"]);
+		const elsewhere = await h.manager.reserve({
+			args: { title: "next step", cwd: repo, channel: CHANNEL, brief: "do the next thing" },
+			after: ["first"],
+			originKey: "discord/dm/2",
+			threadRef: a.threadRef,
+		});
+		await h.manager.start({ title: "next step", cwd: repo, channel: CHANNEL, parentOrigin: "discord/dm/1" });
+		await h.settle();
+		expect(h.store.getLaneReservation(here.id)?.state).toBe("cancelled");
+		expect(h.store.getLaneReservation(elsewhere.id)?.state).toBe("waiting");
+	});
+
+	test("r71 F2: the same title in the same conversation with a different brief is not cancelled", async () => {
+		const a = await lane("first");
+		const first = await reserve(a, ["first"], { brief: "do the first thing" });
+		const second = await reserve(a, ["first"], { brief: "do the second thing" });
+		await h.manager.start({
+			title: "next step",
+			cwd: repo,
+			channel: CHANNEL,
+			parentOrigin: "discord/dm/1",
+			brief: "do the first thing",
+		});
+		await h.settle();
+		expect(h.store.getLaneReservation(first.id)?.state).toBe("cancelled");
+		expect(h.store.getLaneReservation(second.id)?.state).toBe("waiting");
 	});
 
 	test("24 hours: a waiting and a ready reservation expire with one notice each; a late ▶ 시작 starts nothing", async () => {
@@ -486,13 +554,10 @@ describe("reservations inside the daemon: the tool and the buttons", () => {
 	async function boot(): Promise<Daemon> {
 		const discordConfig = home.config.channels.discord as NonNullable<JabbuConfig["channels"]["discord"]>;
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: { ...home.config, channels: { discord: { ...discordConfig, laneChannelId: LANE_CH } } },
 			channels: [new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }))],
 			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			stopDrainMs: 10,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});

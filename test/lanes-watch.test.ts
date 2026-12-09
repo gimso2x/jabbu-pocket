@@ -6,7 +6,7 @@ import { type DaemonAnswer, lanesCommand } from "../src/cli/lanes";
 import { summarizeEntry } from "../src/cli/session-lines";
 import { LANES_USAGE } from "../src/cli/usage";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
@@ -14,7 +14,7 @@ import { ompSessionDirFor } from "../src/omp/session-dir";
 import { redact } from "../src/redact";
 import { TASK_SCHEMA } from "../src/tasks/ledger-schema";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const LANE = "watch-lane";
 const LANE_ORIGIN = `jabbu/work/${LANE}`;
@@ -323,8 +323,7 @@ describe("daemon session_file op", () => {
 		const drivers: FakeOmpDriver[] = [];
 		const started = Promise.withResolvers<void>();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			log: createLogger({
@@ -334,7 +333,6 @@ describe("daemon session_file op", () => {
 				clock: { now: () => Date.now() },
 				redact,
 			}),
-			ompVersion: "omp-test 0",
 			bootId: "kernel-boot-id",
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true, sessionFile: openFile });

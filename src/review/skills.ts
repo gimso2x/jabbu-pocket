@@ -6,6 +6,7 @@ import { writeExclusiveNoFollow, writeFileAtomic } from "../atomic-write";
 import type { Logger } from "../log";
 import type { OmpFinal, OmpSessionDriver } from "../omp/driver";
 import { newestSessionFile } from "../omp/session-heal";
+import { splitLines } from "../omp/tail-scan";
 import { redact } from "../redact";
 import { assertSafeSkillPath, withSkillLock } from "./skill-io";
 import { jsonListCandidates } from "./skill-json";
@@ -348,18 +349,6 @@ function digestMessage(line: string, perMessage: number): { role: string; text: 
 		// A torn last line while the child is writing is fine: skip it.
 		return undefined;
 	}
-}
-
-/** Splits buffer bytes on `\n` (0x0a, which never occurs inside a multi-byte UTF-8 sequence). */
-function splitLines(data: Buffer): Buffer[] {
-	const pieces: Buffer[] = [];
-	let from = 0;
-	for (let at = data.indexOf(0x0a); at !== -1; at = data.indexOf(0x0a, from)) {
-		pieces.push(data.subarray(from, at));
-		from = at + 1;
-	}
-	pieces.push(data.subarray(from));
-	return pieces;
 }
 
 /**

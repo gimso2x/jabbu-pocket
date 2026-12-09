@@ -4,15 +4,30 @@ import type { MessageRef } from "../channel/port";
 import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../channel/text";
 import { sessionToResume } from "../core/mailbox";
 import { parseThreadRef, threadRefOf } from "../core/normalize";
-import { pidAlive } from "../daemon/lock";
-import { processStartedAt, startedAtMatches } from "../daemon/proc-start";
+import { laneOriginKey } from "../core/origin-prefixes";
+import type { TaskCheck } from "../lane-meta-deps";
+import { pidAlive } from "../lock";
 import type { OmpSessionDriver, TodoPhase } from "../omp/driver";
 import { frozenMessage } from "../ops/freeze";
+import { processStartedAt, startedAtMatches } from "../proc-start";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
 import type { LaneBoardPost } from "../store/lane-board";
+import type {
+	LaneAttach,
+	LaneChanges,
+	LaneChecksInconclusive,
+	LaneClaim,
+	LaneExternalPr,
+	LaneLand,
+	LaneMeta,
+	LanePr,
+	LaneQa,
+	LaneReview,
+} from "../store/lane-meta";
+import type { LaneReservation, LaneRow, LaneStatus } from "../store/lane-rows";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
-import { type TaskCheck, type TaskChecksRun, taskChecksOf } from "../tasks/checker";
+import { type TaskChecksRun, taskChecksOf } from "../tasks/checker";
 import { oneLine, worktreePathOf } from "../tasks/docs";
 import { runWorktreeChecks } from "../tasks/evaluate";
 import { createTaskHostOps, type TaskHostOps } from "../tasks/host";
@@ -146,7 +161,6 @@ import {
 	buildReservationReadyMessage,
 	expiredNotice,
 	judgeAfter,
-	type LaneReservation,
 	RESERVATION_AFTER_MAX,
 	RESERVATION_TTL_MS,
 } from "./reservations";
@@ -156,26 +170,7 @@ import { openLanesOfRepo, type RepoMatcher, sameRepo } from "./same-repo";
 import { appendFollowups, checkLaneScope, parseLaneLeftovers } from "./scope";
 import { sendToLane } from "./send-fence";
 import { parseStartArgs } from "./start-args";
-import {
-	INCONCLUSIVE_APPROVED,
-	INTEGRITY_APPROVED,
-	isCoreSteerId,
-	type LaneAttach,
-	type LaneChanges,
-	type LaneChecksInconclusive,
-	type LaneClaim,
-	type LaneExternalPr,
-	type LaneLand,
-	type LaneMeta,
-	type LanePr,
-	type LaneQa,
-	type LaneReview,
-	type LaneRow,
-	type LaneStatus,
-	laneOriginKey,
-	OWNER_ACCEPTED,
-	OWNER_PAUSE_HELD,
-} from "./status";
+import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, isCoreSteerId, OWNER_ACCEPTED, OWNER_PAUSE_HELD } from "./status";
 import { syncLane } from "./sync";
 import { tickLanes } from "./tick-lanes";
 import {
@@ -245,7 +240,7 @@ export class LaneManager {
 	readonly #reviewSlot: GateSlot;
 	/** Lanes whose channel was found unregistered by a draw: the skip is logged once per lane per process. */
 	readonly #unroutableWarned = new Set<string>();
-	/** Origins whose lane worktree the core is rebasing: their mailbox holds its rows (`isCoreRebasing`). */
+	/** Origins whose lane worktree is under an operation that forbids turns — a core rebase, or a discard removing it (the two never overlap: both hold `#landing`, and `discard` refuses under it). Their mailbox holds its rows (`isCoreRebasing`). */
 	readonly #coreRebasing = new Set<string>();
 	/** External PR publishes running in this process (also in `#landing`): `stop()` aborts them. */
 	readonly #publishing = new Map<string, AbortController>();
@@ -308,8 +303,8 @@ export class LaneManager {
 		while (this.#background.size > 0) await Promise.all([...this.#background]);
 	}
 
-	/** Whether the core is rebasing the worktree of this origin's lane right now: the origin's mailbox holds its
-	 * rows so no lane turn runs in the worktree meanwhile (the daemon's `isHeld`). */
+	/** Whether the core is rebasing the worktree of this origin's lane right now, or a discard is removing it:
+	 * the origin's mailbox holds its rows so no lane turn runs in the worktree meanwhile (the daemon's `isHeld`). */
 	isCoreRebasing(originKey: string): boolean {
 		return this.#coreRebasing.has(originKey);
 	}
@@ -542,12 +537,11 @@ export class LaneManager {
 				const { baseSha, laneCwd } = await laneHeadOf(this.#ops, worktree, sub);
 				const port = channels.portFor(input.channel);
 				// A borrowed thread is the conversation itself (or the owner's inline root with a new thread opened on it).
-				const forumId = this.#deps.laneForumId?.();
 				const place = {
 					channel: input.channel,
 					title: `[working] ${title}`,
 					shown,
-					forumId,
+					forumId: this.#deps.laneForumId?.(),
 					parentOrigin: input.parentOrigin,
 				};
 				const {
@@ -616,7 +610,6 @@ export class LaneManager {
 					model: model?.model,
 					tier: worker.tier,
 				});
-				supersedeLaneReservations(this.#deps, { repo, title, name: lane.name });
 				if (floored.note !== undefined)
 					log.info("lane_risk_floor_raised", { lane: lane.name, from: risk, to: floored.risk });
 				this.#send(
@@ -636,6 +629,8 @@ export class LaneManager {
 						sameRepoLanes: await openLanesOfRepo(store.listLanes(), lane.name, repo, this.#matcher),
 					}) + planLocations(input.brief, this.#deps.recordsRepo?.()),
 				);
+				// After the first prompt went out: a prompt that fails to build closes the lane in `failLaunch`, so the reservation must survive.
+				supersedeLaneReservations(this.#deps, lane.name);
 			} catch (error) {
 				if (lane !== undefined) {
 					await this.failLaunch(lane.originKey, cutCodePointSafe(oneLine(String(error)), 200)).catch(() => undefined);
@@ -733,9 +728,8 @@ export class LaneManager {
 					editCard(this.#deps, reopened, cardTs, { kind: "rework", reason: "오너가 레인을 다시 열었습니다." }),
 				);
 			}
-		} else if (lane.status === "done-claimed") {
+		} else if (lane.status === "done-claimed")
 			store.transitionLane(lane.name, "working", { event: "owner_reply" }, { claim: undefined });
-		}
 	}
 
 	/**
@@ -1497,16 +1491,17 @@ export class LaneManager {
 		);
 		this.#deps.log.info("lane_closed", { lane: lane.name, sha });
 		const rendered = await this.#sync(closed, "transition");
-		// The turn that made the claim still delivers its closing report before the child stops.
-		void this.#deps
-			.stopWhenIdle(lane.originKey)
-			.catch((error: unknown) => this.#deps.log.error("lane_stop_failed", { lane: lane.name, ...errorFields(error) }));
-		if (lands) this.#spawn(lane.name, () => this.#announce(lane.name));
 		const prefix = held === OWNER_ACCEPTED ? `오너 수락으로 닫았습니다: 커밋 ${sha}.` : `검증 통과: 커밋 ${sha}.`;
-		return {
-			text: `${prefix} 레인 ${lane.name}을 닫았습니다.${lands ? ` ${branch}를 ${baseBranch}에 합치는 일은 코어와 오너가 합니다(스레드의 Outcome 카드).` : ""}`,
-			row: rendered,
-		};
+		// The turn that made the claim still delivers its closing report before the child stops; the stop is awaited, so a failed stop comes back as a failure text, not a success claim.
+		let text = `${prefix} 레인 ${lane.name}을 닫았습니다.${lands ? ` ${branch}를 ${baseBranch}에 합치는 일은 코어와 오너가 합니다(스레드의 Outcome 카드).` : ""}`;
+		try {
+			await this.#deps.stopWhenIdle(lane.originKey);
+		} catch (error) {
+			this.#deps.log.error("lane_stop_failed", { lane: lane.name, ...errorFields(error) });
+			text = `레인 ${lane.name}은 닫았지만 자식 에이전트를 멈추지 못했습니다(커밋 ${sha}) — 계속 돌 수 있으니 확인해 주세요.`;
+		}
+		if (lands) this.#spawn(lane.name, () => this.#announce(lane.name));
+		return { text, row: rendered };
 	}
 
 	/** `[reason]` while an apply code rollback holds auto-merge (`autoland.hold`, logged `task_autoland_held`); `[]` otherwise. */
@@ -2234,6 +2229,8 @@ export class LaneManager {
 		const busy = (): boolean => this.#deps.laneBusy?.(lane.originKey) === true || this.#settling.has(name);
 		if (busy()) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
 		this.#landing.add(name);
+		// Hold the lane against new turns across the removal (the rebase hold): a steer arriving now stays pending.
+		this.#coreRebasing.add(lane.originKey);
 		try {
 			await this.#stopQa(name);
 			// An idle child of this lane still has the worktree as its cwd.
@@ -2260,6 +2257,7 @@ export class LaneManager {
 			await archiveForumPost(this.#deps, row);
 			return { handled: true, text: discardText(branch, lane.meta.sha, lane.meta.pr?.url) };
 		} finally {
+			this.#coreRebasing.delete(lane.originKey);
 			this.#landing.delete(name);
 		}
 	}
@@ -2267,8 +2265,7 @@ export class LaneManager {
 	/** Merges `patch` into the lane's `meta.pr` (the last PR's url and branch stay; `reason` only when given). */
 	#patchPr(name: string, patch: LanePr, entry?: { event: string; detail?: string; sha?: string }): LaneRow {
 		const { store } = this.#deps;
-		const current = store.getLane(name)?.meta.pr;
-		return store.patchLane(name, entry, { pr: { ...current, reason: undefined, ...patch } });
+		return store.patchLane(name, entry, { pr: { ...store.getLane(name)?.meta.pr, reason: undefined, ...patch } });
 	}
 
 	/** Redraws a closed lane's Outcome card where it is (an external PR lane's follows `meta.pr`); none posted: nothing. */
@@ -2583,19 +2580,16 @@ export class LaneManager {
 			try {
 				head = await this.#ops.headOf(worktree);
 			} catch (error) {
-				return {
-					handled: false,
-					text: `worktree 상태를 확인하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`,
-				};
+				const detail = error instanceof Error ? error.message : String(error);
+				return { handled: false, text: `worktree 상태를 확인하지 못했습니다: ${detail}` };
 			}
 			if (head.sha !== checksHead)
 				return { handled: false, text: "HEAD가 마지막 검사 커밋이 아닙니다 — 레인이 새 커밋을 냈습니다." };
-			if (!head.clean) {
+			if (!head.clean)
 				return {
 					handled: false,
 					text: "worktree에 커밋하지 않은 변경이 있습니다 — 모두 커밋한 뒤 다시 시도해 주세요.",
 				};
-			}
 			const current = store.getLane(name);
 			if (current?.status !== "not-done")
 				return { handled: false, text: `닫을 상태가 아닙니다 (${current?.status ?? "레인 없음"}).` };
@@ -2646,7 +2640,7 @@ export class LaneManager {
 		if (names.length < 1 || names.length > RESERVATION_AFTER_MAX || names.some((name) => name === ""))
 			throw new LaneInputError(`after는 선행 레인 이름 1~${RESERVATION_AFTER_MAX}개여야 합니다.`);
 		if (new Set(names).size !== names.length) throw new LaneInputError("after에 같은 레인이 두 번 들어 있습니다.");
-		const { title } = normalizeLaneTitle(args.title);
+		const { title, titleHash } = normalizeLaneTitle(args.title);
 		if (title === "") throw new LaneInputError("작업 제목이 비어 있습니다.");
 		parseStartArgs(args, this.#deps.laneModels?.());
 		if (names.includes(slugify(title))) {
@@ -2685,6 +2679,7 @@ export class LaneManager {
 			startArgs: {
 				...args,
 				title,
+				...(titleHash === undefined ? {} : { titleHash }),
 				...(args.brief === undefined ? {} : { brief: redact(args.brief) }),
 				...(typeof args.tierReason === "string" ? { tierReason: redact(args.tierReason) } : {}),
 			},

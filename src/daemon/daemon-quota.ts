@@ -1,8 +1,9 @@
 // 데몬 주기 폴링, 새 레인·[TASK] 쿼터 게이트, 한도 오류 대기열 보류 및 여유 회복 자동 해제.
 import { classifyFailure } from "../core/failure-kind";
-import { type ProcessRunner, realProcessRunner } from "../dispatch/omp";
+import { realProcessRunner } from "../dispatch/omp";
 import type { AgyAccountPool } from "../omp/agy-account-pool";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { readOmpUsage } from "../omp/usage-json";
 import {
 	DEFAULT_QUOTA_HOLD_PCT,
@@ -284,8 +285,9 @@ export class DaemonQuotaGate {
 		return hold === undefined ? undefined : this.#recovery.formatOriginHold(hold, config.timezone);
 	}
 
-	/** `model`의 프로바이더가 보류 중이고 수동 해제가 없으면 거절 문구를 반환한다. */
-	refusalFor(model: string | undefined): string | undefined {
+	/** `model`의 프로바이더가 보류 중이고 수동 해제가 없으면 거절 문구를 반환한다.
+	 * originKey를 넘기면 그 대화방에 기록된 프로바이더 미상(`*`) 보류까지 본다. */
+	refusalFor(model: string | undefined, originKey?: string): string | undefined {
 		const config = this.#ctx.options.config;
 		if (config.quotaGate === undefined || config.agent === "agy") return undefined;
 		this.#ensureLoaded();
@@ -296,7 +298,7 @@ export class DaemonQuotaGate {
 			const hold = this.#gate.checkModel(effective, now, lifts);
 			if (hold !== undefined) return formatHoldRefusal(hold, config.timezone);
 		}
-		const runtimeHold = this.#recovery.holdForProvider(providerOfModel(effective), now, lifts);
+		const runtimeHold = this.#recovery.holdForProvider(providerOfModel(effective), now, lifts, originKey);
 		return runtimeHold === undefined ? undefined : this.#recovery.formatOriginHold(runtimeHold, config.timezone);
 	}
 

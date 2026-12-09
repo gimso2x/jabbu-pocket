@@ -3,7 +3,7 @@ import { oneLine, progressLine } from "../channel/text";
 import type { JabbuConfig } from "../config";
 import { THREAD_TITLE_TIMEOUT_DEFAULT_MS, type ThreadTitleConfig } from "../config-thread-title";
 import { dispatchEnv } from "../dispatch/omp";
-import { type ProcessRunner, realProcessRunner } from "../dispatch/process-runner";
+import { realProcessRunner } from "../dispatch/process-runner";
 import { withOmpProfile } from "../omp/env";
 import { workingThreadName } from "./thread-status";
 
@@ -34,7 +34,7 @@ export interface ThreadTitleGeneratorOptions {
 	/** 대화 자식과 같은 정리된 환경(`process.env`). */
 	inheritedEnv?: Record<string, string | undefined>;
 	/** omp를 띄우는 대신 시험이 끼우는 러너. */
-	run?: ProcessRunner;
+	run?: typeof realProcessRunner;
 }
 
 /** 새 오너 스레드 제목을 짓는 `(text) => title | undefined`를 만든다. reject하지 않는다(실패는 undefined). */

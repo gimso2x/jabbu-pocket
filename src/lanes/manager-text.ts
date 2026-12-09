@@ -1,8 +1,8 @@
 import type { ActionButton } from "../channel/port";
+import type { TaskCheck } from "../lane-meta-deps";
 import { THINKING_LEVELS } from "../monitors/spec";
-import type { TaskCheck } from "../tasks/checker";
+import type { LaneRow } from "../store/lane-rows";
 import { laneCostLine, lanePauseActionId, laneResumeActionId } from "./card";
-import type { LaneRow } from "./status";
 
 export const pauseButton = (name: string): ActionButton => ({
 	actionId: lanePauseActionId(name),

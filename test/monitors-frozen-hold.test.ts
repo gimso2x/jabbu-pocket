@@ -3,61 +3,41 @@
 // stamp is the durable evidence. A slot that came due before the lift effectively came due at the lift, so the
 // 24h catch-up age runs from the lift — but only for a day after it, after which the fire is stale like any other.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createLogger, type Logger } from "../src/log";
-import { MonitorScheduler } from "../src/monitors/scheduler";
+import type { MonitorScheduler } from "../src/monitors/scheduler";
 import { clearFreeze, readFreeze, writeFreeze } from "../src/ops/freeze";
-import { redact } from "../src/redact";
-import { openStore, type Store } from "../src/store/db";
+import type { Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
+import { type MonitorRig, makeMonitorRig } from "./helpers/monitor-rig";
 
 const T0 = Date.UTC(2026, 5, 1, 0, 0, 0);
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
+let rig: MonitorRig;
 let dir: string;
 let clock: FakeClock;
 let store: Store;
 let scheduler: MonitorScheduler;
-let log: Logger;
 let logLines: string[];
 
 function makeScheduler(monoNow?: () => number): MonitorScheduler {
-	const fresh = new MonitorScheduler({
-		store,
-		router: { route: async () => {}, newEpochIfIdle: async () => false },
-		clock,
+	return rig.makeScheduler({
 		...(monoNow === undefined ? {} : { monoNow }),
-		log,
-		scriptsRoot: join(dir, "scripts"),
-		workspaceDir: join(dir, "workspace"),
-		homeDir: dir,
 		// The live scheduler polls the real FROZEN file, so it observes the lift itself (r50 F6); the
 		// restart tests below still work because FROZEN is already gone by the time their tick runs.
 		frozen: () => readFreeze(dir),
 	});
-	fresh.start();
-	return fresh;
 }
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "jabbu-monitors-frozen-hold-"));
-	mkdirSync(join(dir, "scripts"));
-	mkdirSync(join(dir, "workspace"));
-	clock = new FakeClock(T0);
-	logLines = [];
-	log = createLogger({ sink: (line) => logLines.push(line), clock, redact });
-	store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
+	rig = makeMonitorRig("jabbu-monitors-frozen-hold-", T0);
+	({ dir, clock, store, logLines } = rig);
 	scheduler = makeScheduler();
 });
 
-afterEach(async () => {
-	await scheduler.idle();
-	store.close();
-	rmSync(dir, { recursive: true, force: true });
-});
+afterEach(() => rig.cleanup());
 
 function addDueOneShot() {
 	return store.monitors.addMonitor({

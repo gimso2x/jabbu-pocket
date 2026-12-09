@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { coalescePendingCompacts, PreCompactionBarrier } from "../src/core/mailbox-compaction-barrier";
+import { coalescePendingCompacts, compactCommand, PreCompactionBarrier } from "../src/core/mailbox-compaction-barrier";
 import { RefusalFallbackTracker } from "../src/core/mailbox-fallback";
 import {
 	assertSessionCreateAllowed,
@@ -14,6 +14,7 @@ import {
 	SessionCreateHeldError,
 } from "../src/core/mailbox-session-guard";
 import { applyFastSetting, applyOriginSettings, FAST_CURSOR_PREFIX } from "../src/core/mailbox-settings";
+import type { MailboxDeps, MailboxHost } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { COMMAND_TEXT, type InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
@@ -667,6 +668,122 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 		expect(settled(follow.platformMessageId)).toBe("pending");
 	});
 
+	test("compactCommand: a ledger failure after a successful compact() still returns the compacted summary (r72 F4)", async () => {
+		const d = new GuardTestDriver({ sessionFile: join(dir, "r72-f4-session.jsonl") });
+		await d.start();
+		try {
+			// The only throw surface in chargeSessionWindow's main path is the store read
+			// (`store.getCursor`): compact() itself succeeds, only the ledger read fails.
+			const throwingStore = new Proxy(store, {
+				get(target, prop) {
+					if (prop === "getCursor")
+						return () => {
+							throw new Error("store down");
+						};
+					const value = Reflect.get(target, prop);
+					return typeof value === "function" ? value.bind(target) : value;
+				},
+			});
+			const deps = {
+				originKey: ORIGIN,
+				clock,
+				log: log(),
+				store: throwingStore,
+				timezone: "Asia/Seoul",
+			} as unknown as MailboxDeps;
+			const host = {
+				deps,
+				ensureDriver: async () => d,
+				markCompacted: () => {},
+			} as unknown as MailboxHost;
+			const summary = await compactCommand(host, "", "compact:r72-f4", "th:r72-f4");
+			expect(summary).toContain("🗜 컨텍스트를 압축했습니다");
+			expect(lines.some((l) => l.includes("usage_daily_failed"))).toBe(true);
+		} finally {
+			await d.stop();
+		}
+	});
+
+	test("runIfPending: a ledger failure after successful compact() is not a compaction failure (r71 F4)", async () => {
+		const barrier = new PreCompactionBarrier();
+		// state() must report a session file so the charge reads the charged cursor; the throw below
+		// fires before the file is ever read, so the path itself can stay nonexistent.
+		const d = new GuardTestDriver({ sessionFile: join(dir, "r71-f4-session.jsonl") });
+		await d.start();
+		try {
+			// The only throw surface in chargeSessionWindow's main path is store.getCursor
+			// (mailbox-ledger.ts): the compact() itself succeeds, only the ledger read fails.
+			const throwingStore = new Proxy(store, {
+				get(target, prop) {
+					if (prop === "getCursor")
+						return () => {
+							throw new Error("store getCursor boom");
+						};
+					const value = Reflect.get(target, prop);
+					return typeof value === "function" ? value.bind(target) : value;
+				},
+			});
+			const deps = { originKey: ORIGIN, clock, log: log(), store: throwingStore } as unknown as Parameters<
+				PreCompactionBarrier["runIfPending"]
+			>[1];
+
+			// Twice armed, twice "ran": the ledger failure must not consume the barrier's
+			// unresolved budget (base: 1st "failed", 2nd "escalated").
+			barrier.arm("f4-1", clock.now());
+			expect(
+				await barrier.runIfPending(
+					d,
+					deps,
+					() => false,
+					() => {},
+				),
+			).toBe("ran");
+			expect(barrier.unresolved).toBe(0);
+			barrier.arm("f4-2", clock.now());
+			expect(
+				await barrier.runIfPending(
+					d,
+					deps,
+					() => false,
+					() => {},
+				),
+			).toBe("ran");
+			expect(barrier.unresolved).toBe(0);
+			expect(barrier.escalated).toBe(false);
+		} finally {
+			await d.stop();
+		}
+	});
+
+	test("coalescePendingCompacts stops at a running compact row instead of merging past it (r71 F8)", () => {
+		store.ensureOrigin(ORIGIN, join(dir, "s-compact-f8"));
+		const c1 = msg(COMMAND_TEXT.compact);
+		const c2 = msg(COMMAND_TEXT.compact);
+		const c3 = msg(COMMAND_TEXT.compact);
+		for (const row of [c1, c2, c3]) {
+			store.recordInbound({
+				originKey: ORIGIN,
+				platformMessageId: row.platformMessageId,
+				textRef: row.text,
+				threadRef: row.threadRef,
+			});
+		}
+		store.markDispatched(c1.platformMessageId, { opRef: `compact:${c1.platformMessageId}`, entryCursor: null });
+		store.recordAnswer({
+			originKey: ORIGIN,
+			opRef: `compact:${c1.platformMessageId}`,
+			threadRef: c1.threadRef,
+			parts: ["🗜 done"],
+		});
+		// c2 is dispatched — its compact() is still running — with c3 pending behind it.
+		store.markDispatched(c2.platformMessageId, { opRef: `compact:${c2.platformMessageId}`, entryCursor: null });
+
+		// "Immediately after" means the running row ends the run: nothing merges past it
+		// (base: merges c3 into c1 and records the "merged" answer for it).
+		expect(coalescePendingCompacts({ store, originKey: ORIGIN, log: log() }, c1.platformMessageId)).toBe(0);
+		expect(settled(c2.platformMessageId)).toBe("dispatched");
+		expect(settled(c3.platformMessageId)).toBe("pending");
+	});
 	test("RpcOmpDriver.compact coalesces concurrent calls and clears slot on error and stop()", async () => {
 		const peer = new FakeOmpPeer();
 		peer.replies.set("compact", () => "hold");

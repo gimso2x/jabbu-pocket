@@ -1,11 +1,11 @@
 // A plain conversation thread's `[working]` / `[done]` title word, with coalesced retry under Discord's rename limit.
 // `[waiting]` marks a thread whose turn ended but whose armed follow-up is still due.
 // Kept out of `thread-status.ts`: that module names threads for `channel.ts`, which would then import this file back.
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import type { AdapterClock } from "../channel/types";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import type { Logger } from "../log";
 import type { DiscordChannel } from "./channel";
-import { DiscordCallError, DiscordRateLimitedError } from "./transport";
 
 type ChatWord = "working" | "waiting" | "done";
 type StatusPort = Pick<DiscordChannel, "isDirect" | "conversationContext" | "setThreadStatus" | "channelInfo">;

@@ -1,6 +1,7 @@
 import type { BranchRule } from "../config";
 import { redact, redactThenClip } from "../redact";
-import { assertBranchSafe, branchProblem, branchRuleFor, parseBranchArg } from "./branch";
+import { baseProblem, COMMIT_ID } from "../ref-safety";
+import { assertBranchSafe, branchRuleFor, parseBranchArg } from "./branch";
 import { TaskSpecError } from "./spec-error";
 
 /** The base a task's worktree forks from when neither `taskSpec.base` nor a branch rule names one. */
@@ -10,16 +11,6 @@ export const DEFAULT_BASE = "HEAD";
 export interface BaseInfo {
 	ref: string;
 	sha: string;
-}
-
-const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-
-/** Why `base` must not reach git, `undefined` when it may: a commit id, or a ref under the branch-name safety rules. */
-export function baseProblem(base: string): string | undefined {
-	if (COMMIT_ID.test(base)) return undefined;
-	// `HEAD` is a ref, not a branch name: the default base (`DEFAULT_BASE`) and a valid `taskSpec.base`.
-	if (base === "HEAD") return undefined;
-	return branchProblem(base)?.replace("브랜치 이름", "기준 ref");
 }
 
 /** `taskSpec.branch` and `taskSpec.base` as given (new registrations only), each trimmed; absent ones are left out. A secret-shaped one is refused: both reach git and the task documents verbatim. Ref safety is judged by {@link resolveTaskBase}. */
@@ -84,9 +75,7 @@ export async function createBasedWorktree(
 	const run = prev.then(() => runCreateBasedWorktree(git, { repo, worktree, branch, base }));
 	const tail = run.then(noop, noop);
 	worktreeAdds.set(key, tail);
-	void tail.then(() => {
-		if (worktreeAdds.get(key) === tail) worktreeAdds.delete(key);
-	});
+	void tail.then(() => worktreeAdds.get(key) === tail && worktreeAdds.delete(key));
 	return run;
 }
 
@@ -103,33 +92,35 @@ async function runCreateBasedWorktree(
 	const remotes = base.includes("/") ? await git(["git", "-C", repo, "remote"]) : undefined;
 	if (remotes !== undefined) {
 		if (!ok(remotes)) return failure("git remote", remotes);
-		const remote = remotes.stdout
+		const names = remotes.stdout
 			.split("\n")
-			.map((name) => name.trim())
-			.filter((name) => name !== "" && base.startsWith(`${name}/`))
-			.sort((a, b) => b.length - a.length)[0];
+			.map((line) => line.trim())
+			.filter((name) => name !== "");
+		const remote = names.filter((name) => base.startsWith(`${name}/`)).sort((a, b) => b.length - a.length)[0];
 		if (remote !== undefined) {
-			const name = base.slice(remote.length + 1);
-			const fetched = await git([
-				"git",
-				"-C",
-				repo,
-				"fetch",
-				"--quiet",
-				remote,
-				`+refs/heads/${name}:refs/remotes/${remote}/${name}`,
-			]);
-			if (!ok(fetched)) return failure(`git fetch ${remote}`, fetched);
+			// A local branch named <remote>/<name> shadows the tracking ref: fetching would overwrite refs/remotes/<base> while rev-parse still resolves the local branch — skip the fetch then.
+			const full = await git(["git", "-C", repo, "rev-parse", "--symbolic-full-name", base]);
+			if (full.code !== 0 || full.stdout.trim() !== `refs/heads/${base}`) {
+				const name = base.slice(remote.length + 1);
+				const fetched = await git([
+					"git",
+					"-C",
+					repo,
+					"fetch",
+					"--quiet",
+					remote,
+					`+refs/heads/${name}:refs/remotes/${remote}/${name}`,
+				]);
+				if (!ok(fetched)) return failure(`git fetch ${remote}`, fetched);
+			}
 		}
 	}
 	const resolved = await git(["git", "-C", repo, "rev-parse", "--verify", "--quiet", `${base}^{commit}`]);
 	const sha = resolved.stdout.trim().split("\n").pop() ?? "";
 	if (!ok(resolved) || !COMMIT_ID.test(sha)) {
 		const detail = resolved.stdout.trim();
-		return {
-			ok: false,
-			error: `기준 ref를 찾을 수 없습니다: ${base}${detail === "" ? "" : ` (${redactThenClip(detail, 200)})`}`,
-		};
+		const error = `기준 ref를 찾을 수 없습니다: ${base}${detail === "" ? "" : ` (${redactThenClip(detail, 200)})`}`;
+		return { ok: false, error };
 	}
 	// A base whose first segment names no configured remote may still resolve through a leftover tracking ref (a
 	// hand-edited config leaves it behind, unlike `git remote remove`): refuse that stale ref. A local branch of the
@@ -141,10 +132,8 @@ async function runCreateBasedWorktree(
 		if (!configured) {
 			const full = await git(["git", "-C", repo, "rev-parse", "--symbolic-full-name", base]);
 			if (full.code === 0 && full.stdout.trim() === `refs/remotes/${base}`) {
-				return {
-					ok: false,
-					error: `기준 ref의 원격이 없습니다: ${first} — refs/remotes/${base}가 오래된 추적 ref일 수 있어 기준으로 삼지 않습니다`,
-				};
+				const error = `기준 ref의 원격이 없습니다: ${first} — refs/remotes/${base}가 오래된 추적 ref일 수 있어 기준으로 삼지 않습니다`;
+				return { ok: false, error };
 			}
 		}
 	}

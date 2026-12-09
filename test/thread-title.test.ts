@@ -9,7 +9,7 @@ import {
 	threadTitleFromConfig,
 	threadTitleGenerator,
 } from "../src/discord/thread-title";
-import type { RunProcessResult } from "../src/dispatch/process-runner";
+import type { RunProcessResult } from "../src/omp/process-runner-types";
 
 type Call = { cmd: string[]; opts: { timeoutMs?: number; stdoutCap?: number; env?: Record<string, string> } };
 

@@ -1,8 +1,9 @@
 // Acknowledging a Discord button click inside its 3 s window, with one retry for a transient failure.
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { errorText } from "../channel/text";
 import type { AdapterClock } from "../channel/types";
 import type { Logger } from "../log";
-import { DiscordCallError, type DiscordInteraction, DiscordRateLimitedError, type DiscordTransport } from "./transport";
+import type { DiscordInteraction, DiscordTransport } from "./transport";
 
 /** Discord's 3 s window for acknowledging a click, less the margin for the retry itself to land. */
 const ACK_WINDOW_MS = 3_000;

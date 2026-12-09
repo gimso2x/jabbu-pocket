@@ -2,15 +2,16 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscordChannelConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { createLaneLander, type LandLane, type LandRequest, laneLandBlockers } from "../src/lanes/land";
-import { type LaneRow, OWNER_ACCEPTED } from "../src/lanes/status";
+import { OWNER_ACCEPTED } from "../src/lanes/status";
 import { notDoneLaneCommand } from "../src/lanes/trigger";
 import { defaultGit } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import type { LaneRow } from "../src/store/lane-rows";
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import {
 	CHANNEL,
@@ -22,9 +23,10 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { within } from "./helpers/within";
 
 const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
 const CHECK_B = 'b.txt가 있다 [check: command ["sh","-c","test -f b.txt"]]';
@@ -137,9 +139,78 @@ describe("LaneManager.discard on a not-done lane", () => {
 		expect(git(repo, "branch", "--list", lane.meta.branch ?? "").trim()).toBe("");
 		h.close();
 	});
+
+	test("r71 F4: a steer arriving while the worktree is being removed starts no turn — it stays pending", async () => {
+		const repo = makeRepo(repos);
+		const entered = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const ops = createTaskHostOps();
+		const removeWorktree = ops.removeWorktree.bind(ops);
+		ops.removeWorktree = async (input) => {
+			entered.resolve();
+			await gate.promise;
+			return removeWorktree(input);
+		};
+		const h = laneHarness(home.dir, { hostOps: ops, repoMatches: async () => true, ownerUserId: OWNER });
+		const { lane } = await notDoneWithFailedCheck(h, repo);
+		const discarding = h.manager.discard(lane.name);
+		await within(entered.promise, 10_000, "removal started");
+		const text = "삭제 중에 보낸 조종";
+		await h.route({
+			platformMessageId: "owner-during-discard",
+			originKey: lane.originKey,
+			ownerVerified: true,
+			text,
+			threadRef: lane.threadRef,
+		});
+		const delivered = () => h.drivers.get(lane.originKey)?.calls.some((call) => call.includes(text)) ?? false;
+		expect(delivered()).toBe(false);
+		expect(h.store.listInbound({ originKey: lane.originKey, state: "pending" }).map((row) => row.textRef)).toContain(
+			text,
+		);
+		gate.resolve();
+		expect((await discarding).handled).toBe(true);
+		await h.settle();
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("discarded");
+		expect(existsSync(lane.cwd)).toBe(false);
+		expect(delivered()).toBe(false);
+		expect(h.store.listInbound({ originKey: lane.originKey, state: "pending" }).map((row) => row.textRef)).toContain(
+			text,
+		);
+		h.close();
+	}, 15_000);
 });
 
 describe("LaneManager.acceptByOwner and status hints (AC-2)", () => {
+	test("acceptByOwner: a failing child stop comes back as a failure text, not a success claim (r71 F2)", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir, {
+			stopWhenIdle: async () => {
+				throw new Error("ssh stop failed");
+			},
+			ownerUserId: OWNER,
+		});
+		const { lane, sha } = await notDoneWithFailedCheck(h, repo);
+		// The child is still alive: the failed stop never stopped it.
+		const driver = h.drivers.get(lane.originKey);
+		if (!driver) throw new Error("no driver");
+		let exited = false;
+		driver.onExit(() => {
+			exited = true;
+		});
+		const outcome = await h.manager.acceptByOwner(lane.name);
+		await h.settle();
+		expect(outcome.handled).toBe(true);
+		expect(outcome.text).toContain("멈추지 못했습니다");
+		expect(outcome.text).not.toContain("닫았습니다");
+		expect(outcome.text).toContain(sha);
+		const closed = requireLane(h, lane.name);
+		expect(closed.status).toBe("closed");
+		expect(exited).toBe(false);
+		expect(h.logs.some((line) => line.includes("event=lane_stop_failed"))).toBe(true);
+		h.close();
+	});
+
 	test("acceptByOwner closes a not-done lane with failed checks, holds auto-merge, posts card and logs", async () => {
 		const repo = makeRepo(repos);
 		const counted = countingLand();
@@ -435,16 +506,13 @@ describe("daemon thread '닫아' routing (AC-3)", () => {
 		const drivers = new Map<string, FakeOmpDriver>();
 		const clock = { now: () => Date.now() };
 		const logs: string[] = [];
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: {
 				...home.config,
 				channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
 			},
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions });
 				drivers.set(origin, driver);

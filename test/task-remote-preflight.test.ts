@@ -5,7 +5,7 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { DiscordChannel } from "../src/discord/channel";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { createHostHealthCache } from "../src/ops/host-health";
 import { resumeTask, type TaskDispatchDeps } from "../src/tasks/dispatch";
 import { acceptanceItems } from "../src/tasks/docs";

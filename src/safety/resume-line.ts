@@ -1,5 +1,5 @@
 import { parseChatOrigin } from "../core/origin-key";
-import { koBoth, type PromptLanguage, say } from "./prompt-language";
+import { koBoth, type PromptLanguage, say } from "../prompt-language";
 
 /** Whether `originKey` is a thread of a server channel: the only conversation the daemon lets `followup arm` mark (a DM has none, a channel without a thread has none to mark). */
 export function isArmableThread(originKey: string): boolean {

@@ -3,9 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkInjectedFiles } from "../src/daemon/doctor";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { reviewSubject } from "../src/lanes/review";
 import type { Logger } from "../src/log";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { floorsSystemPrompt, type PersonaFiles, spawnSystemPrompt } from "../src/safety/prompt";
 import { ROLE_SOUL_MAX_BYTES, roleSoulPrompt, soulFilesOf } from "../src/safety/prompt-files";
 import { buildTaskPrompt } from "../src/tasks/prompt";

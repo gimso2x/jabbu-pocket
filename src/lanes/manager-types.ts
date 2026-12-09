@@ -1,4 +1,5 @@
 import type { ChannelRegistry } from "../channel/registry";
+import type { LaneSessionOps } from "../core/lane-session-port";
 import type { PauseCheck } from "../core/mailbox";
 import type { ChatPlatform } from "../core/origin-key";
 import type { InboundRecord, MailboxClock } from "../core/types";
@@ -8,6 +9,7 @@ import type { FreezeState } from "../ops/freeze";
 import type { QuotaRefusalCheck } from "../ops/quota-gate";
 import type { ApprovalDetail, ApprovalOrigin, ApprovalResult } from "../safety/approval";
 import type { Store } from "../store/db";
+import type { LaneRow, LaneStatus } from "../store/lane-rows";
 import type { AutoLandPolicy } from "../tasks/auto-land-policy";
 import type { TaskHostOps } from "../tasks/host";
 import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
@@ -16,12 +18,11 @@ import type { WikiNotes } from "../wiki/notes";
 import type { IntegrityInput, IntegrityRefusal, LaneDiffRange } from "./integrity";
 import type { CoreRebaseResult, LandLane } from "./land";
 import type { LaneDiff } from "./lane-diff";
-import type { LaneAttachOutcome, LaneSessionOps } from "./manager-session";
+import type { LaneAttachOutcome } from "./manager-session";
 import type { PrTools } from "./pr";
 import type { LaneLandMode, PrLandSeams } from "./pr-land-steps";
 import type { GateSlot } from "./qa";
 import type { LaneReviewDeps } from "./review";
-import type { LaneRow, LaneStatus } from "./status";
 import type { ClaimEvidence, GitRunner, VerifyResult } from "./verify";
 
 /** What settling a claim reports: the owner-facing text, plus the registry's row when the settle transitioned the lane. */
@@ -138,4 +139,4 @@ export interface LaneManagerDeps {
 	hostSessions?: SessionCeilingGate;
 	quotaRefusal?: QuotaRefusalCheck;
 }
-export type { LaneAttachOutcome, LaneSessionOps };
+export type { LaneAttachOutcome };

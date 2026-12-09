@@ -1,8 +1,9 @@
 import { silenceFailedNotice, silenceNotice, silencePrompt } from "../owner-silence";
 import { redact } from "../redact";
+import type { LaneMeta } from "../store/lane-meta";
+import type { LaneRow } from "../store/lane-rows";
 import { MAX_MILESTONE_CHARS } from "./manager-constants";
 import type { LaneManagerDeps } from "./manager-types";
-import type { LaneMeta, LaneRow } from "./status";
 
 /** What a lane's `jabbu_lane_progress` may carry. `reversible` + `recommend` on a `needsOwner` question allow the silence fallback. */
 export interface LaneProgressOptions {

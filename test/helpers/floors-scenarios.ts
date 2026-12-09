@@ -1,3 +1,4 @@
+import type { PromptLanguage } from "../../src/prompt-language";
 import {
 	backgroundResumeLine,
 	buildFloorsPrompt,
@@ -7,7 +8,6 @@ import {
 	JABBU_MAIN,
 	peerTouchedTurnNotice,
 } from "../../src/safety/prompt";
-import type { PromptLanguage } from "../../src/safety/prompt-language";
 
 const SECRETS = "/tmp/jabbu-floors-home/secrets";
 const DM = "discord/dm/200000000000000001";

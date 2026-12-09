@@ -1,14 +1,8 @@
+import type { TaskCheck, TaskCheckRequest } from "../lane-meta-deps";
 import { planPathsIn } from "../lanes/declared";
 import { type OldBlockAt, oldBlockLookup } from "../lanes/old-block-lookup";
 import type { TaskCheckRunner } from "./check-runner";
-import {
-	checkTask,
-	type TaskCheck,
-	type TaskCheckRequest,
-	type TaskChecksPending,
-	type TaskChecksRun,
-	type TaskJudgement,
-} from "./checker";
+import { checkTask, type TaskChecksPending, type TaskChecksRun, type TaskJudgement } from "./checker";
 import { docsDirOf } from "./docs";
 import type { TaskHostOps } from "./host";
 import type { TaskChecks, TaskLedger, TaskRow } from "./ledger";
@@ -156,9 +150,8 @@ async function queuedTaskChecks(
 	if (!head.clean) return { deferred: UNCOMMITTED };
 	const stored = cache.read(row.taskId);
 	const cached = stored?.head === head.sha ? stored.results : [];
-	if (requests.every((request) => cached.some((result) => result.signal === request.signal))) {
+	if (requests.every((request) => cached.some((result) => result.signal === request.signal)))
 		return runTaskChecks(row, ops, cache, requests, undefined, head);
-	}
 	const state = runner.request(row.taskId, head.sha);
 	if (state.state === "settled") return state.run;
 	if (state.state === "failed") throw new Error(state.error);

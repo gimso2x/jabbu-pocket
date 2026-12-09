@@ -14,8 +14,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { defaultGit, type GitResult, type GitRunner } from "../src/lanes/verify";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { startTask, type TaskDispatchDeps } from "../src/tasks/dispatch";
 import { acceptanceItems, docsDirUnder, renderProgress, renderSpec, taskDocsCommitTitle } from "../src/tasks/docs";
 import { evaluateTask, memoryTaskChecks } from "../src/tasks/evaluate";
@@ -758,9 +758,10 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 			ok: true,
 			value: Buffer.from("hi"),
 		});
-		// The single-step python read is the only call; no separate symlink guard runs first.
+		// The single-step python read is the only call; no separate symlink guard runs first. The `within`
+		// base rides along so the program re-checks it by realpath (r72 F5).
 		expect(calls).toHaveLength(1);
-		expect(calls[0]?.slice(7)).toEqual(remoteReadArgv("/srv/work/file"));
+		expect(calls[0]?.slice(7)).toEqual(remoteReadArgv("/srv/work/file", "/srv/work"));
 	});
 });
 

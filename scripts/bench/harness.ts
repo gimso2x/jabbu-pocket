@@ -5,10 +5,11 @@ import { rmSync } from "node:fs";
 import { Daemon } from "../../src/daemon/daemon";
 import { callDaemon } from "../../src/daemon/ipc";
 import { createLogger } from "../../src/log";
+import "../../src/monitors/store-ledgers";
 import { FakeOmpDriver, FakeSessionStore } from "../../src/omp/fake-driver";
 import { redact } from "../../src/redact";
 import { discordBinding, makeHome, OWNER_DM, WaitingDiscordTransport } from "../../test/helpers/bot-home";
-import { daemonTestOptions } from "../../test/helpers/disk";
+import { testDaemonOptions } from "../../test/helpers/disk";
 import { turnPrompt } from "../../test/helpers/turn-prompt";
 import { percentile, round } from "./harness-stats";
 
@@ -42,15 +43,14 @@ async function main(): Promise<void> {
 	const transport = new WaitingDiscordTransport();
 	const sessions = new FakeSessionStore();
 	const clock = { now: () => Date.now() };
-	const daemon = new Daemon({
-		...daemonTestOptions(),
+	const daemon = new Daemon(testDaemonOptions({
 		config: home.config,
 		channels: [discordBinding(transport)],
 		log: createLogger({ sink: () => undefined, clock, redact }),
 		ompVersion: "omp-bench 0",
 		bootId: "bench-boot",
 		driverFactory: (_origin, sessionDir) => new TimedDriver({ sessionDir, store: sessions }),
-	});
+	}));
 	try {
 		await daemon.start();
 		// Idle window: nothing is injected, so CPU and RSS show what a quiet daemon costs.

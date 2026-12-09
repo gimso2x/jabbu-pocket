@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { herdrReadAgent, type ProcessRunner, realProcessRunner, runOmpPrint } from "../src/dispatch/omp";
+import { herdrReadAgent, realProcessRunner, runOmpPrint } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 
 const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 

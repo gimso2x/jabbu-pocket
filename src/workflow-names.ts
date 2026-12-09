@@ -88,3 +88,30 @@ export function leadingWorkflow(text: string): { name: WorkflowName; length: num
 	}
 	return { name: "super", length: prefix + plain[0].length };
 }
+
+/** The head's pick (`jabbu_work_start` `workflow`): the name goes on the prompt's first line, the reason is shown. */
+export interface WorkflowChoice {
+	name: WorkflowName;
+	reason: string;
+}
+
+const nativeWords =
+	/(?<![\p{L}\p{N}_./\\-])(?<!::)(?:ultrathink|orchestrate|workflowz|jevify)(?![\p{L}\p{N}_/\\-])(?!\.[\p{L}\p{N}_-])(?!\()/u;
+/** The omp keyword each workflow adds after its name (`jevify`, `superstack`, and plain `super` add none). */
+export const nativeWord: Partial<Record<WorkflowName, string>> = {
+	"super-plan": "ultrathink",
+	"super-loop": "orchestrate",
+	"super-run": "orchestrate",
+	"super-graph": "workflowz",
+	"super-research": "workflowz",
+};
+
+/**
+ * First line of a lane prompt: the workflow name, then omp's default keyword for it unless the brief already carries
+ * a native keyword of its own. `undefined` = no workflow chosen, no line.
+ */
+export function workflowLine(name: WorkflowName | undefined, brief: string | undefined): string | undefined {
+	if (name === undefined) return undefined;
+	const keyword = nativeWord[name];
+	return keyword === undefined || nativeWords.test(brief ?? "") ? name : `${name} ${keyword}`;
+}

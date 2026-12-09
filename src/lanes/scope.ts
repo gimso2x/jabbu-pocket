@@ -1,16 +1,16 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { redact } from "../redact";
+import type { LaneLeftover } from "../store/lane-meta";
+import type { LaneRow } from "../store/lane-rows";
 import { type RaisedLaneRisk, raisedLaneRisk } from "../tasks/protected-paths";
 import { laneChangedFiles } from "./changes";
-import type { LaneLeftover, LaneRow } from "./status";
 import type { GitRunner } from "./verify";
 import { DEFAULT_LANE_RISK, type LaneCheck } from "./worktree";
 
 /**
- * The scope and leftovers of a work lane: the start names the paths the lane
- * may change, the close lists every file the claim commit changed and keeps the ones outside, and the claim names what
- * it left undone. `laneLandBlockers` holds the auto-merge on either; a landing writes the non-blocking leftovers to the
- * follow-up ledger.
+ * The scope and leftovers of a work lane: the start names the paths the lane may change, the close lists every file
+ * the claim commit changed and keeps the ones outside, and the claim names what it left undone. `laneLandBlockers`
+ * holds the auto-merge on either; a landing writes the non-blocking leftovers to the follow-up ledger.
  */
 
 const SCOPE_PATTERNS_MAX = 50;

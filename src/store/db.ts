@@ -10,31 +10,11 @@ import {
 	parseChatOrigin,
 	platformOfConversationId,
 } from "../core/origin-key";
+import { isTaskOrigin, LANE_ORIGIN_PREFIX, MONITOR_ORIGIN_PREFIX, monitorOrigin } from "../core/origin-prefixes";
 import { previewLine } from "../core/preview-line";
 import { COMMAND_OP_REF, parseCommand } from "../core/types";
-import type { LaneReservation, ReservationState } from "../lanes/reservations";
-import {
-	assertLaneTransition,
-	isTaskOrigin,
-	LANE_ORIGIN_PREFIX,
-	type LaneHistoryEntry,
-	type LaneMeta,
-	type LaneRow,
-	type LaneStatus,
-} from "../lanes/status";
-import {
-	CHECK_ERROR_ALERT_STREAK,
-	type CheckErrorAlert,
-	MONITOR_ORIGIN_PREFIX,
-	MonitorLedger,
-	type MonitorRow,
-	type MonitorSql,
-	monitorOrigin,
-	withoutMarkerLines,
-} from "../monitors/ledger";
 import { stripToolCallMarkup } from "../omp/tool-markup";
 import type { ApprovalDetail, ApprovalInput, AutoChoiceInput, ExpiredApproval } from "../safety/approval";
-import { TaskLedger } from "../tasks/ledger";
 import { type CardAnswerVerdict, insertCardAnswer, judgeCardAnswer } from "./card-answers";
 import { claimPendingDispatched, claimPendingSending, type DispatchInput, markRowDispatched } from "./db-claim";
 import { type DeliveryConflict, DeliveryConflictTracker, sha12 } from "./db-delivery-conflict";
@@ -70,6 +50,22 @@ import { countIncident, incidentSignature, resolveIncidents } from "./incidents"
 import { LaneBoardStore } from "./lane-board";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "./lane-duration";
 import { listLaneRows } from "./lane-list";
+import type { LaneMeta } from "./lane-meta";
+import {
+	assertLaneTransition,
+	type LaneHistoryEntry,
+	type LaneReservation,
+	type LaneRow,
+	type LaneStatus,
+	type ReservationState,
+} from "./lane-rows";
+import {
+	CHECK_ERROR_ALERT_STREAK,
+	type CheckErrorAlert,
+	type MonitorChannels,
+	type MonitorSettlement,
+	withoutMarkerLines,
+} from "./monitor-settlement";
 import { checkSchemaVersion, stampSchemaVersion } from "./schema-version";
 import {
 	assertInboundTransition,
@@ -241,6 +237,16 @@ const threadLink = (ref: { channel: string; threadTs: string } | undefined): str
 /** Parameters a multi-row select accepts. */
 type SqlParams = (string | number | null)[];
 
+/** Monitor ledger hooks the store answers: a check-error alert to post, and whether it has a destination. */
+type MonitorAlerts = { onCheckErrorAlert: (alert: CheckErrorAlert) => void; canAlert: (monitorId: string) => boolean };
+/** Builds the ledgers above the store on its connection (db, options, alerts); they become `store.monitors` / `store.tasks`. */
+type LedgerMaker = (db: Database, o: StoreOptions, a: MonitorAlerts) => { monitors: MonitorSettlement; tasks: object };
+let makeLedgers: LedgerMaker | undefined;
+/** `monitors/store-ledgers` registers the maker on import and types the two fields (`declare module`): the store cannot import a layer above it. */
+export function registerStoreLedgers(make: LedgerMaker): void {
+	makeLedgers = make;
+}
+
 export class Store {
 	private readonly db: Database;
 	private readonly clock: StoreClock;
@@ -248,10 +254,8 @@ export class Store {
 	private readonly hooks: NonNullable<StoreOptions["hooks"]>;
 	/** Deliveries that were inflight when the previous process died; re-queued with redelivered=1 at open. */
 	readonly recoveredInflight: number;
-	/** Monitor definitions, slots and events; shares this connection so answers settle in the same transaction. */
-	readonly monitors: MonitorLedger;
-	/** [TASK] registry; shares this connection. */
-	readonly tasks: TaskLedger;
+	/** `store.monitors` seen as the settlement view; shares this connection so answers settle in the same transaction. */
+	private readonly settlement: MonitorSettlement;
 	readonly web: WebMessageStore;
 	/** Lane board posts and per-reader cursors; shares this connection. */
 	readonly laneBoard: LaneBoardStore;
@@ -308,17 +312,17 @@ export class Store {
 		this.db.run(SCHEMA);
 		try {
 			migrateSchema(this.db);
+			if (makeLedgers === undefined) throw new Error("store ledgers not registered: import monitors/store-ledgers");
+			const ledgers = makeLedgers(this.db, options, {
+				onCheckErrorAlert: (alert) => this.postCheckErrorNotice(alert),
+				canAlert: (id) => Boolean(this.alertChannels.discord ?? this.ownerHome()) || this.noteUnroutableCheckError(id),
+			});
+			this.settlement = ledgers.monitors;
+			Object.assign(this, ledgers);
 		} catch (error) {
 			this.db.close();
 			throw error;
 		}
-		this.monitors = new MonitorLedger(this.db, {
-			clock: options.clock,
-			redact: options.redact,
-			onCheckErrorAlert: (alert) => this.postCheckErrorNotice(alert),
-			canAlert: (id) => Boolean(this.alertChannels.discord ?? this.ownerHome()) || this.noteUnroutableCheckError(id),
-		});
-		this.tasks = new TaskLedger(this.db, { clock: options.clock, timezone: options.timezone });
 		this.web = new WebMessageStore(this.db, options.clock, options.redact);
 		this.laneBoard = new LaneBoardStore(this.db, options.clock, options.redact);
 		this.followups = new FollowupLedger(this.db);
@@ -1054,10 +1058,6 @@ export class Store {
 
 	// ---- monitors ----
 
-	/** Raw monitor rows for the live status report: one bad row must not kill `!status` (each row is parsed by the caller). */
-	listMonitorRows(): MonitorSql[] {
-		return this.db.query("SELECT * FROM monitors ORDER BY created_at, id").all() as MonitorSql[];
-	}
 	/**
 	 * The owner's live DM origin key on `platform` (`<platform>/dm/<id>`), newest by updated_at — undefined before the
 	 * owner ever DM'd there.
@@ -1152,11 +1152,11 @@ export class Store {
 					this.failMonitorEvent(eventId, "[turn failed] empty_answer");
 					continue;
 				}
-				const settled = this.monitors.settleAnswered(eventId, text);
+				const settled = this.settlement.settleAnswered(eventId, text);
 				if (settled === undefined) continue;
 				// A monitor that ran to a normal answer is healthy: its open incidents resolve.
-				this.monitors.resolveMonitorIncidents(settled.event.monitorId);
-				const monitor = this.monitors.getMonitor(settled.event.monitorId);
+				this.settlement.resolveMonitorIncidents(settled.event.monitorId);
+				const monitor = this.settlement.getMonitor(settled.event.monitorId);
 				if (!settled.report) {
 					// Every settled event of a copy-channel monitor also lands there once, whether or not it was reported.
 					const copy = `⏰ ${settled.monitorName}\n${withoutMarkerLines(text) || "알릴 내용 없음"}`;
@@ -1178,11 +1178,11 @@ export class Store {
 	 */
 	deliverMonitorVerbatim(eventId: number, opRef: string, output?: string): boolean {
 		return this.db.transaction((): boolean => {
-			const settled = this.monitors.settleVerbatim(eventId, opRef, output);
+			const settled = this.settlement.settleVerbatim(eventId, opRef, output);
 			if (settled === undefined) return false;
-			this.monitors.resolveMonitorIncidents(settled.event.monitorId);
+			this.settlement.resolveMonitorIncidents(settled.event.monitorId);
 			if (!settled.report) return true;
-			const monitor = this.monitors.getMonitor(settled.event.monitorId);
+			const monitor = this.settlement.getMonitor(settled.event.monitorId);
 			const input = { originKey: monitorOrigin(settled.event.monitorId), opRef };
 			this.postMonitorReport(input, 0, eventId, settled.monitorName, monitor, settled.event.answer ?? "");
 			return true;
@@ -1198,7 +1198,7 @@ export class Store {
 		part: number,
 		eventId: number,
 		monitorName: string,
-		monitor: MonitorRow | undefined,
+		monitor: MonitorChannels | undefined,
 		text: string,
 	): DeliveryRow | undefined {
 		const channel = monitor?.channel;
@@ -1210,7 +1210,7 @@ export class Store {
 				? undefined
 				: this.insertDelivery({ originKey: input.originKey, opRef: input.opRef, threadRef }, part, body);
 		if (row === undefined) this.failMonitorEvent(eventId, "[report failed] no owner home");
-		else this.monitors.attachDelivery(eventId, row.deliveryId);
+		else this.settlement.attachDelivery(eventId, row.deliveryId);
 		this.insertMonitorCopy({ ...input, eventId }, part, monitor, body);
 		return row;
 	}
@@ -1220,7 +1220,7 @@ export class Store {
 	private insertMonitorCopy(
 		input: { originKey: string; opRef: string; eventId: number },
 		part: number,
-		monitor: MonitorRow | undefined,
+		monitor: MonitorChannels | undefined,
 		body: string,
 	): void {
 		if (!monitor?.copyChannel) return;
@@ -1274,7 +1274,7 @@ export class Store {
 	 */
 	failMonitorEvent(eventId: number, error: string, options: { retry?: boolean } = {}): DeliveryRow | undefined {
 		return this.db.transaction(() => {
-			const settled = this.monitors.settleFailed(eventId, error, options);
+			const settled = this.settlement.settleFailed(eventId, error, options);
 			if (!settled?.terminal) return undefined;
 			// Without an owner destination the incident is not consumed: a later failure must still alert.
 			const incidentError = settled.event.error ?? error;
@@ -1285,7 +1285,7 @@ export class Store {
 			if (threadRef === undefined) return undefined;
 			// Same monitor + same normalized error inside the repeat window stays quiet. The incident is counted under
 			// the error as the event stores it, so this notice (`monitor-notice:<event>`) can name it back on expiry.
-			const incident = this.monitors.recordMonitorIncident(settled.event.monitorId, incidentError, this.clock.now());
+			const incident = this.settlement.recordMonitorIncident(settled.event.monitorId, incidentError, this.clock.now());
 			if (!incident.notify) return undefined;
 			const reason = error.replace(/^\[(?:turn|command) failed\]\s*/, "").replace(/\s+—.*$/, "");
 			const repeat = incident.count > 1 ? ` · 반복 ${incident.count}회차` : "";
@@ -1355,9 +1355,9 @@ export class Store {
 			const parts = row.opRef.slice(MONITOR_NOTICE_OP_PREFIX.length).split(":");
 			for (const [i, part] of parts.entries()) {
 				if (i % 2 === 1) continue;
-				const event = this.monitors.getEvent(Number(part));
+				const event = this.settlement.getEvent(Number(part));
 				if (event !== undefined && event.error !== null)
-					this.monitors.resolveMonitorIncidents(event.monitorId, incidentSignature(event.monitorId, event.error));
+					this.settlement.resolveMonitorIncidents(event.monitorId, incidentSignature(event.monitorId, event.error));
 			}
 		} else if (row.opRef.startsWith(MONITOR_CHECK_ERROR_OP_PREFIX) && row.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) {
 			const monitorId = row.originKey.slice(MONITOR_ORIGIN_PREFIX.length);
@@ -1369,12 +1369,12 @@ export class Store {
 			const parts = row.opRef.slice(MONITOR_CHECK_ERROR_OP_PREFIX.length).split(":");
 			const rearms: Array<[string, string]> = [[monitorId, parts[1] ?? ""]];
 			for (let i = 3; i + 1 < parts.length; i += 2) rearms.push([parts[i] ?? "", parts[i + 1] ?? ""]);
-			this.monitors.transaction(() => {
+			this.settlement.transaction(() => {
 				for (const [id, signature] of rearms) {
 					const rearmed = this.db
 						.query("UPDATE monitors SET check_error_streak = ? WHERE id = ? AND check_error_streak >= ?")
 						.run(CHECK_ERROR_ALERT_STREAK - 1, id, CHECK_ERROR_ALERT_STREAK).changes;
-					if (rearmed > 0) this.monitors.resolveMonitorIncidents(id, signature);
+					if (rearmed > 0) this.settlement.resolveMonitorIncidents(id, signature);
 				}
 			});
 		} else if (row.opRef.startsWith(PEER_SILENCE_OP_PREFIX)) {
