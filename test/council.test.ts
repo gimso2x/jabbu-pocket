@@ -269,6 +269,27 @@ describe("council cost accounting", () => {
 		expect(charges).toEqual([]);
 	});
 
+	test("a daily cap hit mid-run stops further calls and reports the answers so far", async () => {
+		const { call, calls } = fakeCall();
+		const charges: Array<{ originKey: string; costUsd: number; calls: number }> = [];
+		const { service, posts } = harness({
+			call: async (input) => {
+				const result = await call(input);
+				return { ...result, costUsd: 0.5, calls: 1 };
+			},
+			charge: (originKey, costUsd, n) => void charges.push({ originKey, costUsd, calls: n }),
+			costRefusal: () => (charges.length === 0 ? undefined : "오늘 비용이 하루 상한에 닿았습니다"),
+		});
+		await service.request("o", "t", "Q?");
+		await service.idle();
+		// The three answers run; the cap flips after the first charge, so no critique or synth call follows.
+		expect(calls.map((c) => c.stage)).toEqual(["answer", "answer", "answer"]);
+		expect(charges).toHaveLength(3);
+		expect(posts.at(-1)?.text).toContain("answer from a-one");
+		expect(posts.at(-1)?.text).toContain("오늘 비용이 하루 상한에 닿았습니다");
+		expect(posts.at(-1)?.text).toContain("비용 약 $1.50");
+	});
+
 	test("omp json mode: runOmpPrintJson reads the final answer and summed cost", async () => {
 		const event = (role: string, text: string, total?: number) =>
 			JSON.stringify({
