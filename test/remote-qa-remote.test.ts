@@ -7,11 +7,11 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispatch-hosts";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { runQa } from "../src/lanes/qa";
 import { attachRemoteQa } from "../src/lanes/qa-remote";
 import { bootRuntime } from "../src/lanes/runtime";
 import type { GitRunner } from "../src/lanes/verify";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { createRemoteProbeCache } from "../src/ops/remote-capacity";
 import { commitIn, makeRepo } from "./helpers/git-fixtures";
 

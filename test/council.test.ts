@@ -579,9 +579,9 @@ describe("createCouncilService failed-charge retry (r71 F6)", () => {
 			expect(await service.request("o", "t", "Q?")).toContain("협의를 시작했습니다");
 			await service.idle();
 			expect(recorded).toEqual([]);
-			// Every charge call retries all pending charges once: 1+2+3+4+5 attempts, each still failing.
-			expect(warns.filter((event) => event === "usage_daily_failed")).toHaveLength(15);
-			// The store reads $0, but the 5 × $0.50 pending charges are $2.50 — past the $2 cap.
+			// Per-call costRefusal (#1660) stops call 5 once 4 pending charges ($2.00) hit the $2 cap: 1+2+3+4 = 10 attempts.
+			expect(warns.filter((event) => event === "usage_daily_failed")).toHaveLength(10);
+			// The store reads $0, but the 4 × $0.50 pending charges are $2.00 — at the $2 cap.
 			const reply = await service.request("o", "t", "Q again?");
 			expect(reply).toContain("시작하지 않았습니다");
 			expect(reply).toContain("하루 상한");

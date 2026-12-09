@@ -213,8 +213,7 @@ export class MonitorScheduler {
 		// Drain resume state: each section resumes from its own recorded watermark, not a global count (r72 F2).
 		const { limitMark, ageCount, already } = store.monitors.skippedResume(monitor.id, monitor.cursorAt);
 		const tooOld = firesBetween(cron, trigger.timezone, monitor.cursorAt, windowStart - 1, MAX_OLD_SKIPPED_RECORDED);
-		// Rows are capped, the skipped count is not: count beyond the 1000th only when the cap was hit, and only on
-		// the first sighting — a drain tick reports nothing new, so its tail count is never used.
+		// Count beyond the 1000-row cap only on the first sighting; drain ticks report nothing new.
 		let tooOldCount = tooOld.length;
 		if (already === 0 && tooOld.length >= MAX_OLD_SKIPPED_RECORDED)
 			tooOldCount += countFiresBetween(cron, trigger.timezone, tooOld.at(-1) ?? monitor.cursorAt, windowStart - 1);
