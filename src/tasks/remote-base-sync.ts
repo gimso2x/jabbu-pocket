@@ -41,11 +41,13 @@ export async function syncLocalBaseToRemote(input: SyncLocalBaseInput): Promise<
 	if (input.baseRef.includes("/")) {
 		const remotes = await execGit(["-C", input.localRepo, "remote"]);
 		if (remotes.code === 0) {
-			const hasRemotePrefix = remotes.stdout
-				.split("\n")
-				.map((line) => line.trim())
-				.some((name) => name !== "" && input.baseRef.startsWith(`${name}/`));
-			if (hasRemotePrefix) return { ok: true };
+			const names = remotes.stdout.split("\n").map((line) => line.trim());
+			const hasRemotePrefix = names.some((name) => name !== "" && input.baseRef.startsWith(`${name}/`));
+			if (hasRemotePrefix) {
+				// A local branch literally named <remote>/<name> shadows the tracking ref: skip only when the ref really is the tracking ref.
+				const full = await execGit(["-C", input.localRepo, "rev-parse", "--symbolic-full-name", input.baseRef]);
+				if (full.code === 0 && full.stdout.trim() === `refs/remotes/${input.baseRef}`) return { ok: true };
+			}
 		}
 	}
 
