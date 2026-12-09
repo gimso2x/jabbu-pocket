@@ -41,7 +41,7 @@ export function judgeTurnCost(host: MailboxHost, turn: ActiveTurn): void {
 export function refreshTurnFileCost(host: MailboxHost, turn: ActiveTurn): void {
 	host.background("turn_subagent_cost_failed", async () => {
 		if (host.turn() !== turn) return;
-		const { originKey, log, clock } = host.deps;
+		const { originKey, log, clock, timezone } = host.deps;
 		let file = turn.subAgentSessionFile;
 		if (file === undefined) {
 			const driver = host.driver();
@@ -59,6 +59,7 @@ export function refreshTurnFileCost(host: MailboxHost, turn: ActiveTurn): void {
 			sessionFile: file,
 			from: turn.startedAt,
 			to: clock.now(),
+			timezone,
 			cache: turn.subAgentCache,
 			onReadError: (path, error) =>
 				log.warn("turn_subagent_cost_failed", {
@@ -70,7 +71,7 @@ export function refreshTurnFileCost(host: MailboxHost, turn: ActiveTurn): void {
 		});
 		if (host.turn() !== turn) return;
 		turn.subAgentUsd = window.cost;
-		const main = await mainModelUsageCost({ sessionFile: file, from: turn.startedAt, to: clock.now() });
+		const main = await mainModelUsageCost({ sessionFile: file, from: turn.startedAt, to: clock.now(), timezone });
 		if (host.turn() !== turn) return;
 		turn.mainModelUsageUsd = main.cost;
 		judgeTurnCost(host, turn);

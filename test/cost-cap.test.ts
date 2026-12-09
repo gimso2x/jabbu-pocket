@@ -1031,13 +1031,18 @@ describe("AC-2: daily ledger", () => {
 		mkdirSync(stem, { recursive: true });
 		writeFileSync(sessionFile, messy);
 		writeFileSync(join(stem, "sub-a.jsonl"), messy);
-		const window = { sessionFile, from: t0, to: t0 + 10_000 };
+		const window = { sessionFile, from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" };
 
-		expect(await mainModelUsageCost(window)).toEqual({ cost: 3, calls: 2 });
+		expect(await mainModelUsageCost(window)).toEqual({
+			cost: 3,
+			calls: 2,
+			byDay: [{ day: "20261110", cost: 3, calls: 2 }],
+		});
 		const readErrors: string[] = [];
 		expect(await subAgentWindowCost({ ...window, onReadError: (file) => readErrors.push(file) })).toEqual({
 			cost: 3,
 			calls: 2,
+			byDay: [{ day: "20261110", cost: 3, calls: 2 }],
 		});
 		expect(readErrors).toEqual([]);
 	});
@@ -1054,7 +1059,11 @@ describe("AC-2: daily ledger", () => {
 			join(stem, "sub-a.jsonl"),
 			`${JSON.stringify({ type: "model_usage", usage: { cost: { total: 2.5 } } })}\n`,
 		);
-		expect(await subAgentWindowCost({ sessionFile, from: t0, to: t0 + 10_000 })).toEqual({ cost: 2.5, calls: 1 });
+		expect(await subAgentWindowCost({ sessionFile, from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" })).toEqual({
+			cost: 2.5,
+			calls: 1,
+			byDay: [{ day: "20261110", cost: 2.5, calls: 1 }],
+		});
 	});
 
 	test("sessionWindowCost charges a timestamp-less sub-agent record onto the charge day", async () => {
@@ -1102,9 +1111,10 @@ describe("AC-2: daily ledger", () => {
 				sessionFile,
 				from: t0,
 				to: t0 + 10_000,
+				timezone: "Asia/Seoul",
 				onReadError: (file) => readErrors.push(file),
 			}),
-		).toEqual({ cost: 0, calls: 0 });
+		).toEqual({ cost: 0, calls: 0, byDay: [] });
 		expect(readErrors).toEqual([]);
 	});
 
@@ -1117,9 +1127,10 @@ describe("AC-2: daily ledger", () => {
 				sessionFile,
 				from: t0,
 				to: t0 + 10_000,
+				timezone: "Asia/Seoul",
 				onReadError: (file, error) => readErrors.push({ file, error }),
 			}),
-		).toEqual({ cost: 0, calls: 0 });
+		).toEqual({ cost: 0, calls: 0, byDay: [] });
 		expect(readErrors).toHaveLength(1);
 		expect(readErrors[0]?.file).toBe(join(dir, "sessions", "remote-host"));
 		expect(String(readErrors[0]?.error)).toContain("sub-agent session dir missing");
@@ -1158,7 +1169,11 @@ describe("AC-2: daily ledger", () => {
 				.map((record) => JSON.stringify(record))
 				.join("\n")}\n`,
 		);
-		expect(await mainModelUsageCost({ sessionFile, from: t0, to: t0 + 10_000 })).toEqual({ cost: 3, calls: 2 });
+		expect(await mainModelUsageCost({ sessionFile, from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" })).toEqual({
+			cost: 3,
+			calls: 2,
+			byDay: [{ day: "20261110", cost: 3, calls: 2 }],
+		});
 	});
 
 	test("mainModelUsageCost grows the tail window past records after the window", async () => {
@@ -1186,7 +1201,11 @@ describe("AC-2: daily ledger", () => {
 				.map((record) => JSON.stringify(record))
 				.join("\n")}\n`,
 		);
-		expect(await mainModelUsageCost({ sessionFile, from: t0, to: t0 + 10_000 })).toEqual({ cost: 3, calls: 2 });
+		expect(await mainModelUsageCost({ sessionFile, from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" })).toEqual({
+			cost: 3,
+			calls: 2,
+			byDay: [{ day: "20261110", cost: 3, calls: 2 }],
+		});
 	});
 
 	test("sessionWindowCost returns lastEntryId across non-usage entries, ignores session headers, and throws EntryNotFoundError", async () => {
@@ -1558,6 +1577,238 @@ describe("AC-2: daily ledger", () => {
 		expect(store.dailyCost(day1, ORIGIN)).toBeCloseTo(4, 6);
 		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\te5`);
 		expect(bodies()).toHaveLength(2);
+	});
+
+	test("r72 F1: a failed first-day charge retries the failed window's sub-agent spend, not just the main session", async () => {
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const sessionFile = join(dir, "sessions", "session.jsonl");
+		const seed = (records: readonly Record<string, unknown>[]): void => appendFileSync(sessionFile, jsonl(records));
+		const t = clock.now();
+		seedSessionFile(sessionFile, t, [], [0, 0]);
+		// A sub-agent call inside turn 1's window: the retry reads from the kept cursor with turn 2's
+		// `from`, so timestamp-windowing by that `from` would drop it.
+		const subFile = join(dir, "sessions", "session", "sub-1.jsonl");
+		mkdirSync(dirname(subFile), { recursive: true });
+		writeFileSync(
+			subFile,
+			`${JSON.stringify({ type: "model_usage", timestamp: new Date(t + 2_000).toISOString(), usage: { cost: { total: 2 } } })}\n`,
+		);
+		router = buildRouter({ sessionFile });
+		const day = localDay(t, "Asia/Seoul");
+		// A cursor from an earlier turn: the failed charge must not advance it, so the next turn re-reads the window.
+		store.setCursor(`charged:${ORIGIN}`, `${sessionFile}\te2`);
+		const origCharge = store.chargeDailyUsage.bind(store);
+		store.chargeDailyUsage = () => {
+			throw new Error("SQLITE_BUSY: database is locked");
+		};
+		const driver1 = await startTurn("첫 턴");
+		seed([
+			{ id: "e3", type: "message", timestamp: new Date(t + 1_000).toISOString(), message: { role: "user" } },
+			assistantEntry("e4", t + 2_000, 10),
+			{
+				id: "mu1",
+				type: "model_usage",
+				timestamp: new Date(t + 2_500).toISOString(),
+				usage: { cost: { total: 5 } },
+			},
+			assistantEntry("e5", t + 3_000, 1),
+		]);
+		driver1.emitTestEvent(usageEvent(1));
+		await finishTurn(driver1);
+		expect(logLines.some((line) => line.includes("event=usage_daily_failed"))).toBe(true);
+		expect(store.dailyCost(day, ORIGIN)).toBe(0);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\te2`);
+		store.chargeDailyUsage = origCharge;
+		// Turn 2 starts after the sub-agent call, so the retry's `from` is past it: only the cursor
+		// position still recovers it.
+		clock.advance(60_000);
+		const driver2 = await startTurn("다시 세는 턴");
+		seed([
+			{ id: "e6", type: "message", timestamp: new Date(t + 61_000).toISOString(), message: { role: "user" } },
+			assistantEntry("e7", t + 62_000, 0.5),
+		]);
+		driver2.emitTestEvent(usageEvent(0.5));
+		await finishTurn(driver2);
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(18.5, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\te7`);
+		expect(bodies()).toHaveLength(2);
+	});
+
+	test("r72 F2: a lost cursor entry falls back to the file's timestamp-windowed spend, not the live total", async () => {
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = join(dir, "sessions", "session.jsonl");
+		seedSessionFile(sessionFile, turnStart, [], [0, 0]);
+		const subFile = join(dir, "sessions", "session", "sub-1.jsonl");
+		mkdirSync(dirname(subFile), { recursive: true });
+		writeFileSync(
+			subFile,
+			`${JSON.stringify({ type: "model_usage", timestamp: new Date(turnStart + 2_000).toISOString(), usage: { cost: { total: 2 } } })}\n`,
+		);
+		sessionStore = new FakeSessionStore();
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("커서가 사라진 턴");
+		driver.emitTestEvent(usageEvent(11));
+		// Compaction rewrote the file in place: the turn's records survive, but the cursor entry `e2` is gone.
+		writeFileSync(
+			sessionFile,
+			jsonl([
+				{ id: "c1", type: "message", timestamp: new Date(turnStart + 1_000).toISOString(), message: { role: "user" } },
+				assistantEntry("c2", turnStart + 2_000, 10),
+				{
+					id: "mu1",
+					type: "model_usage",
+					timestamp: new Date(turnStart + 2_500).toISOString(),
+					usage: { cost: { total: 5 } },
+				},
+				assistantEntry("c3", turnStart + 3_000, 1),
+			]),
+		);
+		clock.advance(10_000);
+		await finishTurn(driver);
+
+		const day = localDay(turnStart, "Asia/Seoul");
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(18, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+		expect(logLines.some((line) => line.includes("event=usage_daily_failed"))).toBe(true);
+	});
+
+	test("r72 F3: a state-read failure with a midnight-straddling file charges each day its own spend", async () => {
+		// 2026-11-10T14:00:00Z is 23:00 KST: the turn straddles midnight into 2026-11-11 KST.
+		costCap = { turnUsd: 10 };
+		clock.t = Date.parse("2026-11-10T14:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = join(dir, "sessions", "session.jsonl");
+		seedSessionFile(sessionFile, turnStart, [
+			assistantEntry("a1", turnStart + 1_800_000, 10),
+			assistantEntry("a2", turnStart + 5_400_000, 4),
+		]);
+		sessionStore = new FakeSessionStore();
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("자정을 넘는 폴백 턴");
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file for the fallback re-read
+		driver.state = async () => {
+			throw new OmpDriverError("rpc_error", "state failed");
+		};
+		clock.advance(5_400_000);
+		await finishTurn(driver);
+
+		const day0 = localDay(turnStart, "Asia/Seoul");
+		const day1 = localDay(turnStart + 2 * 3_600_000, "Asia/Seoul");
+		expect(day1).not.toBe(day0);
+		expect(store.dailyCost(day0, ORIGIN)).toBeCloseTo(10, 6);
+		expect(store.dailyCost(day1, ORIGIN)).toBeCloseTo(4, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+	});
+
+	test("r72 F3: a wedged turn straddling midnight charges each day its own file spend", async () => {
+		costCap = { turnUsd: 10 };
+		clock.t = Date.parse("2026-11-10T14:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = join(dir, "sessions", "session.jsonl");
+		seedSessionFile(sessionFile, turnStart, [
+			assistantEntry("a1", turnStart + 1_800_000, 0.5),
+			{
+				id: "mu1",
+				type: "model_usage",
+				timestamp: new Date(turnStart + 1_800_000).toISOString(),
+				usage: { cost: { total: 0.7 } },
+			},
+			{
+				id: "mu2",
+				type: "model_usage",
+				timestamp: new Date(turnStart + 5_400_000).toISOString(),
+				usage: { cost: { total: 1.3 } },
+			},
+		]);
+		const subFile = join(dir, "sessions", "session", "sub-1.jsonl");
+		mkdirSync(dirname(subFile), { recursive: true });
+		writeFileSync(
+			subFile,
+			`${[
+				{
+					type: "model_usage",
+					timestamp: new Date(turnStart + 1_800_000).toISOString(),
+					usage: { cost: { total: 2 } },
+				},
+				{
+					type: "model_usage",
+					timestamp: new Date(turnStart + 5_400_000).toISOString(),
+					usage: { cost: { total: 3 } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		sessionStore = new FakeSessionStore();
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("자정을 넘는 멈춘 턴");
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file for the wedged charge
+		driver.abortAndClearQueue = async () => {
+			driver.calls.push("abort-rejected");
+			throw new OmpDriverError("rpc_error", "abort timed out");
+		};
+		clock.advance(5_400_000);
+		await router.route(msg("!stop"));
+		await router.mailbox(ORIGIN).sweepIdle();
+
+		const day0 = localDay(turnStart, "Asia/Seoul");
+		const day1 = localDay(turnStart + 2 * 3_600_000, "Asia/Seoul");
+		expect(day1).not.toBe(day0);
+		expect(store.dailyCost(day0, ORIGIN)).toBeCloseTo(2.7, 6);
+		expect(store.dailyCost(day1, ORIGIN)).toBeCloseTo(4.8, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+	});
+
+	test("r72 F3: a state-read failure whose file re-read fails still splits the sub-agent spend by day", async () => {
+		costCap = { turnUsd: 10 };
+		clock.t = Date.parse("2026-11-10T14:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = join(dir, "sessions", "session.jsonl");
+		seedSessionFile(sessionFile, turnStart, [], [0, 0]);
+		const subFile = join(dir, "sessions", "session", "sub-1.jsonl");
+		mkdirSync(dirname(subFile), { recursive: true });
+		writeFileSync(
+			subFile,
+			`${[
+				{
+					type: "model_usage",
+					timestamp: new Date(turnStart + 1_800_000).toISOString(),
+					usage: { cost: { total: 2 } },
+				},
+				{
+					type: "model_usage",
+					timestamp: new Date(turnStart + 5_400_000).toISOString(),
+					usage: { cost: { total: 3 } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		sessionStore = new FakeSessionStore();
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("자정을 넘는 폴백 턴");
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file for the fallback re-read
+		// The cached file lost its cursor entry too, so the fallback's file re-read fails as well: only the
+		// live total plus the timestamp-windowed sub-agent spend remain, and the sub-agent part still splits.
+		writeFileSync(
+			sessionFile,
+			jsonl([
+				{ id: "c1", type: "message", timestamp: new Date(turnStart + 1_000).toISOString(), message: { role: "user" } },
+			]),
+		);
+		driver.state = async () => {
+			throw new OmpDriverError("rpc_error", "state failed");
+		};
+		clock.advance(5_400_000);
+		await finishTurn(driver);
+
+		const day0 = localDay(turnStart, "Asia/Seoul");
+		const day1 = localDay(turnStart + 2 * 3_600_000, "Asia/Seoul");
+		expect(day1).not.toBe(day0);
+		expect(store.dailyCost(day0, ORIGIN)).toBeCloseTo(2, 6);
+		expect(store.dailyCost(day1, ORIGIN)).toBeCloseTo(3.5, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
 	});
 
 	test("a trailing id-less model_usage is charged once across two turns, not twice", async () => {

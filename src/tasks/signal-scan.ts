@@ -26,9 +26,7 @@ export function closingBracket(s: string, open: number, cache?: Map<number, numb
 	if (known !== undefined) return known;
 	const stack: number[] = [];
 	const fail = (): -1 => {
-		if (cache !== undefined) {
-			for (const pos of stack) cache.set(pos, -1);
-		}
+		if (cache !== undefined) for (const pos of stack) cache.set(pos, -1);
 		return -1;
 	};
 	for (let i = open; i < s.length; i++) {
