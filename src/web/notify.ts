@@ -7,7 +7,6 @@ import { slugOfBotHome } from "./bots";
 import type { WebDaemonView } from "./ipc";
 
 type WebNotifyView = WebDaemonView & { log: Logger; store: Pick<Store, "ownerDmOrigin"> | undefined };
-
 function webChatLink(ctx: WebNotifyView, info: WebOwnerTurnInfo): string {
 	const host = ctx.options.config.dashboard?.allowedHosts?.[0];
 	const parsed = info.originKey === undefined ? undefined : parseChatOrigin(info.originKey);

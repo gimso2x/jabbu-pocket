@@ -20,6 +20,10 @@ export interface WindowCost {
 	lastEntryId?: string;
 	/** The same totals split by ledger day (`timezone`), earliest first — empty when the window spent nothing. */
 	byDay: Array<{ day: string; cost: number; calls: number }>;
+	/** Set when `chargeTrailing` settled usage past the last id-bearing record: how many parsed records sit
+	 * after that record's line, so the caller can move the charged cursor to the file end (`lastEntryId` plus
+	 * this offset) and the settled usage is never charged twice. */
+	endOffset?: number;
 }
 
 /** `sessionWindowCost` could not find `afterEntryId` inside an existing session file. */
@@ -82,15 +86,28 @@ export function daySplitTotals(byDay: Record<string, DayShare>): Omit<WindowCost
  * again (the live total already read it through `subAgentWindowCost`); without one every transcript is read again.
  * A transcript that cannot be read is reported to `onReadError` and counts 0 — the caller logs it, so a failed
  * final-charge read leaves a trace instead of silently under-charging the day.
+ *
+ * `chargeTrailing` settles usage past the last id-bearing record instead of holding it for a later id that may
+ * never come (r71 F7); `endOffset` then reports how many parsed records sit after that record, so the caller can
+ * move the charged cursor to the file end. `afterEntryOffset` skips that many already-settled records after the
+ * cursor line on the next read. Without a cursor the trailing settle is skipped: the timestamp window bounds the
+ * re-read there instead.
  */
 export async function sessionWindowCost(input: {
 	sessionFile: string;
 	afterEntryId: string | null;
+	/** Parsed records after `afterEntryId`'s line already settled by a trailing charge (`lastEntryId` plus this
+	 * many): skipped on the next read, so settled usage is never charged twice. The file is append-only, so the
+	 * prefix parses identically on every read. */
+	afterEntryOffset?: number;
 	from: number;
 	to: number;
 	timezone: string;
 	cache?: SubAgentCostCache;
 	onReadError?: (file: string, error: unknown) => void;
+	/** Settle usage past the last id-bearing record instead of holding it (r71 F7): without a later id the hold
+	 * would drop it for good, so the charge that sees the file end takes it and reports `endOffset`. */
+	chargeTrailing?: boolean;
 }): Promise<WindowCost> {
 	// 커서가 있으면 꼬리부터 읽는다: 커서 줄부터 끝까지만 파싱한다(보통 마지막 64 KiB 안). 커서가 없으면
 	// 전체를 읽어야 한다(타임스탬프 창은 파일 어디에나 있을 수 있다). 꼬리 레코드는 커서 줄이 0번이라
@@ -102,6 +119,12 @@ export async function sessionWindowCost(input: {
 		if (!tail.found) throw new EntryNotFoundError(input.afterEntryId, input.sessionFile);
 		records = [...jsonlRecords(tail.lines.join("\n"))];
 		start = 1;
+		// A trailing charge already settled the records after the cursor line up to `afterEntryOffset`:
+		// drop them (cursor line included) so the next charge starts at the first unsettled record.
+		if (input.afterEntryOffset !== undefined && input.afterEntryOffset > 0) {
+			records = records.slice(input.afterEntryOffset + 1);
+			start = 0;
+		}
 	} else {
 		records = [...jsonlRecords(await readFile(input.sessionFile, "utf8"))];
 	}
@@ -113,6 +136,7 @@ export async function sessionWindowCost(input: {
 	// day (`to`), as a single-day charge does today.
 	const dayOf = (record: unknown): string => ledgerDay(timestampOf(record) ?? input.to, input.timezone);
 	let lastEntryId: string | undefined;
+	let lastEntryIndex = -1;
 	// Usage past the last id-bearing record in range is not covered by the cursor the charge advances to, so it
 	// would be charged again on the next turn: hold it until an id-bearing record covers it (its own id covers
 	// its own usage), and let the next charge pick up what is still held then. Held usage keeps its own day, so
@@ -130,6 +154,7 @@ export async function sessionWindowCost(input: {
 		const id = entryIdOf(record);
 		if (id !== undefined && (input.afterEntryId !== null ? index >= start - 1 : inWindow(record))) {
 			lastEntryId = id;
+			lastEntryIndex = index;
 			for (const [day, sub] of Object.entries(pendingDays)) {
 				const bucket = bucketFor(byDay, day);
 				bucket.cost += sub.cost;
@@ -138,10 +163,19 @@ export async function sessionWindowCost(input: {
 			pendingDays = {};
 		}
 	}
-	// The sub-agent window starts at the cursor entry's own timestamp when a cursor bounds the read: a
-	// retry re-reads from the kept cursor with the retrying turn's `from`, and windowing by that `from`
-	// would drop the failed window's sub-agent spend. A cursor entry without a parseable timestamp
-	// falls back to `from`, as a cursor-less read does.
+	let endOffset: number | undefined;
+	if (input.chargeTrailing === true && input.afterEntryId !== null && lastEntryId !== undefined) {
+		const held = Object.entries(pendingDays);
+		if (held.length > 0) {
+			for (const [day, sub] of held) {
+				const bucket = bucketFor(byDay, day);
+				bucket.cost += sub.cost;
+				bucket.calls += sub.calls;
+			}
+			pendingDays = {};
+			endOffset = records.length - 1 - lastEntryIndex;
+		}
+	}
 	const cursorAt = input.afterEntryId === null ? undefined : timestampOf(records[start - 1]);
 	const sub = await subAgentWindowCost({
 		sessionFile: input.sessionFile,
@@ -156,7 +190,11 @@ export async function sessionWindowCost(input: {
 		bucket.cost += day.cost;
 		bucket.calls += day.calls;
 	}
-	const totals: WindowCost = { ...daySplitTotals(byDay), ...(lastEntryId === undefined ? {} : { lastEntryId }) };
+	const totals: WindowCost = {
+		...daySplitTotals(byDay),
+		...(lastEntryId === undefined ? {} : { lastEntryId }),
+		...(endOffset === undefined ? {} : { endOffset }),
+	};
 	return totals;
 }
 

@@ -60,6 +60,8 @@ export interface CouncilInput {
 	signal?: AbortSignal;
 	/** 단계가 끝날 때마다 한 줄(채팅 진행 알림용). */
 	progress?: (line: string) => void;
+	/** 대체 모델 호출 전 쿼터 보류 문구: 보류 중이면 그 대체는 부르지 않고 참여자를 실패로 남긴다. */
+	quotaRefusal?: (model: string) => string | undefined;
 }
 
 const ANSWER_RULES =
@@ -151,10 +153,13 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 		else p.failure = result === undefined ? "실행 실패" : reasonOf(result);
 	});
 	// (a') 대체: 실패(한도 소진·시간 초과 등)한 모델은 설정한 대체 모델로 한 번 다시 묻는다.
+	// 단, 대체 모델이 쿼터 보류 중이면 부르지 않고 참여자를 원래 실패 그대로 남긴다
+	// (대체된 모델이 비판·종합 단계에 그대로 쓰이므로, 검사를 빼면 우회가 협의 전체로 퍼진다).
 	const retried = participants.filter((p) => p.failure !== undefined && config.fallbacks?.[p.model] !== undefined);
 	await Promise.all(
 		retried.map(async (p) => {
 			const fallback = config.fallbacks?.[p.model] ?? "";
+			if (input.quotaRefusal?.(fallback) !== undefined) return;
 			const result = await run(fallback, "answer", prompt);
 			p.replaced = { model: p.model, failure: p.failure ?? "" };
 			p.model = fallback;

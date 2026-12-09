@@ -367,9 +367,8 @@ export class MonitorLedger implements MonitorSettlement {
 	}
 
 	cron(schedule: string): CronSchedule {
-		const parsed = this.#cronCache.get(schedule) ?? parseCron(schedule);
-		this.#cronCache.set(schedule, parsed);
-		return parsed;
+		if (!this.#cronCache.has(schedule)) this.#cronCache.set(schedule, parseCron(schedule));
+		return this.#cronCache.get(schedule) as CronSchedule;
 	}
 
 	#emit(eventId: number): void {
@@ -726,11 +725,9 @@ export class MonitorLedger implements MonitorSettlement {
 		const insert = this.#db.query(
 			"INSERT INTO monitor_slots (monitor_id, slot_at, state, reason, created_at) VALUES (?, ?, 'skipped', ?, ?) ON CONFLICT DO NOTHING",
 		);
-		return this.#db.transaction((): number => {
-			let inserted = 0;
-			for (const slot of slots) inserted += insert.run(monitorId, slot.slotAt, slot.reason, now).changes;
-			return inserted;
-		})();
+		return this.#db.transaction((): number =>
+			slots.reduce((n, slot) => n + insert.run(monitorId, slot.slotAt, slot.reason, now).changes, 0),
+		)();
 	}
 
 	/** Manual fire (`monitors test`): never skipped by overlap and never collides with a real slot. */
@@ -749,12 +746,14 @@ export class MonitorLedger implements MonitorSettlement {
 		return rows.map((r) => ({ slotAt: r.slot_at, state: r.state, reason: r.reason }));
 	}
 
-	/** The greatest claimed slot, without reading the whole slot history. */
-	maxSlotAt(monitorId: string): number {
-		const rows = this.#db
-			.query("SELECT MAX(slot_at) AS m FROM monitor_slots WHERE monitor_id = ?")
-			.values(monitorId) as Array<[number | null]>;
-		return rows[0]?.[0] ?? 0;
+	/** Drain resume: greatest recorded over-limit slot, recorded age rows, and total recorded rows (r72 F2). */
+	skippedResume(monitorId: string, afterSlotAt: number): { limitMark: number; ageCount: number; already: number } {
+		const sql =
+			"SELECT MAX(slot_at) FILTER (WHERE reason = 'catchup_limit') AS l, COUNT(*) FILTER (WHERE reason = 'catchup_age') AS a, COUNT(*) AS n FROM monitor_slots WHERE monitor_id = ? AND state = 'skipped' AND slot_at > ?";
+		const row = this.#db
+			.query<{ l: number | null; a: number; n: number }, [string, number]>(sql)
+			.get(monitorId, afterSlotAt);
+		return { limitMark: row?.l ?? afterSlotAt, ageCount: row?.a ?? 0, already: row?.n ?? 0 };
 	}
 
 	/** Wall times of the last hour's fires: seeds the hourly cap (slot rows cannot tell admitted from skipped). */

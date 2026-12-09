@@ -11,7 +11,6 @@ declare module "../store/db" {
 		readonly tasks: TaskLedger;
 	}
 }
-
 registerStoreLedgers((db, options, alerts) => ({
 	monitors: new MonitorLedger(db, { clock: options.clock, redact: options.redact, ...alerts }),
 	tasks: new TaskLedger(db, { clock: options.clock, timezone: options.timezone }),

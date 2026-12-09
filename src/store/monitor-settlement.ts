@@ -1,5 +1,4 @@
-// What the store needs of the monitor ledger above it: answer markers, the check-error alert and the settlement view.
-// `MonitorLedger` implements the view; `monitors/store-ledgers` registers it on the store's connection.
+// What the store needs of the monitor ledger above it (answer markers, check-error alert, settlement view `MonitorLedger` implements).
 
 export const NO_REPORT = "NO_REPORT";
 /** Entire-response / first-line / last-line answer that skips the chat delivery. */
@@ -42,7 +41,6 @@ type Settled = {
 };
 /** Where a monitor's report and its copy go (`MonitorRow`, narrowed). */
 export type MonitorChannels = { channel: string | null; copyChannel: string | null };
-
 /** The monitor ledger as the store settles it inside its own transactions (the store sits below `monitors`). */
 export interface MonitorSettlement {
 	transaction<T>(fn: () => T): T;

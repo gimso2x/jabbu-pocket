@@ -54,9 +54,10 @@ async function readTailLinesFrom(file: string, from: number): Promise<string[]> 
  * The priced `model_usage` records of the main session file whose `timestamp` falls inside `[from, to]`, split by
  * ledger day in `byDay` like `sessionWindowCost`. Assistant messages are excluded, so adding this to the live
  * `costUsd` never double-counts them; records outside the window (an earlier turn's compaction) never leak into
- * this turn's live total. A missing file (or none) reads as no spend — the turn's own assistant calls are already
- * accrued live — and a bad line is skipped like the other readers here. Only the tail is read (see
- * `readTailLinesFrom`): a long session pays a small tail scan per `message_end`, not a full parse.
+ * this turn's live total. A record without a parseable timestamp counts too (bucketed on `to`, matching `dayOf`).
+ * A missing file (or none) reads as no spend — the turn's own assistant calls are already accrued live — and a bad line
+ * is skipped like the other readers here. Only the tail is read (see `readTailLinesFrom`): a long session pays a
+ * small tail scan per `message_end`, not a full parse.
  */
 export async function mainModelUsageCost(input: {
 	sessionFile: string | undefined;
@@ -79,8 +80,10 @@ export async function mainModelUsageCost(input: {
 		const usage = usageOf(record);
 		if (usage === undefined) continue;
 		const at = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
-		if (!Number.isFinite(at) || at < input.from || at > input.to) continue;
-		const bucket = bucketFor(byDay, ledgerDay(at, input.timezone));
+		// No parseable timestamp: the record lands on the charge day (`to`), like the ledger's `dayOf` — count
+		// it, or the live cap stays blind to spend the ledger will charge at turn end (r71 F2).
+		if (Number.isFinite(at) && (at < input.from || at > input.to)) continue;
+		const bucket = bucketFor(byDay, ledgerDay(Number.isFinite(at) ? at : input.to, input.timezone));
 		bucket.calls += 1;
 		bucket.cost += num(usage.cost?.total);
 	}
