@@ -1234,6 +1234,26 @@ describe("recovery rule (2): remote-lane scopes (r61 F5)", () => {
 		expect(hasLog("recovery_remote_scope_reaped")).toBe(true);
 	});
 
+	test("the boot sweep reaps a live scope on a closed lane (r71 F3)", async () => {
+		insertRemoteLane();
+		// Close-then-stop: the row flips to closed before the child stop runs, so a restart in that window
+		// leaves a live scope on a closed lane — the sweep must still reap it.
+		store.transitionLane("demo", "done-claimed", { event: "claim" });
+		store.transitionLane("demo", "closed", { event: "closed" });
+		const { run, calls } = scriptedRun([ACTIVE, STOPPED, INACTIVE]);
+		const result = await recoverDispatched({
+			store,
+			driverFactory: factory(),
+			log: log(),
+			remoteHosts,
+			remoteRun: run,
+		});
+		expect(calls.filter(isStop)).toHaveLength(1);
+		expect(drivers).toHaveLength(0);
+		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 0 });
+		expect(hasLog("recovery_remote_scope_reaped")).toBe(true);
+	});
+
 	test("an inactive scope is left alone and the driver starts", async () => {
 		insertRemoteLane();
 		await dispatchedLaneTurn("m1");

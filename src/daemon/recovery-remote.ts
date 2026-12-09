@@ -1,6 +1,8 @@
 // Remote-lane scopes at daemon restart (r61 F5): a leaked ssh-omp scope keeps the old omp alive on the host, so a
 // restarted daemon that spawns a second omp on the same `remoteSessionDir` shares the session with it. Before any
-// second omp starts, the live scope is stopped; at boot every open remote lane's scope is swept once.
+// second omp starts, the live scope is stopped; at boot every remote lane's scope is swept once, whatever its
+// status — a lane closed just before the restart may still have a live scope (close flips the row first and stops
+// the child later, fire-and-forget), and at boot no turn runs, so a live scope is orphaned by definition.
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import { dispatchEnv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
 import { laneRemoteTargetOf } from "../lanes/remote-lane-target";
@@ -95,13 +97,14 @@ export async function reapRemoteScope(deps: RemoteScopeDeps, originKey: string):
 }
 
 /**
- * Boot sweep: every open lane with a remote host gets its leaked scope stopped before any new child starts. At boot
- * no turn runs, so a live scope is orphaned by definition. A host that cannot be reached is warned and left alone —
+ * Boot sweep: every lane with a remote host gets its leaked scope stopped before any new child starts. At boot
+ * no turn runs, so a live scope is orphaned by definition — including on a closed lane, whose close may have
+ * flipped the row before the child stop ran. A host that cannot be reached is warned and left alone —
  * its lane's pre-spawn check refuses later, when a turn actually starts.
  */
 export async function sweepRemoteScopes(deps: RemoteScopeDeps): Promise<void> {
 	for (const lane of deps.store.listLanes()) {
-		if (lane.status === "closed" || lane.meta.host === undefined || lane.meta.remoteSessionDir === undefined) continue;
+		if (lane.meta.host === undefined || lane.meta.remoteSessionDir === undefined) continue;
 		const scope = remoteLaneScopeOf(deps, lane.originKey);
 		if (scope === undefined) continue;
 		const active = await scopeActive(deps, scope);
