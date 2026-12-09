@@ -1,4 +1,4 @@
-// 줄 수 래칫: src 트리 `.ts` 줄 수가 기준선·새 파일 한도를 넘거나 총줄 수가 loc-total.json 상한을 넘으면 실패한다.
+// 줄 수 래칫: src 트리 `.ts` 줄 수가 기준선·새 파일 한도를 넘거나 test 총줄 수가 loc-total.json 상한을 넘으면 실패한다.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkTotals, countLines } from "./loc-total";
