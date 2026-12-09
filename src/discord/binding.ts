@@ -6,6 +6,7 @@ import { DiscordAdapter } from "./adapter";
 import { discordBackfillTargets } from "./backfill-targets";
 import type { DiscordChannel } from "./channel";
 import { threadMessage } from "./thread-message";
+import { threadTitleFromConfig } from "./thread-title";
 
 /** Pages of a thread read for a whole-thread context (oldest first); a longer thread is cut. */
 const THREAD_CONTEXT_MAX_PAGES = 5;
@@ -46,13 +47,13 @@ export class DiscordBinding implements ChannelBinding {
 				if (lane !== undefined && lane.status !== "closed") return true;
 				return store.tasks.getByThread(threadRef).some((row) => row.status !== "done");
 			},
-			// Status-blind: a closed lane's or done task's row still proves its thread existed, so a 404 for it
-			// after a restart is a deleted thread, not a not-yet-created one.
+			// Status-blind: a closed lane's or done task's row proves the thread existed; a 404 after restart is deletion.
 			wasManagedThread: (threadRef) =>
 				store.getLaneByThread(threadRef) !== undefined || store.tasks.getByThread(threadRef).length > 0,
 			openFollowups: (threadRef) => store.followups.openCount(threadRef),
 			onInboundFailure: () => adapter.recover(),
 			startWaitMs: this.#options.startWaitMs,
+			generateThreadTitle: threadTitleFromConfig(deps.config),
 			peerPartWaitMs: this.#options.peerPartWaitMs,
 			onFatal: deps.detach,
 			mediaRoot: join(deps.config.homeDir, "media"),
