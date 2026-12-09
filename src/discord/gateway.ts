@@ -17,6 +17,7 @@ import {
 	resumeGatewayError,
 	STABLE_MS,
 	skippedFrameSeq,
+	withQuery,
 } from "./gateway-guard";
 import { DISCORD_INTENTS, OP } from "./gateway-op";
 import {
@@ -59,13 +60,6 @@ export interface DiscordGatewayOptions {
 	onReconnect?: (reason: string) => void;
 }
 
-function withQuery(url: string): string {
-	const parsed = new URL(url);
-	if (!parsed.searchParams.has("v")) parsed.searchParams.set("v", "10");
-	if (!parsed.searchParams.has("encoding")) parsed.searchParams.set("encoding", "json");
-	return parsed.toString();
-}
-
 /** Hello → heartbeat → Identify, or Resume when a session exists. Ready keeps `session_id`, `resume_gateway_url` and
  * every Dispatch's `s`; a lost connection resumes on the resume URL. A beat whose predecessor got no ACK marks a
  * zombie connection (closed, resumed). Reconnect (op 7) resumes at once; Invalid Session (op 9) resumes when `d` is
@@ -79,6 +73,7 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 	#immediate = 0;
 	/** Consecutive reconnects whose connection never reached Ready (a dead gateway host). */
 	#unreadyReconnects = 0;
+	#definitiveLookupFailures = 0; // consecutive definitive `/gateway/bot` refusals since the last success
 	#baseUrl: string | undefined;
 	#sessionId: string | undefined;
 	#resumeUrl: string | undefined;
@@ -142,6 +137,7 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 
 	async #resolveBaseUrl(): Promise<string> {
 		this.#baseUrl ??= typeof this.#opts.url === "string" ? this.#opts.url : await this.#opts.url();
+		this.#definitiveLookupFailures = 0;
 		return this.#baseUrl;
 	}
 
@@ -156,11 +152,12 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 			if (gen !== this.generation) return;
 			this.report(err);
 			if (err instanceof DiscordCallError && err.kind === "definitive") {
-				// The gateway URL lookup was refused (bad token): retrying will not help.
+				// The gateway URL lookup was refused (bad token): retrying will not help — after start the same refusal is fatal on the third, so the daemon surfaces it instead of retrying forever.
 				const first = this.takeFirst();
-				if (first !== undefined) {
+				if (first !== undefined || ++this.#definitiveLookupFailures >= 3) {
 					this.stop();
-					first.reject(err);
+					if (first !== undefined) first.reject(err);
+					else this.#run(() => this.#opts.onFatal?.(new DiscordGatewayFatalError(4004, "gateway lookup refused")));
 					return;
 				}
 			}
@@ -183,7 +180,7 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 			return;
 		}
 		this.ws = ws;
-		this.#clearHello();
+		// No hello-timer clear here: every path into connect() already cleared it, and a stale callback bails on the generation check.
 		this.#helloTimer = this.timers.set(() => {
 			if (gen === this.generation) this.#reconnect("hello timeout", { newSession: false, delay: "backoff" });
 		}, HELLO_TIMEOUT_MS);

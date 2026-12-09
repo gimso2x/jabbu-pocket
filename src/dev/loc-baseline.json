@@ -108,7 +108,7 @@
 	"src/discord/channel.ts": 330,
 	"src/discord/emoji.ts": 26,
 	"src/discord/format.ts": 88,
-	"src/discord/gateway.ts": 450,
+	"src/discord/gateway.ts": 449,
 	"src/discord/rest.ts": 349,
 	"src/discord/socket-transport.ts": 169,
 	"src/discord/test-transport.ts": 114,
