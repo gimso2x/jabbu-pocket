@@ -1,5 +1,5 @@
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, type Stats, statSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
 import { previewLine } from "../core/preview-line";
 import { CURRENT_REQUEST_MARKER } from "../core/types";
@@ -9,6 +9,7 @@ import { isRecord } from "../omp/type-guards";
 import { localDay } from "../time";
 import { allSessionFiles, num, usageOf } from "../turn/usage";
 import { iterJsonlRecords } from "./jsonl";
+import { readDb } from "./read-db";
 import type { Section } from "./section";
 import { sectionCache } from "./section-cache";
 
@@ -117,6 +118,31 @@ const dayKeyBefore = (key: string, days: number): string => {
 const originOf = (sessionsRoot: string, file: string): string =>
 	decodeURIComponent(relative(sessionsRoot, file).split(sep)[0] ?? "");
 
+/**
+ * Lane titles by session directory name, from the store: a long title's session dir is shortened
+ * (`originDirName`: head + `~` + hash), so decoding the dir name back gives a garbled title. The
+ * store's `lanes.session_dir` (`<sessions>/<dir>/e<epoch>`) names the same directory, so its parent
+ * maps the dir back to the full title. A missing store, or a schema without the table (a fresh home,
+ * the ledger's fake homes), means no map — titles fall back to the decoded dir name as before.
+ */
+function laneTitlesByDir(home: string): Map<string, string> {
+	const titles = new Map<string, string>();
+	try {
+		const db = readDb(join(home, "jabbu.db"));
+		const rows = db.query("SELECT title, session_dir FROM lanes").all() as Array<{
+			title: unknown;
+			session_dir: unknown;
+		}>;
+		for (const row of rows) {
+			if (typeof row.title !== "string" || row.title === "" || typeof row.session_dir !== "string") continue;
+			titles.set(basename(dirname(row.session_dir)), row.title);
+		}
+	} catch {
+		// no store yet, or an older schema: titles fall back to the decoded directory name
+	}
+	return titles;
+}
+
 function kindOf(origin: string): CostSessionKind {
 	if (origin.startsWith(TASK_ORIGIN_PREFIX)) return "TASK";
 	if (origin.startsWith(LANE_ORIGIN_PREFIX)) return "레인";
@@ -197,9 +223,13 @@ export async function updateCostLedger(
 	const perDay = new Map(dayKeys.map((day) => [day, 0]));
 	const perOrigin = new Map<string, { cost: number; files: string[] }>();
 	const perDayOrigin = new Map<string, Map<string, number>>();
+	const storeTitleByOrigin = new Map<string, string>();
+	const laneTitles = laneTitlesByDir(home);
 	let cacheWrite = 0;
 	for (const [file, entry] of Object.entries(next.files)) {
 		const origin = originOf(sessionsRoot, file);
+		const storeTitle = laneTitles.get(relative(sessionsRoot, file).split(sep)[0] ?? "");
+		if (storeTitle !== undefined) storeTitleByOrigin.set(origin, storeTitle);
 		const session = perOrigin.get(origin) ?? { cost: 0, files: [] };
 		session.files.push(file);
 		for (const [day, costs] of Object.entries(entry.days)) {
@@ -219,7 +249,9 @@ export async function updateCostLedger(
 	const titleFor = (origin: string): string => {
 		const cached = titles.get(origin);
 		if (cached !== undefined) return cached;
-		const resolved = titleOf(origin, (perOrigin.get(origin)?.files ?? []).slice().sort());
+		// A shortened dir decodes to a garbled head: the store's title is the lane's real name.
+		const resolved =
+			storeTitleByOrigin.get(origin) ?? titleOf(origin, (perOrigin.get(origin)?.files ?? []).slice().sort());
 		titles.set(origin, resolved);
 		return resolved;
 	};

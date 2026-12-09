@@ -1,9 +1,12 @@
 // T-20261125-08 item 4: the seven-day cost ledger — byte offsets per session file, a shrunk file read again,
 // per-day costs, the costliest sessions with their kind, the cache-write share and the 15-minute cache.
+
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { originDirName } from "../src/core/origin-dir";
 import {
 	COST_LEDGER_TTL_MS,
 	clearCostLedgerCache,
@@ -98,6 +101,25 @@ describe("AC-5: the card", () => {
 		]);
 		expect(info.total).toBeCloseTo(10.5);
 		expect(info.cacheWritePct).toBe(29);
+	});
+
+	test("r71 F3: a long-title lane's cost shows its full title, not the shortened dir's garbled head", async () => {
+		// The 2026-12-09 lane whose session dir is shortened (279 encoded bytes): decoding the dir name back
+		// gives the head + `~hash`, not the title — the store row maps the dir back to the full title.
+		const title = "다이어트-16-9-현황판-요청-미리보기를-빌드-사이에도-재사용하기-비밀값";
+		const dir = originDirName(`jabbu/work/${title}`);
+		const file = join(home, "sessions", dir, "e1", "s.jsonl");
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, call(NOW, 1.5));
+		const db = new Database(join(home, "jabbu.db"), { create: true });
+		try {
+			db.run("CREATE TABLE lanes (title TEXT, session_dir TEXT)");
+			db.run("INSERT INTO lanes (title, session_dir) VALUES (?, ?)", [title, join(home, "sessions", dir, "e1")]);
+		} finally {
+			db.close();
+		}
+		const { info } = await updateCostLedger(home, NOW, TZ);
+		expect(info.top).toEqual([{ title, kind: "레인", cost: 1.5 }]);
 	});
 
 	test("the window walks calendar days: the 23-hour DST spring-forward day is not skipped", async () => {
