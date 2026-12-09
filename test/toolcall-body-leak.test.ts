@@ -68,10 +68,22 @@ describe("toolcall body leak: detection", () => {
 			expect(stripToolCallMarkup(text)).toBe(text);
 			expect(leakKinds(text)).toEqual([]);
 		}
-		const mixed = '확인해 보겠습니다.\nbash{"command":"ls","i":"x"}\n결과를 기다립니다.';
+		const mixed = '확인 결과: {"command":"ls","i":"x"}\n결과를 기다립니다.';
 		expect(stripToolCallMarkup(mixed)).toBe(mixed);
 		expect(leakKinds(mixed)).toEqual(["mixed"]);
 		expect(turnAnswerParts([assistant(mixed)])).toEqual([mixed]);
+	});
+
+	test("a tool-call line of its own among prose is cut; a plain name{json} line stays", () => {
+		const text = '확인해 보겠습니다.\nbash{"command":"ls","i":"x"}\n결과를 기다립니다.';
+		expect(stripToolCallMarkup(text)).toBe("확인해 보겠습니다.\n결과를 기다립니다.");
+		expect(leakKinds(text)).toEqual(["leak_line"]);
+		expect(turnAnswerParts([assistant(text)])).toEqual(["확인해 보겠습니다.\n결과를 기다립니다."]);
+		const evalLine = 'Let me check.\neval{"code":"print(1)","language":"js","title":"t"}';
+		expect(stripToolCallMarkup(evalLine)).toBe("Let me check.");
+		const plain = '설정 예시입니다.\nconfig{"a":1}';
+		expect(stripToolCallMarkup(plain)).toBe(plain);
+		expect(stripToolCallMarkup('bash{"command":"ls","i":"a"}\nread{"path":"x","i":"b"}')).toBe(NOTICE);
 	});
 
 	test("AC-2: plain braces and non-JSON after a name are not a leak", () => {
@@ -211,9 +223,15 @@ describe("toolcall body leak: mailbox", () => {
 	});
 
 	test("AC-2: a mixed body goes out untouched and is only logged", async () => {
-		const mixed = '살펴봅니다.\nbash{"command":"ls","i":"x"}\n끝.';
+		const mixed = '살펴봅니다: {"command":"ls","i":"x"}\n끝.';
 		const bodies = await runTurn(mixed);
 		expect(bodies).toEqual([mixed]);
 		expect(logLines.find((l) => l.includes("event=toolcall_body_leak"))).toContain("kind=mixed");
+	});
+
+	test("a tool-call line of its own is cut from the delivered body and logged", async () => {
+		const bodies = await runTurn('살펴봅니다.\nbash{"command":"ls","i":"x"}\n끝.');
+		expect(bodies).toEqual(["살펴봅니다.\n끝."]);
+		expect(logLines.find((l) => l.includes("event=toolcall_body_leak"))).toContain("kind=leak_line");
 	});
 });

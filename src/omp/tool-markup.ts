@@ -27,8 +27,15 @@ const TOOL_CLOSES = new RegExp(
 /** Replaces a message that is only a leaked tool call (see {@link toolcallLeakKind}). */
 export const TOOLCALL_LEAK_NOTICE = "⚠️ 모델이 도구 호출을 글로 내보내 가렸습니다 — 다시 보내 주세요.";
 
-/** The leak shape that was found: `name_json`, `parse_error`, `command_i`, `truncated_json` (the whole body is one, replaced by the notice); `orphan_end` (a closing token with no opening one cut its argument JSON and nothing else was left, replaced); `mixed`: a leak-shaped line inside other text (logged, never cut). */
-export type ToolcallLeakKind = "name_json" | "parse_error" | "command_i" | "truncated_json" | "orphan_end" | "mixed";
+/** The leak shape that was found: `name_json`, `parse_error`, `command_i`, `truncated_json` (the whole body is one, replaced by the notice); `orphan_end` (a closing token with no opening one cut its argument JSON and nothing else was left, replaced); `leak_line`: a line of its own among other text that is a tool call (see {@link isCallLine}), cut; `mixed`: any other leak-shaped line inside other text (logged, never cut). */
+export type ToolcallLeakKind =
+	| "name_json"
+	| "parse_error"
+	| "command_i"
+	| "truncated_json"
+	| "orphan_end"
+	| "leak_line"
+	| "mixed";
 export type ToolcallLeakHandler = (leak: { kind: ToolcallLeakKind; raw: string }) => void;
 
 const NAME_JSON = /^[A-Za-z_][\w.-]*(\{[\s\S]*\})$/u;
@@ -99,19 +106,39 @@ function trailingLeakJson(line: string): string | undefined {
 	return undefined;
 }
 
-/** Whether any line outside code fences is exactly a leaked call (inline-code lines start with a backtick and never match), or ends with a leaked call's JSON after other text. */
-function hasLeakLine(text: string): string | undefined {
+/** Whether `line` alone is an omp tool call: a `command`+`i` or `__parseError` object, or `name{json}` whose JSON carries the string `i` every omp tool takes or eval's `code`+`language`. A plain `name{json}` line (`config{"a":1}`) is not. */
+function isCallLine(line: string): boolean {
+	const kind = toolcallLeakKind(line);
+	if (kind === "command_i" || kind === "parse_error") return true;
+	if (kind !== "name_json") return false;
+	const obj = parseObject(NAME_JSON.exec(line.trim())?.[1] ?? "");
+	return (
+		obj !== undefined &&
+		(typeof obj.i === "string" || (typeof obj.code === "string" && typeof obj.language === "string"))
+	);
+}
+
+/** `text` without its tool-call lines outside code fences (each reported as `leak_line`; inline-code lines start with a backtick and never match), and the first remaining line outside fences that is leak-shaped or ends with a leaked call's JSON after other text (reported as `mixed` by the caller). */
+function sweepLeakLines(text: string, onLeak?: ToolcallLeakHandler): { text: string; mixed?: string } {
 	let fence: string | undefined;
-	for (const line of text.split("\n")) {
+	let mixed: string | undefined;
+	const lines = text.split("\n");
+	const kept: string[] = [];
+	for (const line of lines) {
 		const mark = /^\s*(```|~~~)/u.exec(line)?.[1];
-		if (mark !== undefined) {
-			fence = fence === undefined ? mark : fence === mark ? undefined : fence;
+		if (mark !== undefined) fence = fence === undefined ? mark : fence === mark ? undefined : fence;
+		else if (fence === undefined && isCallLine(line)) {
+			onLeak?.({ kind: "leak_line", raw: line.trim() });
 			continue;
-		}
-		if (fence === undefined && (toolcallLeakKind(line) !== undefined || trailingLeakJson(line) !== undefined))
-			return line.trim();
+		} else if (
+			fence === undefined &&
+			mixed === undefined &&
+			(toolcallLeakKind(line) !== undefined || trailingLeakJson(line) !== undefined)
+		)
+			mixed = line.trim();
+		kept.push(line);
 	}
-	return undefined;
+	return { text: kept.length === lines.length ? text : kept.join("\n").trim(), mixed };
 }
 
 /**
@@ -120,8 +147,9 @@ function hasLeakLine(text: string): string | undefined {
  * closing token after it — or to the end when none follows — is cut, then stray tokens; a closing token without an
  * opening one also cuts the argument JSON before it. A body that is wholly `name{json}`, a `__parseError` object or a
  * `command`+`i` object (not fenced, not alone-`command`), or only such arguments left to a closing token, becomes
- * {@link TOOLCALL_LEAK_NOTICE}. A leak-shaped line among other text stays and is only reported to `onLeak`. Text
- * without any of these is returned as is.
+ * {@link TOOLCALL_LEAK_NOTICE}. A tool-call line of its own among other text is cut (a body left empty becomes the
+ * notice); any other leak-shaped line stays and is only reported to `onLeak`. Text without any of these is returned
+ * as is.
  */
 export function stripToolCallMarkup(text: string, onLeak?: ToolcallLeakHandler): string {
 	if (!TOOL_TOKEN.test(text)) {
@@ -130,9 +158,7 @@ export function stripToolCallMarkup(text: string, onLeak?: ToolcallLeakHandler):
 			onLeak?.({ kind, raw: text });
 			return TOOLCALL_LEAK_NOTICE;
 		}
-		const line = hasLeakLine(text);
-		if (line !== undefined) onLeak?.({ kind: "mixed", raw: line });
-		return text;
+		return sweptOrNotice(text, onLeak);
 	}
 	let out = text;
 	let orphanCut = false;
@@ -147,7 +173,12 @@ export function stripToolCallMarkup(text: string, onLeak?: ToolcallLeakHandler):
 		onLeak?.({ kind: "orphan_end", raw: text });
 		return TOOLCALL_LEAK_NOTICE;
 	}
-	const line = hasLeakLine(out);
-	if (line !== undefined) onLeak?.({ kind: "mixed", raw: line });
-	return out;
+	return sweptOrNotice(out, onLeak);
+}
+
+/** `text` after {@link sweepLeakLines}, reporting the `mixed` line; the notice when only cut lines were there. */
+function sweptOrNotice(text: string, onLeak?: ToolcallLeakHandler): string {
+	const swept = sweepLeakLines(text, onLeak);
+	if (swept.mixed !== undefined) onLeak?.({ kind: "mixed", raw: swept.mixed });
+	return swept.text === "" && text.trim() !== "" ? TOOLCALL_LEAK_NOTICE : swept.text;
 }
