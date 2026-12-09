@@ -250,20 +250,12 @@ function readInstallTurns(
 	const ACTIVE = "COALESCE(last_event_at, dispatched_at, created_at)";
 	const threadModel = (key: string): SessionModel | undefined => {
 		try {
-			const [origin] = rows<{
-				session_dir: string;
-				session_file: string | null;
-				model: string | null;
-				thinking: string | null;
-			}>(handle, "SELECT session_dir, session_file, model, thinking FROM origins WHERE origin_key = ?", key);
-			return origin === undefined
-				? undefined
-				: sessionModel({
-						sessionDir: origin.session_dir,
-						sessionFile: origin.session_file,
-						model: origin.model,
-						thinking: origin.thinking,
-					});
+			const [origin] = rows<Parameters<typeof sessionModel>[0]>(
+				handle,
+				"SELECT session_dir AS sessionDir, session_file AS sessionFile, model, thinking FROM origins WHERE origin_key = ?",
+				key,
+			);
+			return origin === undefined ? undefined : sessionModel(origin);
 		} catch {
 			return undefined;
 		}
