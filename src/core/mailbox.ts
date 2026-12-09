@@ -380,7 +380,7 @@ export class OriginMailbox {
 			turn.stallCount += 1;
 			const stallFields = { origin: originKey, silentMs, opRef: turn.opRef, phase: stallPhaseOf(turn) };
 			const totalSilentMs = turn.stallSilentMs + silentMs;
-			if (turn.stallCount === 1) log.warn("stall_alert", stallFields);
+			if (turn.stallCount === 1) log.info("stall_alert", stallFields);
 			else log.info("stall_repeat", { ...stallFields, count: turn.stallCount, totalSilentMs });
 			if (!turn.stallShown) {
 				turn.stallShown = true;

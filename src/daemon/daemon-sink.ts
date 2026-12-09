@@ -88,8 +88,7 @@ export class DaemonInbound {
 		const sessionsRoot = deps.sessionsRoot;
 		const core: CoreSink = {
 			onInbound: (message) => {
-				// Route lane-thread messages to the lane origin; closed-lane questions carry the answer-only prefix. A `작업:`
-				// line in a lane's thread is neither: it opens a sibling lane of that one, settled here with the start's answer.
+				// Lane-thread messages go to the lane origin (closed-lane questions get the answer-only prefix); a `작업:` line opens a sibling lane.
 				const { lane, closedAs, sibling } = laneInbound(store.getLaneByThread(message.threadRef), message.text);
 				const originKey = lane?.originKey ?? message.originKey;
 				store.ensureOrigin(originKey, lane?.sessionDir ?? sessionDirFor(sessionsRoot, originKey, 1));
@@ -97,16 +96,16 @@ export class DaemonInbound {
 					originKey,
 					platformMessageId: message.platformMessageId,
 					textRef: closedAs === "question" ? buildClosedLaneQuestion(message.text) : message.text,
+					identityText: message.text,
 					threadRef: message.threadRef,
 					injected: message.injected === true,
 				});
 				if (!inserted) return { duplicate: true };
 				this.#away.noteOwner(row);
-				// An owner message lets a peer-capped thread continue: the cap counts peer rows after this moment.
+				// An owner message lets a peer-capped thread continue (the cap counts peer rows after it).
 				if (store.countPeerInboundSince(message.threadRef, 0) > 0)
 					store.setCursor(`${PEER_HOP_RESET_CURSOR}${message.threadRef}`, String(ctx.clock.now()));
 				const kind = parseCommand(message.text)?.kind;
-				// `/new` and `!stop` end the thread's waiting for an armed follow-up wait (timers survive).
 				if (kind === "new" || kind === "stop") closeThreadFollowups(ctx, message.threadRef, "reset");
 				if (kind === "restart" || (kind === "status" && ctx.router?.draining === true)) {
 					// Ahead of every lane, task and drain branch: `!restart` and the read-only `!status` mid-drain answer at once.
