@@ -205,11 +205,21 @@ test("systemd-run wraps the exec with MemoryHigh/MemoryMax and keeps a plain exe
 		"/usr/local/bin/omp",
 	]);
 	expect(script).toContain(
-		`if command -v systemd-run >/dev/null 2>&1; then exec systemd-run --user --scope --quiet --unit=${unit} -p MemoryHigh=4G -p MemoryMax=8G -- 'omp'`,
+		`if command -v systemd-run >/dev/null 2>&1; then exec systemd-run --user --scope --quiet '--unit=${unit}' -p 'MemoryHigh=4G' -p 'MemoryMax=8G' -- 'omp'`,
 	);
 	expect(script).toContain("; else exec 'omp'; fi");
 	const plain = buildRemoteScript(BASE_INPUT, ["/usr/local/bin/omp"]);
 	expect(plain).not.toContain("systemd-run");
+});
+
+test("r70 F7: systemd fragments with shell metacharacters are quoted in the remote one-liner", () => {
+	// The validators hold today (unit sanitized, memory pattern-checked), so a metacharacter only reaches
+	// here by a direct call — the join site must still quote it, as it does for ompBin and the overlay paths.
+	const script = buildRemoteScript(
+		{ ...BASE_INPUT, systemd: { unit: "a;id", memoryHigh: "4G;id", memoryMax: "8G$(id)" } },
+		["/usr/local/bin/omp"],
+	);
+	expect(script).toContain("'--unit=a;id' -p 'MemoryHigh=4G;id' -p 'MemoryMax=8G$(id)'");
 });
 
 test("createSshRpcSpawn runs the unit stop once on cleanup and once on exit", async () => {
@@ -440,7 +450,7 @@ test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps l
 	const overlaySha = overlaySha256(overlayFile);
 	expect(script).toContain(`'--config' '/srv/jabbu/lanes/overlays/${overlaySha}.yml'`);
 	expect(script).toContain("export OMP_PROFILE='lanes'");
-	expect(script).toContain("systemd-run --user --scope --quiet --unit=jabbu-lane-lane-1 -p MemoryHigh=4G");
+	expect(script).toContain("systemd-run --user --scope --quiet '--unit=jabbu-lane-lane-1' -p 'MemoryHigh=4G'");
 	await remoteDriver.stop();
 
 	// A local lane and a plain chat keep the local spawn path (no ssh injection, no runtime-check skip).

@@ -66,11 +66,14 @@ export interface SystemdIsolation {
 	memoryMax?: string;
 }
 
-/** `systemd-run --user --scope --quiet --unit=<unit> [-p MemoryHigh=..] [-p MemoryMax=..] --`. */
+/** `systemd-run --user --scope --quiet --unit=<unit> [-p MemoryHigh=..] [-p MemoryMax=..] --`. The value-bearing
+ * fragments are shell-quoted here: they join the remote one-liner in `buildRemoteScript`, so the join site — not
+ * the validators — guarantees no injection, as for every other value there. The validators hold today (unit
+ * sanitized via `sanitizeUnitPart`/`laneUnitName`, memory via `MEMORY_LIMIT`); this is defense-in-depth. */
 export function systemdRunArgv(isolation: SystemdIsolation): string[] {
-	const out = ["systemd-run", "--user", "--scope", "--quiet", `--unit=${isolation.unit}`];
-	if (isolation.memoryHigh !== undefined) out.push("-p", `MemoryHigh=${isolation.memoryHigh}`);
-	if (isolation.memoryMax !== undefined) out.push("-p", `MemoryMax=${isolation.memoryMax}`);
+	const out = ["systemd-run", "--user", "--scope", "--quiet", remoteShellQuote(`--unit=${isolation.unit}`)];
+	if (isolation.memoryHigh !== undefined) out.push("-p", remoteShellQuote(`MemoryHigh=${isolation.memoryHigh}`));
+	if (isolation.memoryMax !== undefined) out.push("-p", remoteShellQuote(`MemoryMax=${isolation.memoryMax}`));
 	return [...out, "--"];
 }
 
