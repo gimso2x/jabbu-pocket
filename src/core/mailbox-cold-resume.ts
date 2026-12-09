@@ -56,7 +56,9 @@ export interface ColdResumeRotation {
 
 /** The token threshold the daemon hands every mailbox: the config's (default on), off for an agy bot (it rotates itself). */
 export function coldResumeTokens(config: Pick<JabbuConfig, "agent" | "coldResumeRotateTokens">): number {
-	return config.agent === "agy" ? 0 : (config.coldResumeRotateTokens ?? COLD_RESUME_ROTATE_DEFAULT_TOKENS);
+	return config.agent === "agy" || config.agent === "gjc"
+		? 0
+		: (config.coldResumeRotateTokens ?? COLD_RESUME_ROTATE_DEFAULT_TOKENS);
 }
 
 /** Thread line of a rotated turn. */

@@ -65,7 +65,7 @@ export function idleKeepOptions(
 	ceiling: number | undefined,
 	hostLoad: Partial<HostLoadReader> | undefined,
 ): IdleKeepOptions {
-	const agy = config.agent === "agy";
+	const agy = config.agent === "agy" || config.agent === "gjc";
 	return {
 		keepResident: config.idleKeepResident ?? !agy,
 		...(agy ? {} : { ompIdentity: () => ompFileIdentity(config.ompExecutable) }),

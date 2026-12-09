@@ -30,6 +30,7 @@ import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief"
 import { costCapOf, type QuotaGateConfig, quotaGateOf, type TurnTimeoutsConfig, turnTimeoutsOf } from "./config-quota";
 import { SLACK_KEYS } from "./config-removed-keys";
 import { ROOT_KEYS } from "./config-root-keys";
+import { type RuntimeConfig, runtimeOf } from "./config-runtime";
 import {
 	asRecord,
 	ConfigError,
@@ -59,8 +60,8 @@ import { hostTimezone, isTimezone } from "./time";
 
 export type { BranchRule, DispatchHostConfig, DispatchPoolConfig };
 export { ConfigError, WEB_OWNER_USER_ID, type WebChannelConfig };
-/** Which child process powers a conversation: omp's RPC child (default) or the Antigravity CLI (`agy`). */
-export type AgentKind = "omp" | "agy";
+/** Which child process powers a conversation: omp's RPC child (default), the Antigravity CLI (`agy`) or Gajae Code (`gjc`). */
+export type AgentKind = "omp" | "agy" | "gjc";
 
 /** `channels.discord`: present → the daemon also talks on Discord (Gateway + REST with the bot token). */
 export interface DiscordChannelConfig extends AwayConfig {
@@ -177,6 +178,8 @@ export interface JabbuConfig {
 	agyExecutable?: string;
 	/** Account pool for `agent: "agy"` (`order` + token files + `--app-data-dir` isolation). */
 	agyAccounts?: AgyAccountsConfig;
+	/** Settings of the non-omp agent runtimes (`runtime.gjc` for `agent: "gjc"`). */
+	runtime?: RuntimeConfig;
 	model?: string;
 	thinking?: string;
 	sessionRetentionDays?: number;
@@ -664,8 +667,9 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		throw new ConfigError("config_invalid", ompConfigOverlay, `field=ompConfigOverlay ${problem}`);
 
 	const agent = root.agent;
-	if (agent !== undefined && agent !== "omp" && agent !== "agy")
-		throw new ConfigError("config_invalid", configPath, "field=agent (omp·agy만; claude 에이전트는 제거됨)");
+	if (agent !== undefined && agent !== "omp" && agent !== "agy" && agent !== "gjc")
+		throw new ConfigError("config_invalid", configPath, "field=agent (omp·agy·gjc만; claude 에이전트는 제거됨)");
+	const runtime = runtimeOf(configPath, root.runtime);
 	const agyExecutable = agyExecutableOf(configPath, root);
 	const agyAccounts = agyAccountsOf(configPath, root.agyAccounts);
 
@@ -1009,6 +1013,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	if (promptLanguage !== undefined) config.promptLanguage = promptLanguage;
 	if (agyExecutable !== undefined) config.agyExecutable = agyExecutable;
 	if (agyAccounts !== undefined) config.agyAccounts = agyAccounts;
+	if (runtime !== undefined) config.runtime = runtime;
 	if (ompProfile !== undefined) config.ompProfile = ompProfile;
 	if (ompConfigOverlay !== undefined) config.ompConfigOverlay = ompConfigOverlay;
 	if (sessionRetentionDays !== undefined) config.sessionRetentionDays = sessionRetentionDays;
