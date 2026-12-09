@@ -2406,6 +2406,44 @@ describe("deleted threads", () => {
 		expect(confirmed).toEqual([1]);
 	});
 
+	test("r70 F8: a lane thread on an inline root fails instead of replying in the channel", async () => {
+		// The lane opened its thread on the inline root, whose row is under the channel origin — the AC-5
+		// exception misfires without the lane signal, so the live lane row must prove the thread existed.
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		const { source, failed, queue } = deliverySource();
+		const made = await adapter({ deliveries: source, isManagedThread: (ref) => ref === threadRef });
+		queue.push({ deliveryId: 1, originKey: "jabbu/work/test-lane", threadRef, body: "답입니다", redelivered: false });
+		await made.pumpDeliveries();
+		expect(answers()).toHaveLength(0);
+		expect(failed).toEqual([{ id: 1, outcome: "definitive" }]);
+	});
+
+	test("r70 F8: a port post to a lane thread on a channel-origin root throws instead of replying", async () => {
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		await adapter({ isManagedThread: (ref) => ref === threadRef });
+		await expect(port.post({ conversationId: CH, threadId }, { text: "마커" })).rejects.toThrow(
+			"discord thread deleted",
+		);
+		expect(calls("createMessage")).toHaveLength(0);
+	});
+
+	test("r70 F2: a port post to a thread with an open follow-up throws even when its row has a channel origin", async () => {
+		// The timer's own row is the only proof the thread existed — it must override the channel-origin veto,
+		// or a timer armed in a thread the bot never recorded inbound in leaks into the parent channel.
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		await adapter({ openFollowups: (ref) => (ref === threadRef ? 1 : 0) });
+		await expect(port.post({ conversationId: CH, threadId }, { text: "마커" })).rejects.toThrow(
+			"discord thread deleted",
+		);
+		expect(calls("createMessage")).toHaveLength(0);
+	});
+
 	test("after a restart a ledger-known thread's notice stays out of the parent channel", async () => {
 		const threadId = "700000000000000009";
 		const threadRef = `${CH}:${threadId}`;

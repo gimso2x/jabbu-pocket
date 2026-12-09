@@ -38,14 +38,20 @@ export function isLedgerKnownThread(core: CoreSink, threadRef: string): boolean 
 }
 
 /**
- * Whether `threadRef` is a thread that existed: the ledger knows it, or a lane or [TASK] ever owned it. The
- * lane/task signal is status-blind on purpose — a closed lane's or done task's row still proves its thread
- * existed — while a root command has no lane/task row at all, so it keeps the reply fallback (AC-5).
+ * Whether `threadRef` is a thread that existed: the ledger knows it, a lane or [TASK] owned it
+ * (`wasManagedThread` / `isManagedThread`), or a timer/followup row is open (`openFollowups`).
  */
 export function isKnownThread(
 	core: CoreSink,
 	threadRef: string,
 	wasManagedThread: ((threadRef: string) => boolean) | undefined,
+	isManagedThread?: (threadRef: string) => boolean,
+	openFollowups?: (threadRef: string) => number,
 ): boolean {
-	return isLedgerKnownThread(core, threadRef) || wasManagedThread?.(threadRef) === true;
+	return (
+		isLedgerKnownThread(core, threadRef) ||
+		wasManagedThread?.(threadRef) === true ||
+		isManagedThread?.(threadRef) === true ||
+		(openFollowups?.(threadRef) ?? 0) > 0
+	);
 }
