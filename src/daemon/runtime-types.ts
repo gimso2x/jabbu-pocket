@@ -1,0 +1,76 @@
+import type { AgentKind, JabbuConfig } from "../config";
+import type { MailboxClock } from "../core/types";
+import type { Logger } from "../log";
+import type { AgyAccountPool } from "../omp/agy-account-pool";
+import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
+import type { HostToolDef } from "../safety/host-tools";
+import type { FloorsSurface } from "../safety/prompt";
+import type { TaskRpcEnv } from "./daemon-task-resume";
+import type { McpServerRegistration } from "./host-mcp-server";
+
+export interface BotDriverFactoryDeps {
+	getConfig: () => JabbuConfig;
+	secretsDir: string;
+	personaFiles: {
+		persona: string;
+		soul: string;
+		souls?: string;
+		owner: string;
+		contextMap?: string;
+		secrets: { secretsDir: string; configFile: string };
+	};
+	onPersonaError: (error: unknown, path: string) => void;
+	clock: MailboxClock;
+	log: Logger;
+	agyModel?: string;
+	ompModel: { provider?: string; model?: string };
+	agyPool?: AgyAccountPool;
+	cwdFor: (originKey: string) => string;
+	peerTouched: (originKey: string) => boolean;
+	floorsSurfaceFor: (originKey: string) => FloorsSurface;
+	hostToolsFor: (originKey: string) => HostToolDef[];
+	registerHostMcp?: (originKey: string, tools: readonly HostToolDef[]) => McpServerRegistration | undefined;
+	answerDialogsFor: (originKey: string) => OmpDialogAnswerer | undefined;
+	rotationContextFor: (originKey: string) => string | null;
+	botRpcEnv: (ompProfile: string | undefined) => TaskRpcEnv;
+	taskDriver: (originKey: string, sessionDir: string, rpcEnv: TaskRpcEnv) => OmpSessionDriver;
+}
+
+export const withUnattendedEnv = (rpc: TaskRpcEnv, unattended: boolean): TaskRpcEnv =>
+	unattended ? { ...rpc, env: { ...rpc.env, OMP_UNATTENDED: "1" } } : rpc;
+
+export interface RuntimeCapabilities {
+	/** `jabbu_*` 호스트 도구 지원 여부 (omp: RPC, agy: 로컬 MCP) */
+	readonly hostTools: boolean;
+	/** 로컬 HostMcpServer 등록을 사용하는지 여부 (false면 드라이버 자체 RPC 경로) */
+	readonly hostMcp: boolean;
+	/** `extension_ui_request` 기반 ask/form 대화형 카드 지원 여부 */
+	readonly ownerDialogs: boolean;
+	/** `/usage-jabbu` 세션 비용·토큰 집계 지원 여부 */
+	readonly usageMetering: boolean;
+}
+
+export interface CreateOriginDriverInput {
+	readonly deps: BotDriverFactoryDeps;
+	readonly config: JabbuConfig;
+	readonly origin: string;
+	readonly sessionDir: string;
+	readonly systemPrompt: string;
+	readonly unattended: boolean;
+	readonly answerDialog?: OmpDialogAnswerer;
+	readonly mcpReg?: McpServerRegistration;
+}
+
+export type DoctorReportFn = (ok: boolean, label: string, detail: string) => void;
+export type DoctorWarnFn = (label: string, detail: string) => void;
+
+export interface AgentRuntime {
+	readonly kind: AgentKind;
+	readonly capabilities: RuntimeCapabilities;
+	readBootVersion(config: JabbuConfig, log: Logger): Promise<string>;
+	assertRunnable(config: JabbuConfig, version: string): Promise<void>;
+	runDoctorChecks(config: JabbuConfig, report: DoctorReportFn, warn: DoctorWarnFn): Promise<void>;
+	resolveDefaultProvider(provider: string | undefined): string | undefined;
+	createDriver(input: CreateOriginDriverInput): OmpSessionDriver;
+	readUsageSummary(config: JabbuConfig, sessionDir: string, sessionsRoot: string): Promise<string>;
+}

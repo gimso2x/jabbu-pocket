@@ -31,8 +31,8 @@ import { withHostMark } from "./daemon-orphan-sweep";
 import { refuseMissingWorkspace } from "./doctor-checks";
 import { acquireLock, type Lock, LockHeldError } from "./lock";
 import { createResilientLogSink } from "./log-sink";
-import { assertOmpRunnable, checkOmpVersion } from "./omp-boot";
 import { shutdownTimeoutMs, testFatal, testStartDelayMs, testStartStall } from "./run-test-hooks";
+import { getRuntime } from "./runtime";
 import { createShutdown, stopBounded } from "./shutdown";
 import { startWatchdog, watchdogStallMs } from "./watchdog";
 
@@ -198,7 +198,8 @@ export async function runDaemon(
 	const shutdown = createShutdown({ stop: stopAll, log, env, exited });
 	const hostLoad = testHostLoad(env);
 	const statfs = testStatfs(env);
-	const ompVersion = config.agent === "agy" ? "unknown" : await checkOmpVersion(config, log);
+	const agentRuntime = getRuntime(config.agent);
+	const ompVersion = await agentRuntime.readBootVersion(config, log);
 	const runtime = await bootRuntime({ omp: ompVersion, sourceDir: join(import.meta.dir, "..", ".."), log });
 	log.info("runtime_booted", { omp: runtime.omp, source: runtime.source });
 	const agyPool =
@@ -261,7 +262,7 @@ export async function runDaemon(
 	testStartStall(env);
 	try {
 		await testStartDelayMs(env);
-		if (config.agent !== "agy") await assertOmpRunnable(config, ompVersion);
+		await agentRuntime.assertRunnable(config, ompVersion);
 		await daemon.start();
 	} catch (error) {
 		if (shutdown.stopping) log.info("daemon_start_interrupted", { ...errorFields(error) });
