@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { type DispatchHostConfig, MEMORY_LIMIT } from "../config-dispatch-hosts";
+// ssh-omp failures read like herdr failures; the JSON-error parse is a no-op on raw ssh stderr.
+import { herdrFailure as sshFailure } from "../dispatch/herdr-output";
 import {
+	CUT_LOW_HALF,
 	dispatchEnv,
 	type HerdrAgentStatusResult,
 	type HerdrInterruptResult,
@@ -14,7 +17,7 @@ import {
 	START_HERDR_TIMEOUT_MS,
 } from "../dispatch/omp";
 import { lastAnswerOf } from "../omp/session-tail";
-import { redact, redactThenClip } from "../redact";
+import { redact } from "../redact";
 import { buildWorkerFloorsPrompt } from "../safety/prompt";
 import type { PromptLanguage } from "../safety/prompt-language";
 import { sshCommand } from "./host";
@@ -23,7 +26,6 @@ import { buildRunnerScript, systemdLaunchLines } from "./ssh-omp-scripts";
 import { withWorkerModel } from "./worker-tier";
 
 const READ_TAIL_CHARS = 4_000;
-const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 
 /** A row `sshOmpRuntime` can start: a [TASK] row (with its branch, for the worker floors) or a plain dispatch row. */
 export type SshOmpRow = Pick<TaskRow, "agent" | "worktree" | "workerModel"> & { branch?: string };
@@ -136,11 +138,6 @@ function assertSafeAgent(agent: string): { unit: string; dirExpr: string } {
 	return { unit: `jabbu-w-${agent}.service`, dirExpr: `$HOME/.jabbu-workers/${agent}` };
 }
 
-function sshFailure(result: RunProcessResult): string {
-	if (result.timedOut) return "timed out";
-	return redactThenClip(result.stderr?.trim() || result.stdout.trim() || `exit ${result.code}`, 160);
-}
-
 async function runRemoteBash(opts: SshOmpOptions, script: string, stdin?: string): Promise<RunProcessResult> {
 	return (opts.run ?? realProcessRunner)(sshCommand(opts.sshTarget, ["bash", "-lc", remoteShellQuote(script)]), {
 		timeoutMs: opts.timeoutMs ?? START_HERDR_TIMEOUT_MS,
@@ -189,10 +186,11 @@ export function sshOmpAgentStatus(
 
 /** `TaskRuntime` backed by `ssh` + `systemd-run --user` + `omp -p --mode json --session-dir --continue` (no `herdr`). */
 export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: Row) => SshOmpOptions) {
+	/** The per-call setup every method starts with: resolved options plus the safe unit and directory. */
+	const setupRow = (row: Row) => ({ opts: optionsOf(row), ...assertSafeAgent(row.agent) });
 	return {
 		async start(row: Row, prompt: string): Promise<{ ok: true; paneId: string } | { ok: false; error: string }> {
-			const opts = optionsOf(row);
-			const { unit, dirExpr } = assertSafeAgent(row.agent);
+			const { opts, unit, dirExpr } = setupRow(row);
 			// The ssh-omp worker gets the same floors as a herdr omp worker, via `--append-system-prompt`;
 			// without `secretsDir` (status-only callers) or a branch (a plain dispatch, not a [TASK]) there
 			// is nothing to name, so no flag.
@@ -232,8 +230,7 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 		},
 
 		async exists(row: Row): Promise<{ ok: true; exists: boolean } | { ok: false; error: string }> {
-			const opts = optionsOf(row);
-			const { unit, dirExpr } = assertSafeAgent(row.agent);
+			const { opts, unit, dirExpr } = setupRow(row);
 			const script = `if [ -d "${dirExpr}/session" ] || systemctl --user is-active -q "${unit}"; then echo YES; else echo NO; fi`;
 			const res = await runRemoteBash(opts, script);
 			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp exists failed: ${sshFailure(res)}` };
@@ -241,8 +238,7 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 		},
 
 		async status(row: Row): Promise<HerdrAgentStatusResult> {
-			const opts = optionsOf(row);
-			const { unit, dirExpr } = assertSafeAgent(row.agent);
+			const { opts, unit, dirExpr } = setupRow(row);
 			const script = [
 				`DIR="${dirExpr}"`,
 				`STATE=$(systemctl --user show "${unit}" -p ActiveState --value 2>/dev/null || echo inactive)`,
@@ -262,8 +258,7 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 		},
 
 		async prompt(row: Row, text: string): Promise<HerdrPromptResult> {
-			const opts = optionsOf(row);
-			const { unit, dirExpr } = assertSafeAgent(row.agent);
+			const { opts, unit, dirExpr } = setupRow(row);
 			const fname = `${Date.now()}-${randomUUID().slice(0, 8)}.txt`;
 			const { workdirExpr, props } = workdirAndProps(row.worktree, opts);
 			// Queue first, launch second: the `mv` is the delivery, the `systemd-run` only starts the runner that
@@ -293,8 +288,7 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 		},
 
 		async read(row: Row): Promise<{ ok: boolean; output?: string; error?: string }> {
-			const opts = optionsOf(row);
-			const { unit, dirExpr } = assertSafeAgent(row.agent);
+			const { opts, unit, dirExpr } = setupRow(row);
 			// `last-answer.txt` is the previous turn's answer: while a run is in flight it is stale, so the script
 			// reports the unit state and the session path first, and the TEXT payload is only served when idle.
 			const script = [
@@ -335,27 +329,27 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 		},
 
 		async interrupt(row: Row): Promise<HerdrInterruptResult> {
-			const opts = optionsOf(row);
-			const { unit, dirExpr } = assertSafeAgent(row.agent);
+			const { opts, unit, dirExpr } = setupRow(row);
 			const script = [
 				`DIR="${dirExpr}"`,
 				// Clear queued prompts BEFORE the SIGINT: once it kills the current run, the runner would otherwise
 				// pick the next stale prompt up and start a new run before the stop lands.
 				'rm -f "$DIR/pending/"*.txt',
 				`systemctl --user kill -s SIGINT "${unit}" 2>/dev/null || true`,
-				`for _ in $(seq 1 25); do systemctl --user is-active -q "${unit}" || break; sleep 0.2; done`,
+				// `is-active` is already false while deactivating, so wait on `ActiveState` until `inactive` (10 s + 5 s = 15 s, inside the 20 s budget).
+				`for _ in $(seq 1 50); do s=$(systemctl --user show "${unit}" -p ActiveState --value 2>/dev/null || echo inactive); case "$s" in inactive|failed) break ;; *) sleep 0.2 ;; esac; done`,
 				// A synchronous stop waits up to systemd's stop timeout and outruns the caller's 20 s budget, so the
 				// ssh call's own timeout would be reported as the interrupt's outcome. Stop detached and let the
 				// state re-read below decide instead.
 				`systemctl --user is-active -q "${unit}" && systemctl --user stop --no-block "${unit}" 2>/dev/null || true`,
-				`for _ in $(seq 1 25); do systemctl --user is-active -q "${unit}" || break; sleep 0.2; done`,
+				`for _ in $(seq 1 25); do s=$(systemctl --user show "${unit}" -p ActiveState --value 2>/dev/null || echo inactive); case "$s" in inactive|failed) break ;; *) sleep 0.2 ;; esac; done`,
 				`systemctl --user show "${unit}" -p ActiveState --value 2>/dev/null || echo inactive`,
 			].join("\n");
 			const res = await runRemoteBash(opts, script);
 			if (res.code !== 0 || res.timedOut)
 				return { confirmed: false, text: `중단 요청 실패(ssh-omp): ${sshFailure(res)}` };
 			const state = res.stdout.trim().split("\n").at(-1) ?? "inactive";
-			const active = state === "active" || state === "activating" || state === "reloading";
+			const active = state === "active" || state === "activating" || state === "deactivating" || state === "reloading";
 			return {
 				confirmed: !active,
 				status: active ? "working" : "idle",
@@ -364,24 +358,23 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 		},
 
 		async close(row: Row): Promise<{ ok: true } | { ok: false; error: string }> {
-			const opts = optionsOf(row);
-			const { unit, dirExpr } = assertSafeAgent(row.agent);
+			const { opts, unit, dirExpr } = setupRow(row);
 			// Queued prompts must not survive the close: the next launch would run them before any new prompt.
 			const script = [
 				`DIR="${dirExpr}"`,
 				'rm -f "$DIR/pending/"*.txt',
 				// A synchronous stop waits up to systemd's stop timeout and outruns the caller's 20 s budget, so the
 				// ssh call's own timeout would be reported as the close's outcome. Stop detached and let the
-				// state re-read below decide instead (same shape as interrupt()).
+				// state re-read below decide instead (same shape as interrupt(): the wait reads `ActiveState`, not `is-active`).
 				`systemctl --user stop --no-block "${unit}" 2>/dev/null || true`,
-				`for _ in $(seq 1 25); do systemctl --user is-active -q "${unit}" || break; sleep 0.2; done`,
+				`for _ in $(seq 1 75); do s=$(systemctl --user show "${unit}" -p ActiveState --value 2>/dev/null || echo inactive); case "$s" in inactive|failed) break ;; *) sleep 0.2 ;; esac; done`,
 				`systemctl --user reset-failed "${unit}" 2>/dev/null || true`,
 				`systemctl --user show "${unit}" -p ActiveState --value 2>/dev/null || echo inactive`,
 			].join("\n");
 			const res = await runRemoteBash(opts, script);
 			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp close failed: ${sshFailure(res)}` };
 			const state = res.stdout.trim().split("\n").at(-1) ?? "inactive";
-			const active = state === "active" || state === "activating" || state === "reloading";
+			const active = state === "active" || state === "activating" || state === "deactivating" || state === "reloading";
 			return active ? { ok: false, error: `ssh-omp close failed: still ${state}` } : { ok: true };
 		},
 	};
