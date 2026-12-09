@@ -4670,12 +4670,14 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 			await mailbox.sweepIdle();
 			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te8`);
 
-			// /compact window-read failure (driver.state() throws) deletes the cursor without breaking the reply.
+			// /compact window-read failure (driver.state() throws) keeps the cursor without breaking the
+			// reply (r70 F1: nothing was read or charged, so the next charge retries the window from e8
+			// instead of losing the spend behind it — turn 5 below picks up e9–e14, 1.5).
 			store.addDailyUsage = realAddDailyUsage;
 			driver.failState = true;
 			await r.route(msg("/compact-jabbu"));
 			await mailbox.sweepIdle();
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te8`);
 			expect(store.listDeliveries({ originKey: ORIGIN }).at(-1)?.body).toContain("압축했습니다");
 
 			// Re-establish cursor, then trigger wedged !stop (failAbort): turn.costUsd fallback charges and deletes the cursor.
@@ -4692,7 +4694,7 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 			await r.route(msg("!stop"));
 			await mailbox.sweepIdle();
 			expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.6, 6);
+			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3.85, 6);
 		} finally {
 			await r.close();
 		}

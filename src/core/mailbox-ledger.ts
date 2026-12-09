@@ -161,8 +161,9 @@ function chargeWindowDays(
  * Reads the session file from the saved `charged:<originKey>` cursor (when its file matches and its entry id is
  * still in the file) or `fallbackAfterEntryId` (`turn.entryCursor` or pre-compact `leafId`) and adds the cost to
  * `usage_daily`. Advances the cursor only when both reading and `addDailyUsage` succeed and `lastEntryId` exists;
- * clears the cursor on window-read or `driver.state()` failure (after a successful fallback charge when provided) so
- * the next charge starts from `fallbackAfterEntryId` instead of recounting from a stale marker. When
+ * clears the cursor only after a fallback charge lands or the cached file re-read confirms the window is empty;
+ * when a window-read or `driver.state()` failure leaves nothing read and nothing charged, the cursor is kept so
+ * the next charge retries the window from it instead of losing the spend behind it. When
  * `driver.state()` succeeds but carries no session file (the agy fallback driver after its omp child exits), the
  * live total and the cached file's spend are charged through the fallback instead of dropped; a turn that never
  * started has neither and still charges nothing. A window straddling
@@ -242,8 +243,14 @@ export async function chargeSessionWindow(
 			}
 		}
 		try {
-			if (input.fallbackCost === undefined && sub.cost === 0) store.deleteCursor(key);
-			else addDailyUsage(deps, input.opRef, liveCost, 1 + sub.calls, { key, value: null });
+			if (input.fallbackCost === undefined && sub.cost === 0) {
+				// Nothing was read and nothing was charged (no live total, no cached file, no sub-agent
+				// spend): keep the cursor so the next charge retries the window from it. Deleting here
+				// mistook "could not read" for "empty window" and lost the spend behind the cursor for
+				// good — the next charge starts past it. Only a landed charge deletes the cursor.
+				return;
+			}
+			addDailyUsage(deps, input.opRef, liveCost, 1 + sub.calls, { key, value: null });
 		} catch (error) {
 			// Nothing was charged, so a stale cursor only re-reads the window next time; never abort the settlement.
 			log.warn("usage_daily_failed", { origin: originKey, opRef: input.opRef, error: String(error) });
