@@ -1,4 +1,4 @@
-import { TASK_RISKS, type TaskRisk } from "../store/lane-meta-deps";
+import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
 
 /**
  * The protected zones of docs/architecture.md §4 as path globs, with the lowest risk class a change touching them may
@@ -31,6 +31,7 @@ const ZONES: ReadonlyArray<{ floor: TaskRisk; globs: readonly string[] }> = [
 			"src/monitors/ledger.ts",
 			"src/dashboard/server.ts",
 			"src/dashboard/host-guard.ts",
+			"src/allowed-hosts.ts",
 			"src/web/routes.ts",
 			"src/daemon/ipc.ts",
 			"src/daemon/host-mcp-server.ts",
@@ -40,6 +41,7 @@ const ZONES: ReadonlyArray<{ floor: TaskRisk; globs: readonly string[] }> = [
 			"src/omp/driver.ts",
 			"src/redact.ts",
 			"src/safety/**",
+			"src/prompt-language.ts",
 			"src/lanes/pr-land.ts",
 			"src/lanes/pr-land-steps.ts",
 			"src/lanes/land.ts",

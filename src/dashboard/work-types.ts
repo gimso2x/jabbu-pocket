@@ -1,8 +1,8 @@
 import { parseChatOrigin } from "../core/origin-key";
 import type { HerdrAgentStatus } from "../dispatch/omp";
 import type { TaskStage } from "../flow/task-flow";
+import type { TaskRisk } from "../lane-meta-deps";
 import { redact } from "../redact";
-import type { TaskRisk } from "../store/lane-meta-deps";
 import type { TypicalDuration } from "../store/turn-duration";
 import type { TaskStatus } from "../tasks/ledger";
 import type { TaskRuntimeField } from "./task-work-client";
@@ -111,26 +111,4 @@ export interface LaneInfo {
 	landState?: string;
 	prUrl?: string;
 	repo?: string;
-}
-
-/**
- * The `https://discord.com/channels/…` link that opens a Discord conversation: a DM at its message
- * (`discord/dm/…`, `<dm>:<message>`), a server thread or a lane (`<parent>:<thread>`) at the thread, a server channel
- * at its message. "" for a ref that is not two snowflakes, or a server conversation without the one server id.
- */
-export function discordThreadHref(
-	guild: string | null | undefined,
-	originKey: string | null | undefined,
-	threadRef: string | null | undefined,
-): string {
-	const ref = /^(\d{17,20}):(\d{17,20})$/.exec(threadRef ?? "");
-	if (ref === null) return "";
-	const key = (originKey ?? "").replace(/^[^/:]+:/, "");
-	if (key.startsWith("discord/dm/")) return `https://discord.com/channels/@me/${ref[1]}/${ref[2]}`;
-	if (!guild) return "";
-	if (/^discord\/ch\/\d+\/t\/\d+$/.test(key) || key.startsWith("jabbu/work/")) {
-		return `https://discord.com/channels/${guild}/${ref[2]}`;
-	}
-	if (key.startsWith("discord/ch/")) return `https://discord.com/channels/${guild}/${ref[1]}/${ref[2]}`;
-	return "";
 }

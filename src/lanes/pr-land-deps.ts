@@ -1,5 +1,5 @@
+import type { LanePrLand } from "../lane-meta-deps";
 import { checkLeaks, findGitleaks } from "../release/leak-check";
-import type { LanePrLand } from "../store/lane-meta-deps";
 import { defaultPrTools, type PrTools } from "./pr";
 import type { PrLandDeps, PrLandSeams } from "./pr-land-steps";
 import { defaultGit } from "./verify";

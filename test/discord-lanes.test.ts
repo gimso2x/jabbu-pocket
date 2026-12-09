@@ -4,12 +4,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { DiscordCallError } from "../src/channel/discord-errors";
 import type { JabbuConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { titledThreadName, withoutThreadWord } from "../src/discord/thread-status";
-import { DiscordCallError } from "../src/discord/transport";
 import { laneDiscardActionId, laneMergeActionId, lanePauseActionId, laneResumeActionId } from "../src/lanes/card";
 import { PROGRESS_INTERVAL_MS } from "../src/lanes/manager-constants";
 import { createLogger } from "../src/log";

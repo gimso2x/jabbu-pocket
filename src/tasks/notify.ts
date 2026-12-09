@@ -3,10 +3,10 @@ import { type ChannelPort, type MessageRef, mentionToken, type OutboundMessage, 
 import type { ChannelRegistry } from "../channel/registry";
 import { cutCodePointSafe } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
+import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
 import { confidentBand, type ReceiptNow, receiptBlockers, receiptNowOf } from "../lanes/land";
 import { formatConfidence } from "../lanes/review";
 import { cardReason, redact, redactThenClip } from "../redact";
-import { TASK_RISKS, type TaskRisk } from "../store/lane-meta-deps";
 import { type AutoLandPolicy, checkBlockers } from "./auto-land-policy";
 import { type BaseInfo, baseLine } from "./base-ref";
 import {

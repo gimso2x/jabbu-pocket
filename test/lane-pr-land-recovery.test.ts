@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { LanePrLand, PrLandOutcome } from "../src/lane-meta-deps";
 import { runPrLanding } from "../src/lanes/pr-land";
 import type { PrLandCrashPoint, PrLandDeps, PrLandInput } from "../src/lanes/pr-land-steps";
 import { checkLeaks } from "../src/release/leak-check";
-import type { LanePrLand, PrLandOutcome } from "../src/store/lane-meta-deps";
 import { FakeGh } from "./helpers/fake-gh";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { trackedRealTempDir } from "./helpers/tracked-temp-dir";

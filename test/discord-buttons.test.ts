@@ -1,10 +1,11 @@
 // Discord buttons: `ActionButton`s go out as Action Rows of button components, with
 // Discord's limits (5 per row, 80-char labels, 100-char custom ids), and `buttons: []` clears them.
 import { beforeEach, describe, expect, test } from "bun:test";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
 import type { ActionButton } from "../src/channel/port";
 import type { ButtonValueLedger } from "../src/discord/button-values";
 import { DiscordChannel } from "../src/discord/channel";
-import { DiscordCallError, DiscordRateLimitedError, type EditMessageArgs } from "../src/discord/transport";
+import type { EditMessageArgs } from "../src/discord/transport";
 import { approvalActionId, choiceActionId } from "../src/safety/approval";
 import { taskMergeActionId, taskRecommendActionId } from "../src/tasks/notify";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";

@@ -2,8 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { copyFile, lstat, mkdir, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { LaneFileEvidence, LaneProgressEvidence } from "../lane-meta-deps";
 import { findToolCallResult } from "../omp/session-tail";
-import type { LaneFileEvidence, LaneProgressEvidence } from "../store/lane-meta-deps";
 import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
 import type { ProgressEvidenceResult } from "./progress-evidence-types";
 

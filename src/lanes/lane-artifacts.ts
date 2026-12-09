@@ -3,9 +3,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { LaneFileEvidence, LaneProgressEvidence } from "../lane-meta-deps";
 import type { Logger } from "../log";
 import type { Store } from "../store/db";
-import type { LaneFileEvidence, LaneProgressEvidence } from "../store/lane-meta-deps";
 import type { TaskHostOps } from "../tasks/host";
 import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
 import { type ArtifactProblem, preserveFileEvidence } from "./progress-evidence";

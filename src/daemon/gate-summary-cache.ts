@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { type Gate, gateOptionsFromConfig } from "../ops/gates";
+import { type OpenGateSummary, openGateSummary } from "../ops/status";
 import type { DaemonContext } from "./daemon-context";
-import { type OpenGateSummary, openGateSummary } from "./status";
 
 /** How long a `status` call reuses the last gate evaluation, in monotonic ms; the gate sweep refreshes it too. */
 export const GATE_STATUS_CACHE_MS = 60_000;

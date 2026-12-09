@@ -1,5 +1,5 @@
 import type { ChannelRegistry } from "../channel/registry";
-import { TASK_RISKS } from "../store/lane-meta-deps";
+import { TASK_RISKS } from "../lane-meta-deps";
 import type { AutoLandPolicy } from "./auto-land-policy";
 import { CANCEL_NOTE, cancelButton, FIX_NOTE, fixButton } from "./card-buttons";
 import { digest } from "./checker";

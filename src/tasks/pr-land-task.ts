@@ -1,12 +1,12 @@
 import type { JabbuConfig } from "../config";
 import type { LaneLandRepoConfig } from "../config-validate";
+import type { LanePrLand } from "../lane-meta-deps";
 import { landModeOf } from "../lanes/manager-pr-land";
 import { defaultPrTools, type ProcRunner, type PrTools } from "../lanes/pr";
 import { failureOf, type LaneLandMode, type PrLandInput, requiredChecksOf } from "../lanes/pr-land-steps";
 import { defaultGit, type GitRunner } from "../lanes/verify";
 import type { Logger } from "../log";
 import { redact } from "../redact";
-import type { LanePrLand } from "../store/lane-meta-deps";
 import { rewriteOntoBase } from "./base-rewrite";
 import { baseBranchOf, isAncestor, precondition, rejudge, type TaskLandDeps } from "./land";
 import { landModeOfRow, type Prepared, type RemoteLandEnv, remoteIntegrityBase } from "./land-remote";

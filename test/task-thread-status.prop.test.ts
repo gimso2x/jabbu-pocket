@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
 import type { ChannelRegistry } from "../src/channel/registry";
 import { taskThreadStatusSync } from "../src/daemon/task-thread-status";
-import { DiscordCallError, DiscordRateLimitedError } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import type { TaskLedger, TaskRow } from "../src/tasks/ledger";

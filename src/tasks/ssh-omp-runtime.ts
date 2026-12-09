@@ -13,9 +13,9 @@ import {
 } from "../dispatch/omp";
 import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { lastAnswerOf } from "../omp/session-tail";
+import type { PromptLanguage } from "../prompt-language";
 import { redact, redactThenClip } from "../redact";
 import { buildWorkerFloorsPrompt } from "../safety/prompt";
-import type { PromptLanguage } from "../safety/prompt-language";
 import { sshCommand } from "./host";
 import type { TaskRow } from "./ledger";
 import { buildRunnerScript, systemdLaunchLines } from "./ssh-omp-scripts";

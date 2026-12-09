@@ -4,7 +4,7 @@
 import { isSshErrorText } from "../dispatch/omp";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
-import { TASK_PATH_PATTERN } from "./docs";
+import { TASK_PATH_PATTERN } from "../ref-safety";
 import { hashRegularFile } from "./read-regular-file";
 import { parseRemoteHash, remoteHashArgv } from "./remote-file-io";
 

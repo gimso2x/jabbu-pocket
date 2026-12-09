@@ -1,5 +1,5 @@
 import { CI_GRACE_MS, CI_TIMEOUT_MS } from "../config-validate";
-import type { LanePrLand, PrLandOutcome, PrStep } from "../store/lane-meta-deps";
+import type { LanePrLand, PrLandOutcome, PrStep } from "../lane-meta-deps";
 import { cleanUp, worktreeDrift } from "./land";
 import { githubRepoOfUrl } from "./pr";
 import { type CiRead, readCi } from "./pr-ci";

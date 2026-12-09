@@ -1,6 +1,6 @@
 import { describe, test } from "bun:test";
 import * as fc from "fast-check";
-import { type CronSchedule, nextFire, parseCron, wallClock } from "../src/monitors/cron";
+import { type CronSchedule, nextFire, parseCron, wallClock } from "../src/cron";
 import { assertProp } from "./helpers/prop";
 
 const MINUTE = 60_000;

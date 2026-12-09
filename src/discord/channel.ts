@@ -13,12 +13,11 @@ import { isCard, messageOf } from "./message-of";
 
 export { messageOf } from "./message-of";
 
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { THREAD_NAME_MAX, threadPlace, threadStatusOf } from "./thread-status";
 import {
 	type AllowedMentions,
-	DiscordCallError,
 	type DiscordChannelInfo,
-	DiscordRateLimitedError,
 	type DiscordTransport,
 	MESSAGE_CONTENT_LIMIT,
 	type MessageReference,

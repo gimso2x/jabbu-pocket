@@ -17,8 +17,8 @@ import { channelBindings } from "../src/daemon/run";
 import { landModeOfRemote } from "../src/lanes/pr-land-remote";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
+import { PROMPT_LANGUAGES } from "../src/prompt-language";
 import { redact } from "../src/redact";
-import { PROMPT_LANGUAGES } from "../src/safety/prompt-language";
 import { testDaemon } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 

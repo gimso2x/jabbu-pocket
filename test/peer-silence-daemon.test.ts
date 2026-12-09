@@ -3,9 +3,9 @@
 // unless the peer posted there meanwhile, even without mentioning this bot. Waits are on log lines and posts (bounded).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ChannelBinding } from "../src/channel/adapter";
+import { snowflakeAt } from "../src/channel/discord-ids";
 import type { JabbuConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
-import { snowflakeAt } from "../src/discord/backfill";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";

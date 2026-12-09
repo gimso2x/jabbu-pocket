@@ -1,21 +1,13 @@
+import { discordThreadHref } from "../channel/discord-ids";
+import { APPROVAL_OUTCOMES } from "../core/approval-outcomes";
 import { typicalNote } from "../store/turn-duration";
 import type { BoardCard } from "./board";
 import type { MonitorDetailRun, MonitorProcedure } from "./monitor-detail";
 import { monitorModelDetail } from "./monitor-model";
 import type { DashboardSnapshot, FlowChainInfo, TaskInfo } from "./snapshot";
 import { renderTaskWork } from "./task-work-client";
-import {
-	APPROVAL_OUTCOMES,
-	alertText,
-	esc,
-	JOB_LABELS,
-	MONITOR_STAGES,
-	monitorTook,
-	openTurnsText,
-	TURN_LABELS,
-} from "./text";
+import { alertText, esc, JOB_LABELS, MONITOR_STAGES, monitorTook, openTurnsText, TURN_LABELS } from "./text";
 import { renderApprovalCards, renderDiffNav } from "./ux-renderers";
-import { discordThreadHref } from "./work-types";
 
 export { discordThreadHref };
 

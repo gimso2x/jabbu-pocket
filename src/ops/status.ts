@@ -2,18 +2,26 @@ import { Database } from "bun:sqlite";
 import { dirname } from "node:path";
 import { type MonitorRow, type MonitorSql, nextFireOf, toMonitor } from "../monitors/ledger";
 import type { AgyAccountsStatus } from "../omp/agy-account-pool";
-import type { DrainCounts } from "../ops/drain-types";
-import { type FreezeState, readFreeze } from "../ops/freeze";
-import { assertRegularLedger, type ConfigGateOptions, collectGates } from "../ops/gates";
-import { readSlo } from "../ops/slo-store";
 import { type DeliveryState, INBOUND_COUNT_SQL, type InboundState, type Store } from "../store/db";
 import { formatLedgerErrorDetail } from "../store/sqlite-error";
 import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
 import { type HostSessionsInfo, hostSessionsInfo } from "../turn/host-sessions";
-import type { DetachedAdapter } from "./adapter-loss";
+import type { DrainCounts } from "./drain-types";
+import { type FreezeState, readFreeze } from "./freeze";
+import { assertRegularLedger, type ConfigGateOptions, collectGates } from "./gates";
 import { type LogHealth, logHealth } from "./log-health";
+import { readSlo } from "./slo-store";
 
-export { renderStatusText } from "./status-render";
+/** A chat adapter the daemon dropped: the loss stays visible after the adapter itself is gone. */
+export interface DetachedAdapter {
+	platform: string;
+	/** ISO instant the adapter was dropped. */
+	at: string;
+	/** Fatal gateway close code when the loss came from one (e.g. 4004); absent otherwise. */
+	code?: number;
+	/** One-line loss reason. */
+	reason: string;
+}
 
 export interface OriginStatus {
 	originKey: string;

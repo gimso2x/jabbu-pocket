@@ -1,7 +1,7 @@
 import type { JabbuConfig } from "../config";
+import type { LanePrLand, PrLandOutcome } from "../lane-meta-deps";
 import { redact } from "../redact";
 import type { LaneLand } from "../store/lane-meta";
-import type { LanePrLand, PrLandOutcome } from "../store/lane-meta-deps";
 import type { LaneRow } from "../store/lane-rows";
 import { repoMatchesCommonDir } from "../tasks/repo-match";
 import type { LaneCardView } from "./card";

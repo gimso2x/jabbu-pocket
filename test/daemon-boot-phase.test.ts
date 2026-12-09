@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
-import { renderStatusText, type StatusReport } from "../src/daemon/status";
+import { renderStatusText } from "../src/daemon/status-render";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { type BackupResult, runBackup } from "../src/ops/backup";
+import type { StatusReport } from "../src/ops/status";
 import { redact } from "../src/redact";
 import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";

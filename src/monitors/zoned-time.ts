@@ -1,6 +1,6 @@
 // UTC instant of a local wall-clock time in an IANA time zone (used for `at` values written without an offset).
 // Split out of `cron.ts`: the resolver below is long enough to push that file over its LOC baseline.
-import { wallClock } from "./cron";
+import { wallClock } from "../cron";
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;

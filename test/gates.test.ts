@@ -4,13 +4,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type GatesCommandDeps, gatesCommand } from "../src/cli/gates";
-import { readStatusFromDb } from "../src/daemon/status";
-import { gateText } from "../src/dashboard/text";
 import { currentBootId } from "../src/lock";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { APPLY_LOCK_FILE } from "../src/ops/apply-lock";
 import { STAMP_FILE } from "../src/ops/backup";
 import { clearFreeze, writeFreeze } from "../src/ops/freeze";
+import { gateText } from "../src/ops/gate-text";
 import {
 	collectGates,
 	DRAIN_ORPHANED_MS,
@@ -24,6 +23,7 @@ import {
 } from "../src/ops/gates";
 import { readSweepHeartbeat, SweepHeartbeatWriter } from "../src/ops/heartbeat";
 import { HERDR_HEALTH_FILE, HERDR_HEALTH_STALE_MS, HerdrHealthProbe, readHerdrHealth } from "../src/ops/herdr-health";
+import { readStatusFromDb } from "../src/ops/status";
 import { ROOMY_STATFS, testHostLoad, testStatfs } from "../src/ops/test-host-hooks";
 import { localDay } from "../src/time";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";

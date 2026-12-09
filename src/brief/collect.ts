@@ -1,10 +1,11 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { discordThreadHref } from "../channel/discord-ids";
+import { APPROVAL_OUTCOME_WORDS } from "../core/approval-outcomes";
+import { approvalTitle } from "../core/approval-title";
 import { LANE_ORIGIN_PREFIX } from "../core/origin-prefixes";
-import { approvalTitle } from "../dashboard/approval-title";
-import { APPROVAL_OUTCOME_WORDS, gateText } from "../dashboard/text";
-import { discordThreadHref } from "../dashboard/work-types";
+import { gateText } from "../ops/gate-text";
 import { collectGates, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
 import { redact } from "../redact";
 import { type DeliverySql, type InboundSql, type LaneSql, toDelivery, toInbound, toLane } from "../store/db-rows";

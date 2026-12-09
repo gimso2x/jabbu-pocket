@@ -3,7 +3,7 @@
 // failure note and no way to retry except typing the request by hand. The test fails the first re-ask
 // (marker post refused), then retries the same card: the second click must go through.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { DiscordCallError } from "../src/discord/transport";
+import { DiscordCallError } from "../src/channel/discord-errors";
 import { ApprovalRetryHarness, actionIds, contextText, ESC } from "./helpers/approval-retry";
 import { OWNER_DM } from "./helpers/bot-home";
 

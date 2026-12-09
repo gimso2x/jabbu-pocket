@@ -3,15 +3,17 @@
 // path (the ledger's duplicate check stops replays) and moves the watermark to the newest handled id.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
+import { snowflakeAt } from "../src/channel/discord-ids";
 import type { CoreSink, DeliverySource } from "../src/channel/types";
 import type { JabbuConfig } from "../src/config";
 import { laneOriginKey } from "../src/core/origin-prefixes";
 import type { Daemon } from "../src/daemon/daemon";
 import type { DiscordAdapter } from "../src/discord/adapter";
-import { discordSentAt, snowflakeAt, snowflakeTime } from "../src/discord/backfill";
+import { discordSentAt, snowflakeTime } from "../src/discord/backfill";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
-import { DiscordCallError, type DiscordMessageEvent, DiscordRateLimitedError } from "../src/discord/transport";
+import type { DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";

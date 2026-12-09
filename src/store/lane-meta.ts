@@ -1,6 +1,6 @@
+import type { AcceptanceItem, LanePrLand, LaneProgressEvidence, TaskCheck, TaskRisk } from "../lane-meta-deps";
 import type { LaneModelTier } from "../model-tiers";
 import type { WorkflowChoice } from "../workflow-names";
-import type { AcceptanceItem, LanePrLand, LaneProgressEvidence, TaskCheck, TaskRisk } from "./lane-meta-deps";
 import type { LaneLandState, LaneStatus } from "./lane-rows";
 
 export interface LaneClaim {

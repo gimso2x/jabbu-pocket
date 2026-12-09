@@ -1,7 +1,7 @@
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import type { ActionButton } from "../channel/port";
 import { escapeMrkdwn, formatElapsed } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
-import { DiscordCallError, DiscordRateLimitedError } from "../discord/transport";
 import type { LaneMeta } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import { closedMarkOf, PROGRESS_INTERVAL_MS } from "./manager-constants";
