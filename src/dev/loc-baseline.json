@@ -30,7 +30,7 @@
 	"src/core/live-turn.ts": 188,
 	"src/core/mailbox-commands.ts": 262,
 	"src/core/mailbox-cost.ts": 78,
-	"src/core/mailbox-helpers.ts": 52,
+	"src/core/mailbox-helpers.ts": 35,
 	"src/core/mailbox-notices.ts": 85,
 	"src/core/mailbox-purpose.ts": 43,
 	"src/core/mailbox-thread-context.ts": 166,

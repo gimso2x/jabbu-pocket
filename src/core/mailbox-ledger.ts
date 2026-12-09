@@ -1,37 +1,40 @@
 import { untagCursor } from "../omp/agy-fallback-parts";
 import type { OmpSessionDriver, OmpTurnUsage } from "../omp/driver";
 import {
+	chargedCursorKey,
 	EntryNotFoundError,
+	formatChargedCursor,
 	ledgerDay,
+	parseChargedCursor,
 	type SubAgentCostCache,
 	sessionWindowCost,
 	subAgentWindowCost,
 	type WindowCost,
 } from "../turn/cost-cap";
 import { mainModelUsageCost } from "../turn/main-model-usage";
-import { chargedCursorKey, parseChargedCursor } from "./mailbox-helpers";
 import type { ActiveTurn, MailboxDeps } from "./mailbox-types";
 
 /** In-window sub-agent spend from a known session file, without asking the driver; 0 when the file is unknown. */
-async function subAgentSpend(input: {
-	file: string | undefined;
-	from: number;
-	to: number;
-	cache?: SubAgentCostCache;
-	onReadError: (file: string, error: unknown) => void;
-}): Promise<{ cost: number; calls: number }> {
-	if (input.file === undefined) return { cost: 0, calls: 0 };
+async function subAgentSpend(
+	deps: MailboxDeps,
+	opRef: string,
+	input: { file: string | undefined; from: number; to: number; cache?: SubAgentCostCache },
+): Promise<Omit<WindowCost, "lastEntryId">> {
+	const onReadError = (file: string, error: unknown): void =>
+		deps.log.warn("usage_daily_failed", { origin: deps.originKey, opRef, file, error: String(error) });
+	if (input.file === undefined) return { cost: 0, calls: 0, byDay: [] };
 	try {
 		return await subAgentWindowCost({
 			sessionFile: input.file,
 			from: input.from,
 			to: input.to,
+			timezone: deps.timezone,
 			cache: input.cache,
-			onReadError: input.onReadError,
+			onReadError,
 		});
 	} catch (error) {
-		input.onReadError(input.file, error);
-		return { cost: 0, calls: 0 };
+		onReadError(input.file, error);
+		return { cost: 0, calls: 0, byDay: [] };
 	}
 }
 
@@ -44,12 +47,12 @@ export function liveTurnCost(turn: ActiveTurn): number {
  * Adds the finished turn's priced cost (its own session after the `charged:` cursor or start cursor plus in-window
  * sub-agent transcripts) to `usage_daily`. When the session file cannot be read the fallback is the turn's live
  * `costUsd` plus the sub-agent transcripts re-read from the cached session file when it is known (separate files,
- * windowed by timestamp, so they cannot double-count the uncharged main window); with no known file the sub-agent
- * part is dropped and the miss is logged as `usage_daily_failed`. A missing `sessionFile`
- * (no session yet) is not error: there is no transcript to read and nothing was spent. `wedged`: the child is being
- * stopped as unresponsive, so its state is not asked again (another RPC timeout); the live total is charged plus
- * the sub-agent transcripts and the main session file's in-window `model_usage` re-read from the cached file when
- * known, and the cursor is still deleted.
+ * bounded by the charged cursor's per-transcript record counts, so they cannot double-count the uncharged main
+ * window); with no known file the sub-agent part is dropped and the miss is logged as `usage_daily_failed`.
+ * A missing `sessionFile` (no session yet) is not error: there is no transcript to read and nothing was spent.
+ * `wedged`: the child is being stopped as unresponsive, so its state is not asked again (another RPC timeout);
+ * the live total is charged plus the sub-agent transcripts and the main session file's in-window `model_usage`
+ * re-read from the cached file when known, and the cursor is still deleted.
  * `usage`: the final's own report from a driver without a session file (agy) — its calls are counted at cost 0 and
  * its tokens logged.
  */
@@ -65,16 +68,7 @@ export async function recordDailyCost(
 	const { originKey, log } = deps;
 	if (usage !== undefined) {
 		addDailyUsage(deps, turn.opRef, 0, usage.calls);
-		log.info("agy_usage", {
-			origin: originKey,
-			opRef: turn.opRef,
-			calls: usage.calls,
-			input: usage.input,
-			cacheRead: usage.cacheRead,
-			output: usage.output,
-			contextTokens: usage.contextTokens,
-			rotated: usage.rotated,
-		});
+		log.info("agy_usage", { origin: originKey, opRef: turn.opRef, ...usage });
 		return;
 	}
 	if (wedged) {
@@ -86,27 +80,26 @@ export async function recordDailyCost(
 		// file-cost event — a turn wedged before one still has 0 there. The three sources are disjoint
 		// (`mainModelUsageCost` excludes assistant messages; the sub-agent transcripts are separate files),
 		// and the deleted cursor prevents any later re-charge.
-		const sub = await subAgentSpend({
+		const sub = await subAgentSpend(deps, turn.opRef, {
 			file: turn.subAgentSessionFile,
 			from: turn.startedAt,
 			to: deps.clock.now(),
 			cache: turn.subAgentCache,
-			onReadError: (path, error) =>
-				log.warn("usage_daily_failed", { origin: originKey, opRef: turn.opRef, file: path, error: String(error) }),
 		});
-		const main =
-			turn.subAgentSessionFile === undefined
-				? { cost: 0, calls: 0 }
-				: await mainModelUsageCost({
-						sessionFile: turn.subAgentSessionFile,
-						from: turn.startedAt,
-						to: deps.clock.now(),
-					});
+		const main = await mainModelUsageCost({
+			sessionFile: turn.subAgentSessionFile,
+			from: turn.startedAt,
+			to: deps.clock.now(),
+			timezone: deps.timezone,
+		});
 		log.info("usage_daily_live", { origin: originKey, opRef: turn.opRef, reason: "child_stopped" });
-		addDailyUsage(deps, turn.opRef, turn.costUsd + sub.cost + main.cost, 1 + sub.calls + main.calls, {
-			key: chargedCursorKey(originKey),
-			value: null,
-		});
+		// File-derived parts land on their own ledger days (r72 F3); the live total lands on the charge day.
+		chargeWindowDays(
+			deps,
+			turn.opRef,
+			[sub.byDay, main.byDay, [{ day: ledgerDay(deps.clock.now(), deps.timezone), cost: turn.costUsd, calls: 1 }]],
+			{ key: chargedCursorKey(originKey), value: null },
+		);
 		return;
 	}
 	await chargeSessionWindow(deps, {
@@ -148,17 +141,26 @@ export function addDailyUsage(
 }
 
 /**
- * Charges one window split by ledger day, earliest first: the cursor moves with the first day's write (the local
- * tail) or is deleted with it (the remote window, whose cursor is not a position in the file). A failed day stops
- * the loop: charging a later day ahead of a failed earlier one would double-count it when the next charge retries.
+ * Charges day-split parts, earliest first: same-day buckets are summed, and the cursor moves with the first
+ * day's write (the local tail) or is deleted with it (the remote window, whose cursor is not a position in the
+ * file). A failed day stops the loop: charging a later day ahead of a failed earlier one would double-count it
+ * when the next charge retries.
  */
 function chargeWindowDays(
 	deps: MailboxDeps,
 	opRef: string,
-	byDay: Array<{ day: string; cost: number; calls: number }>,
+	parts: ReadonlyArray<ReadonlyArray<{ day: string; cost: number; calls: number }>>,
 	cursor?: { key: string; value: string | null },
 ): void {
-	for (const [index, day] of byDay.entries()) {
+	const merged = new Map<string, { day: string; cost: number; calls: number }>();
+	for (const part of parts)
+		for (const day of part) {
+			const bucket = merged.get(day.day) ?? { day: day.day, cost: 0, calls: 0 };
+			bucket.cost += day.cost;
+			bucket.calls += day.calls;
+			merged.set(day.day, bucket);
+		}
+	for (const [index, day] of [...merged.values()].sort((a, b) => (a.day < b.day ? -1 : 1)).entries()) {
 		if (!addDailyUsage(deps, opRef, day.cost, day.calls, index === 0 ? cursor : undefined, day.day)) break;
 	}
 }
@@ -169,13 +171,18 @@ function chargeWindowDays(
  * `usage_daily`. Advances the cursor only when both reading and `addDailyUsage` succeed and `lastEntryId` exists;
  * clears the cursor only after a fallback charge lands or the cached file re-read confirms the window is empty;
  * when a window-read or `driver.state()` failure leaves nothing read and nothing charged, the cursor is kept so
- * the next charge retries the window from it instead of losing the spend behind it. When
+ * the next charge retries the window from it instead of losing the spend behind it. A window read that fails
+ * because the cursor entry is gone re-reads the file timestamp-windowed in the fallback (r72 F2) instead of
+ * charging the live total only. When
  * `driver.state()` succeeds but carries no session file (the agy fallback driver after its omp child exits), the
  * live total and the cached file's spend are charged through the fallback instead of dropped; a turn that never
  * started has neither and still charges nothing. A window straddling
  * midnight charges each day its own spend (`window.byDay`, earliest first): the cursor moves with the first day's
  * write, so a failure there leaves the whole window uncharged for a clean retry, and a later day failing loses only
- * that day's sliver, never double-counts the days already charged. A window with no spend still advances the cursor.
+ * that day's sliver, never double-counts the days already charged. Fallback and wedged charges split by day
+ * the same way for timestamped parts (r72 F3); the live total lands on the charge day. A window with no spend
+ * still advances the cursor. Usage past the last id-bearing record is settled by the same read (r71 F7): the
+ * cursor then carries how many records past that id were settled, so the next charge skips them.
  */
 export async function chargeSessionWindow(
 	deps: MailboxDeps,
@@ -203,29 +210,31 @@ export async function chargeSessionWindow(
 		input.fallbackAfterEntryId === null
 			? null
 			: (untagCursor(input.fallbackAfterEntryId)?.id ?? input.fallbackAfterEntryId);
-	const chargeFallback = async (): Promise<void> => {
+	const chargeFallback = async (windowError?: unknown): Promise<void> => {
 		// The main window is uncharged, so the sub-agent transcripts (separate files, windowed by timestamp)
 		// cannot double-count it: charge their in-window spend too when the file is known.
-		const sub = await subAgentSpend({
+		const sub = await subAgentSpend(deps, input.opRef, {
 			file: file ?? input.sessionFile,
 			from: input.from,
 			to: clock.now(),
 			cache: input.subAgentCache,
-			onReadError: (path, error) =>
-				log.warn("usage_daily_failed", { origin: originKey, opRef: input.opRef, file: path, error: String(error) }),
 		});
 		const liveCost = (input.fallbackCost ?? 0) + sub.cost;
-		// When driver.state() failed but the turn's session file is cached, the durable record may hold priced
-		// model_usage the live total never accrued (compaction, extension calls, a message whose message_end
-		// never arrived): prefer the file when it records more, keep the live total when the file lags it
-		// (rotation, flush lag). The cursor is still deleted either way — the next turn's entryCursor bounds
-		// its window, so no double-count. When the window read itself failed the file was already tried, so
-		// this only runs on the state() failure path (`file === undefined`).
-		if (file === undefined && input.sessionFile !== undefined) {
+		// The file re-read, when one is possible: when driver.state() failed but the turn's session file is
+		// cached, the durable record may hold priced model_usage the live total never accrued (compaction,
+		// extension calls, a message whose message_end never arrived): prefer the file when it records more,
+		// keep the live total when the file lags it (rotation, flush lag). When the window read itself failed
+		// because the cursor entry is gone (compaction rewrote the file, the session rotated), the
+		// driver-reported file is still readable: re-read it timestamp-windowed instead of charging
+		// live-only (r72 F2). The cursor is still deleted either way — the next turn's entryCursor bounds
+		// its window, so no double-count.
+		const rereadFile =
+			windowError instanceof EntryNotFoundError ? file : file === undefined ? input.sessionFile : undefined;
+		if (rereadFile !== undefined) {
 			try {
 				const window = await sessionWindowCost({
-					sessionFile: input.sessionFile,
-					afterEntryId: fallbackAfterEntryId,
+					sessionFile: rereadFile,
+					afterEntryId: windowError instanceof EntryNotFoundError ? null : fallbackAfterEntryId,
 					from: input.from,
 					to: clock.now(),
 					timezone: deps.timezone,
@@ -237,30 +246,29 @@ export async function chargeSessionWindow(
 				// because the live total is larger (the window already includes the sub-agent transcripts).
 				const calls = window.cost >= liveCost ? window.calls : Math.max(window.calls, 1 + sub.calls);
 				if (input.fallbackCost === undefined && cost === 0) store.deleteCursor(key);
+				else if (window.cost >= liveCost && window.byDay.length > 0)
+					// The file's own day split (r72 F3): the cursor moves with the first day's write.
+					chargeWindowDays(deps, input.opRef, [window.byDay], { key, value: null });
 				else addDailyUsage(deps, input.opRef, cost, calls, { key, value: null });
 				return;
 			} catch (error) {
-				log.warn("usage_daily_failed", {
-					origin: originKey,
-					opRef: input.opRef,
-					file: input.sessionFile,
-					error: String(error),
-				});
+				onReadError(rereadFile, error);
 			}
 		}
-		try {
-			if (input.fallbackCost === undefined && sub.cost === 0) {
-				// Nothing was read and nothing was charged (no live total, no cached file, no sub-agent
-				// spend): keep the cursor so the next charge retries the window from it. Deleting here
-				// mistook "could not read" for "empty window" and lost the spend behind the cursor for
-				// good — the next charge starts past it. Only a landed charge deletes the cursor.
-				return;
-			}
-			addDailyUsage(deps, input.opRef, liveCost, 1 + sub.calls, { key, value: null });
-		} catch (error) {
-			// Nothing was charged, so a stale cursor only re-reads the window next time; never abort the settlement.
-			log.warn("usage_daily_failed", { origin: originKey, opRef: input.opRef, error: String(error) });
+		if (input.fallbackCost === undefined && sub.cost === 0) {
+			// Nothing was read and nothing was charged (no live total, no cached file, no sub-agent
+			// spend): keep the cursor so the next charge retries the window from it. Deleting here
+			// mistook "could not read" for "empty window" and lost the spend behind the cursor for
+			// good — the next charge starts past it. Only a landed charge deletes the cursor.
+			return;
 		}
+		// The sub-agent part lands on its own ledger days (r72 F3); the live total lands on the charge day.
+		chargeWindowDays(
+			deps,
+			input.opRef,
+			[sub.byDay, [{ day: ledgerDay(clock.now(), deps.timezone), cost: input.fallbackCost ?? 0, calls: 1 }]],
+			{ key, value: null },
+		);
 	};
 	let file: string | undefined;
 	try {
@@ -281,36 +289,58 @@ export async function chargeSessionWindow(
 	}
 	const to = clock.now();
 	const saved = parseChargedCursor(store.getCursor(key));
-	const preferred = saved !== undefined && saved.sessionFile === file ? saved.entryId : undefined;
-	const readWindow = (afterEntryId: string | null): Promise<WindowCost> =>
+	const preferred = saved !== undefined && saved.sessionFile === file ? saved : undefined;
+	// The saved sub-agent marks ride into the window read, so a timestamp-less record charged by an earlier
+	// turn is skipped (r73 C2 F1); a first charge starts from an empty map and establishes the marks.
+	const chargedSubAgent = new Map(
+		(preferred?.subAgentCharged ?? []).map(({ file, records }) => [file, records] as const),
+	);
+	// The preferred read settles usage past the last id (`chargeTrailing`, r71 F7): the cursor it advances to
+	// already covers that usage. The fallback read (no saved cursor, or the preferred id is gone after a file
+	// rewrite) must not: its window starts earlier, so settling there could charge spend an earlier charge
+	// already settled. The no-saved-cursor read is the exception — nothing was settled before it, so it settles.
+	const readWindow = (
+		afterEntryId: string | null,
+		afterEntryOffset?: number,
+		chargeTrailing = false,
+	): Promise<WindowCost> =>
 		sessionWindowCost({
 			sessionFile: file,
 			afterEntryId,
+			...(afterEntryOffset === undefined ? {} : { afterEntryOffset }),
 			from: input.from,
 			to,
 			timezone: deps.timezone,
 			cache: input.subAgentCache,
+			chargedSubAgent,
 			onReadError,
+			chargeTrailing,
 		});
 	let window: WindowCost;
 	try {
 		window =
 			preferred === undefined
-				? await readWindow(fallbackAfterEntryId)
-				: await readWindow(preferred).catch((error: unknown) =>
-						error instanceof EntryNotFoundError && preferred !== fallbackAfterEntryId
+				? await readWindow(fallbackAfterEntryId, undefined, true)
+				: await readWindow(preferred.entryId, preferred.endOffset, true).catch((error: unknown) =>
+						error instanceof EntryNotFoundError && preferred.entryId !== fallbackAfterEntryId
 							? readWindow(fallbackAfterEntryId)
 							: Promise.reject(error),
 					);
 	} catch (error) {
 		log.warn("usage_daily_failed", { origin: originKey, opRef: input.opRef, file, error: String(error) });
-		await chargeFallback();
+		await chargeFallback(error);
 		return;
 	}
-	const cursor = window.lastEntryId === undefined ? undefined : { key, value: `${file}\t${window.lastEntryId}` };
+	// A trailing settle moves the cursor to the file end: the settled records sit `endOffset` past the last id,
+	// and the next charge skips them instead of charging them again when a later id covers them. The sub-agent
+	// marks ride along, so a timestamp-less record is charged once (r73 C2 F1).
+	const cursor =
+		window.lastEntryId === undefined
+			? undefined
+			: { key, value: formatChargedCursor(file, window.lastEntryId, window.endOffset, window.subAgentCharged) };
 	if (window.byDay.length === 0) {
 		addDailyUsage(deps, input.opRef, 0, 0, cursor);
 		return;
 	}
-	chargeWindowDays(deps, input.opRef, window.byDay, cursor);
+	chargeWindowDays(deps, input.opRef, [window.byDay], cursor);
 }
