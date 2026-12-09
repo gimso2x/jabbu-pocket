@@ -170,8 +170,8 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 	const unreachableReason = (result: { stdout: string; stderr?: string }): string =>
 		redactThenClip(result.stderr?.trim() || result.stdout.trim(), 120);
 	/** One ssh step that reads a remote file without following links (guard + open are atomic: `REMOTE_READ_PROGRAM`). */
-	const remoteRead = async (target: string, path: string): Promise<HostResult<Buffer | undefined>> => {
-		const result = await run(sshCommand(target, remoteReadArgv(path)), { timeoutMs: IO_TIMEOUT_MS });
+	const remoteRead = async (target: string, path: string, argv: string[]): Promise<HostResult<Buffer | undefined>> => {
+		const result = await run(sshCommand(target, argv), { timeoutMs: IO_TIMEOUT_MS });
 		if (unreachable(result)) return { ok: false, error: `host unreachable: ${unreachableReason(result)}` };
 		const parsed = parseRemoteRead(path, result);
 		if (parsed.kind === "error") return fail(parsed.message);
@@ -228,7 +228,7 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			assertPath(path);
 			if (sshTarget === undefined)
 				return readRegularFile(path).then((bytes) => ({ ok: true as const, value: bytes?.toString("utf8") }), fail);
-			const read = await remoteRead(sshTarget, path);
+			const read = await remoteRead(sshTarget, path, remoteReadArgv(path));
 			return read.ok ? { ok: true, value: read.value?.toString("utf8") } : read;
 		},
 
@@ -242,10 +242,10 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			assertPath(path);
 			if (sshTarget === undefined)
 				return readRegularFile(path, within).then((bytes) => ({ ok: true as const, value: bytes }), fail);
-			// The remote host cannot `realpath` the path, so `within` is checked textually here (`..` is already refused).
+			// `within` is checked textually here (`..` is already refused); the program re-checks it by realpath.
 			if (within !== undefined && path !== within && !path.startsWith(`${within}${sep}`))
 				return { ok: false, error: `${path} is outside ${within}` };
-			return remoteRead(sshTarget, path);
+			return remoteRead(sshTarget, path, remoteReadArgv(path, within));
 		},
 		hashFile: hashFileOf({ run, sshTarget, sshCommand, timeoutMs: IO_TIMEOUT_MS }),
 
