@@ -121,8 +121,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		if (options.thinking) args.push("--thinking", options.thinking);
 		args.push(...(options.extraArgs ?? []));
 
-		// No `#stopping = false` here: start() already cleared it, and a stop() issued while the runtime check above
-		// awaited must survive — re-clearing it would report the deliberate teardown as an unexpected exit.
+		// No `#stopping = false` here: start() cleared it, and a stop() issued during the runtime check above must survive.
 		this.#exited = false;
 		const client: OmpRpcClient = new OmpRpcClient({
 			executable: options.ompExecutable,
@@ -185,8 +184,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			return;
 		}
 		this.#client = client;
-		// `ask` arrives as one dialog only when someone answers it; otherwise explicit false, so a default change cannot
-		// enable a dialog nobody answers.
+		// `ask` is a dialog only when someone answers it; else explicit false, so a default change cannot enable one.
 		this.#writeRaw(client, {
 			type: "set_ask_dialog",
 			id: `jabbu-ask-dialog-${options.answerDialog !== undefined ? "on" : "off"}`,

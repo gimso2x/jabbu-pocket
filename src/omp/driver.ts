@@ -220,6 +220,9 @@ export interface OmpExitInfo {
 	signal?: string | null;
 	uptimeMs?: number;
 	stdoutLast?: string;
+	readBytes?: number;
+	maxFrame?: number;
+	sinceLastMs?: number;
 }
 
 /** One entry of omp's `get_available_commands`: `source` is where it comes from (`extension`, `prompt`, `skill`…). */
