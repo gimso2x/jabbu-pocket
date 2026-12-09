@@ -2222,6 +2222,8 @@ export class LaneManager {
 		const busy = (): boolean => this.#deps.laneBusy?.(lane.originKey) === true || this.#settling.has(name);
 		if (busy()) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
 		this.#landing.add(name);
+		// Hold the lane against new turns across the removal (the rebase hold): a steer arriving now stays pending.
+		this.#coreRebasing.add(lane.originKey);
 		try {
 			await this.#stopQa(name);
 			// An idle child of this lane still has the worktree as its cwd.
@@ -2255,6 +2257,7 @@ export class LaneManager {
 			const note = stranded.length === 0 ? "" : `\n폐기 중 조종 ${stranded.length}건은 보내지 않았습니다.`;
 			return { handled: true, text: discardText(branch, lane.meta.sha, lane.meta.pr?.url) + note };
 		} finally {
+			this.#coreRebasing.delete(lane.originKey);
 			this.#landing.delete(name);
 		}
 	}
