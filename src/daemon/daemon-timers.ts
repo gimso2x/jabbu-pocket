@@ -183,9 +183,19 @@ export async function settleMissedTimers(ctx: DaemonContext, io: TimerSweepIo): 
 	const store = ctx.store;
 	if (store === undefined) return;
 	const closedThreads: string[] = [];
+	const now = ctx.clock.now();
+	// A claimed occurrence whose turn was recorded but `markInjected` never ran (a crash after ingest returned, or
+	// a status-post throw after the inbound row): its marker links it to the inbound row, so it was delivered —
+	// catch `injected` up silently instead of warning it missed. A one-shot closes as `fired`, not `missed`.
+	for (const row of store.followups.timers.unsettledMarked()) {
+		if (row.firedMarkerTs === null || store.getInbound(row.firedMarkerTs) === undefined) continue;
+		if (!store.followups.timers.markInjected(row.id, row.fired)) continue;
+		if (row.cron === null && store.followups.close(row.id, "fired", now) !== undefined)
+			closedThreads.push(row.threadRef);
+	}
 	// The warning is recorded inside the settle's transaction (the `expire()` pattern): a notice that fails to record
 	// throws, the settle rolls back, and the next sweep retries it instead of losing the warning forever.
-	const { settled, failed } = store.followups.timers.settleMissed(ctx.clock.now(), ({ row, n }) => {
+	const { settled, failed } = store.followups.timers.settleMissed(now, ({ row, n }) => {
 		const notice = io.notice(ctx, {
 			origin: row.origin,
 			thread: parseThreadRef(row.threadRef)?.threadTs,
@@ -224,18 +234,32 @@ async function fireOne(ctx: DaemonContext, io: TimerSweepIo, row: TimerRow): Pro
 	const late = now - (row.dueAt ?? now);
 	const head = `[자동 후속] 타이머 ${row.label} #${n}${late >= LATE_MS ? ` — ${lateText(late)} 늦음` : ""}`;
 	const marker = `🧪 inject ${randomBytes(6).toString("hex")}\n> ${escapeDiscordMarkdown(`타이머 ${row.label} #${n}`)}`;
+	const posted: { ts?: string } = {};
 	try {
-		const { outcome } = await ingestOwnerText(
+		const { outcome, markerTs } = await ingestOwnerText(
 			ctx,
 			{ channel: target.channel, threadTs: target.threadTs, kind: "ch", injected: true },
 			`${head}: ${row.note}`,
 			marker,
+			undefined,
+			posted,
 		);
 		if (outcome !== "recorded" && outcome !== "duplicate") {
 			ctx.log.warn("timer_fire_rejected", { id: row.id, n, outcome });
 			return;
 		}
+		// Link the occurrence to its turn before `markInjected`: a crash in between must not read as "missed".
+		timers.recordFiredMarker(row.id, n, `${target.channel}:${markerTs}`);
 	} catch (error) {
+		// The turn was recorded and only a later step threw (e.g. the ⏳ status post): the occurrence was
+		// delivered, so mark it injected quietly instead of logging a failure and warning "missed" next sweep.
+		if (posted.ts !== undefined && store.getInbound(`${target.channel}:${posted.ts}`) !== undefined) {
+			if (timers.markInjected(row.id, n)) {
+				if (next === null && store.followups.close(row.id, "fired", ctx.clock.now()) !== undefined)
+					await io.settle(ctx, [row.threadRef]);
+			}
+			return;
+		}
 		// The thread is gone (or the bot lost access to it): the timer can never fire there again, so it closes
 		// on the first definitive failure instead of warning once per occurrence forever. A definitive 404 covers
 		// both the transport-level 10003 and the port's own codeless `destination()` throw for a thread the gateway
@@ -253,7 +277,9 @@ async function fireOne(ctx: DaemonContext, io: TimerSweepIo, row: TimerRow): Pro
 		ctx.log.warn("timer_fire_failed", { id: row.id, n, ...errorFields(error) });
 		return;
 	}
-	timers.markInjected(row.id, n);
+	// A failed mark leaves the row open for the settler: it reconciles the occurrence from its marker instead of
+	// this fire closing it as `fired` while `injected` never caught up.
+	if (!timers.markInjected(row.id, n)) return;
 	if (next !== null) return;
 	if (store.followups.close(row.id, "fired", ctx.clock.now()) !== undefined) await io.settle(ctx, [row.threadRef]);
 }

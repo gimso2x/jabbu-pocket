@@ -19,6 +19,8 @@ export interface TimerRow {
 	fired: number;
 	injected: number;
 	closeOnPeer: boolean;
+	/** Inbound id (`<channel>:<marker message id>`) of the turn occurrence `fired` opened; `null` when none recorded. */
+	firedMarkerTs: string | null;
 }
 
 interface RawTimer {
@@ -35,10 +37,11 @@ interface RawTimer {
 	fired: number;
 	injected: number;
 	close_on_peer: number;
+	fired_marker_ts: string | null;
 }
 
 const COLUMNS =
-	"id, origin, thread_ref, label, note, cron, zone, set_at, due_at, expires_at, fired, injected, close_on_peer";
+	"id, origin, thread_ref, label, note, cron, zone, set_at, due_at, expires_at, fired, injected, close_on_peer, fired_marker_ts";
 const OPEN = "closed_at IS NULL AND set_at IS NOT NULL";
 
 const toTimer = (raw: RawTimer): TimerRow => ({
@@ -55,6 +58,7 @@ const toTimer = (raw: RawTimer): TimerRow => ({
 	fired: raw.fired,
 	injected: raw.injected,
 	closeOnPeer: raw.close_on_peer === 1,
+	firedMarkerTs: raw.fired_marker_ts,
 });
 
 /**
@@ -171,9 +175,37 @@ export class FollowupTimerLedger {
 	/** Records that occurrence `n` reached the thread; `true` only when it raised `injected`. */
 	markInjected(id: number, n: number): boolean {
 		return this.#db.transaction((): boolean => {
-			const result = this.#db.query("UPDATE followups SET injected = ? WHERE id = ? AND injected < ?").run(n, id, n);
+			const result = this.#db
+				.query("UPDATE followups SET injected = ?, fired_marker_ts = NULL WHERE id = ? AND injected < ?")
+				.run(n, id, n);
 			return result.changes === 1;
 		})();
+	}
+
+	/**
+	 * Links occurrence `fired` to the inbound id of the turn it opened, so the settler can tell a delivered
+	 * occurrence from one that never posted. `true` only while that occurrence is still unsettled (`fired` matches
+	 * and `injected` has not caught up); re-recording the same link is a no-op success.
+	 */
+	recordFiredMarker(id: number, fired: number, markerTs: string): boolean {
+		return this.#db.transaction((): boolean => {
+			const raw = this.#db
+				.query(`SELECT id FROM followups WHERE id = ? AND ${OPEN} AND fired = ? AND injected < fired`)
+				.get(id, fired) as { id: number } | null;
+			if (raw === null) return false;
+			this.#db.query("UPDATE followups SET fired_marker_ts = ? WHERE id = ?").run(markerTs, id);
+			return true;
+		})();
+	}
+
+	/** Open rows whose claimed occurrence is linked to a turn but not yet marked injected, by id. */
+	unsettledMarked(): TimerRow[] {
+		const raws = this.#db
+			.query(
+				`SELECT ${COLUMNS} FROM followups WHERE ${OPEN} AND fired > injected AND fired_marker_ts IS NOT NULL ORDER BY id`,
+			)
+			.all() as RawTimer[];
+		return raws.map(toTimer);
 	}
 
 	/** Closes every open `close_on_peer` timer of the thread as `peer_reply`; the rows it closed. */
