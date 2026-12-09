@@ -3,7 +3,7 @@ import type { TodoPhase } from "../omp/driver";
 import type { AcceptanceItem } from "../tasks/docs";
 import { withoutCheckTail } from "../tasks/signals";
 import { isGithubRepo } from "./pr";
-import type { LaneLandState } from "./status";
+import type { LaneLandState, LaneStatus } from "./status";
 import { scanLaneTrigger } from "./trigger-format";
 import { type WorkflowChoice, workflowLine } from "./workflow";
 
@@ -27,9 +27,11 @@ export function isReopenCommand(text: string): boolean {
 	return /^!reopen(?:\s|$)/.test(text.trim());
 }
 
-/** `닫아` as the whole message: closes a `not-done` lane whose check failed under a planned deferral. */
-export function isOwnerAcceptText(text: string): boolean {
-	return text.trim() === "닫아";
+/** The whole message in a `not-done` lane's thread: `닫아` accepts a planned check failure, `폐기해` drops the work. */
+export function notDoneLaneCommand(status: LaneStatus, text: string): "accept" | "discard" | undefined {
+	if (status !== "not-done") return undefined;
+	const whole = text.trim();
+	return whole === "닫아" ? "accept" : whole === "폐기해" ? "discard" : undefined;
 }
 
 /** `!pr` in a closed lane's thread: the GitHub repository and/or the open PR the lane's work goes to. */
