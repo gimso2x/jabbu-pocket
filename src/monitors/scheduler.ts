@@ -8,8 +8,9 @@ import type { Logger } from "../log";
 import { FreezeLiftClock, type FreezeState, readUnfrozenAt, readUnfrozenFrom } from "../ops/freeze";
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import type { Store } from "../store/db";
+import { NO_REPORT, SILENT } from "../store/monitor-settlement";
 import { commandFailure } from "./command-failure";
-import { type MonitorEventRow, type MonitorRow, NO_REPORT, SILENT, toMonitor } from "./ledger";
+import { type MonitorEventRow, type MonitorRow, toMonitor } from "./ledger";
 import { buildProcedureBlocks } from "./procedure-blocks";
 import { runScript } from "./script";
 import { freshEpochIfIdle, SessionRoller } from "./session-roll";
@@ -174,7 +175,7 @@ export class MonitorScheduler {
 		const skip = this.#deps.frozen?.() === undefined ? undefined : FROZEN_SKIP;
 		this.#liftClock.observe(skip === FROZEN_SKIP);
 		const monitors: MonitorRow[] = []; // parsed rows only: a corrupt row never reaches the sweep below
-		for (const raw of store.listMonitorRows()) {
+		for (const raw of store.monitors.listMonitorRows()) {
 			if (raw.enabled !== 1) continue;
 			try {
 				const monitor = toMonitor(raw); // a corrupt row fails here: logged below, the rest still tick

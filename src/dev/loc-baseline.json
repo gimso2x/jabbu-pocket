@@ -143,7 +143,7 @@
 	"src/log.ts": 82,
 	"src/main.ts": 4,
 	"src/model-tiers.ts": 4,
-	"src/monitors/ledger.ts": 989,
+	"src/monitors/ledger.ts": 966,
 	"src/monitors/portable.ts": 367,
 	"src/monitors/scheduler.ts": 548,
 	"src/monitors/script.ts": 216,

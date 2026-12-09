@@ -3,6 +3,7 @@ import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { COMMAND_OP_REF, type MailboxClock } from "../core/types";
 import type { CrashPoint } from "../crash";
 import type { Logger } from "../log";
+import "../monitors/store-ledgers";
 import { redact } from "../redact";
 import { type LogChannels, type PeerCallPolicy, Store } from "../store/db";
 import type { DeliveryRow, InboundRow } from "../store/db-rows";
