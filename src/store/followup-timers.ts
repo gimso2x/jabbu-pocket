@@ -40,6 +40,8 @@ interface RawTimer {
 const COLUMNS =
 	"id, origin, thread_ref, label, note, cron, zone, set_at, due_at, expires_at, fired, injected, close_on_peer";
 const OPEN = "closed_at IS NULL AND set_at IS NOT NULL";
+const CLAIM_SQL =
+	"UPDATE followups SET fired = ?, due_at = ?, expires_at = COALESCE(?, expires_at) WHERE id = ? AND closed_at IS NULL AND fired = ?";
 
 const toTimer = (raw: RawTimer): TimerRow => ({
 	id: raw.id,
@@ -137,10 +139,9 @@ export class FollowupTimerLedger {
 
 	/** Open timers of one origin. */
 	openCountOfOrigin(origin: string): number {
-		const row = this.#db.query(`SELECT COUNT(*) AS n FROM followups WHERE ${OPEN} AND origin = ?`).get(origin) as {
-			n: number;
-		};
-		return row.n;
+		return (
+			this.#db.query(`SELECT COUNT(*) AS n FROM followups WHERE ${OPEN} AND origin = ?`).get(origin) as { n: number }
+		).n;
 	}
 
 	/** Open timers whose next occurrence is up and still inside its expiry window. */
@@ -160,9 +161,7 @@ export class FollowupTimerLedger {
 	claimOccurrence(id: number, expectedFired: number, next: { dueAt: number; expiresAt: number } | null): boolean {
 		return this.#db.transaction((): boolean => {
 			const result = this.#db
-				.query(
-					"UPDATE followups SET fired = ?, due_at = ?, expires_at = COALESCE(?, expires_at) WHERE id = ? AND closed_at IS NULL AND fired = ?",
-				)
+				.query(CLAIM_SQL)
 				.run(expectedFired + 1, next?.dueAt ?? null, next?.expiresAt ?? null, id, expectedFired);
 			return result.changes === 1;
 		})();

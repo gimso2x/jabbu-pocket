@@ -794,6 +794,47 @@ describe("timers on a daemon", () => {
 			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
 		});
 	});
+
+	describe("case 15: an expiry warning for a deleted thread never leaks into the parent", () => {
+		test("r72 F1: a one-shot expiry notice for a thread deleted after a restart fails definitively, not in the parent", async () => {
+			const { id } = await armIn("2m");
+			// No owner message in the thread first: the timer's own row is the only record the thread ever
+			// existed — and the expiry closes it in the same transaction that records the warning, so by
+			// delivery time no open follow-up is left to prove the thread existed.
+			await restart((next) => next.unreachable.add(THREAD));
+			clock.t += 2 * MIN + DAY + 1000;
+			await daemon.sweep();
+			expect(rawRow(id)).toMatchObject({ fired: 0, close_reason: "expired" });
+			// The notice is recorded by the first sweep and pumped by the second: it must fail definitively
+			// instead of replying in the parent channel to the dead thread root.
+			await daemon.sweep();
+			expect(warnings("24시간 넘게 늦어")).toHaveLength(0);
+			expect(transport.calls.filter((call) => call.method === "createMessage" && call.channelId === CHANNEL)).toEqual(
+				[],
+			);
+			const [notice] = daemon.store.listDeliveries({ originKey: ORIGIN });
+			expect(notice).toMatchObject({ state: "pending", attempts: 1, threadRef: THREAD_REF });
+			expect(notice?.opRef.startsWith("notify:")).toBe(true);
+			expect(notice?.lastError).toContain("discord thread deleted");
+		});
+
+		test("r72 F1: a wait row's expiry notice for a thread deleted after a restart fails the same way", async () => {
+			await arm({ ttlMin: 1 });
+			await restart((next) => next.unreachable.add(THREAD));
+			clock.t += 61 * MIN;
+			await daemon.sweep();
+			expect(openAll()).toBe(0);
+			await daemon.sweep();
+			expect(warnings("자동 후속이 1분 안에 안 왔습니다")).toHaveLength(0);
+			expect(transport.calls.filter((call) => call.method === "createMessage" && call.channelId === CHANNEL)).toEqual(
+				[],
+			);
+			const [notice] = daemon.store.listDeliveries({ originKey: ORIGIN });
+			expect(notice).toMatchObject({ state: "pending", attempts: 1, threadRef: THREAD_REF });
+			expect(notice?.opRef.startsWith("notify:")).toBe(true);
+			expect(notice?.lastError).toContain("discord thread deleted");
+		});
+	});
 });
 
 describe("ledger", () => {

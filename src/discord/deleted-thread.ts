@@ -31,15 +31,14 @@ export async function throwIfThreadDeleted(
  * the two cannot be told apart, so the answer is false and the caller keeps the old fallback.
  */
 export function isLedgerKnownThread(core: CoreSink, threadRef: string): boolean {
-	if (core.knowsThread?.(threadRef) !== true) return false;
-	if (core.inboundOrigin === undefined) return false;
+	if (core.knowsThread?.(threadRef) !== true || core.inboundOrigin === undefined) return false;
 	const origin = core.inboundOrigin(threadRef);
 	return origin === undefined || isThreadOrigin(origin);
 }
 
 /**
  * Whether `threadRef` is a thread that existed: the ledger knows it, a lane or [TASK] owned it
- * (`wasManagedThread` / `isManagedThread`), or a timer/followup row is open (`openFollowups`).
+ * (`wasManagedThread` / `isManagedThread`), or a followup row — open or closed — is recorded for it.
  */
 export function isKnownThread(
 	core: CoreSink,
@@ -48,12 +47,14 @@ export function isKnownThread(
 		wasManagedThread?: (threadRef: string) => boolean;
 		isManagedThread?: (threadRef: string) => boolean;
 		openFollowups?: (threadRef: string) => number;
+		hasFollowups?: (threadRef: string) => boolean;
 	},
 ): boolean {
 	return (
 		isLedgerKnownThread(core, threadRef) ||
 		checks?.wasManagedThread?.(threadRef) === true ||
 		checks?.isManagedThread?.(threadRef) === true ||
-		(checks?.openFollowups?.(threadRef) ?? 0) > 0
+		(checks?.openFollowups?.(threadRef) ?? 0) > 0 ||
+		checks?.hasFollowups?.(threadRef) === true
 	);
 }

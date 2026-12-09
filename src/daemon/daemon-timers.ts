@@ -182,7 +182,6 @@ export function timerSkippedText(ctx: DaemonContext, row: TimerRow, nextAt: numb
 export async function settleMissedTimers(ctx: DaemonContext, io: TimerSweepIo): Promise<void> {
 	const store = ctx.store;
 	if (store === undefined) return;
-	const closedThreads: string[] = [];
 	// The warning is recorded inside the settle's transaction (the `expire()` pattern): a notice that fails to record
 	// throws, the settle rolls back, and the next sweep retries it instead of losing the warning forever.
 	const { settled, failed } = store.followups.timers.settleMissed(ctx.clock.now(), ({ row, n }) => {
@@ -193,12 +192,9 @@ export async function settleMissedTimers(ctx: DaemonContext, io: TimerSweepIo): 
 		});
 		if (!notice.ok) throw new Error(`missed-timer notice not recorded: ${notice.error}`);
 	});
-	for (const { row, closed } of settled) {
-		if (closed) closedThreads.push(row.threadRef);
-	}
-	for (const { row, error } of failed) {
+	const closedThreads = settled.filter(({ closed }) => closed).map(({ row }) => row.threadRef);
+	for (const { row, error } of failed)
 		ctx.log.warn("timer_missed_notice_failed", { id: row.id, ...errorFields(error) });
-	}
 	await io.settle(ctx, closedThreads);
 }
 
