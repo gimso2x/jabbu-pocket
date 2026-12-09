@@ -22,7 +22,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions, ROOMY_STATFS } from "./helpers/disk";
+import { ROOMY_STATFS, testDaemonOptions } from "./helpers/disk";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;
 const CHANNEL_ORIGIN = `discord/ch/${CHANNEL}`;
@@ -331,15 +331,14 @@ describe("who gets the tools", () => {
 
 	test("the daemon registers them for the owner DM only", async () => {
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			log,
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		const daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(new WaitingDiscordTransport())],
+				log,
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			}),
+		);
 		await daemon.start();
 		try {
 			const names = (origin: string) => daemon.hostToolsFor(origin).map((tool) => tool.name);
@@ -355,15 +354,14 @@ describe("who gets the tools", () => {
 		const sessions = new FakeSessionStore();
 		const discordDm = ORIGIN;
 		const discordThread = `${CHANNEL_ORIGIN}/t/222222222222222222`;
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			log,
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		const daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(new WaitingDiscordTransport())],
+				log,
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			}),
+		);
 		await daemon.start();
 		try {
 			const names = (origin: string) => daemon.hostToolsFor(origin).map((tool) => tool.name);

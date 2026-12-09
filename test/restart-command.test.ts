@@ -27,7 +27,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 const BUN = "/h/.bun/bin/bun";
 const PATH_ENV = "/h/.bun/bin:/usr/bin";
@@ -296,24 +296,24 @@ describe("!restart through the daemon", () => {
 
 	async function boot(holdTurns = false): Promise<Daemon> {
 		discord = new WaitingDiscordTransport();
-		const started = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(discord)],
-			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
-			ompVersion: "omp-test 0",
-			bootId: `boot-${Math.random()}`,
-			sweepMs: 3_600_000,
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			stopDrainMs: 250,
-			restart: { run: fakeRun(host), isExecutable: (path) => path === BUN, pathEnv: PATH_ENV, repoDir: "/r" },
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns });
-				drivers.push(driver);
-				return driver;
-			},
-		});
+		const started = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(discord)],
+				log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
+				bootId: `boot-${Math.random()}`,
+				sweepMs: 3_600_000,
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+				stopDrainMs: 250,
+				restart: { run: fakeRun(host), isExecutable: (path) => path === BUN, pathEnv: PATH_ENV, repoDir: "/r" },
+				driverFactory: (_origin, sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns });
+					drivers.push(driver);
+					return driver;
+				},
+			}),
+		);
 		await started.start();
 		return started;
 	}

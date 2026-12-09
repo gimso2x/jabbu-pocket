@@ -12,7 +12,7 @@ import { redact } from "../src/redact";
 import { approvalActionId, choiceActionId } from "../src/safety/approval";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 const DM = "123456789012345678";
 const ORIGIN = `discord/dm/${DM}`;
@@ -33,22 +33,21 @@ async function boot(approvalTimeoutMs?: number, escalationChannelId?: string): P
 	const config = home.config;
 	const discordConfig = config.channels.discord;
 	if (discordConfig === undefined) throw new Error("no discord config");
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config: {
-			...config,
-			channels: {
-				...config.channels,
-				discord: { ...discordConfig, ...(escalationChannelId === undefined ? {} : { escalationChannelId }) },
+	daemon = new Daemon(
+		testDaemonOptions({
+			config: {
+				...config,
+				channels: {
+					...config.channels,
+					discord: { ...discordConfig, ...(escalationChannelId === undefined ? {} : { escalationChannelId }) },
+				},
 			},
-		},
-		channels,
-		log: createLogger({ sink: () => undefined, clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		...(approvalTimeoutMs === undefined ? {} : { approvalTimeoutMs }),
-	});
+			channels,
+			log: createLogger({ sink: () => undefined, clock, redact }),
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			...(approvalTimeoutMs === undefined ? {} : { approvalTimeoutMs }),
+		}),
+	);
 	await daemon.start();
 }
 

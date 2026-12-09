@@ -27,7 +27,7 @@ import { type WebDashboardOptions, webDashboardOptionsFor } from "../src/web/rou
 import { webUploadRoot } from "../src/web/upload";
 import { OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 const LOCAL_TOKEN = "v2-test-token";
 const STUB_SNAPSHOT = emptySnapshot({ generatedAt: "2026-11-25T22:30:00+09:00" });
@@ -134,25 +134,25 @@ function bootTestDaemon(config: JabbuConfig, respond: (prompt: string) => string
 		redact,
 	});
 	const sessions = new FakeSessionStore();
-	const daemon = new Daemon({
-		...daemonTestOptions(),
-		config,
-		channels: [new WebBinding()],
-		log,
-		clock,
-		ompVersion: "omp-test 0",
-		bootId: `boot-${Math.random().toString(36).slice(2, 8)}`,
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		sweepMs: 3_600_000,
-		stopDrainMs: 250,
-		driverFactory: (_origin, sessionDir) =>
-			new FakeOmpDriver({
-				sessionDir,
-				store: sessions,
-				respond,
-			}),
-	});
+	const daemon = new Daemon(
+		testDaemonOptions({
+			config,
+			channels: [new WebBinding()],
+			log,
+			clock,
+			bootId: `boot-${Math.random().toString(36).slice(2, 8)}`,
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			sweepMs: 3_600_000,
+			stopDrainMs: 250,
+			driverFactory: (_origin, sessionDir) =>
+				new FakeOmpDriver({
+					sessionDir,
+					store: sessions,
+					respond,
+				}),
+		}),
+	);
 	const untilLogCount = (pattern: string, count: number): Promise<void> => {
 		const { promise, resolve } = Promise.withResolvers<void>();
 		const check = () => {

@@ -48,7 +48,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { LANE_START, type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
@@ -2655,20 +2655,19 @@ describe("merge and discard by the owner (AC-6)", () => {
 			const { repo, bare, base } = repoWithOrigin();
 			const sessions = new FakeSessionStore();
 			const clock = { now: () => Date.now() };
-			const daemon = new Daemon({
-				...daemonTestOptions(),
-				config: herdrBoard === undefined ? laneConfig() : { ...laneConfig(), herdrBoard },
-				channels: [discordBinding(transport)],
-				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-				ompVersion: "omp-test 0",
-				bootId: "boot",
-				landLane: counted.land,
-				driverFactory: (origin, sessionDir) => {
-					const driver = new FakeOmpDriver({ sessionDir, store: sessions });
-					drivers.set(origin, driver);
-					return driver;
-				},
-			});
+			const daemon = new Daemon(
+				testDaemonOptions({
+					config: herdrBoard === undefined ? laneConfig() : { ...laneConfig(), herdrBoard },
+					channels: [discordBinding(transport)],
+					log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+					landLane: counted.land,
+					driverFactory: (origin, sessionDir) => {
+						const driver = new FakeOmpDriver({ sessionDir, store: sessions });
+						drivers.set(origin, driver);
+						return driver;
+					},
+				}),
+			);
 			daemons.push(daemon);
 			await daemon.start();
 			await daemon.inject({ origin: `discord/dm/${OWNER_DM}`, asOwner: true, text: `작업: ask @${repo}` });

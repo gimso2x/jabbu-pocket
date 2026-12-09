@@ -11,7 +11,7 @@ import type { ApplyReceipt } from "../src/ops/apply";
 import { sendApplyReport } from "../src/ops/apply-report";
 import { redact } from "../src/redact";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { echoes } from "./helpers/turn-prompt";
 
 const DISCORD_DM = "123456789012345678"; // gitleaks:allow (fake snowflake)
@@ -28,15 +28,14 @@ beforeEach(async () => {
 	discord = new WaitingDiscordTransport();
 	discord.setChannel({ id: DISCORD_CH, type: 0, guildId: GUILD });
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config: home.config,
-		channels: [new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }))],
-		log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-	});
+	daemon = new Daemon(
+		testDaemonOptions({
+			config: home.config,
+			channels: [new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }))],
+			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		}),
+	);
 	await daemon.start();
 });
 

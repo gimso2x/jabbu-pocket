@@ -32,7 +32,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { LANE_START, type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -850,19 +850,18 @@ describe("레인 매니저 통합(가짜 gh)", () => {
 			...home.config,
 			channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
 		};
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config,
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			driverFactory: (origin, sessionDir) => {
-				const driver = new FakeOmpDriver({ sessionDir, store: sessions });
-				drivers.set(origin, driver);
-				return driver;
-			},
-		});
+		const daemon = new Daemon(
+			testDaemonOptions({
+				config,
+				channels: [discordBinding(transport)],
+				log: createLogger({ sink: () => undefined, clock, redact }),
+				driverFactory: (origin, sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions });
+					drivers.set(origin, driver);
+					return driver;
+				},
+			}),
+		);
 		try {
 			await daemon.start();
 			await daemon.inject({ origin: `discord/dm/${OWNER_DM}`, asOwner: true, text: `작업: watch @${repo}` });

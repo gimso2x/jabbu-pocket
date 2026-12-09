@@ -22,7 +22,7 @@ import type { Gate } from "../src/ops/gates";
 import { redact } from "../src/redact";
 import { Store } from "../src/store/db";
 import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 const NOW = Date.parse("2026-12-07T01:00:00Z");
 const gate = (name: string, state: Gate["state"]): Gate => ({ name, state, detail: `${name}=detail` });
@@ -201,18 +201,17 @@ describe("daemon status() serves the gate cache", () => {
 			...home.config,
 			channels: { discord: { ...home.config.channels.discord, alertChannelId: "alert-channel" } },
 		} as JabbuConfig;
-		const d = new Daemon({
-			...daemonTestOptions(),
-			config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			clock,
-			monoNow: () => mono,
-			gateSweepMs,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
-		});
+		const d = new Daemon(
+			testDaemonOptions({
+				config,
+				channels: [discordBinding(new WaitingDiscordTransport())],
+				log: createLogger({ sink: () => undefined, clock, redact }),
+				clock,
+				monoNow: () => mono,
+				gateSweepMs,
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
+			}),
+		);
 		daemon = d;
 		await d.start();
 		return d;

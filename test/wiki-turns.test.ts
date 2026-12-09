@@ -13,7 +13,7 @@ import type { Store } from "../src/store/db";
 import { acceptanceItems } from "../src/tasks/docs";
 import { turnNoteRepos } from "../src/turn/turn-heads";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { until } from "./helpers/process-wait";
 import { type WikiFixture, wikiFixture } from "./helpers/wiki-fixture";
@@ -498,19 +498,18 @@ describe("wiki turn notes from turn HEADs (daemon wiring)", () => {
 
 	async function boot(config: JabbuConfig, driver: FakeOmpDriverOptions = {}): Promise<Daemon> {
 		instance = new FakeOmpDriver({ ...driver, sessionDir: join(home.dir, "s"), store: new FakeSessionStore() });
-		const d = new Daemon({
-			...daemonTestOptions(),
-			config,
-			channels: [discordBinding(transport)],
-			clock: { now: () => Date.now() },
-			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact: (text) => text }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			sweepMs: 3_600_000,
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			driverFactory: () => instance,
-		});
+		const d = new Daemon(
+			testDaemonOptions({
+				config,
+				channels: [discordBinding(transport)],
+				clock: { now: () => Date.now() },
+				log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact: (text) => text }),
+				sweepMs: 3_600_000,
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+				driverFactory: () => instance,
+			}),
+		);
 		daemon = d;
 		await d.start();
 		return d;

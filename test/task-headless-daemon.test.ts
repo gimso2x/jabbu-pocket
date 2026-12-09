@@ -13,7 +13,7 @@ import { clearFreeze, writeFreeze } from "../src/ops/freeze";
 import { redact } from "../src/redact";
 import type { TaskRow } from "../src/tasks/ledger";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 /** The owner's DM origin and the thread (starter message) the [TASK] cards land in. */
@@ -116,44 +116,44 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 		const checks = new Set<() => void>();
 		let skew = 0;
 		const clock = { now: () => Date.now() + skew };
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			herdrRun: async (cmd) => {
-				herdrCalls.push(cmd);
-				throw new Error(`herdr must not run: ${cmd.join(" ")}`);
-			},
-			config: { ...home.config, ...options.config },
-			channels: [discordBinding(transport)],
-			clock,
-			log: createLogger({
-				sink: (line) => {
-					lines.push(line);
-					for (const check of [...checks]) check();
+		const daemon = new Daemon(
+			testDaemonOptions({
+				herdrRun: async (cmd) => {
+					herdrCalls.push(cmd);
+					throw new Error(`herdr must not run: ${cmd.join(" ")}`);
 				},
+				config: { ...home.config, ...options.config },
+				channels: [discordBinding(transport)],
 				clock,
-				redact,
+				log: createLogger({
+					sink: (line) => {
+						lines.push(line);
+						for (const check of [...checks]) check();
+					},
+					clock,
+					redact,
+				}),
+				bootId: "boot-task-headless",
+				// The [TASK] start gate (memory·disk) never depends on this machine: CI runners refuse on their own numbers.
+				taskSweepMs: 0,
+				gateSweepMs: 0,
+				pendingRetryMs: 1,
+				stopDrainMs: 250, // a held fake turn must not outwait `stop()` (the restart tests stop a daemon mid-turn)
+				sweepMs: 3_600_000, // sweeps are driven by the test
+				driverFactory: (origin, sessionDir) => {
+					const driver = new NotifyingDriver(checks, {
+						sessionDir,
+						store: sessions,
+						...(options.respond === undefined ? {} : { respond: options.respond }),
+						...(options.hold === true ? { holdTurns: true } : {}),
+					});
+					drivers.set(origin, driver);
+					held.push(driver);
+					built.set(origin, (built.get(origin) ?? 0) + 1);
+					return driver;
+				},
 			}),
-			ompVersion: "omp-test 0",
-			bootId: "boot-task-headless",
-			// The [TASK] start gate (memory·disk) never depends on this machine: CI runners refuse on their own numbers.
-			taskSweepMs: 0,
-			gateSweepMs: 0,
-			pendingRetryMs: 1,
-			stopDrainMs: 250, // a held fake turn must not outwait `stop()` (the restart tests stop a daemon mid-turn)
-			sweepMs: 3_600_000, // sweeps are driven by the test
-			driverFactory: (origin, sessionDir) => {
-				const driver = new NotifyingDriver(checks, {
-					sessionDir,
-					store: sessions,
-					...(options.respond === undefined ? {} : { respond: options.respond }),
-					...(options.hold === true ? { holdTurns: true } : {}),
-				});
-				drivers.set(origin, driver);
-				held.push(driver);
-				built.set(origin, (built.get(origin) ?? 0) + 1);
-				return driver;
-			},
-		});
+		);
 		daemons.push(daemon);
 		await daemon.start();
 		const repo = makeRepo(repos);

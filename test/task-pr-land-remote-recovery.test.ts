@@ -16,7 +16,7 @@ import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import { removeRemoteWorktree, syncRemoteBase } from "../src/tasks/host-sync";
 import { landTask } from "../src/tasks/land";
 import { discordBinding, GUILD, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { FakeGh } from "./helpers/fake-gh";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
@@ -201,44 +201,43 @@ async function build(): Promise<World> {
 			if (death?.at === "ssh-after" && death.match(words)) die(death.label);
 			return { code, stdout, stderr, timedOut: false };
 		};
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config,
-			channels: [discordBinding(transport)],
-			clock,
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			taskSweepMs: 0,
-			gateSweepMs: 0,
-			herdrRun,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			// The re-judgement is counted: a recovery must never run it.
-			taskLand: (row, deps) =>
-				landTask(row, {
-					...deps,
-					git: gitSeam,
-					judge: async () => {
-						judged.calls += 1;
-						return {
-							ok: true,
-							judgement: { problems: [], integrityWarnings: [] } as Partial<TaskJudgement> as TaskJudgement,
-						};
-					},
-				}),
-			prLand: {
-				tools: fake.tools,
-				seams: {
-					git: gitSeam,
-					address: (_ssh, repo) => repo,
-					checkLeaks,
-					gitleaks,
-					crash: (point) => {
-						if (death?.at === "seam" && death.point === point) die(point);
+		const daemon = new Daemon(
+			testDaemonOptions({
+				config,
+				channels: [discordBinding(transport)],
+				clock,
+				log: createLogger({ sink: () => undefined, clock, redact }),
+				taskSweepMs: 0,
+				gateSweepMs: 0,
+				herdrRun,
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+				// The re-judgement is counted: a recovery must never run it.
+				taskLand: (row, deps) =>
+					landTask(row, {
+						...deps,
+						git: gitSeam,
+						judge: async () => {
+							judged.calls += 1;
+							return {
+								ok: true,
+								judgement: { problems: [], integrityWarnings: [] } as Partial<TaskJudgement> as TaskJudgement,
+							};
+						},
+					}),
+				prLand: {
+					tools: fake.tools,
+					seams: {
+						git: gitSeam,
+						address: (_ssh, repo) => repo,
+						checkLeaks,
+						gitleaks,
+						crash: (point) => {
+							if (death?.at === "seam" && death.point === point) die(point);
+						},
 					},
 				},
-			},
-		});
+			}),
+		);
 		daemons.push(daemon);
 		await daemon.start();
 		return daemon;

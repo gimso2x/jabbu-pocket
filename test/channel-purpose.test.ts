@@ -22,7 +22,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 const CH = "111111111111111111"; // gitleaks:allow (fake snowflake)
 const PEER = "200000000000000001"; // gitleaks:allow (fake snowflake)
@@ -47,21 +47,20 @@ async function boot(): Promise<void> {
 	discord = new WaitingDiscordTransport();
 	discord.setChannel({ id: CH, type: 0, guildId: GUILD });
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config,
-		channels: [discordBinding(discord)],
-		log: createLogger({ sink: () => {}, clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		driverFactory: (_origin, sessionDir) => {
-			const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: false });
-			drivers.push(driver);
-			return driver;
-		},
-	});
+	daemon = new Daemon(
+		testDaemonOptions({
+			config,
+			channels: [discordBinding(discord)],
+			log: createLogger({ sink: () => {}, clock, redact }),
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: false });
+				drivers.push(driver);
+				return driver;
+			},
+		}),
+	);
 	await daemon.start();
 }
 

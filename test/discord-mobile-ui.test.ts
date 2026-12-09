@@ -28,7 +28,7 @@ import { executeQuotaReset } from "../src/ops/quota-reset";
 import { redact } from "../src/redact";
 import { discordBinding, GUILD, makeHome, OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { echoes } from "./helpers/turn-prompt";
 
@@ -463,48 +463,49 @@ describe("4. E2E Daemon SelectMenu 피커 흐름", () => {
 			});
 		};
 		const config = { ...home.config, ...(opts?.configPatch ?? {}) } as JabbuConfig;
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config,
-			channels: [discordBinding(transport)],
-			agyPool: opts?.agyPool,
-			clock: opts?.clockNow === undefined ? undefined : { now: opts.clockNow },
-			driverFactory: (_originKey, sessionDir) => {
-				const base = new FakeOmpDriver({
-					sessionDir,
-					models: opts?.models ?? ["fake/alpha", "fake/beta"],
-					holdTurns: opts?.holdTurns,
-				});
-				const origPrompt = base.prompt.bind(base);
-				base.prompt = async (text: string) => {
-					const opRef = await origPrompt(text);
-					for (const waiter of promptWaiters.splice(0)) waiter();
-					return opRef;
-				};
-				if (opts?.failNextModel !== undefined) {
-					const origOnFinal = base.onFinal.bind(base);
-					let seenFail = false;
-					base.onFinal = (fn: (final: OmpFinal) => void) =>
-						origOnFinal((f) => {
-							if (!seenFail) {
-								seenFail = true;
-								fn({ opRef: f.opRef, status: "error", text: "", error: opts.failNextModel });
-								return;
-							}
-							fn(f);
-						});
-				}
-				drivers.push(base);
-				return base;
-			},
-			log: createLogger({ sink: () => undefined, clock: { now: opts?.clockNow ?? (() => Date.now()) }, redact }),
-			ompVersion: "0.0.0-test",
-			bootId: "picker-test",
-			sweepMs: 3_600_000,
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			pendingRetryMs: 1,
-		});
+		const daemon = new Daemon(
+			testDaemonOptions({
+				config,
+				channels: [discordBinding(transport)],
+				agyPool: opts?.agyPool,
+				clock: opts?.clockNow === undefined ? undefined : { now: opts.clockNow },
+				driverFactory: (_originKey, sessionDir) => {
+					const base = new FakeOmpDriver({
+						sessionDir,
+						models: opts?.models ?? ["fake/alpha", "fake/beta"],
+						holdTurns: opts?.holdTurns,
+					});
+					const origPrompt = base.prompt.bind(base);
+					base.prompt = async (text: string) => {
+						const opRef = await origPrompt(text);
+						for (const waiter of promptWaiters.splice(0)) waiter();
+						return opRef;
+					};
+					if (opts?.failNextModel !== undefined) {
+						const origOnFinal = base.onFinal.bind(base);
+						let seenFail = false;
+						base.onFinal = (fn: (final: OmpFinal) => void) =>
+							origOnFinal((f) => {
+								if (!seenFail) {
+									seenFail = true;
+									fn({ opRef: f.opRef, status: "error", text: "", error: opts.failNextModel });
+									return;
+								}
+								fn(f);
+							});
+					}
+					drivers.push(base);
+					return base;
+				},
+				log: createLogger({ sink: () => undefined, clock: { now: opts?.clockNow ?? (() => Date.now()) }, redact }),
+				ompVersion: "0.0.0-test",
+				bootId: "picker-test",
+				sweepMs: 3_600_000,
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+				pendingRetryMs: 1,
+			}),
+		);
 		await daemon.start();
 		cleanups.push(() => daemon.stop());
 		return { home, transport, daemon, drivers, waitForPromptCount };

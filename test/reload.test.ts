@@ -34,7 +34,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { echoes } from "./helpers/turn-prompt";
 
@@ -60,20 +60,20 @@ async function startReloadDaemon(
 ): Promise<Daemon> {
 	const clock = { now: () => Date.now() };
 	const sessions = new FakeSessionStore();
-	const started = new Daemon({
-		...daemonTestOptions(),
-		config: home.config,
-		channels: [discordBinding(new WaitingDiscordTransport())],
-		clock,
-		log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId,
-		sweepMs: 3_600_000,
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		...over,
-	});
+	const started = new Daemon(
+		testDaemonOptions({
+			config: home.config,
+			channels: [discordBinding(new WaitingDiscordTransport())],
+			clock,
+			log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
+			bootId,
+			sweepMs: 3_600_000,
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			...over,
+		}),
+	);
 	daemon = started;
 	await started.start();
 	return started;
@@ -486,19 +486,19 @@ test("reloading a config that turns wikiNotes on backfills the last three days o
 				: [];
 		const clock = { now: () => Date.now() };
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			clock,
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot-reload-wiki",
-			sweepMs: 3_600_000,
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(new WaitingDiscordTransport())],
+				clock,
+				log: createLogger({ sink: () => undefined, clock, redact }),
+				bootId: "boot-reload-wiki",
+				sweepMs: 3_600_000,
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			}),
+		);
 		await daemon.start();
 		// Notes off at boot: closing a task writes nothing.
 		const repo = makeRepo(repos);

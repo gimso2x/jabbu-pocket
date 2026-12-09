@@ -26,7 +26,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { LANE_START, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -146,29 +146,28 @@ describe("lanes inside the daemon: pause settles in the core (AC-2, AC-4, AC-5, 
 	async function startDaemon(
 		options: { hold?: boolean; pendingRetryMs?: number; clock?: { now(): number } } = {},
 	): Promise<Daemon> {
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: {
-				...home.config,
-				channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
-			},
-			...(options.pendingRetryMs === undefined ? {} : { pendingRetryMs: options.pendingRetryMs }),
-			...(options.clock === undefined ? {} : { clock: options.clock }),
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			stopDrainMs: 10,
-			driverFactory: (origin, sessionDir) => {
-				const driver = new FakeOmpDriver({
-					sessionDir,
-					store: sessions,
-					...(options.hold === true ? { holdTurns: true } : {}),
-				});
-				drivers.set(origin, driver);
-				return driver;
-			},
-		});
+		const daemon = new Daemon(
+			testDaemonOptions({
+				config: {
+					...home.config,
+					channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
+				},
+				...(options.pendingRetryMs === undefined ? {} : { pendingRetryMs: options.pendingRetryMs }),
+				...(options.clock === undefined ? {} : { clock: options.clock }),
+				channels: [discordBinding(transport)],
+				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+				stopDrainMs: 10,
+				driverFactory: (origin, sessionDir) => {
+					const driver = new FakeOmpDriver({
+						sessionDir,
+						store: sessions,
+						...(options.hold === true ? { holdTurns: true } : {}),
+					});
+					drivers.set(origin, driver);
+					return driver;
+				},
+			}),
+		);
 		daemons.push(daemon);
 		await daemon.start();
 		return daemon;

@@ -23,7 +23,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -124,30 +124,29 @@ describe("lane attach / detach through the daemon", () => {
 
 	async function startDaemon(): Promise<Daemon> {
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: {
-				...home.config,
-				channels: {
-					discord: {
-						...(home.config.channels.discord as NonNullable<typeof home.config.channels.discord>),
-						laneChannelId: CHANNEL,
+		daemon = new Daemon(
+			testDaemonOptions({
+				config: {
+					...home.config,
+					channels: {
+						discord: {
+							...(home.config.channels.discord as NonNullable<typeof home.config.channels.discord>),
+							laneChannelId: CHANNEL,
+						},
 					},
 				},
-			},
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => Date.now() }, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			stopDrainMs: 10,
-			pidAlive: (pid) => alivePids.has(pid),
-			attachStartedAt: (pid) => startedAt.get(pid),
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new FileSessionDriver({ sessionDir, store: sessions, holdTurns: true });
-				drivers.push(driver);
-				return driver;
-			},
-		});
+				channels: [discordBinding(transport)],
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => Date.now() }, redact }),
+				stopDrainMs: 10,
+				pidAlive: (pid) => alivePids.has(pid),
+				attachStartedAt: (pid) => startedAt.get(pid),
+				driverFactory: (_origin, sessionDir) => {
+					const driver = new FileSessionDriver({ sessionDir, store: sessions, holdTurns: true });
+					drivers.push(driver);
+					return driver;
+				},
+			}),
+		);
 		await daemon.start();
 		return daemon;
 	}

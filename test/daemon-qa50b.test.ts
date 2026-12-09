@@ -24,7 +24,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { isRoot } from "./helpers/privileges";
@@ -57,15 +57,14 @@ async function startDaemon(): Promise<Daemon> {
 	const sessions = new FakeSessionStore();
 	const clock = { now: () => Date.now() };
 	transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config: home.config,
-		channels: [discordBinding(transport)],
-		log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-	});
+	daemon = new Daemon(
+		testDaemonOptions({
+			config: home.config,
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		}),
+	);
 	await daemon.start();
 	return daemon;
 }
@@ -123,16 +122,15 @@ describe("qa-r #16: the restart notice waits for the IPC server", () => {
 		const sessions = new FakeSessionStore();
 		const clock = { now: () => Date.now() };
 		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			// The backfill only runs with wiki notes on; notes go under the test home, never the real agent dir.
-			config: { ...home.config, wikiNotes: { client: "test", agentDir: join(home.dir, "agent") } },
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		daemon = new Daemon(
+			testDaemonOptions({
+				// The backfill only runs with wiki notes on; notes go under the test home, never the real agent dir.
+				config: { ...home.config, wikiNotes: { client: "test", agentDir: join(home.dir, "agent") } },
+				channels: [discordBinding(transport)],
+				log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			}),
+		);
 		const starting = daemon.start();
 		// The socket appears at IPC start, just before the backfill: the stop lands inside the pass.
 		const deadline = Date.now() + 5_000;

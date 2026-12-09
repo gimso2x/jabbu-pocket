@@ -16,7 +16,7 @@ import { redact } from "../src/redact";
 import { openDeliveryLedger, openStore, type Store } from "../src/store/db";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { runCliCapture } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { FakeClock } from "./helpers/fake-clock";
 
 const OWNER = "100000000000000001";
@@ -432,15 +432,15 @@ describe("the daemon holds and notices (real pump, real adapter)", () => {
 
 	async function startDaemonOn(home: TestHome, transport: WaitingDiscordTransport): Promise<Daemon> {
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: BOOT_ID,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		const daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(transport)],
+				log: createLogger({ sink: () => undefined, clock, redact }),
+				bootId: BOOT_ID,
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			}),
+		);
 		daemons.push(daemon);
 		await daemon.start();
 		return daemon;

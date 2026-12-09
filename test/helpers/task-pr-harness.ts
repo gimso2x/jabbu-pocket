@@ -16,7 +16,7 @@ import type { TaskEvaluation } from "../../src/tasks/evaluate";
 import { landTask } from "../../src/tasks/land";
 import type { TaskRow } from "../../src/tasks/ledger";
 import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./bot-home";
-import { daemonTestOptions } from "./disk";
+import { testDaemonOptions } from "./disk";
 import { FakeGh } from "./fake-gh";
 import { git } from "./git-fixtures";
 
@@ -191,48 +191,47 @@ export class TaskPrWorld {
 			}));
 			return { code: 0, stdout: cmd.includes("list") ? JSON.stringify({ result: { agents } }) : "{}", timedOut: false };
 		};
-		this.daemon = new Daemon({
-			...daemonTestOptions(),
-			config: {
-				...this.home.config,
-				herdr: { bin: "herdr" },
-				recordsRepo: this.records,
-				lanes: { land: { [this.repo]: { mode: "pr", ...(requiredChecks === undefined ? {} : { requiredChecks }) } } },
-				...(autoLand ? { taskAutoLand: { repos: [this.repo] } } : {}),
-			},
-			channels: [discordBinding(this.transport)],
-			log: createLogger({ sink: (line) => this.logLines.push(line), clock: this.clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			clock: this.clock,
-			taskSweepMs: 0,
-			herdrRun,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: this.#sessions }),
-			taskLand: (row, deps) =>
-				landTask(row, {
-					...deps,
-					git: gitSeam,
-					judge: (task, options) => {
-						this.judgeCalls.push({ row: task, options });
-						return this.judge(task, options);
-					},
-				}),
-			prLand: {
-				tools: this.fake.tools,
-				seams: {
-					git: gitSeam,
-					gitleaks: this.#gitleaks(),
-					checkLeaks: (input) => {
-						this.leakInputs.push(input);
-						return checkLeaks(input);
-					},
-					crash: (point) => {
-						this.crashes.push(point);
-						if (this.crashAt === point) throw new Died(point);
+		this.daemon = new Daemon(
+			testDaemonOptions({
+				config: {
+					...this.home.config,
+					herdr: { bin: "herdr" },
+					recordsRepo: this.records,
+					lanes: { land: { [this.repo]: { mode: "pr", ...(requiredChecks === undefined ? {} : { requiredChecks }) } } },
+					...(autoLand ? { taskAutoLand: { repos: [this.repo] } } : {}),
+				},
+				channels: [discordBinding(this.transport)],
+				log: createLogger({ sink: (line) => this.logLines.push(line), clock: this.clock, redact }),
+				clock: this.clock,
+				taskSweepMs: 0,
+				herdrRun,
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: this.#sessions }),
+				taskLand: (row, deps) =>
+					landTask(row, {
+						...deps,
+						git: gitSeam,
+						judge: (task, options) => {
+							this.judgeCalls.push({ row: task, options });
+							return this.judge(task, options);
+						},
+					}),
+				prLand: {
+					tools: this.fake.tools,
+					seams: {
+						git: gitSeam,
+						gitleaks: this.#gitleaks(),
+						checkLeaks: (input) => {
+							this.leakInputs.push(input);
+							return checkLeaks(input);
+						},
+						crash: (point) => {
+							this.crashes.push(point);
+							if (this.crashAt === point) throw new Died(point);
+						},
 					},
 				},
-			},
-		});
+			}),
+		);
 		await this.daemon.start();
 	}
 

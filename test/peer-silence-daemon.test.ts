@@ -11,7 +11,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { PEER_SILENCE_OP_PREFIX } from "../src/store/db";
 import { discordBinding, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 const PEER = "200000000000000001";
 const GUILD = "300000000000000001";
@@ -60,26 +60,26 @@ async function boot(config: JabbuConfig, discord: WaitingDiscordTransport): Prom
 	const sessions = new FakeSessionStore();
 	const channels: ChannelBinding[] = [discordBinding(discord, { peerBots: config.channels.discord?.peerBots })];
 	const clock = { now: () => now };
-	const started = new Daemon({
-		...daemonTestOptions(),
-		config,
-		channels,
-		clock,
-		log: createLogger({
-			sink: (line) => {
-				lines.push(line);
-				for (const waiter of [...waiters]) waiter();
-			},
+	const started = new Daemon(
+		testDaemonOptions({
+			config,
+			channels,
 			clock,
-			redact,
+			log: createLogger({
+				sink: (line) => {
+					lines.push(line);
+					for (const waiter of [...waiters]) waiter();
+				},
+				clock,
+				redact,
+			}),
+			bootId: "boot-peer-silence",
+			stopDrainMs: 0,
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		}),
-		ompVersion: "omp-test 0",
-		bootId: "boot-peer-silence",
-		stopDrainMs: 0,
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-	});
+	);
 	daemon = started;
 	await started.start();
 	await waitForLog("event=peer_silence_armed");

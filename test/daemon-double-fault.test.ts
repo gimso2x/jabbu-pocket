@@ -16,7 +16,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 const BOOT_ID = "kernel-boot-id";
 const clock = { now: () => Date.now() };
@@ -66,15 +66,15 @@ function logTap(): { lines: string[]; sink: (line: string) => void; until(needle
 }
 
 function newDaemon(transport: WaitingDiscordTransport, tap: ReturnType<typeof logTap>): Daemon {
-	const daemon = new Daemon({
-		...daemonTestOptions(),
-		config: home.config,
-		channels: [discordBinding(transport)],
-		log: createLogger({ sink: tap.sink, clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: BOOT_ID,
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-	});
+	const daemon = new Daemon(
+		testDaemonOptions({
+			config: home.config,
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: tap.sink, clock, redact }),
+			bootId: BOOT_ID,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		}),
+	);
 	daemons.push(daemon);
 	return daemon;
 }

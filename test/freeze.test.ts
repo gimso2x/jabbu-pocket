@@ -18,7 +18,7 @@ import { collectGates, ORIGIN_SILENT_MS } from "../src/ops/gates";
 import { redact } from "../src/redact";
 import { SKILL_REVIEW_ORIGIN } from "../src/review/skills";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { isRoot } from "./helpers/privileges";
 import { echoes } from "./helpers/turn-prompt";
 
@@ -315,15 +315,14 @@ describe("daemon under freeze", () => {
 		writeFreeze(home.dir, { reason: "test", by: "cli", now: Date.now() });
 		const sessions = new FakeSessionStore();
 		const transport = new WaitingDiscordTransport();
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(transport)],
+				log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			}),
+		);
 		await daemon.start();
 		await daemon.inject({ origin: `discord/dm/${OWNER_DM}`, asOwner: true, text: "안녕" });
 		await transport.waitForPosts((posted) => echoes("안녕")(posted));
@@ -339,17 +338,16 @@ describe("daemon under freeze", () => {
 
 		const transport = new WaitingDiscordTransport();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: loaded,
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		daemon = new Daemon(
+			testDaemonOptions({
+				config: loaded,
+				channels: [discordBinding(transport)],
+				log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			}),
+		);
 		await daemon.start();
 	});
 
@@ -360,22 +358,21 @@ describe("daemon under freeze", () => {
 		const lines: string[] = [];
 		const origins: string[] = [];
 		const clock = { now: () => Date.now() };
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(transport)],
-			clock,
-			log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			sweepMs: 3_600_000,
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			driverFactory: (origin, sessionDir) => {
-				origins.push(origin);
-				return new FakeOmpDriver({ sessionDir, store: sessions });
-			},
-		});
+		daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(transport)],
+				clock,
+				log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
+				sweepMs: 3_600_000,
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+				driverFactory: (origin, sessionDir) => {
+					origins.push(origin);
+					return new FakeOmpDriver({ sessionDir, store: sessions });
+				},
+			}),
+		);
 		await daemon.start();
 		await daemon.inject({ origin: `discord/dm/${OWNER_DM}`, asOwner: true, text: "!distill" });
 		await transport.waitForPosts((posted) => posted.includes("동결 중"));
@@ -426,30 +423,29 @@ describe("autonomous rows under freeze", () => {
 	const boot = async (): Promise<Daemon> => {
 		const sessions = new FakeSessionStore();
 		const clock = { now: () => t };
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			clock,
-			log: createLogger({
-				sink: (line) => {
-					lines.push(line);
-					for (const wake of [...waiters]) wake();
-				},
+		daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(new WaitingDiscordTransport())],
 				clock,
-				redact,
+				log: createLogger({
+					sink: (line) => {
+						lines.push(line);
+						for (const wake of [...waiters]) wake();
+					},
+					clock,
+					redact,
+				}),
+				sweepMs: 3_600_000,
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+				pendingRetryMs: 60_000,
+				driverFactory: (origin, sessionDir) => {
+					started.push(origin);
+					return new FakeOmpDriver({ sessionDir, store: sessions });
+				},
 			}),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			sweepMs: 3_600_000,
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			pendingRetryMs: 60_000,
-			driverFactory: (origin, sessionDir) => {
-				started.push(origin);
-				return new FakeOmpDriver({ sessionDir, store: sessions });
-			},
-		});
+		);
 		await daemon.start();
 		return daemon;
 	};

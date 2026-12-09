@@ -21,7 +21,7 @@ import {
 } from "../src/tasks/notify";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 const GUILD = "300000000000000001";
 const CH = "111111111111111111";
@@ -44,15 +44,14 @@ beforeEach(async () => {
 	port = new DiscordChannel(discord, { ownerUserId: OWNER });
 	const sessions = new FakeSessionStore();
 	const channels: ChannelBinding[] = [new DiscordBinding(port)];
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config: home.config,
-		channels,
-		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-	});
+	daemon = new Daemon(
+		testDaemonOptions({
+			config: home.config,
+			channels,
+			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		}),
+	);
 	await daemon.start();
 });
 

@@ -13,7 +13,7 @@ import { redact } from "../src/redact";
 import { Store } from "../src/store/db";
 import { ledgerDay } from "../src/turn/cost-cap";
 import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { echoes } from "./helpers/turn-prompt";
 
 const DISCORD_DM = "123456789012345678"; // gitleaks:allow (fake snowflake)
@@ -39,19 +39,18 @@ async function boot(config: JabbuConfig): Promise<void> {
 	discord = new WaitingDiscordTransport();
 	discord.setChannel({ id: DISCORD_CH, type: 0, guildId: GUILD });
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config,
-		channels: [discordBinding(discord)],
-		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
-		gateSweepMs: 1,
-		driverFactory: (origin, sessionDir) => {
-			driverOrigins.push(origin);
-			return new FakeOmpDriver({ sessionDir, store: sessions });
-		},
-	});
+	daemon = new Daemon(
+		testDaemonOptions({
+			config,
+			channels: [discordBinding(discord)],
+			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+			gateSweepMs: 1,
+			driverFactory: (origin, sessionDir) => {
+				driverOrigins.push(origin);
+				return new FakeOmpDriver({ sessionDir, store: sessions });
+			},
+		}),
+	);
 	await daemon.start();
 }
 

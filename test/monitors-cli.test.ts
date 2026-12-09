@@ -19,7 +19,7 @@ import {
 } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { writeExecScript } from "./helpers/write-exec-script";
 
 const clock = { now: () => Date.now() };
@@ -646,16 +646,15 @@ describe("daemon with monitors", () => {
 	test("an at monitor that is due posts exactly one top-level ⏰ message", async () => {
 		const transport = new WaitingDiscordTransport();
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			driverFactory: (_origin, sessionDir) =>
-				new FakeOmpDriver({ sessionDir, store: sessions, respond: () => "시험 알림 nonce-42" }),
-		});
+		const daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(transport)],
+				log: createLogger({ sink: () => undefined, clock, redact }),
+				driverFactory: (_origin, sessionDir) =>
+					new FakeOmpDriver({ sessionDir, store: sessions, respond: () => "시험 알림 nonce-42" }),
+			}),
+		);
 		try {
 			await daemon.start();
 			daemon.store.ensureOrigin(`discord/dm/${OWNER_DM}`, "sess/owner-dm");

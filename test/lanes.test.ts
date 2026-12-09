@@ -45,7 +45,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
-import { daemonTestOptions, ROOMY_STATFS } from "./helpers/disk";
+import { ROOMY_STATFS, testDaemonOptions } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -1831,24 +1831,23 @@ describe("lanes inside the daemon", () => {
 
 	async function startDaemon(maxLanes?: number): Promise<Daemon> {
 		const clock = { now: () => Date.now() };
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			// Lanes open in the server channel; a DM conversation asks for them there.
-			config: {
-				...home.config,
-				channels: { discord: { ...(home.config.channels.discord as object), laneChannelId: CHANNEL } as never },
-			},
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			driverFactory: (origin, sessionDir) => {
-				const driver = new FakeOmpDriver({ sessionDir, store: sessions });
-				drivers.set(origin, driver);
-				return driver;
-			},
-			...(maxLanes === undefined ? {} : { maxLanes }),
-		});
+		const daemon = new Daemon(
+			testDaemonOptions({
+				// Lanes open in the server channel; a DM conversation asks for them there.
+				config: {
+					...home.config,
+					channels: { discord: { ...(home.config.channels.discord as object), laneChannelId: CHANNEL } as never },
+				},
+				channels: [discordBinding(transport)],
+				log: createLogger({ sink: () => undefined, clock, redact }),
+				driverFactory: (origin, sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions });
+					drivers.set(origin, driver);
+					return driver;
+				},
+				...(maxLanes === undefined ? {} : { maxLanes }),
+			}),
+		);
 		daemons.push(daemon);
 		await daemon.start();
 		return daemon;

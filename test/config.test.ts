@@ -20,7 +20,7 @@ import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { PROMPT_LANGUAGES } from "../src/safety/prompt-language";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 let home: string;
@@ -1537,16 +1537,15 @@ describe("Discord-only: no other platform configured", () => {
 		expect(channels.map((binding) => binding.port.platform)).toEqual(["discord"]);
 
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config,
-			channels,
-			log,
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			gateSweepMs: 0,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		const daemon = new Daemon(
+			testDaemonOptions({
+				config,
+				channels,
+				log,
+				gateSweepMs: 0,
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			}),
+		);
 		try {
 			await daemon.start();
 		} finally {

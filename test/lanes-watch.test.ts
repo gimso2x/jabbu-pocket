@@ -14,7 +14,7 @@ import { ompSessionDirFor } from "../src/omp/session-dir";
 import { redact } from "../src/redact";
 import { TASK_SCHEMA } from "../src/tasks/ledger-schema";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 const LANE = "watch-lane";
 const LANE_ORIGIN = `jabbu/work/${LANE}`;
@@ -323,25 +323,25 @@ describe("daemon session_file op", () => {
 		const drivers: FakeOmpDriver[] = [];
 		const started = Promise.withResolvers<void>();
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			log: createLogger({
-				sink: (line) => {
-					if (line.includes("event=turn_start")) started.resolve();
+		daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(new WaitingDiscordTransport())],
+				log: createLogger({
+					sink: (line) => {
+						if (line.includes("event=turn_start")) started.resolve();
+					},
+					clock: { now: () => Date.now() },
+					redact,
+				}),
+				bootId: "kernel-boot-id",
+				driverFactory: (_origin, sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true, sessionFile: openFile });
+					drivers.push(driver);
+					return driver;
 				},
-				clock: { now: () => Date.now() },
-				redact,
 			}),
-			ompVersion: "omp-test 0",
-			bootId: "kernel-boot-id",
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true, sessionFile: openFile });
-				drivers.push(driver);
-				return driver;
-			},
-		});
+		);
 		expect(await callDaemon(daemon.socketPath, { op: "session_file", origin: ORIGIN }).catch(() => "down")).toBe(
 			"down",
 		);

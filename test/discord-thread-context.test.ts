@@ -11,7 +11,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { discordBinding, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { turnPrompt } from "./helpers/turn-prompt";
 
 const BOT = "500000000000000000";
@@ -39,25 +39,25 @@ async function boot(threadContextTimeoutMs?: number): Promise<void> {
 	if (configured === undefined) throw new Error("makeHome without channels.discord");
 	const sessions = new FakeSessionStore();
 	const clock = { now: () => Date.now() };
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config: { ...home.config, channels: { ...home.config.channels, discord: { ...configured, peerBots } } },
-		channels: [discordBinding(discord, { peerBots })],
-		clock,
-		log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot-discord-ctx",
-		...(threadContextTimeoutMs === undefined ? {} : { threadContextTimeoutMs }),
-		stopDrainMs: 0,
-		sweepMs: 3_600_000,
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		driverFactory: (_origin, sessionDir) => {
-			const driver = new FakeOmpDriver({ sessionDir, store: sessions });
-			drivers.push(driver);
-			return driver;
-		},
-	});
+	daemon = new Daemon(
+		testDaemonOptions({
+			config: { ...home.config, channels: { ...home.config.channels, discord: { ...configured, peerBots } } },
+			channels: [discordBinding(discord, { peerBots })],
+			clock,
+			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+			bootId: "boot-discord-ctx",
+			...(threadContextTimeoutMs === undefined ? {} : { threadContextTimeoutMs }),
+			stopDrainMs: 0,
+			sweepMs: 3_600_000,
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new FakeOmpDriver({ sessionDir, store: sessions });
+				drivers.push(driver);
+				return driver;
+			},
+		}),
+	);
 	await daemon.start();
 }
 

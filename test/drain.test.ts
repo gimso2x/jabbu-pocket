@@ -35,7 +35,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { echoes, turnPrompt } from "./helpers/turn-prompt";
 
 const DM = OWNER_DM;
@@ -69,31 +69,31 @@ async function boot(holdTurns: boolean): Promise<Daemon> {
 	transport = new WaitingDiscordTransport();
 	transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 	transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
-	const started = new Daemon({
-		...daemonTestOptions(),
-		config: home.config,
-		channels: [discordBinding(transport)],
-		clock,
-		log: createLogger({
-			sink: (line) => {
-				logs.push(line);
-				for (const waiter of [...waiters]) waiter();
-			},
+	const started = new Daemon(
+		testDaemonOptions({
+			config: home.config,
+			channels: [discordBinding(transport)],
 			clock,
-			redact,
+			log: createLogger({
+				sink: (line) => {
+					logs.push(line);
+					for (const waiter of [...waiters]) waiter();
+				},
+				clock,
+				redact,
+			}),
+			bootId: `boot-${drivers.length}`,
+			sweepMs: 3_600_000, // sweeps are driven by the test
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			stopDrainMs: 250, // held fake turns must not outwait the afterEach hook at shutdown
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns });
+				drivers.push(driver);
+				return driver;
+			},
 		}),
-		ompVersion: "omp-test 0",
-		bootId: `boot-${drivers.length}`,
-		sweepMs: 3_600_000, // sweeps are driven by the test
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		stopDrainMs: 250, // held fake turns must not outwait the afterEach hook at shutdown
-		driverFactory: (_origin, sessionDir) => {
-			const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns });
-			drivers.push(driver);
-			return driver;
-		},
-	});
+	);
 	await started.start();
 	return started;
 }

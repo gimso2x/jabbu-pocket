@@ -13,7 +13,7 @@ import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { makeHome, OWNER, PendingDiscordTransport, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { echoes } from "./helpers/turn-prompt";
 
 const DISCORD_DM = "123456789012345678"; // gitleaks:allow (fake snowflake)
@@ -63,22 +63,21 @@ async function boot(
 	if (discord !== undefined) {
 		channels.push(new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }), discordOptions));
 	}
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config,
-		channels,
-		log: createLogger({
-			sink: (line) => {
-				logs.push(line);
-				for (const waiter of [...logWaiters]) waiter();
-			},
-			clock,
-			redact,
+	daemon = new Daemon(
+		testDaemonOptions({
+			config,
+			channels,
+			log: createLogger({
+				sink: (line) => {
+					logs.push(line);
+					for (const waiter of [...logWaiters]) waiter();
+				},
+				clock,
+				redact,
+			}),
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		}),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-	});
+	);
 	await daemon.start();
 }
 

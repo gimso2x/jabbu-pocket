@@ -18,7 +18,7 @@ import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { BOT, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { runCliCapture } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111"; // gitleaks:allow (fake snowflake)
 const THREAD = "222222222222222222"; // gitleaks:allow (fake snowflake)
@@ -86,17 +86,16 @@ describe("timers on a daemon", () => {
 	async function boot(over: HookTransport): Promise<Daemon> {
 		const sessions = new FakeSessionStore();
 		const channel = new DiscordChannel(over, { ownerUserId: OWNER, peerBots: [{ userId: PEER }] });
-		const started = new Daemon({
-			...daemonTestOptions(),
-			config: config(),
-			channels: [new DiscordBinding(channel, { peerPartWaitMs: 0 })],
-			clock,
-			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			sweepMs: 3_600_000,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		const started = new Daemon(
+			testDaemonOptions({
+				config: config(),
+				channels: [new DiscordBinding(channel, { peerPartWaitMs: 0 })],
+				clock,
+				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+				sweepMs: 3_600_000,
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			}),
+		);
 		await started.start();
 		return started;
 	}

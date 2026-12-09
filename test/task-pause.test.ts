@@ -31,7 +31,7 @@ import {
 } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -453,29 +453,32 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 		agentStatus = new Map();
 		repos = [];
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: { ...home.config, herdr: {} },
-			herdrRun: async (cmd, opts) => {
-				herdrCalls.push(cmd);
-				herdrTimeouts.push(opts?.timeoutMs);
-				if (cmd[1] === "agent" && cmd[2] === "list") {
-					const agents = [...agentStatus].map(([name, agent_status]) => ({ name, pane_id: `p-${name}`, agent_status }));
-					return { code: 0, stdout: JSON.stringify({ result: { agents } }), timedOut: false };
-				}
-				return { code: 0, stdout: "", timedOut: false };
-			},
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			stopDrainMs: 10,
-			driverFactory: (origin, sessionDir) => {
-				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
-				drivers.set(origin, driver);
-				return driver;
-			},
-		});
+		daemon = new Daemon(
+			testDaemonOptions({
+				config: { ...home.config, herdr: {} },
+				herdrRun: async (cmd, opts) => {
+					herdrCalls.push(cmd);
+					herdrTimeouts.push(opts?.timeoutMs);
+					if (cmd[1] === "agent" && cmd[2] === "list") {
+						const agents = [...agentStatus].map(([name, agent_status]) => ({
+							name,
+							pane_id: `p-${name}`,
+							agent_status,
+						}));
+						return { code: 0, stdout: JSON.stringify({ result: { agents } }), timedOut: false };
+					}
+					return { code: 0, stdout: "", timedOut: false };
+				},
+				channels: [discordBinding(transport)],
+				log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
+				stopDrainMs: 10,
+				driverFactory: (origin, sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
+					drivers.set(origin, driver);
+					return driver;
+				},
+			}),
+		);
 		await daemon.start();
 	});
 

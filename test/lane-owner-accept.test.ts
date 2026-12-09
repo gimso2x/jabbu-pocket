@@ -22,7 +22,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -435,22 +435,21 @@ describe("daemon thread '닫아' routing (AC-3)", () => {
 		const drivers = new Map<string, FakeOmpDriver>();
 		const clock = { now: () => Date.now() };
 		const logs: string[] = [];
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: {
-				...home.config,
-				channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
-			},
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			driverFactory: (origin, sessionDir) => {
-				const driver = new FakeOmpDriver({ sessionDir, store: sessions });
-				drivers.set(origin, driver);
-				return driver;
-			},
-		});
+		const daemon = new Daemon(
+			testDaemonOptions({
+				config: {
+					...home.config,
+					channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
+				},
+				channels: [discordBinding(transport)],
+				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+				driverFactory: (origin, sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions });
+					drivers.set(origin, driver);
+					return driver;
+				},
+			}),
+		);
 		daemons.push(daemon);
 		await daemon.start();
 

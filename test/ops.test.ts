@@ -68,7 +68,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
 import { FakeClock } from "./helpers/fake-clock";
 import { ListeningDriver } from "./helpers/listening-driver";
@@ -839,26 +839,25 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 		context?: FakeOmpDriverOptions["context"],
 	): Promise<void> {
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(transport)],
-			clock,
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new OpsDriver({
-					sessionDir,
-					store: sessions,
-					holdTurns,
-					...(toolCalls ? { toolCalls } : {}),
-					...(context ? { context } : {}),
-				});
-				drivers.push(driver);
-				return driver;
-			},
-		});
+		daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(transport)],
+				clock,
+				log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+				driverFactory: (_origin, sessionDir) => {
+					const driver = new OpsDriver({
+						sessionDir,
+						store: sessions,
+						holdTurns,
+						...(toolCalls ? { toolCalls } : {}),
+						...(context ? { context } : {}),
+					});
+					drivers.push(driver);
+					return driver;
+				},
+			}),
+		);
 		await daemon.start();
 	}
 
@@ -1110,37 +1109,36 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	): void {
 		const sessions = new FakeSessionStore();
 		const failPrompts = options.failPrompts ?? 0;
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(transport)],
-			clock,
-			// The fake clock is wall and mono at once: without this the gate sweep would read the real
-			// performance.now(), and a fake-clock advance would look like a clock jump (r48 F1/F2).
-			monoNow: () => clock.now(),
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			bootBackup:
-				options.defaultBootBackup === true
-					? undefined
-					: (options.bootBackup ??
-						(() => {
-							throw new BackupError("vacuum_failed", "boot backup off in this test");
-						})),
-			...(options.gateSweepMs === undefined ? {} : { gateSweepMs: options.gateSweepMs }),
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new OpsDriver({
-					sessionDir,
-					store: sessions,
-					...(options.holdTurns === true ? { holdTurns: true } : {}),
-					...(options.driverEvents === undefined ? {} : { events: options.driverEvents }),
-				});
-				driver.failPrompts = failPrompts;
-				drivers.push(driver);
-				return driver;
-			},
-		});
+		daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(transport)],
+				clock,
+				// The fake clock is wall and mono at once: without this the gate sweep would read the real
+				// performance.now(), and a fake-clock advance would look like a clock jump (r48 F1/F2).
+				monoNow: () => clock.now(),
+				log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+				bootBackup:
+					options.defaultBootBackup === true
+						? undefined
+						: (options.bootBackup ??
+							(() => {
+								throw new BackupError("vacuum_failed", "boot backup off in this test");
+							})),
+				...(options.gateSweepMs === undefined ? {} : { gateSweepMs: options.gateSweepMs }),
+				driverFactory: (_origin, sessionDir) => {
+					const driver = new OpsDriver({
+						sessionDir,
+						store: sessions,
+						...(options.holdTurns === true ? { holdTurns: true } : {}),
+						...(options.driverEvents === undefined ? {} : { events: options.driverEvents }),
+					});
+					driver.failPrompts = failPrompts;
+					drivers.push(driver);
+					return driver;
+				},
+			}),
+		);
 	}
 
 	async function startDaemon(options: Parameters<typeof buildDaemon>[0] = {}): Promise<void> {
@@ -2643,24 +2641,23 @@ describe.each([
 		clock.t = Date.now();
 		const prompts: string[] = [];
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			clock,
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new OpsDriver({ sessionDir, store: sessions });
-				const prompt = driver.prompt.bind(driver);
-				driver.prompt = async (text) => {
-					prompts.push(text);
-					return prompt(text);
-				};
-				return driver;
-			},
-		});
+		daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(new WaitingDiscordTransport())],
+				clock,
+				log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+				driverFactory: (_origin, sessionDir) => {
+					const driver = new OpsDriver({ sessionDir, store: sessions });
+					const prompt = driver.prompt.bind(driver);
+					driver.prompt = async (text) => {
+						prompts.push(text);
+						return prompt(text);
+					};
+					return driver;
+				},
+			}),
+		);
 		await daemon.start();
 
 		expect(daemon.store.getInbound("D1:1.0")?.state).toBe("discarded");
@@ -2695,24 +2692,23 @@ describe.each([
 		clock.t = Date.now();
 		const prompts: string[] = [];
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			clock,
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new OpsDriver({ sessionDir, store: sessions });
-				const prompt = driver.prompt.bind(driver);
-				driver.prompt = async (text) => {
-					prompts.push(text);
-					return prompt(text);
-				};
-				return driver;
-			},
-		});
+		daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(new WaitingDiscordTransport())],
+				clock,
+				log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+				driverFactory: (_origin, sessionDir) => {
+					const driver = new OpsDriver({ sessionDir, store: sessions });
+					const prompt = driver.prompt.bind(driver);
+					driver.prompt = async (text) => {
+						prompts.push(text);
+						return prompt(text);
+					};
+					return driver;
+				},
+			}),
+		);
 		await daemon.start();
 
 		expect(daemon.store.getInbound("D1:2.0")?.state).toBe("discarded");

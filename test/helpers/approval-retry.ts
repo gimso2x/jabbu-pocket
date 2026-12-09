@@ -6,7 +6,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../../src/omp/fake-driver";
 import { redact } from "../../src/redact";
 import { discordBinding, GUILD, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./bot-home";
 import type { FakeDiscordCall } from "./discord-fake-transport";
-import { daemonTestOptions } from "./disk";
+import { testDaemonOptions } from "./disk";
 
 export const ESC = "300000000000000010";
 export const ASK_THREAD = "700000000000000001";
@@ -88,15 +88,14 @@ export class ApprovalRetryHarness<T extends WaitingDiscordTransport = WaitingDis
 		transport.setChannel({ id: ESC, type: 0, guildId: GUILD });
 		transport.setChannel(inlineReply ? { id: askChannel, type: 0, guildId: GUILD } : { id: askChannel, type: 1 });
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config,
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink, clock: { now: () => Date.now() }, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		const daemon = new Daemon(
+			testDaemonOptions({
+				config,
+				channels: [discordBinding(transport)],
+				log: createLogger({ sink, clock: { now: () => Date.now() }, redact }),
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			}),
+		);
 		await daemon.start();
 		return daemon;
 	}

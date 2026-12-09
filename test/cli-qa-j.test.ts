@@ -13,7 +13,7 @@ import { openTaskLedger, TaskLedger } from "../src/tasks/ledger";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { runCliCapture } from "./helpers/daemon-process";
-import { daemonTestOptions, ROOMY_STATFS } from "./helpers/disk";
+import { ROOMY_STATFS, testDaemonOptions } from "./helpers/disk";
 
 let home: TestHome;
 const stops: Array<() => void> = [];
@@ -201,19 +201,18 @@ describe("inject origin ids (qa-j n26)", () => {
 	beforeEach(async () => {
 		ownerHome = makeHome("jabbu-inject-ids-");
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: ownerHome.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			clock: { now: () => Date.now() },
-			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact: (text) => text }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			sweepMs: 3_600_000,
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			driverFactory: () => new FakeOmpDriver({ sessionDir: join(ownerHome.dir, "s"), store: sessions }),
-		});
+		daemon = new Daemon(
+			testDaemonOptions({
+				config: ownerHome.config,
+				channels: [discordBinding(new WaitingDiscordTransport())],
+				clock: { now: () => Date.now() },
+				log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact: (text) => text }),
+				sweepMs: 3_600_000,
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+				driverFactory: () => new FakeOmpDriver({ sessionDir: join(ownerHome.dir, "s"), store: sessions }),
+			}),
+		);
 		await daemon.start();
 	});
 	afterEach(async () => {

@@ -8,7 +8,7 @@ import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 const DISCORD_DM = "123456789012345678"; // gitleaks:allow (fake snowflake)
 
@@ -20,15 +20,14 @@ beforeEach(async () => {
 	home = makeHome("jabbu-inject-surrogate-");
 	discord = new WaitingDiscordTransport();
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config: home.config,
-		channels: [new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }))],
-		log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-	});
+	daemon = new Daemon(
+		testDaemonOptions({
+			config: home.config,
+			channels: [new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }))],
+			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		}),
+	);
 	await daemon.start();
 });
 

@@ -7,7 +7,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { ledgerDay } from "../src/turn/cost-cap";
 import { discordBinding, GUILD, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;
 const MINUTE = 60_000;
@@ -62,23 +62,22 @@ afterEach(async () => {
 /** A daemon over this home with the given ceilings; `sweepMs` is long so only explicit `sweep()` calls run (each one also runs the gate sweep). */
 async function boot(costCap: { turnUsd?: number; dailyUsd?: number }, holdTurns = false): Promise<Daemon> {
 	const sessions = new FakeSessionStore();
-	const d = new Daemon({
-		...daemonTestOptions(),
-		config: { ...home.config, costCap },
-		channels: [discordBinding(transport)],
-		clock,
-		log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
-		sweepMs: 3_600_000,
-		gateSweepMs: 1,
-		taskSweepMs: 0,
-		driverFactory: (_origin, sessionDir) => {
-			const driver = new PromptedDriver({ sessionDir, store: sessions, holdTurns });
-			drivers.push(driver);
-			return driver;
-		},
-	});
+	const d = new Daemon(
+		testDaemonOptions({
+			config: { ...home.config, costCap },
+			channels: [discordBinding(transport)],
+			clock,
+			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+			sweepMs: 3_600_000,
+			gateSweepMs: 1,
+			taskSweepMs: 0,
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new PromptedDriver({ sessionDir, store: sessions, holdTurns });
+				drivers.push(driver);
+				return driver;
+			},
+		}),
+	);
 	daemon = d;
 	await d.start();
 	return d;

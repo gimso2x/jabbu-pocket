@@ -23,7 +23,7 @@ import { WebChannel } from "../src/web/channel";
 import type { WebDashboardOptions } from "../src/web/routes";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 class ManualScheduler {
 	readonly #callbacks = new Map<number, { fn: () => void; ms: number }>();
@@ -204,29 +204,29 @@ function createTestEnv(
 	});
 	const drivers: FakeOmpDriver[] = [];
 	const sessions = new FakeSessionStore();
-	const daemon = new Daemon({
-		...daemonTestOptions(),
-		config,
-		channels: [...(options.extraChannels ?? []), new WebBinding()],
-		log,
-		clock,
-		ompVersion: "omp-test 0",
-		bootId: "boot-web-ch",
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		sweepMs: 3_600_000,
-		stopDrainMs: 250,
-		driverFactory: (_origin, sessionDir) => {
-			const driver = new FakeOmpDriver({
-				sessionDir,
-				store: sessions,
-				holdTurns: options.holdTurns,
-				respond: options.respond ?? ((prompt) => `ECHO ${prompt}`),
-			});
-			drivers.push(driver);
-			return driver;
-		},
-	});
+	const daemon = new Daemon(
+		testDaemonOptions({
+			config,
+			channels: [...(options.extraChannels ?? []), new WebBinding()],
+			log,
+			clock,
+			bootId: "boot-web-ch",
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			sweepMs: 3_600_000,
+			stopDrainMs: 250,
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new FakeOmpDriver({
+					sessionDir,
+					store: sessions,
+					holdTurns: options.holdTurns,
+					respond: options.respond ?? ((prompt) => `ECHO ${prompt}`),
+				});
+				drivers.push(driver);
+				return driver;
+			},
+		}),
+	);
 	const scheduler = new ManualScheduler();
 	const web: WebDashboardOptions = {
 		homeDir: dir,

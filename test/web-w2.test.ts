@@ -35,7 +35,7 @@ import { OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 class BrokenDiscordTransport extends FakeDiscordTransport {
 	override async start(): Promise<never> {
@@ -336,19 +336,19 @@ describe("AC-6: /api/web/upload size cap, secret-path refusal, and IPC path-only
 		const clock = { now: () => Date.now() };
 		const log = createLogger({ sink: () => undefined, clock, redact });
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [new WebBinding()],
-			log,
-			clock,
-			ompVersion: "omp-test 0",
-			bootId: "boot-w2-sec",
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			sweepMs: 3_600_000,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		const daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [new WebBinding()],
+				log,
+				clock,
+				bootId: "boot-w2-sec",
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+				sweepMs: 3_600_000,
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			}),
+		);
 		cleanups.push(() => daemon.stop());
 		await daemon.start();
 
@@ -640,20 +640,20 @@ describe("Spec §6: Discord DM notification when web conversation awaits owner a
 			redact,
 		});
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [new DiscordBinding(new DiscordChannel(transport, { ownerUserId: OWNER })), new WebBinding()],
-			log,
-			clock,
-			ompVersion: "omp-test 0",
-			bootId: "boot-w2-notify",
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			sweepMs: 3_600_000,
-			stopDrainMs: 250,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true }),
-		});
+		const daemon = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [new DiscordBinding(new DiscordChannel(transport, { ownerUserId: OWNER })), new WebBinding()],
+				log,
+				clock,
+				bootId: "boot-w2-notify",
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+				sweepMs: 3_600_000,
+				stopDrainMs: 250,
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true }),
+			}),
+		);
 		cleanups.push(() => daemon.stop());
 		await daemon.start();
 		// Seed owner's Discord DM origin so `store.ownerDmOrigin("discord")` resolves.
@@ -738,22 +738,22 @@ describe("Spec §6: Discord DM notification when web conversation awaits owner a
 
 		// Broken Discord still skips cleanly without failing web turn
 		const webOnlyHome = createHome(true);
-		const brokenDaemon = new Daemon({
-			...daemonTestOptions(),
-			config: webOnlyHome.config,
-			channels: [
-				new DiscordBinding(new DiscordChannel(new BrokenDiscordTransport(), { ownerUserId: OWNER })),
-				new WebBinding(),
-			],
-			log,
-			clock,
-			ompVersion: "omp-test 0",
-			bootId: "boot-w2-broken",
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			sweepMs: 3_600_000,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		const brokenDaemon = new Daemon(
+			testDaemonOptions({
+				config: webOnlyHome.config,
+				channels: [
+					new DiscordBinding(new DiscordChannel(new BrokenDiscordTransport(), { ownerUserId: OWNER })),
+					new WebBinding(),
+				],
+				log,
+				clock,
+				bootId: "boot-w2-broken",
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+				sweepMs: 3_600_000,
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			}),
+		);
 		cleanups.push(() => brokenDaemon.stop());
 		await brokenDaemon.start();
 		const brokenConv = (await callDaemon(brokenDaemon.socketPath, { op: "web_new", title: "단절" })) as {

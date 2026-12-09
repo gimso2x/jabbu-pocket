@@ -17,7 +17,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 const ESCALATION = "300000000000000002";
 const DM = OWNER_DM;
@@ -57,15 +57,14 @@ async function boot(overrides: { escalationChannelId?: string } = {}): Promise<v
 	transport.setChannel({ id: DM, type: 1 });
 	transport.setChannel({ id: ESCALATION, type: 0, guildId: GUILD });
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config: discordConfig(overrides),
-		channels: [discordBinding(transport)],
-		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-	});
+	daemon = new Daemon(
+		testDaemonOptions({
+			config: discordConfig(overrides),
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		}),
+	);
 	await daemon.start();
 }
 

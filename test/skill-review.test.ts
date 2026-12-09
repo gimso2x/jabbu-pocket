@@ -40,7 +40,7 @@ import {
 import { injectTargetLine } from "../src/safety/inject-target";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { killSpawned, runMain } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 let dir: string;
 
@@ -886,39 +886,39 @@ describe("!distill (daemon)", () => {
 	async function boot(opts: { stopDrainMs?: number } = {}): Promise<Daemon> {
 		const sessions = new FakeSessionStore();
 		const clock = { now: () => Date.now() };
-		const started = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(transport)],
-			clock,
-			log: createLogger({
-				sink: (line) => {
-					lines.push(line);
-					for (const wake of [...waiters]) wake();
-				},
+		const started = new Daemon(
+			testDaemonOptions({
+				config: home.config,
+				channels: [discordBinding(transport)],
 				clock,
-				redact,
+				log: createLogger({
+					sink: (line) => {
+						lines.push(line);
+						for (const wake of [...waiters]) wake();
+					},
+					clock,
+					redact,
+				}),
+				bootId: "boot-distill",
+				stopDrainMs: opts.stopDrainMs ?? 0,
+				sweepMs: 3_600_000,
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+				driverFactory: (origin, sessionDir) => {
+					const driver = new FakeOmpDriver({
+						sessionDir,
+						store: sessions,
+						holdTurns: holdReview && origin === SKILL_REVIEW_ORIGIN,
+					});
+					built.push({ origin, sessionDir, driver });
+					// A prompt reaching a driver wakes `until` like a log line does: the review turn logs nothing itself.
+					driver.onEvent(() => {
+						for (const wake of [...waiters]) wake();
+					});
+					return driver;
+				},
 			}),
-			ompVersion: "omp-test 0",
-			bootId: "boot-distill",
-			stopDrainMs: opts.stopDrainMs ?? 0,
-			sweepMs: 3_600_000,
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			driverFactory: (origin, sessionDir) => {
-				const driver = new FakeOmpDriver({
-					sessionDir,
-					store: sessions,
-					holdTurns: holdReview && origin === SKILL_REVIEW_ORIGIN,
-				});
-				built.push({ origin, sessionDir, driver });
-				// A prompt reaching a driver wakes `until` like a log line does: the review turn logs nothing itself.
-				driver.onEvent(() => {
-					for (const wake of [...waiters]) wake();
-				});
-				return driver;
-			},
-		});
+		);
 		daemon = started;
 		await started.start();
 		return started;

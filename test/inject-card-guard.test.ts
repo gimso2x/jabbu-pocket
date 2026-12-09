@@ -20,7 +20,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 import { until } from "./helpers/process-wait";
 import { echoes } from "./helpers/turn-prompt";
 
@@ -42,19 +42,18 @@ beforeEach(async () => {
 	replySeq = 0;
 	clickSeq = 0;
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config: home.config,
-		channels: [discordBinding(transport)],
-		clock: { now: () => Date.now() },
-		log: createLogger({ sink: (line) => lines.push(line), clock: { now: () => Date.now() }, redact: (text) => text }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
-		sweepMs: 3_600_000,
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		driverFactory: () => new FakeOmpDriver({ sessionDir: join(home.dir, "s"), store: sessions }),
-	});
+	daemon = new Daemon(
+		testDaemonOptions({
+			config: home.config,
+			channels: [discordBinding(transport)],
+			clock: { now: () => Date.now() },
+			log: createLogger({ sink: (line) => lines.push(line), clock: { now: () => Date.now() }, redact: (text) => text }),
+			sweepMs: 3_600_000,
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			driverFactory: () => new FakeOmpDriver({ sessionDir: join(home.dir, "s"), store: sessions }),
+		}),
+	);
 	await daemon.start();
 });
 

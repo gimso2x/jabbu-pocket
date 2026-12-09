@@ -26,7 +26,7 @@ import {
 } from "../src/tasks/notify";
 import { GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemonOptions } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111";
 const THREAD = "222222222222222222";
@@ -53,19 +53,18 @@ beforeEach(async () => {
 	transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
 	port = new DiscordChannel(transport, { ownerUserId: OWNER });
 	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config: home.config,
-		channels: [new DiscordBinding(port)],
-		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
-		taskLand: async (row, deps) => {
-			landCalls += 1;
-			return customLand !== undefined ? customLand(row, deps) : landTask(row, deps);
-		},
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-	});
+	daemon = new Daemon(
+		testDaemonOptions({
+			config: home.config,
+			channels: [new DiscordBinding(port)],
+			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+			taskLand: async (row, deps) => {
+				landCalls += 1;
+				return customLand !== undefined ? customLand(row, deps) : landTask(row, deps);
+			},
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		}),
+	);
 	await daemon.start();
 });
 
