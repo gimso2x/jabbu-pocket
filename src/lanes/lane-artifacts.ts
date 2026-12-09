@@ -3,12 +3,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { LaneFileEvidence, LaneProgressEvidence } from "../lane-meta-deps";
 import type { Logger } from "../log";
 import type { Store } from "../store/db";
 import type { TaskHostOps } from "../tasks/host";
 import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
 import { type ArtifactProblem, preserveFileEvidence } from "./progress-evidence";
-import type { LaneFileEvidence, LaneProgressEvidence } from "./progress-evidence-types";
 
 /** Hashes bytes the way `preserveFileEvidence` reads back (sha256 hex). */
 const hashOf = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");

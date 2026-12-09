@@ -2,15 +2,16 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscordChannelConfig } from "../src/config";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { createLaneLander, type LandLane, type LandRequest, laneLandBlockers } from "../src/lanes/land";
-import { type LaneRow, OWNER_ACCEPTED } from "../src/lanes/status";
+import { OWNER_ACCEPTED } from "../src/lanes/status";
 import { notDoneLaneCommand } from "../src/lanes/trigger";
 import { defaultGit } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import type { LaneRow } from "../src/store/lane-rows";
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import {
 	CHANNEL,
@@ -22,7 +23,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -435,16 +436,13 @@ describe("daemon thread '닫아' routing (AC-3)", () => {
 		const drivers = new Map<string, FakeOmpDriver>();
 		const clock = { now: () => Date.now() };
 		const logs: string[] = [];
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: {
 				...home.config,
 				channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
 			},
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			driverFactory: (origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions });
 				drivers.set(origin, driver);

@@ -4,8 +4,8 @@ import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import type { JabbuConfig } from "../config";
 import type { Logger } from "../log";
 import { checkOmpRuntime } from "../omp/runtime-check";
+import { readVersion } from "../ops/read-version";
 import { readRegularText } from "../ops/stamp";
-import { readVersion } from "./tools";
 
 /** Logs the omp version on every start and warns when it differs from the one recorded by the previous start. */
 export async function checkOmpVersion(config: JabbuConfig, log: Logger): Promise<string> {

@@ -55,26 +55,12 @@ export function settleDeadProcessRows(store: MailboxDeps["store"], log: MailboxD
  */
 export type SendClaim = "claimed" | "taken" | "failed";
 
-/**
- * Cursor read before anything is sent (turn start, steer): a failure means nothing reached the child, so the caller
- * leaves the row pending for the next turn. `undefined`: the read failed (logged once as `event`, `action: "defer"`).
- */
-export async function readEntryCursor(
-	deps: SendDeps,
-	driver: Pick<OmpSessionDriver, "leafId">,
-	row: InboundRow,
-	event: string,
-): Promise<string | null | undefined> {
+/** Cursor read before anything is sent: a failure (logged as `event`) means nothing reached the child; `undefined` leaves the row pending. */
+export async function readEntryCursor(deps: SendDeps, driver: OmpSessionDriver, row: InboundRow, event: string) {
 	try {
 		return await driver.leafId();
 	} catch (error) {
-		deps.log.warn(event, {
-			origin: deps.originKey,
-			id: row.platformMessageId,
-			action: "defer",
-			error: String(error),
-		});
-		return undefined;
+		deps.log.warn(event, { origin: deps.originKey, id: row.platformMessageId, action: "defer", error: String(error) });
 	}
 }
 

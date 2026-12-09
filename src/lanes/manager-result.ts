@@ -1,13 +1,13 @@
 // Manager-owned owner-facing posts the result card, the freeze guard and reservation posts share: they only need
 // `LaneManagerDeps`, so they live here and keep `manager.ts` inside its LOC limit (r66 F4).
 import { renderMentions } from "../channel/port";
+import type { LaneReservation, LaneRow } from "../store/lane-rows";
 import type { LaneCardView } from "./card";
 import { editCard, ownerOf, postCard } from "./manager-thread-io";
 import type { LaneManagerDeps, SettleOutcome } from "./manager-types";
 import { tellParent } from "./parent-followup";
 import { moveCardPointer } from "./proof-card-guard";
-import type { buildReservationReadyMessage, LaneReservation } from "./reservations";
-import type { LaneRow } from "./status";
+import type { buildReservationReadyMessage } from "./reservations";
 
 /**
  * Shows how the landing ended (`meta.land`). In place on the lane's card when somebody is watching it; as a new

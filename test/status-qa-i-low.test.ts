@@ -25,7 +25,7 @@ describe("status (qa-i low)", () => {
 		expect(Bun.spawnSync(["mkfifo", db]).exitCode).toBe(0);
 		const src = join(import.meta.dir, "..", "src");
 		const result = await runBounded(
-			`const { readStatusFromDb } = await import(${JSON.stringify(join(src, "daemon", "status"))});
+			`const { readStatusFromDb } = await import(${JSON.stringify(join(src, "ops", "status"))});
 			 const { IDLE_HOST_LOAD } = await import(${JSON.stringify(join(src, "turn", "host-resources"))});
 			 const { ROOMY_STATFS } = await import(${JSON.stringify(join(src, "ops", "test-host-hooks"))});
 			 const report = readStatusFromDb(${JSON.stringify(db)}, "v", "Asia/Seoul", {}, IDLE_HOST_LOAD, ROOMY_STATFS);

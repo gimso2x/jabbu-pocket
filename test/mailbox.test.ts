@@ -32,6 +32,7 @@ import {
 } from "../src/core/mailbox-notices";
 import type { MailboxDeps, TurnHeadsDeps } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
+import { laneOriginKey, monitorOrigin } from "../src/core/origin-prefixes";
 import {
 	COMMAND_OP_REF,
 	CURRENT_REQUEST_MARKER,
@@ -43,9 +44,7 @@ import {
 	RESTART_REFUSED_TEXT,
 } from "../src/core/types";
 import { isSideOpRef } from "../src/daemon/restart";
-import { laneOriginKey } from "../src/lanes/status";
 import { createLogger } from "../src/log";
-import { monitorOrigin } from "../src/monitors/ledger";
 import { parseAgySessionStem } from "../src/omp/agy-quota";
 import { INTERIM_CLOSING, NO_ANSWER } from "../src/omp/answers";
 import {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
+import type { LanePrWatch } from "../store/lane-meta";
 import type { PrTools } from "./pr";
-import type { LanePrWatch } from "./status";
 
 /**
  * Reading a published external PR: `fetchPr` takes one consistent snapshot through

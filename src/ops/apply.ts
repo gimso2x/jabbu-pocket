@@ -2,16 +2,16 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } fr
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
-import type { DrainWaitResult } from "../cli/drain";
 import { type CodeRollbackMode, defaultHomeDir } from "../config";
 import { parseChatOrigin } from "../core/origin-key";
 import { killTree, readPipeText } from "../core/terminate-tree";
-import { type CrashPoint, crashHook } from "../daemon/crash";
-import type { SweepHeartbeat } from "../daemon/heartbeat";
-import { IpcNoResponse } from "../daemon/ipc";
-import { currentBootId } from "../daemon/lock";
-import { RESTART_CUT_FILE } from "../daemon/recovery";
+import { type CrashPoint, crashHook } from "../crash";
+import { IpcNoResponse } from "../ipc-errors";
+import { currentBootId } from "../lock";
 import { type BackupResult, backupStamp } from "./backup";
+import type { DrainWaitResult } from "./drain-types";
+import type { SweepHeartbeat } from "./heartbeat";
+import { RESTART_CUT_FILE } from "./recovery-restart-cut";
 
 /** The backup step made `file` but could not use it; apply records the file in the receipt before failing. */
 export class BackupUnusableError extends Error {

@@ -2,11 +2,13 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { timezoneOfHome } from "../config";
-import { callDaemon, IpcBadReply, IpcNoResponse } from "../daemon/ipc";
+import { callDaemon, IpcBadReply } from "../daemon/ipc";
 import { staleDaemonDetail } from "../daemon/package-version";
-import { frozenField, readStatusFromDb, renderStatusText, type StatusReport } from "../daemon/status";
-import { readVersion } from "../daemon/tools";
+import { renderStatusText } from "../daemon/status-render";
+import { IpcNoResponse } from "../ipc-errors";
 import { gateOptionsFromConfig } from "../ops/gates";
+import { readVersion } from "../ops/read-version";
+import { frozenField, readStatusFromDb, type StatusReport } from "../ops/status";
 import type { GatesCommandDeps } from "./gates";
 import { loadConfigIfPresent } from "./home-config";
 

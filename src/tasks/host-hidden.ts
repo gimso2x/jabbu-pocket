@@ -1,4 +1,4 @@
-import type { RunProcessResult } from "../dispatch/omp";
+import type { RunProcessResult } from "../omp/process-runner-types";
 
 /** One command on a task's host (`exec` of `host.ts`): local through a shell, or over ssh. */
 export type HostExec = (argv: string[], timeoutMs: number) => Promise<RunProcessResult>;

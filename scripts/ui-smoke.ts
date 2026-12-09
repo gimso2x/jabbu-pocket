@@ -484,7 +484,7 @@ function startFixture(): Fixture {
 	const server = startDashboardServer({
 		port: 0,
 		hostname: "127.0.0.1",
-		snapshot: snapshotReader({ homeDir: home.dir, config }),
+		snapshot: snapshotReader({ homeDir: home.dir, config, callDaemon }),
 		...(web === undefined ? {} : { web }),
 	});
 	return {

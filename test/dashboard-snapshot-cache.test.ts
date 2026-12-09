@@ -15,7 +15,7 @@ import {
 	SNAPSHOT_MAX_AGE_MS,
 	SNAPSHOT_TTL_MS,
 } from "../src/dashboard/snapshot-cache";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { within } from "./helpers/within";
 
 const ok = { code: 0, stdout: "x", stderr: "", timedOut: false };

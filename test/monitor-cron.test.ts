@@ -7,7 +7,7 @@ import {
 	nextFire,
 	parseCron,
 	wallClock,
-} from "../src/monitors/cron";
+} from "../src/cron";
 import { zonedToUtc } from "../src/monitors/zoned-time";
 import { formatLocal } from "../src/time";
 

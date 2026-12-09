@@ -3,21 +3,21 @@ import { basename, dirname, join } from "node:path";
 import type { ChannelPort, OutboundMessage } from "../src/channel/port";
 import type { JabbuConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { LaneManager } from "../src/lanes/manager";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { RESERVATION_TTL_MS, reservationActionId } from "../src/lanes/reservations";
-import type { LaneRow } from "../src/lanes/status";
 import { buildWorkStartTool } from "../src/lanes/tools";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import type { LaneRow } from "../src/store/lane-rows";
 import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -486,13 +486,10 @@ describe("reservations inside the daemon: the tool and the buttons", () => {
 	async function boot(): Promise<Daemon> {
 		const discordConfig = home.config.channels.discord as NonNullable<JabbuConfig["channels"]["discord"]>;
 		const sessions = new FakeSessionStore();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = testDaemon({
 			config: { ...home.config, channels: { discord: { ...discordConfig, laneChannelId: LANE_CH } } },
 			channels: [new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }))],
 			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
 			stopDrainMs: 10,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});

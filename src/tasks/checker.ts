@@ -1,19 +1,11 @@
 import { createHash } from "node:crypto";
 import { cutCodePointSafe } from "../channel/text";
+import type { AcceptanceItem, TaskCheck, TaskCheckRequest, TaskRisk } from "../lane-meta-deps";
 import { classifyLaneCompletion, type IntegrityRefusal } from "../lanes/integrity";
 import { coordinationRefusals } from "../lanes/lane-diff";
 import type { OldBlockAt } from "../lanes/old-block-lookup";
 import { redactThenClip } from "../redact";
-import {
-	type AcceptanceItem,
-	oneLine,
-	type ProgressStep,
-	parseOutcome,
-	parseProgress,
-	parseSpec,
-	stripAcPrefix,
-	type TaskRisk,
-} from "./docs";
+import { oneLine, type ProgressStep, parseOutcome, parseProgress, parseSpec, stripAcPrefix } from "./docs";
 import { parseIsoMs } from "./iso-ms";
 import { checkSignalsOf } from "./signals";
 
@@ -51,19 +43,6 @@ const BLOCKING_INTEGRITY: ReadonlySet<IntegrityRefusal["category"]> = new Set([
 ]);
 const INTEGRITY_EXCERPT_MAX = 160;
 const INTEGRITY_ERROR_MAX = 120;
-
-/** One signal of one criterion's `[check: …]`, as registered. */
-export interface TaskCheckRequest {
-	id: string;
-	signal: string;
-}
-
-export interface TaskCheck extends TaskCheckRequest {
-	ok: boolean;
-	detail: string;
-	/** Timed out (`SignalCheck.inconclusive`): not ok, but no violation either. */
-	inconclusive?: true;
-}
 
 /** `deferred`: the checks were not run (e.g. uncommitted changes) and this is why; otherwise every result at `head`. A
  * deferred run carries the HEAD it ran at, so the retry suppression can tell it from a run at another HEAD. */

@@ -8,13 +8,13 @@ import type { DaemonContext } from "../src/daemon/daemon-context";
 import { GateSweep } from "../src/daemon/daemon-sweeps";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { checkDiscordGateway, checkSweepHeartbeat } from "../src/daemon/doctor-checks";
-import { readSweepHeartbeat, SWEEP_HEARTBEAT_FILE, SweepHeartbeatWriter } from "../src/daemon/heartbeat";
-import { currentBootId } from "../src/daemon/lock";
 import { readPeerHealth } from "../src/dashboard/peer-health";
 import type { PeerInstall } from "../src/dashboard/peers";
+import { currentBootId } from "../src/lock";
 import { createLogger } from "../src/log";
 import { STAMP_FILE } from "../src/ops/backup";
 import { BACKUP_FUTURE_TOLERANCE_MS, collectGates, SWEEP_STALLED_MS } from "../src/ops/gates";
+import { readSweepHeartbeat, SWEEP_HEARTBEAT_FILE, SweepHeartbeatWriter } from "../src/ops/heartbeat";
 import {
 	didHeartbeatAdvance,
 	HeartbeatObserver,

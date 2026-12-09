@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tasksCommand } from "../src/cli/tasks";
 import { reloadGuarded } from "../src/daemon/config-watch";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { LIVE_FIELDS, planReload, RESTART_FIELDS } from "../src/daemon/reload";
 import { createLogger } from "../src/log";
@@ -34,7 +34,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { echoes } from "./helpers/turn-prompt";
 
@@ -60,13 +60,11 @@ async function startReloadDaemon(
 ): Promise<Daemon> {
 	const clock = { now: () => Date.now() };
 	const sessions = new FakeSessionStore();
-	const started = new Daemon({
-		...daemonTestOptions(),
+	const started = testDaemon({
 		config: home.config,
 		channels: [discordBinding(new WaitingDiscordTransport())],
 		clock,
 		log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
 		bootId,
 		sweepMs: 3_600_000,
 		gateSweepMs: 0,
@@ -486,13 +484,11 @@ test("reloading a config that turns wikiNotes on backfills the last three days o
 				: [];
 		const clock = { now: () => Date.now() };
 		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			clock,
 			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
 			bootId: "boot-reload-wiki",
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,

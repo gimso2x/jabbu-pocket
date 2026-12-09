@@ -16,8 +16,8 @@ import {
 	withHostMark,
 } from "../src/daemon/daemon-orphan-sweep";
 import { checkOrphanOmp } from "../src/daemon/doctor-orphan-check";
-import { acquireLock, currentBootId, pidAlive } from "../src/daemon/lock";
 import { botRpcEnv } from "../src/daemon/run";
+import { acquireLock, currentBootId, pidAlive } from "../src/lock";
 import type { LogFields, Logger } from "../src/log";
 import {
 	findOrphans,

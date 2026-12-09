@@ -6,7 +6,7 @@ import { classifyLaneCompletion } from "../src/lanes/integrity";
 import { integrityRefusalsOf } from "../src/lanes/integrity-approval";
 import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { blockStartStates, oldBlockLookup } from "../src/lanes/old-block-lookup";
-import type { LaneRow } from "../src/lanes/status";
+import type { LaneRow } from "../src/store/lane-rows";
 import { acceptanceItems, docsDirOf, renderProgress, renderSpec } from "../src/tasks/docs";
 import { evaluateTask, memoryTaskChecks } from "../src/tasks/evaluate";
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";

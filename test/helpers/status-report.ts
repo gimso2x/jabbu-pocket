@@ -1,4 +1,4 @@
-import type { StatusReport } from "../../src/daemon/status";
+import type { StatusReport } from "../../src/ops/status";
 
 /**
  * A running-daemon StatusReport with nothing in flight. Defaults, each replaceable via `over`:

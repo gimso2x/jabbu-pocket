@@ -3,7 +3,7 @@
 // 추천대로 has its recommendation back from the ledger: Discord buttons carry no value.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ChannelBinding } from "../src/channel/adapter";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger } from "../src/log";
@@ -21,7 +21,7 @@ import {
 } from "../src/tasks/notify";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
+import { testDaemon } from "./helpers/disk";
 
 const GUILD = "300000000000000001";
 const CH = "111111111111111111";
@@ -44,13 +44,10 @@ beforeEach(async () => {
 	port = new DiscordChannel(discord, { ownerUserId: OWNER });
 	const sessions = new FakeSessionStore();
 	const channels: ChannelBinding[] = [new DiscordBinding(port)];
-	daemon = new Daemon({
-		...daemonTestOptions(),
+	daemon = testDaemon({
 		config: home.config,
 		channels,
 		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot",
 		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 	});
 	await daemon.start();
