@@ -3,12 +3,15 @@
 // host entry is gone.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { remoteLaneAttachGuidance } from "../src/cli/lanes-attach-remote";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
 import type { ProcessRunner } from "../src/dispatch/omp";
+import { LaneInputError } from "../src/lanes/manager-constants";
 import { type LaneRemoteLaneSeams, laneHostPlan } from "../src/lanes/manager-host";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
-import { type GitResult, type GitRunner, SHA_PATTERN } from "../src/lanes/verify";
+import { laneBranchIdsChecked } from "../src/lanes/remote-start-checks";
+import { defaultGit, type GitResult, type GitRunner, SHA_PATTERN } from "../src/lanes/verify";
 import type { RemoteHostProbe } from "../src/ops/remote-capacity";
 import { worktreePathOf } from "../src/tasks/docs";
 import type { TaskHostOps } from "../src/tasks/host";
@@ -238,5 +241,19 @@ describe("remote host-plan validation (r62 remote-lane F6+F7)", () => {
 		} finally {
 			h.close();
 		}
+	});
+
+	test("laneBranchIdsChecked: a local git failure refuses as LaneInputError, not a raw git error (r70 F7)", async () => {
+		// A mapped path that is not a checkout: real git exits 128 on `branch --list`, and the start must
+		// refuse it as input (like the remote half) instead of surfacing the raw git failure.
+		const notRepo = join(home.dir, "not-a-repo");
+		mkdirSync(notRepo, { recursive: true });
+		extraDirs.push(notRepo);
+		const plan = await laneHostPlan(undefined, notRepo, undefined, undefined);
+		expect(plan.kind).toBe("local");
+		expect(plan.host).toBeUndefined();
+		const thrown = laneBranchIdsChecked(plan, notRepo, defaultGit);
+		await expect(thrown).rejects.toBeInstanceOf(LaneInputError);
+		await expect(thrown).rejects.toThrow("로컬 저장소");
 	});
 });

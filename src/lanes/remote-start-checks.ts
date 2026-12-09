@@ -62,10 +62,17 @@ export function remoteFallbackNote(candidates: readonly CandidateEval[]): string
 }
 
 /** The `lane/*` branches a new lane id must not collide with: the local repository's, plus the host
- * checkout's for a remote lane. A host that died between the preflight and this read refuses as input
- * (`LaneInputError`), never as a raw ssh error — and a branch list over the cap refuses the same way. */
+ * checkout's for a remote lane. Either read failing refuses as input (`LaneInputError`) — a host that died
+ * between the preflight and this read, a branch list over the cap, or a local git failure (the mapped repo
+ * may not be a checkout yet) — never as a raw git or ssh error. */
 export async function laneBranchIdsChecked(plan: LaneHostPlan, repo: string, laneGit: GitRunner): Promise<Set<string>> {
-	const ids = new Set(await laneIdsOnBranches(repo));
+	let ids: Set<string>;
+	try {
+		ids = new Set(await laneIdsOnBranches(repo));
+	} catch (error) {
+		const detail = (error instanceof Error ? error.message : String(error)).slice(0, 200);
+		throw new LaneInputError(`로컬 저장소 ${repo}의 레인 브랜치 목록을 읽을 수 없습니다: ${detail}`);
+	}
 	if (plan.host === undefined) return ids;
 	try {
 		for (const id of await laneIdsOnBranches(plan.repo(repo), laneGit)) ids.add(id);
