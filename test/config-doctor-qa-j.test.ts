@@ -7,7 +7,7 @@ import { doctorCommand } from "../src/cli/index";
 import { renderUnit, unitsCommand } from "../src/cli/units";
 import { loadConfig } from "../src/config";
 import { checkBackupBundle } from "../src/daemon/doctor";
-import type { ProcessRunner } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { runBackup, STAMP_FILE } from "../src/ops/backup";
 import { collectGates } from "../src/ops/gates";
 import { seedDb } from "./helpers/backup-fixtures";
@@ -79,7 +79,7 @@ describe("gate stamps (qa-j #17 #18)", () => {
 		async () => {
 			for (const name of ["sweep-heartbeat", "herdr-health", "unfrozen-at", "FROZEN"]) mkfifo(join(dir, name));
 			const result = await runBounded(
-				`const { readSweepHeartbeat } = await import(${mod("daemon/heartbeat.ts")});
+				`const { readSweepHeartbeat } = await import(${mod("ops/heartbeat.ts")});
 			 const { readHerdrHealth } = await import(${mod("ops/herdr-health.ts")});
 			 const { readUnfrozenAt, readFreeze } = await import(${mod("ops/freeze.ts")});
 			 const home = ${JSON.stringify(dir)};

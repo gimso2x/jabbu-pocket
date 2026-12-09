@@ -1,11 +1,11 @@
 import { parseCommand, promptTextOf } from "../core/types";
 import type { TodoPhase } from "../omp/driver";
-import type { AcceptanceItem } from "../tasks/docs";
+import type { AcceptanceItem } from "../store/lane-meta-deps";
+import type { LaneLandState, LaneStatus } from "../store/lane-rows";
 import { withoutCheckTail } from "../tasks/signals";
+import { type WorkflowChoice, workflowLine } from "../workflow-names";
 import { isGithubRepo } from "./pr";
-import type { LaneLandState, LaneStatus } from "./status";
 import { scanLaneTrigger } from "./trigger-format";
-import { type WorkflowChoice, workflowLine } from "./workflow";
 
 export interface LaneTrigger {
 	title: string;

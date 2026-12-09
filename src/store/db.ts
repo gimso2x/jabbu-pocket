@@ -10,26 +10,15 @@ import {
 	parseChatOrigin,
 	platformOfConversationId,
 } from "../core/origin-key";
+import { isTaskOrigin, LANE_ORIGIN_PREFIX, MONITOR_ORIGIN_PREFIX, monitorOrigin } from "../core/origin-prefixes";
 import { previewLine } from "../core/preview-line";
 import { COMMAND_OP_REF, parseCommand } from "../core/types";
-import type { LaneReservation, ReservationState } from "../lanes/reservations";
-import {
-	assertLaneTransition,
-	isTaskOrigin,
-	LANE_ORIGIN_PREFIX,
-	type LaneHistoryEntry,
-	type LaneMeta,
-	type LaneRow,
-	type LaneStatus,
-} from "../lanes/status";
 import {
 	CHECK_ERROR_ALERT_STREAK,
 	type CheckErrorAlert,
-	MONITOR_ORIGIN_PREFIX,
 	MonitorLedger,
 	type MonitorRow,
 	type MonitorSql,
-	monitorOrigin,
 	withoutMarkerLines,
 } from "../monitors/ledger";
 import { stripToolCallMarkup } from "../omp/tool-markup";
@@ -70,6 +59,15 @@ import { countIncident, incidentSignature, resolveIncidents } from "./incidents"
 import { LaneBoardStore } from "./lane-board";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "./lane-duration";
 import { listLaneRows } from "./lane-list";
+import type { LaneMeta } from "./lane-meta";
+import {
+	assertLaneTransition,
+	type LaneHistoryEntry,
+	type LaneReservation,
+	type LaneRow,
+	type LaneStatus,
+	type ReservationState,
+} from "./lane-rows";
 import { checkSchemaVersion, stampSchemaVersion } from "./schema-version";
 import {
 	assertInboundTransition,

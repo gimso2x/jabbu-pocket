@@ -1,8 +1,6 @@
 import { existsSync } from "node:fs";
 import type { ConversationContext } from "../channel/port";
-import { isTaskOrigin } from "../lanes/status";
 import type { Logger } from "../log";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { differingSession } from "../omp/agy-quota";
 import { OmpDriverError, type OmpFinal, type OmpSessionDriver, type TodoPhase } from "../omp/driver";
 import { newestSessionFile } from "../omp/session-heal";
@@ -17,6 +15,7 @@ import type { LiveTurn } from "./live-turn";
 import type { TurnPeer } from "./mailbox-notices";
 import type { ThreadSource } from "./mailbox-thread-context";
 import type { ChatPlatform } from "./origin-key";
+import { isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import type { StuckDetector } from "./stuck";
 import {
 	CONTINUE_ID_PREFIX,

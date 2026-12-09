@@ -1,5 +1,5 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { type BackupOptions, type BackupResult, runBackup } from "../ops/backup";
+import { type BackupOptions, type BackupResult, runBackup } from "./backup";
 import type { BootBackupWorkerMessage } from "./boot-backup";
 
 /**

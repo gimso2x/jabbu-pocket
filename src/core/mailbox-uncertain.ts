@@ -2,12 +2,12 @@
 // that never comes: the row showed only in `/queue` or on the dashboard, and nothing said so in the thread. The
 // notice is one delivery per row (op `uncertain:<id>`), so a repeated park cannot post it twice; its text mirrors
 // the `/queue` section and carries the retry reply's double-answer warning, so the owner acts with full context.
-import { isTaskOrigin } from "../lanes/status";
+
 import type { Logger } from "../log";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
 import { LEDGER_RETENTION_DAYS } from "../turn/gc-ledger";
+import { isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 
 /** The store slice the uncertain notice needs (kept narrow so tests stub it cheaply). */
 export type UncertainNoticeStore = Pick<Store, "markUncertain" | "recordAnswer">;

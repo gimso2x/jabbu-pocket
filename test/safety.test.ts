@@ -13,11 +13,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
+import { monitorOrigin } from "../src/core/origin-prefixes";
 import type { Daemon } from "../src/daemon/daemon";
 import { DiscordChannel } from "../src/discord/channel";
 import type { DiscordInteraction } from "../src/discord/transport";
 import { createLogger } from "../src/log";
-import { monitorOrigin } from "../src/monitors/ledger";
 import { buildChildEnv } from "../src/omp/env";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearSecretIndex, indexSecretValue, redact } from "../src/redact";

@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { crashHook } from "../src/daemon/crash";
+import { crashHook } from "../src/crash";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { treeSnapshot } from "./helpers/tree-snapshot";

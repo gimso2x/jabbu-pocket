@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { callDaemonWhenUp, IpcNoResponse } from "../daemon/ipc";
+import { callDaemonWhenUp } from "../daemon/ipc";
+import { IpcNoResponse } from "../ipc-errors";
 import { isRecord } from "../omp/type-guards";
 import { UPLOAD_USAGE } from "./usage";
 

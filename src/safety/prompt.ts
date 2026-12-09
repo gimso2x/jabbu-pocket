@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
 import { type ChatPlatform, chatPlatformOf } from "../core/origin-key";
-import { isLaneOrigin } from "../lanes/status";
+import { isLaneOrigin } from "../core/origin-prefixes";
 import type { Logger } from "../log";
 import { isPersonaOrigin } from "../monitors/tools";
 import { newestSessionFile } from "../omp/session-heal";

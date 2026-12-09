@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { dirname } from "node:path";
 import { type MonitorRow, type MonitorSql, nextFireOf, toMonitor } from "../monitors/ledger";
 import type { AgyAccountsStatus } from "../omp/agy-account-pool";
+import type { DrainCounts } from "../ops/drain-types";
 import { type FreezeState, readFreeze } from "../ops/freeze";
 import { assertRegularLedger, type ConfigGateOptions, collectGates } from "../ops/gates";
 import { readSlo } from "../ops/slo-store";
@@ -48,13 +49,6 @@ export interface StatusReport {
 	log?: LogHealth;
 	slo?: ReturnType<typeof readSlo> | undefined; // 7-day availability, restarts, failed turns by cause
 	detachedAdapters?: DetachedAdapter[]; // chat adapters dropped since boot; absent when none lost
-}
-
-/** Unfinished work a restart drain waits for; the drain completes when all three are 0. */
-export interface DrainCounts {
-	turns: number;
-	hostTools: number;
-	approvals: number;
 }
 
 export interface OpenGateSummary {

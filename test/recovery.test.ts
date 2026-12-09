@@ -6,25 +6,23 @@ import { join } from "node:path";
 import { OriginMailbox } from "../src/core/mailbox";
 import { isAutonomousRow } from "../src/core/mailbox-types";
 import { openBotStore } from "../src/core/origin";
+import { laneOriginKey } from "../src/core/origin-prefixes";
 import { composeTurnPrompt } from "../src/core/types";
-import {
-	CONTINUE_NOTICE,
-	CONTINUE_PROMPT,
-	INTERRUPTED_NOTICE,
-	RESTART_CUT_FILE,
-	RESTART_CUT_MAX_AGE_MS,
-	type RestartCutEntry,
-	recoverDispatched,
-	UNKNOWN_NOTICE,
-	writeRestartCut,
-} from "../src/daemon/recovery";
-import { laneOriginKey } from "../src/lanes/status";
+import { INTERRUPTED_NOTICE, recoverDispatched, UNKNOWN_NOTICE } from "../src/daemon/recovery";
 import { buildClosedLaneQuestion } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
 import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
 import { INTERIM_CLOSING } from "../src/omp/answers";
 import { OmpDriverError, type OmpFinal, type OmpState } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore, type FakeTurnMessage } from "../src/omp/fake-driver";
+import {
+	CONTINUE_NOTICE,
+	CONTINUE_PROMPT,
+	RESTART_CUT_FILE,
+	RESTART_CUT_MAX_AGE_MS,
+	type RestartCutEntry,
+	writeRestartCut,
+} from "../src/ops/recovery-restart-cut";
 import { redact } from "../src/redact";
 import { peerTouchedTurnNotice } from "../src/safety/prompt";
 import type { Store } from "../src/store/db";

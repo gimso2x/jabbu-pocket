@@ -1,5 +1,4 @@
-import type { TaskCheck } from "./checker";
-import type { TaskRisk } from "./docs";
+import type { TaskCheck, TaskRisk } from "../store/lane-meta-deps";
 
 /** `taskAutoLand` as the sweep applies it: the repositories it covers and the highest risk it merges unasked. */
 export interface AutoLandPolicy {

@@ -6,6 +6,7 @@ import { parseThreadRef } from "../core/normalize";
 import { confidentBand, type ReceiptNow, receiptBlockers, receiptNowOf } from "../lanes/land";
 import { formatConfidence } from "../lanes/review";
 import { cardReason, redact, redactThenClip } from "../redact";
+import { TASK_RISKS, type TaskRisk } from "../store/lane-meta-deps";
 import { type AutoLandPolicy, checkBlockers } from "./auto-land-policy";
 import { type BaseInfo, baseLine } from "./base-ref";
 import {
@@ -33,7 +34,7 @@ import {
 	workerField,
 } from "./card-buttons";
 import type { TaskJudgement } from "./checker";
-import { docsDirOf, TASK_RISKS, type TaskRisk } from "./docs";
+import { docsDirOf } from "./docs";
 import type { TaskLandOutcome, TaskLandRebase } from "./land";
 import { TASK_STATUSES, type TaskGate, type TaskRow, type TaskStatus } from "./ledger";
 import { pathFloorBlockers } from "./protected-paths";

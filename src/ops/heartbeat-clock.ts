@@ -1,6 +1,6 @@
-import type { SweepHeartbeat } from "../daemon/heartbeat";
 import { BACKUP_FUTURE_TOLERANCE_MS, SWEEP_STALLED_MS } from "./gate-thresholds";
 import type { Gate } from "./gates";
+import type { SweepHeartbeat } from "./heartbeat";
 
 /** Minimum divergence between wall-clock delta and monotonic delta treated as a system clock jump. */
 export const CLOCK_JUMP_DETECT_MS = 5_000;

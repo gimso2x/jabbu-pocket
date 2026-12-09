@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
-import type { SloRecorder } from "../ops/slo-recorder";
-import { readStampFields } from "../ops/stamp";
+import type { SloRecorder } from "./slo-recorder";
+import { readStampFields } from "./stamp";
 
 /** The histogram type `monitorEventLoopDelay` returns (derived: bun-types does not export `IntervalHistogram`). */
 type LoopHistogram = ReturnType<typeof monitorEventLoopDelay>;

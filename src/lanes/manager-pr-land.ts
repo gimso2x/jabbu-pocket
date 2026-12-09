@@ -1,5 +1,8 @@
 import type { JabbuConfig } from "../config";
 import { redact } from "../redact";
+import type { LaneLand } from "../store/lane-meta";
+import type { LanePrLand, PrLandOutcome } from "../store/lane-meta-deps";
+import type { LaneRow } from "../store/lane-rows";
 import { repoMatchesCommonDir } from "../tasks/repo-match";
 import type { LaneCardView } from "./card";
 import type { LandResult } from "./land";
@@ -9,8 +12,6 @@ import { prLandDeps } from "./pr-land-deps";
 import { runPrLandSerialized } from "./pr-land-queue";
 import { denylistOf } from "./pr-land-remote";
 import type { LaneLandMode, PrLandDeps } from "./pr-land-steps";
-import type { LanePrLand, PrLandOutcome } from "./pr-land-types";
-import type { LaneLand, LaneRow } from "./status";
 
 /** `lanes.land` entry of the repository `repo` (live config), matched like `taskAutoLand.repos`; `undefined` = none. */
 export async function landModeOf(

@@ -1,3 +1,4 @@
+import type { DrainCounts } from "../ops/drain-types";
 import type { DaemonContext } from "./daemon-context";
 import { followupIpc } from "./daemon-followups";
 import { sendIpc } from "./daemon-ipc-send";
@@ -7,7 +8,7 @@ import type { InjectRequest, InjectResult } from "./daemon-types";
 import { handleUploadIpc } from "./daemon-upload";
 import { packageVersion } from "./package-version";
 import type { ReloadResult } from "./reload";
-import type { DrainCounts, StatusReport } from "./status";
+import type { StatusReport } from "./status";
 
 /** The daemon's own operations an IPC request reaches (the public methods of `Daemon`). */
 export interface DaemonIpcHost {

@@ -3,8 +3,9 @@ import { createReadStream } from "node:fs";
 import { copyFile, lstat, mkdir, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findToolCallResult } from "../omp/session-tail";
+import type { LaneFileEvidence, LaneProgressEvidence } from "../store/lane-meta-deps";
 import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
-import type { LaneFileEvidence, LaneProgressEvidence, ProgressEvidenceResult } from "./progress-evidence-types";
+import type { ProgressEvidenceResult } from "./progress-evidence-types";
 
 const sha256Of = (text: string): string => createHash("sha256").update(text).digest("hex");
 

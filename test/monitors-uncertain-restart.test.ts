@@ -5,7 +5,7 @@
 // was `discarded` before the restart (e.g. the boot tool-free closure): the input will never run, so the event
 // belongs on the same retry path instead of staying `dispatched` forever.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { monitorOrigin } from "../src/monitors/ledger";
+import { monitorOrigin } from "../src/core/origin-prefixes";
 import { type MonitorRig, makeMonitorRig } from "./helpers/monitor-rig";
 
 const T0 = Date.UTC(2026, 5, 1, 0, 0, 0);

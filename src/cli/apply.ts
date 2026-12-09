@@ -3,10 +3,8 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { codeRollbackMode, defaultHomeDir, loadConfig, timezoneOfHome } from "../config";
 import { runDoctor } from "../daemon/doctor";
-import { readSweepHeartbeat } from "../daemon/heartbeat";
 import { callDaemon } from "../daemon/ipc";
-import { pidAlive } from "../daemon/lock";
-import { processStartedAt } from "../daemon/proc-start";
+import { pidAlive } from "../lock";
 import {
 	type ApplyDeps,
 	type ApplyOptions,
@@ -31,7 +29,9 @@ import { STAMP_PATTERN } from "../ops/apply-lock";
 import { restoreBackupFile } from "../ops/apply-rollback-db";
 import { backupStamp, runBackup } from "../ops/backup";
 import { collectGates, gateOptionsFromConfig } from "../ops/gates";
+import { readSweepHeartbeat } from "../ops/heartbeat";
 import { noUserSessionHint } from "../ops/user-session";
+import { processStartedAt } from "../proc-start";
 import { checkBackupMigrates, revalidateBackup } from "./check-backup-migrates";
 import { DrainSignalGuard, socketDrainCall, waitForDrain } from "./drain";
 import { runProfileSync } from "./omp";

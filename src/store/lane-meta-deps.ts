@@ -1,3 +1,24 @@
+/** One signal of one criterion's `[check: …]`, as registered. */
+export interface TaskCheckRequest {
+	id: string;
+	signal: string;
+}
+
+export interface TaskCheck extends TaskCheckRequest {
+	ok: boolean;
+	detail: string;
+	/** Timed out (`SignalCheck.inconclusive`): not ok, but no violation either. */
+	inconclusive?: true;
+}
+
+export const TASK_RISKS = ["L0", "L1", "L2", "L3", "L4"] as const;
+export type TaskRisk = (typeof TASK_RISKS)[number];
+
+export interface AcceptanceItem {
+	id: string;
+	text: string;
+}
+
 /** Where a PR landing stands; each step is saved right after it is done and a re-run continues from it. */
 export type PrStep = "leak-checked" | "pushed" | "pr-created" | "ci-green" | "merging" | "merged" | "synced";
 
@@ -37,6 +58,22 @@ export interface LanePrLand {
 	syncNote?: string;
 	step?: PrStep;
 }
+
+/** Evidence of a lane's progress report: a worktree file and its content hash (`preserved`: copied to the artifacts). */
+export interface LaneFileEvidence {
+	file: string;
+	sha256: string;
+	preserved?: boolean;
+}
+
+/** Evidence of a progress report: a successful tool call of the lane session and the hash of its result text. */
+export interface LaneToolEvidence {
+	toolCallId: string;
+	tool: string;
+	sha256: string;
+}
+
+export type LaneProgressEvidence = LaneFileEvidence | LaneToolEvidence;
 
 /** What one run of the PR landing ended with (`openPrLanding`, `pollPrLanding`). */
 export type PrLandOutcome =

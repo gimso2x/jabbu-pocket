@@ -4,15 +4,15 @@ import { join } from "node:path";
 import { lanesCommand } from "../src/cli/lanes";
 import { LANES_USAGE } from "../src/cli/usage";
 import type { Daemon } from "../src/daemon/daemon";
-import { DEFAULT_SWEEP_MS } from "../src/daemon/heartbeat";
 import { callDaemon } from "../src/daemon/ipc";
 import { parseLaneActionId } from "../src/lanes/card";
-import type { LaneRow } from "../src/lanes/status";
 import { createLogger } from "../src/log";
 import type { OmpState } from "../src/omp/driver";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { newestSessionFile } from "../src/omp/session-heal";
+import { DEFAULT_SWEEP_MS } from "../src/ops/heartbeat";
 import { redact } from "../src/redact";
+import type { LaneRow } from "../src/store/lane-rows";
 import {
 	CHANNEL,
 	discordBinding,

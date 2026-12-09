@@ -14,12 +14,13 @@ import {
 import { type GateSlot, qaDepsOf, runQa, untilAborted } from "../lanes/qa";
 import { type GateSubject, type LaneReviewDeps, reviewSubject } from "../lanes/review";
 import { primeGateChanges, runtimeKey } from "../lanes/runtime";
-import type { LaneQa, LaneReview } from "../lanes/status";
 import { defaultGit, type GitRunner } from "../lanes/verify";
 import type { Logger } from "../log";
+import type { LaneQa, LaneReview } from "../store/lane-meta";
+import type { TaskRisk } from "../store/lane-meta-deps";
 import type { AutoLandPolicy } from "./auto-land-policy";
 import type { TaskJudgement } from "./checker";
-import { docsDirOf, type TaskRisk } from "./docs";
+import { docsDirOf } from "./docs";
 import { baseBranchOf, type TaskLandOutcome } from "./land";
 import type { TaskGate, TaskLedger, TaskRow } from "./ledger";
 

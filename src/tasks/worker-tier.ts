@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { WorkerAgyConfig } from "../config";
 import type { LaneModelTier, LaneModelTiers } from "../model-tiers";
-import { TASK_RISKS, type TaskRisk } from "./docs";
+import { TASK_RISKS, type TaskRisk } from "../store/lane-meta-deps";
 
 /** The worker tier a new [TASK] runs on, fixed in its row for the task's life. */
 export interface WorkerTier {

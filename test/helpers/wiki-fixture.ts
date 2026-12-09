@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ProcessRunner } from "../../src/dispatch/omp";
 import { createLogger } from "../../src/log";
+import type { ProcessRunner } from "../../src/omp/process-runner-types";
 import { redact } from "../../src/redact";
 import type { Store } from "../../src/store/db";
 import type { TaskRow } from "../../src/tasks/ledger";

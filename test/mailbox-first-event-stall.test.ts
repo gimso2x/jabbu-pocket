@@ -14,6 +14,7 @@ import {
 import type { StallEscalation } from "../src/core/mailbox-types";
 import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
 import { OriginRouter, openBotStore } from "../src/core/origin";
+import { MONITOR_ORIGIN_PREFIX } from "../src/core/origin-prefixes";
 import {
 	FIRST_EVENT_STALL_MS,
 	MONITOR_FIRST_EVENT_ABORT_MS,
@@ -22,7 +23,6 @@ import {
 	type TurnTimeouts,
 } from "../src/core/types";
 import { createLogger } from "../src/log";
-import { MONITOR_ORIGIN_PREFIX } from "../src/monitors/ledger";
 import type { OmpState } from "../src/omp/driver";
 import { FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";

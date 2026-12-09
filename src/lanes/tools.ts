@@ -1,12 +1,12 @@
 import { LANE_MODEL_TIERS } from "../model-tiers";
 import type { HostToolDef } from "../safety/host-tools";
-import { TASK_RISKS } from "../tasks/docs";
+import { TASK_RISKS } from "../store/lane-meta-deps";
+import { WORKFLOW_NAMES } from "../workflow-names";
 import { borrowThreadOf, isBorrowedInPlace, startToolReply } from "./borrow-thread";
 import type { LaneManager } from "./manager";
 import { LaneInputError } from "./manager-constants";
 import { RESERVATION_AFTER_MAX } from "./reservations";
 import { SILENCE_PROPERTIES, silenceParams, stringParam } from "./tool-params";
-import { WORKFLOW_NAMES } from "./workflow-names";
 
 /** Offered to chat sessions: starts a work lane in `channel` (like the `작업: <제목> @<경로>` message); on Discord a thread. */
 export function buildWorkStartTool(

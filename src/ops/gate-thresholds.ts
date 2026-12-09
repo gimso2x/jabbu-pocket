@@ -1,8 +1,8 @@
 // The gate thresholds (how stale or stuck a signal must be before its gate opens), as one place next to the
 // health projection that judges them (`./gates`, which re-exports them).
 
-import { DEFAULT_SWEEP_MS } from "../daemon/heartbeat";
 import { FRESHNESS_MS } from "../store/transitions";
+import { DEFAULT_SWEEP_MS } from "./heartbeat";
 
 /** A stale backup is the first thing to catch (36h file-age window). */
 export const BACKUP_MAX_AGE_MS = 36 * 60 * 60_000;

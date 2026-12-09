@@ -15,12 +15,13 @@ import {
 	readPrBody,
 	resolvePushTarget,
 } from "../src/lanes/pr";
-import type { LaneMeta, LaneRow } from "../src/lanes/status";
 import { parsePrCommand } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { ApprovalResult } from "../src/safety/approval";
+import type { LaneMeta } from "../src/store/lane-meta";
+import type { LaneRow } from "../src/store/lane-rows";
 import {
 	CHANNEL,
 	discordBinding,

@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../config-validate";
 import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";
+import type { LanePrLand, PrLandOutcome, PrStep } from "../store/lane-meta-deps";
 import { checkoutOf, type LanderDeps, statusOf, type worktreeDrift } from "./land";
 import { mergeClaimPatched } from "./merge-claim";
 import type { ProcResult, PrTools } from "./pr";
 import type { CiRead } from "./pr-ci";
-import type { LanePrLand, PrLandOutcome, PrStep } from "./pr-land-types";
 import type { GitRunner } from "./verify";
 
 /** What a PR landing is given (a lane's `meta` and the repository's `lanes.land` entry) and what it may use. */

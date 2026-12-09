@@ -1,14 +1,7 @@
 import { realpathSync } from "node:fs";
 import { dirname, relative } from "node:path";
-import {
-	type AcceptanceItem,
-	acceptanceItems,
-	oneLine,
-	redactCriterion,
-	TASK_PATH_PATTERN,
-	TASK_RISKS,
-	type TaskRisk,
-} from "../tasks/docs";
+import { type AcceptanceItem, TASK_RISKS, type TaskRisk } from "../store/lane-meta-deps";
+import { acceptanceItems, oneLine, redactCriterion, TASK_PATH_PATTERN } from "../tasks/docs";
 import { TaskSpecError } from "../tasks/spec-error";
 import { defaultGit, type GitRunner } from "./verify";
 

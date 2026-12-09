@@ -1,19 +1,11 @@
 import { constants, Database } from "bun:sqlite";
 import { pathToFileURL } from "node:url";
-import type { LaneQa, LaneReview } from "../lanes/status";
 import type { LaneModelTier } from "../model-tiers";
+import type { LaneQa, LaneReview } from "../store/lane-meta";
+import type { AcceptanceItem, TaskRisk } from "../store/lane-meta-deps";
 import { checkSchemaVersion } from "../store/schema-version";
 import { localDay } from "../time";
-import {
-	type AcceptanceItem,
-	agentNameOf,
-	branchOf,
-	docsDirUnder,
-	formatTaskId,
-	readTierConfidence,
-	type TaskRisk,
-	worktreePathOf,
-} from "./docs";
+import { agentNameOf, branchOf, docsDirUnder, formatTaskId, readTierConfidence, worktreePathOf } from "./docs";
 import { migrateTaskSchema, type TaskLandRecord, writeTx } from "./ledger-schema";
 import { BOT_TRANSITIONS, HUMAN_ONLY } from "./ledger-transitions";
 import { pruneNotices } from "./sweeper-notices";

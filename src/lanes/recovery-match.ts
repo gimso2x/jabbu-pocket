@@ -1,8 +1,7 @@
 import { cutCodePointSafe } from "../channel/text";
+import type { LaneReservation, LaneRow } from "../store/lane-rows";
 import { MAX_BRIEF_CHARS } from "./manager-constants";
-import type { LaneReservation } from "./reservations";
 import { parseLaneScope } from "./scope";
-import type { LaneRow } from "./status";
 import { parseLaneAcceptance } from "./worktree";
 
 /**

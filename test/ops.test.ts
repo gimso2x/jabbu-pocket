@@ -25,9 +25,9 @@ import { isProviderLimit, type ProviderLimitInfo, type StallEscalation, type Tur
 import { toolActivityText } from "../src/core/mailbox-helpers";
 import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
-import type { InboundRecord } from "../src/core/types";
 import {
 	FIRST_EVENT_STALL_MS,
+	type InboundRecord,
 	MONITOR_STALL_ABORT_MS,
 	STALL_MS,
 	STALL_NOTIFY_COUNT,
@@ -38,19 +38,20 @@ import type { Daemon } from "../src/daemon/daemon";
 import { GATE_RESOLVE_CLOSED_SWEEPS } from "../src/daemon/daemon-constants";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { checkBackupBundle, runDoctor } from "../src/daemon/doctor";
-import { SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
 import { callDaemon } from "../src/daemon/ipc";
 import { renderStatusText } from "../src/daemon/status-render";
 import type { EditMessageArgs } from "../src/discord/transport";
-import { herdrSshArgv, type ProcessRunner, type RunProcessResult } from "../src/dispatch/omp";
+import { herdrSshArgv } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import { MONITOR_SCHEMA } from "../src/monitors/ledger";
 import { OmpDriverError, type OmpEvent, type OmpState } from "../src/omp/driver";
 import { type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { readStamp, runBackup, STAMP_FILE } from "../src/ops/backup";
 import { BackupError } from "../src/ops/backup-error";
 import { collectGates, INBOUND_STARVATION_MS, SWEEP_STALLED_MS, TURNS_FAILING_WINDOW_MS } from "../src/ops/gates";
 import { gcSessions } from "../src/ops/gc";
+import { SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
 import { LOG_FILES, LOG_MAX_BYTES, LogDirError, openLogSink, rotatingFileSink } from "../src/ops/logfile";
 import { redact } from "../src/redact";
 import { ALERT_INCIDENT_REPEAT_MS, type Store } from "../src/store/db";

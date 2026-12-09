@@ -1,8 +1,9 @@
 // 데몬 주기 폴링, 새 레인·[TASK] 쿼터 게이트, 한도 오류 대기열 보류 및 여유 회복 자동 해제.
 import { classifyFailure } from "../core/failure-kind";
-import { type ProcessRunner, realProcessRunner } from "../dispatch/omp";
+import { realProcessRunner } from "../dispatch/omp";
 import type { AgyAccountPool } from "../omp/agy-account-pool";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
+import type { ProcessRunner } from "../omp/process-runner-types";
 import { readOmpUsage } from "../omp/usage-json";
 import {
 	DEFAULT_QUOTA_HOLD_PCT,

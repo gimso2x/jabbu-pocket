@@ -10,10 +10,10 @@ import { composeTurnPrompt, type InboundRecord } from "../src/core/types";
 import type { Daemon } from "../src/daemon/daemon";
 import { PENDING_ALERT_AFTER } from "../src/daemon/daemon-constants";
 import { recoverDispatched } from "../src/daemon/recovery";
-import type { ProcessRunner } from "../src/dispatch/omp";
 import { createLogger, type Logger } from "../src/log";
 import type { OmpEntry, OmpFinal } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { UsageResponse } from "../src/omp/usage-json";
 import { FALLBACK_QUOTA_RELEASE_MS, writeQuotaLift } from "../src/ops/quota-gate";
 import {

@@ -2,10 +2,11 @@ import type { ActionButton } from "../channel/port";
 import { escapeMrkdwn, formatElapsed } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
 import { DiscordCallError, DiscordRateLimitedError } from "../discord/transport";
+import type { LaneMeta } from "../store/lane-meta";
+import type { LaneRow } from "../store/lane-rows";
 import { closedMarkOf, PROGRESS_INTERVAL_MS } from "./manager-constants";
 import { failedChecksOf, pauseButton, resumeButton } from "./manager-text";
 import type { LaneManagerDeps } from "./manager-types";
-import type { LaneMeta, LaneRow } from "./status";
 
 /** Discord's answer (50083) to renaming or editing in an archived thread: its name stays as it is for good. */
 const isArchived = (error: unknown): boolean => error instanceof DiscordCallError && error.code === 50083;
