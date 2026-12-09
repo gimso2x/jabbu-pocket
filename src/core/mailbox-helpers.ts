@@ -44,9 +44,14 @@ export function chargedCursorKey(originKey: string): string {
 	return `${CHARGED_CURSOR_PREFIX}${originKey}`;
 }
 
-export function parseChargedCursor(raw: string | undefined): { sessionFile: string; entryId: string } | undefined {
-	if (raw === undefined) return undefined;
-	const sep = raw.lastIndexOf("\t");
-	if (sep <= 0 || sep === raw.length - 1) return undefined;
-	return { sessionFile: raw.slice(0, sep), entryId: raw.slice(sep + 1) };
+/** A `charged:<origin>` cursor: `<sessionFile>\t<entryId>`, or with a trailing charge (r71 F7) `<sessionFile>\t<entryId>\t<endOffset>`. */
+export function parseChargedCursor(
+	raw: string | undefined,
+): { sessionFile: string; entryId: string; endOffset?: number } | undefined {
+	const [file, id, offset, extra] = raw?.split("\t") ?? [];
+	if (!file || !id || extra !== undefined) return undefined;
+	if (offset === undefined) return { sessionFile: file, entryId: id };
+	const endOffset = Number(offset);
+	if (!Number.isInteger(endOffset) || endOffset <= 0) return undefined;
+	return { sessionFile: file, entryId: id, endOffset };
 }

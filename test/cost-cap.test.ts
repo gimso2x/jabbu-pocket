@@ -1208,6 +1208,37 @@ describe("AC-2: daily ledger", () => {
 		});
 	});
 
+	// r71 F2: a timestamp-less `model_usage` counts in the live total. The ledger charges it at turn end
+	// (`dayOf` in cost-cap.ts drops it onto the charge day), so the live cap must see the same spend, or a
+	// turn's compaction/extension calls run past the cap unseen. An unparseable timestamp counts the same way.
+	test("mainModelUsageCost counts timestamp-less model_usage inside the window (r71 F2)", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		const sessionFile = join(dir, "sessions", "main-usage-undated.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ type: "model_usage", usage: { cost: { total: 2.5 } } },
+				{ type: "model_usage", timestamp: "not-a-date", usage: { cost: { total: 0.5 } } },
+				{ type: "model_usage", timestamp: at(1_000), usage: { cost: { total: 1.25 } } },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(2_000),
+					message: { role: "assistant", usage: { cost: { total: 9 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		expect(await mainModelUsageCost({ sessionFile, from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" })).toEqual({
+			cost: 4.25,
+			calls: 3,
+			byDay: [{ day: "20261110", cost: 4.25, calls: 3 }],
+		});
+	});
+
 	test("sessionWindowCost returns lastEntryId across non-usage entries, ignores session headers, and throws EntryNotFoundError", async () => {
 		const t0 = Date.parse("2026-11-10T12:00:00Z");
 		const at = (ms: number): string => new Date(t0 + ms).toISOString();
@@ -1311,6 +1342,75 @@ describe("AC-2: daily ledger", () => {
 			calls: 2,
 			lastEntryId: "a2",
 			byDay: [{ day: "20261110", cost: 0.75, calls: 2 }],
+		});
+	});
+
+	// r71 F7: with `chargeTrailing` the usage past the last id-bearing record is settled by this charge
+	// instead of held for a later id that may never come — and `endOffset` moves the cursor past it, so a
+	// later charge that starts from the composite cursor never sees it again. Without the option the hold
+	// above still applies (the test before this one).
+	test("sessionWindowCost with chargeTrailing settles trailing id-less usage once, never twice", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		const sessionFile = join(dir, "sessions", "trailing-usage-settled.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "u0", type: "message", timestamp: at(0), message: { role: "user" } },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(1000),
+					message: { role: "assistant", usage: { cost: { total: 1 } } },
+				},
+				{ type: "model_usage", timestamp: at(2000), usage: { cost: { total: 0.5 } } },
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		// Base behavior would charge only $1 here and hold the $0.50: with the option it settles.
+		expect(
+			await sessionWindowCost({
+				sessionFile,
+				afterEntryId: "u0",
+				from: t0,
+				to: t0 + 10_000,
+				timezone: "Asia/Seoul",
+				chargeTrailing: true,
+			}),
+		).toEqual({
+			cost: 1.5,
+			calls: 2,
+			lastEntryId: "a1",
+			endOffset: 1,
+			byDay: [{ day: "20261110", cost: 1.5, calls: 2 }],
+		});
+		// A new id-bearing record arrives later: the next charge starts past the settled usage, so it counts
+		// only the new record — the $0.50 is not charged a second time.
+		appendFileSync(
+			sessionFile,
+			`${JSON.stringify({
+				id: "a2",
+				type: "message",
+				timestamp: at(3000),
+				message: { role: "assistant", usage: { cost: { total: 0.25 } } },
+			})}\n`,
+		);
+		expect(
+			await sessionWindowCost({
+				sessionFile,
+				afterEntryId: "a1",
+				afterEntryOffset: 1,
+				from: t0,
+				to: t0 + 10_000,
+				timezone: "Asia/Seoul",
+			}),
+		).toEqual({
+			cost: 0.25,
+			calls: 1,
+			lastEntryId: "a2",
+			byDay: [{ day: "20261110", cost: 0.25, calls: 1 }],
 		});
 	});
 
@@ -1811,6 +1911,10 @@ describe("AC-2: daily ledger", () => {
 		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
 	});
 
+	// r71 F7: the trailing id-less usage is settled by the first turn's own final charge now (it used to be
+	// held until the next turn's id covered it, so a session ending there dropped it for good). The charged
+	// cursor carries how many records past the last id were settled (`e4	1`), so the second turn counts only
+	// its own records — still charged once across the two turns, not twice (total $1.75 either way).
 	test("a trailing id-less model_usage is charged once across two turns, not twice", async () => {
 		clock.t = Date.parse("2026-11-10T12:00:00Z");
 		const sessionFile = join(dir, "sessions", "session.jsonl");
@@ -1828,8 +1932,8 @@ describe("AC-2: daily ledger", () => {
 		]);
 		driver1.emitTestEvent(usageEvent(1));
 		await finishTurn(driver1);
-		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1, 6);
-		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\te4`);
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.5, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\te4\t1`);
 		const driver2 = await startTurn("둘째 턴");
 		seed([
 			{ id: "e5", type: "message", timestamp: new Date(t + 3000).toISOString(), message: { role: "user" } },

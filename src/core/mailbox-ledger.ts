@@ -179,7 +179,8 @@ function chargeWindowDays(
  * write, so a failure there leaves the whole window uncharged for a clean retry, and a later day failing loses only
  * that day's sliver, never double-counts the days already charged. Fallback and wedged charges split by day
  * the same way for timestamped parts (r72 F3); the live total lands on the charge day. A window with no spend
- * still advances the cursor.
+ * still advances the cursor. Usage past the last id-bearing record is settled by the same read (r71 F7): the
+ * cursor then carries how many records past that id were settled, so the next charge skips them.
  */
 export async function chargeSessionWindow(
 	deps: MailboxDeps,
@@ -286,24 +287,34 @@ export async function chargeSessionWindow(
 	}
 	const to = clock.now();
 	const saved = parseChargedCursor(store.getCursor(key));
-	const preferred = saved !== undefined && saved.sessionFile === file ? saved.entryId : undefined;
-	const readWindow = (afterEntryId: string | null): Promise<WindowCost> =>
+	const preferred = saved !== undefined && saved.sessionFile === file ? saved : undefined;
+	// The preferred read settles usage past the last id (`chargeTrailing`, r71 F7): the cursor it advances to
+	// already covers that usage. The fallback read (no saved cursor, or the preferred id is gone after a file
+	// rewrite) must not: its window starts earlier, so settling there could charge spend an earlier charge
+	// already settled. The no-saved-cursor read is the exception — nothing was settled before it, so it settles.
+	const readWindow = (
+		afterEntryId: string | null,
+		afterEntryOffset?: number,
+		chargeTrailing = false,
+	): Promise<WindowCost> =>
 		sessionWindowCost({
 			sessionFile: file,
 			afterEntryId,
+			...(afterEntryOffset === undefined ? {} : { afterEntryOffset }),
 			from: input.from,
 			to,
 			timezone: deps.timezone,
 			cache: input.subAgentCache,
 			onReadError,
+			chargeTrailing,
 		});
 	let window: WindowCost;
 	try {
 		window =
 			preferred === undefined
-				? await readWindow(fallbackAfterEntryId)
-				: await readWindow(preferred).catch((error: unknown) =>
-						error instanceof EntryNotFoundError && preferred !== fallbackAfterEntryId
+				? await readWindow(fallbackAfterEntryId, undefined, true)
+				: await readWindow(preferred.entryId, preferred.endOffset, true).catch((error: unknown) =>
+						error instanceof EntryNotFoundError && preferred.entryId !== fallbackAfterEntryId
 							? readWindow(fallbackAfterEntryId)
 							: Promise.reject(error),
 					);
@@ -312,7 +323,18 @@ export async function chargeSessionWindow(
 		await chargeFallback(error);
 		return;
 	}
-	const cursor = window.lastEntryId === undefined ? undefined : { key, value: `${file}\t${window.lastEntryId}` };
+	// A trailing settle moves the cursor to the file end: the settled records sit `endOffset` past the last id,
+	// and the next charge skips them instead of charging them again when a later id covers them.
+	const cursor =
+		window.lastEntryId === undefined
+			? undefined
+			: {
+					key,
+					value:
+						window.endOffset === undefined
+							? `${file}\t${window.lastEntryId}`
+							: `${file}\t${window.lastEntryId}\t${window.endOffset}`,
+				};
 	if (window.byDay.length === 0) {
 		addDailyUsage(deps, input.opRef, 0, 0, cursor);
 		return;

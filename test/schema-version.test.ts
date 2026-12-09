@@ -107,8 +107,8 @@ describe("inbound uncertain migration", () => {
 			}>
 		).map((row) => row.name);
 
-	test("SCHEMA_VERSION is 19", () => {
-		expect(SCHEMA_VERSION).toBe(19);
+	test("SCHEMA_VERSION is 20", () => {
+		expect(SCHEMA_VERSION).toBe(20);
 	});
 
 	test("a version-10 inbound table (no 'sending') is rebuilt: every column kept, uncertain rows too, sending accepted", () => {
@@ -357,6 +357,7 @@ describe("follow-up ledger (schema 17)", () => {
 			"fired",
 			"injected",
 			"close_on_peer",
+			"fired_marker_ts",
 		]);
 	});
 });
@@ -407,6 +408,40 @@ describe("lane board mentions (schema 19)", () => {
 		db.close();
 		expect(columns).toContain("mentions");
 		expect(row).toEqual({ text: "kept", mentions: null });
+	});
+});
+
+describe("timer fired marker (schema 20)", () => {
+	test("a version-19 ledger gains followups.fired_marker_ts on open, keeps its timer row and stamps to 20", () => {
+		const store = open();
+		const id = store.followups.timers.arm({
+			origin: "discord/ch/111111111111111111",
+			threadRef: "111111111111111111:222222222222222222",
+			label: "코드 지도",
+			note: "점검해",
+			cron: null,
+			zone: null,
+			dueAt: 1_700_000_600_000,
+			expiresAt: 1_700_000_600_000 + 86_400_000,
+			closeOnPeer: false,
+			now: 1_700_000_000_000,
+		});
+		store.close();
+		const old = new Database(path);
+		old.run("ALTER TABLE followups DROP COLUMN fired_marker_ts");
+		old.run("PRAGMA user_version = 19");
+		old.close();
+		open().close();
+		expect(userVersion(path)).toBe(SCHEMA_VERSION);
+		const db = new Database(path, { readonly: true });
+		const columns = (db.query("PRAGMA table_info(followups)").all() as Array<{ name: string }>).map((c) => c.name);
+		const row = db.query("SELECT label, fired_marker_ts FROM followups WHERE id = ?").get(id) as {
+			label: string;
+			fired_marker_ts: string | null;
+		};
+		db.close();
+		expect(columns).toContain("fired_marker_ts");
+		expect(row).toEqual({ label: "코드 지도", fired_marker_ts: null });
 	});
 });
 
