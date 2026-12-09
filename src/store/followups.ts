@@ -114,6 +114,11 @@ export class FollowupLedger {
 		return row.n;
 	}
 
+	/** Whether any follow-up of the thread was ever armed, open or closed: the thread existed. */
+	hasRow(threadRef: string): boolean {
+		return this.#db.query("SELECT 1 FROM followups WHERE thread_ref = ? LIMIT 1").get(threadRef) !== null;
+	}
+
 	/** Closes one open row; the row it closed, or `undefined` when it is unknown or was closed already. */
 	close(id: number, reason: FollowupCloseReason, now: number): FollowupRow | undefined {
 		return this.#db.transaction((): FollowupRow | undefined => {
@@ -133,15 +138,12 @@ export class FollowupLedger {
 	 */
 	closeThread(threadRef: string, reason: FollowupCloseReason, now: number): FollowupRow[] {
 		return this.#db.transaction((): FollowupRow[] => {
+			const openWaits = "thread_ref = ? AND closed_at IS NULL AND set_at IS NULL";
 			const raws = this.#db
-				.query(
-					`SELECT ${COLUMNS} FROM followups WHERE thread_ref = ? AND closed_at IS NULL AND set_at IS NULL ORDER BY id`,
-				)
+				.query(`SELECT ${COLUMNS} FROM followups WHERE ${openWaits} ORDER BY id`)
 				.all(threadRef) as RawRow[];
 			this.#db
-				.query(
-					"UPDATE followups SET closed_at = ?, close_reason = ? WHERE thread_ref = ? AND closed_at IS NULL AND set_at IS NULL",
-				)
+				.query(`UPDATE followups SET closed_at = ?, close_reason = ? WHERE ${openWaits}`)
 				.run(now, reason, threadRef);
 			return raws.map(toRow);
 		})();
