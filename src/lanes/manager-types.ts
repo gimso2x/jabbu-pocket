@@ -1,5 +1,4 @@
 import type { ChannelRegistry } from "../channel/registry";
-import type { JabbuConfig } from "../config";
 import type { PauseCheck } from "../core/mailbox";
 import type { ChatPlatform } from "../core/origin-key";
 import type { InboundRecord, MailboxClock } from "../core/types";
@@ -134,7 +133,8 @@ export interface LaneManagerDeps {
 	landGit?: GitRunner;
 	/** `lanes.models`, read at each start (live setting). */
 	laneModels?: () => LaneModelTiers | undefined;
-	ownerSilenceConfig?: () => Pick<JabbuConfig, "ownerSilenceFallbackMinutes">;
+	/** Minutes an owner question waits before its recommendation goes ahead; absent: the fallback is off. */
+	ownerSilenceMinutes?: () => number;
 	hostLoad?: Partial<HostLoadReader>; // Start-capacity memory reader test seam; a refusal throws, `force` passes.
 	statfs?: StatfsReader;
 	hostSessions?: SessionCeilingGate;

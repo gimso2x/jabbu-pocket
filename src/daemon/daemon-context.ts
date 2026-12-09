@@ -16,7 +16,6 @@ import type { AutoLandPolicy } from "../tasks/auto-land-policy";
 import type { TaskCheckRunner } from "../tasks/check-runner";
 import type { TaskGateRunner } from "../tasks/gate";
 import type { TaskSweeper } from "../tasks/sweeper";
-import type { ProviderConcurrencyTracker } from "../turn/provider-concurrency";
 import type { WikiNotes } from "../wiki/notes";
 import type { DaemonStore } from "./daemon-store";
 import type { DaemonOptions } from "./daemon-types";
@@ -44,7 +43,6 @@ export interface DaemonContext {
 	readonly requestIdleSweep: () => void;
 	readonly quotaRefusal?: (model: string | undefined) => string | undefined;
 	readonly isQuotaHeld?: (originKey: string) => boolean;
-	readonly providerConcurrency?: ProviderConcurrencyTracker;
 	/** The cut the last `drain_cut` recorded, if any; `drain_cut_status` answers with it for the matching apply stamp. */
 	lastDrainCut?: { applyStamp: string; opRefs: number; approvals: number };
 }

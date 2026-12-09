@@ -1,5 +1,5 @@
 // T-20261122-06: a [TASK] block with `needs_owner: yes`,
-// `fallback_ok: yes` and a `recommend` goes ahead on the recommendation once after `ownerSilenceFallbackMinutes`.
+// `fallback_ok: yes` and a `recommend` goes ahead on the recommendation once after `OWNER_SILENCE_MINUTES`.
 
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
@@ -80,7 +80,7 @@ function rig(minutes: () => number, frozen?: TaskSweepDeps["frozen"]) {
 		readAgent: async () => ({ ok: true, output: "" }),
 		channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
 		ownerUserId: OWNER,
-		ownerSilenceConfig: () => ({ ownerSilenceFallbackMinutes: minutes() }),
+		ownerSilenceMinutes: () => minutes(),
 		...(frozen === undefined ? {} : { frozen }),
 		now: () => clock.ms,
 		log: { info() {}, warn() {} },

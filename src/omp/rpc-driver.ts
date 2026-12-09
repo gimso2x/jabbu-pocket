@@ -17,7 +17,6 @@ import {
 import { buildChildEnv } from "./env";
 import type { RpcExit } from "./rpc-child";
 import { OmpRpcClient, type PromptResultFrame, type RpcProtocolError } from "./rpc-client";
-import { UnsettledTurnCoordinator } from "./rpc-early-reply";
 import {
 	leafIdViaCursor,
 	listen,
@@ -29,6 +28,7 @@ import {
 } from "./rpc-helpers";
 import { applySettlementTextRead } from "./rpc-settle";
 import { ExtensionUiTap } from "./rpc-ui-tap";
+import { UnsettledTurnCoordinator } from "./rpc-unsettled-tail";
 import { checkOmpRuntime } from "./runtime-check";
 
 export type { RpcOmpDriverOptions } from "./rpc-helpers";
@@ -256,12 +256,10 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	#onUnsettledComplete(opRef: string): void {
 		const client = this.#client;
 		if (client === undefined) return;
-		const opt = this.#options.earlyForegroundReply;
-		const early = typeof opt === "function" ? opt() : opt === true;
-		this.#unsettled.start(opRef, early, {
-			...this.#settlementReadOpts(opRef, client),
+		this.#unsettled.start(opRef, {
+			isStopped: () => this.#stopping || this.#client !== client,
+			log: this.#options.log,
 			getState: async () => stateOf(await client.getState()),
-			isAdmitted: (id) => this.#admitted.has(id),
 			isHoldOpen: () =>
 				this.#tap?.open === true
 					? "tail_wait_dialog_open"
@@ -273,10 +271,6 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			startEvent: TAIL_WAIT_START_EVENT,
 			endEvent: TAIL_WAIT_END_EVENT,
 			emitEvent: (event) => this.#emit(event),
-			emitFinal: (id, final) => {
-				this.#admitted.delete(id);
-				this.#emitFinal(final);
-			},
 			endTurn: (id, end) => this.#endTurn(id, end),
 		});
 	}
@@ -373,8 +367,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	}
 
 	steer = async (text: string): Promise<void> => {
-		if (this.#finalizing.size > 0 || this.#unsettled.probeActive)
-			throw new OmpDriverError("rpc_error", "steer rejected: final pending");
+		if (this.#finalizing.size > 0) throw new OmpDriverError("rpc_error", "steer rejected: final pending");
 		await this.#call((c) => c.steer(text));
 	};
 

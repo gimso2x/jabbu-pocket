@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 설정: 어느 설치도 쓰지 않던 루트 키 5개(`agyMcpServers`·`ownerSilenceFallbackMinutes`·`providerConcurrency`·`earlyForegroundReply`·`candidates`)를 지우고 기본 동작으로 고정합니다. 남은 config.json에 이 키가 있으면 `unknown_key` 경고만 나고 무시됩니다. `providerConcurrency`·`earlyForegroundReply`·`agyMcpServers`는 기능 자체가 없어집니다.
+
 ## 0.2.4 — 2026-12-09
 
 > ⚠️ DB 스키마 18 → 19. 이 버전으로 올린 뒤 0.2.3으로 되돌리려면 이 버전이 만든 백업으로 `jabbu-pocket restore`가 필요합니다.

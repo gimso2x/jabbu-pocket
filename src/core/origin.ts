@@ -92,8 +92,6 @@ export interface OriginRouterDeps extends RouterMailboxDeps {
 	quotaHoldReason?: (originKey: string) => string | undefined;
 	/** Passed to every mailbox: live `turnTimeouts` for the A-1 first-event stall (`MailboxDeps.turnTimeouts`). */
 	turnTimeouts?: MailboxDeps["turnTimeouts"];
-	/** Passed to every mailbox: the A-2 provider concurrency port shared daemon-wide (`MailboxDeps.providerConcurrency`). */
-	providerConcurrency?: MailboxDeps["providerConcurrency"];
 	onQuotaError?: MailboxDeps["onQuotaError"]; // a turn/send failed with a provider quota/rate-limit error
 	/** Whether the bot is frozen; passed to every mailbox (`MailboxDeps.isFrozen`). */
 	isFrozen?: MailboxDeps["isFrozen"];

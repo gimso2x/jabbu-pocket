@@ -189,8 +189,6 @@ export async function queueText(host: MailboxHost): Promise<string> {
 	else lines.push(host.driver() ? "▶ 진행 중인 작업 없음" : "▶ 진행 중인 작업 없음 · omp 프로세스 쉬는 중(세션 유지)");
 	const quotaHold = host.quotaHoldReason();
 	if (quotaHold !== undefined) lines.push(`⏸ ${quotaHold}`);
-	const concurrencyHold = host.concurrencyHoldReason();
-	if (concurrencyHold !== undefined) lines.push(`⏳ ${concurrencyHold}`);
 	const waiting = waitingRows(host);
 	waiting.forEach(({ row, command, label }, i) => {
 		lines.push(`${i + 1}. [${label}] ${preview(command ? command.arg : row.textRef)}`);

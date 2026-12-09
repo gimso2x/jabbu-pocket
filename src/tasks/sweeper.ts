@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import type { ChannelRegistry } from "../channel/registry";
-import type { JabbuConfig } from "../config";
 import { HERDR_INTERRUPT_WAIT_MS, type HerdrAgentStatusResult } from "../dispatch/omp";
 import { confidentBand } from "../lanes/land";
 import { type LastAnswer, questionOf } from "../omp/session-tail";
@@ -159,8 +158,8 @@ export interface TaskSweepDeps extends ReworkTipDeps {
 	/** `false` while the daemon cannot land (draining, unstarted): a reach then waits for the next sweep, without a card. */
 	autoLandReady?(): boolean;
 	ownerUserId: string;
-	/** The live config (`ownerSilenceFallbackMinutes`); absent: the silence fallback is off. */
-	ownerSilenceConfig?(): Pick<JabbuConfig, "ownerSilenceFallbackMinutes">;
+	/** Minutes an owner question waits before its recommendation goes ahead; absent: the silence fallback is off. */
+	ownerSilenceMinutes?(): number;
 	now(): number;
 	log: TaskChatLog & { info(event: string, fields?: Record<string, unknown>): void };
 }
@@ -426,7 +425,7 @@ export class TaskSweeper {
 			const card = buildBlockedCard(row, judgement, this.#deps.ownerUserId, link, step === "retried");
 			await this.#notice(row, blockedNoticeKey(since, judgement.blockedReason), card, "blocked notice", actions);
 			const silence = await silenceFallback(
-				{ ledger, config: this.#deps.ownerSilenceConfig?.(), frozen: this.#deps.frozen?.() !== undefined },
+				{ ledger, minutes: this.#deps.ownerSilenceMinutes?.(), frozen: this.#deps.frozen?.() !== undefined },
 				{ remind: (text) => this.#remind(row, text), post: (text) => this.#post(row, text) },
 				row,
 				judgement,

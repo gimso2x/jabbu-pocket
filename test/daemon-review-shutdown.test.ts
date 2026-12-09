@@ -57,7 +57,6 @@ function makeCtx(frozenReason?: string): DaemonContext {
 				workspaceDir: dir,
 				timezone: "UTC",
 				channels: {},
-				candidates: { mode: "log" },
 				ompProfile: undefined,
 			},
 		},
@@ -141,7 +140,8 @@ describe("skill review vs shutdown", () => {
 
 		appendFileSync(
 			ledger,
-			`\n${["2026-11-09", "2026-11-10", "2026-11-11"].map((day) => seen("fix-b", day)).join("\n")}`,
+			// fix-b is seen on one more day than fix-a, so it is the one candidate the single card slot picks.
+			`\n${["2026-11-08", "2026-11-09", "2026-11-10", "2026-11-11"].map((day) => seen("fix-b", day)).join("\n")}`,
 		);
 		now += DEFAULT_GATE_SWEEP_MS + 1;
 		review.stop();

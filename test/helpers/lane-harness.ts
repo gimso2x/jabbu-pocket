@@ -91,7 +91,7 @@ export type LaneHarnessExtra = Partial<
 		| "hostLoad"
 		| "hostSessions"
 		| "laneModels"
-		| "ownerSilenceConfig"
+		| "ownerSilenceMinutes"
 		| "statfs"
 	>
 > & {

@@ -181,7 +181,7 @@ describe("owner DM features before the owner has written anywhere", () => {
 				evidence: `reflections/${day(back)}.md#1`,
 				summary: "디스코드 후보 반복",
 			});
-		const config = discordOnly({ candidates: { mode: "card" } });
+		const config = discordOnly({});
 		writeFileSync(join(config.workspaceDir, "candidates.jsonl"), `${[1, 2, 3].map(seen).join("\n")}\n`);
 		await boot(config);
 		await answer("700000000000000021", "안녕");

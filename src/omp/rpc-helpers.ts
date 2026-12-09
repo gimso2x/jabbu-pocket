@@ -46,8 +46,6 @@ export interface RpcOmpDriverOptions {
 	/** Settlement read retry delays and wait override for deterministic tests. */
 	settlementRetryDelaysMs?: readonly number[];
 	settlementWait?: (ms: number) => Promise<void>;
-	/** Emit foreground final as soon as `prompt_result` completes with text even when `sessionSettled:false`. */
-	earlyForegroundReply?: boolean | (() => boolean);
 }
 
 /**

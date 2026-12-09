@@ -48,6 +48,7 @@ import { gateOptionsFromConfig } from "../ops/gates";
 import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-health";
 import { tryCreateSloRecorder } from "../ops/slo-recorder";
 import { readSlo } from "../ops/slo-store";
+import { OWNER_SILENCE_MINUTES } from "../owner-silence";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
@@ -64,7 +65,6 @@ import { TASK_SWEEP_MS, type TaskSweeper } from "../tasks/sweeper";
 import { formatCacheMissNotice, formatColdCacheNotice } from "../turn/cache-monitor";
 import { resolvedCeiling } from "../turn/host-resources";
 import { hostSessionsInfo } from "../turn/host-sessions";
-import { ProviderConcurrencyTracker } from "../turn/provider-concurrency";
 import { turnNoteRepos } from "../turn/turn-heads";
 import { notifyWebOwnerTurn } from "../web/notify";
 import { WikiNotes } from "../wiki/notes";
@@ -114,7 +114,6 @@ import { logHealth } from "./log-health";
 import { formatSessionMismatchNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
 import { checkoutHead, packageVersion } from "./package-version";
-import { providerConcurrencyPort } from "./provider-resolve";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
 import { currentReloadStep, planReload, type ReloadPlan, type ReloadResult, runStep as step } from "./reload";
 import { discardRemovedPlatformRows } from "./removed-platform";
@@ -195,7 +194,6 @@ export class Daemon {
 	readonly #featureHealth = new FeatureHealth({ ctx: () => this.#ctx, detached: () => this.#detachedAdapters });
 	readonly #pending: PendingDispatchSweep;
 	readonly #quota: DaemonQuotaGate;
-	readonly #concurrency = new ProviderConcurrencyTracker(() => this.#options.config.providerConcurrency); // A-2 동시 턴 상한 트래커: 모든 mailbox가 공유, reload가 한도를 즉시 반영
 	readonly #morningBrief: DaemonMorningBrief;
 	readonly #media: DaemonMediaSweep;
 	readonly #experiments: DaemonExperimentsSweep;
@@ -259,7 +257,6 @@ export class Daemon {
 			requestIdleSweep: () => daemon.#startIdleSweep(),
 			quotaRefusal: (model) => daemon.#quota.refusalFor(model),
 			isQuotaHeld: (originKey) => daemon.#quota.holdReasonForOrigin(originKey) !== undefined,
-			providerConcurrency: daemon.#concurrency,
 		};
 		this.#inbound = new DaemonInbound(this.#ctx);
 		this.#landing = new DaemonTaskLanding(this.#ctx);
@@ -535,7 +532,6 @@ export class Daemon {
 			onQuotaError: (info) => this.#quota.noteQuotaError(info),
 			quotaHoldReason: (originKey) => this.#quota.holdReasonForOrigin(originKey),
 			turnTimeouts: () => this.#options.config.turnTimeouts,
-			providerConcurrency: providerConcurrencyPort(this.#ctx),
 			onCacheMiss: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatCacheMissNotice(info)),
 			onColdCache: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatColdCacheNotice(info)),
 			coldResumeRotateTokens: () => coldResumeTokens(this.#options.config),
@@ -636,7 +632,7 @@ export class Daemon {
 			laneBusy: (originKey) => this.#router?.mailbox(originKey).turnPending ?? false,
 			laneModels: () => this.#options.config.lanes?.models,
 			remoteLane: remoteLaneSeams(() => this.#options.config), // live readers, like laneModels
-			ownerSilenceConfig: () => this.#options.config,
+			ownerSilenceMinutes: () => OWNER_SILENCE_MINUTES,
 			// A merged lane's non-blocking leftovers (`leftovers`) go to followups.jsonl; a closing lane's file evidence to lanes/.
 			followupsFile: join(config.homeDir, "followups.jsonl"),
 			lanesDir: join(config.homeDir, "lanes"),
@@ -1143,8 +1139,6 @@ export class Daemon {
 		withFreeze.slo = readSlo(this.#options.config.homeDir, this.#clock.now());
 		withFreeze.hostSessions = hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling);
 		this.#featureHealth.attachReadiness(withFreeze, this.#clock.now());
-		const concurrency = this.#concurrency.snapshot();
-		if (Object.keys(concurrency).length > 0) withFreeze.providerConcurrency = concurrency;
 		const agyAccounts = this.#options.agyStatus?.();
 		if (agyAccounts !== undefined) withFreeze.agyAccounts = agyAccounts;
 		if (this.#detachedAdapters.size > 0) withFreeze.detachedAdapters = toDetachedAdapters(this.#detachedAdapters);

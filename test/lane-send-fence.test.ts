@@ -137,7 +137,7 @@ describe("parked rows of the lane's origin fence the core's steers (AC-1~AC-3)",
 	});
 
 	test("AC-1: the silence fallback is fenced too, and like any held send it reports not delivered", async () => {
-		const h = laneHarness(home.dir, { ownerSilenceConfig: () => ({ ownerSilenceFallbackMinutes: 30 }) });
+		const h = laneHarness(home.dir, { ownerSilenceMinutes: () => 30 });
 		const lane = await h.manager.start({ title: "silence-fenced", cwd: makeRepo(repos), channel: CHANNEL });
 		await h.settle();
 		await h.manager.progress(lane.originKey, "A로 할까요 B로 할까요?", {

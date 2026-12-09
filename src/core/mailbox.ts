@@ -45,7 +45,6 @@ import {
 	coalescePendingCompacts,
 	PreCompactionBarrier,
 } from "./mailbox-compaction-barrier";
-import { ConcurrencySlot } from "./mailbox-concurrency";
 import { ContextMemory, type LiveViewWithContext } from "./mailbox-context";
 import { judgeTurnCost, recordDailyCost, refreshTurnFileCost } from "./mailbox-cost";
 import { RefusalFallbackTracker } from "./mailbox-fallback";
@@ -177,8 +176,6 @@ export class OriginMailbox {
 	readonly #deps: MailboxDeps & IdleKeepDeps;
 	readonly #idle: IdleKeeper;
 	readonly #host: MailboxHost;
-	/** A-2: the provider concurrency slot this mailbox's running turn holds (`undefined` = none). */
-	readonly #slot: ConcurrencySlot;
 	readonly #idleStopMs: number;
 	#tail: Promise<unknown> = Promise.resolve();
 	#driver: OmpSessionDriver | undefined;
@@ -224,7 +221,6 @@ export class OriginMailbox {
 
 	constructor(deps: MailboxDeps & IdleKeepDeps) {
 		this.#deps = deps;
-		this.#slot = new ConcurrencySlot(deps);
 		const work = isLaneOrigin(deps.originKey) || isTaskOrigin(deps.originKey);
 		const kind = deps.originKey.startsWith(MONITOR_ORIGIN_PREFIX) ? "monitor" : work ? "work" : "conversation";
 		this.#modelHold = new ModelHold(deps, kind);
@@ -250,7 +246,6 @@ export class OriginMailbox {
 			},
 			noteModelApplied: (model) => (this.#appliedModel = model),
 			quotaHoldReason: () => this.#holdReason(),
-			concurrencyHoldReason: () => this.#slot.holdReason(),
 		};
 		const idleStopMs = deps.idleStopMs ?? IDLE_STOP_MS;
 		// A monitor child is released after MONITOR_IDLE_STOP_MS (or the shorter configured value); 0 still disables.
@@ -757,10 +752,9 @@ export class OriginMailbox {
 		});
 	}
 
-	/** Daemon shutdown: stop the child without aborting the turn. The slot frees without waking waiters (the daemon is going down; the next boot re-dispatches their rows). */
+	/** Daemon shutdown: stop the child without aborting the turn. */
 	close(): Promise<void> {
 		return this.#serial(() => {
-			this.#slot.release({ notifyWaiters: false });
 			return this.#stopDriver();
 		});
 	}
@@ -1075,15 +1069,11 @@ export class OriginMailbox {
 	 * `sending` write-ahead failed, so nothing was sent and the row stays pending.
 	 */
 	async #startTurn(row: InboundRow, text: string): Promise<boolean | "taken"> {
-		// A-2: the idle turn's slot is taken here (the only sync point before the open's first await; steer never reaches this). False leaves the row pending as a slot waiter.
-		if (!this.#slot.acquire()) return false;
 		this.#starting += 1;
 		try {
 			return await this.#openTurn(row, text);
 		} finally {
 			this.#starting -= 1;
-			// A failed or early-returned open started no turn: its slot goes back at once (#onFinal releases its own).
-			if (this.#turn === undefined) this.#slot.release();
 		}
 	}
 
@@ -1497,7 +1487,6 @@ export class OriginMailbox {
 		if (final.status === "completed" && turn.costStopReason !== undefined)
 			final = { ...final, status: "aborted", text: "", error: turn.costStopReason };
 		this.#turn = undefined;
-		this.#slot.release();
 		this.#wakeTurnEndWaiters();
 		this.#lastActivityAt = this.#deps.clock.now();
 		try {
@@ -1585,7 +1574,6 @@ export class OriginMailbox {
 		});
 		const turn = this.#turn;
 		this.#turn = undefined;
-		this.#slot.release();
 		this.#wakeTurnEndWaiters();
 		try {
 			// The dispatched rows of the dead turn are answered with one notice; the prompt is never resent.
@@ -1764,7 +1752,6 @@ export class OriginMailbox {
 		if (late.turnLater) return settleStaleNew(this.#deps, row, opRef, threadRef);
 		const turn = this.#turn;
 		this.#turn = undefined;
-		this.#slot.release(); // A-2: the aborted turn's slot frees for the provider's next waiter
 		this.#wakeTurnEndWaiters();
 		const driver = this.#driver;
 		if (driver) {
