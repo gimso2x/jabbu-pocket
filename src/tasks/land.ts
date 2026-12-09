@@ -270,9 +270,8 @@ export async function refreshEvidence(
 	if (stale.size === 0) return { sha: newSha };
 	const oldIds = await gitPatchIds(worktree, ["--no-walk", ...new Set(stale.values())]);
 	const candidates = new Map<string, string>();
-	for (const [commit, id] of await gitPatchIds(worktree, [`${baseRef}..${newSha}`])) {
+	for (const [commit, id] of await gitPatchIds(worktree, [`${baseRef}..${newSha}`]))
 		if (!candidates.has(id)) candidates.set(id, commit);
-	}
 	const replacements = new Map<string, string>();
 	const unpaired: string[] = [];
 	for (const [token, full] of stale) {
