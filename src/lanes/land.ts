@@ -559,6 +559,7 @@ export function laneLandBlockers(
 	repoMatched: boolean,
 	frozen: boolean,
 	now: ReceiptNow = receiptNowOf(policy),
+	prMode = false,
 ): string[] {
 	const blockers: string[] = [];
 	// An external PR lane is published as a PR, never merged into its base branch.
@@ -569,23 +570,27 @@ export function laneLandBlockers(
 	// Above `maxRisk` and outside the confident band: the risk alone holds it, and no review is expected.
 	const unreviewable = band === undefined && TASK_RISKS.indexOf(risk) > TASK_RISKS.indexOf(policy.maxRisk);
 	if (unreviewable) blockers.push(`위험 ${risk} > ${policy.maxRisk}`);
+	const held = lane.meta.land?.autoLandHeld;
+	const ownerApprovedHeld = held === INTEGRITY_APPROVED || held === INCONCLUSIVE_APPROVED || held === OWNER_ACCEPTED;
 	const recorded = lane.meta.checks;
 	const checks = recorded !== undefined && recorded.head === lane.meta.sha ? recorded.results : [];
 	if (checks.length === 0) blockers.push("재실행 검사 없음");
-	else blockers.push(...checkBlockers(checks));
-	const held = lane.meta.land?.autoLandHeld;
-	if (held !== undefined) {
+	else if (!(prMode && held === OWNER_ACCEPTED)) {
+		const cb = checkBlockers(checks);
 		blockers.push(
-			held === INTEGRITY_APPROVED || held === INCONCLUSIVE_APPROVED || held === OWNER_ACCEPTED
-				? `${held}으로 통과`
-				: held,
+			...(prMode && held === INCONCLUSIVE_APPROVED ? cb.filter((b) => !b.startsWith("재실행 검사 확인 불가")) : cb),
 		);
+	}
+	if (held !== undefined && !(prMode && ownerApprovedHeld)) {
+		blockers.push(ownerApprovedHeld ? `${held}으로 통과` : held);
 	}
 	// The close's scope check (`checkLaneScope`): a check that could not list the files is no pass.
 	const { scopeError, scopeViolations, leftovers } = lane.meta;
-	if (scopeError !== undefined) blockers.push(`범위 검사 실패(${scopeError})`);
-	else if (scopeViolations !== undefined && scopeViolations.length > 0) {
-		blockers.push(`범위 밖 파일 ${scopeViolations.length}개`);
+	if (!prMode) {
+		if (scopeError !== undefined) blockers.push(`범위 검사 실패(${scopeError})`);
+		else if (scopeViolations !== undefined && scopeViolations.length > 0) {
+			blockers.push(`범위 밖 파일 ${scopeViolations.length}개`);
+		}
 	}
 	const blocking = (leftovers ?? []).filter((item) => item.blocking).length;
 	if (blocking > 0) blockers.push(`막는 남은 일 ${blocking}개`);
