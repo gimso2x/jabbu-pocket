@@ -3,7 +3,7 @@ import { type ChannelPort, type MessageRef, mentionToken, type OutboundMessage, 
 import type { ChannelRegistry } from "../channel/registry";
 import { cutCodePointSafe } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
-import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
+import { TASK_RISKS } from "../lane-meta-deps";
 import { confidentBand, type ReceiptNow, receiptBlockers, receiptNowOf } from "../lanes/land";
 import { formatConfidence } from "../lanes/review";
 import { cardReason, redact, redactThenClip } from "../redact";
@@ -243,15 +243,6 @@ const evidenceLine = (row: TaskRow): string =>
 	`*근거*: \`${docsDirOf(row)}/outcome.md\` · \`git -C ${row.worktree} log --oneline main..${row.branch}\` (${hostLabelOf(row)})`;
 
 /**
- * The integrity warnings that hold a task's merge: all of them, except that an L0–L2 task is not held by an unproven
- * claim word in its summary alone (owner decisions 11-16, 11-18 — the re-run checks already stand behind the claim).
- */
-export function holdingIntegrityWarnings(risk: TaskRisk, warnings: readonly string[]): string[] {
-	if (TASK_RISKS.indexOf(risk) > TASK_RISKS.indexOf("L2")) return [...warnings];
-	return warnings.filter((line) => !line.startsWith("무결성 unproven_claim_word:"));
-}
-
-/**
  * Why a reached task is not merged without asking; `[]` = merge it. `repoMatched` is the sweep's git common-directory
  * comparison (of the local clone, for a task on a host). A task on a host is refused for being remote unless
  * `remoteViaPr` (its repository lands through a PR and its risk is not in the confident band). A task in the `confidentBand`
@@ -276,8 +267,7 @@ export function autoLandBlockers(
 	blockers.push(...pathFloorBlockers(row.risk, judgement.pathRisk));
 	if (judgement.checks.length === 0) blockers.push("재실행 검사 없음");
 	else blockers.push(...checkBlockers(judgement.checks));
-	const holding = holdingIntegrityWarnings(row.risk, judgement.integrityWarnings);
-	if (holding.length > 0) blockers.push(`무결성 경고 ${holding.length}건`);
+	if (judgement.integrityWarnings.length > 0) blockers.push(`무결성 경고 ${judgement.integrityWarnings.length}건`);
 	if (sharedCommitWarnings(row, judgement).length > 0) blockers.push("공유 커밋 증거 경고");
 	const unfinished = (judgement.steps ?? []).filter((step) => !step.done);
 	if (unfinished.length > 0) {

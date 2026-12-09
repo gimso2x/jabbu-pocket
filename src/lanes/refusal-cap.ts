@@ -10,7 +10,6 @@ const RANK: Record<IntegrityRefusal["category"], number> = {
 	undeclared_feature_removal: 2,
 	stub_implementation: 3,
 	skipped_test: 4,
-	unproven_claim_word: 5,
 	unfinished_work_marker: 6,
 	coordination_file_change: 7,
 };

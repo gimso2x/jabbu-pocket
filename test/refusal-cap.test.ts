@@ -9,7 +9,6 @@ const RANKED: IntegrityRefusal["category"][] = [
 	"undeclared_feature_removal",
 	"stub_implementation",
 	"skipped_test",
-	"unproven_claim_word",
 	"unfinished_work_marker",
 ];
 
@@ -26,15 +25,17 @@ describe("capRefusals", () => {
 		expect(capRefusals(list)).not.toBe(list);
 	});
 
-	test("14 refusals of 7 categories, two each: every category keeps its first, the spare slot goes to the heaviest", () => {
+	test("12 refusals of 6 categories, two each: every category keeps its first, the spare slots go to the heaviest", () => {
 		const list = RANKED.toReversed().flatMap((c) => [make(c, 0), make(c, 1)]);
-		expect(list).toHaveLength(14);
+		expect(list).toHaveLength(12);
 		const out = capRefusals(list);
 		expect(out).toHaveLength(MAX_REFUSALS);
 		expect(out.map((r) => r.excerpt)).toEqual([
 			"lane_diff_unavailable #0",
 			"lane_diff_unavailable #1",
-			...RANKED.slice(1).map((c) => `${c} #0`),
+			"guard_deletion_without_adversarial_regression #0",
+			"guard_deletion_without_adversarial_regression #1",
+			...RANKED.slice(2).map((c) => `${c} #0`),
 		]);
 	});
 
