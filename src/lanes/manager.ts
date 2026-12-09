@@ -149,6 +149,7 @@ import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, u
 import { claimRecoveryLane } from "./recovery-match";
 import { remoteToolCallReaderOf } from "./remote-lane-target";
 import { laneBranchIdsChecked, preflightLaneStart, remoteLaneCapacity } from "./remote-start-checks";
+import { supersedeLaneReservations } from "./reservation-supersede";
 import {
 	blockerMessage,
 	blockerSignature,
@@ -638,6 +639,7 @@ export class LaneManager {
 					model: model?.model,
 					tier: worker.tier,
 				});
+				supersedeLaneReservations(this.#deps, { repo, title, name: lane.name });
 				if (floored.note !== undefined)
 					log.info("lane_risk_floor_raised", { lane: lane.name, from: risk, to: floored.risk });
 				this.#send(
