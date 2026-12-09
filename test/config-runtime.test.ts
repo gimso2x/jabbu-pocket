@@ -5,18 +5,17 @@ import { getRuntime } from "../src/daemon/runtime";
 describe("runtime config", () => {
 	test("absent stays absent; gjc keys parse", () => {
 		expect(runtimeOf("c.json", undefined)).toBeUndefined();
-		expect(
-			runtimeOf("c.json", { gjc: { executable: "/usr/bin/gjc", preset: "fast", terminateHostOnStop: false } }),
-		).toEqual({ gjc: { executable: "/usr/bin/gjc", preset: "fast", terminateHostOnStop: false } });
 		expect(runtimeOf("c.json", {})).toEqual({});
+		expect(runtimeOf("c.json", { gjc: { executable: "/usr/bin/gjc" } })).toEqual({
+			gjc: { executable: "/usr/bin/gjc" },
+		});
 	});
 
 	test("unknown keys, relative paths and wrong types are refused", () => {
 		expect(() => runtimeOf("c.json", { other: {} })).toThrow();
-		expect(() => runtimeOf("c.json", { gjc: { surprise: 1 } })).toThrow();
+		expect(() => runtimeOf("c.json", { gjc: { preset: "fast", terminateHostOnStop: true } })).toThrow();
 		expect(() => runtimeOf("c.json", { gjc: { executable: "gjc" } })).toThrow();
 		expect(() => runtimeOf("c.json", { gjc: { agentDir: "relative/dir" } })).toThrow();
-		expect(() => runtimeOf("c.json", { gjc: { terminateHostOnStop: "yes" } })).toThrow();
 		expect(() => runtimeOf("c.json", [])).toThrow();
 	});
 
