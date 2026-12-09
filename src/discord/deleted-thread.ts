@@ -36,3 +36,22 @@ export function isLedgerKnownThread(core: CoreSink, threadRef: string): boolean 
 	const origin = core.inboundOrigin(threadRef);
 	return origin === undefined || isThreadOrigin(origin);
 }
+
+/**
+ * The port's known-thread predicate: the ledger's answer, or a thread the adapter's own options prove existed —
+ * a live lane or [TASK] thread (`isManagedThread`), or a thread with an open timer/followup row (`openFollowups`).
+ * Either proves the thread existed when the lane started or the timer was armed, so a 404 after a restart is a
+ * deleted thread, not a not-yet-created one — even when the trigger row was recorded under a channel origin (an
+ * inline root's lane thread, a timer armed in a thread the bot never recorded inbound in). Without these the
+ * channel-origin veto above misfires for both shapes and the answer leaks into the parent channel.
+ */
+export function knownThreadPredicate(
+	core: CoreSink,
+	isManagedThread: ((threadRef: string) => boolean) | undefined,
+	openFollowups: ((threadRef: string) => number) | undefined,
+): (threadRef: string) => boolean {
+	return (threadRef) =>
+		isLedgerKnownThread(core, threadRef) ||
+		isManagedThread?.(threadRef) === true ||
+		(openFollowups?.(threadRef) ?? 0) > 0;
+}

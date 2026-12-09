@@ -62,7 +62,7 @@ import { type BackfillCursors, DiscordBackfill, snowflakeTime } from "./backfill
 import { seedBackfillTarget } from "./backfill-targets";
 import { type Destination, type DiscordChannel, isThreadChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { ChatThreadStatus } from "./chat-thread-status";
-import { isLedgerKnownThread, throwIfThreadDeleted } from "./deleted-thread";
+import { knownThreadPredicate, throwIfThreadDeleted } from "./deleted-thread";
 import { backfillEditAt, EDIT_WINDOW_MS } from "./edit-window";
 import { toDiscordEmoji } from "./emoji";
 import { type AttachmentDeps, collectDiscordAttachments } from "./inbound-attachments";
@@ -170,7 +170,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#port = options.channel;
 		this.#transport = options.channel.transport;
 		this.#core = options.core;
-		this.#port.useKnownThread((threadRef) => isLedgerKnownThread(this.#core, threadRef));
+		this.#port.useKnownThread(knownThreadPredicate(this.#core, options.isManagedThread, options.openFollowups));
 		this.#owner = options.ownerUserId;
 		this.#clock = options.clock;
 		this.#log = options.log;

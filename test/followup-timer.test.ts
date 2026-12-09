@@ -621,6 +621,30 @@ describe("timers on a daemon", () => {
 			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
 			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
 		});
+
+		test("r70 F2: a timer in a thread the ledger never recorded closes as thread_gone after a restart", async () => {
+			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			// No owner message in the thread first: the timer's own row is the only record the thread ever
+			// existed. After a restart — when the gateway tombstones are gone — its 404 is still a deleted
+			// thread, not a not-yet-created one, so the marker must not leak into the parent channel.
+			await restart();
+			transport.unreachable.add(THREAD);
+			clock.t += 12 * MIN;
+			await daemon.sweep();
+			expect(openTimers()).toEqual([]);
+			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 0, close_reason: "thread_gone" });
+			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
+			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(wakes()).toEqual([]);
+			expect(transport.calls.filter((call) => call.method === "createMessage" && call.channelId === CHANNEL)).toEqual(
+				[],
+			);
+			await daemon.sweep();
+			await daemon.sweep();
+			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
+			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
+		});
 	});
 });
 
