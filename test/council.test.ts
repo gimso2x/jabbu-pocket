@@ -383,6 +383,111 @@ describe("CouncilService", () => {
 		}
 	});
 
+	test("a council call's own quota failure is recorded as a hold, so the next council is refused at the start gate", async () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-council-quota-hold-"));
+		try {
+			const now = Date.parse("2026-11-26T06:00:00Z");
+			const logs: string[] = [];
+			const config = {
+				homeDir: home,
+				timezone: "Asia/Seoul",
+				model: "plainmodel",
+				quotaGate: { holdPct: 95, pollMinutes: 5 },
+			};
+			const ctx = {
+				get options() {
+					return { config };
+				},
+				clock: { now: () => now },
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
+			} as unknown as DaemonContext;
+			const gate = new DaemonQuotaGate(ctx);
+			const noted: Array<{ originKey: string; threadRef: string; model?: string; reason: string }> = [];
+			const LIMIT = "[1310][Weekly/Monthly Limit Exhausted]";
+			const { service, posts } = harness({
+				config: () => ({ models: MODELS }),
+				call: async (input) => {
+					if (input.model === "a/one" && input.stage === "critique") return { ok: false, output: "", failure: LIMIT };
+					return { ok: true, output: `${input.stage} from ${input.model.replace("/", "-")}` };
+				},
+				quotaRefusal: (model) => gate.refusalFor(model),
+				noteQuotaError: (info) => {
+					noted.push(info);
+					gate.noteQuotaError(info);
+				},
+			});
+			expect(await service.request("origin-f4", "t", "Q?")).toContain("협의를 시작했습니다");
+			await service.idle();
+			// The critique's quota failure is recorded once, with the failing model and reason.
+			expect(noted).toEqual([{ originKey: "origin-f4", threadRef: "t", model: "a/one", reason: LIMIT }]);
+			// Without #1691's re-check (not merged in this base) the synth still runs; the hold is what
+			// that re-check and the next start gate see.
+			expect(posts.at(-1)?.text).toContain("협의 결과");
+			expect(posts.at(-1)?.text).toContain("(비판 실패: [1310][Weekly/Monthly Limit Exhausted])");
+			// The next council for the same origin is refused at the start gate.
+			expect(gate.refusalFor("a/one")).toBeDefined();
+			expect(await service.request("origin-f4", "t", "Q again?")).toContain("시작하지 않았습니다");
+			await service.idle();
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	test("a non-limit council failure records no hold; a rate-limited one is passed through but opens no hold", async () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-council-quota-hold-neg-"));
+		try {
+			const now = Date.parse("2026-11-26T06:00:00Z");
+			const logs: string[] = [];
+			const config = {
+				homeDir: home,
+				timezone: "Asia/Seoul",
+				model: "plainmodel",
+				quotaGate: { holdPct: 95, pollMinutes: 5 },
+			};
+			const ctx = {
+				get options() {
+					return { config };
+				},
+				clock: { now: () => now },
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
+			} as unknown as DaemonContext;
+			const gate = new DaemonQuotaGate(ctx);
+			const noted: Array<{ originKey: string; threadRef: string; model?: string; reason: string }> = [];
+			const failCritique =
+				(failure: string): CouncilServiceDeps["call"] =>
+				async (input) => {
+					if (input.model === "a/one" && input.stage === "critique") return { ok: false, output: "", failure };
+					return { ok: true, output: `${input.stage} from ${input.model.replace("/", "-")}` };
+				};
+			const deps = (failure: string): Partial<CouncilServiceDeps> => ({
+				config: () => ({ models: MODELS }),
+				call: failCritique(failure),
+				quotaRefusal: (model) => gate.refusalFor(model),
+				noteQuotaError: (info) => {
+					noted.push(info);
+					gate.noteQuotaError(info);
+				},
+			});
+			// A plain failure records nothing and the synth still runs.
+			const plain = harness(deps("종료 코드 1"));
+			await plain.service.request("origin-f4-neg", "t", "Q?");
+			await plain.service.idle();
+			expect(noted).toEqual([]);
+			expect(gate.refusalFor("a/one")).toBeUndefined();
+			expect(plain.posts.at(-1)?.text).toContain("협의 결과");
+			// A rate-limited failure reaches the hook (the skip policy lives in the gate, like live turns),
+			// but opens no hold.
+			const limited = harness(deps("429 rate limit, retry after 60 seconds"));
+			await limited.service.request("origin-f4-neg", "t", "Q?");
+			await limited.service.idle();
+			expect(noted).toHaveLength(1);
+			expect(noted[0]?.reason).toBe("429 rate limit, retry after 60 seconds");
+			expect(gate.refusalFor("a/one")).toBeUndefined();
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
 	test("a failed council is reported as a failure result", async () => {
 		const { service, posts } = harness({ call: async () => ({ ok: false, output: "", failure: "종료 코드 1" }) });
 		await service.request("o", "t", "Q?");
