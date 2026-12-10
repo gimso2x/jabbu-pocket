@@ -36,7 +36,6 @@ import {
 	errorText,
 	type FinalOutcome,
 	oneLine,
-	progressLine,
 	STATUS_MIN_INTERVAL_MS,
 } from "../channel/text";
 import type { AdapterClock, CoreSink, DeliveryItem, DeliverySource, IngestOutcome } from "../channel/types";
@@ -73,7 +72,7 @@ import { type DiscordParts, renderDiscordMessages } from "./messages";
 import { capQuoted } from "./parts";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts, peerText } from "./peer-posts";
 import { peerThreadPromoter } from "./peer-thread";
-import { workingThreadName } from "./thread-status";
+import { openThreadName } from "./thread-title";
 import {
 	type DiscordHandlers,
 	type DiscordInteraction,
@@ -134,6 +133,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	#requireMention: boolean;
 	readonly #peerBots: PeerBotList;
 	#peerHopLimit: { turns: number; windowMinutes: number };
+	readonly #title: ((text: string) => Promise<string | undefined>) | undefined;
 	readonly #isTaskRoot: ((threadRef: string) => boolean) | undefined;
 	readonly #onInboundFailure: (() => void) | undefined;
 	/** Where inbound attachments go and how they are fetched (see `collectDiscordAttachments`). */
@@ -191,6 +191,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#startWaitMs = options.startWaitMs ?? START_WAIT_MS;
 		this.#peerParts = new PeerParts(options.peerPartWaitMs ?? PEER_PART_WAIT_MS);
 		this.#peerThread = peerThreadPromoter(this.#port, this.#peerBots, this.#inline, this.#log);
+		this.#title = options.generateThreadTitle;
 		this.#onFatal = options.onFatal;
 		this.#gate = new RetryAfterGate({
 			clock: options.clock,
@@ -930,7 +931,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	): Promise<void> {
 		let name: string | undefined;
 		if (!known) {
-			name = workingThreadName(progressLine(text.split("\n")[0] ?? "") || "jabbu");
+			name = await openThreadName(text, this.#title);
 			try {
 				await this.#transport.startThread({ channelId: conversationId, messageId: event.id, name });
 				this.#threadStatus.note(threadRefOf(conversationId, event.id), "working");

@@ -32,6 +32,7 @@ import { costCapOf, type QuotaGateConfig, quotaGateOf, type TurnTimeoutsConfig, 
 import { SLACK_KEYS } from "./config-removed-keys";
 import { ROOT_KEYS } from "./config-root-keys";
 import { type RuntimeConfig, runtimeOf } from "./config-runtime";
+import { type ThreadTitleConfig, threadTitleOf } from "./config-thread-title";
 import {
 	asRecord,
 	ConfigError,
@@ -93,10 +94,7 @@ export interface DiscordChannelConfig extends AwayConfig {
 	laneForumId?: string;
 	/** The bot's global display name, applied once at daemon start (`PATCH /users/@me`); 1-32 characters, a server nickname wins. */
 	displayName?: string;
-	/**
-	 * Peer bots (other jabbu instances) whose server channel messages that mention this bot are taken as review
-	 * requests. Changing it needs a restart (`channels` is a restart key apart from `guildIds`·`mentionFreeChannels`·`requireMention`).
-	 */
+	/** Peer bots whose server channel messages that mention this bot are taken as review requests; a restart applies it. */
 	peerBots?: Array<{ userId: string; name: string }>;
 }
 
@@ -130,9 +128,8 @@ function slackRemoved(configPath: string, field: string): never {
 }
 
 /**
- * `apply.codeRollback`: `push` makes a revert commit with the head.last-good tree on main and pushes it (the owner's
- * repository); `detach` leaves main alone and checks out head.last-good detached (a checkout following a public main);
- * `off` reverts nothing and only names the revert command.
+ * `apply.codeRollback`: `push` commits head.last-good on main and pushes it (the owner's repository); `detach` checks it
+ * out detached; `off` reverts nothing and only names the revert command.
  */
 const CODE_ROLLBACK_MODES = ["push", "detach", "off"] as const;
 export type CodeRollbackMode = (typeof CODE_ROLLBACK_MODES)[number];
@@ -159,11 +156,7 @@ export interface JabbuConfig {
 	ompExecutable: string;
 	/** omp profile of the bot's own omp children (`OMP_PROFILE`): their agent dir becomes `~/.omp/profiles/<name>/agent`, filled by `jabbu-pocket omp sync`. Unset → the inherited agent dir, as before. */
 	ompProfile?: string;
-	/**
-	 * Absolute path of an omp `--config` overlay every omp child of this install gets (RPC children of every origin and
-	 * the simple `jabbu_dispatch` run): the file's value resolved against the home, an existing file. Its contents are
-	 * read by each new child; unset → no `--config`, as before.
-	 */
+	/** Absolute path of an omp `--config` overlay every omp child of this install gets, resolved against the home (an existing file); its contents are read by each new child. Unset → no `--config`, as before. */
 	ompConfigOverlay?: string;
 	workspaceDir: string;
 	/**
@@ -208,6 +201,8 @@ export interface JabbuConfig {
 	quotaGate?: QuotaGateConfig;
 	morningBrief?: MorningBriefConfig;
 	council?: CouncilConfig;
+	/** 새 오너 스레드 이름을 `omp -p` 한 번으로 짓는 자동 제목(`enabled`, `model`, `timeoutMs`). */
+	threadTitle?: ThreadTitleConfig;
 	/** herdr switch: `{}` enables herdr/taskSpec and [TASK] sweep (`bin` overrides path). */
 	herdr?: { bin?: string };
 	/** Extra arguments for the local herdr worker omp (`herdr agent start … -- <args>`), e.g. `["--prewalk"]`. Not applied to `omp -p` simple dispatch nor to remote hosts (those use `dispatchHosts.<h>.ompArgs`). */
@@ -1025,13 +1020,13 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	if (coldResumeRotateTokens !== undefined) config.coldResumeRotateTokens = coldResumeRotateTokens;
 	if (peerHopLimit !== undefined) config.peerHopLimit = peerHopLimit as { turns: number; windowMinutes: number };
 	if (peerSilenceAlert !== undefined) config.peerSilenceAlert = peerSilenceAlert;
-	// Same shape as the `plain` loop above: only set the keys the file actually gave.
 	for (const [key, value] of Object.entries({
 		costCap,
 		turnTimeouts,
 		quotaGate,
 		morningBrief,
 		council,
+		threadTitle: threadTitleOf(configPath, root.threadTitle),
 	}))
 		if (value !== undefined) Object.assign(config, { [key]: value });
 	if (hostTools !== undefined) config.hostTools = hostTools;
