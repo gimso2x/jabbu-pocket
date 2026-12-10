@@ -72,7 +72,7 @@ describe("classifyCacheMiss", () => {
 	});
 
 	test("a provider with an unknown TTL is never expired", () => {
-		const late = call({ at: T0 + 300 * MIN, provider: "zai", cacheRead: 28_000 });
+		const late = call({ at: T0 + 300 * MIN, provider: "zai", cacheRead: 28_000, cacheWrite: 302_000 });
 		expect(classifyCacheMiss(baseline({ provider: "zai" }), late, NO_FLAGS)?.reason).toBe("unexplained");
 	});
 
@@ -85,6 +85,25 @@ describe("classifyCacheMiss", () => {
 	test("a compaction outranks expiry and restart", () => {
 		const late = call({ at: T0 + 61 * MIN, cacheRead: 28_000 });
 		expect(classifyCacheMiss(baseline(), late, { childRestarted: true, compacted: true })?.reason).toBe("compaction");
+	});
+
+	test("a prompt 20k+ shorter than the baseline prefix is a compaction even without the flag, also after a restart", () => {
+		// Live record 12-08: 199,944 prefix, then the call after a mid-turn compaction read 34,654 and wrote 44,064.
+		const after = call({ input: 4, cacheRead: 34_654, cacheWrite: 44_064 });
+		expect(classifyCacheMiss(baseline({ prefix: 199_944 }), after, NO_FLAGS)?.reason).toBe("compaction");
+		expect(classifyCacheMiss(baseline({ prefix: 199_944 }), after, RESTARTED)?.reason).toBe("compaction");
+		// A provider without cache writes (glm): 77k sent uncached against a 199k prefix.
+		const glm = { provider: "zai", model: "glm-5.4" };
+		const uncached = call({ ...glm, input: 77_479, cacheRead: 448, cacheWrite: 0 });
+		expect(classifyCacheMiss(baseline({ ...glm, prefix: 199_040 }), uncached, NO_FLAGS)?.reason).toBe("compaction");
+	});
+
+	test("a prompt about as long as the prefix is no compaction; expiry outranks a shrink", () => {
+		// Live record 12-09: a restart that rewrote the same 96.5k (12,705 read + 83,811 written).
+		const rewritten = call({ input: 4, cacheRead: 12_705, cacheWrite: 83_811 });
+		expect(classifyCacheMiss(baseline({ prefix: 96_504 }), rewritten, RESTARTED)?.reason).toBe("child_restart");
+		const lateAndShort = call({ at: T0 + 61 * MIN, cacheRead: 30_000, cacheWrite: 50_000 });
+		expect(classifyCacheMiss(baseline(), lateAndShort, NO_FLAGS)?.reason).toBe("expired");
 	});
 
 	test("a 15k previous prefix is never a miss", () => {
@@ -110,7 +129,8 @@ describe("CacheMonitor", () => {
 		// The flag is down: the next miss of the same shape is unexplained.
 		expect(monitor.observe(call({ at: T0 + 20 * MIN, cacheRead: 0, cacheWrite: 330_000 }))?.reason).toBe("unexplained");
 		const kept = monitor.baseline;
-		expect(monitor.observe(call({ at: T0 + 30 * MIN, cacheRead: 0, cacheWrite: 0 }))?.reason).toBe("unexplained");
+		// A 12-token prompt against a 330k prefix is a rewritten history: compaction.
+		expect(monitor.observe(call({ at: T0 + 30 * MIN, cacheRead: 0, cacheWrite: 0 }))?.reason).toBe("compaction");
 		expect(monitor.baseline).toBe(kept);
 	});
 
@@ -153,6 +173,17 @@ describe("cacheCallOf", () => {
 		expect(cacheCallOf({ role: "user", usage: { cacheRead: 1 } }, T0)).toBeUndefined();
 		expect(cacheCallOf({ role: "assistant" }, T0)).toBeUndefined();
 		expect(cacheCallOf(undefined, T0)).toBeUndefined();
+	});
+
+	test("an aborted or failed message with every count at zero is no call; one non-zero count still is", () => {
+		const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { cacheWrite: 0 } };
+		for (const stopReason of ["aborted", "error"]) {
+			expect(
+				cacheCallOf({ role: "assistant", provider: "anthropic", model: MODEL, stopReason, usage: zero }, T0),
+			).toBeUndefined();
+		}
+		const one = { role: "assistant", provider: "anthropic", model: MODEL, usage: { ...zero, input: 1 } };
+		expect(cacheCallOf(one, T0)?.input).toBe(1);
 	});
 
 	test("an agy message sums a whole turn's model steps, so it is no call", () => {
