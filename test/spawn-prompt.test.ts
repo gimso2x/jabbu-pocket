@@ -330,6 +330,22 @@ describe("dynamic lines are never pinned and always last (AC-2)", () => {
 			floorsSystemPrompt("/home/test/.jabbu/secrets", ORIGIN, files, undefined, true, false, true, surface),
 		);
 	});
+
+	test("a zone offset change (DST) keeps the static floors and owner docs byte for byte", () => {
+		const newYork = (offset: string, epoch: number): string =>
+			spawn({ sessionDir: sessionDir(epoch), surface: { timezone: { name: "America/New_York", offset } } });
+		const prefix = (text: string): string => text.slice(0, text.indexOf(FLOORS_DYNAMIC_HEADING));
+		const winter = newYork("-05:00", 7);
+		const summer = newYork("-04:00", 8);
+		expect(prefix(summer)).toBe(prefix(winter));
+		for (const part of [SOUL, OWNER_V1, PERSONA]) expect(prefix(winter)).toContain(part);
+		expect(prefix(winter)).not.toContain("-05:00");
+		expect(prefix(summer)).not.toContain("-04:00");
+		// The offset still reaches the model, from the dynamic block that goes last.
+		expect(winter.slice(winter.indexOf(FLOORS_DYNAMIC_HEADING))).toContain("-05:00(America/New_York)");
+		expect(summer.slice(summer.indexOf(FLOORS_DYNAMIC_HEADING))).toContain("-04:00(America/New_York)");
+		expect(String(lastSpawnLog().floors_dynamic)).toContain("timezone");
+	});
 });
 
 describe("sidecar format versions (AC-3)", () => {
@@ -712,11 +728,11 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 	});
 });
 
-/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). A DM (no thread to mark) gets the inject without `followup arm`, so the four DM scenarios changed again. Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. */
+/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). A DM (no thread to mark) gets the inject without `followup arm`, so the four DM scenarios changed again. Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. I25 moved the zone offset out of the static monitor line into the dynamic block, so the three DM scenarios that render that line changed (with and without a zone). */
 const BOTH_GOLDEN: Record<string, string> = {
 	noOrigin: "5eaec2d252980b5d7a1d63a3b9cc1ffee50058f45d40823b478a9d9c09a06c35",
-	dmAskable: "cb0bf5af484391e479918b64096a3632e81b481cbb75b6e3e283674716ef78ef",
-	dmForbidden: "5eeb8fcc73a6af03e41f1ad383718490a9ec18ff9c7da62c0db17484f2275dd7",
+	dmAskable: "52aee83b7e7882411b6de8bc8d41588bbe34950ca1d6cab292a20c204d8d69aa",
+	dmForbidden: "4322b70db9b272e265ba2a381a3ebdad6faf13abeac68ca794285f647e85daee",
 	dmNoHostTools: "15b78a2b1dbc1e70cce9e7163c659f0312993d2fdb513b264f685f0b4dbefd01",
 	dmNoZone: "1a155afee2b2f9270f8931cbe33a886734b87e351a48b7453a5bce115449bb96",
 	threadPeerTouched: "854dba8e6c164fa881c15ea191defe514c132e49433508e5ba3acb7a0b7b7708",
@@ -816,8 +832,10 @@ describe("promptLanguage", () => {
 		]) {
 			expect(en).toContain(part);
 		}
-		// monitorLine: `date`, the zone and its offset, the next fire time and once.
-		for (const part of ["`date`", "Asia/Seoul (+09:00)", "next fire time", "`once: true`"]) expect(en).toContain(part);
+		// monitorLine: `date`, the zone, the next fire time and once; the offset comes from the dynamic block (I25).
+		for (const part of ["`date`", "Asia/Seoul", "(offset included)", "next fire time", "`once: true`"])
+			expect(en).toContain(part);
+		expect(en).toContain("+09:00 (Asia/Seoul)");
 	});
 
 	test("the peer notice follows the language", () => {
