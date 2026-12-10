@@ -36,7 +36,6 @@ import {
 	errorText,
 	type FinalOutcome,
 	oneLine,
-	progressLine,
 	STATUS_MIN_INTERVAL_MS,
 } from "../channel/text";
 import type { AdapterClock, CoreSink, DeliveryItem, DeliverySource, IngestOutcome } from "../channel/types";
@@ -73,7 +72,7 @@ import { type DiscordParts, renderDiscordMessages } from "./messages";
 import { capQuoted } from "./parts";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts, peerText } from "./peer-posts";
 import { peerThreadPromoter } from "./peer-thread";
-import { workingThreadName } from "./thread-status";
+import { openThreadName } from "./thread-title";
 import {
 	type DiscordHandlers,
 	type DiscordInteraction,
@@ -134,6 +133,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	#requireMention: boolean;
 	readonly #peerBots: PeerBotList;
 	#peerHopLimit: { turns: number; windowMinutes: number };
+	readonly #title: ((text: string) => Promise<string | undefined>) | undefined;
 	readonly #isTaskRoot: ((threadRef: string) => boolean) | undefined;
 	readonly #onInboundFailure: (() => void) | undefined;
 	/** Where inbound attachments go and how they are fetched (see `collectDiscordAttachments`). */
@@ -191,6 +191,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#startWaitMs = options.startWaitMs ?? START_WAIT_MS;
 		this.#peerParts = new PeerParts(options.peerPartWaitMs ?? PEER_PART_WAIT_MS);
 		this.#peerThread = peerThreadPromoter(this.#port, this.#peerBots, this.#inline, this.#log);
+		this.#title = options.generateThreadTitle;
 		this.#onFatal = options.onFatal;
 		this.#gate = new RetryAfterGate({
 			clock: options.clock,
@@ -345,19 +346,13 @@ export class DiscordAdapter implements ChannelAdapter {
 		await this.#transport.stop();
 	}
 
-	connectionState(): { state: "up" | "down"; since: number } | undefined {
-		return this.#transport.connectionState?.();
-	}
+	connectionState = (): { state: "up" | "down"; since: number } | undefined => this.#transport.connectionState?.();
 
 	/** Starts a missed-message pass over every Discord conversation's channel (one at a time; extra triggers coalesce). */
-	recover(): void {
-		this.#recovery?.trigger();
-	}
+	recover = (): void => this.#recovery?.trigger();
 
 	/** Resolves once no recovery pass runs or waits (tests, shutdown). */
-	recoveryIdle(): Promise<void> {
-		return this.#recovery?.waitForIdle() ?? Promise.resolve();
-	}
+	recoveryIdle = (): Promise<void> => this.#recovery?.waitForIdle() ?? Promise.resolve();
 
 	/** Config reload: `peerHopLimit` and Discord's own `channels.discord` policy keys apply to the next inbound. */
 	setChannelPolicy(policy: ChannelPolicy): void {
@@ -868,6 +863,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		const root = threadId ?? event.id;
 		const threadRef = threadRefOf(conversationId, root);
 		return this.#chain(this.#chains, threadRef, async () => {
+			this.#core.onPeerArrived?.(threadRef);
 			const content = await gathered;
 			// Before the hop cap: a post dropped there still shows the peer is awake.
 			this.#core.onPeerSeen?.({ threadRef, peerUserId: peer.userId, at: snowflakeTime(event.id) });
@@ -930,7 +926,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	): Promise<void> {
 		let name: string | undefined;
 		if (!known) {
-			name = workingThreadName(progressLine(text.split("\n")[0] ?? "") || "jabbu");
+			name = await openThreadName(text, this.#title);
 			try {
 				await this.#transport.startThread({ channelId: conversationId, messageId: event.id, name });
 				this.#threadStatus.note(threadRefOf(conversationId, event.id), "working");
@@ -1159,6 +1155,12 @@ export class DiscordAdapter implements ChannelAdapter {
 
 	/** A follow-up closed while no turn runs: see `ChatThreadStatus.settle`. */
 	settleThread = (ref: string): Promise<void> => this.#threadStatus.settle(ref);
+
+	/** Whether Discord says `threadId` is a thread of `parentId` (any parent when omitted): a 404 is not one. */
+	isThread = async (threadId: string, parentId?: string): Promise<boolean> => {
+		const info = await this.#port.channelInfo(threadId, false);
+		return info !== undefined && isThreadChannel(info) && (parentId === undefined || info.parentId === parentId);
+	};
 
 	/**
 	 * Marks the turn finished: the status message is deleted (`delete`: the answer carries the footer) or becomes

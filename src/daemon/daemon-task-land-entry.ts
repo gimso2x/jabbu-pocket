@@ -35,7 +35,7 @@ export type LandEntryOutcome =
 /** Card note of a landing request refused while the daemon drains for a restart. */
 export const LAND_DRAINING_NOTE = "재시작 준비 중이라 착지를 받지 않음";
 
-/** Feeds `text` as an owner message through the adapter's message path: the bot posts `marker` (in `threadTs`'s thread, or as a root) and the message takes its id; `posted.ts` is set once the marker is up. */
+/** Feeds `text` as an owner message through the adapter's message path: the bot posts `marker` (in `threadTs`'s thread, or as a root) and the message takes its id; `posted.ts` is set once the marker is up, and `posted.onPosted` runs right after, before the message is ingested. */
 export async function ingestOwnerText(
 	ctx: DaemonContext,
 	/** `injected`: put in by `jabbu-pocket inject`, not by an owner click (`OwnerIngest.injected`). */
@@ -43,7 +43,7 @@ export async function ingestOwnerText(
 	text: string,
 	marker: string,
 	quoted?: readonly string[],
-	posted: { ts?: string } = {},
+	posted: { ts?: string; onPosted?: (markerTs: string) => void } = {},
 ): Promise<{ outcome: IngestOutcome; markerTs: string }> {
 	const { channel, threadTs, kind, injected } = target;
 	const adapter = adapterOfConversation(ctx, channel);
@@ -54,6 +54,7 @@ export async function ingestOwnerText(
 		{ text: marker },
 	);
 	posted.ts = messageId;
+	posted.onPosted?.(messageId);
 	// A reply in an approval card's thread settles the card without an inbound row, so acceptance comes from the
 	// adapter's own verdict, not from the ledger.
 	const outcome = await adapter.ingestOwner({

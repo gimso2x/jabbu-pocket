@@ -56,14 +56,12 @@ export function createCouncilService(ctx: DaemonContext, run?: ProcessRunner): C
 			const work = mkdtempSync(join(dir(), "run-"));
 			try {
 				chmodSync(work, 0o700);
-				const configPath = join(work, "overlay.yml");
-				writeFileSync(configPath, REVIEW_OVERLAY_YAML, { mode: 0o600 });
-				const cwd = join(work, "cwd");
-				mkdirSync(cwd, { mode: 0o700 });
+				writeFileSync(join(work, "overlay.yml"), REVIEW_OVERLAY_YAML, { mode: 0o600 });
+				mkdirSync(join(work, "cwd"), { mode: 0o700 });
 				return await runOmpPrintJson({
 					task,
-					cwd,
-					isolation: { configPath },
+					cwd: join(work, "cwd"),
+					isolation: { configPath: join(work, "overlay.yml") },
 					systemPromptAppendix: headlessFloorsPrompt(join(home(), "secrets"), undefined, config.promptLanguage),
 					ompBin: config.ompExecutable,
 					timeoutMs,
@@ -87,6 +85,8 @@ export function createCouncilService(ctx: DaemonContext, run?: ProcessRunner): C
 			return state === undefined ? undefined : frozenMessage(state);
 		},
 		quotaRefusal: (model, originKey) => ctx.quotaRefusal?.(model, originKey),
+		noteQuotaError: (info) => ctx.onQuotaError?.(info),
+
 		costRefusal: () => {
 			const cap = ctx.options.config.costCap?.dailyUsd;
 			if (cap === undefined) return undefined;
@@ -105,9 +105,8 @@ export function createCouncilService(ctx: DaemonContext, run?: ProcessRunner): C
 		saveReport: (stamp, report) => {
 			try {
 				mkdirSync(dir(), { recursive: true, mode: 0o700 });
-				const file = `${stamp}.md`;
-				writeFileSync(join(dir(), file), report, { mode: 0o600 });
-				return `council/${file}`;
+				writeFileSync(join(dir(), `${stamp}.md`), report, { mode: 0o600 });
+				return `council/${stamp}.md`;
 			} catch (error) {
 				ctx.log.warn("council_report_failed", { error: String(error) });
 				return undefined;

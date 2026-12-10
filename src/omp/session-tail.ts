@@ -5,7 +5,7 @@
  */
 import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { isAbsolute, sep } from "node:path";
-import { redact } from "../redact";
+import { redact, redactThenClip } from "../redact";
 import { scanLinesBackward, splitLines, TAIL_SCAN_CHUNK_BYTES } from "./tail-scan";
 import { isRecord } from "./type-guards";
 
@@ -113,10 +113,7 @@ def is_assistant(raw):
     return isinstance(message, dict) and message.get("role") == "assistant"
 def tail(path):
     with open(path, "rb") as f:
-        pos = os.fstat(f.fileno()).st_size
-        consumed = 0
-        head = b""
-        after = []
+        pos = os.fstat(f.fileno()).st_size; consumed = 0; head = b""; after = []
         while pos > 0 and consumed < MAX:
             step = min(CHUNK, MAX - consumed, pos)
             pos -= step
@@ -135,7 +132,8 @@ def main():
     try:
         out = {"lines": tail(args["path"])}
     except Exception as error:
-        out = {"error": str(error)}
+        # str(error) carries the failing path (remote home in a FileNotFoundError): report kind + strerror only.
+        out = {"error": f"{type(error).__name__}: {getattr(error, 'strerror', None) or 'session read failed'}"}
     sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode("utf-8"))
 `;
 
@@ -149,7 +147,9 @@ export function lastAssistantProgram(path: string): string {
 export function parseLastAssistantOutput(stdout: string): AssistantTail | undefined {
 	const parsed = parseSessionLine(stdout);
 	if (parsed === undefined) throw new Error("session tail output is not JSON");
-	if (typeof parsed.error === "string") throw new Error(parsed.error);
+	// A reader error can carry a path: mask it here, so the owner reply and the sweeper log only see the
+	// redacted form. The remote home root is already gone at the source (strerror only); this is the second layer.
+	if (typeof parsed.error === "string") throw new Error(redactThenClip(parsed.error, 200));
 	if (parsed.lines === null) return undefined;
 	if (!Array.isArray(parsed.lines)) throw new Error("session tail output has no lines");
 	return lastAssistantIn(parsed.lines.map((line) => (typeof line === "string" ? parseSessionLine(line) : undefined)));

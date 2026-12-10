@@ -1,5 +1,6 @@
 // Discord inbound: the owner gate, addressing, thread creation, 👀 and the ⏳ status,
 // all on FakeDiscordTransport.
+import { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,6 +21,7 @@ import { mergeBackfillPeerParts } from "../src/discord/peer-posts";
 import { DiscordGatewayFatalError, type DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
+import { FOLLOWUPS_DDL, FollowupLedger } from "../src/store/followups";
 import { PendingDiscordTransport } from "./helpers/bot-home";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 
@@ -30,6 +32,13 @@ const GUILD = "300000000000000001";
 const OTHER_GUILD = "300000000000000002";
 const CH = "111111111111111111";
 const DM = "123456789012345678";
+
+/** A fresh follow-up ledger on an in-memory database (no rows unless armed). */
+function followupsLedger(): FollowupLedger {
+	const db = new Database(":memory:");
+	db.exec(FOLLOWUPS_DDL);
+	return new FollowupLedger(db);
+}
 
 let transport: FakeDiscordTransport;
 let port: DiscordChannel;
@@ -609,6 +618,7 @@ describe("peer bots", () => {
 		verdict: (message: PeerInboundMessage) => PeerInboundOutcome = () => ({}),
 		options: Partial<DiscordAdapterOptions> = {},
 		onPeerNoticeFailed?: (threadRef: string) => void,
+		onPeerArrived?: (threadRef: string) => void,
 	): Promise<DiscordAdapter> {
 		const base = core();
 		return adapter({
@@ -629,6 +639,7 @@ describe("peer bots", () => {
 					return outcome;
 				},
 				...(onPeerNoticeFailed === undefined ? {} : { onPeerNoticeFailed }),
+				...(onPeerArrived === undefined ? {} : { onPeerArrived }),
 				onPeerSeen: (seen) => void peerSeen.push(seen),
 				knowsThread: (threadRef) => base.knowsThread?.(threadRef) === true || knownPeerThreads.has(threadRef),
 			},
@@ -740,6 +751,19 @@ describe("peer bots", () => {
 		await transport.emitMessage(peerMessage("다 했어", { channel_id: THREAD }));
 		expect(peers).toHaveLength(1);
 		expect(logged("reason=peer_not_mentioned")).toBe(true);
+	});
+
+	test("a mentioned peer post arrives before its parts finish gathering (r73 F2)", async () => {
+		const arrived: string[] = [];
+		await peerAdapter(undefined, { peerPartWaitMs: 300 }, undefined, (threadRef) => void arrived.push(threadRef));
+		const first = peerMessage(`<@${BOT}> 검토 부탁`, { channel_id: THREAD });
+		const waiting = transport.emitMessage(first);
+		// The chain callback has run by now (same staging as the r71 F4 test), but the 300 ms part-wait has not.
+		for (let i = 0; i < 200; i++) await Promise.resolve();
+		expect(arrived).toEqual([`${CH}:${THREAD}`]);
+		expect(peers).toHaveLength(0);
+		await waiting;
+		expect(peers).toHaveLength(1);
 	});
 
 	test("a waiting peer post records before a newer owner message in the same thread (r71 F4)", async () => {
@@ -2852,6 +2876,7 @@ describe("backfill seeding (r66 F3)", () => {
 				listCursorKeys: (prefix: string) => [...keys.keys()].filter((key) => key.startsWith(prefix)),
 				listOrigins: () => [],
 				listLanes: () => [],
+				followups: followupsLedger(),
 			}),
 		).toContainEqual({ channelId: NEW_DM });
 	});
@@ -2904,5 +2929,117 @@ describe("backfill seeding (r66 F3)", () => {
 			await transport.emitMessage(message(`<@${BOT}> 여기는 대화`, { channel_id: CH }));
 			expect(keys.get(`dc:${CH}`)).toBe(snowflakeAt(1_800_000_000_000 - BOOTSTRAP_LOOKBACK_MS));
 		});
+	});
+});
+
+describe("backfill targets from open follow-ups (r74 F2)", () => {
+	const THREAD = "222222222222222222"; // gitleaks:allow (fake snowflake)
+	const targets = (followups: FollowupLedger) =>
+		discordBackfillTargets({ listCursorKeys: () => [], listOrigins: () => [], listLanes: () => [], followups });
+
+	test("an open follow-up thread is a target even with no origin, cursor or lane", () => {
+		const followups = followupsLedger();
+		followups.arm({ origin: `discord/ch/${CH}`, threadRef: `${CH}:${THREAD}`, label: "대기", now: 0, ttlMs: 60_000 });
+		expect(targets(followups)).toContainEqual({ channelId: THREAD, dm: false });
+	});
+
+	test("a closed follow-up thread is not a target", () => {
+		const followups = followupsLedger();
+		const id = followups.arm({
+			origin: `discord/ch/${CH}`,
+			threadRef: `${CH}:${THREAD}`,
+			label: "대기",
+			now: 0,
+			ttlMs: 60_000,
+		});
+		followups.close(id, "disarmed", 1);
+		expect(targets(followups)).toEqual([]);
+	});
+
+	test("a non-Discord follow-up ref is not a target", () => {
+		const followups = followupsLedger();
+		followups.arm({
+			origin: `discord/ch/${CH}`,
+			threadRef: `w_abcdefgh:${THREAD}`,
+			label: "대기",
+			now: 0,
+			ttlMs: 60_000,
+		});
+		expect(targets(followups)).toEqual([]);
+	});
+});
+
+describe("new owner thread title", () => {
+	test("AC-1: the generated title opens the thread, once per thread, on the cleaned first turn", async () => {
+		const seen: string[] = [];
+		await adapter({
+			generateThreadTitle: async (text) => {
+				seen.push(text);
+				return "자동 제목";
+			},
+		});
+		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
+		await transport.emitMessage(root);
+		expect(calls("startThread")).toEqual([
+			{ method: "startThread", channelId: CH, messageId: root.id, name: "[working] 자동 제목", id: root.id },
+		]);
+		expect(seen).toEqual(["배포 순서 정리해줘"]);
+		// A reply inside the opened thread never renames it.
+		await transport.emitMessage(message("이어서 하나 더", { channel_id: root.id }));
+		expect(seen).toHaveLength(1);
+		expect(calls("startThread")).toHaveLength(1);
+	});
+
+	test("AC-2: a generator that gives no title keeps the first-line fallback", async () => {
+		await adapter({ generateThreadTitle: async () => undefined });
+		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
+		await transport.emitMessage(root);
+		expect(calls("startThread")).toEqual([
+			{ method: "startThread", channelId: CH, messageId: root.id, name: "[working] 배포 순서 정리해줘", id: root.id },
+		]);
+	});
+
+	test("AC-3: a DM never asks for a title", async () => {
+		const seen: string[] = [];
+		await adapter({
+			generateThreadTitle: async (text) => {
+				seen.push(text);
+				return "자동 제목";
+			},
+		});
+		await transport.emitMessage(message("안녕", { channel_id: DM, guild_id: undefined }));
+		expect(calls("startThread")).toHaveLength(0);
+		expect(seen).toHaveLength(0);
+	});
+
+	test("AC-3: a known thread (a replay of the root) asks no second time", async () => {
+		const seen: string[] = [];
+		await adapter({
+			generateThreadTitle: async (text) => {
+				seen.push(text);
+				return "자동 제목";
+			},
+		});
+		const root = message(`<@${BOT}> 배포 점검`);
+		await transport.emitMessage(root);
+		await transport.emitMessage(root);
+		expect(seen).toHaveLength(1);
+		expect(calls("startThread")).toHaveLength(1);
+	});
+
+	test("AC-3: a lane or [TASK] thread opens through channel.openThread and never reaches the generator", async () => {
+		const seen: string[] = [];
+		await adapter({
+			isManagedThread: () => true,
+			generateThreadTitle: async (text) => {
+				seen.push(text);
+				return "자동 제목";
+			},
+		});
+		await port.openThread(
+			{ platform: "discord", conversationId: CH, messageId: "900000000000000001" },
+			"[working] 레인 작업",
+		);
+		expect(seen).toHaveLength(0);
 	});
 });

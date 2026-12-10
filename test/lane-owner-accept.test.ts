@@ -140,7 +140,7 @@ describe("LaneManager.discard on a not-done lane", () => {
 		h.close();
 	});
 
-	test("r71 F4: a steer arriving while the worktree is being removed starts no turn — it stays pending", async () => {
+	test("r73 F2: a steer arriving while the worktree is being removed is ended by the discard — the sweep never runs it as a repo turn", async () => {
 		const repo = makeRepo(repos);
 		const entered = Promise.withResolvers<void>();
 		const gate = Promise.withResolvers<void>();
@@ -169,14 +169,21 @@ describe("LaneManager.discard on a not-done lane", () => {
 			text,
 		);
 		gate.resolve();
-		expect((await discarding).handled).toBe(true);
+		const outcome = await discarding;
+		expect(outcome.handled).toBe(true);
+		expect(outcome.text).toContain("보내지 않았습니다");
 		await h.settle();
 		expect(requireLane(h, lane.name).meta.land?.state).toBe("discarded");
 		expect(existsSync(lane.cwd)).toBe(false);
+		// The stranded row is ended, not left pending: the row the sweep would have run as a repo turn is gone.
+		expect(
+			h.store.listInbound({ originKey: lane.originKey, state: "pending" }).map((row) => row.textRef),
+		).not.toContain(text);
+		expect(h.store.getInbound("owner-during-discard")?.state).toBe("discarded");
+		// The pending sweep's drain, re-run after the discard, starts no turn for the stranded steer.
+		await h.resumePending(lane.originKey);
+		await h.settle();
 		expect(delivered()).toBe(false);
-		expect(h.store.listInbound({ originKey: lane.originKey, state: "pending" }).map((row) => row.textRef)).toContain(
-			text,
-		);
 		h.close();
 	}, 15_000);
 });

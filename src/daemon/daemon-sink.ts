@@ -188,6 +188,7 @@ export class DaemonInbound {
 				dispatchPending(ctx, originKey);
 				return {};
 			},
+			onPeerArrived: (threadRef) => closeTimersOnPeerReply(ctx, threadRef),
 			onPeerInbound: (message, hop) => {
 				// Never the owner paths: a peer reply is an answer even when its turn is dropped, so its timers close here, before the gates below.
 				if (store.getInbound(message.platformMessageId) !== undefined) return { duplicate: true };

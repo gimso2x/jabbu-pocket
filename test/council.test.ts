@@ -9,7 +9,13 @@ import type { DaemonContext } from "../src/daemon/daemon-context";
 import { createCouncilService } from "../src/daemon/daemon-council";
 import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
 import { LIVE_FIELDS } from "../src/daemon/reload-fields";
-import { type CouncilCall, type CouncilCallInput, oneLine, runCouncil } from "../src/dispatch/council";
+import {
+	type CouncilCall,
+	type CouncilCallInput,
+	type CouncilStage,
+	oneLine,
+	runCouncil,
+} from "../src/dispatch/council";
 import { COUNCIL_UNCONFIGURED_TEXT, CouncilService, type CouncilServiceDeps } from "../src/dispatch/council-run";
 import { runOmpPrintJson } from "../src/dispatch/omp-json";
 import { createLogger } from "../src/log";
@@ -28,6 +34,18 @@ function fakeCall(fail: Record<string, string> = {}) {
 		return { ok: true, output: `${input.stage} from ${input.model.replace("/", "-")}` };
 	};
 	return { call, calls };
+}
+
+/** Fake runner that flips the hold on once every call of `stage` has returned: a quota hold recorded mid-council by a concurrent live turn. */
+function stagedHold(stage: CouncilStage) {
+	const { call, calls } = fakeCall();
+	let held = false;
+	const staged: CouncilCall = async (input) => {
+		const result = await call(input);
+		if (input.stage === stage && calls.filter((c) => c.stage === stage).length === MODELS.length) held = true;
+		return result;
+	};
+	return { call: staged, calls, isHeld: () => held };
 }
 
 describe("runCouncil", () => {
@@ -171,6 +189,48 @@ describe("runCouncil", () => {
 		const second = fakeCall();
 		await runCouncil({ config: { models: MODELS, timeoutSec: 30 }, question: "Q?", call: second.call });
 		expect(second.calls[0]?.timeoutMs).toBe(30_000);
+	});
+
+	test("a quota hold recorded after the answers skips the critique and synthesis calls", async () => {
+		const staged = stagedHold("answer");
+		const outcome = await runCouncil({
+			config: { models: MODELS },
+			question: "Q?",
+			call: staged.call,
+			quotaRefusal: (m) => (staged.isHeld() ? `쿼터 보류(${m})` : undefined),
+		});
+		expect(outcome.ok).toBe(false);
+		expect(staged.calls.filter((c) => c.stage === "critique")).toEqual([]);
+		expect(staged.calls.filter((c) => c.stage === "synth")).toEqual([]);
+		expect(outcome.text).toContain("종합(a/one)이 쿼터 보류(a/one)");
+	});
+
+	test("a quota hold recorded after the critique skips only the synthesis", async () => {
+		const staged = stagedHold("critique");
+		const outcome = await runCouncil({
+			config: { models: MODELS },
+			question: "Q?",
+			call: staged.call,
+			quotaRefusal: (m) => (staged.isHeld() ? `쿼터 보류(${m})` : undefined),
+		});
+		expect(outcome.ok).toBe(false);
+		expect(staged.calls.filter((c) => c.stage === "critique")).toHaveLength(MODELS.length);
+		expect(staged.calls.filter((c) => c.stage === "synth")).toEqual([]);
+		expect(outcome.text).toContain("종합(a/one)이 쿼터 보류(a/one)");
+	});
+
+	test("a quota hold on one model skips only its critique and the synthesis still runs", async () => {
+		const staged = stagedHold("answer");
+		const outcome = await runCouncil({
+			config: { models: MODELS },
+			question: "Q?",
+			call: staged.call,
+			quotaRefusal: (m) => (staged.isHeld() && m === "b/two" ? "쿼터 보류" : undefined),
+		});
+		expect(outcome.ok).toBe(true);
+		expect(staged.calls.filter((c) => c.stage === "critique").map((c) => c.model)).toEqual(["a/one", "c/three"]);
+		expect(staged.calls.filter((c) => c.stage === "synth")).toHaveLength(1);
+		expect(outcome.text).toContain("(비판 실패: 쿼터 보류)");
 	});
 });
 
@@ -318,6 +378,111 @@ describe("CouncilService", () => {
 			expect(await service.request("origin-other", "t", "Q?")).toContain("협의를 시작했습니다");
 			await service.idle();
 			expect(calls.length).toBeGreaterThan(0);
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	test("a council call's own quota failure is recorded as a hold, so the next council is refused at the start gate", async () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-council-quota-hold-"));
+		try {
+			const now = Date.parse("2026-11-26T06:00:00Z");
+			const logs: string[] = [];
+			const config = {
+				homeDir: home,
+				timezone: "Asia/Seoul",
+				model: "plainmodel",
+				quotaGate: { holdPct: 95, pollMinutes: 5 },
+			};
+			const ctx = {
+				get options() {
+					return { config };
+				},
+				clock: { now: () => now },
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
+			} as unknown as DaemonContext;
+			const gate = new DaemonQuotaGate(ctx);
+			const noted: Array<{ originKey: string; threadRef: string; model?: string; reason: string }> = [];
+			const LIMIT = "[1310][Weekly/Monthly Limit Exhausted]";
+			const { service, posts } = harness({
+				config: () => ({ models: MODELS }),
+				call: async (input) => {
+					if (input.model === "a/one" && input.stage === "critique") return { ok: false, output: "", failure: LIMIT };
+					return { ok: true, output: `${input.stage} from ${input.model.replace("/", "-")}` };
+				},
+				quotaRefusal: (model) => gate.refusalFor(model),
+				noteQuotaError: (info) => {
+					noted.push(info);
+					gate.noteQuotaError(info);
+				},
+			});
+			expect(await service.request("origin-f4", "t", "Q?")).toContain("협의를 시작했습니다");
+			await service.idle();
+			// The critique's quota failure is recorded once, with the failing model and reason.
+			expect(noted).toEqual([{ originKey: "origin-f4", threadRef: "t", model: "a/one", reason: LIMIT }]);
+			// With #1691's re-check active, the hold recorded on critique refusal blocks synthesis too.
+			expect(posts.at(-1)?.text).toContain("협의가 끝나지 못했습니다");
+			expect(posts.at(-1)?.text).toContain("공급자 한도(a) 복구 대기 중");
+			expect(posts.at(-1)?.text).toContain("(비판 실패: [1310][Weekly/Monthly Limit Exhausted])");
+			// The next council for the same origin is refused at the start gate.
+			expect(gate.refusalFor("a/one")).toBeDefined();
+			expect(await service.request("origin-f4", "t", "Q again?")).toContain("시작하지 않았습니다");
+			await service.idle();
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	test("a non-limit council failure records no hold; a rate-limited one is passed through but opens no hold", async () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-council-quota-hold-neg-"));
+		try {
+			const now = Date.parse("2026-11-26T06:00:00Z");
+			const logs: string[] = [];
+			const config = {
+				homeDir: home,
+				timezone: "Asia/Seoul",
+				model: "plainmodel",
+				quotaGate: { holdPct: 95, pollMinutes: 5 },
+			};
+			const ctx = {
+				get options() {
+					return { config };
+				},
+				clock: { now: () => now },
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
+			} as unknown as DaemonContext;
+			const gate = new DaemonQuotaGate(ctx);
+			const noted: Array<{ originKey: string; threadRef: string; model?: string; reason: string }> = [];
+			const failCritique =
+				(failure: string): CouncilServiceDeps["call"] =>
+				async (input) => {
+					if (input.model === "a/one" && input.stage === "critique") return { ok: false, output: "", failure };
+					return { ok: true, output: `${input.stage} from ${input.model.replace("/", "-")}` };
+				};
+			const deps = (failure: string): Partial<CouncilServiceDeps> => ({
+				config: () => ({ models: MODELS }),
+				call: failCritique(failure),
+				quotaRefusal: (model) => gate.refusalFor(model),
+				noteQuotaError: (info) => {
+					noted.push(info);
+					gate.noteQuotaError(info);
+				},
+			});
+			// A plain failure records nothing and the synth still runs.
+			const plain = harness(deps("종료 코드 1"));
+			await plain.service.request("origin-f4-neg", "t", "Q?");
+			await plain.service.idle();
+			expect(noted).toEqual([]);
+			expect(gate.refusalFor("a/one")).toBeUndefined();
+			expect(plain.posts.at(-1)?.text).toContain("협의 결과");
+			// A rate-limited failure reaches the hook (the skip policy lives in the gate, like live turns),
+			// but opens no hold.
+			const limited = harness(deps("429 rate limit, retry after 60 seconds"));
+			await limited.service.request("origin-f4-neg", "t", "Q?");
+			await limited.service.idle();
+			expect(noted).toHaveLength(1);
+			expect(noted[0]?.reason).toBe("429 rate limit, retry after 60 seconds");
+			expect(gate.refusalFor("a/one")).toBeUndefined();
 		} finally {
 			rmSync(home, { recursive: true, force: true });
 		}

@@ -255,6 +255,7 @@ export class Daemon {
 			requestIdleSweep: () => daemon.#startIdleSweep(),
 			quotaRefusal: (model, originKey) => daemon.#quota.refusalFor(model, originKey),
 			isQuotaHeld: (originKey) => daemon.#quota.holdReasonForOrigin(originKey) !== undefined,
+			onQuotaError: (info) => daemon.#quota.noteQuotaError(info),
 		};
 		this.#inbound = new DaemonInbound(this.#ctx);
 		this.#landing = new DaemonTaskLanding(this.#ctx);
@@ -270,9 +271,8 @@ export class Daemon {
 		this.#orphans = new DaemonOrphanSweep(this.#ctx);
 		this.#picker = new DaemonCommandPicker(this.#ctx, this.#quota);
 		this.#options = options;
-		const channels = new ChannelRegistry();
-		for (const binding of options.channels) channels.register(binding.port);
-		this.#channels = channels;
+		this.#channels = new ChannelRegistry();
+		for (const binding of options.channels) this.#channels.register(binding.port);
 		this.#clock = options.clock ?? { now: () => Date.now() };
 		this.#clockFormat = new Intl.DateTimeFormat("en-GB", {
 			timeZone: options.config.timezone,
