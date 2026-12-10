@@ -49,12 +49,22 @@ const DISCORD_LINK_LINE = koBoth(
 	"Links go last as one `[label](URL)` line (never `file://` local links — Discord cannot open them); emoji only for status; tables become mobile stacked lists, so keep cells short.",
 );
 
-/** The persona monitor-tools line; `zone` is the bot's zone and its offset when the session started. */
-export const monitorLine = (zone: { name: string; offset: string } | undefined): Bilingual =>
+/**
+ * The persona monitor-tools line; static, so it names only the bot's zone. Its offset moves with daylight saving and
+ * goes in the dynamic block (`monitorOffsetLine`, I25).
+ */
+export const monitorLine = (zoneName: string | undefined): Bilingual =>
 	koBoth(
-		`- \`jabbu_monitor_add/list/remove\`: '알려줘'·'매일 …'·'…되면 알려줘' 같은 예약·반복·조건 요청은 약속하지 말고 monitor_add로 등록한 뒤 다음 발사 시각을 알린다. \`at\`은 \`date\`로 확인한 현재 시각 기준 ${zone === undefined ? "봇 시간대 ISO(오프셋 포함)" : `${zone.name} ISO(${zone.offset})`}로 계산한다. 한 번만 알릴 조건 감시는 script 트리거에 \`once: true\`.`,
-		`Register scheduled/recurring/conditional requests with monitor_add instead of just promising; compute \`at\` in ${zone?.name ?? "the bot's time zone"}; set \`once: true\` on one-off script watches.`,
-		`- \`jabbu_monitor_add/list/remove\`: for scheduled, recurring or conditional requests ('notify me', 'every day …', 'tell me when …'), register them with monitor_add instead of just promising. Check the current time with \`date\` and compute \`at\` as ISO in ${zone === undefined ? "the bot's time zone (offset included)" : `${zone.name} (${zone.offset})`}, and tell the owner the next fire time from the registration result. For a one-off conditional watch ('tell me when …') put \`once: true\` on the script trigger (it notifies once when the condition becomes true, then the monitor turns off).`,
+		`- \`jabbu_monitor_add/list/remove\`: '알려줘'·'매일 …'·'…되면 알려줘' 같은 예약·반복·조건 요청은 약속하지 말고 monitor_add로 등록한 뒤 다음 발사 시각을 알린다. \`at\`은 \`date\`로 확인한 현재 시각 기준 ${zoneName === undefined ? "봇 시간대" : zoneName} ISO(오프셋 포함)로 계산한다. 한 번만 알릴 조건 감시는 script 트리거에 \`once: true\`.`,
+		`Register scheduled/recurring/conditional requests with monitor_add instead of just promising; compute \`at\` in ${zoneName === undefined ? "the bot's time zone" : zoneName}; set \`once: true\` on one-off script watches.`,
+		`- \`jabbu_monitor_add/list/remove\`: for scheduled, recurring or conditional requests ('notify me', 'every day …', 'tell me when …'), register them with monitor_add instead of just promising. Check the current time with \`date\` and compute \`at\` as ISO in ${zoneName === undefined ? "the bot's time zone" : zoneName} (offset included), and tell the owner the next fire time from the registration result. For a one-off conditional watch ('tell me when …') put \`once: true\` on the script trigger (it notifies once when the condition becomes true, then the monitor turns off).`,
+	);
+
+/** The changing half of the persona monitor line: the offset its zone has right now (DST moves it, so I25 keeps it out of the static floors). */
+export const monitorOffsetLine = (zone: { name: string; offset: string }): Bilingual =>
+	koBoth(
+		`- 모니터 \`at\`의 지금 오프셋은 ${zone.offset}(${zone.name})이다.`,
+		`- The monitor \`at\` offset right now is ${zone.offset} (${zone.name}).`,
 	);
 
 /**

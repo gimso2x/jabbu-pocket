@@ -11,7 +11,7 @@ import { nextFireOf, openMonitorLedger } from "../src/monitors/ledger";
 import { parseMonitorSpec } from "../src/monitors/spec";
 import { buildMonitorTools } from "../src/monitors/tools";
 import { redact } from "../src/redact";
-import { buildFloorsPrompt } from "../src/safety/prompt";
+import { buildFloorsPrompt, FLOORS_DYNAMIC_HEADING } from "../src/safety/prompt";
 import { renderContext, renderProgress } from "../src/tasks/docs";
 import { TaskLedger } from "../src/tasks/ledger";
 import { buildTaskPrompt } from "../src/tasks/prompt";
@@ -179,7 +179,9 @@ describe("AC-6: prompt and tool texts name config.timezone and its offset", () =
 		const floors = buildFloorsPrompt("/home/x/.jabbu/secrets", persona, false, false, false, {
 			timezone: { name: NY, offset: "-05:00" },
 		});
-		expect(floors).toContain("America/New_York ISO(-05:00)로 계산한다");
+		// The static line names the zone; the offset daylight saving moves sits in the dynamic block (I25).
+		expect(floors).toContain("America/New_York ISO(오프셋 포함)로 계산한다");
+		expect(floors.slice(floors.indexOf(FLOORS_DYNAMIC_HEADING))).toContain("-05:00(America/New_York)");
 	});
 
 	test("TASK worker prompt", () => {
