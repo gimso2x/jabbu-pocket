@@ -655,7 +655,7 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 						: `<p class="lead">${
 								item.originKey?.startsWith("discord/") ? "디스코드" : "채팅"
 							}의 승인 메시지에서 승인하거나 거절해요.</p>`
-			}${"status" in item ? "" : `<section class="appr-act" data-approval-act aria-label="바로 응답"><div class="appr-act-btns" data-approval-btns></div><form class="appr-act-form" data-approval-form hidden><textarea name="text" rows="2" aria-label="직접 답변 입력" placeholder="직접 답변을 입력하세요"></textarea><div class="appr-act-bar"><button type="submit" class="button">답변 보내기</button></div></form><p class="note-sub" data-approval-note role="status"></p></section>`}<details class="detail-internal"><summary>내부 정보</summary><dl class="facts"><dt>승인 ID</dt><dd><code>${esc(
+			}<details class="detail-internal"><summary>내부 정보</summary><dl class="facts"><dt>승인 ID</dt><dd><code>${esc(
 				item.approvalId,
 			)}</code></dd><dt>대화</dt><dd><code>${esc(item.originKey ?? "-")}</code></dd></dl></details>`;
 		}

@@ -9,13 +9,13 @@ const words = (text: string) => text.split(" ");
 export const LAYER_ROWS: readonly (readonly string[])[] = [
 	"main cli",
 	"daemon",
-	"discord web dashboard",
+	"discord dashboard",
 	"monitors dispatch tasks lanes flow review wiki ops onboarding brief pr",
 	"store channel omp safety core turn",
 	"(root) release",
 ].map(words);
 /** 같은 줄 안에서도 막는 방향(그림 전체로 넓히기 전부터 막던 것). */
-const SAME_ROW_FORBIDDEN: Record<string, readonly string[]> = { discord: ["web", "dashboard"], web: ["discord"] };
+const SAME_ROW_FORBIDDEN: Record<string, readonly string[]> = { discord: ["dashboard"] };
 
 /** 계층(디렉터리)마다 import하면 안 되는 계층: 위 층 전부 + 같은 줄 예외. `docs/architecture.md`의 계층 규칙 표와 같아야 한다(`check-doc-drift-skeleton.ts`). */
 export const FORBIDDEN_LAYERS: Record<string, ReadonlySet<string>> = Object.fromEntries([

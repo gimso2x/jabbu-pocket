@@ -76,16 +76,14 @@ const snapshotWith = (info: TaskInfo) =>
 	});
 
 describe("AC-1: 작업 내역 panel", () => {
-	test("a headless TASK's detail carries the panel on its own origin's conversation and live addresses, with the write form hidden until signed in", () => {
+	test("a headless TASK's detail carries the panel on its own origin's conversation and live addresses", () => {
 		const html = renderTaskDetail(TASK_ID, task());
 		const { conversation, live } = addresses(AGENT);
 		expect(html).toContain(`aria-label="작업 내역" data-task-work="${TASK_ID}"`);
 		expect(html).toContain(conversation);
 		expect(html).toContain(live);
 		expect(html).toContain('data-running="1"');
-		expect(html).toContain('<form class="task-work-form" data-task-work-form hidden>');
-		expect(html).toContain('data-task-work-control="pause"');
-		expect(html).toContain('data-task-work-control="resume"');
+		expect(html).not.toContain("<form");
 	});
 
 	test("the flow view's item uses the same panel; a herdr TASK has none in either place", () => {
@@ -97,10 +95,9 @@ describe("AC-1: 작업 내역 panel", () => {
 		expect(renderItemDetail(snapshotWith(herdr), "flow", TASK_ID)).not.toContain("data-task-work");
 	});
 
-	test("a closed headless TASK keeps its conversation read-only (no form); an idle one opens no live stream", () => {
+	test("a closed headless TASK keeps its conversation; an idle one opens no live stream", () => {
 		const closed = renderTaskWork(task({ status: "done", open: false, herdr: { ok: true, status: "idle" } }));
 		expect(closed).toContain(addresses(AGENT).conversation);
-		expect(closed).not.toContain("data-task-work-form");
 		expect(closed).toContain('data-running=""');
 	});
 
@@ -112,9 +109,6 @@ describe("AC-1: 작업 내역 panel", () => {
 			() => 0,
 		) as { renderTaskWork: typeof renderTaskWork };
 		expect(client.renderTaskWork(task())).toBe(renderTaskWork(task()));
-		// The read-only wording the page shows when the web chat sign-in is missing (AC-5's 강등).
-		expect(SCRIPT).toContain("개입하려면 웹 대화 인증이 필요해요(디스코드에서도 가능해요)");
-		expect(SCRIPT).toContain('fetchTimeout("api/web/conversations"');
 	});
 });
 

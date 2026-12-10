@@ -43,18 +43,6 @@ export interface ChoiceSource {
 	onRead?: (read: boolean) => void;
 }
 
-export interface ApprovalLiveButton {
-	action: string;
-	label: string;
-	style?: "primary" | "danger";
-}
-
-export interface ApprovalLiveState {
-	kind: "approval" | "choice";
-	buttons: readonly ApprovalLiveButton[];
-	canReply: boolean;
-}
-
 export interface ChoicePending {
 	originKey: string;
 	buttons: number;
@@ -74,49 +62,6 @@ export interface ChoicePending {
 /** What omp does with an unanswered `ask` (`timedOutAskDialogResult`): each question's recommended option, else its first. */
 export const ASK_FALLBACK = "추천(없으면 1번) 선택지";
 export const ASK_TIMEOUT_LINE = `⌛ 시간 초과: ${ASK_FALLBACK}로 자동 선택`;
-
-export function describeApprovalLive(
-	pending: { isSettled: () => boolean } | undefined,
-	choice: ChoicePending | undefined,
-): ApprovalLiveState | undefined {
-	if (pending !== undefined && !pending.isSettled()) {
-		return {
-			kind: "approval",
-			buttons: [
-				{ action: "approve", label: "승인", style: "primary" },
-				{ action: "deny", label: "거부", style: "danger" },
-			],
-			canReply: true,
-		};
-	}
-	if (choice?.isOpen()) {
-		return {
-			kind: "choice",
-			buttons: choice.buttonLabels.map((label, index) => ({
-				action: String(index),
-				label,
-				...(choice.recommended?.includes(index) ? { style: "primary" as const } : {}),
-			})),
-			canReply: true,
-		};
-	}
-	return undefined;
-}
-
-export function parseWebApprovalAction(
-	approvalId: string,
-	action: string,
-): { channel: string; actionId: string } | undefined {
-	const sep = approvalId.indexOf(":");
-	if (sep <= 0 || sep === approvalId.length - 1) return undefined;
-	const channel = approvalId.slice(0, sep);
-	const ts = approvalId.slice(sep + 1);
-	if (ts.includes(":")) return undefined;
-	if (action === "approve" || action === "deny")
-		return { channel, actionId: `jabbu:approval:${action}:${channel}:${ts}` };
-	if (/^\d+$/.test(action)) return { channel, actionId: `jabbu:choice:${action}:${channel}:${ts}` };
-	return undefined;
-}
 
 /** The conversation an approval request comes from; lets the card point back and a reply find its way home. */
 export interface ApprovalOrigin {
@@ -150,10 +95,6 @@ export interface ApprovalDetail {
 	impact?: string;
 	/** Why this cannot be undone (omit when it can). */
 	rollback?: string;
-}
-
-export function webAnswerId(now: number): string {
-	return `web:${now}:${Math.random().toString(36).slice(2, 8)}`;
 }
 
 export const DETAIL_SECTIONS: Array<{ key: keyof ApprovalDetail; label: string }> = [

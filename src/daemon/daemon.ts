@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { ChannelAdapter } from "../channel/adapter";
 import { ChannelRegistry } from "../channel/registry";
 import { errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
-import { loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } from "../config";
+import { loadConfig, primaryOwnerUserId } from "../config";
 import { idleKeepOptions } from "../core/idle-keep";
 import { coldResumeTokens, formatColdResumeNotice, formatLargeLaneSessionNotice } from "../core/mailbox-cold-resume";
 import type { ThreadSource } from "../core/mailbox-thread-context";
@@ -65,7 +65,6 @@ import { formatCacheMissNotice, formatColdCacheNotice } from "../turn/cache-moni
 import { resolvedCeiling } from "../turn/host-resources";
 import { hostSessionsInfo } from "../turn/host-sessions";
 import { turnNoteRepos } from "../turn/turn-heads";
-import { notifyWebOwnerTurn } from "../web/notify";
 import { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
 import { botUsageProvider } from "./bot-driver";
@@ -411,7 +410,6 @@ export class Daemon {
 			ownerUserId: primaryOwnerUserId(config.channels),
 			platformOwners: {
 				...(config.channels.discord === undefined ? {} : { discord: config.channels.discord.ownerUserId }),
-				...(config.channels.web?.enabled === true ? { web: WEB_OWNER_USER_ID } : {}),
 			},
 			escalationChannel: { discord: config.channels.discord?.escalationChannelId },
 			log,
@@ -420,7 +418,6 @@ export class Daemon {
 			timezone: config.timezone,
 			onOwnerAnswered: ({ originKey, threadRef: ref }) =>
 				this.#router?.mailbox(originKey).state.busy && adapterOfThread(this.#ctx, ref)?.resumeTyping?.(ref),
-			onOwnerTurn: (info) => notifyWebOwnerTurn(this.#ctx, info),
 			...(this.#options.approvalTimeoutMs === undefined ? {} : { timeoutMs: this.#options.approvalTimeoutMs }),
 		});
 		log.info("daemon_start", {
@@ -615,12 +612,7 @@ export class Daemon {
 			autoLandPolicy: () => autoLandPolicy(this.#ctx),
 			autoLandHold: () => readAutoLandHold(config.homeDir),
 			// Cards mention the owner on the platform of the lane's thread.
-			ownerUserId: (platform) =>
-				platform === "discord"
-					? config.channels.discord?.ownerUserId
-					: platform === "web"
-						? WEB_OWNER_USER_ID
-						: undefined,
+			ownerUserId: (platform) => (platform === "discord" ? config.channels.discord?.ownerUserId : undefined),
 			// A turn still starting counts as busy: `state.busy` is set only once the prompt resolves.
 			laneBusy: (originKey) => this.#router?.mailbox(originKey).turnPending ?? false,
 			laneModels: () => this.#options.config.lanes?.models,
@@ -755,7 +747,6 @@ export class Daemon {
 			driver: config.agent ?? "omp",
 			herdr: config.herdr === undefined ? "off" : "on",
 			discord: this.#adapters.has("discord") ? "on" : "off",
-			web: this.#adapters.has("web") ? "on" : "off",
 		});
 		if (bootConfigText === undefined) log.warn("last_good_config_skipped", { reason: "config_unreadable" });
 		else if (readConfigText(config.homeDir) === bootConfigText)

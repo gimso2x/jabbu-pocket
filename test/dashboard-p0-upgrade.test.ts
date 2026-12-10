@@ -797,20 +797,20 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 		).toBe("bad");
 	});
 
-	test("renderActiveCards clamps context percentages to 0..100 and badges web origins", () => {
+	test("renderActiveCards clamps context percentages to 0..100", () => {
 		const snap = baseSnap({
 			turns: {
 				ok: true,
 				items: [],
 				threads: [
 					mkThread({
-						originKey: "web/dm/w_abcdefgh",
-						title: "웹 대화 음수 클램프",
+						originKey: "discord/dm/300000000000000001",
+						title: "음수 클램프",
 						context: { tokens: 1_000, percent: -12 },
 					}),
 					mkThread({
-						originKey: "web/ch/w_12345678",
-						title: "웹 대화 상한 클램프",
+						originKey: "discord/dm/300000000000000002",
+						title: "상한 클램프",
 						context: { tokens: 100_000, percent: 145 },
 					}),
 				],
@@ -824,7 +824,7 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 		);
 		expect(count).toBe(2);
 		expect(html).toContain('<span class="badge ">본체</span>');
-		expect(html).toContain('<span class="badge ">웹</span>');
+		expect(html).toContain('<span class="badge ">DM</span>');
 		expect(html).toContain('aria-label="컨텍스트 0%"');
 		expect(html).toContain('style="width:0%"');
 		expect(html).toContain('aria-label="컨텍스트 100%"');

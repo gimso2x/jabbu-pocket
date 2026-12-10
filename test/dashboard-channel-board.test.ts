@@ -407,7 +407,6 @@ describe("channel strip and lane-aware work board", () => {
 		expect(peerTask).toBeDefined();
 		const workHtml = peerTask ? renderTaskWork(peerTask) : "";
 		expect(workHtml).toContain(encodeURIComponent(`bot-b:${taskOriginKey(peerRow.agent)}`));
-		expect(workHtml).not.toContain("data-task-work-form");
 
 		expect(snap.flows?.ok).toBe(true);
 		const peerChain = snap.flows?.ok ? snap.flows.items.find((c) => c.here === `bot-b:${peerRow.taskId}`) : undefined;

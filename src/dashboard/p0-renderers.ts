@@ -333,7 +333,6 @@ export function renderActiveCards(
 		const lane = laneByOrigin.get(key);
 		const raw = key.replace(/^[^/:]+:/, "");
 		if (raw.startsWith("jabbu/work/")) return lane?.repo ? `레인 · ${lane.repo}` : "레인";
-		if (raw.startsWith("web/")) return "웹";
 		if (/^[a-z]+\/dm\//.test(raw)) return "DM";
 		const ch = /^(?:slack|discord)\/ch\/([^/]+)/.exec(raw);
 		if (ch?.[1]) return s.channelNames?.[ch[1]] ?? ch[1];
