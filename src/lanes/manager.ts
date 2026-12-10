@@ -1485,14 +1485,9 @@ export class LaneManager {
 		this.#deps.log.info("lane_closed", { lane: lane.name, sha });
 		const rendered = await this.#sync(closed, "transition");
 		const prefix = held === OWNER_ACCEPTED ? `오너 수락으로 닫았습니다: 커밋 ${sha}.` : `검증 통과: 커밋 ${sha}.`;
-		// The turn that made the claim still delivers its closing report before the child stops; the stop is awaited, so a failed stop comes back as a failure text, not a success claim.
-		let text = `${prefix} 레인 ${lane.name}을 닫았습니다.${lands ? ` ${branch}를 ${baseBranch}에 합치는 일은 코어와 오너가 합니다(스레드의 Outcome 카드).` : ""}`;
-		try {
-			await this.#deps.stopWhenIdle(lane.originKey);
-		} catch (error) {
-			this.#deps.log.error("lane_stop_failed", { lane: lane.name, ...errorFields(error) });
-			text = `레인 ${lane.name}은 닫았지만 자식 에이전트를 멈추지 못했습니다(커밋 ${sha}) — 계속 돌 수 있으니 확인해 주세요.`;
-		}
+		// The child stays up: a landing sent back to work (CI failure, base ahead) usually returns within minutes and
+		// resumes on the same child's warm prompt cache. The idle stop or the landing's worktree cleanup ends it.
+		const text = `${prefix} 레인 ${lane.name}을 닫았습니다.${lands ? ` ${branch}를 ${baseBranch}에 합치는 일은 코어와 오너가 합니다(스레드의 Outcome 카드).` : ""}`;
 		if (lands) this.#spawn(lane.name, () => this.#announce(lane.name));
 		return { text, row: rendered };
 	}
@@ -1982,9 +1977,8 @@ export class LaneManager {
 		await this.#deps.wikiNotes?.laneDraft(lane);
 		let result: LandResult;
 		try {
-			// An idle child of this lane (it answered a question after closing) still has the worktree as its cwd.
-			await this.#deps.stopWhenIdle(lane.originKey);
 			// A turn may have started while the landing was prepared: the tick retries after it, like the entry check.
+			// An idle child stays up until the worktree goes (`beforeCleanup`): a landing sent back to work reuses it.
 			if (this.#deps.laneBusy?.(lane.originKey) === true) {
 				log.info("lane_land_deferred", { lane: name, by, reason: "lane_turn_running" });
 				return LAND_DEFERRED_TEXT;
@@ -1999,7 +1993,11 @@ export class LaneManager {
 					{ repo, baseBranch, branch, worktree, sha, push },
 					{
 						onMerged: (preSha) => void this.#patchLand(name, { preSha }),
-						beforeCleanup: () => preserveLaneArtifacts(this.#deps, name, worktree),
+						// An idle child of this lane still has the worktree as its cwd.
+						beforeCleanup: async () => {
+							await this.#deps.stopWhenIdle(lane.originKey);
+							await preserveLaneArtifacts(this.#deps, name, worktree);
+						},
 						preserveEvidence: () => preserveLaneArtifacts(this.#deps, name, worktree),
 					},
 				);
