@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { StoreError } from "./transitions";
+import { assertInboundTransition, StoreError } from "./transitions";
 
 /** What an epoch bump does with the origin's still-pending inbound rows: discard them (`/new`) or carry them over. */
 export type PendingRows = { discard: true; opRef?: string | undefined } | { discard: false };
@@ -26,6 +26,7 @@ export function bumpEpoch(
 			"UPDATE origins SET epoch = ?, session_dir = ?, session_file = ?, updated_at = ? WHERE origin_key = ?",
 		).run(origin.epoch + 1, sessionDir, sessionFile ?? null, now, originKey);
 		if (pending.discard) {
+			assertInboundTransition("pending", "discarded");
 			db.query(
 				"UPDATE inbound SET state = 'discarded', op_ref = COALESCE(?, op_ref) WHERE origin_key = ? AND state = 'pending'",
 			).run(pending.opRef ?? null, originKey);

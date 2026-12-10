@@ -46,7 +46,7 @@ export function pruneSlo(db: Database, now: number): void {
  * is measured from that point) and the 30 minutes before it (a planned restart window that began just before the start).
  * The ledger keeps 30 days, but a report only spans 7, and the dashboard asks for it every 15 seconds.
  */
-function readRows(db: Database, now: number): SloRow[] {
+export function readSloRows(db: Database, now: number): SloRow[] {
 	const since = now - SLO_WINDOW_DAYS * DAY_MS - SLO_RESTART_WINDOW_MS;
 	const rows = db.query("SELECT at, kind FROM slo_ledger WHERE at >= ?1 ORDER BY at, id").all(since) as SloRow[];
 	const before = db
@@ -99,16 +99,28 @@ export function openSloDb(homeDir: string): Database {
  * The 7-day report of a home, read-only: liveness rows from `slo.db` (none before the daemon first wrote it) and
  * failed turns from `jabbu.db`. Opens and closes its own handles, so the daemon's and the CLI's `status` share it.
  */
-export function readSlo(homeDir: string, now: number): SloReport {
-	const sloPath = join(homeDir, SLO_DB_FILE);
-	let rows: SloRow[] = [];
-	if (existsSync(sloPath)) {
-		const slo = new Database(sloPath, { readonly: true, strict: true });
-		try {
-			rows = readRows(slo, now);
-		} finally {
-			slo.close();
+export interface OpenSloSources {
+	sloRows?: SloRow[];
+	failedNotices?: (since: number) => readonly (string | null)[];
+}
+
+export function readSlo(homeDir: string, now: number, open?: OpenSloSources): SloReport {
+	let rows: SloRow[] = open?.sloRows ?? [];
+	if (open?.sloRows === undefined) {
+		const sloPath = join(homeDir, SLO_DB_FILE);
+		if (existsSync(sloPath)) {
+			const slo = new Database(sloPath, { readonly: true, strict: true });
+			try {
+				rows = readSloRows(slo, now);
+			} finally {
+				slo.close();
+			}
 		}
+	}
+	if (open?.failedNotices !== undefined) {
+		const counts: FailedTurnsByCause = { limit: 0, loop: 0, restart: 0, other: 0 };
+		for (const notice of open.failedNotices(now - SLO_WINDOW_DAYS * DAY_MS)) counts[failureCauseOf(notice)] += 1;
+		return { ...evaluateSlo(rows, now), failedTurnsByCause: counts };
 	}
 	const ledger = new Database(join(homeDir, "jabbu.db"), { readonly: true, strict: true });
 	try {

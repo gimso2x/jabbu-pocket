@@ -87,7 +87,7 @@ function vacuumInto(src: string, dst: string): void {
 		if (check !== "ok") throw new Error(`VACUUM INTO copy failed quick_check: ${check}`);
 		chmodSync(tmp, 0o600);
 		fsyncFile(tmp);
-		renameSync(tmp, dst);
+		renameSync(tmp, dst); // atomic-ok: VACUUM INTO가 만든 SQLite DB를 fsync 후 rename하므로 writeFileAtomic(텍스트 쓰기)을 쓸 수 없다
 		for (const suffix of ["-wal", "-shm", "-journal"]) rmSync(`${dst}${suffix}`, { force: true });
 		fsyncPath(dirname(dst));
 	} catch (error) {

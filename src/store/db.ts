@@ -43,6 +43,7 @@ import {
 	type WikiTurnRow,
 } from "./db-rows";
 import { PEER_CALL_KEEP_MS, SCHEMA } from "./db-schema";
+import { listFailedTurnNoticesSince, listInboundOriginsWithEpoch } from "./db-status";
 import { deliveryClaimWhere, hasEarlierPendingDelivery } from "./delivery-claim";
 import { FollowupLedger } from "./followups";
 import { inboundIdentity } from "./inbound-identity";
@@ -671,15 +672,11 @@ export class Store {
 		return (this.db.query(OWNER_INBOUND_COUNT_SQL).get() as { n: number }).n;
 	}
 
-	/**
-	 * Distinct origin keys of inbound rows, in first-appearance order (`MIN(inbound_id)`) — the /status origin list,
-	 * computed in SQL so the ledger can grow without the report growing with it.
-	 */
-	distinctInboundOrigins(): string[] {
-		const rows = this.db
-			.query("SELECT origin_key FROM inbound GROUP BY origin_key ORDER BY MIN(inbound_id)")
-			.all() as Array<{ origin_key: string }>;
-		return rows.map((row) => row.origin_key);
+	listInboundOriginsWithEpoch(): Array<{ originKey: string; epoch: number }> {
+		return listInboundOriginsWithEpoch(this.db);
+	}
+	failedTurnNoticesSince(since: number): Array<string | null> {
+		return listFailedTurnNoticesSince(this.db, since);
 	}
 
 	/** pending|sending -> dispatched, with the leafId cursor taken just before the send; the caller's claim owns the row. */
@@ -727,6 +724,7 @@ export class Store {
 	private backToPending(platformMessageId: string, from: "uncertain" | "sending"): InboundRow {
 		const { state } = this.requireInbound(platformMessageId);
 		if (state !== from) throw new StoreError("invalid_transition", `inbound ${state} -> pending (expected ${from})`);
+		assertInboundTransition(state, "pending");
 		this.db.query("UPDATE inbound SET state = 'pending' WHERE platform_message_id = ?").run(platformMessageId);
 		return this.requireInbound(platformMessageId);
 	}
