@@ -569,11 +569,12 @@ export class Daemon {
 		// The independent review before an auto-merge: a one-shot `omp -p` under the same safety floors.
 		const reviewer = reviewerDeps(() => this.#options.config, log, this.#options.laneReviewRun);
 		const qaWorktreesDir = join(config.homeDir, "qa-worktrees");
-		// One review or QA at a time, lanes and [TASK]s alike: a QA clears every copy in qa-worktrees when it starts.
-		const gateSlot = createGateSlot();
+		// One QA at a time, lanes and [TASK]s alike (a QA clears every copy in qa-worktrees when it starts).
+		// A lane's reviews get their own slot of two, so a review never waits behind a QA.
+		const qaSlot = createGateSlot();
 		this.#taskGates = new TaskGateRunner({
 			ledger: store.tasks,
-			slot: gateSlot,
+			slot: qaSlot,
 			reviewer,
 			qaWorktreesDir,
 			headOf: (worktree) => localOps.headOf(worktree),
@@ -622,7 +623,9 @@ export class Daemon {
 			reviewer,
 			// The run QA (`taskAutoLand.qa`) runs in detached copies here, under the reviewer's omp setup.
 			qaWorktreesDir,
-			gateSlot,
+			// Two reviews at once; the QA keeps the one-at-a-time slot it shares with the [TASK] gate.
+			gateSlot: createGateSlot(2),
+			qaSlot,
 			...(this.#options.maxLanes === undefined ? {} : { maxLanes: this.#options.maxLanes }),
 			hostSessions: {
 				ceiling: resolvedCeiling(gateOptionsFromConfig(config).hostSessionCeiling),

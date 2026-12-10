@@ -320,9 +320,10 @@ describe("review before auto-merge", () => {
 		expect(diffFiles(lane)).toEqual([]);
 	});
 
+	// A malformed VERDICT line is the one inconclusive that is run a second time (T-20261210-101); the third is never.
 	test.each([
-		["timed out", { code: null, stdout: "절반", timedOut: true }, "시간 초과"],
-		["exit code 1", { code: 1, stdout: "boom\nVERDICT: CLEAR", timedOut: false }, "종료 코드 1"],
+		["timed out", { code: null, stdout: "절반", timedOut: true }, "시간 초과", 1],
+		["exit code 1", { code: 1, stdout: "boom\nVERDICT: CLEAR", timedOut: false }, "종료 코드 1", 1],
 		[
 			"exit code 1 with a provider refusal on stderr",
 			{
@@ -332,22 +333,32 @@ describe("review before auto-merge", () => {
 				timedOut: false,
 			},
 			"종료 코드 1: 429 Weekly/Monthly Limit Exhausted ([REDACTED])",
+			1,
 		],
-		["no VERDICT line", { code: 0, stdout: "다 좋아 보입니다", timedOut: false }, "VERDICT 없음"],
+		["no VERDICT line", { code: 0, stdout: "다 좋아 보입니다", timedOut: false }, "VERDICT 없음", 2],
 		[
 			"two VERDICT lines",
 			{ code: 0, stdout: "VERDICT: BLOCK\n다시 보니\nVERDICT: CLEAR", timedOut: false },
 			"VERDICT 여러 줄",
+			2,
 		],
-	])("AC-4: %s is inconclusive and nothing lands", async (_name, result, reason) => {
-		const fake = fakeRunner(() => result);
-		const { h, lane, sha, counted } = await closedLane(fake.run, reviewPolicy);
-		expect(fake.calls).toHaveLength(1);
-		expect(requireLane(h, lane.name).meta.review).toMatchObject({ sha, verdict: "inconclusive", reason });
-		expect(counted.calls).toHaveLength(0);
-		expect(requireLane(h, lane.name).meta.land?.state).toBe("pending");
-		expect(cardPosts(h.transport, lane)[0]?.content).toContain(`독립 리뷰 확인 불가(${reason})`);
-	});
+	])(
+		"AC-4: %s is inconclusive, run once more only for a malformed VERDICT line, and nothing lands",
+		async (_name, result, reason, runs) => {
+			const fake = fakeRunner(() => result);
+			const { h, lane, sha, counted } = await closedLane(fake.run, reviewPolicy);
+			expect(fake.calls).toHaveLength(runs);
+			expect(requireLane(h, lane.name).meta.review).toMatchObject({
+				sha,
+				verdict: "inconclusive",
+				reason,
+				attempts: runs,
+			});
+			expect(counted.calls).toHaveLength(0);
+			expect(requireLane(h, lane.name).meta.land?.state).toBe("pending");
+			expect(cardPosts(h.transport, lane)[0]?.content).toContain(`독립 리뷰 확인 불가(${reason})`);
+		},
+	);
 
 	test("a receipt made on another omp major.minor is reviewed again after a restart; a patch bump is not", async () => {
 		const unknownRuntime = () =>

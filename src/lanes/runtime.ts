@@ -81,12 +81,13 @@ export function argvForReceipt(args: readonly string[]): string[] {
 
 /** The receipt's runtime of one run: what this process is plus what the run observed. */
 export function receiptRuntime(
-	observed: { head: string; base?: string; overlay?: string; argv?: string[] },
+	observed: { head: string; base?: string; overlay?: string; argv?: string[]; host?: string },
 	now: RuntimeIdentity = identity,
 ): ReceiptRuntime {
 	return {
 		head: observed.head,
 		...(observed.base === undefined ? {} : { base: observed.base }),
+		...(observed.host === undefined ? {} : { host: observed.host }),
 		omp: now.omp,
 		source: now.source,
 		...(observed.overlay === undefined ? {} : { overlay: observed.overlay }),
@@ -115,8 +116,10 @@ export interface StaleContext {
 /**
  * Why a receipt made on another runtime no longer counts (`undefined`: it does). Pure — no git, files or processes. A
  * receipt without `runtime` (an earlier one) is always current. Stale: the model or overlay content differs, the omp
- * `major.minor` differs, a QA's OS or arch differs, the gate source changed. Patch versions, source changes outside the
- * gate paths and anything `unknown` are recorded only.
+ * `major.minor` differs, a QA's OS or arch differs, the gate source changed. A receipt made on another host
+ * (`runtime.host`: a remote QA) is compared by its head, model, overlay and gate source only — its omp, OS and arch
+ * are that host's, not this daemon's. Patch versions, source changes outside the gate paths and anything `unknown` are
+ * recorded only.
  */
 export function receiptStale(
 	kind: "review" | "qa",
@@ -126,6 +129,7 @@ export function receiptStale(
 ): string | undefined {
 	const recorded = receipt.runtime;
 	if (recorded === undefined) return undefined;
+	const remote = recorded.host !== undefined;
 	if (recorded.head !== receipt.sha) return "검사한 커밋이 영수증 커밋과 다름";
 	if (ctx.model !== undefined && receipt.model !== ctx.model) return `모델 ${receipt.model} → ${ctx.model}`;
 	if (ctx.overlay !== undefined && recorded.overlay !== undefined && recorded.overlay !== ctx.overlay) {
@@ -133,8 +137,8 @@ export function receiptStale(
 	}
 	const before = ompMinor(recorded.omp);
 	const after = ompMinor(now.omp);
-	if (before !== undefined && after !== undefined && before !== after) return `omp ${before} → ${after}`;
-	if (kind === "qa" && (recorded.os !== now.os || recorded.arch !== now.arch)) {
+	if (!remote && before !== undefined && after !== undefined && before !== after) return `omp ${before} → ${after}`;
+	if (kind === "qa" && !remote && (recorded.os !== now.os || recorded.arch !== now.arch)) {
 		return `OS/arch ${recorded.os}/${recorded.arch} → ${now.os}/${now.arch}`;
 	}
 	if (ctx.gateSourceChanged === true) return "게이트 소스가 바뀜";

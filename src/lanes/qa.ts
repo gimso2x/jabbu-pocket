@@ -90,10 +90,6 @@ export interface LaneQaInput {
 	signal?: AbortSignal;
 }
 
-const copyPath = (worktreesDir: string, id: string, sha: string): string => join(worktreesDir, `${id}-${sha}`);
-const overlayPath = (overlaysDir: string, id: string, sha: string): string =>
-	`${gateFileStem(overlaysDir, id, sha)}.qa.omp.yml`;
-
 /** The QA's prompt: what to run (spec and acceptance criteria), what the core re-ran, and the one-line JSON ending. */
 function qaPrompt(subject: GateSubject, copy: string): string {
 	const sha = subject.sha === "" ? "?" : subject.sha;
@@ -174,8 +170,8 @@ export async function runQa(input: GateQaInput, deps: LaneQaDeps): Promise<LaneQ
 	const { repo, worktree } = subject;
 	if (sha === "" || repo === undefined) return inconclusive("레인에 저장소나 클레임 커밋이 없음");
 	const git = deps.git ?? defaultGit;
-	const copy = copyPath(deps.worktreesDir, subject.id, sha);
-	const overlay = overlayPath(deps.overlaysDir, subject.id, sha);
+	const copy = join(deps.worktreesDir, `${subject.id}-${sha}`);
+	const overlay = `${gateFileStem(deps.overlaysDir, subject.id, sha)}.qa.omp.yml`;
 	try {
 		mkdirSync(deps.worktreesDir, { recursive: true, mode: 0o700 });
 		chmodSync(deps.worktreesDir, 0o700);
@@ -256,21 +252,26 @@ export function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<
 	return Promise.race([work, aborted.promise]).finally(() => signal.removeEventListener("abort", onAbort));
 }
 
-/** Waits for a place in the gate slot; resolves with the function that frees it. */
+/** Waits for one of the slot's `limit` places; the returned release is idempotent. */
 export type GateSlot = () => Promise<() => void>;
 
-/**
- * One review or QA at a time: a QA removes every copy in `qa-worktrees` when it starts, so the lanes' and the [TASK]s'
- * reviews and QAs share one slot (the daemon makes it and hands it to the lane manager and the task gate).
- */
-export function createGateSlot(): GateSlot {
-	let tail: Promise<void> = Promise.resolve();
+/** `limit` runs at once, in arrival order (default one). */
+export function createGateSlot(limit = 1): GateSlot {
+	let active = 0;
+	const waiting: (() => void)[] = [];
 	return async () => {
-		const previous = tail;
-		const freed = Promise.withResolvers<void>();
-		tail = previous.then(() => freed.promise);
-		await previous;
-		return freed.resolve;
+		if (active >= limit) {
+			const turn = Promise.withResolvers<void>();
+			waiting.push(turn.resolve);
+			await turn.promise;
+		} else active += 1;
+		let done = false;
+		return () => {
+			if (done) return;
+			done = true;
+			if (waiting.length !== 0) waiting.shift()?.();
+			else active -= 1;
+		};
 	};
 }
 
