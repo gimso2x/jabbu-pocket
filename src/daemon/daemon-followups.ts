@@ -15,7 +15,7 @@ const LABEL_MAX = 80;
  * IPC `followup_arm`: an open row for a detached job in a server thread (a DM or a top-level post has no thread whose
  * title could wait). `origin` is the channel origin and `thread` the thread's message id, as `inject` takes them.
  */
-function arm(ctx: DaemonContext, request: Record<string, unknown>): unknown {
+async function arm(ctx: DaemonContext, request: Record<string, unknown>): Promise<unknown> {
 	const store = ctx.store;
 	if (store === undefined) return { ok: false, error: "daemon not started" };
 	const { origin, thread, label, ttlMin } = request;
@@ -29,6 +29,8 @@ function arm(ctx: DaemonContext, request: Record<string, unknown>): unknown {
 		return { ok: false, error: "followup arm needs --thread: a top-level message has no thread to mark" };
 	if (!/^\d{17,20}$/.test(thread)) return { ok: false, error: `followup arm thread is not a message id: ${thread}` };
 	if (!ctx.adapters.has(ref.platform)) return { ok: false, error: `${ref.platform} is not configured` };
+	if ((await ctx.adapters.get(ref.platform)?.isThread?.(thread)) !== true)
+		return { ok: false, error: `followup arm thread is not a thread: ${thread}` };
 	const text = redact(label.replace(/\s+/g, " ").trim()).slice(0, LABEL_MAX);
 	if (text === "") return { ok: false, error: "followup arm needs a non-empty label" };
 	const threadRef = threadRefOf(ref.conversationId, thread);

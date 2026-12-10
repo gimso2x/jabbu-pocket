@@ -58,6 +58,8 @@ export interface ChannelAdapter {
 	resumeTyping?(threadRef: string): void;
 	/** A follow-up of the thread closed while no turn runs: re-derive its title word (Discord only). */
 	settleThread?(threadRef: string): Promise<void>;
+	/** Whether `threadId` is a thread channel of this platform (absent: the platform cannot say). */
+	isThread?(threadId: string): Promise<boolean>;
 }
 
 /** What the daemon hands a binding to build its adapter. */

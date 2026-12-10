@@ -23,6 +23,7 @@ import { testDaemon } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111"; // gitleaks:allow (fake snowflake)
 const THREAD = "222222222222222222"; // gitleaks:allow (fake snowflake)
+const NEVER_THREAD = "333333333333333333"; // gitleaks:allow (fake snowflake)
 const PEER = "800000000000000001"; // gitleaks:allow (fake snowflake)
 const ORIGIN = `discord/ch/${CHANNEL}`;
 const THREAD_REF = `${CHANNEL}:${THREAD}`;
@@ -204,6 +205,16 @@ describe("timers on a daemon", () => {
 			const answer = (await arm(extra)) as { ok: boolean; error?: string };
 			expect(answer.ok).toBe(false);
 			expect(typeof answer.error).toBe("string");
+			expect(openAll()).toBe(0);
+		});
+
+		test("a thread Discord never had is refused at arm time (r73 F3)", async () => {
+			const answer = (await arm({ thread: NEVER_THREAD, in: "10m", text: NOTE })) as {
+				ok: boolean;
+				error?: string;
+			};
+			expect(answer.ok).toBe(false);
+			expect(answer.error).toContain("not a thread");
 			expect(openAll()).toBe(0);
 		});
 
