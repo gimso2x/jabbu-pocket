@@ -2,7 +2,7 @@
 // running, the configured ceiling, and the status numbers built from both.
 
 import { readdirSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 
 /** Running omp RPC sessions on the whole host refuse a new start at or past this many while `hostSessionCeiling` is unset (0 disables). */
 export const DEFAULT_HOST_SESSION_CEILING = 8;
@@ -10,21 +10,31 @@ export const DEFAULT_HOST_SESSION_CEILING = 8;
 /** The argv of every readable `/proc` process; `undefined` when the process table itself cannot be listed. */
 export type ProcCmdlineReader = () => readonly (readonly string[])[] | undefined;
 
-/** `/proc/<pid>/cmdline` of every listed pid; a pid that exits between listing and reading is skipped. */
+const isNumericPid = (name: string): boolean => {
+	if (name.length === 0) return false;
+	for (let i = 0; i < name.length; i++) {
+		const c = name.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+};
+
+/** `/proc/<pid>/cmdline` of candidate omp RPC pids; a pid that exits between listing and reading is skipped. */
 const realProcCmdlines: ProcCmdlineReader = () => {
-	let pids: string[];
+	let entries: string[];
 	try {
-		pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
+		entries = readdirSync("/proc");
 	} catch {
 		return undefined;
 	}
 	const argvs: (readonly string[])[] = [];
-	for (const pid of pids) {
+	for (let i = 0; i < entries.length; i++) {
+		const pid = entries[i];
+		if (pid === undefined || !isNumericPid(pid)) continue;
 		try {
-			const argv = readFileSync(join("/proc", pid, "cmdline"), "latin1")
-				.split("\0")
-				.filter((arg) => arg !== "");
-			argvs.push(argv);
+			const raw = readFileSync(`/proc/${pid}/cmdline`, "latin1");
+			if (!raw.includes("omp") || !raw.includes("--mode")) continue;
+			argvs.push(raw.split("\0").filter((arg) => arg !== ""));
 		} catch {
 			// The process is gone: its exit is the normal race, not a failed host read.
 		}

@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { currentBootId, holderAlive, pidAlive } from "../lock";
 import type { Logger } from "../log";
 import { APPLY_LOCK_FILE, parseApplyLock } from "./apply-lock";
-import { SLO_RESTART_WINDOW_MS, SLO_TICK_MS } from "./slo";
-import { insertRestartWindow, insertSloRow, openSloDb, pruneSlo, SLO_DB_FILE } from "./slo-store";
+import { SLO_RESTART_WINDOW_MS, SLO_TICK_MS, type SloRow } from "./slo";
+import { insertRestartWindow, insertSloRow, openSloDb, pruneSlo, readSloRows, SLO_DB_FILE } from "./slo-store";
 import { readRegularText } from "./stamp";
 
 /** Holder-liveness inputs for planned-restart detection; defaults are the live process table and boot id. */
@@ -96,6 +96,10 @@ export class SloRecorder {
 		}
 		this.#lastTickAt = now;
 		return true;
+	}
+
+	readRows(now: number): SloRow[] {
+		return readSloRows(this.#db, now);
 	}
 
 	close(): void {

@@ -291,7 +291,6 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 - **계층.** 12-06에 §2.1의 그림으로 세면 아래쪽이 위쪽을 import하는 파일 쌍이 75개(계층 쌍 23개)였다. 17-8a가 `ops`→`daemon`·`cli`, `core`→`lanes`·`monitors`, `store`→`lanes`, `omp`→`dispatch`를 0건으로 만들었고, 17-8c가 그림 전체를 규칙으로 올리며 드러난 24건 가운데 21건(`brief`→`discord`·`dashboard`, `dashboard`→`daemon`, `lanes`→`discord`, `safety`→`web`·`lanes`·`dispatch`·`monitors`, 기반 줄 `config*.ts`→위층)을 상수·타입·순수 함수를 아래로 내리거나 주입해 없앴다. 17-8b가 남은 5건(`store/db.ts`의 장부 생성 2건, 타입만 쓰는 `web`→`daemon` 2건·`brief`→`discord` 1건)을 생성 함수 등록과 좁은 인터페이스로 없애 기준선이 비었다(§2.1).
 - **그림 전체가 규칙이다(17-8c).** §2.1 표는 그림에서 계산한다. 같은 줄 안의 방향(`lanes`↔`tasks`, `turn`→`core` 등)에는 규칙이 없다.
 - **장부를 직접 여는 파일.** `bun:sqlite`를 import하는 파일이 53개이고 그중 37개가 `src/store/` 밖에 있다(`dashboard` 14, `ops` 10, `cli` 5 등). 표 27개는 여섯 파일이 만든다(§4의 스키마 파일 아홉 가운데 `CREATE TABLE`이 있는 다섯과 `src/ops/slo-store.ts`. 나머지 넷은 열·이전·세대를 든다). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
-- **전이표 밖의 상태 쓰기.** `src/store/db-epoch.ts`의 pending→discarded와 `src/store/db.ts`의 `backToPending`은 허용된 전이지만 `assertInboundTransition`을 거치지 않고 SQL로 직접 쓴다(I5). 새 직접 쓰기를 더하지 않는다.
 - **TLA+가 덮지 않는 이웃 파일.** `src/core/mailbox-uncertain.ts`, `src/store/db-sending.ts`, `src/store/db-delivery-facts.ts`, `src/store/db-epoch.ts`는 I1·I4·I16의 동작을 일부 들고 있지만 `COVERED`에 없다.
 - **게이트 없는 불변식.** §3에서 "게이트 없음"이 붙은 줄은 §8의 `ungated-invariants` 예산으로 세고, 늘리지 않는다.
 - **캐시를 깨는 정적 구간의 변동 값.** 모니터 도구 줄의 시간대 오프셋이 정적 바닥글 안에 있다(`src/safety/floors-text.ts`). 서머타임이 있는 시간대에서는 한 해에 두 번 앞부분이 바뀐다(I25).

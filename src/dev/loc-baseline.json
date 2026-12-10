@@ -1,7 +1,7 @@
 {
 	"src/channel/adapter.ts": 83,
 	"src/channel/attachments.ts": 328,
-	"src/channel/backfill.ts": 61,
+	"src/channel/backfill.ts": 58,
 	"src/channel/card.ts": 350,
 	"src/channel/inbound.ts": 155,
 	"src/channel/port.ts": 79,
@@ -97,7 +97,7 @@
 	"src/dev/test-sleeps.ts": 59,
 	"src/discord/adapter.ts": 1270,
 	"src/discord/attachments.ts": 22,
-	"src/discord/backfill.ts": 278,
+	"src/discord/backfill.ts": 269,
 	"src/discord/binding.ts": 84,
 	"src/discord/card.ts": 183,
 	"src/discord/channel.ts": 330,

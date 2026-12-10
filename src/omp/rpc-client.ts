@@ -7,7 +7,14 @@ import {
 	spawnProcessGroup,
 	stdoutLastOf,
 } from "./rpc-child";
-import { asResponse, errorText, normalizeToolResult, type Response, unknownToolParam } from "./rpc-frames";
+import {
+	asResponse,
+	errorText,
+	normalizeToolResult,
+	promptResultOf,
+	type Response,
+	unknownToolParam,
+} from "./rpc-frames";
 import {
 	MAX_RPC_FRAME_BYTES,
 	MAX_RPC_REASSEMBLED_BYTES,
@@ -125,15 +132,6 @@ export interface RpcHostTool {
 			sendUpdate(partial: string | RpcToolResult): void;
 		},
 	): Promise<string | RpcToolResult> | string | RpcToolResult;
-}
-
-const PROMPT_STATUSES: ReadonlySet<unknown> = new Set(["completed", "aborted", "error"]);
-
-/** A prompt_result frame as the turn's end; a status omp did not send (or sent as anything else) ends it as an error. */
-function promptResultOf(frame: Record<string, unknown>): PromptResultFrame {
-	if (PROMPT_STATUSES.has(frame.status)) return frame as unknown as PromptResultFrame;
-	const id = typeof frame.id === "string" ? { id: frame.id } : {};
-	return { ...id, status: "error", error: { message: "omp sent a prompt_result without a valid status" } };
 }
 
 export interface OmpRpcClientOptions {
