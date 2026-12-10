@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { parseThreadRef } from "../core/normalize";
+import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import type { LogFields, Logger } from "../log";
+import type { ApprovalOrigin, ApprovalOutcome } from "../safety/approval";
 import type { LaneClaim } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import { laneDeclared } from "./declared";
@@ -13,6 +14,7 @@ import {
 	laneDiffUnreadRefusal,
 } from "./integrity";
 import { collectLaneDiff, coordinationRefusals, type LaneDiff } from "./lane-diff";
+import type { LaneManagerDeps } from "./manager-types";
 import { capRefusals, refusalCardLines } from "./refusal-cap";
 import { cappedDiffGit } from "./verify";
 
@@ -108,22 +110,41 @@ export const refusalRemedies = (refusals: readonly IntegrityRefusal[]): string[]
 	refusals.map((r) => `${r.category}: ${r.remedy}`);
 
 /**
+ * Asks the owner on a lane card with the lane's thread as the asking conversation: the card goes where approvals go
+ * (escalation channel + a mirror in the lane thread), never as a bare post in the channel's main view. A free-text
+ * reply counts as denied; `unasked` = no approval surface or an unreadable thread ref.
+ */
+export async function askLaneCard(
+	deps: Pick<LaneManagerDeps, "requestApproval">,
+	lane: LaneRow,
+	summary: string,
+): Promise<ApprovalOutcome | "unasked"> {
+	const ref = parseThreadRef(lane.threadRef);
+	if (deps.requestApproval === undefined || ref === undefined) return "unasked";
+	const origin: ApprovalOrigin = {
+		originKey: lane.originKey,
+		channel: ref.channel,
+		...(ref.threadTs === TOP_LEVEL_TS ? {} : { threadTs: ref.threadTs }),
+	};
+	// No external abort source: the card still ends on the broker's own timeout.
+	const signal = new AbortController().signal;
+	const result = await deps.requestApproval({ channel: ref.channel, summary, detail: {}, origin, signal });
+	return typeof result === "string" ? result : "denied";
+}
+
+/**
  * Puts the integrity card to the owner. `unasked` = no approval surface or the request threw (the owner was not asked);
  * only a real `timeout` means the owner did not answer.
  */
 export async function askIntegrityCard(
-	deps: {
-		approvals?: { request(channel: string, summary: string): Promise<"approved" | "denied" | "timeout"> };
-		log: Logger;
-	},
+	deps: Pick<LaneManagerDeps, "requestApproval"> & { log: Logger },
 	lane: LaneRow,
 	refusals: readonly IntegrityRefusal[],
-): Promise<"approved" | "denied" | "timeout" | "unasked"> {
-	const channel = parseThreadRef(lane.threadRef)?.channel;
-	if (deps.approvals === undefined || channel === undefined) return "unasked";
+): Promise<ApprovalOutcome | "unasked"> {
 	try {
-		return await deps.approvals.request(
-			channel,
+		return await askLaneCard(
+			deps,
+			lane,
 			`레인 ${lane.name} 완료 무결성 거부 — 승인하면 그대로 닫습니다.\n${refusalCardLines(refusals).join("\n")}`,
 		);
 	} catch (error) {
