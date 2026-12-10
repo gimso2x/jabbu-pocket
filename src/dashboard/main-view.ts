@@ -11,6 +11,7 @@ import { isMonitorTroubled, monitorHealthBadges } from "./monitor-model";
 import {
 	effectiveLaneColumn,
 	laneLandBadge,
+	renderInboxBots,
 	renderInboxMachines,
 	renderInboxPulse,
 	renderPeerBotsCard,
@@ -344,7 +345,7 @@ export function renderDashboardMain(
 			`<a class="chip" href="#col-${id}">${esc(label)} <b>${entries.filter((entry) => groupOf(entry) === id).length}</b></a>`,
 	).join("")}</p>`;
 	const inboxView = (): string => {
-		const machines = live === undefined ? "" : renderInboxMachines(live.machines, openTaskHosts, badge);
+		const machines = `${live === undefined ? "" : renderInboxMachines(live.machines, openTaskHosts, badge)}${s.peerHealth?.ok ? renderInboxBots(s.peerHealth.items) : ""}`;
 		const idleInbox = entries.length === 0 && q === "" && !staleOn;
 		const columns = GROUPS.map(([id, label, keep]) => {
 			const cards = entries.filter((entry) => groupOf(entry) === id).sort(byDefault);

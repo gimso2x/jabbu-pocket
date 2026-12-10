@@ -408,6 +408,20 @@ describe("dashboard operational UX and config", () => {
 		expect(sysHtml).toContain("봇 4");
 		expect(sysHtml).toContain("AGY acct-a (차단 1)");
 		expect(sysHtml).toContain("jabbu.db가 없음");
+		// The inbox head carries one pill per bot: dot by the 시스템 card level, in-flight turns, link to that card.
+		const inboxHtml = renderDashboardMain(snap, boardOf(), NOW, { view: "inbox" });
+		const pills = [...inboxHtml.matchAll(/<a class="host-ok bot-pill"[^>]*>.*?<\/a>/g)].map((m) => m[0]);
+		expect(pills).toHaveLength(4);
+		expect(pills[0]).toContain('href="?view=system" data-view="system"');
+		expect(pills[0]).toContain('<i class="sys-dot is-warning" aria-hidden="true"></i>bot-a · 진행 1</a>');
+		expect(pills[1]).toContain('title="bot-b · 꺼짐 · jabbu.db가 없음"');
+		expect(pills[1]).toContain('<i class="sys-dot is-danger" aria-hidden="true"></i>bot-b</a>');
+		const client = new Function("document", "setInterval", `${SCRIPT}\nreturn { renderDashboardMain };`)(
+			{ getElementById: () => ({}) },
+			() => 0,
+		) as { renderDashboardMain: typeof renderDashboardMain };
+		expect(client.renderDashboardMain(snap, boardOf(), NOW, { view: "inbox" })).toBe(inboxHtml);
+		expect(renderDashboardMain(baseSnap(), boardOf(), NOW, { view: "inbox" })).not.toContain("bot-pill");
 		const alertsHtml = renderDashboardMain(snap, boardOf(), NOW, { view: "alerts" });
 		expect(alertsHtml).toContain('data-item="bot-a:1"');
 		expect(renderItemDetail(snap, "alerts", "bot-a:1")).toContain("<dt>봇</dt><dd>bot-a</dd>");

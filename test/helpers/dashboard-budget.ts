@@ -15,5 +15,7 @@ const KIB = 1024;
 // 2026-12-08 UP-11 2차: raised script budget to 81.5 KiB for monitor checkError badge and monitor-model helpers.
 // 2026-12-10 dashboard direct approval actions: the approval panel's live buttons, CSRF fetch and text reply client
 //   fit under the existing 81.5 KiB (served asset 82,158 B at gzip level 9), so the budget stays put.
+// 2026-12-10 flow meter + inbox bot strip: raised script budget to 82 KiB for the inbox head's per-bot state pills
+//   (shared peerState) and the open flow card's progress meter (+272 B over main's 83,354 B).
 export const STYLE_GZIP_BUDGET = 15.5 * KIB;
-export const SCRIPT_GZIP_BUDGET = 81.5 * KIB;
+export const SCRIPT_GZIP_BUDGET = 82 * KIB;

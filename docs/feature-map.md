@@ -60,9 +60,9 @@
 
 | `view` | 제목(`h1.view-title`) | 요소·동작 |
 | --- | --- | --- |
-| `inbox` | 에이전트 인박스 | 그룹 `section.grp#col-mine`(내 차례)·`#col-working`(진행 중)·`#col-read`(읽을 것)·`#col-done`(확인함). 에이전트 패널·TASK뿐 아니라 확인 필요/진행 중 대화(자신·피어 봇, `a[data-conversation]`)도 포함. 그룹별 `더 보기` `details#more-<그룹>`, `details#closed`(최근 닫힘). 확인 필요 개수 `.view-sum`, 다음 할 일 줄, 방치 필터 칩 |
+| `inbox` | 에이전트 인박스 | 그룹 `section.grp#col-mine`(내 차례)·`#col-working`(진행 중)·`#col-read`(읽을 것)·`#col-done`(확인함). 에이전트 패널·TASK뿐 아니라 확인 필요/진행 중 대화(자신·피어 봇, `a[data-conversation]`)도 포함. 그룹별 `더 보기` `details#more-<그룹>`, `details#closed`(최근 닫힘). 확인 필요 개수 `.view-sum`, 다음 할 일 줄, 방치 필터 칩. 제목 줄의 herdr 머신 옆에 봇 상태 줄 `a.bot-pill`(봇 상태 자료가 있을 때만, 봇마다 시스템 `peers` 카드와 같은 판정의 점·처리 중 턴 수, 누르면 시스템 보기) |
 | `turns` | 턴 | 채널·대화별 턴 보드, `layout=list`면 표. 대화 상세는 개요·대화·트레이스 탭, 잡 상세는 개요·트레이스 |
-| `flow` | 흐름 | 열린 TASK가 있는 요청의 TASK 사슬. 막힌(blocked) TASK가 있으면 탭 경고 |
+| `flow` | 흐름 | 열린 TASK가 있는 요청의 TASK 사슬. 열린 카드 제목에 진행률 막대 `.meter`와 `완료 수/전체`. 막힌(blocked) TASK가 있으면 탭 경고 |
 | `lanes` | 레인 | 레인 목록(레인이 없으면 탭에서 숨김) |
 | `approvals` | 승인 대기 | 열린 승인 카드, 최근 결정, 최근 자동 선택(`.list-section`) |
 | `monitors` | 모니터 | 모니터별 다음 실행·실패 연속·열린 인시던트 |
