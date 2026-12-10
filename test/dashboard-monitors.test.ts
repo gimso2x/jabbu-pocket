@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderItemDetail, renderMonitorDetail } from "../src/dashboard/detail";
 import { SCRIPT } from "../src/dashboard/html";
@@ -14,6 +13,9 @@ import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
 import { openStore } from "../src/store/db";
 import { localIso } from "../src/time";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 /** 2026-11-06 01:00 KST (a Friday). */
 const NOW = Date.parse("2026-11-05T16:00:00Z");
@@ -31,7 +33,7 @@ const cron = (schedule: string, timezone = "Asia/Seoul") => ({ kind: "cron", sch
 
 let home: string;
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-dash-monitors-"));
+	home = tempDir("jabbu-dash-monitors-");
 	openStore({
 		timezone: "Asia/Seoul",
 		path: join(home, "jabbu.db"),
@@ -39,8 +41,6 @@ beforeEach(() => {
 		redact: (text) => text,
 	}).close();
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
-
 interface Mon {
 	id: string;
 	name: string;
@@ -717,7 +717,7 @@ describe("dashboard monitors view", () => {
 describe("dashboard peer monitors", () => {
 	let peer: string;
 	beforeEach(() => {
-		peer = mkdtempSync(join(tmpdir(), "jabbu-dash-peer-"));
+		peer = tempDir("jabbu-dash-peer-");
 		openStore({
 			timezone: "Asia/Seoul",
 			path: join(peer, "jabbu.db"),
@@ -725,8 +725,6 @@ describe("dashboard peer monitors", () => {
 			redact: (text) => text,
 		}).close();
 	});
-	afterEach(() => rmSync(peer, { recursive: true, force: true }));
-
 	const peerDeps = (
 		peers = resolvePeers({ port: 1, peerHomes: [{ name: "bot-b", home: peer }] }, "Asia/Seoul"),
 	): SnapshotDeps => ({

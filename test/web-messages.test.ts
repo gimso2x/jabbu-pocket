@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	readWebChanges,
@@ -10,6 +9,9 @@ import {
 	readWebWatermark,
 	WEB_MESSAGES_DDL,
 } from "../src/store/web-messages";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 let dirs: string[] = [];
 
@@ -22,7 +24,7 @@ afterEach(() => {
 });
 
 function makeHome(): string {
-	const dir = mkdtempSync(join(tmpdir(), "jabbu-web-messages-"));
+	const dir = tempDir("jabbu-web-messages-");
 	dirs.push(dir);
 	return dir;
 }

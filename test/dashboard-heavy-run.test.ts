@@ -1,12 +1,12 @@
 // The top-bar test chip: read fresh from heavy-run's state files, no config needed.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { type HeavyRunState, heavyRunPaths, writeHeavyRunState } from "../src/heavy-run";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 /** 2026-11-19 12:00 KST. */
 const NOW = Date.parse("2026-11-19T03:00:00Z");
@@ -16,15 +16,13 @@ let stateDir: string;
 const saved = process.env.JABBU_HEAVY_RUN_DIR;
 
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-heavy-dash-"));
-	stateDir = mkdtempSync(join(tmpdir(), "jabbu-heavy-state-"));
+	home = tempDir("jabbu-heavy-dash-");
+	stateDir = tempDir("jabbu-heavy-state-");
 	process.env.JABBU_HEAVY_RUN_DIR = stateDir;
 });
 afterEach(() => {
 	if (saved === undefined) delete process.env.JABBU_HEAVY_RUN_DIR;
 	else process.env.JABBU_HEAVY_RUN_DIR = saved;
-	rmSync(home, { recursive: true, force: true });
-	rmSync(stateDir, { recursive: true, force: true });
 });
 
 function deps(): SnapshotDeps {

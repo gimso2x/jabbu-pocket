@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { createLogger } from "../src/log";
 import { openStore, type Store } from "../src/store/db";
 import { readWebConversations, readWebMessages } from "../src/store/web-messages";
 import { WebAdapter } from "../src/web/adapter";
 import { WebChannel } from "../src/web/channel";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const dirs: string[] = [];
 const stores: Store[] = [];
@@ -41,7 +43,7 @@ function open(dir: string): Store {
 
 describe("web: 재시작이 남긴 ⏳ 상태 행", () => {
 	test("재시작 뒤 어댑터 생성이 끝나지 않는 상태 행을 닫아 진행 중 표시가 남지 않는다", () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-stale-status-"));
+		const dir = tempDir("jabbu-stale-status-");
 		dirs.push(dir);
 		const first = open(dir);
 		const ch1 = new WebChannel();
@@ -68,7 +70,7 @@ describe("web: 재시작이 남긴 ⏳ 상태 행", () => {
 	});
 
 	test("이미 끝난 상태 행과 일반 메시지는 건드리지 않고, 어댑터를 다시 만들어도 같다", () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-stale-status-"));
+		const dir = tempDir("jabbu-stale-status-");
 		dirs.push(dir);
 		const store = open(dir);
 		const ch = new WebChannel();
@@ -82,8 +84,8 @@ describe("web: 재시작이 남긴 ⏳ 상태 행", () => {
 	});
 
 	test("다른 봇 홈의 실행 중 상태 행과 어댑터 생성 뒤에 새로 생긴 상태 행은 닫지 않는다", () => {
-		const dirA = mkdtempSync(join(tmpdir(), "jabbu-stale-status-"));
-		const dirB = mkdtempSync(join(tmpdir(), "jabbu-stale-status-"));
+		const dirA = tempDir("jabbu-stale-status-");
+		const dirB = tempDir("jabbu-stale-status-");
 		dirs.push(dirA, dirB);
 		const storeB = open(dirB);
 		const chB = new WebChannel();
@@ -107,7 +109,7 @@ describe("web: 재시작이 남긴 ⏳ 상태 행", () => {
 	});
 
 	test("이미 결과 문구로 끝난 옛 행(🚫 취소됨 등)은 문구를 지우지 않고 final로만 표시하고, 이미 final인 행은 그대로 둔다", () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-stale-status-"));
+		const dir = tempDir("jabbu-stale-status-");
 		dirs.push(dir);
 		const first = open(dir);
 		const ch = new WebChannel();

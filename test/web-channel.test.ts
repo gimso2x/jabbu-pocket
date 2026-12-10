@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ChannelBinding } from "../src/channel/adapter";
 import { type JabbuConfig, WEB_OWNER_USER_ID } from "../src/config";
@@ -23,6 +22,9 @@ import type { WebDashboardOptions } from "../src/web/routes";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 class ManualScheduler {
 	readonly #callbacks = new Map<number, { fn: () => void; ms: number }>();
@@ -152,7 +154,7 @@ function createTestEnv(
 		respond?: (prompt: string) => string;
 	} = {},
 ) {
-	const dir = mkdtempSync(join(tmpdir(), "jabbu-web-ch-"));
+	const dir = tempDir("jabbu-web-ch-");
 	dirs.push(dir);
 	chmodSync(dir, 0o700);
 	const stateDir = join(dir, "state");
@@ -529,7 +531,7 @@ describe("AC-4, AC-5, AC-7, AC-9: web channel end-to-end delivery, approvals, re
 
 describe("AC-8: schema migrations (10, 11 -> current) and web_messages GC", () => {
 	test("openStore adds delivery_key and its unique index to a web_messages table created before it", () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-web-mig-dkey-"));
+		const dir = tempDir("jabbu-web-mig-dkey-");
 		dirs.push(dir);
 		const dbPath = join(dir, "jabbu.db");
 		openStore({ path: dbPath, timezone: "Asia/Seoul", clock: { now: () => 1_000 }, redact }).close();
@@ -561,7 +563,7 @@ describe("AC-8: schema migrations (10, 11 -> current) and web_messages GC", () =
 
 	test("openStore migrates v10 and v11 databases to SCHEMA_VERSION with web_messages and its indexes", () => {
 		for (const fromVersion of [10, 11] as const) {
-			const dir = mkdtempSync(join(tmpdir(), `jabbu-web-mig-${fromVersion}-`));
+			const dir = tempDir(`jabbu-web-mig-${fromVersion}-`);
 			dirs.push(dir);
 			const dbPath = join(dir, "jabbu.db");
 
@@ -622,7 +624,7 @@ describe("AC-8: schema migrations (10, 11 -> current) and web_messages GC", () =
 	});
 
 	test("gcSessions prunes web_messages older than 90 days while retaining rows linked to pending approvals", () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-web-gc-"));
+		const dir = tempDir("jabbu-web-gc-");
 		dirs.push(dir);
 		const now = 1_700_000_000_000;
 		const dayMs = 24 * 60 * 60_000;

@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderDetailTabs, renderItemDetail } from "../src/dashboard/detail";
 import { SCRIPT } from "../src/dashboard/html";
@@ -13,6 +12,9 @@ import { readCardTrace, readCwdTrace, readJobTrace, readJobTraceByName, type Tur
 import { ompSessionDirFor } from "../src/omp/session-dir";
 import { openStore } from "../src/store/db";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const NOW = Date.parse("2026-11-04T13:50:00Z");
 const MINUTE = 60_000;
@@ -21,10 +23,8 @@ const LIVE_PID = 4242;
 let home: string;
 
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-jobs-"));
+	home = tempDir("jabbu-jobs-");
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
-
 /** A home with no database: only the `jobs` section is under test, every other section may fail. */
 function deps(overrides: Partial<SnapshotDeps> = {}): SnapshotDeps {
 	return stubSnapshotDeps({
@@ -647,127 +647,122 @@ describe("dashboard jobs in thread board (AC-1, AC-2)", () => {
 
 describe("job progress tail & security checks (AC-3)", () => {
 	test("AC-3: reads masked last 40 lines from tail 64KiB inside allowed roots; blocks outside, secrets, symlinks, non-regular", async () => {
-		const userRoot = mkdtempSync(join(tmpdir(), "jabbu-user-home-"));
-		const outside = mkdtempSync(join(tmpdir(), "jabbu-outside-"));
-		try {
-			const workDir = join(userRoot, "work", "proj");
-			const altHome = join(userRoot, ".jabbu-alt");
-			const secretsInHome = join(home, "secrets");
-			const secretsInAlt = join(altHome, "secrets");
-			mkdirSync(workDir, { recursive: true });
-			mkdirSync(secretsInAlt, { recursive: true });
-			mkdirSync(secretsInHome, { recursive: true });
+		const userRoot = tempDir("jabbu-user-home-");
+		const outside = tempDir("jabbu-outside-");
+		const workDir = join(userRoot, "work", "proj");
+		const altHome = join(userRoot, ".jabbu-alt");
+		const secretsInHome = join(home, "secrets");
+		const secretsInAlt = join(altHome, "secrets");
+		mkdirSync(workDir, { recursive: true });
+		mkdirSync(secretsInAlt, { recursive: true });
+		mkdirSync(secretsInHome, { recursive: true });
 
-			// 50 lines in allowed workDir with a token to mask
-			const allowedProgress = join(workDir, "progress.log");
-			const fifty = Array.from({ length: 50 }, (_, i) =>
-				i === 45 ? `line-${i + 1} token=xoxb-TEST-0` : `line-${i + 1}`,
-			).join("\n");
-			writeFileSync(allowedProgress, `${fifty}\n`);
+		// 50 lines in allowed workDir with a token to mask
+		const allowedProgress = join(workDir, "progress.log");
+		const fifty = Array.from({ length: 50 }, (_, i) =>
+			i === 45 ? `line-${i + 1} token=xoxb-TEST-0` : `line-${i + 1}`,
+		).join("\n");
+		writeFileSync(allowedProgress, `${fifty}\n`);
 
-			// >64KiB file where head has marker that must NOT be read
-			const largeProgress = join(home, "large.log");
-			const headMarker = "HEAD_PAST_64K_MUST_NOT_READ_xoxb-HEAD-SECRET";
-			const headPad = `${headMarker}\n${"a".repeat(40 * 1024)}\n`;
-			const tailLines = Array.from({ length: 80 }, (_, i) => `tail-${i + 1} ${"b".repeat(900)}`).join("\n");
-			writeFileSync(largeProgress, `${headPad}${tailLines}\n`);
+		// >64KiB file where head has marker that must NOT be read
+		const largeProgress = join(home, "large.log");
+		const headMarker = "HEAD_PAST_64K_MUST_NOT_READ_xoxb-HEAD-SECRET";
+		const headPad = `${headMarker}\n${"a".repeat(40 * 1024)}\n`;
+		const tailLines = Array.from({ length: 80 }, (_, i) => `tail-${i + 1} ${"b".repeat(900)}`).join("\n");
+		writeFileSync(largeProgress, `${headPad}${tailLines}\n`);
 
-			const outsideFile = join(outside, "progress.log");
-			writeFileSync(outsideFile, "outside-secret-line\n");
+		const outsideFile = join(outside, "progress.log");
+		writeFileSync(outsideFile, "outside-secret-line\n");
 
-			const secretFile = join(secretsInHome, "token.log");
-			writeFileSync(secretFile, "secret-dir-line\n");
-			const altSecretFile = join(secretsInAlt, "token.log");
-			writeFileSync(altSecretFile, "alt-secret-line\n");
+		const secretFile = join(secretsInHome, "token.log");
+		writeFileSync(secretFile, "secret-dir-line\n");
+		const altSecretFile = join(secretsInAlt, "token.log");
+		writeFileSync(altSecretFile, "alt-secret-line\n");
 
-			const symToSecret = join(workDir, "sym-secret.log");
-			symlinkSync(secretFile, symToSecret);
-			const symToOutside = join(workDir, "sym-outside.log");
-			symlinkSync(outsideFile, symToOutside);
-			const dirAsProgress = join(workDir, "subdir");
-			mkdirSync(dirAsProgress);
+		const symToSecret = join(workDir, "sym-secret.log");
+		symlinkSync(secretFile, symToSecret);
+		const symToOutside = join(workDir, "sym-outside.log");
+		symlinkSync(outsideFile, symToOutside);
+		const dirAsProgress = join(workDir, "subdir");
+		mkdirSync(dirAsProgress);
 
-			writeJob("ok-progress.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: allowedProgress,
-			});
-			writeJob("large-progress.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: largeProgress,
-			});
-			writeJob("outside.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: outsideFile,
-			});
-			writeJob("in-secrets.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: secretFile,
-			});
-			writeJob("in-alt-secrets.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: altSecretFile,
-			});
-			writeJob("sym-secret.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: symToSecret,
-			});
-			writeJob("sym-outside.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: symToOutside,
-			});
-			writeJob("dir-progress.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: dirAsProgress,
-			});
+		writeJob("ok-progress.json", {
+			state: "running",
+			updatedAt: iso(NOW - MINUTE),
+			pid: LIVE_PID,
+			progress: allowedProgress,
+		});
+		writeJob("large-progress.json", {
+			state: "running",
+			updatedAt: iso(NOW - MINUTE),
+			pid: LIVE_PID,
+			progress: largeProgress,
+		});
+		writeJob("outside.json", {
+			state: "running",
+			updatedAt: iso(NOW - MINUTE),
+			pid: LIVE_PID,
+			progress: outsideFile,
+		});
+		writeJob("in-secrets.json", {
+			state: "running",
+			updatedAt: iso(NOW - MINUTE),
+			pid: LIVE_PID,
+			progress: secretFile,
+		});
+		writeJob("in-alt-secrets.json", {
+			state: "running",
+			updatedAt: iso(NOW - MINUTE),
+			pid: LIVE_PID,
+			progress: altSecretFile,
+		});
+		writeJob("sym-secret.json", {
+			state: "running",
+			updatedAt: iso(NOW - MINUTE),
+			pid: LIVE_PID,
+			progress: symToSecret,
+		});
+		writeJob("sym-outside.json", {
+			state: "running",
+			updatedAt: iso(NOW - MINUTE),
+			pid: LIVE_PID,
+			progress: symToOutside,
+		});
+		writeJob("dir-progress.json", {
+			state: "running",
+			updatedAt: iso(NOW - MINUTE),
+			pid: LIVE_PID,
+			progress: dirAsProgress,
+		});
 
-			const snapshot = await buildSnapshot(deps({ userHome: userRoot }));
-			const byName = new Map((snapshot.jobs.ok ? snapshot.jobs.items : []).map((j) => [j.name, j]));
+		const snapshot = await buildSnapshot(deps({ userHome: userRoot }));
+		const byName = new Map((snapshot.jobs.ok ? snapshot.jobs.items : []).map((j) => [j.name, j]));
 
-			const okJob = byName.get("ok-progress");
-			expect(okJob?.progressLines).toHaveLength(40);
-			expect(okJob?.progressLines?.[0]).toBe("line-11");
-			expect(okJob?.progressLines?.[35]).toBe("line-46 token=[REDACTED]");
-			expect(okJob?.progressLines?.[39]).toBe("line-50");
+		const okJob = byName.get("ok-progress");
+		expect(okJob?.progressLines).toHaveLength(40);
+		expect(okJob?.progressLines?.[0]).toBe("line-11");
+		expect(okJob?.progressLines?.[35]).toBe("line-46 token=[REDACTED]");
+		expect(okJob?.progressLines?.[39]).toBe("line-50");
 
-			const detailOk = renderItemDetail(snapshot, "turns", "job:ok-progress");
-			expect(detailOk).toContain("진행 기록 (최근 40줄)");
-			expect(detailOk).toContain("line-46 token=[REDACTED]");
-			expect(detailOk).not.toContain("xoxb-TEST-0");
-			expect(detailOk).not.toContain("line-10\n");
+		const detailOk = renderItemDetail(snapshot, "turns", "job:ok-progress");
+		expect(detailOk).toContain("진행 기록 (최근 40줄)");
+		expect(detailOk).toContain("line-46 token=[REDACTED]");
+		expect(detailOk).not.toContain("xoxb-TEST-0");
+		expect(detailOk).not.toContain("line-10\n");
 
-			const largeJob = byName.get("large-progress");
-			expect(largeJob?.progressLines).toHaveLength(40);
-			expect(largeJob?.progressLines?.join("\n")).not.toContain(headMarker);
-			expect(largeJob?.progressLines?.[39]).toStartWith("tail-80 ");
+		const largeJob = byName.get("large-progress");
+		expect(largeJob?.progressLines).toHaveLength(40);
+		expect(largeJob?.progressLines?.join("\n")).not.toContain(headMarker);
+		expect(largeJob?.progressLines?.[39]).toStartWith("tail-80 ");
 
-			for (const blocked of ["outside", "in-secrets", "in-alt-secrets", "sym-secret", "sym-outside", "dir-progress"]) {
-				expect(byName.get(blocked)?.progressLines).toBeUndefined();
-				expect(byName.get(blocked)?.progress).toBeDefined();
-				const detail = renderItemDetail(snapshot, "turns", `job:${blocked}`);
-				expect(detail).not.toContain("진행 기록");
-				expect(detail).not.toContain("outside-secret-line");
-				expect(detail).not.toContain("secret-dir-line");
-				expect(detail).not.toContain("alt-secret-line");
-			}
-		} finally {
-			rmSync(userRoot, { recursive: true, force: true });
-			rmSync(outside, { recursive: true, force: true });
+		for (const blocked of ["outside", "in-secrets", "in-alt-secrets", "sym-secret", "sym-outside", "dir-progress"]) {
+			expect(byName.get(blocked)?.progressLines).toBeUndefined();
+			expect(byName.get(blocked)?.progress).toBeDefined();
+			const detail = renderItemDetail(snapshot, "turns", `job:${blocked}`);
+			expect(detail).not.toContain("진행 기록");
+			expect(detail).not.toContain("outside-secret-line");
+			expect(detail).not.toContain("secret-dir-line");
+			expect(detail).not.toContain("alt-secret-line");
 		}
 	});
 });
@@ -777,163 +772,158 @@ describe("job trace API and detail tabs (AC-4)", () => {
 	afterEach(() => stop?.());
 
 	test("AC-4: api/job/trace returns 200 ok, 400 invalid name, 404 unknown_job/no_session/trace_disabled, live:false for dead/done, shares readCwdTrace", async () => {
-		const userRoot = mkdtempSync(join(tmpdir(), "jabbu-job-trace-user-"));
-		const outside = mkdtempSync(join(tmpdir(), "jabbu-job-trace-out-"));
-		try {
-			const sessionsRoot = join(userRoot, "sessions");
-			const workDir = join(userRoot, "work", "fable");
-			mkdirSync(workDir, { recursive: true });
-			const sessDir = ompSessionDirFor(workDir, userRoot, sessionsRoot);
-			mkdirSync(sessDir, { recursive: true });
-			const sessFile = join(sessDir, "s.jsonl");
-			const base0 = Date.parse("2026-11-18T02:00:00Z");
-			const at = (ms: number) => new Date(base0 + ms).toISOString();
-			appendFileSync(
-				sessFile,
-				`${JSON.stringify({ type: "message", id: "u1", timestamp: at(0), message: { role: "user", content: [] } })}\n`,
-			);
-			appendFileSync(
-				sessFile,
-				`${JSON.stringify({
-					type: "message",
-					id: "a1",
-					timestamp: at(800),
-					message: {
-						role: "assistant",
-						model: "opus",
-						timestamp: base0 + 100,
-						completedAt: base0 + 800,
-						stopReason: "stop",
-						content: [],
-					},
-				})}\n`,
-			);
+		const userRoot = tempDir("jabbu-job-trace-user-");
+		const outside = tempDir("jabbu-job-trace-out-");
+		const sessionsRoot = join(userRoot, "sessions");
+		const workDir = join(userRoot, "work", "fable");
+		mkdirSync(workDir, { recursive: true });
+		const sessDir = ompSessionDirFor(workDir, userRoot, sessionsRoot);
+		mkdirSync(sessDir, { recursive: true });
+		const sessFile = join(sessDir, "s.jsonl");
+		const base0 = Date.parse("2026-11-18T02:00:00Z");
+		const at = (ms: number) => new Date(base0 + ms).toISOString();
+		appendFileSync(
+			sessFile,
+			`${JSON.stringify({ type: "message", id: "u1", timestamp: at(0), message: { role: "user", content: [] } })}\n`,
+		);
+		appendFileSync(
+			sessFile,
+			`${JSON.stringify({
+				type: "message",
+				id: "a1",
+				timestamp: at(800),
+				message: {
+					role: "assistant",
+					model: "opus",
+					timestamp: base0 + 100,
+					completedAt: base0 + 800,
+					stopReason: "stop",
+					content: [],
+				},
+			})}\n`,
+		);
 
-			// Shared readCwdTrace matches readCardTrace and readJobTrace
-			const direct = readCwdTrace(workDir, true, { userHome: userRoot, sessionsRoot, now: base0 + 5_000 });
-			expect(direct.ok).toBe(true);
-			expect(
-				readCardTrace(
-					{ local: true, agent: "omp", cwd: workDir, status: "working" },
-					{ userHome: userRoot, sessionsRoot, now: base0 + 5_000 },
-				),
-			).toEqual(direct);
-			expect(
-				readJobTrace(
-					{ state: "running", health: "ok", cwd: workDir },
-					{ userHome: userRoot, sessionsRoot, now: base0 + 5_000, homeDir: home },
-				),
-			).toEqual(direct);
+		// Shared readCwdTrace matches readCardTrace and readJobTrace
+		const direct = readCwdTrace(workDir, true, { userHome: userRoot, sessionsRoot, now: base0 + 5_000 });
+		expect(direct.ok).toBe(true);
+		expect(
+			readCardTrace(
+				{ local: true, agent: "omp", cwd: workDir, status: "working" },
+				{ userHome: userRoot, sessionsRoot, now: base0 + 5_000 },
+			),
+		).toEqual(direct);
+		expect(
+			readJobTrace(
+				{ state: "running", health: "ok", cwd: workDir },
+				{ userHome: userRoot, sessionsRoot, now: base0 + 5_000, homeDir: home },
+			),
+		).toEqual(direct);
 
-			// Outside cwd & secrets cwd blocked when homeDir is checked
-			mkdirSync(outside, { recursive: true });
-			expect(
-				readJobTrace(
-					{ state: "running", health: "ok", cwd: outside },
-					{ userHome: userRoot, sessionsRoot, now: base0 + 5_000, homeDir: home },
-				),
-			).toEqual({ ok: false, error: "no_session" });
-			expect(
-				readJobTrace(
-					{ state: "running", health: "ok", cwd: join(home, "secrets", "x") },
-					{ userHome: userRoot, sessionsRoot, now: base0 + 5_000, homeDir: home },
-				),
-			).toEqual({ ok: false, error: "no_session" });
+		// Outside cwd & secrets cwd blocked when homeDir is checked
+		mkdirSync(outside, { recursive: true });
+		expect(
+			readJobTrace(
+				{ state: "running", health: "ok", cwd: outside },
+				{ userHome: userRoot, sessionsRoot, now: base0 + 5_000, homeDir: home },
+			),
+		).toEqual({ ok: false, error: "no_session" });
+		expect(
+			readJobTrace(
+				{ state: "running", health: "ok", cwd: join(home, "secrets", "x") },
+				{ userHome: userRoot, sessionsRoot, now: base0 + 5_000, homeDir: home },
+			),
+		).toEqual({ ok: false, error: "no_session" });
 
-			writeJob("live-job.json", {
-				title: "실행 중 작업",
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				cwd: workDir,
-			});
-			writeJob("dead-job.json", {
-				title: "죽은 작업",
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: 9999,
-				cwd: workDir,
-			});
-			writeJob("done-job.json", {
-				title: "끝난 작업",
-				state: "done",
-				updatedAt: iso(NOW - MINUTE),
-				pid: 9999,
-				cwd: workDir,
-			});
-			writeJob("no-cwd.json", {
-				title: "cwd 없음",
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-			});
+		writeJob("live-job.json", {
+			title: "실행 중 작업",
+			state: "running",
+			updatedAt: iso(NOW - MINUTE),
+			pid: LIVE_PID,
+			cwd: workDir,
+		});
+		writeJob("dead-job.json", {
+			title: "죽은 작업",
+			state: "running",
+			updatedAt: iso(NOW - MINUTE),
+			pid: 9999,
+			cwd: workDir,
+		});
+		writeJob("done-job.json", {
+			title: "끝난 작업",
+			state: "done",
+			updatedAt: iso(NOW - MINUTE),
+			pid: 9999,
+			cwd: workDir,
+		});
+		writeJob("no-cwd.json", {
+			title: "cwd 없음",
+			state: "running",
+			updatedAt: iso(NOW - MINUTE),
+			pid: LIVE_PID,
+		});
 
-			const snapshot = await buildSnapshot(deps({ userHome: userRoot }));
-			const server = startDashboardServer({
-				port: 0,
-				hostname: "127.0.0.1",
-				snapshot: async () => snapshot,
-				jobTrace: (name) =>
-					readJobTraceByName(home, name, {
-						userHome: userRoot,
-						sessionsRoot,
-						now: base0 + 5_000,
-						isAlive: (pid) => pid === LIVE_PID,
-						timezone: "Asia/Seoul",
-					}),
-			});
-			stop = () => server.stop(true);
-			const base = `http://127.0.0.1:${server.port}`;
+		const snapshot = await buildSnapshot(deps({ userHome: userRoot }));
+		const server = startDashboardServer({
+			port: 0,
+			hostname: "127.0.0.1",
+			snapshot: async () => snapshot,
+			jobTrace: (name) =>
+				readJobTraceByName(home, name, {
+					userHome: userRoot,
+					sessionsRoot,
+					now: base0 + 5_000,
+					isAlive: (pid) => pid === LIVE_PID,
+					timezone: "Asia/Seoul",
+				}),
+		});
+		stop = () => server.stop(true);
+		const base = `http://127.0.0.1:${server.port}`;
 
-			const okRes = await fetch(`${base}/api/job/trace?name=live-job`);
-			expect(okRes.status).toBe(200);
-			const okBody = (await okRes.json()) as Extract<TurnTrace, { ok: true }>;
-			expect(okBody).toMatchObject({ ok: true, live: true, startedAt: base0 });
+		const okRes = await fetch(`${base}/api/job/trace?name=live-job`);
+		expect(okRes.status).toBe(200);
+		const okBody = (await okRes.json()) as Extract<TurnTrace, { ok: true }>;
+		expect(okBody).toMatchObject({ ok: true, live: true, startedAt: base0 });
 
-			const deadRes = await fetch(`${base}/api/job/trace?name=dead-job`);
-			expect(deadRes.status).toBe(200);
-			expect((await deadRes.json()) as Extract<TurnTrace, { ok: true }>).toMatchObject({ ok: true, live: false });
+		const deadRes = await fetch(`${base}/api/job/trace?name=dead-job`);
+		expect(deadRes.status).toBe(200);
+		expect((await deadRes.json()) as Extract<TurnTrace, { ok: true }>).toMatchObject({ ok: true, live: false });
 
-			const doneRes = await fetch(`${base}/api/job/trace?name=done-job`);
-			expect(doneRes.status).toBe(200);
-			expect((await doneRes.json()) as Extract<TurnTrace, { ok: true }>).toMatchObject({ ok: true, live: false });
+		const doneRes = await fetch(`${base}/api/job/trace?name=done-job`);
+		expect(doneRes.status).toBe(200);
+		expect((await doneRes.json()) as Extract<TurnTrace, { ok: true }>).toMatchObject({ ok: true, live: false });
 
-			for (const badName of ["", "Upper", "../etc", "bad name"]) {
-				const badRes = await fetch(`${base}/api/job/trace?name=${encodeURIComponent(badName)}`);
-				expect(badRes.status).toBe(400);
-			}
-
-			const missingRes = await fetch(`${base}/api/job/trace?name=missing-job`);
-			expect([missingRes.status, await missingRes.json()]).toEqual([404, { ok: false, error: "unknown_job" }]);
-
-			const noCwdRes = await fetch(`${base}/api/job/trace?name=no-cwd`);
-			expect([noCwdRes.status, await noCwdRes.json()]).toEqual([404, { ok: false, error: "no_session" }]);
-
-			// SSR job detail page renders job tabs (개요, 트레이스) with 개요 selected
-			expect(renderDetailTabs("job", "head")).toContain('data-tab="trace"');
-			expect(renderDetailTabs("job", "head")).not.toContain('data-tab="conv"');
-			const page = await (await fetch(`${base}/?view=turns&item=job%3Alive-job`)).text();
-			const tabStrip = /<div id="detail-tabs"([^>]*)>([\s\S]*?)<\/div>/.exec(page);
-			expect(tabStrip?.[1]).not.toContain("hidden");
-			expect(tabStrip?.[2]).toContain('id="tab-head"');
-			expect(tabStrip?.[2]).toContain('id="tab-trace"');
-			expect(tabStrip?.[2]).not.toContain('id="tab-conv"');
-			expect(SCRIPT).toContain("api/job/trace?name=");
-			expect(SCRIPT).toContain("trace.reload()");
-
-			// Without jobTrace option -> 404 trace_disabled
-			stop();
-			const offServer = startDashboardServer({
-				port: 0,
-				hostname: "127.0.0.1",
-				snapshot: async () => snapshot,
-			});
-			stop = () => offServer.stop(true);
-			const offRes = await fetch(`http://127.0.0.1:${offServer.port}/api/job/trace?name=live-job`);
-			expect([offRes.status, await offRes.json()]).toEqual([404, { error: "trace_disabled" }]);
-		} finally {
-			rmSync(userRoot, { recursive: true, force: true });
-			rmSync(outside, { recursive: true, force: true });
+		for (const badName of ["", "Upper", "../etc", "bad name"]) {
+			const badRes = await fetch(`${base}/api/job/trace?name=${encodeURIComponent(badName)}`);
+			expect(badRes.status).toBe(400);
 		}
+
+		const missingRes = await fetch(`${base}/api/job/trace?name=missing-job`);
+		expect([missingRes.status, await missingRes.json()]).toEqual([404, { ok: false, error: "unknown_job" }]);
+
+		const noCwdRes = await fetch(`${base}/api/job/trace?name=no-cwd`);
+		expect([noCwdRes.status, await noCwdRes.json()]).toEqual([404, { ok: false, error: "no_session" }]);
+
+		// SSR job detail page renders job tabs (개요, 트레이스) with 개요 selected
+		expect(renderDetailTabs("job", "head")).toContain('data-tab="trace"');
+		expect(renderDetailTabs("job", "head")).not.toContain('data-tab="conv"');
+		const page = await (await fetch(`${base}/?view=turns&item=job%3Alive-job`)).text();
+		const tabStrip = /<div id="detail-tabs"([^>]*)>([\s\S]*?)<\/div>/.exec(page);
+		expect(tabStrip?.[1]).not.toContain("hidden");
+		expect(tabStrip?.[2]).toContain('id="tab-head"');
+		expect(tabStrip?.[2]).toContain('id="tab-trace"');
+		expect(tabStrip?.[2]).not.toContain('id="tab-conv"');
+		expect(SCRIPT).toContain("api/job/trace?name=");
+		expect(SCRIPT).toContain("trace.reload()");
+
+		// Without jobTrace option -> 404 trace_disabled
+		stop();
+		const offServer = startDashboardServer({
+			port: 0,
+			hostname: "127.0.0.1",
+			snapshot: async () => snapshot,
+		});
+		stop = () => offServer.stop(true);
+		const offRes = await fetch(`http://127.0.0.1:${offServer.port}/api/job/trace?name=live-job`);
+		expect([offRes.status, await offRes.json()]).toEqual([404, { error: "trace_disabled" }]);
 	});
 });

@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { DeliveryItem, DeliverySource } from "../src/channel/types";
 import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
@@ -11,6 +10,9 @@ import { readWebConversations, readWebMessages, readWebThreads, type WebMessageR
 import { WebAdapter } from "../src/web/adapter";
 import { WebChannel } from "../src/web/channel";
 import { renderWebChatPage, webChatAssets } from "../src/web/chat-page";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const dirs: string[] = [];
 const stores: Store[] = [];
@@ -20,7 +22,7 @@ afterEach(() => {
 });
 
 function setup() {
-	const dir = mkdtempSync(join(tmpdir(), "jabbu-status-final-"));
+	const dir = tempDir("jabbu-status-final-");
 	dirs.push(dir);
 	const clock = {
 		t: 1_700_000_000_000,

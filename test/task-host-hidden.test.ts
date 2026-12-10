@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dispatchEnv } from "../src/dispatch/omp";
 import { createTaskHostOps } from "../src/tasks/host";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const git = (dir: string, ...args: string[]): string =>
 	execFileSync("git", ["-C", dir, ...args], { env: dispatchEnv(process.env), encoding: "utf8" }).trim();
@@ -13,7 +15,7 @@ let root: string;
 let repo: string;
 
 beforeEach(() => {
-	root = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-host-hidden-")));
+	root = realpathSync(tempDir("jabbu-host-hidden-"));
 	repo = join(root, "repo");
 	execFileSync("git", ["init", "-q", "-b", "main", repo], { env: dispatchEnv(process.env) });
 	git(repo, "config", "user.name", "t");

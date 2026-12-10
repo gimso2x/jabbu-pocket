@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createLogger } from "../src/log";
 import { openMonitorLedger } from "../src/monitors/ledger";
@@ -19,7 +18,10 @@ import {
 import { runBounded } from "./helpers/bounded-child";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
 import { writeExecScript } from "./helpers/write-exec-script";
+
+const tempDir = useTempDirs();
 
 const clock = { now: () => Date.now() };
 let home: TestHome;
@@ -701,13 +703,9 @@ describe("a monitors read on a home with no ledger", () => {
 		);
 		expect((await monitors("remove", "morning")).code).toBe(1);
 		expect((await monitors("test", "morning")).code).toBe(1);
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-monitors-export-"));
-		try {
-			const exported = await monitors("export", "--dir", dir);
-			expect([exported.code, exported.stdout]).toEqual([0, "exported=0 removed=0\n"]);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const dir = tempDir("jabbu-monitors-export-");
+		const exported = await monitors("export", "--dir", dir);
+		expect([exported.code, exported.stdout]).toEqual([0, "exported=0 removed=0\n"]);
 		expect(existsSync(ledgerPath())).toBe(false);
 		// What the created ledger broke: the sibling command's own answer and the health gates.
 		const deliveries = await runCliCapture(home.dir, ["deliveries", "list"]);
@@ -717,20 +715,16 @@ describe("a monitors read on a home with no ledger", () => {
 	});
 
 	test("apply --dry-run reads without creating it; add and a writing apply still create it", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-monitors-spec-"));
+		const dir = tempDir("jabbu-monitors-spec-");
 		// A cron trigger needs no script, so the spec applies on a home without a config-editing step.
 		writeFileSync(
 			join(dir, "morning.json"),
 			JSON.stringify({ name: "morning", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "hi" }),
 		);
-		try {
-			const dry = await monitors("apply", "--dir", dir, "--dry-run");
-			expect([dry.code, dry.stdout]).toEqual([0, "added=1 updated=0 unchanged=0 removed=0\n"]);
-			expect(existsSync(ledgerPath())).toBe(false);
-			expect((await monitors("apply", "--dir", dir)).code).toBe(0);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const dry = await monitors("apply", "--dir", dir, "--dry-run");
+		expect([dry.code, dry.stdout]).toEqual([0, "added=1 updated=0 unchanged=0 removed=0\n"]);
+		expect(existsSync(ledgerPath())).toBe(false);
+		expect((await monitors("apply", "--dir", dir)).code).toBe(0);
 		expect(parse((await monitors("list", "--json")).stdout).monitors).toHaveLength(1);
 	});
 
@@ -743,36 +737,27 @@ describe("a monitors read on a home with no ledger", () => {
 		expect(badSpec.code).toBe(1);
 		expect(existsSync(ledgerPath())).toBe(false);
 
-		const emptyDir = mkdtempSync(join(tmpdir(), "jabbu-monitors-empty-"));
-		const badDir = mkdtempSync(join(tmpdir(), "jabbu-monitors-bad-"));
+		const emptyDir = tempDir("jabbu-monitors-empty-");
+		const badDir = tempDir("jabbu-monitors-bad-");
 		writeFileSync(join(badDir, "broken.json"), "{not-json");
-		try {
-			const emptyApply = await monitors("apply", "--dir", emptyDir);
-			expect([emptyApply.code, emptyApply.stdout]).toEqual([0, "added=0 updated=0 unchanged=0 removed=0\n"]);
-			expect(existsSync(ledgerPath())).toBe(false);
+		const emptyApply = await monitors("apply", "--dir", emptyDir);
+		expect([emptyApply.code, emptyApply.stdout]).toEqual([0, "added=0 updated=0 unchanged=0 removed=0\n"]);
+		expect(existsSync(ledgerPath())).toBe(false);
 
-			const badApply = await monitors("apply", "--dir", badDir);
-			expect(badApply.code).toBe(2);
-			expect(existsSync(ledgerPath())).toBe(false);
-		} finally {
-			rmSync(emptyDir, { recursive: true, force: true });
-			rmSync(badDir, { recursive: true, force: true });
-		}
+		const badApply = await monitors("apply", "--dir", badDir);
+		expect(badApply.code).toBe(2);
+		expect(existsSync(ledgerPath())).toBe(false);
 	});
 
 	test("apply rejects a spec with the removed trigger kind (unsupported fswatch) and creates nothing", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-monitors-removed-"));
+		const dir = tempDir("jabbu-monitors-removed-");
 		writeFileSync(
 			join(dir, "w.json"),
 			JSON.stringify({ name: "w", trigger: { kind: "fswatch", root: dir, debounceMs: 5000 }, instruction: "i" }), // unsupported kind
 		);
-		try {
-			const res = await monitors("apply", "--dir", dir);
-			expect(res.code).not.toBe(0);
-			expect(res.stderr).toContain('trigger.kind must be "cron", "at" or "script"');
-			expect(existsSync(ledgerPath())).toBe(false);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const res = await monitors("apply", "--dir", dir);
+		expect(res.code).not.toBe(0);
+		expect(res.stderr).toContain('trigger.kind must be "cron", "at" or "script"');
+		expect(existsSync(ledgerPath())).toBe(false);
 	});
 });

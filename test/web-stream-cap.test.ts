@@ -1,17 +1,13 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { type EventStreamFn, handleWebStream, type WebStreamConfig } from "../src/web/stream";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 let home = "";
 
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-web-stream-cap-"));
-});
-
-afterEach(() => {
-	rmSync(home, { recursive: true, force: true });
+	home = tempDir("jabbu-web-stream-cap-");
 });
 
 describe("web stream cap", () => {

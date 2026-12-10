@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import * as fc from "fast-check";
 import type { BranchRule, WorkerAgyConfig } from "../src/config";
@@ -36,6 +36,9 @@ import { ROOMY_STATFS } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { fakeMailbox } from "./helpers/local-task";
 import { assertAsyncProp } from "./helpers/prop";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 /** The [TASK] prompt after the worker floors that lead every herdr start's first prompt (`startHerdrAgent`). */
 const afterFloors = (prompt: string): string => {
@@ -2186,7 +2189,7 @@ describe("taskSpec.base on a real git repository", () => {
 
 	/** A bare origin and a clone whose checkout sits on another branch, with a master commit the clone has not fetched. */
 	function world() {
-		const root = mkdtempSync(join(tmpdir(), "jabbu-base-world-"));
+		const root = tempDir("jabbu-base-world-");
 		dirs.push(root);
 		const seed = makeRepo(dirs, "jabbu-base-seed-");
 		git(seed, "branch", "-m", "master");

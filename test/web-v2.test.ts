@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { chatOriginKey, GRAMMAR } from "../src/core/origin-key";
@@ -27,6 +26,9 @@ import { webUploadRoot } from "../src/web/upload";
 import { OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { testDaemon } from "./helpers/disk";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const LOCAL_TOKEN = "v2-test-token";
 const STUB_SNAPSHOT = emptySnapshot({ generatedAt: "2026-11-25T22:30:00+09:00" });
@@ -51,7 +53,7 @@ function createBotHome(
 		corruptConfig?: boolean;
 	} = {},
 ) {
-	const root = mkdtempSync(join(tmpdir(), "jabbu-web-v2-"));
+	const root = tempDir("jabbu-web-v2-");
 	dirs.push(root);
 	const dir = join(root, prefix);
 	mkdirSync(dir, { mode: 0o700 });

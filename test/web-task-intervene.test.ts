@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startDashboardServer } from "../src/dashboard/server";
 import type { JwkKey } from "../src/web/auth";
 import { resolveWebBots } from "../src/web/bots";
 import { type WebDashboardOptions, webDashboardOptionsFor } from "../src/web/routes";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const TOKEN = "web-task-test-token";
 const TASK = "T-20261126-01";
@@ -37,7 +39,7 @@ function start(
 		onError?: (error: unknown) => void;
 	} = {},
 ) {
-	const home = mkdtempSync(join(tmpdir(), "jabbu-web-task-"));
+	const home = tempDir("jabbu-web-task-");
 	dirs.push(home);
 	mkdirSync(join(home, "state"), { mode: 0o700 });
 	writeFileSync(join(home, "state", "web-local.token"), `${TOKEN}\n`, { mode: 0o600 });

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BoardCard, BoardState, BoardView } from "../src/dashboard/board";
 import { renderDetailHead } from "../src/dashboard/detail";
@@ -9,6 +8,9 @@ import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src
 import type { HerdrAgentInfo } from "../src/dashboard/snapshot-herdr";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const NOW = Date.parse("2026-11-11T01:00:00Z");
 
@@ -17,11 +19,10 @@ let dir: string;
 
 beforeEach(() => {
 	home = makeHome("jabbu-inbox-q-");
-	dir = mkdtempSync(join(tmpdir(), "jabbu-sessions-"));
+	dir = tempDir("jabbu-sessions-");
 });
 afterEach(() => {
 	home.remove();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 // ---- omp session jsonl lines ----

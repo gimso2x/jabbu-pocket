@@ -5,13 +5,15 @@
 // second the late re-check — so the test fails when the re-check is removed: the
 // worktree is gone instead of kept.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { LaneLand } from "../src/store/lane-meta";
 import { CHANNEL } from "./helpers/bot-home";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const LANE = "late-busy";
 const LANE_ORIGIN = `jabbu/work/${LANE}`;
@@ -25,14 +27,13 @@ let repos: string[];
 let h: LaneHarness | undefined;
 
 beforeEach(() => {
-	homeDir = mkdtempSync(join(tmpdir(), "jabbu-late-busy-"));
+	homeDir = tempDir("jabbu-late-busy-");
 	repos = [];
 	h = undefined;
 });
 
 afterEach(() => {
 	h?.close();
-	rmSync(homeDir, { recursive: true, force: true });
 	for (const repo of repos) removeRepoAndWorktrees(repo);
 });
 

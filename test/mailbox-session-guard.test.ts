@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { coalescePendingCompacts, compactCommand, PreCompactionBarrier } from "../src/core/mailbox-compaction-barrier";
 import { RefusalFallbackTracker } from "../src/core/mailbox-fallback";
@@ -26,6 +24,9 @@ import type { Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { ListeningDriver } from "./helpers/listening-driver";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 class GuardTestDriver extends ListeningDriver {
 	openError: Error | undefined;
@@ -132,7 +133,7 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 	const settled = (id: string) => store.getInbound(id)?.state;
 
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-session-guard-"));
+		dir = tempDir("jabbu-session-guard-");
 		dbPath = join(dir, "jabbu.db");
 		clock = new FakeClock();
 		store = openBotStore(dbPath, clock, "Asia/Seoul");
@@ -148,7 +149,6 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 	afterEach(async () => {
 		await router.close();
 		store.close();
-		rmSync(dir, { recursive: true, force: true });
 	});
 
 	test("session.create budget holds spawning after 3 consecutive failures, persists across restart, and resets on healthy open", async () => {

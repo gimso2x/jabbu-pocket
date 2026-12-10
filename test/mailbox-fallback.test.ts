@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isRefusalFallbackReason, parseFallbackSelector } from "../src/core/mailbox-fallback";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
@@ -11,6 +9,9 @@ import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../s
 import { redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const ORIGIN = "discord/dm/200000000000000001";
 
@@ -207,7 +208,7 @@ describe("OriginMailbox refusal fallback restore", () => {
 	}
 
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-fallback-"));
+		dir = tempDir("jabbu-fallback-");
 		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
 		sessionStore = new FakeSessionStore();
 		drivers = [];
@@ -221,7 +222,6 @@ describe("OriginMailbox refusal fallback restore", () => {
 
 	afterEach(() => {
 		store.close();
-		rmSync(dir, { recursive: true, force: true });
 	});
 
 	test("restores pre-refusal model and thinking before next turn only once", async () => {

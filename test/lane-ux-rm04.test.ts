@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ChannelAdapter, ChannelBinding } from "../src/channel/adapter";
 import type { ChannelPort } from "../src/channel/port";
@@ -34,6 +33,9 @@ import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { testDaemonOptions } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const THREAD_ROOT = "990000000000000001";
 const STRANGER = "999999999999999999";
@@ -284,7 +286,7 @@ describe("RM-04 owner-language alerts (#448)", () => {
 
 describe("RM-04 owner-language alert routing & no-report last utterance (#448, #468)", () => {
 	test("lastTurnUtterance extracts toolUse assistant text strictly after cursor", () => {
-		const sessionDir = mkdtempSync(join(tmpdir(), "jabbu-sess-"));
+		const sessionDir = tempDir("jabbu-sess-");
 		temps.push(sessionDir);
 		const jsonl = join(sessionDir, "sess.jsonl");
 		writeFileSync(
@@ -319,7 +321,7 @@ describe("RM-04 owner-language alert routing & no-report last utterance (#448, #
 	});
 
 	test("evaluateUnreportedLaneTurn posts utterance when active work lane ends silently, skips when reported or [TASK]", () => {
-		const sessionDir = mkdtempSync(join(tmpdir(), "jabbu-turn-"));
+		const sessionDir = tempDir("jabbu-turn-");
 		temps.push(sessionDir);
 		writeFileSync(
 			join(sessionDir, "run.jsonl"),
@@ -474,7 +476,7 @@ describe("RM-04 owner-language alert routing & no-report last utterance (#448, #
 		).toHaveLength(1);
 	});
 	test("OriginMailbox -> onTurnSettled reports answerEmpty even when closingAnswer uses NO_ANSWER", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-empty-settled-"));
+		const dir = tempDir("jabbu-empty-settled-");
 		temps.push(dir);
 		const clock = { now: () => 1_800_000_000_000 };
 		const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
