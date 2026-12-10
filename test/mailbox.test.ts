@@ -45,6 +45,7 @@ import {
 } from "../src/core/types";
 import { isSideOpRef } from "../src/daemon/restart";
 import { createLogger } from "../src/log";
+import type { MonitorSpec } from "../src/monitors/spec";
 import { parseAgySessionStem } from "../src/omp/agy-quota";
 import { INTERIM_CLOSING, NO_ANSWER } from "../src/omp/answers";
 import {
@@ -76,17 +77,8 @@ import { localDay } from "../src/time";
 import { formatChargedCursor } from "../src/turn/cost-cap";
 import type { GitRunner } from "../src/turn/turn-heads";
 import { registryOf } from "./helpers/channels";
+import { FakeClock } from "./helpers/fake-clock";
 import { ListeningDriver } from "./helpers/listening-driver";
-
-class FakeClock {
-	t = 1_000_000;
-	now(): number {
-		return this.t;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-	}
-}
 
 /**
  * Rejects the first `failSteers` steer calls, like a child that refuses a steering message, and can simulate the
@@ -451,29 +443,61 @@ function msg(text: string, extra: Partial<InboundRecord> = {}): InboundRecord {
 	return { platformMessageId: id, originKey: ORIGIN, ownerVerified: true, text, threadRef: id, ...extra };
 }
 
+/** Bodies of every delivery of the default origin, oldest first. */
+const delivered = () => store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body);
+
+/** Holds the child's turns and routes one owner message per text, in order: the mailbox, the rows and the child. */
+async function routeHeld<T extends string[]>(...texts: T) {
+	driverOptions = { holdTurns: true };
+	const mailbox = router.mailbox(ORIGIN);
+	const rows = texts.map((text) => msg(text)) as { [K in keyof T]: InboundRecord };
+	for (const row of rows) await router.route(row);
+	return { mailbox, rows, driver: drivers[0] as SteerFailingDriver };
+}
+
+/** Routes `fine first` and lets that turn complete (a success resets the failure count): the child it ran on. */
+async function answeredFirstTurn(): Promise<SteerFailingDriver> {
+	await router.route(msg("fine first"));
+	await router.mailbox(ORIGIN).sweepIdle();
+	return drivers[0] as SteerFailingDriver;
+}
+
+/** Resolves on the driver's next final. */
+function nextFinal(driver: FakeOmpDriver): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	const off = driver.onFinal(() => {
+		off();
+		resolve();
+	});
+	return promise;
+}
+
 /** Run `action`, then wait for the driver's next final and for the mailbox to process it. */
 async function untilFinal(mailbox: OriginMailbox, driver: FakeOmpDriver, action: () => void): Promise<void> {
-	const seen = new Promise<void>((resolve) => {
-		const off = driver.onFinal(() => {
-			off();
-			resolve();
-		});
-	});
+	const seen = nextFinal(driver);
 	action();
 	await seen;
 	await mailbox.sweepIdle(); // runs behind the final handler on the actor's chain
 }
 
-function briefMonitorOrigin(): string {
-	return monitorOrigin(
-		store.monitors.addMonitor({
-			name: "brief",
-			trigger: { kind: "cron", schedule: "0 9 * * *", timezone: "UTC" },
-			instruction: "x",
-			overlap: "queue",
-			enabled: true,
-		}).id,
-	);
+/** Adds an enabled cron monitor `name` (daily at `schedule`, UTC) with optional model/thinking pins. */
+function addMonitor(name: string, schedule: string, pins: Pick<MonitorSpec, "model" | "thinking"> = {}) {
+	return store.monitors.addMonitor({
+		name,
+		trigger: { kind: "cron", schedule, timezone: "UTC" },
+		instruction: "x",
+		overlap: "queue",
+		enabled: true,
+		...pins,
+	});
+}
+
+const briefMonitorOrigin = () => monitorOrigin(addMonitor("brief", "0 9 * * *").id);
+
+/** Records `settings` (a model or thinking level chosen in chat) on `origin`'s epoch-1 row. */
+function chooseSettings(origin: string, settings: Parameters<Store["setOriginSettings"]>[1]): void {
+	store.ensureOrigin(origin, sessionDirFor(join(dir, "sessions"), origin, 1));
+	store.setOriginSettings(origin, settings);
 }
 
 function recordedAnswers(): string[][] {
@@ -505,13 +529,8 @@ describe("mailbox: prompt vs steer", () => {
 	});
 
 	test("busy -> steer once (never prompt); same op_ref and cursor read right before the steer", async () => {
-		driverOptions = { holdTurns: true };
-		const mailbox = router.mailbox(ORIGIN);
-		const a = msg("first");
-		const b = msg("second");
-		await router.route(a);
-		await router.route(b);
-		const driver = drivers[0] as SteerFailingDriver;
+		const { mailbox, driver, rows } = await routeHeld("first", "second");
+		const [a, b] = rows;
 		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("first")]);
 		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("second")]);
 		const rowA = store.getInbound(a.platformMessageId);
@@ -532,14 +551,9 @@ describe("mailbox: prompt vs steer", () => {
 	});
 
 	test("a cursor read that fails before the steer leaves the row pending and sends it as the next turn", async () => {
-		driverOptions = { holdTurns: true };
 		failLeafIds = 1;
-		const mailbox = router.mailbox(ORIGIN);
-		const a = msg("first");
-		const b = msg("second");
-		await router.route(a);
-		await router.route(b);
-		const driver = drivers[0] as SteerFailingDriver;
+		const { mailbox, driver, rows } = await routeHeld("first", "second");
+		const [a, b] = rows;
 		expect(store.getInbound(b.platformMessageId)?.state).toBe("pending");
 		await untilFinal(mailbox, driver, () => driver.release());
 		expect(store.getInbound(a.platformMessageId)?.state).toBe("answered");
@@ -578,16 +592,9 @@ describe("mailbox: prompt vs steer", () => {
 	});
 
 	test("a steer that throws parks the row as uncertain: never prompted again, the rows behind it still go out", async () => {
-		driverOptions = { holdTurns: true };
 		failSteers = 1;
-		const mailbox = router.mailbox(ORIGIN);
-		const a = msg("first");
-		const b = msg("second");
-		const c = msg("third");
-		await router.route(a);
-		await router.route(b);
-		await router.route(c);
-		const driver = drivers[0] as SteerFailingDriver;
+		const { mailbox, driver, rows } = await routeHeld("first", "second", "third");
+		const [a, b, c] = rows;
 		expect(store.getInbound(b.platformMessageId)).toMatchObject({ state: "uncertain", uncertainReason: "steer_threw" });
 		expect(store.getInbound(c.platformMessageId)?.state).toBe("dispatched");
 		await untilFinal(mailbox, driver, () => driver.release());
@@ -681,28 +688,26 @@ describe("mailbox: prompt vs steer", () => {
 		expect(drivers).toHaveLength(1);
 	});
 
-	test("the turn ending while a steer's leafId call is in flight: nothing was sent, the message runs as a new turn (#61)", async () => {
-		driverOptions = { holdTurns: true };
-		const mailbox = router.mailbox(ORIGIN);
-		const a = msg("long job");
-		await router.route(a);
-		const driver = drivers[0] as SteerFailingDriver;
-		const gate = Promise.withResolvers<void>();
-		driver.leafGate = gate;
+	/** A held turn `long job`; `추가 지시` is dispatched into it and held at `gate` while that turn ends. */
+	async function endTurnDuringSteer(gate: "leafGate" | "steerGate") {
+		const { mailbox, driver, rows } = await routeHeld("long job");
+		const held = Promise.withResolvers<void>();
+		driver[gate] = held;
 		const b = msg("추가 지시");
 		const routed = router.route(b);
 		await driver.gateEntered.promise;
 		// The final arrives while the dispatch still awaits the call; its handler queues behind the dispatch.
-		const finalSeen = Promise.withResolvers<void>();
-		const off = driver.onFinal(() => {
-			off();
-			finalSeen.resolve();
-		});
+		const finalSeen = nextFinal(driver);
 		driver.release();
-		await finalSeen.promise;
-		gate.resolve();
+		await finalSeen;
+		held.resolve();
 		await routed;
 		await mailbox.sweepIdle();
+		return { mailbox, driver, a: rows[0], b };
+	}
+
+	test("the turn ending while a steer's leafId call is in flight: nothing was sent, the message runs as a new turn (#61)", async () => {
+		const { mailbox, driver, a, b } = await endTurnDuringSteer("leafGate");
 		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("long job"), P("추가 지시")]);
 		const rowA = store.getInbound(a.platformMessageId);
 		const rowB = store.getInbound(b.platformMessageId);
@@ -713,26 +718,7 @@ describe("mailbox: prompt vs steer", () => {
 		expect(replies.map((d) => d.body)).toEqual([`ECHO ${turn("추가 지시")}`]);
 	});
 	test("the turn ending (final) while the steer is in flight: the row is uncertain and never prompted again", async () => {
-		driverOptions = { holdTurns: true };
-		const mailbox = router.mailbox(ORIGIN);
-		const a = msg("long job");
-		await router.route(a);
-		const driver = drivers[0] as SteerFailingDriver;
-		const gate = Promise.withResolvers<void>();
-		driver.steerGate = gate;
-		const b = msg("추가 지시");
-		const routed = router.route(b);
-		await driver.gateEntered.promise;
-		const finalSeen = Promise.withResolvers<void>();
-		const off = driver.onFinal(() => {
-			off();
-			finalSeen.resolve();
-		});
-		driver.release();
-		await finalSeen.promise;
-		gate.resolve();
-		await routed;
-		await mailbox.sweepIdle();
+		const { mailbox, b } = await endTurnDuringSteer("steerGate");
 		expect(store.getInbound(b.platformMessageId)).toMatchObject({
 			state: "uncertain",
 			uncertainReason: "turn_ended_after_steer",
@@ -766,9 +752,10 @@ describe("mailbox: turn HEADs", () => {
 		return { calls, run };
 	}
 
+	/** Rebuilds the router with turn HEADs over `heads` (scripted git, a recording `onTurnEnded`; `deps` overrides). */
 	async function watchHeads(
 		heads: Record<string, string>,
-		opts: { holdTurns?: boolean; respond?: () => string; failLeafIds?: number } = {},
+		opts: { holdTurns?: boolean; respond?: () => string; failLeafIds?: number; deps?: Partial<TurnHeadsDeps> } = {},
 	) {
 		const git = scriptedGit(heads);
 		const committed: Array<{ opRef: string; threadRef: string; rows: readonly unknown[]; answered: boolean }> = [];
@@ -778,6 +765,7 @@ describe("mailbox: turn HEADs", () => {
 			onTurnEnded: async (turn) => {
 				committed.push({ opRef: turn.opRef, threadRef: turn.threadRef, rows: turn.rows, answered: turn.answered });
 			},
+			...opts.deps,
 		};
 		driverOptions = {
 			...(opts.holdTurns ? { holdTurns: true } : {}),
@@ -789,14 +777,15 @@ describe("mailbox: turn HEADs", () => {
 		return { git, committed };
 	}
 
+	/** A child answer that first moves `/r/a` to `aaa2`, like a turn that committed. */
+	const committing = (heads: Record<string, string>) => () => {
+		heads["/r/a"] = "aaa2";
+		return "커밋했습니다";
+	};
+
 	test("a conversation turn that moved a repository's HEAD reaches onTurnEnded as one {repo, headBefore, headAfter} row", async () => {
 		const heads: Record<string, string> = { "/r/a": "aaa1", "/r/b": "bbb1" };
-		const { git, committed } = await watchHeads(heads, {
-			respond: () => {
-				heads["/r/a"] = "aaa2";
-				return "커밋했습니다";
-			},
-		});
+		const { git, committed } = await watchHeads(heads, { respond: committing(heads) });
 		await router.route(msg("커밋해줘"));
 		await router.mailbox(ORIGIN).sweepIdle();
 		expect(committed).toHaveLength(1);
@@ -814,21 +803,12 @@ describe("mailbox: turn HEADs", () => {
 	});
 
 	test("no repository listed: a turn killed by a driver exit does not reach onTurnEnded", async () => {
-		let heard = 0;
-		turnHeads = {
-			headRepos: () => [],
-			onTurnEnded: async () => {
-				heard += 1;
-			},
-		};
-		driverOptions = { holdTurns: true };
-		await router.close();
-		router = buildRouter();
+		const { committed } = await watchHeads({}, { holdTurns: true });
 		const mailbox = router.mailbox(ORIGIN);
 		await router.route(msg("hello"));
 		(drivers[0] as SteerFailingDriver).crash(137);
 		await mailbox.sweepIdle();
-		expect(heard).toBe(0);
+		expect(committed).toHaveLength(0);
 	});
 
 	test("a turn killed by a driver exit still reaches onTurnEnded with the commits it made", async () => {
@@ -857,12 +837,7 @@ describe("mailbox: turn HEADs", () => {
 
 	test("a recorded turn drops its before-HEADs cursor", async () => {
 		const heads: Record<string, string> = { "/r/a": "aaa1" };
-		const { committed } = await watchHeads(heads, {
-			respond: () => {
-				heads["/r/a"] = "aaa2";
-				return "커밋했습니다";
-			},
-		});
+		const { committed } = await watchHeads(heads, { respond: committing(heads) });
 		await router.route(msg("커밋해줘"));
 		await router.mailbox(ORIGIN).sweepIdle();
 		expect(committed).toHaveLength(1);
@@ -882,24 +857,12 @@ describe("mailbox: turn HEADs", () => {
 
 	test("a failing onTurnEnded keeps the before-HEADs cursor for the next boot", async () => {
 		const heads: Record<string, string> = { "/r/a": "aaa1" };
-		const git = scriptedGit(heads);
 		let attempts = 0;
-		turnHeads = {
-			headRepos: () => Object.keys(heads),
-			run: git.run,
-			onTurnEnded: async () => {
-				attempts += 1;
-				throw new Error("wiki down");
-			},
+		const onTurnEnded = async () => {
+			attempts += 1;
+			throw new Error("wiki down");
 		};
-		driverOptions = {
-			respond: () => {
-				heads["/r/a"] = "aaa2";
-				return "커밋했습니다";
-			},
-		};
-		await router.close();
-		router = buildRouter();
+		await watchHeads(heads, { respond: committing(heads), deps: { onTurnEnded } });
 		await router.route(msg("커밋해줘"));
 		await router.mailbox(ORIGIN).sweepIdle();
 		expect(attempts).toBe(1);
@@ -911,38 +874,24 @@ describe("mailbox: turn HEADs", () => {
 		const heads: Record<string, string> = { "/r/a": "aaa1" };
 		const git = scriptedGit(heads);
 		let failAfter = false;
-		let attempts = 0;
-		turnHeads = {
-			headRepos: () => Object.keys(heads),
-			run: async (repo, args) => {
-				if (failAfter) throw new Error("git down");
-				return git.run(repo, args);
-			},
-			onTurnEnded: async () => {
-				attempts += 1;
-			},
+		const run: GitRunner = async (repo, args) => {
+			if (failAfter) throw new Error("git down");
+			return git.run(repo, args);
 		};
-		driverOptions = {
-			respond: () => {
-				failAfter = true;
-				return "커밋했습니다";
-			},
+		const respond = () => {
+			failAfter = true;
+			return "커밋했습니다";
 		};
-		await router.close();
-		router = buildRouter();
+		const { committed } = await watchHeads(heads, { respond, deps: { run } });
 		await router.route(msg("커밋해줘"));
 		await router.mailbox(ORIGIN).sweepIdle();
-		expect(attempts).toBe(0);
+		expect(committed).toHaveLength(0);
 		expect(store.listCursorKeys("wiki-turn-heads:")).toHaveLength(1);
 		expect(logLines.some((line) => line.includes("turn_head_failed"))).toBe(true);
 	});
 
 	test("without a recorder the before-HEADs cursor is kept, like the boot path", async () => {
-		const heads: Record<string, string> = { "/r/a": "aaa1" };
-		const git = scriptedGit(heads);
-		turnHeads = { headRepos: () => Object.keys(heads), run: git.run };
-		await router.close();
-		router = buildRouter();
+		await watchHeads({ "/r/a": "aaa1" }, { deps: { onTurnEnded: undefined } });
 		await router.route(msg("커밋해줘"));
 		await router.mailbox(ORIGIN).sweepIdle();
 		expect(store.listCursorKeys("wiki-turn-heads:")).toHaveLength(1);
@@ -1011,13 +960,8 @@ describe("mailbox: /new, /status, failures", () => {
 	});
 
 	test("omp exiting mid-turn -> failed_notified, one failure delivery, prompt never resent", async () => {
-		driverOptions = { holdTurns: true };
-		const mailbox = router.mailbox(ORIGIN);
-		const a = msg("long job");
-		const b = msg("extra");
-		await router.route(a);
-		await router.route(b);
-		const driver = drivers[0] as SteerFailingDriver;
+		const { mailbox, driver, rows } = await routeHeld("long job", "extra");
+		const [a, b] = rows;
 		driver.crash(137);
 		await mailbox.sweepIdle();
 		expect(store.getInbound(a.platformMessageId)?.state).toBe("failed_notified");
@@ -1060,13 +1004,8 @@ describe("mailbox: /new, /status, failures", () => {
 	});
 
 	test("a recordAnswer failure at turn end still drains the queued followup", async () => {
-		driverOptions = { holdTurns: true };
-		const mailbox = router.mailbox(ORIGIN);
-		const first = msg("first");
-		const second = msg("!followup second");
-		await router.route(first);
-		await router.route(second);
-		const driver = drivers[0] as SteerFailingDriver;
+		const { mailbox, driver, rows } = await routeHeld("first", "!followup second");
+		const [first, second] = rows;
 		expect(store.getInbound(second.platformMessageId)?.state).toBe("pending");
 		const realRecordAnswer = store.recordAnswer.bind(store);
 		let threw = false;
@@ -1091,13 +1030,8 @@ describe("mailbox: /new, /status, failures", () => {
 	});
 
 	test("a recordTurnFailure failure on child exit still drains the queued followup", async () => {
-		driverOptions = { holdTurns: true };
-		const mailbox = router.mailbox(ORIGIN);
-		const first = msg("first");
-		const second = msg("!followup second");
-		await router.route(first);
-		await router.route(second);
-		const driver = drivers[0] as SteerFailingDriver;
+		const { mailbox, driver, rows } = await routeHeld("first", "!followup second");
+		const [first, second] = rows;
 		expect(store.getInbound(second.platformMessageId)?.state).toBe("pending");
 		const realRecordTurnFailure = store.recordTurnFailure.bind(store);
 		let threw = false;
@@ -1156,13 +1090,9 @@ describe("mailbox: /new, /status, failures", () => {
 
 describe("mailbox: queue drop", () => {
 	test("a steer-blocked plain message (끼워넣기 대기) is dropped without touching the running turn", async () => {
-		driverOptions = { holdTurns: true };
 		failLeafIds = 1;
-		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("first"));
-		const blocked = msg("끼워넣기 거부된 메시지");
-		await router.route(blocked);
-		const driver = drivers[0] as SteerFailingDriver;
+		const { mailbox, driver, rows } = await routeHeld("first", "끼워넣기 거부된 메시지");
+		const [, blocked] = rows;
 		expect(store.getInbound(blocked.platformMessageId)?.state).toBe("pending");
 
 		const command = msg("!queue drop 1");
@@ -1183,54 +1113,43 @@ describe("mailbox: queue drop", () => {
 });
 
 describe("mailbox: read-only commands survive a wedged child (r52 F3)", () => {
-	/** A held turn, then the child wedges: every `state()` read times out from here on. */
-	async function wedgedTurn(): Promise<SteerFailingDriver> {
-		driverOptions = { holdTurns: true };
-		await router.route(msg("first"));
-		const driver = drivers[0] as SteerFailingDriver;
+	/**
+	 * Routes `command` while a held turn's child is wedged (every `state()` read times out), hands `check` the bodies
+	 * of every delivery in the origin, asserts none is a `[turn failed]` notice hiding behind the reply, then lets
+	 * the turn finish.
+	 */
+	async function onWedgedChild(command: string, check: (bodies: string[]) => void): Promise<void> {
+		const { mailbox, driver } = await routeHeld("first");
 		driver.failState = true;
-		return driver;
+		await router.route(msg(command));
+		check(delivered());
+		expect(delivered().some((body) => body.includes("[turn failed]"))).toBe(false);
+		driver.failState = false;
+		await untilFinal(mailbox, driver, () => driver.release());
 	}
 
-	/** Bodies of every delivery in the origin, so a `[turn failed]` notice cannot hide behind the reply. */
-	const bodies = (): string[] => store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body);
-
 	test("/queue-jabbu lists the queue without the omp count instead of failing the turn", async () => {
-		const driver = await wedgedTurn();
-		await router.route(msg("/queue-jabbu"));
-		expect(bodies().some((body) => body.startsWith("▶ 진행 중"))).toBe(true);
-		expect(bodies().some((body) => body.includes("omp 안에서 처리 대기 중"))).toBe(false);
-		expect(bodies().some((body) => body.includes("[turn failed]"))).toBe(false);
-		driver.failState = false;
-		await untilFinal(router.mailbox(ORIGIN), driver, () => driver.release());
+		await onWedgedChild("/queue-jabbu", (bodies) => {
+			expect(bodies.some((body) => body.startsWith("▶ 진행 중"))).toBe(true);
+			expect(bodies.some((body) => body.includes("omp 안에서 처리 대기 중"))).toBe(false);
+		});
 	});
 
 	test("bare /model-jabbu lists models with the current one unknown", async () => {
-		const driver = await wedgedTurn();
-		await router.route(msg("/model-jabbu"));
-		expect(bodies().some((body) => body.startsWith("현재 모델: (알 수 없음)"))).toBe(true);
-		expect(bodies().some((body) => body.includes(" ◀"))).toBe(false);
-		expect(bodies().some((body) => body.includes("[turn failed]"))).toBe(false);
-		driver.failState = false;
-		await untilFinal(router.mailbox(ORIGIN), driver, () => driver.release());
+		await onWedgedChild("/model-jabbu", (bodies) => {
+			expect(bodies.some((body) => body.startsWith("현재 모델: (알 수 없음)"))).toBe(true);
+			expect(bodies.some((body) => body.includes(" ◀"))).toBe(false);
+		});
 	});
 
 	test("bare /thinking-jabbu lists levels with the current one unknown", async () => {
-		const driver = await wedgedTurn();
-		await router.route(msg("/thinking-jabbu"));
-		expect(bodies().some((body) => body.startsWith("현재 thinking: (알 수 없음)"))).toBe(true);
-		expect(bodies().some((body) => body.includes("[turn failed]"))).toBe(false);
-		driver.failState = false;
-		await untilFinal(router.mailbox(ORIGIN), driver, () => driver.release());
+		await onWedgedChild("/thinking-jabbu", (bodies) => {
+			expect(bodies.some((body) => body.startsWith("현재 thinking: (알 수 없음)"))).toBe(true);
+		});
 	});
 
 	test("bare /resume-jabbu lists sessions with no current mark", async () => {
-		const driver = await wedgedTurn();
-		await router.route(msg("/resume-jabbu"));
-		expect(bodies()).toContain("저장된 세션이 없습니다.");
-		expect(bodies().some((body) => body.includes("[turn failed]"))).toBe(false);
-		driver.failState = false;
-		await untilFinal(router.mailbox(ORIGIN), driver, () => driver.release());
+		await onWedgedChild("/resume-jabbu", (bodies) => expect(bodies).toContain("저장된 세션이 없습니다."));
 	});
 });
 
@@ -1238,12 +1157,9 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 	const bodies = () => store.listDeliveries({ originKey: ORIGIN }).map((d) => [d.opRef, d.body]);
 
 	test("a running turn: one queue-clearing abort, one ⏹ answer, no failure, same child and epoch, next message is a new turn", async () => {
-		driverOptions = { holdTurns: true };
 		escalateAfter = 1;
-		const mailbox = router.mailbox(ORIGIN);
-		const job = msg("long job");
-		await router.route(job);
-		const driver = drivers[0] as SteerFailingDriver;
+		const { mailbox, driver, rows } = await routeHeld("long job");
+		const [job] = rows;
 		const stop = msg("!stop");
 		await router.route(stop);
 		await mailbox.sweepIdle(); // the fake's own aborted final is ignored behind it
@@ -1282,13 +1198,8 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 	});
 
 	test("a turn with a steered owner message stops the same way and the steered text never runs again", async () => {
-		driverOptions = { holdTurns: true };
-		const mailbox = router.mailbox(ORIGIN);
-		const first = msg("first");
-		const steered = msg("끼워 넣은 글");
-		await router.route(first);
-		await router.route(steered);
-		const driver = drivers[0] as SteerFailingDriver;
+		const { mailbox, driver, rows } = await routeHeld("first", "끼워 넣은 글");
+		const [first, steered] = rows;
 		expect(driver.calls).toContain(S(steered.text));
 		const stop = msg("!stop");
 		await router.route(stop);
@@ -1310,16 +1221,9 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 	});
 
 	test("rows waiting before !stop (a steer-blocked message, a !followup) are cancelled and the drain opens no turn", async () => {
-		driverOptions = { holdTurns: true };
 		failLeafIds = 2; // the !followup's drain tries the blocked row once more
-		const mailbox = router.mailbox(ORIGIN);
-		const first = msg("first");
-		const blocked = msg("끼워넣기 거부된 메시지");
-		const followup = msg("!followup 끝나고 할 일");
-		await router.route(first);
-		await router.route(blocked);
-		await router.route(followup);
-		const driver = drivers[0] as SteerFailingDriver;
+		const { mailbox, driver, rows } = await routeHeld("first", "끼워넣기 거부된 메시지", "!followup 끝나고 할 일");
+		const [first, blocked, followup] = rows;
 		expect(store.listInbound({ originKey: ORIGIN, state: "pending" })).toHaveLength(2);
 		const stop = msg("!stop");
 		await router.route(stop);
@@ -1343,20 +1247,19 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		expect(store.getInbound(after.platformMessageId)?.state).toBe("answered");
 	});
 
-	describe("a stop read late acts only on what was sent before it", () => {
-		const sentAt = (times: Array<[{ platformMessageId: string }, number]>) => {
-			sentTimes = new Map(times.map(([row, at]) => [row.platformMessageId, at]));
-			router = buildRouter();
-		};
+	/** Rebuilds the router so that each row was sent at the given time. */
+	const sentAt = (...times: Array<[{ platformMessageId: string }, number]>) => {
+		sentTimes = new Map(times.map(([row, at]) => [row.platformMessageId, at]));
+		router = buildRouter();
+	};
 
-		test("a turn started by a message sent after the stop keeps running and answers", async () => {
+	describe("a stop read late acts only on what was sent before it", () => {
+		beforeEach(() => {
 			driverOptions = { holdTurns: true };
-			const job = msg("job");
-			const stop = msg("!stop");
-			sentAt([
-				[stop, 100],
-				[job, 200],
-			]);
+		});
+
+		/** `job` starts a held turn and the late `stop` is stale: no abort, the stale reply, the turn runs on and answers. */
+		async function staleStopKeepsTurn(job: InboundRecord, stop: InboundRecord): Promise<void> {
 			const mailbox = router.mailbox(ORIGIN);
 			await router.route(job);
 			const driver = drivers[0] as SteerFailingDriver;
@@ -1366,42 +1269,32 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			expect(store.getInbound(job.platformMessageId)?.state).toBe("dispatched");
 			await untilFinal(mailbox, driver, () => driver.release());
 			expect(store.getInbound(job.platformMessageId)?.state).toBe("answered");
-			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toContain(`ECHO ${turn("job")}`);
+		}
+
+		test("a turn started by a message sent after the stop keeps running and answers", async () => {
+			const job = msg("job");
+			const stop = msg("!stop");
+			sentAt([stop, 100], [job, 200]);
+			await staleStopKeepsTurn(job, stop);
+			expect(delivered()).toContain(`ECHO ${turn("job")}`);
 		});
 
 		test("r68 F3: 같은 밀리초에 온 작업은 스노우플레이크로 stop 이후로 본다", async () => {
-			driverOptions = { holdTurns: true };
 			// 하위 22비트만 다른 두 스노우플레이크는 잘린 ms가 같다.
 			const stopFlake = 1190000000000000000n;
 			const job = msg("job", { platformMessageId: `${CH_ID}:${stopFlake + 1n}` });
 			const stop = msg("!stop", { platformMessageId: `${CH_ID}:${stopFlake}` });
 			const at = Number((stopFlake >> 22n) + 1_420_070_400_000n);
-			sentAt([
-				[stop, at],
-				[job, at],
-			]);
-			const mailbox = router.mailbox(ORIGIN);
-			await router.route(job);
-			const driver = drivers[0] as SteerFailingDriver;
-			await router.route(stop);
-			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
-			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, STALE_STOP_TEXT]]);
-			expect(store.getInbound(job.platformMessageId)?.state).toBe("dispatched");
-			await untilFinal(mailbox, driver, () => driver.release());
-			expect(store.getInbound(job.platformMessageId)?.state).toBe("answered");
-			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toContain(`ECHO ${turn("job")}`);
+			sentAt([stop, at], [job, at]);
+			await staleStopKeepsTurn(job, stop);
+			expect(delivered()).toContain(`ECHO ${turn("job")}`);
 		});
 
 		test("the root row decides: an older steered row does not make the stop apply", async () => {
-			driverOptions = { holdTurns: true };
 			const root = msg("root");
 			const older = msg("older steer");
 			const stop = msg("!stop");
-			sentAt([
-				[older, 50],
-				[stop, 100],
-				[root, 200],
-			]);
+			sentAt([older, 50], [stop, 100], [root, 200]);
 			await router.route(root);
 			await router.route(older);
 			const driver = drivers[0] as SteerFailingDriver;
@@ -1412,13 +1305,9 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		});
 
 		test("a stop sent after the root still stops the turn", async () => {
-			driverOptions = { holdTurns: true };
 			const job = msg("job");
 			const stop = msg("!stop");
-			sentAt([
-				[job, 100],
-				[stop, 200],
-			]);
+			sentAt([job, 100], [stop, 200]);
 			await router.route(job);
 			const driver = drivers[0] as SteerFailingDriver;
 			await router.route(stop);
@@ -1427,18 +1316,12 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		});
 
 		test("only waiting rows sent before the stop are cancelled; later ones stay waiting", async () => {
-			driverOptions = { holdTurns: true };
 			failLeafIds = 2;
 			const first = msg("first");
 			const before = msg("before the stop");
 			const after = msg("!followup after the stop");
 			const stop = msg("!stop");
-			sentAt([
-				[first, 10],
-				[before, 20],
-				[stop, 100],
-				[after, 150],
-			]);
+			sentAt([first, 10], [before, 20], [stop, 100], [after, 150]);
 			await router.route(first);
 			await router.route(before);
 			await router.route(after);
@@ -1451,7 +1334,6 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		test("r66 F2: a post-stop handoff survives the stop like any other post-stop steer", async () => {
 			// Behavioural pin only: the router here gets send times from the injected map. The `#handoff`
 			// parsing itself is pinned in test/discord-backfill.test.ts (`discordSentAt`).
-			driverOptions = { holdTurns: true };
 			failLeafIds = 2;
 			const first = msg("first");
 			const handoff = msg("follow-up handed to a thread", {
@@ -1459,11 +1341,7 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 				threadRef: `${DM_ID}:100000000000000001#handoff`,
 			});
 			const stop = msg("!stop");
-			sentAt([
-				[first, 10],
-				[stop, 100],
-				[handoff, 150],
-			]);
+			sentAt([first, 10], [stop, 100], [handoff, 150]);
 			await router.route(first);
 			await router.route(handoff);
 			await router.route(stop);
@@ -1471,16 +1349,11 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		});
 
 		test("a stale stop with a root sent after it still cancels earlier waiting rows, one reply carries both notes", async () => {
-			driverOptions = { holdTurns: true };
 			failLeafIds = 2;
 			const stop = msg("!stop");
 			const root = msg("root");
 			const waiting = msg("waiting early");
-			sentAt([
-				[stop, 100],
-				[root, 200],
-				[waiting, 20],
-			]);
+			sentAt([stop, 100], [root, 200], [waiting, 20]);
 			await router.route(root);
 			await router.route(waiting);
 			const driver = drivers[0] as SteerFailingDriver;
@@ -1491,27 +1364,17 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		});
 
 		test("r63 F1: a web turn ingested after the stop was sent survives a late-read stop", async () => {
-			driverOptions = { holdTurns: true };
 			// The web row carries no send time; its ingest time is the clock at route time (1_000_000).
 			const job = msg("job", { platformMessageId: "w_0123456789abcdef:1" });
 			const stop = msg("!stop");
-			sentAt([[stop, 999_900]]);
-			const mailbox = router.mailbox(ORIGIN);
-			await router.route(job);
-			const driver = drivers[0] as SteerFailingDriver;
-			await router.route(stop);
-			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
-			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, STALE_STOP_TEXT]]);
-			expect(store.getInbound(job.platformMessageId)?.state).toBe("dispatched");
-			await untilFinal(mailbox, driver, () => driver.release());
-			expect(store.getInbound(job.platformMessageId)?.state).toBe("answered");
+			sentAt([stop, 999_900]);
+			await staleStopKeepsTurn(job, stop);
 		});
 
 		test("r63 F1: a stop sent after a web row was ingested still stops its turn", async () => {
-			driverOptions = { holdTurns: true };
 			const job = msg("job", { platformMessageId: "w_0123456789abcdef:1" });
 			const stop = msg("!stop");
-			sentAt([[stop, 1_000_100]]);
+			sentAt([stop, 1_000_100]);
 			const mailbox = router.mailbox(ORIGIN);
 			await router.route(job);
 			const driver = drivers[0] as SteerFailingDriver;
@@ -1522,15 +1385,10 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		});
 
 		test("r62 F3: a row sent before the stop but recorded after it is cancelled", async () => {
-			driverOptions = { holdTurns: true };
 			const stop = msg("!stop");
 			const early = msg("early attachment message");
 			const trigger = msg("trigger");
-			sentAt([
-				[early, 10],
-				[stop, 100],
-				[trigger, 150],
-			]);
+			sentAt([early, 10], [stop, 100], [trigger, 150]);
 			// A restart drain holds both rows pending: the stop was recorded first, the early row second
 			// (the attachment download finished after the stop arrived), and the stop runs only when the drain ends.
 			router.draining = true;
@@ -1556,65 +1414,36 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		test("r62 F4: a resumed (cut-) turn root is judged by its original send time", async () => {
 			// Behavioural pin only: the router here gets send times from the injected map. The `cut-` parsing
 			// itself is pinned in test/discord-backfill.test.ts (`discordSentAt`).
-			driverOptions = { holdTurns: true };
 			const job = msg("job");
 			job.platformMessageId = `cut-${job.platformMessageId}`; // a resumed turn's root keeps the cut- row id
 			const stop = msg("!stop");
-			sentAt([
-				[stop, 100],
-				[job, 200],
-			]);
-			const mailbox = router.mailbox(ORIGIN);
-			await router.route(job);
-			const driver = drivers[0] as SteerFailingDriver;
-			await router.route(stop);
-			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
-			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, STALE_STOP_TEXT]]);
-			expect(store.getInbound(job.platformMessageId)?.state).toBe("dispatched");
-			await untilFinal(mailbox, driver, () => driver.release());
-			expect(store.getInbound(job.platformMessageId)?.state).toBe("answered");
-			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toContain(`ECHO ${turn("job")}`);
+			sentAt([stop, 100], [job, 200]);
+			await staleStopKeepsTurn(job, stop);
+			expect(delivered()).toContain(`ECHO ${turn("job")}`);
 		});
 
 		test("r62 F5: a turn rooted at an edited row is judged by its edit time", async () => {
 			// Behavioural pin only: the router here gets send times from the injected map. The `#edit:`
 			// parsing itself is pinned in test/discord-backfill.test.ts (`discordSentAt`).
-			driverOptions = { holdTurns: true };
 			const job = msg("job");
 			job.platformMessageId = `${job.platformMessageId}#edit:2026-12-08T00:00:00.000000+00:00`;
 			const stop = msg("!stop");
-			sentAt([
-				[stop, 100],
-				[job, Date.parse("2026-12-08T00:00:00.000000+00:00")],
-			]);
-			const mailbox = router.mailbox(ORIGIN);
-			await router.route(job);
-			const driver = drivers[0] as SteerFailingDriver;
-			await router.route(stop);
-			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
-			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, STALE_STOP_TEXT]]);
-			expect(store.getInbound(job.platformMessageId)?.state).toBe("dispatched");
-			await untilFinal(mailbox, driver, () => driver.release());
-			expect(store.getInbound(job.platformMessageId)?.state).toBe("answered");
-			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toContain(`ECHO ${turn("job")}`);
+			sentAt([stop, 100], [job, Date.parse("2026-12-08T00:00:00.000000+00:00")]);
+			await staleStopKeepsTurn(job, stop);
+			expect(delivered()).toContain(`ECHO ${turn("job")}`);
 		});
 	});
 
 	describe("a /new read late acts only on what was sent before it", () => {
-		const sentAt = (times: Array<[{ platformMessageId: string }, number]>) => {
-			sentTimes = new Map(times.map(([row, at]) => [row.platformMessageId, at]));
-			router = buildRouter();
-		};
+		beforeEach(() => {
+			driverOptions = { holdTurns: true };
+		});
 		const epochOf = () => store.getOrigin(ORIGIN)?.epoch;
 
 		test("a turn started by a message sent after the /new keeps running, the /new row is consumed", async () => {
-			driverOptions = { holdTurns: true };
 			const job = msg("job");
 			const command = msg("/new-jabbu");
-			sentAt([
-				[command, 100],
-				[job, 200],
-			]);
+			sentAt([command, 100], [job, 200]);
 			const mailbox = router.mailbox(ORIGIN);
 			await router.route(job);
 			const driver = drivers[0] as SteerFailingDriver;
@@ -1630,13 +1459,9 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		});
 
 		test("a /new sent after the turn still cuts it and opens a new epoch", async () => {
-			driverOptions = { holdTurns: true };
 			const job = msg("job");
 			const command = msg("/new-jabbu");
-			sentAt([
-				[job, 100],
-				[command, 200],
-			]);
+			sentAt([job, 100], [command, 200]);
 			await router.route(job);
 			const driver = drivers[0] as SteerFailingDriver;
 			const epoch = epochOf() ?? 0;
@@ -1646,18 +1471,12 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		});
 
 		test("a row sent after the /new keeps waiting and runs in the new epoch; earlier waiting rows are dropped", async () => {
-			driverOptions = { holdTurns: true };
 			failLeafIds = 2;
 			const first = msg("first");
 			const early = msg("!followup early");
 			const late = msg("!followup late");
 			const command = msg("/new-jabbu");
-			sentAt([
-				[first, 10],
-				[early, 20],
-				[command, 100],
-				[late, 150],
-			]);
+			sentAt([first, 10], [early, 20], [command, 100], [late, 150]);
 			await router.route(first);
 			await router.route(early);
 			await router.route(late);
@@ -1702,10 +1521,7 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 	});
 
 	test("a driver without a queue-clearing abort: abort, then the child is stopped when omp still holds queued messages", async () => {
-		driverOptions = { holdTurns: true };
-		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("job"));
-		const driver = drivers[0] as SteerFailingDriver;
+		const { mailbox, driver } = await routeHeld("job");
 		Object.defineProperty(driver, "abortAndClearQueue", { value: undefined });
 		driver.queued = 1;
 		await router.route(msg("!stop"));
@@ -1754,8 +1570,7 @@ describe("mailbox: stale model self-heal", () => {
 		};
 		defaultModel = "zai/glm-5.3-flash";
 		router = buildRouter();
-		store.ensureOrigin(ORIGIN, sessionDirFor(join(dir, "sessions"), ORIGIN, 1));
-		store.setOriginSettings(ORIGIN, { model: "anthropic/claude-opus-5-5" });
+		chooseSettings(ORIGIN, { model: "anthropic/claude-opus-5-5" });
 		const a = msg("hello");
 		await router.route(a);
 		const driver = drivers[0] as SteerFailingDriver;
@@ -1769,8 +1584,7 @@ describe("mailbox: stale model self-heal", () => {
 		driverOptions = { models: ["zai/glm-5.3-flash"], restoredModel: "exampleproxy/glm-5.3-flash" };
 		defaultModel = "zai/glm-5.3-flash";
 		router = buildRouter();
-		store.ensureOrigin(ORIGIN, sessionDirFor(join(dir, "sessions"), ORIGIN, 1));
-		store.setOriginSettings(ORIGIN, { model: "exampleproxy/glm-5.3-flash" });
+		chooseSettings(ORIGIN, { model: "exampleproxy/glm-5.3-flash" });
 		const a = msg("hello");
 		await router.route(a);
 		const driver = drivers[0] as SteerFailingDriver;
@@ -1801,12 +1615,23 @@ describe("mailbox: stale model self-heal", () => {
 });
 
 describe("mailbox: session restore model heal (2026-10-27 사고)", () => {
-	test("restore fails on the removed model -> the file's last model_change is healed and the same dispatch retries once", async () => {
-		const file = writeSavedSession(ORIGIN, "anthropic/claude-opus-5-5");
-		defaultModel = "zai/glm-5.3";
-		restoreListed = ["zai/glm-5.3"];
-		sessionBackupsRoot = join(dir, "session-backups");
+	const backupsRoot = () => join(dir, "session-backups");
+
+	/**
+	 * A saved session whose last `model_change` names `model` (default: the removed Opus), then the router rebuilt
+	 * with session backups on and the given fallback knobs: the session file and its text before any heal.
+	 */
+	function savedSession(knobs: { model?: string; defaultModel?: string; restoreListed?: readonly string[] } = {}) {
+		const file = writeSavedSession(ORIGIN, knobs.model ?? "anthropic/claude-opus-5-5");
+		defaultModel = knobs.defaultModel;
+		restoreListed = knobs.restoreListed;
+		sessionBackupsRoot = backupsRoot();
 		router = buildRouter();
+		return { file, before: readFileSync(file, "utf8") };
+	}
+
+	test("restore fails on the removed model -> the file's last model_change is healed and the same dispatch retries once", async () => {
+		const { file } = savedSession({ defaultModel: "zai/glm-5.3", restoreListed: ["zai/glm-5.3"] });
 		const a = msg("다시 가자");
 		await router.route(a);
 		// (a) the session file's last model_change now names the fallback; the older record is untouched.
@@ -1824,20 +1649,17 @@ describe("mailbox: session restore model heal (2026-10-27 사고)", () => {
 	});
 
 	test("the retry failing too (fallback also removed) runs the failure path exactly once", async () => {
-		const file = writeSavedSession(ORIGIN, "anthropic/claude-opus-5-5");
-		defaultModel = "zai/glm-5.3";
-		restoreListed = ["zai/other"]; // neither the dead model nor the fallback is listed
-		sessionBackupsRoot = join(dir, "session-backups");
-		router = buildRouter();
+		// Neither the dead model nor the fallback is listed.
+		const { file } = savedSession({ defaultModel: "zai/glm-5.3", restoreListed: ["zai/other"] });
 		const a = msg("다시 가자");
 		await router.route(a);
 		expect(logLines.filter((line) => line.includes("dispatch_failed")).length).toBe(1);
 		expect(store.getInbound(a.platformMessageId)?.state).toBe("failed_notified");
 		// The file was corrected and backed up exactly once — the retry's failure heals nothing new.
 		expect(lastModelChangeOf(file)).toBe("zai/glm-5.3");
-		const backups = readdirSync(join(sessionBackupsRoot, encodeURIComponent(ORIGIN)));
+		const backups = readdirSync(join(backupsRoot(), encodeURIComponent(ORIGIN)));
 		expect(backups).toHaveLength(1);
-		expect(readFileSync(join(sessionBackupsRoot, encodeURIComponent(ORIGIN), backups[0] ?? ""), "utf8")).toContain(
+		expect(readFileSync(join(backupsRoot(), encodeURIComponent(ORIGIN), backups[0] ?? ""), "utf8")).toContain(
 			'"model":"anthropic/claude-opus-5-5"',
 		);
 		expect(drivers).toHaveLength(2); // the failed child and the retry child
@@ -1845,11 +1667,8 @@ describe("mailbox: session restore model heal (2026-10-27 사고)", () => {
 	});
 
 	test("a non-model start failure never touches the session file", async () => {
-		const file = writeSavedSession(ORIGIN, "anthropic/claude-opus-5-5");
-		const before = readFileSync(file, "utf8");
+		const { file, before } = savedSession();
 		driverOptions = { startError: new OmpDriverError("omp_executable_missing", "no omp") };
-		sessionBackupsRoot = join(dir, "session-backups");
-		router = buildRouter();
 		const a = msg("hi");
 		await router.route(a);
 		expect(store.getInbound(a.platformMessageId)?.state).toBe("failed_notified");
@@ -1859,11 +1678,7 @@ describe("mailbox: session restore model heal (2026-10-27 사고)", () => {
 	});
 
 	test("no fallback at all (no origin model, no defaultModel) -> file untouched, failure path as before", async () => {
-		const file = writeSavedSession(ORIGIN, "anthropic/claude-opus-5-5");
-		const before = readFileSync(file, "utf8");
-		restoreListed = ["zai/glm-5.3"]; // a live model exists, but nothing points at it
-		sessionBackupsRoot = join(dir, "session-backups");
-		router = buildRouter();
+		const { file, before } = savedSession({ restoreListed: ["zai/glm-5.3"] }); // a live model nothing points at
 		const a = msg("다시 가자");
 		await router.route(a);
 		expect(logLines.filter((line) => line.includes("dispatch_failed")).length).toBe(1);
@@ -1875,16 +1690,11 @@ describe("mailbox: session restore model heal (2026-10-27 사고)", () => {
 
 	test("the pre-heal original is backed up under a timestamp name and the session dir gains no new *.jsonl", async () => {
 		const sessionDir = sessionDirFor(join(dir, "sessions"), ORIGIN, 1);
-		const file = writeSavedSession(ORIGIN, "anthropic/claude-opus-5-5");
-		const before = readFileSync(file, "utf8");
-		defaultModel = "zai/glm-5.3";
-		restoreListed = ["zai/glm-5.3"];
-		sessionBackupsRoot = join(dir, "session-backups");
-		router = buildRouter();
+		const { before } = savedSession({ defaultModel: "zai/glm-5.3", restoreListed: ["zai/glm-5.3"] });
 		await router.route(msg("다시 가자"));
 		// The healed text replaced the original in place; no temp file or extra session is left behind.
 		expect(readdirSync(sessionDir)).toEqual(["2026-10-27T09-00-00-000Z_5eed0000.jsonl"]);
-		const backupDir = join(sessionBackupsRoot, encodeURIComponent(ORIGIN));
+		const backupDir = join(backupsRoot(), encodeURIComponent(ORIGIN));
 		const backups = readdirSync(backupDir);
 		expect(backups).toHaveLength(1);
 		expect(/^\d{4}-\d{2}-\d{2}T\d{9}Z\.jsonl$/.test(backups[0] ?? "")).toBe(true); // <UTC timestamp>.jsonl
@@ -1892,12 +1702,12 @@ describe("mailbox: session restore model heal (2026-10-27 사고)", () => {
 	});
 
 	test("the last model_change already naming the fallback -> no file change, no retry, failure path once", async () => {
-		const file = writeSavedSession(ORIGIN, "zai/glm-5.3"); // already the fallback model
-		const before = readFileSync(file, "utf8");
-		defaultModel = "zai/glm-5.3";
-		restoreListed = ["zai/other"]; // the fallback is not listed either: restore fails naming it
-		sessionBackupsRoot = join(dir, "session-backups");
-		router = buildRouter();
+		// Already the fallback model, which is not listed either: restore fails naming it.
+		const { file, before } = savedSession({
+			model: "zai/glm-5.3",
+			defaultModel: "zai/glm-5.3",
+			restoreListed: ["zai/other"],
+		});
 		const a = msg("다시 가자");
 		await router.route(a);
 		expect(logLines.filter((line) => line.includes("dispatch_failed")).length).toBe(1);
@@ -1909,14 +1719,8 @@ describe("mailbox: session restore model heal (2026-10-27 사고)", () => {
 	});
 
 	test("a live driver's mid-turn model failure heals via setModel and never touches the session file", async () => {
-		const file = writeSavedSession(ORIGIN, "anthropic/claude-opus-5-5");
-		const before = readFileSync(file, "utf8");
-		defaultModel = "fake/beta";
-		sessionBackupsRoot = join(dir, "session-backups");
-		router = buildRouter();
-		await router.route(msg("fine first"));
-		await router.mailbox(ORIGIN).sweepIdle();
-		const driver = drivers[0] as SteerFailingDriver;
+		const { file, before } = savedSession({ defaultModel: "fake/beta" });
+		const driver = await answeredFirstTurn();
 		driver.stale = true; // the provider removed fake/alpha while the child was running
 		await router.route(msg("failing one"));
 		// The existing #healStaleModel path switched the live child; the session file stayed as it was.
@@ -1931,9 +1735,7 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 	test("a model-sign failure re-heals the live driver at once: the next messages succeed, no escalation", async () => {
 		defaultModel = "fake/beta";
 		router = buildRouter();
-		await router.route(msg("fine first"));
-		await router.mailbox(ORIGIN).sweepIdle(); // first turn completes (success resets the count)
-		const driver = drivers[0] as SteerFailingDriver;
+		const driver = await answeredFirstTurn();
 		expect(escalations).toHaveLength(0);
 
 		driver.stale = true; // the provider removed fake/alpha while the child was running
@@ -1957,9 +1759,7 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 		driverOptions = { models: ["fake/alpha", "fake/beta"], restoredModel: "fake/alpha" };
 		defaultModel = "fake/beta";
 		router = buildRouter();
-		await router.route(msg("fine first"));
-		await router.mailbox(ORIGIN).sweepIdle(); // first turn completes (success resets the count)
-		const driver = drivers[0] as SteerFailingDriver;
+		const driver = await answeredFirstTurn();
 
 		driver.stale = true; // the provider removed fake/alpha while the child was running
 		await router.route(msg("failing one"));
@@ -1968,8 +1768,7 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 		expect(escalations).toHaveLength(0);
 
 		// The owner pins exactly the model the heal just applied: the child already runs it, so the next message must go out.
-		store.ensureOrigin(ORIGIN, sessionDirFor(join(dir, "sessions"), ORIGIN, 1));
-		store.setOriginSettings(ORIGIN, { model: "fake/beta" });
+		chooseSettings(ORIGIN, { model: "fake/beta" });
 		driver.stale = false;
 		const next = msg("next one");
 		await router.route(next);
@@ -1979,9 +1778,7 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 	});
 
 	test("a prompt that finds its driver stopped (not_started) is retried once on a new driver (qa-l #63)", async () => {
-		await router.route(msg("fine first"));
-		await router.mailbox(ORIGIN).sweepIdle();
-		const dead = drivers[0] as SteerFailingDriver;
+		const dead = await answeredFirstTurn();
 		dead.stopped = true;
 		const next = msg("after the stop");
 		await router.route(next);
@@ -1991,9 +1788,7 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 	});
 
 	test("model-sign failures without any fallback escalate at the default threshold", async () => {
-		await router.route(msg("fine first"));
-		await router.mailbox(ORIGIN).sweepIdle();
-		const driver = drivers[0] as SteerFailingDriver;
+		const driver = await answeredFirstTurn();
 
 		driver.stale = true; // no defaultModel configured: the heal has nothing to switch to
 		await router.route(msg("failing one"));
@@ -2019,9 +1814,7 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 		escalateAfter = 1;
 		defaultModel = "fake/beta";
 		router = buildRouter();
-		await router.route(msg("fine first"));
-		await router.mailbox(ORIGIN).sweepIdle();
-		const driver = drivers[0] as SteerFailingDriver;
+		const driver = await answeredFirstTurn();
 
 		driver.stale = true;
 		await router.route(msg("failing one"));
@@ -2039,9 +1832,7 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 		escalateAfter = 0;
 		defaultModel = "fake/beta";
 		router = buildRouter();
-		await router.route(msg("fine first"));
-		await router.mailbox(ORIGIN).sweepIdle();
-		const driver = drivers[0] as SteerFailingDriver;
+		const driver = await answeredFirstTurn();
 
 		driver.stale = true;
 		for (const text of ["failing one", "failing two", "failing three"]) {
@@ -2149,8 +1940,7 @@ describe("mailbox: thread inherits channel model settings", () => {
 	const THREAD = `discord/ch/${CH_ID}/t/700000000000000123`;
 
 	test("a thread with no choice of its own applies the parent channel's model and thinking", async () => {
-		store.ensureOrigin(CHANNEL, sessionDirFor(join(dir, "sessions"), CHANNEL, 1));
-		store.setOriginSettings(CHANNEL, { model: "fake/beta", thinking: "high" });
+		chooseSettings(CHANNEL, { model: "fake/beta", thinking: "high" });
 		await router.route(msg("hello", { originKey: THREAD }));
 		const driver = drivers[0] as SteerFailingDriver;
 		expect(driver.calls.filter((c) => c.startsWith("setModel:"))).toEqual(["setModel:fake/beta"]);
@@ -2161,10 +1951,8 @@ describe("mailbox: thread inherits channel model settings", () => {
 	});
 
 	test("a thread's own choice wins field-by-field over the inherited one", async () => {
-		store.ensureOrigin(CHANNEL, sessionDirFor(join(dir, "sessions"), CHANNEL, 1));
-		store.setOriginSettings(CHANNEL, { model: "fake/beta", thinking: "high" });
-		store.ensureOrigin(THREAD, sessionDirFor(join(dir, "sessions"), THREAD, 1));
-		store.setOriginSettings(THREAD, { model: "fake/alpha" });
+		chooseSettings(CHANNEL, { model: "fake/beta", thinking: "high" });
+		chooseSettings(THREAD, { model: "fake/alpha" });
 		await router.route(msg("hello", { originKey: THREAD }));
 		const driver = drivers[0] as SteerFailingDriver;
 		expect(driver.calls.filter((c) => c.startsWith("setModel:"))).toEqual(["setModel:fake/alpha"]);
@@ -2184,37 +1972,28 @@ describe("mailbox: thread inherits channel model settings", () => {
 });
 
 describe("mailbox: monitor-pinned model settings", () => {
-	const addMonitor = (pins: { model?: "fake/alpha" | "fake/beta"; thinking?: "off" | "high" }) =>
-		store.monitors.addMonitor({
-			name: "brief",
-			trigger: { kind: "cron", schedule: "0 9 * * *", timezone: "UTC" },
-			instruction: "x",
-			overlap: "queue",
-			enabled: true,
-			...pins,
-		});
+	const pinnedOrigin = (pins: Pick<MonitorSpec, "model" | "thinking">) =>
+		monitorOrigin(addMonitor("brief", "0 9 * * *", pins).id);
 	const calls = (prefix: string) => (drivers[0] as SteerFailingDriver).calls.filter((c) => c.startsWith(prefix));
 
 	test("a monitor's model and thinking are applied when its child opens", async () => {
-		const origin = monitorOrigin(addMonitor({ model: "fake/beta", thinking: "high" }).id);
+		const origin = pinnedOrigin({ model: "fake/beta", thinking: "high" });
 		await router.route(msg("go", { originKey: origin }));
 		expect(calls("setModel:")).toEqual(["setModel:fake/beta"]);
 		expect(calls("setThinking:")).toEqual(["setThinking:high"]);
 	});
 
 	test("a monitor pin beats a conflicting origin-row value", async () => {
-		const origin = monitorOrigin(addMonitor({ model: "fake/beta", thinking: "high" }).id);
-		store.ensureOrigin(origin, sessionDirFor(join(dir, "sessions"), origin, 1));
-		store.setOriginSettings(origin, { model: "fake/alpha", thinking: "off" });
+		const origin = pinnedOrigin({ model: "fake/beta", thinking: "high" });
+		chooseSettings(origin, { model: "fake/alpha", thinking: "off" });
 		await router.route(msg("go", { originKey: origin }));
 		expect(calls("setModel:")).toEqual(["setModel:fake/beta"]);
 		expect(calls("setThinking:")).toEqual(["setThinking:high"]);
 	});
 
 	test("a null monitor field falls back to the origin row", async () => {
-		const origin = monitorOrigin(addMonitor({ model: "fake/beta" }).id);
-		store.ensureOrigin(origin, sessionDirFor(join(dir, "sessions"), origin, 1));
-		store.setOriginSettings(origin, { model: "fake/alpha", thinking: "off" });
+		const origin = pinnedOrigin({ model: "fake/beta" });
+		chooseSettings(origin, { model: "fake/alpha", thinking: "off" });
 		await router.route(msg("go", { originKey: origin }));
 		expect(calls("setModel:")).toEqual(["setModel:fake/beta"]);
 		expect(calls("setThinking:")).toEqual(["setThinking:off"]);
@@ -2222,15 +2001,14 @@ describe("mailbox: monitor-pinned model settings", () => {
 
 	test("a removed monitor behaves like a plain origin", async () => {
 		const origin = "monitor/mgone0000";
-		store.ensureOrigin(origin, sessionDirFor(join(dir, "sessions"), origin, 1));
-		store.setOriginSettings(origin, { model: "fake/alpha", thinking: "off" });
+		chooseSettings(origin, { model: "fake/alpha", thinking: "off" });
 		await router.route(msg("go", { originKey: origin }));
 		expect(calls("setModel:")).toEqual(["setModel:fake/alpha"]);
 		expect(calls("setThinking:")).toEqual(["setThinking:off"]);
 	});
 
 	test("a non-monitor origin ignores monitor pins", async () => {
-		addMonitor({ model: "fake/beta", thinking: "high" });
+		pinnedOrigin({ model: "fake/beta", thinking: "high" });
 		await router.route(msg("hello"));
 		expect(calls("setModel:")).toEqual([]);
 		expect(calls("setThinking:")).toEqual([]);
@@ -2240,36 +2018,36 @@ describe("mailbox: monitor-pinned model settings", () => {
 describe("mailbox: every stop-ended answer of a turn is delivered", () => {
 	const LONG = "✅ 완료 — 상세 보고\npersona.md 갱신, 브리핑 모니터 등록, wiki 토큰 확인.";
 	const SHORT = "보고는 앞 답변에서 끝났어.";
-	/** 2026-10-26 13:23 shape: long stop answer, todo reminder continues the turn, tool call, short stop answer. */
-	const reminderTurn: FakeTurnMessage[] = [
-		{ role: "assistant", text: LONG, stopReason: "stop" },
+	/** 2026-10-26 13:23 shape: a stop answer, a todo reminder continues the turn, a tool call, another stop answer. */
+	const reminded = (first: string, last: string): FakeTurnMessage[] => [
+		{ role: "assistant", text: first, stopReason: "stop" },
 		{ role: "developer", text: "<system-reminder> You stopped with 1 incomplete todo item(s)" },
 		{ role: "assistant", text: "todo를 정리할게.", stopReason: "toolUse" },
 		{ role: "toolResult", text: "ok" },
-		{ role: "assistant", text: SHORT, stopReason: "stop" },
+		{ role: "assistant", text: last, stopReason: "stop" },
 	];
-	const bodies = () => store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body);
+	const reminderTurn = reminded(LONG, SHORT);
+
+	/** One turn `text` on a child that plays `script`: the bodies delivered in the origin. */
+	async function deliveredFor(script: readonly FakeTurnMessage[], text = "x"): Promise<string[]> {
+		driverOptions = { script: () => script };
+		const mailbox = router.mailbox(ORIGIN);
+		await router.route(msg(text));
+		await mailbox.sweepIdle();
+		return delivered();
+	}
 
 	test("a reminder-continued turn delivers both answers in order in one delivery", async () => {
-		driverOptions = { script: () => reminderTurn };
-		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("report"));
-		await mailbox.sweepIdle();
-		expect(bodies()).toEqual([`${LONG}\n\n${SHORT}`]);
+		expect(await deliveredFor(reminderTurn, "report")).toEqual([`${LONG}\n\n${SHORT}`]);
 	});
 
 	test("an answer repeated right after itself is delivered once", async () => {
-		driverOptions = {
-			script: () => [
-				{ role: "assistant", text: "same", stopReason: "stop" },
-				{ role: "developer", text: "<system-reminder>" },
-				{ role: "assistant", text: " same ", stopReason: "stop" },
-			],
-		};
-		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("x"));
-		await mailbox.sweepIdle();
-		expect(bodies()).toEqual([" same "]);
+		const bodies = await deliveredFor([
+			{ role: "assistant", text: "same", stopReason: "stop" },
+			{ role: "developer", text: "<system-reminder>" },
+			{ role: "assistant", text: " same ", stopReason: "stop" },
+		]);
+		expect(bodies).toEqual([" same "]);
 	});
 
 	/** 2026-10-26 17:02 pay-linux shape: a 1497-char report, a todo reminder, then the same report re-written at 1507. */
@@ -2282,19 +2060,7 @@ describe("mailbox: every stop-ended answer of a turn is delivered", () => {
 		const first = REPORT.slice(0, 1497);
 		const second = `${first.slice(0, 700)} (재확인: OK)${first.slice(700)}`;
 		expect([first.length, second.length]).toEqual([1497, 1507]);
-		driverOptions = {
-			script: () => [
-				{ role: "assistant", text: first, stopReason: "stop" },
-				{ role: "developer", text: "<system-reminder> You stopped with 1 incomplete todo item(s)" },
-				{ role: "assistant", text: "todo를 정리할게.", stopReason: "toolUse" },
-				{ role: "toolResult", text: "ok" },
-				{ role: "assistant", text: second, stopReason: "stop" },
-			],
-		};
-		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("deploy"));
-		await mailbox.sweepIdle();
-		expect(bodies()).toEqual([second]);
+		expect(await deliveredFor(reminded(first, second), "deploy")).toEqual([second]);
 	});
 
 	test("two different reports of similar shape are both delivered", async () => {
@@ -2302,39 +2068,26 @@ describe("mailbox: every stop-ended answer of a turn is delivered", () => {
 			{ length: 30 },
 			(_, i) => `${i + 1}) wiki 토큰 점검 ${30 - i}: mcp.json 헤더·Bearer 응답 코드 기록, 재로그인 주기 메모.`,
 		).join("\n");
-		driverOptions = {
-			script: () => [
-				{ role: "assistant", text: REPORT, stopReason: "stop" },
-				{ role: "developer", text: "<system-reminder>" },
-				{ role: "assistant", text: other, stopReason: "stop" },
-			],
-		};
-		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("x"));
-		await mailbox.sweepIdle();
-		expect(bodies()).toEqual([`${REPORT}\n\n${other}`]);
+		const bodies = await deliveredFor([
+			{ role: "assistant", text: REPORT, stopReason: "stop" },
+			{ role: "developer", text: "<system-reminder>" },
+			{ role: "assistant", text: other, stopReason: "stop" },
+		]);
+		expect(bodies).toEqual([`${REPORT}\n\n${other}`]);
 	});
 
 	test("a single stop answer is delivered as before", async () => {
-		driverOptions = { script: () => [{ role: "assistant", text: "only answer", stopReason: "stop" }] };
-		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("x"));
-		await mailbox.sweepIdle();
-		expect(bodies()).toEqual(["only answer"]);
+		const bodies = await deliveredFor([{ role: "assistant", text: "only answer", stopReason: "stop" }]);
+		expect(bodies).toEqual(["only answer"]);
 	});
 
 	test("text between tool calls (toolUse) is not delivered", async () => {
-		driverOptions = {
-			script: () => [
-				{ role: "assistant", text: "파일을 볼게.", stopReason: "toolUse" },
-				{ role: "toolResult", text: "contents" },
-				{ role: "assistant", text: "done", stopReason: "stop" },
-			],
-		};
-		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("x"));
-		await mailbox.sweepIdle();
-		expect(bodies()).toEqual(["done"]);
+		const bodies = await deliveredFor([
+			{ role: "assistant", text: "파일을 볼게.", stopReason: "toolUse" },
+			{ role: "toolResult", text: "contents" },
+			{ role: "assistant", text: "done", stopReason: "stop" },
+		]);
+		expect(bodies).toEqual(["done"]);
 	});
 
 	test("a monitor origin answers with the last text only", async () => {
@@ -2362,7 +2115,7 @@ describe("mailbox: every stop-ended answer of a turn is delivered", () => {
 		const driver = drivers[0] as SteerFailingDriver;
 		driver.failEntriesSince = true;
 		await untilFinal(mailbox, driver, () => driver.release());
-		expect(bodies()).toEqual([SHORT]);
+		expect(delivered()).toEqual([SHORT]);
 		expect(logLines.some((line) => line.includes("level=warn event=answer_entries_failed"))).toBe(true);
 	});
 });
@@ -2393,6 +2146,21 @@ describe("mailbox: finished answers and wait notes reach the thread before the t
 		return { message, opRef, finish };
 	}
 
+	/** A stop answer `early`, a reminder, the wait note beside `wait`, then the final stop answer `final`. */
+	const noted = (early: string, final: string): FakeTurnMessage[] => [
+		{ role: "assistant", text: early, stopReason: "stop" },
+		{ role: "developer", text: "<system-reminder>" },
+		{ role: "assistant", text: NOTE, stopReason: "toolUse", toolCalls: ["wait"] },
+		{ role: "toolResult", text: "ok" },
+		{ role: "assistant", text: final, stopReason: "stop" },
+	];
+	/** The delivery rows of a turn that sent `early` and the wait note early and closed with `last`. */
+	const notedRows = (opRef: string, early: string, last: string) => [
+		[`${opRef}:interim:0`, early],
+		[`${opRef}:interim:1`, NOTE],
+		[opRef, last],
+	];
+
 	test("AC-1: the first stop answer and the wait note are recorded as :interim:0/:1 while the row stays dispatched", async () => {
 		const { message, opRef } = await heldTurn(waitTurn);
 		expect(rows()).toEqual([
@@ -2405,22 +2173,14 @@ describe("mailbox: finished answers and wait notes reach the thread before the t
 	test("AC-2: the turn end sends only the last stop answer under the turn op ref; every row is answered", async () => {
 		const { message, opRef, finish } = await heldTurn(waitTurn);
 		await finish();
-		expect(rows()).toEqual([
-			[`${opRef}:interim:0`, FIRST],
-			[`${opRef}:interim:1`, NOTE],
-			[opRef, LAST],
-		]);
+		expect(rows()).toEqual(notedRows(opRef, FIRST, LAST));
 		expect(store.getInbound(message.platformMessageId)?.state).toBe("answered");
 	});
 
 	test("AC-2: an already sent answer re-written (identical up to whitespace) is left out of the turn end body", async () => {
 		const rewritten = `${FIRST.replace(/ /g, "  ")}  `;
 		const { opRef, finish } = await heldTurn([
-			{ role: "assistant", text: FIRST, stopReason: "stop" },
-			{ role: "developer", text: "<system-reminder>" },
-			{ role: "assistant", text: NOTE, stopReason: "toolUse", toolCalls: ["wait"] },
-			{ role: "toolResult", text: "ok" },
-			{ role: "assistant", text: `\n${FIRST}\n`, stopReason: "stop" },
+			...noted(FIRST, `\n${FIRST}\n`),
 			{ role: "developer", text: "<system-reminder>" },
 			{ role: "assistant", text: rewritten, stopReason: "stop" },
 			{ role: "developer", text: "<system-reminder>" },
@@ -2428,27 +2188,13 @@ describe("mailbox: finished answers and wait notes reach the thread before the t
 		]);
 		// The re-written copies never go out a second time, early or at the turn end.
 		await finish();
-		expect(rows()).toEqual([
-			[`${opRef}:interim:0`, FIRST],
-			[`${opRef}:interim:1`, NOTE],
-			[opRef, LAST],
-		]);
+		expect(rows()).toEqual(notedRows(opRef, FIRST, LAST));
 	});
 
 	test("AC-2: a turn whose answers all went out early closes with the closing mark, not (응답 없음)", async () => {
-		const { message, opRef, finish } = await heldTurn([
-			{ role: "assistant", text: FIRST, stopReason: "stop" },
-			{ role: "developer", text: "<system-reminder>" },
-			{ role: "assistant", text: NOTE, stopReason: "toolUse", toolCalls: ["wait"] },
-			{ role: "toolResult", text: "ok" },
-			{ role: "assistant", text: `${FIRST}\n`, stopReason: "stop" },
-		]);
+		const { message, opRef, finish } = await heldTurn(noted(FIRST, `${FIRST}\n`));
 		await finish();
-		expect(rows()).toEqual([
-			[`${opRef}:interim:0`, FIRST],
-			[`${opRef}:interim:1`, NOTE],
-			[opRef, INTERIM_CLOSING],
-		]);
+		expect(rows()).toEqual(notedRows(opRef, FIRST, INTERIM_CLOSING));
 		expect(INTERIM_CLOSING).not.toBe(NO_ANSWER);
 		expect(store.getInbound(message.platformMessageId)?.state).toBe("answered");
 	});
@@ -2510,19 +2256,9 @@ describe("mailbox: finished answers and wait notes reach the thread before the t
 	];
 	for (const [label, early, changed] of CHANGED_FINALS) {
 		test(`a final that differs from an early answer by ${label} is delivered, not swallowed`, async () => {
-			const { opRef, finish } = await heldTurn([
-				{ role: "assistant", text: early, stopReason: "stop" },
-				{ role: "developer", text: "<system-reminder>" },
-				{ role: "assistant", text: NOTE, stopReason: "toolUse", toolCalls: ["wait"] },
-				{ role: "toolResult", text: "ok" },
-				{ role: "assistant", text: changed, stopReason: "stop" },
-			]);
+			const { opRef, finish } = await heldTurn(noted(early, changed));
 			await finish();
-			expect(rows()).toEqual([
-				[`${opRef}:interim:0`, early],
-				[`${opRef}:interim:1`, NOTE],
-				[opRef, changed],
-			]);
+			expect(rows()).toEqual(notedRows(opRef, early, changed));
 		});
 	}
 
@@ -2538,19 +2274,9 @@ describe("mailbox: finished answers and wait notes reach the thread before the t
 
 	test("an early answer with a secret-shaped token is not sent again at the turn end (stored bodies are masked)", async () => {
 		const keyed = `키는 xoxb-TEST-0-${"0".repeat(30)} 입니다.`;
-		const { opRef, finish } = await heldTurn([
-			{ role: "assistant", text: keyed, stopReason: "stop" },
-			{ role: "developer", text: "<system-reminder>" },
-			{ role: "assistant", text: NOTE, stopReason: "toolUse", toolCalls: ["wait"] },
-			{ role: "toolResult", text: "ok" },
-			{ role: "assistant", text: keyed, stopReason: "stop" },
-		]);
+		const { opRef, finish } = await heldTurn(noted(keyed, keyed));
 		await finish();
-		expect(rows()).toEqual([
-			[`${opRef}:interim:0`, redact(keyed)],
-			[`${opRef}:interim:1`, NOTE],
-			[opRef, INTERIM_CLOSING],
-		]);
+		expect(rows()).toEqual(notedRows(opRef, redact(keyed), INTERIM_CLOSING));
 	});
 
 	test("a turn without answer text still quotes (응답 없음) in a steered thread's pointer", async () => {

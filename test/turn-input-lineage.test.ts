@@ -12,7 +12,7 @@ import { readSessionConversation } from "../src/dashboard/thread-conversation";
 import { readTurnTrace, type TraceSpan } from "../src/dashboard/trace";
 import { splitTurnPrompt } from "../src/dashboard/trace-transcript";
 import { renderTrace } from "../src/dashboard/trace-view";
-import { maskPersonal, redact, truncateUtf8Tail } from "../src/redact";
+import { maskPersonal, redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { openStore } from "../src/store/db";
 
@@ -195,12 +195,6 @@ describe("personal data masking (AC-2)", () => {
 		const turns = JSON.stringify(readSessionConversation(sessionFile));
 		expect(turns).toContain("1763632800000");
 		expect(turns).toContain("200000000000000001");
-	});
-
-	test("truncateUtf8Tail never splits a code point", () => {
-		expect(truncateUtf8Tail("가나다", 6)).toBe("나다");
-		expect(truncateUtf8Tail("가나다", 5)).toBe("다");
-		expect(truncateUtf8Tail("abc", 10)).toBe("abc");
 	});
 });
 

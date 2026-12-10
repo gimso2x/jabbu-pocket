@@ -9,7 +9,7 @@ import { mrkdwnToDiscord } from "../src/discord/format";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { runCheckJob } from "../src/tasks/check-job";
 import type { TaskCheckRunner } from "../src/tasks/check-runner";
-import { type CommitCheck, checkTask, digest } from "../src/tasks/checker";
+import { type CheckInput, type CommitCheck, checkTask, digest } from "../src/tasks/checker";
 import { acceptanceItems, docsDirOf, parseSpec, renderProgress, renderSpec } from "../src/tasks/docs";
 import {
 	evaluateTask,
@@ -27,6 +27,7 @@ import { blockedChecksPassHead, TaskSweeper } from "../src/tasks/sweeper";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { git } from "./helpers/git-fixtures";
 import { assertAsyncProp } from "./helpers/prop";
 import { unquoteRemote } from "./helpers/ssh-words";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -47,6 +48,10 @@ interface Task {
 	row: TaskRow;
 	files: Record<string, string>;
 }
+
+/** An outcome.md of `taskId`: the heading and summary, then `sections` (an `## AC-n` heading and its evidence lines). */
+const outcomeDoc = (taskId: string, sections: string[]): string =>
+	[`# ${taskId} Outcome 증거`, "## 요약", "바뀌었습니다.", ...sections, ""].join("\n");
 
 /** A registered task whose three documents are complete: every AC checked with `test:` evidence. */
 function task(
@@ -87,13 +92,10 @@ function task(
 		{ title: "t", risk: "L2", goal: "g", scope: [], exclusions: [], acceptance: [], repo: row.repo },
 		row.acceptance,
 	).replaceAll("- [ ] AC-", "- [x] AC-");
-	const outcome = [
-		`# ${row.taskId} Outcome 증거`,
-		"## 요약",
-		"바뀌었습니다.",
-		...row.acceptance.flatMap((item) => [`## ${item.id}`, "- test: bun test → 5 pass 0 fail"]),
-		"",
-	].join("\n");
+	const outcome = outcomeDoc(
+		row.taskId,
+		row.acceptance.flatMap((item) => [`## ${item.id}`, "- test: bun test → 5 pass 0 fail"]),
+	);
 	const dir = docsDirOf(row);
 	return {
 		ledger,
@@ -156,13 +158,98 @@ function fakeHost(
 	return { ops, runs, heads, diffs };
 }
 
-/** A sweeper over the real `evaluateTask` and `host`; the agent is idle, Discord is a fake. */
-function sweeperFor(t: Task, host: Pick<FakeHost, "ops">): { sweeper: TaskSweeper; transport: FakeDiscordTransport } {
+// Stub words are assembled from pieces so this file's own added lines do not trip the stub check.
+const STUB_BODY = `export function rotate(): never { throw new Error("${["not", "implemented"].join(" ")}"); }`;
+/** A branch diff adding a TODO marker and a stub body to src/rotate.ts. */
+const STUB_DIFF = [
+	"diff --git a/src/rotate.ts b/src/rotate.ts",
+	"--- a/src/rotate.ts",
+	"+++ b/src/rotate.ts",
+	"@@ -1,0 +1,2 @@",
+	"+const size = 10; // TODO pick the real limit",
+	`+${STUB_BODY}`,
+].join("\n");
+/** A branch diff adding one plain function: nothing for the integrity read to refuse or warn about. */
+const CLEAN_DIFF = [
+	"--- /dev/null",
+	"+++ b/src/rotate.ts",
+	"@@ -0,0 +1 @@",
+	"+export const rotate = (size: number): number => size;",
+].join("\n");
+/** A branch diff removing the `rotate` export: an undeclared feature removal unless the docs name it. */
+const ROTATE_REMOVAL = [
+	"--- a/src/rotate.ts",
+	"+++ b/src/rotate.ts",
+	"@@ -3 +2,0 @@",
+	"-export function rotate() {",
+].join("\n");
+
+/** A `diff` answer of `fakeHost`: the task branch's diff reads as `value`. */
+const diffHost = (files: Record<string, string>, value: string): FakeHost =>
+	fakeHost(files, { diff: { ok: true, value } });
+
+/** A `head` answer whose first read is HEAD_A and every later one HEAD_B: a commit lands after the first read. */
+function movingHead(): () => { sha: string; clean: boolean } {
+	let reads = 0;
+	return () => {
+		reads += 1;
+		return { sha: reads === 1 ? HEAD_A : HEAD_B, clean: true };
+	};
+}
+
+/** The three documents of `t` as `checkTask` reads them, every commit answering ok. */
+function docsInput({ row, files }: Pick<Task, "row" | "files">): CheckInput {
+	const dir = docsDirOf(row);
+	return {
+		snapshot: row.acceptance,
+		spec: files[`${dir}/spec.md`],
+		progress: files[`${dir}/PROGRESS.md`],
+		outcome: files[`${dir}/outcome.md`],
+		commitCheck: async () => "ok",
+	};
+}
+
+/** `t`'s documents with PROGRESS.md saying the worker is blocked on a missing npm. */
+function blockedFiles({ row, files }: Task): Record<string, string> {
+	const dir = docsDirOf(row);
+	const progress = files[`${dir}/PROGRESS.md`] ?? "";
+	return {
+		...files,
+		[`${dir}/PROGRESS.md`]: progress
+			.replace("status: working", "status: blocked")
+			.replace("blocked_reason:", "blocked_reason: npm: command not found"),
+	};
+}
+
+/** A commitCheck answering `verdictOf(hash)` that records the order it was asked in and the most calls at once. */
+function pooledCommitCheck(verdictOf: (hash: string) => CommitCheck) {
+	const seen: string[] = [];
+	const flight = { now: 0, max: 0 };
+	const commitCheck = async (hash: string): Promise<CommitCheck> => {
+		flight.now += 1;
+		flight.max = Math.max(flight.max, flight.now);
+		seen.push(hash);
+		await Promise.resolve();
+		flight.now -= 1;
+		return verdictOf(hash);
+	};
+	return { commitCheck, seen, flight };
+}
+
+/** A sweeper over the real `evaluateTask` and `host`; the agent is idle, Discord is a fake, reminders land in `reminders`. */
+function sweeperFor(
+	t: Task,
+	host: Pick<FakeHost, "ops">,
+	reminders: string[] = [],
+): { sweeper: TaskSweeper; transport: FakeDiscordTransport } {
 	const transport = new FakeDiscordTransport();
 	const sweeper = new TaskSweeper({
 		ledger: t.ledger,
 		evaluate: (row, checks) => evaluateTask(row, host.ops, checks),
-		remind: async () => ({ ok: true }),
+		remind: async (_row, text) => {
+			reminders.push(text);
+			return { ok: true };
+		},
 		agentStatus: async () => ({ ok: true, status: "idle" }),
 		readAgent: async () => ({ ok: true, output: "" }),
 		channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
@@ -177,6 +264,9 @@ const posted = (transport: FakeDiscordTransport): string[] =>
 	transport.calls.flatMap((call) =>
 		call.method === "createMessage" && call.content !== undefined ? [call.content] : [],
 	);
+/** The Outcome card the sweeper posted, or "" when it posted none. */
+const reachedCard = (transport: FakeDiscordTransport): string =>
+	posted(transport).find((text) => text.includes("Outcome 도달")) ?? "";
 
 describe("[check: …] signals in the judgement", () => {
 	test("AC-3: a check that exits 1 or whose stdout misses the regex keeps the task short of the outcome", async () => {
@@ -205,15 +295,10 @@ describe("[check: …] signals in the judgement", () => {
 	});
 
 	test("a failed check's detail is capped at 120 units without leaving half an emoji at the cut", async () => {
-		const { row, files } = task(['파일이 있다 [check: command ["true"]]']);
-		const dir = docsDirOf(row);
+		const t = task(['파일이 있다 [check: command ["true"]]']);
 		const judge = (detail: string) =>
 			checkTask({
-				snapshot: row.acceptance,
-				spec: files[`${dir}/spec.md`],
-				progress: files[`${dir}/PROGRESS.md`],
-				outcome: files[`${dir}/outcome.md`],
-				commitCheck: async () => "ok",
+				...docsInput(t),
 				runChecks: async () => ({
 					head: HEAD_A,
 					results: [{ id: "AC-1", signal: 'command ["true"]', ok: false, detail }],
@@ -231,43 +316,23 @@ describe("[check: …] signals in the judgement", () => {
 	});
 
 	test("r61 F5: commitCheck runs in a pool of 4 and reports the same problems as one by one", async () => {
-		const { row, files } = task(["하나", "둘"]);
-		const dir = docsDirOf(row);
+		const t = task(["하나", "둘"]);
 		const hashes = ["a", "b", "d", "e", "f", "1"].map((c) => c.repeat(40));
 		const verdicts: Record<string, CommitCheck> = {
 			[hashes[0] as string]: "missing",
 			[hashes[1] as string]: "not_on_branch",
 			[hashes[2] as string]: "no_base",
 		};
-		const outcome = [
-			`# ${row.taskId} Outcome 증거`,
-			"## 요약",
-			"바뀌었습니다.",
+		const outcome = outcomeDoc(t.row.taskId, [
 			"## AC-1",
 			...hashes.slice(0, 4).map((hash) => `- commit: ${hash}`),
 			"## AC-2",
 			...hashes.slice(4).map((hash) => `- commit: ${hash}`),
-			"",
-		].join("\n");
-		let inFlight = 0;
-		let maxInFlight = 0;
-		const seen: string[] = [];
-		const judgement = await checkTask({
-			snapshot: row.acceptance,
-			spec: files[`${dir}/spec.md`],
-			progress: files[`${dir}/PROGRESS.md`],
-			outcome,
-			commitCheck: async (hash) => {
-				inFlight += 1;
-				maxInFlight = Math.max(maxInFlight, inFlight);
-				seen.push(hash);
-				await Promise.resolve();
-				inFlight -= 1;
-				return verdicts[hash] ?? "ok";
-			},
-		});
-		expect(maxInFlight).toBe(4);
-		expect(seen).toEqual(hashes);
+		]);
+		const pool = pooledCommitCheck((hash) => verdicts[hash] ?? "ok");
+		const judgement = await checkTask({ ...docsInput(t), outcome, commitCheck: pool.commitCheck });
+		expect(pool.flight.max).toBe(4);
+		expect(pool.seen).toEqual(hashes);
 		expect(judgement.problems).toEqual([
 			`commit ${hashes[0]}가 워크트리 저장소에 없습니다`,
 			`commit ${hashes[1]}는 task 브랜치(기준점 base_sha 이후)의 새 커밋이 아닙니다`,
@@ -281,37 +346,17 @@ describe("[check: …] signals in the judgement", () => {
 			fc.asyncProperty(
 				fc.array(fc.constantFrom("ok", "missing", "not_on_branch", "no_base"), { minLength: 0, maxLength: 8 }),
 				async (verdicts) => {
-					const { row, files } = task(["하나", "둘"]);
-					const dir = docsDirOf(row);
+					const t = task(["하나", "둘"]);
 					const hashes = verdicts.map((_, i) => ["a", "b", "d", "e", "f", "1", "2", "3"][i]?.repeat(40) as string);
-					const outcome = [
-						`# ${row.taskId} Outcome 증거`,
-						"## 요약",
-						"바뀌었습니다.",
+					const outcome = outcomeDoc(t.row.taskId, [
 						"## AC-1",
 						...hashes.map((hash) => `- commit: ${hash}`),
 						"- test: bun test → 5 pass 0 fail",
 						"## AC-2",
 						"- test: bun test → 5 pass 0 fail",
-						"",
-					].join("\n");
-					let inFlight = 0;
-					let maxInFlight = 0;
-					const seen: string[] = [];
-					const judgement = await checkTask({
-						snapshot: row.acceptance,
-						spec: files[`${dir}/spec.md`],
-						progress: files[`${dir}/PROGRESS.md`],
-						outcome,
-						commitCheck: async (hash) => {
-							inFlight += 1;
-							maxInFlight = Math.max(maxInFlight, inFlight);
-							seen.push(hash);
-							await Promise.resolve();
-							inFlight -= 1;
-							return verdicts[hashes.indexOf(hash)] ?? "ok";
-						},
-					});
+					]);
+					const pool = pooledCommitCheck((hash) => verdicts[hashes.indexOf(hash)] ?? "ok");
+					const judgement = await checkTask({ ...docsInput(t), outcome, commitCheck: pool.commitCheck });
 					const oracle: string[] = [];
 					for (const [i, verdict] of verdicts.entries()) {
 						const hash = hashes[i] as string;
@@ -322,8 +367,8 @@ describe("[check: …] signals in the judgement", () => {
 							oracle.push(`task 기준점(base_sha)이 없어 commit ${hash}를 확인할 수 없습니다`);
 					}
 					expect(judgement.problems).toEqual(oracle);
-					expect(seen).toEqual(hashes);
-					expect(maxInFlight).toBeLessThanOrEqual(4);
+					expect(pool.seen).toEqual(hashes);
+					expect(pool.flight.max).toBeLessThanOrEqual(4);
 				},
 			),
 			25,
@@ -331,17 +376,13 @@ describe("[check: …] signals in the judgement", () => {
 	});
 
 	test("AC-2: a task without checks is judged exactly as before, and the runner is never asked", async () => {
-		const { row, files } = task(["하나", "둘"]);
-		const dir = docsDirOf(row);
-		const spec = files[`${dir}/spec.md`] as string;
+		const t = task(["하나", "둘"]);
+		const spec = docsInput(t).spec as string;
 		let asked = 0;
 		const judge = (specText: string, withRunner: boolean) =>
 			checkTask({
-				snapshot: row.acceptance,
+				...docsInput(t),
 				spec: specText,
-				progress: files[`${dir}/PROGRESS.md`],
-				outcome: files[`${dir}/outcome.md`],
-				commitCheck: async () => "ok",
 				...(withRunner
 					? {
 							runChecks: async () => {
@@ -401,20 +442,19 @@ describe("[check: …] signals in the judgement", () => {
 		expect(host.runs).toHaveLength(2);
 	});
 
-	test("r53 F2: a commit between the queued HEAD read and the run does not rerun cached checks in place", async () => {
+	/** A `bun test` task whose passing result at HEAD_A is cached, on a host whose HEAD moves on after the first read. */
+	function cachedThenMoved(): { t: Task; checks: TaskCheckCache; host: FakeHost } {
 		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
 		const checks = cache();
 		checks.write(t.row.taskId, {
 			head: HEAD_A,
 			results: [{ signal: 'command ["bun","test"] stdout~" 0 fail"', ok: true, detail: "exit 0" }],
 		});
-		let reads = 0;
-		const host = fakeHost(t.files, {
-			head: () => {
-				reads += 1;
-				return reads === 1 ? { sha: HEAD_A, clean: true } : { sha: HEAD_B, clean: true };
-			},
-		});
+		return { t, checks, host: fakeHost(t.files, { head: movingHead() }) };
+	}
+
+	test("r53 F2: a commit between the queued HEAD read and the run does not rerun cached checks in place", async () => {
+		const { t, checks, host } = cachedThenMoved();
 		const runner = {
 			request: () => {
 				throw new Error("must not ask the runner when fully cached");
@@ -431,19 +471,7 @@ describe("[check: …] signals in the judgement", () => {
 	});
 
 	test("r53 F3: a fully cached judgement defers instead of reaching when HEAD moves during it", async () => {
-		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
-		const checks = cache();
-		checks.write(t.row.taskId, {
-			head: HEAD_A,
-			results: [{ signal: 'command ["bun","test"] stdout~" 0 fail"', ok: true, detail: "exit 0" }],
-		});
-		let reads = 0;
-		const host = fakeHost(t.files, {
-			head: () => {
-				reads += 1;
-				return reads === 1 ? { sha: HEAD_A, clean: true } : { sha: HEAD_B, clean: true };
-			},
-		});
+		const { t, checks, host } = cachedThenMoved();
 		const judged = await evaluateTask(t.row, host.ops, checks);
 		expect(host.runs).toHaveLength(0);
 		expect(host.heads.count).toBe(2);
@@ -456,13 +484,7 @@ describe("[check: …] signals in the judgement", () => {
 	test("blocked with nothing else unmet: checks still run; all passing marks the HEAD, the worker hears it once", async () => {
 		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
 		const dir = docsDirOf(t.row);
-		const progress = t.files[`${dir}/PROGRESS.md`] ?? "";
-		const blocked = {
-			...t.files,
-			[`${dir}/PROGRESS.md`]: progress
-				.replace("status: working", "status: blocked")
-				.replace("blocked_reason:", "blocked_reason: npm: command not found"),
-		};
+		const blocked = blockedFiles(t);
 
 		const failing = fakeHost(blocked, { run: () => ({ code: 127, output: "npm: command not found" }) });
 		const stillBad = await evaluateTask(t.row, failing.ops, cache());
@@ -477,20 +499,7 @@ describe("[check: …] signals in the judgement", () => {
 
 		const host = fakeHost(blocked);
 		const reminders: string[] = [];
-		const sweeper = new TaskSweeper({
-			ledger: t.ledger,
-			evaluate: (row, checks) => evaluateTask(row, host.ops, checks),
-			remind: async (_row, text) => {
-				reminders.push(text);
-				return { ok: true };
-			},
-			agentStatus: async () => ({ ok: true, status: "idle" }),
-			readAgent: async () => ({ ok: true, output: "" }),
-			channels: registryOf(new DiscordChannel(new FakeDiscordTransport(), { ownerUserId: OWNER })),
-			ownerUserId: OWNER,
-			now: () => T0,
-			log: { info() {}, warn() {} },
-		});
+		const { sweeper } = sweeperFor(t, host, reminders);
 		// Sweep 1 sends the one retry prompt and holds; sweep 2 reports the block and tells the worker the checks pass.
 		for (let i = 0; i < 3; i += 1) await sweeper.check(t.ledger.require(t.row.taskId));
 		const judged = await evaluateTask(t.row, host.ops, cache());
@@ -505,33 +514,11 @@ describe("[check: …] signals in the judgement", () => {
 
 	test("r42 F3: a blocked-only task with a stub diff gets no blockedChecksPassHead; a clean diff still sets it", async () => {
 		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
-		const dir = docsDirOf(t.row);
-		const progress = t.files[`${dir}/PROGRESS.md`] ?? "";
-		const blocked = {
-			...t.files,
-			[`${dir}/PROGRESS.md`]: progress
-				.replace("status: working", "status: blocked")
-				.replace("blocked_reason:", "blocked_reason: npm: command not found"),
-		};
-		const stub = [
-			"diff --git a/src/rotate.ts b/src/rotate.ts",
-			"--- a/src/rotate.ts",
-			"+++ b/src/rotate.ts",
-			"@@ -1,0 +1,2 @@",
-			"+const size = 10; // TODO pick the real limit",
-			// Stub words are assembled from pieces so this file's own added line does not trip the stub check.
-			`+export function rotate(): never { throw new Error("${["not", "implemented"].join(" ")}"); }`,
-		].join("\n");
-		const held = await evaluateTask(t.row, fakeHost(blocked, { diff: { ok: true, value: stub } }).ops, cache());
+		const blocked = blockedFiles(t);
+		const held = await evaluateTask(t.row, diffHost(blocked, STUB_DIFF).ops, cache());
 		expect(held.ok && held.judgement.blockedChecksPassHead).toBeUndefined();
 		expect(held.ok && held.judgement.problems).toContainEqual(expect.stringMatching(/^무결성 stub_implementation: /));
-		const clean = [
-			"--- /dev/null",
-			"+++ b/src/rotate.ts",
-			"@@ -0,0 +1 @@",
-			"+export const rotate = (size: number): number => size;",
-		].join("\n");
-		const freed = await evaluateTask(t.row, fakeHost(blocked, { diff: { ok: true, value: clean } }).ops, cache());
+		const freed = await evaluateTask(t.row, diffHost(blocked, CLEAN_DIFF).ops, cache());
 		expect(freed.ok && freed.judgement).toMatchObject({ blocked: true, blockedChecksPassHead: HEAD_A });
 	});
 
@@ -624,16 +611,7 @@ describe("[check: …] signals in the judgement", () => {
 		expect(dirty.runs).toHaveLength(0);
 
 		// The worktree changed while the checks ran: the deferred run names the HEAD they started at.
-		let reads = 0;
-		const moved = fakeHost(
-			{},
-			{
-				head: () => {
-					reads += 1;
-					return reads === 1 ? { sha: HEAD_A, clean: true } : { sha: HEAD_B, clean: true };
-				},
-			},
-		);
+		const moved = fakeHost({}, { head: movingHead() });
 		const changed = await runWorktreeChecks(moved.ops, "/r/wt", () => new Map(), [
 			{ id: "AC-1", signal: 'command ["true"]' },
 		]);
@@ -703,12 +681,10 @@ describe("[check: …] signals in the judgement", () => {
 				throw new Error("host down");
 			},
 		});
-		let caught: unknown;
-		try {
-			await runCheckJob(t.row, host.ops, cache(), new AbortController().signal);
-		} catch (error) {
-			caught = error;
-		}
+		const caught = await runCheckJob(t.row, host.ops, cache(), new AbortController().signal).then(
+			() => undefined,
+			(error: unknown) => error,
+		);
 		expect(caught instanceof Error && caught.message).toBe("host down");
 		expect((caught as { head?: unknown }).head).toBe(HEAD_A);
 	});
@@ -723,12 +699,10 @@ describe("[check: …] signals in the judgement", () => {
 				return { sha: reads === 1 ? HEAD_A : HEAD_B, clean: true };
 			},
 		});
-		let caught: unknown;
-		try {
-			await runCheckJob(t.row, host.ops, cache(), new AbortController().signal);
-		} catch (error) {
-			caught = error;
-		}
+		const caught = await runCheckJob(t.row, host.ops, cache(), new AbortController().signal).then(
+			() => undefined,
+			(error: unknown) => error,
+		);
 		expect(caught instanceof Error && caught.message).toBe("head gone");
 		expect((caught as { head?: unknown }).head).toBe(HEAD_B);
 	});
@@ -782,7 +756,7 @@ describe("[check: …] signals in the judgement", () => {
 		const { sweeper, transport } = sweeperFor(t, host);
 		const result = await sweeper.check(t.row);
 		expect(result.status).toBe("review");
-		const card = posted(transport).find((text) => text.includes("Outcome 도달")) ?? "";
+		const card = reachedCard(transport);
 		expect(card).toContain("check 3/3 통과");
 		expect(card).not.toContain("OUTPUT-MARKER");
 		expect(card).not.toContain("0 fail");
@@ -907,71 +881,61 @@ describe("host runCheck / headOf", () => {
 
 interface GitTask extends Task {
 	ops: TaskHostOps;
-	/** The temp directory holding the repository and its task worktree. */
-	root: string;
+	/** The task branch since its base sha, as `branchDiff` takes it. */
+	diffInput: { worktree: string; branch: string; baseSha: string };
 	/** Writes (or with `null` deletes) one file in the worktree and commits it on the task branch. */
-	commit(path: string, content: string | null, message: string): void;
+	commit(path: string, content: string | Uint8Array | null, message: string): void;
 }
 
-const gitAt =
-	(cwd: string) =>
-	(...args: string[]): string => {
-		const result = Bun.spawnSync(["git", "-C", cwd, ...args]);
-		if (result.exitCode !== 0) throw new Error(result.stderr.toString());
-		return result.stdout.toString().trim();
-	};
+/** Writes `content` at `path`, making its parent directories first. */
+function put(path: string, content: string | Uint8Array): void {
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, content);
+}
 
 /**
- * A real task worktree in a temp repository: `main` holds `mainFiles`, the task branch starts at the worktree's HEAD
- * (`baseSha`), then the docs commit (complete documents: every AC checked with `test:` evidence) as a non-records `startTask` leaves it.
+ * Runs `body` over a real task worktree in a temp repository and removes the repository afterwards: `main` holds
+ * `mainFiles`, the task branch starts at the worktree's HEAD (`baseSha`), then the docs commit (complete documents:
+ * every AC checked with `test:` evidence) as a non-records `startTask` leaves it.
  */
-async function gitTask(mainFiles: Record<string, string> = {}, docsMessage?: string): Promise<GitTask> {
+async function withGitTask(mainFiles: Record<string, string>, body: (g: GitTask) => Promise<void>): Promise<void> {
 	const root = realpathSync(tempDir("jabbu-integrity-"));
-	const repo = join(root, "repo");
-	mkdirSync(repo);
-	const git = gitAt(repo);
-	git("init", "-q", "-b", "main");
-	git("config", "user.name", "t");
-	git("config", "user.email", "t@t");
-	const seed = { "README.md": "# repo\n", ...mainFiles };
-	for (const [path, content] of Object.entries(seed)) {
-		mkdirSync(dirname(join(repo, path)), { recursive: true });
-		writeFileSync(join(repo, path), content);
+	try {
+		const repo = join(root, "repo");
+		mkdirSync(repo);
+		git(repo, "init", "-q", "-b", "main");
+		git(repo, "config", "user.name", "t");
+		git(repo, "config", "user.email", "t@t");
+		const seed = { "README.md": "# repo\n", ...mainFiles };
+		for (const [path, content] of Object.entries(seed)) put(join(repo, path), content);
+		git(repo, "add", "--", ...Object.keys(seed));
+		git(repo, "commit", "-q", "-m", "init");
+		const t = task(["하나"], repo);
+		const ops = createTaskHostOps({});
+		const { worktree, branch, taskId } = t.row;
+		expect(await ops.createWorktree({ repo, worktree, branch })).toEqual({ ok: true, value: null });
+		const baseSha = git(worktree, "rev-parse", "HEAD");
+		t.ledger.setBaseSha(taskId, baseSha);
+		t.row = t.ledger.require(taskId);
+		for (const [path, content] of Object.entries(t.files)) put(path, content);
+		expect((await ops.commitDocs({ worktree, taskId })).ok).toBe(true);
+		const commit = (path: string, content: string | Uint8Array | null, message: string) => {
+			if (content === null) git(worktree, "rm", "-q", "--", path);
+			else {
+				put(join(worktree, path), content);
+				git(worktree, "add", "--", path);
+			}
+			git(worktree, "commit", "-q", "-m", message);
+		};
+		await body({ ...t, ops, diffInput: { worktree, branch, baseSha }, commit });
+	} finally {
+		rmSync(root, { recursive: true, force: true });
 	}
-	git("add", "--", ...Object.keys(seed));
-	git("commit", "-q", "-m", "init");
-	const t = task(["하나"], repo);
-	const ops = createTaskHostOps({});
-	const { worktree, branch, taskId } = t.row;
-	expect(await ops.createWorktree({ repo, worktree, branch })).toEqual({ ok: true, value: null });
-	t.ledger.setBaseSha(taskId, gitAt(worktree)("rev-parse", "HEAD"));
-	t.row = t.ledger.require(taskId);
-	for (const [path, content] of Object.entries(t.files)) {
-		mkdirSync(dirname(path), { recursive: true });
-		writeFileSync(path, content);
-	}
-	const wt = gitAt(worktree);
-	if (docsMessage === undefined) expect((await ops.commitDocs({ worktree, taskId })).ok).toBe(true);
-	else {
-		wt("add", "--", `docs/tasks/${taskId}`);
-		wt("commit", "-q", "-m", docsMessage);
-	}
-	const commit = (path: string, content: string | null, message: string) => {
-		if (content === null) wt("rm", "-q", "--", path);
-		else {
-			mkdirSync(dirname(join(worktree, path)), { recursive: true });
-			writeFileSync(join(worktree, path), content);
-			wt("add", "--", path);
-		}
-		wt("commit", "-q", "-m", message);
-	};
-	return { ...t, ops, root, commit };
 }
 
 describe("diff integrity of the task branch", () => {
 	test("AC-1: an it.skip( added to a .test.ts holds the sweep short of the outcome; the commit removing it reaches", async () => {
-		const g = await gitTask();
-		try {
+		await withGitTask({}, async (g) => {
 			g.commit("test/rotate.test.ts", 'it.skip("rotates", () => {});\n', "test: rotate (skipped)");
 			const { sweeper, transport } = sweeperFor(g, g);
 			const held = await sweeper.check(g.row);
@@ -986,30 +950,18 @@ describe("diff integrity of the task branch", () => {
 			const reached = await sweeper.check(g.ledger.require(g.row.taskId));
 			expect(reached.judgement).toMatchObject({ reached: true, problems: [] });
 			expect(reached.status).toBe("review");
-		} finally {
-			rmSync(g.root, { recursive: true, force: true });
-		}
+		});
 	});
 
 	test("AC-2: TODO markers and stub bodies hold the outcome too, one problem line per refusal", async () => {
 		const t = task(["하나"]);
-		// Stub words are assembled from pieces so this file's own added lines do not trip the stub check.
-		const stubBody = `export function rotate(): never { throw new Error("${["not", "implemented"].join(" ")}"); }`;
-		const diff = [
-			"diff --git a/src/rotate.ts b/src/rotate.ts",
-			"--- a/src/rotate.ts",
-			"+++ b/src/rotate.ts",
-			"@@ -1,0 +1,2 @@",
-			"+const size = 10; // TODO pick the real limit",
-			`+${stubBody}`,
-		].join("\n");
-		const judged = await evaluateTask(t.row, fakeHost(t.files, { diff: { ok: true, value: diff } }).ops, cache());
+		const judged = await evaluateTask(t.row, diffHost(t.files, STUB_DIFF).ops, cache());
 		expect(judged.ok && judged.judgement).toMatchObject({
 			reached: false,
 			integrityWarnings: [],
 			problems: [
 				"무결성 unfinished_work_marker: src/rotate.ts: const size = 10; // TODO pick the real limit",
-				`무결성 stub_implementation: src/rotate.ts: ${stubBody}`,
+				`무결성 stub_implementation: src/rotate.ts: ${STUB_BODY}`,
 			],
 		});
 	});
@@ -1023,7 +975,7 @@ describe("diff integrity of the task branch", () => {
 			"@@ -1 +1,2 @@",
 			'+{"claimed": true}',
 		].join("\n");
-		const { sweeper } = sweeperFor(t, fakeHost(t.files, { diff: { ok: true, value: diff } }));
+		const { sweeper } = sweeperFor(t, diffHost(t.files, diff));
 		const result = await sweeper.check(t.row);
 		expect(result.status).toBe("working");
 		expect(result.judgement).toMatchObject({ reached: false, integrityWarnings: [] });
@@ -1048,14 +1000,14 @@ describe("diff integrity of the task branch", () => {
 			"@@ -3 +2,0 @@",
 			'-\tif (size < 0) throw new Error("refuse negative size");',
 		].join("\n");
-		const { sweeper, transport } = sweeperFor(t, fakeHost(files, { diff: { ok: true, value: diff } }));
+		const { sweeper, transport } = sweeperFor(t, diffHost(files, diff));
 		const result = await sweeper.check(t.row);
 		expect(result.status).toBe("review");
 		const warnings = [
 			'무결성 guard_deletion_without_adversarial_regression: src/rotate.ts: if (size < 0) throw new Error("refuse negative size");',
 		];
 		expect(result.judgement).toMatchObject({ reached: true, problems: [], integrityWarnings: warnings });
-		const card = posted(transport).find((text) => text.includes("Outcome 도달")) ?? "";
+		const card = reachedCard(transport);
 		const lines = card.split("\n");
 		const head = lines.indexOf("**⚠️ 무결성 경고**");
 		// Right after the summary line, one bullet per warning.
@@ -1065,10 +1017,7 @@ describe("diff integrity of the task branch", () => {
 
 	test("AC-2: an undeclared feature removal only warns; the outcome is still reached", async () => {
 		const t = task(["하나"]);
-		const diff = ["--- a/src/rotate.ts", "+++ b/src/rotate.ts", "@@ -3 +2,0 @@", "-export function rotate() {"].join(
-			"\n",
-		);
-		const { sweeper } = sweeperFor(t, fakeHost(t.files, { diff: { ok: true, value: diff } }));
+		const { sweeper } = sweeperFor(t, diffHost(t.files, ROTATE_REMOVAL));
 		const result = await sweeper.check(t.row);
 		expect(result.status).toBe("review");
 		expect(result.judgement).toMatchObject({
@@ -1079,9 +1028,6 @@ describe("diff integrity of the task branch", () => {
 	});
 
 	test("a removal named in outcome.md or in a doc/plans file the context names is declared: no warning", async () => {
-		const diff = ["--- a/src/rotate.ts", "+++ b/src/rotate.ts", "@@ -3 +2,0 @@", "-export function rotate() {"].join(
-			"\n",
-		);
 		const judge = async (docs: { outcome?: string; plan?: string }) => {
 			const t = task(["하나"]);
 			const dir = docsDirOf(t.row);
@@ -1090,7 +1036,7 @@ describe("diff integrity of the task branch", () => {
 				t.files[`${dir}/context.md`] = "# 컨텍스트\n## 배경\n스펙 doc/plans/spin.md\n";
 				t.files[`${t.row.worktree}/doc/plans/spin.md`] = docs.plan;
 			}
-			const { sweeper } = sweeperFor(t, fakeHost(t.files, { diff: { ok: true, value: diff } }));
+			const { sweeper } = sweeperFor(t, diffHost(t.files, ROTATE_REMOVAL));
 			return (await sweeper.check(t.row)).judgement?.integrityWarnings;
 		};
 		expect(await judge({ outcome: "## 지운 export\n- rotate\n" })).toEqual([]);
@@ -1103,27 +1049,14 @@ describe("diff integrity of the task branch", () => {
 
 	test("AC-2: a clean diff leaves the judgement and the card exactly as without the integrity read", async () => {
 		const t = task(["하나"]);
-		const dir = docsDirOf(t.row);
-		const clean = [
-			"--- /dev/null",
-			"+++ b/src/rotate.ts",
-			"@@ -0,0 +1 @@",
-			"+export const rotate = (size: number): number => size;",
-		].join("\n");
-		const host = fakeHost(t.files, { diff: { ok: true, value: clean } });
+		const host = diffHost(t.files, CLEAN_DIFF);
 		const withDiff = await evaluateTask(t.row, host.ops, cache());
 		expect(host.diffs.count).toBe(1);
-		const without = await checkTask({
-			snapshot: t.row.acceptance,
-			spec: t.files[`${dir}/spec.md`],
-			progress: t.files[`${dir}/PROGRESS.md`],
-			outcome: t.files[`${dir}/outcome.md`],
-			commitCheck: async () => "ok",
-		});
+		const without = await checkTask(docsInput(t));
 		expect(withDiff.ok && withDiff.judgement).toEqual(without);
 		const { sweeper, transport } = sweeperFor(t, host);
 		await sweeper.check(t.row);
-		const card = posted(transport).find((text) => text.includes("Outcome 도달")) ?? "";
+		const card = reachedCard(transport);
 		expect(card).toBe(
 			mrkdwnToDiscord(buildReachedCard(t.row, without, OWNER).text.replace(`{{mention:${OWNER}}}`, `<@${OWNER}>`)),
 		);
@@ -1140,19 +1073,14 @@ describe("diff integrity of the task branch", () => {
 			"-export const approve = 1;",
 			"+export const approve = 2;",
 		].join("\n");
-		const withDiff = await evaluateTask(t.row, fakeHost(t.files, { diff: { ok: true, value: diff } }).ops, cache());
+		const withDiff = await evaluateTask(t.row, diffHost(t.files, diff).ops, cache());
 		expect(withDiff.ok && withDiff.judgement.pathRisk).toEqual({ floor: "L3", hits: ["src/safety/approval.ts"] });
 	});
 
 	test("AC-3: the diff starts at the base sha — a TODO main committed before it is not judged", async () => {
-		const g = await gitTask({ "src/old.ts": "export const old = 1; // TODO from main\n" });
-		try {
+		await withGitTask({ "src/old.ts": "export const old = 1; // TODO from main\n" }, async (g) => {
 			g.commit("src/rotate.ts", "export const rotate = (size: number): number => size;\n", "feat: rotate");
-			const diff = await g.ops.branchDiff({
-				worktree: g.row.worktree,
-				branch: g.row.branch,
-				baseSha: g.row.baseSha as string,
-			});
+			const diff = await g.ops.branchDiff(g.diffInput);
 			expect(diff.ok).toBe(true);
 			const text = diff.ok ? diff.value : "";
 			expect(text).toContain("+export const rotate");
@@ -1160,51 +1088,36 @@ describe("diff integrity of the task branch", () => {
 			expect(text).not.toContain("docs/tasks/");
 			const judged = await evaluateTask(g.row, g.ops, cache());
 			expect(judged.ok && judged.judgement).toMatchObject({ reached: true, problems: [] });
-		} finally {
-			rmSync(g.root, { recursive: true, force: true });
-		}
+		});
 	});
 
 	test("the integrity diff leaves out the worker's own task documents updated after the docs commit", async () => {
-		const g = await gitTask({});
-		try {
+		await withGitTask({}, async (g) => {
 			g.commit("src/rotate.ts", "export const rotate = (size: number): number => size;\n", "feat: rotate");
 			g.commit(`docs/tasks/${g.row.taskId}/PROGRESS.md`, "status: done\n", "docs(task): progress");
-			const diff = await g.ops.branchDiff({
-				worktree: g.row.worktree,
-				branch: g.row.branch,
-				baseSha: g.row.baseSha as string,
-			});
+			const diff = await g.ops.branchDiff(g.diffInput);
 			const text = diff.ok ? diff.value : "";
 			expect(text).toContain("+export const rotate");
 			expect(text).not.toContain("docs/tasks/");
-		} finally {
-			rmSync(g.root, { recursive: true, force: true });
-		}
+		});
 	});
 
 	test("AC-3: a diff past the default 64 K cap but under the diff cap is read whole; past the diff cap it is refused", async () => {
-		const g = await gitTask();
-		try {
+		await withGitTask({}, async (g) => {
 			g.commit("src/big.ts", `export const big = "${"x".repeat(70_000)}";\n`, "feat: big");
-			const input = { worktree: g.row.worktree, branch: g.row.branch, baseSha: g.row.baseSha as string };
-			const under = await g.ops.branchDiff(input);
+			const under = await g.ops.branchDiff(g.diffInput);
 			expect(under.ok).toBe(true);
 			// Read whole through the real process runner, not cut at the default 64 K collector cap.
 			expect(under.ok && under.value.length).toBeGreaterThan(70_000);
 
 			g.commit("src/huge.ts", `export const huge = "${"y".repeat(520_000)}";\n`, "feat: huge");
-			const over = await g.ops.branchDiff(input);
+			const over = await g.ops.branchDiff(g.diffInput);
 			expect(over).toEqual({ ok: false, error: "diff too large" });
-		} finally {
-			rmSync(g.root, { recursive: true, force: true });
-		}
+		});
 	});
 
 	test("AC-3: no base sha or a failing git defers the integrity check and holds the outcome", async () => {
-		const g = await gitTask({});
-		try {
-			const input = { worktree: g.row.worktree, branch: g.row.branch, baseSha: g.row.baseSha as string };
+		await withGitTask({}, async (g) => {
 			const noBase = await evaluateTask({ ...g.row, baseSha: null }, g.ops, cache());
 			expect(noBase.ok && noBase.judgement).toMatchObject({
 				reached: false,
@@ -1214,15 +1127,16 @@ describe("diff integrity of the task branch", () => {
 			const failing = createTaskHostOps({
 				run: async () => ({ code: 128, stdout: "fatal: bad revision", timedOut: false }),
 			});
-			expect(await failing.branchDiff(input)).toEqual({ ok: false, error: "git diff failed: fatal: bad revision" });
+			expect(await failing.branchDiff(g.diffInput)).toEqual({
+				ok: false,
+				error: "git diff failed: fatal: bad revision",
+			});
 			const failed = await evaluateTask(g.row, failing, cache());
 			expect(failed.ok && failed.judgement).toMatchObject({
 				reached: false,
 				problems: ["diff를 읽지 못해 무결성 검사를 미룹니다: git diff failed: fatal: bad revision"],
 			});
-		} finally {
-			rmSync(g.root, { recursive: true, force: true });
-		}
+		});
 	});
 
 	test("plansRoot: a remote task's declared removals are read through readPlan from the local recordsRepo, not from the remote worktree", async () => {
@@ -1239,14 +1153,8 @@ describe("diff integrity of the task branch", () => {
 				// The remote worktree's own copy names nothing: it must not be consulted.
 				[`${t.row.worktree}/doc/plans/spin.md`]: "- 회전 정리\n",
 			};
-			const removal = [
-				"--- a/src/rotate.ts",
-				"+++ b/src/rotate.ts",
-				"@@ -3 +2,0 @@",
-				"-export function rotate() {",
-			].join("\n");
 			const run: ProcessRunner = async (cmd) => {
-				if (cmd.includes("'diff'")) return { code: 0, stdout: removal, timedOut: false };
+				if (cmd.includes("'diff'")) return { code: 0, stdout: ROTATE_REMOVAL, timedOut: false };
 				// The single-step python read answers `OK <base64>` or `MISSING` for every remote read.
 				if (cmd.includes("python3")) {
 					const text = remoteFiles[unquoteRemote(cmd.at(-1) ?? "")];
@@ -1271,8 +1179,7 @@ describe("diff integrity of the task branch", () => {
 	});
 
 	test("AC-3: evaluateTask without the sweep's checks (CLI, dashboard) never reads the diff", async () => {
-		const g = await gitTask();
-		try {
+		await withGitTask({}, async (g) => {
 			g.commit("test/rotate.test.ts", 'it.skip("rotates", () => {});\n', "test: rotate (skipped)");
 			let reads = 0;
 			const counted: TaskHostOps = {
@@ -1288,23 +1195,17 @@ describe("diff integrity of the task branch", () => {
 			const swept = await evaluateTask(g.row, counted, cache());
 			expect(swept.ok && swept.judgement.reached).toBe(false);
 			expect(reads).toBe(1);
-		} finally {
-			rmSync(g.root, { recursive: true, force: true });
-		}
+		});
 	});
 });
 
 describe("file checks read the worktree file's bytes (qa-i #126)", () => {
 	test("a binary file passes with its exact sha256 and fails with a wrong one; json: still reads text", async () => {
-		const g = await gitTask();
-		try {
+		await withGitTask({}, async (g) => {
 			const bytes = new Uint8Array([0x00, 0xff, 0xfe, 0x80, 0x41, 0x0a]);
 			const sha = createHash("sha256").update(bytes).digest("hex");
-			writeFileSync(join(g.row.worktree, "bin.dat"), bytes);
-			writeFileSync(join(g.row.worktree, "a.json"), '{"v":"é"}');
-			const wt = gitAt(g.row.worktree);
-			wt("add", "--", "bin.dat", "a.json");
-			wt("commit", "-q", "-m", "data");
+			g.commit("bin.dat", bytes, "data: bin");
+			g.commit("a.json", '{"v":"é"}', "data: json");
 			const run = await runWorktreeChecks(g.ops, g.row.worktree, () => new Map(), [
 				{ id: "AC-1", signal: `file bin.dat sha256=${sha}` },
 				{ id: "AC-2", signal: `file bin.dat sha256=${"0".repeat(64)}` },
@@ -1315,9 +1216,7 @@ describe("file checks read the worktree file's bytes (qa-i #126)", () => {
 				["AC-2", false],
 				["AC-3", true],
 			]);
-		} finally {
-			rmSync(g.root, { recursive: true, force: true });
-		}
+		});
 	});
 });
 
@@ -1395,13 +1294,7 @@ describe("[check:] results in the ledger (check_json)", () => {
 
 	test("AC-7: a check that moved the worktree leaves no result in the ledger", async () => {
 		const t = task(spec);
-		let reads = 0;
-		const host = fakeHost(t.files, {
-			head: () => {
-				reads += 1;
-				return { sha: reads === 1 ? HEAD_A : HEAD_B, clean: true };
-			},
-		});
+		const host = fakeHost(t.files, { head: movingHead() });
 		await evaluateTask(t.row, host.ops, ledgerTaskChecks(t.ledger));
 		expect(host.runs).toHaveLength(1);
 		expect(stored(t)).toEqual({ head: HEAD_A, results: [] });
