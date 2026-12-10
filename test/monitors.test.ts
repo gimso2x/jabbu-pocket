@@ -2007,27 +2007,29 @@ describe("monitors: script runner", () => {
 
 	test("a background child holding the stderr pipe does not push the run to the timeout", async () => {
 		const script = writeScript("holder.sh", "#!/bin/sh\n( sleep 30 >&2 ) &\nsleep 0.2\nexit 0\n");
-		const started = Date.now();
+		// Elapsed time is read from the monotonic clock: a wall-clock step (WSL time sync) once made 311 ms read as 1488.
+		const started = performance.now();
 		const result = await runHere([script], { streamCloseGraceMs: 100 });
 		expect(result).toMatchObject({ fired: true, exitCode: 0, timedOut: false });
-		expect(Date.now() - started).toBeLessThan(500);
+		// 0.2 s of script + the 100 ms grace; the default 1 s grace would take 1.2 s.
+		expect(performance.now() - started).toBeLessThan(1_000);
 	});
 
 	test("a setsid daemon holding the stderr pipe cannot stall the runner", async () => {
 		const script = writeScript("daemon.sh", "#!/bin/sh\nsetsid sleep 30 >&2 &\nexit 0\n");
-		const started = Date.now();
+		const started = performance.now();
 		const result = await runHere([script], { streamCloseGraceMs: 100 });
 		expect(result).toMatchObject({ fired: true, exitCode: 0, timedOut: false });
-		expect(Date.now() - started).toBeLessThan(500);
+		expect(performance.now() - started).toBeLessThan(500);
 	});
 
 	test("without the option a held pipe gets the default 1 s close grace", async () => {
 		const script = writeScript("holder.sh", "#!/bin/sh\n( sleep 30 >&2 ) &\nexit 0\n");
-		const started = Date.now();
+		const started = performance.now();
 		const result = await runHere([script]);
 		expect(result).toMatchObject({ fired: true, exitCode: 0, timedOut: false });
-		expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
-		expect(Date.now() - started).toBeLessThan(5_000);
+		expect(performance.now() - started).toBeGreaterThanOrEqual(1_000);
+		expect(performance.now() - started).toBeLessThan(5_000);
 	});
 
 	test("the monitor_script log event carries the stderr tail; a silent failure carries none", async () => {
