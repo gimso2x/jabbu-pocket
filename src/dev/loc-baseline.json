@@ -54,7 +54,7 @@
 	"src/daemon/daemon-task-land.ts": 422,
 	"src/daemon/daemon-task-sweep.ts": 149,
 	"src/daemon/daemon-types.ts": 105,
-	"src/daemon/daemon.ts": 1233,
+	"src/daemon/daemon.ts": 1232,
 	"src/daemon/doctor.ts": 129,
 	"src/daemon/ipc.ts": 168,
 	"src/daemon/notices.ts": 103,
