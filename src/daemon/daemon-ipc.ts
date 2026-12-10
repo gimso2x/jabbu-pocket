@@ -4,7 +4,6 @@ import type { DaemonContext } from "./daemon-context";
 import { followupIpc } from "./daemon-followups";
 import { sendIpc } from "./daemon-ipc-send";
 import type { DaemonTaskLanding } from "./daemon-task-land";
-import { webIpc } from "./daemon-task-web";
 import type { InjectRequest, InjectResult } from "./daemon-types";
 import { handleUploadIpc } from "./daemon-upload";
 import { packageVersion } from "./package-version";
@@ -75,8 +74,6 @@ export async function handleIpc(
 	if (request.op === "lane_attach" || request.op === "lane_detach") return laneAttachIpc(ctx, request);
 	const followup = followupIpc(ctx, request);
 	if (followup !== undefined) return followup;
-	const web = await webIpc(ctx, daemon, request);
-	if (web !== undefined) return web;
 	if (request.op === "reload") return daemon.reloadConfig("ipc");
 	if (request.op === "drain" || request.op === "drain_status" || request.op === "drain_cancel") {
 		if (request.op !== "drain_status") daemon.setDraining(request.op === "drain");

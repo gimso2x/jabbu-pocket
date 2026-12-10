@@ -1,8 +1,8 @@
 /**
- * UI smoke: a temp home, the loopback dashboard and the owner web chat on a random port, driven by the system Chrome
+ * UI smoke: a temp home, the loopback dashboard on a random port, driven by the system Chrome
  * (headless, CDP over Bun's WebSocket). Every page route of docs/feature-map.md is visited at 1280x800 and 390x844:
  * console errors, uncaught exceptions, error log entries and HTTP >= 400 answers must be 0 and the listed elements
- * must exist. Prints a Markdown summary (paste it into the PR body of a dashboard/web change); `summary.json` and the
+ * must exist. Prints a Markdown summary (paste it into the PR body of a dashboard change); `summary.json` and the
  * screenshots go to `--out <dir>`.
  *
  *   bun run ui-smoke [--out <dir>] [--json] [--chrome <path>]
@@ -15,21 +15,17 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import type { JabbuConfig } from "../src/config";
 import { callDaemon } from "../src/daemon/ipc";
 import { snapshotReader } from "../src/dashboard/snapshot-assembly";
 import { startDashboardServer } from "../src/dashboard/server";
 import "../src/monitors/store-ledgers";
 import { redact } from "../src/redact";
 import { openStore } from "../src/store/db";
-import { threadIdForMessage } from "../src/store/web-messages";
-import { webDashboardOptionsFor } from "../src/web/routes";
 import { makeHome } from "../test/helpers/bot-home";
 
 export interface SmokeRoute {
 	path: string;
 	kind: "page" | "api";
-	auth: "none" | "token";
 	/** CSS selectors that must match at least one element (pages only). */
 	selectors: string[];
 }
@@ -75,10 +71,8 @@ const NAV_TIMEOUT_MS = 15_000;
 const SETTLE_TIMEOUT_MS = 3_000;
 const CHROME_START_TIMEOUT_MS = 20_000;
 const CDP_CALL_TIMEOUT_MS = 20_000;
-const LOCAL_TOKEN = ["ui", "smoke", "local"].join("-");
-const CONVERSATION = "w_uismoke01";
 
-/** The rows of the table under `## 스모크 대상` in docs/feature-map.md: `| 경로 | 종류 | 인증 | 필수 요소 |`. */
+/** The rows of the table under `## 스모크 대상` in docs/feature-map.md: `| 경로 | 종류 | 필수 요소 |`. */
 export function parseFeatureMap(markdown: string): SmokeRoute[] {
 	const start = markdown.indexOf(SECTION);
 	if (start < 0) throw new Error(`feature-map에 '${SECTION}' 절이 없습니다`);
@@ -91,14 +85,14 @@ export function parseFeatureMap(markdown: string): SmokeRoute[] {
 			.slice(1, line.endsWith("|") ? -1 : undefined)
 			.split("|")
 			.map((cell) => cell.trim());
-		const [rawPath = "", kind, auth, rawSelectors = ""] = cells;
+		const [rawPath = "", kind, rawSelectors = ""] = cells;
 		if (!rawPath.startsWith("`")) continue;
-		if ((kind !== "page" && kind !== "api") || (auth !== "none" && auth !== "token")) {
-			throw new Error(`feature-map 스모크 표의 종류·인증 값이 잘못됐습니다: ${line}`);
+		if (kind !== "page" && kind !== "api") {
+			throw new Error(`feature-map 스모크 표의 종류 값이 잘못됐습니다: ${line}`);
 		}
 		const selectors = [...rawSelectors.matchAll(/`([^`]+)`/g)].map((m) => m[1] as string);
 		if (kind === "page" && selectors.length === 0) throw new Error(`필수 요소가 없는 page 행: ${line}`);
-		routes.push({ path: rawPath.replaceAll("`", ""), kind, auth, selectors });
+		routes.push({ path: rawPath.replaceAll("`", ""), kind, selectors });
 	}
 	if (routes.length === 0) throw new Error("feature-map 스모크 표에 경로 행이 없습니다");
 	return routes;
@@ -370,15 +364,14 @@ async function visitPage(
 	cdp: Cdp,
 	origin: string,
 	route: SmokeRoute,
-	path: string,
 	viewport: Viewport,
-	token: string | undefined,
 	outDir: string,
 ): Promise<Visit> {
 	const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" });
 	const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
 	const errors: PageError[] = [];
 	let status: number | null = null;
+	const { path } = route;
 	const target = `${origin}${path}`;
 	const off = cdp.on((message) => {
 		if (message.kind !== "event" || message.sessionId !== sessionId) return;
@@ -405,7 +398,6 @@ async function visitPage(
 			deviceScaleFactor: 1,
 			mobile: viewport.mobile,
 		});
-		if (token !== undefined) await call("Network.setExtraHTTPHeaders", { headers: { authorization: `Bearer ${token}` } });
 		const loaded = cdp.waitFor(
 			(m) => m.kind === "event" && m.sessionId === sessionId && m.method === "Page.loadEventFired",
 			NAV_TIMEOUT_MS,
@@ -438,12 +430,11 @@ async function visitPage(
 	}
 }
 
-async function visitApi(origin: string, route: SmokeRoute, token: string | undefined): Promise<Visit> {
+async function visitApi(origin: string, route: SmokeRoute): Promise<Visit> {
 	const errors: PageError[] = [];
 	let status: number | null = null;
 	try {
 		const response = await fetch(`${origin}${route.path}`, {
-			headers: token === undefined ? {} : { authorization: `Bearer ${token}` },
 			signal: AbortSignal.timeout(NAV_TIMEOUT_MS),
 		});
 		status = response.status;
@@ -456,42 +447,21 @@ async function visitApi(origin: string, route: SmokeRoute, token: string | undef
 
 interface Fixture {
 	origin: string;
-	token: string;
-	/** `{conv}` and `{thread}` in feature-map paths. */
-	placeholders: Record<string, string>;
 	stop(): void;
 }
 
-/** A temp home with one seeded web conversation (a thread included) and the dashboard server on a random loopback port. */
+/** A temp home and the dashboard server on a random loopback port. */
 function startFixture(): Fixture {
 	const home = makeHome("jabbu-ui-smoke-home-");
-	const stateDir = join(home.dir, "state");
-	mkdirSync(stateDir, { mode: 0o700 });
-	writeFileSync(join(stateDir, "web-local.token"), `${LOCAL_TOKEN}\n`, { mode: 0o600 });
-	const config: JabbuConfig = {
-		...home.config,
-		channels: {
-			...home.config.channels,
-			web: { enabled: true, ownerEmails: ["owner@example.test"], accessTeamDomain: "team.example.test", accessAud: "aud-ui-smoke" },
-		},
-	};
-	const store = openStore({ path: join(home.dir, "jabbu.db"), clock: { now: Date.now }, timezone: "Asia/Seoul", redact });
-	const first = store.web.insert({ conversation: CONVERSATION, role: "owner", text: "UI smoke 첫 질문" });
-	const thread = threadIdForMessage(first.id);
-	store.web.insert({ conversation: CONVERSATION, role: "assistant", text: "UI smoke 답변\n\n- 목록 항목\n- `코드` 조각" });
-	store.web.insert({ conversation: CONVERSATION, thread, role: "owner", text: "스레드 답글" });
-	store.close();
-	const web = webDashboardOptionsFor(home.dir, config.channels.web, callDaemon, config);
+	const { config } = home;
+	openStore({ path: join(home.dir, "jabbu.db"), clock: { now: Date.now }, timezone: "Asia/Seoul", redact }).close();
 	const server = startDashboardServer({
 		port: 0,
 		hostname: "127.0.0.1",
 		snapshot: snapshotReader({ homeDir: home.dir, config, callDaemon }),
-		...(web === undefined ? {} : { web }),
 	});
 	return {
 		origin: `http://127.0.0.1:${server.port}`,
-		token: LOCAL_TOKEN,
-		placeholders: { conv: CONVERSATION, thread },
 		stop: () => {
 			void server.stop(true);
 			home.remove();
@@ -513,14 +483,12 @@ async function run(): Promise<SmokeSummary> {
 		chrome = await launchChrome(values.chrome ?? process.env.CHROME_BIN ?? "/usr/bin/google-chrome");
 		const results: Visit[] = [];
 		for (const route of routes) {
-			const path = route.path.replace(/\{(\w+)\}/g, (_, key: string) => fixture.placeholders[key] ?? "");
-			const token = route.auth === "token" ? fixture.token : undefined;
 			if (route.kind === "api") {
-				results.push(await visitApi(fixture.origin, { ...route, path }, token));
+				results.push(await visitApi(fixture.origin, route));
 				continue;
 			}
 			for (const viewport of VIEWPORTS) {
-				results.push(await visitPage(chrome.cdp, fixture.origin, route, path, viewport, token, outDir));
+				results.push(await visitPage(chrome.cdp, fixture.origin, route, viewport, outDir));
 			}
 		}
 		const summary = summarize(results);

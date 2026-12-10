@@ -18,7 +18,6 @@ import { realProcessRunner } from "../dispatch/omp";
 import { redact } from "../redact";
 import { indexEnvSecrets } from "../safety/secret-index";
 import { hostTimezone } from "../time";
-import { webDashboardOptionsFor } from "../web/routes";
 import { sourceAgentDir } from "./omp";
 import { DASHBOARD_USAGE } from "./usage";
 
@@ -71,14 +70,12 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 	});
 
 	let server: Server<undefined>;
-	const web = webDashboardOptionsFor(homeDir, config?.channels.web, callDaemon, config);
 	const peers = () => resolvePeers(config?.dashboard, config?.timezone ?? hostTimezone());
 	try {
 		server = startDashboardServer({
 			port,
 			hostname,
 			...(config?.dashboard?.allowedHosts === undefined ? {} : { allowedHosts: config.dashboard.allowedHosts }),
-			...(web === undefined ? {} : { web }),
 			snapshot,
 			trace: (inboundId) => readTurnTrace(homeDir, inboundId, now(), sessionWhere()),
 			cardTrace: (card) => readCardTrace(card, { ...sessionWhere(), now: now() }),

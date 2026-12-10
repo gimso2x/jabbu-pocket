@@ -42,7 +42,6 @@ import type { PendingDispatchSweep } from "./daemon-sweeps";
 import type { DaemonTaskLanding } from "./daemon-task-land";
 import { taskMailboxPort } from "./daemon-task-resume";
 import { pauseTaskAndInterrupt } from "./daemon-task-stop";
-import { withControlSource } from "./daemon-task-web";
 import { isOwnerAction, routeLaneButtonAction } from "./lane-button-handler";
 import { type LaneTriggerLine, laneInbound, laneTriggerLine } from "./lane-sibling";
 import { inlineBorrowThreadRef, laneChannelOf, WEB_LANE_REFUSED } from "./thread-target";
@@ -265,7 +264,7 @@ export class DaemonInbound {
 				if (retry !== undefined)
 					return deps.landing.handleApprovalRetry(`${retry.channel}:${retry.ts}`, channel, messageTs);
 				if (isTaskButtonActionId(actionId)) {
-					if (!isOwnerAction(ctx, channel, userId)) {
+					if (!isOwnerAction(ctx, userId)) {
 						log.info("task_button_non_owner_ignored", { action: actionId, user: userId });
 						replyEphemeral?.("오너만 이 버튼을 누를 수 있습니다.");
 						return;
@@ -469,7 +468,7 @@ export class DaemonInbound {
 			if (tasks.isPaused(after)) return { ok: false, text: `⚠️ ${taskId} 재개를 확인하지 못했습니다.` };
 			// A headless task's rows the pause held go in now (a herdr task's worker is never prompted here).
 			if (row.runtime === "headless") await taskMailboxPort(this.#ctx).resumePending(taskOriginKey(row.agent));
-			this.#ctx.log.info("task_resumed", withControlSource({ task: taskId }));
+			this.#ctx.log.info("task_resumed", { task: taskId });
 			return {
 				ok: true,
 				text: `▶ ${taskId} 재개했습니다 — 스윕 재촉·stale 알림·자동 머지 보류를 풀었습니다. 워커에 재개 프롬프트는 보내지 않았습니다(필요하면 jabbu_dispatch로 보냅니다).`,

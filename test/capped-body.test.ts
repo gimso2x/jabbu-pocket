@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { readCappedText } from "../src/core/capped-body";
 import { fetchPaneUpstream, type UpstreamPaneResult } from "../src/dashboard/proxy-fetch";
-import { type AuthOutcome, authenticateWebRequest, createWebAuthState } from "../src/web/auth";
 
 const PANE_MAX = 10 * 1024 * 1024;
 const JWKS_MAX = 1 * 1024 * 1024;
@@ -48,23 +47,6 @@ async function paneRead(): Promise<{ result: UpstreamPaneResult; errors: string[
 	return { result, errors };
 }
 
-/** A structurally valid Access JWT (RS256, kid `k1`): the JWKS is fetched before any signature check. */
-function accessJwt(): string {
-	const part = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
-	return `${part({ alg: "RS256", kid: "k1" })}.${part({ email: "owner@example.test" })}.${Buffer.from("sig").toString("base64url")}`;
-}
-
-async function accessLogin(): Promise<AuthOutcome> {
-	const state = createWebAuthState({
-		ownerEmails: ["owner@example.test"],
-		accessTeamDomain: "team.example.test",
-		accessAud: "aud",
-		localTokenPath: "/nonexistent/web-token",
-	});
-	const request = new Request("http://127.0.0.1/", { headers: { "cf-access-jwt-assertion": accessJwt() } });
-	return authenticateWebRequest(request, state);
-}
-
 describe("capped body read: upstream pane", () => {
 	test("a declared length past the cap fails before any byte is read", async () => {
 		const body = trackedBody([MIB]);
@@ -91,27 +73,6 @@ describe("capped body read: upstream pane", () => {
 		const { result, errors } = await paneRead();
 		expect(result).toEqual({ ok: true, status: 200, body: '{"text":"가나다"}' });
 		expect(errors).toEqual([]);
-	});
-});
-
-describe("capped body read: Access JWKS", () => {
-	test("a declared length past the cap is refused unread and the login is jwks_unavailable", async () => {
-		const body = trackedBody([MIB]);
-		stubFetch(() => new Response(body.stream, { headers: { "content-length": String(JWKS_MAX + 1) } }));
-		expect(await accessLogin()).toEqual({ ok: false, status: 401, error: "jwks_unavailable" });
-		expect(body.pulls).toBe(0);
-	});
-
-	test("a body growing past the cap while read is cancelled and the login is jwks_unavailable", async () => {
-		const body = trackedBody([MIB, new Uint8Array(1).fill(0x61)]);
-		stubFetch(() => new Response(body.stream));
-		expect(await accessLogin()).toEqual({ ok: false, status: 401, error: "jwks_unavailable" });
-		expect(body.cancelled).toBe(true);
-	});
-
-	test("a key set within the cap is read and used (no matching kid → unknown_jwt_kid)", async () => {
-		stubFetch(() => Response.json({ keys: [] }));
-		expect(await accessLogin()).toEqual({ ok: false, status: 401, error: "unknown_jwt_kid" });
 	});
 });
 

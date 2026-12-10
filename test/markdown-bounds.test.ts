@@ -1,10 +1,7 @@
-// One message goes through this renderer on the dashboard's page script and, for the web chat, inside the dashboard
-// process itself (the page's server render and the SSE poll's `renderWebMessageHtml`). Its work per message must stay
-// linear and its recursion bounded: a hostile message must neither overflow the stack (the throw ends the process that
-// renders the web chat) nor hold the event loop for seconds on every poll.
+// One message goes through this renderer on the dashboard's page script. Its work per message must stay linear and its
+// recursion bounded: a hostile message must neither overflow the stack nor hold the event loop for seconds.
 import { describe, expect, test } from "bun:test";
 import { renderMarkdown } from "../src/dashboard/markdown";
-import { renderWebMessageHtml } from "../src/web/card-html";
 
 const ms = (run: () => void): number => {
 	const started = performance.now();
@@ -60,11 +57,5 @@ describe("markdown rendering is bounded for one message", () => {
 		expect(ms(() => renderMarkdown(`a ${"`".repeat(200_000)}x`))).toBeLessThan(5_000);
 		expect(ms(() => renderMarkdown(`${"```"}${" ".repeat(20_000)}\``))).toBeLessThan(5_000);
 		expect(ms(() => renderMarkdown(`${"~".repeat(20_000)}\``))).toBeLessThan(5_000);
-	});
-
-	test("the web chat renders a hostile message instead of throwing", () => {
-		const row = (text: string) => ({ role: "assistant" as const, text, cardJson: null, filesJson: null });
-		expect(renderWebMessageHtml(row(`${">".repeat(200_000)}x`))).toContain("<blockquote>");
-		expect(renderWebMessageHtml(row(`${"[".repeat(40_000)}x`)).length).toBeGreaterThan(0);
 	});
 });

@@ -606,6 +606,13 @@ describe("channels", () => {
 		});
 	});
 
+	test("a leftover channels.web block does not block loading: one unknown_key warning, the key is dropped", () => {
+		writeConfig(baseConfig({ channels: { discord: discordBlock(), web: { enabled: true } } }));
+		const loaded = loadConfig(home);
+		expect("web" in loaded.channels).toBe(false);
+		expect(loaded.warnings).toContainEqual({ field: "channels.web", reason: "unknown_key" });
+	});
+
 	test("channels.teams is refused with the removal note, alone or next to a valid discord block", () => {
 		const err = expectInvalid(
 			baseConfig({ channels: { discord: discordBlock(), teams: teamsBlock() } }),

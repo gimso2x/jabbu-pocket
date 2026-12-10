@@ -29,9 +29,9 @@ const WORD_EDGE_KEY_SHAPES =
 	"npm_[A-Za-z0-9]{30,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|dop_v1_[0-9a-f]{32,}";
 const CLOUD_KEY_SHAPES = `(?<![A-Za-z0-9])(?:${ALNUM_EDGE_KEY_SHAPES})|(?<![A-Za-z0-9_])(?:${WORD_EDGE_KEY_SHAPES})`;
 
-/** Incoming webhook URLs, whose path is the credential: Slack (`hooks.slack.com/...`) and Discord (`/api/webhooks/<id>/<token>`). */
+/** Incoming webhook URLs, whose path is the credential: Slack (`hooks.slack.com/...`) and Discord (`discord.com/api` + `webhooks/<id>/<token>`). */
 const WEBHOOK_URL_SHAPES =
-	"https?://hooks\\.slack\\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/-]+|https?://(?:(?:canary|ptb)\\.)?discord(?:app)?\\.com/api/webhooks/\\d+/[A-Za-z0-9_-]+";
+	"https?://hooks\\.slack\\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/-]+|https?://(?:(?:canary|ptb)\\.)?discord(?:app)?\\.com/api/(?:webhooks)/\\d+/[A-Za-z0-9_-]+";
 
 /**
  * xox[a-z]- (Slack bot/user/app/refresh/client/cookie tokens), xapp-, sk-ant-, sk-, GitHub tokens

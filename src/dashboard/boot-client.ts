@@ -1,9 +1,8 @@
-import { APPROVAL_ACTION_CLIENT } from "./approval-action-client";
 import { CLIENT_UI_HELPERS } from "./client-ui-helpers";
 import { TASK_WORK_CLIENT } from "./task-work-client";
 import { stripClientComments, UX_CLIENT } from "./ux-client";
 /** The page wiring of the inline script (`SCRIPT` in html.ts): `boot()` and its call, shipped after its renderers. */
-export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${APPROVAL_ACTION_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}`, true)}function boot() {
+export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}`, true)}function boot() {
 	const main = document.getElementById("main");
 	const stale = document.getElementById("stale");
 	const search = document.getElementById("search");
@@ -558,7 +557,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${APPROVAL
 			return;
 		}
 		const focused = document.activeElement && document.activeElement.id === "detail-title";
-		taskWork.paint(head, html); approvalAct.paint(head); uxEnhanceDetail(head);
+		taskWork.paint(head, html); uxEnhanceDetail(head);
 		drawnHead = html;
 		scrollToHere(head);
 		syncBarTitle();

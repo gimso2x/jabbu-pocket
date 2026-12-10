@@ -5,11 +5,11 @@ import { FOLLOWUPS_DUE_INDEX_DDL } from "./followup-timers";
 import { FOLLOWUP_TIMER_COLUMNS } from "./followups";
 import { dropRemovedTables } from "./removed-tables";
 import { migrateOldNames } from "./rename-migration";
-import { WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL } from "./web-messages";
 
-/** Schema 13/15: tables of removed features that nothing reads or writes; `dropRemovedTables` drops them on open. */
+/** Schema 13/15/21: tables of removed features that nothing reads or writes; `dropRemovedTables` drops them on open. */
 const DROPPED_AT_13 = ["thread_mutes", "turn_feedback", "discord_board_posts", "delivery_posts", "turn_snapshots"];
 const DROPPED_AT_15 = ["conversation_purposes"];
+const DROPPED_AT_21 = ["web_messages"];
 
 /**
  * The schema migrations every open runs after `SCHEMA` created what was missing: columns and indexes an older ledger
@@ -43,11 +43,8 @@ export function migrateSchema(db: Database): void {
 		db.run("ALTER TABLE deliveries ADD COLUMN reply_ts TEXT");
 	if (!deliveryColumns.some((column) => column.name === "expired_handed_at"))
 		db.run("ALTER TABLE deliveries ADD COLUMN expired_handed_at INTEGER");
-	if (!columnsOf(db, "web_messages").includes("delivery_key"))
-		db.run("ALTER TABLE web_messages ADD COLUMN delivery_key TEXT");
-	db.run(WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL);
 	if (!columnsOf(db, "board_posts").includes("mentions")) db.run("ALTER TABLE board_posts ADD COLUMN mentions TEXT");
-	dropRemovedTables(db, [...DROPPED_AT_13, ...DROPPED_AT_15]);
+	dropRemovedTables(db, [...DROPPED_AT_13, ...DROPPED_AT_15, ...DROPPED_AT_21]);
 	db.run("UPDATE inbound SET thread_ref = platform_message_id WHERE thread_ref IS NULL");
 	db.run(INBOUND_THREAD_INDEX_DDL);
 	migrateInbound(db);

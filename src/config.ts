@@ -51,7 +51,6 @@ import {
 	promptLanguageOf,
 	requiredString,
 } from "./config-validate";
-import { parseWebChannel, WEB_OWNER_USER_ID, type WebChannelConfig } from "./config-web";
 import type { LaneReviewConfident } from "./lane-meta-deps";
 import { TASK_RISKS, type TaskRisk } from "./lane-meta-deps";
 import type { LaneModelTiers } from "./model-tiers";
@@ -59,7 +58,7 @@ import type { PromptLanguage } from "./prompt-language";
 import { hostTimezone, isTimezone } from "./time";
 
 export type { BranchRule, DispatchHostConfig, DispatchPoolConfig };
-export { ConfigError, WEB_OWNER_USER_ID, type WebChannelConfig };
+export { ConfigError };
 /** Which child process powers a conversation: omp's RPC child (default), the Antigravity CLI (`agy`) or Gajae Code (`gjc`). */
 export type AgentKind = "omp" | "agy" | "gjc";
 
@@ -97,15 +96,14 @@ export interface DiscordChannelConfig extends AwayConfig {
 	peerBots?: Array<{ userId: string; name: string }>;
 }
 
-/** Per-platform chat settings: Discord and/or web. */
+/** Per-platform chat settings: Discord. */
 export interface ChannelsConfig {
 	discord?: DiscordChannelConfig;
-	web?: WebChannelConfig;
 }
 
 /** The owner id core-authored mentions use when no platform is implied. */
 export function primaryOwnerUserId(channels: ChannelsConfig): string {
-	const owner = channels.discord?.ownerUserId ?? (channels.web?.enabled ? WEB_OWNER_USER_ID : undefined);
+	const owner = channels.discord?.ownerUserId;
 	if (owner === undefined) throw new Error("no chat channel is configured");
 	return owner;
 }
@@ -317,28 +315,28 @@ function modeString(mode: number): string {
 	return `0${(mode & 0o777).toString(8)}`;
 }
 
-/** `channels`: `discord` and/or `web` (leftover `slack` or `teams` is refused with the removal note); at least one active. */
-function parseChannels(configPath: string, root: Record<string, unknown>, home: string): ChannelsConfig {
+/** `channels`: `discord` (leftover `slack` or `teams` is refused with the removal note; the removed `web` is warned and ignored); `discord` is required. */
+function parseChannels(
+	configPath: string,
+	root: Record<string, unknown>,
+	home: string,
+	warnings: ConfigWarning[],
+): ChannelsConfig {
 	for (const key of SLACK_KEYS) {
 		if (root[key] !== undefined) slackRemoved(configPath, key === "slack" ? "channels.slack" : key);
 	}
-	let discord: DiscordChannelConfig | undefined;
-	let web: WebChannelConfig | undefined;
-	if (root.channels !== undefined) {
-		const channels = asRecord(root.channels);
-		if (channels === undefined) invalid(configPath, "channels");
-		for (const key of Object.keys(channels)) {
-			if (key === "slack") slackRemoved(configPath, "channels.slack");
-			if (key === "teams") {
-				throw new ConfigError("config_invalid", configPath, "field=channels.teams (Teams 채널은 제거됨: discord만)");
-			}
-			if (key !== "discord" && key !== "web") invalid(configPath, `channels.${key}`);
+	const channels = asRecord(root.channels ?? {});
+	if (channels === undefined) invalid(configPath, "channels");
+	for (const key of Object.keys(channels)) {
+		if (key === "slack") slackRemoved(configPath, "channels.slack");
+		if (key === "teams") {
+			throw new ConfigError("config_invalid", configPath, "field=channels.teams (Teams 채널은 제거됨: discord만)");
 		}
-		if (channels.discord !== undefined) discord = parseDiscordChannel(configPath, channels.discord, home);
-		if (channels.web !== undefined) web = parseWebChannel(configPath, channels.web);
+		if (key === "web") warnings.push({ field: `channels.${key}`, reason: "unknown_key" });
+		else if (key !== "discord") invalid(configPath, `channels.${key}`);
 	}
-	if (discord === undefined && web?.enabled !== true) invalid(configPath, "channels");
-	return { ...(discord === undefined ? {} : { discord }), ...(web === undefined ? {} : { web }) };
+	if (channels.discord === undefined) invalid(configPath, "channels");
+	return { discord: parseDiscordChannel(configPath, channels.discord, home) };
 }
 
 /** A Discord id (snowflake): 17–20 digits. */
@@ -677,7 +675,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	if (idleKeepResident !== undefined && typeof idleKeepResident !== "boolean") invalid(configPath, "idleKeepResident");
 	const hostSessionCeiling = optionalInt(configPath, root, "hostSessionCeiling", 0);
 
-	const channels = parseChannels(configPath, root, home);
+	const channels = parseChannels(configPath, root, home, warnings);
 
 	const costCap = costCapOf(configPath, root.costCap);
 	const turnTimeouts = turnTimeoutsOf(configPath, root.turnTimeouts);

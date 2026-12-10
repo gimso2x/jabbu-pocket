@@ -79,7 +79,6 @@ import {
 	transitionDelivery,
 	type UncertainReason,
 } from "./transitions";
-import { WebMessageStore } from "./web-messages";
 
 /** Words a placeholder answer uses when omp returned no text (mailbox writes it); a monitor treats it as a failure. */
 const EMPTY_ANSWER = "(응답 없음)";
@@ -257,7 +256,6 @@ export class Store {
 	readonly recoveredInflight: number;
 	/** `store.monitors` seen as the settlement view; shares this connection so answers settle in the same transaction. */
 	private readonly settlement: MonitorSettlement;
-	readonly web: WebMessageStore;
 	/** Lane board posts and per-reader cursors; shares this connection. */
 	readonly laneBoard: LaneBoardStore;
 	/** Armed background follow-ups (a thread with an open one shows `[waiting]`); shares this connection. */
@@ -324,7 +322,6 @@ export class Store {
 			this.db.close();
 			throw error;
 		}
-		this.web = new WebMessageStore(this.db, options.clock, options.redact);
 		this.laneBoard = new LaneBoardStore(this.db, options.clock, options.redact);
 		this.followups = new FollowupLedger(this.db);
 		this.deliveryConflicts = new DeliveryConflictTracker(this.db, this.hooks.onDeliveryConflict);

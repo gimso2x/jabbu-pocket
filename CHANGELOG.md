@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+> ⚠️ DB 스키마 20 → 21(`web_messages` 표 삭제, 자동 마이그레이션). 이 버전 이전 코드로 되돌릴 때는 적용 전 백업이 필요합니다(적용과 되돌리기 사이에 쓰인 행은 사라질 수 있습니다).
+
+- 제거: 오너 웹 대화 창구(`channels.web`, `/?view=chat`, `/api/web/*`)를 없앴습니다. 현황판은 읽기 전용 그대로 남고, config.json에 `channels.web`이 남아 있으면 `unknown_key` 경고만 남기고 무시합니다. 스키마 21이 `web_messages`를 지웁니다.
 - Discord·스레드: 새 오너 스레드 자동 제목 기능과 `threadTitle` 설정을 제거했습니다. 스레드 이름은 항상 첫 줄 60자로 정해지고, 남아 있는 `threadTitle` 키는 `unknown_key` 경고 뒤 무시됩니다.
 
 ## 0.2.8 — 2026-12-10
