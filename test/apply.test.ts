@@ -152,7 +152,7 @@ interface World {
 	dashboardRestartRc: number;
 }
 
-function makeWorld(): World {
+function makeWorld(over: Partial<World> = {}): World {
 	return {
 		clock: T0,
 		branch: "main",
@@ -191,6 +191,7 @@ function makeWorld(): World {
 		unitsShow: "",
 		execStart: undefined,
 		dashboardRestartRc: 0,
+		...over,
 	};
 }
 
@@ -355,18 +356,72 @@ function readReceipt(receipt: ApplyReceipt): ApplyReceipt {
 	return JSON.parse(readFileSync(receipt.receiptPath, "utf8")) as ApplyReceipt;
 }
 
-function depsMovingHeadOnDrain(world: World, moved: string, over: Partial<ApplyDeps> = {}): ApplyDeps {
-	const deps = makeDeps(world, over);
-	return {
-		...deps,
-		drain: async (timeoutMin) => {
-			const result = await deps.drain(timeoutMin);
-			world.headSha = moved;
-			world.mainSha = moved;
-			return result;
-		},
-	};
+/** The receipt's steps in order, a failed one with a `!` after its name: `["preflight", "backup", "drain!"]`. */
+const stepResults = (receipt: ApplyReceipt): string[] => receipt.steps.map((s) => (s.ok ? s.name : `${s.name}!`));
+const stepNames = (receipt: ApplyReceipt): string[] => receipt.steps.map((s) => s.name);
+const stepOf = (receipt: ApplyReceipt, name: string) => receipt.steps.find((s) => s.name === name);
+/** The steps every apply that gets past its drain starts with, and the steps after a restart that comes up. */
+const UP_TO_DRAIN = ["preflight", "backup", "drain"];
+const AFTER_RESTART = ["ready", "transports", "verify", "last_good", "dashboard"];
+/** The steps of an apply whose restarted daemon never came up and whose config rollback failed as well. */
+const CONFIG_ROLLBACK_FAILED = [...UP_TO_DRAIN, "restart", "ready!", "rollback!"];
+
+/** An apply's outcome with the fake world it ran against. */
+type Applied = ApplyOutcome & { world: World };
+
+/** One apply with `options` on a fresh world made with `over`; the world comes back with the outcome. */
+async function applyIn(over: Partial<World> = {}, options = base, deps: Partial<ApplyDeps> = {}): Promise<Applied> {
+	const world = makeWorld(over);
+	return { world, ...(await runApply(options, makeDeps(world, deps))) };
 }
+
+/** The apply restart and the config rollback restart bring no fresh daemon; restart n >= `freshFrom` does. */
+function failingWorld(freshFrom = 3): World {
+	const world = makeWorld({ restartMakesFreshDaemon: false });
+	world.onRestart = (n) => {
+		world.restartMakesFreshDaemon = n >= freshFrom;
+	};
+	return world;
+}
+
+/** A drain that ends with the daemon unreachable, `error` the IPC failure. */
+const unreachable = (error = "ENOENT"): Partial<World> => ({
+	drainResult: { ok: false, reason: "unreachable", error },
+});
+
+/** A heartbeat stamped `ts` whose Discord transport has been `state` since `since`. */
+function beat(ts: Date, since: Date, state: "up" | "down" = "up"): SweepHeartbeat {
+	return { ts, loopMs: 1, discord: { state, since } };
+}
+
+const MOVED = "c".repeat(40);
+
+/** One apply on a fresh world where a merge moves HEAD (and main) to MOVED while the drain runs. */
+async function applyMovingHead(over: Partial<ApplyDeps> = {}) {
+	const world = makeWorld();
+	const deps = makeDeps(world, over);
+	const drain: ApplyDeps["drain"] = async (timeoutMin) => {
+		const result = await deps.drain(timeoutMin);
+		world.headSha = MOVED;
+		world.mainSha = MOVED;
+		return result;
+	};
+	return { world, ...(await runApply(base, { ...deps, drain })) };
+}
+
+const GIT_ENV = {
+	GIT_AUTHOR_NAME: "t",
+	GIT_AUTHOR_EMAIL: "t@t",
+	GIT_COMMITTER_NAME: "t",
+	GIT_COMMITTER_EMAIL: "t@t",
+	GIT_CONFIG_NOSYSTEM: "1",
+};
+/** A shell command (real git) in `cwd`, default the checkout; a non-zero exit throws with its stderr. */
+const sh = (cmd: string, cwd = repo): string => {
+	const out = Bun.spawnSync(["sh", "-c", cmd], { cwd, env: { ...process.env, ...GIT_ENV } });
+	if (out.exitCode !== 0) throw new Error(`${cmd}: ${out.stderr.toString()}`);
+	return out.stdout.toString().trim();
+};
 
 async function captureStderr(fn: () => Promise<void>): Promise<string> {
 	const written: string[] = [];
@@ -399,6 +454,9 @@ async function withNamedRepo(name: string, fn: () => Promise<void>): Promise<voi
 }
 
 const base: ApplyOptions = { timeoutMin: 5, stamp: "20261030-140000" };
+/** `--merged-at T0`, and the start (unix s) of a daemon that came up a minute after that merge. */
+const merged: ApplyOptions = { ...base, mergedAt: new Date(T0) };
+const DAEMON_SINCE = Math.floor((T0 + 60_000) / 1000);
 /** `options` plus the report target: the channel origin and thread the follow-up is injected into. */
 const withReport = (options: ApplyOptions): ApplyOptions => ({
 	...options,
@@ -408,9 +466,7 @@ const withReport = (options: ApplyOptions): ApplyOptions => ({
 
 describe("runApply precheck", () => {
 	test("a checkout on another branch is SKIPPED: exit 3, nothing backed up or restarted, receipt written", async () => {
-		const world = makeWorld();
-		world.branch = "optimize-20261027";
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		const { world, exitCode, receipt } = await applyIn({ branch: "optimize-20261027" });
 		expect(exitCode).toBe(3);
 		expect(receipt.status).toBe("skipped");
 		expect(receipt.steps[0]?.detail).toContain("optimize-20261027");
@@ -420,30 +476,18 @@ describe("runApply precheck", () => {
 	});
 
 	test("HEAD differing from main, uncommitted src changes and a missing bun each SKIP", async () => {
-		for (const mutate of [
-			(w: World) => {
-				w.headSha = PREV;
-			},
-			(w: World) => {
-				w.srcStatus = " M src/main.ts\n";
-			},
-		]) {
-			const world = makeWorld();
-			mutate(world);
-			const outcome = await runApply(base, makeDeps(world));
-			expect(outcome.exitCode).toBe(3);
+		for (const over of [{ headSha: PREV }, { srcStatus: " M src/main.ts\n" }]) {
+			const { world, exitCode } = await applyIn(over);
+			expect(exitCode).toBe(3);
 			expect(restartCommands(world)).toHaveLength(0);
 		}
-		const world = makeWorld();
-		const outcome = await runApply(base, makeDeps(world, { isExecutable: () => false }));
+		const outcome = await applyIn({}, base, { isExecutable: () => false });
 		expect(outcome.exitCode).toBe(3);
 		expect(outcome.receipt.steps[0]?.detail).toContain("bun not found");
 	});
 
 	test("a dirty package.json + bun.lock pair is refused at preflight (F5)", async () => {
-		const world = makeWorld();
-		world.srcStatus = " M package.json\n M bun.lock\n";
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		const { world, exitCode, receipt } = await applyIn({ srcStatus: " M package.json\n M bun.lock\n" });
 		expect(exitCode).toBe(3);
 		expect(receipt.status).toBe("skipped");
 		expect(receipt.steps[0]?.detail).toContain("uncommitted changes to package.json, bun.lock");
@@ -452,25 +496,20 @@ describe("runApply precheck", () => {
 	});
 
 	test("children run with ~/.local/bin and ~/.bun/bin first on PATH", async () => {
-		const world = makeWorld();
-		await runApply(base, makeDeps(world));
+		const { world } = await applyIn();
 		for (const env of world.envs) expect(env?.PATH?.startsWith("/h/.local/bin:/h/.bun/bin")).toBe(true);
 	});
 
 	test("a daemon that started after --merged-at already runs the change: success without backup or restart", async () => {
-		const world = makeWorld();
-		world.activeEnterUnix = `@${Math.floor((T0 + 60_000) / 1000)}`;
-		const { exitCode, receipt } = await runApply({ ...base, mergedAt: new Date(T0) }, makeDeps(world));
+		const { world, exitCode, receipt } = await applyIn({ activeEnterUnix: `@${DAEMON_SINCE}` }, merged);
 		expect(exitCode).toBe(0);
 		expect(receipt.status).toBe("already_applied");
 		expect(world.backups).toBe(0);
 		expect(restartCommands(world)).toHaveLength(0);
 
-		const older = makeWorld();
-		older.activeEnterUnix = `@${Math.floor((T0 - 60_000) / 1000)}`;
-		const again = await runApply({ ...base, mergedAt: new Date(T0) }, makeDeps(older));
+		const again = await applyIn({ activeEnterUnix: `@${Math.floor((T0 - 60_000) / 1000)}` }, merged);
 		expect(again.receipt.status).toBe("ok");
-		expect(restartCommands(older)).toHaveLength(1);
+		expect(restartCommands(again.world)).toHaveLength(1);
 	});
 });
 
@@ -487,51 +526,27 @@ describe("runApply bot omp profile sync (omp-isolation AC-6)", () => {
 		const { exitCode, receipt } = await runApply(base, deps);
 		expect(exitCode).toBe(0);
 		expect(drainsAtSync).toBe(0);
-		expect(receipt.steps.map((s) => s.name)).toEqual([
-			"preflight",
-			"backup",
-			"omp_sync",
-			"drain",
-			"restart",
-			"ready",
-			"transports",
-			"verify",
-			"last_good",
-			"dashboard",
-		]);
-		expect(receipt.steps.find((s) => s.name === "omp_sync")?.detail).toBe("omp_profile_sync changed=3");
+		expect(stepNames(receipt)).toEqual(["preflight", "backup", "omp_sync", "drain", "restart", ...AFTER_RESTART]);
+		expect(stepOf(receipt, "omp_sync")?.detail).toBe("omp_profile_sync changed=3");
 		expect(restartCommands(world)).toHaveLength(1);
 	});
 
 	test("the CLI wires the sync only for a home whose config sets ompProfile", () => {
-		const config = {
-			schemaVersion: 1,
-			channels: {
-				discord: {
-					ownerUserId: "100000000000000001",
-					applicationId: "600000000000000000",
-					botTokenFile: "secrets/bot.token",
-				},
-			},
-			ompExecutable: "/usr/local/bin/omp",
-			workspaceDir: "workspace",
-		};
+		const token = `${["TEST", "discord", "0"].join("-")}\n`;
 		mkdirSync(join(home, "secrets"), { mode: 0o700 });
-		writeFileSync(join(home, "secrets", "bot.token"), `${["TEST", "discord", "0"].join("-")}\n`, { mode: 0o600 });
-		writeFileSync(join(home, "config.json"), JSON.stringify(config));
+		writeFileSync(join(home, "secrets", "discord-bot-token"), token, { mode: 0o600 });
+		writeFileSync(join(home, "config.json"), GOOD_CONFIG);
 		expect(homeDeps(home, "jabbu", "/usr/bin").ompSync).toBeUndefined();
-		writeFileSync(join(home, "config.json"), JSON.stringify({ ...config, ompProfile: "jabbu" }));
+		writeFileSync(join(home, "config.json"), JSON.stringify({ ...JSON.parse(GOOD_CONFIG), ompProfile: "jabbu" }));
 		expect(homeDeps(home, "jabbu", "/usr/bin").ompSync).toBeFunction();
 	});
 
 	test("a failed sync ends the apply: no drain, no restart, exit 1", async () => {
-		const world = makeWorld();
-		const deps = makeDeps(world, {
+		const { world, exitCode, receipt } = await applyIn({}, base, {
 			ompSync: () => {
 				throw new Error("source agent dir /x does not exist");
 			},
 		});
-		const { exitCode, receipt } = await runApply(base, deps);
 		expect(exitCode).toBe(1);
 		expect(receipt.status).toBe("failed");
 		expect(receipt.steps.at(-1)).toMatchObject({
@@ -546,23 +561,12 @@ describe("runApply bot omp profile sync (omp-isolation AC-6)", () => {
 
 describe("runApply execution", () => {
 	test("success: backup, drain, one restart, fresh daemon; gates/doctor recorded; receipt has every step", async () => {
-		const world = makeWorld();
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		const { world, exitCode, receipt } = await applyIn();
 		expect(exitCode).toBe(0);
 		expect(receipt.status).toBe("ok");
-		expect(receipt.steps.map((s) => [s.name, s.ok])).toEqual([
-			["preflight", true],
-			["backup", true],
-			["drain", true],
-			["restart", true],
-			["ready", true],
-			["transports", true],
-			["verify", true],
-			["last_good", true],
-			["dashboard", true],
-		]);
+		expect(stepResults(receipt)).toEqual([...UP_TO_DRAIN, "restart", ...AFTER_RESTART]);
 		expect(receipt.steps.at(-1)?.detail).toBe("skipped: no active dashboard unit of this home");
-		expect(receipt.steps.find((s) => s.name === "transports")?.detail).toBe("discord=up");
+		expect(stepOf(receipt, "transports")?.detail).toBe("discord=up");
 		expect(readFileSync(join(home, "config.json.last-good"), "utf8")).toBe('{"v":"before"}');
 		expect(statSync(join(home, "config.json.last-good")).mode & 0o777).toBe(0o600);
 		expect(restartCommands(world)).toHaveLength(1);
@@ -579,10 +583,9 @@ describe("runApply execution", () => {
 	});
 
 	test("a receipt that cannot be written (logs is a file) does not fail the apply (F1)", async () => {
-		const world = makeWorld();
 		writeFileSync(join(home, "logs"), "not a directory");
 		const logged: string[] = [];
-		const { exitCode, receipt } = await runApply(base, makeDeps(world, { log: (line) => logged.push(line) }));
+		const { world, exitCode, receipt } = await applyIn({}, base, { log: (line) => logged.push(line) });
 		expect(exitCode).toBe(0);
 		expect(receipt.status).toBe("ok");
 		expect(receipt.receiptWriteFailed).toMatch(/ENOTDIR|EEXIST/);
@@ -592,92 +595,57 @@ describe("runApply execution", () => {
 	});
 
 	test("last_good records the config the restarted daemon loaded, not an edit made during apply", async () => {
-		const world = makeWorld();
-		const deps = makeDeps(world, {
+		const { exitCode, receipt } = await applyIn({}, base, {
 			doctor: async () => {
 				writeFileSync(join(home, "config.json"), '{"v":"edited-during-apply"}');
 				return { code: 1, lines: ["ok home: x", "fail omp: missing"] };
 			},
 		});
-		const { exitCode, receipt } = await runApply(base, deps);
 		expect(exitCode).toBe(0);
-		expect(receipt.steps.find((s) => s.name === "last_good")?.ok).toBe(true);
+		expect(stepOf(receipt, "last_good")?.ok).toBe(true);
 		expect(readFileSync(join(home, "config.json.last-good"), "utf8")).toBe('{"v":"before"}');
 	});
 
 	test("transports: a stamp from before the restart never counts; a fresh one with a transport down rolls back", async () => {
-		const world = makeWorld();
 		writeFileSync(join(home, "config.json.last-good"), GOOD_CONFIG, { mode: 0o600 });
 		const oldStamp = new Date(T0 - 1_000); // the old daemon's last beat: transports up, but before the restart
 		// The rollback restart's daemon beats with every transport up: only then is the config rollback a success.
-		world.heartbeat = (w) => {
-			if (restartCommands(w).length === 1)
-				return {
-					ts: oldStamp,
-					loopMs: 1,
-					discord: { state: "up", since: oldStamp },
-				};
-			const since = new Date(w.lockStartedAt ?? 0);
-			return {
-				ts: new Date(since.getTime() + 500),
-				loopMs: 1,
-				discord: { state: "up", since },
-			};
-		};
-		const stale = await runApply(base, makeDeps(world));
+		const stale = await applyIn({
+			heartbeat: (w) => {
+				if (restartCommands(w).length === 1) return beat(oldStamp, oldStamp);
+				const since = new Date(w.lockStartedAt ?? 0);
+				return beat(new Date(since.getTime() + 500), since);
+			},
+		});
 		expect(stale.exitCode).toBe(1);
-		expect(stale.receipt.steps.map((s) => [s.name, s.ok])).toEqual([
-			["preflight", true],
-			["backup", true],
-			["drain", true],
-			["restart", true],
-			["ready", true],
-			["transports", false],
-			["rollback", true],
-		]);
-		expect(stale.receipt.steps.find((s) => s.name === "transports")?.detail).toContain("from before the restart");
+		expect(stepResults(stale.receipt)).toEqual([...UP_TO_DRAIN, "restart", "ready", "transports!", "rollback"]);
+		expect(stepOf(stale.receipt, "transports")?.detail).toContain("from before the restart");
 		expect(stale.receipt.steps.at(-1)?.detail).toContain("transports ok: discord=up");
-		expect(restartCommands(world)).toHaveLength(2);
+		expect(restartCommands(stale.world)).toHaveLength(2);
 		expect(readFileSync(join(home, "config.json"), "utf8")).toBe(GOOD_CONFIG);
 
 		// The rollback restart answers IPC but no fresh heartbeat ever shows the transports: not a recovery, the
 		// config rollback fails and the code rollback branch decides (no head.last-good here, so it is skipped).
 		rmSync(join(home, "logs"), { recursive: true, force: true });
-		const dead = makeWorld();
 		writeFileSync(join(home, "config.json.last-good"), GOOD_CONFIG, { mode: 0o600 });
-		dead.heartbeat = (w) =>
-			restartCommands(w).length === 1
-				? {
-						ts: oldStamp,
-						loopMs: 1,
-						discord: { state: "up", since: oldStamp },
-					}
-				: undefined;
-		const noTransports = await runApply({ ...base, stamp: "20261030-143000" }, makeDeps(dead));
+		const noTransports = await applyIn(
+			{ heartbeat: (w) => (restartCommands(w).length === 1 ? beat(oldStamp, oldStamp) : undefined) },
+			{ ...base, stamp: "20261030-143000" },
+		);
 		expect(noTransports.exitCode).toBe(1);
-		expect(noTransports.receipt.steps.map((s) => [s.name, s.ok])).toEqual([
-			["preflight", true],
-			["backup", true],
-			["drain", true],
-			["restart", true],
-			["ready", true],
-			["transports", false],
-			["rollback", false],
-		]);
+		expect(stepResults(noTransports.receipt)).toEqual([...UP_TO_DRAIN, "restart", "ready", "transports!", "rollback!"]);
 		const rollback = noTransports.receipt.steps.at(-1)?.detail;
 		expect(rollback).toContain("transports failed: transports not up within 120s: no heartbeat");
 		expect(rollback).toContain("code rollback skipped");
-		expect(restartCommands(dead)).toHaveLength(2);
+		expect(restartCommands(noTransports.world)).toHaveLength(2);
 
 		rmSync(join(home, "logs"), { recursive: true, force: true });
-		const down = makeWorld();
-		down.heartbeat = (w) => {
-			const since = new Date(w.lockStartedAt ?? 0);
-			return { ts: new Date(w.clock), loopMs: 1, discord: { state: "down", since } };
-		};
-		const failed = await runApply({ ...base, stamp: "20261030-150000" }, makeDeps(down));
+		const failed = await applyIn(
+			{ heartbeat: (w) => beat(new Date(w.clock), new Date(w.lockStartedAt ?? 0), "down") },
+			{ ...base, stamp: "20261030-150000" },
+		);
 		expect(failed.exitCode).toBe(1);
-		expect(failed.receipt.steps.find((s) => s.name === "transports")?.detail).toBe(
+		expect(stepOf(failed.receipt, "transports")?.detail).toBe(
 			"transports not up within 120s: down: discord (discord=down)",
 		);
 	});
@@ -690,72 +658,52 @@ describe("runApply execution", () => {
 		expect(receipt.steps.find((s) => s.name === "transports")?.detail).toBe("discord=off");
 	});
 
-	test("a merge landing during drain: the receipt head is the commit the restart loads, preflight head kept", async () => {
-		const world = makeWorld();
-		const moved = "c".repeat(40);
-		const { exitCode, receipt } = await runApply(base, depsMovingHeadOnDrain(world, moved));
-		expect(exitCode).toBe(0);
-		expect(receipt.head).toBe(moved);
+	/** The receipt (and its file) name MOVED as the head the restart step decided on, the preflight HEAD kept apart. */
+	function expectMovedHead(receipt: ApplyReceipt, restartDetail: string): void {
+		expect(receipt.head).toBe(MOVED);
 		expect(receipt.headAtPreflight).toBe(HEAD);
-		expect(receipt.steps.find((s) => s.name === "restart")?.detail).toBe(
-			"restart requested (HEAD moved after preflight: aaaaaaa→ccccccc)",
-		);
-		expect(readReceipt(receipt).head).toBe(moved);
+		expect(stepOf(receipt, "restart")?.detail).toBe(restartDetail);
+		expect(readReceipt(receipt).head).toBe(MOVED);
+	}
+
+	test("a merge landing during drain: the receipt head is the commit the restart loads, preflight head kept", async () => {
+		const { exitCode, receipt } = await applyMovingHead();
+		expect(exitCode).toBe(0);
+		expectMovedHead(receipt, "restart requested (HEAD moved after preflight: aaaaaaa→ccccccc)");
 	});
 
 	test("a merge landing during drain whose new code cannot migrate the backup: refuses the restart, cancels the drain, no rollback", async () => {
-		const world = makeWorld();
-		const moved = "c".repeat(40);
-		const { exitCode, receipt } = await runApply(
-			base,
-			depsMovingHeadOnDrain(world, moved, {
-				revalidateBackup: async () => {
-					throw new Error("migration fails: boom");
-				},
-			}),
-		);
+		const { world, exitCode, receipt } = await applyMovingHead({
+			revalidateBackup: async () => {
+				throw new Error("migration fails: boom");
+			},
+		});
 		expect(exitCode).toBe(1);
 		expect(receipt.status).toBe("failed");
-		expect(receipt.head).toBe(moved);
-		expect(receipt.headAtPreflight).toBe(HEAD);
-		expect(receipt.steps.map((s) => [s.name, s.ok])).toEqual([
-			["preflight", true],
-			["backup", true],
-			["drain", true],
-			["restart", false],
-		]);
-		expect(receipt.steps.find((s) => s.name === "restart")?.detail).toBe(
+		expect(stepResults(receipt)).toEqual([...UP_TO_DRAIN, "restart!"]);
+		expectMovedHead(
+			receipt,
 			"HEAD moved after preflight to ccccccc but the new code cannot open the ledger snapshot: migration fails: boom; not restarted (drain cancelled)",
 		);
 		expect(restartCommands(world)).toHaveLength(0);
 		expect(world.drainCancels).toBe(1);
 		expect(readFileSync(join(home, "config.json"), "utf8")).toBe('{"v":"before"}');
-		expect(readReceipt(receipt).head).toBe(moved);
 	});
 
 	test("a merge landing during drain whose new code can migrate the backup: proceeds as pinned", async () => {
-		const world = makeWorld();
-		const moved = "c".repeat(40);
-		const { exitCode, receipt } = await runApply(
-			base,
-			depsMovingHeadOnDrain(world, moved, { revalidateBackup: async () => {} }),
-		);
+		const { exitCode, receipt } = await applyMovingHead({ revalidateBackup: async () => {} });
 		expect(exitCode).toBe(0);
-		expect(receipt.head).toBe(moved);
-		expect(receipt.headAtPreflight).toBe(HEAD);
-		expect(receipt.steps.find((s) => s.name === "restart")?.detail).toBe(
-			"restart requested (HEAD moved after preflight: aaaaaaa→ccccccc)",
-		);
-		expect(readReceipt(receipt).head).toBe(moved);
+		expectMovedHead(receipt, "restart requested (HEAD moved after preflight: aaaaaaa→ccccccc)");
 	});
 
-	/** Two merges land after preflight: the first during the drain, the second as the restart step re-reads HEAD. */
-	function runWithSecondMerge(world: World, moved2: string, installFails: boolean) {
+	/** Two merges after preflight: the first during the drain, the second (to MOVED) as the restart step re-reads HEAD. */
+	async function runWithSecondMerge(installFails: boolean) {
+		const world = makeWorld();
 		const deps = makeDeps(world);
 		const moved1 = "b".repeat(40);
 		let secondMergeArmed = false;
 		const wrappedRun = deps.run;
-		return runApply(base, {
+		const outcome = await runApply(base, {
 			...deps,
 			drain: async (timeoutMin) => {
 				const result = await deps.drain(timeoutMin);
@@ -772,69 +720,48 @@ describe("runApply execution", () => {
 					secondMergeArmed = false;
 					writeFileSync(join(repo, "package.json"), "pkg-3\n");
 					writeFileSync(join(repo, "bun.lock"), "lock-3\n");
-					world.headSha = moved2;
-					world.mainSha = moved2;
+					world.headSha = MOVED;
+					world.mainSha = MOVED;
 					if (installFails) world.installRc = 1;
 				}
 				return wrappedRun(cmd, opts);
 			}) as ApplyDeps["run"],
 		});
+		return { world, ...outcome };
 	}
 
 	test("r44 F4: a second merge between the deps install and restart re-installs deps", async () => {
-		const world = makeWorld();
-		const moved2 = "c".repeat(40);
-		const { exitCode, receipt } = await runWithSecondMerge(world, moved2, false);
+		const { world, exitCode, receipt } = await runWithSecondMerge(false);
 		expect(exitCode).toBe(0);
 		expect(world.installs).toHaveLength(2);
-		expect(receipt.head).toBe(moved2);
-		expect(receipt.headAtPreflight).toBe(HEAD);
-		expect(receipt.steps.find((s) => s.name === "restart")?.detail).toBe(
+		expectMovedHead(
+			receipt,
 			`restart requested (HEAD moved after preflight: aaaaaaa→ccccccc; deps bun install --frozen-lockfile ok, deps ${depsHash(repo).slice(0, 8)})`,
 		);
-		expect(readReceipt(receipt).head).toBe(moved2);
 	});
 
 	test("r44 F4: a second merge whose deps install fails refuses the restart", async () => {
-		const world = makeWorld();
-		const moved2 = "c".repeat(40);
-		const { exitCode, receipt } = await runWithSecondMerge(world, moved2, true);
+		const { world, exitCode, receipt } = await runWithSecondMerge(true);
 		expect(exitCode).toBe(1);
 		expect(receipt.status).toBe("failed");
-		expect(receipt.head).toBe(moved2);
-		expect(receipt.headAtPreflight).toBe(HEAD);
-		expect(receipt.steps.map((s) => [s.name, s.ok])).toEqual([
-			["preflight", true],
-			["backup", true],
-			["drain", true],
-			["deps", true],
-			["restart", false],
-		]);
+		expect(stepResults(receipt)).toEqual([...UP_TO_DRAIN, "deps", "restart!"]);
 		const tail = Array.from({ length: 20 }, (_, i) => `err ${i + 10}`).join("\n");
-		expect(receipt.steps.find((s) => s.name === "restart")?.detail).toBe(
+		expectMovedHead(
+			receipt,
 			`HEAD moved after preflight to ccccccc but deps install failed: bun install --frozen-lockfile rc=1:\n${tail}; not restarted (drain cancelled)`,
 		);
 		expect(restartCommands(world)).toHaveLength(0);
 		expect(world.drainCancels).toBe(1);
 		expect(world.installs).toHaveLength(2);
 		expect(readFileSync(join(home, "config.json"), "utf8")).toBe('{"v":"before"}');
-		expect(readReceipt(receipt).head).toBe(moved2);
 	});
 
 	test("a restart that fails twice (apply and rollback) skips the code rollback target without waiting for ready", async () => {
-		const world = makeWorld();
-		world.restartRc = 1;
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		const { world, exitCode, receipt } = await applyIn({ restartRc: 1 });
 		expect(exitCode).toBe(1);
 		expect(receipt.status).toBe("failed");
-		expect(receipt.steps.map((s) => [s.name, s.ok])).toEqual([
-			["preflight", true],
-			["backup", true],
-			["drain", true],
-			["restart", false],
-			["rollback", false],
-		]);
-		const rollback = receipt.steps.find((s) => s.name === "rollback")?.detail ?? "";
+		expect(stepResults(receipt)).toEqual([...UP_TO_DRAIN, "restart!", "rollback!"]);
+		const rollback = stepOf(receipt, "rollback")?.detail ?? "";
 		expect(rollback).toContain("systemctl restart rc=1: boom");
 		expect(rollback).toContain("code rollback skipped: head.last-good 없음");
 		expect(rollback).not.toContain("not ready within");
@@ -843,23 +770,16 @@ describe("runApply execution", () => {
 	});
 
 	test("an old daemon still answering is not ready: waits, then rolls back config with one more restart", async () => {
-		const world = makeWorld();
-		world.restartMakesFreshDaemon = false; // restart returns 0 but no new process ever takes the lock
 		writeFileSync(join(home, "config.json.last-good"), GOOD_CONFIG, { mode: 0o600 });
-		world.onRestart = (n) => {
-			if (n === 1) writeFileSync(join(home, "config.json"), '{"v":"after-bad-edit"}');
-		};
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		const { world, exitCode, receipt } = await applyIn({
+			restartMakesFreshDaemon: false, // restart returns 0 but no new process ever takes the lock
+			onRestart: (n) => {
+				if (n === 1) writeFileSync(join(home, "config.json"), '{"v":"after-bad-edit"}');
+			},
+		});
 		expect(exitCode).toBe(1);
 		expect(receipt.status).toBe("failed");
-		expect(receipt.steps.map((s) => [s.name, s.ok])).toEqual([
-			["preflight", true],
-			["backup", true],
-			["drain", true],
-			["restart", true],
-			["ready", false],
-			["rollback", false],
-		]);
+		expect(stepResults(receipt)).toEqual(CONFIG_ROLLBACK_FAILED);
 		expect(restartCommands(world)).toHaveLength(2);
 		expect(readFileSync(join(home, "config.json"), "utf8")).toBe(GOOD_CONFIG);
 		expect(world.drainCancels).toBe(1); // no fresh daemon ever came up: the old one must leave drain
@@ -871,22 +791,15 @@ describe("runApply execution", () => {
 	});
 
 	test("rollback that brings a daemon back is recorded ok but the apply still fails", async () => {
-		const world = makeWorld();
-		world.restartMakesFreshDaemon = false;
-		let restarts = 0;
-		world.onRestart = () => {
-			restarts += 1;
-			if (restarts === 2) world.restartMakesFreshDaemon = true;
-		};
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		const { exitCode, receipt } = await runApply(base, makeDeps(failingWorld(2)));
 		expect(exitCode).toBe(1);
 		expect(receipt.steps.at(-1)).toMatchObject({ name: "rollback", ok: true });
 	});
 
 	test("a drain that times out fails without restarting or touching config", async () => {
-		const world = makeWorld();
-		world.drainResult = { ok: false, reason: "timeout", counts: { turns: 1, hostTools: 0, approvals: 0 } };
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		const { world, exitCode, receipt } = await applyIn({
+			drainResult: { ok: false, reason: "timeout", counts: { turns: 1, hostTools: 0, approvals: 0 } },
+		});
 		expect(exitCode).toBe(1);
 		expect(receipt.steps.at(-1)).toMatchObject({ name: "drain", ok: false });
 		expect(restartCommands(world)).toHaveLength(0);
@@ -894,37 +807,31 @@ describe("runApply execution", () => {
 	});
 
 	test("a failing systemctl restart rolls back too", async () => {
-		const world = makeWorld();
-		world.restartRc = 1;
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		const { world, exitCode, receipt } = await applyIn({ restartRc: 1 });
 		expect(exitCode).toBe(1);
-		expect(receipt.steps.map((s) => s.name)).toEqual(["preflight", "backup", "drain", "restart", "rollback"]);
+		expect(stepNames(receipt)).toEqual(["preflight", "backup", "drain", "restart", "rollback"]);
 		expect(receipt.steps[3]?.detail).toContain("rc=1");
 		expect(restartCommands(world)).toHaveLength(2);
 	});
 
 	test("a failing backup stops before drain", async () => {
-		const world = makeWorld();
-		const deps = makeDeps(world, {
+		const { world, exitCode, receipt } = await applyIn({}, base, {
 			backup: () => {
 				throw new Error("db_missing: /x");
 			},
 		});
-		const { exitCode, receipt } = await runApply(base, deps);
 		expect(exitCode).toBe(1);
 		expect(receipt.steps.at(-1)).toMatchObject({ name: "backup", ok: false });
 		expect(restartCommands(world)).toHaveLength(0);
 	});
 
 	test("a snapshot the schema check refuses still lands in the receipt", async () => {
-		const world = makeWorld();
 		const file = join(home, "backups", "jabbu-20261030-050000.db");
-		const deps = makeDeps(world, {
+		const { exitCode, receipt } = await applyIn({}, base, {
 			backup: () => {
 				throw new BackupUnusableError(file, "this code cannot open the ledger snapshot: x");
 			},
 		});
-		const { exitCode, receipt } = await runApply(base, deps);
 		expect(exitCode).toBe(1);
 		expect(receipt.backupFile).toBe(file);
 		expect(receipt.steps.at(-1)).toMatchObject({ name: "backup", ok: false });
@@ -963,47 +870,37 @@ describe("runApply config copies", () => {
 
 describe("runApply rollback and drain safety", () => {
 	test("without a last-good config the failed apply leaves config.json alone and says so", async () => {
-		const world = makeWorld();
-		world.restartMakesFreshDaemon = false;
-		world.onRestart = (n) => {
-			if (n === 1) writeFileSync(join(home, "config.json"), '{"v":"bad"}');
-		};
-		const { receipt } = await runApply(base, makeDeps(world));
+		const { receipt } = await applyIn({
+			restartMakesFreshDaemon: false,
+			onRestart: (n) => {
+				if (n === 1) writeFileSync(join(home, "config.json"), '{"v":"bad"}');
+			},
+		});
 		expect(readFileSync(join(home, "config.json"), "utf8")).toBe('{"v":"bad"}');
 		expect(receipt.steps.at(-1)?.detail).toContain("복원할 정상 config 없음");
 	});
 
 	test("rollback does not restore a last-good config that no longer loads", async () => {
-		const world = makeWorld();
-		world.restartMakesFreshDaemon = false;
 		writeFileSync(join(home, "config.json.last-good"), '{"v":"corrupt"}', { mode: 0o600 });
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		const { exitCode, receipt } = await applyIn({ restartMakesFreshDaemon: false });
 		expect(exitCode).toBe(1);
 		expect(readFileSync(join(home, "config.json"), "utf8")).toBe('{"v":"before"}');
-		expect(receipt.steps.find((s) => s.name === "rollback")?.detail).toContain(
-			"last-good config invalid, not restored",
-		);
+		expect(stepOf(receipt, "rollback")?.detail).toContain("last-good config invalid, not restored");
 	});
 
 	test("a failed apply never records the failing config as last-good", async () => {
-		const world = makeWorld();
-		world.restartMakesFreshDaemon = false;
-		await runApply(base, makeDeps(world));
+		await applyIn({ restartMakesFreshDaemon: false });
 		expect(existsSync(join(home, "config.json.last-good"))).toBe(false);
 	});
 
 	test("restart failing twice cancels the drain and records it", async () => {
-		const world = makeWorld();
-		world.restartRc = 1;
-		const { receipt } = await runApply(base, makeDeps(world));
+		const { world, receipt } = await applyIn({ restartRc: 1 });
 		expect(world.drainCancels).toBe(1);
 		expect(receipt.steps.at(-1)?.detail).toContain("drain cancelled");
 	});
 
 	test("a drain that ends unreachable is cancelled, so the daemon is not left holding new turns", async () => {
-		const world = makeWorld();
-		world.drainResult = { ok: false, reason: "unreachable", error: "ipc timeout" };
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		const { world, exitCode, receipt } = await applyIn(unreachable("ipc timeout"));
 		expect(exitCode).toBe(1);
 		expect(world.drainCancels).toBe(1);
 		expect(receipt.steps.at(-1)).toMatchObject({ name: "drain", ok: false });
@@ -1011,21 +908,13 @@ describe("runApply rollback and drain safety", () => {
 	});
 
 	test("a rollback that brings a fresh daemon back does not need a drain cancel", async () => {
-		const world = makeWorld();
-		world.restartMakesFreshDaemon = false;
-		let n = 0;
-		world.onRestart = () => {
-			n += 1;
-			if (n === 2) world.restartMakesFreshDaemon = true;
-		};
+		const world = failingWorld(2);
 		await runApply(base, makeDeps(world));
 		expect(world.drainCancels).toBe(0);
 	});
 
 	test("an inactive jabbu unit (or no user bus) SKIPs before any change", async () => {
-		const world = makeWorld();
-		world.activeRc = 3;
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		const { world, exitCode, receipt } = await applyIn({ activeRc: 3 });
 		expect(exitCode).toBe(3);
 		expect(receipt.steps[0]?.detail).toContain("is-active");
 		expect(receipt.steps[0]?.detail).toContain("(daemon not active)");
@@ -1033,34 +922,28 @@ describe("runApply rollback and drain safety", () => {
 	});
 
 	test("a jabbu unit running another checkout SKIPs before any change (r34 F3)", async () => {
-		const world = makeWorld();
-		world.execStart = `ExecStart={ path=/usr/bin/bun ; argv[]=/usr/bin/bun --no-env-file ${join(root, "other-checkout", "src", "main.ts")} daemon ; }\n`;
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		const { world, exitCode, receipt } = await applyIn({
+			execStart: `ExecStart={ path=/usr/bin/bun ; argv[]=/usr/bin/bun --no-env-file ${join(root, "other-checkout", "src", "main.ts")} daemon ; }\n`,
+		});
 		expect(exitCode).toBe(3);
 		expect(receipt.steps[0]?.detail).toContain("does not run this checkout");
 		expect(world.backups).toBe(0);
 	});
 
 	test("a show with no ExecStart is no evidence of another checkout: the apply proceeds (r34 F3 repair)", async () => {
-		const world = makeWorld();
-		world.execStart = "";
-		const { exitCode } = await runApply(base, makeDeps(world));
+		const { exitCode } = await applyIn({ execStart: "" });
 		expect(exitCode).toBe(0);
 	});
 
 	test("with no systemd user session the SKIP says to restart the daemon by hand", async () => {
-		const world = makeWorld();
-		world.activeRc = 1;
-		world.userSession = false;
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		const { world, exitCode, receipt } = await applyIn({ activeRc: 1, userSession: false });
 		expect(exitCode).toBe(3);
 		expect(receipt.steps[0]?.detail).toContain("no systemd user session: restart the daemon by hand");
 		expect(world.backups).toBe(0);
 	});
 
 	test("an is-active that cannot spawn systemctl (ENOENT) SKIPs with the no-session reason instead of throwing", async () => {
-		const world = makeWorld();
-		world.userSession = false;
+		const world = makeWorld({ userSession: false });
 		const inner = makeDeps(world);
 		const run: ApplyDeps["run"] = async (cmd, opts) => {
 			if (cmd[0] === "systemctl") throw Object.assign(new Error("spawn systemctl ENOENT"), { code: "ENOENT" });
@@ -1082,8 +965,7 @@ describe("runApply peers (other installs on the checkout)", () => {
 	});
 
 	test("this install's own unit is the one restarted", async () => {
-		const world = makeWorld();
-		await runApply(base, makeDeps(world, { unit: "jabbu-tteok" }));
+		const { world } = await applyIn({}, base, { unit: "jabbu-tteok" });
 		expect(restartCommands(world)).toEqual([["systemctl", "--user", "restart", "jabbu-tteok"]]);
 	});
 
@@ -1093,29 +975,23 @@ describe("runApply peers (other installs on the checkout)", () => {
 			calls += 1;
 			return [peer(0, "ok")];
 		};
-		const ok = await runApply(base, makeDeps(makeWorld(), { peers }));
+		const ok = await applyIn({}, base, { peers });
 		expect(ok.receipt.status).toBe("ok");
 		expect(ok.receipt.steps.at(-1)).toMatchObject({ name: "peers", ok: true });
 		expect(calls).toBe(1);
 
-		const done = makeWorld();
-		done.activeEnterUnix = `@${Math.floor((T0 + 60_000) / 1000)}`;
-		const already = await runApply({ ...base, mergedAt: new Date(T0) }, makeDeps(done, { peers }));
+		const already = await applyIn({ activeEnterUnix: `@${DAEMON_SINCE}` }, merged, { peers });
 		expect(already.receipt.status).toBe("already_applied");
 		expect(calls).toBe(2);
 
-		const skipped = makeWorld();
-		skipped.branch = "other";
-		await runApply(base, makeDeps(skipped, { peers }));
-		const failed = makeWorld();
-		failed.restartRc = 1;
-		await runApply(base, makeDeps(failed, { peers }));
+		await applyIn({ branch: "other" }, base, { peers });
+		await applyIn({ restartRc: 1 }, base, { peers });
 		expect(calls).toBe(2);
 	});
 
 	test("a peer that fails or is skipped makes the whole apply fail with exit 1", async () => {
 		for (const result of [peer(1, "failed"), peer(3, "skipped")]) {
-			const { exitCode, receipt } = await runApply(base, makeDeps(makeWorld(), { peers: async () => [result] }));
+			const { exitCode, receipt } = await applyIn({}, base, { peers: async () => [result] });
 			expect(exitCode).toBe(1);
 			expect(receipt.status).toBe("failed");
 			expect(receipt.steps.at(-1)?.detail).toContain(`jabbu-tteok=${result.status}`);
@@ -1229,7 +1105,6 @@ describe("findDaemonUnits: home with spaces (qa-z #5)", () => {
 });
 
 describe("runApply dashboard step (dashboard-host-checks AC-8)", () => {
-	const DAEMON_SINCE = Math.floor((T0 + 60_000) / 1000);
 	/** One `systemctl show` block of a unit running `<repo>/src/main.ts <command>`. */
 	const unitBlock = (id: string, command: string, homeDir: string | undefined, since: number): string =>
 		[
@@ -1238,16 +1113,18 @@ describe("runApply dashboard step (dashboard-host-checks AC-8)", () => {
 			`ActiveEnterTimestamp=@${since}`,
 			`Id=${id}.service`,
 		].join("\n");
-	/** The daemon of this home, plus the given pages, all active. */
-	function withUnits(world: World, pages: Array<{ id: string; home: string | undefined; since: number }>): void {
-		world.activeEnterUnix = `@${DAEMON_SINCE}`;
-		world.listUnits = ["jabbu", ...pages.map((page) => page.id)]
-			.map((id) => `${id}.service loaded active running x\n`)
-			.join("");
-		world.unitsShow = [
-			unitBlock("jabbu", "daemon", home, DAEMON_SINCE),
-			...pages.map((page) => unitBlock(page.id, "dashboard", page.home, page.since)),
-		].join("\n\n");
+	/** A world with the daemon of this home, plus the given pages, all active. */
+	function withUnits(pages: Array<{ id: string; home: string | undefined; since: number }>): Partial<World> {
+		return {
+			activeEnterUnix: `@${DAEMON_SINCE}`,
+			listUnits: ["jabbu", ...pages.map((page) => page.id)]
+				.map((id) => `${id}.service loaded active running x\n`)
+				.join(""),
+			unitsShow: [
+				unitBlock("jabbu", "daemon", home, DAEMON_SINCE),
+				...pages.map((page) => unitBlock(page.id, "dashboard", page.home, page.since)),
+			].join("\n\n"),
+		};
 	}
 	const pageRestarts = (world: World): string[] =>
 		restartCommands(world)
@@ -1257,68 +1134,59 @@ describe("runApply dashboard step (dashboard-host-checks AC-8)", () => {
 	const older = DAEMON_SINCE - 3600;
 
 	test("ok and already_applied both restart this home's page that started before the daemon", async () => {
-		const world = makeWorld();
-		withUnits(world, [{ id: "jabbu-dashboard", home, since: older }]);
-		const ok = await runApply(base, makeDeps(world));
+		const page = [{ id: "jabbu-dashboard", home, since: older }];
+		const ok = await applyIn(withUnits(page));
 		expect(ok.receipt.status).toBe("ok");
 		expect(ok.receipt.steps.at(-1)).toMatchObject({
 			name: "dashboard",
 			ok: true,
 			detail: "restarted jabbu-dashboard",
 		});
-		expect(pageRestarts(world)).toEqual(["jabbu-dashboard"]);
+		expect(pageRestarts(ok.world)).toEqual(["jabbu-dashboard"]);
 
-		const again = makeWorld();
-		withUnits(again, [{ id: "jabbu-dashboard", home, since: older }]);
-		const { exitCode, receipt } = await runApply({ ...base, mergedAt: new Date(T0) }, makeDeps(again));
+		const { world, exitCode, receipt } = await applyIn(withUnits(page), merged);
 		expect(exitCode).toBe(0);
 		expect(receipt.status).toBe("already_applied");
-		expect(receipt.steps.map((s) => s.name)).toEqual(["preflight", "dashboard"]);
+		expect(stepNames(receipt)).toEqual(["preflight", "dashboard"]);
 		expect(dashboardStep(receipt)?.detail).toBe("restarted jabbu-dashboard");
-		expect(pageRestarts(again)).toEqual(["jabbu-dashboard"]);
-		expect(again.backups).toBe(0);
+		expect(pageRestarts(world)).toEqual(["jabbu-dashboard"]);
+		expect(world.backups).toBe(0);
 	});
 
 	test("another home's page, an inactive page and a page newer than the daemon are left alone", async () => {
-		const world = makeWorld();
-		withUnits(world, [
-			{ id: "jabbu-dashboard", home: undefined, since: older },
-			{ id: "jabbu-dashboard-tteok", home: join(root, "other-home"), since: older },
-			{ id: "jabbu-dashboard-new", home, since: DAEMON_SINCE + 10 },
-		]);
+		const world = makeWorld(
+			withUnits([
+				{ id: "jabbu-dashboard", home: undefined, since: older },
+				{ id: "jabbu-dashboard-tteok", home: join(root, "other-home"), since: older },
+				{ id: "jabbu-dashboard-new", home, since: DAEMON_SINCE + 10 },
+			]),
+		);
 		// An inactive page is not in `list-units --state=active`; its block alone does not make it a target.
 		world.unitsShow += `\n\n${unitBlock("jabbu-dashboard-idle", "dashboard", home, older)}`;
-		const { exitCode, receipt } = await runApply({ ...base, mergedAt: new Date(T0) }, makeDeps(world));
+		const { exitCode, receipt } = await runApply(merged, makeDeps(world));
 		expect(exitCode).toBe(0);
 		expect(dashboardStep(receipt)?.detail).toBe("skipped: dashboard newer (jabbu-dashboard-new)");
 		expect(pageRestarts(world)).toEqual([]);
 		const listed = world.commands.find((cmd) => cmd[2] === "show" && cmd.includes("Id"));
 		expect(listed).not.toContain("jabbu-dashboard-idle.service");
 
-		const none = makeWorld();
-		withUnits(none, []);
-		const alone = await runApply(base, makeDeps(none));
+		const alone = await applyIn(withUnits([]));
 		expect(dashboardStep(alone.receipt)?.detail).toBe("skipped: no active dashboard unit of this home");
 	});
 
 	test("a failed restart or listing is only the step's detail: status and exit code stay", async () => {
-		const world = makeWorld();
-		withUnits(world, [{ id: "jabbu-dashboard", home, since: older }]);
-		world.dashboardRestartRc = 1;
-		const ok = await runApply(base, makeDeps(world));
+		const ok = await applyIn({ ...withUnits([{ id: "jabbu-dashboard", home, since: older }]), dashboardRestartRc: 1 });
 		expect(ok.exitCode).toBe(0);
 		expect(ok.receipt.status).toBe("ok");
 		expect(dashboardStep(ok.receipt)).toMatchObject({ ok: true });
 		expect(dashboardStep(ok.receipt)?.detail).toStartWith("failed: systemctl restart jabbu-dashboard rc=1");
 		expect(readReceipt(ok.receipt).status).toBe("ok");
 
-		const broken = makeWorld();
-		broken.activeEnterUnix = `@${DAEMON_SINCE}`;
-		const deps = makeDeps(broken);
+		const deps = makeDeps(makeWorld({ activeEnterUnix: `@${DAEMON_SINCE}` }));
 		const run = deps.run;
 		deps.run = async (cmd, opts) =>
 			cmd[2] === "list-units" ? { code: 1, stdout: "", stderr: "Failed to connect to bus" } : run(cmd, opts);
-		const already = await runApply({ ...base, mergedAt: new Date(T0) }, deps);
+		const already = await runApply(merged, deps);
 		expect(already.exitCode).toBe(0);
 		expect(already.receipt.status).toBe("already_applied");
 		expect(dashboardStep(already.receipt)).toMatchObject({ ok: true });
@@ -1330,39 +1198,26 @@ describe("revertCommandFor", () => {
 	test("restores the previous tree in a real repository whose history contains a merge commit", () => {
 		const r = join(root, "revrepo");
 		mkdirSync(r);
-		const sh = (cmd: string) => {
-			const out = Bun.spawnSync(["sh", "-c", cmd], {
-				cwd: r,
-				env: {
-					...process.env,
-					GIT_AUTHOR_NAME: "t",
-					GIT_AUTHOR_EMAIL: "t@t",
-					GIT_COMMITTER_NAME: "t",
-					GIT_COMMITTER_EMAIL: "t@t",
-				},
-			});
-			if (out.exitCode !== 0) throw new Error(`${cmd}: ${out.stderr.toString()}`);
-			return out.stdout.toString().trim();
-		};
-		sh("git init -q -b main && echo a > a && git add a && git commit -qm base");
-		const prev = sh("git rev-parse HEAD");
-		sh(
+		const inRepo = (cmd: string) => sh(cmd, r);
+		inRepo("git init -q -b main && echo a > a && git add a && git commit -qm base");
+		const prev = inRepo("git rev-parse HEAD");
+		inRepo(
 			"git checkout -q -b side && echo b > b && git add b && git commit -qm side && git checkout -q main && echo c > c && git add c && git commit -qm main-c && git merge -q --no-ff side -m merge",
 		);
-		sh("echo local-edit >> a && echo scratch > untracked.txt");
-		sh(revertCommandFor(r, prev));
-		expect(sh("git ls-tree -r --name-only HEAD")).toBe("a");
-		expect(sh("git show HEAD --stat --format=")).not.toContain("untracked.txt");
+		inRepo("echo local-edit >> a && echo scratch > untracked.txt");
+		inRepo(revertCommandFor(r, prev));
+		expect(inRepo("git ls-tree -r --name-only HEAD")).toBe("a");
+		expect(inRepo("git show HEAD --stat --format=")).not.toContain("untracked.txt");
 		// unrelated local work survives and is not swept into the revert commit
-		expect(sh("cat a")).toBe("a\nlocal-edit");
-		expect(sh("cat untracked.txt")).toBe("scratch");
-		expect(sh("git show HEAD:a")).toBe("a");
+		expect(inRepo("cat a")).toBe("a\nlocal-edit");
+		expect(inRepo("cat untracked.txt")).toBe("scratch");
+		expect(inRepo("git show HEAD:a")).toBe("a");
 		// a staged change would ride along in the revert commit: the command refuses and leaves HEAD alone
-		sh("echo d > d && git add d && git commit -qm d");
-		const head = sh("git rev-parse HEAD");
-		sh("echo staged > staged.txt && git add staged.txt");
-		expect(() => sh(revertCommandFor(r, prev))).toThrow();
-		expect(sh("git rev-parse HEAD")).toBe(head);
+		inRepo("echo d > d && git add d && git commit -qm d");
+		const head = inRepo("git rev-parse HEAD");
+		inRepo("echo staged > staged.txt && git add staged.txt");
+		expect(() => inRepo(revertCommandFor(r, prev))).toThrow();
+		expect(inRepo("git rev-parse HEAD")).toBe(head);
 	});
 
 	test("a checkout path with a space, a quote or a shell character still restores the previous tree and runs nothing else", () => {
@@ -1370,25 +1225,11 @@ describe("revertCommandFor", () => {
 		for (const name of ["my repo", "it's repo", "a$b", "semi;touch pwned"]) {
 			const r = join(root, `rev ${name}`);
 			mkdirSync(r);
-			const run = (cmd: string, cwd: string) => {
-				const out = Bun.spawnSync(["sh", "-c", cmd], {
-					cwd,
-					env: {
-						...process.env,
-						GIT_AUTHOR_NAME: "t",
-						GIT_AUTHOR_EMAIL: "t@t",
-						GIT_COMMITTER_NAME: "t",
-						GIT_COMMITTER_EMAIL: "t@t",
-					},
-				});
-				if (out.exitCode !== 0) throw new Error(`${cmd}: ${out.stderr.toString()}`);
-				return out.stdout.toString().trim();
-			};
-			run("git init -q -b main && echo a > a && git add a && git commit -qm base", r);
-			const prev = run("git rev-parse HEAD", r);
-			run("echo b > b && git add b && git commit -qm two", r);
-			run(revertCommandFor(r, prev), root);
-			expect({ name, tree: run("git ls-tree -r --name-only HEAD", r) }).toEqual({ name, tree: "a" });
+			sh("git init -q -b main && echo a > a && git add a && git commit -qm base", r);
+			const prev = sh("git rev-parse HEAD", r);
+			sh("echo b > b && git add b && git commit -qm two", r);
+			sh(revertCommandFor(r, prev), root);
+			expect({ name, tree: sh("git ls-tree -r --name-only HEAD", r) }).toEqual({ name, tree: "a" });
 			expect(existsSync(join(root, "pwned"))).toBe(false);
 		}
 	});
@@ -1396,19 +1237,18 @@ describe("revertCommandFor", () => {
 
 describe("runApply report", () => {
 	const report: ApplyOptions = withReport(base);
+	const plain: ApplyOptions = { ...report, reportPlain: true };
+	const notifyText = (world: World) => (world.notifies[0] as { text: string }).text;
 
 	test("a successful apply posts exactly one notify line and opens no model turn (I27/D19)", async () => {
-		const world = makeWorld();
-		const { receipt } = await runApply(report, makeDeps(world));
+		const { world, receipt } = await applyIn({}, report);
 		expect(world.reportOps).toEqual(["notify"]);
 		expect(world.notifies[0]).toMatchObject({ origin: "discord/ch/111111111111111111", stamp: receipt.stamp });
 		expect(readReceipt(receipt).report).toMatchObject({ ok: true, detail: "notified attempts=1" });
 	});
 
 	test("a failed apply posts the notify line first, then opens the follow-up turn", async () => {
-		const world = makeWorld();
-		world.drainResult = { ok: false, reason: "unreachable", error: "ENOENT" };
-		const { receipt } = await runApply(report, makeDeps(world));
+		const { world, receipt } = await applyIn(unreachable(), report);
 		expect(world.reportOps).toEqual(["notify", "inject"]);
 		expect(readReceipt(receipt).report).toMatchObject({
 			ok: true,
@@ -1417,22 +1257,16 @@ describe("runApply report", () => {
 	});
 
 	test("a failed apply with reportPlain only notifies", async () => {
-		const world = makeWorld();
-		world.drainResult = { ok: false, reason: "unreachable", error: "ENOENT" };
-		await runApply({ ...report, reportPlain: true }, makeDeps(world));
+		const { world } = await applyIn(unreachable(), plain);
 		expect(world.reportOps).toEqual(["notify"]);
 	});
 
 	test("failure and SKIP inject a follow-up into the requested thread with the receipt path", async () => {
-		const skip = makeWorld();
-		skip.branch = "other";
-		const skipOutcome = await runApply(report, makeDeps(skip));
-		const fail = makeWorld();
-		fail.drainResult = { ok: false, reason: "unreachable", error: "ENOENT" };
-		const failOutcome = await runApply(report, makeDeps(fail));
-		for (const [world, outcome, status] of [
-			[skip, skipOutcome, "skipped"],
-			[fail, failOutcome, "failed"],
+		const skip = await applyIn({ branch: "other" }, report);
+		const fail = await applyIn(unreachable(), report);
+		for (const [{ world, receipt }, status] of [
+			[skip, "skipped"],
+			[fail, "failed"],
 		] as const) {
 			expect(world.injects).toHaveLength(1);
 			const request = world.injects[0] as { origin: string; thread: string; asOwner: boolean; text: string };
@@ -1443,43 +1277,29 @@ describe("runApply report", () => {
 			});
 			expect(request.text).toContain("[자동 후속] apply 결과");
 			expect(request.text).toContain(status);
-			expect(request.text).toContain(outcome.receipt.receiptPath);
-			expect(readReceipt(outcome.receipt).report).toMatchObject({ ok: true });
+			expect(request.text).toContain(receipt.receiptPath);
+			expect(readReceipt(receipt).report).toMatchObject({ ok: true });
 		}
 	});
 
 	test("an inject that fails is recorded in the receipt and does not change the exit code", async () => {
-		const world = makeWorld();
-		world.drainResult = { ok: false, reason: "unreachable", error: "ENOENT" };
-		world.injectError = true;
-		const { exitCode, receipt } = await runApply(report, makeDeps(world));
+		const { exitCode, receipt } = await applyIn({ ...unreachable(), injectError: true }, report);
 		expect(exitCode).toBe(1);
 		expect(readReceipt(receipt).report).toMatchObject({ ok: false });
 		expect(readReceipt(receipt).report?.detail).toContain("socket gone");
 	});
 
 	test("no --report-origin means no inject", async () => {
-		const world = makeWorld();
-		await runApply(base, makeDeps(world));
+		const { world } = await applyIn();
 		expect(world.injects).toHaveLength(0);
 		expect(existsSync(join(home, "logs", "apply-20261030-140000.json"))).toBe(true);
 	});
 
 	test("AC-4: reportPlain posts one notify line (status, head, failed step) and never injects a model turn", async () => {
-		const plain: ApplyOptions = { ...report, reportPlain: true };
-		const ok = makeWorld();
-		const okOutcome = await runApply(plain, makeDeps(ok));
-		const fail = makeWorld();
-		fail.drainResult = { ok: false, reason: "unreachable", error: "ENOENT" };
-		const failOutcome = await runApply(plain, makeDeps(fail));
-		const skip = makeWorld();
-		skip.branch = "other";
-		const skipOutcome = await runApply(plain, makeDeps(skip));
-		for (const [world, outcome] of [
-			[ok, okOutcome],
-			[fail, failOutcome],
-			[skip, skipOutcome],
-		] as const) {
+		const ok = await applyIn({}, plain);
+		const fail = await applyIn(unreachable(), plain);
+		const skip = await applyIn({ branch: "other" }, plain);
+		for (const { world, receipt } of [ok, fail, skip]) {
 			expect(world.injects).toHaveLength(0);
 			expect(world.notifies).toHaveLength(1);
 			expect(world.notifies[0]).toMatchObject({
@@ -1487,28 +1307,26 @@ describe("runApply report", () => {
 				origin: "discord/ch/111111111111111111",
 				thread: "700000000000000001",
 			});
-			expect((world.notifies[0] as { text: string }).text).toEndWith(`영수증 ${outcome.receipt.receiptPath}`);
-			expect(readReceipt(outcome.receipt).report).toMatchObject({ ok: true, detail: "notified attempts=1" });
+			expect(notifyText(world)).toEndWith(`영수증 ${receipt.receiptPath}`);
+			expect(readReceipt(receipt).report).toMatchObject({ ok: true, detail: "notified attempts=1" });
 		}
-		const text = (world: World) => (world.notifies[0] as { text: string }).text;
 		// The fake gates have origin_silent open: the line says so instead of "이상 없음".
-		expect(text(ok)).toStartWith(`✅ 재시작 완료 · ${HEAD.slice(0, 7)} · gates 열림 1/2 (origin_silent(1 pending))`);
-		expect(text(fail)).toStartWith(`⚠️ 재시작 failed · ${HEAD.slice(0, 7)} · drain:`);
-		expect(text(skip)).toContain("⚠️ 재시작 skipped · ");
-		expect(text(skip)).toContain('preflight: checkout is on branch "other", not main');
-		expect(text(ok)).not.toContain("[자동 후속]");
+		expect(notifyText(ok.world)).toStartWith(
+			`✅ 재시작 완료 · ${HEAD.slice(0, 7)} · gates 열림 1/2 (origin_silent(1 pending))`,
+		);
+		expect(notifyText(fail.world)).toStartWith(`⚠️ 재시작 failed · ${HEAD.slice(0, 7)} · drain:`);
+		expect(notifyText(skip.world)).toContain("⚠️ 재시작 skipped · ");
+		expect(notifyText(skip.world)).toContain('preflight: checkout is on branch "other", not main');
+		expect(notifyText(ok.world)).not.toContain("[자동 후속]");
 	});
 
 	test("AC-4: reportPlain with every gate closed says 이상 없음; a secret in a step detail is redacted", async () => {
-		const world = makeWorld();
-		await runApply({ ...report, reportPlain: true }, makeDeps(world, { gates: () => [] }));
-		expect((world.notifies[0] as { text: string }).text).toStartWith(
-			`✅ 재시작 완료 · ${HEAD.slice(0, 7)} · gates 이상 없음`,
-		);
+		const { world } = await applyIn({}, plain, { gates: () => [] });
+		expect(notifyText(world)).toStartWith(`✅ 재시작 완료 · ${HEAD.slice(0, 7)} · gates 이상 없음`);
 		const leaky = makeWorld();
 		leaky.drainResult = { ok: false, reason: "unreachable", error: "token xoxb-TEST-0abcdef" };
-		await runApply({ ...report, reportPlain: true }, makeDeps(leaky));
-		expect((leaky.notifies[0] as { text: string }).text).not.toContain("xoxb-TEST");
+		await runApply(plain, makeDeps(leaky));
+		expect(notifyText(leaky)).not.toContain("xoxb-TEST");
 	});
 });
 
@@ -1554,17 +1372,14 @@ describe("runApply apply lock (one apply per home)", () => {
 	const OTHER = "20261030-130000";
 	const lockPath = () => join(home, "apply.lock");
 	const okPeer: PeerApply = { unit: "jabbu-tteok", status: "ok", exitCode: 0, receiptPath: "/t/logs/apply-x.json" };
+	/** The lock of apply OTHER, pid 777, taken at T0. */
+	const LIVE_LOCK = `${JSON.stringify({ pid: 777, stamp: OTHER, startedAt: new Date(T0).toISOString() })}\n`;
 
 	/**
 	 * Starts a first apply whose drain is held on a promise, then a second one on the same home whose every poll
 	 * sleep waits for the first to finish. Resolves once the second has reported that it is waiting.
 	 */
-	async function overlap(input: {
-		first: World;
-		second: World;
-		peers: () => Promise<PeerApply[]>;
-		firstOver?: Partial<ApplyDeps>;
-	}) {
+	async function overlap(input: { first: World; second: World; peers: () => Promise<PeerApply[]> }) {
 		const drainHeld = Promise.withResolvers<void>();
 		const firstDeps = makeDeps(input.first, {
 			peers: input.peers,
@@ -1573,7 +1388,6 @@ describe("runApply apply lock (one apply per home)", () => {
 				await drainHeld.promise;
 				return input.first.drainResult;
 			},
-			...input.firstOver,
 		});
 		const first = runApply(base, firstDeps);
 		const waiting = Promise.withResolvers<void>();
@@ -1616,11 +1430,7 @@ describe("runApply apply lock (one apply per home)", () => {
 		expect(a.receipt.status).toBe("ok");
 		expect(b.exitCode).toBe(0);
 		expect(b.receipt.status).toBe("already_applied");
-		expect(b.receipt.steps.map((s) => [s.name, s.ok])).toEqual([
-			["wait_apply", true],
-			["preflight", true],
-			["prior_apply", true],
-		]);
+		expect(stepResults(b.receipt)).toEqual(["wait_apply", "preflight", "prior_apply"]);
 		expect(b.receipt.steps[0]?.detail).toContain("waited for apply 20261030-140000");
 		expect(b.receipt.steps[2]?.detail).toBe("applied by apply-20261030-140000");
 		expect(restartCommands(firstWorld).length + restartCommands(secondWorld).length).toBe(1);
@@ -1631,27 +1441,18 @@ describe("runApply apply lock (one apply per home)", () => {
 	});
 
 	test("a first apply that failed (drain, ready/rollback, a peer) makes the second run the full apply from backup", async () => {
-		const failures: Array<{ name: string; setup: (first: World) => void; peerFails: boolean }> = [
+		const failures: Array<{ name: string; first: Partial<World>; peerFails: boolean }> = [
 			{
 				name: "drain",
-				setup: (w) => {
-					w.drainResult = { ok: false, reason: "timeout", counts: { turns: 1, hostTools: 0, approvals: 0 } };
-				},
+				first: { drainResult: { ok: false, reason: "timeout", counts: { turns: 1, hostTools: 0, approvals: 0 } } },
 				peerFails: false,
 			},
-			{
-				name: "ready",
-				setup: (w) => {
-					w.restartMakesFreshDaemon = false;
-				},
-				peerFails: false,
-			},
-			{ name: "peers", setup: () => {}, peerFails: true },
+			{ name: "ready", first: { restartMakesFreshDaemon: false }, peerFails: false },
+			{ name: "peers", first: {}, peerFails: true },
 		];
 		for (const failure of failures) {
 			rmSync(join(home, "logs"), { recursive: true, force: true });
-			const firstWorld = makeWorld();
-			failure.setup(firstWorld);
+			const firstWorld = makeWorld(failure.first);
 			const secondWorld = makeWorld();
 			let peerCalls = 0;
 			const peers = async () => {
@@ -1682,9 +1483,7 @@ describe("runApply apply lock (one apply per home)", () => {
 
 	test("a first apply that ended ok on another HEAD does not cover the second: full apply", async () => {
 		const firstWorld = makeWorld();
-		const secondWorld = makeWorld();
-		secondWorld.headSha = "c".repeat(40);
-		secondWorld.mainSha = secondWorld.headSha;
+		const secondWorld = makeWorld({ headSha: MOVED, mainSha: MOVED });
 		let peerCalls = 0;
 		const peers = async () => {
 			peerCalls += 1;
@@ -1707,8 +1506,7 @@ describe("runApply apply lock (one apply per home)", () => {
 			["", "(unreadable)"],
 		] as const) {
 			writeFileSync(lockPath(), text, { mode: 0o600 });
-			const world = makeWorld();
-			const { exitCode, receipt } = await runApply(base, makeDeps(world, { isAlive: (pid) => pid !== 999 }));
+			const { world, exitCode, receipt } = await applyIn({}, base, { isAlive: (pid) => pid !== 999 });
 			expect(exitCode).toBe(0);
 			expect(receipt.steps[0]).toMatchObject({
 				name: "wait_apply",
@@ -1744,9 +1542,8 @@ describe("runApply apply lock (one apply per home)", () => {
 	});
 
 	test("the lock is a complete 0600 JSON from the moment it exists", async () => {
-		const world = makeWorld();
 		const seen: unknown[] = [];
-		const deps = makeDeps(world, {
+		const deps = makeDeps(makeWorld(), {
 			log: (line) => {
 				if (line.startsWith("apply lock taken")) {
 					seen.push(parseApplyLock(readFileSync(lockPath(), "utf8")));
@@ -1765,14 +1562,12 @@ describe("runApply apply lock (one apply per home)", () => {
 	});
 
 	test("a lock whose pid was reused after it was written is taken over, not waited for (F3)", async () => {
-		const text = `${JSON.stringify({ pid: 777, stamp: OTHER, startedAt: new Date(T0).toISOString() })}\n`;
-		writeFileSync(lockPath(), text, { mode: 0o600 });
-		const world = makeWorld();
+		writeFileSync(lockPath(), LIVE_LOCK, { mode: 0o600 });
 		// The process at pid 777 now started an hour after the lock was written: it is not the holder.
-		const { exitCode, receipt } = await runApply(
-			base,
-			makeDeps(world, { isAlive: () => true, processStartedAt: () => T0 + 3_600_000 }),
-		);
+		const { world, exitCode, receipt } = await applyIn({}, base, {
+			isAlive: () => true,
+			processStartedAt: () => T0 + 3_600_000,
+		});
 		expect(exitCode).toBe(0);
 		expect(receipt.steps[0]).toMatchObject({ name: "wait_apply", ok: true });
 		expect(receipt.steps[0]?.detail).toBe(`stale lock ${OTHER} taken over`);
@@ -1782,11 +1577,9 @@ describe("runApply apply lock (one apply per home)", () => {
 	});
 
 	test("a live lock past the limit fails with no drain and leaves the other lock as it was", async () => {
-		const text = `${JSON.stringify({ pid: 777, stamp: OTHER, startedAt: new Date(T0).toISOString() })}\n`;
-		writeFileSync(lockPath(), text, { mode: 0o600 });
-		const world = makeWorld();
+		writeFileSync(lockPath(), LIVE_LOCK, { mode: 0o600 });
 		// The holder really started when the lock was written: the pid is its own, so it is waited for.
-		const { exitCode, receipt } = await runApply(base, makeDeps(world, { processStartedAt: () => T0 }));
+		const { world, exitCode, receipt } = await applyIn({}, base, { processStartedAt: () => T0 });
 		expect(exitCode).toBe(1);
 		expect(receipt.status).toBe("failed");
 		expect(receipt.steps).toHaveLength(1);
@@ -1795,18 +1588,17 @@ describe("runApply apply lock (one apply per home)", () => {
 		expect(world.drains).toBe(0);
 		expect(world.commands).toHaveLength(0);
 		expect(world.clock - T0).toBeGreaterThanOrEqual(7 * 60_000);
-		expect(readFileSync(lockPath(), "utf8")).toBe(text);
+		expect(readFileSync(lockPath(), "utf8")).toBe(LIVE_LOCK);
 	});
 
 	// 11-25: bot-a's apply waited for bot-b's home inside its peer step while bot-b's own apply, holding that home,
 	// waited for bot-a's home in its peer step; both sat until the limit.
 	test("a peer apply does not wait for a live holder of its home: it leaves the home to it, skipped with exit 0", async () => {
-		const text = `${JSON.stringify({ pid: 777, stamp: OTHER, startedAt: new Date(T0).toISOString() })}\n`;
-		writeFileSync(lockPath(), text, { mode: 0o600 });
-		const world = makeWorld();
-		const { exitCode, receipt } = await runApply(
+		writeFileSync(lockPath(), LIVE_LOCK, { mode: 0o600 });
+		const { world, exitCode, receipt } = await applyIn(
+			{},
 			{ ...base, peerOf: "20261125-101634" },
-			makeDeps(world, { processStartedAt: () => T0 }),
+			{ processStartedAt: () => T0 },
 		);
 		expect(exitCode).toBe(0);
 		expect(receipt.status).toBe("skipped");
@@ -1816,14 +1608,13 @@ describe("runApply apply lock (one apply per home)", () => {
 		expect(world.drains).toBe(0);
 		expect(world.commands).toHaveLength(0);
 		expect(world.clock).toBe(T0);
-		expect(readFileSync(lockPath(), "utf8")).toBe(text);
+		expect(readFileSync(lockPath(), "utf8")).toBe(LIVE_LOCK);
 	});
 
 	test("a lock from before a reboot is taken over even when its pid is alive again", async () => {
 		const stale = { pid: 777, stamp: OTHER, startedAt: new Date(T0).toISOString(), bootId: "boot-before-reboot" };
 		writeFileSync(lockPath(), `${JSON.stringify(stale)}\n`, { mode: 0o600 });
-		const world = makeWorld();
-		const { receipt } = await runApply(base, makeDeps(world, { isAlive: () => true }));
+		const { world, receipt } = await applyIn({}, base, { isAlive: () => true });
 		expect(receipt.steps[0]).toMatchObject({ name: "wait_apply", ok: true });
 		expect(receipt.steps[0]?.detail).toBe(`stale lock ${OTHER} taken over`);
 		expect(world.drains).toBe(1);
@@ -1842,38 +1633,22 @@ describe("runApply apply lock (one apply per home)", () => {
 	});
 
 	test("ok, failed, SKIP and a thrown apply all remove their own lock, only after the receipt carries the report", async () => {
-		const report: ApplyOptions = withReport(base);
-		const cases: Array<[ApplyReceipt["status"], (w: World) => void]> = [
-			["ok", () => {}],
-			[
-				"failed",
-				(w) => {
-					w.drainResult = { ok: false, reason: "timeout", counts: { turns: 0, hostTools: 0, approvals: 0 } };
-				},
-			],
-			[
-				"skipped",
-				(w) => {
-					w.branch = "other";
-				},
-			],
+		const cases: Array<[ApplyReceipt["status"], Partial<World>]> = [
+			["ok", {}],
+			["failed", { drainResult: { ok: false, reason: "timeout", counts: { turns: 0, hostTools: 0, approvals: 0 } } }],
+			["skipped", { branch: "other" }],
 		];
-		for (const [status, setup] of cases) {
-			const world = makeWorld();
-			setup(world);
+		for (const [status, over] of cases) {
 			const atRelease: Array<ApplyReceipt["report"] | boolean> = [];
 			const receiptFile = join(home, "logs", `apply-${base.stamp}.json`);
-			const { receipt } = await runApply(
-				report,
-				makeDeps(world, {
-					log: (line) => {
-						if (line.startsWith("apply lock released")) {
-							atRelease.push(existsSync(lockPath()));
-							atRelease.push((JSON.parse(readFileSync(receiptFile, "utf8")) as ApplyReceipt).report);
-						}
-					},
-				}),
-			);
+			const { receipt } = await applyIn(over, withReport(base), {
+				log: (line) => {
+					if (line.startsWith("apply lock released")) {
+						atRelease.push(existsSync(lockPath()));
+						atRelease.push((JSON.parse(readFileSync(receiptFile, "utf8")) as ApplyReceipt).report);
+					}
+				},
+			});
 			expect(receipt.status).toBe(status);
 			expect(atRelease[0]).toBe(false);
 			expect(atRelease[1]).toMatchObject({
@@ -1882,33 +1657,22 @@ describe("runApply apply lock (one apply per home)", () => {
 			});
 			expect(existsSync(lockPath())).toBe(false);
 		}
-		const world = makeWorld();
-		const thrown = runApply(
-			base,
-			makeDeps(world, {
-				log: (line) => {
-					if (line.startsWith("apply step=drain")) throw new Error("log sink broke");
-				},
-			}),
-		);
+		const thrown = applyIn({}, base, {
+			log: (line) => {
+				if (line.startsWith("apply step=drain")) throw new Error("log sink broke");
+			},
+		});
 		await expect(thrown).rejects.toThrow("log sink broke");
 		expect(existsSync(lockPath())).toBe(false);
 	});
 });
 
 describe("runApply report inject retry", () => {
-	const report: ApplyOptions = withReport(base);
-
-	const failedWorld = () => {
-		const world = makeWorld();
-		world.drainResult = { ok: false, reason: "unreachable", error: "x" };
-		return world;
-	};
+	/** A reported apply whose drain fails, so the report injects a follow-up. */
+	const failedApply = (over: Partial<World>) => applyIn({ ...unreachable("x"), ...over }, withReport(base));
 
 	test("two refused connections then a delivery: inject ok on attempt 3, 5 s apart", async () => {
-		const world = failedWorld();
-		world.injectConnectFailures = 2;
-		const { exitCode, receipt } = await runApply(report, makeDeps(world));
+		const { world, exitCode, receipt } = await failedApply({ injectConnectFailures: 2 });
 		expect(exitCode).toBe(1);
 		expect(world.injects).toHaveLength(3);
 		expect(world.clock - T0).toBe(10_000);
@@ -1919,9 +1683,7 @@ describe("runApply report inject retry", () => {
 	});
 
 	test("an answered ok:false refusal is asked once", async () => {
-		const world = failedWorld();
-		world.injectResponse = { ok: false, error: "origin_unknown" };
-		const { exitCode, receipt } = await runApply(report, makeDeps(world));
+		const { world, exitCode, receipt } = await failedApply({ injectResponse: { ok: false, error: "origin_unknown" } });
 		expect(exitCode).toBe(1);
 		expect(world.injects).toHaveLength(1);
 		expect(readReceipt(receipt).report).toMatchObject({ ok: false });
@@ -1929,9 +1691,7 @@ describe("runApply report inject retry", () => {
 	});
 
 	test("six refused connections give up: report ok=false, notify still sent, exit code unchanged", async () => {
-		const world = failedWorld();
-		world.injectConnectFailures = 99;
-		const { exitCode, receipt } = await runApply(report, makeDeps(world));
+		const { world, exitCode, receipt } = await failedApply({ injectConnectFailures: 99 });
 		expect(world.injects).toHaveLength(6);
 		expect(world.notifies).toHaveLength(1);
 		expect(readReceipt(receipt).report).toMatchObject({ ok: false });
@@ -1984,9 +1744,8 @@ describe("apply report origin on Discord", () => {
 	});
 
 	test("the report notify and inject carry the Discord origin and thread as given", async () => {
-		const world = makeWorld();
-		world.drainResult = { ok: false, reason: "unreachable", error: "x" };
-		await runApply({ ...base, reportOrigin: `discord/dm/${DM}`, reportThread: MESSAGE }, makeDeps(world));
+		const options = { ...base, reportOrigin: `discord/dm/${DM}`, reportThread: MESSAGE };
+		const { world } = await applyIn(unreachable("x"), options);
 		expect(world.notifies[0]).toMatchObject({ origin: `discord/dm/${DM}`, thread: MESSAGE });
 		expect(world.injects).toHaveLength(1);
 		expect(world.injects[0]).toMatchObject({ origin: `discord/dm/${DM}`, thread: MESSAGE, asOwner: true });
@@ -2020,13 +1779,30 @@ describe("runApply drain cut (--cut-after)", () => {
 		};
 	}
 
+	/** One apply with `--cut-after <cutAfterMin>` on a fresh world (made with `over`) whose daemon never goes idle. */
+	async function applyCut(over: Partial<World> = {}, cutAfterMin = 1): Promise<Applied> {
+		const world = makeWorld(over);
+		return { world, ...(await runApply({ ...base, cutAfterMin }, makeDeps(world, busyDrain(world)))) };
+	}
+
+	/** No cut after all: the drain step failed naming `reason`, the drain was cancelled and nothing restarted. */
+	function expectCutCancelled(outcome: Applied, reason: string): void {
+		expect(outcome.exitCode).toBe(1);
+		const drain = outcome.receipt.steps.at(-1);
+		expect(drain).toMatchObject({ name: "drain", ok: false });
+		expect(drain?.detail).toContain(reason);
+		expect(drain?.detail).toContain("drain cancelled");
+		expect(outcome.world.drainCancels).toBe(1);
+		expect(restartCommands(outcome.world)).toHaveLength(0);
+	}
+
 	test("--cut-after 1 with a turn left: drain ok with cut=true, one drain_cut, the restart goes ahead, the record is removed", async () => {
-		const world = makeWorld();
 		let recordAtRestart = false;
-		world.onRestart = () => {
-			recordAtRestart = existsSync(join(home, RESTART_CUT_FILE));
-		};
-		const { exitCode, receipt } = await runApply({ ...base, cutAfterMin: 1 }, makeDeps(world, busyDrain(world)));
+		const { world, exitCode, receipt } = await applyCut({
+			onRestart: () => {
+				recordAtRestart = existsSync(join(home, RESTART_CUT_FILE));
+			},
+		});
 		expect(exitCode).toBe(0);
 		const drain = readReceipt(receipt).steps.find((s) => s.name === "drain");
 		expect(drain).toMatchObject({ ok: true, detail: "cut=true turns=1 hostTools=0 approvals=1" });
@@ -2040,8 +1816,7 @@ describe("runApply drain cut (--cut-after)", () => {
 	});
 
 	test("--cut-after 0 keeps the old behaviour: the timeout cancels the drain and nothing restarts", async () => {
-		const world = makeWorld();
-		const { exitCode, receipt } = await runApply({ ...base, cutAfterMin: 0 }, makeDeps(world, busyDrain(world)));
+		const { world, exitCode, receipt } = await applyCut({}, 0);
 		expect(exitCode).toBe(1);
 		expect(receipt.steps.at(-1)).toMatchObject({
 			name: "drain",
@@ -2054,26 +1829,17 @@ describe("runApply drain cut (--cut-after)", () => {
 	});
 
 	test("a drain_cut the daemon does not confirm ends like a timeout: drain cancelled, no restart", async () => {
-		const world = makeWorld();
-		world.drainCutResponse = { ok: false, error: "EISDIR" };
-		const { exitCode, receipt } = await runApply({ ...base, cutAfterMin: 1 }, makeDeps(world, busyDrain(world)));
-		expect(exitCode).toBe(1);
-		const drain = receipt.steps.at(-1);
-		expect(drain).toMatchObject({ name: "drain", ok: false });
-		expect(drain?.detail).toContain("drain_cut refused");
-		expect(drain?.detail).toContain("drain cancelled");
-		expect(world.drainCancels).toBe(1);
-		expect(restartCommands(world)).toHaveLength(0);
+		expectCutCancelled(await applyCut({ drainCutResponse: { ok: false, error: "EISDIR" } }), "drain_cut refused");
 	});
 
 	test("a drain_cut whose reply is lost still restarts when drain_cut_status confirms the cut (r45 F1)", async () => {
-		const world = makeWorld();
-		world.drainCutError = new IpcNoResponse("ipc timeout after 30000ms");
 		let recordAtRestart = false;
-		world.onRestart = () => {
-			recordAtRestart = existsSync(join(home, RESTART_CUT_FILE));
-		};
-		const { exitCode, receipt } = await runApply({ ...base, cutAfterMin: 1 }, makeDeps(world, busyDrain(world)));
+		const { world, exitCode, receipt } = await applyCut({
+			drainCutError: new IpcNoResponse("ipc timeout after 30000ms"),
+			onRestart: () => {
+				recordAtRestart = existsSync(join(home, RESTART_CUT_FILE));
+			},
+		});
 		expect(exitCode).toBe(0);
 		const drain = readReceipt(receipt).steps.find((s) => s.name === "drain");
 		expect(drain).toMatchObject({
@@ -2088,40 +1854,23 @@ describe("runApply drain cut (--cut-after)", () => {
 	});
 
 	test("a lost drain_cut reply with no cut for this stamp still ends like a timeout (r45 F1)", async () => {
-		const world = makeWorld();
-		world.drainCutError = new IpcNoResponse("ipc timeout after 30000ms");
-		world.drainCutStatusResponse = { ok: true, cut: null };
-		const { exitCode, receipt } = await runApply({ ...base, cutAfterMin: 1 }, makeDeps(world, busyDrain(world)));
-		expect(exitCode).toBe(1);
-		const drain = receipt.steps.at(-1);
-		expect(drain).toMatchObject({ name: "drain", ok: false });
-		expect(drain?.detail).toContain("drain_cut failed");
-		expect(drain?.detail).toContain("drain cancelled");
-		expect(world.drainCutStatuses).toHaveLength(1);
-		expect(world.drainCancels).toBe(1);
-		expect(restartCommands(world)).toHaveLength(0);
+		const lost = new IpcNoResponse("ipc timeout after 30000ms");
+		const outcome = await applyCut({ drainCutError: lost, drainCutStatusResponse: { ok: true, cut: null } });
+		expectCutCancelled(outcome, "drain_cut failed");
+		expect(outcome.world.drainCutStatuses).toHaveLength(1);
 		// The cut was written but never confirmed, so the file stays for recovery's 3-hour expiry.
 		expect(existsSync(join(home, RESTART_CUT_FILE))).toBe(true);
 	});
 
 	test("a lost drain_cut reply with a failing status query still ends like a timeout (r45 F1)", async () => {
-		const world = makeWorld();
-		world.drainCutError = new IpcNoResponse("ipc timeout after 30000ms");
-		world.drainCutStatusError = new Error("socket gone");
-		const { exitCode, receipt } = await runApply({ ...base, cutAfterMin: 1 }, makeDeps(world, busyDrain(world)));
-		expect(exitCode).toBe(1);
-		const drain = receipt.steps.at(-1);
-		expect(drain).toMatchObject({ name: "drain", ok: false });
-		expect(drain?.detail).toContain("drain_cut failed");
-		expect(drain?.detail).toContain("drain cancelled");
-		expect(world.drainCutStatuses).toHaveLength(1);
-		expect(world.drainCancels).toBe(1);
-		expect(restartCommands(world)).toHaveLength(0);
+		const lost = new IpcNoResponse("ipc timeout after 30000ms");
+		const outcome = await applyCut({ drainCutError: lost, drainCutStatusError: new Error("socket gone") });
+		expectCutCancelled(outcome, "drain_cut failed");
+		expect(outcome.world.drainCutStatuses).toHaveLength(1);
 	});
 
 	test("a rollback restart still sees the record; the failed apply removes it at its end (AC-8)", async () => {
-		const world = makeWorld();
-		world.restartMakesFreshDaemon = false;
+		const world = makeWorld({ restartMakesFreshDaemon: false });
 		const seen: boolean[] = [];
 		world.onRestart = (n) => {
 			seen.push(existsSync(join(home, RESTART_CUT_FILE)));
@@ -2129,22 +1878,14 @@ describe("runApply drain cut (--cut-after)", () => {
 		};
 		const { exitCode, receipt } = await runApply({ ...base, cutAfterMin: 1 }, makeDeps(world, busyDrain(world)));
 		expect(exitCode).toBe(1);
-		expect(receipt.steps.map((s) => [s.name, s.ok])).toEqual([
-			["preflight", true],
-			["backup", true],
-			["drain", true],
-			["restart", true],
-			["ready", false],
-			["rollback", true],
-		]);
+		expect(stepResults(receipt)).toEqual([...UP_TO_DRAIN, "restart", "ready!", "rollback"]);
 		expect(seen).toEqual([true, true]);
 		expect(existsSync(join(home, RESTART_CUT_FILE))).toBe(false);
 	});
 
 	test("an apply that did not cut leaves a record it did not write alone", async () => {
-		const world = makeWorld();
 		writeFileSync(join(home, RESTART_CUT_FILE), "{}");
-		expect((await runApply(base, makeDeps(world))).exitCode).toBe(0);
+		expect((await applyIn()).exitCode).toBe(0);
 		expect(existsSync(join(home, RESTART_CUT_FILE))).toBe(true);
 	});
 
@@ -2174,10 +1915,8 @@ describe("runApply head.last-good (AC-1)", () => {
 	});
 
 	test("the head recorded is the commit the restart loaded, not the preflight HEAD", async () => {
-		const world = makeWorld();
-		const moved = "c".repeat(40);
-		await runApply(base, depsMovingHeadOnDrain(world, moved, healthy()));
-		expect(readFileSync(headFile(), "utf8").trim()).toBe(moved);
+		await applyMovingHead(healthy());
+		expect(readFileSync(headFile(), "utf8").trim()).toBe(MOVED);
 	});
 
 	test.each<[string, Partial<ApplyDeps>]>([
@@ -2195,9 +1934,7 @@ describe("runApply head.last-good (AC-1)", () => {
 	test("a failed apply never writes it; the receipt carries lastGoodHead and builds the revert from it", async () => {
 		const good = "d".repeat(40);
 		writeFileSync(headFile(), `${good}\n`, { mode: 0o600 });
-		const world = makeWorld();
-		world.restartRc = 1;
-		const { receipt } = await runApply(base, makeDeps(world, healthy()));
+		const { receipt } = await applyIn({ restartRc: 1 }, base, healthy());
 		expect(readFileSync(headFile(), "utf8").trim()).toBe(good);
 		expect(receipt.lastGoodHead).toBe(good);
 		expect(receipt.previousHead).toBe(good);
@@ -2206,18 +1943,6 @@ describe("runApply head.last-good (AC-1)", () => {
 });
 
 describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
-	const GIT_ENV = {
-		GIT_AUTHOR_NAME: "t",
-		GIT_AUTHOR_EMAIL: "t@t",
-		GIT_COMMITTER_NAME: "t",
-		GIT_COMMITTER_EMAIL: "t@t",
-		GIT_CONFIG_NOSYSTEM: "1",
-	};
-	const sh = (cmd: string, cwd = repo): string => {
-		const out = Bun.spawnSync(["sh", "-c", cmd], { cwd, env: { ...process.env, ...GIT_ENV } });
-		if (out.exitCode !== 0) throw new Error(`${cmd}: ${out.stderr.toString()}`);
-		return out.stdout.toString().trim();
-	};
 	const BUN_INSTALL = ["timeout", "300", "/h/.local/bin/bun", "install", "--frozen-lockfile"];
 
 	interface Repo {
@@ -2234,23 +1959,18 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 		writeFileSync(join(repo, "package.json"), '{"name":"x"}\n');
 		writeFileSync(join(repo, "bun.lock"), "lock-1\n");
 		writeFileSync(join(repo, "src", "main.ts"), "good\n");
-		const schemaFile = opts.schemaVersions === undefined ? "" : " src/store/schema-version.ts";
-		if (opts.schemaVersions !== undefined) {
+		const schema = opts.schemaVersions;
+		const schemaPath = join(repo, "src", "store", "schema-version.ts");
+		const schemaFile = schema === undefined ? "" : " src/store/schema-version.ts";
+		if (schema !== undefined) {
 			mkdirSync(join(repo, "src", "store"), { recursive: true });
-			writeFileSync(
-				join(repo, "src", "store", "schema-version.ts"),
-				`export const SCHEMA_VERSION = ${opts.schemaVersions.good};\n`,
-			);
+			writeFileSync(schemaPath, `export const SCHEMA_VERSION = ${schema.good};\n`);
 		}
 		sh(`git add package.json bun.lock src/main.ts${schemaFile} && git commit -qm good`);
 		const good = sh("git rev-parse HEAD");
 		writeFileSync(join(repo, "src", "main.ts"), "bad\n");
 		if (opts.lockChanges === true) writeFileSync(join(repo, "bun.lock"), "lock-2\n");
-		if (opts.schemaVersions !== undefined)
-			writeFileSync(
-				join(repo, "src", "store", "schema-version.ts"),
-				`export const SCHEMA_VERSION = ${opts.schemaVersions.bad};\n`,
-			);
+		if (schema !== undefined) writeFileSync(schemaPath, `export const SCHEMA_VERSION = ${schema.bad};\n`);
 		sh(`git add src/main.ts bun.lock${schemaFile} && git commit -qm bad`);
 		sh(`git remote add origin ${origin} && git push -q origin main`);
 		writeFileSync(join(repo, "scratch.txt"), "untracked\n");
@@ -2287,15 +2007,6 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 		return { deps: { ...fake, run }, installs, pushes };
 	}
 
-	/** The apply restart and the config rollback restart bring no fresh daemon; restart n >= `freshFrom` does. */
-	function failingWorld(freshFrom = 3): World {
-		const world = makeWorld();
-		world.restartMakesFreshDaemon = false;
-		world.onRestart = (n) => {
-			world.restartMakesFreshDaemon = n >= freshFrom;
-		};
-		return world;
-	}
 	const codeStep = (receipt: ApplyReceipt) => receipt.steps.find((s) => s.name === "code_rollback");
 
 	test("AC-2: a failed config rollback makes a revert commit with the last-good tree on main, pushes it and restarts", async () => {
@@ -2308,20 +2019,10 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 				return [{ unit: "jabbu-tteok", status: "ok", exitCode: 0, receiptPath: "/t/r.json" }];
 			},
 		});
-		const report: ApplyOptions = withReport(base);
-		const { exitCode, receipt } = await runApply(report, deps);
+		const { exitCode, receipt } = await runApply(withReport(base), deps);
 		expect(exitCode).toBe(1);
 		expect(receipt.status).toBe("failed");
-		expect(receipt.steps.map((s) => [s.name, s.ok])).toEqual([
-			["preflight", true],
-			["backup", true],
-			["drain", true],
-			["restart", true],
-			["ready", false],
-			["rollback", false],
-			["code_rollback", true],
-			["peers", true],
-		]);
+		expect(stepResults(receipt)).toEqual([...CONFIG_ROLLBACK_FAILED, "code_rollback", "peers"]);
 		const head = sh("git rev-parse HEAD");
 		expect(head).not.toBe(r.bad);
 		expect(sh("git rev-parse HEAD^")).toBe(r.bad);
@@ -2350,57 +2051,29 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 		const world = failingWorld(2); // the config rollback restart brings a fresh daemon
 		world.heartbeat = (w) => {
 			if (w.lockStartedAt === undefined) return undefined;
-			const since = new Date(w.lockStartedAt);
 			const discordDown = restartCommands(w).length === 2;
-			return {
-				ts: new Date(w.lockStartedAt + 500),
-				loopMs: 1,
-				discord: { state: discordDown ? "down" : "up", since },
-			};
+			return beat(new Date(w.lockStartedAt + 500), new Date(w.lockStartedAt), discordDown ? "down" : "up");
 		};
 		const { deps } = repoDeps(world);
 		const { exitCode, receipt } = await runApply(base, deps);
 		expect(exitCode).toBe(1);
-		expect(receipt.steps.map((s) => [s.name, s.ok])).toEqual([
-			["preflight", true],
-			["backup", true],
-			["drain", true],
-			["restart", true],
-			["ready", false],
-			["rollback", false],
-			["code_rollback", true],
-		]);
-		const rollback = receipt.steps.find((s) => s.name === "rollback")?.detail;
+		expect(stepResults(receipt)).toEqual([...CONFIG_ROLLBACK_FAILED, "code_rollback"]);
+		const rollback = stepOf(receipt, "rollback")?.detail;
 		expect(rollback).toContain("restart ok");
 		expect(rollback).toContain("transports failed: transports not up within 120s: down: discord");
 		expect(sh("git rev-parse HEAD^{tree}")).toBe(sh(`git rev-parse ${r.good}^{tree}`));
 		expect(restartCommands(world)).toHaveLength(3);
 	});
 
-	test.each<[string, (r: Repo, world: World) => ApplyOptions | undefined, string]>([
-		[
-			"no head.last-good",
-			() => {
-				rmSync(join(home, "head.last-good"));
-				return undefined;
-			},
-			"head.last-good 없음",
-		],
-		[
-			"head.last-good is HEAD",
-			(r) => {
-				writeFileSync(join(home, "head.last-good"), `${r.bad}\n`);
-				return undefined;
-			},
-			"HEAD와 같음",
-		],
+	test.each<[string, (r: Repo, world: World) => void, string, ApplyOptions?]>([
+		["no head.last-good", () => rmSync(join(home, "head.last-good")), "head.last-good 없음"],
+		["head.last-good is HEAD", (r) => writeFileSync(join(home, "head.last-good"), `${r.bad}\n`), "HEAD와 같음"],
 		[
 			"head.last-good is not an ancestor of HEAD",
 			(r) => {
 				sh(`git checkout -q -b side ${r.good} && echo s > s.txt && git add s.txt && git commit -qm side`);
 				writeFileSync(join(home, "head.last-good"), `${sh("git rev-parse HEAD")}\n`);
 				sh("git checkout -q main");
-				return undefined;
 			},
 			"조상이 아님",
 		],
@@ -2410,7 +2083,6 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 				world.onRestart = () => {
 					if (sh("git branch --show-current") === "main") sh("git checkout -q -b elsewhere");
 				};
-				return undefined;
 			},
 			"main이 아님",
 		],
@@ -2418,7 +2090,6 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 			"an uncommitted src change",
 			(_r, world) => {
 				world.onRestart = () => writeFileSync(join(repo, "src", "main.ts"), "hand edit\n");
-				return undefined;
 			},
 			"추적 파일 미커밋",
 		],
@@ -2426,7 +2097,6 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 			"an uncommitted root file (AC-4)",
 			(_r, world) => {
 				world.onRestart = () => writeFileSync(join(repo, "package.json"), '{"name":"edited"}\n');
-				return undefined;
 			},
 			"추적 파일 미커밋",
 		],
@@ -2437,15 +2107,14 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 					writeFileSync(join(repo, "new.txt"), "n\n");
 					sh("git add new.txt");
 				};
-				return undefined;
 			},
 			"staged",
 		],
-		["--no-code-rollback", () => ({ ...base, codeRollbackOff: "--no-code-rollback" }), "--no-code-rollback"],
-	])("AC-3 %s: the code stays and the rollback detail says why", async (_name, setup, reason) => {
+		["--no-code-rollback", () => {}, "--no-code-rollback", { ...base, codeRollbackOff: "--no-code-rollback" }],
+	])("AC-3 %s: the code stays and the rollback detail says why", async (_name, setup, reason, options = base) => {
 		const r = initRepo();
 		const world = failingWorld();
-		const options = setup(r, world) ?? base;
+		setup(r, world);
 		const headBefore = sh("git rev-parse HEAD");
 		const { deps, pushes } = repoDeps(world);
 		const { exitCode, receipt } = await runApply(options, deps);

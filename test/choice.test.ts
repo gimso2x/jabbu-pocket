@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ActionButton, ChannelPort, MessageRef, OutboundMessage, PostTarget } from "../src/channel/port";
 import { buttonRows } from "../src/discord/channel";
 import { mrkdwnToDiscord } from "../src/discord/format";
@@ -9,14 +9,17 @@ import { redact } from "../src/redact";
 import {
 	ApprovalBroker,
 	type ApprovalStore,
-	type ApprovalTimers,
+	type AutoChoiceInput,
 	choiceActionId,
+	type ExpiredApproval,
 	parseApprovalActionId,
 	parseChoiceActionId,
 } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
+import { ManualTimers } from "./helpers/approval-timers";
 import { OWNER, OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
+import { within } from "./helpers/within";
 
 const DM = OWNER_DM;
 const ORIGIN = { originKey: `discord/dm/${DM}`, channel: DM, threadTs: "700000000000000001" };
@@ -37,19 +40,12 @@ class Seen<T> {
 		}
 	}
 
-	waitFor(match: (item: T) => boolean, timeoutMs = 2_000): Promise<T> {
+	waitFor(match: (item: T) => boolean): Promise<T> {
 		const found = this.items.find(match);
 		if (found !== undefined) return Promise.resolve(found);
-		const { promise, resolve, reject } = Promise.withResolvers<T>();
-		const timer = setTimeout(() => reject(new Error("expected item did not arrive")), timeoutMs);
-		this.#waiters.push({
-			match,
-			resolve: (item) => {
-				clearTimeout(timer);
-				resolve(item);
-			},
-		});
-		return promise;
+		const { promise, resolve } = Promise.withResolvers<T>();
+		this.#waiters.push({ match, resolve });
+		return within(promise, 2_000, "an expected item");
 	}
 }
 
@@ -85,41 +81,26 @@ class RecordingPort implements ChannelPort {
 	}
 }
 
-class ManualTimers implements ApprovalTimers {
-	readonly armed = new Map<number, { fn: () => void; ms: number }>();
-	#next = 1;
-	set(fn: () => void, ms: number): unknown {
-		const id = this.#next++;
-		this.armed.set(id, { fn, ms });
-		return id;
-	}
-	clear(handle: unknown): void {
-		this.armed.delete(handle as number);
-	}
-	fireAll(): void {
-		for (const { fn } of [...this.armed.values()]) fn();
-	}
-}
+/** The delays of the timers still armed (`ManualTimers` numbers its timers from 1, in `delays` order). */
+const armedDelays = (timers: ManualTimers) => timers.delays.filter((_, i) => timers.callbacks.has(i + 1));
 
-function memoryStore(): ApprovalStore & {
-	rows: Map<string, { status: string; replyTs: string | null; replyText: string | null }>;
-	autoChoices: Array<Parameters<ApprovalStore["addAutoChoice"]>[0]>;
-} {
-	const autoChoices: Array<Parameters<ApprovalStore["addAutoChoice"]>[0]> = [];
-	const rows = new Map<
-		string,
-		{
-			status: string;
-			channel: string;
-			messageTs: string;
-			summary: string;
-			originKey: string | null;
-			replyTs: string | null;
-			replyText: string | null;
-			originThreadRef: string | null;
-			mirrorRef: string | null;
-		}
-	>();
+type StoredApproval = Omit<ExpiredApproval, "approvalId"> & {
+	status: string;
+	originKey: string | null;
+	replyTs: string | null;
+	replyText: string | null;
+};
+
+function memoryStore(): ApprovalStore & { rows: Map<string, StoredApproval>; autoChoices: AutoChoiceInput[] } {
+	const autoChoices: AutoChoiceInput[] = [];
+	const rows = new Map<string, StoredApproval>();
+	/** Applies `change` to a row that is still pending; false (and no change) otherwise. */
+	const settle = (id: string, change: Partial<StoredApproval>) => {
+		const row = rows.get(id);
+		if (row?.status !== "pending") return false;
+		Object.assign(row, change);
+		return true;
+	};
 	return {
 		rows,
 		autoChoices,
@@ -128,54 +109,31 @@ function memoryStore(): ApprovalStore & {
 		addAutoChoice: (input) => {
 			autoChoices.push(input);
 		},
-		createApproval: (input) => {
-			rows.set(input.approvalId, {
+		createApproval: ({ approvalId, channel, messageTs, summary, originKey, originThreadRef }) => {
+			rows.set(approvalId, {
 				status: "pending",
-				channel: input.channel,
-				messageTs: input.messageTs,
-				summary: input.summary,
-				originKey: input.originKey ?? null,
+				channel,
+				messageTs,
+				summary,
+				originKey: originKey ?? null,
 				replyTs: null,
 				replyText: null,
-				originThreadRef: input.originThreadRef ?? null,
+				originThreadRef: originThreadRef ?? null,
 				mirrorRef: null,
 			});
 		},
 		getApproval: (id) => rows.get(id),
-		setApprovalMirrorRef: (id, mirrorRef) => {
-			const row = rows.get(id);
-			if (row?.status !== "pending") return false;
-			row.mirrorRef = mirrorRef;
-			return true;
-		},
-		replyApproval: (id, replyTs, text) => {
-			const row = rows.get(id);
-			if (row?.status !== "pending") return false;
-			Object.assign(row, { status: "replied", replyTs, replyText: text });
-			return true;
-		},
-		decideApproval: (id, status) => {
-			const row = rows.get(id);
-			if (row?.status !== "pending") return false;
-			row.status = status;
-			return true;
-		},
-		expirePendingApprovals: () => {
-			const expired: ReturnType<ApprovalStore["expirePendingApprovals"]> = [];
-			for (const [id, row] of rows) {
-				if (row.status !== "pending") continue;
-				row.status = "expired";
-				expired.push({
-					approvalId: id,
-					channel: row.channel,
-					messageTs: row.messageTs,
-					summary: row.summary,
-					originThreadRef: row.originThreadRef,
-					mirrorRef: row.mirrorRef,
-				});
-			}
-			return expired;
-		},
+		setApprovalMirrorRef: (id, mirrorRef) => settle(id, { mirrorRef }),
+		replyApproval: (id, replyTs, text) => settle(id, { status: "replied", replyTs, replyText: text }),
+		decideApproval: (id, status) => settle(id, { status }),
+		expirePendingApprovals: () =>
+			[...rows]
+				.filter(([, row]) => row.status === "pending")
+				.map(([approvalId, row]) => {
+					row.status = "expired";
+					const { channel, messageTs, summary, originThreadRef, mirrorRef } = row;
+					return { approvalId, channel, messageTs, summary, originThreadRef, mirrorRef };
+				}),
 	};
 }
 
@@ -186,13 +144,10 @@ function harness(timezone = "Asia/Seoul") {
 	const timers = new ManualTimers();
 	const store = memoryStore();
 	const logs = new Seen<string>();
+	const options = { timezone, channels: registryOf(port), ownerUserId: OWNER, store, clock };
 	const broker = new ApprovalBroker({
-		timezone,
-		channels: registryOf(port),
-		ownerUserId: OWNER,
+		...options,
 		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-		store,
-		clock,
 		timers,
 	});
 	const replies = new Seen<Record<string, unknown>>();
@@ -208,24 +163,71 @@ function harness(timezone = "Asia/Seoul") {
 		answerer,
 	);
 	const send = (frame: Record<string, unknown>): void => tap.frame({ type: "extension_ui_request", ...frame });
-	/** The card's first version: buttons attached, or the post itself for a reply-only card. */
-	const card = (withButtons: boolean) =>
-		port.writes.waitFor((w) =>
-			withButtons ? w.kind === "edit" && (w.msg.buttons?.length ?? 0) > 0 : w.kind === "post",
-		);
-	const finalEdit = (ts: string) =>
-		port.writes.waitFor((w) => w.kind === "edit" && w.ts === ts && w.msg.buttons?.length === 0);
-	const click = (button: ActionButton | undefined) =>
-		broker.handleAction({ actionId: button?.actionId ?? "missing", userId: OWNER });
 	/** The n-th card is open (registered, buttons attached): the broker logs `choice_requested` right after. */
 	const requested = (n: number) =>
 		logs.waitFor(() => logs.items.filter((line) => line.includes("choice_requested")).length >= n);
-	// The child is gone: the cards still waiting are closed.
-	const close = async () => tap.close();
-	return { port, timers, store, broker, logs, replies, answered, send, card, finalEdit, click, requested, close };
+	return {
+		port,
+		timers,
+		store,
+		broker,
+		logs,
+		replies,
+		answered,
+		send,
+		ask: (id: string, questions: unknown[]) => send({ method: "ask", id, questions }),
+		/** A daemon restart: a fresh broker on the same port and ledger. */
+		reboot: () => new ApprovalBroker({ ...options, log: createLogger({ sink: () => undefined, clock, redact }) }),
+		/** A card's first version (buttons attached, or the post itself for a reply-only card), skipping card `skipTs`. */
+		card: (withButtons: boolean, skipTs?: string) =>
+			port.writes.waitFor(
+				(w) =>
+					w.ts !== skipTs && (withButtons ? w.kind === "edit" && (w.msg.buttons?.length ?? 0) > 0 : w.kind === "post"),
+			),
+		edited: (ts: string, part: string) =>
+			port.writes.waitFor((w) => w.kind === "edit" && w.ts === ts && w.msg.text.includes(part)),
+		finalEdit: (ts: string) =>
+			port.writes.waitFor((w) => w.kind === "edit" && w.ts === ts && w.msg.buttons?.length === 0),
+		click: (button: ActionButton | undefined) =>
+			broker.handleAction({ actionId: button?.actionId ?? "missing", userId: OWNER }),
+		/** A message in the asking conversation, which the open card may take as its answer. */
+		answer: (text: string) => broker.answerDialog(ORIGIN.originKey, text),
+		/** `answer(text)` once the n-th card is open. */
+		answerAfter: async (n: number, text: string) => {
+			await requested(n);
+			return broker.answerDialog(ORIGIN.originKey, text);
+		},
+		/** A reply (`replyTs`) in the thread of card `ts`. */
+		cardReply: (ts: string | undefined, replyTs: string, text: string) =>
+			broker.handleCardReply({ approvalId: `${DM}:${ts}`, ts: replyTs, text }),
+		/** omp got `body` as the answer to its dialog `id`. */
+		expectReply: async (id: string, body: Record<string, unknown>) =>
+			expect(await replies.waitFor((r) => r.id === id)).toEqual(reply(id, body)),
+		requested,
+		/** The child is gone: the cards still waiting are closed. */
+		close: async () => tap.close(),
+	};
 }
 
 const reply = (id: string, body: Record<string, unknown>) => ({ type: "extension_ui_response", id, ...body });
+
+/** Question `q<n>` of an `ask` dialog, one option per label. */
+const q = (n: number, question: string, labels: string[], extra: Record<string, unknown> = {}) => ({
+	id: `q${n}`,
+	question,
+	options: labels.map((label) => ({ label })),
+	...extra,
+});
+/** omp's response to an `ask` whose question `q<n>` got the n-th list of picks. */
+const selected = (...picks: string[][]) => ({
+	answers: picks.map((selectedOptions, i) => ({ id: `q${i + 1}`, selectedOptions })),
+});
+
+let h: ReturnType<typeof harness>;
+beforeEach(() => {
+	h = harness();
+});
+afterEach(() => h.close());
 
 describe("choice action ids", () => {
 	test("round trip; approval ids and malformed ids are not choice ids, choice ids are not approval ids", () => {
@@ -241,7 +243,6 @@ describe("choice action ids", () => {
 
 describe("omp dialogs answered on choice cards", () => {
 	test("select: a button card in the asking thread; the n-th click answers omp with options[n]", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "u1", title: "배포 방식", options: ["blue-green", "canary", "rolling"] });
 		const posted = await h.card(false);
 		expect(posted.target).toEqual({ conversationId: DM, threadId: ORIGIN.threadTs });
@@ -252,7 +253,7 @@ describe("omp dialogs answered on choice cards", () => {
 		// Only the owner's click counts.
 		expect(h.broker.handleAction({ actionId: shown.msg.buttons?.[1]?.actionId ?? "", userId: "U_OTHER" })).toBe(false);
 		expect(h.click(shown.msg.buttons?.[1])).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "u1")).toEqual(reply("u1", { value: "canary" }));
+		await h.expectReply("u1", { value: "canary" });
 		expect((await h.finalEdit(shown.ts)).msg.text).toContain("✅ 선택: canary");
 		expect(h.store.rows.get(`${DM}:${shown.ts}`)).toMatchObject({ status: "replied", replyText: "canary" });
 		// A second click on the closed card does nothing.
@@ -263,433 +264,295 @@ describe("omp dialogs answered on choice cards", () => {
 
 	test("select rows `label — description`: buttons show the label, the card lists each row whole, omp gets the whole row", async () => {
 		const options = ["로컬만 — OCI 카드만 먼저", "전부 — 원격 호스트까지"];
-		const h = harness();
 		h.send({ method: "select", id: "d1", title: "범위", options });
 		const shown = await h.card(true);
 		expect(shown.msg.buttons?.map((b) => b.label)).toEqual(["로컬만", "전부"]);
 		expect(shown.msg.text).toContain("1. 로컬만 — OCI 카드만 먼저\n2. 전부 — 원격 호스트까지");
 		expect(h.click(shown.msg.buttons?.[1])).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "d1")).toEqual(reply("d1", { value: options[1] }));
+		await h.expectReply("d1", { value: options[1] });
 		h.send({ method: "select", id: "d2", title: "범위", options });
-		await h.requested(2);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "로컬만")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "d2")).toEqual(reply("d2", { value: options[0] }));
-		await h.close();
+		expect(await h.answerAfter(2, "로컬만")).toBe(true);
+		await h.expectReply("d2", { value: options[0] });
 	});
 
 	test("select with more than 5 options: a numbered list, answered by number, label or free text", async () => {
 		const options = ["a", "b", "c", "d", "e", "f"];
-		const h = harness();
 		h.send({ method: "select", id: "u1", title: "고르기", options });
 		const posted = await h.card(false);
 		expect(posted.msg.buttons).toBeUndefined();
 		expect(posted.msg.text).toContain("6. f");
 		expect(posted.msg.text).toContain("번호로 이 스레드에 답장해 주세요");
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, " 6 ")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "u1")).toEqual(reply("u1", { value: "f" }));
+		expect(await h.answerAfter(1, " 6 ")).toBe(true);
+		await h.expectReply("u1", { value: "f" });
 		h.send({ method: "select", id: "u2", title: "고르기", options });
-		await h.requested(2);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "c")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "u2")).toEqual(reply("u2", { value: "c" }));
-		await h.close();
+		expect(await h.answerAfter(2, "c")).toBe(true);
+		await h.expectReply("u2", { value: "c" });
 	});
 
 	test("select with numeric labels: an out-of-range number naming a label picks that label", async () => {
 		const options = ["2023", "2024", "2025", "2026", "2027", "2028"];
-		const h = harness();
 		h.send({ method: "select", id: "y1", title: "연도", options });
 		const posted = await h.card(false);
 		expect(posted.msg.text).toContain("6. 2028");
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "2024")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "y1")).toEqual(reply("y1", { value: "2024" }));
+		expect(await h.answerAfter(1, "2024")).toBe(true);
+		await h.expectReply("y1", { value: "2024" });
 		h.send({ method: "select", id: "y2", title: "연도", options: ["10", "20"] });
-		await h.requested(2);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "10")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "y2")).toEqual(reply("y2", { value: "10" }));
+		expect(await h.answerAfter(2, "10")).toBe(true);
+		await h.expectReply("y2", { value: "10" });
 		// An in-range number still picks its row, even when a label looks the same.
 		h.send({ method: "select", id: "y3", title: "수", options: ["2", "3"] });
-		await h.requested(3);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "2")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "y3")).toEqual(reply("y3", { value: "3" }));
-		await h.close();
+		expect(await h.answerAfter(3, "2")).toBe(true);
+		await h.expectReply("y3", { value: "3" });
 	});
 
 	const OTHER = "Other (type your own)";
 	const FOUR = ["a", "b", "c", "d"];
 
 	test("select with an Other row: text outside the options picks the Other row, the next input gets the text without a card", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "s1", title: "고르기", options: [...FOUR, OTHER] });
 		const shown = await h.card(true);
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "분석부터 보여줘")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "s1")).toEqual(reply("s1", { value: OTHER }));
+		expect(await h.answerAfter(1, "분석부터 보여줘")).toBe(true);
+		await h.expectReply("s1", { value: OTHER });
 		expect((await h.finalEdit(shown.ts)).msg.text).toContain("✅ 선택: 기타 — 분석부터 보여줘");
 		const posts = h.port.writes.items.filter((w) => w.kind === "post").length;
 		h.send({ method: "input", id: "i1", title: "고르기" });
-		expect(await h.replies.waitFor((r) => r.id === "i1")).toEqual(reply("i1", { value: "분석부터 보여줘" }));
+		await h.expectReply("i1", { value: "분석부터 보여줘" });
 		expect(h.port.writes.items.filter((w) => w.kind === "post")).toHaveLength(posts);
 		// Used once: the next input opens a card.
 		h.send({ method: "input", id: "i2", title: "다시" });
 		await h.requested(2);
-		await h.close();
 	});
 
 	test("qa-z #92: a last row that merely ends in ' (type your own)' is no Other row and takes no free text", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "s1", title: "고르기", options: ["a", "b", "Custom (type your own)"] });
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "아무 글")).toBe(false);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "b")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "s1")).toEqual(reply("s1", { value: "b" }));
-		await h.close();
+		expect(await h.answerAfter(1, "아무 글")).toBe(false);
+		expect(await h.answer("b")).toBe(true);
+		await h.expectReply("s1", { value: "b" });
 	});
 
 	test("select with an Other row: a number or label still picks that option; a card-thread reply outside the options picks Other", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "s1", title: "고르기", options: [...FOUR, OTHER] });
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "2")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "s1")).toEqual(reply("s1", { value: "b" }));
+		expect(await h.answerAfter(1, "2")).toBe(true);
+		await h.expectReply("s1", { value: "b" });
 		h.send({ method: "select", id: "s2", title: "고르기", options: [...FOUR, OTHER] });
 		await h.requested(2);
 		const second = h.port.writes.items.filter((w) => w.kind === "post").at(-1);
-		const id = `${DM}:${second?.ts}`;
-		expect(h.broker.handleCardReply({ approvalId: id, ts: "700000000000000091", text: "d" })).toEqual({
-			kind: "settled",
-		});
-		expect(await h.replies.waitFor((r) => r.id === "s2")).toEqual(reply("s2", { value: "d" }));
+		expect(h.cardReply(second?.ts, "700000000000000091", "d")).toEqual({ kind: "settled" });
+		await h.expectReply("s2", { value: "d" });
 		h.send({ method: "select", id: "s3", title: "고르기", options: [...FOUR, OTHER] });
 		await h.requested(3);
 		const third = h.port.writes.items.filter((w) => w.kind === "post").at(-1);
-		expect(
-			h.broker.handleCardReply({ approvalId: `${DM}:${third?.ts}`, ts: "700000000000000092", text: "다른 얘기" }),
-		).toEqual({
-			kind: "settled",
-		});
-		expect(await h.replies.waitFor((r) => r.id === "s3")).toEqual(reply("s3", { value: OTHER }));
-		await h.close();
+		expect(h.cardReply(third?.ts, "700000000000000092", "다른 얘기")).toEqual({ kind: "settled" });
+		await h.expectReply("s3", { value: OTHER });
 	});
 
 	test("select without an Other row: outside text is refused, the card stays open with one hint line, a number still answers", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "s1", title: "승인", options: ["허용", "거부"] });
 		const shown = await h.card(true);
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "음 잠깐만")).toBe(false);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "아니 그게 아니라")).toBe(false);
+		expect(await h.answerAfter(1, "음 잠깐만")).toBe(false);
+		expect(await h.answer("아니 그게 아니라")).toBe(false);
 		// A card-thread reply is ignored, not settled as the card's answer.
-		expect(h.broker.handleCardReply({ approvalId: `${DM}:${shown.ts}`, ts: "700000000000000091", text: "음" })).toEqual(
-			{
-				kind: "duplicate",
-			},
-		);
+		expect(h.cardReply(shown.ts, "700000000000000091", "음")).toEqual({ kind: "duplicate" });
 		const hint = await h.port.writes.waitFor((w) => w.kind === "edit" && w.msg.text.includes("번호나 선택지 이름으로"));
 		expect(h.port.writes.items.filter((w) => w.msg.text.includes("번호나 선택지 이름으로"))).toHaveLength(1);
 		expect(hint.msg.buttons?.map((b) => b.label)).toEqual(["허용", "거부"]);
 		expect(h.replies.items).toHaveLength(0);
 		expect(h.store.rows.get(`${DM}:${shown.ts}`)?.status).toBe("pending");
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "2")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "s1")).toEqual(reply("s1", { value: "거부" }));
-		await h.close();
+		expect(await h.answer("2")).toBe(true);
+		await h.expectReply("s1", { value: "거부" });
 	});
 
 	test("multi-select (Done row last): outside text is refused like a select without an Other row", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "m1", title: "여럿", options: ["a", "b", "✓ Done selecting"] });
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "둘 다 아님")).toBe(false);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "3")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "m1")).toEqual(reply("m1", { value: "✓ Done selecting" }));
-		await h.close();
+		expect(await h.answerAfter(1, "둘 다 아님")).toBe(false);
+		expect(await h.answer("3")).toBe(true);
+		await h.expectReply("m1", { value: "✓ Done selecting" });
 	});
 
 	test("a text held behind the Other row is dropped when the next dialog is not an input, the turn ends, or 60s pass", async () => {
-		const pick = async (h: ReturnType<typeof harness>, id: string) => {
+		const pick = async (id: string) => {
 			h.send({ method: "select", id, title: "고르기", options: [...FOUR, OTHER] });
 			await h.requested(h.logs.items.filter((l) => l.includes("choice_requested")).length + 1);
-			expect(await h.broker.answerDialog(ORIGIN.originKey, "보류 글")).toBe(true);
+			expect(await h.answer("보류 글")).toBe(true);
 			await h.replies.waitFor((r) => r.id === id);
 		};
-		const dropped = (h: ReturnType<typeof harness>) =>
-			h.logs.items.filter((l) => l.includes("dialog_pending_text_dropped")).length;
-		const h = harness();
+		const dropped = () => h.logs.items.filter((l) => l.includes("dialog_pending_text_dropped")).length;
 		// Next dialog is a confirm: the text is dropped, the confirm opens a card.
-		await pick(h, "s1");
+		await pick("s1");
 		h.send({ method: "confirm", id: "c1", title: "진행?", message: "m" });
 		await h.requested(2);
-		expect(dropped(h)).toBe(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "예")).toBe(true);
+		expect(dropped()).toBe(1);
+		expect(await h.answer("예")).toBe(true);
 		// The turn ends: the held text is dropped; the next input opens a card.
-		await pick(h, "s2");
+		await pick("s2");
 		h.broker.dropInput(ORIGIN.originKey, "turn_ended");
-		expect(dropped(h)).toBe(2);
+		expect(dropped()).toBe(2);
 		h.send({ method: "input", id: "i1", title: "글" });
-		await h.requested(4);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "글")).toBe(true);
+		expect(await h.answerAfter(4, "글")).toBe(true);
 		await h.replies.waitFor((r) => r.id === "i1");
 		// 60 seconds later the text is stale: the input opens a card.
-		await pick(h, "s3");
+		await pick("s3");
 		clock.t += 60_001;
 		h.send({ method: "input", id: "i2", title: "글" });
 		await h.requested(6);
-		expect(dropped(h)).toBe(3);
+		expect(dropped()).toBe(3);
 		expect(h.replies.items.filter((r) => r.id === "i2")).toHaveLength(0);
-		await h.close();
 	});
 
 	test("a required multi-select has no Done row: selectionMarker checkbox still refuses outside text, even with an Other-looking last row", async () => {
-		const h = harness();
-		h.send({
-			method: "select",
-			id: "m1",
-			title: "여럿",
-			options: ["a", "b", OTHER],
-			selectionMarker: "checkbox",
-		});
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "둘 다 아님")).toBe(false);
+		h.send({ method: "select", id: "m1", title: "여럿", options: ["a", "b", OTHER], selectionMarker: "checkbox" });
+		expect(await h.answerAfter(1, "둘 다 아님")).toBe(false);
 		expect(h.replies.items).toHaveLength(0);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "1")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "m1")).toEqual(reply("m1", { value: "a" }));
-		await h.close();
+		expect(await h.answer("1")).toBe(true);
+		await h.expectReply("m1", { value: "a" });
 	});
 
 	test("a blank text never picks the Other row: it is refused and the card stays open", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "s1", title: "고르기", options: [...FOUR, OTHER] });
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "   ")).toBe(false);
+		expect(await h.answerAfter(1, "   ")).toBe(false);
 		expect(h.replies.items).toHaveLength(0);
 		expect(h.broker.openDialogs(ORIGIN.originKey)).toBe(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "5")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "s1")).toEqual(reply("s1", { value: OTHER }));
-		await h.close();
+		expect(await h.answer("5")).toBe(true);
+		await h.expectReply("s1", { value: OTHER });
 	});
 
 	test("select with an Other row: an out-of-range number is refused, not taken as Other free text", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "s1", title: "고르기", options: [...FOUR, OTHER] });
 		await h.card(true);
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "9")).toBe(false);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "0")).toBe(false);
+		expect(await h.answerAfter(1, "9")).toBe(false);
+		expect(await h.answer("0")).toBe(false);
 		expect(h.replies.items).toHaveLength(0);
 		expect(h.broker.openDialogs(ORIGIN.originKey)).toBe(1);
 		const hint = await h.port.writes.waitFor((w) => w.kind === "edit" && w.msg.text.includes("번호나 선택지 이름으로"));
 		expect(h.port.writes.items.filter((w) => w.msg.text.includes("번호나 선택지 이름으로"))).toHaveLength(1);
 		expect(hint.msg.buttons?.map((b) => b.label)).toEqual([...FOUR, OTHER]);
 		// In-range numbers still pick their option, and outside text still picks Other.
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "2")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "s1")).toEqual(reply("s1", { value: "b" }));
+		expect(await h.answer("2")).toBe(true);
+		await h.expectReply("s1", { value: "b" });
 		h.send({ method: "select", id: "s2", title: "고르기", options: [...FOUR, OTHER] });
-		await h.requested(2);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "분석부터 보여줘")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "s2")).toEqual(reply("s2", { value: OTHER }));
-		await h.close();
+		expect(await h.answerAfter(2, "분석부터 보여줘")).toBe(true);
+		await h.expectReply("s2", { value: OTHER });
 	});
 
 	test("a held text is only used by an input of the same turn (opRef)", async () => {
-		const h = harness();
 		const ask = (opRef: string, request: Parameters<typeof answerDialog>[2]) =>
 			answerDialog(h.broker, { ...ORIGIN, opRef }, request, new AbortController().signal);
 		const select = ask("op-1", { method: "select", id: "s1", title: "t", options: [...FOUR, OTHER] });
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "글")).toBe(true);
+		expect(await h.answerAfter(1, "글")).toBe(true);
 		expect(await select).toEqual({ value: OTHER });
 		void ask("op-2", { method: "input", id: "i1", title: "t" });
 		await h.requested(2);
 		expect(h.logs.items.some((l) => l.includes("dialog_pending_text_dropped") && l.includes("other_turn"))).toBe(true);
-		await h.close();
 	});
 
 	test("a held text never answers a secret input", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "s1", title: "고르기", options: [...FOUR, OTHER] });
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "비번은 hunter2")).toBe(true);
+		expect(await h.answerAfter(1, "비번은 hunter2")).toBe(true);
 		await h.replies.waitFor((r) => r.id === "s1");
 		h.send({ method: "input", id: "i1", title: "토큰", secret: true });
-		expect(await h.replies.waitFor((r) => r.id === "i1")).toEqual(reply("i1", { cancelled: true }));
-		await h.close();
+		await h.expectReply("i1", { cancelled: true });
 	});
 
 	test("confirm: 예 answers confirmed true, 아니오 answers confirmed false", async () => {
-		const h = harness();
 		h.send({ method: "confirm", id: "c1", title: "계속할까요", message: "테스트가 2개 실패합니다" });
 		const first = await h.card(true);
 		expect(first.msg.buttons?.map((b) => b.label)).toEqual(["예", "아니오"]);
 		expect(h.click(first.msg.buttons?.[0])).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "c1")).toEqual(reply("c1", { confirmed: true }));
+		await h.expectReply("c1", { confirmed: true });
 		h.send({ method: "confirm", id: "c2", title: "계속할까요", message: "다시" });
-		const second = await h.port.writes.waitFor(
-			(w) => w.kind === "edit" && w.ts !== first.ts && (w.msg.buttons?.length ?? 0) > 0,
-		);
+		const second = await h.card(true, first.ts);
 		expect(h.click(second.msg.buttons?.[1])).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "c2")).toEqual(reply("c2", { confirmed: false }));
-		await h.close();
+		await h.expectReply("c2", { confirmed: false });
 	});
 
 	test("input: a reply in the card's thread answers { value }; editor takes the conversation reply", async () => {
-		const h = harness();
 		h.send({ method: "input", id: "i1", title: "브랜치 이름", placeholder: "feature/..." });
 		const posted = await h.card(false);
 		expect(posted.msg.text).toContain("이 스레드에 답장해 주세요");
 		expect(posted.msg.text).toContain("까지 답이 없으면 취소로 처리됩니다");
 		await h.requested(1);
-		const settled = h.broker.handleCardReply({
-			approvalId: `${DM}:${posted.ts}`,
-			ts: "700000000000000301",
-			text: "feature/ask",
-		});
-		expect(settled).toEqual({ kind: "settled" });
-		expect(await h.replies.waitFor((r) => r.id === "i1")).toEqual(reply("i1", { value: "feature/ask" }));
+		expect(h.cardReply(posted.ts, "700000000000000301", "feature/ask")).toEqual({ kind: "settled" });
+		await h.expectReply("i1", { value: "feature/ask" });
 		// A later reply in the closed card's thread goes back to the asking conversation.
-		expect(
-			h.broker.handleCardReply({ approvalId: `${DM}:${posted.ts}`, ts: "700000000000000302", text: "late" }),
-		).toEqual({
+		expect(h.cardReply(posted.ts, "700000000000000302", "late")).toEqual({
 			kind: "route",
 			originKey: ORIGIN.originKey,
 		});
 		h.send({ method: "editor", id: "e1", title: "커밋 메시지", prefill: "wip" });
-		await h.requested(2);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "feat: ask cards")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "e1")).toEqual(reply("e1", { value: "feat: ask cards" }));
-		await h.close();
+		expect(await h.answerAfter(2, "feat: ask cards")).toBe(true);
+		await h.expectReply("e1", { value: "feat: ask cards" });
 	});
 
 	test("secret input: the card warns and omp gets cancelled at once", async () => {
-		const h = harness();
 		h.send({ method: "input", id: "s1", title: "API 키", secret: true });
 		const posted = await h.card(false);
 		expect(posted.msg.text).toContain("비밀값은 채팅에 쓰지 마세요");
-		expect(await h.replies.waitFor((r) => r.id === "s1")).toEqual(reply("s1", { cancelled: true }));
+		await h.expectReply("s1", { cancelled: true });
 		expect((await h.finalEdit(posted.ts)).msg.text).toContain("🚫 취소됨");
 		expect(h.broker.openDialogs(ORIGIN.originKey)).toBe(0);
-		await h.close();
 	});
 
 	test("deadline: a select times out cancelled; a confirm times out as 아니오, which is what omp reads", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "t1", title: "고르기", options: ["A", "B"], timeout: 30_000 });
 		const shown = await h.card(true);
 		// The card's deadline comes just before omp's own timeout.
-		expect([...h.timers.armed.values()].map((t) => t.ms)).toEqual([29_000]);
+		expect(armedDelays(h.timers)).toEqual([29_000]);
 		h.timers.fireAll();
-		expect(await h.replies.waitFor((r) => r.id === "t1")).toEqual(reply("t1", { cancelled: true, timedOut: true }));
+		await h.expectReply("t1", { cancelled: true, timedOut: true });
 		expect((await h.finalEdit(shown.ts)).msg.text).toContain("⌛ 시간 초과: 취소로 처리됨");
 
 		h.send({ method: "confirm", id: "t2", title: "계속할까요", message: "?", timeout: 30_000 });
-		const confirm = await h.port.writes.waitFor(
-			(w) => w.kind === "edit" && w.ts !== shown.ts && (w.msg.buttons?.length ?? 0) > 0,
-		);
+		const confirm = await h.card(true, shown.ts);
 		expect(confirm.msg.buttonsNote).toContain("까지 답이 없으면 아니오로 처리됩니다");
 		h.timers.fireAll();
-		expect(await h.replies.waitFor((r) => r.id === "t2")).toEqual(reply("t2", { cancelled: true, timedOut: true }));
+		await h.expectReply("t2", { cancelled: true, timedOut: true });
 		expect((await h.finalEdit(confirm.ts)).msg.text).toContain("⌛ 시간 초과: 아니오로 처리됨");
-		await h.close();
 	});
 
 	test("ask deadline, nothing answered: omp gets the timeout itself (with or without a recommendation)", async () => {
-		const h = harness();
-		const questions = (recommended: number | undefined) => [
-			{
-				id: "q1",
-				question: "환경",
-				options: [{ label: "dev" }, { label: "prod" }],
-				...(recommended === undefined ? {} : { recommended }),
-			},
-			{ id: "q2", question: "알림", options: [{ label: "on" }, { label: "off" }], multi: true },
-		];
-		const seen = new Set<string>();
+		let previous: string | undefined;
 		for (const [id, recommended, picked] of [
 			["t1", 1, "1) prod · 2) on"],
 			["t2", undefined, "1) dev · 2) on"],
 		] as const) {
-			h.send({ method: "ask", id, questions: questions(recommended) });
-			const ask = await h.port.writes.waitFor(
-				(w) => w.kind === "edit" && !seen.has(w.ts) && (w.msg.buttons?.length ?? 0) > 0,
-			);
-			seen.add(ask.ts);
+			h.ask(id, [
+				q(1, "환경", ["dev", "prod"], recommended === undefined ? {} : { recommended }),
+				q(2, "알림", ["on", "off"], { multi: true }),
+			]);
+			const ask = await h.card(true, previous);
+			previous = ask.ts;
 			expect(ask.msg.buttonsNote).toContain("추천(없으면 1번) 선택지로 처리됩니다");
 			h.timers.fireAll();
-			expect(await h.replies.waitFor((r) => r.id === id)).toEqual(reply(id, { cancelled: true, timedOut: true }));
+			await h.expectReply(id, { cancelled: true, timedOut: true });
 			const final = (await h.finalEdit(ask.ts)).msg.text;
 			expect(final).toContain(`⌛ 시간 초과: 추천(없으면 1번) 선택지로 자동 선택 — ${picked}`);
 			expect(final).not.toContain("취소");
 		}
-		await h.close();
 	});
 
-	test("ask deadline, partly answered: the owner's answers stay, the rest take recommended ?? 0", async () => {
-		const h = harness();
-		h.send({
-			method: "ask",
-			id: "t3",
-			questions: [
-				{ id: "q1", question: "환경", options: [{ label: "dev" }, { label: "prod" }] },
-				{ id: "q2", question: "알림", options: [{ label: "on" }, { label: "off" }], recommended: 1 },
-				{ id: "q3", question: "로그", options: [{ label: "short" }, { label: "long" }], multi: true },
-			],
-		});
+	/** q1 is answered (prod) by a click, then the deadline passes: q2 and q3 are filled the way omp would. */
+	const partlyAnswered = async (id: string, q2: Record<string, unknown>, q3: Record<string, unknown>) => {
+		h.ask(id, [q(1, "환경", ["dev", "prod"]), q(2, "알림", ["on", "off"], q2), q(3, "로그", ["short", "long"], q3)]);
 		const ask = await h.card(true);
 		expect(h.click(ask.msg.buttons?.[1])).toBe(true);
-		await h.port.writes.waitFor((w) => w.kind === "edit" && w.ts === ask.ts && w.msg.text.includes("→ prod"));
+		await h.edited(ask.ts, "→ prod");
 		h.timers.fireAll();
-		expect(await h.replies.waitFor((r) => r.id === "t3")).toEqual(
-			reply("t3", {
-				answers: [
-					{ id: "q1", selectedOptions: ["prod"] },
-					{ id: "q2", selectedOptions: ["off"] },
-					{ id: "q3", selectedOptions: ["short"] },
-				],
-			}),
-		);
+		await h.expectReply(id, selected(["prod"], ["off"], ["short"]));
 		expect((await h.finalEdit(ask.ts)).msg.text).toContain("자동 선택 — 1) prod · 2) off · 3) short");
-		await h.close();
-	});
+	};
 
-	test("ask deadline, partly answered: an out-of-range recommended is clamped like omp's own fallback", async () => {
-		const h = harness();
-		h.send({
-			method: "ask",
-			id: "t3c",
-			questions: [
-				{ id: "q1", question: "환경", options: [{ label: "dev" }, { label: "prod" }] },
-				{ id: "q2", question: "알림", options: [{ label: "on" }, { label: "off" }], recommended: 5 },
-				{ id: "q3", question: "로그", options: [{ label: "short" }, { label: "long" }], recommended: -2 },
-			],
-		});
-		const ask = await h.card(true);
-		expect(h.click(ask.msg.buttons?.[1])).toBe(true);
-		await h.port.writes.waitFor((w) => w.kind === "edit" && w.ts === ask.ts && w.msg.text.includes("→ prod"));
-		h.timers.fireAll();
-		expect(await h.replies.waitFor((r) => r.id === "t3c")).toEqual(
-			reply("t3c", {
-				answers: [
-					{ id: "q1", selectedOptions: ["prod"] },
-					{ id: "q2", selectedOptions: ["off"] },
-					{ id: "q3", selectedOptions: ["short"] },
-				],
-			}),
-		);
-		expect((await h.finalEdit(ask.ts)).msg.text).toContain("자동 선택 — 1) prod · 2) off · 3) short");
-		await h.close();
-	});
+	test("ask deadline, partly answered: the owner's answers stay, the rest take recommended ?? 0", () =>
+		partlyAnswered("t3", { recommended: 1 }, { multi: true }));
+
+	test("ask deadline, partly answered: an out-of-range recommended is clamped like omp's own fallback", () =>
+		partlyAnswered("t3c", { recommended: 5 }, { recommended: -2 }));
 
 	test("ask: each question's recommended button is primary (Discord PRIMARY=1), the rest default, kept on redraw", async () => {
-		const h = harness();
-		h.send({
-			method: "ask",
-			id: "r1",
-			questions: [
-				{ id: "q1", question: "환경", options: [{ label: "dev" }, { label: "prod" }], recommended: 1 },
-				{ id: "q2", question: "알림", options: [{ label: "on" }, { label: "off" }], recommended: 0 },
-				{ id: "q3", question: "로그", options: [{ label: "short" }, { label: "long" }] },
-			],
-		});
+		h.ask("r1", [
+			q(1, "환경", ["dev", "prod"], { recommended: 1 }),
+			q(2, "알림", ["on", "off"], { recommended: 0 }),
+			q(3, "로그", ["short", "long"]),
+		]);
 		const ask = await h.card(true);
 		const styles = (buttons: readonly ActionButton[] | undefined) => (buttons ?? []).map((b) => b.style);
 		expect(ask.msg.buttons?.map((b) => b.label)).toEqual([
@@ -707,48 +570,33 @@ describe("omp dialogs answered on choice cards", () => {
 		expect(rows.flatMap((row) => row.components.map((c) => c.style))).toEqual([2, 1, 1, 2, 2, 2]);
 		// A partial answer redraws the card: the emphasis stays.
 		expect(h.click(ask.msg.buttons?.[0])).toBe(true);
-		const redrawn = await h.port.writes.waitFor(
-			(w) => w.kind === "edit" && w.ts === ask.ts && w.msg.text.includes("→ dev"),
-		);
+		const redrawn = await h.edited(ask.ts, "→ dev");
 		expect(styles(redrawn.msg.buttons)).toEqual(styles(ask.msg.buttons));
 		h.timers.fireAll();
 		await h.replies.waitFor((r) => r.id === "r1");
-		await h.close();
 	});
 
 	test("select and confirm carry no recommendation: every button keeps the default style", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "s1", title: "고르기", options: ["A", "B"] });
 		const shown = await h.card(true);
 		expect(shown.msg.buttons?.map((b) => b.style)).toEqual([undefined, undefined]);
 		expect(h.click(shown.msg.buttons?.[0])).toBe(true);
 		await h.replies.waitFor((r) => r.id === "s1");
-		await h.close();
 	});
 
 	// the deadline line threw RangeError for an unrepresentable date, so no card.
 	test("ask with timeout Number.MAX_SAFE_INTEGER still shows its card; the deadline is cut to the timer's limit", async () => {
-		const h = harness();
-		h.send({
-			method: "ask",
-			id: "h1",
-			questions: [{ id: "q1", question: "환경", options: [{ label: "dev" }, { label: "prod" }] }],
-			timeout: Number.MAX_SAFE_INTEGER,
-		});
+		h.send({ method: "ask", id: "h1", questions: [q(1, "환경", ["dev", "prod"])], timeout: Number.MAX_SAFE_INTEGER });
 		const ask = await h.card(true);
 		expect(ask.msg.buttons?.map((b) => b.label)).toEqual(["dev", "prod"]);
 		expect(ask.msg.buttonsNote).toMatch(/^⏳ \d\d:\d\d까지 답이 없으면 /);
 		// setTimeout fires at once past 2^31-1 ms, which would end the card as soon as it shows.
-		expect([...h.timers.armed.values()].map((t) => t.ms)).toEqual([2 ** 31 - 1]);
+		expect(armedDelays(h.timers)).toEqual([2 ** 31 - 1]);
 		expect(h.click(ask.msg.buttons?.[1])).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "h1")).toEqual(
-			reply("h1", { answers: [{ id: "q1", selectedOptions: ["prod"] }] }),
-		);
-		await h.close();
+		await h.expectReply("h1", selected(["prod"]));
 	});
 
 	test("omp's cancel ends the waiting card; a later click writes nothing to omp", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "x1", title: "고르기", options: ["A", "B"] });
 		const shown = await h.card(true);
 		h.send({ method: "cancel", id: "x-cancel", targetId: "x1" });
@@ -757,254 +605,117 @@ describe("omp dialogs answered on choice cards", () => {
 		await h.answered[0];
 		// A later dialog is answered normally; its reply is the only one ever written.
 		h.send({ method: "confirm", id: "x2", title: "다음", message: "?" });
-		const next = await h.port.writes.waitFor(
-			(w) => w.kind === "edit" && w.ts !== shown.ts && (w.msg.buttons?.length ?? 0) > 0,
-		);
+		const next = await h.card(true, shown.ts);
 		expect(h.click(next.msg.buttons?.[0])).toBe(true);
 		await h.replies.waitFor((r) => r.id === "x2");
 		expect(h.replies.items).toEqual([reply("x2", { confirmed: true })]);
-		await h.close();
 	});
 
 	test("ask: a button answers the single-select question, a reply fills the multi one", async () => {
-		const h = harness();
-		h.send({
-			method: "ask",
-			id: "a1",
-			questions: [
-				{ id: "q1", header: "배포", question: "어디로?", options: [{ label: "dev" }, { label: "prod" }] },
-				{
-					id: "q2",
-					question: "무엇을 알릴까?",
-					options: [{ label: "discord" }, { label: "mail" }, { label: "sms" }],
-					multi: true,
-				},
-			],
-		});
+		h.ask("a1", [
+			q(1, "어디로?", ["dev", "prod"], { header: "배포" }),
+			q(2, "무엇을 알릴까?", ["discord", "mail", "sms"], { multi: true }),
+		]);
 		const shown = await h.card(true);
 		expect(shown.msg.buttons?.map((b) => b.label)).toEqual(["1. dev", "1. prod"]);
 		expect(shown.msg.text).toContain("번호를 쉼표로 답장해 주세요");
 		expect(h.click(shown.msg.buttons?.[1])).toBe(true);
 		// The card stays open for the multi question; its buttons stay as drawn (a click's index never changes meaning).
-		const partial = await h.port.writes.waitFor(
-			(w) => w.kind === "edit" && w.ts === shown.ts && w.msg.text.includes("→ prod"),
-		);
+		const partial = await h.edited(shown.ts, "→ prod");
 		expect(partial.msg.buttons?.map((b) => b.actionId)).toEqual(shown.msg.buttons?.map((b) => b.actionId));
 		expect(h.broker.openDialogs(ORIGIN.originKey)).toBe(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "1, 3")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "a1")).toEqual(
-			reply("a1", {
-				answers: [
-					{ id: "q1", selectedOptions: ["prod"] },
-					{ id: "q2", selectedOptions: ["discord", "sms"] },
-				],
-			}),
-		);
-		h.send({
-			method: "ask",
-			id: "a2",
-			questions: [{ id: "q1", question: "이름?", options: [{ label: "기본" }] }],
-		});
-		await h.port.writes.waitFor((w) => w.kind === "edit" && w.ts !== shown.ts && (w.msg.buttons?.length ?? 0) > 0);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "직접 지을게요")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "a2")).toEqual(
-			reply("a2", { answers: [{ id: "q1", selectedOptions: [], customInput: "직접 지을게요" }] }),
-		);
-		await h.close();
+		expect(await h.answer("1, 3")).toBe(true);
+		await h.expectReply("a1", selected(["prod"], ["discord", "sms"]));
+		h.ask("a2", [q(1, "이름?", ["기본"])]);
+		await h.card(true, shown.ts);
+		expect(await h.answer("직접 지을게요")).toBe(true);
+		await h.expectReply("a2", { answers: [{ id: "q1", selectedOptions: [], customInput: "직접 지을게요" }] });
 	});
 
 	test("ask multi: a multi-word label is picked by name when comma-separated; space-separated numbers still work", async () => {
-		const questions = [
-			{
-				id: "q1",
-				question: "무엇을 고를까?",
-				options: [{ label: "Run tests" }, { label: "Cache" }, { label: "Deploy" }],
-				multi: true,
-			},
-		];
-		const h = harness();
-		h.send({ method: "ask", id: "m1", questions });
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "Run tests, Cache")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "m1")).toEqual(
-			reply("m1", { answers: [{ id: "q1", selectedOptions: ["Run tests", "Cache"] }] }),
-		);
-		h.send({ method: "ask", id: "m2", questions });
-		await h.requested(2);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "1 3")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "m2")).toEqual(
-			reply("m2", { answers: [{ id: "q1", selectedOptions: ["Run tests", "Deploy"] }] }),
-		);
-		await h.close();
+		const questions = [q(1, "무엇을 고를까?", ["Run tests", "Cache", "Deploy"], { multi: true })];
+		h.ask("m1", questions);
+		expect(await h.answerAfter(1, "Run tests, Cache")).toBe(true);
+		await h.expectReply("m1", selected(["Run tests", "Cache"]));
+		h.ask("m2", questions);
+		expect(await h.answerAfter(2, "1 3")).toBe(true);
+		await h.expectReply("m2", selected(["Run tests", "Deploy"]));
 	});
 
 	test("ask multi: a label containing a comma is picked by name as one option", async () => {
-		const questions = [
-			{
-				id: "q1",
-				question: "무엇을 고를까?",
-				options: [{ label: "A, B" }, { label: "C" }],
-				multi: true,
-			},
-		];
-		const h = harness();
-		h.send({ method: "ask", id: "m3", questions });
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "A, B")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "m3")).toEqual(
-			reply("m3", { answers: [{ id: "q1", selectedOptions: ["A, B"] }] }),
-		);
-		await h.close();
+		h.ask("m3", [q(1, "무엇을 고를까?", ["A, B", "C"], { multi: true })]);
+		expect(await h.answerAfter(1, "A, B")).toBe(true);
+		await h.expectReply("m3", selected(["A, B"]));
 	});
 
 	test("ask multi: a partly-valid reply keeps the valid picks and puts only the rest into customInput", async () => {
-		const questions = [
-			{
-				id: "q1",
-				question: "무엇을 알릴까?",
-				options: [{ label: "discord" }, { label: "mail" }, { label: "sms" }],
-				multi: true,
-			},
-		];
-		const h = harness();
-		h.send({ method: "ask", id: "p1", questions });
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "1, 9")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "p1")).toEqual(
-			reply("p1", { answers: [{ id: "q1", selectedOptions: ["discord"], customInput: "9" }] }),
-		);
-		h.send({ method: "ask", id: "p2", questions });
-		await h.requested(2);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "9, 10")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "p2")).toEqual(
-			reply("p2", { answers: [{ id: "q1", selectedOptions: [], customInput: "9, 10" }] }),
-		);
-		await h.close();
+		const questions = [q(1, "무엇을 알릴까?", ["discord", "mail", "sms"], { multi: true })];
+		h.ask("p1", questions);
+		expect(await h.answerAfter(1, "1, 9")).toBe(true);
+		await h.expectReply("p1", { answers: [{ id: "q1", selectedOptions: ["discord"], customInput: "9" }] });
+		h.ask("p2", questions);
+		expect(await h.answerAfter(2, "9, 10")).toBe(true);
+		await h.expectReply("p2", { answers: [{ id: "q1", selectedOptions: [], customInput: "9, 10" }] });
 	});
 
 	test("ask: a question with zero options is cancelled at once, without a card", async () => {
-		const h = harness();
-		h.send({
-			method: "ask",
-			id: "e1",
-			questions: [{ id: "q1", question: "어디로?", options: [] }],
-		});
-		expect(await h.replies.waitFor((r) => r.id === "e1")).toEqual(reply("e1", { cancelled: true }));
+		h.ask("e1", [q(1, "어디로?", [])]);
+		await h.expectReply("e1", { cancelled: true });
 		expect(h.port.writes.items).toHaveLength(0);
-		await h.close();
 	});
 
 	test("ask: a blank reply answers nothing and the question stays open", async () => {
-		const h = harness();
-		h.send({
-			method: "ask",
-			id: "b1",
-			questions: [{ id: "q1", question: "어디로?", options: [{ label: "dev" }, { label: "prod" }] }],
-		});
+		h.ask("b1", [q(1, "어디로?", ["dev", "prod"])]);
 		await h.card(true);
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "   ")).toBe(true);
+		expect(await h.answerAfter(1, "   ")).toBe(true);
 		expect(h.replies.items).toHaveLength(0);
 		expect(h.broker.openDialogs(ORIGIN.originKey)).toBe(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "2")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "b1")).toEqual(
-			reply("b1", { answers: [{ id: "q1", selectedOptions: ["prod"] }] }),
-		);
-		await h.close();
+		expect(await h.answer("2")).toBe(true);
+		await h.expectReply("b1", selected(["prod"]));
 	});
 
 	test("ask single: a bare out-of-range number is refused and the question stays open", async () => {
-		const h = harness();
-		h.send({
-			method: "ask",
-			id: "n1",
-			questions: [{ id: "q1", question: "어디로?", options: [{ label: "dev" }, { label: "prod" }] }],
-		});
+		h.ask("n1", [q(1, "어디로?", ["dev", "prod"])]);
 		await h.card(true);
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "9")).toBe(false);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "0")).toBe(false);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "3")).toBe(false);
+		expect(await h.answerAfter(1, "9")).toBe(false);
+		expect(await h.answer("0")).toBe(false);
+		expect(await h.answer("3")).toBe(false);
 		expect(h.replies.items).toHaveLength(0);
 		expect(h.broker.openDialogs(ORIGIN.originKey)).toBe(1);
 		const hint = await h.port.writes.waitFor((w) => w.kind === "edit" && w.msg.text.includes("번호나 선택지 이름으로"));
 		expect(h.port.writes.items.filter((w) => w.msg.text.includes("번호나 선택지 이름으로"))).toHaveLength(1);
 		expect(hint.msg.buttons?.map((b) => b.label)).toEqual(["dev", "prod"]);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "2")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "n1")).toEqual(
-			reply("n1", { answers: [{ id: "q1", selectedOptions: ["prod"] }] }),
-		);
-		h.send({
-			method: "ask",
-			id: "n2",
-			questions: [
-				{
-					id: "q1",
-					question: "무엇을 알릴까?",
-					options: [{ label: "discord" }, { label: "mail" }, { label: "sms" }],
-					multi: true,
-				},
-			],
-		});
-		await h.requested(2);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "9")).toBe(false);
+		expect(await h.answer("2")).toBe(true);
+		await h.expectReply("n1", selected(["prod"]));
+		h.ask("n2", [q(1, "무엇을 알릴까?", ["discord", "mail", "sms"], { multi: true })]);
+		expect(await h.answerAfter(2, "9")).toBe(false);
 		expect(h.replies.items.filter((r) => r.id === "n2")).toHaveLength(0);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "1, 2")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "n2")).toEqual(
-			reply("n2", { answers: [{ id: "q1", selectedOptions: ["discord", "mail"] }] }),
-		);
-		await h.close();
+		expect(await h.answer("1, 2")).toBe(true);
+		await h.expectReply("n2", selected(["discord", "mail"]));
 	});
 
 	test("ask single: a numeric label is answerable by typing the label", async () => {
-		const h = harness();
-		h.send({
-			method: "ask",
-			id: "y4",
-			questions: [{ id: "q1", question: "연도?", options: [{ label: "2023" }, { label: "2024" }] }],
-		});
+		h.ask("y4", [q(1, "연도?", ["2023", "2024"])]);
 		await h.card(true);
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "2024")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "y4")).toEqual(
-			reply("y4", { answers: [{ id: "q1", selectedOptions: ["2024"] }] }),
-		);
-		await h.close();
+		expect(await h.answerAfter(1, "2024")).toBe(true);
+		await h.expectReply("y4", selected(["2024"]));
 	});
 
 	test("ask: a double click on one button answers only its own question; the other stays open", async () => {
-		const h = harness();
-		h.send({
-			method: "ask",
-			id: "d1",
-			questions: [
-				{ id: "q1", question: "환경", options: [{ label: "dev" }, { label: "prod" }] },
-				{ id: "q2", question: "알림", options: [{ label: "a" }, { label: "b" }] },
-			],
-		});
+		h.ask("d1", [q(1, "환경", ["dev", "prod"]), q(2, "알림", ["a", "b"])]);
 		const shown = await h.card(true);
 		expect(shown.msg.buttons?.map((b) => b.label)).toEqual(["1. dev", "1. prod", "2. a", "2. b"]);
 		expect(h.click(shown.msg.buttons?.[0])).toBe(true);
-		await h.port.writes.waitFor((w) => w.kind === "edit" && w.ts === shown.ts && w.msg.text.includes("→ dev"));
+		await h.edited(shown.ts, "→ dev");
 		// The same button again (the card's buttons were drawn once): it must not answer q2.
 		h.click(shown.msg.buttons?.[0]);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "2")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "d1")).toEqual(
-			reply("d1", {
-				answers: [
-					{ id: "q1", selectedOptions: ["dev"] },
-					{ id: "q2", selectedOptions: ["b"] },
-				],
-			}),
-		);
-		await h.close();
+		expect(await h.answer("2")).toBe(true);
+		await h.expectReply("d1", selected(["dev"], ["b"]));
 	});
 
 	test("ask: buttons stop at 25 per card; the overflowing question is answered by number", async () => {
-		const h = harness();
-		const options = ["a", "b", "c", "d", "e"].map((label) => ({ label }));
-		const questions = [1, 2, 3, 4, 5, 6].map((n) => ({ id: `q${n}`, question: `질문${n}`, options }));
-		h.send({ method: "ask", id: "b1", questions });
+		const questions = [1, 2, 3, 4, 5, 6].map((n) => q(n, `질문${n}`, ["a", "b", "c", "d", "e"]));
+		h.ask("b1", questions);
 		const shown = await h.card(true);
 		expect(shown.msg.buttons).toHaveLength(25);
 		expect(new Set(shown.msg.buttons?.map((b) => b.label.split(".")[0]))).toEqual(new Set(["1", "2", "3", "4", "5"]));
@@ -1012,58 +723,37 @@ describe("omp dialogs answered on choice cards", () => {
 		expect(blocks[5]).toStartWith("*Q6. 질문6*");
 		expect(blocks[5]).toEndWith("\n번호로 답장해 주세요");
 		expect(blocks[4]).toEndWith("\n버튼을 누르거나 번호로 답장해 주세요");
-		await h.close();
 	});
 
 	test("select: a conversation message right behind the closing click is handed back unread, not dropped", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "s1", title: "고르기", options: ["A", "B"] });
 		const shown = await h.card(true);
 		expect(h.click(shown.msg.buttons?.[0])).toBe(true);
 		// Still open when it arrives (queued behind the click), so the card takes it — then closes without reading it.
-		const taken = h.broker.answerDialog(ORIGIN.originKey, "2");
+		const taken = h.answer("2");
 		expect(await taken).toBe(false);
-		expect(await h.replies.waitFor((r) => r.id === "s1")).toEqual(reply("s1", { value: "A" }));
+		await h.expectReply("s1", { value: "A" });
 		expect(h.logs.items.some((line) => line.includes("choice_reply_unread"))).toBe(true);
-		await h.close();
 	});
 
 	test("a card answered by a reply in its thread keeps that reply's ts; its backfill replay is a duplicate", async () => {
-		const h = harness();
 		h.send({ method: "input", id: "i1", title: "브랜치 이름" });
 		const posted = await h.card(false);
 		await h.requested(1);
-		const id = `${DM}:${posted.ts}`;
-		expect(h.broker.handleCardReply({ approvalId: id, ts: "700000000000000307", text: "feature/x" })).toEqual({
-			kind: "settled",
-		});
+		expect(h.cardReply(posted.ts, "700000000000000307", "feature/x")).toEqual({ kind: "settled" });
 		await h.replies.waitFor((r) => r.id === "i1");
 		await h.finalEdit(posted.ts);
-		expect(h.store.rows.get(id)).toMatchObject({ status: "replied", replyTs: "700000000000000307" });
-		expect(h.broker.handleCardReply({ approvalId: id, ts: "700000000000000307", text: "feature/x" })).toEqual({
-			kind: "duplicate",
-		});
-		await h.close();
+		expect(h.store.rows.get(`${DM}:${posted.ts}`)).toMatchObject({ status: "replied", replyTs: "700000000000000307" });
+		expect(h.cardReply(posted.ts, "700000000000000307", "feature/x")).toEqual({ kind: "duplicate" });
 	});
 
 	test("a restart rewrites a left-open choice card under ❓, an approval card under 🔐 승인 요청", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "r1", title: "고르기", options: ["A", "B"] });
 		const choice = await h.card(true);
 		const abort = new AbortController();
 		const approval = h.broker.ask(DM, "main에 push", { signal: abort.signal });
-		const approvalCard = await h.port.writes.waitFor(
-			(w) => w.kind === "edit" && w.ts !== choice.ts && (w.msg.buttons?.length ?? 0) > 0,
-		);
-		const rebooted = new ApprovalBroker({
-			timezone: "Asia/Seoul",
-			channels: registryOf(h.port),
-			ownerUserId: OWNER,
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			store: h.store,
-			clock,
-		});
-		expect(await rebooted.expireStale(false)).toBe(2);
+		const approvalCard = await h.card(true, choice.ts);
+		expect(await h.reboot().expireStale(false)).toBe(2);
 		const expiredChoice = await h.finalEdit(choice.ts);
 		expect(expiredChoice.msg.text).toStartWith("❓ 질문\n");
 		expect(expiredChoice.msg.text).toContain("데몬 재시작으로 만료됨");
@@ -1071,44 +761,30 @@ describe("omp dialogs answered on choice cards", () => {
 		expect(expiredApproval.msg.text).toStartWith("🔐 승인 요청\n");
 		abort.abort();
 		await approval;
-		await h.close();
 	});
 
 	test("two open cards: a conversation reply answers neither", async () => {
-		const h = harness();
 		h.send({ method: "input", id: "i1", title: "첫째" });
 		h.send({ method: "input", id: "i2", title: "둘째" });
-		await h.requested(2);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "뭐든")).toBe(false);
-		await h.close();
+		expect(await h.answerAfter(2, "뭐든")).toBe(false);
 	});
 
 	test("a daemon restart expires a choice card left open, like an approval card", async () => {
-		const h = harness();
 		h.send({ method: "select", id: "r1", title: "고르기", options: ["A", "B"] });
 		const shown = await h.card(true);
-		const rebooted = new ApprovalBroker({
-			timezone: "Asia/Seoul",
-			channels: registryOf(h.port),
-			ownerUserId: OWNER,
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			store: h.store,
-			clock,
-		});
-		expect(await rebooted.expireStale(false)).toBe(1);
+		expect(await h.reboot().expireStale(false)).toBe(1);
 		const expired = await h.finalEdit(shown.ts);
 		expect(expired.msg.text).toContain("재시작으로 만료됨");
-		await h.close();
 	});
 });
 
 test("the card deadline is HH:MM in the configured timezone (America/New_York)", async () => {
 	// clock = 2027-01-15T08:00:00Z; the card closes 29 s later: 03:00 in New York (EST), 17:00 in Seoul.
-	const h = harness("America/New_York");
-	h.send({ method: "confirm", id: "tz1", title: "계속할까요", message: "?", timeout: 30_000 });
-	const card = await h.port.writes.waitFor((w) => w.kind === "edit" && (w.msg.buttons?.length ?? 0) > 0);
+	const ny = harness("America/New_York");
+	ny.send({ method: "confirm", id: "tz1", title: "계속할까요", message: "?", timeout: 30_000 });
+	const card = await ny.card(true);
 	expect(card.msg.buttonsNote).toStartWith("⏳ 03:00까지 답이 없으면 아니오로 처리됩니다");
-	h.timers.fireAll();
+	ny.timers.fireAll();
 });
 
 // omp 19.1 `ask` forms: the card is `answerForm` (src/safety/form-choice.ts); data shapes follow omp's
@@ -1125,12 +801,10 @@ describe("omp 19.1 form dialogs on choice cards", () => {
 <label>Replicas <input type="number" name="replicas" min="1" max="5"></label>
 <label>Service name <input name="svc" required></label>
 </form>`;
-	const edited = (h: ReturnType<typeof harness>, ts: string, part: string) =>
-		h.port.writes.waitFor((w) => w.kind === "edit" && w.ts === ts && w.msg.text.includes(part));
+	const form = (id: string, html: string) => h.send({ method: "form", id, html });
 
 	test("buttons, replies and a re-asked rule violation fill every field and answer { data }", async () => {
-		const h = harness();
-		h.send({ method: "form", id: "f1", html: FORM });
+		form("f1", FORM);
 		const shown = await h.card(true);
 		// Buttons: single choice (one per option) and the lone checkbox as yes/no; the rest is answered by reply.
 		expect(shown.msg.buttons?.map((b) => b.label)).toEqual(["1. SQLite", "1. Postgres", "2. 예", "2. 아니오"]);
@@ -1145,202 +819,162 @@ describe("omp 19.1 form dialogs on choice cards", () => {
 		expect(block(5)).not.toContain("번호");
 		expect(h.click(shown.msg.buttons?.[1])).toBe(true);
 		expect(h.click(shown.msg.buttons?.[2])).toBe(true);
-		await edited(h, shown.ts, "→ 예");
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "1, 2")).toBe(true);
-		await edited(h, shown.ts, "→ Auth, Cache");
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "9")).toBe(true);
-		const warned = await edited(h, shown.ts, "⚠️ Replicas: 5 이하여야 합니다");
+		await h.edited(shown.ts, "→ 예");
+		expect(await h.answer("1, 2")).toBe(true);
+		await h.edited(shown.ts, "→ Auth, Cache");
+		expect(await h.answer("9")).toBe(true);
+		const warned = await h.edited(shown.ts, "⚠️ Replicas: 5 이하여야 합니다");
 		expect(warned.msg.text).toContain("*Q4. Replicas*");
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "3")).toBe(true);
-		await edited(h, shown.ts, "→ 3");
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "web")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "f1")).toEqual(
-			reply("f1", { data: { db: "pg", tests: "yes", features: ["auth", "cache"], replicas: 3, svc: "web" } }),
-		);
+		expect(await h.answer("3")).toBe(true);
+		await h.edited(shown.ts, "→ 3");
+		expect(await h.answer("web")).toBe(true);
+		await h.expectReply("f1", {
+			data: { db: "pg", tests: "yes", features: ["auth", "cache"], replicas: 3, svc: "web" },
+		});
 		expect((await h.finalEdit(shown.ts)).msg.text).toContain("✅ 답:");
-		await h.close();
 	});
 
 	test("form array choice: a multi-word label is picked by name when comma-separated", async () => {
-		const h = harness();
-		h.send({
-			method: "form",
-			id: "f7",
-			html: `<form><fieldset><legend>Features</legend>
+		form(
+			"f7",
+			`<form><fieldset><legend>Features</legend>
 <label><input type="checkbox" name="features" value="run-tests"> Run tests</label>
 <label><input type="checkbox" name="features" value="cache"> Cache</label>
 <label><input type="checkbox" name="features" value="deploy"> Deploy</label>
 </fieldset></form>`,
-		});
+		);
 		const posted = await h.card(false);
 		expect(posted.msg.buttons).toBeUndefined();
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "Run tests, Cache")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "f7")).toEqual(
-			reply("f7", { data: { features: ["run-tests", "cache"] } }),
-		);
-		await h.close();
+		expect(await h.answerAfter(1, "Run tests, Cache")).toBe(true);
+		await h.expectReply("f7", { data: { features: ["run-tests", "cache"] } });
 	});
 
 	test("form array choice: a label containing a comma is picked by name as one option", async () => {
-		const h = harness();
-		h.send({
-			method: "form",
-			id: "f11",
-			html: `<form><fieldset><legend>Features</legend>
+		form(
+			"f11",
+			`<form><fieldset><legend>Features</legend>
 <label><input type="checkbox" name="features" value="a-b"> A, B</label>
 <label><input type="checkbox" name="features" value="c"> C</label>
 </fieldset></form>`,
-		});
+		);
 		const posted = await h.card(false);
 		expect(posted.msg.buttons).toBeUndefined();
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "A, B")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "f11")).toEqual(reply("f11", { data: { features: ["a-b"] } }));
-		await h.close();
+		expect(await h.answerAfter(1, "A, B")).toBe(true);
+		await h.expectReply("f11", { data: { features: ["a-b"] } });
 	});
 
 	test("a reply naming no option is refused with a ⚠️ line and the field is asked again", async () => {
-		const h = harness();
-		h.send({
-			method: "form",
-			id: "f2",
-			html: `<form><p>Pick</p>${["a", "b", "c", "d", "e", "f"].map((v) => `<label><input type="radio" name="x" value="${v}"> ${v}</label>`).join("")}</form>`,
-		});
+		form(
+			"f2",
+			`<form><p>Pick</p>${["a", "b", "c", "d", "e", "f"].map((v) => `<label><input type="radio" name="x" value="${v}"> ${v}</label>`).join("")}</form>`,
+		);
 		const posted = await h.card(false);
 		expect(posted.msg.buttons).toBeUndefined();
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "9")).toBe(true);
-		await edited(h, posted.ts, "⚠️ Pick: 없는 번호입니다(1~6)");
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "6")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "f2")).toEqual(reply("f2", { data: { x: "f" } }));
-		await h.close();
+		expect(await h.answerAfter(1, "9")).toBe(true);
+		await h.edited(posted.ts, "⚠️ Pick: 없는 번호입니다(1~6)");
+		expect(await h.answer("6")).toBe(true);
+		await h.expectReply("f2", { data: { x: "f" } });
 	});
 
 	test("a click on 아니오 for a required lone checkbox is refused with a ⚠️ line instead of cancelling the form", async () => {
-		const h = harness();
-		h.send({
-			method: "form",
-			id: "f8",
-			html: `<form><label><input type="checkbox" name="tests" value="yes" required> Run tests</label><label>Service name <input name="svc" required></label></form>`,
-		});
+		form(
+			"f8",
+			`<form><label><input type="checkbox" name="tests" value="yes" required> Run tests</label><label>Service name <input name="svc" required></label></form>`,
+		);
 		const shown = await h.card(true);
 		expect(shown.msg.buttons?.map((b) => b.label)).toEqual(["1. 예", "1. 아니오"]);
 		expect(h.click(shown.msg.buttons?.[1])).toBe(true);
-		const warned = await edited(h, shown.ts, "⚠️ Run tests: 필수 항목입니다");
+		const warned = await h.edited(shown.ts, "⚠️ Run tests: 필수 항목입니다");
 		expect(warned.msg.text).toContain("*Q1. Run tests (필수)*");
 		expect(h.replies.items).toHaveLength(0);
 		expect(h.broker.openDialogs(ORIGIN.originKey)).toBe(1);
 		expect(h.click(shown.msg.buttons?.[0])).toBe(true);
-		await edited(h, shown.ts, "→ 예");
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "web")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "f8")).toEqual(reply("f8", { data: { tests: "yes", svc: "web" } }));
-		await h.close();
+		await h.edited(shown.ts, "→ 예");
+		expect(await h.answer("web")).toBe(true);
+		await h.expectReply("f8", { data: { tests: "yes", svc: "web" } });
 	});
 
 	test("a pattern violation is refused and asked again; `-` keeps the field's default", async () => {
-		const h = harness();
-		h.send({
-			method: "form",
-			id: "f3",
-			html: `<form><label>Slug <input name="slug" pattern="[a-z]+" value="abc"></label><label>Note <input name="note" value="hi"></label></form>`,
-		});
+		form(
+			"f3",
+			`<form><label>Slug <input name="slug" pattern="[a-z]+" value="abc"></label><label>Note <input name="note" value="hi"></label></form>`,
+		);
 		const posted = await h.card(false);
 		expect(posted.msg.text).toContain("(기본값: abc)");
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "ABC1")).toBe(true);
-		await edited(h, posted.ts, "⚠️ Slug: 형식에 맞지 않습니다");
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "-")).toBe(true);
-		await edited(h, posted.ts, "→ abc");
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "bye")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "f3")).toEqual(reply("f3", { data: { slug: "abc", note: "bye" } }));
-		await h.close();
+		expect(await h.answerAfter(1, "ABC1")).toBe(true);
+		await h.edited(posted.ts, "⚠️ Slug: 형식에 맞지 않습니다");
+		expect(await h.answer("-")).toBe(true);
+		await h.edited(posted.ts, "→ abc");
+		expect(await h.answer("bye")).toBe(true);
+		await h.expectReply("f3", { data: { slug: "abc", note: "bye" } });
 	});
 
 	test("deadline, nothing answered: cancelled+timedOut so omp submits the form's defaults", async () => {
-		const h = harness();
 		h.send({ method: "form", id: "f4", html: FORM, timeout: 30_000 });
 		const shown = await h.card(true);
 		h.timers.fireAll();
-		expect(await h.replies.waitFor((r) => r.id === "f4")).toEqual(reply("f4", { cancelled: true, timedOut: true }));
+		await h.expectReply("f4", { cancelled: true, timedOut: true });
 		expect((await h.finalEdit(shown.ts)).msg.text).toContain("⌛ 시간 초과");
-		await h.close();
 	});
 
 	test("deadline, partly answered: the rest take the form's defaults, the card says so and the ledger gets rows", async () => {
 		const html = `<form><label><input type="radio" name="db" value="a" checked> A</label><label><input type="radio" name="db" value="b"> B</label><label>Name <input name="n" value="x"></label></form>`;
-		const h = harness();
 		h.send({ method: "form", id: "f5", html, timeout: 30_000 });
 		const shown = await h.card(true);
 		expect(h.click(shown.msg.buttons?.[1])).toBe(true);
-		await edited(h, shown.ts, "→ B");
+		await h.edited(shown.ts, "→ B");
 		h.timers.fireAll();
-		expect(await h.replies.waitFor((r) => r.id === "f5")).toEqual(reply("f5", { data: { db: "b", n: "x" } }));
+		await h.expectReply("f5", { data: { db: "b", n: "x" } });
 		expect((await h.finalEdit(shown.ts)).msg.text).toContain("기본값으로 자동 선택");
 		expect(h.store.autoChoices.map((row) => row.chosen)).toEqual(["x"]);
-		await h.close();
 	});
 
 	test("deadline with a required field still empty: no partial data, cancelled+timedOut", async () => {
 		const html = `<form><label><input type="radio" name="db" value="a"> A</label><label><input type="radio" name="db" value="b"> B</label><label>Name <input name="n" required></label></form>`;
-		const h = harness();
 		h.send({ method: "form", id: "f6", html, timeout: 30_000 });
 		const shown = await h.card(true);
 		expect(h.click(shown.msg.buttons?.[0])).toBe(true);
-		await edited(h, shown.ts, "→ A");
+		await h.edited(shown.ts, "→ A");
 		h.timers.fireAll();
-		expect(await h.replies.waitFor((r) => r.id === "f6")).toEqual(reply("f6", { cancelled: true, timedOut: true }));
+		await h.expectReply("f6", { cancelled: true, timedOut: true });
 		expect((await h.finalEdit(shown.ts)).msg.text).toContain("Name: 필수 항목입니다");
-		await h.close();
 	});
 
 	test("a form the card cannot take (secret input, no named control) is cancelled at once, without a card", async () => {
-		const h = harness();
-		h.send({ method: "form", id: "p1", html: `<form><input type="password" name="pw"></form>` });
-		h.send({ method: "form", id: "p2", html: `<form><p>nothing to fill</p></form>` });
+		form("p1", `<form><input type="password" name="pw"></form>`);
+		form("p2", `<form><p>nothing to fill</p></form>`);
 		h.send({ method: "form", id: "p3" });
-		for (const id of ["p1", "p2", "p3"])
-			expect(await h.replies.waitFor((r) => r.id === id)).toEqual(reply(id, { cancelled: true }));
+		for (const id of ["p1", "p2", "p3"]) await h.expectReply(id, { cancelled: true });
 		expect(h.port.writes.items).toHaveLength(0);
-		await h.close();
 	});
 
 	test("a required choice with no live options cancels at once, without a card", async () => {
-		const h = harness();
-		h.send({
-			method: "form",
-			id: "f9",
-			html: `<form><label>Region <select name="region" required><option value="us" disabled selected>US</option><option value="eu" disabled>EU</option></select></label><label>Name <input name="svc" required></label></form>`,
-		});
-		expect(await h.replies.waitFor((r) => r.id === "f9")).toEqual(reply("f9", { cancelled: true }));
+		form(
+			"f9",
+			`<form><label>Region <select name="region" required><option value="us" disabled selected>US</option><option value="eu" disabled>EU</option></select></label><label>Name <input name="svc" required></label></form>`,
+		);
+		await h.expectReply("f9", { cancelled: true });
 		expect(h.port.writes.items).toHaveLength(0);
-		await h.close();
 	});
 
 	test("a non-required choice with no live options does not doom the form", async () => {
-		const h = harness();
-		h.send({
-			method: "form",
-			id: "f10",
-			html: `<form><label>Region <select name="region"><option value="us" disabled>US</option></select></label><label>Name <input name="svc" required></label></form>`,
-		});
-		await h.requested(1);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "web")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "f10")).toEqual(reply("f10", { data: { svc: "web" } }));
-		await h.close();
+		form(
+			"f10",
+			`<form><label>Region <select name="region"><option value="us" disabled>US</option></select></label><label>Name <input name="svc" required></label></form>`,
+		);
+		expect(await h.answerAfter(1, "web")).toBe(true);
+		await h.expectReply("f10", { data: { svc: "web" } });
 	});
 
 	test("single form heading omits question number and does not duplicate (추천)", async () => {
-		const h = harness();
-		h.send({
-			method: "form",
-			id: "sf1",
-			html: `<form><p>협의 사용</p>
+		form(
+			"sf1",
+			`<form><p>협의 사용</p>
 <label><input type="radio" name="c" value="cmp" checked> 비교 후 결정(추천)</label>
 <label><input type="radio" name="c" value="rep"> 바로 대체</label>
 <label><input type="radio" name="c" value="off"> 끈 채로 둠</label>
 </form>`,
-		});
+		);
 		const singleForm = await h.card(true);
 		expect(singleForm.msg.text).toContain("*협의 사용*");
 		expect(singleForm.msg.text).not.toContain("*1. 협의 사용*");
@@ -1351,23 +985,10 @@ describe("omp 19.1 form dialogs on choice cards", () => {
 		expect(singleDiscord).not.toContain("**1.");
 		expect(h.click(singleForm.msg.buttons?.[0])).toBe(true);
 		await h.replies.waitFor((r) => r.id === "sf1");
-		await h.close();
 	});
 
 	test("single ask heading omits question number and does not duplicate (Recommended)", async () => {
-		const h = harness();
-		h.send({
-			method: "ask",
-			id: "sa1",
-			questions: [
-				{
-					id: "q1",
-					question: "어떻게 배포할까요?",
-					options: [{ label: "스테이징 (Recommended)" }, { label: "프로덕션" }],
-					recommended: 0,
-				},
-			],
-		});
+		h.ask("sa1", [q(1, "어떻게 배포할까요?", ["스테이징 (Recommended)", "프로덕션"], { recommended: 0 })]);
 		const singleAsk = await h.card(true);
 		expect(singleAsk.msg.text).toContain("*어떻게 배포할까요?*");
 		expect(singleAsk.msg.text).not.toContain("*1. 어떻게");
@@ -1376,47 +997,34 @@ describe("omp 19.1 form dialogs on choice cards", () => {
 		expect(mrkdwnToDiscord(singleAsk.msg.text)).toContain("**어떻게 배포할까요?**");
 		expect(h.click(singleAsk.msg.buttons?.[0])).toBe(true);
 		await h.replies.waitFor((r) => r.id === "sa1");
-		await h.close();
 	});
 
 	test("multi ask headings use QN. so Discord keeps option numbers starting at 1.", async () => {
-		const h = harness();
-		h.send({
-			method: "ask",
-			id: "ma1",
-			questions: [
-				{ id: "q1", question: "환경", options: [{ label: "dev" }, { label: "prod" }] },
-				{ id: "q2", question: "모드", options: [{ label: "fast" }, { label: "safe" }] },
-			],
-		});
+		h.ask("ma1", [q(1, "환경", ["dev", "prod"]), q(2, "모드", ["fast", "safe"])]);
 		const multiAsk = await h.card(true);
 		expect(multiAsk.msg.text).toContain("*Q1. 환경*");
 		expect(multiAsk.msg.text).toContain("*Q2. 모드*");
 		expect(mrkdwnToDiscord(multiAsk.msg.text)).not.toMatch(/\*\*\d+\./);
 		h.timers.fireAll();
 		await h.replies.waitFor((r) => r.id === "ma1");
-		await h.close();
 	});
 
 	test("text reply to a multi-field form posts visible progress and validation notices, and 취소 cancels the form", async () => {
-		const h = harness();
-		h.send({
-			method: "form",
-			id: "fn1",
-			html: `<form><fieldset><legend>방식</legend><label><input type="radio" name="fix" value="a" checked> A</label><label><input type="radio" name="fix" value="b"> B</label></fieldset><label><input type="checkbox" name="guard" value="yes" checked> 가드 추가</label></form>`,
-		});
+		form(
+			"fn1",
+			`<form><fieldset><legend>방식</legend><label><input type="radio" name="fix" value="a" checked> A</label><label><input type="radio" name="fix" value="b"> B</label></fieldset><label><input type="checkbox" name="guard" value="yes" checked> 가드 추가</label></form>`,
+		);
 		const shown = await h.card(true);
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "좀만 더 자세히")).toBe(true);
+		expect(await h.answer("좀만 더 자세히")).toBe(true);
 		const progress = await h.port.writes.waitFor((w) => w.kind === "post" && w.msg.text.includes("↪ Q1. 방식"));
 		expect(progress.msg.text).toContain("다음(Q2. 가드 추가)");
 		expect(progress.msg.text).toContain("예/아니오로 답해 주세요");
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "빨리말해줘")).toBe(true);
+		expect(await h.answer("빨리말해줘")).toBe(true);
 		const warnPost = await h.port.writes.waitFor((w) => w.kind === "post" && w.msg.text.includes("⚠️ Q2. 가드 추가"));
 		expect(warnPost.msg.text).toContain("예 또는 아니오로 답해 주세요");
 		expect(warnPost.msg.text).toContain("기본값은 -");
-		expect(await h.broker.answerDialog(ORIGIN.originKey, "취소")).toBe(true);
-		expect(await h.replies.waitFor((r) => r.id === "fn1")).toEqual(reply("fn1", { cancelled: true }));
+		expect(await h.answer("취소")).toBe(true);
+		await h.expectReply("fn1", { cancelled: true });
 		expect((await h.finalEdit(shown.ts)).msg.text).toContain("🚫 취소됨");
-		await h.close();
 	});
 });

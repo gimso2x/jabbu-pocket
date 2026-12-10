@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import {
 	chmodSync,
 	existsSync,
@@ -29,6 +29,11 @@ const SETTINGS = agySettings(["/w/tree", "/w/docs"], ["/w/secrets"]);
 afterAll(() => {
 	for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
+/** Drivers `h.start()` started, stopped after their test. */
+const running: AgyPrintDriver[] = [];
+afterEach(async () => {
+	for (const driver of running.splice(0)) await driver.stop();
+});
 
 interface LogEntry {
 	kind: "argv" | "env" | "in" | "exit" | "grand";
@@ -49,8 +54,11 @@ function harness() {
 	writeFileSync(logFile, "");
 	const sessionDir = join(root, "sessions", "e1");
 	const logDir = join(root, "agy-log");
-	const make = (overrides: Partial<AgyPrintDriverOptions> = {}) =>
-		new AgyPrintDriver({
+	/** Every final and exit report of the drivers `make` built, in order: subscribed before their start(). */
+	const finals: OmpFinal[] = [];
+	const exits: OmpExitInfo[] = [];
+	const make = (overrides: Partial<AgyPrintDriverOptions> = {}) => {
+		const driver = new AgyPrintDriver({
 			agyExecutable: executable,
 			cwd: root,
 			sessionDir,
@@ -65,6 +73,17 @@ function harness() {
 			startupTimeoutMs: 10_000,
 			...overrides,
 		});
+		driver.onFinal((final) => finals.push(final));
+		driver.onExit((info) => exits.push(info));
+		return driver;
+	};
+	/** `make(overrides)`, started, and stopped after the test. */
+	const start = async (overrides: Partial<AgyPrintDriverOptions> = {}): Promise<AgyPrintDriver> => {
+		const driver = make(overrides);
+		await driver.start();
+		running.push(driver);
+		return driver;
+	};
 	const entries = (): LogEntry[] =>
 		readFileSync(logFile, "utf8")
 			.split("\n")
@@ -81,7 +100,7 @@ function harness() {
 		if (pid === undefined) throw new Error("no agy child");
 		return pid;
 	};
-	return { root, sessionDir, logDir, make, entries, spawns, inputs, lastPid };
+	return { root, sessionDir, logDir, finals, exits, make, start, entries, spawns, inputs, lastPid };
 }
 
 function nextFinal(driver: AgyPrintDriver): Promise<OmpFinal> {
@@ -98,6 +117,21 @@ async function started(driver: AgyPrintDriver, text: string): Promise<OmpFinal> 
 	const final = nextFinal(driver);
 	await driver.prompt(text);
 	return final;
+}
+
+/** Prompts a held turn (`@hold…`) and resolves with its opRef once the child is working (first message_update). */
+async function holdTurn(driver: AgyPrintDriver, text = "@hold"): Promise<string> {
+	const working = Promise.withResolvers<void>();
+	driver.onEvent((event) => event.type === "message_update" && working.resolve());
+	const opRef = await driver.prompt(text);
+	await working.promise;
+	return opRef;
+}
+
+/** The turn that just ended retired child `retired`: the next prompt ("after") completes on a new one. */
+async function expectRetiredThenResumes(driver: AgyPrintDriver, retired: number): Promise<void> {
+	expect(await started(driver, "after")).toMatchObject({ status: "completed", text: "REPLY1:after" });
+	expect(alive(retired)).toBe(false);
 }
 
 function alive(pid: number): boolean {
@@ -129,8 +163,7 @@ const flagOf = (argv: string[] | undefined, name: string): string | undefined =>
 
 test("two turns on one child: floors on the first only, --settings, env, log file, last answer each turn", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
+	const driver = await h.start();
 	const opened = await driver.openSession();
 	expect(opened.resumed).toBe(false);
 	expect(opened.sessionId).toStartWith("fake-");
@@ -157,39 +190,27 @@ test("two turns on one child: floors on the first only, --settings, env, log fil
 		SSH_TTY: "jabbu-agy-file-auth",
 		OMP_WIKI_NOTE_DISABLE: "1",
 	});
-	await driver.stop();
 });
 
 test("a step with empty usage counts no model call and leaves no usage on the final", async () => {
-	const h = harness();
-	const driver = h.make();
-	await driver.start();
-	const final = await started(driver, "@empty-usage");
+	const final = await started(await harness().start(), "@empty-usage");
 	expect(final).toEqual({ opRef: final.opRef, status: "completed", text: "ok" });
-	await driver.stop();
 });
 
 test("a step with only output tokens counts the call but leaves contextTokens unset", async () => {
-	const h = harness();
-	const driver = h.make();
-	await driver.start();
-	const final = await started(driver, "@output-only-usage");
+	const final = await started(await harness().start(), "@output-only-usage");
 	expect(final).toEqual({
 		opRef: final.opRef,
 		status: "completed",
 		text: "done",
 		usage: { calls: 1, input: 0, cacheRead: 0, output: 5, rotated: false },
 	});
-	await driver.stop();
 });
 
 test("the last-answer file is written 0600, not world-readable", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
-	await started(driver, "first task");
+	await started(await h.start(), "first task");
 	expect(statSync(join(h.sessionDir, AGY_LAST_ANSWER_FILE)).mode & 0o777).toBe(0o600);
-	await driver.stop();
 });
 
 test("spawning prunes cli-task-*.log files past the newest 20 and leaves other files alone", async () => {
@@ -207,16 +228,13 @@ test("spawning prunes cli-task-*.log files past the newest 20 and leaves other f
 	const names = Array.from({ length: 25 }, (_, i) => seed(i));
 	writeFileSync(join(h.logDir, "keep-me.log"), "keep");
 	writeFileSync(join(h.logDir, "cli-task-notes.txt"), "keep");
-	const driver = h.make();
-	await driver.start();
-	expect(await started(driver, "first task")).toMatchObject({ status: "completed" });
+	expect(await started(await h.start(), "first task")).toMatchObject({ status: "completed" });
 	const logs = readdirSync(h.logDir).filter((name) => name.startsWith("cli-task-") && name.endsWith(".log"));
 	expect(logs).toHaveLength(AGY_LOG_KEEP);
 	for (const name of names.slice(0, 5)) expect(logs).not.toContain(name);
 	for (const name of names.slice(5)) expect(logs).toContain(name);
 	expect(existsSync(join(h.logDir, "keep-me.log"))).toBe(true);
 	expect(existsSync(join(h.logDir, "cli-task-notes.txt"))).toBe(true);
-	await driver.stop();
 });
 
 test("a log dir whose files cannot be deleted still spawns: the prune never fails the spawn", async () => {
@@ -224,53 +242,37 @@ test("a log dir whose files cannot be deleted still spawns: the prune never fail
 	mkdirSync(h.logDir, { recursive: true });
 	for (let i = 0; i < AGY_LOG_KEEP + 1; i += 1) writeFileSync(join(h.logDir, `cli-task-t-1-${i}.log`), "stuck");
 	chmodSync(h.logDir, 0o555);
-	const driver = h.make();
 	try {
-		await driver.start();
 		// As root the deletes succeed; on a non-root runner they fail with EACCES. Either way the
 		// spawn must succeed: the prune is best-effort, never fatal.
-		expect(await started(driver, "first task")).toMatchObject({ status: "completed" });
+		expect(await started(await h.start(), "first task")).toMatchObject({ status: "completed" });
 	} finally {
 		chmodSync(h.logDir, 0o755);
 	}
-	await driver.stop();
 });
 
 test("a steer mid-turn waits for the turn's result and goes as the next line of the same opRef", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
-	const events: OmpEvent[] = [];
-	const working = Promise.withResolvers<void>();
-	driver.onEvent((event) => {
-		events.push(event);
-		if (event.type === "message_update") working.resolve();
-	});
+	const driver = await h.start();
 	const final = nextFinal(driver);
-	const opRef = await driver.prompt("@hold");
-	await working.promise;
+	const opRef = await holdTurn(driver);
 	await driver.steer("steered");
 	expect(h.inputs()).toHaveLength(1);
 	expect((await driver.state()).queuedMessageCount).toBe(1);
 	process.kill(h.lastPid(), "SIGUSR1");
 	expect(await final).toMatchObject({ opRef, status: "completed", text: "REPLY2:steered" });
 	expect(h.inputs()).toEqual([`${FLOORS}\n\n@hold`, "steered"]);
-	await driver.stop();
 });
 
 test("steered follow-up emits first-answer message_end, message_start, then second-answer message_end in order", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
+	const driver = await h.start();
 	const lifecycle: OmpEvent[] = [];
-	const working = Promise.withResolvers<void>();
 	driver.onEvent((event) => {
 		if (event.type === "message_end" || event.type === "message_start") lifecycle.push(event);
-		if (event.type === "message_update") working.resolve();
 	});
 	const final = nextFinal(driver);
-	await driver.prompt("@hold");
-	await working.promise;
+	await holdTurn(driver);
 	await driver.steer("steered");
 	process.kill(h.lastPid(), "SIGUSR1");
 	expect(await final).toMatchObject({ status: "completed", text: "REPLY2:steered" });
@@ -297,20 +299,14 @@ test("steered follow-up emits first-answer message_end, message_start, then seco
 			},
 		},
 	]);
-	await driver.stop();
 });
 
 test("stream and tool events reach onEvent; an unknown step kind is logged, not dropped", async () => {
-	const h = harness();
 	const lines: string[] = [];
-	const driver = new AgyPrintDriver({
-		...{ agyExecutable: join(h.root, "bin", "agy"), cwd: h.root, sessionDir: h.sessionDir, model: "m" },
-		...{ settings: SETTINGS, workerFloors: FLOORS, logName: "t-1", logDir: h.logDir, startupTimeoutMs: 10_000 },
-		env: { FAKE_AGY_LOG: join(h.root, "fake.log") },
-		baseEnv: { HOME: h.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+	const driver = await harness().start({
+		model: "m",
 		log: { debug: () => {}, info: (event) => lines.push(event), warn: () => {}, error: () => {} },
 	});
-	await driver.start();
 	const types: string[] = [];
 	driver.onEvent((event) => types.push(event.type));
 	expect(await started(driver, "@tool")).toMatchObject({ status: "completed", text: "REPLY1:@tool" });
@@ -327,13 +323,10 @@ test("stream and tool events reach onEvent; an unknown step kind is logged, not 
 	const results = entries.filter((entry) => entry.message?.role === "toolResult");
 	expect(JSON.stringify(results.at(-1))).toContain("Matches user-configured deny rule");
 	expect(lines).toContain("agy.print.unknown_event");
-	await driver.stop();
 });
 
 test("output-less edit_file steps reach the stuck detector without a result, so six edits of one file are not a loop", async () => {
-	const h = harness();
-	const driver = h.make();
-	await driver.start();
+	const driver = await harness().start();
 	const detector = createStuckDetector();
 	const hits: unknown[] = [];
 	const ends: OmpEvent[] = [];
@@ -346,23 +339,18 @@ test("output-less edit_file steps reach the stuck detector without a result, so 
 	expect(ends).toHaveLength(6);
 	expect(ends.every((event) => event.result === undefined)).toBe(true);
 	expect(hits).toEqual([]);
-	await driver.stop();
 });
 
 test("an error turn ends `error` and the child goes on to the next turn", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
+	const driver = await h.start();
 	expect(await started(driver, "@error")).toMatchObject({ status: "error", error: "model exploded" });
 	expect(await started(driver, "after")).toMatchObject({ status: "completed", text: "REPLY2:after" });
 	expect(h.spawns()).toHaveLength(1);
-	await driver.stop();
 });
 
 test("a stdin failure ends the turn after prompt() resolves, never inside it", async () => {
-	const h = harness();
-	const driver = h.make();
-	await driver.start();
+	const driver = await harness().start();
 	await driver.openSession();
 	expect(await started(driver, "first @close-stdin")).toMatchObject({ status: "completed" });
 	// The mailbox creates its turn only after prompt() resolves, so a final delivered inside prompt() is ignored
@@ -388,20 +376,15 @@ test("a stdin failure ends the turn after prompt() resolves, never inside it", a
 	expect(entries).toHaveLength(2);
 	expect(JSON.stringify(entries)).not.toContain("second");
 	expect((await driver.state()).messageCount).toBe(2);
-	await driver.stop();
 });
 
 test("a stdin failure on the steered leg ends the turn as an error and leaves no phantom steer entry", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
-	const working = Promise.withResolvers<void>();
-	driver.onEvent((event) => event.type === "message_update" && working.resolve());
+	const driver = await h.start();
 	const final = nextFinal(driver);
 	// "@close-stdin" closes the child's stdin on receipt, so by the time the held turn's result
 	// triggers the re-send of the queued steer, the close is long observed and the write throws.
-	await driver.prompt("@hold @close-stdin");
-	await working.promise;
+	await holdTurn(driver, "@hold @close-stdin");
 	await driver.steer("steered");
 	process.kill(h.lastPid(), "SIGUSR1");
 	const done = await final;
@@ -411,91 +394,65 @@ test("a stdin failure on the steered leg ends the turn as an error and leaves no
 	expect(entries).toHaveLength(2);
 	expect(JSON.stringify(entries)).not.toContain("steered");
 	expect((await driver.state()).messageCount).toBe(2);
-	await driver.stop();
 });
 
 test("a stdout line past 1MiB ends the turn as a protocol error and the child is retired; the next prompt resumes", async () => {
 	const h = harness();
-	const driver = h.make();
-	const exits: OmpExitInfo[] = [];
-	driver.onExit((info) => exits.push(info));
-	await driver.start();
+	const driver = await h.start();
 	const long = await started(driver, "@longline");
 	expect(long.status).toBe("error");
 	expect(long.error).toBe("agy line over 1MiB");
-	const first = h.lastPid();
-	expect(await started(driver, "after")).toMatchObject({ status: "completed", text: "REPLY1:after" });
-	expect(alive(first)).toBe(false);
+	await expectRetiredThenResumes(driver, h.lastPid());
 	expect(h.spawns()).toHaveLength(2);
 	expect(flagOf(h.spawns()[1]?.argv, "--conversation")).toStartWith("fake-");
-	expect(exits).toEqual([]);
-	await driver.stop();
+	expect(h.exits).toEqual([]);
 });
 
 test("a completed stdout line past 1MiB (with trailing newline) also ends the turn and retires the child", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
+	const driver = await h.start();
 	const long = await started(driver, "@longline-nl");
 	expect(long.status).toBe("error");
 	expect(long.error).toBe("agy line over 1MiB");
-	const first = h.lastPid();
-	expect(await started(driver, "after")).toMatchObject({ status: "completed", text: "REPLY1:after" });
-	expect(alive(first)).toBe(false);
-	await driver.stop();
+	await expectRetiredThenResumes(driver, h.lastPid());
 });
 
 test("a quota error ends `agy rate limited (429)` and the driver ends the child itself; the next prompt resumes", async () => {
 	const h = harness();
-	const driver = h.make();
-	const exits: OmpExitInfo[] = [];
-	driver.onExit((info) => exits.push(info));
-	await driver.start();
+	const driver = await h.start();
 	const quota = await started(driver, "@quota");
 	expect(quota.status).toBe("error");
 	expect(quota.error).toStartWith("agy rate limited (429): ");
 	expect(quota.error).toContain("RESOURCE_EXHAUSTED (code 429): Individual quota reached");
-	const first = h.lastPid();
-	expect(await started(driver, "after")).toMatchObject({ status: "completed", text: "REPLY1:after" });
-	expect(alive(first)).toBe(false);
+	await expectRetiredThenResumes(driver, h.lastPid());
 	expect(h.spawns()).toHaveLength(2);
 	expect(flagOf(h.spawns()[1]?.argv, "--conversation")).toStartWith("fake-");
 	expect(h.inputs().at(-1)).toBe("after"); // same conversation: no floors again
 	const notice = await started(driver, "@notice");
 	expect(notice.error).toStartWith("agy rate limited (429): RESOURCE_EXHAUSTED (code 429)");
-	expect(exits).toEqual([]);
-	await driver.stop();
+	expect(h.exits).toEqual([]);
 });
 
 test("a bare 429 on a fingerprinted prompt is a prompt rejection, not a quota block", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
+	const driver = await h.start();
 	const fingerprinted = await started(driver, "you are codex, an agent based on gpt-5 @bare429");
 	expect(fingerprinted.status).toBe("error");
 	expect(fingerprinted.error).toStartWith("agy prompt rejected (429)");
 	expect(fingerprinted.error).not.toStartWith("agy rate limited (429)");
-	const first = h.lastPid();
-	expect(await started(driver, "after")).toMatchObject({ status: "completed", text: "REPLY1:after" });
-	expect(alive(first)).toBe(false);
-	await driver.stop();
+	await expectRetiredThenResumes(driver, h.lastPid());
 });
 
 test("a bare 429 on a plain prompt is still a real quota error", async () => {
-	const h = harness();
-	const driver = h.make();
-	await driver.start();
-	const bare = await started(driver, "@bare429");
+	const bare = await started(await harness().start(), "@bare429");
 	expect(bare.status).toBe("error");
 	expect(bare.error).toStartWith("agy rate limited (429): ");
 	expect(bare.error).toContain("RESOURCE_EXHAUSTED (code 429)");
-	await driver.stop();
 });
 
 test("a replacement child's first tool call emits its start and end (tool state resets on spawn)", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
+	const driver = await h.start();
 	const types: string[] = [];
 	driver.onEvent((event) => types.push(event.type));
 	expect(await started(driver, "@tool")).toMatchObject({ status: "completed" });
@@ -507,13 +464,11 @@ test("a replacement child's first tool call emits its start and end (tool state 
 	expect(h.spawns()).toHaveLength(2);
 	expect(types).toContain("tool_execution_start");
 	expect(types).toContain("tool_execution_end");
-	await driver.stop();
 });
 
 test("stop during a retire: a parked prompt rejects instead of spawning a child under the stopped driver", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
+	const driver = await h.start();
 	await driver.prompt("@hold");
 	const aborting = driver.abort();
 	const parked = driver.prompt("next");
@@ -526,16 +481,14 @@ test("stop during a retire: a parked prompt rejects instead of spawning a child 
 
 test("the conversation id is kept and a new driver resumes it with --conversation, without floors", async () => {
 	const h = harness();
-	const one = h.make();
-	await one.start();
+	const one = await h.start();
 	await started(one, "hello");
 	const id = (await one.state()).sessionId;
 	expect((await one.state()).sessionFile).toBe(id);
 	await one.stop();
 	const pointer = JSON.parse(readFileSync(join(h.sessionDir, "agy-conversation.json"), "utf8"));
 	expect(pointer).toEqual({ conversationId: id });
-	const two = h.make();
-	await two.start();
+	const two = await h.start();
 	expect(await two.openSession()).toEqual({ resumed: true, sessionId: id });
 	expect((await two.state()).sessionFile).toBe(id);
 	await started(two, "again");
@@ -543,15 +496,13 @@ test("the conversation id is kept and a new driver resumes it with --conversatio
 	expect(h.inputs()).toEqual([`${FLOORS}\n\nhello`, "again"]);
 	const logs = h.spawns().map((spawn) => flagOf(spawn.argv, "--log-file"));
 	expect(new Set(logs).size).toBe(2);
-	await two.stop();
 });
 
 test("an unknown conversation: the pointer goes and one new child starts a new conversation with floors", async () => {
 	const h = harness();
 	mkdirSync(h.sessionDir, { recursive: true });
 	writeFileSync(join(h.sessionDir, "agy-conversation.json"), `${JSON.stringify({ conversationId: "lost-123" })}\n`);
-	const driver = h.make();
-	await driver.start();
+	const driver = await h.start();
 	const opened = await driver.openSession();
 	expect(opened.resumed).toBe(false);
 	expect(h.spawns().map((spawn) => flagOf(spawn.argv, "--conversation"))).toEqual(["lost-123", undefined]);
@@ -559,72 +510,49 @@ test("an unknown conversation: the pointer goes and one new child starts a new c
 	expect(h.inputs()).toEqual([`${FLOORS}\n\ngo`]);
 	const pointer = JSON.parse(readFileSync(join(h.sessionDir, "agy-conversation.json"), "utf8"));
 	expect(pointer.conversationId).toBe(opened.sessionId);
-	await driver.stop();
 });
 
 test("abort ends the turn `aborted` once without a crash; the next prompt restarts on the same conversation", async () => {
 	const h = harness();
-	const driver = h.make();
-	const finals: OmpFinal[] = [];
-	const exits: OmpExitInfo[] = [];
-	driver.onFinal((final) => finals.push(final));
-	driver.onExit((info) => exits.push(info));
-	await driver.start();
-	const working = Promise.withResolvers<void>();
-	driver.onEvent((event) => event.type === "message_update" && working.resolve());
-	await driver.prompt("@hold");
-	await working.promise;
+	const driver = await h.start();
+	await holdTurn(driver);
 	const held = h.lastPid();
 	await driver.abort();
-	expect(finals.map((final) => final.status)).toEqual(["aborted"]);
-	expect(finals[0]?.error).toBe("cancelled"); // nothing queued: no 미전달 suffix
-	expect(finals[0]?.droppedSteers).toBeUndefined();
+	expect(h.finals.map((final) => final.status)).toEqual(["aborted"]);
+	expect(h.finals[0]?.error).toBe("cancelled"); // nothing queued: no 미전달 suffix
+	expect(h.finals[0]?.droppedSteers).toBeUndefined();
 	expect(alive(held)).toBe(false);
 	expect((await driver.state()).idle).toBe(true);
 	expect(await started(driver, "next")).toMatchObject({ status: "completed", text: "REPLY1:next" });
-	expect(finals.map((final) => final.status)).toEqual(["aborted", "completed"]);
+	expect(h.finals.map((final) => final.status)).toEqual(["aborted", "completed"]);
 	expect(flagOf(h.spawns()[1]?.argv, "--conversation")).toStartWith("fake-");
 	expect(h.inputs().at(-1)).toBe("next");
-	expect(exits).toEqual([]);
-	await driver.stop();
+	expect(h.exits).toEqual([]);
 });
 
 test("newSession mid-turn ends the turn `aborted` with cancelled=true and the next prompt runs", async () => {
 	const h = harness();
-	const driver = h.make();
-	const finals: OmpFinal[] = [];
-	driver.onFinal((final) => finals.push(final));
-	await driver.start();
-	const working = Promise.withResolvers<void>();
-	driver.onEvent((event) => event.type === "message_update" && working.resolve());
-	await driver.prompt("@hold");
-	await working.promise;
+	const driver = await h.start();
+	await holdTurn(driver);
 	const held = h.lastPid();
 	expect(await driver.newSession()).toEqual({ cancelled: true });
-	expect(finals.map((final) => [final.status, final.error])).toEqual([["aborted", "cancelled"]]);
+	expect(h.finals.map((final) => [final.status, final.error])).toEqual([["aborted", "cancelled"]]);
 	expect(alive(held)).toBe(false);
 	expect((await driver.state()).idle).toBe(true);
 	expect(await started(driver, "next")).toMatchObject({ status: "completed", text: "REPLY1:next" });
-	await driver.stop();
 });
 
 test("abort returns while a detached descendant still holds stdout: exit settles on the code, not EOF", async () => {
 	const h = harness();
-	const driver = h.make();
-	const finals: OmpFinal[] = [];
-	driver.onFinal((final) => finals.push(final));
-	await driver.start();
-	const working = Promise.withResolvers<void>();
-	driver.onEvent((event) => event.type === "message_update" && working.resolve());
-	await driver.prompt("@hold-stdout");
-	await working.promise;
+	const driver = await h.start();
+	await holdTurn(driver, "@hold-stdout");
 	// The delta can reach the driver while the grandchild spawn is still in flight: wait for the fake's
 	// log to prove the detached sleeper exists before aborting, or the test passes vacuously.
 	await until(() => h.entries().some((entry) => entry.kind === "grand"), "the detached sleeper");
 	const held = h.lastPid();
 	await driver.abort();
-	expect(finals.map((final) => final.status)).toEqual(["aborted"]);
-	expect(finals[0]?.error).toBe("cancelled");
+	expect(h.finals.map((final) => final.status)).toEqual(["aborted"]);
+	expect(h.finals[0]?.error).toBe("cancelled");
 	expect(alive(held)).toBe(false);
 	// The retire signals the whole tree, so the detached sleeper goes with the leader instead of outliving it.
 	const grand = h.entries().find((entry) => entry.kind === "grand")?.pid;
@@ -645,65 +573,46 @@ test("abort returns while a detached descendant still holds stdout: exit settles
 
 test("switchSession mid-turn ends the turn `aborted` with cancelled=true and resumes the given conversation", async () => {
 	const h = harness();
-	const driver = h.make();
-	const finals: OmpFinal[] = [];
-	driver.onFinal((final) => finals.push(final));
-	await driver.start();
-	const working = Promise.withResolvers<void>();
-	driver.onEvent((event) => event.type === "message_update" && working.resolve());
-	await driver.prompt("@hold");
-	await working.promise;
+	const driver = await h.start();
+	await holdTurn(driver);
 	const held = h.lastPid();
 	expect(await driver.switchSession("/x/resumed-conversation.jsonl")).toEqual({ cancelled: true });
-	expect(finals.map((final) => [final.status, final.error])).toEqual([["aborted", "cancelled"]]);
+	expect(h.finals.map((final) => [final.status, final.error])).toEqual([["aborted", "cancelled"]]);
 	expect(alive(held)).toBe(false);
 	expect((await driver.state()).idle).toBe(true);
 	expect(await started(driver, "next")).toMatchObject({ status: "completed", text: "REPLY1:next" });
 	expect(flagOf(h.spawns()[1]?.argv, "--conversation")).toBe("resumed-conversation");
-	expect(finals).toHaveLength(2);
-	await driver.stop();
+	expect(h.finals).toHaveLength(2);
 });
 
 test("an idle newSession is cancelled=false, kills the idle child, and the next prompt starts a fresh conversation", async () => {
 	const h = harness();
-	const driver = h.make();
-	const finals: OmpFinal[] = [];
-	driver.onFinal((final) => finals.push(final));
-	await driver.start();
+	const driver = await h.start();
 	await driver.openSession();
 	expect(await driver.newSession()).toEqual({ cancelled: false });
 	expect(await driver.newSession()).toEqual({ cancelled: false });
-	expect(finals).toEqual([]);
+	expect(h.finals).toEqual([]);
 	expect(await started(driver, "fresh")).toMatchObject({ status: "completed", text: "REPLY1:fresh" });
 	expect(h.spawns()).toHaveLength(2);
 	expect(flagOf(h.spawns()[1]?.argv, "--conversation")).toBeUndefined();
 	expect(h.inputs()).toEqual([`${FLOORS}\n\nfresh`]);
-	await driver.stop();
 });
 
 test("a prompt started while a mid-turn newSession settles is not cancelled by it", async () => {
 	const h = harness();
-	const driver = h.make();
-	const finals: OmpFinal[] = [];
-	driver.onFinal((final) => finals.push(final));
-	await driver.start();
-	const working = Promise.withResolvers<void>();
-	driver.onEvent((event) => event.type === "message_update" && working.resolve());
-	await driver.prompt("@hold");
-	await working.promise;
+	const driver = await h.start();
+	await holdTurn(driver);
 	const rebound = driver.newSession();
 	const survivor = started(driver, "survivor");
 	expect(await rebound).toEqual({ cancelled: true });
 	expect(await survivor).toMatchObject({ status: "completed", text: "REPLY1:survivor" });
-	expect(finals.map((final) => final.status)).toEqual(["aborted", "completed"]);
+	expect(h.finals.map((final) => final.status)).toEqual(["aborted", "completed"]);
 	expect(h.inputs()).toEqual([`${FLOORS}\n\n@hold`, `${FLOORS}\n\nsurvivor`]);
-	await driver.stop();
 });
 
 test("the model list is the fixed model the state reports; another model and unknown cursors are refused", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
+	const driver = await h.start();
 	expect(await driver.availableModels()).toEqual(["agy/gemini-test"]);
 	expect((await driver.state()).model).toBe("agy/gemini-test");
 	expect(await driver.setModel("agy/gemini-test")).toBe("agy/gemini-test");
@@ -720,44 +629,31 @@ test("the model list is the fixed model the state reports; another model and unk
 
 test("pre-init crash rejects openSession with OmpDriverError and emits 0 onExit events", async () => {
 	const h = harness();
-	const driver = h.make({ model: "@crash-init" });
-	const exits: OmpExitInfo[] = [];
-	driver.onExit((info) => exits.push(info));
-	await driver.start();
+	const driver = await h.start({ model: "@crash-init" });
 	await expect(driver.openSession()).rejects.toBeInstanceOf(OmpDriverError);
 	await driver.stop();
-	expect(exits).toEqual([]);
+	expect(h.exits).toEqual([]);
 });
 
 test("an empty result.response preserves streamed text in final and agy-last-answer.txt", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
-	const final = await started(driver, "@empty-res");
+	const final = await started(await h.start(), "@empty-res");
 	expect(final).toMatchObject({ status: "completed", text: "STREAMED-OK" });
 	expect(readFileSync(join(h.sessionDir, AGY_LAST_ANSWER_FILE), "utf8")).toBe("STREAMED-OK");
-	await driver.stop();
 });
 
 test("abort with a steer queued ends the turn `aborted` and says the steer was not delivered", async () => {
 	const h = harness();
-	const driver = h.make();
-	const finals: OmpFinal[] = [];
-	driver.onFinal((final) => finals.push(final));
-	await driver.start();
-	const working = Promise.withResolvers<void>();
-	driver.onEvent((event) => event.type === "message_update" && working.resolve());
-	await driver.prompt("@hold");
-	await working.promise;
+	const driver = await h.start();
+	await holdTurn(driver);
 	await driver.steer("steered");
 	await driver.steer("more");
 	expect((await driver.state()).queuedMessageCount).toBe(2);
 	await driver.abort();
-	expect(finals.map((final) => [final.status, final.error])).toEqual([["aborted", "cancelled (steer 2건 미전달)"]]);
-	expect(finals[0]?.droppedSteers).toBe(2);
+	expect(h.finals.map((final) => [final.status, final.error])).toEqual([["aborted", "cancelled (steer 2건 미전달)"]]);
+	expect(h.finals[0]?.droppedSteers).toBe(2);
 	expect((await driver.state()).queuedMessageCount).toBe(0);
 	expect(await started(driver, "next")).toMatchObject({ status: "completed", text: "REPLY1:next" });
-	await driver.stop();
 });
 
 test("a child that dies with a steer queued logs the dropped steer instead of losing it silently", async () => {
@@ -769,10 +665,7 @@ test("a child that dies with a steer queued logs the dropped steer instead of lo
 	const exited = Promise.withResolvers<OmpExitInfo>();
 	driver.onExit((info) => exited.resolve(info));
 	await driver.start();
-	const working = Promise.withResolvers<void>();
-	driver.onEvent((event) => event.type === "message_update" && working.resolve());
-	await driver.prompt("@hold");
-	await working.promise;
+	await holdTurn(driver);
 	await driver.steer("lost follow-up");
 	process.kill(h.lastPid(), "SIGKILL");
 	expect(await exited.promise).toMatchObject({ expected: false });
@@ -782,16 +675,11 @@ test("a child that dies with a steer queued logs the dropped steer instead of lo
 });
 
 test("stop() with a steer queued logs the dropped steer", async () => {
-	const h = harness();
 	const warns: string[] = [];
-	const driver = h.make({
+	const driver = await harness().start({
 		log: { debug: () => {}, info: () => {}, warn: (event) => warns.push(event), error: () => {} },
 	});
-	await driver.start();
-	const working = Promise.withResolvers<void>();
-	driver.onEvent((event) => event.type === "message_update" && working.resolve());
-	await driver.prompt("@hold");
-	await working.promise;
+	await holdTurn(driver);
 	await driver.steer("lost follow-up");
 	await driver.stop();
 	expect(warns).toContain("agy.print.stop_steers_dropped");
@@ -799,24 +687,19 @@ test("stop() with a steer queued logs the dropped steer", async () => {
 
 test("a SUCCESS result ending with agy's standalone quota line turns into a 429 error and retires the child", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
+	const driver = await h.start();
 	const quota = await started(driver, "@end-quota");
-	const firstPid = h.lastPid();
 	expect(quota.status).toBe("error");
 	expect(quota.error).toBe(
 		"agy rate limited (429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.",
 	);
-	expect(await started(driver, "after")).toMatchObject({ status: "completed", text: "REPLY1:after" });
-	expect(alive(firstPid)).toBe(false);
+	await expectRetiredThenResumes(driver, h.lastPid());
 	expect(h.spawns()).toHaveLength(2);
-	await driver.stop();
 });
 
 test("a SUCCESS result ending with prose plus the quota line completes without tools, but is a 429 after a tool", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
+	const driver = await h.start();
 	const notice =
 		"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.";
 	// Same ACP rule as recordFinalQuotaNotice (qa-ad #53/#23): a tool-free turn whose answer only quotes the
@@ -828,16 +711,12 @@ test("a SUCCESS result ending with prose plus the quota line completes without t
 	const afterTool = await started(driver, "@end-quota-tool");
 	expect(afterTool.status).toBe("error");
 	expect(afterTool.error).toBe(`agy rate limited (429): ${notice}`);
-	expect(await started(driver, "after")).toMatchObject({ status: "completed", text: "REPLY1:after" });
-	expect(alive(firstPid)).toBe(false);
+	await expectRetiredThenResumes(driver, firstPid);
 	expect(h.spawns()).toHaveLength(2);
-	await driver.stop();
 });
 
 test("newSession drops the old conversation's entries; the old cursor is unknown_since", async () => {
-	const h = harness();
-	const driver = h.make();
-	await driver.start();
+	const driver = await harness().start();
 	await started(driver, "one");
 	const before = await driver.entriesSince();
 	expect(before.entries).toHaveLength(2);
@@ -851,18 +730,13 @@ test("newSession drops the old conversation's entries; the old cursor is unknown
 	const after = await driver.entriesSince();
 	expect(after.entries).toHaveLength(2);
 	expect(after.entries[0]?.message).toMatchObject({ role: "user", content: "two" });
-	await driver.stop();
 });
 
 test("a lost conversation drops its transcript on the next prompt", async () => {
 	const h = harness();
-	const driver = h.make();
-	await driver.start();
+	const driver = await h.start();
 	await started(driver, "one");
-	const working = Promise.withResolvers<void>();
-	driver.onEvent((event) => event.type === "message_update" && working.resolve());
-	await driver.prompt("@hold");
-	await working.promise;
+	await holdTurn(driver);
 	await driver.abort();
 	// The child is gone; the pointer now names a conversation agy no longer knows.
 	writeFileSync(join(h.sessionDir, "agy-conversation.json"), `${JSON.stringify({ conversationId: "lost-123" })}\n`);
@@ -872,7 +746,6 @@ test("a lost conversation drops its transcript on the next prompt", async () => 
 	expect(entries).toHaveLength(2);
 	expect(entries[0]?.message).toMatchObject({ role: "user", content: "two" });
 	expect((await driver.state()).messageCount).toBe(2);
-	await driver.stop();
 });
 
 test("agy print stderr pump keeps split multibyte characters whole across chunks", async () => {
@@ -967,8 +840,7 @@ function hasLoneSurrogate(text: string): boolean {
 test("a conversation past its rotateTokens budget rotates: rotated final, new child, floors again (r56 C-F4)", async () => {
 	const h = harness();
 	// The fake child reports 140 input tokens per turn (100 + 40 cache read): 280 hits the budget exactly.
-	const driver = h.make({ rotateTokens: 280 });
-	await driver.start();
+	const driver = await h.start({ rotateTokens: 280 });
 	expect((await driver.state()).context).toEqual({ tokens: 0, window: 280, percent: 0 });
 	const first = await started(driver, "first task");
 	expect(first).toMatchObject({ status: "completed", text: "REPLY1:first task" });
@@ -1004,26 +876,22 @@ test("a conversation past its rotateTokens budget rotates: rotated final, new ch
 	};
 	expect(nextPointer.conversationId).not.toBe(firstPointer.conversationId);
 	expect((await driver.state()).context).toEqual({ tokens: 140, window: 280, percent: 50 });
-	await driver.stop();
 });
 
 test("rotateTokens 0 disables rotation and hides context (r56 C-F4)", async () => {
 	const h = harness();
-	const driver = h.make({ rotateTokens: 0 });
-	await driver.start();
+	const driver = await h.start({ rotateTokens: 0 });
 	for (const text of ["one", "two", "three"]) {
 		const final = await started(driver, text);
 		expect(final.usage).toMatchObject({ rotated: false });
 	}
 	expect(h.spawns()).toHaveLength(1);
 	expect((await driver.state()).context).toBeUndefined();
-	await driver.stop();
 });
 
 test("an error turn does not rotate even past the budget (r56 C-F4)", async () => {
 	const h = harness();
-	const driver = h.make({ rotateTokens: 280 });
-	await driver.start();
+	const driver = await h.start({ rotateTokens: 280 });
 	await started(driver, "first task");
 	const failed = await started(driver, "@error");
 	expect(failed).toMatchObject({ status: "error" });
@@ -1032,5 +900,4 @@ test("an error turn does not rotate even past the budget (r56 C-F4)", async () =
 	// The failed turn added no tokens, so the next turn reaches the budget and rotates.
 	const third = await started(driver, "third");
 	expect(third.usage).toMatchObject({ rotated: true });
-	await driver.stop();
 });

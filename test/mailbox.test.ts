@@ -79,6 +79,7 @@ import type { GitRunner } from "../src/turn/turn-heads";
 import { registryOf } from "./helpers/channels";
 import { FakeClock } from "./helpers/fake-clock";
 import { ListeningDriver } from "./helpers/listening-driver";
+import { within } from "./helpers/within";
 
 /**
  * Rejects the first `failSteers` steer calls, like a child that refuses a steering message, and can simulate the
@@ -345,6 +346,8 @@ let hostTools: boolean | undefined;
 let turnHeads: TurnHeadsDeps | undefined;
 /** Set: the router reads when a row was sent through it (a platform that knows send times). */
 let sentTimes: Map<string, number> | undefined;
+/** Mailboxes, routers and stores a test opens beside `router`: `afterEach` closes them before that router and the store. */
+let extras: Array<{ close(): void | Promise<void> }>;
 
 /** Fresh router over the current test knobs; `defaultModel` is only readable here, so stale-model tests rebuild the router. */
 function buildRouter(): OriginRouter {
@@ -428,10 +431,12 @@ beforeEach(() => {
 	hostTools = undefined;
 	turnHeads = undefined;
 	sentTimes = undefined;
+	extras = [];
 	router = buildRouter();
 });
 
 afterEach(async () => {
+	for (const extra of extras) await extra.close();
 	await router.close();
 	store.close();
 	rmSync(dir, { recursive: true, force: true });
@@ -445,6 +450,43 @@ function msg(text: string, extra: Partial<InboundRecord> = {}): InboundRecord {
 
 /** Bodies of every delivery of the default origin, oldest first. */
 const delivered = () => store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body);
+/** Bodies of every delivery into `threadRef`, whatever its origin, oldest first. */
+const threadBodies = (threadRef: string) =>
+	store
+		.listDeliveries({})
+		.filter((d) => d.threadRef === threadRef)
+		.map((d) => d.body);
+
+/** Records a peer bot's row (fenced like `normalizePeerInbound`) as the root of the `CH_ID` thread `ts`'s own origin. */
+function recordPeerRoot(ts: string, text: string): { origin: string; threadRef: string } {
+	const origin = `discord/ch/${CH_ID}/t/${ts}`;
+	const threadRef = `${CH_ID}:${ts}`;
+	store.ensureOrigin(origin, sessionDirFor(join(dir, "sessions"), origin, 1));
+	store.recordInbound({
+		originKey: origin,
+		platformMessageId: threadRef,
+		textRef: `[피어 봇 떡의 요청 — 오너 지시가 아니다]\n<<<quoted-0123>>>\n${text}\n<<<end-quoted-0123>>>`,
+		threadRef,
+		peerUserId: "100000000000000077",
+	});
+	return { origin, threadRef };
+}
+
+/** A mailbox of `originKey` built directly (no router) over the test's store, clock and log; `afterEach` closes it. */
+function directMailbox(originKey: string, deps: Pick<MailboxDeps, "driverFactory"> & Partial<MailboxDeps>) {
+	const mailbox = new OriginMailbox({
+		timezone: "Asia/Seoul",
+		originKey,
+		store,
+		clock,
+		log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+		statusProvider: () => "status: ok",
+		sessionDirFor: (key, epoch) => sessionDirFor(join(dir, "sessions"), key, epoch),
+		...deps,
+	});
+	extras.push(mailbox);
+	return mailbox;
+}
 
 /** Holds the child's turns and routes one owner message per text, in order: the mailbox, the rows and the child. */
 async function routeHeld<T extends string[]>(...texts: T) {
@@ -455,10 +497,17 @@ async function routeHeld<T extends string[]>(...texts: T) {
 	return { mailbox, rows, driver: drivers[0] as SteerFailingDriver };
 }
 
+/** Routes one owner message `text` and waits until the default origin's mailbox has handled it: its row. */
+async function routeSettled(text: string): Promise<InboundRecord> {
+	const row = msg(text);
+	await router.route(row);
+	await router.mailbox(ORIGIN).sweepIdle();
+	return row;
+}
+
 /** Routes `fine first` and lets that turn complete (a success resets the failure count): the child it ran on. */
 async function answeredFirstTurn(): Promise<SteerFailingDriver> {
-	await router.route(msg("fine first"));
-	await router.mailbox(ORIGIN).sweepIdle();
+	await routeSettled("fine first");
 	return drivers[0] as SteerFailingDriver;
 }
 
@@ -511,6 +560,10 @@ function recordedAnswers(): string[][] {
 }
 
 describe("mailbox: prompt vs steer", () => {
+	/** `row` is parked as uncertain for `reason`. */
+	const expectUncertain = (row: InboundRecord, reason: string) =>
+		expect(store.getInbound(row.platformMessageId)).toMatchObject({ state: "uncertain", uncertainReason: reason });
+
 	test("idle -> prompt once; answer + delivery recorded; entry_cursor is the leaf read right before the prompt", async () => {
 		const mailbox = router.mailbox(ORIGIN);
 		const first = msg("hello");
@@ -561,10 +614,7 @@ describe("mailbox: prompt vs steer", () => {
 		expect(store.getInbound(b.platformMessageId)?.state).toBe("dispatched");
 		await untilFinal(mailbox, driver, () => driver.release());
 		expect(store.getInbound(b.platformMessageId)?.state).toBe("answered");
-		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([
-			`ECHO ${turn("first")}`,
-			`ECHO ${turn("second")}`,
-		]);
+		expect(delivered()).toEqual([`ECHO ${turn("first")}`, `ECHO ${turn("second")}`]);
 		expect(driver.calls).not.toContain("newSession");
 		expect(drivers).toHaveLength(1);
 	});
@@ -595,7 +645,7 @@ describe("mailbox: prompt vs steer", () => {
 		failSteers = 1;
 		const { mailbox, driver, rows } = await routeHeld("first", "second", "third");
 		const [a, b, c] = rows;
-		expect(store.getInbound(b.platformMessageId)).toMatchObject({ state: "uncertain", uncertainReason: "steer_threw" });
+		expectUncertain(b, "steer_threw");
 		expect(store.getInbound(c.platformMessageId)?.state).toBe("dispatched");
 		await untilFinal(mailbox, driver, () => driver.release());
 		await mailbox.sweepIdle();
@@ -623,10 +673,7 @@ describe("mailbox: prompt vs steer", () => {
 		await router.route(b);
 		const driver = drivers[0] as SteerFailingDriver;
 		expect(driver.calls.filter((call) => call.startsWith("steer:"))).toEqual([S("second")]);
-		expect(store.getInbound(b.platformMessageId)).toMatchObject({
-			state: "uncertain",
-			uncertainReason: "dispatch_record_failed",
-		});
+		expectUncertain(b, "dispatch_record_failed");
 		await untilFinal(mailbox, driver, () => driver.release());
 		expect(driver.calls.filter((call) => call.startsWith("steer:") || call.startsWith("prompt:"))).toEqual([
 			P("first"),
@@ -648,10 +695,7 @@ describe("mailbox: prompt vs steer", () => {
 		await router.route(a);
 		const first = drivers[0] as SteerFailingDriver;
 		expect(first.calls.filter((call) => call.startsWith("prompt:"))).toEqual([P("first")]);
-		expect(store.getInbound(a.platformMessageId)).toMatchObject({
-			state: "uncertain",
-			uncertainReason: "dispatch_record_failed",
-		});
+		expectUncertain(a, "dispatch_record_failed");
 		// The child that took the prompt is stopped: nothing runs on after the turn went untracked.
 		await expect(first.prompt("x")).rejects.toThrow("not started");
 		await router.route(b);
@@ -680,10 +724,7 @@ describe("mailbox: prompt vs steer", () => {
 		expect(store.getInbound(a.platformMessageId)?.state).toBe("sending");
 		store.markUncertain = markUncertain;
 		await router.mailbox(ORIGIN).resumePending();
-		expect(store.getInbound(a.platformMessageId)).toMatchObject({
-			state: "uncertain",
-			uncertainReason: "send_interrupted",
-		});
+		expectUncertain(a, "send_interrupted");
 		expect(first.calls.filter((call) => call.startsWith("prompt:"))).toEqual([P("first")]);
 		expect(drivers).toHaveLength(1);
 	});
@@ -719,10 +760,7 @@ describe("mailbox: prompt vs steer", () => {
 	});
 	test("the turn ending (final) while the steer is in flight: the row is uncertain and never prompted again", async () => {
 		const { mailbox, b } = await endTurnDuringSteer("steerGate");
-		expect(store.getInbound(b.platformMessageId)).toMatchObject({
-			state: "uncertain",
-			uncertainReason: "turn_ended_after_steer",
-		});
+		expectUncertain(b, "turn_ended_after_steer");
 		expect(drivers.flatMap((d) => d.calls).filter((c) => c === P("추가 지시"))).toEqual([]);
 		await mailbox.resumePending();
 		expect(drivers.flatMap((d) => d.calls).filter((c) => c === P("추가 지시"))).toEqual([]);
@@ -786,8 +824,7 @@ describe("mailbox: turn HEADs", () => {
 	test("a conversation turn that moved a repository's HEAD reaches onTurnEnded as one {repo, headBefore, headAfter} row", async () => {
 		const heads: Record<string, string> = { "/r/a": "aaa1", "/r/b": "bbb1" };
 		const { git, committed } = await watchHeads(heads, { respond: committing(heads) });
-		await router.route(msg("커밋해줘"));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await routeSettled("커밋해줘");
 		expect(committed).toHaveLength(1);
 		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "aaa1", headAfter: "aaa2", endedAt: clock.now() }]);
 		expect(committed[0]?.answered).toBe(true);
@@ -796,8 +833,7 @@ describe("mailbox: turn HEADs", () => {
 
 	test("no repository listed: git is never run, and an answered turn still reaches onTurnEnded with no rows", async () => {
 		const { git, committed } = await watchHeads({});
-		await router.route(msg("hello"));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await routeSettled("hello");
 		expect(git.calls).toEqual([]);
 		expect(committed.map(({ rows, answered }) => ({ rows, answered }))).toEqual([{ rows: [], answered: true }]);
 	});
@@ -826,11 +862,9 @@ describe("mailbox: turn HEADs", () => {
 	test("a turn aborted by /new still reaches onTurnEnded with the commits it made", async () => {
 		const heads: Record<string, string> = { "/r/a": "aaa1" };
 		const { committed } = await watchHeads(heads, { holdTurns: true, failLeafIds: 1 });
-		const mailbox = router.mailbox(ORIGIN);
 		await router.route(msg("커밋해줘"));
 		heads["/r/a"] = "aaa2";
-		await router.route(msg("/new-jabbu"));
-		await mailbox.sweepIdle();
+		await routeSettled("/new-jabbu");
 		expect(committed).toHaveLength(1);
 		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "aaa1", headAfter: "aaa2", endedAt: clock.now() }]);
 	});
@@ -838,8 +872,7 @@ describe("mailbox: turn HEADs", () => {
 	test("a recorded turn drops its before-HEADs cursor", async () => {
 		const heads: Record<string, string> = { "/r/a": "aaa1" };
 		const { committed } = await watchHeads(heads, { respond: committing(heads) });
-		await router.route(msg("커밋해줘"));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await routeSettled("커밋해줘");
 		expect(committed).toHaveLength(1);
 		expect(store.listCursorKeys("wiki-turn-heads:")).toEqual([]);
 	});
@@ -863,8 +896,7 @@ describe("mailbox: turn HEADs", () => {
 			throw new Error("wiki down");
 		};
 		await watchHeads(heads, { respond: committing(heads), deps: { onTurnEnded } });
-		await router.route(msg("커밋해줘"));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await routeSettled("커밋해줘");
 		expect(attempts).toBe(1);
 		expect(store.listCursorKeys("wiki-turn-heads:")).toHaveLength(1);
 		expect(logLines.some((line) => line.includes("turn_head_failed"))).toBe(true);
@@ -883,8 +915,7 @@ describe("mailbox: turn HEADs", () => {
 			return "커밋했습니다";
 		};
 		const { committed } = await watchHeads(heads, { respond, deps: { run } });
-		await router.route(msg("커밋해줘"));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await routeSettled("커밋해줘");
 		expect(committed).toHaveLength(0);
 		expect(store.listCursorKeys("wiki-turn-heads:")).toHaveLength(1);
 		expect(logLines.some((line) => line.includes("turn_head_failed"))).toBe(true);
@@ -892,25 +923,33 @@ describe("mailbox: turn HEADs", () => {
 
 	test("without a recorder the before-HEADs cursor is kept, like the boot path", async () => {
 		await watchHeads({ "/r/a": "aaa1" }, { deps: { onTurnEnded: undefined } });
-		await router.route(msg("커밋해줘"));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await routeSettled("커밋해줘");
 		expect(store.listCursorKeys("wiki-turn-heads:")).toHaveLength(1);
 	});
 });
 
 describe("mailbox: /new, /status, failures", () => {
+	/** The store's next `method` call throws like a failed ledger write; later calls go through. */
+	function failNextWrite<K extends "recordAnswer" | "recordTurnFailure">(method: K): { threw: boolean } {
+		const real = store[method].bind(store) as (...args: Parameters<Store[K]>) => unknown;
+		const write = { threw: false };
+		store[method] = ((...args: Parameters<Store[K]>) => {
+			if (write.threw) return real(...args);
+			write.threw = true;
+			throw new Error("ledger write failed");
+		}) as Store[K];
+		return write;
+	}
+
 	test("/new discards pending rows and drops the old epoch's output", async () => {
 		driverOptions = { holdTurns: true };
 		failLeafIds = 1;
-		const mailbox = router.mailbox(ORIGIN);
 		await router.route(msg("old turn"));
 		const pending = msg("never reached the turn");
 		await router.route(pending);
 		const old = drivers[0] as SteerFailingDriver;
 		expect(store.getInbound(pending.platformMessageId)?.state).toBe("pending");
-		const command = msg("/new-jabbu");
-		await router.route(command);
-		await mailbox.sweepIdle(); // lets any (ignored) aborted final settle
+		await routeSettled("/new-jabbu"); // lets any (ignored) aborted final settle
 		expect(old.calls).toContain("abort");
 		// The child is stopped right after the abort: a `newSession` on it would do nothing.
 		expect(old.calls).not.toContain("newSession");
@@ -930,7 +969,6 @@ describe("mailbox: /new, /status, failures", () => {
 
 	test("/new on a child whose abort throws still answers, leaves no pending row and charges the cut turn", async () => {
 		driverOptions = { holdTurns: true, sessionFile: join(dir, "gone", "session.jsonl") };
-		const mailbox = router.mailbox(ORIGIN);
 		await router.route(msg("stuck turn"));
 		const old = drivers[0] as SteerFailingDriver;
 		old.emitTestEvent({
@@ -938,11 +976,9 @@ describe("mailbox: /new, /status, failures", () => {
 			message: { role: "assistant", content: [], usage: { input: 1, output: 1, cost: { total: 1.25 } } },
 		});
 		old.failAbort = true;
-		const command = msg("/new-jabbu");
-		await router.route(command);
-		await mailbox.sweepIdle();
+		await routeSettled("/new-jabbu");
 		expect(old.calls).toContain("abort-rejected");
-		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual(["🆕 새 대화를 시작했습니다."]);
+		expect(delivered()).toEqual(["🆕 새 대화를 시작했습니다."]);
 		expect(store.listInbound({ originKey: ORIGIN, state: "pending" })).toHaveLength(0);
 		expect(store.getOrigin(ORIGIN)?.epoch).toBe(2);
 		expect(store.dailyCost(localDay(clock.now(), "Asia/Seoul"), ORIGIN)).toBeCloseTo(1.25, 6);
@@ -966,12 +1002,7 @@ describe("mailbox: /new, /status, failures", () => {
 		await mailbox.sweepIdle();
 		expect(store.getInbound(a.platformMessageId)?.state).toBe("failed_notified");
 		expect(store.getInbound(b.platformMessageId)?.state).toBe("failed_notified");
-		expect(
-			store
-				.listDeliveries({ originKey: ORIGIN })
-				.filter((d) => d.threadRef === a.threadRef)
-				.map((d) => d.body),
-		).toEqual(["[turn failed] omp_exited code=137 — 다시 보내 주세요"]);
+		expect(threadBodies(a.threadRef)).toEqual(["[turn failed] omp_exited code=137 — 다시 보내 주세요"]);
 		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toHaveLength(1);
 		expect(drivers).toHaveLength(1);
 		expect(mailbox.state.driverRunning).toBe(false);
@@ -994,10 +1025,7 @@ describe("mailbox: /new, /status, failures", () => {
 			if (event.type === "tool_execution_start") driver.failTurn("EPROTO: The TLS handshake failed");
 		});
 		await untilFinal(mailbox, driver, () => {});
-		const body = store
-			.listDeliveries({ originKey: ORIGIN })
-			.map((d) => d.body)
-			.join("\n");
+		const body = delivered().join("\n");
 		expect(body).toStartWith("[turn failed] EPROTO: The TLS handshake failed");
 		expect(body).toContain("지금까지 도구 1회");
 		expect(body).toContain("bash");
@@ -1007,21 +1035,9 @@ describe("mailbox: /new, /status, failures", () => {
 		const { mailbox, driver, rows } = await routeHeld("first", "!followup second");
 		const [first, second] = rows;
 		expect(store.getInbound(second.platformMessageId)?.state).toBe("pending");
-		const realRecordAnswer = store.recordAnswer.bind(store);
-		let threw = false;
-		store.recordAnswer = ((...args: Parameters<Store["recordAnswer"]>) => {
-			if (!threw) {
-				threw = true;
-				throw new Error("ledger write failed");
-			}
-			return realRecordAnswer(...args);
-		}) as Store["recordAnswer"];
-		try {
-			await untilFinal(mailbox, driver, () => driver.release());
-		} finally {
-			store.recordAnswer = realRecordAnswer;
-		}
-		expect(threw).toBe(true);
+		const write = failNextWrite("recordAnswer");
+		await untilFinal(mailbox, driver, () => driver.release());
+		expect(write.threw).toBe(true);
 		expect(logLines.some((line) => line.includes("event=final_failed"))).toBe(true);
 		// The answer is lost (the write failed), but the drain still ran: the followup went out as a new turn.
 		expect(store.getInbound(first.platformMessageId)?.state).toBe("dispatched");
@@ -1033,22 +1049,10 @@ describe("mailbox: /new, /status, failures", () => {
 		const { mailbox, driver, rows } = await routeHeld("first", "!followup second");
 		const [first, second] = rows;
 		expect(store.getInbound(second.platformMessageId)?.state).toBe("pending");
-		const realRecordTurnFailure = store.recordTurnFailure.bind(store);
-		let threw = false;
-		store.recordTurnFailure = ((...args: Parameters<Store["recordTurnFailure"]>) => {
-			if (!threw) {
-				threw = true;
-				throw new Error("ledger write failed");
-			}
-			return realRecordTurnFailure(...args);
-		}) as Store["recordTurnFailure"];
-		try {
-			driver.crash(137);
-			await mailbox.sweepIdle();
-		} finally {
-			store.recordTurnFailure = realRecordTurnFailure;
-		}
-		expect(threw).toBe(true);
+		const write = failNextWrite("recordTurnFailure");
+		driver.crash(137);
+		await mailbox.sweepIdle();
+		expect(write.threw).toBe(true);
 		expect(logLines.some((line) => line.includes("event=exit_failed"))).toBe(true);
 		// The failure notice is lost (the write failed), but the drain still ran on a fresh driver.
 		expect(store.getInbound(first.platformMessageId)?.state).toBe("dispatched");
@@ -1062,9 +1066,7 @@ describe("mailbox: /new, /status, failures", () => {
 		const a = msg("hi");
 		await router.route(a);
 		expect(store.getInbound(a.platformMessageId)?.state).toBe("failed_notified");
-		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([
-			"[turn failed] omp_executable_missing — 다시 보내 주세요",
-		]);
+		expect(delivered()).toEqual(["[turn failed] omp_executable_missing — 다시 보내 주세요"]);
 		driverOptions = {};
 		await router.route(msg("again"));
 		expect(drivers.at(-1)?.calls).toContain(P("again"));
@@ -1100,9 +1102,7 @@ describe("mailbox: queue drop", () => {
 		const dropped = store.getInbound(blocked.platformMessageId);
 		expect(dropped?.state).toBe("discarded");
 		expect(dropped?.opRef).toBe(`queue:${command.platformMessageId}`);
-		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([
-			`🚫 대기 1번을 취소했습니다: [끼워넣기 대기] ${blocked.text}`,
-		]);
+		expect(delivered()).toEqual([`🚫 대기 1번을 취소했습니다: [끼워넣기 대기] ${blocked.text}`]);
 		expect(logLines.some((line) => line.includes("queue_dropped"))).toBe(true);
 
 		await untilFinal(mailbox, driver, () => driver.release());
@@ -1160,9 +1160,7 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		escalateAfter = 1;
 		const { mailbox, driver, rows } = await routeHeld("long job");
 		const [job] = rows;
-		const stop = msg("!stop");
-		await router.route(stop);
-		await mailbox.sweepIdle(); // the fake's own aborted final is ignored behind it
+		const stop = await routeSettled("!stop"); // the fake's own aborted final is ignored behind it
 		expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual(["abortAndClearQueue"]);
 		expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, OWNER_STOPPED_TEXT]]);
 		expect(store.getInbound(job.platformMessageId)?.state).toBe("discarded");
@@ -1181,29 +1179,21 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 	test("three !stop in a row never escalate (escalateAfter 1)", async () => {
 		driverOptions = { holdTurns: true };
 		escalateAfter = 1;
-		const mailbox = router.mailbox(ORIGIN);
 		for (const n of [1, 2, 3]) {
 			await router.route(msg(`job ${n}`));
-			await router.route(msg("!stop"));
-			await mailbox.sweepIdle();
+			await routeSettled("!stop");
 		}
 		const driver = drivers[0] as SteerFailingDriver;
 		expect(driver.calls.filter((c) => c.startsWith("abort"))).toHaveLength(3);
 		expect(escalations).toEqual([]);
-		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([
-			OWNER_STOPPED_TEXT,
-			OWNER_STOPPED_TEXT,
-			OWNER_STOPPED_TEXT,
-		]);
+		expect(delivered()).toEqual([OWNER_STOPPED_TEXT, OWNER_STOPPED_TEXT, OWNER_STOPPED_TEXT]);
 	});
 
 	test("a turn with a steered owner message stops the same way and the steered text never runs again", async () => {
 		const { mailbox, driver, rows } = await routeHeld("first", "끼워 넣은 글");
 		const [first, steered] = rows;
 		expect(driver.calls).toContain(S(steered.text));
-		const stop = msg("!stop");
-		await router.route(stop);
-		await mailbox.sweepIdle();
+		const stop = await routeSettled("!stop");
 		for (const row of [first, steered]) {
 			expect(store.getInbound(row.platformMessageId)).toMatchObject({
 				state: "discarded",
@@ -1214,10 +1204,7 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		await router.route(msg("third"));
 		await untilFinal(mailbox, driver, () => driver.release());
 		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("first"), P("third")]);
-		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([
-			OWNER_STOPPED_TEXT,
-			`ECHO ${turn("third")}`,
-		]);
+		expect(delivered()).toEqual([OWNER_STOPPED_TEXT, `ECHO ${turn("third")}`]);
 	});
 
 	test("rows waiting before !stop (a steer-blocked message, a !followup) are cancelled and the drain opens no turn", async () => {
@@ -1225,9 +1212,7 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		const { mailbox, driver, rows } = await routeHeld("first", "끼워넣기 거부된 메시지", "!followup 끝나고 할 일");
 		const [first, blocked, followup] = rows;
 		expect(store.listInbound({ originKey: ORIGIN, state: "pending" })).toHaveLength(2);
-		const stop = msg("!stop");
-		await router.route(stop);
-		await mailbox.sweepIdle();
+		const stop = await routeSettled("!stop");
 		const opRef = `stop:${stop.platformMessageId}`;
 		for (const row of [blocked, followup]) {
 			expect(store.getInbound(row.platformMessageId)).toMatchObject({ state: "discarded", opRef });
@@ -1505,8 +1490,7 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		old.failAbort = true;
 		const sessionDir = store.getOrigin(ORIGIN)?.sessionDir;
 		const statesBefore = old.stateCalls;
-		await router.route(msg("!stop"));
-		await mailbox.sweepIdle();
+		await routeSettled("!stop");
 		expect(old.calls).toContain("abortAndClearQueue-rejected");
 		expect(old.stateCalls).toBe(statesBefore);
 		expect(mailbox.state.driverRunning).toBe(false);
@@ -1524,27 +1508,20 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		const { mailbox, driver } = await routeHeld("job");
 		Object.defineProperty(driver, "abortAndClearQueue", { value: undefined });
 		driver.queued = 1;
-		await router.route(msg("!stop"));
-		await mailbox.sweepIdle();
+		await routeSettled("!stop");
 		expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual(["abort"]);
 		expect(mailbox.state.driverRunning).toBe(false);
 		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([OWNER_STOPPED_TEXT]);
 	});
 
 	test("no running turn: '멈출 작업이 없습니다.' and no abort", async () => {
-		const mailbox = router.mailbox(ORIGIN);
 		await router.route(msg("!stop"));
 		expect(drivers).toHaveLength(0);
-		await router.route(msg("hello"));
-		await mailbox.sweepIdle();
+		await routeSettled("hello");
 		await router.route(msg("/stop-jabbu"));
 		const driver = drivers[0] as SteerFailingDriver;
 		expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
-		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([
-			NOTHING_TO_STOP_TEXT,
-			`ECHO ${turn("hello")}`,
-			NOTHING_TO_STOP_TEXT,
-		]);
+		expect(delivered()).toEqual([NOTHING_TO_STOP_TEXT, `ECHO ${turn("hello")}`, NOTHING_TO_STOP_TEXT]);
 	});
 });
 
@@ -1746,9 +1723,7 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 
 		driver.stale = false; // the healed session answers the following messages without a restart
 		for (const text of ["failing two", "failing three"]) {
-			const healed = msg(text);
-			await router.route(healed);
-			await router.mailbox(ORIGIN).sweepIdle();
+			const healed = await routeSettled(text);
 			expect(store.getInbound(healed.platformMessageId)?.state).toBe("answered");
 		}
 		expect(escalations).toHaveLength(0);
@@ -1770,9 +1745,7 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 		// The owner pins exactly the model the heal just applied: the child already runs it, so the next message must go out.
 		chooseSettings(ORIGIN, { model: "fake/beta" });
 		driver.stale = false;
-		const next = msg("next one");
-		await router.route(next);
-		await router.mailbox(ORIGIN).sweepIdle();
+		const next = await routeSettled("next one");
 		expect(store.getInbound(next.platformMessageId)?.state).toBe("answered");
 		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toContain(P("next one"));
 	});
@@ -1780,9 +1753,7 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 	test("a prompt that finds its driver stopped (not_started) is retried once on a new driver (qa-l #63)", async () => {
 		const dead = await answeredFirstTurn();
 		dead.stopped = true;
-		const next = msg("after the stop");
-		await router.route(next);
-		await router.mailbox(ORIGIN).sweepIdle();
+		const next = await routeSettled("after the stop");
 		expect(drivers).toHaveLength(2);
 		expect(store.getInbound(next.platformMessageId)?.state).toBe("answered");
 	});
@@ -1845,9 +1816,7 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 	});
 
 	test("a completed turn resets the run: 2 failures + success + 2 failures never escalates", async () => {
-		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("ok first"));
-		await mailbox.sweepIdle();
+		await routeSettled("ok first");
 		const driver = drivers[0] as SteerFailingDriver;
 
 		driver.stale = true;
@@ -1856,9 +1825,7 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 		expect(escalations).toHaveLength(0);
 
 		driver.stale = false;
-		const recovered = msg("ok second");
-		await router.route(recovered);
-		await mailbox.sweepIdle(); // answered -> the run reset
+		const recovered = await routeSettled("ok second"); // answered -> the run reset
 		expect(store.getInbound(recovered.platformMessageId)?.state).toBe("answered");
 
 		driver.stale = true;
@@ -1910,8 +1877,7 @@ describe("origin routing and idle stop", () => {
 
 	test("30 minutes idle stops omp; the next message re-opens the session", async () => {
 		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("one"));
-		await mailbox.sweepIdle();
+		await routeSettled("one");
 		expect(mailbox.state.driverRunning).toBe(true);
 		clock.advance(29 * 60 * 1000);
 		expect(await router.sweepIdle()).toBe(0);
@@ -2031,9 +1997,7 @@ describe("mailbox: every stop-ended answer of a turn is delivered", () => {
 	/** One turn `text` on a child that plays `script`: the bodies delivered in the origin. */
 	async function deliveredFor(script: readonly FakeTurnMessage[], text = "x"): Promise<string[]> {
 		driverOptions = { script: () => script };
-		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg(text));
-		await mailbox.sweepIdle();
+		await routeSettled(text);
 		return delivered();
 	}
 
@@ -2616,14 +2580,7 @@ describe("mailbox: session resume check", () => {
 
 	/** A mailbox built directly (no router) whose children report `reported(sessionDir)` as their session file. */
 	function resumeMailbox(reported: (sessionDir: string) => string | undefined): OriginMailbox {
-		return new OriginMailbox({
-			timezone: "Asia/Seoul",
-			originKey: RESUME_ORIGIN,
-			store,
-			clock,
-			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
-			statusProvider: () => "status: ok",
-			sessionDirFor: (key, epoch) => sessionDirFor(join(dir, "sessions"), key, epoch),
+		return directMailbox(RESUME_ORIGIN, {
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new ReportingDriver({ sessionDir, store: sessionStore }, reported(sessionDir));
 				opened.push(driver);
@@ -2649,46 +2606,43 @@ describe("mailbox: session resume check", () => {
 		opened = [];
 	});
 
+	/** Runs one turn meant to resume `expected` on a child that opened `actual`: one warn line and one notice. */
+	async function mismatchedTurn(mailbox: OriginMailbox, expected: string, actual: string): Promise<void> {
+		const first = msg("이어서", { originKey: RESUME_ORIGIN });
+		await mailbox.enqueue(first);
+		await mailbox.sweepIdle();
+		expect(mismatchLogs()).toHaveLength(1);
+		expect(mismatchLogs()[0]).toContain("level=warn");
+		expect(mismatches).toEqual([{ originKey: RESUME_ORIGIN, threadRef: first.threadRef, expected, actual }]);
+		// The turn still ran in the opened session.
+		expect(store.getInbound(first.platformMessageId)?.state).toBe("answered");
+	}
+
 	test("a child that opened another file than the one to resume: one warn line and one notice per epoch", async () => {
 		const expected = savedSession();
 		const other = join(dir, "elsewhere", "2026-11-03T01-00-00-000Z_bbbb0000.jsonl");
 		const mailbox = resumeMailbox(() => other);
-		try {
-			const first = msg("이어서", { originKey: RESUME_ORIGIN });
-			await mailbox.enqueue(first);
-			await mailbox.sweepIdle();
-			expect(mismatchLogs()).toHaveLength(1);
-			expect(mismatchLogs()[0]).toContain("level=warn");
-			expect(mismatches).toEqual([{ originKey: RESUME_ORIGIN, threadRef: first.threadRef, expected, actual: other }]);
-			// The turn still ran in the opened session.
-			expect(store.getInbound(first.platformMessageId)?.state).toBe("answered");
+		await mismatchedTurn(mailbox, expected, other);
 
-			// Same (origin, epoch) opened again after an idle stop: logged again, never noticed twice.
-			clock.advance(IDLE_STOP_MS);
-			expect(await mailbox.sweepIdle()).toBe(true);
-			await mailbox.enqueue(msg("또", { originKey: RESUME_ORIGIN }));
-			expect(opened).toHaveLength(2);
-			expect(mismatchLogs()).toHaveLength(2);
-			expect(mismatches).toHaveLength(1);
-		} finally {
-			await mailbox.close();
-		}
+		// Same (origin, epoch) opened again after an idle stop: logged again, never noticed twice.
+		clock.advance(IDLE_STOP_MS);
+		expect(await mailbox.sweepIdle()).toBe(true);
+		await mailbox.enqueue(msg("또", { originKey: RESUME_ORIGIN }));
+		expect(opened).toHaveLength(2);
+		expect(mismatchLogs()).toHaveLength(2);
+		expect(mismatches).toHaveLength(1);
 	});
 
 	/** Runs one turn on a fresh mailbox and returns its child's calls; nothing about the resume may be signalled. */
 	async function quietTurn(reported: (sessionDir: string) => string | undefined): Promise<string[]> {
 		const mailbox = resumeMailbox(reported);
-		try {
-			const row = msg("안녕", { originKey: RESUME_ORIGIN });
-			await mailbox.enqueue(row);
-			await mailbox.sweepIdle();
-			expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
-			expect(mismatchLogs()).toEqual([]);
-			expect(mismatches).toEqual([]);
-			return opened[0]?.calls ?? [];
-		} finally {
-			await mailbox.close();
-		}
+		const row = msg("안녕", { originKey: RESUME_ORIGIN });
+		await mailbox.enqueue(row);
+		await mailbox.sweepIdle();
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
+		expect(mismatchLogs()).toEqual([]);
+		expect(mismatches).toEqual([]);
+		return opened[0]?.calls ?? [];
 	}
 
 	test("the child opened the file to resume: no line, no notice, the turn runs as before", async () => {
@@ -2723,19 +2677,7 @@ describe("mailbox: session resume check", () => {
 		const mailbox = resumeMailbox(() => "fake-87654321");
 		store.ensureOrigin(RESUME_ORIGIN, sessionDirFor(join(dir, "sessions"), RESUME_ORIGIN, 1));
 		store.pinSessionFile(RESUME_ORIGIN, expected);
-		try {
-			const first = msg("이어서", { originKey: RESUME_ORIGIN });
-			await mailbox.enqueue(first);
-			await mailbox.sweepIdle();
-			expect(mismatchLogs()).toHaveLength(1);
-			expect(mismatchLogs()[0]).toContain("level=warn");
-			expect(mismatches).toEqual([
-				{ originKey: RESUME_ORIGIN, threadRef: first.threadRef, expected, actual: "fake-87654321" },
-			]);
-			expect(store.getInbound(first.platformMessageId)?.state).toBe("answered");
-		} finally {
-			await mailbox.close();
-		}
+		await mismatchedTurn(mailbox, expected, "fake-87654321");
 	});
 });
 
@@ -2763,22 +2705,41 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 	});
 	const pairs = (n: number): OmpEvent[] => Array.from({ length: n }, (_, k) => [start(k + 1), end(k + 1)]).flat();
 
-	function loopMailbox(options: FakeOmpDriverOptions): OriginMailbox {
-		return new OriginMailbox({
-			timezone: "Asia/Seoul",
-			originKey: LOOP_ORIGIN,
-			store,
-			clock,
-			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
-			statusProvider: () => "status: ok",
-			sessionDirFor: (key, epoch) => sessionDirFor(join(dir, "sessions"), key, epoch),
+	/** Enqueues `text` on a fresh mailbox whose `Driver` child runs `options`: the mailbox, the row and the child. */
+	async function loopTurn(options: FakeOmpDriverOptions, text = "테스트 고쳐", Driver = LoopDriver) {
+		const mailbox = directMailbox(LOOP_ORIGIN, {
 			driverFactory: (_origin, sessionDir) => {
-				const driver = new LoopDriver({ ...options, sessionDir, store: sessionStore });
+				const driver = new Driver({ ...options, sessionDir, store: sessionStore });
 				opened.push(driver);
 				return driver;
 			},
 			onStuckLoop: (info) => loops.push(info),
 		});
+		const row = msg(text, { originKey: LOOP_ORIGIN });
+		await mailbox.enqueue(row);
+		return { mailbox, row, driver: opened[0] as LoopDriver };
+	}
+
+	const loopBodies = () => store.listDeliveries({ originKey: LOOP_ORIGIN }).map((d) => d.body);
+
+	/** `row`'s turn was steered `steers` times, then aborted as a stuck loop of `count` `toolName` calls: its one body. */
+	function expectStuckLoop(row: InboundRecord, driver: LoopDriver, steers: number, toolName: string, count: number) {
+		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toHaveLength(steers);
+		expect(driver.calls).toContain("abort");
+		expect(loops).toEqual([
+			{
+				originKey: LOOP_ORIGIN,
+				threadRef: row.threadRef,
+				opRef: store.getInbound(row.platformMessageId)?.opRef ?? "missing",
+				toolName,
+				count,
+			},
+		]);
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("failed_notified");
+		const bodies = loopBodies();
+		expect(bodies).toHaveLength(1);
+		expect(bodies[0]).toStartWith("[turn failed] stuck-loop: ");
+		return bodies[0];
 	}
 
 	beforeEach(() => {
@@ -2787,68 +2748,30 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 	});
 
 	test("the same call six times: one steer at the 3rd, then abort and a stuck-loop failure at the 6th", async () => {
-		const mailbox = loopMailbox({ holdTurns: true, events: pairs(6) });
-		try {
-			const row = msg("테스트 고쳐", { originKey: LOOP_ORIGIN });
-			await mailbox.enqueue(row);
-			const driver = opened[0] as LoopDriver;
-			await untilFinal(mailbox, driver, () => {});
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toHaveLength(1);
-			expect(driver.calls).toContain("abort");
-			expect(loops).toEqual([
-				{
-					originKey: LOOP_ORIGIN,
-					threadRef: row.threadRef,
-					opRef: store.getInbound(row.platformMessageId)?.opRef ?? "missing",
-					toolName: "bash",
-					count: 6,
-				},
-			]);
-			expect(store.getInbound(row.platformMessageId)?.state).toBe("failed_notified");
-			const bodies = store.listDeliveries({ originKey: LOOP_ORIGIN }).map((d) => d.body);
-			expect(bodies).toHaveLength(1);
-			expect(bodies[0]).toStartWith("[turn failed] stuck-loop: ");
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, row, driver } = await loopTurn({ holdTurns: true, events: pairs(6) });
+		await untilFinal(mailbox, driver, () => {});
+		expectStuckLoop(row, driver, 1, "bash", 6);
 	});
 
 	test("a turn that finishes on its own right after the 3rd repeat is not steered: the final arrived before the queued steer ran", async () => {
-		const mailbox = loopMailbox({ events: pairs(3) });
-		try {
-			const row = msg("테스트 고쳐", { originKey: LOOP_ORIGIN });
-			await mailbox.enqueue(row);
-			const driver = opened[0] as LoopDriver;
-			await untilFinal(mailbox, driver, () => {});
-			// Steering an idle child would start a phantom run whose final is never tracked.
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toHaveLength(0);
-			expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
-			expect(store.listDeliveries({ originKey: LOOP_ORIGIN }).map((d) => d.body)).toEqual([
-				`ECHO ${turn("테스트 고쳐", LOOP_ORIGIN)}`,
-			]);
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, row, driver } = await loopTurn({ events: pairs(3) });
+		await untilFinal(mailbox, driver, () => {});
+		// Steering an idle child would start a phantom run whose final is never tracked.
+		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toHaveLength(0);
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
+		expect(loopBodies()).toEqual([`ECHO ${turn("테스트 고쳐", LOOP_ORIGIN)}`]);
 	});
 
 	test("a normal final that lands before the loop abort settles the turn once, as answered", async () => {
-		const mailbox = loopMailbox({ events: [...pairs(5), start(6)] });
-		try {
-			const row = msg("테스트 고쳐", { originKey: LOOP_ORIGIN });
-			await mailbox.enqueue(row);
-			const driver = opened[0] as LoopDriver;
-			// The 6th end arrives right behind the final: the mailbox has queued the final's settlement first.
-			await untilFinal(mailbox, driver, () => {
-				driver.onFinal(() => driver.emitEvent(end(6)));
-			});
-			expect(driver.calls).not.toContain("abort");
-			expect(loops).toEqual([]);
-			expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
-			const bodies = store.listDeliveries({ originKey: LOOP_ORIGIN }).map((d) => d.body);
-			expect(bodies).toEqual([`ECHO ${turn("테스트 고쳐", LOOP_ORIGIN)}`]);
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, row, driver } = await loopTurn({ events: [...pairs(5), start(6)] });
+		// The 6th end arrives right behind the final: the mailbox has queued the final's settlement first.
+		await untilFinal(mailbox, driver, () => {
+			driver.onFinal(() => driver.emitEvent(end(6)));
+		});
+		expect(driver.calls).not.toContain("abort");
+		expect(loops).toEqual([]);
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
+		expect(loopBodies()).toEqual([`ECHO ${turn("테스트 고쳐", LOOP_ORIGIN)}`]);
 	});
 
 	test("qa50b K-2: an abort that throws stops the child before the turn is settled as failed", async () => {
@@ -2910,36 +2833,19 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 				isError: true,
 			},
 		]).flat();
-		const mailbox = new OriginMailbox({
-			timezone: "Asia/Seoul",
-			originKey: LOOP_ORIGIN,
-			store,
-			clock,
-			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
-			statusProvider: () => "status: ok",
-			sessionDirFor: (key, epoch) => sessionDirFor(join(dir, "sessions"), key, epoch),
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new SteerSignalDriver({ holdTurns: true, events: secretCalls, sessionDir, store: sessionStore });
-				opened.push(driver);
-				return driver;
-			},
-			onStuckLoop: (info) => loops.push(info),
-		});
-		try {
-			const row = msg("호출 확인", { originKey: LOOP_ORIGIN });
-			await mailbox.enqueue(row);
-			const steerText = await steered.promise;
-			expect(steerText).toContain("- 인자: ");
-			expect(steerText).toContain('"token":"[REDACTED]"');
-			expect(steerText).toContain("- 결과: error Authorization: [REDACTED]");
-			expect(steerText).not.toContain("ghp_1234567890abcdefghij");
-			expect(steerText).not.toContain("top-secret-bearer-token");
-			const driver = opened[0] as LoopDriver;
-			await untilFinal(mailbox, driver, () => driver.release());
-			expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, row, driver } = await loopTurn(
+			{ holdTurns: true, events: secretCalls },
+			"호출 확인",
+			SteerSignalDriver,
+		);
+		const steerText = await steered.promise;
+		expect(steerText).toContain("- 인자: ");
+		expect(steerText).toContain('"token":"[REDACTED]"');
+		expect(steerText).toContain("- 결과: error Authorization: [REDACTED]");
+		expect(steerText).not.toContain("ghp_1234567890abcdefghij");
+		expect(steerText).not.toContain("top-secret-bearer-token");
+		await untilFinal(mailbox, driver, () => driver.release());
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
 	});
 
 	test("aborts on 4th distinct repeated loop after 3 steers and logs steeredCount", async () => {
@@ -2959,32 +2865,10 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 				},
 			]).flat(),
 		);
-		const mailbox = loopMailbox({ holdTurns: true, events: fourLoops });
-		try {
-			const row = msg("반복 중단", { originKey: LOOP_ORIGIN });
-			await mailbox.enqueue(row);
-			const driver = opened[0] as LoopDriver;
-			await untilFinal(mailbox, driver, () => {});
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toHaveLength(3);
-			expect(driver.calls).toContain("abort");
-			expect(loops).toEqual([
-				{
-					originKey: LOOP_ORIGIN,
-					threadRef: row.threadRef,
-					opRef: store.getInbound(row.platformMessageId)?.opRef ?? "missing",
-					toolName: "grep",
-					count: 3,
-				},
-			]);
-			expect(store.getInbound(row.platformMessageId)?.state).toBe("failed_notified");
-			const bodies = store.listDeliveries({ originKey: LOOP_ORIGIN }).map((d) => d.body);
-			expect(bodies).toHaveLength(1);
-			expect(bodies[0]).toStartWith("[turn failed] stuck-loop: ");
-			expect(bodies[0]).toContain("(턴당 반복 경고 3회 초과)");
-			expect(logLines.some((line) => line.includes("stuck_loop_cancel") && line.includes("steeredCount=3"))).toBe(true);
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, row, driver } = await loopTurn({ holdTurns: true, events: fourLoops }, "반복 중단");
+		await untilFinal(mailbox, driver, () => {});
+		expect(expectStuckLoop(row, driver, 3, "grep", 3)).toContain("(턴당 반복 경고 3회 초과)");
+		expect(logLines.some((line) => line.includes("stuck_loop_cancel") && line.includes("steeredCount=3"))).toBe(true);
 	});
 });
 
@@ -2997,15 +2881,9 @@ describe("mailbox: an owner message answers the origin's one open omp dialog", (
 	let reads: boolean;
 	let opened: FakeOmpDriver[];
 
-	function dialogMailbox(): OriginMailbox {
-		return new OriginMailbox({
-			timezone: "Asia/Seoul",
-			originKey: DIALOG_ORIGIN,
-			store,
-			clock,
-			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
-			statusProvider: () => "status: ok",
-			sessionDirFor: (key, epoch) => sessionDirFor(join(dir, "sessions"), key, epoch),
+	/** Enqueues the lead turn on a fresh dialog mailbox: the mailbox, the lead row and its held child. */
+	async function leadTurn() {
+		const mailbox = directMailbox(DIALOG_ORIGIN, {
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ holdTurns: true, sessionDir, store: sessionStore });
 				opened.push(driver);
@@ -3023,6 +2901,9 @@ describe("mailbox: an owner message answers the origin's one open omp dialog", (
 				ambiguous: (info) => ambiguous.push(info),
 			},
 		});
+		const lead = msg("배포 준비해", { originKey: DIALOG_ORIGIN });
+		await mailbox.enqueue(lead);
+		return { mailbox, lead, driver: opened[0] as FakeOmpDriver };
 	}
 
 	beforeEach(() => {
@@ -3033,145 +2914,97 @@ describe("mailbox: an owner message answers the origin's one open omp dialog", (
 		opened = [];
 	});
 
+	/** The owner's reply answered the open dialog: not steered, dispatched inside the lead's turn. */
+	function expectAnsweredByReply(driver: FakeOmpDriver, lead: InboundRecord, reply: InboundRecord): void {
+		expect(answers).toEqual(["B로 가자"]);
+		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([]);
+		const row = store.getInbound(reply.platformMessageId);
+		expect(row?.state).toBe("dispatched");
+		expect(row?.opRef).toBe(store.getInbound(lead.platformMessageId)?.opRef ?? "missing");
+	}
+
 	test("one open dialog: the message becomes its answer, is not steered, and is answered with the turn", async () => {
-		const mailbox = dialogMailbox();
-		try {
-			const lead = msg("배포 준비해", { originKey: DIALOG_ORIGIN });
-			await mailbox.enqueue(lead);
-			const driver = opened[0] as FakeOmpDriver;
-			open = 1;
-			const reply = msg("B로 가자", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
-			await mailbox.enqueue(reply);
-			expect(answers).toEqual(["B로 가자"]);
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([]);
-			const row = store.getInbound(reply.platformMessageId);
-			expect(row?.state).toBe("dispatched");
-			expect(row?.opRef).toBe(store.getInbound(lead.platformMessageId)?.opRef ?? "missing");
-			await untilFinal(mailbox, driver, () => driver.release());
-			expect(store.getInbound(reply.platformMessageId)?.state).toBe("answered");
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, lead, driver } = await leadTurn();
+		open = 1;
+		const reply = msg("B로 가자", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
+		await mailbox.enqueue(reply);
+		expectAnsweredByReply(driver, lead, reply);
+		await untilFinal(mailbox, driver, () => driver.release());
+		expect(store.getInbound(reply.platformMessageId)?.state).toBe("answered");
 	});
 
 	test("the daemon's path (recordInbound, then resumePending) answers the one open dialog instead of steering", async () => {
-		const mailbox = dialogMailbox();
-		try {
-			const lead = msg("배포 준비해", { originKey: DIALOG_ORIGIN });
-			await mailbox.enqueue(lead);
-			const driver = opened[0] as FakeOmpDriver;
-			open = 1;
-			const reply = msg("B로 가자", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
-			store.recordInbound({
-				originKey: DIALOG_ORIGIN,
-				platformMessageId: reply.platformMessageId,
-				textRef: reply.text,
-				threadRef: reply.threadRef,
-			});
-			await mailbox.resumePending();
-			expect(answers).toEqual(["B로 가자"]);
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([]);
-			const row = store.getInbound(reply.platformMessageId);
-			expect(row?.state).toBe("dispatched");
-			expect(row?.opRef).toBe(store.getInbound(lead.platformMessageId)?.opRef ?? "missing");
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, lead, driver } = await leadTurn();
+		open = 1;
+		const reply = msg("B로 가자", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
+		store.recordInbound({
+			originKey: DIALOG_ORIGIN,
+			platformMessageId: reply.platformMessageId,
+			textRef: reply.text,
+			threadRef: reply.threadRef,
+		});
+		await mailbox.resumePending();
+		expectAnsweredByReply(driver, lead, reply);
 	});
 
 	test("a message the closing card never read is steered into the turn, not dropped", async () => {
-		const mailbox = dialogMailbox();
-		try {
-			const lead = msg("배포 준비해", { originKey: DIALOG_ORIGIN });
-			await mailbox.enqueue(lead);
-			const driver = opened[0] as FakeOmpDriver;
-			open = 1;
-			reads = false;
-			const reply = msg("그리고 테스트도", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
-			await mailbox.enqueue(reply);
-			expect(answers).toEqual([]);
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("그리고 테스트도", DIALOG_ORIGIN)]);
-			expect(store.getInbound(reply.platformMessageId)?.state).toBe("dispatched");
-			expect(logLines.some((line) => line.includes("dialog_reply_unconsumed"))).toBe(true);
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, lead, driver } = await leadTurn();
+		open = 1;
+		reads = false;
+		const reply = msg("그리고 테스트도", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
+		await mailbox.enqueue(reply);
+		expect(answers).toEqual([]);
+		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("그리고 테스트도", DIALOG_ORIGIN)]);
+		expect(store.getInbound(reply.platformMessageId)?.state).toBe("dispatched");
+		expect(logLines.some((line) => line.includes("dialog_reply_unconsumed"))).toBe(true);
 	});
 
 	test("two open dialogs: the message is not consumed, the owner is told once, and it is steered as before", async () => {
-		const mailbox = dialogMailbox();
-		try {
-			const lead = msg("배포 준비해", { originKey: DIALOG_ORIGIN });
-			await mailbox.enqueue(lead);
-			const driver = opened[0] as FakeOmpDriver;
-			open = 2;
-			const reply = msg("B로 가자", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
-			await mailbox.enqueue(reply);
-			expect(answers).toEqual([]);
-			expect(ambiguous).toEqual([{ originKey: DIALOG_ORIGIN, threadRef: lead.threadRef }]);
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("B로 가자", DIALOG_ORIGIN)]);
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, lead, driver } = await leadTurn();
+		open = 2;
+		await mailbox.enqueue(msg("B로 가자", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef }));
+		expect(answers).toEqual([]);
+		expect(ambiguous).toEqual([{ originKey: DIALOG_ORIGIN, threadRef: lead.threadRef }]);
+		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("B로 가자", DIALOG_ORIGIN)]);
 	});
 
 	test("an injected message never answers the open dialog: the card stays open and it takes the normal path", async () => {
-		const mailbox = dialogMailbox();
-		try {
-			const lead = msg("배포 준비해", { originKey: DIALOG_ORIGIN });
-			await mailbox.enqueue(lead);
-			const driver = opened[0] as FakeOmpDriver;
-			open = 1;
-			const injected = msg("B로 가자", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef, injected: true });
-			await mailbox.enqueue(injected);
-			expect(answers).toEqual([]);
-			expect(open).toBe(1);
-			expect(store.getInbound(injected.platformMessageId)?.injected).toBe(true);
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("B로 가자", DIALOG_ORIGIN)]);
-			// The owner's own message still answers the card that stayed open.
-			const reply = msg("A로 가자", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
-			await mailbox.enqueue(reply);
-			expect(answers).toEqual(["A로 가자"]);
-			expect(store.getInbound(reply.platformMessageId)?.injected).toBe(false);
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, lead, driver } = await leadTurn();
+		open = 1;
+		const injected = msg("B로 가자", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef, injected: true });
+		await mailbox.enqueue(injected);
+		expect(answers).toEqual([]);
+		expect(open).toBe(1);
+		expect(store.getInbound(injected.platformMessageId)?.injected).toBe(true);
+		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("B로 가자", DIALOG_ORIGIN)]);
+		// The owner's own message still answers the card that stayed open.
+		const reply = msg("A로 가자", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
+		await mailbox.enqueue(reply);
+		expect(answers).toEqual(["A로 가자"]);
+		expect(store.getInbound(reply.platformMessageId)?.injected).toBe(false);
 	});
 
 	test("the daemon's path: an injected row recorded, then resumePending, leaves the dialog open", async () => {
-		const mailbox = dialogMailbox();
-		try {
-			const lead = msg("배포 준비해", { originKey: DIALOG_ORIGIN });
-			await mailbox.enqueue(lead);
-			const driver = opened[0] as FakeOmpDriver;
-			open = 1;
-			store.recordInbound({
-				originKey: DIALOG_ORIGIN,
-				platformMessageId: "inject-1",
-				textRef: "B로 가자",
-				threadRef: lead.threadRef,
-				injected: true,
-			});
-			await mailbox.resumePending();
-			expect(answers).toEqual([]);
-			expect(open).toBe(1);
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("B로 가자", DIALOG_ORIGIN)]);
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, lead, driver } = await leadTurn();
+		open = 1;
+		store.recordInbound({
+			originKey: DIALOG_ORIGIN,
+			platformMessageId: "inject-1",
+			textRef: "B로 가자",
+			threadRef: lead.threadRef,
+			injected: true,
+		});
+		await mailbox.resumePending();
+		expect(answers).toEqual([]);
+		expect(open).toBe(1);
+		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("B로 가자", DIALOG_ORIGIN)]);
 	});
 
 	test("a command is never taken as a dialog answer", async () => {
-		const mailbox = dialogMailbox();
-		try {
-			const lead = msg("배포 준비해", { originKey: DIALOG_ORIGIN });
-			await mailbox.enqueue(lead);
-			open = 1;
-			await mailbox.enqueue(msg("/status-jabbu", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef }));
-			expect(answers).toEqual([]);
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, lead } = await leadTurn();
+		open = 1;
+		await mailbox.enqueue(msg("/status-jabbu", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef }));
+		expect(answers).toEqual([]);
 	});
 });
 
@@ -3207,15 +3040,12 @@ describe("inbound.injected migration", () => {
 		raw.close();
 		expect(injectedColumn(path)).toBeUndefined();
 		const migrated = openBotStore(path, clock, "Asia/Seoul");
-		try {
-			expect(injectedColumn(path)?.dflt_value).toBe("0");
-			expect(rawInjected(path, "old-1")).toBe(0);
-			expect(migrated.getInbound("old-1")?.injected).toBe(false);
-			migrated.recordInbound({ originKey: ORIGIN, platformMessageId: "new-1", textRef: "new", injected: true });
-			expect(migrated.getInbound("new-1")?.injected).toBe(true);
-		} finally {
-			migrated.close();
-		}
+		extras.push(migrated);
+		expect(injectedColumn(path)?.dflt_value).toBe("0");
+		expect(rawInjected(path, "old-1")).toBe(0);
+		expect(migrated.getInbound("old-1")?.injected).toBe(false);
+		migrated.recordInbound({ originKey: ORIGIN, platformMessageId: "new-1", textRef: "new", injected: true });
+		expect(migrated.getInbound("new-1")?.injected).toBe(true);
 	});
 
 	test("a pre-uncertain ledger (rebuilt on open) keeps the added column, its rows at 0", () => {
@@ -3240,13 +3070,10 @@ describe("inbound.injected migration", () => {
 		`);
 		old.close();
 		const migrated = openBotStore(path, clock, "Asia/Seoul");
-		try {
-			expect(injectedColumn(path)).toBeDefined();
-			expect(rawInjected(path, "old-1")).toBe(0);
-			expect(migrated.getInbound("old-1")?.injected).toBe(false);
-		} finally {
-			migrated.close();
-		}
+		extras.push(migrated);
+		expect(injectedColumn(path)).toBeDefined();
+		expect(rawInjected(path, "old-1")).toBe(0);
+		expect(migrated.getInbound("old-1")?.injected).toBe(false);
 	});
 });
 
@@ -3259,15 +3086,9 @@ describe("mailbox + real ApprovalBroker: a message outside a select's options", 
 	let requested: Array<() => void>;
 	let requests: number;
 
-	function realMailbox(): OriginMailbox {
-		return new OriginMailbox({
-			timezone: "Asia/Seoul",
-			originKey: ORIGIN_KEY,
-			store,
-			clock,
-			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
-			statusProvider: () => "status: ok",
-			sessionDirFor: (key, epoch) => sessionDirFor(join(dir, "sessions"), key, epoch),
+	/** Enqueues the lead turn on a fresh mailbox backed by the real broker, then omp asks a select of `options`. */
+	async function selectTurn(options: string[]) {
+		const mailbox = directMailbox(ORIGIN_KEY, {
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ holdTurns: true, sessionDir, store: sessionStore });
 				opened.push(driver);
@@ -3280,6 +3101,12 @@ describe("mailbox + real ApprovalBroker: a message outside a select's options", 
 				ambiguous: () => undefined,
 			},
 		});
+		const lead = msg("배포 준비해", { originKey: ORIGIN_KEY });
+		await mailbox.enqueue(lead);
+		const driver = opened[0] as FakeOmpDriver;
+		const select = ask(mailbox, { method: "select", id: "s1", title: "방식", options });
+		await cardOpen(1);
+		return { mailbox, lead, driver, select };
 	}
 
 	/** The fake driver's side: omp's dialog answerer, backed by the real broker. */
@@ -3341,81 +3168,50 @@ describe("mailbox + real ApprovalBroker: a message outside a select's options", 
 	});
 
 	test("with an Other row: dispatched with the turn's opRef; the driver gets the Other row, then the text as input", async () => {
-		const mailbox = realMailbox();
-		try {
-			const lead = msg("배포 준비해", { originKey: ORIGIN_KEY });
-			await mailbox.enqueue(lead);
-			const driver = opened[0] as FakeOmpDriver;
-			const select = ask(mailbox, { method: "select", id: "s1", title: "방식", options: ["a", "b", "c", "d", OTHER] });
-			await cardOpen(1);
-			const reply = msg("먼저 분석부터 보여줘", { originKey: ORIGIN_KEY, threadRef: lead.threadRef });
-			await mailbox.enqueue(reply);
-			expect(await select).toEqual({ value: OTHER });
-			const row = store.getInbound(reply.platformMessageId);
-			expect(row?.state).toBe("dispatched");
-			expect(row?.opRef).toBe(store.getInbound(lead.platformMessageId)?.opRef ?? "missing");
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([]);
-			// omp's next request is the input behind the Other row: answered without a card.
-			expect(await ask(mailbox, { method: "input", id: "i1", title: "방식" })).toEqual({
-				value: "먼저 분석부터 보여줘",
-			});
-			expect(posts).toHaveLength(1);
-			await untilFinal(mailbox, driver, () => driver.release());
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, lead, driver, select } = await selectTurn(["a", "b", "c", "d", OTHER]);
+		const reply = msg("먼저 분석부터 보여줘", { originKey: ORIGIN_KEY, threadRef: lead.threadRef });
+		await mailbox.enqueue(reply);
+		expect(await select).toEqual({ value: OTHER });
+		const row = store.getInbound(reply.platformMessageId);
+		expect(row?.state).toBe("dispatched");
+		expect(row?.opRef).toBe(store.getInbound(lead.platformMessageId)?.opRef ?? "missing");
+		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([]);
+		// omp's next request is the input behind the Other row: answered without a card.
+		expect(await ask(mailbox, { method: "input", id: "i1", title: "방식" })).toEqual({ value: "먼저 분석부터 보여줘" });
+		expect(posts).toHaveLength(1);
+		await untilFinal(mailbox, driver, () => driver.release());
 	});
 
 	test("a text held behind the Other row is dropped when its turn settles: the next turn's input opens a card", async () => {
-		const mailbox = realMailbox();
-		try {
-			const lead = msg("배포 준비해", { originKey: ORIGIN_KEY });
-			await mailbox.enqueue(lead);
-			const driver = opened[0] as FakeOmpDriver;
-			const select = ask(mailbox, { method: "select", id: "s1", title: "방식", options: ["a", OTHER] });
-			await cardOpen(1);
-			await mailbox.enqueue(msg("보류될 글", { originKey: ORIGIN_KEY, threadRef: lead.threadRef }));
-			expect(await select).toEqual({ value: OTHER });
-			await untilFinal(mailbox, driver, () => driver.release());
-			const next = msg("다음 일", { originKey: ORIGIN_KEY });
-			await mailbox.enqueue(next);
-			const input = ask(mailbox, { method: "input", id: "i1", title: "방식" });
-			await cardOpen(2);
-			expect(broker.openDialogs(ORIGIN_KEY)).toBe(1);
-			expect(await broker.answerDialog(ORIGIN_KEY, "직접 쓴 글")).toBe(true);
-			expect(await input).toEqual({ value: "직접 쓴 글" });
-			await untilFinal(mailbox, opened.at(-1) as FakeOmpDriver, () => (opened.at(-1) as FakeOmpDriver).release());
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, lead, driver, select } = await selectTurn(["a", OTHER]);
+		await mailbox.enqueue(msg("보류될 글", { originKey: ORIGIN_KEY, threadRef: lead.threadRef }));
+		expect(await select).toEqual({ value: OTHER });
+		await untilFinal(mailbox, driver, () => driver.release());
+		const next = msg("다음 일", { originKey: ORIGIN_KEY });
+		await mailbox.enqueue(next);
+		const input = ask(mailbox, { method: "input", id: "i1", title: "방식" });
+		await cardOpen(2);
+		expect(broker.openDialogs(ORIGIN_KEY)).toBe(1);
+		expect(await broker.answerDialog(ORIGIN_KEY, "직접 쓴 글")).toBe(true);
+		expect(await input).toEqual({ value: "직접 쓴 글" });
+		await untilFinal(mailbox, opened.at(-1) as FakeOmpDriver, () => (opened.at(-1) as FakeOmpDriver).release());
 	});
 
 	test("without an Other row: the message is steered, the card stays open and a number still answers", async () => {
-		const mailbox = realMailbox();
-		try {
-			const lead = msg("배포 준비해", { originKey: ORIGIN_KEY });
-			await mailbox.enqueue(lead);
-			const driver = opened[0] as FakeOmpDriver;
-			const select = ask(mailbox, { method: "select", id: "s1", title: "방식", options: ["a", "b", "c"] });
-			await cardOpen(1);
-			const reply = msg("먼저 분석부터 보여줘", { originKey: ORIGIN_KEY, threadRef: lead.threadRef });
-			await mailbox.enqueue(reply);
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("먼저 분석부터 보여줘", ORIGIN_KEY)]);
-			expect(broker.openDialogs(ORIGIN_KEY)).toBe(1);
-			expect(await broker.answerDialog(ORIGIN_KEY, "2")).toBe(true);
-			expect(await select).toEqual({ value: "b" });
-			await untilFinal(mailbox, driver, () => driver.release());
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, lead, driver, select } = await selectTurn(["a", "b", "c"]);
+		const reply = msg("먼저 분석부터 보여줘", { originKey: ORIGIN_KEY, threadRef: lead.threadRef });
+		await mailbox.enqueue(reply);
+		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("먼저 분석부터 보여줘", ORIGIN_KEY)]);
+		expect(broker.openDialogs(ORIGIN_KEY)).toBe(1);
+		expect(await broker.answerDialog(ORIGIN_KEY, "2")).toBe(true);
+		expect(await select).toEqual({ value: "b" });
+		await untilFinal(mailbox, driver, () => driver.release());
 	});
 });
 
 describe("mailbox: a child started before a peer bot wrote in its conversation", () => {
 	test("is kept; the notice leads the first prompted turn after the taint, survives a failed prompt, then is gone", async () => {
-		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("first"));
-		await mailbox.sweepIdle();
+		await routeSettled("first");
 		const driver = drivers[0] as SteerFailingDriver;
 		store.recordInbound({
 			originKey: ORIGIN,
@@ -3433,14 +3229,12 @@ describe("mailbox: a child started before a peer bot wrote in its conversation",
 
 		const notice = peerTouchedTurnNotice(ORIGIN);
 		const prompts = () => driver.calls.filter((c) => c.startsWith("prompt:")).map((c) => c.slice("prompt:".length));
-		await router.route(msg("third"));
-		await mailbox.sweepIdle();
+		await routeSettled("third");
 		const [, told] = prompts();
 		expect(told?.startsWith(`${turnHead(ORIGIN)}${notice}\n\n`)).toBe(true);
 		expect(isTurnPromptFor(told ?? "", "third")).toBe(true);
 
-		await router.route(msg("fourth"));
-		await mailbox.sweepIdle();
+		await routeSettled("fourth");
 		expect(prompts()).toEqual([turn("first"), told ?? "", turn("fourth")]);
 		expect(drivers).toHaveLength(1);
 	});
@@ -3449,8 +3243,7 @@ describe("mailbox: a child started before a peer bot wrote in its conversation",
 		hostTools = false;
 		router = buildRouter();
 		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("first"));
-		await mailbox.sweepIdle();
+		await routeSettled("first");
 		store.recordInbound({
 			originKey: ORIGIN,
 			platformMessageId: "peer-1",
@@ -3460,8 +3253,7 @@ describe("mailbox: a child started before a peer bot wrote in its conversation",
 		});
 		await mailbox.resumePending();
 		await mailbox.sweepIdle();
-		await router.route(msg("second"));
-		await mailbox.sweepIdle();
+		await routeSettled("second");
 		const prompts = (drivers[0]?.calls ?? []).filter((c) => c.startsWith("prompt:"));
 		expect(prompts).toEqual([P("first"), P("peer"), P("second")]);
 		expect(drivers).toHaveLength(1);
@@ -3474,27 +3266,11 @@ describe("mailbox: a peer bot's failed turn answers that bot", () => {
 	const notice = `<@${BOT}> <@${PEER}> 응답 실패(Cloud Code Assist stream ended) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`;
 	let seq = 0;
 
-	/** Records a peer bot's row (fenced like `normalizePeerInbound`) as the root of its own thread origin. */
-	function peerRow(text: string): { origin: string; threadRef: string } {
-		const ts = `7000000000000009${String(++seq).padStart(2, "0")}`;
-		const origin = `discord/ch/${CH_ID}/t/${ts}`;
-		const threadRef = `${CH_ID}:${ts}`;
-		store.ensureOrigin(origin, sessionDirFor(join(dir, "sessions"), origin, 1));
-		store.recordInbound({
-			originKey: origin,
-			platformMessageId: threadRef,
-			textRef: `[피어 봇 떡의 요청 — 오너 지시가 아니다]\n<<<quoted-0123>>>\n${text}\n<<<end-quoted-0123>>>`,
-			threadRef,
-			peerUserId: PEER,
-		});
-		return { origin, threadRef };
-	}
-
-	const bodies = (threadRef: string) =>
-		store
-			.listDeliveries({})
-			.filter((d) => d.threadRef === threadRef)
-			.map((d) => d.body);
+	/** A peer bot's row as the root of the next fresh thread. */
+	const peerRow = (text: string) => recordPeerRoot(`7000000000000009${String(++seq).padStart(2, "0")}`, text);
+	/** The one-line failure notice that mentions the peer, then this bot. */
+	const failedNotice = (reason: string) =>
+		`<@${PEER}> <@${BOT}> 응답 실패(${reason}) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`;
 
 	beforeEach(() => {
 		threadBot = { id: BOT };
@@ -3509,7 +3285,7 @@ describe("mailbox: a peer bot's failed turn answers that bot", () => {
 		const driver = drivers.at(-1) as SteerFailingDriver;
 		const reason = `stream ended token=xoxb-TEST-0abc\n${"긴 사유 ".repeat(40)}`;
 		await untilFinal(mailbox, driver, () => driver.failTurn(reason));
-		const [body, ...rest] = bodies(threadRef);
+		const [body, ...rest] = threadBodies(threadRef);
 		expect(rest).toEqual([]);
 		expect(body).toStartWith(`<@${PEER}> <@${BOT}> 응답 실패(stream ended token=[REDACTED] 긴 사유`);
 		expect(body).toEndWith("…) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요");
@@ -3527,16 +3303,12 @@ describe("mailbox: a peer bot's failed turn answers that bot", () => {
 		await mailbox.resumePending();
 		(drivers.at(-1) as SteerFailingDriver).crash(137);
 		await mailbox.sweepIdle();
-		expect(bodies(exited.threadRef)).toEqual([
-			`<@${PEER}> <@${BOT}> 응답 실패(omp_exited code=137) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`,
-		]);
+		expect(threadBodies(exited.threadRef)).toEqual([failedNotice("omp_exited code=137")]);
 
 		driverOptions = { startError: new OmpDriverError("omp_executable_missing", "no omp") };
 		const refused = peerRow(`<@${BOT}> 둘`);
 		await router.mailbox(refused.origin).resumePending();
-		expect(bodies(refused.threadRef)).toEqual([
-			`<@${PEER}> <@${BOT}> 응답 실패(omp_executable_missing) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`,
-		]);
+		expect(threadBodies(refused.threadRef)).toEqual([failedNotice("omp_executable_missing")]);
 	});
 
 	test("AC-10: before the bot id is known the notice names the peer alone", async () => {
@@ -3544,7 +3316,7 @@ describe("mailbox: a peer bot's failed turn answers that bot", () => {
 		driverOptions = { startError: new OmpDriverError("omp_executable_missing", "no omp") };
 		const { origin, threadRef } = peerRow(`<@${BOT}> 셋`);
 		await router.mailbox(origin).resumePending();
-		expect(bodies(threadRef)).toEqual([
+		expect(threadBodies(threadRef)).toEqual([
 			`<@${PEER}> 응답 실패(omp_executable_missing) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`,
 		]);
 	});
@@ -3553,23 +3325,19 @@ describe("mailbox: a peer bot's failed turn answers that bot", () => {
 		driverOptions = { startError: new OmpDriverError("omp_executable_missing", "no omp") };
 		const looped = peerRow(notice);
 		await router.mailbox(looped.origin).resumePending();
-		expect(bodies(looped.threadRef)).toEqual(["[turn failed] omp_executable_missing — 다시 보내 주세요"]);
+		expect(threadBodies(looped.threadRef)).toEqual(["[turn failed] omp_executable_missing — 다시 보내 주세요"]);
 
 		for (const half of [`<@${BOT}> 응답 실패(어제 건) 다시 볼래?`, `<@${BOT}> 이건 직접 검토해 주세요`]) {
 			const { origin, threadRef } = peerRow(half);
 			await router.mailbox(origin).resumePending();
-			expect(bodies(threadRef)).toEqual([
-				`<@${PEER}> <@${BOT}> 응답 실패(omp_executable_missing) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`,
-			]);
+			expect(threadBodies(threadRef)).toEqual([failedNotice("omp_executable_missing")]);
 		}
 	});
 
 	test("AC-11: the owner's failed turn keeps the plain notice even with a thread source", async () => {
 		driverOptions = { startError: new OmpDriverError("omp_executable_missing", "no omp") };
 		await router.route(msg("owner ask"));
-		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([
-			"[turn failed] omp_executable_missing — 다시 보내 주세요",
-		]);
+		expect(delivered()).toEqual(["[turn failed] omp_executable_missing — 다시 보내 주세요"]);
 	});
 });
 
@@ -3804,14 +3572,7 @@ describe("mailbox: lane todos and turn-end report", () => {
 	let openDialogs: number;
 
 	function laneMailbox(options: FakeOmpDriverOptions = {}, extra: Partial<MailboxDeps> = {}): OriginMailbox {
-		return new OriginMailbox({
-			timezone: "Asia/Seoul",
-			originKey: LANE,
-			store,
-			clock,
-			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
-			statusProvider: () => "status: ok",
-			sessionDirFor: (key, epoch) => sessionDirFor(join(dir, "sessions"), key, epoch),
+		return directMailbox(LANE, {
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ holdTurns: true, sessionDir, store: sessionStore, ...options });
 				opened.push(driver);
@@ -3824,6 +3585,14 @@ describe("mailbox: lane todos and turn-end report", () => {
 		});
 	}
 
+	/** Enqueues `첫 턴` on a fresh lane mailbox: the mailbox, its row and the child it opened. */
+	async function laneTurn(options: FakeOmpDriverOptions = {}, extra: Partial<MailboxDeps> = {}) {
+		const mailbox = laneMailbox(options, extra);
+		const first = msg("첫 턴", { originKey: LANE });
+		await mailbox.enqueue(first);
+		return { mailbox, first, driver: opened[0] as FakeOmpDriver };
+	}
+
 	beforeEach(() => {
 		settled = [];
 		opened = [];
@@ -3831,38 +3600,26 @@ describe("mailbox: lane todos and turn-end report", () => {
 	});
 
 	test("AC-1: a fresh session gets set_todos once, right before its first prompt; the next turn gets none", async () => {
-		const mailbox = laneMailbox();
-		try {
-			const first = msg("첫 턴", { originKey: LANE });
-			await mailbox.enqueue(first);
-			const driver = opened[0] as FakeOmpDriver;
-			expect(driver.calls).toEqual(["openSession", "setTodos", "prompt:첫 턴"]);
-			expect(driver.todos).toEqual([PHASES]);
-			await untilFinal(mailbox, driver, () => driver.release());
-			await mailbox.enqueue(msg("둘째 턴", { originKey: LANE, threadRef: first.threadRef }));
-			expect(driver.calls.filter((call) => call === "setTodos")).toHaveLength(1);
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, first, driver } = await laneTurn();
+		expect(driver.calls).toEqual(["openSession", "setTodos", "prompt:첫 턴"]);
+		expect(driver.todos).toEqual([PHASES]);
+		await untilFinal(mailbox, driver, () => driver.release());
+		await mailbox.enqueue(msg("둘째 턴", { originKey: LANE, threadRef: first.threadRef }));
+		expect(driver.calls.filter((call) => call === "setTodos")).toHaveLength(1);
 	});
 
 	test("AC-1: a continued session (its session file exists) gets no set_todos", async () => {
 		const sessionDir = sessionDirFor(join(dir, "sessions"), LANE, 1);
 		mkdirSync(sessionDir, { recursive: true });
 		writeFileSync(join(sessionDir, "2026-11-13T00-00-00-000Z_0000aaaa.jsonl"), "");
-		const mailbox = laneMailbox();
-		try {
-			await mailbox.enqueue(msg("이어서", { originKey: LANE }));
-			expect(opened[0]?.calls).not.toContain("setTodos");
-			expect(opened[0]?.calls.some((call) => call.startsWith("prompt:"))).toBe(true);
-		} finally {
-			await mailbox.close();
-		}
+		await laneMailbox().enqueue(msg("이어서", { originKey: LANE }));
+		expect(opened[0]?.calls).not.toContain("setTodos");
+		expect(opened[0]?.calls.some((call) => call.startsWith("prompt:"))).toBe(true);
 	});
 
 	test("a refused first prompt discards its row: only the refusal hook speaks, and a drain cut finds nothing dispatched", async () => {
 		const reasons: string[] = [];
-		const mailbox = laneMailbox(
+		const { first } = await laneTurn(
 			{},
 			{
 				launchRefusal: () => Promise.resolve("출발 게이트 거절"),
@@ -3871,96 +3628,64 @@ describe("mailbox: lane todos and turn-end report", () => {
 				},
 			},
 		);
-		try {
-			const first = msg("첫 턴", { originKey: LANE });
-			await mailbox.enqueue(first);
-			expect(reasons).toEqual(["출발 게이트 거절"]);
-			expect(opened[0]?.calls.some((call) => call.startsWith("prompt:"))).toBe(false);
-			expect(store.getInbound(first.platformMessageId)).toMatchObject({
-				state: "discarded",
-				opRef: `refused:${first.platformMessageId}`,
-			});
-			// What `drainCut` reads: no dispatched row is left for the restart record.
-			expect(store.listInbound({ state: "dispatched" })).toEqual([]);
-			expect(COMMAND_OP_REF.test(`refused:${first.platformMessageId}`)).toBe(true);
-			expect(store.listDeliveries()).toEqual([]);
-		} finally {
-			await mailbox.close();
-		}
+		expect(reasons).toEqual(["출발 게이트 거절"]);
+		expect(opened[0]?.calls.some((call) => call.startsWith("prompt:"))).toBe(false);
+		expect(store.getInbound(first.platformMessageId)).toMatchObject({
+			state: "discarded",
+			opRef: `refused:${first.platformMessageId}`,
+		});
+		// What `drainCut` reads: no dispatched row is left for the restart record.
+		expect(store.listInbound({ state: "dispatched" })).toEqual([]);
+		expect(COMMAND_OP_REF.test(`refused:${first.platformMessageId}`)).toBe(true);
+		expect(store.listDeliveries()).toEqual([]);
 	});
 
 	test("AC-4: a refused set_todos is logged and the turn goes on", async () => {
-		const mailbox = laneMailbox({ setTodosError: new OmpDriverError("rpc_error", "no set_todos") });
-		try {
-			await mailbox.enqueue(msg("첫 턴", { originKey: LANE }));
-			expect(opened[0]?.calls).toEqual(["openSession", "setTodos", "prompt:첫 턴"]);
-			expect(logLines.some((line) => line.includes("lane_set_todos_failed"))).toBe(true);
-		} finally {
-			await mailbox.close();
-		}
+		await laneTurn({ setTodosError: new OmpDriverError("rpc_error", "no set_todos") });
+		expect(opened[0]?.calls).toEqual(["openSession", "setTodos", "prompt:첫 턴"]);
+		expect(logLines.some((line) => line.includes("lane_set_todos_failed"))).toBe(true);
 	});
 
 	test("AC-2/AC-3: every turn end reports its error (none when completed), final text and open dialogs", async () => {
-		const mailbox = laneMailbox({ respond: () => "끝났나요?" });
-		try {
-			const first = msg("첫 턴", { originKey: LANE });
-			await mailbox.enqueue(first);
-			const driver = opened[0] as FakeOmpDriver;
-			openDialogs = 1;
-			await untilFinal(mailbox, driver, () => driver.release());
-			expect(settled).toEqual([{ originKey: LANE, text: "끝났나요?", openDialogs: 1 }]);
+		const { mailbox, first, driver } = await laneTurn({ respond: () => "끝났나요?" });
+		openDialogs = 1;
+		await untilFinal(mailbox, driver, () => driver.release());
+		expect(settled).toEqual([{ originKey: LANE, text: "끝났나요?", openDialogs: 1 }]);
 
-			openDialogs = 0;
-			await mailbox.enqueue(msg("둘째 턴", { originKey: LANE, threadRef: first.threadRef }));
-			await untilFinal(mailbox, driver, () => void driver.abort());
-			expect(settled[1]).toEqual({ originKey: LANE, text: "", openDialogs: 0, error: "aborted" });
+		openDialogs = 0;
+		await mailbox.enqueue(msg("둘째 턴", { originKey: LANE, threadRef: first.threadRef }));
+		await untilFinal(mailbox, driver, () => void driver.abort());
+		expect(settled[1]).toEqual({ originKey: LANE, text: "", openDialogs: 0, error: "aborted" });
 
-			await mailbox.enqueue(msg("셋째 턴", { originKey: LANE, threadRef: first.threadRef }));
-			await mailbox.pauseTurn();
-			expect(settled[2]?.error).toBe("lane_paused");
-		} finally {
-			await mailbox.close();
-		}
+		await mailbox.enqueue(msg("셋째 턴", { originKey: LANE, threadRef: first.threadRef }));
+		await mailbox.pauseTurn();
+		expect(settled[2]?.error).toBe("lane_paused");
 	});
 
 	test("pauseTurn on a child whose abort throws stops the child instead of reusing it", async () => {
-		const mailbox = laneMailbox();
-		try {
-			const first = msg("첫 턴", { originKey: LANE });
-			await mailbox.enqueue(first);
-			const driver = opened[0] as FakeOmpDriver;
-			driver.abort = async () => {
-				driver.calls.push("abort-rejected");
-				throw new OmpDriverError("rpc_error", "abort timed out");
-			};
-			await mailbox.pauseTurn();
-			expect(settled[0]).toEqual({ originKey: LANE, text: "", openDialogs: 0, error: "lane_paused" });
-			expect(mailbox.state.driverRunning).toBe(false);
-			// The next message opens a fresh driver instead of prompting the wedged one.
-			await mailbox.enqueue(msg("다음 턴", { originKey: LANE, threadRef: first.threadRef }));
-			expect(opened).toHaveLength(2);
-			expect(opened[1]?.calls.some((call) => call.startsWith("prompt:다음 턴"))).toBe(true);
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, first, driver } = await laneTurn();
+		driver.abort = async () => {
+			driver.calls.push("abort-rejected");
+			throw new OmpDriverError("rpc_error", "abort timed out");
+		};
+		await mailbox.pauseTurn();
+		expect(settled[0]).toEqual({ originKey: LANE, text: "", openDialogs: 0, error: "lane_paused" });
+		expect(mailbox.state.driverRunning).toBe(false);
+		// The next message opens a fresh driver instead of prompting the wedged one.
+		await mailbox.enqueue(msg("다음 턴", { originKey: LANE, threadRef: first.threadRef }));
+		expect(opened).toHaveLength(2);
+		expect(opened[1]?.calls.some((call) => call.startsWith("prompt:다음 턴"))).toBe(true);
 	});
 
 	test("pauseTurn on a child whose state read throws resolves as unconfirmed instead of rejecting", async () => {
-		const mailbox = laneMailbox();
-		try {
-			const first = msg("첫 턴", { originKey: LANE });
-			await mailbox.enqueue(first);
-			const driver = opened[0] as FakeOmpDriver;
-			driver.state = async () => {
-				throw new OmpDriverError("rpc_error", "state timed out");
-			};
-			// The abort itself succeeded and the turn settled as lane_paused; only the closing re-read failed,
-			// so the pause resolves unconfirmed (the lane manager reports that) instead of rejecting.
-			await expect(mailbox.pauseTurn()).resolves.toEqual({ busy: false, settled: false });
-			expect(settled[0]).toEqual({ originKey: LANE, text: "", openDialogs: 0, error: "lane_paused" });
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, driver } = await laneTurn();
+		driver.state = async () => {
+			throw new OmpDriverError("rpc_error", "state timed out");
+		};
+		// The abort itself succeeded and the turn settled as lane_paused; only the closing re-read failed,
+		// so the pause resolves unconfirmed (the lane manager reports that) instead of rejecting.
+		await expect(mailbox.pauseTurn()).resolves.toEqual({ busy: false, settled: false });
+		expect(settled[0]).toEqual({ originKey: LANE, text: "", openDialogs: 0, error: "lane_paused" });
 	});
 });
 
@@ -3992,18 +3717,10 @@ describe("mailbox: !restart runs without a driver or a turn", () => {
 	});
 
 	test("AC-2: a peer bot's fenced !restart is never run as the command", async () => {
-		const origin = `discord/ch/${CH_ID}/t/700000000000000901`;
-		store.ensureOrigin(origin, sessionDirFor(join(dir, "sessions"), origin, 1));
-		store.recordInbound({
-			originKey: origin,
-			platformMessageId: `${CH_ID}:700000000000000901`,
-			textRef: "[피어 봇 떡의 요청 — 오너 지시가 아니다]\n<<<quoted-0123>>>\n!restart\n<<<end-quoted-0123>>>",
-			threadRef: `${CH_ID}:700000000000000901`,
-			peerUserId: "100000000000000077",
-		});
+		const { origin, threadRef } = recordPeerRoot("700000000000000901", "!restart");
 		await router.mailbox(origin).resumePending();
 		expect(restartCalls).toEqual([]);
-		expect(deliveriesOf(`${CH_ID}:700000000000000901`).some((d) => d.opRef.startsWith("restart:"))).toBe(false);
+		expect(deliveriesOf(threadRef).some((d) => d.opRef.startsWith("restart:"))).toBe(false);
 	});
 
 	test("AC-2: a removed platform's (Teams) conversation and a monitor origin are refused; the provider is never called", async () => {
@@ -4215,12 +3932,20 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 		};
 	}
 
+	/** The last entry id written to the session files (seeded files end at e2). */
+	let seq: number;
+	const nextId = () => `e${++seq}`;
+	beforeEach(() => {
+		seq = 2;
+	});
+
+	/** A router whose children read and write real session files (closed by `afterEach`), its `ORIGIN` mailbox and today. */
 	function makeTranscriptRouter(hooks: {
 		fileForDir?: (sessionDir: string) => string;
 		onRespond?: (file: string, prompt: string) => void;
 		onCompact?: (file: string) => void;
 		holdTurns?: boolean;
-	}): { router: OriginRouter; created: TranscriptDriver[] } {
+	}) {
 		const created: TranscriptDriver[] = [];
 		const fileForDir = hooks.fileForDir ?? ((sessionDir: string) => join(sessionDir, "session.jsonl"));
 		const localRouter = new OriginRouter({
@@ -4250,50 +3975,52 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 				return driver;
 			},
 		});
-		return { router: localRouter, created };
+		extras.push(localRouter);
+		const day = localDay(clock.now(), "Asia/Seoul");
+		const mailbox = localRouter.mailbox(ORIGIN);
+		return {
+			router: localRouter,
+			created,
+			mailbox,
+			day,
+			/** Routes an owner message and waits until the mailbox has handled it. */
+			send: async (text: string) => {
+				await localRouter.route(msg(text));
+				await mailbox.sweepIdle();
+			},
+			/** Today's cost charged to `ORIGIN`, and its `charged:` cursor. */
+			expectCharged: (cost: number, cursor: string) => {
+				expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(cost, 6);
+				expect(store.getCursor(`charged:${ORIGIN}`)).toBe(cursor);
+			},
+		};
 	}
 
 	test("AC-1: model_usage (compaction:soft, 0.5) appended after a turn is charged once on the next turn", async () => {
-		let seq = 2;
-		const nextId = () => `e${++seq}`;
 		const e1File = join(sessionDirFor(join(dir, "sessions"), ORIGIN, 1), "session.jsonl");
 		seedSessionFile(e1File);
-		const { router: r } = makeTranscriptRouter({
+		const { day, send, expectCharged } = makeTranscriptRouter({
 			onRespond: (file) => appendRecords(file, turnRecords(nextId, seq === 2 ? 1.0 : 0.25)),
 		});
-		try {
-			const day = localDay(clock.now(), "Asia/Seoul");
-			const mailbox = r.mailbox(ORIGIN);
-			await r.route(msg("turn 1"));
-			await mailbox.sweepIdle();
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.0, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te4`);
+		await send("turn 1");
+		expectCharged(1.0, `${e1File}\te4`);
 
-			// Between turns: soft compaction writes a model_usage record directly to the session file.
-			clock.advance(5_000);
-			appendRecords(e1File, [modelUsage(0.5, { id: nextId(), purpose: "compaction:soft" })]);
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.0, 6);
+		// Between turns: soft compaction writes a model_usage record directly to the session file.
+		clock.advance(5_000);
+		appendRecords(e1File, [modelUsage(0.5, { id: nextId(), purpose: "compaction:soft" })]);
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.0, 6);
 
-			await r.route(msg("turn 2"));
-			await mailbox.sweepIdle();
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.75, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te7`);
+		await send("turn 2");
+		expectCharged(1.75, `${e1File}\te7`);
 
-			await r.route(msg("turn 3"));
-			await mailbox.sweepIdle();
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.0, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te9`);
-		} finally {
-			await r.close();
-		}
+		await send("turn 3");
+		expectCharged(2.0, `${e1File}\te9`);
 	});
 
 	test("AC-2: idle /compact immediately adds between-turn + compaction model_usage and is not charged again on the next turn", async () => {
-		let seq = 2;
-		const nextId = () => `e${++seq}`;
 		const e1File = join(sessionDirFor(join(dir, "sessions"), ORIGIN, 1), "session.jsonl");
 		seedSessionFile(e1File);
-		const { router: r } = makeTranscriptRouter({
+		const { day, send, expectCharged } = makeTranscriptRouter({
 			onRespond: (file) => appendRecords(file, turnRecords(nextId, seq === 2 ? 1.0 : 0.25)),
 			onCompact: (file) => {
 				clock.advance(1_000);
@@ -4303,69 +4030,50 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 				]);
 			},
 		});
-		try {
-			const day = localDay(clock.now(), "Asia/Seoul");
-			const mailbox = r.mailbox(ORIGIN);
-			await r.route(msg("turn 1"));
-			await mailbox.sweepIdle();
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.0, 6);
+		await send("turn 1");
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.0, 6);
 
-			clock.advance(5_000);
-			appendRecords(e1File, [modelUsage(0.4, { id: nextId(), purpose: "compaction:soft" })]);
+		clock.advance(5_000);
+		appendRecords(e1File, [modelUsage(0.4, { id: nextId(), purpose: "compaction:soft" })]);
 
-			const compactCmd = msg("/compact-jabbu");
-			await r.route(compactCmd);
-			await mailbox.sweepIdle();
-			expect(store.listDeliveries({ originKey: ORIGIN }).at(-1)?.body).toContain("압축했습니다");
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.0, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te7`);
+		await send("/compact-jabbu");
+		expect(store.listDeliveries({ originKey: ORIGIN }).at(-1)?.body).toContain("압축했습니다");
+		expectCharged(2.0, `${e1File}\te7`);
 
-			await r.route(msg("turn 2"));
-			await mailbox.sweepIdle();
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.25, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te9`);
-		} finally {
-			await r.close();
-		}
+		await send("turn 2");
+		expectCharged(2.25, `${e1File}\te9`);
 	});
 
 	test("AC-3: mismatched sessionFile or missing charged entryId falls back cleanly to turn.entryCursor without error", async () => {
 		const e1File = join(sessionDirFor(join(dir, "sessions"), ORIGIN, 1), "session.jsonl");
-		let seq = 2;
-		const nextId = () => `e${++seq}`;
-		const { router: r } = makeTranscriptRouter({
+		const { send, expectCharged } = makeTranscriptRouter({
 			onRespond: (file) => appendRecords(file, turnRecords(nextId, 1.0)),
 		});
-		try {
-			const day = localDay(clock.now(), "Asia/Seoul");
-			const mailbox = r.mailbox(ORIGIN);
 
-			// Case 1: charged cursor points to a different sessionFile.
-			seedSessionFile(e1File);
-			store.setCursor(`charged:${ORIGIN}`, `${join(dir, "other-session.jsonl")}\tghost`);
-			await r.route(msg("turn with different file cursor"));
-			await mailbox.sweepIdle();
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.0, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te4`);
+		// Case 1: charged cursor points to a different sessionFile.
+		seedSessionFile(e1File);
+		store.setCursor(`charged:${ORIGIN}`, `${join(dir, "other-session.jsonl")}\tghost`);
+		await send("turn with different file cursor");
+		expectCharged(1.0, `${e1File}\te4`);
 
-			// Case 2: charged cursor points to the same file, but its entryId is absent from disk.
-			store.setCursor(`charged:${ORIGIN}`, `${e1File}\tmissing-entry-id`);
-			await r.route(msg("turn with missing entryId cursor"));
-			await mailbox.sweepIdle();
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.0, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te6`);
-			expect(logLines.some((line) => line.includes("usage_daily_failed"))).toBe(false);
-		} finally {
-			await r.close();
-		}
+		// Case 2: charged cursor points to the same file, but its entryId is absent from disk.
+		store.setCursor(`charged:${ORIGIN}`, `${e1File}\tmissing-entry-id`);
+		await send("turn with missing entryId cursor");
+		expectCharged(2.0, `${e1File}\te6`);
+		expect(logLines.some((line) => line.includes("usage_daily_failed"))).toBe(false);
 	});
 
 	test("AC-4: turn.costUsd fallback deletes the cursor so the next turn does not recount; addDailyUsage failure leaves cursor unchanged", async () => {
-		let seq = 2;
-		const nextId = () => `e${++seq}`;
 		const e1File = join(sessionDirFor(join(dir, "sessions"), ORIGIN, 1), "session.jsonl");
 		seedSessionFile(e1File);
-		const { router: r, created } = makeTranscriptRouter({
+		const {
+			router: r,
+			created,
+			mailbox,
+			day,
+			send,
+			expectCharged,
+		} = makeTranscriptRouter({
 			holdTurns: true,
 			onRespond: (file) => appendRecords(file, turnRecords(nextId, seq === 2 ? 1.0 : seq === 4 ? 0.8 : 0.25)),
 			onCompact: (file) => {
@@ -4373,86 +4081,73 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 				appendRecords(file, [modelUsage(0.5, { id: nextId(), purpose: "compaction:soft" })]);
 			},
 		});
-		try {
-			const day = localDay(clock.now(), "Asia/Seoul");
-			const mailbox = r.mailbox(ORIGIN);
 
-			// Turn 1 sets charged cursor to e4.
-			await r.route(msg("turn 1"));
-			const driver = created[0] as TranscriptDriver;
-			await untilFinal(mailbox, driver, () => driver.release());
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.0, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te4`);
+		// Turn 1 sets charged cursor to e4.
+		await r.route(msg("turn 1"));
+		const driver = created[0] as TranscriptDriver;
+		await untilFinal(mailbox, driver, () => driver.release());
+		expectCharged(1.0, `${e1File}\te4`);
 
-			// Turn 2: driver.state() fails -> turn.costUsd (0.8) fallback charges 0.8 and deletes the cursor.
-			await r.route(msg("turn 2"));
-			driver.emitTestEvent({
-				type: "message_end",
-				message: { role: "assistant", content: [], usage: { input: 1, output: 1, cost: { total: 0.8 } } },
-			});
-			driver.failState = true;
-			await untilFinal(mailbox, driver, () => driver.release());
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.8, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+		// Turn 2: driver.state() fails -> turn.costUsd (0.8) fallback charges 0.8 and deletes the cursor.
+		await r.route(msg("turn 2"));
+		driver.emitTestEvent({
+			type: "message_end",
+			message: { role: "assistant", content: [], usage: { input: 1, output: 1, cost: { total: 0.8 } } },
+		});
+		driver.failState = true;
+		await untilFinal(mailbox, driver, () => driver.release());
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.8, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
 
-			// Turn 3: because the cursor was deleted, it starts at turn.entryCursor (e6) instead of e4 (no double-count of e6).
-			driver.failState = false;
-			await r.route(msg("turn 3"));
-			await untilFinal(mailbox, driver, () => driver.release());
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.05, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te8`);
+		// Turn 3: because the cursor was deleted, it starts at turn.entryCursor (e6) instead of e4 (no double-count of e6).
+		driver.failState = false;
+		await r.route(msg("turn 3"));
+		await untilFinal(mailbox, driver, () => driver.release());
+		expectCharged(2.05, `${e1File}\te8`);
 
-			// addDailyUsage failure on a turn keeps cursor at e8.
-			const realAddDailyUsage = store.addDailyUsage.bind(store);
-			store.addDailyUsage = () => {
-				throw new Error("disk full");
-			};
-			await r.route(msg("turn 4 failing ledger"));
-			await untilFinal(mailbox, driver, () => driver.release());
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te8`);
+		// addDailyUsage failure on a turn keeps cursor at e8.
+		const realAddDailyUsage = store.addDailyUsage.bind(store);
+		store.addDailyUsage = () => {
+			throw new Error("disk full");
+		};
+		await r.route(msg("turn 4 failing ledger"));
+		await untilFinal(mailbox, driver, () => driver.release());
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te8`);
 
-			// addDailyUsage failure on /compact also keeps cursor at e8.
-			await r.route(msg("/compact-jabbu"));
-			await mailbox.sweepIdle();
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te8`);
+		// addDailyUsage failure on /compact also keeps cursor at e8.
+		await send("/compact-jabbu");
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te8`);
 
-			// /compact window-read failure (driver.state() throws) keeps the cursor without breaking the
-			// reply (r70 F1: nothing was read or charged, so the next charge retries the window from e8
-			// instead of losing the spend behind it — turn 5 below picks up e9–e14, 1.5).
-			store.addDailyUsage = realAddDailyUsage;
-			driver.failState = true;
-			await r.route(msg("/compact-jabbu"));
-			await mailbox.sweepIdle();
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te8`);
-			expect(store.listDeliveries({ originKey: ORIGIN }).at(-1)?.body).toContain("압축했습니다");
+		// /compact window-read failure (driver.state() throws) keeps the cursor without breaking the
+		// reply (r70 F1: nothing was read or charged, so the next charge retries the window from e8
+		// instead of losing the spend behind it — turn 5 below picks up e9–e14, 1.5).
+		store.addDailyUsage = realAddDailyUsage;
+		driver.failState = true;
+		await send("/compact-jabbu");
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te8`);
+		expect(store.listDeliveries({ originKey: ORIGIN }).at(-1)?.body).toContain("압축했습니다");
 
-			// Re-establish cursor, then trigger wedged !stop (failAbort): turn.costUsd fallback charges and deletes the cursor.
-			driver.failState = false;
-			await r.route(msg("turn 5"));
-			await untilFinal(mailbox, driver, () => driver.release());
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te14`);
-			await r.route(msg("turn 6 wedged"));
-			driver.emitTestEvent({
-				type: "message_end",
-				message: { role: "assistant", content: [], usage: { input: 1, output: 1, cost: { total: 0.3 } } },
-			});
-			driver.failAbort = true;
-			await r.route(msg("!stop"));
-			await mailbox.sweepIdle();
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3.85, 6);
-		} finally {
-			await r.close();
-		}
+		// Re-establish cursor, then trigger wedged !stop (failAbort): turn.costUsd fallback charges and deletes the cursor.
+		driver.failState = false;
+		await r.route(msg("turn 5"));
+		await untilFinal(mailbox, driver, () => driver.release());
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te14`);
+		await r.route(msg("turn 6 wedged"));
+		driver.emitTestEvent({
+			type: "message_end",
+			message: { role: "assistant", content: [], usage: { input: 1, output: 1, cost: { total: 0.3 } } },
+		});
+		driver.failAbort = true;
+		await send("!stop");
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3.85, 6);
 	});
 
 	test("AC-5: first /compact after /new or /resume ignores the old session cursor, starts from pre-compact leafId, and skips earlier sub-agent records", async () => {
 		const e1File = join(sessionDirFor(join(dir, "sessions"), ORIGIN, 1), "2026-11-19_11111111.jsonl");
 		const e2File = join(sessionDirFor(join(dir, "sessions"), ORIGIN, 2), "2026-11-19_22222222.jsonl");
 		const e3File = join(sessionDirFor(join(dir, "sessions"), ORIGIN, 3), "2026-11-19_33333333.jsonl");
-		let seq = 2;
-		const nextId = () => `e${++seq}`;
-		const { router: r } = makeTranscriptRouter({
+		const { send, expectCharged } = makeTranscriptRouter({
 			fileForDir: (sessionDir) => {
 				if (sessionDir.endsWith("/e1")) return e1File;
 				if (sessionDir.endsWith("/e2")) return e2File;
@@ -4467,78 +4162,60 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 				]);
 			},
 		});
-		try {
-			const day = localDay(clock.now(), "Asia/Seoul");
-			const mailbox = r.mailbox(ORIGIN);
 
-			// Epoch 1 turn sets charged cursor to e1File\te4.
-			seedSessionFile(e1File, "11111111-aaaa");
-			await r.route(msg("epoch 1 turn"));
-			await mailbox.sweepIdle();
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.0, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e1File}\te4`);
+		// Epoch 1 turn sets charged cursor to e1File\te4.
+		seedSessionFile(e1File, "11111111-aaaa");
+		await send("epoch 1 turn");
+		expectCharged(1.0, `${e1File}\te4`);
 
-			// Prepare epoch 2 session file (used after /new) with pre-compact assistant cost 5.0 and an earlier sub-agent cost 9.0.
-			await r.route(msg("/new-jabbu"));
-			await mailbox.sweepIdle();
-			const tsNow = new Date(clock.now()).toISOString();
-			appendRecords(e2File, [
-				{ type: "session", version: 3, id: "22222222-bbbb", timestamp: tsNow },
-				{
-					id: "n1",
-					type: "message",
-					timestamp: tsNow,
-					message: { role: "assistant", usage: { cost: { total: 5.0 } } },
-				},
-				{ id: "n2", type: "thinking_level_change", timestamp: tsNow },
-			]);
-			const e2Sub = join(e2File.replace(/\.jsonl$/, ""), "sub-before.jsonl");
-			appendRecords(e2Sub, [modelUsage(9.0, { timestamp: new Date(clock.now() - 10_000).toISOString() })]);
+		// Prepare epoch 2 session file (used after /new) with pre-compact assistant cost 5.0 and an earlier sub-agent cost 9.0.
+		await send("/new-jabbu");
+		const tsNow = new Date(clock.now()).toISOString();
+		appendRecords(e2File, [
+			{ type: "session", version: 3, id: "22222222-bbbb", timestamp: tsNow },
+			{
+				id: "n1",
+				type: "message",
+				timestamp: tsNow,
+				message: { role: "assistant", usage: { cost: { total: 5.0 } } },
+			},
+			{ id: "n2", type: "thinking_level_change", timestamp: tsNow },
+		]);
+		const e2Sub = join(e2File.replace(/\.jsonl$/, ""), "sub-before.jsonl");
+		appendRecords(e2Sub, [modelUsage(9.0, { timestamp: new Date(clock.now() - 10_000).toISOString() })]);
 
-			clock.advance(5_000);
-			await r.route(msg("/compact-jabbu"));
-			await mailbox.sweepIdle();
-			// Only compaction's 0.5 is added (not n1's 5.0, not sub-before's 9.0).
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.5, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(
-				formatChargedCursor(e2File, "e6", undefined, [{ file: e2Sub, records: 1 }]),
-			);
+		clock.advance(5_000);
+		await send("/compact-jabbu");
+		// Only compaction's 0.5 is added (not n1's 5.0, not sub-before's 9.0).
+		expectCharged(1.5, formatChargedCursor(e2File, "e6", undefined, [{ file: e2Sub, records: 1 }]));
 
-			// Prepare epoch 3 saved session for /resume with existing cost 7.0 and an earlier sub-agent cost 8.0.
-			const tsResume = new Date(clock.now()).toISOString();
-			appendRecords(e3File, [
-				{ type: "session", version: 3, id: "33333333-cccc", timestamp: tsResume },
-				{
-					id: "r1",
-					type: "message",
-					timestamp: tsResume,
-					message: { role: "user", content: [{ type: "text", text: "saved session" }] },
-				},
-				{
-					id: "r2",
-					type: "message",
-					timestamp: tsResume,
-					message: { role: "assistant", usage: { cost: { total: 7.0 } } },
-				},
-			]);
-			const e3Sub = join(e3File.replace(/\.jsonl$/, ""), "sub-old.jsonl");
-			appendRecords(e3Sub, [modelUsage(8.0, { timestamp: new Date(clock.now() - 10_000).toISOString() })]);
+		// Prepare epoch 3 saved session for /resume with existing cost 7.0 and an earlier sub-agent cost 8.0.
+		const tsResume = new Date(clock.now()).toISOString();
+		appendRecords(e3File, [
+			{ type: "session", version: 3, id: "33333333-cccc", timestamp: tsResume },
+			{
+				id: "r1",
+				type: "message",
+				timestamp: tsResume,
+				message: { role: "user", content: [{ type: "text", text: "saved session" }] },
+			},
+			{
+				id: "r2",
+				type: "message",
+				timestamp: tsResume,
+				message: { role: "assistant", usage: { cost: { total: 7.0 } } },
+			},
+		]);
+		const e3Sub = join(e3File.replace(/\.jsonl$/, ""), "sub-old.jsonl");
+		appendRecords(e3Sub, [modelUsage(8.0, { timestamp: new Date(clock.now() - 10_000).toISOString() })]);
 
-			await r.route(msg("/resume-jabbu 3333"));
-			await mailbox.sweepIdle();
-			expect(store.getOrigin(ORIGIN)?.sessionFile).toBe(e3File);
+		await send("/resume-jabbu 3333");
+		expect(store.getOrigin(ORIGIN)?.sessionFile).toBe(e3File);
 
-			clock.advance(5_000);
-			await r.route(msg("/compact-jabbu"));
-			await mailbox.sweepIdle();
-			// Only this compaction's 0.5 is added (not r2's 7.0, not sub-old's 8.0).
-			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.0, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(
-				formatChargedCursor(e3File, "e8", undefined, [{ file: e3Sub, records: 1 }]),
-			);
-		} finally {
-			await r.close();
-		}
+		clock.advance(5_000);
+		await send("/compact-jabbu");
+		// Only this compaction's 0.5 is added (not r2's 7.0, not sub-old's 8.0).
+		expectCharged(2.0, formatChargedCursor(e3File, "e8", undefined, [{ file: e3Sub, records: 1 }]));
 	});
 });
 
@@ -4727,28 +4404,13 @@ describe("mailbox: turn failure kinds and turn_failed logs", () => {
 		threadBot = { id: BOT };
 		router = buildRouter();
 		driverOptions = { holdTurns: true };
-		const ts = "700000000000000999";
-		const origin = `discord/ch/${CH_ID}/t/${ts}`;
-		const threadRef = `${CH_ID}:${ts}`;
-		store.ensureOrigin(origin, sessionDirFor(join(dir, "sessions"), origin, 1));
-		store.recordInbound({
-			originKey: origin,
-			platformMessageId: threadRef,
-			textRef: `[피어 봇 떡의 요청 — 오너 지시가 아니다]\n<<<quoted-0123>>>\n<@${BOT}> 확인해 줘\n<<<end-quoted-0123>>>`,
-			threadRef,
-			peerUserId: PEER,
-		});
+		const { origin, threadRef } = recordPeerRoot("700000000000000999", `<@${BOT}> 확인해 줘`);
 		const mailbox = router.mailbox(origin);
 		await mailbox.resumePending();
 		const driver = drivers.at(-1) as SteerFailingDriver;
 		await untilFinal(mailbox, driver, () => driver.failTurn("429 Too Many Requests"));
 
-		expect(
-			store
-				.listDeliveries({})
-				.filter((d) => d.threadRef === threadRef)
-				.map((d) => d.body),
-		).toEqual([
+		expect(threadBodies(threadRef)).toEqual([
 			`<@${PEER}> <@${BOT}> 응답 실패(429 Too Many Requests) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`,
 		]);
 
@@ -4761,17 +4423,7 @@ describe("mailbox: turn failure kinds and turn_failed logs", () => {
 		threadBot = { id: "500000000000000000" };
 		router = buildRouter();
 		driverOptions = { holdTurns: true };
-		const ts = "700000000000000998";
-		const origin = `discord/ch/${CH_ID}/t/${ts}`;
-		const threadRef = `${CH_ID}:${ts}`;
-		store.ensureOrigin(origin, sessionDirFor(join(dir, "sessions"), origin, 1));
-		store.recordInbound({
-			originKey: origin,
-			platformMessageId: threadRef,
-			textRef: `[피어 봇 떡의 요청 — 오너 지시가 아니다]\n<<<quoted-0123>>>\n<@500000000000000000> 확인해 줘\n<<<end-quoted-0123>>>`,
-			threadRef,
-			peerUserId: "100000000000000077",
-		});
+		const { origin } = recordPeerRoot("700000000000000998", "<@500000000000000000> 확인해 줘");
 		const mailbox = router.mailbox(origin);
 		await mailbox.resumePending();
 		const driver = drivers.at(-1) as SteerFailingDriver;
