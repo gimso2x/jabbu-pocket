@@ -70,6 +70,8 @@ export const RESTART_FIELDS = [
 	"herdr",
 	// Read only when the `jabbu-pocket dashboard` service starts.
 	"dashboard",
+	// The adapter builds the title generator once, at construction (`threadTitleFromConfig`).
+	"threadTitle",
 ] as const satisfies ReadonlyArray<keyof JabbuConfig>;
 
 /**
