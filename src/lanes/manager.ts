@@ -26,6 +26,7 @@ import type {
 	LaneQa,
 	LaneReview,
 } from "../store/lane-meta";
+import { isRetryableReviewFormatFailure } from "../store/lane-meta";
 import type { LaneReservation, LaneRow, LaneStatus } from "../store/lane-rows";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
 import { type TaskChecksRun, taskChecksOf } from "../tasks/checker";
@@ -237,8 +238,9 @@ export class LaneManager {
 	/** Lanes whose run QA is running: its abort switch and when its run (not the announce after it) has ended.
 	 * A landing, discard or `!reopen` aborts it first. */
 	readonly #qaRunning = new Map<string, { abort: AbortController; ended: Promise<void> }>();
-	/** One review or QA at a time across all lanes (and the [TASK] gate when the daemon shares its slot). */
+	/** The review slot (two at once) and the QA's own (one at a time: a QA clears every copy in `qa-worktrees` when it starts). */
 	readonly #reviewSlot: GateSlot;
+	readonly #qaSlot: GateSlot;
 	/** Lanes whose channel was found unregistered by a draw: the skip is logged once per lane per process. */
 	readonly #unroutableWarned = new Set<string>();
 	/** Origins whose lane worktree is under an operation that forbids turns — a core rebase, or a discard removing it (the two never overlap: both hold `#landing`, and `discard` refuses under it). Their mailbox holds its rows (`isCoreRebasing`). */
@@ -255,6 +257,7 @@ export class LaneManager {
 		this.#deps = deps;
 		this.#max = deps.maxLanes ?? DEFAULT_MAX_LANES;
 		this.#reviewSlot = deps.gateSlot ?? createGateSlot();
+		this.#qaSlot = deps.qaSlot ?? this.#reviewSlot;
 		this.#ops = deps.hostOps ?? createTaskHostOps();
 		const ops = this.#ops;
 		this.#land = deps.land ?? createLaneLander({ removeWorktree: (input) => ops.removeWorktree(input) });
@@ -286,11 +289,11 @@ export class LaneManager {
 			sync: (row, reason) => this.#sync(row, reason),
 			recordFollowups: (lane) => this.#recordFollowups(lane),
 		};
-		// QA copies a stop or crash left behind go at start, in the review slot so no QA starts before they are gone.
+		// QA copies a stop or crash left behind go at start, in the QA slot so no QA starts before they are gone.
 		const qaDir = deps.qaWorktreesDir;
 		if (qaDir !== undefined)
 			this.#spawn("qa-worktrees", async () => {
-				const free = await this.#reviewSlot();
+				const free = await this.#qaSlot();
 				try {
 					await cleanQaWorktrees(qaDir, deps.reviewer?.git, deps.log);
 				} finally {
@@ -1540,11 +1543,13 @@ export class LaneManager {
 				// A lane in the confident band is held back by its risk only until its review: judge it at that band's top.
 				const band = confidentBand(lane.meta.risk, policy);
 				const gate = band === undefined ? withoutReceipts : { ...withoutReceipts, maxRisk: band.maxRisk };
-				// Only a lane the review alone holds back is reviewed, and one commit only once (a restart keeps the receipt).
+				// Only a lane the review alone holds back is reviewed, one commit once; a malformed VERDICT line gets one retry.
 				if (
 					review !== undefined &&
 					held.length === 0 &&
-					(lane.meta.review?.sha !== lane.meta.sha || reviewStale !== undefined) &&
+					(lane.meta.review?.sha !== lane.meta.sha ||
+						reviewStale !== undefined ||
+						isRetryableReviewFormatFailure(lane.meta.review, lane.meta.sha)) &&
 					laneLandBlockers(lane, gate, matched, frozen, now, prMode).length === 0
 				) {
 					// Up to 30 minutes: in the background, so the tick that announces never waits for it.
@@ -1678,7 +1683,7 @@ export class LaneManager {
 					detail: `${receipt.confidence === undefined ? label : `${label} ${formatConfidence(receipt.confidence)}`} · ${receipt.model}${staleReason === undefined ? "" : ` · 재검사(${staleReason})`}`,
 					sha: receipt.sha,
 				},
-				{ review: receipt },
+				{ review: { ...receipt, attempts: current?.meta.review?.sha === receipt.sha ? 2 : 1 } },
 			);
 			log.info("lane_reviewed", {
 				lane: name,
@@ -1706,10 +1711,10 @@ export class LaneManager {
 	}
 
 	/**
-	 * Runs the QA of the closed lane's claim commit (in the review slot: one review or QA at a time) and records its
-	 * receipt, then announces the lane again with it. An aborted QA (a landing, a discard, `!reopen`, `stop()`) records
-	 * nothing, and neither does one whose lane was landed or moved to another commit meanwhile: the lane is read again
-	 * right before the write.
+	 * Runs the QA of the closed lane's claim commit (in the QA slot: one QA at a time while reviews keep their own
+	 * wider one) and records its receipt, then announces the lane again with it. An aborted QA (a landing, a discard,
+	 * `!reopen`, `stop()`) records nothing, and neither does one whose lane was landed or moved to another commit
+	 * meanwhile: the lane is read again right before the write.
 	 */
 	async #qa(
 		name: string,
@@ -1722,7 +1727,7 @@ export class LaneManager {
 		let recorded = false;
 		try {
 			let receipt: LaneQa;
-			const slot = this.#reviewSlot();
+			const slot = this.#qaSlot();
 			const free = await untilAborted(slot, abort.signal);
 			if (free === undefined) {
 				// Aborted while waiting: the place in the queue is taken already, so it is given back when it comes.
