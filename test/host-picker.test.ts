@@ -817,7 +817,6 @@ describe("host-picker invariants", () => {
 		expect(ssh.passed).toBe(true);
 	});
 
-
 	test("herdr host without a runtime still counts omp sessions (r73 F1)", () => {
 		const probe = parseRemoteProbeOutput(
 			"nodeH",

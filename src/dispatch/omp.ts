@@ -15,7 +15,6 @@ import {
 } from "./herdr-output";
 import { CUT_LOW_HALF, realProcessRunner } from "./process-runner";
 
-export type { ProcessRunner, RunProcessOptions, RunProcessResult } from "./process-runner";
 export { CUT_LOW_HALF, DEFAULT_STDOUT_CAP, realProcessRunner } from "./process-runner";
 export { remoteShellQuote };
 

@@ -3,9 +3,6 @@ import { StringDecoder } from "node:string_decoder";
 import { treeSignaller } from "../core/terminate-tree";
 import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 
-// The types stay defined once (`../omp/process-runner-types`, the layer rule's home); re-exported here so
-// `dispatch/omp` can keep handing them to callers (r73 F4).
-export type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../omp/process-runner-types";
 import { recordProcessCall } from "./audit";
 
 /** Default stdout collection cap; callers that legitimately need more (a whole task-branch diff) pass `stdoutCap`. */
