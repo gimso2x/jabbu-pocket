@@ -1,8 +1,9 @@
+import { APPROVAL_ACTION_CLIENT } from "./approval-action-client";
 import { CLIENT_UI_HELPERS } from "./client-ui-helpers";
 import { TASK_WORK_CLIENT } from "./task-work-client";
-import { UX_CLIENT } from "./ux-client";
+import { stripClientComments, UX_CLIENT } from "./ux-client";
 /** The page wiring of the inline script (`SCRIPT` in html.ts): `boot()` and its call, shipped after its renderers. */
-export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}function boot() {
+export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${APPROVAL_ACTION_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}`, true)}function boot() {
 	const main = document.getElementById("main");
 	const stale = document.getElementById("stale");
 	const search = document.getElementById("search");
@@ -557,7 +558,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 			return;
 		}
 		const focused = document.activeElement && document.activeElement.id === "detail-title";
-		taskWork.paint(head, html); uxEnhanceDetail(head);
+		taskWork.paint(head, html); approvalAct.paint(head); uxEnhanceDetail(head);
 		drawnHead = html;
 		scrollToHere(head);
 		syncBarTitle();
@@ -766,9 +767,9 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		try {
 			const response = await fetchTimeout("api/monitor/detail?" + new URLSearchParams({ id: id }).toString(), { cache: "no-store" }, 8000);
 			body = await response.json();
-			if (!response.ok && !(body && body.error)) body = { error: "연결에 실패했습니다. 다시 시도해 주세요." };
+			if (!response.ok && !(body && body.error)) body = { error: "연결하지 못했어요. 다시 시도해 주세요." };
 		} catch (error) {
-			body = { error: failedLine(error, "연결에 실패했습니다. 다시 시도해 주세요.") };
+			body = { error: failedLine(error, "연결하지 못했어요. 다시 시도해 주세요.") };
 		}
 		if (mine !== generation) return;
 		monitorHtml = renderMonitorDetail(body);
@@ -786,9 +787,9 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 			query.set(kind, id.slice(at + 1));
 			const response = await fetchTimeout("api/diff?" + query.toString(), { cache: "no-store" }, 8000);
 			body = await response.json();
-			if (!response.ok && !(body && body.error)) body = { error: "연결에 실패했습니다. 다시 시도해 주세요." };
+			if (!response.ok && !(body && body.error)) body = { error: "연결하지 못했어요. 다시 시도해 주세요." };
 		} catch (error) {
-			body = { error: failedLine(error, "연결에 실패했습니다. 다시 시도해 주세요.") };
+			body = { error: failedLine(error, "연결하지 못했어요. 다시 시도해 주세요.") };
 		}
 		if (mine !== generation) return;
 		diffHtml = renderDiffDetail(id, body);
@@ -906,17 +907,17 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		if (how !== "peek") { const title = document.getElementById("detail-title"); (title && !head.hidden ? title : closer).focus({ preventScroll: true }); }
 	}
 	const CARD_TRACE_NOTES = {
-		no_session: "이 워커의 omp 세션을 찾지 못했습니다",
-		unsupported_card: "이 카드는 트레이스를 지원하지 않습니다",
-		unknown_pane: "이 카드는 더 이상 보드에 없습니다",
-		trace_disabled: "이 대시보드는 트레이스를 켜지 않았습니다",
-		board_disabled: "이 대시보드는 에이전트 보드를 켜지 않았습니다",
+		no_session: "이 워커의 omp 세션을 찾지 못했어요",
+		unsupported_card: "이 카드는 트레이스를 지원하지 않아요",
+		unknown_pane: "이 카드는 더 이상 보드에 없어요",
+		trace_disabled: "이 현황판에서는 트레이스가 꺼져 있어요",
+		board_disabled: "이 현황판에서는 에이전트 보드가 꺼져 있어요",
 	};
 	const JOB_TRACE_NOTES = {
-		no_session: "이 작업의 omp 세션을 찾지 못했습니다",
-		unknown_job: "이 작업은 더 이상 목록에 없습니다",
-		invalid_name: "작업 이름이 올바르지 않습니다",
-		trace_disabled: "이 대시보드는 트레이스를 켜지 않았습니다",
+		no_session: "이 작업의 omp 세션을 찾지 못했어요",
+		unknown_job: "이 작업은 더 이상 목록에 없어요",
+		invalid_name: "작업 이름이 올바르지 않아요",
+		trace_disabled: "이 현황판에서는 트레이스가 꺼져 있어요",
 	};
 	/** A conversation's 트레이스 tab carries the waterfall of its last (or chosen) turn and widens the panel; a local omp worker card's or job's, its last turn. */
 	function syncTrace() {
@@ -1412,7 +1413,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 			stale.hidden = true;
 			updateTabSignal();
 		} catch (error) {
-			stale.textContent = failedLine(error, "갱신에 실패했습니다 · 15초 뒤 다시 시도해요");
+			stale.textContent = failedLine(error, "갱신하지 못했어요 · 15초 뒤 다시 시도해요");
 			stale.hidden = false;
 			updateTabSignal(true);
 		}

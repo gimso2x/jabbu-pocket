@@ -205,7 +205,7 @@ async function queryAgyAccount(
 		if (out.stdout.trim() === "") return fail("빈 출력");
 		const rows = parseAgy(out.stdout);
 		return typeof rows === "string"
-			? fail(`모양이 다름: ${rows}`)
+			? fail(`응답 형식 오류: ${rows}`)
 			: { name, ...(active ? { active: true } : {}), ok: true, rows };
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });

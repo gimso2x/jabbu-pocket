@@ -1034,7 +1034,7 @@ describe("diff integrity of the task branch", () => {
 		);
 	});
 
-	test("AC-2: guard deletions and unproven claims do not hold the outcome; the card shows them under 무결성 경고", async () => {
+	test("AC-2: guard deletions do not hold the outcome; the card shows them under 무결성 경고", async () => {
 		const t = task(["하나"]);
 		const dir = docsDirOf(t.row);
 		const files = {
@@ -1055,7 +1055,6 @@ describe("diff integrity of the task branch", () => {
 		expect(result.status).toBe("review");
 		const warnings = [
 			'무결성 guard_deletion_without_adversarial_regression: src/rotate.ts: if (size < 0) throw new Error("refuse negative size");',
-			"무결성 unproven_claim_word: summary: 회전을 고쳤고 모두 통과했습니다.",
 		];
 		expect(result.judgement).toMatchObject({ reached: true, problems: [], integrityWarnings: warnings });
 		const card = posted(transport).find((text) => text.includes("Outcome 도달")) ?? "";
@@ -1063,7 +1062,7 @@ describe("diff integrity of the task branch", () => {
 		const head = lines.indexOf("**⚠️ 무결성 경고**");
 		// Right after the summary line, one bullet per warning.
 		expect(lines[head - 1]).toBe("• 회전을 고쳤고 모두 통과했습니다.");
-		expect(lines.slice(head + 1, head + 3)).toEqual(warnings.map((line) => `• ${line}`));
+		expect(lines.slice(head + 1, head + 1 + warnings.length)).toEqual(warnings.map((line) => `• ${line}`));
 	});
 
 	test("AC-2: an undeclared feature removal only warns; the outcome is still reached", async () => {

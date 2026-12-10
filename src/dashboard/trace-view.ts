@@ -28,7 +28,7 @@ export function renderTrace(answer: TurnTrace, state: TraceViewState): string {
 		const why: Record<string, string> = {
 			no_database: "DB가 없어 트레이스를 읽지 못했어요",
 			unknown_turn: "이 턴은 기록에 없어요",
-			not_dispatched: "아직 시작하지 않은 턴이에요. 시작되면 트레이스가 나타납니다",
+			not_dispatched: "아직 시작하지 않은 턴이에요. 시작되면 트레이스가 표시돼요",
 			no_session: "이 턴의 세션 파일을 찾지 못했어요",
 		};
 		return `<p class="note">${esc(why[answer.error] ?? answer.error)}</p>`;
@@ -258,7 +258,7 @@ export function flowDoing(span: TraceSpan): string {
 		const why = span.status === "failed" ? (span.error ?? last) : last;
 		return cut(why === "" ? word : `${word} · ${why}`);
 	}
-	return cut(last === "" ? "끝남" : `끝남 · ${last}`);
+	return cut(last === "" ? "완료" : `완료 · ${last}`);
 }
 
 /**
@@ -357,7 +357,7 @@ export function renderFlow(answer: TurnTrace, state: TraceViewState): string {
 		const reason = info?.tierReason ?? "";
 		return card(
 			"button",
-			` type="button" data-flow-worker="${esc(span.id)}" aria-label="${esc(`${span.name} 워커, 폭포에서 보기`)}"`,
+			` type="button" data-flow-worker="${esc(span.id)}" aria-label="${esc(`${span.name} 워커, 타임라인에서 보기`)}"`,
 			span.id,
 			`is-worker is-${span.status}`,
 			`<span class="fl-kicker">${esc(span.name)}</span><span class="fl-title">${esc(span.model ?? "모델 미상")}</span><span class="fl-meta"><span class="badge">${esc(

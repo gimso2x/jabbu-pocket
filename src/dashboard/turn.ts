@@ -108,8 +108,8 @@ export function turnOf(entry: InboxEntry, unread = false): Turn {
 					? "워커 사라짐"
 					: undefined);
 	if (fail !== undefined) return turn("mine", "확인 필요", fail);
-	if (open?.judge === "diff") return turn("mine", "판정 막힘", "변경이 커서 무결성 판정을 못 함 · 커밋 단위 확인 필요");
-	if (open?.judge === "nudgecap") return turn("mine", "판정 막힘", "고칠 수 없는 미충족이 반복돼 재촉 한도에 닿음");
+	if (open?.judge === "diff") return turn("mine", "판정 막힘", "변경이 커서 무결성 판정 불가 · 커밋 단위 확인 필요");
+	if (open?.judge === "nudgecap") return turn("mine", "판정 막힘", "고칠 수 없는 미충족이 반복돼 재시도 한도 도달");
 	const asked =
 		(open?.status === "blocked" ? open.decision?.question : "") || (card?.status === "blocked" ? card.question : "");
 	if (asked) return turn("mine", "질문", open?.progress?.blockedReason || "답을 기다림", asked);
@@ -122,18 +122,18 @@ export function turnOf(entry: InboxEntry, unread = false): Turn {
 	// A working TASK whose pane is missing from the live board has lost its agent; a TASK in review needs none.
 	if (entry.orphan && open?.status === "working") return turn("mine", "카드 없음", "에이전트 카드 없음");
 	if (open?.status === "review") {
-		if (open.land === "active") return turn("working", "착지 중", "PR 착지 진행 중");
+		if (open.land === "active") return turn("working", "머지 중", "PR 머지 진행 중");
 		if (open.land === "blocked" || open.land === "held")
-			return turn("mine", "결정 대기", "PR 착지 멈춤 · 오너 확인 필요");
+			return turn("mine", "결정 대기", "PR 머지 멈춤 · 오너 확인 필요");
 		if (open.gate === "running") return turn("working", "게이트 진행", "독립 리뷰·실행 QA 진행 중");
-		return turn("mine", "결정 대기", "Outcome 도달 · 머지 결정 대기");
+		return turn("mine", "결정 대기", "완료 조건 충족 · 머지 결정 대기");
 	}
 	if (open !== undefined) {
 		const busy = card === undefined ? pane === undefined || pane === "working" : card.column === "working";
-		if (open.judge === "pending") return turn("working", "판정 대기", "문서 조건 충족 · 판정 기다림");
+		if (open.judge === "pending") return turn("working", "판정 대기", "문서 조건 충족 · 판정 대기 중");
 		return busy
 			? turn("working", "진행 중", open.progress?.current)
-			: turn("working", "판정 대기", "워커 턴 끝남 · 다음 판정 기다림");
+			: turn("working", "판정 대기", "워커 턴 종료 · 다음 판정 대기 중");
 	}
 	if (card?.column === "working") return turn("working", "진행 중", `${card.workspaceLabel} · ${card.tabLabel}`);
 	if (card?.status === "done" && unread) return turn("read", "완료", card.lastSay);
