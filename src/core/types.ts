@@ -22,6 +22,7 @@ export type CommandKind =
 	| "thinking"
 	| "fast"
 	| "compact"
+	| "handoff"
 	| "resume"
 	| "queue"
 	| "followup"
@@ -40,6 +41,7 @@ export const COMMAND_TEXT: Record<CommandKind, string> = {
 	thinking: "/thinking-jabbu",
 	fast: "/fast-jabbu",
 	compact: "/compact-jabbu",
+	handoff: "/handoff-jabbu",
 	resume: "/resume-jabbu",
 	queue: "/queue-jabbu",
 	followup: "/followup-jabbu",
@@ -72,7 +74,7 @@ export const isHomeCommand = (text: string): boolean => text.trim() === HOME_COM
 
 /** Kinds that take an argument after the command word; the others only count when they are the whole message. */
 export const TAKES_ARG: ReadonlySet<CommandKind> = new Set(
-	"model thinking fast compact resume queue followup usage-reset council".split(" ") as CommandKind[],
+	"model thinking fast compact handoff resume queue followup usage-reset council".split(" ") as CommandKind[],
 );
 
 export interface ParsedCommand {

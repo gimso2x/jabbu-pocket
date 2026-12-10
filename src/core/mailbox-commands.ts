@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { InboundRow } from "../store/db-rows";
 import { compactCommand } from "./mailbox-compaction-barrier";
+import { handoffCommand } from "./mailbox-handoff";
 import { pickOption } from "./mailbox-helpers";
 import { UNCERTAIN_REASON_TEXT } from "./mailbox-sending";
 import { clearPresetFailure, clearSessionCreateBudget } from "./mailbox-session-guard";
@@ -50,6 +51,9 @@ export async function commandReply(
 		case "compact":
 			if (host.turn()) return busyText;
 			return await compactCommand(host, arg, opRef, threadRef);
+		case "handoff":
+			if (host.turn()) return busyText;
+			return await handoffCommand(host, arg);
 		case "resume":
 			if (arg !== "" && host.turn()) return busyText;
 			return await resumeCommand(host, arg, threadRef);
