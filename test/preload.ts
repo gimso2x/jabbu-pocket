@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import "../src/monitors/store-ledgers";
+import { DISK_MIN_FREE_BYTES } from "../src/turn/host-resources";
 
 export const SCRATCH_DIR_PREFIX = "jabbu-test-";
 const SCRATCH_DIR_PATTERN = /^jabbu-test-(\d+)-/;
@@ -126,8 +127,8 @@ export function cleanupStaleScratchDirs(baseDir: string, options: CleanupOptions
 }
 
 const RAM_SCRATCH_BASE = "/dev/shm";
-/** A whole-suite run peaked at 401 MB of scratch with 16 workers; a small shm (a container's 64 MB default) is left alone. */
-const RAM_SCRATCH_MIN_FREE_BYTES = 2 * 1024 ** 3;
+/** Whole-suite scratch peaked at 401 MB; stay above `DISK_MIN_FREE_BYTES` (5 GiB) so temp repos in tmpdir pass `startCapacity` (WSL2 /dev/shm is ~4 GiB). */
+const RAM_SCRATCH_MIN_FREE_BYTES = DISK_MIN_FREE_BYTES + 1024 ** 3;
 
 function freeBytes(dir: string): number | undefined {
 	try {
