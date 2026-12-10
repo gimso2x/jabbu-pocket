@@ -124,7 +124,7 @@ export type PickTaskHostResult =
 			fallback: { host: string | null; repo: string };
 	  };
 
-/** A refused remote candidate: the two early exits (unreachable, unreadable memory) share this shape. */
+/** A refused candidate: the early exits (unreachable, unreadable memory, no local runtime) share this shape. */
 function refusedEval(host: string, weight: number, activeWorkers: number, repo: string, reason: string): CandidateEval {
 	return { host, passed: false, weight, activeWorkers, freeMemGiB: null, repo, reason };
 }
@@ -291,15 +291,10 @@ export async function pickTaskHost(input: PickTaskHostInput): Promise<PickTaskHo
 	const candidates: CandidateEval[] = [];
 	const toProbe: Array<{ host: string; entry: DispatchHostConfig; repo: string }> = [];
 
-	const skipped = (host: string, weight: number, reason: string, repo?: string): CandidateEval => ({
-		host,
-		passed: false,
-		weight,
-		activeWorkers: 0,
-		freeMemGiB: null,
-		...(repo === undefined ? {} : { repo }),
-		reason,
-	});
+	const skipped = (host: string, weight: number, reason: string, repo?: string): CandidateEval =>
+		repo === undefined
+			? { host, passed: false, weight, activeWorkers: 0, freeMemGiB: null, reason }
+			: refusedEval(host, weight, 0, repo, reason);
 	for (const [host, entry] of Object.entries(dispatchHosts ?? {})) {
 		if (entry.pool?.enabled !== true) continue;
 		const weight = entry.pool.weight ?? 0;
@@ -320,18 +315,15 @@ export async function pickTaskHost(input: PickTaskHostInput): Promise<PickTaskHo
 	}
 
 	const cache = input.probeCache ?? defaultRemoteProbeCache;
-	const probes =
-		toProbe.length === 0
-			? new Map<string, RemoteHostProbe>()
-			: await cache.probeMany(
-					toProbe.map((item) => [item.host, item.entry] as const),
-					{
-						timeoutMs,
-						ttlMs,
-						...(input.run === undefined ? {} : { run: input.run }),
-						...(input.now === undefined ? {} : { now: input.now }),
-					},
-				);
+	const probes = await cache.probeMany(
+		toProbe.map((item) => [item.host, item.entry] as const),
+		{
+			timeoutMs,
+			ttlMs,
+			...(input.run === undefined ? {} : { run: input.run }),
+			...(input.now === undefined ? {} : { now: input.now }),
+		},
+	);
 
 	const reachableMappedRemotes: CandidateEval[] = [];
 	for (const item of toProbe) {
@@ -341,19 +333,9 @@ export async function pickTaskHost(input: PickTaskHostInput): Promise<PickTaskHo
 	}
 
 	const localActive = input.localActiveWorkers ?? 0;
-	if (!input.localRunnable) {
-		candidates.push({
-			host: "local",
-			passed: false,
-			weight: 0,
-			activeWorkers: localActive,
-			freeMemGiB: null,
-			repo: specRepo,
-			reason: "local: 로컬 워커 런타임 없음",
-		});
-	} else {
-		candidates.push(evaluateLocal(input, dirname(specRepo), localPenalty, specRepo));
-	}
+	if (!input.localRunnable)
+		candidates.push(refusedEval("local", 0, localActive, specRepo, "local: 로컬 워커 런타임 없음"));
+	else candidates.push(evaluateLocal(input, dirname(specRepo), localPenalty, specRepo));
 
 	const passing = candidates.filter((candidate) => candidate.passed).sort(compareCandidates);
 	const winner = passing[0];

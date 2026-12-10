@@ -59,6 +59,8 @@ export interface RemoteProbeCache {
 	/** Optimistic reservation for a worker the probe cannot see yet (a simple (`omp -p`) run, or a [TASK] pick awaiting start): counted in `activeWorkers` until `noteInflightEnded`. */
 	noteInflightStarted(host: string): void;
 	noteInflightEnded(host: string): void;
+	/** In-flight reservations for `host` (picked but not started yet). */
+	inflightCount(host: string): number;
 	clear(): void;
 }
 
@@ -323,19 +325,15 @@ export function createRemoteProbeCache(): RemoteProbeCache {
 		entries: ReadonlyArray<readonly [string, Pick<DispatchHostConfig, "ssh" | "workDir">]>,
 		opts: RemoteProbeOptions = {},
 	): Promise<Map<string, RemoteHostProbe>> {
-		const results = await Promise.all(
-			entries.map(async ([host, entry]) => [host, await probeHost(host, entry, opts)] as const),
+		return new Map(
+			await Promise.all(entries.map(async ([host, entry]) => [host, await probeHost(host, entry, opts)] as const)),
 		);
-		return new Map(results);
 	}
 
 	function noteWorkerStarted(host: string): void {
 		const hit = cached.get(host);
-		if (hit === undefined || !hit.probe.reachable) return;
-		cached.set(host, {
-			...hit,
-			probe: { ...hit.probe, activeWorkers: hit.probe.activeWorkers + 1 },
-		});
+		if (hit?.probe.reachable)
+			cached.set(host, { ...hit, probe: { ...hit.probe, activeWorkers: hit.probe.activeWorkers + 1 } });
 	}
 
 	function noteInflightStarted(host: string): void {
@@ -347,6 +345,9 @@ export function createRemoteProbeCache(): RemoteProbeCache {
 		if (next <= 0) inflightExtra.delete(host);
 		else inflightExtra.set(host, next);
 	}
+	function inflightCount(host: string): number {
+		return inflightExtra.get(host) ?? 0;
+	}
 
 	function clear(): void {
 		cached.clear();
@@ -354,7 +355,7 @@ export function createRemoteProbeCache(): RemoteProbeCache {
 		inflightExtra.clear();
 	}
 
-	return { probeHost, probeMany, noteWorkerStarted, noteInflightStarted, noteInflightEnded, clear };
+	return { probeHost, probeMany, noteWorkerStarted, noteInflightStarted, noteInflightEnded, inflightCount, clear };
 }
 
 export const defaultRemoteProbeCache = createRemoteProbeCache();
