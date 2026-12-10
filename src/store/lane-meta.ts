@@ -53,18 +53,22 @@ export interface RuntimeIdentity {
 /**
  * What a review, QA or check run observed (src/lanes/runtime.ts): `head` is the checked worktree's or copy's HEAD, `base`
  * the base branch tip at the time, `overlay` the content hash of the `--config` overlay, `argv` the `omp -p` arguments
- * without the prompt (review and QA only). Recorded on receipts and checks; only receipts are judged by it.
+ * without the prompt (review and QA only), `host` the ssh host a remote QA ran on. Recorded on receipts and checks; only
+ * receipts are judged by it.
  */
 export interface ReceiptRuntime extends RuntimeIdentity {
 	head: string;
 	base?: string;
 	overlay?: string;
 	argv?: string[];
+	/** The remote QA host the run happened on (absent: this daemon's own machine). */
+	host?: string;
 }
 
 /**
  * The independent review of a closed lane's claim commit (`taskAutoLand.review`): a receipt for `sha` only — a lane
- * whose `meta.sha` moved on has no receipt. Auto-merge needs `CLEAR`; `BLOCK` and `inconclusive` go to the owner.
+ * whose `meta.sha` moved on has no receipt. Auto-merge needs `CLEAR`; `BLOCK` and `inconclusive` go to the owner, but
+ * an `inconclusive` made only by a malformed verdict line is run once more (`isRetryableReviewFormatFailure`).
  */
 export interface LaneReview {
 	/** The commit reviewed (`meta.sha` at the time). */
@@ -80,6 +84,19 @@ export interface LaneReview {
 	confidence?: number;
 	/** What the review ran on; absent on receipts made before it was recorded (they count as current). */
 	runtime?: ReceiptRuntime;
+	/** Which run on this `sha` wrote the receipt (absent = 1): the format-violation retry is the second, never a third. */
+	attempts?: number;
+}
+
+/** Whether `review` is a `sha` receipt whose only fault was a malformed verdict line and has not been run a second time. */
+export function isRetryableReviewFormatFailure(review: LaneReview | undefined, sha: string | undefined): boolean {
+	return (
+		review !== undefined &&
+		review.sha === sha &&
+		review.verdict === "inconclusive" &&
+		(review.attempts ?? 1) < 2 &&
+		(review.reason === "VERDICT 없음" || review.reason === "VERDICT 여러 줄")
+	);
 }
 
 /**
