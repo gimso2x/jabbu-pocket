@@ -151,7 +151,7 @@ function chargeWindowDays(
 	opRef: string,
 	parts: ReadonlyArray<ReadonlyArray<{ day: string; cost: number; calls: number }>>,
 	cursor?: { key: string; value: string | null },
-): void {
+): number {
 	const merged = new Map<string, { day: string; cost: number; calls: number }>();
 	for (const part of parts)
 		for (const day of part) {
@@ -160,9 +160,11 @@ function chargeWindowDays(
 			bucket.calls += day.calls;
 			merged.set(day.day, bucket);
 		}
-	for (const [index, day] of [...merged.values()].sort((a, b) => (a.day < b.day ? -1 : 1)).entries()) {
-		if (!addDailyUsage(deps, opRef, day.cost, day.calls, index === 0 ? cursor : undefined, day.day)) break;
+	const days = [...merged.values()].sort((a, b) => (a.day < b.day ? -1 : 1));
+	for (const [index, day] of days.entries()) {
+		if (!addDailyUsage(deps, opRef, day.cost, day.calls, index === 0 ? cursor : undefined, day.day)) return index;
 	}
+	return days.length;
 }
 
 /**
@@ -257,9 +259,7 @@ export async function chargeSessionWindow(
 			const savedStart = stored !== undefined && stored.sessionFile === rereadFile ? stored : undefined;
 			const fallbackStart = windowError instanceof EntryNotFoundError ? null : fallbackAfterEntryId;
 			// The saved sub-agent marks skip records an earlier charge already took (r73 C2 F1).
-			const storedMarks = new Map(
-				(stored?.subAgentCharged ?? []).map(({ file, records }) => [file, records] as const),
-			);
+			const storedMarks = new Map((stored?.subAgentCharged ?? []).map(({ file, records }) => [file, records] as const));
 			try {
 				const window = await (savedStart === undefined
 					? readSession(rereadFile, fallbackStart, undefined, false, clock.now(), storedMarks)
@@ -370,5 +370,10 @@ export async function chargeSessionWindow(
 		addDailyUsage(deps, input.opRef, 0, 0, cursor);
 		return;
 	}
-	chargeWindowDays(deps, input.opRef, [window.byDay], cursor);
+	const landed = chargeWindowDays(deps, input.opRef, [window.byDay], cursor);
+	if (landed === 0 && preferred === undefined && fallbackAfterEntryId !== null) {
+		// The window was read but its charge landed nothing and no cursor existed (r74 F5): park the charged cursor at
+		// the failed window's start with a $0 increment, so the retry re-reads it. The entries after it were never charged.
+		addDailyUsage(deps, input.opRef, 0, 0, { key, value: formatChargedCursor(file, fallbackAfterEntryId) });
+	}
 }
