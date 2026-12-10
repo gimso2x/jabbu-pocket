@@ -1,6 +1,6 @@
 {
 	"name": "jabbu-pocket",
-	"version": "0.2.7",
+	"version": "0.2.8",
 	"private": true,
 	"license": "MIT",
 	"type": "module",
@@ -13,7 +13,7 @@
 		"jb": "src/main.ts"
 	},
 	"scripts": {
-		"test": "scripts/heavy-run -- bun test --parallel=3",
+		"test": "scripts/heavy-run -- bun test --parallel=$(n=$(($(nproc) / 2)); [ $n -lt 3 ] && n=3; [ $n -gt 8 ] && n=8; echo $n)",
 		"check": "biome check --error-on-warnings . && tsc --noEmit && bun src/dev/test-sleeps.ts && bun src/dev/check-loc.ts && bun src/dev/check-layers.ts && bun src/dev/check-patterns.ts && bun scripts/tla-covered.ts && bun src/dev/prompt-size.ts --fixture --max-ratio 0.6 && bun src/dev/check-doc-drift.ts",
 		"knip": "knip",
 		"test:prop": "bun test test/*.prop.test.ts",

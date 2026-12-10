@@ -71,6 +71,38 @@ let logLines: string[];
 let frozenState: { since: string; reason: string; by: string } | undefined;
 
 const scriptsRoot = () => join(dir, "scripts");
+const openShared = () => openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
+/** A scheduler over this test's dirs and clock: the shared store and router and a `logLines` logger unless overridden. */
+const newScheduler = (extra: Partial<ConstructorParameters<typeof MonitorScheduler>[0]> = {}) =>
+	new MonitorScheduler({
+		store,
+		router,
+		clock,
+		log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+		scriptsRoot: scriptsRoot(),
+		workspaceDir: join(dir, "workspace"),
+		homeDir: dir,
+		...extra,
+	});
+/** A second process's scheduler over `on`: its router drops every record and its log every line. */
+const restartedOn = (on: Store) =>
+	newScheduler({
+		store: on,
+		router: { route: async () => {}, newEpochIfIdle: async () => false },
+		log: createLogger({ sink: () => {}, clock, redact }),
+	});
+/** Runs one statement straight on the database file, behind the store's back. */
+const rawRun = (sql: string, ...params: string[]) => {
+	const db = new Database(join(dir, "jabbu.db"), { strict: true });
+	db.run(sql, params);
+	db.close();
+};
+/** Closes the store, runs `sql` on its database file, and reopens the store over it. */
+const reopenAfter = (...sql: string[]) => {
+	store.close();
+	for (const statement of sql) rawRun(statement);
+	store = openShared();
+};
 
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "jabbu-monitors-"));
@@ -83,7 +115,7 @@ beforeEach(() => {
 	frozenState = undefined;
 	const sessions = new FakeSessionStore();
 	const log = createLogger({ sink: (line) => logLines.push(line), clock, redact });
-	store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
+	store = openShared();
 	store.ensureOrigin(OWNER_DM_ORIGIN, "sess/owner-dm");
 	router = new OriginRouter({
 		timezone: "Asia/Seoul",
@@ -104,16 +136,7 @@ beforeEach(() => {
 			return driver;
 		},
 	});
-	scheduler = new MonitorScheduler({
-		store,
-		router,
-		clock,
-		log,
-		scriptsRoot: scriptsRoot(),
-		workspaceDir: join(dir, "workspace"),
-		homeDir: dir,
-		frozen: () => frozenState,
-	});
+	scheduler = newScheduler({ log, frozen: () => frozenState });
 	scheduler.start();
 });
 
@@ -138,12 +161,86 @@ const cronMonitor = (
 		...(extra.copyChannel === undefined ? {} : { copyChannel: extra.copyChannel }),
 	});
 
-/** One scheduler pass plus every script check and prompt hand-off it started. */
-async function run() {
-	const summary = await scheduler.tick();
-	await scheduler.idle();
+/** A one-shot `at` monitor due one minute after T0. */
+const atMonitor = (name: string, extra: { instruction?: string; overlap?: "skip" | "queue" } = {}) =>
+	store.monitors.addMonitor({
+		name,
+		trigger: { kind: "at", at: new Date(T0 + MINUTE).toISOString() },
+		instruction: extra.instruction ?? "do it",
+		overlap: extra.overlap ?? "queue",
+		enabled: true,
+	});
+
+/** A queueing script-check monitor run every minute. */
+const scriptMonitor = (
+	name: string,
+	command: string[],
+	extra: { instruction?: string; fire?: "every"; deliver?: "verbatim"; copyChannel?: string } = {},
+) =>
+	store.monitors.addMonitor({
+		name,
+		trigger: { kind: "script", command, intervalMs: MINUTE, ...(extra.fire === undefined ? {} : { fire: extra.fire }) },
+		instruction: extra.instruction ?? "x",
+		overlap: "queue",
+		enabled: true,
+		...(extra.deliver === undefined ? {} : { deliver: extra.deliver }),
+		...(extra.copyChannel === undefined ? {} : { copyChannel: extra.copyChannel }),
+	});
+
+/** One pass of `on` plus every script check and prompt hand-off it started. */
+async function run(on = scheduler) {
+	const summary = await on.tick();
+	await on.idle();
 	return summary;
 }
+
+/** One minute later, one pass of `on`. */
+async function nextMinute(on = scheduler) {
+	clock.advance(MINUTE);
+	return run(on);
+}
+
+/** Runs `on` once, then once past each retry backoff: a fire that keeps failing ends failed_no_retry. */
+async function runThroughRetries(on = scheduler) {
+	await run(on);
+	for (const backoff of [BACKOFF_1, BACKOFF_2, BACKOFF_3]) {
+		clock.advance(backoff);
+		await run(on);
+	}
+}
+
+/** Resolves once `predicate` holds, re-checked on every change under `path` (the test timeout bounds the wait). */
+function watchUntil(path: string, predicate: () => boolean): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	const watcher = watch(path, () => {
+		if (!predicate()) return;
+		watcher.close();
+		resolve();
+	});
+	if (predicate()) {
+		watcher.close();
+		resolve();
+	}
+	return promise;
+}
+
+/** Makes a FIFO `name` under the test dir and returns its path. */
+const fifo = (name = "release.fifo") => {
+	const path = join(dir, name);
+	expect(spawnSync("mkfifo", [path]).status).toBe(0);
+	return path;
+};
+/** Writes one line into the FIFO at `path`, releasing the script blocked reading it. */
+const release = (path: string) => {
+	const fd = openSync(path, "w");
+	writeSync(fd, "go\n");
+	closeSync(fd);
+};
+/** How many lines the script appended to `file` (0 before its first run). */
+const runsIn = (file: string) => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").length : 0);
+const deliveriesOf = (monitorId: string) => store.listDeliveries({ originKey: monitorOrigin(monitorId) });
+const bodies = (monitorId: string) => deliveriesOf(monitorId).map((row) => row.body);
+const logged = (name: string) => logLines.filter((line) => line.includes(`event=${name} `));
 
 /** Resolves once `predicate` holds, re-evaluated on every ledger event change (the test timeout bounds the wait). */
 function until(predicate: () => boolean): Promise<void> {
@@ -202,9 +299,7 @@ describe("monitors: corrupt row", () => {
 	test("a corrupt trigger_json row is logged and skipped; the healthy monitor still ticks", async () => {
 		cronMonitor("* * * * *");
 		const broken = cronMonitor("*/5 * * * *", { name: "broken" });
-		const db = new Database(join(dir, "jabbu.db"), { strict: true });
-		db.run("UPDATE monitors SET trigger_json = '{broken' WHERE id = ?", [broken.id]);
-		db.close();
+		rawRun("UPDATE monitors SET trigger_json = '{broken' WHERE id = ?", broken.id);
 		clock.advance(MINUTE);
 		const summary = await scheduler.tick();
 		expect(summary.claimed).toBe(1);
@@ -238,8 +333,6 @@ describe("monitors: exactly once", () => {
 });
 
 describe("monitors: dispatch failure", () => {
-	const logged = (name: string) => logLines.filter((line) => line.includes(`event=${name} `));
-
 	test("a dispatch that throws is logged with its monitor and event, and the next monitor still dispatches", async () => {
 		const first = cronMonitor("* * * * *", { name: "first" });
 		const second = cronMonitor("* * * * *", { name: "second" });
@@ -272,33 +365,14 @@ describe("monitors: route failure cause", () => {
 	test("a route failure names its cause in the terminal notice, and different causes notify separately", async () => {
 		// The shared scheduler would route through the real router; this one throws the monitor's current error.
 		let currentError = "driver refused alpha";
-		const failing = new MonitorScheduler({
-			store,
-			router: {
-				route(_record) {
-					return Promise.reject(new Error(currentError));
-				},
-				newEpochIfIdle: async () => false,
-			},
-			clock,
-			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
-			scriptsRoot: scriptsRoot(),
-			workspaceDir: join(dir, "workspace"),
-			homeDir: dir,
+		const failing = newScheduler({
+			router: { route: () => Promise.reject(new Error(currentError)), newEpochIfIdle: async () => false },
 		});
 		failing.start();
 		const monitor = cronMonitor("0 0 1 1 *", { name: "flaky" });
-		const runFailing = async () => {
-			await failing.tick();
-			await failing.idle();
-		};
 		const failTerminally = async () => {
 			store.monitors.admitManual(monitor.id);
-			await runFailing();
-			for (const backoff of [BACKOFF_1, BACKOFF_2, BACKOFF_3]) {
-				clock.advance(backoff);
-				await runFailing();
-			}
+			await runThroughRetries(failing);
 		};
 		await failTerminally();
 		// The same monitor fails again for a different reason: a distinct incident, so it must notify again.
@@ -316,8 +390,7 @@ describe("monitors: route failure cause", () => {
 	test("a failed epoch bump logs at error level and the fire still runs with a staleness note", async () => {
 		// The shared scheduler would route through the real router; this one throws on the epoch bump.
 		const prompts: string[] = [];
-		const stale = new MonitorScheduler({
-			store,
+		const stale = newScheduler({
 			router: {
 				route: async (record) => {
 					prompts.push(record.text);
@@ -326,17 +399,11 @@ describe("monitors: route failure cause", () => {
 					throw new Error("child will not stop");
 				},
 			},
-			clock,
-			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
-			scriptsRoot: scriptsRoot(),
-			workspaceDir: join(dir, "workspace"),
-			homeDir: dir,
 		});
 		stale.start();
 		cronMonitor("* * * * *", { name: "stale" });
 		clock.advance(MINUTE);
-		await stale.tick();
-		await stale.idle();
+		await run(stale);
 		stale.stop();
 		expect(prompts).toHaveLength(1);
 		expect(prompts[0]).toContain("[참고: 새 세션을 열지 못해 이전 세션에서 실행 중입니다");
@@ -350,13 +417,10 @@ describe("monitors: answer with no owner home", () => {
 	test("a home lost mid-turn fails the event onto the retry path instead of wedging it authored", async () => {
 		behavior.holdTurns = true;
 		cronMonitor("* * * * *");
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		expect(stages()).toEqual(["dispatched"]);
 		// The owner home disappears while the turn runs: drop the DM origin it fell back to.
-		const db = new Database(join(dir, "jabbu.db"));
-		db.run("DELETE FROM origins WHERE origin_key LIKE '%/dm/%'");
-		db.close();
+		rawRun("DELETE FROM origins WHERE origin_key LIKE '%/dm/%'");
 		expect(store.ownerHome()).toBeUndefined();
 		drivers[0]?.release();
 		await until(() => stages()[0] === "failed");
@@ -384,8 +448,7 @@ describe("monitors: cron cursor", () => {
 	test("a tick with no slot due leaves the cursor and the next fire alone; a due slot moves the cursor to now", async () => {
 		const monitor = cronMonitor("* * * * *");
 		const cursorOf = () => store.monitors.getMonitor(monitor.id)?.cursorAt;
-		clock.advance(MINUTE);
-		expect((await run()).claimed).toBe(1);
+		expect((await nextMinute()).claimed).toBe(1);
 		expect(cursorOf()).toBe(T0 + MINUTE);
 
 		for (let i = 0; i < 3; i++) {
@@ -417,8 +480,7 @@ describe("monitors: freeze switch", () => {
 		expect(prompts()).toHaveLength(0);
 
 		frozenState = undefined;
-		clock.advance(MINUTE);
-		const resumed = await run();
+		const resumed = await nextMinute();
 		expect(resumed.claimed).toBe(1);
 		await until(() => store.monitors.listEvents().filter(answered).length === 1);
 		expect(prompts()).toHaveLength(1);
@@ -441,13 +503,7 @@ describe("monitors: freeze switch", () => {
 	});
 
 	test("a one-shot `at` monitor that comes due while frozen stays enabled and unclaimed, then fires once after unfreeze", async () => {
-		const monitor = store.monitors.addMonitor({
-			name: "once",
-			trigger: { kind: "at", at: new Date(T0 + MINUTE).toISOString() },
-			instruction: "do it",
-			overlap: "queue",
-			enabled: true,
-		});
+		const monitor = atMonitor("once");
 		frozenState = FREEZE;
 		clock.advance(2 * MINUTE);
 		expect(await run()).toMatchObject({ claimed: 0, skippedFrozen: 1 });
@@ -458,21 +514,14 @@ describe("monitors: freeze switch", () => {
 		expect(prompts()).toHaveLength(0);
 
 		frozenState = undefined;
-		clock.advance(MINUTE);
-		expect((await run()).claimed).toBe(1);
+		expect((await nextMinute()).claimed).toBe(1);
 		await until(() => store.monitors.listEvents().filter(answered).length === 1);
 		expect(prompts()).toHaveLength(1);
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
 	});
 
 	test("a one-shot held by a freeze longer than the catch-up age still fires once after unfreeze", async () => {
-		const monitor = store.monitors.addMonitor({
-			name: "once-long-freeze",
-			trigger: { kind: "at", at: new Date(T0 + MINUTE).toISOString() },
-			instruction: "do it",
-			overlap: "queue",
-			enabled: true,
-		});
+		const monitor = atMonitor("once-long-freeze");
 		frozenState = FREEZE;
 		clock.advance(25 * HOUR);
 		expect(await run()).toMatchObject({ claimed: 0, skippedFrozen: 1, skippedCatchUp: 0 });
@@ -489,13 +538,7 @@ describe("monitors: freeze switch", () => {
 
 describe("monitors: at re-enable (r70 F5)", () => {
 	test("re-enabling a spent one-shot `at` monitor logs monitor_at_already_fired, fires nothing, and disables it again", async () => {
-		const monitor = store.monitors.addMonitor({
-			name: "once",
-			trigger: { kind: "at", at: new Date(T0 + MINUTE).toISOString() },
-			instruction: "do it",
-			overlap: "queue",
-			enabled: true,
-		});
+		const monitor = atMonitor("once");
 		clock.advance(2 * MINUTE);
 		expect((await run()).claimed).toBe(1);
 		await until(() => store.monitors.listEvents().filter(answered).length === 1);
@@ -505,8 +548,7 @@ describe("monitors: at re-enable (r70 F5)", () => {
 		// The owner re-enables it; the trigger is unchanged, so the slot is the one it already fired.
 		store.monitors.updateMonitor(monitor.id, { ...specOfRow(monitor), enabled: true });
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(true);
-		clock.advance(MINUTE);
-		expect(await run()).toMatchObject({ claimed: 0, dispatched: 0 });
+		expect(await nextMinute()).toMatchObject({ claimed: 0, dispatched: 0 });
 		expect(prompts()).toHaveLength(1);
 		expect(store.monitors.listEvents()).toHaveLength(1);
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
@@ -532,106 +574,66 @@ describe("monitors: restart catch-up", () => {
 		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
 	});
 
-	test("minutely monitor down for 48h: the 439 too-old fires past the 1000-row cap are still counted as skipped", async () => {
+	/**
+	 * A minutely monitor with held turns down for `downtime`: its catch-up tick claims the newest 24 fires and counts
+	 * `skipped` older ones, but records only the per-tick cap of skip rows; the rest carries over to the following ticks.
+	 */
+	const outage = async (downtime: number, skipped: number) => {
 		behavior.holdTurns = true;
 		const monitor = cronMonitor("* * * * *");
-		clock.advance(48 * HOUR);
+		clock.advance(downtime);
 		const summary = await run();
 		const slots = () => store.monitors.listSlots(monitor.id);
 		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
 		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
 		expect(summary.claimed).toBe(24);
-		// 1439 too-old fires (first 24h, 1000 rowed) + 1417 over-limit fires (last 24h past the 24 replays).
-		expect(summary.skippedCatchUp).toBe(1439 + 1417);
-		expect(slots().filter((s) => s.state === "claimed")).toHaveLength(24);
-		// One tick records only the per-tick cap; the rest carries over to the following ticks.
+		expect(summary.skippedCatchUp).toBe(skipped);
 		expect(age()).toBe(0);
 		expect(over()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
-		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1)
-			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
-		expect(age()).toBe(1000);
-		expect(over()).toBe(1417);
-		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+		/** Drain ticks record the carried rows, never new skips, until every skipped slot has its row. */
+		const drain = async (beforeTick = () => {}) => {
+			for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1) {
+				beforeTick();
+				expect((await run()).skippedCatchUp).toBe(0);
+			}
+			expect(age()).toBe(1000);
+			expect(over()).toBe(1417);
+			expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+		};
+		return { monitor, slots, drain };
+	};
+
+	test("minutely monitor down for 48h: the 439 too-old fires past the 1000-row cap are still counted as skipped", async () => {
+		// 1439 too-old fires (first 24h, 1000 rowed) + 1417 over-limit fires (last 24h past the 24 replays).
+		const { slots, drain } = await outage(48 * HOUR, 1439 + 1417);
+		expect(slots().filter((s) => s.state === "claimed")).toHaveLength(24);
+		await drain();
 	});
 
 	test("minutely monitor down for 48h: a restart mid-drain still records every skipped slot", async () => {
-		behavior.holdTurns = true;
-		const monitor = cronMonitor("* * * * *");
-		clock.advance(48 * HOUR);
-		const summary = await run();
-		const slots = () => store.monitors.listSlots(monitor.id);
-		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
-		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
-		expect(summary.claimed).toBe(24);
 		// 1439 too-old fires (first 24h, 1000 rowed) + 1417 over-limit fires (last 24h past the 24 replays).
-		expect(summary.skippedCatchUp).toBe(1439 + 1417);
+		const { monitor, slots, drain } = await outage(48 * HOUR, 1439 + 1417);
 		expect(slots().filter((s) => s.state === "claimed")).toHaveLength(24);
-		// One tick records only the per-tick cap; the rest carries over to the following ticks.
-		expect(age()).toBe(0);
-		expect(over()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
 		// The cursor stays at the outage's start, not `now`: the drain resumes from the rows already recorded.
 		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(T0);
 		// Restart mid-drain: a new scheduler on the same store, same clock — the in-memory carry is gone.
 		scheduler.stop();
-		scheduler = new MonitorScheduler({
-			store,
-			router,
-			clock,
-			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
-			scriptsRoot: scriptsRoot(),
-			workspaceDir: join(dir, "workspace"),
-			homeDir: dir,
-			frozen: () => frozenState,
-		});
+		scheduler = newScheduler({ frozen: () => frozenState });
 		scheduler.start();
-		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1)
-			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
-		expect(age()).toBe(1000);
-		expect(over()).toBe(1417);
-		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+		await drain();
 	});
 
 	test("r72 F2: a clock that advances between drain ticks loses over-limit slots", async () => {
-		behavior.holdTurns = true;
-		const monitor = cronMonitor("* * * * *");
-		clock.advance(48 * HOUR);
-		const summary = await run();
-		const slots = () => store.monitors.listSlots(monitor.id);
-		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
-		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
-		expect(summary.claimed).toBe(24);
-		expect(summary.skippedCatchUp).toBe(1439 + 1417);
-		expect(age()).toBe(0);
-		expect(over()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
+		const { drain } = await outage(48 * HOUR, 1439 + 1417);
 		// Production sweeps run every 15 s, so the clock moves between drain ticks: the over-limit list
 		// rotates as `windowStart` slides, and each section resumes from its own recorded watermark (r72 F2).
-		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1) {
-			clock.advance(MINUTE);
-			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
-		}
-		expect(age()).toBe(1000);
-		expect(over()).toBe(1417);
-		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+		await drain(() => clock.advance(MINUTE));
 	});
 
 	test("minutely monitor down for 366 days: the tail count is capped instead of walking ~527k fires", async () => {
-		behavior.holdTurns = true;
-		const monitor = cronMonitor("* * * * *");
-		clock.advance(366 * 24 * HOUR);
-		const summary = await run();
-		const slots = () => store.monitors.listSlots(monitor.id);
-		const age = () => slots().filter((s) => s.reason === "catchup_age").length;
-		const over = () => slots().filter((s) => s.reason === "catchup_limit").length;
-		expect(summary.claimed).toBe(24);
 		// 1000 too-old rows + a tail count capped at 10_000, plus the 1417 over-limit fires of the last day.
-		expect(summary.skippedCatchUp).toBe(11_000 + 1417);
-		expect(age()).toBe(0);
-		expect(over()).toBe(MAX_SKIPPED_RECORDED_PER_TICK);
-		for (let tick = 0; tick < 12 && (age() !== 1000 || over() !== 1417); tick += 1)
-			expect((await run()).skippedCatchUp).toBe(0); // drain ticks record rows, never new skips
-		expect(age()).toBe(1000);
-		expect(over()).toBe(1417);
-		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+		const { drain } = await outage(366 * 24 * HOUR, 11_000 + 1417);
+		await drain();
 	});
 
 	test("recordSkippedSlots records a batch in one call and leaves already-claimed slots alone", () => {
@@ -646,13 +648,26 @@ describe("monitors: restart catch-up", () => {
 });
 
 describe("monitors: overlap", () => {
+	/** Claims `slotAt` (it must be admitted) and marks its event dispatched; returns the event id. */
+	const dispatchSlot = (monitorId: string, slotAt: number) => {
+		const claim = store.monitors.claimSlot({ monitorId, slotAt });
+		expect(claim.status).toBe("admitted");
+		if (claim.status !== "admitted") throw new Error("expected an admitted event");
+		expect(store.monitors.markDispatched(claim.event.eventId, "monitor:probe:1")).toBe(true);
+		return claim.event.eventId;
+	};
+	/** Dispatches the T0 fire and fails its turn: a failed head waiting out its backoff. */
+	const failHead = (monitorId: string) => {
+		const eventId = dispatchSlot(monitorId, T0);
+		store.failMonitorEvent(eventId, "[turn failed] route_error: boom");
+		expect(store.monitors.getEvent(eventId)?.stage).toBe("failed");
+	};
+
 	test("skip: a fire while the previous one is still running is recorded as skipped", async () => {
 		behavior.holdTurns = true;
 		cronMonitor("* * * * *", { overlap: "skip" });
-		clock.advance(MINUTE);
-		await run();
-		clock.advance(MINUTE);
-		const second = await run();
+		await nextMinute();
+		const second = await nextMinute();
 		expect(second.claimed).toBe(0);
 		expect(second.skippedOverlap).toBe(1);
 		const events = store.monitors.listEvents();
@@ -664,10 +679,8 @@ describe("monitors: overlap", () => {
 	test("queue: the second fire waits for the first turn, then runs", async () => {
 		behavior.holdTurns = true;
 		const monitor = cronMonitor("* * * * *", { overlap: "queue" });
-		clock.advance(MINUTE);
-		await run();
-		clock.advance(MINUTE);
-		const second = await run();
+		await nextMinute();
+		const second = await nextMinute();
 		expect(second.claimed).toBe(1);
 		expect(second.dispatched).toBe(0);
 		expect(stages()).toEqual(["dispatched", "admitted"]);
@@ -698,27 +711,21 @@ describe("monitors: overlap", () => {
 		expect(over.status).toBe("skipped_overlap");
 		expect(store.monitors.listEvents()).toHaveLength(MONITOR_BACKLOG_MAX + 1);
 		expect(store.monitors.listEvents().at(-1)?.stage).toBe("skipped");
-		const manual = store.monitors.claimSlot({
-			monitorId: monitor.id,
-			slotAt: T0 + (MONITOR_BACKLOG_MAX + 1) * MINUTE,
-			manual: true,
-		});
-		expect(manual.status).toBe("admitted");
+		const manual = { monitorId: monitor.id, slotAt: T0 + (MONITOR_BACKLOG_MAX + 1) * MINUTE, manual: true };
+		expect(store.monitors.claimSlot(manual).status).toBe("admitted");
 	});
 
 	test("skip: a fire after the previous turn failed is admitted behind the failed head, not skipped", async () => {
 		behavior.holdTurns = true;
 		cronMonitor("* * * * *", { overlap: "skip" });
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		const [first] = store.monitors.listEvents();
 		expect(first?.stage).toBe("dispatched");
 		// The turn failed (route error, empty answer, delivery expiry): it waits out its 10m backoff.
 		store.failMonitorEvent(first?.eventId ?? -1, "[turn failed] route_error: boom");
 		expect(stages()).toEqual(["failed"]);
 
-		clock.advance(MINUTE);
-		const second = await run();
+		const second = await nextMinute();
 		expect(second.claimed).toBe(1);
 		expect(second.skippedOverlap).toBe(0);
 		expect(second.dispatched).toBe(0);
@@ -727,12 +734,7 @@ describe("monitors: overlap", () => {
 
 	test("skip: at most the backlog cap queues behind a failed head; a manual claim still goes through", () => {
 		const monitor = cronMonitor("* * * * *", { overlap: "skip" });
-		const first = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 });
-		expect(first.status).toBe("admitted");
-		if (first.status !== "admitted") return;
-		expect(store.monitors.markDispatched(first.event.eventId, "monitor:probe:1")).toBe(true);
-		store.failMonitorEvent(first.event.eventId, "[turn failed] route_error: boom");
-		expect(store.monitors.getEvent(first.event.eventId)?.stage).toBe("failed");
+		failHead(monitor.id);
 
 		const statuses: string[] = [];
 		for (let i = 0; i < MONITOR_BACKLOG_MAX; i++)
@@ -740,22 +742,15 @@ describe("monitors: overlap", () => {
 		// One failed head plus 23 admitted fires reach the cap of 24 pending events; the 24th new fire is skipped.
 		expect(statuses.slice(0, MONITOR_BACKLOG_MAX - 1).every((status) => status === "admitted")).toBe(true);
 		expect(statuses.at(-1)).toBe("skipped_overlap");
-		const manual = store.monitors.claimSlot({
-			monitorId: monitor.id,
-			slotAt: T0 + (MONITOR_BACKLOG_MAX + 1) * MINUTE,
-			manual: true,
-		});
-		expect(manual.status).toBe("admitted");
+		const manual = { monitorId: monitor.id, slotAt: T0 + (MONITOR_BACKLOG_MAX + 1) * MINUTE, manual: true };
+		expect(store.monitors.claimSlot(manual).status).toBe("admitted");
 	});
 
 	test("authored events do not consume the turn backlog", () => {
 		const monitor = cronMonitor("* * * * *", { overlap: "queue" });
 		for (let i = 0; i < MONITOR_BACKLOG_MAX; i++) {
-			const claim = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + i * MINUTE });
-			expect(claim.status).toBe("admitted");
-			if (claim.status !== "admitted") return;
-			expect(store.monitors.markDispatched(claim.event.eventId, "monitor:probe:1")).toBe(true);
-			expect(store.monitors.settleAnswered(claim.event.eventId, "report")).toBeDefined();
+			const eventId = dispatchSlot(monitor.id, T0 + i * MINUTE);
+			expect(store.monitors.settleAnswered(eventId, "report")).toBeDefined();
 		}
 		expect(store.monitors.pendingEventCount(monitor.id)).toBe(0);
 		const over = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + MONITOR_BACKLOG_MAX * MINUTE });
@@ -764,18 +759,10 @@ describe("monitors: overlap", () => {
 
 	test("skip: a failed head plus authored events still admits behind the head", () => {
 		const monitor = cronMonitor("* * * * *", { overlap: "skip" });
-		const first = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 });
-		expect(first.status).toBe("admitted");
-		if (first.status !== "admitted") return;
-		expect(store.monitors.markDispatched(first.event.eventId, "monitor:probe:1")).toBe(true);
-		store.failMonitorEvent(first.event.eventId, "[turn failed] route_error: boom");
-		expect(store.monitors.getEvent(first.event.eventId)?.stage).toBe("failed");
+		failHead(monitor.id);
 		for (let i = 0; i < MONITOR_BACKLOG_MAX; i++) {
-			const claim = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + (i + 1) * MINUTE });
-			expect(claim.status).toBe("admitted");
-			if (claim.status !== "admitted") return;
-			expect(store.monitors.markDispatched(claim.event.eventId, "monitor:probe:1")).toBe(true);
-			expect(store.monitors.settleAnswered(claim.event.eventId, "report")).toBeDefined();
+			const eventId = dispatchSlot(monitor.id, T0 + (i + 1) * MINUTE);
+			expect(store.monitors.settleAnswered(eventId, "report")).toBeDefined();
 		}
 		expect(store.monitors.pendingEventCount(monitor.id)).toBe(1);
 		const next = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + (MONITOR_BACKLOG_MAX + 1) * MINUTE });
@@ -787,8 +774,7 @@ describe("monitors: dispatch concurrency", () => {
 	test("at most four monitor turns run at once; the fifth head waits for the next tick", async () => {
 		behavior.holdTurns = true;
 		for (let i = 0; i < 5; i++) cronMonitor("* * * * *", { name: `cap-${i}` });
-		clock.advance(MINUTE);
-		const first = await run();
+		const first = await nextMinute();
 		expect(first.claimed).toBe(5);
 		expect(first.dispatched).toBe(4);
 		expect(prompts()).toHaveLength(4);
@@ -810,39 +796,13 @@ describe("monitors: dispatch concurrency", () => {
 		const ids: string[] = [];
 		for (let i = 0; i < 5; i++) {
 			const pidFile = join(dir, `script-cap-${i}.pid`);
-			const gate = join(dir, `script-cap-${i}.fifo`);
-			expect(spawnSync("mkfifo", [gate]).status).toBe(0);
+			const gate = fifo(`script-cap-${i}.fifo`);
 			pidFiles.push(pidFile);
 			gates.push(gate);
-			ids.push(
-				store.monitors.addMonitor({
-					name: `script-cap-${i}`,
-					trigger: { kind: "script", command: [script, pidFile, gate], intervalMs: MINUTE },
-					instruction: "x",
-					overlap: "queue",
-					enabled: true,
-				}).id,
-			);
+			ids.push(scriptMonitor(`script-cap-${i}`, [script, pidFile, gate]).id);
 		}
 		const startedCount = () => pidFiles.filter((pidFile) => existsSync(pidFile)).length;
-		const waitStarted = (count: number) =>
-			new Promise<void>((resolve) => {
-				const watcher = watch(dir, () => {
-					if (startedCount() >= count) {
-						watcher.close();
-						resolve();
-					}
-				});
-				if (startedCount() >= count) {
-					watcher.close();
-					resolve();
-				}
-			});
-		const release = (path: string) => {
-			const fd = openSync(path, "w");
-			writeSync(fd, "go\n");
-			closeSync(fd);
-		};
+		const waitStarted = (count: number) => watchUntil(dir, () => startedCount() >= count);
 		clock.advance(MINUTE);
 		await scheduler.tick();
 		await waitStarted(4);
@@ -869,15 +829,13 @@ describe("monitors: per-fire session", () => {
 	test("an idle fire starts a fresh session: the epoch bumps and the retired child is replaced", async () => {
 		behavior.respond = () => "ok";
 		const monitor = cronMonitor("* * * * *");
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		await until(() => store.monitors.listEvents().every(answered));
 		expect(store.getOrigin(monitorOrigin(monitor.id))?.epoch).toBe(1);
 		expect(drivers).toHaveLength(1);
 		const firstSession = await drivers[0]?.state();
 
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		await until(() => store.monitors.listEvents().every(answered));
 		const origin = store.getOrigin(monitorOrigin(monitor.id));
 		expect(origin?.epoch).toBe(2);
@@ -892,8 +850,7 @@ describe("monitors: per-fire session", () => {
 	test("a busy origin keeps its session: the gate refuses the bump while a turn runs", async () => {
 		behavior.holdTurns = true;
 		const monitor = cronMonitor("* * * * *");
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		expect(store.getOrigin(monitorOrigin(monitor.id))?.epoch).toBe(1);
 		expect(await router.newEpochIfIdle(monitorOrigin(monitor.id))).toBe(false);
 		expect(store.getOrigin(monitorOrigin(monitor.id))?.epoch).toBe(1);
@@ -909,22 +866,14 @@ describe("monitors: per-fire session", () => {
 
 describe("monitors: at", () => {
 	test("fires once, then the monitor is disabled", async () => {
-		const monitor = store.monitors.addMonitor({
-			name: "once",
-			trigger: { kind: "at", at: new Date(T0 + MINUTE).toISOString() },
-			instruction: "say hi",
-			overlap: "queue",
-			enabled: true,
-		});
+		const monitor = atMonitor("once", { instruction: "say hi" });
 		expect((await run()).claimed).toBe(0);
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(true);
 
-		clock.advance(MINUTE);
-		expect((await run()).claimed).toBe(1);
+		expect((await nextMinute()).claimed).toBe(1);
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
 
-		clock.advance(MINUTE);
-		expect((await run()).claimed).toBe(0);
+		expect((await nextMinute()).claimed).toBe(0);
 		await until(() => store.monitors.listEvents().every(answered));
 		expect(store.monitors.listEvents()).toHaveLength(1);
 		expect(prompts()).toHaveLength(1);
@@ -932,19 +881,12 @@ describe("monitors: at", () => {
 
 	test("an at fire is held, not lost, while a manual event is still owed; it fires once the manual turn settles", async () => {
 		behavior.holdTurns = true;
-		const monitor = store.monitors.addMonitor({
-			name: "once",
-			trigger: { kind: "at", at: new Date(T0 + MINUTE).toISOString() },
-			instruction: "say hi",
-			overlap: "skip",
-			enabled: true,
-		});
+		const monitor = atMonitor("once", { instruction: "say hi", overlap: "skip" });
 		// A manual fire still owing: the due one-shot must hold, not claim-and-skip.
 		const manual = store.monitors.admitManual(monitor.id);
 		expect(manual.stage).toBe("admitted");
 
-		clock.advance(MINUTE);
-		const held = await run();
+		const held = await nextMinute();
 		expect(held.claimed).toBe(0);
 		expect(held.skippedOverlap).toBe(1);
 		expect(store.monitors.listEvents()).toHaveLength(1);
@@ -963,13 +905,7 @@ describe("monitors: at", () => {
 	});
 
 	test("an at time more than 24h in the past is skipped, never run", async () => {
-		const monitor = store.monitors.addMonitor({
-			name: "late",
-			trigger: { kind: "at", at: new Date(T0 + MINUTE).toISOString() },
-			instruction: "say hi",
-			overlap: "queue",
-			enabled: true,
-		});
+		const monitor = atMonitor("late", { instruction: "say hi" });
 		clock.advance(25 * HOUR);
 		const summary = await run();
 		expect(summary.claimed).toBe(0);
@@ -987,8 +923,7 @@ describe("monitors: answers and delivery", () => {
 	test("NO_REPORT is recorded and nothing is delivered", async () => {
 		behavior.respond = () => "NO_REPORT";
 		const monitor = cronMonitor("* * * * *");
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		await until(() => stages().includes("no_report"));
 		expect(store.listDeliveries()).toHaveLength(0);
 		expect(
@@ -999,10 +934,9 @@ describe("monitors: answers and delivery", () => {
 	test("a report is delivered as one top-level `⏰ <name>` message, then the event becomes delivered", async () => {
 		behavior.respond = () => "disk 91%";
 		const monitor = cronMonitor("* * * * *", { name: "disk" });
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		await until(() => stages().includes("authored"));
-		const rows = store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
+		const rows = deliveriesOf(monitor.id);
 		expect(rows).toHaveLength(1);
 		expect(rows[0]?.body).toBe("⏰ disk\ndisk 91%");
 		expect(rows[0]?.threadRef).toBe(`${OWNER_DM}:-`);
@@ -1018,8 +952,7 @@ describe("monitors: answers and delivery", () => {
 		const otherDm = "discord/dm/200000000000000009";
 		store.ensureOrigin(otherDm, sessionDirFor(join(dir, "sessions"), otherDm, 1));
 		cronMonitor("* * * * *");
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		await until(() => stages().includes("authored"));
 		expect(store.listDeliveries()[0]?.threadRef).toBe("200000000000000009:-");
 	});
@@ -1030,8 +963,7 @@ describe("monitors: answers and delivery", () => {
 		const dmMonitor = cronMonitor("* * * * *", { name: "plain" });
 		expect(store.monitors.getMonitor(withChannel.id)?.channel).toBe(CHANNEL_A);
 		expect(dmMonitor.channel).toBeNull();
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		await until(() => stages().filter((s) => s === "authored").length === 2);
 		expect(store.listDeliveries({ originKey: monitorOrigin(withChannel.id) })[0]?.threadRef).toBe(`${CHANNEL_A}:-`);
 		expect(store.listDeliveries({ originKey: monitorOrigin(dmMonitor.id) })[0]?.threadRef).toBe(`${OWNER_DM}:-`);
@@ -1041,10 +973,9 @@ describe("monitors: answers and delivery", () => {
 		behavior.respond = () => "disk 91%";
 		const monitor = cronMonitor("* * * * *", { name: "disk", copyChannel: COPY_CHANNEL });
 		expect(store.monitors.getMonitor(monitor.id)?.copyChannel).toBe(COPY_CHANNEL);
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		await until(() => stages().includes("authored"));
-		const rows = store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
+		const rows = deliveriesOf(monitor.id);
 		expect(rows.map((row) => [row.threadRef, row.body])).toEqual([
 			[`${OWNER_DM}:-`, "⏰ disk\ndisk 91%"],
 			[`${COPY_CHANNEL}:-`, "⏰ disk\ndisk 91%"],
@@ -1059,14 +990,10 @@ describe("monitors: answers and delivery", () => {
 		behavior.respond = () => answers[next++ % answers.length] ?? "NO_REPORT";
 		const monitor = cronMonitor("* * * * *", { name: "disk", copyChannel: COPY_CHANNEL });
 		for (let i = 0; i < answers.length; i++) {
-			clock.advance(MINUTE);
-			await run();
+			await nextMinute();
 			await until(() => stages().filter((s) => s === "no_report").length === i + 1);
 		}
-		const bodies = store
-			.listDeliveries({ originKey: monitorOrigin(monitor.id) })
-			.map((row) => [row.threadRef, row.body]);
-		expect(bodies).toEqual([
+		expect(deliveriesOf(monitor.id).map((row) => [row.threadRef, row.body])).toEqual([
 			[`${COPY_CHANNEL}:-`, "⏰ disk\n알릴 내용 없음"],
 			[`${COPY_CHANNEL}:-`, "⏰ disk\n디스크 정상, 변화 없음"],
 			[`${COPY_CHANNEL}:-`, "⏰ disk\n점검 결과 이상 없음"],
@@ -1076,20 +1003,15 @@ describe("monitors: answers and delivery", () => {
 	test("copyChannel: a monitor without one never copies, and a failure notice is not copied", async () => {
 		behavior.respond = () => "NO_REPORT";
 		cronMonitor("* * * * *");
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		await until(() => stages().includes("no_report"));
 		expect(store.listDeliveries()).toHaveLength(0);
 
 		behavior.startFails = true;
 		const failing = cronMonitor("0 0 1 1 *", { name: "failing", copyChannel: COPY_CHANNEL });
 		store.monitors.admitManual(failing.id);
-		await run();
-		for (const backoff of [BACKOFF_1, BACKOFF_2, BACKOFF_3]) {
-			clock.advance(backoff);
-			await run();
-		}
-		const rows = store.listDeliveries({ originKey: monitorOrigin(failing.id) });
+		await runThroughRetries();
+		const rows = deliveriesOf(failing.id);
 		expect(rows).toHaveLength(1);
 		expect(rows[0]?.body).toContain("failed_no_retry");
 		expect(rows[0]?.threadRef).toBe(`${OWNER_DM}:-`);
@@ -1097,15 +1019,8 @@ describe("monitors: answers and delivery", () => {
 
 	test("script payload reaches the prompt as fenced data", async () => {
 		const script = writeScript("fire.sh", "#!/bin/sh\necho 'disk 91%'\nexit 0\n");
-		store.monitors.addMonitor({
-			name: "disk",
-			trigger: { kind: "script", command: [script], intervalMs: MINUTE },
-			instruction: "judge the disk",
-			overlap: "queue",
-			enabled: true,
-		});
-		clock.advance(MINUTE);
-		await run();
+		scriptMonitor("disk", [script], { instruction: "judge the disk" });
+		await nextMinute();
 		await until(() => stages().includes("authored"));
 		const prompt = prompts()[0] ?? "";
 		expect(prompt).toContain("judge the disk");
@@ -1117,25 +1032,16 @@ describe("monitors: answers and delivery", () => {
 	test("a forward wall jump does not fire a script check early (r50 F3a)", async () => {
 		const runsFile = join(dir, "runs.txt");
 		const script = writeScript("tick.sh", '#!/bin/sh\necho run >> "$1"\necho ok\n');
-		store.monitors.addMonitor({
-			name: "tick",
-			trigger: { kind: "script", command: [script, runsFile], intervalMs: MINUTE },
-			instruction: "judge the tick",
-			overlap: "queue",
-			enabled: true,
-		});
-		const runs = () => (existsSync(runsFile) ? readFileSync(runsFile, "utf8").trim().split("\n").length : 0);
-		clock.advance(MINUTE);
-		await run();
-		expect(runs()).toBe(1);
+		scriptMonitor("tick", [script, runsFile], { instruction: "judge the tick" });
+		await nextMinute();
+		expect(runsIn(runsFile)).toBe(1);
 		// A +2h wall step with no monotonic time passing: the interval has not elapsed in guarded time.
 		clock.advanceWall(2 * HOUR);
 		await run();
-		expect(runs()).toBe(1);
+		expect(runsIn(runsFile)).toBe(1);
 		// Genuine monotonic time passing fires the check again.
-		clock.advance(MINUTE);
-		await run();
-		expect(runs()).toBe(2);
+		await nextMinute();
+		expect(runsIn(runsFile)).toBe(2);
 	});
 });
 
@@ -1143,8 +1049,7 @@ describe("monitors: verbatim delivery", () => {
 	/** A scheduler over the shared store whose router only records what it was handed (and never finishes when `hang`). */
 	const withRouter = (hang = false) => {
 		const routed: InboundRecord[] = [];
-		const verbatimScheduler = new MonitorScheduler({
-			store,
+		const verbatimScheduler = newScheduler({
 			router: {
 				route(record) {
 					routed.push(record);
@@ -1152,104 +1057,70 @@ describe("monitors: verbatim delivery", () => {
 				},
 				newEpochIfIdle: async () => false,
 			},
-			clock,
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			scriptsRoot: scriptsRoot(),
-			workspaceDir: join(dir, "workspace"),
-			homeDir: dir,
 		});
-		const runOnce = async () => {
-			await verbatimScheduler.tick();
-			await verbatimScheduler.idle();
-		};
-		return { routed, runOnce };
+		return { routed, verbatim: verbatimScheduler };
 	};
 	/** A `fire: every` script monitor whose payload is the content of `payload.txt`. */
 	const verbatimMonitor = (payload: string, extra: { copyChannel?: string } = {}) => {
 		const payloadFile = join(dir, "payload.txt");
 		writeFileSync(payloadFile, payload);
 		const script = writeScript("relay.sh", '#!/bin/sh\ncat "$1"\n');
-		return store.monitors.addMonitor({
-			name: "relay",
-			trigger: { kind: "script", command: [script, payloadFile], intervalMs: MINUTE, fire: "every" },
+		return scriptMonitor("relay", [script, payloadFile], {
 			instruction: "copy the payload",
-			overlap: "queue",
-			enabled: true,
+			fire: "every",
 			deliver: "verbatim",
-			...(extra.copyChannel === undefined ? {} : { copyChannel: extra.copyChannel }),
+			...extra,
 		});
 	};
 	const PAYLOAD = `*네이버 세션 만료*\n<@${OWNER}> 재로그인 필요\n- \`run:all\` 대기 중 _2건_`;
 
 	test("a fired verbatim monitor posts `⏰ <name>\\n<payload>` without a turn, then the event becomes delivered", async () => {
-		const { routed, runOnce } = withRouter();
+		const { routed, verbatim } = withRouter();
 		const monitor = verbatimMonitor(PAYLOAD);
-		clock.advance(MINUTE);
-		await runOnce();
+		await nextMinute(verbatim);
 		expect(routed).toEqual([]);
 		expect(store.listInbound().filter((row) => row.originKey === monitorOrigin(monitor.id))).toHaveLength(0);
-		const rows = store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
+		const rows = deliveriesOf(monitor.id);
 		expect(rows.map((row) => [row.threadRef, row.body])).toEqual([[`${OWNER_DM}:-`, `⏰ relay\n${PAYLOAD}`]]);
 		const [event] = store.monitors.listEvents({ monitorId: monitor.id });
 		expect([event?.stage, event?.answer, event?.deliveryId]).toEqual(["authored", PAYLOAD, rows[0]?.deliveryId]);
 
 		for (const row of store.claimDue()) store.confirmDelivery(row.deliveryId);
-		await runOnce();
+		await run(verbatim);
 		expect(stages()).toEqual(["delivered"]);
 	});
 
 	test("queued events of a verbatim monitor all go out in order even when the router never finishes", async () => {
-		const { routed, runOnce } = withRouter(true);
+		const { routed, verbatim } = withRouter(true);
 		const monitor = verbatimMonitor("first");
 		store.monitors.admitManual(monitor.id, "queued one");
 		store.monitors.admitManual(monitor.id, "queued two");
-		await runOnce();
+		await run(verbatim);
 		expect(routed).toEqual([]);
-		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((row) => row.body)).toEqual([
-			"⏰ relay\nqueued one",
-			"⏰ relay\nqueued two",
-		]);
-		clock.advance(MINUTE);
-		await runOnce();
-		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((row) => row.body)).toEqual([
-			"⏰ relay\nqueued one",
-			"⏰ relay\nqueued two",
-			"⏰ relay\nfirst",
-		]);
+		expect(bodies(monitor.id)).toEqual(["⏰ relay\nqueued one", "⏰ relay\nqueued two"]);
+		await nextMinute(verbatim);
+		expect(bodies(monitor.id)).toEqual(["⏰ relay\nqueued one", "⏰ relay\nqueued two", "⏰ relay\nfirst"]);
 		expect(stages()).toEqual(["authored", "authored", "authored"]);
 	});
 
 	test("a verbatim backlog settles at most four per tick; the rest stay admitted for the next tick", async () => {
-		const { routed, runOnce } = withRouter(true);
+		const { routed, verbatim } = withRouter(true);
 		const monitor = verbatimMonitor("first");
 		for (let i = 0; i < 6; i++) store.monitors.admitManual(monitor.id, `queued ${i}`);
-		await runOnce();
+		await run(verbatim);
 		expect(routed).toEqual([]);
-		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((row) => row.body)).toEqual([
-			"⏰ relay\nqueued 0",
-			"⏰ relay\nqueued 1",
-			"⏰ relay\nqueued 2",
-			"⏰ relay\nqueued 3",
-		]);
+		expect(bodies(monitor.id)).toEqual(Array.from({ length: 4 }, (_, i) => `⏰ relay\nqueued ${i}`));
 		expect(stages()).toEqual(["authored", "authored", "authored", "authored", "admitted", "admitted"]);
-		await runOnce();
-		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((row) => row.body)).toEqual([
-			"⏰ relay\nqueued 0",
-			"⏰ relay\nqueued 1",
-			"⏰ relay\nqueued 2",
-			"⏰ relay\nqueued 3",
-			"⏰ relay\nqueued 4",
-			"⏰ relay\nqueued 5",
-		]);
+		await run(verbatim);
+		expect(bodies(monitor.id)).toEqual(Array.from({ length: 6 }, (_, i) => `⏰ relay\nqueued ${i}`));
 		expect(stages()).toEqual(["authored", "authored", "authored", "authored", "authored", "authored"]);
 	});
 
 	test("copyChannel gets one `monitor-copy:<eventId>` of the post", async () => {
-		const { runOnce } = withRouter();
+		const { verbatim } = withRouter();
 		const monitor = verbatimMonitor(PAYLOAD, { copyChannel: COPY_CHANNEL });
-		clock.advance(MINUTE);
-		await runOnce();
-		const rows = store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
+		await nextMinute(verbatim);
+		const rows = deliveriesOf(monitor.id);
 		const [event] = store.monitors.listEvents({ monitorId: monitor.id });
 		const opRef = `monitor:${monitor.id}:${event?.eventId}:1:verbatim`;
 		expect(rows.map((row) => [row.opRef, row.threadRef, row.body])).toEqual([
@@ -1260,28 +1131,20 @@ describe("monitors: verbatim delivery", () => {
 	});
 
 	test("an empty payload ends as no_report with no post and no copy", async () => {
-		const { routed, runOnce } = withRouter();
+		const { routed, verbatim } = withRouter();
 		const monitor = verbatimMonitor("", { copyChannel: COPY_CHANNEL });
-		clock.advance(MINUTE);
-		await runOnce();
+		await nextMinute(verbatim);
 		expect(routed).toEqual([]);
 		expect(stages()).toEqual(["no_report"]);
-		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) })).toHaveLength(0);
+		expect(deliveriesOf(monitor.id)).toHaveLength(0);
 	});
 
 	test("a monitor without deliver is a turn monitor and still runs a turn", async () => {
-		const { routed, runOnce } = withRouter();
+		const { routed, verbatim } = withRouter();
 		const script = writeScript("plain.sh", "#!/bin/sh\necho 'disk 91%'\n");
-		const monitor = store.monitors.addMonitor({
-			name: "plain",
-			trigger: { kind: "script", command: [script], intervalMs: MINUTE },
-			instruction: "judge the disk",
-			overlap: "queue",
-			enabled: true,
-		});
+		const monitor = scriptMonitor("plain", [script], { instruction: "judge the disk" });
 		expect(monitor.deliver).toBe("turn");
-		clock.advance(MINUTE);
-		await runOnce();
+		await nextMinute(verbatim);
 		expect(routed.map((record) => record.originKey)).toEqual([monitorOrigin(monitor.id)]);
 		expect(stages()).toEqual(["dispatched"]);
 		expect(store.listDeliveries()).toHaveLength(0);
@@ -1289,23 +1152,10 @@ describe("monitors: verbatim delivery", () => {
 
 	test("a database without the deliver column gains it and its monitors become turn monitors", () => {
 		const added = cronMonitor("* * * * *", { name: "old" });
-		const path = join(dir, "jabbu.db");
-		store.close();
-		const raw = new Database(path);
-		raw.run("ALTER TABLE monitors DROP COLUMN deliver");
-		raw.close();
-		store = openStore({ timezone: "Asia/Seoul", path, clock, redact });
+		reopenAfter("ALTER TABLE monitors DROP COLUMN deliver");
 		expect(store.monitors.getMonitor(added.id)?.deliver).toBe("turn");
 		const script = writeScript("relay.sh", "#!/bin/sh\nexit 0\n");
-		const relay = store.monitors.addMonitor({
-			name: "relay",
-			trigger: { kind: "script", command: [script], intervalMs: MINUTE },
-			instruction: "x",
-			overlap: "queue",
-			enabled: true,
-			deliver: "verbatim",
-		});
-		expect(relay.deliver).toBe("verbatim");
+		expect(scriptMonitor("relay", [script], { deliver: "verbatim" }).deliver).toBe("verbatim");
 	});
 
 	test("spec: deliver defaults to turn, takes only turn|verbatim, and verbatim needs a script trigger", () => {
@@ -1378,24 +1228,8 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		return store.monitors.addMonitor(spec);
 	};
 	const PAYLOAD = `*아침 브리핑*\n<@${OWNER}> 확인 필요\n- \`run:all\` _2건_ [링크](https://example.com)`;
-	const logged = (name: string) => logLines.filter((line) => line.includes(`event=${name} `));
-	const bodies = (monitorId: string) =>
-		store.listDeliveries({ originKey: monitorOrigin(monitorId) }).map((row) => row.body);
-	const runsIn = (file: string) => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").length : 0);
-	/** Resolves once `path` exists, woken by a watch on its directory (the test timeout bounds the wait). */
-	const fileAppears = (path: string): Promise<void> => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		const watcher = watch(dirname(path), () => {
-			if (!existsSync(path)) return;
-			watcher.close();
-			resolve();
-		});
-		if (existsSync(path)) {
-			watcher.close();
-			resolve();
-		}
-		return promise;
-	};
+	/** Resolves once `path` exists, woken by a watch on its directory. */
+	const fileAppears = (path: string) => watchUntil(dirname(path), () => existsSync(path));
 	/** Resolves once `pid` is reaped (kill → ESRCH). A zombie still answers kill(pid, 0), so this also waits out the
 	 * node's own SIGCHLD handling: once the leader is reaped its exit code is captured, and a stop() landing after
 	 * cannot turn the run into an abort. The caller's test timeout bounds the wait. */
@@ -1430,16 +1264,6 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 	/** Exits 0 at once from its second run on; the first run writes its pid to $1 and blocks until $2 (a FIFO) is written. */
 	const BLOCKING =
 		'#!/bin/sh\nif [ -f "$1" ]; then echo second; exit 0; fi\necho $$ > "$1.tmp"\nmv "$1.tmp" "$1"\n: > "$1.ready"\nread line < "$2"\necho "done $line"\n';
-	const fifo = () => {
-		const path = join(dir, "release.fifo");
-		expect(spawnSync("mkfifo", [path]).status).toBe(0);
-		return path;
-	};
-	const release = (path: string) => {
-		const fd = openSync(path, "w");
-		writeSync(fd, "go\n");
-		closeSync(fd);
-	};
 
 	test("a due slot runs the command once without a turn; stdout is posted word for word, with its copy", async () => {
 		const out = join(dir, "out.txt");
@@ -1453,15 +1277,14 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		const off = store.monitors.subscribe((event) => {
 			if (seen.at(-1) !== event.stage) seen.push(event.stage);
 		});
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		expect(runsIn(runs)).toBe(1);
 		expect(prompts()).toEqual([]);
 		expect(drivers).toHaveLength(0);
 		expect(store.listInbound().filter((row) => row.originKey === monitorOrigin(monitor.id))).toHaveLength(0);
 		const [event] = store.monitors.listEvents({ monitorId: monitor.id });
 		const opRef = `monitor:${monitor.id}:${event?.eventId}:1:verbatim`;
-		const rows = store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
+		const rows = deliveriesOf(monitor.id);
 		expect(rows.map((row) => [row.opRef, row.threadRef, row.body])).toEqual([
 			[opRef, `${OWNER_DM}:-`, `⏰ brief\n${PAYLOAD}`],
 			[`monitor-copy:${event?.eventId}`, `${COPY_CHANNEL}:-`, `⏰ brief\n${PAYLOAD}`],
@@ -1537,20 +1360,18 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 
 	test("a failing command ends failed_no_retry at once with one owner notice carrying its first stdout line; a repeat stays quiet", async () => {
 		const monitor = commandMonitor('#!/bin/sh\necho "agy quota exhausted"\necho detail\nexit 3\n');
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		const [event] = store.monitors.listEvents({ monitorId: monitor.id });
 		expect([event?.stage, event?.attempts, event?.nextAttemptAt]).toEqual(["failed_no_retry", 1, null]);
 		expect(event?.error).toBe("[command failed] agy quota exhausted");
-		const rows = store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
+		const rows = deliveriesOf(monitor.id);
 		expect(rows.map((row) => row.threadRef)).toEqual([`${OWNER_DM}:-`]);
 		expect(rows[0]?.body).toBe(
 			"⏰ brief\n⚠️ 모니터 실행이 1번 실패해 재시도를 멈췄습니다 (failed_no_retry): agy quota exhausted",
 		);
 		expect(logged("monitor_command_failed")).toHaveLength(1);
 
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		expect(stages()).toEqual(["failed_no_retry", "failed_no_retry"]);
 		expect(bodies(monitor.id)).toHaveLength(1);
 		clock.advance(BACKOFF_1);
@@ -1563,9 +1384,8 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		const ALERT = "300000000000000077";
 		store.setAlertChannel({ discord: ALERT });
 		const monitor = commandMonitor('#!/bin/sh\necho "agy quota exhausted"\nexit 3\n');
-		clock.advance(MINUTE);
-		await run();
-		const rows = store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
+		await nextMinute();
+		const rows = deliveriesOf(monitor.id);
 		expect(rows.map((row) => row.threadRef)).toEqual([`${ALERT}:-`]);
 	});
 
@@ -1576,8 +1396,7 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 			args: [pidFile],
 			timeoutMs: 1000,
 		});
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		const [event] = store.monitors.listEvents({ monitorId: monitor.id });
 		expect([event?.stage, event?.attempts, event?.nextAttemptAt]).toEqual(["failed_no_retry", 1, null]);
 		expect(event?.error?.startsWith("[command failed] timed out after 1s")).toBe(true);
@@ -1593,32 +1412,27 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		store.deliverMonitorVerbatim = () => {
 			throw new Error("ledger exploded");
 		};
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		const [event] = store.monitors.listEvents({ monitorId: monitor.id });
 		expect([event?.stage, event?.attempts]).toEqual(["failed_no_retry", 1]);
 		expect(event?.error).toBe("[command failed] Error: ledger exploded");
 		expect(logged("monitor_command_failed").some((line) => line.includes("ledger exploded"))).toBe(true);
 		expect(bodies(monitor.id)).toHaveLength(1);
-		clock.advance(MINUTE);
-		expect((await run()).claimed).toBe(1);
+		expect((await nextMinute()).claimed).toBe(1);
 	});
 
 	test('exit 0 with empty output or a closing `{"wakeAgent": false}` is no_report with no post and no copy; [SILENT] is posted as is', async () => {
 		const out = join(dir, "out.txt");
 		const monitor = commandMonitor('#!/bin/sh\ncat "$1"\n', { args: [out], copyChannel: COPY_CHANNEL });
 		writeFileSync(out, "");
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		writeFileSync(out, 'checked 3 feeds\n{"wakeAgent": false}\n');
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		expect(stages()).toEqual(["no_report", "no_report"]);
 		expect(bodies(monitor.id)).toEqual([]);
 
 		writeFileSync(out, "[SILENT]\n");
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		expect(stages()).toEqual(["no_report", "no_report", "authored"]);
 		expect(bodies(monitor.id)).toEqual(["⏰ brief\n[SILENT]", "⏰ brief\n[SILENT]"]);
 	});
@@ -1635,21 +1449,11 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		process.env.JABBU_TEST_DAEMON_ONLY = "leak";
 		try {
 			const command = commandMonitor("#!/bin/sh\nenv\n");
-			const check = store.monitors.addMonitor({
-				name: "check",
-				trigger: {
-					kind: "script",
-					command: [writeScript("check.sh", "#!/bin/sh\nenv\n")],
-					intervalMs: MINUTE,
-					fire: "every",
-				},
-				instruction: "x",
-				overlap: "queue",
-				enabled: true,
+			const check = scriptMonitor("check", [writeScript("check.sh", "#!/bin/sh\nenv\n")], {
+				fire: "every",
 				deliver: "verbatim",
 			});
-			clock.advance(MINUTE);
-			await run();
+			await nextMinute();
 			for (const monitor of [command, check]) {
 				const [event] = store.monitors.listEvents({ monitorId: monitor.id });
 				const env = keysOf(event?.answer);
@@ -1667,8 +1471,7 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		const runs = join(dir, "runs");
 		commandMonitor('#!/bin/sh\necho run >> "$1"\necho hi\n', { args: [runs] });
 		scheduler.stop();
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		expect(stages()).toEqual(["admitted"]);
 		expect(runsIn(runs)).toBe(0);
 		expect(logged("monitor_command")).toHaveLength(0);
@@ -1692,28 +1495,13 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		expect(logged("monitor_command_aborted")).toHaveLength(1);
 		expect(bodies(monitor.id)).toEqual([]);
 
-		const reopened = openStore({
-			timezone: "Asia/Seoul",
-			path: join(dir, "jabbu.db"),
-			clock,
-			redact,
-		});
-		const restarted = new MonitorScheduler({
-			store: reopened,
-			router: { route: async () => {}, newEpochIfIdle: async () => false },
-			clock,
-			log: createLogger({ sink: () => {}, clock, redact }),
-			scriptsRoot: scriptsRoot(),
-			workspaceDir: join(dir, "workspace"),
-			homeDir: dir,
-		});
+		const reopened = openShared();
+		const restarted = restartedOn(reopened);
 		try {
 			expect(restarted.start()).toBe(1);
 			expect(reopened.monitors.listEvents().map((event) => event.stage)).toEqual(["admitted"]);
-			await restarted.tick();
-			await restarted.idle();
-			await restarted.tick();
-			await restarted.idle();
+			await run(restarted);
+			await run(restarted);
 			expect(reopened.monitors.listEvents().map((event) => event.stage)).toEqual(["authored"]);
 			expect(reopened.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((row) => row.body)).toEqual([
 				"⏰ brief\nsecond",
@@ -1782,16 +1570,7 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		expect(bodies(monitor.id)).toHaveLength(1);
 
 		// A restart does not run it again: the failure is terminal, not a cut-off run.
-		const restarted = new MonitorScheduler({
-			store,
-			router: { route: async () => {}, newEpochIfIdle: async () => false },
-			clock,
-			log: createLogger({ sink: () => {}, clock, redact }),
-			scriptsRoot: scriptsRoot(),
-			workspaceDir: join(dir, "workspace"),
-			homeDir: dir,
-		});
-		expect(restarted.start()).toBe(0);
+		expect(restartedOn(store).start()).toBe(0);
 	});
 
 	test("at most four verbatim cron commands run at once; the fifth head waits for a free slot", async () => {
@@ -1799,8 +1578,7 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		const gates: string[] = [];
 		for (let i = 0; i < 5; i++) {
 			const pidFile = join(dir, `cap-${i}.pid`);
-			const gate = join(dir, `cap-${i}.fifo`);
-			expect(spawnSync("mkfifo", [gate]).status).toBe(0);
+			const gate = fifo(`cap-${i}.fifo`);
 			pidFiles.push(pidFile);
 			gates.push(gate);
 			commandMonitor(BLOCKING, { args: [pidFile, gate], name: `cap-${i}` });
@@ -1812,19 +1590,7 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		expect(stages()).toEqual(["dispatched", "dispatched", "dispatched", "dispatched", "admitted"]);
 		// The four started commands are really running; the fifth never started. (Which monitor is held is
 		// claim order, not creation order, so find it by the pid file that never appears.)
-		const fourStarted = new Promise<void>((resolve) => {
-			const watcher = watch(dir, () => {
-				if (pidFiles.filter((pidFile) => existsSync(pidFile)).length >= 4) {
-					watcher.close();
-					resolve();
-				}
-			});
-			if (pidFiles.filter((pidFile) => existsSync(pidFile)).length >= 4) {
-				watcher.close();
-				resolve();
-			}
-		});
-		await fourStarted;
+		await watchUntil(dir, () => pidFiles.filter((pidFile) => existsSync(pidFile)).length >= 4);
 		const started = pidFiles.filter((pidFile) => existsSync(pidFile));
 		expect(started).toHaveLength(4);
 		const held = pidFiles.find((pidFile) => !existsSync(pidFile)) as string;
@@ -1845,8 +1611,7 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		const gates: string[] = [];
 		// Four commands: as many as MAX_MONITOR_TURNS (4) in the scheduler.
 		for (let i = 0; i < 4; i++) {
-			const gate = join(dir, `gate-${i}.fifo`);
-			expect(spawnSync("mkfifo", [gate]).status).toBe(0);
+			const gate = fifo(`gate-${i}.fifo`);
 			gates.push(gate);
 			commandMonitor(BLOCKING, { args: [join(dir, `pid-${i}`), gate], name: `cmd-${i}`, timeoutMs: 1_800_000 });
 		}
@@ -1872,8 +1637,7 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		const runs = join(dir, "runs");
 		const monitor = commandMonitor('#!/bin/sh\necho run >> "$1"\necho hi\n', { args: [runs] });
 		frozenState = { since: "2026-06-01T00:00:00Z", reason: "test", by: "owner" };
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		const [event] = store.monitors.listEvents({ monitorId: monitor.id });
 		expect(event?.stage).toBe("skipped");
 		expect(event?.payload?.startsWith("frozen")).toBe(true);
@@ -1883,50 +1647,42 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 });
 
 describe("monitors: failure backoff", () => {
-	test("retries after 10m, 1h and 4h, then failed_no_retry with exactly one notice", async () => {
+	/** A manual fire of a never-due monitor whose omp cannot start: its first run fails it onto the 10m backoff. */
+	const failingFire = async () => {
 		behavior.startFails = true;
 		const monitor = cronMonitor("0 0 1 1 *");
 		const event = store.monitors.admitManual(monitor.id);
 		const current = () => store.monitors.getEvent(event.eventId) as MonitorEventRow;
+		const retry = () => [current().stage, current().attempts, current().nextAttemptAt];
+		expect((await run()).dispatched).toBe(1);
+		expect(retry()).toEqual(["failed", 1, clock.now() + BACKOFF_1]);
+		return { monitor, current, retry };
+	};
 
-		let summary = await run();
-		expect(summary.dispatched).toBe(1);
-		expect([current().stage, current().attempts, current().nextAttemptAt]).toEqual([
-			"failed",
-			1,
-			clock.now() + BACKOFF_1,
-		]);
+	test("retries after 10m, 1h and 4h, then failed_no_retry with exactly one notice", async () => {
+		const { monitor, current, retry } = await failingFire();
 
-		summary = await run();
-		expect(summary.dispatched).toBe(0);
+		expect((await run()).dispatched).toBe(0);
 		clock.advance(BACKOFF_1 - 1);
 		expect((await run()).dispatched).toBe(0);
 		expect(current().attempts).toBe(1);
 
 		clock.advance(1);
 		expect((await run()).dispatched).toBe(1);
-		expect([current().stage, current().attempts, current().nextAttemptAt]).toEqual([
-			"failed",
-			2,
-			clock.now() + BACKOFF_2,
-		]);
+		expect(retry()).toEqual(["failed", 2, clock.now() + BACKOFF_2]);
 
 		clock.advance(BACKOFF_2);
 		expect((await run()).dispatched).toBe(1);
-		expect([current().stage, current().attempts, current().nextAttemptAt]).toEqual([
-			"failed",
-			3,
-			clock.now() + BACKOFF_3,
-		]);
-		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) })).toHaveLength(0);
+		expect(retry()).toEqual(["failed", 3, clock.now() + BACKOFF_3]);
+		expect(deliveriesOf(monitor.id)).toHaveLength(0);
 
 		clock.advance(BACKOFF_3);
 		expect((await run()).dispatched).toBe(1);
-		expect([current().stage, current().attempts, current().nextAttemptAt]).toEqual(["failed_no_retry", 4, null]);
+		expect(retry()).toEqual(["failed_no_retry", 4, null]);
 
 		clock.advance(24 * HOUR);
 		expect((await run()).dispatched).toBe(0);
-		const notices = store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
+		const notices = deliveriesOf(monitor.id);
 		expect(notices).toHaveLength(1);
 		expect(notices[0]?.body).toContain("failed_no_retry");
 		expect(notices[0]?.body.startsWith("⏰ watch\n")).toBe(true);
@@ -1934,29 +1690,16 @@ describe("monitors: failure backoff", () => {
 	});
 
 	test("a forward wall jump does not end the retry backoff early (r50 F3b)", async () => {
-		behavior.startFails = true;
-		const monitor = cronMonitor("0 0 1 1 *");
-		const event = store.monitors.admitManual(monitor.id);
-		const current = () => store.monitors.getEvent(event.eventId) as MonitorEventRow;
-
-		let summary = await run();
-		expect(summary.dispatched).toBe(1);
-		expect([current().stage, current().attempts, current().nextAttemptAt]).toEqual([
-			"failed",
-			1,
-			clock.now() + BACKOFF_1,
-		]);
+		const { current } = await failingFire();
 
 		// A +2h wall step with no monotonic time passing: the backoff is still running in guarded time.
 		clock.advanceWall(2 * HOUR);
-		summary = await run();
-		expect(summary.dispatched).toBe(0);
+		expect((await run()).dispatched).toBe(0);
 		expect(current().attempts).toBe(1);
 
 		// Genuine monotonic time passing ends the backoff and the retry fires.
 		clock.advance(BACKOFF_1);
-		summary = await run();
-		expect(summary.dispatched).toBe(1);
+		expect((await run()).dispatched).toBe(1);
 		expect(current().attempts).toBe(2);
 	});
 
@@ -1970,25 +1713,20 @@ describe("monitors: failure backoff", () => {
 	});
 
 	test("the same monitor failing with the same error re-alerts once per window, not per fire", async () => {
-		const currentEvent = (eventId: number) => store.monitors.getEvent(eventId) as MonitorEventRow;
 		const driveToTerminal = async (eventId: number) => {
-			await run();
-			for (const backoff of [BACKOFF_1, BACKOFF_2, BACKOFF_3]) {
-				clock.advance(backoff);
-				await run();
-			}
-			await until(() => currentEvent(eventId).stage === "failed_no_retry");
+			await runThroughRetries();
+			await until(() => store.monitors.getEvent(eventId)?.stage === "failed_no_retry");
 		};
 		behavior.startFails = true;
 		const monitor = cronMonitor("0 0 1 1 *");
 		const first = store.monitors.admitManual(monitor.id);
 		await driveToTerminal(first.eventId);
-		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) })).toHaveLength(1);
+		expect(deliveriesOf(monitor.id)).toHaveLength(1);
 
 		// A second failing cycle with the same normalized error stays quiet.
 		const second = store.monitors.admitManual(monitor.id);
 		await driveToTerminal(second.eventId);
-		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) })).toHaveLength(1);
+		expect(deliveriesOf(monitor.id)).toHaveLength(1);
 	});
 
 	test("disabling a monitor resolves its open incidents, by setEnabled and by an update (qa50b M-15)", () => {
@@ -2043,7 +1781,7 @@ describe("monitors: delivery expiry", () => {
 
 		await run();
 		await until(() => current().stage === "authored");
-		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) })).toHaveLength(1);
+		expect(deliveriesOf(monitor.id)).toHaveLength(1);
 
 		const backoffs = [BACKOFF_1, BACKOFF_2, BACKOFF_3];
 		for (let attempt = 1; attempt <= 4; attempt++) {
@@ -2060,9 +1798,7 @@ describe("monitors: delivery expiry", () => {
 			}
 		}
 		expect([current().stage, current().attempts, current().error]).toEqual(["failed_no_retry", 4, "delivery_expired"]);
-		const notices = store
-			.listDeliveries({ originKey: monitorOrigin(monitor.id) })
-			.filter((row) => row.body.includes("재시도를 멈췄습니다"));
+		const notices = deliveriesOf(monitor.id).filter((row) => row.body.includes("재시도를 멈췄습니다"));
 		expect(notices).toHaveLength(1);
 		expect(notices[0]?.body).toContain("delivery_expired");
 		expect(notices[0]?.threadRef).toBe(`${OWNER_DM}:-`);
@@ -2076,10 +1812,7 @@ describe("monitors: delivery expiry", () => {
 
 		await run();
 		await until(() => current().stage === "authored");
-		const copies = () =>
-			store
-				.listDeliveries({ originKey: monitorOrigin(monitor.id) })
-				.filter((row) => row.threadRef === `${COPY_CHANNEL}:-`);
+		const copies = () => deliveriesOf(monitor.id).filter((row) => row.threadRef === `${COPY_CHANNEL}:-`);
 		expect(copies()).toHaveLength(1);
 
 		// Both deliveries sit pending for over a day: both expire, and the event fails onto the retry path.
@@ -2092,11 +1825,19 @@ describe("monitors: delivery expiry", () => {
 		await run();
 		await until(() => current().stage === "authored");
 		expect(copies()).toHaveLength(1);
-		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) })).toHaveLength(3);
+		expect(deliveriesOf(monitor.id)).toHaveLength(3);
 	});
 });
 
 describe("monitors: schema migration", () => {
+	const cronSpec = (name: string) => ({
+		name,
+		trigger: { kind: "cron" as const, schedule: "* * * * *", timezone: "UTC" },
+		instruction: "x",
+		overlap: "queue" as const,
+		enabled: true,
+	});
+
 	test("opening a database that predates monitors keeps its data and adds the tables", () => {
 		store.ensureOrigin(OWNER_DM_ORIGIN, "sess/e1");
 		store.recordInbound({
@@ -2111,43 +1852,16 @@ describe("monitors: schema migration", () => {
 			threadRef: `${OWNER_DM}:1001`,
 			parts: ["old answer"],
 		});
-		const path = join(dir, "jabbu.db");
 		cronMonitor("* * * * *");
-		store.close();
-
-		const raw = new Database(path);
-		raw.run("DROP TABLE monitor_events");
-		raw.run("DROP TABLE monitor_slots");
-		raw.run("DROP TABLE monitors");
-		raw.close();
-
-		const reopened = openStore({ timezone: "Asia/Seoul", path, clock, redact });
-		try {
-			expect(reopened.listDeliveries().map((row) => row.body)).toEqual(["old answer"]);
-			expect(reopened.getInbound(`${OWNER_DM}:1001`)?.textRef).toBe("old");
-			expect(reopened.monitors.listMonitors()).toEqual([]);
-			reopened.monitors.addMonitor({
-				name: "fresh",
-				trigger: { kind: "cron", schedule: "* * * * *", timezone: "UTC" },
-				instruction: "x",
-				overlap: "queue",
-				enabled: true,
-			});
-		} finally {
-			reopened.close();
-		}
-		// The afterEach hooks close the original store again; reopen so that is a no-op on a live handle.
-		store = openStore({ timezone: "Asia/Seoul", path, clock, redact });
+		reopenAfter("DROP TABLE monitor_events", "DROP TABLE monitor_slots", "DROP TABLE monitors");
+		expect(store.listDeliveries().map((row) => row.body)).toEqual(["old answer"]);
+		expect(store.getInbound(`${OWNER_DM}:1001`)?.textRef).toBe("old");
+		expect(store.monitors.listMonitors()).toEqual([]);
+		store.monitors.addMonitor(cronSpec("fresh"));
 	});
 
 	test("model/thinking pins round-trip through add/update/list and a pre-pin table gains the columns", () => {
-		const spec = {
-			name: "pinned",
-			trigger: { kind: "cron" as const, schedule: "* * * * *", timezone: "UTC" },
-			instruction: "x",
-			overlap: "queue" as const,
-			enabled: true,
-		};
+		const spec = cronSpec("pinned");
 		const added = store.monitors.addMonitor({ ...spec, model: "fake/beta", thinking: "high" });
 		expect([added.model, added.thinking]).toEqual(["fake/beta", "high"]);
 		const plain = store.monitors.addMonitor({ ...spec, name: "plain" });
@@ -2164,13 +1878,7 @@ describe("monitors: schema migration", () => {
 			["plain", null, null],
 		]);
 		store.monitors.updateMonitor(added.id, { ...spec, model: "fake/beta", thinking: "low" });
-		const path = join(dir, "jabbu.db");
-		store.close();
-		const raw = new Database(path);
-		raw.run("ALTER TABLE monitors DROP COLUMN model");
-		raw.run("ALTER TABLE monitors DROP COLUMN thinking");
-		raw.close();
-		store = openStore({ timezone: "Asia/Seoul", path, clock, redact });
+		reopenAfter("ALTER TABLE monitors DROP COLUMN model", "ALTER TABLE monitors DROP COLUMN thinking");
 		const migrated = store.monitors.listMonitors();
 		expect(migrated.map((m) => [m.name, m.model, m.thinking]).sort()).toEqual([
 			["pinned", null, null],
@@ -2182,13 +1890,7 @@ describe("monitors: schema migration", () => {
 	});
 
 	test("copyChannel round-trips through add/update/list and a pre-copy table gains the column", () => {
-		const spec = {
-			name: "copied",
-			trigger: { kind: "cron" as const, schedule: "* * * * *", timezone: "UTC" },
-			instruction: "x",
-			overlap: "queue" as const,
-			enabled: true,
-		};
+		const spec = cronSpec("copied");
 		const added = store.monitors.addMonitor({ ...spec, copyChannel: COPY_CHANNEL });
 		expect(added.copyChannel).toBe(COPY_CHANNEL);
 		expect(store.monitors.addMonitor({ ...spec, name: "plain" }).copyChannel).toBeNull();
@@ -2197,12 +1899,7 @@ describe("monitors: schema migration", () => {
 		);
 		expect(store.monitors.updateMonitor(added.id, spec)?.copyChannel).toBeNull();
 		store.monitors.updateMonitor(added.id, { ...spec, copyChannel: COPY_CHANNEL });
-		const path = join(dir, "jabbu.db");
-		store.close();
-		const raw = new Database(path);
-		raw.run("ALTER TABLE monitors DROP COLUMN copy_channel");
-		raw.close();
-		store = openStore({ timezone: "Asia/Seoul", path, clock, redact });
+		reopenAfter("ALTER TABLE monitors DROP COLUMN copy_channel");
 		expect(
 			store.monitors
 				.listMonitors()
@@ -2219,9 +1916,7 @@ describe("monitors: schema migration", () => {
 
 	test("monitor rows survive a reopen", () => {
 		cronMonitor("* * * * *");
-		const path = join(dir, "jabbu.db");
-		store.close();
-		store = openStore({ timezone: "Asia/Seoul", path, clock, redact });
+		reopenAfter();
 		expect(store.monitors.listMonitors().map((m) => m.name)).toEqual(["watch"]);
 	});
 });
@@ -2229,16 +1924,20 @@ describe("monitors: schema migration", () => {
 const writeScript = (name: string, body: string, root = scriptsRoot()): string => writeExecScript(root, name, body);
 
 describe("monitors: script runner", () => {
+	/** Runs `command` under the test's scripts dir with the test dir as its cwd. */
+	const runHere = (command: string[], options: { timeoutMs?: number; streamCloseGraceMs?: number } = {}) =>
+		runScript(command, { scriptsRoot: scriptsRoot(), cwd: dir, ...options });
+
 	test("exit 0 fires and stdout is the payload", async () => {
 		const script = writeScript("ok.sh", "#!/bin/sh\necho payload-text\nexit 0\n");
-		const result = await runScript([script], { scriptsRoot: scriptsRoot(), cwd: dir });
+		const result = await runHere([script]);
 		expect(result).toMatchObject({ fired: true, exitCode: 0, timedOut: false, stdout: "payload-text" });
 	});
 
 	test("a long whitespace run in the output hashes in linear time: no false timeout, hash of the trimmed text (qa-l 90)", async () => {
 		const spaces = "head -c 12000000 /dev/zero | tr '\\0' ' '";
 		const script = writeScript("ws.sh", `#!/bin/sh\nprintf a\n${spaces}\nprintf b\n${spaces}\n`);
-		const result = await runScript([script], { scriptsRoot: scriptsRoot(), cwd: dir, timeoutMs: 4000 });
+		const result = await runHere([script], { timeoutMs: 4000 });
 		expect(result).toMatchObject({ fired: true, exitCode: 0, timedOut: false });
 		expect(result.outputHash).toBe(
 			createHash("sha256")
@@ -2256,20 +1955,20 @@ describe("monitors: script runner", () => {
 				ctx,
 			),
 		).toThrow(MonitorSpecError);
-		const result = await runScript([script, "a\u0000b"], { scriptsRoot: scriptsRoot(), cwd: dir });
+		const result = await runHere([script, "a\u0000b"]);
 		expect(result).toMatchObject({ fired: false, exitCode: null });
 		expect(result.error).toBeString();
 	});
 
 	test("exit 1 does not fire", async () => {
 		const script = writeScript("no.sh", "#!/bin/sh\necho nope\nexit 1\n");
-		const result = await runScript([script], { scriptsRoot: scriptsRoot(), cwd: dir });
+		const result = await runHere([script]);
 		expect(result).toMatchObject({ fired: false, exitCode: 1, timedOut: false });
 	});
 
 	test("stderr is collected for the log tail while stdout still drives the gate", async () => {
 		const script = writeScript("reason.sh", "#!/bin/sh\necho 'disk 92%' >&2\nexit 1\n");
-		const result = await runScript([script], { scriptsRoot: scriptsRoot(), cwd: dir });
+		const result = await runHere([script]);
 		expect(result).toMatchObject({ fired: false, exitCode: 1, stdout: "", stderr: "disk 92%" });
 	});
 
@@ -2278,7 +1977,7 @@ describe("monitors: script runner", () => {
 			"noisy.sh",
 			"#!/bin/sh\n{ head -c 3000 /dev/zero | tr '\\0' A; echo END-MARK; } >&2\nexit 1\n",
 		);
-		const result = await runScript([script], { scriptsRoot: scriptsRoot(), cwd: dir });
+		const result = await runHere([script]);
 		expect(result.stderr).toBe(`${"A".repeat(MAX_SCRIPT_STDERR_TAIL_CHARS - 8)}END-MARK`);
 	});
 
@@ -2287,7 +1986,7 @@ describe("monitors: script runner", () => {
 			"huge.sh",
 			"#!/bin/sh\nhead -c 5000000 /dev/zero | tr '\\0' A\necho\necho '{\"wakeAgent\": false}'\n{ head -c 5000000 /dev/zero | tr '\\0' B; echo; echo REASON-END; } >&2\nexit 0\n",
 		);
-		const result = await runScript([script], { scriptsRoot: scriptsRoot(), cwd: dir });
+		const result = await runHere([script]);
 		expect(result).toMatchObject({ fired: true, wakeOff: true });
 		const whole = `${"A".repeat(5_000_000)}\n{"wakeAgent": false}`;
 		expect(result.outputHash).toBe(createHash("sha256").update(whole).digest("hex"));
@@ -2301,55 +2000,42 @@ describe("monitors: script runner", () => {
 			"exact.sh",
 			"#!/bin/sh\nhead -c 4194303 /dev/zero | tr '\\0' A\necho\necho '{\"wakeAgent\": false}'\nexit 0\n",
 		);
-		const result = await runScript([script], { scriptsRoot: scriptsRoot(), cwd: dir });
+		const result = await runHere([script]);
 		expect(result).toMatchObject({ fired: true, wakeOff: true });
 		expect(result.stdout.endsWith('{"wakeAgent": false}')).toBe(true);
 	});
 
 	test("a background child holding the stderr pipe does not push the run to the timeout", async () => {
 		const script = writeScript("holder.sh", "#!/bin/sh\n( sleep 30 >&2 ) &\nsleep 0.2\nexit 0\n");
-		const started = Date.now();
-		const result = await runScript([script], { scriptsRoot: scriptsRoot(), cwd: dir, streamCloseGraceMs: 100 });
+		// Elapsed time is read from the monotonic clock: a wall-clock step (WSL time sync) once made 311 ms read as 1488.
+		const started = performance.now();
+		const result = await runHere([script], { streamCloseGraceMs: 100 });
 		expect(result).toMatchObject({ fired: true, exitCode: 0, timedOut: false });
-		expect(Date.now() - started).toBeLessThan(500);
+		// 0.2 s of script + the 100 ms grace; the default 1 s grace would take 1.2 s.
+		expect(performance.now() - started).toBeLessThan(1_000);
 	});
 
 	test("a setsid daemon holding the stderr pipe cannot stall the runner", async () => {
 		const script = writeScript("daemon.sh", "#!/bin/sh\nsetsid sleep 30 >&2 &\nexit 0\n");
-		const started = Date.now();
-		const result = await runScript([script], { scriptsRoot: scriptsRoot(), cwd: dir, streamCloseGraceMs: 100 });
+		const started = performance.now();
+		const result = await runHere([script], { streamCloseGraceMs: 100 });
 		expect(result).toMatchObject({ fired: true, exitCode: 0, timedOut: false });
-		expect(Date.now() - started).toBeLessThan(500);
+		expect(performance.now() - started).toBeLessThan(500);
 	});
 
 	test("without the option a held pipe gets the default 1 s close grace", async () => {
 		const script = writeScript("holder.sh", "#!/bin/sh\n( sleep 30 >&2 ) &\nexit 0\n");
-		const started = Date.now();
-		const result = await runScript([script], { scriptsRoot: scriptsRoot(), cwd: dir });
+		const started = performance.now();
+		const result = await runHere([script]);
 		expect(result).toMatchObject({ fired: true, exitCode: 0, timedOut: false });
-		expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
-		expect(Date.now() - started).toBeLessThan(5_000);
+		expect(performance.now() - started).toBeGreaterThanOrEqual(1_000);
+		expect(performance.now() - started).toBeLessThan(5_000);
 	});
 
 	test("the monitor_script log event carries the stderr tail; a silent failure carries none", async () => {
-		const loud = writeScript("loud.sh", "#!/bin/sh\necho 'disk missing' >&2\nexit 1\n");
-		const quiet = writeScript("quiet.sh", "#!/bin/sh\necho met\nexit 1\n");
-		const loudMonitor = store.monitors.addMonitor({
-			name: "loud",
-			trigger: { kind: "script", command: [loud], intervalMs: MINUTE },
-			instruction: "x",
-			overlap: "queue",
-			enabled: true,
-		});
-		const quietMonitor = store.monitors.addMonitor({
-			name: "quiet",
-			trigger: { kind: "script", command: [quiet], intervalMs: MINUTE },
-			instruction: "x",
-			overlap: "queue",
-			enabled: true,
-		});
-		clock.advance(MINUTE);
-		await run();
+		const loudMonitor = scriptMonitor("loud", [writeScript("loud.sh", "#!/bin/sh\necho 'disk missing' >&2\nexit 1\n")]);
+		const quietMonitor = scriptMonitor("quiet", [writeScript("quiet.sh", "#!/bin/sh\necho met\nexit 1\n")]);
+		await nextMinute();
 		const lineOf = (id: string) =>
 			logLines.find((line) => line.includes("event=monitor_script") && line.includes(`monitor=${id} `)) ?? "";
 		const loudLine = lineOf(loudMonitor.id);
@@ -2363,24 +2049,14 @@ describe("monitors: script runner", () => {
 	test("an unchanged quiet unmet check logs once; a later met check logs again", async () => {
 		const flag = join(dir, "flag");
 		const script = writeScript("gate.sh", '#!/bin/sh\n[ -f "$1" ]\n');
-		const monitor = store.monitors.addMonitor({
-			name: "quietgate",
-			trigger: { kind: "script", command: [script, flag], intervalMs: MINUTE },
-			instruction: "x",
-			overlap: "queue",
-			enabled: true,
-		});
+		const monitor = scriptMonitor("quietgate", [script, flag]);
 		const scriptLines = () =>
 			logLines.filter((line) => line.includes("event=monitor_script") && line.includes(`monitor=${monitor.id} `));
-		for (let i = 0; i < 3; i++) {
-			clock.advance(MINUTE);
-			await run();
-		}
+		for (let i = 0; i < 3; i++) await nextMinute();
 		expect(scriptLines()).toHaveLength(1);
 		expect(scriptLines()[0]).toContain("fired=false");
 		writeFileSync(flag, "");
-		clock.advance(MINUTE);
-		await run();
+		await nextMinute();
 		expect(scriptLines()).toHaveLength(2);
 		expect(scriptLines()[1]).toContain("fired=true");
 	});
@@ -2390,7 +2066,7 @@ describe("monitors: script runner", () => {
 		const script = writeScript("slow.sh", '#!/bin/sh\necho $$ > "$1"\nexec sleep 30\n');
 		const started = Date.now();
 		// Real 300 ms: this exercises the runner's own platform timer and a real SIGKILL of a child process.
-		const result = await runScript([script, pidFile], { scriptsRoot: scriptsRoot(), cwd: dir, timeoutMs: 300 });
+		const result = await runHere([script, pidFile], { timeoutMs: 300 });
 		expect(result.timedOut).toBe(true);
 		expect(result.fired).toBe(false);
 		expect(Date.now() - started).toBeLessThan(10_000);
@@ -2402,28 +2078,21 @@ describe("monitors: script runner", () => {
 	test("the scheduler runs a script at most once per interval", async () => {
 		const marker = join(dir, "runs");
 		const script = writeScript("count.sh", '#!/bin/sh\necho run >> "$1"\nexit 1\n');
-		store.monitors.addMonitor({
-			name: "gate",
-			trigger: { kind: "script", command: [script, marker], intervalMs: MINUTE },
-			instruction: "x",
-			overlap: "queue",
-			enabled: true,
-		});
-		const runs = () => (existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n").length : 0);
+		scriptMonitor("gate", [script, marker]);
 		clock.advance(30_000);
 		await run();
-		expect(runs()).toBe(0);
+		expect(runsIn(marker)).toBe(0);
 		clock.advance(30_000);
 		await run();
-		expect(runs()).toBe(1);
+		expect(runsIn(marker)).toBe(1);
 		await run();
-		expect(runs()).toBe(1);
+		expect(runsIn(marker)).toBe(1);
 		clock.advance(59_000);
 		await run();
-		expect(runs()).toBe(1);
+		expect(runsIn(marker)).toBe(1);
 		clock.advance(1_000);
 		await run();
-		expect(runs()).toBe(2);
+		expect(runsIn(marker)).toBe(2);
 		expect(store.monitors.listEvents()).toHaveLength(0);
 	});
 
@@ -2433,21 +2102,18 @@ describe("monitors: script runner", () => {
 		const marker = join(dir, "ran");
 		const outside = writeScript("evil.sh", '#!/bin/sh\necho x > "$1"\n', outsideDir);
 
-		const direct = await runScript([outside, marker], { scriptsRoot: scriptsRoot(), cwd: dir });
+		const direct = await runHere([outside, marker]);
 		expect(direct.fired).toBe(false);
 		expect(direct.error).toContain("must live under");
 
 		symlinkSync(outside, join(scriptsRoot(), "link.sh"));
-		const viaLink = await runScript([join(scriptsRoot(), "link.sh"), marker], { scriptsRoot: scriptsRoot(), cwd: dir });
+		const viaLink = await runHere([join(scriptsRoot(), "link.sh"), marker]);
 		expect(viaLink.error).toContain("must live under");
 
-		const traversal = await runScript([`${scriptsRoot()}/../outside/evil.sh`, marker], {
-			scriptsRoot: scriptsRoot(),
-			cwd: dir,
-		});
+		const traversal = await runHere([`${scriptsRoot()}/../outside/evil.sh`, marker]);
 		expect(traversal.error).toContain("must live under");
 
-		const relative = await runScript(["evil.sh"], { scriptsRoot: scriptsRoot(), cwd: dir });
+		const relative = await runHere(["evil.sh"]);
 		expect(relative.error).toContain("absolute");
 		expect(existsSync(marker)).toBe(false);
 	});
@@ -2458,13 +2124,16 @@ describe("monitors: script edge triggering", () => {
 	const flagScript = () => writeScript("flag.sh", '#!/bin/sh\n[ -f "$1" ]\n');
 	const flag = () => join(dir, "flag");
 	const setFlag = (on: boolean) => (on ? writeFileSync(flag(), "x") : rmSync(flag(), { force: true }));
-	const addWatch = (extra: { fire?: "edge" | "every"; once?: boolean; overlap?: "skip" | "queue" } = {}) => {
+	const addWatch = (
+		extra: { fire?: "edge" | "every"; once?: boolean; overlap?: "skip" | "queue" } = {},
+		command = [flagScript(), flag()],
+	) => {
 		const { overlap, ...triggerExtra } = extra;
 		return store.monitors.addMonitor(
 			parseMonitorSpec(
 				{
 					name: "flagwatch",
-					trigger: { kind: "script", command: [flagScript(), flag()], intervalMs: MINUTE, ...triggerExtra },
+					trigger: { kind: "script", command, intervalMs: MINUTE, ...triggerExtra },
 					instruction: "report the flag",
 					...(overlap === undefined ? {} : { overlap }),
 				},
@@ -2473,11 +2142,19 @@ describe("monitors: script edge triggering", () => {
 		);
 	};
 	const events = () => store.monitors.listEvents().length;
-	/** One interval later, one check. */
-	async function interval() {
-		clock.advance(MINUTE);
-		await run();
-	}
+	/** With a manual fire still owing, a met check claims skipped_overlap behind it, not admitted. */
+	const metBehindManual = async (monitorId: string) => {
+		expect(store.monitors.admitManual(monitorId).stage).toBe("admitted");
+		setFlag(true);
+		await nextMinute();
+		expect(events()).toBe(2);
+		expect(store.monitors.listEvents().map((event) => event.stage)).toEqual(["dispatched", "skipped"]);
+	};
+	/** Settles the manual turn at the head. */
+	const settleManual = async () => {
+		drivers[0]?.release();
+		await until(() => store.monitors.listEvents().every((event) => answered(event) || event.stage === "skipped"));
+	};
 
 	beforeEach(() => {
 		behavior.holdTurns = true;
@@ -2486,82 +2163,61 @@ describe("monitors: script edge triggering", () => {
 	test("edge fires once across several met intervals", async () => {
 		const monitor = addWatch();
 		setFlag(true);
-		for (let i = 0; i < 4; i++) await interval();
+		for (let i = 0; i < 4; i++) await nextMinute();
 		expect(events()).toBe(1);
 		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBe("met");
 	});
 
 	test("edge re-arms after an unmet check, and a first unmet check does not fire", async () => {
 		const monitor = addWatch();
-		await interval();
+		await nextMinute();
 		expect(events()).toBe(0);
 		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBe("unmet");
 		setFlag(true);
-		await interval();
-		await interval();
+		await nextMinute();
+		await nextMinute();
 		expect(events()).toBe(1);
 		setFlag(false);
-		await interval();
+		await nextMinute();
 		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBe("unmet");
 		setFlag(true);
-		await interval();
-		await interval();
+		await nextMinute();
+		await nextMinute();
 		expect(events()).toBe(2);
 	});
 
 	test("a check that cannot run leaves the state alone", async () => {
 		const monitor = addWatch();
 		setFlag(true);
-		await interval();
+		await nextMinute();
 		expect(events()).toBe(1);
 		rmSync(join(scriptsRoot(), "flag.sh"));
-		await interval();
+		await nextMinute();
 		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBe("met");
 		flagScript();
-		await interval();
+		await nextMinute();
 		expect(events()).toBe(1);
 	});
 
 	test("the edge state survives a restart: no refire while the condition stays met", async () => {
 		const monitor = addWatch();
 		setFlag(true);
-		await interval();
+		await nextMinute();
 		expect(events()).toBe(1);
 		await scheduler.idle();
 
 		// A second process on the same database file: only the durable state carries over.
-		const reopened = openStore({
-			timezone: "Asia/Seoul",
-			path: join(dir, "jabbu.db"),
-			clock,
-			redact,
-		});
-		const restarted = new MonitorScheduler({
-			store: reopened,
-			router: { route: async () => {}, newEpochIfIdle: async () => false },
-			clock,
-			log: createLogger({ sink: () => {}, clock, redact }),
-			scriptsRoot: scriptsRoot(),
-			workspaceDir: join(dir, "workspace"),
-			homeDir: dir,
-		});
+		const reopened = openShared();
+		const restarted = restartedOn(reopened);
 		try {
 			restarted.start();
 			expect(reopened.monitors.getMonitor(monitor.id)?.lastScriptState).toBe("met");
-			for (let i = 0; i < 3; i++) {
-				clock.advance(MINUTE);
-				await restarted.tick();
-				await restarted.idle();
-			}
+			for (let i = 0; i < 3; i++) await nextMinute(restarted);
 			expect(reopened.monitors.listEvents()).toHaveLength(1);
 			setFlag(false);
-			clock.advance(MINUTE);
-			await restarted.tick();
-			await restarted.idle();
+			await nextMinute(restarted);
 			setFlag(true);
-			clock.advance(MINUTE);
-			await restarted.tick();
-			await restarted.idle();
+			await nextMinute(restarted);
 			expect(reopened.monitors.listEvents()).toHaveLength(2);
 		} finally {
 			reopened.close();
@@ -2571,59 +2227,45 @@ describe("monitors: script edge triggering", () => {
 	test("every keeps firing on each met interval", async () => {
 		addWatch({ fire: "every" });
 		setFlag(true);
-		for (let i = 0; i < 3; i++) await interval();
+		for (let i = 0; i < 3; i++) await nextMinute();
 		expect(events()).toBe(3);
 	});
 
 	test("once disables the monitor after its first fire", async () => {
 		const monitor = addWatch({ once: true });
 		setFlag(true);
-		await interval();
+		await nextMinute();
 		expect(events()).toBe(1);
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
 		setFlag(false);
-		await interval();
+		await nextMinute();
 		setFlag(true);
-		await interval();
+		await nextMinute();
 		expect(events()).toBe(1);
 	});
 
 	test("once stays enabled when its first met check is skipped by overlap; it fires once the head settles", async () => {
 		const monitor = addWatch({ once: true, overlap: "skip" });
-		// A manual fire still owing: the next met check claims skipped_overlap, not admitted.
-		const manual = store.monitors.admitManual(monitor.id);
-		expect(manual.stage).toBe("admitted");
-		setFlag(true);
-		await interval();
-		expect(events()).toBe(2);
-		expect(store.monitors.listEvents().map((event) => event.stage)).toEqual(["dispatched", "skipped"]);
+		await metBehindManual(monitor.id);
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(true);
 		// Settle the manual turn, re-arm the edge, and the next met check fires normally and disables.
-		drivers[0]?.release();
-		await until(() => store.monitors.listEvents().every((event) => answered(event) || event.stage === "skipped"));
+		await settleManual();
 		setFlag(false);
-		await interval();
+		await nextMinute();
 		setFlag(true);
-		await interval();
+		await nextMinute();
 		expect(events()).toBe(3);
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
 	});
 
 	test("edge stays armed when its first met check is skipped by overlap; it fires once the head settles", async () => {
 		const monitor = addWatch({ overlap: "skip" });
-		// A manual fire still owing: the next met check claims skipped_overlap, not admitted.
-		const manual = store.monitors.admitManual(monitor.id);
-		expect(manual.stage).toBe("admitted");
-		setFlag(true);
-		await interval();
-		expect(events()).toBe(2);
-		expect(store.monitors.listEvents().map((event) => event.stage)).toEqual(["dispatched", "skipped"]);
+		await metBehindManual(monitor.id);
 		// The skipped check must not consume the edge: the state is restored to its pre-check value, not met.
 		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBeNull();
 		// Settle the manual turn; the next met check fires without an intervening unmet.
-		drivers[0]?.release();
-		await until(() => store.monitors.listEvents().every((event) => answered(event) || event.stage === "skipped"));
-		await interval();
+		await settleManual();
+		await nextMinute();
 		expect(events()).toBe(3);
 	});
 
@@ -2636,38 +2278,21 @@ describe("monitors: script edge triggering", () => {
 		);
 		const gate = () => join(dir, "gate");
 		const setGate = (on: boolean) => (on ? writeFileSync(gate(), "x") : rmSync(gate(), { force: true }));
-		const monitor = store.monitors.addMonitor(
-			parseMonitorSpec(
-				{
-					name: "flagwatch",
-					trigger: { kind: "script", command: [gated, flag(), gate()], intervalMs: MINUTE, once: true },
-					instruction: "report the flag",
-					overlap: "skip",
-				},
-				{ scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" },
-			),
-		);
-		// A manual fire still owing: the next met check claims skipped_overlap, not admitted.
-		const manual = store.monitors.admitManual(monitor.id);
-		expect(manual.stage).toBe("admitted");
-		setFlag(true);
+		const monitor = addWatch({ once: true, overlap: "skip" }, [gated, flag(), gate()]);
 		setGate(true);
-		await interval();
-		expect(events()).toBe(2);
-		expect(store.monitors.listEvents().map((event) => event.stage)).toEqual(["dispatched", "skipped"]);
+		await metBehindManual(monitor.id);
 		// The overlap skip never reached the agent, so the suppression must not consume the edge or the once shot.
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(true);
 		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBeNull();
 		expect(store.monitors.getMonitor(monitor.id)?.lastOutputHash).toBeNull();
 		// Settle the manual turn, re-arm the edge, and the next waking met check fires normally and disables.
-		drivers[0]?.release();
-		await until(() => store.monitors.listEvents().every((event) => answered(event) || event.stage === "skipped"));
+		await settleManual();
 		setFlag(false);
 		setGate(false);
-		await interval();
+		await nextMinute();
 		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBe("unmet");
 		setFlag(true);
-		await interval();
+		await nextMinute();
 		expect(events()).toBe(3);
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
 	});
@@ -2675,8 +2300,8 @@ describe("monitors: script edge triggering", () => {
 	test("once with every also stops after the first fire; re-enabling re-arms", async () => {
 		const monitor = addWatch({ fire: "every", once: true });
 		setFlag(true);
-		await interval();
-		await interval();
+		await nextMinute();
+		await nextMinute();
 		expect(events()).toBe(1);
 		store.monitors.updateMonitor(monitor.id, {
 			...specOfRow(monitor),
@@ -2687,7 +2312,7 @@ describe("monitors: script edge triggering", () => {
 			enabled: true,
 		});
 		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBeNull();
-		await interval();
+		await nextMinute();
 		expect(events()).toBe(2);
 	});
 
@@ -2712,38 +2337,38 @@ describe("monitors: script edge triggering", () => {
 	test("three check errors in a row alert the owner once; a 4th adds none; a good check clears the streak", async () => {
 		const monitor = addWatch();
 		const row = () => store.monitors.getMonitor(monitor.id);
-		const notices = () => store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
+		const notices = () => deliveriesOf(monitor.id);
 		rmSync(join(scriptsRoot(), "flag.sh"));
-		await interval();
-		await interval();
+		await nextMinute();
+		await nextMinute();
 		expect(row()?.checkErrorStreak).toBe(2);
 		expect(row()?.lastCheckError).toBeTruthy();
 		expect(row()?.lastCheckErrorAt).toBe(clock.now());
 		expect(notices()).toHaveLength(0);
-		await interval();
+		await nextMinute();
 		expect(row()?.checkErrorStreak).toBe(3);
 		expect(notices()).toHaveLength(1);
 		expect(notices()[0]?.threadRef).toBe(`${OWNER_DM}:-`);
 		expect(notices()[0]?.body.startsWith("⏰ flagwatch\n")).toBe(true);
 		expect(notices()[0]?.body).toContain("3번 연속");
-		await interval();
+		await nextMinute();
 		expect(row()?.checkErrorStreak).toBe(4);
 		expect(notices()).toHaveLength(1);
 		flagScript();
-		await interval();
+		await nextMinute();
 		expect([row()?.checkErrorStreak, row()?.lastCheckError, row()?.lastCheckErrorAt]).toEqual([0, null, null]);
 		// The recovery resolved the incident: the next run of three errors alerts again.
 		rmSync(join(scriptsRoot(), "flag.sh"));
-		for (let i = 0; i < 3; i++) await interval();
+		for (let i = 0; i < 3; i++) await nextMinute();
 		expect(notices()).toHaveLength(2);
 	});
 
 	test("an expired check-error notice re-arms the streak: the next error alerts again", async () => {
 		const monitor = addWatch();
 		const row = () => store.monitors.getMonitor(monitor.id);
-		const notices = () => store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
+		const notices = () => deliveriesOf(monitor.id);
 		rmSync(join(scriptsRoot(), "flag.sh"));
-		for (let i = 0; i < 3; i++) await interval();
+		for (let i = 0; i < 3; i++) await nextMinute();
 		expect(row()?.checkErrorStreak).toBe(3);
 		expect(notices()).toHaveLength(1);
 		const [notice] = notices();
@@ -2757,21 +2382,18 @@ describe("monitors: script edge triggering", () => {
 		expect(notices()[0]?.state).toBe("expired");
 		// The expiry re-armed the streak one short of the threshold, so one more error alerts again.
 		expect(row()?.checkErrorStreak).toBe(2);
-		await interval();
+		await nextMinute();
 		expect(row()?.checkErrorStreak).toBe(3);
 		expect(notices()).toHaveLength(2);
 	});
 
 	test("rows from before the check error columns gain them with a zero streak", () => {
 		const monitor = addWatch();
-		const path = join(dir, "jabbu.db");
-		store.close();
-		const raw = new Database(path);
-		raw.run("ALTER TABLE monitors DROP COLUMN last_check_error");
-		raw.run("ALTER TABLE monitors DROP COLUMN last_check_error_at");
-		raw.run("ALTER TABLE monitors DROP COLUMN check_error_streak");
-		raw.close();
-		store = openStore({ timezone: "Asia/Seoul", path, clock, redact });
+		reopenAfter(
+			"ALTER TABLE monitors DROP COLUMN last_check_error",
+			"ALTER TABLE monitors DROP COLUMN last_check_error_at",
+			"ALTER TABLE monitors DROP COLUMN check_error_streak",
+		);
 		store.ensureOrigin(OWNER_DM_ORIGIN, "sess/owner-dm");
 		const migrated = store.monitors.getMonitor(monitor.id);
 		expect([migrated?.checkErrorStreak, migrated?.lastCheckError, migrated?.lastCheckErrorAt]).toEqual([0, null, null]);
@@ -2800,12 +2422,10 @@ describe("monitors: script edge triggering", () => {
 
 describe("monitors: spec validation", () => {
 	const ctx = () => ({ scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" });
+	const base = { name: "n", trigger: { kind: "cron", schedule: "0 9 * * *" }, instruction: "x" };
 
 	test("defaults: queue overlap, enabled, Asia/Seoul", () => {
-		const spec = parseMonitorSpec(
-			{ name: "n", trigger: { kind: "cron", schedule: "0 9 * * *" }, instruction: "do it" },
-			ctx(),
-		);
+		const spec = parseMonitorSpec({ ...base, instruction: "do it" }, ctx());
 		expect(spec).toEqual({
 			name: "n",
 			trigger: { kind: "cron", schedule: "0 9 * * *", timezone: "Asia/Seoul" },
@@ -2816,7 +2436,6 @@ describe("monitors: spec validation", () => {
 	});
 
 	test("names with NUL or other control characters are rejected (qa-l 89)", () => {
-		const base = { trigger: { kind: "cron", schedule: "0 9 * * *" }, instruction: "x" };
 		for (const name of ["n\u0000tail", "a\nb", "a\u007fb"]) {
 			expect(() => parseMonitorSpec({ ...base, name }, ctx())).toThrow(MonitorSpecError);
 		}
@@ -2840,7 +2459,6 @@ describe("monitors: spec validation", () => {
 	});
 
 	test("rejects an instruction over 4000 characters, a bad overlap and unknown keys", () => {
-		const base = { name: "n", trigger: { kind: "cron", schedule: "0 9 * * *" }, instruction: "x" };
 		expect(() => parseMonitorSpec({ ...base, instruction: "x".repeat(4001) }, ctx())).toThrow(MonitorSpecError);
 		expect(parseMonitorSpec({ ...base, instruction: "x".repeat(4000) }, ctx()).instruction).toHaveLength(4000);
 		expect(() => parseMonitorSpec({ ...base, overlap: "later" }, ctx())).toThrow(MonitorSpecError);
@@ -2848,7 +2466,6 @@ describe("monitors: spec validation", () => {
 	});
 
 	test("channel: valid ids kept, malformed rejected, update keeps or clears it", () => {
-		const base = { name: "n", trigger: { kind: "cron", schedule: "0 9 * * *" }, instruction: "x" };
 		expect(parseMonitorSpec({ ...base, channel: CHANNEL_A }, ctx()).channel).toBe(CHANNEL_A);
 		expect("channel" in parseMonitorSpec(base, ctx())).toBe(false);
 		for (const bad of [
@@ -2870,7 +2487,6 @@ describe("monitors: spec validation", () => {
 	});
 
 	test("copyChannel: valid ids kept, malformed rejected, update keeps or clears it", () => {
-		const base = { name: "n", trigger: { kind: "cron", schedule: "0 9 * * *" }, instruction: "x" };
 		expect(parseMonitorSpec({ ...base, copyChannel: CHANNEL_A }, ctx()).copyChannel).toBe(CHANNEL_A);
 		expect("copyChannel" in parseMonitorSpec(base, ctx())).toBe(false);
 		for (const bad of ["", "C0123456789", "3000000000000002", `${CHANNEL_A}x`, 5, true]) {
@@ -2882,7 +2498,6 @@ describe("monitors: spec validation", () => {
 	});
 
 	test("model/thinking: valid pins kept, malformed rejected, update keeps or clears them", () => {
-		const base = { name: "n", trigger: { kind: "cron", schedule: "0 9 * * *" }, instruction: "x" };
 		const pinned = parseMonitorSpec({ ...base, model: "anthropic/claude-opus-5-5", thinking: "max" }, ctx());
 		expect(pinned.model).toBe("anthropic/claude-opus-5-5");
 		expect(pinned.thinking).toBe("max");
@@ -2933,14 +2548,9 @@ describe("monitors: rows of a removed trigger kind", () => {
 	test("a stored webhook, watcher or fswatch row is unsupported: no next fire, no event on any tick, described as 지원 안 함", async () => {
 		const ids = wasKinds.map((kind) => {
 			const row = cronMonitor("* * * * *", { name: kind });
-			const db = new Database(join(dir, "jabbu.db"));
-			db.run("UPDATE monitors SET trigger_json = ? WHERE id = ?", [
-				JSON.stringify(
-					kind === "webhook" ? { kind, id: "old-id", token: "old-token" } : { kind, root: dir, debounceMs: 100 },
-				),
-				row.id,
-			]);
-			db.close();
+			const trigger =
+				kind === "webhook" ? { kind, id: "old-id", token: "old-token" } : { kind, root: dir, debounceMs: 100 };
+			rawRun("UPDATE monitors SET trigger_json = ? WHERE id = ?", JSON.stringify(trigger), row.id);
 			return row.id;
 		});
 		for (const [index, was] of wasKinds.entries()) {

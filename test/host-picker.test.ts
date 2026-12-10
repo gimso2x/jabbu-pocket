@@ -10,19 +10,31 @@ import { clearHostMetricsCache } from "../src/dashboard/host-metrics";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { clearDispatchPoolCache, readDispatchPool } from "../src/dashboard/pool-nodes";
 import { clearRemotePeerHealthCache } from "../src/dashboard/remote-peer-health";
-import { buildSnapshot } from "../src/dashboard/snapshot";
+import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { DiscordChannel } from "../src/discord/channel";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
-import { createRemoteProbeCache, GIB, parseRemoteProbeOutput, probeRemoteHost } from "../src/ops/remote-capacity";
+import {
+	createRemoteProbeCache,
+	GIB,
+	parseRemoteProbeOutput,
+	probeRemoteHost,
+	type RemoteHostProbe,
+} from "../src/ops/remote-capacity";
 import { openStore } from "../src/store/db";
 import type { HostResult, ProgressLag, TaskHostOps, TaskResumeOps } from "../src/tasks/host";
-import { evaluateRemote, pickTaskHost, resolveRemoteRepo, scoreHost } from "../src/tasks/host-picker";
+import {
+	evaluateRemote,
+	type PickTaskHostInput,
+	pickTaskHost,
+	resolveRemoteRepo,
+	scoreHost,
+} from "../src/tasks/host-picker";
 import { TaskLedger } from "../src/tasks/ledger";
 import { resolveWorktreeMainRepo } from "../src/tasks/remote-repo";
 import { sshOmpHostOptions } from "../src/tasks/ssh-omp-runtime";
 import type { HostLoadReader } from "../src/turn/host-resources";
-import { makeHome, OWNER } from "./helpers/bot-home";
+import { makeHome, OWNER, type TestHome } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { git } from "./helpers/git-fixtures";
@@ -63,6 +75,16 @@ const probeStdout = (opts: {
 	].join("\n");
 };
 
+/** A successful ssh probe answering `probeStdout(opts)`. */
+const probeAnswer = (opts: Parameters<typeof probeStdout>[0]): RunProcessResult => ({
+	code: 0,
+	stdout: probeStdout(opts),
+	timedOut: false,
+});
+
+/** The call context of every `tool.execute` here: a signal nobody aborts. */
+const execCtx = { signal: new AbortController().signal };
+
 const idleHostLoad = (availGiB = 12, load15 = 0.5): Partial<HostLoadReader> => ({
 	meminfo: () => meminfoText(availGiB, 24),
 	loadavg: () => [load15, load15, load15],
@@ -75,6 +97,19 @@ const healthyDisk = (path = "/home/worker/work") => ({
 	path,
 	freeBytes: 60 * GIB,
 	totalBytes: 100 * GIB,
+});
+
+/** A pick for the jabbu-pocket checkout on an idle, roomy local host with a fresh probe cache; `over` replaces fields. */
+const pickInput = (run: ProcessRunner, over: Partial<PickTaskHostInput> = {}): PickTaskHostInput => ({
+	requestedHost: undefined,
+	specRepo: "/home/worker/work/jabbu-pocket",
+	herdrOn: false,
+	localRunnable: true,
+	hostLoad: idleHostLoad(),
+	diskHeadroom: () => healthyDisk(),
+	probeCache: createRemoteProbeCache(),
+	run,
+	...over,
 });
 
 function makeFakeHostOps(): TaskHostOps & TaskResumeOps {
@@ -354,65 +389,50 @@ describe("remote-capacity probe & TTL cache", () => {
 		expect(node2Calls).toBe(3);
 	});
 
-	test("simple runs count in activeWorkers until they end, surviving a re-probe past the TTL", async () => {
-		let now = NOW;
-		const run: ProcessRunner = async () => ({
-			code: 0,
-			stdout: probeStdout({ freeMemGiB: 20, workers: 1 }),
-			timedOut: false,
-		});
+	/** A probe cache over node2, whose probe always reports one unit; `activeAt(at)` probes it at `at` (20 s TTL). */
+	function oneUnitNode2() {
 		const cache = createRemoteProbeCache();
+		const run: ProcessRunner = async () => probeAnswer({ freeMemGiB: 20, workers: 1 });
 		const entry = { ssh: "node2", workDir: "~/work" };
-		const first = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now });
-		expect(first.activeWorkers).toBe(1);
+		const activeAt = async (at: number): Promise<number> =>
+			(await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => at })).activeWorkers;
+		return { cache, activeAt };
+	}
+
+	test("simple runs count in activeWorkers until they end, surviving a re-probe past the TTL", async () => {
+		const { cache, activeAt } = oneUnitNode2();
+		expect(await activeAt(NOW)).toBe(1);
 
 		cache.noteInflightStarted("node2");
 		cache.noteInflightStarted("node2");
-		const reserved = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
-		expect(reserved.activeWorkers).toBe(3);
+		expect(await activeAt(NOW + 5_000)).toBe(3);
 
 		// A fresh probe past the TTL still counts the in-flight simple runs (the probe only sees task units).
-		now += 25_000;
-		const reprobed = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now });
-		expect(reprobed.activeWorkers).toBe(3);
+		expect(await activeAt(NOW + 25_000)).toBe(3);
 
 		cache.noteInflightEnded("node2");
-		const oneLeft = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
-		expect(oneLeft.activeWorkers).toBe(2);
+		expect(await activeAt(NOW + 30_000)).toBe(2);
 		cache.noteInflightEnded("node2");
 		cache.noteInflightEnded("node2"); // ending twice never goes negative
-		const done = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
-		expect(done.activeWorkers).toBe(1);
+		expect(await activeAt(NOW + 30_000)).toBe(1);
 	});
 
 	test("pick-time reservations count in activeWorkers until released, surviving a re-probe past the TTL (r73 F6)", async () => {
-		let now = NOW;
-		const run: ProcessRunner = async () => ({
-			code: 0,
-			stdout: probeStdout({ freeMemGiB: 20, workers: 1 }),
-			timedOut: false,
-		});
-		const cache = createRemoteProbeCache();
-		const entry = { ssh: "node2", workDir: "~/work" };
-		const first = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now });
-		expect(first.activeWorkers).toBe(1);
+		const { cache, activeAt } = oneUnitNode2();
+		expect(await activeAt(NOW)).toBe(1);
 
 		// A [TASK] pick reserves its slot until the worker starts; the next pick sees it.
 		cache.noteInflightStarted("node2");
-		const reserved = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
-		expect(reserved.activeWorkers).toBe(2);
+		expect(await activeAt(NOW + 5_000)).toBe(2);
 
 		// The approval wait outlasts the probe TTL, but the reservation is a separate counter: a fresh
 		// probe past the TTL still counts it (the probe only sees units, not the pending worker).
-		now += 25_000;
-		const reprobed = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now });
-		expect(reprobed.activeWorkers).toBe(2);
+		expect(await activeAt(NOW + 25_000)).toBe(2);
 
 		// A failed/refused start releases the reservation; ending twice never goes negative.
 		cache.noteInflightEnded("node2");
 		cache.noteInflightEnded("node2");
-		const done = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
-		expect(done.activeWorkers).toBe(1);
+		expect(await activeAt(NOW + 30_000)).toBe(1);
 	});
 
 	test("inflightCount reports the live reservation count and never goes negative (r74 F2)", () => {
@@ -454,54 +474,37 @@ describe("host-picker invariants", () => {
 			sshCalls += 1;
 			return { code: 0, stdout: probeStdout({}), timedOut: false };
 		};
-		const common = {
-			specRepo: "/home/worker/work/jabbu-pocket",
-			herdrOn: false,
-			localRunnable: true,
-			dispatchHosts: baseHosts,
-			hostLoad: idleHostLoad(),
-			diskHeadroom: () => healthyDisk(),
-			probeCache: createRemoteProbeCache(),
-			run,
-		};
+		const common = pickInput(run, { dispatchHosts: baseHosts });
+		const pick = (requestedHost: string | undefined, defaultAuto: boolean, workerKind?: "agy") =>
+			pickTaskHost({ ...common, requestedHost, workerKind, dispatchPool: { defaultAuto } });
 
-		expect(
-			await pickTaskHost({ ...common, requestedHost: "local", dispatchPool: { defaultAuto: true } }),
-		).toMatchObject({
+		expect(await pick("local", true)).toMatchObject({
 			kind: "picked",
 			host: null,
 			auto: false,
 			reason: "explicit:local",
 		});
-		expect(
-			await pickTaskHost({ ...common, requestedHost: "node2", dispatchPool: { defaultAuto: true } }),
-		).toMatchObject({
+		expect(await pick("node2", true)).toMatchObject({
 			kind: "picked",
 			host: "node2",
 			auto: false,
 			reason: "explicit:node2",
 		});
 		// Explicit host maps the repo like the auto path (r67 F1): node3's checkout differs.
-		expect(
-			await pickTaskHost({ ...common, requestedHost: "node3", dispatchPool: { defaultAuto: true } }),
-		).toMatchObject({
+		expect(await pick("node3", true)).toMatchObject({
 			kind: "picked",
 			host: "node3",
 			repo: "/remote/node3/jabbu-pocket",
 			auto: false,
 			reason: "explicit:node3",
 		});
-		expect(
-			await pickTaskHost({ ...common, requestedHost: undefined, dispatchPool: { defaultAuto: false } }),
-		).toMatchObject({
+		expect(await pick(undefined, false)).toMatchObject({
 			kind: "picked",
 			host: null,
 			auto: false,
 			reason: "default:local",
 		});
-		expect(
-			await pickTaskHost({ ...common, requestedHost: "auto", workerKind: "agy", dispatchPool: { defaultAuto: true } }),
-		).toMatchObject({
+		expect(await pick("auto", true, "agy")).toMatchObject({
 			kind: "picked",
 			host: null,
 			auto: false,
@@ -511,45 +514,30 @@ describe("host-picker invariants", () => {
 	});
 
 	test("explicit host without a repo mapping is refused like a lane (r67 F1)", async () => {
-		const run: ProcessRunner = async () => ({ code: 0, stdout: probeStdout({}), timedOut: false });
-		const common = {
-			specRepo: "/home/worker/work/jabbu-pocket",
-			herdrOn: false,
-			localRunnable: true,
-			hostLoad: idleHostLoad(),
-			diskHeadroom: () => healthyDisk(),
-			probeCache: createRemoteProbeCache(),
-			run,
-		};
+		const common = pickInput(async () => probeAnswer({}), { dispatchPool: { defaultAuto: true } });
+		const pick = (requestedHost: string, dispatchHosts: Record<string, DispatchHostConfig>) =>
+			pickTaskHost({ ...common, requestedHost, dispatchHosts });
 		// Registered host, no mapping for this repo: refused before anything is reserved.
 		await expect(
-			pickTaskHost({
-				...common,
-				requestedHost: "node3",
-				dispatchPool: { defaultAuto: true },
-				dispatchHosts: {
-					node3: {
-						ssh: "node3",
-						runtime: "ssh-omp",
-						pool: { enabled: true, weight: 25 },
-						repos: { "/other/repo": "/remote/other" },
-					},
+			pick("node3", {
+				node3: {
+					ssh: "node3",
+					runtime: "ssh-omp",
+					pool: { enabled: true, weight: 25 },
+					repos: { "/other/repo": "/remote/other" },
 				},
 			}),
 		).rejects.toThrow("호스트 node3에 이 저장소의 매핑이 없습니다");
 		// Unregistered host keeps the old shape: downstream hostEntryOf refuses it.
-		await expect(
-			pickTaskHost({ ...common, requestedHost: "node9", dispatchPool: { defaultAuto: true }, dispatchHosts: {} }),
-		).resolves.toMatchObject({ kind: "picked", host: "node9", repo: "/home/worker/work/jabbu-pocket" });
+		await expect(pick("node9", {})).resolves.toMatchObject({
+			kind: "picked",
+			host: "node9",
+			repo: "/home/worker/work/jabbu-pocket",
+		});
 		// A registered host with no `repos` at all keeps the same-path convention (the documented herdr
 		// setup): the local path is the remote path, so the start proceeds unmapped.
 		await expect(
-			pickTaskHost({
-				...common,
-				requestedHost: "node3",
-				dispatchPool: { defaultAuto: true },
-				dispatchHosts: { node3: { ssh: "node3", runtime: "ssh-omp", pool: { enabled: true, weight: 25 } } },
-			}),
+			pick("node3", { node3: { ssh: "node3", runtime: "ssh-omp", pool: { enabled: true, weight: 25 } } }),
 		).resolves.toMatchObject({
 			kind: "picked",
 			host: "node3",
@@ -594,21 +582,17 @@ describe("host-picker invariants", () => {
 				recordsDir: "/srv/records",
 			},
 		};
-		const picked = await pickTaskHost({
-			requestedHost: "auto",
-			specRepo: "/home/worker/work/app/",
-			herdrOn: false,
-			localRunnable: true,
-			recordsRepo: "/home/worker/records",
-			dispatchHosts: hosts,
-			lanesLand: {
-				"/home/worker/work/app": { mode: "pr", remotes: { node2: "/node2/work/app/" } },
-			},
-			hostLoad: idleHostLoad(12),
-			diskHeadroom: () => healthyDisk(),
-			probeCache: createRemoteProbeCache(),
-			run,
-		});
+		const picked = await pickTaskHost(
+			pickInput(run, {
+				requestedHost: "auto",
+				specRepo: "/home/worker/work/app/",
+				recordsRepo: "/home/worker/records",
+				dispatchHosts: hosts,
+				lanesLand: {
+					"/home/worker/work/app": { mode: "pr", remotes: { node2: "/node2/work/app/" } },
+				},
+			}),
+		);
 		expect(probedHosts).toEqual(["node2"]);
 		expect(picked).toMatchObject({ kind: "picked", host: "node2", repo: "/node2/work/app", auto: true });
 		expect(resolveRemoteRepo("/a/b/", "node2", { repos: { "/a/b": "/r/b/" } })).toBe("/r/b");
@@ -622,25 +606,15 @@ describe("host-picker invariants", () => {
 			if (host === "node3" && !node3Reachable) {
 				return { code: 255, stdout: "", stderr: "Host down", timedOut: false };
 			}
-			return {
-				code: 0,
-				stdout: probeStdout({ freeMemGiB: 16, totalMemGiB: 24, load15: 0.4, workers: 0 }),
-				timedOut: false,
-			};
+			return probeAnswer({ freeMemGiB: 16, totalMemGiB: 24, load15: 0.4, workers: 0 });
 		};
-		const common = {
-			requestedHost: undefined,
-			specRepo: "/home/worker/work/jabbu-pocket",
-			herdrOn: false,
-			localRunnable: true,
-			dispatchPool: { defaultAuto: true, localPenalty: 20, probeTtlMs: 20_000 } satisfies DispatchPoolConfig,
+		const common = pickInput(run, {
+			dispatchPool: { defaultAuto: true, localPenalty: 20, probeTtlMs: 20_000 },
 			dispatchHosts: baseHosts,
 			hostLoad: idleHostLoad(16, 0.4),
-			diskHeadroom: () => healthyDisk(),
 			probeCache: cache,
-			run,
 			now: () => NOW,
-		};
+		});
 
 		// node3 unreachable -> node2 wins over local (localPenalty=20 vs node2 weight=+10)
 		const first = await pickTaskHost(common);
@@ -675,31 +649,22 @@ describe("host-picker invariants", () => {
 
 	test("a pick-time reservation fills the host for the next pick, and releasing it frees the slot again (r73 F6)", async () => {
 		const cache = createRemoteProbeCache();
-		const run: ProcessRunner = async () => ({
-			code: 0,
-			stdout: probeStdout({ freeMemGiB: 16, totalMemGiB: 24, workers: 0 }),
-			timedOut: false,
-		});
-		const hosts: Record<string, DispatchHostConfig> = {
-			node2: {
-				ssh: "node2",
-				runtime: "ssh-omp",
-				workDir: "/home/worker/work",
-				pool: { enabled: true, weight: 10, maxWorkers: 1, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
-				repos: { "/home/worker/work/jabbu-pocket": "/home/worker/work/jabbu-pocket" },
-			},
-		};
-		const common = {
-			requestedHost: undefined,
-			specRepo: "/home/worker/work/jabbu-pocket",
-			herdrOn: false,
+		const run: ProcessRunner = async () => probeAnswer({ freeMemGiB: 16, totalMemGiB: 24, workers: 0 });
+		const common = pickInput(run, {
 			localRunnable: false,
-			dispatchPool: { defaultAuto: true, probeTtlMs: 20_000 } satisfies DispatchPoolConfig,
-			dispatchHosts: hosts,
+			dispatchPool: { defaultAuto: true, probeTtlMs: 20_000 },
+			dispatchHosts: {
+				node2: {
+					ssh: "node2",
+					runtime: "ssh-omp",
+					workDir: "/home/worker/work",
+					pool: { enabled: true, weight: 10, maxWorkers: 1, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
+					repos: { "/home/worker/work/jabbu-pocket": "/home/worker/work/jabbu-pocket" },
+				},
+			},
 			probeCache: cache,
-			run,
 			now: () => NOW,
-		};
+		});
 		const first = await pickTaskHost(common);
 		expect(first).toMatchObject({ kind: "picked", host: "node2", auto: true });
 		// The dispatch caller reserves the pick until the worker starts (or the start fails).
@@ -721,18 +686,15 @@ describe("host-picker invariants", () => {
 			if (host === "node3") return { code: 255, stdout: "", stderr: "unreachable", timedOut: false };
 			return { code: 0, stdout: probeStdout({ freeMemGiB: 16, totalMemGiB: 24, workers: 3 }), timedOut: false };
 		};
-		const res = await pickTaskHost({
-			requestedHost: "auto",
-			specRepo: "/home/worker/work/jabbu-pocket",
-			herdrOn: true,
-			localRunnable: true,
-			dispatchPool: { defaultAuto: true },
-			dispatchHosts: baseHosts,
-			hostLoad: idleHostLoad(1.5, 0.5), // 1.5/24 = 6.25% < 10%
-			diskHeadroom: () => healthyDisk(),
-			probeCache: createRemoteProbeCache(),
-			run,
-		});
+		const res = await pickTaskHost(
+			pickInput(run, {
+				requestedHost: "auto",
+				herdrOn: true,
+				dispatchPool: { defaultAuto: true },
+				dispatchHosts: baseHosts,
+				hostLoad: idleHostLoad(1.5, 0.5), // 1.5/24 = 6.25% < 10%
+			}),
+		);
 		expect(res.kind).toBe("refused");
 		if (res.kind !== "refused") return;
 		expect(res.reasons.some((r) => r.includes("node3: unreachable"))).toBe(true);
@@ -744,20 +706,18 @@ describe("host-picker invariants", () => {
 		const lowDiskRun: ProcessRunner = async (cmd) => {
 			const host = cmd[cmd.indexOf("--") + 1];
 			if (host === "node3") {
-				return { code: 0, stdout: probeStdout({ freeMemGiB: 2, totalMemGiB: 24, freeDiskGiB: 30 }), timedOut: false };
+				return probeAnswer({ freeMemGiB: 2, totalMemGiB: 24, freeDiskGiB: 30 });
 			}
-			return { code: 0, stdout: probeStdout({ freeMemGiB: 16, freeDiskGiB: 5, totalDiskGiB: 100 }), timedOut: false };
+			return probeAnswer({ freeMemGiB: 16, freeDiskGiB: 5, totalDiskGiB: 100 });
 		};
-		const lowRes = await pickTaskHost({
-			requestedHost: "auto",
-			specRepo: "/home/worker/work/jabbu-pocket",
-			herdrOn: false,
-			localRunnable: false,
-			dispatchPool: { defaultAuto: true },
-			dispatchHosts: baseHosts,
-			probeCache: createRemoteProbeCache(),
-			run: lowDiskRun,
-		});
+		const lowRes = await pickTaskHost(
+			pickInput(lowDiskRun, {
+				requestedHost: "auto",
+				localRunnable: false,
+				dispatchPool: { defaultAuto: true },
+				dispatchHosts: baseHosts,
+			}),
+		);
 		expect(lowRes.kind).toBe("refused");
 		if (lowRes.kind === "refused") {
 			expect(lowRes.reasons.some((r) => r.includes("node3: 여유 메모리"))).toBe(true);
@@ -766,70 +726,47 @@ describe("host-picker invariants", () => {
 		}
 	});
 
-	test("herdr host: omp rpc sessions count as workers, so a busy herdr host trips maxWorkers (r72 F2)", () => {
-		const probe = parseRemoteProbeOutput(
+	/** A nodeH probe with no worker units and, unless undefined, `sessions` omp rpc sessions. */
+	const nodeHProbe = (sessions?: number) =>
+		parseRemoteProbeOutput(
 			"nodeH",
 			"nodeH",
-			`${probeStdout({ freeMemGiB: 20, workers: 0 })}\nSESSIONS 3`,
+			`${probeStdout({ freeMemGiB: 20, workers: 0 })}${sessions === undefined ? "" : `\nSESSIONS ${sessions}`}`,
 			NOW,
 		);
+	/** nodeH's pool: up to 3 workers. */
+	const nodeHPool = { enabled: true, weight: 0, maxWorkers: 3, minFreeMemGiB: 4, minFreeDiskGiB: 10 };
+	const evalNodeH = (entry: DispatchHostConfig, probe: RemoteHostProbe) =>
+		evaluateRemote("nodeH", entry, "/remote/repo", probe, 20).eval;
+
+	test("herdr host: omp rpc sessions count as workers, so a busy herdr host trips maxWorkers (r72 F2)", () => {
+		const probe = nodeHProbe(3);
 		expect(probe.activeWorkers).toBe(0);
 		expect(probe.ompSessions).toBe(3);
-		const entry: DispatchHostConfig = {
-			ssh: "nodeH",
-			runtime: "herdr",
-			pool: { enabled: true, weight: 0, maxWorkers: 3, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
-		};
-		const { eval: ev } = evaluateRemote("nodeH", entry, "/remote/repo", probe, 20);
+		const ev = evalNodeH({ ssh: "nodeH", runtime: "herdr", pool: nodeHPool }, probe);
 		expect(ev.activeWorkers).toBe(3);
 		expect(ev.passed).toBe(false);
 		expect(ev.reason).toContain("activeWorkers 3/3");
 	});
 
 	test("herdr host below the cap still passes, and ssh-omp hosts do not count sessions (r72 F2)", () => {
-		const probe = parseRemoteProbeOutput(
-			"nodeH",
-			"nodeH",
-			`${probeStdout({ freeMemGiB: 20, workers: 0 })}\nSESSIONS 2`,
-			NOW,
-		);
-		const herdrEntry: DispatchHostConfig = {
-			ssh: "nodeH",
-			runtime: "herdr",
-			pool: { enabled: true, weight: 0, maxWorkers: 3, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
-		};
-		const herdr = evaluateRemote("nodeH", herdrEntry, "/remote/repo", probe, 20).eval;
+		const probe = nodeHProbe(2);
+		const herdrEntry: DispatchHostConfig = { ssh: "nodeH", runtime: "herdr", pool: nodeHPool };
+		const herdr = evalNodeH(herdrEntry, probe);
 		expect(herdr.activeWorkers).toBe(2);
 		expect(herdr.passed).toBe(true);
 		// The same probe without sessions scores 50 points higher (2 workers × 25): sessions penalise the score.
-		const idle = evaluateRemote(
-			"nodeH",
-			herdrEntry,
-			"/remote/repo",
-			parseRemoteProbeOutput("nodeH", "nodeH", probeStdout({ freeMemGiB: 20, workers: 0 }), NOW),
-			20,
-		).eval;
+		const idle = evalNodeH(herdrEntry, nodeHProbe());
 		expect(idle.score ?? 0).toBeCloseTo((herdr.score ?? 0) + 50, 5);
 		// ssh-omp hosts run their workers as units: sessions are not workers there.
-		const sshEntry: DispatchHostConfig = { ...herdrEntry, runtime: "ssh-omp" };
-		const ssh = evaluateRemote("nodeH", sshEntry, "/remote/repo", probe, 20).eval;
+		const ssh = evalNodeH({ ...herdrEntry, runtime: "ssh-omp" }, probe);
 		expect(ssh.activeWorkers).toBe(0);
 		expect(ssh.passed).toBe(true);
 	});
 
 	test("herdr host without a runtime still counts omp sessions (r73 F1)", () => {
-		const probe = parseRemoteProbeOutput(
-			"nodeH",
-			"nodeH",
-			`${probeStdout({ freeMemGiB: 20, workers: 0 })}\nSESSIONS 3`,
-			NOW,
-		);
 		// No `runtime` key: the guide's default is herdr, so the #1672 fold must apply here too.
-		const entry: DispatchHostConfig = {
-			ssh: "nodeH",
-			pool: { enabled: true, weight: 0, maxWorkers: 3, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
-		};
-		const { eval: ev } = evaluateRemote("nodeH", entry, "/remote/repo", probe, 20);
+		const ev = evalNodeH({ ssh: "nodeH", pool: nodeHPool }, nodeHProbe(3));
 		expect(ev.activeWorkers).toBe(3);
 		expect(ev.passed).toBe(false);
 		expect(ev.reason).toContain("activeWorkers 3/3");
@@ -853,7 +790,6 @@ describe("buildDispatchTool integration with dispatchPool", () => {
 		run?: ProcessRunner;
 		hostLoad?: Partial<HostLoadReader>;
 		approve?: (summary: string) => Promise<"approved" | "denied">;
-		headless?: boolean;
 	}) {
 		const db = new Database(":memory:", { strict: true });
 		const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => NOW } });
@@ -868,14 +804,7 @@ describe("buildDispatchTool integration with dispatchPool", () => {
 			workspaceDir: "/tmp/jabbu-pool-ws",
 			dispatchPool: () => opts.pool,
 			dispatchHosts: () => opts.hosts,
-			...(opts.approve !== undefined
-				? {
-						approve: async (summary) => {
-							const fn = opts.approve;
-							return fn ? fn(summary) : "denied";
-						},
-					}
-				: {}),
+			...(opts.approve !== undefined ? { approve: opts.approve } : {}),
 			tasks: {
 				ledger,
 				threadRef: () => "100:200",
@@ -886,26 +815,22 @@ describe("buildDispatchTool integration with dispatchPool", () => {
 				hostOps: () => makeFakeHostOps(),
 				hostLoad: opts.hostLoad ?? idleHostLoad(12),
 				diskHeadroom: () => healthyDisk(),
-				...(opts.headless
-					? {
-							headless: {
-								sessionDirFor: (origin) => `/tmp/${origin}`,
-								ensureOrigin: (origin) => {
-									origins.add(origin);
-								},
-								hasOrigin: (origin) => origins.has(origin),
-								async route() {},
-								busy: () => false,
-								sessionFile: () => undefined,
-								lastAgyAnswer: () => undefined,
-								async pauseTurn() {
-									return { busy: false, settled: true };
-								},
-								async stopWhenIdle() {},
-								async resumePending() {},
-							},
-						}
-					: {}),
+				headless: {
+					sessionDirFor: (origin) => `/tmp/${origin}`,
+					ensureOrigin: (origin) => {
+						origins.add(origin);
+					},
+					hasOrigin: (origin) => origins.has(origin),
+					async route() {},
+					busy: () => false,
+					sessionFile: () => undefined,
+					lastAgyAnswer: () => undefined,
+					async pauseTurn() {
+						return { busy: false, settled: true };
+					},
+					async stopWhenIdle() {},
+					async resumePending() {},
+				},
 			},
 			probeCache,
 			run:
@@ -951,23 +876,16 @@ describe("buildDispatchTool integration with dispatchPool", () => {
 			pool: { defaultAuto: true },
 			hosts,
 			run,
-			headless: true,
 		});
 
-		const out1 = await tool.execute(
-			{ task: "원격으로 처리", taskSpec: specInput },
-			{ signal: new AbortController().signal },
-		);
+		const out1 = await tool.execute({ task: "원격으로 처리", taskSpec: specInput }, execCtx);
 		expect(out1).toContain("T-20261203-01 등록·시작했습니다 (워크트리 node2:/node2/jabbu-pocket-t-20261203-01");
 		expect(ledger.require("T-20261203-01").runtime).toBe("ssh-omp");
 		expect(ledger.require("T-20261203-01").repo).toBe("/node2/jabbu-pocket");
 		expect(logs).toContain("dispatch_pool_picked");
 
 		// Explicit host:"local" overrides defaultAuto=true
-		const out2 = await tool.execute(
-			{ host: "local", task: "로컬에서 처리", taskSpec: specInput },
-			{ signal: new AbortController().signal },
-		);
+		const out2 = await tool.execute({ host: "local", task: "로컬에서 처리", taskSpec: specInput }, execCtx);
 		expect(out2).toContain("T-20261203-02 등록·시작했습니다 (워크트리 local:");
 		expect(ledger.require("T-20261203-02").runtime).toBe("headless");
 	});
@@ -976,49 +894,33 @@ describe("buildDispatchTool integration with dispatchPool", () => {
 		const { tool, ledger } = makeToolRig({
 			pool: { defaultAuto: false },
 			hosts: { node2: node2Config },
-			headless: true,
 		});
 
-		const autoPicked = await tool.execute(
-			{ host: "auto", task: "자동 선택 실행", taskSpec: specInput },
-			{ signal: new AbortController().signal },
-		);
+		const autoPicked = await tool.execute({ host: "auto", task: "자동 선택 실행", taskSpec: specInput }, execCtx);
 		expect(autoPicked).toContain("T-20261203-01 등록·시작했습니다 (워크트리 node2:");
 
-		const localStarted = await tool.execute(
-			{ host: "local", task: "로컬 실행", taskSpec: specInput },
-			{ signal: new AbortController().signal },
-		);
+		const localStarted = await tool.execute({ host: "local", task: "로컬 실행", taskSpec: specInput }, execCtx);
 		expect(localStarted).toContain("T-20261203-02 등록·시작했습니다 (워크트리 local:");
 		expect(ledger.require("T-20261203-02").host).toBeNull();
 
 		// Resume with host:"local" succeeds on local task, fails on remote task; host:"auto" is rejected on resume and non-taskSpec
 		const resumedLocal = await tool.execute(
 			{ host: "local", task: "이어서 해", taskSpec: { id: "T-20261203-02" } },
-			{ signal: new AbortController().signal },
+			execCtx,
 		);
 		expect(resumedLocal).toContain("T-20261203-02:");
 		await expect(
-			tool.execute(
-				{ host: "local", task: "틀림", taskSpec: { id: "T-20261203-01" } },
-				{ signal: new AbortController().signal },
-			),
+			tool.execute({ host: "local", task: "틀림", taskSpec: { id: "T-20261203-01" } }, execCtx),
 		).rejects.toThrow("host 불일치");
 		await expect(
-			tool.execute(
-				{ host: "auto", task: "재개", taskSpec: { id: "T-20261203-01" } },
-				{ signal: new AbortController().signal },
-			),
+			tool.execute({ host: "auto", task: "재개", taskSpec: { id: "T-20261203-01" } }, execCtx),
 		).rejects.toThrow("taskSpec 재개에는 host: auto를 쓸 수 없습니다");
-		await expect(
-			tool.execute({ host: "auto", name: "a1", task: "조사" }, { signal: new AbortController().signal }),
-		).rejects.toThrow("host: auto는 taskSpec 신규 등록에서만 쓸 수 있습니다");
+		await expect(tool.execute({ host: "auto", name: "a1", task: "조사" }, execCtx)).rejects.toThrow(
+			"host: auto는 taskSpec 신규 등록에서만 쓸 수 있습니다",
+		);
 
 		// Non-taskSpec worker read with host:"local" routes to local worker
-		const readLocal = await tool.execute(
-			{ host: "local", name: "t-20261203-02" },
-			{ signal: new AbortController().signal },
-		);
+		const readLocal = await tool.execute({ host: "local", name: "t-20261203-02" }, execCtx);
 		expect(readLocal).toContain("▸ t-20261203-02 최근 출력:");
 	});
 
@@ -1038,25 +940,18 @@ describe("buildDispatchTool integration with dispatchPool", () => {
 			hosts: { node2: node2Config },
 			hostLoad: idleHostLoad(1),
 			run,
-			headless: true,
 			approve: async () => {
 				approveCalls += 1;
 				return "denied";
 			},
 		});
 
-		const refused = await rigDenied.tool.execute(
-			{ task: "강행 없이 요청", taskSpec: specInput },
-			{ signal: new AbortController().signal },
-		);
+		const refused = await rigDenied.tool.execute({ task: "강행 없이 요청", taskSpec: specInput }, execCtx);
 		expect(refused).toContain("시작 거부:");
 		expect(refused).toContain("node2: activeWorkers 3/3");
 		expect(approveCalls).toBe(0);
 
-		const forcedDenied = await rigDenied.tool.execute(
-			{ task: "강행 거부", force: true, taskSpec: specInput },
-			{ signal: new AbortController().signal },
-		);
+		const forcedDenied = await rigDenied.tool.execute({ task: "강행 거부", force: true, taskSpec: specInput }, execCtx);
 		expect(forcedDenied).toContain("시작 거부:");
 		expect(approveCalls).toBe(1);
 
@@ -1066,16 +961,12 @@ describe("buildDispatchTool integration with dispatchPool", () => {
 			hosts: { node2: node2Config },
 			hostLoad: idleHostLoad(1),
 			run,
-			headless: true,
 			approve: async () => {
 				forceApprovedCalls += 1;
 				return "approved";
 			},
 		});
-		const forcedOk = await rigApproved.tool.execute(
-			{ task: "강행 승인", force: true, taskSpec: specInput },
-			{ signal: new AbortController().signal },
-		);
+		const forcedOk = await rigApproved.tool.execute({ task: "강행 승인", force: true, taskSpec: specInput }, execCtx);
 		expect(forceApprovedCalls).toBe(1);
 		expect(forcedOk).toContain("T-20261203-01 등록·시작했습니다 (워크트리 node2:");
 	});
@@ -1105,26 +996,9 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		return home;
 	}
 
-	test("omits dispatchPool on single-node config and renders pool card on multi-node config", async () => {
-		const home = createDashboardHome();
-		let sshCalls = 0;
-		const run: ProcessRunner = async (cmd) => {
-			if (cmd[0] === "ssh") {
-				sshCalls += 1;
-				const host = cmd[cmd.indexOf("--") + 1];
-				if (host === "node3") return { code: 255, stdout: "", stderr: "Connection refused", timedOut: false };
-				// Full probe (LAVG): a legacy LOAD-only answer leaves load1 null, so the rail would show
-				// "리소스 데이터 없음" instead of the metrics body asserted below (r57 F6).
-				return {
-					code: 0,
-					stdout: probeStdout({ freeMemGiB: 20, totalMemGiB: 24, workers: 2, lavg: [1.6, 0.9, 0.4] }),
-					timedOut: false,
-				};
-			}
-			return { code: 0, stdout: "", timedOut: false };
-		};
-
-		const singleSnap = await buildSnapshot({
+	/** The dashboard snapshot of `home` with the daemon offline and every process answered by `run`; `over` replaces fields. */
+	function snapshotOf(home: TestHome, run: ProcessRunner, over: Partial<SnapshotDeps> = {}) {
+		return buildSnapshot({
 			homeDir: home.dir,
 			repoDir: home.dir,
 			config: { ...home.config },
@@ -1137,13 +1011,30 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 			ompVersion: async () => "omp 19.4.1",
 			hostOps: () => makeFakeHostOps(),
 			usageLimits: true,
+			...over,
 		});
+	}
+
+	test("omits dispatchPool on single-node config and renders pool card on multi-node config", async () => {
+		const home = createDashboardHome();
+		let sshCalls = 0;
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh") {
+				sshCalls += 1;
+				const host = cmd[cmd.indexOf("--") + 1];
+				if (host === "node3") return { code: 255, stdout: "", stderr: "Connection refused", timedOut: false };
+				// Full probe (LAVG): a legacy LOAD-only answer leaves load1 null, so the rail would show
+				// "리소스 데이터 없음" instead of the metrics body asserted below (r57 F6).
+				return probeAnswer({ freeMemGiB: 20, totalMemGiB: 24, workers: 2, lavg: [1.6, 0.9, 0.4] });
+			}
+			return { code: 0, stdout: "", timedOut: false };
+		};
+
+		const singleSnap = await snapshotOf(home, run);
 		expect(singleSnap.dispatchPool).toBeUndefined();
 		expect(sshCalls).toBe(0);
 
-		const multiSnap = await buildSnapshot({
-			homeDir: home.dir,
-			repoDir: home.dir,
+		const multiSnap = await snapshotOf(home, run, {
 			config: {
 				...home.config,
 				dispatchPool: { defaultAuto: true, localPenalty: 20 },
@@ -1152,15 +1043,6 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 					node3: { ssh: "node3", runtime: "ssh-omp", pool: { enabled: true, maxWorkers: 4 } },
 				},
 			},
-			timezone: "Asia/Seoul",
-			now: () => NOW,
-			callDaemon: async () => {
-				throw new Error("offline");
-			},
-			run,
-			ompVersion: async () => "omp 19.4.1",
-			hostOps: () => makeFakeHostOps(),
-			usageLimits: true,
 		});
 		expect(multiSnap.dispatchPool?.ok).toBe(true);
 		if (multiSnap.dispatchPool?.ok) {
@@ -1213,12 +1095,7 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		let now = NOW;
 		const cache = createRemoteProbeCache();
 		const run: ProcessRunner = async (cmd) => {
-			if (cmd[0] === "ssh")
-				return {
-					code: 0,
-					stdout: probeStdout({ freeMemGiB: 20, workers: 1, lavg: [1.6, 0.9, 0.4] }),
-					timedOut: false,
-				};
+			if (cmd[0] === "ssh") return probeAnswer({ freeMemGiB: 20, workers: 1, lavg: [1.6, 0.9, 0.4] });
 			return { code: 0, stdout: "", timedOut: false };
 		};
 		const config: { dispatchPool: DispatchPoolConfig; dispatchHosts: Record<string, DispatchHostConfig> } = {
@@ -1254,11 +1131,7 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		const run: ProcessRunner = async (cmd) => {
 			if (cmd[0] === "ssh") {
 				sshCalls += 1;
-				return {
-					code: 0,
-					stdout: probeStdout({ freeMemGiB: 20, workers: 1, lavg: [1.6, 0.9, 0.4] }),
-					timedOut: false,
-				};
+				return probeAnswer({ freeMemGiB: 20, workers: 1, lavg: [1.6, 0.9, 0.4] });
 			}
 			return { code: 0, stdout: "", timedOut: false };
 		};
@@ -1285,12 +1158,10 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		const run: ProcessRunner = async (cmd) => {
 			if (cmd[0] === "ssh")
 				// Legacy LOAD only: load1/load5 stay null, so the node carries no `hm` (r57 F6).
-				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, totalMemGiB: 24, workers: 2 }), timedOut: false };
+				return probeAnswer({ freeMemGiB: 20, totalMemGiB: 24, workers: 2 });
 			return { code: 0, stdout: "", timedOut: false };
 		};
-		const snap = await buildSnapshot({
-			homeDir: home.dir,
-			repoDir: home.dir,
+		const snap = await snapshotOf(home, run, {
 			config: {
 				...home.config,
 				dispatchPool: { defaultAuto: true, localPenalty: 20 },
@@ -1298,15 +1169,6 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 					node2: { ssh: "node2", runtime: "ssh-omp", pool: { enabled: true, maxWorkers: 3 } },
 				},
 			},
-			timezone: "Asia/Seoul",
-			now: () => NOW,
-			callDaemon: async () => {
-				throw new Error("offline");
-			},
-			run,
-			ompVersion: async () => "omp 19.4.1",
-			hostOps: () => makeFakeHostOps(),
-			usageLimits: true,
 		});
 		expect(snap.dispatchPool?.ok).toBe(true);
 		if (snap.dispatchPool?.ok) {
@@ -1332,17 +1194,8 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 			}
 			return { code: 0, stdout: "", timedOut: false };
 		};
-		const snapPromise = buildSnapshot({
-			homeDir: home.dir,
-			repoDir: home.dir,
-			config: { ...home.config },
-			timezone: "Asia/Seoul",
-			now: () => NOW,
+		const snapPromise = snapshotOf(home, run, {
 			callDaemon: () => daemonGate.promise,
-			run,
-			ompVersion: async () => "omp 19.4.1",
-			hostOps: () => makeFakeHostOps(),
-			usageLimits: true,
 			peers: [
 				{
 					name: "peer7",
@@ -1379,6 +1232,18 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 		return dir;
 	};
 
+	/** `root/<name>`: one commit in a checkout whose git dir is `root/<gitDir>`, plus its linked worktree `root/<name>-plan`. */
+	function separateGitCheckout(root: string, name: string, gitDir: string): { mainRepo: string; wtDir: string } {
+		const mainRepo = join(root, name);
+		const wtDir = join(root, `${name}-plan`);
+		git(root, "init", "-q", "--separate-git-dir", join(root, gitDir), name);
+		writeFileSync(join(mainRepo, "README.md"), "hello\n");
+		git(mainRepo, "add", "--", "README.md");
+		git(mainRepo, "commit", "-q", "-m", "init");
+		git(mainRepo, "worktree", "add", "-q", wtDir);
+		return { mainRepo, wtDir };
+	}
+
 	test("maps a linked git worktree through its main checkout in entry.repos and lanes.land", async () => {
 		const root = makeTempRoot();
 		const mainRepo = join(root, "my-wiki");
@@ -1399,46 +1264,30 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 			}),
 		).toBe("/remote/explicit-wt");
 
-		const run: ProcessRunner = async () => ({
-			code: 0,
-			stdout: probeStdout({ freeMemGiB: 20, totalMemGiB: 24, load15: 0.3, workers: 0 }),
-			stderr: "",
-			timedOut: false,
-		});
-		const picked = await pickTaskHost({
-			requestedHost: undefined,
-			specRepo: wtDir,
-			herdrOn: false,
-			localRunnable: true,
-			dispatchPool: { defaultAuto: true, localPenalty: 20 } satisfies DispatchPoolConfig,
-			dispatchHosts: {
-				oci2: {
-					ssh: "oci2",
-					runtime: "ssh-omp",
-					workDir: "/remote",
-					pool: { enabled: true, weight: 10, maxWorkers: 3 },
-					repos: { [mainRepo]: "/remote/my-wiki" },
+		const run: ProcessRunner = async () => probeAnswer({ freeMemGiB: 20, totalMemGiB: 24, load15: 0.3, workers: 0 });
+		const picked = await pickTaskHost(
+			pickInput(run, {
+				specRepo: wtDir,
+				dispatchPool: { defaultAuto: true, localPenalty: 20 },
+				dispatchHosts: {
+					oci2: {
+						ssh: "oci2",
+						runtime: "ssh-omp",
+						workDir: "/remote",
+						pool: { enabled: true, weight: 10, maxWorkers: 3 },
+						repos: { [mainRepo]: "/remote/my-wiki" },
+					},
 				},
-			},
-			hostLoad: idleHostLoad(16, 1.0),
-			diskHeadroom: () => healthyDisk(),
-			probeCache: createRemoteProbeCache(),
-			run,
-			now: () => NOW,
-		});
+				hostLoad: idleHostLoad(16, 1.0),
+				now: () => NOW,
+			}),
+		);
 		expect(picked).toMatchObject({ kind: "picked", host: "oci2", repo: "/remote/my-wiki", auto: true });
 	});
 
 	test("maps a linked worktree of a --separate-git-dir main repo, and a bare git dir maps to nothing", () => {
 		const root = makeTempRoot();
-		const mainRepo = join(root, "sepwork");
-		const sepGit = join(root, "sep.git");
-		const wtDir = join(root, "sepwork-plan");
-		git(root, "init", "-q", "--separate-git-dir", sepGit, "sepwork");
-		writeFileSync(join(mainRepo, "README.md"), "hello\n");
-		git(mainRepo, "add", "--", "README.md");
-		git(mainRepo, "commit", "-q", "-m", "init");
-		git(mainRepo, "worktree", "add", "-q", wtDir);
+		const { mainRepo, wtDir } = separateGitCheckout(root, "sepwork", "sep.git");
 		// git does not write core.worktree on --separate-git-dir (verified on git 2.43.0): the checkout is named
 		// there by configuration, which is what the fix reads.
 		git(mainRepo, "config", "core.worktree", mainRepo);
@@ -1450,14 +1299,10 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 
 		// Without core.worktree the main checkout is undiscoverable from the common dir (even `git worktree list`
 		// reports the git dir as the main worktree): the mapping stays undefined, local-only, as before.
-		const mainRepo2 = join(root, "sepwork2");
-		const wtDir2 = join(root, "sepwork2-plan");
-		git(root, "init", "-q", "--separate-git-dir", join(root, "sep2.git"), "sepwork2");
-		writeFileSync(join(mainRepo2, "README.md"), "hello\n");
-		git(mainRepo2, "add", "--", "README.md");
-		git(mainRepo2, "commit", "-q", "-m", "init");
-		git(mainRepo2, "worktree", "add", "-q", wtDir2);
-		expect(resolveRemoteRepo(wtDir2, "oci2", { repos: { [mainRepo2]: "/remote/sepwork2" } })).toBeUndefined();
+		const second = separateGitCheckout(root, "sepwork2", "sep2.git");
+		expect(
+			resolveRemoteRepo(second.wtDir, "oci2", { repos: { [second.mainRepo]: "/remote/sepwork2" } }),
+		).toBeUndefined();
 
 		// A bare git dir has no core.worktree: a linked worktree pointing at it maps to nothing, not to the git dir.
 		const bareGit = join(root, "bare.git");
@@ -1474,18 +1319,11 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 
 	test("r70 F6: a duplicate core.worktree keeps the last value, under a commented [core] header", () => {
 		const root = makeTempRoot();
-		const mainRepo = join(root, "sepwork-dup");
-		const sepGit = join(root, "sep-dup.git");
-		const wtDir = join(root, "sepwork-dup-plan");
-		git(root, "init", "-q", "--separate-git-dir", sepGit, "sepwork-dup");
-		writeFileSync(join(mainRepo, "README.md"), "hello\n");
-		git(mainRepo, "add", "--", "README.md");
-		git(mainRepo, "commit", "-q", "-m", "init");
-		git(mainRepo, "worktree", "add", "-q", wtDir);
+		const { mainRepo, wtDir } = separateGitCheckout(root, "sepwork-dup", "sep-dup.git");
 		git(mainRepo, "config", "core.worktree", mainRepo);
 		// Hand-edit the config the way a moved checkout leaves it: a stale line above the corrected one,
 		// and a trailing comment on the [core] header. The first value would map to the stale checkout.
-		const configPath = join(sepGit, "config");
+		const configPath = join(root, "sep-dup.git", "config");
 		const edited = readFileSync(configPath, "utf8")
 			.replace("[core]", "[core] # moved checkout")
 			.replace(`\tworktree = ${mainRepo}\n`, `\tworktree = /stale/old\n\tworktree = ${mainRepo}\n`);

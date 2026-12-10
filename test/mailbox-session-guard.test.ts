@@ -80,6 +80,8 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 	let router: OriginRouter;
 	let spawnCount: number;
 	let drivers: GuardTestDriver[];
+	/** Stops for drivers a test started by hand, run in `afterEach` (last started first). */
+	let stops: (() => Promise<void>)[];
 	let promptWaiter: { match: string; resolve: () => void } | undefined;
 	let nextDriverConfig: (
 		origin: string,
@@ -132,6 +134,53 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 
 	const settled = (id: string) => store.getInbound(id)?.state;
 
+	/** `driver`, started; it stops in `afterEach`. */
+	async function started<T extends { start(): Promise<unknown>; stop(): Promise<void> }>(driver: T): Promise<T> {
+		await driver.start();
+		stops.push(() => driver.stop());
+		return driver;
+	}
+
+	type BarrierDeps = Parameters<PreCompactionBarrier["runIfPending"]>[1];
+	const barrierDeps = (over: Store = store) =>
+		({ originKey: ORIGIN, clock, log: log(), store: over }) as unknown as BarrierDeps;
+	/** One pre-prompt pass of `barrier`: the turn is not aborted and progress goes nowhere. */
+	const runBarrier = (barrier: PreCompactionBarrier, driver: GuardTestDriver, deps: BarrierDeps) =>
+		barrier.runIfPending(
+			driver,
+			deps,
+			() => false,
+			() => {},
+		);
+
+	/** The test store, except `getCursor` throws `message`: the ledger read fails while compact() itself succeeds. */
+	const storeFailingGetCursor = (message: string): Store =>
+		new Proxy(store, {
+			get(target, prop) {
+				if (prop === "getCursor")
+					return () => {
+						throw new Error(message);
+					};
+				const value = Reflect.get(target, prop);
+				return typeof value === "function" ? value.bind(target) : value;
+			},
+		});
+
+	/** Records `finished` and the `pending` rows after it, then finishes `finished` as a /compact with its answer. */
+	function recordAfterFinishedCompact(finished: InboundRecord, ...pending: InboundRecord[]): void {
+		for (const row of [finished, ...pending]) {
+			store.recordInbound({
+				originKey: ORIGIN,
+				platformMessageId: row.platformMessageId,
+				textRef: row.text,
+				threadRef: row.threadRef,
+			});
+		}
+		const opRef = `compact:${finished.platformMessageId}`;
+		store.markDispatched(finished.platformMessageId, { opRef, entryCursor: null });
+		store.recordAnswer({ originKey: ORIGIN, opRef, threadRef: finished.threadRef, parts: ["🗜 done"] });
+	}
+
 	beforeEach(() => {
 		dir = tempDir("jabbu-session-guard-");
 		dbPath = join(dir, "jabbu.db");
@@ -141,12 +190,14 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 		lines = [];
 		spawnCount = 0;
 		drivers = [];
+		stops = [];
 		seq = 0;
 		nextDriverConfig = () => ({});
 		router = makeRouter();
 	});
 
 	afterEach(async () => {
+		for (const stop of stops.toReversed()) await stop();
 		await router.close();
 		store.close();
 	});
@@ -239,57 +290,40 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 		const origin = store.setOriginSettings(ORIGIN, { model: "fake/removed", thinking: "xhigh" });
 		store.setCursor(`${FAST_CURSOR_PREFIX}${ORIGIN}`, "on");
 
+		const apply = (driver: OmpSessionDriver, originKey = ORIGIN, row = origin) =>
+			applyOriginSettings({ driver, store, originKey, origin: row, defaultModel: undefined, log: log() });
+
 		// Two non-transient failures abandon model, thinking, and fast guards.
-		const d1 = new FakeOmpDriver({
+		const narrow: FakeOmpDriverOptions = {
 			models: ["fake/alpha"],
 			thinkingLevels: ["off", "low"],
 			fastModeSupported: false,
-		});
-		await d1.start();
-		try {
-			await applyOriginSettings({ driver: d1, store, originKey: ORIGIN, origin, defaultModel: undefined, log: log() });
-			await applyOriginSettings({ driver: d1, store, originKey: ORIGIN, origin, defaultModel: undefined, log: log() });
-			expect(lines.some((l) => l.includes("preset_apply_abandoned") && l.includes("kind=model"))).toBe(true);
-			expect(lines.some((l) => l.includes("preset_apply_abandoned") && l.includes("kind=thinking"))).toBe(true);
-			expect(lines.some((l) => l.includes("preset_apply_abandoned") && l.includes("kind=fast"))).toBe(true);
+		};
+		const d1 = await started(new FakeOmpDriver(narrow));
+		await apply(d1);
+		await apply(d1);
+		expect(lines.some((l) => l.includes("preset_apply_abandoned") && l.includes("kind=model"))).toBe(true);
+		expect(lines.some((l) => l.includes("preset_apply_abandoned") && l.includes("kind=thinking"))).toBe(true);
+		expect(lines.some((l) => l.includes("preset_apply_abandoned") && l.includes("kind=fast"))).toBe(true);
 
-			// 3rd spawn skips setThinking/setFastMode/model warnings completely.
-			lines = [];
-			const spyDriver = new GuardTestDriver({
-				models: ["fake/alpha"],
-				thinkingLevels: ["off", "low"],
-				fastModeSupported: false,
-			});
-			await spyDriver.start();
-			let setThinkingCalls = 0;
-			let setFastCalls = 0;
-			spyDriver.setThinking = async () => {
-				setThinkingCalls += 1;
-			};
-			spyDriver.setFastMode = async () => {
-				setFastCalls += 1;
-				return { enabled: true, active: false };
-			};
-			try {
-				await applyOriginSettings({
-					driver: spyDriver,
-					store,
-					originKey: ORIGIN,
-					origin,
-					defaultModel: undefined,
-					log: log(),
-				});
-				expect(setThinkingCalls).toBe(0);
-				expect(setFastCalls).toBe(0);
-				expect(lines.some((l) => l.includes("thinking_apply_failed"))).toBe(false);
-				expect(lines.some((l) => l.includes("model_apply_unavailable"))).toBe(false);
-				expect(lines.some((l) => l.includes("fast_apply_failed"))).toBe(false);
-			} finally {
-				await spyDriver.stop();
-			}
-		} finally {
-			await d1.stop();
-		}
+		// 3rd spawn skips setThinking/setFastMode/model warnings completely.
+		lines = [];
+		const spyDriver = await started(new GuardTestDriver(narrow));
+		let setThinkingCalls = 0;
+		let setFastCalls = 0;
+		spyDriver.setThinking = async () => {
+			setThinkingCalls += 1;
+		};
+		spyDriver.setFastMode = async () => {
+			setFastCalls += 1;
+			return { enabled: true, active: false };
+		};
+		await apply(spyDriver);
+		expect(setThinkingCalls).toBe(0);
+		expect(setFastCalls).toBe(0);
+		expect(lines.some((l) => l.includes("thinking_apply_failed"))).toBe(false);
+		expect(lines.some((l) => l.includes("model_apply_unavailable"))).toBe(false);
+		expect(lines.some((l) => l.includes("fast_apply_failed"))).toBe(false);
 
 		// Explicit /model, /thinking, /fast commands clear preset abandonment guards.
 		nextDriverConfig = () => ({ models: ["fake/alpha", "fake/beta"], thinkingLevels: ["off", "high"] });
@@ -300,14 +334,9 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 		expect(refreshed?.model).toBe("fake/beta");
 		expect(refreshed?.thinking).toBe("high");
 		await router.mailbox(ORIGIN).stopWhenIdle();
-		const fastDriver = new FakeOmpDriver({ models: ["fake/alpha", "fake/beta"] });
-		await fastDriver.start();
-		try {
-			await applyFastSetting(fastDriver, store, ORIGIN, log());
-			expect(fastDriver.calls).toContain("setFastMode:false");
-		} finally {
-			await fastDriver.stop();
-		}
+		const fastDriver = await started(new FakeOmpDriver({ models: ["fake/alpha", "fake/beta"] }));
+		await applyFastSetting(fastDriver, store, ORIGIN, log());
+		expect(fastDriver.calls).toContain("setFastMode:false");
 
 		// Transient failures (timeout / 429) must NOT abandon persisted model presets.
 		const transientOrigin = "discord/dm/200000000000000003";
@@ -331,16 +360,7 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 				model: "fake/beta",
 			}),
 		} as unknown as OmpSessionDriver;
-		for (let i = 0; i < 4; i++) {
-			await applyOriginSettings({
-				driver: flakyDriver,
-				store,
-				originKey: transientOrigin,
-				origin: tRow,
-				defaultModel: undefined,
-				log: log(),
-			});
-		}
+		for (let i = 0; i < 4; i++) await apply(flakyDriver, transientOrigin, tRow);
 		expect(attempts).toBe(4);
 		expect(lines.some((l) => l.includes(`origin=${transientOrigin}`) && l.includes("preset_apply_abandoned"))).toBe(
 			false,
@@ -359,9 +379,9 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 			defaultThinking: undefined,
 		};
 
-		expect(
-			tracker.observe({ type: "retry_fallback_applied", from: "fake/alpha", to: "fake/beta", reason: "Refusal" }, deps),
-		).toBe(true);
+		const refusal = { type: "retry_fallback_applied", from: "fake/alpha", to: "fake/beta", reason: "Refusal" } as const;
+
+		expect(tracker.observe(refusal, deps)).toBe(true);
 		let permCalls = 0;
 		const permDriver = {
 			setModel: async () => {
@@ -369,16 +389,12 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 				throw new OmpDriverError("rpc_error", "model removed");
 			},
 		} as unknown as OmpSessionDriver;
-		for (let i = 0; i < PRESET_MAX_NON_TRANSIENT_FAILURES + 1; i++) {
-			await tracker.restoreBeforeTurn(permDriver, deps);
-		}
+		for (let i = 0; i < PRESET_MAX_NON_TRANSIENT_FAILURES + 1; i++) await tracker.restoreBeforeTurn(permDriver, deps);
 		expect(permCalls).toBe(PRESET_MAX_NON_TRANSIENT_FAILURES);
 		expect(lines.some((l) => l.includes("refusal_fallback_restore_abandoned"))).toBe(true);
 
 		lines = [];
-		expect(
-			tracker.observe({ type: "retry_fallback_applied", from: "fake/alpha", to: "fake/beta", reason: "Refusal" }, deps),
-		).toBe(true);
+		expect(tracker.observe(refusal, deps)).toBe(true);
 		let tempCalls = 0;
 		const tempDriver = {
 			setModel: async () => {
@@ -400,13 +416,18 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 		const mb = router.mailbox(ORIGIN);
 		expect(mb.requestPreCompaction("threshold")).toEqual({ queued: true, status: "armed" });
 		expect(mb.requestPreCompaction("threshold-dup")).toEqual({ queued: false, status: "already_pending" });
+		/** Routes `text` and returns once its prompt reached the driver, with the route still running. */
+		const startTurn = async (text: string) => {
+			const prompted = whenPrompt(text);
+			const routed = router.route(msg(text));
+			await prompted;
+			return { routed };
+		};
+		const compacts = () => drivers[0]?.calls.filter((c) => c === "compact").length;
 
 		// Turn 1 runs and consumes the single pre-compaction barrier before opening prompt.
-		const t1 = msg("turn-1");
-		const w1 = whenPrompt("turn-1");
-		const p1 = router.route(t1);
-		await w1;
-		expect(drivers[0]?.calls.filter((c) => c === "compact").length).toBe(1);
+		const turn1 = await startTurn("turn-1");
+		expect(compacts()).toBe(1);
 
 		// While turn-1 runs, arm a new barrier, then send busy /compact-jabbu (which refuses) -> barrier stays armed.
 		expect(mb.requestPreCompaction("after-turn-1")).toEqual({ queued: true, status: "armed" });
@@ -415,229 +436,116 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 		expect(settled(busyCompact.platformMessageId)).toBe("answered");
 
 		drivers[0]?.release();
-		await p1;
+		await turn1.routed;
 
 		// Turn 2 runs and consumes the preserved barrier; meanwhile an idle /compact consumes any armed barrier too.
-		const t2 = msg("turn-2");
-		const w2 = whenPrompt("turn-2");
-		const p2 = router.route(t2);
-		await w2;
-		expect(drivers[0]?.calls.filter((c) => c === "compact").length).toBe(2);
+		const turn2 = await startTurn("turn-2");
+		expect(compacts()).toBe(2);
 
 		// Auto-compaction active while turn 2 runs skips the barrier armed for turn 3.
 		expect(mb.requestPreCompaction("during-auto")).toEqual({ queued: true, status: "armed" });
 		drivers[0]?.emitEvent({ type: "auto_compaction_start" });
 		drivers[0]?.release();
-		await p2;
+		await turn2.routed;
 
-		const t3 = msg("turn-3");
-		const w3 = whenPrompt("turn-3");
-		const p3 = router.route(t3);
-		await w3;
+		const turn3 = await startTurn("turn-3");
 		expect(lines.some((l) => l.includes("compaction_barrier_skipped_auto"))).toBe(true);
-		expect(drivers[0]?.calls.filter((c) => c === "compact").length).toBe(2);
+		expect(compacts()).toBe(2);
 		// The auto-compaction ended with a result: it did what the barrier asked, so the barrier is consumed.
 		drivers[0]?.emitEvent({ type: "auto_compaction_end", result: { summary: "s", tokensBefore: 1 }, aborted: false });
 		drivers[0]?.release();
-		await p3;
+		await turn3.routed;
 
 		// Manual idle /compact-jabbu clears any armed barrier so next turn does not compact a second time.
 		expect(mb.requestPreCompaction("before-manual")).toEqual({ queued: true, status: "armed" });
 		const manualCompact = msg(COMMAND_TEXT.compact);
 		await router.route(manualCompact);
 		expect(settled(manualCompact.platformMessageId)).toBe("answered");
-		expect(drivers[0]?.calls.filter((c) => c === "compact").length).toBe(3);
-		const t4 = msg("turn-4");
-		const w4 = whenPrompt("turn-4");
-		const p4 = router.route(t4);
-		await w4;
+		expect(compacts()).toBe(3);
+		const turn4 = await startTurn("turn-4");
 		drivers[0]?.release();
-		await p4;
-		expect(drivers[0]?.calls.filter((c) => c === "compact").length).toBe(3);
+		await turn4.routed;
+		expect(compacts()).toBe(3);
 
 		// Unit checks on PreCompactionBarrier: unresolved overflow escalation, noop, agy unsupported, failed escalate.
 		const barrier = new PreCompactionBarrier();
-		const d = new GuardTestDriver();
-		await d.start();
-		try {
-			const deps = { originKey: ORIGIN, clock, log: log(), store } as unknown as Parameters<
-				PreCompactionBarrier["runIfPending"]
-			>[1];
+		const d = await started(new GuardTestDriver());
+		const deps = barrierDeps();
 
-			// 2 unresolved overflow->compact->overflow cycles escalate once and block re-arm until clean turn.
-			expect(barrier.noteOverflow(deps)).toEqual({ queued: true, escalated: false, status: "armed" });
-			expect(
-				await barrier.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("ran");
-			expect(barrier.noteOverflow(deps)).toEqual({ queued: true, escalated: false, status: "armed" });
-			expect(
-				await barrier.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("ran");
-			expect(barrier.noteOverflow(deps)).toEqual({ queued: false, escalated: true, status: "escalated" });
-			expect(barrier.arm("after-escalate", clock.now())).toEqual({ queued: false, status: "escalated" });
-			barrier.markTurnCompleted();
-			expect(barrier.escalated).toBe(false);
+		// 2 unresolved overflow->compact->overflow cycles escalate once and block re-arm until clean turn.
+		expect(barrier.noteOverflow(deps)).toEqual({ queued: true, escalated: false, status: "armed" });
+		expect(await runBarrier(barrier, d, deps)).toBe("ran");
+		expect(barrier.noteOverflow(deps)).toEqual({ queued: true, escalated: false, status: "armed" });
+		expect(await runBarrier(barrier, d, deps)).toBe("ran");
+		expect(barrier.noteOverflow(deps)).toEqual({ queued: false, escalated: true, status: "escalated" });
+		expect(barrier.arm("after-escalate", clock.now())).toEqual({ queued: false, status: "escalated" });
+		barrier.markTurnCompleted();
+		expect(barrier.escalated).toBe(false);
 
-			// Nothing-to-compact returns "ran" cleanly; agy unsupported returns "unsupported" cleanly.
-			d.compactError = new Error("Nothing to compact (session too small)");
-			expect(barrier.arm("small", clock.now()).queued).toBe(true);
-			expect(
-				await barrier.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("ran");
+		// Nothing-to-compact returns "ran" cleanly; agy unsupported returns "unsupported" cleanly.
+		d.compactError = new Error("Nothing to compact (session too small)");
+		expect(barrier.arm("small", clock.now()).queued).toBe(true);
+		expect(await runBarrier(barrier, d, deps)).toBe("ran");
 
-			d.compactError = new OmpDriverError("rpc_error", "agy 드라이버는 compact를 지원하지 않습니다");
-			expect(barrier.arm("agy", clock.now()).queued).toBe(true);
-			expect(
-				await barrier.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("unsupported");
+		d.compactError = new OmpDriverError("rpc_error", "agy 드라이버는 compact를 지원하지 않습니다");
+		expect(barrier.arm("agy", clock.now()).queued).toBe(true);
+		expect(await runBarrier(barrier, d, deps)).toBe("unsupported");
 
-			// The unsupported refusal latches: later arms and overflows report "unsupported" without
-			// re-invoking compact() (nothing is queued, so runIfPending has nothing to run), and a clean
-			// turn does not clear it — only reset() does (new epoch / driver change).
-			expect(barrier.compactUnsupported).toBe(true);
-			expect(barrier.arm("after-unsupported", clock.now())).toEqual({ queued: false, status: "unsupported" });
-			expect(barrier.noteOverflow(deps)).toEqual({ queued: false, escalated: false, status: "unsupported" });
-			expect(
-				await barrier.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("none");
-			barrier.markTurnCompleted();
-			expect(barrier.arm("after-clean-turn", clock.now())).toEqual({ queued: false, status: "unsupported" });
-			barrier.reset();
-			expect(barrier.compactUnsupported).toBe(false);
-			d.compactError = undefined;
-			expect(barrier.arm("after-reset", clock.now()).queued).toBe(true);
-			expect(
-				await barrier.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("ran");
+		// The unsupported refusal latches: later arms and overflows report "unsupported" without
+		// re-invoking compact() (nothing is queued, so runIfPending has nothing to run), and a clean
+		// turn does not clear it — only reset() does (new epoch / driver change).
+		expect(barrier.compactUnsupported).toBe(true);
+		expect(barrier.arm("after-unsupported", clock.now())).toEqual({ queued: false, status: "unsupported" });
+		expect(barrier.noteOverflow(deps)).toEqual({ queued: false, escalated: false, status: "unsupported" });
+		expect(await runBarrier(barrier, d, deps)).toBe("none");
+		barrier.markTurnCompleted();
+		expect(barrier.arm("after-clean-turn", clock.now())).toEqual({ queued: false, status: "unsupported" });
+		barrier.reset();
+		expect(barrier.compactUnsupported).toBe(false);
+		d.compactError = undefined;
+		expect(barrier.arm("after-reset", clock.now()).queued).toBe(true);
+		expect(await runBarrier(barrier, d, deps)).toBe("ran");
 
-			// 2 consecutive generic compact() failures escalate (fresh barrier: the one above latched "unsupported").
-			const failures = new PreCompactionBarrier();
-			d.compactError = new Error("boom");
-			failures.arm("fail-1", clock.now());
-			expect(
-				await failures.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("failed");
-			failures.arm("fail-2", clock.now());
-			expect(
-				await failures.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("escalated");
-		} finally {
-			await d.stop();
-		}
+		// 2 consecutive generic compact() failures escalate (fresh barrier: the one above latched "unsupported").
+		const failures = new PreCompactionBarrier();
+		d.compactError = new Error("boom");
+		failures.arm("fail-1", clock.now());
+		expect(await runBarrier(failures, d, deps)).toBe("failed");
+		failures.arm("fail-2", clock.now());
+		expect(await runBarrier(failures, d, deps)).toBe("escalated");
 	});
 
 	test("unsupported latch clears when the driver side changes, then re-arms and re-probes (r56 C-F5)", async () => {
 		const barrier = new PreCompactionBarrier();
 		const d = new GuardTestDriver();
 		d.side = "agy";
-		await d.start();
-		try {
-			const deps = { originKey: ORIGIN, clock, log: log(), store } as unknown as Parameters<
-				PreCompactionBarrier["runIfPending"]
-			>[1];
+		await started(d);
+		const deps = barrierDeps();
 
-			// The agy side refuses compaction: the latch sets and arms report "unsupported".
-			d.compactError = new OmpDriverError("rpc_error", "agy 드라이버는 compact를 지원하지 않습니다");
-			expect(barrier.arm("agy", clock.now()).queued).toBe(true);
-			expect(
-				await barrier.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("unsupported");
-			expect(barrier.compactUnsupported).toBe(true);
-			expect(barrier.arm("after-unsupported", clock.now())).toEqual({ queued: false, status: "unsupported" });
+		// The agy side refuses compaction: the latch sets and arms report "unsupported".
+		d.compactError = new OmpDriverError("rpc_error", "agy 드라이버는 compact를 지원하지 않습니다");
+		expect(barrier.arm("agy", clock.now()).queued).toBe(true);
+		expect(await runBarrier(barrier, d, deps)).toBe("unsupported");
+		expect(barrier.compactUnsupported).toBe(true);
+		expect(barrier.arm("after-unsupported", clock.now())).toEqual({ queued: false, status: "unsupported" });
 
-			// Turns now run on the omp fallback side: the pre-prompt runIfPending sees the side change
-			// and clears the latch, so the next overflow re-arms instead of reporting "unsupported".
-			d.side = "fallback";
-			expect(
-				await barrier.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("none");
-			expect(barrier.compactUnsupported).toBe(false);
-			expect(barrier.noteOverflow(deps)).toEqual({ queued: true, escalated: false, status: "armed" });
-			d.compactError = undefined;
-			expect(
-				await barrier.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("ran");
+		// Turns now run on the omp fallback side: the pre-prompt runIfPending sees the side change
+		// and clears the latch, so the next overflow re-arms instead of reporting "unsupported".
+		d.side = "fallback";
+		expect(await runBarrier(barrier, d, deps)).toBe("none");
+		expect(barrier.compactUnsupported).toBe(false);
+		expect(barrier.noteOverflow(deps)).toEqual({ queued: true, escalated: false, status: "armed" });
+		d.compactError = undefined;
+		expect(await runBarrier(barrier, d, deps)).toBe("ran");
 
-			// A refusal on the fallback side latches again, scoped to that side: returning to agy
-			// clears it the same way, and a replaced driver object clears it too.
-			d.compactError = new OmpDriverError("rpc_error", "omp 드라이버는 compact를 지원하지 않습니다");
-			expect(barrier.arm("fallback", clock.now()).queued).toBe(true);
-			expect(
-				await barrier.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("unsupported");
-			d.side = "agy";
-			expect(
-				await barrier.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("none");
-			expect(barrier.compactUnsupported).toBe(false);
-		} finally {
-			await d.stop();
-		}
+		// A refusal on the fallback side latches again, scoped to that side: returning to agy
+		// clears it the same way, and a replaced driver object clears it too.
+		d.compactError = new OmpDriverError("rpc_error", "omp 드라이버는 compact를 지원하지 않습니다");
+		expect(barrier.arm("fallback", clock.now()).queued).toBe(true);
+		expect(await runBarrier(barrier, d, deps)).toBe("unsupported");
+		d.side = "agy";
+		expect(await runBarrier(barrier, d, deps)).toBe("none");
+		expect(barrier.compactUnsupported).toBe(false);
 	});
 
 	test("coalescePendingCompacts merges contiguous pending /compact rows into the finished command", () => {
@@ -646,21 +554,7 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 		const c2 = msg(COMMAND_TEXT.compact);
 		const c3 = msg(COMMAND_TEXT.compact);
 		const follow = msg("plain question after compacts");
-		for (const row of [c1, c2, c3, follow]) {
-			store.recordInbound({
-				originKey: ORIGIN,
-				platformMessageId: row.platformMessageId,
-				textRef: row.text,
-				threadRef: row.threadRef,
-			});
-		}
-		store.markDispatched(c1.platformMessageId, { opRef: `compact:${c1.platformMessageId}`, entryCursor: null });
-		store.recordAnswer({
-			originKey: ORIGIN,
-			opRef: `compact:${c1.platformMessageId}`,
-			threadRef: c1.threadRef,
-			parts: ["🗜 done"],
-		});
+		recordAfterFinishedCompact(c1, c2, c3, follow);
 
 		expect(coalescePendingCompacts({ store, originKey: ORIGIN, log: log() }, c1.platformMessageId)).toBe(2);
 		expect(settled(c2.platformMessageId)).toBe("answered");
@@ -669,90 +563,44 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 	});
 
 	test("compactCommand: a ledger failure after a successful compact() still returns the compacted summary (r72 F4)", async () => {
-		const d = new GuardTestDriver({ sessionFile: join(dir, "r72-f4-session.jsonl") });
-		await d.start();
-		try {
-			// The only throw surface in chargeSessionWindow's main path is the store read
-			// (`store.getCursor`): compact() itself succeeds, only the ledger read fails.
-			const throwingStore = new Proxy(store, {
-				get(target, prop) {
-					if (prop === "getCursor")
-						return () => {
-							throw new Error("store down");
-						};
-					const value = Reflect.get(target, prop);
-					return typeof value === "function" ? value.bind(target) : value;
-				},
-			});
-			const deps = {
-				originKey: ORIGIN,
-				clock,
-				log: log(),
-				store: throwingStore,
-				timezone: "Asia/Seoul",
-			} as unknown as MailboxDeps;
-			const host = {
-				deps,
-				ensureDriver: async () => d,
-				markCompacted: () => {},
-			} as unknown as MailboxHost;
-			const summary = await compactCommand(host, "", "compact:r72-f4", "th:r72-f4");
-			expect(summary).toContain("🗜 컨텍스트를 압축했습니다");
-			expect(lines.some((l) => l.includes("usage_daily_failed"))).toBe(true);
-		} finally {
-			await d.stop();
-		}
+		const d = await started(new GuardTestDriver({ sessionFile: join(dir, "r72-f4-session.jsonl") }));
+		// The only throw surface in chargeSessionWindow's main path is the store read
+		// (`store.getCursor`): compact() itself succeeds, only the ledger read fails.
+		const deps = {
+			originKey: ORIGIN,
+			clock,
+			log: log(),
+			store: storeFailingGetCursor("store down"),
+			timezone: "Asia/Seoul",
+		} as unknown as MailboxDeps;
+		const host = {
+			deps,
+			ensureDriver: async () => d,
+			markCompacted: () => {},
+		} as unknown as MailboxHost;
+		const summary = await compactCommand(host, "", "compact:r72-f4", "th:r72-f4");
+		expect(summary).toContain("🗜 컨텍스트를 압축했습니다");
+		expect(lines.some((l) => l.includes("usage_daily_failed"))).toBe(true);
 	});
 
 	test("runIfPending: a ledger failure after successful compact() is not a compaction failure (r71 F4)", async () => {
 		const barrier = new PreCompactionBarrier();
 		// state() must report a session file so the charge reads the charged cursor; the throw below
 		// fires before the file is ever read, so the path itself can stay nonexistent.
-		const d = new GuardTestDriver({ sessionFile: join(dir, "r71-f4-session.jsonl") });
-		await d.start();
-		try {
-			// The only throw surface in chargeSessionWindow's main path is store.getCursor
-			// (mailbox-ledger.ts): the compact() itself succeeds, only the ledger read fails.
-			const throwingStore = new Proxy(store, {
-				get(target, prop) {
-					if (prop === "getCursor")
-						return () => {
-							throw new Error("store getCursor boom");
-						};
-					const value = Reflect.get(target, prop);
-					return typeof value === "function" ? value.bind(target) : value;
-				},
-			});
-			const deps = { originKey: ORIGIN, clock, log: log(), store: throwingStore } as unknown as Parameters<
-				PreCompactionBarrier["runIfPending"]
-			>[1];
+		const d = await started(new GuardTestDriver({ sessionFile: join(dir, "r71-f4-session.jsonl") }));
+		// The only throw surface in chargeSessionWindow's main path is store.getCursor
+		// (mailbox-ledger.ts): the compact() itself succeeds, only the ledger read fails.
+		const deps = barrierDeps(storeFailingGetCursor("store getCursor boom"));
 
-			// Twice armed, twice "ran": the ledger failure must not consume the barrier's
-			// unresolved budget (base: 1st "failed", 2nd "escalated").
-			barrier.arm("f4-1", clock.now());
-			expect(
-				await barrier.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("ran");
-			expect(barrier.unresolved).toBe(0);
-			barrier.arm("f4-2", clock.now());
-			expect(
-				await barrier.runIfPending(
-					d,
-					deps,
-					() => false,
-					() => {},
-				),
-			).toBe("ran");
-			expect(barrier.unresolved).toBe(0);
-			expect(barrier.escalated).toBe(false);
-		} finally {
-			await d.stop();
-		}
+		// Twice armed, twice "ran": the ledger failure must not consume the barrier's
+		// unresolved budget (base: 1st "failed", 2nd "escalated").
+		barrier.arm("f4-1", clock.now());
+		expect(await runBarrier(barrier, d, deps)).toBe("ran");
+		expect(barrier.unresolved).toBe(0);
+		barrier.arm("f4-2", clock.now());
+		expect(await runBarrier(barrier, d, deps)).toBe("ran");
+		expect(barrier.unresolved).toBe(0);
+		expect(barrier.escalated).toBe(false);
 	});
 
 	test("coalescePendingCompacts stops at a running compact row instead of merging past it (r71 F8)", () => {
@@ -760,21 +608,7 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 		const c1 = msg(COMMAND_TEXT.compact);
 		const c2 = msg(COMMAND_TEXT.compact);
 		const c3 = msg(COMMAND_TEXT.compact);
-		for (const row of [c1, c2, c3]) {
-			store.recordInbound({
-				originKey: ORIGIN,
-				platformMessageId: row.platformMessageId,
-				textRef: row.text,
-				threadRef: row.threadRef,
-			});
-		}
-		store.markDispatched(c1.platformMessageId, { opRef: `compact:${c1.platformMessageId}`, entryCursor: null });
-		store.recordAnswer({
-			originKey: ORIGIN,
-			opRef: `compact:${c1.platformMessageId}`,
-			threadRef: c1.threadRef,
-			parts: ["🗜 done"],
-		});
+		recordAfterFinishedCompact(c1, c2, c3);
 		// c2 is dispatched — its compact() is still running — with c3 pending behind it.
 		store.markDispatched(c2.platformMessageId, { opRef: `compact:${c2.platformMessageId}`, entryCursor: null });
 

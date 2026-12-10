@@ -144,11 +144,9 @@ export function buildStatus(
 	const inbound = emptyInbound();
 	for (const state of Object.keys(inbound) as Array<keyof typeof inbound>) inbound[state] = counts[state] ?? 0;
 	const deliveryCounts = store.countDeliveriesByState();
-	const origins: OriginStatus[] = [];
-	for (const originKey of store.distinctInboundOrigins()) {
-		const origin = store.getOrigin(originKey);
-		if (origin) origins.push({ originKey, epoch: origin.epoch, ...live(originKey) });
-	}
+	const origins: OriginStatus[] = store
+		.listInboundOriginsWithEpoch()
+		.map(({ originKey, epoch }) => ({ originKey, epoch, ...live(originKey) }));
 	return {
 		ompVersion,
 		...(version === undefined ? {} : { version }),

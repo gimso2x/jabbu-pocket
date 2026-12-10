@@ -3,7 +3,7 @@
  * new epoch's empty session instead of rewriting the whole old context into the cache. The pending row keeps its place
  * (`Store.rotateEpochKeepPending`); the first prompt re-feeds the thread head and the previous epoch's latest exchanges.
  */
-import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { redactHistoricalAttachments } from "../channel/attachment-scope";
 import { COLD_RESUME_ROTATE_DEFAULT_TOKENS, type JabbuConfig } from "../config";
 import { SESSION_TAIL_MAX_BYTES } from "../omp/session-tail";
@@ -132,7 +132,7 @@ export function rotateOnColdResume(
 	let sessionBytes: number | undefined;
 	try {
 		previousFile = sessionToResume(origin);
-		const size = previousFile === undefined || !existsSync(previousFile) ? 0 : statSync(previousFile).size;
+		const size = previousFile === undefined ? 0 : (statSync(previousFile, { throwIfNoEntry: false })?.size ?? 0);
 		if (size >= SESSION_ROTATE_MAX_BYTES) sessionBytes = size;
 		else {
 			// `0` turns off the cold-cache rotation only: the size ceiling still applies below.
@@ -184,7 +184,7 @@ function warnLargeLaneSession(deps: RotationDeps, threadRef: string): void {
 		const origin = store.getOrigin(originKey);
 		const file = origin === undefined ? undefined : sessionToResume(origin);
 		if (file === undefined || warnedLaneSessions.has(file)) return;
-		const sessionBytes = existsSync(file) ? statSync(file).size : 0;
+		const sessionBytes = statSync(file, { throwIfNoEntry: false })?.size ?? 0;
 		if (sessionBytes < SESSION_ROTATE_MAX_BYTES) return;
 		warnedLaneSessions.add(file);
 		log.warn("lane_session_large", { origin: originKey, sessionBytes });
