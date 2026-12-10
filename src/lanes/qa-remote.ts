@@ -70,13 +70,14 @@ function buildRunnerScript(runKey: string, ompBin: string, model: string, ompPro
 function buildSetupScript(input: {
 	runKey: string;
 	remoteRepo: string;
-	remoteRef: string;
+	/** The claim commit: the worktree is built from the sha, never the ref name — a sweep deleting the ref between push and setup cannot break it (exit 128). */
+	sha: string;
 	policyOverlay: string;
 	appendix: string;
 	runnerScript: string;
 }): string {
 	const qRepo = remoteShellQuote(input.remoteRepo);
-	const qRef = remoteShellQuote(input.remoteRef);
+	const qSha = remoteShellQuote(input.sha);
 	return [
 		"set -e",
 		'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"',
@@ -85,7 +86,7 @@ function buildSetupScript(input: {
 		`REMOTE_REPO=${qRepo}
 		case "$REMOTE_REPO" in "~") REMOTE_REPO="$HOME" ;; "~/"*) REMOTE_REPO="$HOME/\${REMOTE_REPO#~/}" ;; esac`,
 		'mkdir -p "$QA_DIR" && chmod 700 "$QA_DIR"',
-		`git -C "$REMOTE_REPO" worktree add --quiet --detach "$COPY" ${qRef}`,
+		`git -C "$REMOTE_REPO" worktree add --quiet --detach "$COPY" ${qSha}`,
 		'HEAD=$(git -C "$COPY" rev-parse HEAD)',
 		'if [ -d "$REMOTE_REPO/node_modules" ] && [ ! -e "$COPY/node_modules" ]; then ln -s "$REMOTE_REPO/node_modules" "$COPY/node_modules"; fi',
 		`printf '%s' ${remoteShellQuote(b64(REVIEW_OVERLAY_YAML))} | base64 -d > "$QA_DIR/isolation.omp.yml" && chmod 600 "$QA_DIR/isolation.omp.yml"`,
@@ -291,7 +292,7 @@ export async function runRemoteQa(
 			const setupScript = buildSetupScript({
 				runKey,
 				remoteRepo,
-				remoteRef,
+				sha,
 				policyOverlay,
 				appendix: deps.systemPromptAppendix,
 				runnerScript,
