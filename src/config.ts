@@ -32,7 +32,6 @@ import { costCapOf, type QuotaGateConfig, quotaGateOf, type TurnTimeoutsConfig, 
 import { SLACK_KEYS } from "./config-removed-keys";
 import { ROOT_KEYS } from "./config-root-keys";
 import { type RuntimeConfig, runtimeOf } from "./config-runtime";
-import { type ThreadTitleConfig, threadTitleOf } from "./config-thread-title";
 import {
 	asRecord,
 	ConfigError,
@@ -199,8 +198,6 @@ export interface JabbuConfig {
 	quotaGate?: QuotaGateConfig;
 	morningBrief?: MorningBriefConfig;
 	council?: CouncilConfig;
-	/** 새 오너 스레드 이름을 `omp -p` 한 번으로 짓는 자동 제목(`enabled`, `model`, `timeoutMs`). */
-	threadTitle?: ThreadTitleConfig;
 	/** herdr switch: `{}` enables herdr/taskSpec and [TASK] sweep (`bin` overrides path). */
 	herdr?: { bin?: string };
 	/** Extra arguments for the local herdr worker omp (`herdr agent start … -- <args>`), e.g. `["--prewalk"]`. Not applied to `omp -p` simple dispatch nor to remote hosts (those use `dispatchHosts.<h>.ompArgs`). */
@@ -1024,7 +1021,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		quotaGate,
 		morningBrief,
 		council,
-		threadTitle: threadTitleOf(configPath, root.threadTitle),
 	}))
 		if (value !== undefined) Object.assign(config, { [key]: value });
 	if (hostTools !== undefined) config.hostTools = hostTools;

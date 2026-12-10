@@ -38,6 +38,77 @@ function runner(routes: Array<{ match: (cmd: string[]) => boolean; respond: (cmd
 	};
 }
 
+/** A herdr (or omp) call that exits 0 printing `stdout`. */
+const exit0 = (stdout: string): RunProcessResult => ({ code: 0, stdout, timedOut: false });
+/** A herdr call that exits 0 printing `{ result }` as JSON. */
+const resultJson = (result: unknown): RunProcessResult => exit0(JSON.stringify({ result }));
+/** A herdr call that exits 1 with herdr's structured error `code` (its message is the code too). */
+const herdrError = (code: string): RunProcessResult => ({
+	code: 1,
+	stdout: "",
+	stderr: JSON.stringify({ error: { code, message: code } }),
+	timedOut: false,
+});
+const BOOM: RunProcessResult = { code: 1, stdout: "", stderr: "boom", timedOut: false };
+const CLOSE_BOOM: RunProcessResult = { code: 1, stdout: "", stderr: "close-boom", timedOut: false };
+const signal = new AbortController().signal;
+
+/** `jabbu_dispatch` for a DM origin with home `/h`, a silent log and a runner answering `{}`; `over` replaces any of it. */
+const buildTool = (over: Partial<DispatchToolDeps> = {}) =>
+	buildDispatchTool({
+		originKey: "discord/dm/200000000000000001",
+		ompExecutable: "omp",
+		homeDir: "/h",
+		workspaceDir: "/h/workspace",
+		log: { info() {}, warn() {} },
+		run: async () => exit0("{}"),
+		...over,
+	});
+
+type RemoteStartInput = Parameters<typeof herdrRemoteStart>[0];
+/** `herdrRemoteStart` on `wsl` through `options`; `input` overrides the start of `jabbu-x-1` (task `t`) in `/home/dev/work`. */
+const remoteStart = (options: RemoteStartInput["options"], input: Partial<RemoteStartInput> = {}) =>
+	herdrRemoteStart({ sshTarget: "wsl", name: "jabbu-x-1", task: "t", cwd: "/home/dev/work", ...input, options });
+
+/** Answers to herdr calls keyed by their `<group> <verb>` words, e.g. `agent prompt`. */
+type HerdrSteps = Record<string, RunProcessResult>;
+const OWNERS = { workspace_id: "WS-OWNERS", label: "jabbu-owners" };
+const NEW_WORKSPACE = { workspace: { workspace_id: "WS-NEW" }, tab: { tab_id: "T-NEW" }, root_pane: { pane_id: "P1" } };
+const MINE_TAB = { tab: { tab_id: "T-MINE" }, root_pane: { pane_id: "P2" } };
+
+/**
+ * `t-2` (task `지시`) started in `/r` on `wsl`, each herdr call answered from `steps` by its words with the ssh quoting
+ * removed: an empty agent list and `{ result: {} }` by default. Returns the result and the close calls.
+ */
+async function remoteSteps(steps: HerdrSteps, input: Partial<RemoteStartInput> = {}) {
+	const words: string[][] = [];
+	const answers: HerdrSteps = { "agent list": resultJson({ agents: [] }), ...steps };
+	const run: ProcessRunner = async (cmd) => {
+		const args = cmd.slice(cmd.indexOf("--") + 3).map((word) => word.slice(1, -1));
+		words.push(args);
+		return answers[`${args[0]} ${args[1]}`] ?? resultJson({});
+	};
+	const result = await remoteStart({ run }, { name: "t-2", task: "지시", cwd: "/r", ...input });
+	return { result, closes: words.filter((args) => args[1] === "close") };
+}
+
+/**
+ * `t-1` (task `지시`) started locally in `/ws`, each herdr call answered from `steps` by its `<group> <verb>`: a
+ * W7/T7/P7 workspace create and `{}` by default. Returns the result, every argv and the close calls.
+ */
+async function localSteps(steps: HerdrSteps, closeOnPromptFailure?: boolean) {
+	const calls: string[][] = [];
+	const created = { workspace: { workspace_id: "W7" }, tab: { tab_id: "T7" }, root_pane: { pane_id: "P7" } };
+	const answers: HerdrSteps = { "workspace create": resultJson(created), ...steps };
+	const run: ProcessRunner = async (cmd) => {
+		calls.push(cmd);
+		return answers[`${cmd[1]} ${cmd[2]}`] ?? exit0("{}");
+	};
+	const extra = closeOnPromptFailure === undefined ? {} : { closeOnPromptFailure };
+	const result = await herdrStartAgent({ name: "t-1", task: "지시", cwd: "/ws", ...extra, options: { run } });
+	return { result, calls, closes: calls.filter((cmd) => cmd[2] === "close") };
+}
+
 /** Resolves once `dir/name` exists (watched, not polled). */
 function fileAppears(dir: string, name: string): Promise<void> {
 	const done = Promise.withResolvers<void>();
@@ -199,22 +270,14 @@ describe("runOmpPrint (simple mode)", () => {
 	});
 
 	test("timeout and non-zero exit are reported, not thrown", async () => {
+		const base = { task: "t", cwd: "/ws", systemPromptAppendix: "f", ompBin: "omp" };
 		const timedOut = await runOmpPrint({
-			task: "t",
-			cwd: "/ws",
-			systemPromptAppendix: "f",
-			ompBin: "omp",
+			...base,
 			run: async () => ({ code: null, stdout: "partial", timedOut: true }),
 		});
 		expect(timedOut.ok).toBe(false);
 		expect(timedOut.output).toContain("[시간 초과로 중단됨");
-		const failed = await runOmpPrint({
-			task: "t",
-			cwd: "/ws",
-			systemPromptAppendix: "f",
-			ompBin: "omp",
-			run: async () => ({ code: 1, stdout: "boom", timedOut: false }),
-		});
+		const failed = await runOmpPrint({ ...base, run: async () => ({ code: 1, stdout: "boom", timedOut: false }) });
 		expect(failed.ok).toBe(false);
 		expect(failed.output).toBe("boom");
 		expect(failed).toMatchObject({ code: 1, timedOut: false });
@@ -289,20 +352,14 @@ describe("runOmpPrint (simple mode)", () => {
 });
 
 describe("simple mode risk gate", () => {
-	const signal = new AbortController().signal;
 	const HIGH = "git push --force origin main 로 맞춰";
 	function simpleTool(approval?: ApprovalResult) {
 		const runs: string[][] = [];
 		const approvals: string[] = [];
-		const built = buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
-			homeDir: "/h",
-			workspaceDir: "/h/workspace",
-			log: { info() {}, warn() {} },
+		const built = buildTool({
 			run: async (cmd) => {
 				runs.push(cmd);
-				return { code: 0, stdout: "결과 요약\n", timedOut: false };
+				return exit0("결과 요약\n");
 			},
 			...(approval === undefined
 				? {}
@@ -375,40 +432,21 @@ describe("simple mode risk gate", () => {
 });
 
 describe("round 35 F3: dispatch scalar types", () => {
-	const signal = new AbortController().signal;
-	const base = (extra: Partial<DispatchToolDeps> = {}) =>
-		buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
-			homeDir: "/h",
-			workspaceDir: "/h/workspace",
-			log: { info() {}, warn() {} },
-			run: async () => ({ code: 0, stdout: "{}", timedOut: false }),
-			...extra,
-		});
-
 	test("a wrong-typed task is a type error, not 'task is required'", async () => {
-		await expect(base().execute({ task: 123 }, { signal })).rejects.toThrow("task must be a string");
+		await expect(buildTool().execute({ task: 123 }, { signal })).rejects.toThrow("task must be a string");
 	});
 
 	test("a wrong-typed name is a type error, not 'name이 필요합니다'", async () => {
-		await expect(base({ herdr: {} }).execute({ mode: "worker", name: 123, task: "x" }, { signal })).rejects.toThrow(
-			"name must be a string",
-		);
+		await expect(
+			buildTool({ herdr: {} }).execute({ mode: "worker", name: 123, task: "x" }, { signal }),
+		).rejects.toThrow("name must be a string");
 	});
 
 	test("a wrong-typed host is refused instead of falling through to the local branch", async () => {
 		const { row, tasks } = localTask();
-		const run: ProcessRunner = async (cmd) => {
-			if (cmd[1] === "agent" && cmd[2] === "list")
-				return {
-					code: 0,
-					stdout: JSON.stringify({ result: { agents: [{ name: row.agent }] } }),
-					timedOut: false,
-				};
-			return { code: 0, stdout: "{}", timedOut: false };
-		};
-		const tool = base({ herdr: {}, tasks, run });
+		const run: ProcessRunner = async (cmd) =>
+			cmd[1] === "agent" && cmd[2] === "list" ? resultJson({ agents: [{ name: row.agent }] }) : exit0("{}");
+		const tool = buildTool({ herdr: {}, tasks, run });
 		// Without the refusal this follows up the local task of that name instead of the remote agent meant.
 		await expect(tool.execute({ mode: "worker", name: row.agent, host: 123, task: "x" }, { signal })).rejects.toThrow(
 			"host must be a string",
@@ -416,10 +454,7 @@ describe("round 35 F3: dispatch scalar types", () => {
 	});
 
 	test("a wrong-typed cwd is refused instead of starting in the host default directory", async () => {
-		const tool = base({
-			herdr: {},
-			dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh", workDir: "/r" } }),
-		});
+		const tool = buildTool({ herdr: {}, dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh", workDir: "/r" } }) });
 		await expect(tool.execute({ host: "wsl", name: "w", task: "x", cwd: 123 }, { signal })).rejects.toThrow(
 			"cwd must be a string",
 		);
@@ -431,23 +466,11 @@ describe("remote dispatch (host qualifier)", () => {
 	const remoteRun: ProcessRunner = async (cmd) => {
 		log.push(cmd.join(" "));
 		// workspace create / tab create / agent start / agent prompt all answer with ok JSON.
-		return {
-			code: 0,
-			stdout: JSON.stringify({
-				result: { workspace: { workspace_id: "WS1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "PN1" } },
-			}),
-			timedOut: false,
-		};
+		return resultJson({ workspace: { workspace_id: "WS1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "PN1" } });
 	};
 
 	test("host=wsl runs the whole herdr chain over ssh with the host workDir", async () => {
-		const result = await herdrRemoteStart({
-			sshTarget: "wsl",
-			name: "jabbu-refactor-1",
-			task: "복잡한 리팩터링",
-			cwd: "/home/dev/work",
-			options: { run: remoteRun },
-		});
+		const result = await remoteStart({ run: remoteRun }, { name: "jabbu-refactor-1", task: "복잡한 리팩터링" });
 		expect(result.ok).toBe(true);
 		const ssh = "ssh -o BatchMode=yes -o ConnectTimeout=8 -- wsl";
 		expect(log.some((line) => line.startsWith(`${ssh} 'herdr' 'agent' 'list'`))).toBe(true);
@@ -461,54 +484,28 @@ describe("remote dispatch (host qualifier)", () => {
 	test("an agent list that is not JSON is an error, not an empty list (no name-check bypass)", async () => {
 		const run: ProcessRunner = async (cmd) =>
 			cmd.includes("'agent'") && cmd.includes("'list'")
-				? { code: 0, stdout: "herdr 0.9.5 (warning: update available)\n", timedOut: false }
+				? exit0("herdr 0.9.5 (warning: update available)\n")
 				: remoteRun(cmd, {});
-		const result = await herdrRemoteStart({
-			sshTarget: "wsl",
-			name: "jabbu-x-1",
-			task: "t",
-			cwd: "/home/dev/work",
-			options: { run },
-		});
-		expect(result).toEqual({ ok: false, error: "agent list output is not JSON" });
+		expect(await remoteStart({ run })).toEqual({ ok: false, error: "agent list output is not JSON" });
 	});
 
 	test("an agent list whose agents is not an array is an error, and nothing is started (r46 F1)", async () => {
 		const seen: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
 			seen.push(cmd);
-			if (cmd.includes("'agent'") && cmd.includes("'list'"))
-				return {
-					code: 0,
-					stdout: JSON.stringify({ result: { agents: "degraded" } }),
-					timedOut: false,
-				};
+			if (cmd.includes("'agent'") && cmd.includes("'list'")) return resultJson({ agents: "degraded" });
 			return remoteRun(cmd, {});
 		};
-		const result = await herdrRemoteStart({
-			sshTarget: "wsl",
-			name: "jabbu-x-1",
-			task: "t",
-			cwd: "/home/dev/work",
-			options: { run },
-		});
-		expect(result).toEqual({ ok: false, error: "agent list output has no agents" });
+		expect(await remoteStart({ run })).toEqual({ ok: false, error: "agent list output has no agents" });
 		expect(seen.some((cmd) => cmd.includes("'start'") || cmd.includes("'create'"))).toBe(false);
 	});
 
 	test("a workspace list that is not JSON is an error, not a fresh owners workspace", async () => {
 		const run: ProcessRunner = async (cmd) =>
 			cmd.includes("'workspace'") && cmd.includes("'list'")
-				? { code: 0, stdout: "herdr 0.9.5 (warning: update available)\n", timedOut: false }
+				? exit0("herdr 0.9.5 (warning: update available)\n")
 				: remoteRun(cmd, {});
-		const result = await herdrRemoteStart({
-			sshTarget: "wsl",
-			name: "jabbu-x-1",
-			task: "t",
-			cwd: "/home/dev/work",
-			options: { run },
-		});
-		expect(result).toEqual({ ok: false, error: "workspace list output is not JSON" });
+		expect(await remoteStart({ run })).toEqual({ ok: false, error: "workspace list output is not JSON" });
 	});
 
 	test("every remote herdr word is single-quoted so ssh delivers it verbatim", async () => {
@@ -552,13 +549,7 @@ describe("remote dispatch (host qualifier)", () => {
 			return remoteRun(cmd, {});
 		};
 		const herdrBin = "/home/dev/.local/bin/herdr";
-		const result = await herdrRemoteStart({
-			sshTarget: "wsl",
-			name: "jabbu-b-1",
-			task: "t",
-			cwd: "~",
-			options: { run, herdrBin },
-		});
+		const result = await remoteStart({ run, herdrBin }, { name: "jabbu-b-1", cwd: "~" });
 		expect(result.ok).toBe(true);
 		expect(seen.length).toBeGreaterThan(0);
 		expect(seen.every((cmd) => cmd[cmd.indexOf("--") + 2] === `'${herdrBin}'`)).toBe(true);
@@ -614,24 +605,20 @@ describe("herdr dispatch", () => {
 		const run = runner([
 			{
 				match: (cmd) => cmd[1] === "workspace" && cmd[2] === "create",
-				respond: () => ({
-					code: 0,
-					stdout: JSON.stringify({ result: { root_pane: { pane_id: "P1" } } }),
-					timedOut: false,
-				}),
+				respond: () => resultJson({ root_pane: { pane_id: "P1" } }),
 			},
 			{
 				match: (cmd) => cmd[1] === "agent" && cmd[2] === "start",
 				respond: (cmd) => {
 					commands.push(`start:${cmd[3]}:${cmd[5]}:${cmd[7]}`);
-					return { code: 0, stdout: "ok", timedOut: false };
+					return exit0("ok");
 				},
 			},
 			{
 				match: (cmd) => cmd[1] === "agent" && cmd[2] === "prompt",
 				respond: (cmd) => {
 					commands.push(`prompt:${cmd[3]}:${cmd[4]}`);
-					return { code: 0, stdout: "ok", timedOut: false };
+					return exit0("ok");
 				},
 			},
 		]);
@@ -657,25 +644,8 @@ describe("herdr dispatch", () => {
 });
 
 describe("herdr local start cleanup", () => {
-	/** A local start whose argv is recorded; `fail` names the step that exits 1. */
-	async function startWith(fail: "start" | "prompt", closeOnPromptFailure?: boolean) {
-		const calls: string[][] = [];
-		const run: ProcessRunner = async (cmd) => {
-			calls.push(cmd);
-			if (cmd[1] === "workspace" && cmd[2] === "create") {
-				const created = { workspace: { workspace_id: "W7" }, tab: { tab_id: "T7" }, root_pane: { pane_id: "P7" } };
-				return { code: 0, stdout: JSON.stringify({ result: created }), timedOut: false };
-			}
-			if (cmd[1] === "agent" && cmd[2] === fail) return { code: 1, stdout: "", stderr: "boom", timedOut: false };
-			return { code: 0, stdout: "{}", timedOut: false };
-		};
-		const extra = closeOnPromptFailure === undefined ? {} : { closeOnPromptFailure };
-		const result = await herdrStartAgent({ name: "t-1", task: "지시", cwd: "/ws", ...extra, options: { run } });
-		return { result, calls, closes: calls.filter((cmd) => cmd[2] === "close") };
-	}
-
 	test("workspace create passes --no-focus; a failed agent start closes that workspace exactly once", async () => {
-		const { result, calls, closes } = await startWith("start");
+		const { result, calls, closes } = await localSteps({ "agent start": BOOM });
 		expect(calls[0]).toEqual(["herdr", "workspace", "create", "--cwd", "/ws", "--label", "jabbu · t-1", "--no-focus"]);
 		expect(result).toEqual({ ok: false, error: "agent start failed: boom" });
 		expect(closes).toEqual([["herdr", "workspace", "close", "W7"]]);
@@ -684,14 +654,14 @@ describe("herdr local start cleanup", () => {
 
 	test("a failed first prompt leaves the started agent and its workspace alone", async () => {
 		for (const flag of [undefined, false]) {
-			const { result, closes } = await startWith("prompt", flag);
+			const { result, closes } = await localSteps({ "agent prompt": BOOM }, flag);
 			expect(result).toEqual({ ok: false, error: "agent prompt failed: boom" });
 			expect(closes).toEqual([]);
 		}
 	});
 
 	test("closeOnPromptFailure: a failed first prompt closes the workspace this call created (B-4)", async () => {
-		const { result, closes } = await startWith("prompt", true);
+		const { result, closes } = await localSteps({ "agent prompt": BOOM }, true);
 		expect(result).toEqual({ ok: false, error: "agent prompt failed: boom" });
 		expect(closes).toEqual([["herdr", "workspace", "close", "W7"]]);
 	});
@@ -720,45 +690,23 @@ describe("herdrFailure abort and cut-tail rendering (r46 F6+F8)", () => {
 });
 
 describe("herdr local start cleanup failure is surfaced (r46 F2)", () => {
-	/** A local start whose cleanup close fails with `close-boom`; `fail` names the step that exits 1. */
-	async function startWithFailingClose(fail: "start" | "prompt" | "create", closeOnPromptFailure?: boolean) {
-		const calls: string[][] = [];
-		const run: ProcessRunner = async (cmd) => {
-			calls.push(cmd);
-			if (cmd[1] === "workspace" && cmd[2] === "create") {
-				if (fail === "create")
-					return {
-						code: 0,
-						stdout: JSON.stringify({ result: { workspace: { workspace_id: "W7" } } }),
-						timedOut: false,
-					};
-				const created = { workspace: { workspace_id: "W7" }, tab: { tab_id: "T7" }, root_pane: { pane_id: "P7" } };
-				return { code: 0, stdout: JSON.stringify({ result: created }), timedOut: false };
-			}
-			if (cmd[1] === "workspace" && cmd[2] === "close")
-				return { code: 1, stdout: "", stderr: "close-boom", timedOut: false };
-			if (cmd[1] === "agent" && cmd[2] === fail) return { code: 1, stdout: "", stderr: "boom", timedOut: false };
-			return { code: 0, stdout: "{}", timedOut: false };
-		};
-		const extra = closeOnPromptFailure === undefined ? {} : { closeOnPromptFailure };
-		const result = await herdrStartAgent({ name: "t-1", task: "지시", cwd: "/ws", ...extra, options: { run } });
-		return { result, closes: calls.filter((cmd) => cmd[2] === "close") };
-	}
-
 	test("a failed agent start whose cleanup close fails names both failures", async () => {
-		const { result, closes } = await startWithFailingClose("start");
+		const { result, closes } = await localSteps({ "agent start": BOOM, "workspace close": CLOSE_BOOM });
 		expect(result).toEqual({ ok: false, error: "agent start failed: boom; cleanup failed: close-boom" });
 		expect(closes).toEqual([["herdr", "workspace", "close", "W7"]]);
 	});
 
 	test("a failed first prompt with closeOnPromptFailure names both failures", async () => {
-		const { result, closes } = await startWithFailingClose("prompt", true);
+		const { result, closes } = await localSteps({ "agent prompt": BOOM, "workspace close": CLOSE_BOOM }, true);
 		expect(result).toEqual({ ok: false, error: "agent prompt failed: boom; cleanup failed: close-boom" });
 		expect(closes).toEqual([["herdr", "workspace", "close", "W7"]]);
 	});
 
 	test("a workspace create with no root pane whose cleanup close fails names both failures", async () => {
-		const { result, closes } = await startWithFailingClose("create");
+		const { result, closes } = await localSteps({
+			"workspace create": resultJson({ workspace: { workspace_id: "W7" } }),
+			"workspace close": CLOSE_BOOM,
+		});
 		expect(result).toEqual({
 			ok: false,
 			error: "workspace create returned no root pane; cleanup failed: close-boom",
@@ -769,35 +717,16 @@ describe("herdr local start cleanup failure is surfaced (r46 F2)", () => {
 
 describe("herdr remote start cleanup on a failed first prompt (B-4)", () => {
 	/** A remote start whose first prompt exits 1; `shared` = the owners workspace already exists on the host. */
-	async function remoteWith(shared: boolean, closeOnPromptFailure?: boolean) {
-		const words: string[][] = [];
-		const run: ProcessRunner = async (cmd) => {
-			const args = cmd.slice(cmd.indexOf("--") + 3).map((word) => word.slice(1, -1));
-			words.push(args);
-			const ok = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ result }), timedOut: false });
-			if (args[0] === "agent" && args[1] === "list") return ok({ agents: [] });
-			if (args[0] === "workspace" && args[1] === "list") {
-				return ok({ workspaces: shared ? [{ workspace_id: "WS-OWNERS", label: "jabbu-owners" }] : [] });
-			}
-			if (args[0] === "workspace" && args[1] === "create") {
-				return ok({ workspace: { workspace_id: "WS-NEW" }, tab: { tab_id: "T-NEW" }, root_pane: { pane_id: "P1" } });
-			}
-			if (args[0] === "tab" && args[1] === "create")
-				return ok({ tab: { tab_id: "T-MINE" }, root_pane: { pane_id: "P2" } });
-			if (args[0] === "agent" && args[1] === "prompt") return { code: 1, stdout: "", stderr: "boom", timedOut: false };
-			return ok({});
-		};
-		const extra = closeOnPromptFailure === undefined ? {} : { closeOnPromptFailure };
-		const result = await herdrRemoteStart({
-			sshTarget: "wsl",
-			name: "t-2",
-			task: "지시",
-			cwd: "/r",
-			...extra,
-			options: { run },
-		});
-		return { result, closes: words.filter((args) => args[1] === "close") };
-	}
+	const remoteWith = (shared: boolean, closeOnPromptFailure?: boolean) =>
+		remoteSteps(
+			{
+				"workspace list": resultJson({ workspaces: shared ? [OWNERS] : [] }),
+				"workspace create": resultJson(NEW_WORKSPACE),
+				"tab create": resultJson(MINE_TAB),
+				"agent prompt": BOOM,
+			},
+			closeOnPromptFailure === undefined ? {} : { closeOnPromptFailure },
+		);
 
 	test("shared owners workspace: only this call's tab is closed, the workspace never", async () => {
 		const { result, closes } = await remoteWith(true, true);
@@ -823,40 +752,21 @@ describe("herdr remote start cleanup on a failed first prompt (B-4)", () => {
 
 describe("herdr remote start cleanup failure is surfaced (r46 F2)", () => {
 	/** A remote start whose cleanup close fails with `close-boom`; `fail` names the step that exits 1. */
-	async function remoteWithFailingClose(fail: "start" | "prompt" | "workspace-ids" | "tab-ids") {
-		const words: string[][] = [];
-		const run: ProcessRunner = async (cmd) => {
-			const args = cmd.slice(cmd.indexOf("--") + 3).map((word) => word.slice(1, -1));
-			words.push(args);
-			const ok = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ result }), timedOut: false });
-			if (args[0] === "agent" && args[1] === "list") return ok({ agents: [] });
-			if (args[0] === "workspace" && args[1] === "list")
-				return ok({
-					workspaces: fail === "workspace-ids" ? [] : [{ workspace_id: "WS-OWNERS", label: "jabbu-owners" }],
-				});
-			if (args[0] === "workspace" && args[1] === "create") {
-				if (fail === "workspace-ids") return ok({ workspace: { workspace_id: "WS-NEW" } });
-				return ok({ workspace: { workspace_id: "WS-NEW" }, tab: { tab_id: "T-NEW" }, root_pane: { pane_id: "P1" } });
-			}
-			if (args[0] === "tab" && args[1] === "create") {
-				if (fail === "tab-ids") return ok({ tab: { tab_id: "T-MINE" } });
-				return ok({ tab: { tab_id: "T-MINE" }, root_pane: { pane_id: "P2" } });
-			}
-			if (args[1] === "close") return { code: 1, stdout: "", stderr: "close-boom", timedOut: false };
-			if (args[0] === "agent" && args[1] === fail) return { code: 1, stdout: "", stderr: "boom", timedOut: false };
-			if (args[0] === "agent" && args[1] === "prompt") return { code: 1, stdout: "", stderr: "boom", timedOut: false };
-			return ok({});
-		};
-		const result = await herdrRemoteStart({
-			sshTarget: "wsl",
-			name: "t-2",
-			task: "지시",
-			cwd: "/r",
-			closeOnPromptFailure: true,
-			options: { run },
-		});
-		return { result, closes: words.filter((args) => args[1] === "close") };
-	}
+	const remoteWithFailingClose = (fail: "start" | "prompt" | "workspace-ids" | "tab-ids") =>
+		remoteSteps(
+			{
+				"workspace list": resultJson({ workspaces: fail === "workspace-ids" ? [] : [OWNERS] }),
+				"workspace create": resultJson(
+					fail === "workspace-ids" ? { workspace: NEW_WORKSPACE.workspace } : NEW_WORKSPACE,
+				),
+				"tab create": resultJson(fail === "tab-ids" ? { tab: MINE_TAB.tab } : MINE_TAB),
+				"workspace close": CLOSE_BOOM,
+				"tab close": CLOSE_BOOM,
+				"agent start": fail === "start" ? BOOM : resultJson({}),
+				"agent prompt": BOOM,
+			},
+			{ closeOnPromptFailure: true },
+		);
 
 	test("a failed agent start whose tab close fails names both failures", async () => {
 		const { result, closes } = await remoteWithFailingClose("start");
@@ -890,36 +800,8 @@ describe("herdr remote start cleanup failure is surfaced (r46 F2)", () => {
 });
 
 describe("herdr start prompt confirmation (r46 F3)", () => {
-	const stalled = (code: string): RunProcessResult => ({
-		code: 1,
-		stdout: "",
-		stderr: JSON.stringify({ error: { code, message: code } }),
-		timedOut: false,
-	});
-	/** A local start whose first prompt answers `promptAnswer`; the prompt argv is recorded. */
-	async function localStartWithPrompt(promptAnswer: RunProcessResult, closeOnPromptFailure = true) {
-		const calls: string[][] = [];
-		const run: ProcessRunner = async (cmd) => {
-			calls.push(cmd);
-			if (cmd[1] === "workspace" && cmd[2] === "create") {
-				const created = { workspace: { workspace_id: "W7" }, tab: { tab_id: "T7" }, root_pane: { pane_id: "P7" } };
-				return { code: 0, stdout: JSON.stringify({ result: created }), timedOut: false };
-			}
-			if (cmd[1] === "agent" && cmd[2] === "prompt") return promptAnswer;
-			return { code: 0, stdout: "{}", timedOut: false };
-		};
-		const result = await herdrStartAgent({
-			name: "t-1",
-			task: "지시",
-			cwd: "/ws",
-			closeOnPromptFailure,
-			options: { run },
-		});
-		return { result, calls, closes: calls.filter((cmd) => cmd[2] === "close") };
-	}
-
 	test("the first prompt waits for working/blocked like a follow-up", async () => {
-		const { calls } = await localStartWithPrompt({ code: 0, stdout: "", timedOut: false });
+		const { calls } = await localSteps({ "agent prompt": exit0("") }, true);
 		expect(calls).toContainEqual([
 			"herdr",
 			"agent",
@@ -937,7 +819,7 @@ describe("herdr start prompt confirmation (r46 F3)", () => {
 	});
 
 	test("a stalled first prompt is unconfirmed — and the workspace is NOT closed, even with the flag", async () => {
-		const { result, closes } = await localStartWithPrompt(stalled("agent_prompt_stalled"));
+		const { result, closes } = await localSteps({ "agent prompt": herdrError("agent_prompt_stalled") }, true);
 		expect(result).toEqual({
 			ok: false,
 			unconfirmed: true,
@@ -947,41 +829,35 @@ describe("herdr start prompt confirmation (r46 F3)", () => {
 	});
 
 	test("a herdr-timeout first prompt is unconfirmed — and the workspace is NOT closed", async () => {
-		const { result, closes } = await localStartWithPrompt(stalled("timeout"));
+		const { result, closes } = await localSteps({ "agent prompt": herdrError("timeout") }, true);
 		expect(result).toEqual({ ok: false, unconfirmed: true, error: "agent prompt unconfirmed: timeout" });
 		expect(closes).toEqual([]);
 	});
 
 	test("a remote stalled first prompt is unconfirmed — and the tab is NOT closed", async () => {
-		const words: string[][] = [];
-		const run: ProcessRunner = async (cmd) => {
-			const args = cmd.slice(cmd.indexOf("--") + 3).map((word) => word.slice(1, -1));
-			words.push(args);
-			const ok = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ result }), timedOut: false });
-			if (args[0] === "agent" && args[1] === "list") return ok({ agents: [] });
-			if (args[0] === "workspace" && args[1] === "list")
-				return ok({ workspaces: [{ workspace_id: "WS-OWNERS", label: "jabbu-owners" }] });
-			if (args[0] === "tab" && args[1] === "create")
-				return ok({ tab: { tab_id: "T-MINE" }, root_pane: { pane_id: "P2" } });
-			if (args[0] === "agent" && args[1] === "prompt") return stalled("agent_prompt_stalled");
-			return ok({});
-		};
-		const result = await herdrRemoteStart({
-			sshTarget: "wsl",
-			name: "t-2",
-			task: "지시",
-			cwd: "/r",
-			closeOnPromptFailure: true,
-			options: { run },
-		});
+		const { result, closes } = await remoteSteps(
+			{
+				"workspace list": resultJson({ workspaces: [OWNERS] }),
+				"tab create": resultJson(MINE_TAB),
+				"agent prompt": herdrError("agent_prompt_stalled"),
+			},
+			{ closeOnPromptFailure: true },
+		);
 		expect(result).toEqual({
 			ok: false,
 			unconfirmed: true,
 			error: "agent prompt unconfirmed: agent_prompt_stalled",
 		});
-		expect(words.filter((args) => args[1] === "close")).toEqual([]);
+		expect(closes).toEqual([]);
 	});
 });
+
+/** A runner that never answers until its abort signal fires. */
+const hanging: ProcessRunner = (_cmd, opts) => {
+	const { promise, resolve } = Promise.withResolvers<RunProcessResult>();
+	opts.signal?.addEventListener("abort", () => resolve({ code: null, stdout: "", timedOut: false }), { once: true });
+	return promise;
+};
 
 describe("herdr interrupt total budget (r46 F4)", () => {
 	/** A runner whose non-Esc calls hang until the signal fires (an already-aborted signal answers at once). */
@@ -991,14 +867,9 @@ describe("herdr interrupt total budget (r46 F4)", () => {
 		const run: ProcessRunner = (cmd, opts) => {
 			calls.push(cmd);
 			timeouts.push(opts?.timeoutMs);
-			if (cmd[1] === "agent" && cmd[2] === "send-keys")
-				return Promise.resolve({ code: 0, stdout: "", timedOut: false });
+			if (cmd[1] === "agent" && cmd[2] === "send-keys") return Promise.resolve(exit0(""));
 			if (opts.signal?.aborted) return Promise.resolve({ code: null, stdout: "", timedOut: false });
-			return new Promise((resolve) => {
-				opts.signal?.addEventListener("abort", () => resolve({ code: null, stdout: "", timedOut: false }), {
-					once: true,
-				});
-			});
+			return hanging(cmd, opts);
 		};
 		return { run, calls, timeouts };
 	}
@@ -1020,14 +891,10 @@ describe("herdr interrupt total budget (r46 F4)", () => {
 
 	test("a stopped agent after Esc still confirms", async () => {
 		const run: ProcessRunner = async (cmd) => {
-			if (cmd[1] === "agent" && cmd[2] === "send-keys") return { code: 0, stdout: "", timedOut: false };
-			if (cmd[1] === "agent" && cmd[2] === "wait") return { code: 0, stdout: "", timedOut: false };
+			if (cmd[1] === "agent" && cmd[2] === "send-keys") return exit0("");
+			if (cmd[1] === "agent" && cmd[2] === "wait") return exit0("");
 			if (cmd[1] === "agent" && cmd[2] === "list")
-				return {
-					code: 0,
-					stdout: JSON.stringify({ result: { agents: [{ name: "t-1", agent_status: "idle" }] } }),
-					timedOut: false,
-				};
+				return resultJson({ agents: [{ name: "t-1", agent_status: "idle" }] });
 			throw new Error(`unexpected command: ${cmd.join(" ")}`);
 		};
 		await expect(herdrInterruptAgent("t-1", { run, timeoutMs: 20_000 })).resolves.toEqual({
@@ -1039,24 +906,9 @@ describe("herdr interrupt total budget (r46 F4)", () => {
 });
 
 describe("herdr start deadline", () => {
-	/** A runner that never answers until its abort signal fires. */
-	const hanging: ProcessRunner = (_cmd, opts) =>
-		new Promise((resolve) => {
-			opts.signal?.addEventListener("abort", () => resolve({ code: null, stdout: "", timedOut: false }), {
-				once: true,
-			});
-		});
-
 	test("a wedged remote herdr fails the start at the deadline instead of hanging", async () => {
 		const result = await within(
-			herdrRemoteStart({
-				sshTarget: "wsl",
-				name: "jabbu-x-1",
-				task: "t",
-				cwd: "/home/dev/work",
-				startTimeoutMs: 50,
-				options: { run: hanging },
-			}),
+			remoteStart({ run: hanging }, { startTimeoutMs: 50 }),
 			5_000,
 			"the wedged remote start failing",
 		);
@@ -1075,13 +927,7 @@ describe("herdr start deadline", () => {
 	test("a caller's abort still refuses the start before the deadline", async () => {
 		const controller = new AbortController();
 		controller.abort();
-		const result = await herdrRemoteStart({
-			sshTarget: "wsl",
-			name: "jabbu-x-1",
-			task: "t",
-			cwd: "/home/dev/work",
-			options: { run: hanging, signal: controller.signal },
-		});
+		const result = await remoteStart({ run: hanging, signal: controller.signal });
 		expect(result).toEqual({ ok: false, error: "aborted before the agent started" });
 	});
 });
@@ -1091,11 +937,7 @@ describe("herdr list stdout cap", () => {
 		const caps: Array<number | undefined> = [];
 		const run: ProcessRunner = async (_cmd, opts) => {
 			caps.push(opts?.stdoutCap);
-			return {
-				code: 0,
-				stdout: JSON.stringify({ result: { agents: [{ name: "t-1", agent_status: "idle" }] } }),
-				timedOut: false,
-			};
+			return resultJson({ agents: [{ name: "t-1", agent_status: "idle" }] });
 		};
 		await expect(herdrAgentStatus("t-1", { run })).resolves.toEqual({ ok: true, status: "idle" });
 		expect(caps).toEqual([HERDR_LIST_STDOUT_CAP]);
@@ -1105,21 +947,9 @@ describe("herdr list stdout cap", () => {
 		const calls: Array<{ cmd: string[]; cap: number | undefined }> = [];
 		const run: ProcessRunner = async (cmd, opts) => {
 			calls.push({ cmd, cap: opts?.stdoutCap });
-			return {
-				code: 0,
-				stdout: JSON.stringify({
-					result: { workspace: { workspace_id: "WS1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "PN1" } },
-				}),
-				timedOut: false,
-			};
+			return resultJson({ workspace: { workspace_id: "WS1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "PN1" } });
 		};
-		const result = await herdrRemoteStart({
-			sshTarget: "wsl",
-			name: "jabbu-x-1",
-			task: "t",
-			cwd: "/home/dev/work",
-			options: { run },
-		});
+		const result = await remoteStart({ run });
 		expect(result.ok).toBe(true);
 		const lists = calls.filter(({ cmd }) => cmd.some((word) => word.includes("list")));
 		expect(lists).toHaveLength(2); // agent list + workspace list
@@ -1132,47 +962,20 @@ describe("herdr list stdout cap", () => {
 
 describe("herdr partial-id cleanup", () => {
 	test("a local start whose workspace create returns an id without a root pane closes that workspace", async () => {
-		const calls: string[][] = [];
-		const run: ProcessRunner = async (cmd) => {
-			calls.push(cmd);
-			if (cmd[1] === "workspace" && cmd[2] === "create") {
-				return {
-					code: 0,
-					stdout: JSON.stringify({ result: { workspace: { workspace_id: "WS9" } } }),
-					timedOut: false,
-				};
-			}
-			return { code: 0, stdout: "{}", timedOut: false };
-		};
-		const result = await herdrStartAgent({ name: "t-1", task: "지시", cwd: "/ws", options: { run } });
+		const { result, closes } = await localSteps({
+			"workspace create": resultJson({ workspace: { workspace_id: "WS9" } }),
+		});
 		expect(result).toEqual({ ok: false, error: "workspace create returned no root pane" });
-		expect(calls.filter((cmd) => cmd[2] === "close")).toEqual([["herdr", "workspace", "close", "WS9"]]);
+		expect(closes).toEqual([["herdr", "workspace", "close", "WS9"]]);
 	});
 
 	/** A remote start whose create step returns `createResult`; `shared` = the owners workspace already exists. */
-	async function remoteWithCreate(createResult: unknown, shared = false) {
-		const words: string[][] = [];
-		const run: ProcessRunner = async (cmd) => {
-			const args = cmd.slice(cmd.indexOf("--") + 3).map((word) => word.slice(1, -1));
-			words.push(args);
-			const ok = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ result }), timedOut: false });
-			if (args[0] === "agent" && args[1] === "list") return ok({ agents: [] });
-			if (args[0] === "workspace" && args[1] === "list") {
-				return ok({ workspaces: shared ? [{ workspace_id: "WS-OWNERS", label: "jabbu-owners" }] : [] });
-			}
-			if (args[0] === "workspace" && args[1] === "create") return ok(createResult);
-			if (args[0] === "tab" && args[1] === "create") return ok(createResult);
-			return ok({});
-		};
-		const result = await herdrRemoteStart({
-			sshTarget: "wsl",
-			name: "t-2",
-			task: "지시",
-			cwd: "/r",
-			options: { run },
+	const remoteWithCreate = (createResult: unknown, shared = false) =>
+		remoteSteps({
+			"workspace list": resultJson({ workspaces: shared ? [OWNERS] : [] }),
+			"workspace create": resultJson(createResult),
+			"tab create": resultJson(createResult),
 		});
-		return { result, closes: words.filter((args) => args[1] === "close") };
-	}
 
 	test("a remote workspace create returning an id without a root pane closes that workspace", async () => {
 		const { result, closes } = await remoteWithCreate({ workspace: { workspace_id: "WS9" } });
@@ -1199,20 +1002,16 @@ describe("herdr partial-id cleanup", () => {
 describe("herdr workspace list shape", () => {
 	/** A remote start whose `workspace list` answers `listAnswer`; every other step answers ok. */
 	async function remoteWithList(listAnswer: unknown) {
-		const run: ProcessRunner = async (cmd) => {
-			const args = cmd.slice(cmd.indexOf("--") + 3).map((word) => word.slice(1, -1));
-			const ok = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ result }), timedOut: false });
-			if (args[0] === "agent" && args[1] === "list") return ok({ agents: [] });
-			if (args[0] === "workspace" && args[1] === "list") return ok({ workspaces: listAnswer });
-			if (args[0] === "tab" && args[1] === "create") {
-				return ok({ tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } });
-			}
-			if (args[0] === "workspace" && args[1] === "create") {
-				return ok({ workspace: { workspace_id: "W1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } });
-			}
-			return ok({});
+		const steps = {
+			"workspace list": resultJson({ workspaces: listAnswer }),
+			"tab create": resultJson({ tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } }),
+			"workspace create": resultJson({
+				workspace: { workspace_id: "W1" },
+				tab: { tab_id: "T1" },
+				root_pane: { pane_id: "P1" },
+			}),
 		};
-		return herdrRemoteStart({ sshTarget: "wsl", name: "w-1", task: "작업", cwd: "/r", options: { run } });
+		return (await remoteSteps(steps, { name: "w-1", task: "작업" })).result;
 	}
 
 	test("a workspace list that is not an array is a clean JSON error, not a throw", async () => {
@@ -1265,23 +1064,17 @@ describe("herdr workspace list shape", () => {
 });
 
 describe("herdr follow-up delivery check", () => {
-	const fail = (code: string): RunProcessResult => ({
-		code: 1,
-		stdout: "",
-		stderr: JSON.stringify({ error: { code, message: code } }),
-		timedOut: false,
-	});
 	async function follow(...answers: RunProcessResult[]) {
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
 			calls.push(cmd);
-			return answers[calls.length - 1] ?? { code: 0, stdout: "", timedOut: false };
+			return answers[calls.length - 1] ?? exit0("");
 		};
 		return { result: await herdrPromptExisting("t-1", "재개", { run }), calls };
 	}
 
 	test("waits for working or blocked for 15 s; a seen start is ok", async () => {
-		const { result, calls } = await follow({ code: 0, stdout: "", timedOut: false });
+		const { result, calls } = await follow(exit0(""));
 		expect(calls).toEqual([
 			[
 				"herdr",
@@ -1302,17 +1095,17 @@ describe("herdr follow-up delivery check", () => {
 	});
 
 	test("a stall or herdr's own timeout is unconfirmed; agent_blocked stays a plain failure", async () => {
-		expect((await follow(fail("agent_prompt_stalled"))).result).toEqual({
+		expect((await follow(herdrError("agent_prompt_stalled"))).result).toEqual({
 			ok: false,
 			unconfirmed: true,
 			error: "agent prompt unconfirmed: agent_prompt_stalled",
 		});
-		expect((await follow(fail("timeout"))).result).toEqual({
+		expect((await follow(herdrError("timeout"))).result).toEqual({
 			ok: false,
 			unconfirmed: true,
 			error: "agent prompt unconfirmed: timeout",
 		});
-		const blocked = await follow(fail("agent_blocked"));
+		const blocked = await follow(herdrError("agent_blocked"));
 		expect(blocked.result).toEqual({ ok: false, error: "agent prompt failed: agent_blocked: agent_blocked" });
 		expect(blocked.calls).toHaveLength(1);
 	});
@@ -1324,11 +1117,11 @@ describe("herdr follow-up delivery check", () => {
 			stderr: "error: unexpected argument '--wait' found\n\nUsage: herdr agent prompt <NAME> <TEXT>\n",
 			timedOut: false,
 		};
-		const retried = await follow(usage, { code: 0, stdout: "", timedOut: false });
+		const retried = await follow(usage, exit0(""));
 		expect(retried.calls).toHaveLength(2);
 		expect(retried.calls[1]).toEqual(["herdr", "agent", "prompt", "t-1", "재개"]);
 		expect(retried.result).toEqual({ ok: true });
-		const stillFailing = await follow(usage, fail("agent_not_found"));
+		const stillFailing = await follow(usage, herdrError("agent_not_found"));
 		expect(stillFailing.calls).toHaveLength(2);
 		expect(stillFailing.result).toEqual({ ok: false, error: "agent prompt failed: agent_not_found: agent_not_found" });
 	});
@@ -1403,11 +1196,7 @@ describe("herdr failure reasons", () => {
 				run: runner([
 					{
 						match: (cmd) => cmd[1] === "workspace",
-						respond: () => ({
-							code: 0,
-							stdout: JSON.stringify({ result: { root_pane: { pane_id: "P1" } } }),
-							timedOut: false,
-						}),
+						respond: () => resultJson({ root_pane: { pane_id: "P1" } }),
 					},
 					{
 						match: (cmd) => cmd[1] === "agent" && cmd[2] === "start",
@@ -1431,27 +1220,15 @@ describe("herdr failure reasons", () => {
 			stderr: "ssh: connect to host x port 22: Connection refused\n",
 			timedOut: false,
 		};
-		const ok = (result: unknown): RunProcessResult => ({
-			code: 0,
-			stdout: JSON.stringify({ result }),
-			timedOut: false,
-		});
 		const has = (cmd: string[], ...words: string[]) => words.every((word) => cmd.includes(`'${word}'`));
+		const listing = { match: (cmd: string[]) => has(cmd, "agent", "list"), respond: () => resultJson({ agents: [] }) };
 		const start = (routes: Parameters<typeof runner>[0]) =>
-			herdrRemoteStart({
-				sshTarget: "x",
-				name: "t-1",
-				task: "t",
-				cwd: "~/w",
-				options: {
-					run: runner([{ match: (cmd) => has(cmd, "agent", "list"), respond: () => ok({ agents: [] }) }, ...routes]),
-				},
-			});
-		const listed = ok({ workspaces: [{ workspace_id: "W1", label: "jabbu-owners" }] });
+			remoteStart({ run: runner([listing, ...routes]) }, { sshTarget: "x", name: "t-1", cwd: "~/w" });
+		const listed = resultJson({ workspaces: [{ workspace_id: "W1", label: "jabbu-owners" }] });
 		const cases = [
 			[{ match: (cmd: string[]) => has(cmd, "workspace", "list"), respond: () => refused }],
 			[
-				{ match: (cmd: string[]) => has(cmd, "workspace", "list"), respond: () => ok({ workspaces: [] }) },
+				{ match: (cmd: string[]) => has(cmd, "workspace", "list"), respond: () => resultJson({ workspaces: [] }) },
 				{ match: (cmd: string[]) => has(cmd, "workspace", "create"), respond: () => refused },
 			],
 			[
@@ -1473,11 +1250,7 @@ describe("herdr failure reasons", () => {
 });
 
 describe("herdrAgentStatus", () => {
-	const listing = (agents: unknown[]): RunProcessResult => ({
-		code: 0,
-		stdout: JSON.stringify({ result: { agents } }),
-		timedOut: false,
-	});
+	const listing = (agents: unknown[]): RunProcessResult => resultJson({ agents });
 	const ask = (answer: RunProcessResult, name = "t-1") =>
 		herdrAgentStatus(name, { run: runner([{ match: () => true, respond: () => answer }]) });
 
@@ -1531,24 +1304,18 @@ describe("herdrAgentStatus", () => {
 });
 
 describe("herdrCloseTaskAgent", () => {
-	const listing: RunProcessResult = {
-		code: 0,
-		stdout: JSON.stringify({
-			result: {
-				agents: [
-					{ name: "other", workspace_id: "w1", tab_id: "w1:t1" },
-					{ name: "t-1", workspace_id: "w1", tab_id: "w1:t2" },
-				],
-			},
-		}),
-		timedOut: false,
-	};
+	const listing = resultJson({
+		agents: [
+			{ name: "other", workspace_id: "w1", tab_id: "w1:t1" },
+			{ name: "t-1", workspace_id: "w1", tab_id: "w1:t2" },
+		],
+	});
 	const recording = (answer: RunProcessResult = listing) => {
 		const seen: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
 			seen.push(cmd);
 			// Over ssh every remote word is quoted, so the list call is found in the joined argv.
-			return cmd.join(" ").includes("list") ? answer : { code: 0, stdout: "", timedOut: false };
+			return cmd.join(" ").includes("list") ? answer : exit0("");
 		};
 		return { seen, run };
 	};
@@ -1573,14 +1340,10 @@ describe("herdrCloseTaskAgent", () => {
 	});
 
 	test("no agent of that name closes nothing; a failed close or a missing id is an error", async () => {
-		const gone = recording({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false });
+		const gone = recording(resultJson({ agents: [] }));
 		expect(await herdrCloseTaskAgent("t-1", { run: gone.run })).toEqual({ ok: true });
 		expect(gone.seen).toHaveLength(1);
-		const noTab = recording({
-			code: 0,
-			stdout: JSON.stringify({ result: { agents: [{ name: "t-1", workspace_id: "w1" }] } }),
-			timedOut: false,
-		});
+		const noTab = recording(resultJson({ agents: [{ name: "t-1", workspace_id: "w1" }] }));
 		expect(await herdrCloseTaskAgent("t-1", { sshTarget: "wsl", run: noTab.run })).toEqual({
 			ok: false,
 			error: "agent t-1 has no tab_id",
@@ -1602,22 +1365,14 @@ const BASE = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "herdr-on
 };
 
 describe("herdr optional (config herdr)", () => {
-	const signal = new AbortController().signal;
+	/** `buildTool` whose runner records every argv and answers an empty agent list. */
 	function dispatchTool(over: Partial<DispatchToolDeps> = {}) {
 		const calls: string[][] = [];
-		const built = buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
-			homeDir: "/h",
-			workspaceDir: "/h/workspace",
-			log: { info() {}, warn() {} },
-			run: async (cmd) => {
-				calls.push(cmd);
-				return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
-			},
-			...over,
-		});
-		return { built, calls };
+		const run: ProcessRunner = async (cmd) => {
+			calls.push(cmd);
+			return resultJson({ agents: [] });
+		};
+		return { built: buildTool({ run, ...over }), calls };
 	}
 
 	test("off: the schema and description never mention herdr, taskSpec, name or host", () => {
@@ -1705,12 +1460,12 @@ describe("herdr optional (config herdr)", () => {
 
 	test("a task to a name the remote host already runs is a follow-up prompt, not a second start", async () => {
 		const calls: string[][] = [];
-		const { built } = dispatchTool({
+		const built = buildTool({
 			herdr: {},
 			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
 			run: async (cmd) => {
 				calls.push(cmd);
-				return { code: 0, stdout: JSON.stringify({ result: { agents: [{ name: "worker-1" }] } }), timedOut: false };
+				return resultJson({ agents: [{ name: "worker-1" }] });
 			},
 		});
 		const text = String(await built.execute({ host: "wsl", name: "worker-1", task: "다음 단계 진행" }, { signal }));
@@ -1730,31 +1485,25 @@ describe("worker omp arguments (agentArgs)", () => {
 			seen.push(cmd);
 			const created = { workspace: { workspace_id: "W1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } };
 			const isCreate = cmd.some((word) => word === "create" || word === "'create'");
-			return { code: 0, stdout: JSON.stringify(isCreate ? { result: created } : {}), timedOut: false };
+			return isCreate ? resultJson(created) : exit0("{}");
 		};
 		return { seen, run };
 	}
 	const SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", "wsl"];
 	const LOCAL_START = ["herdr", "agent", "start", "w-1", "--kind", "omp", "--pane", "P1", "--timeout", "60000"];
 	const REMOTE_START = [...SSH, ...LOCAL_START.map(remoteShellQuote)];
-	const local = (agentArgs?: string[]) => {
+	/** The argv a local start of `w-1` in `/ws` records, with `agentArgs` when given. */
+	const local = async (agentArgs?: string[]) => {
 		const r = recorder();
 		const extra = agentArgs === undefined ? {} : { agentArgs };
-		return herdrStartAgent({ name: "w-1", task: "t", cwd: "/ws", ...extra, options: { run: r.run } }).then(
-			() => r.seen,
-		);
+		await herdrStartAgent({ name: "w-1", task: "t", cwd: "/ws", ...extra, options: { run: r.run } });
+		return r.seen;
 	};
-	const remote = (agentArgs?: string[]) => {
+	/** The argv a remote start of `w-1` in `/r` records, with `agentArgs` when given. */
+	const remote = async (agentArgs?: string[]) => {
 		const r = recorder();
-		const extra = agentArgs === undefined ? {} : { agentArgs };
-		return herdrRemoteStart({
-			sshTarget: "wsl",
-			name: "w-1",
-			task: "t",
-			cwd: "/r",
-			...extra,
-			options: { run: r.run },
-		}).then(() => r.seen);
+		await remoteStart({ run: r.run }, { name: "w-1", cwd: "/r", ...(agentArgs === undefined ? {} : { agentArgs }) });
+		return r.seen;
 	};
 
 	test("without agentArgs (or with none) every argv is exactly today's", async () => {

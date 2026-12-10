@@ -250,12 +250,31 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 				inboundOf(rig, origin).every((r) => r.state === "answered"),
 		);
 	const sweepLines = (rig: Rig, event: string) => rig.lines.filter((l) => l.includes(`event=${event} `));
-
-	test("AC-2 sweeper status: a worker in a turn is working — the 30-minute reminder is deferred and nothing reaches the child", async () => {
+	interface Started {
+		rig: Rig;
+		row: TaskRow;
+		/** The task origin of the row's worker child. */
+		origin: string;
+	}
+	/** A registered task on a held daemon whose worker child is still in its start turn. */
+	async function midStartTurn(): Promise<Started> {
 		const rig = await boot({ hold: true });
 		const row = await rig.register();
 		const origin = taskOriginKey(row.agent);
 		await rig.until(() => received(rig, origin).length === 1);
+		return { rig, row, origin };
+	}
+	/** A registered task whose worker answered `answer` to its start turn and is idle again. */
+	async function afterStartTurn(answer: string): Promise<Started> {
+		const rig = await boot({ respond: () => answer });
+		const row = await rig.register();
+		const origin = taskOriginKey(row.agent);
+		await startTurnEnded(rig, origin);
+		return { rig, row, origin };
+	}
+
+	test("AC-2 sweeper status: a worker in a turn is working — the 30-minute reminder is deferred and nothing reaches the child", async () => {
+		const { rig, row, origin } = await midStartTurn();
 		rig.advance(31 * 60_000);
 		await rig.daemon.sweepTasks();
 		expect(sweepLines(rig, "task_remind_deferred")).toHaveLength(1);
@@ -267,10 +286,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 sweeper status: an idle worker gets the 30-minute reminder as a follow-up row on the same origin", async () => {
-		const rig = await boot({ respond: () => "단계를 진행했습니다" });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await startTurnEnded(rig, origin);
+		const { rig, row, origin } = await afterStartTurn("단계를 진행했습니다");
 		rig.advance(31 * 60_000);
 		await rig.daemon.sweepTasks();
 		await rig.until(() => received(rig, origin).length === 2);
@@ -285,10 +301,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 sweeper status: an origin that is gone is LOST — one notice, no reminder to any child", async () => {
-		const rig = await boot({ respond: () => "끝" });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await startTurnEnded(rig, origin);
+		const { rig, row, origin } = await afterStartTurn("끝");
 		const db = new Database(join(home.dir, "jabbu.db"));
 		try {
 			db.run("DELETE FROM inbound WHERE origin_key = ?", [origin]);
@@ -305,10 +318,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 sweeper status: PROGRESS.md status blocked moves the headless task to blocked", async () => {
-		const rig = await boot({ respond: () => "막혔습니다" });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await startTurnEnded(rig, origin);
+		const { rig, row } = await afterStartTurn("막혔습니다");
 		const progress = join(row.docsDir, "PROGRESS.md");
 		const text = readFileSync(progress, "utf8");
 		expect(text).toContain("status: working");
@@ -326,10 +336,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 follow-up: taskSpec:{id} resumes the task as one more row on the same origin and the same child", async () => {
-		const rig = await boot({ respond: () => "받았습니다" });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await startTurnEnded(rig, origin);
+		const { rig, row, origin } = await afterStartTurn("받았습니다");
 		const reply = await rig.dispatch({ taskSpec: { id: row.taskId }, task: "AC-2부터 이어서 해" });
 		expect(reply).toContain("재개 프롬프트를 보냈습니다");
 		await rig.until(() => received(rig, origin).length === 2);
@@ -342,10 +349,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 follow-up and progress: {mode:'worker', name, task} steers the child; {mode:'worker', name} returns the session's last answer and the ▸ T-… summary line", async () => {
-		const rig = await boot({ hold: true });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await rig.until(() => received(rig, origin).length === 1);
+		const { rig, row, origin } = await midStartTurn();
 		// A turn is running: the follow-up becomes a steer of that turn, on the same origin.
 		const sent = await rig.dispatch({ mode: "worker", name: row.agent, task: "테스트도 추가해" });
 		expect(sent).toContain(`진행 확인: jabbu_dispatch {mode:"worker", name:"${row.agent}"}`);
@@ -368,10 +372,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 owner stop: pause aborts the child's turn and holds queued rows; resume releases them", async () => {
-		const rig = await boot({ hold: true });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await rig.until(() => received(rig, origin).length === 1);
+		const { rig, row, origin } = await midStartTurn();
 		const driver = rig.drivers.get(origin);
 		const paused = await rig.daemon.controlTask(row.taskId, "pause");
 		expect(paused.ok).toBe(true);
@@ -403,10 +404,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 close: `tasks close` (IPC tasks_sync) stops an idle worker once, herdr never runs", async () => {
-		const rig = await boot({ respond: () => "끝" });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await startTurnEnded(rig, origin);
+		const { rig, row, origin } = await afterStartTurn("끝");
 		const driver = rig.drivers.get(origin);
 		expect(driver?.stops).toBe(0);
 		rig.daemon.store.tasks.transition(row.taskId, "done", "human", "close");
@@ -417,10 +415,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 close: closing a worker that is mid-turn does not cut the turn; the child stops when the turn ends", async () => {
-		const rig = await boot({ hold: true });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await rig.until(() => received(rig, origin).length === 1);
+		const { rig, row, origin } = await midStartTurn();
 		const driver = rig.drivers.get(origin);
 		rig.daemon.store.tasks.transition(row.taskId, "cancelled", "human", "close");
 		expect(await callDaemon(rig.daemon.socketPath, { op: "tasks_sync", id: row.taskId })).toMatchObject({ ok: true });
@@ -459,10 +454,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	}
 
 	test("AC-4: a worker cut mid-turn by a planned restart resumes in the same session file, with one cut- row and the continue prompt once", async () => {
-		const first = await boot({ hold: true });
-		const row = await first.register();
-		const origin = taskOriginKey(row.agent);
-		await first.until(() => received(first, origin).length === 1);
+		const { rig: first, row, origin } = await midStartTurn();
 		const sessionDir = first.daemon.store.getOrigin(origin)?.sessionDir ?? "";
 		const sessionId = sessions.sessions.get(sessionDir)?.sessionId;
 		expect(sessionId).toBeDefined();
@@ -489,10 +481,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 
 	for (const closed of ["done", "cancelled"] as const) {
 		test(`AC-4: a ${closed} task's cut turn is not resumed — no cut- row, no child, no notice`, async () => {
-			const first = await boot({ hold: true });
-			const row = await first.register();
-			const origin = taskOriginKey(row.agent);
-			await first.until(() => received(first, origin).length === 1);
+			const { rig: first, row, origin } = await midStartTurn();
 			await cutAndStop(first, () => first.daemon.store.tasks.transition(row.taskId, closed, "human", "close"));
 
 			const second = await boot({ respond: () => "이어서" });
@@ -509,10 +498,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	}
 
 	test("AC-4: a frozen bot holds the resume prompt; the first sweep after the unfreeze sends it once", async () => {
-		const first = await boot({ hold: true });
-		const row = await first.register();
-		const origin = taskOriginKey(row.agent);
-		await first.until(() => received(first, origin).length === 1);
+		const { rig: first, row, origin } = await midStartTurn();
 		await cutAndStop(first);
 
 		const realNow = Date.now;
@@ -548,10 +534,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-4: the answer of a task turn leaves no delivery row — the text is dropped with one log line", async () => {
-		const rig = await boot({ respond: () => "구현 결과를 길게 설명하는 답" });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await startTurnEnded(rig, origin);
+		const { rig, origin } = await afterStartTurn("구현 결과를 길게 설명하는 답");
 		expect(inboundOf(rig, origin)[0]?.state).toBe("answered");
 		expect(rig.daemon.store.listDeliveries({ originKey: origin })).toEqual([]);
 		expect(rig.lines.filter((l) => l.includes("event=task_turn_output_dropped"))).toHaveLength(1);
@@ -559,10 +542,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-4: a failed task turn leaves no delivery row and no failure notice in any chat", async () => {
-		const rig = await boot({ hold: true });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await rig.until(() => received(rig, origin).length === 1);
+		const { rig, origin } = await midStartTurn();
 		rig.drivers.get(origin)?.crash(1);
 		await rig.until(() => rig.lines.some((l) => l.includes("event=turn_failed")));
 		expect(inboundOf(rig, origin)[0]?.state).toBe("failed_notified");

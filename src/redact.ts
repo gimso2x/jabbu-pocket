@@ -277,18 +277,3 @@ export function truncateUtf8(text: string, maxBytes: number): string {
 	}
 	return text.slice(0, end);
 }
-
-/** Longest suffix of `text` whose UTF-8 encoding fits in `maxBytes`, never splitting a code point. */
-export function truncateUtf8Tail(text: string, maxBytes: number): string {
-	if (maxBytes <= 0) return "";
-	if (byteLength(text) <= maxBytes) return text;
-	let bytes = 0;
-	let start = text.length;
-	for (const ch of [...text].reverse()) {
-		const size = byteLength(ch);
-		if (bytes + size > maxBytes) break;
-		bytes += size;
-		start -= ch.length;
-	}
-	return text.slice(start);
-}

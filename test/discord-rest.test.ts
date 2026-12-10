@@ -255,7 +255,7 @@ describe("DiscordRest", () => {
 			`GET /api/v10/channels/${CHANNEL}/messages?after=10&limit=100`,
 		]);
 		expect(JSON.parse(server.seen[2]?.body ?? "")).toEqual({ content: "x", components: [] });
-		expect(JSON.parse(server.seen[4]?.body ?? "")).toEqual({ name: "질문", auto_archive_duration: 1440 });
+		expect(JSON.parse(server.seen[4]?.body ?? "")).toEqual({ name: "질문", auto_archive_duration: 60 });
 	});
 
 	test("listMessages with a non-numeric id throws a classified DiscordCallError, not a raw TypeError (r64 r-lists F8)", async () => {

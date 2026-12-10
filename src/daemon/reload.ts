@@ -1,7 +1,7 @@
 import type { JabbuConfig } from "../config";
 import type { ConfigWarning } from "../config-validate";
 import { applyLiveChannelsReload } from "./discord-policy";
-import { CLI_FIELDS, differs, LIVE_FIELDS, RESTART_FIELDS } from "./reload-fields";
+import { CLI_FIELDS, copyConfigField, differs, LIVE_FIELDS, RESTART_FIELDS } from "./reload-fields";
 
 export { CLI_FIELDS, LIVE_FIELDS, RESTART_FIELDS };
 
@@ -49,7 +49,7 @@ export function planReload(current: JabbuConfig, fresh: JabbuConfig): ReloadPlan
 		if (!differs(current[field], fresh[field])) continue;
 		changed.push(field);
 		if (fresh[field] === undefined) delete next[field];
-		else (next as unknown as Record<string, unknown>)[field] = fresh[field];
+		else copyConfigField(next, fresh, field);
 	}
 	const restartRequired = RESTART_FIELDS.filter((field) => differs(current[field], fresh[field]));
 	changed.push(...applyLiveChannelsReload(next, current, fresh, restartRequired));

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type GatesCommandDeps, gatesCommand } from "../src/cli/gates";
 import { currentBootId } from "../src/lock";
-import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
+import type { RunProcessResult } from "../src/omp/process-runner-types";
 import { APPLY_LOCK_FILE } from "../src/ops/apply-lock";
 import { STAMP_FILE } from "../src/ops/backup";
 import { clearFreeze, writeFreeze } from "../src/ops/freeze";
@@ -14,6 +14,9 @@ import {
 	collectGates,
 	DRAIN_ORPHANED_MS,
 	GATE_NAMES,
+	type Gate,
+	type GateState,
+	type GatesOptions,
 	gateOptionsFromConfig,
 	INBOUND_STARVATION_MS,
 	MONITOR_OVERDUE_MS,
@@ -26,7 +29,7 @@ import { HERDR_HEALTH_FILE, HERDR_HEALTH_STALE_MS, HerdrHealthProbe, readHerdrHe
 import { readStatusFromDb } from "../src/ops/status";
 import { ROOMY_STATFS, testHostLoad, testStatfs } from "../src/ops/test-host-hooks";
 import { localDay } from "../src/time";
-import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
+import { type HostLoadReader, IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { gateOf, seedLedger, writeStampAt } from "./helpers/gates-ledger";
 
 let home: string;
@@ -52,6 +55,26 @@ function writeHeartbeat(ageMs: number, loopMs = 0): void {
 	});
 }
 
+/** Writes a heartbeat stamped now with extra raw fields (discord, draining). */
+function writeFields(fields: string): void {
+	writeFileSync(join(home, "sweep-heartbeat"), `ts=${new Date(now).toISOString()} loop_ms=0 ${fields}\n`, {
+		mode: 0o600,
+	});
+}
+
+/** The gate `name` as `collectGates` judges this home at `now` with `options`; undefined when it does not exist. */
+const findGate = (name: string, options: Partial<GatesOptions> = {}) =>
+	collectGates({ homeDir: home, now, ...options }).find((g) => g.name === name);
+/** A whole gate as `collectGates` reports it, to compare against. */
+const judged = (name: string, state: GateState, detail: string): Gate => ({ name, state, detail });
+
+/** Reopens the seeded ledger, applies `mutate` and closes it again. */
+function editDb(mutate: (db: Database) => void): void {
+	const db = new Database(join(home, "jabbu.db"), { strict: true });
+	mutate(db);
+	db.close();
+}
+
 describe("collectGates", () => {
 	describe("host resources", () => {
 		const GIB = 1024 ** 3;
@@ -63,33 +86,42 @@ describe("collectGates", () => {
 				if (disk === undefined) throw new Error(`ENOENT: ${path}`);
 				return { bavail: (disk[0] * GIB) / 4096, blocks: (disk[1] * GIB) / 4096, bsize: 4096 };
 			};
-		const diskGate = (disks: Record<string, [number, number]>, paths = Object.keys(disks)) =>
-			collectGates({ homeDir: home, now, diskPaths: paths, statfs: statfs(disks) }).find((g) => g.name === "disk_low");
+		/** `disk_low` over `options.diskPaths` when given, else the default paths: the home plus open lanes' repos. */
+		const diskGateWith = (disks: Record<string, [number, number]>, options: Partial<GatesOptions> = {}) =>
+			findGate("disk_low", { ...options, statfs: statfs(disks) });
+		const diskGate = (disks: Record<string, [number, number]>, diskPaths = Object.keys(disks)) =>
+			diskGateWith(disks, { diskPaths });
+		/** Seeds lanes carrying `meta` and `cwd`, each `[name, status, meta, cwd]`, created and updated now. */
+		const seedLanes = (...lanes: Array<[name: string, status: string, meta: string, cwd: string]>) =>
+			seedDb((db) => {
+				db.run("ALTER TABLE lanes ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'");
+				db.run("ALTER TABLE lanes ADD COLUMN cwd TEXT NOT NULL DEFAULT ''");
+				for (const [name, status, meta, cwd] of lanes) {
+					db.run("INSERT INTO lanes (name, status, created_at, updated_at, meta, cwd) VALUES (?, ?, ?, ?, ?, ?)", [
+						name,
+						status,
+						now,
+						now,
+						meta,
+						cwd,
+					]);
+				}
+			});
 		const MEMINFO = (availableKb: number, totalKb = 1_000_000) =>
 			`MemTotal:       ${totalKb} kB\nMemFree:          1000 kB\nMemAvailable:   ${availableKb} kB\n`;
-		const pressure = (load15: number, cpuCount: number, meminfo: string | undefined) =>
-			collectGates({
-				homeDir: home,
-				now,
-				hostLoad: {
-					loadavg: () => [0, 0, load15],
-					cpuCount: () => cpuCount,
-					meminfo: () => meminfo,
-					cgroup: () => undefined,
-				},
-			}).find((g) => g.name === "host_pressure");
+		/** A host reader: `load15` over `cpuCount` CPUs, `meminfo` text and a cgroup read (none by default). */
+		const hostLoad = (
+			load15: number,
+			cpuCount: number,
+			meminfo: string | undefined,
+			cgroup: HostLoadReader["cgroup"] = () => undefined,
+		) => ({ loadavg: () => [0, 0, load15], cpuCount: () => cpuCount, meminfo: () => meminfo, cgroup });
+		const pressure = (...reader: Parameters<typeof hostLoad>) =>
+			findGate("host_pressure", { hostLoad: hostLoad(...reader) });
 
 		test("AC-6: disk_low opens under 5 GiB or under 10% free, whichever trips first", () => {
-			expect(diskGate({ "/a": [4, 100] })).toEqual({
-				name: "disk_low",
-				state: "open",
-				detail: "path=/a free_gib=4.0 pct=4",
-			});
-			expect(diskGate({ "/a": [8, 50] })).toEqual({
-				name: "disk_low",
-				state: "closed",
-				detail: "path=/a free_gib=8.0 pct=16",
-			});
+			expect(diskGate({ "/a": [4, 100] })).toEqual(judged("disk_low", "open", "path=/a free_gib=4.0 pct=4"));
+			expect(diskGate({ "/a": [8, 50] })).toEqual(judged("disk_low", "closed", "path=/a free_gib=8.0 pct=16"));
 			expect(diskGate({ "/a": [20, 400] })).toMatchObject({ state: "open", detail: "path=/a free_gib=20.0 pct=5" });
 			// Exactly 5 GiB and exactly 10% are not low.
 			expect(diskGate({ "/a": [5, 50] })?.state).toBe("closed");
@@ -108,95 +140,39 @@ describe("collectGates", () => {
 		});
 
 		test("disk_low: an open lane's repo joins the judged paths (r47 L-F4)", () => {
-			const gate = collectGates({
-				homeDir: home,
-				now,
-				laneRepos: ["/repo"],
-				statfs: statfs({ "/repo": [4, 100], [home]: [80, 100] }),
-			}).find((g) => g.name === "disk_low");
+			const gate = diskGateWith({ "/repo": [4, 100], [home]: [80, 100] }, { laneRepos: ["/repo"] });
 			expect(gate).toEqual({ name: "disk_low", state: "open", detail: "path=/repo free_gib=4.0 pct=4" });
 			// An explicit diskPaths list still wins: lane repos do not leak into it.
 			expect(
-				collectGates({
-					homeDir: home,
-					now,
-					diskPaths: [home],
-					laneRepos: ["/repo"],
-					statfs: statfs({ "/repo": [4, 100], [home]: [80, 100] }),
-				}).find((g) => g.name === "disk_low"),
+				diskGateWith({ "/repo": [4, 100], [home]: [80, 100] }, { diskPaths: [home], laneRepos: ["/repo"] }),
 			).toEqual({ name: "disk_low", state: "closed", detail: `path=${home} free_gib=80.0 pct=80` });
 		});
 
 		test("disk_low: open lanes' repos are read from the ledger; a closed lane's repo is not judged (r47 L-F4)", () => {
-			seedDb((db) => {
-				db.run("ALTER TABLE lanes ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'");
-				db.run("ALTER TABLE lanes ADD COLUMN cwd TEXT NOT NULL DEFAULT ''");
-				db.run(
-					"INSERT INTO lanes (name, status, created_at, updated_at, meta, cwd) VALUES ('L-1', 'working', ?, ?, ?, ?)",
-					[now, now, JSON.stringify({ repo: "/repo" }), "/repo"],
-				);
+			seedLanes(
+				["L-1", "working", JSON.stringify({ repo: "/repo" }), "/repo"],
 				// The closed lane's repo is tighter: if it were judged, the detail would name it.
-				db.run(
-					"INSERT INTO lanes (name, status, created_at, updated_at, meta, cwd) VALUES ('L-2', 'closed', ?, ?, ?, ?)",
-					[now, now, JSON.stringify({ repo: "/gone-repo" }), "/gone-repo"],
-				);
-			});
-			const gate = collectGates({
-				homeDir: home,
-				now,
-				statfs: statfs({ "/repo": [4, 100], "/gone-repo": [1, 100], [home]: [80, 100] }),
-			}).find((g) => g.name === "disk_low");
+				["L-2", "closed", JSON.stringify({ repo: "/gone-repo" }), "/gone-repo"],
+			);
+			const gate = diskGateWith({ "/repo": [4, 100], "/gone-repo": [1, 100], [home]: [80, 100] });
 			expect(gate).toEqual({ name: "disk_low", state: "open", detail: "path=/repo free_gib=4.0 pct=4" });
 		});
 
 		test("disk_low: a lane without meta.repo is judged by its cwd (r47 L-F4)", () => {
-			seedDb((db) => {
-				db.run("ALTER TABLE lanes ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'");
-				db.run("ALTER TABLE lanes ADD COLUMN cwd TEXT NOT NULL DEFAULT ''");
-				db.run(
-					"INSERT INTO lanes (name, status, created_at, updated_at, meta, cwd) VALUES ('L-1', 'paused', ?, ?, ?, ?)",
-					[now, now, "{}", "/repo"],
-				);
-			});
-			const gate = collectGates({
-				homeDir: home,
-				now,
-				statfs: statfs({ "/repo": [1, 100], [home]: [80, 100] }),
-			}).find((g) => g.name === "disk_low");
+			seedLanes(["L-1", "paused", "{}", "/repo"]);
+			const gate = diskGateWith({ "/repo": [1, 100], [home]: [80, 100] });
 			expect(gate).toEqual({ name: "disk_low", state: "open", detail: "path=/repo free_gib=1.0 pct=1" });
 		});
 
 		test("disk_low: unparseable lane meta still falls back to the lane cwd (r47 L-F4)", () => {
-			seedDb((db) => {
-				db.run("ALTER TABLE lanes ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'");
-				db.run("ALTER TABLE lanes ADD COLUMN cwd TEXT NOT NULL DEFAULT ''");
-				db.run(
-					"INSERT INTO lanes (name, status, created_at, updated_at, meta, cwd) VALUES ('L-1', 'working', ?, ?, ?, ?)",
-					[now, now, "not-json", "/repo"],
-				);
-			});
-			const gate = collectGates({
-				homeDir: home,
-				now,
-				statfs: statfs({ "/repo": [1, 100], [home]: [80, 100] }),
-			}).find((g) => g.name === "disk_low");
+			seedLanes(["L-1", "working", "not-json", "/repo"]);
+			const gate = diskGateWith({ "/repo": [1, 100], [home]: [80, 100] });
 			expect(gate).toEqual({ name: "disk_low", state: "open", detail: "path=/repo free_gib=1.0 pct=1" });
 		});
 
 		test("disk_low: only closed lanes means no lane repo is judged (r47 L-F4)", () => {
-			seedDb((db) => {
-				db.run("ALTER TABLE lanes ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'");
-				db.run("ALTER TABLE lanes ADD COLUMN cwd TEXT NOT NULL DEFAULT ''");
-				db.run(
-					"INSERT INTO lanes (name, status, created_at, updated_at, meta, cwd) VALUES ('L-1', 'closed', ?, ?, ?, ?)",
-					[now, now, JSON.stringify({ repo: "/repo" }), "/repo"],
-				);
-			});
-			const gate = collectGates({
-				homeDir: home,
-				now,
-				statfs: statfs({ "/repo": [4, 100], [home]: [80, 100] }),
-			}).find((g) => g.name === "disk_low");
+			seedLanes(["L-1", "closed", JSON.stringify({ repo: "/repo" }), "/repo"]);
+			const gate = diskGateWith({ "/repo": [4, 100], [home]: [80, 100] });
 			expect(gate).toEqual({ name: "disk_low", state: "closed", detail: `path=${home} free_gib=80.0 pct=80` });
 		});
 
@@ -228,21 +204,12 @@ describe("collectGates", () => {
 				freePct: pct,
 			});
 			const tight = (highPct: number | null, hardPct: number | null, incomplete = false) =>
-				collectGates({
-					homeDir: home,
-					now,
-					hostLoad: {
-						loadavg: () => [0, 0, 0],
-						cpuCount: () => 4,
-						meminfo: () => MEMINFO(500_000),
-						cgroup: () => ({
-							version: 2,
-							hard: hardPct === null ? null : budget(hardPct),
-							high: highPct === null ? null : budget(highPct),
-							incomplete,
-						}),
-					},
-				}).find((g) => g.name === "host_pressure");
+				pressure(0, 4, MEMINFO(500_000), () => ({
+					version: 2,
+					hard: hardPct === null ? null : budget(hardPct),
+					high: highPct === null ? null : budget(highPct),
+					incomplete,
+				}));
 			// 9% free on the tightest visible budget: open at the 10% floor, with the pcts in the detail.
 			expect(tight(null, 9)).toEqual({
 				name: "host_pressure",
@@ -262,16 +229,7 @@ describe("collectGates", () => {
 			});
 			// A read that found no hierarchy at all says so.
 			expect(
-				collectGates({
-					homeDir: home,
-					now,
-					hostLoad: {
-						loadavg: () => [0, 0, 0],
-						cpuCount: () => 4,
-						meminfo: () => MEMINFO(500_000),
-						cgroup: () => ({ version: null, hard: null, high: null, incomplete: false }),
-					},
-				}).find((g) => g.name === "host_pressure"),
+				pressure(0, 4, MEMINFO(500_000), () => ({ version: null, hard: null, high: null, incomplete: false })),
 			).toMatchObject({
 				state: "closed",
 				detail: "load15=0.00 cpus=4 mem_avail_pct=50 cgroup=none cgroup_high_free_pct=? cgroup_hard_free_pct=?",
@@ -284,12 +242,7 @@ describe("collectGates", () => {
 				now,
 				diskPaths: ["/a"],
 				statfs: statfs({ "/a": [50, 100] }),
-				hostLoad: {
-					loadavg: () => [0, 0, 0],
-					cpuCount: () => 4,
-					meminfo: () => MEMINFO(500_000),
-					cgroup: () => undefined,
-				},
+				hostLoad: hostLoad(0, 4, MEMINFO(500_000)),
 			}).map((g) => g.name);
 			expect(names.slice(names.indexOf("frozen"), names.indexOf("inbound_starved"))).toEqual([
 				"frozen",
@@ -365,15 +318,57 @@ describe("collectGates", () => {
 		expect(readSweepHeartbeat(home)).toBeUndefined();
 	});
 
-	/** Writes a heartbeat stamped now with extra raw fields (discord, draining). */
-	function writeFields(fields: string): void {
-		writeFileSync(join(home, "sweep-heartbeat"), `ts=${new Date(now).toISOString()} loop_ms=0 ${fields}\n`, {
-			mode: 0o600,
-		});
-	}
-
 	function resetDb(): void {
 		rmSync(join(home, "jabbu.db"), { force: true });
+	}
+
+	const APPROVALS_DDL =
+		"CREATE TABLE approvals (approval_id TEXT PRIMARY KEY, status TEXT NOT NULL, origin_key TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)";
+
+	/** Creates `usage_daily` and books each `[day, cost, calls]` row on the owner DM. */
+	function usageLedger(db: Database, ...rows: Array<[day: string, cost: number, calls: number]>): void {
+		db.run(
+			"CREATE TABLE usage_daily (day TEXT NOT NULL, origin_key TEXT NOT NULL, cost REAL NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY(day, origin_key))",
+		);
+		for (const row of rows) {
+			db.run(
+				"INSERT INTO usage_daily (day, origin_key, cost, calls) VALUES (?, 'discord/dm/200000000000000001', ?, ?)",
+				row,
+			);
+		}
+	}
+
+	/** `cost_cap` with a `dailyCapUsd` ceiling in Asia/Seoul; no ceiling when undefined. */
+	const capGate = (dailyCapUsd: number | undefined) =>
+		findGate("cost_cap", dailyCapUsd === undefined ? {} : { dailyCap: { usd: dailyCapUsd, timezone: "Asia/Seoul" } });
+
+	/** Seeds confirmed deliveries on `origin`, each `[op, body, ageMs]`: created `ageMs` ago, the turns_failing window. */
+	function seedNotices(origin: string, ...notices: Array<[op: string, body: string, ageMs: number]>): void {
+		seedDb((db) => {
+			for (const [op, body, ageMs] of notices) {
+				db.run(
+					"INSERT INTO deliveries (origin_key, op_ref, part, thread_ref, body, state, next_at, created_at) VALUES (?, ?, 0, 't', ?, 'confirmed', ?, ?)",
+					[origin, op, body, now, now - ageMs],
+				);
+			}
+		});
+	}
+	const turnFailed = (reason: string) => `[turn failed] ${reason} — 다시 보내 주세요`;
+	const peerFailed = (head: string, reason = "rpc_error") =>
+		`${head} 응답 실패(${reason}) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`;
+
+	/** A turn in flight on `origin`: dispatched and last heard from (null: never) at the given times. */
+	function turn(
+		db: Database,
+		origin: string,
+		dispatchedAt: number,
+		lastEventAt: number | null,
+		createdAt = dispatchedAt,
+	) {
+		db.run(
+			"INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at, last_event_at) VALUES (?, ?, 1, 't', 'dispatched', ?, ?, ?)",
+			[`${origin}:${dispatchedAt}`, origin, createdAt, dispatchedAt, lastEventAt],
+		);
 	}
 
 	test("heartbeat round-trip: discord and draining fields parse; malformed or absent fields stay undefined", () => {
@@ -411,44 +406,25 @@ describe("collectGates", () => {
 
 	test("discord_disconnected (UX-22): only with channels.discord; no discord field is unknown, 10 minutes down opens, a future since opens", () => {
 		const discordGate = (discordConfigured?: boolean) =>
-			collectGates({ homeDir: home, now, ...(discordConfigured === undefined ? {} : { discordConfigured }) }).find(
-				(g) => g.name === "discord_disconnected",
-			);
-		const down = (sinceMs: number) =>
-			writeFields(`discord=down discord_since=${new Date(sinceMs).toISOString()} draining=0`);
-		down(now - 3 * SOCKET_DOWN_MS);
+			findGate("discord_disconnected", discordConfigured === undefined ? {} : { discordConfigured });
+		/** A heartbeat whose gateway has been `state` since `sinceMs`. */
+		const gateway = (state: string, sinceMs: number) =>
+			writeFields(`discord=${state} discord_since=${new Date(sinceMs).toISOString()} draining=0`);
+		gateway("down", now - 3 * SOCKET_DOWN_MS);
 		expect(discordGate()).toBeUndefined();
 		expect(discordGate(false)).toBeUndefined();
-		expect(discordGate(true)).toEqual({
-			name: "discord_disconnected",
-			state: "open",
-			detail: "discord=down minutes=30",
-		});
-		down(now - SOCKET_DOWN_MS);
-		expect(discordGate(true)).toEqual({
-			name: "discord_disconnected",
-			state: "open",
-			detail: "discord=down minutes=10",
-		});
-		down(now - SOCKET_DOWN_MS + 1);
+		expect(discordGate(true)).toEqual(judged("discord_disconnected", "open", "discord=down minutes=30"));
+		gateway("down", now - SOCKET_DOWN_MS);
+		expect(discordGate(true)).toEqual(judged("discord_disconnected", "open", "discord=down minutes=10"));
+		gateway("down", now - SOCKET_DOWN_MS + 1);
 		expect(discordGate(true)?.state).toBe("closed");
-		down(now + 2 * 60 * 60_000);
-		expect(discordGate(true)).toEqual({
-			name: "discord_disconnected",
-			state: "open",
-			detail: "discord=down ts_in_future",
-		});
-		const connecting = (sinceMs: number) =>
-			writeFields(`discord=connecting discord_since=${new Date(sinceMs).toISOString()} draining=0`);
-		connecting(now - 3 * SOCKET_DOWN_MS);
-		expect(discordGate(true)).toEqual({
-			name: "discord_disconnected",
-			state: "open",
-			detail: "discord=connecting minutes=30",
-		});
-		connecting(now - 5 * 60_000);
+		gateway("down", now + 2 * 60 * 60_000);
+		expect(discordGate(true)).toEqual(judged("discord_disconnected", "open", "discord=down ts_in_future"));
+		gateway("connecting", now - 3 * SOCKET_DOWN_MS);
+		expect(discordGate(true)).toEqual(judged("discord_disconnected", "open", "discord=connecting minutes=30"));
+		gateway("connecting", now - 5 * 60_000);
 		expect(discordGate(true)?.state).toBe("closed");
-		writeFields(`discord=up discord_since=${new Date(now - 3 * SOCKET_DOWN_MS).toISOString()} draining=0`);
+		gateway("up", now - 3 * SOCKET_DOWN_MS);
 		expect(discordGate(true)).toEqual({ name: "discord_disconnected", state: "closed", detail: "discord=up" });
 		// A stamp without the discord field: the gateway never reported, nothing to judge.
 		writeFields("draining=0");
@@ -465,6 +441,8 @@ describe("collectGates", () => {
 		const CRON = '{"kind":"cron","schedule":"*/5 * * * *","timezone":"UTC"}';
 		const INTERVAL = '{"kind":"script","command":["/bin/true"],"intervalMs":300000}';
 
+		beforeEach(() => writeStamp(0));
+
 		/** Interval trigger: next fire = cursor_at + intervalMs, so cursor_at is set to put it `overdueMs` in the past. */
 		function seedMonitor(overdueMs: number, trigger = INTERVAL, cursorAt = now - overdueMs - 300_000): void {
 			seedDb((db) => {
@@ -478,7 +456,6 @@ describe("collectGates", () => {
 		}
 
 		test("a cron monitor 2h behind opens; draining closes it; a heartbeat without draining is closed heartbeat=old", () => {
-			writeStamp(0);
 			writeFields("draining=0");
 			seedMonitor(0, CRON, now - 2 * 3_600_000);
 			expect(gateState("monitors_stalled").state).toBe("open");
@@ -490,12 +467,10 @@ describe("collectGates", () => {
 		});
 
 		test("frozen: a script monitor held back is closed with detail frozen, and stays closed right after unfreeze (#140)", () => {
-			const SCRIPT = '{"kind":"script","command":["/bin/true"],"intervalMs":300000}';
-			writeStamp(0);
 			writeFields("draining=0");
 			writeFreeze(home, { reason: "조사", by: "cli", now: now - 3 * 3_600_000 });
 			// The scheduler does not move a script's cursor while frozen: its next fire is 2h past.
-			seedMonitor(2 * 3_600_000, SCRIPT);
+			seedMonitor(2 * 3_600_000, INTERVAL);
 			expect(gateState("monitors_stalled")).toEqual({ state: "closed", detail: "frozen" });
 			expect(gateState("frozen").state).toBe("open");
 			clearFreeze(home, now);
@@ -508,7 +483,6 @@ describe("collectGates", () => {
 		});
 
 		test("boundary: next fire exactly 15 minutes past opens, 1 ms less is closed", () => {
-			writeStamp(0);
 			writeFields("draining=0");
 			seedMonitor(MONITOR_OVERDUE_MS);
 			expect(gateState("monitors_stalled")).toEqual({ state: "open", detail: "overdue=1" });
@@ -537,7 +511,6 @@ describe("collectGates", () => {
 		}
 
 		test("an overlap-held `at` one-shot (skip + owed predecessor) is waiting on purpose, not stalled (r62 monitor F5)", () => {
-			writeStamp(0);
 			writeFields("draining=0");
 			seedAtMonitor(2 * 3_600_000, "skip", 1);
 			expect(gateState("monitors_stalled")).toEqual({ state: "closed", detail: "overdue=0" });
@@ -552,7 +525,6 @@ describe("collectGates", () => {
 		});
 
 		test("a failed head holds only with a full backlog behind it (r62 monitor F5)", () => {
-			writeStamp(0);
 			writeFields("draining=0");
 			// Failed head, 2 owed total: `skipBlocked` is false, so the monitor is not held.
 			seedAtMonitor(2 * 3_600_000, "skip", 2, true);
@@ -564,7 +536,6 @@ describe("collectGates", () => {
 		});
 
 		test("old schema is closed schema=old; unparsable trigger counts as overdue; disabled never counts", () => {
-			writeStamp(0);
 			writeFields("draining=0");
 			seedDb(() => {});
 			expect(gateState("monitors_stalled")).toEqual({ state: "closed", detail: "schema=old" });
@@ -573,36 +544,24 @@ describe("collectGates", () => {
 			expect(gateState("monitors_stalled")).toEqual({ state: "open", detail: "overdue=1" });
 			resetDb();
 			seedMonitor(2 * 3_600_000);
-			const db = new Database(join(home, "jabbu.db"), { strict: true });
-			db.run("UPDATE monitors SET enabled = 0");
-			db.close();
+			editDb((db) => db.run("UPDATE monitors SET enabled = 0"));
 			expect(gateState("monitors_stalled")).toEqual({ state: "closed", detail: "overdue=0" });
 		});
 
 		test("db missing: unknown db=missing", () => {
-			writeStamp(0);
 			expect(gateState("monitors_stalled")).toEqual({ state: "unknown", detail: "db=missing" });
 		});
 	});
 
 	test("a hung turn (old dispatched inbound) opens inbound_starved", () => {
 		writeStamp(0);
-		seedDb((db) => {
-			db.run(
-				"INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at) VALUES ('C:2.1', 'discord/dm/200000000000000001', 1, 't', 'dispatched', ?, ?)",
-				[now - 60_000, now - 11 * 60_000],
-			);
-		});
+		seedDb((db) => turn(db, "discord/dm/200000000000000001", now - 11 * 60_000, null, now - 60_000));
 		expect(gateState("inbound_starved").state).toBe("open");
 	});
 
 	test("inbound_starved measures silence since the last omp event, not the turn's age", () => {
 		writeStamp(0);
-		seedDb((db) => {
-			const insert =
-				"INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at, last_event_at) VALUES (?, 'discord/dm/200000000000000001', 1, 't', 'dispatched', ?, ?, ?)";
-			db.run(insert, ["C:3.1", now - 36 * 60_000, now - 35 * 60_000, now - 9 * 60_000]);
-		});
+		seedDb((db) => turn(db, "discord/dm/200000000000000001", now - 35 * 60_000, now - 9 * 60_000, now - 36 * 60_000));
 		expect(gateState("inbound_starved")).toEqual({ state: "closed", detail: "silent_old=0" });
 
 		now += 2 * 60_000;
@@ -616,8 +575,9 @@ describe("collectGates", () => {
 				[id, origin, now - ageMs],
 			);
 
+		beforeEach(() => writeStamp(0));
+
 		test("a message pending 15 minutes opens it; one minute younger does not; monitor rows never count", () => {
-			writeStamp(0);
 			seedDb((db) => {
 				pending(db, "C:10.1", "discord/dm/200000000000000001", ORIGIN_SILENT_MS - 60_000);
 				pending(db, "C:10.2", "monitor/m1", 2 * ORIGIN_SILENT_MS);
@@ -628,13 +588,9 @@ describe("collectGates", () => {
 		});
 
 		test("queued behind a turn still emitting events is closed; behind a hung turn it opens", () => {
-			writeStamp(0);
 			seedDb((db) => {
 				pending(db, "C:11.1", "discord/dm/200000000000000001", 20 * 60_000);
-				db.run(
-					"INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at, last_event_at) VALUES ('C:11.0', 'discord/dm/200000000000000001', 1, 't', 'dispatched', ?, ?, ?)",
-					[now - 30 * 60_000, now - 30 * 60_000, now - 60_000],
-				);
+				turn(db, "discord/dm/200000000000000001", now - 30 * 60_000, now - 60_000);
 			});
 			expect(gateState("origin_silent").state).toBe("closed");
 			now += INBOUND_STARVATION_MS;
@@ -642,7 +598,6 @@ describe("collectGates", () => {
 		});
 
 		test("a restart drain holds pending rows on purpose: closed while draining", () => {
-			writeStamp(0);
 			seedDb((db) => pending(db, "C:12.1", "discord/dm/200000000000000001", 2 * ORIGIN_SILENT_MS));
 			writeFields("draining=1");
 			expect(gateState("origin_silent")).toEqual({ state: "closed", detail: "draining" });
@@ -651,7 +606,6 @@ describe("collectGates", () => {
 		});
 
 		test("a freeze-held task row does not open it until 15 minutes after the unfreeze", () => {
-			writeStamp(0);
 			seedDb((db) => pending(db, "C:13.1", "jabbu/task/agent1", 30 * 60_000));
 			writeFileSync(join(home, "unfrozen-at"), new Date(now - 60_000).toISOString());
 			expect(gateState("origin_silent")).toEqual({ state: "closed", detail: "waiting=0" });
@@ -662,14 +616,12 @@ describe("collectGates", () => {
 		});
 
 		test("an owner row pending through the unfreeze still opens it: the grace is for held rows only", () => {
-			writeStamp(0);
 			seedDb((db) => pending(db, "C:14.1", "discord/dm/200000000000000001", 30 * 60_000));
 			writeFileSync(join(home, "unfrozen-at"), new Date(now - 60_000).toISOString());
 			expect(gateState("origin_silent")).toEqual({ state: "open", detail: "waiting=1 origins=1 oldest_min=30" });
 		});
 
 		test("a stale unfrozen-at stamp does not hold task rows", () => {
-			writeStamp(0);
 			seedDb((db) => pending(db, "C:15.1", "jabbu/task/agent1", 30 * 60_000));
 			writeFileSync(join(home, "unfrozen-at"), new Date(now - 2 * 3_600_000).toISOString());
 			expect(gateState("origin_silent")).toEqual({ state: "open", detail: "waiting=1 origins=1 oldest_min=30" });
@@ -679,13 +631,14 @@ describe("collectGates", () => {
 	test("a turn waiting on a pending approval card is not starved; once the card is decided it is", () => {
 		writeStamp(0);
 		seedDb((db) => {
-			db.run(
-				"INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at, last_event_at) VALUES ('C:4.1', 'discord/ch/300000000000000001/t/1700000000000000001', 1, 't', 'dispatched', ?, ?, ?)",
-				[now - 21 * 60_000, now - 20 * 60_000, now - 20 * 60_000],
+			turn(
+				db,
+				"discord/ch/300000000000000001/t/1700000000000000001",
+				now - 20 * 60_000,
+				now - 20 * 60_000,
+				now - 21 * 60_000,
 			);
-			db.run(
-				"CREATE TABLE approvals (approval_id TEXT PRIMARY KEY, status TEXT NOT NULL, origin_key TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)",
-			);
+			db.run(APPROVALS_DDL);
 			db.run(
 				"INSERT INTO approvals VALUES ('E:5.5', 'pending', 'discord/ch/300000000000000001/t/1700000000000000001', ?, ?), ('E:6.6', 'pending', NULL, ?, ?)",
 				[now - 20 * 60_000, now + 10 * 60_000, now - 20 * 60_000, now + 10 * 60_000],
@@ -693,9 +646,7 @@ describe("collectGates", () => {
 		});
 		expect(gateState("inbound_starved")).toEqual({ state: "closed", detail: "silent_old=0" });
 
-		const db = new Database(join(home, "jabbu.db"), { strict: true });
-		db.run("UPDATE approvals SET status = 'approved' WHERE approval_id = 'E:5.5'");
-		db.close();
+		editDb((db) => db.run("UPDATE approvals SET status = 'approved' WHERE approval_id = 'E:5.5'"));
 		expect(gateState("inbound_starved")).toEqual({ state: "open", detail: "silent_old=1" });
 	});
 
@@ -714,9 +665,7 @@ describe("collectGates", () => {
 		expect(gateState("deliveries_overdue").state).toBe("open");
 		expect(gateState("deliveries_overdue").detail).toBe("overdue=1");
 		// Only the pending row gates; the ambiguous row is visible in status instead.
-		const db = new Database(join(home, "jabbu.db"), { strict: true });
-		db.run("UPDATE deliveries SET state = 'confirmed' WHERE op_ref = 'op1'");
-		db.close();
+		editDb((db) => db.run("UPDATE deliveries SET state = 'confirmed' WHERE op_ref = 'op1'"));
 		expect(gateState("deliveries_overdue").state).toBe("closed");
 	});
 
@@ -751,10 +700,7 @@ describe("collectGates", () => {
 	});
 
 	test("qa-l #14: with a daily ceiling and no ledger, cost_cap is unknown instead of missing", () => {
-		const gate = collectGates({ homeDir: home, now, dailyCap: { usd: 10, timezone: "Asia/Seoul" } }).find(
-			(g) => g.name === "cost_cap",
-		);
-		expect(gate).toEqual({ name: "cost_cap", state: "unknown", detail: "db=missing" });
+		expect(capGate(10)).toEqual({ name: "cost_cap", state: "unknown", detail: "db=missing" });
 	});
 
 	test("AC-1: a closed lane with land pending or blocked opens lanes_stuck after a day, not before", () => {
@@ -773,9 +719,7 @@ describe("collectGates", () => {
 			lane("landed", "landed", 25 * 3_600_000)(db);
 		});
 		expect(gateState("lanes_stuck").state).toBe("closed");
-		const db = new Database(join(home, "jabbu.db"), { strict: true });
-		lane("old", "pending", 25 * 3_600_000)(db);
-		db.close();
+		editDb(lane("old", "pending", 25 * 3_600_000));
 		expect(gateState("lanes_stuck").state).toBe("open");
 		expect(gateState("lanes_stuck").detail).toContain("unlanded=1");
 	});
@@ -798,13 +742,7 @@ describe("collectGates", () => {
 		const day = localDay(jumped, "Asia/Seoul");
 		seedDb((db) => {
 			db.run("INSERT INTO lanes (name, status, created_at, updated_at) VALUES ('l1', 'working', ?, ?)", [now, now]);
-			db.run(
-				"CREATE TABLE usage_daily (day TEXT NOT NULL, origin_key TEXT NOT NULL, cost REAL NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY(day, origin_key))",
-			);
-			db.run(
-				"INSERT INTO usage_daily (day, origin_key, cost, calls) VALUES (?, 'discord/dm/200000000000000001', 12.5, 3)",
-				[day],
-			);
+			usageLedger(db, [day, 12.5, 3]);
 		});
 		const cap = { usd: 10, timezone: "Asia/Seoul" };
 		const gates = (windowNow: number | undefined) =>
@@ -820,11 +758,7 @@ describe("collectGates", () => {
 		// reads the wall calendar day, so it stays open on the jumped day's spend.
 		const guarded = gates(now);
 		expect(guarded.find((g) => g.name === "lanes_stuck")).toMatchObject({ state: "closed" });
-		expect(guarded.find((g) => g.name === "cost_cap")).toEqual({
-			name: "cost_cap",
-			state: "open",
-			detail: "today=12.50 cap=10.00",
-		});
+		expect(guarded.find((g) => g.name === "cost_cap")).toEqual(judged("cost_cap", "open", "today=12.50 cap=10.00"));
 	});
 
 	describe("lanes_stuck: orphan, running and approval-wait lanes", () => {
@@ -838,21 +772,12 @@ describe("collectGates", () => {
 		function laneLedger(db: Database): (name: string, at: number) => void {
 			db.run("ALTER TABLE lanes ADD COLUMN origin_key TEXT");
 			db.run("ALTER TABLE lanes ADD COLUMN history TEXT");
-			db.run(
-				"CREATE TABLE approvals (approval_id TEXT PRIMARY KEY, status TEXT NOT NULL, origin_key TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)",
-			);
+			db.run(APPROVALS_DDL);
 			return (name, at) =>
 				db.run(
 					"INSERT INTO lanes (name, status, origin_key, history, created_at, updated_at) VALUES (?, 'working', ?, ?, ?, ?)",
 					[name, `jabbu/work/${name}`, JSON.stringify([{ at, event: "created" }]), at, at],
 				);
-		}
-
-		function turn(db: Database, origin: string, dispatchedAt: number, lastEventAt: number): void {
-			db.run(
-				"INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at, last_event_at) VALUES (?, ?, 1, 't', 'dispatched', ?, ?, ?)",
-				[`${origin}:${dispatchedAt}`, origin, dispatchedAt, dispatchedAt, lastEventAt],
-			);
 		}
 
 		function pendingApproval(db: Database, origin: string, expiresAt: number): void {
@@ -878,7 +803,7 @@ describe("collectGates", () => {
 				state: "open",
 				detail: "working_old=1 running=1 approval_wait=1 unlanded=0",
 			});
-			rmSync(join(home, "jabbu.db"), { force: true });
+			resetDb();
 			seedLanes(false);
 			expect(gateState("lanes_stuck")).toEqual({
 				state: "closed",
@@ -917,6 +842,13 @@ describe("collectGates", () => {
 		});
 	});
 
+	/** A `stage` event of monitor `m1` whose slot, creation and last update are all `ageMs` ago. */
+	const monitorEvent = (db: Database, stage: string, ageMs: number) =>
+		db.run(
+			"INSERT INTO monitor_events (monitor_id, slot_at, stage, created_at, updated_at) VALUES ('m1', ?, ?, ?, ?)",
+			[now - ageMs, stage, now - ageMs, now - ageMs],
+		);
+
 	test("recent failed_no_retry on an enabled monitor opens monitors_failed", () => {
 		writeStamp(0);
 		seedDb((db) => {
@@ -924,134 +856,89 @@ describe("collectGates", () => {
 				now,
 				now,
 			]);
-			db.run(
-				"INSERT INTO monitor_events (monitor_id, slot_at, stage, created_at, updated_at) VALUES ('m1', ?, 'failed_no_retry', ?, ?)",
-				[now - 3_600_000, now - 3_600_000, now - 3_600_000],
-			);
+			monitorEvent(db, "failed_no_retry", 3_600_000);
 		});
 		expect(gateState("monitors_failed").state).toBe("open");
 		// Old failures do not gate: they already notified once.
-		const db = new Database(join(home, "jabbu.db"), { strict: true });
-		db.run("UPDATE monitor_events SET updated_at = ?", [now - 48 * 3_600_000]);
-		db.close();
+		editDb((db) => db.run("UPDATE monitor_events SET updated_at = ?", [now - 48 * 3_600_000]));
 		expect(gateState("monitors_failed").state).toBe("closed");
 	});
 
 	test("a monitor that succeeded after its recent failed_no_retry has recovered and does not gate", () => {
 		writeStamp(0);
-		const insert =
-			"INSERT INTO monitor_events (monitor_id, slot_at, stage, created_at, updated_at) VALUES ('m1', ?, ?, ?, ?)";
 		seedDb((db) => {
 			db.run("INSERT INTO monitors (id, name, enabled, created_at, updated_at) VALUES ('m1', '회고', 1, ?, ?)", [
 				now,
 				now,
 			]);
-			db.run(insert, [now - 3_600_000, "failed_no_retry", now - 3_600_000, now - 3_600_000]);
-			db.run(insert, [now - 1_800_000, "no_report", now - 1_800_000, now - 1_800_000]);
+			monitorEvent(db, "failed_no_retry", 3_600_000);
+			monitorEvent(db, "no_report", 1_800_000);
 		});
 		expect(gateState("monitors_failed")).toEqual({ state: "closed", detail: "failed_recent=0" });
 		// A failure after the success opens it again.
-		const db = new Database(join(home, "jabbu.db"), { strict: true });
-		db.run(insert, [now - 600_000, "failed_no_retry", now - 600_000, now - 600_000]);
-		db.close();
+		editDb((db) => monitorEvent(db, "failed_no_retry", 600_000));
 		expect(gateState("monitors_failed")).toEqual({ state: "open", detail: "failed_recent=1" });
 	});
 
 	test("three recent [turn failed] notices open turns_failing; fewer or older ones do not", () => {
 		writeStamp(0);
-		seedDb((db) => {
-			const insert =
-				"INSERT INTO deliveries (origin_key, op_ref, part, thread_ref, body, state, next_at, created_at) VALUES ('discord/dm/200000000000000001', ?, 0, 't', ?, 'confirmed', ?, ?)";
-			db.run(insert, ["op0", "ECHO fine", now, now - 5 * 60_000]);
-			db.run(insert, ["op1", "[turn failed] rpc_error — 다시 보내 주세요", now, now - 10 * 60_000]);
-			db.run(insert, ["op2", "[turn failed] rpc_error — 다시 보내 주세요", now, now - 20 * 60_000]);
-			db.run(insert, ["op3", "[turn failed] omp_exited code=137 — 다시 보내 주세요", now, now - 30 * 60_000]);
-		});
+		seedNotices(
+			"discord/dm/200000000000000001",
+			["op0", "ECHO fine", 5 * 60_000],
+			["op1", turnFailed("rpc_error"), 10 * 60_000],
+			["op2", turnFailed("rpc_error"), 20 * 60_000],
+			["op3", turnFailed("omp_exited code=137"), 30 * 60_000],
+		);
 		expect(gateState("turns_failing")).toEqual({ state: "open", detail: "recent=3" });
 
-		const db = new Database(join(home, "jabbu.db"), { strict: true });
-		db.run("UPDATE deliveries SET created_at = ? WHERE op_ref = 'op3'", [now - 2 * 3_600_000]);
-		db.close();
+		editDb((db) => db.run("UPDATE deliveries SET created_at = ? WHERE op_ref = 'op3'", [now - 2 * 3_600_000]));
 		expect(gateState("turns_failing")).toEqual({ state: "closed", detail: "recent=2" });
 	});
 
 	test("provider-limit failures do not open turns_failing; other failures still do", () => {
 		writeStamp(0);
-		seedDb((db) => {
-			const insert =
-				"INSERT INTO deliveries (origin_key, op_ref, part, thread_ref, body, state, next_at, created_at) VALUES ('discord/dm/200000000000000001', ?, 0, 't', ?, 'confirmed', ?, ?)";
-			db.run(insert, ["op1", "[turn failed] 429 rate limit exceeded — 다시 보내 주세요", now, now - 5 * 60_000]);
-			db.run(insert, ["op2", "[turn failed] quota exhausted — 다시 보내 주세요", now, now - 10 * 60_000]);
-			db.run(insert, ["op3", "[turn failed] 429 Too Many Requests — 다시 보내 주세요", now, now - 20 * 60_000]);
-		});
+		seedNotices(
+			"discord/dm/200000000000000001",
+			["op1", turnFailed("429 rate limit exceeded"), 5 * 60_000],
+			["op2", turnFailed("quota exhausted"), 10 * 60_000],
+			["op3", turnFailed("429 Too Many Requests"), 20 * 60_000],
+		);
 		expect(gateState("turns_failing")).toEqual({ state: "closed", detail: "recent=0" });
 
 		// Two limit + one other failure: still closed (recent=1).
-		const db = new Database(join(home, "jabbu.db"), { strict: true });
-		db.run("UPDATE deliveries SET body = '[turn failed] rpc_error — 다시 보내 주세요' WHERE op_ref = 'op3'");
-		db.close();
+		editDb((db) => db.run("UPDATE deliveries SET body = ? WHERE op_ref = 'op3'", [turnFailed("rpc_error")]));
 		expect(gateState("turns_failing")).toEqual({ state: "closed", detail: "recent=1" });
 
 		// Three non-limit failures: open as before.
-		const db2 = new Database(join(home, "jabbu.db"), { strict: true });
-		db2.run("UPDATE deliveries SET body = '[turn failed] rpc_error — 다시 보내 주세요' WHERE op_ref IN ('op1', 'op2')");
-		db2.close();
+		editDb((db) => db.run("UPDATE deliveries SET body = ? WHERE op_ref IN ('op1', 'op2')", [turnFailed("rpc_error")]));
 		expect(gateState("turns_failing")).toEqual({ state: "open", detail: "recent=3" });
 	});
 
 	test("peer-shaped provider-limit notices do not open turns_failing either", () => {
 		writeStamp(0);
-		seedDb((db) => {
-			const insert =
-				"INSERT INTO deliveries (origin_key, op_ref, part, thread_ref, body, state, next_at, created_at) VALUES ('discord/ch/300000000000000001/t/1', ?, 0, 't', ?, 'confirmed', ?, ?)";
-			db.run(insert, [
-				"pf1",
-				"<@222222222222222222> 응답 실패(429 rate limit exceeded) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요",
-				now,
-				now - 600_000,
-			]);
-			db.run(insert, [
-				"pf2",
-				"<@222222222222222222> 응답 실패(quota exhausted) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요",
-				now,
-				now - 600_000,
-			]);
-			db.run(insert, [
-				"pf3",
-				"<@222222222222222222> 응답 실패(rpc_error) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요",
-				now,
-				now - 600_000,
-			]);
-		});
+		seedNotices(
+			"discord/ch/300000000000000001/t/1",
+			["pf1", peerFailed("<@222222222222222222>", "429 rate limit exceeded"), 600_000],
+			["pf2", peerFailed("<@222222222222222222>", "quota exhausted"), 600_000],
+			["pf3", peerFailed("<@222222222222222222>"), 600_000],
+		);
 		expect(gateState("turns_failing")).toEqual({ state: "closed", detail: "recent=1" });
 	});
 
 	test("recent peer failure notices open turns_failing; quoting or discussing the mark does not", () => {
 		writeStamp(0);
-		const peer = (op: string, head: string) => [
-			op,
-			`${head} 응답 실패(rpc_error) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`,
-			now,
-			now - 600_000,
-		];
-		seedDb((db) => {
-			const insert =
-				"INSERT INTO deliveries (origin_key, op_ref, part, thread_ref, body, state, next_at, created_at) VALUES ('discord/ch/300000000000000001/t/1', ?, 0, 't', ?, 'confirmed', ?, ?)";
-			db.run(insert, peer("pf1", "<@222222222222222222> <@111111111111111111>"));
-			db.run(insert, peer("pf2", "{{mention:222222222222222222}}"));
-			db.run(insert, peer("pf3", "<@222222222222222222>"));
+		seedNotices(
+			"discord/ch/300000000000000001/t/1",
+			["pf1", peerFailed("<@222222222222222222> <@111111111111111111>"), 600_000],
+			["pf2", peerFailed("{{mention:222222222222222222}}"), 600_000],
+			["pf3", peerFailed("<@222222222222222222>"), 600_000],
 			// Not failure notices: an answer quoting the mark mid-body, a code block about it, a bare mention head.
-			db.run(insert, ["q1", "방금 거기서 응답 실패(rpc_error)가 떴다고 하던데", now, now - 600_000]);
-			db.run(insert, ["q2", "```\n<@222222222222222222> 응답 실패(x)\n```", now, now - 600_000]);
-			db.run(insert, ["q3", "<@222222222222222222> 확인했어", now, now - 600_000]);
-			db.run(insert, [
-				"q4",
-				"<@222222222222222222> 아까 <@111111111111111111> 응답 실패(rpc_error) 봤어?",
-				now,
-				now - 600_000,
-			]);
-			db.run(insert, ["q5", "<@222222222222222222> 확인\n> 응답 실패(500)", now, now - 600_000]);
-		});
+			["q1", "방금 거기서 응답 실패(rpc_error)가 떴다고 하던데", 600_000],
+			["q2", "```\n<@222222222222222222> 응답 실패(x)\n```", 600_000],
+			["q3", "<@222222222222222222> 확인했어", 600_000],
+			["q4", "<@222222222222222222> 아까 <@111111111111111111> 응답 실패(rpc_error) 봤어?", 600_000],
+			["q5", "<@222222222222222222> 확인\n> 응답 실패(500)", 600_000],
+		);
 		expect(gateState("turns_failing")).toEqual({ state: "open", detail: "recent=3" });
 	});
 
@@ -1059,8 +946,7 @@ describe("collectGates", () => {
 		writeStamp(0);
 		seedDb(() => {});
 		expect(gateState("inbound_identity_conflicts")).toEqual({ state: "closed", detail: "last24h=0" });
-		const db = new Database(join(home, "jabbu.db"), { strict: true });
-		{
+		editDb((db) => {
 			db.run(
 				"CREATE TABLE inbound_conflicts (conflict_id INTEGER PRIMARY KEY AUTOINCREMENT, platform_message_id TEXT NOT NULL, origin_key TEXT NOT NULL, created_at INTEGER NOT NULL)",
 			);
@@ -1068,31 +954,12 @@ describe("collectGates", () => {
 			db.run(insert, ["m1", now - 3_600_000]);
 			db.run(insert, ["m2", now - 23 * 3_600_000]);
 			db.run(insert, ["m3", now - 25 * 3_600_000]);
-		}
-		db.close();
+		});
 		expect(gateState("inbound_identity_conflicts")).toEqual({ state: "closed", detail: "last24h=2" });
 	});
 
 	test("cost_cap exists only with a daily ceiling: open at the day's total, closed under it", () => {
-		const day = localDay(now, "Asia/Seoul");
-		seedDb((db) => {
-			db.run(
-				"CREATE TABLE usage_daily (day TEXT NOT NULL, origin_key TEXT NOT NULL, cost REAL NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY(day, origin_key))",
-			);
-			db.run(
-				"INSERT INTO usage_daily (day, origin_key, cost, calls) VALUES (?, 'discord/dm/200000000000000001', 12.5, 3)",
-				[day],
-			);
-			db.run(
-				"INSERT INTO usage_daily (day, origin_key, cost, calls) VALUES ('20200101', 'discord/dm/200000000000000001', 99, 1)",
-			);
-		});
-		const capGate = (dailyCapUsd: number | undefined) =>
-			collectGates({
-				homeDir: home,
-				now,
-				...(dailyCapUsd === undefined ? {} : { dailyCap: { usd: dailyCapUsd, timezone: "Asia/Seoul" } }),
-			}).find((g) => g.name === "cost_cap");
+		seedDb((db) => usageLedger(db, [localDay(now, "Asia/Seoul"), 12.5, 3], ["20200101", 99, 1]));
 		expect(capGate(undefined)).toBeUndefined();
 		expect(capGate(10)).toEqual({ name: "cost_cap", state: "open", detail: "today=12.50 cap=10.00" });
 		expect(capGate(12.5)?.state).toBe("open");
@@ -1101,10 +968,7 @@ describe("collectGates", () => {
 
 	test("cost_cap reads zero spend on a ledger without usage_daily (an older bot) instead of judging unknown", () => {
 		seedDb(() => undefined);
-		const gate = collectGates({ homeDir: home, now, dailyCap: { usd: 10, timezone: "Asia/Seoul" } }).find(
-			(g) => g.name === "cost_cap",
-		);
-		expect(gate).toEqual({ name: "cost_cap", state: "closed", detail: "today=0.00 cap=10.00" });
+		expect(capGate(10)).toEqual({ name: "cost_cap", state: "closed", detail: "today=0.00 cap=10.00" });
 	});
 
 	test("no database file leaves the db gates unknown while backup_age still reports", () => {
@@ -1114,8 +978,7 @@ describe("collectGates", () => {
 	});
 
 	test("omp_runtime opens for a non-omp or missing executable, closes for one answering omp/<x.y.z>, and is omitted without omp", () => {
-		const runtimeGate = (ompExecutable: string) =>
-			collectGates({ homeDir: home, now, ompExecutable }).find((g) => g.name === "omp_runtime");
+		const runtimeGate = (ompExecutable: string) => findGate("omp_runtime", { ompExecutable });
 		const executable = (version: string) => {
 			const root = mkdtempSync(join(home, "bin-"));
 			writeFileSync(join(root, "omp"), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
@@ -1217,7 +1080,7 @@ describe("JABBU_TEST_HOST_LOAD test hook", () => {
 	test("with JABBU_TEST_HOOKS=1, idle closes host_pressure and any other value is refused", () => {
 		const idle = testHostLoad({ JABBU_TEST_HOOKS: "1", JABBU_TEST_HOST_LOAD: "idle" });
 		expect(idle).toBe(IDLE_HOST_LOAD);
-		const gate = collectGates({ homeDir: home, now, hostLoad: idle }).find((g) => g.name === "host_pressure");
+		const gate = findGate("host_pressure", { hostLoad: idle });
 		expect(gate?.state).toBe("closed");
 		expect(() => testHostLoad({ JABBU_TEST_HOOKS: "1", JABBU_TEST_HOST_LOAD: "busy" })).toThrow("unknown value busy");
 	});
@@ -1234,7 +1097,7 @@ describe("JABBU_TEST_STATFS test hook", () => {
 	test("with JABBU_TEST_HOOKS=1, roomy closes disk_low and any other value is refused", () => {
 		const roomy = testStatfs({ JABBU_TEST_HOOKS: "1", JABBU_TEST_STATFS: "roomy" });
 		expect(roomy).toBe(ROOMY_STATFS);
-		const gate = collectGates({ homeDir: home, now, statfs: roomy }).find((g) => g.name === "disk_low");
+		const gate = findGate("disk_low", { statfs: roomy });
 		expect(gate?.state).toBe("closed");
 		expect(gate?.detail).toContain("free_gib=50.0 pct=50");
 		expect(() => testStatfs({ JABBU_TEST_HOOKS: "1", JABBU_TEST_STATFS: "tight" })).toThrow("unknown value tight");
@@ -1242,14 +1105,12 @@ describe("JABBU_TEST_STATFS test hook", () => {
 });
 
 describe("drain_orphaned", () => {
-	const orphanGate = (isAlive: (pid: number) => boolean = () => false) =>
-		collectGates({ homeDir: home, now, isAlive }).find((g) => g.name === "drain_orphaned");
-	const beat = (draining: 0 | 1) =>
-		writeFileSync(join(home, "sweep-heartbeat"), `ts=${new Date(now).toISOString()} loop_ms=0 draining=${draining}\n`);
-	const lock = (startedAgoMs: number, bootId = currentBootId()) =>
+	const orphanGate = (isAlive: (pid: number) => boolean = () => false) => findGate("drain_orphaned", { isAlive });
+	const beat = (draining: 0 | 1) => writeFields(`draining=${draining}`);
+	const lock = (startedAgoMs: number, bootId = currentBootId(), pid = 4242) =>
 		writeFileSync(
 			join(home, APPLY_LOCK_FILE),
-			`${JSON.stringify({ pid: 4242, stamp: "20261121-020000", startedAt: new Date(now - startedAgoMs).toISOString(), bootId })}\n`,
+			`${JSON.stringify({ pid, stamp: "20261121-020000", startedAt: new Date(now - startedAgoMs).toISOString(), bootId })}\n`,
 		);
 
 	test("no drain and no apply lock: no gate; a drain without an apply lock (by hand) stays closed", () => {
@@ -1264,11 +1125,7 @@ describe("drain_orphaned", () => {
 		lock(DRAIN_ORPHANED_MS - 60_000);
 		expect(orphanGate()).toMatchObject({ state: "closed" });
 		lock(DRAIN_ORPHANED_MS + 60_000);
-		expect(orphanGate()).toEqual({
-			name: "drain_orphaned",
-			state: "open",
-			detail: "apply=20261121-020000 pid=4242 gone minutes=11",
-		});
+		expect(orphanGate()).toEqual(judged("drain_orphaned", "open", "apply=20261121-020000 pid=4242 gone minutes=11"));
 		expect(orphanGate(() => true)).toMatchObject({ state: "closed", detail: "apply=20261121-020000 running" });
 		beat(0);
 		expect(orphanGate()).toMatchObject({ state: "closed", detail: "draining=0" });
@@ -1283,20 +1140,13 @@ describe("drain_orphaned", () => {
 
 	test("a live pid reused after the lock's startedAt reads as a dead apply (r43 F3)", () => {
 		// The lock names this very process, but recorded a day before it started: pid reuse, not a live apply.
-		const reused = (startedAt: Date) =>
-			writeFileSync(
-				join(home, APPLY_LOCK_FILE),
-				`${JSON.stringify({ pid: process.pid, stamp: "20261121-020000", startedAt: startedAt.toISOString(), bootId: currentBootId() })}\n`,
-			);
 		beat(1);
-		reused(new Date(now - 24 * 60 * 60_000));
-		expect(orphanGate(() => true)).toEqual({
-			name: "drain_orphaned",
-			state: "open",
-			detail: `apply=20261121-020000 pid=${process.pid} gone minutes=1440`,
-		});
+		lock(24 * 60 * 60_000, currentBootId(), process.pid);
+		expect(orphanGate(() => true)).toEqual(
+			judged("drain_orphaned", "open", `apply=20261121-020000 pid=${process.pid} gone minutes=1440`),
+		);
 		// Control: the same pid recorded at now is the live holder.
-		reused(new Date(now));
+		lock(0, currentBootId(), process.pid);
 		expect(orphanGate(() => true)).toMatchObject({ state: "closed", detail: "apply=20261121-020000 running" });
 	});
 
@@ -1307,23 +1157,32 @@ describe("drain_orphaned", () => {
 });
 
 describe("herdr_unreachable (herdr-health stamp)", () => {
-	const herdrGate = () => collectGates({ homeDir: home, now }).find((g) => g.name === "herdr_unreachable");
+	const herdrGate = () => findGate("herdr_unreachable");
 	const stamp = (ageMs: number, fails: number) =>
 		writeFileSync(
 			join(home, HERDR_HEALTH_FILE),
 			`ts=${new Date(now - ageMs).toISOString()} ok=${fails === 0 ? 1 : 0} fails=${fails} since=2026-11-05T00:00:00.000Z\n`,
 		);
+	const down: RunProcessResult = { code: 1, stdout: "", stderr: "server not running\n", timedOut: false };
+	/** A probe whose status checks answer off `answers` (then a bare exit 0), each bounded to 10 s and logged on `calls`. */
+	const probe = (answers: RunProcessResult[], calls: string[][] = []) =>
+		new HerdrHealthProbe({
+			homeDir: home,
+			bin: "/opt/herdr",
+			run: async (cmd, opts) => {
+				calls.push(cmd);
+				expect(opts.timeoutMs).toBe(10_000);
+				return answers.shift() ?? { code: 0, stdout: "", timedOut: false };
+			},
+			now: () => now,
+		});
 
 	test("no stamp: no gate; two failures closed, three open; a stamp older than three task sweeps is stale", () => {
 		expect(herdrGate()).toBeUndefined();
 		stamp(60_000, 2);
 		expect(herdrGate()).toMatchObject({ state: "closed", detail: "ok" });
 		stamp(60_000, 3);
-		expect(herdrGate()).toEqual({
-			name: "herdr_unreachable",
-			state: "open",
-			detail: "fails=3 since=2026-11-05T00:00:00.000Z",
-		});
+		expect(herdrGate()).toEqual(judged("herdr_unreachable", "open", "fails=3 since=2026-11-05T00:00:00.000Z"));
 		stamp(HERDR_HEALTH_STALE_MS + 1_000, 5);
 		expect(herdrGate()).toMatchObject({ state: "closed", detail: "stamp=stale" });
 		expect(HERDR_HEALTH_STALE_MS).toBe(15 * 60_000);
@@ -1341,27 +1200,20 @@ describe("herdr_unreachable (herdr-health stamp)", () => {
 	test("the probe counts consecutive failed status checks, resets on success, and continues the streak after a restart", async () => {
 		const answers: RunProcessResult[] = [];
 		const calls: string[][] = [];
-		const run: ProcessRunner = async (cmd, opts) => {
-			calls.push(cmd);
-			expect(opts.timeoutMs).toBe(10_000);
-			return answers.shift() ?? { code: 0, stdout: "", timedOut: false };
-		};
 		const running: RunProcessResult = {
 			code: 0,
 			stdout: "status: running\nversion: 0.9.5\nsocket: /tmp/h.sock\n",
 			timedOut: false,
 		};
-		const down: RunProcessResult = { code: 1, stdout: "", stderr: "server not running\n", timedOut: false };
-		const probe = () => new HerdrHealthProbe({ homeDir: home, bin: "/opt/herdr", run, now: () => now });
 
-		const first = probe();
+		const first = probe(answers, calls);
 		answers.push(down, down);
 		expect((await first.check()).fails).toBe(1);
 		expect(await first.check()).toMatchObject({ ok: false, fails: 2, error: "server_not_running" });
 		expect(calls[0]).toEqual(["/opt/herdr", "status", "server"]);
 		expect(herdrGate()?.state).toBe("closed");
 
-		const restarted = probe();
+		const restarted = probe(answers, calls);
 		answers.push(down);
 		expect((await restarted.check()).fails).toBe(3);
 		expect(herdrGate()?.state).toBe("open");
@@ -1378,12 +1230,7 @@ describe("herdr_unreachable (herdr-health stamp)", () => {
 	test("a stale pre-outage streak is not continued after a restart: one fresh failure starts at 1", async () => {
 		stamp(HERDR_HEALTH_STALE_MS + 1_000, 2); // fails=2 from before a >15min outage
 		const answers: RunProcessResult[] = [];
-		const run: ProcessRunner = async (_cmd, opts) => {
-			expect(opts.timeoutMs).toBe(10_000);
-			return answers.shift() ?? { code: 0, stdout: "", timedOut: false };
-		};
-		const down: RunProcessResult = { code: 1, stdout: "", stderr: "server not running\n", timedOut: false };
-		const restarted = new HerdrHealthProbe({ homeDir: home, bin: "/opt/herdr", run, now: () => now });
+		const restarted = probe(answers);
 		answers.push(down, down);
 		expect((await restarted.check()).fails).toBe(1);
 		expect(herdrGate()?.state).toBe("closed");

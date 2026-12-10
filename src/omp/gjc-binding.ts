@@ -4,8 +4,9 @@
 // condemned key is rebound to the following epoch at most once. Errors are judged by their structured code only.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { writeFileAtomic } from "../atomic-write";
 import type { GjcBroker, GjcMcpServer, TerminateOutcome } from "./gjc-broker";
 import { GjcError, isRebindableCode } from "./gjc-contract";
 
@@ -59,7 +60,7 @@ export class GjcBinding {
 
 	#write(pointer: GjcPointer): void {
 		this.#pointer = pointer;
-		writeFileSync(this.#pointerPath, JSON.stringify(pointer), { mode: 0o600 });
+		writeFileAtomic(this.#pointerPath, JSON.stringify(pointer), { mode: 0o600 });
 	}
 
 	markPrimed(): void {

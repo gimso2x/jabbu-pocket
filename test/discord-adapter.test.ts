@@ -14,7 +14,7 @@ import type { CoreSink, DeliveryItem, DeliverySource, InboundMessage, PeerInboun
 import { QUOTED_HEADER } from "../src/core/normalize";
 import { parseCommand } from "../src/core/types";
 import { DiscordAdapter, type DiscordAdapterOptions } from "../src/discord/adapter";
-import { type BackfillCursors, snowflakeTime } from "../src/discord/backfill";
+import { type BackfillCursors, type BackfillTarget, snowflakeTime } from "../src/discord/backfill";
 import { discordBackfillTargets } from "../src/discord/backfill-targets";
 import { DiscordChannel } from "../src/discord/channel";
 import { mergeBackfillPeerParts } from "../src/discord/peer-posts";
@@ -106,6 +106,60 @@ function message(content: string, overrides: Partial<DiscordMessageEvent> = {}):
 const calls = <M extends FakeDiscordCall["method"]>(method: M) =>
 	transport.calls.filter((c): c is FakeDiscordCall & { method: M } => c.method === method);
 const logged = (needle: string) => logs.some((line) => line.includes(needle));
+const missingPermissions = () =>
+	new DiscordCallError("definitive", "discord_http_403:50013 Missing Permissions", 403, 50013);
+
+/** Backfill cursors over a plain map, so a test can seed and read the watermarks. */
+function mapCursors(): { cursors: BackfillCursors; keys: Map<string, string> } {
+	const keys = new Map<string, string>();
+	return {
+		keys,
+		cursors: {
+			getCursor: (key) => keys.get(key),
+			setCursor: (key, value) => {
+				keys.set(key, value);
+			},
+			deleteCursor: (key) => {
+				keys.delete(key);
+			},
+		},
+	};
+}
+
+/** Recovery of `channelId` alone, its stored watermark older than every test id so each message is in range. */
+function recoveryOf(channelId: string): { cursors: BackfillCursors; targets: () => BackfillTarget[] } {
+	const { cursors, keys } = mapCursors();
+	keys.set(`dc:${channelId}`, "1");
+	return { cursors, targets: () => [{ channelId, dm: false }] };
+}
+
+/** A delivery source serving queued answers, recording how the pump settles each one. */
+function deliverySource() {
+	const queue: DeliveryItem[] = [];
+	const failed: Array<{ id: number; outcome: string }> = [];
+	const confirmed: number[] = [];
+	const source: DeliverySource = {
+		claimDue: () => queue.splice(0),
+		confirm: (id) => void confirmed.push(id),
+		// True: the ledger gave up on it, so the status ends undelivered.
+		fail: (id, _error, outcome) => {
+			failed.push({ id, outcome });
+			return true;
+		},
+		defer: () => {},
+	};
+	return { source, failed, confirmed, queue };
+}
+
+/** Delivery 1 of the answer "답입니다" for `originKey`'s turn in `threadRef`, `extra` overriding any field. */
+const answer = (originKey: string, threadRef: string, extra: Partial<DeliveryItem> = {}): DeliveryItem => ({
+	deliveryId: 1,
+	originKey,
+	threadRef,
+	body: "답입니다",
+	redelivered: false,
+	...extra,
+});
 
 beforeEach(() => {
 	transport = new FakeDiscordTransport({ botUserId: BOT });
@@ -161,12 +215,9 @@ describe("owner DM", () => {
 			// Microtask order puts the first message on its intake chain before the second, so no polling is
 			// needed to stage the race: the second must wait for the first's chain to settle.
 			const origDownload = transport.downloadAttachment.bind(transport);
-			let releaseFirst!: () => void;
-			const firstHeld = new Promise<void>((resolve) => {
-				releaseFirst = resolve;
-			});
+			const firstHeld = Promise.withResolvers<void>();
 			transport.downloadAttachment = async (args) => {
-				await firstHeld;
+				await firstHeld.promise;
 				return origDownload(args);
 			};
 			const first = message("첨부 봐줘", {
@@ -178,7 +229,7 @@ describe("owner DM", () => {
 			const second = message("그리고 이거", { channel_id: DM, guild_id: undefined });
 			const following = transport.emitMessage(second);
 			for (let i = 0; i < 200; i++) await Promise.resolve();
-			releaseFirst();
+			firstHeld.resolve();
 			await creating;
 			await following;
 			expect(inbound).toHaveLength(2);
@@ -402,19 +453,7 @@ describe("server channel", () => {
 		const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
 		const NEW = "111111111111111120";
 		const THREAD = "700000000000000500";
-		const cursors = new Map<string, string>([[`dc:${NEW}`, "1"]]);
-		const made = await adapter({
-			channel,
-			mentionFreeChannels: [NEW],
-			recovery: {
-				cursors: {
-					getCursor: (key) => cursors.get(key),
-					setCursor: (key, value) => void cursors.set(key, value),
-					deleteCursor: (key) => void cursors.delete(key),
-				},
-				targets: () => [{ channelId: NEW, dm: false }],
-			},
-		});
+		const made = await adapter({ channel, mentionFreeChannels: [NEW], recovery: recoveryOf(NEW) });
 		// Not known to Discord's REST fake: only the gateway list can tell the cache about it.
 		transport.emitChannel({ id: NEW, type: 0, guildId: GUILD, name: "배포", topic: "첫 토픽" });
 		expect(channel.conversationContext(NEW)).toEqual({ channelName: "배포", topic: "첫 토픽" });
@@ -519,9 +558,7 @@ describe("server channel", () => {
 
 	test("⑨ a refused thread start takes nothing, logs inbound_failed and leaves a notice in the channel", async () => {
 		await adapter();
-		transport.failNext.startThread = [
-			new DiscordCallError("definitive", "discord_http_403:50013 Missing Permissions", 403, 50013),
-		];
+		transport.failNext.startThread = [missingPermissions()];
 		const root = message(`<@${BOT}> 스레드 못 만듦`);
 		await transport.emitMessage(root);
 		expect(inbound).toHaveLength(0);
@@ -580,8 +617,7 @@ describe("button clicks in non-thread channels (r42 C-F2)", () => {
 describe("qa50b K-12: a refused thread start retried", () => {
 	test("the channel notice is posted once per message, not on every retry", async () => {
 		await adapter();
-		const refused = () => new DiscordCallError("definitive", "discord_http_403:50013 Missing Permissions", 403, 50013);
-		transport.failNext.startThread = [refused(), refused(), refused()];
+		transport.failNext.startThread = [missingPermissions(), missingPermissions(), missingPermissions()];
 		const root = message(`<@${BOT}> 스레드 못 만듦`);
 		await transport.emitMessage(root);
 		await transport.emitMessage(root);
@@ -689,9 +725,7 @@ describe("peer bots", () => {
 	// The wait itself is the behaviour: the later part is emitted while the mentioned post waits, never after a sleep.
 	test("a refused thread start drops the peer message before recording: no peer turn, no reply, no inbound_failed (r42 C-F4)", async () => {
 		await peerAdapter();
-		transport.failNext.startThread = [
-			new DiscordCallError("definitive", "discord_http_403:50013 Missing Permissions", 403, 50013),
-		];
+		transport.failNext.startThread = [missingPermissions()];
 		const root = peerMessage(`<@${BOT}> 스펙 검토 부탁`);
 		await transport.emitMessage(root);
 		expect(peers).toHaveLength(0);
@@ -992,17 +1026,7 @@ describe("peer bots", () => {
 
 	test("recovery feeds a missed peer message through the peer path and drops other bots", async () => {
 		// The test ids are far older than the first-pass lookback: a stored watermark puts them in range.
-		const cursors = new Map<string, string>([[`dc:${CH}`, "1"]]);
-		const made = await peerAdapter(undefined, {
-			recovery: {
-				cursors: {
-					getCursor: (key) => cursors.get(key),
-					setCursor: (key, value) => void cursors.set(key, value),
-					deleteCursor: (key) => void cursors.delete(key),
-				},
-				targets: () => [{ channelId: CH, dm: false }],
-			},
-		});
+		const made = await peerAdapter(undefined, { recovery: recoveryOf(CH) });
 		const missed = peerMessage(`<@${BOT}> 놓친 요청`);
 		const stranger = message(`<@${BOT}> 남의 봇`, { author: { id: OTHER_BOT, bot: true } });
 		transport.history.set(CH, [missed, stranger]);
@@ -1015,19 +1039,7 @@ describe("peer bots", () => {
 
 	describe("AC-A5: backfill pages of 100 and a peer answer split across the page edge", () => {
 		/** A recovering adapter whose watermark sits before the test ids. */
-		async function recoveringAdapter(): Promise<DiscordAdapter> {
-			const cursors = new Map<string, string>([[`dc:${CH}`, "1"]]);
-			return peerAdapter(undefined, {
-				recovery: {
-					cursors: {
-						getCursor: (key) => cursors.get(key),
-						setCursor: (key, value) => void cursors.set(key, value),
-						deleteCursor: (key) => void cursors.delete(key),
-					},
-					targets: () => [{ channelId: CH, dm: false }],
-				},
-			});
-		}
+		const recoveringAdapter = () => peerAdapter(undefined, { recovery: recoveryOf(CH) });
 		const stranger = () => message("다른 사람 글", { author: { id: "100000000000000009" } });
 		const strangers = (count: number) => Array.from({ length: count }, stranger);
 		const peerTexts = () => peers.map((p) => p.message.text);
@@ -1147,6 +1159,9 @@ describe("typing indicator", () => {
 
 	const typingAdapter = (options: Partial<DiscordAdapterOptions> = {}) =>
 		adapter({ clock: { now: () => now }, typingTimers: timers, ...options });
+	/** A mid-turn answer to the DM `dm` that keeps its status running. */
+	const midAnswer = (dm: DiscordMessageEvent) =>
+		answer(`discord/dm/${DM}`, `${DM}:${dm.id}`, { body: "중간 답", keepStatus: true });
 
 	test("a DM is typed at once, again every 8 s on the adapter's own timer, and never after finishStatus", async () => {
 		const made = await typingAdapter();
@@ -1205,24 +1220,8 @@ describe("typing indicator", () => {
 	});
 
 	test("a failed send stops that thread's typing once; the turn's status and answer go on, other threads still type", async () => {
-		const delivery = {
-			deliveryId: 1,
-			originKey: `discord/dm/${DM}`,
-			threadRef: "",
-			body: "답입니다",
-			redelivered: false,
-		};
-		let due = false;
-		const made = await typingAdapter({
-			deliveries: {
-				...noDeliveries,
-				claimDue: () => {
-					if (!due) return [];
-					due = false;
-					return [delivery];
-				},
-			},
-		});
+		const { source, queue } = deliverySource();
+		const made = await typingAdapter({ deliveries: source });
 		transport.failNext.triggerTyping = [new DiscordCallError("ambiguous", "discord request failed: TimeoutError")];
 		const dm = message("첫 질문", { channel_id: DM, guild_id: undefined });
 		await transport.emitMessage(dm);
@@ -1234,8 +1233,7 @@ describe("typing indicator", () => {
 		const root = message(`<@${BOT}> 다른 스레드`);
 		await transport.emitMessage(root);
 		expect(transport.typing).toEqual([DM, root.id]);
-		delivery.threadRef = `${DM}:${dm.id}`;
-		due = true;
+		queue.push(answer(`discord/dm/${DM}`, `${DM}:${dm.id}`));
 		await made.pumpDeliveries();
 		expect(calls("createMessage").some((c) => c.channelId === DM && c.content?.includes("답입니다"))).toBe(true);
 		await timers.fire();
@@ -1245,29 +1243,11 @@ describe("typing indicator", () => {
 
 	test("the first delivered answer stops the thread's typing, even while its status keeps running", async () => {
 		const dm = message("중간 보고 있음", { channel_id: DM, guild_id: undefined });
-		let due = false;
-		const made = await typingAdapter({
-			deliveries: {
-				...noDeliveries,
-				claimDue: () => {
-					if (!due) return [];
-					due = false;
-					return [
-						{
-							deliveryId: 1,
-							originKey: `discord/dm/${DM}`,
-							threadRef: `${DM}:${dm.id}`,
-							body: "중간 답",
-							redelivered: false,
-							keepStatus: true,
-						},
-					];
-				},
-			},
-		});
+		const { source, queue } = deliverySource();
+		const made = await typingAdapter({ deliveries: source });
 		await transport.emitMessage(dm);
 		expect(timers.handles.size).toBe(1);
-		due = true;
+		queue.push(midAnswer(dm));
 		await made.pumpDeliveries();
 		expect(calls("createMessage").some((c) => c.content?.includes("중간 답"))).toBe(true);
 		expect(timers.handles.size).toBe(0);
@@ -1288,28 +1268,10 @@ describe("typing indicator", () => {
 
 	test("resumeTyping (T-20261124-14): types again after the first answer stopped it, with one timer even when called twice", async () => {
 		const dm = message("중간 보고 있음", { channel_id: DM, guild_id: undefined });
-		let due = false;
-		const made = await typingAdapter({
-			deliveries: {
-				...noDeliveries,
-				claimDue: () => {
-					if (!due) return [];
-					due = false;
-					return [
-						{
-							deliveryId: 1,
-							originKey: `discord/dm/${DM}`,
-							threadRef: `${DM}:${dm.id}`,
-							body: "중간 답",
-							redelivered: false,
-							keepStatus: true,
-						},
-					];
-				},
-			},
-		});
+		const { source, queue } = deliverySource();
+		const made = await typingAdapter({ deliveries: source });
 		await transport.emitMessage(dm);
-		due = true;
+		queue.push(midAnswer(dm));
 		await made.pumpDeliveries();
 		expect(timers.handles.size).toBe(0);
 		expect(transport.typing).toEqual([DM]);
@@ -1322,7 +1284,7 @@ describe("typing indicator", () => {
 		expect(transport.typing).toHaveLength(3);
 		expect(timers.handles.size).toBe(1);
 		// The next answer stops it again.
-		due = true;
+		queue.push(midAnswer(dm));
 		await made.pumpDeliveries();
 		expect(timers.handles.size).toBe(0);
 	});
@@ -1694,18 +1656,7 @@ describe("start without a first Ready (qa-q #19)", () => {
 		const pending = new PendingDiscordTransport({ botUserId: BOT });
 		transport = pending;
 		pending.setChannel({ id: CH, type: 0, guildId: GUILD });
-		const cursors = new Map<string, string>([[`dc:${CH}`, "1"]]);
-		const made = await adapter({
-			startWaitMs: 10,
-			recovery: {
-				cursors: {
-					getCursor: (key) => cursors.get(key),
-					setCursor: (key, value) => void cursors.set(key, value),
-					deleteCursor: (key) => void cursors.delete(key),
-				},
-				targets: () => [{ channelId: CH, dm: false }],
-			},
-		});
+		const made = await adapter({ startWaitMs: 10, recovery: recoveryOf(CH) });
 		expect(logged("event=discord_start_pending")).toBe(true);
 		expect(made.botUserId).toBeUndefined();
 		expect(calls("listMessages")).toHaveLength(0);
@@ -1755,6 +1706,19 @@ describe("owner edits", () => {
 	}
 	const CARD = "733333333333333333";
 
+	/** Holds the first channel lookup until `release()`; `count()` is the lookups asked for so far. */
+	function holdFirstGetChannel(): { release: () => void; count: () => number } {
+		const origGetChannel = transport.getChannel.bind(transport);
+		const firstHeld = Promise.withResolvers<void>();
+		let getCount = 0;
+		transport.getChannel = async (channelId) => {
+			getCount += 1;
+			if (getCount === 1) await firstHeld.promise;
+			return origGetChannel(channelId);
+		};
+		return { release: () => firstHeld.resolve(), count: () => getCount };
+	}
+
 	test("a channel root's edit is one new input in the thread the root opened, under the root's keys; a replay is a duplicate", async () => {
 		await editAdapter();
 		const root = message(`<@${BOT}> 시작`);
@@ -1781,14 +1745,11 @@ describe("owner edits", () => {
 	test("an edit that arrives while the root is still opening its thread waits for the intake instead of dropping", async () => {
 		await editAdapter();
 		const origStartThread = transport.startThread.bind(transport);
-		let releaseThread!: () => void;
-		const threadHeld = new Promise<void>((resolve) => {
-			releaseThread = resolve;
-		});
+		const threadHeld = Promise.withResolvers<void>();
 		let threadCalled = false;
 		transport.startThread = async (args) => {
 			threadCalled = true;
-			await threadHeld;
+			await threadHeld.promise;
 			return origStartThread(args);
 		};
 		const root = message(`<@${BOT}> 시작`);
@@ -1797,7 +1758,7 @@ describe("owner edits", () => {
 		expect(threadCalled).toBe(true);
 		const updating = transport.emitMessageUpdate(edit(root, `<@${BOT}> 시작, 조건 추가`));
 		for (let i = 0; i < 200; i++) await Promise.resolve();
-		releaseThread();
+		threadHeld.resolve();
 		await creating;
 		await updating;
 		expect(inbound).toHaveLength(2);
@@ -1818,24 +1779,14 @@ describe("owner edits", () => {
 		transport.setChannel({ id: THREAD, type: 11, parentId: CH, guildId: GUILD });
 		// Cold cache: the first lookup (the original's) resolves only after the edit's, as two racing
 		// GET /channels/{id} calls can on a resume replay. Arrival order must still win.
-		const origGetChannel = transport.getChannel.bind(transport);
-		let releaseFirst!: () => void;
-		const firstHeld = new Promise<void>((resolve) => {
-			releaseFirst = resolve;
-		});
-		let getCount = 0;
-		transport.getChannel = async (channelId) => {
-			getCount += 1;
-			if (getCount === 1) await firstHeld;
-			return origGetChannel(channelId);
-		};
+		const lookups = holdFirstGetChannel();
 		const original = message(`<@${BOT}> 스레드 원본`, { channel_id: THREAD });
 		const creating = transport.emitMessage(original);
-		for (let i = 0; i < 200 && getCount === 0; i++) await Promise.resolve();
-		expect(getCount).toBe(1);
+		for (let i = 0; i < 200 && lookups.count() === 0; i++) await Promise.resolve();
+		expect(lookups.count()).toBe(1);
 		const updating = transport.emitMessageUpdate(edit(original, `<@${BOT}> 스레드 원본 수정`));
 		for (let i = 0; i < 200; i++) await Promise.resolve();
-		releaseFirst();
+		lookups.release();
 		await creating;
 		await updating;
 		expect(inbound).toHaveLength(2);
@@ -1852,24 +1803,14 @@ describe("owner edits", () => {
 		transport.setChannel({ id: root.id, type: 11, parentId: CH, guildId: GUILD });
 		// Cold cache: the root's lookup resolves only after the reply's, as two racing
 		// GET /channels/{id} calls can on a resume replay. Arrival order must still win.
-		const origGetChannel = transport.getChannel.bind(transport);
-		let releaseFirst!: () => void;
-		const firstHeld = new Promise<void>((resolve) => {
-			releaseFirst = resolve;
-		});
-		let getCount = 0;
-		transport.getChannel = async (channelId) => {
-			getCount += 1;
-			if (getCount === 1) await firstHeld;
-			return origGetChannel(channelId);
-		};
+		const lookups = holdFirstGetChannel();
 		const creating = transport.emitMessage(root);
-		for (let i = 0; i < 200 && getCount === 0; i++) await Promise.resolve();
-		expect(getCount).toBe(1);
+		for (let i = 0; i < 200 && lookups.count() === 0; i++) await Promise.resolve();
+		expect(lookups.count()).toBe(1);
 		const reply = message(`<@${BOT}> 스레드 답`, { channel_id: root.id });
 		const replying = transport.emitMessage(reply);
 		for (let i = 0; i < 200; i++) await Promise.resolve();
-		releaseFirst();
+		lookups.release();
 		await creating;
 		await replying;
 		expect(inbound).toHaveLength(2);
@@ -2001,19 +1942,11 @@ describe("a borrowed lane thread: the conversation's and the lane's turn side by
 		const conversation = `discord/ch/${CH}/t/${root.id}`;
 		const lane = "jabbu/work/borrowed";
 		const reply = message("레인에게", { channel_id: root.id });
-		let due: Array<{ deliveryId: number; originKey: string; threadRef: string; body: string; redelivered: boolean }> =
-			[];
+		const { source, queue } = deliverySource();
 		const made = await adapter({
 			// The core records the reply under the lane's origin (it is in the lane's thread).
 			core: { ...core(), inboundOrigin: (id) => (id === `${CH}:${reply.id}` ? lane : undefined) },
-			deliveries: {
-				...noDeliveries,
-				claimDue: () => {
-					const out = due;
-					due = [];
-					return out;
-				},
-			},
+			deliveries: source,
 		});
 		await transport.emitMessage(root);
 		await transport.emitMessage(reply);
@@ -2022,7 +1955,7 @@ describe("a borrowed lane thread: the conversation's and the lane's turn side by
 		const [conversationStatus = "", laneStatus = ""] = statuses.map((c) => c.id);
 
 		// The conversation's answer: its ⏳ goes, 👀 leaves the root only.
-		due = [{ deliveryId: 1, originKey: conversation, threadRef: thread, body: "대화 답", redelivered: false }];
+		queue.push(answer(conversation, thread, { body: "대화 답" }));
 		await made.pumpDeliveries();
 		expect(calls("deleteMessage").map((c) => c.messageId)).toEqual([conversationStatus]);
 		expect(calls("removeReaction").map((c) => c.messageId)).toEqual([root.id]);
@@ -2033,7 +1966,7 @@ describe("a borrowed lane thread: the conversation's and the lane's turn side by
 		await made.setStalled(thread, conversation, true);
 		expect(calls("editMessage")).toHaveLength(1);
 
-		due = [{ deliveryId: 2, originKey: lane, threadRef: thread, body: "레인 답", redelivered: false }];
+		queue.push(answer(lane, thread, { deliveryId: 2, body: "레인 답" }));
 		await made.pumpDeliveries();
 		expect(calls("deleteMessage").map((c) => c.messageId)).toEqual([conversationStatus, laneStatus]);
 		expect(calls("removeReaction").map((c) => c.messageId)).toEqual([root.id, reply.id]);
@@ -2189,18 +2122,7 @@ describe("inline reply channels (channels.discord.inlineReplyChannels)", () => {
 
 	test("recovery reads a thread opened from a marked body root as a server thread, not a DM", async () => {
 		const root = message(`<@${BOT}> 질문`);
-		const cursors = new Map<string, string>([[`dc:${root.id}`, "1"]]);
-		const made = await adapter({
-			...inlineOptions(),
-			recovery: {
-				cursors: {
-					getCursor: (key) => cursors.get(key),
-					setCursor: (key, value) => void cursors.set(key, value),
-					deleteCursor: (key) => void cursors.delete(key),
-				},
-				targets: () => [{ channelId: root.id, dm: false }],
-			},
-		});
+		const made = await adapter({ ...inlineOptions(), recovery: recoveryOf(root.id) });
 		// After a restart the root is marked again (cached with no server) before its thread, which shares its id.
 		await transport.emitMessage(root);
 		transport.setChannel({ id: root.id, type: 11, parentId: CH, guildId: GUILD });
@@ -2230,21 +2152,7 @@ describe("inline reply channels (channels.discord.inlineReplyChannels)", () => {
 
 	test("inline channel delivery mentioning a peer bot in a later split part opens owner thread before posting", async () => {
 		const PEER = "200000000000000001";
-		const { source, failed, confirmed, queue } = (() => {
-			const queue: DeliveryItem[] = [];
-			const failed: Array<{ id: number; outcome: string }> = [];
-			const confirmed: number[] = [];
-			const source: DeliverySource = {
-				claimDue: () => queue.splice(0),
-				confirm: (id) => void confirmed.push(id),
-				fail: (id, _error, outcome) => {
-					failed.push({ id, outcome });
-					return true;
-				},
-				defer: () => {},
-			};
-			return { source, failed, confirmed, queue };
-		})();
+		const { source, failed, confirmed, queue } = deliverySource();
 		const made = await adapter({
 			...inlineOptions(),
 			deliveries: source,
@@ -2276,35 +2184,46 @@ describe("inline reply channels (channels.discord.inlineReplyChannels)", () => {
 });
 
 describe("deleted threads", () => {
-	/** A delivery source serving queued answers, recording how the pump settles each one. */
-	const deliverySource = () => {
-		const queue: DeliveryItem[] = [];
-		const failed: Array<{ id: number; outcome: string }> = [];
-		const confirmed: number[] = [];
-		const source: DeliverySource = {
-			claimDue: () => queue.splice(0),
-			confirm: (id) => void confirmed.push(id),
-			// True: the ledger gave up on it, so the status ends undelivered.
-			fail: (id, _error, outcome) => {
-				failed.push({ id, outcome });
-				return true;
-			},
-			defer: () => {},
-		};
-		return { source, failed, confirmed, queue };
-	};
+	const threadId = "700000000000000009";
+	const threadRef = `${CH}:${threadId}`;
 	/** Posted answers (not the ⏳ status). */
 	const answers = () => calls("createMessage").filter((c) => c.content?.includes("답입니다"));
-	/** A recorded inbound for `threadRef`, so `knowsThread` answers true the way the daemon's ledger does. */
-	const seedKnownThread = (threadRef: string, originKey: string) => {
-		inbound.push({
-			platformMessageId: threadRef,
-			originKey,
-			text: "질문",
-			threadRef,
-			ownerVerified: true,
-		});
+	/** A recorded inbound for the thread, so `knowsThread` answers true the way the daemon's ledger does. */
+	const seedKnownThread = (originKey: string) => {
+		inbound.push({ platformMessageId: threadRef, originKey, text: "질문", threadRef, ownerVerified: true });
 	};
+	/** A lane (or `[TASK]`) whose row closed: no live signal, no open follow-up, only the row ever owned the thread. */
+	const closedLane: Partial<DiscordAdapterOptions> = {
+		isManagedThread: () => false,
+		openFollowups: () => 0,
+		wasManagedThread: (ref) => ref === threadRef,
+	};
+
+	/** Pumps one answer for `originKey` in the thread through a fresh adapter; returns how the ledger settled it. */
+	async function deliverOnce(originKey: string, options: Partial<DiscordAdapterOptions> = {}) {
+		const { source, failed, confirmed, queue } = deliverySource();
+		const made = await adapter({ deliveries: source, ...options });
+		queue.push(answer(originKey, threadRef));
+		await made.pumpDeliveries();
+		return { failed, confirmed };
+	}
+
+	/** The answer replied to the thread id in the parent channel and the ledger confirmed it. */
+	function expectChannelReply({ failed, confirmed }: { failed: unknown[]; confirmed: number[] }): void {
+		expect(answers()).toHaveLength(1);
+		expect(answers()[0]?.channelId).toBe(CH);
+		expect(answers()[0]?.messageReference).toEqual({ messageId: threadId });
+		expect(failed).toHaveLength(0);
+		expect(confirmed).toEqual([1]);
+	}
+
+	/** A port post into the thread throws instead of replying in the parent channel. */
+	async function expectPortPostRefused(): Promise<void> {
+		await expect(port.post({ conversationId: CH, threadId }, { text: "마커" })).rejects.toThrow(
+			"discord thread deleted",
+		);
+		expect(calls("createMessage")).toHaveLength(0);
+	}
 
 	test("a THREAD_DELETE seen while running fails the next delivery instead of replying in the channel", async () => {
 		const { source, failed, confirmed, queue } = deliverySource();
@@ -2314,8 +2233,8 @@ describe("deleted threads", () => {
 		await transport.emitMessage(root);
 		expect(inbound).toHaveLength(1);
 		const originKey = inbound[0]?.originKey ?? "";
-		const threadRef = `${CH}:${root.id}`;
-		queue.push({ deliveryId: 1, originKey, threadRef, body: "답입니다", redelivered: false });
+		const rootRef = `${CH}:${root.id}`;
+		queue.push(answer(originKey, rootRef));
 		await made.pumpDeliveries();
 		expect(answers()).toHaveLength(1);
 		expect(answers()[0]?.channelId).toBe(root.id);
@@ -2323,7 +2242,7 @@ describe("deleted threads", () => {
 		expect(confirmed).toEqual([1]);
 		transport.deleteChannel(root.id);
 		transport.emitChannelGone(root.id);
-		queue.push({ deliveryId: 2, originKey, threadRef, body: "답입니다", redelivered: false });
+		queue.push(answer(originKey, rootRef, { deliveryId: 2 }));
 		await made.pumpDeliveries();
 		expect(answers()).toHaveLength(1);
 		expect(failed).toEqual([{ id: 2, outcome: "definitive" }]);
@@ -2338,15 +2257,10 @@ describe("deleted threads", () => {
 	});
 
 	test("after a restart a ledger-known thread that 404s fails instead of replying in the channel", async () => {
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
 		const originKey = `discord/ch/${CH}/t/${threadId}`;
-		seedKnownThread(threadRef, originKey);
-		const { source, failed, queue } = deliverySource();
+		seedKnownThread(originKey);
 		// A fresh port (empty cache): the restart lost the tombstone, but the ledger still knows the thread.
-		const made = await adapter({ deliveries: source });
-		queue.push({ deliveryId: 1, originKey, threadRef, body: "답입니다", redelivered: false });
-		await made.pumpDeliveries();
+		const { failed } = await deliverOnce(originKey);
 		expect(answers()).toHaveLength(0);
 		expect(failed).toEqual([{ id: 1, outcome: "definitive" }]);
 	});
@@ -2358,13 +2272,7 @@ describe("deleted threads", () => {
 		const dm = message("안녕", { channel_id: DM, guild_id: undefined });
 		await transport.emitMessage(dm);
 		expect(inbound).toHaveLength(1);
-		queue.push({
-			deliveryId: 1,
-			originKey: `discord/dm/${DM}`,
-			threadRef: `${DM}:${dm.id}`,
-			body: "답입니다",
-			redelivered: false,
-		});
+		queue.push(answer(`discord/dm/${DM}`, `${DM}:${dm.id}`));
 		await made.pumpDeliveries();
 		expect(answers()).toHaveLength(1);
 		expect(answers()[0]?.channelId).toBe(DM);
@@ -2374,101 +2282,49 @@ describe("deleted threads", () => {
 	});
 
 	test("after a restart an inline root's answer still replies in the channel", async () => {
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		seedKnownThread(threadRef, `discord/ch/${CH}`);
-		const { source, failed, confirmed, queue } = deliverySource();
-		const made = await adapter({
-			deliveries: source,
-			inline: {
-				channels: [CH],
-				originOf: (id: string) => inbound.find((m) => m.platformMessageId === id)?.originKey,
-			},
+		seedKnownThread(`discord/ch/${CH}`);
+		const settled = await deliverOnce(`discord/ch/${CH}`, {
+			inline: { channels: [CH], originOf: (id) => inbound.find((m) => m.platformMessageId === id)?.originKey },
 		});
-		queue.push({ deliveryId: 1, originKey: `discord/ch/${CH}`, threadRef, body: "답입니다", redelivered: false });
-		await made.pumpDeliveries();
-		expect(answers()).toHaveLength(1);
-		expect(answers()[0]?.channelId).toBe(CH);
-		expect(answers()[0]?.messageReference).toEqual({ messageId: threadId });
-		expect(failed).toHaveLength(0);
-		expect(confirmed).toEqual([1]);
+		expectChannelReply(settled);
 	});
 
 	test("a thread the ledger does not know still falls back to a reply", async () => {
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		const originKey = `discord/ch/${CH}/t/${threadId}`;
-		const { source, failed, confirmed, queue } = deliverySource();
-		const made = await adapter({ deliveries: source });
-		queue.push({ deliveryId: 1, originKey, threadRef, body: "답입니다", redelivered: false });
-		await made.pumpDeliveries();
-		expect(answers()).toHaveLength(1);
-		expect(answers()[0]?.channelId).toBe(CH);
-		expect(answers()[0]?.messageReference).toEqual({ messageId: threadId });
-		expect(failed).toHaveLength(0);
-		expect(confirmed).toEqual([1]);
+		expectChannelReply(await deliverOnce(`discord/ch/${CH}/t/${threadId}`));
 	});
 
 	test("a channel-origin answer (a root command) still replies in the channel", async () => {
 		// A root command never opened a thread, but its inbound is recorded: the ledger knows the id, yet the 404
 		// means not-yet-created, not deleted (the AC-5 shape: `!thinking` at a channel root).
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		const originKey = `discord/ch/${CH}`;
-		seedKnownThread(threadRef, originKey);
-		const { source, failed, confirmed, queue } = deliverySource();
-		const made = await adapter({ deliveries: source });
-		queue.push({ deliveryId: 1, originKey, threadRef, body: "답입니다", redelivered: false });
-		await made.pumpDeliveries();
-		expect(answers()).toHaveLength(1);
-		expect(answers()[0]?.channelId).toBe(CH);
-		expect(answers()[0]?.messageReference).toEqual({ messageId: threadId });
-		expect(failed).toHaveLength(0);
-		expect(confirmed).toEqual([1]);
+		seedKnownThread(`discord/ch/${CH}`);
+		expectChannelReply(await deliverOnce(`discord/ch/${CH}`));
 	});
 
 	test("r70 F8: a lane thread on an inline root fails instead of replying in the channel", async () => {
 		// The lane opened its thread on the inline root, whose row is under the channel origin — the AC-5
 		// exception misfires without the lane signal, so the live lane row must prove the thread existed.
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		seedKnownThread(threadRef, `discord/ch/${CH}`);
-		const { source, failed, queue } = deliverySource();
-		const made = await adapter({ deliveries: source, isManagedThread: (ref) => ref === threadRef });
-		queue.push({ deliveryId: 1, originKey: "jabbu/work/test-lane", threadRef, body: "답입니다", redelivered: false });
-		await made.pumpDeliveries();
+		seedKnownThread(`discord/ch/${CH}`);
+		const { failed } = await deliverOnce("jabbu/work/test-lane", { isManagedThread: (ref) => ref === threadRef });
 		expect(answers()).toHaveLength(0);
 		expect(failed).toEqual([{ id: 1, outcome: "definitive" }]);
 	});
 
 	test("r70 F8: a port post to a lane thread on a channel-origin root throws instead of replying", async () => {
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		seedKnownThread(`discord/ch/${CH}`);
 		await adapter({ isManagedThread: (ref) => ref === threadRef });
-		await expect(port.post({ conversationId: CH, threadId }, { text: "마커" })).rejects.toThrow(
-			"discord thread deleted",
-		);
-		expect(calls("createMessage")).toHaveLength(0);
+		await expectPortPostRefused();
 	});
 
 	test("r70 F2: a port post to a thread with an open follow-up throws even when its row has a channel origin", async () => {
 		// The timer's own row is the only proof the thread existed — it must override the channel-origin veto,
 		// or a timer armed in a thread the bot never recorded inbound in leaks into the parent channel.
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		seedKnownThread(`discord/ch/${CH}`);
 		await adapter({ openFollowups: (ref) => (ref === threadRef ? 1 : 0) });
-		await expect(port.post({ conversationId: CH, threadId }, { text: "마커" })).rejects.toThrow(
-			"discord thread deleted",
-		);
-		expect(calls("createMessage")).toHaveLength(0);
+		await expectPortPostRefused();
 	});
 
 	test("after a restart a ledger-known thread's notice stays out of the parent channel", async () => {
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		seedKnownThread(threadRef, `discord/ch/${CH}/t/${threadId}`);
+		seedKnownThread(`discord/ch/${CH}/t/${threadId}`);
 		const made = await adapter();
 		expect(await made.postNotice(CH, "알림입니다", threadId)).toBe(false);
 		expect(calls("createMessage")).toHaveLength(0);
@@ -2476,20 +2332,13 @@ describe("deleted threads", () => {
 	});
 
 	test("after a restart a ledger-known thread's port post throws instead of replying in the channel", async () => {
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		seedKnownThread(threadRef, `discord/ch/${CH}/t/${threadId}`);
+		seedKnownThread(`discord/ch/${CH}/t/${threadId}`);
 		await adapter();
-		await expect(port.post({ conversationId: CH, threadId }, { text: "마커" })).rejects.toThrow(
-			"discord thread deleted",
-		);
-		expect(calls("createMessage")).toHaveLength(0);
+		await expectPortPostRefused();
 	});
 
 	test("an owner inject into a ledger-known deleted thread fails before its marker leaks", async () => {
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		seedKnownThread(threadRef, `discord/ch/${CH}/t/${threadId}`);
+		seedKnownThread(`discord/ch/${CH}/t/${threadId}`);
 		const made = await adapter();
 		await expect(
 			made.ingestOwner({ conversationId: CH, kind: "ch", threadId, messageId: nextId(), text: "할 일" }),
@@ -2498,7 +2347,6 @@ describe("deleted threads", () => {
 	});
 
 	test("a port post to a thread the ledger does not know still falls back to a reply", async () => {
-		const threadId = "700000000000000009";
 		await adapter();
 		const ref = await port.post({ conversationId: CH, threadId }, { text: "마커" });
 		expect(calls("createMessage")).toHaveLength(1);
@@ -2510,9 +2358,7 @@ describe("deleted threads", () => {
 	});
 
 	test("a port post to a channel-origin id (a root command) still replies in the channel", async () => {
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		seedKnownThread(`discord/ch/${CH}`);
 		await adapter();
 		await port.post({ conversationId: CH, threadId }, { text: "마커" });
 		expect(calls("createMessage")).toHaveLength(1);
@@ -2525,18 +2371,8 @@ describe("deleted threads", () => {
 	test("r71 F5: a closed lane's thread fails instead of replying in the channel", async () => {
 		// The lane closed, so `isManagedThread` is false and no open follow-up exists — all three of #1603's arms
 		// fail. Only the lane row itself (open or closed) proves the thread existed.
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		seedKnownThread(threadRef, `discord/ch/${CH}`);
-		const { source, failed, queue } = deliverySource();
-		const made = await adapter({
-			deliveries: source,
-			isManagedThread: () => false,
-			openFollowups: () => 0,
-			wasManagedThread: (ref) => ref === threadRef,
-		});
-		queue.push({ deliveryId: 1, originKey: "jabbu/work/test-lane", threadRef, body: "답입니다", redelivered: false });
-		await made.pumpDeliveries();
+		seedKnownThread(`discord/ch/${CH}`);
+		const { failed } = await deliverOnce("jabbu/work/test-lane", closedLane);
 		expect(answers()).toHaveLength(0);
 		expect(failed).toEqual([{ id: 1, outcome: "definitive" }]);
 	});
@@ -2544,52 +2380,24 @@ describe("deleted threads", () => {
 	test("r71 F5: a done task's thread fails instead of replying in the channel", async () => {
 		// Same shape for a done `[TASK]` thread: its row is closed, so the live signal is false, but the row
 		// itself still proves the thread existed.
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		seedKnownThread(threadRef, `discord/ch/${CH}`);
-		const { source, failed, queue } = deliverySource();
-		const made = await adapter({
-			deliveries: source,
-			isManagedThread: () => false,
-			openFollowups: () => 0,
-			wasManagedThread: (ref) => ref === threadRef,
-		});
-		queue.push({ deliveryId: 1, originKey: "jabbu/task/test-agent", threadRef, body: "답입니다", redelivered: false });
-		await made.pumpDeliveries();
+		seedKnownThread(`discord/ch/${CH}`);
+		const { failed } = await deliverOnce("jabbu/task/test-agent", closedLane);
 		expect(answers()).toHaveLength(0);
 		expect(failed).toEqual([{ id: 1, outcome: "definitive" }]);
 	});
 
 	test("r71 F5: a port post to a closed lane's thread throws instead of replying", async () => {
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		seedKnownThread(threadRef, `discord/ch/${CH}`);
-		await adapter({
-			isManagedThread: () => false,
-			openFollowups: () => 0,
-			wasManagedThread: (ref) => ref === threadRef,
-		});
-		await expect(port.post({ conversationId: CH, threadId }, { text: "마커" })).rejects.toThrow(
-			"discord thread deleted",
-		);
-		expect(calls("createMessage")).toHaveLength(0);
+		seedKnownThread(`discord/ch/${CH}`);
+		await adapter(closedLane);
+		await expectPortPostRefused();
 	});
 
 	test("r71 F5: an open lane's thread still fails instead of replying in the channel", async () => {
 		// Control: the ever-managed signal is status-blind — an open lane's row proves the thread just as a closed
 		// lane's does.
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		seedKnownThread(threadRef, `discord/ch/${CH}`);
-		const { source, failed, queue } = deliverySource();
-		const made = await adapter({
-			deliveries: source,
-			isManagedThread: (ref) => ref === threadRef,
-			openFollowups: () => 0,
-			wasManagedThread: (ref) => ref === threadRef,
-		});
-		queue.push({ deliveryId: 1, originKey: "jabbu/work/test-lane", threadRef, body: "답입니다", redelivered: false });
-		await made.pumpDeliveries();
+		seedKnownThread(`discord/ch/${CH}`);
+		const openLane = { ...closedLane, isManagedThread: (ref: string) => ref === threadRef };
+		const { failed } = await deliverOnce("jabbu/work/test-lane", openLane);
 		expect(answers()).toHaveLength(0);
 		expect(failed).toEqual([{ id: 1, outcome: "definitive" }]);
 	});
@@ -2597,35 +2405,15 @@ describe("deleted threads", () => {
 	test("r71 F5: a lane-origin delivery with no lane or task row still replies in the channel", async () => {
 		// Control: the signal is actually consulted — a lane-origin delivery whose thread no lane or task ever
 		// owned keeps the reply fallback instead of failing unconditionally.
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		seedKnownThread(threadRef, `discord/ch/${CH}`);
-		const { source, failed, confirmed, queue } = deliverySource();
-		const made = await adapter({ deliveries: source, wasManagedThread: () => false });
-		queue.push({ deliveryId: 1, originKey: "jabbu/work/test-lane", threadRef, body: "답입니다", redelivered: false });
-		await made.pumpDeliveries();
-		expect(answers()).toHaveLength(1);
-		expect(answers()[0]?.channelId).toBe(CH);
-		expect(answers()[0]?.messageReference).toEqual({ messageId: threadId });
-		expect(failed).toHaveLength(0);
-		expect(confirmed).toEqual([1]);
+		seedKnownThread(`discord/ch/${CH}`);
+		expectChannelReply(await deliverOnce("jabbu/work/test-lane", { wasManagedThread: () => false }));
 	});
 
 	test("r71 F5: a root command still replies when the new wiring is present but answers false", async () => {
 		// The AC-5 shape under the new wiring: a root command has no lane/task row, so the ever-managed signal
 		// answers false and the reply fallback stays.
-		const threadId = "700000000000000009";
-		const threadRef = `${CH}:${threadId}`;
-		seedKnownThread(threadRef, `discord/ch/${CH}`);
-		const { source, failed, confirmed, queue } = deliverySource();
-		const made = await adapter({ deliveries: source, wasManagedThread: () => false });
-		queue.push({ deliveryId: 1, originKey: `discord/ch/${CH}`, threadRef, body: "답입니다", redelivered: false });
-		await made.pumpDeliveries();
-		expect(answers()).toHaveLength(1);
-		expect(answers()[0]?.channelId).toBe(CH);
-		expect(answers()[0]?.messageReference).toEqual({ messageId: threadId });
-		expect(failed).toHaveLength(0);
-		expect(confirmed).toEqual([1]);
+		seedKnownThread(`discord/ch/${CH}`);
+		expectChannelReply(await deliverOnce(`discord/ch/${CH}`, { wasManagedThread: () => false }));
 	});
 });
 
@@ -2847,22 +2635,6 @@ describe("conversation thread state word", () => {
 });
 
 describe("backfill seeding (r66 F3)", () => {
-	function mapCursors(): { cursors: BackfillCursors; keys: Map<string, string> } {
-		const keys = new Map<string, string>();
-		return {
-			keys,
-			cursors: {
-				getCursor: (key) => keys.get(key),
-				setCursor: (key, value) => {
-					keys.set(key, value);
-				},
-				deleteCursor: (key) => {
-					keys.delete(key);
-				},
-			},
-		};
-	}
-
 	test("a channel first seen live is seeded from the bootstrap watermark and becomes a target", async () => {
 		const { cursors, keys } = mapCursors();
 		const NEW_DM = "222222222222222222";
@@ -2970,76 +2742,12 @@ describe("backfill targets from open follow-ups (r74 F2)", () => {
 });
 
 describe("new owner thread title", () => {
-	test("AC-1: the generated title opens the thread, once per thread, on the cleaned first turn", async () => {
-		const seen: string[] = [];
-		await adapter({
-			generateThreadTitle: async (text) => {
-				seen.push(text);
-				return "자동 제목";
-			},
-		});
-		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
-		await transport.emitMessage(root);
-		expect(calls("startThread")).toEqual([
-			{ method: "startThread", channelId: CH, messageId: root.id, name: "[working] 자동 제목", id: root.id },
-		]);
-		expect(seen).toEqual(["배포 순서 정리해줘"]);
-		// A reply inside the opened thread never renames it.
-		await transport.emitMessage(message("이어서 하나 더", { channel_id: root.id }));
-		expect(seen).toHaveLength(1);
-		expect(calls("startThread")).toHaveLength(1);
-	});
-
-	test("AC-2: a generator that gives no title keeps the first-line fallback", async () => {
-		await adapter({ generateThreadTitle: async () => undefined });
+	test("AC-2: a new owner thread is named from the first line, once per thread", async () => {
+		await adapter();
 		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
 		await transport.emitMessage(root);
 		expect(calls("startThread")).toEqual([
 			{ method: "startThread", channelId: CH, messageId: root.id, name: "[working] 배포 순서 정리해줘", id: root.id },
 		]);
-	});
-
-	test("AC-3: a DM never asks for a title", async () => {
-		const seen: string[] = [];
-		await adapter({
-			generateThreadTitle: async (text) => {
-				seen.push(text);
-				return "자동 제목";
-			},
-		});
-		await transport.emitMessage(message("안녕", { channel_id: DM, guild_id: undefined }));
-		expect(calls("startThread")).toHaveLength(0);
-		expect(seen).toHaveLength(0);
-	});
-
-	test("AC-3: a known thread (a replay of the root) asks no second time", async () => {
-		const seen: string[] = [];
-		await adapter({
-			generateThreadTitle: async (text) => {
-				seen.push(text);
-				return "자동 제목";
-			},
-		});
-		const root = message(`<@${BOT}> 배포 점검`);
-		await transport.emitMessage(root);
-		await transport.emitMessage(root);
-		expect(seen).toHaveLength(1);
-		expect(calls("startThread")).toHaveLength(1);
-	});
-
-	test("AC-3: a lane or [TASK] thread opens through channel.openThread and never reaches the generator", async () => {
-		const seen: string[] = [];
-		await adapter({
-			isManagedThread: () => true,
-			generateThreadTitle: async (text) => {
-				seen.push(text);
-				return "자동 제목";
-			},
-		});
-		await port.openThread(
-			{ platform: "discord", conversationId: CH, messageId: "900000000000000001" },
-			"[working] 레인 작업",
-		);
-		expect(seen).toHaveLength(0);
 	});
 });

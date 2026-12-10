@@ -17,6 +17,7 @@ import { parseQaVerdict } from "../src/lanes/qa";
 import {
 	buildReviewPrompt,
 	ISOLATION_OVERLAY_YAML,
+	type LaneReviewDeps,
 	parseReviewVerdict,
 	REVIEW_DIFF_PROMPT_MAX,
 	REVIEW_DISABLED_DISCOVERY,
@@ -60,15 +61,18 @@ type Post = Extract<FakeDiscordCall, { method: "createMessage" }>;
 let home: TestHome;
 let repos: string[];
 let daemons: Daemon[];
+let harnesses: LaneHarness[];
 
 beforeEach(() => {
 	home = makeHome("jabbu-lane-review-home-");
 	repos = [];
 	daemons = [];
+	harnesses = [];
 });
 
 afterEach(async () => {
 	for (const daemon of daemons) await daemon.stop();
+	for (const h of harnesses) h.close();
 	home.remove();
 	for (const repo of repos) removeRepoAndWorktrees(repo);
 });
@@ -111,13 +115,15 @@ function countingLand(): { land: LandLane; calls: LandRequest[] } {
 }
 
 const reviewsDir = (): string => join(home.dir, "reviews");
+const qaDir = (): string => join(home.dir, "qa-worktrees");
 
+/** A lane harness with `run` as the reviewer (closed after the test); `qa` gives it the QA copies' directory. */
 function harness(
 	run: ProcessRunner,
 	policy: AutoLandPolicy | undefined,
-	extra: { git?: GitRunner; land?: LandLane } = {},
+	extra: { git?: GitRunner; land?: LandLane; qa?: boolean } = {},
 ): LaneHarness {
-	return laneHarness(home.dir, {
+	const h = laneHarness(home.dir, {
 		...(extra.land === undefined ? {} : { land: extra.land }),
 		...(policy === undefined ? {} : { autoLandPolicy: () => policy }),
 		reviewer: {
@@ -127,7 +133,34 @@ function harness(
 			run,
 			...(extra.git === undefined ? {} : { git: extra.git }),
 		},
+		...(extra.qa === true ? { qaWorktreesDir: qaDir() } : {}),
 	});
+	harnesses.push(h);
+	return h;
+}
+
+const reviewPolicy = (repo: string): AutoLandPolicy => ({ repos: [repo], maxRisk: "L2", review: REVIEW });
+
+/** A fixture repo, a harness under `policyOf(repo)` with a counted landing, and a lane closed in it (`closeLane`). */
+async function closedLane<P extends AutoLandPolicy | undefined>(
+	run: ProcessRunner,
+	policyOf: (repo: string) => P,
+	opts: { git?: GitRunner; qa?: boolean; settle?: boolean; risk?: TaskRisk; title?: string } = {},
+) {
+	const repo = makeRepo(repos);
+	const counted = countingLand();
+	const policy = policyOf(repo);
+	const h = harness(run, policy, { land: counted.land, git: opts.git, qa: opts.qa });
+	return { repo, counted, policy, h, ...(await closeLane(h, repo, opts.settle, opts.risk, opts.title)) };
+}
+
+/** The Outcome card cannot be posted: the lane stays without a card for the next announce. */
+function failMergeCards(h: LaneHarness): void {
+	const post = h.transport.createMessage.bind(h.transport);
+	h.transport.createMessage = async (args) => {
+		if (args.content?.includes("머지 대기")) throw new Error("discord down");
+		return post(args);
+	};
 }
 
 /** The test home's config with lanes opening in the server channel `CHANNEL` (the DM has no lane channel of its own). */
@@ -206,12 +239,10 @@ describe("without taskAutoLand.review nothing changes (AC-1)", () => {
 		["no review key", { repos: [] as string[], maxRisk: "L2" as const }],
 		["no taskAutoLand at all", undefined],
 	])("%s: the reviewer is never run", async (_name, policyShape) => {
-		const repo = makeRepo(repos);
 		const fake = says("VERDICT: CLEAR");
-		const counted = countingLand();
-		const policy = policyShape === undefined ? undefined : { ...policyShape, repos: [repo] };
-		const h = harness(fake.run, policy, { land: counted.land });
-		const { lane } = await closeLane(h, repo);
+		const { h, lane, counted, policy } = await closedLane(fake.run, (repo) =>
+			policyShape === undefined ? undefined : { ...policyShape, repos: [repo] },
+		);
 		await h.manager.tick();
 		await h.settle();
 		expect(fake.calls).toHaveLength(0);
@@ -219,21 +250,17 @@ describe("without taskAutoLand.review nothing changes (AC-1)", () => {
 		// With the policy the lane lands as before; without it the card asks.
 		expect(counted.calls).toHaveLength(policy === undefined ? 0 : 1);
 		expect(cardPosts(h.transport, lane)).toHaveLength(1);
-		h.close();
 	});
 });
 
 describe("review before auto-merge", () => {
 	test("AC-2: CLEAR — one run in the worktree with --model and read-only tools, the receipt is stored, the lane lands once", async () => {
-		const repo = makeRepo(repos);
 		const seen: IsolationSeen[] = [];
 		const fake = fakeRunner((call) => {
 			seen.push(seeIsolation(call));
 			return { code: 0, stdout: "diff가 스펙을 충족한다.\nVERDICT: CLEAR\n", timedOut: false };
 		});
-		const counted = countingLand();
-		const h = harness(fake.run, { repos: [repo], maxRisk: "L2", review: REVIEW }, { land: counted.land });
-		const { lane, sha } = await closeLane(h, repo);
+		const { h, lane, sha, counted } = await closedLane(fake.run, reviewPolicy);
 		expect(fake.calls).toHaveLength(1);
 		const call = fake.calls[0] as ReviewCall;
 		// lane-review-isolation AC-2: the cwd is an empty directory under reviewsDir, never the worktree.
@@ -267,15 +294,11 @@ describe("review before auto-merge", () => {
 		await h.manager.tick();
 		await h.settle();
 		expect(fake.calls).toHaveLength(1);
-		h.close();
 	});
 
 	test("AC-3·AC-7·AC-12: BLOCK — no landing, the card asks and quotes the findings; the owner's 머지 still lands and the diff file goes", async () => {
-		const repo = makeRepo(repos);
 		const fake = says("src/a.ts:3 — 테스트를 지웠다\nVERDICT: BLOCK");
-		const counted = countingLand();
-		const h = harness(fake.run, { repos: [repo], maxRisk: "L2", review: REVIEW }, { land: counted.land });
-		const { lane, sha } = await closeLane(h, repo);
+		const { h, lane, sha, counted } = await closedLane(fake.run, reviewPolicy);
 		expect(fake.calls).toHaveLength(1);
 		expect(counted.calls).toHaveLength(0);
 		const blocked = requireLane(h, lane.name);
@@ -295,7 +318,6 @@ describe("review before auto-merge", () => {
 		expect(counted.calls).toHaveLength(1);
 		expect(requireLane(h, lane.name).meta.land?.state).toBe("landed");
 		expect(diffFiles(lane)).toEqual([]);
-		h.close();
 	});
 
 	test.each([
@@ -318,17 +340,13 @@ describe("review before auto-merge", () => {
 			"VERDICT 여러 줄",
 		],
 	])("AC-4: %s is inconclusive and nothing lands", async (_name, result, reason) => {
-		const repo = makeRepo(repos);
 		const fake = fakeRunner(() => result);
-		const counted = countingLand();
-		const h = harness(fake.run, { repos: [repo], maxRisk: "L2", review: REVIEW }, { land: counted.land });
-		const { lane, sha } = await closeLane(h, repo);
+		const { h, lane, sha, counted } = await closedLane(fake.run, reviewPolicy);
 		expect(fake.calls).toHaveLength(1);
 		expect(requireLane(h, lane.name).meta.review).toMatchObject({ sha, verdict: "inconclusive", reason });
 		expect(counted.calls).toHaveLength(0);
 		expect(requireLane(h, lane.name).meta.land?.state).toBe("pending");
 		expect(cardPosts(h.transport, lane)[0]?.content).toContain(`독립 리뷰 확인 불가(${reason})`);
-		h.close();
 	});
 
 	test("a receipt made on another omp major.minor is reviewed again after a restart; a patch bump is not", async () => {
@@ -340,15 +358,11 @@ describe("review before auto-merge", () => {
 			});
 		const repo = makeRepo(repos);
 		const fake = says("src/a.ts:1 — 범위 밖\nVERDICT: BLOCK");
-		const policy = { repos: [repo], maxRisk: "L2" as const, review: REVIEW };
+		const policy = reviewPolicy(repo);
 		try {
 			await bootRuntime({ omp: "omp 18.18.7", sourceDir: makeRepo(repos) });
 			const first = harness(fake.run, policy);
-			const post = first.transport.createMessage.bind(first.transport);
-			first.transport.createMessage = async (args) => {
-				if (args.content?.includes("머지 대기")) throw new Error("discord down");
-				return post(args);
-			};
+			failMergeCards(first);
 			const { lane } = await closeLane(first, repo);
 			expect(fake.calls).toHaveLength(1);
 			expect(requireLane(first, lane.name).meta.review?.runtime?.omp).toBe("omp 18.18.7");
@@ -357,11 +371,7 @@ describe("review before auto-merge", () => {
 			await bootRuntime({ omp: "omp 18.18.9", sourceDir: makeRepo(repos) });
 			const patched = harness(fake.run, policy);
 			patched.transport.setChannel({ id: rootIdOf(lane), type: 11, parentId: CHANNEL, guildId: GUILD });
-			const post2 = patched.transport.createMessage.bind(patched.transport);
-			patched.transport.createMessage = async (args) => {
-				if (args.content?.includes("머지 대기")) throw new Error("discord down");
-				return post2(args);
-			};
+			failMergeCards(patched);
 			await patched.manager.tick();
 			await patched.settle();
 			expect(fake.calls).toHaveLength(1);
@@ -378,7 +388,6 @@ describe("review before auto-merge", () => {
 			expect(
 				redone.history.some((entry) => entry.event === "review" && entry.detail?.includes("재검사(omp 18.18 → 18.19)")),
 			).toBe(true);
-			minor.close();
 		} finally {
 			await unknownRuntime();
 		}
@@ -387,14 +396,9 @@ describe("review before auto-merge", () => {
 	test("AC-5: a receipt for the same commit is not reviewed again when the lane is announced again after a restart", async () => {
 		const repo = makeRepo(repos);
 		const fake = says("src/a.ts:1 — 범위 밖\nVERDICT: BLOCK");
-		const policy = { repos: [repo], maxRisk: "L2" as const, review: REVIEW };
+		const policy = reviewPolicy(repo);
 		const first = harness(fake.run, policy);
-		// The Outcome card cannot be posted: the lane stays without a card for the next announce.
-		const post = first.transport.createMessage.bind(first.transport);
-		first.transport.createMessage = async (args) => {
-			if (args.content?.includes("머지 대기")) throw new Error("discord down");
-			return post(args);
-		};
+		failMergeCards(first);
 		const { lane, sha } = await closeLane(first, repo);
 		expect(fake.calls).toHaveLength(1);
 		expect(requireLane(first, lane.name).meta.review).toMatchObject({ sha, verdict: "BLOCK" });
@@ -413,16 +417,10 @@ describe("review before auto-merge", () => {
 		await second.manager.tick();
 		await second.settle();
 		expect(fake.calls).toHaveLength(1);
-		second.close();
 	});
 
 	test("AC-6: a receipt of another commit is no receipt; the auto request re-checks right before landing", async () => {
-		const repo = makeRepo(repos);
-		const fake = says("VERDICT: BLOCK");
-		const counted = countingLand();
-		const policy = { repos: [repo], maxRisk: "L2" as const, review: REVIEW };
-		const h = harness(fake.run, policy, { land: counted.land });
-		const { lane, sha } = await closeLane(h, repo);
+		const { h, lane, sha, counted, policy, repo } = await closedLane(says("VERDICT: BLOCK").run, reviewPolicy);
 		const clear = { sha, verdict: "CLEAR" as const, model: MODEL, at: 0, notes: "" };
 		const cleared = { ...lane, meta: { ...lane.meta, review: clear } };
 		expect(laneLandBlockers(cleared, policy, true, false)).toEqual([]);
@@ -440,11 +438,9 @@ describe("review before auto-merge", () => {
 		const after = requireLane(h, lane.name);
 		expect(after.meta.land).toMatchObject({ state: "pending" });
 		expect(after.meta.land?.requestedBy).toBeUndefined();
-		h.close();
 	});
 
 	test("AC-10: stop() aborts the running review and no receipt is stored", async () => {
-		const repo = makeRepo(repos);
 		const started = Promise.withResolvers<AbortSignal>();
 		const fake = fakeRunner(({ opts }) => {
 			const signal = opts.signal as AbortSignal;
@@ -453,9 +449,7 @@ describe("review before auto-merge", () => {
 			signal.addEventListener("abort", () => ended.resolve({ code: null, stdout: "", timedOut: false }));
 			return ended.promise;
 		});
-		const counted = countingLand();
-		const h = harness(fake.run, { repos: [repo], maxRisk: "L2", review: REVIEW }, { land: counted.land });
-		const { lane } = await closeLane(h, repo, false);
+		const { h, lane, counted } = await closedLane(fake.run, reviewPolicy, { settle: false });
 		const signal = await started.promise;
 		expect(signal.aborted).toBe(false);
 		h.manager.stop();
@@ -466,20 +460,16 @@ describe("review before auto-merge", () => {
 		expect(after.history.some((entry) => entry.event === "review")).toBe(false);
 		expect(counted.calls).toHaveLength(0);
 		expect(cardPosts(h.transport, lane)).toHaveLength(0);
-		h.close();
 	});
 
 	test("AC-11: the tick returns while the review runs; the result then lands the lane", async () => {
-		const repo = makeRepo(repos);
 		const called = Promise.withResolvers<void>();
 		const answer = Promise.withResolvers<RunProcessResult>();
 		const fake = fakeRunner(() => {
 			called.resolve();
 			return answer.promise;
 		});
-		const counted = countingLand();
-		const h = harness(fake.run, { repos: [repo], maxRisk: "L2", review: REVIEW }, { land: counted.land });
-		const { lane } = await closeLane(h, repo, false);
+		const { h, lane, counted } = await closedLane(fake.run, reviewPolicy, { settle: false });
 		await called.promise;
 		await h.manager.tick();
 		await h.manager.tick();
@@ -491,13 +481,9 @@ describe("review before auto-merge", () => {
 		await h.settle();
 		expect(counted.calls).toHaveLength(1);
 		expect(requireLane(h, lane.name).meta.land?.state).toBe("landed");
-		h.close();
 	});
 
 	test("AC-11·AC-12: after !reopen the second review diffs from merge-base <baseBranch> <sha>, not from the old claim; reopen drops the receipt and diff file", async () => {
-		const repo = makeRepo(repos);
-		const base = git(repo, "symbolic-ref", "--short", "HEAD");
-		const forkPoint = git(repo, "rev-parse", "HEAD");
 		const calls: string[][] = [];
 		const recording: GitRunner = (args) => {
 			calls.push(args);
@@ -505,13 +491,10 @@ describe("review before auto-merge", () => {
 		};
 		let verdict = "VERDICT: BLOCK";
 		const fake = fakeRunner(() => ({ code: 0, stdout: verdict, timedOut: false }));
-		const counted = countingLand();
-		const h = harness(
-			fake.run,
-			{ repos: [repo], maxRisk: "L2", review: REVIEW },
-			{ git: recording, land: counted.land },
-		);
-		const { lane, sha: first } = await closeLane(h, repo);
+		const { h, lane, sha: first, counted, repo } = await closedLane(fake.run, reviewPolicy, { git: recording });
+		// The BLOCK left the repository untouched: its branch and head are the lane's fork point.
+		const base = git(repo, "symbolic-ref", "--short", "HEAD");
+		const forkPoint = git(repo, "rev-parse", "HEAD");
 		// The review took its diff file away itself; a leftover of a killed daemon is what the reopen drops.
 		expect(diffFiles(lane)).toEqual([]);
 		mkdirSync(reviewsDir(), { recursive: true });
@@ -543,14 +526,10 @@ describe("review before auto-merge", () => {
 		expect(prompt).toContain("a.txt");
 		expect(prompt).toContain("b.txt");
 		expect(counted.calls).toHaveLength(1);
-		h.close();
 	});
 
 	test("AC-12: a discarded lane's diff file is gone", async () => {
-		const repo = makeRepo(repos);
-		const fake = says("VERDICT: BLOCK");
-		const h = harness(fake.run, { repos: [repo], maxRisk: "L2", review: REVIEW });
-		const { lane, sha } = await closeLane(h, repo);
+		const { h, lane, sha } = await closedLane(says("VERDICT: BLOCK").run, reviewPolicy);
 		expect(diffFiles(lane)).toEqual([]);
 		// lane-review-isolation AC-6: a leftover diff, overlay and cwd (a killed daemon's) go with it, the cwd recursively.
 		const leftover = reviewIsolationPaths(reviewsDir(), lane, sha);
@@ -562,14 +541,10 @@ describe("review before auto-merge", () => {
 		expect((await h.manager.discard(lane.name)).handled).toBe(true);
 		expect(requireLane(h, lane.name).meta.land?.state).toBe("discarded");
 		expect(diffFiles(lane)).toEqual([]);
-		h.close();
 	});
 
 	test("AC-12 (r45 F6): discarding lane `foo` leaves lane `foo-bar`'s review files alone", async () => {
-		const repo = makeRepo(repos);
-		const fake = says("VERDICT: BLOCK");
-		const h = harness(fake.run, { repos: [repo], maxRisk: "L2", review: REVIEW });
-		const { lane, sha } = await closeLane(h, repo, true, "L2", "foo");
+		const { h, lane, sha } = await closedLane(says("VERDICT: BLOCK").run, reviewPolicy, { title: "foo" });
 		expect(lane.name).toBe("foo");
 		// A legacy lane predates laneId, so its review files are named by lane name.
 		h.store.patchLane(lane.name, undefined, { laneId: undefined });
@@ -597,14 +572,12 @@ describe("review before auto-merge", () => {
 			].sort(),
 		);
 		expect(readFileSync(join(reviewsDir(), `foo-bar-${otherSha}.cwd`, "sub", "f"), "utf8")).toBe("x");
-		h.close();
 	});
 });
 
 describe("run QA after the review", () => {
 	const QA_MODEL = "zai/test-qa:high";
 	const CLEAR = "스펙 충족\nCONFIDENCE: 0.90\nVERDICT: CLEAR";
-	const qaDir = (): string => join(home.dir, "qa-worktrees");
 	const isQa = (call: ReviewCall): boolean => argOf(call.cmd, "--model") === QA_MODEL;
 	const pass = (finding = "bun test 통과"): RunProcessResult => ({
 		code: 0,
@@ -626,15 +599,6 @@ describe("run QA after the review", () => {
 			review: { ...REVIEW, confident: { maxRisk: "L3", minConfidence: 0.8 } },
 			...(withQa ? { qa: { minRisk: "L3" as const, overlay: qaOverlay(), model: QA_MODEL, timeoutMs: 60_000 } } : {}),
 		};
-	}
-
-	function qaHarness(run: ProcessRunner, policy: AutoLandPolicy, land?: LandLane): LaneHarness {
-		return laneHarness(home.dir, {
-			...(land === undefined ? {} : { land }),
-			autoLandPolicy: () => policy,
-			reviewer: { ompBin: "/bin/omp-fake", systemPromptAppendix: "FLOORS", reviewsDir: reviewsDir(), run },
-			qaWorktreesDir: qaDir(),
-		});
 	}
 
 	/** Linked worktrees of `repo` as `git worktree list` names them. */
@@ -664,7 +628,7 @@ describe("run QA after the review", () => {
 		});
 		const counted = countingLand();
 		const policy = qaPolicy(repo);
-		h = qaHarness(fake.run, policy, counted.land);
+		h = harness(fake.run, policy, { land: counted.land, qa: true });
 		const { lane, sha } = await closeLane(h, repo, true, "L3");
 		// AC-5: review → CLEAR → QA → PASS → merge, in one go.
 		expect(order).toEqual(["review", "qa"]);
@@ -704,7 +668,6 @@ describe("run QA after the review", () => {
 		await h.manager.tick();
 		await h.settle();
 		expect(fake.calls).toHaveLength(2);
-		h.close();
 	});
 
 	test.each([
@@ -718,12 +681,8 @@ describe("run QA after the review", () => {
 	] as const)(
 		"AC-2·AC-6: %s holds the merge, the copy goes, the lane worktree is untouched",
 		async (_name, answer, reason) => {
-			const repo = makeRepo(repos);
 			const fake = fakeRunner((call) => (isQa(call) ? { ...answer } : { code: 0, stdout: CLEAR, timedOut: false }));
-			const counted = countingLand();
-			const policy = qaPolicy(repo);
-			const h = qaHarness(fake.run, policy, counted.land);
-			const { lane, sha } = await closeLane(h, repo, true, "L3");
+			const { h, lane, sha, counted, policy, repo } = await closedLane(fake.run, qaPolicy, { qa: true, risk: "L3" });
 			expect(fake.calls.filter(isQa)).toHaveLength(1);
 			const after = requireLane(h, lane.name);
 			expect(after.meta.qa?.sha).toBe(sha);
@@ -742,7 +701,6 @@ describe("run QA after the review", () => {
 			await h.manager.tick();
 			await h.settle();
 			expect(fake.calls.filter(isQa)).toHaveLength(1);
-			h.close();
 		},
 	);
 
@@ -750,40 +708,30 @@ describe("run QA after the review", () => {
 		["an L2 lane with qa set", "L2" as const, true],
 		["an L3 lane without qa", "L3" as const, false],
 	])("AC-4: %s is never QA'd and lands on its review alone", async (_name, risk, withQa) => {
-		const repo = makeRepo(repos);
-		const fake = fakeRunner(() => ({ code: 0, stdout: CLEAR, timedOut: false }));
-		const counted = countingLand();
-		const policy = qaPolicy(repo, withQa);
-		const h = qaHarness(fake.run, policy, counted.land);
-		const { lane } = await closeLane(h, repo, true, risk);
+		const fake = says(CLEAR);
+		const { h, lane, counted } = await closedLane(fake.run, (repo) => qaPolicy(repo, withQa), { qa: true, risk });
 		expect(fake.calls).toHaveLength(1);
 		expect(fake.calls.filter(isQa)).toHaveLength(0);
 		const after = requireLane(h, lane.name);
 		expect(after.meta.qa).toBeUndefined();
 		expect(counted.calls).toHaveLength(1);
 		expect(cardPosts(h.transport, lane)[0]?.content).not.toContain("실행 QA");
-		h.close();
 	});
 
 	test("AC-5: an L4 (unreviewable) lane is neither reviewed nor QA'd and asks for its risk only", async () => {
-		const repo = makeRepo(repos);
 		const fake = says(CLEAR);
-		const counted = countingLand();
-		const h = qaHarness(fake.run, qaPolicy(repo), counted.land);
-		const { lane } = await closeLane(h, repo, true, "L4");
+		const { h, lane, counted } = await closedLane(fake.run, qaPolicy, { qa: true, risk: "L4" });
 		expect(fake.calls).toHaveLength(0);
 		expect(counted.calls).toHaveLength(0);
 		const text = cardPosts(h.transport, lane)[0]?.content ?? "";
 		expect(text).toContain("자동 머지 안 함: 위험 L4 > L2");
 		expect(text).not.toContain("실행 QA");
-		h.close();
 	});
 
 	test.each([
 		["the owner's 머지", "land"],
 		["폐기", "discard"],
 	] as const)("AC-7: %s during the QA aborts it; no receipt is written and the copy goes", async (_name, action) => {
-		const repo = makeRepo(repos);
 		const started = Promise.withResolvers<string>();
 		const aborted: boolean[] = [];
 		const fake = fakeRunner((call) => {
@@ -798,9 +746,7 @@ describe("run QA after the review", () => {
 			started.resolve(call.opts.cwd ?? "");
 			return ended.promise;
 		});
-		const counted = countingLand();
-		const h = qaHarness(fake.run, qaPolicy(repo), counted.land);
-		const { lane } = await closeLane(h, repo, false, "L3");
+		const { h, lane, repo } = await closedLane(fake.run, qaPolicy, { qa: true, settle: false, risk: "L3" });
 		const copy = await started.promise;
 		expect(existsSync(copy)).toBe(true);
 		const outcome =
@@ -815,7 +761,6 @@ describe("run QA after the review", () => {
 		expect(existsSync(copy)).toBe(false);
 		expect(worktreeList(repo)).not.toContain(copy);
 		expect(h.logs.some((line) => line.includes("lane_qa_stopped"))).toBe(true);
-		h.close();
 	});
 
 	test("AC-7: a receipt whose lane moved to another sha meanwhile is dropped", async () => {
@@ -828,7 +773,7 @@ describe("run QA after the review", () => {
 			return pass();
 		});
 		const counted = countingLand();
-		h = qaHarness(fake.run, qaPolicy(repo), counted.land);
+		h = harness(fake.run, qaPolicy(repo), { land: counted.land, qa: true });
 		const { lane } = await closeLane(h, repo, true, "L3");
 		expect(fake.calls.filter(isQa)).toHaveLength(1);
 		const after = requireLane(h, lane.name);
@@ -836,7 +781,6 @@ describe("run QA after the review", () => {
 		expect(h.logs.some((line) => line.includes("lane_qa_stale"))).toBe(true);
 		expect(counted.calls).toHaveLength(0);
 		expect(leftCopies()).toEqual([]);
-		h.close();
 	});
 
 	test("AC-7: copies left in qa-worktrees are removed when the manager starts, from disk and git's list", async () => {
@@ -849,11 +793,10 @@ describe("run QA after the review", () => {
 		const broken = join(qaDir(), "not-a-worktree");
 		mkdirSync(broken);
 		expect(worktreeList(repo)).toContain(leftover);
-		const h = qaHarness(says(CLEAR).run, qaPolicy(repo));
+		const h = harness(says(CLEAR).run, qaPolicy(repo), { qa: true });
 		await h.settle();
 		expect(leftCopies()).toEqual([]);
 		expect(worktreeList(repo)).not.toContain(leftover);
-		h.close();
 	});
 
 	test("parseQaVerdict: the last line only; a closing fence is skipped; findings are capped and redacted", () => {
@@ -879,11 +822,8 @@ describe("run QA after the review", () => {
 	});
 
 	test("AC-3: a receipt of the previous claim commit holds the lane as 실행 QA 없음", async () => {
-		const repo = makeRepo(repos);
 		const fake = fakeRunner((call) => (isQa(call) ? pass() : { code: 0, stdout: CLEAR, timedOut: false }));
-		const policy = qaPolicy(repo);
-		const h = qaHarness(fake.run, policy, countingLand().land);
-		const { lane, sha } = await closeLane(h, repo, false, "L3");
+		const { h, lane, sha, policy } = await closedLane(fake.run, qaPolicy, { qa: true, settle: false, risk: "L3" });
 		h.close();
 		const next = "e".repeat(40);
 		const reclaimed: LaneRow = {
@@ -931,49 +871,47 @@ describe("reviewLane: the prompt and the diff file (AC-8)", () => {
 		},
 	});
 
-	function fakeGit(diff: string): { git: GitRunner; calls: string[][] } {
-		const calls: string[][] = [];
-		return {
-			calls,
-			git: async (args) => {
-				calls.push(args);
-				if (args.includes("merge-base")) return { code: 0, stdout: `${"a".repeat(40)}\n`, stderr: "" };
-				if (args.includes("--stat")) return { code: 0, stdout: " a.ts | 1 +\n", stderr: "" };
-				return { code: 0, stdout: diff, stderr: "" };
-			},
+	/** `reviewLane` of `lane()` for 1 s with `run` as the reviewer and a fake git whose diff is `diff`; `over` replaces deps. */
+	function review(
+		run: ProcessRunner,
+		{
+			diff = "+x\n",
+			over = {},
+			...input
+		}: { diff?: string; over?: Partial<LaneReviewDeps>; lane?: LaneRow; signal?: AbortSignal } = {},
+	) {
+		const git: GitRunner = async (args) => {
+			if (args.includes("merge-base")) return { code: 0, stdout: `${"a".repeat(40)}\n`, stderr: "" };
+			if (args.includes("--stat")) return { code: 0, stdout: " a.ts | 1 +\n", stderr: "" };
+			return { code: 0, stdout: diff, stderr: "" };
 		};
+		return reviewLane(
+			{ lane: lane(), model: MODEL, timeoutMs: 1000, ...input },
+			{
+				ompBin: "/bin/omp-fake",
+				systemPromptAppendix: "FLOORS",
+				reviewsDir: reviewsDir(),
+				headOf: async () => ({ sha: SHA, clean: true }),
+				now: () => 1,
+				git,
+				run,
+				...over,
+			},
+		);
 	}
-
-	const deps = (git: GitRunner, run: ProcessRunner) => ({
-		ompBin: "/bin/omp-fake",
-		systemPromptAppendix: "FLOORS",
-		reviewsDir: reviewsDir(),
-		headOf: async () => ({ sha: SHA, clean: true }),
-		now: () => 1,
-		git,
-		run,
-	});
 
 	test("omp-isolation AC-2: the reviewer runs in the bot's ompProfile, without the inherited agent dir", async () => {
 		const fake = says("VERDICT: CLEAR");
-		await reviewLane(
-			{ lane: lane(), model: MODEL, timeoutMs: 1000 },
-			{
-				...deps(fakeGit("+x\n").git, fake.run),
-				ompProfile: "jabbu",
-				inheritedEnv: { PATH: "/usr/bin", PI_CODING_AGENT_DIR: "/custom/agent" },
-			},
-		);
+		await review(fake.run, {
+			over: { ompProfile: "jabbu", inheritedEnv: { PATH: "/usr/bin", PI_CODING_AGENT_DIR: "/custom/agent" } },
+		});
 		expect(fake.calls[0]?.opts.env?.OMP_PROFILE).toBe("jabbu");
 		expect(fake.calls[0]?.opts.env).not.toHaveProperty("PI_CODING_AGENT_DIR");
 	});
 
 	test("the four sections come in order: spec → diff → checks → the lane's report", async () => {
 		const fake = says("VERDICT: CLEAR");
-		const receipt = await reviewLane(
-			{ lane: lane(), model: MODEL, timeoutMs: 1000 },
-			deps(fakeGit("+marker-line\n").git, fake.run),
-		);
+		const receipt = await review(fake.run, { diff: "+marker-line\n" });
 		expect(receipt.verdict).toBe("CLEAR");
 		const prompt = fake.calls[0]?.cmd.at(-1) ?? "";
 		const at = [
@@ -1005,7 +943,7 @@ describe("reviewLane: the prompt and the diff file (AC-8)", () => {
 			return { code: 0, stdout: "VERDICT: CLEAR", timedOut: false };
 		});
 		const big = `${"+x\n".repeat(30_000)}+tail-marker\n`;
-		await reviewLane({ lane: lane(), model: MODEL, timeoutMs: 1000 }, deps(fakeGit(big).git, fake.run));
+		await review(fake.run, { diff: big });
 		const prompt = fake.calls[0]?.cmd.at(-1) ?? "";
 		expect(prompt).toContain(path);
 		expect(prompt).not.toContain("tail-marker");
@@ -1051,7 +989,7 @@ describe("reviewLane: the prompt and the diff file (AC-8)", () => {
 			seen.push(seeIsolation(call));
 			return { code: 0, stdout: "VERDICT: CLEAR", timedOut: false };
 		});
-		await reviewLane({ lane: lane(), model: MODEL, timeoutMs: 1000 }, deps(fakeGit("+x\n").git, fake.run));
+		await review(fake.run);
 		expect(fake.calls).toHaveLength(1);
 		const path = join(reviewsDir(), `L-20270115-01-${SHA.slice(0, 12)}.omp.yml`);
 		expect(seen[0]?.configPath).toBe(path);
@@ -1072,10 +1010,7 @@ describe("reviewLane: the prompt and the diff file (AC-8)", () => {
 
 	test("lane-review-isolation AC-5: the prompt names the worktree's absolute path and tells grep·glob to pass it as path", async () => {
 		const fake = says("VERDICT: CLEAR");
-		await reviewLane(
-			{ lane: lane({ worktree: "/abs/work/tree-1" }), model: MODEL, timeoutMs: 1000 },
-			deps(fakeGit("+x\n").git, fake.run),
-		);
+		await review(fake.run, { lane: lane({ worktree: "/abs/work/tree-1" }) });
 		const prompt = fake.calls[0]?.cmd.at(-1) ?? "";
 		expect(prompt).toContain("/abs/work/tree-1의 파일을 read·grep·glob으로 확인");
 		expect(prompt).toContain("grep·glob을 부를 때는 path에 반드시 위 worktree 절대경로(/abs/work/tree-1)를 넘겨라");
@@ -1105,10 +1040,7 @@ describe("reviewLane: the prompt and the diff file (AC-8)", () => {
 			}
 			return end();
 		});
-		const receipt = await reviewLane(
-			{ lane: lane(), model: MODEL, timeoutMs: 1000, signal: abort.signal },
-			deps(fakeGit("+x\n").git, fake.run),
-		);
+		const receipt = await review(fake.run, { signal: abort.signal });
 		expect(fake.calls).toHaveLength(1);
 		expect(receipt.verdict).toBe(verdict);
 		expect(existsSync(isolation.configPath)).toBe(false);
@@ -1119,12 +1051,12 @@ describe("reviewLane: the prompt and the diff file (AC-8)", () => {
 	test("no merge-base and a worktree off the claim are inconclusive without running the reviewer", async () => {
 		const fake = says("VERDICT: CLEAR");
 		const noBase: GitRunner = async () => ({ code: 1, stdout: "", stderr: "fatal" });
-		const lost = await reviewLane({ lane: lane(), model: MODEL, timeoutMs: 1000 }, deps(noBase, fake.run));
+		const lost = await review(fake.run, { over: { git: noBase } });
 		expect(lost).toMatchObject({ verdict: "inconclusive", reason: "diff 기준점 없음", sha: SHA });
-		const moved = await reviewLane(
-			{ lane: lane(), model: MODEL, timeoutMs: 1000 },
-			{ ...deps(fakeGit("").git, fake.run), headOf: async () => ({ sha: "d".repeat(40), clean: true }) },
-		);
+		const moved = await review(fake.run, {
+			diff: "",
+			over: { headOf: async () => ({ sha: "d".repeat(40), clean: true }) },
+		});
 		expect(moved.verdict).toBe("inconclusive");
 		expect(fake.calls).toHaveLength(0);
 	});
@@ -1155,17 +1087,14 @@ describe("review confidence", () => {
 	});
 
 	test("AC-3: the prompt asks for the CONFIDENCE line; the receipt keeps its value and notes drop the line", async () => {
-		const repo = makeRepo(repos);
 		const fake = says("지적 없음\nCONFIDENCE: 0.8\nVERDICT: BLOCK");
-		const h = harness(fake.run, { repos: [repo], maxRisk: "L2", review: REVIEW });
-		const { lane, sha } = await closeLane(h, repo);
+		const { h, lane, sha } = await closedLane(fake.run, reviewPolicy);
 		expect(fake.calls[0]?.cmd.at(-1)).toContain("마지막 줄 바로 위에는 `CONFIDENCE: <0.00~1.00>` 한 줄을 쓴다.");
 		const after = requireLane(h, lane.name);
 		expect(after.meta.review).toMatchObject({ sha, verdict: "BLOCK", confidence: 0.8, notes: "지적 없음" });
 		expect(after.history.some((entry) => entry.event === "review" && entry.detail === `BLOCK 0.80 · ${MODEL}`)).toBe(
 			true,
 		);
-		h.close();
 	});
 
 	test("AC-4: only the reviewer's overlay turns the model fallback off; the isolation overlay keeps it", () => {
@@ -1178,44 +1107,52 @@ describe("review confidence", () => {
 });
 
 describe("through the daemon: #autoLandPolicy hands taskAutoLand.review to the lanes (AC-12)", () => {
-	test("the configured model and the default timeout reach the reviewer", async () => {
+	/** A started daemon whose `taskAutoLand` reviews a fixture repo's lanes with `review` by `run`; landings succeed. */
+	async function reviewDaemon(run: ProcessRunner, review: NonNullable<JabbuConfig["taskAutoLand"]>["review"]) {
 		const repo = makeRepo(repos);
 		const transport = new WaitingDiscordTransport();
 		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-		const called = Promise.withResolvers<ReviewCall>();
-		const fake = fakeRunner((call) => {
-			called.resolve(call);
-			return { code: 0, stdout: "VERDICT: CLEAR", timedOut: false };
-		});
 		const sessions = new FakeSessionStore();
 		const clock = { now: () => Date.now() };
 		const daemon = testDaemon({
-			config: {
-				...laneConfig(),
-				taskAutoLand: { repos: [repo], review: { model: "daemon/model" } },
-			},
+			config: { ...laneConfig(), taskAutoLand: { repos: [repo], review } },
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: () => {}, clock, redact }),
 			landLane: async () => ({ state: "landed", preSha: "unknown" }),
-			laneReviewRun: fake.run,
+			laneReviewRun: run,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		daemons.push(daemon);
 		await daemon.start();
 		const signal = new AbortController().signal;
 		const start = daemon.hostToolsFor(`discord/dm/${OWNER_DM}`).find((tool) => tool.name === "jabbu_work_start");
-		await start?.execute(
-			{ title: "daemon-review", cwd: repo, brief: "데몬 브리프", acceptance: [CHECK_A], risk: "L2" },
-			{ signal },
-		);
-		const lane = daemon.store.getLane("daemon-review");
-		if (lane === undefined) throw new Error("no lane");
+		/** Starts lane `title` by `jabbu_work_start`, commits `a.txt` in it and claims it by `jabbu_claim_done`. */
+		const closeWith = async (title: string, risk: string | undefined, brief = `${title} 브리프`): Promise<LaneRow> => {
+			await start?.execute(
+				{ title, cwd: repo, brief, acceptance: [CHECK_A], ...(risk === undefined ? {} : { risk }) },
+				{ signal },
+			);
+			const lane = daemon.store.getLane(title);
+			if (lane === undefined) throw new Error(`no lane ${title}`);
+			commitIn(lane.cwd, "a.txt");
+			const claim = daemon.hostToolsFor(lane.originKey).find((tool) => tool.name === "jabbu_claim_done");
+			expect(await claim?.execute({ repo: lane.cwd, commit: "HEAD", summary: "a.txt 추가" }, { signal })).toContain(
+				"검증 통과",
+			);
+			return lane;
+		};
+		return { daemon, transport, closeWith };
+	}
+
+	test("the configured model and the default timeout reach the reviewer", async () => {
+		const called = Promise.withResolvers<ReviewCall>();
+		const fake = fakeRunner((call) => {
+			called.resolve(call);
+			return { code: 0, stdout: "VERDICT: CLEAR", timedOut: false };
+		});
+		const { daemon, transport, closeWith } = await reviewDaemon(fake.run, { model: "daemon/model" });
+		const lane = await closeWith("daemon-review", "L2", "데몬 브리프");
 		expect(lane.meta.brief).toBe("데몬 브리프");
-		commitIn(lane.cwd, "a.txt");
-		const claim = daemon.hostToolsFor(lane.originKey).find((tool) => tool.name === "jabbu_claim_done");
-		expect(await claim?.execute({ repo: lane.cwd, commit: "HEAD", summary: "a.txt 추가" }, { signal })).toContain(
-			"검증 통과",
-		);
 		const call = await called.promise;
 		expect(argOf(call.cmd, "--model")).toBe("daemon/model");
 		expect(call.opts.timeoutMs).toBe(600_000);
@@ -1230,48 +1167,11 @@ describe("through the daemon: #autoLandPolicy hands taskAutoLand.review to the l
 	});
 
 	test("review confidence AC-7: review.confident reaches the lanes — explicit L3 is reviewed and auto-merged on CLEAR 0.90; no risk and L4 ask unreviewed", async () => {
-		const repo = makeRepo(repos);
-		const transport = new WaitingDiscordTransport();
-		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-		const fake = fakeRunner(() => ({ code: 0, stdout: "확인함\nCONFIDENCE: 0.90\nVERDICT: CLEAR", timedOut: false }));
-		const sessions = new FakeSessionStore();
-		const clock = { now: () => Date.now() };
-		const landed: string[] = [];
-		const daemon = testDaemon({
-			config: {
-				...laneConfig(),
-				taskAutoLand: {
-					repos: [repo],
-					review: { model: "daemon/model", confident: { maxRisk: "L3", minConfidence: 0.85 } },
-				},
-			},
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: () => {}, clock, redact }),
-			landLane: async (request) => {
-				landed.push(request.branch);
-				return { state: "landed", preSha: "unknown" };
-			},
-			laneReviewRun: fake.run,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		const fake = says("확인함\nCONFIDENCE: 0.90\nVERDICT: CLEAR");
+		const { daemon, transport, closeWith } = await reviewDaemon(fake.run, {
+			model: "daemon/model",
+			confident: { maxRisk: "L3", minConfidence: 0.85 },
 		});
-		daemons.push(daemon);
-		await daemon.start();
-		const signal = new AbortController().signal;
-		const start = daemon.hostToolsFor(`discord/dm/${OWNER_DM}`).find((tool) => tool.name === "jabbu_work_start");
-		const closeWith = async (title: string, risk: string | undefined): Promise<LaneRow> => {
-			await start?.execute(
-				{ title, cwd: repo, brief: `${title} 브리프`, acceptance: [CHECK_A], ...(risk === undefined ? {} : { risk }) },
-				{ signal },
-			);
-			const lane = daemon.store.getLane(title);
-			if (lane === undefined) throw new Error(`no lane ${title}`);
-			commitIn(lane.cwd, "a.txt");
-			const claim = daemon.hostToolsFor(lane.originKey).find((tool) => tool.name === "jabbu_claim_done");
-			expect(await claim?.execute({ repo: lane.cwd, commit: "HEAD", summary: "a.txt 추가" }, { signal })).toContain(
-				"검증 통과",
-			);
-			return lane;
-		};
 
 		const unrated = await closeWith("confident-none", undefined);
 		expect(unrated.meta.risk).toBeUndefined();

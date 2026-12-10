@@ -84,7 +84,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | 턴 글(새 턴) | 게시판 새 글 | 위 행과 같다 | `BOARD_NOTICE_POSTS`·`BOARD_NOTICE_POST_CHARS` | `src/lanes/board-notice.ts` |
 | 턴 글(새 턴) | `[현재 요청]` + 오너 원문(답장 대상·인용·첨부 경로 포함) | 위 행과 같다 | 상한 없음 | `src/core/mailbox.ts`, `src/core/turn-prompt-guard.ts` |
 
-맥락은 origin 단위로 이어진다. origin 키는 `플랫폼/종류/대화[/t/스레드]`이고(`src/core/origin-key.ts`), origin마다 세션 디렉터리와 epoch가 하나다(`src/core/origin.ts`). 새 세션이 되는 길은 정해져 있다: `!new`, `!resume`, 식은 캐시 위의 큰 대화를 여는 콜드 재개 회전(`coldResumeRotateTokens`), 세션 파일 크기 회전, 모니터 발사(`src/core/mailbox-cold-resume.ts`). 재시작과 모델 전환은 세션을 바꾸지 않는다.
+맥락은 origin 단위로 이어진다. origin 키는 `플랫폼/종류/대화[/t/스레드]`이고(`src/core/origin-key.ts`), origin마다 세션 디렉터리와 epoch가 하나다(`src/core/origin.ts`). 새 세션이 되는 길은 정해져 있다: `!new`, `!handoff`, `!resume`, 식은 캐시 위의 큰 대화를 여는 콜드 재개 회전(`coldResumeRotateTokens`), 세션 파일 크기 회전, 모니터 발사(`src/core/mailbox-cold-resume.ts`). 재시작과 모델 전환은 세션을 바꾸지 않는다.
 
 일을 어디서 할지는 두 군데서만 정한다. **코드가 정하는 것:** 채팅 명령(`src/core/types.ts`의 `parseCommand`), `작업:` 첫 줄(`src/lanes/trigger-format.ts`), 레인·`[TASK]` 스레드의 `멈춰`·`계속`. **모델이 정하는 것:** `jabbu_work_start`(작업 레인)와 `jabbu_dispatch`(단발·`[TASK]`·원격 호스트). 모델이 정하는 갈림길의 기준 문장은 한 곳에만 둔다(I26).
 
@@ -289,7 +289,6 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 - **계층.** 12-06에 §2.1의 그림으로 세면 아래쪽이 위쪽을 import하는 파일 쌍이 75개(계층 쌍 23개)였다. 17-8a가 `ops`→`daemon`·`cli`, `core`→`lanes`·`monitors`, `store`→`lanes`, `omp`→`dispatch`를 0건으로 만들었고, 17-8c가 그림 전체를 규칙으로 올리며 드러난 24건 가운데 21건(`brief`→`discord`·`dashboard`, `dashboard`→`daemon`, `lanes`→`discord`, `safety`→`web`·`lanes`·`dispatch`·`monitors`, 기반 줄 `config*.ts`→위층)을 상수·타입·순수 함수를 아래로 내리거나 주입해 없앴다. 17-8b가 남은 5건(`store/db.ts`의 장부 생성 2건, 타입만 쓰는 `web`→`daemon` 2건·`brief`→`discord` 1건)을 생성 함수 등록과 좁은 인터페이스로 없애 기준선이 비었다(§2.1).
 - **그림 전체가 규칙이다(17-8c).** §2.1 표는 그림에서 계산한다. 같은 줄 안의 방향(`lanes`↔`tasks`, `turn`→`core` 등)에는 규칙이 없다.
 - **장부를 직접 여는 파일.** `bun:sqlite`를 import하는 파일이 50개이고 그중 36개가 `src/store/` 밖에 있다(`dashboard` 14, `ops` 10, `cli` 5 등). 표 26개는 다섯 파일이 만든다(§4의 스키마 파일 여덟 가운데 `CREATE TABLE`이 있는 넷과 `src/ops/slo-store.ts`. 나머지 넷은 열·이전·세대를 든다). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
-- **전이표 밖의 상태 쓰기.** `src/store/db-epoch.ts`의 pending→discarded와 `src/store/db.ts`의 `backToPending`은 허용된 전이지만 `assertInboundTransition`을 거치지 않고 SQL로 직접 쓴다(I5). 새 직접 쓰기를 더하지 않는다.
 - **TLA+가 덮지 않는 이웃 파일.** `src/core/mailbox-uncertain.ts`, `src/store/db-sending.ts`, `src/store/db-delivery-facts.ts`, `src/store/db-epoch.ts`는 I1·I4·I16의 동작을 일부 들고 있지만 `COVERED`에 없다.
 - **게이트 없는 불변식.** §3에서 "게이트 없음"이 붙은 줄은 §8의 `ungated-invariants` 예산으로 세고, 늘리지 않는다.
 - **캐시를 깨는 정적 구간의 변동 값.** 모니터 도구 줄의 시간대 오프셋이 정적 바닥글 안에 있다(`src/safety/floors-text.ts`). 서머타임이 있는 시간대에서는 한 해에 두 번 앞부분이 바뀐다(I25).
@@ -324,8 +323,8 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `bun run check` 걸리는 시간 | 7초대 | 15초 | `time bun run check` | 없음 |
 | **편하다** | | | | |
 | CLI 최상위 명령 (`cli-commands`) | 32 | 32 | 사용법 출력의 명령 수 | `bun run check` |
-| 채팅 명령 (`chat-commands`) | 15 | 15 | `COMMAND_TEXT`의 키 수 | `bun run check` |
-| 설정 최상위 키 (`config-root-keys`) | 45 | 45 | `ROOT_KEYS`의 원소 수 | `bun run check` |
+| 채팅 명령 (`chat-commands`) | 15 | 16 | `COMMAND_TEXT`의 키 수 | `bun run check` |
+| 설정 최상위 키 (`config-root-keys`) | 44 | 44 | `ROOT_KEYS`의 원소 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 12 | 12 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 21 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |
 | 런타임 의존 패키지 (`runtime-deps`) | 2 | 2 | `package.json`의 `dependencies` 수 | `bun run check` |

@@ -9,12 +9,12 @@ import { dispatchNewTaskSpec, type NewTaskSpecDispatchInput } from "../src/dispa
 import { referencesLocalWorkspace, runSimpleWithOffload } from "../src/dispatch/simple-remote";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { type LaneQaDeps, qaDepsOf, runQa } from "../src/lanes/qa";
-import { attachRemoteQa } from "../src/lanes/qa-remote";
+import { attachRemoteQa, type RemoteQaDeps } from "../src/lanes/qa-remote";
 import { sweepStaleRemoteQa } from "../src/lanes/qa-remote-sweep";
 import { type GateSubject, REVIEW_OVERLAY_YAML } from "../src/lanes/review";
 import { bootRuntime, currentRuntime, overlayHash, receiptStale } from "../src/lanes/runtime";
 import type { GitRunner } from "../src/lanes/verify";
-import type { ProcessRunner } from "../src/omp/process-runner-types";
+import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import { createHostHealthCache } from "../src/ops/host-health";
 import { createRemoteProbeCache } from "../src/ops/remote-capacity";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
@@ -70,6 +70,233 @@ const node3Host: DispatchHostConfig = {
 	repos: {},
 };
 
+/** node2 alone, mapping `repo` to /remote/node2/repo; `maxWorkers` (when given) caps its pool. */
+const node2Only = (repo: string, maxWorkers?: number): Record<string, DispatchHostConfig> => ({
+	node2: {
+		...node2Host,
+		...(maxWorkers === undefined ? {} : { pool: { ...node2Host.pool, enabled: true, maxWorkers } }),
+		repos: { [repo]: "/remote/node2/repo" },
+	},
+});
+
+const ok = (stdout = ""): RunProcessResult => ({ code: 0, stdout, stderr: "", timedOut: false });
+const failed = (code: number, stderr: string, stdout = ""): RunProcessResult => ({
+	code,
+	stdout,
+	stderr,
+	timedOut: false,
+});
+
+const unquote = (word: string): string => (word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word);
+/** The script an ssh argv runs on the host: its last word, unquoted. */
+const scriptOf = (cmd: string[]): string => unquote(cmd.at(-1) ?? "");
+const sshHost = (cmd: string[]): string => cmd[cmd.indexOf("--") + 1] ?? "";
+
+const REMOTE_PASS = '{"verdict":"PASS","findings":["remote ok"]}';
+/** What the remote QA setup prints once its copy is checked out at `head`. */
+const setupOut = (head: string): string => `JABBU_QA_HEAD=${head}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`;
+
+type Step = (script: string) => RunProcessResult | Promise<RunProcessResult>;
+
+/**
+ * A remote-QA `ProcessRunner` answering each ssh script by what it runs: the capacity probe sees a free host, the stale
+ * sweep finds nothing, setup checks out `sha`, the exec passes and the cleanup succeeds. A step replaces one of those
+ * answers; `seen` sees every script but the probe's. (The sweep also holds `update-ref -d`, so it is matched first.)
+ */
+function qaRunner(
+	sha: string,
+	steps: {
+		seen?: (script: string, cmd: string[], opts: RunProcessOptions) => void;
+		sweep?: Step;
+		setup?: Step;
+		exec?: Step;
+		cleanup?: Step;
+	} = {},
+): ProcessRunner {
+	return async (cmd, opts) => {
+		const script = scriptOf(cmd);
+		if (script.includes("/proc/meminfo")) return ok(probeStdout());
+		steps.seen?.(script, cmd, opts);
+		if (script.includes("mmin +")) return (await steps.sweep?.(script)) ?? ok();
+		if (script.includes("worktree add")) return (await steps.setup?.(script)) ?? ok(setupOut(sha));
+		if (script.includes("systemd-run")) return (await steps.exec?.(script)) ?? ok(REMOTE_PASS);
+		if (script.includes("update-ref -d")) return (await steps.cleanup?.(script)) ?? ok();
+		return ok();
+	};
+}
+
+/** The QA's local git: every push succeeds (after `onPush` sees it) and the claim ref resolves to `sha`. */
+const qaGit =
+	(sha: string, onPush?: (args: string[]) => void): GitRunner =>
+	async (args) => {
+		if (args.includes("push")) {
+			onPush?.(args);
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		if (args[2] === "rev-parse" && args[3] === "--verify") return { code: 0, stdout: `${sha}\n`, stderr: "" };
+		return { code: 0, stdout: "", stderr: "" };
+	};
+
+/** QA deps for a run in `dir` over `hosts` with the remote offload on and no local fallback, plus `qa` and `remote`. */
+function remoteQaDeps(
+	dir: string,
+	hosts: Record<string, DispatchHostConfig>,
+	qa: Partial<LaneQaDeps>,
+	remote: Partial<RemoteQaDeps> = {},
+): LaneQaDeps {
+	return attachRemoteQa(
+		{
+			ompBin: "/bin/omp-local",
+			systemPromptAppendix: "FLOORS",
+			worktreesDir: join(dir, "qa-worktrees"),
+			overlaysDir: join(dir, "reviews"),
+			now: () => 1_700_000_000_000,
+			...qa,
+		},
+		{
+			dispatchPool: () => ({ qaOffload: true, qaFallbackLocal: false }),
+			dispatchHosts: () => hosts,
+			probeCache: createRemoteProbeCache(),
+			...remote,
+		},
+	);
+}
+
+/**
+ * A simple-offload `ProcessRunner`: an ssh probe sees `freeMemGiB(host)` free (20 GiB by default), the preflight health
+ * check finds the host's workdir at `cwd`, and `print` answers the print script; a local run answers `LOCAL_OK` after
+ * `local` sees it.
+ */
+function simpleRunner(opts: {
+	print: (script: string, host: string, stdin: string | undefined) => RunProcessResult | Promise<RunProcessResult>;
+	local?: (cmd: string[]) => void;
+	cwd?: string;
+	freeMemGiB?: (host: string) => number;
+}): ProcessRunner {
+	return async (cmd, runOpts) => {
+		if (cmd[0] !== "ssh") {
+			opts.local?.(cmd);
+			return ok("LOCAL_OK");
+		}
+		const script = scriptOf(cmd);
+		if (script.includes("/proc/meminfo")) return ok(probeStdout({ freeMemGiB: opts.freeMemGiB?.(sshHost(cmd)) ?? 20 }));
+		// The simple-offload preflight's health check answers at once (never the print).
+		if (script.includes("PROFILE") && script.includes("--version"))
+			return ok(`OMP /bin/omp\nVER v\nSDRUN ok\nCWD ${opts.cwd ?? "/home/u/work"}\nPROFILE skip\n`);
+		return opts.print(script, sshHost(cmd), runOpts.stdin);
+	};
+}
+
+type SimpleCtx = Parameters<typeof runSimpleWithOffload>[1];
+
+/** The context of a non-pinned simple run in `dir` over node2 and node3 with the offload on, plus `over`. */
+const simpleCtx = (dir: string, over: Partial<SimpleCtx> = {}): SimpleCtx => ({
+	originKey: "discord/ch/100",
+	homeDir: "/home/u/.jabbu",
+	workspaceDir: dir,
+	pinnedLocal: false,
+	dispatchPool: { simpleOffload: true },
+	dispatchHosts: { node2: node2Host, node3: node3Host },
+	probeCache: createRemoteProbeCache(),
+	healthCache: createHostHealthCache(),
+	log: { info() {}, warn() {} },
+	...over,
+});
+
+const pushLog = (logs: string[]) => ({ info: (ev: string) => logs.push(ev), warn: (ev: string) => logs.push(ev) });
+
+/**
+ * A `dispatchNewTaskSpec` input for an L2 spec in `repo` over `hosts`, picked automatically: its start is never expected
+ * to run (`hostOps` throws), `logs` collects the dispatch's events, and `input`/`deps` override the rest.
+ */
+function specDispatch(o: {
+	title: string;
+	goal: string;
+	repo: string;
+	hosts: Record<string, DispatchHostConfig>;
+	run: ProcessRunner;
+	logs: string[];
+	input?: Partial<NewTaskSpecDispatchInput>;
+	deps?: Partial<NewTaskSpecDispatchInput["taskDeps"]>;
+}): NewTaskSpecDispatchInput {
+	return {
+		rawHost: "auto",
+		spec: {
+			title: o.title,
+			risk: "L2",
+			goal: o.goal,
+			scope: ["a.ts"],
+			exclusions: [],
+			acceptance: ["ok"],
+			repo: o.repo,
+		},
+		workerKind: undefined,
+		task: "실행",
+		force: false,
+		herdrOn: false,
+		hosts: o.hosts,
+		dispatchPool: { defaultAuto: true },
+		laneLand: undefined,
+		laneModels: undefined,
+		workerAgy: undefined,
+		probeCache: createRemoteProbeCache(),
+		run: o.run,
+		homeDir: "/tmp/jabbu-test",
+		originKey: "discord/ch/100",
+		herdrOffMessage: "herdr off",
+		taskDeps: {
+			originKey: "discord/ch/100",
+			workspaceDir: "/tmp/ws",
+			secretsDir: "/tmp/sec",
+			contextMap: undefined,
+			timezone: "Asia/Seoul",
+			now: () => 1_700_000_000_000,
+			ledger: { listActive: () => [] } as unknown as NewTaskSpecDispatchInput["taskDeps"]["ledger"],
+			threadRef: () => "100:200",
+			rootText: () => "req",
+			channels: new Map() as never,
+			hostOps: () => {
+				throw new Error("should not reach startTask");
+			},
+			gateBrief: async () => ({ suffix: "", approved: false }),
+			log: pushLog(o.logs),
+			...o.deps,
+		},
+		gateWork: async () => ({ suffix: "", approved: false }),
+		signal: new AbortController().signal,
+		...o.input,
+	};
+}
+
+/** Runs a `[…, "-C", dir, …args]` git argv through the fixture git (throwaway HOME/config), as a `ProcessRunner` result. */
+function runGit(cmd: string[]): RunProcessResult {
+	const dir = cmd[cmd.indexOf("-C") + 1] as string;
+	const rest = cmd.slice(cmd.indexOf("-C") + 2);
+	try {
+		return ok(git(dir, ...rest));
+	} catch (error) {
+		const err = error as { status?: unknown; stderr?: unknown };
+		return failed(typeof err.status === "number" ? err.status : 1, String(err.stderr ?? error));
+	}
+}
+
+/** Syncs `baseRef` of `localRepo` to `remoteRepo` (addressed as a local path) and expects `sha` under a temp ref there. */
+async function syncedTo(localRepo: string, remoteRepo: string, baseRef: string, sha: string, run?: ProcessRunner) {
+	const synced = await syncLocalBaseToRemote({
+		localRepo,
+		remoteRepo,
+		sshTarget: "node2",
+		baseRef,
+		address: (_ssh, remote) => remote,
+		...(run === undefined ? {} : { run }),
+	});
+	expect(synced.ok).toBe(true);
+	if (!synced.ok) throw new Error("the base sync failed");
+	expect(synced.syncedSha).toBe(sha);
+	expect(git(remoteRepo, "for-each-ref", "refs/jabbu/base")).not.toBe("");
+	return synced;
+}
+
 beforeEach(async () => {
 	await bootRuntime({
 		omp: "omp 19.4.1",
@@ -114,6 +341,26 @@ function qaFixture(hostRepos: Record<string, Record<string, string>> = {}) {
 	return { dir, repo, sha, overlay, policy, subject, hosts };
 }
 
+/** Runs a passing remote QA whose first `failures` cleanup ssh calls fail with 255. */
+async function qaWithFailingCleanups(failures: number) {
+	const { dir, sha, policy, subject, hosts } = qaFixture();
+	let attempts = 0;
+	const warns: string[] = [];
+	const run = qaRunner(sha, {
+		cleanup: () => {
+			attempts += 1;
+			return attempts <= failures ? failed(255, "Connection reset") : ok();
+		},
+	});
+	const deps = remoteQaDeps(dir, hosts, {
+		git: qaGit(sha),
+		run,
+		log: { warn: (ev: string) => warns.push(ev), info: () => {} },
+	});
+	const res = await runQa({ subject, policy }, deps);
+	return { res, attempts, warns };
+}
+
 describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 	test("runs local QA with 0 SSH calls when qaOffload is unset or false", async () => {
 		const { dir, policy, subject, hosts } = qaFixture();
@@ -122,20 +369,10 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 		const run: ProcessRunner = async (cmd) => {
 			if (cmd[0] === "ssh") sshCalls.push(cmd);
 			else localCalls.push(cmd);
-			return { code: 0, stdout: '{"verdict":"PASS","findings":["local ok"]}', stderr: "", timedOut: false };
+			return ok('{"verdict":"PASS","findings":["local ok"]}');
 		};
 		let pool: DispatchPoolConfig | undefined = { qaOffload: false };
-		const deps = attachRemoteQa(
-			{
-				ompBin: "/bin/omp-fake",
-				systemPromptAppendix: "FLOORS",
-				worktreesDir: join(dir, "qa-worktrees"),
-				overlaysDir: join(dir, "reviews"),
-				now: () => 1_700_000_000_000,
-				run,
-			},
-			{ dispatchPool: () => pool, dispatchHosts: () => hosts, probeCache: createRemoteProbeCache() },
-		);
+		const deps = remoteQaDeps(dir, hosts, { ompBin: "/bin/omp-fake", run }, { dispatchPool: () => pool });
 		const off = await runQa({ subject, policy }, deps);
 		expect(off.verdict).toBe("PASS");
 		expect(off.findings).toEqual(["local ok"]);
@@ -156,71 +393,32 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 		const abortCtrl = new AbortController();
 		let pushAbort: AbortController | undefined;
 
-		const gitRunner: GitRunner = async (args) => {
-			if (args.includes("push")) {
-				pushCalls.push(args);
-				pushAbort?.abort();
-				return { code: 0, stdout: "", stderr: "" };
-			}
-			if (args[2] === "rev-parse" && args[3] === "--verify") {
-				return { code: 0, stdout: `${sha}\n`, stderr: "" };
-			}
-			return { code: 0, stdout: "", stderr: "" };
-		};
-
-		const run: ProcessRunner = async (cmd, opts) => {
-			const target = cmd[cmd.indexOf("--") + 1] ?? "";
-			const script = cmd.at(-1) ?? "";
-			const rawScript = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
-			if (rawScript.includes("/proc/meminfo")) {
-				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
-			}
-			sshScripts.push({
-				host: target,
-				script: rawScript,
-				...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
-			});
-			if (rawScript.includes("worktree add")) {
+		const run = qaRunner(sha, {
+			seen: (script, cmd, opts) =>
+				sshScripts.push({
+					host: sshHost(cmd),
+					script,
+					...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
+				}),
+			setup: () => {
 				const head = mode === "BAD_HEAD" ? "b".repeat(40) : sha;
-				return {
-					code: 0,
-					stdout: `HEAD is now at ${head.slice(0, 7)} commit\nJABBU_QA_HEAD=${head}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`,
-					stderr: "",
-					timedOut: false,
-				};
-			}
-			if (rawScript.includes("systemd-run")) {
+				return ok(`HEAD is now at ${head.slice(0, 7)} commit\n${setupOut(head)}`);
+			},
+			exec: () => {
 				if (mode === "TIMEOUT") return { code: null, stdout: "", stderr: "", timedOut: true };
 				if (mode === "ABORT") {
 					abortCtrl.abort();
 					return { code: null, stdout: "", stderr: "", timedOut: false };
 				}
-				if (mode === "FAIL") {
-					return { code: 0, stdout: '{"verdict":"FAIL","findings":["bun test failed"]}', stderr: "", timedOut: false };
-				}
-				return { code: 0, stdout: '{"verdict":"PASS","findings":["remote ok"]}', stderr: "", timedOut: false };
-			}
-			return { code: 0, stdout: "", stderr: "", timedOut: false };
+				if (mode === "FAIL") return ok('{"verdict":"FAIL","findings":["bun test failed"]}');
+				return ok(REMOTE_PASS);
+			},
+		});
+		const pushed = (args: string[]): void => {
+			pushCalls.push(args);
+			pushAbort?.abort();
 		};
-
-		const cache = createRemoteProbeCache();
-		const deps = attachRemoteQa(
-			{
-				ompBin: "/bin/omp-local",
-				ompProfile: "qa-prof",
-				systemPromptAppendix: "FLOORS",
-				worktreesDir: join(dir, "qa-worktrees"),
-				overlaysDir: join(dir, "reviews"),
-				now: () => 1_700_000_000_000,
-				git: gitRunner,
-				run,
-			},
-			{
-				dispatchPool: () => ({ qaOffload: true, qaFallbackLocal: false }),
-				dispatchHosts: () => hosts,
-				probeCache: cache,
-			},
-		);
+		const deps = remoteQaDeps(dir, hosts, { ompProfile: "qa-prof", git: qaGit(sha, pushed), run });
 
 		const passRes = await runQa({ subject, policy }, deps);
 		expect(passRes.reason).toBeUndefined();
@@ -303,66 +501,34 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 		let cleanupFails = true;
 		let sweepFails = false;
 
-		const gitRunner: GitRunner = async (args) => {
-			if (args.includes("push")) return { code: 0, stdout: "", stderr: "" };
-			if (args[2] === "rev-parse" && args[3] === "--verify") return { code: 0, stdout: `${sha}\n`, stderr: "" };
-			return { code: 0, stdout: "", stderr: "" };
-		};
-		const run: ProcessRunner = async (cmd) => {
-			const target = cmd[cmd.indexOf("--") + 1] ?? "";
-			const script = cmd.at(-1) ?? "";
-			const rawScript = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
-			if (rawScript.includes("/proc/meminfo"))
-				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
-			sshScripts.push({ host: target, script: rawScript });
-			if (rawScript.includes("mmin +")) {
+		const run = qaRunner(sha, {
+			seen: (script, cmd) => sshScripts.push({ host: sshHost(cmd), script }),
+			sweep: () => {
 				if (sweepFails) throw new Error("ssh: sweep lost");
-				return { code: 0, stdout: "SWEPT stale-1\nSWEPT-REF stale-2\n", stderr: "", timedOut: false };
-			}
-			if (rawScript.includes("worktree add --quiet --detach"))
-				return {
-					code: 0,
-					stdout: `JABBU_QA_HEAD=${sha}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`,
-					stderr: "",
-					timedOut: false,
-				};
-			if (rawScript.includes("systemd-run"))
-				return { code: 0, stdout: '{"verdict":"PASS","findings":["remote ok"]}', stderr: "", timedOut: false };
-			if (rawScript.includes("update-ref -d")) {
+				return ok("SWEPT stale-1\nSWEPT-REF stale-2\n");
+			},
+			cleanup: () => {
 				if (cleanupFails) throw new Error("ssh: cleanup lost");
-				return { code: 0, stdout: "", stderr: "", timedOut: false };
-			}
-			return { code: 0, stdout: "", stderr: "", timedOut: false };
-		};
-		const deps = attachRemoteQa(
-			{
-				ompBin: "/bin/omp-local",
-				systemPromptAppendix: "FLOORS",
-				worktreesDir: join(dir, "qa-worktrees"),
-				overlaysDir: join(dir, "reviews"),
-				now: () => 1_700_000_000_000,
-				git: gitRunner,
-				run,
-				log: {
-					warn: (event: string, fields?: Record<string, unknown>) => warns.push({ event, fields: fields ?? {} }),
-					info: (event: string, fields?: Record<string, unknown>) => infos.push({ event, fields: fields ?? {} }),
-				},
+				return ok();
 			},
-			{
-				dispatchPool: () => ({ qaOffload: true, qaFallbackLocal: false }),
-				dispatchHosts: () => hosts,
-				probeCache: createRemoteProbeCache(),
+		});
+		const deps = remoteQaDeps(dir, hosts, {
+			git: qaGit(sha),
+			run,
+			log: {
+				warn: (event: string, fields?: Record<string, unknown>) => warns.push({ event, fields: fields ?? {} }),
+				info: (event: string, fields?: Record<string, unknown>) => infos.push({ event, fields: fields ?? {} }),
 			},
-		);
+		});
 
 		// Run 1: the QA passes but its cleanup ssh fails — the leak is logged with the dir + ref, and the sweep
 		// that ran first on the same host already reported the stale entries it found.
 		const first = await runQa({ subject, policy }, deps);
 		expect(first.verdict).toBe("PASS");
-		const failed = warns.find((w) => w.event === "lane_qa_remote_cleanup_failed");
-		expect(failed?.fields.host).toBe("node3");
-		const qaDir = String(failed?.fields.qaDir ?? "");
-		const remoteRef = String(failed?.fields.remoteRef ?? "");
+		const failedCleanup = warns.find((w) => w.event === "lane_qa_remote_cleanup_failed");
+		expect(failedCleanup?.fields.host).toBe("node3");
+		const qaDir = String(failedCleanup?.fields.qaDir ?? "");
+		const remoteRef = String(failedCleanup?.fields.remoteRef ?? "");
 		expect(qaDir).toMatch(/^~\/\.jabbu-qa\/.+/);
 		expect(remoteRef).toBe(`refs/jabbu/qa/${qaDir.slice("~/.jabbu-qa/".length)}`);
 		const swept = infos.find((i) => i.event === "lane_qa_remote_swept");
@@ -392,128 +558,17 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 	});
 
 	test("retries the remote QA cleanup once when the first ssh call fails (r71 F5)", async () => {
-		const { dir, sha, policy, subject, hosts } = qaFixture();
-		let cleanupAttempts = 0;
-		const warns: string[] = [];
-		const unquote = (word: string): string =>
-			word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word;
-		const run: ProcessRunner = async (cmd) => {
-			const rawScript = unquote(cmd.at(-1) ?? "");
-			if (rawScript.includes("/proc/meminfo")) {
-				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
-			}
-			// The pre-run sweep also runs an ssh call (it contains `update-ref -d` too): it succeeds and
-			// is not a cleanup attempt.
-			if (rawScript.includes("mmin +")) {
-				return { code: 0, stdout: "", stderr: "", timedOut: false };
-			}
-			if (rawScript.includes("worktree add")) {
-				return {
-					code: 0,
-					stdout: `JABBU_QA_HEAD=${sha}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`,
-					stderr: "",
-					timedOut: false,
-				};
-			}
-			if (rawScript.includes("systemd-run")) {
-				return { code: 0, stdout: '{"verdict":"PASS","findings":["remote ok"]}', stderr: "", timedOut: false };
-			}
-			if (rawScript.includes("update-ref -d")) {
-				cleanupAttempts += 1;
-				if (cleanupAttempts === 1) {
-					return { code: 255, stdout: "", stderr: "Connection reset", timedOut: false };
-				}
-				return { code: 0, stdout: "", stderr: "", timedOut: false };
-			}
-			return { code: 0, stdout: "", stderr: "", timedOut: false };
-		};
-		const gitRunner: GitRunner = async (args) => {
-			if (args.includes("push")) return { code: 0, stdout: "", stderr: "" };
-			if (args[2] === "rev-parse" && args[3] === "--verify") return { code: 0, stdout: `${sha}\n`, stderr: "" };
-			return { code: 0, stdout: "", stderr: "" };
-		};
-		const deps = attachRemoteQa(
-			{
-				ompBin: "/bin/omp-local",
-				systemPromptAppendix: "FLOORS",
-				worktreesDir: join(dir, "qa-worktrees"),
-				overlaysDir: join(dir, "reviews"),
-				now: () => 1_700_000_000_000,
-				git: gitRunner,
-				run,
-				log: { warn: (ev: string) => warns.push(ev), info: () => {} },
-			},
-			{
-				dispatchPool: () => ({ qaOffload: true, qaFallbackLocal: false }),
-				dispatchHosts: () => hosts,
-				probeCache: createRemoteProbeCache(),
-			},
-		);
-		const res = await runQa({ subject, policy }, deps);
+		const { res, attempts, warns } = await qaWithFailingCleanups(1);
 		expect(res.verdict).toBe("PASS");
 		// The first cleanup ssh call failed (255); the retry ran the cleanup instead of leaking the QA dir + ref.
-		expect(cleanupAttempts).toBe(2);
+		expect(attempts).toBe(2);
 		expect(warns).toEqual([]);
 	}, 15000);
 
 	test("a twice-failed remote QA cleanup still returns the verdict and logs once (r71 F5)", async () => {
-		const { dir, sha, policy, subject, hosts } = qaFixture();
-		let cleanupAttempts = 0;
-		const warns: string[] = [];
-		const unquote = (word: string): string =>
-			word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word;
-		const run: ProcessRunner = async (cmd) => {
-			const rawScript = unquote(cmd.at(-1) ?? "");
-			if (rawScript.includes("/proc/meminfo")) {
-				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
-			}
-			// The pre-run sweep also runs an ssh call (it contains `update-ref -d` too): it succeeds and
-			// is not a cleanup attempt.
-			if (rawScript.includes("mmin +")) {
-				return { code: 0, stdout: "", stderr: "", timedOut: false };
-			}
-			if (rawScript.includes("worktree add")) {
-				return {
-					code: 0,
-					stdout: `JABBU_QA_HEAD=${sha}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`,
-					stderr: "",
-					timedOut: false,
-				};
-			}
-			if (rawScript.includes("systemd-run")) {
-				return { code: 0, stdout: '{"verdict":"PASS","findings":["remote ok"]}', stderr: "", timedOut: false };
-			}
-			if (rawScript.includes("update-ref -d")) {
-				cleanupAttempts += 1;
-				return { code: 255, stdout: "", stderr: "Connection reset", timedOut: false };
-			}
-			return { code: 0, stdout: "", stderr: "", timedOut: false };
-		};
-		const gitRunner: GitRunner = async (args) => {
-			if (args.includes("push")) return { code: 0, stdout: "", stderr: "" };
-			if (args[2] === "rev-parse" && args[3] === "--verify") return { code: 0, stdout: `${sha}\n`, stderr: "" };
-			return { code: 0, stdout: "", stderr: "" };
-		};
-		const deps = attachRemoteQa(
-			{
-				ompBin: "/bin/omp-local",
-				systemPromptAppendix: "FLOORS",
-				worktreesDir: join(dir, "qa-worktrees"),
-				overlaysDir: join(dir, "reviews"),
-				now: () => 1_700_000_000_000,
-				git: gitRunner,
-				run,
-				log: { warn: (ev: string) => warns.push(ev), info: () => {} },
-			},
-			{
-				dispatchPool: () => ({ qaOffload: true, qaFallbackLocal: false }),
-				dispatchHosts: () => hosts,
-				probeCache: createRemoteProbeCache(),
-			},
-		);
-		const res = await runQa({ subject, policy }, deps);
+		const { res, attempts, warns } = await qaWithFailingCleanups(Number.POSITIVE_INFINITY);
 		expect(res.verdict).toBe("PASS");
-		expect(cleanupAttempts).toBe(2);
+		expect(attempts).toBe(2);
 		expect(warns).toEqual(["lane_qa_remote_cleanup_failed"]);
 	}, 15000);
 
@@ -527,13 +582,12 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 
 		const run: ProcessRunner = async (cmd) => {
 			if (cmd[0] === "ssh") {
-				if (sshDown) return { code: 255, stdout: "", stderr: "Connection refused", timedOut: false };
-				const raw = cmd.at(-1) ?? "";
-				if (raw.includes("/proc/meminfo")) return { code: 0, stdout: probeStdout(), stderr: "", timedOut: false };
-				return { code: 255, stdout: "", stderr: "ssh drop", timedOut: false };
+				if (sshDown) return failed(255, "Connection refused");
+				if ((cmd.at(-1) ?? "").includes("/proc/meminfo")) return ok(probeStdout());
+				return failed(255, "ssh drop");
 			}
 			localRuns += 1;
-			return { code: 0, stdout: '{"verdict":"PASS","findings":["fallback local"]}', stderr: "", timedOut: false };
+			return ok('{"verdict":"PASS","findings":["fallback local"]}');
 		};
 
 		let liveConfig = {
@@ -581,60 +635,20 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 
 	test("a remote QA holds its pick-time reservation through setup: a second pick on the same host is refused (r74 F3)", async () => {
 		const { dir, repo, sha, policy, subject } = qaFixture();
-		const hosts: Record<string, DispatchHostConfig> = {
-			node2: {
-				...node2Host,
-				pool: { ...node2Host.pool, enabled: true, maxWorkers: 1 },
-				repos: { [repo]: "/remote/node2/repo" },
-			},
-		};
+		const hosts = node2Only(repo, 1);
 		const cache = createRemoteProbeCache();
 		const entry = { ssh: "node2", workDir: "/home/u/work" };
 		const setupReached = Promise.withResolvers<void>();
 		const setupGate = Promise.withResolvers<void>();
-		const gitRunner: GitRunner = async (args) => {
-			if (args.includes("push")) return { code: 0, stdout: "", stderr: "" };
-			if (args[2] === "rev-parse" && args[3] === "--verify") return { code: 0, stdout: `${sha}\n`, stderr: "" };
-			return { code: 0, stdout: "", stderr: "" };
-		};
-		const run: ProcessRunner = async (cmd) => {
-			const script = cmd.at(-1) ?? "";
-			const rawScript = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
-			if (rawScript.includes("/proc/meminfo")) {
-				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
-			}
-			if (rawScript.includes("worktree add")) {
+		const run = qaRunner(sha, {
+			setup: async () => {
 				// Block at setup: noteWorkerStarted has not run yet, so only the pick-time reservation counts.
 				setupReached.resolve();
 				await setupGate.promise;
-				return {
-					code: 0,
-					stdout: `JABBU_QA_HEAD=${sha}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`,
-					stderr: "",
-					timedOut: false,
-				};
-			}
-			if (rawScript.includes("systemd-run")) {
-				return { code: 0, stdout: '{"verdict":"PASS","findings":["remote ok"]}', stderr: "", timedOut: false };
-			}
-			return { code: 0, stdout: "", stderr: "", timedOut: false };
-		};
-		const deps = attachRemoteQa(
-			{
-				ompBin: "/bin/omp-local",
-				systemPromptAppendix: "FLOORS",
-				worktreesDir: join(dir, "qa-worktrees"),
-				overlaysDir: join(dir, "reviews"),
-				now: () => 1_700_000_000_000,
-				git: gitRunner,
-				run,
+				return ok(setupOut(sha));
 			},
-			{
-				dispatchPool: () => ({ qaOffload: true, qaFallbackLocal: false }),
-				dispatchHosts: () => hosts,
-				probeCache: cache,
-			},
-		);
+		});
+		const deps = remoteQaDeps(dir, hosts, { git: qaGit(sha), run }, { probeCache: cache });
 		const p = runQa({ subject, policy }, deps);
 		await setupReached.promise;
 		// The QA is blocked at setup with its reservation held: raw 0 workers + 1 reservation.
@@ -690,30 +704,16 @@ describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatch
 		const fakeSecret = ["sk", "-proj-1234567890abcdef123456"].join("");
 		let remoteBehavior: "OK" | "SSH_FAIL" = "OK";
 
-		const run: ProcessRunner = async (cmd, opts) => {
-			if (cmd[0] === "ssh") {
-				const host = cmd[cmd.indexOf("--") + 1] ?? "";
-				const script = cmd.at(-1) ?? "";
-				const raw = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
-				if (raw.includes("/proc/meminfo")) {
-					const freeMemGiB = host === "node3" ? 20 : 12;
-					return { code: 0, stdout: probeStdout({ freeMemGiB, workers: 0 }), stderr: "", timedOut: false };
-				}
-				// The simple-offload preflight's health check: node3's workdir exists.
-				if (raw.includes("PROFILE") && raw.includes("--version"))
-					return {
-						code: 0,
-						stdout: "OMP /bin/omp\nVER v\nSDRUN ok\nCWD /home/u/work\nPROFILE skip\n",
-						stderr: "",
-						timedOut: false,
-					};
-				sshExecs.push({ host, script: raw, ...(opts.stdin === undefined ? {} : { stdin: opts.stdin }) });
-				if (remoteBehavior === "SSH_FAIL") return { code: 255, stdout: "", stderr: "ssh lost", timedOut: false };
-				return { code: 0, stdout: `REMOTE_OK token=${fakeSecret}`, stderr: "", timedOut: false };
-			}
-			localExecs.push(cmd);
-			return { code: 0, stdout: "LOCAL_OK", stderr: "", timedOut: false };
-		};
+		// node3 has the more free memory, and its workdir exists.
+		const run = simpleRunner({
+			freeMemGiB: (host) => (host === "node3" ? 20 : 12),
+			print: (script, host, stdin) => {
+				sshExecs.push({ host, script, ...(stdin === undefined ? {} : { stdin }) });
+				if (remoteBehavior === "SSH_FAIL") return failed(255, "ssh lost");
+				return ok(`REMOTE_OK token=${fakeSecret}`);
+			},
+			local: (cmd) => localExecs.push(cmd),
+		});
 
 		const pool: DispatchPoolConfig = { simpleOffload: true, localPenalty: 20 };
 		const hosts: Record<string, DispatchHostConfig> = { node2: node2Host, node3: node3Host };
@@ -729,11 +729,13 @@ describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatch
 			dispatchHosts: () => hosts,
 			probeCache: cache,
 			run,
-			log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
+			log: pushLog(logs),
 		});
+		const execute = (params: Parameters<typeof tool.execute>[0]) =>
+			tool.execute(params, { signal: new AbortController().signal });
 
 		// 1) simpleOffload=true picks node3, sends stdin prompt + base64 appendix/overlay, masks secrets
-		const remoteAns = await tool.execute({ task: "TypeScript 구조 설명" }, { signal: new AbortController().signal });
+		const remoteAns = await execute({ task: "TypeScript 구조 설명" });
 		expect(remoteAns).toContain("REMOTE_OK");
 		expect(remoteAns).not.toContain(fakeSecret);
 		expect(sshExecs).toHaveLength(1);
@@ -752,36 +754,25 @@ describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatch
 
 		// 2) mode:"simple" with host:"local" and host:"local" alone stay local with 0 SSH calls
 		const beforeSsh = sshExecs.length;
-		const pinned1 = await tool.execute(
-			{ mode: "simple", host: "local", task: "로컬 실행 1" },
-			{ signal: new AbortController().signal },
-		);
-		const pinned2 = await tool.execute(
-			{ host: "local", task: "로컬 실행 2" },
-			{ signal: new AbortController().signal },
-		);
+		const pinned1 = await execute({ mode: "simple", host: "local", task: "로컬 실행 1" });
+		const pinned2 = await execute({ host: "local", task: "로컬 실행 2" });
 		expect(pinned1).toBe("LOCAL_OK");
 		expect(pinned2).toBe("LOCAL_OK");
 		expect(sshExecs.length).toBe(beforeSsh);
 		expect(localExecs).toHaveLength(2);
 
 		// 3) mode:"simple" with non-local host ("wsl") is still refused
-		await expect(
-			tool.execute({ mode: "simple", host: "wsl", task: "거부" }, { signal: new AbortController().signal }),
-		).rejects.toThrow("simple 모드");
+		await expect(execute({ mode: "simple", host: "wsl", task: "거부" })).rejects.toThrow("simple 모드");
 
 		// 4) task mentioning local workspace stays local with 0 SSH calls
-		const localRef = await tool.execute(
-			{ task: "/home/u/ws/notes.md 내용 확인해줘" },
-			{ signal: new AbortController().signal },
-		);
+		const localRef = await execute({ task: "/home/u/ws/notes.md 내용 확인해줘" });
 		expect(localRef).toBe("LOCAL_OK");
 		expect(sshExecs.length).toBe(beforeSsh);
 		expect(localExecs).toHaveLength(3);
 
 		// 5) SSH failure (code 255) falls back to local runOmpPrint automatically
 		remoteBehavior = "SSH_FAIL";
-		const fallbackAns = await tool.execute({ task: "원격 장애 폴백" }, { signal: new AbortController().signal });
+		const fallbackAns = await execute({ task: "원격 장애 폴백" });
 		expect(fallbackAns).toBe("LOCAL_OK");
 		expect(logs).toContain("dispatch_simple_remote_fallback");
 		expect(localExecs).toHaveLength(4);
@@ -814,39 +805,18 @@ describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatch
 		const printScripts: string[] = [];
 		const localExecs: string[][] = [];
 		const logs: string[] = [];
-		const run: ProcessRunner = async (cmd) => {
-			if (cmd[0] === "ssh") {
-				const script = cmd.at(-1) ?? "";
-				const raw = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
-				if (raw.includes("/proc/meminfo"))
-					return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
-				// The preflight's health check: the picked host's workdir is gone.
-				if (raw.includes("PROFILE") && raw.includes("--version"))
-					return {
-						code: 0,
-						stdout: "OMP /bin/omp\nVER v\nSDRUN ok\nCWD missing\nPROFILE skip\n",
-						stderr: "",
-						timedOut: false,
-					};
-				printScripts.push(raw);
-				return { code: 0, stdout: "REMOTE_OK", stderr: "", timedOut: false };
-			}
-			localExecs.push(cmd);
-			return { code: 0, stdout: "LOCAL_OK", stderr: "", timedOut: false };
-		};
+		// The preflight's health check: the picked host's workdir is gone.
+		const run = simpleRunner({
+			cwd: "missing",
+			print: (script) => {
+				printScripts.push(script);
+				return ok("REMOTE_OK");
+			},
+			local: (cmd) => localExecs.push(cmd),
+		});
 		const res = await runSimpleWithOffload(
 			{ task: "설명해줘", cwd: dir, systemPromptAppendix: "FLOORS", ompBin: "/bin/omp-local", run },
-			{
-				originKey: "discord/ch/100",
-				homeDir: "/home/u/.jabbu",
-				workspaceDir: dir,
-				pinnedLocal: false,
-				dispatchPool: { simpleOffload: true },
-				dispatchHosts: { node2: node2Host, node3: node3Host },
-				probeCache: createRemoteProbeCache(),
-				healthCache: createHostHealthCache(),
-				log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
-			},
+			simpleCtx(dir, { log: pushLog(logs) }),
 		);
 		expect(res.output).toBe("LOCAL_OK");
 		expect(printScripts).toHaveLength(0); // no print script ever reaches the host
@@ -859,45 +829,17 @@ describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatch
 		const sshScripts: string[] = [];
 		const localExecs: string[][] = [];
 		const logs: string[] = [];
-		const run: ProcessRunner = async (cmd) => {
-			if (cmd[0] === "ssh") {
-				const script = cmd.at(-1) ?? "";
-				const raw = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
-				if (raw.includes("/proc/meminfo"))
-					return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
-				// The simple-offload preflight's health check: the workdir exists.
-				if (raw.includes("PROFILE") && raw.includes("--version"))
-					return {
-						code: 0,
-						stdout: "OMP /bin/omp\nVER v\nSDRUN ok\nCWD /home/u/work\nPROFILE skip\n",
-						stderr: "",
-						timedOut: false,
-					};
-				sshScripts.push(raw);
+		const run = simpleRunner({
+			print: (script) => {
+				sshScripts.push(script);
 				// The wrapper remaps omp's 255 to 254, so ssh reports 254, not its own failure code.
-				return {
-					code: 254,
-					stdout: "omp failed",
-					stderr: "omp exited 255 (remapped to 254: ssh failure is 255)",
-					timedOut: false,
-				};
-			}
-			localExecs.push(cmd);
-			return { code: 0, stdout: "LOCAL_OK", stderr: "", timedOut: false };
-		};
+				return failed(254, "omp exited 255 (remapped to 254: ssh failure is 255)", "omp failed");
+			},
+			local: (cmd) => localExecs.push(cmd),
+		});
 		const res = await runSimpleWithOffload(
 			{ task: "설명해줘", cwd: dir, systemPromptAppendix: "FLOORS", ompBin: "/bin/omp-local", run },
-			{
-				originKey: "discord/ch/100",
-				homeDir: "/home/u/.jabbu",
-				workspaceDir: dir,
-				pinnedLocal: false,
-				dispatchPool: { simpleOffload: true },
-				dispatchHosts: { node2: node2Host, node3: node3Host },
-				probeCache: createRemoteProbeCache(),
-				healthCache: createHostHealthCache(),
-				log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
-			},
+			simpleCtx(dir, { log: pushLog(logs) }),
 		);
 		expect(res.ok).toBe(false);
 		expect(res.code).toBe(254);
@@ -914,23 +856,7 @@ describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatch
 		const localHome = process.env.HOME ?? homedir();
 		const missing = join(localHome, ".jabbu/missing-overlay.yml");
 		const warns: Array<{ event: string; fields?: Record<string, unknown> }> = [];
-		const run: ProcessRunner = async (cmd) => {
-			if (cmd[0] === "ssh") {
-				const script = cmd.at(-1) ?? "";
-				const raw = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
-				if (raw.includes("/proc/meminfo"))
-					return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
-				if (raw.includes("PROFILE") && raw.includes("--version"))
-					return {
-						code: 0,
-						stdout: "OMP /bin/omp\nVER v\nSDRUN ok\nCWD /home/u/work\nPROFILE skip\n",
-						stderr: "",
-						timedOut: false,
-					};
-				return { code: 0, stdout: "REMOTE_OK", stderr: "", timedOut: false };
-			}
-			return { code: 0, stdout: "LOCAL_OK", stderr: "", timedOut: false };
-		};
+		const run = simpleRunner({ print: () => ok("REMOTE_OK") });
 		const res = await runSimpleWithOffload(
 			{
 				task: "설명해줘",
@@ -940,20 +866,7 @@ describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatch
 				overlayConfig: missing,
 				run,
 			},
-			{
-				originKey: "discord/ch/100",
-				homeDir: "/home/u/.jabbu",
-				workspaceDir: dir,
-				pinnedLocal: false,
-				dispatchPool: { simpleOffload: true },
-				dispatchHosts: { node2: node2Host, node3: node3Host },
-				probeCache: createRemoteProbeCache(),
-				healthCache: createHostHealthCache(),
-				log: {
-					info() {},
-					warn: (event, fields) => warns.push({ event, fields }),
-				},
-			},
+			simpleCtx(dir, { log: { info() {}, warn: (event, fields) => warns.push({ event, fields }) } }),
 		);
 		// The overlay read fails before any ssh print, so the run falls back to local — but the failure that is
 		// logged must not carry the home path the ENOENT string holds.
@@ -970,39 +883,20 @@ describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatch
 		const release = Promise.withResolvers<void>();
 		let remoteCalls = 0;
 		let localCalls = 0;
-		const run: ProcessRunner = async (cmd) => {
-			if (cmd[0] === "ssh") {
-				const script = cmd.at(-1) ?? "";
-				const raw = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
-				if (raw.includes("/proc/meminfo"))
-					return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
-				// The simple-offload preflight's health check answers at once (never the blocking print).
-				if (raw.includes("PROFILE") && raw.includes("--version"))
-					return {
-						code: 0,
-						stdout: "OMP /bin/omp\nVER v\nSDRUN ok\nCWD /home/u/work\nPROFILE skip\n",
-						stderr: "",
-						timedOut: false,
-					};
+		const run = simpleRunner({
+			print: async () => {
 				remoteCalls += 1;
 				started.resolve();
 				await release.promise;
-				return { code: 0, stdout: "REMOTE_OK", stderr: "", timedOut: false };
-			}
-			localCalls += 1;
-			return { code: 0, stdout: "LOCAL_OK", stderr: "", timedOut: false };
-		};
-		const ctx = {
-			originKey: "discord/ch/100",
-			homeDir: "/home/u/.jabbu",
-			workspaceDir: dir,
-			pinnedLocal: false,
-			dispatchPool: { simpleOffload: true },
+				return ok("REMOTE_OK");
+			},
+			local: () => {
+				localCalls += 1;
+			},
+		});
+		const ctx = simpleCtx(dir, {
 			dispatchHosts: { node3: { ...node3Host, pool: { ...node3Host.pool, enabled: true, maxWorkers: 1 } } },
-			probeCache: createRemoteProbeCache(),
-			healthCache: createHostHealthCache(),
-			log: { info() {}, warn() {} },
-		};
+		});
 		const opts = { task: "설명해줘", cwd: dir, systemPromptAppendix: "FLOORS", ompBin: "/bin/omp-local", run };
 		const first = runSimpleWithOffload(opts, ctx);
 		await started.promise;
@@ -1029,18 +923,8 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 		// Before sync, remote repo does not have unpushedSha
 		expect(() => git(remoteRepo, "cat-file", "-t", unpushedSha)).toThrow();
 
-		const synced = await syncLocalBaseToRemote({
-			localRepo,
-			remoteRepo,
-			sshTarget: "node2",
-			baseRef: "HEAD",
-			address: (_ssh, remote) => remote,
-		});
-		expect(synced.ok).toBe(true);
-		if (!synced.ok) return;
-		expect(synced.syncedSha).toBe(unpushedSha);
+		const synced = await syncedTo(localRepo, remoteRepo, "HEAD", unpushedSha);
 		expect(git(remoteRepo, "cat-file", "-t", unpushedSha)).toBe("commit");
-		expect(git(remoteRepo, "for-each-ref", "refs/jabbu/base")).not.toBe("");
 
 		await synced.cleanup?.();
 		expect(git(remoteRepo, "for-each-ref", "refs/jabbu/base")).toBe("");
@@ -1051,48 +935,16 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 		const remoteRepo = makeRepo(repos, "jabbu-m3-remote-retry-");
 		const unpushedSha = commitIn(localRepo, "unpushed.txt");
 		const cleanupCalls: string[][] = [];
-		const unquote = (word: string): string =>
-			word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word;
-		/** Runs a `["git", …]` argv through the fixture git (throwaway HOME/config), as a `ProcessRunner` result. */
-		const runGit = (cmd: string[]): { code: number; stdout: string; stderr: string; timedOut: boolean } => {
-			const dir = cmd[cmd.indexOf("-C") + 1] as string;
-			const rest = cmd.slice(cmd.indexOf("-C") + 2);
-			try {
-				return { code: 0, stdout: git(dir, ...rest), stderr: "", timedOut: false };
-			} catch (error) {
-				const err = error as { status?: unknown; stderr?: unknown };
-				return {
-					code: typeof err.status === "number" ? err.status : 1,
-					stdout: "",
-					stderr: String(err.stderr ?? error),
-					timedOut: false,
-				};
-			}
-		};
 		const run: ProcessRunner = async (cmd) => {
 			if (cmd[0] === "ssh") {
 				cleanupCalls.push(cmd);
-				if (cleanupCalls.length === 1) {
-					return { code: 255, stdout: "", stderr: "Connection reset", timedOut: false };
-				}
+				if (cleanupCalls.length === 1) return failed(255, "Connection reset");
 				// The retry really runs the embedded `git update-ref -d` against the local stand-in repo.
-				const words = cmd.slice(cmd.indexOf("node2") + 1).map(unquote);
-				return runGit(words);
+				return runGit(cmd.slice(cmd.indexOf("node2") + 1).map(unquote));
 			}
 			return runGit(cmd);
 		};
-		const synced = await syncLocalBaseToRemote({
-			localRepo,
-			remoteRepo,
-			sshTarget: "node2",
-			baseRef: "HEAD",
-			address: (_ssh, remote) => remote,
-			run,
-		});
-		expect(synced.ok).toBe(true);
-		if (!synced.ok) return;
-		expect(synced.syncedSha).toBe(unpushedSha);
-		expect(git(remoteRepo, "for-each-ref", "refs/jabbu/base")).not.toBe("");
+		const synced = await syncedTo(localRepo, remoteRepo, "HEAD", unpushedSha, run);
 
 		await synced.cleanup?.();
 		// The first cleanup ssh call failed (255); the retry deleted the ref instead of leaking it.
@@ -1122,65 +974,17 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 
 		// dispatchNewTaskSpec aborts startTask cleanly if syncLocalBaseToRemote fails
 		const unpushedSha = commitIn(localRepo, "local-only.txt");
-		const hosts: Record<string, DispatchHostConfig> = {
-			node2: { ...node2Host, repos: { [localRepo]: "/remote/node2/repo" } },
-		};
+		const hosts = node2Only(localRepo);
 		const logs: string[] = [];
 		const run: ProcessRunner = async (cmd) => {
-			if (cmd[0] === "ssh" && (cmd.at(-1) ?? "").includes("/proc/meminfo")) {
-				return { code: 0, stdout: probeStdout(), stderr: "", timedOut: false };
-			}
-			if (cmd[0] === "git" && cmd.includes("push")) {
-				return { code: 128, stdout: "", stderr: "ssh push failed", timedOut: false };
-			}
-			return { code: 0, stdout: `${unpushedSha}\n`, stderr: "", timedOut: false };
+			if (cmd[0] === "ssh" && (cmd.at(-1) ?? "").includes("/proc/meminfo")) return ok(probeStdout());
+			if (cmd[0] === "git" && cmd.includes("push")) return failed(128, "ssh push failed");
+			return ok(`${unpushedSha}\n`);
 		};
 
-		const res = await dispatchNewTaskSpec({
-			rawHost: "auto",
-			spec: {
-				title: "sync failure test",
-				risk: "L2",
-				goal: "verify sync failure",
-				scope: ["a.ts"],
-				exclusions: [],
-				acceptance: ["ok"],
-				repo: localRepo,
-			},
-			workerKind: undefined,
-			task: "실행",
-			force: false,
-			herdrOn: false,
-			hosts,
-			dispatchPool: { defaultAuto: true },
-			laneLand: undefined,
-			laneModels: undefined,
-			workerAgy: undefined,
-			probeCache: createRemoteProbeCache(),
-			run,
-			homeDir: "/tmp/jabbu-test",
-			originKey: "discord/ch/100",
-			herdrOffMessage: "herdr off",
-			taskDeps: {
-				originKey: "discord/ch/100",
-				workspaceDir: "/tmp/ws",
-				secretsDir: "/tmp/sec",
-				contextMap: undefined,
-				timezone: "Asia/Seoul",
-				now: () => 1_700_000_000_000,
-				ledger: { listActive: () => [] } as unknown as Parameters<typeof dispatchNewTaskSpec>[0]["taskDeps"]["ledger"],
-				threadRef: () => "100:200",
-				rootText: () => "req",
-				channels: new Map() as never,
-				hostOps: () => {
-					throw new Error("should not reach startTask");
-				},
-				gateBrief: async () => ({ suffix: "", approved: false }),
-				log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
-			},
-			gateWork: async () => ({ suffix: "", approved: false }),
-			signal: new AbortController().signal,
-		});
+		const res = await dispatchNewTaskSpec(
+			specDispatch({ title: "sync failure test", goal: "verify sync failure", repo: localRepo, hosts, run, logs }),
+		);
 		expect(res).toContain("시작 실패: 원격 베이스 커밋 동기화 실패");
 		expect(logs).toContain("dispatch_remote_base_sync_failed");
 	});
@@ -1188,64 +992,28 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 	test("explicit-host start also syncs the local base, against the mapped repo (r67 F1+F6)", async () => {
 		const localRepo = makeRepo(repos, "jabbu-m3-explicit-");
 		const unpushedSha = commitIn(localRepo, "local-only.txt");
-		const hosts: Record<string, DispatchHostConfig> = {
-			node2: { ...node2Host, repos: { [localRepo]: "/remote/node2/repo" } },
-		};
+		const hosts = node2Only(localRepo);
 		const logs: string[] = [];
 		const pushArgv: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
 			if (cmd[0] === "git" && cmd.includes("push")) {
 				pushArgv.push(cmd);
-				return { code: 128, stdout: "", stderr: "ssh push failed", timedOut: false };
+				return failed(128, "ssh push failed");
 			}
-			return { code: 0, stdout: `${unpushedSha}\n`, stderr: "", timedOut: false };
+			return ok(`${unpushedSha}\n`);
 		};
 
-		const res = await dispatchNewTaskSpec({
-			rawHost: "node2",
-			spec: {
+		const res = await dispatchNewTaskSpec(
+			specDispatch({
 				title: "explicit sync test",
-				risk: "L2",
 				goal: "verify explicit sync",
-				scope: ["a.ts"],
-				exclusions: [],
-				acceptance: ["ok"],
 				repo: localRepo,
-			},
-			workerKind: undefined,
-			task: "실행",
-			force: false,
-			herdrOn: false,
-			hosts,
-			dispatchPool: { defaultAuto: true },
-			laneLand: undefined,
-			laneModels: undefined,
-			workerAgy: undefined,
-			probeCache: createRemoteProbeCache(),
-			run,
-			homeDir: "/tmp/jabbu-test",
-			originKey: "discord/ch/100",
-			herdrOffMessage: "herdr off",
-			taskDeps: {
-				originKey: "discord/ch/100",
-				workspaceDir: "/tmp/ws",
-				secretsDir: "/tmp/sec",
-				contextMap: undefined,
-				timezone: "Asia/Seoul",
-				now: () => 1_700_000_000_000,
-				ledger: { listActive: () => [] } as unknown as Parameters<typeof dispatchNewTaskSpec>[0]["taskDeps"]["ledger"],
-				threadRef: () => "100:200",
-				rootText: () => "req",
-				channels: new Map() as never,
-				hostOps: () => {
-					throw new Error("should not reach startTask");
-				},
-				gateBrief: async () => ({ suffix: "", approved: false }),
-				log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
-			},
-			gateWork: async () => ({ suffix: "", approved: false }),
-			signal: new AbortController().signal,
-		});
+				hosts,
+				run,
+				logs,
+				input: { rawHost: "node2" },
+			}),
+		);
 		// The sync ran for the explicit host (F6) and pushed at the mapped repo (F1).
 		expect(res).toContain("시작 실패: 원격 베이스 커밋 동기화 실패");
 		expect(logs).toContain("dispatch_remote_base_sync_failed");
@@ -1265,18 +1033,8 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 		const b = commitIn(local, "local-only.txt");
 		git(local, "checkout", "main");
 		expect(b).not.toBe(c2);
-		const synced = await syncLocalBaseToRemote({
-			localRepo: local,
-			remoteRepo: origin,
-			sshTarget: "node2",
-			baseRef: "origin/foo",
-			address: (_ssh, remote) => remote,
-		});
-		expect(synced.ok).toBe(true);
-		if (!synced.ok) return;
 		// The local tip (not the remote's foo) is pushed to a temporary ref.
-		expect(synced.syncedSha).toBe(b);
-		expect(git(origin, "for-each-ref", "refs/jabbu/base")).not.toBe("");
+		const synced = await syncedTo(local, origin, "origin/foo", b);
 		await synced.cleanup?.();
 		expect(git(origin, "for-each-ref", "refs/jabbu/base")).toBe("");
 	});
@@ -1284,79 +1042,43 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 	test("an auto pick reserves the host at the gate and releases it when the start throws (r73 F6)", async () => {
 		const localRepo = makeRepo(repos, "jabbu-m3-reserve-");
 		const unpushedSha = commitIn(localRepo, "local-only.txt");
-		const hosts: Record<string, DispatchHostConfig> = {
-			node2: {
-				...node2Host,
-				pool: { enabled: true, weight: 10, maxWorkers: 1, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
-				repos: { [localRepo]: "/remote/node2/repo" },
-			},
-		};
+		const hosts = node2Only(localRepo, 1);
 		const cache = createRemoteProbeCache();
 		const now = () => 1_700_000_000_000;
 		const atGate: number[] = [];
 		const run: ProcessRunner = async (cmd) => {
-			if (cmd[0] === "ssh" && (cmd.at(-1) ?? "").includes("/proc/meminfo")) {
-				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
-			}
-			if (cmd[0] === "git" && cmd.includes("push")) {
-				return { code: 0, stdout: "", stderr: "", timedOut: false };
-			}
-			return { code: 0, stdout: `${unpushedSha}\n`, stderr: "", timedOut: false };
-		};
-		const taskDeps = {
-			originKey: "discord/ch/100",
-			workspaceDir: "/tmp/ws",
-			secretsDir: "/tmp/sec",
-			contextMap: undefined,
-			timezone: "Asia/Seoul",
-			now,
-			dispatchHosts: hosts,
-			ledger: { listActive: () => [] } as unknown as Parameters<typeof dispatchNewTaskSpec>[0]["taskDeps"]["ledger"],
-			threadRef: () => "100:200",
-			rootText: () => "req",
-			channels: new Map() as never,
-			hostOps: () => {
-				throw new Error("start boom");
-			},
-			gateBrief: async () => ({ suffix: "", approved: false }),
-			log: { info: () => {}, warn: () => {} },
+			if (cmd[0] === "ssh" && (cmd.at(-1) ?? "").includes("/proc/meminfo")) return ok(probeStdout());
+			if (cmd[0] === "git" && cmd.includes("push")) return ok();
+			return ok(`${unpushedSha}\n`);
 		};
 		// The start throws inside startTask: the dispatch rejects, but the reservation must be released.
 		await expect(
-			dispatchNewTaskSpec({
-				rawHost: "auto",
-				spec: {
+			dispatchNewTaskSpec(
+				specDispatch({
 					title: "reserve test",
-					risk: "L2",
 					goal: "verify pick reservation",
-					scope: ["a.ts"],
-					exclusions: [],
-					acceptance: ["ok"],
 					repo: localRepo,
-				},
-				workerKind: undefined,
-				task: "실행",
-				force: false,
-				herdrOn: false,
-				hosts,
-				dispatchPool: { defaultAuto: true },
-				laneLand: undefined,
-				laneModels: undefined,
-				workerAgy: undefined,
-				probeCache: cache,
-				run,
-				homeDir: "/tmp/jabbu-test",
-				originKey: "discord/ch/100",
-				herdrOffMessage: "herdr off",
-				taskDeps,
-				gateWork: async () => {
-					// The pick is already reserved by the time the approval card shows.
-					const probe = await cache.probeHost("node2", node2Host, { run, now });
-					atGate.push(probe.activeWorkers);
-					return { suffix: "", approved: false };
-				},
-				signal: new AbortController().signal,
-			}),
+					hosts,
+					run,
+					logs: [],
+					input: {
+						probeCache: cache,
+						gateWork: async () => {
+							// The pick is already reserved by the time the approval card shows.
+							const probe = await cache.probeHost("node2", node2Host, { run, now });
+							atGate.push(probe.activeWorkers);
+							return { suffix: "", approved: false };
+						},
+					},
+					deps: {
+						now,
+						dispatchHosts: hosts,
+						hostOps: () => {
+							throw new Error("start boom");
+						},
+					},
+				}),
+			),
 		).rejects.toThrow("start boom");
 		expect(atGate).toEqual([1]);
 		const after = await cache.probeHost("node2", node2Host, { run, now });
@@ -1371,35 +1093,12 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 		const run: ProcessRunner = async (cmd) => {
 			if (cmd[0] === "ssh") {
 				cleanupCalls.push(cmd);
-				return { code: 255, stdout: "", stderr: "Connection reset", timedOut: false };
+				return failed(255, "Connection reset");
 			}
 			// Local git calls (push + rev-parse) run against the stand-in repos.
-			const dir = cmd[cmd.indexOf("-C") + 1] as string;
-			const rest = cmd.slice(cmd.indexOf("-C") + 2);
-			try {
-				return { code: 0, stdout: git(dir, ...rest), stderr: "", timedOut: false };
-			} catch (error) {
-				const err = error as { status?: unknown; stderr?: unknown };
-				return {
-					code: typeof err.status === "number" ? err.status : 1,
-					stdout: "",
-					stderr: String(err.stderr ?? error),
-					timedOut: false,
-				};
-			}
+			return runGit(cmd);
 		};
-		const synced = await syncLocalBaseToRemote({
-			localRepo,
-			remoteRepo,
-			sshTarget: "node2",
-			baseRef: "HEAD",
-			address: (_ssh, remote) => remote,
-			run,
-		});
-		expect(synced.ok).toBe(true);
-		if (!synced.ok) return;
-		expect(synced.syncedSha).toBe(unpushedSha);
-		expect(git(remoteRepo, "for-each-ref", "refs/jabbu/base")).not.toBe("");
+		const synced = await syncedTo(localRepo, remoteRepo, "HEAD", unpushedSha, run);
 
 		expect(await synced.cleanup?.()).toBe(false);
 		expect(cleanupCalls).toHaveLength(2);
@@ -1409,74 +1108,33 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 	test("dispatch runs the QA sweep before base sync, so a leaked temp ref is collected on task-only hosts (r73 F3)", async () => {
 		const localRepo = makeRepo(repos, "jabbu-r73-sweep-");
 		const unpushedSha = commitIn(localRepo, "local-only.txt");
-		const hosts: Record<string, DispatchHostConfig> = {
-			node2: { ...node2Host, repos: { [localRepo]: "/remote/node2/repo" } },
-		};
+		const hosts = node2Only(localRepo);
 		const logs: string[] = [];
 		const calls: string[] = [];
 		const sweepScripts: string[] = [];
-		const unquote = (word: string): string =>
-			word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word;
 		const run: ProcessRunner = async (cmd) => {
-			if (cmd[0] === "ssh" && (cmd.at(-1) ?? "").includes("/proc/meminfo")) {
-				return { code: 0, stdout: probeStdout(), stderr: "", timedOut: false };
-			}
+			if (cmd[0] === "ssh" && (cmd.at(-1) ?? "").includes("/proc/meminfo")) return ok(probeStdout());
 			if (cmd[0] === "ssh") {
 				calls.push("sweep");
-				sweepScripts.push(unquote(cmd.at(-1) ?? ""));
+				sweepScripts.push(scriptOf(cmd));
 			}
 			if (cmd[0] === "git" && cmd.includes("push")) {
 				calls.push("push");
-				return { code: 128, stdout: "", stderr: "ssh push failed", timedOut: false };
+				return failed(128, "ssh push failed");
 			}
-			return { code: 0, stdout: `${unpushedSha}\n`, stderr: "", timedOut: false };
+			return ok(`${unpushedSha}\n`);
 		};
 
-		const res = await dispatchNewTaskSpec({
-			rawHost: "auto",
-			spec: {
+		const res = await dispatchNewTaskSpec(
+			specDispatch({
 				title: "sweep before sync test",
-				risk: "L2",
 				goal: "verify dispatch sweep",
-				scope: ["a.ts"],
-				exclusions: [],
-				acceptance: ["ok"],
 				repo: localRepo,
-			},
-			workerKind: undefined,
-			task: "실행",
-			force: false,
-			herdrOn: false,
-			hosts,
-			dispatchPool: { defaultAuto: true },
-			laneLand: undefined,
-			laneModels: undefined,
-			workerAgy: undefined,
-			probeCache: createRemoteProbeCache(),
-			run,
-			homeDir: "/tmp/jabbu-test",
-			originKey: "discord/ch/100",
-			herdrOffMessage: "herdr off",
-			taskDeps: {
-				originKey: "discord/ch/100",
-				workspaceDir: "/tmp/ws",
-				secretsDir: "/tmp/sec",
-				contextMap: undefined,
-				timezone: "Asia/Seoul",
-				now: () => 1_700_000_000_000,
-				ledger: { listActive: () => [] } as unknown as Parameters<typeof dispatchNewTaskSpec>[0]["taskDeps"]["ledger"],
-				threadRef: () => "100:200",
-				rootText: () => "req",
-				channels: new Map() as never,
-				hostOps: () => {
-					throw new Error("should not reach startTask");
-				},
-				gateBrief: async () => ({ suffix: "", approved: false }),
-				log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
-			},
-			gateWork: async () => ({ suffix: "", approved: false }),
-			signal: new AbortController().signal,
-		});
+				hosts,
+				run,
+				logs,
+			}),
+		);
 		expect(res).toContain("시작 실패: 원격 베이스 커밋 동기화 실패");
 		expect(logs).toContain("dispatch_remote_base_sync_failed");
 		// Exactly one sweep ssh call, before the push that fails.
@@ -1489,13 +1147,7 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 	test("two overlapping dispatches share one host only once: the second pick is refused (r74 F2)", async () => {
 		const localRepo = makeRepo(repos, "jabbu-r74-f2-local-");
 		const unpushedSha = commitIn(localRepo, "local-only.txt");
-		const hosts: Record<string, DispatchHostConfig> = {
-			node2: {
-				...node2Host,
-				pool: { ...node2Host.pool, enabled: true, maxWorkers: 1 },
-				repos: { [localRepo]: "/remote/node2/repo" },
-			},
-		};
+		const hosts = node2Only(localRepo, 1);
 		const cache = createRemoteProbeCache();
 		const logs: string[] = [];
 		const probeGate = Promise.withResolvers<void>();
@@ -1508,60 +1160,23 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 				// Both dispatches share this one in-flight probe: they evaluate the same snapshot.
 				probeStarted.resolve();
 				await probeGate.promise;
-				return { code: 0, stdout: probeStdout({ workers: 0 }), stderr: "", timedOut: false };
+				return ok(probeStdout({ workers: 0 }));
 			}
-			if (cmd[0] === "git" && cmd.includes("push")) {
-				return { code: 128, stdout: "", stderr: "ssh push failed", timedOut: false };
-			}
-			return { code: 0, stdout: `${unpushedSha}\n`, stderr: "", timedOut: false };
+			if (cmd[0] === "git" && cmd.includes("push")) return failed(128, "ssh push failed");
+			return ok(`${unpushedSha}\n`);
 		};
-		const base: Omit<NewTaskSpecDispatchInput, "rawHost" | "gateWork"> = {
-			spec: {
-				title: "concurrent pick test",
-				risk: "L2",
-				goal: "verify concurrent pick",
-				scope: ["a.ts"],
-				exclusions: [],
-				acceptance: ["ok"],
-				repo: localRepo,
-			},
-			workerKind: undefined,
-			task: "실행",
-			force: false,
-			herdrOn: false,
+		const base = specDispatch({
+			title: "concurrent pick test",
+			goal: "verify concurrent pick",
+			repo: localRepo,
 			hosts,
-			dispatchPool: { defaultAuto: true },
-			laneLand: undefined,
-			laneModels: undefined,
-			workerAgy: undefined,
-			probeCache: cache,
 			run,
-			homeDir: "/tmp/jabbu-test",
-			originKey: "discord/ch/100",
-			herdrOffMessage: "herdr off",
-			taskDeps: {
-				originKey: "discord/ch/100",
-				workspaceDir: "/tmp/ws",
-				secretsDir: "/tmp/sec",
-				contextMap: undefined,
-				timezone: "Asia/Seoul",
-				now: () => 1_700_000_000_000,
-				ledger: { listActive: () => [] } as unknown as Parameters<typeof dispatchNewTaskSpec>[0]["taskDeps"]["ledger"],
-				threadRef: () => "100:200",
-				rootText: () => "req",
-				channels: new Map() as never,
-				hostOps: () => {
-					throw new Error("should not reach startTask");
-				},
-				gateBrief: async () => ({ suffix: "", approved: false }),
-				log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
-			},
-			signal: new AbortController().signal,
-		};
+			logs,
+			input: { probeCache: cache },
+		});
 		// Dispatch 1 starts the probe; dispatch 2 attaches to the same in-flight probe.
 		const p1 = dispatchNewTaskSpec({
 			...base,
-			rawHost: "auto",
 			gateWork: async () => {
 				gateWorkReached.resolve();
 				await gate1.promise;
@@ -1571,7 +1186,6 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 		await probeStarted.promise;
 		const p2 = dispatchNewTaskSpec({
 			...base,
-			rawHost: "auto",
 			gateWork: async () => {
 				gateWork2Called = true;
 				return { suffix: "", approved: false };
@@ -1594,75 +1208,33 @@ describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", 
 	test("a force-confirmed refused pick reserves its fallback host until the start ends (r74 F7)", async () => {
 		const localRepo = makeRepo(repos, "jabbu-r74-f7-local-");
 		const unpushedSha = commitIn(localRepo, "local-only.txt");
-		const hosts: Record<string, DispatchHostConfig> = {
-			node2: {
-				...node2Host,
-				pool: { ...node2Host.pool, enabled: true, maxWorkers: 1 },
-				repos: { [localRepo]: "/remote/node2/repo" },
-			},
-		};
+		const hosts = node2Only(localRepo, 1);
 		const cache = createRemoteProbeCache();
 		const entry = { ssh: "node2", workDir: "/home/u/work" };
 		const logs: string[] = [];
 		const syncReached = Promise.withResolvers<void>();
 		const releaseSync = Promise.withResolvers<void>();
 		const run: ProcessRunner = async (cmd) => {
-			if (cmd[0] === "ssh" && (cmd.at(-1) ?? "").includes("/proc/meminfo")) {
-				return { code: 0, stdout: probeStdout({ workers: 1 }), stderr: "", timedOut: false };
-			}
+			if (cmd[0] === "ssh" && (cmd.at(-1) ?? "").includes("/proc/meminfo")) return ok(probeStdout({ workers: 1 }));
 			if (cmd[0] === "git" && cmd.includes("push")) {
 				syncReached.resolve();
 				await releaseSync.promise;
-				return { code: 128, stdout: "", stderr: "ssh push failed", timedOut: false };
+				return failed(128, "ssh push failed");
 			}
-			return { code: 0, stdout: `${unpushedSha}\n`, stderr: "", timedOut: false };
+			return ok(`${unpushedSha}\n`);
 		};
-		const p = dispatchNewTaskSpec({
-			rawHost: "auto",
-			spec: {
+		const p = dispatchNewTaskSpec(
+			specDispatch({
 				title: "force confirm test",
-				risk: "L2",
 				goal: "verify force confirm reservation",
-				scope: ["a.ts"],
-				exclusions: [],
-				acceptance: ["ok"],
 				repo: localRepo,
-			},
-			workerKind: undefined,
-			task: "실행",
-			force: true,
-			herdrOn: false,
-			hosts,
-			dispatchPool: { defaultAuto: true },
-			laneLand: undefined,
-			laneModels: undefined,
-			workerAgy: undefined,
-			probeCache: cache,
-			run,
-			homeDir: "/tmp/jabbu-test",
-			originKey: "discord/ch/100",
-			herdrOffMessage: "herdr off",
-			taskDeps: {
-				originKey: "discord/ch/100",
-				workspaceDir: "/tmp/ws",
-				secretsDir: "/tmp/sec",
-				contextMap: undefined,
-				timezone: "Asia/Seoul",
-				now: () => 1_700_000_000_000,
-				ledger: { listActive: () => [] } as unknown as Parameters<typeof dispatchNewTaskSpec>[0]["taskDeps"]["ledger"],
-				threadRef: () => "100:200",
-				rootText: () => "req",
-				channels: new Map() as never,
-				hostOps: () => {
-					throw new Error("should not reach startTask");
-				},
-				gateBrief: async () => ({ suffix: "", approved: false }),
-				confirmForce: async () => true,
-				log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
-			},
-			gateWork: async () => ({ suffix: "", approved: false }),
-			signal: new AbortController().signal,
-		});
+				hosts,
+				run,
+				logs,
+				input: { force: true, probeCache: cache },
+				deps: { confirmForce: async () => true },
+			}),
+		);
 		await syncReached.promise;
 		// The confirmed fallback start holds a reservation: raw 1 worker + 1 reservation.
 		const midSync = await cache.probeHost("node2", entry, { ttlMs: 20_000, run });
@@ -1682,48 +1254,14 @@ describe("r74 F1: the sweep ages refs by reflog, and setup builds the worktree f
 	test("setup builds the worktree from the claim sha, never the ref name", async () => {
 		const { dir, sha, policy, subject, hosts } = qaFixture();
 		const setupScripts: string[] = [];
-		const unquote = (word: string): string =>
-			word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word;
-		const run: ProcessRunner = async (cmd) => {
-			const rawScript = unquote(cmd.at(-1) ?? "");
-			if (rawScript.includes("/proc/meminfo"))
-				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
-			if (rawScript.includes("mmin +")) return { code: 0, stdout: "", stderr: "", timedOut: false };
-			if (rawScript.includes("worktree add --quiet --detach")) {
-				setupScripts.push(rawScript);
-				return {
-					code: 0,
-					stdout: `JABBU_QA_HEAD=${sha}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`,
-					stderr: "",
-					timedOut: false,
-				};
-			}
-			if (rawScript.includes("systemd-run"))
-				return { code: 0, stdout: '{"verdict":"PASS","findings":[]}', stderr: "", timedOut: false };
-			return { code: 0, stdout: "", stderr: "", timedOut: false };
-		};
-		const gitRunner: GitRunner = async (args) => {
-			if (args.includes("push")) return { code: 0, stdout: "", stderr: "" };
-			if (args[2] === "rev-parse" && args[3] === "--verify") return { code: 0, stdout: `${sha}\n`, stderr: "" };
-			return { code: 0, stdout: "", stderr: "" };
-		};
-		const deps = attachRemoteQa(
-			{
-				ompBin: "/bin/omp-local",
-				systemPromptAppendix: "FLOORS",
-				worktreesDir: join(dir, "qa-worktrees"),
-				overlaysDir: join(dir, "reviews"),
-				now: () => 1_700_000_000_000,
-				git: gitRunner,
-				run,
-				log: { warn: () => {}, info: () => {} },
+		const run = qaRunner(sha, {
+			setup: (script) => {
+				setupScripts.push(script);
+				return ok(setupOut(sha));
 			},
-			{
-				dispatchPool: () => ({ qaOffload: true, qaFallbackLocal: false }),
-				dispatchHosts: () => hosts,
-				probeCache: createRemoteProbeCache(),
-			},
-		);
+			exec: () => ok('{"verdict":"PASS","findings":[]}'),
+		});
+		const deps = remoteQaDeps(dir, hosts, { git: qaGit(sha), run, log: { warn: () => {}, info: () => {} } });
 		const res = await runQa({ subject, policy }, deps);
 		expect(res.verdict).toBe("PASS");
 		expect(setupScripts).toHaveLength(1);
@@ -1777,9 +1315,7 @@ describe("r74 F1: the sweep ages refs by reflog, and setup builds the worktree f
 		expect(git(repo, "log", "-g", "-1", "--format=%ct", `refs/jabbu/qa/${qaKey}`)).toBe("");
 		const infos: Array<{ event: string; fields: Record<string, unknown> }> = [];
 		const run: ProcessRunner = async (cmd) => {
-			const script = cmd.at(-1) ?? "";
-			const raw = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
-			const res = spawnSync("bash", ["-lc", raw], {
+			const res = spawnSync("bash", ["-lc", scriptOf(cmd)], {
 				encoding: "utf8",
 				env: { ...process.env, HOME: home },
 			});

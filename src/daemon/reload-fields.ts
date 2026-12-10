@@ -3,6 +3,10 @@
 
 import type { JabbuConfig } from "../config";
 
+export function copyConfigField<K extends keyof JabbuConfig>(dst: JabbuConfig, src: JabbuConfig, key: K): void {
+	dst[key] = src[key];
+}
+
 /** Read by the running daemon on every use (after reload: the next inbound, card, answer, omp child or sweep). */
 export const LIVE_FIELDS = [
 	"dispatchPool",
@@ -70,8 +74,6 @@ export const RESTART_FIELDS = [
 	"herdr",
 	// Read only when the `jabbu-pocket dashboard` service starts.
 	"dashboard",
-	// The adapter builds the title generator once, at construction (`threadTitleFromConfig`).
-	"threadTitle",
 ] as const satisfies ReadonlyArray<keyof JabbuConfig>;
 
 /**

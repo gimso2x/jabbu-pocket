@@ -1,4 +1,4 @@
-import type { RpcHostTool, RpcToolResult } from "./rpc-client";
+import type { PromptResultFrame, RpcHostTool, RpcToolResult } from "./rpc-client";
 import { isRecord } from "./type-guards";
 
 /** omp's `response` frame, checked by {@link asResponse}. */
@@ -32,5 +32,27 @@ export function asResponse(frame: Record<string, unknown>): Response | undefined
 	}
 	if (frame.id !== undefined && typeof frame.id !== "string") return undefined;
 	if (frame.success === false && typeof frame.error !== "string") return undefined;
-	return frame as unknown as Response; // fields checked above
+	return {
+		...frame,
+		...(frame.id === undefined ? {} : { id: frame.id }),
+		command: frame.command,
+		success: frame.success,
+		...(typeof frame.error === "string" ? { error: frame.error } : {}),
+		...(typeof frame.code === "string" ? { code: frame.code } : {}),
+		...("data" in frame ? { data: frame.data } : {}),
+	};
+}
+
+/** A prompt_result frame as the turn's end; a status omp did not send (or sent as anything else) ends it as an error. */
+export function promptResultOf(frame: Record<string, unknown>): PromptResultFrame {
+	const id = typeof frame.id === "string" ? { id: frame.id } : {};
+	if (frame.status === "completed" || frame.status === "aborted" || frame.status === "error") {
+		const err =
+			isRecord(frame.error) && typeof frame.error.message === "string"
+				? { error: { message: frame.error.message } }
+				: {};
+		const settled = typeof frame.sessionSettled === "boolean" ? { sessionSettled: frame.sessionSettled } : {};
+		return { ...frame, ...id, status: frame.status, ...err, ...settled };
+	}
+	return { ...id, status: "error", error: { message: "omp sent a prompt_result without a valid status" } };
 }

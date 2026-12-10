@@ -53,10 +53,30 @@ export interface CostLedgerInfo {
 
 export const costLedgerFile = (home: string): string => join(home, "state", "cost-ledger.json");
 
+function parseFileEntry(raw: unknown): FileEntry | undefined {
+	if (!isRecord(raw) || typeof raw.ino !== "number" || typeof raw.offset !== "number" || !isRecord(raw.days)) {
+		return undefined;
+	}
+	const days: DayCosts = {};
+	for (const [day, entry] of Object.entries(raw.days)) {
+		if (isRecord(entry) && typeof entry.cost === "number" && typeof entry.cacheWrite === "number") {
+			days[day] = { cost: entry.cost, cacheWrite: entry.cacheWrite };
+		}
+	}
+	return { ino: raw.ino, offset: raw.offset, days };
+}
+
 function loadState(file: string): LedgerState {
 	try {
 		const value: unknown = JSON.parse(readFileSync(file, "utf8"));
-		if (isRecord(value) && isRecord(value.files)) return value as unknown as LedgerState;
+		if (isRecord(value) && isRecord(value.files)) {
+			const files: Record<string, FileEntry> = {};
+			for (const [key, raw] of Object.entries(value.files)) {
+				const entry = parseFileEntry(raw);
+				if (entry !== undefined) files[key] = entry;
+			}
+			return { files };
+		}
 	} catch {
 		// first run, or a torn file: start over
 	}

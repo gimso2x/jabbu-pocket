@@ -955,7 +955,7 @@ export class Daemon {
 	/** The cheap counts the hourly `service_alive` log line carries. */
 	aliveFields(): Record<string, number> {
 		return {
-			origins: this.#store?.distinctInboundOrigins().length ?? 0,
+			origins: this.#store?.listInboundOriginsWithEpoch().length ?? 0,
 			busy: this.#router?.busyOrigins().length ?? 0,
 			pending: this.#store?.countInboundByState()?.pending ?? 0,
 			dispatched: this.#store?.countInboundByState()?.dispatched ?? 0,
@@ -1098,32 +1098,32 @@ export class Daemon {
 
 	status(): StatusReport {
 		const router = this.#router;
-		const report = buildStatus(
-			this.store,
-			this.#options.ompVersion,
-			this.#options.config.timezone,
-			(originKey) => {
-				const state = router?.mailbox(originKey).state;
-				return { ompPid: state?.ompPid ?? null, busy: state?.busy ?? false };
-			},
-			// The gate sweep's last judgement while it is fresh (`GateSummaryCache`): a status poll must not re-collect.
-			this.#gateCache.open(this.#clock.now()),
-			packageVersion(),
-			this.#loadedHead,
-		);
-		const withFreeze: StatusReport = {
-			...report,
+		const now = this.#clock.now();
+		const home = this.#options.config.homeDir;
+		const report: StatusReport = {
+			...buildStatus(
+				this.store,
+				this.#options.ompVersion,
+				this.#options.config.timezone,
+				(k) => ({ ompPid: router?.mailbox(k).state.ompPid ?? null, busy: router?.mailbox(k).state.busy ?? false }),
+				this.#gateCache.open(now),
+				packageVersion(),
+				this.#loadedHead,
+			),
 			phase: this.#phase,
-			...frozenField(this.#options.config.homeDir),
-			log: logHealth(this.#options.config.homeDir),
+			...frozenField(home),
+			log: logHealth(home),
+			slo: readSlo(home, now, {
+				sloRows: this.#heartbeat?.slo?.readRows(now),
+				failedNotices: (s) => this.store.failedTurnNoticesSince(s),
+			}),
+			hostSessions: hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling),
 		};
-		withFreeze.slo = readSlo(this.#options.config.homeDir, this.#clock.now());
-		withFreeze.hostSessions = hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling);
-		this.#featureHealth.attachReadiness(withFreeze, this.#clock.now());
+		this.#featureHealth.attachReadiness(report, now);
 		const agyAccounts = this.#options.agyStatus?.();
-		if (agyAccounts !== undefined) withFreeze.agyAccounts = agyAccounts;
-		if (this.#detachedAdapters.size > 0) withFreeze.detachedAdapters = toDetachedAdapters(this.#detachedAdapters);
-		return router?.draining ? { ...withFreeze, drain: this.drainCounts() } : withFreeze;
+		if (agyAccounts !== undefined) report.agyAccounts = agyAccounts;
+		if (this.#detachedAdapters.size > 0) report.detachedAdapters = toDetachedAdapters(this.#detachedAdapters);
+		return router?.draining ? { ...report, drain: this.drainCounts() } : report;
 	}
 
 	/** `jabbu-pocket inject`: the bot posts a `🧪 inject <nonce>` root message in the conversation and feeds the owner message through that platform adapter's own path (same normalizeInbound, same fencing of `quoted`), threaded under that root (with `thread`: a reply in that existing thread, and the owner message a reply of it). */

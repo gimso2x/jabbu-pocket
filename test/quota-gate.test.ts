@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { quotaCommand } from "../src/cli/quota";
 import { ConfigError, type JabbuConfig, loadConfig } from "../src/config";
@@ -15,11 +14,12 @@ import { LaneInputError } from "../src/lanes/manager-constants";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
-import type { UsageResponse } from "../src/omp/usage-json";
+import type { UsageLimit, UsageReport, UsageResponse } from "../src/omp/usage-json";
 import {
 	clearQuotaLift,
 	evaluateUsageResponse,
 	FALLBACK_QUOTA_RELEASE_MS,
+	type ProviderHold,
 	ProviderQuotaGate,
 	providerOfModel,
 	quotaGatePath,
@@ -42,6 +42,7 @@ import { runCliCapture } from "./helpers/daemon-process";
 import { ROOMY_STATFS } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const BASE_NOW = Date.parse("2026-11-26T06:00:00Z");
 
@@ -66,8 +67,48 @@ function writeHomeConfig(patch: Record<string, unknown>): void {
 	writeFileSync(home.config.configPath, JSON.stringify({ ...current, ...patch }), { mode: 0o600 });
 }
 
-function usagePayload(reports: UsageResponse["reports"]): UsageResponse {
+function usagePayload(...reports: UsageReport[]): UsageResponse {
 	return { generatedAt: BASE_NOW, reports };
+}
+
+/** A one-limit report: `provider`'s percent limit `label` at `usedFraction`, in a 5h window resetting at `resetsAt` when given. */
+function report(provider: string, label: string, usedFraction: number, resetsAt?: number): UsageReport {
+	const limit: UsageLimit = { label, amount: { unit: "percent", usedFraction } };
+	if (resetsAt !== undefined) limit.window = { id: "5h", label: "5h", resetsAt };
+	return { provider, limits: [limit] };
+}
+
+/** An `omp usage --json` runner answering `payload()`, built at each poll so it sees the test's current values. */
+const usageRunner =
+	(payload: () => UsageResponse): ProcessRunner =>
+	async () => ({ code: 0, timedOut: false, stdout: JSON.stringify(payload()) });
+
+/** Holds a previous run saved at `now`: anthropic held another hour and, with `lapsedZai`, a zai hold already released. */
+function savedHolds(now: number, lapsedZai: boolean): ProviderHold[] {
+	const anthropic = { provider: "anthropic", label: "5시간", usedPct: 97, releaseAt: now + 3_600_000 };
+	const zai = { provider: "zai", label: "주간", usedPct: 96, releaseAt: now - 1_000 };
+	return [{ provider: "anthropic", causes: [anthropic] }, ...(lapsedZai ? [{ provider: "zai", causes: [zai] }] : [])];
+}
+
+/**
+ * A context for `DaemonQuotaGate` whose `config()` and `now()` are read live, so a test reloads config or moves time by
+ * changing what they return. Log lines land on `logs`; `extra` adds fields such as the store or the adapters.
+ */
+function quotaCtx(
+	config: () => JabbuConfig,
+	now: () => number,
+	logs: string[] = [],
+	extra: Record<string, unknown> = {},
+): DaemonContext {
+	const clock = { now };
+	return {
+		get options() {
+			return { config: config() };
+		},
+		clock,
+		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+		...extra,
+	} as unknown as DaemonContext;
 }
 
 describe("providerOfModel and usedPercentOfLimit", () => {
@@ -102,24 +143,10 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 	test("holds only the provider at or above holdPct and keeps other providers open", () => {
 		const gate = new ProviderQuotaGate();
 		const resetAt = BASE_NOW + 3_600_000;
-		const response = usagePayload([
-			{
-				provider: "anthropic",
-				limits: [
-					{
-						label: "Claude 5h",
-						amount: { unit: "percent", usedFraction: 0.96 },
-						window: { id: "5h", label: "5h", resetsAt: resetAt },
-					},
-				],
-			},
-			{
-				provider: "zai",
-				limits: [
-					{ label: "ZAI 1w", amount: { unit: "percent", usedFraction: 0.4 }, window: { id: "1w", label: "1w" } },
-				],
-			},
-		]);
+		const response = usagePayload(report("anthropic", "Claude 5h", 0.96, resetAt), {
+			provider: "zai",
+			limits: [{ label: "ZAI 1w", amount: { unit: "percent", usedFraction: 0.4 }, window: { id: "1w", label: "1w" } }],
+		});
 		const { opened, cleared } = gate.updateFromUsage(response, { holdPct: 95 }, BASE_NOW);
 		expect(cleared).toEqual([]);
 		expect(opened.map((entry) => entry.provider)).toEqual(["anthropic"]);
@@ -132,22 +159,7 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 
 	test("restore seeds holds from a snapshot and drops expired causes", () => {
 		const gate = new ProviderQuotaGate();
-		gate.restore(
-			{
-				updatedAt: BASE_NOW - 60_000,
-				held: [
-					{
-						provider: "anthropic",
-						causes: [{ provider: "anthropic", label: "5시간", usedPct: 97, releaseAt: BASE_NOW + 3_600_000 }],
-					},
-					{
-						provider: "zai",
-						causes: [{ provider: "zai", label: "주간", usedPct: 96, releaseAt: BASE_NOW - 1_000 }],
-					},
-				],
-			},
-			BASE_NOW,
-		);
+		gate.restore({ updatedAt: BASE_NOW - 60_000, held: savedHolds(BASE_NOW, true) }, BASE_NOW);
 		expect(gate.hasHolds).toBe(true);
 		expect(gate.checkModel("anthropic/claude-opus-5-5", BASE_NOW)?.provider).toBe("anthropic");
 		expect(gate.checkModel("zai/glm-5.4", BASE_NOW)).toBeUndefined();
@@ -162,35 +174,9 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 		const resetAt = BASE_NOW + 30 * 60_000;
 
 		// 1. Recovery when a new usage report drops below threshold.
-		gate.updateFromUsage(
-			usagePayload([
-				{
-					provider: "anthropic",
-					limits: [
-						{
-							label: "5h",
-							amount: { unit: "percent", usedFraction: 0.98 },
-							window: { id: "5h", label: "5h", resetsAt: resetAt },
-						},
-					],
-				},
-			]),
-			{ holdPct: 95 },
-			BASE_NOW,
-		);
+		gate.updateFromUsage(usagePayload(report("anthropic", "5h", 0.98, resetAt)), { holdPct: 95 }, BASE_NOW);
 		const recovered = gate.updateFromUsage(
-			usagePayload([
-				{
-					provider: "anthropic",
-					limits: [
-						{
-							label: "5h",
-							amount: { unit: "percent", usedFraction: 0.2 },
-							window: { id: "5h", label: "5h", resetsAt: resetAt },
-						},
-					],
-				},
-			]),
+			usagePayload(report("anthropic", "5h", 0.2, resetAt)),
 			{ holdPct: 95 },
 			BASE_NOW + 60_000,
 		);
@@ -198,59 +184,20 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 		expect(gate.checkModel("anthropic/claude-opus-5-5", BASE_NOW + 60_000)).toBeUndefined();
 
 		// 2. Poll failure never creates a hold (fail-open), and reset expiry still clears existing holds.
-		gate.updateFromUsage(
-			usagePayload([
-				{
-					provider: "anthropic",
-					limits: [
-						{
-							label: "5h",
-							amount: { unit: "percent", usedFraction: 0.99 },
-							window: { id: "5h", label: "5h", resetsAt: resetAt },
-						},
-					],
-				},
-			]),
-			{ holdPct: 95 },
-			BASE_NOW,
-		);
+		gate.updateFromUsage(usagePayload(report("anthropic", "5h", 0.99, resetAt)), { holdPct: 95 }, BASE_NOW);
 		expect(gate.notePollError("omp usage exited 1", BASE_NOW + 10_000)).toEqual([]);
 		expect(gate.checkModel("anthropic/claude-opus-5-5", BASE_NOW + 10_000)).toBeDefined();
 		expect(gate.notePollError("omp usage exited 1", resetAt)).toEqual(["anthropic"]);
 		expect(gate.checkModel("anthropic/claude-opus-5-5", resetAt)).toBeUndefined();
 
 		// 3. Fallback 5h release when resetsAt is omitted.
-		gate.updateFromUsage(
-			usagePayload([
-				{
-					provider: "zai",
-					limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.96 } }],
-				},
-			]),
-			{ holdPct: 95 },
-			BASE_NOW,
-		);
+		gate.updateFromUsage(usagePayload(report("zai", "5h", 0.96)), { holdPct: 95 }, BASE_NOW);
 		expect(gate.checkModel("zai/glm-5.4", BASE_NOW + FALLBACK_QUOTA_RELEASE_MS - 1)).toBeDefined();
 		expect(gate.checkModel("zai/glm-5.4", BASE_NOW + FALLBACK_QUOTA_RELEASE_MS)).toBeUndefined();
 
 		// 4. Filter by configured providers and ignore already-elapsed reset windows.
 		const filtered = evaluateUsageResponse(
-			usagePayload([
-				{
-					provider: "anthropic",
-					limits: [
-						{
-							label: "5h",
-							amount: { unit: "percent", usedFraction: 0.99 },
-							window: { id: "5h", label: "5h", resetsAt: BASE_NOW - 1 },
-						},
-					],
-				},
-				{
-					provider: "zai",
-					limits: [{ label: "1w", amount: { unit: "percent", usedFraction: 0.99 } }],
-				},
-			]),
+			usagePayload(report("anthropic", "5h", 0.99, BASE_NOW - 1), report("zai", "1w", 0.99)),
 			{ holdPct: 95, providers: ["anthropic"] },
 			BASE_NOW,
 		);
@@ -260,10 +207,7 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 	test("supports provider-specific and wildcard manual lifts with expiry and clear", () => {
 		const gate = new ProviderQuotaGate();
 		gate.updateFromUsage(
-			usagePayload([
-				{ provider: "anthropic", limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.98 } }] },
-				{ provider: "zai", limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.98 } }] },
-			]),
+			usagePayload(report("anthropic", "5h", 0.98), report("zai", "5h", 0.98)),
 			{ holdPct: 95 },
 			BASE_NOW,
 		);
@@ -335,8 +279,7 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 
 	test("a lift cleared while another process holds the lock stays cleared (two processes)", async () => {
 		writeQuotaLift(home.dir, { provider: "anthropic", untilMs: BASE_NOW + 3_600_000, now: BASE_NOW });
-		const raceDir = mkdtempSync(join(tmpdir(), "jabbu-lift-race-"));
-		tempDirs.push(raceDir);
+		const raceDir = trackedTempDir(tempDirs, "jabbu-lift-race-");
 		const src = join(import.meta.dir, "..", "src");
 		// The daemon side: reads the lifts under the lock, works 200ms, then writes back its stale copy
 		// plus its own lift — the exact interleaving that used to resurrect a cleared lift.
@@ -396,54 +339,18 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 	test("keeps multi-account providers open while any account remains below holdPct", () => {
 		const gate = new ProviderQuotaGate();
 		const resetAt = BASE_NOW + 3_600_000;
-		const partial = usagePayload([
-			{
-				provider: "anthropic",
-				limits: [
-					{
-						label: "Claude 5h",
-						amount: { unit: "percent", usedFraction: 0.99 },
-						window: { id: "5h", label: "5h", resetsAt: resetAt },
-					},
-				],
-			},
-			{
-				provider: "anthropic",
-				limits: [
-					{
-						label: "Claude 5h",
-						amount: { unit: "percent", usedFraction: 0.2 },
-						window: { id: "5h", label: "5h", resetsAt: resetAt },
-					},
-				],
-			},
-		]);
+		const partial = usagePayload(
+			report("anthropic", "Claude 5h", 0.99, resetAt),
+			report("anthropic", "Claude 5h", 0.2, resetAt),
+		);
 		const first = gate.updateFromUsage(partial, { holdPct: 95 }, BASE_NOW);
 		expect(first.opened).toEqual([]);
 		expect(gate.checkModel("anthropic/claude-opus-5-5:high", BASE_NOW)).toBeUndefined();
 
-		const allExhausted = usagePayload([
-			{
-				provider: "anthropic",
-				limits: [
-					{
-						label: "Claude 5h",
-						amount: { unit: "percent", usedFraction: 0.96 },
-						window: { id: "5h", label: "5h", resetsAt: resetAt },
-					},
-				],
-			},
-			{
-				provider: "anthropic",
-				limits: [
-					{
-						label: "Claude 5h",
-						amount: { unit: "percent", usedFraction: 0.98 },
-						window: { id: "5h", label: "5h", resetsAt: resetAt },
-					},
-				],
-			},
-		]);
+		const allExhausted = usagePayload(
+			report("anthropic", "Claude 5h", 0.96, resetAt),
+			report("anthropic", "Claude 5h", 0.98, resetAt),
+		);
 		const second = gate.updateFromUsage(allExhausted, { holdPct: 95 }, BASE_NOW + 60_000);
 		expect(second.opened.map((entry) => entry.provider)).toEqual(["anthropic"]);
 		expect(gate.checkModel("anthropic/claude-opus-5-5:high", BASE_NOW + 60_000)).toBeDefined();
@@ -452,41 +359,19 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 	test("an empty-limits report does not clear a hold; a report with limits does", () => {
 		const gate = new ProviderQuotaGate();
 		const resetAt = BASE_NOW + 3_600_000;
-		const exhausted = usagePayload([
-			{
-				provider: "anthropic",
-				limits: [
-					{
-						label: "Claude 5h",
-						amount: { unit: "percent", usedFraction: 0.98 },
-						window: { id: "5h", label: "5h", resetsAt: resetAt },
-					},
-				],
-			},
-		]);
+		const exhausted = usagePayload(report("anthropic", "Claude 5h", 0.98, resetAt));
 		expect(gate.updateFromUsage(exhausted, { holdPct: 95 }, BASE_NOW).opened).toHaveLength(1);
 		expect(gate.checkModel("anthropic/claude-opus-5-5:high", BASE_NOW)).toBeDefined();
 
 		// A report with no limits is an absence of data, not evidence of headroom: the hold stays.
-		const noLimits = usagePayload([{ provider: "anthropic", limits: [] }]);
+		const noLimits = usagePayload({ provider: "anthropic", limits: [] });
 		const kept = gate.updateFromUsage(noLimits, { holdPct: 95 }, BASE_NOW + 60_000);
 		expect(kept.opened).toEqual([]);
 		expect(kept.cleared).toEqual([]);
 		expect(gate.checkModel("anthropic/claude-opus-5-5:high", BASE_NOW + 60_000)).toBeDefined();
 
 		// A report carrying a healthy limit clears it.
-		const healthy = usagePayload([
-			{
-				provider: "anthropic",
-				limits: [
-					{
-						label: "Claude 5h",
-						amount: { unit: "percent", usedFraction: 0.2 },
-						window: { id: "5h", label: "5h", resetsAt: resetAt },
-					},
-				],
-			},
-		]);
+		const healthy = usagePayload(report("anthropic", "Claude 5h", 0.2, resetAt));
 		const cleared = gate.updateFromUsage(healthy, { holdPct: 95 }, BASE_NOW + 120_000);
 		expect(cleared.cleared).toEqual(["anthropic"]);
 		expect(gate.checkModel("anthropic/claude-opus-5-5:high", BASE_NOW + 120_000)).toBeUndefined();
@@ -546,8 +431,7 @@ describe("LaneManager and startTask integration", () => {
 		transport.setChannel({ id: CHANNEL, type: 0, guildId: "400000000000000001" });
 		const sessions = new FakeSessionStore();
 		const sessionsRoot = join(home.dir, "sessions");
-		const logs: string[] = [];
-		const log = createLogger({ sink: (line) => logs.push(line), clock, redact });
+		const log = createLogger({ sink: () => {}, clock, redact });
 		let held = false;
 
 		let manager!: LaneManager;
@@ -582,25 +466,19 @@ describe("LaneManager and startTask integration", () => {
 			requestApproval: async () => "approved",
 		});
 
+		const work = {
+			title: "existing work",
+			cwd: repo,
+			channel: CHANNEL,
+			parentOrigin: "discord/ch/300000000000000001",
+			risk: "L3",
+		} as const;
 		try {
 			// Open a lane before hold, then verify reuseOpen still returns it after hold activates.
-			const existing = await manager.start({
-				title: "existing work",
-				cwd: repo,
-				channel: CHANNEL,
-				parentOrigin: "discord/ch/300000000000000001",
-				risk: "L3",
-			});
+			const existing = await manager.start(work);
 			held = true;
 
-			const reused = await manager.start({
-				title: "existing work",
-				cwd: repo,
-				channel: CHANNEL,
-				parentOrigin: "discord/ch/300000000000000001",
-				risk: "L3",
-				reuseOpen: true,
-			});
+			const reused = await manager.start({ ...work, reuseOpen: true });
 			expect(reused.reused).toBe(true);
 			expect(reused.name).toBe(existing.name);
 
@@ -613,14 +491,7 @@ describe("LaneManager and startTask integration", () => {
 			const otherProvider = await manager.start({ title: "allowed low lane", cwd: repo, channel: CHANNEL, risk: "L1" });
 			expect(otherProvider.meta.workerModel).toBe("zai/glm-5.4");
 
-			const forced = await manager.start({
-				title: "forced high lane",
-				cwd: repo,
-				channel: CHANNEL,
-				parentOrigin: "discord/ch/300000000000000001",
-				risk: "L3",
-				force: true,
-			});
+			const forced = await manager.start({ ...work, title: "forced high lane", force: true });
 			expect(forced.meta.workerModel).toBe("anthropic/claude-opus-5-5:high");
 		} finally {
 			await manager.stop();
@@ -647,6 +518,10 @@ describe("LaneManager and startTask integration", () => {
 		};
 		const logs: string[] = [];
 		const logFields: Array<{ event: string; fields: Record<string, unknown> | undefined }> = [];
+		const record = (event: string, fields?: Record<string, unknown>): void => {
+			logs.push(event);
+			logFields.push({ event, fields });
+		};
 		const deps: TaskDispatchDeps = {
 			ledger,
 			originKey: "discord/ch/111111111111111111/t/222222222222222222",
@@ -679,16 +554,7 @@ describe("LaneManager and startTask integration", () => {
 				}
 				return { code: 0, stdout: "{}", timedOut: false };
 			},
-			log: {
-				info: (event, fields) => {
-					logs.push(event);
-					logFields.push({ event, fields });
-				},
-				warn: (event, fields) => {
-					logs.push(event);
-					logFields.push({ event, fields });
-				},
-			},
+			log: { info: record, warn: record },
 			quotaRefusal: (model) =>
 				providerOfModel(model) === "anthropic" ? "프로바이더 쿼터 보류(anthropic: 5시간 96% 사용)" : undefined,
 			// The owner's confirmation for a forced start (the card the dispatch tool asks on).
@@ -704,21 +570,12 @@ describe("LaneManager and startTask integration", () => {
 			repo: "/r/repo",
 			background: "배경",
 		};
+		const high = { tier: "high", tierReason: "L3", model: "anthropic/claude-opus-5-5" } as const;
 
-		const localBlocked = await startTask(deps, {
-			spec,
-			task: "구현",
-			host: null,
-			worker: { tier: "high", tierReason: "L3", model: "anthropic/claude-opus-5-5" },
-		});
+		const localBlocked = await startTask(deps, { spec, task: "구현", host: null, worker: high });
 		expect(localBlocked).toContain("시작 거부: 프로바이더 쿼터 보류(anthropic:");
 
-		const remoteBlocked = await startTask(deps, {
-			spec,
-			task: "구현",
-			host: "wsl",
-			worker: { tier: "high", tierReason: "L3", model: "anthropic/claude-opus-5-5" },
-		});
+		const remoteBlocked = await startTask(deps, { spec, task: "구현", host: "wsl", worker: high });
 		expect(remoteBlocked).toContain("시작 거부: 프로바이더 쿼터 보류(anthropic:");
 		expect(ledger.listActive()).toHaveLength(0);
 		expect(logs.filter((event) => event === "task_start_refused_quota")).toHaveLength(2);
@@ -731,13 +588,7 @@ describe("LaneManager and startTask integration", () => {
 		});
 		expect(otherAllowed).toContain("등록·시작했습니다");
 
-		const forced = await startTask(deps, {
-			spec,
-			task: "강행",
-			host: null,
-			worker: { tier: "high", tierReason: "L3", model: "anthropic/claude-opus-5-5" },
-			force: true,
-		});
+		const forced = await startTask(deps, { spec, task: "강행", host: null, worker: high, force: true });
 		expect(forced).toContain("등록·시작했습니다");
 		expect(logFields.filter((entry) => entry.event === "task_start_forced")).toEqual([
 			{ event: "task_start_forced", fields: { repo: "/r/repo", reason: "quota" } },
@@ -746,13 +597,7 @@ describe("LaneManager and startTask integration", () => {
 		// No confirmer, no force: the model's claim alone never passes a refusal.
 		const unconfirmed = await startTask(
 			{ ...deps, confirmForce: undefined },
-			{
-				spec,
-				task: "강행",
-				host: null,
-				worker: { tier: "high", tierReason: "L3", model: "anthropic/claude-opus-5-5" },
-				force: true,
-			},
+			{ spec, task: "강행", host: null, worker: high, force: true },
 		);
 		expect(unconfirmed).toContain("시작 거부: 프로바이더 쿼터 보류(anthropic:");
 		expect(ledger.listActive()).toHaveLength(2);
@@ -765,35 +610,15 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 		let now = BASE_NOW;
 		const logs: string[] = [];
 		let currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 5 } };
-		const ctx = {
-			get options() {
-				return { config: currentConfig };
-			},
-			clock: { now: () => now },
-			log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
-		} as unknown as DaemonContext;
-
 		let usedFraction = 0.97;
-		const runner: ProcessRunner = async () => ({
-			code: 0,
-			timedOut: false,
-			stdout: JSON.stringify(
-				usagePayload([
-					{
-						provider: "anthropic",
-						limits: [
-							{
-								label: "Claude 5h",
-								amount: { unit: "percent", usedFraction },
-								window: { id: "5h", label: "5h", resetsAt: now + 3_600_000 },
-							},
-						],
-					},
-				]),
+		const daemonQuota = new DaemonQuotaGate(
+			quotaCtx(
+				() => currentConfig,
+				() => now,
+				logs,
 			),
-		});
-
-		const daemonQuota = new DaemonQuotaGate(ctx, runner);
+			usageRunner(() => usagePayload(report("anthropic", "Claude 5h", usedFraction, now + 3_600_000))),
+		);
 		await daemonQuota.pollNow();
 
 		expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toContain("프로바이더 쿼터 보류(anthropic:");
@@ -828,7 +653,6 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 
 	test("a quota-hold thread notice whose post fails is retried on the next quota error for the same hold", async () => {
 		const now = BASE_NOW;
-		const logs: string[] = [];
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
 		try {
 			const originKey = "discord/dm/200000000000000001";
@@ -847,16 +671,14 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 					return true;
 				},
 			};
-			const ctx = {
-				get options() {
-					return { config: home.config };
-				},
-				clock: { now: () => now },
-				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
-				store,
-				adapters: new Map([["discord", adapter]]),
-			} as unknown as DaemonContext;
-			const daemonQuota = new DaemonQuotaGate(ctx);
+			const daemonQuota = new DaemonQuotaGate(
+				quotaCtx(
+					() => home.config,
+					() => now,
+					[],
+					{ store, adapters: new Map([["discord", adapter]]) },
+				),
+			);
 			const info = {
 				originKey,
 				threadRef: `${CHANNEL}:-`,
@@ -883,15 +705,11 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 
 	test("DaemonQuotaGate.maybePoll re-polls immediately when quotaGate config changes before pollMinutes", async () => {
 		const now = BASE_NOW;
-		const logs: string[] = [];
 		let currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 10 } };
-		const ctx = {
-			get options() {
-				return { config: currentConfig };
-			},
-			clock: { now: () => now },
-			log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
-		} as unknown as DaemonContext;
+		const ctx = quotaCtx(
+			() => currentConfig,
+			() => now,
+		);
 
 		let calls = 0;
 		let resolveNext: (() => void) | undefined;
@@ -904,18 +722,7 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 			calls += 1;
 			resolveNext?.();
 			resolveNext = undefined;
-			return {
-				code: 0,
-				timedOut: false,
-				stdout: JSON.stringify(
-					usagePayload([
-						{
-							provider: "anthropic",
-							limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.92 } }],
-						},
-					]),
-				),
-			};
+			return { code: 0, timedOut: false, stdout: JSON.stringify(usagePayload(report("anthropic", "5h", 0.92))) };
 		};
 
 		const daemonQuota = new DaemonQuotaGate(ctx, runner);
@@ -942,23 +749,11 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 	});
 
 	test("quota CLI handles status --json, lift, clear, and invalid arguments", async () => {
-		const tmp = mkdtempSync(join(tmpdir(), "jabbu-quota-cli-"));
-		tempDirs.push(tmp);
-		mkdirSync(tmp, { recursive: true });
+		const tmp = trackedTempDir(tempDirs, "jabbu-quota-cli-");
 		const liveNow = Date.now();
-		writeFileSync(
-			quotaGatePath(tmp),
-			JSON.stringify({
-				updatedAt: liveNow,
-				held: [
-					{
-						provider: "anthropic",
-						causes: [{ provider: "anthropic", label: "5시간", usedPct: 97, releaseAt: liveNow + 3_600_000 }],
-					},
-				],
-			}),
-			{ mode: 0o600 },
-		);
+		writeFileSync(quotaGatePath(tmp), JSON.stringify({ updatedAt: liveNow, held: savedHolds(liveNow, false) }), {
+			mode: 0o600,
+		});
 
 		expect(quotaCommand(["lift", "anthropic", "--minutes", "30"], tmp, () => liveNow)).toBe(0);
 		expect(readQuotaLifts(tmp, liveNow).get("anthropic")?.untilMs).toBe(liveNow + 30 * 60_000);
@@ -985,8 +780,7 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 	});
 
 	test("quota status lists runtime holds restored from the store cursor", async () => {
-		const tmp = mkdtempSync(join(tmpdir(), "jabbu-quota-runtime-"));
-		tempDirs.push(tmp);
+		const tmp = trackedTempDir(tempDirs, "jabbu-quota-runtime-");
 		const liveNow = Date.now();
 		const tracker = new QuotaRecoveryTracker();
 		tracker.recordQuotaError({
@@ -1031,42 +825,26 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 
 	test("DaemonQuotaGate restores provider holds from the saved snapshot before the first poll", async () => {
 		const now = BASE_NOW;
-		const logs: string[] = [];
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
 		try {
 			// Snapshot persisted by the previous run: anthropic still held, zai already expired.
-			writeFileSync(
-				quotaGatePath(home.dir),
-				JSON.stringify({
-					updatedAt: now - 60_000,
-					held: [
-						{
-							provider: "anthropic",
-							causes: [{ provider: "anthropic", label: "5시간", usedPct: 97, releaseAt: now + 3_600_000 }],
-						},
-						{
-							provider: "zai",
-							causes: [{ provider: "zai", label: "주간", usedPct: 96, releaseAt: now - 1_000 }],
-						},
-					],
-				}),
-				{ mode: 0o600 },
-			);
+			const snapshot = { updatedAt: now - 60_000, held: savedHolds(now, true) };
+			writeFileSync(quotaGatePath(home.dir), JSON.stringify(snapshot), { mode: 0o600 });
 			const currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 60 } };
-			const ctx = {
-				get options() {
-					return { config: currentConfig };
-				},
-				clock: { now: () => now },
-				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
-				store,
-			} as unknown as DaemonContext;
 			let polls = 0;
 			const runner: ProcessRunner = async () => {
 				polls += 1;
 				throw new Error("must not poll yet");
 			};
-			const daemonQuota = new DaemonQuotaGate(ctx, runner);
+			const daemonQuota = new DaemonQuotaGate(
+				quotaCtx(
+					() => currentConfig,
+					() => now,
+					[],
+					{ store },
+				),
+				runner,
+			);
 			// No poll has run: the refusal comes from the restored snapshot alone.
 			expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toContain("프로바이더 쿼터 보류(anthropic:");
 			expect(daemonQuota.refusalFor("zai/glm-5.4")).toBeUndefined();
@@ -1078,20 +856,18 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 
 	test("DaemonQuotaGate treats a corrupt quota snapshot as an empty gate", () => {
 		const now = BASE_NOW;
-		const logs: string[] = [];
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
 		try {
 			writeFileSync(quotaGatePath(home.dir), "{not json", { mode: 0o600 });
 			const currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 60 } };
-			const ctx = {
-				get options() {
-					return { config: currentConfig };
-				},
-				clock: { now: () => now },
-				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
-				store,
-			} as unknown as DaemonContext;
-			const daemonQuota = new DaemonQuotaGate(ctx);
+			const daemonQuota = new DaemonQuotaGate(
+				quotaCtx(
+					() => currentConfig,
+					() => now,
+					[],
+					{ store },
+				),
+			);
 			expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toBeUndefined();
 		} finally {
 			store.close();
@@ -1099,17 +875,10 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 	});
 
 	test("single-provider reset saves the snapshot and re-polls at once", () => {
-		const tmp = mkdtempSync(join(tmpdir(), "jabbu-quota-reset-"));
-		tempDirs.push(tmp);
+		const tmp = trackedTempDir(tempDirs, "jabbu-quota-reset-");
 		const now = BASE_NOW;
 		const gate = new ProviderQuotaGate();
-		gate.updateFromUsage(
-			usagePayload([
-				{ provider: "anthropic", limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.97 } }] },
-			]),
-			{ holdPct: 95 },
-			now,
-		);
+		gate.updateFromUsage(usagePayload(report("anthropic", "5h", 0.97)), { holdPct: 95 }, now);
 		expect(gate.hasHolds).toBe(true);
 		const recovery = new QuotaRecoveryTracker();
 		let saved = 0;
@@ -1145,26 +914,15 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 
 	test("DaemonQuotaGate.resetUsage for one provider re-polls at once, so a recovered provider clears now", async () => {
 		const now = BASE_NOW;
-		const logs: string[] = [];
 		const currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 60 } };
-		const ctx = {
-			get options() {
-				return { config: currentConfig };
-			},
-			clock: { now: () => now },
-			log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
-		} as unknown as DaemonContext;
-
 		let usedFraction = 0.97;
-		const runner: ProcessRunner = async () => ({
-			code: 0,
-			timedOut: false,
-			stdout: JSON.stringify(
-				usagePayload([{ provider: "anthropic", limits: [{ label: "5h", amount: { unit: "percent", usedFraction } }] }]),
+		const daemonQuota = new DaemonQuotaGate(
+			quotaCtx(
+				() => currentConfig,
+				() => now,
 			),
-		});
-
-		const daemonQuota = new DaemonQuotaGate(ctx, runner);
+			usageRunner(() => usagePayload(report("anthropic", "5h", usedFraction))),
+		);
 		await daemonQuota.pollNow();
 		expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toBeDefined();
 		expect(readQuotaGateSnapshot(home.dir, now).held.map((entry) => entry.provider)).toEqual(["anthropic"]);
@@ -1183,34 +941,14 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 		const now = BASE_NOW;
 		const logs: string[] = [];
 		let currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 5, mode: "warn" } };
-		const ctx = {
-			get options() {
-				return { config: currentConfig };
-			},
-			clock: { now: () => now },
-			log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
-		} as unknown as DaemonContext;
-
-		const runner: ProcessRunner = async () => ({
-			code: 0,
-			timedOut: false,
-			stdout: JSON.stringify(
-				usagePayload([
-					{
-						provider: "anthropic",
-						limits: [
-							{
-								label: "Claude 5h",
-								amount: { unit: "percent", usedFraction: 0.98 },
-								window: { id: "5h", label: "5h", resetsAt: now + 3_600_000 },
-							},
-						],
-					},
-				]),
+		const daemonQuota = new DaemonQuotaGate(
+			quotaCtx(
+				() => currentConfig,
+				() => now,
+				logs,
 			),
-		});
-
-		const daemonQuota = new DaemonQuotaGate(ctx, runner);
+			usageRunner(() => usagePayload(report("anthropic", "Claude 5h", 0.98, now + 3_600_000))),
+		);
 		await daemonQuota.pollNow();
 
 		expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toBeUndefined();
