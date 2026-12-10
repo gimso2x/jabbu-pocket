@@ -4,6 +4,7 @@ import { typicalNote } from "../store/turn-duration";
 import type { BoardCard } from "./board";
 import type { MonitorDetailRun, MonitorProcedure } from "./monitor-detail";
 import { monitorModelDetail } from "./monitor-model";
+import { renderHistory } from "./openboard-history";
 import type { DashboardSnapshot, FlowChainInfo, TaskInfo } from "./snapshot";
 import { renderTaskWork } from "./task-work-client";
 import { alertText, esc, JOB_LABELS, MONITOR_STAGES, monitorTook, openTurnsText, TURN_LABELS } from "./text";
@@ -289,7 +290,7 @@ export function renderTaskDetail(
 				}`;
 	return `<p class="eyebrow">TASK · ${task.install ? `${esc(task.install)} · ` : ""}${esc(task.host)}</p><h2 class="detail-title" id="detail-title" tabindex="-1">${esc(
 		task.title,
-	)}</h2>${actions}<p class="lead">${leadText}</p>${renderTaskFacts(task)}${card}${
+	)}</h2>${actions}<p class="lead">${leadText}</p>${renderTaskFacts(task)}${renderHistory(task)}${card}${
 		chain === undefined ? "" : renderFlowChain(chain, task.taskId, true)
 	}${renderTaskWork(task)}`;
 }
@@ -606,7 +607,7 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 					? `<a class="button is-ghost" href="?view=turns&amp;item=${esc(encodeURIComponent(lane.originKey))}">이 레인의 대화 보기</a>`
 					: "";
 			const acts = pr || conv ? `<div class="detail-actions">${pr}${conv}</div>` : "";
-			return `${show(lane.title, rows)}${acts}${lane.install === undefined ? terminal(laneCommands(lane.name)) : ""}`;
+			return `${show(lane.title, rows)}${acts}${renderHistory(lane)}${lane.install === undefined ? terminal(laneCommands(lane.name)) : ""}`;
 		}
 	}
 	if (view === "approvals" && s.approvals.ok) {

@@ -67,7 +67,7 @@
 	"src/daemon/watchdog-worker.ts": 37,
 	"src/daemon/watchdog.ts": 43,
 	"src/dashboard/board.ts": 595,
-	"src/dashboard/boot-client.ts": 1473,
+	"src/dashboard/boot-client.ts": 1472,
 	"src/dashboard/detail.ts": 1058,
 	"src/dashboard/diff.ts": 155,
 	"src/dashboard/host-checks.ts": 192,
