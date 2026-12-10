@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { parseThreadRef } from "../src/core/normalize";
 import { type IntegrityRefusal, LaneDiffUnavailable } from "../src/lanes/integrity";
 import {
 	type IntegrityReaders,
@@ -7,13 +8,17 @@ import {
 	refusalFingerprint,
 } from "../src/lanes/integrity-approval";
 import { CLAIM_GRACE_MS, OVERLAP_REPLY } from "../src/lanes/manager-constants";
-import type { LaneRequestOutcome } from "../src/lanes/manager-types";
+import type { LaneManagerDeps, LaneRequestOutcome } from "../src/lanes/manager-types";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
+import type { ApprovalOrigin } from "../src/safety/choice-types";
 import type { LaneRow } from "../src/store/lane-rows";
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { commitIn, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, type LaneHarnessExtra, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+
+/** What a lane card asks the approval surface. */
+type ApprovalRequest = Parameters<NonNullable<LaneManagerDeps["requestApproval"]>>[0];
 
 const CHECK_SLOW = 'bun test가 통과한다 [check: command ["sh","-c","exit 0 # slow"]]';
 const SLOW = "exit 0 # slow";
@@ -69,13 +74,14 @@ async function timedOutClaim(extra: LaneHarnessExtra) {
 /** An approval surface that answers from `answers` in order and records each card. */
 function cards(...answers: Array<"approved" | "denied" | "timeout">) {
 	const asked: string[] = [];
+	const where: Array<{ channel: string; origin: ApprovalOrigin }> = [];
 	return {
 		asked,
-		approvals: {
-			request: (_channel: string, summary: string) => {
-				asked.push(summary);
-				return Promise.resolve(answers[asked.length - 1] ?? "timeout");
-			},
+		where,
+		requestApproval: ({ channel, summary, origin }: ApprovalRequest) => {
+			asked.push(summary);
+			where.push({ channel, origin });
+			return Promise.resolve(answers[asked.length - 1] ?? "timeout");
 		},
 	};
 }
@@ -93,15 +99,13 @@ function heldCards() {
 		asked,
 		cardArrived: (i: number) => slot(i).promise,
 		answer: (i: number, verdict: "approved" | "denied" | "timeout") => waiting[i]?.resolve(verdict),
-		approvals: {
-			request: (_channel: string, summary: string) => {
-				const i = asked.length;
-				asked.push(summary);
-				const wait = Promise.withResolvers<"approved" | "denied" | "timeout">();
-				waiting.push(wait);
-				slot(i).resolve();
-				return wait.promise;
-			},
+		requestApproval: ({ summary }: ApprovalRequest) => {
+			const i = asked.length;
+			asked.push(summary);
+			const wait = Promise.withResolvers<"approved" | "denied" | "timeout">();
+			waiting.push(wait);
+			slot(i).resolve();
+			return wait.promise;
 		},
 	};
 }
@@ -145,7 +149,7 @@ async function judgedLane(extra: LaneHarnessExtra = {}) {
 /** A judged lane claimed once (settled), the owner's cards answering `verdicts` in order. */
 async function claimedWith(...verdicts: Array<"approved" | "denied" | "timeout">) {
 	const answers = cards(...verdicts);
-	const { j, h, lane } = await judgedLane({ approvals: answers.approvals });
+	const { j, h, lane } = await judgedLane({ requestApproval: answers.requestApproval });
 	await claimSettled(h, lane);
 	return { j, answers, h, lane };
 }
@@ -153,7 +157,7 @@ async function claimedWith(...verdicts: Array<"approved" | "denied" | "timeout">
 /** A judged lane whose first claim (`first`) waits on its card: `held.answer(0, …)` settles it. */
 async function heldClaim() {
 	const held = heldCards();
-	const { h, lane } = await judgedLane({ approvals: held.approvals });
+	const { h, lane } = await judgedLane({ requestApproval: held.requestApproval });
 	const first = claim(h, lane);
 	await held.cardArrived(0);
 	return { held, h, lane, first };
@@ -196,7 +200,7 @@ describe("an approved integrity verdict is not asked again (T-20261124-03 AC-1)"
 	test("the same commit with another verdict (different fingerprint) is asked again", async () => {
 		const j = judge("a.txt: TODO one");
 		const answers = cards("approved", "approved");
-		const { slow, h, lane } = await timedOutClaim({ integrity: j.integrity, approvals: answers.approvals });
+		const { slow, h, lane } = await timedOutClaim({ integrity: j.integrity, requestApproval: answers.requestApproval });
 		expect(answers.asked).toHaveLength(1);
 		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
 		expect(h.store.getLane(lane.name)?.meta.integrityApproval?.fingerprint).toBe(
@@ -256,7 +260,7 @@ describe("a recorded approval survives (T-20261124-03 AC-2)", () => {
 	test("a check that timed out and runs again after the grace: no second card", async () => {
 		const j = judge();
 		const answers = cards("approved");
-		const { slow, h, lane } = await timedOutClaim({ integrity: j.integrity, approvals: answers.approvals });
+		const { slow, h, lane } = await timedOutClaim({ integrity: j.integrity, requestApproval: answers.requestApproval });
 		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
 
 		slow.timedOut = false;
@@ -268,7 +272,7 @@ describe("a recorded approval survives (T-20261124-03 AC-2)", () => {
 	test("a new manager over the same store (a restart) reuses it", async () => {
 		const j = judge();
 		const answers = cards("approved");
-		const judged = { integrity: j.integrity, approvals: answers.approvals };
+		const judged = { integrity: j.integrity, requestApproval: answers.requestApproval };
 		const { ops, slow, h: first, lane } = await timedOutClaim(judged);
 		expect(first.store.getLane(lane.name)?.meta.integrityApproval).toBeDefined();
 		first.close();
@@ -278,6 +282,20 @@ describe("a recorded approval survives (T-20261124-03 AC-2)", () => {
 		await tickAfter(second);
 		expect(answers.asked).toHaveLength(1);
 		expect(second.store.getLane(lane.name)?.status).toBe("closed");
+	});
+});
+
+describe("where the integrity card is asked", () => {
+	test("the lane's own thread is the card's origin, not the channel's main view", async () => {
+		const { answers, lane } = await claimedWith("denied");
+		const ref = parseThreadRef(lane.threadRef);
+		expect(ref).toBeDefined();
+		expect(answers.where).toEqual([
+			{
+				channel: ref?.channel ?? "",
+				origin: { originKey: lane.originKey, channel: ref?.channel ?? "", threadTs: ref?.threadTs },
+			},
+		]);
 	});
 });
 
@@ -292,7 +310,7 @@ describe("the card over the refusal cap (T-20261125-05 AC-4)", () => {
 	/** The card the owner is shown for a claim that `integrity` refuses. */
 	async function cardFor(integrity: () => IntegrityRefusal[]): Promise<string> {
 		const answers = cards("denied");
-		const h = harness({ integrity, approvals: answers.approvals });
+		const h = harness({ integrity, requestApproval: answers.requestApproval });
 		await claimSettled(h, await startLane(h));
 		return answers.asked[0] ?? "";
 	}
@@ -425,7 +443,7 @@ describe("an unanswered integrity card holds the lane and is not asked again (I2
 		const sessions = new FakeSessionStore();
 		const onAbort: { run?: () => void } = {};
 		const { h, lane } = await judgedLane({
-			approvals: answers.approvals,
+			requestApproval: answers.requestApproval,
 			driver: (_origin, sessionDir) =>
 				new AbortHookDriver({ sessionDir, store: sessions, holdTurns: true }, () => onAbort.run?.()),
 		});

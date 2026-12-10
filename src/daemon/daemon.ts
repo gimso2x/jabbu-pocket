@@ -604,7 +604,6 @@ export class Daemon {
 			...(this.#options.pidAlive === undefined ? {} : { pidAlive: this.#options.pidAlive }),
 			...(this.#options.attachStartedAt === undefined ? {} : { attachStartedAt: this.#options.attachStartedAt }),
 			frozen: this.#frozen,
-			approvals: { request: (channel, summary) => this.#approval.request(channel, summary) },
 			// An external PR's approval goes through `ask` with the lane thread as origin (escalation channel, pointer).
 			requestApproval: ({ channel, summary, detail, origin, signal }) =>
 				this.#approval.ask(channel, summary, { signal, detail, origin }),
