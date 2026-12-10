@@ -3425,6 +3425,29 @@ describe("mailbox: prompt cache monitor", () => {
 		expect(cacheMisses).toHaveLength(1);
 	});
 
+	test("an interrupted call's all-zero usage is no miss, and the restart it follows still names the next real one", async () => {
+		const interrupted: OmpEvent = {
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [],
+				stopReason: "aborted",
+				provider: "anthropic",
+				model: MODEL,
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { cacheWrite: 0 } },
+			},
+		};
+		events.push(usageEvent(300_000, 30_000), interrupted);
+		await turn("one");
+		expect(cacheMissLogs()).toHaveLength(0);
+		expect(cacheMisses).toHaveLength(0);
+		await restartChild();
+		events.splice(0, events.length, interrupted, usageEvent(28_000, 302_000));
+		await turn("two");
+		expect(cacheMissLogs().map((line) => /reason=(\S+)/.exec(line)?.[1])).toEqual(["child_restart"]);
+		expect(cacheMisses.map((miss) => miss.reason)).toEqual(["child_restart"]);
+	});
+
 	test("AC-2: a monitor origin logs its miss but never calls onCacheMiss", async () => {
 		const origin = monitorOrigin(monitorId());
 		events.push(usageEvent(300_000, 30_000));

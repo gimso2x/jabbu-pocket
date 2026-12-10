@@ -238,10 +238,12 @@ describe("the cache monitor reads only well-formed usage", () => {
 		expect(cacheCallOf(message([]), T0)).toBeUndefined();
 		expect(cacheCallOf(message({}), T0)).toBeUndefined();
 		expect(cacheCallOf(message({ input: 12 }), T0)).toBeUndefined();
-		// A call with all counts at zero is a call; the cost block stays optional.
-		expect(cacheCallOf(message({ input: 0, cacheRead: 0, cacheWrite: 0 }), T0)).toMatchObject({
-			input: 0,
-			cacheRead: 0,
+		// All counts at zero is an interrupted request that never reached the model: no call.
+		expect(cacheCallOf(message({ input: 0, cacheRead: 0, cacheWrite: 0 }), T0)).toBeUndefined();
+		// The cost block stays optional.
+		expect(cacheCallOf(message({ input: 1, cacheRead: 0, cacheWrite: 0 }), T0)).toMatchObject({
+			input: 1,
+			costCacheWrite: 0,
 		});
 	});
 
