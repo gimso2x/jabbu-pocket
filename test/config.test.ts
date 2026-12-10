@@ -1548,6 +1548,7 @@ describe("qa-l low config (#1 #2 #3 #19)", () => {
 			providerConcurrency: { anthropic: 2 },
 			earlyForegroundReply: true,
 			candidates: { mode: "log" },
+			threadTitle: { enabled: true, timeoutMs: 5000 },
 		};
 		for (const [key, value] of Object.entries(removed)) {
 			const loaded = load(baseConfig({ [key]: value }));
