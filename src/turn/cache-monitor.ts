@@ -60,7 +60,11 @@ export function cacheTtlMs(provider: string): number | undefined {
 	return provider === "anthropic" ? ANTHROPIC_CACHE_TTL_MS : undefined;
 }
 
-/** A miss when the baseline prefix and the part of it not read are both at least `MIN_MISS_TOKENS`. */
+/**
+ * A miss when the baseline prefix and the part of it not read are both at least `MIN_MISS_TOKENS`. A call whose whole
+ * prompt is `MIN_MISS_TOKENS` or more shorter than the baseline prefix had its history rewritten: a compaction, also
+ * when no `auto_compaction_end` marked it before the call (omp may emit that event detached, after the turn went on).
+ */
 export function classifyCacheMiss(
 	baseline: CacheBaseline | undefined,
 	call: CacheCall,
@@ -71,6 +75,7 @@ export function classifyCacheMiss(
 	if (missedTokens < MIN_MISS_TOKENS) return undefined;
 	const gapMs = call.at - baseline.at;
 	const ttl = cacheTtlMs(baseline.provider);
+	const shrank = call.input + call.cacheRead + call.cacheWrite + MIN_MISS_TOKENS <= baseline.prefix;
 	const reason: CacheMissReason =
 		call.provider !== baseline.provider || call.model !== baseline.model
 			? "model_switch"
@@ -78,9 +83,11 @@ export function classifyCacheMiss(
 				? "compaction"
 				: ttl !== undefined && gapMs > ttl
 					? "expired"
-					: flags.childRestarted
-						? "child_restart"
-						: "unexplained";
+					: shrank
+						? "compaction"
+						: flags.childRestarted
+							? "child_restart"
+							: "unexplained";
 	return {
 		reason,
 		missedTokens,
@@ -102,7 +109,8 @@ const count = (value: unknown): number | undefined =>
  * The call an omp assistant message (`message_end` payload or session entry message) reports; else `undefined`.
  * The usage must be an object carrying `input`, `cacheRead` and `cacheWrite` as counts — an array, a missing or a
  * negative count, NaN, Infinity or an absurd size is a corrupt record, which is no call: a zero-count call would read
- * as a miss of the whole baseline and a huge one would poison the baseline.
+ * as a miss of the whole baseline and a huge one would poison the baseline. All three counts at zero (an `aborted` or
+ * `error` message whose request never reached the model) is no call either: nothing was read, written or sent.
  */
 export function cacheCallOf(message: unknown, at: number): CacheCall | undefined {
 	if (typeof message !== "object" || message === null) return undefined;
@@ -114,6 +122,7 @@ export function cacheCallOf(message: unknown, at: number): CacheCall | undefined
 	const cacheRead = count(counts.cacheRead);
 	const cacheWrite = count(counts.cacheWrite);
 	if (input === undefined || cacheRead === undefined || cacheWrite === undefined) return undefined;
+	if (input + cacheRead + cacheWrite === 0) return undefined;
 	const costCacheWrite =
 		counts.cost === undefined ? 0 : count((counts.cost as Record<string, unknown> | null)?.cacheWrite);
 	if (costCacheWrite === undefined) return undefined;
