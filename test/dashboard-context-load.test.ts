@@ -2,7 +2,7 @@
 // session file's last assistant usage (with a window a `live` answer taught) for an ended one; tones at 79/80/90%.
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LiveTurn, type LiveView } from "../src/core/live-turn";
@@ -122,6 +122,21 @@ describe("context bar", () => {
 			expect(turnsOf(snapshot)[0]?.context).toEqual({ tokens, percent: (tokens / WINDOW) * 100 });
 			expect(tone(renderDashboardMain(snapshot, undefined, NOW, { view: "turns" }))).toBe(expected);
 		}
+	});
+
+	test("a long tool result after the last usage is skipped: the bar keeps the same tokens", async () => {
+		clearContextLoad();
+		seed("dispatched", 40_000);
+		// The run's tool output lands after the last assistant message: long, and with no usage to find.
+		const toolResult = JSON.stringify({
+			type: "message",
+			message: { role: "toolResult", content: [{ type: "text", text: "가".repeat(20_000) }] },
+		});
+		appendFileSync(join(home, "sessions", encodeURIComponent(ORIGIN), "s.jsonl"), `${toolResult}\n`);
+		await buildSnapshot(deps(view(context(1, WINDOW, 1))));
+		finish("failed_notified");
+		const snapshot = await buildSnapshot(deps(undefined));
+		expect(turnsOf(snapshot)[0]?.context).toEqual({ tokens: 40_000, percent: 40 });
 	});
 
 	test("done cards compute context load in the snapshot but hide the bar in SSR and client renders", async () => {

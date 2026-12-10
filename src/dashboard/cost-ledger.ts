@@ -4,9 +4,10 @@ import { writeFileAtomic } from "../atomic-write";
 import { LANE_ORIGIN_PREFIX, MONITOR_ORIGIN_PREFIX, TASK_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { previewLine } from "../core/preview-line";
 import { CURRENT_REQUEST_MARKER } from "../core/types";
+import { skipsLine } from "../omp/session-line-gate";
 import { isRecord } from "../omp/type-guards";
 import { localDay } from "../time";
-import { allSessionFiles, num, usageOf } from "../turn/usage";
+import { allSessionFiles, num, USAGE_NEEDLE, usageOf } from "../turn/usage";
 import { iterJsonlRecords } from "./jsonl";
 import { readDb } from "./read-db";
 import type { Section } from "./section";
@@ -83,6 +84,7 @@ function readAppended(file: string, entry: FileEntry, size: number, timezone: st
 	if (end < 0) return read;
 	for (const line of buffer.subarray(0, end).toString("utf8").split("\n")) {
 		if (line.trim() === "") continue;
+		if (skipsLine(line, USAGE_NEEDLE)) continue;
 		let record: unknown;
 		try {
 			record = JSON.parse(line);

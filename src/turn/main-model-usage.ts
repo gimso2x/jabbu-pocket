@@ -73,7 +73,8 @@ export async function mainModelUsageCost(input: {
 		return { cost: 0, calls: 0, byDay: [] };
 	}
 	const byDay: Record<string, DayShare> = {};
-	for (const record of jsonlRecords(lines.join("\n"))) {
+	// Only a `model_usage` record counts here, so a long line without that text needs no parse.
+	for (const record of jsonlRecords(lines.join("\n"), { needles: ['"model_usage"'] })) {
 		if (typeof record !== "object" || record === null) continue;
 		const { type, timestamp } = record as { type?: unknown; timestamp?: unknown };
 		if (type !== "model_usage") continue;

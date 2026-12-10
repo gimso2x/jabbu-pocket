@@ -17,6 +17,8 @@ import { rows } from "./turn-board";
 export const FILE_WINDOW_MS = 15 * 60_000;
 export const REPO_WINDOW_MS = 10 * 60_000;
 const WRITE_TOOLS = ["edit", "write", "ast_edit"];
+/** Every write tool call is a `toolCall` part, so its record text holds this needle; nothing else needs a parse. */
+const WRITE_NEEDLE = ['"toolCall"'];
 const LINE_LIMIT = 30;
 const ORIGIN_LIMIT = 300;
 
@@ -81,7 +83,8 @@ export function readWrites(file: string, since: number): Write[] {
 	const hit = parsed.get(file);
 	if (hit !== undefined && hit.size === stat.size && hit.mtimeMs === stat.mtimeMs) return hit.writes;
 	const writes: Write[] = [];
-	for (const record of iterJsonlRecords(file)) {
+	// A write call is a `toolCall` part of a message, so a long record without that text holds no write to count.
+	for (const record of iterJsonlRecords(file, { needles: WRITE_NEEDLE })) {
 		const at = Date.parse(typeof record.timestamp === "string" ? record.timestamp : "");
 		const content = isRecord(record.message) ? record.message.content : undefined;
 		if (record.type !== "message" || Number.isNaN(at) || at < since || !Array.isArray(content)) continue;

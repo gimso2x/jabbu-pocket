@@ -1296,6 +1296,37 @@ describe("AC-2: daily ledger", () => {
 		});
 	});
 
+	test("a long cursor line the usage gate would skip still holds the window: the record after it is charged", async () => {
+		// `start` counts the cursor line as record 0, so parsing every line of that tail is what keeps the charge
+		// aligned: a leaf entry is often a big `toolResult`, a line no usage reader would parse for its own sake.
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		const sessionFile = join(dir, "sessions", "long-cursor.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "r0", type: "toolResult", timestamp: at(0), output: "가".repeat(100_000) },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(1_000),
+					message: { role: "assistant", content: [], usage: { cost: { total: 0.25 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		expect(
+			await sessionWindowCost({ sessionFile, afterEntryId: "r0", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" }),
+		).toEqual({
+			cost: 0.25,
+			calls: 1,
+			lastEntryId: "a1",
+			byDay: [{ day: "20261110", cost: 0.25, calls: 1 }],
+		});
+	});
+
 	test("sessionWindowCost defers usage past the last id-bearing record and charges it once on the next call", async () => {
 		const t0 = Date.parse("2026-11-10T12:00:00Z");
 		const at = (ms: number): string => new Date(t0 + ms).toISOString();
