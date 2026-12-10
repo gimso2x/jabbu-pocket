@@ -1521,6 +1521,43 @@ describe("AC-2: daily ledger", () => {
 		});
 	});
 
+	test("sessionWindowCost with chargeTrailing alone does not settle trailing usage without a cursor", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		const sessionFile = join(dir, "sessions", "trailing-usage-no-cursor.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "u0", type: "message", timestamp: at(0), message: { role: "user" } },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(1000),
+					message: { role: "assistant", usage: { cost: { total: 1 } } },
+				},
+				{ type: "model_usage", timestamp: at(2000), usage: { cost: { total: 0.5 } } },
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		expect(
+			await sessionWindowCost({
+				sessionFile,
+				afterEntryId: null,
+				from: t0,
+				to: t0 + 10_000,
+				timezone: "Asia/Seoul",
+				chargeTrailing: true,
+			}),
+		).toEqual({
+			cost: 1,
+			calls: 1,
+			lastEntryId: "a1",
+			byDay: [{ day: "20261110", cost: 1, calls: 1 }],
+		});
+	});
+
 	test("sessionWindowCost on a large file reads the tail: cursor near the tail, deep cursor, missing cursor", async () => {
 		const t0 = Date.parse("2026-11-10T12:00:00Z");
 		const at = (ms: number): string => new Date(t0 + ms).toISOString();
@@ -1844,6 +1881,66 @@ describe("AC-2: daily ledger", () => {
 		expect(bodies()).toHaveLength(2);
 	});
 
+	test("r73 F1: an endOffset cursor retry recovers the failed turn's sub-agent spend, not just the main session", async () => {
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const sessionFile = join(dir, "sessions", "session.jsonl");
+		const seed = (records: readonly Record<string, unknown>[]): void => appendFileSync(sessionFile, jsonl(records));
+		const t = clock.now();
+		seedSessionFile(sessionFile, t, [], [0, 0]);
+		router = buildRouter({ sessionFile });
+		const day = localDay(t, "Asia/Seoul");
+		// Turn 1 settles trailing id-less usage, so its cursor carries an endOffset.
+		store.setCursor(`charged:${ORIGIN}`, `${sessionFile}\te2`);
+		const driver1 = await startTurn("첫 턴");
+		seed([
+			{ id: "e3", type: "message", timestamp: new Date(t + 1_000).toISOString(), message: { role: "user" } },
+			assistantEntry("e4", t + 2_000, 1),
+			{ type: "model_usage", timestamp: new Date(t + 2_500).toISOString(), usage: { cost: { total: 0.5 } } },
+		]);
+		driver1.emitTestEvent(usageEvent(1));
+		await finishTurn(driver1);
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.5, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\te4\t1`);
+		// Turn 2 spends $2 through a sub-agent; its first-day write fails, so the cursor stays and
+		// nothing of it lands.
+		clock.advance(60_000);
+		const subFile = join(dir, "sessions", "session", "sub-1.jsonl");
+		mkdirSync(dirname(subFile), { recursive: true });
+		writeFileSync(
+			subFile,
+			`${JSON.stringify({ type: "model_usage", timestamp: new Date(t + 61_500).toISOString(), usage: { cost: { total: 2 } } })}\n`,
+		);
+		const origCharge = store.chargeDailyUsage.bind(store);
+		store.chargeDailyUsage = () => {
+			throw new Error("SQLITE_BUSY: database is locked");
+		};
+		const driver2 = await startTurn("실패하는 턴");
+		seed([
+			{ id: "e5", type: "message", timestamp: new Date(t + 61_000).toISOString(), message: { role: "user" } },
+			assistantEntry("e6", t + 62_000, 0.25),
+		]);
+		driver2.emitTestEvent(usageEvent(0.25));
+		await finishTurn(driver2);
+		expect(logLines.some((line) => line.includes("event=usage_daily_failed"))).toBe(true);
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.5, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\te4\t1`);
+		store.chargeDailyUsage = origCharge;
+		// Turn 3 retries from the kept endOffset cursor: its `from` is past the sub-agent call, so only
+		// the cursor entry's own timestamp still recovers the failed turn's sub-agent spend.
+		clock.advance(60_000);
+		const driver3 = await startTurn("다시 세는 턴");
+		seed([
+			{ id: "e7", type: "message", timestamp: new Date(t + 121_000).toISOString(), message: { role: "user" } },
+			assistantEntry("e8", t + 122_000, 0.5),
+		]);
+		driver3.emitTestEvent(usageEvent(0.5));
+		await finishTurn(driver3);
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(4.25, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(
+			formatChargedCursor(sessionFile, "e8", undefined, [{ file: subFile, records: 1 }]),
+		);
+		expect(bodies()).toHaveLength(3);
+	});
 	test("r72 F2: a lost cursor entry falls back to the file's timestamp-windowed spend, not the live total", async () => {
 		clock.t = Date.parse("2026-11-10T12:00:00Z");
 		const turnStart = clock.now();

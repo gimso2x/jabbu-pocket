@@ -53,11 +53,7 @@ export function ledgerDay(ms: number, timezone: string): string {
 
 /** One day's share of a window's cost, keyed by ledger day; `bucketFor` returns a day's bucket, creating it when first seen. */
 export type DayShare = { cost: number; calls: number };
-export const bucketFor = (map: Record<string, DayShare>, day: string): DayShare => {
-	const bucket = map[day] ?? { cost: 0, calls: 0 };
-	map[day] = bucket;
-	return bucket;
-};
+export const bucketFor = (map: Record<string, DayShare>, day: string): DayShare => (map[day] ??= { cost: 0, calls: 0 });
 
 /** Totals from per-day buckets, earliest first. */
 export function daySplitTotals(byDay: Record<string, DayShare>): Omit<WindowCost, "lastEntryId"> {
@@ -186,7 +182,8 @@ export async function sessionWindowCost(input: {
 	// 전체를 읽어야 한다(타임스탬프 창은 파일 어디에나 있을 수 있다). 꼬리 레코드는 커서 줄이 0번이라
 	// `start = 1`이며, 아래 루프의 `index >= start - 1` 조건이 커서 줄부터의 id를 그대로 본다.
 	let records: unknown[];
-	let start = 0;
+	let start = 0,
+		cursorAt: number | undefined;
 	if (input.afterEntryId !== null) {
 		const tail = await readSessionTailLines(input.sessionFile, input.afterEntryId);
 		if (!tail.found) throw new EntryNotFoundError(input.afterEntryId, input.sessionFile);
@@ -195,6 +192,9 @@ export async function sessionWindowCost(input: {
 		// A trailing charge already settled the records after the cursor line up to `afterEntryOffset`:
 		// drop them (cursor line included) so the next charge starts at the first unsettled record.
 		if (input.afterEntryOffset !== undefined && input.afterEntryOffset > 0) {
+			// The slice drops the cursor line itself: keep its timestamp, or the sub-agent window below
+			// falls back to the retrying turn's `from` and drops the failed window's sub-agent spend (r73 F1).
+			cursorAt = timestampOf(records[0]);
 			records = records.slice(input.afterEntryOffset + 1);
 			start = 0;
 		}
@@ -216,6 +216,14 @@ export async function sessionWindowCost(input: {
 	// a record written before midnight and covered after it still charges to the old day.
 	let pendingDays: Record<string, DayShare> = {};
 	const byDay: Record<string, DayShare> = {};
+	const releasePending = (): void => {
+		for (const [day, sub] of Object.entries(pendingDays)) {
+			const bucket = bucketFor(byDay, day);
+			bucket.cost += sub.cost;
+			bucket.calls += sub.calls;
+		}
+		pendingDays = {};
+	};
 	for (const [index, record] of records.entries()) {
 		const usage = usageOf(record);
 		if (usage !== undefined && index >= start && (input.afterEntryId === null ? inWindow(record) : true)) {
@@ -228,28 +236,17 @@ export async function sessionWindowCost(input: {
 		if (id !== undefined && (input.afterEntryId !== null ? index >= start - 1 : inWindow(record))) {
 			lastEntryId = id;
 			lastEntryIndex = index;
-			for (const [day, sub] of Object.entries(pendingDays)) {
-				const bucket = bucketFor(byDay, day);
-				bucket.cost += sub.cost;
-				bucket.calls += sub.calls;
-			}
-			pendingDays = {};
+			releasePending();
 		}
 	}
 	let endOffset: number | undefined;
 	if (input.chargeTrailing === true && input.afterEntryId !== null && lastEntryId !== undefined) {
-		const held = Object.entries(pendingDays);
-		if (held.length > 0) {
-			for (const [day, sub] of held) {
-				const bucket = bucketFor(byDay, day);
-				bucket.cost += sub.cost;
-				bucket.calls += sub.calls;
-			}
-			pendingDays = {};
+		if (Object.keys(pendingDays).length > 0) {
+			releasePending();
 			endOffset = records.length - 1 - lastEntryIndex;
 		}
 	}
-	const cursorAt = input.afterEntryId === null ? undefined : timestampOf(records[start - 1]);
+	cursorAt ??= input.afterEntryId === null ? undefined : timestampOf(records[start - 1]);
 	const sub = await subAgentWindowCost({
 		sessionFile: input.sessionFile,
 		from: cursorAt ?? input.from,
