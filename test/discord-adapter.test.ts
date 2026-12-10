@@ -1,5 +1,6 @@
 // Discord inbound: the owner gate, addressing, thread creation, 👀 and the ⏳ status,
 // all on FakeDiscordTransport.
+import { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,6 +21,7 @@ import { mergeBackfillPeerParts } from "../src/discord/peer-posts";
 import { DiscordGatewayFatalError, type DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
+import { FOLLOWUPS_DDL, FollowupLedger } from "../src/store/followups";
 import { PendingDiscordTransport } from "./helpers/bot-home";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 
@@ -30,6 +32,13 @@ const GUILD = "300000000000000001";
 const OTHER_GUILD = "300000000000000002";
 const CH = "111111111111111111";
 const DM = "123456789012345678";
+
+/** A fresh follow-up ledger on an in-memory database (no rows unless armed). */
+function followupsLedger(): FollowupLedger {
+	const db = new Database(":memory:");
+	db.exec(FOLLOWUPS_DDL);
+	return new FollowupLedger(db);
+}
 
 let transport: FakeDiscordTransport;
 let port: DiscordChannel;
@@ -609,6 +618,7 @@ describe("peer bots", () => {
 		verdict: (message: PeerInboundMessage) => PeerInboundOutcome = () => ({}),
 		options: Partial<DiscordAdapterOptions> = {},
 		onPeerNoticeFailed?: (threadRef: string) => void,
+		onPeerArrived?: (threadRef: string) => void,
 	): Promise<DiscordAdapter> {
 		const base = core();
 		return adapter({
@@ -629,6 +639,7 @@ describe("peer bots", () => {
 					return outcome;
 				},
 				...(onPeerNoticeFailed === undefined ? {} : { onPeerNoticeFailed }),
+				...(onPeerArrived === undefined ? {} : { onPeerArrived }),
 				onPeerSeen: (seen) => void peerSeen.push(seen),
 				knowsThread: (threadRef) => base.knowsThread?.(threadRef) === true || knownPeerThreads.has(threadRef),
 			},
@@ -740,6 +751,19 @@ describe("peer bots", () => {
 		await transport.emitMessage(peerMessage("다 했어", { channel_id: THREAD }));
 		expect(peers).toHaveLength(1);
 		expect(logged("reason=peer_not_mentioned")).toBe(true);
+	});
+
+	test("a mentioned peer post arrives before its parts finish gathering (r73 F2)", async () => {
+		const arrived: string[] = [];
+		await peerAdapter(undefined, { peerPartWaitMs: 300 }, undefined, (threadRef) => void arrived.push(threadRef));
+		const first = peerMessage(`<@${BOT}> 검토 부탁`, { channel_id: THREAD });
+		const waiting = transport.emitMessage(first);
+		// The chain callback has run by now (same staging as the r71 F4 test), but the 300 ms part-wait has not.
+		for (let i = 0; i < 200; i++) await Promise.resolve();
+		expect(arrived).toEqual([`${CH}:${THREAD}`]);
+		expect(peers).toHaveLength(0);
+		await waiting;
+		expect(peers).toHaveLength(1);
 	});
 
 	test("a waiting peer post records before a newer owner message in the same thread (r71 F4)", async () => {
@@ -2852,6 +2876,7 @@ describe("backfill seeding (r66 F3)", () => {
 				listCursorKeys: (prefix: string) => [...keys.keys()].filter((key) => key.startsWith(prefix)),
 				listOrigins: () => [],
 				listLanes: () => [],
+				followups: followupsLedger(),
 			}),
 		).toContainEqual({ channelId: NEW_DM });
 	});
@@ -2904,6 +2929,43 @@ describe("backfill seeding (r66 F3)", () => {
 			await transport.emitMessage(message(`<@${BOT}> 여기는 대화`, { channel_id: CH }));
 			expect(keys.get(`dc:${CH}`)).toBe(snowflakeAt(1_800_000_000_000 - BOOTSTRAP_LOOKBACK_MS));
 		});
+	});
+});
+
+describe("backfill targets from open follow-ups (r74 F2)", () => {
+	const THREAD = "222222222222222222"; // gitleaks:allow (fake snowflake)
+	const targets = (followups: FollowupLedger) =>
+		discordBackfillTargets({ listCursorKeys: () => [], listOrigins: () => [], listLanes: () => [], followups });
+
+	test("an open follow-up thread is a target even with no origin, cursor or lane", () => {
+		const followups = followupsLedger();
+		followups.arm({ origin: `discord/ch/${CH}`, threadRef: `${CH}:${THREAD}`, label: "대기", now: 0, ttlMs: 60_000 });
+		expect(targets(followups)).toContainEqual({ channelId: THREAD, dm: false });
+	});
+
+	test("a closed follow-up thread is not a target", () => {
+		const followups = followupsLedger();
+		const id = followups.arm({
+			origin: `discord/ch/${CH}`,
+			threadRef: `${CH}:${THREAD}`,
+			label: "대기",
+			now: 0,
+			ttlMs: 60_000,
+		});
+		followups.close(id, "disarmed", 1);
+		expect(targets(followups)).toEqual([]);
+	});
+
+	test("a non-Discord follow-up ref is not a target", () => {
+		const followups = followupsLedger();
+		followups.arm({
+			origin: `discord/ch/${CH}`,
+			threadRef: `w_abcdefgh:${THREAD}`,
+			label: "대기",
+			now: 0,
+			ttlMs: 60_000,
+		});
+		expect(targets(followups)).toEqual([]);
 	});
 });
 

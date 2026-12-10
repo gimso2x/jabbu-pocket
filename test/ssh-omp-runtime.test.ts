@@ -11,6 +11,7 @@ import type { HostResult, ProgressLag, TaskHostOps, TaskResumeOps } from "../src
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { runtimeFor } from "../src/tasks/runtime";
 import { sshOmpCheckHost, sshOmpRuntime, withWorkerFloors } from "../src/tasks/ssh-omp-runtime";
+import { systemdLaunchLines } from "../src/tasks/ssh-omp-scripts";
 import { makeHome, OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
@@ -574,6 +575,45 @@ describe("sshOmpRuntime lifecycle (r51 F4-F7)", () => {
 	test("interrupt still reports the re-read state when the unit stays active (F5)", async () => {
 		const { run } = recording(() => ({ code: 0, stdout: "active\n", timedOut: false }));
 		expect(await rtOf(run).interrupt(row)).toMatchObject({ confirmed: false, status: "working" });
+	});
+
+	test("interrupt treats a deactivating unit as still running, not stopped (r73 F5)", async () => {
+		const { run } = recording(() => ({ code: 0, stdout: "deactivating\n", timedOut: false }));
+		expect(await rtOf(run).interrupt(row)).toMatchObject({
+			confirmed: false,
+			status: "working",
+			text: expect.stringContaining("deactivating"),
+		});
+	});
+
+	test("close fails while the unit is still deactivating (r73 F5)", async () => {
+		const { run } = recording(() => ({ code: 0, stdout: "deactivating\n", timedOut: false }));
+		expect(await rtOf(run).close(row)).toEqual({
+			ok: false,
+			error: expect.stringContaining("still deactivating"),
+		});
+	});
+
+	test("the stop waits read ActiveState until inactive, with a 15 s budget (r73 F5)", async () => {
+		const { run, scripts } = recording(() => ({ code: 0, stdout: "inactive\n", timedOut: false }));
+		expect(await rtOf(run).interrupt(row)).toMatchObject({ confirmed: true, status: "idle" });
+		const interruptScript = scripts[0] ?? "";
+		// 10 s after the SIGINT, then a detached stop and 5 s more: `is-active` is already false while the unit
+		// is still deactivating, so neither wait can use it.
+		expect(interruptScript).toContain("seq 1 50");
+		expect(interruptScript).toContain("seq 1 25");
+		expect(interruptScript).toContain('case "$s" in inactive|failed) break');
+		expect(interruptScript).not.toContain(`is-active -q "\${unit}" || break`);
+
+		const closed = recording(() => ({ code: 0, stdout: "inactive\n", timedOut: false }));
+		expect(await rtOf(closed.run).close(row)).toEqual({ ok: true });
+		expect(closed.scripts[0]).toContain("seq 1 75");
+		expect(closed.scripts[0]).toContain('case "$s" in inactive|failed) break');
+
+		// The launch wait gets the same 15 s grace: a unit still shutting down must not fail the next start.
+		const launch = systemdLaunchLines("jabbu-w-t-20261203-01.service", "");
+		expect(launch).toContain("seq 1 150");
+		expect(launch).toContain("deactivating");
 	});
 
 	test("read does not serve the previous turn's answer while a run is in flight (F6)", async () => {

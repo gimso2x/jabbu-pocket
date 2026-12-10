@@ -163,22 +163,18 @@ export class FollowupTimerLedger {
 	 * one-shot has none, so `due_at` clears). `true` only for the caller whose compare-and-set changed the row.
 	 */
 	claimOccurrence(id: number, expectedFired: number, next: { dueAt: number; expiresAt: number } | null): boolean {
-		return this.#db.transaction((): boolean => {
-			const result = this.#db
-				.query(CLAIM_SQL)
-				.run(expectedFired + 1, next?.dueAt ?? null, next?.expiresAt ?? null, id, expectedFired);
-			return result.changes === 1;
-		})();
+		const result = this.#db
+			.query(CLAIM_SQL)
+			.run(expectedFired + 1, next?.dueAt ?? null, next?.expiresAt ?? null, id, expectedFired);
+		return result.changes === 1;
 	}
 
 	/** Records that occurrence `n` reached the thread; `true` only when it raised `injected`. */
 	markInjected(id: number, n: number): boolean {
-		return this.#db.transaction((): boolean => {
-			const result = this.#db
-				.query("UPDATE followups SET injected = ?, fired_marker_ts = NULL WHERE id = ? AND injected < ?")
-				.run(n, id, n);
-			return result.changes === 1;
-		})();
+		const result = this.#db
+			.query("UPDATE followups SET injected = ?, fired_marker_ts = NULL WHERE id = ? AND injected < ?")
+			.run(n, id, n);
+		return result.changes === 1;
 	}
 
 	/**
@@ -187,14 +183,11 @@ export class FollowupTimerLedger {
 	 * and `injected` has not caught up); re-recording the same link is a no-op success.
 	 */
 	recordFiredMarker(id: number, fired: number, markerTs: string): boolean {
-		return this.#db.transaction((): boolean => {
-			const raw = this.#db
-				.query(`SELECT id FROM followups WHERE id = ? AND ${OPEN} AND fired = ? AND injected < fired`)
-				.get(id, fired) as { id: number } | null;
-			if (raw === null) return false;
-			this.#db.query("UPDATE followups SET fired_marker_ts = ? WHERE id = ?").run(markerTs, id);
-			return true;
-		})();
+		// One predicated UPDATE instead of select-then-update: the compare-and-set is a single atomic statement.
+		const result = this.#db
+			.query(`UPDATE followups SET fired_marker_ts = ? WHERE id = ? AND ${OPEN} AND fired = ? AND injected < fired`)
+			.run(markerTs, id, fired);
+		return result.changes === 1;
 	}
 
 	/** Open rows whose claimed occurrence is linked to a turn but not yet marked injected, by id. */
@@ -211,13 +204,10 @@ export class FollowupTimerLedger {
 	closeOnPeerReply(threadRef: string, now: number): TimerRow[] {
 		return this.#db.transaction((): TimerRow[] => {
 			const raws = this.#db
-				.query(`SELECT ${COLUMNS} FROM followups WHERE ${OPEN} AND thread_ref = ? AND close_on_peer = 1 ORDER BY id`)
-				.all(threadRef) as RawTimer[];
-			for (const raw of raws) {
-				this.#db
-					.query("UPDATE followups SET closed_at = ?, close_reason = 'peer_reply' WHERE id = ? AND closed_at IS NULL")
-					.run(now, raw.id);
-			}
+				.query(
+					`UPDATE followups SET closed_at = ?, close_reason = 'peer_reply' WHERE ${OPEN} AND thread_ref = ? AND close_on_peer = 1 RETURNING ${COLUMNS}`,
+				)
+				.all(now, threadRef) as RawTimer[];
 			return raws.map(toTimer);
 		})();
 	}

@@ -23,6 +23,7 @@ import { testDaemon } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111"; // gitleaks:allow (fake snowflake)
 const THREAD = "222222222222222222"; // gitleaks:allow (fake snowflake)
+const NEVER_THREAD = "333333333333333333"; // gitleaks:allow (fake snowflake)
 const PEER = "800000000000000001"; // gitleaks:allow (fake snowflake)
 const ORIGIN = `discord/ch/${CHANNEL}`;
 const THREAD_REF = `${CHANNEL}:${THREAD}`;
@@ -33,6 +34,8 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const LABEL = "코드 지도";
 const NOTE = "점검해";
+const OTHER = "444444444444444444"; // gitleaks:allow (fake snowflake)
+const FOREIGN_THREAD = "555555555555555555"; // gitleaks:allow (fake snowflake)
 const TIMER_COLUMNS = [
 	"due_at",
 	"note",
@@ -88,6 +91,8 @@ describe("timers on a daemon", () => {
 		const made = new HookTransport();
 		made.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 		made.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD, name: TITLE });
+		made.setChannel({ id: OTHER, type: 0, guildId: GUILD });
+		made.setChannel({ id: FOREIGN_THREAD, type: 11, parentId: OTHER, guildId: GUILD, name: TITLE });
 		return made;
 	}
 
@@ -207,6 +212,16 @@ describe("timers on a daemon", () => {
 			expect(openAll()).toBe(0);
 		});
 
+		test("a thread Discord never had is refused at arm time (r73 F3)", async () => {
+			const answer = (await arm({ thread: NEVER_THREAD, in: "10m", text: NOTE })) as {
+				ok: boolean;
+				error?: string;
+			};
+			expect(answer.ok).toBe(false);
+			expect(answer.error).toContain("not a thread");
+			expect(openAll()).toBe(0);
+		});
+
 		test("a duplicate label in the thread is refused (an 800-char text is not); another label is fine", async () => {
 			expect((await armIn("10m", { text: "가".repeat(800) })).ok).toBe(true);
 			const again = await armIn("20m");
@@ -222,6 +237,26 @@ describe("timers on a daemon", () => {
 			expect(seventeenth.ok).toBe(false);
 			expect(seventeenth.error).toContain("16");
 			expect(openTimers()).toHaveLength(16);
+		});
+
+		test("a thread of another channel is refused at arm time (r74 F1)", async () => {
+			const answer = (await arm({ thread: FOREIGN_THREAD, in: "10m", text: NOTE })) as {
+				ok: boolean;
+				error?: string;
+			};
+			expect(answer.ok).toBe(false);
+			expect(answer.error).toContain("not a thread of");
+			expect(openAll()).toBe(0);
+		});
+
+		test("a thread of its own channel still arms (r74 F1)", async () => {
+			const answer = (await arm({ origin: `discord/ch/${OTHER}`, thread: FOREIGN_THREAD, in: "10m", text: NOTE })) as {
+				ok: boolean;
+				id?: number;
+			};
+			expect(answer.ok).toBe(true);
+			expect(openTimers()).toHaveLength(1);
+			expect(daemon.store.followups.openCount(`${OTHER}:${FOREIGN_THREAD}`)).toBe(1);
 		});
 
 		test("no --in/--at/--cron is the old wait branch: a wait row, no timer", async () => {
@@ -551,6 +586,27 @@ describe("timers on a daemon", () => {
 		});
 	});
 
+	describe("case 7d: the marker links before the status post (r73 F1)", () => {
+		test("the fired marker is already recorded when the ⏳ status post runs", async () => {
+			const { id } = await armIn("2m");
+			clock.t += 3 * MIN;
+			// The ⏳ post runs inside `recordInbound`, after the inbound row is committed and before
+			// `ingestOwnerText` returns: on the old code the marker is recorded only after that return,
+			// so a crash in between leaves a delivered occurrence unlinked — a false "missed" next sweep.
+			let markerAtStatusPost: string | null | undefined;
+			transport.onPost = (text) => {
+				if (markerAtStatusPost === undefined && text.startsWith("⏳"))
+					markerAtStatusPost = timers().get(id)?.firedMarkerTs ?? null;
+			};
+			await daemon.sweep();
+			transport.onPost = undefined;
+			expect(typeof markerAtStatusPost).toBe("string");
+			expect(markerAtStatusPost?.startsWith(`${CHANNEL}:`)).toBe(true);
+			expect(wakes()).toHaveLength(1);
+			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 1, close_reason: "fired" });
+		});
+	});
+
 	describe("case 8: drain", () => {
 		test("draining holds the fire, undrained fires it once", async () => {
 			await armIn("2m");
@@ -869,8 +925,9 @@ describe("timers on a daemon", () => {
 			// No owner message in the thread first: the timer's own row is the only record the thread ever
 			// existed. After a restart — when the gateway tombstones are gone — its 404 is still a deleted
 			// thread, not a not-yet-created one, so the marker must not leak into the parent channel.
-			await restart();
-			transport.unreachable.add(THREAD);
+			// The deletion predates the restart: the restart's recovery pass reads open follow-up threads
+			// (r74 F2), so a thread deleted only after it would be cached and the sweep would see no 404.
+			await restart((next) => next.unreachable.add(THREAD));
 			clock.t += 12 * MIN;
 			await daemon.sweep();
 			expect(openTimers()).toEqual([]);

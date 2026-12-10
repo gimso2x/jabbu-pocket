@@ -15,7 +15,7 @@ const LABEL_MAX = 80;
  * IPC `followup_arm`: an open row for a detached job in a server thread (a DM or a top-level post has no thread whose
  * title could wait). `origin` is the channel origin and `thread` the thread's message id, as `inject` takes them.
  */
-function arm(ctx: DaemonContext, request: Record<string, unknown>): unknown {
+async function arm(ctx: DaemonContext, request: Record<string, unknown>): Promise<unknown> {
 	const store = ctx.store;
 	if (store === undefined) return { ok: false, error: "daemon not started" };
 	const { origin, thread, label, ttlMin } = request;
@@ -29,6 +29,10 @@ function arm(ctx: DaemonContext, request: Record<string, unknown>): unknown {
 		return { ok: false, error: "followup arm needs --thread: a top-level message has no thread to mark" };
 	if (!/^\d{17,20}$/.test(thread)) return { ok: false, error: `followup arm thread is not a message id: ${thread}` };
 	if (!ctx.adapters.has(ref.platform)) return { ok: false, error: `${ref.platform} is not configured` };
+	// The thread must be a thread *of the origin channel*: a thread of another channel would store the row under
+	// the wrong ref, so its `--close-on-peer-reply` timer and wait row would never close on a reply there (r74 F1).
+	if ((await ctx.adapters.get(ref.platform)?.isThread?.(thread, ref.conversationId)) !== true)
+		return { ok: false, error: `followup arm thread is not a thread of ${origin}: ${thread}` };
 	const text = redact(label.replace(/\s+/g, " ").trim()).slice(0, LABEL_MAX);
 	if (text === "") return { ok: false, error: "followup arm needs a non-empty label" };
 	const threadRef = threadRefOf(ref.conversationId, thread);
@@ -60,7 +64,7 @@ async function disarm(ctx: DaemonContext, request: Record<string, unknown>): Pro
 
 /** The `followup_*` IPC ops; `undefined` for any other op. */
 export function followupIpc(ctx: DaemonContext, request: Record<string, unknown>): Promise<unknown> | undefined {
-	if (request.op === "followup_arm") return Promise.resolve(arm(ctx, request));
+	if (request.op === "followup_arm") return arm(ctx, request);
 	if (request.op === "followup_disarm") return disarm(ctx, request);
 	if (request.op === "followup_list") return Promise.resolve(listTimers(ctx, request));
 	return undefined;
@@ -68,8 +72,8 @@ export function followupIpc(ctx: DaemonContext, request: Record<string, unknown>
 
 /** A peer bot's post in the thread closes its `--close-on-peer-reply` timers; the thread then settles (fire-and-forget). */
 export function closeTimersOnPeerReply(ctx: DaemonContext, threadRef: string): void {
-	const rows = ctx.store?.followups.timers.closeOnPeerReply(threadRef, ctx.clock.now()) ?? [];
-	if (rows.length > 0) void settleThreads(ctx, [threadRef]);
+	if ((ctx.store?.followups.timers.closeOnPeerReply(threadRef, ctx.clock.now()) ?? []).length > 0)
+		void settleThreads(ctx, [threadRef]);
 }
 
 /**
@@ -84,6 +88,6 @@ export async function closeFollowupOnIngest(ctx: DaemonContext, id: number | und
 
 /** `/new` and `!stop` end the thread's waiting: every open wait row of it closes (timers survive). */
 export function closeThreadFollowups(ctx: DaemonContext, threadRef: string, reason: FollowupCloseReason): void {
-	const rows = ctx.store?.followups.closeThread(threadRef, reason, ctx.clock.now()) ?? [];
-	if (rows.length > 0) void settleThreads(ctx, [threadRef]);
+	if ((ctx.store?.followups.closeThread(threadRef, reason, ctx.clock.now()) ?? []).length > 0)
+		void settleThreads(ctx, [threadRef]);
 }

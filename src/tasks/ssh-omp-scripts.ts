@@ -75,7 +75,7 @@ export function systemdLaunchLines(unit: string, props: string): string {
 	return [
 		// Wait out a previous unit that is still shutting down, not just one that is active: `is-active` already
 		// reports false while deactivating, and a `systemd-run` into that window fails with "unit already exists".
-		`for _ in $(seq 1 20); do s=$(systemctl --user show "${unit}" -p ActiveState --value 2>/dev/null || echo inactive); case "$s" in active|activating|deactivating|reloading) sleep 0.1 ;; *) break ;; esac; done`,
+		`for _ in $(seq 1 150); do s=$(systemctl --user show "${unit}" -p ActiveState --value 2>/dev/null || echo inactive); case "$s" in active|activating|deactivating|reloading) sleep 0.1 ;; *) break ;; esac; done`,
 		`systemctl --user reset-failed "${unit}" 2>/dev/null || true`,
 		`systemd-run --user --unit="${unit}" --working-directory="$WD" -E OMP_WIKI_NOTE_DISABLE=1 ${props} -- /bin/bash "$DIR/runner.sh"`,
 	].join("\n");

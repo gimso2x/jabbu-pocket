@@ -10,17 +10,15 @@ export const MAX_PAGES = 10;
 export const MAX_MESSAGE_ATTEMPTS = 3;
 
 /** The notice a pass posts under the oldest message it recovered: the answers it brought back are being processed. */
-export function recoveryNotice(recovered: number): string {
-	return `⏬ 봇이 응답하지 못한 동안 도착한 메시지 ${recovered}건을 처리합니다`;
-}
+export const recoveryNotice = (recovered: number): string =>
+	`⏬ 봇이 응답하지 못한 동안 도착한 메시지 ${recovered}건을 처리합니다`;
 
 /**
  * Whether an ingest failure counts toward the message's dead-letter budget. `platform`: the verdict on the platform's
  * own errors (`undefined` for any other); a busy/locked/full/io ledger is not the message's fault.
  */
 export function countsTowardDeadLetter(err: unknown, platform: boolean | undefined): boolean {
-	if (platform !== undefined) return platform;
-	return !isTransientStorageError(err);
+	return platform ?? !isTransientStorageError(err);
 }
 
 /** Single-flight passes: a trigger while a pass runs asks for one follow-up pass instead of a second one beside it. */
@@ -34,12 +32,11 @@ export abstract class SingleFlightBackfill {
 	protected abstract failed(err: unknown): void;
 
 	trigger(): void {
-		if (this.#running) {
-			this.#followUp = true;
-			return;
+		if (this.#running) this.#followUp = true;
+		else {
+			this.#running = true;
+			this.#lastRun = this.#drain();
 		}
-		this.#running = true;
-		this.#lastRun = this.#drain();
 	}
 
 	/** Resolves when no pass runs and none is pending (tests and graceful shutdown). */

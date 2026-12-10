@@ -35,6 +35,7 @@ export interface CoreSink {
 	 * the adapter then posts the cap notice). A failed cap-notice post re-arms through `onPeerNoticeFailed`.
 	 */
 	onPeerInbound?(message: PeerInboundMessage, hop: { turns: number; windowMs: number }): PeerInboundOutcome;
+	onPeerArrived?(threadRef: string): void; // a mentioned peer post just arrived, before its parts finish gathering
 	/** The cap notice post failed: the core re-arms the notice, so the next capped peer message retries it. */
 	onPeerNoticeFailed?(threadRef: string): void;
 	/**
