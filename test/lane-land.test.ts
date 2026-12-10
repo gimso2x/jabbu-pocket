@@ -1613,7 +1613,7 @@ describe("closed → Outcome card and auto-merge (AC-5)", () => {
 		};
 		const { repo, counted, h } = autoLandHarness({
 			integrity: () => [refusal],
-			approvals: { request: async () => "approved" },
+			requestApproval: async () => "approved" as const,
 		});
 		const { lane } = await closeLane(h, repo);
 		expect(requireLane(h, lane.name).meta.land?.autoLandHeld).toBe("무결성 승인");
@@ -1687,7 +1687,7 @@ describe("closed → Outcome card and auto-merge (AC-5)", () => {
 		const slow = 'bun test [check: command ["sh","-c","exit 0 # slow"]]';
 		const real = createTaskHostOps();
 		const { repo, counted, h } = autoLandHarness({
-			approvals: { request: async () => "approved" },
+			requestApproval: async () => "approved" as const,
 			hostOps: {
 				...real,
 				runCheck: async (input) =>

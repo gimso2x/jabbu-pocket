@@ -2742,76 +2742,12 @@ describe("backfill targets from open follow-ups (r74 F2)", () => {
 });
 
 describe("new owner thread title", () => {
-	test("AC-1: the generated title opens the thread, once per thread, on the cleaned first turn", async () => {
-		const seen: string[] = [];
-		await adapter({
-			generateThreadTitle: async (text) => {
-				seen.push(text);
-				return "자동 제목";
-			},
-		});
-		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
-		await transport.emitMessage(root);
-		expect(calls("startThread")).toEqual([
-			{ method: "startThread", channelId: CH, messageId: root.id, name: "[working] 자동 제목", id: root.id },
-		]);
-		expect(seen).toEqual(["배포 순서 정리해줘"]);
-		// A reply inside the opened thread never renames it.
-		await transport.emitMessage(message("이어서 하나 더", { channel_id: root.id }));
-		expect(seen).toHaveLength(1);
-		expect(calls("startThread")).toHaveLength(1);
-	});
-
-	test("AC-2: a generator that gives no title keeps the first-line fallback", async () => {
-		await adapter({ generateThreadTitle: async () => undefined });
+	test("AC-2: a new owner thread is named from the first line, once per thread", async () => {
+		await adapter();
 		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
 		await transport.emitMessage(root);
 		expect(calls("startThread")).toEqual([
 			{ method: "startThread", channelId: CH, messageId: root.id, name: "[working] 배포 순서 정리해줘", id: root.id },
 		]);
-	});
-
-	test("AC-3: a DM never asks for a title", async () => {
-		const seen: string[] = [];
-		await adapter({
-			generateThreadTitle: async (text) => {
-				seen.push(text);
-				return "자동 제목";
-			},
-		});
-		await transport.emitMessage(message("안녕", { channel_id: DM, guild_id: undefined }));
-		expect(calls("startThread")).toHaveLength(0);
-		expect(seen).toHaveLength(0);
-	});
-
-	test("AC-3: a known thread (a replay of the root) asks no second time", async () => {
-		const seen: string[] = [];
-		await adapter({
-			generateThreadTitle: async (text) => {
-				seen.push(text);
-				return "자동 제목";
-			},
-		});
-		const root = message(`<@${BOT}> 배포 점검`);
-		await transport.emitMessage(root);
-		await transport.emitMessage(root);
-		expect(seen).toHaveLength(1);
-		expect(calls("startThread")).toHaveLength(1);
-	});
-
-	test("AC-3: a lane or [TASK] thread opens through channel.openThread and never reaches the generator", async () => {
-		const seen: string[] = [];
-		await adapter({
-			isManagedThread: () => true,
-			generateThreadTitle: async (text) => {
-				seen.push(text);
-				return "자동 제목";
-			},
-		});
-		await port.openThread(
-			{ platform: "discord", conversationId: CH, messageId: "900000000000000001" },
-			"[working] 레인 작업",
-		);
-		expect(seen).toHaveLength(0);
 	});
 });

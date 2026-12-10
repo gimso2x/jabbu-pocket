@@ -11,6 +11,7 @@ import type { OmpSessionDriver, TodoPhase } from "../omp/driver";
 import { frozenMessage } from "../ops/freeze";
 import { processStartedAt, startedAtMatches } from "../proc-start";
 import { redact } from "../redact";
+import type { ApprovalOutcome } from "../safety/approval";
 import type { Store } from "../store/db";
 import type { LaneBoardPost } from "../store/lane-board";
 import type {
@@ -60,6 +61,7 @@ import {
 	approvalCovers,
 	approvalRecord,
 	askIntegrityCard,
+	askLaneCard,
 	holdUnanswered,
 	integrityRefusalsOf,
 	ownerEventCount,
@@ -1386,7 +1388,7 @@ export class LaneManager {
 		fromTick: boolean,
 		held: string | undefined,
 	): Promise<SettleOutcome> {
-		const { log, approvals } = this.#deps;
+		const { log } = this.#deps;
 		const budgetCut = checks.some((check) => check.detail === JOB_TIMEOUT_DETAIL);
 		const limit = budgetCut ? `작업 제한 ${CHECK_JOB_TIMEOUT_MS / 1000}초` : `${CHECK_TIMEOUT_MS / 1000}초 초과`;
 		const refused = () =>
@@ -1406,19 +1408,17 @@ export class LaneManager {
 				text: `재실행 검사 확인 불가(${limit}): ${ids} — 위반은 없습니다. 코어가 ${CLAIM_GRACE_MS / 60_000}분 뒤 이 검사만 다시 돌립니다(같은 커밋에서 최대 ${INCONCLUSIVE_RUNS_MAX}회).`,
 			};
 		}
-		const channel = parseThreadRef(lane.threadRef)?.channel;
-		let verdict: "approved" | "denied" | "timeout" = "timeout";
-		if (approvals !== undefined && channel !== undefined) {
-			try {
-				verdict = await approvals.request(
-					channel,
-					`레인 ${lane.name} 재실행 검사 확인 불가(${limit} ${INCONCLUSIVE_RUNS_MAX}회) — 승인하면 이 검사 없이 닫습니다.\n${checks
-						.map((check) => `- check ${check.id}: ${check.signal}`)
-						.join("\n")}`,
-				);
-			} catch (error) {
-				log.warn("lane_inconclusive_approval_failed", { lane: lane.name, error: String(error) });
-			}
+		let verdict: ApprovalOutcome | "unasked" = "timeout";
+		try {
+			verdict = await askLaneCard(
+				this.#deps,
+				lane,
+				`레인 ${lane.name} 재실행 검사 확인 불가(${limit} ${INCONCLUSIVE_RUNS_MAX}회) — 승인하면 이 검사 없이 닫습니다.\n${checks
+					.map((check) => `- check ${check.id}: ${check.signal}`)
+					.join("\n")}`,
+			);
+		} catch (error) {
+			log.warn("lane_inconclusive_approval_failed", { lane: lane.name, error: String(error) });
 		}
 		// The owner may have answered (back to working) or the lane claimed again while the card waited.
 		const superseded = this.#claimSuperseded(lane);

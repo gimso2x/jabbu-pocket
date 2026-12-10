@@ -42,8 +42,6 @@ export interface DiscordAdapterOptions {
 	hasFollowups?: ((threadRef: string) => boolean) | undefined;
 	/** Called after a live message failed as `inbound_failed` (the missed-message recovery trigger). */
 	onInboundFailure?: (() => void) | undefined;
-	/** 새 오너 스레드 이름을 짓는 호출(`omp -p` 한 번). 없으면 첫 줄 60자 폴백. */
-	generateThreadTitle?: ((text: string) => Promise<string | undefined>) | undefined;
 	/**
 	 * Missed-message recovery behind `recover()`: the watermarks and the channels to read (asked at every pass).
 	 * Absent: `recover()` does nothing.
