@@ -69,10 +69,10 @@ export class DaemonStore extends Store {
 
 	override recordAnswer(...args: Parameters<Store["recordAnswer"]>): DeliveryRow[] {
 		const rows = super.recordAnswer(...args);
-		// A completed real turn ends the origin's failure run (chat commands and monitor events are not turn
-		// successes), so the next run of failures alerts as a fresh incident.
+		// A completed real turn ends the origin's failure run and any open provider:limit incident (chat commands and monitor events are not turn successes).
 		if (!COMMAND_OP_REF.test(args[0].opRef) && !args[0].originKey.startsWith(MONITOR_ORIGIN_PREFIX)) {
 			this.resolveAlertIncidents(`turns:${args[0].originKey}`);
+			this.resolveAlertIncidents("provider:limit");
 		}
 		this.crash("after_answered");
 		this.nudge();
