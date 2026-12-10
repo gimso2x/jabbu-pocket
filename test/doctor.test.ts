@@ -641,9 +641,18 @@ describe("doctor: omp judge role", () => {
 		});
 	});
 
-	test("an install without an overlay cannot tell the bot's judge from omp's global one", async () => {
-		const omp = fakeConfigOmp(`echo '{"modelRoles":{"value":{"judge":"x/y"}}}'`);
-		expect(await readJudgeRole(omp, undefined)).toEqual({ unreadable: "no ompConfigOverlay for this install" });
+	test("an install without an overlay probes omp's global config without --config", async () => {
+		const omp = fakeConfigOmp(`
+if [ "$1" = "config" ] && [ "$2" = "list" ] && [ "$3" = "--json" ]; then
+  echo '{"modelRoles":{"value":{"judge":"x/y"}}}'
+else
+  echo "unexpected args: $*" >&2
+  exit 2
+fi`);
+		expect(await readJudgeRole(omp, undefined)).toEqual({ model: "x/y" });
+		expect(await readJudgeRole(fakeConfigOmp(`echo '{"modelRoles":{"value":{}}}'`), undefined)).toEqual({
+			missing: true,
+		});
 	});
 
 	test("qa-z #9 a missing probe answer is checked against the overlay file itself", async () => {
@@ -719,10 +728,14 @@ esac
 		expect(warned).toContain("/models → Roles → Judge");
 	}, 60_000);
 
-	test("an install without an overlay says 확인 불가, not a missing role", async () => {
+	test("an install without an overlay probes omp's global config and reports ok or missing", async () => {
 		writeOverlay(undefined);
 		probedOmp('{"modelRoles":{"value":{"judge":"x/y"}}}');
-		expect(await judgeLine()).toBe("warn omp judge: 확인 불가 (no ompConfigOverlay for this install)");
+		expect(await judgeLine()).toBe("ok omp judge: x/y");
+
+		probedOmp('{"modelRoles":{"value":{}}}');
+		const warned = await judgeLine();
+		expect(warned).toStartWith("warn omp judge: modelRoles.judge is empty");
 	}, 60_000);
 });
 
