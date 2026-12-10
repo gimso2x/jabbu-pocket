@@ -20,6 +20,9 @@ export interface WindowCost {
 	lastEntryId?: string;
 	/** The same totals split by ledger day (`timezone`), earliest first — empty when the window spent nothing. */
 	byDay: Array<{ day: string; cost: number; calls: number }>;
+	/** Per-transcript charged priced-record counts, when the caller passed `chargedSubAgent`: the next charge
+	 * skips these records, so a timestamp-less record is charged once, not every turn (r73 C2 F1). */
+	subAgentCharged?: SubAgentCharged;
 	/** Set when `chargeTrailing` settled usage past the last id-bearing record: how many parsed records sit
 	 * after that record's line, so the caller can move the charged cursor to the file end (`lastEntryId` plus
 	 * this offset) and the settled usage is never charged twice. */
@@ -67,6 +70,71 @@ export function daySplitTotals(byDay: Record<string, DayShare>): Omit<WindowCost
 	return totals;
 }
 
+/** Per-transcript charged priced-record counts: the next charge skips these records (r73 C2 F1). */
+type SubAgentCharged = Array<{ file: string; records: number }>;
+
+/** A parsed `charged:<origin>` cursor. */
+interface ChargedCursor {
+	sessionFile: string;
+	entryId: string;
+	endOffset?: number;
+	subAgentCharged?: SubAgentCharged;
+}
+
+/**
+ * Key prefix for the last billed session-file entry (`<sessionFile>\t<entryId>`) in `slack_cursors`, so between-turn
+ * `model_usage` records (such as idle compaction) are picked up once on the next charge.
+ */
+const CHARGED_CURSOR_PREFIX = "charged:";
+
+export function chargedCursorKey(originKey: string): string {
+	return `${CHARGED_CURSOR_PREFIX}${originKey}`;
+}
+
+/** A `charged:<origin>` cursor: `<sessionFile>\t<entryId>`, with a trailing charge (r71 F7) `\t<endOffset>`, and with sub-agent marks (r73 C2 F1) `\t<{"<file>": <records>, ...}>` after the offset (or the id when there is none). Older 2- and 3-field forms still parse. */
+export function parseChargedCursor(raw: string | undefined): ChargedCursor | undefined {
+	const [file, id, third, fourth, extra] = raw?.split("\t") ?? [];
+	if (!file || !id || extra !== undefined) return undefined;
+	const marks = (value: string): SubAgentCharged | undefined => {
+		try {
+			const parsed = JSON.parse(value) as Record<string, unknown>;
+			const out = Object.entries(parsed).flatMap(([f, r]) =>
+				typeof r === "number" && Number.isInteger(r) && r >= 0 ? [{ file: f, records: r }] : [],
+			);
+			return out.length > 0 ? out : undefined;
+		} catch {
+			return undefined;
+		}
+	};
+	if (fourth !== undefined) {
+		const endOffset = Number(third);
+		if (!Number.isInteger(endOffset) || endOffset <= 0) return undefined;
+		const subAgentCharged = marks(fourth);
+		if (subAgentCharged === undefined) return undefined;
+		return { sessionFile: file, entryId: id, endOffset, subAgentCharged };
+	}
+	if (third === undefined) return { sessionFile: file, entryId: id };
+	const endOffset = Number(third);
+	if (Number.isInteger(endOffset) && endOffset > 0) return { sessionFile: file, entryId: id, endOffset };
+	const subAgentCharged = marks(third);
+	if (subAgentCharged === undefined) return undefined;
+	return { sessionFile: file, entryId: id, subAgentCharged };
+}
+
+/** The cursor value for a charge: `<file>\t<id>`, plus the trailing offset and the sub-agent marks when any. */
+export function formatChargedCursor(
+	sessionFile: string,
+	entryId: string,
+	endOffset?: number,
+	subAgentCharged?: SubAgentCharged,
+): string {
+	const fields = [sessionFile, entryId];
+	if (endOffset !== undefined) fields.push(String(endOffset));
+	if (subAgentCharged !== undefined && subAgentCharged.length > 0)
+		fields.push(JSON.stringify(Object.fromEntries(subAgentCharged.map(({ file, records }) => [file, records]))));
+	return fields.join("\t");
+}
+
 /**
  * The cost of one turn, from the session files it wrote (`src/turn/usage.ts` rules: assistant `message.usage` plus
  * `model_usage` records). The turn's own session counts the entries after `afterEntryId` (the leaf read right before
@@ -74,7 +142,9 @@ export function daySplitTotals(byDay: Record<string, DayShare>): Omit<WindowCost
  * writes beside a session) count the records after the cursor entry's own `timestamp` — the cursor predates the
  * turn, so a retry re-reading from the kept cursor with the retrying turn's `from` still recovers the failed
  * window's sub-agent spend instead of dropping it (r72 F1). Without a cursor (an empty session) the turn's own
- * records are windowed by `timestamp` too, and so are the sub-agent transcripts, from `from`.
+ * records are windowed by `timestamp` too, and so are the sub-agent transcripts, from `from`. A timestamp-less
+ * sub-agent record counts once: `chargedSubAgent` carries the per-transcript charged record counts, and the new
+ * counts come back in `subAgentCharged` for the charged cursor (r73 C2 F1).
  *
  * `byDay` splits the same totals by ledger day (`timezone`): each record lands on the day of its own `timestamp`,
  * so a turn straddling midnight charges each day its own spend instead of all of it to the new day.
@@ -104,6 +174,9 @@ export async function sessionWindowCost(input: {
 	to: number;
 	timezone: string;
 	cache?: SubAgentCostCache;
+	/** Priced records of each sub-agent transcript already charged: skipped, and the new counts come back in
+	 * `subAgentCharged` (r73 C2 F1). */
+	chargedSubAgent?: ReadonlyMap<string, number>;
 	onReadError?: (file: string, error: unknown) => void;
 	/** Settle usage past the last id-bearing record instead of holding it (r71 F7): without a later id the hold
 	 * would drop it for good, so the charge that sees the file end takes it and reports `endOffset`. */
@@ -183,6 +256,7 @@ export async function sessionWindowCost(input: {
 		to: input.to,
 		timezone: input.timezone,
 		cache: input.cache,
+		chargedSubAgent: input.chargedSubAgent,
 		onReadError: input.onReadError,
 	});
 	for (const day of sub.byDay) {
@@ -194,6 +268,7 @@ export async function sessionWindowCost(input: {
 		...daySplitTotals(byDay),
 		...(lastEntryId === undefined ? {} : { lastEntryId }),
 		...(endOffset === undefined ? {} : { endOffset }),
+		...(sub.subAgentCharged === undefined ? {} : { subAgentCharged: sub.subAgentCharged }),
 	};
 	return totals;
 }
@@ -204,7 +279,8 @@ export async function sessionWindowCost(input: {
  * `sessionWindowCost`. A missing sub-agent directory is a turn without sub-agents (cost 0, no error), also when
  * omp has not written the session file yet.
  * `cache` keeps each transcript's `(size, mtimeMs)` and its calls, so a file that did not change is not parsed
- * again; a transcript that cannot be read is reported to `onReadError` and counts 0.
+ * again; a transcript that cannot be read is reported to `onReadError` and counts 0. `chargedSubAgent` skips the
+ * records an earlier charge already took, and the new counts come back in `subAgentCharged` (r73 C2 F1).
  */
 export async function subAgentWindowCost(input: {
 	sessionFile: string;
@@ -212,27 +288,37 @@ export async function subAgentWindowCost(input: {
 	to: number;
 	timezone: string;
 	cache?: SubAgentCostCache;
+	chargedSubAgent?: ReadonlyMap<string, number>;
 	onReadError?: (file: string, error: unknown) => void;
 }): Promise<Omit<WindowCost, "lastEntryId">> {
 	const byDay: Record<string, DayShare> = {};
 	const stem = input.sessionFile.replace(/\.jsonl$/, "");
 	if (stem === input.sessionFile || !existsSync(stem)) return { cost: 0, calls: 0, byDay: [] };
+	const marks: Array<{ file: string; records: number }> = [];
 	for (const file of subAgentFiles(stem)) {
 		const calls = await cachedSubAgentCalls(file, input.cache, input.onReadError);
-		for (const call of calls ?? []) {
+		if (calls === undefined) continue;
+		const skip = input.chargedSubAgent?.get(file) ?? 0;
+		for (const call of calls) {
+			if (call.index < skip) continue;
 			if (!inWindowAt(call.at, input.from, input.to)) continue;
 			const bucket = bucketFor(byDay, ledgerDay(Number.isFinite(call.at) ? call.at : input.to, input.timezone));
 			bucket.cost += call.cost;
 			bucket.calls += 1;
 		}
+		// The watermark stops before the first priced record dated after `to`: it is not chargeable yet, so a
+		// later charge still sees it. Older records never charge again (`from` only moves forward).
+		const future = calls.findIndex((call) => call.index >= skip && Number.isFinite(call.at) && call.at > input.to);
+		marks.push({ file, records: future === -1 ? calls.length : future });
 	}
-	return daySplitTotals(byDay);
+	return { ...daySplitTotals(byDay), ...(input.chargedSubAgent === undefined ? {} : { subAgentCharged: marks }) };
 }
 
-/** One priced call of a sub-agent transcript: `at` is `Date.parse` of its `timestamp` (NaN when it has none). */
+/** One priced call of a sub-agent transcript: `at` is `Date.parse` of its `timestamp` (NaN when it has none), `index` its number among the transcript's priced calls (r73 C2 F1). */
 interface SubAgentCall {
 	at: number;
 	cost: number;
+	index: number;
 }
 
 /**
@@ -302,7 +388,7 @@ async function cachedSubAgentCalls(
 	for (const record of jsonlRecords(text)) {
 		const usage = usageOf(record);
 		if (usage === undefined) continue;
-		calls.push({ at: timestampOf(record) ?? Number.NaN, cost: num(usage.cost?.total) });
+		calls.push({ at: timestampOf(record) ?? Number.NaN, cost: num(usage.cost?.total), index: calls.length });
 	}
 	cache?.files.set(file, { size, mtimeMs, calls });
 	return calls;

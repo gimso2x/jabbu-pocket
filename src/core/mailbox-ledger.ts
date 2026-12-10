@@ -1,15 +1,17 @@
 import { untagCursor } from "../omp/agy-fallback-parts";
 import type { OmpSessionDriver, OmpTurnUsage } from "../omp/driver";
 import {
+	chargedCursorKey,
 	EntryNotFoundError,
+	formatChargedCursor,
 	ledgerDay,
+	parseChargedCursor,
 	type SubAgentCostCache,
 	sessionWindowCost,
 	subAgentWindowCost,
 	type WindowCost,
 } from "../turn/cost-cap";
 import { mainModelUsageCost } from "../turn/main-model-usage";
-import { chargedCursorKey, parseChargedCursor } from "./mailbox-helpers";
 import type { ActiveTurn, MailboxDeps } from "./mailbox-types";
 
 /** In-window sub-agent spend from a known session file, without asking the driver; 0 when the file is unknown. */
@@ -45,12 +47,12 @@ export function liveTurnCost(turn: ActiveTurn): number {
  * Adds the finished turn's priced cost (its own session after the `charged:` cursor or start cursor plus in-window
  * sub-agent transcripts) to `usage_daily`. When the session file cannot be read the fallback is the turn's live
  * `costUsd` plus the sub-agent transcripts re-read from the cached session file when it is known (separate files,
- * windowed by timestamp, so they cannot double-count the uncharged main window); with no known file the sub-agent
- * part is dropped and the miss is logged as `usage_daily_failed`. A missing `sessionFile`
- * (no session yet) is not error: there is no transcript to read and nothing was spent. `wedged`: the child is being
- * stopped as unresponsive, so its state is not asked again (another RPC timeout); the live total is charged plus
- * the sub-agent transcripts and the main session file's in-window `model_usage` re-read from the cached file when
- * known, and the cursor is still deleted.
+ * bounded by the charged cursor's per-transcript record counts, so they cannot double-count the uncharged main
+ * window); with no known file the sub-agent part is dropped and the miss is logged as `usage_daily_failed`.
+ * A missing `sessionFile` (no session yet) is not error: there is no transcript to read and nothing was spent.
+ * `wedged`: the child is being stopped as unresponsive, so its state is not asked again (another RPC timeout);
+ * the live total is charged plus the sub-agent transcripts and the main session file's in-window `model_usage`
+ * re-read from the cached file when known, and the cursor is still deleted.
  * `usage`: the final's own report from a driver without a session file (agy) — its calls are counted at cost 0 and
  * its tokens logged.
  */
@@ -288,6 +290,11 @@ export async function chargeSessionWindow(
 	const to = clock.now();
 	const saved = parseChargedCursor(store.getCursor(key));
 	const preferred = saved !== undefined && saved.sessionFile === file ? saved : undefined;
+	// The saved sub-agent marks ride into the window read, so a timestamp-less record charged by an earlier
+	// turn is skipped (r73 C2 F1); a first charge starts from an empty map and establishes the marks.
+	const chargedSubAgent = new Map(
+		(preferred?.subAgentCharged ?? []).map(({ file, records }) => [file, records] as const),
+	);
 	// The preferred read settles usage past the last id (`chargeTrailing`, r71 F7): the cursor it advances to
 	// already covers that usage. The fallback read (no saved cursor, or the preferred id is gone after a file
 	// rewrite) must not: its window starts earlier, so settling there could charge spend an earlier charge
@@ -305,6 +312,7 @@ export async function chargeSessionWindow(
 			to,
 			timezone: deps.timezone,
 			cache: input.subAgentCache,
+			chargedSubAgent,
 			onReadError,
 			chargeTrailing,
 		});
@@ -324,17 +332,12 @@ export async function chargeSessionWindow(
 		return;
 	}
 	// A trailing settle moves the cursor to the file end: the settled records sit `endOffset` past the last id,
-	// and the next charge skips them instead of charging them again when a later id covers them.
+	// and the next charge skips them instead of charging them again when a later id covers them. The sub-agent
+	// marks ride along, so a timestamp-less record is charged once (r73 C2 F1).
 	const cursor =
 		window.lastEntryId === undefined
 			? undefined
-			: {
-					key,
-					value:
-						window.endOffset === undefined
-							? `${file}\t${window.lastEntryId}`
-							: `${file}\t${window.lastEntryId}\t${window.endOffset}`,
-				};
+			: { key, value: formatChargedCursor(file, window.lastEntryId, window.endOffset, window.subAgentCharged) };
 	if (window.byDay.length === 0) {
 		addDailyUsage(deps, input.opRef, 0, 0, cursor);
 		return;
