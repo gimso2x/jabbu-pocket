@@ -3683,3 +3683,83 @@ describe("the conversation that started a lane hears how its landing ended", () 
 		expect(h.store.listInbound().filter((r) => r.platformMessageId.includes(":parent:"))).toEqual([]);
 	});
 });
+
+/** A real landing that notes, at each worktree removal, whether the watched lane child was still up. */
+function watchedLander(): {
+	land: LandLane;
+	upAtRemoval: boolean[];
+	watch(child: FakeOmpDriver | undefined): void;
+	up(): boolean;
+} {
+	let exited = false;
+	const upAtRemoval: boolean[] = [];
+	const land = createLaneLander({
+		git: defaultGit,
+		pushGit: defaultGit,
+		removeWorktree: (input) => {
+			upAtRemoval.push(!exited);
+			return createTaskHostOps().removeWorktree(input);
+		},
+	});
+	return {
+		land,
+		upAtRemoval,
+		watch: (child) => {
+			if (child === undefined) throw new Error("no lane child");
+			child.onExit(() => {
+				exited = true;
+			});
+		},
+		up: () => !exited,
+	};
+}
+
+/** `closedLane` over a watched landing, its closing turn ended: the lane's child rests, still up. */
+async function restingClosedLane() {
+	const watched = watchedLander();
+	const closed = await closedLane({ land: watched.land });
+	const child = closed.h.drivers.get(closed.lane.originKey);
+	watched.watch(child);
+	child?.release();
+	await closed.h.settle();
+	expect(watched.up()).toBe(true);
+	return { ...closed, watched, child };
+}
+
+describe("a closed lane's child across its landing (warm prompt cache)", () => {
+	test("the child stays up after the close and a rebase conflict hands the work back to that same child", async () => {
+		const { repo, base, h, lane, watched, child } = await restingClosedLane();
+
+		// The base moved with a conflicting edit: the landing sends the lane back to work on the same child.
+		conflictIn(repo);
+		await ownerLand(h, lane.name);
+		expect(requireLane(h, lane.name).status).toBe("working");
+		const told = [...h.steers(lane.originKey), ...h.prompts(lane.originKey)].filter((text) => text.includes(base));
+		expect(told.some((text) => text.includes("rebase"))).toBe(true);
+		expect(h.drivers.get(lane.originKey)).toBe(child);
+		expect(watched.up()).toBe(true);
+		expect(watched.upAtRemoval).toEqual([]);
+	});
+
+	test("a landing that merges stops the resting child before it removes the worktree", async () => {
+		const { h, lane, watched } = await restingClosedLane();
+		await ownerLand(h, lane.name);
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("landed");
+		expect(watched.upAtRemoval).toEqual([false]);
+		expect(existsSync(lane.meta.worktree ?? "")).toBe(false);
+	});
+
+	test("a child stop that fails before the cleanup keeps the worktree and does not report the landing done", async () => {
+		const { h, lane } = await closedLane({
+			land: realLander(),
+			stopWhenIdle: async () => {
+				throw new Error("ssh stop failed");
+			},
+		});
+		const outcome = await ownerLand(h, lane.name);
+		expect(outcome.text).not.toContain("✅");
+		expect(requireLane(h, lane.name).meta.land?.state).not.toBe("landed");
+		expect(existsSync(lane.meta.worktree ?? "")).toBe(true);
+		expect(h.logs.some((line) => line.includes("event=lane_land_unavailable"))).toBe(true);
+	});
+});
