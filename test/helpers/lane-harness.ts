@@ -70,7 +70,6 @@ export type LaneHarnessExtra = Partial<
 		| "autoLandHold"
 		| "repoMatches"
 		| "integrity"
-		| "approvals"
 		| "ownerUserId"
 		| "laneBusy"
 		| "reviewer"
