@@ -37,6 +37,7 @@ import { repoMatchesCommonDir } from "../tasks/repo-match";
 import { applyRiskFloor } from "../tasks/risk-floor";
 import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, type SignalCheck } from "../tasks/signals";
 import { resolveWorkerTier } from "../tasks/worker-tier";
+import { skipExhaustedWorkerTier } from "../tasks/worker-tier-quota";
 import { localDay } from "../time";
 import { diskHeadroom } from "../turn/host-resources";
 import { startCapacity } from "../turn/start-capacity";
@@ -447,16 +448,19 @@ export class LaneManager {
 		const givenReason = tierReason === undefined ? "" : redact(oneLine(tierReason));
 		// Topic keywords put a floor under the class (raise only); `startNote` tells the starter.
 		const floored = applyRiskFloor(risk, [title, fullBrief]);
-		// The tier follows the final risk (floor applied; a lane nobody rated counts as DEFAULT_LANE_RISK).
-		const worker = resolveWorkerTier(
-			floored.risk,
-			{
-				tier: requestedTier,
-				tierReason:
-					givenReason !== "" ? givenReason : requestedTier === undefined ? `위험 ${floored.risk} 기본` : "요청",
-			},
-			this.#deps.laneModels?.(),
-		);
+		// The tier follows the final risk (floor applied; an unrated lane counts as DEFAULT_LANE_RISK); a held provider
+		// moves a default tier to another configured one.
+		const requested = {
+			tier: requestedTier,
+			tierReason: givenReason !== "" ? givenReason : requestedTier === undefined ? `위험 ${floored.risk} 기본` : "요청",
+		};
+		const models = this.#deps.laneModels?.();
+		const worker = skipExhaustedWorkerTier(resolveWorkerTier(floored.risk, requested, models), {
+			risk: floored.risk,
+			explicit: requestedTier !== undefined,
+			models,
+			refusal: this.#deps.quotaRefusal,
+		});
 		const model = splitModelThinking(worker.model);
 		if (!isAbsolute(input.cwd)) throw new LaneInputError(`프로젝트 경로는 절대경로여야 합니다: ${input.cwd}`);
 		let cwd: string;
@@ -489,11 +493,8 @@ export class LaneManager {
 			const found = await resolveLaneRepo(cwd);
 			if (!found.ok) throw new LaneInputError(found.problem);
 			const { repo, baseBranch, sub } = found.value;
-			const capacity = startCapacity(
-				this.#deps.hostLoad,
-				[diskHeadroom(repo, this.#deps.statfs)],
-				this.#deps.hostSessions,
-			);
+			const disk = diskHeadroom(repo, this.#deps.statfs);
+			const capacity = startCapacity(this.#deps.hostLoad, [disk], this.#deps.hostSessions);
 			const quotaHold = this.#deps.quotaRefusal?.(model?.model);
 			const refusals = [...capacity.refusals, ...(quotaHold === undefined ? [] : [quotaHold])];
 			// `force` is the model's claim the owner ordered it: each refusal asks the owner on a card (no approver → refused).
@@ -2646,11 +2647,10 @@ export class LaneManager {
 		const { title, titleHash } = normalizeLaneTitle(args.title);
 		if (title === "") throw new LaneInputError("작업 제목이 비어 있습니다.");
 		parseStartArgs(args, this.#deps.laneModels?.());
-		if (names.includes(slugify(title))) {
+		if (names.includes(slugify(title)))
 			throw new LaneInputError(
 				`선행 레인 ${slugify(title)}은 이 예약의 레인과 같은 이름입니다 (순환): 제목을 바꾸세요.`,
 			);
-		}
 		if (!isAbsolute(args.cwd)) throw new LaneInputError(`프로젝트 경로는 절대경로여야 합니다: ${args.cwd}`);
 		let cwd: string;
 		try {

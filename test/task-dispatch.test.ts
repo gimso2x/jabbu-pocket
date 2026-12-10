@@ -182,6 +182,8 @@ function harness(
 		disk?: { freeBytes: number; totalBytes: number; asked: string[] };
 		/** A provider quota hold every new [TASK] start sees; absent → no quota gate. */
 		quota?: string;
+		/** A provider quota hold for one model (`quota` covers the rest); absent → `quota` alone. */
+		quotaFor?: (model: string | undefined) => string | undefined;
 		/** The start-capacity memory readers a local [TASK] start sees; absent → an idle host (never this machine's). */
 		hostLoad?: Partial<HostLoadReader>;
 		/** Config `workerOmpArgs`. */
@@ -319,7 +321,9 @@ function harness(
 										disk.asked.push(path);
 										return { path, freeBytes: disk.freeBytes, totalBytes: disk.totalBytes };
 									},
-						...(options.quota === undefined ? {} : { quotaRefusal: () => options.quota }),
+						...(options.quota === undefined && options.quotaFor === undefined
+							? {}
+							: { quotaRefusal: (model: string | undefined) => options.quotaFor?.(model) ?? options.quota }),
 					},
 				}),
 	});
@@ -1338,6 +1342,34 @@ describe("worker tier (taskSpec tier, lanes.models)", () => {
 		expect(ompArgsOf(h)).toEqual(["--model", OPUS]);
 		expect(out).toContain("위험 L3 이상이라 워커를 high로 올렸습니다");
 		expect(out).toContain("위험등급을 L2→L3으로 올렸습니다");
+	});
+
+	test("AC-1: the default tier's provider being held starts on the next tier with the reason in the reply", async () => {
+		const h = harness({
+			models: { current: MODELS },
+			quotaFor: (model) => (model === SONNET ? "프로바이더 쿼터 보류(anthropic: 5시간 96% 사용)" : undefined),
+		});
+		const out = await call(h, { taskSpec: GOOD_SPEC, task: "go" });
+		expect(ompArgsOf(h)).toEqual(["--model", OPUS]);
+		expect(h.ledger.require(TASK_ID)).toMatchObject({
+			tier: "high",
+			workerModel: OPUS,
+			tierReason: "기본값 (middle → high, 공급자 소진 우회)",
+		});
+		expect(out).toContain("워커: claude-opus-5-5 (high — 기본값 (middle → high, 공급자 소진 우회))");
+	});
+
+	test("AC-2: an explicit tier and a fully held set keep the refusal (no silent downgrade)", async () => {
+		const pinned = harness({
+			models: { current: MODELS },
+			quotaFor: (model) => (model === SONNET ? "프로바이더 쿼터 보류(anthropic)" : undefined),
+		});
+		const out = await call(pinned, { taskSpec: { ...GOOD_SPEC, tier: "middle" }, task: "go" });
+		expect(out).toContain("시작 거부: 프로바이더 쿼터 보류(anthropic)");
+
+		const exhausted = harness({ models: { current: MODELS }, quota: "프로바이더 쿼터 보류(전부)" });
+		const held = await call(exhausted, { taskSpec: GOOD_SPEC, task: "go" });
+		expect(held).toContain("시작 거부: 프로바이더 쿼터 보류(전부)");
 	});
 
 	test("AC-3: no tier on L2 runs on middle with reason 기본값; a tier missing from lanes.models adds no `--model`", async () => {
