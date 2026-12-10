@@ -1,5 +1,6 @@
-// Secret masking (byte budgets apply AFTER masking, since redaction can grow strings).
-import { maskHomePath } from "./redact-home";
+// Secret masking. Byte budgets are applied AFTER masking, on the UTF-8 serialized text the consumer receives:
+// masking can grow a string (xoxb-a -> [REDACTED]), so a pre-mask size check would be bypassable.
+import { maskHomePath, maskHomeRoots } from "./redact-home";
 
 export const REDACTED = "[REDACTED]";
 
@@ -137,21 +138,26 @@ export function clearSecretIndex(): void {
 	secretIndexGeneration += 1;
 }
 
+/** The text with `skip` characters removed, plus the original index of each kept character. */
+function projectWithout(text: string, skip: (ch: string) => boolean): { projected: string; originalIndex: number[] } {
+	const chars: string[] = [],
+		originalIndex: number[] = [];
+	for (let i = 0; i < text.length; i++) {
+		const ch = text.charAt(i);
+		if (skip(ch)) continue;
+		chars.push(ch);
+		originalIndex.push(i);
+	}
+	return { projected: chars.join(""), originalIndex };
+}
+
 /**
  * Replaces every maximal run of the text that covers a known 16-char window with `REDACTED`. Runs on the
  * normalization-projected text and maps hits back to original offsets, so formatting split secrets still match.
  */
 export function maskKnownFragments(text: string): string {
 	if (secretWindows.size === 0 || text.length < WINDOW) return text;
-	const projected: string[] = [];
-	const originalIndex: number[] = [];
-	for (let i = 0; i < text.length; i++) {
-		const ch = text.charAt(i);
-		if (IGNORED_CHAR.test(ch)) continue;
-		projected.push(ch);
-		originalIndex.push(i);
-	}
-	const normalized = projected.join("");
+	const { projected: normalized, originalIndex } = projectWithout(text, (ch) => IGNORED_CHAR.test(ch));
 	// Maximal ranges of projected indices whose 16-char windows are indexed; disjoint hits mask separately.
 	let spanStart = -1;
 	let spanEndProjected = -1;
@@ -188,17 +194,10 @@ const WHOLE_SECRET = new RegExp(`^(?:${secretShapes("+")})$`);
  */
 function maskWrappedShapes(text: string): string {
 	if (!/[\r\n]/.test(text)) return text;
-	const projected: string[] = [];
-	const originalIndex: number[] = [];
-	for (let i = 0; i < text.length; i++) {
-		const ch = text.charAt(i);
-		if (ch === "\r" || ch === "\n") continue;
-		projected.push(ch);
-		originalIndex.push(i);
-	}
-	let replaced = "";
-	let copiedTo = 0;
-	for (const match of projected.join("").matchAll(SECRET_PATTERN)) {
+	const { projected, originalIndex } = projectWithout(text, (ch) => ch === "\r" || ch === "\n");
+	let replaced = "",
+		copiedTo = 0;
+	for (const match of projected.matchAll(SECRET_PATTERN)) {
 		const start = match.index ?? 0;
 		if (match[0].length === 0) continue;
 		const from = originalIndex[start] ?? 0;
@@ -243,7 +242,7 @@ const redactSecrets: Redactor = (text) =>
 			.replace(URL_USERINFO_PATTERN, `$1${REDACTED}`)
 			.replace(URL_SIGNED_QUERY_PATTERN, `$1${REDACTED}`),
 	);
-export const redact: Redactor = (text) => maskHomePath(redactSecrets(text));
+export const redact: Redactor = (text) => maskHomeRoots(maskHomePath(redactSecrets(text)));
 
 export { maskPersonal } from "./redact-personal";
 
@@ -253,7 +252,6 @@ export const redactThenClip = (text: string, max: number): string => {
 	return /[\uD800-\uDBFF]$/.test(clipped) ? clipped.slice(0, -1) : clipped;
 };
 
-/** A watch root as a display surface shows it: the last segment only (`/` stays `/`), secrets redacted. */
 /** A gate receipt's reason as a card shows it: masked, at most 200 characters, `?` when there is none. */
 export const cardReason = (reason = "?"): string => redactThenClip(reason, 200);
 

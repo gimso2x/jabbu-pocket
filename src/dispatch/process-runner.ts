@@ -1,7 +1,8 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
-import { killTree } from "../core/terminate-tree";
+import { treeSignaller } from "../core/terminate-tree";
 import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
+
 import { recordProcessCall } from "./audit";
 
 /** Default stdout collection cap; callers that legitimately need more (a whole task-branch diff) pass `stdoutCap`. */
@@ -9,6 +10,8 @@ export const DEFAULT_STDOUT_CAP = 64_000;
 
 /** After a timeout or abort kills the tree, how long a child that has not exited yet gets before the run ends anyway. */
 const KILL_GRACE_MS = 2_000;
+// After SIGTERM, how long the tree gets to exit before SIGKILL follows: 5 s, like `spawnRunner` (the local RPC's 15 s belongs to a long-lived session; this runner covers short calls, some with 20 s budgets).
+const TERM_GRACE_MS = 5_000;
 
 const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/; // a head cut never keeps the high half of a split pair
 /** A tail cut never starts on its low half (also the `herdr agent read` tail in `omp.ts`). */
@@ -85,12 +88,17 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 		if (killed) endKilled();
 	});
 	const killProcessTree = () => {
-		if (child.pid !== undefined) killTree(child.pid, "SIGKILL");
-		else child.kill("SIGKILL");
 		if (killed) return;
 		killed = true;
-		if (exited) endKilled();
-		else grace = setTimeout(endKilled, KILL_GRACE_MS);
+		// Two waves, like `spawnRunner`: SIGTERM first so the tree can flush and exit; SIGKILL only after the grace (the signaller re-reads the tree before each wave, so a descendant spawned between the waves is caught, and one recorded earlier is still signalled by pid even after the leader died on SIGTERM).
+		const signal = child.pid === undefined ? undefined : treeSignaller(child.pid);
+		const wave = (sig: NodeJS.Signals, waitMs: number, next?: () => void): void => {
+			if (signal === undefined) child.kill(sig);
+			else signal(sig);
+			if (exited) endKilled();
+			else grace = setTimeout(next ?? endKilled, waitMs);
+		};
+		wave("SIGTERM", TERM_GRACE_MS, () => wave("SIGKILL", KILL_GRACE_MS));
 	};
 	const timer = setTimeout(() => {
 		if (killed) return; // a signal kill already ended it: the timeout did not fire

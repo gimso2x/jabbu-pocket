@@ -1,9 +1,10 @@
 import type { WorkerAgyConfig } from "../config";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
 import type { LaneLandRepoConfig } from "../config-validate";
+import { sweepStaleRemoteQa } from "../lanes/qa-remote-sweep";
 import type { LaneModelTiers } from "../model-tiers";
 import type { ProcessRunner } from "../omp/process-runner-types";
-import { defaultRemoteProbeCache, type RemoteProbeCache } from "../ops/remote-capacity";
+import { DEFAULT_MAX_WORKERS, defaultRemoteProbeCache, type RemoteProbeCache } from "../ops/remote-capacity";
 import { redact } from "../redact";
 import type { HerdrPromptInput } from "../store/db-rows";
 import { resolveTaskBase } from "../tasks/base-ref";
@@ -12,7 +13,7 @@ import { agyOccupant, startTask, type TaskDispatchDeps, taskSummaryLine } from "
 import type { NewTaskSpec } from "../tasks/docs";
 import { pickTaskHost } from "../tasks/host-picker";
 import { notePrompt } from "../tasks/prompt-notes";
-import { syncLocalBaseToRemote } from "../tasks/remote-base-sync";
+import { type SyncLocalBaseResult, syncLocalBaseToRemote } from "../tasks/remote-base-sync";
 import { applyRiskFloor } from "../tasks/risk-floor";
 import {
 	hasSshOmpHost,
@@ -154,7 +155,15 @@ export interface NewTaskSpecDispatchInput {
 /** Picks target host (`dispatchPool` / explicit / `local`), runs safety checks and starts a new `[TASK]`. */
 export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Promise<string> {
 	const { rawHost, spec, workerKind, task, force, herdrOn, hosts, taskDeps } = input;
-	const picked = await pickTaskHost({
+	const cache = input.probeCache ?? defaultRemoteProbeCache;
+	// Pre-pick reservation counts: the re-check compares against these (a concurrent pick shares the probe snapshot).
+	const reservedBefore = new Map(Object.keys(hosts ?? {}).map((host) => [host, cache.inflightCount(host)] as const));
+	let reservedHost: string | null = null;
+	const releaseReservation = (): void => {
+		if (reservedHost !== null) cache.noteInflightEnded(reservedHost);
+		reservedHost = null;
+	};
+	let picked = await pickTaskHost({
 		requestedHost: rawHost,
 		specRepo: spec.repo,
 		workerKind,
@@ -189,17 +198,36 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 	// Before the approval card: a refused branch/base must not raise one (nothing is reserved yet).
 	resolveTaskBranch(resolvedHostEntry?.branchRules, resolvedRepo, spec.branch);
 	resolveTaskBase(resolvedHostEntry?.branchRules, resolvedRepo, spec.base);
-	const topics = [
-		spec.title,
-		spec.goal,
-		...spec.scope,
-		...(spec.background === undefined ? [] : [spec.background]),
-		...(spec.assumptions === undefined ? [] : [spec.assumptions]),
-	];
+	// Reserve the picked host before the approval card, so a second pick during the approval wait sees it.
+	// The re-check closes the shared-snapshot race (r74 F2): the second of two overlapping picks is refused.
+	if (picked.kind === "picked" && picked.auto && picked.host !== null) {
+		const host = picked.host;
+		cache.noteInflightStarted(host);
+		const winner = picked.candidates.find((candidate) => candidate.host === host);
+		const maxWorkers = hosts?.[host]?.pool?.maxWorkers ?? DEFAULT_MAX_WORKERS;
+		const total = (winner?.activeWorkers ?? 0) + (cache.inflightCount(host) - (reservedBefore.get(host) ?? 0));
+		if (total > maxWorkers) {
+			cache.noteInflightEnded(host);
+			picked = {
+				kind: "refused",
+				reasons: [`${host}: activeWorkers ${total}/${maxWorkers}`],
+				candidates: picked.candidates,
+				fallback: { host, repo: picked.repo },
+			};
+		} else reservedHost = host;
+	}
+	const topics = [spec.title, spec.goal, ...spec.scope, spec.background, spec.assumptions].filter(
+		(topic): topic is string => topic !== undefined,
+	);
 	const refusePoolNow = picked.kind === "refused" && (!force || taskDeps.confirmForce === undefined);
 	const gate = refusePoolNow
 		? { suffix: "", approved: false }
-		: await input.gateWork(task === undefined || task === "" ? undefined : [task, ...topics].join("\n"), input.signal);
+		: await input
+				.gateWork(task === undefined || task === "" ? undefined : [task, ...topics].join("\n"), input.signal)
+				.catch((error: unknown) => {
+					releaseReservation();
+					throw error;
+				});
 	const approvedRisk = gate.approved && ["L0", "L1", "L2"].includes(spec.risk) ? "L3" : spec.risk;
 	const floored = applyRiskFloor(approvedRisk, topics);
 	if (floored.note !== undefined)
@@ -222,6 +250,11 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 			taskDeps.log.warn("task_start_refused_pool", { repo: spec.repo, reasons });
 			return `시작 거부: ${reasons.join(", ")}`;
 		}
+		// A force-confirmed fallback start reserves its host too, so two confirmed dispatches cannot overfill it (r74 F7).
+		if (picked.fallback.host !== null) {
+			reservedHost = picked.fallback.host;
+			cache.noteInflightStarted(reservedHost);
+		}
 		startDeps = { ...taskDeps, confirmForce: async () => true };
 	} else if (picked.auto) {
 		taskDeps.log.info("dispatch_pool_picked", {
@@ -231,23 +264,29 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 			reason: picked.reason,
 		});
 	}
-	const synced =
-		resolvedHost !== null && resolvedHostEntry !== undefined
-			? await syncLocalBaseToRemote({
-					localRepo: spec.repo,
-					remoteRepo: resolvedRepo,
-					sshTarget: resolvedHostEntry.ssh,
-					baseRef: resolveTaskBase(resolvedHostEntry.branchRules, resolvedRepo, spec.base),
-					...(input.run === undefined ? {} : { run: input.run }),
-				})
-			: { ok: true as const };
-	if (!synced.ok) {
-		taskDeps.log.warn("dispatch_remote_base_sync_failed", { host: resolvedHost, repo: spec.repo, error: synced.error });
-		return `시작 실패: ${synced.error}`;
-	}
-	const started = await (async () => {
-		try {
-			return await startTask(startDeps, {
+	// Task-only hosts never see a QA run: sweep here so leaked temp base refs are collected (r73 F3).
+	if (resolvedHost !== null && resolvedHostEntry !== undefined)
+		await sweepStaleRemoteQa({
+			sshTarget: resolvedHostEntry.ssh,
+			remoteRepo: resolvedRepo,
+			hostName: resolvedHost,
+			deps: { ...(input.run === undefined ? {} : { run: input.run }), log: taskDeps.log },
+		});
+	let synced: SyncLocalBaseResult | undefined;
+	let started = "";
+	try {
+		synced =
+			resolvedHost !== null && resolvedHostEntry !== undefined
+				? await syncLocalBaseToRemote({
+						localRepo: spec.repo,
+						remoteRepo: resolvedRepo,
+						sshTarget: resolvedHostEntry.ssh,
+						baseRef: resolveTaskBase(resolvedHostEntry.branchRules, resolvedRepo, spec.base),
+						...(input.run === undefined ? {} : { run: input.run }),
+					})
+				: { ok: true as const };
+		if (synced.ok) {
+			started = await startTask(startDeps, {
 				spec: {
 					...spec,
 					repo: resolvedRepo,
@@ -259,12 +298,20 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 				worker,
 				force,
 			});
-		} finally {
-			await synced.cleanup?.();
 		}
-	})();
+	} finally {
+		// A sync throw/failure is a start failure too: release, don't leak; cleanup only on a synced base.
+		if (synced?.ok && (await synced.cleanup?.()) === false)
+			taskDeps.log.warn("dispatch_remote_base_cleanup_failed", { host: resolvedHost, repo: resolvedRepo });
+		releaseReservation();
+	}
+	if (!synced?.ok) {
+		const syncError = synced?.error;
+		taskDeps.log.warn("dispatch_remote_base_sync_failed", { host: resolvedHost, repo: spec.repo, error: syncError });
+		return `시작 실패: ${syncError}`;
+	}
 	if (resolvedHost !== null && !started.startsWith("시작 실패:") && !started.startsWith("시작 거부:")) {
-		(input.probeCache ?? defaultRemoteProbeCache).noteWorkerStarted(resolvedHost);
+		cache.noteWorkerStarted(resolvedHost);
 	}
 	return redact(started) + (floored.note === undefined ? "" : `\n${floored.note}`) + gate.suffix;
 }
