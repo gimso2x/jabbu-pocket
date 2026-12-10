@@ -1,12 +1,13 @@
 // 프롬프트 다이어트 측정: 대화 세션 첫 호출에 jabbu가 더하는 덩어리별 글자·바이트·추정 토큰 표와 합계.
 // `--fixture`: 픽스처 홈으로 잰다. `--max-ratio R`: 합계(추정 토큰)가 기준값 파일의 R배를 넘으면 rc 1.
 // `--write-baseline`: 기준값 파일을 쓴다(줄이기 전 첫 커밋에서 한 번만 쓰고 고치지 않는다).
-// `--home H [--days N]`: 설치본 홈의 세션 기록(읽기 전용)으로 새 대화 첫 호출을 종류별로 집계한다(종료 코드 0).
+// `--home H [--days N] [--min-cache-rate R]`: 설치본 홈의 세션 기록(읽기 전용)으로 새 대화 첫 호출을 종류별로 집계한다(종료 코드 0).
+// `--min-cache-rate R`을 주면 전체 캐시 히트율이 R% 미만일 때 rc 1(릴리스 지표 하한).
 // `--omp [--agent-dir D] [--config-overlay F]`: 진짜 omp + 가짜 모델로 첫 요청의 조각을 잰다(`JABBU_E2E_OMP_MOCK=1`일 때만).
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Chunk, measureFixture } from "../../scripts/prompt-size-measure";
-import { readSessions, sessionTable } from "../../scripts/prompt-size-sessions";
+import { cacheHitRate, readSessions, sessionTable } from "../../scripts/prompt-size-sessions";
 
 const BASELINE = join(import.meta.dir, "prompt-size-baseline.json");
 
@@ -69,7 +70,23 @@ if (import.meta.main) {
 			console.error("[prompt-size] --days는 0보다 큰 수여야 한다");
 			process.exit(2);
 		}
-		console.log(sessionTable(readSessions(home, days), days));
+		const samples = readSessions(home, days);
+		console.log(sessionTable(samples, days));
+		const min = flagValue(args, "--min-cache-rate");
+		if (min !== undefined) {
+			const floor = Number(min);
+			if (!Number.isFinite(floor) || floor < 0 || floor > 100) {
+				console.error("[prompt-size] --min-cache-rate는 0에서 100 사이 수여야 한다");
+				process.exit(2);
+			}
+			const rate = cacheHitRate(samples);
+			const shown = rate.percent === undefined ? "잴 세션 없음" : `${rate.percent}%`;
+			const verdict = rate.percent !== undefined && rate.percent >= floor ? "통과" : "실패";
+			console.log(
+				`[prompt-size] 캐시 읽기 ${rate.cacheReadTokens} / 첫 호출 ${rate.totalTokens} = ${shown} (하한 ${floor}%) ${verdict}`,
+			);
+			process.exit(verdict === "통과" ? 0 : 1);
+		}
 		process.exit(0);
 	}
 	if (args.includes("--omp")) {
@@ -78,7 +95,7 @@ if (import.meta.main) {
 	}
 	if (!args.includes("--fixture")) {
 		console.error(
-			"usage: bun src/dev/prompt-size.ts --fixture [--max-ratio R] [--write-baseline] | --home H [--days N] | --omp [--agent-dir D] [--config-overlay F]",
+			"usage: bun src/dev/prompt-size.ts --fixture [--max-ratio R] [--write-baseline] | --home H [--days N] [--min-cache-rate R] | --omp [--agent-dir D] [--config-overlay F]",
 		);
 		process.exit(2);
 	}
