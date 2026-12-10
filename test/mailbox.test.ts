@@ -73,6 +73,7 @@ import { injectTargetLine } from "../src/safety/inject-target";
 import { peerTouchedTurnNotice } from "../src/safety/prompt";
 import { openStore, type Store } from "../src/store/db";
 import { localDay } from "../src/time";
+import { formatChargedCursor } from "../src/turn/cost-cap";
 import type { GitRunner } from "../src/turn/turn-heads";
 import { registryOf } from "./helpers/channels";
 import { ListeningDriver } from "./helpers/listening-driver";
@@ -4773,7 +4774,9 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 			await mailbox.sweepIdle();
 			// Only compaction's 0.5 is added (not n1's 5.0, not sub-before's 9.0).
 			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.5, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e2File}\te6`);
+			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(
+				formatChargedCursor(e2File, "e6", undefined, [{ file: e2Sub, records: 1 }]),
+			);
 
 			// Prepare epoch 3 saved session for /resume with existing cost 7.0 and an earlier sub-agent cost 8.0.
 			const tsResume = new Date(clock.now()).toISOString();
@@ -4804,7 +4807,9 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 			await mailbox.sweepIdle();
 			// Only this compaction's 0.5 is added (not r2's 7.0, not sub-old's 8.0).
 			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.0, 6);
-			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e3File}\te8`);
+			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(
+				formatChargedCursor(e3File, "e8", undefined, [{ file: e3Sub, records: 1 }]),
+			);
 		} finally {
 			await r.close();
 		}

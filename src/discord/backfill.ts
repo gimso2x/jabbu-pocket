@@ -21,14 +21,10 @@ export const PAGE_LIMIT = 100;
 const UNREADABLE_CODES: ReadonlySet<number> = new Set([10003, 50001]);
 
 /** The watermark key of a channel; the removed Slack backfill used `ch:` / `thr:`, so the two never share a row. */
-export function discordCursorKey(channelId: string): string {
-	return `dc:${channelId}`;
-}
+export const discordCursorKey = (channelId: string): string => `dc:${channelId}`;
 
 /** Epoch milliseconds a snowflake id was minted at. */
-export function snowflakeTime(id: string): number {
-	return Number((BigInt(id) >> 22n) + DISCORD_EPOCH_MS);
-}
+export const snowflakeTime = (id: string): number => Number((BigInt(id) >> 22n) + DISCORD_EPOCH_MS);
 
 /** When the owner sent the message a row stands for: `<channel>:<snowflake>` (a resumed `cut-` row by its original id, an edited row by its edit time — the edit, not the original post, is what the turn answers; an unparseable edit time stays unknown, never the original snowflake time; a `#handoff` row by its source message's snowflake — the thread is opened on that message); lanes and web ids are unknown. */
 export function discordSentAt(platformMessageId: string): number | undefined {
@@ -41,9 +37,7 @@ export function discordSentAt(platformMessageId: string): number | undefined {
  * Ledger row holding the epoch ms a channel was quarantined at, so a deleted or left channel is not read again on
  * every daemon restart. Not under the `dc:` prefix: it is not a watermark.
  */
-export function discordQuarantineKey(channelId: string): string {
-	return `bfq:dc:${channelId}`;
-}
+export const discordQuarantineKey = (channelId: string): string => `bfq:dc:${channelId}`;
 
 /** A quarantined channel is read again once a day, so a restored channel or re-invited bot comes back by itself. */
 export const QUARANTINE_RETRY_MS = 24 * 60 * 60 * 1000;
@@ -143,12 +137,10 @@ export class DiscordBackfill extends SingleFlightBackfill {
 	#isQuarantined(channelId: string): boolean {
 		const at =
 			this.#quarantined.get(channelId) ?? Number(this.#deps.cursors.getCursor(discordQuarantineKey(channelId)));
-		if (!Number.isFinite(at) || this.#deps.now() - at >= QUARANTINE_RETRY_MS) {
-			this.#quarantined.delete(channelId);
-			return false;
-		}
-		this.#quarantined.set(channelId, at);
-		return true;
+		const fresh = Number.isFinite(at) && this.#deps.now() - at < QUARANTINE_RETRY_MS;
+		if (fresh) this.#quarantined.set(channelId, at);
+		else this.#quarantined.delete(channelId);
+		return fresh;
 	}
 
 	/** A channel that cannot be read (deleted or revoked) is skipped for a day; logged as info. */
@@ -164,10 +156,9 @@ export class DiscordBackfill extends SingleFlightBackfill {
 		const recovered: string[] = [];
 		const place: { dm: boolean } = { dm: target.dm === true };
 		const scanned = await this.#read(target, recovered, place);
-		const notify = this.#deps.notify;
-		if (recovered.length > 0 && notify !== undefined) {
+		if (recovered.length > 0 && this.#deps.notify !== undefined) {
 			try {
-				await notify({ channelId: target.channelId, dm: place.dm, recovered });
+				await this.#deps.notify({ channelId: target.channelId, dm: place.dm, recovered });
 			} catch (err) {
 				// The notice is best effort: the messages are already handled and the watermark moved.
 				this.#deps.log.warn("backfill_notice_failed", {

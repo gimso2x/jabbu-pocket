@@ -45,6 +45,7 @@ export interface DaemonContext {
 	readonly requestIdleSweep: () => void;
 	readonly quotaRefusal?: (model: string | undefined, originKey?: string) => string | undefined;
 	readonly isQuotaHeld?: (originKey: string) => boolean;
+	readonly onQuotaError?: (info: { originKey: string; threadRef: string; model?: string; reason: string }) => void;
 	/** The cut the last `drain_cut` recorded, if any; `drain_cut_status` answers with it for the matching apply stamp. */
 	lastDrainCut?: { applyStamp: string; opRefs: number; approvals: number };
 }
@@ -110,10 +111,8 @@ export function postThreadNotices(ctx: DaemonContext, threads: string[], text: s
 }
 
 export function dispatchPending(ctx: DaemonContext, originKey: string): void {
-	const router = ctx.router;
-	if (!router) return;
-	router
-		.mailbox(originKey)
+	ctx.router
+		?.mailbox(originKey)
 		.resumePending()
 		.catch((error: unknown) => ctx.log.error("dispatch_pending_failed", { origin: originKey, ...errorFields(error) }));
 }

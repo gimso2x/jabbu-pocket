@@ -1081,10 +1081,7 @@ export class LaneManager {
 	async failLaunch(originKey: string, reason: string): Promise<void> {
 		return failLaneLaunch(
 			this.#deps,
-			{
-				removeWorktree: this.#removeLaneWorktree,
-				sync: (lane, why) => this.#sync(lane, why),
-			},
+			{ removeWorktree: this.#removeLaneWorktree, sync: (lane, why) => this.#sync(lane, why) },
 			originKey,
 			reason,
 		);
@@ -1215,11 +1212,7 @@ export class LaneManager {
 	#integrityRefusals(lane: LaneRow, claim: LaneClaim, sha: string): Promise<IntegrityRefusal[]> {
 		const { log } = this.#deps;
 		return integrityRefusalsOf(
-			{
-				...this.#deps,
-				plansRoot: () => this.#deps.recordsRepo?.(),
-				warn: (e, f) => log.warn(e, f),
-			},
+			{ ...this.#deps, plansRoot: () => this.#deps.recordsRepo?.(), warn: (e, f) => log.warn(e, f) },
 			lane,
 			claim,
 			sha,
@@ -1473,10 +1466,9 @@ export class LaneManager {
 				return { text: "그사이 검사 상태가 바뀌어 닫지 않았습니다." };
 			if (this.#deps.laneBusy?.(current.originKey) === true)
 				return { text: '레인이 아직 작업 중입니다. 끝난 뒤 다시 "닫아"라고 해 주세요.' };
-		} else {
-			const superseded = this.#claimSuperseded(lane);
-			if (superseded !== undefined) return superseded;
 		}
+		const superseded = expected.status === "not-done" ? undefined : this.#claimSuperseded(lane);
+		if (superseded !== undefined) return superseded;
 		const closed = this.#deps.store.transitionLane(
 			lane.name,
 			"closed",
@@ -2252,11 +2244,18 @@ export class LaneManager {
 				{ state: "discarded", reason: undefined, requestedBy: undefined },
 				{ event: "discarded", ...(lane.meta.sha === undefined ? {} : { sha: lane.meta.sha }) },
 			);
+			// A steer held across the removal was recorded while the lane was still open, so no closed-lane notice wraps
+			// it: the pending sweep would run it as a repo turn once the hold lifts (#1668's "stays pending" never held
+			// in production). End it here, before the hold lifts, and tell the owner it was not sent.
+			const stranded = store.listInbound({ originKey: lane.originKey, state: "pending" });
+			for (const pending of stranded) store.discard(pending.platformMessageId);
+			if (stranded.length > 0) log.info("lane_discard_stranded", { lane: name, rows: stranded.length });
 			log.info("lane_discarded", { lane: name });
 			this.#dropReviewFiles(row);
 			await this.#showResult(await this.#sync(row, "transition"), false);
 			await archiveForumPost(this.#deps, row);
-			return { handled: true, text: discardText(branch, lane.meta.sha, lane.meta.pr?.url) };
+			const note = stranded.length === 0 ? "" : `\n폐기 중 조종 ${stranded.length}건은 보내지 않았습니다.`;
+			return { handled: true, text: discardText(branch, lane.meta.sha, lane.meta.pr?.url) + note };
 		} finally {
 			this.#coreRebasing.delete(lane.originKey);
 			this.#landing.delete(name);

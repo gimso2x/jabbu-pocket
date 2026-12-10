@@ -33,25 +33,3 @@ export function pickOption(options: readonly string[], arg: string): string | un
 	const matches = options.filter((option) => option.toLowerCase().includes(needle));
 	return matches.length === 1 ? matches[0] : undefined;
 }
-
-/**
- * Key prefix for the last billed session-file entry (`<sessionFile>\t<entryId>`) in `slack_cursors`, so between-turn
- * `model_usage` records (such as idle compaction) are picked up once on the next charge.
- */
-const CHARGED_CURSOR_PREFIX = "charged:";
-
-export function chargedCursorKey(originKey: string): string {
-	return `${CHARGED_CURSOR_PREFIX}${originKey}`;
-}
-
-/** A `charged:<origin>` cursor: `<sessionFile>\t<entryId>`, or with a trailing charge (r71 F7) `<sessionFile>\t<entryId>\t<endOffset>`. */
-export function parseChargedCursor(
-	raw: string | undefined,
-): { sessionFile: string; entryId: string; endOffset?: number } | undefined {
-	const [file, id, offset, extra] = raw?.split("\t") ?? [];
-	if (!file || !id || extra !== undefined) return undefined;
-	if (offset === undefined) return { sessionFile: file, entryId: id };
-	const endOffset = Number(offset);
-	if (!Number.isInteger(endOffset) || endOffset <= 0) return undefined;
-	return { sessionFile: file, entryId: id, endOffset };
-}

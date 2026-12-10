@@ -158,8 +158,7 @@ export interface PeerSeenDeps {
  * thread (`onPeerSeen`), outside the #log channel. A failed channel lookup is logged and the post dropped as before.
  */
 export async function notePeerSeen(deps: PeerSeenDeps, event: DiscordMessageEvent, peerUserId: string): Promise<void> {
-	const onPeerSeen = deps.core.onPeerSeen;
-	if (onPeerSeen === undefined) return;
+	if (deps.core.onPeerSeen === undefined) return;
 	let place: { conversationId: string; threadId: string | undefined };
 	try {
 		place = await deps.place(event);
@@ -169,5 +168,5 @@ export async function notePeerSeen(deps: PeerSeenDeps, event: DiscordMessageEven
 	}
 	if (place.conversationId === deps.logChannel) return;
 	const threadRef = threadRefOf(place.conversationId, place.threadId ?? event.id);
-	onPeerSeen({ threadRef, peerUserId, at: snowflakeTime(event.id) });
+	deps.core.onPeerSeen({ threadRef, peerUserId, at: snowflakeTime(event.id) });
 }

@@ -11,10 +11,11 @@ import { type BackfillCursors, type BackfillTarget, discordCursorKey } from "./b
  * removed the quiet origin (`ch:`/`thr:` watermarks of the removed Slack backfill are never read here); each origin is
  * a DM, a server channel (its roots open threads) or a server thread, which is a channel of its own; and a work lane's
  * thread has the `jabbu/work/<name>` origin, which `listOrigins` never names, so an open lane's `thread_ref`
- * (`<channel>:<thread id>`) is read from the lane itself.
+ * (`<channel>:<thread id>`) is read from the lane itself; an open follow-up's thread likewise has no turn yet,
+ * so its `thread_ref` is read from the row (r74 F2).
  */
 export function discordBackfillTargets(
-	store: Pick<Store, "listCursorKeys" | "listOrigins" | "listLanes">,
+	store: Pick<Store, "listCursorKeys" | "listOrigins" | "listLanes" | "followups">,
 ): BackfillTarget[] {
 	const cursorPrefix = discordCursorKey("");
 	return [
@@ -25,15 +26,18 @@ export function discordBackfillTargets(
 			const conversation = { channelId: ref.conversationId, dm: ref.kind === "dm" };
 			return ref.threadId === undefined ? [conversation] : [conversation, { channelId: ref.threadId, dm: false }];
 		}),
-		...store
-			.listLanes()
-			.filter((lane) => lane.status !== "closed")
-			.flatMap((lane): BackfillTarget[] => {
-				const thread = parseThreadRef(lane.threadRef);
-				return thread !== undefined && platformOfConversationId(thread.channel) === "discord"
-					? [{ channelId: thread.threadTs, dm: false }]
-					: [];
-			}),
+		...[
+			...store
+				.listLanes()
+				.filter((lane) => lane.status !== "closed")
+				.map((lane) => lane.threadRef),
+			...store.followups.openThreadRefs(),
+		].flatMap((threadRef): BackfillTarget[] => {
+			const thread = parseThreadRef(threadRef);
+			return thread !== undefined && platformOfConversationId(thread.channel) === "discord"
+				? [{ channelId: thread.threadTs, dm: false }]
+				: [];
+		}),
 	];
 }
 
