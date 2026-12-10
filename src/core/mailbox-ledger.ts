@@ -204,6 +204,27 @@ export async function chargeSessionWindow(
 	// live path's `turn_subagent_cost_failed`) so the under-charge is visible and auditable.
 	const onReadError = (file: string, error: unknown): void =>
 		log.warn("usage_daily_failed", { origin: originKey, opRef: input.opRef, file, error: String(error) });
+	// One session-file read, shared by the preferred read and the fallback re-read below.
+	const readSession = (
+		sessionFile: string,
+		afterEntryId: string | null,
+		afterEntryOffset: number | undefined,
+		chargeTrailing: boolean,
+		to: number,
+		chargedSubAgent?: ReadonlyMap<string, number>,
+	): Promise<WindowCost> =>
+		sessionWindowCost({
+			sessionFile,
+			afterEntryId,
+			...(afterEntryOffset === undefined ? {} : { afterEntryOffset }),
+			from: input.from,
+			to,
+			timezone: deps.timezone,
+			cache: input.subAgentCache,
+			...(chargedSubAgent === undefined ? {} : { chargedSubAgent }),
+			onReadError,
+			chargeTrailing,
+		});
 	// The fallback wrapper tags the turn cursor with its side (`fallback:<id>`); the session file holds the bare
 	// id, so strip the tag once here for every window read below (including the barrier's pre-compact leaf).
 	const fallbackAfterEntryId =
@@ -231,16 +252,23 @@ export async function chargeSessionWindow(
 		const rereadFile =
 			windowError instanceof EntryNotFoundError ? file : file === undefined ? input.sessionFile : undefined;
 		if (rereadFile !== undefined) {
+			// The charged cursor is the settled frontier (r74 F1): re-read from its entry, not the turn's cursor.
+			const stored = parseChargedCursor(store.getCursor(key));
+			const savedStart = stored !== undefined && stored.sessionFile === rereadFile ? stored : undefined;
+			const fallbackStart = windowError instanceof EntryNotFoundError ? null : fallbackAfterEntryId;
+			// The saved sub-agent marks skip records an earlier charge already took (r73 C2 F1).
+			const storedMarks = new Map(
+				(stored?.subAgentCharged ?? []).map(({ file, records }) => [file, records] as const),
+			);
 			try {
-				const window = await sessionWindowCost({
-					sessionFile: rereadFile,
-					afterEntryId: windowError instanceof EntryNotFoundError ? null : fallbackAfterEntryId,
-					from: input.from,
-					to: clock.now(),
-					timezone: deps.timezone,
-					cache: input.subAgentCache,
-					onReadError,
-				});
+				const window = await (savedStart === undefined
+					? readSession(rereadFile, fallbackStart, undefined, false, clock.now(), storedMarks)
+					: readSession(rereadFile, savedStart.entryId, savedStart.endOffset, false, clock.now(), storedMarks).catch(
+							(error: unknown) =>
+								error instanceof EntryNotFoundError
+									? readSession(rereadFile, fallbackStart, undefined, false, clock.now(), storedMarks)
+									: Promise.reject(error),
+						));
 				const cost = Math.max(window.cost, liveCost);
 				// Calls follow the same winner as cost: the file's main-session calls are not dropped just
 				// because the live total is larger (the window already includes the sub-agent transcripts).

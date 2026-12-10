@@ -1,7 +1,7 @@
 // Round 51 (quota & fallback): `chargeSessionWindow` and the session-file tail reader, tested directly
 // against a real store instead of through the mailbox harness.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { chargeSessionWindow } from "../src/core/mailbox-ledger";
@@ -130,6 +130,94 @@ describe("chargeSessionWindow", () => {
 		});
 		expect(charged).toEqual([{ cost: 1, calls: 2 }]);
 		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${file}\te3`);
+	});
+
+	test("F1 (r74): a fallback re-read starts at the charged cursor, not the turn's entry cursor", async () => {
+		const from = clock.now();
+		const file = join(dir, "session.jsonl");
+		writeJsonl(file, [
+			{ id: "u0", type: "message", timestamp: ts(from), message: { role: "user" } },
+			mainCall("a1", from + 1_000, 1),
+			{ type: "model_usage", timestamp: ts(from + 2_000), usage: { cost: { total: 0.5 } } },
+		]);
+		const driver = stubDriver(() =>
+			Promise.resolve({
+				sessionId: "s1",
+				sessionFile: file,
+				idle: true,
+				settled: true,
+				queuedMessageCount: 0,
+				messageCount: 3,
+			}),
+		);
+		clock.advance(60_000);
+		await chargeSessionWindow(deps, { driver, opRef: "op-r74-f1", fallbackAfterEntryId: "u0", from });
+		// Turn 1 settles the trailing $0.50 and moves the cursor past it.
+		expect(charged).toEqual([{ cost: 1.5, calls: 2 }]);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${file}\ta1\t1`);
+		// Turn 2 writes one more call, then its charge hits a failing driver.state().
+		appendFileSync(file, `${JSON.stringify(mainCall("a2", from + 3_000, 0.25))}\n`);
+		clock.advance(60_000);
+		const failing = stubDriver(() => Promise.reject(new Error("child gone")));
+		await chargeSessionWindow(deps, {
+			driver: failing,
+			opRef: "op-r74-f1-fallback",
+			fallbackAfterEntryId: "a1",
+			from: clock.now(),
+			fallbackCost: 0.25,
+			sessionFile: file,
+		});
+		// Only the new $0.25: the $0.50 trailing usage turn 1 settled is not charged a second time.
+		expect(charged).toEqual([
+			{ cost: 1.5, calls: 2 },
+			{ cost: 0.25, calls: 1 },
+		]);
+		expect(store.dailyCost(localDay(clock.now(), "Asia/Seoul"), ORIGIN)).toBeCloseTo(1.75, 6);
+	});
+
+	test("F1 (r74): a fallback re-read retries from the turn's cursor when the charged entry is gone", async () => {
+		const from = clock.now();
+		const file = join(dir, "session.jsonl");
+		writeJsonl(file, [
+			{ id: "u0", type: "message", timestamp: ts(from), message: { role: "user" } },
+			mainCall("a1", from + 1_000, 1),
+			{ type: "model_usage", timestamp: ts(from + 2_000), usage: { cost: { total: 0.5 } } },
+		]);
+		const driver = stubDriver(() =>
+			Promise.resolve({
+				sessionId: "s1",
+				sessionFile: file,
+				idle: true,
+				settled: true,
+				queuedMessageCount: 0,
+				messageCount: 3,
+			}),
+		);
+		clock.advance(60_000);
+		await chargeSessionWindow(deps, { driver, opRef: "op-r74-f1b", fallbackAfterEntryId: "u0", from });
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${file}\ta1\t1`);
+		// Compaction rewrote the file without the charged entry; the new leaf is a2, with a3 after it.
+		writeJsonl(file, [
+			{ id: "u0", type: "message", timestamp: ts(from), message: { role: "user" } },
+			mainCall("a2", from + 3_000, 0.25),
+			mainCall("a3", from + 4_000, 0.75),
+		]);
+		clock.advance(60_000);
+		const failing = stubDriver(() => Promise.reject(new Error("child gone")));
+		await chargeSessionWindow(deps, {
+			driver: failing,
+			opRef: "op-r74-f1b-fallback",
+			fallbackAfterEntryId: "a2",
+			from: clock.now(),
+			fallbackCost: 0.25,
+			sessionFile: file,
+		});
+		// The charged entry is gone, so the re-read falls back to the turn's cursor and charges a3's $0.75
+		// (more than the live $0.25) instead of failing the re-read outright.
+		expect(charged).toEqual([
+			{ cost: 1.5, calls: 2 },
+			{ cost: 0.75, calls: 1 },
+		]);
 	});
 
 	test("F1 (r70): a failed state() with no fallback keeps the charged cursor for retry", async () => {
