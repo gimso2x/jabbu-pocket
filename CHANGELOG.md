@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Discord·스레드: 새 오너 스레드 자동 제목 기능과 `threadTitle` 설정을 제거했습니다. 스레드 이름은 항상 첫 줄 60자로 정해지고, 남아 있는 `threadTitle` 키는 `unknown_key` 경고 뒤 무시됩니다.
+
 ## 0.2.7 — 2026-12-10
 
 > ⚠️ DB 스키마 변동 없음(20 유지). 새 설정 `threadTitle`(`enabled`·`model`·`timeoutMs`) 추가.
