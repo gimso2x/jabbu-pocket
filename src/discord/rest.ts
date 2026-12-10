@@ -243,7 +243,7 @@ export class DiscordRest {
 
 	async startThread(args: StartThreadArgs): Promise<{ id: string }> {
 		const body = await this.#request("POST", `/channels/${args.channelId}/messages/${args.messageId}/threads`, {
-			json: { name: args.name, auto_archive_duration: 1440 }, // hide after 24h idle, not the channel default (days)
+			json: { name: args.name, auto_archive_duration: 60 }, // hide after 1h idle (a new message reopens it), not the channel default (days)
 		});
 		return { id: messageId(body, "start thread") };
 	}
@@ -252,7 +252,7 @@ export class DiscordRest {
 	async createForumPost(args: CreateForumPostArgs): Promise<DiscordChannelInfo> {
 		checkContent(args.content);
 		const message = { content: args.content, allowed_mentions: { parse: [] } };
-		const json = { name: args.name, auto_archive_duration: 1440, message, applied_tags: args.appliedTags ?? [] };
+		const json = { name: args.name, auto_archive_duration: 60, message, applied_tags: args.appliedTags ?? [] };
 		return channelInfo(await this.#request("POST", `/channels/${args.channelId}/threads`, { json }), "POST /threads");
 	}
 
