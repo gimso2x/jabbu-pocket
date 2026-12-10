@@ -84,7 +84,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | 턴 글(새 턴) | 게시판 새 글 | 위 행과 같다 | `BOARD_NOTICE_POSTS`·`BOARD_NOTICE_POST_CHARS` | `src/lanes/board-notice.ts` |
 | 턴 글(새 턴) | `[현재 요청]` + 오너 원문(답장 대상·인용·첨부 경로 포함) | 위 행과 같다 | 상한 없음 | `src/core/mailbox.ts`, `src/core/turn-prompt-guard.ts` |
 
-맥락은 origin 단위로 이어진다. origin 키는 `플랫폼/종류/대화[/t/스레드]`이고(`src/core/origin-key.ts`), origin마다 세션 디렉터리와 epoch가 하나다(`src/core/origin.ts`). 새 세션이 되는 길은 정해져 있다: `!new`, `!resume`, 식은 캐시 위의 큰 대화를 여는 콜드 재개 회전(`coldResumeRotateTokens`), 세션 파일 크기 회전, 모니터 발사(`src/core/mailbox-cold-resume.ts`). 재시작과 모델 전환은 세션을 바꾸지 않는다.
+맥락은 origin 단위로 이어진다. origin 키는 `플랫폼/종류/대화[/t/스레드]`이고(`src/core/origin-key.ts`), origin마다 세션 디렉터리와 epoch가 하나다(`src/core/origin.ts`). 새 세션이 되는 길은 정해져 있다: `!new`, `!handoff`, `!resume`, 식은 캐시 위의 큰 대화를 여는 콜드 재개 회전(`coldResumeRotateTokens`), 세션 파일 크기 회전, 모니터 발사(`src/core/mailbox-cold-resume.ts`). 재시작과 모델 전환은 세션을 바꾸지 않는다.
 
 일을 어디서 할지는 두 군데서만 정한다. **코드가 정하는 것:** 채팅 명령(`src/core/types.ts`의 `parseCommand`), `작업:` 첫 줄(`src/lanes/trigger-format.ts`), 레인·`[TASK]` 스레드의 `멈춰`·`계속`. **모델이 정하는 것:** `jabbu_work_start`(작업 레인)와 `jabbu_dispatch`(단발·`[TASK]`·원격 호스트). 모델이 정하는 갈림길의 기준 문장은 한 곳에만 둔다(I26).
 
@@ -325,7 +325,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `bun run check` 걸리는 시간 | 7초대 | 15초 | `time bun run check` | 없음 |
 | **편하다** | | | | |
 | CLI 최상위 명령 (`cli-commands`) | 32 | 32 | 사용법 출력의 명령 수 | `bun run check` |
-| 채팅 명령 (`chat-commands`) | 15 | 15 | `COMMAND_TEXT`의 키 수 | `bun run check` |
+| 채팅 명령 (`chat-commands`) | 15 | 16 | `COMMAND_TEXT`의 키 수 | `bun run check` |
 | 설정 최상위 키 (`config-root-keys`) | 45 | 45 | `ROOT_KEYS`의 원소 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 12 | 12 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 21 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |
