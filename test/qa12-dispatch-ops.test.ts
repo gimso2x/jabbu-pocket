@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cardUrlIssues } from "../src/channel/card";
-import { readTurnSource, readTurnTrace } from "../src/dashboard/trace";
+import { readTurnTrace } from "../src/dashboard/trace";
 import { parseOmp } from "../src/dashboard/usage-limits";
 import { realProcessRunner } from "../src/dispatch/omp";
 import { openMonitorLedger } from "../src/monitors/ledger";
@@ -138,14 +138,13 @@ describe("qa12 items 1-7 & 9: dispatch, ops, card, signals, dashboard and monito
 		expect(parseOmp({})).toBe("reports");
 	});
 
-	test("item 7: readTurnTrace and readTurnSource return unknown_turn on a DB without an inbound table", () => {
+	test("item 7: readTurnTrace returns unknown_turn on a DB without an inbound table", () => {
 		const home = tempDir("qa12-trace-no-inbound-");
 		const db = new Database(join(home, "jabbu.db"), { create: true, strict: true });
 		db.exec("CREATE TABLE monitors (monitor_id TEXT PRIMARY KEY);");
 		db.close();
 		const where = { userHome: join(home, "user"), sessionsRoot: join(home, "sessions") };
 		expect(readTurnTrace(home, 1, Date.now(), where)).toEqual({ ok: false, error: "unknown_turn" });
-		expect(readTurnSource(home, 1, Date.now(), where)).toEqual({ ok: false, error: "unknown_turn" });
 	});
 
 	test("item 9 (y-49): exportMonitors warns with filename when removing stale monitor-shaped JSON", () => {

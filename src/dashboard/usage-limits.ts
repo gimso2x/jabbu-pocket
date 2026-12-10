@@ -120,7 +120,7 @@ async function readSource(kind: Kind, argv: string[], run: ProcessRunner): Promi
 	if (out.stdout.trim() === "") return failed("빈 출력");
 	if (kind === "agy") {
 		const rows = parseAgy(out.stdout);
-		return typeof rows === "string" ? failed(`모양이 다름: ${rows}`) : { name, ok: true, rows };
+		return typeof rows === "string" ? failed(`응답 형식 오류: ${rows}`) : { name, ok: true, rows };
 	}
 	let parsed: unknown;
 	try {
@@ -130,7 +130,7 @@ async function readSource(kind: Kind, argv: string[], run: ProcessRunner): Promi
 	}
 	const rows = parseOmp(parsed);
 	if (typeof rows !== "string") return { name, ok: true, rows };
-	return failed((rows === "reports" ? ompEmptyReason(parsed) : undefined) ?? `모양이 다름: ${rows}`);
+	return failed((rows === "reports" ? ompEmptyReason(parsed) : undefined) ?? `응답 형식 오류: ${rows}`);
 }
 
 function ompEmptyReason(value: unknown): string | undefined {

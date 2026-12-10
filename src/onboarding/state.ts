@@ -85,21 +85,38 @@ function parseState(raw: string): OnboardingState | undefined {
 	if (!isRecord(value) || (value.phase !== "new" && value.phase !== "running" && value.phase !== "done")) {
 		return undefined;
 	}
-	if (!isRecord(value.tools) || !Object.values(value.tools).every(isToolEntry)) return undefined;
+	if (!isRecord(value.tools)) return undefined;
+	const tools: Record<string, OnboardingToolEntry> = {};
+	for (const [k, v] of Object.entries(value.tools)) {
+		if (!isToolEntry(v)) return undefined;
+		tools[k] = v;
+	}
 	if (value.consent !== undefined && !isConsent(value.consent)) return undefined;
 	if (value.forced !== undefined && value.forced !== true) return undefined;
-	for (const key of ["reopenedBy", "summary"] as const) {
-		if (value[key] !== undefined && typeof value[key] !== "string") return undefined;
-	}
+	if (value.reopenedBy !== undefined && typeof value.reopenedBy !== "string") return undefined;
+	if (value.summary !== undefined && typeof value.summary !== "string") return undefined;
 	if (value.startedAt !== undefined && typeof value.startedAt !== "number") return undefined;
 	if (value.lastEvidenceAt !== undefined && typeof value.lastEvidenceAt !== "number") return undefined;
-	if (
-		value.evidenceAtByOrigin !== undefined &&
-		(!isRecord(value.evidenceAtByOrigin) ||
-			!Object.values(value.evidenceAtByOrigin).every((v) => typeof v === "number"))
-	)
-		return undefined;
-	return value as unknown as OnboardingState;
+	let evidenceAtByOrigin: Record<string, number> | undefined;
+	if (value.evidenceAtByOrigin !== undefined) {
+		if (!isRecord(value.evidenceAtByOrigin)) return undefined;
+		evidenceAtByOrigin = {};
+		for (const [k, v] of Object.entries(value.evidenceAtByOrigin)) {
+			if (typeof v !== "number") return undefined;
+			evidenceAtByOrigin[k] = v;
+		}
+	}
+	return {
+		phase: value.phase,
+		tools,
+		...(value.forced === true ? { forced: true as const } : {}),
+		...(value.consent === undefined ? {} : { consent: value.consent }),
+		...(value.reopenedBy === undefined ? {} : { reopenedBy: value.reopenedBy }),
+		...(value.summary === undefined ? {} : { summary: value.summary }),
+		...(value.startedAt === undefined ? {} : { startedAt: value.startedAt }),
+		...(value.lastEvidenceAt === undefined ? {} : { lastEvidenceAt: value.lastEvidenceAt }),
+		...(evidenceAtByOrigin === undefined ? {} : { evidenceAtByOrigin }),
+	};
 }
 
 /**

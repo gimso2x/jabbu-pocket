@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { snowflakeAt } from "../src/channel/discord-ids";
 import { BOOT_CLIENT } from "../src/dashboard/boot-client";
@@ -17,6 +16,9 @@ import { readThreadConversation } from "../src/dashboard/thread-conversation";
 import { openStore } from "../src/store/db";
 import { localIso } from "../src/time";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const NOW = Date.parse("2026-11-05T10:00:00Z");
 const MINUTE = 60_000;
@@ -24,10 +26,8 @@ const HOUR = 60 * MINUTE;
 
 let home: string;
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-turn-board-"));
+	home = tempDir("jabbu-turn-board-");
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
-
 /** A home with only a database: the turns section is under test, the other sections may fail. */
 function deps(): SnapshotDeps {
 	return stubSnapshotDeps({
@@ -908,101 +908,97 @@ describe("turn board peer installs", () => {
 
 	test("a peer's open and 24h recent turns join the board under its install; older turns and a missing peer db do not", async () => {
 		seed([{ origin: THREAD, text: "bot-main 요청", state: "answered", createdAt: NOW - 10 * MINUTE }]);
-		const peer = mkdtempSync(join(tmpdir(), "jabbu-turn-board-peer-"));
+		const peer = tempDir("jabbu-turn-board-peer-");
 		const gone = join(peer, "missing");
-		try {
-			seed(
-				[
-					{
-						origin: THREAD,
-						text: "bot-a WSL 작업",
-						state: "dispatched",
-						createdAt: NOW - 3 * MINUTE,
-						dispatchedAt: NOW - 3 * MINUTE,
-					},
-					{
-						origin: "discord/ch/300000000000000002/t/100000000000000002",
-						text: "끝난 일",
-						state: "answered",
-						createdAt: NOW - HOUR,
-					},
-					{
-						origin: "discord/ch/300000000000000003/t/100000000000000003",
-						text: "오래된 끝난 일",
-						state: "answered",
-						createdAt: NOW - 30 * HOUR,
-					},
-				],
-				peer,
-			);
-			const peers = resolvePeers(
+		seed(
+			[
 				{
-					port: 1,
-					peerHomes: [
-						{ name: "bot-a", home: peer },
-						{ name: "bot-b", home: gone },
-					],
+					origin: THREAD,
+					text: "bot-a WSL 작업",
+					state: "dispatched",
+					createdAt: NOW - 3 * MINUTE,
+					dispatchedAt: NOW - 3 * MINUTE,
 				},
-				"Asia/Seoul",
-			);
-			const snapshot = await buildSnapshot({ ...deps(), peers });
-			if (!snapshot.turns.ok) throw new Error(snapshot.turns.error);
-			const peerThreads = snapshot.turns.threads.filter((thread) => thread.install === "bot-a");
-			expect(peerThreads.map((thread) => [thread.originKey, thread.column, thread.latest.preview])).toEqual([
-				[`bot-a:${THREAD}`, "working", "bot-a WSL 작업"],
-				["bot-a:discord/ch/300000000000000002/t/100000000000000002", "done", "끝난 일"],
-			]);
-			expect(snapshot.turns.items.filter((turn) => turn.install === "bot-a").map((turn) => turn.blocksRestart)).toEqual(
-				[false],
-			);
-			// The own thread with the same Discord thread stays its own card.
-			expect(snapshot.turns.threads.some((thread) => thread.install === undefined && thread.originKey === THREAD)).toBe(
-				true,
-			);
-			expect(snapshot.turns.peerErrors?.map((error) => error.install)).toEqual(["bot-b"]);
+				{
+					origin: "discord/ch/300000000000000002/t/100000000000000002",
+					text: "끝난 일",
+					state: "answered",
+					createdAt: NOW - HOUR,
+				},
+				{
+					origin: "discord/ch/300000000000000003/t/100000000000000003",
+					text: "오래된 끝난 일",
+					state: "answered",
+					createdAt: NOW - 30 * HOUR,
+				},
+			],
+			peer,
+		);
+		const peers = resolvePeers(
+			{
+				port: 1,
+				peerHomes: [
+					{ name: "bot-a", home: peer },
+					{ name: "bot-b", home: gone },
+				],
+			},
+			"Asia/Seoul",
+		);
+		const snapshot = await buildSnapshot({ ...deps(), peers });
+		if (!snapshot.turns.ok) throw new Error(snapshot.turns.error);
+		const peerThreads = snapshot.turns.threads.filter((thread) => thread.install === "bot-a");
+		expect(peerThreads.map((thread) => [thread.originKey, thread.column, thread.latest.preview])).toEqual([
+			[`bot-a:${THREAD}`, "working", "bot-a WSL 작업"],
+			["bot-a:discord/ch/300000000000000002/t/100000000000000002", "done", "끝난 일"],
+		]);
+		expect(snapshot.turns.items.filter((turn) => turn.install === "bot-a").map((turn) => turn.blocksRestart)).toEqual([
+			false,
+		]);
+		// The own thread with the same Discord thread stays its own card.
+		expect(snapshot.turns.threads.some((thread) => thread.install === undefined && thread.originKey === THREAD)).toBe(
+			true,
+		);
+		expect(snapshot.turns.peerErrors?.map((error) => error.install)).toEqual(["bot-b"]);
 
-			const page = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
-			expect(page).toContain("bot-a · bot-a WSL 작업");
-			expect(page).toContain("Discord 300000000000000001");
-			// r67 F1: a peer whose turns could not be read is named on the turns view, not silently dropped.
-			expect(page).toContain("읽기 실패");
-			expect(page).toContain("bot-b 턴을 읽지 못함(jabbu.db가 없음)");
+		const page = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+		expect(page).toContain("bot-a · bot-a WSL 작업");
+		expect(page).toContain("Discord 300000000000000001");
+		// r67 F1: a peer whose turns could not be read is named on the turns view, not silently dropped.
+		expect(page).toContain("읽기 실패");
+		expect(page).toContain("bot-b 턴을 읽지 못함(jabbu.db가 없음)");
 
-			// UX-002: opening a peer thread shows 개요 + 대화 tabs (no 트레이스), while own thread keeps all three.
-			const peerHtml = renderDashboardPage(snapshot, { view: "turns", item: `bot-a:${THREAD}` });
-			expect(tabsOf(peerHtml)).toEqual({ hidden: false, words: ["개요", "대화"], selected: ["대화"] });
-			expect(peerHtml).not.toMatch(/id="detail-conv"[^>]*hidden/);
-			expect(peerHtml).not.toContain("피어 설치본 대화는 개요와 최근 턴 목록만 표시됩니다.");
-			expect(renderItemDetail(snapshot, "turns", `bot-a:${THREAD}`)).toContain('class="turn-recent-item" disabled>');
-			const ownHtml = renderDashboardPage(snapshot, { view: "turns", item: THREAD });
-			expect(tabsOf(ownHtml)).toEqual({ hidden: false, words: ["개요", "대화", "트레이스"], selected: ["대화"] });
+		// UX-002: opening a peer thread shows 개요 + 대화 tabs (no 트레이스), while own thread keeps all three.
+		const peerHtml = renderDashboardPage(snapshot, { view: "turns", item: `bot-a:${THREAD}` });
+		expect(tabsOf(peerHtml)).toEqual({ hidden: false, words: ["개요", "대화"], selected: ["대화"] });
+		expect(peerHtml).not.toMatch(/id="detail-conv"[^>]*hidden/);
+		expect(peerHtml).not.toContain("피어 설치본 대화는 개요와 최근 턴 목록만 표시됩니다.");
+		expect(renderItemDetail(snapshot, "turns", `bot-a:${THREAD}`)).toContain('class="turn-recent-item" disabled>');
+		const ownHtml = renderDashboardPage(snapshot, { view: "turns", item: THREAD });
+		expect(tabsOf(ownHtml)).toEqual({ hidden: false, words: ["개요", "대화", "트레이스"], selected: ["대화"] });
 
-			// UX-007: search updates view-sum count and URL helpers round-trip q, sort, and desc.
-			const missed = renderDashboardMain(snapshot, undefined, NOW, { view: "turns", q: "없는검색어" });
-			expect(missed).toContain('<span class="view-sum">검색 결과 <b>0</b>건</span>');
-			const built = buildUrlState(
+		// UX-007: search updates view-sum count and URL helpers round-trip q, sort, and desc.
+		const missed = renderDashboardMain(snapshot, undefined, NOW, { view: "turns", q: "없는검색어" });
+		expect(missed).toContain('<span class="view-sum">검색 결과 <b>0</b>건</span>');
+		const built = buildUrlState(
+			"http://127.0.0.1:7331/",
+			{ view: "turns", layout: "list", stale: false, q: "bot-a", sort: "turns", desc: true, bot: "bot-a" },
+			null,
+		);
+		expect(parseUrlState(built.search)).toMatchObject({
+			view: "turns",
+			layout: "list",
+			q: "bot-a",
+			sort: "turns",
+			desc: true,
+			bot: "bot-a",
+		});
+		// r67 F3: the bot filter rides in the URL on the turns view and is dropped elsewhere.
+		expect(
+			buildUrlState(
 				"http://127.0.0.1:7331/",
-				{ view: "turns", layout: "list", stale: false, q: "bot-a", sort: "turns", desc: true, bot: "bot-a" },
+				{ view: "inbox", layout: "", stale: false, q: "", sort: "", desc: false, bot: "bot-a" },
 				null,
-			);
-			expect(parseUrlState(built.search)).toMatchObject({
-				view: "turns",
-				layout: "list",
-				q: "bot-a",
-				sort: "turns",
-				desc: true,
-				bot: "bot-a",
-			});
-			// r67 F3: the bot filter rides in the URL on the turns view and is dropped elsewhere.
-			expect(
-				buildUrlState(
-					"http://127.0.0.1:7331/",
-					{ view: "inbox", layout: "", stale: false, q: "", sort: "", desc: false, bot: "bot-a" },
-					null,
-				).search,
-			).not.toContain("bot=");
-		} finally {
-			rmSync(peer, { recursive: true, force: true });
-		}
+			).search,
+		).not.toContain("bot=");
 	});
 });

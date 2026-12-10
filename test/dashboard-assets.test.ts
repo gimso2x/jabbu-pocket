@@ -4,6 +4,7 @@ import { appAssets, PAGE_CSS } from "../src/dashboard/assets";
 import { SCRIPT } from "../src/dashboard/html";
 import { startDashboardServer } from "../src/dashboard/server";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
+import { SCRIPT_GZIP_BUDGET } from "./helpers/dashboard-budget";
 
 const KIB = 1024;
 const off = { ok: false as const, error: "not in this test" };
@@ -62,7 +63,7 @@ describe("gzip (AC-1)", () => {
 	test("page, script, style and snapshot go out gzip-encoded under their budgets", async () => {
 		const budgets: Array<[string, number]> = [
 			["/", 20 * KIB],
-			[`/${assets.js.name}`, 80 * KIB],
+			[`/${assets.js.name}`, SCRIPT_GZIP_BUDGET],
 			[`/${assets.css.name}`, 20 * KIB],
 			["/api/snapshot", 20 * KIB],
 		];

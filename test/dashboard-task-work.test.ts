@@ -1,6 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { taskOriginKey } from "../src/core/origin-prefixes";
 import { renderItemDetail, renderTaskDetail } from "../src/dashboard/detail";
@@ -9,6 +7,9 @@ import { buildSnapshot, type FlowChainInfo, type SnapshotDeps, type TaskInfo } f
 import { renderTaskWork } from "../src/dashboard/task-work-client";
 import { openStore } from "../src/store/db";
 import { emptySnapshot, stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const NOW = Date.parse("2026-11-26T00:00:00Z");
 const TASK_ID = "T-20261126-01";
@@ -75,16 +76,14 @@ const snapshotWith = (info: TaskInfo) =>
 	});
 
 describe("AC-1: 작업 내역 panel", () => {
-	test("a headless TASK's detail carries the panel on its own origin's conversation and live addresses, with the write form hidden until signed in", () => {
+	test("a headless TASK's detail carries the panel on its own origin's conversation and live addresses", () => {
 		const html = renderTaskDetail(TASK_ID, task());
 		const { conversation, live } = addresses(AGENT);
 		expect(html).toContain(`aria-label="작업 내역" data-task-work="${TASK_ID}"`);
 		expect(html).toContain(conversation);
 		expect(html).toContain(live);
 		expect(html).toContain('data-running="1"');
-		expect(html).toContain('<form class="task-work-form" data-task-work-form hidden>');
-		expect(html).toContain('data-task-work-control="pause"');
-		expect(html).toContain('data-task-work-control="resume"');
+		expect(html).not.toContain("<form");
 	});
 
 	test("the flow view's item uses the same panel; a herdr TASK has none in either place", () => {
@@ -96,10 +95,9 @@ describe("AC-1: 작업 내역 panel", () => {
 		expect(renderItemDetail(snapshotWith(herdr), "flow", TASK_ID)).not.toContain("data-task-work");
 	});
 
-	test("a closed headless TASK keeps its conversation read-only (no form); an idle one opens no live stream", () => {
+	test("a closed headless TASK keeps its conversation; an idle one opens no live stream", () => {
 		const closed = renderTaskWork(task({ status: "done", open: false, herdr: { ok: true, status: "idle" } }));
 		expect(closed).toContain(addresses(AGENT).conversation);
-		expect(closed).not.toContain("data-task-work-form");
 		expect(closed).toContain('data-running=""');
 	});
 
@@ -111,19 +109,14 @@ describe("AC-1: 작업 내역 panel", () => {
 			() => 0,
 		) as { renderTaskWork: typeof renderTaskWork };
 		expect(client.renderTaskWork(task())).toBe(renderTaskWork(task()));
-		// The read-only wording the page shows when the web chat sign-in is missing (AC-5's 강등).
-		expect(SCRIPT).toContain("개입은 웹 대화 인증이 필요합니다(디스코드로 가능)");
-		expect(SCRIPT).toContain('fetchTimeout("api/web/conversations"');
 	});
 });
 
 describe("AC-1: snapshot", () => {
 	let home: string;
 	beforeEach(() => {
-		home = mkdtempSync(join(tmpdir(), "jabbu-task-work-"));
+		home = tempDir("jabbu-task-work-");
 	});
-	afterEach(() => rmSync(home, { recursive: true, force: true }));
-
 	test("TaskInfo.runtime is the row's runtime, and turns.threads carries no jabbu/task/ origin", async () => {
 		const store = openStore({
 			timezone: "Asia/Seoul",

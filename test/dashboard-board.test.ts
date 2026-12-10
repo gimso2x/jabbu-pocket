@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as fc from "fast-check";
 import {
@@ -24,6 +23,9 @@ import { ompSessionDirFor } from "../src/omp/session-dir";
 import { openStore } from "../src/store/db";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { assertAsyncProp } from "./helpers/prop";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 /** How long any awaited event may take before the test fails (a bound, not a sleep). */
 const WAIT_MS = 5_000;
@@ -434,59 +436,55 @@ describe("agent board", () => {
 	});
 
 	test("api/pane/trace: a local omp card's last turn from its worktree's newest session; the rest 404", async () => {
-		const root = mkdtempSync(join(tmpdir(), "jabbu-card-trace-"));
-		try {
-			const sessionsRoot = join(root, "sessions");
-			const dir = ompSessionDirFor(LOCAL_CWD, root, sessionsRoot);
-			mkdirSync(dir, { recursive: true });
-			const file = join(dir, "s.jsonl");
-			const base0 = Date.parse("2026-11-18T01:00:00Z");
-			const at = (ms: number) => new Date(base0 + ms).toISOString();
-			const user = (id: string, ms: number) => ({
-				type: "message",
-				id,
-				timestamp: at(ms),
-				message: { role: "user", content: [] },
-			});
-			const model = (id: string, from: number, to: number) => ({
-				type: "message",
-				id,
-				timestamp: at(to),
-				message: {
-					role: "assistant",
-					model: "opus",
-					timestamp: base0 + from,
-					completedAt: base0 + to,
-					stopReason: "stop",
-					content: [],
-				},
-			});
-			for (const entry of [user("u1", 0), model("a1", 100, 900), user("u2", 5_000), model("a2", 5_100, 5_900)]) {
-				appendFileSync(file, `${JSON.stringify(entry)}\n`);
-			}
-			const { base } = await setup({
-				cardTrace: (card) => readCardTrace(card, { userHome: root, sessionsRoot, now: base0 + 60_000 }),
-			});
-			const ok = await fetch(`${base}/api/pane/trace?card=${encodeURIComponent("w1:p1")}`);
-			expect(ok.status).toBe(200);
-			const body = (await ok.json()) as Extract<TurnTrace, { ok: true }>;
-			// Only the second user message's turn: one model span, counted from that message.
-			expect(body).toMatchObject({ ok: true, live: true, startedAt: base0 + 5_000 });
-			expect(body.root.children?.map((span) => [span.id, span.start, span.end])).toEqual([["a2", 100, 900]]);
-			const no = async (card: string) => {
-				const response = await fetch(`${base}/api/pane/trace?card=${encodeURIComponent(card)}`);
-				return [response.status, await response.json()];
-			};
-			expect(await no("nope:p1")).toEqual([404, { error: "unknown_pane" }]);
-			expect(await no("w1:p3")).toEqual([404, { ok: false, error: "unsupported_card" }]);
-			expect(await no("m-ssh:w9:p1")).toEqual([404, { ok: false, error: "unsupported_card" }]);
-			expect(await no("w1:p2")).toEqual([404, { ok: false, error: "no_session" }]);
-			// A session folder with no user message has no turn either.
-			writeFileSync(file, `${JSON.stringify(model("a1", 100, 900))}\n`);
-			expect(await no("w1:p1")).toEqual([404, { ok: false, error: "no_session" }]);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
+		const root = tempDir("jabbu-card-trace-");
+		const sessionsRoot = join(root, "sessions");
+		const dir = ompSessionDirFor(LOCAL_CWD, root, sessionsRoot);
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, "s.jsonl");
+		const base0 = Date.parse("2026-11-18T01:00:00Z");
+		const at = (ms: number) => new Date(base0 + ms).toISOString();
+		const user = (id: string, ms: number) => ({
+			type: "message",
+			id,
+			timestamp: at(ms),
+			message: { role: "user", content: [] },
+		});
+		const model = (id: string, from: number, to: number) => ({
+			type: "message",
+			id,
+			timestamp: at(to),
+			message: {
+				role: "assistant",
+				model: "opus",
+				timestamp: base0 + from,
+				completedAt: base0 + to,
+				stopReason: "stop",
+				content: [],
+			},
+		});
+		for (const entry of [user("u1", 0), model("a1", 100, 900), user("u2", 5_000), model("a2", 5_100, 5_900)]) {
+			appendFileSync(file, `${JSON.stringify(entry)}\n`);
 		}
+		const { base } = await setup({
+			cardTrace: (card) => readCardTrace(card, { userHome: root, sessionsRoot, now: base0 + 60_000 }),
+		});
+		const ok = await fetch(`${base}/api/pane/trace?card=${encodeURIComponent("w1:p1")}`);
+		expect(ok.status).toBe(200);
+		const body = (await ok.json()) as Extract<TurnTrace, { ok: true }>;
+		// Only the second user message's turn: one model span, counted from that message.
+		expect(body).toMatchObject({ ok: true, live: true, startedAt: base0 + 5_000 });
+		expect(body.root.children?.map((span) => [span.id, span.start, span.end])).toEqual([["a2", 100, 900]]);
+		const no = async (card: string) => {
+			const response = await fetch(`${base}/api/pane/trace?card=${encodeURIComponent(card)}`);
+			return [response.status, await response.json()];
+		};
+		expect(await no("nope:p1")).toEqual([404, { error: "unknown_pane" }]);
+		expect(await no("w1:p3")).toEqual([404, { ok: false, error: "unsupported_card" }]);
+		expect(await no("m-ssh:w9:p1")).toEqual([404, { ok: false, error: "unsupported_card" }]);
+		expect(await no("w1:p2")).toEqual([404, { ok: false, error: "no_session" }]);
+		// A session folder with no user message has no turn either.
+		writeFileSync(file, `${JSON.stringify(model("a1", 100, 900))}\n`);
+		expect(await no("w1:p1")).toEqual([404, { ok: false, error: "no_session" }]);
 	});
 
 	test("api/pane/trace without a trace option is 404 trace_disabled", async () => {

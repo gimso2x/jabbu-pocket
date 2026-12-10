@@ -1,10 +1,12 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { classifyLaneCompletion } from "../src/lanes/integrity";
 import { collectLaneDiff } from "../src/lanes/lane-diff";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const DIFF = (file: string, ...lines: string[]): string =>
 	[`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, "@@ -0,0 +1,1 @@", ...lines].join("\n");
@@ -83,7 +85,7 @@ describe("collectLaneDiff binary files (qa-j 52)", () => {
 		}).trim();
 
 	test("a NUL byte or `-diff` attribute does not hide a stub from the judge", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-integrity-qa-j-"));
+		const dir = tempDir("jabbu-integrity-qa-j-");
 		roots.push(dir);
 		git(dir, "init", "-q", "-b", "main");
 		writeFileSync(join(dir, "README.md"), "base\n");

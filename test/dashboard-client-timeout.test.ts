@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { FETCH_TIMEOUT_CLIENT } from "../src/dashboard/client-ui-helpers";
 import { SCRIPT } from "../src/dashboard/html";
-import { CHAT_SCRIPT } from "../src/web/chat-client";
 
 /** The shipped helper as a callable, driven by `stubFetch`. */
 function loadFetchTimeout(
@@ -51,27 +50,20 @@ describe("fetchTimeout", () => {
 		expect(res.status).toBe(200);
 	});
 
-	test("every dashboard and chat fetch site reads through fetchTimeout", () => {
-		// Dashboard page script: pane, monitor, diff, task-work load/auth/send, trace load.
+	test("every dashboard fetch site reads through fetchTimeout", () => {
+		// Dashboard page script: pane, monitor, diff, task-work conversation load, trace load.
 		for (const site of [
 			`fetchTimeout(path + "?" + query.toString(), { cache: "no-store" }, 8000)`,
 			`fetchTimeout("api/monitor/detail?" + new URLSearchParams({ id: id }).toString(), { cache: "no-store" }, 8000)`,
 			`fetchTimeout("api/diff?" + query.toString(), { cache: "no-store" }, 8000)`,
 			`fetchTimeout(w.url + (before ? "&before=" + encodeURIComponent(before) : ""), { cache: "no-store" }, 8000)`,
-			`fetchTimeout("api/web/conversations", { cache: "no-store", credentials: "same-origin" }, 8000)`,
-			`fetchTimeout("api/web/task/" + encodeURIComponent(w.id) + "/" + action, {`,
 			`fetchTimeout(url, { cache: "no-store" }, 8000)`,
 		]) {
 			expect(SCRIPT).toContain(site);
 		}
-		expect(SCRIPT).toContain("}, 30000);");
 		// getSnapshot keeps its own 8 s abort and is the only bare fetch left in the page script.
 		expect(SCRIPT).toContain("signal: controller.signal");
 		expect(SCRIPT).not.toContain(`fetch(path + "?" + query.toString()`);
 		expect(SCRIPT).not.toContain(`fetch("api/diff?" + query.toString()`);
-		// Chat script: reads and posts both go through it.
-		expect(CHAT_SCRIPT).toContain(`fetchTimeout(path, { credentials: "same-origin", cache: "no-store" }, 8000)`);
-		expect(CHAT_SCRIPT).toContain("}, 30000);");
-		expect(CHAT_SCRIPT).not.toContain(`fetch(path, { credentials: "same-origin", cache: "no-store" })`);
 	});
 });

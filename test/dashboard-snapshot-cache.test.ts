@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LiveView } from "../src/core/live-turn";
 import { gatedLive, IDLE_RECHECK_MS, type LiveRead } from "../src/dashboard/live-gate";
@@ -16,7 +15,10 @@ import {
 	SNAPSHOT_TTL_MS,
 } from "../src/dashboard/snapshot-cache";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
 import { within } from "./helpers/within";
+
+const tempDir = useTempDirs();
 
 const ok = { code: 0, stdout: "x", stderr: "", timedOut: false };
 
@@ -195,7 +197,7 @@ describe("stamped snapshot cache", () => {
 
 describe("home change stamp", () => {
 	test("a ledger commit by another connection and a job file change move the stamp; nothing else does", () => {
-		const home = mkdtempSync(join(tmpdir(), "jabbu-stamp-"));
+		const home = tempDir("jabbu-stamp-");
 		try {
 			const path = join(home, "jabbu.db");
 			const writer = new Database(path, { create: true });
@@ -212,7 +214,6 @@ describe("home change stamp", () => {
 			expect(stamp()).not.toBe(second);
 			writer.close();
 		} finally {
-			rmSync(home, { recursive: true, force: true });
 		}
 	});
 });
@@ -230,7 +231,7 @@ const running = (seq: number): LiveView => ({
 
 describe("gated live read", () => {
 	test("an idle answer is reused until the ledger is committed to or the recheck time passes; a running turn is always read", async () => {
-		const home = mkdtempSync(join(tmpdir(), "jabbu-live-gate-"));
+		const home = tempDir("jabbu-live-gate-");
 		try {
 			const writer = new Database(join(home, "jabbu.db"), { create: true });
 			writer.run("CREATE TABLE t (x INTEGER)");
@@ -264,12 +265,11 @@ describe("gated live read", () => {
 			expect(reads).toBe(5);
 			writer.close();
 		} finally {
-			rmSync(home, { recursive: true, force: true });
 		}
 	});
 
 	test("a running turn with nothing to show is re-read, never served from the idle cache (r48 W-F2)", async () => {
-		const home = mkdtempSync(join(tmpdir(), "jabbu-live-gate-"));
+		const home = tempDir("jabbu-live-gate-");
 		try {
 			const writer = new Database(join(home, "jabbu.db"), { create: true });
 			writer.run("CREATE TABLE t (x INTEGER)");
@@ -298,12 +298,11 @@ describe("gated live read", () => {
 			expect(reads).toBe(4);
 			writer.close();
 		} finally {
-			rmSync(home, { recursive: true, force: true });
 		}
 	});
 
 	test("a failed read is not cached: the next call reads again and recovers", async () => {
-		const home = mkdtempSync(join(tmpdir(), "jabbu-live-gate-"));
+		const home = tempDir("jabbu-live-gate-");
 		try {
 			const writer = new Database(join(home, "jabbu.db"), { create: true });
 			writer.run("CREATE TABLE t (x INTEGER)");
@@ -320,21 +319,19 @@ describe("gated live read", () => {
 			expect(reads).toBe(2);
 			writer.close();
 		} finally {
-			rmSync(home, { recursive: true, force: true });
 		}
 	});
 });
 
 describe("peer resolution memo", () => {
 	test("a peer is read once while its config.json stays the same, also when it has none", () => {
-		const home = mkdtempSync(join(tmpdir(), "jabbu-peer-memo-"));
+		const home = tempDir("jabbu-peer-memo-");
 		try {
 			const dashboard = { port: 1, peerHomes: [{ name: "bot-b", home }] };
 			const first = resolvePeers(dashboard, "Asia/Seoul");
 			expect(first[0]?.configError).toBeDefined();
 			expect(resolvePeers(dashboard, "Asia/Seoul")[0]).toBe(first[0] as PeerInstall);
 		} finally {
-			rmSync(home, { recursive: true, force: true });
 		}
 	});
 });

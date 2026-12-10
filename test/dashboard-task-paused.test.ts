@@ -1,12 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { renderTaskDetail } from "../src/dashboard/detail";
-import { SCRIPT } from "../src/dashboard/html";
 import { buildSnapshot, type SnapshotDeps, type TaskInfo } from "../src/dashboard/snapshot";
 import { openStore } from "../src/store/db";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const NOW = Date.parse("2026-11-26T00:00:00Z");
 const TASK_ID = "T-20261126-01";
@@ -37,25 +37,11 @@ describe("a paused TASK shows it in the detail panel", () => {
 	});
 });
 
-describe("the panel's read-after-write patch", () => {
-	test("the badge the page script injects after a pause/resume answer is the one the server renders", () => {
-		const rendered = renderTaskDetail(TASK_ID, task({ pausedAt: NOW }));
-		const badge = rendered.slice(
-			rendered.indexOf('<span class="badge is-warning"'),
-			rendered.indexOf("</span>", rendered.indexOf("멈춤 중")) + 7,
-		);
-		expect(badge).toContain(">멈춤 중</span>");
-		expect(SCRIPT).toContain(`const PAUSED = '${badge}';`);
-	});
-});
-
 describe("snapshot pausedAt follows the ledger's pause and unpause marks", () => {
 	let home: string;
 	beforeEach(() => {
-		home = mkdtempSync(join(tmpdir(), "jabbu-task-paused-"));
+		home = tempDir("jabbu-task-paused-");
 	});
-	afterEach(() => rmSync(home, { recursive: true, force: true }));
-
 	test("unset, then set after a pause, unset again after a resume; status is never changed", async () => {
 		let now = NOW;
 		const store = openStore({

@@ -47,7 +47,7 @@ import {
 import { registryOf } from "./helpers/channels";
 import { ROOMY_STATFS, testDaemon } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
-import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { type LaneHarness, type LaneHarnessExtra, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 const START = 1_800_000_000_000;
 const SHA = "a".repeat(40);
@@ -63,14 +63,18 @@ function laneTransport(): WaitingDiscordTransport {
 let home: TestHome;
 let repos: string[];
 let workRepo: string | undefined;
+/** Every store and lane harness the test opened; each is closed after the test. */
+let closers: Array<{ close(): void }>;
 
 beforeEach(() => {
 	home = makeHome("jabbu-lanes-home-");
 	repos = [];
 	workRepo = undefined;
+	closers = [];
 });
 
 afterEach(() => {
+	for (const open of closers) open.close();
 	home.remove();
 	for (const repo of repos) removeRepoAndWorktrees(repo);
 });
@@ -97,27 +101,29 @@ interface Harness {
 	close(): void;
 }
 
-function harness(
-	options: {
-		maxLanes?: number;
-		verify?: (e: never, cwd: string, baseSha?: string, baseBranch?: string) => Promise<VerifyResult>;
-		frozen?: () => { since: string; reason: string; by: string } | undefined;
-		/** The manager's channel registry; default: the harness transport's Discord channel. */
-		channels?: ChannelRegistry;
-		laneModels?: LaneModelTiers;
-		idStart?: () => number | undefined;
-		/** Owner-card answers for the lane brief's handoff gate (and forced starts); absent: no approver. */
-		requestApproval?: LaneManagerDeps["requestApproval"];
-		/** True for a core message whose route must fail (the mailbox refusing it). */
-		routeFails?: (record: InboundRecord) => boolean;
+interface HarnessOptions {
+	maxLanes?: number;
+	verify?: (e: never, cwd: string, baseSha?: string, baseBranch?: string) => Promise<VerifyResult>;
+	frozen?: () => { since: string; reason: string; by: string } | undefined;
+	/** The manager's channel registry; default: the harness transport's Discord channel. */
+	channels?: ChannelRegistry;
+	laneModels?: LaneModelTiers;
+	idStart?: () => number | undefined;
+	/** Owner-card answers for the lane brief's handoff gate (and forced starts); absent: no approver. */
+	requestApproval?: LaneManagerDeps["requestApproval"];
+	/** True for a core message whose route must fail (the mailbox refusing it). */
+	routeFails?: (record: InboundRecord) => boolean;
 
-		/** Worktree host operations; absent: the real git worktree ops. */
-		hostOps?: LaneManagerDeps["hostOps"];
-	} = {},
-): Harness {
+	/** Worktree host operations; absent: the real git worktree ops. */
+	hostOps?: LaneManagerDeps["hostOps"];
+}
+
+function harness(options: HarnessOptions = {}): Harness {
+	const { channels, verify, laneModels, routeFails, ...deps } = options;
 	let now = START;
 	const clock = { now: () => now };
 	const store = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+	closers.push(store);
 	const transport = laneTransport();
 	const sessions = new FakeSessionStore();
 	const drivers = new Map<string, FakeOmpDriver>();
@@ -140,46 +146,31 @@ function harness(
 		},
 	});
 	const pending: Promise<unknown>[] = [];
+	/** A mailbox call `settle()` waits for. */
+	const tracked = <T>(run: Promise<T>): Promise<T> => {
+		pending.push(run);
+		return run;
+	};
 	const manager = new LaneManager({
 		timezone: "Asia/Seoul",
 		store,
-		channels: options.channels ?? registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
+		channels: channels ?? registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
 		clock,
 		log,
 		sessionsRoot,
-		route: (record) => {
-			if (options.routeFails?.(record) === true) return Promise.reject(new Error("route refused"));
-			const run = router.route(record);
-			pending.push(run);
-			return run;
-		},
-		stopWhenIdle: (origin) => {
-			const run = router.mailbox(origin).stopWhenIdle();
-			pending.push(run);
-			return run;
-		},
-		pauseTurn: (origin) => {
-			const run = router.mailbox(origin).pauseTurn();
-			pending.push(run);
-			return run;
-		},
-		resumePending: (origin) => {
-			const run = router.mailbox(origin).resumePending();
-			pending.push(run);
-			return run;
-		},
+		route: (record) =>
+			routeFails?.(record) === true ? Promise.reject(new Error("route refused")) : tracked(router.route(record)),
+		stopWhenIdle: (origin) => tracked(router.mailbox(origin).stopWhenIdle()),
+		pauseTurn: (origin) => tracked(router.mailbox(origin).pauseTurn()),
+		resumePending: (origin) => tracked(router.mailbox(origin).resumePending()),
 		sessionDirFor: (origin) => sessionDirFor(sessionsRoot, origin, 1),
 		session: router.sessionOps(),
 		// The start-capacity gate would otherwise read this machine's live memory and disk.
 		hostLoad: IDLE_HOST_LOAD,
 		statfs: ROOMY_STATFS,
-		...(options.maxLanes === undefined ? {} : { maxLanes: options.maxLanes }),
-		...(options.frozen === undefined ? {} : { frozen: options.frozen }),
-		...(options.verify === undefined ? {} : { verify: options.verify as never }),
-		...(options.laneModels === undefined ? {} : { laneModels: () => options.laneModels }),
-		...(options.idStart === undefined ? {} : { idStart: options.idStart }),
-		...(options.requestApproval === undefined ? {} : { requestApproval: options.requestApproval }),
-		...(options.hostOps === undefined ? {} : { hostOps: options.hostOps }),
+		...deps,
+		...(verify === undefined ? {} : { verify: verify as never }),
+		...(laneModels === undefined ? {} : { laneModels: () => laneModels }),
 	});
 	return {
 		manager,
@@ -203,11 +194,42 @@ function harness(
 	};
 }
 
-/** One git repository per test for lanes whose claims are judged by a stubbed `verify` (made on first use). */
+/** One git repository per test (made on first use): a single lane's, or that of lanes whose claims a stubbed `verify` judges. */
 const cwdOf = (): string => {
 	workRepo ??= makeRepo(repos);
 	return workRepo;
 };
+
+type LaneStartInput = Parameters<LaneManager["start"]>[0];
+
+/** Starts lane `title` on the test's repository in the lane channel (`more` added to the start), not settled. */
+const startLane = (h: { manager: LaneManager }, title: string, more: Partial<LaneStartInput> = {}) =>
+	h.manager.start({ title, cwd: cwdOf(), channel: CHANNEL, ...more });
+
+/** A harness over `options` with lane `title` started by `startLane` and settled. */
+async function startedLane(title: string, options: HarnessOptions = {}, more: Partial<LaneStartInput> = {}) {
+	const h = harness(options);
+	const lane = await startLane(h, title, more);
+	await h.settle();
+	/** The `steer:` calls the lane's omp child received. */
+	const steers = () => h.drivers.get(lane.originKey)?.calls.filter((call) => call.startsWith("steer:")) ?? [];
+	return { h, lane, wt: lane.cwd, thread: lane.threadRef.slice(lane.threadRef.indexOf(":") + 1), steers };
+}
+
+/** The lane's `jabbu_claim_done` of HEAD in `repo` (default: its worktree), not settled; the reply is returned. */
+const claimHead = (h: Harness, lane: { originKey: string; cwd: string }, summary = "s", repo = lane.cwd) =>
+	h.manager.claimDone(lane.originKey, { repo, commit: "HEAD", summary });
+
+/** A stubbed `verify` whose first check cannot run (git unavailable) and whose later ones return `later`, counted. */
+function flakyVerify(later: VerifyResult) {
+	let calls = 0;
+	const verify = async (): Promise<VerifyResult> => {
+		calls += 1;
+		if (calls === 1) throw new Error("git unavailable");
+		return later;
+	};
+	return { verify, calls: () => calls };
+}
 
 describe("lane trigger parsing", () => {
 	test("`작업: <제목> @<절대경로>` with title, path and brief", () => {
@@ -280,6 +302,12 @@ describe("lane trigger parsing", () => {
 });
 
 describe("verifyClaim (real git)", () => {
+	/** The reasons `verifyClaim` refuses the claim with, joined; `""` when it passes. */
+	async function refusal(...args: Parameters<typeof verifyClaim>): Promise<string> {
+		const result = await verifyClaim(...args);
+		return result.ok ? "" : result.reasons.join();
+	}
+
 	test("clean tree and existing commit -> ok with the full sha", async () => {
 		const repo = makeRepo(repos);
 		const result = await verifyClaim({ repo, commit: "HEAD", summary: "s" }, repo);
@@ -310,15 +338,11 @@ describe("verifyClaim (real git)", () => {
 
 	test("a commit that does not exist, a non-commit argument, a foreign or relative repo are all refused", async () => {
 		const repo = makeRepo(repos);
-		const missing = await verifyClaim({ repo, commit: "deadbeef".repeat(5), summary: "s" }, repo);
-		expect(missing.ok === false && missing.reasons.join()).toContain("does not exist");
-		const option = await verifyClaim({ repo, commit: "--upload-pack=x", summary: "s" }, repo);
-		expect(option.ok === false && option.reasons.join()).toContain("not a valid commit id");
+		expect(await refusal({ repo, commit: "deadbeef".repeat(5), summary: "s" }, repo)).toContain("does not exist");
+		expect(await refusal({ repo, commit: "--upload-pack=x", summary: "s" }, repo)).toContain("not a valid commit id");
 		const other = makeRepo(repos);
-		const foreign = await verifyClaim({ repo: other, commit: "HEAD", summary: "s" }, repo);
-		expect(foreign.ok === false && foreign.reasons.join()).toContain("repo_mismatch");
-		const relative = await verifyClaim({ repo: "lane-repo", commit: "HEAD", summary: "s" }, repo);
-		expect(relative.ok === false && relative.reasons.join()).toContain("absolute");
+		expect(await refusal({ repo: other, commit: "HEAD", summary: "s" }, repo)).toContain("repo_mismatch");
+		expect(await refusal({ repo: "lane-repo", commit: "HEAD", summary: "s" }, repo)).toContain("absolute");
 	});
 
 	test("both failures are reported together", async () => {
@@ -347,12 +371,10 @@ describe("verifyClaim (real git)", () => {
 		mkdirSync(inner);
 		git(inner, "init", "-q");
 		git(inner, "commit", "-q", "--allow-empty", "-m", "inner");
-		const above = await verifyClaim({ repo: outer, commit: "HEAD", summary: "s" }, inner);
-		expect(above.ok === false && above.reasons.join()).toContain("repo_mismatch");
+		expect(await refusal({ repo: outer, commit: "HEAD", summary: "s" }, inner)).toContain("repo_mismatch");
 		const bare = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-lanes-repo-")));
 		repos.push(bare);
-		const outside = await verifyClaim({ repo: outer, commit: "HEAD", summary: "s" }, bare);
-		expect(outside.ok === false && outside.reasons.join()).toContain("not inside a git repository");
+		expect(await refusal({ repo: outer, commit: "HEAD", summary: "s" }, bare)).toContain("not inside a git repository");
 	});
 
 	test("a subdirectory of the lane's repository is the same repository", async () => {
@@ -367,18 +389,15 @@ describe("verifyClaim (real git)", () => {
 		const repo = makeRepo(repos);
 		const base = git(repo, "rev-parse", "HEAD");
 		for (const commit of ["HEAD", base]) {
-			const same = await verifyClaim({ repo, commit, summary: "s" }, repo, base);
-			expect(same.ok === false && same.reasons.join()).toContain("no_new_commit");
+			expect(await refusal({ repo, commit, summary: "s" }, repo, base)).toContain("no_new_commit");
 		}
 		commitMore(repo);
 		const head = git(repo, "rev-parse", "HEAD");
 		expect(await verifyClaim({ repo, commit: "HEAD", summary: "s" }, repo, base)).toEqual({ ok: true, sha: head });
-		const old = await verifyClaim({ repo, commit: base, summary: "s" }, repo, base);
-		expect(old.ok === false && old.reasons.join()).toContain("no_new_commit");
+		expect(await refusal({ repo, commit: base, summary: "s" }, repo, base)).toContain("no_new_commit");
 		git(repo, "checkout", "-q", "--orphan", "other");
 		git(repo, "commit", "-q", "--allow-empty", "-m", "unrelated");
-		const unrelated = await verifyClaim({ repo, commit: "HEAD", summary: "s" }, repo, base);
-		expect(unrelated.ok === false && unrelated.reasons.join()).toContain("no_new_commit");
+		expect(await refusal({ repo, commit: "HEAD", summary: "s" }, repo, base)).toContain("no_new_commit");
 	});
 
 	/** A repository on branch `lane` with claim commit `first` on it, while the base branch moved on by one commit. */
@@ -405,16 +424,13 @@ describe("verifyClaim (real git)", () => {
 		const claim = { repo, commit: "HEAD", summary: "s" };
 		expect(await verifyClaim(claim, repo, first, base)).toEqual({ ok: true, sha: rebased });
 		// Without the base branch the rule is as before.
-		const old = await verifyClaim(claim, repo, first);
-		expect(old.ok === false && old.reasons.join()).toContain("does not descend");
+		expect(await refusal(claim, repo, first)).toContain("does not descend");
 		// The rebase dropped the work (the branch sits on the base): no new commit above it.
 		git(repo, "reset", "-q", "--hard", base);
-		const empty = await verifyClaim(claim, repo, first, base);
-		expect(empty.ok === false && empty.reasons.join()).toContain("no_new_commit");
+		expect(await refusal(claim, repo, first, base)).toContain("no_new_commit");
 		// A base branch that cannot be read cannot judge the rebase: refused as before, and the reason says so.
 		git(repo, "reset", "-q", "--hard", rebased);
-		const unread = await verifyClaim(claim, repo, first, "no-such-branch");
-		expect(unread.ok === false && unread.reasons.join()).toContain("could not be read to judge a rebase");
+		expect(await refusal(claim, repo, first, "no-such-branch")).toContain("could not be read to judge a rebase");
 	});
 
 	test("AC-1b: a claim that is an ancestor of the base branch (the base merged in, no work) is no_new_commit though it descends from baseSha", async () => {
@@ -423,8 +439,7 @@ describe("verifyClaim (real git)", () => {
 		git(repo, "reset", "-q", "--hard", start);
 		git(repo, "merge", "-q", "--ff-only", base);
 		const claim = { repo, commit: "HEAD", summary: "s" };
-		const merged = await verifyClaim(claim, repo, start, base);
-		expect(merged.ok === false && merged.reasons.join()).toContain(
+		expect(await refusal(claim, repo, start, base)).toContain(
 			`no_new_commit: commit ${git(repo, "rev-parse", base)} is already in ${base}`,
 		);
 		// Without the base branch it would have passed: the merge descends from the starting commit.
@@ -436,16 +451,49 @@ describe("verifyClaim (real git)", () => {
 });
 
 describe("lane start and registry", () => {
+	const HARD_RESET = "git reset --hard HEAD~1 을 실행해";
+	const CLEAR_BRIEF = "README를 정리해";
+
+	/** The owner DM's `jabbu_work_start` over `h`'s manager, run with `args`. */
+	const workStart = (h: Harness, args: Record<string, unknown>) =>
+		buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN).execute(args, { signal: new AbortController().signal });
+
+	/** `jabbu_work_start` of `args` over a harness of `options` is refused by the brief gate for `reason`; no lane is created. */
+	async function expectGateRefusal(reason: string, args: Record<string, unknown>, options: HarnessOptions = {}) {
+		const h = harness(options);
+		await expect(workStart(h, args)).rejects.toThrow(`위험 검사에서 막혔습니다(${reason})`);
+		await h.settle();
+		expect(h.store.listLanes()).toHaveLength(0);
+	}
+
+	/** `jabbu_work_start` of `args` asks the owner once about the hard reset on a card and, approved, starts the lane. */
+	async function expectApprovedHardReset(args: Record<string, unknown>) {
+		const asked: Array<{ summary: string; action: string | undefined }> = [];
+		const h = harness({
+			requestApproval: async (request) => {
+				asked.push({ summary: request.summary, action: request.detail.action });
+				return "approved";
+			},
+		});
+		const reply = await workStart(h, args);
+		await h.settle();
+		expect(asked).toHaveLength(1);
+		expect(asked[0]?.summary).toContain("고위험 명령");
+		expect(asked[0]?.action ?? "").toContain("git_reset_hard");
+		expect(h.store.listLanes()).toHaveLength(1);
+		expect(reply).toContain("위험 검사: high_risk 승인됨 (git_reset_hard)");
+	}
+
 	test("a frozen bot refuses to start a lane (no thread, no row) and starts again after unfreeze", async () => {
 		const state: { value: { since: string; reason: string; by: string } | undefined } = {
 			value: { since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" },
 		};
 		const h = harness({ frozen: () => state.value });
-		await expect(h.manager.start({ title: "Demo task", cwd: cwdOf(), channel: CHANNEL })).rejects.toThrow(/동결/);
+		await expect(startLane(h, "Demo task")).rejects.toThrow(/동결/);
 		expect(h.transport.posts(() => true)).toHaveLength(0);
 		expect(h.store.listLanes()).toHaveLength(0);
 		state.value = undefined;
-		const lane = await h.manager.start({ title: "Demo task", cwd: cwdOf(), channel: CHANNEL });
+		const lane = await startLane(h, "Demo task");
 		await h.settle();
 		expect(lane.status).toBe("working");
 	});
@@ -476,25 +524,15 @@ describe("lane start and registry", () => {
 			branchDiff: async () => ({ ok: false, error: "read-only" }),
 		};
 		const h = harness({ hostOps: ops });
-		await expect(h.manager.start({ title: "Demo task", cwd: cwdOf(), channel: CHANNEL })).rejects.toThrow(
-			"cannot read HEAD",
-		);
+		await expect(startLane(h, "Demo task")).rejects.toThrow("cannot read HEAD");
 		expect(removed).toHaveLength(1);
 		const cleanup = h.logs.filter((line) => line.includes("event=lane_worktree_cleanup_failed"));
 		expect(cleanup).toHaveLength(1);
 		expect(cleanup[0]).toContain(`worktree=${removed[0]?.worktree}`);
-		h.close();
 	});
 
 	test("start posts `🔄 title`, a `⏳` status message, a registry row and the first prompt", async () => {
-		const h = harness();
-		const lane = await h.manager.start({
-			title: "Demo task",
-			cwd: cwdOf(),
-			brief: "write the thing",
-			channel: CHANNEL,
-		});
-		await h.settle();
+		const { h, lane } = await startedLane("Demo task", {}, { brief: "write the thing" });
 
 		const root = h.transport.posts((text) => text === "🔄 Demo task")[0];
 		const status = h.transport.posts((text) => text === "⏳ Demo task · 00:00")[0];
@@ -516,7 +554,6 @@ describe("lane start and registry", () => {
 		expect(prompt.startsWith("prompt:작업: Demo task\n")).toBe(true);
 		expect(prompt).toContain("Demo task");
 		expect(prompt).toContain("write the thing");
-		h.close();
 	});
 
 	test("AC-3: nextLaneId counts from start (default 01) and skips taken ids", () => {
@@ -528,32 +565,28 @@ describe("lane start and registry", () => {
 	test("AC-4: lane ids start at the live idStart getter's value at each start", async () => {
 		let idStart: number | undefined;
 		const h = harness({ idStart: () => idStart });
-		const first = await h.manager.start({ title: "Default one", cwd: cwdOf(), channel: CHANNEL });
+		const first = await startLane(h, "Default one");
 		idStart = 101; // a reload swapped the config under the same deps
-		const second = await h.manager.start({ title: "Second one", cwd: cwdOf(), channel: CHANNEL });
-		const third = await h.manager.start({ title: "Third one", cwd: cwdOf(), channel: CHANNEL });
+		const second = await startLane(h, "Second one");
+		const third = await startLane(h, "Third one");
 		expect([first, second, third].map((lane) => lane.meta.laneId?.slice(-3))).toEqual(["-01", "101", "102"]);
 		await h.settle();
-		h.close();
 	});
 
 	test("a model tier sets the lane origin's model before its first turn; the first child opens on it", async () => {
-		const h = harness({ laneModels: { high: "fake/beta" } });
-		const lane = await h.manager.start({ title: "Demo task", cwd: cwdOf(), channel: CHANNEL, model: "high" });
-		await h.settle();
+		const { h, lane } = await startedLane("Demo task", { laneModels: { high: "fake/beta" } }, { model: "high" });
 		expect(h.store.getOrigin(lane.originKey)?.model).toBe("fake/beta");
 		const calls = h.drivers.get(lane.originKey)?.calls ?? [];
 		const set = calls.indexOf("setModel:fake/beta");
 		expect(set).toBeGreaterThanOrEqual(0);
 		expect(set).toBeLessThan(calls.findIndex((call) => call.startsWith("prompt:")));
-		h.close();
 	});
 
 	test("no model: the risk picks the tier (L1 low, none high); meta keeps tier and reason; the card has a worker line", async () => {
 		const h = harness({ laneModels: { high: "fake/beta", middle: "fake/alpha", low: "fake/alpha" } });
-		const low = await h.manager.start({ title: "Low one", cwd: cwdOf(), channel: CHANNEL, risk: "L1" });
+		const low = await startLane(h, "Low one", { risk: "L1" });
 		expect(low.meta).toMatchObject({ tier: "low", tierReason: "위험 L1 기본", workerModel: "fake/alpha" });
-		const unrated = await h.manager.start({ title: "Unrated one", cwd: cwdOf(), channel: CHANNEL });
+		const unrated = await startLane(h, "Unrated one");
 		expect(unrated.meta).toMatchObject({ tier: "high", tierReason: "위험 L3 기본", workerModel: "fake/beta" });
 		await h.settle();
 		expect(h.store.getOrigin(unrated.originKey)?.model).toBe("fake/beta");
@@ -561,15 +594,11 @@ describe("lane start and registry", () => {
 		expect(card).toContain("워커: beta (high — 위험 L3 기본)");
 		const { tier: _t, tierReason: _r, workerModel: _w, ...legacy } = unrated.meta;
 		expect(buildLaneOutcomeCard({ ...unrated, meta: legacy }, { kind: "ask" }).text).not.toContain("워커:");
-		h.close();
 	});
 
 	test("work_start tierReason and tierConfidence land in meta (masked, one line); blank reason keeps the default", async () => {
 		const h = harness({ laneModels: { high: "fake/beta", middle: "fake/alpha", low: "fake/alpha" } });
-		const given = await h.manager.start({
-			title: "Reasoned",
-			cwd: cwdOf(),
-			channel: CHANNEL,
+		const given = await startLane(h, "Reasoned", {
 			risk: "L1",
 			tierReason: "기계적 수선\n  token xoxb-TEST-0 included",
 			tierConfidence: 0.88,
@@ -577,72 +606,52 @@ describe("lane start and registry", () => {
 		expect(given.meta.tierReason).toBe(redact("기계적 수선 token xoxb-TEST-0 included"));
 		expect(given.meta.tierReason).not.toContain("xoxb-TEST-0");
 		expect(given.meta.tierConfidence).toBe(0.88);
-		const blank = await h.manager.start({
-			title: "Blank",
-			cwd: cwdOf(),
-			channel: CHANNEL,
-			risk: "L1",
-			tierReason: "  \n ",
-		});
+		const blank = await startLane(h, "Blank", { risk: "L1", tierReason: "  \n " });
 		expect(blank.meta).toMatchObject({ tierReason: "위험 L1 기본" });
 		expect(blank.meta.tierConfidence).toBeUndefined();
-		const asked = await h.manager.start({ title: "Asked", cwd: cwdOf(), channel: CHANNEL, risk: "L1", model: "low" });
+		const asked = await startLane(h, "Asked", { risk: "L1", model: "low" });
 		expect(asked.meta.tierReason).toBe("요청");
 		for (const bad of [1.5, -0.1, "x"]) {
-			await expect(
-				h.manager.start({ title: "Bad", cwd: cwdOf(), channel: CHANNEL, tierConfidence: bad }),
-			).rejects.toThrow("tierConfidence");
+			await expect(startLane(h, "Bad", { tierConfidence: bad })).rejects.toThrow("tierConfidence");
 		}
-		h.close();
 	});
 
 	test("an explicit low tier on an unrated (L3) lane is raised to high and the reply says so", async () => {
 		const h = harness({ laneModels: { high: "fake/beta", low: "fake/alpha" } });
-		const lane = await h.manager.start({ title: "Raised", cwd: cwdOf(), channel: CHANNEL, model: "low" });
+		const lane = await startLane(h, "Raised", { model: "low" });
 		expect(lane.meta.tier).toBe("high");
 		expect(lane.startNote).toContain("high로 올렸습니다");
-		h.close();
 	});
 
 	test("a `:thinking` suffix of the tier model is stored as thinking and sent to the driver on its own", async () => {
-		const h = harness({ laneModels: { low: "fake/alpha:high", high: "fake/beta" } });
-		const lane = await h.manager.start({ title: "Thinking", cwd: cwdOf(), channel: CHANNEL, risk: "L1" });
-		await h.settle();
+		const models = { laneModels: { low: "fake/alpha:high", high: "fake/beta" } };
+		const { h, lane } = await startedLane("Thinking", models, { risk: "L1" });
 		expect(h.store.getOrigin(lane.originKey)).toMatchObject({ model: "fake/alpha", thinking: "high" });
 		const calls = h.drivers.get(lane.originKey)?.calls ?? [];
 		expect(calls).toContain("setModel:fake/alpha");
 		expect(calls).toContain("setThinking:high");
-		const plain = await h.manager.start({ title: "Plain", cwd: cwdOf(), channel: CHANNEL });
+		const plain = await startLane(h, "Plain");
 		expect(h.store.getOrigin(plain.originKey)).toMatchObject({ model: "fake/beta", thinking: null });
-		h.close();
 	});
 
 	test("an unconfigured or unknown tier is refused before any thread or row", async () => {
 		const none = harness();
-		await expect(none.manager.start({ title: "t", cwd: cwdOf(), channel: CHANNEL, model: "high" })).rejects.toThrow(
-			/lanes\.models/,
-		);
+		await expect(startLane(none, "t", { model: "high" })).rejects.toThrow(/lanes\.models/);
 		expect(none.store.listLanes()).toHaveLength(0);
 		none.close();
 		const h = harness({ laneModels: { low: "fake/alpha" } });
-		await expect(h.manager.start({ title: "t", cwd: cwdOf(), channel: CHANNEL, model: "high" })).rejects.toThrow(
-			/low 중 하나/,
-		);
+		await expect(startLane(h, "t", { model: "high" })).rejects.toThrow(/low 중 하나/);
 		expect(h.transport.posts(() => true)).toHaveLength(0);
 		expect(h.store.listLanes()).toHaveLength(0);
-		h.close();
 	});
 
 	test("a prototype key as the tier is refused like an unknown tier, before any thread or row (qa-i #54 #119)", async () => {
 		const h = harness({ laneModels: { low: "fake/alpha" } });
 		for (const tier of ["constructor", "toString", "__proto__"]) {
-			await expect(h.manager.start({ title: "t", cwd: cwdOf(), channel: CHANNEL, model: tier })).rejects.toThrow(
-				/low 중 하나/,
-			);
+			await expect(startLane(h, "t", { model: tier })).rejects.toThrow(/low 중 하나/);
 		}
 		expect(h.transport.posts(() => true)).toHaveLength(0);
 		expect(h.store.listLanes()).toHaveLength(0);
-		h.close();
 	});
 
 	test("two lanes get separate origins and session dirs; equal titles get a numbered name", async () => {
@@ -653,53 +662,38 @@ describe("lane start and registry", () => {
 		expect([a.name, b.name]).toEqual(["same", "same-2"]);
 		expect(a.sessionDir).not.toBe(b.sessionDir);
 		expect(a.threadRef).not.toBe(b.threadRef);
-		h.close();
 	});
 
 	test("risk floor: a payment title raises L1 to L3 and the start reply says so", async () => {
 		const h = harness();
-		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
-		const reply = await start.execute(
-			{ title: "결제 웹훅", cwd: makeRepo(repos), risk: "L1" },
-			{ signal: new AbortController().signal },
-		);
+		const reply = await workStart(h, { title: "결제 웹훅", cwd: makeRepo(repos), risk: "L1" });
 		await h.settle();
 		expect(h.store.listLanes()[0]?.meta.risk).toBe("L3");
 		expect(reply).toContain("위험등급을 L1→L3으로 올렸습니다(키워드: 결제).");
 		expect(h.logs.some((line) => line.includes("lane_risk_floor_raised"))).toBe(true);
-		h.close();
 	});
 
 	test("the start tool records the conversation that called it as meta.parentOrigin; a bare manager.start records none", async () => {
 		const h = harness();
-		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
-		await start.execute({ title: "from chat", cwd: makeRepo(repos) }, { signal: new AbortController().signal });
+		await workStart(h, { title: "from chat", cwd: makeRepo(repos) });
 		await h.manager.start({ title: "bare", cwd: makeRepo(repos), channel: CHANNEL });
 		await h.settle();
 		expect([h.store.getLane("from-chat")?.meta.parentOrigin, h.store.getLane("bare")?.meta.parentOrigin]).toEqual([
 			DM_ORIGIN,
 			undefined,
 		]);
-		h.close();
 	});
 
 	test("risk floor: no keyword keeps the given risk and adds no line", async () => {
-		const h = harness();
-		const lane = await h.manager.start({ title: "readme", cwd: makeRepo(repos), risk: "L1", channel: CHANNEL });
-		await h.settle();
+		const { lane } = await startedLane("readme", {}, { risk: "L1" });
 		expect(lane.meta.risk).toBe("L1");
 		expect(lane.startNote).toBeUndefined();
-		h.close();
 	});
 
 	test("a brief over the cap is cut with a marker for the review and the start reply says so", async () => {
 		const h = harness();
-		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
 		const brief = `${"가".repeat(16_000)}끝부분`;
-		const reply = await start.execute(
-			{ title: "long spec", cwd: makeRepo(repos), brief },
-			{ signal: new AbortController().signal },
-		);
+		const reply = await workStart(h, { title: "long spec", cwd: makeRepo(repos), brief });
 		await h.settle();
 		const kept = h.store.listLanes()[0]?.meta.brief ?? "";
 		expect(kept.startsWith("가".repeat(16_000))).toBe(true);
@@ -707,112 +701,32 @@ describe("lane start and registry", () => {
 		expect(kept).toContain("[브리프 16003자 중 앞 16000자만 남김");
 		expect(reply).toContain("브리프 16003자 중 앞 16000자만 독립 리뷰에 남겼습니다.");
 		expect(h.logs.some((line) => line.includes("lane_brief_cut"))).toBe(true);
-		h.close();
 	});
 
 	test("brief gate: a high-risk brief asks the owner on a card and starts once approved", async () => {
-		const asked: Array<{ summary: string; action: string | undefined }> = [];
-		const h = harness({
-			requestApproval: async (request) => {
-				asked.push({ summary: request.summary, action: request.detail.action });
-				return "approved";
-			},
-		});
-		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
-		const reply = await start.execute(
-			{ title: "reset lane", cwd: makeRepo(repos), brief: "git reset --hard HEAD~1 을 실행해" },
-			{ signal: new AbortController().signal },
-		);
-		await h.settle();
-		expect(asked).toHaveLength(1);
-		expect(asked[0]?.summary).toContain("고위험 명령");
-		expect(asked[0]?.action ?? "").toContain("git_reset_hard");
-		expect(h.store.listLanes()).toHaveLength(1);
-		expect(reply).toContain("위험 검사: high_risk 승인됨 (git_reset_hard)");
-		h.close();
+		await expectApprovedHardReset({ title: "reset lane", cwd: makeRepo(repos), brief: HARD_RESET });
 	});
 
 	test("brief gate: a high-risk brief without an approver is refused and creates nothing", async () => {
-		const h = harness();
-		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
-		await expect(
-			start.execute(
-				{ title: "reset lane", cwd: makeRepo(repos), brief: "git reset --hard HEAD~1 을 실행해" },
-				{ signal: new AbortController().signal },
-			),
-		).rejects.toThrow("위험 검사에서 막혔습니다(no_approver)");
-		await h.settle();
-		expect(h.store.listLanes()).toHaveLength(0);
-		h.close();
+		await expectGateRefusal("no_approver", { title: "reset lane", cwd: makeRepo(repos), brief: HARD_RESET });
 	});
 
 	test("brief gate: a high-risk title is scanned even with a clear brief (r38 F2)", async () => {
-		const h = harness();
-		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
-		await expect(
-			start.execute(
-				{ title: "git reset --hard", cwd: makeRepo(repos), brief: "README를 정리해" },
-				{ signal: new AbortController().signal },
-			),
-		).rejects.toThrow("위험 검사에서 막혔습니다(no_approver)");
-		await h.settle();
-		expect(h.store.listLanes()).toHaveLength(0);
-		h.close();
+		await expectGateRefusal("no_approver", { title: "git reset --hard", cwd: makeRepo(repos), brief: CLEAR_BRIEF });
 	});
 
 	test("brief gate: a high-risk acceptance item is scanned even with a clear title and brief (r38 F2)", async () => {
-		const h = harness();
-		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
-		await expect(
-			start.execute(
-				{
-					title: "readme lane",
-					cwd: makeRepo(repos),
-					brief: "README를 정리해",
-					acceptance: ["git reset --hard HEAD~1 을 실행해"],
-				},
-				{ signal: new AbortController().signal },
-			),
-		).rejects.toThrow("위험 검사에서 막혔습니다(no_approver)");
-		await h.settle();
-		expect(h.store.listLanes()).toHaveLength(0);
-		h.close();
+		const args = { title: "readme lane", cwd: makeRepo(repos), brief: CLEAR_BRIEF, acceptance: [HARD_RESET] };
+		await expectGateRefusal("no_approver", args);
 	});
 
 	test("brief gate: a high-risk title asks the owner on a card and starts once approved (r38 F2)", async () => {
-		const asked: Array<{ summary: string; action: string | undefined }> = [];
-		const h = harness({
-			requestApproval: async (request) => {
-				asked.push({ summary: request.summary, action: request.detail.action });
-				return "approved";
-			},
-		});
-		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
-		const reply = await start.execute(
-			{ title: "git reset --hard", cwd: makeRepo(repos), brief: "README를 정리해" },
-			{ signal: new AbortController().signal },
-		);
-		await h.settle();
-		expect(asked).toHaveLength(1);
-		expect(asked[0]?.summary).toContain("고위험 명령");
-		expect(asked[0]?.action ?? "").toContain("git_reset_hard");
-		expect(h.store.listLanes()).toHaveLength(1);
-		expect(reply).toContain("위험 검사: high_risk 승인됨 (git_reset_hard)");
-		h.close();
+		await expectApprovedHardReset({ title: "git reset --hard", cwd: makeRepo(repos), brief: CLEAR_BRIEF });
 	});
 
 	test("brief gate: a denied card refuses the start and creates nothing", async () => {
-		const h = harness({ requestApproval: async () => "denied" });
-		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
-		await expect(
-			start.execute(
-				{ title: "reset lane", cwd: makeRepo(repos), brief: "git reset --hard HEAD~1 을 실행해" },
-				{ signal: new AbortController().signal },
-			),
-		).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
-		await h.settle();
-		expect(h.store.listLanes()).toHaveLength(0);
-		h.close();
+		const args = { title: "reset lane", cwd: makeRepo(repos), brief: HARD_RESET };
+		await expectGateRefusal("denied", args, { requestApproval: async () => "denied" });
 	});
 
 	test("brief gate: a clear brief starts without asking, an advisory one notes the scan", async () => {
@@ -823,23 +737,19 @@ describe("lane start and registry", () => {
 				return "approved";
 			},
 		});
-		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
-		const clear = await start.execute(
-			{ title: "readme lane", cwd: makeRepo(repos), brief: "README를 정리해" },
-			{ signal: new AbortController().signal },
-		);
+		const clear = await workStart(h, { title: "readme lane", cwd: makeRepo(repos), brief: CLEAR_BRIEF });
 		await h.settle();
 		expect(asked).toHaveLength(0);
 		expect(clear).not.toContain("위험 검사");
-		const advisory = await start.execute(
-			{ title: "deps lane", cwd: makeRepo(repos), brief: "npm install lodash를 실행해" },
-			{ signal: new AbortController().signal },
-		);
+		const advisory = await workStart(h, {
+			title: "deps lane",
+			cwd: makeRepo(repos),
+			brief: "npm install lodash를 실행해",
+		});
 		await h.settle();
 		expect(asked).toHaveLength(0);
 		expect(advisory).toContain("위험 검사: advisory (package_install)");
 		expect(h.store.listLanes()).toHaveLength(2);
-		h.close();
 	});
 
 	test("concurrent starts of the same key: the second is refused before its owner is asked (r38 F6)", async () => {
@@ -860,12 +770,7 @@ describe("lane start and registry", () => {
 				return approved;
 			},
 		});
-		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
-		const run = () =>
-			start.execute(
-				{ title: "race lane", cwd: repo, brief: "git reset --hard HEAD~1 을 실행해" },
-				{ signal: new AbortController().signal },
-			);
+		const run = () => workStart(h, { title: "race lane", cwd: repo, brief: HARD_RESET });
 		const first = run();
 		await askedOnce;
 		await expect(run()).rejects.toThrow("같은 레인을 시작하는 중입니다");
@@ -875,43 +780,30 @@ describe("lane start and registry", () => {
 		await h.settle();
 		expect(h.store.listLanes()).toHaveLength(1);
 		expect(reply).toContain("위험 검사: high_risk 승인됨 (git_reset_hard)");
-		h.close();
 	});
 
 	test("risk floor: a keyword past the 16k cut still raises the floor (the floor reads the full brief)", async () => {
 		const h = harness();
-		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
 		const brief = `${"가".repeat(16_000)} 결제 시스템을 마이그레이션합니다`;
-		const reply = await start.execute(
-			{ title: "long spec", cwd: makeRepo(repos), brief, risk: "L1" },
-			{ signal: new AbortController().signal },
-		);
+		const reply = await workStart(h, { title: "long spec", cwd: makeRepo(repos), brief, risk: "L1" });
 		await h.settle();
 		expect(h.store.listLanes()[0]?.meta.risk).toBe("L3");
 		expect(reply).toContain("위험등급을 L1→L3으로 올렸습니다(키워드: 결제, 마이그레이션).");
 		// The review copy is still the cut one: only the floor reads the full brief.
 		expect(h.store.listLanes()[0]?.meta.brief ?? "").not.toContain("결제");
-		h.close();
 	});
 
 	test("bad input is refused with a message and creates nothing", async () => {
 		const h = harness();
-		await expect(h.manager.start({ title: "  ", cwd: cwdOf(), channel: CHANNEL })).rejects.toBeInstanceOf(
-			LaneInputError,
-		);
-		await expect(h.manager.start({ title: "x", cwd: "relative", channel: CHANNEL })).rejects.toThrow("절대경로");
-		await expect(h.manager.start({ title: "x", cwd: join(home.dir, "nope"), channel: CHANNEL })).rejects.toThrow(
-			"없습니다",
-		);
+		await expect(startLane(h, "  ")).rejects.toBeInstanceOf(LaneInputError);
+		await expect(startLane(h, "x", { cwd: "relative" })).rejects.toThrow("절대경로");
+		await expect(startLane(h, "x", { cwd: join(home.dir, "nope") })).rejects.toThrow("없습니다");
 		expect(h.store.listLanes()).toEqual([]);
 		expect(h.transport.posts()).toEqual([]);
-		h.close();
 	});
 
 	test("registry transitions are validated", async () => {
-		const h = harness();
-		const lane = await h.manager.start({ title: "t", cwd: cwdOf(), channel: CHANNEL });
-		await h.settle();
+		const { h, lane } = await startedLane("t");
 		expect(() => h.store.transitionLane(lane.name, "closed", { event: "x" })).toThrow("invalid_transition");
 		h.store.transitionLane(lane.name, "done-claimed", { event: "claim" });
 		h.store.transitionLane(lane.name, "closed", { event: "closed", sha: SHA });
@@ -924,7 +816,6 @@ describe("lane start and registry", () => {
 			"closed",
 			"reopened",
 		]);
-		h.close();
 	});
 });
 
@@ -932,20 +823,14 @@ describe("concurrent lane cap", () => {
 	test("the default cap is 4: the fifth start is refused with a clear message", async () => {
 		expect(DEFAULT_MAX_LANES).toBe(4);
 		const h = harness();
-		const cwds = [cwdOf(), makeRepo(repos), makeRepo(repos), makeRepo(repos), makeRepo(repos)];
-		for (let n = 0; n < 4; n += 1) {
-			const cwd = cwds[n];
-			if (cwd === undefined) throw new Error("test needs five cwds");
-			await h.manager.start({ title: `lane ${n + 1}`, cwd, channel: CHANNEL });
+		for (const [n, cwd] of [cwdOf(), makeRepo(repos), makeRepo(repos), makeRepo(repos)].entries()) {
+			await startLane(h, `lane ${n + 1}`, { cwd });
 		}
-		const fifth = cwds[4];
-		if (fifth === undefined) throw new Error("test needs five cwds");
-		const refused = await h.manager.start({ title: "lane 5", cwd: fifth, channel: CHANNEL }).catch((e: unknown) => e);
+		const refused = await startLane(h, "lane 5", { cwd: makeRepo(repos) }).catch((e: unknown) => e);
 		expect(refused).toBeInstanceOf(LaneCapError);
 		expect(String((refused as Error).message)).toContain("상한(4개)");
 		expect(h.store.listLanes()).toHaveLength(4);
 		expect(h.transport.posts((text) => text.includes("lane 5"))).toEqual([]);
-		h.close();
 	});
 
 	test("simultaneous starts cannot exceed the cap, and a closed lane frees its slot", async () => {
@@ -961,33 +846,29 @@ describe("concurrent lane cap", () => {
 		const first = h.store.listLanes()[0];
 		if (!first) throw new Error("no lane");
 		commitMore(first.cwd);
-		await h.manager.claimDone(first.originKey, { repo: first.cwd, commit: "HEAD", summary: "s" });
+		await claimHead(h, first);
 		expect(h.store.getLane(first.name)?.status).toBe("closed");
 		await h.manager.start({ title: "after", cwd: first.meta.repo ?? "", channel: CHANNEL });
 		expect(h.store.countOpenLanes()).toBe(2);
 		await h.settle();
-		h.close();
 	});
 });
 
 describe("several lanes on one repository (each in its own worktree; no workspace lease)", () => {
 	test("a second start on the same repository, and one on its sub path, run beside the first; a parent outside git is refused", async () => {
-		const repo = makeRepo(repos);
+		const repo = cwdOf();
 		mkdirSync(join(repo, "pkg"));
 		const h = harness();
-		const first = await h.manager.start({ title: "first", cwd: repo, channel: CHANNEL });
-		const second = await h.manager.start({ title: "second", cwd: repo, channel: CHANNEL });
-		const sub = await h.manager.start({ title: "sub", cwd: join(repo, "pkg"), channel: CHANNEL });
+		const first = await startLane(h, "first");
+		const second = await startLane(h, "second");
+		const sub = await startLane(h, "sub", { cwd: join(repo, "pkg") });
 		await h.settle();
 		expect(h.store.listLanes().map((lane) => lane.status)).toEqual(["working", "working", "working"]);
 		expect(new Set([first.meta.worktree, second.meta.worktree, sub.meta.worktree]).size).toBe(3);
 		expect(sub.cwd).toBe(join(sub.meta.worktree ?? "", "pkg"));
 		// The temp directory above the repository is not inside any git repository.
-		await expect(h.manager.start({ title: "outer", cwd: dirname(repo), channel: CHANNEL })).rejects.toBeInstanceOf(
-			LaneInputError,
-		);
+		await expect(startLane(h, "outer", { cwd: dirname(repo) })).rejects.toBeInstanceOf(LaneInputError);
 		expect(h.store.listLanes()).toHaveLength(3);
-		h.close();
 	});
 
 	test("two lanes on different repositories run side by side", async () => {
@@ -997,39 +878,30 @@ describe("several lanes on one repository (each in its own worktree; no workspac
 		await h.settle();
 		expect(h.store.listLanes().map((lane) => lane.status)).toEqual(["working", "working"]);
 		expect(a.cwd).not.toBe(b.cwd);
-		h.close();
 	});
 
 	test("two starts racing on the same repository both start, in different worktrees", async () => {
-		const repo = makeRepo(repos);
 		const h = harness();
-		const results = await Promise.allSettled([
-			h.manager.start({ title: "r1", cwd: repo, channel: CHANNEL }),
-			h.manager.start({ title: "r2", cwd: repo, channel: CHANNEL }),
-		]);
+		const results = await Promise.allSettled([startLane(h, "r1"), startLane(h, "r2")]);
 		expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
 		const worktrees = h.store.listLanes().map((lane) => lane.meta.worktree);
 		expect(new Set(worktrees).size).toBe(2);
 		await h.settle();
-		h.close();
 	});
 });
 
 describe("done claims are verified by the core", () => {
-	test("clean repo + existing commit: lane closed with the sha, root and status become 🔍 (waiting for its merge), child stops after its turn", async () => {
-		const repo = makeRepo(repos);
-		const h = harness();
-		const lane = await h.manager.start({ title: "readme-line", cwd: repo, channel: CHANNEL });
-		const wt = lane.cwd;
-		await h.settle();
+	test("clean repo + existing commit: lane closed with the sha, root and status become 🔍 (waiting for its merge), child stays up after its turn", async () => {
+		const { h, lane, wt, thread: rootTs } = await startedLane("readme-line");
 		const driver = h.drivers.get(lane.originKey);
 		if (!driver) throw new Error("no driver");
-		const stopped = Promise.withResolvers<void>();
-		driver.onExit(() => stopped.resolve());
-		const rootTs = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
+		let exited = false;
+		driver.onExit(() => {
+			exited = true;
+		});
 
 		commitMore(wt);
-		const text = await h.manager.claimDone(lane.originKey, { repo: wt, commit: "HEAD", summary: "added a line" });
+		const text = await claimHead(h, lane, "added a line");
 		await h.settle();
 		const head = git(wt, "rev-parse", "HEAD");
 		expect(text).toContain(head);
@@ -1040,24 +912,19 @@ describe("done claims are verified by the core", () => {
 		// Closed is not merged yet: ✅ comes with the landing (test/lane-land.test.ts).
 		expect(h.updates(rootTs).at(-1)).toBe("🔍 readme-line");
 		expect(h.updates(lane.meta.statusTs ?? "").at(-1)).toBe("🔍 readme-line · 머지 대기");
-		// The turn that made the claim is still running: the child lives until it has reported.
+		// The child outlives the closing turn: a landing sent back to work resumes it on a warm prompt cache.
 		expect(h.router.mailbox(lane.originKey).state.driverRunning).toBe(true);
 		driver.release();
-		await stopped.promise;
-		expect(h.router.mailbox(lane.originKey).state.driverRunning).toBe(false);
-		h.close();
+		await h.settle();
+		expect(h.router.mailbox(lane.originKey).state.driverRunning).toBe(true);
+		expect(exited).toBe(false);
 	});
 
 	test("uncommitted work -> not-done with reasons steered into the lane; root stays 🔄", async () => {
-		const repo = makeRepo(repos);
-		const h = harness();
-		const lane = await h.manager.start({ title: "dirty", cwd: repo, channel: CHANNEL });
-		const wt = lane.cwd;
-		await h.settle();
+		const { h, lane, wt, thread: rootTs, steers } = await startedLane("dirty");
 		writeFileSync(join(wt, "README.md"), "hello\nnew line\n");
-		const rootTs = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
 
-		const text = await h.manager.claimDone(lane.originKey, { repo: wt, commit: "HEAD", summary: "done?" });
+		const text = await claimHead(h, lane, "done?");
 		await h.settle();
 		expect(text).toContain("[not-done]");
 		expect(text).toContain("uncommitted changes");
@@ -1066,10 +933,9 @@ describe("done claims are verified by the core", () => {
 		expect(after?.history.at(-1)?.event).toBe("not_done");
 		expect(after?.history.at(-1)?.detail).toContain("README.md");
 		expect(h.updates(rootTs)).not.toContain("✅ dirty");
-		const steers = h.drivers.get(lane.originKey)?.calls.filter((call) => call.startsWith("steer:")) ?? [];
-		expect(steers).toHaveLength(1);
-		expect(steers[0]).toContain("not-done");
-		expect(steers[0]).toContain("README.md");
+		expect(steers()).toHaveLength(1);
+		expect(steers()[0]).toContain("not-done");
+		expect(steers()[0]).toContain("README.md");
 		// Never closes by itself, however long it waits.
 		h.advance(CLAIM_GRACE_MS * 10);
 		await h.manager.tick();
@@ -1077,26 +943,18 @@ describe("done claims are verified by the core", () => {
 
 		// Fixing it and claiming again closes.
 		git(wt, "commit", "-q", "-am", "add line");
-		await h.manager.claimDone(lane.originKey, { repo: wt, commit: "HEAD", summary: "now committed" });
+		await claimHead(h, lane, "now committed");
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
 		expect(h.store.getLane(lane.name)?.meta.sha).toBe(git(wt, "rev-parse", "HEAD"));
-		h.close();
 	});
 
 	test("frozen: a not-done verdict is not steered into the running lane (lane_send_held_frozen); after unfreeze the next one is", async () => {
-		const repo = makeRepo(repos);
 		const state: { value: { since: string; reason: string; by: string } | undefined } = { value: undefined };
-		const h = harness({ frozen: () => state.value });
-		const lane = await h.manager.start({ title: "held", cwd: repo, channel: CHANNEL });
-		const wt = lane.cwd;
-		await h.settle();
+		const { h, lane, wt, steers } = await startedLane("held", { frozen: () => state.value });
 		writeFileSync(join(wt, "README.md"), "hello\nnew line\n");
-		const steers = () => h.drivers.get(lane.originKey)?.calls.filter((call) => call.startsWith("steer:")) ?? [];
 
 		state.value = { since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" };
-		expect(await h.manager.claimDone(lane.originKey, { repo: wt, commit: "HEAD", summary: "done?" })).toContain(
-			"[not-done]",
-		);
+		expect(await claimHead(h, lane, "done?")).toContain("[not-done]");
 		await h.settle();
 		expect(steers()).toHaveLength(0);
 		expect(h.logs.some((line) => line.includes("event=lane_send_held_frozen") && line.includes("lane=held"))).toBe(
@@ -1105,25 +963,18 @@ describe("done claims are verified by the core", () => {
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
 
 		state.value = undefined;
-		await h.manager.claimDone(lane.originKey, { repo: wt, commit: "HEAD", summary: "done now?" });
+		await claimHead(h, lane, "done now?");
 		await h.settle();
 		expect(steers()).toHaveLength(1);
 		expect(steers()[0]).toContain("not-done");
-		h.close();
 	});
 
 	test("a not-done steer that never lands posts the reasons to the thread (r41 F1)", async () => {
-		const repo = makeRepo(repos);
-		const h = harness({ routeFails: (record) => record.platformMessageId.includes(":not-done:") });
-		const lane = await h.manager.start({ title: "held", cwd: repo, channel: CHANNEL });
-		const wt = lane.cwd;
-		await h.settle();
+		const routeFails = (record: InboundRecord) => record.platformMessageId.includes(":not-done:");
+		const { h, lane, wt, steers } = await startedLane("held", { routeFails });
 		writeFileSync(join(wt, "README.md"), "hello\nnew line\n");
-		const steers = () => h.drivers.get(lane.originKey)?.calls.filter((call) => call.startsWith("steer:")) ?? [];
 
-		expect(await h.manager.claimDone(lane.originKey, { repo: wt, commit: "HEAD", summary: "done?" })).toContain(
-			"[not-done]",
-		);
+		expect(await claimHead(h, lane, "done?")).toContain("[not-done]");
 		await h.settle();
 		expect(steers()).toHaveLength(0);
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
@@ -1134,42 +985,30 @@ describe("done claims are verified by the core", () => {
 		expect(warnings).toHaveLength(1);
 		expect(warnings[0]?.content).toContain("README.md");
 		expect(h.logs.some((line) => line.includes("lane_notdone_send_failed"))).toBe(true);
-		h.close();
 	});
 
 	test("frozen: the core's deferred claim verdict waits out the freeze, then steers once after unfreeze", async () => {
 		const state: { value: { since: string; reason: string; by: string } | undefined } = { value: undefined };
-		let verifyCalls = 0;
-		const verify = async (): Promise<VerifyResult> => {
-			verifyCalls += 1;
-			if (verifyCalls === 1) throw new Error("git busy");
-			return { ok: false, reasons: ["uncommitted changes: README.md"] };
-		};
-		const h = harness({ frozen: () => state.value, verify });
-		const lane = await h.manager.start({ title: "graced", cwd: cwdOf(), channel: CHANNEL });
-		await h.settle();
-		const steers = () => h.drivers.get(lane.originKey)?.calls.filter((call) => call.startsWith("steer:")) ?? [];
+		const { verify, calls } = flakyVerify({ ok: false, reasons: ["uncommitted changes: README.md"] });
+		const { h, lane, steers } = await startedLane("graced", { frozen: () => state.value, verify });
 
 		// The first check cannot run: the claim stays pending for the core's later verdict.
-		expect(await h.manager.claimDone(lane.originKey, { repo: cwdOf(), commit: "HEAD", summary: "done?" })).toContain(
-			"검증을 지금 끝내지 못했습니다",
-		);
+		expect(await claimHead(h, lane, "done?", cwdOf())).toContain("검증을 지금 끝내지 못했습니다");
 		state.value = { since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" };
 		h.advance(CLAIM_GRACE_MS);
 		await h.manager.tick();
 		await h.settle();
-		expect(verifyCalls).toBe(1);
+		expect(calls()).toBe(1);
 		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
 		expect(steers()).toHaveLength(0);
 
 		state.value = undefined;
 		await h.manager.tick();
 		await h.settle();
-		expect(verifyCalls).toBe(2);
+		expect(calls()).toBe(2);
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
 		expect(steers()).toHaveLength(1);
 		expect(steers()[0]).toContain("uncommitted changes");
-		h.close();
 	});
 
 	test("frozen while the core's deferred verify runs: the claim stays pending and unfreeze still steers (R4)", async () => {
@@ -1182,11 +1021,8 @@ describe("done claims are verified by the core", () => {
 			if (verifyCalls === 2) state.value = { since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" };
 			return { ok: false, reasons: ["uncommitted changes: README.md"] };
 		};
-		const h = harness({ frozen: () => state.value, verify });
-		const lane = await h.manager.start({ title: "midfreeze", cwd: cwdOf(), channel: CHANNEL });
-		await h.settle();
-		const steers = () => h.drivers.get(lane.originKey)?.calls.filter((call) => call.startsWith("steer:")) ?? [];
-		await h.manager.claimDone(lane.originKey, { repo: cwdOf(), commit: "HEAD", summary: "done?" });
+		const { h, lane, steers } = await startedLane("midfreeze", { frozen: () => state.value, verify });
+		await claimHead(h, lane, "done?", cwdOf());
 
 		h.advance(CLAIM_GRACE_MS);
 		await h.manager.tick();
@@ -1201,118 +1037,74 @@ describe("done claims are verified by the core", () => {
 		expect(verifyCalls).toBe(3);
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
 		expect(steers()).toHaveLength(1);
-		h.close();
 	});
 
 	test("a claimed commit that does not exist is not-done", async () => {
-		const repo = makeRepo(repos);
-		const h = harness();
-		const lane = await h.manager.start({ title: "ghost", cwd: repo, channel: CHANNEL });
-		const wt = lane.cwd;
-		await h.settle();
+		const { h, lane, wt } = await startedLane("ghost");
 		const text = await h.manager.claimDone(lane.originKey, { repo: wt, commit: "1234567", summary: "s" });
 		expect(text).toContain("does not exist");
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
-		h.close();
 	});
 
 	test("the lane records its starting commit; claiming it again is not-done (no_new_commit) until work is committed", async () => {
-		const repo = makeRepo(repos);
-		const base = git(repo, "rev-parse", "HEAD");
-		const h = harness();
-		const lane = await h.manager.start({ title: "no-op", cwd: repo, channel: CHANNEL });
-		const wt = lane.cwd;
-		await h.settle();
+		const base = git(cwdOf(), "rev-parse", "HEAD");
+		const { h, lane, wt } = await startedLane("no-op");
 		expect(h.store.getLane(lane.name)?.meta.baseSha).toBe(base);
-		const text = await h.manager.claimDone(lane.originKey, { repo: wt, commit: "HEAD", summary: "nothing" });
+		const text = await claimHead(h, lane, "nothing");
 		expect(text).toContain("no_new_commit");
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
 		commitMore(wt);
-		await h.manager.claimDone(lane.originKey, { repo: wt, commit: "HEAD", summary: "now real" });
+		await claimHead(h, lane, "now real");
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
-		h.close();
 	});
 
 	test("5-minute rule (fake clock): a claim whose check could not run is judged after 5 minutes and closes only if it passes", async () => {
-		let calls = 0;
-		const h = harness({
-			verify: async () => {
-				calls += 1;
-				if (calls === 1) throw new Error("git unavailable");
-				return { ok: true, sha: SHA };
-			},
-		});
-		const lane = await h.manager.start({ title: "slow", cwd: cwdOf(), channel: CHANNEL });
-		await h.settle();
-		const text = await h.manager.claimDone(lane.originKey, { repo: cwdOf(), commit: "HEAD", summary: "s" });
+		const { verify, calls } = flakyVerify({ ok: true, sha: SHA });
+		const { h, lane } = await startedLane("slow", { verify });
+		const text = await claimHead(h, lane, "s", cwdOf());
 		expect(text).toContain("5분");
 		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
 
 		h.advance(CLAIM_GRACE_MS - 1);
 		await h.manager.tick();
 		await h.manager.settledInBackground();
-		expect(calls).toBe(1);
+		expect(calls()).toBe(1);
 		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
 
 		h.advance(1);
 		await h.manager.tick();
 		await h.manager.settledInBackground();
-		expect(calls).toBe(2);
+		expect(calls()).toBe(2);
 		expect(h.store.getLane(lane.name)).toMatchObject({ status: "closed", meta: { sha: SHA } });
-		h.close();
 	});
 
 	test("5-minute rule: when the late check fails the lane becomes not-done, never closed", async () => {
-		let calls = 0;
-		const h = harness({
-			verify: async () => {
-				calls += 1;
-				if (calls === 1) throw new Error("git unavailable");
-				return { ok: false, reasons: ["uncommitted changes in /x (1 path): a.txt"] };
-			},
-		});
-		const lane = await h.manager.start({ title: "late-fail", cwd: cwdOf(), channel: CHANNEL });
-		await h.settle();
-		await h.manager.claimDone(lane.originKey, { repo: cwdOf(), commit: "HEAD", summary: "s" });
+		const { verify } = flakyVerify({ ok: false, reasons: ["uncommitted changes in /x (1 path): a.txt"] });
+		const { h, lane, steers } = await startedLane("late-fail", { verify });
+		await claimHead(h, lane, "s", cwdOf());
 		h.advance(CLAIM_GRACE_MS);
 		await h.manager.tick();
 		await h.settle();
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
-		expect(
-			h.drivers.get(lane.originKey)?.calls.some((call) => call.startsWith("steer:") && call.includes("a.txt")),
-		).toBe(true);
-		h.close();
+		expect(steers().some((call) => call.includes("a.txt"))).toBe(true);
 	});
 
 	test("an owner message answers a pending claim: it does not auto-close afterwards", async () => {
-		let calls = 0;
-		const h = harness({
-			verify: async () => {
-				calls += 1;
-				if (calls === 1) throw new Error("git unavailable");
-				return { ok: true, sha: SHA };
-			},
-		});
-		const lane = await h.manager.start({ title: "answered", cwd: cwdOf(), channel: CHANNEL });
-		await h.settle();
-		await h.manager.claimDone(lane.originKey, { repo: cwdOf(), commit: "HEAD", summary: "s" });
+		const { verify, calls } = flakyVerify({ ok: true, sha: SHA });
+		const { h, lane } = await startedLane("answered", { verify });
+		await claimHead(h, lane, "s", cwdOf());
 		const pending = h.store.getLane(lane.name);
 		if (!pending) throw new Error("no lane");
 		h.manager.onOwnerMessage(pending);
 		expect(h.store.getLane(lane.name)?.status).toBe("working");
 		h.advance(CLAIM_GRACE_MS * 2);
 		await h.manager.tick();
-		expect(calls).toBe(1);
+		expect(calls()).toBe(1);
 		expect(h.store.getLane(lane.name)?.status).toBe("working");
-		h.close();
 	});
 
 	test("lane host tools: claim_done and lane_progress run through the manager; input is validated", async () => {
-		const repo = makeRepo(repos);
-		const h = harness();
-		const lane = await h.manager.start({ title: "tools", cwd: repo, channel: CHANNEL });
-		const wt = lane.cwd;
-		await h.settle();
+		const { h, lane, wt } = await startedLane("tools");
 		const tools = buildLaneTools(h.manager, lane.originKey);
 		expect(tools.map((tool) => tool.name)).toEqual(["jabbu_lane_progress", "jabbu_claim_done"]);
 		const signal = new AbortController().signal;
@@ -1336,22 +1128,18 @@ describe("done claims are verified by the core", () => {
 		).toStartWith("claim not recorded: leftovers는");
 		commitMore(wt);
 		expect(await claim?.execute({ repo: wt, commit: "HEAD", summary: "s" }, { signal })).toContain("검증 통과");
-		h.close();
 	});
 });
 
 describe("closed lane follow-up: a question keeps it closed, `!reopen` reopens", () => {
-	async function closedLane(h: Harness, repo: string) {
-		const lane = await h.manager.start({ title: "followup", cwd: repo, channel: CHANNEL });
-		const wt = lane.cwd;
-		await h.settle();
-		commitMore(wt);
-		expect(await h.manager.claimDone(lane.originKey, { repo: wt, commit: "HEAD", summary: "s" })).toContain(
-			"검증 통과",
-		);
+	/** A harness with lane `followup` closed by a verified claim of a new commit. */
+	async function closedLane() {
+		const { h, lane } = await startedLane("followup");
+		commitMore(lane.cwd);
+		expect(await claimHead(h, lane)).toContain("검증 통과");
 		const closed = h.store.getLane(lane.name);
 		if (closed?.status !== "closed") throw new Error("lane did not close");
-		return closed;
+		return { h, closed };
 	}
 
 	test("`!reopen` is the whole first word only", () => {
@@ -1364,9 +1152,7 @@ describe("closed lane follow-up: a question keeps it closed, `!reopen` reopens",
 	});
 
 	test("an owner question in a closed lane records owner_question and leaves the lane closed", async () => {
-		const repo = makeRepo(repos);
-		const h = harness();
-		const closed = await closedLane(h, repo);
+		const { h, closed } = await closedLane();
 		h.manager.onOwnerMessage(closed, "이 커밋에서 왜 README를 바꿨어?");
 		const after = h.store.getLane(closed.name);
 		expect(after?.status).toBe("closed");
@@ -1374,13 +1160,10 @@ describe("closed lane follow-up: a question keeps it closed, `!reopen` reopens",
 		expect(after?.history.map((entry) => entry.event)).not.toContain("reopened");
 		expect(after?.meta.sha).toBe(closed.meta.sha);
 		await h.settle();
-		h.close();
 	});
 
 	test("`!reopen <지시>` reopens from the closing sha; only a new commit and claim_done close it again", async () => {
-		const repo = makeRepo(repos);
-		const h = harness();
-		const closed = await closedLane(h, repo);
+		const { h, closed } = await closedLane();
 		const wt = closed.cwd;
 		const closedSha = closed.meta.sha;
 		h.manager.onOwnerMessage(closed, "!reopen 고쳐줘");
@@ -1389,26 +1172,19 @@ describe("closed lane follow-up: a question keeps it closed, `!reopen` reopens",
 		expect(reopened?.history.at(-1)?.event).toBe("reopened");
 		expect(reopened?.meta.baseSha).toBe(closedSha);
 		// The usual check still applies: no commit after the closing sha is not done.
-		expect(await h.manager.claimDone(closed.originKey, { repo: wt, commit: "HEAD", summary: "s" })).toContain(
-			"[not-done]",
-		);
+		expect(await claimHead(h, closed)).toContain("[not-done]");
 		expect(h.store.getLane(closed.name)?.status).toBe("not-done");
 		commitMore(wt);
-		expect(await h.manager.claimDone(closed.originKey, { repo: wt, commit: "HEAD", summary: "s" })).toContain(
-			"검증 통과",
-		);
+		expect(await claimHead(h, closed)).toContain("검증 통과");
 		const again = h.store.getLane(closed.name);
 		expect(again?.status).toBe("closed");
 		expect(again?.meta.sha).toBe(git(wt, "rev-parse", "HEAD"));
 		expect(again?.meta.sha).not.toBe(closedSha);
 		await h.settle();
-		h.close();
 	});
 
 	test("on a closed lane, claim_done and lane_progress change nothing and point to `!reopen`", async () => {
-		const repo = makeRepo(repos);
-		const h = harness();
-		const closed = await closedLane(h, repo);
+		const { h, closed } = await closedLane();
 		const wt = closed.cwd;
 		const [progress, claim] = buildLaneTools(h.manager, closed.originKey);
 		const signal = new AbortController().signal;
@@ -1420,23 +1196,14 @@ describe("closed lane follow-up: a question keeps it closed, `!reopen` reopens",
 		expect(after?.history).toEqual(closed.history);
 		expect(after?.meta.sha).toBe(closed.meta.sha);
 		await h.settle();
-		h.close();
 	});
 });
 
 describe("lane progress evidence", () => {
 	const sha256 = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
 
-	async function startedLane() {
-		const h = harness();
-		const lane = await h.manager.start({ title: "proof", cwd: cwdOf(), channel: CHANNEL });
-		await h.settle();
-		const worktree = lane.meta.worktree ?? "";
-		return { h, lane, worktree };
-	}
-
 	test("a worktree file is recorded with its sha256 (relative or absolute path); a report without usable evidence is not", async () => {
-		const { h, lane, worktree } = await startedLane();
+		const { h, lane, wt: worktree } = await startedLane("proof");
 		mkdirSync(join(worktree, "logs"));
 		writeFileSync(join(worktree, "logs", "run.txt"), "green\n");
 		expect(await h.manager.progress(lane.originKey, "relative", { evidence: { file: "logs/run.txt" } })).toBe(
@@ -1465,11 +1232,10 @@ describe("lane progress evidence", () => {
 			expect(reply).toContain(reason);
 		}
 		expect(h.store.getLane(lane.name)).toEqual(before);
-		h.close();
 	});
 
 	test("a file over the evidence cap is refused, not hashed", async () => {
-		const { h, lane, worktree } = await startedLane();
+		const { h, lane, wt: worktree } = await startedLane("proof");
 		writeFileSync(join(worktree, "huge.log"), Buffer.alloc(MAX_EVIDENCE_FILE_BYTES + 1, "x"));
 		const reply = await h.manager.progress(lane.originKey, "suite green", { evidence: { file: "huge.log" } });
 		expect(reply).toStartWith("progress not recorded: ");
@@ -1477,11 +1243,10 @@ describe("lane progress evidence", () => {
 			`evidence.file is too large: huge.log (${MAX_EVIDENCE_FILE_BYTES + 1} bytes, max ${MAX_EVIDENCE_FILE_BYTES})`,
 		);
 		expect(h.store.getLane(lane.name)?.meta.milestone).toBeUndefined();
-		h.close();
 	});
 
 	test("a symbolic link (the file or a directory on its way) is refused", async () => {
-		const { h, lane, worktree } = await startedLane();
+		const { h, lane, wt: worktree } = await startedLane("proof");
 		const outside = mkdtempSync(join(tmpdir(), "jabbu-evidence-"));
 		repos.push(outside);
 		writeFileSync(join(outside, "secret.txt"), "s");
@@ -1492,11 +1257,10 @@ describe("lane progress evidence", () => {
 			expect(reply).toStartWith("progress not recorded: ");
 		}
 		expect(h.store.getLane(lane.name)?.meta.milestone).toBeUndefined();
-		h.close();
 	});
 
 	test("needsOwner is a question: taken without evidence, a valid file is still recorded", async () => {
-		const { h, lane, worktree } = await startedLane();
+		const { h, lane, wt: worktree } = await startedLane("proof");
 		expect(await h.manager.progress(lane.originKey, "어느 쪽으로 할까요?", { needsOwner: true })).toBe(
 			"progress recorded",
 		);
@@ -1507,15 +1271,12 @@ describe("lane progress evidence", () => {
 		writeFileSync(join(worktree, "q.txt"), "q");
 		await h.manager.progress(lane.originKey, "근거 있는 질문", { needsOwner: true, evidence: { file: "q.txt" } });
 		expect(h.store.getLane(lane.name)?.meta.milestoneEvidence?.sha256).toBe(sha256("q"));
-		h.close();
 	});
 });
 
 describe("status message cadence", () => {
 	test("⏳ title · mm:ss is edited in place at most every 15 minutes; a milestone edits at once", async () => {
-		const h = harness();
-		const lane = await h.manager.start({ title: "cadence", cwd: cwdOf(), channel: CHANNEL });
-		await h.settle();
+		const { h, lane } = await startedLane("cadence");
 		const statusTs = lane.meta.statusTs ?? "";
 
 		h.advance(PROGRESS_INTERVAL_MS - 1000);
@@ -1537,25 +1298,18 @@ describe("status message cadence", () => {
 		h.advance(PROGRESS_INTERVAL_MS - 1000);
 		await h.manager.tick();
 		expect(h.updates(statusTs)).toHaveLength(2);
-		h.close();
 	});
 
 	test("a failed Discord edit is retried by the next tick", async () => {
-		const repo = makeRepo(repos);
-		const h = harness();
-		const lane = await h.manager.start({ title: "retry", cwd: repo, channel: CHANNEL });
-		const wt = lane.cwd;
-		await h.settle();
-		const rootTs = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
+		const { h, lane, wt, thread: rootTs } = await startedLane("retry");
 		h.transport.failNext.editMessage = [new Error("discord down")];
 		commitMore(wt);
-		await h.manager.claimDone(lane.originKey, { repo: wt, commit: "HEAD", summary: "s" });
+		await claimHead(h, lane);
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
 		expect(h.store.getLane(lane.name)?.meta.renderedRoot).toBe("🔄 retry");
 		await h.manager.tick();
 		expect(h.store.getLane(lane.name)?.meta.renderedRoot).toBe("🔍 retry");
 		expect(h.updates(rootTs).at(-1)).toBe("🔍 retry");
-		h.close();
 	});
 });
 
@@ -1580,13 +1334,9 @@ async function ticks(h: Harness, times: number): Promise<void> {
 
 describe("the thread name's state word", () => {
 	test("a closed lane's thread name is not asked for again: 10 ticks make no read and no rename", async () => {
-		const repo = makeRepo(repos);
-		const h = harness();
-		const lane = await h.manager.start({ title: "quiet", cwd: repo, channel: CHANNEL });
-		const thread = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
-		await h.settle();
-		commitMore(lane.cwd);
-		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
+		const { h, lane, wt, thread } = await startedLane("quiet");
+		commitMore(wt);
+		await claimHead(h, lane);
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
 		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("done");
 		expect(threadRenames(h, thread)).toEqual(["[done] quiet"]);
@@ -1595,15 +1345,10 @@ describe("the thread name's state word", () => {
 		await ticks(h, 10);
 		expect(threadNameReads(h, thread)).toBe(reads);
 		expect(threadRenames(h, thread)).toEqual(["[done] quiet"]);
-		h.close();
 	});
 
 	test("each state change renames the thread exactly once: working → waiting → working → done", async () => {
-		const repo = makeRepo(repos);
-		const h = harness();
-		const lane = await h.manager.start({ title: "words", cwd: repo, channel: CHANNEL });
-		const thread = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
-		await h.settle();
+		const { h, lane, wt, thread } = await startedLane("words");
 		// The lane opens its thread already named `[working] …`; the first tick records that word without a rename.
 		await ticks(h, 1);
 		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("working");
@@ -1624,19 +1369,15 @@ describe("the thread name's state word", () => {
 		expect(threadNameReads(h, thread)).toBe(reads + 1);
 		reads = threadNameReads(h, thread);
 
-		commitMore(lane.cwd);
-		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
+		commitMore(wt);
+		await claimHead(h, lane);
 		expect(threadRenames(h, thread)).toEqual(["[waiting] words", "[working] words", "[done] words"]);
 		expect(threadNameReads(h, thread)).toBe(reads + 1);
-		h.close();
 	});
 
 	test("a resume steer that never lands says so in the reply (r41 F1)", async () => {
-		const repo = makeRepo(repos);
-		const h = harness({ routeFails: (record) => record.platformMessageId.includes(":resume:") });
-		const lane = await h.manager.start({ title: "resumed", cwd: repo, channel: CHANNEL });
-		await h.settle();
-		const steers = () => h.drivers.get(lane.originKey)?.calls.filter((call) => call.startsWith("steer:")) ?? [];
+		const routeFails = (record: InboundRecord) => record.platformMessageId.includes(":resume:");
+		const { h, lane, steers } = await startedLane("resumed", { routeFails });
 		const before = steers().length;
 
 		await h.manager.pause(lane.name, "owner-message");
@@ -1649,20 +1390,15 @@ describe("the thread name's state word", () => {
 		expect(steers()).toHaveLength(before);
 		expect(h.store.getLane(lane.name)?.status).toBe("working");
 		expect(h.logs.some((line) => line.includes("lane_resume_send_failed"))).toBe(true);
-		h.close();
 	});
 
 	test("an archived thread's refusal (50083) is taken as written: the word is recorded and not asked for again", async () => {
-		const repo = makeRepo(repos);
-		const h = harness();
-		const lane = await h.manager.start({ title: "archived", cwd: repo, channel: CHANNEL });
-		const thread = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
-		await h.settle();
-		commitMore(lane.cwd);
+		const { h, lane, wt, thread } = await startedLane("archived");
+		commitMore(wt);
 		h.transport.failNext.patchChannel = [
 			new DiscordCallError("definitive", "discord_http_400:50083 Thread is archived", 400, 50083),
 		];
-		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
+		await claimHead(h, lane);
 		await h.settle();
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
 		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("done");
@@ -1672,16 +1408,12 @@ describe("the thread name's state word", () => {
 
 		await ticks(h, 10);
 		expect(threadNameReads(h, thread)).toBe(reads);
-		h.close();
 	});
 
 	test("a closed lane in an archived thread records renderedStatus on 50083 edit error and stops retrying", async () => {
-		const repo = makeRepo(repos);
-		const h = harness();
-		const lane = await h.manager.start({ title: "archived-edit", cwd: repo, channel: CHANNEL });
-		await h.settle();
-		commitMore(lane.cwd);
-		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
+		const { h, lane, wt } = await startedLane("archived-edit");
+		commitMore(wt);
+		await claimHead(h, lane);
 		await h.settle();
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
 		// Simulate an older renderedStatus format mismatch on an archived thread.
@@ -1696,14 +1428,10 @@ describe("the thread name's state word", () => {
 		expect(h.store.getLane(lane.name)?.meta.renderedStatus).not.toBe("stale-status");
 		expect(h.logs.filter((line) => line.includes("lane_render_archived"))).toHaveLength(1);
 		expect(h.logs.filter((line) => line.includes("lane_render_failed"))).toEqual([]);
-		h.close();
 	});
 
 	test("a rate-limited rename is not taken as written: Discord's Retry-After holds the ask, the tick after it sets it once", async () => {
-		const h = harness();
-		const lane = await h.manager.start({ title: "limited", cwd: cwdOf(), channel: CHANNEL });
-		const thread = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
-		await h.settle();
+		const { h, lane, thread } = await startedLane("limited");
 		await ticks(h, 1);
 		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("working");
 		h.transport.failNext.getChannel = [new DiscordRateLimitedError(60_000)];
@@ -1726,16 +1454,12 @@ describe("the thread name's state word", () => {
 		const after = threadNameReads(h, thread);
 		await ticks(h, 3);
 		expect(threadNameReads(h, thread)).toBe(after);
-		h.close();
 	});
 
 	test("a rate-limited root/status edit waits out Retry-After: one info, no warn, no retry until the cooldown ends", async () => {
-		const repo = makeRepo(repos);
-		const h = harness();
-		const lane = await h.manager.start({ title: "limited-edit", cwd: repo, channel: CHANNEL });
-		await h.settle();
-		commitMore(lane.cwd);
-		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
+		const { h, lane, wt } = await startedLane("limited-edit");
+		commitMore(wt);
+		await claimHead(h, lane);
 		await h.settle();
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
 		// Simulate an older renderedStatus format mismatch, as the archived-edit test does.
@@ -1757,20 +1481,16 @@ describe("the thread name's state word", () => {
 		const after = h.transport.calls.filter((call) => call.method === "editMessage").length;
 		await ticks(h, 3);
 		expect(h.transport.calls.filter((call) => call.method === "editMessage").length).toBe(after);
-		h.close();
 	});
 });
 
 describe("lanes on an unregistered channel (E-01)", () => {
 	/** A closed lane whose root edit failed, so a tick still owes it a draw ("🔄 off" shown, "🔍 off" due). */
 	async function closedLaneOwingADraw(): Promise<string> {
-		const repo = makeRepo(repos);
-		const first = harness();
-		const lane = await first.manager.start({ title: "off", cwd: repo, channel: CHANNEL });
-		await first.settle();
+		const { h: first, lane, wt } = await startedLane("off");
 		first.transport.failNext.editMessage = [new Error("discord down")];
-		commitMore(lane.cwd);
-		await first.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
+		commitMore(wt);
+		await claimHead(first, lane);
 		await first.settle();
 		expect(first.store.getLane(lane.name)?.meta.renderedRoot).toBe("🔄 off");
 		first.close();
@@ -1789,7 +1509,6 @@ describe("lanes on an unregistered channel (E-01)", () => {
 		expect(skipped[0]).toContain(`lane=${name}`);
 		expect(skipped[0]).toContain("reason=channel_unregistered");
 		expect(skipped[0]).toContain(`channel=${CHANNEL}`);
-		h.close();
 	});
 
 	test("the row is left alone while unregistered and drawn by the first tick after the channel registers", async () => {
@@ -1808,7 +1527,6 @@ describe("lanes on an unregistered channel (E-01)", () => {
 		await h.manager.tick();
 		expect(h.store.getLane(name)?.meta.renderedRoot).toBe("🔍 off");
 		expect(h.logs.filter((line) => line.includes("lane_render_failed"))).toEqual([]);
-		h.close();
 	});
 });
 
@@ -2010,16 +1728,14 @@ describe("lanes inside the daemon", () => {
 
 const NUDGE_ACCEPTANCE = ['README 한 줄 [check: command ["bun","test"]]', "문서 갱신"];
 
-async function startLane(h: LaneHarness, title: string, acceptance?: string[]) {
+/** A lane harness over `extra` (closed after the test) with lane `title` of `NUDGE_ACCEPTANCE` started and settled. */
+async function nudgeLane(title: string, extra: LaneHarnessExtra = {}) {
+	const h = laneHarness(home.dir, extra);
+	closers.push(h);
 	h.transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-	const lane = await h.manager.start({
-		title,
-		cwd: makeRepo(repos),
-		channel: CHANNEL,
-		...(acceptance === undefined ? {} : { acceptance }),
-	});
+	const lane = await startLane(h, title, { acceptance: NUDGE_ACCEPTANCE });
 	await h.settle();
-	return lane;
+	return { h, lane };
 }
 
 /** Ends the lane's held turn normally; resolves once the manager handled the end and whatever it routed. */
@@ -2033,8 +1749,7 @@ async function endTurn(h: LaneHarness, driver: FakeOmpDriver | undefined) {
 
 describe("lane todos (set_todos)", () => {
 	test("AC-1/AC-4: the first turn of a new lane plants the criteria then the wrap-up, once, before its prompt", async () => {
-		const h = laneHarness(home.dir);
-		const lane = await startLane(h, "todos", NUDGE_ACCEPTANCE);
+		const { h, lane } = await nudgeLane("todos");
 		const driver = h.drivers.get(lane.originKey);
 		expect(driver?.calls.slice(0, 3)).toEqual(["openSession", "setTodos", expect.stringMatching(/^prompt:/)]);
 		expect(driver?.todos).toEqual([
@@ -2059,7 +1774,6 @@ describe("lane todos (set_todos)", () => {
 		const prompt = h.prompts(lane.originKey)[0] ?? "";
 		expect(prompt).toContain("수락기준:");
 		expect(prompt).toContain("- AC-1: README 한 줄");
-		h.close();
 	});
 
 	test("AC-1: without criteria only the wrap-up phase; every task is pending", () => {
@@ -2080,7 +1794,7 @@ describe("lane todos (set_todos)", () => {
 	test("AC-4: a refused set_todos is a warning only — the first prompt still goes out", async () => {
 		const drivers = new Map<string, FakeOmpDriver>();
 		const sessions = new FakeSessionStore();
-		const h = laneHarness(home.dir, {
+		const { h, lane } = await nudgeLane("plant-fail", {
 			driver: (origin, sessionDir) => {
 				const driver = new FakeOmpDriver({
 					sessionDir,
@@ -2092,12 +1806,10 @@ describe("lane todos (set_todos)", () => {
 				return driver;
 			},
 		});
-		const lane = await startLane(h, "plant-fail", NUDGE_ACCEPTANCE);
 		const driver = drivers.get(lane.originKey);
 		expect(driver?.calls.filter((call) => call === "setTodos")).toHaveLength(1);
 		expect(driver?.calls.some((call) => call.startsWith("prompt:") && call.includes("수락기준:"))).toBe(true);
 		expect(h.logs.some((line) => line.includes("lane_set_todos_failed"))).toBe(true);
-		h.close();
 	});
 
 	test("AC-4: the agy driver accepts set_todos without doing anything and logs it", async () => {
@@ -2118,17 +1830,14 @@ describe("lane todos (set_todos)", () => {
 
 describe("lane turn end without a done claim", () => {
 	test("AC-2: the core sends nothing: no nudge prompt, no nudge row, no lane history entry", async () => {
-		const h = laneHarness(home.dir);
-		const lane = await startLane(h, "no-nudge", NUDGE_ACCEPTANCE);
-		const driver = h.drivers.get(lane.originKey);
-		await endTurn(h, driver);
+		const { h, lane } = await nudgeLane("no-nudge");
+		await endTurn(h, h.drivers.get(lane.originKey));
 		expect(h.prompts(lane.originKey).filter((call) => call.includes("[자동 재촉"))).toHaveLength(0);
 		expect(h.store.listInbound().filter((row) => row.platformMessageId.startsWith(`lane:${lane.name}:nudge:`))).toEqual(
 			[],
 		);
 		expect(h.store.getLane(lane.name)?.history.some((entry) => entry.event.includes("nudge"))).toBe(false);
 		expect(h.store.getLane(lane.name)?.status).toBe("working");
-		h.close();
 	});
 });
 

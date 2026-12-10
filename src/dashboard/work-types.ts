@@ -23,7 +23,7 @@ export function extractRepoName(repo: string | null | undefined, cwd: string): s
 export function originLabel(originKey: string | null, channelNames?: Record<string, string>): string | null {
 	if (originKey === null) return null;
 	const ref = parseChatOrigin(originKey);
-	if (ref?.kind === "dm") return ref.platform === "web" ? "웹 대화" : "DM";
+	if (ref?.kind === "dm") return "DM";
 	const channel = /^(slack|discord)\/ch\/([^/]+)(\/t\/[^/]+)?$/.exec(originKey);
 	if (channel === null) return originKey;
 	const named = channel[2] ? channelNames?.[channel[2]] : undefined;

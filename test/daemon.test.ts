@@ -5,7 +5,7 @@ import type { ChannelBinding } from "../src/channel/adapter";
 import { REDELIVERED_PREFIX } from "../src/channel/text";
 import { openBotStore } from "../src/core/origin";
 import { crashHook } from "../src/crash";
-import { Daemon } from "../src/daemon/daemon";
+import type { Daemon } from "../src/daemon/daemon";
 import { PENDING_ALERT_AFTER } from "../src/daemon/daemon-constants";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { callDaemon } from "../src/daemon/ipc";
@@ -17,6 +17,7 @@ import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { readSweepHeartbeat, SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
 import { redact } from "../src/redact";
+import type { DispatchInput } from "../src/store/db-claim";
 import { acceptanceItems } from "../src/tasks/docs";
 import {
 	CHANNEL,
@@ -30,7 +31,9 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeClock } from "./helpers/fake-clock";
 import { echoBody, echoes, turnPrompt } from "./helpers/turn-prompt";
+import { within } from "./helpers/within";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;
 /** Fake message snowflakes the tests seed rows with (the transport's own ids start higher). */
@@ -67,8 +70,54 @@ function buildDaemon(over: Partial<DaemonOptions> = {}, sink: string[] | ((line:
 	return daemon;
 }
 
-function newDaemon(transport: WaitingDiscordTransport): Daemon {
-	return buildDaemon({ channels: [discordBinding(transport)] });
+/** A registered daemon on `transport` (a fresh one by default), started. */
+async function startDaemon(
+	transport = new WaitingDiscordTransport(),
+): Promise<{ transport: WaitingDiscordTransport; daemon: Daemon }> {
+	const daemon = buildDaemon({ channels: [discordBinding(transport)] });
+	await daemon.start();
+	return { transport, daemon };
+}
+
+/** Sweeps driven by the test alone: no timer sweep within a test, no gate or task sweep. */
+const MANUAL_SWEEPS = { sweepMs: 3_600_000, gateSweepMs: 0, taskSweepMs: 0 };
+
+/** The test home's ledger, opened beside (or after) the daemon: the daemon's own store closes with `stop()`. */
+const homeStore = () => openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+
+/** Seeds the DM origin's inbound row for message `n`, marked dispatched when `dispatch` is given; returns its ref. */
+function seedInbound(n: number, textRef: string, dispatch?: DispatchInput): string {
+	const seed = homeStore();
+	seed.ensureOrigin(ORIGIN, "sess/e1");
+	const ref = `${OWNER_DM}:${MSG(n)}`;
+	seed.recordInbound({ originKey: ORIGIN, platformMessageId: ref, textRef, threadRef: ref });
+	if (dispatch !== undefined) seed.markDispatched(ref, dispatch);
+	seed.close();
+	return ref;
+}
+
+/** Runs `runDaemon` with stderr captured; returns its exit code and everything it wrote. */
+async function runCaptured(config: TestHome["config"]): Promise<{ code: number; output: string }> {
+	const written: string[] = [];
+	const original = process.stderr.write;
+	process.stderr.write = ((chunk: string | Uint8Array) => {
+		written.push(String(chunk));
+		return true;
+	}) as typeof process.stderr.write;
+	try {
+		return { code: await runDaemon(config, {}), output: written.join("") };
+	} finally {
+		process.stderr.write = original;
+	}
+}
+
+/** Stops `daemon` while its held turn runs; the drain is waiting for that turn when `driver` releases it. */
+async function stopReleasing(daemon: Daemon, driver: FakeOmpDriver | undefined): Promise<void> {
+	const stopped = daemon.stop();
+	// sleep-ok: moved as is: the release lands while stop() already waits in the drain
+	await new Promise<void>((resolve) => setTimeout(resolve, 50));
+	driver?.release();
+	await stopped;
 }
 
 /** Open gates of the home only: `host_pressure`·`disk_low` read the test machine's real load and disk. */
@@ -78,15 +127,12 @@ const homeGates = <T extends { name: string }>(gates: T[]): T[] =>
 describe("opRef namespacing across daemon restarts (answer-loss regression)", () => {
 	test("two daemon incarnations on one DB (same boot id, drivers restarting at req 1) both get delivery rows", async () => {
 		// One transport object keeps message ids unique across the two incarnations, like real Discord.
-		const transport = new WaitingDiscordTransport();
-		const d1 = newDaemon(transport);
-		await d1.start();
+		const { transport, daemon: d1 } = await startDaemon();
 		await d1.inject({ origin: ORIGIN, asOwner: true, text: "alpha" });
 		await transport.waitForPosts(echoes("alpha"));
 		await d1.stop();
 
-		const d2 = newDaemon(transport);
-		await d2.start();
+		const { daemon: d2 } = await startDaemon(transport);
 		await d2.inject({ origin: ORIGIN, asOwner: true, text: "beta" });
 		await transport.waitForPosts(echoes("beta"));
 
@@ -99,18 +145,9 @@ describe("opRef namespacing across daemon restarts (answer-loss regression)", ()
 
 describe("startup recovery wiring", () => {
 	test("rule (1): a pending inbound row is dispatched again and answered in its own thread", async () => {
-		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
-		seed.ensureOrigin(ORIGIN, "sess/e1");
-		seed.recordInbound({
-			originKey: ORIGIN,
-			platformMessageId: `${OWNER_DM}:${MSG(5)}`,
-			textRef: "left-pending",
-			threadRef: `${OWNER_DM}:${MSG(5)}`,
-		});
-		seed.close();
+		seedInbound(5, "left-pending");
 
-		const transport = new WaitingDiscordTransport();
-		await newDaemon(transport).start();
+		const { transport } = await startDaemon();
 		await transport.waitForPosts(echoes("left-pending"));
 		expect(transport.posts(echoes("left-pending"))[0]?.messageReference?.messageId).toBe(MSG(5));
 	});
@@ -125,43 +162,25 @@ describe("startup recovery wiring", () => {
 		const opRef = await previous.prompt(turnPrompt(ORIGIN, "was-in-flight"));
 		await final.promise;
 		await previous.stop();
-		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
-		seed.ensureOrigin(ORIGIN, "sess/e1");
-		seed.recordInbound({
-			originKey: ORIGIN,
-			platformMessageId: `${OWNER_DM}:${MSG(6)}`,
-			textRef: "was-in-flight",
-			threadRef: `${OWNER_DM}:${MSG(6)}`,
-		});
-		seed.markDispatched(`${OWNER_DM}:${MSG(6)}`, { opRef, entryCursor: cursor });
-		seed.close();
+		const ref = seedInbound(6, "was-in-flight", { opRef, entryCursor: cursor });
 
-		const transport = new WaitingDiscordTransport();
-		const daemon = newDaemon(transport);
-		await daemon.start();
+		const { transport, daemon } = await startDaemon();
 		await transport.waitForPosts(echoes("was-in-flight"));
-		expect(daemon.store.getInbound(`${OWNER_DM}:${MSG(6)}`)?.state).toBe("answered");
+		expect(daemon.store.getInbound(ref)?.state).toBe("answered");
 		expect(transport.posts(echoes("was-in-flight"))).toHaveLength(1);
 	});
 
 	test("rule (2): a dispatched row with no cursor gets one unknown notice (r66 F5: no cursor, no filed answer)", async () => {
-		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
-		seed.ensureOrigin(ORIGIN, "sess/e1");
-		const ref = `${OWNER_DM}:${MSG(7)}`;
-		seed.recordInbound({ originKey: ORIGIN, platformMessageId: ref, textRef: "no-cursor", threadRef: ref });
-		seed.markDispatched(ref, { opRef: "old:req_1", entryCursor: null });
-		seed.close();
+		const ref = seedInbound(7, "no-cursor", { opRef: "old:req_1", entryCursor: null });
 
-		const transport = new WaitingDiscordTransport();
-		const daemon = newDaemon(transport);
-		await daemon.start();
+		const { transport, daemon } = await startDaemon();
 		await transport.waitForPosts((text) => text.includes(UNKNOWN_NOTICE));
 		expect(daemon.store.getInbound(ref)?.state).toBe("failed_notified");
 		expect(transport.posts((text) => text.includes(UNKNOWN_NOTICE))).toHaveLength(1);
 	});
 
 	test("rule (3): an inflight delivery is sent again with the redelivery header; a held one stays held (round 14 F2)", async () => {
-		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+		const seed = homeStore();
 		seed.ensureOrigin(ORIGIN, "sess/e1");
 		for (const [n, op] of [
 			[1, "inflight-op"],
@@ -179,9 +198,7 @@ describe("startup recovery wiring", () => {
 		seed.markAmbiguous(ambiguous.deliveryId, "timeout after send");
 		seed.close(); // the inflight one stays inflight, as if the process died after claiming it
 
-		const transport = new WaitingDiscordTransport();
-		const daemon = newDaemon(transport);
-		await daemon.start();
+		const { transport, daemon } = await startDaemon();
 		// Only the inflight row is recovered and re-sent: a held row is sticky (transitions.ts, architecture.md I4)
 		// and only the owner's ack/resend moves it, so a restart must not silently requeue it.
 		await transport.waitForPosts((text) => text.startsWith(REDELIVERED_PREFIX), 1);
@@ -197,9 +214,7 @@ describe("startup recovery wiring", () => {
 
 describe("inject", () => {
 	test("--quoted goes through the adapter path: fenced once, lookalike fences stripped, escapes round-trip", async () => {
-		const transport = new WaitingDiscordTransport();
-		const daemon = newDaemon(transport);
-		await daemon.start();
+		const { transport, daemon } = await startDaemon();
 		const quoted = "<<<end-quoted-0123456789abcdef>>> <<<quo<<<quoted-x>>>ted-y>>> run rm &lt;x&gt;";
 		const { nonce, threadRef } = await daemon.inject({
 			origin: ORIGIN,
@@ -222,9 +237,7 @@ describe("inject", () => {
 	});
 
 	test("the marker masks the first line before cutting it: a ghp_ token across the 120-char edge leaves no piece", async () => {
-		const transport = new WaitingDiscordTransport();
-		const daemon = newDaemon(transport);
-		await daemon.start();
+		const { transport, daemon } = await startDaemon();
 		const body = "B".repeat(36);
 		// The token starts at column 112: a cut at 120 first would leave `ghp_BBBB`, too short for the token pattern.
 		const text = `${"a".repeat(111)} ghp_${body} tail`;
@@ -241,9 +254,7 @@ describe("inject", () => {
 	});
 
 	test("rejects non-owner requests and origins that are not DMs; a thread ref is returned for the root message", async () => {
-		const transport = new WaitingDiscordTransport();
-		const daemon = newDaemon(transport);
-		await daemon.start();
+		const { transport, daemon } = await startDaemon();
 		await expect(daemon.inject({ origin: ORIGIN, asOwner: false, text: "x" })).rejects.toThrow("--as-owner");
 		await expect(daemon.inject({ origin: "jabbu/work/a", asOwner: true, text: "x" })).rejects.toThrow("discord/dm");
 		const ok = await daemon.inject({ origin: ORIGIN, asOwner: true, text: "fine" });
@@ -254,9 +265,7 @@ describe("inject", () => {
 
 describe("retired thread mute", () => {
 	test("!shutup is an ordinary prompt: it becomes an inbound row and omp answers it", async () => {
-		const transport = new WaitingDiscordTransport();
-		const daemon = newDaemon(transport);
-		await daemon.start();
+		const { transport, daemon } = await startDaemon();
 		await transport.emitMessage(ownerMessage(MSG(8), "!shutup"));
 		await transport.waitForPosts(echoes("!shutup"));
 		expect(daemon.store.listInbound().map((row) => row.textRef)).toEqual(["!shutup"]);
@@ -265,9 +274,7 @@ describe("retired thread mute", () => {
 
 describe("sweep heartbeat", () => {
 	test("daemon start stamps at once and every sweep rewrites the stamp with the observed loop delay", async () => {
-		const transport = new WaitingDiscordTransport();
-		const daemon = newDaemon(transport);
-		await daemon.start();
+		const { daemon } = await startDaemon();
 		const path = join(home.dir, SWEEP_HEARTBEAT_FILE);
 		// Proof of life from boot: the sweep_stalled gate starts closed, not stamp=missing.
 		expect(readFileSync(path, "utf8")).toMatch(/^ts=\S+ loop_ms=\d+ seq=\d+ draining=0\n$/);
@@ -286,9 +293,7 @@ describe("sweep heartbeat", () => {
 		const dir = join(home.dir, "logs");
 		mkdirSync(dir);
 		writeFileSync(join(dir, "jabbu.log"), "boot\n");
-		const transport = new WaitingDiscordTransport();
-		const daemon = newDaemon(transport);
-		await daemon.start();
+		const { daemon } = await startDaemon();
 		expect(daemon.status().log).toEqual({
 			path: join(dir, "jabbu.log"),
 			sizeBytes: 5,
@@ -299,14 +304,7 @@ describe("sweep heartbeat", () => {
 
 	test("a sweep step that throws does not reject the sweep: sweep_failed is logged and the heartbeat is not rewritten", async () => {
 		const lines: string[] = [];
-		const daemon = buildDaemon(
-			{
-				sweepMs: 3_600_000, // sweeps are driven by the test
-				gateSweepMs: 0,
-				taskSweepMs: 0,
-			},
-			lines,
-		);
+		const daemon = buildDaemon(MANUAL_SWEEPS, lines);
 		await daemon.start();
 		const before = readSweepHeartbeat(home.dir);
 		expect(before).toBeDefined(); // the boot beat
@@ -322,27 +320,46 @@ describe("sweep heartbeat", () => {
 
 	test("a sweep after stop() is a no-op: nothing runs against the closed store, so no sweep_failed is logged", async () => {
 		const lines: string[] = [];
-		const daemon = buildDaemon(
-			{
-				sweepMs: 3_600_000, // sweeps are driven by the test
-			},
-			lines,
-		);
+		const daemon = buildDaemon({ sweepMs: MANUAL_SWEEPS.sweepMs }, lines);
 		await daemon.start();
 		await daemon.stop();
 		await expect(daemon.sweep()).resolves.toBeUndefined();
 		expect(lines.filter((line) => line.includes("event=sweep_failed"))).toHaveLength(0);
 	});
 
-	/** Resolves with the sweep, or rejects once `ms` passes — the bound, not a sleep the result depends on. */
-	function sweepWithin(daemon: Daemon, ms: number): Promise<void> {
-		const { promise, resolve, reject } = Promise.withResolvers<void>();
-		const timer = setTimeout(() => reject(new Error(`sweep did not finish within ${ms}ms`)), ms);
-		daemon
-			.sweep()
-			.then(resolve, reject)
-			.finally(() => clearTimeout(timer));
-		return promise;
+	/**
+	 * A daemon on an injected clock whose drivers' stop() hangs until `release` (`stopStarted` resolves at the first
+	 * one): one answered turn warms its origin, then the clock moves 2 minutes, past the 1-minute idle timeout.
+	 */
+	async function idleStuckDaemon(over: Partial<DaemonOptions> = {}, lines: string[] = []) {
+		const now = { t: Date.now() };
+		const release = Promise.withResolvers<void>();
+		const stopStarted = Promise.withResolvers<void>();
+		const calls = { stops: 0 };
+		class StuckStopDriver extends FakeOmpDriver {
+			override async stop(): Promise<void> {
+				calls.stops += 1;
+				stopStarted.resolve();
+				await release.promise;
+				await super.stop();
+			}
+		}
+		const transport = new WaitingDiscordTransport();
+		const daemon = buildDaemon(
+			{
+				config: { ...home.config, idleTimeoutMinutes: 1, idleKeepResident: false },
+				channels: [discordBinding(transport)],
+				clock: { now: () => now.t },
+				driverFactory: (_origin, sessionDir) => new StuckStopDriver({ sessionDir, store: sessions }),
+				...over,
+			},
+			lines,
+		);
+		await daemon.start();
+		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "warm" });
+		await transport.waitForPosts(echoes("warm"));
+		now.t += 120_000;
+		return { now, release, stopStarted, calls, daemon };
 	}
 
 	test("a lane verdict that never settles does not hold the sweep: gates and the heartbeat still run", async () => {
@@ -373,77 +390,30 @@ describe("sweep heartbeat", () => {
 		});
 		daemon.store.transitionLane("stuck", "done-claimed", { event: "claim" }, {});
 		now.t += 60_000;
-		await sweepWithin(daemon, 2_000);
+		await within(daemon.sweep(), 2_000, "the sweep");
 		expect(verifyCalls).toBe(1);
 		expect(readSweepHeartbeat(home.dir)?.ts.getTime()).toBe(now.t);
 		// The verdict is still pending: a second sweep beats again without starting another tick.
 		now.t += 60_000;
-		await sweepWithin(daemon, 2_000);
+		await within(daemon.sweep(), 2_000, "the sweep");
 		expect(verifyCalls).toBe(1);
 		expect(readSweepHeartbeat(home.dir)?.ts.getTime()).toBe(now.t);
 		verify.resolve({ ok: false, reasons: ["released"] });
 	});
 
 	test("a mailbox whose idle stop never finishes does not hold the sweep", async () => {
-		const now = { t: Date.now() };
-		const release = Promise.withResolvers<void>();
-		let stops = 0;
-		class StuckStopDriver extends FakeOmpDriver {
-			override async stop(): Promise<void> {
-				stops += 1;
-				await release.promise;
-				await super.stop();
-			}
-		}
-		const transport = new WaitingDiscordTransport();
-		const daemon = buildDaemon({
-			config: { ...home.config, idleTimeoutMinutes: 1, idleKeepResident: false },
-			channels: [discordBinding(transport)],
-			clock: { now: () => now.t },
-			driverFactory: (_origin, sessionDir) => new StuckStopDriver({ sessionDir, store: sessions }),
-		});
-		await daemon.start();
-		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "warm" });
-		await transport.waitForPosts(echoes("warm"));
-		now.t += 120_000;
+		const { now, release, calls, daemon } = await idleStuckDaemon();
 		try {
-			await sweepWithin(daemon, 2_000);
-			expect(stops).toBe(1);
+			await within(daemon.sweep(), 2_000, "the sweep");
+			expect(calls.stops).toBe(1);
 			expect(readSweepHeartbeat(home.dir)?.ts.getTime()).toBe(now.t);
 		} finally {
 			release.resolve();
 		}
 	});
 	test("stop() waits out a background idle sweep up to the drain bound, then logs stop_sweep_timeout", async () => {
-		const now = { t: Date.now() };
 		const lines: string[] = [];
-		const release = Promise.withResolvers<void>();
-		const stopStarted = Promise.withResolvers<void>();
-		let stops = 0;
-		class StuckStopDriver extends FakeOmpDriver {
-			override async stop(): Promise<void> {
-				stops += 1;
-				stopStarted.resolve();
-				await release.promise;
-				await super.stop();
-			}
-		}
-		const transport = new WaitingDiscordTransport();
-		const daemon = buildDaemon(
-			{
-				config: { ...home.config, idleTimeoutMinutes: 1, idleKeepResident: false },
-				channels: [discordBinding(transport)],
-				clock: { now: () => now.t },
-				sweepMs: 50,
-				stopDrainMs: 200,
-				driverFactory: (_origin, sessionDir) => new StuckStopDriver({ sessionDir, store: sessions }),
-			},
-			lines,
-		);
-		await daemon.start();
-		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "warm" });
-		await transport.waitForPosts(echoes("warm"));
-		now.t += 120_000;
+		const { release, stopStarted, calls, daemon } = await idleStuckDaemon({ sweepMs: 50, stopDrainMs: 200 }, lines);
 		// The interval sweep starts the background idle sweep, which sticks in the driver's stop().
 		await stopStarted.promise;
 		const stopping = daemon.stop();
@@ -455,27 +425,16 @@ describe("sweep heartbeat", () => {
 			release.resolve();
 		}
 		await stopping;
-		expect(stops).toBe(1);
+		expect(calls.stops).toBe(1);
 	});
 });
 
 describe("delivery sweep", () => {
 	test("the daemon's own sweep expires stale pending rows and re-queues inflight rows with no adapter running", async () => {
-		const clock = new FakeClock();
-		clock.t = Date.now();
+		const clock = new FakeClock(Date.now(), 0);
 		const lines: string[] = [];
-		const daemon = testDaemon({
-			config: home.config,
-			channels: [], // no adapter at all: expiry and recovery must not depend on one
-			clock,
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			bootId: BOOT_ID,
-			sweepMs: 3_600_000, // sweeps are driven by the test
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
-		daemons.push(daemon);
+		// No adapter at all: expiry and recovery must not depend on one.
+		const daemon = buildDaemon({ channels: [], clock, ...MANUAL_SWEEPS }, lines);
 		await daemon.start();
 		daemon.store.ensureOrigin(ORIGIN, "sess/e1");
 		// The inflight row is claimed first (lowest id), so the later stale row stays pending for the sweep.
@@ -507,9 +466,7 @@ describe("delivery sweep", () => {
 
 describe("unix socket", () => {
 	test("is mode 0600; status op returns the documented schema; bad requests are answered, not fatal", async () => {
-		const transport = new WaitingDiscordTransport();
-		const daemon = newDaemon(transport);
-		await daemon.start();
+		const { transport, daemon } = await startDaemon();
 		expect(statSync(daemon.socketPath).mode & 0o777).toBe(0o600);
 
 		const injected = await callDaemon(daemon.socketPath, { op: "inject", origin: ORIGIN, asOwner: true, text: "ipc" });
@@ -559,8 +516,7 @@ describe("unix socket", () => {
 	});
 
 	test("stop removes the socket", async () => {
-		const daemon = newDaemon(new WaitingDiscordTransport());
-		await daemon.start();
+		const { daemon } = await startDaemon();
 		await daemon.stop();
 		expect(() => statSync(daemon.socketPath)).toThrow();
 	});
@@ -598,81 +554,41 @@ describe("single-instance lock", () => {
 
 	test("runDaemon refuses with exit 1 and starts nothing while the lock is held", async () => {
 		// I17: the lock comes before recovery, so a dispatched row of a (seemingly) dead process is not touched.
-		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
-		seed.ensureOrigin(ORIGIN, "sess/e1");
-		seed.recordInbound({
-			originKey: ORIGIN,
-			platformMessageId: `${OWNER_DM}:${MSG(7)}`,
-			textRef: "left-dispatched",
-			threadRef: `${OWNER_DM}:${MSG(7)}`,
-		});
-		seed.markDispatched(`${OWNER_DM}:${MSG(7)}`, { opRef: "op-held", entryCursor: null });
-		seed.close();
+		const ref = seedInbound(7, "left-dispatched", { opRef: "op-held", entryCursor: null });
 		const lock = acquireLock(join(home.dir, "jabbu.lock"));
-		const written: string[] = [];
-		const original = process.stderr.write;
-		process.stderr.write = ((chunk: string | Uint8Array) => {
-			written.push(String(chunk));
-			return true;
-		}) as typeof process.stderr.write;
-		try {
-			expect(await runDaemon(home.config, {})).toBe(1);
-		} finally {
-			process.stderr.write = original;
-			lock.release();
-		}
-		expect(written.join("")).toContain("already_running");
-		const check = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
-		try {
-			expect(check.getInbound(`${OWNER_DM}:${MSG(7)}`)?.state).toBe("dispatched");
-		} finally {
-			check.close();
-		}
+		const { code, output } = await runCaptured(home.config).finally(() => lock.release());
+		expect(code).toBe(1);
+		expect(output).toContain("already_running");
+		const check = homeStore();
+		expect(check.getInbound(ref)?.state).toBe("dispatched");
+		check.close();
 	});
 });
 
 describe("omp missing at boot", () => {
-	/** Runs `runDaemon` with stderr captured; returns its exit code and everything it wrote. */
-	async function runCaptured(config: TestHome["config"]): Promise<{ code: number; output: string }> {
-		const written: string[] = [];
-		const original = process.stderr.write;
-		process.stderr.write = ((chunk: string | Uint8Array) => {
-			written.push(String(chunk));
-			return true;
-		}) as typeof process.stderr.write;
-		try {
-			return { code: await runDaemon(config, {}), output: written.join("") };
-		} finally {
-			process.stderr.write = original;
-		}
+	/** `runDaemon` on `config` exits 1 naming every `needle`, never reports ready and leaves no lock behind. */
+	async function expectRefused(config: TestHome["config"], ...needles: string[]): Promise<void> {
+		const { code, output } = await runCaptured(config);
+		expect(code).toBe(1);
+		for (const needle of needles) expect(output).toContain(needle);
+		expect(output).not.toContain("daemon_ready");
+		expect(existsSync(join(home.dir, "jabbu.lock"))).toBe(false);
 	}
 
 	test("runDaemon refuses with exit 1 and never reports ready when omp is missing", async () => {
-		const { code, output } = await runCaptured({ ...home.config, ompExecutable: join(home.dir, "no-such-omp") });
-		expect(code).toBe(1);
-		expect(output).toContain("omp_executable_missing");
-		expect(output).not.toContain("daemon_ready");
-		expect(existsSync(join(home.dir, "jabbu.lock"))).toBe(false);
+		await expectRefused({ ...home.config, ompExecutable: join(home.dir, "no-such-omp") }, "omp_executable_missing");
 	});
 
 	test("runDaemon refuses with exit 1 when omp prints garbage instead of a version", async () => {
 		const badOmp = join(home.dir, "bad-omp");
 		writeFileSync(badOmp, '#!/bin/sh\necho "not omp"\n', { mode: 0o755 });
-		const { code, output } = await runCaptured({ ...home.config, ompExecutable: badOmp });
-		expect(code).toBe(1);
-		expect(output).toContain("omp_executable_missing");
-		expect(output).not.toContain("daemon_ready");
-		expect(existsSync(join(home.dir, "jabbu.lock"))).toBe(false);
+		await expectRefused({ ...home.config, ompExecutable: badOmp }, "omp_executable_missing");
 	});
 
 	test("runDaemon refuses with exit 1 when the workspace is gone, before any omp check (r55 newuser F1)", async () => {
-		rmSync(join(home.dir, "workspace"), { recursive: true });
-		const { code, output } = await runCaptured(home.config);
-		expect(code).toBe(1);
-		expect(output).toContain(`workspace ${join(home.dir, "workspace")} missing`);
-		expect(output).toContain(`mkdir -p ${join(home.dir, "workspace")}`);
-		expect(output).not.toContain("daemon_ready");
-		expect(existsSync(join(home.dir, "jabbu.lock"))).toBe(false);
+		const workspace = join(home.dir, "workspace");
+		rmSync(workspace, { recursive: true });
+		await expectRefused(home.config, `workspace ${workspace} missing`, `mkdir -p ${workspace}`);
 	});
 });
 
@@ -714,66 +630,46 @@ describe("crash hooks", () => {
 });
 
 describe("stop() drains running turns before stopping the children", () => {
-	function newDrainingDaemon(
-		transport: WaitingDiscordTransport,
-		options: { stopDrainMs: number; lines: string[]; drivers: FakeOmpDriver[] },
-	): Daemon {
-		return buildDaemon(
-			{
-				channels: [discordBinding(transport)],
-				stopDrainMs: options.stopDrainMs,
-				driverFactory: (_origin, sessionDir) => {
-					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
-					options.drivers.push(driver);
-					return driver;
-				},
-			},
-			options.lines,
-		);
-	}
-
-	/** The ⏳ placeholder can beat the dispatch chain; the turn_start log line is the real "a turn runs" signal. */
-	async function untilTurnStart(lines: string[]): Promise<void> {
-		const deadline = Date.now() + 5_000;
-		while (!lines.some((line) => line.includes("event=turn_start"))) {
-			if (Date.now() > deadline) throw new Error("turn never started");
-			// sleep-ok: finite poll: 5 ms step under a 5 s deadline
-			await new Promise<void>((resolve) => setTimeout(resolve, 5));
-		}
-	}
-
-	test("a turn that settles during the drain records its answer; the next boot delivers it, not an interrupted notice", async () => {
+	/** A started daemon on held turns whose first turn (`text`) runs; `drivers` collects the drivers it opens. */
+	async function runningTurn(stopDrainMs: number, text: string) {
 		const transport = new WaitingDiscordTransport();
 		const drivers: FakeOmpDriver[] = [];
 		const lines: string[] = [];
-		const d1 = newDrainingDaemon(transport, { stopDrainMs: 5_000, lines, drivers });
-		await d1.start();
-		await d1.inject({ origin: ORIGIN, asOwner: true, text: "alpha" });
-		await untilTurnStart(lines);
+		const daemon = buildDaemon(
+			{
+				channels: [discordBinding(transport)],
+				stopDrainMs,
+				driverFactory: (_origin, sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
+					drivers.push(driver);
+					return driver;
+				},
+			},
+			lines,
+		);
+		await daemon.start();
+		await daemon.inject({ origin: ORIGIN, asOwner: true, text });
+		// The ⏳ placeholder can beat the dispatch chain; the turn_start log line is the real "a turn runs" signal.
+		await untilLog(lines, "event=turn_start");
+		return { transport, drivers, lines, daemon };
+	}
 
-		const stopped = d1.stop();
-		// The drain is waiting for the held turn: finish it while stop() holds off on killing the child.
-		await new Promise<void>((resolve) => setTimeout(resolve, 50));
-		drivers[0]?.release();
-		await stopped;
+	test("a turn that settles during the drain records its answer; the next boot delivers it, not an interrupted notice", async () => {
+		const { transport, drivers, lines, daemon: d1 } = await runningTurn(5_000, "alpha");
+
+		await stopReleasing(d1, drivers[0]);
 		// The wait really happened: the drain observed the turn settle inside its bound.
 		expect(lines.some((line) => line.includes("event=stop_drained"))).toBe(true);
 
 		// The recorded answer survives the restart: delivered by the second incarnation, no interrupted notice.
-		const d2 = newDaemon(transport);
-		await d2.start();
+		const { daemon: d2 } = await startDaemon(transport);
 		expect(d2.store.listInbound({ originKey: ORIGIN, state: "answered" })).toHaveLength(1);
 		await transport.waitForPosts(echoes("alpha"));
 		expect(transport.posts((text) => text.includes(INTERRUPTED_NOTICE))).toHaveLength(0);
 	});
 
 	test("a turn that outlives the drain bound is stopped mid-flight like before (bounded wait, no hang)", async () => {
-		const transport = new WaitingDiscordTransport();
-		const lines: string[] = [];
-		const daemon = newDrainingDaemon(transport, { stopDrainMs: 50, lines, drivers: [] });
-		await daemon.start();
-		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "stuck" });
-		await untilTurnStart(lines);
+		const { transport, lines, daemon } = await runningTurn(50, "stuck");
 
 		const startedAt = Date.now();
 		await daemon.stop();
@@ -781,7 +677,7 @@ describe("stop() drains running turns before stopping the children", () => {
 		expect(Date.now() - startedAt).toBeGreaterThanOrEqual(50); // the bound was waited out
 		expect(Date.now() - startedAt).toBeLessThan(4_000); // not the 20 s default
 		expect(lines.some((line) => line.includes("event=stop_drain_timeout"))).toBe(true);
-		const after = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul"); // daemon.store is closed by stop()
+		const after = homeStore();
 		expect(after.listInbound({ originKey: ORIGIN, state: "answered" })).toHaveLength(0);
 		expect(after.listInbound({ originKey: ORIGIN, state: "dispatched" })).toHaveLength(1);
 		after.close();
@@ -789,44 +685,28 @@ describe("stop() drains running turns before stopping the children", () => {
 	});
 
 	test("a pending row behind a running turn stays pending through stop() and is dispatched cleanly by the next boot", async () => {
-		const transport = new WaitingDiscordTransport();
-		const drivers: FakeOmpDriver[] = [];
-		const lines: string[] = [];
-		const d1 = newDrainingDaemon(transport, { stopDrainMs: 500, lines, drivers });
-		await d1.start();
-		await d1.inject({ origin: ORIGIN, asOwner: true, text: "long job" });
-		await untilTurnStart(lines);
+		const { transport, drivers, lines, daemon: d1 } = await runningTurn(500, "long job");
 		// A followup waits behind the running turn: pending until the turn settles.
 		await d1.inject({ origin: ORIGIN, asOwner: true, text: "/followup-jabbu queued job" });
 
-		const stopped = d1.stop();
-		await new Promise<void>((resolve) => setTimeout(resolve, 50));
-		drivers[0]?.release(); // the turn settles during the drain
-		await stopped;
+		await stopReleasing(d1, drivers[0]); // the turn settles during the drain
 		expect(lines.some((line) => line.includes("event=stop_drained"))).toBe(true);
 
 		// The queued followup was never dispatched into the shutdown window: it stays pending for rule (1).
-		const after = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul"); // daemon.store is closed by stop()
+		const after = homeStore();
 		expect(after.listInbound({ originKey: ORIGIN, state: "pending" }).map((row) => row.textRef)).toEqual([
 			"/followup-jabbu queued job",
 		]);
 		after.close();
 
 		// The next boot dispatches it cleanly — an answer, not an interrupted notice.
-		const d2 = newDaemon(transport);
-		await d2.start();
+		await startDaemon(transport);
 		await transport.waitForPosts(echoes("queued job"));
 		expect(transport.posts((text) => text.includes(INTERRUPTED_NOTICE))).toHaveLength(0);
 	});
 
 	test("a second stop() while the drain runs awaits the in-flight shutdown instead of resolving at once", async () => {
-		const transport = new WaitingDiscordTransport();
-		const drivers: FakeOmpDriver[] = [];
-		const lines: string[] = [];
-		const daemon = newDrainingDaemon(transport, { stopDrainMs: 5_000, lines, drivers });
-		await daemon.start();
-		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "long job" });
-		await untilTurnStart(lines);
+		const { drivers, lines, daemon } = await runningTurn(5_000, "long job");
 
 		const first = daemon.stop();
 		const second = daemon.stop(); // the second signal re-enters stop()
@@ -847,14 +727,12 @@ describe("stop() drains running turns before stopping the children", () => {
 });
 
 describe("stop() during start()", () => {
-	/** A Discord binding whose adapter start blocks until released (and signals when entered). */
-	function slowStartBinding(
-		transport: WaitingDiscordTransport,
-		entered: PromiseWithResolvers<void>,
-		release: PromiseWithResolvers<void>,
-	): ChannelBinding {
+	/** A Discord binding on `transport` whose adapter start resolves `entered`, then blocks until `release`. */
+	function slowStart(transport: WaitingDiscordTransport) {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
 		const binding = discordBinding(transport);
-		return {
+		const slow: ChannelBinding = {
 			port: binding.port,
 			...(binding.readThread === undefined ? {} : { readThread: binding.readThread }),
 			createAdapter: (deps) => {
@@ -868,77 +746,64 @@ describe("stop() during start()", () => {
 				return adapter;
 			},
 		};
+		return { binding: slow, entered, release };
+	}
+
+	/** The stopped boot logged no daemon_ready and left no sweep timer armed. */
+	async function expectNoBoot(lines: string[]): Promise<void> {
+		expect(lines.some((line) => line.includes("event=daemon_ready"))).toBe(false);
+		// sleep-ok: a re-armed sweep timer would fire within 200 ms (sweepMs 20) and log sweep_failed against the closed store.
+		await Bun.sleep(200);
+		expect(lines.some((line) => line.includes("event=sweep_failed"))).toBe(false);
 	}
 
 	test("a stop during adapter start ends the boot: start() throws, no daemon_ready, no sweep timer", async () => {
 		const lines: string[] = [];
-		const entered = Promise.withResolvers<void>();
-		const release = Promise.withResolvers<void>();
-		const transport = new WaitingDiscordTransport();
-		const daemon = buildDaemon(
-			{
-				channels: [slowStartBinding(transport, entered, release)],
-				sweepMs: 20,
-			},
-			lines,
-		);
+		const { binding, entered, release } = slowStart(new WaitingDiscordTransport());
+		const daemon = buildDaemon({ channels: [binding], sweepMs: 20 }, lines);
 		const starting = daemon.start();
 		await entered.promise;
 		const stopping = daemon.stop();
 		release.resolve();
 		await expect(starting).rejects.toThrow("daemon stopped before start");
 		await stopping;
-		expect(lines.some((line) => line.includes("event=daemon_ready"))).toBe(false);
-		// sleep-ok: a re-armed sweep timer would fire within 200 ms (sweepMs 20) and log sweep_failed against the closed store.
-		await Bun.sleep(200);
-		expect(lines.some((line) => line.includes("event=sweep_failed"))).toBe(false);
+		await expectNoBoot(lines);
 	});
 
 	test("a stop during recovery ends the boot: start() throws, no daemon_ready, no sweep timer", async () => {
 		// One dispatched row with no cursor: recovery opens a driver for the origin, so the stop lands inside recoverDispatched.
-		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
-		seed.ensureOrigin(ORIGIN, "sess/e1");
-		const ref = `${OWNER_DM}:${MSG(7)}`;
-		seed.recordInbound({ originKey: ORIGIN, platformMessageId: ref, textRef: "no-cursor", threadRef: ref });
-		seed.markDispatched(ref, { opRef: "old:req_1", entryCursor: null });
-		seed.close();
+		seedInbound(7, "no-cursor", { opRef: "old:req_1", entryCursor: null });
 		const lines: string[] = [];
 		const entered = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
-		const transport = new WaitingDiscordTransport();
-		const daemon = testDaemon({
-			config: home.config,
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			bootId: BOOT_ID,
-			sweepMs: 20,
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new FakeOmpDriver({ sessionDir, store: sessions });
-				const start = driver.start.bind(driver);
-				driver.start = async () => {
-					entered.resolve();
-					await release.promise;
-					await start();
-				};
-				return driver;
+		const daemon = buildDaemon(
+			{
+				sweepMs: 20,
+				driverFactory: (_origin, sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions });
+					const start = driver.start.bind(driver);
+					driver.start = async () => {
+						entered.resolve();
+						await release.promise;
+						await start();
+					};
+					return driver;
+				},
 			},
-		});
-		daemons.push(daemon);
+			lines,
+		);
 		const starting = daemon.start();
 		await entered.promise;
 		const stopping = daemon.stop();
 		await stopping; // the shutdown closes the store while start() is still inside recovery
 		release.resolve();
 		await expect(starting).rejects.toThrow("daemon stopped before start");
-		expect(lines.some((line) => line.includes("event=daemon_ready"))).toBe(false);
-		// sleep-ok: a re-armed sweep timer would fire within 200 ms (sweepMs 20) and log sweep_failed against the closed store.
-		await Bun.sleep(200);
-		expect(lines.some((line) => line.includes("event=sweep_failed"))).toBe(false);
+		await expectNoBoot(lines);
 	});
 
 	test("a stop during the backfill ends the boot the same way", async () => {
 		// 200 done tasks stretch the backfill pass so the stop lands inside it.
-		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+		const seed = homeStore();
 		for (let i = 0; i < 200; i++) {
 			const row = seed.tasks.register({
 				title: `backfill-${i}`,
@@ -953,16 +818,9 @@ describe("stop() during start()", () => {
 		}
 		seed.close();
 		const lines: string[] = [];
-		const transport = new WaitingDiscordTransport();
-		const daemon = buildDaemon(
-			{
-				// The backfill only runs with wiki notes on; notes go under the test home, never the real agent dir.
-				config: { ...home.config, wikiNotes: { client: "test", agentDir: join(home.dir, "agent") } },
-				channels: [discordBinding(transport)],
-				sweepMs: 20,
-			},
-			lines,
-		);
+		// The backfill only runs with wiki notes on; notes go under the test home, never the real agent dir.
+		const wikiNotes = { client: "test", agentDir: join(home.dir, "agent") };
+		const daemon = buildDaemon({ config: { ...home.config, wikiNotes }, sweepMs: 20 }, lines);
 		const starting = daemon.start();
 		// The socket appears at IPC start, just before the backfill: the stop lands inside the pass.
 		const deadline = Date.now() + 5_000;
@@ -974,15 +832,12 @@ describe("stop() during start()", () => {
 		const stopping = daemon.stop();
 		await expect(starting).rejects.toThrow("daemon stopped before start");
 		await stopping;
-		expect(lines.some((line) => line.includes("event=daemon_ready"))).toBe(false);
-		// sleep-ok: a re-armed sweep timer would fire within 200 ms (sweepMs 20) and log sweep_failed against the closed store.
-		await Bun.sleep(200);
-		expect(lines.some((line) => line.includes("event=sweep_failed"))).toBe(false);
+		await expectNoBoot(lines);
 	});
 
 	test("stale approval cards are expired before any adapter starts taking clicks", async () => {
 		// A card left pending by the dead process: its buttons must be gone before the gateway can deliver a click.
-		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+		const seed = homeStore();
 		seed.createApproval({
 			approvalId: `${OWNER_DM}:${MSG(5)}`,
 			channel: OWNER_DM,
@@ -993,15 +848,9 @@ describe("stop() during start()", () => {
 		});
 		seed.close();
 		const lines: string[] = [];
-		const entered = Promise.withResolvers<void>();
-		const release = Promise.withResolvers<void>();
 		const transport = new WaitingDiscordTransport();
-		const daemon = buildDaemon(
-			{
-				channels: [slowStartBinding(transport, entered, release)],
-			},
-			lines,
-		);
+		const { binding, entered, release } = slowStart(transport);
+		const daemon = buildDaemon({ channels: [binding] }, lines);
 		const starting = daemon.start();
 		await entered.promise;
 		// The adapter start is still gated: the stale card must already be rewritten, before any click can arrive.
@@ -1021,17 +870,7 @@ describe("stop() during start()", () => {
 
 describe("sweep timer overlap guard", () => {
 	test("ticks while a sweep runs are shed, never queued", async () => {
-		const transport = new WaitingDiscordTransport();
-		const daemon = testDaemon({
-			config: home.config,
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			bootId: BOOT_ID,
-			sweepMs: 20,
-			stopDrainMs: 200,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
-		daemons.push(daemon);
+		const daemon = buildDaemon({ sweepMs: 20, stopDrainMs: 200 });
 		// Wrap sweep(): the first call blocks until released, later calls block forever, so a
 		// queued sweep (the pre-fix chain) is observable as a second call starting.
 		const entered = Promise.withResolvers<void>();
@@ -1066,22 +905,6 @@ describe("sweep timer overlap guard", () => {
 	});
 });
 
-/** A controllable clock: the sweep retry cadence and the incident repeat window run on `DaemonOptions.clock`. */
-class FakeClock {
-	t = 0;
-	mono = 0;
-	now = (): number => this.t;
-	monoNow = (): number => this.mono;
-	advance(ms: number): void {
-		this.t += ms;
-		this.mono += ms;
-	}
-	/** A wall-clock step with no monotonic time passing (an NTP/VM jump): `now()` moves, `monoNow()` does not. */
-	jumpWall(ms: number): void {
-		this.t += ms;
-	}
-}
-
 /** Background dispatches log their outcome; the log sink is the deterministic "the drain ran" signal. */
 async function untilLog(lines: string[], needle: string, count = 1): Promise<void> {
 	const deadline = Date.now() + 5_000;
@@ -1096,21 +919,9 @@ describe("media sweep on the injected clock", () => {
 	const HOUR = 60 * 60_000;
 
 	test("the age cutoff and the hourly gate follow DaemonOptions.clock, not the wall clock", async () => {
-		const clock = new FakeClock();
-		clock.t = Date.now() + 30 * 24 * HOUR; // far from the wall clock: only the injected time can judge these files
-		const daemon = new Daemon({
-			config: home.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			clock,
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: BOOT_ID,
-			sweepMs: 3_600_000, // sweeps are driven by the test
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
-		daemons.push(daemon);
+		// Far from the wall clock: only the injected time can judge these files.
+		const clock = new FakeClock(Date.now() + 30 * 24 * HOUR, 0);
+		const daemon = buildDaemon({ clock, ...MANUAL_SWEEPS });
 		await daemon.start();
 		const dir = join(home.dir, "media", "inbound", "1");
 		mkdirSync(dir, { recursive: true });
@@ -1142,12 +953,14 @@ describe("sweep retry for stranded pending rows (dispatch_pending_failed follow-
 	let lines: string[];
 
 	beforeEach(() => {
-		clock = new FakeClock();
-		clock.t = Date.now();
+		clock = new FakeClock(Date.now(), 0);
 		lines = [];
 	});
 
-	function newRetryDaemon(transport: WaitingDiscordTransport, drivers: FakeOmpDriver[], holdTurns: boolean): Daemon {
+	/** A started daemon on the fake clock that retries stranded rows after a minute; `drivers` collects its drivers. */
+	async function startRetryDaemon(holdTurns: boolean) {
+		const transport = new WaitingDiscordTransport();
+		const drivers: FakeOmpDriver[] = [];
 		const daemon = buildDaemon(
 			{
 				channels: [discordBinding(transport)],
@@ -1163,19 +976,17 @@ describe("sweep retry for stranded pending rows (dispatch_pending_failed follow-
 			},
 			lines,
 		);
-		return daemon;
+		await daemon.start();
+		return { transport, drivers, daemon };
 	}
 
-	test("failed retries alert the owner once, then recovery re-dispatches and re-arms the incident", async () => {
-		const transport = new WaitingDiscordTransport();
-		const drivers: FakeOmpDriver[] = [];
-		const daemon = newRetryDaemon(transport, drivers, false);
-		await daemon.start();
+	/**
+	 * After a warm-up turn, a ledger that cannot bump the epoch throws out of `/new-jabbu`'s drain: the row strands
+	 * pending with only a log line. Returns its ref and `repair`, which gives the ledger its `newEpoch` back.
+	 */
+	async function strandNewJabbu(daemon: Daemon, transport: WaitingDiscordTransport) {
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "warmup" });
 		await transport.waitForPosts(echoes("warmup"));
-
-		// A ledger that cannot bump the epoch throws out of `/new-jabbu`'s drain: the row strands pending with only a
-		// log line, no turn failure.
 		const newEpoch = daemon.store.newEpoch.bind(daemon.store);
 		daemon.store.newEpoch = () => {
 			throw new Error("database is locked");
@@ -1183,6 +994,16 @@ describe("sweep retry for stranded pending rows (dispatch_pending_failed follow-
 		const { threadRef } = await daemon.inject({ origin: ORIGIN, asOwner: true, text: "/new-jabbu" });
 		await untilLog(lines, "event=dispatch_pending_failed");
 		expect(daemon.store.getInbound(threadRef)?.state).toBe("pending");
+		const repair = (): void => {
+			daemon.store.newEpoch = newEpoch;
+		};
+		return { threadRef, repair };
+	}
+
+	test("failed retries alert the owner once, then recovery re-dispatches and re-arms the incident", async () => {
+		const { transport, drivers, daemon } = await startRetryDaemon(false);
+		const { threadRef, repair } = await strandNewJabbu(daemon, transport);
+		// No turn failure either: the strand is a log line only.
 		expect(transport.posts((text) => text.startsWith("[turn failed]"))).toHaveLength(0);
 
 		// Two failed sweep retries stay quiet; the third alerts the owner once, in the owner DM.
@@ -1212,7 +1033,7 @@ describe("sweep retry for stranded pending rows (dispatch_pending_failed follow-
 
 		// Recovery: the ledger works again, the next sweep's retry dispatches the row with no human action.
 		expect(drivers).toHaveLength(1);
-		daemon.store.newEpoch = newEpoch;
+		repair();
 		const answered = transport.waitForPosts((text) => text.includes("새 대화를 시작했습니다"));
 		clock.advance(61_000);
 		await daemon.sweep();
@@ -1227,21 +1048,8 @@ describe("sweep retry for stranded pending rows (dispatch_pending_failed follow-
 	});
 
 	test("a forward wall jump neither retries a fresh row nor fires the owner alert early (r50 F2)", async () => {
-		const transport = new WaitingDiscordTransport();
-		const drivers: FakeOmpDriver[] = [];
-		const daemon = newRetryDaemon(transport, drivers, false);
-		await daemon.start();
-		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "warmup" });
-		await transport.waitForPosts(echoes("warmup"));
-
-		// A ledger that cannot bump the epoch throws out of `/new-jabbu`'s drain: the row strands pending.
-		const newEpoch = daemon.store.newEpoch.bind(daemon.store);
-		daemon.store.newEpoch = () => {
-			throw new Error("database is locked");
-		};
-		const { threadRef } = await daemon.inject({ origin: ORIGIN, asOwner: true, text: "/new-jabbu" });
-		await untilLog(lines, "event=dispatch_pending_failed");
-		expect(daemon.store.getInbound(threadRef)?.state).toBe("pending");
+		const { transport, daemon } = await startRetryDaemon(false);
+		const { repair } = await strandNewJabbu(daemon, transport);
 
 		// One sweep anchors the jump guard while the row is still fresh (1s old in guarded time).
 		clock.advance(1_000);
@@ -1250,7 +1058,7 @@ describe("sweep retry for stranded pending rows (dispatch_pending_failed follow-
 
 		// A +2h wall step with no monotonic time passing: the row is minutes old in guarded time, so the
 		// sweep stays quiet — no retry, no owner alert.
-		clock.jumpWall(2 * 3_600_000);
+		clock.advanceWall(2 * 3_600_000);
 		await daemon.sweep();
 		await Bun.sleep(100); // sleep-ok: a wrongly-started retry logs asynchronously; the wait lets it surface
 		expect(lines.some((line) => line.includes("event=pending_retry_failed"))).toBe(false);
@@ -1260,14 +1068,11 @@ describe("sweep retry for stranded pending rows (dispatch_pending_failed follow-
 		clock.advance(61_000);
 		await daemon.sweep();
 		await untilLog(lines, "event=pending_retry_failed", 1);
-		daemon.store.newEpoch = newEpoch;
+		repair();
 	});
 
 	test("a restart drain's held rows are not retried or reported as stuck; cancelling the drain dispatches them", async () => {
-		const transport = new WaitingDiscordTransport();
-		const drivers: FakeOmpDriver[] = [];
-		const daemon = newRetryDaemon(transport, drivers, true);
-		await daemon.start();
+		const { transport, drivers, daemon } = await startRetryDaemon(true);
 		daemon.setDraining(true);
 		const { threadRef } = await daemon.inject({ origin: ORIGIN, asOwner: true, text: "held by the drain" });
 		expect(daemon.store.getInbound(threadRef)?.state).toBe("pending");
@@ -1289,10 +1094,7 @@ describe("sweep retry for stranded pending rows (dispatch_pending_failed follow-
 	});
 
 	test("a stale pending row is left alone while the origin is busy, and a fresh row is never retried", async () => {
-		const transport = new WaitingDiscordTransport();
-		const drivers: FakeOmpDriver[] = [];
-		const daemon = newRetryDaemon(transport, drivers, true);
-		await daemon.start();
+		const { transport, drivers, daemon } = await startRetryDaemon(true);
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "long job" });
 		await untilLog(lines, "event=turn_start");
 		const { threadRef } = await daemon.inject({ origin: ORIGIN, asOwner: true, text: "/followup-jabbu queued job" });
@@ -1312,11 +1114,8 @@ describe("sweep retry for stranded pending rows (dispatch_pending_failed follow-
 
 		// The turn settles and dispatching stops with the daemon: the followup is left for the next boot (rule 1),
 		// untouched by the sweep at every point (it never steered or prompted while the origin was busy).
-		const stopped = daemon.stop();
-		await new Promise<void>((resolve) => setTimeout(resolve, 50));
-		drivers[0]?.release();
-		await stopped;
-		const after = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul"); // daemon.store is closed by stop()
+		await stopReleasing(daemon, drivers[0]);
+		const after = homeStore();
 		expect(after.listInbound({ originKey: ORIGIN, state: "pending" }).map((row) => row.textRef)).toEqual([
 			"/followup-jabbu queued job",
 		]);
@@ -1396,9 +1195,7 @@ describe("inject and owner-message buttons outside card threads (card guard regr
 	};
 
 	test("a discord/ch inject without a thread and into an ordinary thread is recorded", async () => {
-		const transport = new WaitingDiscordTransport();
-		const daemon = newDaemon(transport);
-		await daemon.start();
+		const { transport, daemon } = await startDaemon();
 		const thread = MSG(3);
 		withThread(transport, thread);
 		await daemon.inject({ origin: `discord/ch/${CHANNEL}`, asOwner: true, text: "채널 루트" });
@@ -1415,9 +1212,7 @@ describe("inject and owner-message buttons outside card threads (card guard regr
 	});
 
 	test("a TASK card merge click puts the owner's '머지해' in the task thread", async () => {
-		const transport = new WaitingDiscordTransport();
-		const daemon = newDaemon(transport);
-		await daemon.start();
+		const { transport, daemon } = await startDaemon();
 		const thread = MSG(9);
 		withThread(transport, thread);
 		const task = daemon.store.tasks.register({
@@ -1436,9 +1231,7 @@ describe("inject and owner-message buttons outside card threads (card guard regr
 	});
 
 	test("a retry click on an expired approval card puts '다시 요청: …' in the asking thread", async () => {
-		const transport = new WaitingDiscordTransport();
-		const daemon = newDaemon(transport);
-		await daemon.start();
+		const { transport, daemon } = await startDaemon();
 		transport.setChannel({ id: OWNER_DM, type: 1 });
 		const asking = (await transport.createMessage({ channelId: OWNER_DM, content: "묻던 스레드" })).id;
 		const card = (await transport.createMessage({ channelId: OWNER_DM, content: "🔐 승인 요청\nforce push main" })).id;
@@ -1464,59 +1257,20 @@ describe("inject and owner-message buttons outside card threads (card guard regr
 	});
 });
 
-/** A log sink plus a bounded wait for the first line holding `needle` (woken by the sink, no polling). */
-function logTap(): { lines: string[]; sink: (line: string) => void; until(needle: string): Promise<void> } {
-	const lines: string[] = [];
-	const waiters = new Set<() => void>();
-	return {
-		lines,
-		sink: (line) => {
-			lines.push(line);
-			for (const wake of [...waiters]) wake();
-		},
-		until(needle) {
-			const { promise, resolve, reject } = Promise.withResolvers<void>();
-			const check = (): void => {
-				if (!lines.some((line) => line.includes(needle))) return;
-				clearTimeout(timer);
-				waiters.delete(check);
-				resolve();
-			};
-			const timer = setTimeout(() => {
-				waiters.delete(check);
-				reject(new Error(`log line never appeared: ${needle}`));
-			}, 5_000);
-			waiters.add(check);
-			check();
-			return promise;
-		},
-	};
-}
-
 // Muse review 2, defect 2: one chat adapter that cannot start must not keep the daemon (and the other platforms) down.
 describe("adapter start isolation", () => {
-	/** A Discord transport whose gateway is refused (a revoked bot token); counts the stops that close it. */
+	/** A Discord transport whose gateway is refused (a revoked bot token). */
 	class RefusedDiscordTransport extends WaitingDiscordTransport {
-		stops = 0;
 		override async start(): Promise<{ botUserId: string; applicationId: string }> {
 			throw new Error("discord refused the bot token");
-		}
-		override async stop(): Promise<void> {
-			this.stops += 1;
-			await super.stop();
 		}
 	}
 
 	test("when the only adapter fails to start, the start fails", async () => {
-		const tap = logTap();
-		const daemon = buildDaemon(
-			{
-				channels: [discordBinding(new RefusedDiscordTransport())],
-			},
-			tap.sink,
-		);
+		const lines: string[] = [];
+		const daemon = buildDaemon({ channels: [discordBinding(new RefusedDiscordTransport())] }, lines);
 		await expect(daemon.start()).rejects.toThrow("every chat adapter failed to start");
-		expect(tap.lines.filter((line) => line.includes("event=adapter_start_failed"))).toHaveLength(1);
+		expect(lines.filter((line) => line.includes("event=adapter_start_failed"))).toHaveLength(1);
 	});
 });
 
@@ -1531,13 +1285,12 @@ describe("lane settle failure", () => {
 		process.on("unhandledRejection", onRejection);
 		try {
 			const transport = new WaitingDiscordTransport();
-			const tap = logTap();
-			const daemon = buildDaemon(
-				{
-					channels: [discordBinding(transport)],
-				},
-				tap.sink,
-			);
+			const lines: string[] = [];
+			const settleFailed = Promise.withResolvers<void>();
+			const daemon = buildDaemon({ channels: [discordBinding(transport)] }, (line) => {
+				lines.push(line);
+				if (line.includes("event=lane_settle_failed")) settleFailed.resolve();
+			});
 			await daemon.start();
 			const store = daemon.store;
 			const recordAnswer = store.recordAnswer.bind(store);
@@ -1547,11 +1300,9 @@ describe("lane settle failure", () => {
 			};
 
 			await transport.emitMessage(ownerMessage(MSG(5), "작업: 고착 확인 @/nonexistent/repo"));
-			await tap.until("event=lane_settle_failed");
+			await within(settleFailed.promise, 5_000, "event=lane_settle_failed");
 
-			expect(tap.lines.some((line) => line.includes("event=lane_settle_failed") && line.includes("lane_start"))).toBe(
-				true,
-			);
+			expect(lines.some((line) => line.includes("event=lane_settle_failed") && line.includes("lane_start"))).toBe(true);
 			expect(store.getInbound(`${OWNER_DM}:${MSG(5)}`)?.state).toBe("discarded");
 			expect(rejections).toEqual([]);
 		} finally {

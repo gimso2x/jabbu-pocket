@@ -29,42 +29,36 @@ const event = (method: string, params: Record<string, unknown>): CdpMessage => (
 describe("parseFeatureMap", () => {
 	const map = [
 		"# 지도",
-		"| 경로 | 종류 | 인증 | 필수 요소 |",
-		"| --- | --- | --- | --- |",
-		"| `/?view=chat&c={conv}` | page | token | `#wc-sidebar`, `.wc-row[data-msg-id]` |",
-		"| `/healthz` | api | none | |",
+		"| 경로 | 종류 | 필수 요소 |",
+		"| --- | --- | --- |",
+		"| `/healthz` | api | |",
 		"## 스모크 대상",
-		"| `/` | page | none | `#main[data-board]`, `.topbar` |",
-		"| `/healthz` | api | none | |",
+		"| `/` | page | `#main[data-board]`, `.topbar` |",
+		"| `/healthz` | api | |",
 		"| 설명 | 줄 | 은 | 건너뜀 |",
 		"## 다음 절",
-		"| `/무시` | page | none | `#x` |",
+		"| `/무시` | page | `#x` |",
 	].join("\n");
 
 	test("reads only the rows of the 스모크 대상 section", () => {
 		expect(parseFeatureMap(map)).toEqual([
-			{ path: "/", kind: "page", auth: "none", selectors: ["#main[data-board]", ".topbar"] },
-			{ path: "/healthz", kind: "api", auth: "none", selectors: [] },
+			{ path: "/", kind: "page", selectors: ["#main[data-board]", ".topbar"] },
+			{ path: "/healthz", kind: "api", selectors: [] },
 		]);
 	});
 
 	test("rejects a page row without elements, an unknown kind and a missing section", () => {
-		expect(() => parseFeatureMap("## 스모크 대상\n| `/` | page | none | |")).toThrow("필수 요소");
-		expect(() => parseFeatureMap("## 스모크 대상\n| `/` | pgae | none | `#a` |")).toThrow("잘못");
+		expect(() => parseFeatureMap("## 스모크 대상\n| `/` | page | |")).toThrow("필수 요소");
+		expect(() => parseFeatureMap("## 스모크 대상\n| `/` | pgae | `#a` |")).toThrow("잘못");
 		expect(() => parseFeatureMap("표 없음")).toThrow("스모크 대상");
 	});
 
-	test("the committed docs/feature-map.md parses and covers the chat and every dashboard view", () => {
+	test("the committed docs/feature-map.md parses and covers every dashboard view", () => {
 		const routes = parseFeatureMap(readFileSync(join(import.meta.dir, "..", "docs", "feature-map.md"), "utf8"));
 		const paths = routes.map((route) => route.path);
-		for (const view of ["turns", "flow", "lanes", "approvals", "monitors", "alerts", "system", "chat"]) {
+		for (const view of ["turns", "flow", "lanes", "approvals", "monitors", "alerts", "system"]) {
 			expect(paths).toContain(`/?view=${view}`);
 		}
-		expect(
-			routes
-				.filter((route) => route.auth === "token")
-				.every((route) => route.path.includes("chat") || route.path.startsWith("/api/web/")),
-		).toBe(true);
 	});
 });
 
@@ -170,15 +164,15 @@ describe("summary verdict", () => {
 		const failed = renderSummaryMarkdown(
 			summarize([
 				visit({
-					route: "/?view=chat",
+					route: "/?view=system",
 					errors: [{ source: "http", text: "HTTP 404 /favicon.ico" }],
-					missing: ["#wc-send"],
+					missing: [".view-head"],
 				}),
 			]),
 		);
 		expect(failed).toContain("UI smoke: 실패");
-		expect(failed).toContain("`/?view=chat` (desktop) http: HTTP 404 /favicon.ico");
-		expect(failed).toContain("요소 없음: `#wc-send`");
+		expect(failed).toContain("`/?view=system` (desktop) http: HTTP 404 /favicon.ico");
+		expect(failed).toContain("요소 없음: `.view-head`");
 	});
 });
 

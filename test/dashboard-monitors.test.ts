@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderItemDetail, renderMonitorDetail } from "../src/dashboard/detail";
 import { SCRIPT } from "../src/dashboard/html";
@@ -14,6 +13,9 @@ import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
 import { openStore } from "../src/store/db";
 import { localIso } from "../src/time";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 /** 2026-11-06 01:00 KST (a Friday). */
 const NOW = Date.parse("2026-11-05T16:00:00Z");
@@ -31,7 +33,7 @@ const cron = (schedule: string, timezone = "Asia/Seoul") => ({ kind: "cron", sch
 
 let home: string;
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-dash-monitors-"));
+	home = tempDir("jabbu-dash-monitors-");
 	openStore({
 		timezone: "Asia/Seoul",
 		path: join(home, "jabbu.db"),
@@ -39,8 +41,6 @@ beforeEach(() => {
 		redact: (text) => text,
 	}).close();
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
-
 interface Mon {
 	id: string;
 	name: string;
@@ -408,7 +408,7 @@ describe("dashboard monitors view", () => {
 				"→ 오너 DM",
 				"claude-sonnet-5-5",
 				"절차 owner-distill.md",
-				"조용히 끝남",
+				"보고 없음",
 			],
 			greet: ["오너에게 아침 인사를 한다.", "매일 07:30", "→ 로그 채널", "기본 모델", "수동", "정기 실행 아직 없음"],
 		};
@@ -430,7 +430,7 @@ describe("dashboard monitors view", () => {
 		expect(quiet).toContain(
 			`aria-label="${localIso(NOW - 2 * HOUR + 30_000, "Asia/Seoul")
 				.slice(5, 16)
-				.replace("T", " ")} 조용히 끝남"`,
+				.replace("T", " ")} 보고 없음"`,
 		);
 		expect(greet).toMatch(/aria-label="[^"]*전달 · 수동"/);
 	});
@@ -673,7 +673,7 @@ describe("dashboard monitors view", () => {
 		const html = monitorsHtml(snapshot);
 		const lead = /<p class="list-lead">(.*?)<\/p>/.exec(html)?.[1] ?? "";
 		expect(lead).toContain('<span class="is-danger">실패 2</span>');
-		for (const word of ["오늘 남은 실행 1", "최근 30일 전달 3", "조용히 끝남 1", "건너뜀 1", "지금 실행 중 있음"]) {
+		for (const word of ["오늘 남은 실행 1", "최근 30일 전달 3", "보고 없음 1", "건너뜀 1", "지금 실행 중 있음"]) {
 			expect(textOf(lead)).toContain(word);
 		}
 		expect(textOf(rowHtml(html, "bad"))).toContain("연속 실패 2회");
@@ -685,11 +685,13 @@ describe("dashboard monitors view", () => {
 		expect(found).not.toContain('data-row="bad"');
 
 		const panel = renderItemDetail(snapshot, "monitors", "bad");
-		expect(panel).toContain("<dt>상태</dt><dd>연속 실패 2회 · 열린 사건 없음</dd>");
-		expect(panel).toContain("<dt>최근 30일</dt><dd>전달 1 · 조용히 끝남 0 · 실패 2 · 정기 실행 중앙값 5분 0초</dd>");
+		expect(panel).toContain("<dt>상태</dt><dd>연속 실패 2회 · 열린 인시던트 없음</dd>");
+		expect(panel).toContain("<dt>최근 30일</dt><dd>전달 1 · 보고 없음 0 · 실패 2 · 정기 실행 중앙값 5분 0초</dd>");
 		// No conversation on the turn board yet: no link to it.
 		expect(panel).not.toContain("이 모니터의 대화 보기");
-		expect(renderItemDetail(snapshot, "monitors", "run")).toContain("<dt>상태</dt><dd>실행 중 · 열린 사건 없음</dd>");
+		expect(renderItemDetail(snapshot, "monitors", "run")).toContain(
+			"<dt>상태</dt><dd>실행 중 · 열린 인시던트 없음</dd>",
+		);
 
 		// Once the monitor's run is a conversation on the turn board, the panel links to it.
 		insert("origins", [
@@ -715,7 +717,7 @@ describe("dashboard monitors view", () => {
 describe("dashboard peer monitors", () => {
 	let peer: string;
 	beforeEach(() => {
-		peer = mkdtempSync(join(tmpdir(), "jabbu-dash-peer-"));
+		peer = tempDir("jabbu-dash-peer-");
 		openStore({
 			timezone: "Asia/Seoul",
 			path: join(peer, "jabbu.db"),
@@ -723,8 +725,6 @@ describe("dashboard peer monitors", () => {
 			redact: (text) => text,
 		}).close();
 	});
-	afterEach(() => rmSync(peer, { recursive: true, force: true }));
-
 	const peerDeps = (
 		peers = resolvePeers({ port: 1, peerHomes: [{ name: "bot-b", home: peer }] }, "Asia/Seoul"),
 	): SnapshotDeps => ({
@@ -953,6 +953,6 @@ describe("dashboard monitor checkError", () => {
 		expect(monitorsHtml).not.toContain("/home/private");
 
 		const sysHtml = renderDashboardMain(snapshot, undefined, NOW, { view: "system" });
-		expect(sysHtml).toContain("· 사건 2");
+		expect(sysHtml).toContain("· 인시던트 2");
 	});
 });

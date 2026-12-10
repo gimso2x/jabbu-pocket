@@ -66,6 +66,26 @@ function catchError(fn: () => unknown): ConfigError {
 	throw new Error("expected ConfigError");
 }
 
+/** Writes `cfg` as config.json and loads it. */
+function load(cfg: unknown) {
+	writeConfig(cfg);
+	return loadConfig(home);
+}
+
+/** Writes `cfg` as config.json and returns the ConfigError loading it throws. */
+function loadError(cfg: unknown): ConfigError {
+	writeConfig(cfg);
+	return catchError(() => loadConfig(home));
+}
+
+/** Writes `cfg`, expects loading it to be config_invalid naming `field`, and returns that error. */
+function expectInvalid(cfg: unknown, field: string): ConfigError {
+	const err = loadError(cfg);
+	expect(err.code).toBe("config_invalid");
+	expect(err.message).toContain(field);
+	return err;
+}
+
 beforeEach(() => {
 	home = mkdtempSync(join(tmpdir(), "jabbu-cfg-"));
 	chmodSync(home, 0o700);
@@ -93,7 +113,7 @@ describe("loadConfig", () => {
 	});
 
 	test("optional fields: model, thinking, sessionRetentionDays, maxBundleBytes", () => {
-		writeConfig(
+		const cfg = load(
 			baseConfig({
 				model: "some/model",
 				thinking: "low",
@@ -101,7 +121,6 @@ describe("loadConfig", () => {
 				maxBundleBytes: 268_435_456,
 			}),
 		);
-		const cfg = loadConfig(home);
 		expect(cfg).toMatchObject({ model: "some/model", thinking: "low", sessionRetentionDays: 30 });
 		expect(cfg.maxBundleBytes).toBe(268_435_456);
 	});
@@ -111,24 +130,17 @@ describe("loadConfig", () => {
 		["an empty id", "/claude-x"],
 		["a trailing space", "zai/glm-5.3-flash "],
 	])("r47 C-F1: model %s is rejected", (_name, model) => {
-		writeConfig(baseConfig({ model }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain("(field=model)");
+		expectInvalid(baseConfig({ model }), "(field=model)");
 	});
 
 	test("a proxy model whose id holds a slash loads (setModel splits on the first slash)", () => {
-		writeConfig(baseConfig({ model: "proxy/gemini-web/gemini-4-neon" }));
-		expect(loadConfig(home).model).toBe("proxy/gemini-web/gemini-4-neon");
+		expect(load(baseConfig({ model: "proxy/gemini-web/gemini-4-neon" })).model).toBe("proxy/gemini-web/gemini-4-neon");
 	});
 
 	test("r47 C-F1: a bare model id loads for either agent (omp lists provider-less models too)", () => {
-		writeConfig(baseConfig({ model: "local-y" }));
-		expect(loadConfig(home).model).toBe("local-y");
-		writeConfig(baseConfig({ agent: "agy", model: "gemini-4-neon" }));
-		expect(loadConfig(home).model).toBe("gemini-4-neon");
-		writeConfig(baseConfig({ agent: "agy", model: "agy/gemini-4-neon" }));
-		expect(loadConfig(home).model).toBe("agy/gemini-4-neon");
+		expect(load(baseConfig({ model: "local-y" })).model).toBe("local-y");
+		expect(load(baseConfig({ agent: "agy", model: "gemini-4-neon" })).model).toBe("gemini-4-neon");
+		expect(load(baseConfig({ agent: "agy", model: "agy/gemini-4-neon" })).model).toBe("agy/gemini-4-neon");
 	});
 
 	test.each([
@@ -136,19 +148,14 @@ describe("loadConfig", () => {
 		["auto for agy (not an agy level)", { agent: "agy", thinking: "auto" }],
 		["an omp level for agy", { agent: "agy", thinking: "off" }],
 	])("r47 C-F2: thinking %s is rejected for agy", (_name, overrides) => {
-		writeConfig(baseConfig(overrides));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain("(field=thinking)");
+		expectInvalid(baseConfig(overrides), "(field=thinking)");
 	});
 
 	test("r47 C-F2: an undocumented omp thinking level warns instead of refusing (levels are model-dependent)", () => {
-		writeConfig(baseConfig({ thinking: "ultra" }));
-		const cfg = loadConfig(home);
+		const cfg = load(baseConfig({ thinking: "ultra" }));
 		expect(cfg.thinking).toBe("ultra");
 		expect(cfg.warnings).toContainEqual({ field: "thinking", reason: "unknown_thinking_level" });
-		writeConfig(baseConfig({ thinking: "auto" }));
-		expect(loadConfig(home).warnings).toBeUndefined();
+		expect(load(baseConfig({ thinking: "auto" })).warnings).toBeUndefined();
 	});
 
 	test("timezone: absent → the host zone, given → that zone, unknown name → config error, restart-bound", () => {
@@ -164,27 +171,19 @@ describe("loadConfig", () => {
 		);
 		expect(probe.stdout.toString().trim()).toBe("Pacific/Auckland");
 
-		writeConfig(baseConfig({ timezone: "America/New_York" }));
-		expect(loadConfig(home).timezone).toBe("America/New_York");
+		expect(load(baseConfig({ timezone: "America/New_York" })).timezone).toBe("America/New_York");
 
-		writeConfig(baseConfig({ timezone: "Mars/Base" }));
-		const error = catchError(() => loadConfig(home));
-		expect(error.code).toBe("config_invalid");
-		expect(error.message).toContain("field=timezone");
+		expectInvalid(baseConfig({ timezone: "Mars/Base" }), "field=timezone");
 		expect(RESTART_FIELDS).toContain("timezone");
 	});
 
 	test("promptLanguage: absent → unset, both|ko|en kept, an invalid value is rejected as a config error, restart-bound", () => {
 		expect("promptLanguage" in loadConfig(home)).toBe(false);
 		for (const language of PROMPT_LANGUAGES) {
-			writeConfig(baseConfig({ promptLanguage: language }));
-			expect(loadConfig(home).promptLanguage).toBe(language);
+			expect(load(baseConfig({ promptLanguage: language })).promptLanguage).toBe(language);
 		}
 		for (const bad of ["KO", "korean", "", 1, null, ["ko"]]) {
-			writeConfig(baseConfig({ promptLanguage: bad }));
-			const error = catchError(() => loadConfig(home));
-			expect(error.code).toBe("config_invalid");
-			expect(error.message).toContain("field=promptLanguage");
+			expectInvalid(baseConfig({ promptLanguage: bad }), "field=promptLanguage");
 		}
 		expect(RESTART_FIELDS).toContain("promptLanguage");
 	});
@@ -192,22 +191,17 @@ describe("loadConfig", () => {
 	test("ompConfigOverlay: absent → unset, relative → resolved against the home, absolute kept, no file → config error", () => {
 		expect("ompConfigOverlay" in loadConfig(home)).toBe(false);
 		writeFileSync(join(home, "glm.omp.yml"), "modelRoles:\n  default: zai/glm-5.3-flash\n");
-		writeConfig(baseConfig({ ompConfigOverlay: "glm.omp.yml" }));
-		expect(loadConfig(home).ompConfigOverlay).toBe(join(home, "glm.omp.yml"));
+		expect(load(baseConfig({ ompConfigOverlay: "glm.omp.yml" })).ompConfigOverlay).toBe(join(home, "glm.omp.yml"));
 		writeConfig(baseConfig({ ompConfigOverlay: join(home, "glm.omp.yml") }));
 		expect(loadConfig(home).ompConfigOverlay).toBe(join(home, "glm.omp.yml"));
 		expect(loadConfig(home).warnings).toBeUndefined();
 		for (const missing of ["nope.omp.yml", "secrets"]) {
-			writeConfig(baseConfig({ ompConfigOverlay: missing }));
-			const error = catchError(() => loadConfig(home));
-			expect(error.code).toBe("config_invalid");
-			expect(error.message).toContain("field=ompConfigOverlay");
+			expectInvalid(baseConfig({ ompConfigOverlay: missing }), "field=ompConfigOverlay");
 		}
 	});
 
 	test("r47 C-F4: bootChecks:false skips the boot-only existence checks (overlay, wiki repos)", () => {
-		writeConfig(baseConfig({ ompConfigOverlay: "nope.omp.yml" }));
-		expect(catchError(() => loadConfig(home)).message).toContain("field=ompConfigOverlay");
+		expect(loadError(baseConfig({ ompConfigOverlay: "nope.omp.yml" })).message).toContain("field=ompConfigOverlay");
 		expect(loadConfig(home, { bootChecks: false }).ompConfigOverlay).toBe(join(home, "nope.omp.yml"));
 		writeConfig(baseConfig({ wikiNotes: { client: "~/.local/share/wiki-client", repos: ["/nonexistent-repo"] } }));
 		expect(catchError(() => loadConfig(home)).message).toContain("field=wikiNotes.repos");
@@ -216,13 +210,10 @@ describe("loadConfig", () => {
 
 	test("coldResumeRotateTokens: absent stays undefined, 0 and positive integers load, others are rejected", () => {
 		expect(loadConfig(home).coldResumeRotateTokens).toBeUndefined();
-		writeConfig(baseConfig({ coldResumeRotateTokens: 0 }));
-		expect(loadConfig(home).coldResumeRotateTokens).toBe(0);
-		writeConfig(baseConfig({ coldResumeRotateTokens: 80_000 }));
-		expect(loadConfig(home).coldResumeRotateTokens).toBe(80_000);
+		expect(load(baseConfig({ coldResumeRotateTokens: 0 })).coldResumeRotateTokens).toBe(0);
+		expect(load(baseConfig({ coldResumeRotateTokens: 80_000 })).coldResumeRotateTokens).toBe(80_000);
 		for (const bad of [-1, 1.5, "100000"]) {
-			writeConfig(baseConfig({ coldResumeRotateTokens: bad }));
-			expect(catchError(() => loadConfig(home)).message).toContain("field=coldResumeRotateTokens");
+			expect(loadError(baseConfig({ coldResumeRotateTokens: bad })).message).toContain("field=coldResumeRotateTokens");
 		}
 	});
 
@@ -234,58 +225,46 @@ describe("loadConfig", () => {
 	});
 
 	test("agent omp is accepted", () => {
-		writeConfig(baseConfig({ agent: "omp" }));
-		expect(loadConfig(home).agent).toBe("omp");
+		expect(load(baseConfig({ agent: "omp" })).agent).toBe("omp");
 	});
 
 	test("unknown agent value is rejected", () => {
-		writeConfig(baseConfig({ agent: "gemini" }));
-		const err = catchError(() => loadConfig(home));
+		const err = loadError(baseConfig({ agent: "gemini" }));
 		expect(err.message).toContain("field=agent");
 	});
 
 	test("agent claude (removed) is rejected as an agent error", () => {
-		writeConfig(baseConfig({ agent: "claude" }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain("field=agent");
+		expectInvalid(baseConfig({ agent: "claude" }), "field=agent");
 	});
 
 	test("agent agy with an absolute agyExecutable is accepted", () => {
-		writeConfig(
+		const cfg = load(
 			baseConfig({ agent: "agy", agyExecutable: "/home/u/.local/bin/agy", model: "agy/gemini-3.8-flash-high" }),
 		);
-		const cfg = loadConfig(home);
 		expect(cfg.agent).toBe("agy");
 		expect(cfg.agyExecutable).toBe("/home/u/.local/bin/agy");
 		expect(cfg.model).toBe("agy/gemini-3.8-flash-high");
 	});
 
 	test("agent agy without agyExecutable leaves it unset (resolved on PATH)", () => {
-		writeConfig(baseConfig({ agent: "agy" }));
-		const cfg = loadConfig(home);
+		const cfg = load(baseConfig({ agent: "agy" }));
 		expect(cfg.agent).toBe("agy");
 		expect(cfg.agyExecutable).toBeUndefined();
 	});
 
 	test("relative agyExecutable is rejected", () => {
-		writeConfig(baseConfig({ agent: "agy", agyExecutable: "agy" }));
-		const err = catchError(() => loadConfig(home));
+		const err = loadError(baseConfig({ agent: "agy", agyExecutable: "agy" }));
 		expect(err.message).toContain("field=agyExecutable");
 	});
 
 	test("agyAccounts loads with agent agy, and is refused with the default agent omp", () => {
 		const accounts = { dir: "/srv/agy-accounts" };
-		writeConfig(baseConfig({ agent: "agy", agyAccounts: accounts }));
-		const cfg = loadConfig(home);
+		const cfg = load(baseConfig({ agent: "agy", agyAccounts: accounts }));
 		expect(cfg.agyAccounts).toEqual(accounts);
-		writeConfig(baseConfig({ agyAccounts: accounts }));
-		expect(catchError(() => loadConfig(home)).message).toContain("field=agent");
-		writeConfig(baseConfig({ agent: "omp", agyAccounts: accounts }));
-		expect(catchError(() => loadConfig(home)).message).toContain("field=agent");
+		expect(loadError(baseConfig({ agyAccounts: accounts })).message).toContain("field=agent");
+		expect(loadError(baseConfig({ agent: "omp", agyAccounts: accounts })).message).toContain("field=agent");
 		// `agyExecutable` stays usable with agent omp: [TASK] workers with `workerModel: agy:<model>` need it.
-		writeConfig(baseConfig({ agyExecutable: "/home/u/.local/bin/agy" }));
-		expect(loadConfig(home).agyExecutable).toBe("/home/u/.local/bin/agy");
+		expect(load(baseConfig({ agyExecutable: "/home/u/.local/bin/agy" })).agyExecutable).toBe("/home/u/.local/bin/agy");
 	});
 
 	test("home 0755 refuses to start", () => {
@@ -404,10 +383,7 @@ describe("loadConfig", () => {
 		["lanes.land./r.ciTimeoutMs", baseConfig({ lanes: { land: { "/r": { mode: "pr", ciTimeoutMs: 200000 } } } })],
 		["lanes.land./r.requiredChecks", baseConfig({ lanes: { land: { "/r": { mode: "pr", requiredChecks: [""] } } } })],
 	])("invalid field %s is reported by name", (field, cfg) => {
-		writeConfig(cfg);
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(`field=${field}`);
+		expectInvalid(cfg, `field=${field}`);
 	});
 
 	test("peerSilenceAlert AC-5: default 10 minutes, 0 and 1440 accepted, a live field", () => {
@@ -415,11 +391,9 @@ describe("loadConfig", () => {
 		expect(loaded.peerSilenceAlert).toBeUndefined();
 		expect(PEER_SILENCE_DEFAULT_MINUTES).toBe(10);
 		expect(peerSilenceMinutes(loaded)).toBe(10);
-		writeConfig(baseConfig({ peerSilenceAlert: { minutes: 0 } }));
-		expect(loadConfig(home).peerSilenceAlert).toEqual({ minutes: 0 });
+		expect(load(baseConfig({ peerSilenceAlert: { minutes: 0 } })).peerSilenceAlert).toEqual({ minutes: 0 });
 		expect(peerSilenceMinutes(loadConfig(home))).toBe(0);
-		writeConfig(baseConfig({ peerSilenceAlert: { minutes: 1440 } }));
-		expect(peerSilenceMinutes(loadConfig(home))).toBe(1440);
+		expect(peerSilenceMinutes(load(baseConfig({ peerSilenceAlert: { minutes: 1440 } })))).toBe(1440);
 		expect(LIVE_FIELDS as readonly string[]).toContain("peerSilenceAlert");
 		expect(RESTART_FIELDS as readonly string[]).not.toContain("peerSilenceAlert");
 	});
@@ -451,18 +425,15 @@ describe("loadConfig", () => {
 			],
 		],
 	] as const)("%s", (_name, base, key, givens) => {
-		writeConfig(baseConfig(base));
-		expect(loadConfig(home)[key]).toBeUndefined();
+		expect(load(baseConfig(base))[key]).toBeUndefined();
 		for (const given of givens) {
-			writeConfig(baseConfig({ ...base, [key]: given }));
-			expect(loadConfig(home)[key]).toEqual(given);
+			expect(load(baseConfig({ ...base, [key]: given }))[key]).toEqual(given);
 		}
 	});
 
 	test("lanes.completionNudges was removed: any value loads with one config_key_ignored warning and is dropped", () => {
 		for (const value of [0, 3, "2", -1]) {
-			writeConfig(baseConfig({ lanes: { completionNudges: value } }));
-			const loaded = loadConfig(home);
+			const loaded = load(baseConfig({ lanes: { completionNudges: value } }));
 			expect(loaded.lanes).toEqual({});
 			expect(loaded.warnings).toEqual([{ field: "lanes.completionNudges", reason: "config_key_ignored" }]);
 		}
@@ -492,8 +463,7 @@ describe("loadConfig", () => {
 			[repoB]: {},
 			[repoC]: { mode: "ff" },
 		};
-		writeConfig(baseConfig({ lanes: { land } }));
-		expect(loadConfig(home).lanes).toEqual({
+		expect(load(baseConfig({ lanes: { land } })).lanes).toEqual({
 			land: {
 				[repoA]: { mode: "pr", remote: "origin", ciGraceMs: 300000, ciTimeoutMs: 3600000, requiredChecks: ["test"] },
 				[repoB]: { mode: "ff" },
@@ -636,36 +606,41 @@ describe("channels", () => {
 		});
 	});
 
+	test("a leftover channels.web block does not block loading: one unknown_key warning, the key is dropped", () => {
+		writeConfig(baseConfig({ channels: { discord: discordBlock(), web: { enabled: true } } }));
+		const loaded = loadConfig(home);
+		expect("web" in loaded.channels).toBe(false);
+		expect(loaded.warnings).toContainEqual({ field: "channels.web", reason: "unknown_key" });
+	});
+
 	test("channels.teams is refused with the removal note, alone or next to a valid discord block", () => {
-		writeConfig(baseConfig({ channels: { discord: discordBlock(), teams: teamsBlock() } }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain("field=channels.teams");
+		const err = expectInvalid(
+			baseConfig({ channels: { discord: discordBlock(), teams: teamsBlock() } }),
+			"field=channels.teams",
+		);
 		expect(err.message).toContain(REMOVED_TEAMS);
-		writeConfig(baseConfig({ channels: { teams: teamsBlock() } }));
-		const alone = catchError(() => loadConfig(home));
+		const alone = loadError(baseConfig({ channels: { teams: teamsBlock() } }));
 		expect(alone.message).toContain("field=channels.teams");
 		expect(alone.message).toContain(REMOVED_TEAMS);
 		// The discord block on its own still loads as before.
-		writeConfig(baseConfig({ channels: { discord: discordBlock() } }));
-		expect(loadConfig(home).channels.discord?.ownerUserId).toBe(OWNER_ID);
+		expect(load(baseConfig({ channels: { discord: discordBlock() } })).channels.discord?.ownerUserId).toBe(OWNER_ID);
 	});
 
 	test("channels.slack is refused with the removal note, even next to a valid discord block", () => {
-		writeConfig(baseConfig({ channels: { slack: { ownerUserId: "UOWNER0" }, discord: discordBlock() } }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain("field=channels.slack");
+		const err = expectInvalid(
+			baseConfig({ channels: { slack: { ownerUserId: "UOWNER0" }, discord: discordBlock() } }),
+			"field=channels.slack",
+		);
 		expect(err.message).toContain(REMOVED);
 		writeConfig(baseConfig({ channels: { slack: { ownerUserId: "UOWNER0" } } }));
 		expect(catchError(() => loadConfig(home)).message).toContain("field=channels.slack");
 	});
 
 	test("a top-level slack token block is refused as channels.slack with the removal note", () => {
-		writeConfig(baseConfig({ slack: { botTokenFile: "secrets/bot.token", appTokenFile: "secrets/app.token" } }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain("field=channels.slack");
+		const err = expectInvalid(
+			baseConfig({ slack: { botTokenFile: "secrets/bot.token", appTokenFile: "secrets/app.token" } }),
+			"field=channels.slack",
+		);
 		expect(err.message).toContain(REMOVED);
 	});
 
@@ -676,10 +651,7 @@ describe("channels", () => {
 		["escalationChannel", "789012345678901234"],
 		["logChannel", "678901234567890123"],
 	])("the top-level %s is refused with the removal note (it lives under channels.discord now)", (key, value) => {
-		writeConfig(baseConfig({ [key]: value }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(`field=${key} `);
+		const err = expectInvalid(baseConfig({ [key]: value }), `field=${key} `);
 		expect(err.message).toContain(REMOVED);
 	});
 
@@ -724,10 +696,7 @@ describe("channels", () => {
 			"field=channels.matrix",
 		],
 	])("%s is config_invalid", (_name, cfg, field) => {
-		writeConfig(cfg);
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(field);
+		expectInvalid(cfg, field);
 	});
 });
 
@@ -740,7 +709,7 @@ describe("channels.discord", () => {
 	};
 
 	test("present: owner, application, absolute token path and the optional policy keys; never the token value", () => {
-		writeConfig(
+		const cfg = load(
 			withDiscord({
 				guildIds: ["345678901234567890"],
 				mentionFreeChannels: ["456789012345678901"],
@@ -749,7 +718,6 @@ describe("channels.discord", () => {
 				displayName: "bot-a",
 			}),
 		);
-		const cfg = loadConfig(home);
 		expect(cfg.channels.discord).toEqual({
 			ownerUserId: OWNER_ID,
 			botTokenFile: join(home, "secrets/discord.token"),
@@ -761,8 +729,7 @@ describe("channels.discord", () => {
 			displayName: "bot-a",
 		});
 		expect(JSON.stringify(cfg)).not.toContain(TOKEN);
-		writeConfig(withDiscord());
-		expect(loadConfig(home).channels.discord).toEqual({
+		expect(load(withDiscord()).channels.discord).toEqual({
 			ownerUserId: OWNER_ID,
 			botTokenFile: join(home, "secrets/discord.token"),
 			applicationId: APP_ID,
@@ -775,14 +742,13 @@ describe("channels.discord", () => {
 	});
 
 	test("logChannelId, escalationChannelId and alertChannelId: snowflakes are taken", () => {
-		writeConfig(
+		const cfg = load(
 			withDiscord({
 				logChannelId: "678901234567890123",
 				escalationChannelId: "789012345678901234",
 				alertChannelId: "890123456789012345",
 			}),
 		);
-		const cfg = loadConfig(home);
 		expect(cfg.channels.discord?.logChannelId).toBe("678901234567890123");
 		expect(cfg.channels.discord?.escalationChannelId).toBe("789012345678901234");
 		expect(cfg.channels.discord?.alertChannelId).toBe("890123456789012345");
@@ -794,8 +760,7 @@ describe("channels.discord", () => {
 			awayAfter: "90m",
 			awayChannelIds: ["678901234567890123"],
 		});
-		writeConfig(withDiscord());
-		expect(loadConfig(home).channels.discord?.awayAfter).toBeUndefined();
+		expect(load(withDiscord()).channels.discord?.awayAfter).toBeUndefined();
 		expect(loadConfig(home).channels.discord?.awayChannelIds).toBeUndefined();
 	});
 
@@ -810,8 +775,7 @@ describe("channels.discord", () => {
 			"channels.discord.awayChannelIds",
 		],
 	])("%s is a ConfigError naming %s", (_name, overrides, field) => {
-		writeConfig(withDiscord(overrides));
-		expect(catchError(() => loadConfig(home)).message).toContain(field);
+		expect(loadError(withDiscord(overrides)).message).toContain(field);
 	});
 
 	test.each([
@@ -873,22 +837,17 @@ describe("channels.discord", () => {
 		// The Discord forum board is gone: a config that still names its forum does not start.
 		["a leftover boardForumId", { boardForumId: "890123456789012345" }, "channels.discord.boardForumId"],
 	])("%s is config_invalid", (_name, overrides, field) => {
-		writeConfig(withDiscord(overrides));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(`field=${field}`);
+		expectInvalid(withDiscord(overrides), `field=${field}`);
 	});
 
 	test("laneForumId: a snowflake is taken; absent leaves the key out (off)", () => {
 		writeConfig(withDiscord({ laneForumId: "901234567890123456" }));
 		expect(loadConfig(home).channels.discord?.laneForumId).toBe("901234567890123456");
-		writeConfig(withDiscord());
-		expect(Object.hasOwn(loadConfig(home).channels.discord ?? {}, "laneForumId")).toBe(false);
+		expect(Object.hasOwn(load(withDiscord()).channels.discord ?? {}, "laneForumId")).toBe(false);
 	});
 
 	test("readDiscordToken returns the one-line value", () => {
-		writeConfig(withDiscord());
-		expect(readDiscordToken(loadConfig(home))).toBe(TOKEN);
+		expect(readDiscordToken(load(withDiscord()))).toBe(TOKEN);
 	});
 
 	test.each([
@@ -928,19 +887,14 @@ describe("channels.discord", () => {
 		["an unknown key", withDiscord({ botToken: "x" }), "field=channels.discord.botToken"],
 		["discord not an object", baseConfig({ channels: { discord: true } }), "field=channels.discord"],
 	])("%s is config_invalid", (_name, cfg, field) => {
-		writeConfig(cfg);
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(field);
+		const err = expectInvalid(cfg, field);
 		expect(err.message).not.toContain(TOKEN);
 	});
 
 	test("token file: missing → secret_missing, not 0600 → secret_permissions", () => {
-		writeConfig(withDiscord({ botTokenFile: "secrets/none.token" }));
-		expect(catchError(() => loadConfig(home)).code).toBe("secret_missing");
+		expect(loadError(withDiscord({ botTokenFile: "secrets/none.token" })).code).toBe("secret_missing");
 		writeSecret("secrets/discord.token", `${TOKEN}\n`, 0o644);
-		writeConfig(withDiscord());
-		const err = catchError(() => loadConfig(home));
+		const err = loadError(withDiscord());
 		expect(err.code).toBe("secret_permissions");
 		expect(err.message).not.toContain(TOKEN);
 	});
@@ -950,10 +904,7 @@ describe("channels.discord", () => {
 		["two lines", `${TOKEN}\n${TOKEN}\n`],
 	])("token file %s → config_invalid without the value", (_name, content) => {
 		writeSecret("secrets/discord.token", content);
-		writeConfig(withDiscord());
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain("field=channels.discord.botTokenFile");
+		const err = expectInvalid(withDiscord(), "field=channels.discord.botTokenFile");
 		expect(err.message).not.toContain(TOKEN);
 	});
 
@@ -969,8 +920,7 @@ describe("channels.discord", () => {
 	test("peerBots: snowflake ids with a name load as written", () => {
 		writeConfig(withDiscord({ peerBots: [{ userId: "678901234567890123", name: "떡" }] }));
 		expect(loadConfig(home).channels.discord?.peerBots).toEqual([{ userId: "678901234567890123", name: "떡" }]);
-		writeConfig(withDiscord());
-		expect(loadConfig(home).channels.discord?.peerBots).toBeUndefined();
+		expect(load(withDiscord()).channels.discord?.peerBots).toBeUndefined();
 	});
 
 	test.each([
@@ -999,10 +949,7 @@ describe("channels.discord", () => {
 			"channels.discord.peerBots.1.token",
 		],
 	])("peerBots: %s is config_invalid", (_name, overrides, field) => {
-		writeConfig(withDiscord(overrides));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(`field=${field})`);
+		expectInvalid(withDiscord(overrides), `field=${field})`);
 	});
 });
 
@@ -1020,8 +967,7 @@ describe("offsite", () => {
 		[{ ssh: "box", remoteDir: "/srv/x", keep: 0 }, "offsite.keep"],
 		[{ ssh: "box", remoteDir: "/srv/x", keep: 1.5 }, "offsite.keep"],
 	])("rejects %j", (offsite, field) => {
-		writeConfig(baseConfig({ offsite }));
-		expect(catchError(() => loadConfig(home)).message).toContain(field);
+		expect(loadError(baseConfig({ offsite })).message).toContain(field);
 	});
 });
 
@@ -1031,10 +977,8 @@ describe("herdr", () => {
 
 	test("is optional (absent = off); {} and an absolute bin are accepted", () => {
 		expect(loadConfig(home).herdr).toBeUndefined();
-		writeConfig(baseConfig({ herdr: {} }));
-		expect(loadConfig(home).herdr).toEqual({});
-		writeConfig(baseConfig({ herdr: { bin: "/opt/herdr/bin/herdr" }, dispatchHosts: hosts, herdrBoard: board }));
-		const cfg = loadConfig(home);
+		expect(load(baseConfig({ herdr: {} })).herdr).toEqual({});
+		const cfg = load(baseConfig({ herdr: { bin: "/opt/herdr/bin/herdr" }, dispatchHosts: hosts, herdrBoard: board }));
 		expect(cfg.herdr).toEqual({ bin: "/opt/herdr/bin/herdr" });
 		expect(cfg.dispatchHosts).toEqual(hosts);
 		expect(cfg.herdrBoard).toEqual(board);
@@ -1050,30 +994,22 @@ describe("herdr", () => {
 		["non-string herdr.bin", baseConfig({ herdr: { bin: 5 } }), "(field=herdr.bin)"],
 		["non-object herdr", baseConfig({ herdr: true }), "(field=herdr)"],
 	])("%s is rejected", (_name, cfg, field) => {
-		writeConfig(cfg);
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(field);
+		expectInvalid(cfg, field);
 	});
 
 	test("workerOmpArgs and dispatchHosts.<h>.ompArgs load as given; absent stays absent", () => {
-		writeConfig(baseConfig({ herdr: {}, dispatchHosts: hosts }));
-		const plain = loadConfig(home);
+		const plain = load(baseConfig({ herdr: {}, dispatchHosts: hosts }));
 		expect(plain.workerOmpArgs).toBeUndefined();
 		expect(plain.dispatchHosts?.wsl).toEqual({ ssh: "wsl" });
 		const withArgs = { wsl: { ssh: "wsl", ompArgs: ["--prewalk", "--thinking", "high"] } };
-		writeConfig(baseConfig({ herdr: {}, dispatchHosts: withArgs, workerOmpArgs: ["--prewalk"] }));
-		const cfg = loadConfig(home);
+		const cfg = load(baseConfig({ herdr: {}, dispatchHosts: withArgs, workerOmpArgs: ["--prewalk"] }));
 		expect(cfg.workerOmpArgs).toEqual(["--prewalk"]);
 		expect(cfg.dispatchHosts).toEqual(withArgs);
 	});
 
 	test("r47 C-F3: two dispatchHosts repos keys that collide after the trailing-slash strip are rejected", () => {
 		const hosts = { wsl: { ssh: "wsl", repos: { "/srv/a": "/r/a", "/srv/a/": "/r/b" } } };
-		writeConfig(baseConfig({ herdr: {}, dispatchHosts: hosts }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain("(field=dispatchHosts.wsl.repos./srv/a/)");
+		expectInvalid(baseConfig({ herdr: {}, dispatchHosts: hosts }), "(field=dispatchHosts.wsl.repos./srv/a/)");
 		const distinct = { wsl: { ssh: "wsl", repos: { "/srv/a/": "/r/a", "/srv/b": "/r/b" } } };
 		writeConfig(baseConfig({ herdr: {}, dispatchHosts: distinct }));
 		expect(loadConfig(home).dispatchHosts?.wsl?.repos).toEqual({ "/srv/a": "/r/a", "/srv/b": "/r/b" });
@@ -1101,18 +1037,13 @@ describe("herdr", () => {
 			"(field=dispatchHosts.wsl.ompArgs)",
 		],
 	])("%s is rejected naming the key", (_name, extra, field) => {
-		writeConfig(baseConfig({ herdr: {}, ...extra }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(field);
+		expectInvalid(baseConfig({ herdr: {}, ...extra }), field);
 	});
 
 	test("recordsRepo and dispatchHosts.<h>.recordsDir load as given; absent stays absent", () => {
-		writeConfig(baseConfig({ herdr: {}, dispatchHosts: hosts }));
-		expect(loadConfig(home).recordsRepo).toBeUndefined();
+		expect(load(baseConfig({ herdr: {}, dispatchHosts: hosts })).recordsRepo).toBeUndefined();
 		const withRecords = { wsl: { ssh: "wsl", recordsDir: "/home/u/jabbu-records" } };
-		writeConfig(baseConfig({ herdr: {}, dispatchHosts: withRecords, recordsRepo: "/srv/records-private" }));
-		const cfg = loadConfig(home);
+		const cfg = load(baseConfig({ herdr: {}, dispatchHosts: withRecords, recordsRepo: "/srv/records-private" }));
 		expect(cfg.recordsRepo).toBe("/srv/records-private");
 		expect(cfg.dispatchHosts).toEqual(withRecords);
 	});
@@ -1138,10 +1069,7 @@ describe("herdr", () => {
 			"(field=dispatchHosts.wsl.recordDir)",
 		],
 	])("%s is rejected naming the key", (_name, extra, field) => {
-		writeConfig(baseConfig({ herdr: {}, ...extra }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(field);
+		expectInvalid(baseConfig({ herdr: {}, ...extra }), field);
 	});
 
 	test.each([
@@ -1149,10 +1077,7 @@ describe("herdr", () => {
 		["a missing model", { workerAgy: {} }, "(field=workerAgy.model)"],
 		["a model read as an option", { workerAgy: { model: "--yolo" } }, "(field=workerAgy.model)"],
 	])("workerAgy: %s is rejected naming the key", (_name, extra, field) => {
-		writeConfig(baseConfig({ herdr: {}, ...extra }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(field);
+		expectInvalid(baseConfig({ herdr: {}, ...extra }), field);
 	});
 
 	test.each([
@@ -1167,10 +1092,7 @@ describe("herdr", () => {
 			"(field=dashboard.opsStatus.command)",
 		],
 	])("spawn-bound config strings: %s is rejected naming the key", (_name, extra, field) => {
-		writeConfig(baseConfig(extra));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(field);
+		expectInvalid(baseConfig(extra), field);
 	});
 });
 
@@ -1180,10 +1102,8 @@ describe("taskAutoLand", () => {
 	test("AC-5: is optional; repos are kept with their trailing slash dropped, maxRisk when given", () => {
 		const repoA = makeRepo(repoDirs);
 		const repoB = makeRepo(repoDirs);
-		writeConfig(baseConfig({ herdr: {} }));
-		expect(loadConfig(home).taskAutoLand).toBeUndefined();
-		writeConfig(withHerdr({ repos: [`${repoA}/`, repoB] }));
-		expect(loadConfig(home).taskAutoLand).toEqual({
+		expect(load(baseConfig({ herdr: {} })).taskAutoLand).toBeUndefined();
+		expect(load(withHerdr({ repos: [`${repoA}/`, repoB] })).taskAutoLand).toEqual({
 			repos: [repoA, repoB],
 		});
 		writeConfig(withHerdr({ repos: [`${repoB}//`], maxRisk: "L1" }));
@@ -1200,10 +1120,7 @@ describe("taskAutoLand", () => {
 		["an undefined key", (repo: string) => ({ repos: [repo], hosts: ["wsl"] }), "(field=taskAutoLand.hosts)"],
 		["a non-object", () => ["/srv/a"], "(field=taskAutoLand)"],
 	])("AC-5: %s is rejected", (_name, build, field) => {
-		writeConfig(withHerdr(build(makeRepo(repoDirs))));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(field);
+		expectInvalid(withHerdr(build(makeRepo(repoDirs))), field);
 	});
 
 	test("r47 C-F6: a taskAutoLand repo that is not a git repo is rejected (missing path, plain dir, no commit)", () => {
@@ -1211,13 +1128,11 @@ describe("taskAutoLand", () => {
 		expect(catchError(() => loadConfig(home)).message).toContain("(field=taskAutoLand.repos.0)");
 		const plain = join(home, "plain-dir");
 		mkdirSync(plain);
-		writeConfig(withHerdr({ repos: [plain] }));
-		expect(catchError(() => loadConfig(home)).message).toContain("(field=taskAutoLand.repos.0)");
+		expect(loadError(withHerdr({ repos: [plain] })).message).toContain("(field=taskAutoLand.repos.0)");
 		const empty = join(home, "empty-repo");
 		mkdirSync(empty);
 		git(empty, "init", "-q", "-b", "main");
-		writeConfig(withHerdr({ repos: [empty] }));
-		expect(catchError(() => loadConfig(home)).message).toContain("(field=taskAutoLand.repos.0)");
+		expect(loadError(withHerdr({ repos: [empty] })).message).toContain("(field=taskAutoLand.repos.0)");
 	});
 
 	test("r47 C-F6: bootChecks: false loads a not-yet-checked-out taskAutoLand repo (reload/doctor path)", () => {
@@ -1228,8 +1143,7 @@ describe("taskAutoLand", () => {
 
 	test("lane parity AC-15: taskAutoLand alone is accepted without herdr (work lanes land without it)", () => {
 		const repo = makeRepo(repoDirs);
-		writeConfig(baseConfig({ taskAutoLand: { repos: [`${repo}/`], maxRisk: "L1" } }));
-		const cfg = loadConfig(home);
+		const cfg = load(baseConfig({ taskAutoLand: { repos: [`${repo}/`], maxRisk: "L1" } }));
 		expect(cfg.herdr).toBeUndefined();
 		expect(cfg.taskAutoLand).toEqual({ repos: [repo], maxRisk: "L1" });
 	});
@@ -1238,19 +1152,13 @@ describe("taskAutoLand", () => {
 		["dispatchHosts", { dispatchHosts: { wsl: { ssh: "wsl" } } }],
 		["herdrBoard", { herdrBoard: { url: "https://board.example.com/task/" } }],
 	])("lane parity AC-15: %s beside taskAutoLand still needs herdr (field=herdr)", (_name, extra) => {
-		writeConfig(baseConfig({ taskAutoLand: { repos: [makeRepo(repoDirs)] }, ...extra }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain("(field=herdr)");
+		expectInvalid(baseConfig({ taskAutoLand: { repos: [makeRepo(repoDirs)] }, ...extra }), "(field=herdr)");
 	});
 
 	test("a removed taskAutoLand gate key is rejected like any unknown key", () => {
 		// Assembled so the repository keeps no trace of the removed gate's name (the removal's grep check).
 		const removed = `proven${"Red"}`;
-		writeConfig(withHerdr({ repos: [makeRepo(repoDirs)], [removed]: {} }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(`(field=taskAutoLand.${removed})`);
+		expectInvalid(withHerdr({ repos: [makeRepo(repoDirs)], [removed]: {} }), `(field=taskAutoLand.${removed})`);
 	});
 
 	test("lane review AC-9: review is kept with its model and timeoutMs (timeoutMs optional)", () => {
@@ -1277,10 +1185,7 @@ describe("taskAutoLand", () => {
 		["an unknown key", { model: "m", tools: "read" }, "(field=taskAutoLand.review.tools)"],
 		["a non-object", "m", "(field=taskAutoLand.review)"],
 	])("lane review AC-9: %s is rejected", (_name, review, field) => {
-		writeConfig(withHerdr({ repos: [makeRepo(repoDirs)], review }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(field);
+		expectInvalid(withHerdr({ repos: [makeRepo(repoDirs)], review }), field);
 	});
 
 	test("review confidence AC-6: review.confident is kept as written", () => {
@@ -1316,23 +1221,21 @@ describe("taskAutoLand", () => {
 		["no minConfidence", undefined, { maxRisk: "L3" }, "minConfidence)"],
 		["an unknown confident key", undefined, { maxRisk: "L3", minConfidence: 0.9, floor: 1 }, "floor)"],
 	])("review confidence AC-6: %s is rejected", (_name, maxRisk, confident, field) => {
-		writeConfig(
+		expectInvalid(
 			withHerdr({
 				repos: [makeRepo(repoDirs)],
 				...(maxRisk === undefined ? {} : { maxRisk }),
 				review: { model: "m", confident },
 			}),
+			`${confidentField}${field}`,
 		);
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(`${confidentField}${field}`);
 	});
 
 	test("review confidence AC-6: a non-object confident is rejected", () => {
-		writeConfig(withHerdr({ repos: [makeRepo(repoDirs)], review: { model: "m", confident: 0.9 } }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain("(field=taskAutoLand.review.confident)");
+		expectInvalid(
+			withHerdr({ repos: [makeRepo(repoDirs)], review: { model: "m", confident: 0.9 } }),
+			"(field=taskAutoLand.review.confident)",
+		);
 	});
 
 	test("run QA (bot-org-risk-gates 단계 3): qa is kept as written (minRisk and timeoutMs optional)", () => {
@@ -1340,8 +1243,7 @@ describe("taskAutoLand", () => {
 		writeFileSync(overlay, "modelRoles: {}\n");
 		const repo = makeRepo(repoDirs);
 		const qa = { minRisk: "L3" as const, overlay, model: "zai/glm-5.3-flash:high", timeoutMs: 1_200_000 };
-		writeConfig(withHerdr({ repos: [repo], qa }));
-		expect(loadConfig(home).taskAutoLand?.qa).toEqual(qa);
+		expect(load(withHerdr({ repos: [repo], qa })).taskAutoLand?.qa).toEqual(qa);
 		writeConfig(withHerdr({ repos: [repo], qa: { overlay, model: "m" } }));
 		expect(loadConfig(home).taskAutoLand?.qa).toEqual({ overlay, model: "m" });
 	});
@@ -1361,10 +1263,7 @@ describe("taskAutoLand", () => {
 		writeFileSync(overlay, "modelRoles: {}\n");
 		const shaped =
 			typeof qa === "string" ? qa : { ...qa, ...("overlay" in qa && qa.overlay === "<file>" ? { overlay } : {}) };
-		writeConfig(withHerdr({ repos: [makeRepo(repoDirs)], qa: shaped }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(field);
+		expectInvalid(withHerdr({ repos: [makeRepo(repoDirs)], qa: shaped }), field);
 	});
 
 	test("AC-5: taskAutoLand is a live field (jabbu-pocket reload applies it without a restart)", () => {
@@ -1375,13 +1274,10 @@ describe("taskAutoLand", () => {
 describe("apply.codeRollback (apply-rollback-mode AC-1, 7c)", () => {
 	test("each mode loads; without the key or the setting the mode is detach", () => {
 		for (const mode of ["push", "detach", "off"] as const) {
-			writeConfig(baseConfig({ apply: { codeRollback: mode } }));
-			expect(codeRollbackMode(loadConfig(home))).toBe(mode);
+			expect(codeRollbackMode(load(baseConfig({ apply: { codeRollback: mode } })))).toBe(mode);
 		}
-		writeConfig(baseConfig({ apply: {} }));
-		expect(codeRollbackMode(loadConfig(home))).toBe("detach");
-		writeConfig(baseConfig());
-		const config = loadConfig(home);
+		expect(codeRollbackMode(load(baseConfig({ apply: {} })))).toBe("detach");
+		const config = load(baseConfig());
 		expect(config.apply).toBeUndefined();
 		expect(config.warnings).toBeUndefined();
 		expect(codeRollbackMode(config)).toBe("detach");
@@ -1394,10 +1290,7 @@ describe("apply.codeRollback (apply-rollback-mode AC-1, 7c)", () => {
 		[{ codeRollback: "push", mode: "x" }, "field=apply.mode"],
 		["detach", "field=apply)"],
 	])("%j is config_invalid naming %s", (apply, field) => {
-		writeConfig(baseConfig({ apply }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(field);
+		expectInvalid(baseConfig({ apply }), field);
 	});
 
 	test("apply is CLI-only: jabbu-pocket apply reads it on every run, the daemon never", () => {
@@ -1409,10 +1302,8 @@ describe("apply.codeRollback (apply-rollback-mode AC-1, 7c)", () => {
 
 describe("dashboard", () => {
 	test("port and loopback bind are accepted; bind defaults to unset", () => {
-		writeConfig(baseConfig({ dashboard: { port: 7331 } }));
-		expect(loadConfig(home).dashboard).toEqual({ port: 7331 });
-		writeConfig(baseConfig({ dashboard: { port: 7331, bind: "::1" } }));
-		expect(loadConfig(home).dashboard).toEqual({ port: 7331, bind: "::1" });
+		expect(load(baseConfig({ dashboard: { port: 7331 } })).dashboard).toEqual({ port: 7331 });
+		expect(load(baseConfig({ dashboard: { port: 7331, bind: "::1" } })).dashboard).toEqual({ port: 7331, bind: "::1" });
 		writeConfig(baseConfig({ dashboard: { port: 7331, herdrWebUrl: "https://herdr.example.test/" } }));
 		expect(loadConfig(home).dashboard).toEqual({ port: 7331, herdrWebUrl: "https://herdr.example.test/" });
 		writeConfig(baseConfig({ dashboard: { port: 7331, allowedHosts: ["jabbu.example.com"] } }));
@@ -1432,10 +1323,7 @@ describe("dashboard", () => {
 		[{ port: 7331, herdrWebUrl: 7317 }, "dashboard.herdrWebUrl"],
 		["7331", "field=dashboard"],
 	])("AC-8: %j is a ConfigError naming %s", (dashboard, field) => {
-		writeConfig(baseConfig({ dashboard }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(field);
+		expectInvalid(baseConfig({ dashboard }), field);
 	});
 
 	test("AC-5: peerHomes with absolute homes is accepted", () => {
@@ -1446,8 +1334,7 @@ describe("dashboard", () => {
 				{ name: "bot-b", home: "/h/t" },
 			],
 		};
-		writeConfig(baseConfig({ dashboard }));
-		expect(loadConfig(home).dashboard).toEqual(dashboard);
+		expect(load(baseConfig({ dashboard })).dashboard).toEqual(dashboard);
 	});
 
 	test("AC-5: peerHomes ssh target with a tilde home is accepted and carried through", () => {
@@ -1455,8 +1342,7 @@ describe("dashboard", () => {
 			port: 7331,
 			peerHomes: [{ name: "bot-r", home: "~/jabbu-bot-r", ssh: "bot-r.host" }],
 		};
-		writeConfig(baseConfig({ dashboard }));
-		expect(loadConfig(home).dashboard).toEqual(dashboard);
+		expect(load(baseConfig({ dashboard })).dashboard).toEqual(dashboard);
 	});
 
 	test.each([
@@ -1480,10 +1366,7 @@ describe("dashboard", () => {
 		[[{ name: "a", home: "/h/a", ssh: "a b" }], "dashboard.peerHomes.0.ssh"],
 		["bot-a", "field=dashboard.peerHomes"],
 	])("AC-5: peerHomes %j is a ConfigError naming %s", (peerHomes, field) => {
-		writeConfig(baseConfig({ dashboard: { port: 7331, peerHomes } }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(field);
+		expectInvalid(baseConfig({ dashboard: { port: 7331, peerHomes } }), field);
 	});
 
 	test("opsStatus with command and url is accepted", () => {
@@ -1491,8 +1374,7 @@ describe("dashboard", () => {
 			port: 7331,
 			opsStatus: { command: ["ops-status", "--json"], url: "https://hub.example.test/" },
 		};
-		writeConfig(baseConfig({ dashboard }));
-		expect(loadConfig(home).dashboard).toEqual(dashboard);
+		expect(load(baseConfig({ dashboard })).dashboard).toEqual(dashboard);
 		writeConfig(baseConfig({ dashboard: { port: 7331, opsStatus: { command: ["ops-status"] } } }));
 		expect(loadConfig(home).dashboard?.opsStatus).toEqual({ command: ["ops-status"] });
 	});
@@ -1509,10 +1391,7 @@ describe("dashboard", () => {
 		[["ops-status"], "field=dashboard.opsStatus"],
 	])("AC-7: opsStatus %j is a ConfigError naming %s", (opsStatus, field) => {
 		const dashboard = { port: 7331, opsStatus };
-		writeConfig(baseConfig({ dashboard }));
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain(field);
+		expectInvalid(baseConfig({ dashboard }), field);
 	});
 
 	test("checkTokens: false loads a config whose token files are missing", () => {
@@ -1524,8 +1403,7 @@ describe("dashboard", () => {
 
 describe("Discord-only: no other platform configured", () => {
 	test("AC-A1: a Discord-only config loads, binds Discord alone and the daemon starts with Discord alone", async () => {
-		writeConfig(baseConfig());
-		const config = loadConfig(home);
+		const config = load(baseConfig());
 		expect(Object.keys(config.channels)).toEqual(["discord"]);
 		expect(config.channels.discord?.ownerUserId).toBe(OWNER_ID);
 
@@ -1556,35 +1434,29 @@ describe("Discord-only: no other platform configured", () => {
 
 	test("no platform at all is config_invalid field=channels", () => {
 		const { channels: _channels, ...rest } = baseConfig();
-		writeConfig(rest);
-		const err = catchError(() => loadConfig(home));
-		expect(err.code).toBe("config_invalid");
-		expect(err.message).toContain("field=channels");
-		writeConfig({ ...rest, channels: {} });
-		expect(catchError(() => loadConfig(home)).message).toContain("field=channels");
+		expectInvalid(rest, "field=channels");
+		expect(loadError({ ...rest, channels: {} }).message).toContain("field=channels");
 	});
 
 	test("channels.discord.logChannelId and escalationChannelId load", () => {
-		writeConfig(
+		const loaded = load(
 			baseConfig({
 				channels: {
 					discord: discordBlock({ logChannelId: "678901234567890123", escalationChannelId: "789012345678901234" }),
 				},
 			}),
 		);
-		const loaded = loadConfig(home);
 		expect(loaded.channels.discord?.logChannelId).toBe("678901234567890123");
 		expect(loaded.channels.discord?.escalationChannelId).toBe("789012345678901234");
 	});
 
 	test("channels.discord.peerBots and peerHopLimit load", () => {
-		writeConfig(
+		const loaded = load(
 			baseConfig({
 				channels: { discord: discordBlock({ peerBots: [{ userId: "678901234567890123", name: "떡" }] }) },
 				peerHopLimit: { turns: 2, windowMinutes: 10 },
 			}),
 		);
-		const loaded = loadConfig(home);
 		expect(loaded.channels.discord?.peerBots).toEqual([{ userId: "678901234567890123", name: "떡" }]);
 		expect(loaded.peerHopLimit).toEqual({ turns: 2, windowMinutes: 10 });
 	});
@@ -1607,13 +1479,10 @@ describe("qa50b lane I", () => {
 	});
 
 	test("I-3: unknown top-level keys load but are listed as warnings (key name only)", () => {
-		writeConfig(baseConfig({ bogusKey: TOKEN }));
-		const cfg = loadConfig(home);
+		const cfg = load(baseConfig({ bogusKey: TOKEN }));
 		expect(cfg.warnings).toEqual([{ field: "bogusKey", reason: "unknown_key" }]);
-		writeConfig(baseConfig());
-		expect(loadConfig(home).warnings).toBeUndefined();
-		writeConfig(baseConfig({ timezone: "Asia/Seoul" }));
-		expect(loadConfig(home).warnings).toBeUndefined();
+		expect(load(baseConfig()).warnings).toBeUndefined();
+		expect(load(baseConfig({ timezone: "Asia/Seoul" })).warnings).toBeUndefined();
 	});
 
 	test("I-5/7/11/13: an empty JABBU_HOME means unset", () => {
@@ -1638,15 +1507,13 @@ describe("qa50b lane I", () => {
 	test("I-9: remoteDir slashes are collapsed; one that collapses to an empty dir is flagged", () => {
 		writeConfig(baseConfig({ offsite: { ssh: "box", remoteDir: "~//backups//x/" } }));
 		expect(loadConfig(home).offsite?.remoteDir).toBe("~/backups/x/");
-		writeConfig(baseConfig({ offsite: { ssh: "box", remoteDir: "//" } }));
-		const cfg = loadConfig(home);
+		const cfg = load(baseConfig({ offsite: { ssh: "box", remoteDir: "//" } }));
 		expect(cfg.warnings).toEqual([{ field: "offsite.remoteDir", reason: "unusable" }]);
 		expect(isOffsiteDir(cfg.offsite?.remoteDir ?? "")).toBe(false);
 	});
 
 	test("I-10: isOffsiteDir agrees with the config check on `..` (segment only)", () => {
-		writeConfig(baseConfig({ offsite: { ssh: "box", remoteDir: "/srv/a..b" } }));
-		const dir = loadConfig(home).offsite?.remoteDir ?? "";
+		const dir = load(baseConfig({ offsite: { ssh: "box", remoteDir: "/srv/a..b" } })).offsite?.remoteDir ?? "";
 		expect(isOffsiteDir(dir)).toBe(true);
 		expect(isOffsiteDir("/srv/../etc")).toBe(false);
 		expect(isOffsiteDir("~/")).toBe(false);
@@ -1660,32 +1527,22 @@ describe("qa-l low config (#1 #2 #3 #19)", () => {
 		symlinkSync("loop-a", join(home, "loop-b"));
 		writeFileSync(join(home, "plain"), "x");
 		for (const overlay of ["loop-a", "plain/overlay.yml"]) {
-			writeConfig(baseConfig({ ompConfigOverlay: overlay }));
-			const error = catchError(() => loadConfig(home));
-			expect(error.code).toBe("config_invalid");
-			expect(error.message).toContain("field=ompConfigOverlay");
+			expectInvalid(baseConfig({ ompConfigOverlay: overlay }), "field=ompConfigOverlay");
 		}
 	});
 
 	test("#2: an ompConfigOverlay regular file that cannot be read is rejected", () => {
-		writeConfig(baseConfig({ ompConfigOverlay: "/proc/self/mem" }));
-		const error = catchError(() => loadConfig(home));
-		expect(error.code).toBe("config_invalid");
-		expect(error.message).toContain("field=ompConfigOverlay");
+		expectInvalid(baseConfig({ ompConfigOverlay: "/proc/self/mem" }), "field=ompConfigOverlay");
 	});
 
 	test("#3: a workspaceDir symlinked to itself is config_invalid", () => {
 		symlinkSync("ws", join(home, "ws"));
-		writeConfig(baseConfig({ workspaceDir: "ws" }));
-		const error = catchError(() => loadConfig(home));
-		expect(error.code).toBe("config_invalid");
-		expect(error.message).toContain("field=workspaceDir");
+		expectInvalid(baseConfig({ workspaceDir: "ws" }), "field=workspaceDir");
 	});
 
 	test("webhook, watcherRoots and turnSnapshot were removed: each loads with one unknown_key warning", () => {
 		for (const key of ["webhook", "watcherRoots", "turnSnapshot"]) {
-			writeConfig(baseConfig({ [key]: key === "webhook" ? { port: 8123 } : { repos: [], roots: [] } }));
-			const loaded = loadConfig(home);
+			const loaded = load(baseConfig({ [key]: key === "webhook" ? { port: 8123 } : { repos: [], roots: [] } }));
 			expect(loaded.warnings).toContainEqual({ field: key, reason: "unknown_key" });
 			expect(key in loaded).toBe(false);
 		}
@@ -1698,26 +1555,24 @@ describe("qa-l low config (#1 #2 #3 #19)", () => {
 			providerConcurrency: { anthropic: 2 },
 			earlyForegroundReply: true,
 			candidates: { mode: "log" },
+			threadTitle: { enabled: true, timeoutMs: 5000 },
 		};
 		for (const [key, value] of Object.entries(removed)) {
-			writeConfig(baseConfig({ [key]: value }));
-			const loaded = loadConfig(home);
+			const loaded = load(baseConfig({ [key]: value }));
 			expect(loaded.warnings).toEqual([{ field: key, reason: "unknown_key" }]);
 			expect(key in loaded).toBe(false);
 		}
 	});
 
 	test("a leftover opsPanel block does not block loading: one unknown_key warning, the key is dropped", () => {
-		writeConfig(baseConfig({ opsPanel: { channelId: "ops-channel" } }));
-		const loaded = loadConfig(home);
+		const loaded = load(baseConfig({ opsPanel: { channelId: "ops-channel" } }));
 		expect(loaded.warnings).toContainEqual({ field: "opsPanel", reason: "unknown_key" });
 		expect("opsPanel" in loaded).toBe(false);
 	});
 
 	test("taskAutoLand.commitEmails was removed: it loads with a config_key_ignored warning and is dropped", () => {
 		const repo = makeRepo(repoDirs);
-		writeConfig(baseConfig({ taskAutoLand: { repos: [repo], commitEmails: { [repo]: ["a@b.c"] } } }));
-		const loaded = loadConfig(home);
+		const loaded = load(baseConfig({ taskAutoLand: { repos: [repo], commitEmails: { [repo]: ["a@b.c"] } } }));
 		expect(loaded.warnings).toContainEqual({ field: "taskAutoLand.commitEmails", reason: "config_key_ignored" });
 		expect(loaded.taskAutoLand).toBeDefined();
 		expect("commitEmails" in (loaded.taskAutoLand ?? {})).toBe(false);
@@ -1731,10 +1586,7 @@ describe("qa-l low config (#1 #2 #3 #19)", () => {
 			[["rel"], "hostTools.extraForbiddenPaths.0"],
 			["str", "hostTools.extraForbiddenPaths"],
 		] as const) {
-			writeConfig(baseConfig({ hostTools: { extraForbiddenPaths: bad } }));
-			const error = catchError(() => loadConfig(home));
-			expect(error.code).toBe("config_invalid");
-			expect(error.message).toContain(`field=${field}`);
+			expectInvalid(baseConfig({ hostTools: { extraForbiddenPaths: bad } }), `field=${field}`);
 		}
 	});
 });

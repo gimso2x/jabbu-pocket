@@ -148,10 +148,7 @@ const loader = () => import("../flow/i");
 			["brief", "dashboard"],
 			["(root)", "tasks"],
 			["lanes", "discord"],
-			["safety", "web"],
-			["discord", "web"],
 			["discord", "dashboard"],
-			["web", "discord"],
 		];
 		const allowed = [
 			["main", "cli"],

@@ -140,7 +140,7 @@ describe("LaneManager.discard on a not-done lane", () => {
 		h.close();
 	});
 
-	test("r71 F4: a steer arriving while the worktree is being removed starts no turn — it stays pending", async () => {
+	test("r73 F2: a steer arriving while the worktree is being removed is ended by the discard — the sweep never runs it as a repo turn", async () => {
 		const repo = makeRepo(repos);
 		const entered = Promise.withResolvers<void>();
 		const gate = Promise.withResolvers<void>();
@@ -169,48 +169,26 @@ describe("LaneManager.discard on a not-done lane", () => {
 			text,
 		);
 		gate.resolve();
-		expect((await discarding).handled).toBe(true);
+		const outcome = await discarding;
+		expect(outcome.handled).toBe(true);
+		expect(outcome.text).toContain("보내지 않았습니다");
 		await h.settle();
 		expect(requireLane(h, lane.name).meta.land?.state).toBe("discarded");
 		expect(existsSync(lane.cwd)).toBe(false);
+		// The stranded row is ended, not left pending: the row the sweep would have run as a repo turn is gone.
+		expect(
+			h.store.listInbound({ originKey: lane.originKey, state: "pending" }).map((row) => row.textRef),
+		).not.toContain(text);
+		expect(h.store.getInbound("owner-during-discard")?.state).toBe("discarded");
+		// The pending sweep's drain, re-run after the discard, starts no turn for the stranded steer.
+		await h.resumePending(lane.originKey);
+		await h.settle();
 		expect(delivered()).toBe(false);
-		expect(h.store.listInbound({ originKey: lane.originKey, state: "pending" }).map((row) => row.textRef)).toContain(
-			text,
-		);
 		h.close();
 	}, 15_000);
 });
 
 describe("LaneManager.acceptByOwner and status hints (AC-2)", () => {
-	test("acceptByOwner: a failing child stop comes back as a failure text, not a success claim (r71 F2)", async () => {
-		const repo = makeRepo(repos);
-		const h = laneHarness(home.dir, {
-			stopWhenIdle: async () => {
-				throw new Error("ssh stop failed");
-			},
-			ownerUserId: OWNER,
-		});
-		const { lane, sha } = await notDoneWithFailedCheck(h, repo);
-		// The child is still alive: the failed stop never stopped it.
-		const driver = h.drivers.get(lane.originKey);
-		if (!driver) throw new Error("no driver");
-		let exited = false;
-		driver.onExit(() => {
-			exited = true;
-		});
-		const outcome = await h.manager.acceptByOwner(lane.name);
-		await h.settle();
-		expect(outcome.handled).toBe(true);
-		expect(outcome.text).toContain("멈추지 못했습니다");
-		expect(outcome.text).not.toContain("닫았습니다");
-		expect(outcome.text).toContain(sha);
-		const closed = requireLane(h, lane.name);
-		expect(closed.status).toBe("closed");
-		expect(exited).toBe(false);
-		expect(h.logs.some((line) => line.includes("event=lane_stop_failed"))).toBe(true);
-		h.close();
-	});
-
 	test("acceptByOwner closes a not-done lane with failed checks, holds auto-merge, posts card and logs", async () => {
 		const repo = makeRepo(repos);
 		const counted = countingLand();

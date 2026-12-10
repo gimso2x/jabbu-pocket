@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { realpathSync, rmSync } from "node:fs";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonTaskPrLand } from "../src/daemon/daemon-task-pr-land";
 import type { PrTools } from "../src/lanes/pr";
 import type { TaskRow } from "../src/tasks/ledger";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 /**
  * r55 F5: `#failed` posted the same stop card on every 3-error cycle. The settle path dedups with
@@ -15,7 +16,7 @@ import type { TaskRow } from "../src/tasks/ledger";
  */
 describe("task PR landing #failed notice dedup (r55 F5)", () => {
 	test("the stop card is posted once across two 3-error cycles", async () => {
-		const repo = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-r55f5-")));
+		const repo = realpathSync(tempDir("jabbu-r55f5-"));
 		try {
 			execFileSync("git", ["init", "-q", "-b", "main", repo]);
 			const sha = "a".repeat(40);

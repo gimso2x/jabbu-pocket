@@ -3,6 +3,10 @@
 
 import type { JabbuConfig } from "../config";
 
+export function copyConfigField<K extends keyof JabbuConfig>(dst: JabbuConfig, src: JabbuConfig, key: K): void {
+	dst[key] = src[key];
+}
+
 /** Read by the running daemon on every use (after reload: the next inbound, card, answer, omp child or sweep). */
 export const LIVE_FIELDS = [
 	"dispatchPool",

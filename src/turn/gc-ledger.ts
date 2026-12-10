@@ -26,7 +26,6 @@ export interface LedgerRemoved {
 	deliveries: number;
 	monitorEvents: number;
 	monitorSlots: number;
-	webMessages: number;
 	inboundConflicts: number;
 	/** Resolved incident rows past retention; `alerted` rows are never removed. */
 	alertIncidents: number;
@@ -40,7 +39,6 @@ export function emptyLedgerRemoved(): LedgerRemoved {
 		deliveries: 0,
 		monitorEvents: 0,
 		monitorSlots: 0,
-		webMessages: 0,
 		inboundConflicts: 0,
 		alertIncidents: 0,
 		monitorIncidents: 0,
@@ -57,7 +55,6 @@ export function emptyLedgerRemoved(): LedgerRemoved {
  * - monitor_events: the final stages only, aged by `updated_at`; inbound_conflicts: every row aged by `created_at`.
  *   monitor_slots: every row aged by `created_at` whose event is not still owing (`admitted`/`dispatched`/
  *   `authored`/`failed`) — the slot row is `claimSlot`'s exactly-once guard while its event lives.
- * - web_messages: rows older than `LEDGER_RETENTION_DAYS` unless referenced by a pending approval card.
  * - alert_incidents / monitor_incidents: `resolved` rows aged by `last_at` (the resolution time); `alerted` rows
  *   stay, so a standing condition's suppression and count survive.
  * Waiting, running and uncertain rows, approvals and usage are never touched. A table missing from an old home
@@ -106,7 +103,6 @@ export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved 
 	const hasDeliveries = hasTable(db, "deliveries");
 	const events = hasTable(db, "monitor_events");
 	const slots = hasTable(db, "monitor_slots");
-	const web = hasTable(db, "web_messages");
 	const conflicts = hasTable(db, "inbound_conflicts");
 	const alertIncidents = hasTable(db, "alert_incidents");
 	const monitorIncidents = hasTable(db, "monitor_incidents");
@@ -116,14 +112,6 @@ export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved 
 	const slotsWhere = events
 		? "s.created_at < ? AND NOT EXISTS (SELECT 1 FROM monitor_events e WHERE e.monitor_id = s.monitor_id AND e.slot_at = s.slot_at AND e.stage IN ('admitted','dispatched','authored','failed'))"
 		: "s.created_at < ?";
-	const webWhere = [
-		"w.created_at < ?",
-		hasTable(db, "approvals")
-			? "NOT EXISTS (SELECT 1 FROM approvals a WHERE a.status = 'pending' AND a.channel = w.conversation AND a.message_ts = CAST(w.id AS TEXT))"
-			: undefined,
-	]
-		.filter((term) => term !== undefined)
-		.join(" AND ");
 	const count = (sql: string) => (db.query(`SELECT COUNT(*) AS n FROM ${sql}`).get(cutoff) as { n: number }).n;
 	const incidentsWhere = "status = 'resolved' AND last_at < ?";
 	const removed: LedgerRemoved = {
@@ -132,7 +120,6 @@ export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved 
 		deliveries: hasDeliveries ? count(`deliveries d WHERE ${deliveriesWhere}`) : 0,
 		monitorEvents: events ? count(`monitor_events WHERE ${eventsWhere}`) : 0,
 		monitorSlots: slots ? count(`monitor_slots AS s WHERE ${slotsWhere}`) : 0,
-		webMessages: web ? count(`web_messages w WHERE ${webWhere}`) : 0,
 		inboundConflicts: conflicts ? count("inbound_conflicts WHERE created_at < ?") : 0,
 		alertIncidents: alertIncidents ? count(`alert_incidents WHERE ${incidentsWhere}`) : 0,
 		monitorIncidents: monitorIncidents ? count(`monitor_incidents WHERE ${incidentsWhere}`) : 0,
@@ -157,7 +144,6 @@ export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved 
 		db.query(`DELETE FROM inbound AS i WHERE ${orphansWhere}`).run(cutoff);
 		if (events) db.query(`DELETE FROM monitor_events WHERE ${eventsWhere}`).run(cutoff);
 		if (slots) db.query(`DELETE FROM monitor_slots AS s WHERE ${slotsWhere}`).run(cutoff);
-		if (web) db.query(`DELETE FROM web_messages AS w WHERE ${webWhere}`).run(cutoff);
 		if (conflicts) db.query("DELETE FROM inbound_conflicts WHERE created_at < ?").run(cutoff);
 		if (alertIncidents) db.query(`DELETE FROM alert_incidents WHERE ${incidentsWhere}`).run(cutoff);
 		if (monitorIncidents) db.query(`DELETE FROM monitor_incidents WHERE ${incidentsWhere}`).run(cutoff);

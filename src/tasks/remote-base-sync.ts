@@ -24,7 +24,7 @@ export interface SyncLocalBaseInput {
 }
 
 export type SyncLocalBaseResult =
-	| { ok: true; syncedSha?: string; cleanup?: () => Promise<void> }
+	| { ok: true; syncedSha?: string; cleanup?: () => Promise<boolean> }
 	| { ok: false; error: string };
 
 /**
@@ -86,14 +86,12 @@ export async function syncLocalBaseToRemote(input: SyncLocalBaseInput): Promise<
 		return { ok: false, error: `원격 베이스 커밋 동기화 실패: ${detail}` };
 	}
 
-	const cleanup = async (): Promise<void> => {
+	const cleanup = async (): Promise<boolean> => {
 		// One attempt: true when the ref deletion ran (a local git call has no `timedOut` field).
 		const attempt = async (): Promise<boolean> => {
 			try {
-				if (input.address !== undefined && input.run === undefined) {
-					const res = await execGit(["-C", input.remoteRepo, "update-ref", "-d", tempRef]);
-					return res.code === 0;
-				}
+				if (input.address !== undefined && input.run === undefined)
+					return (await execGit(["-C", input.remoteRepo, "update-ref", "-d", tempRef])).code === 0;
 				const run = input.run ?? realProcessRunner;
 				const res = await run(
 					sshCommand(input.sshTarget, [
@@ -112,11 +110,11 @@ export async function syncLocalBaseToRemote(input: SyncLocalBaseInput): Promise<
 			}
 		};
 		// Catch-ok, best-effort cleanup of the temporary remote base ref: one retry covers a flaky host at
-		// cleanup time, and the next QA run on the host sweeps stale `refs/jabbu/base/*` refs from its
-		// remote repo (`sweepStaleRemoteQa`).
-		if (await attempt()) return;
+		// cleanup time. Returns whether the ref was deleted (false is logged by the caller); a leaked ref is
+		// swept by the next dispatch to the host, since the QA sweep never reaches task-only hosts (r73 F3).
+		if (await attempt()) return true;
 		await sleep(CLEANUP_RETRY_DELAY_MS);
-		await attempt();
+		return attempt();
 	};
 
 	return { ok: true, syncedSha: localSha, cleanup };

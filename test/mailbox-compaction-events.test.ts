@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { COMPACTION_BARRIER_STALE_MS, PreCompactionBarrier } from "../src/core/mailbox-compaction-barrier";
 import { COMPACTION_FAILED_REFRESH_MAX } from "../src/core/mailbox-stall";
@@ -12,6 +10,9 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const ORIGIN = "discord/dm/200000000000000001";
 const RESULT = { summary: "요약", tokensBefore: 120_000 };
@@ -77,7 +78,7 @@ describe("mailbox with a fake omp child: compaction events", () => {
 	let seq = 0;
 
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-compaction-events-"));
+		dir = tempDir("jabbu-compaction-events-");
 		clock = new FakeClock();
 		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
 		const sessions = new FakeSessionStore();
@@ -103,7 +104,6 @@ describe("mailbox with a fake omp child: compaction events", () => {
 	afterEach(async () => {
 		await router.close();
 		store.close();
-		rmSync(dir, { recursive: true, force: true });
 	});
 
 	/** One finished turn whose model calls report `turnEvents`. */
@@ -163,7 +163,8 @@ describe("mailbox with a fake omp child: compaction events", () => {
 					willRetry: false,
 					result: RESULT,
 				},
-				usage(0, 30_000),
+				// Nothing was compacted: the whole 330k context is written again, so no shrink explains it either.
+				usage(0, 330_000),
 			]);
 			expect(missReasons()).toEqual(["unexplained"]);
 		});

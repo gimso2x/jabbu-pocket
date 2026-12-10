@@ -1,15 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sameModelBase } from "../src/core/mailbox-model-hold";
 import { recordPresetFailure } from "../src/core/mailbox-session-guard";
@@ -22,6 +12,10 @@ import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../s
 import { redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
+import { FakeClock } from "./helpers/fake-clock";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const ORIGIN = "discord/dm/200000000000000001";
 const OPUS = "anthropic/claude-opus-5-5";
@@ -37,13 +31,6 @@ interface TurnWarning {
 	originKey: string;
 	threadRef: string;
 	text: string;
-}
-
-class FakeClock {
-	t = 1_000_000;
-	now(): number {
-		return this.t;
-	}
 }
 
 class HoldTestDriver extends FakeOmpDriver {
@@ -218,12 +205,14 @@ describe("OriginMailbox model hold", () => {
 	let defaultModel: string | undefined;
 	let restoreListed: readonly string[] | undefined;
 	let sessionBackupsRoot: string | undefined;
+	let routers: OriginRouter[];
 	let seq = 0;
 
 	const clock = new FakeClock();
 
+	/** A router over the test's store, closed in `afterEach`. */
 	function makeRouter(): OriginRouter {
-		return new OriginRouter({
+		const router = new OriginRouter({
 			store,
 			clock,
 			timezone: "Asia/Seoul",
@@ -251,6 +240,8 @@ describe("OriginMailbox model hold", () => {
 				return driver;
 			},
 		});
+		routers.push(router);
+		return router;
 	}
 
 	function msg(text: string, extra: Partial<InboundRecord> = {}): InboundRecord {
@@ -283,6 +274,11 @@ describe("OriginMailbox model hold", () => {
 	const holdCursor = `model_hold:${ORIGIN}`;
 	const promptCalls = (driver: HoldTestDriver): string[] => driver.calls.filter((call) => call.startsWith("prompt:"));
 	const deliveriesOf = (threadRef: string) => store.listDeliveries({}).filter((d) => d.threadRef === threadRef);
+	/** Every reply delivered in `threadRef`, as one text. */
+	const replyText = (threadRef: string): string =>
+		deliveriesOf(threadRef)
+			.map((d) => d.body)
+			.join("\n");
 	const holdWarnings = (): TurnWarning[] => warnings.filter((w) => w.text.includes("!model"));
 	const settle = (router: OriginRouter, driver: HoldTestDriver, originKey = ORIGIN): Promise<void> =>
 		untilFinal(router, originKey, driver, () => driver.release());
@@ -301,21 +297,61 @@ describe("OriginMailbox model hold", () => {
 		});
 	}
 
-	/** Pinned GLM, the pin's application abandoned, the child runs OPUS: the first message is held. */
-	async function heldFirstMessage(
-		router: OriginRouter,
-		text = "hello",
-	): Promise<{ driver: HoldTestDriver; row: InboundRecord }> {
-		pinAbandoned(ORIGIN, GLM);
-		const row = msg(text);
+	/** A new router that routes `row` as its first message, and the child that message opened. */
+	async function firstTurn(row: InboundRecord): Promise<{ router: OriginRouter; driver: HoldTestDriver }> {
+		const router = makeRouter();
 		await router.route(row);
 		const driver = drivers[0];
 		if (!driver) throw new Error("missing driver");
-		return { driver, row };
+		return { router, driver };
+	}
+
+	/** Pinned GLM, the pin's application abandoned, the child runs OPUS: the first message is held. */
+	async function heldFirstMessage(text = "hello") {
+		pinAbandoned(ORIGIN, GLM);
+		const row = msg(text);
+		return { ...(await firstTurn(row)), row };
+	}
+
+	/** Default model OPUS, and "turn 1" falls back on a refusal: a restore of OPUS is pending for the next turn. */
+	async function refusedFirstTurn() {
+		defaultModel = OPUS;
+		const turn = await firstTurn(msg("turn 1"));
+		fallbackEvent(turn.driver, { reason: "Request failed: Refusal (cyber): Cyber safeguards flagged this message." });
+		return turn;
+	}
+
+	/** "turn 2" restores OPUS before it goes out, and nothing warns. */
+	async function expectTurnTwoRestores(router: OriginRouter, driver: HoldTestDriver): Promise<void> {
+		await router.route(msg("turn 2"));
+		expect(driver.calls).toContain(`setModel:${OPUS}`);
+		expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
+		expect(warnings).toEqual([]);
+		await settle(router, driver);
+	}
+
+	/** "turn 1" ends on `fallback` and both restores fail: "turn 2" still goes out, "turn 3" meets the given-up restore. */
+	async function abandonedRestore(fallback: Parameters<typeof fallbackEvent>[1]) {
+		const { router, driver } = await firstTurn(msg("turn 1"));
+		driver.failSetModels = 2;
+		fallbackEvent(driver, fallback);
+		await settle(router, driver);
+
+		// Restore attempt 1 fails; the refusal fallback still explains the model, so the turn goes out.
+		await router.route(msg("turn 2"));
+		expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
+		expect(holdWarnings()).toEqual([]);
+		await settle(router, driver);
+
+		// Attempt 2 fails and is given up.
+		const third = msg("turn 3");
+		await router.route(third);
+		expect(lines.some((line) => line.includes("event=refusal_fallback_restore_abandoned"))).toBe(true);
+		return { router, driver, third };
 	}
 
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-model-hold-"));
+		dir = tempDir("jabbu-model-hold-");
 		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
 		sessionStore = new FakeSessionStore();
 		drivers = [];
@@ -326,417 +362,251 @@ describe("OriginMailbox model hold", () => {
 		defaultModel = undefined;
 		restoreListed = undefined;
 		sessionBackupsRoot = undefined;
+		routers = [];
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		for (const router of routers) await router.close();
 		store.close();
-		rmSync(dir, { recursive: true, force: true });
 	});
 
 	test("1. pinned model whose apply was abandoned holds the message: pending, no prompt, one warning, ⏸ in !queue", async () => {
-		const router = makeRouter();
-		try {
-			const { driver, row } = await heldFirstMessage(router);
-			expect(store.getInbound(row.platformMessageId)?.state).toBe("pending");
-			expect(promptCalls(driver)).toEqual([]);
-			expect(warnings).toHaveLength(1);
-			expect(warnings[0]?.originKey).toBe(ORIGIN);
-			expect(warnings[0]?.threadRef).toBe(row.threadRef);
-			expect(warnings[0]?.text).toContain(GLM);
-			expect(warnings[0]?.text).toContain(OPUS);
-			expect(warnings[0]?.text).toContain("!model");
-			expect(store.getCursor(holdCursor)).toBe(`${GLM}|${OPUS}`);
+		const { router, driver, row } = await heldFirstMessage();
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("pending");
+		expect(promptCalls(driver)).toEqual([]);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]?.originKey).toBe(ORIGIN);
+		expect(warnings[0]?.threadRef).toBe(row.threadRef);
+		expect(warnings[0]?.text).toContain(GLM);
+		expect(warnings[0]?.text).toContain(OPUS);
+		expect(warnings[0]?.text).toContain("!model");
+		expect(store.getCursor(holdCursor)).toBe(`${GLM}|${OPUS}`);
 
-			const queue = msg("!queue");
-			await router.route(queue);
-			const body = deliveriesOf(queue.threadRef)
-				.map((d) => d.body)
-				.join("\n");
-			expect(body.split("\n").some((line) => line.startsWith("⏸"))).toBe(true);
-			expect(store.getInbound(row.platformMessageId)?.state).toBe("pending");
-			expect(promptCalls(driver)).toEqual([]);
-			expect(warnings).toHaveLength(1);
-		} finally {
-			await router.close();
-		}
+		const queue = msg("!queue");
+		await router.route(queue);
+		const body = replyText(queue.threadRef);
+		expect(body.split("\n").some((line) => line.startsWith("⏸"))).toBe(true);
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("pending");
+		expect(promptCalls(driver)).toEqual([]);
+		expect(warnings).toHaveLength(1);
 	});
 
 	test("2. accepting the running model with !model <active> releases the hold and sends the waiting message in the same sweep", async () => {
-		const router = makeRouter();
-		try {
-			const { driver, row } = await heldFirstMessage(router);
-			expect(store.getCursor(holdCursor)).toBeDefined();
+		const { router, driver, row } = await heldFirstMessage();
+		expect(store.getCursor(holdCursor)).toBeDefined();
 
-			await router.route(msg(`!model ${OPUS}`));
-			expect(promptCalls(driver)).toEqual([promptCall("hello")]);
-			expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
-			expect(store.getCursor(holdCursor)).toBeUndefined();
-			expect(holdWarnings()).toHaveLength(1);
-			await settle(router, driver);
-		} finally {
-			await router.close();
-		}
+		await router.route(msg(`!model ${OPUS}`));
+		expect(promptCalls(driver)).toEqual([promptCall("hello")]);
+		expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
+		expect(store.getCursor(holdCursor)).toBeUndefined();
+		expect(holdWarnings()).toHaveLength(1);
+		await settle(router, driver);
 	});
 
 	test("3. restoring the pinned model with !model <expected> releases the hold and sends the waiting message", async () => {
-		const router = makeRouter();
-		try {
-			const { driver, row } = await heldFirstMessage(router);
+		const { router, driver, row } = await heldFirstMessage();
 
-			await router.route(msg(`!model ${GLM}`));
-			expect(driver.calls).toContain(`setModel:${GLM}`);
-			expect(promptCalls(driver)).toEqual([promptCall("hello")]);
-			expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
-			expect(store.getCursor(holdCursor)).toBeUndefined();
-			await settle(router, driver);
-		} finally {
-			await router.close();
-		}
+		await router.route(msg(`!model ${GLM}`));
+		expect(driver.calls).toContain(`setModel:${GLM}`);
+		expect(promptCalls(driver)).toEqual([promptCall("hello")]);
+		expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
+		expect(store.getCursor(holdCursor)).toBeUndefined();
+		await settle(router, driver);
 	});
 
 	test("13. !model <pinned> releases the hold even when driver.state() cannot be read: the choice is judged from what setModel applied, not from a re-read", async () => {
-		const router = makeRouter();
-		try {
-			const { driver, row } = await heldFirstMessage(router);
-			driver.failState = true; // the get_state RPC times out from here on
-			const readsBefore = driver.stateReaders.length;
+		const { router, driver, row } = await heldFirstMessage();
+		driver.failState = true; // the get_state RPC times out from here on
+		const readsBefore = driver.stateReaders.length;
 
-			await router.route(msg(`!model ${GLM}`));
-			expect(driver.calls).toContain(`setModel:${GLM}`);
-			expect(driver.stateReaders.length).toBe(readsBefore);
-			expect(promptCalls(driver)).toEqual([promptCall("hello")]);
-			expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
-			expect(store.getCursor(holdCursor)).toBeUndefined();
-			driver.failState = false;
-			await settle(router, driver);
-		} finally {
-			await router.close();
-		}
+		await router.route(msg(`!model ${GLM}`));
+		expect(driver.calls).toContain(`setModel:${GLM}`);
+		expect(driver.stateReaders.length).toBe(readsBefore);
+		expect(promptCalls(driver)).toEqual([promptCall("hello")]);
+		expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
+		expect(store.getCursor(holdCursor)).toBeUndefined();
+		driver.failState = false;
+		await settle(router, driver);
 	});
 
 	test("4a. in one drain [message A, !model <pinned>, message B]: the command releases the hold and A goes out before B", async () => {
-		const router = makeRouter();
-		try {
-			const { driver } = await heldFirstMessage(router, "message A");
-			// Two more rows land while the first is still held; one drain then sees A, the command and B as pending.
-			store.recordInbound({
-				originKey: ORIGIN,
-				platformMessageId: "cmd-model",
-				textRef: `!model ${GLM}`,
-				threadRef: "cmd-model",
-			});
-			store.recordInbound({
-				originKey: ORIGIN,
-				platformMessageId: "msg-b",
-				textRef: "message B",
-				threadRef: "msg-b",
-			});
-			await router.mailbox(ORIGIN).resumePending();
+		const { router, driver } = await heldFirstMessage("message A");
+		// Two more rows land while the first is still held; one drain then sees A, the command and B as pending.
+		for (const [id, textRef] of [
+			["cmd-model", `!model ${GLM}`],
+			["msg-b", "message B"],
+		] as const)
+			store.recordInbound({ originKey: ORIGIN, platformMessageId: id, textRef, threadRef: id });
+		await router.mailbox(ORIGIN).resumePending();
 
-			const at = (needle: string): number => driver.calls.findIndex((call) => call.includes(needle));
-			const setModelAt = driver.calls.indexOf(`setModel:${GLM}`);
-			const aAt = at("message A");
-			const bAt = at("message B");
-			expect(setModelAt).toBeGreaterThanOrEqual(0);
-			expect(aAt).toBeGreaterThan(setModelAt);
-			expect(bAt).toBeGreaterThan(aAt);
-			expect(driver.calls.filter((call) => call.includes("message A"))).toHaveLength(1);
-			expect(driver.calls.filter((call) => call.includes("message B"))).toHaveLength(1);
-			expect(driver.calls[aAt]?.startsWith("prompt:")).toBe(true);
-			expect(store.listInbound({ originKey: ORIGIN, state: "pending" })).toEqual([]);
-		} finally {
-			await router.close();
-		}
+		const at = (needle: string): number => driver.calls.findIndex((call) => call.includes(needle));
+		const setModelAt = driver.calls.indexOf(`setModel:${GLM}`);
+		const aAt = at("message A");
+		const bAt = at("message B");
+		expect(setModelAt).toBeGreaterThanOrEqual(0);
+		expect(aAt).toBeGreaterThan(setModelAt);
+		expect(bAt).toBeGreaterThan(aAt);
+		expect(driver.calls.filter((call) => call.includes("message A"))).toHaveLength(1);
+		expect(driver.calls.filter((call) => call.includes("message B"))).toHaveLength(1);
+		expect(driver.calls[aAt]?.startsWith("prompt:")).toBe(true);
+		expect(store.listInbound({ originKey: ORIGIN, state: "pending" })).toEqual([]);
 	});
 
 	test("4b. a bare !model (the lookup) does not release the hold", async () => {
-		const router = makeRouter();
-		try {
-			const { driver, row } = await heldFirstMessage(router);
-			const lookup = msg("!model");
-			await router.route(lookup);
-			expect(deliveriesOf(lookup.threadRef).length).toBeGreaterThan(0);
-			expect(store.getInbound(row.platformMessageId)?.state).toBe("pending");
-			expect(promptCalls(driver)).toEqual([]);
-			expect(store.getCursor(holdCursor)).toBe(`${GLM}|${OPUS}`);
-		} finally {
-			await router.close();
-		}
+		const { router, driver, row } = await heldFirstMessage();
+		const lookup = msg("!model");
+		await router.route(lookup);
+		expect(deliveriesOf(lookup.threadRef).length).toBeGreaterThan(0);
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("pending");
+		expect(promptCalls(driver)).toEqual([]);
+		expect(store.getCursor(holdCursor)).toBe(`${GLM}|${OPUS}`);
 	});
 
 	test("4c. after the hold is released the next message on the same driver is not held again", async () => {
-		const router = makeRouter();
-		try {
-			const { driver } = await heldFirstMessage(router);
-			await router.route(msg(`!model ${GLM}`));
-			await settle(router, driver);
+		const { router, driver } = await heldFirstMessage();
+		await router.route(msg(`!model ${GLM}`));
+		await settle(router, driver);
 
-			const next = msg("next one");
-			await router.route(next);
-			expect(promptCalls(driver)).toEqual([promptCall("hello"), promptCall("next one")]);
-			expect(store.getInbound(next.platformMessageId)?.state).not.toBe("pending");
-			expect(holdWarnings()).toHaveLength(1);
-			expect(drivers).toHaveLength(1);
-			await settle(router, driver);
-		} finally {
-			await router.close();
-		}
+		const next = msg("next one");
+		await router.route(next);
+		expect(promptCalls(driver)).toEqual([promptCall("hello"), promptCall("next one")]);
+		expect(store.getInbound(next.platformMessageId)?.state).not.toBe("pending");
+		expect(holdWarnings()).toHaveLength(1);
+		expect(drivers).toHaveLength(1);
+		await settle(router, driver);
 	});
 
 	test("5. the hold warning goes out once: more held messages and a router built over the same store add none", async () => {
-		const first = makeRouter();
-		let second: OriginRouter | undefined;
-		try {
-			await heldFirstMessage(first);
-			for (const text of ["again 1", "again 2", "again 3"]) await first.route(msg(text));
-			expect(warnings).toHaveLength(1);
-			expect(store.listInbound({ originKey: ORIGIN, state: "pending" })).toHaveLength(4);
+		const { router: first } = await heldFirstMessage();
+		for (const text of ["again 1", "again 2", "again 3"]) await first.route(msg(text));
+		expect(warnings).toHaveLength(1);
+		expect(store.listInbound({ originKey: ORIGIN, state: "pending" })).toHaveLength(4);
 
-			// A killed process never detaches its child, so the first router stays as it is: a new one reads the same store.
-			second = makeRouter();
-			await second.route(msg("after restart"));
-			expect(drivers).toHaveLength(2);
-			expect(promptCalls(drivers[1] as HoldTestDriver)).toEqual([]);
-			expect(store.listInbound({ originKey: ORIGIN, state: "pending" })).toHaveLength(5);
-			expect(warnings).toHaveLength(1);
-		} finally {
-			await first.close();
-			await second?.close();
-		}
+		// A killed process never detaches its child, so the first router stays as it is: a new one reads the same store.
+		await makeRouter().route(msg("after restart"));
+		expect(drivers).toHaveLength(2);
+		expect(promptCalls(drivers[1] as HoldTestDriver)).toEqual([]);
+		expect(store.listInbound({ originKey: ORIGIN, state: "pending" })).toHaveLength(5);
+		expect(warnings).toHaveLength(1);
 	});
 
 	test("6. a configured fallback during a turn only notifies: the turn completes, the next message goes out, no repeat", async () => {
 		defaultModel = OPUS;
-		const router = makeRouter();
-		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			fallbackEvent(driver);
-			await settle(router, driver);
+		const { router, driver } = await firstTurn(msg("turn 1"));
+		fallbackEvent(driver);
+		await settle(router, driver);
 
-			await router.route(msg("turn 2"));
-			expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
-			expect(warnings).toHaveLength(1);
-			expect(warnings[0]?.text).toContain(OPUS);
-			expect(warnings[0]?.text).toContain(GLM);
-			expect(holdWarnings()).toEqual([]);
-			// The very same fallback reported again does not notify again.
-			fallbackEvent(driver);
-			await settle(router, driver);
-			await router.route(msg("turn 3"));
-			expect(promptCalls(driver)).toHaveLength(3);
-			expect(warnings).toHaveLength(1);
+		await router.route(msg("turn 2"));
+		expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]?.text).toContain(OPUS);
+		expect(warnings[0]?.text).toContain(GLM);
+		expect(holdWarnings()).toEqual([]);
+		// The very same fallback reported again does not notify again.
+		fallbackEvent(driver);
+		await settle(router, driver);
+		await router.route(msg("turn 3"));
+		expect(promptCalls(driver)).toHaveLength(3);
+		expect(warnings).toHaveLength(1);
 
-			// omp goes back to the owner's model; the next turn sees no mismatch.
-			fallbackEvent(driver, { from: `${GLM}:high`, to: OPUS });
-			await settle(router, driver);
-			await router.route(msg("turn 4"));
-			expect(promptCalls(driver)).toHaveLength(4);
-			expect(warnings).toHaveLength(1);
+		// omp goes back to the owner's model; the next turn sees no mismatch.
+		fallbackEvent(driver, { from: `${GLM}:high`, to: OPUS });
+		await settle(router, driver);
+		await router.route(msg("turn 4"));
+		expect(promptCalls(driver)).toHaveLength(4);
+		expect(warnings).toHaveLength(1);
 
-			// A different fallback after the return notifies anew.
-			fallbackEvent(driver, { from: `${OPUS}:medium`, to: `${HYEON}:low` });
-			await settle(router, driver);
-			await router.route(msg("turn 5"));
-			expect(promptCalls(driver)).toHaveLength(5);
-			expect(warnings).toHaveLength(2);
-			expect(warnings[1]?.text).toContain(HYEON);
-			expect(holdWarnings()).toEqual([]);
-			await settle(router, driver);
-		} finally {
-			await router.close();
-		}
+		// A different fallback after the return notifies anew.
+		fallbackEvent(driver, { from: `${OPUS}:medium`, to: `${HYEON}:low` });
+		await settle(router, driver);
+		await router.route(msg("turn 5"));
+		expect(promptCalls(driver)).toHaveLength(5);
+		expect(warnings).toHaveLength(2);
+		expect(warnings[1]?.text).toContain(HYEON);
+		expect(holdWarnings()).toEqual([]);
+		await settle(router, driver);
 	});
 
 	test("7a. a refusal fallback that is restored before the next turn neither holds nor warns", async () => {
-		defaultModel = OPUS;
-		const router = makeRouter();
-		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			fallbackEvent(driver, { reason: "Request failed: Refusal (cyber): Cyber safeguards flagged this message." });
-			await settle(router, driver);
-
-			await router.route(msg("turn 2"));
-			expect(driver.calls).toContain(`setModel:${OPUS}`);
-			expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
-			expect(warnings).toEqual([]);
-			await settle(router, driver);
-		} finally {
-			await router.close();
-		}
+		const { router, driver } = await refusedFirstTurn();
+		await settle(router, driver);
+		await expectTurnTwoRestores(router, driver);
 	});
 
 	test("7b. a pinned model whose refusal-fallback restore was abandoned holds the next message", async () => {
 		pin(ORIGIN, OPUS);
-		const router = makeRouter();
-		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			driver.failSetModels = 2;
-			fallbackEvent(driver, { reason: "Request failed: Refusal (cyber)" });
-			await settle(router, driver);
-
-			// Restore attempt 1 fails; the refusal fallback still explains the model, so the turn goes out.
-			await router.route(msg("turn 2"));
-			expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
-			expect(holdWarnings()).toEqual([]);
-			await settle(router, driver);
-
-			// Attempt 2 fails and is given up: the fallback model stays with nothing explaining it.
-			const held = msg("turn 3");
-			await router.route(held);
-			expect(promptCalls(driver)).toHaveLength(2);
-			expect(store.getInbound(held.platformMessageId)?.state).toBe("pending");
-			expect(holdWarnings()).toHaveLength(1);
-			expect(holdWarnings()[0]?.text).toContain(OPUS);
-			expect(holdWarnings()[0]?.text).toContain(GLM);
-			expect(lines.some((line) => line.includes("event=refusal_fallback_restore_abandoned"))).toBe(true);
-		} finally {
-			await router.close();
-		}
+		const { driver, third } = await abandonedRestore({ reason: "Request failed: Refusal (cyber)" });
+		// The fallback model stays with nothing explaining it.
+		expect(promptCalls(driver)).toHaveLength(2);
+		expect(store.getInbound(third.platformMessageId)?.state).toBe("pending");
+		expect(holdWarnings()).toHaveLength(1);
+		expect(holdWarnings()[0]?.text).toContain(OPUS);
+		expect(holdWarnings()[0]?.text).toContain(GLM);
 	});
 
 	test("7c. a routed fallback model matching the pin does not hold after its restore is abandoned", async () => {
 		pin(ORIGIN, "openai/gpt-5");
 		driverOptions = { models: ["openai/gpt-5", "openai/gpt-5@openrouter", GLM] };
-		const router = makeRouter();
-		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			driver.failSetModels = 2;
-			fallbackEvent(driver, {
-				from: "openai/gpt-5:medium",
-				to: "openai/gpt-5@openrouter",
-				reason: "Request failed: Refusal (cyber)",
-			});
-			await settle(router, driver);
-
-			// Restore attempt 1 fails; the refusal fallback still explains the model, so the turn goes out.
-			await router.route(msg("turn 2"));
-			expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
-			expect(holdWarnings()).toEqual([]);
-			await settle(router, driver);
-
-			// Attempt 2 fails and is given up — but the child still runs the pinned model via its route, so no hold.
-			const third = msg("turn 3");
-			await router.route(third);
-			expect(promptCalls(driver)).toHaveLength(3);
-			expect(store.getInbound(third.platformMessageId)?.state).not.toBe("pending");
-			expect(holdWarnings()).toEqual([]);
-			expect(lines.some((line) => line.includes("event=refusal_fallback_restore_abandoned"))).toBe(true);
-			await settle(router, driver);
-		} finally {
-			await router.close();
-		}
+		const { router, driver, third } = await abandonedRestore({
+			from: "openai/gpt-5:medium",
+			to: "openai/gpt-5@openrouter",
+			reason: "Request failed: Refusal (cyber)",
+		});
+		// The child still runs the pinned model via its route, so no hold.
+		expect(promptCalls(driver)).toHaveLength(3);
+		expect(store.getInbound(third.platformMessageId)?.state).not.toBe("pending");
+		expect(holdWarnings()).toEqual([]);
+		await settle(router, driver);
 	});
 
 	test("14a. a bare !model listing keeps the pending refusal-fallback restore: the next turn still restores", async () => {
-		defaultModel = OPUS;
-		const router = makeRouter();
-		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			fallbackEvent(driver, { reason: "Request failed: Refusal (cyber): Cyber safeguards flagged this message." });
-			await settle(router, driver);
+		const { router, driver } = await refusedFirstTurn();
+		await settle(router, driver);
 
-			await router.route(msg("!model")); // listing only: no choice took effect
-			await router.route(msg("turn 2"));
-			expect(driver.calls).toContain(`setModel:${OPUS}`);
-			expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
-			expect(warnings).toEqual([]);
-			await settle(router, driver);
-		} finally {
-			await router.close();
-		}
+		await router.route(msg("!model")); // listing only: no choice took effect
+		await expectTurnTwoRestores(router, driver);
 	});
 
 	test("14b. an unpickable !model arg keeps the pending refusal-fallback restore: the next turn still restores", async () => {
-		defaultModel = OPUS;
-		const router = makeRouter();
-		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			fallbackEvent(driver, { reason: "Request failed: Refusal (cyber): Cyber safeguards flagged this message." });
-			await settle(router, driver);
+		const { router, driver } = await refusedFirstTurn();
+		await settle(router, driver);
 
-			const bad = msg("!model zzz-no-such-model");
-			await router.route(bad);
-			expect(
-				deliveriesOf(bad.threadRef)
-					.map((d) => d.body)
-					.join("\n"),
-			).toContain("모델을 하나로 고를 수 없습니다");
-			expect(driver.calls.filter((c) => c.startsWith("setModel:"))).toEqual([]);
-			await router.route(msg("turn 2"));
-			expect(driver.calls).toContain(`setModel:${OPUS}`);
-			expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
-			expect(warnings).toEqual([]);
-			await settle(router, driver);
-		} finally {
-			await router.close();
-		}
+		const bad = msg("!model zzz-no-such-model");
+		await router.route(bad);
+		expect(replyText(bad.threadRef)).toContain("모델을 하나로 고를 수 없습니다");
+		expect(driver.calls.filter((c) => c.startsWith("setModel:"))).toEqual([]);
+		await expectTurnTwoRestores(router, driver);
 	});
 
 	test("14c. a busy-refused !model during a turn keeps the pending refusal-fallback restore", async () => {
-		defaultModel = OPUS;
-		const router = makeRouter();
-		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			fallbackEvent(driver, { reason: "Request failed: Refusal (cyber): Cyber safeguards flagged this message." });
-			const busy = msg(`!model ${GLM}`);
-			await router.route(busy);
-			expect(
-				deliveriesOf(busy.threadRef)
-					.map((d) => d.body)
-					.join("\n"),
-			).toContain("작업 중에는 쓸 수 없습니다");
-			expect(driver.calls.filter((c) => c.startsWith("setModel:"))).toEqual([]);
-			await settle(router, driver);
+		const { router, driver } = await refusedFirstTurn();
+		const busy = msg(`!model ${GLM}`);
+		await router.route(busy);
+		expect(replyText(busy.threadRef)).toContain("작업 중에는 쓸 수 없습니다");
+		expect(driver.calls.filter((c) => c.startsWith("setModel:"))).toEqual([]);
+		await settle(router, driver);
 
-			await router.route(msg("turn 2"));
-			expect(driver.calls).toContain(`setModel:${OPUS}`);
-			expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
-			expect(warnings).toEqual([]);
-			await settle(router, driver);
-		} finally {
-			await router.close();
-		}
+		await expectTurnTwoRestores(router, driver);
 	});
 
 	test("8. with only a default model (no pin) a different running model passes with one warning, not a hold", async () => {
 		defaultModel = OPUS;
 		driverOptions = { restoredModel: GLM };
-		const router = makeRouter();
-		try {
-			const first = msg("turn 1");
-			await router.route(first);
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			expect(promptCalls(driver)).toEqual([promptCall("turn 1")]);
-			expect(store.getInbound(first.platformMessageId)?.state).not.toBe("pending");
-			expect(warnings).toHaveLength(1);
-			expect(warnings[0]?.text).toContain(OPUS);
-			expect(warnings[0]?.text).toContain(GLM);
-			expect(holdWarnings()).toEqual([]);
-			expect(store.getCursor(holdCursor)).toBeDefined();
+		const first = msg("turn 1");
+		const { router, driver } = await firstTurn(first);
+		expect(promptCalls(driver)).toEqual([promptCall("turn 1")]);
+		expect(store.getInbound(first.platformMessageId)?.state).not.toBe("pending");
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]?.text).toContain(OPUS);
+		expect(warnings[0]?.text).toContain(GLM);
+		expect(holdWarnings()).toEqual([]);
+		expect(store.getCursor(holdCursor)).toBeDefined();
 
-			await settle(router, driver);
-			await router.route(msg("turn 2"));
-			expect(promptCalls(driver)).toHaveLength(2);
-			expect(warnings).toHaveLength(1);
-			await settle(router, driver);
-		} finally {
-			await router.close();
-		}
+		await settle(router, driver);
+		await router.route(msg("turn 2"));
+		expect(promptCalls(driver)).toHaveLength(2);
+		expect(warnings).toHaveLength(1);
+		await settle(router, driver);
 	});
 
 	for (const [label, originKey] of [
@@ -745,24 +615,17 @@ describe("OriginMailbox model hold", () => {
 	] as const) {
 		test(`9. a ${label} origin is never held: the message goes out and its own thread gets one warning`, async () => {
 			pinAbandoned(originKey, GLM);
-			const router = makeRouter();
-			try {
-				const row = msg("do the work", { originKey });
-				await router.route(row);
-				const driver = drivers[0];
-				if (!driver) throw new Error("missing driver");
-				expect(promptCalls(driver)).toHaveLength(1);
-				expect(promptCalls(driver)[0]).toContain("do the work");
-				expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
-				expect(warnings).toHaveLength(1);
-				expect(warnings[0]?.originKey).toBe(originKey);
-				expect(warnings[0]?.threadRef).toBe(row.threadRef);
-				expect(warnings[0]?.text).toContain(GLM);
-				expect(warnings[0]?.text).toContain(OPUS);
-				await settle(router, driver, originKey);
-			} finally {
-				await router.close();
-			}
+			const row = msg("do the work", { originKey });
+			const { router, driver } = await firstTurn(row);
+			expect(promptCalls(driver)).toHaveLength(1);
+			expect(promptCalls(driver)[0]).toContain("do the work");
+			expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
+			expect(warnings).toHaveLength(1);
+			expect(warnings[0]?.originKey).toBe(originKey);
+			expect(warnings[0]?.threadRef).toBe(row.threadRef);
+			expect(warnings[0]?.text).toContain(GLM);
+			expect(warnings[0]?.text).toContain(OPUS);
+			await settle(router, driver, originKey);
 		});
 	}
 
@@ -777,70 +640,32 @@ describe("OriginMailbox model hold", () => {
 		});
 		const originKey = monitorOrigin(monitor.id);
 		pinAbandoned(originKey, GLM);
-		const router = makeRouter();
-		try {
-			const row = msg("fire", { originKey });
-			await router.route(row);
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			expect(promptCalls(driver)).toHaveLength(1);
-			expect(promptCalls(driver)[0]).toContain("fire");
-			expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
-			expect(holdWarnings()).toEqual([]);
-			await settle(router, driver, originKey);
-		} finally {
-			await router.close();
-		}
+		const row = msg("fire", { originKey });
+		const { router, driver } = await firstTurn(row);
+		expect(promptCalls(driver)).toHaveLength(1);
+		expect(promptCalls(driver)[0]).toContain("fire");
+		expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
+		expect(holdWarnings()).toEqual([]);
+		await settle(router, driver, originKey);
 	});
 
-	test("10a. no expected model at all: no hold, no warning, and the turn start reads no extra state", async () => {
-		const router = makeRouter();
-		try {
-			await router.route(msg("hello"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			expect(promptCalls(driver)).toEqual([promptCall("hello")]);
-			expect(warnings).toEqual([]);
-			expect(store.getCursor(holdCursor)).toBeUndefined();
-			expectStateReadOnlyWhileOpening(driver);
-			await settle(router, driver);
-		} finally {
-			await router.close();
-		}
-	});
-
-	test("10b. an agy/ default model: no hold, no warning, no extra state read", async () => {
-		defaultModel = "agy/gemini-3-pro";
-		const router = makeRouter();
-		try {
-			await router.route(msg("hello"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			expect(promptCalls(driver)).toEqual([promptCall("hello")]);
-			expect(warnings).toEqual([]);
-			expect(store.getCursor(holdCursor)).toBeUndefined();
-			expectStateReadOnlyWhileOpening(driver);
-			await settle(router, driver);
-		} finally {
-			await router.close();
-		}
-	});
-
-	test("10c. an agy/ model pinned with !model: no hold, no warning", async () => {
-		pinAbandoned(ORIGIN, "agy/gemini-3-pro");
-		const router = makeRouter();
-		try {
-			await router.route(msg("hello"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			expect(promptCalls(driver)).toEqual([promptCall("hello")]);
-			expect(warnings).toEqual([]);
-			expect(store.getCursor(holdCursor)).toBeUndefined();
-			expectStateReadOnlyWhileOpening(driver);
-			await settle(router, driver);
-		} finally {
-			await router.close();
-		}
+	test.each([
+		[
+			"10a. no expected model at all: no hold, no warning, and the turn start reads no extra state",
+			undefined,
+			undefined,
+		],
+		["10b. an agy/ default model: no hold, no warning, no extra state read", "agy/gemini-3-pro", undefined],
+		["10c. an agy/ model pinned with !model: no hold, no warning", undefined, "agy/gemini-3-pro"],
+	])("%s", async (_name, defaultTo, abandonedPin) => {
+		defaultModel = defaultTo;
+		if (abandonedPin !== undefined) pinAbandoned(ORIGIN, abandonedPin);
+		const { router, driver } = await firstTurn(msg("hello"));
+		expect(promptCalls(driver)).toEqual([promptCall("hello")]);
+		expect(warnings).toEqual([]);
+		expect(store.getCursor(holdCursor)).toBeUndefined();
+		expectStateReadOnlyWhileOpening(driver);
+		await settle(router, driver);
 	});
 
 	test("12. a healed session file warns once with from and to, and the same message restarts its turn", async () => {
@@ -850,23 +675,19 @@ describe("OriginMailbox model hold", () => {
 		sessionBackupsRoot = join(dir, "session-backups");
 		const file = writeSavedSession(sessionDirFor(join(dir, "sessions"), ORIGIN, 1), OPUS);
 		const router = makeRouter();
-		try {
-			const row = msg("다시 가자");
-			await router.route(row);
-			expect(lastModelChangeOf(file)).toBe("zai/glm-5.3");
-			expect(drivers).toHaveLength(2);
-			const restarted = drivers[1];
-			if (!restarted) throw new Error("missing retry driver");
-			expect(promptCalls(restarted)).toEqual([promptCall("다시 가자")]);
-			expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
-			expect(lines.some((line) => line.includes("model_file_healed"))).toBe(true);
-			expect(warnings).toHaveLength(1);
-			expect(warnings[0]?.threadRef).toBe(row.threadRef);
-			expect(warnings[0]?.text).toContain(OPUS);
-			expect(warnings[0]?.text).toContain("zai/glm-5.3");
-			await settle(router, restarted);
-		} finally {
-			await router.close();
-		}
+		const row = msg("다시 가자");
+		await router.route(row);
+		expect(lastModelChangeOf(file)).toBe("zai/glm-5.3");
+		expect(drivers).toHaveLength(2);
+		const restarted = drivers[1];
+		if (!restarted) throw new Error("missing retry driver");
+		expect(promptCalls(restarted)).toEqual([promptCall("다시 가자")]);
+		expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
+		expect(lines.some((line) => line.includes("model_file_healed"))).toBe(true);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]?.threadRef).toBe(row.threadRef);
+		expect(warnings[0]?.text).toContain(OPUS);
+		expect(warnings[0]?.text).toContain("zai/glm-5.3");
+		await settle(router, restarted);
 	});
 });

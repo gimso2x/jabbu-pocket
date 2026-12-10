@@ -16,7 +16,7 @@ import { SCRIPT } from "../src/dashboard/html";
 import { contextBar, renderLimitsPop } from "../src/dashboard/load-view";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { fmtContextRatio, renderActiveCards, renderQuotaGrid, renderQuotaSysCard } from "../src/dashboard/p0-renderers";
-import { readPeerAlerts } from "../src/dashboard/peer-health";
+import { type PeerHealthInfo, readPeerAlerts } from "../src/dashboard/peer-health";
 import type { PeerInstall } from "../src/dashboard/peers";
 import type { PoolNodeInfo } from "../src/dashboard/pool-nodes";
 import {
@@ -29,7 +29,7 @@ import type { Section } from "../src/dashboard/section";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { homeChangeStamp } from "../src/dashboard/snapshot-cache";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
-import type { UsageLimitsInfo } from "../src/dashboard/usage-limits";
+import type { UsageLimitsInfo, UsageRow, UsageSource } from "../src/dashboard/usage-limits";
 import { applyAgyBlockedOverlay, readAgyBlockedOverlay } from "../src/dashboard/usage-limits-agy";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { parseBrowserPs, parseMemoryPressure } from "../src/ops/host-signals";
@@ -42,13 +42,19 @@ const NOW = Date.parse("2026-11-27T14:00:00+09:00");
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
+const ORIGINAL_HOME = process.env.HOME;
 let tempDir: string;
 beforeEach(() => {
 	tempDir = mkdtempSync(join(tmpdir(), "jabbu-p0-"));
 	clearHostMetricsCache();
 	clearContextLoad();
 });
-afterEach(() => rmSync(tempDir, { recursive: true, force: true }));
+afterEach(() => {
+	// Tests that point HOME at tempDir rely on this restore.
+	if (ORIGINAL_HOME === undefined) delete process.env.HOME;
+	else process.env.HOME = ORIGINAL_HOME;
+	rmSync(tempDir, { recursive: true, force: true });
+});
 
 const baseSnap = (extra: Partial<DashboardSnapshot> = {}): DashboardSnapshot => ({
 	generatedAt: "2026-11-27T14:00:00+09:00",
@@ -108,6 +114,45 @@ const mkThread = (over: Partial<ThreadInfo> = {}): ThreadInfo => ({
 	recent: [],
 	...over,
 });
+
+/** The local host's metrics, shared by the hostMetrics section and the local pool node's `hm`. */
+const LOCAL_HM: HostMetricsInfo = {
+	cpuCores: 4,
+	load1: 2.1,
+	load5: 1.5,
+	load15: 1.2,
+	cpuPct: 53,
+	memTotalMb: 24576,
+	memAvailMb: 14336,
+	memUsedPct: 42,
+	memAvailPct: 58,
+	swapTotalMb: 8192,
+	swapUsedMb: 2048,
+	pressure: "normal",
+	browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
+};
+const hostMetrics: Section<HostMetricsInfo> = { ok: true, ...LOCAL_HM };
+
+const gemini5h = (remainingPct: number, resetsAt: number): UsageRow => ({
+	label: "Gemini Models",
+	window: "5h",
+	windowLabel: "5h",
+	remainingPct,
+	resetsAt,
+});
+
+const render = (snap: DashboardSnapshot, view = "inbox", board?: BoardPanel): string =>
+	renderDashboardMain(snap, board, NOW, { view });
+
+/** The page's inline SCRIPT evaluated as the browser runs it: its renderDashboardMain must match the server's. */
+const clientRender = (): typeof renderDashboardMain =>
+	new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
+		{ getElementById: () => ({}) },
+		() => 0,
+	) as typeof renderDashboardMain;
+
+const initStore = (path: string): void =>
+	openStore({ timezone: "Asia/Seoul", path, clock: { now: () => NOW }, redact: (text) => text }).close();
 
 describe("host metrics collection and parsers", () => {
 	test("parseMeminfo parses MemAvailable, falls back to MemFree+Buffers+Cached, and clamps", () => {
@@ -262,12 +307,16 @@ describe("host metrics collection and parsers", () => {
 
 describe("AGY blocked overlay and quota grid", () => {
 	test("readAgyBlockedOverlay reads primary+peer state, skips secrets paths, and drops expired blocks", () => {
+		/** A peer home whose config.json points `agyAccounts.statePath` at `statePath`. */
+		const peerWith = (name: string, statePath: string): { home: string } => {
+			const home = join(tempDir, name);
+			mkdirSync(home, { recursive: true });
+			writeFileSync(join(home, "config.json"), JSON.stringify({ agyAccounts: { statePath } }));
+			return { home };
+		};
 		const own = join(tempDir, "own");
-		const peerOk = join(tempDir, "peer-ok");
-		const peerSecret = join(tempDir, "peer-secret");
 		mkdirSync(own, { recursive: true });
-		mkdirSync(peerOk, { recursive: true });
-		mkdirSync(peerSecret, { recursive: true });
+		writeFileSync(join(own, "config.json"), JSON.stringify({ dashboard: { port: 7331 } }));
 		const stateFile = join(tempDir, "quota-state.json");
 		const secretFile = join(tempDir, "secrets", "q.json");
 		mkdirSync(join(tempDir, "secrets"), { recursive: true });
@@ -279,11 +328,12 @@ describe("AGY blocked overlay and quota grid", () => {
 			}),
 		);
 		writeFileSync(secretFile, JSON.stringify({ current: "secret-acct", blocked: { evil: NOW + HOUR } }));
-		writeFileSync(join(own, "config.json"), JSON.stringify({ dashboard: { port: 7331 } }));
-		writeFileSync(join(peerOk, "config.json"), JSON.stringify({ agyAccounts: { statePath: stateFile } }));
-		writeFileSync(join(peerSecret, "config.json"), JSON.stringify({ agyAccounts: { statePath: secretFile } }));
 
-		const overlay = readAgyBlockedOverlay(own, [{ home: peerSecret }, { home: peerOk }], NOW);
+		const overlay = readAgyBlockedOverlay(
+			own,
+			[peerWith("peer-secret", secretFile), peerWith("peer-ok", stateFile)],
+			NOW,
+		);
 		expect(overlay).toEqual({
 			current: "ssukcode",
 			blocked: { sgkim: NOW + 2 * HOUR },
@@ -294,41 +344,34 @@ describe("AGY blocked overlay and quota grid", () => {
 		const symlinkPath = join(tempDir, "state-link.json");
 		writeFileSync(symlinkTarget, JSON.stringify({ current: "linked", blocked: { evil: NOW + HOUR } }));
 		symlinkSync(symlinkTarget, symlinkPath);
-		const peerSymlink = join(tempDir, "peer-symlink");
-		mkdirSync(peerSymlink, { recursive: true });
-		writeFileSync(join(peerSymlink, "config.json"), JSON.stringify({ agyAccounts: { statePath: symlinkPath } }));
-
 		const protoFile = join(tempDir, "proto-state.json");
 		writeFileSync(
 			protoFile,
 			`{"current":"ok","blocked":{"toString":${NOW + HOUR},"constructor":${NOW + HOUR},"__proto__":${NOW + HOUR},"safe":${NOW + HOUR}}}`,
 		);
-		const peerProto = join(tempDir, "peer-proto");
-		mkdirSync(peerProto, { recursive: true });
-		writeFileSync(join(peerProto, "config.json"), JSON.stringify({ agyAccounts: { statePath: protoFile } }));
-
-		const prevHome = process.env.HOME;
 		process.env.HOME = tempDir;
-		try {
-			const sshDir = join(tempDir, ".ssh");
-			mkdirSync(sshDir, { recursive: true });
-			const sshFile = join(sshDir, "state.json");
-			writeFileSync(sshFile, JSON.stringify({ current: "ssh-leak", blocked: { ssh: NOW + HOUR } }));
-			const peerSsh = join(tempDir, "peer-ssh");
-			mkdirSync(peerSsh, { recursive: true });
-			writeFileSync(join(peerSsh, "config.json"), JSON.stringify({ agyAccounts: { statePath: sshFile } }));
+		mkdirSync(join(tempDir, ".ssh"), { recursive: true });
+		const sshFile = join(tempDir, ".ssh", "state.json");
+		writeFileSync(sshFile, JSON.stringify({ current: "ssh-leak", blocked: { ssh: NOW + HOUR } }));
 
-			const hardened = readAgyBlockedOverlay(own, [{ home: peerSymlink }, { home: peerSsh }, { home: peerProto }], NOW);
-			expect(hardened.current).toBe("ok");
-			expect(hardened.blocked).toEqual({ toString: NOW + HOUR, safe: NOW + HOUR });
-			expect(Number.isNaN(hardened.blocked.toString)).toBe(false);
-		} finally {
-			if (prevHome === undefined) delete process.env.HOME;
-			else process.env.HOME = prevHome;
-		}
+		const hardened = readAgyBlockedOverlay(
+			own,
+			[peerWith("peer-symlink", symlinkPath), peerWith("peer-ssh", sshFile), peerWith("peer-proto", protoFile)],
+			NOW,
+		);
+		expect(hardened.current).toBe("ok");
+		expect(hardened.blocked).toEqual({ toString: NOW + HOUR, safe: NOW + HOUR });
+		expect(Number.isNaN(hardened.blocked.toString)).toBe(false);
 	});
 
 	test("applyAgyBlockedOverlay does not mutate cached section and renders 차단 in popover + quota grid", () => {
+		/** An Antigravity account's four rows; only the Gemini 5h row differs between accounts. */
+		const agyRows = (pct5h: number, resets5h: number): UsageRow[] => [
+			gemini5h(pct5h, resets5h),
+			{ label: "Gemini Models", window: "weekly", windowLabel: "weekly", remainingPct: 49, resetsAt: NOW + 86_400_000 },
+			{ label: "Claude and GPT models", window: "5h", windowLabel: "5h", remainingPct: 100 },
+			{ label: "Claude and GPT models", window: "weekly", windowLabel: "weekly", remainingPct: 100 },
+		];
 		const cached: Section<UsageLimitsInfo> = {
 			ok: true,
 			sources: [
@@ -350,52 +393,10 @@ describe("AGY blocked overlay and quota grid", () => {
 					name: "Antigravity",
 					account: "sgkim",
 					ok: true,
-					rows: [
-						{ label: "Gemini Models", window: "5h", windowLabel: "5h", remainingPct: 0, resetsAt: NOW + HOUR },
-						{
-							label: "Gemini Models",
-							window: "weekly",
-							windowLabel: "weekly",
-							remainingPct: 49,
-							resetsAt: NOW + 86_400_000,
-						},
-						{ label: "Claude and GPT models", window: "5h", windowLabel: "5h", remainingPct: 100 },
-						{ label: "Claude and GPT models", window: "weekly", windowLabel: "weekly", remainingPct: 100 },
-					],
+					rows: agyRows(0, NOW + HOUR),
 					accounts: [
-						{
-							name: "sgkim",
-							active: true,
-							ok: true,
-							rows: [
-								{ label: "Gemini Models", window: "5h", windowLabel: "5h", remainingPct: 0, resetsAt: NOW + HOUR },
-								{
-									label: "Gemini Models",
-									window: "weekly",
-									windowLabel: "weekly",
-									remainingPct: 49,
-									resetsAt: NOW + 86_400_000,
-								},
-								{ label: "Claude and GPT models", window: "5h", windowLabel: "5h", remainingPct: 100 },
-								{ label: "Claude and GPT models", window: "weekly", windowLabel: "weekly", remainingPct: 100 },
-							],
-						},
-						{
-							name: "ssukcode",
-							ok: true,
-							rows: [
-								{ label: "Gemini Models", window: "5h", windowLabel: "5h", remainingPct: 76, resetsAt: NOW + 2 * HOUR },
-								{
-									label: "Gemini Models",
-									window: "weekly",
-									windowLabel: "weekly",
-									remainingPct: 49,
-									resetsAt: NOW + 86_400_000,
-								},
-								{ label: "Claude and GPT models", window: "5h", windowLabel: "5h", remainingPct: 100 },
-								{ label: "Claude and GPT models", window: "weekly", windowLabel: "weekly", remainingPct: 100 },
-							],
-						},
+						{ name: "sgkim", active: true, ok: true, rows: agyRows(0, NOW + HOUR) },
+						{ name: "ssukcode", ok: true, rows: agyRows(76, NOW + 2 * HOUR) },
 					],
 				},
 			],
@@ -434,8 +435,8 @@ describe("peer context load and tokensOnly rendering", () => {
 		mkdirSync(peer, { recursive: true });
 		const ownDbPath = join(own, "jabbu.db");
 		const peerDbPath = join(peer, "jabbu.db");
-		openStore({ timezone: "Asia/Seoul", path: ownDbPath, clock: { now: () => NOW }, redact: (s) => s }).close();
-		openStore({ timezone: "Asia/Seoul", path: peerDbPath, clock: { now: () => NOW }, redact: (s) => s }).close();
+		initStore(ownDbPath);
+		initStore(peerDbPath);
 
 		const ompOrigin = "discord/ch/300000000000000001/t/10";
 		const agyOrigin = "discord/ch/300000000000000001/t/20";
@@ -468,109 +469,70 @@ describe("peer context load and tokensOnly rendering", () => {
 		);
 
 		const pdb = new Database(peerDbPath, { strict: true });
-		pdb.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, ?, ?)", [
-			ompOrigin,
-			ompSessDir,
-			NOW,
-		]);
-		pdb.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, ?, ?)", [
-			agyOrigin,
-			agySessDir,
-			NOW,
-		]);
+		for (const [key, dir] of [
+			[ompOrigin, ompSessDir],
+			[agyOrigin, agySessDir],
+		] as const) {
+			pdb.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, ?, ?)", [key, dir, NOW]);
+		}
 		pdb.close();
 
 		const ownDb = new Database(ownDbPath, { readonly: true, strict: true });
-		const prevHome = process.env.HOME;
 		process.env.HOME = tempDir;
-		try {
-			const res = await withContextLoad(
-				{
-					threads: [
-						mkThread({ originKey: `bot-b:${ompOrigin}`, install: "bot-b" }),
-						mkThread({ originKey: `bot-a:${agyOrigin}`, install: "bot-a" }),
-					],
+		const res = await withContextLoad(
+			{
+				threads: [
+					mkThread({ originKey: `bot-b:${ompOrigin}`, install: "bot-b" }),
+					mkThread({ originKey: `bot-a:${agyOrigin}`, install: "bot-a" }),
+				],
+			},
+			ownDb,
+			{
+				homeDir: own,
+				usageLimits: true,
+				peers: [
+					{ name: "bot-b", home: peer, workspaceDir: peer, timezone: "Asia/Seoul" },
+					{ name: "bot-a", home: peer, workspaceDir: peer, timezone: "Asia/Seoul" },
+				],
+				callDaemon: async (_sock, req) => {
+					const r = req as { origin?: string };
+					if (r.origin === ompOrigin) {
+						return { ok: true, live: { context: { tokens: 54_690, window: 1_000_000, percent: 5.469 } } };
+					}
+					return { ok: true, live: null };
 				},
-				ownDb,
-				{
-					homeDir: own,
-					usageLimits: true,
-					peers: [
-						{ name: "bot-b", home: peer, workspaceDir: peer, timezone: "Asia/Seoul" },
-						{ name: "bot-a", home: peer, workspaceDir: peer, timezone: "Asia/Seoul" },
-					],
-					callDaemon: async (_sock, req) => {
-						const r = req as { origin?: string };
-						if (r.origin === ompOrigin) {
-							return { ok: true, live: { context: { tokens: 54_690, window: 1_000_000, percent: 5.469 } } };
-						}
-						return { ok: true, live: null };
-					},
-				},
-			);
-			expect(res.threads[0]?.context).toEqual({ tokens: 54_690, percent: 5.469 });
-			expect(res.threads[1]?.context).toEqual({ tokens: 295_900, percent: 0, tokensOnly: true });
-			expect(fmtContextRatio(res.threads[0]?.context)).toBe("54.7k / 1.0M");
-			expect(fmtContextRatio(res.threads[1]?.context)).toBe("295.9k");
-			expect(contextBar(res.threads[1]?.context, "working")).toContain(">295.9k<");
-			expect(contextBar(res.threads[1]?.context, "working")).not.toContain("0%");
-			expect(contextBar({ tokens: 120_000, percent: 0, tokensOnly: true }, "done")).toBe("");
-		} finally {
-			if (prevHome === undefined) delete process.env.HOME;
-			else process.env.HOME = prevHome;
-			ownDb.close();
-		}
+			},
+		);
+		ownDb.close();
+		expect(res.threads[0]?.context).toEqual({ tokens: 54_690, percent: 5.469 });
+		expect(res.threads[1]?.context).toEqual({ tokens: 295_900, percent: 0, tokensOnly: true });
+		expect(fmtContextRatio(res.threads[0]?.context)).toBe("54.7k / 1.0M");
+		expect(fmtContextRatio(res.threads[1]?.context)).toBe("295.9k");
+		expect(contextBar(res.threads[1]?.context, "working")).toContain(">295.9k<");
+		expect(contextBar(res.threads[1]?.context, "working")).not.toContain("0%");
+		expect(contextBar({ tokens: 120_000, percent: 0, tokensOnly: true }, "done")).toBe("");
 	});
 });
 
 describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 	test("renders live rail, active turns cards, quota section, turns ratio, and system cards identically on server & client", () => {
-		const hostMetrics: Section<HostMetricsInfo> = {
+		const claude: UsageSource = {
+			name: "Claude",
 			ok: true,
-			cpuCores: 4,
-			load1: 2.1,
-			load5: 1.5,
-			load15: 1.2,
-			cpuPct: 53,
-			memTotalMb: 24576,
-			memAvailMb: 14336,
-			memUsedPct: 42,
-			memAvailPct: 58,
-			swapTotalMb: 8192,
-			swapUsedMb: 2048,
-			pressure: "normal",
-			browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
+			rows: [{ label: "Claude 5 Hour", window: "5h", windowLabel: "5h", remainingPct: 94, resetsAt: NOW + HOUR }],
 		};
 		const usageLimits: Section<UsageLimitsInfo> = {
 			ok: true,
 			sources: [
-				{
-					name: "Claude",
-					ok: true,
-					rows: [{ label: "Claude 5 Hour", window: "5h", windowLabel: "5h", remainingPct: 94, resetsAt: NOW + HOUR }],
-				},
+				claude,
 				{
 					name: "Antigravity",
 					account: "ssukcode",
 					ok: true,
-					rows: [{ label: "Gemini Models", window: "5h", windowLabel: "5h", remainingPct: 76, resetsAt: NOW + HOUR }],
+					rows: [gemini5h(76, NOW + HOUR)],
 					accounts: [
-						{
-							name: "ssukcode",
-							active: true,
-							ok: true,
-							rows: [
-								{ label: "Gemini Models", window: "5h", windowLabel: "5h", remainingPct: 76, resetsAt: NOW + HOUR },
-							],
-						},
-						{
-							name: "sgkim",
-							blockedUntil: NOW + HOUR,
-							ok: true,
-							rows: [
-								{ label: "Gemini Models", window: "5h", windowLabel: "5h", remainingPct: 0, resetsAt: NOW + HOUR },
-							],
-						},
+						{ name: "ssukcode", active: true, ok: true, rows: [gemini5h(76, NOW + HOUR)] },
+						{ name: "sgkim", blockedUntil: NOW + HOUR, ok: true, rows: [gemini5h(0, NOW + HOUR)] },
 					],
 				},
 			],
@@ -629,7 +591,7 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 			},
 		});
 
-		const inboxHtml = renderDashboardMain(snap, undefined, NOW, { view: "inbox" });
+		const inboxHtml = render(snap);
 		expect(inboxHtml).toContain('class="dash-home has-rail"');
 		expect(inboxHtml).toContain('class="dash-rail"');
 		expect(inboxHtml).toContain('class="active-sec"');
@@ -651,20 +613,7 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 		);
 
 		// Nothing blocked or low: the inbox drops the quota line (the grid stays in 시스템).
-		const quiet = {
-			...snap,
-			usageLimits: {
-				ok: true,
-				sources: [
-					{
-						name: "Claude",
-						ok: true,
-						rows: [{ label: "Claude 5 Hour", window: "5h", windowLabel: "5h", remainingPct: 94, resetsAt: NOW + HOUR }],
-					},
-				],
-			} satisfies Section<UsageLimitsInfo>,
-		};
-		expect(renderDashboardMain(quiet, undefined, NOW, { view: "inbox" })).not.toContain("quota-sec");
+		expect(render({ ...snap, usageLimits: { ok: true, sources: [claude] } })).not.toContain("quota-sec");
 
 		// With a live board the working threads are 진행 중 rows: the active section keeps only the background jobs.
 		const jobSnap = {
@@ -708,7 +657,7 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 				},
 			],
 		} satisfies BoardPanel;
-		const liveHtml = renderDashboardMain(jobSnap, liveBoard, NOW, { view: "inbox" });
+		const liveHtml = render(jobSnap, "inbox", liveBoard);
 		const jobsBlock = /<section class="active-sec"[^>]*>[\s\S]*?<\/section>/.exec(liveHtml)?.[0] ?? "";
 		expect(jobsBlock).toContain("백그라운드 작업");
 		expect(jobsBlock).toContain("백업");
@@ -720,64 +669,42 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 		expect(searched).not.toContain('class="active-sec"');
 		expect(searched).not.toContain("quota-sec");
 
-		const turnsHtml = renderDashboardMain(snap, undefined, NOW, { view: "turns" });
+		const turnsHtml = render(snap, "turns");
 		expect(turnsHtml).toContain('<small class="ctx-ratio">54.7k / 1.0M</small>');
 
-		const sysHtml = renderDashboardMain(snap, undefined, NOW, { view: "system" });
+		const sysHtml = render(snap, "system");
 		expect(sysHtml).toContain('data-card="resources"');
 		expect(sysHtml).toContain('data-card="quota"');
 		expect(sysHtml).not.toContain('data-card="usage"');
 		expect(sysHtml).not.toMatch(/<main [^>]*>[\s\S]*limit-tile/);
 
-		const client = new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
-			{ getElementById: () => ({}) },
-			() => 0,
-		) as typeof renderDashboardMain;
+		const client = clientRender();
 		for (const view of ["inbox", "turns", "system"]) {
-			expect(client(snap, undefined, NOW, { view })).toBe(renderDashboardMain(snap, undefined, NOW, { view }));
+			expect(client(snap, undefined, NOW, { view })).toBe(render(snap, view));
 		}
 	});
 
 	test("renderQuotaSysCard matches renderQuotaGrid accounts precedence and window filtering", () => {
-		const levelOf = (usage: Section<UsageLimitsInfo>): string => {
+		/** The level renderQuotaSysCard reports for a usage section holding just `source`. */
+		const levelOf = (source: UsageSource): string => {
 			let captured = "";
-			renderQuotaSysCard(usage, NOW, (_id, _title, level) => {
+			renderQuotaSysCard({ ok: true, sources: [source] }, NOW, (_id, _title, level) => {
 				captured = level;
 			});
 			return captured;
 		};
 		expect(
 			levelOf({
+				name: "Antigravity",
 				ok: true,
-				sources: [
+				rows: [{ label: "Stale", window: "5h", windowLabel: "5h", remainingPct: 0 }],
+				accounts: [
 					{
-						name: "Antigravity",
-						ok: true,
-						rows: [{ label: "Stale", window: "5h", windowLabel: "5h", remainingPct: 0 }],
-						accounts: [
-							{
-								name: "acct-a",
-								ok: true,
-								rows: [
-									{ label: "Gemini Models", window: "5h", windowLabel: "5h", remainingPct: 80 },
-									{ label: "Other", window: "other", windowLabel: "other", remainingPct: 0 },
-								],
-							},
-						],
-					},
-				],
-			}),
-		).toBe("ok");
-		expect(
-			levelOf({
-				ok: true,
-				sources: [
-					{
-						name: "Claude",
+						name: "acct-a",
 						ok: true,
 						rows: [
-							{ label: "Claude 5h", window: "5h", windowLabel: "5h", remainingPct: 85 },
-							{ label: "Claude Extra", window: "other", windowLabel: "other", remainingPct: 0 },
+							{ label: "Gemini Models", window: "5h", windowLabel: "5h", remainingPct: 80 },
+							{ label: "Other", window: "other", windowLabel: "other", remainingPct: 0 },
 						],
 					},
 				],
@@ -785,81 +712,66 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 		).toBe("ok");
 		expect(
 			levelOf({
+				name: "Claude",
 				ok: true,
-				sources: [
-					{
-						name: "Custom",
-						ok: true,
-						rows: [{ label: "Quota", window: "other", windowLabel: "other", remainingPct: 0 }],
-					},
+				rows: [
+					{ label: "Claude 5h", window: "5h", windowLabel: "5h", remainingPct: 85 },
+					{ label: "Claude Extra", window: "other", windowLabel: "other", remainingPct: 0 },
 				],
+			}),
+		).toBe("ok");
+		expect(
+			levelOf({
+				name: "Custom",
+				ok: true,
+				rows: [{ label: "Quota", window: "other", windowLabel: "other", remainingPct: 0 }],
 			}),
 		).toBe("bad");
 	});
 
-	test("renderActiveCards clamps context percentages to 0..100 and badges web origins", () => {
+	test("renderActiveCards clamps context percentages to 0..100", () => {
 		const snap = baseSnap({
 			turns: {
 				ok: true,
 				items: [],
 				threads: [
 					mkThread({
-						originKey: "web/dm/w_abcdefgh",
-						title: "웹 대화 음수 클램프",
+						originKey: "discord/dm/300000000000000001",
+						title: "음수 클램프",
 						context: { tokens: 1_000, percent: -12 },
 					}),
 					mkThread({
-						originKey: "web/ch/w_12345678",
-						title: "웹 대화 상한 클램프",
+						originKey: "discord/dm/300000000000000002",
+						title: "상한 클램프",
 						context: { tokens: 100_000, percent: 145 },
 					}),
 				],
 			},
 		});
-		const { count, html } = renderActiveCards(
-			snap,
-			() => "방금",
-			() => "1m",
-			(text, tone) => `<span class="badge ${tone}">${text}</span>`,
-		);
+		const cardsOf = (s: DashboardSnapshot) =>
+			renderActiveCards(
+				s,
+				() => "방금",
+				() => "1m",
+				(text, tone) => `<span class="badge ${tone}">${text}</span>`,
+			);
+		const { count, html } = cardsOf(snap);
 		expect(count).toBe(2);
 		expect(html).toContain('<span class="badge ">본체</span>');
-		expect(html).toContain('<span class="badge ">웹</span>');
+		expect(html).toContain('<span class="badge ">DM</span>');
 		expect(html).toContain('aria-label="컨텍스트 0%"');
 		expect(html).toContain('style="width:0%"');
 		expect(html).toContain('aria-label="컨텍스트 100%"');
 		expect(html).toContain('style="width:100%"');
 		expect(html).toContain("active-ctx is-danger");
 
-		const named = renderActiveCards(
-			baseSnap({ botName: "송박", turns: snap.turns }),
-			() => "방금",
-			() => "1m",
-			(text, tone) => `<span class="badge ${tone}">${text}</span>`,
-		);
+		const named = cardsOf(baseSnap({ botName: "송박", turns: snap.turns }));
 		expect(named.html).toContain('<span class="badge ">송박</span>');
 		expect(named.html).not.toContain('<span class="badge ">본체</span>');
 	});
 });
 
 describe("host session per-bot breakdown", () => {
-	const hostMetrics: Section<HostMetricsInfo> = {
-		ok: true,
-		cpuCores: 4,
-		load1: 2.1,
-		load5: 1.5,
-		load15: 1.2,
-		cpuPct: 53,
-		memTotalMb: 24576,
-		memAvailMb: 14336,
-		memUsedPct: 42,
-		memAvailPct: 58,
-		swapTotalMb: 8192,
-		swapUsedMb: 2048,
-		pressure: "normal",
-		browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
-	};
-
 	test("the chip and rail show per-bot counts and the peer card shows session counts", () => {
 		const daemon = {
 			...baseSnap().daemon,
@@ -883,14 +795,14 @@ describe("host session per-bot breakdown", () => {
 				],
 			},
 		});
-		const inbox = renderDashboardMain(snap, undefined, NOW, { view: "inbox" });
+		const inbox = render(snap);
 		expect(inbox).toContain("세션 3/8 (송박 2 · 뚱기 1)"); // top chip
 		expect(inbox).toContain("호스트 세션 3/8 (송박 2 · 뚱기 1)"); // right rail resource card
 		expect(inbox).toContain("세션 1개"); // peer rail card meta
 	});
 
 	test("without the breakdown the chip and rail keep the plain count and no peer session meta appears", () => {
-		const inbox = renderDashboardMain(baseSnap({ hostMetrics }), undefined, NOW, { view: "inbox" });
+		const inbox = render(baseSnap({ hostMetrics }));
 		expect(inbox).toContain("세션 7/8</span>");
 		expect(inbox).toContain("호스트 세션 7/8</p>");
 		expect(inbox).not.toContain("(송박");
@@ -904,6 +816,20 @@ const PROBE_STATUS: StatusReport = emptyStatus({
 	ledger: { pending: 0, inflight: 0, confirmed: 5, ambiguous: 0, expired: 0 },
 	inbound: { pending: 0, dispatched: 0, answered: 1, failed_notified: 0, discarded: 0, uncertain: 0 },
 });
+
+/** A running peer's probe output (heartbeat 90 s old) and the PeerHealthInfo it parses into. */
+const HB_TS = new Date(NOW - 90_000).toISOString();
+const UP_PROBE = ["LOCK 1", `HB ts=${HB_TS} discord=up draining=0`, "DB 12,2,1 3", "SESSIONS 4", ""].join("\n");
+const UP_HEALTH: PeerHealthInfo = {
+	name: "bot-r",
+	host: "bot-r.host",
+	running: true,
+	heartbeatAgeMs: 90_000,
+	discord: "up",
+	turns24h: { answered: 12, open: 2, failed: 1 },
+	sessions: 4,
+	openAlerts: 3,
+};
 
 const remotePeerOf = (home: string): PeerInstall & { ssh: string } => ({
 	name: "bot-r",
@@ -919,8 +845,7 @@ describe("remote peer health probe", () => {
 
 	test("buildRemotePeerProbeScript quotes the home and reads lock, heartbeat, db, and sessions", () => {
 		const script = buildRemotePeerProbeScript("/opt/my bot", 1_000);
-		const lines = script.split("\n");
-		expect(lines[0]).toBe("H='/opt/my bot'");
+		expect(script.split("\n")[0]).toBe("H='/opt/my bot'");
 		expect(script).toContain("SINCE=1000");
 		expect(script).toContain("jabbu.lock");
 		expect(script).toContain("sweep-heartbeat");
@@ -929,23 +854,7 @@ describe("remote peer health probe", () => {
 	});
 
 	test("parseRemotePeerProbeOutput maps lock, heartbeat, db rows, and sessions into PeerHealthInfo", () => {
-		const hbTs = new Date(NOW - 90_000).toISOString();
-		const health = parseRemotePeerProbeOutput(
-			"bot-r",
-			"bot-r.host",
-			["LOCK 1", `HB ts=${hbTs} discord=up draining=0`, "DB 12,2,1 3", "SESSIONS 4", ""].join("\n"),
-			NOW,
-		);
-		expect(health).toEqual({
-			name: "bot-r",
-			host: "bot-r.host",
-			running: true,
-			heartbeatAgeMs: 90_000,
-			discord: "up",
-			turns24h: { answered: 12, open: 2, failed: 1 },
-			sessions: 4,
-			openAlerts: 3,
-		});
+		expect(parseRemotePeerProbeOutput("bot-r", "bot-r.host", UP_PROBE, NOW)).toEqual(UP_HEALTH);
 
 		const down = parseRemotePeerProbeOutput(
 			"bot-r",
@@ -1022,17 +931,10 @@ describe("remote peer health probe", () => {
 	test("snapshot merges remote peer health into peerHealth with the host tag", async () => {
 		const home = makeHome("jabbu-p0-remote-");
 		try {
-			openStore({
-				timezone: "Asia/Seoul",
-				path: join(home.dir, "jabbu.db"),
-				clock: { now: () => NOW },
-				redact: (text) => text,
-			}).close();
-			const hbTs = new Date(NOW - 90_000).toISOString();
-			const probe = ["LOCK 1", `HB ts=${hbTs} discord=up draining=0`, "DB 12,2,1 3", "SESSIONS 4", ""].join("\n");
+			initStore(join(home.dir, "jabbu.db"));
 			const run: ProcessRunner = async (argv) =>
 				argv[0] === "ssh"
-					? { code: 0, stdout: probe, timedOut: false }
+					? { code: 0, stdout: UP_PROBE, timedOut: false }
 					: { code: 0, stdout: "abc1234\n", timedOut: false };
 			const deps: SnapshotDeps = {
 				homeDir: home.dir,
@@ -1051,17 +953,7 @@ describe("remote peer health probe", () => {
 			const snap = await buildSnapshot(deps);
 			if (snap.peerHealth === undefined) throw new Error("no peerHealth section");
 			if (!snap.peerHealth.ok) throw new Error(snap.peerHealth.error);
-			const item = snap.peerHealth.items.find((peer) => peer.name === "bot-r");
-			expect(item).toEqual({
-				name: "bot-r",
-				host: "bot-r.host",
-				running: true,
-				heartbeatAgeMs: 90_000,
-				discord: "up",
-				turns24h: { answered: 12, open: 2, failed: 1 },
-				sessions: 4,
-				openAlerts: 3,
-			});
+			expect(snap.peerHealth.items.find((peer) => peer.name === "bot-r")).toEqual(UP_HEALTH);
 		} finally {
 			home.remove();
 		}
@@ -1069,8 +961,7 @@ describe("remote peer health probe", () => {
 
 	test("buildRemotePeerProbeScript expands a ~/ home against the remote $HOME", () => {
 		const script = buildRemotePeerProbeScript("~/peer", 1_000);
-		const lines = script.split("\n");
-		expect(lines[0]).toBe("H='~/peer'");
+		expect(script.split("\n")[0]).toBe("H='~/peer'");
 		expect(script).toContain('case "$H" in ""|"~") H="$HOME"');
 		// The strip pattern is quoted: an unquoted `${H#~/}` tilde-expands the pattern to `$HOME/` and never strips.
 		expect(script).toContain(`H="$HOME/\${H#'~/'}"`);
@@ -1120,10 +1011,9 @@ describe("remote peer health probe", () => {
 		const home = join(tempDir, "home");
 		const peer = join(home, "peer");
 		mkdirSync(peer, { recursive: true });
-		const hbTs = new Date(NOW - 90_000).toISOString();
-		writeFileSync(join(peer, "sweep-heartbeat"), `ts=${hbTs} discord=up draining=0\n`);
+		writeFileSync(join(peer, "sweep-heartbeat"), `ts=${HB_TS} discord=up draining=0\n`);
 		const out = runProbeScript(buildRemotePeerProbeScript("~/peer", 1_000), { home });
-		expect(out).toContain(`HB ts=${hbTs} discord=up draining=0`);
+		expect(out).toContain(`HB ts=${HB_TS} discord=up draining=0`);
 	});
 
 	test("remote probe script counts only this home's omp sessions", () => {
@@ -1146,38 +1036,26 @@ describe("remote peer health probe", () => {
 	test("remote probe script emits the DB row in the parser's comma form, end to end on a real jabbu.db (r67 F8)", () => {
 		const peer = join(tempDir, "home", "peer-f8");
 		mkdirSync(peer, { recursive: true });
-		openStore({
-			timezone: "Asia/Seoul",
-			path: join(peer, "jabbu.db"),
-			clock: { now: () => NOW },
-			redact: (text) => text,
-		}).close();
+		initStore(join(peer, "jabbu.db"));
 		const db = new Database(join(peer, "jabbu.db"), { strict: true });
-		try {
-			const row = (id: string, state: string) =>
-				db.run(
-					"INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at, last_event_at) VALUES (?, 'discord/dm/200000000000000001', 1, 'x', ?, ?, ?, ?)",
-					[id, state, NOW - HOUR, NOW - HOUR, NOW - MINUTE],
-				);
-			row("m1", "answered");
-			row("m2", "answered");
-			row("m3", "pending");
-			row("m4", "failed_notified");
+		const row = (id: string, state: string) =>
 			db.run(
-				"INSERT INTO alert_incidents (scope, signature, status, first_at, last_at, alerted_at) VALUES ('s1', 'a', 'alerted', ?, ?, ?)",
-				[NOW - HOUR, NOW - MINUTE, NOW - MINUTE],
+				"INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at, last_event_at) VALUES (?, 'discord/dm/200000000000000001', 1, 'x', ?, ?, ?, ?)",
+				[id, state, NOW - HOUR, NOW - HOUR, NOW - MINUTE],
 			);
+		row("m1", "answered");
+		row("m2", "answered");
+		row("m3", "pending");
+		row("m4", "failed_notified");
+		const incident = (scope: string, signature: string, status: string) =>
 			db.run(
-				"INSERT INTO alert_incidents (scope, signature, status, first_at, last_at, alerted_at) VALUES ('s2', 'b', 'alerted', ?, ?, ?)",
-				[NOW - HOUR, NOW - MINUTE, NOW - MINUTE],
+				"INSERT INTO alert_incidents (scope, signature, status, first_at, last_at, alerted_at) VALUES (?, ?, ?, ?, ?, ?)",
+				[scope, signature, status, NOW - HOUR, NOW - MINUTE, NOW - MINUTE],
 			);
-			db.run(
-				"INSERT INTO alert_incidents (scope, signature, status, first_at, last_at, alerted_at) VALUES ('s3', 'c', 'resolved', ?, ?, ?)",
-				[NOW - HOUR, NOW - MINUTE, NOW - MINUTE],
-			);
-		} finally {
-			db.close();
-		}
+		incident("s1", "a", "alerted");
+		incident("s2", "b", "alerted");
+		incident("s3", "c", "resolved");
+		db.close();
 		const out = runProbeScript(buildRemotePeerProbeScript(peer, 1_000), { home: join(tempDir, "home") });
 		// sqlite3's default list separator is `|`; the script must emit the comma form the parser splits on.
 		expect(out).toContain("DB 2,1,1 2");
@@ -1239,23 +1117,6 @@ describe("remote peer health probe", () => {
 });
 
 describe("live rail multi-host equal cards", () => {
-	const hostMetrics: Section<HostMetricsInfo> = {
-		ok: true,
-		cpuCores: 4,
-		load1: 2.1,
-		load5: 1.5,
-		load15: 1.2,
-		cpuPct: 53,
-		memTotalMb: 24576,
-		memAvailMb: 14336,
-		memUsedPct: 42,
-		memAvailPct: 58,
-		swapTotalMb: 8192,
-		swapUsedMb: 2048,
-		pressure: "normal",
-		browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
-	};
-
 	const localNode: PoolNodeInfo = {
 		host: "local",
 		label: "oci",
@@ -1278,21 +1139,7 @@ describe("live rail multi-host equal cards", () => {
 		swapUsedMb: 2048,
 		pressure: "normal",
 		browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
-		hm: {
-			cpuCores: 4,
-			load1: 2.1,
-			load5: 1.5,
-			load15: 1.2,
-			cpuPct: 53,
-			memTotalMb: 24576,
-			memAvailMb: 14336,
-			memUsedPct: 42,
-			memAvailPct: 58,
-			swapTotalMb: 8192,
-			swapUsedMb: 2048,
-			pressure: "normal",
-			browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
-		},
+		hm: LOCAL_HM,
 		ompSessions: 3,
 	};
 
@@ -1358,12 +1205,13 @@ describe("live rail multi-host equal cards", () => {
 		error: "Connection refused",
 	};
 
+	const multiHost = baseSnap({
+		hostMetrics,
+		dispatchPool: { ok: true, defaultAuto: true, nodes: [localNode, remoteNode, offlineNode] },
+	});
+
 	test("with a pool and a remote node the rail renders one equal card per host", () => {
-		const snap = baseSnap({
-			hostMetrics,
-			dispatchPool: { ok: true, defaultAuto: true, nodes: [localNode, remoteNode, offlineNode] },
-		});
-		const inbox = renderDashboardMain(snap, undefined, NOW, { view: "inbox" });
+		const inbox = render(multiHost);
 		// Local card: localLabel header, host-metrics body, node summary line.
 		expect(inbox).toContain("oci · 4코어");
 		expect(inbox).toContain("부하 5분 1.50 · 15분 1.20");
@@ -1383,38 +1231,20 @@ describe("live rail multi-host equal cards", () => {
 	});
 
 	test("a local-only pool and a failed pool section keep the single-host rail", () => {
-		const localOnly = renderDashboardMain(
+		const localOnly = render(
 			baseSnap({ hostMetrics, dispatchPool: { ok: true, defaultAuto: false, nodes: [localNode] } }),
-			undefined,
-			NOW,
-			{ view: "inbox" },
 		);
 		expect(localOnly).toContain("로컬 시스템 · 30초 주기");
 		expect(localOnly).toContain("호스트 세션 7/8</p>");
 		expect(localOnly).not.toContain("· 연결 불가");
 
-		const failedPool = renderDashboardMain(
-			baseSnap({ hostMetrics, dispatchPool: { ok: false, error: "pool boom" } }),
-			undefined,
-			NOW,
-			{ view: "inbox" },
-		);
+		const failedPool = render(baseSnap({ hostMetrics, dispatchPool: { ok: false, error: "pool boom" } }));
 		expect(failedPool).toContain("로컬 시스템 · 30초 주기");
 		expect(failedPool).toContain("pool boom");
 		expect(failedPool).not.toContain("· 4코어");
 	});
 
 	test("multi-host rail renders identically on server and client", () => {
-		const snap = baseSnap({
-			hostMetrics,
-			dispatchPool: { ok: true, defaultAuto: true, nodes: [localNode, remoteNode, offlineNode] },
-		});
-		const client = new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
-			{ getElementById: () => ({}) },
-			() => 0,
-		) as typeof renderDashboardMain;
-		expect(client(snap, undefined, NOW, { view: "inbox" })).toBe(
-			renderDashboardMain(snap, undefined, NOW, { view: "inbox" }),
-		);
+		expect(clientRender()(multiHost, undefined, NOW, { view: "inbox" })).toBe(render(multiHost));
 	});
 });

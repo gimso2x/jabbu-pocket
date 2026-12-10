@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OriginMailbox } from "../src/core/mailbox";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
@@ -17,6 +15,9 @@ import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { SendFaultDriver } from "./helpers/send-fault-driver";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const ORIGIN = "discord/ch/300000000000000001/t/100000000000000001";
 
@@ -38,7 +39,7 @@ let cut: PromiseWithResolvers<void>;
 let counter = 0;
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "jabbu-mailbox-sending-"));
+	dir = tempDir("jabbu-mailbox-sending-");
 	clock = { now: () => 1_700_000_000_000 };
 	store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
 	logs = [];
@@ -51,7 +52,6 @@ beforeEach(() => {
 
 afterEach(() => {
 	store.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 function driverFactory(_origin: string, sessionDir: string): OmpSessionDriver {

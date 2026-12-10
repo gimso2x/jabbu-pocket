@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { DiscordCallError } from "../src/channel/discord-errors";
+import { purposeMemo } from "../src/core/mailbox-purpose";
+import type { MailboxDeps } from "../src/core/mailbox-types";
 import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
+import { threadPlace, workingThreadName } from "../src/discord/thread-status";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
@@ -114,5 +117,31 @@ describe("[TASK] thread state word", () => {
 		expect(logs.filter((l) => l.includes("event=task_thread_status_failed"))).toHaveLength(1);
 		await daemon.sweepTasks();
 		expect(renames().length + renames(OTHER).length).toBe(3);
+	});
+});
+
+describe("thread place across a status change", () => {
+	test("the state word never reaches the place, so the purpose memo is not re-sent", () => {
+		expect(threadPlace("[working] 자동 제목")).toBe("자동 제목");
+		expect(threadPlace("[done] 자동 제목")).toBe("자동 제목");
+		let place = "[working] 자동 제목";
+		const deps = {
+			conversationContext: () => ({ channelName: "배포", threadName: threadPlace(place) }),
+		} as unknown as MailboxDeps;
+		const memo = purposeMemo();
+		expect(memo(deps, true)).not.toBeNull();
+		place = "[done] 자동 제목";
+		expect(memo(deps, false)).toBeNull();
+	});
+});
+
+describe("workingThreadName against the 100-code-point thread name limit", () => {
+	test("a long title is cut safely, never past THREAD_NAME_MAX", () => {
+		const name = workingThreadName("가".repeat(200));
+		expect(name).toBe(`[working] ${"가".repeat(90)}`);
+		expect(name.length).toBeLessThanOrEqual(100);
+		const emoji = workingThreadName("😀".repeat(120));
+		expect(emoji.length).toBeLessThanOrEqual(100);
+		expect(/[\uD800-\uDBFF]$/.test(emoji)).toBe(false);
 	});
 });

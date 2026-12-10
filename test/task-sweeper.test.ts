@@ -1,12 +1,13 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as fc from "fast-check";
 import { previewLine } from "../src/core/preview-line";
 import type { Daemon } from "../src/daemon/daemon";
 import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
+import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { DiscordChannel } from "../src/discord/channel";
 import { type HerdrAgentStatusResult, realProcessRunner, setLocalHerdrBin } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
@@ -44,6 +45,7 @@ import {
 	STALE_NOTICE_MS,
 	STALE_REMIND_MS,
 	TASK_SWEEP_MS,
+	type TaskCheckResult,
 	type TaskSweepDeps,
 	TaskSweeper,
 	WORKING_SILENT_NOTICE_MS,
@@ -56,6 +58,25 @@ import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fa
 import { testDaemon } from "./helpers/disk";
 import { git as gitFixture } from "./helpers/git-fixtures";
 import { assertAsyncProp } from "./helpers/prop";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
+/** Repositories the running test made; each is removed when its test ends. */
+const repoRoots: string[] = [];
+afterEach(() => {
+	for (const root of repoRoots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+/** A temporary repository on `branch` with one commit (`README.md`), removed when its test ends. */
+function repoOn(branch: string, prefix = "jabbu-overlap-"): string {
+	const repo = tempDir(prefix);
+	repoRoots.push(repo);
+	gitFixture(repo, "init", "-q", "-b", branch);
+	writeFileSync(join(repo, "README.md"), "hello\n");
+	gitFixture(repo, "add", "README.md");
+	gitFixture(repo, "commit", "-q", "-m", "init");
+	return repo;
+}
 
 const formatAgentWaitingNotice = (...args: Parameters<typeof buildAgentWaitingCard>): string =>
 	buildAgentWaitingCard(...args).text;
@@ -71,6 +92,27 @@ const inThread = (thread: string) => ({ channelId: CH, messageReference: { messa
 const T0 = Date.parse("2026-10-26T06:00:00Z");
 const MIN = 60_000;
 const noop = { info() {}, warn() {} };
+/** An owner freeze as `frozen` reports it. */
+const FREEZE = { since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" };
+type Freeze = typeof FREEZE | undefined;
+
+/** Registers an L2 task on `/r/repo` in the thread `thread` of `CH`; `over` changes any other field. */
+function registerTask(
+	ledger: TaskLedger,
+	thread: string,
+	over: Partial<Parameters<TaskLedger["register"]>[0]> = {},
+): TaskRow {
+	return ledger.register({
+		title: "로그 회전",
+		risk: "L2",
+		originKey: `discord/ch/${CH}/t/${thread}`,
+		threadRef: `${CH}:${thread}`,
+		host: null,
+		repo: "/r/repo",
+		acceptance: acceptanceItems(["하나", "둘"]),
+		...over,
+	});
+}
 
 function judgement(over: Partial<TaskJudgement> = {}): TaskJudgement {
 	return {
@@ -102,6 +144,9 @@ function judgement(over: Partial<TaskJudgement> = {}): TaskJudgement {
 	};
 }
 
+/** One unmet condition the evaluator reports. */
+const UNMET = ["AC-1: outcome.md에 절이 없습니다"];
+
 const SUMMARY = ["로그 파일이 10MB를 넘으면 회전합니다.", "bun test 5 pass 0 fail, 스펙 밖 예외 없음."];
 
 const reachedJudgement = (over: Partial<TaskJudgement> = {}): TaskJudgement =>
@@ -116,13 +161,22 @@ const reachedJudgement = (over: Partial<TaskJudgement> = {}): TaskJudgement =>
 /** The text of the first Outcome card a fresh rig posts for `over`. */
 async function reachedCard(over: Partial<TaskJudgement> = {}): Promise<string> {
 	const r = rig();
-	r.next.value = { ok: true, judgement: reachedJudgement(over) };
-	await r.sweeper.sweep();
+	await r.sweep({ judgement: reachedJudgement(over) });
 	return textOf(posts(r)[0]);
 }
 
 interface Rig {
 	sweeper: TaskSweeper;
+	/**
+	 * One sweep after the steps before it: `at` sets the clock, `after` moves it on, and `judgement` (or a whole
+	 * evaluation as `next`) is what the evaluator answers from then on.
+	 */
+	sweep(step: {
+		at?: number;
+		after?: number;
+		judgement?: TaskJudgement;
+		next?: TaskEvaluation;
+	}): Promise<TaskCheckResult[]>;
 	ledger: TaskLedger;
 	db: Database;
 	transport: FakeDiscordTransport;
@@ -172,14 +226,9 @@ function rig(
 	const clock = { ms: T0 };
 	const db = new Database(":memory:", { strict: true });
 	const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => clock.ms } });
-	const row = ledger.register({
-		title: "로그 회전",
+	const row = registerTask(ledger, T1, {
 		risk: task.risk ?? "L2",
-		originKey: `discord/ch/${CH}/t/${T1}`,
-		threadRef: `${CH}:${T1}`,
 		host: task.host ?? null,
-		repo: "/r/repo",
-		acceptance: acceptanceItems(["하나", "둘"]),
 		...(task.runtime === undefined ? {} : { runtime: task.runtime }),
 		...(task.workerModel === undefined
 			? {}
@@ -231,8 +280,15 @@ function rig(
 		},
 		...over,
 	};
+	const sweeper = new TaskSweeper(deps);
 	return {
-		sweeper: new TaskSweeper(deps),
+		sweeper,
+		sweep: (step) => {
+			clock.ms = (step.at ?? clock.ms) + (step.after ?? 0);
+			if (step.judgement !== undefined) next.value = { ok: true, judgement: step.judgement };
+			if (step.next !== undefined) next.value = step.next;
+			return sweeper.sweep();
+		},
 		ledger,
 		db,
 		transport,
@@ -265,6 +321,45 @@ const embedOf = (post: Post | undefined) =>
 const reactions = (r: Rig) =>
 	r.transport.calls.filter((c) => c.method === "addReaction" || c.method === "removeReaction");
 const added = (r: Rig) => r.transport.calls.flatMap((c) => (c.method === "addReaction" ? [c.emoji] : []));
+const texts = (r: Rig): string[] => posts(r).map((post) => textOf(post));
+const header = (post: Post | undefined): string => embedOf(post)?.title ?? "";
+const marks = (r: Rig, prefix: string) =>
+	Object.keys(r.ledger.require(r.row.taskId).notices).filter((key) => key.startsWith(prefix));
+/** A worker block the agent may still clear itself: no owner needed unless `over` says so. */
+const blocked = (over: Partial<TaskJudgement> = {}): TaskEvaluation => ({
+	ok: true,
+	judgement: judgement({ blocked: true, status: "blocked", blockedReason: "토큰 없음", current: "S2", ...over }),
+});
+
+const POLICY: AutoLandPolicy = { repos: ["/r/repo"], maxRisk: "L2" };
+const BAND_POLICY: AutoLandPolicy = {
+	...POLICY,
+	review: { model: "review-model", timeoutMs: 60_000, confident: { maxRisk: "L3", minConfidence: 0.8 } },
+};
+const PASSED = [{ id: "AC-2", signal: 'command ["bun","test"]', ok: true, detail: "exit 0" }];
+const failedCheck = { id: "AC-2", signal: 'command ["bun","test"]', ok: false, detail: "exit 1" };
+const HANDOFF: TaskLandOutcome = { state: "handoff", reason: "재판정 문제" };
+
+/** `resumeTask` deps on the rig's ledger and thread; herdr lists the task's agent idle, and `herdr` gets every argv. */
+function resumeDeps(r: Rig, herdr: string[][] = []): TaskDispatchDeps {
+	return {
+		ledger: r.ledger,
+		secretsDir: "/home/secrets",
+		timezone: "Asia/Seoul",
+		originKey: `discord/ch/${CH}/t/${T1}`,
+		threadRef: () => `${CH}:${T1}`,
+		rootText: () => undefined,
+		channels: registryOf(new DiscordChannel(r.transport, { ownerUserId: OWNER })),
+		now: () => r.clock.ms,
+		workspaceDir: "/ws",
+		run: async (cmd) => {
+			herdr.push(cmd);
+			const agents = [{ name: r.row.agent, agent_status: "idle" }];
+			return { code: 0, stdout: cmd.includes("list") ? JSON.stringify({ result: { agents } }) : "{}", timedOut: false };
+		},
+		log: noop,
+	};
+}
 
 describe("TaskSweeper", () => {
 	test("a review task's PR is polled before the active tasks are judged", async () => {
@@ -278,15 +373,7 @@ describe("TaskSweeper", () => {
 				order.push(`poll:${row.taskId}`);
 			},
 		});
-		const second = r.ledger.register({
-			title: "둘",
-			risk: "L2",
-			originKey: `discord/ch/${CH}/t/${T2}`,
-			threadRef: `${CH}:${T2}`,
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["하나", "둘"]),
-		});
+		const second = registerTask(r.ledger, T2, { title: "둘" });
 		r.ledger.setLand(r.row.taskId, {
 			mode: "pr",
 			state: "active",
@@ -306,24 +393,8 @@ describe("TaskSweeper", () => {
 				return { ok: true, judgement: judgement() };
 			},
 		});
-		const second = r.ledger.register({
-			title: "둘",
-			risk: "L2",
-			originKey: `discord/ch/${CH}/t/${T2}`,
-			threadRef: `${CH}:${T2}`,
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["하나", "둘"]),
-		});
-		const third = r.ledger.register({
-			title: "셋",
-			risk: "L2",
-			originKey: `discord/ch/${CH}/t/${T3}`,
-			threadRef: `${CH}:${T3}`,
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["하나", "둘"]),
-		});
+		const second = registerTask(r.ledger, T2, { title: "둘" });
+		const third = registerTask(r.ledger, T3, { title: "셋" });
 		const results = await r.sweeper.sweep(new Set([third.taskId]));
 		expect(order).toEqual([third.taskId, r.row.taskId, second.taskId]);
 		expect(results.map((result) => result.taskId)).toEqual([third.taskId, r.row.taskId, second.taskId]);
@@ -331,8 +402,7 @@ describe("TaskSweeper", () => {
 
 	test("Outcome reached: review, 🔍, one notice with owner mention and evidence; the next sweep does nothing", async () => {
 		const r = rig();
-		r.next.value = { ok: true, judgement: reachedJudgement() };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement() });
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		expect(r.ledger.history(r.row.taskId).at(-1)).toMatchObject({
 			fromStatus: "working",
@@ -372,10 +442,9 @@ describe("TaskSweeper", () => {
 
 	test("Outcome reached with the notice already recorded but no review transition (an earlier attempt died between the two writes): the flow still runs", async () => {
 		const r = rig();
-		r.next.value = { ok: true, judgement: reachedJudgement() };
 		// The crashed attempt recorded the notice and died before the transition: no history entry, still working.
 		r.ledger.recordNotice(r.row.taskId, "reached:k1");
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement() });
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		expect(posts(r)).toHaveLength(1);
 		expect(textOf(posts(r)[0]).split("\n")[0]).toStartWith("🔍 Outcome 도달");
@@ -423,8 +492,7 @@ describe("TaskSweeper", () => {
 
 	test("Outcome card post: header 🔍 머지 대기 · <title>, criteria and branch fields, primary 머지 and danger 취소 buttons with the task id", async () => {
 		const r = rig({ boardLink: async () => "https://board.test/c/1" });
-		r.next.value = { ok: true, judgement: reachedJudgement() };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement() });
 		const post = posts(r)[0];
 		const embed = embedOf(post);
 		expect(embed?.title).toBe("🔍 머지 대기 · 로그 회전");
@@ -506,17 +574,7 @@ describe("TaskSweeper", () => {
 
 	test("blocked: 🚧 and one owner-mention report per reason; unblocking returns to ⏳", async () => {
 		const r = rig();
-		r.next.value = {
-			ok: true,
-			judgement: judgement({
-				blocked: true,
-				needsOwner: true,
-				status: "blocked",
-				blockedReason: "토큰 없음",
-				current: "S2",
-			}),
-		};
-		await r.sweeper.sweep();
+		await r.sweep({ next: blocked({ needsOwner: true }) });
 		await r.sweeper.sweep();
 		expect(r.ledger.require(r.row.taskId).status).toBe("blocked");
 		expect(added(r)).toEqual(["🚧"]);
@@ -531,13 +589,11 @@ describe("TaskSweeper", () => {
 		expect(text).not.toContain("*질문*");
 		expect(text).not.toContain("*추천*");
 
-		r.next.value = { ok: true, judgement: judgement() };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: judgement() });
 		expect(r.ledger.require(r.row.taskId).status).toBe("working");
 		expect(added(r)).toEqual(["🚧", "⏳"]);
 		// A different reason reports again.
-		r.next.value = { ok: true, judgement: judgement({ blocked: true, needsOwner: true, blockedReason: "다른 사유" }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: judgement({ blocked: true, needsOwner: true, blockedReason: "다른 사유" }) });
 		expect(posts(r)).toHaveLength(2);
 		// Each sweep move is one history line carrying the PROGRESS reason.
 		expect(r.ledger.history(r.row.taskId).map((h) => [h.fromStatus, h.toStatus, h.actor, h.reason])).toEqual([
@@ -552,33 +608,23 @@ describe("TaskSweeper", () => {
 		const r = rig();
 		for (const blockedReason of ["토큰 없음", ""]) {
 			const before = posts(r).length;
-			r.next.value = {
-				ok: true,
-				judgement: judgement({ blocked: true, needsOwner: true, status: "blocked", blockedReason }),
-			};
-			await r.sweeper.sweep();
+			const wall = () => judgement({ blocked: true, needsOwner: true, status: "blocked", blockedReason });
+			await r.sweep({ judgement: wall() });
 			await r.sweeper.sweep();
 			expect(posts(r)).toHaveLength(before + 1);
 			// The owner answered, the agent resumed, then it hit the same wall again.
-			r.next.value = { ok: true, judgement: judgement() };
-			await r.sweeper.sweep();
+			await r.sweep({ judgement: judgement() });
 			expect(r.ledger.require(r.row.taskId).status).toBe("working");
-			r.next.value = {
-				ok: true,
-				judgement: judgement({ blocked: true, needsOwner: true, status: "blocked", blockedReason }),
-			};
-			await r.sweeper.sweep();
+			await r.sweep({ judgement: wall() });
 			await r.sweeper.sweep();
 			expect(posts(r)).toHaveLength(before + 2);
-			r.next.value = { ok: true, judgement: judgement() };
-			await r.sweeper.sweep();
+			await r.sweep({ judgement: judgement() });
 		}
 	});
 
 	test("blocked without a written reason is recorded as the PROGRESS status", async () => {
 		const r = rig();
-		r.next.value = { ok: true, judgement: judgement({ blocked: true, needsOwner: true, status: "blocked" }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: judgement({ blocked: true, needsOwner: true, status: "blocked" }) });
 		expect(r.ledger.history(r.row.taskId).at(-1)).toMatchObject({
 			toStatus: "blocked",
 			reason: "PROGRESS status: blocked",
@@ -587,23 +633,18 @@ describe("TaskSweeper", () => {
 
 	test("the reached card links the diff view only when the board address is configured", async () => {
 		const r = rig({ diffLink: (row) => `https://board.test/?diff=task%3A${row.taskId}` });
-		r.next.value = { ok: true, judgement: reachedJudgement() };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement() });
 		expect(textOf(posts(r)[0]).split("\n")).toContain(`변경 보기: https://board.test/?diff=task%3A${r.row.taskId}`);
 		const bare = rig();
-		bare.next.value = { ok: true, judgement: reachedJudgement() };
-		await bare.sweeper.sweep();
+		await bare.sweep({ judgement: reachedJudgement() });
 		expect(textOf(posts(bare)[0])).not.toContain("변경 보기");
 	});
 
 	test("blocked with a decision request: question, recommendation and impact, then the board card", async () => {
 		const r = rig({ boardLink: async () => "https://board.test/task/?card=w1:p2" });
-		r.next.value = {
-			ok: true,
-			judgement: judgement({
-				blocked: true,
+		await r.sweep({
+			next: blocked({
 				needsOwner: true,
-				status: "blocked",
 				blockedReason: "push 승인 필요",
 				decision: {
 					question: "origin에 push할까요?",
@@ -613,8 +654,7 @@ describe("TaskSweeper", () => {
 				},
 				current: "S3",
 			}),
-		};
-		await r.sweeper.sweep();
+		});
 		const lines = textOf(posts(r)[0]).split("\n");
 		expect(lines).toContain("**질문**: origin에 push할까요?");
 		expect(lines).toContain("**추천**: push 후 CI 확인");
@@ -623,24 +663,20 @@ describe("TaskSweeper", () => {
 	});
 
 	test("a failing board lookup still posts the notice, without the footer", async () => {
-		const warnings: string[] = [];
 		const r = rig({
 			boardLink: async () => {
 				throw new Error("herdr down");
 			},
-			log: { info() {}, warn: (event) => warnings.push(event) },
 		});
-		r.next.value = { ok: true, judgement: reachedJudgement() };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement() });
 		expect(posts(r)).toHaveLength(1);
 		expect(textOf(posts(r)[0])).not.toContain("작업 보드");
-		expect(warnings).toContain("task_board_link_failed");
+		expect(r.warnings.map((w) => w.event)).toContain("task_board_link_failed");
 	});
 
 	test("a changed spec warns once without an owner mention and never reaches", async () => {
 		const r = rig();
-		r.next.value = { ok: true, judgement: judgement({ specChanged: true, specKey: "changed" }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: judgement({ specChanged: true, specKey: "changed" }) });
 		await r.sweeper.sweep();
 		expect(posts(r)).toHaveLength(1);
 		const text = textOf(posts(r)[0]);
@@ -650,21 +686,13 @@ describe("TaskSweeper", () => {
 	});
 
 	test("frozen: no reminder reaches the agent and none is marked sent, so it follows the unfreeze", async () => {
-		const state: { value: { since: string; reason: string; by: string } | undefined } = {
-			value: { since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" },
-		};
-		const events: string[] = [];
-		const log = {
-			info: (event: string, fields?: Record<string, unknown>) => void events.push(`${event} ${fields?.task}`),
-			warn() {},
-		};
-		const r = rig({ frozen: () => state.value, log });
-		r.clock.ms = T0 + STALE_REMIND_MS;
-		await r.sweeper.sweep();
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep(); // still frozen, next 5-minute sweep: no second line
+		const state: { value: Freeze } = { value: FREEZE };
+		const r = rig({ frozen: () => state.value });
+		await r.sweep({ at: T0 + STALE_REMIND_MS });
+		await r.sweep({ after: 5 * MIN }); // still frozen, next 5-minute sweep: no second line
 		expect(r.reminders).toEqual([]);
-		const held = () => events.filter((event) => event === `task_remind_frozen ${r.row.taskId}`);
+		const held = () =>
+			r.infos.filter((info) => info.event === "task_remind_frozen" && info.fields?.task === r.row.taskId);
 		expect(held()).toHaveLength(1);
 		expect(r.ledger.require(r.row.taskId).remindedAt).toBeNull();
 		state.value = undefined;
@@ -672,8 +700,7 @@ describe("TaskSweeper", () => {
 		expect(r.reminders).toHaveLength(1);
 		// A new freeze logs the next held reminder once again.
 		state.value = { since: "2026-10-30T09:00:00.000Z", reason: "재점검", by: "cli" };
-		r.clock.ms += STALE_REMIND_MS;
-		await r.sweeper.sweep();
+		await r.sweep({ after: STALE_REMIND_MS });
 		await r.sweeper.sweep();
 		expect(held()).toHaveLength(2);
 	});
@@ -681,7 +708,7 @@ describe("TaskSweeper", () => {
 	// qa-l low B #86: an owner pause or freeze that arrives while the sweep waits on herdr holds the prompt.
 	test("a pause or freeze that lands during the herdr status lookup sends no reminder and marks none", async () => {
 		const paused = { ledger: undefined as TaskLedger | undefined, id: "" };
-		const frozen: { value: { since: string; reason: string; by: string } | undefined } = { value: undefined };
+		const frozen: { value: Freeze } = { value: undefined };
 		const r = rig({
 			frozen: () => frozen.value,
 			agentStatus: async () => {
@@ -691,46 +718,39 @@ describe("TaskSweeper", () => {
 		});
 		paused.ledger = r.ledger;
 		paused.id = r.row.taskId;
-		r.clock.ms = T0 + STALE_REMIND_MS;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + STALE_REMIND_MS });
 		expect(r.reminders).toEqual([]);
 		expect(r.ledger.require(r.row.taskId).remindedAt).toBeNull();
 
 		const f = rig({
 			frozen: () => frozen.value,
 			agentStatus: async () => {
-				frozen.value = { since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" };
+				frozen.value = FREEZE;
 				return { ok: true, status: "idle" };
 			},
 		});
-		f.clock.ms = T0 + STALE_REMIND_MS;
-		await f.sweeper.sweep();
+		await f.sweep({ at: T0 + STALE_REMIND_MS });
 		expect(f.reminders).toEqual([]);
 		expect(f.ledger.require(f.row.taskId).remindedAt).toBeNull();
 	});
 
 	test("stale PROGRESS: reminder to the agent every 30 minutes, one thread notice after 2 hours", async () => {
 		const r = rig();
-		r.clock.ms = T0 + STALE_REMIND_MS - MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + STALE_REMIND_MS - MIN });
 		expect(r.reminders).toEqual([]);
 
-		r.clock.ms = T0 + STALE_REMIND_MS;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + STALE_REMIND_MS });
 		expect(r.reminders).toHaveLength(1);
 		expect(r.reminders[0]).toContain("30분 넘게 갱신되지 않았습니다");
 		await r.sweeper.sweep(); // same instant: not again
-		r.clock.ms += 10 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 10 * MIN });
 		expect(r.reminders).toHaveLength(1);
 
-		r.clock.ms = T0 + 2 * STALE_REMIND_MS;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + 2 * STALE_REMIND_MS });
 		expect(r.reminders).toHaveLength(2);
 		expect(posts(r)).toHaveLength(0);
 
-		r.clock.ms = T0 + STALE_NOTICE_MS;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + STALE_NOTICE_MS });
 		await r.sweeper.sweep();
 		expect(posts(r)).toHaveLength(1);
 		expect(textOf(posts(r)[0])).toContain("120분 넘게 갱신되지 않았습니다");
@@ -739,8 +759,7 @@ describe("TaskSweeper", () => {
 	test("a progress update resets the staleness clock; a failed reminder is retried", async () => {
 		const r = rig();
 		r.remindOk.value = false;
-		r.clock.ms = T0 + STALE_REMIND_MS;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + STALE_REMIND_MS });
 		expect(r.ledger.require(r.row.taskId).remindedAt).toBeNull();
 		r.remindOk.value = true;
 		await r.sweeper.sweep();
@@ -750,25 +769,22 @@ describe("TaskSweeper", () => {
 			ok: true,
 			judgement: judgement({ updatedAtMs: r.clock.ms, updatedAt: localIso(r.clock.ms, "Asia/Seoul") }),
 		};
-		r.clock.ms += 29 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 29 * MIN });
 		expect(r.reminders).toHaveLength(1);
 		expect(r.ledger.require(r.row.taskId).progressAt).toBe(T0 + STALE_REMIND_MS);
 	});
 
 	test("a future updated (agent wrote 15:25 at 15:22) counts as now, so the reminder is not pushed back", async () => {
 		const r = rig();
-		r.clock.ms = T0 + 10 * MIN;
-		const written = r.clock.ms + 3 * MIN;
+		const written = T0 + 10 * MIN + 3 * MIN;
 		r.next.value = {
 			ok: true,
 			judgement: judgement({ updatedAtMs: written, updatedAt: localIso(written, "Asia/Seoul") }),
 		};
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + 10 * MIN });
 		expect(r.ledger.require(r.row.taskId).progressAt).toBe(T0 + 10 * MIN);
 
-		r.clock.ms = T0 + 10 * MIN + STALE_REMIND_MS;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + 10 * MIN + STALE_REMIND_MS });
 		expect(r.reminders).toHaveLength(1);
 	});
 
@@ -787,8 +803,7 @@ describe("TaskSweeper", () => {
 		expect(textOf(posts(r)[0])).toContain("16회 연속 읽지 못했습니다");
 		expect(r.reminders).toEqual([]);
 
-		r.next.value = { ok: true, judgement: reachedJudgement() };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement() });
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 	});
 
@@ -797,13 +812,9 @@ describe("TaskSweeper", () => {
 		const r = rig({}, { host: "wsl" });
 		await r.sweeper.sweep();
 		expect(r.evaluations.count).toBe(1);
-		for (let i = 1; i < 5; i++) {
-			r.clock.ms += MIN;
-			await r.sweeper.sweep();
-		}
+		for (let i = 1; i < 5; i++) await r.sweep({ after: MIN });
 		expect(r.evaluations.count).toBe(1);
-		r.clock.ms += MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: MIN });
 		expect(r.evaluations.count).toBe(2);
 		r.clock.ms += MIN;
 		await r.sweeper.sweep(new Set([r.row.taskId]));
@@ -826,53 +837,38 @@ describe("TaskSweeper", () => {
 		const r = rig({}, { host: "wsl" });
 		r.agent.value = { ok: true, status: "working" };
 		await r.sweeper.sweep();
-		r.clock.ms += MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: MIN });
 		expect(r.evaluations.count).toBe(1);
 		r.agent.value = { ok: true, status: "idle" };
-		r.clock.ms += MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: MIN });
 		expect(r.evaluations.count).toBe(2);
-		r.clock.ms += MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: MIN });
 		expect(r.evaluations.count).toBe(2);
 		r.agent.value = { ok: true, status: "working" };
-		r.clock.ms += MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: MIN });
 		r.agent.value = { ok: true, status: "done" };
-		r.clock.ms += MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: MIN });
 		expect(r.evaluations.count).toBe(3);
 	});
 
 	test("an evaluator that throws counts as a read failure and does not stop other tasks", async () => {
-		const r = rig();
-		const other = r.ledger.register({ ...r.row, host: null, acceptance: r.row.acceptance, threadRef: `${CH}:${T2}` });
 		let calls = 0;
-		const sweeper = new TaskSweeper({
-			ledger: r.ledger,
+		const r = rig({
 			evaluate: async () => {
 				calls += 1;
 				if (calls === 1) throw new Error("boom");
 				return { ok: true, judgement: reachedJudgement() };
 			},
-			remind: async () => ({ ok: true }),
-			agentStatus: async () => ({ ok: true, status: "idle" }),
-			readAgent: async () => ({ ok: true, output: "" }),
-			channels: registryOf(new DiscordChannel(r.transport, { ownerUserId: OWNER })),
-			ownerUserId: OWNER,
-			now: () => r.clock.ms,
-			log: noop,
 		});
-		const results = await sweeper.sweep();
+		const other = r.ledger.register({ ...r.row, host: null, acceptance: r.row.acceptance, threadRef: `${CH}:${T2}` });
+		const results = await r.sweeper.sweep();
 		expect(results.map((x) => x.read)).toEqual([false, true]);
 		expect(r.ledger.require(other.taskId).status).toBe("review");
 	});
 
 	test("the bot-side status path can never produce done or cancelled", async () => {
 		const r = rig();
-		r.next.value = { ok: true, judgement: reachedJudgement() };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement() });
 		expect(["review", "working", "blocked"]).toContain(r.ledger.require(r.row.taskId).status);
 		expect(() => r.ledger.transition(r.row.taskId, "done", "bot")).toThrow();
 	});
@@ -880,31 +876,26 @@ describe("TaskSweeper", () => {
 	test("a working agent is not interrupted: the reminder waits, then goes once on the first idle sweep", async () => {
 		const r = rig();
 		r.agent.value = { ok: true, status: "working" };
-		r.clock.ms = T0 + STALE_REMIND_MS + 5 * MIN;
-		const [first] = await r.sweeper.sweep();
+		const [first] = await r.sweep({ at: T0 + STALE_REMIND_MS + 5 * MIN });
 		expect(r.reminders).toEqual([]);
 		expect(r.ledger.require(r.row.taskId).remindedAt).toBeNull();
 		expect(first?.actions).toContain("reminder deferred (working)");
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		expect(r.reminders).toEqual([]);
 		expect(r.ledger.require(r.row.taskId).remindedAt).toBeNull();
 
 		r.agent.value = { ok: true, status: "idle" };
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		expect(r.reminders).toHaveLength(1);
 		expect(r.ledger.require(r.row.taskId).remindedAt).toBe(r.clock.ms);
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		expect(r.reminders).toHaveLength(1);
 	});
 
 	test("an agent waiting for input (blocked in herdr) gets no reminder either; the owner is told instead", async () => {
 		const r = rig();
 		r.agent.value = { ok: true, status: "blocked" };
-		r.clock.ms = T0 + STALE_REMIND_MS;
-		const [result] = await r.sweeper.sweep();
+		const [result] = await r.sweep({ at: T0 + STALE_REMIND_MS });
 		expect(r.reminders).toEqual([]);
 		expect(r.ledger.require(r.row.taskId).remindedAt).toBeNull();
 		expect(result?.actions).toEqual(["agent waiting notice", "reminder deferred (blocked)"]);
@@ -916,8 +907,7 @@ describe("TaskSweeper", () => {
 		r.screen.value = { ok: true, output: "작업 중…\n\n› 이 파일을 지울까요? [y/n]\n" };
 		const waitNotices = () => posts(r).filter((post) => textOf(post).includes("워커 대기"));
 		r.agent.value = { ok: true, status: "blocked" };
-		r.clock.ms = T0 + 5 * MIN;
-		const [first] = await r.sweeper.sweep();
+		const [first] = await r.sweep({ at: T0 + 5 * MIN });
 		expect(first?.actions).toContain("agent waiting notice");
 		expect(waitNotices()).toHaveLength(1);
 		expect(waitNotices()[0]).toMatchObject(inThread(T1));
@@ -928,27 +918,21 @@ describe("TaskSweeper", () => {
 		expect(text).toContain("**화면 끝부분**:\n```\n작업 중…\n› 이 파일을 지울까요? [y/n]\n```");
 		expect(text).toContain("agent_blocked");
 
-		for (let i = 0; i < 2; i++) {
-			r.clock.ms += 5 * MIN;
-			await r.sweeper.sweep();
-		}
+		for (let i = 0; i < 2; i++) await r.sweep({ after: 5 * MIN });
 		expect(waitNotices()).toHaveLength(1);
 
 		for (const between of ["working", "idle"] as const) {
 			r.agent.value = { ok: true, status: between };
-			r.clock.ms += 5 * MIN;
-			await r.sweeper.sweep();
+			await r.sweep({ after: 5 * MIN });
 			r.agent.value = { ok: true, status: "blocked" };
-			r.clock.ms += 5 * MIN;
-			await r.sweeper.sweep();
-			r.clock.ms += 5 * MIN;
-			await r.sweeper.sweep();
+			await r.sweep({ after: 5 * MIN });
+			await r.sweep({ after: 5 * MIN });
 		}
 		expect(waitNotices()).toHaveLength(3);
 	});
 
 	test("the wait notice goes out while frozen, says when the screen cannot be read, and masks secret shapes", async () => {
-		const r = rig({ frozen: () => ({ since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" }) });
+		const r = rig({ frozen: () => FREEZE });
 		r.agent.value = { ok: true, status: "blocked" };
 		r.screen.value = { ok: false, error: `agent read failed: ${"x".repeat(200)}` };
 		await r.sweeper.sweep();
@@ -1035,11 +1019,9 @@ describe("TaskSweeper", () => {
 		r.agent.value = { ok: true, status: "blocked" };
 		await r.sweeper.sweep();
 		r.agent.value = { ok: false, error: "agent list failed: server not running" };
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		r.agent.value = { ok: true, status: "blocked" };
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		expect(posts(r).filter((post) => textOf(post).includes("워커 대기"))).toHaveLength(1);
 	});
 
@@ -1047,60 +1029,49 @@ describe("TaskSweeper", () => {
 		const r = rig();
 		r.agent.value = { ok: true, status: "blocked" };
 		for (let i = 1; i <= 3; i++) {
-			r.clock.ms += 5 * MIN;
-			await r.sweeper.sweep();
+			await r.sweep({ after: 5 * MIN });
 			expect(r.statusCalls.count).toBe(i);
 			expect(r.readCalls.count).toBe(1);
 		}
 		r.agent.value = { ok: true, status: "idle" };
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		r.agent.value = { ok: true, status: "blocked" };
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		expect(r.statusCalls.count).toBe(5);
 		expect(r.readCalls.count).toBe(2);
 	});
 
 	test("an unconfirmed reminder or nudge counts as sent: warned once, not repeated on the next sweep", async () => {
-		const warnings: Array<{ event: string; fields?: Record<string, unknown> }> = [];
 		const sent: string[] = [];
 		const r = rig({
-			log: { info() {}, warn: (event, fields) => warnings.push({ event, fields }) },
 			remind: async (_row, text) => {
 				sent.push(text);
 				return { ok: false, unconfirmed: true, error: "agent prompt unconfirmed: agent_prompt_stalled" };
 			},
 		});
-		r.clock.ms = T0 + STALE_REMIND_MS;
-		const [first] = await r.sweeper.sweep();
+		const [first] = await r.sweep({ at: T0 + STALE_REMIND_MS });
 		expect(first?.actions).toEqual(["stale reminder to agent"]);
 		expect(r.ledger.require(r.row.taskId).remindedAt).toBe(r.clock.ms);
-		expect(warnings).toEqual([
+		expect(r.warnings).toEqual([
 			{
 				event: "task_remind_unconfirmed",
 				fields: { task: r.row.taskId, error: "agent prompt unconfirmed: agent_prompt_stalled" },
 			},
 		]);
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		expect(sent).toHaveLength(1);
 
-		r.next.value = { ok: true, judgement: judgement({ problems: ["AC-1: outcome.md에 절이 없습니다"] }) };
-		r.clock.ms += 5 * MIN;
-		const [nudged] = await r.sweeper.sweep();
+		const [nudged] = await r.sweep({ after: 5 * MIN, judgement: judgement({ problems: UNMET }) });
 		expect(nudged?.actions).toEqual(["unmet nudge to agent"]);
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		expect(sent).toHaveLength(2);
-		expect(warnings.filter((w) => w.event === "task_remind_failed")).toEqual([]);
+		expect(r.warnings.filter((w) => w.event === "task_remind_failed")).toEqual([]);
 	});
 
 	test("a vanished agent: no reminder, one LOST notice with the resume call per progress base", async () => {
 		const r = rig();
 		r.agent.value = { ok: true, status: "gone" };
-		r.clock.ms = T0 + STALE_REMIND_MS;
-		const [result] = await r.sweeper.sweep();
+		const [result] = await r.sweep({ at: T0 + STALE_REMIND_MS });
 		expect(r.reminders).toEqual([]);
 		expect(result?.actions).toEqual(["LOST notice"]);
 		expect(posts(r)).toHaveLength(1);
@@ -1111,24 +1082,21 @@ describe("TaskSweeper", () => {
 		);
 		expect(text).toContain('taskSpec:{id:"T-20261026-01"}');
 
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
+		await r.sweep({ after: 5 * MIN });
 		expect(posts(r)).toHaveLength(1);
 		expect(r.reminders).toEqual([]);
 
 		// A resume (`resumeTask`) restarts the progress clock; vanishing again is a new loss.
 		r.ledger.setProgressAt(r.row.taskId, r.clock.ms);
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		await r.sweeper.sweep();
 		expect(posts(r)).toHaveLength(2);
 		expect(textOf(posts(r)[1])).toContain("👻 에이전트 없음");
 	});
 
 	test("frozen: the LOST notice is still posted (it tells the owner, not the agent)", async () => {
-		const r = rig({ frozen: () => ({ since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" }) });
+		const r = rig({ frozen: () => FREEZE });
 		r.agent.value = { ok: true, status: "gone" };
 		await r.sweeper.sweep();
 		expect(posts(r)).toHaveLength(1);
@@ -1136,20 +1104,17 @@ describe("TaskSweeper", () => {
 	});
 
 	test("an unanswerable herdr or an unknown status leaves the reminder as before", async () => {
-		const warnings: Array<{ event: string; fields?: Record<string, unknown> }> = [];
-		const r = rig({ log: { info() {}, warn: (event, fields) => warnings.push({ event, fields }) } });
+		const r = rig();
 		r.agent.value = { ok: false, error: "agent list failed: server not running" };
-		r.clock.ms = T0 + STALE_REMIND_MS;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + STALE_REMIND_MS });
 		expect(r.reminders).toHaveLength(1);
-		expect(warnings).toContainEqual({
+		expect(r.warnings).toContainEqual({
 			event: "task_agent_status_failed",
 			fields: { task: r.row.taskId, error: "agent list failed: server not running" },
 		});
 
 		r.agent.value = { ok: true, status: "unknown" };
-		r.clock.ms += STALE_REMIND_MS;
-		await r.sweeper.sweep();
+		await r.sweep({ after: STALE_REMIND_MS });
 		expect(r.reminders).toHaveLength(2);
 		expect(posts(r)).toHaveLength(0);
 	});
@@ -1157,10 +1122,8 @@ describe("TaskSweeper", () => {
 	test("a working agent still gets the 2-hour thread notice once", async () => {
 		const r = rig();
 		r.agent.value = { ok: true, status: "working" };
-		r.clock.ms = T0 + STALE_NOTICE_MS;
-		await r.sweeper.sweep();
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + STALE_NOTICE_MS });
+		await r.sweep({ after: 5 * MIN });
 		expect(r.reminders).toEqual([]);
 		expect(posts(r)).toHaveLength(1);
 		expect(textOf(posts(r)[0])).toContain("120분 넘게 갱신되지 않았습니다");
@@ -1177,8 +1140,7 @@ describe("TaskSweeper", () => {
 		close = () => {
 			r.ledger.transition(r.row.taskId, "cancelled", "human", "owner closed");
 		};
-		r.clock.ms = T0 + STALE_NOTICE_MS;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + STALE_NOTICE_MS });
 		expect(r.ledger.require(r.row.taskId).status).toBe("cancelled");
 		expect(posts(r)).toHaveLength(0);
 		expect(r.reminders).toEqual([]);
@@ -1188,83 +1150,67 @@ describe("TaskSweeper", () => {
 		const r = rig();
 		r.agent.value = { ok: true, status: "working" };
 		r.screen.value = { ok: true, output: "bun test …\n⠋ 실행 중" };
-		r.clock.ms = T0 + WORKING_SILENT_NOTICE_MS - MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + WORKING_SILENT_NOTICE_MS - MIN });
 		expect(posts(r)).toHaveLength(0);
 
-		r.clock.ms = T0 + WORKING_SILENT_NOTICE_MS;
-		const [first] = await r.sweeper.sweep();
+		const [first] = await r.sweep({ at: T0 + WORKING_SILENT_NOTICE_MS });
 		expect(first?.actions).toContain("working silent notice");
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		expect(posts(r)).toHaveLength(1);
 		expect(textOf(posts(r)[0])).toContain("45분째 그대로입니다");
 		expect(textOf(posts(r)[0])).toContain("⠋ 실행 중");
 		expect(r.reminders).toEqual([]);
 
-		r.clock.ms = T0 + STALE_NOTICE_MS;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + STALE_NOTICE_MS });
 		expect(posts(r)).toHaveLength(2);
 		expect(textOf(posts(r)[1])).toContain("120분 넘게 갱신되지 않았습니다");
 
 		const idle = rig();
-		idle.clock.ms = T0 + WORKING_SILENT_NOTICE_MS;
-		await idle.sweeper.sweep();
+		await idle.sweep({ at: T0 + WORKING_SILENT_NOTICE_MS });
 		expect(posts(idle).filter((post) => textOf(post).includes("그대로입니다"))).toEqual([]);
 	});
 
 	test("herdr is asked once per working task per sweep, never for a blocked or reached one", async () => {
 		const r = rig();
-		r.clock.ms = T0 + STALE_REMIND_MS; // reminder due: the LOST check and the reminder share one answer
-		await r.sweeper.sweep();
+		// The reminder is due: the LOST check and the reminder share one answer.
+		await r.sweep({ at: T0 + STALE_REMIND_MS });
 		expect(r.reminders).toHaveLength(1);
 		expect(r.statusCalls.count).toBe(1);
 		r.agent.value = { ok: true, status: "working" };
-		r.clock.ms += STALE_REMIND_MS;
-		await r.sweeper.sweep();
+		await r.sweep({ after: STALE_REMIND_MS });
 		expect(r.statusCalls.count).toBe(2);
 
-		r.next.value = { ok: true, judgement: judgement({ blocked: true, blockedReason: "토큰 없음" }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: judgement({ blocked: true, blockedReason: "토큰 없음" }) });
 		expect(r.statusCalls.count).toBe(2);
-		r.next.value = { ok: true, judgement: reachedJudgement() };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement() });
 		expect(r.statusCalls.count).toBe(2);
 	});
 
 	test("an idle agent with unmet conditions is nudged once with the problem list, well before 30 minutes", async () => {
 		const r = rig();
 		const problems = ["AC-1: spec.md 체크박스가 [x]가 아닙니다", "AC-2: commit 또는 test 증거가 없습니다"];
-		r.next.value = { ok: true, judgement: judgement({ problems }) };
-		r.clock.ms = T0 + 5 * MIN;
-		const [first] = await r.sweeper.sweep();
+		const [first] = await r.sweep({ at: T0 + 5 * MIN, judgement: judgement({ problems }) });
 		expect(r.reminders).toEqual([
 			"Outcome 판정이 아직 미도달입니다. 아래를 채우거나, 진행할 수 없으면 PROGRESS.md status를 blocked로 바꾸고 사유를 적으세요.\n- AC-1: spec.md 체크박스가 [x]가 아닙니다\n- AC-2: commit 또는 test 증거가 없습니다",
 		]);
 		expect(first?.actions).toEqual(["unmet nudge to agent"]);
 		expect(r.ledger.require(r.row.taskId).remindedAt).toBe(r.clock.ms);
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		expect(r.reminders).toHaveLength(1);
 	});
 
 	test("changed unmet conditions nudge an idle or done agent once more", async () => {
 		const r = rig();
-		r.next.value = { ok: true, judgement: judgement({ problems: ["AC-1: outcome.md에 절이 없습니다"] }) };
-		r.clock.ms = T0 + MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + MIN, judgement: judgement({ problems: UNMET }) });
 		r.agent.value = { ok: true, status: "done" };
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep(); // same problems while done: nothing
+		await r.sweep({ after: 5 * MIN }); // same problems while done: nothing
 		expect(r.reminders).toHaveLength(1);
-		r.next.value = { ok: true, judgement: judgement({ problems: ["AC-2: commit 또는 test 증거가 없습니다"] }) };
-		r.clock.ms += 5 * MIN;
-		const [changed] = await r.sweeper.sweep();
+		const other = judgement({ problems: ["AC-2: commit 또는 test 증거가 없습니다"] });
+		const [changed] = await r.sweep({ after: 5 * MIN, judgement: other });
 		expect(changed?.actions).toEqual(["unmet nudge to agent"]);
 		expect(r.reminders).toHaveLength(2);
 		expect(r.reminders[1]?.split("\n").slice(1)).toEqual(["- AC-2: commit 또는 test 증거가 없습니다"]);
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		expect(r.reminders).toHaveLength(2);
 	});
 
@@ -1280,20 +1226,14 @@ describe("TaskSweeper", () => {
 		for (const value of statuses) {
 			const r = rig();
 			r.agent.value = value;
-			r.next.value = { ok: true, judgement: unmet };
-			r.clock.ms = T0 + 5 * MIN;
-			const [result] = await r.sweeper.sweep();
+			const [result] = await r.sweep({ at: T0 + 5 * MIN, judgement: unmet });
 			expect(r.reminders).toEqual([]);
 			expect(result?.actions).not.toContain("unmet nudge to agent");
 			expect(Object.keys(r.ledger.require(r.row.taskId).notices).some((key) => key.startsWith("unmet:"))).toBe(false);
 		}
-		const state: { value: { since: string; reason: string; by: string } | undefined } = {
-			value: { since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" },
-		};
+		const state: { value: Freeze } = { value: FREEZE };
 		const frozen = rig({ frozen: () => state.value });
-		frozen.next.value = { ok: true, judgement: unmet };
-		frozen.clock.ms = T0 + 5 * MIN;
-		await frozen.sweeper.sweep();
+		await frozen.sweep({ at: T0 + 5 * MIN, judgement: unmet });
 		expect(frozen.reminders).toEqual([]);
 		state.value = undefined; // the nudge follows the unfreeze
 		await frozen.sweeper.sweep();
@@ -1301,18 +1241,14 @@ describe("TaskSweeper", () => {
 	});
 
 	test("a failed nudge records nothing and is tried again on the next sweep", async () => {
-		const warnings: string[] = [];
-		const r = rig({ log: { info() {}, warn: (event) => warnings.push(event) } });
-		r.next.value = { ok: true, judgement: judgement({ problems: ["AC-1: outcome.md에 절이 없습니다"] }) };
+		const r = rig();
 		r.remindOk.value = false;
-		r.clock.ms = T0 + 5 * MIN;
-		const [failed] = await r.sweeper.sweep();
+		const [failed] = await r.sweep({ at: T0 + 5 * MIN, judgement: judgement({ problems: UNMET }) });
 		expect(failed?.actions).toEqual([]);
-		expect(warnings).toContain("task_remind_failed");
+		expect(r.warnings.map((w) => w.event)).toContain("task_remind_failed");
 		expect(r.ledger.require(r.row.taskId)).toMatchObject({ notices: {}, remindedAt: null });
 		r.remindOk.value = true;
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		expect(r.reminders).toHaveLength(1);
 		expect(r.reminders[0]).toStartWith("Outcome 판정이 아직 미도달입니다.");
 	});
@@ -1320,14 +1256,12 @@ describe("TaskSweeper", () => {
 	test("the 30-minute reminder carries the unmet list, and one sweep sends the agent at most one prompt", async () => {
 		const r = rig();
 		const problems = Array.from({ length: 10 }, (_, i) => `AC-${i + 1}: ${"가".repeat(i === 0 ? 250 : 3)}`);
-		r.next.value = { ok: true, judgement: judgement({ problems }) };
-		r.clock.ms = T0 + STALE_REMIND_MS; // the nudge and the reminder are both due: only the nudge goes
-		const [first] = await r.sweeper.sweep();
+		// The nudge and the reminder are both due: only the nudge goes.
+		const [first] = await r.sweep({ at: T0 + STALE_REMIND_MS, judgement: judgement({ problems }) });
 		expect(first?.actions).toEqual(["unmet nudge to agent"]);
 		expect(r.reminders).toHaveLength(1);
 
-		r.clock.ms += STALE_REMIND_MS;
-		const [second] = await r.sweeper.sweep();
+		const [second] = await r.sweep({ after: STALE_REMIND_MS });
 		expect(second?.actions).toEqual(["stale reminder to agent"]);
 		expect(r.reminders).toHaveLength(2);
 		const lines = (r.reminders[1] ?? "").split("\n");
@@ -1347,33 +1281,8 @@ describe("TaskSweeper", () => {
 	test("AC-4: ever-changing unmet conditions get exactly NUDGE_MAX nudges, then one owner notice; a resume counts anew", async () => {
 		const r = rig();
 		const herdr: string[][] = [];
-		const dispatch: TaskDispatchDeps = {
-			ledger: r.ledger,
-			secretsDir: "/home/secrets",
-			timezone: "Asia/Seoul",
-			originKey: `discord/ch/${CH}/t/${T1}`,
-			threadRef: () => `${CH}:${T1}`,
-			rootText: () => undefined,
-			channels: registryOf(new DiscordChannel(r.transport, { ownerUserId: OWNER })),
-			now: () => r.clock.ms,
-			workspaceDir: "/ws",
-			run: async (cmd) => {
-				herdr.push(cmd);
-				const agents = [{ name: r.row.agent, agent_status: "idle" }];
-				return {
-					code: 0,
-					stdout: cmd.includes("list") ? JSON.stringify({ result: { agents } }) : "{}",
-					timedOut: false,
-				};
-			},
-			log: noop,
-		};
-		const sweepWith = async (n: number) => {
-			r.next.value = { ok: true, judgement: judgement({ problems: [`AC-1: 조건 ${n}`] }) };
-			r.clock.ms += MIN;
-			const [result] = await r.sweeper.sweep();
-			return result?.actions ?? [];
-		};
+		const sweepWith = async (n: number) =>
+			(await r.sweep({ after: MIN, judgement: judgement({ problems: [`AC-1: 조건 ${n}`] }) }))[0]?.actions ?? [];
 		const limitNotices = () => posts(r).filter((p) => textOf(p).includes("nudge 상한"));
 
 		for (let n = 1; n <= NUDGE_MAX; n++) expect(await sweepWith(n)).toEqual(["unmet nudge to agent"]);
@@ -1393,7 +1302,7 @@ describe("TaskSweeper", () => {
 		expect(notice).toMatchObject(inThread(T1));
 
 		r.clock.ms += MIN;
-		expect(await resumeTask(dispatch, { id: r.row.taskId, task: "다시 해", host: undefined })).toContain(
+		expect(await resumeTask(resumeDeps(r, herdr), { id: r.row.taskId, task: "다시 해", host: undefined })).toContain(
 			"살아 있는 에이전트에 재개 프롬프트를 보냈습니다",
 		);
 		expect(herdr.some((cmd) => cmd.includes("prompt"))).toBe(true);
@@ -1404,25 +1313,19 @@ describe("TaskSweeper", () => {
 	});
 
 	test("AC-4: the nudge-limit notice reaches the owner while frozen; the agent still hears nothing", async () => {
-		const state: { value: { since: string; reason: string; by: string } | undefined } = {
-			value: undefined,
-		};
+		const state: { value: Freeze } = { value: undefined };
 		const r = rig({ frozen: () => state.value });
-		const sweepWith = async (n: number) => {
-			r.next.value = { ok: true, judgement: judgement({ problems: [`AC-1: 조건 ${n}`] }) };
-			r.clock.ms += MIN;
-			return (await r.sweeper.sweep())[0]?.actions ?? [];
-		};
+		const sweepWith = async (n: number) =>
+			(await r.sweep({ after: MIN, judgement: judgement({ problems: [`AC-1: 조건 ${n}`] }) }))[0]?.actions ?? [];
 		for (let n = 1; n <= NUDGE_MAX; n++) await sweepWith(n);
-		state.value = { since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" };
+		state.value = FREEZE;
 		expect(await sweepWith(5)).toEqual(["nudge limit notice"]);
 		expect(r.reminders).toHaveLength(NUDGE_MAX);
 	});
 
 	test("AC-5: a task left in review is brought up again at 24 and 48 hours, once each, judged once per re-alert day", async () => {
 		const r = rig();
-		r.next.value = { ok: true, judgement: reachedJudgement() };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement() });
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		const evaluated = r.evaluations.count;
 		const asked = r.statusCalls.count;
@@ -1430,8 +1333,7 @@ describe("TaskSweeper", () => {
 
 		r.clock.ms = T0 + REVIEW_REALERT_MS - MIN;
 		expect(await r.sweeper.sweep()).toMatchObject([{ status: "review", summary: "리뷰 대기 23시간", actions: [] }]);
-		r.clock.ms = T0 + REVIEW_REALERT_MS + 3 * MIN;
-		expect(await r.sweeper.sweep()).toEqual([
+		expect(await r.sweep({ at: T0 + REVIEW_REALERT_MS + 3 * MIN })).toEqual([
 			{ taskId: r.row.taskId, status: "review", read: true, summary: "리뷰 대기 24시간", actions: ["review re-alert"] },
 		]);
 		expect(waiting()).toEqual([
@@ -1440,13 +1342,9 @@ describe("TaskSweeper", () => {
 				`**답하는 법**: "머지해"라고 답하거나 고칠 점을 적어 주세요. 그만두려면 \`tasks close ${r.row.taskId} --as cancelled\`.`,
 			].join("\n"),
 		]);
-		for (const hours of [25, 30, 47]) {
-			r.clock.ms = T0 + hours * 60 * MIN;
-			await r.sweeper.sweep();
-		}
+		for (const hours of [25, 30, 47]) await r.sweep({ at: T0 + hours * 60 * MIN });
 		expect(waiting()).toHaveLength(1);
-		r.clock.ms = T0 + 2 * REVIEW_REALERT_MS + MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + 2 * REVIEW_REALERT_MS + MIN });
 		await r.sweeper.sweep();
 		expect(waiting()).toHaveLength(2);
 		expect(waiting()[1]).toStartWith("🔍 리뷰 대기 48시간 · 로그 회전");
@@ -1455,16 +1353,11 @@ describe("TaskSweeper", () => {
 
 	test("AC-5b: a review task whose outcome regressed is told once per reach at the daily re-alert, and stays in review", async () => {
 		const r = rig();
-		r.next.value = { ok: true, judgement: reachedJudgement() };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement() });
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		// The docs regress after the reach: the next daily re-alert re-judges and tells the owner once.
-		r.next.value = {
-			ok: true,
-			judgement: reachedJudgement({ reached: false, problems: ["AC-1: 조건"], reachKey: "k-regressed" }),
-		};
-		r.clock.ms = T0 + REVIEW_REALERT_MS + 3 * MIN;
-		const [result] = await r.sweeper.sweep();
+		const regress = reachedJudgement({ reached: false, problems: ["AC-1: 조건"], reachKey: "k-regressed" });
+		const [result] = await r.sweep({ at: T0 + REVIEW_REALERT_MS + 3 * MIN, judgement: regress });
 		expect(result?.actions).toEqual(["regression notice", "review re-alert"]);
 		const regressed = () => posts(r).filter((p) => textOf(p).includes("Outcome 미도달"));
 		expect(regressed()).toHaveLength(1);
@@ -1476,34 +1369,24 @@ describe("TaskSweeper", () => {
 		expect(r.evaluations.count).toBe(evaluated);
 		expect(regressed()).toHaveLength(1);
 		// The next day re-judges once more (same reach: still one regression notice) and re-alerts.
-		r.clock.ms = T0 + 2 * REVIEW_REALERT_MS + MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + 2 * REVIEW_REALERT_MS + MIN });
 		expect(r.evaluations.count).toBe(evaluated + 1);
 		expect(regressed()).toHaveLength(1);
 	});
 
 	test("r64 F3: a regressed review task is told once even when the unreached state changes between re-alert days", async () => {
 		const r = rig();
-		r.next.value = { ok: true, judgement: reachedJudgement() };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement() });
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		// Day 1: the docs regress; the re-alert tells the regression once.
-		r.next.value = {
-			ok: true,
-			judgement: reachedJudgement({ reached: false, problems: ["AC-1: 조건"], reachKey: "k-regressed" }),
-		};
-		r.clock.ms = T0 + REVIEW_REALERT_MS + 3 * MIN;
-		await r.sweeper.sweep();
+		const day1 = reachedJudgement({ reached: false, problems: ["AC-1: 조건"], reachKey: "k-regressed" });
+		await r.sweep({ at: T0 + REVIEW_REALERT_MS + 3 * MIN, judgement: day1 });
 		const regressed = () => posts(r).filter((p) => textOf(p).includes("Outcome 미도달"));
 		expect(regressed()).toHaveLength(1);
 		// Day 2: the unreached state changed (a new head, new check results), so its digest differs — but it is the
 		// same regressed reach, so no second regression notice goes out.
-		r.next.value = {
-			ok: true,
-			judgement: reachedJudgement({ reached: false, problems: ["AC-2: 조건"], reachKey: "k-regressed-2" }),
-		};
-		r.clock.ms = T0 + 2 * REVIEW_REALERT_MS + MIN;
-		await r.sweeper.sweep();
+		const day2 = reachedJudgement({ reached: false, problems: ["AC-2: 조건"], reachKey: "k-regressed-2" });
+		await r.sweep({ at: T0 + 2 * REVIEW_REALERT_MS + MIN, judgement: day2 });
 		expect(regressed()).toHaveLength(1);
 	});
 
@@ -1511,15 +1394,12 @@ describe("TaskSweeper", () => {
 		await assertAsyncProp(
 			fc.asyncProperty(fc.boolean(), fc.integer({ min: 0, max: 3 }), async (reached, days) => {
 				const r = rig();
-				r.next.value = { ok: true, judgement: reachedJudgement() };
-				await r.sweeper.sweep();
-				r.next.value = {
-					ok: true,
-					judgement: reachedJudgement({ reached, problems: reached ? [] : ["AC-1: 조건"] }),
-				};
-				r.clock.ms = T0 + days * REVIEW_REALERT_MS + 3 * MIN;
+				await r.sweep({ judgement: reachedJudgement() });
 				const before = r.evaluations.count;
-				const [result] = await r.sweeper.sweep();
+				const [result] = await r.sweep({
+					at: T0 + days * REVIEW_REALERT_MS + 3 * MIN,
+					judgement: reachedJudgement({ reached, problems: reached ? [] : ["AC-1: 조건"] }),
+				});
 				const regressed = posts(r).filter((p) => textOf(p).includes("Outcome 미도달"));
 				// The daily re-alert re-judges once (whatever the verdict); only a regressed one is told.
 				expect(r.evaluations.count).toBe(before + (days >= 1 ? 1 : 0));
@@ -1539,21 +1419,15 @@ describe("TaskSweeper", () => {
 	});
 
 	test("AC-5: the review re-alert is posted while frozen, and a resumed task (working again) is not re-alerted", async () => {
-		const state = { value: { since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" } };
-		const r = rig({ frozen: () => state.value });
-		r.next.value = { ok: true, judgement: reachedJudgement() };
-		await r.sweeper.sweep();
-		r.clock.ms = T0 + REVIEW_REALERT_MS;
-		const [result] = await r.sweeper.sweep();
+		const r = rig({ frozen: () => FREEZE });
+		await r.sweep({ judgement: reachedJudgement() });
+		const [result] = await r.sweep({ at: T0 + REVIEW_REALERT_MS });
 		expect(result?.actions).toEqual(["review re-alert"]);
 
 		const back = rig();
-		back.next.value = { ok: true, judgement: reachedJudgement() };
-		await back.sweeper.sweep();
+		await back.sweep({ judgement: reachedJudgement() });
 		back.ledger.transition(back.row.taskId, "working", "bot", "resume dispatch");
-		back.next.value = { ok: true, judgement: judgement({ problems: ["AC-1: 조건"] }) };
-		back.clock.ms = T0 + REVIEW_REALERT_MS + MIN;
-		await back.sweeper.sweep();
+		await back.sweep({ at: T0 + REVIEW_REALERT_MS + MIN, judgement: judgement({ problems: ["AC-1: 조건"] }) });
 		expect(posts(back).some((p) => textOf(p).includes("리뷰 대기"))).toBe(false);
 	});
 
@@ -1606,8 +1480,7 @@ describe("TaskSweeper: worker prose with a secret never reaches the ledger or th
 
 	test("AC-2b: a blocked reason and decision request with a token: notices_json, history and the blocked card are masked", async () => {
 		const r = rig();
-		r.next.value = { ok: true, judgement: await judged(r, "blocked") };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: await judged(r, "blocked") });
 		expect(r.ledger.require(r.row.taskId).status).toBe("blocked");
 		expect(posts(r)).toHaveLength(1);
 		expect(leaked(r)).toEqual([]);
@@ -1628,8 +1501,7 @@ describe("TaskSweeper: worker prose with a secret never reaches the ledger or th
 		const r = rig();
 		const judgement = await judged(r, "working");
 		expect(judgement.reached).toBe(true);
-		r.next.value = { ok: true, judgement };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement });
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		expect(posts(r)).toHaveLength(1);
 		expect(leaked(r)).toEqual([]);
@@ -1640,12 +1512,8 @@ describe("TaskSweeper: worker prose with a secret never reaches the ledger or th
 });
 
 describe("TaskSweeper: auto-land (taskAutoLand)", () => {
-	const HANDOFF: TaskLandOutcome = { state: "handoff", reason: "재판정 문제" };
-	const POLICY = { repos: ["/r/repo"], maxRisk: "L2" as const };
-	const PASSED = [{ id: "AC-2", signal: 'command ["bun","test"]', ok: true, detail: "exit 0" }];
 	const hasMergeButton = (post: Post | undefined): boolean =>
 		JSON.stringify(post?.components ?? []).includes('"custom_id":"jabbu:task:merge:');
-	const header = (post: Post | undefined): string => embedOf(post)?.title ?? "";
 
 	/** A rig with the policy on, `repoMatches` answering `matched`, and `autoLand` answering `landed`. */
 	function autoRig(
@@ -1653,12 +1521,9 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 		task: Partial<Pick<TaskRow, "host" | "risk">> = {},
 	) {
 		const calls = { autoLand: 0, repoMatches: 0, postsAtAutoLand: [] as number[], repos: [] as string[][] };
-		const warnings: string[] = [];
 		const r: Rig = rig(
 			{
-				...(opts.frozen === true
-					? { frozen: () => ({ since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" }) }
-					: {}),
+				frozen: opts.frozen === true ? () => FREEZE : undefined,
 				autoLandPolicy: () => POLICY,
 				repoMatches: async (_row, repos) => {
 					calls.repoMatches += 1;
@@ -1670,11 +1535,10 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 					calls.postsAtAutoLand.push(posts(r).length);
 					return opts.landed === undefined ? HANDOFF : opts.landed(row);
 				},
-				log: { info() {}, warn: (event) => warnings.push(event) },
 			},
 			task,
 		);
-		return { r, calls, warnings };
+		return { r, calls };
 	}
 
 	test("AC-1: without taskAutoLand a task meeting every condition gets today's card and side effects, autoLand never called", async () => {
@@ -1692,12 +1556,10 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 				return HANDOFF;
 			},
 		});
-		off.next.value = { ok: true, judgement: reached };
-		await off.sweeper.sweep();
+		await off.sweep({ judgement: reached });
 		// Today's sweeper: no auto-land dependencies at all.
 		const today = rig();
-		today.next.value = { ok: true, judgement: reached };
-		await today.sweeper.sweep();
+		await today.sweep({ judgement: reached });
 
 		expect(off.ledger.require(off.row.taskId).status).toBe("review");
 		expect(added(off)).toEqual(["🔍"]);
@@ -1715,8 +1577,7 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 
 	test("AC-2: a local task meeting every condition: autoLand once, then one buttonless 🚚 card; the same reachKey again adds nothing", async () => {
 		const { r, calls } = autoRig();
-		r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		expect(added(r)).toEqual(["🔍"]);
 		expect(calls.autoLand).toBe(1);
@@ -1749,8 +1610,7 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 				return HANDOFF;
 			},
 		});
-		r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 		expect(r.ledger.require(r.row.taskId).status).toBe("working");
 		expect(posts(r)).toHaveLength(0);
 		expect(autoLands).toBe(0);
@@ -1769,8 +1629,7 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 				return HANDOFF;
 			},
 		});
-		r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 		expect(seen).toEqual(["review"]);
 	});
 
@@ -1788,7 +1647,6 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 		expect(r.ledger.require(r.row.taskId).status).toBe("done");
 	});
 
-	const failed = { id: "AC-2", signal: 'command ["bun","test"]', ok: false, detail: "exit 1" };
 	test.each<
 		[
 			string,
@@ -1802,7 +1660,7 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 		["② repoMatches false", { matched: false }, {}, { checks: PASSED }, "taskAutoLand.repos"],
 		["③ risk above maxRisk", {}, { risk: "L3" }, { checks: PASSED }, "L3"],
 		["④ no re-run check", {}, {}, { checks: [] }, "재실행 검사 없음"],
-		["⑤ one re-run check failed", {}, {}, { checks: [...PASSED, failed] }, "재실행 검사 실패"],
+		["⑤ one re-run check failed", {}, {}, { checks: [...PASSED, failedCheck] }, "재실행 검사 실패"],
 		["⑥ an integrity warning", {}, {}, { checks: PASSED, integrityWarnings: ["무결성 guard: x"] }, "무결성"],
 		[
 			"⑦ a shared commit evidence warning",
@@ -1827,8 +1685,7 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 		["(freeze) the bot is frozen", { frozen: true }, {}, { checks: PASSED }, "동결 중"],
 	])("AC-3 %s: no autoLand, one 머지 card with the '자동 머지 안 함' line", async (_name, opts, task, over, reason) => {
 		const { r, calls } = autoRig(opts, task);
-		r.next.value = { ok: true, judgement: reachedJudgement(over) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement(over) });
 		expect(calls.autoLand).toBe(0);
 		expect(posts(r)).toHaveLength(1);
 		const card = posts(r)[0];
@@ -1856,8 +1713,7 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 		[{ state: "blocked", reason: "동결 중" }, "🔍 머지 대기", true],
 	])("task-core-land AC-6: autoLand %o posts exactly one card (%s)", async (outcome, title, button) => {
 		const { r, calls } = autoRig({ landed: async () => outcome });
-		r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 		await r.sweeper.sweep();
 		expect(calls.autoLand).toBe(1);
 		expect(posts(r)).toHaveLength(1);
@@ -1870,8 +1726,7 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 
 	test("AC-7: a remote task (host set) never reaches repoMatches", async () => {
 		const { r, calls } = autoRig({}, { host: "wsl" });
-		r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 		expect(calls.repoMatches).toBe(0);
 		expect(calls.autoLand).toBe(0);
 		expect(posts(r)).toHaveLength(1);
@@ -1888,12 +1743,11 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 	])(
 		"AC-4: autoLand %s: one 머지 card with the ⚠️ line, no 🚚 card; the other task goes on; a repeat sweep adds nothing",
 		async (_name, failure) => {
-			const { r, calls, warnings } = autoRig({
+			const { r, calls } = autoRig({
 				landed: async (row) => (row.taskId === r.row.taskId ? failure() : HANDOFF),
 			});
 			const other = r.ledger.register({ ...r.row, host: null, acceptance: r.row.acceptance, threadRef: `${CH}:${T2}` });
-			r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
-			await r.sweeper.sweep();
+			await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 			expect(calls.autoLand).toBe(2);
 			const first = posts(r).filter((p) => p.messageReference?.messageId === T1);
 			expect(first).toHaveLength(1);
@@ -1907,7 +1761,7 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 			expect(header(second[0])).toContain("🚚 자동 머지");
 			expect(r.ledger.require(r.row.taskId).status).toBe("review");
 			expect(r.ledger.require(other.taskId).status).toBe("review");
-			expect(warnings).toContain("task_autoland_failed");
+			expect(r.warnings.map((w) => w.event)).toContain("task_autoland_failed");
 			await r.sweeper.sweep();
 			expect(calls.autoLand).toBe(2);
 			expect(posts(r)).toHaveLength(2);
@@ -1918,7 +1772,6 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 	test("autoland.hold: no autoLand, task_autoland_held logged, the 머지 card names the hold", async () => {
 		let hold: string | undefined = "코드 롤백(apply 20261113-070000): revert 1234567";
 		let autoLands = 0;
-		const infos: Array<[string, Record<string, unknown> | undefined]> = [];
 		const r: Rig = rig({
 			autoLandPolicy: () => POLICY,
 			repoMatches: async () => true,
@@ -1927,12 +1780,10 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 				autoLands += 1;
 				return HANDOFF;
 			},
-			log: { info: (event, fields) => infos.push([event, fields]), warn() {} },
 		});
-		r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 		expect(autoLands).toBe(0);
-		expect(infos.find(([event]) => event === "task_autoland_held")?.[1]).toMatchObject({
+		expect(r.infos.find((info) => info.event === "task_autoland_held")?.fields).toMatchObject({
 			task: r.row.taskId,
 			reason: hold,
 		});
@@ -1946,15 +1797,6 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 });
 
 describe("TaskSweeper: the confident band's ungated reach and the resumed gate (#reachedNotice · #resumeGate)", () => {
-	const POLICY: AutoLandPolicy = { repos: ["/r/repo"], maxRisk: "L2" };
-	const BAND_POLICY: AutoLandPolicy = {
-		...POLICY,
-		review: { model: "review-model", timeoutMs: 60_000, confident: { maxRisk: "L3", minConfidence: 0.8 } },
-	};
-	const PASSED = [{ id: "AC-2", signal: 'command ["bun","test"]', ok: true, detail: "exit 0" }];
-	const failedCheck = { id: "AC-2", signal: 'command ["bun","test"]', ok: false, detail: "exit 1" };
-	const HANDOFF: TaskLandOutcome = { state: "handoff", reason: "재판정 문제" };
-	const header = (post: Post | undefined): string => embedOf(post)?.title ?? "";
 	const skipLine = (r: Rig): string | undefined =>
 		posts(r)
 			.flatMap((post) => textOf(post).split("\n"))
@@ -1972,24 +1814,21 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 	/** A rig with the band policy on, `repoMatches` answering matched, and `autoLand` recording the gate it was given. */
 	function bandRig(opts: BandOpts = {}, outcome: TaskLandOutcome = HANDOFF) {
 		const gates: Array<TaskGateHooks | undefined> = [];
-		const infos: Array<{ event: string; fields?: Record<string, unknown> }> = [];
 		const r: Rig = rig(
 			{
 				autoLandPolicy: () => opts.policy ?? BAND_POLICY,
 				repoMatches: async () => true,
 				gatePending: opts.gatePending,
 				autoLandHold: opts.hold === undefined ? undefined : () => opts.hold,
-				frozen:
-					opts.frozen === true ? () => ({ since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" }) : undefined,
+				frozen: opts.frozen === true ? () => FREEZE : undefined,
 				autoLand: async (_row, gate) => {
 					gates.push(gate);
 					return outcome;
 				},
-				log: { info: (event, fields) => infos.push({ event, fields }), warn() {} },
 			},
 			{ risk: opts.risk, host: opts.host },
 		);
-		return { r, gates, infos };
+		return { r, gates };
 	}
 
 	/** Puts the rig's fresh task straight into review, as a reach whose gate a restart cut off leaves it. */
@@ -2001,8 +1840,7 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 	test("#reachedNotice ①: in the band a task the plain policy holds for its missing review receipt lands ungated, with the gate hooks", async () => {
 		// risk L3 is above the policy's maxRisk L2 and inside the confident band (L3): judged with `ungated`, not `policy`.
 		const { r, gates } = bandRig({ risk: "L3" });
-		r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		expect(gates).toHaveLength(1);
 		const gate = gates[0];
@@ -2019,8 +1857,7 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 	test("#reachedNotice ②: out of the band autoLand gets no gate; held anyway, the skipped card names the plain-policy reason", async () => {
 		// No confident band at all: the gate hooks never exist.
 		const plain = bandRig({ policy: POLICY });
-		plain.r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
-		await plain.r.sweeper.sweep();
+		await plain.r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 		expect(plain.r.ledger.require(plain.r.row.taskId).status).toBe("review");
 		expect(plain.gates).toHaveLength(1);
 		expect(plain.gates[0]).toBeUndefined();
@@ -2029,8 +1866,7 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 
 		// risk L4 is outside the band (L4 > confident L3) and above maxRisk: skipped, with the ungated (== plain) reason.
 		const above = bandRig({ risk: "L4" });
-		above.r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
-		await above.r.sweeper.sweep();
+		await above.r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 		expect(above.gates).toEqual([]);
 		expect(posts(above.r)).toHaveLength(1);
 		expect(skipLine(above.r)).toContain("위험 L4 > L2");
@@ -2038,8 +1874,7 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 
 	test("#reachedNotice ③: in the band but held by the ungated policy too (a failed re-run check): no autoLand, one skipped card", async () => {
 		const { r, gates } = bandRig({ risk: "L3" });
-		r.next.value = { ok: true, judgement: reachedJudgement({ checks: [...PASSED, failedCheck] }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement({ checks: [...PASSED, failedCheck] }) });
 		expect(gates).toEqual([]);
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		expect(posts(r)).toHaveLength(1);
@@ -2050,8 +1885,7 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 
 	test("#reachedNotice ③a: the skipped card names only the ungated reason — no receipt absences before the gate ran", async () => {
 		const { r, gates } = bandRig({ risk: "L3" });
-		r.next.value = { ok: true, judgement: reachedJudgement({ checks: [...PASSED, failedCheck] }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement({ checks: [...PASSED, failedCheck] }) });
 		expect(gates).toEqual([]);
 		expect(skipLine(r)).toContain("재실행 검사 실패 1/2");
 		expect(skipLine(r)).not.toContain("독립 리뷰 없음");
@@ -2059,7 +1893,7 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 	});
 
 	test("#resumeGate ④: a review task with a cut-off gate is judged again and its gate restarted; held, one skipped card", async () => {
-		const { r, gates, infos } = bandRig(
+		const { r, gates } = bandRig(
 			{ risk: "L3", gatePending: async () => true },
 			{ state: "held", reasons: ["QA 영수증 없음"] },
 		);
@@ -2068,7 +1902,7 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 		expect(r.evaluations.count).toBe(1); // the checks ran again for the subject
 		expect(gates).toHaveLength(1);
 		expect(gates[0]?.judgement.reached).toBe(true);
-		expect(infos).toContainEqual({ event: "task_gate_resumed", fields: { task: r.row.taskId, state: "held" } });
+		expect(r.infos).toContainEqual({ event: "task_gate_resumed", fields: { task: r.row.taskId, state: "held" } });
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		expect(posts(r)).toHaveLength(1);
 		expect(skipLine(r)).toContain("QA 영수증 없음");
@@ -2091,8 +1925,7 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 	test("#resumeGate ⑥: a review task whose judgement no longer reaches does not restart the gate", async () => {
 		const { r, gates } = bandRig({ risk: "L3", gatePending: async () => true });
 		inReview(r);
-		r.next.value = { ok: true, judgement: reachedJudgement({ reached: false, problems: ["AC-1: 조건"] }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement({ reached: false, problems: ["AC-1: 조건"] }) });
 		expect(r.evaluations.count).toBe(1); // the checks ran again for the subject
 		expect(gates).toEqual([]);
 		expect(posts(r)).toEqual([]);
@@ -2104,11 +1937,9 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 			fc.asyncProperty(fc.boolean(), async (reached) => {
 				const { r, gates } = bandRig({ risk: "L3", gatePending: async () => true });
 				inReview(r);
-				r.next.value = {
-					ok: true,
+				await r.sweep({
 					judgement: reachedJudgement({ reached, problems: reached ? [] : ["AC-1: 조건"], checks: PASSED }),
-				};
-				await r.sweeper.sweep();
+				});
 				expect(gates).toHaveLength(reached ? 1 : 0);
 			}),
 		);
@@ -2128,23 +1959,11 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 	let skew = 0;
 	const clock = { now: () => Date.now() + skew };
 
-	beforeEach(async () => {
-		skew = 0;
-		home = makeHome("jabbu-task-daemon-");
-		transport = new WaitingDiscordTransport();
-		worktreeRoot = mkdtempSync(join(tmpdir(), "jabbu-task-wt-"));
-		herdrCalls = [];
-		herdrTimeouts = [];
-		herdrAgents = [];
+	/** Starts the daemon on the test's transport and clock; it sweeps only when a test asks. */
+	async function start(over: Pick<DaemonOptions, "herdrRun" | "config">): Promise<void> {
 		const sessions = new FakeSessionStore();
 		daemon = testDaemon({
-			herdrRun: async (cmd, opts) => {
-				herdrCalls.push(cmd);
-				herdrTimeouts.push(opts.timeoutMs);
-				const agents = herdrAgents.map((name) => ({ name, pane_id: `p-${name}`, agent_status: "idle" }));
-				return { code: 0, stdout: JSON.stringify({ result: { agents } }), timedOut: false };
-			},
-			config: { ...home.config, herdr: {} },
+			...over,
 			channels: [discordBinding(transport)],
 			clock,
 			log: createLogger({ sink: () => undefined, clock, redact }),
@@ -2153,13 +1972,31 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		await daemon.start();
+	}
+
+	beforeEach(async () => {
+		skew = 0;
+		home = makeHome("jabbu-task-daemon-");
+		transport = new WaitingDiscordTransport();
+		worktreeRoot = tempDir("jabbu-task-wt-");
+		herdrCalls = [];
+		herdrTimeouts = [];
+		herdrAgents = [];
+		await start({
+			herdrRun: async (cmd, opts) => {
+				herdrCalls.push(cmd);
+				herdrTimeouts.push(opts.timeoutMs);
+				const agents = herdrAgents.map((name) => ({ name, pane_id: `p-${name}`, agent_status: "idle" }));
+				return { code: 0, stdout: JSON.stringify({ result: { agents } }), timedOut: false };
+			},
+			config: { ...home.config, herdr: {} },
+		});
 	});
 
 	afterEach(async () => {
 		await daemon.stop();
 		killSpawned();
 		home.remove();
-		rmSync(worktreeRoot, { recursive: true, force: true });
 	});
 
 	/** A git command that must succeed (the task worktree is a real one: the sweep reads its branch diff). */
@@ -2262,18 +2099,10 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 
 	test("with herdrBoard.url the daemon's Outcome card links the dashboard diff view of the task", async () => {
 		await daemon.stop();
-		const sessions = new FakeSessionStore();
-		daemon = testDaemon({
+		await start({
 			herdrRun: async () => ({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }),
 			config: { ...home.config, herdr: {}, herdrBoard: { url: "https://board.test/", api: "http://127.0.0.1:9" } },
-			channels: [discordBinding(transport)],
-			clock,
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			taskSweepMs: 0,
-			gateSweepMs: 0,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
-		await daemon.start();
 		const row = registerWithDocs(true);
 		await daemon.sweepTasks();
 		const [card] = transport.posts((t) => t.includes("Outcome 도달"));
@@ -2358,11 +2187,9 @@ describe("daemon: herdr off (config without herdr)", () => {
 		return { lines, herdrCalls, daemon };
 	}
 
-	test("no TaskSweeper: sweeps never run; a working row at boot warns tasks_orphaned exactly once and stays", async () => {
-		const first = await boot(home.config);
-		expect(first.lines.filter((l) => l.includes("event=tasks_orphaned"))).toEqual([]);
-		expect(first.lines.some((l) => l.includes("event=daemon_ready") && l.includes("herdr=off"))).toBe(true);
-		const row = first.daemon.store.tasks.register({
+	/** A working task in the thread `T1` whose repository is not on disk. */
+	const registerWorking = (started: Daemon): TaskRow =>
+		started.store.tasks.register({
 			title: "t",
 			risk: "L1",
 			originKey: `discord/ch/${CH}`,
@@ -2371,6 +2198,12 @@ describe("daemon: herdr off (config without herdr)", () => {
 			repo: "/nonexistent/repo",
 			acceptance: acceptanceItems(["x"]),
 		});
+
+	test("no TaskSweeper: sweeps never run; a working row at boot warns tasks_orphaned exactly once and stays", async () => {
+		const first = await boot(home.config);
+		expect(first.lines.filter((l) => l.includes("event=tasks_orphaned"))).toEqual([]);
+		expect(first.lines.some((l) => l.includes("event=daemon_ready") && l.includes("herdr=off"))).toBe(true);
+		const row = registerWorking(first.daemon);
 		await first.daemon.stop();
 
 		const second = await boot(home.config);
@@ -2386,15 +2219,7 @@ describe("daemon: herdr off (config without herdr)", () => {
 	test("herdr on: the sweep asks herdr about the working row and daemon_ready says herdr=on", async () => {
 		const first = await boot({ ...home.config, herdr: {} });
 		expect(first.lines.some((l) => l.includes("event=daemon_ready") && l.includes("herdr=on"))).toBe(true);
-		first.daemon.store.tasks.register({
-			title: "t",
-			risk: "L1",
-			originKey: `discord/ch/${CH}`,
-			threadRef: `${CH}:${T1}`,
-			host: null,
-			repo: "/nonexistent/repo",
-			acceptance: acceptanceItems(["x"]),
-		});
+		registerWorking(first.daemon);
 		await first.daemon.sweepTasks();
 		expect(first.herdrCalls.length).toBeGreaterThan(0);
 		expect(first.lines.filter((l) => l.includes("event=tasks_orphaned"))).toEqual([]);
@@ -2433,15 +2258,7 @@ describe("daemon: herdr off (config without herdr)", () => {
 		const bin = join(home.dir, "fake-herdr");
 		writeFileSync(bin, `#!/bin/sh\necho "$@" >> '${argvFile}'\necho '{"result":{"agents":[]}}'\n`, { mode: 0o755 });
 		const { daemon: started } = await boot({ ...home.config, herdr: { bin } });
-		const row = started.store.tasks.register({
-			title: "t",
-			risk: "L1",
-			originKey: `discord/ch/${CH}`,
-			threadRef: `${CH}:${T1}`,
-			host: null,
-			repo: "/nonexistent/repo",
-			acceptance: acceptanceItems(["x"]),
-		});
+		const row = registerWorking(started);
 		const tool = started.hostToolsFor(`discord/dm/${OWNER_DM}`).find((t) => t.name === "jabbu_dispatch");
 		await tool?.execute({ mode: "worker", name: row.agent }, { signal: new AbortController().signal });
 		expect(await Bun.file(argvFile).text()).toBe(`agent read ${row.agent}\n`);
@@ -2481,16 +2298,8 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 			timezone: "Asia/Seoul",
 			clock: { now: () => clock.ms },
 		});
-		const register = (thread: string, host: string | null = null) =>
-			ledger.register({
-				title: `작업 ${thread}`,
-				risk: "L2",
-				originKey: `discord/ch/${CH}/t/${thread}`,
-				threadRef: `${CH}:${thread}`,
-				host,
-				repo: "/r/repo",
-				acceptance: acceptanceItems(["하나"]),
-			});
+		const register = (thread: string) =>
+			registerTask(ledger, thread, { title: `작업 ${thread}`, acceptance: acceptanceItems(["하나"]) });
 		const a = register(T1);
 		const b = register(T2);
 		const transport = new FakeDiscordTransport();
@@ -2548,6 +2357,13 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 
 	const threadPosts = (r: OverlapRig) =>
 		postsOf(r.transport).map((post) => ({ thread: post.messageReference?.messageId, text: textOf(post) }));
+	/** An overlap rig whose two tasks both change `src/daemon/daemon.ts`. */
+	const sharedRig = (): OverlapRig => {
+		const r = overlapRig();
+		r.paths.set(r.a.taskId, ["src/daemon/daemon.ts"]);
+		r.paths.set(r.b.taskId, ["src/daemon/daemon.ts"]);
+		return r;
+	};
 
 	test("AC-4: a shared src file tells both threads and both idle agents once; the next sweep sends nothing", async () => {
 		const r = overlapRig();
@@ -2599,9 +2415,7 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 	});
 
 	test("AC-4: a failed overlap post is retried on the next sweep, not lost with the notice", async () => {
-		const r = overlapRig();
-		r.paths.set(r.a.taskId, ["src/daemon/daemon.ts"]);
-		r.paths.set(r.b.taskId, ["src/daemon/daemon.ts"]);
+		const r = sharedRig();
 		r.transport.failNext.createMessage = [new Error("discord down"), new Error("discord down")];
 		// The fake records the call it then fails, so attempts (not posts) are counted.
 		const attempts = () => threadPosts(r).filter((p) => p.text.startsWith("⚠️ 파일 겹침")).length;
@@ -2639,13 +2453,9 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 
 	test("AC-4: a remote task is never asked for its changed paths", async () => {
 		const r = overlapRig();
-		const remote = r.ledger.register({
+		const remote = registerTask(r.ledger, T3, {
 			title: "원격",
-			risk: "L2",
-			originKey: `discord/ch/${CH}/t/${T3}`,
-			threadRef: `${CH}:${T3}`,
 			host: "remote1",
-			repo: "/r/repo",
 			acceptance: acceptanceItems(["하나"]),
 		});
 		r.paths.set(remote.taskId, ["src/daemon/daemon.ts"]);
@@ -2656,9 +2466,7 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 	});
 
 	test("AC-4b: a working agent is not prompted (key not recorded) while the threads hear it once; it is prompted once idle", async () => {
-		const r = overlapRig();
-		r.paths.set(r.a.taskId, ["src/daemon/daemon.ts"]);
-		r.paths.set(r.b.taskId, ["src/daemon/daemon.ts"]);
+		const r = sharedRig();
 		r.agents.set(r.a.taskId, { ok: true, status: "working" });
 		await r.sweeper.sweep();
 		expect(threadPosts(r)).toHaveLength(2);
@@ -2676,9 +2484,7 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 	});
 
 	test("question stop (AC-3): an agent stopped on a question gets no overlap prompt; the other one does", async () => {
-		const r = overlapRig();
-		r.paths.set(r.a.taskId, ["src/daemon/daemon.ts"]);
-		r.paths.set(r.b.taskId, ["src/daemon/daemon.ts"]);
+		const r = sharedRig();
 		r.agents.set(r.a.taskId, { ok: true, status: "idle", sessionPath: "/s/a.jsonl" });
 		r.answers.set(r.a.taskId, { text: "A로 할까요?", errored: false, pendingTool: false, userAfter: false });
 		await r.sweeper.sweep();
@@ -2691,9 +2497,7 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 	});
 
 	test("AC-4b: a failed prompt records nothing and is sent on the next sweep that succeeds", async () => {
-		const r = overlapRig();
-		r.paths.set(r.a.taskId, ["src/daemon/daemon.ts"]);
-		r.paths.set(r.b.taskId, ["src/daemon/daemon.ts"]);
+		const r = sharedRig();
 		r.remindOk.value = false;
 		await r.sweeper.sweep();
 		expect(threadPosts(r)).toHaveLength(2);
@@ -2705,9 +2509,7 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 	});
 
 	test("AC-4b: an agent that got the stale reminder in this sweep hears of the overlap on the next one", async () => {
-		const r = overlapRig();
-		r.paths.set(r.a.taskId, ["src/daemon/daemon.ts"]);
-		r.paths.set(r.b.taskId, ["src/daemon/daemon.ts"]);
+		const r = sharedRig();
 		r.clock.ms = T0 + STALE_REMIND_MS;
 		r.next.value = { ok: true, judgement: judgement({ updatedAtMs: T0 }) };
 		await r.sweeper.sweep();
@@ -2721,9 +2523,7 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 	});
 
 	test("AC-4b: a frozen bot prompts no agent and records nothing", async () => {
-		const r = overlapRig();
-		r.paths.set(r.a.taskId, ["src/daemon/daemon.ts"]);
-		r.paths.set(r.b.taskId, ["src/daemon/daemon.ts"]);
+		const r = sharedRig();
 		const frozen = new TaskSweeper({
 			ledger: r.ledger,
 			evaluate: async () => r.next.value,
@@ -2808,11 +2608,8 @@ describe("TaskSweeper: r41 F4+F5+F6 (probe pre-warm · repo-pair memo · judged 
 			register(host, repo = "/r/repo") {
 				seq += 1;
 				const thread = `4000000000000000${10 + seq}`;
-				return ledger.register({
+				return registerTask(ledger, thread, {
 					title: `작업 ${seq}`,
-					risk: "L2",
-					originKey: `discord/ch/${CH}/t/${thread}`,
-					threadRef: `${CH}:${thread}`,
 					host,
 					repo,
 					acceptance: acceptanceItems(["하나"]),
@@ -2887,21 +2684,6 @@ describe("TaskSweeper: r41 F4+F5+F6 (probe pre-warm · repo-pair memo · judged 
 });
 
 describe("taskChangedPaths", () => {
-	const roots: string[] = [];
-	afterEach(() => {
-		for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-	});
-
-	function repoOn(branch: string): string {
-		const repo = mkdtempSync(join(tmpdir(), "jabbu-overlap-"));
-		roots.push(repo);
-		gitFixture(repo, "init", "-q", "-b", branch);
-		writeFileSync(join(repo, "README.md"), "hello\n");
-		gitFixture(repo, "add", "README.md");
-		gitFixture(repo, "commit", "-q", "-m", "init");
-		return repo;
-	}
-
 	/** On a task branch: one committed file, one modified tracked file, one untracked file, one docs/tasks file. */
 	function work(repo: string): void {
 		gitFixture(repo, "checkout", "-q", "-b", "task/T-1");
@@ -2926,9 +2708,8 @@ describe("taskChangedPaths", () => {
 
 	test("AC-4b: a clone uses origin/HEAD before main or master", async () => {
 		const upstream = repoOn("trunk");
-		const clone = mkdtempSync(join(tmpdir(), "jabbu-overlap-clone-"));
-		roots.push(clone);
-		rmSync(clone, { recursive: true, force: true });
+		const clone = tempDir("jabbu-overlap-clone-");
+		repoRoots.push(clone);
 		gitFixture(tmpdir(), "clone", "-q", upstream, clone);
 		work(clone);
 		expect(await taskChangedPaths(clone, realProcessRunner)).toEqual({
@@ -2949,7 +2730,6 @@ describe("taskChangedPaths", () => {
 describe("TaskSweeper: the resumed agent's restated line", () => {
 	const RESTATED = "로그 회전 / S2 회전 구현 / bun test 통과";
 	const MISSING = "⚠️ 재개 뒤 PROGRESS는 갱신됐지만 재개 이해(restated)가 없습니다";
-	const texts = (r: Rig): string[] => posts(r).map((post) => textOf(post));
 	/** Marks a resume at `at` the way `resumeTask` does, with the `restated` value PROGRESS.md had then. */
 	const resumeAt = (r: Rig, at: number, before: string): void => {
 		r.ledger.recordNotice(r.row.taskId, `resume:${at}`);
@@ -3056,20 +2836,12 @@ describe("TaskSweeper: the resumed agent's restated line", () => {
 
 describe("TaskSweeper: one retry prompt before a blocked card", () => {
 	const RETRIED = "**사유**: 토큰 없음 (재도전 1회 뒤)";
-	const blocked = (over: Partial<TaskJudgement> = {}): TaskEvaluation => ({
-		ok: true,
-		judgement: judgement({ blocked: true, status: "blocked", blockedReason: "토큰 없음", current: "S2", ...over }),
-	});
 	const retries = (r: Rig) => r.reminders.filter((text) => text.startsWith(BLOCK_RETRY_HEAD));
-	const marks = (r: Rig, prefix: string) =>
-		Object.keys(r.ledger.require(r.row.taskId).notices).filter((key) => key.startsWith(prefix));
-	const texts = (r: Rig) => posts(r).map((post) => textOf(post));
 	/** A block seen at T0 + 5 min gets its retry prompt; herdr then says the agent is working on it. */
 	const retriedRig = async (): Promise<Rig> => {
 		const r = rig();
 		r.clock.ms = T0 + 5 * MIN;
-		r.next.value = blocked();
-		await r.sweeper.sweep();
+		await r.sweep({ next: blocked() });
 		expect(retries(r)).toHaveLength(1);
 		r.agent.value = { ok: true, status: "working" };
 		return r;
@@ -3269,8 +3041,7 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 		expect(r.ledger.require(r.row.taskId).status).toBe("working");
 		const before = texts(r).length;
 		r.clock.ms += 5 * MIN;
-		r.next.value = blocked();
-		await r.sweeper.sweep();
+		await r.sweep({ next: blocked() });
 		expect(retries(r)).toHaveLength(BLOCK_RETRY_MAX + 1);
 		expect(
 			texts(r)
@@ -3298,8 +3069,7 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 		expect(added(r)).toEqual(["🚧"]);
 		expect(texts(r)).toHaveLength(1);
 		expect(texts(r)[0]?.split("\n")).toContain("**사유**: 토큰 없음");
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		expect(sent.filter((text) => text.startsWith(BLOCK_RETRY_HEAD))).toHaveLength(1);
 		expect(texts(r)).toHaveLength(1);
 	});
@@ -3346,7 +3116,7 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 	});
 
 	test("AC-7: a frozen or owner-paused task goes to the card at once, without a retry", async () => {
-		const frozen = rig({ frozen: () => ({ since: "2026-10-30T01:00:00.000Z", reason: "점검", by: "cli" }) });
+		const frozen = rig({ frozen: () => FREEZE });
 		const paused = rig();
 		paused.ledger.pauseTask(paused.row.taskId);
 		for (const r of [frozen, paused]) {
@@ -3364,20 +3134,11 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 });
 
 describe("TaskSweeper: r45 F1 — a failed one-shot notice is retried on the next sweep", () => {
-	const blocked = (over: Partial<TaskJudgement> = {}): TaskEvaluation => ({
-		ok: true,
-		judgement: judgement({ blocked: true, status: "blocked", blockedReason: "토큰 없음", current: "S2", ...over }),
-	});
-	const marks = (r: Rig, prefix: string) =>
-		Object.keys(r.ledger.require(r.row.taskId).notices).filter((key) => key.startsWith(prefix));
-	const texts = (r: Rig) => posts(r).map((post) => textOf(post));
-
 	test("a failed blocked card records nothing and the next sweep posts it exactly once", async () => {
 		const r = rig();
 		r.agent.value = { ok: true, status: "working" };
 		r.clock.ms = T0 + 5 * MIN;
-		r.next.value = blocked();
-		await r.sweeper.sweep();
+		await r.sweep({ next: blocked() });
 		expect(r.reminders).toHaveLength(1); // the retry prompt, not a card
 		expect(posts(r)).toEqual([]);
 		// The agent is gone: the retry is spent, the card goes up — and the first post fails.
@@ -3452,8 +3213,7 @@ describe("TaskSweeper: checks pass while blocked, held during a freeze or an own
 		for (const r of [frozen, paused]) {
 			const [result] = await r.sweeper.sweep();
 			expect(result?.actions).toContain("checks pass while blocked, told agent");
-			r.clock.ms += 5 * MIN;
-			await r.sweeper.sweep();
+			await r.sweep({ after: 5 * MIN });
 			expect(passPrompts(r)).toHaveLength(1);
 			expect(passMarks(r)).toHaveLength(1);
 		}
@@ -3462,7 +3222,6 @@ describe("TaskSweeper: checks pass while blocked, held during a freeze or an own
 
 describe("TaskSweeper: a worker that asks in prose and stops (question stop)", () => {
 	const SESSION = "/home/u/.omp/agent/sessions/w/2026-11-13.jsonl";
-	const UNMET = ["AC-1: outcome.md에 절이 없습니다"];
 	const asking = (text: string): LastAnswer => ({ text, errored: false, pendingTool: false, userAfter: false });
 	const QUESTION = "두 가지 방법이 있습니다.\nA로 할까요, B로 할까요?";
 	const questionCards = (r: Rig) => posts(r).filter((post) => textOf(post).startsWith("❓ 워커 질문"));
@@ -3519,8 +3278,7 @@ describe("TaskSweeper: a worker that asks in prose and stops (question stop)", (
 		const r = rig();
 		r.agent.value = { ok: true, status: "idle", sessionPath: SESSION };
 		r.answer.value = asking(QUESTION);
-		r.clock.ms = T0 + STALE_REMIND_MS;
-		const [result] = await r.sweeper.sweep();
+		const [result] = await r.sweep({ at: T0 + STALE_REMIND_MS });
 		expect(r.reminders).toEqual([]);
 		expect(result?.actions).toContain("reminder deferred (question)");
 		expect(r.infos).toContainEqual({
@@ -3563,8 +3321,7 @@ describe("TaskSweeper: a worker that asks in prose and stops (question stop)", (
 		const r = rig();
 		r.agent.value = { ok: true, status: "idle", sessionPath: SESSION };
 		r.answer.value = asking(QUESTION);
-		r.clock.ms = T0 + STALE_NOTICE_MS;
-		await r.sweeper.sweep();
+		await r.sweep({ at: T0 + STALE_NOTICE_MS });
 		const stale = textOf(posts(r).find((post) => textOf(post).startsWith("⏰")));
 		expect(stale).toContain("120분 넘게 갱신되지 않았습니다");
 		expect(stale).toContain("워커가 질문하고 기다립니다. <@100000000000000001>");
@@ -3635,7 +3392,6 @@ describe("agy worker limit", () => {
 		r.clock.ms = T0 + 40 * MIN;
 		return r;
 	};
-	const texts = (r: Rig) => posts(r).map((post) => textOf(post));
 
 	test("AC-6: RESOURCE_EXHAUSTED on the screen blocks the task, posts one agy 한도 card and sends no nudge", async () => {
 		const r = agyRig();
@@ -3664,8 +3420,7 @@ describe("agy worker limit", () => {
 		r.clock.ms += 60 * MIN;
 		r.ledger.transition(r.row.taskId, "working", "bot", "resume dispatch");
 		r.ledger.recordNotice(r.row.taskId, `resume:${r.clock.ms}`);
-		r.clock.ms += 5 * MIN;
-		await r.sweeper.sweep();
+		await r.sweep({ after: 5 * MIN });
 		expect(r.ledger.require(r.row.taskId).status).toBe("blocked");
 		expect(texts(r).filter((text) => text.includes("agy 한도"))).toHaveLength(2);
 		expect(r.reminders).toEqual([]);
@@ -3842,8 +3597,7 @@ describe("TaskSweeper: [TASK] PR 착지의 카드(AC-18)와 레코드 상태(AC-
 			},
 			{ risk: "L3" },
 		);
-		r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 		// The running card is the only post; its button is gone and the running line is the rework line.
 		expect(posts(r)).toHaveLength(1);
 		expect(hasButton(posts(r)[0])).toBe(true);
@@ -3870,8 +3624,7 @@ describe("TaskSweeper: [TASK] PR 착지의 카드(AC-18)와 레코드 상태(AC-
 			},
 			{ risk: "L3" },
 		);
-		r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 		// The running card is the only post; its button is gone and the running line is the stop reason.
 		expect(posts(r)).toHaveLength(1);
 		expect(hasButton(posts(r)[0])).toBe(true);
@@ -3950,8 +3703,7 @@ describe("TaskSweeper: [TASK] PR 착지의 카드(AC-18)와 레코드 상태(AC-
 	test("AC-20 레코드 상태 active: 재알림 없이 틱마다 poll만 부른다", async () => {
 		const { r, polls } = landed("active");
 		await r.sweeper.sweep();
-		r.clock.ms = T0 + REVIEW_REALERT_MS + 3 * MIN;
-		const [result] = await r.sweeper.sweep();
+		const [result] = await r.sweep({ at: T0 + REVIEW_REALERT_MS + 3 * MIN });
 		expect(result).toMatchObject({ actions: ["pr land poll"], summary: "PR 착지 진행 중" });
 		r.clock.ms = T0 + 3 * REVIEW_REALERT_MS;
 		await r.sweeper.sweep();
@@ -3998,7 +3750,7 @@ describe("TaskSweeper: 원격 pr TASK의 repoMatched(AC-11f)", () => {
 	});
 
 	function repoDir(): string {
-		const repo = mkdtempSync(join(tmpdir(), "jabbu-remote-pr-"));
+		const repo = tempDir("jabbu-remote-pr-");
 		roots.push(repo);
 		gitFixture(repo, "init", "-q", "-b", "main");
 		writeFileSync(join(repo, "README.md"), "hello\n");
@@ -4117,8 +3869,7 @@ describe("TaskSweeper: r53 F1 — a manually resumed task announces its re-reach
 		// The auto-land gate refuses a check-less judgement ("재실행 검사 없음"), so the autoLand call is observed
 		// with one passing check; the resume escape itself is key-agnostic — the same key re-reaches either way.
 		const { r, resume, autoLands } = resumedRig();
-		r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		expect(autoLands()).toBe(1);
 		const cards = posts(r).length;
@@ -4135,8 +3886,7 @@ describe("TaskSweeper: r53 F1 — a manually resumed task announces its re-reach
 
 	test("검사 없는 TASK도 같다: 재개 뒤 같은 키 재도달에 reached 카드가 다시 나간다(autoLand는 설계상 0회)", async () => {
 		const { r, resume, autoLands } = resumedRig();
-		r.next.value = { ok: true, judgement: reachedJudgement() };
-		await r.sweeper.sweep();
+		await r.sweep({ judgement: reachedJudgement() });
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		expect(posts(r)).toHaveLength(1);
 		expect(autoLands()).toBe(0);

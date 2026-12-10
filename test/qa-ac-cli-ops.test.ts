@@ -203,22 +203,6 @@ describe("qa-ac config·cli·ops·prompt 수정", () => {
 		}
 	});
 
-	test("#7: gc 명령의 gc_done 출력이 삭제·예정 web_messages 수를 포함한다", async () => {
-		const home = makeHome("jabbu-qa-ac-gc-web-");
-		try {
-			const dbPath = join(home.dir, "jabbu.db");
-			const store = openBotStore(dbPath, { now: () => 1_000 }, "Asia/Seoul");
-			store.web.insert({ conversation: "c1", role: "owner", text: "old msg" });
-			store.close();
-
-			const res = await runCliCaptured(["gc", "--dry-run"], { JABBU_HOME: home.dir });
-			expect(res.code, res.stderr).toBe(0);
-			expect(res.stdout).toMatch(/gc_done would_remove=\d+ .* web_messages=1\n/);
-		} finally {
-			rmSync(home.dir, { recursive: true, force: true });
-		}
-	});
-
 	test("r27 F1: gcLedger on a ledger never migrated (inbound without thread_ref, approvals present) does not throw", () => {
 		const NOW = 200 * 24 * 60 * 60 * 1000;
 		const OLD = 1000;

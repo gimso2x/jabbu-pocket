@@ -1,8 +1,6 @@
 // Lane board: channels, subscriptions and read cursors over the real store, the turn-prompt
 // head line through the real mailbox with fake omp drivers, the lane start prompt and the daemon's tool sets.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { OriginMailbox } from "../src/core/mailbox";
 import { OriginRouter, openBotStore } from "../src/core/origin";
@@ -24,6 +22,9 @@ import { CHANNEL, discordBinding, makeHome, type TestHome, WaitingDiscordTranspo
 import { testDaemon } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const REPO_1 = "/work/repo-one";
 const REPO_2 = "/work/repo-two";
@@ -36,14 +37,13 @@ let store: Store;
 let clockNow: number;
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "jabbu-lane-board-"));
+	dir = tempDir("jabbu-lane-board-");
 	clockNow = 1_800_000_000_000;
 	store = openBotStore(join(dir, "jabbu.db"), { now: () => clockNow }, "Asia/Seoul");
 });
 
 afterEach(() => {
 	store.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 /** A working lane row of `repo` (or none: an old lane without `meta.repo`). */

@@ -25,6 +25,7 @@ const CHECK_SLOW = 'bun test가 통과한다 [check: command ["sh","-c","exit 0 
 
 let home: TestHome;
 let repos: string[];
+let harnesses: LaneHarness[];
 
 beforeEach(async () => {
 	// The process runtime is module state that a daemon test earlier in the same `bun test` run leaves booted: the
@@ -36,9 +37,15 @@ beforeEach(async () => {
 	});
 	home = makeHome("jabbu-lane-checks-home-");
 	repos = [];
+	harnesses = [];
 });
 
-afterEach(() => {
+afterEach(async () => {
+	// Every background verdict, card and message has ended before the store closes.
+	for (const h of harnesses) {
+		await h.settle();
+		h.close();
+	}
 	home.remove();
 	for (const repo of repos) removeRepoAndWorktrees(repo);
 });
@@ -69,6 +76,13 @@ function recordingOps(overrides: Partial<TaskHostOps> = {}) {
 	return { ops, calls, maxInFlight: () => maxInFlight };
 }
 
+/** A harness over `extra`, settled and closed after the test. */
+function harness(extra: LaneHarnessExtra): LaneHarness {
+	const h = laneHarness(home.dir, extra);
+	harnesses.push(h);
+	return h;
+}
+
 async function startLane(h: LaneHarness, acceptance: string[]): Promise<LaneRow> {
 	const repo = makeRepo(repos);
 	const lane = await h.manager.start({ title: "checked", cwd: repo, channel: CHANNEL, acceptance, risk: "L2" });
@@ -76,14 +90,30 @@ async function startLane(h: LaneHarness, acceptance: string[]): Promise<LaneRow>
 	return lane;
 }
 
+/** A harness over `extra` with one lane started on `acceptance`. */
+async function laneOn(extra: LaneHarnessExtra, acceptance: string[]): Promise<{ h: LaneHarness; lane: LaneRow }> {
+	const h = harness(extra);
+	return { h, lane: await startLane(h, acceptance) };
+}
+
+/** The lane agent's `jabbu_claim_done` of its worktree HEAD. */
+const claim = (h: LaneHarness, lane: LaneRow, summary: string): Promise<string> =>
+	h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary });
+
+/** Moves the clock `ms` on, runs a tick and waits for the verdicts it started in the background. */
+async function tickAfter(h: LaneHarness, ms: number): Promise<void> {
+	h.advance(ms);
+	await h.manager.tick();
+	await h.manager.settledInBackground();
+}
+
 describe("a lane claim re-runs the acceptance checks in its worktree (AC-4)", () => {
 	test("all checks pass: closed; each check ran once, one at a time, in the lane worktree", async () => {
 		const rec = recordingOps();
-		const h = laneHarness(home.dir, { hostOps: rec.ops });
-		const lane = await startLane(h, [CHECK_A, CHECK_B]);
+		const { h, lane } = await laneOn({ hostOps: rec.ops }, [CHECK_A, CHECK_B]);
 		const sha = commitIn(lane.cwd, "a.txt", "b.txt");
 
-		const text = await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a b 추가" });
+		const text = await claim(h, lane, "a b 추가");
 		expect(text).toContain("검증 통과");
 		const closed = h.store.getLane(lane.name);
 		expect(closed?.status).toBe("closed");
@@ -101,17 +131,14 @@ describe("a lane claim re-runs the acceptance checks in its worktree (AC-4)", ()
 			],
 			runtime: { head: sha, os: process.platform, arch: process.arch },
 		});
-		await h.settle();
-		h.close();
 	});
 
 	test("a failing check: not-done with `check AC-n 실패`, steered once; the same HEAD is not checked again; a new commit is", async () => {
 		const rec = recordingOps();
-		const h = laneHarness(home.dir, { hostOps: rec.ops });
-		const lane = await startLane(h, [CHECK_A, CHECK_B]);
+		const { h, lane } = await laneOn({ hostOps: rec.ops }, [CHECK_A, CHECK_B]);
 		const first = commitIn(lane.cwd, "a.txt");
 
-		const text = await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a 추가" });
+		const text = await claim(h, lane, "a 추가");
 		await h.settle();
 		expect(text).toContain("[not-done]");
 		expect(text).toContain("check AC-2 실패");
@@ -130,26 +157,21 @@ describe("a lane claim re-runs the acceptance checks in its worktree (AC-4)", ()
 		});
 
 		// Claimed again without a new commit: the recorded verdict at this HEAD stands, nothing runs again.
-		const again = await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "다시" });
+		const again = await claim(h, lane, "다시");
 		await h.settle();
 		expect(again).toContain("check AC-2 실패");
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
 		expect(rec.calls).toHaveLength(2);
 
 		commitIn(lane.cwd, "b.txt");
-		expect(await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "b 추가" })).toContain(
-			"검증 통과",
-		);
+		expect(await claim(h, lane, "b 추가")).toContain("검증 통과");
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
 		expect(rec.calls).toHaveLength(4);
-		await h.settle();
-		h.close();
 	});
 
 	test("a claimed commit that is not the worktree HEAD: not-done without running any check", async () => {
 		const rec = recordingOps();
-		const h = laneHarness(home.dir, { hostOps: rec.ops });
-		const lane = await startLane(h, [CHECK_A, CHECK_B]);
+		const { h, lane } = await laneOn({ hostOps: rec.ops }, [CHECK_A, CHECK_B]);
 		const claimed = commitIn(lane.cwd, "a.txt", "b.txt");
 		commitIn(lane.cwd, "c.txt");
 
@@ -160,38 +182,33 @@ describe("a lane claim re-runs the acceptance checks in its worktree (AC-4)", ()
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
 		expect(h.steers(lane.originKey)).toHaveLength(1);
 		expect(rec.calls).toHaveLength(0);
-		h.close();
 	});
 
 	test("uncommitted changes in the worktree: not-done without running any check", async () => {
 		const rec = recordingOps();
-		const h = laneHarness(home.dir, { hostOps: rec.ops });
-		const lane = await startLane(h, [CHECK_A, CHECK_B]);
+		const { h, lane } = await laneOn({ hostOps: rec.ops }, [CHECK_A, CHECK_B]);
 		commitIn(lane.cwd, "a.txt", "b.txt");
 		writeFileSync(join(lane.cwd, "dirty.txt"), "x\n");
 
-		const text = await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a b 추가" });
+		const text = await claim(h, lane, "a b 추가");
 		await h.settle();
 		expect(text).toContain("[not-done]");
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
 		expect(rec.calls).toHaveLength(0);
-		h.close();
 	});
 
 	test("a HEAD that turned dirty after git verified the claim: not-done (미커밋) without running any check", async () => {
 		let head = "";
 		const rec = recordingOps({ headOf: async () => ({ sha: head, clean: false }) });
-		const h = laneHarness(home.dir, { hostOps: rec.ops, verify: async () => ({ ok: true, sha: head }) });
-		const lane = await startLane(h, [CHECK_A]);
+		const { h, lane } = await laneOn({ hostOps: rec.ops, verify: async () => ({ ok: true, sha: head }) }, [CHECK_A]);
 		head = commitIn(lane.cwd, "a.txt");
 
-		const text = await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a 추가" });
+		const text = await claim(h, lane, "a 추가");
 		await h.settle();
 		expect(text).toContain("[not-done]");
 		expect(text).toContain("미커밋");
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
 		expect(rec.calls).toHaveLength(0);
-		h.close();
 	});
 
 	test("a commit landing between the HEAD check and the check run: not-done, never closed on the unchecked claim", async () => {
@@ -207,29 +224,22 @@ describe("a lane claim re-runs the acceptance checks in its worktree (AC-4)", ()
 				return reads === 2 ? { sha: moved, clean: true } : head;
 			},
 		});
-		const h = laneHarness(home.dir, { hostOps: rec.ops });
-		const lane = await startLane(h, [CHECK_A]);
+		const { h, lane } = await laneOn({ hostOps: rec.ops }, [CHECK_A]);
 		commitIn(lane.cwd, "a.txt");
 
-		const text = await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a 추가" });
+		const text = await claim(h, lane, "a 추가");
 		await h.settle();
 		expect(text).toContain("HEAD가 클레임 커밋이 아님");
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
 		expect(h.store.getLane(lane.name)?.meta.checks?.head).toBe(moved);
-		h.close();
 	});
 
 	test("acceptance without `[check:]` runs nothing and closes on git alone", async () => {
 		const rec = recordingOps();
-		const h = laneHarness(home.dir, { hostOps: rec.ops });
-		const lane = await startLane(h, ["README를 다듬는다"]);
+		const { h, lane } = await laneOn({ hostOps: rec.ops }, ["README를 다듬는다"]);
 		commitIn(lane.cwd, "a.txt");
-		expect(await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a 추가" })).toContain(
-			"검증 통과",
-		);
+		expect(await claim(h, lane, "a 추가")).toContain("검증 통과");
 		expect(rec.calls).toHaveLength(0);
-		await h.settle();
-		h.close();
 	});
 });
 
@@ -246,27 +256,20 @@ describe("a host error during the checks defers the verdict (AC-5)", () => {
 				return real.runCheck(input);
 			},
 		});
-		const h = laneHarness(home.dir, { hostOps: rec.ops });
-		const lane = await startLane(h, [CHECK_A]);
+		const { h, lane } = await laneOn({ hostOps: rec.ops }, [CHECK_A]);
 		commitIn(lane.cwd, "a.txt");
 
-		const text = await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a 추가" });
+		const text = await claim(h, lane, "a 추가");
 		expect(text).toContain("5분");
 		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
 		expect(h.steers(lane.originKey)).toHaveLength(0);
 
-		h.advance(CLAIM_GRACE_MS - 1);
-		await h.manager.tick();
-		await h.manager.settledInBackground();
+		await tickAfter(h, CLAIM_GRACE_MS - 1);
 		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
 
-		h.advance(1);
-		await h.manager.tick();
-		await h.manager.settledInBackground();
+		await tickAfter(h, 1);
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
 		expect(h.store.getLane(lane.name)?.meta.checks?.results).toMatchObject([{ id: "AC-1", ok: true }]);
-		await h.settle();
-		h.close();
 	});
 
 	test("headOf throws: same deferral, no check runs until the later verdict", async () => {
@@ -281,23 +284,16 @@ describe("a host error during the checks defers the verdict (AC-5)", () => {
 				return real.headOf(worktree);
 			},
 		});
-		const h = laneHarness(home.dir, { hostOps: rec.ops });
-		const lane = await startLane(h, [CHECK_A]);
+		const { h, lane } = await laneOn({ hostOps: rec.ops }, [CHECK_A]);
 		commitIn(lane.cwd, "a.txt");
 
-		expect(await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a 추가" })).toContain(
-			"5분",
-		);
+		expect(await claim(h, lane, "a 추가")).toContain("5분");
 		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
 		expect(rec.calls).toHaveLength(0);
 
-		h.advance(CLAIM_GRACE_MS);
-		await h.manager.tick();
-		await h.manager.settledInBackground();
+		await tickAfter(h, CLAIM_GRACE_MS);
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
 		expect(rec.calls).toHaveLength(1);
-		await h.settle();
-		h.close();
 	});
 });
 
@@ -326,11 +322,9 @@ function fakeApprovals(verdict: "approved" | "denied" | "timeout") {
 	const asked: string[] = [];
 	return {
 		asked,
-		approvals: {
-			request: async (_channel: string, summary: string) => {
-				asked.push(summary);
-				return verdict;
-			},
+		requestApproval: async ({ summary }: { summary: string }) => {
+			asked.push(summary);
+			return verdict;
 		},
 	};
 }
@@ -339,11 +333,13 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 	test("(a)(b)(c) inconclusive only: done-claimed, nothing steered; not judged again before the grace; after it only the timed-out check runs, and passing closes", async () => {
 		const host = slowOps();
 		const asked = fakeApprovals("approved");
-		const h = laneHarness(home.dir, { hostOps: host.ops, approvals: asked.approvals });
-		const lane = await startLane(h, [CHECK_A, CHECK_SLOW]);
+		const { h, lane } = await laneOn({ hostOps: host.ops, requestApproval: asked.requestApproval }, [
+			CHECK_A,
+			CHECK_SLOW,
+		]);
 		const sha = commitIn(lane.cwd, "a.txt");
 
-		const text = await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a 추가" });
+		const text = await claim(h, lane, "a 추가");
 		await h.settle();
 		expect(text).toContain("확인 불가");
 		expect(text).not.toContain("[not-done]");
@@ -361,15 +357,12 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 		});
 		expect(host.runs).toHaveLength(2);
 
-		h.advance(CLAIM_GRACE_MS - 1);
-		await h.manager.tick();
-		await h.manager.settledInBackground();
+		await tickAfter(h, CLAIM_GRACE_MS - 1);
 		expect(host.runs).toHaveLength(2);
 		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
 
 		host.slow.timedOut = false;
-		h.advance(1);
-		await h.manager.tick();
+		await tickAfter(h, 1);
 		await h.settle();
 		expect(host.runs).toHaveLength(3);
 		expect(host.runs.at(-1)).toEqual(SLOW_ARGV);
@@ -386,20 +379,17 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 		expect(closed?.meta.land?.autoLandHeld).toBeUndefined();
 		expect(asked.asked).toHaveLength(0);
 		expect(h.steers(lane.originKey)).toHaveLength(0);
-		h.close();
 	});
 
 	test("(d) inconclusive twice: one approval card; approved closes with the 확인 불가 승인 mark, nothing runs again", async () => {
 		const host = slowOps();
 		const asked = fakeApprovals("approved");
-		const h = laneHarness(home.dir, { hostOps: host.ops, approvals: asked.approvals });
-		const lane = await startLane(h, [CHECK_SLOW]);
+		const { h, lane } = await laneOn({ hostOps: host.ops, requestApproval: asked.requestApproval }, [CHECK_SLOW]);
 		commitIn(lane.cwd, "a.txt");
 
-		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a 추가" });
+		await claim(h, lane, "a 추가");
 		expect(asked.asked).toHaveLength(0);
-		h.advance(CLAIM_GRACE_MS);
-		await h.manager.tick();
+		await tickAfter(h, CLAIM_GRACE_MS);
 		await h.settle();
 		expect(host.slowRuns()).toBe(2);
 		expect(asked.asked).toEqual([
@@ -415,25 +405,21 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 		});
 		expect(h.steers(lane.originKey)).toHaveLength(0);
 
-		h.advance(CLAIM_GRACE_MS);
-		await h.manager.tick();
+		await tickAfter(h, CLAIM_GRACE_MS);
 		await h.settle();
 		expect(host.slowRuns()).toBe(2);
 		expect(asked.asked).toHaveLength(1);
-		h.close();
 	});
 
 	for (const verdict of ["denied", "timeout"] as const) {
 		test(`(d) inconclusive twice, approval ${verdict}: not-done with the owner's refusal; the same HEAD never asks or runs again`, async () => {
 			const host = slowOps();
 			const asked = fakeApprovals(verdict);
-			const h = laneHarness(home.dir, { hostOps: host.ops, approvals: asked.approvals });
-			const lane = await startLane(h, [CHECK_SLOW]);
+			const { h, lane } = await laneOn({ hostOps: host.ops, requestApproval: asked.requestApproval }, [CHECK_SLOW]);
 			commitIn(lane.cwd, "a.txt");
 
-			await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a 추가" });
-			h.advance(CLAIM_GRACE_MS);
-			await h.manager.tick();
+			await claim(h, lane, "a 추가");
+			await tickAfter(h, CLAIM_GRACE_MS);
 			await h.settle();
 			expect(asked.asked).toHaveLength(1);
 			expect(h.store.getLane(lane.name)?.status).toBe("not-done");
@@ -471,7 +457,7 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 	test("(e) a violation beside a timed-out check: not-done as before, the reasons name the violation only", async () => {
 		const host = slowOps();
 		const asked = fakeApprovals("approved");
-		const h = laneHarness(home.dir, { hostOps: host.ops, approvals: asked.approvals });
+		const h = laneHarness(home.dir, { hostOps: host.ops, requestApproval: asked.requestApproval });
 		const lane = await startLane(h, [CHECK_B, CHECK_SLOW]);
 		commitIn(lane.cwd, "a.txt");
 
@@ -492,7 +478,7 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 	test("(f) a claim at a new HEAD starts the count again", async () => {
 		const host = slowOps();
 		const asked = fakeApprovals("approved");
-		const h = laneHarness(home.dir, { hostOps: host.ops, approvals: asked.approvals });
+		const h = laneHarness(home.dir, { hostOps: host.ops, requestApproval: asked.requestApproval });
 		const lane = await startLane(h, [CHECK_SLOW]);
 		const first = commitIn(lane.cwd, "a.txt");
 		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a 추가" });
@@ -533,7 +519,7 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 				},
 			};
 			const asked = fakeApprovals("approved");
-			const h = laneHarness(home.dir, { hostOps: ops, approvals: asked.approvals });
+			const h = laneHarness(home.dir, { hostOps: ops, requestApproval: asked.requestApproval });
 			const lane = await startLane(h, [
 				'첫째가 통과한다 [check: command ["slow"]]',
 				'둘째가 통과한다 [check: command ["never"]]',
@@ -764,11 +750,9 @@ describe("lane verdicts run off the tick", () => {
 		const asked = Promise.withResolvers<void>();
 		const answer = Promise.withResolvers<"approved" | "denied" | "timeout">();
 		const { h } = offTickHarness(held, {
-			approvals: {
-				request: () => {
-					asked.resolve();
-					return answer.promise;
-				},
+			requestApproval: () => {
+				asked.resolve();
+				return answer.promise;
 			},
 		});
 		const a = await startLane(h, []);
@@ -803,11 +787,9 @@ describe("lane verdicts run off the tick", () => {
 			const asked = Promise.withResolvers<void>();
 			const answer = Promise.withResolvers<"approved" | "denied" | "timeout">();
 			const { h } = offTickHarness(held, {
-				approvals: {
-					request: () => {
-						asked.resolve();
-						return answer.promise;
-					},
+				requestApproval: () => {
+					asked.resolve();
+					return answer.promise;
 				},
 			});
 			const a = await startLane(h, []);

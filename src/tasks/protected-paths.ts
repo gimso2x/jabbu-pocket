@@ -7,8 +7,8 @@ import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
  * cover (`scripts/tla-covered.ts` `COVERED`, `LAND_COVERED`) are in the list too — test/protected-paths.test.ts keeps them in step.
  */
 const ZONES: ReadonlyArray<{ floor: TaskRisk; globs: readonly string[] }> = [
-	// Security boundaries: the leak check and the web login are never merged unasked.
-	{ floor: "L4", globs: ["src/release/leak-check.ts", "src/web/auth.ts"] },
+	// Security boundary: the leak check is never merged unasked.
+	{ floor: "L4", globs: ["src/release/leak-check.ts"] },
 	{
 		floor: "L3",
 		globs: [
@@ -22,7 +22,6 @@ const ZONES: ReadonlyArray<{ floor: TaskRisk; globs: readonly string[] }> = [
 			"src/channel/types.ts",
 			"src/store/db-schema.ts",
 			"src/store/card-answers.ts",
-			"src/store/web-messages.ts",
 			"src/store/db-sending.ts",
 			"src/store/rename-migration.ts",
 			"src/store/removed-tables.ts",
@@ -32,7 +31,6 @@ const ZONES: ReadonlyArray<{ floor: TaskRisk; globs: readonly string[] }> = [
 			"src/dashboard/server.ts",
 			"src/dashboard/host-guard.ts",
 			"src/allowed-hosts.ts",
-			"src/web/routes.ts",
 			"src/daemon/ipc.ts",
 			"src/daemon/host-mcp-server.ts",
 			"src/lock.ts",

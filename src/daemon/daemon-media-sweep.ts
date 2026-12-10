@@ -17,7 +17,7 @@ export class DaemonMediaSweep {
 		if (now - this.#lastSweepAt < MEDIA_SWEEP_INTERVAL_MS) return;
 		this.#lastSweepAt = now;
 		try {
-			const removed = sweepMedia(join(this.#ctx.options.config.homeDir, "media"), now, this.#ctx.store?.web);
+			const removed = sweepMedia(join(this.#ctx.options.config.homeDir, "media"), now);
 			if (removed > 0) this.#ctx.log.info("media_pruned", { removed });
 		} catch (error) {
 			this.#ctx.log.warn("media_prune_failed", { error: String(error) });

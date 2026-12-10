@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BoardSource } from "../src/dashboard/board";
 import { SCRIPT } from "../src/dashboard/html";
@@ -11,6 +10,9 @@ import { readCwdTrace, readTurnTrace, type TraceError, type TraceSpan, type Turn
 import { flowDoing, renderFlow, renderTrace, type TraceViewState } from "../src/dashboard/trace-view";
 import { ompSessionDirFor } from "../src/omp/session-dir";
 import { openStore } from "../src/store/db";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const T0 = Date.parse("2026-11-05T10:00:00Z");
 const NOW = T0 + 60_000;
@@ -73,10 +75,8 @@ const traceOf = (now = NOW): Extract<TurnTrace, { ok: true }> => {
 };
 
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-trace-"));
+	home = tempDir("jabbu-trace-");
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
-
 describe("turn trace reader", () => {
 	test("a live turn: model calls with tokens and cost, tool waits, a failed tool's masked error, the call being generated now", () => {
 		seed("dispatched");
@@ -943,9 +943,9 @@ describe("flow view", () => {
 
 		test("done and failed add the last step or the error; a long line is cut at 70", () => {
 			expect(flowDoing(span("W", "subagent", 0, "done", { children: [tool("a", 1000, "마지막 도구")] }))).toBe(
-				"끝남 · 마지막 도구",
+				"완료 · 마지막 도구",
 			);
-			expect(flowDoing(span("W", "subagent", 0, "done"))).toBe("끝남");
+			expect(flowDoing(span("W", "subagent", 0, "done"))).toBe("완료");
 			expect(
 				flowDoing(span("W", "subagent", 0, "failed", { error: "exit 1", children: [tool("a", 1000, "도구")] })),
 			).toBe("실패 · exit 1");

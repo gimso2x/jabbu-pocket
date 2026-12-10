@@ -1,9 +1,8 @@
 // T-20261125-08 item 3: the thread card's context bar — from the daemon's `live` answer for a running turn, from the
 // session file's last assistant usage (with a window a `live` answer taught) for an ended one; tones at 79/80/90%.
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LiveTurn, type LiveView } from "../src/core/live-turn";
 import { ContextMemory } from "../src/core/mailbox-context";
@@ -16,6 +15,9 @@ import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { OmpState } from "../src/omp/driver";
 import { openStore } from "../src/store/db";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");
 const ORIGIN = "discord/ch/300000000000000001/t/100000000000000001";
@@ -23,11 +25,9 @@ const WINDOW = 100_000;
 
 let home: string;
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-context-load-"));
+	home = tempDir("jabbu-context-load-");
 	clearContextLoad();
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
-
 /** A home with one conversation: its session file ends with an assistant message using `tokens` context tokens. */
 function seed(state: "dispatched" | "answered", tokens: number): void {
 	const dbPath = join(home, "jabbu.db");

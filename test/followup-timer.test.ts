@@ -7,23 +7,22 @@ import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordCallError } from "../src/channel/discord-errors";
-import type { JabbuConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon, type IpcServer, startIpcServer } from "../src/daemon/ipc";
-import { DiscordBinding } from "../src/discord/binding";
-import { DiscordChannel } from "../src/discord/channel";
 import type { CreateMessageArgs, DiscordChannelInfo } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
-import { BOT, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
+import { BOT, discordBinding, GUILD, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { runCliCapture } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111"; // gitleaks:allow (fake snowflake)
 const THREAD = "222222222222222222"; // gitleaks:allow (fake snowflake)
+const NEVER_THREAD = "333333333333333333"; // gitleaks:allow (fake snowflake)
 const PEER = "800000000000000001"; // gitleaks:allow (fake snowflake)
+const PEER_BOTS = [{ userId: PEER, name: "떡" }];
 const ORIGIN = `discord/ch/${CHANNEL}`;
 const THREAD_REF = `${CHANNEL}:${THREAD}`;
 const TITLE = "[waiting] 로그 회전";
@@ -33,6 +32,10 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const LABEL = "코드 지도";
 const NOTE = "점검해";
+/** The missed-occurrence notice text. */
+const MISSED = "발사가 끝까지 가지 못했습니다";
+const OTHER = "444444444444444444"; // gitleaks:allow (fake snowflake)
+const FOREIGN_THREAD = "555555555555555555"; // gitleaks:allow (fake snowflake)
 const TIMER_COLUMNS = [
 	"due_at",
 	"note",
@@ -44,6 +47,13 @@ const TIMER_COLUMNS = [
 	"close_on_peer",
 	"fired_marker_ts",
 ];
+
+interface ArmAnswer {
+	ok: boolean;
+	id: number;
+	error?: string;
+	next?: string;
+}
 
 interface RawTimerRow {
 	fired: number;
@@ -88,24 +98,22 @@ describe("timers on a daemon", () => {
 		const made = new HookTransport();
 		made.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 		made.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD, name: TITLE });
+		made.setChannel({ id: OTHER, type: 0, guildId: GUILD });
+		made.setChannel({ id: FOREIGN_THREAD, type: 11, parentId: OTHER, guildId: GUILD, name: TITLE });
 		return made;
 	}
 
-	function config(): JabbuConfig {
+	/**
+	 * A daemon on `home` with the peer bot `PEER` configured. With no transport no channel is bound, so
+	 * `recordReportNotice` fails with `{ok:false}` (`discord is not configured`).
+	 */
+	async function boot(over?: HookTransport): Promise<Daemon> {
 		const discord = home.config.channels.discord;
 		if (discord === undefined) throw new Error("home without channels.discord");
-		return {
-			...home.config,
-			channels: { ...home.config.channels, discord: { ...discord, peerBots: [{ userId: PEER, name: "떡" }] } },
-		};
-	}
-
-	async function boot(over: HookTransport): Promise<Daemon> {
 		const sessions = new FakeSessionStore();
-		const channel = new DiscordChannel(over, { ownerUserId: OWNER, peerBots: [{ userId: PEER }] });
 		const started = testDaemon({
-			config: config(),
-			channels: [new DiscordBinding(channel, { peerPartWaitMs: 0 })],
+			config: { ...home.config, channels: { ...home.config.channels, discord: { ...discord, peerBots: PEER_BOTS } } },
+			channels: over === undefined ? [] : [discordBinding(over, { peerBots: PEER_BOTS })],
 			clock,
 			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
 			sweepMs: 3_600_000,
@@ -121,21 +129,6 @@ describe("timers on a daemon", () => {
 		transport = newTransport();
 		prepare?.(transport);
 		daemon = await boot(transport);
-	}
-
-	/** A daemon with no channel bound, so `recordReportNotice` fails with `{ok:false}` (`discord is not configured`). */
-	async function bootBare(): Promise<Daemon> {
-		const sessions = new FakeSessionStore();
-		const started = testDaemon({
-			config: config(),
-			channels: [],
-			clock,
-			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			sweepMs: 3_600_000,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
-		await started.start();
-		return started;
 	}
 
 	beforeEach(async () => {
@@ -158,9 +151,11 @@ describe("timers on a daemon", () => {
 
 	const ipc = (request: Record<string, unknown>): Promise<unknown> => callDaemon(daemon.socketPath, request, 10_000);
 	const arm = (extra: Record<string, unknown> = {}) =>
-		ipc({ op: "followup_arm", origin: ORIGIN, thread: THREAD, label: LABEL, ...extra });
-	const armIn = (inText: string, extra: Record<string, unknown> = {}) =>
-		arm({ in: inText, text: NOTE, ...extra }) as Promise<{ ok: boolean; id: number; error?: string; next?: string }>;
+		ipc({ op: "followup_arm", origin: ORIGIN, thread: THREAD, label: LABEL, ...extra }) as Promise<ArmAnswer>;
+	const armIn = (inText: string, extra: Record<string, unknown> = {}) => arm({ in: inText, text: NOTE, ...extra });
+	/** A cron timer every ten minutes, labelled 반복 unless `extra` says otherwise. */
+	const armCron = (extra: Record<string, unknown> = {}) =>
+		arm({ label: "반복", cron: "*/10 * * * *", text: NOTE, ...extra });
 	const inject = (text: string, followupId?: number) =>
 		ipc({ op: "inject", origin: ORIGIN, thread: THREAD, asOwner: true, text, followupId });
 	const timers = () => daemon.store.followups.timers;
@@ -188,6 +183,28 @@ describe("timers on a daemon", () => {
 		transport.calls.flatMap((call) => (call.method === "patchChannel" && call.channelId === THREAD ? [call.name] : []));
 	const named = (word: string) => (call: { method: string; name?: string }) =>
 		call.method === "patchChannel" && call.name === `[${word}] 로그 회전`;
+	/** Posts into the parent channel: nothing meant for a deleted thread may land there. */
+	const parentPosts = () =>
+		transport.calls.filter((call) => call.method === "createMessage" && call.channelId === CHANNEL);
+	/** Moves the clock to the open cron row's next slot and checks that the sweep fires occurrence `n` of 반복. */
+	async function fireNextSlot(n: number): Promise<void> {
+		clock.t = openTimers()[0]?.dueAt ?? clock.t;
+		await daemon.sweep();
+		expect(wakes()).toHaveLength(n);
+		expect(wakes()[n - 1]).toStartWith(`[자동 후속] 타이머 반복 #${n}`);
+	}
+	/** Sweeps with `during` run inside the first inject marker post, and checks that it ran. */
+	async function sweepTrippingFirstPost(during: () => void): Promise<void> {
+		let tripped = false;
+		transport.onPost = (text) => {
+			if (tripped || !text.startsWith("🧪 inject")) return;
+			tripped = true;
+			during();
+		};
+		await daemon.sweep();
+		transport.onPost = undefined;
+		expect(tripped).toBe(true);
+	}
 
 	describe("case 1: arm input checks", () => {
 		test.each([
@@ -201,9 +218,19 @@ describe("timers on a daemon", () => {
 			["a malformed --in", { in: "soon", text: NOTE }],
 			["a timer without --text", { in: "10m" }],
 		])("refuses %s and opens no row", async (_name, extra) => {
-			const answer = (await arm(extra)) as { ok: boolean; error?: string };
+			const answer = await arm(extra);
 			expect(answer.ok).toBe(false);
 			expect(typeof answer.error).toBe("string");
+			expect(openAll()).toBe(0);
+		});
+
+		test.each([
+			["a thread Discord never had is refused at arm time (r73 F3)", NEVER_THREAD, "not a thread"],
+			["a thread of another channel is refused at arm time (r74 F1)", FOREIGN_THREAD, "not a thread of"],
+		])("%s", async (_name, thread, error) => {
+			const answer = await arm({ thread, in: "10m", text: NOTE });
+			expect(answer.ok).toBe(false);
+			expect(answer.error).toContain(error);
 			expect(openAll()).toBe(0);
 		});
 
@@ -224,8 +251,15 @@ describe("timers on a daemon", () => {
 			expect(openTimers()).toHaveLength(16);
 		});
 
+		test("a thread of its own channel still arms (r74 F1)", async () => {
+			const answer = await arm({ origin: `discord/ch/${OTHER}`, thread: FOREIGN_THREAD, in: "10m", text: NOTE });
+			expect(answer.ok).toBe(true);
+			expect(openTimers()).toHaveLength(1);
+			expect(daemon.store.followups.openCount(`${OTHER}:${FOREIGN_THREAD}`)).toBe(1);
+		});
+
 		test("no --in/--at/--cron is the old wait branch: a wait row, no timer", async () => {
-			const answer = (await arm({ ttlMin: 30 })) as { ok: boolean; id: number; next?: string };
+			const answer = await arm({ ttlMin: 30 });
 			expect(answer.ok).toBe(true);
 			expect(answer.next).toBeUndefined();
 			expect(openAll()).toBe(1);
@@ -241,9 +275,7 @@ describe("timers on a daemon", () => {
 			expect(row?.expiresAt).toBe(T0 + 90 * MIN + DAY);
 			const at = new Date(T0 + 2 * HOUR).toISOString();
 			expect(await arm({ label: "정시", at, text: NOTE })).toMatchObject({ ok: true });
-			expect(await arm({ label: "반복", cron: "0 9 * * *", zone: "Asia/Tokyo", text: NOTE })).toMatchObject({
-				ok: true,
-			});
+			expect(await armCron({ cron: "0 9 * * *", zone: "Asia/Tokyo" })).toMatchObject({ ok: true });
 			expect(openTimers().map((r) => r.zone)).toContain("Asia/Tokyo");
 		});
 	});
@@ -261,7 +293,7 @@ describe("timers on a daemon", () => {
 		});
 
 		test("a cron timer behind by 3+ slots fires once without replay, moves due_at past now and stays open", async () => {
-			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			const { id } = await armCron();
 			expect(openTimers()[0]?.dueAt).toBeGreaterThan(T0);
 			clock.t += 35 * MIN; // at least three slots passed
 			await daemon.sweep();
@@ -273,28 +305,18 @@ describe("timers on a daemon", () => {
 			expect((row?.dueAt ?? 0) - clock.t).toBeLessThanOrEqual(10 * MIN);
 			await daemon.sweep();
 			expect(wakes()).toHaveLength(1);
-			// The next slot fires occurrence #2.
-			clock.t = row?.dueAt ?? clock.t;
-			await daemon.sweep();
-			expect(wakes()).toHaveLength(2);
-			expect(wakes()[1]).toStartWith("[자동 후속] 타이머 반복 #2");
+			await fireNextSlot(2);
 		});
 	});
 
 	describe("case 3b: a slow fire does not stale the next row", () => {
 		test("the second timer's next occurrence is computed from after the first post", async () => {
-			await arm({ label: "첫째", cron: "*/10 * * * *", text: NOTE });
-			await arm({ label: "둘째", cron: "*/10 * * * *", text: NOTE });
+			await armCron({ label: "첫째" });
+			await armCron({ label: "둘째" });
 			clock.t += 12 * MIN; // both due at T0 + 10m; now is 2 min past
-			let tripped = false;
-			transport.onPost = (text) => {
-				if (tripped || !text.startsWith("🧪 inject")) return;
-				tripped = true;
+			await sweepTrippingFirstPost(() => {
 				clock.t += 11 * MIN; // the first post stalls past the next slot
-			};
-			await daemon.sweep();
-			transport.onPost = undefined;
-			expect(tripped).toBe(true);
+			});
 			expect(wakes()).toHaveLength(2);
 			const second = openTimers().find((row) => row.label === "둘째");
 			expect(second?.dueAt).toBe(T0 + 30 * MIN);
@@ -332,7 +354,7 @@ describe("timers on a daemon", () => {
 		});
 
 		test("a cron timer 24h past its time skips one occurrence with a notice and stays open", async () => {
-			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			const { id } = await armCron();
 			clock.t += 25 * HOUR; // past the 24 h window of the first slot
 			expect(timers().due(clock.t)).toEqual([]);
 			await daemon.sweep();
@@ -342,11 +364,7 @@ describe("timers on a daemon", () => {
 			expect(row?.dueAt).toBeGreaterThan(clock.t);
 			expect((row?.dueAt ?? 0) - clock.t).toBeLessThanOrEqual(10 * MIN);
 			expect(wakes()).toEqual([]);
-			// The next slot fires occurrence #1.
-			clock.t = row?.dueAt ?? clock.t;
-			await daemon.sweep();
-			expect(wakes()).toHaveLength(1);
-			expect(wakes()[0]).toStartWith("[자동 후속] 타이머 반복 #1");
+			await fireNextSlot(1);
 		});
 	});
 
@@ -354,11 +372,11 @@ describe("timers on a daemon", () => {
 		/** Reboots with no channel bound, so the notice fails with `{ok:false}`; `restart()` brings the channel back. */
 		async function bootFaulty(): Promise<void> {
 			await daemon.stop();
-			daemon = await bootBare();
+			daemon = await boot();
 		}
 
 		test("a failed skip notice leaves the cron row unmoved; the next sweep warns once and skips", async () => {
-			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			const { id } = await armCron();
 			clock.t += 25 * HOUR; // past the 24 h window of the first slot
 			const before = openTimers()[0];
 			await bootFaulty();
@@ -451,12 +469,12 @@ describe("timers on a daemon", () => {
 			expect(timers().claimOccurrence(id, 0, null)).toBe(true);
 			await restart();
 			await daemon.sweep();
-			await transport.waitForPosts((text) => text.includes("발사가 끝까지 가지 못했습니다"));
+			await transport.waitForPosts((text) => text.includes(MISSED));
 			expect(wakes()).toEqual([]);
-			expect(warnings(`타이머 ${LABEL} #1 발사가 끝까지 가지 못했습니다`)).toHaveLength(1);
+			expect(warnings(`타이머 ${LABEL} #1 ${MISSED}`)).toHaveLength(1);
 			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 1, close_reason: "missed" });
 			await daemon.sweep();
-			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(1);
+			expect(warnings(MISSED)).toHaveLength(1);
 			expect(wakes()).toEqual([]);
 		});
 	});
@@ -479,75 +497,79 @@ describe("timers on a daemon", () => {
 			} finally {
 				store.recordAnswer = recordAnswer;
 			}
-			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
+			expect(warnings(MISSED)).toHaveLength(0);
 			expect(logs.some((line) => line.includes("timer_missed_notice_failed"))).toBe(true);
 			expect(timers().open()[0]).toMatchObject({ id, fired: 1, injected: 0 });
 			// The next sweep records the warning and closes the row; no second warning follows.
 			await daemon.sweep();
-			await transport.waitForPosts((text) => text.includes("발사가 끝까지 가지 못했습니다"));
-			expect(warnings(`타이머 ${LABEL} #1 발사가 끝까지 가지 못했습니다`)).toHaveLength(1);
+			await transport.waitForPosts((text) => text.includes(MISSED));
+			expect(warnings(`타이머 ${LABEL} #1 ${MISSED}`)).toHaveLength(1);
 			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 1, close_reason: "missed" });
 			await daemon.sweep();
-			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(1);
+			expect(warnings(MISSED)).toHaveLength(1);
 		}, 15_000);
 	});
 
 	describe("case 7c: ingest returned, markInjected never ran", () => {
 		/**
 		 * A crash between `ingestOwnerText` returning and `markInjected`: the turn is recorded (the wake is in
-		 * the ledger) but `injected` never catches up. Stubbing `markInjected` to a no-op leaves exactly that
-		 * durable state; the restart then runs the settler on it.
+		 * the ledger) but `injected` never catches up. Stubbing `markInjected` to a no-op for the fire leaves
+		 * exactly that durable state; the restart then runs the settler on it, and no missed warning follows.
 		 */
-		function faultMarkInjected(): () => void {
+		async function crashBeforeMarkInjected(id: number): Promise<void> {
 			const ledger = daemon.store.followups.timers;
 			const markInjected = ledger.markInjected.bind(ledger);
 			ledger.markInjected = () => false;
-			return () => {
-				ledger.markInjected = markInjected;
-			};
+			await daemon.sweep();
+			ledger.markInjected = markInjected;
+			expect(wakes()).toHaveLength(1);
+			expect(openTimers()[0]).toMatchObject({ id, fired: 1, injected: 0 });
+			await restart();
+			await daemon.sweep();
+			expect(warnings(MISSED)).toEqual([]);
+			// The notice is recorded synchronously and delivered by the pump afterwards, so the recorded
+			// deliveries — not the posts so far — are what prove no warning was raised.
+			expect(daemon.store.listDeliveries().filter((d) => d.body.includes(MISSED))).toEqual([]);
 		}
 
 		test("a one-shot whose turn was recorded closes as fired, with no missed warning", async () => {
 			const { id } = await armIn("2m");
 			clock.t += 3 * MIN;
-			const restore = faultMarkInjected();
-			await daemon.sweep();
-			restore();
-			expect(wakes()).toHaveLength(1);
-			expect(openTimers()[0]).toMatchObject({ id, fired: 1, injected: 0 });
-			await restart();
-			await daemon.sweep();
-			expect(warnings("발사가 끝까지 가지 못했습니다")).toEqual([]);
-			// The notice is recorded synchronously and delivered by the pump afterwards, so the recorded
-			// deliveries — not the posts so far — are what prove no warning was raised.
-			expect(daemon.store.listDeliveries().filter((d) => d.body.includes("발사가 끝까지 가지 못했습니다"))).toEqual([]);
+			await crashBeforeMarkInjected(id);
 			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 1, close_reason: "fired" });
 			expect(openTimers()).toEqual([]);
 			await daemon.sweep();
-			expect(warnings("발사가 끝까지 가지 못했습니다")).toEqual([]);
+			expect(warnings(MISSED)).toEqual([]);
 		});
 
 		test("a cron occurrence whose turn was recorded stays open with injected caught up, silently", async () => {
-			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			const { id } = await armCron();
 			clock.t += 12 * MIN;
-			const restore = faultMarkInjected();
-			await daemon.sweep();
-			restore();
-			expect(wakes()).toHaveLength(1);
-			expect(openTimers()[0]).toMatchObject({ id, fired: 1, injected: 0 });
-			await restart();
-			await daemon.sweep();
-			expect(warnings("발사가 끝까지 가지 못했습니다")).toEqual([]);
-			// The notice is recorded synchronously and delivered by the pump afterwards, so the recorded
-			// deliveries — not the posts so far — are what prove no warning was raised.
-			expect(daemon.store.listDeliveries().filter((d) => d.body.includes("발사가 끝까지 가지 못했습니다"))).toEqual([]);
+			await crashBeforeMarkInjected(id);
 			expect(openTimers()[0]).toMatchObject({ id, fired: 1, injected: 1 });
 			// The next slot still fires occurrence #2.
-			const row = openTimers()[0];
-			clock.t = row?.dueAt ?? clock.t;
+			await fireNextSlot(2);
+		});
+	});
+
+	describe("case 7d: the marker links before the status post (r73 F1)", () => {
+		test("the fired marker is already recorded when the ⏳ status post runs", async () => {
+			const { id } = await armIn("2m");
+			clock.t += 3 * MIN;
+			// The ⏳ post runs inside `recordInbound`, after the inbound row is committed and before
+			// `ingestOwnerText` returns: on the old code the marker is recorded only after that return,
+			// so a crash in between leaves a delivered occurrence unlinked — a false "missed" next sweep.
+			let markerAtStatusPost: string | null | undefined;
+			transport.onPost = (text) => {
+				if (markerAtStatusPost === undefined && text.startsWith("⏳"))
+					markerAtStatusPost = timers().get(id)?.firedMarkerTs ?? null;
+			};
 			await daemon.sweep();
-			expect(wakes()).toHaveLength(2);
-			expect(wakes()[1]).toStartWith("[자동 후속] 타이머 반복 #2");
+			transport.onPost = undefined;
+			expect(typeof markerAtStatusPost).toBe("string");
+			expect(markerAtStatusPost?.startsWith(`${CHANNEL}:`)).toBe(true);
+			expect(wakes()).toHaveLength(1);
+			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 1, close_reason: "fired" });
 		});
 	});
 
@@ -570,15 +592,7 @@ describe("timers on a daemon", () => {
 			const first = await armIn("2m", { label: "첫째" });
 			const second = await armIn("2m", { label: "둘째" });
 			clock.t += 3 * MIN;
-			let tripped = false;
-			transport.onPost = (text) => {
-				if (tripped || !text.startsWith("🧪 inject")) return;
-				tripped = true;
-				daemon.setDraining(true);
-			};
-			await daemon.sweep();
-			transport.onPost = undefined;
-			expect(tripped).toBe(true);
+			await sweepTrippingFirstPost(() => daemon.setDraining(true));
 			expect(rawRow(first.id)).toMatchObject({ fired: 1, injected: 1, close_reason: "fired" });
 			expect(openTimers().map((row) => [row.id, row.fired])).toEqual([[second.id, 0]]);
 			expect(wakes()).toHaveLength(1);
@@ -612,26 +626,26 @@ describe("timers on a daemon", () => {
 			expect(openTimers()[0]).toMatchObject({ id, fired: 1, injected: 0 });
 			fixIngest();
 			await daemon.sweep();
-			await transport.waitForPosts((text) => text.includes("발사가 끝까지 가지 못했습니다"));
+			await transport.waitForPosts((text) => text.includes(MISSED));
 			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 1, close_reason: "missed" });
 			await daemon.sweep();
 			await daemon.sweep();
-			expect(warnings(`타이머 ${LABEL} #1 발사가 끝까지 가지 못했습니다`)).toHaveLength(1);
+			expect(warnings(`타이머 ${LABEL} #1 ${MISSED}`)).toHaveLength(1);
 			expect(wakes()).toEqual([]);
 		});
 
 		test("a cron timer ends injected=fired with one notice and stays open", async () => {
-			const { id } = (await arm({ cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			const { id } = await armCron({ label: LABEL });
 			clock.t += 12 * MIN;
 			breakIngest();
 			await daemon.sweep();
 			expect(openTimers()[0]).toMatchObject({ id, fired: 1, injected: 0 });
 			fixIngest();
 			await daemon.sweep();
-			await transport.waitForPosts((text) => text.includes("발사가 끝까지 가지 못했습니다"));
+			await transport.waitForPosts((text) => text.includes(MISSED));
 			expect(openTimers()[0]).toMatchObject({ id, fired: 1, injected: 1 });
 			await daemon.sweep();
-			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(1);
+			expect(warnings(MISSED)).toHaveLength(1);
 			expect(openTimers()).toHaveLength(1);
 		});
 	});
@@ -655,7 +669,7 @@ describe("timers on a daemon", () => {
 			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 1, close_reason: "fired" });
 			expect(openTimers()).toEqual([]);
 			await daemon.sweep();
-			expect(warnings("발사가 끝까지 가지 못했습니다")).toEqual([]);
+			expect(warnings(MISSED)).toEqual([]);
 			expect(wakes()).toHaveLength(1);
 		});
 	});
@@ -729,7 +743,7 @@ describe("timers on a daemon", () => {
 			expect(await list()).toBe("타이머 없음");
 			const late = await armIn("90m", { label: "늦은", text: "x".repeat(300) });
 			await armIn("5m", { label: "이른" });
-			await arm({ label: "반복", cron: "0 9 * * *", text: NOTE, closeOnPeer: true });
+			await armCron({ cron: "0 9 * * *", closeOnPeer: true });
 			const mid = await armIn("30m", { label: "중간" });
 			const text = await list();
 			const lines = text.split("\n");
@@ -753,21 +767,22 @@ describe("timers on a daemon", () => {
 	});
 
 	describe("case 13: /new and !stop leave timers armed", () => {
-		const armWaitAndTimer = async () => {
-			const wait = (await arm({ label: "대기", ttlMin: 30 })) as { id: number };
-			const timer = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+		/** Arms a wait row and a cron timer, sends `command`, and checks that only the wait row closed. */
+		const resetLeavesTimer = async (command: string) => {
+			const wait = await arm({ label: "대기", ttlMin: 30 });
+			const timer = await armCron();
 			expect(openAll()).toBe(2);
-			return { wait, timer };
-		};
-
-		test("/new closes the wait row and leaves the cron timer open", async () => {
-			const { wait, timer } = await armWaitAndTimer();
-			await inject("/new-jabbu");
+			await inject(command);
 			expect(openTimers()).toHaveLength(1);
-			expect(openTimers()[0]).toMatchObject({ id: timer.id });
 			expect(openAll()).toBe(1);
 			expect(rawRow(wait.id)).toMatchObject({ close_reason: "reset" });
 			expect(rawRow(timer.id).closed_at).toBeNull();
+			return timer;
+		};
+
+		test("/new closes the wait row and leaves the cron timer open", async () => {
+			const timer = await resetLeavesTimer("/new-jabbu");
+			expect(openTimers()[0]).toMatchObject({ id: timer.id });
 			// The settle the close fired runs by the time the sweep returns: a closed timer would have
 			// moved the thread on to [done].
 			await daemon.sweep();
@@ -775,12 +790,7 @@ describe("timers on a daemon", () => {
 		});
 
 		test("!stop closes the wait row and leaves the cron timer open", async () => {
-			const { wait, timer } = await armWaitAndTimer();
-			await inject("!stop");
-			expect(openTimers()).toHaveLength(1);
-			expect(openAll()).toBe(1);
-			expect(rawRow(wait.id)).toMatchObject({ close_reason: "reset" });
-			expect(rawRow(timer.id).closed_at).toBeNull();
+			await resetLeavesTimer("!stop");
 			await daemon.sweep();
 			expect(titles()).not.toContain("[done] 로그 회전");
 		});
@@ -788,7 +798,7 @@ describe("timers on a daemon", () => {
 
 	describe("case 12: a cron timer keeps the thread [waiting]", () => {
 		test("after a cron fire the title is still [waiting]; after disarm it ends [done]", async () => {
-			const { id } = (await arm({ cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			const { id } = await armCron({ label: LABEL });
 			clock.t += 12 * MIN;
 			await daemon.sweep();
 			expect(wakes()).toHaveLength(1);
@@ -804,46 +814,47 @@ describe("timers on a daemon", () => {
 	});
 
 	describe("case 14: a cron timer in a gone thread closes", () => {
-		test("a 10003 post failure closes the timer as thread_gone; no further failures follow", async () => {
-			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
-			clock.t += 12 * MIN;
-			transport.postError = new DiscordCallError("definitive", "discord_http_404:10003 Unknown Channel", 404, 10003);
+		const events = (event: string) => logs.filter((line) => line.includes(`event=${event}`));
+		/** The fire sweep closes the timer as thread_gone, logged once, with no wake. */
+		async function sweepClosesThreadGone(id: number): Promise<void> {
 			await daemon.sweep();
 			expect(openTimers()).toEqual([]);
 			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 0, close_reason: "thread_gone" });
-			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
-			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(events("timer_thread_gone")).toHaveLength(1);
+			expect(events("timer_fire_failed")).toHaveLength(0);
 			expect(wakes()).toEqual([]);
+		}
+		/** Two more sweeps log no further failure and raise no missed warning. */
+		async function expectNoFurtherFailures(): Promise<void> {
+			await daemon.sweep();
+			await daemon.sweep();
+			expect(events("timer_thread_gone")).toHaveLength(1);
+			expect(events("timer_fire_failed")).toHaveLength(0);
+			expect(warnings(MISSED)).toHaveLength(0);
+		}
+
+		test("a 10003 post failure closes the timer as thread_gone; no further failures follow", async () => {
+			const { id } = await armCron();
+			clock.t += 12 * MIN;
+			transport.postError = new DiscordCallError("definitive", "discord_http_404:10003 Unknown Channel", 404, 10003);
+			await sweepClosesThreadGone(id);
 			transport.postError = undefined;
-			await daemon.sweep();
-			await daemon.sweep();
-			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
-			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
-			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
+			await expectNoFurtherFailures();
 		});
 
 		test("a gateway-reported deleted thread closes the timer as thread_gone on the first fire", async () => {
-			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			const { id } = await armCron();
 			clock.t += 12 * MIN;
 			// Discord no longer has the thread (lookups 404) and the gateway reported THREAD_DELETE while running:
 			// the port's own `destination()` throws the codeless definitive 404, not a 10003 post failure.
 			transport.unreachable.add(THREAD);
 			transport.emitChannelGone(THREAD);
-			await daemon.sweep();
-			expect(openTimers()).toEqual([]);
-			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 0, close_reason: "thread_gone" });
-			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
-			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
-			expect(wakes()).toEqual([]);
-			await daemon.sweep();
-			await daemon.sweep();
-			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
-			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
-			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
+			await sweepClosesThreadGone(id);
+			await expectNoFurtherFailures();
 		});
 
 		test("a ledger-known thread that 404s after a restart closes the timer as thread_gone", async () => {
-			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			const { id } = await armCron();
 			// An owner message in the thread first: the ledger knows the thread, so after a restart — when the
 			// gateway tombstones are gone — its 404 is still a deleted thread, not a not-yet-created one.
 			await inject("알림 전에 온 글");
@@ -851,45 +862,40 @@ describe("timers on a daemon", () => {
 			expect(daemon.store.hasInboundThread(THREAD_REF)).toBe(true);
 			await restart((next) => next.unreachable.add(THREAD));
 			clock.t += 12 * MIN;
-			await daemon.sweep();
-			expect(openTimers()).toEqual([]);
-			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 0, close_reason: "thread_gone" });
-			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
-			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
-			expect(wakes()).toEqual([]);
-			await daemon.sweep();
-			await daemon.sweep();
-			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
-			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
-			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
+			await sweepClosesThreadGone(id);
+			await expectNoFurtherFailures();
 		});
 
 		test("r70 F2: a timer in a thread the ledger never recorded closes as thread_gone after a restart", async () => {
-			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			const { id } = await armCron();
 			// No owner message in the thread first: the timer's own row is the only record the thread ever
 			// existed. After a restart — when the gateway tombstones are gone — its 404 is still a deleted
 			// thread, not a not-yet-created one, so the marker must not leak into the parent channel.
-			await restart();
-			transport.unreachable.add(THREAD);
+			// The deletion predates the restart: the restart's recovery pass reads open follow-up threads
+			// (r74 F2), so a thread deleted only after it would be cached and the sweep would see no 404.
+			await restart((next) => next.unreachable.add(THREAD));
 			clock.t += 12 * MIN;
-			await daemon.sweep();
-			expect(openTimers()).toEqual([]);
-			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 0, close_reason: "thread_gone" });
-			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
-			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
-			expect(wakes()).toEqual([]);
-			expect(transport.calls.filter((call) => call.method === "createMessage" && call.channelId === CHANNEL)).toEqual(
-				[],
-			);
-			await daemon.sweep();
-			await daemon.sweep();
-			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
-			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
-			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
+			await sweepClosesThreadGone(id);
+			expect(parentPosts()).toEqual([]);
+			await expectNoFurtherFailures();
 		});
 	});
 
 	describe("case 15: an expiry warning for a deleted thread never leaks into the parent", () => {
+		/**
+		 * The notice is recorded by the first sweep and pumped by this second one: it must fail definitively
+		 * instead of replying in the parent channel to the dead thread root.
+		 */
+		async function expectNoticeFailsDefinitively(warning: string): Promise<void> {
+			await daemon.sweep();
+			expect(warnings(warning)).toHaveLength(0);
+			expect(parentPosts()).toEqual([]);
+			const [notice] = daemon.store.listDeliveries({ originKey: ORIGIN });
+			expect(notice).toMatchObject({ state: "pending", attempts: 1, threadRef: THREAD_REF });
+			expect(notice?.opRef.startsWith("notify:")).toBe(true);
+			expect(notice?.lastError).toContain("discord thread deleted");
+		}
+
 		test("r72 F1: a one-shot expiry notice for a thread deleted after a restart fails definitively, not in the parent", async () => {
 			const { id } = await armIn("2m");
 			// No owner message in the thread first: the timer's own row is the only record the thread ever
@@ -899,17 +905,7 @@ describe("timers on a daemon", () => {
 			clock.t += 2 * MIN + DAY + 1000;
 			await daemon.sweep();
 			expect(rawRow(id)).toMatchObject({ fired: 0, close_reason: "expired" });
-			// The notice is recorded by the first sweep and pumped by the second: it must fail definitively
-			// instead of replying in the parent channel to the dead thread root.
-			await daemon.sweep();
-			expect(warnings("24시간 넘게 늦어")).toHaveLength(0);
-			expect(transport.calls.filter((call) => call.method === "createMessage" && call.channelId === CHANNEL)).toEqual(
-				[],
-			);
-			const [notice] = daemon.store.listDeliveries({ originKey: ORIGIN });
-			expect(notice).toMatchObject({ state: "pending", attempts: 1, threadRef: THREAD_REF });
-			expect(notice?.opRef.startsWith("notify:")).toBe(true);
-			expect(notice?.lastError).toContain("discord thread deleted");
+			await expectNoticeFailsDefinitively("24시간 넘게 늦어");
 		});
 
 		test("r72 F1: a wait row's expiry notice for a thread deleted after a restart fails the same way", async () => {
@@ -918,15 +914,7 @@ describe("timers on a daemon", () => {
 			clock.t += 61 * MIN;
 			await daemon.sweep();
 			expect(openAll()).toBe(0);
-			await daemon.sweep();
-			expect(warnings("자동 후속이 1분 안에 안 왔습니다")).toHaveLength(0);
-			expect(transport.calls.filter((call) => call.method === "createMessage" && call.channelId === CHANNEL)).toEqual(
-				[],
-			);
-			const [notice] = daemon.store.listDeliveries({ originKey: ORIGIN });
-			expect(notice).toMatchObject({ state: "pending", attempts: 1, threadRef: THREAD_REF });
-			expect(notice?.opRef.startsWith("notify:")).toBe(true);
-			expect(notice?.lastError).toContain("discord thread deleted");
+			await expectNoticeFailsDefinitively("자동 후속이 1분 안에 안 왔습니다");
 		});
 	});
 });
@@ -1023,8 +1011,9 @@ describe("ledger", () => {
 		const { timers } = open().followups;
 		const id = timers.arm({ ...input("반복"), cron: "*/10 * * * *", zone: "Asia/Seoul" });
 		const before = timers.open()[0];
+		const slot = T0 + 20 * MIN;
 		expect(() =>
-			timers.advancePastExpiry(id, T0 + 20 * MIN, T0 + 20 * MIN + DAY, T0 + DAY + 11 * MIN, () => {
+			timers.advancePastExpiry(id, slot, slot + DAY, T0 + DAY + 11 * MIN, () => {
 				throw new Error("SQLITE_FULL (test fault)");
 			}),
 		).toThrow("SQLITE_FULL");
@@ -1032,17 +1021,11 @@ describe("ledger", () => {
 		expect(timers.open()[0]).toMatchObject({ id, dueAt: before?.dueAt, expiresAt: before?.expiresAt });
 		// A succeeding callback moves it: the warning ran once, with the pre-move row.
 		const warned: Array<{ id: number; nextAt: number }> = [];
-		const moved = timers.advancePastExpiry(
-			id,
-			T0 + 20 * MIN,
-			T0 + 20 * MIN + DAY,
-			T0 + DAY + 11 * MIN,
-			(row, nextAt) => {
-				warned.push({ id: row.id, nextAt });
-			},
-		);
-		expect(moved).toMatchObject({ id, dueAt: T0 + 20 * MIN, expiresAt: T0 + 20 * MIN + DAY });
-		expect(warned).toEqual([{ id, nextAt: T0 + 20 * MIN }]);
+		const moved = timers.advancePastExpiry(id, slot, slot + DAY, T0 + DAY + 11 * MIN, (row, nextAt) => {
+			warned.push({ id: row.id, nextAt });
+		});
+		expect(moved).toMatchObject({ id, dueAt: slot, expiresAt: slot + DAY });
+		expect(warned).toEqual([{ id, nextAt: slot }]);
 	});
 
 	test("case 11: a schema-17 ledger opens, gains the timer columns and the due index, and its old row reads dueAt null", () => {

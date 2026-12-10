@@ -112,12 +112,13 @@ export async function countOmpModels(
 export type JudgeRole = { model: string } | { unreadable: string } | { missing: true };
 
 /**
- * `modelRoles.judge` as `omp --config <overlay> config list --json` resolves it. A read-only probe: no model is chosen
- * and no call is made (the source's rule: recommend the role, never pick or call a model). A config list that does not
- * come back (exit code, timeout, unparsable output) is `unreadable` — a missing role and an unreadable answer are
- * different lines in the report, since only the first is the owner's to set. Without an overlay the bot omp reads its
- * own global config, which is not this install's judge, so that case is `unreadable` too. A missing probe answer is
- * cross-checked against the overlay file itself (qa-z #9 — the children run with `--config <overlay>`).
+ * `modelRoles.judge` as `omp config list --json` resolves it: under `--config <overlay>` when the install has one, and
+ * from the bot omp's own global config when it does not — the children then read that same global config, so it is
+ * this install's judge. A read-only probe: no model is chosen and no call is made (the source's rule: recommend the
+ * role, never pick or call a model). A config list that does not come back (exit code, timeout, unparsable output) is
+ * `unreadable` — a missing role and an unreadable answer are different lines in the report, since only the first is
+ * the owner's to set. A missing probe answer is cross-checked against the overlay file itself (qa-z #9 — the children
+ * run with `--config <overlay>`).
  */
 export async function readJudgeRole(
 	ompExecutable: string,
@@ -126,8 +127,23 @@ export async function readJudgeRole(
 	ompProfile?: string,
 	base: Record<string, string | undefined> = process.env,
 ): Promise<JudgeRole> {
-	if (overlayConfig === undefined) return { unreadable: "no ompConfigOverlay for this install" };
-	const args = ["--config", overlayConfig, "config", "list", "--json"];
+	if (overlayConfig === undefined) {
+		// No overlay: the bot children read omp's global config, so that is the effective role. Same probe, no `--config`.
+		return await probeJudgeRole(ompExecutable, [], timeoutMs, ompProfile, base, undefined);
+	}
+	return await probeJudgeRole(ompExecutable, ["--config", overlayConfig], timeoutMs, ompProfile, base, overlayConfig);
+}
+
+/** The `config list --json` probe behind `readJudgeRole`, with the args the caller's install needs. */
+async function probeJudgeRole(
+	ompExecutable: string,
+	leadingArgs: string[],
+	timeoutMs: number,
+	ompProfile: string | undefined,
+	base: Record<string, string | undefined>,
+	overlayConfig: string | undefined,
+): Promise<JudgeRole> {
+	const args = [...leadingArgs, "config", "list", "--json"];
 	const probe = await probeOmp(ompExecutable, args, timeoutMs, ompProfile, base);
 	if ("failure" in probe) return { unreadable: probe.failure };
 	if (probe.code !== 0) return { unreadable: `omp config list exited ${probe.code}` };
@@ -144,7 +160,7 @@ export async function readJudgeRole(
 	const judge = typeof roles === "object" && roles !== null ? (roles as Record<string, unknown>).judge : undefined;
 	if (typeof judge === "string" && judge.trim() !== "") return { model: judge };
 	// qa-z #9: the probe does not always merge the overlay — the file itself is checked as the effective role.
-	const fromOverlay = overlayJudgeRole(overlayConfig);
+	const fromOverlay = overlayConfig === undefined ? undefined : overlayJudgeRole(overlayConfig);
 	return fromOverlay === undefined ? { missing: true } : { model: fromOverlay };
 }
 

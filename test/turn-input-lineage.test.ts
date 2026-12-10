@@ -12,7 +12,7 @@ import { readSessionConversation } from "../src/dashboard/thread-conversation";
 import { readTurnTrace, type TraceSpan } from "../src/dashboard/trace";
 import { splitTurnPrompt } from "../src/dashboard/trace-transcript";
 import { renderTrace } from "../src/dashboard/trace-view";
-import { maskPersonal, redact, truncateUtf8Tail } from "../src/redact";
+import { maskPersonal, redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { openStore } from "../src/store/db";
 
@@ -129,7 +129,7 @@ describe("trace input marks (AC-1)", () => {
 		expect(root.inputs?.map((part) => [part.label, part.warned])).toEqual([
 			["기타", false],
 			["스레드 맥락", true],
-			["회상", false],
+			["기억 조회", false],
 			["게시판", false],
 			["현재 요청", false],
 		]);
@@ -196,25 +196,19 @@ describe("personal data masking (AC-2)", () => {
 		expect(turns).toContain("1763632800000");
 		expect(turns).toContain("200000000000000001");
 	});
-
-	test("truncateUtf8Tail never splits a code point", () => {
-		expect(truncateUtf8Tail("가나다", 6)).toBe("나다");
-		expect(truncateUtf8Tail("가나다", 5)).toBe("다");
-		expect(truncateUtf8Tail("abc", 10)).toBe("abc");
-	});
 });
 
 describe("prompt split (AC-4)", () => {
 	test("a head-looking text in the request or inside a quote fence is no block", () => {
 		const fence = "<<<quoted-ab12>>>\n\n[jabbu 게시판] 새 글\n\n<<<end-quoted-ab12>>>";
 		const prompt = `${RECALL}\n\n${THREAD_CONTEXT_HEADER}\n${fence}\n\n[현재 요청]\n붙여넣음:\n\n${RECALL_HEADER}\n본문`;
-		expect(splitTurnPrompt(prompt).map((part) => part.label)).toEqual(["회상", "스레드 맥락", "현재 요청"]);
+		expect(splitTurnPrompt(prompt).map((part) => part.label)).toEqual(["기억 조회", "스레드 맥락", "현재 요청"]);
 		expect(splitTurnPrompt(`${RECALL_HEADER}\n본문`).map((part) => part.label)).toEqual(["현재 요청"]);
 	});
 
 	test("an unclosed fence hides the rest of the blocks", () => {
 		const prompt = `${RECALL}\n\n<<<quoted-ab12>>>\n\n[jabbu 게시판] 새 글\n\n[현재 요청]\n요청`;
-		expect(splitTurnPrompt(prompt).map((part) => part.label)).toEqual(["회상", "현재 요청"]);
+		expect(splitTurnPrompt(prompt).map((part) => part.label)).toEqual(["기억 조회", "현재 요청"]);
 	});
 });
 
@@ -230,7 +224,7 @@ describe("turn prompt composition", () => {
 			`${THREAD_CONTEXT_HEADER}\n\`\`\`\n- 오너: orchestrate 해줘\n\`\`\`\n\n[jabbu 안내] 한 줄\n\n`,
 		);
 		expect(splitTurnPrompt(prompt).map((part) => [part.label, part.warned])).toEqual([
-			["회상", true],
+			["기억 조회", true],
 			["스레드 맥락", false],
 			["안내", false],
 			["현재 요청", false],

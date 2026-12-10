@@ -13,15 +13,15 @@ describe("pathRiskFloor", () => {
 			floor: "L3",
 			hits: ["src/safety/approval.ts"],
 		});
-		expect(pathRiskFloor(["src/core/mailbox-park.ts", "src/web/auth.ts"])).toEqual({
+		expect(pathRiskFloor(["src/core/mailbox-park.ts", "src/release/leak-check.ts"])).toEqual({
 			floor: "L4",
-			hits: ["src/web/auth.ts"],
+			hits: ["src/release/leak-check.ts"],
 		});
 	});
 
 	test("every file the mailbox and landing TLA+ models cover is protected, and every listed file exists", () => {
 		for (const path of [...COVERED, ...LAND_COVERED]) expect(pathRiskFloor([path]).floor).not.toBe("L0");
-		const listed = ["src/release/leak-check.ts", "src/web/auth.ts", "src/store/schema-version.ts", "src/redact.ts"];
+		const listed = ["src/release/leak-check.ts", "src/store/schema-version.ts", "src/redact.ts"];
 		for (const path of listed) expect(existsSync(join(ROOT, path))).toBe(true);
 	});
 });
@@ -44,7 +44,7 @@ describe("raisedLaneRisk and pathFloorBlockers", () => {
 	test("raise only above the lane's risk (an unrated lane at its default)", () => {
 		expect(raisedLaneRisk("L1", "L3", ["src/redact.ts"])).toEqual({ risk: "L3", riskRaisedBy: ["src/redact.ts"] });
 		expect(raisedLaneRisk(undefined, "L3", ["src/redact.ts"])).toBeUndefined();
-		expect(raisedLaneRisk("L4", "L3", ["src/web/auth.ts"])).toBeUndefined();
+		expect(raisedLaneRisk("L4", "L3", ["src/release/leak-check.ts"])).toBeUndefined();
 	});
 
 	test("a task registered below its branch's floor is held; at it, not", () => {

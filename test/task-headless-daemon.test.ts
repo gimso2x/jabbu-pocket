@@ -2,7 +2,6 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DiscordCallError } from "../src/channel/discord-errors";
 import { isTaskOrigin, taskOriginKey } from "../src/core/origin-prefixes";
 import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
@@ -251,12 +250,31 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 				inboundOf(rig, origin).every((r) => r.state === "answered"),
 		);
 	const sweepLines = (rig: Rig, event: string) => rig.lines.filter((l) => l.includes(`event=${event} `));
-
-	test("AC-2 sweeper status: a worker in a turn is working — the 30-minute reminder is deferred and nothing reaches the child", async () => {
+	interface Started {
+		rig: Rig;
+		row: TaskRow;
+		/** The task origin of the row's worker child. */
+		origin: string;
+	}
+	/** A registered task on a held daemon whose worker child is still in its start turn. */
+	async function midStartTurn(): Promise<Started> {
 		const rig = await boot({ hold: true });
 		const row = await rig.register();
 		const origin = taskOriginKey(row.agent);
 		await rig.until(() => received(rig, origin).length === 1);
+		return { rig, row, origin };
+	}
+	/** A registered task whose worker answered `answer` to its start turn and is idle again. */
+	async function afterStartTurn(answer: string): Promise<Started> {
+		const rig = await boot({ respond: () => answer });
+		const row = await rig.register();
+		const origin = taskOriginKey(row.agent);
+		await startTurnEnded(rig, origin);
+		return { rig, row, origin };
+	}
+
+	test("AC-2 sweeper status: a worker in a turn is working — the 30-minute reminder is deferred and nothing reaches the child", async () => {
+		const { rig, row, origin } = await midStartTurn();
 		rig.advance(31 * 60_000);
 		await rig.daemon.sweepTasks();
 		expect(sweepLines(rig, "task_remind_deferred")).toHaveLength(1);
@@ -268,10 +286,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 sweeper status: an idle worker gets the 30-minute reminder as a follow-up row on the same origin", async () => {
-		const rig = await boot({ respond: () => "단계를 진행했습니다" });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await startTurnEnded(rig, origin);
+		const { rig, row, origin } = await afterStartTurn("단계를 진행했습니다");
 		rig.advance(31 * 60_000);
 		await rig.daemon.sweepTasks();
 		await rig.until(() => received(rig, origin).length === 2);
@@ -286,10 +301,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 sweeper status: an origin that is gone is LOST — one notice, no reminder to any child", async () => {
-		const rig = await boot({ respond: () => "끝" });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await startTurnEnded(rig, origin);
+		const { rig, row, origin } = await afterStartTurn("끝");
 		const db = new Database(join(home.dir, "jabbu.db"));
 		try {
 			db.run("DELETE FROM inbound WHERE origin_key = ?", [origin]);
@@ -306,10 +318,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 sweeper status: PROGRESS.md status blocked moves the headless task to blocked", async () => {
-		const rig = await boot({ respond: () => "막혔습니다" });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await startTurnEnded(rig, origin);
+		const { rig, row } = await afterStartTurn("막혔습니다");
 		const progress = join(row.docsDir, "PROGRESS.md");
 		const text = readFileSync(progress, "utf8");
 		expect(text).toContain("status: working");
@@ -327,10 +336,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 follow-up: taskSpec:{id} resumes the task as one more row on the same origin and the same child", async () => {
-		const rig = await boot({ respond: () => "받았습니다" });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await startTurnEnded(rig, origin);
+		const { rig, row, origin } = await afterStartTurn("받았습니다");
 		const reply = await rig.dispatch({ taskSpec: { id: row.taskId }, task: "AC-2부터 이어서 해" });
 		expect(reply).toContain("재개 프롬프트를 보냈습니다");
 		await rig.until(() => received(rig, origin).length === 2);
@@ -343,10 +349,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 follow-up and progress: {mode:'worker', name, task} steers the child; {mode:'worker', name} returns the session's last answer and the ▸ T-… summary line", async () => {
-		const rig = await boot({ hold: true });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await rig.until(() => received(rig, origin).length === 1);
+		const { rig, row, origin } = await midStartTurn();
 		// A turn is running: the follow-up becomes a steer of that turn, on the same origin.
 		const sent = await rig.dispatch({ mode: "worker", name: row.agent, task: "테스트도 추가해" });
 		expect(sent).toContain(`진행 확인: jabbu_dispatch {mode:"worker", name:"${row.agent}"}`);
@@ -369,10 +372,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 owner stop: pause aborts the child's turn and holds queued rows; resume releases them", async () => {
-		const rig = await boot({ hold: true });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await rig.until(() => received(rig, origin).length === 1);
+		const { rig, row, origin } = await midStartTurn();
 		const driver = rig.drivers.get(origin);
 		const paused = await rig.daemon.controlTask(row.taskId, "pause");
 		expect(paused.ok).toBe(true);
@@ -404,10 +404,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 close: `tasks close` (IPC tasks_sync) stops an idle worker once, herdr never runs", async () => {
-		const rig = await boot({ respond: () => "끝" });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await startTurnEnded(rig, origin);
+		const { rig, row, origin } = await afterStartTurn("끝");
 		const driver = rig.drivers.get(origin);
 		expect(driver?.stops).toBe(0);
 		rig.daemon.store.tasks.transition(row.taskId, "done", "human", "close");
@@ -418,10 +415,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-2 close: closing a worker that is mid-turn does not cut the turn; the child stops when the turn ends", async () => {
-		const rig = await boot({ hold: true });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await rig.until(() => received(rig, origin).length === 1);
+		const { rig, row, origin } = await midStartTurn();
 		const driver = rig.drivers.get(origin);
 		rig.daemon.store.tasks.transition(row.taskId, "cancelled", "human", "close");
 		expect(await callDaemon(rig.daemon.socketPath, { op: "tasks_sync", id: row.taskId })).toMatchObject({ ok: true });
@@ -460,10 +454,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	}
 
 	test("AC-4: a worker cut mid-turn by a planned restart resumes in the same session file, with one cut- row and the continue prompt once", async () => {
-		const first = await boot({ hold: true });
-		const row = await first.register();
-		const origin = taskOriginKey(row.agent);
-		await first.until(() => received(first, origin).length === 1);
+		const { rig: first, row, origin } = await midStartTurn();
 		const sessionDir = first.daemon.store.getOrigin(origin)?.sessionDir ?? "";
 		const sessionId = sessions.sessions.get(sessionDir)?.sessionId;
 		expect(sessionId).toBeDefined();
@@ -490,10 +481,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 
 	for (const closed of ["done", "cancelled"] as const) {
 		test(`AC-4: a ${closed} task's cut turn is not resumed — no cut- row, no child, no notice`, async () => {
-			const first = await boot({ hold: true });
-			const row = await first.register();
-			const origin = taskOriginKey(row.agent);
-			await first.until(() => received(first, origin).length === 1);
+			const { rig: first, row, origin } = await midStartTurn();
 			await cutAndStop(first, () => first.daemon.store.tasks.transition(row.taskId, closed, "human", "close"));
 
 			const second = await boot({ respond: () => "이어서" });
@@ -510,10 +498,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	}
 
 	test("AC-4: a frozen bot holds the resume prompt; the first sweep after the unfreeze sends it once", async () => {
-		const first = await boot({ hold: true });
-		const row = await first.register();
-		const origin = taskOriginKey(row.agent);
-		await first.until(() => received(first, origin).length === 1);
+		const { rig: first, row, origin } = await midStartTurn();
 		await cutAndStop(first);
 
 		const realNow = Date.now;
@@ -549,10 +534,7 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-4: the answer of a task turn leaves no delivery row — the text is dropped with one log line", async () => {
-		const rig = await boot({ respond: () => "구현 결과를 길게 설명하는 답" });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await startTurnEnded(rig, origin);
+		const { rig, origin } = await afterStartTurn("구현 결과를 길게 설명하는 답");
 		expect(inboundOf(rig, origin)[0]?.state).toBe("answered");
 		expect(rig.daemon.store.listDeliveries({ originKey: origin })).toEqual([]);
 		expect(rig.lines.filter((l) => l.includes("event=task_turn_output_dropped"))).toHaveLength(1);
@@ -560,199 +542,12 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 	});
 
 	test("AC-4: a failed task turn leaves no delivery row and no failure notice in any chat", async () => {
-		const rig = await boot({ hold: true });
-		const row = await rig.register();
-		const origin = taskOriginKey(row.agent);
-		await rig.until(() => received(rig, origin).length === 1);
+		const { rig, origin } = await midStartTurn();
 		rig.drivers.get(origin)?.crash(1);
 		await rig.until(() => rig.lines.some((l) => l.includes("event=turn_failed")));
 		expect(inboundOf(rig, origin)[0]?.state).toBe("failed_notified");
 		expect(rig.daemon.store.listDeliveries({ originKey: origin })).toEqual([]);
 		expect(rig.transport.posts((text) => text.includes("[turn failed]"))).toEqual([]);
 		expect(rig.herdrCalls).toEqual([]);
-	});
-
-	describe("dashboard 작업 내역 (IPC task_followup · tasks_pause/resume source web)", () => {
-		type Answer = { ok: boolean; text?: string; error?: string; paused?: boolean };
-		const ipc = (rig: Rig, request: Record<string, unknown>) =>
-			callDaemon(rig.daemon.socketPath, request) as Promise<Answer>;
-		/** The newest kept prompt preview of `agent` (`herdr_prompts`, what the dashboard's 마지막 지시 shows). */
-		const lastPreview = (agent: string): string | undefined => {
-			const db = new Database(join(home.dir, "jabbu.db"), { readonly: true });
-			try {
-				return db
-					.query<{ preview: string }, [string]>(
-						"SELECT preview FROM herdr_prompts WHERE agent = ? ORDER BY id DESC LIMIT 1",
-					)
-					.get(agent)?.preview;
-			} finally {
-				db.close();
-			}
-		};
-
-		test("AC-2·AC-4: a web follow-up mid-turn steers the child through followupTask; the record preview starts '[웹] ' and the thread gets the redacted first 80 characters", async () => {
-			const rig = await boot({ hold: true });
-			const row = await rig.register();
-			const origin = taskOriginKey(row.agent);
-			await rig.until(() => received(rig, origin).length === 1);
-			const text = `토큰 xoxb-TEST-0 은 빼고\n${"가".repeat(100)}`;
-			const answer = await ipc(rig, { op: "task_followup", id: row.taskId, text });
-			expect(answer.ok).toBe(true);
-			expect(answer.text).toContain(`후속 지시를 ${row.agent}에 전달했습니다`);
-			await rig.until(() => received(rig, origin).length === 2);
-			expect(received(rig, origin)[1]).toStartWith("steer:토큰");
-			expect(inboundOf(rig, origin).map((r) => r.platformMessageId.split(":")[2])).toEqual(["start", "followup"]);
-			expect(sweepLines(rig, "dispatch_prompted").at(-1)).toContain("source=web");
-			expect(lastPreview(row.agent)).toStartWith("[웹] ");
-			const lead = `🌐 웹에서 ${row.taskId} 지시 넣음: `;
-			await rig.transport.waitForPosts((t) => t.startsWith(lead));
-			const [notice] = rig.transport.posts((t) => t.startsWith(lead));
-			const quoted = (notice?.content ?? "").slice(lead.length);
-			expect(quoted).toBe(redact(text).replace(/\s+/g, " ").trim().slice(0, 80));
-			expect(quoted).not.toContain("xoxb-TEST-0");
-			expect(rig.herdrCalls).toEqual([]);
-		});
-
-		test("a web follow-up cut at 80 characters inside an emoji drops only the orphaned half in the thread notice", async () => {
-			const rig = await boot({ hold: true });
-			const row = await rig.register();
-			const origin = taskOriginKey(row.agent);
-			await rig.until(() => received(rig, origin).length === 1);
-			const answer = await ipc(rig, { op: "task_followup", id: row.taskId, text: `${"가".repeat(79)}😀 끝` });
-			expect(answer.ok).toBe(true);
-			const lead = `🌐 웹에서 ${row.taskId} 지시 넣음: `;
-			await rig.transport.waitForPosts((t) => t.startsWith(lead));
-			const [notice] = rig.transport.posts((t) => t.startsWith(lead));
-			const quoted = (notice?.content ?? "").slice(lead.length);
-			expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(quoted)).toBe(false);
-			expect(quoted).toBe("가".repeat(79));
-		});
-
-		test("AC-2·AC-3·AC-4: a web pause holds the task (source=web logged, thread told); a web follow-up then lifts the hold and goes in", async () => {
-			const rig = await boot({ hold: true });
-			const row = await rig.register();
-			const origin = taskOriginKey(row.agent);
-			await rig.until(() => received(rig, origin).length === 1);
-			const paused = await ipc(rig, { op: "tasks_pause", id: row.taskId, source: "web" });
-			expect(paused.ok).toBe(true);
-			expect(paused.paused).toBe(true);
-			expect(paused.text).toStartWith(`⏸ ${row.taskId} 멈췄습니다`);
-			expect(rig.daemon.store.tasks.isPaused(rig.daemon.store.tasks.require(row.taskId))).toBe(true);
-			expect(sweepLines(rig, "task_paused")[0]).toContain("source=web");
-			expect(sweepLines(rig, "task_interrupt")[0]).toContain("confirmed=true");
-			expect(sweepLines(rig, "task_interrupt")[0]).toContain("source=web");
-			await rig.transport.waitForPosts((t) => t === `🌐 웹에서 ${row.taskId} 멈춤`);
-			const sent = await ipc(rig, { op: "task_followup", id: row.taskId, text: "멈춘 뒤 이어서 해" });
-			expect(sent.ok).toBe(true);
-			expect(rig.daemon.store.tasks.isPaused(rig.daemon.store.tasks.require(row.taskId))).toBe(false);
-			await rig.until(() => received(rig, origin).some((c) => c.includes("멈춘 뒤 이어서 해")));
-		});
-
-		test("AC-3·AC-4: a web resume goes through controlTask (hold lifted, source=web, thread told); a chat pause logs no source", async () => {
-			const rig = await boot({ respond: () => "받았습니다" });
-			const row = await rig.register();
-			const origin = taskOriginKey(row.agent);
-			await startTurnEnded(rig, origin);
-			// The idle worker: the pause's answer still says the turn was stopped (nothing ran), not a bare sweep hold.
-			const paused = await ipc(rig, { op: "tasks_pause", id: row.taskId });
-			expect(paused.text).toStartWith(`⏸ ${row.taskId} 멈췄습니다`);
-			expect(paused.text).toContain("턴을 멈췄습니다(헤드리스)");
-			expect(sweepLines(rig, "task_paused")[0]).not.toContain("source=");
-			const resumed = await ipc(rig, { op: "tasks_resume", id: row.taskId, source: "web" });
-			expect(resumed).toMatchObject({ ok: true, paused: false });
-			expect(resumed.text).toStartWith(`▶ ${row.taskId} 재개했습니다`);
-			expect(rig.daemon.store.tasks.isPaused(rig.daemon.store.tasks.require(row.taskId))).toBe(false);
-			expect(sweepLines(rig, "task_resumed")[0]).toContain("source=web");
-			await rig.transport.waitForPosts((t) => t === `🌐 웹에서 ${row.taskId} 재개`);
-			// A second resume changes nothing: answered, but the thread is not told again.
-			expect((await ipc(rig, { op: "tasks_resume", id: row.taskId, source: "web" })).text).toContain(
-				"멈춘 상태가 아닙니다",
-			);
-			expect(rig.transport.posts((t) => t === `🌐 웹에서 ${row.taskId} 재개`)).toHaveLength(1);
-		});
-
-		test("AC-3: a web pause of a task that is not working or blocked is refused; nothing is held or told", async () => {
-			const rig = await boot({ respond: () => "받았습니다" });
-			const row = await rig.register();
-			await startTurnEnded(rig, taskOriginKey(row.agent));
-			rig.daemon.store.tasks.transition(row.taskId, "review", "bot");
-			const answer = await ipc(rig, { op: "tasks_pause", id: row.taskId, source: "web" });
-			expect(answer).toMatchObject({ ok: false, error: "task_control_refused" });
-			expect(answer.text).toContain("working·blocked만 멈춥니다");
-			expect(rig.daemon.store.tasks.isPaused(rig.daemon.store.tasks.require(row.taskId))).toBe(false);
-			expect(rig.transport.posts((t) => t.startsWith("🌐"))).toEqual([]);
-		});
-
-		test("AC-2: empty, blank, control-character, over-64KB, unknown, closed and herdr follow-ups are refused before any row", async () => {
-			const rig = await boot({ respond: () => "받았습니다" });
-			const row = await rig.register();
-			const origin = taskOriginKey(row.agent);
-			await startTurnEnded(rig, origin);
-			const refuse = async (request: Record<string, unknown>, error: string) =>
-				expect(await ipc(rig, { op: "task_followup", ...request })).toMatchObject({ ok: false, error });
-			await refuse({ id: row.taskId, text: "" }, "empty_text");
-			await refuse({ id: row.taskId, text: " \n\t " }, "empty_text");
-			await refuse({ id: row.taskId }, "empty_text");
-			await refuse({ id: row.taskId, text: "하나\u0007둘" }, "control_chars");
-			await refuse({ id: row.taskId, text: "하나\r\n둘" }, "control_chars");
-			await refuse({ id: row.taskId, text: "x".repeat(64 * 1024 + 1) }, "text_too_long");
-			await refuse({ id: "T-20990101-01", text: "이어서" }, "task_not_found");
-			const herdr = rig.daemon.store.tasks.register({
-				title: "herdr 작업",
-				risk: "L1",
-				originKey: DM,
-				threadRef: THREAD,
-				host: null,
-				repo: rig.repo,
-				acceptance: [],
-			});
-			await refuse({ id: herdr.taskId, text: "이어서" }, "herdr_task");
-			expect(await ipc(rig, { op: "tasks_pause", id: herdr.taskId, source: "web" })).toMatchObject({
-				ok: false,
-				error: "herdr_task",
-			});
-			rig.daemon.store.tasks.transition(row.taskId, "done", "human", "close");
-			await refuse({ id: row.taskId, text: "이어서" }, "task_closed");
-			expect(inboundOf(rig, origin)).toHaveLength(1);
-			expect(rig.transport.posts((t) => t.startsWith("🌐"))).toEqual([]);
-			expect(rig.herdrCalls).toEqual([]);
-		});
-
-		test("AC-4: a failed thread notice changes neither the answer nor the follow-up", async () => {
-			const rig = await boot({ hold: true });
-			const row = await rig.register();
-			const origin = taskOriginKey(row.agent);
-			await rig.until(() => received(rig, origin).length === 1);
-			rig.transport.failNext.createMessage = [new DiscordCallError("definitive", "discord_http_403", 403, 50001)];
-			const answer = await ipc(rig, { op: "task_followup", id: row.taskId, text: "알림 실패여도 넣어" });
-			expect(answer.ok).toBe(true);
-			expect(answer.text).toContain(`후속 지시를 ${row.agent}에 전달했습니다`);
-			await rig.until(() => sweepLines(rig, "task_web_notice_failed").length === 1);
-			await rig.until(() => received(rig, origin).length === 2);
-			expect(received(rig, origin)[1]).toBe("steer:알림 실패여도 넣어");
-		});
-
-		test("AC-2: while frozen a web follow-up is kept pending and the answer says it waits", async () => {
-			const realNow = Date.now;
-			let probeNow = realNow();
-			Date.now = () => probeNow; // the freeze probe captures Date.now at construction: a fake crosses its cache window
-			try {
-				const rig = await boot({ respond: () => "받았습니다" });
-				const row = await rig.register();
-				const origin = taskOriginKey(row.agent);
-				await startTurnEnded(rig, origin);
-				writeFreeze(home.dir, { reason: "hold", by: "cli", now: probeNow });
-				probeNow += 3_000;
-				const answer = await ipc(rig, { op: "task_followup", id: row.taskId, text: "동결 중 지시" });
-				expect(answer.ok).toBe(true);
-				expect(answer.text).toContain("동결 중이라 대기합니다");
-				const followup = inboundOf(rig, origin).find((r) => r.platformMessageId.includes(":followup:"));
-				expect(followup?.state).toBe("pending");
-				expect(received(rig, origin)).toHaveLength(1);
-				clearFreeze(home.dir);
-			} finally {
-				Date.now = realNow;
-			}
-		});
 	});
 });

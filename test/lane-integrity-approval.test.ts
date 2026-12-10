@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { parseThreadRef } from "../src/core/normalize";
 import { type IntegrityRefusal, LaneDiffUnavailable } from "../src/lanes/integrity";
 import {
 	type IntegrityReaders,
@@ -9,25 +8,32 @@ import {
 	refusalFingerprint,
 } from "../src/lanes/integrity-approval";
 import { CLAIM_GRACE_MS, OVERLAP_REPLY } from "../src/lanes/manager-constants";
-import type { LaneRequestOutcome } from "../src/lanes/manager-types";
+import type { LaneManagerDeps, LaneRequestOutcome } from "../src/lanes/manager-types";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
+import type { ApprovalOrigin } from "../src/safety/choice-types";
 import type { LaneRow } from "../src/store/lane-rows";
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
-import { git, makeRepo } from "./helpers/git-fixtures";
+import { commitIn, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, type LaneHarnessExtra, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+
+/** What a lane card asks the approval surface. */
+type ApprovalRequest = Parameters<NonNullable<LaneManagerDeps["requestApproval"]>>[0];
 
 const CHECK_SLOW = 'bun test가 통과한다 [check: command ["sh","-c","exit 0 # slow"]]';
 const SLOW = "exit 0 # slow";
 
 let home: TestHome;
 let repos: string[];
+let harnesses: LaneHarness[];
 
 beforeEach(() => {
 	home = makeHome("jabbu-lane-approval-home-");
 	repos = [];
+	harnesses = [];
 });
 afterEach(() => {
+	for (const h of harnesses) h.close();
 	home.remove();
 	for (const repo of repos) removeRepoAndWorktrees(repo);
 });
@@ -44,8 +50,11 @@ function judge(excerpt = "a.txt: TODO") {
 	return { current, integrity: () => current.refusals };
 }
 
-/** Host ops whose slow check times out while `slow.timedOut` is set; others run for real. */
-function slowOps() {
+/**
+ * A lane with a slow check (`ops` time it out while `slow.timedOut` is set; other checks run for real) whose first
+ * claim the timeout left pending (`done-claimed`).
+ */
+async function timedOutClaim(extra: LaneHarnessExtra) {
 	const real = createTaskHostOps();
 	const slow = { timedOut: false };
 	const ops: TaskHostOps = {
@@ -55,19 +64,24 @@ function slowOps() {
 			return slow.timedOut ? { code: null, output: "", timedOut: true } : { code: 0, output: "", timedOut: false };
 		},
 	};
-	return { ops, slow };
+	const h = harness({ ...extra, hostOps: ops });
+	const lane = await startLane(h, [CHECK_SLOW]);
+	slow.timedOut = true;
+	await claimSettled(h, lane);
+	return { ops, slow, h, lane };
 }
 
 /** An approval surface that answers from `answers` in order and records each card. */
 function cards(...answers: Array<"approved" | "denied" | "timeout">) {
 	const asked: string[] = [];
+	const where: Array<{ channel: string; origin: ApprovalOrigin }> = [];
 	return {
 		asked,
-		approvals: {
-			request: (_channel: string, summary: string) => {
-				asked.push(summary);
-				return Promise.resolve(answers[asked.length - 1] ?? "timeout");
-			},
+		where,
+		requestApproval: ({ channel, summary, origin }: ApprovalRequest) => {
+			asked.push(summary);
+			where.push({ channel, origin });
+			return Promise.resolve(answers[asked.length - 1] ?? "timeout");
 		},
 	};
 }
@@ -85,15 +99,13 @@ function heldCards() {
 		asked,
 		cardArrived: (i: number) => slot(i).promise,
 		answer: (i: number, verdict: "approved" | "denied" | "timeout") => waiting[i]?.resolve(verdict),
-		approvals: {
-			request: (_channel: string, summary: string) => {
-				const i = asked.length;
-				asked.push(summary);
-				const wait = Promise.withResolvers<"approved" | "denied" | "timeout">();
-				waiting.push(wait);
-				slot(i).resolve();
-				return wait.promise;
-			},
+		requestApproval: ({ summary }: ApprovalRequest) => {
+			const i = asked.length;
+			asked.push(summary);
+			const wait = Promise.withResolvers<"approved" | "denied" | "timeout">();
+			waiting.push(wait);
+			slot(i).resolve();
+			return wait.promise;
 		},
 	};
 }
@@ -111,33 +123,68 @@ class AbortHookDriver extends FakeOmpDriver {
 	}
 }
 
-function commitIn(worktree: string, ...files: string[]): string {
-	for (const file of files) writeFileSync(join(worktree, file), `${file} ${Math.random()}\n`);
-	git(worktree, "add", "--", ...files);
-	git(worktree, "commit", "-q", "-m", `add ${files.join(" ")}`);
-	return git(worktree, "rev-parse", "HEAD");
+/** A lane harness on the test home, closed after the test. */
+function harness(extra: LaneHarnessExtra): LaneHarness {
+	const h = laneHarness(home.dir, extra);
+	harnesses.push(h);
+	return h;
 }
 
+/** A started lane on a fresh repo whose worktree holds one commit of work (`a.txt`). */
 async function startLane(h: LaneHarness, acceptance: string[] = []): Promise<LaneRow> {
 	const repo = makeRepo(repos);
 	const lane = await h.manager.start({ title: "approved once", cwd: repo, channel: CHANNEL, acceptance, risk: "L2" });
 	await h.settle();
+	commitIn(lane.cwd, "a.txt");
 	return lane;
+}
+
+/** A started lane whose claims `judge()` refuses; `extra` adds the approval surface and other seams. */
+async function judgedLane(extra: LaneHarnessExtra = {}) {
+	const j = judge();
+	const h = harness({ integrity: j.integrity, ...extra });
+	return { j, h, lane: await startLane(h) };
+}
+
+/** A judged lane claimed once (settled), the owner's cards answering `verdicts` in order. */
+async function claimedWith(...verdicts: Array<"approved" | "denied" | "timeout">) {
+	const answers = cards(...verdicts);
+	const { j, h, lane } = await judgedLane({ requestApproval: answers.requestApproval });
+	await claimSettled(h, lane);
+	return { j, answers, h, lane };
+}
+
+/** A judged lane whose first claim (`first`) waits on its card: `held.answer(0, …)` settles it. */
+async function heldClaim() {
+	const held = heldCards();
+	const { h, lane } = await judgedLane({ requestApproval: held.requestApproval });
+	const first = claim(h, lane);
+	await held.cardArrived(0);
+	return { held, h, lane, first };
 }
 
 const claim = (h: LaneHarness, lane: LaneRow) =>
 	h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "완료" });
-const harness = (extra: LaneHarnessExtra) => laneHarness(home.dir, extra);
+
+/** Claims the lane done and waits until the manager handled everything the claim started. */
+async function claimSettled(h: LaneHarness, lane: LaneRow): Promise<void> {
+	await claim(h, lane);
+	await h.settle();
+}
+
+/** Moves the clock `ms` (a claim's grace by default) and settles one manager tick. */
+async function tickAfter(h: LaneHarness, ms = CLAIM_GRACE_MS): Promise<void> {
+	h.advance(ms);
+	await h.manager.tick();
+	await h.settle();
+}
+
+/** Everything the lane's omp child was sent: steers, then prompts. */
+const sentTo = (h: LaneHarness, lane: LaneRow) => [...h.steers(lane.originKey), ...h.prompts(lane.originKey)];
 
 describe("an approved integrity verdict is not asked again (T-20261124-03 AC-1)", () => {
 	test("a re-claim of the same commit while the first card waits: one card, and the lane closes", async () => {
-		const j = judge();
-		const held = heldCards();
-		const h = harness({ integrity: j.integrity, approvals: held.approvals });
-		const lane = await startLane(h);
-		commitIn(lane.cwd, "a.txt");
-		const first = claim(h, lane);
-		await held.cardArrived(0);
+		const { held, h, lane, first } = await heldClaim();
 		h.advance(5_000);
 		expect(await claim(h, lane)).toBe(OVERLAP_REPLY);
 
@@ -148,19 +195,12 @@ describe("an approved integrity verdict is not asked again (T-20261124-03 AC-1)"
 		expect(held.asked).toHaveLength(1);
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
 		expect(h.logs.some((line) => line.includes("lane_integrity_approval_reused"))).toBe(true);
-		h.close();
 	});
 
 	test("the same commit with another verdict (different fingerprint) is asked again", async () => {
 		const j = judge("a.txt: TODO one");
-		const slow = slowOps();
 		const answers = cards("approved", "approved");
-		const h = harness({ integrity: j.integrity, approvals: answers.approvals, hostOps: slow.ops });
-		const lane = await startLane(h, [CHECK_SLOW]);
-		commitIn(lane.cwd, "a.txt");
-		slow.slow.timedOut = true;
-		await claim(h, lane);
-		await h.settle();
+		const { slow, h, lane } = await timedOutClaim({ integrity: j.integrity, requestApproval: answers.requestApproval });
 		expect(answers.asked).toHaveLength(1);
 		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
 		expect(h.store.getLane(lane.name)?.meta.integrityApproval?.fingerprint).toBe(
@@ -168,40 +208,23 @@ describe("an approved integrity verdict is not asked again (T-20261124-03 AC-1)"
 		);
 
 		j.current.refusals = [refusalOf("a.txt: TODO two")];
-		slow.slow.timedOut = false;
-		h.advance(CLAIM_GRACE_MS);
-		await h.manager.tick();
-		await h.settle();
+		slow.timedOut = false;
+		await tickAfter(h);
 		expect(answers.asked).toHaveLength(2);
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
-		h.close();
 	});
 
 	test("denied is not remembered: the same commit claimed again is asked again", async () => {
-		const j = judge();
-		const answers = cards("denied", "approved");
-		const h = harness({ integrity: j.integrity, approvals: answers.approvals });
-		const lane = await startLane(h);
-		commitIn(lane.cwd, "a.txt");
-		await claim(h, lane);
-		await h.settle();
+		const { answers, h, lane } = await claimedWith("denied", "approved");
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
 		expect(h.store.getLane(lane.name)?.meta.integrityApproval).toBeUndefined();
-		await claim(h, lane);
-		await h.settle();
+		await claimSettled(h, lane);
 		expect(answers.asked).toHaveLength(2);
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
-		h.close();
 	});
 
 	test("the owner answered while the card waited: the later approval is not recorded, the next claim asks again", async () => {
-		const j = judge();
-		const held = heldCards();
-		const h = harness({ integrity: j.integrity, approvals: held.approvals });
-		const lane = await startLane(h);
-		commitIn(lane.cwd, "a.txt");
-		const first = claim(h, lane);
-		await held.cardArrived(0);
+		const { held, h, lane, first } = await heldClaim();
 		h.store.transitionLane(lane.name, "working", { event: "owner_reply" }, { claim: undefined });
 		held.answer(0, "approved");
 		await first;
@@ -214,17 +237,10 @@ describe("an approved integrity verdict is not asked again (T-20261124-03 AC-1)"
 		await second;
 		await h.settle();
 		expect(held.asked).toHaveLength(2);
-		h.close();
 	});
 
 	test("a close and a reopen both drop the record: the next close of the lane asks again", async () => {
-		const j = judge();
-		const answers = cards("approved", "approved");
-		const h = harness({ integrity: j.integrity, approvals: answers.approvals });
-		const lane = await startLane(h);
-		commitIn(lane.cwd, "a.txt");
-		await claim(h, lane);
-		await h.settle();
+		const { j, h, lane } = await claimedWith("approved", "approved");
 		const closed = h.store.getLane(lane.name) as LaneRow;
 		expect(closed.status).toBe("closed");
 		expect(closed.meta.integrityApproval).toBeUndefined();
@@ -237,53 +253,49 @@ describe("an approved integrity verdict is not asked again (T-20261124-03 AC-1)"
 		const reopened = h.store.getLane(lane.name) as LaneRow;
 		expect(reopened.status).toBe("working");
 		expect(reopened.meta.integrityApproval).toBeUndefined();
-		h.close();
 	});
 });
 
 describe("a recorded approval survives (T-20261124-03 AC-2)", () => {
 	test("a check that timed out and runs again after the grace: no second card", async () => {
 		const j = judge();
-		const slow = slowOps();
 		const answers = cards("approved");
-		const h = harness({ integrity: j.integrity, approvals: answers.approvals, hostOps: slow.ops });
-		const lane = await startLane(h, [CHECK_SLOW]);
-		commitIn(lane.cwd, "a.txt");
-		slow.slow.timedOut = true;
-		await claim(h, lane);
-		await h.settle();
+		const { slow, h, lane } = await timedOutClaim({ integrity: j.integrity, requestApproval: answers.requestApproval });
 		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
 
-		slow.slow.timedOut = false;
-		h.advance(CLAIM_GRACE_MS);
-		await h.manager.tick();
-		await h.settle();
+		slow.timedOut = false;
+		await tickAfter(h);
 		expect(answers.asked).toHaveLength(1);
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
-		h.close();
 	});
 
 	test("a new manager over the same store (a restart) reuses it", async () => {
 		const j = judge();
-		const slow = slowOps();
 		const answers = cards("approved");
-		const first = harness({ integrity: j.integrity, approvals: answers.approvals, hostOps: slow.ops });
-		const lane = await startLane(first, [CHECK_SLOW]);
-		commitIn(lane.cwd, "a.txt");
-		slow.slow.timedOut = true;
-		await claim(first, lane);
-		await first.settle();
+		const judged = { integrity: j.integrity, requestApproval: answers.requestApproval };
+		const { ops, slow, h: first, lane } = await timedOutClaim(judged);
 		expect(first.store.getLane(lane.name)?.meta.integrityApproval).toBeDefined();
 		first.close();
 
-		slow.slow.timedOut = false;
-		const second = harness({ integrity: j.integrity, approvals: answers.approvals, hostOps: slow.ops });
-		second.advance(CLAIM_GRACE_MS);
-		await second.manager.tick();
-		await second.settle();
+		slow.timedOut = false;
+		const second = harness({ ...judged, hostOps: ops });
+		await tickAfter(second);
 		expect(answers.asked).toHaveLength(1);
 		expect(second.store.getLane(lane.name)?.status).toBe("closed");
-		second.close();
+	});
+});
+
+describe("where the integrity card is asked", () => {
+	test("the lane's own thread is the card's origin, not the channel's main view", async () => {
+		const { answers, lane } = await claimedWith("denied");
+		const ref = parseThreadRef(lane.threadRef);
+		expect(ref).toBeDefined();
+		expect(answers.where).toEqual([
+			{
+				channel: ref?.channel ?? "",
+				origin: { originKey: lane.originKey, channel: ref?.channel ?? "", threadTs: ref?.threadTs },
+			},
+		]);
 	});
 });
 
@@ -295,31 +307,25 @@ describe("the card over the refusal cap (T-20261125-05 AC-4)", () => {
 		remedy: "복원하세요",
 	};
 
-	test("12 TODOs and a guard deletion: the card shows the guard line, 8 lines and the notice", async () => {
+	/** The card the owner is shown for a claim that `integrity` refuses. */
+	async function cardFor(integrity: () => IntegrityRefusal[]): Promise<string> {
 		const answers = cards("denied");
-		const h = harness({ integrity: () => [...todos(12), guardDeletion], approvals: answers.approvals });
-		const lane = await startLane(h);
-		commitIn(lane.cwd, "a.txt");
-		await claim(h, lane);
-		await h.settle();
-		const card = answers.asked[0] ?? "";
+		const h = harness({ integrity, requestApproval: answers.requestApproval });
+		await claimSettled(h, await startLane(h));
+		return answers.asked[0] ?? "";
+	}
+
+	test("12 TODOs and a guard deletion: the card shows the guard line, 8 lines and the notice", async () => {
+		const card = await cardFor(() => [...todos(12), guardDeletion]);
 		expect(card).toContain("guard_deletion_without_adversarial_regression: a.txt: guard");
 		expect(card.split("\n").filter((l) => l.startsWith("- "))).toHaveLength(8);
 		expect(card).toContain("8건 상한으로 나머지가 생략됐을 수 있음");
-		h.close();
 	});
 
 	test("3 TODOs: no notice line", async () => {
-		const answers = cards("denied");
-		const h = harness({ integrity: () => todos(3), approvals: answers.approvals });
-		const lane = await startLane(h);
-		commitIn(lane.cwd, "a.txt");
-		await claim(h, lane);
-		await h.settle();
-		const card = answers.asked[0] ?? "";
+		const card = await cardFor(() => todos(3));
 		expect(card.split("\n").filter((l) => l.startsWith("- "))).toHaveLength(3);
 		expect(card).not.toContain("상한");
-		h.close();
 	});
 });
 
@@ -343,16 +349,7 @@ describe("an unanswered integrity card holds the lane and is not asked again (I2
 		h.store.getLane(name)?.history.filter((e) => e.event === "integrity_unanswered") ?? [];
 	const heldNotices = (h: LaneHarness) => h.transport.posts((text) => text.includes("카드에 답이 없어 멈췄습니다"));
 
-	async function expired() {
-		const j = judge();
-		const answers = cards("timeout", "timeout");
-		const h = harness({ integrity: j.integrity, approvals: answers.approvals });
-		const lane = await startLane(h);
-		commitIn(lane.cwd, "a.txt");
-		await claim(h, lane);
-		await h.settle();
-		return { j, answers, h, lane };
-	}
+	const expired = () => claimedWith("timeout", "timeout");
 
 	test("1: an expired card pauses the lane with the code's own event, tells the worker nothing and the thread once", async () => {
 		const { answers, h, lane } = await expired();
@@ -367,17 +364,13 @@ describe("an unanswered integrity card holds the lane and is not asked again (I2
 		expect(h.prompts(lane.originKey).some((text) => text.includes("unfinished_work_marker"))).toBe(false);
 		expect(answers.asked).toHaveLength(1);
 		expect(heldNotices(h)).toHaveLength(1);
-		h.close();
 	});
 
 	test("2: ticks while held ask nothing more", async () => {
 		const { answers, h, lane } = await expired();
-		h.advance(CLAIM_GRACE_MS * 3);
-		await h.manager.tick();
-		await h.settle();
+		await tickAfter(h, CLAIM_GRACE_MS * 3);
 		expect(answers.asked).toHaveLength(1);
 		expect(h.store.getLane(lane.name)?.status).toBe("paused");
-		h.close();
 	});
 
 	test("3: the owner's `계속` returns the lane to working, voids the claim and hands the worker the fix list", async () => {
@@ -388,76 +381,43 @@ describe("an unanswered integrity card holds the lane and is not asked again (I2
 		expect(row.status).toBe("working");
 		expect(row.meta.claim).toBeUndefined();
 		expect(row.meta.pausedBy).toBeUndefined();
-		const sent = [...h.steers(lane.originKey), ...h.prompts(lane.originKey)];
-		expect(sent.some((text) => text.includes("unfinished_work_marker: 끝내세요"))).toBe(true);
-		h.close();
+		expect(sentTo(h, lane).some((text) => text.includes("unfinished_work_marker: 끝내세요"))).toBe(true);
 	});
 
 	test("4: after `계속` the same verdict is asked once more, and an unanswered second card holds the lane again", async () => {
 		const { answers, h, lane } = await expired();
 		await h.manager.resume(lane.name, "owner-message");
 		await h.settle();
-		await claim(h, lane);
-		await h.settle();
+		await claimSettled(h, lane);
 		expect(answers.asked).toHaveLength(2);
 		expect(h.store.getLane(lane.name)?.status).toBe("paused");
 		expect(unanswered(h, lane.name)).toHaveLength(2);
-		h.close();
 	});
 
 	test("5: a denied card goes back to the worker as before, without a hold", async () => {
-		const j = judge();
-		const answers = cards("denied");
-		const h = harness({ integrity: j.integrity, approvals: answers.approvals });
-		const lane = await startLane(h);
-		commitIn(lane.cwd, "a.txt");
-		await claim(h, lane);
-		await h.settle();
+		const { h, lane } = await claimedWith("denied");
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
 		expect(unanswered(h, lane.name)).toHaveLength(0);
-		expect([...h.steers(lane.originKey), ...h.prompts(lane.originKey)].some((text) => text.includes("끝내세요"))).toBe(
-			true,
-		);
-		h.close();
+		expect(sentTo(h, lane).some((text) => text.includes("끝내세요"))).toBe(true);
 	});
 
 	test("6: an approved card closes the lane and the approval is reused", async () => {
-		const j = judge();
-		const answers = cards("approved");
-		const h = harness({ integrity: j.integrity, approvals: answers.approvals });
-		const lane = await startLane(h);
-		commitIn(lane.cwd, "a.txt");
-		await claim(h, lane);
-		await h.settle();
+		const { answers, h, lane } = await claimedWith("approved");
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
 		expect(unanswered(h, lane.name)).toHaveLength(0);
 		expect(answers.asked).toHaveLength(1);
-		h.close();
 	});
 
 	test("7: without an approval surface the owner was not asked: the worker gets it back, no hold", async () => {
-		const j = judge();
-		const h = harness({ integrity: j.integrity });
-		const lane = await startLane(h);
-		commitIn(lane.cwd, "a.txt");
-		await claim(h, lane);
-		await h.settle();
+		const { h, lane } = await judgedLane();
+		await claimSettled(h, lane);
 		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
 		expect(unanswered(h, lane.name)).toHaveLength(0);
-		expect([...h.steers(lane.originKey), ...h.prompts(lane.originKey)].some((text) => text.includes("끝내세요"))).toBe(
-			true,
-		);
-		h.close();
+		expect(sentTo(h, lane).some((text) => text.includes("끝내세요"))).toBe(true);
 	});
 
 	test("9: a re-claim while the card waits and an expired card: the lane is held once, no second card", async () => {
-		const j = judge();
-		const held = heldCards();
-		const h = harness({ integrity: j.integrity, approvals: held.approvals });
-		const lane = await startLane(h);
-		commitIn(lane.cwd, "a.txt");
-		const first = claim(h, lane);
-		await held.cardArrived(0);
+		const { held, h, lane, first } = await heldClaim();
 		const claimedAt = h.store.getLane(lane.name)?.meta.claim?.claimedAt;
 		h.advance(5_000);
 		expect(await claim(h, lane)).toBe(OVERLAP_REPLY);
@@ -472,28 +432,21 @@ describe("an unanswered integrity card holds the lane and is not asked again (I2
 		expect(held.asked).toHaveLength(1);
 		expect(heldNotices(h)).toHaveLength(1);
 
-		h.advance(CLAIM_GRACE_MS * 3);
-		await h.manager.tick();
-		await h.settle();
+		await tickAfter(h, CLAIM_GRACE_MS * 3);
 		expect(h.store.getLane(lane.name)?.status).toBe("paused");
 		expect(held.asked).toHaveLength(1);
 		expect(heldNotices(h)).toHaveLength(1);
-		h.close();
 	});
 
 	test("13: the owner's `계속` lands while the hold stops the turn: the lane is not held and no 멈췄습니다 notice goes out", async () => {
-		const j = judge();
 		const answers = cards("timeout");
 		const sessions = new FakeSessionStore();
 		const onAbort: { run?: () => void } = {};
-		const h = harness({
-			integrity: j.integrity,
-			approvals: answers.approvals,
+		const { h, lane } = await judgedLane({
+			requestApproval: answers.requestApproval,
 			driver: (_origin, sessionDir) =>
 				new AbortHookDriver({ sessionDir, store: sessions, holdTurns: true }, () => onAbort.run?.()),
 		});
-		const lane = await startLane(h);
-		commitIn(lane.cwd, "a.txt");
 		// The hold's own abort of the lane turn is the moment the owner's resume arrives (once).
 		let resumed: Promise<LaneRequestOutcome> | undefined;
 		onAbort.run = () => {
@@ -508,17 +461,10 @@ describe("an unanswered integrity card holds the lane and is not asked again (I2
 		expect(unanswered(h, lane.name)).toHaveLength(1);
 		expect(answers.asked).toHaveLength(1);
 		expect(heldNotices(h)).toHaveLength(0);
-		h.close();
 	});
 
 	test("10: a re-claim while the card waits and an approved card: the lane closes", async () => {
-		const j = judge();
-		const held = heldCards();
-		const h = harness({ integrity: j.integrity, approvals: held.approvals });
-		const lane = await startLane(h);
-		commitIn(lane.cwd, "a.txt");
-		const first = claim(h, lane);
-		await held.cardArrived(0);
+		const { held, h, lane, first } = await heldClaim();
 		h.advance(5_000);
 		expect(await claim(h, lane)).toBe(OVERLAP_REPLY);
 		held.answer(0, "approved");
@@ -526,7 +472,6 @@ describe("an unanswered integrity card holds the lane and is not asked again (I2
 		await h.settle();
 		expect(held.asked).toHaveLength(1);
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
-		h.close();
 	});
 
 	describe("`계속` while frozen", () => {
@@ -554,35 +499,21 @@ describe("an unanswered integrity card holds the lane and is not asked again (I2
 			await h.settle();
 			expect(received(h, lane)).toBe(before + 1);
 			expect(pendingRows(h, lane)).toHaveLength(0);
-			h.close();
 		});
 
 		test("12: a lane the owner paused is resumed without any new row", async () => {
-			const slow = slowOps();
-			const h = harness({ integrity: () => [], hostOps: slow.ops });
-			const lane = await startLane(h, [CHECK_SLOW]);
-			commitIn(lane.cwd, "a.txt");
-			slow.slow.timedOut = true;
-			await claim(h, lane);
-			await h.settle();
+			const { h, lane } = await timedOutClaim({ integrity: () => [] });
 			await h.manager.pause(lane.name, "owner-message");
 			h.freeze(true);
 			await h.manager.resume(lane.name, "owner-message");
 			await h.settle();
 			expect(h.store.getLane(lane.name)?.status).not.toBe("paused");
 			expect(pendingRows(h, lane)).toHaveLength(0);
-			h.close();
 		});
 	});
 
 	test("8: a lane the owner paused (owner-message) still returns to the pending claim at `계속`", async () => {
-		const slow = slowOps();
-		const h = harness({ integrity: () => [], hostOps: slow.ops });
-		const lane = await startLane(h, [CHECK_SLOW]);
-		commitIn(lane.cwd, "a.txt");
-		slow.slow.timedOut = true;
-		await claim(h, lane);
-		await h.settle();
+		const { h, lane } = await timedOutClaim({ integrity: () => [] });
 		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
 		await h.manager.pause(lane.name, "owner-message");
 		await h.manager.resume(lane.name, "owner-message");
@@ -590,6 +521,5 @@ describe("an unanswered integrity card holds the lane and is not asked again (I2
 		const row = h.store.getLane(lane.name) as LaneRow;
 		expect(row.status).toBe("done-claimed");
 		expect(row.meta.claim).toBeDefined();
-		h.close();
 	});
 });

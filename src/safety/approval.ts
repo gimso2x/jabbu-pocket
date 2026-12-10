@@ -9,34 +9,29 @@ import { type AnswerLedgerContext, answerSeen, recordAnswer } from "./answer-led
 import { cutCard } from "./approval-cut";
 import { cardRefs, ExpiryRetryQueue, editCardRef } from "./approval-expire";
 import { deadlineNote, mirrorNote } from "./approval-notes";
-import type { ChoiceCard, ChoiceCardHandle, ChoicePending, ChoiceResult, ChoiceSource } from "./choice-types";
+import {
+	type ApprovalDetail,
+	type ApprovalOrigin,
+	type CardReplyResult,
+	type ChoiceCard,
+	type ChoiceCardHandle,
+	type ChoicePending,
+	type ChoiceResult,
+	type ChoiceSource,
+	DETAIL_SECTIONS,
+	IRREVERSIBLE_CUE,
+	NONE_EXTERNAL,
+	REVERSIBLE_ONLY,
+} from "./choice-types";
+
+export type { ApprovalDetail, ApprovalOrigin, CardReplyResult };
+
 import { OwnerClicks } from "./owner-clicks";
-import { ownerTurnInfo, type WebOwnerTurnInfo } from "./owner-turn-info";
 
 export type ApprovalDecision = "approve" | "deny";
 export type ApprovalOutcome = "approved" | "denied" | "timeout";
 /** What `ask` resolves to: a click/timeout outcome, or the owner's free-text thread reply on the card. */
 export type ApprovalResult = ApprovalOutcome | { replied: string };
-
-/** The conversation an approval request comes from; lets the card point back and a reply find its way home. */
-export interface ApprovalOrigin {
-	originKey: string;
-	/** The running turn's opRef when the dialog was asked: a text held for an `input` is only used within its turn. */
-	opRef?: string | undefined;
-	/** Channel of the conversation. */
-	channel: string;
-	/** The conversation's current thread (absent: the channel's main view). */
-	threadTs?: string | undefined;
-}
-
-/** How an owner reply in a card's thread was handled (`handleCardReply`). */
-export type CardReplyResult =
-	| { kind: "settled" }
-	| { kind: "duplicate" }
-	/** The card is already settled: deliver the reply as a normal owner message of the asking conversation. */
-	| { kind: "route"; originKey: string }
-	/** An injected message (`jabbu-pocket inject`) in a card's thread: the card is not answered and nothing is routed. */
-	| { kind: "injected_rejected" };
 
 export const APPROVAL_ACTION_PREFIX = "jabbu:approval";
 export const CHOICE_ACTION_PREFIX = "jabbu:choice";
@@ -47,33 +42,6 @@ const SUMMARY_LIMIT = 2500;
 const FIELD_LIMIT = 400;
 const CARD_LIMIT = 2900;
 
-/** Optional structured sections of an approval card; every one is omitted when empty (summary-only callers unchanged). */
-export interface ApprovalDetail {
-	/** Where the action publishes outside the owner's own systems and who can see it; puts the card under the 🌐 title. */
-	external?: string;
-	/** What exactly is about to run (command, file paths). */
-	action?: string;
-	/** Why the action is needed now. */
-	why?: string;
-	/** What changes or breaks when it runs. */
-	impact?: string;
-	/** Why this cannot be undone (omit when it can). */
-	rollback?: string;
-}
-
-const DETAIL_SECTIONS: Array<{ key: keyof ApprovalDetail; label: string }> = [
-	{ key: "external", label: "🌐 외부 공개" },
-	{ key: "action", label: "할 일" },
-	{ key: "why", label: "이유" },
-	{ key: "impact", label: "영향" },
-	{ key: "rollback", label: "되돌릴 수 없는 이유" },
-];
-
-const REVERSIBLE_ONLY =
-	/(?:되돌리기\s*가능|되돌릴\s*수\s*있|복구\s*가능|복구할\s*수\s*있|원복\s*가능|복원\s*가능|롤백\s*가능|취소\s*가능|(?:복원|롤백|취소|원복)할\s*수\s*있|\b(?:reversible|undoable|revertible|restorable|(?:can|could)\s+be\s+(?:reverted|undone|rolled\s+back|reversed|restored|cancelled|canceled))\b)/i;
-const IRREVERSIBLE_CUE =
-	/(?:불가|없음|없습니다|없다|못\s*함|못함|어려움|어렵|안\s*됨|안됨|영구|손실|일부|부분|남(?:음|습니다)|낮(?:음|습니다)|되돌릴\s*수\s*없|복구할\s*수\s*없|\b(?:irreversible|cannot|can't|permanent|impossible|not\s+reversible|lost)\b)/i;
-const NONE_EXTERNAL = /^\s*(?:없음|없습니다|해당\s*없음|none|n\/a)\s*$/i;
 /** The filled sections, redacted and cut to `FIELD_LIMIT`; drops reversible-only `rollback` hints and none-ish `external` values so cards never contradict the label. (`취소 가능` counts only as a rollback-context phrase: a pre-run cancel.) */
 function shownDetail(detail: ApprovalDetail | undefined): ApprovalDetail {
 	const shown: ApprovalDetail = {};
@@ -260,8 +228,6 @@ export interface ApprovalBrokerOptions {
 	timers?: ApprovalTimers;
 	/** An owner's answer (button, reply, form; no timeout, cancel or abort) closed a card of this thread. */
 	onOwnerAnswered?: ((origin: { originKey: string; threadRef: string }) => void) | undefined;
-	/** Called when an approval or choice card is posted and waiting on the owner. */
-	onOwnerTurn?: ((info: WebOwnerTurnInfo) => void) | undefined;
 }
 
 interface Pending {
@@ -557,7 +523,6 @@ export class ApprovalBroker {
 			});
 			buttonsAttached = true;
 			log.info("approval_requested", { channel, ts: card.messageId });
-			this.#options.onOwnerTurn?.(ownerTurnInfo("approval", channel, card.messageId, shown, origin?.originKey));
 			if (escalated) {
 				mirror =
 					origin.threadTs === undefined
@@ -713,9 +678,13 @@ export class ApprovalBroker {
 		const timer = this.#timers.set(() => end({ kind: "timeout" }), timeoutMs);
 		const onAbort = () => end({ kind: "cancelled" });
 		signal?.addEventListener("abort", onAbort, { once: true });
+		const clipLabels = (labels: readonly string[]) =>
+			labels.map((l) => cutCodePointSafe(redact(l), BUTTON_LABEL_LIMIT));
 		const pending: ChoicePending = {
 			originKey: origin.originKey,
 			buttons: card.buttons.length,
+			buttonLabels: clipLabels(card.buttons),
+			recommended: card.recommended,
 			card: posted,
 			end,
 			push: (event, source) => {
@@ -756,8 +725,6 @@ export class ApprovalBroker {
 			log.warn("choice_buttons_failed", { channel, ts, error: String(error) });
 		}
 		log.info("choice_requested", { channel, ts, origin: origin.originKey, buttons: card.buttons.length });
-		const turnSummary = cutCodePointSafe(body, SUMMARY_LIMIT);
-		this.#options.onOwnerTurn?.(ownerTurnInfo("choice", channel, ts, turnSummary, origin.originKey));
 		if (signal?.aborted) onAbort();
 		const warn = (p: Promise<unknown>, ev: string) =>
 			p.catch((error) => log.warn(ev, { channel, ts, error: String(error) }));
@@ -783,6 +750,7 @@ export class ApprovalBroker {
 				if (closed) return;
 				body = cutCodePointSafe(redact(text), CARD_LIMIT);
 				pending.buttons = labels.length;
+				pending.buttonLabels = clipLabels(labels);
 				const msg = labels.length === 0 ? { ...render(body, labels), buttons: [] } : render(body, labels);
 				await warn(port.edit(posted, msg), "choice_update_failed");
 			},

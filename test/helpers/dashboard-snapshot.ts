@@ -24,7 +24,7 @@ export function stubSnapshotDeps(over: Partial<SnapshotDeps> & Pick<SnapshotDeps
 	};
 }
 
-/** Minimal disconnected DashboardSnapshot for web/dashboard tests that do not exercise real snapshot data. */
+/** Minimal disconnected DashboardSnapshot for dashboard tests that do not exercise real snapshot data. */
 export function emptySnapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnapshot {
 	return {
 		generatedAt: "2026-11-25T12:00:00+09:00",

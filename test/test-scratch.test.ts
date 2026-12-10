@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { cleanupStaleScratchDirs, isPidAlive, removeScratchDir, SCRATCH_DIR_PREFIX } from "./preload";
+import { cleanupStaleScratchDirs, isPidAlive, pickScratchBase, removeScratchDir, SCRATCH_DIR_PREFIX } from "./preload";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 
@@ -128,6 +128,14 @@ describe("test scratch tmpdir preload", () => {
 				chmodSync(roParent, 0o700);
 			}
 		}
+	});
+
+	test("the scratch base is /dev/shm only without an explicit TMPDIR and with room there", () => {
+		const roomy = () => 8 * 1024 ** 3;
+		expect(pickScratchBase(false, "/var/tmp", roomy)).toBe("/dev/shm");
+		expect(pickScratchBase(true, "/var/tmp", roomy)).toBe("/var/tmp");
+		expect(pickScratchBase(false, "/var/tmp", () => 64 * 1024 ** 2)).toBe("/var/tmp");
+		expect(pickScratchBase(false, "/var/tmp", () => undefined)).toBe("/var/tmp");
 	});
 
 	test("end-to-end bun test child cleans dead PID dir, preserves live PID dir, and removes its own scratch dir", async () => {

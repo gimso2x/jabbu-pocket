@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { ChannelAdapter } from "../channel/adapter";
 import { ChannelRegistry } from "../channel/registry";
 import { errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
-import { loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } from "../config";
+import { loadConfig, primaryOwnerUserId } from "../config";
 import { idleKeepOptions } from "../core/idle-keep";
 import { coldResumeTokens, formatColdResumeNotice, formatLargeLaneSessionNotice } from "../core/mailbox-cold-resume";
 import type { ThreadSource } from "../core/mailbox-thread-context";
@@ -65,7 +65,6 @@ import { formatCacheMissNotice, formatColdCacheNotice } from "../turn/cache-moni
 import { resolvedCeiling } from "../turn/host-resources";
 import { hostSessionsInfo } from "../turn/host-sessions";
 import { turnNoteRepos } from "../turn/turn-heads";
-import { notifyWebOwnerTurn } from "../web/notify";
 import { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
 import { botUsageProvider } from "./bot-driver";
@@ -256,6 +255,7 @@ export class Daemon {
 			requestIdleSweep: () => daemon.#startIdleSweep(),
 			quotaRefusal: (model, originKey) => daemon.#quota.refusalFor(model, originKey),
 			isQuotaHeld: (originKey) => daemon.#quota.holdReasonForOrigin(originKey) !== undefined,
+			onQuotaError: (info) => daemon.#quota.noteQuotaError(info),
 		};
 		this.#inbound = new DaemonInbound(this.#ctx);
 		this.#landing = new DaemonTaskLanding(this.#ctx);
@@ -271,9 +271,8 @@ export class Daemon {
 		this.#orphans = new DaemonOrphanSweep(this.#ctx);
 		this.#picker = new DaemonCommandPicker(this.#ctx, this.#quota);
 		this.#options = options;
-		const channels = new ChannelRegistry();
-		for (const binding of options.channels) channels.register(binding.port);
-		this.#channels = channels;
+		this.#channels = new ChannelRegistry();
+		for (const binding of options.channels) this.#channels.register(binding.port);
 		this.#clock = options.clock ?? { now: () => Date.now() };
 		this.#clockFormat = new Intl.DateTimeFormat("en-GB", {
 			timeZone: options.config.timezone,
@@ -411,7 +410,6 @@ export class Daemon {
 			ownerUserId: primaryOwnerUserId(config.channels),
 			platformOwners: {
 				...(config.channels.discord === undefined ? {} : { discord: config.channels.discord.ownerUserId }),
-				...(config.channels.web?.enabled === true ? { web: WEB_OWNER_USER_ID } : {}),
 			},
 			escalationChannel: { discord: config.channels.discord?.escalationChannelId },
 			log,
@@ -420,7 +418,6 @@ export class Daemon {
 			timezone: config.timezone,
 			onOwnerAnswered: ({ originKey, threadRef: ref }) =>
 				this.#router?.mailbox(originKey).state.busy && adapterOfThread(this.#ctx, ref)?.resumeTyping?.(ref),
-			onOwnerTurn: (info) => notifyWebOwnerTurn(this.#ctx, info),
 			...(this.#options.approvalTimeoutMs === undefined ? {} : { timeoutMs: this.#options.approvalTimeoutMs }),
 		});
 		log.info("daemon_start", {
@@ -607,7 +604,6 @@ export class Daemon {
 			...(this.#options.pidAlive === undefined ? {} : { pidAlive: this.#options.pidAlive }),
 			...(this.#options.attachStartedAt === undefined ? {} : { attachStartedAt: this.#options.attachStartedAt }),
 			frozen: this.#frozen,
-			approvals: { request: (channel, summary) => this.#approval.request(channel, summary) },
 			// An external PR's approval goes through `ask` with the lane thread as origin (escalation channel, pointer).
 			requestApproval: ({ channel, summary, detail, origin, signal }) =>
 				this.#approval.ask(channel, summary, { signal, detail, origin }),
@@ -615,12 +611,7 @@ export class Daemon {
 			autoLandPolicy: () => autoLandPolicy(this.#ctx),
 			autoLandHold: () => readAutoLandHold(config.homeDir),
 			// Cards mention the owner on the platform of the lane's thread.
-			ownerUserId: (platform) =>
-				platform === "discord"
-					? config.channels.discord?.ownerUserId
-					: platform === "web"
-						? WEB_OWNER_USER_ID
-						: undefined,
+			ownerUserId: (platform) => (platform === "discord" ? config.channels.discord?.ownerUserId : undefined),
 			// A turn still starting counts as busy: `state.busy` is set only once the prompt resolves.
 			laneBusy: (originKey) => this.#router?.mailbox(originKey).turnPending ?? false,
 			laneModels: () => this.#options.config.lanes?.models,
@@ -755,7 +746,6 @@ export class Daemon {
 			driver: config.agent ?? "omp",
 			herdr: config.herdr === undefined ? "off" : "on",
 			discord: this.#adapters.has("discord") ? "on" : "off",
-			web: this.#adapters.has("web") ? "on" : "off",
 		});
 		if (bootConfigText === undefined) log.warn("last_good_config_skipped", { reason: "config_unreadable" });
 		else if (readConfigText(config.homeDir) === bootConfigText)
@@ -964,7 +954,7 @@ export class Daemon {
 	/** The cheap counts the hourly `service_alive` log line carries. */
 	aliveFields(): Record<string, number> {
 		return {
-			origins: this.#store?.distinctInboundOrigins().length ?? 0,
+			origins: this.#store?.listInboundOriginsWithEpoch().length ?? 0,
 			busy: this.#router?.busyOrigins().length ?? 0,
 			pending: this.#store?.countInboundByState()?.pending ?? 0,
 			dispatched: this.#store?.countInboundByState()?.dispatched ?? 0,
@@ -1107,32 +1097,32 @@ export class Daemon {
 
 	status(): StatusReport {
 		const router = this.#router;
-		const report = buildStatus(
-			this.store,
-			this.#options.ompVersion,
-			this.#options.config.timezone,
-			(originKey) => {
-				const state = router?.mailbox(originKey).state;
-				return { ompPid: state?.ompPid ?? null, busy: state?.busy ?? false };
-			},
-			// The gate sweep's last judgement while it is fresh (`GateSummaryCache`): a status poll must not re-collect.
-			this.#gateCache.open(this.#clock.now()),
-			packageVersion(),
-			this.#loadedHead,
-		);
-		const withFreeze: StatusReport = {
-			...report,
+		const now = this.#clock.now();
+		const home = this.#options.config.homeDir;
+		const report: StatusReport = {
+			...buildStatus(
+				this.store,
+				this.#options.ompVersion,
+				this.#options.config.timezone,
+				(k) => ({ ompPid: router?.mailbox(k).state.ompPid ?? null, busy: router?.mailbox(k).state.busy ?? false }),
+				this.#gateCache.open(now),
+				packageVersion(),
+				this.#loadedHead,
+			),
 			phase: this.#phase,
-			...frozenField(this.#options.config.homeDir),
-			log: logHealth(this.#options.config.homeDir),
+			...frozenField(home),
+			log: logHealth(home),
+			slo: readSlo(home, now, {
+				sloRows: this.#heartbeat?.slo?.readRows(now),
+				failedNotices: (s) => this.store.failedTurnNoticesSince(s),
+			}),
+			hostSessions: hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling),
 		};
-		withFreeze.slo = readSlo(this.#options.config.homeDir, this.#clock.now());
-		withFreeze.hostSessions = hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling);
-		this.#featureHealth.attachReadiness(withFreeze, this.#clock.now());
+		this.#featureHealth.attachReadiness(report, now);
 		const agyAccounts = this.#options.agyStatus?.();
-		if (agyAccounts !== undefined) withFreeze.agyAccounts = agyAccounts;
-		if (this.#detachedAdapters.size > 0) withFreeze.detachedAdapters = toDetachedAdapters(this.#detachedAdapters);
-		return router?.draining ? { ...withFreeze, drain: this.drainCounts() } : withFreeze;
+		if (agyAccounts !== undefined) report.agyAccounts = agyAccounts;
+		if (this.#detachedAdapters.size > 0) report.detachedAdapters = toDetachedAdapters(this.#detachedAdapters);
+		return router?.draining ? { ...report, drain: this.drainCounts() } : report;
 	}
 
 	/** `jabbu-pocket inject`: the bot posts a `🧪 inject <nonce>` root message in the conversation and feeds the owner message through that platform adapter's own path (same normalizeInbound, same fencing of `quoted`), threaded under that root (with `thread`: a reply in that existing thread, and the owner message a reply of it). */

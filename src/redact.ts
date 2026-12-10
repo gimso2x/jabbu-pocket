@@ -29,9 +29,9 @@ const WORD_EDGE_KEY_SHAPES =
 	"npm_[A-Za-z0-9]{30,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|dop_v1_[0-9a-f]{32,}";
 const CLOUD_KEY_SHAPES = `(?<![A-Za-z0-9])(?:${ALNUM_EDGE_KEY_SHAPES})|(?<![A-Za-z0-9_])(?:${WORD_EDGE_KEY_SHAPES})`;
 
-/** Incoming webhook URLs, whose path is the credential: Slack (`hooks.slack.com/...`) and Discord (`/api/webhooks/<id>/<token>`). */
+/** Incoming webhook URLs, whose path is the credential: Slack (`hooks.slack.com/...`) and Discord (`discord.com/api` + `webhooks/<id>/<token>`). */
 const WEBHOOK_URL_SHAPES =
-	"https?://hooks\\.slack\\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/-]+|https?://(?:(?:canary|ptb)\\.)?discord(?:app)?\\.com/api/webhooks/\\d+/[A-Za-z0-9_-]+";
+	"https?://hooks\\.slack\\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/-]+|https?://(?:(?:canary|ptb)\\.)?discord(?:app)?\\.com/api/(?:webhooks)/\\d+/[A-Za-z0-9_-]+";
 
 /**
  * xox[a-z]- (Slack bot/user/app/refresh/client/cookie tokens), xapp-, sk-ant-, sk-, GitHub tokens
@@ -276,19 +276,4 @@ export function truncateUtf8(text: string, maxBytes: number): string {
 		end += ch.length;
 	}
 	return text.slice(0, end);
-}
-
-/** Longest suffix of `text` whose UTF-8 encoding fits in `maxBytes`, never splitting a code point. */
-export function truncateUtf8Tail(text: string, maxBytes: number): string {
-	if (maxBytes <= 0) return "";
-	if (byteLength(text) <= maxBytes) return text;
-	let bytes = 0;
-	let start = text.length;
-	for (const ch of [...text].reverse()) {
-		const size = byteLength(ch);
-		if (bytes + size > maxBytes) break;
-		bytes += size;
-		start -= ch.length;
-	}
-	return text.slice(start);
 }

@@ -44,8 +44,7 @@ export class DiscordBinding implements ChannelBinding {
 			isManagedThread: (threadRef) =>
 				(store.getLaneByThread(threadRef)?.status ?? "closed") !== "closed" ||
 				store.tasks.getByThread(threadRef).some((row) => row.status !== "done"),
-			// Status-blind: a closed lane's or done task's row still proves its thread existed, so a 404 for it
-			// after a restart is a deleted thread, not a not-yet-created one.
+			// Status-blind: a closed lane's or done task's row proves its thread existed; a 404 after restart is deletion.
 			wasManagedThread: (threadRef) =>
 				store.getLaneByThread(threadRef) !== undefined || store.tasks.getByThread(threadRef).length > 0,
 			openFollowups: (threadRef) => store.followups.openCount(threadRef),

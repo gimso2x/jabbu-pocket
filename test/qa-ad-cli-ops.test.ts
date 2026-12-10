@@ -340,18 +340,10 @@ esac
 		},
 	);
 
-	test("#14: 24h media pruning preserves symlinked inbound/web while still pruning other expired symlinks/files", () => {
+	test("#14: 24h media pruning removes expired files and symlinks (never followed) under the whole media root", () => {
 		const mediaRoot = join(tempRoot, "media");
 		const inboundDir = join(mediaRoot, "inbound");
-		const realWeb = join(tempRoot, "real-web-uploads");
 		mkdirSync(inboundDir, { recursive: true });
-		mkdirSync(realWeb, { recursive: true });
-
-		const webFile = join(realWeb, "keep.png");
-		writeFileSync(webFile, "png");
-		const webLink = join(inboundDir, "web");
-		symlinkSync(realWeb, webLink);
-
 		const oldFile = join(inboundDir, "old.jpg");
 		const oldLink = join(inboundDir, "old-link");
 		writeFileSync(oldFile, "old");
@@ -359,21 +351,13 @@ esac
 
 		const now = 10 * DAY_MS;
 		const oldDate = new Date(now - 3 * DAY_MS);
-		utimesSync(webFile, oldDate, oldDate);
 		utimesSync(oldFile, oldDate, oldDate);
-		lutimesSync(webLink, oldDate, oldDate);
 		lutimesSync(oldLink, oldDate, oldDate);
 
-		const removed = sweepMedia(mediaRoot, now, undefined);
-		expect(removed).toBe(2);
-		expect(lstatSync(webLink).isSymbolicLink()).toBe(true);
-		expect(existsSync(webFile)).toBe(true);
+		expect(sweepMedia(mediaRoot, now)).toBe(2);
 		expect(existsSync(oldFile)).toBe(false);
 		expect(lstatSync(oldLink, { throwIfNoEntry: false })).toBeUndefined();
-
-		// Direct pruneTree check as well.
-		expect(pruneTree(mediaRoot, now - MEDIA_MAX_AGE_MS, join(mediaRoot, "inbound", "web"))).toBe(0);
-		expect(lstatSync(webLink).isSymbolicLink()).toBe(true);
+		expect(pruneTree(mediaRoot, now - MEDIA_MAX_AGE_MS)).toBe(0);
 	});
 
 	test("#33: gc and backup succeed immediately after init without a Discord token file", async () => {

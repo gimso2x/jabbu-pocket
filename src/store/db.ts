@@ -43,6 +43,7 @@ import {
 	type WikiTurnRow,
 } from "./db-rows";
 import { PEER_CALL_KEEP_MS, SCHEMA } from "./db-schema";
+import { listFailedTurnNoticesSince, listInboundOriginsWithEpoch } from "./db-status";
 import { deliveryClaimWhere, hasEarlierPendingDelivery } from "./delivery-claim";
 import { FollowupLedger } from "./followups";
 import { inboundIdentity } from "./inbound-identity";
@@ -78,7 +79,6 @@ import {
 	transitionDelivery,
 	type UncertainReason,
 } from "./transitions";
-import { WebMessageStore } from "./web-messages";
 
 /** Words a placeholder answer uses when omp returned no text (mailbox writes it); a monitor treats it as a failure. */
 const EMPTY_ANSWER = "(응답 없음)";
@@ -256,7 +256,6 @@ export class Store {
 	readonly recoveredInflight: number;
 	/** `store.monitors` seen as the settlement view; shares this connection so answers settle in the same transaction. */
 	private readonly settlement: MonitorSettlement;
-	readonly web: WebMessageStore;
 	/** Lane board posts and per-reader cursors; shares this connection. */
 	readonly laneBoard: LaneBoardStore;
 	/** Armed background follow-ups (a thread with an open one shows `[waiting]`); shares this connection. */
@@ -323,7 +322,6 @@ export class Store {
 			this.db.close();
 			throw error;
 		}
-		this.web = new WebMessageStore(this.db, options.clock, options.redact);
 		this.laneBoard = new LaneBoardStore(this.db, options.clock, options.redact);
 		this.followups = new FollowupLedger(this.db);
 		this.deliveryConflicts = new DeliveryConflictTracker(this.db, this.hooks.onDeliveryConflict);
@@ -671,15 +669,11 @@ export class Store {
 		return (this.db.query(OWNER_INBOUND_COUNT_SQL).get() as { n: number }).n;
 	}
 
-	/**
-	 * Distinct origin keys of inbound rows, in first-appearance order (`MIN(inbound_id)`) — the /status origin list,
-	 * computed in SQL so the ledger can grow without the report growing with it.
-	 */
-	distinctInboundOrigins(): string[] {
-		const rows = this.db
-			.query("SELECT origin_key FROM inbound GROUP BY origin_key ORDER BY MIN(inbound_id)")
-			.all() as Array<{ origin_key: string }>;
-		return rows.map((row) => row.origin_key);
+	listInboundOriginsWithEpoch(): Array<{ originKey: string; epoch: number }> {
+		return listInboundOriginsWithEpoch(this.db);
+	}
+	failedTurnNoticesSince(since: number): Array<string | null> {
+		return listFailedTurnNoticesSince(this.db, since);
 	}
 
 	/** pending|sending -> dispatched, with the leafId cursor taken just before the send; the caller's claim owns the row. */
@@ -727,6 +721,7 @@ export class Store {
 	private backToPending(platformMessageId: string, from: "uncertain" | "sending"): InboundRow {
 		const { state } = this.requireInbound(platformMessageId);
 		if (state !== from) throw new StoreError("invalid_transition", `inbound ${state} -> pending (expected ${from})`);
+		assertInboundTransition(state, "pending");
 		this.db.query("UPDATE inbound SET state = 'pending' WHERE platform_message_id = ?").run(platformMessageId);
 		return this.requireInbound(platformMessageId);
 	}

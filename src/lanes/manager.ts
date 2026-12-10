@@ -11,6 +11,7 @@ import type { OmpSessionDriver, TodoPhase } from "../omp/driver";
 import { frozenMessage } from "../ops/freeze";
 import { processStartedAt, startedAtMatches } from "../proc-start";
 import { redact } from "../redact";
+import type { ApprovalOutcome } from "../safety/approval";
 import type { Store } from "../store/db";
 import type { LaneBoardPost } from "../store/lane-board";
 import type {
@@ -60,6 +61,7 @@ import {
 	approvalCovers,
 	approvalRecord,
 	askIntegrityCard,
+	askLaneCard,
 	holdUnanswered,
 	integrityRefusalsOf,
 	ownerEventCount,
@@ -1081,10 +1083,7 @@ export class LaneManager {
 	async failLaunch(originKey: string, reason: string): Promise<void> {
 		return failLaneLaunch(
 			this.#deps,
-			{
-				removeWorktree: this.#removeLaneWorktree,
-				sync: (lane, why) => this.#sync(lane, why),
-			},
+			{ removeWorktree: this.#removeLaneWorktree, sync: (lane, why) => this.#sync(lane, why) },
 			originKey,
 			reason,
 		);
@@ -1215,11 +1214,7 @@ export class LaneManager {
 	#integrityRefusals(lane: LaneRow, claim: LaneClaim, sha: string): Promise<IntegrityRefusal[]> {
 		const { log } = this.#deps;
 		return integrityRefusalsOf(
-			{
-				...this.#deps,
-				plansRoot: () => this.#deps.recordsRepo?.(),
-				warn: (e, f) => log.warn(e, f),
-			},
+			{ ...this.#deps, plansRoot: () => this.#deps.recordsRepo?.(), warn: (e, f) => log.warn(e, f) },
 			lane,
 			claim,
 			sha,
@@ -1393,7 +1388,7 @@ export class LaneManager {
 		fromTick: boolean,
 		held: string | undefined,
 	): Promise<SettleOutcome> {
-		const { log, approvals } = this.#deps;
+		const { log } = this.#deps;
 		const budgetCut = checks.some((check) => check.detail === JOB_TIMEOUT_DETAIL);
 		const limit = budgetCut ? `작업 제한 ${CHECK_JOB_TIMEOUT_MS / 1000}초` : `${CHECK_TIMEOUT_MS / 1000}초 초과`;
 		const refused = () =>
@@ -1413,19 +1408,17 @@ export class LaneManager {
 				text: `재실행 검사 확인 불가(${limit}): ${ids} — 위반은 없습니다. 코어가 ${CLAIM_GRACE_MS / 60_000}분 뒤 이 검사만 다시 돌립니다(같은 커밋에서 최대 ${INCONCLUSIVE_RUNS_MAX}회).`,
 			};
 		}
-		const channel = parseThreadRef(lane.threadRef)?.channel;
-		let verdict: "approved" | "denied" | "timeout" = "timeout";
-		if (approvals !== undefined && channel !== undefined) {
-			try {
-				verdict = await approvals.request(
-					channel,
-					`레인 ${lane.name} 재실행 검사 확인 불가(${limit} ${INCONCLUSIVE_RUNS_MAX}회) — 승인하면 이 검사 없이 닫습니다.\n${checks
-						.map((check) => `- check ${check.id}: ${check.signal}`)
-						.join("\n")}`,
-				);
-			} catch (error) {
-				log.warn("lane_inconclusive_approval_failed", { lane: lane.name, error: String(error) });
-			}
+		let verdict: ApprovalOutcome | "unasked" = "timeout";
+		try {
+			verdict = await askLaneCard(
+				this.#deps,
+				lane,
+				`레인 ${lane.name} 재실행 검사 확인 불가(${limit} ${INCONCLUSIVE_RUNS_MAX}회) — 승인하면 이 검사 없이 닫습니다.\n${checks
+					.map((check) => `- check ${check.id}: ${check.signal}`)
+					.join("\n")}`,
+			);
+		} catch (error) {
+			log.warn("lane_inconclusive_approval_failed", { lane: lane.name, error: String(error) });
 		}
 		// The owner may have answered (back to working) or the lane claimed again while the card waited.
 		const superseded = this.#claimSuperseded(lane);
@@ -1473,10 +1466,9 @@ export class LaneManager {
 				return { text: "그사이 검사 상태가 바뀌어 닫지 않았습니다." };
 			if (this.#deps.laneBusy?.(current.originKey) === true)
 				return { text: '레인이 아직 작업 중입니다. 끝난 뒤 다시 "닫아"라고 해 주세요.' };
-		} else {
-			const superseded = this.#claimSuperseded(lane);
-			if (superseded !== undefined) return superseded;
 		}
+		const superseded = expected.status === "not-done" ? undefined : this.#claimSuperseded(lane);
+		if (superseded !== undefined) return superseded;
 		const closed = this.#deps.store.transitionLane(
 			lane.name,
 			"closed",
@@ -1493,14 +1485,9 @@ export class LaneManager {
 		this.#deps.log.info("lane_closed", { lane: lane.name, sha });
 		const rendered = await this.#sync(closed, "transition");
 		const prefix = held === OWNER_ACCEPTED ? `오너 수락으로 닫았습니다: 커밋 ${sha}.` : `검증 통과: 커밋 ${sha}.`;
-		// The turn that made the claim still delivers its closing report before the child stops; the stop is awaited, so a failed stop comes back as a failure text, not a success claim.
-		let text = `${prefix} 레인 ${lane.name}을 닫았습니다.${lands ? ` ${branch}를 ${baseBranch}에 합치는 일은 코어와 오너가 합니다(스레드의 Outcome 카드).` : ""}`;
-		try {
-			await this.#deps.stopWhenIdle(lane.originKey);
-		} catch (error) {
-			this.#deps.log.error("lane_stop_failed", { lane: lane.name, ...errorFields(error) });
-			text = `레인 ${lane.name}은 닫았지만 자식 에이전트를 멈추지 못했습니다(커밋 ${sha}) — 계속 돌 수 있으니 확인해 주세요.`;
-		}
+		// The child stays up: a landing sent back to work (CI failure, base ahead) usually returns within minutes and
+		// resumes on the same child's warm prompt cache. The idle stop or the landing's worktree cleanup ends it.
+		const text = `${prefix} 레인 ${lane.name}을 닫았습니다.${lands ? ` ${branch}를 ${baseBranch}에 합치는 일은 코어와 오너가 합니다(스레드의 Outcome 카드).` : ""}`;
 		if (lands) this.#spawn(lane.name, () => this.#announce(lane.name));
 		return { text, row: rendered };
 	}
@@ -1990,9 +1977,8 @@ export class LaneManager {
 		await this.#deps.wikiNotes?.laneDraft(lane);
 		let result: LandResult;
 		try {
-			// An idle child of this lane (it answered a question after closing) still has the worktree as its cwd.
-			await this.#deps.stopWhenIdle(lane.originKey);
 			// A turn may have started while the landing was prepared: the tick retries after it, like the entry check.
+			// An idle child stays up until the worktree goes (`beforeCleanup`): a landing sent back to work reuses it.
 			if (this.#deps.laneBusy?.(lane.originKey) === true) {
 				log.info("lane_land_deferred", { lane: name, by, reason: "lane_turn_running" });
 				return LAND_DEFERRED_TEXT;
@@ -2007,7 +1993,11 @@ export class LaneManager {
 					{ repo, baseBranch, branch, worktree, sha, push },
 					{
 						onMerged: (preSha) => void this.#patchLand(name, { preSha }),
-						beforeCleanup: () => preserveLaneArtifacts(this.#deps, name, worktree),
+						// An idle child of this lane still has the worktree as its cwd.
+						beforeCleanup: async () => {
+							await this.#deps.stopWhenIdle(lane.originKey);
+							await preserveLaneArtifacts(this.#deps, name, worktree);
+						},
 						preserveEvidence: () => preserveLaneArtifacts(this.#deps, name, worktree),
 					},
 				);
@@ -2252,11 +2242,18 @@ export class LaneManager {
 				{ state: "discarded", reason: undefined, requestedBy: undefined },
 				{ event: "discarded", ...(lane.meta.sha === undefined ? {} : { sha: lane.meta.sha }) },
 			);
+			// A steer held across the removal was recorded while the lane was still open, so no closed-lane notice wraps
+			// it: the pending sweep would run it as a repo turn once the hold lifts (#1668's "stays pending" never held
+			// in production). End it here, before the hold lifts, and tell the owner it was not sent.
+			const stranded = store.listInbound({ originKey: lane.originKey, state: "pending" });
+			for (const pending of stranded) store.discard(pending.platformMessageId);
+			if (stranded.length > 0) log.info("lane_discard_stranded", { lane: name, rows: stranded.length });
 			log.info("lane_discarded", { lane: name });
 			this.#dropReviewFiles(row);
 			await this.#showResult(await this.#sync(row, "transition"), false);
 			await archiveForumPost(this.#deps, row);
-			return { handled: true, text: discardText(branch, lane.meta.sha, lane.meta.pr?.url) };
+			const note = stranded.length === 0 ? "" : `\n폐기 중 조종 ${stranded.length}건은 보내지 않았습니다.`;
+			return { handled: true, text: discardText(branch, lane.meta.sha, lane.meta.pr?.url) + note };
 		} finally {
 			this.#coreRebasing.delete(lane.originKey);
 			this.#landing.delete(name);

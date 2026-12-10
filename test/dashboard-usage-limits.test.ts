@@ -1,8 +1,8 @@
 // T-20261116-04: the system view's "모델 한도" card from config
 // `dashboard.usageLimits`, its parsers, failure isolation and the module-level 15-minute cache.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import { callDaemon } from "../src/daemon/ipc";
@@ -21,6 +21,9 @@ import {
 } from "../src/dashboard/usage-limits";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 /** 2026-11-16 12:00 KST. */
 const NOW = Date.parse("2026-11-16T03:00:00Z");
@@ -86,12 +89,10 @@ const healthy = { anthropic: { stdout: anthropic }, zai: { stdout: zai }, agy: {
 
 let home: string;
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-usage-"));
+	home = tempDir("jabbu-usage-");
 	chmodSync(home, 0o700);
 	clearUsageLimitsCache();
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
-
 describe("AC-1: omp parser", () => {
 	test("rows by window, remaining percent and reset; no account key anywhere", () => {
 		const rows = parseOmp(JSON.parse(anthropic));
@@ -347,7 +348,7 @@ describe("AC-1: source isolation and the 15-minute cache", () => {
 			},
 			{
 				payload: { reports: [] },
-				expected: "모양이 다름: reports",
+				expected: "응답 형식 오류: reports",
 			},
 		];
 		for (const c of cases) {

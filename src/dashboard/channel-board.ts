@@ -68,7 +68,7 @@ export function renderTurnsView(
 					}${esc(`${job.done}/${job.total}${job.unit ? ` ${job.unit}` : ""}${job.percent === undefined ? "" : ` (${job.percent}%)`}`)}`;
 		return h.row(`job:${job.name}`, [badge(word, tone)], esc(job.title), [
 			counts,
-			`${job.startedAt ? `시작 ${at(job.startedAt)} · ` : ""}마지막 갱신 뒤 ${dur(job.ageMs)}`,
+			`${job.startedAt ? `시작 ${at(job.startedAt)} · ` : ""}마지막 갱신 후 ${dur(job.ageMs)}`,
 			job.thread ? `스레드 ${esc(job.thread)}` : "",
 			esc(job.detail ?? ""),
 		]);
@@ -95,9 +95,9 @@ export function renderTurnsView(
 	const drainLine = draining
 		? `<p class="notice is-warning" role="status">${badge("재시작 준비 중", "is-warning")}<span>${
 				holding.length === 0
-					? "남은 도구 실행·승인이 끝나면 재시작합니다."
-					: `진행 중인 턴 ${holding.length}개가 끝나면 재시작합니다 (가장 오래된 턴 경과 ${dur(oldest)}).`
-			} 그동안 들어온 요청은 재시작 뒤 처리됩니다.</span></p>`
+					? "남은 도구 실행·승인이 끝나면 재시작해요."
+					: `진행 중인 턴 ${holding.length}개가 끝나면 재시작해요 (가장 오래된 턴 경과 ${dur(oldest)}).`
+			} 그동안 들어온 요청은 재시작 후 처리돼요.</span></p>`
 		: "";
 	// A peer whose turns could not be read leaves no thread behind, so without this notice the install silently
 	// vanishes from the board (monitors show the same failure the same way).
@@ -148,7 +148,7 @@ export function renderTurnsView(
 	if (turns.threads.length === 0 && allExtraLanes.length === 0) {
 		return liveJobs.length > 0
 			? `${title}${h.banners.join("")}${drainLine}${peerLead}${jobTop}${jobDone}`
-			: `${title}${h.banners.join("")}${drainLine}${peerLead}${jobTop}<div class="empty-box"><p class="note">최근 24시간 턴이 없어요</p><p class="note-sub">채팅 대화나 모니터에서 새 턴이 시작되면 실시간으로 표시됩니다.</p></div>${jobDone}`;
+			: `${title}${h.banners.join("")}${drainLine}${peerLead}${jobTop}<div class="empty-box"><p class="note">최근 24시간 턴이 없어요</p><p class="note-sub">채팅 대화나 모니터에서 새 턴이 시작되면 실시간으로 표시돼요.</p></div>${jobDone}`;
 	}
 
 	const THREAD_RANK: Record<ThreadCol, number> = { attention: 0, working: 1, done: 2 };
@@ -367,9 +367,9 @@ export function renderTurnsView(
 					.map((t) => threadCard(t, true))
 					.join("")}</div></section>`;
 	const TURN_COLS: Array<[ThreadCol, string, string, string]> = [
-		["attention", "확인 필요", "확인할 스레드가 없어요", "멈췄거나 실패로 끝난 스레드가 생기면 여기에 모입니다."],
-		["working", "진행 중", "진행 중인 턴이 없어요", "채팅 대화나 모니터에서 새 턴이 시작되면 실시간으로 표시됩니다."],
-		["done", "완료", "끝난 스레드가 없어요", "턴이 끝난 스레드는 마지막 활동 뒤 24시간 동안 여기에 남습니다."],
+		["attention", "확인 필요", "확인할 스레드가 없어요", "멈췄거나 실패로 끝난 스레드가 생기면 여기에 모여요."],
+		["working", "진행 중", "진행 중인 턴이 없어요", "채팅 대화나 모니터에서 새 턴이 시작되면 실시간으로 표시돼요."],
+		["done", "완료", "끝난 스레드가 없어요", "턴이 끝난 스레드는 마지막 활동 후 24시간 동안 여기에 남아요."],
 	];
 	const countCol = (id: ThreadCol) =>
 		workThreads.filter((t) => colOf(t) === id).length + extraLanes.filter((l) => effectiveLaneColumn(l) === id).length;

@@ -22,8 +22,14 @@ let home: TestHome;
 let lines: string[];
 let seen: Array<{ url: string; auth: string | null }>;
 
+const repos: string[] = [];
+const SRC = join(import.meta.dir, "..", "src");
+
 const report = (ok: boolean, name: string, detail: string): void => {
 	lines.push(`${ok ? "ok" : "fail"} ${name}: ${detail}`);
+};
+const warn = (name: string, detail: string): void => {
+	lines.push(`warn ${name}: ${detail}`);
 };
 
 function fakeFetch(answers: Record<string, () => Response>): typeof fetch {
@@ -40,24 +46,84 @@ const healthy = {
 	"/users/@me": () => Response.json({ id: "500000000000000000", username: "jabbu" }),
 	"/gateway/bot": () => Response.json({ url: "wss://gateway.discord.gg", shards: 1 }),
 };
+const refused = {
+	"/users/@me": () => Response.json({ message: "401: Unauthorized", code: 0 }, { status: 401 }),
+	"/gateway/bot": () => Response.json({ message: "401: Unauthorized", code: 0 }, { status: 401 }),
+};
 
 function mkfifo(path: string): void {
 	expect(Bun.spawnSync(["mkfifo", path]).exitCode).toBe(0);
 }
 
-/** Writes (or removes, with `undefined`) `ompConfigOverlay` in the test home's config.json and points it at a real file. */
-function writeOverlay(content: string | undefined): void {
+/** Sets (or removes, with `undefined`) one top-level key in the test home's config.json; returns that file's path. */
+function setConfigKey(key: string, value: unknown): string {
 	const configPath = join(home.dir, "config.json");
 	const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
-	const overlayPath = join(home.dir, "overlay.yml");
-	if (content === undefined) {
-		delete config.ompConfigOverlay;
-		rmSync(overlayPath, { force: true });
-	} else {
-		writeFileSync(overlayPath, content);
-		config.ompConfigOverlay = overlayPath;
-	}
+	if (value === undefined) delete config[key];
+	else config[key] = value;
 	writeFileSync(configPath, JSON.stringify(config, null, 2));
+	return configPath;
+}
+
+/** Writes (or removes, with `undefined`) `ompConfigOverlay` in the test home's config.json and points it at a real file. */
+function writeOverlay(content: string | undefined): void {
+	const overlayPath = join(home.dir, "overlay.yml");
+	if (content === undefined) rmSync(overlayPath, { force: true });
+	else writeFileSync(overlayPath, content);
+	setConfigKey("ompConfigOverlay", content === undefined ? undefined : overlayPath);
+}
+
+/** A stand-in omp at `<home>/fake-omp` running the given script body. */
+function fakeOmp(body: string): string {
+	const path = join(home.dir, "fake-omp");
+	writeFileSync(path, `#!/bin/sh\n${body}\n`);
+	chmodSync(path, 0o755);
+	return path;
+}
+
+/** Makes the configured omp a stand-in answering `--version`, `models --json` with `models` and `config list --json` with `roles`. */
+function probedOmp(models: string, roles: string): void {
+	const path = home.config.ompExecutable;
+	writeFileSync(
+		path,
+		`#!/bin/sh
+case "$1" in
+--version) echo 'omp 9.9.9' ;;
+models) echo '${models}' ;;
+*) echo '${roles}' ;;
+esac
+`,
+	);
+	chmodSync(path, 0o755);
+}
+
+/** Runs the doctor offline over `dir` in this process; returns its exit code and report lines. */
+async function runOffline(dir = home.dir, repoDir?: string): Promise<{ code: number; out: string[] }> {
+	const out: string[] = [];
+	const code = await runDoctor(dir, (line) => out.push(line), repoDir, OFFLINE_DOCTOR);
+	return { code, out };
+}
+
+/** Runs the doctor offline over the test home in a fresh bun with `env`; returns the report lines holding `needle`. */
+async function childDoctorLines(
+	needle: string,
+	env: Record<string, string | undefined> = process.env,
+): Promise<string[]> {
+	const proc = Bun.spawn(
+		[
+			process.execPath,
+			"-e",
+			`import { runDoctor } from ${JSON.stringify(join(SRC, "daemon", "doctor"))};
+			import { OFFLINE_DOCTOR } from ${JSON.stringify(join(import.meta.dir, "helpers", "doctor-network"))};
+			const out = [];
+			await runDoctor(${JSON.stringify(home.dir)}, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+			console.log(JSON.stringify(out.filter((line) => line.includes(${JSON.stringify(needle)}))));`,
+		],
+		{ env, stdout: "pipe", stderr: "pipe" },
+	);
+	const out = JSON.parse((await new Response(proc.stdout).text()).trim() || "[]") as string[];
+	await proc.exited;
+	return out;
 }
 
 beforeEach(() => {
@@ -66,17 +132,12 @@ beforeEach(() => {
 	seen = [];
 });
 
-afterEach(() => home.remove());
+afterEach(() => {
+	home.remove();
+	for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 describe("doctor: omp models", () => {
-	/** A stand-in omp that answers `models --json` with the given script body. */
-	function fakeOmp(body: string): string {
-		const path = join(home.dir, "fake-omp");
-		writeFileSync(path, `#!/bin/sh\n${body}\n`);
-		chmodSync(path, 0o755);
-		return path;
-	}
-
 	test("counts the models a logged-in omp lists, and 0 when no provider is logged in", async () => {
 		expect(await countOmpModels(fakeOmp(`echo '{"models":[{"id":"a"},{"id":"b"}]}'`))).toBe(2);
 		expect(await countOmpModels(fakeOmp(`echo '{"models":[]}'`))).toBe(0);
@@ -106,7 +167,6 @@ describe("doctor: omp models", () => {
 // the `omp --version` probe ran with the daemon's whole env, bot secrets included.
 describe("doctor: omp --version probe env", () => {
 	const FAKE_SECRETS = { SLACK_BOT_TOKEN: "xoxb-TEST-0", SLACK_APP_TOKEN: "xapp-TEST-0", JABBU_TEST_SECRET: "fake" };
-	const SRC = join(import.meta.dir, "..", "src");
 
 	/** A stand-in omp that writes the env its `--version` call got to `dump` and answers a version. */
 	function envDumpingOmp(path: string, dump: string): void {
@@ -191,57 +251,41 @@ describe("qa50b I-18: the doctor's bun line", () => {
 		mkdirSync(bin);
 		writeFileSync(join(bin, "bun"), "#!/bin/sh\necho 0.0.1\n");
 		chmodSync(join(bin, "bun"), 0o755);
-		const proc = Bun.spawn(
-			[
-				process.execPath,
-				"-e",
-				`import { runDoctor } from ${JSON.stringify(join(import.meta.dir, "..", "src", "daemon", "doctor"))};
-				import { OFFLINE_DOCTOR } from ${JSON.stringify(join(import.meta.dir, "helpers", "doctor-network"))};
-				const out = [];
-				await runDoctor(${JSON.stringify(home.dir)}, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
-				console.log(out.find((line) => / bun: /.test(line)));`,
-			],
-			{ env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` }, stdout: "pipe", stderr: "pipe" },
-		);
-		const line = (await new Response(proc.stdout).text()).trim();
-		await proc.exited;
+		const [line] = await childDoctorLines(" bun: ", { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` });
 		expect(line).toContain(`${join(bin, "bun")} 0.0.1`);
 		expect(line).toContain(`running ${Bun.version}`);
 	}, 30_000); // spawns a bun child that runs every doctor probe: slow on a 2-core machine
 
-	test("fails the bun line when the running bun is below the engines floor (r34 F5)", async () => {
+	/** The in-process doctor's bun line for a repo whose package.json asks for bun `floor`. */
+	async function bunLineFor(floor: string): Promise<string | undefined> {
 		const fakeRepo = join(home.dir, "fake-repo");
 		mkdirSync(fakeRepo);
-		writeFileSync(join(fakeRepo, "package.json"), JSON.stringify({ engines: { bun: ">=99.0.0" } }));
-		const out: string[] = [];
-		await runDoctor(home.dir, (line) => out.push(line), fakeRepo, OFFLINE_DOCTOR);
-		const line = out.find((entry) => entry.includes(" bun: "));
+		writeFileSync(join(fakeRepo, "package.json"), JSON.stringify({ engines: { bun: floor } }));
+		const { out } = await runOffline(home.dir, fakeRepo);
+		return out.find((entry) => entry.includes(" bun: "));
+	}
+
+	test("fails the bun line when the running bun is below the engines floor (r34 F5)", async () => {
+		const line = await bunLineFor(">=99.0.0");
 		expect(line).toMatch(/^fail bun: /);
 		expect(line).toContain("needs bun >=99.0.0");
 	});
 
 	test("passes the bun line when the running bun meets the engines floor (r34 F5)", async () => {
-		const fakeRepo = join(home.dir, "fake-repo");
-		mkdirSync(fakeRepo);
-		writeFileSync(join(fakeRepo, "package.json"), JSON.stringify({ engines: { bun: ">=1.0.0" } }));
-		const out: string[] = [];
-		await runDoctor(home.dir, (line) => out.push(line), fakeRepo, OFFLINE_DOCTOR);
-		expect(out.find((entry) => entry.includes(" bun: "))).toMatch(/^ok bun: /);
+		expect(await bunLineFor(">=1.0.0")).toMatch(/^ok bun: /);
 	});
 });
 
 describe("doctor: home", () => {
 	test("a home that does not exist yet says to run init first", async () => {
-		const out: string[] = [];
 		const missing = join(home.dir, "no-such-home");
-		await runDoctor(missing, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		const { out } = await runOffline(missing);
 		expect(out).toContain(`fail home: ${missing} missing (no home yet: run the \`init\` command first)`);
 	});
 
 	test("a missing home stays silent on backup bundle and says the home is missing on logs (r55 newuser F3)", async () => {
-		const out: string[] = [];
 		const missing = join(home.dir, "no-such-home");
-		await runDoctor(missing, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		const { out } = await runOffline(missing);
 		expect(out.some((line) => line.includes("backup bundle"))).toBe(false);
 		expect(out).toContain(
 			`fail logs: ${join(missing, "logs")} missing (home ${missing} does not exist: run the \`init\` command first)`,
@@ -251,8 +295,7 @@ describe("doctor: home", () => {
 
 	test("a deleted workspace fails the workspace line with the recreate command (r55 newuser F1)", async () => {
 		rmSync(join(home.dir, "workspace"), { recursive: true });
-		const out: string[] = [];
-		await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		const { out } = await runOffline();
 		expect(out).toContain(
 			`fail workspace: ${join(home.dir, "workspace")} missing (mkdir -p ${join(home.dir, "workspace")} to recreate it)`,
 		);
@@ -261,8 +304,7 @@ describe("doctor: home", () => {
 	test("a file in the workspace's place fails the workspace line (r55 newuser F1)", async () => {
 		rmSync(join(home.dir, "workspace"), { recursive: true });
 		writeFileSync(join(home.dir, "workspace"), "x");
-		const out: string[] = [];
-		await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		const { out } = await runOffline();
 		expect(out).toContain(
 			`fail workspace: ${join(home.dir, "workspace")} is not a directory (mkdir -p ${join(home.dir, "workspace")} to recreate it)`,
 		);
@@ -271,12 +313,10 @@ describe("doctor: home", () => {
 
 describe("doctor: logs", () => {
 	test("a missing logs dir is ok when the home is writable; a file in its place fails", async () => {
-		const out: string[] = [];
-		await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		const { out } = await runOffline();
 		expect(out).toContain(`ok logs: ${join(home.dir, "logs")} not created yet (the daemon creates it at start)`);
 		writeFileSync(join(home.dir, "logs"), "x");
-		const failed: string[] = [];
-		await runDoctor(home.dir, (line) => failed.push(line), undefined, OFFLINE_DOCTOR);
+		const failed = (await runOffline()).out;
 		expect(failed).toContain(
 			`fail logs: ${join(home.dir, "logs")} is not a directory (the daemon cannot create jabbu.log there)`,
 		);
@@ -288,8 +328,7 @@ describe("doctor: logs", () => {
 		writeFileSync(join(dir, "jabbu.log"), "line1\n");
 		writeFileSync(join(dir, "jabbu.log.1"), "");
 		chmodSync(join(dir, "jabbu.log"), 0o644);
-		const out: string[] = [];
-		await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		const { out } = await runOffline();
 		expect(out).toContain(`ok logs: ${join(dir, "jabbu.log")} 6 bytes, 1 rotation, writable`);
 		expect(out).toContain(
 			`warn logs: ${join(dir, "jabbu.log")} is world-readable (the daemon tightens it to 0600 on open)`,
@@ -299,37 +338,27 @@ describe("doctor: logs", () => {
 
 describe("doctor: agy accounts", () => {
 	test("a missing order file is a fail line; a readable one is ok", async () => {
-		const configPath = join(home.dir, "config.json");
-		const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
-		config.agent = "agy";
+		setConfigKey("agent", "agy");
 		const accountsDir = join(home.dir, "agy-accounts");
 		mkdirSync(accountsDir);
-		config.agyAccounts = { dir: accountsDir };
-		writeFileSync(configPath, JSON.stringify(config));
+		const configPath = setConfigKey("agyAccounts", { dir: accountsDir });
 		const order = join(accountsDir, "order");
-		const missing: string[] = [];
-		await runDoctor(home.dir, (line) => missing.push(line), undefined, OFFLINE_DOCTOR);
+		const missing = (await runOffline()).out;
 		expect(missing).toContain(
 			`fail agy accounts: ${order} is not a readable file (check "agyAccounts.dir" in ${configPath})`,
 		);
 		writeFileSync(order, "default\n");
-		const present: string[] = [];
-		await runDoctor(home.dir, (line) => present.push(line), undefined, OFFLINE_DOCTOR);
+		const present = (await runOffline()).out;
 		expect(present).toContain(`ok agy accounts: ${order} readable`);
 	});
 });
 
 describe("doctor: config warnings", () => {
 	test("an unknown key is one warn line per warning and never changes the exit code", async () => {
-		const clean: string[] = [];
-		const before = await runDoctor(home.dir, (line) => clean.push(line), undefined, OFFLINE_DOCTOR);
+		const { code: before, out: clean } = await runOffline();
 		expect(clean.filter((line) => line.startsWith("warn config:"))).toEqual([]);
-		const configPath = join(home.dir, "config.json");
-		const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
-		config.bogusKey = true;
-		writeFileSync(configPath, JSON.stringify(config));
-		const warned: string[] = [];
-		const code = await runDoctor(home.dir, (line) => warned.push(line), undefined, OFFLINE_DOCTOR);
+		setConfigKey("bogusKey", true);
+		const { code, out: warned } = await runOffline();
 		expect(code).toBe(before);
 		expect(warned).toContain("warn config: bogusKey (unknown_key)");
 	});
@@ -351,14 +380,7 @@ describe("doctor: discord", () => {
 
 	test("a refused token (401) is a fail discord line", async () => {
 		const config = home.config;
-		await checkDiscord(
-			config,
-			report,
-			fakeFetch({
-				"/users/@me": () => Response.json({ message: "401: Unauthorized", code: 0 }, { status: 401 }),
-				"/gateway/bot": () => Response.json({ message: "401: Unauthorized", code: 0 }, { status: 401 }),
-			}),
-		);
+		await checkDiscord(config, report, fakeFetch(refused));
 		expect(lines[0]).toBe("ok discord token: mode=0600 expected=0600");
 		expect(lines[1]?.startsWith("fail discord users/@me: ")).toBe(true);
 		expect(lines[1]).toContain("401");
@@ -367,14 +389,7 @@ describe("doctor: discord", () => {
 
 	test("a refused token (401) names the token file to fix (r55 newuser F4)", async () => {
 		const config = home.config;
-		await checkDiscord(
-			config,
-			report,
-			fakeFetch({
-				"/users/@me": () => Response.json({ message: "401: Unauthorized", code: 0 }, { status: 401 }),
-				"/gateway/bot": () => Response.json({ message: "401: Unauthorized", code: 0 }, { status: 401 }),
-			}),
-		);
+		await checkDiscord(config, report, fakeFetch(refused));
 		expect(lines[1]).toContain("token rejected");
 		expect(lines[1]).toContain(config.channels.discord?.botTokenFile ?? "");
 		expect(lines[2]).toContain("token rejected");
@@ -394,64 +409,53 @@ describe("doctor: discord", () => {
 		expect(seen).toHaveLength(0);
 	});
 
-	/** A heartbeat stamp as the daemon writes it, with the given Discord field and age. */
-	function writeHeartbeat(discord: string | undefined, ageMs: number, now: number, sinceAgeMs = ageMs): void {
+	const now = Date.parse("2026-11-30T02:00:00.000Z");
+
+	/** A heartbeat stamp as the daemon writes it, with the given Discord field and age, then the gateway check at `now`. */
+	function checkStamp(discord: string | undefined, ageMs: number, sinceAgeMs = ageMs): void {
 		const ts = new Date(now - ageMs).toISOString();
 		const since = new Date(now - sinceAgeMs).toISOString();
 		const field = discord === undefined ? "" : ` discord=${discord} discord_since=${since}`;
 		writeFileSync(join(home.dir, SWEEP_HEARTBEAT_FILE), `ts=${ts} loop_ms=1${field} draining=0\n`);
+		checkDiscordGateway(home.dir, home.config, report, now);
 	}
 
 	test("a fresh stamp with discord=down fails the gateway line: REST passes a 4014, doctor must not (r28 F1)", () => {
-		const now = Date.parse("2026-11-30T02:00:00.000Z");
 		// discord=down is the tombstone form: the daemon stamps down only from a detached adapter (r43 F2).
-		writeHeartbeat("down", 1_000, now);
-		checkDiscordGateway(home.dir, home.config, report, now);
+		checkStamp("down", 1_000);
 		expect(lines).toHaveLength(1);
 		expect(lines[0]?.startsWith("fail discord gateway: detached since=2026-11-30T01:59:59.000Z")).toBe(true);
 	});
 
 	test("a fresh stamp with discord=connecting says nothing: the adapter is alive and reconnecting (r43 F2)", () => {
-		const now = Date.parse("2026-11-30T02:00:00.000Z");
-		writeHeartbeat("connecting", 1_000, now);
-		checkDiscordGateway(home.dir, home.config, report, now);
+		checkStamp("connecting", 1_000);
 		expect(lines).toEqual([]);
 	});
 
 	test("a fresh stamp with discord=up is one ok gateway line", () => {
-		const now = Date.parse("2026-11-30T02:00:00.000Z");
-		writeHeartbeat("up", 1_000, now);
-		checkDiscordGateway(home.dir, home.config, report, now);
+		checkStamp("up", 1_000);
 		expect(lines).toEqual(["ok discord gateway: connected since=2026-11-30T01:59:59.000Z"]);
 	});
 
 	test("a stale stamp says nothing: the daemon is not running, so there is no live gateway to judge", () => {
-		const now = Date.parse("2026-11-30T02:00:00.000Z");
-		writeHeartbeat("down", 10 * 60_000, now);
-		checkDiscordGateway(home.dir, home.config, report, now);
+		checkStamp("down", 10 * 60_000);
 		expect(lines).toEqual([]);
 	});
 
 	test("a future-dated stamp says nothing: the sweep line already warns ts_in_future on it (r36 F4)", () => {
-		const now = Date.parse("2026-11-30T02:00:00.000Z");
 		// Past BACKUP_FUTURE_TOLERANCE_MS (1h): a smaller jump is within tolerance, like the gates' ts_in_future.
-		writeHeartbeat("down", -2 * 60 * 60_000, now);
-		checkDiscordGateway(home.dir, home.config, report, now);
+		checkStamp("down", -2 * 60 * 60_000);
 		expect(lines).toEqual([]);
 	});
 
 	test("a fresh stamp with a future discord_since says nothing (r36 F4)", () => {
-		const now = Date.parse("2026-11-30T02:00:00.000Z");
-		writeHeartbeat("down", 1_000, now, -2 * 60 * 60_000);
-		checkDiscordGateway(home.dir, home.config, report, now);
+		checkStamp("down", 1_000, -2 * 60 * 60_000);
 		expect(lines).toEqual([]);
 	});
 
 	test("no stamp, no discord field, or Discord off: no gateway line", () => {
-		const now = Date.parse("2026-11-30T02:00:00.000Z");
 		checkDiscordGateway(home.dir, home.config, report, now);
-		writeHeartbeat(undefined, 1_000, now);
-		checkDiscordGateway(home.dir, home.config, report, now);
+		checkStamp(undefined, 1_000);
 		checkDiscordGateway(home.dir, { ...home.config, channels: {} }, report, now);
 		expect(lines).toEqual([]);
 	});
@@ -473,7 +477,7 @@ describe("doctor: discord", () => {
 describe("doctor: core dump limit", () => {
 	const check = (): string[] => {
 		lines = [];
-		checkCoreDumpLimit(home.dir, (name, detail) => lines.push(`warn ${name}: ${detail}`));
+		checkCoreDumpLimit(home.dir, warn);
 		return lines;
 	};
 
@@ -554,9 +558,6 @@ describe("doctor: core dump limit", () => {
 });
 
 describe("doctor: injected file caps", () => {
-	const warn = (name: string, detail: string): void => {
-		lines.push(`warn ${name}: ${detail}`);
-	};
 	const workspace = (): string => {
 		const dir = join(home.dir, "workspace");
 		mkdirSync(dir, { recursive: true });
@@ -603,185 +604,103 @@ describe("doctor: injected file caps", () => {
 });
 
 describe("doctor: omp judge role", () => {
-	/** A stand-in omp that answers `config list --json` with the given script body. */
-	function fakeConfigOmp(body: string): string {
-		const path = join(home.dir, "fake-omp-judge");
-		writeFileSync(path, `#!/bin/sh\n${body}\n`);
-		chmodSync(path, 0o755);
-		return path;
-	}
+	const EMPTY_ROLES = `echo '{"modelRoles":{"value":{}}}'`;
+	/** The judge role read back from a stand-in omp running `body` for `config list --json`. */
+	const judgeOf = (body: string, overlay: string | undefined = "/h/o.yml", timeoutMs?: number) =>
+		readJudgeRole(fakeOmp(body), overlay, timeoutMs);
 
 	test("a set judge role reads back as the model omp resolves", async () => {
-		const omp = fakeConfigOmp(`echo '{"modelRoles":{"value":{"judge":"judge-test/fake-decision-model"}}}'`);
+		const omp = fakeOmp(`echo '{"modelRoles":{"value":{"judge":"judge-test/fake-decision-model"}}}'`);
 		expect(await readJudgeRole(omp, "/h/overlay.yml")).toEqual({ model: "judge-test/fake-decision-model" });
 	});
 
 	test("an empty, blank or absent judge role is missing; a role list without modelRoles too", async () => {
-		expect(await readJudgeRole(fakeConfigOmp(`echo '{"modelRoles":{"value":{"judge":""}}}'`), "/h/o.yml")).toEqual({
-			missing: true,
-		});
-		expect(await readJudgeRole(fakeConfigOmp(`echo '{"modelRoles":{"value":{"judge":"   "}}}'`), "/h/o.yml")).toEqual({
-			missing: true,
-		});
-		expect(await readJudgeRole(fakeConfigOmp(`echo '{"modelRoles":{"value":{}}}'`), "/h/o.yml")).toEqual({
-			missing: true,
-		});
-		expect(await readJudgeRole(fakeConfigOmp(`echo '{}'`), "/h/o.yml")).toEqual({ missing: true });
+		expect(await judgeOf(`echo '{"modelRoles":{"value":{"judge":""}}}'`)).toEqual({ missing: true });
+		expect(await judgeOf(`echo '{"modelRoles":{"value":{"judge":"   "}}}'`)).toEqual({ missing: true });
+		expect(await judgeOf(EMPTY_ROLES)).toEqual({ missing: true });
+		expect(await judgeOf(`echo '{}'`)).toEqual({ missing: true });
 	});
 
 	test("a config list that does not come back is 확인 불가, never a missing role", async () => {
-		expect(await readJudgeRole(fakeConfigOmp("exit 4"), "/h/o.yml")).toEqual({
-			unreadable: "omp config list exited 4",
-		});
-		expect(await readJudgeRole(fakeConfigOmp("echo not-json"), "/h/o.yml")).toEqual({
-			unreadable: "unparsable output",
-		});
-		expect(await readJudgeRole(fakeConfigOmp("exec sleep 5"), "/h/o.yml", 200)).toEqual({
-			unreadable: "timeout after 0.2s",
-		});
+		expect(await judgeOf("exit 4")).toEqual({ unreadable: "omp config list exited 4" });
+		expect(await judgeOf("echo not-json")).toEqual({ unreadable: "unparsable output" });
+		expect(await judgeOf("exec sleep 5", "/h/o.yml", 200)).toEqual({ unreadable: "timeout after 0.2s" });
 	});
 
-	test("an install without an overlay cannot tell the bot's judge from omp's global one", async () => {
-		const omp = fakeConfigOmp(`echo '{"modelRoles":{"value":{"judge":"x/y"}}}'`);
-		expect(await readJudgeRole(omp, undefined)).toEqual({ unreadable: "no ompConfigOverlay for this install" });
+	test("an install without an overlay probes omp's global config without --config", async () => {
+		const omp = fakeOmp(`
+if [ "$1" = "config" ] && [ "$2" = "list" ] && [ "$3" = "--json" ]; then
+  echo '{"modelRoles":{"value":{"judge":"x/y"}}}'
+else
+  echo "unexpected args: $*" >&2
+  exit 2
+fi`);
+		expect(await readJudgeRole(omp, undefined)).toEqual({ model: "x/y" });
+		expect(await judgeOf(EMPTY_ROLES, undefined)).toEqual({ missing: true });
 	});
 
 	test("qa-z #9 a missing probe answer is checked against the overlay file itself", async () => {
 		writeOverlay(`modelRoles:\n  judge: judge-test/fake-decision-model\n`);
 		const overlay = join(home.dir, "overlay.yml");
-		expect(await readJudgeRole(fakeConfigOmp(`echo '{"modelRoles":{"value":{}}}'`), overlay)).toEqual({
-			model: "judge-test/fake-decision-model",
-		});
+		expect(await judgeOf(EMPTY_ROLES, overlay)).toEqual({ model: "judge-test/fake-decision-model" });
 		// no judge in the overlay: the probe's missing stands
 		writeOverlay(`memory:\n  backend: "off"\n`);
-		expect(await readJudgeRole(fakeConfigOmp(`echo '{"modelRoles":{"value":{}}}'`), overlay)).toEqual({
-			missing: true,
-		});
+		expect(await judgeOf(EMPTY_ROLES, overlay)).toEqual({ missing: true });
 		// an overlay that cannot be read adds nothing
-		expect(await readJudgeRole(fakeConfigOmp(`echo '{"modelRoles":{"value":{}}}'`), home.dir)).toEqual({
-			missing: true,
-		});
+		expect(await judgeOf(EMPTY_ROLES, home.dir)).toEqual({ missing: true });
 	});
 });
 
 describe("doctor: omp judge line", () => {
-	const SRC = join(import.meta.dir, "..", "src");
-	/** A stand-in omp for both probes: `--version`, `models --json` and `config list --json`. */
-	function probedOmp(judgeJson: string): void {
-		const path = home.config.ompExecutable;
-		writeFileSync(
-			path,
-			`#!/bin/sh
-case "$1" in
---version) echo 'omp 9.9.9' ;;
-models) echo '{"models":[{"id":"a"}]}' ;;
-*) echo '${judgeJson}' ;;
-esac
-`,
-		);
-		chmodSync(path, 0o755);
-	}
-
-	async function judgeLine(): Promise<string | undefined> {
-		const proc = Bun.spawn(
-			[
-				process.execPath,
-				"-e",
-				`import { runDoctor } from ${JSON.stringify(join(SRC, "daemon", "doctor"))};
-				import { OFFLINE_DOCTOR } from ${JSON.stringify(join(import.meta.dir, "helpers", "doctor-network"))};
-				const out = [];
-				await runDoctor(${JSON.stringify(home.dir)}, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
-				console.log(JSON.stringify(out.filter((line) => line.includes(" omp judge: "))));`,
-			],
-			{ env: process.env, stdout: "pipe", stderr: "pipe" },
-		);
-		const out = JSON.parse((await new Response(proc.stdout).text()).trim() || "[]") as string[];
-		await proc.exited;
-		return out[0];
-	}
+	const probedJudge = (judgeJson: string): void => probedOmp('{"models":[{"id":"a"}]}', judgeJson);
+	const judgeLine = async (): Promise<string | undefined> => (await childDoctorLines(" omp judge: "))[0];
 
 	test("a set role is an ok line, also when the probe does not merge the overlay (qa-z #9)", async () => {
 		writeOverlay(`modelRoles:\n  judge: judge-test/fake-decision-model\n`);
-		probedOmp('{"modelRoles":{"value":{"judge":"judge-test/fake-decision-model"}}}');
+		probedJudge('{"modelRoles":{"value":{"judge":"judge-test/fake-decision-model"}}}');
 		expect(await judgeLine()).toBe("ok omp judge: judge-test/fake-decision-model");
 
 		// omp 19.1.0 answers `config list --json` without merging the overlay (modelRoles.value {}): the file's role
 		// is the effective one for the bot's children, so it reads back as ok, not as a warning naming that overlay.
-		probedOmp('{"modelRoles":{"value":{}}}');
+		probedJudge('{"modelRoles":{"value":{}}}');
 		expect(await judgeLine()).toBe("ok omp judge: judge-test/fake-decision-model");
 	}, 60_000);
 
 	test("an empty role with no judge in the overlay is a warn that names the omp menu", async () => {
 		writeOverlay(`memory:\n  backend: "off"\n`);
-		probedOmp('{"modelRoles":{"value":{}}}');
+		probedJudge('{"modelRoles":{"value":{}}}');
 		const warned = await judgeLine();
 		expect(warned).toStartWith("warn omp judge: modelRoles.judge is empty");
 		expect(warned).toContain("/models → Roles → Judge");
 	}, 60_000);
 
-	test("an install without an overlay says 확인 불가, not a missing role", async () => {
+	test("an install without an overlay probes omp's global config and reports ok or missing", async () => {
 		writeOverlay(undefined);
-		probedOmp('{"modelRoles":{"value":{"judge":"x/y"}}}');
-		expect(await judgeLine()).toBe("warn omp judge: 확인 불가 (no ompConfigOverlay for this install)");
+		probedJudge('{"modelRoles":{"value":{"judge":"x/y"}}}');
+		expect(await judgeLine()).toBe("ok omp judge: x/y");
+
+		probedJudge('{"modelRoles":{"value":{}}}');
+		const warned = await judgeLine();
+		expect(warned).toStartWith("warn omp judge: modelRoles.judge is empty");
 	}, 60_000);
 });
 
 describe("doctor: omp model line", () => {
-	const SRC = join(import.meta.dir, "..", "src");
-	/** A stand-in omp for the probes: `--version`, `models --json` and `config list --json`. */
-	function probedOmp(): void {
-		const path = home.config.ompExecutable;
-		writeFileSync(
-			path,
-			`#!/bin/sh
-case "$1" in
---version) echo 'omp 9.9.9' ;;
-models) echo '{"models":[{"provider":"anthropic","id":"claude-x"},{"id":"local-y"}]}' ;;
-*) echo '{"modelRoles":{"value":{}}}' ;;
-esac
-`,
-		);
-		chmodSync(path, 0o755);
-	}
-
-	/** Writes (or removes, with `undefined`) `model` in the test home's config.json. */
-	function writeModel(model: string | undefined): void {
-		const configPath = join(home.dir, "config.json");
-		const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
-		if (model === undefined) delete config.model;
-		else config.model = model;
-		writeFileSync(configPath, JSON.stringify(config, null, 2));
-	}
-
-	async function modelLine(): Promise<string | undefined> {
-		const proc = Bun.spawn(
-			[
-				process.execPath,
-				"-e",
-				`import { runDoctor } from ${JSON.stringify(join(SRC, "daemon", "doctor"))};
-				import { OFFLINE_DOCTOR } from ${JSON.stringify(join(import.meta.dir, "helpers", "doctor-network"))};
-				const out = [];
-				await runDoctor(${JSON.stringify(home.dir)}, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
-				console.log(JSON.stringify(out.filter((line) => line.includes(" omp model: "))));`,
-			],
-			{ env: process.env, stdout: "pipe", stderr: "pipe" },
-		);
-		const out = JSON.parse((await new Response(proc.stdout).text()).trim() || "[]") as string[];
-		await proc.exited;
-		return out[0];
-	}
+	const probedModels = (): void =>
+		probedOmp('{"models":[{"provider":"anthropic","id":"claude-x"},{"id":"local-y"}]}', '{"modelRoles":{"value":{}}}');
+	const modelLine = async (): Promise<string | undefined> => (await childDoctorLines(" omp model: "))[0];
 
 	test("a configured model among the listed ones is an ok line", async () => {
-		writeModel("anthropic/claude-x");
-		probedOmp();
+		setConfigKey("model", "anthropic/claude-x");
+		probedModels();
 		expect(await modelLine()).toBe("ok omp model: anthropic/claude-x");
-		writeModel("local-y");
+		setConfigKey("model", "local-y");
 		expect(await modelLine()).toBe("ok omp model: local-y");
 	}, 60_000);
 
 	test("a configured model omp does not list is a fail line naming the model", async () => {
-		writeModel("anthropic/claude-typo");
-		probedOmp();
+		setConfigKey("model", "anthropic/claude-typo");
+		probedModels();
 		expect(await modelLine()).toBe(
 			'fail omp model: anthropic/claude-typo is not among the 2 models omp lists (check "model" in ' +
 				`${home.dir}/config.json)`,
@@ -789,8 +708,8 @@ esac
 	}, 60_000);
 
 	test("no configured model is no line", async () => {
-		writeModel(undefined);
-		probedOmp();
+		setConfigKey("model", undefined);
+		probedModels();
 		expect(await modelLine()).toBeUndefined();
 	}, 60_000);
 });
@@ -826,11 +745,6 @@ describe("doctor: code rollback journal", () => {
 });
 
 describe("doctor: config repos", () => {
-	const repos: string[] = [];
-	afterEach(() => {
-		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
-	});
-
 	test("a readable git repo is ok, a missing path fails naming the key", () => {
 		const repo = makeRepo(repos);
 		const fake = join(home.dir, "no-such-repo");
@@ -839,7 +753,7 @@ describe("doctor: config repos", () => {
 			taskAutoLand: { repos: [repo, fake] },
 			lanes: { land: { [fake]: { mode: "pr" as const } } },
 		};
-		checkConfigRepos(config, report, (name, detail) => lines.push(`warn ${name}: ${detail}`));
+		checkConfigRepos(config, report, warn);
 		expect(lines).toContain(`ok config repo: ${repo}`);
 		expect(lines).toContain(`fail config repo: ${fake} is not a readable git repository (check taskAutoLand.repos)`);
 		// the fake path is named once: the lanes.land entry for it is the same repo
@@ -849,9 +763,9 @@ describe("doctor: config repos", () => {
 	test("a lanes.land key on its own is checked, and no repos is no line", () => {
 		const repo = makeRepo(repos);
 		const config = { ...home.config, lanes: { land: { [repo]: { mode: "ff" as const } } } };
-		checkConfigRepos(config, report, (name, detail) => lines.push(`warn ${name}: ${detail}`));
+		checkConfigRepos(config, report, warn);
 		expect(lines).toContain(`ok config repo: ${repo}`);
-		checkConfigRepos(home.config, report, (name, detail) => lines.push(`warn ${name}: ${detail}`));
+		checkConfigRepos(home.config, report, warn);
 		expect(lines.filter((line) => line.includes(" config repo: "))).toHaveLength(1);
 	});
 
@@ -860,48 +774,17 @@ describe("doctor: config repos", () => {
 		mkdirSync(empty);
 		Bun.spawnSync(["git", "init", "-q", "-b", "main", empty]);
 		const config = { ...home.config, taskAutoLand: { repos: [empty] } };
-		checkConfigRepos(config, report, (name, detail) => lines.push(`warn ${name}: ${detail}`));
+		checkConfigRepos(config, report, warn);
 		expect(lines).toContain(`fail config repo: ${empty} is not a readable git repository (check taskAutoLand.repos)`);
 	});
 });
 
 describe("doctor: config repos in a full run", () => {
-	const SRC = join(import.meta.dir, "..", "src");
-	const repos: string[] = [];
-	afterEach(() => {
-		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
-	});
-
-	function writeTaskAutoLand(paths: string[]): void {
-		const configPath = join(home.dir, "config.json");
-		const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
-		config.taskAutoLand = { repos: paths };
-		writeFileSync(configPath, JSON.stringify(config, null, 2));
-	}
-
-	async function repoLines(): Promise<string[]> {
-		const proc = Bun.spawn(
-			[
-				process.execPath,
-				"-e",
-				`import { runDoctor } from ${JSON.stringify(join(SRC, "daemon", "doctor"))};
-				import { OFFLINE_DOCTOR } from ${JSON.stringify(join(import.meta.dir, "helpers", "doctor-network"))};
-				const out = [];
-				await runDoctor(${JSON.stringify(home.dir)}, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
-				console.log(JSON.stringify(out.filter((line) => line.includes(" config repo: "))));`,
-			],
-			{ env: process.env, stdout: "pipe", stderr: "pipe" },
-		);
-		const out = JSON.parse((await new Response(proc.stdout).text()).trim() || "[]") as string[];
-		await proc.exited;
-		return out;
-	}
-
 	test("a real repo is ok and a typo'd one fails in the full report", async () => {
 		const repo = makeRepo(repos);
 		const fake = join(home.dir, "no-such-repo");
-		writeTaskAutoLand([repo, fake]);
-		expect(await repoLines()).toEqual([
+		setConfigKey("taskAutoLand", { repos: [repo, fake] });
+		expect(await childDoctorLines(" config repo: ")).toEqual([
 			`ok config repo: ${repo}`,
 			`fail config repo: ${fake} is not a readable git repository (check taskAutoLand.repos)`,
 		]);
@@ -909,29 +792,15 @@ describe("doctor: config repos in a full run", () => {
 });
 
 describe("doctor: records backup", () => {
-	const repos: string[] = [];
-	afterEach(() => {
-		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
-	});
-
-	function writeRecordsRepo(repo: string | undefined): void {
-		const configPath = join(home.dir, "config.json");
-		const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
-		if (repo === undefined) delete config.recordsRepo;
-		else config.recordsRepo = repo;
-		writeFileSync(configPath, JSON.stringify(config, null, 2));
-	}
-
 	async function doctorRecords(): Promise<{ code: number; records: string[] }> {
-		const out: string[] = [];
-		const code = await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		const { code, out } = await runOffline();
 		return { code, records: out.filter((line) => line.startsWith("warn records:")) };
 	}
 
 	test("a recordsRepo with no remote outside the bundle warns, and never changes the exit code", async () => {
 		const before = (await doctorRecords()).code;
 		const repo = makeRepo(repos);
-		writeRecordsRepo(repo);
+		setConfigKey("recordsRepo", repo);
 		const { code, records } = await doctorRecords();
 		expect(code).toBe(before);
 		expect(records).toEqual([
@@ -942,7 +811,7 @@ describe("doctor: records backup", () => {
 	test("a remote silences the warning", async () => {
 		const repo = makeRepo(repos);
 		git(repo, "remote", "add", "origin", "https://example.invalid/records.git");
-		writeRecordsRepo(repo);
+		setConfigKey("recordsRepo", repo);
 		expect((await doctorRecords()).records).toEqual([]);
 	});
 
@@ -953,7 +822,7 @@ describe("doctor: records backup", () => {
 		writeFileSync(join(ws, "README.md"), "hello\n");
 		git(ws, "add", "--", "README.md");
 		git(ws, "commit", "-q", "-m", "init");
-		writeRecordsRepo(ws);
+		setConfigKey("recordsRepo", ws);
 		expect((await doctorRecords()).records).toEqual([]);
 	});
 
@@ -964,7 +833,7 @@ describe("doctor: records backup", () => {
 	test("a recordsRepo that is not a git checkout is silent", async () => {
 		const plain = join(home.dir, "not-a-repo");
 		mkdirSync(plain);
-		writeRecordsRepo(plain);
+		setConfigKey("recordsRepo", plain);
 		expect((await doctorRecords()).records).toEqual([]);
 	});
 });
@@ -1058,24 +927,17 @@ describe("doctor: sweep heartbeat (r30 F1)", () => {
 	});
 
 	test("runDoctor surfaces the stall warn line without changing the exit code", async () => {
-		const clean: string[] = [];
-		const before = await runDoctor(home.dir, (line) => clean.push(line), undefined, OFFLINE_DOCTOR);
+		const { code: before, out: clean } = await runOffline();
 		expect(clean.filter((line) => line.startsWith("warn sweep stalled:"))).toEqual([]);
 		seedLedger();
 		writeHeartbeat(new Date(Date.now() - 120_000));
-		const out: string[] = [];
-		const code = await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		const { code, out } = await runOffline();
 		expect(code).toBe(before);
 		expect(out.some((line) => line.startsWith("warn sweep stalled: seconds="))).toBe(true);
 	});
 });
 
 describe("doctor: git spawn timeout (r30 F3)", () => {
-	const repos: string[] = [];
-	afterEach(() => {
-		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
-	});
-
 	/**
 	 * A `git` that answers instantly except for the two doctor probes, where it sleeps: `remote` (records backup)
 	 * and `rev-parse --absolute-git-dir` (code rollback journal). `rev-parse --verify -q HEAD` (requireGitRepo)
@@ -1098,27 +960,28 @@ describe("doctor: git spawn timeout (r30 F3)", () => {
 		return bin;
 	}
 
-	/** Runs `code` in a child bun whose PATH starts at the fake git; the outer timeout bounds a missing fix. */
-	function runWithFakeGit(bin: string, code: string): { exitCode: number | null; out: string } {
-		const run = Bun.spawnSync(["env", `PATH=${bin}:${process.env.PATH ?? ""}`, process.execPath, "-e", code], {
-			stdout: "pipe",
-			stderr: "pipe",
-			timeout: 15_000,
-		});
+	/** Runs the `code` lines in a child bun whose PATH starts at the fake git; the outer timeout bounds a missing fix. */
+	function runWithFakeGit(code: string[]): { exitCode: number | null; out: string } {
+		const bin = fakeGitBin();
+		const run = Bun.spawnSync(
+			["env", `PATH=${bin}:${process.env.PATH ?? ""}`, process.execPath, "-e", code.join("\n")],
+			{
+				stdout: "pipe",
+				stderr: "pipe",
+				timeout: 15_000,
+			},
+		);
 		return { exitCode: run.exitCode, out: run.stdout.toString() };
 	}
 
 	test("a wedged `git remote` does not hang the records check", async () => {
 		const repo = makeRepo(repos);
-		const { exitCode, out } = runWithFakeGit(
-			fakeGitBin(),
-			[
-				`const { checkRecordsBackup } = await import(${JSON.stringify(join(import.meta.dir, "..", "src", "daemon", "doctor-checks.ts"))});`,
-				"const t0 = Date.now();",
-				`checkRecordsBackup({ configPath: ${JSON.stringify(home.config.configPath)}, recordsRepo: ${JSON.stringify(repo)} }, ${JSON.stringify(home.dir)}, (name, detail) => console.log("warn " + name + ": " + detail), 300);`,
-				'console.log("quiet ms=" + (Date.now() - t0));',
-			].join("\n"),
-		);
+		const { exitCode, out } = runWithFakeGit([
+			`const { checkRecordsBackup } = await import(${JSON.stringify(join(SRC, "daemon", "doctor-checks.ts"))});`,
+			"const t0 = Date.now();",
+			`checkRecordsBackup({ configPath: ${JSON.stringify(home.config.configPath)}, recordsRepo: ${JSON.stringify(repo)} }, ${JSON.stringify(home.dir)}, (name, detail) => console.log("warn " + name + ": " + detail), 300);`,
+			'console.log("quiet ms=" + (Date.now() - t0));',
+		]);
 		expect(exitCode).toBe(0);
 		expect(out).toContain("quiet");
 		expect(out).not.toContain("warn records:");
@@ -1127,15 +990,12 @@ describe("doctor: git spawn timeout (r30 F3)", () => {
 
 	test("a wedged `git rev-parse` warns code rollback instead of hanging", async () => {
 		const repo = makeRepo(repos);
-		const { exitCode, out } = runWithFakeGit(
-			fakeGitBin(),
-			[
-				`const { checkCodeRollbackJournal } = await import(${JSON.stringify(join(import.meta.dir, "..", "src", "daemon", "doctor-checks.ts"))});`,
-				"const t0 = Date.now();",
-				`checkCodeRollbackJournal(${JSON.stringify(repo)}, (name, detail) => console.log("warn " + name + ": " + detail), 300);`,
-				'console.log("done ms=" + (Date.now() - t0));',
-			].join("\n"),
-		);
+		const { exitCode, out } = runWithFakeGit([
+			`const { checkCodeRollbackJournal } = await import(${JSON.stringify(join(SRC, "daemon", "doctor-checks.ts"))});`,
+			"const t0 = Date.now();",
+			`checkCodeRollbackJournal(${JSON.stringify(repo)}, (name, detail) => console.log("warn " + name + ": " + detail), 300);`,
+			'console.log("done ms=" + (Date.now() - t0));',
+		]);
 		expect(exitCode).toBe(0);
 		expect(out).toContain("warn code rollback: ");
 		expect(out).toContain("timed out");

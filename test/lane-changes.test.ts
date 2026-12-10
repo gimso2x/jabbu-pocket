@@ -209,7 +209,7 @@ describe("scope check and leftovers", () => {
 		const repo = makeRepo(repos, "jabbu-lane-path-risk-");
 		const base = baseOf(repo);
 		mkdirSync(join(repo, "src", "safety"), { recursive: true });
-		mkdirSync(join(repo, "src", "web"), { recursive: true });
+		mkdirSync(join(repo, "src", "release"), { recursive: true });
 		const l3 = branchWith(repo, base, "lane/a", { "src/safety/approval.ts": lines(1), "README.md": "x\n" });
 		const rated = laneRow("a", repo, base, { sha: l3 });
 		rated.meta.risk = "L1";
@@ -221,7 +221,7 @@ describe("scope check and leftovers", () => {
 		});
 		// Unrated counts as DEFAULT_LANE_RISK (L3): an L3 floor leaves it unrated, an L4 one raises it.
 		expect((await checkLaneScope(laneRow("a", repo, base, { sha: l3 }), l3)).risk).toBeUndefined();
-		const l4 = branchWith(repo, base, "lane/b", { "src/web/auth.ts": lines(1) });
+		const l4 = branchWith(repo, base, "lane/b", { "src/release/leak-check.ts": lines(1) });
 		expect((await checkLaneScope(laneRow("b", repo, base, { sha: l4 }), l4)).risk).toBe("L4");
 		// A git failure holds the merge for an unscoped lane too: the path floor could not be read.
 		const failing: GitRunner = async (args) =>

@@ -1,8 +1,6 @@
 // T-20261113-23: the system view's "호스트 점검" card from config
 // `dashboard.opsStatus` and the module-level 60-second cache of the command.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
@@ -25,6 +23,9 @@ import { snapshotReader } from "../src/dashboard/snapshot-assembly";
 import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import type { Gate } from "../src/ops/gates";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 /** 2026-11-13 17:00 KST. */
 const NOW = Date.parse("2026-11-13T08:00:00Z");
@@ -35,14 +36,12 @@ const SECOND_OCI_HOST = ["oci", 2].join("");
 
 let home: string;
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-hostchecks-"));
+	home = tempDir("jabbu-hostchecks-");
 	// The snapshot's 알림·턴·TASK sections read the home database: since qa-z #23 an unreadable section is a briefing
 	// line of its own, so these tests get a fresh empty store instead of asserting around "읽지 못함" noise.
 	openBotStore(join(home, "jabbu.db"), { now: () => NOW }, "Asia/Seoul").close();
 	clearHostChecksCache();
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
-
 const check = (id: string, state: string, extra: Record<string, unknown> = {}) => ({
 	id,
 	label: `${id} 점검`,
@@ -181,7 +180,7 @@ describe("AC-2: three hosts, counts only, no repository name anywhere", () => {
 		expect(card).toContain('data-check="oci:timer-kiro"');
 		expect(card).toContain('data-check="wsl:repo-risk"');
 		expect(card).not.toContain("chrome-cdp");
-		expect(card).toContain("안 올림 2 · 미커밋 1 · stash 3");
+		expect(card).toContain("미푸시 2 · 미커밋 1 · stash 3");
 		expect(card).toContain('<a class="sys-link" href="https://hub.example.test/"');
 		expect(levelOf(card)).toBe("문제");
 
@@ -197,7 +196,7 @@ describe("AC-2: three hosts, counts only, no repository name anywhere", () => {
 		Object.assign(wsl, { state: "ok", ok: true });
 		const snapshot = await buildSnapshot(deps({ config: withOps(), run: fakeRun(json(report)).run }));
 		const card = hostsCard(system(snapshot)) ?? "";
-		expect(card).toContain("<dt>WSL</dt><dd>정상 2/2 · 1분 전 · 저장소 안 올림 2 · 미커밋 1 · stash 3</dd>");
+		expect(card).toContain("<dt>WSL</dt><dd>정상 2/2 · 1분 전 · 저장소 미푸시 2 · 미커밋 1 · stash 3</dd>");
 		expect(card).not.toContain("<a ");
 		expect(JSON.stringify(snapshot)).not.toContain(SECRET);
 	});
@@ -275,7 +274,7 @@ describe("AC-4: an unreadable report", () => {
 		["timeout", { code: null, stdout: "", timedOut: true }, "5초 안에 끝나지 않음"],
 		["empty output", { stdout: "  \n" }, "빈 출력"],
 		["broken JSON", { stdout: '{"hosts": [' }, "JSON이 아닌 출력"],
-		["hosts not an array", json({ hosts: {} }), "모양이 다름: hosts"],
+		["hosts not an array", json({ hosts: {} }), "응답 형식 오류: hosts"],
 		["a host field of the wrong type", json({ hosts: [{ host: "x", online: "yes", checks: [] }] }), "hosts[0].online"],
 		[
 			"an unknown check state",

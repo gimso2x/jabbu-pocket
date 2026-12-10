@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { type TasksCommandOptions, tasksCommand } from "../src/cli/tasks";
 import { checkIpcTimeoutMs } from "../src/cli/tasks-ipc";
 import { taskFlowStatus, taskStage } from "../src/flow/task-flow";
 import { openTaskLedger, type TaskActor, type TaskRow, type TaskStatus } from "../src/tasks/ledger";
 import { CHECK_TIMEOUT_MS } from "../src/tasks/signals";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const T0 = Date.parse("2026-11-08T00:00:00Z");
 const min = (m: number) => T0 + m * 60_000;
@@ -242,10 +244,10 @@ describe("taskFlowStatus", () => {
 	test("r42 F2: a lost agent is fixed on reach, so a review task stages as 오너 리뷰 차례", () => {
 		const notices = { "lost:1": min(3), "reached:a": min(5) };
 		const moves: Move[] = [["working", "review", "bot", "reached", 5]];
-		expect(flow("review", notices, moves).agent).toBe("fixed Outcome 도달");
+		expect(flow("review", notices, moves).agent).toBe("fixed 완료 조건 충족");
 		expect(stageOf("review", notices, moves)).toEqual({
 			label: "오너 리뷰 차례",
-			msg: "Outcome 도달 · 머지 대기",
+			msg: "완료 조건 충족 · 머지 대기",
 			tone: "wait",
 		});
 	});
@@ -295,7 +297,7 @@ describe("taskStage", () => {
 
 	test("review: 오너 리뷰 차례, wait", () => {
 		const stage = stageOf("review", { "reached:a": min(3) }, [["working", "review", "bot", "reached", 3]]);
-		expect(stage).toEqual({ label: "오너 리뷰 차례", msg: "Outcome 도달 · 머지 대기", tone: "wait" });
+		expect(stage).toEqual({ label: "오너 리뷰 차례", msg: "완료 조건 충족 · 머지 대기", tone: "wait" });
 	});
 
 	test("a silent working task with no progress record stages as 구현 중, not 진행 기록 중 (r24 F5)", () => {
@@ -358,7 +360,7 @@ describe("flow code", () => {
 describe("tasks check against a slow daemon (qa50b H-6)", () => {
 	/** One registered task in a fresh home whose acceptance carries `checks` `[check: …]` signals. */
 	function homeWithTask(checks: number): { home: string; taskId: string; row: TaskRow } {
-		const home = mkdtempSync(join(tmpdir(), "task-check-"));
+		const home = tempDir("task-check-");
 		const ledger = openTaskLedger(join(home, "jabbu.db"), "Asia/Seoul", { now: () => T0 });
 		const acceptance = Array.from({ length: checks }, (_, i) => ({
 			id: `AC-${i + 1}`,
@@ -422,18 +424,13 @@ describe("tasks check against a slow daemon (qa50b H-6)", () => {
 			expect(result.code).toBe(1);
 		} finally {
 			server.stop(true);
-			rmSync(home, { recursive: true, force: true });
 		}
 	});
 
 	test("no daemon socket at all is still 'not reachable' and judged locally", async () => {
 		const { home, taskId } = homeWithTask(1);
-		try {
-			const result = await runCli(["check", taskId], home);
-			expect(result.stderr).toContain("daemon not reachable — judging only, nothing posted");
-			expect(result.stderr).not.toContain("응답 지연");
-		} finally {
-			rmSync(home, { recursive: true, force: true });
-		}
+		const result = await runCli(["check", taskId], home);
+		expect(result.stderr).toContain("daemon not reachable — judging only, nothing posted");
+		expect(result.stderr).not.toContain("응답 지연");
 	});
 });
