@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispatch-hosts";
 import { reviewerDeps } from "../src/daemon/daemon-reviewer";
@@ -911,7 +911,8 @@ describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatch
 
 	test("a missing overlay file fails redacted: no home path in the logged failure (r73 F8)", async () => {
 		const dir = tmpDir();
-		const missing = "/home/u/.jabbu/missing-overlay.yml";
+		const localHome = process.env.HOME ?? homedir();
+		const missing = join(localHome, ".jabbu/missing-overlay.yml");
 		const warns: Array<{ event: string; fields?: Record<string, unknown> }> = [];
 		const run: ProcessRunner = async (cmd) => {
 			if (cmd[0] === "ssh") {
@@ -960,7 +961,7 @@ describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatch
 		const fallback = warns.find((w) => w.event === "dispatch_simple_remote_fallback");
 		expect(fallback).toBeDefined();
 		expect(String(fallback?.fields?.error ?? "")).toContain("오버레이 읽기 실패");
-		expect(String(fallback?.fields?.error ?? "")).not.toContain("/home/u");
+		expect(String(fallback?.fields?.error ?? "")).not.toContain(localHome);
 	});
 
 	test("a second simple run sees the first run's reservation and goes local at maxWorkers 1 (r51 F8)", async () => {

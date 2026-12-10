@@ -491,8 +491,8 @@ describe("jabbu_dispatch taskSpec: new task", () => {
 		expect(out).toContain(
 			"시작 실패: task가 너무 깁니다(지시문 98889바이트 + 워커 안내 2673바이트, ssh 상한 100000바이트)",
 		);
-		// No ssh call at all: the refusal happens in `startHerdrAgent`, before `herdrRemoteStart`.
-		expect(h.herdr.some((cmd) => cmd[0] === "ssh")).toBe(false);
+		// Refusal happens in `startHerdrAgent`, before `herdrRemoteStart` (dispatch-start ref sweep may run ssh).
+		expect(h.herdr.some((cmd) => cmd[0] === "ssh" && cmd.some((w) => w.includes("herdr")))).toBe(false);
 		expect(h.prompts).toEqual([]);
 	});
 

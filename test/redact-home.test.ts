@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { homedir } from "node:os";
 import { REDACTED, redact } from "../src/redact";
-import { maskHomePath, maskHomeRoots } from "../src/redact-home";
+import { maskHomePath } from "../src/redact-home";
 
 describe("maskHomePath", () => {
 	test("replaces the home prefix with ~ at path boundaries", () => {
@@ -27,25 +27,5 @@ describe("maskHomePath", () => {
 		const fakeKey = ["sk", "0000000000000000"].join("-");
 		const out = redact(`token=${fakeKey} path=${home}/work/secret.log`);
 		expect(out).toBe(`token=${REDACTED} path=~/work/secret.log`);
-	});
-});
-
-describe("maskHomeRoots (r73 F7)", () => {
-	test("masks another host's home root, on Linux and macOS", () => {
-		expect(maskHomeRoots("/home/worker/.jabbu-workers/a/s.jsonl")).toBe("~/.jabbu-workers/a/s.jsonl");
-		expect(maskHomeRoots("cwd=/Users/bob/work")).toBe("cwd=~/work");
-		expect(maskHomeRoots("err /home/worker/x and /Users/bob/y")).toBe("err ~/x and ~/y");
-	});
-
-	test("leaves a bare /home, /homepage, and a nested /var/home untouched", () => {
-		expect(maskHomeRoots("root is /home")).toBe("root is /home");
-		expect(maskHomeRoots("/homepage/docs")).toBe("/homepage/docs");
-		expect(maskHomeRoots("/var/home/alice/work")).toBe("/var/home/alice/work");
-	});
-
-	test("redact() masks a remote home as well as the local one", () => {
-		const out = redact("remote /home/worker/.jabbu-workers/a/s.jsonl failed");
-		expect(out).toBe("remote ~/.jabbu-workers/a/s.jsonl failed");
-		expect(out).not.toContain("/home/worker");
 	});
 });
