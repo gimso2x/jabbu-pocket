@@ -3,7 +3,7 @@ import type { CouncilConfig } from "../config-council";
 import { classifyFailure } from "../core/failure-kind";
 import type { Logger } from "../log";
 import { usd } from "../turn/turn-cap";
-import { type CouncilCall, type CouncilOutcome, runCouncil } from "./council";
+import { type CouncilCall, type CouncilContext, type CouncilOutcome, runCouncil } from "./council";
 
 export const COUNCIL_OP_PREFIX = "council:run:";
 
@@ -14,6 +14,14 @@ export const COUNCIL_UNCONFIGURED_TEXT = [
 
 export const COUNCIL_USAGE_TEXT =
 	"사용법: `!council <질문>` — 설정한 모델들이 독립 답변 → 상호 비판 → 종합으로 협의합니다.";
+
+/** 시작 안내: 레인 스냅샷을 읽었으면 그 근거(레인·브랜치·커밋·diff 포함 여부)를 한 줄 덧붙인다(AC-4). */
+function startNotice(settings: CouncilConfig, synthModel: string, context: CouncilContext | undefined): string {
+	const base = `🧑‍⚖️ 협의를 시작했습니다: 모델 ${settings.models.length}개 · 독립 답변${(settings.critiqueRounds ?? 1) > 0 ? " → 상호 비판" : ""} → 종합(${synthModel}). 끝나면 이 스레드에 결과를 올립니다.`;
+	if (context === undefined) return base;
+	const sha = context.sha === undefined ? "(없음)" : context.sha.slice(0, 12);
+	return `${base}\n레인 \`${context.lane}\` · 브랜치 \`${context.branch ?? "(없음)"}\` · 커밋 \`${sha}\` · ${context.diffIncluded ? "diff 포함" : "diff 없음(stat만)"}`;
+}
 
 export interface CouncilServiceDeps {
 	config: () => CouncilConfig | undefined;
@@ -33,6 +41,8 @@ export interface CouncilServiceDeps {
 	charge: (originKey: string, costUsd: number, calls: number) => void;
 	/** 원문 보고서를 파일로 남기고 경로를 돌려준다(못 남기면 undefined). */
 	saveReport: (stamp: string, report: string) => string | undefined;
+	/** 레인 스레드의 읽기 전용 변경 스냅샷: 있으면 협의가 그 코드 근거를 읽는다. 없거나 실패하면 일반 협의로 진행한다. */
+	context?: (input: { originKey: string; threadRef: string }) => Promise<CouncilContext | undefined>;
 	now: () => number;
 	log: Pick<Logger, "info" | "warn">;
 }
@@ -67,13 +77,31 @@ export class CouncilService {
 		const opRef = `${COUNCIL_OP_PREFIX}${stamp}`;
 		const post = (suffix: string, text: string): void =>
 			this.#deps.post({ originKey, threadRef, opRef: `${opRef}:${suffix}`, text });
-		const task = this.#run(originKey, threadRef, settings, question, post, stamp).catch((error) =>
-			log.warn("council_failed", { origin: originKey, error: String(error) }),
-		);
+		// 레인 스냅샷은 협의당 한 번 모은다: 수집이 끝나기 전에도 origin 선점은 등록해 두 번째 요청을 막는다.
+		const collected = this.#collectContext(originKey, threadRef);
+		const task = collected
+			.then((context) => this.#run(originKey, threadRef, settings, question, post, stamp, context))
+			.catch((error) => log.warn("council_failed", { origin: originKey, error: String(error) }));
 		const tracked = task.finally(() => this.#running.delete(originKey));
 		this.#running.set(originKey, tracked);
+		const context = await collected;
 		log.info("council_started", { origin: originKey, models: settings.models.length });
-		return `🧑‍⚖️ 협의를 시작했습니다: 모델 ${settings.models.length}개 · 독립 답변${(settings.critiqueRounds ?? 1) > 0 ? " → 상호 비판" : ""} → 종합(${synthModel}). 끝나면 이 스레드에 결과를 올립니다.`;
+		return startNotice(settings, synthModel, context);
+	}
+
+	/**
+	 * The lane snapshot for this request; a collector that throws or hangs nowhere changes the run: a warning only,
+	 * and the council goes on as a plain one (AC-3).
+	 */
+	async #collectContext(originKey: string, threadRef: string): Promise<CouncilContext | undefined> {
+		const collect = this.#deps.context;
+		if (collect === undefined) return undefined;
+		try {
+			return await collect({ originKey, threadRef });
+		} catch (error) {
+			this.#deps.log.warn("council_context_failed", { origin: originKey, error: String(error).slice(0, 200) });
+			return undefined;
+		}
 	}
 
 	async #run(
@@ -83,6 +111,7 @@ export class CouncilService {
 		question: string,
 		post: (suffix: string, text: string) => void,
 		stamp: string,
+		context: CouncilContext | undefined,
 	): Promise<void> {
 		let step = 0;
 		let spent = 0;
@@ -94,6 +123,7 @@ export class CouncilService {
 		const outcome: CouncilOutcome = await runCouncil({
 			config: settings,
 			question,
+			...(context === undefined ? {} : { context }),
 			quotaRefusal: (model) => this.#deps.quotaRefusal(model, originKey),
 			call: async (input) => {
 				const refusal = this.#deps.costRefusal();

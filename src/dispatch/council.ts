@@ -11,12 +11,31 @@ const LABELS = "ABCD";
 
 export type CouncilStage = "answer" | "critique" | "synth";
 
+/**
+ * A lane's read-only change snapshot for `!council`: the inline material every prompt gets, plus files the isolated
+ * runs may read from their own cwd (`lane.diff`). The collector caps the text and redacts both before this exists.
+ */
+export interface CouncilContext {
+	/** Inline material (already capped by the collector). */
+	text: string;
+	/** Files put into each isolated run's cwd (read-only): name → content. */
+	files: Readonly<Record<string, string>>;
+	/** The lane the snapshot came from: its name, branch and commit, for the start notice and the report. */
+	lane: string;
+	branch?: string;
+	sha?: string;
+	/** Whether the diff itself is in the material (a stat-only snapshot says no). */
+	diffIncluded: boolean;
+}
+
 export interface CouncilCallInput {
 	model: string;
 	stage: CouncilStage;
 	task: string;
 	timeoutMs: number;
 	signal?: AbortSignal;
+	/** Lane snapshot the call may read; absent on a plain `!council`, whose prompt is unchanged. */
+	context?: CouncilContext;
 }
 
 /** 한 번의 읽기 전용 비대화 omp 실행 결과(`OmpPrintResult`의 부분집합). */
@@ -62,13 +81,29 @@ export interface CouncilInput {
 	progress?: (line: string) => void;
 	/** 대체 모델 호출 전 쿼터 보류 문구: 보류 중이면 그 대체는 부르지 않고 참여자를 실패로 남긴다. */
 	quotaRefusal?: (model: string) => string | undefined;
+	/** 레인 스레드의 읽기 전용 변경 스냅샷: 있으면 모든 프롬프트와 원문 보고서에 붙는다(없으면 기존과 동일). */
+	context?: CouncilContext;
 }
 
 const ANSWER_RULES =
 	"읽기 전용 조사 참가자입니다. 파일을 쓰거나 명령을 실행하지 말고 아는 것과 읽을 수 있는 자료로만 답하세요. 한국어로 간결하게 답하세요.";
 
-export function answerPrompt(question: string): string {
-	return `${ANSWER_RULES}\n\n## 질문\n${question}`;
+/**
+ * Puts the lane snapshot after a prompt. No context returns the prompt unchanged: a plain `!council` sends exactly
+ * the text it sent before lanes had a snapshot.
+ */
+function withContext(prompt: string, context: CouncilContext | undefined): string {
+	if (context === undefined) return prompt;
+	const files = Object.keys(context.files);
+	const tail =
+		files.length === 0
+			? ""
+			: `\n\n읽기 전용 자료 파일이 작업 디렉터리에 있다: ${files.map((name) => `\`${name}\``).join(", ")} — read·grep·glob으로 읽어라.`;
+	return `${prompt}\n\n## 참고 자료 (레인 변경 스냅샷, 읽기 전용)\n${context.text}${tail}`;
+}
+
+export function answerPrompt(question: string, context?: CouncilContext): string {
+	return withContext(`${ANSWER_RULES}\n\n## 질문\n${question}`, context);
 }
 
 function labeled(items: ReadonlyArray<{ label: string; text: string }>): string {
@@ -79,27 +114,35 @@ export function critiquePrompt(
 	question: string,
 	own: string,
 	others: ReadonlyArray<{ label: string; text: string }>,
+	context?: CouncilContext,
 ): string {
-	return [
-		ANSWER_RULES,
-		`당신은 이 질문에 이미 답했습니다(당신의 표지: ${own}). 아래는 다른 참가자의 익명 답변입니다. 각 답에 대해 동의하는 점, 반박할 점, 빠진 점을 짧게(답변마다 3줄 이내) 쓰세요. 새 답을 처음부터 쓰지 마세요.`,
-		`## 질문\n${question}`,
-		`## 다른 참가자의 답변\n${labeled(others)}`,
-	].join("\n\n");
+	return withContext(
+		[
+			ANSWER_RULES,
+			`당신은 이 질문에 이미 답했습니다(당신의 표지: ${own}). 아래는 다른 참가자의 익명 답변입니다. 각 답에 대해 동의하는 점, 반박할 점, 빠진 점을 짧게(답변마다 3줄 이내) 쓰세요. 새 답을 처음부터 쓰지 마세요.`,
+			`## 질문\n${question}`,
+			`## 다른 참가자의 답변\n${labeled(others)}`,
+		].join("\n\n"),
+		context,
+	);
 }
 
 export function synthPrompt(
 	question: string,
 	answers: ReadonlyArray<{ label: string; text: string }>,
 	critiques: ReadonlyArray<{ label: string; text: string }>,
+	context?: CouncilContext,
 ): string {
-	return [
-		ANSWER_RULES,
-		"여러 참가자(익명 A/B/…)가 한 질문에 독립으로 답했고 서로를 비판했습니다. 이를 종합해 다음 세 절로 정리하세요: `## 합의점`, `## 쟁점`(참가자 표지를 넣어 어디서 갈렸는지), `## 권고`(하나의 결론). 참가자 이름을 추측하지 마세요.",
-		`## 질문\n${question}`,
-		`## 독립 답변\n${labeled(answers)}`,
-		...(critiques.length === 0 ? [] : [`## 상호 비판(표지는 비판한 참가자)\n${labeled(critiques)}`]),
-	].join("\n\n");
+	return withContext(
+		[
+			ANSWER_RULES,
+			"여러 참가자(익명 A/B/…)가 한 질문에 독립으로 답했고 서로를 비판했습니다. 이를 종합해 다음 세 절로 정리하세요: `## 합의점`, `## 쟁점`(참가자 표지를 넣어 어디서 갈렸는지), `## 권고`(하나의 결론). 참가자 이름을 추측하지 마세요.",
+			`## 질문\n${question}`,
+			`## 독립 답변\n${labeled(answers)}`,
+			...(critiques.length === 0 ? [] : [`## 상호 비판(표지는 비판한 참가자)\n${labeled(critiques)}`]),
+		].join("\n\n"),
+		context,
+	);
 }
 
 /** 제목(`#`)이나 굵은 글씨뿐인 줄: 요약이 아니라 머리말이다. */
@@ -136,19 +179,26 @@ async function safeCall(call: CouncilCall, input: CouncilCallInput): Promise<Cou
 
 /** 독립 답변 → (비판) → 종합. 한 모델이 실패해도 남은 모델로 계속하고, 답이 2개 미만이면 실패로 끝난다. */
 export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
-	const { config, question, call, signal, progress } = input;
+	const { config, question, call, signal, progress, context } = input;
 	const timeoutMs = (config.timeoutSec ?? COUNCIL_DEFAULT_TIMEOUT_SEC) * 1000;
 	const participants: CouncilParticipant[] = config.models.map((model) => ({ model }));
 	// 비판·종합은 run이 호출 전에 보류를 다시 검사한다(답변은 시작 관문·대체가 맡는다).
 	const run = (model: string, stage: CouncilStage, task: string): Promise<CouncilCallResult> => {
 		const refusal = stage === "answer" ? undefined : input.quotaRefusal?.(model);
 		return refusal === undefined
-			? safeCall(call, { model, stage, task, timeoutMs, ...(signal === undefined ? {} : { signal }) })
+			? safeCall(call, {
+					model,
+					stage,
+					task,
+					timeoutMs,
+					...(signal === undefined ? {} : { signal }),
+					...(context === undefined ? {} : { context }),
+				})
 			: Promise.resolve({ ok: false, output: "", failure: refusal });
 	};
 
 	// (a) 독립 답변: 같은 질문만, 서로의 답 없이 병렬로.
-	const prompt = answerPrompt(question);
+	const prompt = answerPrompt(question, context);
 	const answered = await Promise.all(participants.map((p) => run(p.model, "answer", prompt)));
 	participants.forEach((p, i) => {
 		const result = answered[i];
@@ -180,7 +230,13 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 	if (alive.length < 2) {
 		const failed = participants.filter((p) => p.failure !== undefined);
 		const reasons = failed.map((p) => `${p.model}: ${p.failure}`).join(", ");
-		return finish(false, `협의 실패: 답한 모델이 ${alive.length}개뿐입니다(최소 2개). ${reasons}`, participants, "");
+		return finish(
+			false,
+			`협의 실패: 답한 모델이 ${alive.length}개뿐입니다(최소 2개). ${reasons}`,
+			participants,
+			"",
+			context,
+		);
 	}
 
 	// (b) 상호 비판: 자기 것을 뺀 다른 답을 익명 표지로만 보여 준다.
@@ -194,6 +250,7 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 						question,
 						p.label ?? "",
 						alive.filter((o) => o !== p).map((o) => ({ label: o.label ?? "", text: o.answer ?? "" })),
+						context,
 					),
 				),
 			),
@@ -221,14 +278,20 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 				? replacedSynth.model
 				: (alive[0]?.model ?? config.models[0] ?? "")
 			: (config.synthModel ?? alive[0]?.model ?? config.models[0] ?? "");
-	const synth = await run(synthModel, "synth", synthPrompt(question, answers, critiques));
+	const synth = await run(synthModel, "synth", synthPrompt(question, answers, critiques, context));
 	if (!synth.ok) {
-		return finish(false, `협의 실패: 종합(${synthModel})이 ${reasonOf(synth)}`, participants, "");
+		return finish(false, `협의 실패: 종합(${synthModel})이 ${reasonOf(synth)}`, participants, "", context);
 	}
-	return finish(true, synth.output, participants, synthModel);
+	return finish(true, synth.output, participants, synthModel, context);
 }
 
-function finish(ok: boolean, main: string, participants: CouncilParticipant[], synthModel: string): CouncilOutcome {
+function finish(
+	ok: boolean,
+	main: string,
+	participants: CouncilParticipant[],
+	synthModel: string,
+	context?: CouncilContext,
+): CouncilOutcome {
 	const lines = participants.map((p) => {
 		const swap = p.replaced === undefined ? "" : ` [${p.replaced.model} 실패(${p.replaced.failure})로 대체]`;
 		if (p.answer === undefined) return `• ${p.model}${swap}: ⚠ 실패(${p.failure ?? "알 수 없음"}) — 제외`;
@@ -245,6 +308,18 @@ function finish(ok: boolean, main: string, participants: CouncilParticipant[], s
 		if (p.critique !== undefined && p.critique !== "") parts.push(`### 비판\n${p.critique}`);
 		return parts.join("\n\n");
 	});
-	const report = redact(`# 협의 원문\n\n## 종합\n\n${main.trim()}\n\n${sections.join("\n\n")}\n`);
+	const provenance = context === undefined ? "" : `${contextReport(context)}\n\n`;
+	const report = redact(`# 협의 원문\n\n${provenance}## 종합\n\n${main.trim()}\n\n${sections.join("\n\n")}\n`);
 	return { ok, text, report, participants };
+}
+
+/** The report's first section: which lane's snapshot the council read, and whether the diff itself was in it. */
+function contextReport(context: CouncilContext): string {
+	return [
+		"## 레인 컨텍스트",
+		`- 레인: ${context.lane}`,
+		`- 브랜치: ${context.branch ?? "(없음)"}`,
+		`- 커밋: ${context.sha ?? "(없음)"}`,
+		`- diff: ${context.diffIncluded ? "포함 (lane.diff)" : "미포함 (stat만)"}`,
+	].join("\n");
 }
