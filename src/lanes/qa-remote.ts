@@ -205,6 +205,15 @@ export async function runRemoteQa(
 	}
 	if (aborted()) return inconclusive("중단됨");
 
+	// Pick-time reservation (r74 F3): a second QA (or [TASK]) pick during sweep+push+setup must see this worker.
+	// Released on every non-start exit (outer finally); converted to a started-worker bump just before exec.
+	const probeCache = remoteQa.probeCache ?? defaultRemoteProbeCache;
+	let reservedHost: string | null = null;
+	const fallbackLocal = (fields: { stage: string; host: string } | { reasons: string[] }): boolean => {
+		if (pool.qaFallbackLocal !== true) return false;
+		deps.log?.warn("lane_qa_remote_fallback", { id: subject.id, ...fields });
+		return true;
+	};
 	try {
 		const hosts = remoteQa.dispatchHosts();
 		const picked = await pickTaskHost({
@@ -222,10 +231,7 @@ export async function runRemoteQa(
 		if (picked.kind === "refused" || picked.host === null) {
 			const reasons =
 				picked.kind === "refused" ? picked.reasons.filter((r) => !r.startsWith("local:")) : ["원격 호스트 선택 실패"];
-			if (pool.qaFallbackLocal === true) {
-				deps.log?.warn("lane_qa_remote_fallback", { id: subject.id, reasons });
-				return undefined;
-			}
+			if (fallbackLocal({ reasons })) return undefined;
 			return inconclusive(`원격 QA 가용 호스트 없음: ${reasons.join(", ") || "사용 가능한 호스트 없음"}`);
 		}
 
@@ -235,6 +241,8 @@ export async function runRemoteQa(
 		if (entry === undefined || !isSshOmpHost(entry) || entry.ssh.startsWith("-")) {
 			return inconclusive(`안전하지 않은 원격 QA 호스트: ${hostName}`);
 		}
+		reservedHost = hostName;
+		probeCache.noteInflightStarted(hostName);
 
 		// Best-effort sweep of stale (>1d) remote-QA leftovers on this host.
 		await sweepStaleRemoteQa({ sshTarget: entry.ssh, remoteRepo, hostName, deps });
@@ -277,13 +285,9 @@ export async function runRemoteQa(
 			return inconclusive("중단됨");
 		}
 		if (pushed.code !== 0) {
-			if (pool.qaFallbackLocal === true) {
-				deps.log?.warn("lane_qa_remote_fallback", { id: subject.id, host: hostName, stage: "push" });
-				return undefined;
-			}
-			return inconclusive(
-				`원격 QA 커밋 푸시 실패(${hostName}): ${redactThenClip(pushed.stderr.trim() || pushed.stdout.trim(), 160)}`,
-			);
+			if (fallbackLocal({ stage: "push", host: hostName })) return undefined;
+			const pushErr = redactThenClip(pushed.stderr.trim() || pushed.stdout.trim(), 160);
+			return inconclusive(`원격 QA 커밋 푸시 실패(${hostName}): ${pushErr}`);
 		}
 
 		try {
@@ -303,25 +307,21 @@ export async function runRemoteQa(
 				env: childEnv,
 				...(input.signal === undefined ? {} : { signal: input.signal }),
 			});
+			const setupSshFailed = setupRes.code === SSH_FAILURE || setupRes.code === null;
 			if (aborted()) return inconclusive("중단됨");
-			if ((setupRes.code === SSH_FAILURE || setupRes.code === null) && pool.qaFallbackLocal === true) {
-				deps.log?.warn("lane_qa_remote_fallback", { id: subject.id, host: hostName, stage: "setup" });
-				return undefined;
-			}
+			if (setupSshFailed && fallbackLocal({ stage: "setup", host: hostName })) return undefined;
 			if (setupRes.code !== 0 || setupRes.timedOut) {
-				return inconclusive(
-					`원격 QA 사본 생성 실패(${hostName}): ${setupRes.timedOut ? "timed out" : shortErr(setupRes)}`,
-				);
+				const setupErr = setupRes.timedOut ? "timed out" : shortErr(setupRes);
+				return inconclusive(`원격 QA 사본 생성 실패(${hostName}): ${setupErr}`);
 			}
 
 			const head = /^JABBU_QA_HEAD=([0-9a-f]{40,64})/im.exec(setupRes.stdout)?.[1]?.trim() ?? "";
 			const remoteCopy = /^JABBU_QA_COPY=(.+)$/m.exec(setupRes.stdout)?.[1]?.trim() ?? `~/.jabbu-qa/${runKey}/copy`;
 			if (head !== sha) return inconclusive(`QA 사본 HEAD ${head.slice(0, 12)}가 클레임 커밋이 아님`);
 
+			const baseRef = subject.baseBranch === undefined ? undefined : `refs/heads/${subject.baseBranch}^{commit}`;
 			const baseTip =
-				subject.baseBranch === undefined
-					? undefined
-					: await git(["-C", repo, "rev-parse", "--verify", "-q", `refs/heads/${subject.baseBranch}^{commit}`]);
+				baseRef === undefined ? undefined : await git(["-C", repo, "rev-parse", "--verify", "-q", baseRef]);
 			const remoteArgv = ompPrintArgs({
 				ompBin,
 				isolation: { configPath: "$QA_DIR/isolation.omp.yml" },
@@ -336,7 +336,9 @@ export async function runRemoteQa(
 				argv: argvForReceipt(["ssh", entry.ssh, ...remoteArgv]),
 			});
 
-			(remoteQa.probeCache ?? defaultRemoteProbeCache).noteWorkerStarted(hostName);
+			if (reservedHost !== null) probeCache.noteInflightEnded(reservedHost);
+			reservedHost = null;
+			probeCache.noteWorkerStarted(hostName);
 			const execScript = buildExecScript(runKey, unitName, entry);
 			const execRes = await run(sshCommand(entry.ssh, ["bash", "-lc", remoteShellQuote(execScript)]), {
 				timeoutMs: policy.timeoutMs,
@@ -345,15 +347,11 @@ export async function runRemoteQa(
 				stdin: buildPrompt(subject, remoteCopy),
 				...(input.signal === undefined ? {} : { signal: input.signal }),
 			});
+			const execSshFailed = execRes.code === SSH_FAILURE || execRes.code === null;
 			if (aborted()) return inconclusive("중단됨");
 			if (execRes.timedOut) return inconclusive("시간 초과");
-			if ((execRes.code === SSH_FAILURE || execRes.code === null) && pool.qaFallbackLocal === true) {
-				deps.log?.warn("lane_qa_remote_fallback", { id: subject.id, host: hostName, stage: "exec" });
-				return undefined;
-			}
-			if (execRes.code === SSH_FAILURE || execRes.code === null) {
-				return inconclusive(`원격 QA SSH 실패(${hostName}): ${shortErr(execRes)}`);
-			}
+			if (execSshFailed && fallbackLocal({ stage: "exec", host: hostName })) return undefined;
+			if (execSshFailed) return inconclusive(`원격 QA SSH 실패(${hostName}): ${shortErr(execRes)}`);
 			if (execRes.code !== 0) {
 				const said = redactThenClip(execRes.stderr?.trim().split("\n").at(-1) ?? "", 160);
 				return inconclusive(`종료 코드 ${execRes.code}${said === "" ? "" : `: ${said}`}`);
@@ -366,5 +364,7 @@ export async function runRemoteQa(
 		}
 	} catch (error) {
 		return inconclusive(`원격 QA 실행 실패: ${String(error).slice(0, 200)}`);
+	} finally {
+		if (reservedHost !== null) probeCache.noteInflightEnded(reservedHost);
 	}
 }
