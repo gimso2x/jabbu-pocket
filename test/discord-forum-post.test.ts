@@ -307,7 +307,7 @@ describe("DiscordChannel.openForumThread", () => {
 });
 
 describe("DiscordRest.createForumPost", () => {
-	test("posts name, start message without pings, tags and a one-day archive to the forum's threads route", async () => {
+	test("posts name, start message without pings, tags and a one-hour archive to the forum's threads route", async () => {
 		const seen: Array<{ method: string; url: string; body: unknown }> = [];
 		const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
 			seen.push({ method: String(init?.method), url: String(input), body: JSON.parse(String(init?.body)) });
@@ -324,7 +324,7 @@ describe("DiscordRest.createForumPost", () => {
 				url: `http://discord.invalid/api/v10/channels/${FORUM}/threads`,
 				body: {
 					name: "제목",
-					auto_archive_duration: 1440,
+					auto_archive_duration: 60,
 					message: { content: "글", allowed_mentions: { parse: [] } },
 					applied_tags: ["t1"],
 				},
