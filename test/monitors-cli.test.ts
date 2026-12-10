@@ -338,9 +338,10 @@ describe("jabbu-pocket monitors (CLI)", () => {
 			name: string;
 			deliver: string;
 		}>;
-		expect(listed.map((row) => [row.name, row.deliver])).toEqual([
-			["relay", "verbatim"],
+		// Both adds can land in one millisecond, and the list then orders them by their random ids.
+		expect(listed.map((row) => [row.name, row.deliver]).sort()).toEqual([
 			["plain", "turn"],
+			["relay", "verbatim"],
 		]);
 		const lines = (await monitors("list")).stdout.trim().split("\n");
 		expect(lines.find((line) => line.includes("relay"))).toContain("  deliver=verbatim  ");
