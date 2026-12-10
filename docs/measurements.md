@@ -49,3 +49,26 @@ bun run prompt-size:omp                                    # 3단계: 진짜 omp
 - **1단계.** 호스트 도구 정의 행은 모두 고정 범위라 jabbu 추가분 합계(3,105)에 들어가지 않는다. `[TASK]` 일꾼은 호스트 도구가 없어 행이 없다.
 - **2단계.** 홈의 세션 디렉터리에서 기간 안에 시작한 세션(파일 이름의 시각)의 첫 모델 호출(입력 + 캐시 읽기 + 캐시 쓰기)을 대화 종류(Discord 대화·`[TASK]`·모니터)별로 가운데값·최소·최대로 낸다. 첫 호출이 캐시를 읽은 세션 수, 고정 사본(`pinned-owner-docs.txt`)·첫 사용자 글·첫 호출 앞 `custom_message`의 바이트, 잰 조각의 합과 나머지를 같이 낸다. 호출 토큰은 기록의 실제 값이고 조각 토큰은 바이트에 둘째 호출의 증가분 ÷ 그 사이 글 바이트를 곱한 추정이다. 글 본문은 출력하지 않는다. 세션 기록에는 시스템 프롬프트와 도구 정의가 없어서 "나머지"를 omp 몫과 설치본 몫으로 가르지는 못한다.
 - **3단계.** 가짜 모델이 받은 첫 요청에서 시스템 프롬프트와 도구 정의(도구별)·첫 메시지 바이트를 재고, jabbu 바닥글 위치로 omp 몫·설치본 몫·jabbu 몫을 가른다. `--agent-dir <디렉터리>`를 주면 그 설치본의 설정·규칙 파일·스킬·확장을 임시 agent 디렉터리로 복사해(링크하지 않는다) 설치본 몫까지 잰다. 빈 agent 디렉터리로 도는 실행은 CI의 `e2e-omp-mock`과 같은 조건이다. 운영 agent 디렉터리로 도는 실행은 오너 승인 뒤에만 한다(운영 확장이 시작할 때 자기 서버에 읽기 요청을 보낼 수 있다): `JABBU_E2E_OMP_MOCK=1 bun src/dev/prompt-size.ts --omp --agent-dir "$HOME/.omp/agent" --config-overlay <홈>/omp-overlay.yml`. omp 19.4.2에서 호스트 도구는 요청의 도구 목록에 들어 있지 않아 3단계 표의 도구 행은 omp 기본 도구만 센다. 호스트 도구 정의의 크기는 1단계 행으로 본다.
+
+## 큰 세션 파일 읽기
+
+세션 jsonl에서 읽는 쪽이 관심 있는 낱말을 한 줄도 담지 않은 줄(256바이트 초과, `}`로 닫힘)은 `JSON.parse`를 건너뛴다(`src/omp/session-line-gate.ts`). 그 게이트가 리더마다 얼마를 아끼는지 재는 하네스가 있다.
+
+```sh
+bun scripts/bench/session-read.ts
+```
+
+12MB가 넘는 합성 세션(긴 `toolResult` 300KB, 사용량을 담은 긴 assistant 메시지, `model_change`, edit 호출)을 만들어, 같은 파일을 "게이트 전"(모든 줄 파싱)과 "게이트 후"(배포된 리더)로 번갈아 9번씩 읽고 리더별 가운데값과 배율을 JSON 한 줄로 낸다. 표본 앞마다 전체 `gc`를 돌려 한쪽의 쓰레기가 다른 쪽 시간에 섞이지 않게 하고, 양쪽 결과가 다르면 오류로 끝난다. `heal-recovery`는 15MB 파일을 읽고 15MB와 그 백업을 쓰므로 파싱 몫이 작다 — 게이트가 복구 경로에 손해를 주지 않는지 보는 행이다.
+
+OCI arm64(4코어), Bun 1.4.5, 15.12MB·1441줄, 2026-12-10:
+
+| 리더 | 게이트 전 | 게이트 후 | 배율 |
+|---|---:|---:|---:|
+| `usage-summary`(`src/turn/usage.ts`) | 42.1 ms | 31.5 ms | 1.33 |
+| `cursor-search`(`src/turn/session-tail.ts`) | 37.0 ms | 27.9 ms | 1.33 |
+| `ledger-appended`(`src/dashboard/cost-ledger.ts`) | 41.9 ms | 35.3 ms | 1.19 |
+| `write-tools`(`src/dashboard/edit-overlap.ts`) | 41.5 ms | 35.8 ms | 1.16 |
+| `jsonl-stream`(`src/dashboard/jsonl.ts`) | 42.6 ms | 35.7 ms | 1.19 |
+| `heal-recovery`(`src/omp/session-heal.ts`) | 90.7 ms | 74.9 ms | 1.21 |
+
+공유 4코어라 반복 측정에서 배율은 ±0.2 안에서 움직인다. 파일 읽기와 UTF-8 디코딩이 15MB에 10~16ms를 차지해 리더 끝에서 보이는 배율의 바닥이 된다. 파싱만 떼어 재면 2배 안팎이다.
