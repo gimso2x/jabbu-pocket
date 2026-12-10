@@ -1,5 +1,16 @@
 import { afterAll } from "bun:test";
-import { appendFileSync, chmodSync, type Dirent, lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import {
+	accessSync,
+	appendFileSync,
+	chmodSync,
+	constants,
+	type Dirent,
+	lstatSync,
+	mkdtempSync,
+	readdirSync,
+	rmSync,
+	statfsSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import "../src/monitors/store-ledgers";
@@ -114,6 +125,35 @@ export function cleanupStaleScratchDirs(baseDir: string, options: CleanupOptions
 	return removed;
 }
 
+const RAM_SCRATCH_BASE = "/dev/shm";
+/** A whole-suite run peaked at 401 MB of scratch with 16 workers; a small shm (a container's 64 MB default) is left alone. */
+const RAM_SCRATCH_MIN_FREE_BYTES = 2 * 1024 ** 3;
+
+function freeBytes(dir: string): number | undefined {
+	try {
+		accessSync(dir, constants.W_OK | constants.X_OK);
+		const fs = statfsSync(dir);
+		return fs.bavail * fs.bsize;
+	} catch {
+		return undefined; // no such mount (macOS, Windows) or not ours to write
+	}
+}
+
+/**
+ * Where the per-file scratch directory goes. The ledgers the tests open fsync on every commit, and on a disk-backed
+ * tmpdir that wait was half of the suite's wall time (235.8 s → 124.3 s with `--parallel=3`, 2026-12-10), so the scratch
+ * goes to the RAM-backed `/dev/shm` when it has room. An explicit `TMPDIR` is the caller's choice and is kept.
+ */
+export function pickScratchBase(
+	explicitTmpdir: boolean,
+	fallback: string,
+	free: (dir: string) => number | undefined = freeBytes,
+): string {
+	if (explicitTmpdir) return fallback;
+	const bytes = free(RAM_SCRATCH_BASE);
+	return bytes !== undefined && bytes >= RAM_SCRATCH_MIN_FREE_BYTES ? RAM_SCRATCH_BASE : fallback;
+}
+
 // `bun test`(단일 프로세스)에서는 preload가 1회 실행되고 전역 afterAll이 모든 테스트 파일 종료 뒤 1회 실행된다.
 // `bun test --parallel=3` 실측(Bun 1.4.5): Bun이 독립된 PID를 가진 워커 프로세스 3개를 띄우고,
 // 각 워커는 담당 테스트 파일마다 preload를 실행한 뒤 해당 파일이 끝날 때 afterAll을 실행한다.
@@ -123,9 +163,11 @@ const originalTmpdir = tmpdir();
 const hadOriginalEnvTmpdir = Object.hasOwn(process.env, "TMPDIR");
 const originalEnvTmpdir = process.env.TMPDIR;
 
-cleanupStaleScratchDirs(originalTmpdir);
+const scratchBase = pickScratchBase(hadOriginalEnvTmpdir, originalTmpdir);
 
-const scratchDir = mkdtempSync(join(originalTmpdir, `${SCRATCH_DIR_PREFIX}${process.pid}-`));
+cleanupStaleScratchDirs(scratchBase);
+
+const scratchDir = mkdtempSync(join(scratchBase, `${SCRATCH_DIR_PREFIX}${process.pid}-`));
 process.env.TMPDIR = scratchDir;
 
 /** One external-network attempt the guard saw (path: the fetch URL, or the WebSocket URL). */
