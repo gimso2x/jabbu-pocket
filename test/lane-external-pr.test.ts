@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
+import type { DiscordChannelConfig } from "../src/config";
 import { buildLaneOutcomeCard, laneHoldActionId, lanePublishActionId, parseLaneActionId } from "../src/lanes/card";
 import { EXTERNAL_PR_LANE, laneLandBlockers } from "../src/lanes/land";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
@@ -47,14 +47,17 @@ const LOGIN = "me";
 let home: TestHome;
 let repos: string[];
 let scratch: string[];
+let harnesses: LaneHarness[];
 
 beforeEach(() => {
 	home = makeHome("jabbu-lane-xpr-home-");
 	repos = [];
 	scratch = [];
+	harnesses = [];
 });
 
 afterEach(() => {
+	for (const h of harnesses) h.close();
 	home.remove();
 	for (const repo of repos) removeRepoAndWorktrees(repo);
 	for (const dir of scratch) rmSync(dir, { recursive: true, force: true });
@@ -67,15 +70,6 @@ const refOf = (bare: string, ref: string): string | undefined => {
 	const run = Bun.spawnSync(["git", "-C", bare, "rev-parse", "--verify", "-q", ref], { stdout: "pipe" });
 	return run.exitCode === 0 ? run.stdout.toString().trim() : undefined;
 };
-
-/** A repository with a local bare repository as its `fork` remote (the push target of every test). */
-function repoWithFork(): { repo: string; fork: string; base: string } {
-	const repo = makeRepo(repos);
-	const fork = tempDir("jabbu-lane-xpr-fork-");
-	git(fork, "init", "-q", "--bare");
-	git(repo, "remote", "add", "fork", fork);
-	return { repo, fork, base: git(repo, "symbolic-ref", "--short", "HEAD") };
-}
 
 /** One open PR as `gh pr list/view --json` prints it. */
 const prJson = (number: number, branch: string, oid: string, owner = LOGIN, base = "", draft = false) => ({
@@ -104,12 +98,6 @@ interface FakeGh {
 	creates(): string[][];
 }
 
-interface GitRecorder {
-	run: ProcRunner;
-	calls: string[][];
-	pushes(): string[][];
-}
-
 /** A fake gh: `api user`, `pr list` (`--author` → mine, `--head` → byHead), `pr view`, `pr create`. */
 function fakeGh(): FakeGh {
 	const state: GhState = {};
@@ -136,30 +124,8 @@ function fakeGh(): FakeGh {
 	return { run, calls, state, bodies, creates: () => calls.filter((argv) => argv[0] === "pr" && argv[1] === "create") };
 }
 
-/** The real git with every argv recorded. */
-function recordingGit(): GitRecorder {
-	const calls: string[][] = [];
-	const run: ProcRunner = (argv, options) => {
-		calls.push(argv);
-		return defaultPrTools.git(argv, options);
-	};
-	return { run, calls, pushes: () => calls.filter((argv) => argv[0] === "push") };
-}
-
 type Approve = NonNullable<LaneManagerDeps["requestApproval"]>;
 type ApprovalRequest = Parameters<Approve>[0];
-
-/** An approval seam answering `answer` (a value, or a function of the request); `asked` resolves at the first ask. */
-function approvals(answer: ApprovalResult | ((request: ApprovalRequest) => Promise<ApprovalResult>)) {
-	const asked: ApprovalRequest[] = [];
-	const first = Promise.withResolvers<ApprovalRequest>();
-	const fn: Approve = async (request) => {
-		asked.push(request);
-		first.resolve(request);
-		return typeof answer === "function" ? answer(request) : answer;
-	};
-	return { fn, asked, first: first.promise };
-}
 
 interface Setup {
 	h: LaneHarness;
@@ -168,13 +134,22 @@ interface Setup {
 	base: string;
 	lane: LaneRow;
 	sha: string;
+	/** The lane's PR branch (`externalPr.branch`). */
+	branch: string;
 	gh: FakeGh;
-	gitRec: GitRecorder;
+	/** The `push` argvs the real git under the lane's PR tools ran. */
+	pushes(): string[][];
+	/** Every approval the lane asked for; `firstAsk` resolves at the first. */
+	asked: ApprovalRequest[];
+	firstAsk: Promise<ApprovalRequest>;
 }
 
-/** A closed external PR lane (pushRemote `fork`), its claim commit holding a.txt and (unless `noBody`) pr-body.md. */
+/**
+ * A closed external PR lane (pushRemote `fork`), its claim commit holding a.txt and (unless `noBody`) pr-body.md;
+ * approvals answer `answer` (a value, or a function of the request).
+ */
 async function closedExternal(
-	approve: Approve,
+	answer: ApprovalResult | ((request: ApprovalRequest) => Promise<ApprovalResult>) = "approved",
 	options: {
 		noBody?: boolean;
 		pushRemote?: string;
@@ -185,15 +160,32 @@ async function closedExternal(
 		fetchFails?: boolean;
 	} = {},
 ): Promise<Setup> {
-	const { repo, fork, base } = repoWithFork();
+	// A local bare repository is the `fork` remote (the push target of every test).
+	const repo = makeRepo(repos);
+	const fork = tempDir("jabbu-lane-xpr-fork-");
+	git(fork, "init", "-q", "--bare");
+	git(repo, "remote", "add", "fork", fork);
+	const base = git(repo, "symbolic-ref", "--short", "HEAD");
 	options.prep?.(repo);
 	const gh = fakeGh();
-	const gitRec = recordingGit();
-	const prGit: ProcRunner = (argv, run) =>
-		options.fetchFails === true && argv[0] === "fetch"
-			? Promise.resolve({ code: 128, stdout: "", stderr: "fatal: unable to connect to the remote\n" })
-			: gitRec.run(argv, run);
-	const h = laneHarness(home.dir, { requestApproval: approve, prTools: { git: prGit, gh: gh.run } });
+	// The real git with every argv recorded.
+	const gitCalls: string[][] = [];
+	const prGit: ProcRunner = (argv, run) => {
+		if (options.fetchFails === true && argv[0] === "fetch") {
+			return Promise.resolve({ code: 128, stdout: "", stderr: "fatal: unable to connect to the remote\n" });
+		}
+		gitCalls.push(argv);
+		return defaultPrTools.git(argv, run);
+	};
+	const asked: ApprovalRequest[] = [];
+	const firstAsk = Promise.withResolvers<ApprovalRequest>();
+	const requestApproval: Approve = async (request) => {
+		asked.push(request);
+		firstAsk.resolve(request);
+		return typeof answer === "function" ? answer(request) : answer;
+	};
+	const h = laneHarness(home.dir, { requestApproval, prTools: { git: prGit, gh: gh.run } });
+	harnesses.push(h);
 	const started = await h.manager.start({
 		title: "ext",
 		cwd: repo,
@@ -219,12 +211,19 @@ async function closedExternal(
 	await h.settle();
 	const lane = h.store.getLane(started.name);
 	if (lane === undefined) throw new Error("no lane");
-	return { h, repo, fork, base, lane, sha, gh, gitRec };
+	const branch = lane.meta.externalPr?.branch ?? "";
+	const pushes = () => gitCalls.filter((argv) => argv[0] === "push");
+	return { h, repo, fork, base, lane, sha, branch, gh, pushes, asked, firstAsk: firstAsk.promise };
 }
 
 const prOf = (s: Setup) => s.h.store.getLane(s.lane.name)?.meta.pr;
 
-async function publish(s: Setup): Promise<void> {
+/** Presses PR 게시 once gh answers `ghState` too and (with `prNumber`) the owner named that PR by `!pr`. */
+async function publish(s: Setup, ghState: GhState = {}, prNumber?: number): Promise<void> {
+	Object.assign(s.gh.state, ghState);
+	if (prNumber !== undefined) {
+		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber })).toMatchObject({ handled: true });
+	}
 	const outcome = await s.h.manager.requestPublish(s.lane.name);
 	expect(outcome).toMatchObject({ handled: true });
 	await s.h.settle();
@@ -368,13 +367,11 @@ describe("default PR tools environment", () => {
 
 describe("LaneManager external PR publish", () => {
 	test("① approved: the lane commit lands on <branch> of the fork, gh pr create gets the arguments, published with url", async () => {
-		const ap = approvals("approved");
-		const s = await closedExternal(ap.fn);
+		const s = await closedExternal();
 		expect(s.lane.meta.externalPr).toMatchObject({ repo: UPSTREAM, base: s.base, bodyFile: "pr-body.md" });
-		const branch = s.lane.meta.externalPr?.branch ?? "";
-		expect(branch).toMatch(/^pr\/L-\d{8}-\d{2}$/);
+		expect(s.branch).toMatch(/^pr\/L-\d{8}-\d{2}$/);
 		await publish(s);
-		expect(refOf(s.fork, `refs/heads/${branch}`)).toBe(s.sha);
+		expect(refOf(s.fork, `refs/heads/${s.branch}`)).toBe(s.sha);
 		expect(s.gh.creates()).toEqual([
 			[
 				"pr",
@@ -384,7 +381,7 @@ describe("LaneManager external PR publish", () => {
 				"--base",
 				s.base,
 				"--head",
-				`${LOGIN}:${branch}`,
+				`${LOGIN}:${s.branch}`,
 				"--title",
 				"ext",
 				"--body-file",
@@ -394,15 +391,14 @@ describe("LaneManager external PR publish", () => {
 		expect(s.gh.bodies).toEqual([{ path: expect.any(String), text: "pr-body.md\n", mode: 0o600 }]);
 		expect(existsSync(s.gh.bodies[0]?.path ?? "")).toBe(false);
 		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77`, sha: s.sha });
-		expect(ap.asked).toHaveLength(1);
-		expect(ap.asked[0]?.origin).toMatchObject({ originKey: s.lane.originKey });
-		expect(ap.asked[0]?.summary).toContain("새 PR");
-		expect(ap.asked[0]?.detail.external).toContain(`github.com/${UPSTREAM}`);
+		expect(s.asked).toHaveLength(1);
+		expect(s.asked[0]?.origin).toMatchObject({ originKey: s.lane.originKey });
+		expect(s.asked[0]?.summary).toContain("새 PR");
+		expect(s.asked[0]?.detail.external).toContain(`github.com/${UPSTREAM}`);
 		const lane = s.h.store.getLane(s.lane.name);
 		expect(lane?.history.map((entry) => entry.event)).toContain("pr_published");
 		expect(lane?.meta.renderedRoot).toBe("📤 ext");
 		expect(lane?.meta.renderedStatus).toBe("📤 ext · PR 게시됨");
-		s.h.close();
 	});
 
 	for (const [answer, reason] of [
@@ -410,89 +406,79 @@ describe("LaneManager external PR publish", () => {
 		["timeout", "승인 시간 초과"],
 	] as const) {
 		test(`② approval ${answer}: nothing pushed, held (${reason})`, async () => {
-			const s = await closedExternal(approvals(answer).fn);
+			const s = await closedExternal(answer);
 			await publish(s);
-			expect(s.gitRec.pushes()).toEqual([]);
+			expect(s.pushes()).toEqual([]);
 			expect(prOf(s)).toMatchObject({ state: "held", reason });
 			expect(s.gh.creates()).toEqual([]);
-			s.h.close();
 		});
 	}
 
 	test("③ an open PR of the login's branch is updated, not created again", async () => {
-		const s = await closedExternal(approvals("approved").fn);
-		const branch = s.lane.meta.externalPr?.branch ?? "";
+		const s = await closedExternal();
 		// Its head cannot be fetched (unknown): the fast-forward-only push decides.
-		s.gh.state.byHead = [prJson(3, branch, "0".repeat(40), LOGIN, s.base)];
-		await publish(s);
+		await publish(s, { byHead: [prJson(3, s.branch, "0".repeat(40), LOGIN, s.base)] });
 		expect(s.gh.creates()).toEqual([]);
-		expect(refOf(s.fork, `refs/heads/${branch}`)).toBe(s.sha);
+		expect(refOf(s.fork, `refs/heads/${s.branch}`)).toBe(s.sha);
 		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/3` });
-		s.h.close();
 	});
 
 	test("④ a pr-body.md link out of the worktree is refused before any approval card", async () => {
 		const outside = join(tempDir("jabbu-xpr-out-"), "secret.txt");
 		writeFileSync(outside, "TOP SECRET\n");
-		const ap = approvals("approved");
-		const s = await closedExternal(ap.fn, { body: (worktree) => symlinkSync(outside, join(worktree, "pr-body.md")) });
+		const s = await closedExternal("approved", {
+			body: (worktree) => symlinkSync(outside, join(worktree, "pr-body.md")),
+		});
 		const outcome = await s.h.manager.requestPublish(s.lane.name);
 		expect(outcome.handled).toBe(false);
 		expect(outcome.text).toContain("worktree 밖");
-		expect(ap.asked).toEqual([]);
+		expect(s.asked).toEqual([]);
 		expect(s.gh.creates()).toEqual([]);
-		s.h.close();
 	});
 
 	test("④ no body file: refused before any approval card", async () => {
-		const ap = approvals("approved");
-		const s = await closedExternal(ap.fn, { noBody: true });
+		const s = await closedExternal("approved", { noBody: true });
 		const outcome = await s.h.manager.requestPublish(s.lane.name);
 		expect(outcome.handled).toBe(false);
 		expect(outcome.text).toContain("본문 파일 없음");
-		expect(ap.asked).toEqual([]);
+		expect(s.asked).toEqual([]);
 		expect(prOf(s)).toBeUndefined();
-		s.h.close();
 	});
 
 	test("④ a non-fast-forward push is refused: failed, and no force argument ever", async () => {
-		const s = await closedExternal(approvals("approved").fn);
-		const branch = s.lane.meta.externalPr?.branch ?? "";
+		const s = await closedExternal();
 		// Somebody else's commit already sits on that branch of the fork.
 		const other = tempDir("jabbu-lane-xpr-other-");
 		git(other, "init", "-q");
 		writeFileSync(join(other, "z.txt"), "z\n");
 		git(other, "add", "z.txt");
 		git(other, "commit", "-q", "-m", "z");
-		git(other, "push", "-q", s.fork, `HEAD:refs/heads/${branch}`);
-		const before = refOf(s.fork, `refs/heads/${branch}`);
+		git(other, "push", "-q", s.fork, `HEAD:refs/heads/${s.branch}`);
+		const before = refOf(s.fork, `refs/heads/${s.branch}`);
 		await publish(s);
 		expect(prOf(s)).toMatchObject({ state: "failed" });
 		expect(prOf(s)?.reason).toContain("push 거절");
-		expect(refOf(s.fork, `refs/heads/${branch}`)).toBe(before);
-		const pushArgs = s.gitRec.pushes().flat();
+		expect(refOf(s.fork, `refs/heads/${s.branch}`)).toBe(before);
+		const pushArgs = s.pushes().flat();
 		expect(pushArgs.length).toBeGreaterThan(0);
 		expect(pushArgs.some((arg) => arg === "--force" || arg === "-f" || arg.startsWith("+"))).toBe(false);
 		expect(s.gh.creates()).toEqual([]);
-		s.h.close();
 	});
 
 	test("④ a push remote that is the upstream itself: failed without a push or an approval", async () => {
-		const ap = approvals("approved");
-		const s = await closedExternal(ap.fn, {
+		const s = await closedExternal("approved", {
 			pushRemote: "upstream",
 			prep: (repo) => git(repo, "remote", "add", "upstream", `https://github.com/${UPSTREAM}.git`),
 		});
 		await publish(s);
 		expect(prOf(s)).toMatchObject({ state: "failed" });
 		expect(prOf(s)?.reason).toContain("upstream에 직접 push하지 않음");
-		expect(s.gitRec.pushes()).toEqual([]);
-		expect(ap.asked).toEqual([]);
-		s.h.close();
+		expect(s.pushes()).toEqual([]);
+		expect(s.asked).toEqual([]);
 	});
 
 	test("⑤ requestLand refuses an external PR lane (owner and auto); the base branch stays", async () => {
-		const s = await closedExternal(approvals("approved").fn);
+		const s = await closedExternal();
 		const base = headOf(s.repo, s.base);
 		for (const by of ["owner", "auto"] as const) {
 			const outcome = await s.h.manager.requestLand(s.lane.name, by);
@@ -504,15 +490,13 @@ describe("LaneManager external PR publish", () => {
 		expect(s.h.store.getLane(s.lane.name)?.meta.land?.state).toBe("pending");
 		const policy = { repos: [], maxRisk: "L4" } as unknown as Parameters<typeof laneLandBlockers>[1];
 		expect(laneLandBlockers(s.lane, policy, true, false)).toContain(EXTERNAL_PR_LANE);
-		s.h.close();
 	});
 
 	test("⑥ a second PR 게시 while the approval waits is refused; ⑨ the tick leaves a running asking alone", async () => {
 		const answer = Promise.withResolvers<ApprovalResult>();
-		const ap = approvals(() => answer.promise);
-		const s = await closedExternal(ap.fn);
+		const s = await closedExternal(() => answer.promise);
 		expect((await s.h.manager.requestPublish(s.lane.name)).handled).toBe(true);
-		await ap.first;
+		await s.firstAsk;
 		expect(prOf(s)?.state).toBe("asking");
 		const second = await s.h.manager.requestPublish(s.lane.name);
 		expect(second.handled).toBe(false);
@@ -520,270 +504,220 @@ describe("LaneManager external PR publish", () => {
 		expect(prOf(s)?.state).toBe("asking");
 		answer.resolve("denied");
 		await s.h.settle();
-		expect(ap.asked).toHaveLength(1);
+		expect(s.asked).toHaveLength(1);
 		expect(prOf(s)).toMatchObject({ state: "held", reason: "승인 거부" });
 		// ⑨ An `asking` no process runs (left by a forced stop) is held by the tick.
 		s.h.store.patchLane(s.lane.name, undefined, { pr: { state: "asking" } });
 		await s.h.manager.tick();
 		expect(prOf(s)).toMatchObject({ state: "held", reason: "재시작으로 승인 대기 끊김" });
-		s.h.close();
 	});
 
 	test("⑦ a PR of the same branch name is open: a new PR is created", async () => {
-		const s = await closedExternal(approvals("approved").fn);
-		const branch = s.lane.meta.externalPr?.branch ?? "";
-		s.gh.state.byHead = [prJson(9, branch, "0".repeat(40), "someone-else", s.base)];
-		await publish(s);
+		const s = await closedExternal();
+		await publish(s, { byHead: [prJson(9, s.branch, "0".repeat(40), "someone-else", s.base)] });
 		expect(s.gh.creates()).toHaveLength(1);
 		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
-		s.h.close();
 	});
 
 	test("r25 F6: an own PR of the branch to another base is not adopted — a new PR is created", async () => {
-		const s = await closedExternal(approvals("approved").fn);
-		const branch = s.lane.meta.externalPr?.branch ?? "";
-		s.gh.state.byHead = [prJson(3, branch, s.sha, LOGIN, "develop")];
-		await publish(s);
+		const s = await closedExternal();
+		await publish(s, { byHead: [prJson(3, s.branch, s.sha, LOGIN, "develop")] });
 		expect(s.gh.creates()).toHaveLength(1);
 		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
-		s.h.close();
 	});
 
 	test("r25 F6: naming a PR whose base differs is refused with the base named", async () => {
-		const s = await closedExternal(approvals("approved").fn);
-		s.gh.state.view = { 8: prJson(8, "side", "0".repeat(40), LOGIN, "develop") };
-		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber: 8 })).toMatchObject({ handled: true });
-		await publish(s);
+		const s = await closedExternal();
+		await publish(s, { view: { 8: prJson(8, "side", "0".repeat(40), LOGIN, "develop") } }, 8);
 		expect(prOf(s)).toMatchObject({ state: "failed" });
 		expect(prOf(s)?.reason).toContain("base가 develop");
 		expect(s.gh.creates()).toEqual([]);
-		s.h.close();
 	});
 
 	test("r25 F7: a draft PR of the branch is not adopted — a new PR is created", async () => {
-		const s = await closedExternal(approvals("approved").fn);
-		const branch = s.lane.meta.externalPr?.branch ?? "";
-		s.gh.state.byHead = [prJson(3, branch, s.sha, LOGIN, s.base, true)];
-		await publish(s);
+		const s = await closedExternal();
+		await publish(s, { byHead: [prJson(3, s.branch, s.sha, LOGIN, s.base, true)] });
 		expect(s.gh.creates()).toHaveLength(1);
 		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
-		s.h.close();
 	});
 
 	test("r25 F7: a draft PR in the author list is skipped and a new PR is created", async () => {
-		const s = await closedExternal(approvals("approved").fn);
+		const s = await closedExternal();
 		// The draft's head already contains the lane commit: without the fix it would be adopted (no create).
 		git(s.repo, "push", "-q", "fork", `${s.sha}:refs/heads/feature-y`);
-		s.gh.state.mine = [prJson(5, "feature-y", s.sha, LOGIN, s.base, true)];
-		await publish(s);
+		await publish(s, { mine: [prJson(5, "feature-y", s.sha, LOGIN, s.base, true)] });
 		expect(s.gh.creates()).toHaveLength(1);
 		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
-		s.h.close();
 	});
 
 	test("r25 F7: naming a draft PR is refused with the draft named", async () => {
-		const s = await closedExternal(approvals("approved").fn);
-		s.gh.state.view = { 8: prJson(8, "side", "0".repeat(40), LOGIN, s.base, true) };
-		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber: 8 })).toMatchObject({ handled: true });
-		await publish(s);
+		const s = await closedExternal();
+		await publish(s, { view: { 8: prJson(8, "side", "0".repeat(40), LOGIN, s.base, true) } }, 8);
 		expect(prOf(s)).toMatchObject({ state: "failed" });
 		expect(prOf(s)?.reason).toContain("초안(draft)");
 		expect(s.gh.creates()).toEqual([]);
-		s.h.close();
 	});
 
 	test("r25 F1: the own PR 31st in the by-head list is still found (gh pr list --limit 100)", async () => {
-		const s = await closedExternal(approvals("approved").fn);
-		const branch = s.lane.meta.externalPr?.branch ?? "";
+		const s = await closedExternal();
 		const decoys = Array.from({ length: 30 }, (_, i) =>
-			prJson(100 + i, branch, "0".repeat(40), "someone-else", s.base),
+			prJson(100 + i, s.branch, "0".repeat(40), "someone-else", s.base),
 		);
-		s.gh.state.byHead = [...decoys, prJson(3, branch, "0".repeat(40), LOGIN, s.base)];
-		await publish(s);
+		await publish(s, { byHead: [...decoys, prJson(3, s.branch, "0".repeat(40), LOGIN, s.base)] });
 		expect(s.gh.creates()).toEqual([]);
 		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/3` });
 		expect(
 			s.gh.calls.filter((argv) => argv[0] === "pr" && argv[1] === "list").every((argv) => argv.includes("--limit")),
 		).toBe(true);
-		s.h.close();
 	});
 
 	test("r25 F1: the own PR 31st in the author list is still found (gh pr list --limit 100)", async () => {
-		const s = await closedExternal(approvals("approved").fn);
+		const s = await closedExternal();
 		git(s.repo, "push", "-q", "fork", `${s.sha}:refs/heads/feature-y`);
 		const decoys = Array.from({ length: 30 }, (_, i) => prJson(100 + i, `other-${i}`, "0".repeat(40), LOGIN, "other"));
-		s.gh.state.mine = [...decoys, prJson(5, "feature-y", s.sha, LOGIN, s.base)];
-		await publish(s);
+		await publish(s, { mine: [...decoys, prJson(5, "feature-y", s.sha, LOGIN, s.base)] });
 		expect(s.gh.creates()).toEqual([]);
 		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/5` });
-		expect(s.gitRec.pushes()).toEqual([]);
+		expect(s.pushes()).toEqual([]);
 		expect(
 			s.gh.calls.filter((argv) => argv[0] === "pr" && argv[1] === "list").every((argv) => argv.includes("--limit")),
 		).toBe(true);
-		s.h.close();
 	});
 
 	test("⑧ stop() while the approval waits: held (재시작으로 끊김), nothing pushed", async () => {
-		const ap = approvals((request) => {
+		const s = await closedExternal((request) => {
 			const { promise, resolve } = Promise.withResolvers<ApprovalResult>();
 			request.signal.addEventListener("abort", () => resolve("denied"), { once: true });
 			return promise;
 		});
-		const s = await closedExternal(ap.fn);
 		await s.h.manager.requestPublish(s.lane.name);
-		const asked = await ap.first;
+		const asked = await s.firstAsk;
 		s.h.manager.stop();
 		expect(asked.signal.aborted).toBe(true);
 		expect(prOf(s)).toMatchObject({ state: "held", reason: "재시작으로 끊김" });
 		await s.h.settle();
 		expect(prOf(s)).toMatchObject({ state: "held", reason: "재시작으로 끊김" });
-		expect(s.gitRec.pushes()).toEqual([]);
+		expect(s.pushes()).toEqual([]);
 		expect(s.gh.creates()).toEqual([]);
-		s.h.close();
 	});
 
 	test("⑩ a free-text reply is not an approval: held with the reply's start", async () => {
-		const s = await closedExternal(approvals({ replied: "나중에 다시 보자" }).fn);
+		const s = await closedExternal({ replied: "나중에 다시 보자" });
 		await publish(s);
 		expect(prOf(s)).toMatchObject({ state: "held", reason: "답장(승인 아님): 나중에 다시 보자" });
-		expect(s.gitRec.pushes()).toEqual([]);
-		s.h.close();
+		expect(s.pushes()).toEqual([]);
 	});
 
 	test("⑪ my open PR whose head is behind the lane commit: fast-forward push to its branch, no pr create", async () => {
-		const s = await closedExternal(approvals("approved").fn);
+		const s = await closedExternal();
 		const baseSha = headOf(s.repo, s.base);
 		git(s.repo, "push", "-q", "fork", `${baseSha}:refs/heads/feature-x`);
-		s.gh.state.mine = [prJson(5, "feature-x", baseSha, LOGIN, s.base)];
-		await publish(s);
+		await publish(s, { mine: [prJson(5, "feature-x", baseSha, LOGIN, s.base)] });
 		expect(refOf(s.fork, "refs/heads/feature-x")).toBe(s.sha);
 		expect(s.gh.creates()).toEqual([]);
 		const lane = s.h.store.getLane(s.lane.name);
 		expect(lane?.meta.pr).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/5` });
 		expect(lane?.meta.externalPr).toMatchObject({ branch: "feature-x", prNumber: 5 });
-		s.h.close();
 	});
 
 	test("⑫ the lane commit is in the PR head already: published without a push", async () => {
-		const ap = approvals("approved");
-		const s = await closedExternal(ap.fn);
+		const s = await closedExternal();
 		git(s.repo, "push", "-q", "fork", `${s.sha}:refs/heads/feature-y`);
-		s.gh.state.mine = [prJson(6, "feature-y", s.sha, LOGIN, s.base)];
-		await publish(s);
+		await publish(s, { mine: [prJson(6, "feature-y", s.sha, LOGIN, s.base)] });
 		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/6` });
-		expect(s.gitRec.pushes()).toEqual([]);
+		expect(s.pushes()).toEqual([]);
 		expect(s.gh.creates()).toEqual([]);
 		// Nothing goes out, so no approval card either.
-		expect(ap.asked).toEqual([]);
-		s.h.close();
+		expect(s.asked).toEqual([]);
 	});
 
 	test("⑫b the PR-head fetch fails: stale local objects do not say 'contains' — the lane pushes", async () => {
-		const ap = approvals("approved");
-		const s = await closedExternal(ap.fn, { fetchFails: true });
+		const s = await closedExternal("approved", { fetchFails: true });
 		git(s.repo, "push", "-q", "fork", `${s.sha}:refs/heads/feature-y`);
-		s.gh.state.view = { 6: prJson(6, "feature-y", s.sha, LOGIN, s.base) };
-		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber: 6 })).toMatchObject({ handled: true });
-		await publish(s);
+		await publish(s, { view: { 6: prJson(6, "feature-y", s.sha, LOGIN, s.base) } }, 6);
 		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/6` });
 		// The push ran (a no-op fast-forward: the fork already has the commit) instead of "(이미 반영됨)".
-		expect(s.gitRec.pushes()).toHaveLength(1);
+		expect(s.pushes()).toHaveLength(1);
 		expect(s.gh.creates()).toEqual([]);
-		expect(ap.asked).toHaveLength(1);
-		s.h.close();
+		expect(s.asked).toHaveLength(1);
 	});
 
 	test("⑬ a PR head that diverged from the lane commit: failed without a push", async () => {
-		const s = await closedExternal(approvals("approved").fn);
+		const s = await closedExternal();
 		git(s.repo, "checkout", "-q", "-b", "side");
 		const side = commitIn(s.repo, "side.txt");
 		git(s.repo, "push", "-q", "fork", "side");
 		git(s.repo, "checkout", "-q", s.base);
-		s.gh.state.view = { 8: prJson(8, "side", side, LOGIN, s.base) };
-		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber: 8 })).toMatchObject({ handled: true });
-		await publish(s);
+		await publish(s, { view: { 8: prJson(8, "side", side, LOGIN, s.base) } }, 8);
 		expect(prOf(s)).toMatchObject({ state: "failed" });
 		expect(prOf(s)?.reason).toContain("갈라짐");
 		expect(refOf(s.fork, "refs/heads/side")).toBe(side);
-		expect(s.gitRec.pushes()).toEqual([]);
-		s.h.close();
+		expect(s.pushes()).toEqual([]);
 	});
 
 	test("r47 F2: a PR closed between plan and approval is not pushed", async () => {
 		const flip: { run: (() => void) | undefined } = { run: undefined };
-		const ap = approvals(async () => {
+		const s = await closedExternal(async () => {
 			flip.run?.();
 			return "approved";
 		});
-		const s = await closedExternal(ap.fn);
 		const baseSha = headOf(s.repo, s.base);
 		git(s.repo, "push", "-q", "fork", `${baseSha}:refs/heads/feature-x`);
 		const open = prJson(5, "feature-x", baseSha, LOGIN, s.base);
-		s.gh.state.view = { 5: open };
 		flip.run = () => {
 			s.gh.state.view = { 5: { ...open, state: "CLOSED" } };
 		};
-		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber: 5 })).toMatchObject({ handled: true });
-		await publish(s);
+		await publish(s, { view: { 5: open } }, 5);
 		expect(prOf(s)).toMatchObject({ state: "failed" });
 		expect(prOf(s)?.reason).toContain("열려 있는");
 		expect(refOf(s.fork, "refs/heads/feature-x")).toBe(baseSha);
-		expect(s.gitRec.pushes()).toEqual([]);
+		expect(s.pushes()).toEqual([]);
 		expect(s.gh.creates()).toEqual([]);
-		s.h.close();
 	});
 
 	test("r47 F4: an own PR on a `feature+fix` head branch is adopted", async () => {
-		const s = await closedExternal(approvals("approved").fn);
+		const s = await closedExternal();
 		const baseSha = headOf(s.repo, s.base);
 		git(s.repo, "push", "-q", "fork", `${baseSha}:refs/heads/feature+fix`);
-		s.gh.state.mine = [prJson(5, "feature+fix", baseSha, LOGIN, s.base)];
-		await publish(s);
+		await publish(s, { mine: [prJson(5, "feature+fix", baseSha, LOGIN, s.base)] });
 		expect(refOf(s.fork, "refs/heads/feature+fix")).toBe(s.sha);
 		expect(s.gh.creates()).toEqual([]);
 		expect(s.h.store.getLane(s.lane.name)?.meta.pr).toMatchObject({
 			state: "published",
 			url: `https://github.com/${UPSTREAM}/pull/5`,
 		});
-		s.h.close();
 	});
 
 	test("r47 F5: a push remote pointing at another fork is refused without a push or an approval", async () => {
-		const ap = approvals("approved");
-		const s = await closedExternal(ap.fn, {
+		const s = await closedExternal("approved", {
 			pushRemote: "other",
 			prep: (repo) => git(repo, "remote", "add", "other", "https://github.com/someone-else/proj.git"),
 		});
 		await publish(s);
 		expect(prOf(s)).toMatchObject({ state: "failed" });
 		expect(prOf(s)?.reason).toContain("포크가 아님");
-		expect(s.gitRec.pushes()).toEqual([]);
-		expect(ap.asked).toEqual([]);
-		s.h.close();
+		expect(s.pushes()).toEqual([]);
+		expect(s.asked).toEqual([]);
 	});
 
 	test("⑭ two candidate PRs: failed naming them; after `!pr <번호>` that PR is updated", async () => {
-		const s = await closedExternal(approvals("approved").fn);
+		const s = await closedExternal();
 		const baseSha = headOf(s.repo, s.base);
 		git(s.repo, "push", "-q", "fork", `${baseSha}:refs/heads/f1`, `${baseSha}:refs/heads/f2`);
 		const second = prJson(6, "f2", baseSha, LOGIN, s.base);
-		s.gh.state.mine = [prJson(5, "f1", baseSha, LOGIN, s.base), second];
-		s.gh.state.view = { 6: second };
-		await publish(s);
+		await publish(s, { mine: [prJson(5, "f1", baseSha, LOGIN, s.base), second], view: { 6: second } });
 		expect(prOf(s)).toMatchObject({ state: "failed" });
 		expect(prOf(s)?.reason).toContain("후보 2개");
-		expect(s.gitRec.pushes()).toEqual([]);
-		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber: 6 })).toMatchObject({ handled: true });
-		await publish(s);
+		expect(s.pushes()).toEqual([]);
+		await publish(s, {}, 6);
 		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/6` });
 		expect(refOf(s.fork, "refs/heads/f2")).toBe(s.sha);
 		expect(refOf(s.fork, "refs/heads/f1")).toBe(baseSha);
 		expect(s.gh.creates()).toEqual([]);
-		s.h.close();
 	});
 
 	test("보류 holds; !reopen keeps a published PR; 폐기 says the PR stays", async () => {
-		const s = await closedExternal(approvals("approved").fn);
+		const s = await closedExternal();
 		expect(await s.h.manager.hold(s.lane.name)).toMatchObject({ handled: true });
 		expect(prOf(s)).toMatchObject({ state: "held" });
 		expect(s.h.store.getLane(s.lane.name)?.meta.renderedStatus).toBe("⏸ ext · 보류");
@@ -791,20 +725,12 @@ describe("LaneManager external PR publish", () => {
 		expect(prOf(s)?.state).toBe("published");
 		const discarded = await s.h.manager.discard(s.lane.name);
 		expect(discarded.text).toContain(`PR https://github.com/${UPSTREAM}/pull/77은 그대로입니다.`);
-		s.h.close();
 	});
 });
 
 // ---------------------------------------------------------------- daemon (수락기준 데몬)
 
 describe("through the daemon: `!pr` in a closed lane's thread", () => {
-	function laneConfig(): JabbuConfig {
-		return {
-			...home.config,
-			channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
-		};
-	}
-
 	test("`!pr owner/name` records externalPr and redraws the card without reaching the lane session; bare `!pr` on a non-GitHub origin is refused", async () => {
 		const repo = makeRepo(repos);
 		const bare = tempDir("jabbu-lane-xpr-origin-");
@@ -816,7 +742,11 @@ describe("through the daemon: `!pr` in a closed lane's thread", () => {
 		const drivers = new Map<string, FakeOmpDriver>();
 		const clock = { now: () => Date.now() };
 		const daemon = testDaemon({
-			config: laneConfig(),
+			// Lanes open in the server channel `CHANNEL` (the DM has no lane channel of its own).
+			config: {
+				...home.config,
+				channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
+			},
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: () => undefined, clock, redact }),
 			driverFactory: (origin, sessionDir) => {
@@ -877,7 +807,7 @@ describe("publishPr", () => {
 		const result = await publishPr(tools, {
 			repoDir: dir,
 			worktree: dir,
-			externalPr: { repo: UPSTREAM, base: "main", bodyFile: "pr-body.md", title: "외부", branch: "pr/L-20270115-01" },
+			externalPr: EXTERNAL,
 			target: { login: LOGIN, remote: "origin", url: "https://github.com/me/proj", fork: false },
 			plan: { kind: "new" },
 			sha: "abc1234",
@@ -918,14 +848,7 @@ describe("resolvePushTarget", () => {
 	const target = (pushRemote: string, url: string | undefined) =>
 		resolvePushTarget(toolsFor(url), {
 			repoDir: "/tmp",
-			externalPr: {
-				repo: UPSTREAM,
-				base: "main",
-				bodyFile: "pr-body.md",
-				title: "t",
-				branch: "pr/x",
-				pushRemote,
-			},
+			externalPr: { ...EXTERNAL, pushRemote },
 			signal: new AbortController().signal,
 		});
 

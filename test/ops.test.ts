@@ -44,13 +44,14 @@ import type { EditMessageArgs } from "../src/discord/transport";
 import { herdrSshArgv } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import { MONITOR_SCHEMA } from "../src/monitors/ledger";
+import type { MonitorSpec } from "../src/monitors/spec";
 import { OmpDriverError, type OmpEvent, type OmpState } from "../src/omp/driver";
 import { type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { readStamp, runBackup, STAMP_FILE } from "../src/ops/backup";
 import { BackupError } from "../src/ops/backup-error";
 import { collectGates, INBOUND_STARVATION_MS, SWEEP_STALLED_MS, TURNS_FAILING_WINDOW_MS } from "../src/ops/gates";
-import { gcSessions } from "../src/ops/gc";
+import { type GcOptions, type GcResult, gcSessions } from "../src/ops/gc";
 import { SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
 import { LOG_FILES, LOG_MAX_BYTES, LogDirError, openLogSink, rotatingFileSink } from "../src/ops/logfile";
 import { redact } from "../src/redact";
@@ -72,6 +73,7 @@ import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
 import { FakeClock } from "./helpers/fake-clock";
+import { writeStampAt } from "./helpers/gates-ledger";
 import { ListeningDriver } from "./helpers/listening-driver";
 import { isRoot } from "./helpers/privileges";
 import { echoes } from "./helpers/turn-prompt";
@@ -162,6 +164,31 @@ async function untilLine(predicate: () => boolean): Promise<void> {
 	}
 }
 
+/** The driver of the first omp child the test started. */
+function firstDriver(drivers: readonly OpsDriver[]): OpsDriver {
+	const driver = drivers[0];
+	if (!driver) throw new Error("no driver was started");
+	return driver;
+}
+
+/** A UTC cron monitor that runs `check` and queues an overlapping fire. */
+const cronMonitor = (name: string, schedule: string): MonitorSpec => ({
+	name,
+	trigger: { kind: "cron", schedule, timezone: "UTC" },
+	instruction: "check",
+	overlap: "queue",
+	enabled: true,
+});
+
+/** omp's first `auto_retry_start` of a turn (attempt 1 of 10) for `errorMessage`. */
+const retryStart = (errorMessage: unknown): OmpEvent => ({
+	type: "auto_retry_start",
+	attempt: 1,
+	maxAttempts: 10,
+	delayMs: 500,
+	errorMessage,
+});
+
 describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	let dir: string;
 	let clock: FakeClock;
@@ -221,8 +248,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	test("turn_start, steer_delivered, steer_failed action=defer and omp_exit are key=value lines", async () => {
 		await router.route(msg("first"));
 		await router.route(msg("second"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 		driver.failLeafIds = 1;
 		await router.route(msg("third"));
 		driver.crash(137);
@@ -244,8 +270,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 
 	test("a turn with no event for 120 s raises one stall_alert; an event clears it and re-arms the detector", async () => {
 		await router.route(msg("long task"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 		const turn = store.listInbound({ originKey: ORIGIN })[0];
 
 		// A-1: a turn with no output at all is in the first-event phase and alerts at FIRST_EVENT_STALL_MS from start.
@@ -282,8 +307,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 
 	test("repeated stalls of one turn log stall_alert once then stall_repeat; the status text does not flip", async () => {
 		await router.route(msg("long task"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 		// The 2026-10-30 pattern: 2 min silence, one event, 3 min calm... silence again.
 		for (let round = 0; round < 3; round++) {
 			clock.advance(STALL_MS);
@@ -301,8 +325,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 
 	test("the stalled status text is released once the turn runs past the release window without stalling", async () => {
 		await router.route(msg("long task"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 		clock.advance(STALL_MS);
 		router.sweepStalls();
 		driver.emitEvent({ type: "tool_execution_update" });
@@ -316,17 +339,21 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		expect(lines.some((l) => l.includes("event=stall_released"))).toBe(true);
 	});
 
-	test("conversation origin: the third stall of a turn asks the owner once and never aborts the turn", async () => {
-		await router.route(msg("long task"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+	/** `STALL_NOTIFY_COUNT` stalls of one turn, each ended by an event a minute later; `beforeRound` runs before each. */
+	const stallRounds = (driver: OpsDriver, beforeRound: (round: number) => void = () => {}) => {
 		for (let round = 0; round < STALL_NOTIFY_COUNT; round++) {
-			expect(escalations).toHaveLength(0);
+			beforeRound(round);
 			clock.advance(STALL_MS);
 			router.sweepStalls();
 			clock.advance(60_000);
 			driver.emitEvent({ type: "tool_execution_update" });
 		}
+	};
+
+	test("conversation origin: the third stall of a turn asks the owner once and never aborts the turn", async () => {
+		await router.route(msg("long task"));
+		const driver = firstDriver(drivers);
+		stallRounds(driver, () => expect(escalations).toHaveLength(0));
 		expect(escalations).toHaveLength(1);
 		expect(escalations[0]).toMatchObject({ originKey: ORIGIN, kind: "notify", count: STALL_NOTIFY_COUNT });
 		clock.advance(STALL_MS);
@@ -341,14 +368,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	test("a stall escalation whose notice was not delivered re-arms: the next stall check asks the owner again", async () => {
 		stallEscalateResult = false; // the first post is not delivered
 		await router.route(msg("long task"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
-		for (let round = 0; round < STALL_NOTIFY_COUNT; round++) {
-			clock.advance(STALL_MS);
-			router.sweepStalls();
-			clock.advance(60_000);
-			driver.emitEvent({ type: "tool_execution_update" });
-		}
+		stallRounds(firstDriver(drivers));
 		expect(escalations).toHaveLength(1);
 		await Promise.resolve(); // let the re-arm (a promise continuation) land before the next check
 		// The undelivered notice re-arms the escalation: the next stall check asks again.
@@ -365,16 +385,10 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 
 	test("a stall escalation whose post rejects re-arms: the next stall check asks the owner again", async () => {
 		await router.route(msg("long task"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
-		for (let round = 0; round < STALL_NOTIFY_COUNT; round++) {
+		stallRounds(firstDriver(drivers), (round) => {
 			// Created on the last round only: a rejected promise with no handler yet would be unhandled.
 			if (round === STALL_NOTIFY_COUNT - 1) stallEscalateResult = Promise.reject(new Error("store locked"));
-			clock.advance(STALL_MS);
-			router.sweepStalls();
-			clock.advance(60_000);
-			driver.emitEvent({ type: "tool_execution_update" });
-		}
+		});
 		expect(escalations).toHaveLength(1);
 		// The rejection takes two promise hops to reach the re-arm (await, then the catch on the voided call).
 		await Promise.resolve();
@@ -406,8 +420,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 
 	test("a new turn of the same origin counts its stalls from zero", async () => {
 		await router.route(msg("first"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 		for (let round = 0; round < 2; round++) {
 			clock.advance(STALL_MS);
 			router.sweepStalls();
@@ -422,16 +435,8 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		expect(escalations).toHaveLength(0);
 	});
 
-	const addWatchMonitor = () =>
-		store.monitors.addMonitor({
-			name: "watch",
-			trigger: { kind: "cron", schedule: "0 0 1 1 *", timezone: "UTC" },
-			instruction: "check",
-			overlap: "queue",
-			enabled: true,
-		});
-
-	const fireWatchEvent = async (monitorId: string) => {
+	/** Fires monitor `monitorId` by hand (a new `watch` monitor by default) and waits until a turn has started. */
+	const fireWatchEvent = async (monitorId = store.monitors.addMonitor(cronMonitor("watch", "0 0 1 1 *")).id) => {
 		const event = store.monitors.admitManual(monitorId);
 		const origin = `monitor/${monitorId}`;
 		const id = `monitor:${monitorId}:${event.eventId}:1`;
@@ -443,15 +448,13 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 			text: "check",
 			threadRef: threadRefOf(OWNER_DM, TOP_LEVEL_TS),
 		});
-		return { event, origin };
+		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
+		return { monitorId, event, origin };
 	};
 
 	test("monitor origin: silence past the abort threshold aborts the turn, fails the monitor event and tells the owner once", async () => {
-		const monitor = addWatchMonitor();
-		const { event, origin } = await fireWatchEvent(monitor.id);
-		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const { event, origin } = await fireWatchEvent();
+		const driver = firstDriver(drivers);
 		// A-1: the first output puts the turn on the stream clock, which this test measures against.
 		driver.emitEvent({ type: "message_update" });
 
@@ -475,11 +478,8 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	});
 
 	test("monitor origin: a stall-abort notice lost to a failed post is retried until it lands", async () => {
-		const monitor = addWatchMonitor();
-		const { event, origin } = await fireWatchEvent(monitor.id);
-		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const { event, origin } = await fireWatchEvent();
+		const driver = firstDriver(drivers);
 		stallEscalateResult = false; // the first post is not delivered
 		clock.advance(MONITOR_STALL_ABORT_MS);
 		router.sweepStalls();
@@ -499,9 +499,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	});
 
 	test("monitor origin: a failure while settling the aborted turn is logged as stall_abort_settle_failed", async () => {
-		const monitor = addWatchMonitor();
-		await fireWatchEvent(monitor.id);
-		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
+		await fireWatchEvent();
 		store.recordTurnFailure = () => {
 			throw new Error("ledger write failed");
 		};
@@ -515,13 +513,10 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	});
 
 	test("monitor origin: a fire queued behind the stalled turn runs on a fresh child after the abort", async () => {
-		const monitor = addWatchMonitor();
-		await fireWatchEvent(monitor.id);
-		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
-		const first = drivers[0];
-		if (!first) throw new Error("no driver was started");
+		const { monitorId } = await fireWatchEvent();
+		const first = firstDriver(drivers);
 		first.failLeafIds = 1; // the steer cannot start: the row stays pending behind the running turn
-		await fireWatchEvent(monitor.id);
+		await fireWatchEvent(monitorId);
 
 		clock.advance(MONITOR_STALL_ABORT_MS);
 		router.sweepStalls();
@@ -534,8 +529,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	test("no stall_alert while a host tool (approval wait) runs; silence after it returns alerts as before", async () => {
 		await router.route(msg("deploy"));
 		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 		// A-1: the first output puts the turn on the stream clock, so the tool rest is measured against STALL_MS.
 		driver.emitEvent({ type: "message_update" });
 		const mailbox = router.mailbox(ORIGIN);
@@ -574,8 +568,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 
 	test("an idle origin never raises a stall", async () => {
 		await router.route(msg("quick"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 		const settled = new Promise<void>((resolve) => driver.onFinal(() => resolve()));
 		driver.release();
 		await settled;
@@ -586,8 +579,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 
 	test("a long turn that keeps emitting events keeps inbound_starved closed; silence opens it", async () => {
 		await router.route(msg("long task"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 		const starved = () => collectGates({ homeDir: dir, now: clock.t }).find((g) => g.name === "inbound_starved");
 
 		for (let i = 0; i < 4; i++) {
@@ -629,8 +621,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	test("progress: todo results, steered messages and model retries reach onProgress; view reads and errors do not", async () => {
 		const record = msg("job");
 		await router.route(record);
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 		const phases = [
 			{
 				name: "구현",
@@ -666,21 +657,13 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	const ZAI_LIMIT_ERROR =
 		'429 {"type":"error","error":{"type":"rate_limit_error","code":"1310","message":"[1310][Weekly/Monthly Limit Exhausted]"}}';
 	const TIMEOUT_ERROR = "OpenAI completions stream timed out while waiting for the first event";
-	const retryStart = (errorMessage: unknown): OmpEvent => ({
-		type: "auto_retry_start",
-		attempt: 1,
-		maxAttempts: 10,
-		delayMs: 500,
-		errorMessage,
-	});
 
 	test("provider limit: the fake driver's scripted auto_retry_start calls onProviderLimit once, even when repeated", async () => {
 		driverOptions.events = [retryStart(ZAI_LIMIT_ERROR)];
 		const record = msg("job");
 		await router.route(record);
 		await untilLine(() => providerLimits.length >= 1);
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 		driver.emitEvent(retryStart(ZAI_LIMIT_ERROR));
 		driver.emitEvent({ ...retryStart(ZAI_LIMIT_ERROR), attempt: 2 });
 		expect(providerLimits).toEqual([
@@ -693,8 +676,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	test("provider limit: a first-event timeout, malformed errorMessage values and malformed auto_retry_end events do not call the hook", async () => {
 		await router.route(msg("job"));
 		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 		driver.emitEvent(retryStart(TIMEOUT_ERROR));
 		driver.emitEvent(retryStart(undefined));
 		driver.emitEvent(retryStart(429));
@@ -711,8 +693,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		const record = msg("job");
 		await router.route(record);
 		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 		driver.emitEvent({
 			type: "auto_retry_end",
 			success: false,
@@ -735,8 +716,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	test("provider limit: retry and fallback events do not refresh the stall clock", async () => {
 		await router.route(msg("job"));
 		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 		clock.advance(STALL_MS);
 		expect(router.sweepStalls()).toBe(1);
 		expect(lines.some((l) => l.includes("event=stall_alert"))).toBe(true);
@@ -811,6 +791,35 @@ class UpdateWatchingTransport extends WaitingDiscordTransport {
 	}
 }
 
+/**
+ * A test daemon on `home` whose omp children are `OpsDriver`s built from `driver`, each handed to `onDriver` as it
+ * starts; every log line lands in `lines`. `daemon` adds daemon options.
+ */
+function opsDaemon(rig: {
+	home: TestHome;
+	transport: WaitingDiscordTransport;
+	clock: FakeClock;
+	lines: string[];
+	onDriver: (driver: OpsDriver) => void;
+	driver?: FakeOmpDriverOptions;
+	daemon?: Partial<DaemonOptions>;
+}): Daemon {
+	const sessions = new FakeSessionStore();
+	const { clock, lines } = rig;
+	return testDaemon({
+		config: rig.home.config,
+		channels: [discordBinding(rig.transport)],
+		clock,
+		log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+		...rig.daemon,
+		driverFactory: (_origin, sessionDir) => {
+			const driver = new OpsDriver({ ...rig.driver, sessionDir, store: sessions });
+			rig.onDriver(driver);
+			return driver;
+		},
+	});
+}
+
 describe("daemon surface: status text, stall status, delivery_state", () => {
 	let home: TestHome;
 	let clock: FakeClock;
@@ -834,43 +843,20 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 		home.remove();
 	});
 
-	async function startDaemon(
-		holdTurns: boolean,
-		toolCalls?: FakeOmpDriverOptions["toolCalls"],
-		context?: FakeOmpDriverOptions["context"],
-	): Promise<void> {
-		const sessions = new FakeSessionStore();
-		daemon = testDaemon({
-			config: home.config,
-			channels: [discordBinding(transport)],
-			clock,
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new OpsDriver({
-					sessionDir,
-					store: sessions,
-					holdTurns,
-					...(toolCalls ? { toolCalls } : {}),
-					...(context ? { context } : {}),
-				});
-				drivers.push(driver);
-				return driver;
-			},
-		});
+	async function startDaemon(driver: FakeOmpDriverOptions = {}): Promise<void> {
+		daemon = opsDaemon({ home, transport, clock, lines, driver, onDriver: (started) => drivers.push(started) });
 		await daemon.start();
 	}
 
 	test("the status message shows '⏸ 응답 없음 2분' after 120 s of silence and returns to '⏳' when events resume", async () => {
-		await startDaemon(true);
+		await startDaemon({ holdTurns: true });
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "long task" });
 		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 
 		clock.advance(STALL_MS);
-		const stalled = transport.waitForUpdate((text) => text.startsWith(STALL_STATUS_TEXT));
 		await daemon.sweep();
-		await stalled;
+		await transport.waitForUpdate((text) => text.startsWith(STALL_STATUS_TEXT));
 		expect(lines.some((l) => l.includes("event=stall_alert"))).toBe(true);
 
 		// Events resuming do not flip the text back at once (stalls of one turn are merged)...
@@ -881,29 +867,26 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 		const before = transport.updates.length;
 		clock.advance(STALL_RELEASE_MS);
 		driver.emitEvent({ type: "message_update" });
-		const released = transport.waitForUpdate((text) => text.startsWith("⏳ 작업 중"), before);
 		await daemon.sweep();
-		await released;
+		await transport.waitForUpdate((text) => text.startsWith("⏳ 작업 중"), before);
 
 		driver.release();
 		await transport.waitForPosts((text) => echoes("long task")(text));
 	});
 
 	test("the running status shows '⏳ 작업 중 · mm:ss · 도구 N회' plus the tool lines, and the stall text takes the first line", async () => {
-		await startDaemon(true, [{ name: "bash", args: { command: "git status" } }]);
+		await startDaemon({ holdTurns: true, toolCalls: [{ name: "bash", args: { command: "git status" } }] });
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "long task" });
 		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
-		const driver = drivers[0];
-		if (!driver) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 
 		// Tool activity is stored as it happens and rendered on the regular 15 s cadence. The fake reports the tool call
 		// a macrotask after `turn_start`: a sweep before it lands renders the bare status and spends the cadence slot, so
 		// the activity would wait for a next sweep that never comes. `tool_start` is logged in the step that stores it.
 		await untilLine(() => lines.some((l) => l.includes("event=tool_start")));
 		clock.advance(16_000);
-		const withActivity = transport.waitForUpdate((text) => text.includes("bash command=git status"));
 		await daemon.sweep();
-		await withActivity;
+		await transport.waitForUpdate((text) => text.includes("bash command=git status"));
 		expect(transport.updates.at(-1)).toMatch(/^⏳ 작업 중 · \d{2}:\d{2} · 도구 1회\n▸ bash command=git status$/);
 
 		// Silence puts the stall text on the first line; the progress lines stay under it.
@@ -921,7 +904,7 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 	});
 
 	test("delivery rows log from=new -> pending -> inflight -> confirmed", async () => {
-		await startDaemon(false);
+		await startDaemon();
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "hello" });
 		await transport.waitForPosts((text) => echoes("hello")(text));
 		await daemon.pump(); // the confirm of the delivery runs behind the post
@@ -939,7 +922,7 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 	});
 
 	test("!status answers this conversation's context line, then exactly what `jabbu-pocket status` prints", async () => {
-		await startDaemon(false);
+		await startDaemon();
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "hello" });
 		await transport.waitForPosts((text) => echoes("hello")(text));
 		await daemon.pump();
@@ -967,7 +950,7 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 	});
 
 	test("!status starts with the asking conversation's context: use, idle session, unreadable child", async () => {
-		await startDaemon(false, undefined, { tokens: 123000, window: 1000000, percent: 12.3 });
+		await startDaemon({ context: { tokens: 123000, window: 1000000, percent: 12.3 } });
 		const failing = "discord/dm/200000000000000003";
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "hello" });
 		await daemon.inject({ origin: failing, asOwner: true, text: "hi" });
@@ -999,7 +982,7 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 	});
 
 	test("!model typed in a DM and in a channel answers in the conversation where it was typed: no thread, no placeholder root post", async () => {
-		await startDaemon(false);
+		await startDaemon();
 		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 		const typedInDm = ownerMessage("700000000000000001", "!model");
 		const typedInChannel = ownerMessage("700000000000000002", `<@${BOT}> !model`, {
@@ -1027,43 +1010,21 @@ describe("alert incidents: owner-notice repeat suppression (store)", () => {
 		const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
 		try {
 			const scope = "turns:discord/dm/200000000000000001";
-			expect(store.recordAlertIncident(scope, "Could not restore model: x", clock.now())).toMatchObject({
-				notify: true,
-				count: 1,
-			});
+			const record = () => store.recordAlertIncident(scope, "Could not restore model: x", clock.now());
+			expect(record()).toMatchObject({ notify: true, count: 1 });
 			clock.advance(60_000);
-			expect(store.recordAlertIncident(scope, "Could not restore model: x", clock.now())).toMatchObject({
-				notify: false,
-				count: 2,
-			});
+			expect(record()).toMatchObject({ notify: false, count: 2 });
 			clock.advance(ALERT_INCIDENT_REPEAT_MS);
-			expect(store.recordAlertIncident(scope, "Could not restore model: x", clock.now())).toMatchObject({
-				notify: true,
-				count: 3,
-			});
+			expect(record()).toMatchObject({ notify: true, count: 3 });
 			store.resolveAlertIncidents(scope);
 			clock.advance(60_000);
-			expect(store.recordAlertIncident(scope, "Could not restore model: x", clock.now())).toMatchObject({
-				notify: true,
-				count: 1,
-			});
+			expect(record()).toMatchObject({ notify: true, count: 1 });
 		} finally {
 			store.close();
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 });
-
-/** Writes a backup stamp dated now, so the backup_age gate closes. */
-function writeBackupStamp(homeDir: string): void {
-	mkdirSync(join(homeDir, "backups"), { recursive: true });
-	// The stamp names a file the gate now checks exists (r31 F1): a stamp alone is no evidence.
-	writeFileSync(join(homeDir, "backups", "jabbu-x.db"), "x");
-	writeFileSync(
-		join(homeDir, "backups", STAMP_FILE),
-		`ts=${new Date().toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
-	);
-}
 
 describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () => {
 	let home: TestHome;
@@ -1089,51 +1050,44 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	});
 
 	/**
-	 * `bootBackup` defaults to one that fails, so `backup_age` stays open from boot: most tests here use it as the
-	 * gate they open and close. The boot backup itself is tested with `runBackup`.
+	 * Builds the daemon without starting it, so a test can probe mid-`start()` behaviour. `bootBackup` defaults to one
+	 * that fails, so `backup_age` stays open from boot: most tests here use it as the gate they open and close. The
+	 * boot backup itself is tested with `runBackup`.
 	 */
-	/** Builds the daemon without starting it, so a test can probe mid-`start()` behaviour. */
 	function buildDaemon(
 		options: {
 			gateSweepMs?: number;
 			failPrompts?: number;
-			/** The fake omp holds its turn (no final) so the mailbox can stall. */
-			holdTurns?: boolean;
-			/** omp events every turn emits (e.g. an `auto_retry_start` limit hit). */
-			driverEvents?: readonly OmpEvent[];
+			/** Fake omp options: `holdTurns` (no final, so the mailbox can stall), `events` every turn emits. */
+			driver?: FakeOmpDriverOptions;
 			bootBackup?: DaemonOptions["bootBackup"];
 			/** Pass the default backup through: the worker path, not an injected runner. */
 			defaultBootBackup?: boolean;
 		} = {},
 	): void {
-		const sessions = new FakeSessionStore();
 		const failPrompts = options.failPrompts ?? 0;
-		daemon = testDaemon({
-			config: home.config,
-			channels: [discordBinding(transport)],
+		daemon = opsDaemon({
+			home,
+			transport,
 			clock,
-			// The fake clock is wall and mono at once: without this the gate sweep would read the real
-			// performance.now(), and a fake-clock advance would look like a clock jump (r48 F1/F2).
-			monoNow: () => clock.now(),
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			bootBackup:
-				options.defaultBootBackup === true
-					? undefined
-					: (options.bootBackup ??
-						(() => {
-							throw new BackupError("vacuum_failed", "boot backup off in this test");
-						})),
-			...(options.gateSweepMs === undefined ? {} : { gateSweepMs: options.gateSweepMs }),
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new OpsDriver({
-					sessionDir,
-					store: sessions,
-					...(options.holdTurns === true ? { holdTurns: true } : {}),
-					...(options.driverEvents === undefined ? {} : { events: options.driverEvents }),
-				});
+			lines,
+			driver: options.driver,
+			onDriver: (driver) => {
 				driver.failPrompts = failPrompts;
 				drivers.push(driver);
-				return driver;
+			},
+			daemon: {
+				// The fake clock is wall and mono at once: without this the gate sweep would read the real
+				// performance.now(), and a fake-clock advance would look like a clock jump (r48 F1/F2).
+				monoNow: () => clock.now(),
+				bootBackup:
+					options.defaultBootBackup === true
+						? undefined
+						: (options.bootBackup ??
+							(() => {
+								throw new BackupError("vacuum_failed", "boot backup off in this test");
+							})),
+				...(options.gateSweepMs === undefined ? {} : { gateSweepMs: options.gateSweepMs }),
 			},
 		});
 	}
@@ -1145,41 +1099,46 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		daemon.store.setOwnerHome({ platform: "discord", conversationId: OWNER_DM });
 	}
 
-	test("a gate opening DMs the owner once, recovery reports, a quick re-open stays quiet (24h suppression)", async () => {
-		await startDaemon({ gateSweepMs: 5_000 }); // no backup stamp -> backup_age is open from boot
-		const opened = transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"));
-		await daemon.sweep();
-		await opened;
-		expect(transport.posts((text) => text.includes("[자가진단] 게이트 backup_age"))).toHaveLength(1);
-
-		writeBackupStamp(home.dir);
-		clock.advance(6_000);
-		const recovered = transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"));
-		await daemon.sweep();
-		await recovered;
-
-		rmSync(join(home.dir, "backups", STAMP_FILE)); // flaps open again within 24h
-		clock.advance(6_000);
-		await daemon.sweep();
-		expect(transport.posts((text) => text.includes("게이트 backup_age 열림"))).toHaveLength(1);
-	});
-
-	test("a failed gate-close notice is retried on the next sweep and the incident stays alerted until it lands", async () => {
-		await startDaemon({ gateSweepMs: 5_000 }); // no backup stamp -> backup_age is open from boot
+	/** Starts with no backup stamp, so backup_age is open from boot, and waits for the first sweep's open DM. */
+	async function startWithBackupAgeOpen(): Promise<void> {
+		await startDaemon({ gateSweepMs: 5_000 });
 		await daemon.sweep();
 		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"));
+	}
+
+	/** Makes the first post containing `fragment` fail like a Discord 500; returns how many posts were dropped. */
+	function dropFirstPost(fragment: string): () => number {
 		const real = transport.createMessage.bind(transport);
 		let dropped = 0;
 		transport.createMessage = async (args) => {
-			if ((args.content ?? "").includes("게이트 backup_age 회복") && dropped === 0) {
+			if ((args.content ?? "").includes(fragment) && dropped === 0) {
 				dropped++;
 				throw new Error("discord_http_500");
 			}
 			return real(args);
 		};
-		writeBackupStamp(home.dir);
+		return () => dropped;
+	}
+
+	test("a gate opening DMs the owner once, recovery reports, a quick re-open stays quiet (24h suppression)", async () => {
+		await startWithBackupAgeOpen();
+		expect(transport.posts((text) => text.includes("[자가진단] 게이트 backup_age"))).toHaveLength(1);
+
+		writeStampAt(home.dir, new Date());
+		await sweepOnce();
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"));
+
+		rmSync(join(home.dir, "backups", STAMP_FILE)); // flaps open again within 24h
+		await sweepOnce();
+		expect(transport.posts((text) => text.includes("게이트 backup_age 열림"))).toHaveLength(1);
+	});
+
+	test("a failed gate-close notice is retried on the next sweep and the incident stays alerted until it lands", async () => {
+		await startWithBackupAgeOpen();
+		const dropped = dropFirstPost("게이트 backup_age 회복");
+		writeStampAt(home.dir, new Date());
 		await sweepOnce(); // close: the post is dropped, the gate stays open-adjacent for a retry
-		expect(dropped).toBe(1);
+		expect(dropped()).toBe(1);
 		expect(transport.posts((text) => text.includes("게이트 backup_age 회복"))).toHaveLength(0);
 		expect(gateIncidentStatus("backup_age")).toBe("alerted");
 		expect(lines.some((line) => line.includes("event=gate_close_notice_failed"))).toBe(true);
@@ -1216,11 +1175,9 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	});
 
 	test("a flapping gate sends one recovery DM per alerted open, not one per close", async () => {
-		await startDaemon({ gateSweepMs: 5_000 }); // no backup stamp -> backup_age is open from boot
-		await daemon.sweep();
-		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"));
+		await startWithBackupAgeOpen();
 
-		writeBackupStamp(home.dir);
+		writeStampAt(home.dir, new Date());
 		await sweepOnce(); // close: recovery DM 1
 		await transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"));
 
@@ -1228,7 +1185,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		await sweepOnce();
 		expect(transport.posts((text) => text.includes("게이트 backup_age 열림"))).toHaveLength(1);
 
-		writeBackupStamp(home.dir);
+		writeStampAt(home.dir, new Date());
 		await sweepOnce(); // close again: no second recovery DM for the same suppressed open
 		expect(transport.posts((text) => text.includes("게이트 backup_age 회복"))).toHaveLength(1);
 
@@ -1239,7 +1196,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		rmSync(join(home.dir, "backups", STAMP_FILE)); // a fresh open after the resolve alerts again
 		await sweepOnce();
 		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"), 2);
-		writeBackupStamp(home.dir);
+		writeStampAt(home.dir, new Date());
 		await sweepOnce(); // close: recovery DM 2, one per alerted open
 		await transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"), 2);
 		expect(transport.posts((text) => text.includes("게이트 backup_age 회복"))).toHaveLength(2);
@@ -1257,14 +1214,18 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		expect(lines.some((line) => line.includes("event=boot_backup_done"))).toBe(true);
 	});
 
-	test("boot without a stamp: a slow backup runs off the event loop, so the daemon stays live while it runs", async () => {
-		expect(readStamp(join(home.dir, "backups"))).toBeUndefined();
-		// A bundle source big enough that tarring it takes seconds: incompressible, so gzip cannot shortcut it.
+	/** A bundle source big enough that tarring it takes seconds: incompressible, so gzip cannot shortcut it. */
+	function writeBigBundleSource(): void {
 		mkdirSync(join(home.dir, "sessions"), { recursive: true });
 		const chunk = randomBytes(1024 * 1024);
 		const big = join(home.dir, "sessions", "big.bin");
 		writeFileSync(big, chunk);
 		for (let i = 1; i < 120; i++) appendFileSync(big, chunk);
+	}
+
+	test("boot without a stamp: a slow backup runs off the event loop, so the daemon stays live while it runs", async () => {
+		expect(readStamp(join(home.dir, "backups"))).toBeUndefined();
+		writeBigBundleSource();
 		let beats = 0;
 		// sleep-ok: a liveness probe, not a wait — it only fires while the event loop is free during the backup.
 		const timer = setInterval(() => {
@@ -1283,12 +1244,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 
 	test("boot without a stamp: IPC answers while the boot backup is still running (r34 F2)", async () => {
 		expect(readStamp(join(home.dir, "backups"))).toBeUndefined();
-		// A bundle source big enough that tarring it takes seconds: incompressible, so gzip cannot shortcut it.
-		mkdirSync(join(home.dir, "sessions"), { recursive: true });
-		const chunk = randomBytes(1024 * 1024);
-		const big = join(home.dir, "sessions", "big.bin");
-		writeFileSync(big, chunk);
-		for (let i = 1; i < 120; i++) appendFileSync(big, chunk);
+		writeBigBundleSource();
 		buildDaemon({ gateSweepMs: 5_000, defaultBootBackup: true });
 		let started = false;
 		const starting = daemon.start().then(() => {
@@ -1328,9 +1284,8 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	test("a failed boot backup is logged and backup_age still opens and DMs the owner", async () => {
 		await startDaemon({ gateSweepMs: 5_000 }); // the helper's boot backup fails
 		expect(lines.some((line) => line.includes("event=boot_backup_failed"))).toBe(true);
-		const opened = transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"));
 		await daemon.sweep();
-		await opened;
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"));
 		expect(gateIncidentStatus("backup_age")).toBe("alerted");
 	});
 
@@ -1358,20 +1313,11 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	});
 
 	test("a stall DM lost to a failed post is retried on the next stall check, exactly once", async () => {
-		await startDaemon({ holdTurns: true });
+		await startDaemon({ driver: { holdTurns: true } });
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "long job" });
 		await untilLine(() => lines.some((line) => line.includes("event=turn_start")));
-		const real = transport.createMessage.bind(transport);
-		let dropped = 0;
-		transport.createMessage = async (args) => {
-			if ((args.content ?? "").includes("응답 없이") && dropped === 0) {
-				dropped++;
-				throw new Error("discord_http_500");
-			}
-			return real(args);
-		};
-		const driver = drivers[0];
-		if (driver === undefined) throw new Error("no driver was started");
+		const dropped = dropFirstPost("응답 없이");
+		const driver = firstDriver(drivers);
 		try {
 			for (let round = 0; round < STALL_NOTIFY_COUNT; round++) {
 				clock.advance(STALL_MS);
@@ -1380,31 +1326,20 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 				driver.emitEvent({ type: "tool_execution_update" });
 			}
 			await Promise.resolve(); // let the failed post's re-arm land before the next check
-			expect(dropped).toBe(1);
+			expect(dropped()).toBe(1);
 			expect(transport.posts((text) => text.includes("응답 없이"))).toHaveLength(0);
 			// The incident row is the retry memory: recorded before the post, resolved by the failed post so
 			// the next escalation re-notifies instead of staying quiet for 24h.
 			const opRef = daemon.store.listInbound({ originKey: ORIGIN })[0]?.opRef;
 			expect(opRef).toBeDefined();
-			const stallIncidentStatus = (): string | undefined => {
-				const db = new Database(join(home.dir, "jabbu.db"), { readonly: true });
-				try {
-					const row = db.query("select status from alert_incidents where scope = ?").get(`stall:${opRef}`) as {
-						status: string;
-					} | null;
-					return row?.status;
-				} finally {
-					db.close();
-				}
-			};
-			expect(stallIncidentStatus()).toBe("resolved");
+			expect(incidentStatus(`stall:${opRef}`)).toBe("resolved");
 			// The next stall check retries the escalation: the DM lands exactly once, and the re-recorded
 			// incident stays alerted.
 			clock.advance(STALL_MS);
 			await daemon.sweep();
 			await transport.waitForPosts((text) => text.includes("응답 없이"));
 			expect(transport.posts((text) => text.includes("응답 없이"))).toHaveLength(1);
-			expect(stallIncidentStatus()).toBe("alerted");
+			expect(incidentStatus(`stall:${opRef}`)).toBe("alerted");
 			// A delivered stall notice stays once per turn.
 			clock.advance(STALL_MS);
 			await daemon.sweep();
@@ -1420,21 +1355,13 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		// Short-window 429: the quota gate skips its hold for `rate_limited`, so the failing turns keep running.
 		const limitMessage =
 			'429 {"error":{"type":"rate_limit_error","message":"Rate limit exceeded, retry in 60 seconds"}}';
-		const limitEvent: OmpEvent = {
-			type: "auto_retry_start",
-			attempt: 1,
-			maxAttempts: 10,
-			delayMs: 500,
-			errorMessage: limitMessage,
-		};
-		await startDaemon({ gateSweepMs: 5_000, driverEvents: [limitEvent] });
+		await startDaemon({ gateSweepMs: 5_000, driver: { events: [retryStart(limitMessage)] } });
 		// The first turn hits the limit (retry event) but answers: one provider-limit DM.
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "job 0" });
 		await transport.waitForPosts((text) => text.startsWith("⚠️ 모델 공급자 한도 소진("));
 		await transport.waitForPosts((text) => echoes("job 0")(text));
 		// The limit now fails the prompt outright: three consecutive failures would escalate on any other cause.
-		const driver = drivers[0];
-		if (driver === undefined) throw new Error("no driver was started");
+		const driver = firstDriver(drivers);
 		driver.failPrompts = 99;
 		driver.failPromptMessage = limitMessage;
 		for (let i = 1; i <= 3; i++) {
@@ -1445,28 +1372,19 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		expect(transport.posts((text) => text.includes("연속 실패"))).toHaveLength(0);
 		expect(lines.some((line) => line.includes("event=turn_failures_notified"))).toBe(false);
 		// The gate leg is a different lens and still reports: three failures in an hour open turns_failing.
-		clock.advance(6_000);
-		await daemon.sweep();
+		await sweepOnce();
 		await transport.waitForPosts((text) => text.includes("게이트 turns_failing 열림"));
 	});
 
 	test("a failed owner DM of the turn-failure escalation re-arms the incident: the next failure notifies again, not 24h later", async () => {
 		await startDaemon({ failPrompts: 99 });
-		const real = transport.createMessage.bind(transport);
-		let dropped = 0;
-		transport.createMessage = async (args) => {
-			if ((args.content ?? "").includes("연속 실패") && dropped === 0) {
-				dropped++;
-				throw new Error("discord_http_500");
-			}
-			return real(args);
-		};
+		const dropped = dropFirstPost("연속 실패");
 		for (let i = 0; i < 3; i++) await daemon.inject({ origin: ORIGIN, asOwner: true, text: `job ${i}` });
 		await transport.waitForPosts((text) => text.startsWith("[turn failed]"), 3);
 		for (let i = 3; i < 8; i++) await daemon.inject({ origin: ORIGIN, asOwner: true, text: `job ${i}` });
 		clock.advance(23 * 3_600_000);
 		for (let i = 8; i < 11; i++) await daemon.inject({ origin: ORIGIN, asOwner: true, text: `job ${i}` });
-		expect(dropped).toBe(1);
+		expect(dropped()).toBe(1);
 		// the dropped DM did not start a 24h silence: a later failure of the same sign reached the owner
 		expect(transport.posts((text) => text.includes("연속 실패"))).toHaveLength(1);
 	});
@@ -1478,10 +1396,8 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 			await daemon.inject({ origin: ORIGIN, asOwner: true, text: `job ${i}` });
 		}
 		await dm;
-		const gateOpen = transport.waitForPosts((text) => text.includes("게이트 turns_failing 열림"));
-		clock.advance(6_000); // past the gate sweep interval, still deep inside the 1h evidence window
-		await daemon.sweep();
-		await gateOpen;
+		await sweepOnce(); // past the gate sweep interval, still deep inside the 1h evidence window
+		await transport.waitForPosts((text) => text.includes("게이트 turns_failing 열림"));
 
 		// The bot is still broken; only the 1h evidence window elapsed. A "이전 문제가 해결되었습니다" DM would be a lie.
 		clock.advance(TURNS_FAILING_WINDOW_MS + 60_000);
@@ -1493,10 +1409,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	});
 
 	test("a restart does not forget an alerted gate: the recovery DM still fires when the gate closes", async () => {
-		await startDaemon({ gateSweepMs: 5_000 }); // no backup stamp -> backup_age is open from boot
-		const opened = transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"));
-		await daemon.sweep();
-		await opened;
+		await startWithBackupAgeOpen();
 		await daemon.stop();
 
 		// A new incarnation on the same ledger: the 24h suppression keeps the still-open gate quiet, but the
@@ -1505,19 +1418,17 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		await daemon.sweep();
 		expect(transport.posts((text) => text.includes("게이트 backup_age 열림"))).toHaveLength(1);
 
-		writeBackupStamp(home.dir);
-		clock.advance(6_000);
-		const recovered = transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"));
-		await daemon.sweep();
-		await recovered;
+		writeStampAt(home.dir, new Date());
+		await sweepOnce();
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"));
 		expect(transport.posts((text) => text.includes("게이트 backup_age 회복"))).toHaveLength(1);
 	});
 
-	/** Status of a gate's alert incident row read straight from the ledger (WAL-safe readonly open). */
-	function gateIncidentStatus(gate: string): string | undefined {
+	/** Status of the alert incident row for `scope` read straight from the ledger (WAL-safe readonly open). */
+	function incidentStatus(scope: string): string | undefined {
 		const db = new Database(join(home.dir, "jabbu.db"), { readonly: true });
 		try {
-			const row = db.query("select status from alert_incidents where scope = ?").get(`gate:${gate}`) as {
+			const row = db.query("select status from alert_incidents where scope = ?").get(scope) as {
 				status: string;
 			} | null;
 			return row?.status;
@@ -1525,6 +1436,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 			db.close();
 		}
 	}
+	const gateIncidentStatus = (gate: string) => incidentStatus(`gate:${gate}`);
 
 	/** Advances one gate-sweep interval and runs the sweep chain. */
 	async function sweepOnce(): Promise<void> {
@@ -1533,11 +1445,9 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	}
 
 	test("an alerted gate that stayed closed for 3 sweeps re-alerts when it opens again", async () => {
-		await startDaemon({ gateSweepMs: 5_000 }); // no stamp -> open from boot
-		await daemon.sweep();
-		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"));
+		await startWithBackupAgeOpen();
 
-		writeBackupStamp(home.dir);
+		writeStampAt(home.dir, new Date());
 		await sweepOnce(); // close: recovery DM, closedSweeps=1
 		await transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"));
 		await sweepOnce(); // closedSweeps=2
@@ -1552,11 +1462,9 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	});
 
 	test("a re-open one sweep after the recovery stays quiet (flap suppression, incident not resolved)", async () => {
-		await startDaemon({ gateSweepMs: 5_000 });
-		await daemon.sweep();
-		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"));
+		await startWithBackupAgeOpen();
 
-		writeBackupStamp(home.dir);
+		writeStampAt(home.dir, new Date());
 		await sweepOnce();
 		await transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"));
 		rmSync(join(home.dir, "backups", STAMP_FILE));
@@ -1566,7 +1474,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		expect(gateIncidentStatus("backup_age")).toBe("alerted");
 
 		// A pending resolve must not survive an interruption: close again, then it needs a fresh run of 3 sweeps.
-		writeBackupStamp(home.dir);
+		writeStampAt(home.dir, new Date());
 		await sweepOnce(); // closedSweeps=1 (no second recovery DM: the reopen stayed quiet)
 		await sweepOnce(); // 2
 		expect(gateIncidentStatus("backup_age")).toBe("alerted");
@@ -1575,13 +1483,11 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	});
 
 	test("a gate already closed at boot clears its leftover alerted incident, so the next open alerts", async () => {
-		await startDaemon({ gateSweepMs: 5_000 });
-		await daemon.sweep();
-		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"));
+		await startWithBackupAgeOpen();
 		await daemon.stop();
 		expect(gateIncidentStatus("backup_age")).toBe("alerted");
 
-		writeBackupStamp(home.dir); // closed by the time the new incarnation looks
+		writeStampAt(home.dir, new Date()); // closed by the time the new incarnation looks
 		await startDaemon({ gateSweepMs: 5_000 });
 		await daemon.sweep(); // first observation: closed -> stale row resolved
 		expect(gateIncidentStatus("backup_age")).toBe("resolved");
@@ -1638,7 +1544,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 
 	test("an unknown gate (nothing to judge) keeps its previous state: no notice, no resolve, recovery only on a real close", async () => {
 		await startDaemon({ gateSweepMs: 5_000 });
-		writeBackupStamp(home.dir);
+		writeStampAt(home.dir, new Date());
 		await daemon.sweep(); // first observation: sweep_stalled closed
 		const heartbeat = join(home.dir, SWEEP_HEARTBEAT_FILE);
 		const notices = (gate: string) => transport.posts((text) => text.includes(`[자가진단] 게이트 ${gate}`));
@@ -1652,9 +1558,8 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 
 		// sweep_stalled opens: the stamp written by the last sweep is older than three sweeps.
 		clock.advance(SWEEP_STALLED_MS + 6_000);
-		const opened = transport.waitForPosts((text) => text.includes("게이트 sweep_stalled 열림"));
 		await daemon.sweep();
-		await opened;
+		await transport.waitForPosts((text) => text.includes("게이트 sweep_stalled 열림"));
 		expect(gateIncidentStatus("sweep_stalled")).toBe("alerted");
 
 		// (b) open -> unknown for longer than the resolve run: no "회복", the alerted row stays.
@@ -1666,9 +1571,8 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		expect(gateIncidentStatus("sweep_stalled")).toBe("alerted");
 
 		// (c) a real close (fresh stamp from the last sweep) reports the recovery once.
-		const recovered = transport.waitForPosts((text) => text.includes("게이트 sweep_stalled 회복"));
 		await sweepOnce();
-		await recovered;
+		await transport.waitForPosts((text) => text.includes("게이트 sweep_stalled 회복"));
 		expect(transport.posts((text) => text.includes("게이트 sweep_stalled 회복"))).toHaveLength(1);
 	});
 
@@ -1761,17 +1665,6 @@ describe("jabbu-pocket doctor omp runtime check", () => {
 describe("jabbu-pocket doctor backup bundle check", () => {
 	let dir: string;
 
-	/** A ledger-only home: a stamp from a backup that had no bundle sources, and none since. */
-	function writeBundlessStamp(): void {
-		mkdirSync(join(dir, "backups"), { recursive: true });
-		// The stamp names a file the doctor now checks exists (r31 F1).
-		writeFileSync(join(dir, "backups", "jabbu-x.db"), "x");
-		writeFileSync(
-			join(dir, "backups", STAMP_FILE),
-			`ts=${new Date().toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
-		);
-	}
-
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-doctor-"));
 	});
@@ -1784,8 +1677,24 @@ describe("jabbu-pocket doctor backup bundle check", () => {
 		return lines.find((line) => line.includes("backup bundle"));
 	}
 
+	/** `checkBackupBundle` alone: the lines it reports (ok, fail, warn) and how many were failures. */
+	function bundleCheck(): { lines: string[]; failures: number } {
+		const lines: string[] = [];
+		let failures = 0;
+		checkBackupBundle(
+			dir,
+			(ok, name, detail) => {
+				if (!ok) failures += 1;
+				lines.push(`${ok ? "ok" : "fail"} ${name}: ${detail}`);
+			},
+			(name, detail) => lines.push(`warn ${name}: ${detail}`),
+		);
+		return { lines, failures };
+	}
+
 	test("a ledger-only home passes without a bundle; a home with sources must name one", async () => {
-		writeBundlessStamp();
+		// A ledger-only home: a stamp from a backup that had no bundle sources, and none since.
+		writeStampAt(dir, new Date());
 		expect(await bundleLine()).toBe("ok backup bundle: sources=none (ledger-only home)");
 
 		mkdirSync(join(dir, "sessions"), { recursive: true });
@@ -1807,16 +1716,7 @@ describe("jabbu-pocket doctor backup bundle check", () => {
 
 	// before the daemon's first start there is no DB to back up.
 	test("first install (no jabbu.db, no stamp): a warning that never counts as a failure", async () => {
-		const lines: string[] = [];
-		let failures = 0;
-		checkBackupBundle(
-			dir,
-			(ok, name, detail) => {
-				if (!ok) failures += 1;
-				lines.push(`${ok ? "ok" : "fail"} ${name}: ${detail}`);
-			},
-			(name, detail) => lines.push(`warn ${name}: ${detail}`),
-		);
+		const { lines, failures } = bundleCheck();
 		expect(failures).toBe(0);
 		expect(lines).toEqual([FIRST_INSTALL_LINE]);
 		expect(await bundleLine()).toBe(FIRST_INSTALL_LINE);
@@ -1829,16 +1729,7 @@ describe("jabbu-pocket doctor backup bundle check", () => {
 		runBackup({ homeDir: dir, now: new Date(Date.now() - 60_000) });
 		const skipped = runBackup({ homeDir: dir, skipBundle: true });
 		expect(skipped.bundle).toBeUndefined();
-		const lines: string[] = [];
-		let failures = 0;
-		checkBackupBundle(
-			dir,
-			(ok, name, detail) => {
-				if (!ok) failures += 1;
-				lines.push(`${ok ? "ok" : "fail"} ${name}: ${detail}`);
-			},
-			(name, detail) => lines.push(`warn ${name}: ${detail}`),
-		);
+		const { lines, failures } = bundleCheck();
 		expect(failures).toBe(0);
 		expect(lines).toHaveLength(1);
 		expect(lines[0]).toStartWith("ok backup bundle: bundle=jabbu-bundle-");
@@ -1858,28 +1749,40 @@ describe("jabbu-pocket doctor dispatch hosts", () => {
 	let home: TestHome;
 	beforeEach(() => {
 		home = makeHome("jabbu-doctor-hosts-");
-		const path = join(home.dir, "config.json");
-		const config = JSON.parse(readFileSync(path, "utf8"));
-		writeFileSync(
-			path,
-			JSON.stringify({ ...config, herdr: {}, dispatchHosts: { wsl: { ssh: "wsl" }, oci: { ssh: "host2" } } }),
-			{ mode: 0o600 },
-		);
+		rewriteConfig((config) => ({
+			...config,
+			herdr: {},
+			dispatchHosts: { wsl: { ssh: "wsl" }, oci: { ssh: "host2" } },
+		}));
 	});
 	afterEach(() => home.remove());
 
+	/** Rewrites config.json as `change` returns it. */
+	function rewriteConfig(change: (config: Record<string, unknown>) => Record<string, unknown>): void {
+		const path = join(home.dir, "config.json");
+		writeFileSync(path, JSON.stringify(change(JSON.parse(readFileSync(path, "utf8")))), { mode: 0o600 });
+	}
 	/** Rewrites config.json's herdr section (`undefined` drops it together with dispatchHosts, which needs herdr). */
 	function setHerdr(herdr: { bin?: string } | undefined): void {
-		const path = join(home.dir, "config.json");
-		const { dispatchHosts, herdr: _old, ...rest } = JSON.parse(readFileSync(path, "utf8"));
-		writeFileSync(path, JSON.stringify(herdr === undefined ? rest : { ...rest, herdr, dispatchHosts }), {
-			mode: 0o600,
-		});
+		rewriteConfig(({ dispatchHosts, herdr: _old, ...rest }) =>
+			herdr === undefined ? rest : { ...rest, herdr, dispatchHosts },
+		);
 	}
-	const stubDoctor = async (_home: string, write: (line: string) => void) => {
-		write("ok config: stub");
-		return 0;
-	};
+	/** A doctor that prints only its config line and exits `code`. */
+	const stubDoctor =
+		(code = 0) =>
+		async (_home: string, write: (line: string) => void) => {
+			write("ok config: stub");
+			return code;
+		};
+	/** A finished process: exit 0 with empty output unless `result` says otherwise. */
+	const ran = (result: Partial<RunProcessResult> = {}): RunProcessResult => ({
+		code: 0,
+		stdout: "",
+		stderr: "",
+		timedOut: false,
+		...result,
+	});
 	/** `herdr integration status`, local (`<bin> integration status`) or over ssh (quoted remote words). */
 	const isIntegrationStatus = (cmd: string[]) =>
 		(cmd[1] === "integration" && cmd[2] === "status") || cmd.slice(-2).join(" ") === "'integration' 'status'";
@@ -1891,11 +1794,11 @@ describe("jabbu-pocket doctor dispatch hosts", () => {
 		const calls: string[][] = [];
 		const ok: ProcessRunner = async (cmd) => {
 			calls.push(cmd);
-			if (isIntegrationStatus(cmd)) return { code: 0, stdout: INTEGRATION_CURRENT, stderr: "", timedOut: false };
-			return { code: 0, stdout: cmd[0] === "/opt/herdr/bin/herdr" ? "herdr 0.9.1\n" : "", stderr: "", timedOut: false };
+			if (isIntegrationStatus(cmd)) return ran({ stdout: INTEGRATION_CURRENT });
+			return ran({ stdout: cmd[0] === "/opt/herdr/bin/herdr" ? "herdr 0.9.1\n" : "" });
 		};
 		const lines: string[] = [];
-		expect(await doctorCommand(home.dir, (line) => lines.push(line), { doctor: stubDoctor, run: ok })).toBe(0);
+		expect(await doctorCommand(home.dir, (line) => lines.push(line), { doctor: stubDoctor(), run: ok })).toBe(0);
 		expect(lines).toEqual([
 			"ok config: stub",
 			"ok herdr: /opt/herdr/bin/herdr herdr 0.9.1",
@@ -1909,11 +1812,9 @@ describe("jabbu-pocket doctor dispatch hosts", () => {
 
 		setHerdr({});
 		const missing: ProcessRunner = async (cmd) =>
-			cmd[0] === "herdr"
-				? { code: null, stdout: "spawn failed: ENOENT", timedOut: false }
-				: { code: 0, stdout: "", stderr: "", timedOut: false };
+			cmd[0] === "herdr" ? { code: null, stdout: "spawn failed: ENOENT", timedOut: false } : ran();
 		const failed: string[] = [];
-		expect(await doctorCommand(home.dir, (line) => failed.push(line), { doctor: stubDoctor, run: missing })).toBe(1);
+		expect(await doctorCommand(home.dir, (line) => failed.push(line), { doctor: stubDoctor(), run: missing })).toBe(1);
 		expect(failed[1]).toBe("fail herdr: herdr spawn failed: ENOENT");
 	});
 
@@ -1922,52 +1823,35 @@ describe("jabbu-pocket doctor dispatch hosts", () => {
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
 			calls.push(cmd);
-			return { code: 0, stdout: "", stderr: "", timedOut: false };
+			return ran();
 		};
 		const lines: string[] = [];
-		expect(await doctorCommand(home.dir, (line) => lines.push(line), { doctor: stubDoctor, run })).toBe(0);
+		expect(await doctorCommand(home.dir, (line) => lines.push(line), { doctor: stubDoctor(), run })).toBe(0);
 		expect(lines).toEqual(["ok config: stub"]);
 		expect(calls).toEqual([]);
 	});
 
 	test("herdr omp integration: current is ok; not installed or a failing command is a warning that keeps the exit code", async () => {
 		setHerdr({ bin: "/opt/herdr/bin/herdr" });
-		const path = join(home.dir, "config.json");
-		const withHerdrBin = JSON.parse(readFileSync(path, "utf8"));
-		writeFileSync(
-			path,
-			JSON.stringify({ ...withHerdrBin, dispatchHosts: { wsl: { ssh: "wsl", herdrBin: "/home/u/.local/bin/herdr" } } }),
-			{ mode: 0o600 },
-		);
+		rewriteConfig((config) => ({
+			...config,
+			dispatchHosts: { wsl: { ssh: "wsl", herdrBin: "/home/u/.local/bin/herdr" } },
+		}));
 		const lineOf = async (integration: RunProcessResult, doctorCode: number) => {
 			const calls: string[][] = [];
 			const run: ProcessRunner = async (cmd) => {
 				calls.push(cmd);
 				if (isIntegrationStatus(cmd)) return integration;
-				return { code: 0, stdout: "herdr 0.9.5\n", stderr: "", timedOut: false };
+				return ran({ stdout: "herdr 0.9.5\n" });
 			};
 			const lines: string[] = [];
-			const code = await doctorCommand(home.dir, (line) => lines.push(line), {
-				doctor: async (_home, write) => {
-					write("ok config: stub");
-					return doctorCode;
-				},
-				run,
-			});
+			const code = await doctorCommand(home.dir, (line) => lines.push(line), { doctor: stubDoctor(doctorCode), run });
 			return { code, lines, calls };
 		};
-		const notInstalled: RunProcessResult = {
-			code: 0,
+		const notInstalled = ran({
 			stdout: "omp: not installed (/home/u/.omp/agent/extensions/herdr-omp-agent-state.ts)\n",
-			stderr: "",
-			timedOut: false,
-		};
-		const broken: RunProcessResult = {
-			code: 2,
-			stdout: "",
-			stderr: "error: unrecognized subcommand 'integration'\n",
-			timedOut: false,
-		};
+		});
+		const broken = ran({ code: 2, stderr: "error: unrecognized subcommand 'integration'\n" });
 		for (const doctorCode of [0, 1]) {
 			const missing = await lineOf(notInstalled, doctorCode);
 			expect(missing.code).toBe(doctorCode);
@@ -1982,7 +1866,7 @@ describe("jabbu-pocket doctor dispatch hosts", () => {
 			expect(failing.lines[2]).toBe(
 				"fail herdr omp integration: integration status failed: error: unrecognized subcommand 'integration' — herdr integration install omp (warning only)",
 			);
-			const current = await lineOf({ code: 0, stdout: INTEGRATION_CURRENT, stderr: "", timedOut: false }, doctorCode);
+			const current = await lineOf(ran({ stdout: INTEGRATION_CURRENT }), doctorCode);
 			expect(current.code).toBe(doctorCode);
 			expect(current.lines[2]).toBe("ok herdr omp integration: omp: current (v10)");
 			expect(current.calls).toContainEqual(["/opt/herdr/bin/herdr", "integration", "status"]);
@@ -1994,23 +1878,15 @@ describe("jabbu-pocket doctor dispatch hosts", () => {
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
 			calls.push(cmd);
-			if (isIntegrationStatus(cmd) && !cmd.includes("wsl")) {
-				return { code: 0, stdout: INTEGRATION_CURRENT, stderr: "", timedOut: false };
-			}
-			if (cmd[0] === "herdr") return { code: 0, stdout: "herdr 0.9.1\n", stderr: "", timedOut: false };
+			if (isIntegrationStatus(cmd) && !cmd.includes("wsl")) return ran({ stdout: INTEGRATION_CURRENT });
+			if (cmd[0] === "herdr") return ran({ stdout: "herdr 0.9.1\n" });
 			return cmd.includes("wsl")
-				? { code: 255, stdout: "", stderr: "ssh: connect to host x port 2222: Connection refused\n", timedOut: false }
-				: { code: 0, stdout: "", stderr: "", timedOut: false };
+				? ran({ code: 255, stderr: "ssh: connect to host x port 2222: Connection refused\n" })
+				: ran();
 		};
 		for (const doctorCode of [0, 1]) {
 			const lines: string[] = [];
-			const code = await doctorCommand(home.dir, (line) => lines.push(line), {
-				doctor: async (_home, write) => {
-					write("ok config: stub");
-					return doctorCode;
-				},
-				run,
-			});
+			const code = await doctorCommand(home.dir, (line) => lines.push(line), { doctor: stubDoctor(doctorCode), run });
 			expect(code).toBe(doctorCode);
 			expect(lines).toEqual([
 				"ok config: stub",
@@ -2148,6 +2024,31 @@ describe("refusing to start when the log directory is unusable", () => {
 	});
 });
 
+/** `gcSessions` on `homeDir` with the 30-day retention as of now; `options` overrides any of it. */
+function runGc(homeDir: string, options: Partial<GcOptions> = {}): GcResult {
+	return gcSessions({ homeDir, retentionDays: 30, now: Date.now(), ...options });
+}
+
+/** Whether the ledger of `homeDir` still has an origin row for `key`. */
+function hasOrigin(homeDir: string, key: string): boolean {
+	const check = openBotStore(join(homeDir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+	try {
+		return check.getOrigin(key) !== undefined;
+	} finally {
+		check.close();
+	}
+}
+
+/** `SELECT COUNT(*)` over `from` (a table, with an optional alias and WHERE) in the ledger of `homeDir`. */
+function countRows(homeDir: string, from: string): number {
+	const db = new Database(join(homeDir, "jabbu.db"), { readonly: true, strict: true });
+	try {
+		return (db.query(`SELECT COUNT(*) AS n FROM ${from}`).get() as { n: number }).n;
+	} finally {
+		db.close();
+	}
+}
+
 describe("jabbu-pocket gc", () => {
 	let home: TestHome;
 	const sessionsRoot = () => join(home.dir, "sessions");
@@ -2174,12 +2075,11 @@ describe("jabbu-pocket gc", () => {
 	});
 
 	test("deletes only previous-epoch directories whose newest file is past the retention window", () => {
-		const options = { homeDir: home.dir, retentionDays: 30, now: Date.now() };
-		const dry = gcSessions({ ...options, dryRun: true });
+		const dry = runGc(home.dir, { dryRun: true });
 		expect(dry.removed).toEqual([sessionOf(ORIGIN, 1)]);
 		expect(existsSync(sessionOf(ORIGIN, 1))).toBe(true);
 
-		const result = gcSessions(options);
+		const result = runGc(home.dir);
 		expect(result.removed).toEqual([sessionOf(ORIGIN, 1)]);
 		expect(result.retained).toEqual([sessionOf(ORIGIN, 2)]);
 		expect(existsSync(sessionOf(ORIGIN, 1))).toBe(false);
@@ -2201,11 +2101,10 @@ describe("jabbu-pocket gc", () => {
 		for (let day = 1; day <= 31; day++) stamps.push(`202601${String(day).padStart(2, "0")}-000000`);
 		for (let day = 1; day <= 4; day++) stamps.push(`202602${String(day).padStart(2, "0")}-000000`);
 		for (const stamp of stamps) writeFileSync(join(logs, `apply-${stamp}.json`), "{}\n");
-		const options = { homeDir: home.dir, retentionDays: 30, now: Date.now() };
-		const dry = gcSessions({ ...options, dryRun: true });
+		const dry = runGc(home.dir, { dryRun: true });
 		expect(dry.applyReceiptsRemoved).toEqual(stamps.slice(0, 5).map((stamp) => `apply-${stamp}.json`));
 		expect(existsSync(join(logs, `apply-${stamps[0]}.json`))).toBe(true);
-		const result = gcSessions(options);
+		const result = runGc(home.dir);
 		expect(result.applyReceiptsRemoved).toEqual(stamps.slice(0, 5).map((stamp) => `apply-${stamp}.json`));
 		for (const stamp of stamps.slice(0, 5)) expect(existsSync(join(logs, `apply-${stamp}.json`))).toBe(false);
 		for (const stamp of stamps.slice(5)) expect(existsSync(join(logs, `apply-${stamp}.json`))).toBe(true);
@@ -2220,86 +2119,59 @@ describe("jabbu-pocket gc", () => {
 		const other = join(home.dir, "session-backups", encodeURIComponent("discord/dm/200000000000000002"));
 		mkdirSync(other, { recursive: true });
 		writeFileSync(join(other, "20261129T000000000Z.jsonl"), "{}\n");
-		const options = { homeDir: home.dir, retentionDays: 30, now: Date.now() };
 		const expected = stamps.slice(0, 2).map((stamp) => `session-backups/${encodeURIComponent(ORIGIN)}/${stamp}.jsonl`);
-		const dry = gcSessions({ ...options, dryRun: true });
+		const dry = runGc(home.dir, { dryRun: true });
 		expect(dry.sessionBackupsRemoved).toEqual(expected);
 		expect(existsSync(join(backups, `${stamps[0]}.jsonl`))).toBe(true);
-		const result = gcSessions(options);
+		const result = runGc(home.dir);
 		expect(result.sessionBackupsRemoved).toEqual(expected);
 		for (const stamp of stamps.slice(0, 2)) expect(existsSync(join(backups, `${stamp}.jsonl`))).toBe(false);
 		for (const stamp of stamps.slice(2)) expect(existsSync(join(backups, `${stamp}.jsonl`))).toBe(true);
 		expect(existsSync(join(other, "20261129T000000000Z.jsonl"))).toBe(true);
 	});
 
-	test("gc prunes monitor_slots past the ledger retention window and keeps fresh ones", () => {
+	/** A cron monitor added through the store, with a claimed `monitor_slots` row (created at its slot) per `slotAts`. */
+	function monitorWithSlots(name: string, slotAts: number[]): string {
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
-		const monitor = store.monitors.addMonitor({
-			name: "slots",
-			trigger: { kind: "cron", schedule: "* * * * *", timezone: "UTC" },
-			instruction: "check",
-			overlap: "queue",
-			enabled: true,
-		});
+		const monitor = store.monitors.addMonitor(cronMonitor(name, "* * * * *"));
 		store.close();
-		const now = Date.now();
 		const db = new Database(join(home.dir, "jabbu.db"));
 		const insert = db.query(
 			"INSERT INTO monitor_slots (monitor_id, slot_at, state, created_at) VALUES (?, ?, 'claimed', ?)",
 		);
-		insert.run(monitor.id, now - 100 * DAY_MS, now - 100 * DAY_MS);
-		insert.run(monitor.id, now - 91 * DAY_MS, now - 91 * DAY_MS);
-		insert.run(monitor.id, now - DAY_MS, now - DAY_MS);
+		for (const slotAt of slotAts) insert.run(monitor.id, slotAt, slotAt);
 		db.close();
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now });
+		return monitor.id;
+	}
+
+	test("gc prunes monitor_slots past the ledger retention window and keeps fresh ones", () => {
+		const now = Date.now();
+		monitorWithSlots("slots", [now - 100 * DAY_MS, now - 91 * DAY_MS, now - DAY_MS]);
+		const result = runGc(home.dir, { now });
 		expect(result.ledgerRemoved.monitorSlots).toBe(2);
-		const after = new Database(join(home.dir, "jabbu.db"), { readonly: true });
-		try {
-			expect(after.query("SELECT COUNT(*) AS n FROM monitor_slots").get()).toEqual({ n: 1 });
-		} finally {
-			after.close();
-		}
+		expect(countRows(home.dir, "monitor_slots")).toBe(1);
 	});
 
 	test("gc keeps an old claimed slot while its event still owes a turn, and the re-claim stays a duplicate", () => {
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
-		const monitor = store.monitors.addMonitor({
-			name: "slots-live",
-			trigger: { kind: "cron", schedule: "* * * * *", timezone: "UTC" },
-			instruction: "check",
-			overlap: "queue",
-			enabled: true,
-		});
-		store.close();
 		const now = Date.now();
 		const liveSlotAt = now - 100 * DAY_MS;
 		const doneSlotAt = now - 100 * DAY_MS + 1;
 		const orphanSlotAt = now - 100 * DAY_MS + 2;
+		const monitorId = monitorWithSlots("slots-live", [liveSlotAt, doneSlotAt, orphanSlotAt]);
 		const db = new Database(join(home.dir, "jabbu.db"));
-		const insertSlot = db.query(
-			"INSERT INTO monitor_slots (monitor_id, slot_at, state, created_at) VALUES (?, ?, 'claimed', ?)",
-		);
-		insertSlot.run(monitor.id, liveSlotAt, liveSlotAt);
-		insertSlot.run(monitor.id, doneSlotAt, doneSlotAt);
-		insertSlot.run(monitor.id, orphanSlotAt, orphanSlotAt);
 		const insertEvent = db.query(
 			"INSERT INTO monitor_events (monitor_id, slot_at, stage, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
 		);
-		insertEvent.run(monitor.id, liveSlotAt, "admitted", liveSlotAt, liveSlotAt);
-		insertEvent.run(monitor.id, doneSlotAt, "delivered", doneSlotAt, doneSlotAt);
+		insertEvent.run(monitorId, liveSlotAt, "admitted", liveSlotAt, liveSlotAt);
+		insertEvent.run(monitorId, doneSlotAt, "delivered", doneSlotAt, doneSlotAt);
 		db.close();
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now });
+		const result = runGc(home.dir, { now });
 		expect(result.ledgerRemoved.monitorSlots).toBe(2);
 		const reopened = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
 		try {
-			const kept = reopened.monitors.claimSlot({ monitorId: monitor.id, slotAt: liveSlotAt });
+			const kept = reopened.monitors.claimSlot({ monitorId, slotAt: liveSlotAt });
 			expect(kept).toEqual({ status: "duplicate" });
-			const slots = new Database(join(home.dir, "jabbu.db"), { readonly: true });
-			try {
-				expect(slots.query("SELECT COUNT(*) AS n FROM monitor_slots").get()).toEqual({ n: 1 });
-			} finally {
-				slots.close();
-			}
+			expect(countRows(home.dir, "monitor_slots")).toBe(1);
 		} finally {
 			reopened.close();
 		}
@@ -2317,14 +2189,9 @@ describe("jabbu-pocket gc", () => {
 		insert.run("m-edge", "origin-a", now - 91 * DAY_MS);
 		insert.run("m-fresh", "origin-a", now - DAY_MS);
 		db.close();
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now });
+		const result = runGc(home.dir, { now });
 		expect(result.ledgerRemoved.inboundConflicts).toBe(2);
-		const after = new Database(join(home.dir, "jabbu.db"), { readonly: true });
-		try {
-			expect(after.query("SELECT COUNT(*) AS n FROM inbound_conflicts").get()).toEqual({ n: 1 });
-		} finally {
-			after.close();
-		}
+		expect(countRows(home.dir, "inbound_conflicts")).toBe(1);
 	});
 
 	test("a resumed older epoch stays live when the home is reached through a symlink", () => {
@@ -2334,7 +2201,7 @@ describe("jabbu-pocket gc", () => {
 			const db = new Database(join(home.dir, "jabbu.db"));
 			db.run("UPDATE origins SET session_dir = ? WHERE origin_key = ?", [sessionOf(ORIGIN, 1), ORIGIN]);
 			db.close();
-			const result = gcSessions({ homeDir: link, retentionDays: 30, now: Date.now() });
+			const result = runGc(link);
 			expect(result.removed).toEqual([]);
 			expect(existsSync(sessionOf(ORIGIN, 1))).toBe(true);
 		} finally {
@@ -2343,7 +2210,7 @@ describe("jabbu-pocket gc", () => {
 	});
 
 	test("a retention window longer than the age deletes nothing", () => {
-		expect(gcSessions({ homeDir: home.dir, retentionDays: 90, now: Date.now() }).removed).toEqual([]);
+		expect(runGc(home.dir, { retentionDays: 90 }).removed).toEqual([]);
 	});
 
 	test("`jabbu-pocket gc` honours --dry-run and then deletes with the default 30-day retention", async () => {
@@ -2371,9 +2238,8 @@ describe("jabbu-pocket gc: a ledger from before later tables existed", () => {
 				"CREATE TABLE inbound (inbound_id INTEGER PRIMARY KEY, origin_key TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL)",
 			);
 			db.close();
-			const options = { homeDir: home.dir, retentionDays: 30, now: Date.now() };
-			expect(() => gcSessions({ ...options, dryRun: true })).not.toThrow();
-			expect(() => gcSessions(options)).not.toThrow();
+			expect(() => runGc(home.dir, { dryRun: true })).not.toThrow();
+			expect(() => runGc(home.dir)).not.toThrow();
 		} finally {
 			home.remove();
 		}
@@ -2403,12 +2269,11 @@ describe("jabbu-pocket gc: thread-scoped sessions", () => {
 	});
 
 	test("an expired thread origin loses directory and ledger row; fresh ones and channel/DM origins stay", () => {
-		const options = { homeDir: home.dir, retentionDays: 30, now: Date.now() };
-		const dry = gcSessions({ ...options, dryRun: true });
+		const dry = runGc(home.dir, { dryRun: true });
 		expect(dry.threadOriginsRemoved).toEqual(["discord/ch/300000000000000001/t/50"]);
 		expect(existsSync(sessionOf("discord/ch/300000000000000001/t/50"))).toBe(true);
 
-		const result = gcSessions(options);
+		const result = runGc(home.dir);
 		expect(result.threadOriginsRemoved).toEqual(["discord/ch/300000000000000001/t/50"]);
 		expect(existsSync(sessionOf("discord/ch/300000000000000001/t/50"))).toBe(false);
 		expect(existsSync(sessionOf("discord/ch/300000000000000001/t/100"))).toBe(true);
@@ -2416,23 +2281,9 @@ describe("jabbu-pocket gc: thread-scoped sessions", () => {
 		expect(existsSync(sessionOf(`discord/ch/${CHANNEL}`))).toBe(true);
 		expect(existsSync(sessionOf(ORIGIN))).toBe(true);
 		// The ledger row is gone; a later message simply opens a fresh origin.
-		const check = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
-		try {
-			expect(check.getOrigin("discord/ch/300000000000000001/t/50")).toBeUndefined();
-			expect(check.getOrigin("discord/ch/300000000000000001/t/100")).toBeDefined();
-		} finally {
-			check.close();
-		}
+		expect(hasOrigin(home.dir, "discord/ch/300000000000000001/t/50")).toBe(false);
+		expect(hasOrigin(home.dir, "discord/ch/300000000000000001/t/100")).toBe(true);
 	});
-
-	const hasOrigin = (key: string): boolean => {
-		const check = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
-		try {
-			return check.getOrigin(key) !== undefined;
-		} finally {
-			check.close();
-		}
-	};
 
 	test("an origin directory swapped for a symlink is skipped: nothing outside sessions/ is deleted (J-9)", () => {
 		// the owner DM moves to epoch 2, and its origin directory becomes a link to a tree whose e1 is old.
@@ -2452,21 +2303,21 @@ describe("jabbu-pocket gc: thread-scoped sessions", () => {
 		const old = new Date(Date.now() - 60 * DAY_MS);
 		lutimesSync(threadDir, old, old);
 
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now: Date.now() });
+		const result = runGc(home.dir);
 		expect(existsSync(join(outside, "e1", "session.jsonl"))).toBe(true);
 		expect(result.removed).toEqual([]);
 		expect(existsSync(join(threadOutside, "e1", "session.jsonl"))).toBe(true);
 		expect(result.threadOriginsRemoved).not.toContain("discord/ch/300000000000000001/t/50");
-		expect(hasOrigin("discord/ch/300000000000000001/t/50")).toBe(true);
+		expect(hasOrigin(home.dir, "discord/ch/300000000000000001/t/50")).toBe(true);
 	});
 
 	test("a thread origin with no directory yet is kept while its ledger row is fresh (J-10)", () => {
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
 		store.ensureOrigin("discord/ch/300000000000000001/t/200", sessionOf("discord/ch/300000000000000001/t/200")); // row now, no directory yet
 		store.close();
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now: Date.now() });
+		const result = runGc(home.dir);
 		expect(result.threadOriginsRemoved).toEqual(["discord/ch/300000000000000001/t/50"]);
-		expect(hasOrigin("discord/ch/300000000000000001/t/200")).toBe(true);
+		expect(hasOrigin(home.dir, "discord/ch/300000000000000001/t/200")).toBe(true);
 	});
 
 	test("an expired thread origin with pending inbound is kept whole (J-11)", () => {
@@ -2475,20 +2326,17 @@ describe("jabbu-pocket gc: thread-scoped sessions", () => {
 			"INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at) VALUES ('m1', 'discord/ch/300000000000000001/t/50', 1, 'x', 'pending', 0)",
 		);
 		db.close();
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now: Date.now() });
+		const result = runGc(home.dir);
 		expect(result.threadOriginsRemoved).toEqual([]);
 		expect(existsSync(sessionOf("discord/ch/300000000000000001/t/50"))).toBe(true);
-		expect(hasOrigin("discord/ch/300000000000000001/t/50")).toBe(true);
+		expect(hasOrigin(home.dir, "discord/ch/300000000000000001/t/50")).toBe(true);
 	});
 
 	test.each(["pending", "sending"])(
 		"a %s inbound that arrives after gc scanned the ledger keeps its expired thread origin",
 		(late) => {
 			const thread = "discord/ch/300000000000000001/t/50";
-			const result = gcSessions({
-				homeDir: home.dir,
-				retentionDays: 30,
-				now: Date.now(),
+			const result = runGc(home.dir, {
 				afterScan: () => {
 					// The daemon takes a message for the expired thread between gc's scan and its delete.
 					const db = new Database(join(home.dir, "jabbu.db"), { strict: true });
@@ -2502,15 +2350,9 @@ describe("jabbu-pocket gc: thread-scoped sessions", () => {
 			});
 			expect(result.threadOriginsRemoved).toEqual([]);
 			expect(existsSync(sessionOf(thread))).toBe(true);
-			expect(hasOrigin(thread)).toBe(true);
-			const db = new Database(join(home.dir, "jabbu.db"), { strict: true });
-			const orphans = db
-				.query(
-					"SELECT COUNT(*) AS n FROM inbound i WHERE NOT EXISTS (SELECT 1 FROM origins o WHERE o.origin_key = i.origin_key)",
-				)
-				.get() as { n: number };
-			db.close();
-			expect(orphans.n).toBe(0);
+			expect(hasOrigin(home.dir, thread)).toBe(true);
+			const orphans = "inbound i WHERE NOT EXISTS (SELECT 1 FROM origins o WHERE o.origin_key = i.origin_key)";
+			expect(countRows(home.dir, orphans)).toBe(0);
 		},
 	);
 });
@@ -2519,7 +2361,6 @@ describe("jabbu-pocket gc: uncertain inbound keeps its origin", () => {
 	let home: TestHome;
 	const THREAD = "discord/ch/300000000000000001/t/50";
 	const dirOf = () => sessionDirFor(join(home.dir, "sessions"), THREAD, 1);
-	const options = () => ({ homeDir: home.dir, retentionDays: 30, now: Date.now() });
 
 	beforeEach(() => {
 		home = makeHome("jabbu-ops-gc-uncertain-");
@@ -2542,10 +2383,10 @@ describe("jabbu-pocket gc: uncertain inbound keeps its origin", () => {
 	afterEach(() => home.remove());
 
 	test("dry-run and a real run both retain it; after the owner closes the row the usual rule removes it", () => {
-		const dry = gcSessions({ ...options(), dryRun: true });
+		const dry = runGc(home.dir, { dryRun: true });
 		expect(dry.retained).toContain(dirname(dirOf()));
 		expect(dry.threadOriginsRemoved).toEqual([]);
-		const real = gcSessions(options());
+		const real = runGc(home.dir);
 		expect(real.retained).toContain(dirname(dirOf()));
 		expect(real.threadOriginsRemoved).toEqual([]);
 		expect(existsSync(dirOf())).toBe(true);
@@ -2553,7 +2394,7 @@ describe("jabbu-pocket gc: uncertain inbound keeps its origin", () => {
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
 		store.discard("u1", "queue:close");
 		store.close();
-		const after = gcSessions(options());
+		const after = runGc(home.dir);
 		expect(after.threadOriginsRemoved).toEqual([THREAD]);
 		expect(existsSync(dirOf())).toBe(false);
 	});
@@ -2580,19 +2421,13 @@ describe.each([
 	afterEach(() => home.remove());
 
 	test("its origins in the ledger do not stop gc: dry run and real finish, old epochs go, an expired thread goes whole", () => {
-		const options = { homeDir: home.dir, retentionDays: 30, now: Date.now() };
-		expect(() => gcSessions({ ...options, dryRun: true })).not.toThrow();
-		const result = gcSessions(options);
+		expect(() => runGc(home.dir, { dryRun: true })).not.toThrow();
+		const result = runGc(home.dir);
 		expect(result.removed).toEqual([sessionOf(DM_KEY, 1)]);
 		expect(result.threadOriginsRemoved).toEqual([THREAD_KEY]);
 		expect(existsSync(sessionOf(DM_KEY, 2))).toBe(true);
 		expect(existsSync(sessionOf(THREAD_KEY))).toBe(false);
-		const check = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
-		try {
-			expect(check.getOrigin(THREAD_KEY)).toBeUndefined();
-		} finally {
-			check.close();
-		}
+		expect(hasOrigin(home.dir, THREAD_KEY)).toBe(false);
 	});
 });
 
@@ -2601,7 +2436,7 @@ describe.each([
 	["Teams", "teams/dm/t0123456789abcdef", "teams/ch/t0123456789abcdef/t/1700000000000"],
 ])("daemon start: open inbound rows of the removed %s channel", (_name, dm, thread) => {
 	let home: TestHome;
-	let daemon: Daemon | undefined;
+	let daemon: Daemon;
 
 	beforeEach(() => {
 		home = makeHome("jabbu-ops-removed-rows-");
@@ -2610,6 +2445,39 @@ describe.each([
 		await daemon?.stop();
 		home.remove();
 	});
+
+	/**
+	 * Starts the daemon on the seeded ledger and checks that inbound rows `dmId` and `threadId` were discarded at start
+	 * with reason=platform_removed, one line per origin; returns the log lines and every prompt an omp child was sent.
+	 */
+	async function startDiscarding(dmId: string, threadId: string): Promise<{ lines: string[]; prompts: string[] }> {
+		const lines: string[] = [];
+		const prompts: string[] = [];
+		const clock = new FakeClock();
+		clock.t = Date.now();
+		daemon = opsDaemon({
+			home,
+			transport: new WaitingDiscordTransport(),
+			clock,
+			lines,
+			onDriver: (driver) => {
+				const prompt = driver.prompt.bind(driver);
+				driver.prompt = async (text) => {
+					prompts.push(text);
+					return prompt(text);
+				};
+			},
+		});
+		await daemon.start();
+		expect(daemon.store.getInbound(dmId)?.state).toBe("discarded");
+		expect(daemon.store.getInbound(threadId)?.state).toBe("discarded");
+		const discarded = lines.filter((line) => line.includes("event=inbound_discarded"));
+		expect(discarded).toHaveLength(2);
+		for (const line of discarded) expect(line).toContain("reason=platform_removed");
+		expect(discarded.some((line) => line.endsWith(`origin=${dm}`))).toBe(true);
+		expect(discarded.some((line) => line.endsWith(`origin=${thread}`))).toBe(true);
+		return { lines, prompts };
+	}
 
 	test("its pending and dispatched rows and pending deliveries are discarded at start with reason=platform_removed, and no turn runs", async () => {
 		const seed = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
@@ -2633,35 +2501,7 @@ describe.each([
 		const deliveryId = deliveries[0]?.deliveryId ?? 0;
 		seed.close();
 
-		const lines: string[] = [];
-		const clock = new FakeClock();
-		clock.t = Date.now();
-		const prompts: string[] = [];
-		const sessions = new FakeSessionStore();
-		daemon = testDaemon({
-			config: home.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			clock,
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new OpsDriver({ sessionDir, store: sessions });
-				const prompt = driver.prompt.bind(driver);
-				driver.prompt = async (text) => {
-					prompts.push(text);
-					return prompt(text);
-				};
-				return driver;
-			},
-		});
-		await daemon.start();
-
-		expect(daemon.store.getInbound("D1:1.0")?.state).toBe("discarded");
-		expect(daemon.store.getInbound("C1:10.1")?.state).toBe("discarded");
-		const discarded = lines.filter((line) => line.includes("event=inbound_discarded"));
-		expect(discarded).toHaveLength(2);
-		for (const line of discarded) expect(line).toContain("reason=platform_removed");
-		expect(discarded.some((line) => line.endsWith(`origin=${dm}`))).toBe(true);
-		expect(discarded.some((line) => line.endsWith(`origin=${thread}`))).toBe(true);
+		const { lines, prompts } = await startDiscarding("D1:1.0", "C1:10.1");
 		expect(daemon.store.getDelivery(deliveryId)?.state).toBe("expired");
 		const deliveryDiscarded = lines.filter((line) => line.includes("event=delivery_discarded"));
 		expect(deliveryDiscarded).toHaveLength(1);
@@ -2682,35 +2522,7 @@ describe.each([
 		seed.markUncertain("C1:10.2", "send_interrupted");
 		seed.close();
 
-		const lines: string[] = [];
-		const clock = new FakeClock();
-		clock.t = Date.now();
-		const prompts: string[] = [];
-		const sessions = new FakeSessionStore();
-		daemon = testDaemon({
-			config: home.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			clock,
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new OpsDriver({ sessionDir, store: sessions });
-				const prompt = driver.prompt.bind(driver);
-				driver.prompt = async (text) => {
-					prompts.push(text);
-					return prompt(text);
-				};
-				return driver;
-			},
-		});
-		await daemon.start();
-
-		expect(daemon.store.getInbound("D1:2.0")?.state).toBe("discarded");
-		expect(daemon.store.getInbound("C1:10.2")?.state).toBe("discarded");
-		const discarded = lines.filter((line) => line.includes("event=inbound_discarded"));
-		expect(discarded).toHaveLength(2);
-		for (const line of discarded) expect(line).toContain("reason=platform_removed");
-		expect(discarded.some((line) => line.endsWith(`origin=${dm}`))).toBe(true);
-		expect(discarded.some((line) => line.endsWith(`origin=${thread}`))).toBe(true);
+		const { lines, prompts } = await startDiscarding("D1:2.0", "C1:10.2");
 		// No stillborn `uncertain:` notice delivery for rows no adapter can answer — at start or after a sweep.
 		expect(daemon.store.listDeliveries()).toEqual([]);
 		await daemon.sweep();
@@ -2723,15 +2535,6 @@ describe.each([
 describe("jabbu-pocket gc: deleted-monitor origins", () => {
 	let home: TestHome;
 	const sessionOf = (origin: string, epoch = 1) => sessionDirFor(join(home.dir, "sessions"), origin, epoch);
-
-	function originRow(key: string): boolean {
-		const check = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
-		try {
-			return check.getOrigin(key) !== undefined;
-		} finally {
-			check.close();
-		}
-	}
 
 	beforeEach(() => {
 		home = makeHome("jabbu-ops-gc-monitor-");
@@ -2754,33 +2557,33 @@ describe("jabbu-pocket gc: deleted-monitor origins", () => {
 	afterEach(() => home.remove());
 
 	test("an orphan monitor origin past retention loses directory and ledger row", () => {
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now: Date.now() });
+		const result = runGc(home.dir);
 		expect(result.monitorOriginsRemoved).toEqual(["monitor/mold"]);
 		expect(existsSync(sessionOf("monitor/mold"))).toBe(false);
-		expect(originRow("monitor/mold")).toBe(false);
+		expect(hasOrigin(home.dir, "monitor/mold")).toBe(false);
 		// Thread origins keep their own list and behavior.
 		expect(result.threadOriginsRemoved).toEqual(["discord/ch/300000000000000001/t/50"]);
 	});
 
 	test("an orphan monitor origin newer than the cutoff is retained", () => {
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now: Date.now() });
+		const result = runGc(home.dir);
 		expect(result.monitorOriginsRemoved).not.toContain("monitor/mnew");
 		expect(existsSync(sessionOf("monitor/mnew"))).toBe(true);
-		expect(originRow("monitor/mnew")).toBe(true);
+		expect(hasOrigin(home.dir, "monitor/mnew")).toBe(true);
 	});
 
 	test("a live monitor's origin is never touched, however old", () => {
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now: Date.now() });
+		const result = runGc(home.dir);
 		expect(result.monitorOriginsRemoved).not.toContain("monitor/mlive");
 		expect(existsSync(sessionOf("monitor/mlive"))).toBe(true);
-		expect(originRow("monitor/mlive")).toBe(true);
+		expect(hasOrigin(home.dir, "monitor/mlive")).toBe(true);
 	});
 
 	test("dry-run reports the orphan but removes nothing", () => {
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now: Date.now(), dryRun: true });
+		const result = runGc(home.dir, { dryRun: true });
 		expect(result.monitorOriginsRemoved).toEqual(["monitor/mold"]);
 		expect(existsSync(sessionOf("monitor/mold"))).toBe(true);
-		expect(originRow("monitor/mold")).toBe(true);
+		expect(hasOrigin(home.dir, "monitor/mold")).toBe(true);
 	});
 
 	test("an orphan at epoch 2 is removed even though pruning its e1 dir bumps the origin dir mtime", () => {
@@ -2793,19 +2596,19 @@ describe("jabbu-pocket gc: deleted-monitor origins", () => {
 		db.close();
 		makeBackdatedSession(sessionOf(key, 1), 60, { backdateParent: true });
 		makeBackdatedSession(sessionOf(key, 2), 60, { backdateParent: true });
-		const dry = gcSessions({ homeDir: home.dir, retentionDays: 30, now: Date.now(), dryRun: true });
+		const dry = runGc(home.dir, { dryRun: true });
 		expect(dry.monitorOriginsRemoved).toContain(key);
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now: Date.now() });
+		const result = runGc(home.dir);
 		expect(result.monitorOriginsRemoved).toContain(key);
 		expect(existsSync(dirname(sessionOf(key, 1)))).toBe(false);
-		expect(originRow(key)).toBe(false);
+		expect(hasOrigin(home.dir, key)).toBe(false);
 	});
 
 	test("a home without a monitors table skips the rule instead of failing", () => {
 		const db = new Database(join(home.dir, "jabbu.db"), { strict: true });
 		db.exec("DROP TABLE monitor_events; DROP TABLE monitor_slots; DROP TABLE monitor_incidents; DROP TABLE monitors");
 		db.close();
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now: Date.now() });
+		const result = runGc(home.dir);
 		expect(result.monitorOriginsRemoved).toEqual([]);
 		expect(existsSync(sessionOf("monitor/mold"))).toBe(true);
 	});
@@ -2902,15 +2705,6 @@ describe("jabbu-pocket gc: ledger retention", () => {
 		}
 	}
 
-	function count(sql: string): number {
-		const db = new Database(dbFile(), { readonly: true, strict: true });
-		try {
-			return (db.query(sql).get() as { n: number }).n;
-		} finally {
-			db.close();
-		}
-	}
-
 	const KEPT_INBOUND = [
 		"in-89",
 		"in-approval-pending",
@@ -2935,17 +2729,17 @@ describe("jabbu-pocket gc: ledger retention", () => {
 	const EXPECTED = { ...NONE, inbound: 5, inboundOrphans: 2, deliveries: 3 };
 
 	test("91-day finished rows and younger finished orphans go; 89-day, waiting and pending-approval rows stay", () => {
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now: NOW });
+		const result = runGc(home.dir, { now: NOW });
 		expect(result.ledgerRemoved).toEqual(EXPECTED);
 		expect(names("inbound")).toEqual(KEPT_INBOUND);
 		expect(names("deliveries")).toEqual(KEPT_DELIVERIES);
-		expect(count("SELECT COUNT(*) AS n FROM approvals")).toBe(2);
+		expect(countRows(home.dir, "approvals")).toBe(2);
 		// A second pass finds nothing more.
-		expect(gcSessions({ homeDir: home.dir, retentionDays: 30, now: NOW }).ledgerRemoved).toEqual(NONE);
+		expect(runGc(home.dir, { now: NOW }).ledgerRemoved).toEqual(NONE);
 	});
 
 	test("dry-run counts the same rows and deletes none", () => {
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now: NOW, dryRun: true });
+		const result = runGc(home.dir, { now: NOW, dryRun: true });
 		expect(result.ledgerRemoved).toEqual(EXPECTED);
 		expect(names("inbound")).toHaveLength(13);
 		expect(names("deliveries")).toHaveLength(6);
@@ -2955,7 +2749,7 @@ describe("jabbu-pocket gc: ledger retention", () => {
 		const db = new Database(dbFile(), { strict: true });
 		db.exec("DROP TABLE approvals");
 		db.close();
-		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now: NOW });
+		const result = runGc(home.dir, { now: NOW });
 		expect(result.ledgerRemoved).toEqual({ ...NONE, inbound: 6, inboundOrphans: 3, deliveries: 3 });
 		expect(names("inbound")).toEqual(["in-89", "in-old-dispatched", "in-old-pending", "in-orphan-pending"]);
 		expect(names("deliveries")).toEqual(["d-89", "d-old-inflight", "d-old-pending"]);

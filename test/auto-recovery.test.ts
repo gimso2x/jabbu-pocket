@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig } from "../src/config";
+import { type JabbuConfig, loadConfig } from "../src/config";
 import { OriginMailbox } from "../src/core/mailbox";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
 import { proveToolFreeFailure, readSessionEntriesSince, TOOL_FREE_OP_PREFIX } from "../src/core/tool-free-recovery";
@@ -290,6 +290,21 @@ describe("tool-free session journal proof", () => {
 });
 
 describe("QuotaRecoveryTracker and reset parsing", () => {
+	/** Records a "429" on `tracker`; the origin defaults to discord/dm/1 and the time to BASE_NOW. */
+	function quotaError(
+		tracker: QuotaRecoveryTracker,
+		hit: { provider: string; originKey?: string; resetAt?: number; now?: number },
+	): ReturnType<QuotaRecoveryTracker["recordQuotaError"]> {
+		return tracker.recordQuotaError({ originKey: "discord/dm/1", reason: "429", now: BASE_NOW, ...hit });
+	}
+	/** One provider report with a single 5h percent limit. */
+	const percentReport = (provider: string, usedFraction: number, status?: "exhausted") => ({
+		provider,
+		limits: [
+			{ label: "5h", ...(status === undefined ? {} : { status }), amount: { unit: "percent" as const, usedFraction } },
+		],
+	});
+
 	test("parses relative, ISO, and local reset timestamps", () => {
 		expect(parseResetAtMs("3h51m29s 뒤", BASE_NOW, "Asia/Seoul")).toBe(BASE_NOW + (3 * 3600 + 51 * 60 + 29) * 1000);
 		expect(parseResetAtMs("15m 뒤", BASE_NOW, "Asia/Seoul")).toBe(BASE_NOW + 15 * 60_000);
@@ -321,12 +336,9 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 	test("checks multi-account headroom and blocks premature release until actual headroom, lift, or fallback", () => {
 		const multi: UsageResponse = {
 			reports: [
-				{ provider: "anthropic", limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.99 } }] },
-				{ provider: "anthropic", limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.35 } }] },
-				{
-					provider: "zai",
-					limits: [{ label: "5h", status: "exhausted", amount: { unit: "percent", usedFraction: 0.1 } }],
-				},
+				percentReport("anthropic", 0.99),
+				percentReport("anthropic", 0.35),
+				percentReport("zai", 0.1, "exhausted"),
 			],
 		};
 		expect(providerHeadroomStatus(multi, "anthropic", 95)).toBe("recovered");
@@ -334,17 +346,9 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 		expect(providerHeadroomStatus(multi, "openai-codex", 95)).toBe("unmetered");
 
 		const tracker = new QuotaRecoveryTracker();
-		tracker.recordQuotaError({
-			provider: "anthropic",
-			originKey: "discord/dm/1",
-			reason: "429",
-			resetAt: BASE_NOW + 60_000,
-			now: BASE_NOW,
-		});
+		quotaError(tracker, { provider: "anthropic", resetAt: BASE_NOW + 60_000 });
 		// Even after resetAt passes, exhausted usage report MUST NOT release the hold.
-		const stillExhausted: UsageResponse = {
-			reports: [{ provider: "anthropic", limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.99 } }] }],
-		};
+		const stillExhausted: UsageResponse = { reports: [percentReport("anthropic", 0.99)] };
 		expect(tracker.evaluateUsageRecovery(stillExhausted, 95, BASE_NOW + 120_000)).toEqual([]);
 		expect(tracker.holdForProvider("anthropic", BASE_NOW + 120_000)).toBeDefined();
 
@@ -360,7 +364,7 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 		expect(restored.hasHolds).toBe(false);
 
 		// Unmetered provider releases after UNMETERED_QUOTA_HOLD_MS.
-		restored.recordQuotaError({ provider: "custom", originKey: "discord/dm/2", reason: "429", now: BASE_NOW });
+		quotaError(restored, { provider: "custom", originKey: "discord/dm/2" });
 		expect(restored.evaluateUsageRecovery(multi, 95, BASE_NOW + UNMETERED_QUOTA_HOLD_MS - 1)).toEqual([]);
 		expect(restored.evaluateUsageRecovery(multi, 95, BASE_NOW + UNMETERED_QUOTA_HOLD_MS)).toEqual([
 			{ provider: "custom", origins: ["discord/dm/2"], reason: "unmetered_elapsed" },
@@ -369,29 +373,18 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 
 	test("a wildcard hold needs headroom on every provider report, not just one", () => {
 		const mixed: UsageResponse = {
-			reports: [
-				{
-					provider: "zai",
-					limits: [{ label: "5h", status: "exhausted", amount: { unit: "percent", usedFraction: 0.1 } }],
-				},
-				{ provider: "anthropic", limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.35 } }] },
-			],
+			reports: [percentReport("zai", 0.1, "exhausted"), percentReport("anthropic", 0.35)],
 		};
 		// One healthy provider must not release a hold whose provider is unknown: the limited one may be the
 		// exhausted report.
 		expect(providerHeadroomStatus(mixed, "*", 95)).toBe("exhausted");
-		const allHealthy: UsageResponse = {
-			reports: [
-				{ provider: "zai", limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.2 } }] },
-				{ provider: "anthropic", limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.35 } }] },
-			],
-		};
+		const allHealthy: UsageResponse = { reports: [percentReport("zai", 0.2), percentReport("anthropic", 0.35)] };
 		expect(providerHeadroomStatus(allHealthy, "*", 95)).toBe("recovered");
 		// The named-provider rule is unchanged: any account of the provider with headroom recovers it.
 		expect(providerHeadroomStatus(mixed, "anthropic", 95)).toBe("recovered");
 
 		const tracker = new QuotaRecoveryTracker();
-		tracker.recordQuotaError({ provider: "*", originKey: "discord/dm/1", reason: "429", now: BASE_NOW });
+		quotaError(tracker, { provider: "*" });
 		expect(tracker.evaluateUsageRecovery(mixed, 95, BASE_NOW + 60_000)).toEqual([]);
 		expect(tracker.holdForProvider("*", BASE_NOW + 60_000, undefined, "discord/dm/1")).toBeDefined();
 		expect(tracker.evaluateUsageRecovery(allHealthy, 95, BASE_NOW + 120_000)).toEqual([
@@ -402,17 +395,10 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 
 	test("a repeat error's shorter resetAt replaces the stale one", () => {
 		const tracker = new QuotaRecoveryTracker();
-		tracker.recordQuotaError({
+		quotaError(tracker, { provider: "custom", originKey: "discord/dm/2", resetAt: BASE_NOW + 7 * 24 * 3_600_000 });
+		quotaError(tracker, {
 			provider: "custom",
 			originKey: "discord/dm/2",
-			reason: "429",
-			resetAt: BASE_NOW + 7 * 24 * 3_600_000,
-			now: BASE_NOW,
-		});
-		tracker.recordQuotaError({
-			provider: "custom",
-			originKey: "discord/dm/2",
-			reason: "429",
 			resetAt: BASE_NOW + 2 * 3_600_000,
 			now: BASE_NOW + 60_000,
 		});
@@ -430,13 +416,7 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 	test("a hold with a known future resetAt is not released by the 5h safety timeout", () => {
 		const tracker = new QuotaRecoveryTracker();
 		const resetAt = BASE_NOW + 7 * 24 * 3_600_000; // weekly window
-		tracker.recordQuotaError({
-			provider: "anthropic",
-			originKey: "discord/dm/1",
-			reason: "429",
-			resetAt,
-			now: BASE_NOW,
-		});
+		quotaError(tracker, { provider: "anthropic", resetAt });
 		// Past the 5h fallback the weekly hold still blocks and emits no safety_timeout release.
 		expect(tracker.holdForProvider("anthropic", BASE_NOW + FALLBACK_QUOTA_RELEASE_MS)).toBeDefined();
 		expect(tracker.checkLiftsAndExpiry(BASE_NOW + FALLBACK_QUOTA_RELEASE_MS)).toEqual([]);
@@ -450,7 +430,7 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 
 	test("a hold without a known resetAt still releases on the 5h safety timeout", () => {
 		const tracker = new QuotaRecoveryTracker();
-		tracker.recordQuotaError({ provider: "zai", originKey: "discord/dm/1", reason: "429", now: BASE_NOW });
+		quotaError(tracker, { provider: "zai" });
 		expect(tracker.holdForProvider("zai", BASE_NOW + FALLBACK_QUOTA_RELEASE_MS - 1)).toBeDefined();
 		expect(tracker.checkLiftsAndExpiry(BASE_NOW + FALLBACK_QUOTA_RELEASE_MS - 1)).toEqual([]);
 		expect(tracker.checkLiftsAndExpiry(BASE_NOW + FALLBACK_QUOTA_RELEASE_MS)).toEqual([
@@ -461,22 +441,12 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 
 	test("a repeat quota error re-arms the 5h safety timeout from the last error", () => {
 		const tracker = new QuotaRecoveryTracker();
-		const first = tracker.recordQuotaError({
-			provider: "zai",
-			originKey: "discord/dm/1",
-			reason: "429",
-			now: BASE_NOW,
-		});
+		const first = quotaError(tracker, { provider: "zai" });
 		expect(first.opened).toBe(true);
 		expect(first.hold.hitAt).toBe(BASE_NOW);
 		expect(first.hold.lastErrorAt).toBeUndefined(); // a fresh hold arms off `hitAt` until a repeat error lands
 		// A second error 4h later: the hold stays open, the first hit stays the notice key, the clock moves.
-		const second = tracker.recordQuotaError({
-			provider: "zai",
-			originKey: "discord/dm/1",
-			reason: "429",
-			now: BASE_NOW + 4 * 3_600_000,
-		});
+		const second = quotaError(tracker, { provider: "zai", now: BASE_NOW + 4 * 3_600_000 });
 		expect(second.opened).toBe(false);
 		expect(second.hold.hitAt).toBe(BASE_NOW);
 		expect(second.hold.lastErrorAt).toBe(BASE_NOW + 4 * 3_600_000);
@@ -507,8 +477,8 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 		]);
 		// The re-armed clock survives a serialize/restore round-trip.
 		const tracker = new QuotaRecoveryTracker();
-		tracker.recordQuotaError({ provider: "zai", originKey: "discord/dm/1", reason: "429", now: BASE_NOW });
-		tracker.recordQuotaError({ provider: "zai", originKey: "discord/dm/1", reason: "429", now: BASE_NOW + 60_000 });
+		quotaError(tracker, { provider: "zai" });
+		quotaError(tracker, { provider: "zai", now: BASE_NOW + 60_000 });
 		const roundTripped = new QuotaRecoveryTracker();
 		roundTripped.restore(tracker.serialize());
 		expect(roundTripped.listHolds()[0]?.lastErrorAt).toBe(BASE_NOW + 60_000);
@@ -518,13 +488,8 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 
 	test("a repeat quota error re-arms the unmetered release from the last error", () => {
 		const tracker = new QuotaRecoveryTracker();
-		tracker.recordQuotaError({ provider: "custom", originKey: "discord/dm/2", reason: "429", now: BASE_NOW });
-		tracker.recordQuotaError({
-			provider: "custom",
-			originKey: "discord/dm/2",
-			reason: "429",
-			now: BASE_NOW + 4 * 60_000,
-		});
+		quotaError(tracker, { provider: "custom", originKey: "discord/dm/2" });
+		quotaError(tracker, { provider: "custom", originKey: "discord/dm/2", now: BASE_NOW + 4 * 60_000 });
 		// The provider is absent from the poll, so the hold is unmetered — but it errored a minute ago.
 		const noProvider: UsageResponse = { reports: [] };
 		expect(tracker.evaluateUsageRecovery(noProvider, 95, BASE_NOW + 5 * 60_000)).toEqual([]);
@@ -538,19 +503,8 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 
 	test("a repeat error after a known reset re-arms the unmetered release past the reset", () => {
 		const tracker = new QuotaRecoveryTracker();
-		tracker.recordQuotaError({
-			provider: "custom",
-			originKey: "discord/dm/2",
-			reason: "429",
-			resetAt: BASE_NOW + 5 * 60_000,
-			now: BASE_NOW,
-		});
-		tracker.recordQuotaError({
-			provider: "custom",
-			originKey: "discord/dm/2",
-			reason: "429",
-			now: BASE_NOW + 4 * 60_000,
-		});
+		quotaError(tracker, { provider: "custom", originKey: "discord/dm/2", resetAt: BASE_NOW + 5 * 60_000 });
+		quotaError(tracker, { provider: "custom", originKey: "discord/dm/2", now: BASE_NOW + 4 * 60_000 });
 		const noProvider: UsageResponse = { reports: [] };
 		// The known reset just passed, but the last error was a minute ago: still held.
 		expect(tracker.evaluateUsageRecovery(noProvider, 95, BASE_NOW + 5 * 60_000)).toEqual([]);
@@ -578,12 +532,12 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 		// No computable limit at all: no release on zero evidence (fail-closed).
 		expect(providerHeadroomStatus(onlyUnknown, "anthropic", 95)).toBe("exhausted");
 		const tracker = new QuotaRecoveryTracker();
-		tracker.recordQuotaError({ provider: "anthropic", originKey: "discord/dm/1", reason: "429", now: BASE_NOW });
+		quotaError(tracker, { provider: "anthropic" });
 		expect(tracker.evaluateUsageRecovery(mixed, 95, BASE_NOW + 60_000)).toEqual([
 			{ provider: "anthropic", origins: ["discord/dm/1"], reason: "headroom_recovered" },
 		]);
 		const unreleasable = new QuotaRecoveryTracker();
-		unreleasable.recordQuotaError({ provider: "anthropic", originKey: "discord/dm/1", reason: "429", now: BASE_NOW });
+		quotaError(unreleasable, { provider: "anthropic" });
 		expect(unreleasable.evaluateUsageRecovery(onlyUnknown, 95, BASE_NOW + 60_000)).toEqual([]);
 		expect(unreleasable.hasHolds).toBe(true);
 	});
@@ -622,6 +576,52 @@ describe("mailbox & recovery tool-free auto-closure", () => {
 			threadRef: `300000000000000001:${id}`,
 		};
 	}
+
+	/** A fresh message for `text`, already recorded as inbound in the store. */
+	function recordedMsg(text: string): InboundRecord {
+		const record = msg(text);
+		store.recordInbound({
+			originKey: ORIGIN,
+			platformMessageId: record.platformMessageId,
+			textRef: record.text,
+			threadRef: record.threadRef,
+		});
+		return record;
+	}
+
+	/** The journal file of ORIGIN's first session, its directory created and bound in the store. */
+	function bootSessionFile(): string {
+		const sDir = sessionDirFor(join(dir, "sessions"), ORIGIN, 1);
+		mkdirSync(sDir, { recursive: true });
+		store.ensureOrigin(ORIGIN, sDir);
+		return join(sDir, "boot.jsonl");
+	}
+
+	/** Boot recovery over the store with fake drivers on `sessions` (a fresh store per driver when omitted). */
+	const recover = (sessions?: FakeSessionStore) =>
+		recoverDispatched({
+			store,
+			driverFactory: (_o, sd) => new FakeOmpDriver({ sessionDir: sd, store: sessions ?? new FakeSessionStore() }),
+			log,
+		});
+
+	/** The mailbox options every ORIGIN mailbox here shares. */
+	const mailboxBase = () => ({
+		timezone: "Asia/Seoul",
+		originKey: ORIGIN,
+		store,
+		clock,
+		log,
+		statusProvider: () => "ok" as const,
+		sessionDirFor: (k: string, e: number) => sessionDirFor(join(dir, "sessions"), k, e),
+	});
+
+	/** An assistant entry that stopped on `errorMessage` before any tool ran. */
+	const failedEntry = (id: string, errorMessage: string) => ({
+		id,
+		type: "message",
+		message: { role: "assistant", content: [], stopReason: "error", errorMessage },
+	});
 
 	test("runtime prompt_timeout closes tool-free failure as failed_notified without uncertain, while toolCall stays uncertain", async () => {
 		const sessions = new FakeSessionStore();
@@ -662,13 +662,7 @@ describe("mailbox & recovery tool-free auto-closure", () => {
 		let nextHasToolCall = false;
 		const quotaErrors: string[] = [];
 		const mailbox = new OriginMailbox({
-			timezone: "Asia/Seoul",
-			originKey: ORIGIN,
-			store,
-			clock,
-			log,
-			statusProvider: () => "ok",
-			sessionDirFor: (k, e) => sessionDirFor(join(dir, "sessions"), k, e),
+			...mailboxBase(),
 			onQuotaError: (info) => quotaErrors.push(info.reason),
 			driverFactory: (_o, sd) => {
 				const drv = new FileTimeoutDriver({ holdTurns: true, sessionDir: sd, store: sessions });
@@ -695,45 +689,23 @@ describe("mailbox & recovery tool-free auto-closure", () => {
 	});
 
 	test("boot recovery settles tool-free sending rows from .jsonl and FakeOmpDriver without resending", async () => {
-		const sDir = sessionDirFor(join(dir, "sessions"), ORIGIN, 1);
-		mkdirSync(sDir, { recursive: true });
-		store.ensureOrigin(ORIGIN, sDir);
-		const sessionFile = join(sDir, "boot.jsonl");
+		const sessionFile = bootSessionFile();
 
-		const r1 = msg("부팅 전 도구 미호출 실패");
-		const r2 = msg("부팅 전 미확인");
-		store.recordInbound({
-			originKey: ORIGIN,
-			platformMessageId: r1.platformMessageId,
-			textRef: r1.text,
-			threadRef: r1.threadRef,
-		});
+		const r1 = recordedMsg("부팅 전 도구 미호출 실패");
 		store.claimSending(r1.platformMessageId, "e2");
-		store.recordInbound({
-			originKey: ORIGIN,
-			platformMessageId: r2.platformMessageId,
-			textRef: r2.text,
-			threadRef: r2.threadRef,
-		});
+		const r2 = recordedMsg("부팅 전 미확인");
 		store.claimSending(r2.platformMessageId, "e4");
 
-		writeJsonl(sessionFile, [
+		const journal = [
 			{ id: "e1", type: "model_change" },
 			{ id: "e2", type: "thinking_level_change" },
 			{ id: "e3", type: "message", message: { role: "user", content: [{ type: "text", text: r1.text }] } },
-			{
-				id: "e4",
-				type: "message",
-				message: { role: "assistant", content: [], stopReason: "error", errorMessage: "rate_limit" },
-			},
+			failedEntry("e4", "rate_limit"),
 			{ id: "e5", type: "message", message: { role: "user", content: [{ type: "text", text: r2.text }] } },
-		]);
+		];
+		writeJsonl(sessionFile, journal);
 
-		const res1 = await recoverDispatched({
-			store,
-			driverFactory: (_o, sd) => new FakeOmpDriver({ sessionDir: sd, store: new FakeSessionStore() }),
-			log,
-		});
+		const res1 = await recover();
 		expect(res1).toEqual({ answered: 0, interrupted: 0, continued: 0, toolFreeClosed: 1 });
 		expect(store.getInbound(r1.platformMessageId)).toMatchObject({
 			state: "failed_notified",
@@ -768,40 +740,15 @@ describe("mailbox & recovery tool-free auto-closure", () => {
 			},
 			{ id: "e4", parentId: "e3", type: "message", message: { role: "assistant", content: [], stopReason: "aborted" } },
 		);
-		const res2 = await recoverDispatched({
-			store,
-			driverFactory: (_o, sd) => new FakeOmpDriver({ sessionDir: sd, store: memSessions }),
-			log,
-		});
+		const res2 = await recover(memSessions);
 		expect(res2.toolFreeClosed).toBe(1);
 		expect(store.getInbound("mem-1")?.state).toBe("failed_notified");
 
 		// Post-turn uncertain row proven tool-free on disk auto-closes as discarded after next turn settles.
-		writeJsonl(sessionFile, [
-			{ id: "e1", type: "model_change" },
-			{ id: "e2", type: "thinking_level_change" },
-			{ id: "e3", type: "message", message: { role: "user", content: [{ type: "text", text: r1.text }] } },
-			{
-				id: "e4",
-				type: "message",
-				message: { role: "assistant", content: [], stopReason: "error", errorMessage: "rate_limit" },
-			},
-			{ id: "e5", type: "message", message: { role: "user", content: [{ type: "text", text: r2.text }] } },
-			{
-				id: "e6",
-				type: "message",
-				message: { role: "assistant", content: [], stopReason: "error", errorMessage: "late failure" },
-			},
-		]);
+		writeJsonl(sessionFile, [...journal, failedEntry("e6", "late failure")]);
 		const settled = Promise.withResolvers<void>();
 		const mb = new OriginMailbox({
-			timezone: "Asia/Seoul",
-			originKey: ORIGIN,
-			store,
-			clock,
-			log,
-			statusProvider: () => "ok",
-			sessionDirFor: (k, e) => sessionDirFor(join(dir, "sessions"), k, e),
+			...mailboxBase(),
 			driverFactory: (_o, sd) => new FakeOmpDriver({ sessionDir: sd, store: new FakeSessionStore() }),
 			onTurnSettled: () => settled.resolve(),
 		});
@@ -812,36 +759,19 @@ describe("mailbox & recovery tool-free auto-closure", () => {
 	});
 
 	test("boot recovery closes a null-cursor uncertain row proven tool-free from the journal (r57 F-3)", async () => {
-		const sDir = sessionDirFor(join(dir, "sessions"), ORIGIN, 1);
-		mkdirSync(sDir, { recursive: true });
-		store.ensureOrigin(ORIGIN, sDir);
-		const sessionFile = join(sDir, "boot.jsonl");
+		const sessionFile = bootSessionFile();
 
-		const row = msg("커서 없는 도구 미호출 실패");
-		store.recordInbound({
-			originKey: ORIGIN,
-			platformMessageId: row.platformMessageId,
-			textRef: row.text,
-			threadRef: row.threadRef,
-		});
+		const row = recordedMsg("커서 없는 도구 미호출 실패");
 		store.markUncertain(row.platformMessageId, "send_interrupted");
 		expect(store.getInbound(row.platformMessageId)?.entryCursor).toBeNull();
 
 		writeJsonl(sessionFile, [
 			{ id: "e1", type: "model_change" },
 			{ id: "e2", type: "message", message: { role: "user", content: [{ type: "text", text: row.text }] } },
-			{
-				id: "e3",
-				type: "message",
-				message: { role: "assistant", content: [], stopReason: "error", errorMessage: "rate_limit" },
-			},
+			failedEntry("e3", "rate_limit"),
 		]);
 
-		const res = await recoverDispatched({
-			store,
-			driverFactory: (_o, sd) => new FakeOmpDriver({ sessionDir: sd, store: new FakeSessionStore() }),
-			log,
-		});
+		const res = await recover();
 		expect(res).toEqual({ answered: 0, interrupted: 0, continued: 0, toolFreeClosed: 1 });
 		expect(store.getInbound(row.platformMessageId)).toMatchObject({
 			state: "discarded",
@@ -855,12 +785,18 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 	let daemons: Daemon[];
 	let now: number;
 	let logs: string[];
+	let transport: WaitingDiscordTransport;
+	let sessions: FakeSessionStore;
+	const clock = { now: () => now };
 
 	beforeEach(() => {
 		home = makeHome("jabbu-quota-rec-");
 		daemons = [];
 		now = BASE_NOW;
 		logs = [];
+		transport = new WaitingDiscordTransport();
+		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
+		sessions = new FakeSessionStore();
 	});
 
 	afterEach(async () => {
@@ -873,17 +809,56 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 		writeFileSync(home.config.configPath, JSON.stringify({ ...current, ...patch }), { mode: 0o600 });
 	}
 
+	/** Starts a daemon whose drivers list `models`; `waitDriver` resolves an origin's driver, now or once it is made. */
+	async function startDaemon(
+		config: JabbuConfig,
+		models: string[],
+		bootId: string,
+		extra: { usageLimitsRun?: ProcessRunner } = {},
+	): Promise<{ daemon: Daemon; waitDriver: (originKey: string) => Promise<ControllableDriver> }> {
+		const drivers = new Map<string, ControllableDriver>();
+		const waiters = new Map<string, Array<(drv: ControllableDriver) => void>>();
+		const daemon = testDaemon({
+			config,
+			channels: [discordBinding(transport)],
+			driverFactory: (originKey, sessionDir) => {
+				const drv = new ControllableDriver({ sessionDir, store: sessions, holdTurns: true, models });
+				drivers.set(originKey, drv);
+				for (const waiter of waiters.get(originKey) ?? []) waiter(drv);
+				waiters.delete(originKey);
+				return drv;
+			},
+			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+			ompVersion: "0.0.0-test",
+			bootId,
+			clock,
+			sweepMs: 3_600_000,
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			pendingRetryMs: 1,
+			...extra,
+		});
+		daemons.push(daemon);
+		await daemon.start();
+		const waitDriver = (originKey: string): Promise<ControllableDriver> => {
+			const existing = drivers.get(originKey);
+			if (existing !== undefined) return Promise.resolve(existing);
+			return new Promise((resolve) => {
+				const list = waiters.get(originKey) ?? [];
+				list.push(resolve);
+				waiters.set(originKey, list);
+			});
+		};
+		return { daemon, waitDriver };
+	}
+
 	test("holds failing provider queue, skips stuck dispatch alerts, isolates other provider, and releases on verified headroom / lift / model switch / restart", async () => {
 		writeHomeConfig({
 			model: "anthropic/claude-opus-5-5",
 			quotaGate: { holdPct: 95, pollMinutes: 5 },
 		});
 		const config = loadConfig(home.dir, { checkTokens: false });
-		const transport = new WaitingDiscordTransport();
-		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 		transport.setChannel({ id: "910000000000000001", type: 11, parentId: CHANNEL, guildId: GUILD });
-		const sessions = new FakeSessionStore();
-		const clock = { now: () => now };
 
 		let usageMode: "fail" | "exhausted" | "recovered" = "exhausted";
 		const usageLimitsRun: ProcessRunner = async () => {
@@ -913,54 +888,12 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 			};
 		};
 
-		const startDaemon = async (): Promise<{
-			daemon: Daemon;
-			waitDriver: (originKey: string) => Promise<ControllableDriver>;
-		}> => {
-			const drivers = new Map<string, ControllableDriver>();
-			const waiters = new Map<string, Array<(drv: ControllableDriver) => void>>();
-			const daemon = testDaemon({
-				config,
-				channels: [discordBinding(transport)],
-				driverFactory: (originKey, sessionDir) => {
-					const drv = new ControllableDriver({
-						sessionDir,
-						store: sessions,
-						holdTurns: true,
-						models: ["anthropic/claude-opus-5-5", "zai/glm-5.4"],
-					});
-					drivers.set(originKey, drv);
-					for (const waiter of waiters.get(originKey) ?? []) waiter(drv);
-					waiters.delete(originKey);
-					return drv;
-				},
-				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-				ompVersion: "0.0.0-test",
-				bootId: "boot-rec",
-				clock,
-				sweepMs: 3_600_000,
-				gateSweepMs: 0,
-				taskSweepMs: 0,
-				pendingRetryMs: 1,
-				usageLimitsRun,
-			});
-			daemons.push(daemon);
-			await daemon.start();
-			const waitDriver = (originKey: string): Promise<ControllableDriver> => {
-				const existing = drivers.get(originKey);
-				if (existing !== undefined) return Promise.resolve(existing);
-				return new Promise((resolve) => {
-					const list = waiters.get(originKey) ?? [];
-					list.push(resolve);
-					waiters.set(originKey, list);
-				});
-			};
-			return { daemon, waitDriver };
-		};
+		const startQuotaDaemon = () =>
+			startDaemon(config, ["anthropic/claude-opus-5-5", "zai/glm-5.4"], "boot-rec", { usageLimitsRun });
 
 		const ORIGIN_1 = `discord/dm/${OWNER_DM}`;
 		const ORIGIN_2 = `discord/ch/${CHANNEL}/t/910000000000000001`;
-		const { daemon: d1, waitDriver: waitD1 } = await startDaemon();
+		const { daemon: d1, waitDriver: waitD1 } = await startQuotaDaemon();
 
 		// 1. Origin 1 fails with 429 while a followup is queued -> followup stays pending & hold notice is posted.
 		await d1.inject({ origin: ORIGIN_1, asOwner: true, text: "첫 요청" });
@@ -1006,7 +939,7 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 
 		// 4. Restart daemon while ORIGIN_1 is held -> hold persists across restart and auto-releases when usage recovers.
 		await d1.stop();
-		const { daemon: d2, waitDriver: waitD2 } = await startDaemon();
+		const { daemon: d2, waitDriver: waitD2 } = await startQuotaDaemon();
 		expect(d2.store.listInbound({ originKey: ORIGIN_1, state: "pending" })).toHaveLength(1);
 
 		usageMode = "recovered";
@@ -1046,47 +979,7 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 	test("skips quota hold on short-window rate_limited errors while holding billing exhaustion", async () => {
 		writeHomeConfig({ model: "anthropic/claude-opus-5-5" });
 		const config = loadConfig(home.dir, { checkTokens: false });
-		const transport = new WaitingDiscordTransport();
-		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-		const sessions = new FakeSessionStore();
-		const clock = { now: () => now };
-		const drivers = new Map<string, ControllableDriver>();
-		const waiters = new Map<string, Array<(drv: ControllableDriver) => void>>();
-		const daemon = testDaemon({
-			config,
-			channels: [discordBinding(transport)],
-			driverFactory: (originKey, sessionDir) => {
-				const drv = new ControllableDriver({
-					sessionDir,
-					store: sessions,
-					holdTurns: true,
-					models: ["anthropic/claude-opus-5-5"],
-				});
-				drivers.set(originKey, drv);
-				for (const waiter of waiters.get(originKey) ?? []) waiter(drv);
-				waiters.delete(originKey);
-				return drv;
-			},
-			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			ompVersion: "0.0.0-test",
-			bootId: "boot-rl",
-			clock,
-			sweepMs: 3_600_000,
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			pendingRetryMs: 1,
-		});
-		daemons.push(daemon);
-		await daemon.start();
-		const waitDriver = (originKey: string): Promise<ControllableDriver> => {
-			const existing = drivers.get(originKey);
-			if (existing !== undefined) return Promise.resolve(existing);
-			return new Promise((resolve) => {
-				const list = waiters.get(originKey) ?? [];
-				list.push(resolve);
-				waiters.set(originKey, list);
-			});
-		};
+		const { daemon, waitDriver } = await startDaemon(config, ["anthropic/claude-opus-5-5"], "boot-rl");
 
 		const ORIGIN_1 = `discord/dm/${OWNER_DM}`;
 		await daemon.inject({ origin: ORIGIN_1, asOwner: true, text: "속도 제한 요청" });
