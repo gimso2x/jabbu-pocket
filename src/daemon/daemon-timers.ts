@@ -231,9 +231,10 @@ async function fireOne(ctx: DaemonContext, io: TimerSweepIo, row: TimerRow): Pro
 	const late = now - (row.dueAt ?? now);
 	const head = `[자동 후속] 타이머 ${row.label} #${n}${late >= LATE_MS ? ` — ${lateText(late)} 늦음` : ""}`;
 	const marker = `🧪 inject ${randomBytes(6).toString("hex")}\n> ${escapeDiscordMarkdown(`타이머 ${row.label} #${n}`)}`;
-	const posted: { ts?: string } = {};
+	const posted: { ts?: string; onPosted?: (markerTs: string) => void } = {};
+	posted.onPosted = (postedTs) => timers.recordFiredMarker(row.id, n, `${target.channel}:${postedTs}`);
 	try {
-		const { outcome, markerTs } = await ingestOwnerText(
+		const { outcome } = await ingestOwnerText(
 			ctx,
 			{ channel: target.channel, threadTs: target.threadTs, kind: "ch", injected: true },
 			`${head}: ${row.note}`,
@@ -245,8 +246,6 @@ async function fireOne(ctx: DaemonContext, io: TimerSweepIo, row: TimerRow): Pro
 			ctx.log.warn("timer_fire_rejected", { id: row.id, n, outcome });
 			return;
 		}
-		// Link the occurrence to its turn before `markInjected`: a crash in between must not read as "missed".
-		timers.recordFiredMarker(row.id, n, `${target.channel}:${markerTs}`);
 	} catch (error) {
 		// The turn was recorded and only a later step threw (e.g. the ⏳ status post): the occurrence was
 		// delivered, so mark it injected quietly instead of logging a failure and warning "missed" next sweep.

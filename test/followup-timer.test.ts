@@ -551,6 +551,27 @@ describe("timers on a daemon", () => {
 		});
 	});
 
+	describe("case 7d: the marker links before the status post (r73 F1)", () => {
+		test("the fired marker is already recorded when the ⏳ status post runs", async () => {
+			const { id } = await armIn("2m");
+			clock.t += 3 * MIN;
+			// The ⏳ post runs inside `recordInbound`, after the inbound row is committed and before
+			// `ingestOwnerText` returns: on the old code the marker is recorded only after that return,
+			// so a crash in between leaves a delivered occurrence unlinked — a false "missed" next sweep.
+			let markerAtStatusPost: string | null | undefined;
+			transport.onPost = (text) => {
+				if (markerAtStatusPost === undefined && text.startsWith("⏳"))
+					markerAtStatusPost = timers().get(id)?.firedMarkerTs ?? null;
+			};
+			await daemon.sweep();
+			transport.onPost = undefined;
+			expect(typeof markerAtStatusPost).toBe("string");
+			expect(markerAtStatusPost?.startsWith(`${CHANNEL}:`)).toBe(true);
+			expect(wakes()).toHaveLength(1);
+			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 1, close_reason: "fired" });
+		});
+	});
+
 	describe("case 8: drain", () => {
 		test("draining holds the fire, undrained fires it once", async () => {
 			await armIn("2m");
