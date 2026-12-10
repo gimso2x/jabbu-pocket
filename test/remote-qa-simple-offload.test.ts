@@ -817,6 +817,60 @@ describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatch
 		expect(sshScripts[0]).toContain("rc=254");
 	});
 
+	test("a missing overlay file fails redacted: no home path in the logged failure (r73 F8)", async () => {
+		const dir = tmpDir();
+		const missing = "/home/u/.jabbu/missing-overlay.yml";
+		const warns: Array<{ event: string; fields?: Record<string, unknown> }> = [];
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh") {
+				const script = cmd.at(-1) ?? "";
+				const raw = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
+				if (raw.includes("/proc/meminfo"))
+					return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
+				if (raw.includes("PROFILE") && raw.includes("--version"))
+					return {
+						code: 0,
+						stdout: "OMP /bin/omp\nVER v\nSDRUN ok\nCWD /home/u/work\nPROFILE skip\n",
+						stderr: "",
+						timedOut: false,
+					};
+				return { code: 0, stdout: "REMOTE_OK", stderr: "", timedOut: false };
+			}
+			return { code: 0, stdout: "LOCAL_OK", stderr: "", timedOut: false };
+		};
+		const res = await runSimpleWithOffload(
+			{
+				task: "설명해줘",
+				cwd: dir,
+				systemPromptAppendix: "FLOORS",
+				ompBin: "/bin/omp-local",
+				overlayConfig: missing,
+				run,
+			},
+			{
+				originKey: "discord/ch/100",
+				homeDir: "/home/u/.jabbu",
+				workspaceDir: dir,
+				pinnedLocal: false,
+				dispatchPool: { simpleOffload: true },
+				dispatchHosts: { node2: node2Host, node3: node3Host },
+				probeCache: createRemoteProbeCache(),
+				healthCache: createHostHealthCache(),
+				log: {
+					info() {},
+					warn: (event, fields) => warns.push({ event, fields }),
+				},
+			},
+		);
+		// The overlay read fails before any ssh print, so the run falls back to local — but the failure that is
+		// logged must not carry the home path the ENOENT string holds.
+		expect(res.output).toBe("LOCAL_OK");
+		const fallback = warns.find((w) => w.event === "dispatch_simple_remote_fallback");
+		expect(fallback).toBeDefined();
+		expect(String(fallback?.fields?.error ?? "")).toContain("오버레이 읽기 실패");
+		expect(String(fallback?.fields?.error ?? "")).not.toContain("/home/u");
+	});
+
 	test("a second simple run sees the first run's reservation and goes local at maxWorkers 1 (r51 F8)", async () => {
 		const dir = tmpDir();
 		const started = Promise.withResolvers<void>();

@@ -7,6 +7,7 @@ import {
 	defaultRemoteProbeCache,
 	type RemoteProbeCache,
 } from "../ops/remote-capacity";
+import { redactThenClip } from "../redact";
 import { SSH_FAILURE, sshCommand } from "../tasks/host";
 import {
 	type CandidateEval,
@@ -170,18 +171,16 @@ function buildRemotePrintScript(
 
 async function runRemoteOmpPrint(entry: DispatchHostConfig, options: OmpPrintOptions): Promise<OmpPrintResult> {
 	let overlayText: string | undefined;
-	if (options.overlayConfig !== undefined) {
-		try {
-			overlayText = readFileSync(options.overlayConfig, "utf8");
-		} catch (error) {
-			return {
-				ok: false,
-				output: "(빈 출력)",
-				code: null,
-				timedOut: false,
-				failure: `오버레이 읽기 실패: ${String(error).slice(0, 120)}`,
-			};
-		}
+	try {
+		overlayText = options.overlayConfig === undefined ? undefined : readFileSync(options.overlayConfig, "utf8");
+	} catch (error) {
+		return {
+			ok: false,
+			output: "(빈 출력)",
+			code: null,
+			timedOut: false,
+			failure: redactThenClip(`오버레이 읽기 실패: ${String(error)}`, 120),
+		};
 	}
 	const script = buildRemotePrintScript(entry, options, overlayText);
 	const result = await (options.run ?? realProcessRunner)(
