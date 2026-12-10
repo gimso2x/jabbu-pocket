@@ -1,14 +1,14 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { preserveFileEvidence } from "../src/lanes/progress-evidence";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
 import { within } from "./helpers/within";
 
-const root = mkdtempSync(join(tmpdir(), "jabbu-preserve-evidence-"));
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+const tempDir = useTempDirs();
 
+const root = tempDir("jabbu-preserve-evidence-");
 const sha256Of = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 /** A worktree holding `a.txt` with the recorded hash, and an artifacts dir with a link/FIFO planted at the old fixed temp name. */

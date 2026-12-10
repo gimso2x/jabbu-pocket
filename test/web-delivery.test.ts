@@ -1,8 +1,7 @@
 // Web deliveries: error classification (a transient store error holds the row instead of burning a definitive
 // attempt) and idempotency (a repost after a failed confirm is a no-op, not a visible duplicate).
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { DeliveryItem, DeliverySource } from "../src/channel/types";
 import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
@@ -12,6 +11,9 @@ import { openStore, type Store } from "../src/store/db";
 import { readWebMessages, type WebMessageStore } from "../src/store/web-messages";
 import { WebAdapter } from "../src/web/adapter";
 import { WebChannel } from "../src/web/channel";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const CONV = "w_aaaaaaaa";
 const refOf = threadRefOf(CONV, TOP_LEVEL_TS);
@@ -76,7 +78,7 @@ function adapterFor(store: Store, channel: WebChannel, clock: { now(): number },
 }
 
 function setup(channel?: WebChannel) {
-	const dir = mkdtempSync(join(tmpdir(), "jabbu-web-delivery-"));
+	const dir = tempDir("jabbu-web-delivery-");
 	dirs.push(dir);
 	const clock = {
 		t: 1_700_000_000_000,

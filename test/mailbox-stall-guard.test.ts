@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ProviderLimitInfo, StallEscalation, TurnProgress } from "../src/core/mailbox";
 import {
@@ -41,6 +40,9 @@ import { registryOf } from "./helpers/channels";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { FakeClock } from "./helpers/fake-clock";
 import { ListeningDriver } from "./helpers/listening-driver";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 class GuardDriver extends ListeningDriver {
 	failLeafIds = 0;
@@ -383,7 +385,7 @@ describe("OriginRouter stall probe, event isolation, and long-turn progress", ()
 	}
 
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-stall-guard-"));
+		dir = tempDir("jabbu-stall-guard-");
 		clock = new FakeClock();
 		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
 		drivers = [];
@@ -444,7 +446,6 @@ describe("OriginRouter stall probe, event isolation, and long-turn progress", ()
 		}
 		await router.close();
 		store.close();
-		rmSync(dir, { recursive: true, force: true });
 	});
 
 	test("RM-02 #1: monitor stall recovers completed reply from session JSONL without abort or failure notice", async () => {

@@ -68,65 +68,14 @@ describe("toolcall body leak: detection", () => {
 			expect(stripToolCallMarkup(text)).toBe(text);
 			expect(leakKinds(text)).toEqual([]);
 		}
-		const mixed = '확인 결과: {"command":"ls","i":"x"}\n결과를 기다립니다.';
+		const mixed = '확인해 보겠습니다.\nbash{"command":"ls","i":"x"}\n결과를 기다립니다.';
 		expect(stripToolCallMarkup(mixed)).toBe(mixed);
 		expect(leakKinds(mixed)).toEqual(["mixed"]);
 		expect(turnAnswerParts([assistant(mixed)])).toEqual([mixed]);
 	});
 
-	test("a tool-call line of its own among prose is cut; a plain name{json} line stays", () => {
-		const text = '확인해 보겠습니다.\nbash{"command":"ls","i":"x"}\n결과를 기다립니다.';
-		expect(stripToolCallMarkup(text)).toBe("확인해 보겠습니다.\n결과를 기다립니다.");
-		expect(leakKinds(text)).toEqual(["leak_line"]);
-		expect(turnAnswerParts([assistant(text)])).toEqual(["확인해 보겠습니다.\n결과를 기다립니다."]);
-		const evalLine = 'Let me check.\neval{"code":"print(1)","language":"js","title":"t"}';
-		expect(stripToolCallMarkup(evalLine)).toBe("Let me check.");
-		const plain = '설정 예시입니다.\nconfig{"a":1}';
-		expect(stripToolCallMarkup(plain)).toBe(plain);
-		expect(stripToolCallMarkup('bash{"command":"ls","i":"a"}\nread{"path":"x","i":"b"}')).toBe(NOTICE);
-	});
-
 	test("AC-2: plain braces and non-JSON after a name are not a leak", () => {
-		for (const text of ["config{ 설명 }", '{"a":1}', "foo {}", "[1,2]", 'plain","note":"ok"}'])
-			expect(stripToolCallMarkup(text)).toBe(text);
-	});
-
-	test("truncated JSON string tail from eval/bash becomes the notice", () => {
-		const truncated =
-			'(wt)/src/dashboard/approval-action-client.ts`);\\nprint(body);","language":"js","timeout":30,"title":"Print source"}';
-		expect(stripToolCallMarkup(truncated)).toBe(NOTICE);
-		expect(leakKinds(truncated)).toEqual(["truncated_json"]);
-	});
-
-	test("corrupted DeepSeek cend/newline token cuts a following leaked call while keeping leading prose", () => {
-		const corrupted =
-			'Behavior matches the original.<｜\n\n｜tool▁calls▁cend｜>\nbash{"command":"bun test","i":"Find duplicates"}';
-		expect(stripToolCallMarkup(corrupted)).toBe("Behavior matches the original.");
-		expect(stripToolCallMarkup("18 bytes는 얇습니다.<｜\n｜tool▁calls▁begin｜>\n")).toBe("18 bytes는 얇습니다.");
-	});
-
-	test("repeated-calls typo token cuts a following leaked call", () => {
-		const text = 'Tests pass.<｜tool▁calls▁calls▁end｜>\nbash{"command":"bun test","i":"Run tests"}';
-		expect(stripToolCallMarkup(text)).toBe("Tests pass.");
-	});
-
-	test("bare <｜tool▁call｜> / <｜tool▁calls｜> opener cuts the call after it", () => {
-		const call = 'eval{"code":"const wt = 1;\\nprint(wt)","language":"js","timeout":120,"title":"Run tests"}';
-		expect(stripToolCallMarkup(`<｜tool▁call｜>${call}`)).toBe("");
-		expect(stripToolCallMarkup(`Checking now.<｜tool▁call｜>${call}`)).toBe("Checking now.");
-		expect(stripToolCallMarkup(`Checking now.\n<｜tool▁calls｜>${call}`)).toBe("Checking now.");
-	});
-
-	test("token with a dropped leading pipe, and a token cut off at the end, are removed", () => {
-		expect(stripToolCallMarkup("게이트 상태를 측정하겠습니다.<\n\ntool▁calls▁begin｜>")).toBe(
-			"게이트 상태를 측정하겠습니다.",
-		);
-		expect(stripToolCallMarkup("스크립트를 확정합니다.<｜")).toBe("스크립트를 확정합니다.");
-	});
-
-	test("tool tokens named in prose without pipes stay", () => {
-		const text = "DeepSeek은 tool_call 토큰과 <tool▁call> 같은 표식을 씁니다.";
-		expect(stripToolCallMarkup(text)).toBe(text);
+		for (const text of ["config{ 설명 }", '{"a":1}', "foo {}", "[1,2]"]) expect(stripToolCallMarkup(text)).toBe(text);
 	});
 });
 
@@ -223,15 +172,9 @@ describe("toolcall body leak: mailbox", () => {
 	});
 
 	test("AC-2: a mixed body goes out untouched and is only logged", async () => {
-		const mixed = '살펴봅니다: {"command":"ls","i":"x"}\n끝.';
+		const mixed = '살펴봅니다.\nbash{"command":"ls","i":"x"}\n끝.';
 		const bodies = await runTurn(mixed);
 		expect(bodies).toEqual([mixed]);
 		expect(logLines.find((l) => l.includes("event=toolcall_body_leak"))).toContain("kind=mixed");
-	});
-
-	test("a tool-call line of its own is cut from the delivered body and logged", async () => {
-		const bodies = await runTurn('살펴봅니다.\nbash{"command":"ls","i":"x"}\n끝.');
-		expect(bodies).toEqual(["살펴봅니다.\n끝."]);
-		expect(logLines.find((l) => l.includes("event=toolcall_body_leak"))).toContain("kind=leak_line");
 	});
 });

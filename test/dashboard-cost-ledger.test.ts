@@ -2,9 +2,8 @@
 // per-day costs, the costliest sessions with their kind, the cache-write share and the 15-minute cache.
 
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { originDirName } from "../src/core/origin-dir";
 import {
@@ -18,6 +17,9 @@ import { renderDashboardMain } from "../src/dashboard/main-view";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { STYLE } from "../src/dashboard/style";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 /** 2026-11-25 12:00 KST. */
 const NOW = Date.parse("2026-11-25T03:00:00Z");
@@ -41,11 +43,9 @@ const session = (origin: string): string => {
 };
 
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-cost-"));
+	home = tempDir("jabbu-cost-");
 	clearCostLedgerCache();
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
-
 describe("AC-5: offsets", () => {
 	test("the second run reads only the appended bytes; a truncated file is read from the start", async () => {
 		const file = session("discord/ch/1/t/2");

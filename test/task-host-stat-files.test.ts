@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { createTaskHostOps } from "../src/tasks/host";
 import { REMOTE_STAT_PROGRAM } from "../src/tasks/remote-file-io";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 type Reply = Partial<RunProcessResult>;
 type Script = (words: string[]) => Reply | undefined;
@@ -28,21 +30,17 @@ const B = "/home/u/wt/docs/tasks/T-20261207-01/PROGRESS.md";
 
 describe("r55 opt F4: TaskHostOps.statFiles", () => {
 	test("local: (size, mtimeMs) of a regular file, undefined for a missing file or a directory", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-stat-"));
-		try {
-			const file = join(dir, "spec.md");
-			writeFileSync(file, "hello\n");
-			const ops = createTaskHostOps();
-			const stats = await ops.statFiles?.([file, join(dir, "missing.md"), dir]);
-			expect(stats?.ok).toBe(true);
-			if (stats?.ok !== true) throw new Error("stat failed");
-			expect(stats.value[0]?.size).toBe(6);
-			expect(typeof stats.value[0]?.mtimeMs).toBe("number");
-			expect(stats.value[1]).toBeUndefined();
-			expect(stats.value[2]).toBeUndefined();
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const dir = tempDir("jabbu-stat-");
+		const file = join(dir, "spec.md");
+		writeFileSync(file, "hello\n");
+		const ops = createTaskHostOps();
+		const stats = await ops.statFiles?.([file, join(dir, "missing.md"), dir]);
+		expect(stats?.ok).toBe(true);
+		if (stats?.ok !== true) throw new Error("stat failed");
+		expect(stats.value[0]?.size).toBe(6);
+		expect(typeof stats.value[0]?.mtimeMs).toBe("number");
+		expect(stats.value[1]).toBeUndefined();
+		expect(stats.value[2]).toBeUndefined();
 	});
 
 	test("remote: one ssh call stats every path (OK + MISSING lines)", async () => {

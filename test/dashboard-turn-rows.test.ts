@@ -1,11 +1,12 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { buildSnapshot } from "../src/dashboard/snapshot";
 import { openStore } from "../src/store/db";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 // The turn board reads a thread's first row and its open rows from its recent rows when those are the whole thread,
 // and from the ledger when the thread is longer: both ways must show the same card.
@@ -15,10 +16,8 @@ const MINUTE = 60_000;
 
 let home: string;
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-turn-rows-"));
+	home = tempDir("jabbu-turn-rows-");
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
-
 /** One origin per distinct key and its inbound rows, written through raw SQL after the schema exists. */
 function seed(rows: Array<{ origin: string; text: string; state: string; createdAt: number }>): void {
 	const dbPath = join(home, "jabbu.db");

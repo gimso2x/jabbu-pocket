@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHmac, type webcrypto } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startDashboardServer } from "../src/dashboard/server";
 import { authenticateWebRequest, createWebAuthState, issueCsrfCookie, verifyWebCsrf } from "../src/web/auth";
 import type { WebDashboardOptions } from "../src/web/routes";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 type Jwk = webcrypto.JsonWebKey & { kid?: string; use?: string; alg?: string };
 
@@ -73,7 +75,7 @@ function startAuthServer(overrides: {
 	onJwksFetch?: (url: string) => void;
 	daemonCalls?: unknown[];
 }): { baseUrl: string; localTokenPath: string } {
-	home = mkdtempSync(join(tmpdir(), "jabbu-web-auth-"));
+	home = tempDir("jabbu-web-auth-");
 	mkdirSync(join(home, "state"), { mode: 0o700 });
 	const localTokenPath = join(home, "state", "web-local.token");
 	mintLocalToken(localTokenPath);

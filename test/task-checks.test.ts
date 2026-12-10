@@ -1,8 +1,7 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as fc from "fast-check";
 import { DiscordChannel } from "../src/discord/channel";
@@ -30,6 +29,9 @@ import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { assertAsyncProp } from "./helpers/prop";
 import { unquoteRemote } from "./helpers/ssh-words";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const T0 = Date.parse("2026-11-04T01:00:00Z");
 /** The sweeper's in-memory check results; a fresh one per evaluation unless a test shares it. */
@@ -808,16 +810,12 @@ describe("host runCheck / headOf", () => {
 	});
 
 	test("AC-6: a real local run sees the worktree as cwd and its arguments verbatim (no shell)", async () => {
-		const dir = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-check-")));
-		try {
-			const ops = createTaskHostOps({});
-			const pwd = await ops.runCheck({ worktree: dir, argv: ["pwd"], timeoutMs: 120_000 });
-			expect(pwd).toEqual({ code: 0, output: `${dir}\n`, timedOut: false });
-			const echo = await ops.runCheck({ worktree: dir, argv: ["echo", "$HOME;", "`id`"], timeoutMs: 120_000 });
-			expect(echo.output).toBe("$HOME; `id`\n");
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const dir = realpathSync(tempDir("jabbu-check-"));
+		const ops = createTaskHostOps({});
+		const pwd = await ops.runCheck({ worktree: dir, argv: ["pwd"], timeoutMs: 120_000 });
+		expect(pwd).toEqual({ code: 0, output: `${dir}\n`, timedOut: false });
+		const echo = await ops.runCheck({ worktree: dir, argv: ["echo", "$HOME;", "`id`"], timeoutMs: 120_000 });
+		expect(echo.output).toBe("$HOME; `id`\n");
 	});
 
 	test("AC-6: over ssh every argument is single-quoted after a cd into the worktree; ssh failure throws", async () => {
@@ -928,7 +926,7 @@ const gitAt =
  * (`baseSha`), then the docs commit (complete documents: every AC checked with `test:` evidence) as a non-records `startTask` leaves it.
  */
 async function gitTask(mainFiles: Record<string, string> = {}, docsMessage?: string): Promise<GitTask> {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-integrity-")));
+	const root = realpathSync(tempDir("jabbu-integrity-"));
 	const repo = join(root, "repo");
 	mkdirSync(repo);
 	const git = gitAt(repo);
@@ -1228,7 +1226,7 @@ describe("diff integrity of the task branch", () => {
 	});
 
 	test("plansRoot: a remote task's declared removals are read through readPlan from the local recordsRepo, not from the remote worktree", async () => {
-		const root = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-plans-root-")));
+		const root = realpathSync(tempDir("jabbu-plans-root-"));
 		try {
 			const recordsRepo = join(root, "records");
 			mkdirSync(join(recordsRepo, "doc/plans"), { recursive: true });
@@ -1328,28 +1326,24 @@ describe("[check:] results in the ledger (check_json)", () => {
 	const stored = (t: Task) => t.ledger.require(t.row.taskId).checks;
 
 	test("AC-2: a new ledger and sweeper over the same disk file reuse the verdict, running nothing", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "task-check-receipts-"));
-		try {
-			const file = join(dir, "jabbu.db");
-			const db = new Database(file, { strict: true });
-			const t = task(spec, "/r/repo", db);
-			const host = fakeHost(t.files, { run: () => ({ code: 1, output: "1 fail" }) });
-			await sweeperFor(t, host).sweeper.check(t.row);
-			expect(host.runs).toHaveLength(1);
-			db.close();
+		const dir = tempDir("task-check-receipts-");
+		const file = join(dir, "jabbu.db");
+		const db = new Database(file, { strict: true });
+		const t = task(spec, "/r/repo", db);
+		const host = fakeHost(t.files, { run: () => ({ code: 1, output: "1 fail" }) });
+		await sweeperFor(t, host).sweeper.check(t.row);
+		expect(host.runs).toHaveLength(1);
+		db.close();
 
-			const reopened = new TaskLedger(new Database(file, { strict: true }), {
-				timezone: "Asia/Seoul",
-				clock: { now: () => T0 },
-			});
-			const again = { ...t, ledger: reopened, row: reopened.require(t.row.taskId) };
-			expect(again.row.checks?.head).toBe(HEAD_A);
-			const second = await sweeperFor(again, host).sweeper.check(again.row);
-			expect(host.runs).toHaveLength(1);
-			expect(second.judgement?.problems).toEqual([expect.stringMatching(/^check AC-1 실패: exit 1: 1 fail$/)]);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const reopened = new TaskLedger(new Database(file, { strict: true }), {
+			timezone: "Asia/Seoul",
+			clock: { now: () => T0 },
+		});
+		const again = { ...t, ledger: reopened, row: reopened.require(t.row.taskId) };
+		expect(again.row.checks?.head).toBe(HEAD_A);
+		const second = await sweeperFor(again, host).sweeper.check(again.row);
+		expect(host.runs).toHaveLength(1);
+		expect(second.judgement?.problems).toEqual([expect.stringMatching(/^check AC-1 실패: exit 1: 1 fail$/)]);
 	});
 
 	test("AC-4: the merge-time judge runs the checks again and leaves the ledger value alone", async () => {

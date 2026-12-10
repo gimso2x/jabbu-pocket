@@ -1,17 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-	closeSync,
-	mkdirSync,
-	mkdtempSync,
-	openSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	writeFileSync,
-	writeSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readPeerHealth } from "../src/dashboard/peer-health";
 import { resolvePeers } from "../src/dashboard/peers";
@@ -19,6 +8,9 @@ import { closeReadDbs, readDb } from "../src/dashboard/read-db";
 import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { openStore } from "../src/store/db";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 // The dashboard keeps one read-only handle per peer database between snapshot builds. What matters to its users: the
 // handle shows what the daemon wrote since, follows a restored (renamed-over) file, does not hold back the daemon's WAL
@@ -29,11 +21,10 @@ const MINUTE = 60_000;
 
 let dir: string;
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "jabbu-read-db-"));
+	dir = tempDir("jabbu-read-db-");
 });
 afterEach(() => {
 	closeReadDbs();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 function makeDb(path: string, rows: number[], journal = "WAL"): Database {

@@ -3,14 +3,12 @@ import {
 	chmodSync,
 	lstatSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { chatOriginKey } from "../src/core/origin-key";
@@ -35,6 +33,9 @@ import { registryOf } from "./helpers/channels";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 class BrokenDiscordTransport extends FakeDiscordTransport {
 	override async start(): Promise<never> {
@@ -54,7 +55,7 @@ function createHome(withDiscord = false): {
 	botTokenFile: string;
 	config: JabbuConfig;
 } {
-	const dir = mkdtempSync(join(tmpdir(), "jabbu-web-w2-"));
+	const dir = tempDir("jabbu-web-w2-");
 	dirs.push(dir);
 	chmodSync(dir, 0o700);
 	const stateDir = join(dir, "state");

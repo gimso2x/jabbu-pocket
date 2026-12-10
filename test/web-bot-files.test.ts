@@ -3,20 +3,21 @@ import {
 	chmodSync,
 	lstatSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { WebChannel } from "../src/web/channel";
 import { serveWebFile } from "../src/web/file-serve";
 import { webUploadRoot } from "../src/web/upload";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
 
 const CONVERSATION = "w_abcd1234efgh";
 const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
@@ -27,8 +28,8 @@ let store: Store;
 let channel: WebChannel;
 
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "jabbu-web-botfile-home-"));
-	work = mkdtempSync(join(tmpdir(), "jabbu-web-botfile-work-"));
+	home = tempDir("jabbu-web-botfile-home-");
+	work = tempDir("jabbu-web-botfile-work-");
 	chmodSync(home, 0o700);
 	store = openStore({ path: join(home, "jabbu.db"), timezone: "Asia/Seoul", clock: { now: () => 1_000 }, redact });
 	channel = new WebChannel();
@@ -37,8 +38,6 @@ beforeEach(() => {
 
 afterEach(() => {
 	store.close();
-	rmSync(home, { recursive: true, force: true });
-	rmSync(work, { recursive: true, force: true });
 });
 
 async function serve(messageId: string): Promise<Response> {
