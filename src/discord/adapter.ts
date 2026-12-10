@@ -345,19 +345,13 @@ export class DiscordAdapter implements ChannelAdapter {
 		await this.#transport.stop();
 	}
 
-	connectionState(): { state: "up" | "down"; since: number } | undefined {
-		return this.#transport.connectionState?.();
-	}
+	connectionState = (): { state: "up" | "down"; since: number } | undefined => this.#transport.connectionState?.();
 
 	/** Starts a missed-message pass over every Discord conversation's channel (one at a time; extra triggers coalesce). */
-	recover(): void {
-		this.#recovery?.trigger();
-	}
+	recover = (): void => this.#recovery?.trigger();
 
 	/** Resolves once no recovery pass runs or waits (tests, shutdown). */
-	recoveryIdle(): Promise<void> {
-		return this.#recovery?.waitForIdle() ?? Promise.resolve();
-	}
+	recoveryIdle = (): Promise<void> => this.#recovery?.waitForIdle() ?? Promise.resolve();
 
 	/** Config reload: `peerHopLimit` and Discord's own `channels.discord` policy keys apply to the next inbound. */
 	setChannelPolicy(policy: ChannelPolicy): void {
@@ -720,8 +714,11 @@ export class DiscordAdapter implements ChannelAdapter {
 				mentionFree: this.#mentionFree.has(conversationId),
 			});
 			if (!addressed) return this.#drop(event, "not_addressed");
-		} else if (editedAt === undefined) {
-			const cardReply = await this.#processCardReply(event, conversationId, undefined, text, spot, injected);
+		} else {
+			const cardReply =
+				editedAt === undefined
+					? await this.#processCardReply(event, conversationId, undefined, text, spot, injected)
+					: undefined;
 			if (cardReply !== undefined) return cardReply;
 		}
 		if (editedAt !== undefined)
@@ -865,7 +862,6 @@ export class DiscordAdapter implements ChannelAdapter {
 		const root = threadId ?? event.id;
 		const threadRef = threadRefOf(conversationId, root);
 		return this.#chain(this.#chains, threadRef, async () => {
-			this.#core.onPeerArrived?.(threadRef);
 			const content = await gathered;
 			// Before the hop cap: a post dropped there still shows the peer is awake.
 			this.#core.onPeerSeen?.({ threadRef, peerUserId: peer.userId, at: snowflakeTime(event.id) });
@@ -1158,9 +1154,11 @@ export class DiscordAdapter implements ChannelAdapter {
 	/** A follow-up closed while no turn runs: see `ChatThreadStatus.settle`. */
 	settleThread = (ref: string): Promise<void> => this.#threadStatus.settle(ref);
 
-	/** Whether Discord says `threadId` is a thread: a 404 (or a top-level channel) is not one. */
-	isThread = (threadId: string): Promise<boolean> =>
-		this.#port.channelInfo(threadId, false).then((info) => info !== undefined && isThreadChannel(info));
+	/** Whether Discord says `threadId` is a thread of `parentId` (any parent when omitted): a 404 is not one. */
+	isThread = async (threadId: string, parentId?: string): Promise<boolean> => {
+		const info = await this.#port.channelInfo(threadId, false);
+		return info !== undefined && isThreadChannel(info) && (parentId === undefined || info.parentId === parentId);
+	};
 
 	/**
 	 * Marks the turn finished: the status message is deleted (`delete`: the answer carries the footer) or becomes
