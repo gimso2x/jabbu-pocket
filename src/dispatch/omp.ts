@@ -15,7 +15,8 @@ import {
 } from "./herdr-output";
 import { CUT_LOW_HALF, realProcessRunner } from "./process-runner";
 
-export { DEFAULT_STDOUT_CAP, realProcessRunner } from "./process-runner";
+export type { ProcessRunner, RunProcessOptions, RunProcessResult } from "./process-runner";
+export { CUT_LOW_HALF, DEFAULT_STDOUT_CAP, realProcessRunner } from "./process-runner";
 export { remoteShellQuote };
 
 /** `agent list` / `workspace list` stdout cap: a busy host's listing must fit (one entry runs ~300–500 bytes). */
