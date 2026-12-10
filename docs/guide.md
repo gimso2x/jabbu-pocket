@@ -1147,7 +1147,7 @@ jabbu-pocket brief [--since <기간, 예: 12h>] [--json]
 ## 개발
 
 ```sh
-bun run test                               # 단위 테스트(scripts/heavy-run으로 호스트당 한 번에 하나)
+bun run test                               # 단위 테스트(scripts/heavy-run으로 호스트당 한 번에 하나, 작업자는 코어 수의 절반·3~8개)
 bun run check                              # biome + tsc + test-sleeps + check-loc + check-layers + check-patterns + tla-covered + prompt-size + check-doc-drift
 JABBU_E2E_OMP=1 bun test                  # 실제 omp를 띄우는 E2E 포함(모델 비용 발생)
 bun run test:omp-mock                      # 진짜 omp와 가짜 모델로 RPC E2E(토큰 비용 없음)
