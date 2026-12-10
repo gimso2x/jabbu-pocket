@@ -2786,28 +2786,16 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 				await super.stop();
 			}
 		}
-		const mailbox = new OriginMailbox({
-			timezone: "Asia/Seoul",
-			originKey: LOOP_ORIGIN,
-			store,
-			clock,
-			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
-			statusProvider: () => "status: ok",
-			sessionDirFor: (key, epoch) => sessionDirFor(join(dir, "sessions"), key, epoch),
-			driverFactory: (_origin, sessionDir) =>
-				new AbortFailingDriver({ holdTurns: true, events: pairs(6), sessionDir, store: sessionStore }),
-			onStuckLoop: (info) => loops.push(info),
-		});
-		try {
-			const row = msg("테스트 고쳐", { originKey: LOOP_ORIGIN });
-			await mailbox.enqueue(row);
-			const timeout = new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 2000));
-			expect(await Promise.race([stopped.promise.then(() => "stopped"), timeout])).toBe("stopped");
-			await mailbox.sweepIdle();
-			expect(store.getInbound(row.platformMessageId)?.state).toBe("failed_notified");
-		} finally {
-			await mailbox.close();
-		}
+		const { mailbox, row } = await loopTurn({ holdTurns: true, events: pairs(6) }, "테스트 고쳐", AbortFailingDriver);
+		expect(
+			await within(
+				stopped.promise.then(() => "stopped"),
+				2000,
+				"the child to stop",
+			),
+		).toBe("stopped");
+		await mailbox.sweepIdle();
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("failed_notified");
 	});
 
 	test("steer message carries redacted argument and result summaries", async () => {
