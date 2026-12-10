@@ -1,23 +1,5 @@
 {
 	"src/channel/card.ts": {
 		"as-unknown-as": 1
-	},
-	"src/cli/omp-sync-memory.ts": {
-		"hand-atomic-write": 1
-	},
-	"src/daemon/reload.ts": {
-		"as-unknown-as": 1
-	},
-	"src/dashboard/cost-ledger.ts": {
-		"as-unknown-as": 1
-	},
-	"src/omp/rpc-client.ts": {
-		"as-unknown-as": 1
-	},
-	"src/omp/rpc-frames.ts": {
-		"as-unknown-as": 1
-	},
-	"src/onboarding/state.ts": {
-		"as-unknown-as": 1
 	}
 }

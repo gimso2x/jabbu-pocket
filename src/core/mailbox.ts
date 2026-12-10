@@ -31,12 +31,7 @@ import { classifyFailure, exitReason } from "./failure-kind";
 import { type IdleKeepDeps, IdleKeeper, type IdleSweepContext } from "./idle-keep";
 import { newActiveTurn, turnSettledInfo } from "./mailbox-active-turn";
 import { collectTurnAnswer, toolcallLeakLogger } from "./mailbox-answer";
-import {
-	coldResumeContextBlock,
-	noticeColdResumeRotated,
-	rotateOnColdResume,
-	warnColdCache,
-} from "./mailbox-cold-resume";
+import { noticeColdResumeRotated, rotateOnColdResume, warnColdCache } from "./mailbox-cold-resume";
 import { commandReply, waitingRows } from "./mailbox-commands";
 import {
 	type CompactionBarrierArmResult,
@@ -46,6 +41,7 @@ import {
 import { ContextMemory, type LiveViewWithContext } from "./mailbox-context";
 import { judgeTurnCost, liveTurnCost, recordDailyCost, refreshTurnFileCost } from "./mailbox-cost";
 import { RefusalFallbackTracker } from "./mailbox-fallback";
+import { clearPendingHandoff, resolveSessionContextBlock } from "./mailbox-handoff";
 import { toolActivityText } from "./mailbox-helpers";
 import { headTailReason, rotationCursorKey } from "./mailbox-log-text";
 import { healSessionFileFor, ModelHold } from "./mailbox-model-hold";
@@ -101,11 +97,9 @@ import {
 	ownerThreadRootBlock,
 	peerThreadContextBlock,
 	RECALL_CANDIDATE_LIMIT,
-	rotationContextBlock,
 	THREAD_ANSWER_LINE,
 	THREAD_CONTEXT_TIMEOUT_MS,
 	type ThreadSource,
-	threadContextBlock,
 } from "./mailbox-thread-context";
 import {
 	type ActiveTurn,
@@ -1122,6 +1116,7 @@ export class OriginMailbox {
 		if (peerNotice) this.#skipPeerNotice = true;
 		board?.commit();
 		if (this.#rotatedSession) this.#deps.store.deleteCursor(rotationCursorKey(this.#deps.originKey));
+		clearPendingHandoff(this.#deps.store, this.#deps.originKey);
 		this.#rotatedSession = false;
 		this.#coldResume = undefined;
 		// The child already runs this turn: a failed ledger write stops it, so no run goes on untracked.
@@ -1208,14 +1203,8 @@ export class OriginMailbox {
 		const coldResume = this.#coldResume;
 		const peerBlock = peerNotice && peerTouchedTurnNotice(originKey, this.#deps.promptLanguage);
 		const blocks = injectTargetBlocks(originKey, text, peerBlock);
-		// The rotation block already holds the thread head the fresh-session block would give.
-		const context = coldResume
-			? coldResumeContextBlock(this.#deps, row, coldResume)
-			: rotated
-				? rotationContextBlock(store, originKey, row)
-				: fresh
-					? threadContextBlock(store, originKey, row)
-					: null;
+		// The handoff/rotation block already holds the thread head the fresh-session block would give.
+		const context = resolveSessionContextBlock(this.#deps, row, { coldResume, rotated, fresh });
 		if (context !== null) {
 			const answers = context
 				.split("\n")
