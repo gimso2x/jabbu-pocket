@@ -3,6 +3,7 @@ import { type DriverFactory, openOriginSession, sessionToResume } from "../core/
 import { settleDeadProcessRows } from "../core/mailbox-sending";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
+import { markRestartCheck } from "../core/restart-check";
 import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, promptTextOf } from "../core/types";
 import { isClosedLaneQuestion } from "../lanes/trigger";
 import type { Logger } from "../log";
@@ -107,13 +108,15 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 				// a cursor failure of any kind, or entries compacted away after the turn finished.
 				if (parts === undefined && origin !== undefined)
 					parts = lastAnswerParts(origin.sessionDir, opRef, promptText, monitor);
-				const resumable =
-					parts === undefined &&
-					cursorRead &&
+				const markable =
 					!monitor &&
 					!COMMAND_OP_REF.test(opRef) &&
 					(lane?.status !== "closed" || isClosedLaneQuestion(lead.textRef)) &&
-					!taskClosed(store.tasks, originKey) &&
+					!taskClosed(store.tasks, originKey);
+				const resumable =
+					parts === undefined &&
+					cursorRead &&
+					markable &&
 					!group.some((row) => row.platformMessageId.startsWith(CONTINUE_ID_PREFIX));
 				const resumed = resumable ? cutTurnsOf().get(opRef) : undefined;
 				if (parts === undefined && resumed !== undefined) {
@@ -134,10 +137,12 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					log.info("recovery_continued", { origin: originKey, opRef, id });
 				} else if (parts === undefined && !cursorRead) {
 					// Fate unknowable: no session view and no filed answer, so neither resume nor assert interrupted.
+					if (markable) markRestartCheck(store, originKey, opRef); // before the close: a crash in between re-marks
 					store.recordTurnFailure({ originKey, opRef, threadRef: lead.threadRef, notice: UNKNOWN_NOTICE });
 					result.unknown = (result.unknown ?? 0) + 1;
 					log.info("recovery_unknown", { origin: originKey, id: lead.platformMessageId, opRef, reason: unknownReason });
 				} else if (parts === undefined) {
+					if (markable) markRestartCheck(store, originKey, opRef);
 					store.recordTurnFailure({ originKey, opRef, threadRef: lead.threadRef, notice: INTERRUPTED_NOTICE });
 					result.interrupted += 1;
 					log.info("recovery_interrupted", { origin: originKey, id: lead.platformMessageId, opRef });
