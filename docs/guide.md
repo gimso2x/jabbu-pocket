@@ -158,7 +158,7 @@ Discord를 쓰지 않으면 이 절을 건너뜁니다. 나중에 채널을 끊�
 | 키 | 필수 | 설명 |
 | --- | --- | --- |
 | `schemaVersion` | 예 | 항상 `1` |
-| `channels.slack`·`channels.teams`, 최상위 `slack`·`mentionFreeChannels`·`peerBots`·`requireMention`·`escalationChannel`·`logChannel` | 거부됨 | Slack·Teams 채널은 제거됐습니다. 남아 있으면 `config_invalid`로 기동하지 않습니다. 같은 이름의 Discord 키는 `channels.discord.*`에 있습니다(`mentionFreeChannels`·`peerBots`·`requireMention`, 승인·완료 사본 채널은 `escalationChannelId`·`logChannelId`) |
+| `channels.slack`·`channels.teams`, 최상위 `slack`·`mentionFreeChannels`·`peerBots`·`requireMention`·`escalationChannel`·`logChannel` | 거부됨 | Slack·Teams 채널은 제거됐습니다(Discord만). 남아 있으면 `config_invalid`로 기동하지 않습니다. 같은 이름의 Discord 키는 `channels.discord.*`에 있습니다(`mentionFreeChannels`·`peerBots`·`requireMention`, 승인·완료 사본 채널은 `escalationChannelId`·`logChannelId`) |
 | `channels.discord` | 아니요 | Discord를 켭니다(없으면 꺼짐). 값은 `{"ownerUserId", "botTokenFile", "applicationId", "guildIds"?, "mentionFreeChannels"?, "inlineReplyChannels"?, "peerBots"?, "requireMention"?, "laneChannelId"?, "laneForumId"?, "logChannelId"?, "escalationChannelId"?, "alertChannelId"?, "displayName"?, "awayAfter"?, "awayChannelIds"?}`입니다. 키 설명은 [Discord](#discord선택), 봇 만들기는 [Discord 봇 만들기](discord.md) |
 | `ompExecutable` | 예 | 절대경로입니다(`command -v omp`, 전역 omp). omp를 올린 뒤 `jabbu-pocket omp trial`로 이 경로를 시험합니다([봇 전용 omp](#봇-전용-omp-프로필과-업데이트-시험)) |
 | `ompProfile` | 아니요 | 봇 omp 자식에 줄 `OMP_PROFILE` 이름이며 대상은 대화·레인·모니터 턴, 레인 리뷰, `jabbu_dispatch` 단순 위임, `doctor`의 모델 점검입니다. 에이전트 폴더는 `~/.omp/profiles/<이름>/agent`로 바뀌고 물려받은 `PI_CODING_AGENT_DIR`는 뺍니다. omp 규칙 `^[a-z0-9][a-z0-9._-]{0,63}$`을 어기면 `config_invalid field=ompProfile`입니다. 비우면 사람 omp와 같은 `~/.omp/agent`를 씁니다. 재시작해야 반영됩니다 |
