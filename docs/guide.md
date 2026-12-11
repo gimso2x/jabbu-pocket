@@ -118,7 +118,8 @@ cat > ~/.jabbu/secrets/discord-bot-token # 봇 토큰 붙여넣고 Ctrl-D
 chmod 600 ~/.jabbu/secrets/*
 ```
 
-Discord를 쓰지 않으면 이 절을 건너뜁니다. 나중에 채널을 끊었으면 그 채널의 secrets 파일도 지우세요. 쓰지 않는 채널의 토큰 파일이 남으면 유효한 자격증명이 그대로 남습니다.
+Discord를 쓰지 않으면 이 절을 건너뜁니다. 나중에 채널을 끊었으면 그 채널의 secrets 파일도 지우세요. 파일이 남으면 유효한 자격증명이 그대로 남습니다.
+
 ### 5. 설정 파일 `~/.jabbu/config.json`
 
 `init`이 만든 파일입니다. 선택 키는 아래 표를 보고 더합니다.
@@ -148,16 +149,16 @@ Discord를 쓰지 않으면 이 절을 건너뜁니다. 나중에 채널을 끊�
 | `channels.discord` | 아니요 | Discord를 켭니다(없으면 꺼짐). 값은 `{"ownerUserId", "botTokenFile", "applicationId", "guildIds"?, "mentionFreeChannels"?, "inlineReplyChannels"?, "peerBots"?, "requireMention"?, "laneChannelId"?, "laneForumId"?, "logChannelId"?, "escalationChannelId"?, "alertChannelId"?, "displayName"?, "awayAfter"?, "awayChannelIds"?}`입니다. 키 설명은 [Discord](#discord선택), 봇 만들기는 [Discord 봇 만들기](discord.md) |
 | `ompExecutable` | 예 | 절대경로입니다(`command -v omp`, 전역 omp). omp를 올린 뒤 `jabbu-pocket omp trial`로 이 경로를 시험합니다([봇 전용 omp](#봇-전용-omp-프로필과-업데이트-시험)) |
 | `ompProfile` | 아니요 | 봇 omp 자식에 줄 `OMP_PROFILE` 이름이며 대상은 대화·레인·모니터 턴, 레인 리뷰, `jabbu_dispatch` 단순 위임, `doctor`의 모델 점검입니다. 에이전트 폴더는 `~/.omp/profiles/<이름>/agent`로 바뀌고 물려받은 `PI_CODING_AGENT_DIR`는 뺍니다. omp 규칙 `^[a-z0-9][a-z0-9._-]{0,63}$`을 어기면 `config_invalid field=ompProfile`입니다. 비우면 사람 omp와 같은 `~/.omp/agent`를 씁니다. 재시작해야 반영됩니다 |
-| `ompConfigOverlay` | 아니요 | 이 설치본의 omp 자식에 `--config`로 붙일 omp 설정 파일입니다(홈 기준 상대경로 또는 절대경로). 대상은 대화·레인·모니터 턴, `jabbu_dispatch` 단순 위임이며 agy 대화·모니터 턴(agy 자식)에는 적용되지 않습니다. 파일이 없으면 `config_invalid field=ompConfigOverlay`이고, omp `task` 하위 에이전트도 같은 값을 봅니다. 파일 내용은 새 omp 자식부터, 키 자체는 재시작해야 반영됩니다. 비우면 `--config`를 붙이지 않으며, 홈에 둔 `<이름>.omp.yml`은 이 키로 연결해야 효과가 있습니다 |
+| `ompConfigOverlay` | 아니요 | 이 설치본의 omp 자식에 `--config`로 붙일 omp 설정 파일입니다(홈 기준 상대경로 또는 절대경로). 대상은 대화·레인·모니터 턴, `jabbu_dispatch` 단순 위임이며 agy 대화·모니터 턴(agy 자식)에는 적용되지 않습니다. omp `task` 하위 에이전트도 같은 값을 봅니다. 파일이 없으면 `config_invalid field=ompConfigOverlay`입니다. 파일 내용은 새 omp 자식부터, 키 자체는 재시작해야 반영됩니다. 비우면 `--config`를 붙이지 않으며, 홈에 둔 `<이름>.omp.yml`은 이 키로 연결해야 효과가 있습니다 |
 | `workspaceDir` | 예 | 일반 대화에서 omp가 작업하는 디렉터리입니다. 홈 자신·`config.json`·`secrets/`(또는 그 안)은 `config_invalid field=workspaceDir`입니다. 토큰 파일이 절차 파일 루트에 들어가지 않게 하려는 것입니다 |
 | `timezone` | 아니요 | 봇 시간대입니다(IANA 이름, 예 `"Asia/Seoul"`·`"America/New_York"`). 고정 오프셋 `"+09:00"`도 되지만 DST가 없으니 DST 지역은 IANA 이름을 쓰세요. 하루 비용 상한의 날짜 경계, TASKID·레인 ID 날짜, 브리핑·현황판·TASK 문서 시각, `timezone` 없이 등록한 cron과 오프셋 없는 `at`의 시간대가 이 값을 따릅니다. 없으면 서버(호스트) 시간대를 쓰고, 틀린 이름이면 설정 오류로 시작하지 않습니다. 재시작해야 반영됩니다. cron 모니터는 등록할 때의 시간대를 저장하므로 이 값을 바꿔도 이미 등록한 cron은 그대로입니다 |
-| `promptLanguage` | 아니요 | 시스템 프롬프트 안전 바닥글(절대 하지 않는 일·도구·답변 형식·워커 안내)의 언어입니다. `"both"`(기본, 키가 없어도 같음)는 문장마다 한국어 뒤에 영어를 붙이는 지금 형태로 바이트가 같습니다. `"ko"`는 한국어만 보내 바닥글이 `"both"`보다 35% 이상 짧아지므로 한국어만 쓰는 봇은 호출마다 캐시 읽기 비용이 줄어듭니다. `"en"`은 영어만 보내며 정보는 한국어와 같습니다. 그 밖의 값은 `config_invalid field=promptLanguage`입니다. 페르소나·soul·owner 파일과 온보딩 줄은 무관합니다. 바꾸면 이미 고정된 대화의 바닥글(`pinned-owner-docs.txt`)은 캐시가 식거나 `!new`로 새 epoch를 열 때 바뀝니다. 재시작해야 반영됩니다 |
+| `promptLanguage` | 아니요 | 시스템 프롬프트 안전 바닥글(절대 하지 않는 일·도구·답변 형식·워커 안내)의 언어입니다. `"both"`(기본, 키가 없어도 같음)는 문장마다 한국어 뒤에 영어를 붙이는 지금 형태와 바이트가 같습니다. `"ko"`는 한국어만 보내 바닥글이 `"both"`보다 35% 이상 짧아지므로 한국어만 쓰는 봇은 호출마다 캐시 읽기 비용이 줄어듭니다. `"en"`은 영어만 보내며 정보는 한국어와 같습니다. 그 밖의 값은 `config_invalid field=promptLanguage`입니다. 페르소나·soul·owner 파일과 온보딩 줄은 무관합니다. 바꾸면 이미 고정된 대화의 바닥글(`pinned-owner-docs.txt`)은 캐시가 식거나 `!new`로 새 epoch를 열 때 바뀝니다. 재시작해야 반영됩니다 |
 | `agent` | 아니요 | 대화를 구동할 자식 에이전트입니다. 값은 `"omp"`(기본), `"agy"`, `"gjc"`이고 그 밖의 값(제거된 `"claude"` 포함)은 설정 오류입니다. [agy 에이전트](#agy-에이전트)·[gjc 에이전트](#gjc-에이전트) 참고 |
 | `agyExecutable` | 아니요 | `agent`가 `"agy"`일 때 쓸 Antigravity CLI 절대경로입니다(비우면 자식 PATH의 `agy`) |
 | `runtime` | 아니요 | 다른 에이전트 런타임 설정입니다. 지금은 `{"gjc": {"executable"?, "agentDir"?}}`만 받으며 `agent`가 `"gjc"`일 때 읽습니다. `executable`은 gjc 절대경로입니다(비우면 PATH의 `gjc`). `agentDir`은 자식에 `GJC_CODING_AGENT_DIR`로 넘길 gjc 에이전트 디렉터리입니다(`~/` 또는 절대 경로). 다른 키는 설정 오류이며 재시작이 필요합니다. [gjc 에이전트](#gjc-에이전트) 참고 |
 | `agyAccounts` | 아니요 | `{"dir": "~/.agy-accounts", "appDataPrefix"?, "statePath"?, "autoResumeMidTurn"?, "fallbackModel"?}`입니다. `agent`가 `"agy"`일 때 `dir/order`와 `<이름>.token`으로 계정을 `--app-data-dir` 격리 전환합니다. `statePath`는 `~/` 또는 절대 파일 경로(기본 `<homeDir>/agy-quota-state.json`)이며 차단 상태 JSON을 외부 스크립트와 공유할 수 있습니다. `autoResumeMidTurn`은 불리언(기본 `false`)이며 켜면 도구 실행 뒤 429 한도 시 읽기·로컬 편집·비파괴 셸 명령만 쓴 턴에 한해 다음 계정으로 1회 자동 이어합니다(`reload`로 바로 반영). `fallbackModel`은 omp 모델 id `provider/id`입니다. 모든 계정이 한도로 막혀 턴을 시작할 수 없으면 그 턴을 같은 대화의 omp 세션(그 모델, 호스트 도구 없이)으로 돌려 답 끝에 `-# agy 계정이 모두 한도라 <모델>으로 답함`을 붙입니다. 계정이 하나라도 풀리면 다음 턴부터 agy로 돌아갑니다(새 대화 드라이버부터) |
 | `model`, `thinking` | 아니요 | 봇 세션의 모델·thinking 수준입니다. 비우면 omp 기본값입니다 (`agent`가 `"agy"`면 `agy/<agy models의 id>`, `"gjc"`면 `gjc/<provider>/<id>`) |
-| `sessionRetentionDays` | 아니요 | `jabbu-pocket gc`가 이전 대화 세션과 오래 쉰 채널 스레드 세션을 지우는 기준 일수입니다(기본 30). 처리되지 않은(pending·dispatched) 메시지가 있는 대화방은 기간이 지나도 지우지 않고, 세션 폴더가 없는 대화방은 원장 행의 갱신 시각으로 판단하며, 세션 폴더 자리에 심링크가 있는 대화방은 건드리지 않습니다. 원장에서는 90일 지난 끝난 수신 기록(`inbound=`)과 대화방 원장 행이 이미 지워진 끝난 수신 기록(기간 무관, `inbound_orphans=`, 대기 중인 승인 카드가 걸린 스레드는 남김)을 지웁니다. `--dry-run`은 지울 개수만 셉니다 |
+| `sessionRetentionDays` | 아니요 | `jabbu-pocket gc`가 이전 대화 세션과 오래 쉰 채널 스레드 세션을 지우는 기준 일수입니다(기본 30). 처리되지 않은(pending·dispatched) 메시지가 있는 대화방은 기간이 지나도 지우지 않고, 세션 폴더가 없는 대화방은 원장 행의 갱신 시각으로 판단하며, 세션 폴더 자리에 심링크가 있는 대화방은 건드리지 않습니다. 원장에서는 90일 지난 끝난 수신 기록(`inbound=`)과, 대화방 원장 행이 이미 지워진 것(기간 무관, `inbound_orphans=`, 대기 중인 승인 카드가 걸린 스레드는 남김)을 지웁니다. `--dry-run`은 지울 개수만 셉니다 |
 | `idleTimeoutMinutes` | 아니요 | 이 시간(분) 동안 쓰지 않은 omp 프로세스를 내림 후보로 봅니다(기본 30, `0`이면 끄기). 세션은 유지되고 다음 메시지에서 다시 띄웁니다. 대화 자식은 `idleKeepResident`가 켜져 있으면 조건이 맞을 때만, 레인은 이 시간이 지나면 바로, 모니터 자식은 일이 끝나고 2분(이 값이 더 짧으면 이 값) 뒤 내립니다. `0`이면 모니터도 내리지 않습니다 |
 | `approvalTimeoutMinutes` | 아니요 | 승인 카드가 오너 답을 기다리는 시간입니다(분, 1~10080, 기본 30). 이 시간이 지나면 거부로 처리되고 카드에 마감 시각이 적힙니다. 재시작해야 반영됩니다 |
 | `idleKeepResident` | 아니요 | 기본 `true`입니다. 쉰 시간이 `idleTimeoutMinutes`를 넘은 대화 자식은 아래 셋 중 하나일 때만 내립니다. ① 컨텍스트 사용률 50% 이상(알 수 없으면 해당 없음). ② 띄운 뒤 `ompExecutable`이 가리키는 파일이 바뀜(새 omp 반영). ③ 호스트 압박. 호스트 압박은 omp 세션 수 ≥ `hostSessionCeiling`이면 오래 쉰 자식부터 상한 미만이 될 때까지 내리고, 호스트·cgroup 메모리 여유 10% 미만이면 sweep마다 1개를 내립니다. 유휴 뒤 첫 메시지의 콜드 스타트(약 5초)를 줄입니다. `agent: "agy"` 봇은 기본 `false`입니다. agy 자식은 omp 세션이 아니어서 세션 상한이 쉬는 자식 수를 묶지 못하고 내려도 세션 수가 줄지 않기 때문입니다. agy 봇이 `true`로 켜면 호스트 압박은 메모리만 봅니다. `agent: "gjc"` 봇도 기본 `false`입니다. 로그 `idle_stop`의 `reason`은 `context`·`omp_changed`·`host_pressure`·`legacy`입니다. 남겨 둔 쉬는 구간은 `idle_kept`로 한 번만 찍습니다. `false`면 쉬는 시간이 지나면 무조건 내립니다(`reason=legacy`). 레인·TASK 시작이 세션 상한이나 메모리로 거부되면 sweep을 바로 한 번 돌립니다. 데몬 재시작 때 적용됩니다 |
@@ -166,8 +167,8 @@ Discord를 쓰지 않으면 이 절을 건너뜁니다. 나중에 채널을 끊�
 | `peerHopLimit` | 아니요 | 스레드마다 피어 입력 상한으로, `windowMinutes` 안에 `turns`개를 넘는 피어 글은 버립니다. 기본값은 `{"turns": 3, "windowMinutes": 30}`입니다 |
 | `peerSilenceAlert` | 아니요 | 피어 무응답 알림입니다. 기본값은 `{"minutes": 10}`이고 범위는 0~1440(0이면 끔)입니다. Discord 스레드에서 `channels.discord.peerBots`를 멘션한 봇 글이 발송된 뒤 `minutes` 안에 그 피어가 그 스레드에 글을 안 쓰면 오너를 멘션해 한 번 알립니다 |
 | `herdr` | 아니요 | herdr를 켭니다. `{}`이면 PATH의 `herdr`를 쓰고, `{"bin": "/절대경로/herdr"}`이면 그 파일을 로컬 herdr로 씁니다(`bin`이 절대경로가 아니면 `config_invalid field=herdr.bin`). 없으면 꺼집니다([herdr(선택)](#herdr선택) 참고). 데몬 시작 때만 읽습니다 |
-| `dispatchPool` | 아니요 | `herdr` 없이 설정 가능한 3노드 자동 호스트 선택기 정책입니다. 기본값은 `{"defaultAuto": false, "probeTimeoutMs": 3000, "probeTtlMs": 20000, "healthTtlMs": 600000, "localPenalty": 20, "simpleOffload": false, "qaOffload": false, "qaFallbackLocal": false}`입니다. `simpleOffload`·`qaOffload`는 `true`일 때만 켜지며, 미설정이면 단순 위임과 레인 QA를 로컬에서 돌립니다. `defaultAuto`가 `true`이면 `host`를 생략한 신규 `[TASK]`를 `dispatchHosts.*.pool.enabled` 원격 노드와 로컬 여유 자원을 비교해 자동 배치합니다. `"local"`·`"auto"`는 예약 키워드라서 `dispatchHosts` 이름으로 쓸 수 없습니다. `localLabel`은 현황판 실시간 레일에서 로컬 노드를 부를 이름입니다(문자열, 예 `"oci"`, 기본 `"local"`). 제어 문자와 예약 이름 `"local"`·`"auto"`는 거부합니다. `reload`로 바로 반영합니다 | `healthTtlMs`(60000~86400000, 기본 600000)는 원격 호스트 경량 점검(omp·systemd-run·작업 디렉터리·프로필) 결과를 다시 쓰는 시간입니다. 점검이 실패한 호스트는 60초간 다시 묻지 않습니다.
-| `dispatchHosts` | 아니요 | herdr가 필요합니다(`runtime: "ssh-omp"` 호스트만이면 `herdr` 없이도 가능). 원격 위임 대상. 예: `{"wsl": {"ssh": "wsl", "workDir": "/home/<user>/work", "herdrBin": "/home/<user>/.local/bin/herdr"}}`. `runtime`은 `"herdr"`(기본)·`"ssh-omp"`이고 `ompBin`·`memoryHigh`·`memoryMax`·`pool`·`repos`를 지원합니다. `memoryHigh`·`memoryMax`는 `ssh-omp` 워커 단위를 띄울 때 systemd-run 속성 `MemoryHigh=`·`MemoryMax=`로 넘기는 값(`<양의 정수>K|M|G`, 예 `"4G"`; 틀리면 `config_invalid`)이며 호스트 아래 값이 `pool.memoryHigh`·`pool.memoryMax`보다 우선합니다. `pool`은 `{"enabled": true, "weight": 10, "maxWorkers": 3, "minFreeMemGiB": 4, "minFreeDiskGiB": 10}` 모양이고 `enabled`(필수)가 `true`인 호스트만 자동 선택(`dispatchPool`) 후보이고, `weight`(정수 -100~100, 기본 0)는 점수(`여유 메모리 GiB×10 − 실행 중 워커×25 − (15분 부하/CPU 수)×15 + weight`)에 더합니다. 실행 중 워커가 `maxWorkers`(정수 1~32, 기본 3) 이상이거나 원격 여유 메모리·디스크가 `minFreeMemGiB`(정수 1~256, 기본 4)·`minFreeDiskGiB`(정수 1~1024, 기본 10)보다 적으면 제외하며, 범위 밖은 `config_invalid field=dispatchHosts.<호스트>.pool.<키>`입니다. `herdrBin`은 비대화형 ssh의 PATH에 herdr가 없을 때 쓸 절대경로입니다. `ompArgs`(문자열 배열, 예: `["--prewalk"]`)는 그 호스트 herdr 워커 omp에 덧붙으며(`herdr agent start … -- <인자>`) 그 호스트의 omp 설정으로 해석되므로(`--prewalk`면 그 호스트 smol 모델로 넘어감) 그 smol을 먼저 맞추고 켭니다(`workerOmpArgs`는 물려받지 않음). `ssh`는 공백·제어문자가 없고 `-`로 시작하지 않아야 하며(ssh 옵션 오인 방지) 어기면 `config_invalid field=dispatchHosts.<이름>.ssh`입니다. `branchRules`(배열)는 그 호스트 저장소 `[TASK]`의 브랜치 이름 규칙입니다. `{"repoPrefix": "/home/<user>/repo/", "exclude": ["/home/<user>/repo/personal"], "pattern": "^(feature/\\d{6}|hotfix/\\d{8})-[^\\s/]+$", "example": "feature/YYYYMM-기능명"}`. `repoPrefix`는 호스트의 절대경로 접두로 경로 경계에서 맞고(`/a/repo`는 `/a/repo-x`에 맞지 않음) 여럿이 맞으면 가장 긴 접두가 이기며, `exclude`(선택)는 규칙에서 뺄 저장소 절대경로입니다. 규칙이 맞는 저장소의 신규 `taskSpec`은 `branch`가 `pattern`에 맞아야 하고(없거나 어긋나면 승인 카드 전에 `example`과 함께 거부) 규칙이 없는 저장소는 `branch`를 생략하면 `task/<TASKID>`입니다. `base`(선택, 예 `"origin/master"`)는 그 저장소 `[TASK]` 워크트리가 갈라질 기준 ref 기본값입니다(`taskSpec.base`가 우선, 둘 다 없으면 메인 checkout의 `HEAD`). 빈 문자열·셸 메타문자·`..`·`@{`·`-` 시작 같은 안전하지 않은 값은 설정 로드 오류이고, 알 수 없는 키·상대경로·컴파일 안 되는 `pattern`은 `config_invalid field=dispatchHosts.<이름>.branchRules[n]…`입니다 | `ompProfile`(영문·숫자·`._-`)은 그 호스트의 원격 omp 워커(`ssh-omp`·simple·QA 위임)가 쓸 프로필 이름입니다. 없으면 봇의 `ompProfile`, 그것도 없으면 원격 계정의 기본 에이전트 디렉터리(네이티브 프로필)입니다. 프로필이 호스트에 없으면 시작을 거부합니다(`omp sync` 필요).
+| `dispatchPool` | 아니요 | `herdr` 없이 설정 가능한 3노드 자동 호스트 선택기 정책입니다. 기본값은 `{"defaultAuto": false, "probeTimeoutMs": 3000, "probeTtlMs": 20000, "healthTtlMs": 600000, "localPenalty": 20, "simpleOffload": false, "qaOffload": false, "qaFallbackLocal": false}`입니다. `simpleOffload`·`qaOffload`는 `true`일 때만 켜지며, 미설정이면 단순 위임과 레인 QA를 로컬에서 돌립니다. `defaultAuto`가 `true`이면 `host`를 생략한 신규 `[TASK]`를 `dispatchHosts.*.pool.enabled` 원격 노드와 로컬 여유 자원을 비교해 자동 배치합니다. `"local"`·`"auto"`는 예약 키워드라서 `dispatchHosts` 이름으로 쓸 수 없습니다. `localLabel`은 현황판 실시간 레일에서 로컬 노드를 부를 이름입니다(문자열, 예 `"oci"`, 기본 `"local"`). 제어 문자와 예약 이름 `"local"`·`"auto"`는 거부합니다. `reload`로 바로 반영합니다. `healthTtlMs`(60000~86400000, 기본 600000)는 원격 호스트 경량 점검(omp·systemd-run·작업 디렉터리·프로필) 결과를 다시 쓰는 시간입니다. 점검이 실패한 호스트는 60초간 다시 묻지 않습니다. |
+| `dispatchHosts` | 아니요 | herdr가 필요합니다(`runtime: "ssh-omp"` 호스트만이면 `herdr` 없이도 가능). 원격 위임 대상. 예: `{"wsl": {"ssh": "wsl", "workDir": "/home/<user>/work", "herdrBin": "/home/<user>/.local/bin/herdr"}}`. `runtime`은 `"herdr"`(기본)·`"ssh-omp"`이고 `ompBin`·`memoryHigh`·`memoryMax`·`pool`·`repos`를 지원합니다. `memoryHigh`·`memoryMax`는 `ssh-omp` 워커 단위를 띄울 때 systemd-run 속성 `MemoryHigh=`·`MemoryMax=`로 넘기는 값(`<양의 정수>K|M|G`, 예 `"4G"`; 틀리면 `config_invalid`)이며 호스트 아래 값이 `pool.memoryHigh`·`pool.memoryMax`보다 우선합니다. `pool`은 `{"enabled": true, "weight": 10, "maxWorkers": 3, "minFreeMemGiB": 4, "minFreeDiskGiB": 10}` 모양이고 `enabled`(필수)가 `true`인 호스트만 자동 선택(`dispatchPool`) 후보이고, `weight`(정수 -100~100, 기본 0)는 점수(`여유 메모리 GiB×10 − 실행 중 워커×25 − (15분 부하/CPU 수)×15 + weight`)에 더합니다. 실행 중 워커가 `maxWorkers`(정수 1~32, 기본 3) 이상이거나 원격 여유 메모리·디스크가 `minFreeMemGiB`(정수 1~256, 기본 4)·`minFreeDiskGiB`(정수 1~1024, 기본 10)보다 적으면 제외하며, 범위 밖은 `config_invalid field=dispatchHosts.<호스트>.pool.<키>`입니다. `herdrBin`은 비대화형 ssh의 PATH에 herdr가 없을 때 쓸 절대경로입니다. `ompArgs`(문자열 배열, 예: `["--prewalk"]`)는 그 호스트 herdr 워커 omp에 덧붙으며(`herdr agent start … -- <인자>`) 그 호스트의 omp 설정으로 해석되므로(`--prewalk`면 그 호스트 smol 모델로 넘어감) 그 smol을 먼저 맞추고 켭니다(`workerOmpArgs`는 물려받지 않음). `ssh`는 공백·제어문자가 없고 `-`로 시작하지 않아야 하며(ssh 옵션 오인 방지) 어기면 `config_invalid field=dispatchHosts.<이름>.ssh`입니다. `branchRules`(배열)는 그 호스트 저장소 `[TASK]`의 브랜치 이름 규칙입니다. `{"repoPrefix": "/home/<user>/repo/", "exclude": ["/home/<user>/repo/personal"], "pattern": "^(feature/\\d{6}|hotfix/\\d{8})-[^\\s/]+$", "example": "feature/YYYYMM-기능명"}`. `repoPrefix`는 호스트의 절대경로 접두로 경로 경계에서 맞고(`/a/repo`는 `/a/repo-x`에 맞지 않음) 여럿이 맞으면 가장 긴 접두가 이기며, `exclude`(선택)는 규칙에서 뺄 저장소 절대경로입니다. 규칙이 맞는 저장소의 신규 `taskSpec`은 `branch`가 `pattern`에 맞아야 하고(없거나 어긋나면 승인 카드 전에 `example`과 함께 거부) 규칙이 없는 저장소는 `branch`를 생략하면 `task/<TASKID>`입니다. `base`(선택, 예 `"origin/master"`)는 그 저장소 `[TASK]` 워크트리가 갈라질 기준 ref 기본값입니다(`taskSpec.base`가 우선, 둘 다 없으면 메인 checkout의 `HEAD`). 빈 문자열·셸 메타문자·`..`·`@{`·`-` 시작 같은 안전하지 않은 값은 설정 로드 오류이고, 알 수 없는 키·상대경로·컴파일 안 되는 `pattern`은 `config_invalid field=dispatchHosts.<이름>.branchRules[n]…`입니다. `ompProfile`(영문·숫자·`._-`)은 그 호스트의 원격 omp 워커(`ssh-omp`·simple·QA 위임)가 쓸 프로필 이름입니다. 없으면 봇의 `ompProfile`, 그것도 없으면 원격 계정의 기본 에이전트 디렉터리(네이티브 프로필)입니다. 프로필이 호스트에 없으면 시작을 거부합니다(`omp sync` 필요). |
 | `recordsRepo` | 아니요 | `[TASK]` 4문서(`docs/tasks/<ID>/`)·계획 문서(`doc/plans/*.md`)·PR 반영 누출 검사 denylist(`release/denylist.txt`)를 코드 저장소 밖 별도 기록 저장소로 분리하는 절대경로(셸 특수문자·`..` 불가)입니다. 로컬 `[TASK]` 문서를 브랜치 대신 이 저장소에 커밋합니다(원격 호스트는 `dispatchHosts.<h>.recordsDir`). `reload`로 바로 반영 |
 | `workerOmpArgs` | 아니요 | 로컬 `[TASK]` 워커 omp에 덧붙이는 인자입니다. `["--prewalk"]`이면 워커가 기본 모델로 계획을 세우고 첫 edit/write부터 smol 모델로 넘어갑니다. `jabbu_dispatch` taskSpec 신규 시작과 재개 때 죽은 에이전트 재기동에 붙고, `omp -p` 단순 위임·원격 호스트(`dispatchHosts.<h>.ompArgs`를 씀)·대화 세션에는 붙지 않습니다. 문자열 배열이 아니거나 빈 문자열 원소가 있으면 `config_invalid field=workerOmpArgs`입니다 |
 | `idStart` | 아니요 | 정수 1~9000, 기본 1입니다. 그날 `[TASK]`·작업 레인 번호를 이 값부터 매기며(`T-<날짜>-101`, `L-<날짜>-101`) 그날 기존 최대 번호가 더 크면 최대+1입니다. 같은 기록 저장소·저장소를 쓰는 봇끼리 값을 달리하면 번호가 충돌하지 않습니다. `reload`로 바로 반영 |
@@ -178,11 +179,11 @@ Discord를 쓰지 않으면 이 절을 건너뜁니다. 나중에 채널을 끊�
 | `restartNotice` | 아니요 | `false`면 drain 재시작 알림을 보내지 않습니다(기본 `true`). [재시작과 drain](#재시작과-drain) 참고 |
 | `recallEnabled` | 아니요 | `false`면 새 턴 프롬프트에 지난 대화 회상을 붙이지 않습니다(기본 `true`). [대화](#대화)의 "지난 대화 회상" 참고 |
 | `costCap` | 아니요 | 비용 상한(omp 정가 환산, 실제 청구액 아님). `{"turnUsd": 20, "dailyUsd": 300}`처럼 양수만 받고 키가 없으면 그 상한은 꺼집니다. `turnUsd`에 닿으면 그 턴의 스레드에 경고를 한 번 올리고(턴은 계속되고 모니터 턴은 로그만) 3배를 넘으면 멈춥니다(창 안 하위 에이전트 비용과 자기 세션의 압축·확장 모델 호출 비용 포함). `dailyUsd`는 봇 시간대(`timezone`) 하루 합계(하위 에이전트 포함, omp가 턴 도중 죽은 턴도 한 번 포함)이고 넘으면 `cost_cap` 게이트가 열려 오너에게 알립니다(아무것도 멈추지 않고 자정에 닫힘). `reload`로 바로 반영 |
-| `turnTimeouts` | 아니요 | 첫 응답 대기 타임아웃 분리(A-1). `{"firstEventSeconds": 60, "monitorFirstEventAbortSeconds": 180}`처럼 초 단위이고 키가 없으면 기본값(각각 60초·180초)입니다. `firstEventSeconds`(10~600)는 턴 시작 뒤 첫 모델·도구 출력(`message_update`, 도구 실행 이벤트, 어시스턴트 `message_end`) 전까지의 침묵 한도로, 이 안에 `stall_alert`이 처음 울립니다(시작 프레임 `agent_start`·`turn_start`·`message_start`는 침묵 시계를 되감지 않음). `monitorFirstEventAbortSeconds`(30~1200)는 모니터 턴이 아무 출력 없이 이 시간을 넘기면 거는 조기 중단 한도입니다(기존 20분 누적 침묵 중단보다 먼저 세션 검증(probe) 뒤 중단). `!status`의 stall 표시와 `stall_alert`·`stall_escalated` 로그에 국면(`first_event`/`stream`)도 나옵니다. `reload`로 바로 반영 |
+| `turnTimeouts` | 아니요 | 첫 응답 대기 타임아웃 분리(A-1). `{"firstEventSeconds": 60, "monitorFirstEventAbortSeconds": 180}`처럼 초 단위이고 키가 없으면 기본값(각각 60초·180초)입니다. `firstEventSeconds`(10~600)는 턴 시작 뒤 첫 모델·도구 출력(`message_update`, 도구 실행 이벤트, 어시스턴트 `message_end`) 전까지의 침묵 한도로, 이 안에 `stall_alert`이 처음 울립니다(시작 프레임 `agent_start`·`turn_start`·`message_start`는 침묵 시계를 되감지 않음). `monitorFirstEventAbortSeconds`(30~1200)는 모니터 턴이 아무 출력 없이 이 시간을 넘기면 거는 조기 중단 한도입니다(기존 20분 누적 침묵 중단보다 먼저, 세션을 검증(probe)한 뒤 중단). `!status`의 stall 표시와 `stall_alert`·`stall_escalated` 로그에 국면(`first_event`/`stream`)도 나옵니다. `reload`로 바로 반영 |
 | `quotaGate` | 아니요 | 프로바이더별 쿼터 게이트. `{"holdPct": 95, "pollMinutes": 5, "providers": ["anthropic", "zai"], "mode": "hold"}`(모두 선택). `holdPct`는 1~100(기본 95), `pollMinutes`는 1~60(기본 5), `mode`는 `"hold"`(기본) 또는 `"warn"`(경보·스냅샷 기록 전용, 차단 안 함)입니다. `omp usage --json`을 주기적으로 조회해 기준치 이상인 프로바이더의 **새 작업 레인·`[TASK]` 시작만** 보류하고, 다른 프로바이더·기존 세션 재개·`force: true`는 통과합니다. 사용량이 내려가거나 초기화 시각이 지나면 자동 해제됩니다(실패 시 fail-open, `resetsAt`이 없으면 최대 5시간). `jabbu-pocket quota lift [provider]`로 수동 해제도 됩니다. 대화 턴이 공급자 한도 오류(`429` 등)로 실패해도 그 프로바이더 대기열을 보류하고, `omp usage --json`으로 실제 여유 회복이 확인되면 자동 재개합니다. `!model`로 다른 프로바이더 모델로 바꾸거나 `quota lift`를 써도 즉시 풀립니다. 사용률이 `holdPct` 아래여도 창 평균 속도로 초기화 전에 바닥날 한도는 창마다 한 번 알림 대상에 알립니다(`mode: "warn"`이면 막지 않고 알림만 받음). `reload`로 바로 반영 |
 | `morningBrief` | 아니요 | 정기 아침 브리핑(`{"cron": "0 9 * * *", "since": "24h", "channel": "<Discord 채널 id>"}`). 셋 다 선택이며 블록을 두면 켜집니다. 설정 시간대(`timezone`)의 cron 시각마다 [아침 브리핑](#아침-브리핑)과 같은 내용을 모델 턴 없이 `channel`로(없으면 `channels.discord.alertChannelId`, 그것도 없으면 오너 홈 대화로) 보냅니다. 끝난(done·cancelled) TASK에 남은 반영 상태는 결정 칸에 넣지 않습니다. `since`는 훑을 기간입니다(`30m`·`12h`·`2d`, 기본 `24h`). 재시작 없이 reload로 켜고 끄고 바꿉니다. |
 | `council` | 아니요 | `!council` 협의 설정. `{"models": ["anthropic/claude-sonnet-5", "openai/gpt-5"], "synthModel": "openai/gpt-5", "critiqueRounds": 1, "timeoutSec": 600}`. `models`는 필수이며 omp 모델 id 2~4개(중복 불가), `fallbacks`는 `{"참여 모델": "대체 모델"}`입니다. 그 모델의 독립 답변이 실패(한도 소진·시간 초과 등)하면 대체 모델로 한 번 다시 묻습니다(키는 `models` 안, 값은 `models` 밖). `synthModel`은 종합 모델(기본 `models[0]`, 그 모델이 실패해 대체됐으면 대체 모델), `critiqueRounds`는 `0`(비판 생략) 또는 `1`(기본), `timeoutSec`은 모델 호출 하나당 제한 10~3600초(기본 600)입니다. `reload`로 바로 반영 |
-| `wikiNotes` | 아니요 | 위키 세션 노트 통합 `{"client": "<위키 클라이언트 루트>", "agentDir": "<omp agent dir>", "repos": ["/절대경로/저장소", …]}`. `client`는 `integrations/omp/omp-wiki-session-note.py`를 담은 위키 클라이언트 루트, `agentDir`(생략하면 `~/.omp/agent`)는 `wiki-outbox/`에서 노트를 가져가는 위치입니다. `repos`가 있으면 그 저장소(같은 git 공통 디렉터리라 워크트리 포함) 작업의 노트만, 없거나 비면 모든 저장소의 노트를 씁니다. 노트는 [TASK]가 `done`이 될 때, 작업 레인이 반영할 때, 대화 턴 세 가지입니다. 대화 턴 노트는 대화 턴(레인·[TASK] 스레드 제외) 중 커밋한 턴과, 커밋이 없어도 정상 완료돼 답 본문(` ```card ` 펜스 제외)이 300자 이상인 턴(실패·중단 턴은 커밋이 있을 때만)을 채널 스레드·스레드 없는 채널·DM마다 하루치씩 모아 그날이 지난 뒤 첫 정리(약 1분 간격) 때 한 장으로 씁니다. 노트에는 턴마다 요청(최대 1,000자)과 답 본문(최대 6,000자, 넘으면 끝에 `…(잘림)`)을 비밀값을 가린 뒤 줄바꿈 그대로 넣고, 그 `#`·`##` 헤딩은 `###`로 낮춥니다(노트에 `## ` 헤딩 없음, 출처는 `### 출처`). 본문이 UTF-8 20,480바이트를 넘으면 턴 경계에서 `-2`, `-3` 후속 노트로 나눕니다. 태그는 `jabbu`·`session-log`·`turns`, project는 그날 첫 커밋 저장소 기준입니다(커밋이 없으면 기본값). 대화 턴의 커밋은 턴 앞뒤 `repos`(비면 `taskAutoLand.repos`) 저장소의 HEAD만 읽어 알아내므로 그 밖 저장소의 대화 커밋은 노트에 들어가지 않습니다. `"turns": false`면 대화 턴 노트만 끕니다(새 행을 모으지 않고 모아 둔 행도 쓰지 않으며 [TASK]·레인 노트는 씀). 노트는 `<agentDir>/wiki-outbox/<sourceId>.json`에 쓰고 `client`의 `integrations/omp/omp-wiki-session-note.py --sweep`을 분리 실행해 가져가게 합니다. [TASK]는 `done`이 되는 모든 경로에서 노트가 됩니다(코어의 반영, `tasks close --as done` 뒤 `tasks_sync`, 데몬이 꺼진 사이 닫힌 최근 3일치는 다음 기동 때). worktree·브랜치가 반영으로 지워지므로 내용(목표·수락기준별 결과·커밋·반영 결과)은 반영 시작 때 초안으로 DB(`wiki_notes`)에 모아 두고, 대화 턴 노트는 `wiki_turn_notes` 장부에 모읍니다. `cancelled`·`merged-not-pushed`·`discarded`와 모니터 턴은 보내지 않고, 쓰기·sweep 실행 실패는 `wiki_note_failed` 경고만 남깁니다. jabbu가 띄우는 [TASK] 워커는 `OMP_WIKI_NOTE_DISABLE=1`로 세션 노트를 끕니다(일반 `jabbu_dispatch` 실행은 그대로). `reload`로 바로 반영 |
+| `wikiNotes` | 아니요 | 위키 세션 노트 통합 `{"client": "<위키 클라이언트 루트>", "agentDir": "<omp agent dir>", "repos": ["/절대경로/저장소", …]}`. `client`는 `integrations/omp/omp-wiki-session-note.py`를 담은 위키 클라이언트 루트, `agentDir`(생략하면 `~/.omp/agent`)는 `wiki-outbox/`에서 노트를 가져가는 위치입니다. `repos`가 있으면 그 저장소(같은 git 공통 디렉터리라 워크트리 포함) 작업의 노트만, 없거나 비면 모든 저장소의 노트를 씁니다. 노트는 [TASK]가 `done`이 될 때, 작업 레인이 반영할 때, 대화 턴을 마칠 때 세 가지입니다. 대화 턴 노트는 대화 턴(레인·[TASK] 스레드 제외) 중 커밋한 턴과, 커밋이 없어도 정상 완료돼 답 본문(` ```card ` 펜스 제외)이 300자 이상인 턴(실패·중단 턴은 커밋이 있을 때만)을 채널 스레드·스레드 없는 채널·DM마다 하루치씩 모아 그날이 지난 뒤 첫 정리(약 1분 간격) 때 한 장으로 씁니다. 노트에는 턴마다 요청(최대 1,000자)과 답 본문(최대 6,000자, 넘으면 끝에 `…(잘림)`)을 비밀값을 가린 뒤 줄바꿈 그대로 넣고, 그 `#`·`##` 헤딩은 `###`로 낮춥니다(노트에 `## ` 헤딩 없음, 출처는 `### 출처`). 본문이 UTF-8 20,480바이트를 넘으면 턴 경계에서 `-2`, `-3` 후속 노트로 나눕니다. 태그는 `jabbu`·`session-log`·`turns`, project는 그날 첫 커밋 저장소 기준입니다(커밋이 없으면 기본값). 대화 턴의 커밋은 턴 앞뒤 `repos`(비면 `taskAutoLand.repos`) 저장소의 HEAD만 읽어 알아내므로 그 밖 저장소의 대화 커밋은 노트에 들어가지 않습니다. `"turns": false`면 대화 턴 노트만 끕니다(새 행을 모으지 않고 모아 둔 행도 쓰지 않으며 [TASK]·레인 노트는 씀). 노트는 `<agentDir>/wiki-outbox/<sourceId>.json`에 쓰고 `client`의 `integrations/omp/omp-wiki-session-note.py --sweep`을 분리 실행해 가져가게 합니다. [TASK]는 `done`이 되는 모든 경로에서 노트가 됩니다(코어의 반영, `tasks close --as done` 뒤 `tasks_sync`, 데몬이 꺼진 사이 닫힌 최근 3일치는 다음 기동 때). worktree·브랜치가 반영으로 지워지므로 내용(목표·수락기준별 결과·커밋·반영 결과)은 반영 시작 때 초안으로 DB(`wiki_notes`)에 모아 두고, 대화 턴 노트는 `wiki_turn_notes` 장부에 모읍니다. `cancelled`·`merged-not-pushed`·`discarded`와 모니터 턴은 보내지 않고, 쓰기·sweep 실행 실패는 `wiki_note_failed` 경고만 남깁니다. jabbu가 띄우는 [TASK] 워커는 `OMP_WIKI_NOTE_DISABLE=1`로 세션 노트를 끕니다(일반 `jabbu_dispatch` 실행은 그대로). `reload`로 바로 반영 |
 | `hostTools` | 아니요 | `{"extraForbiddenPaths": ["~/my-private", "/srv/keys"]}`. `discord_send_file`이 기본 금지 목록에 더해 올리지 않을 경로입니다(`~/…` 또는 절대경로, 문자열 배열). `reload`로 바로 반영. [보안 메모](#보안-메모) 참고 |
 | `dashboard` | 아니요 | `{"port": 7331, "bind": "127.0.0.1", "herdrWebUrl": "https://herdr.example.com/"}`. `jabbu-pocket dashboard` 현황판의 포트·주소이며 플래그 `--port`·`--bind`가 우선합니다. 포트 기본값이 없어 `--port`·`dashboard.port` 둘 다 없으면 dashboard가 usage를 내고 종료 코드 2로 실행을 거부합니다([현황판](#현황판) 참고). `bind`는 `127.0.0.1`(기본)·`::1`만 허용하고, 그 밖의 값이나 범위(1~65535) 밖 포트는 `config_invalid field=dashboard.…`입니다. `allowedHosts`(선택, 호스트 이름 문자열 배열, 포트·스킴 없이 예: `["jabbu.example.com"]`)는 `localhost`·`127.0.0.1`·`::1` 말고 현황판이 `Host` 헤더로 받아 줄 이름입니다. 터널이 공개 이름을 그대로 넘기면 넣어야 하고 목록 밖 `Host`는 421입니다(시작 때만 읽음). `usageLimits`(선택, `{omp?: [[argv…]…], agy?: [argv…], agyAccount?: [argv…], agyAccountsDir?: "/절대경로"}`)는 모델 한도 칩의 명령입니다(없으면 칩도 명령 실행도 없음, [현황판](#현황판) 참고). `peerHomes`(선택, `[{"name": "<한 단어, ':'·공백·20자 초과·중복 불가>", "home": "/절대경로", "ssh": "<alias|user@host>"}]`)는 같은 호스트의 다른 설치본이며 현황판이 그 모니터·피어 상태를 읽기 전용으로 보입니다. `ssh`를 넣으면 다른 호스트의 설치본으로, 봇 생존·디스코드 상태·24시간 턴 수·열린 알림·omp RPC 세션을 ssh 단발 프로브(20초 캐시)로 읽고 이 호스트의 파일시스템은 읽지 않습니다. `home`은 그 호스트에서의 절대경로(또는 `~/…`)이고, `ssh`는 `-`로 시작하지 않는 alias·`user@host`만 허용합니다(`config_invalid field=dashboard.peerHomes.<i>.ssh`). `channelNames`(선택, `{"<채널 ID>": "<표시 이름>"}` 매핑 객체, 키는 비지 않고 값은 공백이 아닌 40자 이하 문자열)는 현황판이 채널 ID 대신 표시할 이름입니다(시작 때만 읽음, 어기면 `config_invalid field=dashboard.channelNames`). `herdrWebUrl`(선택, http(s) 주소)은 에이전트 보드 카드 "herdr에서 답하기" 링크가 여는 herdr-web-ui 주소이며, 없으면 링크를 그리지 않습니다. `opsStatus`(선택, `{"command": ["ops-status", "--json"], "url": "https://hub.example.com/"}`)는 시스템 화면 "호스트 점검" 카드의 원천입니다. `command`는 빈 문자열 없는 문자열 배열(1개 이상), `url`(선택)은 http(s) 주소이고, 어긋나거나 모르는 키는 `config_invalid field=dashboard.opsStatus.<키>`입니다. 없으면 카드도 명령 실행도 없습니다. [현황판](#현황판)의 호스트 점검 참고 |
 | `maxBundleBytes` | 아니요 | `jabbu-pocket backup` 번들 소스 합계 상한(기본 512MB)이며 `sessions/`·`config.json`·`workspace/`·`scripts/`의 바이트 합이지 압축한 tar.gz 크기가 아닙니다. 1 이상의 정수여야 하고, 잘못된 값은 기본값 대신 config 검증(`config_invalid field=maxBundleBytes`)에서 실패해 backup뿐 아니라 다음 데몬 기동·`gc`도 실패합니다. `--max-bundle-bytes`를 주면 그 값이 우선하고 config 값은 읽지 않습니다. `gc`·`backup`이 실행할 때마다 읽으므로(CLI 전용) 바꾼 값은 다음 `backup` 실행부터 적용되고, 데몬의 첫 기동 백업(`boot_backup`)에는 재시작 뒤에야 반영됩니다 |
@@ -348,10 +349,10 @@ Install this repository (jabbu-pocket) into the systemd user session on this Lin
   - 스트림 프로토콜 오류(줄이 크기 한도 초과, `rpc_chunk` 순서·메타·base64 오류, stdout 읽기 예외)가 나면 진행 중인 턴은 `omp stream broken: <이유>` 오류로 끝나 실패 안내가 가고, 자식을 멈추므로 다음 메시지는 새 자식에서 시작합니다.
 - **답 전달**: 턴이 아직 돌고 있어도 끝맺은 답(stop)은 턴이 이어지는 순간(할 일 리마인더·rule-guards 이어 가기·끼워 넣은 메시지) 바로 그 스레드로 갑니다.
   - `wait` 호출과 같은 메시지에 쓴 20자 이상의 글(대기 중 상태, 끼워 넣은 질문의 답)도 그 순간 가며, 이런 중간 답은 ⏳ 상태 메시지를 끝내지 않습니다.
-  - 턴이 끝나면 이미 보낸 글을 뺀 나머지 답이 소요시간 푸터와 함께 가며 상태 메시지를 마무리합니다. 이미 보낸 글은 공백만 다르거나 거의 그대로 다시 쓴 글(공백을 정규화한 문자 바이그램 Dice 0.9 이상)입니다. 남은 답이 없으면 `✅ 위 답으로 마칩니다`로 대신합니다.
+  - 턴이 끝나면 이미 보낸 글을 뺀 나머지 답이 소요시간 푸터와 함께 가며 상태 메시지를 마무리합니다. 이미 보낸 글에는 공백만 다르거나 거의 그대로 다시 쓴 글(공백을 정규화한 문자 바이그램 Dice 0.9 이상)도 들어갑니다. 남은 답이 없으면 `✅ 위 답으로 마칩니다`로 대신합니다.
   - 남은 답이 여럿이면 시간순으로 빈 줄을 두고 한 답에 담되, 바로 앞 답을 거의 그대로 다시 쓴 답은 뒤 답 하나만 남깁니다.
   - 그 밖의 도구 호출 사이 텍스트는 보내지 않고, 모니터 답은 중간 전달 없이 마지막 답만 씁니다. `✅ 완료` 보고 사본과 끼워 넣은 다른 스레드 안내는 턴 전체 답으로 턴 종료 때 한 번만 만듭니다.
-- **답 보기 전에 보낸 메시지**: 끝맺은 답이 스레드에 오르기 전에 받은 메시지를 끼워 넣을 때는 같은 답이 두 번 나가지 않게 omp에 "직전 답은 이미 전달됐으니 다시 쓰지 말고 새 질문·지시·명령만 처리하라"는 한 줄을 앞에 붙입니다. 답이 오른 뒤 받은 메시지(곧바로 보낸 `취소해` 포함)에는 붙이지 않으며 장부의 메시지 원문에도 남기지 않습니다.
+- **답이 오르기 전에 받은 메시지**: 끝맺은 답이 스레드에 오르기 전에 받은 메시지를 끼워 넣을 때는 같은 답이 두 번 나가지 않게 omp에 "직전 답은 이미 전달됐으니 다시 쓰지 말고 새 질문·지시·명령만 처리하라"는 한 줄을 앞에 붙입니다. 답이 오른 뒤 받은 메시지(곧바로 보낸 `취소해` 포함)에는 붙이지 않으며 장부의 메시지 원문에도 남기지 않습니다.
 - **메시지 모양**: 답은 Discord 글로 보냅니다.
   - 2000자를 넘으면 코드블록이 갈라지지 않게 나눠 보냅니다. 코드블록 밖의 마크다운 표(양끝 `|` 없는 표 포함)는 모바일 가독성을 위해 행별 stacked Markdown(`**첫열**: 값` / `- 열: 값`)으로 펼쳐 보냅니다. 표 칸 안의 백틱 코드는 `|`가 있어도 한 칸으로 두고, 3개 이상 연속 백틱은 코드 펜스로 오인되지 않게 무력화합니다(코드블록 안의 표는 원문 유지).
   - 재전송된 답은 첫 글 앞에 `(중복 가능: 재전송)`이 붙고, 파트마다 같은 논스(`enforce_nonce`)를 실어 Discord가 짧은 창 안의 중복 게시를 걸러 주기를 바랍니다(보장은 아니라 표시는 남음).
@@ -382,11 +383,11 @@ Install this repository (jabbu-pocket) into the systemd user session on this Lin
   - 대화: `idleTimeoutMinutes`(기본 30분)가 지난 뒤 컨텍스트 50%↑·omp 실행 파일 변경·호스트 압박일 때만 내립니다. 레인: 30분 뒤 바로 내립니다. 모니터: 일이 끝나고 2분 뒤 내립니다.
 - **인용은 자료**: 전달·인용된 글은 읽을 자료로만 취급하고 지시로 실행하지 않습니다. 답장(인용)으로 보낸 `!` 명령은 `!followup`만 인용을 붙여 받고, 나머지(`!queue drop 1`·`!model`·`!compact` 등)는 인용 없이 보낸 것과 같은 인자로 처리합니다.
 - **스레드 맥락(봇 글이 루트인 스레드)**: 오너가 이 봇이 올린 글(⏰ 모니터 글 포함)의 스레드에 처음 답하면 루트 글 하나를 읽어 `[스레드 맥락 …]` 블록으로 프롬프트 앞에 붙입니다(그 스레드의 앞선 오너·피어 글이 장부에 없을 때만, DM·채널 공통).
-  - 그 답이 진행 중인 턴에 끼워 넣어질(steer) 때도 같은 블록이 앞에 붙고, 같은 스레드의 두 번째 답부터와 오너가 연 스레드(루트가 오너 글)에는 붙지 않습니다. 루트 글은 비밀 가리기와 인젝션 경고 검사를 거칩니다.
+  - 그 답을 진행 중인 턴에 끼워 넣을(steer) 때도 같은 블록이 앞에 붙고, 같은 스레드의 두 번째 답부터와 오너가 연 스레드(루트가 오너 글)에는 붙지 않습니다. 루트 글은 비밀 가리기와 인젝션 경고 검사를 거칩니다.
   - [피어 봇](#피어-봇) 입력에는 매번 루트와 이 봇이 그 스레드에 마지막으로 올린 글 이후의 다른 사람·봇 글이 인용 펜스 안에 붙습니다(한도는 피어 봇 절).
   - 루트 글을 읽지 못하거나 10초 안에 끝나지 않으면 맥락 없이 본문만 전달하고 `thread_context_failed`를 로그에 남깁니다.
 - **지난 대화 회상**: 새 턴을 여는 오너 메시지가 과거를 가리키면("저번에", "아까", "어제", "전에 말한", "last time" 등) 같은 대화 공간의 최근 90일 장부에서 관련 대목을 찾아 붙입니다.
-  - 대화 공간은 DM이면 그 DM, 채널이면 그 채널의 모든 스레드이며, 지금 스레드·다른 채널·DM·명령과 실패·끼워넣기 알림은 쓰지 않습니다.
+  - 대화 공간은 DM이면 그 DM, 채널이면 그 채널의 모든 스레드이며, 지금 스레드·다른 채널·DM·명령과 실패·끼워 넣기 알림은 쓰지 않습니다.
   - 최대 3개(1200바이트까지)를 날짜·스레드와 함께 프롬프트 앞에 `[이전 대화 회상 …]` 블록으로 붙이고, 못 찾으면 "찾지 못했다"는 한 줄이 붙습니다.
   - 과거를 가리키지 않아도 새 세션의 첫 턴에는 드문 단어가 2개 이상 겹치는 대목만 붙고, 진행 중인 턴에 끼워 넣는 메시지에는 붙지 않습니다.
   - 붙을 때마다 로그에 `recall_injected origin=… trigger=past|fresh hits=… bytes=…`가 남고, config `recallEnabled: false`로 끕니다.
@@ -413,7 +414,7 @@ Install this repository (jabbu-pocket) into the systemd user session on this Lin
 | `!handoff [메모]` | 쉬는 동안 모델 턴 없이 세션을 새 세대로 인계합니다. 이전 세대의 최근 대화와 선택 인계 메모를 장부에 남기고, 다음 메시지가 여는 새 세션의 첫 턴에 인계 맥락으로 실어 이어갑니다(재시작 뒤에도 유지, `!new`·`!resume` 시 폐기) |
 | `!resume` | 이 대화방의 저장된 세션 목록(최근 10개)을 보여 줍니다 |
 | `!resume <번호\|세션 ID 앞 4자 이상>` | 그 세션을 이어갑니다. 대기 중이던 메시지는 버려지고, 이후 대화는 그 세션에 쌓입니다 |
-| `!queue` | 진행 중인 작업과 대기열(끼워넣기 대기, 다음 작업)을 번호와 함께 보여 줍니다. 친 대화방의 것만 보입니다 |
+| `!queue` | 진행 중인 작업과 대기열(끼워 넣기 대기, 다음 작업)을 번호와 함께 보여 줍니다. 친 대화방의 것만 보입니다 |
 | `!queue drop <번호>` | 대기열에서 그 번호의 항목 하나만 취소합니다. 그 스레드의 ⏳ 상태 메시지는 `🚫 취소됨`으로 마무리됩니다 |
 | `!queue close <번호>` · `!queue retry <번호>` | 진행 중인 턴에 끼워 넣다가 전달됐는지 알 수 없게 된 메시지는 `!queue`의 `⚠ 전달 불확실` 구역에 남고 자동으로 다시 보내지 않습니다(세션 저널로 도구 호출 전에 실패한 것이 증명된 건은 재전송 없이 안전 종료해 남기지 않습니다). `close`는 다시 보내지 않고 닫고, `retry`는 한 번 다시 보냅니다(이미 처리됐다면 답이 두 번 나올 수 있습니다) |
 | `!usage` | 턴을 쓰지 않고 이 대화와 전체(보관 중인 omp 세션 파일)의 모델 호출 수·입력·출력·캐시 읽기 비율·비용을 답합니다. gc로 지운 옛 세션은 빠지고, `agent`가 `"agy"`면 집계하지 않습니다 |
@@ -458,7 +459,7 @@ config `model`이 비어 있거나 없는 모델이면 바꾸지 못하고 `mode
 
 - **카드 모양**: `🔐 승인 요청` 제목, 요약, `할 일`/`이유`/`영향`/`되돌리기` 칸(비어 있는 칸은 생략), 버튼 순서로 보입니다.
   - 버튼 아래에 마감 시각이 보입니다. 30분 안에 버튼이나 카드 스레드 답장이 없으면 거부로 처리됩니다.
-  - 결정 뒤에는 제목과 칸이 남고, 버튼 자리에 `✅ 승인됨 · HH:MM` 같은 결과 한 줄이 남습니다. 알림 미리보기 텍스트는 예전처럼 요약과 `• 라벨: 값` 줄 전체입니다.
+  - 결정 뒤에는 제목과 칸이 남고, 버튼 자리에 `✅ 승인됨 · HH:MM` 같은 결과 한 줄이 남습니다. 알림 미리보기 텍스트는 요약과 `• 라벨: 값` 줄 전체입니다.
 - **외부 공개 카드**: 도구 인자 `external`(어디에 누구에게 공개되는지)을 채우면 제목이 `🌐 외부 공개 승인 요청`이 되고 `🌐 외부 공개` 칸이 붙습니다.
   - `external`을 비워도 `action`이나 요약에 GitHub에 쓰는 `gh` 명령이 있으면 같은 카드로 띄웁니다. 대상은 issue·pr 작성·댓글·머지, release·gist·repo 작성, 쓰기 메서드의 `gh api`입니다. 이때 봇이 `GitHub에 게시합니다. 공개 저장소면 누구나 봅니다(감지: …)`를 채웁니다.
 - **승인 대기 기록**: 대기 중인 승인은 SQLite `approvals` 장부에 영속 기록됩니다.
@@ -467,7 +468,7 @@ config `model`이 비어 있거나 없는 모델이면 바꾸지 못하고 `mode
 - **`channels.discord.escalationChannelId`**: 지정하면 카드(정본)가 그 채널 최상위에 올라갑니다. 요약 첫 줄에 오너 멘션이 붙고, 끝 줄에 `요청 위치` 링크가 붙습니다. 지정하지 않으면 요청한 대화에 올라갑니다.
   - 요청한 대화가 스레드(채널 스레드·DM 스레드)면 그 스레드에도 같은 제목·칸·버튼의 사본 카드가 뜹니다. 사본에는 오너 멘션이 없고, 회색 줄에 `버튼으로 답해 주세요` 안내와 정본 카드 링크가 붙습니다.
   - 어느 쪽 버튼을 눌러도 결정은 한 번이고, 두 카드가 같은 결과 줄로 바뀝니다. 사본 카드에 단 답글은 그 스레드의 일반 글이라 승인으로 세지 않습니다.
-  - 사본을 올리지 못했거나 요청이 스레드가 아니면(채널 최상위) 지금처럼 안내 한 줄만 남습니다.
+  - 사본을 올리지 못했거나 요청이 스레드가 아니면(채널 최상위) 안내 한 줄만 남습니다.
 - **`다시 요청`**: 시간 초과로 끝나거나 데몬 재시작으로 만료된 카드 중 요청한 스레드가 있는 것은 정본·사본 모두에 `다시 요청` 버튼 하나가 남습니다.
   - 누르면 요청한 스레드에 `🔘 다시 요청 (버튼)` 표시 글과 오너 글 `다시 요청: <요약 첫 줄>`이 들어가 새 턴이 열립니다. 에이전트가 같은 요청을 다시 올리면 새 카드가 뜨고, 버튼이 승인을 대신하지는 않습니다.
   - 두 카드는 `▶ 다시 요청됨 · HH:MM`으로 바뀌고, 같은 카드를 두 번 눌러도 한 번만 들어갑니다. 넣지 못하면 카드에 `⚠️ 다시 요청을 넣지 못함`이 남으니 스레드에 직접 다시 요청합니다.
@@ -531,7 +532,7 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)을 띄우�
   `jabbu-pocket doctor`는 `souls/`에 위 네 이름 아닌 파일이 있으면 `unknown role`(붙지 않는 파일), 역할 파일이 4KB의 90%를 넘기면 다른 주입 파일처럼 경고합니다. `workspace/` 전체(`souls/`·`context-map.md` 포함)가 [백업](#백업) 번들에 포함됩니다.
 - **캐시 고정**: 세 파일을 고쳐도 캐시가 살아 있는 대화는 깨지 않습니다(시스템 프롬프트가 한 글자라도 바뀌면 대화 전체를 캐시에 다시 써야 하므로).
   - 대화(오리진의 epoch)마다 안전 바닥글의 고정 부분과 세 파일 내용을 세션 디렉터리 `pinned-owner-docs.txt`(권한 0600)에 고정하고, 같은 epoch의 다음 자식(재시작·유휴 해제 뒤)도 이를 씁니다.
-  - 고친 내용은 그 대화의 마지막 모델 호출이 공급자 캐시 수명(Anthropic 1시간)보다 오래됐거나, `!new`로 새 epoch를 열었거나, 처음 띄울 때 들어갑니다. 마지막 호출 시각은 omp 세션 파일 끝에서 읽고, 모르면(세션 파일 없음, 캐시 수명 모르는 공급자, agy 드라이버) 고정 없이 매번 새로 읽습니다.
+  - 고친 내용은 그 대화의 마지막 모델 호출이 공급자 캐시 수명(Anthropic 1시간)보다 오래됐을 때, `!new`로 새 epoch를 열 때, 처음 띄울 때 들어갑니다. 마지막 호출 시각은 omp 세션 파일 끝에서 읽고, 모르면(세션 파일 없음, 캐시 수명 모르는 공급자, agy 드라이버) 고정 없이 매번 새로 읽습니다.
   - 고정본이 깨졌거나 읽을 수 없으면 새로 읽은 내용으로 띄우고 `pinned_owner_docs_unusable`을 로그에 남깁니다. 그래서 배포로 바닥글 문구가 바뀌어도 캐시가 산 대화에는 최대 캐시 수명만큼 늦게 들어갑니다.
   - 바닥글 중 대화마다 바뀌는 줄(피어 봇 목록·피어 글로 줄어든 도구 안내·레인 채널 없음 안내·자동 후속 줄)은 고정하지 않고 `## 이 대화 / This conversation` 아래 맨 뒤에 매번 새로 붙여 앞부분 캐시는 삽니다. 작업 레인·스킬 리뷰 세션은 고정본 없이 바닥글을 매번 새로 만듭니다.
   - 고정 파일은 데몬 메모리에만 있는 임의 키로 서명(HMAC)하므로 자식이 파일과 해시를 바꿔도 다음 스폰은 그 내용을 쓰지 않고 새로 만듭니다. 데몬 재시작으로 키가 바뀌면 각 대화의 첫 스폰은 파일을 새로 씁니다.
@@ -540,7 +541,7 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)을 띄우�
   - 재시작 뒤 캐시 미스(`cache_miss reason=child_restart`)가 jabbu-pocket 변경 탓인지 omp(스킬 목록·RULES·확장) 탓인지는 같은 오리진의 앞뒤 줄을 비교해 가립니다.
 - `owner.md`에는 오너만 있는 채널에 그대로 보여도 괜찮은 내용만 씁니다. 피어 봇이 든 세션에도 실려 다른 봇이나 인용 글이 채널에 옮기게 할 수 있습니다.
 - **답변 형식 규율**: 대화 세션(`discord/*`: DM·채널·스레드)에 실립니다.
-  - 첫 줄은 결론 한 문장, 길이는 질문 무게에 맞춥니다. 끝난 일은 `바뀐 것`·`확인한 것`·`남은 것`만.
+  - 첫 줄은 결론 한 문장, 길이는 질문 무게에 맞춥니다. 끝난 일은 `바뀐 것`·`확인한 것`·`남은 것`만 씁니다.
   - 근거는 항목 아래 줄 맨 앞 `-# ` 작은 글씨 한 줄, 복사할 명령·ID·전달용 문장은 `copy` 코드 펜스에 담습니다.
   - 15줄을 넘을 분석·긴 표는 파일로 올려(호스트 도구 없으면 `jabbu-pocket upload`로 올려 디스코드 링크 안내) 본문엔 결론과 핵심만 둡니다.
   - 결정 요청은 `ask`가 되는 세션이면 `ask` 버튼 카드 하나로, 아니면 루트 `tone`(`ok`·`warn`·`danger`)을 넣은 `card` 코드 펜스 결정 카드(제목=질문, `✅ 추천`·`선택지`)로 묻습니다.
@@ -571,10 +572,10 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)을 띄우�
 새로 설치해 `<jabbu 홈>/workspace/owner.md`(오너 관찰지)가 없거나 공백뿐인 봇은 첫 대화에서 온보딩을 하고, 내용이 있는 기존 봇은 바뀌지 않습니다.
 
 - **흐름**: 봇이 먼저 인사하고 `jabbu_onboarding` `start`를 부른 뒤 왜 읽는지 밝힌 동의 질문 하나를 `ask` 버튼 질문 카드(네·아니요, 추천 아니요)로 묻습니다.
-  - 오너가 직접 확정하기 전에는 아무것도 읽지 않고, 시간 초과 자동 선택은 답이 아니어서 다시 묻습니다. "아니오"는 저장되어 오너가 먼저 꺼내기 전에는 다시 묻지 않습니다.
+  - 오너가 직접 확정하기 전에는 아무것도 읽지 않고, 시간 초과 자동 선택은 답이 아니어서 다시 묻습니다. "아니요"는 저장되어 오너가 먼저 꺼내기 전에는 다시 묻지 않습니다.
   - "네"면 도구(메일·캘린더 등)마다 `ask` 버튼(허용·거절, 추천 거절)으로 따로 묻고 `tool`로 기록합니다.
   - 끝나면 `finish`가 요약(2,000자 이하)을 관찰지 끝에 `## 온보딩 요약 (YYYY-MM-DD)` 절로 덧붙이고(파일이 없으면 0600으로 생성), 결과가 16KB를 넘거나 관찰지가 심링크·일반 파일이 아니면 거부하며 상태는 진행 중으로 남습니다.
-- **오너 글 증거**: `consent`·`tool`의 `message`는 온보딩을 연 뒤 그 대화에서 오너가 실제로 보낸 글 원문이거나, 오너가 `ask` 카드에서 직접 확정한 선택지 이름(버튼·카드 답글·번호 답장, 여러 질문 카드의 `1. ` 접두는 뗌)이어야 합니다. 이름은 정확히 같아야 하고(일부만 같으면 거부) 기록 한 번에 한 번만 쓰이며 재시작하면 사라집니다. 피어 봇 글, 지어낸 문구, 질문 카드의 시간 초과 자동 선택(다중 질문 부분 마감 포함)은 받지 않습니다. 이미 끝났거나 관찰지가 있는 봇에서 다시 열려면 `start`에 `reopen: true`와 오너의 최근 글 원문 `message`가 필요합니다(모델 혼자서는 시작 불가).
+- **오너 글 증거**: `consent`·`tool`의 `message`는 온보딩을 연 뒤 그 대화에서 오너가 실제로 보낸 글 원문이거나, 오너가 `ask` 카드에서 직접 확정한 선택지 이름(버튼·카드 답글·번호 답장, 여러 질문 카드의 `1. ` 접두는 뗌)이어야 합니다. 이름은 정확히 같아야 하고(일부만 같으면 거부) 기록 하나에 한 번만 쓰이며 재시작하면 사라집니다. 피어 봇 글, 지어낸 문구, 질문 카드의 시간 초과 자동 선택(다중 질문 부분 마감 포함)은 받지 않습니다. 이미 끝났거나 관찰지가 있는 봇에서 다시 열려면 `start`에 `reopen: true`와 오너의 최근 글 원문 `message`가 필요합니다(모델 혼자서는 시작 불가).
 - **읽기 전용**: 진행 중에는 데몬이 `jabbu_dispatch`·`jabbu_work_start`·`jabbu_board_post`·`jabbu_monitor_add`·`jabbu_monitor_remove`·`discord_send_file` 호출을 거부하고(`host_tool_denied_onboarding` 로그) 호출마다 상태를 다시 읽습니다.
   - 오너에게 가는 일반 답장, `jabbu_onboarding`, 승인·질문 카드는 막지 않습니다. 상태 값이 깨졌으면 진행 중으로 보고(`onboarding_state_unreadable` 경고) 이 도구들을 거부하며 상태를 덮어쓰지 않습니다.
   - 한계: omp 내장 도구(bash·edit 등)는 막지 못해 프롬프트 줄(`onboarding` 동적 줄)로만 읽기 전용을 지시합니다.
@@ -628,7 +629,7 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)을 띄우�
 - **설정**: 선택으로 `"runtime": {"gjc": {...}}`와 `"model": "gjc/<provider>/<id>"`를 더합니다. 모델 ID는 `gjc models`의 "selected" 열 그대로(예: `gjc/openrouter/deepseek/deepseek-chat`)이며 `doctor`가 그 목록에 있는지도 점검합니다.
 - **세션 수명**: 세션은 그 대화의 드라이버와 함께 삽니다.
   - 자식이 멈추면(유휴 정지·재시작) 그 세션의 호스트 프로세스만 끝내고(공유 브로커·데몬은 그대로) 다음 턴에 새 세션을 엽니다.
-  - gjc는 master 권한 없는 호출자가 멈춘 세션을 되살리지 못하게 해(`session.resume` → `authorization_denied`) 이전 세션을 이어가지 못하므로, 새 세션의 첫 프롬프트에 그 대화의 회전 요약(최근 질문·답과 스레드 머리)을 실어 보냅니다.
+  - gjc는 master 권한 없는 호출자가 멈춘 세션을 되살리지 못하게 막아(`session.resume` → `authorization_denied`) 이전 세션을 이어가지 못합니다. 그래서 새 세션의 첫 프롬프트에 그 대화의 회전 요약(최근 질문·답과 스레드 머리)을 실어 보냅니다.
   - `!new`는 요약 없이 깨끗한 세션을 열고, `!resume`으로 옛 gjc 세션은 열 수 없습니다.
 - **호스트 도구**: `jabbu_*` 도구는 데몬의 루프백 MCP 서버로 노출되어 세션 생성 때 `mcpServers`(엔드포인트와 1회용 Bearer 토큰)로 넘기고, 토큰은 자식이 멈추면 폐기됩니다.
 - **메모리**: 세션 호스트(`session-host-internal`)는 세션당 약 530~740MB를 써서 `idleKeepResident`는 gjc에서 기본 꺼져 있습니다.
@@ -665,7 +666,7 @@ omp 에이전트와의 차이:
   - `!model`은 지금 세션이 내놓는 `model` 값 그대로의 `agy/<id>`만 받습니다(접미사 붙은 id는 config에서만 풀어 줌).
   - `!thinking`은 `low|medium|high|xhigh` 중 그 모델의 `thought_level`이 내놓는 값만 받습니다.
   - `thought_level`이 없는 모델(오케스트레이터 등)은 thinking 없이 돌고 config의 thinking은 무시하며 로그 `agy.acp.thinking_unsupported`를 남깁니다. config의 모델·thinking을 agy가 받지 않으면 자식 시작이 실패합니다.
-- **끼워넣기·중단**: 작업 중 보낸 메시지는 현재 답이 끝난 뒤 같은 턴의 다음 `session/prompt`로 보냅니다.
+- **끼워 넣기·중단**: 작업 중 보낸 메시지는 현재 답이 끝난 뒤 같은 턴의 다음 `session/prompt`로 보냅니다.
   - 그 메시지를 agy에 보내지 못하면 agy가 돌려준 오류 문구가 그대로 턴 오류가 되어 실패하고, 첫 답이 실패해 쌓인 메시지를 보내지 못하면 실패 알림에 `steer N건 미전달`이 붙습니다.
   - 중단은 `session/cancel`을 보내고, agy가 그 답을 `cancelled`로 마감하면 자식은 그대로 삽니다. 5초 안에 답이 없으면 자식 프로세스 그룹을 끊고 다음 메시지에서 같은 세션으로 다시 띄웁니다.
 - **자식 교체**: `!new`·`!resume`처럼 자식을 다시 띄우는 명령은 이전 agy 프로세스가 끝나기를 기다렸다 새로 띄워 두 프로세스가 같은 세션을 동시에 열지 않게 하고, 그때 돌던 턴은 중단(`agy restarted (<사유>)`)으로 마감됩니다.
@@ -725,7 +726,7 @@ Discord에서 오너 한 명의 DM·서버 채널 대화를 받습니다 (`init 
   - 대화 스레드 안에서 요청했고 그 스레드를 쓰는 열린 레인이 없으면, 새 루트를 올리지 않고 그 대화 스레드를 레인 스레드로 씁니다.
   - `laneChannelId`가 없으면 DM 세션에는 `jabbu_work_start`가 없고, 프롬프트와 `작업: …` 답이 이 설정을 안내합니다.
   - 레인 세션은 `discord_send_file`로 레인 스레드에 파일을 올립니다.
-- **inject**: `jabbu-pocket inject --origin discord/dm/<ID>|discord/ch/<ID> --as-owner --text …`가 그 대화에 `🧪 inject` 마커를 올리고 오너 글로 접수합니다(DM의 `--thread <메시지 ID>`는 그 메시지에 대한 답장, DM 대화로 접수). Discord 세션도 긴 작업의 자동 후속(`[자동 후속]`)에 이것을 씁니다.
+- **inject**: `jabbu-pocket inject --origin discord/dm/<ID>|discord/ch/<ID> --as-owner --text …`가 그 대화에 `🧪 inject` 마커를 올리고 오너 글로 접수합니다(DM의 `--thread <메시지 ID>`는 그 메시지에 대한 답장, DM 대화로 접수). Discord 세션도 긴 작업의 자동 후속(`[자동 후속]`)에 `inject`를 씁니다.
 - **upload**: `jabbu-pocket upload --origin <origin> --path <파일> [--thread <ts>] [--title <t>] [--comment <t>] [--json]`이 비밀 경로·토큰 검사를 통과한 파일을 대화 스레드로 올리고 메시지 URL(`https://discord.com/channels/...`)을 출력합니다(호스트 도구가 없는 `agent: "agy"` 봇도 사용).
 - **로그·승인 채널**: 동작은 위 표와 [승인](#승인)(Discord 오너 멘션·`요청 위치` 링크)을 따르고, 둘 다 없으면 사본은 없고 카드는 요청한 대화에 뜹니다. 자세한 건 [Discord 봇 만들기](discord.md) 5절입니다.
 - **알림이 가는 곳**: 데몬 수준 알림(게이트·한도·재시작)은 오너의 가장 최근 1:1 대화로 가고 `!home`으로 바꿀 수 있습니다. 피어 봇도 지원합니다(`channels.discord.peerBots` — [Discord 봇 만들기](discord.md) 7절).
@@ -846,7 +847,7 @@ herdr 없이도 데몬·대화·모니터·백업, `jabbu_dispatch` simple(`omp 
     - spec.md 수락기준이 등록 스냅샷과 같음.
     - 모든 AC가 `[x]`.
     - outcome.md에 AC마다 commit/test 증거가 있음.
-    - 모든 commit이 그 task 브랜치에서 4문서 커밋(`docs(task): <ID> 4문서`) 이후 만든 것입니다(main에 이미 있던 커밋·다른 브랜치 커밋·4문서 커밋 자체는 불인정).
+    - 모든 commit이 그 task 브랜치에서 4문서 커밋(`docs(task): <ID> 4문서`) 이후 만든 것임(main에 이미 있던 커밋·다른 브랜치 커밋·4문서 커밋 자체는 불인정).
     - PROGRESS `status`가 blocked 아님.
   - PROGRESS의 `review`·`done`이나 "완료" 문구는 판정에 쓰지 않습니다. 도달하면 🔍로 바꾸고 스레드에 "Outcome 도달"을 한 번 올립니다(리뷰 자격일 뿐 완료가 아님).
 - 스윕은 나머지 조건이 모두 맞을 때 task 브랜치 4문서 커밋 이후 diff(`--unified=0`)를 레인과 같은 무결성 분류기로 봅니다.
@@ -866,7 +867,7 @@ herdr 없이도 데몬·대화·모니터·백업, `jabbu_dispatch` simple(`omp 
   - 막힌 TASK의 `[check: …]`가 모두 통과하면 워커에게 "검사 통과" 프롬프트를 보냅니다. 동결·멈춤 중에는 보내지도 기록하지도 않고(스윕 동작 `checks pass while blocked, held (frozen|paused)`), 해제 뒤 첫 스윕에서 같은 HEAD로 한 번 보냅니다.
 - Outcome 도달 알림은 첫 줄(제목·AC n/m·오너 멘션) 뒤에 다음 순서로 이어집니다.
   1. outcome.md 맨 위 `## 요약`의 한국어 2~3줄(무엇이 바뀌었나·검증 결과·스펙 밖 예외)을 `• `로 최대 3줄(줄마다 200자) 싣습니다. 요약이 없거나 비었으면 `⚠️ 요약 없음 — docs/tasks/<ID>/outcome.md를 직접 봐 주세요.` 한 줄을 싣습니다(요약 유무는 판정에 쓰지 않음).
-  2. 두 기준 이상이 같은 커밋 증거만 댔으면 `⚠️ 증거 약함: …`을 싣습니다(커밋이 기준을 채우는지는 판정하지 않음).
+  2. 두 수락기준 이상이 같은 커밋 증거만 댔으면 `⚠️ 증거 약함: …`을 싣습니다(커밋이 기준을 채우는지는 판정하지 않음).
   3. `*질문*`(머지 여부)
   4. `*답하는 법*`
   5. `*근거*`(`docs/tasks/<ID>/outcome.md`와 `git -C <worktree> log --oneline main..<branch>`)
@@ -880,7 +881,7 @@ herdr 없이도 데몬·대화·모니터·백업, `jabbu_dispatch` simple(`omp 
     - 에이전트 없음 `👻`·워커 대기 `⏸`·nudge 상한 `🔁` 카드
   - Outcome 도달과 리뷰 대기 카드에는 `머지` 버튼(primary)과 `머지 = close → ff merge → push → 정리 · 재시작은 포함 안 됨` 줄이 붙습니다.
   - 버튼 한 번은 그 스레드에 "머지해"라고 답한 것과 같습니다.
-    - 봇이 `🔘 머지 (버튼)` 표시 글을 올리고 오너 글 `머지해`를 넣으면 그 스레드 세션이 지금처럼 오너 승인 규칙대로 close·머지·push를 합니다(새 권한 없음). 카드는 버튼이 빠지고 `▶ 머지 요청됨 · HH:MM`(봇 시간대)으로 바뀝니다.
+    - 봇이 `🔘 머지 (버튼)` 표시 글을 올리고 오너 글 `머지해`를 넣으면 그 스레드 세션이 오너 승인 규칙대로 close·머지·push를 합니다(새 권한 없음). 카드는 버튼이 빠지고 `▶ 머지 요청됨 · HH:MM`(봇 시간대)으로 바뀝니다.
   - 예외 처리:
     - 같은 카드를 다시 누르면 아무것도 하지 않습니다(`task_merge_ignored reason=duplicate`). review가 아닌 작업·없는 작업은 `task_merge_ignored`를 남기고 카드에 이유를 적습니다.
     - 스레드에 넣지 못하면 `task_merge_inject_rejected`를 남기고 카드가 `⚠️ 머지 요청을 넣지 못함 — 스레드에 "머지해"라고 답해 주세요`로 바뀝니다. 오너가 아닌 사용자의 클릭은 다른 버튼처럼 거부됩니다.
@@ -1006,7 +1007,7 @@ push가 거부되면 머지·`done`은 그대로 두고 "손으로 push" 경고 
 - 분리된 worktree(클레임 커밋을 detached로 복사)에서 `omp -p --model <model>`가 `--config <overlay>`로 한 번 실행됩니다. 그 커밋의 `PASS` 영수증이 있어야 묻지 않고 머지합니다.
 - `overlay`는 존재하는 절대경로 파일이어야 합니다. `model`·`timeoutMs` 제약은 `review`와 같습니다(아래).
 - `FAIL`·시간 초과는 `자동 머지 안 함` 카드로 갑니다.
-- 주의: `qa.overlay`가 다른 설치본 홈의 파일을 가리키면 그 홈이 옮겨지거나 지워지면 이쪽 config 로드·apply도 막힙니다(`config_invalid field=taskAutoLand.qa.overlay`).
+- 주의: `qa.overlay`가 다른 설치본 홈의 파일이면 그 홈을 옮기거나 지울 때 이쪽 config 로드·apply도 막힙니다(`config_invalid field=taskAutoLand.qa.overlay`).
 
 ```json
 "taskAutoLand": { "repos": ["/home/me/work/jabbu"], "maxRisk": "L2", "review": { "model": "anthropic/claude-sonnet-5-5:medium", "timeoutMs": 600000 } }
@@ -1035,7 +1036,7 @@ push가 거부되면 머지·`done`은 그대로 두고 "손으로 push" 경고 
   - `--config <overlay>`(`.omp.yml`, 0600)를 받습니다. 디스커버리 공급자 전부 끔·프로젝트 MCP 끔·autolearn 끔·memory off입니다. `--no-extensions --no-skills --no-rules --no-context-files`도 받습니다.
   - 그래서 worktree의 `.omp/extensions`·`.mcp.json`·`AGENTS.md`·`SYSTEM.md`·`.env`는 리뷰어의 설정·확장·지시·환경이 되지 않고, worktree 파일은 절대경로 read·grep·glob으로만 읽힙니다.
   - overlay와 빈 디렉터리는 리뷰가 어떻게 끝나든 지워집니다.
-- 남는 한계: 위 격리의 목표는 그 경로를 막는 것입니다.
+- 남는 한계: 위 격리는 worktree 쪽 설정·확장·지시 경로를 막는 것이 목표입니다.
   - 리뷰어가 `read`로 worktree 밖 시스템 파일(데몬 OS 사용자가 읽을 수 있는 모든 파일)을 조회하는 위험은 완전히 막히지 않습니다. OS 수준 샌드박스가 아니기 때문입니다. `[check:]`는 원래 레인 코드를 데몬 권한으로 실행합니다.
 
 ### PR 자동 인테이크 (`pr-intake`)
@@ -1044,7 +1045,7 @@ push가 거부되면 머지·`done`은 그대로 두고 "손으로 push" 경고 
 
 - draft와 필수 체크가 진행 중인 PR은 제외합니다(skipped).
 - CI 미통과·머지 충돌·수정 라운드 상한(기본 2회) 초과는 사유와 함께 blocked로 기록합니다.
-- 미해결 리뷰가 있으면 사유를 PR 코멘트로 세탁해 올리고 수정을 기다립니다. 비신뢰 GitHub 텍스트는 1줄로 평탄해 인용 펜스로 감쌉니다.
+- 미해결 리뷰가 있으면 사유를 PR 코멘트로 정제해 올리고 수정을 기다립니다. 비신뢰 GitHub 텍스트는 1줄로 평탄화해 인용 펜스로 감쌉니다.
 - 머지는 autoMerge 정책과 필수 체크 통과, 미해결 리뷰 0건을 모두 채웠을 때만 합니다.
 
 - 기본은 dry-run입니다. 아무것도 호출하지 않고 PR마다 판정 줄(`pr-intake pr=<번호> state=<상태> action=<동작> reason=<사유>`)과 요약(`pr_intake_done …`)만 출력합니다. `--apply`는 상태 파일(`<home>/pr-intake-records.json`)에 전이를 저장하고 리뷰 코멘트·머지 호출을 실제로 합니다.
@@ -1099,7 +1100,7 @@ push가 거부되면 머지·`done`은 그대로 두고 "손으로 push" 경고 
   - 그동안 그 레인 Outcome 카드(머지 대기·다시 작업 중·머지 결과 등, 「지난 카드」 포인터 제외) 첫 줄에 `⚠️ 전달 불확실 N건 — 코어 발신 보류 중 · /queue-jabbu에서 retry <번호> 또는 close <번호>`가 붙습니다.
   - 다른 오리진의 불확실 행은 영향이 없고, 멈춤(paused) 보류(`lane_send_held_paused`)가 그대로 앞섭니다.
 - **레인 지켜보기**: 서버에서 `jabbu-pocket lanes watch <레인 ID|origin> [--lines N]`이 레인(또는 대화)의 omp 세션을 읽기 전용으로 따라갑니다.
-  - 사용자 글·답 글·도구 호출을 한 줄씩 최근 N개(기본 10) 보이고 새 항목을 이어 붙이며, Ctrl-C로 멈춥니다. 데몬이 돌리는 세션 파일을, 안 돌면 다음에 이어 갈 파일을 읽습니다.
+  - 사용자 글·답 글·도구 호출을 한 줄씩 최근 N개(기본 10) 보여 주고 새 항목을 이어 붙이며, Ctrl-C로 멈춥니다. 데몬이 돌리는 세션 파일을, 안 돌면 다음에 이어 갈 파일을 읽습니다.
   - `jabbu-pocket lanes watch <T-YYYYMMDD-NN>`은 로컬 herdr `[TASK]` 워커(그 worktree의 가장 새 omp 세션)에 같은 일을 합니다.
 - **레인 넘겨받기**: `jabbu-pocket lanes attach <레인 ID> [--wait] [--keep-paused]`가 레인 세션을 이 터미널로 넘겨받습니다.
   - 데몬이 그 레인의 턴(`--wait`: 끝날 때까지 기다림)과 omp 자식을 멈추면 `omp --resume`이 레인 worktree에서 같은 세션 파일을 엽니다.
@@ -1443,7 +1444,7 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
   - `/api/turn/<입수 번호>/trace`: 그 턴의 트레이스 JSON입니다(아래 "턴 트레이스"). 대기 중이거나 없는 턴은 404 `{ ok: false, error }`입니다.
   - `/api/thread/conversation?origin=<대화 키>[&before=<cursor>]`: 그 대화의 omp·agy acp 세션입니다(아래 "턴"). 장부에 없는 대화는 404 `{"error":"unknown_origin"}`, 세션 파일이 없으면 404 `{"error":"no_session"}`입니다.
   - `/api/thread/live?origin=<대화 키>`·`/api/thread/live/events?origin=<대화 키>`: 진행 중 턴의 실시간 `생성 중` 블록 JSON·SSE입니다.
-  - `/healthz`(`ok`), `/manifest.webmanifest`와 `/icons/{icon-192,icon-512,icon-maskable-512,apple-touch-icon}.png`(Chrome·Edge 주소창의 설치 아이콘으로 앱 창을 띄울 때 쓰는 web app manifest와 아이콘, 경로가 상대라 접두 경로 아래에서도 동작). 보드가 있으면 아래 보드 경로.
+  - `/healthz`(`ok`), `/manifest.webmanifest`와 `/icons/{icon-192,icon-512,icon-maskable-512,apple-touch-icon}.png`(Chrome·Edge 주소창의 설치 아이콘으로 앱 창을 띄울 때 쓰는 web app manifest와 아이콘이며, 경로가 상대라 접두 경로 아래에서도 동작합니다). 보드가 있으면 아래 보드 경로.
   - GET·HEAD만 받고 그 밖의 메서드는 405, 모르는 경로는 404입니다.
   - 같은 경로에 접두사가 붙어도(`/<접두사>/`, `/<접두사>/api/snapshot`) 같은 응답을 줍니다. 페이지 HTML은 `/`와 한 단계 접두 `/<접두사>/`뿐이라 `/api/`·`/healthz/`·`/a/b/`처럼 `/`로 끝나는 다른 경로는 404입니다.
   - 페이지 안의 요청은 상대 경로라 프록시가 접두 경로 아래에 붙여도 그대로 동작합니다. 접두 경로로 열 때는 끝의 `/`까지 붙입니다. 권장 노출은 접두 경로 없이 전용 호스트의 루트입니다.
@@ -1496,7 +1497,7 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
     - 끝난 하위 에이전트는 접힌 채 시작합니다. 행을 누르거나 `Enter`/`Space`로 트리 아래에 그 단계의 상세(시작 시각, 소요, 의도, 모델, 토큰, 비용, 오류)를 엽니다. 연 채로 `↑`/`↓`(`j`/`k`)로 옮기면 상세가 따라옵니다.
     - `→`는 펼치기 또는 자식으로, `←`는 접기 또는 부모로, `Home`/`End`는 처음·끝 행으로 갑니다. `Esc`는 상세를 닫습니다(상세가 닫혀 있으면 패널을 닫음).
     - `트레이스` 탭이 열리면 데스크톱 상세 패널이 넓어지고, 560px보다 좁으면 행이 이름·시간·비용 한 줄과 막대 한 줄로 쌓입니다. 한 기록당 최근 400개 호출까지만 보여 주고 나머지는 생략을 알립니다.
-    - 그 턴이 `jabbu_dispatch`·레인·agy로 위임한 워커([TASK]·레인·agy)는 자식 행으로 같이 그려지고, 세션 기록이 남지 않은 모델 호출은 `단계 기록 없음` 줄로 보입니다.
+    - 그 턴이 `jabbu_dispatch`·레인·agy로 위임한 워커는 자식 행으로 같이 그려지고, 세션 기록이 남지 않은 모델 호출은 `단계 기록 없음` 줄로 보입니다.
   - **백그라운드 작업**(턴 보기의 보드 아래): 데몬·DB·herdr 밖에서 오래 도는 작업(예: `setsid nohup bun …`)은 `<jabbu 홈>/jobs/<이름>.json`에 진행 상태를 쓰면 행으로 나옵니다.
     - `<이름>`은 `^[a-z0-9][a-z0-9._-]{0,63}$`이고 확장자 `.json`만 읽습니다(그 밖의 파일·디렉터리는 열지 않음). 필드는 다음과 같습니다.
       - 필수 `state`(`running`|`done`|`stopped`|`failed`, `stopped`는 일부러 멈춘 작업)·`updatedAt`(ISO 8601), 선택 `title`·`done`·`total`·`unit`·`startedAt`·`pid`·`thread`·`detail`·`log`·`progress`·`cwd`
@@ -1572,7 +1573,7 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
   - 좁은 화면(1024px 미만)에서는 내비가 줄바꿈되는 칩 줄이 되고, 인박스 열은 세로로 쌓여 열 칩으로 이동하며, 표는 카드처럼 접히고, 상세는 전체 화면으로 열려 뒤로가기로 닫힙니다.
   - **다음 줄**: 인박스 열 위에 지금 먼저 볼 확인 필요 항목 하나를 `다음 · 제목 · 이유 · 머신·TASK · 기다린 시간` 한 줄로 보입니다.
     - 확인 필요 순번은 ① 실패(문서 판정 실패·워커 확인 실패·워커 사라짐·알 수 없는 상태) ② 막힘 ③ 그 밖(에이전트 카드 없음 등) ④ 답변 도착(TASK 없는 패널이 끝나 다음 지시를 기다림) 무리 순이고, 무리 안에서는 오래 기다린 순입니다.
-    - 이유는 실패 사유가 먼저이고, 검색어와 무관하게 전체 첫 항목입니다. 누르면 상세가 열리고 옆의 `herdr에서 답하기 ↗`(그 패널에 답하는 곳이 있을 때)는 새 탭으로 열립니다.
+    - 이유는 실패 사유가 먼저입니다. 이 항목은 검색어와 무관하게 전체 첫 항목입니다. 누르면 상세가 열리고 옆의 `herdr에서 답하기 ↗`(그 패널에 답하는 곳이 있을 때)는 새 탭으로 열립니다.
     - 그 카드에는 `다음` 꼬리표가 붙고, 실패 무리 카드는 빨간 왼쪽 테두리입니다. 확인 필요가 없으면 `다음 · 기다리는 항목 없음`, 갱신 실패·데몬 꺼짐·보드 끊김이면 `다음 · 상태 모름 — 갱신 끊김`입니다. 새로 확인 필요가 되거나 열을 옮긴 카드에는 1.6초 동안 고리가 한 번 그려집니다.
     - 카드 `since`(그 상태가 된 시각)는 `<jabbu 홈>/dashboard-board-since.json`에 남아, `jabbu-dashboard`를 재시작해도 같은 상태면 이어집니다. 파일은 0600이고, 상태가 바뀔 때만 임시 파일 뒤 rename으로 쓰며, 보드에서 사라진 카드는 7일 뒤 지웁니다.
     - 파일이 없거나 깨졌거나 저장된 상태와 다르면 재시작 직후 처음 본 카드는 시각을 모르는 카드(`since` 0)가 되어, 카드·상세·다음 줄 경과가 `-`로 보이고 같은 무리 안에서 시각을 아는 카드보다 뒤에 놓여 `다음`으로 뽑히지 않습니다. 현황판이 켜진 뒤 바뀐 상태는 바뀐 시각부터 셉니다.
@@ -1596,7 +1597,7 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
     - 파비콘은 보통·빨간 점(확인 필요)·회색(이상)으로 바뀝니다. 탭이 숨어 있어도 60초마다 스냅샷만 받아 고치며, 스냅샷 요청이 8초 안에 답이 없으면 갱신 실패로 봅니다.
   - 첫 화면은 서버가 그리고(자바스크립트 없이도 읽힘) 15초마다 `api/snapshot`을 다시 받아 그립니다. 외부 CDN·폰트·스크립트는 없습니다.
 - **읽기 전용**: 스냅샷은 10초 동안 재사용합니다(그동안 데몬 소켓·herdr·ssh·git을 다시 부르지 않음).
-  - 요청은 가진 스냅샷을 바로 답하고, 홈이 바뀌었거나 60초가 지났으면 뒤에서 한 번만 다시 만듭니다. 그래서 15초마다 묻는 화면은 항상 바로 답을 받고 최대 한 번의 폴링만큼 묵은 값을 봅니다. `generatedAt`이 만든 시각입니다.
+  - 요청에는 가진 스냅샷을 바로 답하고, 홈이 바뀌었거나 60초가 지났으면 뒤에서 한 번만 다시 만듭니다. 그래서 15초마다 묻는 화면은 항상 바로 답을 받고 최대 한 번의 폴링만큼 묵은 값을 봅니다. `generatedAt`이 만든 시각입니다.
   - 새 계산을 기다리는 경우는 첫 요청과, 홈이 바뀐 뒤 30초(15초 폴링 두 번)가 넘은 스냅샷(안 바뀐 홈은 90초)뿐입니다. 뒤에서 도는 계산이 실패하면 로그(`dashboard snapshot_failed`)를 남기고 이 한도까지 묵은 값을 계속 답합니다.
   - DB는 매번 읽기 전용 핸들로만 엽니다(전달 장부를 건드리는 `Store`나 task 장부 쓰기 핸들은 열지 않음).
   - 섹션마다 `{ ok: true, … }` 또는 `{ ok: false, error }`라서, herdr 호스트 하나가 꺼져 있어도 그 항목만 실패로 보입니다. `gates`와 `backup`도 같습니다.
@@ -1735,7 +1736,7 @@ bun src/main.ts apply --detach --merged-at <ISO> --report-origin discord/dm/<DM 
    - 롤백 재시작이 성공하면 코드는 두고 영수증에 되돌릴 기준(`head.last-good`이 있으면 그 커밋, 없으면 reflog `HEAD@{1}`)과 되돌리기 명령을 적습니다.
      - 되돌리기 명령은 `git diff --cached --quiet && git read-tree -m -u HEAD <이전> && git commit`입니다. merge 커밋이 있어도 트리째 복원하되 무관한 로컬 수정·미추적 파일은 보존하고, staged 변경이 있으면 실행하지 않습니다.
    - **롤백 재시작도 실패하면 코드를 한 번 되돌립니다**(`code_rollback` 단계). 조건:
-     - `<홈>/head.last-good`이 있습니다(6단계까지 통과하고 doctor 종료 코드 0, `omp_runtime`·`turns_failing` 게이트가 닫힌 apply만 재시작 때 로드한 커밋을 원자적으로 쓰는 0600 파일이며 데몬 기동 때는 안 씀).
+     - `<홈>/head.last-good`(0600)이 있습니다. 6단계까지 통과하고 doctor 종료 코드가 0이며 `omp_runtime`·`turns_failing` 게이트가 닫힌 apply만 재시작 때 로드한 커밋을 원자적으로 쓰고, 데몬 기동 때는 쓰지 않습니다.
      - 그 커밋이 지금 HEAD와 다르며 그 조상입니다.
      - 브랜치가 `main`이고 staged 변경·추적 파일 미커밋 변경(루트 포함)이 없습니다.
 
@@ -1796,7 +1797,7 @@ systemd-run --user --on-active=90 --unit=jabbu-restart \
 - 재시작 중 끊긴 턴(drain 없이 재시작했거나 프로세스가 죽은 경우)은 세션 기록으로 답을 복구하고 못 하면 "다시 보내 주세요" 알림을 한 번 보내며 같은 요청은 자동 재실행하지 않습니다. 전달 중이던 답은 재전송 머리말을 붙여 재전송합니다.
 - 데몬이 SIGKILL·OOM·전원 차단으로 비정상 종료하면 omp 자식(대화·레인·모니터·`[TASK]` 워커 턴)과 그 후손이 남습니다.
   - 다음 데몬 시작 때 SIGTERM을 받고 30초 뒤에도 살아 있으면 1분 주기 점검에서 SIGKILL을 받습니다.
-  - 대상은 부모 관계가 아니라 데몬이 봇 RPC 자식 env에 심는 `OMP_HOST_HOME`(홈 실경로) 표지로 가려내 다른 설치본의 omp·사람이 띄운 omp·agy 자식·이 기능 이전에 띄운 omp는 건드리지 않습니다.
+  - 대상은 부모 관계가 아니라 데몬이 봇 RPC 자식 env에 심는 `OMP_HOST_HOME`(홈 실경로) 표지로 가려내므로 다른 설치본의 omp·사람이 띄운 omp·agy 자식·이 기능 이전에 띄운 omp는 건드리지 않습니다.
   - 정리되면 로그 `orphan_reaped`에 대상 수와 신호를 보낸 pid·시작 시각이 남고 아직 남아 있으면(데몬이 죽은 채여도) `doctor`가 `warn orphan omp`로 알립니다.
 
 ### 새 버전 받기와 되돌리기
@@ -1825,7 +1826,7 @@ jb update --json                # stdout에 JSON 하나(result·apply·rc·fromT
 - 이미 그 릴리즈면 `이미 최신`으로 끝납니다. 없는 태그·원격에 안정 태그 없음·fetch 실패는 종료 코드 1, 잘못된 인자는 2입니다.
 - 코드 롤백 상태(`jabbu-code-rollback.json`)에서는 대상이 롤백 원인 커밋이면 거부하고, 더 새 릴리즈면 main으로 돌아가 fast-forward하며 다음 `apply`가 롤백 기록을 지웁니다.
 
-**되돌리기** — 새 버전이 안 뜨면 apply가 config를, 그래도 안 되면 `apply.codeRollback`(기본 `detach`)대로 직전에 검증된 커밋(`head.last-good`)을 detached로 checkout해 되돌려 띄웁니다. main 이력이 그대로라 다음 `jb update`가 깨지지 않습니다. 그 상태에서 `jabbu-pocket doctor`가 복귀 방법을 알려 주며 직접 할 방법은 세 가지입니다.
+**되돌리기** — 새 버전이 안 뜨면 apply가 config를, 그래도 안 되면 `apply.codeRollback`(기본 `detach`)대로 직전에 검증된 커밋(`head.last-good`)을 detached로 checkout해 되돌려 띄웁니다. main 이력이 그대로라 다음 `jb update`가 깨지지 않습니다. 그 상태에서 `jabbu-pocket doctor`가 복귀 방법을 알려 줍니다. 직접 할 방법은 세 가지입니다.
 
 - 고친 릴리즈가 나오면 위 "새 버전 받기"(`jb update`)를 합니다.
 - 같은 버전을 환경만 고쳐 다시 올릴 때: `git checkout main && bun src/main.ts apply --clear-rollback`.
@@ -1849,7 +1850,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 
 ### 놓친 메시지 백필
 
-봇이 꺼졌거나 Gateway가 끊긴 동안 오너가 보낸 메시지는 이벤트로 오지 않아 데몬은 시작할 때·Gateway가 새 세션으로 다시 붙을 때(resume이면 Discord가 재전송)·받은 메시지 처리가 실패했을 때 Discord 대화가 있던 DM·채널·스레드의 놓친 메시지를 `dc:<채널 ID>` 기준점 뒤로 읽어 와 처리합니다.
+봇이 꺼졌거나 Gateway가 끊긴 동안 오너가 보낸 메시지는 이벤트로 오지 않습니다. 그래서 데몬은 시작할 때·Gateway가 새 세션으로 다시 붙을 때(resume이면 Discord가 재전송)·받은 메시지 처리가 실패했을 때 Discord 대화가 있던 DM·채널·스레드의 놓친 메시지를 `dc:<채널 ID>` 기준점 뒤로 읽어 와 처리합니다.
 
 - 대화마다 워터마크(`dc:<채널 ID>` 키)를 두고 처음 패스는 최대 24시간까지만 거슬러 올라갑니다(페이지당 100건, 패스당 최대 10페이지). 워터마크는 공용 키·값 테이블 `slack_cursors`(옛 이름 그대로)에 있습니다.
 - 워터마크는 처리가 끝난 최신 메시지 ID로 전진합니다. 패스당 페이지 한도에 걸리면 멈춘 지점의 워터마크가 남아 다음 패스가 그 뒤부터 읽으며, 살아있는 트래픽은 워터마크를 올리지 않습니다.
@@ -1887,14 +1888,14 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 | `inbound_starved` | omp 이벤트(없으면 dispatch 시각)부터 10분 넘은 dispatched 턴입니다. 오래 걸려도 이벤트가 이어지면 닫히며 만료 전 승인 카드(`expires_at`이 지나지 않은 pending)를 기다리는 대화는 제외합니다 |
 | `origin_silent` | omp에 넘어가지 못하고 `pending`으로 15분 넘은 오너 메시지입니다. 이벤트가 이어지는 턴 뒤에 줄 선 메시지, 만료 전 승인 카드를 기다리는 대화, drain 중에는 닫힙니다. 열리면 다른 게이트처럼 `🚨 [자가진단]` DM이 갑니다 |
 | `deliveries_overdue` | 다음 전송 시각이 10분 넘게 지난 pending·inflight 배달입니다(멈춘 `failed_ambiguous` 제외). 답 하나를 보내다 예외가 나면 그 답만 '보냈는지 모름'(`failed_ambiguous`)으로 기록하고 같은 묶음의 나머지는 계속 보냅니다 |
-| `deliveries_ambiguous_stuck` | 24시간(`FRESHNESS_MS`, 오너가 `resend`로 되돌릴 수 있는 창) 넘게 붙잡힌 `failed_ambiguous` 배달입니다. 그 나이를 넘으면 `jabbu-pocket deliveries ack`만 정리하므로 열립니다(24시간 지난 행의 `resend`는 거절됨: 보내도 다음 스윕이 보내기 전에 만료시킴). 더 새것은 오너를 기다리는 정상 상태라 열지 않습니다. 붙잡을 때 스레드에 안내를 한 번 올리며(재통지 없음) 재시작해도 다시 큐에 넣지 않습니다 |
+| `deliveries_ambiguous_stuck` | 24시간(`FRESHNESS_MS`, 오너가 `resend`로 되돌릴 수 있는 창) 넘게 붙잡힌 `failed_ambiguous` 배달입니다. 그 나이를 넘으면 `jabbu-pocket deliveries ack`만 정리하므로 열립니다(24시간 지난 행은 `resend`가 거절됩니다. 다시 큐에 넣어도 다음 스윕이 먼저 만료 처리합니다). 더 새것은 오너를 기다리는 정상 상태라 열지 않습니다. 붙잡을 때 스레드에 안내를 한 번 올리며(재통지 없음) 재시작해도 다시 큐에 넣지 않습니다 |
 | `lanes_stuck` | 고아 레인입니다. 마지막 레인 활동(생성·진행 보고·오너 답글·완료 주장·재개 등 history 항목)이 24시간 넘은 working 레인 중 실행 중인 턴도 만료 전 승인 카드도 없는 레인을 셉니다. 실행 중인 턴은 그 24시간 안에 dispatched된 레인 대화 메시지이며, 먼저 시작해 이벤트만 내는 턴은 아닙니다. 15분마다 상태 메시지를 다시 그리는 것도 활동이 아닙니다. detail `working_old=<고아> running=<실행 중> approval_wait=<승인 대기>` 중 실행 중·승인 대기는 열지 않습니다 |
 | `discord_disconnected` | `channels.discord`가 있을 때만 존재하며 Discord 게이트웨이가 10분 넘게 끊기면 열립니다(`discord_since`가 미래 시각이면 `ts_in_future`로 열림). 스탬프나 그 `discord` 필드가 없으면 판정불가(`stamp=missing`·`discord=missing`)입니다 |
 | `frozen` | `~/.jabbu/FROZEN`이 있습니다(`jabbu-pocket freeze` 상태, detail `since=… reason=…`). `jabbu-pocket status`/`!status`에는 `FROZEN · <since> · <by> · <reason>` 줄이 나옵니다 |
 | `herdr_unreachable` | herdr가 켜진 데몬이 5분마다 로컬 `herdr status server`를 확인해 `~/.jabbu/herdr-health`에 남기며 연속 실패 3회 이상이면 열립니다(detail `fails=N since=…`). 스탬프가 없으면(herdr 꺼짐·옛 데몬) 게이트가 없고 15분 넘은 스탬프는 `stamp=stale`로 닫힙니다(데몬 정지는 `sweep_stalled`가 봄). 원격 호스트는 제외입니다 |
 | `omp_runtime` | `ompExecutable`이 없거나 디렉터리·읽을 수 없는 파일이거나 실행되지 않거나 `--version`에 `omp/<버전>`이 없습니다. `doctor`·`gates`에는 `omp_executable_missing`으로 나오고 RPC 규약 v2를 내지 않는 omp는 `omp_rpc_unsupported`입니다. 새 omp 세션이 안 뜨고, 같은 검사가 게이트로도 돌아 업데이트 직후 5분 안에 자가진단 DM이 갑니다. `agent: omp`이고 `config.json`이 있을 때만 판정합니다 |
 | `disk_low` | 아래 경로가 있는 디스크의 여유가 5GiB 미만이거나 10% 미만이면(먼저 걸리는 쪽) 열립니다. 경로는 봇 홈(`~/.jabbu`), `~/.omp/agent`, `ompProfile`의 `~/.omp/profiles/<이름>/agent`(있을 때), 열린 레인의 저장소(`meta.repo`, 없으면 `cwd`)이며 같은 디스크는 한 번만 판정합니다. detail은 가장 부족한 경로의 `path=… free_gib=… pct=…`, 둘 다 읽지 못하면 닫힘 `statfs=unavailable`입니다 |
-| `host_pressure` | 15분 평균 부하가 CPU 수의 2배 이상이거나, `/proc/meminfo`의 MemAvailable이 MemTotal의 5% 미만이거나, 보이는 cgroup 메모리 예산(`memory.high`·`memory.max` 중 가장 빠듯한 것) 여유가 10% 미만이면 열립니다. detail은 `load15=… cpus=… mem_avail_pct=… cgroup=<v1|v2|none|absent> cgroup_high_free_pct=… cgroup_hard_free_pct=…`입니다(meminfo를 못 읽으면 `mem_avail_pct=unknown`이고 읽지 못한 입력은 그 조건만 판정하지 않음. cgroup 계층을 다 보지 못하면 ` cgroup_incomplete=1`이 붙고 압박으로 치지 않음). 알림만 하고 작업 시작은 미루지 않습니다 |
+| `host_pressure` | 15분 평균 부하가 CPU 수의 2배 이상이거나, `/proc/meminfo`의 MemAvailable이 MemTotal의 5% 미만이거나, 보이는 cgroup 메모리 예산(`memory.high`·`memory.max` 중 가장 빠듯한 것) 여유가 10% 미만이면 열립니다. detail은 `load15=… cpus=… mem_avail_pct=… cgroup=<v1|v2|none|absent> cgroup_high_free_pct=… cgroup_hard_free_pct=…`입니다(meminfo를 못 읽으면 `mem_avail_pct=unknown`이고, 읽지 못한 입력은 그 조건만 판정하지 않습니다. cgroup 계층을 다 보지 못하면 ` cgroup_incomplete=1`이 붙고 압박으로 치지 않습니다). 알림만 하고 작업 시작은 미루지 않습니다 |
 | `monitors_stalled` | 켜진 모니터의 다음 발사 시각이 15분 넘게 지났습니다. drain 중, 동결 중(detail `frozen`, 동결은 `frozen` 게이트가 알림), 구버전 데몬의 하트비트면 닫힙니다. 동결 동안 밀린 발사는 해제 시각(`~/.jabbu/unfrozen-at`)에 예정된 것으로 쳐서 해제 뒤 15분 안에 발사되면 열리지 않습니다. 앞선 이벤트가 끝나기를 기다리는 `overlap=skip` 일회성(`at`) 모니터도 의도된 대기라 세지 않습니다 |
 | `monitors_failed` | 최근 24시간 켜진 모니터에 `failed_no_retry`가 있습니다 |
 | `turns_failing` | 최근 1시간에 `[turn failed]` 알림이 3건 이상입니다 |
@@ -1908,9 +1909,9 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 - **스윕 하트비트**:
   - 매 스윕(기본 15초) `~/.jabbu/sweep-heartbeat`을 원자적으로 갱신하며 `monitorEventLoopDelay`로 잰 최대 루프 지연을 함께 기록합니다(5초 초과 시 `event_loop_blocked` 경고).
   - 스윕 단계가 예외를 던지면 데몬은 죽지 않고 `sweep_failed`(error)를 남긴 채 하트비트 갱신 없이 그 스윕을 끝냅니다. 실패가 이어지면 스탬프가 늙어 `sweep_stalled`가 열리고 데몬 밖의 `jabbu-pocket gates`(ops-check 등)가 잡습니다.
-- **watchdog**: 기동 중 포함 메인 스레드가 2분 넘게 멈추면(동기 호출·무한 루프) 별도 워커 스레드가 `watchdog_kill`(JSON 한 줄, `stalled_ms`·`pid`)을 journal·`jabbu.log`에 남기고 프로세스를 SIGKILL합니다.
+- **watchdog**: 기동 중에도 메인 스레드가 2분 넘게 멈추면(동기 호출·무한 루프) 별도 워커 스레드가 `watchdog_kill`(JSON 한 줄, `stalled_ms`·`pid`)을 journal·`jabbu.log`에 남기고 프로세스를 SIGKILL합니다.
   - systemd(`Restart=on-failure`)가 5초 뒤 다시 띄우고, 락은 죽은 pid라 교체되며 진행 중이던 턴은 재시작 복구가 처리합니다. `sweep_stalled`(45초)는 알림이고 watchdog은 훨씬 긴 정지에서만 죽입니다.
-- **종료 원인 기록**: 처리되지 않은 예외·거부(unhandled rejection)는 `jabbu.log`에 `daemon_fatal kind=uncaughtException|unhandledRejection error=… stack=…` 한 줄을 남기고 exit 1로 끝납니다. SIGKILL(watchdog 포함) 아닌 종료는 마지막에 `daemon_exit code=N`을 남깁니다.
+- **종료 원인 기록**: 처리되지 않은 예외·거부(unhandled rejection)는 `jabbu.log`에 `daemon_fatal kind=uncaughtException|unhandledRejection error=… stack=…` 한 줄을 남기고 exit 1로 끝납니다. SIGKILL(watchdog 포함)이 아닌 종료는 마지막에 `daemon_exit code=N`을 남깁니다.
 - **게이트 알림**: 데몬이 5분마다 게이트를 산정해 닫힘→열림 전이를 오너 DM(`🚨 [자가진단]`)으로 알립니다.
   - 판정불가(`unknown`)는 이전 상태를 두어 알림·회복 알림·인시던트 기록·해소를 하지 않고 다음 열림·닫힘 판정 때 그 전이를 이어 처리합니다.
   - 같은 게이트는 24시간 안엔 조용하고 계속 열려 있으면 하루마다 다시 알립니다.
@@ -1929,7 +1930,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 - **멈춤 알림**: 진행 중 턴의 무이벤트 시간이 기준을 넘으면 첫 번째만 `stall_alert`(info)를 남기고 상태 메시지에 표시합니다.
   - 기준은 첫 모델·도구 출력 전에는 기본 60초(`FIRST_EVENT_STALL_MS`, `turnTimeouts.firstEventSeconds`로 10~600초 조정), 출력 뒤에는 2분(`STALL_MS`)입니다.
   - 호스트 도구(승인 대기 등)가 도는 동안과 만료 전 승인 카드를 기다리는 턴은 판정하지 않고 도구가 끝난 시각부터 다시 잽니다.
-  - 같은 턴이 되풀이해 멈추면 합칩니다(실측 2026-10-30: DM 턴이 침묵 → 10분 도구 타임아웃 때 이벤트 1건 → 3분 뒤 다시 침묵을 5번 되풀이). 두 번째부터는 `stall_repeat`(info, `count`·`totalSilentMs`)만 남기고 상태 표시는 첫 멈춤 표시를 유지하며, 마지막 멈춤이 끝난 뒤 5분(`STALL_RELEASE_MS`, 되풀이 간격 3분보다 길다) 동안 다시 멈추지 않으면 `stall_released`와 함께 풀립니다.
+  - 같은 턴이 되풀이해 멈추면 합칩니다(실측 2026-10-30: DM 턴이 침묵하다 10분 도구 타임아웃 때 이벤트 1건을 내고 3분 뒤 다시 침묵하기를 5번 되풀이함). 두 번째부터는 `stall_repeat`(info, `count`·`totalSilentMs`)만 남기고 상태 표시는 첫 멈춤 표시를 유지하며, 마지막 멈춤이 끝난 뒤 5분(`STALL_RELEASE_MS`, 되풀이 간격 3분보다 길다) 동안 다시 멈추지 않으면 `stall_released`와 함께 풀립니다.
   - **대화 오리진(DM·채널·스레드)**: 한 턴의 멈춤이 3회(`STALL_NOTIFY_COUNT`)이거나 누적 침묵이 30분(`STALL_NOTIFY_MS`)이면 `stall_escalated` 로그와 오너 DM `⚠️ [자가보고] … 응답 없이 N분째`를 턴당 한 번 보냅니다. 턴은 자동으로 끊지 않고 끊으려면 `!new`을 보냅니다.
   - **모니터 오리진(`monitor/…`)**: 무인 실행이라 자동 중단하고 멈춘 자식도 함께 종료해 다음 발사가 새 세션으로 시작하며, 오너 DM `🚨 [자가보고] … 중단했습니다`를 한 번 보냅니다.
     - 첫 출력 없이 기본 180초(`turnTimeouts.monitorFirstEventAbortSeconds`로 30~1200초 조정)를 넘기면 세션 검증(probe) 뒤 조기 중단합니다.
@@ -1983,6 +1984,7 @@ jabbu-pocket brief [--since <기간, 예: 12h>] [--json]
   - 워커가 일하는 중·대기 중이거나 동결 중이거나 같은 스윕에 다른 프롬프트를 받았거나 전송이 실패하면 기록하지 않고 다음 스윕에 다시 봅니다(`task_overlap_remind_deferred`).
   - 원격 TASK는 판정하지 않고 경로를 읽지 못한 TASK는 그 스윕에서 빠집니다(`task_overlap_skipped`).
 - 캐시 두 알림은 모니터 오리진에 내지 않고(캐시 미스는 로그만) 세 알림 모두 끄는 설정은 없습니다. "24시간 1회"·"같은 기준 1회" 상태는 메모리에만 있어 데몬 재시작 직후 한 번 더 나갈 수 있습니다.
+
 ### 백업
 
 `jabbu-pocket backup`은 라이브 DB를 `VACUUM INTO`로 단일 파일 사본(`~/.jabbu/backups/jabbu-YYYYMMDD-HHMMSS.db`)으로 만들고 `quick_check`가 `ok`일 때만 정식 이름으로 옮깁니다. 데몬이 꺼져 있어도 됩니다.
