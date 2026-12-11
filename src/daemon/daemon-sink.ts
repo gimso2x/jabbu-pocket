@@ -186,7 +186,8 @@ export class DaemonInbound {
 				}
 				// Recorded durably first; dispatch (which may start omp) must not delay the 👀 acknowledgement.
 				dispatchPending(ctx, originKey);
-				return {};
+				// A paused lane keeps the row for `계속`: no turn runs, so no ⏳ status that nothing would finish.
+				return lane?.status === "paused" ? { held: true } : {};
 			},
 			onPeerArrived: (threadRef) => closeTimersOnPeerReply(ctx, threadRef),
 			onPeerInbound: (message, hop) => {
