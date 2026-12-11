@@ -585,11 +585,21 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 	if (view === "lanes" && s.lanes.ok) {
 		const lane = s.lanes.items.find((item) => item.name === id);
 		if (lane) {
+			const ls: Record<string, string> = {
+				working: "진행 중",
+				done: "완료",
+				"done-claimed": "완료 보고",
+				"not-done": "미완료",
+				paused: "멈춤",
+				closed: "닫힘",
+			};
 			const rows: Array<[string, string]> = [
 				...(lane.install ? ([["봇", esc(lane.install)]] as [string, string][]) : []),
 				["이름", esc(lane.name)],
-				["상태", esc(lane.status)],
-				...(lane.landState ? ([["머지 상태", esc(lane.landState)]] as [string, string][]) : []),
+				["상태", esc(ls[lane.status] ?? lane.status)],
+				...(lane.landState
+					? ([["머지 상태", esc(laneLandBadge(lane.landState)?.[0] ?? lane.landState)]] as [string, string][])
+					: []),
 				["cwd", `<code>${esc(lane.cwd)}</code>`],
 				["갱신", at(lane.updatedAt)],
 			];

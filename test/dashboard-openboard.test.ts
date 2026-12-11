@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { renderItemDetail } from "../src/dashboard/detail";
 import { SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { matchMultiWord } from "../src/dashboard/openboard-client";
