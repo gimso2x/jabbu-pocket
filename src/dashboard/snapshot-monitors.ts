@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { cutCodePointSafe } from "../channel/text";
 import { monitorOrigin } from "../core/origin-prefixes";
 import { previewLine } from "../core/preview-line";
 import { type MonitorRow, type MonitorSql, nextFireOf, toMonitor } from "../monitors/ledger";
@@ -337,7 +338,7 @@ export function readMonitorsSection(
 			}
 		} else problems.push("jabbu.db가 없음");
 		if (problems.length > 0)
-			peerErrors.push({ install: peer.name, error: redact(problems.join("; ")).slice(0, ERROR_CHARS) });
+			peerErrors.push({ install: peer.name, error: cutCodePointSafe(redact(problems.join("; ")), ERROR_CHARS) });
 	}
 	// Next to fire first, monitors with no next fire last, then by name.
 	listed.sort(

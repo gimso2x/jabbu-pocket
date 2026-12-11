@@ -115,7 +115,8 @@ export function findLinkSpans(segment: string, baseOffset = 0): Array<readonly [
 		}
 		if (depth === 0 && k - urlStart <= LINK_URL_MAX) {
 			spans.push([baseOffset + open.spanStart, baseOffset + k + 1]);
-			if (!open.isImage) stack.length = 0;
+			// A matched link deactivates earlier link openers; an enclosing image opener may still close (CommonMark).
+			if (!open.isImage) for (const entry of stack.splice(0)) if (entry.isImage) stack.push(entry);
 			i = k;
 		}
 	}
