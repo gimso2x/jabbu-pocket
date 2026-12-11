@@ -285,7 +285,7 @@ describe("dashboard approvals", () => {
 			["할 일", "git worktree remove /home/user/work/jabbu-t-20261102-04"],
 			["이유", "리뷰 끝 · 토큰 [REDACTED] 은 가려져야 함"],
 			["영향", "브랜치 task/T-20261102-04 삭제"],
-			["되돌릴 수 없는 이유", "지운 브랜치는 reflog로만 살릴 수 있음"],
+			["되돌리기", "지운 브랜치는 reflog로만 살릴 수 있음"],
 		] as const) {
 			expect(full).toContain(`<dt>${label}</dt><dd>${value}</dd>`);
 		}
