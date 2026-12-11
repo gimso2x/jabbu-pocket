@@ -1756,47 +1756,34 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
     - 탭이 숨어 있어도 60초마다 스냅샷만 받아 제목·파비콘을 고칩니다. 스냅샷 요청은 8초 안에 답이 없으면 갱신 실패로 봅니다.
   - 첫 화면은 서버가 그립니다(자바스크립트 없이도 읽힘). 15초마다 `api/snapshot`을 다시 받아 다시 그립니다. 외부 CDN·폰트·스크립트는 없습니다.
 - **읽기 전용**: 스냅샷은 10초 동안 재사용합니다(그동안 데몬 소켓·herdr·ssh·git을 다시 부르지 않음).
-  - 그 뒤의 요청은 가진 스냅샷을 바로 답합니다. 홈이 바뀌었거나 60초가 지났으면 뒤에서 한 번만 다시 만듭니다.
-    - 그래서 15초마다 묻는 화면은 항상 바로 답을 받고, 최대 한 번의 폴링만큼 묵은 값을 봅니다.
-    - 스냅샷의 `generatedAt`이 만든 시각입니다.
-  - 새 계산을 기다리는 경우는 둘입니다.
-    - 첫 요청.
-    - 홈이 바뀐 뒤 30초(15초 폴링 두 번)가 넘은 스냅샷(안 바뀐 홈은 90초).
-  - 뒤에서 도는 계산이 실패하면 로그(`dashboard snapshot_failed`)를 남기고, 위 30초(안 바뀐 홈은 90초) 한도까지 묵은 값을 계속 답합니다.
-  - DB는 매번 읽기 전용 핸들로만 엽니다. 전달 장부를 건드리는 `Store`나 task 장부 쓰기 핸들은 열지 않습니다.
-  - 섹션마다 `{ ok: true, … }` 또는 `{ ok: false, error }`라서, herdr 호스트 하나가 꺼져 있어도 그 항목만 실패로 보입니다.
-  - `gates`와 `backup`도 같은 규칙입니다.
-    - `gates`: 게이트별 `name`·`state`·`detail`. `jabbu-pocket gates`와 같은 `collectGates`를 스냅샷당 한 번 부릅니다.
+  - 요청은 가진 스냅샷을 바로 답하고, 홈이 바뀌었거나 60초가 지났으면 뒤에서 한 번만 다시 만듭니다. 그래서 15초마다 묻는 화면은 항상 바로 답을 받고 최대 한 번의 폴링만큼 묵은 값을 봅니다. `generatedAt`이 만든 시각입니다.
+  - 새 계산을 기다리는 경우는 첫 요청과, 홈이 바뀐 뒤 30초(15초 폴링 두 번)가 넘은 스냅샷(안 바뀐 홈은 90초)뿐입니다. 뒤에서 도는 계산이 실패하면 로그(`dashboard snapshot_failed`)를 남기고 이 한도까지 묵은 값을 계속 답합니다.
+  - DB는 매번 읽기 전용 핸들로만 엽니다(전달 장부를 건드리는 `Store`나 task 장부 쓰기 핸들은 열지 않음).
+  - 섹션마다 `{ ok: true, … }` 또는 `{ ok: false, error }`라서, herdr 호스트 하나가 꺼져 있어도 그 항목만 실패로 보입니다. `gates`와 `backup`도 같습니다.
+    - `gates`: 게이트별 `name`·`state`·`detail`. `jabbu-pocket gates`와 같은 `collectGates`를 스냅샷당 한 번 부릅니다. 게이트 판정이 실패하면 `gates`만 `ok:false`가 되고 알림 카드는 `상태 모름`으로 보입니다.
     - `backup`: `local`·`offsite`의 시각과 나이. 오프사이트 미설정은 `null`입니다.
-    - 게이트 판정이 실패하면 `gates`만 `ok:false`가 되고, 알림 카드는 `상태 모름`으로 보입니다.
   - 제한시간은 데몬 소켓 10초, `herdr agent list` 로컬 10초·ssh 15초, TASK 문서 평가 행당 15초입니다.
 - **보안**: 메시지 본문(입수 원문, 전달 본문, 모니터 답·payload·지시, 승인 답글)은 스냅샷에 넣지 않습니다.
   - 예외는 다음뿐입니다.
-    - 턴 보드 대화들의 요청 한 줄과 모니터 지시의 첫 문장 한 줄. 비밀 마스킹을 거친 80자까지만 넣습니다(모니터 턴은 넣지 않음).
+    - 턴 보드 대화들의 요청 한 줄과 모니터 지시의 첫 문장 한 줄. 비밀 마스킹 뒤 80자까지만 넣습니다(모니터 턴은 넣지 않음).
     - 로컬 omp 패널이 막혔거나 끝났을 때 그 패널의 대기 중 `ask` 질문·선택지(각 400자까지)와 막힌 이유·마지막 답 첫 문장(120자까지). 비밀 마스킹해 넣습니다(위 **묻는 말·마지막 말**).
-  - 요청할 때만 내보내는 것은 다음과 같습니다.
+  - 요청할 때만 내보내는 것:
     - 모니터 지시·절차 파일 전문은 `api/monitor/detail`에서만, 비밀 마스킹해 내보냅니다. 모니터 답·payload는 어디에도 내보내지 않습니다.
     - omp 세션 본문은 `api/thread/conversation`에서만, 모든 글(사용자 글·모델 글·생각·도구 의도·출력)을 비밀 마스킹해 내보냅니다. 세션 내용이 보이므로 루프백 밖 노출은 아래 Cloudflare Access 뒤에서만 합니다.
-  - 턴 트레이스(`api/turn/<입수 번호>/trace`)는 세션 기록 가운데 일부만 내보냅니다.
-    - 내보내는 것: 도구 이름·모델 이름·시각·토큰·비용과, 비밀 마스킹을 거친 도구 의도 한 줄(60자)·실패한 도구 출력의 첫 부분(160자)·실패한 모델 호출의 오류(160자).
-    - 내보내지 않는 것: 대화 본문·도구 인자·도구 출력.
-  - 제목·요약·터미널 제목·요청 한 줄 같은 자유 문자열은 비밀 마스킹을 거친 뒤 HTML escape됩니다.
-  - 앱 자체 인증은 없습니다. 루프백 밖으로 열 때는 전용 호스트의 루트 경로로 열고 Cloudflare Access를 반드시 앞에 둡니다(Access 없이 공개하지 않습니다).
-  - 예: Cloudflare Tunnel ingress에 `hostname: jabbu.example.com`, `service: http://127.0.0.1:<port>` 항목을 catch-all보다 위에 넣고, 같은 호스트에 Access 애플리케이션·정책을 걸어 로그인한 사용자만 통과시킵니다.
+  - 턴 트레이스(`api/turn/<입수 번호>/trace`)는 세션 기록 가운데 도구 이름·모델 이름·시각·토큰·비용과, 비밀 마스킹을 거친 도구 의도 한 줄(60자)·실패한 도구 출력의 첫 부분(160자)·실패한 모델 호출의 오류(160자)만 내보냅니다. 대화 본문·도구 인자·도구 출력은 내보내지 않습니다.
+  - 제목·요약·터미널 제목·요청 한 줄 같은 자유 문자열은 비밀 마스킹 뒤 HTML escape됩니다.
+  - 앱 자체 인증은 없습니다. 루프백 밖으로 열 때는 전용 호스트의 루트 경로로 열고 Cloudflare Access를 반드시 앞에 둡니다.
+  - 예: Cloudflare Tunnel ingress에 `hostname: jabbu.example.com`, `service: http://127.0.0.1:<port>`를 catch-all보다 위에 넣고, 같은 호스트에 Access 애플리케이션·정책을 걸어 로그인한 사용자만 통과시킵니다.
 - **에이전트 보드(herdr 작업 보드 대체)**: config에 `herdrBoard`가 있으면 현황판이 herdr-web-ui(`herdrBoard.api`, 기본 `http://127.0.0.1:7317`)의 `/api/machines/events`를 읽기 전용 GET 한 줄기로 붙잡습니다.
   - 끊기거나 45초 동안 heartbeat 주석 줄조차 없으면 끊긴 것으로 보고 스스로 다시 붙습니다.
   - 연결된 모든 머신의 에이전트 패널을 인박스 카드로 보여 줍니다.
-    - 패널은 다음 열에 놓입니다.
-      - 확인 필요: blocked·모르는 상태, 짝지어진 TASK가 blocked이거나 판정 실패, TASK 없이 done인 답변 도착.
-      - 진행 중: working.
-      - 완료.
-      - 대기: idle·TASK가 있는 done.
+    - 열: 확인 필요(blocked·모르는 상태, 짝지어진 TASK가 blocked이거나 판정 실패, TASK 없이 done인 답변 도착)·진행 중(working)·완료·대기(idle·TASK가 있는 done).
     - 카드에는 머신·워크스페이스·탭 이름, 상태 배지, 그 상태가 된 뒤 지난 시간이 붙습니다. 지난 시간은 현황판이 본 시각 기준이고, 재시작 뒤에도 since 파일로 이어지며, 모르면 `-`입니다.
     - 패널의 TASK는 그 카드에 합쳐집니다. `tasks.agent`가 패널의 에이전트 이름과 같거나 TASK worktree가 패널 cwd와 같을 때입니다.
-  - 보드는 `api/board/events`(변경마다 스냅샷, 15초 keep-alive)로 실시간 갱신됩니다. 나머지는 그대로 15초마다 갱신됩니다.
-  - 카드를 누르면(또는 `?card=<key>`로 들어오면) 상세 패널이 열리고, 4탭으로 나뉩니다.
+  - 보드는 `api/board/events`(변경마다 스냅샷, 15초 keep-alive)로 실시간 갱신되고, 나머지는 15초마다 갱신됩니다.
+  - 카드를 누르면(또는 `?card=<key>`로 들어오면) 상세 패널이 열리고, 4탭입니다.
     - 개요: 상태·머신·cwd, `dashboard.herdrWebUrl`이 있으면 "herdr에서 답하기" 링크, 짝지어진 TASK의 정보.
-    - 대화: 최근부터 보이고, "이전 대화 더 보기"가 있습니다.
+    - 대화: 최근부터 보이고 "이전 대화 더 보기"가 있습니다.
     - plan.
     - 트레이스: 로컬 omp 워커 카드만 있습니다. 그 카드 omp 세션의 마지막 턴을 모델·도구·하위 에이전트 폭포로 그립니다.
   - 카드 key는 herdr-web-ui의 로컬 머신이면 `<pane>`, 다른 머신이면 `<machine id>:<pane>`로 herdr 작업 보드와 같습니다.
@@ -1805,23 +1792,15 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
   - 경로는 접두사를 허용하고 GET·HEAD만 받습니다.
     - `api/board`: `{ ok, generatedAt, machines, cards }`. 첫 목록 전이나 끊긴 동안은 503 `{"error":"herdr_unreachable"}`이고, 보드가 꺼진 설치본은 404 `board_disabled`입니다.
     - `api/board/events`: SSE `event: snapshot`.
-    - `api/pane/conversation?card=<key>[&before=…]`·`api/pane/plan?card=<key>`: herdr-web-ui `/api/pane/<종류>` 또는 `/api/machines/<id>/pane/<종류>`로 GET만 전달합니다(상류 제한 10초). 보드에 없는 key는 404 `unknown_pane`이고, 상류 실패는 502 `upstream`·`herdr_unreachable`입니다.
-    - `api/pane/trace?card=<key>`: 로컬 omp 워커 카드의 마지막 턴 트레이스 JSON입니다.
-      - 트레이스를 켜지 않은 현황판은 404 `trace_disabled`입니다.
-      - 보드에 없는 key는 404 `unknown_pane`입니다.
-      - 로컬 omp 카드가 아니면 404 `unsupported_card`입니다.
-      - 세션 파일이 없거나 사용자 글이 없어 턴이 없으면 404 `no_session`입니다.
-    - `api/job/trace?name=<name>`: 백그라운드 작업의 `cwd` 기반 마지막 턴 트레이스 JSON입니다.
-      - 트레이스를 켜지 않은 현황판은 404 `trace_disabled`입니다.
-      - 이름 형식이 틀리면 400 `invalid_name`입니다.
-      - 없는 작업은 404 `unknown_job`입니다.
-      - `cwd`가 없거나 허용 루트 밖이거나 세션이 없으면 404 `no_session`입니다.
+    - `api/pane/conversation?card=<key>[&before=…]`·`api/pane/plan?card=<key>`: herdr-web-ui `/api/pane/<종류>` 또는 `/api/machines/<id>/pane/<종류>`로 GET만 전달합니다(상류 제한 10초). 보드에 없는 key는 404 `unknown_pane`(`pane/*` 공통)이고, 상류 실패는 502 `upstream`·`herdr_unreachable`입니다.
+    - `api/pane/trace?card=<key>`: 로컬 omp 워커 카드의 마지막 턴 트레이스 JSON입니다. 트레이스를 켜지 않은 현황판은 404 `trace_disabled`, 로컬 omp 카드가 아니면 404 `unsupported_card`, 세션 파일이 없거나 사용자 글이 없어 턴이 없으면 404 `no_session`입니다.
+    - `api/job/trace?name=<name>`: 백그라운드 작업의 `cwd` 기반 마지막 턴 트레이스 JSON입니다. 트레이스를 켜지 않은 현황판은 404 `trace_disabled`, 이름 형식이 틀리면 400 `invalid_name`, 없는 작업은 404 `unknown_job`, `cwd`가 없거나 허용 루트 밖이거나 세션이 없으면 404 `no_session`입니다.
   - herdr 작업 보드(`~/repos/herdr-board`, 7330)에서 옮겨 오기:
-    1. config에 `"dashboard": {"port": 7331, "herdrWebUrl": "<herdr-web-ui 공개 주소>"}`를 넣고 `herdrBoard.url`을 현황판 공개 주소(예: `https://jabbu.example.com/`)로 바꾼 뒤 `jabbu-pocket reload`를 실행합니다. 위임 접수 카드·알림의 "진행 보기" 링크가 `<현황판>?card=<key>`로 바뀝니다(키 형식이 같아 코드 변경 없음).
-    2. 이미 보낸 메시지의 옛 `https://<host>/task/?card=…` 링크는 터널(예: cloudflared ingress)에서 그 호스트의 `path: ^/task(/|$)` 규칙 서비스를 `http://127.0.0.1:<현황판 포트>`로 바꾸면 그대로 열립니다(현황판은 `/task/` 같은 접두 경로와 `?card=`를 받습니다). 같은 Access 정책을 유지하고, 설정 파일은 `.bak`을 남긴 뒤 바꿉니다.
+    1. config에 `"dashboard": {"port": 7331, "herdrWebUrl": "<herdr-web-ui 공개 주소>"}`를 넣고 `herdrBoard.url`을 현황판 공개 주소(예: `https://jabbu.example.com/`)로 바꾼 뒤 `jabbu-pocket reload`를 실행합니다. "진행 보기" 링크가 `<현황판>?card=<key>`로 바뀝니다(키 형식이 같아 코드 변경 없음).
+    2. 이미 보낸 메시지의 옛 `https://<host>/task/?card=…` 링크는 터널(예: cloudflared ingress)에서 그 호스트의 `path: ^/task(/|$)` 규칙 서비스를 `http://127.0.0.1:<현황판 포트>`로 바꾸면 열립니다(현황판은 `/task/` 같은 접두 경로와 `?card=`를 받음). 같은 Access 정책을 유지하고 설정 파일은 `.bak`을 남긴 뒤 바꿉니다.
     3. 옛 링크가 현황판으로 열리는 것을 확인한 뒤 herdr 작업 보드 플러그인을 멈추고 걷어냅니다.
-- **서비스**: `units render`가 `jabbu-dashboard.service`(`ExecStart=… src/main.ts dashboard`, `Restart=on-failure`)도 씁니다. config에 `dashboard.port`를 넣은 뒤 `systemctl --user enable --now jabbu-dashboard`로 켭니다. 데몬 재시작은 필요 없습니다.
-- **호스트 점검**: config에 `"dashboard": {"port": 7331, "opsStatus": {"command": ["ops-status", "--json"], "url": "https://hub.example.com/"}}`를 넣으면 시스템 화면에 "호스트 점검" 카드가 생깁니다. 명령은 5초 안에 다음 모양의 JSON을 stdout으로 내야 합니다(시각은 epoch 초).
+- **서비스**: `jabbu-dashboard.service` 등록·켜기와 데몬 재시작 불필요는 [7. 서비스 등록](#7-서비스-등록)을 봅니다.
+- **호스트 점검**: config에 `"dashboard": {"port": 7331, "opsStatus": {"command": ["ops-status", "--json"], "url": "https://hub.example.com/"}}`를 넣으면 시스템 화면에 "호스트 점검" 카드가 생깁니다(형식은 [설정 표](#5-설정-파일-jabbuconfigjson)). 명령은 5초 안에 다음 모양의 JSON을 stdout으로 내야 합니다(시각은 epoch 초).
 
   ```json
   {"generated": 1794559823.5, "hosts": [{"host": "oci", "label": "OCI", "ts": 1794559822.4, "online": true,
@@ -1830,76 +1809,50 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
   ```
 
   `state`는 `ok`·`fail`·`stale`·`skipped`, `severity`는 `alert`·`notice`·`info`입니다.
-  - 카드는 호스트마다 `정상 n/m · 보고 나이 · 건너뜀 k` 한 줄을 보입니다. 그 아래에 `fail`·`stale` 점검을 ❌(alert)·🆕(notice)·ℹ(info)와 라벨·detail로 한 줄씩 보입니다. `skipped`는 수만 셉니다.
-  - `online:false` 호스트는 `보고 끊김 · <나이> 전`입니다. 그 호스트의 `stale` 점검은 `점검 m개 판정 보류` 한 줄로 묶습니다.
-  - 읽기 실패·alert `fail`이 있으면 문제입니다. 오프라인 호스트와 그 밖의 `fail`·`stale`이면 주의입니다. 오프라인 호스트는 퇴근 뒤 꺼진 PC처럼 흔한 일이고, 오래 꺼진 호스트 알림은 ops-check가 보냅니다.
+  - 카드는 호스트마다 `정상 n/m · 보고 나이 · 건너뜀 k` 한 줄을 보이고, 그 아래에 `fail`·`stale` 점검을 ❌(alert)·🆕(notice)·ℹ(info)와 라벨·detail로 한 줄씩 보입니다. `skipped`는 수만 셉니다.
+  - `online:false` 호스트는 `보고 끊김 · <나이> 전`이고, 그 호스트의 `stale` 점검은 `점검 m개 판정 보류` 한 줄로 묶습니다.
+  - 읽기 실패·alert `fail`이 있으면 문제, 오프라인 호스트와 그 밖의 `fail`·`stale`이면 주의입니다. 오프라인 호스트는 퇴근 뒤 꺼진 PC처럼 흔한 일이고, 오래 꺼진 호스트 알림은 ops-check가 보냅니다.
   - `data.repos`가 있는 점검(저장소 스냅숏)은 저장소 이름이 든 `detail`과 `data`를 버리고 `안 올림 a · 미커밋 b · stash c` 수만 보입니다(`data`는 어떤 점검도 싣지 않습니다).
   - `url`이 있으면 카드 머리에 `전체 보기` 링크를 답니다.
-  - 같은 명령은 성공·실패 모두 60초에 한 번만 돕니다.
-  - 알림 탭·메뉴 숫자·게이트에는 넣지 않습니다(알림은 ops-check가 따로 보냄).
+  - 같은 명령은 성공·실패 모두 60초에 한 번만 돕니다. 알림 탭·메뉴 숫자·게이트에는 넣지 않습니다(알림은 ops-check가 따로 보냄).
 - **모델 한도**: config에 `"dashboard": {"port": 7331, "usageLimits": {"omp": [["omp","usage","--json","-r","-p","anthropic"],["omp","usage","--json","-r","-p","zai"]], "agy": ["agy","-p","/usage","--print-timeout","25s"], "agyAccountsDir": "/home/me/.agy-accounts"}}`를 넣으면 모든 화면 위 막대(헤더)에 소스마다 한도 칩이 붙습니다.
-  - 칩은 화면 폭에 따라 다르게 보입니다.
-    - 폭 1440px 이상: `5h`·`주` 남은 %를 보입니다.
-    - 1280~1439px과 휴대폰 폭: 소스마다 가장 적게 남은 % 하나를 보입니다.
-    - 1024~1279px: 소스별 색 점과 전체에서 가장 적게 남은 % 하나만 보입니다(헤더 높이를 늘리지 않으려고).
-  - 어느 폭에서든 마우스를 올리거나 눌러 포커스하면 소스별 타일이 펼쳐집니다.
+  - 칩은 화면 폭에 따라 다릅니다. 1440px 이상은 `5h`·`주` 남은 %, 1280~1439px과 휴대폰 폭은 소스마다 가장 적게 남은 % 하나, 1024~1279px은 소스별 색 점과 전체에서 가장 적게 남은 % 하나만 보입니다(헤더 높이를 늘리지 않으려고). 어느 폭에서든 마우스를 올리거나 눌러 포커스하면 소스별 타일이 펼쳐집니다.
   - agy 출력에는 계정 이름이 없습니다. 첫 줄에 계정 이름을 찍는 명령을 `"agyAccount": ["cat","/home/me/.agy-accounts/current"]`처럼 주면 Antigravity 옆에 붙습니다(실패하면 `계정 확인 실패`).
-  - `agyAccountsDir`를 함께 주면 그 디렉터리의 `order` 파일에 적힌 계정(`<이름>.token` 존재분, 최대 32개)을 임시 `HOME`으로 한 번에 4개까지 병렬 조회합니다.
-    - 상단 칩은 현재 활성 계정을 유지합니다.
-    - 팝오버 타일에는 계정별 `5시간`·`주간`·`초기화` 표를 보여 줍니다.
-    - `order`가 없거나 비어 있으면 현재 계정 하나로 폴백합니다.
-  - `omp`는 provider마다 명령 하나(Claude·GLM)입니다. `agy`는 Antigravity입니다.
-  - 5시간·주간 창만 남은 양과 초기화까지 남은 시간(`1h46m`)으로 보입니다. 그 밖의 창(월간 등)은 뺍니다.
-  - 20% 미만은 경고, 5% 미만은 위험 색입니다.
-  - 한 소스나 한 계정이 실패해도 나머지는 그려지며, 실패한 쪽은 이유를 회색으로 보입니다.
-  - 결과는 15분 캐시됩니다(현황판 서비스만 명령을 실행).
-- **설정 바꾸기**: 현황판 서비스는 시작할 때만 config.json을 읽으므로, `dashboard` 값을 바꾸면 `systemctl --user restart jabbu-dashboard`로 다시 띄웁니다. 데몬은 `dashboard`를 읽지 않으므로 `jabbu-pocket reload`에서는 `restart_required=dashboard`로만 보고합니다.
+  - `agyAccountsDir`를 함께 주면 그 디렉터리의 `order` 파일에 적힌 계정(`<이름>.token` 존재분, 최대 32개)을 임시 `HOME`으로 한 번에 4개까지 병렬 조회합니다. 상단 칩은 현재 활성 계정을 유지하고 팝오버 타일에는 계정별 `5시간`·`주간`·`초기화` 표를 보여 줍니다. `order`가 없거나 비어 있으면 현재 계정 하나로 폴백합니다.
+  - `omp`는 provider마다 명령 하나(Claude·GLM), `agy`는 Antigravity입니다.
+  - 5시간·주간 창만 남은 양과 초기화까지 남은 시간(`1h46m`)으로 보이고, 그 밖의 창(월간 등)은 뺍니다. 20% 미만은 경고, 5% 미만은 위험 색입니다.
+  - 한 소스나 한 계정이 실패해도 나머지는 그려지며, 실패한 쪽은 이유를 회색으로 보입니다. 결과는 15분 캐시됩니다(현황판 서비스만 명령을 실행).
+- **설정 바꾸기**: 현황판 서비스는 시작할 때만 config.json을 읽으므로 `dashboard` 값을 바꾸면 `systemctl --user restart jabbu-dashboard`로 다시 띄웁니다. 데몬은 읽지 않아 `jabbu-pocket reload`는 `restart_required=dashboard`로만 보고합니다([재시작 없이 설정 반영](#재시작-없이-설정-반영)).
 
 ### 동결(킬스위치)
 
-`jabbu-pocket freeze --reason "…"`는 `~/.jabbu/FROZEN`(JSON: `since`, `reason`, `by`, 0600)을 씁니다. 데몬은 이 파일을 2초 안에 다시 읽어 반영하며 재시작이 필요 없습니다. 동결 중에는:
+`jabbu-pocket freeze --reason "…"`는 `~/.jabbu/FROZEN`(JSON: `since`, `reason`, `by`, 0600)을 씁니다. 데몬은 이 파일을 2초 안에 다시 읽어 반영하므로 재시작이 필요 없습니다. 동결 중에는:
 
 - `jabbu_dispatch`가 모든 모드(원격 포함)에서 "동결 중" 오류를 돌려주고 아무 명령도 실행하지 않습니다.
 - 모니터가 발사되지 않습니다.
-  - 시각이 된 발사는 `skipped` 이벤트(사유 `frozen`)로만 남고 커서가 앞으로 가므로, 해제해도 몰아서 쏘지 않습니다.
-  - 해제 전에 이미 큐에 있던 이벤트도 `skipped`(`error=frozen`)가 됩니다. script 점검은 실행되지 않습니다.
-  - 시각이 된 한 번짜리 `at` 모니터는 꺼지지 않고 기다렸다가(`monitor_at_held_frozen`, 동결마다 한 번) 해제 뒤 한 번 발사됩니다.
-    - 데몬이 동결 중 계속 떠 있으면 24시간이 지나도 해제 뒤 한 번 발사됩니다.
-    - 동결 중 재시작돼 보류 기록이 사라진 채 24시간이 지났을 때만 `catchup_age`로 건너뛰고 꺼집니다.
+  - 시각이 된 발사는 `skipped` 이벤트(사유 `frozen`)로만 남고 커서가 앞으로 가므로 해제해도 몰아서 쏘지 않습니다. 해제 전에 이미 큐에 있던 이벤트도 `skipped`(`error=frozen`)가 되고 script 점검은 실행되지 않습니다.
+  - 시각이 된 한 번짜리 `at` 모니터는 꺼지지 않고 기다렸다가(`monitor_at_held_frozen`, 동결마다 한 번) 해제 뒤 한 번 발사됩니다. 데몬이 동결 중 계속 떠 있으면 24시간이 지나도 그렇고, 동결 중 재시작돼 보류 기록이 사라진 채 24시간이 지났을 때만 `catchup_age`로 건너뛰고 꺼집니다.
   - `monitors test`는 동결 중에도 수동 이벤트를 만들지만 출력에 `"frozen":true`가 붙고, 데몬은 그 이벤트를 `skipped`로 처리합니다.
 - 새 작업 레인 시작이 거부되고(`lane_refused_frozen`), 실행 중인 레인에는 not-done 판정 뒤의 자동 재프롬프트를 보내지 않습니다(`lane_send_held_frozen`).
-  - 레인이 동결 중에 스스로 완료를 주장하면 판정은 그 도구 응답으로만 돌아갑니다. 레인은 not-done 그대로 다음 주장을 기다립니다.
-  - 코어가 미뤄 둔 완료 주장 재판정(검증을 못 끝내 5분 뒤 다시 보는 것)은 동결 동안 하지 않습니다.
+  - 레인이 동결 중에 스스로 완료를 주장하면 판정은 그 도구 응답으로만 돌아가고, 레인은 not-done 그대로 다음 주장을 기다립니다. 코어가 미뤄 둔 완료 주장 재판정(검증을 못 끝내 5분 뒤 다시 보는 것)은 동결 동안 하지 않습니다.
   - 재판정 도중(검증·무결성 승인 대기 중) 동결되면 not-done을 확정하지 않은 채(`lane_verdict_held_frozen`) 주장을 남겨 둡니다. 해제 뒤 첫 점검에서 다시 판정해 not-done이면 그때 재프롬프트합니다.
   - [TASK] 스윕은 에이전트에게 정체 리마인더를 보내지 않습니다(`task_remind_frozen`은 동결마다 task당 한 번; 해제 뒤에도 정체면 그때 전송).
   - `!distill`로 시작한 [스킬 리뷰](#스킬-리뷰)도 동결 중에는 돌리지 않습니다(`skill_review_skipped_frozen`).
 - 레인 점검(tick)의 자율 부수효과도 멈춥니다. 해제 뒤 첫 점검이 밀린 것을 처리합니다.
-  - 예약 시작 카드·만료 알림.
-  - PR 추적 폴링·게시.
-  - 레인 밖에서 이미 머지된 레인의 정리(worktree·브랜치 삭제).
-  - 죽은 `lanes attach` 회수.
+  - 예약 시작 카드·만료 알림, PR 추적 폴링·게시, 레인 밖에서 이미 머지된 레인의 정리(worktree·브랜치 삭제), 죽은 `lanes attach` 회수.
 - 이미 장부에 `pending`으로 들어온 자율 행은 턴을 돌지 않고 `pending`으로 남습니다.
   - 자율 행은 피어 봇 멘션, `monitor/` 오리진의 행, 레인 자동 지시, `jabbu-pocket inject`로 넣은 글 가운데 `[자동 후속]`으로 시작하는 것입니다.
-  - 오너 메시지는 같은 대화에서 그 뒤에 와도 바로 돕니다.
-  - 피어 멘션은 기록만 되어 ⏳ 상태 글이 올라가지 않습니다.
-  - 오너의 `!stop`도 이 행을 취소하지 않습니다.
+  - 오너 메시지는 같은 대화에서 그 뒤에 와도 바로 돕니다. 피어 멘션은 기록만 되어 ⏳ 상태 글이 올라가지 않고, 오너의 `!stop`도 이 행을 취소하지 않습니다.
   - 해제하면 첫 스윕이 보류된 행을 순서대로 처리합니다.
 - **백그라운드 대기 표시**: 긴 일을 분리 실행하고 턴을 끝낸 일반 대화 스레드는 `followup arm`으로 대기 행(`jabbu.db`의 `followups`, `(thread_ref, id)` 여러 행)을 둡니다.
-  - 그 스레드는 턴이 끝나면 `[done]` 대신 `[waiting]`이 됩니다. 열린 행이 0개가 될 때만 `[done]`이 됩니다.
-  - 행은 다음 중 하나로 닫힙니다.
-    - `inject --followup-id <id>`의 접수 시점.
-    - `followup disarm <id>`.
-    - 그 스레드의 `/new`·`!stop`.
-    - TTL 만료.
-  - 만료하면 그 스레드에 `⚠️ <label> 자동 후속이 <N>분 안에 안 왔습니다` 한 줄이 한 번만 올라갑니다(재스윕·재시작에도 한 번). 열린 행이 없으면 `[done]`이 됩니다.
-  - `[waiting]` 중 오너 글은 `[working]`을 거쳐 턴 끝에 다시 `[waiting]`입니다.
-  - 레인·`[TASK]`가 가진 스레드는 그쪽 표시가 우선입니다. 마지막 `[TASK]`가 닫혀도 열린 대기 행이 있으면 `[done]`으로 덮지 않고 `[waiting]`을 둡니다.
+  - 그 스레드는 턴이 끝나면 `[done]` 대신 `[waiting]`이 되고, 열린 행이 0개가 될 때만 `[done]`이 됩니다.
+  - 행은 `inject --followup-id <id>`의 접수 시점, `followup disarm <id>`, 그 스레드의 `/new`·`!stop`, TTL 만료 중 하나로 닫힙니다.
+  - 만료하면 그 스레드에 `⚠️ <label> 자동 후속이 <N>분 안에 안 왔습니다` 한 줄이 한 번만 올라가고(재스윕·재시작에도 한 번) 열린 행이 없으면 `[done]`이 됩니다.
+  - `[waiting]` 중 오너 글은 `[working]`을 거쳐 턴 끝에 다시 `[waiting]`입니다. 레인·`[TASK]`가 가진 스레드는 그쪽 표시가 우선이며, 마지막 `[TASK]`가 닫혀도 열린 대기 행이 있으면 `[done]`으로 덮지 않고 `[waiting]`을 둡니다.
   - 작업 스크립트는 단계마다 `notify`로 진행 줄을 올릴 수 있습니다(모델 호출 없음).
-- 백그라운드 일이 끝나 끼워 넣은 `[자동 후속]` 글은 그 대화의 턴이 돌고 있어도 합류하지 않고 해제까지 기다립니다.
-  - 재시작으로 끊겨 이어 가는 턴도 같습니다(`🧪 inject` 표시 글은 그대로 올라와 무엇이 기다리는지 보입니다).
-  - 접두 없이 손으로 끼워 넣은 글과 오너가 직접 친 글은 계속 돕니다.
+- 백그라운드 일이 끝나 끼워 넣은 `[자동 후속]` 글은 그 대화의 턴이 돌고 있어도 합류하지 않고 해제까지 기다립니다. 재시작으로 끊겨 이어 가는 턴도 같습니다(`🧪 inject` 표시 글은 그대로 올라와 무엇이 기다리는지 보입니다). 접두 없이 손으로 끼워 넣은 글과 오너가 직접 친 글은 계속 돕니다.
 - 오너 메시지에 답하는 대화 턴은 계속 동작합니다. 오너가 봇과 대화하며 원인을 묻고 풀 수 있습니다. 채팅 명령은 없고, 해제는 `jabbu-pocket unfreeze`뿐입니다.
-- `frozen` 게이트가 열려 있어(`jabbu-pocket gates` exit 1, 5분 안에 `🚨 [자가진단]` DM) 잊고 지나치지 않습니다. `jabbu-pocket status`/`!status`에는 `FROZEN · <since> · <by> · <reason>` 줄이 나옵니다.
+- `frozen` 게이트가 열려 있어(`jabbu-pocket gates` exit 1, 5분 안에 `🚨 [자가진단]` DM) 잊고 지나치지 않습니다. `status`/`!status`에는 `FROZEN · <since> · <by> · <reason>` 줄이 나옵니다([건강 게이트와 자가 보고](#건강-게이트와-자가-보고)).
 - `FROZEN`이 디렉터리면 `jabbu-pocket freeze`는 `FROZEN is not a regular file; run jabbu-pocket unfreeze first`로 실패하고(동결은 유지), `jabbu-pocket unfreeze`는 디렉터리째 지웁니다. 해제가 실패하면 `unfrozen-at`은 이전 값으로 돌아갑니다.
 
 ### 재시작과 drain
