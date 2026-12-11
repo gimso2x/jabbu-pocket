@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { localDay } from "../time";
 import { readSessionTailLines } from "./session-tail";
-import { jsonlRecords, num, usageOf } from "./usage";
+import { jsonlRecords, num, USAGE_NEEDLE, usageOf } from "./usage";
 
 /** Sub-agents of sub-agents are read this deep for a turn's transcript cost (the dashboard trace uses the same). */
 const SUB_AGENT_DEPTH = 2;
@@ -187,6 +187,7 @@ export async function sessionWindowCost(input: {
 	if (input.afterEntryId !== null) {
 		const tail = await readSessionTailLines(input.sessionFile, input.afterEntryId);
 		if (!tail.found) throw new EntryNotFoundError(input.afterEntryId, input.sessionFile);
+		// No needles: `start`, `lastEntryIndex` and `endOffset` count records by line, so every line has to be parsed.
 		records = [...jsonlRecords(tail.lines.join("\n"))];
 		start = 1;
 		// A trailing charge already settled the records after the cursor line up to `afterEntryOffset`:
@@ -199,7 +200,8 @@ export async function sessionWindowCost(input: {
 			start = 0;
 		}
 	} else {
-		records = [...jsonlRecords(await readFile(input.sessionFile, "utf8"))];
+		// Without a cursor no offset is counted (the timestamp window bounds the read), so the usage gate may skip.
+		records = [...jsonlRecords(await readFile(input.sessionFile, "utf8"), { needles: USAGE_NEEDLE })];
 	}
 	const inWindow = (record: unknown): boolean => {
 		const at = timestampOf(record);
@@ -382,7 +384,7 @@ async function cachedSubAgentCalls(
 		return undefined;
 	}
 	const calls: SubAgentCall[] = [];
-	for (const record of jsonlRecords(text)) {
+	for (const record of jsonlRecords(text, { needles: USAGE_NEEDLE })) {
 		const usage = usageOf(record);
 		if (usage === undefined) continue;
 		calls.push({ at: timestampOf(record) ?? Number.NaN, cost: num(usage.cost?.total), index: calls.length });

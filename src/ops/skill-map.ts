@@ -185,7 +185,7 @@ function renderSkillMap(cells: readonly SkillCell[], days: number, generatedAt?:
 			: [
 					`<!-- 생성 파일: jabbu-pocket skillmap --write 가 만듭니다. 직접 고치지 마세요 (${generatedAt.toISOString()}) -->`,
 				];
-	const note = `최근 ${days}일에 끝난 [TASK]·작업 레인. 성공률은 재작업 없이 완료한 비율이고, 종결이 ${SKILL_MAP_MIN_SAMPLES}건 미만인 칸은 표본 부족입니다. 착지가 정해지지 않은 레인(land pending·pr-open)과 meta를 읽을 수 없는 행은 표에서 빠집니다.`;
+	const note = `최근 ${days}일에 끝난 [TASK]·작업 레인. 성공률은 재작업 없이 완료한 비율이고, 종결이 ${SKILL_MAP_MIN_SAMPLES}건 미만인 칸은 표본 부족입니다. 반영이 정해지지 않은 레인(land pending·pr-open)과 meta를 읽을 수 없는 행은 표에서 빠집니다.`;
 	const rows =
 		cells.length === 0
 			? ["| (종결된 작업 없음) | | | | | | | | | |"]

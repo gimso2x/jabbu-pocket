@@ -134,6 +134,7 @@ describe("test scratch tmpdir preload", () => {
 		const roomy = () => 8 * 1024 ** 3;
 		expect(pickScratchBase(false, "/var/tmp", roomy)).toBe("/dev/shm");
 		expect(pickScratchBase(true, "/var/tmp", roomy)).toBe("/var/tmp");
+		expect(pickScratchBase(false, "/var/tmp", () => 4 * 1024 ** 3)).toBe("/var/tmp");
 		expect(pickScratchBase(false, "/var/tmp", () => 64 * 1024 ** 2)).toBe("/var/tmp");
 		expect(pickScratchBase(false, "/var/tmp", () => undefined)).toBe("/var/tmp");
 	});

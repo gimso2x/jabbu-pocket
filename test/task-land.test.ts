@@ -499,7 +499,7 @@ describe("landTask deps (real git)", () => {
 		// the done transition and afterDone still run. (Supersedes the r42 pin of `blocked` + no `afterDone`.)
 		expect(result.state).toBe("landed");
 		if (result.state !== "landed") return;
-		expect(result.notes).toEqual(["머지 중 착지 보류 발생: TASK 상태가 working로 바뀜"]);
+		expect(result.notes).toEqual(["머지 중 반영 보류 발생: TASK 상태가 working로 바뀜"]);
 		expect(holdCalls).toBe(2);
 		expect(afterDoneCalls).toBe(1);
 		expect(git(repo, "rev-parse", "main")).toBe(main);

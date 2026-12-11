@@ -33,7 +33,7 @@ export type LandEntryOutcome =
 	| { kind: "landed"; row: TaskRow; result: TaskLandResult; handoff?: "requested" | "rejected" };
 
 /** Card note of a landing request refused while the daemon drains for a restart. */
-export const LAND_DRAINING_NOTE = "재시작 준비 중이라 착지를 받지 않음";
+export const LAND_DRAINING_NOTE = "재시작 준비 중이라 반영을 받지 않음";
 
 /** Feeds `text` as an owner message through the adapter's message path: the bot posts `marker` (in `threadTs`'s thread, or as a root) and the message takes its id; `posted.ts` is set once the marker is up, and `posted.onPosted` runs right after, before the message is ingested. */
 export async function ingestOwnerText(

@@ -4,6 +4,7 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { skipsLine } from "../omp/session-line-gate";
 
 export interface UsageTotals {
 	/** Model calls counted (records carrying usage). */
@@ -31,16 +32,35 @@ const EPOCH_FILE = /^e[1-9][0-9]*\//;
 
 export const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 
-/** The JSON records of a session file's text, one per non-empty line; a line that is not JSON goes to `onBadLine`. */
-export function* jsonlRecords(text: string, onBadLine?: () => void): Generator<unknown> {
+/** A model call carries its `usage` block as text, so a long record without that text holds no cost to add. */
+export const USAGE_NEEDLE = ['"usage"'];
+
+/**
+ * The JSON records of a session file's text, one per non-empty line; a line that is not JSON goes to `onBadLine`.
+ *
+ * With `needles`, a line the {@link skipsLine} gate proves holds none of them is not parsed at all — and not reported
+ * to `onBadLine` either, so only a caller that counts nothing by line index passes them. Without needles every
+ * non-empty line is parsed, which keeps record↔line alignment for a caller that indexes records (the cost window).
+ */
+export function* jsonlRecords(text: string, options: JsonlRecordOptions = {}): Generator<unknown> {
+	const { onBadLine, needles = [] } = options;
 	for (const line of text.split("\n")) {
 		if (line.trim() === "") continue;
+		if (skipsLine(line, needles)) continue;
 		try {
 			yield JSON.parse(line);
 		} catch {
 			onBadLine?.();
 		}
 	}
+}
+
+/** How {@link jsonlRecords} reads: what to do with a corrupt line, and which records the caller wants. */
+export interface JsonlRecordOptions {
+	/** Fires once per non-empty line that is not JSON. */
+	onBadLine?: () => void;
+	/** Texts only the wanted records hold (a type, a field name, as `JSON.stringify` writes it); see {@link jsonlRecords}. */
+	needles?: readonly string[];
 }
 
 /** The usage block of one session record, if it is a model call: an assistant message or a `model_usage` record. */
@@ -75,7 +95,7 @@ export async function summarizeSessionFiles(paths: readonly string[]): Promise<U
 			continue; // gone between listing and reading (gc, a rotated session)
 		}
 		totals.files += 1;
-		for (const record of jsonlRecords(text, () => (totals.badLines += 1))) {
+		for (const record of jsonlRecords(text, { onBadLine: () => (totals.badLines += 1), needles: USAGE_NEEDLE })) {
 			const usage = usageOf(record);
 			if (usage === undefined) continue;
 			totals.calls += 1;

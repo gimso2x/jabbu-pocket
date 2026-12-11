@@ -1,7 +1,10 @@
 import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
+import { skipsLine } from "./session-line-gate";
 import { parseSessionLine, staysInDir } from "./session-tail";
+
+const MODEL_CHANGE_NEEDLE = ['"model_change"']; // the record's type as `JSON.stringify` writes it: the text is enough
 
 /** What `healSessionModelFile` changed: the patched file and the model swap it made. */
 export interface HealedSessionModel {
@@ -58,8 +61,8 @@ function rewriteModel(line: string, from: string, to: string): string {
  * it knows) succeeds again. The record is picked by omp's rule (a record's role is `role ?? "default"`): when the last `model_change` has role `"fallback"` (a retry hop) omp restores only the
  * default model, so the last record whose role is default is rewritten; otherwise the last record is. Every other byte
  * stays as it was: the pristine original is copied to `<backupDir>/<UTC timestamp>.jsonl` first, and the corrected text
- * lands through a temp file (a copy of the original, so its mode stays) + rename, leaving no new `*.jsonl` in the
- * session dir. Returns `undefined` (touching nothing) when there is no such record or it already names `fallback`.
+ * lands through a temp file (a copy of the original mode) + rename, leaving no new `*.jsonl` in the session dir.
+ * Returns `undefined` (touching nothing) when there is no such record or it already names `fallback`.
  */
 export function healSessionModelFile(
 	file: string,
@@ -70,7 +73,7 @@ export function healSessionModelFile(
 	const lines = readFileSync(file, "utf8").split("\n");
 	const changes: Array<{ index: number; model: string; role: string }> = [];
 	for (const [index, line] of lines.entries()) {
-		if (line === "") continue;
+		if (skipsLine(line, MODEL_CHANGE_NEEDLE)) continue;
 		const record = parseSessionLine(line);
 		if (record === undefined || record.type !== "model_change" || typeof record.model !== "string") continue;
 		changes.push({ index, model: record.model, role: typeof record.role === "string" ? record.role : "default" });

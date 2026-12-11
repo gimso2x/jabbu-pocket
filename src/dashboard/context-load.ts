@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { skipsLine } from "../omp/session-line-gate";
 import { isRecord } from "../omp/type-guards";
-import { usageOf } from "../turn/usage";
+import { USAGE_NEEDLE, usageOf } from "../turn/usage";
 import { agyTranscriptFile } from "./agy-conversation";
 import { sessionFileOf, TAIL_BYTES } from "./session-model";
 import type { SnapshotDeps } from "./snapshot";
@@ -64,11 +65,19 @@ function readTailTokens(file: string, scan: (lines: string[]) => number | undefi
 	return tokens;
 }
 
-/** First positive `pick(record)` walking the JSONL tail newest-first (unparseable lines skipped); undefined when none. */
-function newestTokens(file: string, pick: (record: Record<string, unknown>) => number): number | undefined {
+/**
+ * First positive `pick(record)` walking the JSONL tail newest-first (unparseable lines skipped); undefined when none.
+ * A long, closed line holding none of `needles` cannot carry a record `pick` counts, so it is not parsed.
+ */
+function newestTokens(
+	file: string,
+	pick: (record: Record<string, unknown>) => number,
+	needles: readonly string[],
+): number | undefined {
 	return readTailTokens(file, (lines) => {
 		for (const line of lines.reverse()) {
 			if (line === "") continue;
+			if (skipsLine(line, needles)) continue;
 			let record: unknown;
 			try {
 				record = JSON.parse(line);
@@ -84,20 +93,27 @@ function newestTokens(file: string, pick: (record: Record<string, unknown>) => n
 
 /** Context tokens of the newest assistant message with usage in the tail of `file`; undefined when it has none. */
 function lastUsageTokens(file: string): number | undefined {
-	return newestTokens(file, (record) => {
-		const usage = record.type === "message" ? usageOf(record) : undefined;
-		return (count(usage?.input) ?? 0) + (count(usage?.cacheRead) ?? 0) + (count(usage?.cacheWrite) ?? 0);
-	});
+	return newestTokens(
+		file,
+		(record) => {
+			const usage = record.type === "message" ? usageOf(record) : undefined;
+			return (count(usage?.input) ?? 0) + (count(usage?.cacheRead) ?? 0) + (count(usage?.cacheWrite) ?? 0);
+		},
+		USAGE_NEEDLE,
+	);
 }
 
 /** Context tokens of the newest `PLANNER_RESPONSE` in an `agy` `transcript.jsonl` (`input_tokens + cache_read_tokens`). */
 function lastAgyUsageTokens(file: string): number | undefined {
-	return newestTokens(file, (record) =>
-		record.type !== "PLANNER_RESPONSE"
-			? 0
-			: (count(record.input_tokens) ?? 0) +
-				(count(record.cache_read_tokens) ?? 0) +
-				(count(record.cache_write_tokens) ?? 0),
+	return newestTokens(
+		file,
+		(record) =>
+			record.type !== "PLANNER_RESPONSE"
+				? 0
+				: (count(record.input_tokens) ?? 0) +
+					(count(record.cache_read_tokens) ?? 0) +
+					(count(record.cache_write_tokens) ?? 0),
+		['"PLANNER_RESPONSE"'],
 	);
 }
 

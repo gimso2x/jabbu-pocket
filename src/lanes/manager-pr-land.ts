@@ -42,7 +42,7 @@ export interface PrLandCtx {
 /** Steered into a lane sent back to work: it stacks new commits on the same branch. */
 const reworkPrompt = (branch: string, reason: string, notice: string): string =>
 	[
-		`[jabbu] PR 착지를 마치지 못했습니다: ${reason}. 레인을 다시 working으로 돌렸습니다.`,
+		`[jabbu] PR 반영을 마치지 못했습니다: ${reason}. 레인을 다시 working으로 돌렸습니다.`,
 		notice,
 		`- 같은 브랜치 \`${branch}\`에 새 커밋을 쌓으세요. rebase·amend·force push는 하지 마세요(이미 올라간 커밋을 고쳐 쓰면 push가 거절됩니다).`,
 		"- 머지·push는 코어가 합니다. 끝나면 `jabbu_claim_done`을 다시 호출하세요. 코어가 검사와 누출 검사를 다시 돌린 뒤 같은 PR에 올립니다.",
@@ -76,7 +76,7 @@ export class PrLandHost {
 		const name = lane.name;
 		const land = lane.meta.land;
 		if (mode?.config.mode !== "pr")
-			return { kind: "blocked", reason: "이 착지는 PR 모드로 시작했지만 lanes.land 설정이 pr이 아닙니다." };
+			return { kind: "blocked", reason: "이 반영은 PR 모드로 시작했지만 lanes.land 설정이 pr이 아닙니다." };
 		const now = deps.clock.now();
 		let prLand = land?.prLand;
 		// The owner's resume of a held landing starts its CI wait afresh — once: the resumed landing joins the
@@ -111,7 +111,12 @@ export class PrLandHost {
 					tools: deps.prTools,
 					signal: this.#abort.signal,
 					removeWorktree: this.#ctx.removeWorktree,
-					beforeCleanup: () => this.#ctx.preserve(name, at.worktree),
+					// An idle child of this lane still has the worktree as its cwd: it stops only now, so a PR sent
+					// back to work (CI failure, base ahead) resumes on the same child and its warm prompt cache.
+					beforeCleanup: async () => {
+						await deps.stopWhenIdle(lane.originKey);
+						await this.#ctx.preserve(name, at.worktree);
+					},
 					now: () => deps.clock.now(),
 					save: (saved) => void this.#ctx.patchLand(name, { prLand: saved }),
 				}),
@@ -147,7 +152,7 @@ export class PrLandHost {
 				else if (this.#warned.get(name) !== outcome.warn) {
 					this.#warned.set(name, outcome.warn);
 					log.warn("lane_pr_land_read_failed", { lane: name, reason: outcome.warn });
-					await this.#ctx.post(lane, `⚠️ PR 착지 읽기 실패 · ${outcome.warn}`);
+					await this.#ctx.post(lane, `⚠️ PR 반영 읽기 실패 · ${outcome.warn}`);
 				}
 				return "⏳ PR의 CI를 기다리는 중입니다.";
 			}

@@ -179,7 +179,7 @@ export class DaemonTaskPrLand {
 			return await this.#settle(row, at, outcome, latest);
 		} catch (error) {
 			await this.#failed(row.taskId, error);
-			return { state: "blocked", reason: clip(`착지 오류: ${error instanceof Error ? error.message : String(error)}`) };
+			return { state: "blocked", reason: clip(`반영 오류: ${error instanceof Error ? error.message : String(error)}`) };
 		}
 	}
 
@@ -298,7 +298,7 @@ export class DaemonTaskPrLand {
 		if (sha === undefined || baseBranch === undefined || landMode?.config.mode !== "pr") {
 			const reason =
 				sha === undefined || baseBranch === undefined
-					? "PR 착지 기록에 커밋·기준 브랜치가 없습니다."
+					? "PR 반영 기록에 커밋·기준 브랜치가 없습니다."
 					: "lanes.land 설정이 pr이 아닙니다.";
 			await this.#settle(row, at, { kind: "blocked", reason }, record.prLand, true);
 			return;
@@ -338,7 +338,7 @@ export class DaemonTaskPrLand {
 			else if (this.#warned.get(taskId) !== outcome.warn) {
 				this.#warned.set(taskId, outcome.warn);
 				log.warn("task_pr_land_read_failed", { task: taskId, reason: outcome.warn });
-				this.#tell(row, `⚠️ PR 착지 읽기 실패 · ${outcome.warn}`);
+				this.#tell(row, `⚠️ PR 반영 읽기 실패 · ${outcome.warn}`);
 			}
 			return;
 		}
@@ -358,7 +358,7 @@ export class DaemonTaskPrLand {
 				row.taskId,
 				"done",
 				"core-land",
-				`코어 착지 ${at.baseBranch} ${outcome.mergedSha.slice(0, 12)} (PR)`,
+				`코어 반영 ${at.baseBranch} ${outcome.mergedSha.slice(0, 12)} (PR)`,
 			);
 		} catch (error) {
 			notes.push(clip(`원장 done 전이 실패: ${error instanceof Error ? error.message : String(error)}`));
