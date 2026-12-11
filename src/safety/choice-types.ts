@@ -105,4 +105,20 @@ export const DETAIL_SECTIONS: Array<{ key: keyof ApprovalDetail; label: string }
 	{ key: "rollback", label: "되돌리기" },
 ];
 
+/**
+ * Wording that says the action cannot be undone — wholly (`되돌릴 수 없음`) or in part (`일부 데이터는 손실됨`,
+ * `reflog로만 살릴 수 있음`).
+ */
+const UNDO_BLOCKED =
+	/(?:되돌릴|되살릴|복구할|원복할|복원할|롤백할|취소할)\s*수\s*없|(?:불가|영구|손실|일부|부분|못\s*함|못함|어려움|어렵|안\s*됨|안됨)|로만\s*(?:살릴|되살릴|복구|되돌릴|되찾)|남(?:음|습니다)|낮(?:음|습니다)|(?:^|[\s,·])없(?:음|습니다|다)|(?:irreversible|cannot|can'?t|permanent|impossible|not\s+reversible|lost)/i;
+
+/**
+ * True when a `rollback` section says the action cannot be undone, wholly or in part. Since #1763 the section reads
+ * `되돌리기` and shows undo hints again, so the dashboard's `되돌릴 수 없음` badge needs its own test: an undo hint
+ * (`되돌리기 가능`, `PR을 닫고 원격 브랜치를 삭제하면 됩니다`) or a missing section is reversible-only, never this.
+ */
+export function isIrreversibleRollback(rollback: string | undefined): boolean {
+	return rollback !== undefined && UNDO_BLOCKED.test(rollback);
+}
+
 export const NONE_EXTERNAL = /^\s*(?:없음|없습니다|해당\s*없음|none|n\/a)\s*$/i;
