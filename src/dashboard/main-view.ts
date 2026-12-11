@@ -13,6 +13,7 @@ import { matchesSpace, renderLanesKanban, renderOpenboardNav, scopeSnapshot } fr
 import {
 	effectiveLaneColumn,
 	laneLandBadge,
+	renderInboxBots,
 	renderInboxMachines,
 	renderInboxPulse,
 	renderPeerBotsCard,
@@ -58,11 +59,10 @@ export interface DashboardUi {
 }
 
 /**
- * The redrawn part of the page for one snapshot: the top bar, the side navigation (spaces, pins, views) and the chosen
- * view. Self-contained: the helpers it calls (`esc`, `gateText`, `laneLandBadge`, the OpenBoard renderers) ship beside
- * it, because the server's first render and every client redraw run this very source. A badge colour means one thing
- * (is-success done · is-info in progress · is-warning look · is-danger failed · grey idle) and pairs an icon with its
- * word, so status is never colour alone. Icons are hand-drawn 16x16 SVG (MIT).
+ * The redrawn part of the page for one snapshot: the top bar, the side navigation (spaces, pins, views) and the chosen view. Self-contained:
+ * the helpers it calls (`esc`, `gateText`, `laneLandBadge`, the OpenBoard renderers) ship beside it, because the server's first render and
+ * every client redraw run this very source. A badge colour means one thing (is-success done · is-info in progress · is-warning look · is-
+ * danger failed · grey idle) and pairs an icon with its word, so status is never colour alone. Icons are hand-drawn 16x16 SVG (MIT).
  */
 export function renderDashboardMain(
 	s: DashboardSnapshot,
@@ -344,7 +344,7 @@ export function renderDashboardMain(
 			`<a class="chip" href="#col-${id}">${esc(label)} <b>${entries.filter((entry) => groupOf(entry) === id).length}</b></a>`,
 	).join("")}</p>`;
 	const inboxView = (): string => {
-		const machines = live === undefined ? "" : renderInboxMachines(live.machines, openTaskHosts, badge);
+		const machines = `${live === undefined ? "" : renderInboxMachines(live.machines, openTaskHosts, badge)}${s.peerHealth?.ok ? renderInboxBots(s.peerHealth.items) : ""}`;
 		const idleInbox = entries.length === 0 && q === "" && !staleOn;
 		const columns = GROUPS.map(([id, label, keep]) => {
 			const cards = entries.filter((entry) => groupOf(entry) === id).sort(byDefault);

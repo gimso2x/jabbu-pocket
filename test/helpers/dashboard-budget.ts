@@ -15,6 +15,8 @@ const KIB = 1024;
 // 2026-12-08 UP-11 2차: raised script budget to 81.5 KiB for monitor checkError badge and monitor-model helpers.
 // 2026-12-10 dashboard direct approval actions: the approval panel's live buttons, CSRF fetch and text reply client
 //   fit under the existing 81.5 KiB (served asset 82,158 B at gzip level 9), so the budget stays put.
+// 2026-12-10 flow meter + inbox bot strip: the inbox head's per-bot state pills (shared peerState) and the open
+//   flow card's progress meter (+272 B) fit under the 2026-12-11 OpenBoard budget below.
 // 2026-12-11 OpenBoard upgrade: raised the style budget to 17 KiB for space accents, the space rail, pinned list,
 //   view toolbar, collapsed sidebar, compact density, kanban grids and the history timeline; the script to 84.5 KiB
 //   for the openboard client (spaces, pins, density, layout, keys) and the shipped timeline/kanban renderers.
