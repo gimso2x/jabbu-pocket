@@ -283,6 +283,19 @@ describe("CouncilService", () => {
 		expect(saved).toHaveLength(1);
 	});
 
+	test("onRunning reports start before the reply and end after the result is posted", async () => {
+		const events: string[] = [];
+		const { service } = harness({
+			post: (input) => void events.push(`post:${input.opRef.split(":").at(-1)}`),
+			onRunning: (input, running) => void events.push(`${running ? "start" : "end"}:${input.threadRef}`),
+		});
+		await service.request("origin-1", "thread-1", "Q?");
+		expect(events[0]).toBe("start:thread-1");
+		await service.idle();
+		expect(events.at(-2)).toBe("post:done");
+		expect(events.at(-1)).toBe("end:thread-1");
+	});
+
 	test("one council per origin at a time; another origin may run", async () => {
 		let release: () => void = () => {};
 		const gate = new Promise<void>((resolve) => {
