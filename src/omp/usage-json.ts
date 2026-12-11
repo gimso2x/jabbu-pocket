@@ -23,6 +23,7 @@ export interface UsageLimit {
 		id: string;
 		label: string;
 		resetsAt?: number;
+		durationMs?: number;
 		resetLabel?: string;
 	};
 	status?: string;
@@ -59,7 +60,7 @@ function resetFormats(timezone?: string) {
 }
 
 /** Display names the chat uses: the provider ids are the wire's, not the owner's words. */
-const PROVIDER_NAMES: Record<string, string> = {
+export const PROVIDER_NAMES: Record<string, string> = {
 	"openai-codex": "Codex",
 	anthropic: "Claude",
 	zai: "ZAI",
@@ -88,7 +89,8 @@ function limitWindow(value: unknown): UsageLimit["window"] | undefined {
 	const id = str(record.id);
 	const label = str(record.label);
 	if (id === undefined || label === undefined) return undefined;
-	const window: NonNullable<UsageLimit["window"]> = { id, label };
+	const durationMs = num(record.durationMs);
+	const window: NonNullable<UsageLimit["window"]> = { id, label, ...(durationMs !== undefined && { durationMs }) };
 	const resetsAt = num(record.resetsAt);
 	const resetLabel = str(record.resetLabel);
 	if (resetsAt !== undefined) window.resetsAt = resetsAt;
