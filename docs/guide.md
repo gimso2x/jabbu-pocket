@@ -188,22 +188,28 @@ Discord를 쓰지 않으면 이 절을 건너뜁니다. 나중에 채널을 끊�
 | `workerAgy` | 아니요 | `{"model": "<agy 모델 id>"}`입니다. `taskSpec.worker: "agy"`인 로컬 L0·L1 `[TASK]`를 Antigravity CLI로 띄웁니다(동시 1개, 품질 미검증). 데몬에 헤드리스 포트가 있으면 herdr 없이 agy print 모드(`-p` stream-json)로 돕니다. 없을 때만 herdr `--kind agy`로 폴백합니다(이미 herdr로 시작한 TASK는 재개해도 herdr). `model`은 영숫자로 시작하는 한 단어입니다(`-` 시작 불가). 세션 한정 `--settings`로 그 워크트리(와 기록 디렉터리)만 신뢰합니다. `git push`·`git reset --hard`·`git clean`·`systemctl`·`jabbu`·`bun src/main.ts`·`rm -rf /` 명령과 secrets 디렉터리 `read_file`은 거부합니다(agy 1.5.17 print 모드에서 실측, `agy acp`는 이 거부를 적용하지 않아 쓰지 않음). 새 대화의 첫 프롬프트 앞에 워커용 안전 안내를 붙입니다. 헤드리스 agy는 턴을 입력으로 끊을 수 없어 중단은 자식 종료이고, 다음 지시는 `--conversation`으로 같은 대화를 이어 받습니다(대화를 못 찾으면 새 대화로 시작해 안내를 다시 붙임). 로그는 자식마다 `~/.gemini/antigravity-cli/log/cli-task-<에이전트>-*.log`에 따로 남고, 진행 조회는 마지막 답(`agy-last-answer.txt`)을 읽습니다. 한도에 걸리면 그 TASK를 blocked로 두고 `agy 한도` 카드를 한 번 올린 뒤 독촉을 멈춥니다(재개하면 풀림). 한도 판정은 herdr면 화면의 `RESOURCE_EXHAUSTED`·`quota`·`rate limit`, 헤드리스면 턴 오류 `agy rate limited (429)`입니다. 조건 밖이거나 헤드리스 포트·herdr가 모두 없으면 omp 등급 워커로 뜨고 답에 이유 한 줄이 붙습니다. `reload`로 바로 반영합니다 |
 | `herdrBoard` | 아니요 | herdr가 필요합니다(`herdr` 없이 넣으면 `config_invalid field=herdr`). herdr-web-ui 작업 보드입니다. 예: `{"url": "https://herdr.example.com/task/", "api": "http://127.0.0.1:7317"}`(`api` 기본값이 이 값). 넣으면 위임 접수 카드·결정 요청·Outcome 알림에 `진행 보기`/`작업 보드` 카드 링크가 붙습니다. 카드 키는 `api`의 `/api/machines`로 정합니다. 로컬 에이전트는 pane id이고, `dispatchHosts`의 호스트는 같은 이름 머신의 `<machine id>:<pane id>`입니다. 못 찾으면 보드 첫 화면으로 링크합니다 |
 | `taskAutoLand` | 아니요 | `herdr` 없이도 넣을 수 있습니다(작업 레인과 로컬 `[TASK]`가 씀). 조건을 채운 개인 저장소 `[TASK]`는 Outcome 도달 때, 작업 레인은 닫힐 때 봇이 스스로 머지합니다. 값은 `{"repos": ["/절대경로/저장소", …], "maxRisk": "L2"}`입니다. `repos`는 1개 이상의 절대경로이고, `maxRisk` 기본은 `L2`입니다. 선택 `review`는 자동 머지 전 [독립 리뷰](#레인-자동-머지-전-독립-리뷰-review)이고, 선택 `qa`는 그 뒤 실행 QA입니다. [`[TASK]` 자동 머지](#task-자동-머지)·[작업 레인](#작업-레인)을 참고하세요 |
-| `lanes` | 아니요 | 작업 레인 설정. 예전 `completionNudges`(자동 재촉)는 없어졌습니다: 남아 있어도 로드는 되고 시작 때 `config_warning`(`reason=config_key_ignored`) 한 줄만 남습니다. `models`(`{"high"?, "middle"?, "low"?}`, 값은 `provider/model`, 끝에 `:<thinking>`(예 `anthropic/claude-sonnet-5-5:medium`)을 붙이면 thinking 수준으로 분리됩니다): 워커·레인 모델 등급별 모델(생략한 등급은 봇 기본 모델). `land`(`{"<저장소 절대경로>": {...}}`): 저장소별 착지 방식. `mode`는 `"ff"`(기본, 로컬 fast-forward) 또는 `"pr"`(PR을 열고 CI 초록 뒤 머지), `remote`는 push할 원격 이름(기본 `origin`), `requiredChecks`는 초록이어야 하는 체크 이름 배열(생략하면 push한 커밋의 `ci.yml` job), `ciGraceMs`(기본 300000)는 push한 커밋에 체크가 하나도 안 보일 때 기다리는 시간, `ciTimeoutMs`(기본 3600000)는 CI를 기다리는 상한, `remotes`(`{"<dispatchHosts 호스트>": "<그 호스트의 저장소 절대경로>"}`)는 원격 호스트 `[TASK]`가 이 항목의 방식으로 착지하게 합니다. `reload`로 바로 반영. [작업 레인](#작업-레인) 참고 |
+| `lanes` | 아니요 | 작업 레인 설정. 예전 `completionNudges`(자동 재촉)는 없어졌습니다. 남아 있어도 로드는 되고, 시작 때 `config_warning`(`reason=config_key_ignored`) 한 줄만 남습니다. `models`(`{"high"?, "middle"?, "low"?}`)는 워커·레인 모델을 등급별로 정합니다(생략한 등급은 봇 기본 모델). 값은 `provider/model`이고, 끝에 `:<thinking>`(예 `anthropic/claude-sonnet-5-5:medium`)을 붙이면 thinking 수준으로 분리됩니다. `land`(`{"<저장소 절대경로>": {...}}`)는 저장소별 착지 방식입니다. `mode`는 `"ff"`(기본, 로컬 fast-forward) 또는 `"pr"`(PR을 열고 CI 초록 뒤 머지)입니다. `remote`는 push할 원격 이름(기본 `origin`)입니다. `requiredChecks`는 초록이어야 하는 체크 이름 배열입니다(생략하면 push한 커밋의 `ci.yml` job). `ciGraceMs`(기본 300000)는 push한 커밋에 체크가 하나도 안 보일 때 기다리는 시간입니다. `ciTimeoutMs`(기본 3600000)는 CI를 기다리는 상한입니다. `remotes`(`{"<dispatchHosts 호스트>": "<그 호스트의 저장소 절대경로>"}`)를 두면 원격 호스트 `[TASK]`가 이 항목의 방식으로 착지합니다. `reload`로 바로 반영. [작업 레인](#작업-레인) 참고 |
 | `restartNotice` | 아니요 | `false`면 drain 재시작 알림을 보내지 않습니다(기본 `true`). [재시작과 drain](#재시작과-drain) 참고 |
 | `recallEnabled` | 아니요 | `false`면 새 턴 프롬프트에 지난 대화 회상을 붙이지 않습니다(기본 `true`). [대화](#대화)의 "지난 대화 회상" 참고 |
-| `costCap` | 아니요 | 비용 상한(omp 정가 환산, 실제 청구액 아님). `{"turnUsd": 20, "dailyUsd": 300}`처럼 양수만 받고 키가 없으면 그 상한은 꺼집니다. `turnUsd`에 닿으면 그 턴의 스레드에 경고를 한 번 올리고(턴은 계속 돎, 모니터 턴은 로그만), 3배를 넘으면 턴을 멈춥니다(창 안 하위 에이전트 비용과 자기 세션의 압축·확장 모델 호출 비용 포함). `dailyUsd`는 봇 시간대(`timezone`) 하루 합계(하위 에이전트 포함, omp가 턴 도중 죽은 턴도 한 번 포함)로, 넘으면 `cost_cap` 게이트가 열려 오너에게 알립니다(아무것도 멈추지 않음, 자정에 닫힘). `reload`로 바로 반영 |
-| `turnTimeouts` | 아니요 | 첫 응답 대기 타임아웃 분리(A-1). `{"firstEventSeconds": 60, "monitorFirstEventAbortSeconds": 180}`처럼 초 단위로 받고 키가 없으면 기본값(각각 60초·180초)을 씁니다. `firstEventSeconds`(10~600)는 턴이 시작되고 첫 모델·도구 출력(`message_update`, 도구 실행 이벤트, 어시스턴트 `message_end`)이 나오기 전까지의 침묵 한도로, 이 안에 `stall_alert`이 처음 울립니다(시작 프레임 `agent_start`·`turn_start`·`message_start`는 침묵 시계를 되감지 않습니다). `monitorFirstEventAbortSeconds`(30~1200)는 모니터 턴이 아무 출력 없이 이 시간을 넘기면 기존 20분 누적 침묵 중단보다 먼저 세션 검증(probe) 후 조기 중단합니다. `!status`의 stall 표시와 `stall_alert`·`stall_escalated` 로그에 어느 국면(`first_event`/`stream`)인지 함께 나옵니다. `reload`로 바로 반영 |
-| `quotaGate` | 아니요 | 프로바이더별 쿼터 게이트. `{"holdPct": 95, "pollMinutes": 5, "providers": ["anthropic", "zai"], "mode": "hold"}`(모두 선택, `holdPct` 1~100 기본 95, `pollMinutes` 1~60 기본 5, `mode` `"hold"` 기본 또는 `"warn"` 경보·기록 전용). 설정하면 `omp usage --json`을 주기 조회해 기준치 이상인 프로바이더의 **새 작업 레인·`[TASK]` 시작만** 보류합니다(`mode: "warn"`이면 차단하지 않고 경보·스냅샷 기록만 수행; 다른 프로바이더·기존 세션 재개·`force: true`는 통과). 사용량이 내려가거나 초기화 시각이 지나면 자동 해제되며(실패 시 fail-open, `resetsAt` 없으면 최대 5시간), `jabbu-pocket quota lift [provider]`로 수동 해제할 수 있습니다. 대화 턴이 공급자 한도 오류(`429` 등)로 실패해도 해당 프로바이더 대기열을 보류하고 `omp usage --json`으로 실제 여유 회복이 확인되면 자동 재개합니다(`!model`로 다른 프로바이더 모델로 바꾸거나 `quota lift`로도 즉시 해제). `reload`로 바로 반영 설정하면 사용률이 `holdPct` 아래여도 창 평균 속도로 초기화 전에 바닥날 한도를 창마다 한 번 알림 대상에 알립니다(`mode: "warn"`으로 막지 않고 알림만 받을 수 있습니다). |
-| `morningBrief` | 아니요 | 정기 아침 브리핑(`{"cron": "0 9 * * *", "since": "24h", "channel": "<Discord 채널 id>"}`, 셋 다 선택이고 블록을 두면 켜짐). 설정 시간대(`timezone`)의 cron 시각마다 [아침 브리핑](#아침-브리핑)과 같은 내용을 모델 턴 없이 `channel`(없으면 알림 대상 `channels.discord.alertChannelId`, 그것도 없으면 오너 홈 대화)에 보냅니다. 끝난(done·cancelled) TASK에 남은 착지 상태는 결정 칸에 넣지 않습니다. `since`는 훑을 기간(`30m`·`12h`·`2d`, 기본 `24h`). 재시작 없이 reload로 켜고 끄고 바꿉니다. |
-| `council` | 아니요 | `!council` 협의 설정. `{"models": ["anthropic/claude-sonnet-5", "openai/gpt-5"], "synthModel": "openai/gpt-5", "critiqueRounds": 1, "timeoutSec": 600}`. `models`는 필수로 omp 모델 id 2~4개(중복 불가), `fallbacks`는 `{"참여 모델": "대체 모델"}`로 그 모델의 독립 답변이 실패(한도 소진·시간 초과 등)로 끝났을 때 대체 모델로 한 번 다시 묻습니다(키는 `models` 안, 값은 `models` 밖의 모델), `synthModel`은 종합할 모델(기본 `models[0]`, 그 모델이 실패해 대체됐으면 대체 모델), `critiqueRounds`는 `0`(비판 생략) 또는 `1`(기본), `timeoutSec`은 모델 호출 하나당 제한 10~3600초(기본 600). 키가 없으면 `!council`은 설정 안내만 답합니다. `reload`로 바로 반영 |
-| `wikiNotes` | 아니요 | 위키 세션 노트 통합 `{"client": "<위키 클라이언트 루트>", "agentDir": "<omp agent dir>", "repos": ["/절대경로/저장소", …]}`. `client`는 `integrations/omp/omp-wiki-session-note.py`를 담은 위키 클라이언트 루트이고, `agentDir`(생략하면 `~/.omp/agent`)의 `wiki-outbox/`에서 세션 노트를 가져가며, `repos`가 있으면 그 저장소(같은 git 공통 디렉터리라 워크트리도 포함) 작업의 노트만 쓰고, 없거나 비어 있으면 모든 저장소의 노트를 씁니다. 노트는 세 가지입니다: [TASK]가 `done`이 될 때, 작업 레인이 착지할 때, 그리고 대화 턴 노트 — 대화 턴(레인·[TASK] 스레드 제외) 가운데 커밋한 턴과, 커밋이 없어도 정상 완료됐고 답 본문(` ```card ` 펜스 제외)이 300자 이상인 턴을 채널 스레드·스레드 없는 채널·DM마다 하루치씩 모아, 그날이 지난 뒤 첫 정리(약 1분 간격) 때 한 장으로 씁니다(실패·중단 턴은 커밋이 있을 때만). 노트에는 턴마다 요청(최대 1,000자)과 답 본문(최대 6,000자, 넘으면 끝에 `…(잘림)`)을 비밀값을 가린 뒤 줄바꿈 그대로 넣고, 요청·답의 `#`·`##` 헤딩은 `###`로 낮추며(노트에 `## ` 헤딩 없음, 출처는 `### 출처`), 본문이 UTF-8 20,480바이트를 넘으면 턴 경계에서 `-2`, `-3` 후속 노트로 나눕니다. 태그는 `jabbu`·`session-log`·`turns`이고, project는 그날 첫 커밋 저장소 기준(커밋이 없으면 기본값)입니다. 대화 턴의 커밋은 턴 앞뒤로 `repos`(비어 있으면 `taskAutoLand.repos`) 저장소의 HEAD만 읽어 압니다(그 밖의 저장소에서 만든 대화 커밋은 노트에 들어가지 않음). `"turns": false`면 대화 턴 노트만 끄고(새 행을 모으지 않고 모아 둔 행도 쓰지 않음) [TASK]·레인 노트는 그대로 씁니다. 노트 파일은 위키 클라이언트 outbox `<agentDir>/wiki-outbox/<sourceId>.json`에 쓰고, `client`의 `integrations/omp/omp-wiki-session-note.py --sweep`을 분리 실행해 가져가게 합니다. [TASK]는 `done`이 되는 모든 경로(코어 착지, `tasks close --as done` 뒤 `tasks_sync`, 데몬이 꺼진 사이 닫힌 최근 3일치는 다음 기동 때)에서 노트가 됩니다. worktree·브랜치가 착지로 지워지므로 내용(목표·수락기준별 결과·커밋·착지 결과)은 착지를 시작할 때 초안으로 DB(`wiki_notes`)에 모아 두고, 대화 턴 노트는 `wiki_turn_notes` 장부에 모읍니다. `cancelled`·`merged-not-pushed`·`discarded`와 모니터 턴은 보내지 않고, 쓰기·sweep 실행 실패는 `wiki_note_failed` 경고만 남깁니다. jabbu가 띄우는 [TASK] 워커는 `OMP_WIKI_NOTE_DISABLE=1`로 세션 노트를 끕니다(일반 `jabbu_dispatch` 실행은 그대로). `reload`로 바로 반영 |
-| `hostTools` | 아니요 | `{"extraForbiddenPaths": ["~/my-private", "/srv/keys"]}`. `discord_send_file`이 기본 금지 목록에 더해 올리지 않을 경로(`~/…` 또는 절대경로, 문자열 배열). `reload`로 바로 반영. [보안 메모](#보안-메모) 참고 |
-| `dashboard` | 아니요 | `{"port": 7331, "bind": "127.0.0.1", "herdrWebUrl": "https://herdr.example.com/"}`. `jabbu-pocket dashboard` 현황판의 포트·주소입니다(플래그 `--port`·`--bind`가 우선하며 포트의 기본값은 없음 — `--port`·`dashboard.port` 어느 쪽도 없으면 dashboard가 실행을 거부합니다. [현황판](#현황판) 참고). `bind`는 `127.0.0.1`(기본)·`::1`만 허용하고 그 밖의 값이나 범위(1~65535) 밖 포트는 `config_invalid field=dashboard.…`입니다. `allowedHosts`(선택, 호스트 이름 문자열 배열, 포트·스킴 없이 예: `["jabbu.example.com"]`)는 `localhost`·`127.0.0.1`·`::1` 말고 현황판이 `Host` 헤더로 받아 줄 이름입니다. 터널이 공개 이름을 그대로 넘기면 여기 넣어야 하고, 목록 밖 `Host`는 421입니다(시작 때만 읽음). `usageLimits`(선택, `{omp?: [[argv…]…], agy?: [argv…], agyAccount?: [argv…], agyAccountsDir?: "/절대경로"}`)는 모델 한도 칩의 명령입니다(없으면 칩도 명령 실행도 없음, [현황판](#현황판) 참고). `peerHomes`(선택, `[{"name": "<한 단어, ':'·공백·20자 초과·중복 불가>", "home": "/절대경로", "ssh": "<alias|user@host>"}]`)는 같은 호스트의 다른 설치본이며 현황판이 그 모니터·피어 상태를 읽기 전용으로 함께 보입니다. `ssh`를 넣으면 그 피어는 다른 호스트의 설치본입니다 — 봇 생존·디스코드 상태·24시간 턴 수·열린 알림·omp RPC 세션을 ssh 단발 프로브(20초 캐시)로 읽고 이 호스트의 파일시스템은 읽지 않습니다. 이때 `home`은 그 호스트에서의 절대경로(또는 `~/…`)이며, `ssh` 값은 `-`로 시작하지 않는 alias·`user@host`만 허용됩니다(`config_invalid field=dashboard.peerHomes.<i>.ssh`). `channelNames`(선택, `{"<채널 ID>": "<표시 이름>"}` 매핑 객체, 비어 있지 않은 키와 공백이 아닌 40자 이하 문자열 값)는 현황판에서 채널 ID 대신 표시할 이름이며, 어기면 `config_invalid field=dashboard.channelNames`이고 시작 때만 읽습니다. `herdrWebUrl`(선택, http(s) 주소)은 에이전트 보드 카드의 "herdr에서 답하기" 링크가 여는 herdr-web-ui 주소이며, 없으면 링크를 그리지 않습니다. `opsStatus`(선택, `{"command": ["ops-status", "--json"], "url": "https://hub.example.com/"}`)는 시스템 화면 "호스트 점검" 카드의 원천입니다. `command`는 빈 문자열 없는 문자열 배열(1개 이상), `url`(선택)은 http(s) 주소이고, 어긋나거나 모르는 키는 `config_invalid field=dashboard.opsStatus.<키>`입니다. 없으면 카드도 명령 실행도 없습니다. [현황판](#현황판)의 호스트 점검 참고 |
-| `maxBundleBytes` | 아니요 | `jabbu-pocket backup` 번들 소스 합계 상한(번들에 담는 `sessions/`·`config.json`·`workspace/`·`scripts/`의 바이트 합이며 압축한 tar.gz 크기가 아닙니다. 기본 512MB). 1 이상의 정수여야 합니다. 잘못된 값은 기본값으로 돌아가지 않고 config 검증(`config_invalid field=maxBundleBytes`)에서 실패하므로 backup뿐 아니라 다음 데몬 기동·`gc`도 실패합니다. `--max-bundle-bytes`를 주면 그 값이 우선하고 config의 값은 읽지 않습니다 |
-| `offsite` | 아니요 | 오프사이트 백업 대상 `{ "ssh": "별칭 또는 user@host", "remoteDir": "/절대경로 또는 ~/경로", "keep": 14 }`. `ssh`는 ssh 별칭이나 `user@host`(공백·`-` 시작 불가), `remoteDir`는 `/` 또는 `~/`로 시작하는 평범한 문자(영숫자와 `._+=@%:/-`, `..` 불가)의 경로, `keep`은 원격에 남길 종류별 날짜 수(1 이상, 기본 14; 이번에 올린 날짜는 그날 파일 전부, 다른 날짜는 그날 가장 늦은 파일 1개)입니다. 없으면 오프사이트 복제와 `offsite_age` 게이트가 모두 꺼집니다. 잘못된 값은 `config_invalid field=offsite.…`로 실패합니다 |
-| `apply` | 아니요 | `{"codeRollback": "detach"}`. `jabbu-pocket apply`가 기동에 실패하고 config 롤백으로도 못 살렸을 때 코드를 `head.last-good`으로 되돌리는 방식입니다([재시작과 drain](#재시작과-drain) 7단계). `detach`(기본): main은 그대로 두고 `head.last-good`을 detached로 checkout합니다(릴리즈 태그를 따라가는 설치본용). `push`: main에 revert 커밋을 만들고 `git push origin main`합니다 — **오너 저장소(봇이 머지하는 원격)는 `push`를 권합니다**. `off`: 되돌리지 않고 영수증에 되돌리기 명령만 남깁니다. 다른 값이나 모르는 하위 키는 `config_invalid field=apply.…`입니다. CLI 전용(`apply`가 실행할 때마다 읽음) |
+| `costCap` | 아니요 | 비용 상한(omp 정가 환산, 실제 청구액 아님). `{"turnUsd": 20, "dailyUsd": 300}`처럼 양수만 받고, 키가 없으면 그 상한은 꺼집니다. `turnUsd`에 닿으면 그 턴의 스레드에 경고를 한 번 올립니다(턴은 계속 돌고, 모니터 턴은 로그만 남김). 3배를 넘으면 턴을 멈춥니다(창 안 하위 에이전트 비용과 자기 세션의 압축·확장 모델 호출 비용 포함). `dailyUsd`는 봇 시간대(`timezone`) 하루 합계입니다(하위 에이전트 포함, omp가 턴 도중 죽은 턴도 한 번 포함). 넘으면 `cost_cap` 게이트가 열려 오너에게 알립니다(아무것도 멈추지 않고 자정에 닫힘). `reload`로 바로 반영 |
+| `turnTimeouts` | 아니요 | 첫 응답 대기 타임아웃 분리(A-1). `{"firstEventSeconds": 60, "monitorFirstEventAbortSeconds": 180}`처럼 초 단위로 받고, 키가 없으면 기본값(각각 60초·180초)을 씁니다. `firstEventSeconds`(10~600)는 턴이 시작되고 첫 모델·도구 출력(`message_update`, 도구 실행 이벤트, 어시스턴트 `message_end`)이 나오기 전까지의 침묵 한도입니다. 이 안에 `stall_alert`이 처음 울립니다(시작 프레임 `agent_start`·`turn_start`·`message_start`는 침묵 시계를 되감지 않습니다). `monitorFirstEventAbortSeconds`(30~1200)는 모니터 턴이 아무 출력 없이 이 시간을 넘기면 거는 조기 중단 한도입니다. 이때 기존 20분 누적 침묵 중단보다 먼저 세션 검증(probe)을 하고 중단합니다. `!status`의 stall 표시와 `stall_alert`·`stall_escalated` 로그에 어느 국면(`first_event`/`stream`)인지 함께 나옵니다. `reload`로 바로 반영 |
+| `quotaGate` | 아니요 | 프로바이더별 쿼터 게이트. `{"holdPct": 95, "pollMinutes": 5, "providers": ["anthropic", "zai"], "mode": "hold"}`(모두 선택). `holdPct`는 1~100(기본 95), `pollMinutes`는 1~60(기본 5)입니다. `mode`는 `"hold"`(기본) 또는 `"warn"`(경보·기록 전용)입니다. 설정하면 `omp usage --json`을 주기적으로 조회해, 기준치 이상인 프로바이더의 **새 작업 레인·`[TASK]` 시작만** 보류합니다. `mode: "warn"`이면 차단하지 않고 경보·스냅샷 기록만 합니다. 다른 프로바이더·기존 세션 재개·`force: true`는 통과합니다. 사용량이 내려가거나 초기화 시각이 지나면 자동 해제됩니다(실패 시 fail-open, `resetsAt`이 없으면 최대 5시간). `jabbu-pocket quota lift [provider]`로 수동 해제할 수도 있습니다. 대화 턴이 공급자 한도 오류(`429` 등)로 실패해도 해당 프로바이더 대기열을 보류합니다. `omp usage --json`으로 실제 여유 회복이 확인되면 자동 재개하고, `!model`로 다른 프로바이더 모델로 바꾸거나 `quota lift`를 써도 즉시 해제됩니다. `quotaGate`를 설정하면 사용률이 `holdPct` 아래여도, 창 평균 속도로 초기화 전에 바닥날 한도를 창마다 한 번 알림 대상에 알립니다(`mode: "warn"`으로 막지 않고 알림만 받을 수 있습니다). `reload`로 바로 반영 |
+| `morningBrief` | 아니요 | 정기 아침 브리핑(`{"cron": "0 9 * * *", "since": "24h", "channel": "<Discord 채널 id>"}`). 셋 다 선택이고, 블록을 두면 켜집니다. 설정 시간대(`timezone`)의 cron 시각마다 [아침 브리핑](#아침-브리핑)과 같은 내용을 모델 턴 없이 보냅니다. 보내는 곳은 `channel`이고, 없으면 알림 대상 `channels.discord.alertChannelId`, 그것도 없으면 오너 홈 대화입니다. 끝난(done·cancelled) TASK에 남은 착지 상태는 결정 칸에 넣지 않습니다. `since`는 훑을 기간입니다(`30m`·`12h`·`2d`, 기본 `24h`). 재시작 없이 reload로 켜고 끄고 바꿉니다. |
+| `council` | 아니요 | `!council` 협의 설정. `{"models": ["anthropic/claude-sonnet-5", "openai/gpt-5"], "synthModel": "openai/gpt-5", "critiqueRounds": 1, "timeoutSec": 600}`. `models`는 필수이고 omp 모델 id 2~4개입니다(중복 불가). `fallbacks`는 `{"참여 모델": "대체 모델"}`입니다. 그 모델의 독립 답변이 실패(한도 소진·시간 초과 등)로 끝났을 때 대체 모델로 한 번 다시 묻습니다(키는 `models` 안, 값은 `models` 밖의 모델). `synthModel`은 종합할 모델입니다(기본 `models[0]`, 그 모델이 실패해 대체됐으면 대체 모델). `critiqueRounds`는 `0`(비판 생략) 또는 `1`(기본)입니다. `timeoutSec`은 모델 호출 하나당 제한으로 10~3600초입니다(기본 600). 키가 없으면 `!council`은 설정 안내만 답합니다. `reload`로 바로 반영 |
+| `wikiNotes` | 아니요 | 위키 세션 노트 통합 `{"client": "<위키 클라이언트 루트>", "agentDir": "<omp agent dir>", "repos": ["/절대경로/저장소", …]}`. `client`는 `integrations/omp/omp-wiki-session-note.py`를 담은 위키 클라이언트 루트입니다. `agentDir`(생략하면 `~/.omp/agent`)의 `wiki-outbox/`에서 세션 노트를 가져갑니다. `repos`가 있으면 그 저장소(같은 git 공통 디렉터리라 워크트리도 포함) 작업의 노트만 쓰고, 없거나 비어 있으면 모든 저장소의 노트를 씁니다. 노트는 세 가지입니다. 하나는 [TASK]가 `done`이 될 때, 하나는 작업 레인이 착지할 때, 나머지 하나는 대화 턴 노트입니다. 대화 턴 노트는 대화 턴(레인·[TASK] 스레드 제외) 가운데 커밋한 턴과, 커밋이 없어도 정상 완료됐고 답 본문(` ```card ` 펜스 제외)이 300자 이상인 턴을 채널 스레드·스레드 없는 채널·DM마다 하루치씩 모읍니다. 그날이 지난 뒤 첫 정리(약 1분 간격) 때 한 장으로 씁니다(실패·중단 턴은 커밋이 있을 때만). 노트에는 턴마다 요청(최대 1,000자)과 답 본문(최대 6,000자, 넘으면 끝에 `…(잘림)`)을 비밀값을 가린 뒤 줄바꿈 그대로 넣습니다. 요청·답의 `#`·`##` 헤딩은 `###`로 낮춥니다(노트에 `## ` 헤딩 없음, 출처는 `### 출처`). 본문이 UTF-8 20,480바이트를 넘으면 턴 경계에서 `-2`, `-3` 후속 노트로 나눕니다. 태그는 `jabbu`·`session-log`·`turns`이고, project는 그날 첫 커밋 저장소 기준입니다(커밋이 없으면 기본값). 대화 턴의 커밋은 턴 앞뒤로 `repos`(비어 있으면 `taskAutoLand.repos`) 저장소의 HEAD만 읽어 압니다(그 밖의 저장소에서 만든 대화 커밋은 노트에 들어가지 않음). `"turns": false`면 대화 턴 노트만 끕니다(새 행을 모으지 않고, 모아 둔 행도 쓰지 않음). [TASK]·레인 노트는 그대로 씁니다. 노트 파일은 위키 클라이언트 outbox `<agentDir>/wiki-outbox/<sourceId>.json`에 씁니다. 이어서 `client`의 `integrations/omp/omp-wiki-session-note.py --sweep`을 분리 실행해 가져가게 합니다. [TASK]는 `done`이 되는 모든 경로에서 노트가 됩니다(코어 착지, `tasks close --as done` 뒤 `tasks_sync`, 데몬이 꺼진 사이 닫힌 최근 3일치는 다음 기동 때). worktree·브랜치가 착지로 지워지므로, 내용(목표·수락기준별 결과·커밋·착지 결과)은 착지를 시작할 때 초안으로 DB(`wiki_notes`)에 모아 둡니다. 대화 턴 노트는 `wiki_turn_notes` 장부에 모읍니다. `cancelled`·`merged-not-pushed`·`discarded`와 모니터 턴은 보내지 않습니다. 쓰기·sweep 실행이 실패하면 `wiki_note_failed` 경고만 남깁니다. jabbu가 띄우는 [TASK] 워커는 `OMP_WIKI_NOTE_DISABLE=1`로 세션 노트를 끕니다(일반 `jabbu_dispatch` 실행은 그대로). `reload`로 바로 반영 |
+| `hostTools` | 아니요 | `{"extraForbiddenPaths": ["~/my-private", "/srv/keys"]}`. `discord_send_file`이 기본 금지 목록에 더해 올리지 않을 경로입니다(`~/…` 또는 절대경로, 문자열 배열). `reload`로 바로 반영. [보안 메모](#보안-메모) 참고 |
+| `dashboard` | 아니요 | `{"port": 7331, "bind": "127.0.0.1", "herdrWebUrl": "https://herdr.example.com/"}`. `jabbu-pocket dashboard` 현황판의 포트·주소입니다. 플래그 `--port`·`--bind`가 우선합니다. 포트의 기본값은 없어서 `--port`·`dashboard.port` 어느 쪽도 없으면 dashboard가 실행을 거부합니다([현황판](#현황판) 참고). `bind`는 `127.0.0.1`(기본)·`::1`만 허용합니다. 그 밖의 값이나 범위(1~65535) 밖 포트는 `config_invalid field=dashboard.…`입니다. `allowedHosts`(선택, 호스트 이름 문자열 배열, 포트·스킴 없이 예: `["jabbu.example.com"]`)는 `localhost`·`127.0.0.1`·`::1` 말고 현황판이 `Host` 헤더로 받아 줄 이름입니다. 터널이 공개 이름을 그대로 넘기면 여기 넣어야 하고, 목록 밖 `Host`는 421입니다(시작 때만 읽음). `usageLimits`(선택, `{omp?: [[argv…]…], agy?: [argv…], agyAccount?: [argv…], agyAccountsDir?: "/절대경로"}`)는 모델 한도 칩의 명령입니다(없으면 칩도 명령 실행도 없음, [현황판](#현황판) 참고). `peerHomes`(선택, `[{"name": "<한 단어, ':'·공백·20자 초과·중복 불가>", "home": "/절대경로", "ssh": "<alias|user@host>"}]`)는 같은 호스트의 다른 설치본입니다. 현황판이 그 모니터·피어 상태를 읽기 전용으로 함께 보입니다. `ssh`를 넣으면 그 피어는 다른 호스트의 설치본입니다. 이때는 봇 생존·디스코드 상태·24시간 턴 수·열린 알림·omp RPC 세션을 ssh 단발 프로브(20초 캐시)로 읽고, 이 호스트의 파일시스템은 읽지 않습니다. `home`은 그 호스트에서의 절대경로(또는 `~/…`)입니다. `ssh` 값은 `-`로 시작하지 않는 alias·`user@host`만 허용됩니다(`config_invalid field=dashboard.peerHomes.<i>.ssh`). `channelNames`(선택, `{"<채널 ID>": "<표시 이름>"}` 매핑 객체, 비어 있지 않은 키와 공백이 아닌 40자 이하 문자열 값)는 현황판에서 채널 ID 대신 표시할 이름입니다. 어기면 `config_invalid field=dashboard.channelNames`이고, 시작 때만 읽습니다. `herdrWebUrl`(선택, http(s) 주소)은 에이전트 보드 카드의 "herdr에서 답하기" 링크가 여는 herdr-web-ui 주소입니다. 없으면 링크를 그리지 않습니다. `opsStatus`(선택, `{"command": ["ops-status", "--json"], "url": "https://hub.example.com/"}`)는 시스템 화면 "호스트 점검" 카드의 원천입니다. `command`는 빈 문자열 없는 문자열 배열(1개 이상)이고, `url`(선택)은 http(s) 주소입니다. 어긋나거나 모르는 키는 `config_invalid field=dashboard.opsStatus.<키>`입니다. 없으면 카드도 명령 실행도 없습니다. [현황판](#현황판)의 호스트 점검 참고 |
+| `maxBundleBytes` | 아니요 | `jabbu-pocket backup` 번들 소스 합계 상한입니다(기본 512MB). 번들에 담는 `sessions/`·`config.json`·`workspace/`·`scripts/`의 바이트 합이며, 압축한 tar.gz 크기가 아닙니다. 1 이상의 정수여야 합니다. 잘못된 값은 기본값으로 돌아가지 않고 config 검증(`config_invalid field=maxBundleBytes`)에서 실패합니다. 그래서 backup뿐 아니라 다음 데몬 기동·`gc`도 실패합니다. `--max-bundle-bytes`를 주면 그 값이 우선하고 config의 값은 읽지 않습니다 |
+| `offsite` | 아니요 | 오프사이트 백업 대상 `{ "ssh": "별칭 또는 user@host", "remoteDir": "/절대경로 또는 ~/경로", "keep": 14 }`. `ssh`는 ssh 별칭이나 `user@host`입니다(공백·`-` 시작 불가). `remoteDir`는 `/` 또는 `~/`로 시작하는 평범한 문자(영숫자와 `._+=@%:/-`, `..` 불가)의 경로입니다. `keep`은 원격에 남길 종류별 날짜 수입니다(1 이상, 기본 14). 이번에 올린 날짜는 그날 파일 전부, 다른 날짜는 그날 가장 늦은 파일 1개를 남깁니다. 없으면 오프사이트 복제와 `offsite_age` 게이트가 모두 꺼집니다. 잘못된 값은 `config_invalid field=offsite.…`로 실패합니다 |
+| `apply` | 아니요 | `{"codeRollback": "detach"}`. `jabbu-pocket apply`가 기동에 실패하고 config 롤백으로도 못 살렸을 때, 코드를 `head.last-good`으로 되돌리는 방식입니다([재시작과 drain](#재시작과-drain) 7단계). `detach`(기본)는 main은 그대로 두고 `head.last-good`을 detached로 checkout합니다(릴리즈 태그를 따라가는 설치본용). `push`는 main에 revert 커밋을 만들고 `git push origin main`합니다. **오너 저장소(봇이 머지하는 원격)는 `push`를 권합니다**. `off`는 되돌리지 않고 영수증에 되돌리기 명령만 남깁니다. 다른 값이나 모르는 하위 키는 `config_invalid field=apply.…`입니다. CLI 전용입니다(`apply`가 실행할 때마다 읽음) |
 
-config.json의 모르는 최상위 키, 제어문자가 든 `dispatchHosts` 이름, 슬래시만 남는 `offsite.remoteDir`(예 `//`)은 거부하지 않고 데몬 기동 때 `config_warning field=<키 이름> reason=unknown_key|unsafe_name|unusable` 경고를 남깁니다(값은 기록하지 않음). 없어진 옛 키(webhook 리스너·watcher·턴 스냅샷·커밋 이메일 설정·오너 웹 대화 설정)가 남은 config.json도 `unknown_key`·`config_key_ignored` 경고만 남기고 그대로 뜹니다. `offsite.remoteDir`의 연속 슬래시는 하나로 접어 씁니다. config.json을 읽을 수 없으면(디렉터리·권한 등) `config_unreadable: <경로> (<errno>)`이고, 파일이 없을 때만 `config_missing`입니다. 파일 앞의 UTF-8 BOM은 무시합니다. `JABBU_HOME=`(빈 값)은 설정하지 않은 것과 같아 `~/.jabbu`를 씁니다.
+config.json의 모르는 최상위 키, 제어문자가 든 `dispatchHosts` 이름, 슬래시만 남는 `offsite.remoteDir`(예 `//`)는 거부하지 않습니다. 대신 데몬 기동 때 `config_warning field=<키 이름> reason=unknown_key|unsafe_name|unusable` 경고를 남깁니다(값은 기록하지 않음).
+
+- 없어진 옛 키(webhook 리스너·watcher·턴 스냅샷·커밋 이메일 설정·오너 웹 대화 설정)가 남은 config.json도 그대로 뜹니다. `unknown_key`·`config_key_ignored` 경고만 남깁니다.
+- `offsite.remoteDir`의 연속 슬래시는 하나로 접어 씁니다.
+- config.json을 읽을 수 없으면(디렉터리·권한 등) `config_unreadable: <경로> (<errno>)`입니다. 파일이 없을 때만 `config_missing`입니다.
+- 파일 앞의 UTF-8 BOM은 무시합니다.
+- `JABBU_HOME=`(빈 값)은 설정하지 않은 것과 같아 `~/.jabbu`를 씁니다.
 
 ### 6. 점검
 
@@ -211,11 +217,38 @@ config.json의 모르는 최상위 키, 제어문자가 든 `dispatchHosts` 이�
 bun src/main.ts doctor
 ```
 
-홈 권한 0700, 토큰 파일 0600과 접두사, omp·bun 경로와 버전(`bun` 줄은 PATH의 bun 경로와 그 bun의 `--version`을 보이고, 실행 중인 bun과 다르면 `(running <버전>)`을 붙임), omp 런타임(`omp runtime`: `omp --version`이 `omp/<버전>`을 내는지 — 데몬이 omp를 띄우기 전마다 하는 검사와 같습니다), omp가 쓸 수 있는 모델 수(`omp models`: 봇이 omp에 주는 환경으로 `omp models --json`을 돌려 `available=0`이면 실패 — 로그인도 API 키도 없으면 모든 턴이 `No default model selected`로 실패하고 대화창에는 `[turn failed] omp_no_model …` 안내가 갑니다; config에 `model`이 있으면 그 모델이 목록에 있는지도 확인합니다 — 없으면 `omp model` 줄이 실패합니다), Discord를 쓰면 토큰 파일과 `discord users/@me`·`discord gateway/bot`, 백업 번들 존재·나이(36시간)를 확인하며(데몬이 한 번도 뜨지 않아 `jabbu.db`가 없는 첫 설치에서는 백업 줄이 `warn backup bundle: stamp=missing …`이고 종료 코드에 들어가지 않습니다 — 데몬이 처음 뜰 때 첫 백업을 만듭니다), 토큰 값은 출력하지 않습니다. 토큰 파일·omp 경로 실패 줄에는 고치는 명령(`chmod 600 …`, `command -v omp`로 `ompExecutable` 고치기 등)이 붙고, 토큰 파일에 문제가 있어도 나머지 점검은 이어서 돕니다. `config.json` 문법 오류는 파서가 기대한 것과 흔한 원인(끝 쉼표·빠진 쉼표·따옴표 없는 키)을 알려 줍니다. config에 `herdr`가 있으면 로컬 `<herdr.bin 또는 herdr> --version`을 돌려 `ok herdr: <경로> <버전>` 또는 `fail herdr: <경로> <사유>`를 내고, 실패면 종료 코드가 1이 됩니다. config에 `dispatchHosts`가 있으면 이어서 호스트마다 `ssh -o BatchMode=yes -o ConnectTimeout=5 <ssh> true`를 돌려 `ok dispatch host <이름>: ssh <별칭>` 또는 `fail dispatch host <이름>: <ssh stderr 첫 줄> (warning only)`를 한 줄씩 냅니다. 꺼 둔 호스트일 수 있어 이 줄은 경고일 뿐 종료 코드를 바꾸지 않습니다. 첫 설치의 `warn backup bundle`·`warn omp judge`·`warn supervisor` 말고 나머지 줄이 모두 `ok`면 다음 단계로 갑니다. 서비스 등록 전의 `warn supervisor: no active systemd user unit runs this home's daemon …` 줄도 종료 코드에 들어가지 않고, `units render` 뒤 `systemctl --user enable --now <유닛>`으로 서비스를 켜면 사라집니다. `jabbu.db`는 데몬이 처음 뜰 때 만들어지므로 그 전에 `bun src/main.ts backup`을 직접 돌리면 `db_missing`으로 실패합니다. 서비스를 띄우면 데몬이 첫 백업을 만들어 이 줄도 `ok`가 됩니다.
+`doctor`는 다음을 확인합니다. 토큰 값은 출력하지 않습니다.
+
+- 홈 권한 0700, 토큰 파일 0600과 접두사.
+- omp·bun 경로와 버전. `bun` 줄은 PATH의 bun 경로와 그 bun의 `--version`을 보입니다. 실행 중인 bun과 다르면 `(running <버전>)`을 붙입니다.
+- omp 런타임(`omp runtime`): `omp --version`이 `omp/<버전>`을 내는지 봅니다. 데몬이 omp를 띄우기 전마다 하는 검사와 같습니다.
+- omp가 쓸 수 있는 모델 수(`omp models`): 봇이 omp에 주는 환경으로 `omp models --json`을 돌려 `available=0`이면 실패합니다.
+  - 로그인도 API 키도 없으면 모든 턴이 `No default model selected`로 실패하고, 대화창에는 `[turn failed] omp_no_model …` 안내가 갑니다.
+  - config에 `model`이 있으면 그 모델이 목록에 있는지도 확인합니다. 없으면 `omp model` 줄이 실패합니다.
+- Discord를 쓰면 토큰 파일과 `discord users/@me`·`discord gateway/bot` 호출을 확인합니다.
+- 백업 번들 존재·나이(36시간)를 확인합니다. 데몬이 한 번도 뜨지 않아 `jabbu.db`가 없는 첫 설치에서는 백업 줄이 `warn backup bundle: stamp=missing …`이고 종료 코드에 들어가지 않습니다. 데몬이 처음 뜰 때 첫 백업을 만듭니다.
+
+실패 줄과 구문 오류는 이렇게 보입니다.
+
+- 토큰 파일·omp 경로 실패 줄에는 고치는 명령(`chmod 600 …`, `command -v omp`로 `ompExecutable` 고치기 등)이 붙습니다. 토큰 파일에 문제가 있어도 나머지 점검은 이어서 돕니다.
+- `config.json` 문법 오류는 파서가 기대한 것과 흔한 원인(끝 쉼표·빠진 쉼표·따옴표 없는 키)을 알려 줍니다.
+
+설정에 따라 다음 점검이 더해집니다.
+
+- config에 `herdr`가 있으면 로컬 `<herdr.bin 또는 herdr> --version`을 돌려 `ok herdr: <경로> <버전>` 또는 `fail herdr: <경로> <사유>`를 냅니다. 실패면 종료 코드가 1이 됩니다.
+- config에 `dispatchHosts`가 있으면 이어서 호스트마다 `ssh -o BatchMode=yes -o ConnectTimeout=5 <ssh> true`를 돌립니다. 결과는 `ok dispatch host <이름>: ssh <별칭>` 또는 `fail dispatch host <이름>: <ssh stderr 첫 줄> (warning only)`로 한 줄씩 나옵니다. 꺼 둔 호스트일 수 있어 이 줄은 경고일 뿐 종료 코드를 바꾸지 않습니다.
+
+첫 설치의 `warn backup bundle`·`warn omp judge`·`warn supervisor`를 뺀 나머지 줄이 모두 `ok`면 다음 단계로 갑니다.
+
+- 서비스 등록 전의 `warn supervisor: no active systemd user unit runs this home's daemon …` 줄도 종료 코드에 들어가지 않습니다. `units render` 뒤 `systemctl --user enable --now <유닛>`으로 서비스를 켜면 사라집니다.
+- `jabbu.db`는 데몬이 처음 뜰 때 만들어집니다. 그 전에 `bun src/main.ts backup`을 직접 돌리면 `db_missing`으로 실패합니다. 서비스를 띄우면 데몬이 첫 백업을 만들어 이 줄도 `ok`가 됩니다.
 
 ### 7. 서비스 등록
 
-[`packaging/`](../packaging)의 `jabbu.service`·`jabbu-backup.service`·`.timer`·`jabbu-gc.service`·`.timer`·`jabbu-dashboard.service`는 `@BUN@`·`@REPO_DIR@`·`@PATH@` 자리표시자가 든 템플릿입니다. `units render`가 지금 실행한 bun(`process.execPath`), 이 체크아웃, `HOME`으로 채워 씁니다. 서비스 `ExecStart`는 bun에 `--no-env-file`을 붙입니다 — bun은 작업 디렉터리의 `.env`를 스스로 읽어 자식에게 물려주므로(데몬이 홈에서 돌면 `~/.env`도), 그 키들이 omp 자식 환경에 한 번 더 섞이지 않게 합니다. omp는 자기 몫의 `~/.env`를 스스로 읽습니다. `JABBU_HOME`을 지정했으면 서비스마다 `Environment=JABBU_HOME=<경로>` 줄이 들어갑니다.
+[`packaging/`](../packaging)의 `jabbu.service`·`jabbu-backup.service`·`.timer`·`jabbu-gc.service`·`.timer`·`jabbu-dashboard.service`는 템플릿입니다. 안에 `@BUN@`·`@REPO_DIR@`·`@PATH@` 자리표시자가 있습니다. `units render`가 지금 실행한 bun(`process.execPath`), 이 체크아웃, `HOME`으로 채워 씁니다.
+
+- 서비스 `ExecStart`는 bun에 `--no-env-file`을 붙입니다. bun은 작업 디렉터리의 `.env`를 스스로 읽어 자식에게 물려주기 때문입니다(데몬이 홈에서 돌면 `~/.env`도). 그 키들이 omp 자식 환경에 한 번 더 섞이지 않게 막습니다. omp는 자기 몫의 `~/.env`를 스스로 읽습니다.
+- `JABBU_HOME`을 지정했으면 서비스마다 `Environment=JABBU_HOME=<경로>` 줄이 들어갑니다.
 
 ```sh
 bun src/main.ts units render --dry-run   # 쓰지 않고 '# <파일 이름>'과 내용을 출력
@@ -225,15 +258,29 @@ systemctl --user enable --now jabbu jabbu-backup.timer jabbu-gc.timer
 systemctl --user status jabbu
 ```
 
-`units render`는 systemctl을 실행하지 않고 실행할 명령만 출력합니다. 대상에 내용이 다른 유닛 파일이 이미 있으면 아무 파일도 쓰지 않고 그 파일 이름을 알린 뒤 종료 코드 2로 끝납니다(직접 고친 유닛을 덮어쓰지 않음). 내용이 같으면 그대로 두고 0입니다. `JABBU_HOME`에 공백·`"`·`\`·`%` 같은 문자가 있으면 `Environment="JABBU_HOME=<경로>"`로 인용해(`%`는 `%%`) 쓰고, `JABBU_HOME`·`HOME`에 개행·탭 같은 제어문자가 들면 종료 코드 2로 거부합니다. `bun`·체크아웃·`HOME` 경로의 `%`는 `%%`로 씁니다. `--out ''`, 파일인 `--out`(또는 그 상위), 디렉터리인 유닛 경로, 끊어진 심볼릭 링크인 `--out`·유닛 경로도 종료 코드 2입니다. 빈 `JABBU_HOME`·빈 `HOME`은 설정하지 않은 것과 같습니다.
+`units render`는 systemctl을 실행하지 않고, 실행할 명령만 출력합니다.
 
-유닛은 `KillMode=mixed`로 정지 때 데몬 본체에만 SIGTERM을 보냅니다. 기본값이면 omp 자식이 cgroup SIGTERM을 먼저 받아 `omp_exit expected=false`가 찍히고 drain이 턴을 마무리할 시간도 없어지기 때문이며, 데몬이 끝나면 남은 프로세스는 바로, 데몬이 `TimeoutStopSec=90` 안에 끝나지 않으면 함께 SIGKILL됩니다. 이미 설치한 호스트는 설치된 `jabbu.service`를 `units render --dry-run` 출력과 맞추거나(옮겨 두고 `units render`로 다시 쓰기) 두 줄을 직접 고친 뒤 `systemctl --user daemon-reload` 하면 다음 재시작부터 적용됩니다.
+- 대상에 내용이 다른 유닛 파일이 이미 있으면 아무 파일도 쓰지 않습니다. 그 파일 이름을 알린 뒤 종료 코드 2로 끝납니다(직접 고친 유닛을 덮어쓰지 않음). 내용이 같으면 그대로 두고 0입니다.
+- `JABBU_HOME`에 공백·`"`·`\`·`%` 같은 문자가 있으면 `Environment="JABBU_HOME=<경로>"`로 인용해 씁니다(`%`는 `%%`). `JABBU_HOME`·`HOME`에 개행·탭 같은 제어문자가 들면 종료 코드 2로 거부합니다.
+- `bun`·체크아웃·`HOME` 경로의 `%`는 `%%`로 씁니다.
+- 다음은 종료 코드 2입니다: `--out ''`, 파일인 `--out`(또는 그 상위), 디렉터리인 유닛 경로, 끊어진 심볼릭 링크인 `--out`·유닛 경로.
+- 빈 `JABBU_HOME`·빈 `HOME`은 설정하지 않은 것과 같습니다.
+
+유닛은 `KillMode=mixed`로 정지 때 데몬 본체에만 SIGTERM을 보냅니다.
+
+- 이렇게 하는 이유는 기본값이면 omp 자식이 cgroup SIGTERM을 먼저 받아 `omp_exit expected=false`가 찍히고, drain이 턴을 마무리할 시간도 없어지기 때문입니다.
+- `mixed`에서는 데몬이 끝나면 남은 프로세스가 바로 SIGKILL됩니다. 데몬이 `TimeoutStopSec=90` 안에 끝나지 않으면 함께 SIGKILL됩니다.
+
+이미 설치한 호스트는 다음 중 하나로 맞춥니다. 그 뒤 `systemctl --user daemon-reload` 하면 다음 재시작부터 적용됩니다.
+
+- 설치된 `jabbu.service`를 `units render --dry-run` 출력과 맞춥니다(옮겨 두고 `units render`로 다시 쓰기).
+- `KillMode=mixed`·`TimeoutStopSec=90` 두 줄을 직접 고칩니다.
 
 봇에게 DM을 보내 👀와 답이 오면 설치가 끝난 것입니다. 매일 백업·세션 정리 타이머도 위 명령으로 함께 켰습니다([백업](#백업)).
 
 #### 한 호스트에 설치본 둘
 
-같은 체크아웃으로 두 번째 봇(예: 검증자 [피어 봇](#피어-봇))을 띄울 때는 홈과 유닛 이름을 나눕니다. 홈마다 DB·소켓(`jabbu.sock`)·잠금·세션·백업이 따로 생기므로 겹치지 않고, `~/.omp/agent`(스킬·메모리)만 함께 씁니다.
+같은 체크아웃으로 두 번째 봇(예: 검증자 [피어 봇](#피어-봇))을 띄울 때는 홈과 유닛 이름을 나눕니다. 홈마다 DB·소켓(`jabbu.sock`)·잠금·세션·백업이 따로 생기므로 겹치지 않습니다. `~/.omp/agent`(스킬·메모리)만 함께 씁니다.
 
 ```sh
 JABBU_HOME=~/.jabbu-<이름> bun src/main.ts init --platform discord --owner <Discord 사용자 ID> --app-id <Application ID>
@@ -242,12 +289,13 @@ systemctl --user daemon-reload
 systemctl --user enable --now jabbu-<이름> jabbu-<이름>-backup.timer jabbu-<이름>-gc.timer
 ```
 
-- `--instance`는 `JABBU_HOME`이 있어야 하고(없으면 종료 코드 2), `jabbu-<이름>.service`·`jabbu-<이름>-backup.service/.timer`·`jabbu-<이름>-gc.service/.timer`를 씁니다. 현황판 유닛은 만들지 않습니다. `--instance` 없는 출력은 전과 같습니다. 이름이 `backup`·`gc`·`dashboard`이거나 `-backup`·`-gc`·`-dashboard`로 끝나면 다른 유닛 이름과 겹쳐 쓸 수 없습니다(종료 코드 2).
-- `jabbu-pocket apply`는 자기 설치본을 반영한 뒤 같은 체크아웃으로 도는 다른 설치본(`jabbu-<이름>`)도 차례로 반영합니다([재시작과 drain](#재시작과-drain) 8단계). 따로 재시작하지 않아도 됩니다.
+- `--instance`는 `JABBU_HOME`이 있어야 합니다(없으면 종료 코드 2). 쓰는 파일은 `jabbu-<이름>.service`·`jabbu-<이름>-backup.service/.timer`·`jabbu-<이름>-gc.service/.timer`입니다. 현황판 유닛은 만들지 않습니다. `--instance` 없는 출력은 전과 같습니다.
+- 이름이 `backup`·`gc`·`dashboard`이거나 `-backup`·`-gc`·`-dashboard`로 끝나면 다른 유닛 이름과 겹쳐 쓸 수 없습니다(종료 코드 2).
+- `jabbu-pocket apply`는 자기 설치본을 반영한 뒤, 같은 체크아웃으로 도는 다른 설치본(`jabbu-<이름>`)도 차례로 반영합니다([재시작과 drain](#재시작과-drain) 8단계). 따로 재시작하지 않아도 됩니다.
 
 #### systemd 없는 호스트
 
-`systemctl --user status`가 `Failed to connect to bus`·`Failed to read server status`로 끝나고 `loginctl show-user "$USER"`가 `not logged in or lingering`을 내면(로그인 세션 없이 셸만 받는 컨테이너·클라우드 VM) user 유닛을 등록할 수 없습니다. 1~6단계는 그대로 하고, 7단계 대신 아래로 띄웁니다. 이때 빠지는 것은 셋입니다.
+`systemctl --user status`가 `Failed to connect to bus`·`Failed to read server status`로 끝나고, `loginctl show-user "$USER"`가 `not logged in or lingering`을 내면 user 유닛을 등록할 수 없습니다. 로그인 세션 없이 셸만 받는 컨테이너·클라우드 VM이 그런 경우입니다. 1~6단계는 그대로 하고, 7단계 대신 아래로 띄웁니다. 이때 빠지는 것은 셋입니다.
 
 - **자동 재기동**: 유닛의 `Restart=on-failure`가 없어 크래시·watchdog 종료 뒤 봇이 그대로 멈춥니다. 아래 재기동 루프가 대신합니다.
 - **백업·세션 정리 타이머**: `jabbu-backup.timer`(04:30)·`jabbu-gc.timer`(04:45)가 없습니다. cron이 있으면 같은 시각에 걸고, 없으면 데몬 기동 때의 백업만 남습니다.
@@ -264,11 +312,22 @@ cd ~/opt/jabbu && bun src/main.ts update --no-restart && bun src/main.ts drain -
   && kill -TERM "$(bun -e 'console.log(JSON.parse(await Bun.file(process.env.HOME + "/.jabbu/jabbu.lock").text()).pid)')"
 ```
 
-`drain --wait` 없이 SIGTERM만 보내면 데몬은 20초 뒤 남은 턴을 끊고 끝납니다. `JABBU_HOME`을 쓰면 `~/.jabbu`를 그 경로로 바꾸고, 루프의 `sh -c '…'` 안과 crontab 줄 안에도 `JABBU_HOME=<경로> bun …`처럼 직접 넣습니다(`JABBU_HOME=<경로> ( … )`는 셸 문법 오류). 루프를 멈출 때는 `sh -c` 루프 프로세스를 먼저 끝낸 뒤 데몬에 SIGTERM을 보냅니다. 호스트가 재부팅되면 루프도 사라지므로 그 호스트의 시작 스크립트(컨테이너 entrypoint 등)에 루프 명령을 넣습니다. `doctor`는 이런 호스트에서 `warn supervisor: no systemd user session …` 줄을 내고, user 세션이 있는데 이 홈의 데몬을 도는 유닛이 없으면 `warn supervisor: no active systemd user unit …`, 유닛은 있는데 백업·정리 타이머가 꺼져 있으면 타이머마다 `warn timers: <타이머> inactive …`를 냅니다(경고라 종료 코드는 그대로).
+`drain --wait` 없이 SIGTERM만 보내면 데몬은 20초 뒤 남은 턴을 끊고 끝납니다.
+
+`JABBU_HOME`을 쓸 때는 다음과 같이 합니다.
+
+- `~/.jabbu`를 그 경로로 바꿉니다.
+- 루프의 `sh -c '…'` 안과 crontab 줄 안에도 `JABBU_HOME=<경로> bun …`처럼 직접 넣습니다. `JABBU_HOME=<경로> ( … )`는 셸 문법 오류입니다.
+
+루프로 운영할 때는 다음과 같습니다.
+
+- 루프를 멈출 때는 `sh -c` 루프 프로세스를 먼저 끝낸 뒤 데몬에 SIGTERM을 보냅니다.
+- 호스트가 재부팅되면 루프도 사라집니다. 그 호스트의 시작 스크립트(컨테이너 entrypoint 등)에 루프 명령을 넣습니다.
+- `doctor`는 이런 호스트에서 `warn supervisor: no systemd user session …` 줄을 냅니다. user 세션이 있는데 이 홈의 데몬을 도는 유닛이 없으면 `warn supervisor: no active systemd user unit …`을 냅니다. 유닛은 있는데 백업·정리 타이머가 꺼져 있으면 타이머마다 `warn timers: <타이머> inactive …`를 냅니다. 모두 경고라 종료 코드는 그대로입니다.
 
 ### AI 에이전트에게 설치 맡기기
 
-사람이 해야 하는 일은 Discord 봇 만들기, 토큰 붙여넣기, `omp login`의 브라우저 인증뿐입니다. 나머지는 저장소를 읽고 셸을 실행할 수 있는 코딩 에이전트(Claude Code, Codex, omp 등)에게 맡길 수 있습니다. `init`·`doctor`·`units render`·`gates`는 결과를 종료 코드로 알려 주므로 에이전트가 성공 여부를 스스로 확인할 수 있습니다. 아래를 그대로 붙여넣으세요.
+사람이 해야 하는 일은 Discord 봇 만들기, 토큰 붙여넣기, `omp login`의 브라우저 인증뿐입니다. 나머지는 저장소를 읽고 셸을 실행할 수 있는 코딩 에이전트(Claude Code, Codex, omp 등)에게 맡길 수 있습니다. `init`·`doctor`·`units render`·`gates`는 결과를 종료 코드로 알려 주므로, 에이전트가 성공 여부를 스스로 확인할 수 있습니다. 아래를 그대로 붙여넣으세요.
 
 ```text
 Install this repository (jabbu-pocket) into the systemd user session on this Linux machine. Follow the "요구 사항" (Requirements) and "설치" (Installation) sections of docs/guide.md.
