@@ -156,4 +156,34 @@ describe("snapshot usage log (AC-3)", () => {
 		}
 		expect(heard).toEqual(["snapshot view=flow", "snapshot_hidden view=turns", "snapshot", "snapshot view=flow"]);
 	});
+
+	test("api/snapshot returns an ETag and answers 304 Not Modified on matching If-None-Match", async () => {
+		const first = await raw("/api/snapshot", "gzip");
+		const etag = first.headers.get("etag");
+		expect(first.status).toBe(200);
+		expect(etag).toMatch(/^"[0-9a-f]{16}"$/);
+		await first.arrayBuffer();
+
+		for (const header of [etag as string, `W/${etag}`, `"deadbeef", ${etag}`]) {
+			const hit = await fetch(`${base}/api/snapshot`, {
+				decompress: false,
+				headers: { "accept-encoding": "gzip", "if-none-match": header },
+			});
+			expect([header, hit.status, hit.headers.get("etag"), hit.headers.get("cache-control")]).toEqual([
+				header,
+				304,
+				etag,
+				"no-store",
+			]);
+			expect((await hit.arrayBuffer()).byteLength).toBe(0);
+		}
+
+		const miss = await fetch(`${base}/api/snapshot`, {
+			decompress: false,
+			headers: { "accept-encoding": "gzip", "if-none-match": '"0000000000000000"' },
+		});
+		expect(miss.status).toBe(200);
+		expect(miss.headers.get("content-encoding")).toBe("gzip");
+		await miss.arrayBuffer();
+	});
 });

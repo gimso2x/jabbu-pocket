@@ -1,4 +1,5 @@
 import { OPENBOARD_STYLE } from "./openboard-style";
+import type { DashboardSnapshot } from "./snapshot";
 import { STYLE } from "./style";
 import { TASK_WORK_STYLE } from "./task-work-client";
 import { UX_STYLE } from "./ux-style";
