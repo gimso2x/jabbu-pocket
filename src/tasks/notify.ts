@@ -398,15 +398,15 @@ export function taskLandNote(outcome: TaskLandOutcome): string {
 	const notes = (lines: readonly string[]): string => (lines.length === 0 ? "" : ` · ${lines.join(" · ")}`);
 	switch (outcome.state) {
 		case "landed":
-			return `✅ 코어 착지 완료: ${outcome.baseBranch} ← ${outcome.sha.slice(0, 12)}${outcome.pushed === undefined ? "" : ` · ${outcome.pushed} push`}${rebase(outcome.rebase)} · worktree 정리·done${notes(outcome.notes)}`;
+			return `✅ 코어 반영 완료: ${outcome.baseBranch} ← ${outcome.sha.slice(0, 12)}${outcome.pushed === undefined ? "" : ` · ${outcome.pushed} push`}${rebase(outcome.rebase)} · worktree 정리·done${notes(outcome.notes)}`;
 		case "merged-not-pushed":
 			return `⚠️ push 거부: ${outcome.reason} — 손으로 push 필요 (${outcome.baseBranch} ← ${outcome.sha.slice(0, 12)} 머지·done${rebase(outcome.rebase)})${notes(outcome.notes)}`;
 		case "handoff":
 			return `코어가 넘김: ${outcome.reason}${rebase(outcome.rebase)} — 모델 턴이 "머지해"로 이어받습니다`;
 		case "blocked":
-			return `⛔ 착지 멈춤: ${outcome.reason} — 기준 브랜치는 그대로입니다`;
+			return `⛔ 반영 멈춤: ${outcome.reason} — 기준 브랜치는 그대로입니다`;
 		case "in_flight":
-			return "이미 착지 중";
+			return "이미 반영 중";
 		case "not_accepted":
 			return AUTO_LAND_FAILED_LINE;
 		case "gating":
@@ -416,7 +416,7 @@ export function taskLandNote(outcome: TaskLandOutcome): string {
 		case "pr-open":
 			return `🔄 PR 열림: ${outcome.url} — CI가 초록이면 코어가 squash 머지합니다`;
 		case "rework":
-			return `🔄 워커에 반송: ${outcome.reason} — 같은 브랜치에 새 커밋을 쌓아 다시 도달하면 이어서 착지합니다`;
+			return `🔄 워커에 반송: ${outcome.reason} — 같은 브랜치에 새 커밋을 쌓아 다시 도달하면 이어서 반영합니다`;
 	}
 }
 
@@ -424,7 +424,7 @@ const AUTO_LAND_TITLES: Record<AutoLandCardOutcome["state"], string> = {
 	landed: "✅ 자동 머지 완료",
 	"merged-not-pushed": "⚠️ 자동 머지 · push 거부",
 	handoff: "🚚 자동 머지 · 모델 턴",
-	in_flight: "🚚 자동 머지 · 이미 착지 중",
+	in_flight: "🚚 자동 머지 · 이미 반영 중",
 	"pr-open": "🔄 자동 머지 · PR 열림",
 };
 

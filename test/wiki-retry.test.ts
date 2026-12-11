@@ -142,7 +142,7 @@ describe("failed wiki note retry", () => {
 		const note = wiki.read(`jabbu-task-${row.taskId}`);
 		expect(note.summary).toContain("main에 머지 (abc1234)");
 		expect(note.summary).toContain("push origin/main");
-		expect(note.summary).not.toContain("코어 착지가 아니라");
+		expect(note.summary).not.toContain("코어 반영이 아니라");
 	});
 
 	test("a task note from a task closed over 30 days ago is still retried at the next flush (r44 F3)", async () => {

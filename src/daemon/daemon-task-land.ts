@@ -73,7 +73,7 @@ export class DaemonTaskLanding {
 		const landed = await landReviewed(this.#landHost(), taskId, {
 			logKind: "merge",
 			marker: "🔘 머지 (버튼)",
-			started: (row) => redraw(buildMergeSettledCard(row, `${requested} — 코어 착지 중`)),
+			started: (row) => redraw(buildMergeSettledCard(row, `${requested} — 코어 반영 중`)),
 			handingOff: (row, result) => redraw(buildMergeSettledCard(row, `${requested} — ${taskLandNote(result)}`)),
 		});
 		if (landed.kind === "refused") {
