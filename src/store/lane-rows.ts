@@ -34,11 +34,12 @@ export interface LaneRow {
 }
 
 const ALLOWED: Record<LaneStatus, readonly LaneStatus[]> = {
-	working: ["done-claimed", "paused"],
+	// An open lane whose worktree vanished goes `not-done` without a claim: it can neither continue nor be verified.
+	working: ["done-claimed", "paused", "not-done"],
 	"done-claimed": ["closed", "not-done", "working", "paused"],
 	// `closed`: work merged into the base branch outside the lane (`#closeIfLandedOutside`).
 	"not-done": ["done-claimed", "working", "paused", "closed"],
-	paused: ["working", "done-claimed"],
+	paused: ["working", "done-claimed", "not-done"],
 	closed: ["working"],
 };
 
