@@ -159,18 +159,6 @@ export const TRACE_CLIENT = `function traceController(host) {
 			view.replaceChildren(line);
 		}
 	}
-	function moveTo(row) {
-		if (!row) return;
-		focus = row.getAttribute("data-span");
-		// Open details follow the focused row.
-		if (openSpan !== null) openSpan = focus;
-		draw();
-		const target = rowEl(focus);
-		if (target) {
-			target.focus({ preventScroll: true });
-			target.scrollIntoView({ block: "nearest" });
-		}
-	}
 	function refocus() {
 		const row = focus ? rowEl(focus) : null;
 		if (row) row.focus({ preventScroll: true });
@@ -226,7 +214,7 @@ export const TRACE_CLIENT = `function traceController(host) {
 			if (answer?.ok && answer.live) draw();
 			if (ticks % 5 === 0 && (answer?.live || !answer || !answer.ok)) load();
 		},
-		/** A key inside the waterfall; true = handled (the page's own keys stay out). */
+		/** Escape inside the waterfall closes open span details; true = handled. */
 		key(event) {
 			if (!answer || !answer.ok) return false;
 			if (event.key === "Escape" && openSpan !== null) {
@@ -235,59 +223,7 @@ export const TRACE_CLIENT = `function traceController(host) {
 				refocus();
 				return true;
 			}
-			const row = event.target.closest("[data-span]");
-			if (!row) return false;
-			const rows = Array.from(host.querySelectorAll("[data-span]"));
-			const at = rows.indexOf(row);
-			const spanId = row.getAttribute("data-span");
-			const expanded = row.getAttribute("aria-expanded");
-			const level = Number(row.getAttribute("aria-level"));
-			switch (event.key) {
-				case "ArrowDown":
-				case "j":
-					moveTo(rows[at + 1]);
-					return true;
-				case "ArrowUp":
-				case "k":
-					moveTo(rows[at - 1]);
-					return true;
-				case "Home":
-					moveTo(rows[0]);
-					return true;
-				case "End":
-					moveTo(rows[rows.length - 1]);
-					return true;
-				case "ArrowRight":
-					if (expanded === "false") {
-						fold[spanId] = false;
-						focus = spanId;
-						draw();
-						refocus();
-					} else if (expanded === "true") moveTo(rows[at + 1]);
-					return true;
-				case "ArrowLeft":
-					if (expanded === "true") {
-						fold[spanId] = true;
-						focus = spanId;
-						draw();
-						refocus();
-					} else {
-						let parent = at - 1;
-						while (parent >= 0 && Number(rows[parent].getAttribute("aria-level")) !== level - 1) parent -= 1;
-						if (parent >= 0) moveTo(rows[parent]);
-					}
-					return true;
-				case "Enter":
-				case " ":
-					focus = spanId;
-					openSpan = openSpan === spanId ? null : spanId;
-					draw();
-					refocus();
-					reveal();
-					return true;
-				default:
-					return false;
-			}
+			return false;
 		},
 		/** A click inside the waterfall; true = handled. */
 		click(target) {

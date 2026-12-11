@@ -1,19 +1,10 @@
 /**
  * The page script of the OpenBoard layer (shipped after the renderers, before `boot()`): the browser-only state the
  * server cannot know — the active space, the collapsed sidebar, the card density, the layout and the pins all live in
- * `localStorage` — plus the keys (Alt+0…9, ⌘S, `[`, `p`), the clicks on its own controls and the ⌘K commands it adds.
+ * `localStorage` — plus the clicks on its own controls.
  * `boot()` owns the page; this module only touches the classes and `data-` attributes its own markup carries.
  */
-/** Order-free, multi-word search of the ⌘K palette: every whitespace-separated token must match somewhere (`뚱기 실패`). */
-export function matchMultiWord(haystack: string, query: string): boolean {
-	const needle = query.trim().toLowerCase();
-	if (needle === "") return true;
-	const text = haystack.toLowerCase();
-	return needle.split(/\s+/).every((token) => text.includes(token));
-}
-
-export const OPENBOARD_CLIENT = `${matchMultiWord.toString()}
-function openboardClient(ctx) {
+export const OPENBOARD_CLIENT = `function openboardClient(ctx) {
 	const ui = ctx.ui;
 	const SPACE_KEY = "jabbu-space", PIN_KEY = "jabbu-pins", SIDE_KEY = "jabbu-sidebar-collapsed", DENSITY_KEY = "jabbu-density", LAYOUT_KEY = "jabbu-layout";
 	const read = (key, fallback) => {
@@ -91,7 +82,7 @@ function openboardClient(ctx) {
 		const on = pinned(target);
 		btn.hidden = !target;
 		btn.setAttribute("aria-pressed", String(on));
-		btn.setAttribute("aria-label", on ? "고정 해제 (p)" : "고정 (p)");
+		btn.setAttribute("aria-label", on ? "고정 해제" : "고정");
 		btn.textContent = on ? "고정됨" : "고정";
 	};
 	const togglePin = () => {
@@ -161,52 +152,6 @@ function openboardClient(ctx) {
 		if (view && view !== ui.view) ctx.go(view);
 		ctx.reveal({ kind: kind, id: id });
 	};
-	const key = (event) => {
-		if (event.altKey && !event.metaKey && !event.ctrlKey && /^[0-9]$/.test(event.key)) {
-			const btn = [...document.querySelectorAll(".ob-space[data-ob-space]")].find((item) => {
-				const badge = item.querySelector(".ob-space-key");
-				return badge !== null && badge.textContent === event.key;
-			});
-			if (!btn) return false;
-			return setSpace(btn.getAttribute("data-ob-space") || "all"), true;
-		}
-		if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "s") return setSidebar(ui.sidebar !== "1"), true;
-		if (event.metaKey || event.ctrlKey || event.altKey) return false;
-		if (event.key === "[") return setSidebar(ui.sidebar !== "1"), true;
-		if (event.key === "p") return togglePin(), true;
-		return false;
-	};
-	const commands = () => {
-		const list = [...document.querySelectorAll(".ob-space[data-ob-space]")].map((btn) => {
-			const name = btn.querySelector(".ob-space-name");
-			const id = btn.getAttribute("data-ob-space") || "all";
-			return { label: "공간: " + (name && name.textContent ? name.textContent : id), sub: "Space", run: () => setSpace(id) };
-		});
-		list.push({ label: "사이드바 " + (ui.sidebar === "1" ? "펼치기" : "접기"), sub: "⌘S", run: () => setSidebar(ui.sidebar !== "1") });
-		list.push({
-			label: "카드 밀도: " + (ui.density === "compact" ? "표준" : "간략"),
-			sub: "Density",
-			run: () => setDensity(ui.density === "compact" ? "full" : "compact"),
-		});
-		list.push({
-			label: "레이아웃: " + (ui.obLayout === "kanban" ? "리스트" : "칸반"),
-			sub: "Layout",
-			run: () => setLayout(ui.obLayout === "kanban" ? "list" : "kanban"),
-		});
-		for (const pin of pins()) list.push({ label: "고정 열기: " + (pin.label || pin.id), sub: "Pinned", run: () => reveal(pin.kind, pin.id, pin.view) });
-		if (ctx.target()) list.push({ label: "고정: 지금 연 항목", sub: "p", run: togglePin });
-		const snap = ctx.snap();
-		if (snap && snap.turns && snap.turns.ok) {
-			for (const thread of snap.turns.threads) list.push({ label: "스레드 이동: " + thread.title, sub: thread.install || "턴", run: () => reveal("item", thread.originKey, "turns") });
-		}
-		if (snap && snap.lanes && snap.lanes.ok) {
-			for (const lane of snap.lanes.items) list.push({ label: "레인 이동: " + lane.title, sub: lane.name, run: () => reveal("item", lane.name, "lanes") });
-		}
-		if (snap && snap.monitors && snap.monitors.ok) {
-			for (const monitor of snap.monitors.items) list.push({ label: "모니터 이동: " + monitor.name, sub: "모니터", run: () => reveal("item", monitor.id, "monitors") });
-		}
-		return list;
-	};
 	const sync = () => {
 		ui.space = read(SPACE_KEY, "all");
 		if (ui.space === "all") ui.space = "";
@@ -219,6 +164,6 @@ function openboardClient(ctx) {
 		applySpace();
 	};
 	sync();
-	return { click: click, key: key, commands: commands, sync: sync, paint: paint };
+	return { click: click, sync: sync, paint: paint };
 }
 `;

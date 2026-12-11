@@ -10,7 +10,7 @@
 
 | 경로 | 종류 | 필수 요소 |
 | --- | --- | --- |
-| `/` | page | `#main[data-board]`, `.topbar`, `nav.sidenav`, `main#view`, `#detail`, `#search`, `#cmd-palette`, `#kb-help` |
+| `/` | page | `#main[data-board]`, `.topbar`, `nav.sidenav`, `main#view`, `#detail`, `#search` |
 | `/?view=turns` | page | `main#view`, `.view-head` |
 | `/?view=turns&layout=list` | page | `main#view`, `.view-head` |
 | `/?view=flow` | page | `main#view`, `.view-head` |
@@ -45,10 +45,10 @@
 - `.topbar`: 위치 `nav.crumbs`, 상태 팝업(`.status-pop`), 모델 한도 팝업(`.limits-pop`), 명령 버튼(`[data-cmd-open]`). 전체 테스트가 돌거나 대기하면 `.heavy-pop`(🧪 칩)이 붙는다.
 - `nav.sidenav`: 보기 이동 `a.nav-item[data-view]`. 주 보기는 인박스·턴·흐름·승인 대기, 나머지(레인·모니터·알림·시스템)는 보조 줄. 레인이 0개면 레인 항목을 숨긴다. 항목마다 개수 `.nav-count`(경고면 `.is-warn`).
 - `main#view`: 선택한 보기의 본문. 제목 줄은 `.view-head`(`h1.view-title`, 개수 `.count-chip`).
-- `#search`: 제목·TASK·머신 검색(`/`로 포커스). 일치하지 않는 행은 `.is-dim`으로 흐려질 뿐 사라지지 않는다.
+- `#search`: 제목·TASK·머신 검색. 일치하지 않는 행은 `.is-dim`으로 흐려질 뿐 사라지지 않는다.
 - `aside#detail`: 상세 패널(`?card=`·`?task=`·`?item=`·`?diff=`로 열림, 닫기 `[data-close]`/`Esc`). 탭 `#detail-tabs`(개요 `#detail-head`, 계획 `#detail-plan`, 대화 `#detail-conv`, 트레이스 `#detail-trace`), 디스코드 답하기 링크 `#detail-discord`.
-- `#cmd-palette`(⌘K/Ctrl+K, `#cmd-input`·`#cmd-list`), `#kb-help`(`?`), `#toast`, `#event-stack`, `#stale`(상태 알림 줄, 보일 때 탭 제목에 실패로 표시), 하단 `.hint-bar`.
-- 키보드: `j`/`k`·↑↓ 이동, `Enter` 열기, `e`/`u` 확인·안 읽음, `Esc` 닫기, `/` 검색, `g` 뒤 글자로 보기 이동, `1`–`9` 확인 필요 n번째 열기, `r` 다음 줄의 답하기 링크(`src/dashboard/boot-client.ts`).
+- `#toast`, `#event-stack`, `#stale`(상태 알림 줄, 보일 때 탭 제목에 실패로 표시).
+- 키보드: `Esc`로 열린 메뉴·팝오버·상세 패널(또는 트레이스 span 상세) 닫기와 검색어 비우기만 지원한다(`src/dashboard/boot-client.ts`).
 - 테마는 시스템·라이트·다크(`[data-theme-set]`), 브라우저 localStorage `jabbu-theme`에 저장한다.
 
 ### 보기

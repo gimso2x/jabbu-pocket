@@ -1,6 +1,6 @@
 /**
  * Client-side UX helpers prepended to `BOOT_CLIENT`:
- * - P0: mobile more-menu sheet, topbar status popover close/restore, `unmarkSeen`
+ * - P0: mobile more-menu sheet, topbar status popover close/restore
  * - P1/P2 helpers are added in subsequent steps
  */
 export const stripClientComments = (source: string, compact = false): string => {
@@ -8,21 +8,7 @@ export const stripClientComments = (source: string, compact = false): string => 
 	return (compact ? noComments.replace(/^[ \t]+/gm, "") : noComments).replace(/\n{2,}/g, "\n");
 };
 
-export const UX_CLIENT = `function unmarkSeen(store, id) {
-	const state = readUnread(store);
-	if (!Object.hasOwn(state.seen, id)) return null;
-	const prev = state.seen[id];
-	delete state.seen[id];
-	store.set(JSON.stringify(state));
-	return prev;
-}
-function restoreMarkSeen(store, id, mark) {
-	const state = readUnread(store);
-	if (mark) state.seen[id] = mark;
-	else delete state.seen[id];
-	store.set(JSON.stringify(state));
-}
-function setNavMore(doc, open) {
+export const UX_CLIENT = `function setNavMore(doc, open) {
 	const nav = doc.querySelector(".sidenav");
 	const btn = doc.querySelector("[data-nav-more]");
 	if (nav) nav.classList.toggle("is-more-open", !!open);
@@ -100,45 +86,6 @@ function uxShowToast(el, text, action, arm) {
 	arm();
 	return action && typeof action.run === "function" ? action.run : null;
 }
-function triageRow(doc, mode, ctx) {
-	if (ctx.view !== "inbox" && ctx.view !== "list") return false;
-	if (!ctx.store || !ctx.snapshot) return false;
-	const active = doc.activeElement;
-	const main = doc.getElementById("main");
-	const row = active && main && main.contains(active) ? active.closest("[data-row]") : null;
-	const id = row ? row.getAttribute("data-row") : ctx.open ? ctx.open.id : null;
-	if (!id) return false;
-	const entry = inboxEntries(ctx.snapshot, ctx.board === null ? undefined : ctx.board).find((item) => item.id === id);
-	if (!entry) return false;
-	const state = readUnread(ctx.store);
-	const isUnread = unreadIds([entry], ctx.store).includes(id);
-	const prev = Object.hasOwn(state.seen, id) ? state.seen[id] : null;
-	const prevKeep = ctx.getKeep();
-	const key = entry.kind + ":" + id;
-	if (mode === "read") {
-		if (!isUnread) { ctx.toast("이미 확인한 항목이에요"); return true; }
-		markSeen(ctx.store, entry, Date.now());
-		if (prevKeep === key) ctx.setKeep("");
-		ctx.redraw();
-		ctx.toast("확인함으로 표시했어요", {
-			label: "되돌리기",
-			ms: 5000,
-			run: () => { restoreMarkSeen(ctx.store, id, prev); ctx.setKeep(prevKeep); ctx.redraw(); },
-		});
-		return true;
-	}
-	if (!state.seeded) { ctx.toast("지금은 안 읽음 표시를 바꿀 수 없어요"); return true; }
-	if (isUnread) { ctx.toast("이미 안 읽음 상태예요"); return true; }
-	unmarkSeen(ctx.store, id);
-	ctx.setKeep(key);
-	ctx.redraw();
-	ctx.toast("안 읽음으로 표시했어요", {
-		label: "되돌리기",
-		ms: 5000,
-		run: () => { restoreMarkSeen(ctx.store, id, prev); ctx.setKeep(prevKeep); ctx.redraw(); },
-	});
-	return true;
-}
 function uxEnhanceDetail() {}
 function uxSelectSayOption(opt, helpers) {
 	const text = (opt.textContent || "").trim();
@@ -149,30 +96,6 @@ function uxSelectSayOption(opt, helpers) {
 		ms: 4500,
 		run: () => window.open(replyUrl, "_blank", "noopener,noreferrer"),
 	} : undefined);
-}
-function uxPeekLink(link, show) {
-	if (!window.matchMedia || !window.matchMedia("(min-width: 1024px)").matches) return;
-	for (const kind of ["card", "task", "item", "conversation"]) {
-		const tid = link.getAttribute("data-" + kind);
-		if (tid) { show({ kind: kind, id: tid }, "peek"); break; }
-	}
-}
-function uxHandleKeydown(event, ctx) {
-	if ((event.key === "e" || event.key === "u") && triageRow(ctx.doc, event.key === "e" ? "read" : "unread", ctx)) {
-		event.preventDefault();
-		return true;
-	}
-	if (event.key === "Enter" && event.target instanceof Element) {
-		const entry = event.target.closest("a[data-card], a[data-task], a[data-item], a[data-conversation]");
-		if (entry) {
-			event.preventDefault();
-			for (const kind of ["card", "task", "item", "conversation"]) {
-				const id = entry.getAttribute("data-" + kind);
-				if (id) { ctx.show({ kind: kind, id: id }, "push"); return true; }
-			}
-		}
-	}
-	return false;
 }
 function uxHandleClick(target, event, doc, helpers) {
 	if (target.closest("[data-toast-act]") && helpers && helpers.runToastAct) {
