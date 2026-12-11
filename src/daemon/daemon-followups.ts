@@ -1,3 +1,4 @@
+import { cutCodePointSafe } from "../channel/text";
 import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { parseChatOrigin } from "../core/origin-key";
 import { redact } from "../redact";
@@ -33,7 +34,7 @@ async function arm(ctx: DaemonContext, request: Record<string, unknown>): Promis
 	// the wrong ref, so its `--close-on-peer-reply` timer and wait row would never close on a reply there (r74 F1).
 	if ((await ctx.adapters.get(ref.platform)?.isThread?.(thread, ref.conversationId)) !== true)
 		return { ok: false, error: `followup arm thread is not a thread of ${origin}: ${thread}` };
-	const text = redact(label.replace(/\s+/g, " ").trim()).slice(0, LABEL_MAX);
+	const text = cutCodePointSafe(redact(label.replace(/\s+/g, " ").trim()), LABEL_MAX);
 	if (text === "") return { ok: false, error: "followup arm needs a non-empty label" };
 	const threadRef = threadRefOf(ref.conversationId, thread);
 	if (request.in !== undefined || request.at !== undefined || request.cron !== undefined)
