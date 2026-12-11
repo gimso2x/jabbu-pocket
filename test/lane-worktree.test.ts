@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { laneLandBlockers } from "../src/lanes/land";
 import { LaneInputError } from "../src/lanes/manager-constants";
@@ -294,5 +303,62 @@ describe("host assertBranch accepts lane branches (AC-7)", () => {
 		expect(existsSync(worktree)).toBe(false);
 		expect(laneWorktrees(repo)).toEqual([]);
 		expect(git(repo, "branch", "--list", branch)).toBe("");
+	});
+});
+
+describe("lane start symlink containment", () => {
+	test("rejects and rolls back when checked-out HEAD symlink escapes worktree", async () => {
+		const outside = realpathSync(tempDir("jabbu-lane-outside-"));
+		const repo = makeRepo(repos);
+		symlinkSync(outside, join(repo, "escape"));
+		git(repo, "add", "--", "escape");
+		git(repo, "commit", "-q", "-m", "symlink");
+		rmSync(join(repo, "escape"));
+		mkdirSync(join(repo, "escape", "nested"), { recursive: true });
+		const h = laneHarness(home.dir);
+		const refused = await h.manager
+			.start({ title: "escape", cwd: join(repo, "escape", "nested"), channel: CHANNEL })
+			.catch((e: unknown) => e);
+		expect(refused).toBeInstanceOf(LaneInputError);
+		expect(existsSync(join(outside, "nested"))).toBe(false);
+		expect(laneWorktrees(repo)).toEqual([]);
+		expect(siblingWorktrees(repo)).toEqual([]);
+		expect(git(repo, "branch", "--list", "lane/*")).toBe("");
+		expect(h.store.listLanes()).toHaveLength(0);
+		h.close();
+	});
+
+	test("rejects and rolls back when checked-out HEAD has a dangling symlink", async () => {
+		const outside = realpathSync(tempDir("jabbu-lane-dangling-"));
+		const repo = makeRepo(repos);
+		symlinkSync(join(outside, "missing"), join(repo, "dangling"));
+		git(repo, "add", "--", "dangling");
+		git(repo, "commit", "-q", "-m", "dangling");
+		rmSync(join(repo, "dangling"));
+		mkdirSync(join(repo, "dangling", "sub"), { recursive: true });
+		const h = laneHarness(home.dir);
+		const refused = await h.manager
+			.start({ title: "dangling", cwd: join(repo, "dangling", "sub"), channel: CHANNEL })
+			.catch((e: unknown) => e);
+		expect(refused).toBeInstanceOf(LaneInputError);
+		expect(existsSync(join(outside, "missing"))).toBe(false);
+		expect(laneWorktrees(repo)).toEqual([]);
+		expect(git(repo, "branch", "--list", "lane/*")).toBe("");
+		h.close();
+	});
+
+	test("creates untracked subdirectory inside worktree when safe", async () => {
+		const repo = makeRepo(repos);
+		mkdirSync(join(repo, "untracked", "deep"), { recursive: true });
+		const h = laneHarness(home.dir);
+		const lane = await h.manager.start({
+			title: "untracked-dir",
+			cwd: join(repo, "untracked", "deep"),
+			channel: CHANNEL,
+		});
+		await h.settle();
+		expect(lane.cwd).toBe(join(lane.meta.worktree ?? "", "untracked", "deep"));
+		expect(existsSync(lane.cwd)).toBe(true);
+		h.close();
 	});
 });
