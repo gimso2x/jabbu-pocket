@@ -26,7 +26,8 @@ export interface PeerInboundMessage {
 	peer: { userId: string; name: string };
 }
 
-type InboundResult = { duplicate?: boolean } | undefined;
+/** `held: true`: recorded but no turn runs now (a paused lane keeps the row), so the adapter shows no ⏳ status or `[working]`. */
+type InboundResult = { duplicate?: boolean; held?: boolean } | undefined;
 /** The adapter's whole view of the core. Owner input arrives through `onInbound`, peer bot input through `onPeerInbound`. */
 export interface CoreSink {
 	/**
