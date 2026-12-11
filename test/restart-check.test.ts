@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { INTERRUPTED_NOTICE } from "../src/channel/failure-notice";
 import { resolveSessionContextBlock, spendTurnContextCursors } from "../src/core/mailbox-handoff";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import {
@@ -12,7 +13,7 @@ import {
 	restartCheckNote,
 } from "../src/core/restart-check";
 import type { InboundRecord } from "../src/core/types";
-import { INTERRUPTED_NOTICE, recoverDispatched } from "../src/daemon/recovery";
+import { recoverDispatched } from "../src/daemon/recovery";
 import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";

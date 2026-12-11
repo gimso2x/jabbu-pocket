@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { INTERRUPTED_NOTICE } from "../src/channel/failure-notice";
 import { REDELIVERED_PREFIX } from "../src/channel/text";
-import { INTERRUPTED_NOTICE } from "../src/daemon/recovery";
 import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
 import {
 	expectNoProcessesMentioning,

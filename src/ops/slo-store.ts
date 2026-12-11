@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { INTERRUPTED_NOTICE } from "../channel/failure-notice";
 import { classifyFailure } from "../core/failure-kind";
 import {
 	evaluateSlo,
@@ -55,10 +56,10 @@ export function readSloRows(db: Database, now: number): SloRow[] {
 	return before === null ? rows : [before, ...rows];
 }
 
-/** Cause of a failed turn from its owner notice (`[turn failed] <reason> — …`); a turn without a notice is `other`. */
+/** Cause of a failed turn from its owner notice (`[turn failed] <reason> — …` or `INTERRUPTED_NOTICE`); null is `other`. */
 export function failureCauseOf(notice: string | null): keyof FailedTurnsByCause {
 	if (notice === null) return "other";
-	if (/interrupted_by_restart/.test(notice)) return "restart";
+	if (notice === INTERRUPTED_NOTICE || /interrupted_by_restart/.test(notice)) return "restart";
 	if (classifyFailure(notice).kind === "provider_limit") return "limit";
 	if (/\bloop|루프/i.test(notice)) return "loop";
 	return "other";

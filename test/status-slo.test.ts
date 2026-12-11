@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { INTERRUPTED_NOTICE } from "../src/channel/failure-notice";
 import { openBotStore } from "../src/core/origin";
 import { renderStatusText } from "../src/daemon/status-render";
 import type { Logger } from "../src/log";
@@ -27,7 +28,7 @@ function failTurn(store: ReturnType<typeof openBotStore>, n: number, notice: str
 test("status --json carries the slo object: availability, gaps, restarts and failed turns by cause", () => {
 	const dbPath = join(dir, "jabbu.db");
 	const store = openBotStore(dbPath, { now: () => NOW }, "Asia/Seoul");
-	failTurn(store, 1, "[turn failed] interrupted_by_restart — 다시 보내 주세요");
+	failTurn(store, 1, INTERRUPTED_NOTICE);
 	failTurn(store, 2, "[turn failed] 429 rate limit exceeded — 잠시 뒤 다시");
 	failTurn(store, 3, "[turn failed] tool loop detected — 다시");
 	failTurn(store, 4, "[turn failed] something else — 다시");
@@ -50,6 +51,12 @@ test("status --json carries the slo object: availability, gaps, restarts and fai
 
 test("a failed turn with no notice counts as other", () => {
 	expect(failureCauseOf(null)).toBe("other");
+});
+
+test("failureCauseOf classifies both current and legacy restart notices as restart", () => {
+	expect(failureCauseOf(INTERRUPTED_NOTICE)).toBe("restart");
+	expect(failureCauseOf("[turn failed] interrupted_by_restart — 다시 보내 주세요")).toBe("restart");
+	expect(failureCauseOf(`참고: ${INTERRUPTED_NOTICE}`)).toBe("other");
 });
 
 test("a home that never ran a daemon reports no availability instead of failing", () => {
