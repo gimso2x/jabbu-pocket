@@ -6,7 +6,7 @@
 
 /** `--ob-accent`/`--ob-accent-soft` per space, light and dark: each pair clears 4.5:1 on its own surface. */
 const LIGHT_ACCENTS: Record<string, [string, string]> = {
-	all: ["#3E4239", "#F5F5F1"],
+	all: ["#3E4239", "#E4E6DF"],
 	self: ["#456000", "#ECFCCB"],
 	indigo: ["#3730A3", "#E0E7FF"],
 	amber: ["#92400E", "#FFEDD5"],
@@ -84,10 +84,7 @@ ${paletteRules(':root[data-theme="dark"]', DARK_ACCENTS)}
   body.sidebar-collapsed .sidenav .ob-side-toggle { justify-content: center; padding: 0; }
 }
 @media (max-width: 1023px) {
-  .sidenav .ob-side-toggle, .topbar .ob-side-toggle > kbd { display: none; }
-  body.sidebar-collapsed .sidenav { display: none; }
-  .ob-spaces { flex-wrap: nowrap; overflow-x: auto; padding-bottom: var(--sp-1); }
-  .ob-space { flex: none; height: 26px; }
+  .ob-side-toggle, .sidenav .ob-spaces, .sidenav .ob-pins { display: none; }
 }
 
 /* Compact density: the same rows with the secondary line trimmed and tighter padding. */
