@@ -73,7 +73,7 @@
 	"src/dashboard/host-checks.ts": 192,
 	"src/dashboard/html.ts": 276,
 	"src/dashboard/inbox.ts": 325,
-	"src/dashboard/main-view.ts": 1087,
+	"src/dashboard/main-view.ts": 1084,
 	"src/dashboard/markdown.ts": 186,
 	"src/dashboard/monitor-detail.ts": 139,
 	"src/dashboard/motion.ts": 146,
