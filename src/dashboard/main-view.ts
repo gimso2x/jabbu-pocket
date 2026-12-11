@@ -59,11 +59,10 @@ export interface DashboardUi {
 }
 
 /**
- * The redrawn part of the page for one snapshot: the top bar, the side navigation (spaces, pins, views) and the chosen
- * view. Self-contained: the helpers it calls (`esc`, `gateText`, `laneLandBadge`, the OpenBoard renderers) ship beside
- * it, because the server's first render and every client redraw run this very source. A badge colour means one thing
- * (is-success done · is-info in progress · is-warning look · is-danger failed · grey idle) and pairs an icon with its
- * word, so status is never colour alone. Icons are hand-drawn 16x16 SVG (MIT).
+ * The redrawn part of the page for one snapshot: the top bar, the side navigation (spaces, pins, views) and the chosen view. Self-contained:
+ * the helpers it calls (`esc`, `gateText`, `laneLandBadge`, the OpenBoard renderers) ship beside it, because the server's first render and
+ * every client redraw run this very source. A badge colour means one thing (is-success done · is-info in progress · is-warning look · is-
+ * danger failed · grey idle) and pairs an icon with its word, so status is never colour alone. Icons are hand-drawn 16x16 SVG (MIT).
  */
 export function renderDashboardMain(
 	s: DashboardSnapshot,
