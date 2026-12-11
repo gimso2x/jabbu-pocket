@@ -407,6 +407,7 @@ export class Daemon {
 			},
 		});
 		this.#wikiNotes = wikiNotes;
+		const approvalMs = this.#options.approvalTimeoutMs ?? (config.approvalTimeoutMinutes ?? 0) * 60_000;
 		this.#broker = new ApprovalBroker({
 			channels: this.#channels,
 			ownerUserId: primaryOwnerUserId(config.channels),
@@ -420,7 +421,7 @@ export class Daemon {
 			timezone: config.timezone,
 			onOwnerAnswered: ({ originKey, threadRef: ref }) =>
 				this.#router?.mailbox(originKey).state.busy && adapterOfThread(this.#ctx, ref)?.resumeTyping?.(ref),
-			...(this.#options.approvalTimeoutMs === undefined ? {} : { timeoutMs: this.#options.approvalTimeoutMs }),
+			...(approvalMs > 0 ? { timeoutMs: approvalMs } : {}),
 		});
 		log.info("daemon_start", {
 			boot: this.#options.bootId,
