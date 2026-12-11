@@ -5,7 +5,7 @@
 
 **Discord에서 부리는, 나만의 상주 코딩 에이전트**
 
-대화, 승인, 위임, 모니터, 자가진단까지 한곳에서 다루는 오너 전용 에이전트 봇
+대화, 승인, 위임, 모니터, 자가진단까지 한곳에서 다루는 에이전트 봇
 
 [![License](https://img.shields.io/badge/license-MIT-white?style=flat-square&labelColor=black)](LICENSE)
 [![Bun](https://img.shields.io/badge/bun-1.4.4%2B-f9f1e1?style=flat-square&labelColor=black&logo=bun)](https://bun.sh)
@@ -21,7 +21,7 @@
 
 jabbu-pocket는 Discord DM과 채널에서 받은 요청을 내 서버의 [omp](https://github.com/can1357/oh-my-pi)(oh-my-pi, 터미널에서 도는 AI 코딩 에이전트)에게 넘기고, 답을 같은 대화로 돌려보냅니다. 봇을 설치하고 명령할 수 있는 사람은 한 명이고, 이 사람을 오너라고 부릅니다. 대화를 맡을 에이전트는 omp(기본)·Antigravity CLI(agy)·Gajae Code(gjc) 가운데 고릅니다. 봇의 안내 문구와 문서는 한국어입니다.
 
-이 봇을 쓰면 다음이 됩니다.
+이 봇으로 할 수 있는 일은 다음과 같습니다.
 
 - 휴대폰에서 메시지 한 줄로 서버의 저장소를 고치고, 결과를 검사 증거와 함께 받습니다.
 - 되돌릴 수 없는 일 앞에서만 버튼으로 승인을 묻고, 나머지는 끝까지 마친 뒤 보고합니다.
@@ -52,7 +52,7 @@ jabbu-pocket는 Discord DM과 채널에서 받은 요청을 내 서버의 [omp](
 
 <sub>대화 내용은 예시입니다. 진행 상태 메시지, 승인 카드의 항목과 버튼, 모니터 알림 머리말은 실제 동작을 따릅니다. 승인 대기 시간(기본 30분)은 `approvalTimeoutMinutes`로 바꾸고 재시작합니다.</sub>
 
-요청에는 할 일("고쳐")과 함께 이루려는 목표("밤사이 결제가 새지 않는다")를 적으면 결과가 좋아집니다. 봇은 목표가 흐리면 한 번 묻고, 완료 보고에 바뀐 것·확인한 것·남은 것을 적습니다([대화](docs/guide.md#대화)).
+"이거 고쳐 줘" 한마디로도 돌아갑니다. 이루려는 목표("밤사이 결제가 새지 않는다")까지 적으면 봇이 그 목표를 먼저 잡고, 목표가 흐리면 짐작하지 않고 한 번 되묻습니다. 끝난 일은 `바뀐 것`·`확인한 것`·`남은 것`만 보고합니다([대화](docs/guide.md#대화), [답변 형식](docs/guide.md#페르소나와-답변-형식)).
 
 ## 빠른 시작
 
@@ -75,7 +75,7 @@ omp login                                  # 모델 공급자 하나 이상 로�
 omp models                                 # 모델이 하나 이상 보여야 합니다. 비어 있으면 봇의 모든 답이 실패합니다
 ```
 
-**2. 릴리즈 설치:** 최신 안정 릴리즈를 `~/opt/jabbu`에 받아 의존성 설치와 `jb` 명령 연결까지 합니다. `jb`는 `jabbu-pocket`의 짧은 이름입니다. 폴더는 `JABBU_DIR`, 태그는 `JABBU_TAG`로 바꿉니다. 손으로 설치하는 방법은 [설치 › 소스 받기](docs/guide.md#1-소스-받기)에 있습니다.
+**2. 릴리즈 설치:** 최신 안정 릴리즈를 `~/opt/jabbu`에 내려받고 의존성을 설치한 뒤 `jb` 명령을 연결합니다. `jb`는 `jabbu-pocket`의 짧은 이름입니다. 폴더는 `JABBU_DIR`, 태그는 `JABBU_TAG`로 바꿉니다. 손으로 설치하는 방법은 [설치 › 소스 받기](docs/guide.md#1-소스-받기)에 있습니다.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gimso2x/jabbu-pocket/main/install.sh | bash
@@ -102,7 +102,8 @@ systemctl --user daemon-reload && systemctl --user enable --now jabbu jabbu-back
 loginctl enable-linger "$USER"   # (선택) 로그아웃·재부팅 뒤에도 봇이 돌게
 ```
 
-- 첫 설치에서는 `warn backup bundle`·`warn omp judge`·`warn supervisor`가 나와도 정상이며, 점검 결과(종료 코드 0)에 영향이 없습니다. 서비스를 켜고 데몬이 첫 백업을 마친 뒤(`journalctl --user -u jabbu`에 `boot_backup_done`) `jb doctor`를 다시 돌리면 `warn supervisor`와 `warn backup bundle`은 사라집니다.
+- 첫 설치에서는 `warn backup bundle`·`warn omp judge`·`warn supervisor`가 나와도 정상입니다. 경고는 점검 결과(종료 코드 0)에 들어가지 않습니다.
+- 서비스를 켜고 데몬이 첫 백업을 마친 뒤(`journalctl --user -u jabbu`에 `boot_backup_done`) `jb doctor`를 다시 돌리면 `warn supervisor`와 `warn backup bundle`은 사라집니다. `warn omp judge`는 omp 설정을 덮어쓰는 파일(`ompConfigOverlay`)이 없는 설치본에 계속 남습니다.
 - `doctor`의 `omp models` 줄이 `available=0`이면 봇을 돌리는 계정에서 `omp login`을 다시 실행합니다.
 - 시간대는 서버 시간대를 따릅니다. 바꾸려면 `~/.jabbu/config.json`에 `"timezone": "Asia/Seoul"`처럼 IANA 이름을 넣고 봇을 재시작합니다.
 
@@ -111,12 +112,12 @@ loginctl enable-linger "$USER"   # (선택) 로그아웃·재부팅 뒤에도 �
 ### 업데이트
 
 ```sh
-jb update                  # 최신 안정 릴리즈로 올리고 반영까지(백업·진행 중인 턴 마무리 대기·재시작·실패 시 되돌리기)
+jb update                  # 최신 안정 릴리즈로 올리고 반영(`apply`: 백업·진행 중인 턴 마무리 대기·재시작·실패 시 되돌리기)까지
 jb update --tag v0.2.3     # 특정 릴리즈로(프리릴리즈 태그도 됩니다)
-jb update --no-restart     # 코드 반영과 의존성 설치까지만
+jb update --no-restart     # 재시작 없이 코드와 의존성만 반영
 ```
 
-이미 최신이면 `이미 최신`으로 끝납니다. 커밋하지 않은 변경, main이 아닌 브랜치, 갈라진 main, 진행 중인 apply가 있으면 이유를 한 줄로 알리고 종료 코드 3으로 멈춥니다.
+이미 최신이면 아무것도 바꾸지 않고 `이미 최신`으로 끝납니다. 커밋하지 않은 변경(추적 중인 파일만), main이 아닌 브랜치, 갈라진 main, 진행 중인 `apply`가 있으면 이유를 한 줄로 알리고 종료 코드 3으로 멈춥니다.
 
 ## 핵심 기능
 
@@ -127,11 +128,11 @@ jb update --no-restart     # 코드 반영과 의존성 설치까지만
 | **[질문 카드](docs/guide.md#질문-카드)** | omp가 선택지를 물으면 버튼 카드가 올라오고, 누르거나 답장하면 omp의 답이 됩니다 |
 | **[작업 위임](docs/guide.md#작업-위임)** | 긴 작업을 시키면 봇이 `[TASK]`(워크트리·브랜치·스펙 문서를 갖춘 위임 작업)로 떼어 워커에게 맡깁니다. 완료는 수락기준과 커밋·테스트 증거로 판정합니다 |
 | **[작업 레인](docs/guide.md#작업-레인)** | `작업: <제목> @<경로>`로 긴 일을 전용 스레드·워크트리·브랜치의 별도 세션에 맡깁니다(동시 4개). 봇이 검사를 다시 돌려 확인하면 `머지`·`폐기` 버튼이 올라옵니다 |
-| **[피어 봇](docs/guide.md#피어-봇)** | 다른 공급자 모델을 쓰는 두 번째 봇을 같은 체크아웃에서 띄워, 같은 스레드에서 서로 멘션하며 교차 검토합니다 |
+| **[피어 봇](docs/guide.md#피어-봇)** | 다른 공급자 모델을 쓰는 두 번째 봇을 같은 코드로 띄워, 같은 스레드에서 서로 멘션하며 교차 검토합니다 |
 | **[모니터](docs/guide.md#모니터)** | cron·지정 시각·스크립트 조건으로 에이전트를 깨웁니다. 변화가 없으면 조용히 넘어가고, 실패는 재시도 뒤 한 번만 알립니다 |
-| **[잃지 않는 장부](docs/guide.md#재시작과-drain)** | 모든 수신·전달을 SQLite에 남깁니다. 꺼져 있던 동안의 메시지를 다시 읽어 오고, 재시작은 진행 중인 턴이 끝나길 기다린 뒤 합니다 |
-| **[자가진단](docs/guide.md#건강-게이트와-자가-보고)** | 백업 나이·멈춘 턴·끊긴 연결 같은 21개 건강 게이트(설정에 따라 일부만 켜짐)를 5분마다 판정해, 문제가 생기면 알리고 풀리면 회복을 알립니다 |
-| **[현황판](docs/guide.md#현황판)** | 루프백에만 여는 읽기 전용 웹 화면에 인박스·턴·승인 대기·레인·모니터·비용·게이트를 모읍니다 |
+| **[잃지 않는 장부](docs/guide.md#재시작과-drain)** | 모든 수신·전달을 SQLite에 남깁니다. 꺼져 있던 동안의 메시지를 다시 읽어 오고, 재시작할 때는 진행 중인 턴이 끝나기를 기다립니다 |
+| **[자가진단](docs/guide.md#건강-게이트와-자가-보고)** | 오래된 백업, 끊긴 Discord 연결, 실패하는 턴 같은 21개 건강 게이트(설정에 따라 일부만 켜짐)를 5분마다 판정해 문제가 생기면 알리고 풀리면 회복도 알립니다 |
+| **[현황판](docs/guide.md#현황판)** | 루프백(서버 자신)에서만 열리는 읽기 전용 웹 화면에 인박스·턴·승인 대기·레인·모니터·비용·게이트를 모아 줍니다 |
 | **[백업과 복구](docs/guide.md#백업)** | 매일 DB 스냅샷과 세션·설정 번들을 남기고, `jb restore` 한 줄로 복구합니다 |
 | **[보안](docs/guide.md#보안-메모)** | 오너 외 입력 무시, 비밀 값 마스킹, 비밀 경로 업로드 차단, 위임 위험 검사, 킬스위치(`jb freeze`)를 기본으로 켭니다 |
 
