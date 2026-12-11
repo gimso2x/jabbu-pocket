@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { INTERRUPTED_NOTICE } from "../channel/failure-notice";
 import { type DriverFactory, openOriginSession, sessionToResume } from "../core/mailbox";
 import { settleDeadProcessRows } from "../core/mailbox-sending";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
@@ -18,7 +19,6 @@ import { taskClosed } from "./daemon-task-resume";
 import { indexLockOf } from "./index-lock";
 import { settleBootToolFreeRows } from "./recovery-tool-free";
 
-export const INTERRUPTED_NOTICE = "[turn failed] interrupted_by_restart — 다시 보내 주세요";
 export const UNKNOWN_NOTICE =
 	"[turn failed] unknown_after_restart — 완료 여부를 알 수 없습니다. 이미 끝났을 수 있으니 확인한 뒤 다시 보내 주세요";
 
