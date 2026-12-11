@@ -182,21 +182,21 @@ Discord를 쓰지 않으면 이 절을 건너뜁니다. 나중에 채널을 끊�
 | `herdr` | 아니요 | herdr를 켭니다. `{}`이면 PATH의 `herdr`를 쓰고, `{"bin": "/절대경로/herdr"}`이면 그 파일을 로컬 herdr로 씁니다(`bin`이 절대경로가 아니면 `config_invalid field=herdr.bin`). 없으면 꺼집니다. 이때 원격 `host` 위임이 없고 agy 요청은 omp 등급 워커로 뜹니다(로컬 `[TASK]`와 스윕은 herdr 없이 돎). 데몬 시작 때만 읽습니다. [herdr(선택)](#herdr선택)을 참고하세요 |
 | `dispatchPool` | 아니요 | `herdr` 없이 설정 가능한 3노드 자동 호스트 선택기 정책입니다. 기본값은 `{"defaultAuto": false, "probeTimeoutMs": 3000, "probeTtlMs": 20000, "healthTtlMs": 600000, "localPenalty": 20, "simpleOffload": false, "qaOffload": false, "qaFallbackLocal": false}`입니다. `simpleOffload`·`qaOffload`는 `true`로 둘 때만 켜집니다. 미설정이면 단순 위임과 레인 QA를 로컬에서 돌립니다. `defaultAuto`가 `true`이면 `host`를 생략한 신규 `[TASK]`가 `dispatchHosts.*.pool.enabled` 원격 노드와 로컬 여유 자원을 비교해 자동 배치됩니다. `"local"`·`"auto"`는 예약 키워드라서 `dispatchHosts` 이름으로 쓸 수 없습니다. `localLabel`은 현황판 실시간 레일에서 로컬 노드를 부를 이름입니다(문자열, 예 `"oci"`). 미설정이면 `"local"`입니다. 제어 문자와 예약 이름 `"local"`·`"auto"`는 거부합니다. `reload`로 바로 반영합니다 | `healthTtlMs`(60000~86400000, 기본 600000)는 원격 호스트 경량 점검(omp·systemd-run·작업 디렉터리·프로필)의 결과를 다시 쓰는 시간입니다. 점검이 실패한 호스트는 60초 동안 다시 묻지 않습니다.
 | `dispatchHosts` | 아니요 | herdr가 필요합니다(`runtime: "ssh-omp"` 호스트만 두면 `herdr` 없이도 가능). 원격 위임 대상입니다. 예: `{"wsl": {"ssh": "wsl", "workDir": "/home/<user>/work", "herdrBin": "/home/<user>/.local/bin/herdr"}}`. `runtime`은 `"herdr"`(기본) 또는 `"ssh-omp"`입니다(`ompBin`·`memoryHigh`·`memoryMax`·`pool`·`repos` 지원). `memoryHigh`·`memoryMax`는 `ssh-omp` 워커 단위를 띄울 때 systemd-run 속성 `MemoryHigh=`·`MemoryMax=`로 넘기는 값입니다(`<양의 정수>K|M|G`, 예 `"4G"`; 형식이 틀리면 `config_invalid`). 호스트 아래 값이 `pool.memoryHigh`·`pool.memoryMax`보다 우선합니다. `pool`은 `{"enabled": true, "weight": 10, "maxWorkers": 3, "minFreeMemGiB": 4, "minFreeDiskGiB": 10}` 모양입니다. `enabled`(필수)가 `true`인 호스트만 자동 선택(`dispatchPool`) 후보가 됩니다. `weight`(정수 -100~100, 기본 0)는 점수(`여유 메모리 GiB×10 − 실행 중 워커×25 − (15분 부하/CPU 수)×15 + weight`)에 더하는 가산점입니다. `maxWorkers`(정수 1~32, 기본 3)는 실행 중 워커가 이 수 이상이면 후보에서 빼는 상한입니다. `minFreeMemGiB`(정수 1~256, 기본 4)·`minFreeDiskGiB`(정수 1~1024, 기본 10)는 원격 여유 메모리·디스크가 이보다 적으면 후보에서 빼는 기준입니다. 범위를 벗어나면 `config_invalid field=dispatchHosts.<호스트>.pool.<키>`입니다. `herdrBin`은 비대화형 ssh의 PATH에 herdr가 없을 때 절대경로로 지정합니다. `ompArgs`(문자열 배열, 예: `["--prewalk"]`)를 넣으면 그 호스트에 띄우는 herdr 워커 omp에 덧붙입니다(`herdr agent start … -- <인자>`). 인자는 그 호스트의 omp 설정으로 해석됩니다(`--prewalk`면 그 호스트의 smol 모델로 넘어감). 그러므로 그 호스트 smol을 먼저 맞추고 켭니다. `workerOmpArgs`를 물려받지 않습니다. `ssh`는 공백·제어문자가 없고 `-`로 시작하지 않아야 합니다(ssh 옵션으로 읽히지 않게). 어기면 `config_invalid field=dispatchHosts.<이름>.ssh`입니다. `branchRules`(배열)는 그 호스트 저장소의 `[TASK]` 브랜치 이름 규칙입니다: `{"repoPrefix": "/home/<user>/repo/", "exclude": ["/home/<user>/repo/personal"], "pattern": "^(feature/\\d{6}|hotfix/\\d{8})-[^\\s/]+$", "example": "feature/YYYYMM-기능명"}`. `repoPrefix`는 호스트의 절대경로 접두로 경로 경계에서 맞습니다(`/a/repo`는 `/a/repo-x`에 맞지 않음). 여럿이 맞으면 가장 긴 접두가 이깁니다. `exclude`(선택)는 규칙에서 뺄 저장소 절대경로입니다. 규칙이 맞는 저장소의 신규 `taskSpec`은 `branch`가 `pattern`에 맞아야 합니다(없거나 어긋나면 승인 카드 전에 `example`과 함께 거부). 규칙이 없는 저장소는 `branch`를 생략하면 `task/<TASKID>`입니다. `base`(선택, 예 `"origin/master"`)는 그 저장소 `[TASK]` 워크트리가 갈라질 기준 ref의 기본값입니다(`taskSpec.base`가 있으면 그것이 이기고, 둘 다 없으면 메인 checkout의 `HEAD`). 빈 문자열이나 셸 메타문자·`..`·`@{`·`-` 시작 같은 안전하지 않은 값은 설정 로드 오류입니다. 알 수 없는 키·상대경로·컴파일 안 되는 `pattern`은 `config_invalid field=dispatchHosts.<이름>.branchRules[n]…`입니다 | `ompProfile`(영문·숫자·`._-`)은 그 호스트의 원격 omp 워커(`ssh-omp`·simple·QA 위임)가 쓸 프로필 이름입니다. 없으면 봇의 `ompProfile`을 따릅니다. 둘 다 없으면 원격 계정의 기본 에이전트 디렉터리(네이티브 프로필)를 씁니다. 프로필이 호스트에 없으면 시작을 거부합니다(`omp sync` 필요).
-| `recordsRepo` | 아니요 | `[TASK]` 4문서(`docs/tasks/<ID>/`)·계획 문서(`doc/plans/*.md`)·PR 착지 누출 검사 denylist(`release/denylist.txt`)를 코드 저장소 밖 별도 기록 저장소로 분리할 때 지정하는 절대경로입니다(셸 특수문자·`..` 불가). 설정하면 로컬 `[TASK]` 문서를 브랜치 대신 이 저장소에 커밋합니다(원격 호스트는 `dispatchHosts.<h>.recordsDir` 사용). `reload`로 바로 반영합니다 |
+| `recordsRepo` | 아니요 | `[TASK]` 4문서(`docs/tasks/<ID>/`)·계획 문서(`doc/plans/*.md`)·PR 반영 누출 검사 denylist(`release/denylist.txt`)를 코드 저장소 밖 별도 기록 저장소로 분리할 때 지정하는 절대경로입니다(셸 특수문자·`..` 불가). 설정하면 로컬 `[TASK]` 문서를 브랜치 대신 이 저장소에 커밋합니다(원격 호스트는 `dispatchHosts.<h>.recordsDir` 사용). `reload`로 바로 반영합니다 |
 | `workerOmpArgs` | 아니요 | 로컬 `[TASK]` 워커 omp에 덧붙이는 인자입니다(문자열 배열, 원소는 빈 문자열이면 안 됨). 예: `["--prewalk"]`이면 워커가 기본 모델로 계획을 세우고 첫 edit/write부터 smol 모델로 넘어갑니다. `jabbu_dispatch` taskSpec 신규 시작과 재개 때 죽은 에이전트 재기동에 붙습니다. `omp -p` 단순 위임·원격 호스트(`dispatchHosts.<h>.ompArgs`를 씀)·대화 세션에는 붙지 않습니다. 배열이 아니거나 빈 문자열이 있으면 `config_invalid field=workerOmpArgs`입니다 |
 | `idStart` | 아니요 | 정수 1~9000, 기본 1입니다. 그날 `[TASK]`·작업 레인 번호를 이 값부터 매깁니다(`T-<날짜>-101`, `L-<날짜>-101`). 그날 기존 최대 번호가 더 크면 최대+1입니다. 같은 기록 저장소·저장소를 쓰는 봇끼리 값을 다르게 두어 번호 충돌을 막습니다. `reload`로 바로 반영합니다 |
 | `workerAgy` | 아니요 | `{"model": "<agy 모델 id>"}`입니다. `taskSpec.worker: "agy"`인 로컬 L0·L1 `[TASK]`를 Antigravity CLI로 띄웁니다(동시 1개, 품질 미검증). 데몬에 헤드리스 포트가 있으면 herdr 없이 agy print 모드(`-p` stream-json)로 돕니다. 없을 때만 herdr `--kind agy`로 폴백합니다(이미 herdr로 시작한 TASK는 재개해도 herdr). `model`은 영숫자로 시작하는 한 단어입니다(`-` 시작 불가). 세션 한정 `--settings`로 그 워크트리(와 기록 디렉터리)만 신뢰합니다. `git push`·`git reset --hard`·`git clean`·`systemctl`·`jabbu`·`bun src/main.ts`·`rm -rf /` 명령과 secrets 디렉터리 `read_file`은 거부합니다(agy 1.5.17 print 모드에서 실측, `agy acp`는 이 거부를 적용하지 않아 쓰지 않음). 새 대화의 첫 프롬프트 앞에 워커용 안전 안내를 붙입니다. 헤드리스 agy는 턴을 입력으로 끊을 수 없어 중단은 자식 종료이고, 다음 지시는 `--conversation`으로 같은 대화를 이어 받습니다(대화를 못 찾으면 새 대화로 시작해 안내를 다시 붙임). 로그는 자식마다 `~/.gemini/antigravity-cli/log/cli-task-<에이전트>-*.log`에 따로 남고, 진행 조회는 마지막 답(`agy-last-answer.txt`)을 읽습니다. 한도에 걸리면 그 TASK를 blocked로 두고 `agy 한도` 카드를 한 번 올린 뒤 독촉을 멈춥니다(재개하면 풀림). 한도 판정은 herdr면 화면의 `RESOURCE_EXHAUSTED`·`quota`·`rate limit`, 헤드리스면 턴 오류 `agy rate limited (429)`입니다. 조건 밖이거나 헤드리스 포트·herdr가 모두 없으면 omp 등급 워커로 뜨고 답에 이유 한 줄이 붙습니다. `reload`로 바로 반영합니다 |
 | `herdrBoard` | 아니요 | herdr가 필요합니다(`herdr` 없이 넣으면 `config_invalid field=herdr`). herdr-web-ui 작업 보드입니다. 예: `{"url": "https://herdr.example.com/task/", "api": "http://127.0.0.1:7317"}`(`api` 기본값이 이 값). 넣으면 위임 접수 카드·결정 요청·Outcome 알림에 `진행 보기`/`작업 보드` 카드 링크가 붙습니다. 카드 키는 `api`의 `/api/machines`로 정합니다. 로컬 에이전트는 pane id이고, `dispatchHosts`의 호스트는 같은 이름 머신의 `<machine id>:<pane id>`입니다. 못 찾으면 보드 첫 화면으로 링크합니다 |
 | `taskAutoLand` | 아니요 | `herdr` 없이도 넣을 수 있습니다(작업 레인과 로컬 `[TASK]`가 씀). 조건을 채운 개인 저장소 `[TASK]`는 Outcome 도달 때, 작업 레인은 닫힐 때 봇이 스스로 머지합니다. 값은 `{"repos": ["/절대경로/저장소", …], "maxRisk": "L2"}`입니다. `repos`는 1개 이상의 절대경로이고, `maxRisk` 기본은 `L2`입니다. 선택 `review`는 자동 머지 전 [독립 리뷰](#레인-자동-머지-전-독립-리뷰-review)이고, 선택 `qa`는 그 뒤 실행 QA입니다. [`[TASK]` 자동 머지](#task-자동-머지)·[작업 레인](#작업-레인)을 참고하세요 |
-| `lanes` | 아니요 | 작업 레인 설정. 예전 `completionNudges`(자동 재촉)는 없어졌습니다. 남아 있어도 로드는 되고, 시작 때 `config_warning`(`reason=config_key_ignored`) 한 줄만 남습니다. `models`(`{"high"?, "middle"?, "low"?}`)는 워커·레인 모델을 등급별로 정합니다(생략한 등급은 봇 기본 모델). 값은 `provider/model`이고, 끝에 `:<thinking>`(예 `anthropic/claude-sonnet-5-5:medium`)을 붙이면 thinking 수준으로 분리됩니다. `land`(`{"<저장소 절대경로>": {...}}`)는 저장소별 착지 방식입니다. `mode`는 `"ff"`(기본, 로컬 fast-forward) 또는 `"pr"`(PR을 열고 CI 초록 뒤 머지)입니다. `remote`는 push할 원격 이름(기본 `origin`)입니다. `requiredChecks`는 초록이어야 하는 체크 이름 배열입니다(생략하면 push한 커밋의 `ci.yml` job). `ciGraceMs`(기본 300000)는 push한 커밋에 체크가 하나도 안 보일 때 기다리는 시간입니다. `ciTimeoutMs`(기본 3600000)는 CI를 기다리는 상한입니다. `remotes`(`{"<dispatchHosts 호스트>": "<그 호스트의 저장소 절대경로>"}`)를 두면 원격 호스트 `[TASK]`가 이 항목의 방식으로 착지합니다. `reload`로 바로 반영. [작업 레인](#작업-레인) 참고 |
+| `lanes` | 아니요 | 작업 레인 설정. 예전 `completionNudges`(자동 재촉)는 없어졌습니다. 남아 있어도 로드는 되고, 시작 때 `config_warning`(`reason=config_key_ignored`) 한 줄만 남습니다. `models`(`{"high"?, "middle"?, "low"?}`)는 워커·레인 모델을 등급별로 정합니다(생략한 등급은 봇 기본 모델). 값은 `provider/model`이고, 끝에 `:<thinking>`(예 `anthropic/claude-sonnet-5-5:medium`)을 붙이면 thinking 수준으로 분리됩니다. `land`(`{"<저장소 절대경로>": {...}}`)는 저장소별 반영 방식입니다. `mode`는 `"ff"`(기본, 로컬 fast-forward) 또는 `"pr"`(PR을 열고 CI 초록 뒤 머지)입니다. `remote`는 push할 원격 이름(기본 `origin`)입니다. `requiredChecks`는 초록이어야 하는 체크 이름 배열입니다(생략하면 push한 커밋의 `ci.yml` job). `ciGraceMs`(기본 300000)는 push한 커밋에 체크가 하나도 안 보일 때 기다리는 시간입니다. `ciTimeoutMs`(기본 3600000)는 CI를 기다리는 상한입니다. `remotes`(`{"<dispatchHosts 호스트>": "<그 호스트의 저장소 절대경로>"}`)를 두면 원격 호스트 `[TASK]`가 이 항목의 방식으로 반영합니다. `reload`로 바로 반영. [작업 레인](#작업-레인) 참고 |
 | `restartNotice` | 아니요 | `false`면 drain 재시작 알림을 보내지 않습니다(기본 `true`). [재시작과 drain](#재시작과-drain) 참고 |
 | `recallEnabled` | 아니요 | `false`면 새 턴 프롬프트에 지난 대화 회상을 붙이지 않습니다(기본 `true`). [대화](#대화)의 "지난 대화 회상" 참고 |
 | `costCap` | 아니요 | 비용 상한(omp 정가 환산, 실제 청구액 아님). `{"turnUsd": 20, "dailyUsd": 300}`처럼 양수만 받고, 키가 없으면 그 상한은 꺼집니다. `turnUsd`에 닿으면 그 턴의 스레드에 경고를 한 번 올립니다(턴은 계속 돌고, 모니터 턴은 로그만 남김). 3배를 넘으면 턴을 멈춥니다(창 안 하위 에이전트 비용과 자기 세션의 압축·확장 모델 호출 비용 포함). `dailyUsd`는 봇 시간대(`timezone`) 하루 합계입니다(하위 에이전트 포함, omp가 턴 도중 죽은 턴도 한 번 포함). 넘으면 `cost_cap` 게이트가 열려 오너에게 알립니다(아무것도 멈추지 않고 자정에 닫힘). `reload`로 바로 반영 |
 | `turnTimeouts` | 아니요 | 첫 응답 대기 타임아웃 분리(A-1). `{"firstEventSeconds": 60, "monitorFirstEventAbortSeconds": 180}`처럼 초 단위로 받고, 키가 없으면 기본값(각각 60초·180초)을 씁니다. `firstEventSeconds`(10~600)는 턴이 시작되고 첫 모델·도구 출력(`message_update`, 도구 실행 이벤트, 어시스턴트 `message_end`)이 나오기 전까지의 침묵 한도입니다. 이 안에 `stall_alert`이 처음 울립니다(시작 프레임 `agent_start`·`turn_start`·`message_start`는 침묵 시계를 되감지 않습니다). `monitorFirstEventAbortSeconds`(30~1200)는 모니터 턴이 아무 출력 없이 이 시간을 넘기면 거는 조기 중단 한도입니다. 이때 기존 20분 누적 침묵 중단보다 먼저 세션 검증(probe)을 하고 중단합니다. `!status`의 stall 표시와 `stall_alert`·`stall_escalated` 로그에 어느 국면(`first_event`/`stream`)인지 함께 나옵니다. `reload`로 바로 반영 |
 | `quotaGate` | 아니요 | 프로바이더별 쿼터 게이트. `{"holdPct": 95, "pollMinutes": 5, "providers": ["anthropic", "zai"], "mode": "hold"}`(모두 선택). `holdPct`는 1~100(기본 95), `pollMinutes`는 1~60(기본 5)입니다. `mode`는 `"hold"`(기본) 또는 `"warn"`(경보·기록 전용)입니다. 설정하면 `omp usage --json`을 주기적으로 조회해, 기준치 이상인 프로바이더의 **새 작업 레인·`[TASK]` 시작만** 보류합니다. `mode: "warn"`이면 차단하지 않고 경보·스냅샷 기록만 합니다. 다른 프로바이더·기존 세션 재개·`force: true`는 통과합니다. 사용량이 내려가거나 초기화 시각이 지나면 자동 해제됩니다(실패 시 fail-open, `resetsAt`이 없으면 최대 5시간). `jabbu-pocket quota lift [provider]`로 수동 해제할 수도 있습니다. 대화 턴이 공급자 한도 오류(`429` 등)로 실패해도 해당 프로바이더 대기열을 보류합니다. `omp usage --json`으로 실제 여유 회복이 확인되면 자동 재개하고, `!model`로 다른 프로바이더 모델로 바꾸거나 `quota lift`를 써도 즉시 해제됩니다. `quotaGate`를 설정하면 사용률이 `holdPct` 아래여도, 창 평균 속도로 초기화 전에 바닥날 한도를 창마다 한 번 알림 대상에 알립니다(`mode: "warn"`으로 막지 않고 알림만 받을 수 있습니다). `reload`로 바로 반영 |
-| `morningBrief` | 아니요 | 정기 아침 브리핑(`{"cron": "0 9 * * *", "since": "24h", "channel": "<Discord 채널 id>"}`). 셋 다 선택이고, 블록을 두면 켜집니다. 설정 시간대(`timezone`)의 cron 시각마다 [아침 브리핑](#아침-브리핑)과 같은 내용을 모델 턴 없이 보냅니다. 보내는 곳은 `channel`이고, 없으면 알림 대상 `channels.discord.alertChannelId`, 그것도 없으면 오너 홈 대화입니다. 끝난(done·cancelled) TASK에 남은 착지 상태는 결정 칸에 넣지 않습니다. `since`는 훑을 기간입니다(`30m`·`12h`·`2d`, 기본 `24h`). 재시작 없이 reload로 켜고 끄고 바꿉니다. |
+| `morningBrief` | 아니요 | 정기 아침 브리핑(`{"cron": "0 9 * * *", "since": "24h", "channel": "<Discord 채널 id>"}`). 셋 다 선택이고, 블록을 두면 켜집니다. 설정 시간대(`timezone`)의 cron 시각마다 [아침 브리핑](#아침-브리핑)과 같은 내용을 모델 턴 없이 보냅니다. 보내는 곳은 `channel`이고, 없으면 알림 대상 `channels.discord.alertChannelId`, 그것도 없으면 오너 홈 대화입니다. 끝난(done·cancelled) TASK에 남은 반영 상태는 결정 칸에 넣지 않습니다. `since`는 훑을 기간입니다(`30m`·`12h`·`2d`, 기본 `24h`). 재시작 없이 reload로 켜고 끄고 바꿉니다. |
 | `council` | 아니요 | `!council` 협의 설정. `{"models": ["anthropic/claude-sonnet-5", "openai/gpt-5"], "synthModel": "openai/gpt-5", "critiqueRounds": 1, "timeoutSec": 600}`. `models`는 필수이고 omp 모델 id 2~4개입니다(중복 불가). `fallbacks`는 `{"참여 모델": "대체 모델"}`입니다. 그 모델의 독립 답변이 실패(한도 소진·시간 초과 등)로 끝났을 때 대체 모델로 한 번 다시 묻습니다(키는 `models` 안, 값은 `models` 밖의 모델). `synthModel`은 종합할 모델입니다(기본 `models[0]`, 그 모델이 실패해 대체됐으면 대체 모델). `critiqueRounds`는 `0`(비판 생략) 또는 `1`(기본)입니다. `timeoutSec`은 모델 호출 하나당 제한으로 10~3600초입니다(기본 600). 키가 없으면 `!council`은 설정 안내만 답합니다. `reload`로 바로 반영 |
-| `wikiNotes` | 아니요 | 위키 세션 노트 통합 `{"client": "<위키 클라이언트 루트>", "agentDir": "<omp agent dir>", "repos": ["/절대경로/저장소", …]}`. `client`는 `integrations/omp/omp-wiki-session-note.py`를 담은 위키 클라이언트 루트입니다. `agentDir`(생략하면 `~/.omp/agent`)의 `wiki-outbox/`에서 세션 노트를 가져갑니다. `repos`가 있으면 그 저장소(같은 git 공통 디렉터리라 워크트리도 포함) 작업의 노트만 쓰고, 없거나 비어 있으면 모든 저장소의 노트를 씁니다. 노트는 세 가지입니다. 하나는 [TASK]가 `done`이 될 때, 하나는 작업 레인이 착지할 때, 나머지 하나는 대화 턴 노트입니다. 대화 턴 노트는 대화 턴(레인·[TASK] 스레드 제외) 가운데 커밋한 턴과, 커밋이 없어도 정상 완료됐고 답 본문(` ```card ` 펜스 제외)이 300자 이상인 턴을 채널 스레드·스레드 없는 채널·DM마다 하루치씩 모읍니다. 그날이 지난 뒤 첫 정리(약 1분 간격) 때 한 장으로 씁니다(실패·중단 턴은 커밋이 있을 때만). 노트에는 턴마다 요청(최대 1,000자)과 답 본문(최대 6,000자, 넘으면 끝에 `…(잘림)`)을 비밀값을 가린 뒤 줄바꿈 그대로 넣습니다. 요청·답의 `#`·`##` 헤딩은 `###`로 낮춥니다(노트에 `## ` 헤딩 없음, 출처는 `### 출처`). 본문이 UTF-8 20,480바이트를 넘으면 턴 경계에서 `-2`, `-3` 후속 노트로 나눕니다. 태그는 `jabbu`·`session-log`·`turns`이고, project는 그날 첫 커밋 저장소 기준입니다(커밋이 없으면 기본값). 대화 턴의 커밋은 턴 앞뒤로 `repos`(비어 있으면 `taskAutoLand.repos`) 저장소의 HEAD만 읽어 압니다(그 밖의 저장소에서 만든 대화 커밋은 노트에 들어가지 않음). `"turns": false`면 대화 턴 노트만 끕니다(새 행을 모으지 않고, 모아 둔 행도 쓰지 않음). [TASK]·레인 노트는 그대로 씁니다. 노트 파일은 위키 클라이언트 outbox `<agentDir>/wiki-outbox/<sourceId>.json`에 씁니다. 이어서 `client`의 `integrations/omp/omp-wiki-session-note.py --sweep`을 분리 실행해 가져가게 합니다. [TASK]는 `done`이 되는 모든 경로에서 노트가 됩니다(코어 착지, `tasks close --as done` 뒤 `tasks_sync`, 데몬이 꺼진 사이 닫힌 최근 3일치는 다음 기동 때). worktree·브랜치가 착지로 지워지므로, 내용(목표·수락기준별 결과·커밋·착지 결과)은 착지를 시작할 때 초안으로 DB(`wiki_notes`)에 모아 둡니다. 대화 턴 노트는 `wiki_turn_notes` 장부에 모읍니다. `cancelled`·`merged-not-pushed`·`discarded`와 모니터 턴은 보내지 않습니다. 쓰기·sweep 실행이 실패하면 `wiki_note_failed` 경고만 남깁니다. jabbu가 띄우는 [TASK] 워커는 `OMP_WIKI_NOTE_DISABLE=1`로 세션 노트를 끕니다(일반 `jabbu_dispatch` 실행은 그대로). `reload`로 바로 반영 |
+| `wikiNotes` | 아니요 | 위키 세션 노트 통합 `{"client": "<위키 클라이언트 루트>", "agentDir": "<omp agent dir>", "repos": ["/절대경로/저장소", …]}`. `client`는 `integrations/omp/omp-wiki-session-note.py`를 담은 위키 클라이언트 루트입니다. `agentDir`(생략하면 `~/.omp/agent`)의 `wiki-outbox/`에서 세션 노트를 가져갑니다. `repos`가 있으면 그 저장소(같은 git 공통 디렉터리라 워크트리도 포함) 작업의 노트만 쓰고, 없거나 비어 있으면 모든 저장소의 노트를 씁니다. 노트는 세 가지입니다. 하나는 [TASK]가 `done`이 될 때, 하나는 작업 레인이 반영할 때, 나머지 하나는 대화 턴 노트입니다. 대화 턴 노트는 대화 턴(레인·[TASK] 스레드 제외) 가운데 커밋한 턴과, 커밋이 없어도 정상 완료됐고 답 본문(` ```card ` 펜스 제외)이 300자 이상인 턴을 채널 스레드·스레드 없는 채널·DM마다 하루치씩 모읍니다. 그날이 지난 뒤 첫 정리(약 1분 간격) 때 한 장으로 씁니다(실패·중단 턴은 커밋이 있을 때만). 노트에는 턴마다 요청(최대 1,000자)과 답 본문(최대 6,000자, 넘으면 끝에 `…(잘림)`)을 비밀값을 가린 뒤 줄바꿈 그대로 넣습니다. 요청·답의 `#`·`##` 헤딩은 `###`로 낮춥니다(노트에 `## ` 헤딩 없음, 출처는 `### 출처`). 본문이 UTF-8 20,480바이트를 넘으면 턴 경계에서 `-2`, `-3` 후속 노트로 나눕니다. 태그는 `jabbu`·`session-log`·`turns`이고, project는 그날 첫 커밋 저장소 기준입니다(커밋이 없으면 기본값). 대화 턴의 커밋은 턴 앞뒤로 `repos`(비어 있으면 `taskAutoLand.repos`) 저장소의 HEAD만 읽어 압니다(그 밖의 저장소에서 만든 대화 커밋은 노트에 들어가지 않음). `"turns": false`면 대화 턴 노트만 끕니다(새 행을 모으지 않고, 모아 둔 행도 쓰지 않음). [TASK]·레인 노트는 그대로 씁니다. 노트 파일은 위키 클라이언트 outbox `<agentDir>/wiki-outbox/<sourceId>.json`에 씁니다. 이어서 `client`의 `integrations/omp/omp-wiki-session-note.py --sweep`을 분리 실행해 가져가게 합니다. [TASK]는 `done`이 되는 모든 경로에서 노트가 됩니다(코어의 반영, `tasks close --as done` 뒤 `tasks_sync`, 데몬이 꺼진 사이 닫힌 최근 3일치는 다음 기동 때). worktree·브랜치가 반영으로 지워지므로, 내용(목표·수락기준별 결과·커밋·반영 결과)은 반영을 시작할 때 초안으로 DB(`wiki_notes`)에 모아 둡니다. 대화 턴 노트는 `wiki_turn_notes` 장부에 모읍니다. `cancelled`·`merged-not-pushed`·`discarded`와 모니터 턴은 보내지 않습니다. 쓰기·sweep 실행이 실패하면 `wiki_note_failed` 경고만 남깁니다. jabbu가 띄우는 [TASK] 워커는 `OMP_WIKI_NOTE_DISABLE=1`로 세션 노트를 끕니다(일반 `jabbu_dispatch` 실행은 그대로). `reload`로 바로 반영 |
 | `hostTools` | 아니요 | `{"extraForbiddenPaths": ["~/my-private", "/srv/keys"]}`. `discord_send_file`이 기본 금지 목록에 더해 올리지 않을 경로입니다(`~/…` 또는 절대경로, 문자열 배열). `reload`로 바로 반영. [보안 메모](#보안-메모) 참고 |
 | `dashboard` | 아니요 | `{"port": 7331, "bind": "127.0.0.1", "herdrWebUrl": "https://herdr.example.com/"}`. `jabbu-pocket dashboard` 현황판의 포트·주소입니다. 플래그 `--port`·`--bind`가 우선합니다. 포트의 기본값은 없어서 `--port`·`dashboard.port` 어느 쪽도 없으면 dashboard가 실행을 거부합니다([현황판](#현황판) 참고). `bind`는 `127.0.0.1`(기본)·`::1`만 허용합니다. 그 밖의 값이나 범위(1~65535) 밖 포트는 `config_invalid field=dashboard.…`입니다. `allowedHosts`(선택, 호스트 이름 문자열 배열, 포트·스킴 없이 예: `["jabbu.example.com"]`)는 `localhost`·`127.0.0.1`·`::1` 말고 현황판이 `Host` 헤더로 받아 줄 이름입니다. 터널이 공개 이름을 그대로 넘기면 여기 넣어야 하고, 목록 밖 `Host`는 421입니다(시작 때만 읽음). `usageLimits`(선택, `{omp?: [[argv…]…], agy?: [argv…], agyAccount?: [argv…], agyAccountsDir?: "/절대경로"}`)는 모델 한도 칩의 명령입니다(없으면 칩도 명령 실행도 없음, [현황판](#현황판) 참고). `peerHomes`(선택, `[{"name": "<한 단어, ':'·공백·20자 초과·중복 불가>", "home": "/절대경로", "ssh": "<alias|user@host>"}]`)는 같은 호스트의 다른 설치본입니다. 현황판이 그 모니터·피어 상태를 읽기 전용으로 함께 보입니다. `ssh`를 넣으면 그 피어는 다른 호스트의 설치본입니다. 이때는 봇 생존·디스코드 상태·24시간 턴 수·열린 알림·omp RPC 세션을 ssh 단발 프로브(20초 캐시)로 읽고, 이 호스트의 파일시스템은 읽지 않습니다. `home`은 그 호스트에서의 절대경로(또는 `~/…`)입니다. `ssh` 값은 `-`로 시작하지 않는 alias·`user@host`만 허용됩니다(`config_invalid field=dashboard.peerHomes.<i>.ssh`). `channelNames`(선택, `{"<채널 ID>": "<표시 이름>"}` 매핑 객체, 비어 있지 않은 키와 공백이 아닌 40자 이하 문자열 값)는 현황판에서 채널 ID 대신 표시할 이름입니다. 어기면 `config_invalid field=dashboard.channelNames`이고, 시작 때만 읽습니다. `herdrWebUrl`(선택, http(s) 주소)은 에이전트 보드 카드의 "herdr에서 답하기" 링크가 여는 herdr-web-ui 주소입니다. 없으면 링크를 그리지 않습니다. `opsStatus`(선택, `{"command": ["ops-status", "--json"], "url": "https://hub.example.com/"}`)는 시스템 화면 "호스트 점검" 카드의 원천입니다. `command`는 빈 문자열 없는 문자열 배열(1개 이상)이고, `url`(선택)은 http(s) 주소입니다. 어긋나거나 모르는 키는 `config_invalid field=dashboard.opsStatus.<키>`입니다. 없으면 카드도 명령 실행도 없습니다. [현황판](#현황판)의 호스트 점검 참고 |
 | `maxBundleBytes` | 아니요 | `jabbu-pocket backup` 번들 소스 합계 상한입니다(기본 512MB). 번들에 담는 `sessions/`·`config.json`·`workspace/`·`scripts/`의 바이트 합이며, 압축한 tar.gz 크기가 아닙니다. 1 이상의 정수여야 합니다. 잘못된 값은 기본값으로 돌아가지 않고 config 검증(`config_invalid field=maxBundleBytes`)에서 실패합니다. 그래서 backup뿐 아니라 다음 데몬 기동·`gc`도 실패합니다. `--max-bundle-bytes`를 주면 그 값이 우선하고 config의 값은 읽지 않습니다 |
@@ -659,8 +659,8 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)을 띄우�
   - 백업 번들은 `workspace/` 전체를 담으므로 이 파일도 함께 백업됩니다.
 - **스킬맵**: 장부의 끝난 [TASK]와 닫힌 작업 레인을 (종류, 등급, 워커 omp/agy, risk)별로 모아 "어떤 일에 어떤 등급·워커가 통했나"를 표로 만듭니다. 성공률은 재작업 없이 완료한 비율이고, 종결이 3건 미만인 칸은 `표본 부족`으로 적습니다. 장부의 기존 열만 읽고 스키마는 바꾸지 않습니다.
   - [TASK]는 `done`이면 완료, `cancelled`면 폐기입니다(막힌 적이 있으면 실패).
-  - 레인은 착지했으면 완료, 폐기 착지면 폐기, 시작 실패나 착지 막힘이면 실패입니다.
-  - 착지가 아직 정해지지 않았으면(land pending·pr-open) 표에서 빠집니다. meta를 읽을 수 없는 레인 행도 표에서 빠집니다.
+  - 레인은 반영됐으면 완료, 폐기로 반영됐으면 폐기, 시작 실패나 반영이 막히면 실패입니다.
+  - 반영 여부가 아직 정해지지 않았으면(land pending·pr-open) 표에서 빠집니다. meta를 읽을 수 없는 레인 행도 표에서 빠집니다.
   - 되돌아간 적(TASK의 review→working, 레인의 `!reopen`)은 재작업 칸에 셉니다.
 
   ```bash
@@ -1058,7 +1058,7 @@ herdr는 config로 켜는 선택 기능입니다. `runtime: "herdr"`(기본) 원
 bun src/main.ts tasks list [--json]
 bun src/main.ts tasks show <T-…>                        # 레지스트리 행 + 상태 전이 기록(history) + 지금 판정
 bun src/main.ts tasks check <T-…>                       # 지금 판정; 실행 중인 데몬이 스윕과 같은 게시·반응을 합니다
-bun src/main.ts tasks land <T-…>                        # 판정 단계(`review`)에서 멈춘 착지를 머지 버튼과 같은 경로로 다시 시도합니다(데몬이 떠 있어야 함)
+bun src/main.ts tasks land <T-…>                        # 판정 단계(`review`)에서 멈춘 반영을 머지 버튼과 같은 경로로 다시 시도합니다(데몬이 떠 있어야 함)
 bun src/main.ts tasks close <T-…> --as done|cancelled   # 사람 전용. 반응을 ✅/❌로 바꾸고 스윕 대상에서 뺍니다
 bun src/main.ts tasks pause <T-…>                       # 오너 멈춤: 스윕의 재촉·stale 알림·자동 머지를 보류하고 워커에 Esc를 보냅니다(스레드의 `멈춰`와 같음)
 bun src/main.ts tasks resume <T-…>                      # 멈춤을 풉니다(스윕 보류만 풀고 워커에 재개 프롬프트는 보내지 않음)
@@ -1071,15 +1071,15 @@ bun src/main.ts tasks resume <T-…>                      # 멈춤을 풉니다(
 
 `tasks land <T-…>`는 `review` TASK만 받습니다(다른 상태는 종료 코드 2).
 
-- 데몬이 머지 버튼과 같은 착지 함수를 한 번 부르고, 결과를 한 줄 JSON으로 돌려줍니다.
+- 데몬이 머지 버튼과 같은 반영 함수를 한 번 부르고, 결과를 한 줄 JSON으로 돌려줍니다.
   - 돌던 게이트는 멈춥니다.
-  - 무결성 경고는 버튼과 똑같이 착지를 막습니다. 우회 옵션은 없습니다.
+  - 무결성 경고는 버튼과 똑같이 반영을 막습니다. 우회 옵션은 없습니다.
 - 클릭한 카드가 없으므로 결과 카드를 TASK 스레드에 새로 올립니다. 핸드오프면 `🔘 머지 (tasks land)` 표지와 "머지해"를 올립니다.
 - 다음 경우는 종료 코드 2로 거절합니다.
-  - 착지 중이면 `in_flight`입니다.
+  - 반영 중이면 `in_flight`입니다.
   - 재시작 대비 `draining` 중입니다.
   - 게이트를 멈추는 사이 상태가 바뀌었습니다.
-- 소켓이 없으면 "데몬이 떠 있지 않음"을 냅니다(종료 코드 1, 아무것도 착지하지 않음).
+- 소켓이 없으면 "데몬이 떠 있지 않음"을 냅니다(종료 코드 1, 아무것도 반영하지 않음).
 - 답이 `[check:]` 신호 수 × 900초 + 660초 안에 안 오면 "응답 지연 — 반영이 아직 진행 중일 수 있음, `tasks show <ID>`로 확인"을 냅니다(종료 코드 1).
 
 `close`는 워크트리와 브랜치를 지우지 않습니다. 리뷰·merge 뒤에 사람이 정리합니다(원격 작업이면 그 호스트에서).
@@ -1094,7 +1094,7 @@ git -C <repo> branch -d task/T-…
 
 `[TASK]`가 Outcome에 도달하면 봇은 보통 `🔍 머지 대기` 카드에 `머지` 버튼을 달고 오너의 "머지해"를 기다립니다.
 
-config `taskAutoLand`를 넣으면 아래 조건을 **모두** 채운 TASK는 코어가 모델 턴 없이 직접 착지합니다.
+config `taskAutoLand`를 넣으면 아래 조건을 **모두** 채운 TASK는 코어가 모델 턴 없이 직접 반영합니다.
 
 - 필요하면 rebase하고 증거 해시를 치환합니다.
 - 그 뒤 close → ff 머지 → push → 워크트리 정리 순으로 진행합니다.
@@ -1122,7 +1122,7 @@ config `taskAutoLand`를 넣으면 아래 조건을 **모두** 채운 TASK는 �
 - `[check: bun run check]`는 TASK 등록 때 거부됩니다.
 - 화면·시각 산출물 작업은 수락기준 끝에 `[check: file <캡처 경로>]`나 `[check: command ["bun","run","ui-smoke"]]`를 붙입니다. 호스트가 캡처 증거를 직접 확인하게 하기 위해서입니다.
 
-**코어 착지 절차.** 로컬 `[TASK]`(자동 머지와 Outcome 카드 `머지` 버튼)는 코어가 모델 없이 착지합니다.
+**코어 반영 절차.** 로컬 `[TASK]`(자동 머지와 Outcome 카드 `머지` 버튼)는 코어가 모델 없이 반영합니다.
 
 1. 기준 브랜치가 앞서 있으면 task worktree에서 rebase합니다.
 2. outcome.md·PROGRESS.md의 옛 증거 해시를 patch-id로 짝지어 바꾼 커밋을 더합니다.
@@ -1145,7 +1145,7 @@ push가 거부되면 머지·`done`은 그대로 두고 "손으로 push" 경고 
 - 검증 뒤 브랜치 이동
 - 원격 호스트 `[TASK]`는 언제나 모델 턴입니다.
 
-착지 직전에 동결·멈춤·`autoland.hold`·상태 변화가 보이면 아무것도 넣지 않고 멈춥니다. 같은 `[TASK]`의 자동 머지·버튼은 한 번에 하나만 돕니다(넘긴 "머지해" 턴이 끝날 때까지 포함). 그 사이 호출은 "이미 반영 중"으로 끝납니다.
+반영 직전에 동결·멈춤·`autoland.hold`·상태 변화가 보이면 아무것도 넣지 않고 멈춥니다. 같은 `[TASK]`의 자동 머지·버튼은 한 번에 하나만 돕니다(넘긴 "머지해" 턴이 끝날 때까지 포함). 그 사이 호출은 "이미 반영 중"으로 끝납니다.
 
 작업 레인도 같은 `taskAutoLand`를 쓰지만 머지는 대화 세션이 아니라 코어가 직접 합니다. 조건과 절차는 [작업 레인](#작업-레인)의 "머지"를 보세요.
 
@@ -1156,7 +1156,7 @@ push가 거부되면 머지·`done`은 그대로 두고 "손으로 push" 경고 
 로컬 `[TASK]`에는 `review.confident` 밴드(위험등급이 `maxRisk`보다 높고 `confident.maxRisk` 이하)일 때만 적용됩니다.
 
 - 그 `[TASK]`는 Outcome 도달 뒤 브랜치 끝 커밋을 같은 독립 리뷰로 한 번 읽습니다.
-- `CLEAR`(확신도 `minConfidence` 이상) 뒤 `qa`(아래)가 있으면 실행 QA까지 `PASS`여야 코어가 착지합니다.
+- `CLEAR`(확신도 `minConfidence` 이상) 뒤 `qa`(아래)가 있으면 실행 QA까지 `PASS`여야 코어가 반영합니다.
 - `maxRisk` 이하 `[TASK]`는 리뷰하지 않습니다.
 
 `taskAutoLand`에 `qa`를 넣으면, 리뷰가 `CLEAR`인 레인·밴드 `[TASK]` 가운데 위험등급이 `minRisk`(기본 `L3`) 이상인 것은 실행 QA를 거칩니다.
@@ -1550,7 +1550,7 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
       - 등록 시각을 읽을 수 없는 TASK는 맨 끝에 혼자 묶음이 됩니다.
       - 좁은 화면에서는 묶음을 세로로 쌓습니다.
     - **대기 알약**: 묶음 사이 화살표 위의 노란 `대기 N분`(`N시간 M분`, 초는 버림)은 앞 묶음이 끝난 뒤 다음 묶음이 등록되기까지 걸린 시간입니다. 앞 묶음에 열린 TASK가 있거나 1분 미만이면 나오지 않습니다.
-    - **단계 띠**: TASK 상세의 AC·단계 목록 위에 `스펙 → S1…Sn → 판정 a/b → 리뷰 → 착지` 띠가 나옵니다. 칸은 끝남(초록)·지금(파랑, `지금 여기`)·시작 전(점선)으로 구분합니다.
+    - **단계 띠**: TASK 상세의 AC·단계 목록 위에 `스펙 → S1…Sn → 판정 a/b → 리뷰 → 반영` 띠가 나옵니다. 칸은 끝남(초록)·지금(파랑, `지금 여기`)·시작 전(점선)으로 구분합니다.
       - 단계가 9개를 넘으면 접습니다. 지금 단계 앞의 끝난 단계는 `S1–Sk 끝남` 한 칸으로, 지금 단계 뒤 셋째부터는 `+m 남음` 한 칸으로 접습니다.
       - 막힌 TASK는 지금 칸(없으면 판정 칸)이 빨강이고, 띠 위에 `막힘 <이유>`가 붙습니다.
       - 리뷰 대기는 리뷰 칸이 지금이고, 완료는 모두 끝남이며, 취소는 띠가 흐려집니다.
