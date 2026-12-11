@@ -2021,107 +2021,107 @@ jabbu-pocket brief [--since <기간, 예: 12h>] [--json]
 - 캐시 두 알림은 모니터 오리진에 내지 않고(캐시 미스는 로그만) 세 알림 모두 끄는 설정은 없습니다. "24시간 1회"·"같은 기준 1회" 상태는 메모리에만 있어 데몬 재시작 직후 한 번 더 나갈 수 있습니다.
 ### 백업
 
-`jabbu-pocket backup`은 라이브 DB를 `VACUUM INTO`로 단일 파일 사본(`~/.jabbu/backups/jabbu-YYYYMMDD-HHMMSS.db`)으로 만들어, `quick_check`가 `ok`일 때만 정식 이름으로 옮깁니다. 데몬이 꺼져 있어도 동작합니다.
+`jabbu-pocket backup`은 라이브 DB를 `VACUUM INTO`로 단일 파일 사본(`~/.jabbu/backups/jabbu-YYYYMMDD-HHMMSS.db`)으로 만들고 `quick_check`가 `ok`일 때만 정식 이름으로 옮깁니다. 데몬이 꺼져 있어도 됩니다.
 
 - 검증을 통과하면 세션 원본·설정·페르소나·수집기 스크립트 번들도 남깁니다.
-  - 이름은 `jabbu-bundle-같은타임스탬프.tar.gz`이고, `sessions/`+`config.json`+`workspace/`+`scripts/` 중 존재하는 것을 담습니다. 기본 상한은 512MB이고, 만들기·검증이 실패하면 백업 전체가 실패합니다.
-  - `~/.jabbu/secrets/`는 절대 들어가지 않습니다. 소스 안 파일이 `secrets/` 파일의 하드링크(같은 inode)이면 `bundle_failed: <경로> is a hard link to a secrets/ file`로 백업 전체가 실패합니다.
-  - `sessions`·`workspace`·`scripts`·`config.json`이 심링크여도 실제 내용을 원래 이름(`sessions/…`)으로 담습니다. 따라가는 링크는 이 최상위 링크뿐이고 그 안의 링크는 그대로 담습니다.
-  - 링크가 `secrets/` 안(또는 `secrets/`를 품은 곳)을 가리키거나, 디렉터리여야 할 소스가 파일을 가리키거나, 깨졌거나 순환하면 백업 전체가 `bundle_failed`로 실패하고 성공 도장을 쓰지 않습니다.
-  - 링크 대상이 홈 밖 다른 디스크인 것은 정상입니다. `workspaceDir`을 홈 밖으로 바꾼 설치는 그 폴더가 번들에 들어가지 않습니다.
-- 번들 복구(db는 `jabbu-pocket restore`)는 다음 명령으로 합니다. 이 변경 전 번들에는 `workspace`·`scripts`가 없어 tar가 `Not found in archive`로 실패하니 더 최근 번들을 쓰세요.
+  - 이름은 `jabbu-bundle-같은타임스탬프.tar.gz`, 내용은 `sessions/`+`config.json`+`workspace/`+`scripts/` 중 존재하는 것입니다. 기본 상한 512MB, 만들기·검증 실패는 백업 전체 실패입니다.
+  - `~/.jabbu/secrets/`는 절대 안 들어가며, 소스 안 파일이 `secrets/` 파일의 하드링크(같은 inode)면 `bundle_failed: <경로> is a hard link to a secrets/ file`로 백업 전체가 실패합니다.
+  - `sessions`·`workspace`·`scripts`·`config.json`이 심링크면 실제 내용을 원래 이름(`sessions/…`)으로 담습니다. 따라가는 링크는 이 최상위 링크뿐, 안의 링크는 그대로 담습니다.
+  - 링크가 `secrets/` 안(또는 `secrets/`를 품은 곳)을 가리키거나, 디렉터리여야 할 소스가 파일을 가리키거나, 깨졌거나 순환하면 `bundle_failed`로 백업 전체가 실패하고 성공 도장도 없습니다.
+  - 링크 대상이 홈 밖 다른 디스크여도 정상이며 `workspaceDir`을 홈 밖으로 바꾼 설치는 그 폴더가 번들에 안 들어갑니다.
+- 번들 복구(db는 `jabbu-pocket restore`)는 다음 명령입니다. 이 변경 전 번들엔 `workspace`·`scripts`가 없어 tar가 `Not found in archive`로 실패하니 더 최근 번들을 쓰세요.
   - `systemctl --user stop jabbu && tar -xzf ~/.jabbu/backups/jabbu-bundle-<타임스탬프>.tar.gz -C ~/.jabbu workspace scripts && systemctl --user start jabbu`
-- 성공 도장(`backups/last-backup.ok`)은 성공의 맨 끝에만 갱신하고 `bundle=`·`bundle_sha256=`까지 기록합니다.
-- 보존은 타임스탬프 이름의 일일 파일을 날짜 기준으로 정리하며, .db와 번들에 같은 정책을 따로 적용합니다.
-  - 최근 `--keep`(기본 14)개 날짜를 남깁니다. 이번 실행 날짜는 그날 파일을 모두(하루 여러 번 도는 `jabbu-pocket apply` 백업 포함), 다른 날짜는 가장 늦은 파일 하나만 남깁니다.
-  - 날짜는 파일 이름의 `YYYYMMDD`이고, 시계가 뒤로 가 미래 날짜 파일이 있어도 이번 실행 날짜가 기준입니다. `jabbu-pre-upgrade-*.db` 같은 수동 사본은 대상 밖입니다.
-- 매일 자동 실행은 [`packaging/jabbu-backup.service`](../packaging/jabbu-backup.service)·[.timer](../packaging/jabbu-backup.timer)(매일 04:30, `Persistent=true`)입니다. [서비스 등록](#7-서비스-등록)에서 `jabbu-backup.timer`를 이미 켰고, 다시 켜려면 `systemctl --user enable --now jabbu-backup.timer`를 실행합니다.
+- 성공 도장(`backups/last-backup.ok`)은 성공 맨 끝에만 갱신하며 `bundle=`·`bundle_sha256=`까지 기록합니다.
+- 보존은 타임스탬프 이름의 일일 파일을 날짜 기준으로 정리하고 .db·번들에 같은 정책을 따로 적용합니다.
+  - 최근 `--keep`(기본 14)개 날짜를 남기되 이번 실행 날짜는 그날 파일 모두(하루 여러 번 도는 `jabbu-pocket apply` 백업 포함), 다른 날짜는 가장 늦은 파일 하나만입니다.
+  - 날짜는 파일 이름의 `YYYYMMDD`이며, 시계가 뒤로 가 미래 날짜 파일이 있어도 기준은 이번 실행 날짜입니다. `jabbu-pre-upgrade-*.db` 같은 수동 사본은 대상 밖입니다.
+- 매일 자동 실행은 [`packaging/jabbu-backup.service`](../packaging/jabbu-backup.service)·[.timer](../packaging/jabbu-backup.timer)(매일 04:30, `Persistent=true`)입니다. [서비스 등록](#7-서비스-등록)에서 이미 켰고 다시 켜려면 `systemctl --user enable --now jabbu-backup.timer`입니다.
 
 - **오프사이트 복제**: config에 `offsite`가 있으면 `jabbu-pocket backup`이 로컬 백업 성공 뒤 가장 최근 스냅샷·번들을 `ssh -o BatchMode=yes`(키 인증만)로 `remoteDir`(0700)에 올립니다. 순서:
   1. 보낼 파일을 해시해 도장의 sha와 다르면 로컬 변질 `local_drift`로 실패합니다.
   2. `scp -B -p`로 `<이름>.part`에 올립니다.
-  3. 원격 `sha256sum`이 실측 sha와 같을 때만 정식 이름으로 바꿉니다(`mv`). 다르면 `.part`를 지우고 이름도 도장도 바꾸지 않습니다.
-  4. 원격 보존 정리: 엄격한 일일 이름 패턴만 대상이고, 로컬과 같은 날짜 규칙으로 종류별 `keep`개 날짜를 남기고 `.part`·수동 사본·낯선 파일은 건드리지 않습니다.
-  5. 로컬 `backups/offsite.ok`(`ts= file= sha256= bundle= bundle_sha256= ssh= dir=`)를 맨 끝에 원자적으로 기록합니다. `ts=`는 복사한 내용의 시각으로, 로컬 도장의 시각이고 도장에 없으면 스냅샷 파일의 mtime입니다.
+  3. 원격 `sha256sum`이 실측 sha와 같을 때만 정식 이름으로 바꿉니다(`mv`). 다르면 `.part`를 지우고 이름·도장은 그대로 둡니다.
+  4. 원격 보존 정리: 엄격한 일일 이름 패턴만 대상이며 로컬과 같은 날짜 규칙으로 종류별 `keep`개 날짜를 남기고 `.part`·수동 사본·낯선 파일은 건드리지 않습니다.
+  5. 로컬 `backups/offsite.ok`(`ts= file= sha256= bundle= bundle_sha256= ssh= dir=`)를 맨 끝에 원자적으로 기록합니다. `ts=`는 복사한 내용의 시각(로컬 도장의 시각, 없으면 스냅샷 파일 mtime)입니다.
 
   원격에 이미 같은 내용이 있으면 다시 올리지 않습니다.
-  - 오프사이트가 실패해도 로컬 백업과 `last-backup.ok`는 그대로이고, `offsite failed: <코드>: <사유>`를 stderr에 쓰며 종료 코드 4로 끝납니다(로컬 백업 실패는 1). 코드는 `ssh_failed`, `copy_failed`, `sha_mismatch`, `local_drift`, `no_local_backup`, `stamp_failed`입니다.
-  - 재시도는 `jabbu-pocket backup`을 다시 실행합니다(로컬 백업을 한 번 더 만든 뒤 복제를 잇습니다). 성공 줄은 `offsite uploaded|present file=… sha256=…`과 `offsite_done files=… removed=… stamp=…`입니다.
+  - 오프사이트가 실패해도 로컬 백업과 `last-backup.ok`는 그대로이며 `offsite failed: <코드>: <사유>`를 stderr에 쓰고 종료 코드 4로 끝납니다(로컬 백업 실패는 1). 코드는 `ssh_failed`, `copy_failed`, `sha_mismatch`, `local_drift`, `no_local_backup`, `stamp_failed`입니다.
+  - 재시도는 `jabbu-pocket backup` 재실행입니다(로컬 백업을 한 번 더 만든 뒤 복제). 성공 줄은 `offsite uploaded|present file=… sha256=…`과 `offsite_done files=… removed=… stamp=…`입니다.
   - `offsite.ok`가 36시간 넘으면 `offsite_age` 게이트가 열립니다([건강 게이트](#건강-게이트와-자가-보고)).
-  - 받는 쪽 호스트에 `sha256sum`·`mkdir`·`mv`·`ls`·`rm`과 미리 등록한 ssh 키가 있어야 합니다(`ssh -o BatchMode=yes <ssh> true`로 확인).
-- 보존 기간이 지난 세션을 정리하는 `jabbu-pocket gc`는 [`packaging/jabbu-gc.service`](../packaging/jabbu-gc.service)·[.timer](../packaging/jabbu-gc.timer)로 매일 04:45, 백업이 끝난 뒤 실행합니다. 서비스 등록에서 `jabbu-gc.timer`를 이미 켰습니다.
+  - 받는 호스트에 `sha256sum`·`mkdir`·`mv`·`ls`·`rm`과 미리 등록한 ssh 키가 있어야 합니다(`ssh -o BatchMode=yes <ssh> true`로 확인).
+- 보존 기간이 지난 세션을 정리하는 `jabbu-pocket gc`는 [`packaging/jabbu-gc.service`](../packaging/jabbu-gc.service)·[.timer](../packaging/jabbu-gc.timer)로 매일 04:45, 백업이 끝난 뒤 실행하며 서비스 등록에서 `jabbu-gc.timer`를 이미 켰습니다.
 
 - **복구** — `jabbu-pocket restore <백업 db 경로> [--yes]`. 데몬을 먼저 멈춥니다(`systemctl --user stop jabbu`).
-  - 소켓에 응답하는 데몬이 있거나 `jabbu.lock`을 쥔 프로세스가 있으면 거부합니다(종료 코드 1). 원본 옆에 `-wal`이 있거나(심링크면 실제 경로 옆도 봅니다) 원본이 하드링크(링크 수 2 이상)여도 거부합니다(종료 코드 2).
+  - 소켓에 응답하는 데몬이나 `jabbu.lock`을 쥔 프로세스가 있으면 거부합니다(종료 코드 1). 원본 옆에 `-wal`이 있거나(심링크면 실제 경로 옆도 봄) 원본이 하드링크(링크 수 2 이상)여도 거부합니다(종료 코드 2).
   - 원본은 `~/.jabbu/backups/` 안의 `jabbu-YYYYMMDD-HHMMSS.db`(이름만 줘도 됨)나 절대경로 파일입니다(그 밖은 종료 코드 2).
   - 순서:
     1. 임시 사본을 만들어 `PRAGMA quick_check`=`ok`를 확인합니다.
-    2. `origins`·`inbound`·`deliveries` 테이블을 확인합니다. 없으면 빈 파일·다른 sqlite로 보고 `integrity_check_failed`입니다.
+    2. `origins`·`inbound`·`deliveries` 테이블을 확인하고 없으면 빈 파일·다른 sqlite로 보아 `integrity_check_failed`입니다.
     3. 지금 설치된 jabbu-pocket 코드로 임시 사본을 열어 스키마 이행까지 확인합니다. 못 열면 `migration_failed`입니다.
     4. 현재 `jabbu.db`와 `-wal`/`-shm`을 `backups/pre-restore-<stamp>/`로 이동합니다(같은 초에 이미 있으면 `-2`, `-3`…).
     5. rename으로 교체하고 fsync합니다.
   - 교체 중 실패하면 이동한 파일을 원위치로 돌립니다. `--yes`가 없으면 할 일만 출력하고 종료 코드 3으로 끝납니다.
-  - 세션·설정 번들은 자동으로 풀지 않습니다. 같은 타임스탬프의 번들이 있으면 `tar -xzf ~/.jabbu/backups/jabbu-bundle-YYYYMMDD-HHMMSS.tar.gz -C ~/.jabbu sessions config.json`(원본을 덮어씁니다)으로 복구하고 데몬을 다시 시작하세요.
-  - 백업이 최신 스키마라면 구버전 바이너리로는 열지 못합니다.
+  - 세션·설정 번들은 자동으로 풀지 않습니다. 같은 타임스탬프 번들이 있으면 `tar -xzf ~/.jabbu/backups/jabbu-bundle-YYYYMMDD-HHMMSS.tar.gz -C ~/.jabbu sessions config.json`(원본을 덮어씀)로 복구하고 데몬을 다시 시작하세요.
+  - 최신 스키마 백업은 구버전 바이너리로 열지 못합니다.
 
 ### 스킬 리뷰
 
-`!distill`로 지금 대화의 세션 내용을 바로 리뷰합니다. 별도 omp 자식이 최근 대화를 읽고 재사용할 절차나 오너가 고친 반복 행동 규율을 스킬로 제안합니다.
+`!distill`은 지금 대화의 세션 내용을 바로 리뷰합니다. 별도 omp 자식이 최근 대화를 읽고 재사용할 절차나 오너가 고친 반복 행동 규율을 스킬로 제안합니다.
 
-- 리뷰 하나가 돌고 있으면("이미 리뷰 중") 새로 시작하지 않고, 동결 중에도 하지 않습니다("동결 중이라 하지 않았습니다", `skill_review_skipped_frozen`, `trigger=distill`). 세션 내용이 없는 대화방(예: 채널 최상위 — 채널 대화는 스레드마다 따로 세션)에서는 리뷰 대신 스레드 안에서 보내라고 답합니다. 피어 봇 글에 든 `!distill`은 명령이 아닙니다.
-- 승인 카드는 `!distill`을 친 대화방에 오고, 제안이 없어도 "제안할 만한 절차가 없었어요" 안내가 같은 방에 옵니다.
-- 제안은 `~/.jabbu/skills-pending/`에 0600으로 저장됩니다. 승인 버튼을 눌러야만 `~/.omp/agent/managed-skills/<이름>/SKILL.md`로 설치되고, 거부·무응답이면 설치하지 않습니다. omp가 `learn`·`manage_skill`로 만드는 스킬과 같은 폴더라 판 보관·주간 보고·90일 미사용 보관(omp-skill-curator)이 같이 적용됩니다.
+- 리뷰가 돌고 있으면("이미 리뷰 중") 새로 시작하지 않고, 동결 중에도 하지 않습니다("동결 중이라 하지 않았습니다", `skill_review_skipped_frozen`, `trigger=distill`). 세션 내용이 없는 대화방(예: 채널 최상위 — 채널 대화는 스레드마다 따로 세션)에서는 스레드 안에서 보내라고 답합니다. 피어 봇 글에 든 `!distill`은 명령이 아닙니다.
+- 승인 카드는 `!distill`을 친 대화방에 오며 제안이 없어도 "제안할 만한 절차가 없었어요" 안내가 같은 방에 옵니다.
+- 제안은 `~/.jabbu/skills-pending/`에 0600으로 저장됩니다. 승인 버튼을 눌러야만 `~/.omp/agent/managed-skills/<이름>/SKILL.md`로 설치되며 거부·무응답이면 설치하지 않습니다. omp가 `learn`·`manage_skill`로 만드는 스킬과 같은 폴더라 판 보관·주간 보고·90일 미사용 보관(omp-skill-curator)이 같이 적용됩니다.
 - 채택 게이트: 모든 제안은 `evidence`(이 대화에서 그 절차가 실제로 통했다는 근거)와 `checks`(발동해야 할 상황·발동하면 안 되는 상황 짝 2~4개)를 갖춰야 하고, 없으면 승인 카드까지 못 가고 폐기됩니다.
-- 승인 카드에 근거와 검증 짝 수가 보입니다. 설치되는 SKILL.md의 `## 채택 검증` 절에는 짝과 롤백 안내, 다른 모델 경로(GLM 크론 모니터 등)로 이식하기 전의 재검증 규칙이 기록됩니다.
-- 덮어쓰기 설치는 먼저 직전 내용을 `<스킬>/revisions/<타임스탬프>.md`로 보존합니다. `jabbu-pocket skills rollback <이름>`으로 되돌리고, 현재 내용은 개정 슬롯에 남아 다시 되돌릴 수도 있습니다.
+- 승인 카드에 근거와 검증 짝 수가 보이고 설치되는 SKILL.md의 `## 채택 검증` 절에 짝·롤백 안내와 다른 모델 경로(GLM 크론 모니터 등)로 이식하기 전 재검증 규칙이 기록됩니다.
+- 덮어쓰기 설치는 먼저 직전 내용을 `<스킬>/revisions/<타임스탬프>.md`로 보존합니다. `jabbu-pocket skills rollback <이름>`으로 되돌리며 현재 내용은 개정 슬롯에 남아 다시 되돌릴 수도 있습니다.
 - 리뷰 1회는 모델 토큰을 소모합니다.
 
 ### 개선 후보 장부
 
-자체회고가 찾은 문제가 여러 날 되풀이되면 데몬이 개선 후보로 올립니다. 모델을 부르지 않고 장부를 정해진 규칙으로 접기만 하며 규칙·페르소나 파일은 고치지 않습니다(승인은 실험 등록까지, 수선은 따로 합니다).
+자체회고가 찾은 문제가 여러 날 되풀이되면 데몬이 개선 후보로 올립니다. 모델 없이 장부를 정해진 규칙으로 접기만 하고 규칙·페르소나 파일은 고치지 않습니다(승인은 실험 등록까지, 수선은 따로).
 
-- 장부는 `<workspaceDir>/candidates.jsonl`이고 한 줄이 한 이벤트입니다(덧붙이기만). 회고는 문제마다 `seen` 한 줄을 남깁니다.
+- 장부 `<workspaceDir>/candidates.jsonl`은 한 줄이 한 이벤트(덧붙이기만)이고 회고는 문제마다 `seen` 한 줄을 남깁니다.
 
   ```json
   {"v":1,"ts":"2026-11-13T14:30:00Z","key":"backfill-dead-origin","event":"seen","day":"2026-11-11","kind":"fix","evidence":"reflections/2026-11-11.md#문제1","summary":"죽은 origin 커서 백필 실패 60건"}
   ```
 
-  - `key`는 원인 클래스 1개=1키 kebab-case이고, `kind`는 `rule`·`fix`·`persona`입니다.
-  - 파서는 일회성 사건 조각인 날짜(`2026-12-07`·`20261207`)와 작업·PR·이슈 번호(`t-YYYYMMDD-NN`·`l-…`·`pr-N`·`issue-N`)를 떼어 내 정규화합니다. 원인 클래스가 안 남거나 `v`가 1이 아니거나 깨진 줄은 건너뜁니다.
+  - `key`는 원인 클래스 1개=1키 kebab-case, `kind`는 `rule`·`fix`·`persona`입니다.
+  - 파서는 일회성 사건 조각인 날짜(`2026-12-07`·`20261207`)와 작업·PR·이슈 번호(`t-YYYYMMDD-NN`·`l-…`·`pr-N`·`issue-N`)를 떼어 내 정규화하며 원인 클래스가 안 남거나 `v`가 1이 아니거나 깨진 줄은 건너뜁니다.
   - 데몬이 `proposed`(`via` `log`·`card`)·`approved`(`experiment` E-ID)·`rejected` 줄을 덧붙입니다.
-- 관찰지 증류(교정 장부 기록) 모니터를 자체회고보다 앞 시각으로 두면 당일 교정이 당일 회고에 반영됩니다.
-- 데몬은 5분마다 장부를 접어, 최근 `windowDays`일 안에 서로 다른 날 `minDays`일 이상 `seen`된 key를 후보로 봅니다(같은 날은 1일, 창 밖 날짜는 세지 않음). 반복 일수가 많은 순으로 1장까지 올리며, 동결·drain 중이거나 앞서 띄운 카드가 아직 열려 있으면 올리지 않습니다.
-- 후보는 오너 DM에 승인 카드로 올라가고, 카드 문구는 토큰 모양을 가립니다.
+- 관찰지 증류(교정 장부 기록) 모니터를 자체회고보다 앞 시각에 두면 당일 교정이 당일 회고에 반영됩니다.
+- 데몬은 5분마다 장부를 접어, 최근 `windowDays`일 안에 서로 다른 날 `minDays`일 이상 `seen`된 key를 후보로 봅니다(같은 날은 1일, 창 밖 날짜는 세지 않음). 반복 일수가 많은 순으로 1장까지 올리되, 동결·drain 중이거나 앞서 띄운 카드가 아직 열려 있으면 올리지 않습니다.
+- 후보는 오너 DM에 승인 카드로 올라가며 카드 문구는 토큰 모양을 가립니다.
   - 승인하면 `approved`와 함께 `<workspaceDir>/experiments.md` 끝에 `## E-YYYYMMDD-NN` 골격(판정일 +7일, `판정: 대기`)을 덧붙입니다.
-  - 거부하면 `rejected`를 남기고, 무응답 만료면 장부를 그대로 둡니다.
-- 데몬은 한 시간마다 실험 장부(`<workspaceDir>/experiments.md`)에서 종결된 항목(`효과`·`미달`·`반증`·`보류(종결)`)을 판정 날짜 7일 뒤 월별 보관 파일 `experiments-archive-YYYY-MM.md`(같은 폴더, 판정 날짜의 달)로 옮겨 장부에는 진행 중인 실험만 남깁니다.
+  - 거부하면 `rejected`를 남기고 무응답 만료면 장부를 그대로 둡니다.
+- 데몬은 한 시간마다 실험 장부(`<workspaceDir>/experiments.md`)에서 종결된 항목(`효과`·`미달`·`반증`·`보류(종결)`)을 판정 날짜 7일 뒤 월별 보관 파일 `experiments-archive-YYYY-MM.md`(같은 폴더, 판정 날짜의 달)로 옮겨 장부에 진행 중인 실험만 남깁니다.
   - 장부가 100KiB를 넘으면 30일 넘은 항목도 판정과 상관없이 원문 그대로 옮기며, 보관 파일을 먼저 쓰고 장부를 원자적으로 다시 씁니다. 예전 단일 보관 파일 `experiments-archive.md`는 둡니다.
-  - 기준 날짜는 판정이 `효과`·`미달`·`반증`·`보류(종결)`이면 판정 날짜, 그 밖(`대기`·`보류`·판정 없음)이면 항목 id의 날짜입니다. 그런 항목은 보관 사본 머리에 ` (판정 없음)` 표지가 붙습니다.
-  - 30일 이하 항목은 상한을 넘어도 옮기지 않습니다. 그래도 넘으면 로그 `experiments_over_cap`을 하루 한 번 남기고, `doctor`가 상한의 90%부터 경고합니다.
+  - 기준 날짜는 판정이 `효과`·`미달`·`반증`·`보류(종결)`이면 판정 날짜, 그 밖(`대기`·`보류`·판정 없음)이면 항목 id의 날짜이고, 이런 항목은 보관 사본 머리에 ` (판정 없음)` 표지가 붙습니다.
+  - 30일 이하 항목은 상한을 넘어도 옮기지 않습니다. 그래도 넘으면 로그 `experiments_over_cap`을 하루 한 번 남기고 `doctor`가 상한의 90%부터 경고합니다.
 - **운영 변경 자동 기록**: 오너 승인 카드로 스킬을 설치(`create`)·갱신(`patch`)하면 데몬이 `experiments.md` 끝의 `## 운영 변경 기록` 절에 한 줄을 남깁니다.
-  - 줄 형식은 ``- YYYY-MM-DD 스킬 신설|갱신 `<이름>` — 승인 카드 설치(자동 기록, 실험 아님)``입니다. 실험이 아니라 가설·지표·판정 줄이 없고, 회전은 `## ` 경계에서 항목을 끊으므로 이 절은 보관 대상이 아닙니다.
-  - 같은 날 같은 줄이 있으면 다시 쓰지 않고, 쓰기가 실패하면 로그 `ops_change_record_failed`만 남기며 설치는 유지합니다.
+  - 줄 형식은 ``- YYYY-MM-DD 스킬 신설|갱신 `<이름>` — 승인 카드 설치(자동 기록, 실험 아님)``입니다. 실험이 아니라 가설·지표·판정 줄이 없고 회전은 `## ` 경계에서 항목을 끊으므로 보관 대상이 아닙니다.
+  - 같은 날 같은 줄은 다시 쓰지 않고, 쓰기가 실패하면 로그 `ops_change_record_failed`만 남기고 설치는 유지합니다.
   - **자동 갱신 예외 기준**: `apply` 영수증(`apply-*.json`)·`omp` 업데이트·`omp-superkit` 갱신·설정 `reload`처럼 설치를 따라 도는 정기 자동 갱신은 기록하지 않습니다(쌓이면 없애려는 잡음이 돌아옵니다).
 - **주간 Top-1 수선 초안**: 데몬이 한 시간마다 후보 장부를 최근 14일 창으로 접어 `rule`·`fix` 후보 중 반복 일수가 가장 많은 1건을 고릅니다(동률이면 key 순, 이미 승인된 key 제외).
-  - 그 ISO 주에 초안이 없으면 `<workspaceDir>/weekly-repair-draft-YYYY-Www.md`를 만들고, 있으면 다시 쓰지 않습니다.
-  - 초안에는 후보 key·종류·반복 일수·근거, 수선 범위 제안, 검증 명령, 반증 기준이 들어가며 모델은 부르지 않습니다. 글일 뿐 자동 실행·자동 규칙 수정은 하지 않고(D21) 착수는 오너가 `[TASK]`로 등록합니다.
-- 한 번 올린 후보(만료된 카드)와 한 번 거부한 후보는 7일(`snoozeDays`) 뒤 다시 후보가 됩니다. 승인한 후보와 두 번 거부한 후보는 다시 올리지 않고, 그 뒤 `seen`이 와도 되돌아가지 않습니다.
+  - 그 ISO 주에 초안이 없으면 `<workspaceDir>/weekly-repair-draft-YYYY-Www.md`를 만들고 있으면 다시 쓰지 않습니다.
+  - 초안에는 후보 key·종류·반복 일수·근거, 수선 범위 제안, 검증 명령, 반증 기준이 들어가고 모델은 부르지 않습니다. 글일 뿐 자동 실행·규칙 수정은 없고(D21) 착수는 오너가 `[TASK]`로 등록합니다.
+- 한 번 올린 후보(만료된 카드)·한 번 거부한 후보는 7일(`snoozeDays`) 뒤 다시 후보가 됩니다. 승인한 후보와 두 번 거부한 후보는 다시 올리지 않고 이후 `seen`이 와도 되돌아가지 않습니다.
 - 값은 코드 상수 `DEFAULT_CANDIDATES`(3일 이상 반복, 14일 창, 카드 1장, 7일 스누즈)이고 설정 키는 없습니다.
 
 ## 보안 메모
 
-- 오너가 아닌 사용자의 메시지·버튼 클릭·파일은 모두 무시하거나 "권한 없음"으로 답합니다.
-- 마스킹은 두 겹이고, 모두 로그·DB 저장·채팅 전송 경로 전부(나가는 메시지의 버튼 라벨·값 포함)에 적용되며 끄는 스위치는 없습니다.
-  1. 토큰 모양 형식 패턴은 항상 적용되며 대상은 `xox?-`(`xoxb-`·`xoxp-`·`xoxc-`·`xoxd-` 등), `xapp-`, `sk-*`, `gh*_`, `github_pat_`, Discord 봇 토큰, Entra 시크릿, 주요 클라우드·API 키(`AKIA`·`AIza`·`glpat-`·`npm_`·`sk_live_`/`rk_live_`·`hf_`·`SG.`·`gsk_`·`dop_v1_`·`xai-`), Slack·Discord webhook URL, PEM 개인키입니다.
-  2. 데몬 기동 때 실제 비밀 값을 메모리에 색인합니다. 대상은 봇 토큰 파일, 비밀 이름의 환경 변수, `JABBU_SECRET_GUARD_FILES`의 콜론 구분 파일입니다(JSON은 비밀 이름 필드만). 값의 16자 조각과 역순·hex·base64 변형까지 `[REDACTED]`로 바꾸며, 색인은 기동 때만 다시 읽습니다.
+- 오너가 아닌 사용자의 메시지·버튼 클릭·파일은 무시하거나 "권한 없음"으로 답합니다.
+- 마스킹은 두 겹이며 둘 다 로그·DB 저장·채팅 전송 경로 전부(나가는 메시지의 버튼 라벨·값 포함)에 적용되고 끌 수 없습니다.
+  1. 토큰 모양 형식 패턴은 항상 적용되고 대상은 `xox?-`(`xoxb-`·`xoxp-`·`xoxc-`·`xoxd-` 등), `xapp-`, `sk-*`, `gh*_`, `github_pat_`, Discord 봇 토큰, Entra 시크릿, 주요 클라우드·API 키(`AKIA`·`AIza`·`glpat-`·`npm_`·`sk_live_`/`rk_live_`·`hf_`·`SG.`·`gsk_`·`dop_v1_`·`xai-`), Slack·Discord webhook URL, PEM 개인키입니다.
+  2. 데몬 기동 때 실제 비밀 값을 메모리에 색인합니다. 대상은 봇 토큰 파일, 비밀 이름의 환경 변수, `JABBU_SECRET_GUARD_FILES`의 콜론 구분 파일입니다(JSON은 비밀 이름 필드만). 값의 16자 조각과 역순·hex·base64 변형까지 `[REDACTED]`로 바꾸며 색인은 기동 때만 다시 읽습니다.
 - `discord_send_file`은 다음 파일을 올리지 않습니다.
   - `~/.jabbu/secrets`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.omp/agent`, `~/.agy-accounts`, `~/.gemini`, `~/.git-credentials`, `~/.netrc`, `~/.config/gh`, `~/.config/gcloud`, `~/.npmrc`, `~/.kube`, `~/.docker` 아래 파일. 링크는 실제 경로로 판정하고, 하드링크는 링크 수 2 이상일 때 이 디렉터리들의 파일과 inode를 대조합니다.
   - 토큰 모양 내용·개인키(`-----BEGIN … PRIVATE KEY-----`)·알려진 비밀 값이 든 파일.
 - 설정 `"hostTools": { "extraForbiddenPaths": ["~/my-private", "/srv/keys"] }`로 금지 경로를 더할 수 있습니다(`~/…` 또는 절대경로, 실제 경로·하드링크를 같은 방식으로 판정). `jabbu-pocket reload`로 재시작 없이 반영됩니다.
-- `discord_send_file`의 내용 검사는 크기와 관계없이 50MB 상한까지 파일 전체를 1MB 조각(경계 4096자 겹침)으로 읽습니다.
-- omp 자식 프로세스와 `omp`·`agy` `--version` 확인(데몬 시작·`doctor`·`status`·현황판)은 환경 변수에서 `JABBU_*`를 지운 상태로 시작합니다. 시스템 프롬프트에는 위험 명령 금지 규칙과 `~/.jabbu/secrets` 읽기 금지가 붙습니다.
-- 다만 omp는 jabbu-pocket와 같은 유닉스 사용자로 실행되므로 OS 권한으로는 토큰 파일 접근을 막지 못합니다. 더 강하게 격리하려면 omp를 별도 사용자로 실행해야 합니다.
-- omp 확장 `wiki-session-note`가 설치돼 있으면, 봇 세션에서는 `OMP_WIKI_NOTE_DISABLE=1`로 끕니다.
+- `discord_send_file`의 내용 검사는 크기와 무관하게 50MB 상한까지 파일 전체를 1MB 조각(경계 4096자 겹침)으로 읽습니다.
+- omp 자식 프로세스와 `omp`·`agy` `--version` 확인(데몬 시작·`doctor`·`status`·현황판)은 환경 변수 `JABBU_*`를 지우고 시작합니다. 시스템 프롬프트에는 위험 명령 금지 규칙과 `~/.jabbu/secrets` 읽기 금지가 붙습니다.
+- omp는 jabbu-pocket와 같은 유닉스 사용자로 실행돼 OS 권한으로는 토큰 파일 접근을 막지 못하니, 더 강하게 격리하려면 별도 사용자로 실행해야 합니다.
+- omp 확장 `wiki-session-note`가 설치돼 있으면 봇 세션에서는 `OMP_WIKI_NOTE_DISABLE=1`로 끕니다.
 
 ## 개발
 
@@ -2138,7 +2138,7 @@ bun run ui-smoke                           # 루프백 현황판을 헤드리스
 
 ### 품질 지표와 야간 게이트
 
-`.github/workflows/nightly-quality.yml`이 매일 04:15 KST에 세 가지를 돌립니다(UI·PBT·핫스팟 경로 PR과 수동 실행에서도).
+`.github/workflows/nightly-quality.yml`이 매일 04:15 KST에 세 가지를 돌립니다(UI·PBT·핫스팟 경로 PR·수동 실행에서도).
 
 | job | 하는 일 |
 | --- | --- |
