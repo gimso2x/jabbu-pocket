@@ -364,4 +364,133 @@ describe("qa-ac config·cli·ops·prompt 수정", () => {
 		expect(res).toEqual({ ...freshB, pin: "none" });
 		expect(reports.length).toBe(1);
 	});
+
+	test("gcLedger prunes old board_posts, clamps surviving board_reads, and keeps open/recent reads", () => {
+		const NOW = 200 * 24 * 60 * 60 * 1000;
+		const OLD = NOW - 91 * 24 * 60 * 60 * 1000;
+		const RECENT = NOW - 89 * 24 * 60 * 60 * 1000;
+		const home = makeHome("jabbu-qa-ac-board-gc-");
+		try {
+			const dbPath = join(home.dir, "jabbu.db");
+			const store = openBotStore(dbPath, { now: () => OLD }, "Asia/Seoul");
+			store.ensureOrigin("discord/dm/alive", join(home.dir, "s-alive"));
+			store.ensureOrigin("jabbu/work/open-lane", join(home.dir, "s-open"));
+			store.insertLane({
+				name: "open-lane",
+				title: "open",
+				threadRef: "1:open",
+				originKey: "jabbu/work/open-lane",
+				cwd: "/tmp/repo",
+				sessionDir: join(home.dir, "s-open"),
+				meta: { startedAt: OLD, lastProgressAt: OLD, steerSeq: 0 },
+			});
+			store.insertLane({
+				name: "old-closed",
+				title: "old",
+				threadRef: "1:old",
+				originKey: "jabbu/work/old-closed",
+				cwd: "/tmp/repo",
+				sessionDir: join(home.dir, "s-old"),
+				meta: { startedAt: OLD, lastProgressAt: OLD, steerSeq: 0 },
+			});
+			store.transitionLane("old-closed", "done-claimed", { event: "claim" });
+			store.transitionLane("old-closed", "closed", { event: "closed" });
+			store.insertLane({
+				name: "recent-closed",
+				title: "recent",
+				threadRef: "1:recent",
+				originKey: "jabbu/work/recent-closed",
+				cwd: "/tmp/repo",
+				sessionDir: join(home.dir, "s-recent"),
+				meta: { startedAt: OLD, lastProgressAt: OLD, steerSeq: 0 },
+			});
+			store.transitionLane("recent-closed", "done-claimed", { event: "claim" });
+			store.transitionLane("recent-closed", "closed", { event: "closed" });
+			store.close();
+
+			const db = new Database(dbPath, { strict: true });
+			try {
+				db.query("UPDATE lanes SET updated_at = ? WHERE name = 'old-closed'").run(OLD);
+				db.query("UPDATE lanes SET updated_at = ? WHERE name = 'recent-closed'").run(RECENT);
+				db.query(
+					"INSERT INTO board_posts (id, channel, author_origin, author_label, text, created_at) VALUES (1, 'general', 'a', 'a', 'p1', ?), (2, 'general', 'a', 'a', 'p2', ?)",
+				).run(OLD, RECENT);
+				db.query(
+					"INSERT INTO board_reads (origin_key, channel, last_read, last_noticed) VALUES ('discord/dm/alive', 'general', 2, 2), ('discord/ch/1/t/orphan', 'general', 2, 2), ('jabbu/work/open-lane', 'general', 2, 0), ('jabbu/work/old-closed', 'general', 2, 0), ('jabbu/work/recent-closed', 'general', 2, 0)",
+				).run();
+				expect(gcLedger(db, { now: NOW, dryRun: true })).toMatchObject({ boardPosts: 1, boardReads: 2 });
+				expect(gcLedger(db, { now: NOW })).toMatchObject({ boardPosts: 1, boardReads: 2 });
+				expect(db.query("SELECT id FROM board_posts").all()).toEqual([{ id: 2 }]);
+				expect(
+					db.query("SELECT origin_key, last_read, last_noticed FROM board_reads ORDER BY origin_key").all() as Array<{
+						origin_key: string;
+						last_read: number;
+						last_noticed: number;
+					}>,
+				).toEqual([
+					{ origin_key: "discord/dm/alive", last_read: 2, last_noticed: 2 },
+					{ origin_key: "jabbu/work/open-lane", last_read: 2, last_noticed: 0 },
+					{ origin_key: "jabbu/work/recent-closed", last_read: 2, last_noticed: 0 },
+				]);
+				// When all posts age out, cursors clamp to 0 so a reused id=1 stays unread.
+				expect(gcLedger(db, { now: RECENT + 91 * 24 * 60 * 60 * 1000 })).toMatchObject({ boardPosts: 1 });
+				expect(db.query("SELECT COUNT(*) AS n FROM board_posts").get()).toEqual({ n: 0 });
+				expect(
+					db.query("SELECT last_read, last_noticed FROM board_reads WHERE origin_key = 'discord/dm/alive'").get(),
+				).toEqual({
+					last_read: 0,
+					last_noticed: 0,
+				});
+				db.query(
+					"INSERT INTO board_posts (id, channel, author_origin, author_label, text, created_at) VALUES (1, 'general', 'a', 'a', 'reused', ?)",
+				).run(NOW);
+				expect(
+					db
+						.query(
+							"SELECT id FROM board_posts WHERE channel = 'general' AND id > (SELECT last_read FROM board_reads WHERE origin_key = 'discord/dm/alive' AND channel = 'general')",
+						)
+						.all(),
+				).toEqual([{ id: 1 }]);
+			} finally {
+				db.close();
+			}
+
+			// Old post deletion keeps newer posts & preserves cursor up to surviving MAX(id), and missing tables return 0.
+			const legacy = new Database(":memory:", { strict: true });
+			legacy.run(
+				"CREATE TABLE inbound (inbound_id INTEGER PRIMARY KEY AUTOINCREMENT, platform_message_id TEXT, origin_key TEXT NOT NULL, epoch INTEGER NOT NULL, text_ref TEXT, state TEXT NOT NULL, created_at INTEGER NOT NULL)",
+			);
+			legacy.run(
+				"CREATE TABLE origins (origin_key TEXT PRIMARY KEY, epoch INTEGER NOT NULL, session_dir TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+			);
+			expect(gcLedger(legacy, { now: NOW })).toMatchObject({ boardPosts: 0, boardReads: 0 });
+			legacy.close();
+		} finally {
+			rmSync(home.dir, { recursive: true, force: true });
+		}
+	});
+
+	test("gcSessions dry-run and run match on expiring thread origins with board_reads", () => {
+		const NOW = 200 * 24 * 60 * 60 * 1000;
+		const OLD = 1000;
+		const home = makeHome("jabbu-qa-ac-board-sessions-");
+		const originKey = "discord/ch/100000000000000001/t/200000000000000009";
+		try {
+			const dbPath = join(home.dir, "jabbu.db");
+			const store = openBotStore(dbPath, { now: () => OLD }, "Asia/Seoul");
+			store.ensureOrigin(originKey, sessionDirFor(join(home.dir, "sessions"), originKey, 1));
+			store.laneBoard.markRead(originKey, "general", 5);
+			store.close();
+
+			const dry = gcSessions({ homeDir: home.dir, retentionDays: 30, now: NOW, dryRun: true });
+			expect(dry.threadOriginsRemoved).toEqual([originKey]);
+			expect(dry.ledgerRemoved.boardReads).toBe(1);
+
+			const real = gcSessions({ homeDir: home.dir, retentionDays: 30, now: NOW });
+			expect(real.threadOriginsRemoved).toEqual([originKey]);
+			expect(real.ledgerRemoved.boardReads).toBe(1);
+		} finally {
+			rmSync(home.dir, { recursive: true, force: true });
+		}
+	});
 });
