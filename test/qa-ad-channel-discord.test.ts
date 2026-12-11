@@ -406,6 +406,10 @@ describe("qa-ad channel·discord 회귀", () => {
 	test("qa50c: alt 텍스트에 링크가 있는 이미지도 통째로 유지되는 span이다", () => {
 		const s = "![a [b](c)](d)";
 		expect(inlineSpans(s).map(([a, b]) => s.slice(a, b))).toEqual([s]);
+		const nested = "![a [ignored [b](c)] tail](d)";
+		expect(inlineSpans(nested).map(([a, b]) => nested.slice(a, b))).toEqual([nested]);
+		const links = "[a [b](c)](d) [e](f)";
+		expect(inlineSpans(links).map(([a, b]) => links.slice(a, b))).toEqual(["[b](c)", "[e](f)"]);
 	});
 
 	test("#43: 중첩 대괄호 라벨 링크가 inlineSpans에 포함되어 2000자 청크 경계에서 쪼개지지 않고 O(n) 시간에 처리된다", () => {
