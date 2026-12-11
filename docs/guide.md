@@ -1897,130 +1897,128 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 
 ### 건강 게이트와 자가 보고
 
-`jabbu-pocket gates`는 다음을 읽기 전용으로 판정하며 게이트 상태는 셋 중 하나입니다.
+`jabbu-pocket gates`는 다음을 읽기 전용으로 판정하며 상태는 셋 중 하나입니다.
 
-- **열림**(`open`): 아래 표의 조건에 걸렸습니다. 하나라도 있으면 exit 1입니다.
+- **열림**(`open`): 아래 표의 조건에 걸렸습니다(하나라도 있으면 exit 1).
 - **닫힘**(`closed`): 판정했고 문제가 없습니다.
-- **판정불가**(`unknown`): 판정할 근거가 없습니다.
+- **판정불가**(`unknown`): 판정 근거가 없습니다.
   - 하트비트 스탬프(`~/.jabbu/sweep-heartbeat`)가 없으면 `sweep_stalled`·`monitors_stalled`가 판정불가입니다(detail `stamp=missing`).
-  - `jabbu.db`가 없으면 원장 게이트 8개가 판정불가입니다(detail `db=missing`). 대상은 `inbound_starved`·`origin_silent`·`deliveries_overdue`·`deliveries_ambiguous_stuck`·`lanes_stuck`·`monitors_failed`·`monitors_stalled`·`turns_failing`입니다.
-  - `costCap.dailyUsd`가 설정돼 있으면 `cost_cap`도 판정불가입니다(같은 detail `db=missing`).
-  - 데몬이 한 번도 돌지 않은 새 설치가 이 상태입니다. 기본은 exit 코드에 영향이 없고, `--strict`를 주면 판정불가가 하나라도 있을 때도 exit 1입니다.
+  - `jabbu.db`가 없으면 원장 게이트 8개(`inbound_starved`·`origin_silent`·`deliveries_overdue`·`deliveries_ambiguous_stuck`·`lanes_stuck`·`monitors_failed`·`monitors_stalled`·`turns_failing`)가 판정불가입니다(detail `db=missing`).
+  - `costCap.dailyUsd`가 설정돼 있으면 `cost_cap`도 판정불가(같은 detail `db=missing`)입니다.
+  - 데몬이 한 번도 돌지 않은 새 설치가 이 상태입니다. 기본은 exit 코드에 영향이 없고 `--strict`면 판정불가가 하나라도 있을 때 exit 1입니다.
 
-"아픈 봇을 건강으로 오판하지 않는다"는 계약은 판정할 수 있는 게이트에만 걸리므로 데몬이 떠 있는지까지 확인하려면 `--strict`를 씁니다.
+"아픈 봇을 건강으로 오판하지 않는다"는 계약은 판정할 수 있는 게이트에만 걸리므로, 데몬이 떠 있는지까지 보려면 `--strict`를 씁니다.
 
 출력 형식:
 
-- 마지막 줄은 `gates_done open=N unknown=M total=T`이고, 열린 게이트가 있으면 ` opened=이름(detail),…`, 판정불가가 있으면 ` unknown_gates=이름,…`이 붙습니다.
-- 사람이 읽는 경보에는 `--ko`를 붙입니다. 마지막 줄이 현황판과 같은 한국어 이름이 됩니다(`게이트 1/21개 열림 — 레인이 24시간 넘게 멈춤·머지 대기(…) · 할 일: …`, 모두 닫히면 `게이트 N개 모두 정상`). 숫자는 `src/ops/gates.ts` 상수에서 만들고, 이름표에 없는 게이트는 이름 그대로 보입니다. 종료 코드는 같습니다.
+- 마지막 줄은 `gates_done open=N unknown=M total=T`이며 열린 게이트가 있으면 ` opened=이름(detail),…`, 판정불가가 있으면 ` unknown_gates=이름,…`이 붙습니다.
+- 사람이 읽는 경보용 `--ko`는 마지막 줄을 현황판과 같은 한국어 이름으로 냅니다(`게이트 1/21개 열림 — 레인이 24시간 넘게 멈춤·머지 대기(…) · 할 일: …`, 모두 닫히면 `게이트 N개 모두 정상`). 숫자는 `src/ops/gates.ts` 상수에서 만들고 이름표에 없는 게이트는 이름 그대로 보이며 종료 코드는 같습니다.
 - `--json`은 `{ open, unknown, gates }`입니다.
 
 | 게이트 | 열리는 조건 |
 | --- | --- |
-| `backup_age` | 백업 성공 도장이 없거나 36시간(`BACKUP_MAX_AGE_MS`) 넘었습니다. 데몬은 기동할 때 도장이 없으면 첫 게이트 점검 전에 `jabbu-pocket backup`과 같은 로컬 백업을 한 번 만듭니다(`boot_backup_done`, 오프사이트 복제는 하지 않음). 실패하면(`boot_backup_failed`) 게이트가 열리고, 그 알림(`stamp=missing`)에 `jabbu-pocket backup`을 한 번 돌리고 백업 타이머를 켜라는 안내 줄이 붙습니다 |
-| `offsite_age` | config에 `offsite`가 있을 때만 존재합니다. `backups/offsite.ok`가 없거나 36시간 넘으면(복제가 멈춤) 열립니다. 도장의 `ts=`는 원격에 있는 내용의 나이(로컬 도장의 시각, 없으면 스냅샷 파일의 mtime)라서, 원격에 이미 있는 옛 백업을 다시 확인(`present`)해도 갱신되지 않습니다 |
-| `sweep_stalled` | 스윕 하트비트가 3회 스윕(기본 45초, `SWEEP_STALLED_MS`) 넘게 갱신되지 않았습니다. 이벤트 루프가 막혔거나 스윕 체인이 죽었습니다 |
-| `inbound_starved` | omp 이벤트(없으면 dispatch 시각)부터 10분 넘은 dispatched 턴입니다. 오래 걸려도 이벤트가 이어지면 닫히고, 만료 전 승인 카드(`expires_at`이 지나지 않은 pending)를 기다리는 대화는 제외합니다 |
-| `origin_silent` | omp에 넘어가지 못한 채 `pending`으로 15분 넘은 오너 메시지입니다. 이벤트가 이어지는 턴 뒤에 줄 선 메시지, 만료 전 승인 카드를 기다리는 대화, drain 중에는 닫힙니다. 열리면 다른 게이트처럼 `🚨 [자가진단]` DM이 갑니다 |
-| `deliveries_overdue` | 다음 전송 시각이 10분 넘게 지난 pending·inflight 배달입니다(멈춘 `failed_ambiguous`는 제외). 답 하나를 보내다 예외가 나면 그 답만 '보냈는지 모름'(`failed_ambiguous`)으로 기록하고 같은 묶음의 나머지는 계속 보냅니다 |
-| `deliveries_ambiguous_stuck` | 24시간(`FRESHNESS_MS`, 오너가 `resend`로 되돌릴 수 있는 창) 넘게 붙잡혀 있는 `failed_ambiguous` 배달입니다. 그 나이를 넘으면 `jabbu-pocket deliveries ack`만 정리하므로 열립니다(24시간 지난 행의 `resend`는 거절됩니다. 보내도 다음 스윕이 보내기 전에 만료시키기 때문). 그보다 새것은 오너를 기다리는 정상 상태라 열지 않습니다. 붙잡을 때 스레드에 안내를 한 번 올리고(재통지 없음) 재시작해도 다시 큐에 넣지 않습니다 |
-| `lanes_stuck` | 고아 레인입니다. 마지막 레인 활동(생성·진행 보고·오너 답글·완료 주장·재개 등 history 항목)이 24시간 넘은 working 레인 가운데, 실행 중인 턴도 만료 전 승인 카드도 없는 레인을 셉니다. 실행 중인 턴은 그 24시간 안에 dispatched된 레인 대화 메시지이고, 그보다 먼저 시작해 이벤트만 내는 턴은 치지 않습니다. 15분마다 상태 메시지를 다시 그리는 것도 활동이 아닙니다. detail은 `working_old=<고아> running=<실행 중> approval_wait=<승인 대기>`이며 실행 중·승인 대기는 게이트를 열지 않습니다 |
-| `discord_disconnected` | `channels.discord`가 있을 때만 존재합니다. Discord 게이트웨이가 10분 넘게 끊겨 있으면 열립니다(`discord_since`가 미래 시각이면 `ts_in_future`로 열림). 스탬프나 그 `discord` 필드가 없으면 판정불가입니다(`stamp=missing`·`discord=missing`) |
-| `frozen` | `~/.jabbu/FROZEN`이 있습니다(`jabbu-pocket freeze` 상태). detail은 `since=… reason=…`입니다. `jabbu-pocket status`/`!status`에는 `FROZEN · <since> · <by> · <reason>` 줄이 나옵니다 |
-| `herdr_unreachable` | herdr가 켜진 데몬은 5분마다 로컬 `herdr status server`를 확인해 `~/.jabbu/herdr-health`에 남기고, 연속 실패가 3회 이상이면 열립니다(detail `fails=N since=…`). 스탬프가 없으면(herdr 꺼짐·옛 데몬) 게이트가 없고, 15분 넘은 스탬프는 `stamp=stale`로 닫힙니다(데몬 정지는 `sweep_stalled`가 봄). 원격 호스트는 대상이 아닙니다 |
-| `omp_runtime` | `ompExecutable`이 없거나 디렉터리·읽을 수 없는 파일이거나 실행되지 않거나 `--version`에 `omp/<버전>`을 내지 않습니다. `doctor`·`gates`에는 `omp_executable_missing`으로 나오고, RPC 규약 v2를 내지 않는 omp는 `omp_rpc_unsupported`입니다. 새 omp 세션은 뜨지 않고, 같은 검사가 게이트로도 돌아 업데이트 직후 5분 안에 자가진단 DM이 갑니다. `agent: omp`이고 `config.json`이 있을 때만 판정합니다 |
-| `disk_low` | 아래 경로가 있는 디스크의 여유가 5GiB 미만이거나 10% 미만이면(먼저 걸리는 쪽) 열립니다. 경로는 봇 홈(`~/.jabbu`), `~/.omp/agent`, `ompProfile`의 `~/.omp/profiles/<이름>/agent`(있을 때), 열린 레인의 저장소(`meta.repo`, 없으면 `cwd`)입니다. 같은 디스크는 한 번만 판정합니다. detail은 가장 부족한 경로의 `path=… free_gib=… pct=…`이고, 둘 다 읽지 못하면 닫힘 `statfs=unavailable`입니다 |
-| `host_pressure` | 15분 평균 부하가 CPU 수의 2배 이상이거나, `/proc/meminfo`의 MemAvailable이 MemTotal의 5% 미만이거나, 보이는 cgroup 메모리 예산(`memory.high`·`memory.max` 중 가장 빠듯한 것)의 여유가 10% 미만이면 열립니다. detail은 `load15=… cpus=… mem_avail_pct=… cgroup=<v1|v2|none|absent> cgroup_high_free_pct=… cgroup_hard_free_pct=…`입니다(meminfo를 못 읽으면 `mem_avail_pct=unknown`이고 읽지 못한 입력은 그 조건만 판정하지 않음. cgroup 계층을 다 보지 못하면 ` cgroup_incomplete=1`이 붙고 압박으로 치지 않음). 알림만 하고 작업 시작을 미루지 않습니다 |
-| `monitors_stalled` | 켜진 모니터의 다음 발사 시각이 15분 넘게 지났습니다. drain 중이거나, 동결 중이거나(detail `frozen`, 동결은 `frozen` 게이트가 알림), 하트비트가 구버전 데몬의 것이면 닫힙니다. 동결 동안 밀린 발사는 해제 시각(`~/.jabbu/unfrozen-at`)에 예정된 것으로 쳐서, 해제 뒤 15분 안에 발사되면 열리지 않습니다. 앞선 이벤트가 끝나기를 기다리는 `overlap=skip` 일회성(`at`) 모니터도 의도된 대기라 세지 않습니다 |
-| `monitors_failed` | 최근 24시간 동안 켜진 모니터에 `failed_no_retry`가 있습니다 |
+| `backup_age` | 백업 성공 도장이 없거나 36시간(`BACKUP_MAX_AGE_MS`) 넘었습니다. 기동 때 도장이 없으면 데몬이 첫 점검 전에 `jabbu-pocket backup`과 같은 로컬 백업을 한 번 만듭니다(`boot_backup_done`, 오프사이트 복제 안 함). 실패(`boot_backup_failed`)하면 열리고 그 알림(`stamp=missing`)에 `jabbu-pocket backup`을 한 번 돌리고 백업 타이머를 켜라는 안내 줄이 붙습니다 |
+| `offsite_age` | config에 `offsite`가 있을 때만 존재하며 `backups/offsite.ok`가 없거나 36시간 넘으면(복제 멈춤) 열립니다. `ts=`는 원격 내용의 나이(로컬 도장의 시각, 없으면 스냅샷 파일의 mtime)라서 원격에 이미 있는 옛 백업을 다시 확인(`present`)해도 갱신되지 않습니다 |
+| `sweep_stalled` | 스윕 하트비트가 3회 스윕(기본 45초, `SWEEP_STALLED_MS`) 넘게 갱신되지 않았습니다(이벤트 루프가 막혔거나 스윕 체인이 죽음) |
+| `inbound_starved` | omp 이벤트(없으면 dispatch 시각)부터 10분 넘은 dispatched 턴입니다. 오래 걸려도 이벤트가 이어지면 닫히며 만료 전 승인 카드(`expires_at`이 지나지 않은 pending)를 기다리는 대화는 제외합니다 |
+| `origin_silent` | omp에 넘어가지 못하고 `pending`으로 15분 넘은 오너 메시지입니다. 이벤트가 이어지는 턴 뒤에 줄 선 메시지, 만료 전 승인 카드를 기다리는 대화, drain 중에는 닫힙니다. 열리면 다른 게이트처럼 `🚨 [자가진단]` DM이 갑니다 |
+| `deliveries_overdue` | 다음 전송 시각이 10분 넘게 지난 pending·inflight 배달입니다(멈춘 `failed_ambiguous` 제외). 답 하나를 보내다 예외가 나면 그 답만 '보냈는지 모름'(`failed_ambiguous`)으로 기록하고 같은 묶음의 나머지는 계속 보냅니다 |
+| `deliveries_ambiguous_stuck` | 24시간(`FRESHNESS_MS`, 오너가 `resend`로 되돌릴 수 있는 창) 넘게 붙잡힌 `failed_ambiguous` 배달입니다. 그 나이를 넘으면 `jabbu-pocket deliveries ack`만 정리하므로 열립니다(24시간 지난 행의 `resend`는 거절됨: 보내도 다음 스윕이 보내기 전에 만료시킴). 더 새것은 오너를 기다리는 정상 상태라 열지 않습니다. 붙잡을 때 스레드에 안내를 한 번 올리며(재통지 없음) 재시작해도 다시 큐에 넣지 않습니다 |
+| `lanes_stuck` | 고아 레인입니다. 마지막 레인 활동(생성·진행 보고·오너 답글·완료 주장·재개 등 history 항목)이 24시간 넘은 working 레인 중 실행 중인 턴도 만료 전 승인 카드도 없는 레인을 셉니다. 실행 중인 턴은 그 24시간 안에 dispatched된 레인 대화 메시지이며, 먼저 시작해 이벤트만 내는 턴은 아닙니다. 15분마다 상태 메시지를 다시 그리는 것도 활동이 아닙니다. detail `working_old=<고아> running=<실행 중> approval_wait=<승인 대기>` 중 실행 중·승인 대기는 열지 않습니다 |
+| `discord_disconnected` | `channels.discord`가 있을 때만 존재하며 Discord 게이트웨이가 10분 넘게 끊기면 열립니다(`discord_since`가 미래 시각이면 `ts_in_future`로 열림). 스탬프나 그 `discord` 필드가 없으면 판정불가(`stamp=missing`·`discord=missing`)입니다 |
+| `frozen` | `~/.jabbu/FROZEN`이 있습니다(`jabbu-pocket freeze` 상태, detail `since=… reason=…`). `jabbu-pocket status`/`!status`에는 `FROZEN · <since> · <by> · <reason>` 줄이 나옵니다 |
+| `herdr_unreachable` | herdr가 켜진 데몬이 5분마다 로컬 `herdr status server`를 확인해 `~/.jabbu/herdr-health`에 남기며 연속 실패 3회 이상이면 열립니다(detail `fails=N since=…`). 스탬프가 없으면(herdr 꺼짐·옛 데몬) 게이트가 없고 15분 넘은 스탬프는 `stamp=stale`로 닫힙니다(데몬 정지는 `sweep_stalled`가 봄). 원격 호스트는 제외입니다 |
+| `omp_runtime` | `ompExecutable`이 없거나 디렉터리·읽을 수 없는 파일이거나 실행되지 않거나 `--version`에 `omp/<버전>`이 없습니다. `doctor`·`gates`에는 `omp_executable_missing`으로 나오고 RPC 규약 v2를 내지 않는 omp는 `omp_rpc_unsupported`입니다. 새 omp 세션이 안 뜨고, 같은 검사가 게이트로도 돌아 업데이트 직후 5분 안에 자가진단 DM이 갑니다. `agent: omp`이고 `config.json`이 있을 때만 판정합니다 |
+| `disk_low` | 아래 경로가 있는 디스크의 여유가 5GiB 미만이거나 10% 미만이면(먼저 걸리는 쪽) 열립니다. 경로는 봇 홈(`~/.jabbu`), `~/.omp/agent`, `ompProfile`의 `~/.omp/profiles/<이름>/agent`(있을 때), 열린 레인의 저장소(`meta.repo`, 없으면 `cwd`)이며 같은 디스크는 한 번만 판정합니다. detail은 가장 부족한 경로의 `path=… free_gib=… pct=…`, 둘 다 읽지 못하면 닫힘 `statfs=unavailable`입니다 |
+| `host_pressure` | 15분 평균 부하가 CPU 수의 2배 이상이거나, `/proc/meminfo`의 MemAvailable이 MemTotal의 5% 미만이거나, 보이는 cgroup 메모리 예산(`memory.high`·`memory.max` 중 가장 빠듯한 것) 여유가 10% 미만이면 열립니다. detail은 `load15=… cpus=… mem_avail_pct=… cgroup=<v1|v2|none|absent> cgroup_high_free_pct=… cgroup_hard_free_pct=…`입니다(meminfo를 못 읽으면 `mem_avail_pct=unknown`이고 읽지 못한 입력은 그 조건만 판정하지 않음. cgroup 계층을 다 보지 못하면 ` cgroup_incomplete=1`이 붙고 압박으로 치지 않음). 알림만 하고 작업 시작은 미루지 않습니다 |
+| `monitors_stalled` | 켜진 모니터의 다음 발사 시각이 15분 넘게 지났습니다. drain 중, 동결 중(detail `frozen`, 동결은 `frozen` 게이트가 알림), 구버전 데몬의 하트비트면 닫힙니다. 동결 동안 밀린 발사는 해제 시각(`~/.jabbu/unfrozen-at`)에 예정된 것으로 쳐서 해제 뒤 15분 안에 발사되면 열리지 않습니다. 앞선 이벤트가 끝나기를 기다리는 `overlap=skip` 일회성(`at`) 모니터도 의도된 대기라 세지 않습니다 |
+| `monitors_failed` | 최근 24시간 켜진 모니터에 `failed_no_retry`가 있습니다 |
 | `turns_failing` | 최근 1시간에 `[turn failed]` 알림이 3건 이상입니다 |
-| `inbound_identity_conflicts` | 보고용입니다(열리지 않음). 이미 받은 입수 번호가 다른 신원으로 다시 들어와 `inbound_conflicts`에 기록된 최근 24시간 건수를 detail `last24h=N`으로 남깁니다(첫 행은 유지) |
-| `drain_orphaned` | 하트비트가 draining인데 `apply.lock`이 가리키는 apply가 더는 돌지 않습니다. drain을 쥔 쪽이 죽어 메시지를 조용히 붙들고 있습니다. drain이나 apply 락이 있을 때만 판정하고 락 없는 손 `jabbu-pocket drain`은 판정하지 않습니다 |
-| `cost_cap` | `costCap.dailyUsd`가 있을 때만 존재합니다. 오늘(봇 시간대) `usage_daily` 합계가 그 상한 이상이면 열리고 자정에 닫힙니다. 경고일 뿐 모니터는 멈추지 않습니다. detail은 `today=… cap=…`입니다 |
-| `ledger_unreadable` | `jabbu.db`를 읽을 수 없습니다(테이블 없음·손상). DB 게이트 대신 이 게이트 하나만 열리고, `status`는 집계 0과 `자가진단 게이트 … ledger_unreadable error=…` 줄을 냅니다 |
+| `inbound_identity_conflicts` | 보고용입니다(열리지 않음). 이미 받은 입수 번호가 다른 신원으로 다시 들어와 `inbound_conflicts`에 기록된 최근 24시간 건수가 detail `last24h=N`입니다(첫 행 유지) |
+| `drain_orphaned` | 하트비트가 draining인데 `apply.lock`이 가리키는 apply가 더는 돌지 않습니다(drain을 쥔 쪽이 죽어 메시지를 조용히 붙듦). drain·apply 락이 있을 때만 판정하며 락 없는 손 `jabbu-pocket drain`은 판정하지 않습니다 |
+| `cost_cap` | `costCap.dailyUsd`가 있을 때만 존재하며 오늘(봇 시간대) `usage_daily` 합계가 상한 이상이면 열리고 자정에 닫힙니다. 경고일 뿐 모니터는 멈추지 않고 detail은 `today=… cap=…`입니다 |
+| `ledger_unreadable` | `jabbu.db`를 읽을 수 없습니다(테이블 없음·손상). DB 게이트 대신 이 게이트만 열리고 `status`는 집계 0과 `자가진단 게이트 … ledger_unreadable error=…` 줄을 냅니다 |
 
 게이트 판정 밖의 자가 보고 동작:
 
 - **스윕 하트비트**:
-  - 매 스윕(기본 15초)마다 데몬은 `~/.jabbu/sweep-heartbeat`을 원자적으로 갱신하고, `monitorEventLoopDelay`로 잰 최대 루프 지연을 함께 기록합니다(5초 초과 시 `event_loop_blocked` 경고).
-  - 스윕의 한 단계가 예외를 던지면 데몬은 죽지 않고 `sweep_failed`(error)를 남긴 채 그 스윕을 끝내며 하트비트를 갱신하지 않습니다. 실패가 이어지면 스탬프가 늙어 `sweep_stalled`가 열리고 데몬 밖의 `jabbu-pocket gates`(ops-check 등)가 잡습니다.
-- **watchdog**: 기동 중을 포함해 메인 스레드가 2분 넘게 멈추면(동기 호출·무한 루프) 별도 워커 스레드가 `watchdog_kill`(JSON 한 줄, `stalled_ms`·`pid`)을 journal과 `jabbu.log`에 남기고 프로세스를 SIGKILL합니다.
-  - systemd(`Restart=on-failure`)가 5초 뒤 다시 띄웁니다. 락은 죽은 pid라 교체되고, 진행 중이던 턴은 재시작 복구가 처리합니다. `sweep_stalled`(45초)는 알림이고, watchdog은 그보다 훨씬 긴 정지에서만 죽입니다.
-- **종료 원인 기록**: 처리되지 않은 예외·거부(unhandled rejection)는 `jabbu.log`에 `daemon_fatal kind=uncaughtException|unhandledRejection error=… stack=…` 한 줄을 남기고 exit 1로 끝납니다. SIGKILL(watchdog 포함)이 아닌 종료는 마지막에 `daemon_exit code=N`을 남깁니다.
-- **게이트 알림**: 데몬이 5분마다 게이트를 산정해 닫힘→열림 전이를 오너 DM으로 알립니다(`🚨 [자가진단]`).
-  - 판정불가(`unknown`)는 이전 상태를 둡니다. 알림·회복 알림·인시던트 기록·해소를 모두 하지 않고, 다음에 열림·닫힘으로 판정될 때 그 전이를 이어 처리합니다.
-  - 같은 게이트는 24시간 안에는 조용하고, 계속 열려 있으면 하루마다 다시 알립니다.
+  - 매 스윕(기본 15초) `~/.jabbu/sweep-heartbeat`을 원자적으로 갱신하며 `monitorEventLoopDelay`로 잰 최대 루프 지연을 함께 기록합니다(5초 초과 시 `event_loop_blocked` 경고).
+  - 스윕 단계가 예외를 던지면 데몬은 죽지 않고 `sweep_failed`(error)를 남긴 채 하트비트 갱신 없이 그 스윕을 끝냅니다. 실패가 이어지면 스탬프가 늙어 `sweep_stalled`가 열리고 데몬 밖의 `jabbu-pocket gates`(ops-check 등)가 잡습니다.
+- **watchdog**: 기동 중 포함 메인 스레드가 2분 넘게 멈추면(동기 호출·무한 루프) 별도 워커 스레드가 `watchdog_kill`(JSON 한 줄, `stalled_ms`·`pid`)을 journal·`jabbu.log`에 남기고 프로세스를 SIGKILL합니다.
+  - systemd(`Restart=on-failure`)가 5초 뒤 다시 띄우고, 락은 죽은 pid라 교체되며 진행 중이던 턴은 재시작 복구가 처리합니다. `sweep_stalled`(45초)는 알림이고 watchdog은 훨씬 긴 정지에서만 죽입니다.
+- **종료 원인 기록**: 처리되지 않은 예외·거부(unhandled rejection)는 `jabbu.log`에 `daemon_fatal kind=uncaughtException|unhandledRejection error=… stack=…` 한 줄을 남기고 exit 1로 끝납니다. SIGKILL(watchdog 포함) 아닌 종료는 마지막에 `daemon_exit code=N`을 남깁니다.
+- **게이트 알림**: 데몬이 5분마다 게이트를 산정해 닫힘→열림 전이를 오너 DM(`🚨 [자가진단]`)으로 알립니다.
+  - 판정불가(`unknown`)는 이전 상태를 두어 알림·회복 알림·인시던트 기록·해소를 하지 않고 다음 열림·닫힘 판정 때 그 전이를 이어 처리합니다.
+  - 같은 게이트는 24시간 안엔 조용하고 계속 열려 있으면 하루마다 다시 알립니다.
   - 알림이 나갔던 게이트가 닫히면 `✅` 회복 알림을 보냅니다(`discord_disconnected`·`monitors_stalled` 포함). 시간 창이 지나 닫히는 `turns_failing`·`monitors_failed`는 회복 알림이 없습니다.
   - `!status`·`jabbu-pocket status` 마지막 줄에 열린 게이트 요약이 나옵니다.
-- **연속 실패**: 한 대화에서 턴이 3번 연속 실패하면 오너 DM으로 `🚨 [자가보고] … N번 연속 실패`를 한 번 보냅니다(같은 사인 24시간 억제, 성공 1턴으로 해소). 사인이 모델 소멸이면 살아 있는 omp 자식의 모델을 고칩니다.
-- **세션 복원 모델 실패 자동 치유**: 세션 파일에 남은 활성 모델이 브로커에서 사라져 세션 복원이 `Could not restore model`로 실패하면(2026-10-27 사고) 자동 치유합니다.
-  - 대화의 모델 설정(모니터 핀 → 오리진 → 스레드 상속 → `defaultModel`)으로 세션 파일에서 omp가 복원에 쓰는 `model_change`를 교정합니다. 교정 대상은 마지막 레코드이되, 그것이 재시도 폴백이 남긴 `role: "fallback"`이면 role이 없거나 `default`인 마지막 레코드입니다.
-  - 교정한 뒤 같은 메시지로 턴을 1회 다시 시작하며 교정 직전 원본은 `~/.jabbu/session-backups/<대화>/<UTC 타임스탬프>.jsonl`에 남습니다.
-  - 폴백이 없거나 이미 폴백 모델이면 파일을 건드리지 않고 기존 실패 경로가 돕니다. 치유하면 스레드에 한 줄로 알리고, 복구 뒤에도 모델이 고정값과 다르면 대화를 멈추고 묻습니다.
-- **세션 이어받기 검증**: omp 자식이 세션을 열 때 이어받을 파일(`!resume` 핀, 없으면 시작 전 에포크 디렉터리의 최신 `*.jsonl`)과 자식이 보고한 파일이 다르면 `session_resume_mismatch`(warn, `expected`·`actual`)를 남깁니다.
-  - 그 스레드에 `⚠️ 이전 세션을 잇지 못하고…`(파일 이름만)를 대화·에포크당 한 번 올립니다(재시작 복구 경로는 로그만). 턴은 막지 않고, 하나라도 모르면(빈 디렉터리) 판정하지 않습니다.
-- **멈춘 대기 메시지**: 디스패치에 실패해 `pending`에 남은 메시지는 그 대화가 쉬고 있으면 스윕이 1분마다 다시 디스패치하고, 3번 연속 그대로면 오너 DM으로 `🚨 [자가보고] <대화>의 메시지를 N분째 보내지 못하고 있습니다`를 한 번 보냅니다(24시간 억제). 메시지가 빠지면 인시던트를 해소합니다.
-- **반복되는 뒤편 실패**: 로그만 남기던 자체 재시도 실패가 3시간 안에 3번 쌓이면 알립니다. 대상은 `wiki_note_failed`(위키 세션 노트)와 `records_commit_failed`([TASK] 기록 저장소 커밋)입니다.
-  - 알림 채널(없으면 오너 DM)로 `⚠️ [자가보고] … 최근 3시간에 N번 실패`와 마지막 오류를 한 번 보냅니다(이벤트별 `repeat:<이벤트>` 인시던트, 24시간 억제). 3시간 조용했다 다시 쌓이면 새로 알립니다.
-- **멈춤 알림**: 진행 중인 턴의 무이벤트 시간이 기준을 넘으면 첫 번째만 `stall_alert`(info)를 남기고 상태 메시지에 표시합니다.
-  - 기준은 첫 모델·도구 출력이 나오기 전에는 기본 60초(`FIRST_EVENT_STALL_MS`, `turnTimeouts.firstEventSeconds`로 10~600초 조정), 출력이 나온 뒤에는 2분(`STALL_MS`)입니다.
-  - 호스트 도구(승인 대기 등)가 도는 동안과 만료 전 승인 카드를 기다리는 턴은 판정하지 않고, 도구가 끝난 시각부터 다시 잽니다.
-  - 같은 턴이 되풀이해 멈추면 합칩니다(실측: 2026-10-30 DM 턴이 침묵 → 10분 도구 타임아웃 때 이벤트 1건 → 3분 뒤 다시 침묵을 5번 되풀이). 두 번째부터는 `stall_repeat`(info, `count`·`totalSilentMs`)만 남기고, 상태 표시는 첫 멈춤 표시를 유지합니다. 표시는 마지막 멈춤이 끝난 뒤 5분(`STALL_RELEASE_MS`, 되풀이 간격 3분보다 길다) 동안 다시 멈추지 않으면 `stall_released`와 함께 풀립니다.
-  - **대화 오리진(DM·채널·스레드)**: 한 턴의 멈춤이 3회(`STALL_NOTIFY_COUNT`)이거나 누적 침묵이 30분(`STALL_NOTIFY_MS`)이면 `stall_escalated` 로그와 오너 DM `⚠️ [자가보고] … 응답 없이 N분째`를 턴당 한 번 보냅니다. 턴을 자동으로 끊지 않으며 끊으려면 `!new`을 보냅니다.
-  - **모니터 오리진(`monitor/…`)**: 무인 실행이라 자동 중단하며 오너 DM `🚨 [자가보고] … 중단했습니다`를 한 번 보냅니다.
-    - 첫 출력이 나오지 않은 채 기본 180초(`turnTimeouts.monitorFirstEventAbortSeconds`로 30~1200초 조정)를 넘기면 세션 검증(probe) 뒤 조기 중단합니다.
+- **연속 실패**: 한 대화에서 턴이 3번 연속 실패하면 오너 DM `🚨 [자가보고] … N번 연속 실패`를 한 번 보냅니다(같은 사인 24시간 억제, 성공 1턴으로 해소). 사인이 모델 소멸이면 살아 있는 omp 자식의 모델을 고칩니다.
+- **세션 복원 모델 실패 자동 치유**: 세션 파일의 활성 모델이 브로커에서 사라져 세션 복원이 `Could not restore model`로 실패하면(2026-10-27 사고) 자동 치유합니다.
+  - 세션 파일에서 omp가 복원에 쓰는 `model_change`를 대화의 모델 설정(모니터 핀 → 오리진 → 스레드 상속 → `defaultModel`)으로 교정합니다. 대상은 마지막 레코드이되 재시도 폴백이 남긴 `role: "fallback"`이면 role이 없거나 `default`인 마지막 레코드입니다.
+  - 교정 뒤 같은 메시지로 턴을 1회 다시 시작하고 교정 직전 원본은 `~/.jabbu/session-backups/<대화>/<UTC 타임스탬프>.jsonl`에 남습니다.
+  - 폴백이 없거나 이미 폴백 모델이면 파일은 그대로 두고 기존 실패 경로가 돕니다. 치유하면 스레드에 한 줄 알리고 복구 뒤에도 모델이 고정값과 다르면 대화를 멈추고 묻습니다.
+- **세션 이어받기 검증**: 이어받을 파일(`!resume` 핀, 없으면 시작 전 에포크 디렉터리의 최신 `*.jsonl`)과 omp 자식이 세션을 열며 보고한 파일이 다르면 `session_resume_mismatch`(warn, `expected`·`actual`)를 남깁니다.
+  - 그 스레드에 `⚠️ 이전 세션을 잇지 못하고…`(파일 이름만)를 대화·에포크당 한 번 올립니다(재시작 복구 경로는 로그만). 턴은 막지 않고 하나라도 모르면(빈 디렉터리) 판정하지 않습니다.
+- **멈춘 대기 메시지**: 디스패치에 실패해 `pending`에 남은 메시지는 그 대화가 쉬는 중이면 스윕이 1분마다 다시 디스패치하고 3번 연속 그대로일 때 오너 DM `🚨 [자가보고] <대화>의 메시지를 N분째 보내지 못하고 있습니다`를 한 번 보냅니다(24시간 억제). 메시지가 빠지면 인시던트를 해소합니다.
+- **반복되는 뒤편 실패**: 로그만 남기던 자체 재시도 실패가 3시간 안에 3번 쌓이면 알립니다(대상 `wiki_note_failed`(위키 세션 노트)·`records_commit_failed`([TASK] 기록 저장소 커밋)).
+  - 알림 채널(없으면 오너 DM)에 `⚠️ [자가보고] … 최근 3시간에 N번 실패`와 마지막 오류를 한 번 보냅니다(이벤트별 `repeat:<이벤트>` 인시던트, 24시간 억제). 3시간 조용했다 다시 쌓이면 새로 알립니다.
+- **멈춤 알림**: 진행 중 턴의 무이벤트 시간이 기준을 넘으면 첫 번째만 `stall_alert`(info)를 남기고 상태 메시지에 표시합니다.
+  - 기준은 첫 모델·도구 출력 전에는 기본 60초(`FIRST_EVENT_STALL_MS`, `turnTimeouts.firstEventSeconds`로 10~600초 조정), 출력 뒤에는 2분(`STALL_MS`)입니다.
+  - 호스트 도구(승인 대기 등)가 도는 동안과 만료 전 승인 카드를 기다리는 턴은 판정하지 않고 도구가 끝난 시각부터 다시 잽니다.
+  - 같은 턴이 되풀이해 멈추면 합칩니다(실측 2026-10-30: DM 턴이 침묵 → 10분 도구 타임아웃 때 이벤트 1건 → 3분 뒤 다시 침묵을 5번 되풀이). 두 번째부터는 `stall_repeat`(info, `count`·`totalSilentMs`)만 남기고 상태 표시는 첫 멈춤 표시를 유지하며, 마지막 멈춤이 끝난 뒤 5분(`STALL_RELEASE_MS`, 되풀이 간격 3분보다 길다) 동안 다시 멈추지 않으면 `stall_released`와 함께 풀립니다.
+  - **대화 오리진(DM·채널·스레드)**: 한 턴의 멈춤이 3회(`STALL_NOTIFY_COUNT`)이거나 누적 침묵이 30분(`STALL_NOTIFY_MS`)이면 `stall_escalated` 로그와 오너 DM `⚠️ [자가보고] … 응답 없이 N분째`를 턴당 한 번 보냅니다. 턴은 자동으로 끊지 않고 끊으려면 `!new`을 보냅니다.
+  - **모니터 오리진(`monitor/…`)**: 무인 실행이라 자동 중단하고 멈춘 자식도 함께 종료해 다음 발사가 새 세션으로 시작하며, 오너 DM `🚨 [자가보고] … 중단했습니다`를 한 번 보냅니다.
+    - 첫 출력 없이 기본 180초(`turnTimeouts.monitorFirstEventAbortSeconds`로 30~1200초 조정)를 넘기면 세션 검증(probe) 뒤 조기 중단합니다.
     - 출력이 나온 뒤에도 누적 침묵이 20분(`MONITOR_STALL_ABORT_MS`)이면 omp 턴을 abort하고 모니터 이벤트를 `failed`(재시도·최종 알림은 기존 규칙)로 남깁니다.
-    - 멈춘 자식도 함께 종료하고 다음 발사가 새 세션으로 시작합니다.
-  - 기본 임계값은 위에 적은 코드 상수(`src/core/types.ts`)입니다. 데몬 재시작 뒤에는 카운터가 0부터이므로 같은 턴 알림이 한 번 더 갈 수 있습니다.
-- **모델 공급자 한도**: 공급자 한도(429·rate limit·usage limit)가 omp 재시도 이벤트(`auto_retry_start`, `auto_retry_end`)로 감지되면 오너 DM으로 `⚠️ 모델 공급자 한도 소진(<origin>): <오류 요약> — omp가 재시도·폴백 중…`를 24시간에 1회 보냅니다(모니터 턴 포함).
-  - 폴백 적용은 로그 `retry_fallback_applied`로 남고, omp가 폴백 체인으로 모델을 바꾸면 바뀐 모델 이름(원래→폴백)을 스레드에 한 번 알립니다.
+  - 기본 임계값은 위에 적은 코드 상수(`src/core/types.ts`)입니다. 데몬 재시작 뒤 카운터는 0부터라 같은 턴 알림이 한 번 더 갈 수 있습니다.
+- **모델 공급자 한도**: 공급자 한도(429·rate limit·usage limit)가 omp 재시도 이벤트(`auto_retry_start`, `auto_retry_end`)로 감지되면 오너 DM `⚠️ 모델 공급자 한도 소진(<origin>): <오류 요약> — omp가 재시도·폴백 중…`를 24시간에 1회 보냅니다(모니터 턴 포함).
+  - 폴백 적용은 로그 `retry_fallback_applied`로 남고, omp가 폴백 체인으로 모델을 바꾸면 모델 이름(원래→폴백)을 스레드에 한 번 알립니다.
 
 ### 아침 브리핑
 
-밤사이 일어난 일과 오너가 정할 일을 모델 턴 없이 모아 보여 줍니다. 장부는 읽기 전용으로 열고 출력은 비밀 마스킹을 거칩니다.
+밤사이 일어난 일과 오너가 정할 일을 모델 턴 없이 모읍니다(장부는 읽기 전용, 출력은 비밀 마스킹).
 
 ```
 jabbu-pocket brief [--since <기간, 예: 12h>] [--json]
 ```
 
-- `--since`는 `30m`·`12h`·`2d` 형식이고 기본은 `24h`입니다. 형식이 틀리면 exit 2입니다.
+- `--since`는 `30m`·`12h`·`2d` 형식(기본 `24h`)이며 틀리면 exit 2입니다.
 - `--json`은 같은 내용을 `{version, since, until, sections:[{id, title, items:[{text, lane?, taskId?, link?, at?, data?}]}]}` 객체로 냅니다.
-- 절은 비어 있으면 생략합니다. 모두 비면 `밤사이 특이사항 없음` 한 줄만 나옵니다.
+- 빈 절은 생략하고 모두 비면 `밤사이 특이사항 없음` 한 줄만 나옵니다.
   - **작업 레인**: 기간 안에 반영·폐기·보류된 레인.
   - **[TASK]**: 완료·취소·실패·rework.
   - **승인·질문 카드 처리 결과**: 승인·거부·시간 초과·답변.
-  - **지금 결정이 필요한 것**: 열린 카드, 머지·폐기 결정 대기·머지 막힘·PR 게시 대기, 멈춘 TASK PR 반영, `failed_ambiguous` 전달, `uncertain` 입력. 기간과 무관하게 지금 열린 것입니다.
+  - **지금 결정이 필요한 것**: 열린 카드, 머지·폐기 결정 대기·머지 막힘·PR 게시 대기, 멈춘 TASK PR 반영, `failed_ambiguous` 전달, `uncertain` 입력(기간과 무관하게 지금 열린 것).
   - **열린 건강 게이트**: `jabbu-pocket gates`와 같은 판정.
 - 항목마다 레인 이름·TASK ID와 스레드 링크(Discord 서버가 하나로 정해졌거나 카드에 permalink가 있을 때)가 붙습니다.
 - `morningBrief` 설정이 있으면 데몬이 cron 시각에 같은 내용을 알림 대상으로 보냅니다.
-  - 마지막 처리 회차는 `<홈>/morning-brief.stamp`에 적습니다(장부 스키마는 건드리지 않음). 처음 켠 때는 지난 회차를 소급하지 않습니다.
-  - 보내기에 실패하면 1시간 안에서 다음 스윕이 다시 시도하고 그 시간을 넘긴 회차는 건너뜁니다.
+  - 마지막 처리 회차는 `<홈>/morning-brief.stamp`에 적고(장부 스키마는 건드리지 않음) 처음 켠 때는 지난 회차를 소급하지 않습니다. 보내기에 실패하면 1시간 안에서 다음 스윕이 다시 시도하고 그 시간을 넘긴 회차는 건너뜁니다.
 - **자리비움 다이제스트**: 오너(Discord)의 직전 메시지 시각을 장부 커서 `away:owner-last`에 둡니다.
-  - 다음 메시지가 `channels.discord`의 `awayAfter`(기본 `3h`, `10m`~`30d`) 이상 뒤에 오면, 그 사이의 같은 절들과 `awayChannelIds`(서버 텍스트 채널 ID, 최대 20개) 방의 집계를 모델 턴 없이 알림 대상에 한 번 보냅니다. 두 키는 재시작 때 반영합니다.
-  - 집계는 남 N건·오너 M건과 마지막 타인 메시지 160자이며, 방당 500건·호출 20회·30초 상한이 있습니다. 못 읽은 방은 한 줄로 적습니다.
-  - 첫 메시지, 자율·피어·주입 행, `!stop` 같은 명령 글은 복귀로 치지 않습니다. 보낼 내용이 없으면 보내지 않습니다.
+  - 다음 메시지가 `channels.discord`의 `awayAfter`(기본 `3h`, `10m`~`30d`) 이상 뒤에 오면 그 사이의 같은 절들과 `awayChannelIds`(서버 텍스트 채널 ID, 최대 20개) 방의 집계를 모델 턴 없이 알림 대상에 한 번 보냅니다. 두 키는 재시작 때 반영합니다.
+  - 집계는 남 N건·오너 M건과 마지막 타인 메시지 160자이고 방당 500건·호출 20회·30초 상한이 있으며 못 읽은 방은 한 줄로 적습니다.
+  - 첫 메시지, 자율·피어·주입 행, `!stop` 같은 명령 글은 복귀가 아니며 보낼 내용이 없으면 보내지 않습니다.
 
 ### 프롬프트 캐시 감시와 TASK 파일 겹침 알림
 
 - **캐시 미스**: omp 호출(assistant `message_end`의 `usage`)마다 직전 호출의 접두(`cacheRead + cacheWrite`)를 이번 호출이 얼마나 다시 읽었는지 봅니다.
-  - 직전 접두와 못 읽은 양이 모두 2만 토큰 이상이면 로그 `cache_miss`(`reason`·`missed`·`cacheWrite`·`costCacheWrite`·`gapSec`·`model`)를 남깁니다.
+  - 직전 접두·못 읽은 양이 모두 2만 토큰 이상이면 로그 `cache_miss`(`reason`·`missed`·`cacheWrite`·`costCacheWrite`·`gapSec`·`model`)를 남깁니다.
   - 원인은 다음 순서로 정합니다: `model_switch`(공급자·모델 변경) → `compaction`(자동 압축·`!compact`) → `expired`(anthropic 1시간 초과) → `compaction`(이번 프롬프트 전체가 직전 접두보다 2만 토큰 이상 짧음: 압축 이벤트가 호출보다 늦게 와도 이력이 다시 쓰인 것) → `child_restart`(omp 자식이 새로 뜸) → `unexplained`.
   - 세 사용량(`input`·`cacheRead`·`cacheWrite`)이 모두 0인 응답(중단·오류로 요청이 모델에 닿지 않음)은 호출로 세지 않습니다. 데몬이 재시작해도 세션의 마지막 assistant 기록으로 기준을 다시 잡아 재시작 뒤 첫 호출도 판정합니다.
-- 대화 턴에서 `child_restart`·`unexplained` 미스가 15만 토큰 이상이면 그 턴 스레드에 `⚠️ 프롬프트 캐시 재작성 312k 토큰(≈$2.51) — 원인 child_restart`를 대화방마다 24시간에 1회 올립니다. 그 호출이 캐시에 새로 쓴 양이 0이면 `⚠️ 프롬프트 캐시 미스 302k 토큰 — 원인 unexplained`처럼 읽지 못한 양을 적습니다. agy 응답은 한 턴의 모델 호출을 합산한 사용량이라 판정에서 뺍니다.
+- 대화 턴에서 `child_restart`·`unexplained` 미스가 15만 토큰 이상이면 그 턴 스레드에 `⚠️ 프롬프트 캐시 재작성 312k 토큰(≈$2.51) — 원인 child_restart`를 대화방마다 24시간에 1회 올립니다. 그 호출의 캐시 신규 기록이 0이면 `⚠️ 프롬프트 캐시 미스 302k 토큰 — 원인 unexplained`처럼 읽지 못한 양을 적습니다. agy 응답은 한 턴의 모델 호출을 합산한 사용량이라 뺍니다.
 - `child_restart` 로그에는 원인 필드가 붙습니다.
   - `jabbu_prompt_changed`는 이번 스폰 프롬프트 해시를 직전 스폰의 것과 견줍니다(세션 디렉터리의 `.jabbu-spawn-prompt.sha256`에 보관해 데몬 재시작 뒤에도 비교).
   - `omp_digest_changed`는 자식이 뜬 뒤 omp가 세션 파일에 쓴 `system-prompt-digest`를 그 전 마지막 것과 견줍니다.
-  - 값은 `true`·`false`·`unknown`이고 다른 `reason` 줄에는 붙지 않습니다.
-- **식은 캐시 회전**: 접두가 `coldResumeRotateTokens`(기본 150000, 0이면 끔, 설정 reload로 즉시 반영) 이상이고 마지막 호출 뒤 캐시 보존 시간을 넘긴 채 새 턴이 오면, 그 턴은 새 epoch(새 세션)에서 시작합니다.
-  - 채팅 대화에만 적용하고 모니터·TASK·레인과 agy 봇은 제외합니다.
-  - 받은 요청은 새 epoch로 옮기며 첫 프롬프트에 이전 epoch의 문답과 이전 세션 파일 경로를 8000자 안으로 붙이고 스레드에 `-# 오래 쉰 대화라 새 세션으로 이어 갑니다`를 한 줄 올립니다.
-  - 로그는 `epoch_new reason=cold_resume`이고, 회전한 턴에는 아래 식은 캐시 알림을 내지 않습니다. 세션 파일을 못 읽어 판단하지 못하면 회전하지 않고 `cold_resume_baseline_failed` 경고만 남깁니다.
-- **식은 캐시**: 20만 토큰 이상인 대화가 마지막 호출 뒤 캐시 보존 시간(anthropic 1시간)을 넘겨 새 턴을 시작하면 그 턴 스레드에 `ℹ️ 캐시가 식은 대화입니다(컨텍스트 312k, 마지막 호출 3시간 전). 이번 턴에 약 $2.50 재작성 — 새로 시작하려면 /new-jabbu`를 한 번 올립니다(같은 기준에서는 다시 내지 않고, 단가를 모르면 금액은 뺌).
-- **TASK 파일 겹침**: TASK 스윕(1분)마다 같은 저장소(경로 또는 git common dir)의 로컬 활성 TASK 둘이 `docs/tasks/**` 밖의 같은 파일을 고치고 있는지 봅니다. 대상은 베이스 `origin/HEAD`→`main`→`master`와의 merge-base 이후 diff와 미커밋·추적 안 된 파일입니다.
+  - 값은 `true`·`false`·`unknown`이며 다른 `reason` 줄에는 붙지 않습니다.
+- **식은 캐시 회전**: 접두가 `coldResumeRotateTokens`(기본 150000, 0이면 끔, 설정 reload 즉시 반영) 이상이고 마지막 호출 뒤 캐시 보존 시간을 넘겨 새 턴이 오면 그 턴은 새 epoch(새 세션)에서 시작합니다.
+  - 채팅 대화에만 적용하며 모니터·TASK·레인과 agy 봇은 제외합니다.
+  - 받은 요청은 새 epoch로 옮기며 첫 프롬프트에 이전 epoch의 문답과 이전 세션 파일 경로를 8000자 안으로 붙이며 스레드에 `-# 오래 쉰 대화라 새 세션으로 이어 갑니다`를 한 줄 올립니다. 로그는 `epoch_new reason=cold_resume`이고 회전한 턴에는 아래 식은 캐시 알림을 내지 않습니다.
+  - 세션 파일을 못 읽어 판단하지 못하면 회전하지 않고 `cold_resume_baseline_failed` 경고만 남깁니다.
+- **식은 캐시**: 20만 토큰 이상 대화가 마지막 호출 뒤 캐시 보존 시간(anthropic 1시간)을 넘겨 새 턴을 시작하면 그 턴 스레드에 `ℹ️ 캐시가 식은 대화입니다(컨텍스트 312k, 마지막 호출 3시간 전). 이번 턴에 약 $2.50 재작성 — 새로 시작하려면 /new-jabbu`를 한 번 올립니다(같은 기준에서는 다시 내지 않고 단가를 모르면 금액은 뺌).
+- **TASK 파일 겹침**: TASK 스윕(1분)마다 같은 저장소(경로 또는 git common dir)의 로컬 활성 TASK 둘이 `docs/tasks/**` 밖의 같은 파일을 고치는지 봅니다. 대상은 베이스 `origin/HEAD`→`main`→`master`와의 merge-base 이후 diff와 미커밋·추적 안 된 파일입니다.
   - 겹치면 두 TASK 스레드에 `⚠️ 파일 겹침: T-A와 T-B가 <경로>를 함께 고칩니다. 먼저 끝나는 쪽을 랜딩한 뒤 다른 쪽을 rebase하세요.`를 겹친 경로 묶음마다 한 번 올리고 두 워커에 범위를 최소로 하라는 프롬프트를 한 번 보냅니다.
   - 워커가 일하는 중·대기 중이거나 동결 중이거나 같은 스윕에 다른 프롬프트를 받았거나 전송이 실패하면 기록하지 않고 다음 스윕에 다시 봅니다(`task_overlap_remind_deferred`).
   - 원격 TASK는 판정하지 않고 경로를 읽지 못한 TASK는 그 스윕에서 빠집니다(`task_overlap_skipped`).
-- 캐시 두 알림은 모니터 오리진에는 내지 않고(캐시 미스는 로그만 남김), 세 알림 모두 끄는 설정은 없습니다. "24시간 1회"·"같은 기준 1회" 상태는 메모리에만 있어 데몬 재시작 직후 한 번 더 나갈 수 있습니다.
+- 캐시 두 알림은 모니터 오리진에 내지 않고(캐시 미스는 로그만) 세 알림 모두 끄는 설정은 없습니다. "24시간 1회"·"같은 기준 1회" 상태는 메모리에만 있어 데몬 재시작 직후 한 번 더 나갈 수 있습니다.
 ### 백업
 
 `jabbu-pocket backup`은 라이브 DB를 `VACUUM INTO`로 단일 파일 사본(`~/.jabbu/backups/jabbu-YYYYMMDD-HHMMSS.db`)으로 만들어, `quick_check`가 `ok`일 때만 정식 이름으로 옮깁니다. 데몬이 꺼져 있어도 동작합니다.
