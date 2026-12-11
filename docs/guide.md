@@ -1264,33 +1264,22 @@ git -C <repo> branch -d task/T-…
 
 `[TASK]`가 Outcome에 도달하면 봇은 보통 `🔍 머지 대기` 카드에 `머지` 버튼을 달고 오너의 "머지해"를 기다립니다.
 
-config `taskAutoLand`를 넣으면 아래 조건을 **모두** 채운 TASK는 코어가 모델 턴 없이 직접 반영합니다.
-
-- 필요하면 rebase하고 증거 해시를 치환합니다.
-- 그 뒤 close → ff 머지 → push → 워크트리 정리 순으로 진행합니다.
-
-판단이 필요한 경우에만 봇이 그 스레드에 "머지해"를 넣어 모델 턴으로 넘깁니다. 카드는 질문 대신 `🚚 자동 머지` 알림이 됩니다. 서비스 반영(재시작)은 머지에 포함되지 않습니다.
-
-아래 조건을 모두 채워야 합니다.
+config `taskAutoLand`를 넣으면 아래 조건을 **모두** 채운 TASK는 코어가 모델 턴 없이 직접 반영합니다. 필요하면 rebase하고 증거 해시를 치환한 뒤 close → ff 머지 → push → 워크트리 정리 순으로 진행합니다. 카드는 질문 대신 `🚚 자동 머지` 알림이 됩니다. 서비스 반영(재시작)은 머지에 포함되지 않습니다.
 
 - 봇이 도는 호스트의 TASK입니다. `dispatchHosts`의 원격 TASK는 설정과 관계없이 늘 오너에게 묻습니다.
-- TASK 저장소의 git 공통 디렉터리(`git rev-parse --git-common-dir`)가 `repos` 항목 하나와 같습니다. 같은 저장소의 다른 워크트리는 맞고, 이름만 비슷한 다른 저장소는 맞지 않습니다.
+- TASK 저장소의 git 공통 디렉터리(`git rev-parse --git-common-dir`)가 `repos` 항목 하나와 같습니다. 같은 저장소의 다른 워크트리는 맞고, 이름만 비슷한 다른 저장소는 아닙니다.
 - 위험등급이 `maxRisk`(기본 `L2`) 이하입니다.
-- 봇이 워크트리에서 직접 다시 돌린 `[check: …]` 검사가 1개 이상이고 모두 통과했습니다.
+- 봇이 워크트리에서 직접 다시 돌린 `[check: …]`가 1개 이상이고 모두 통과했습니다.
 - 무결성 경고와 "같은 커밋 증거" 경고가 없습니다.
 - 봇이 동결(`jabbu-pocket freeze`) 상태가 아닙니다.
 
-하나라도 못 채우면 `머지` 버튼 카드가 `자동 머지 안 함: <이유>` 줄과 함께 올라옵니다. 자동 투입이 실패하면 `⚠️ 자동 머지를 시작하지 못해 직접 정해 주세요.` 줄이 붙은 같은 카드가 올라옵니다. `jabbu-pocket reload`로 바로 켜고 끕니다(재시작 불필요).
+하나라도 못 채우면 `머지` 버튼 카드가 `자동 머지 안 함: <이유>` 줄과 함께 올라오고, 자동 투입이 실패하면 `⚠️ 자동 머지를 시작하지 못해 직접 정해 주세요.` 줄이 붙은 같은 카드가 올라옵니다. `jabbu-pocket reload`로 바로 켜고 끕니다([재시작 없이 설정 반영](#재시작-없이-설정-반영)).
 
 ```json
 "taskAutoLand": { "repos": ["/home/me/work/jabbu", "/home/me/work/home-bot"], "maxRisk": "L2" }
 ```
 
-재실행 검사는 수락기준 끝의 `[check: …]`이고, 명령은 JSON argv로 씁니다.
-
-- `[check: command ["bun","run","check"]]`는 받아들입니다.
-- `[check: bun run check]`는 TASK 등록 때 거부됩니다.
-- 화면·시각 산출물 작업은 수락기준 끝에 `[check: file <캡처 경로>]`나 `[check: command ["bun","run","ui-smoke"]]`를 붙입니다. 호스트가 캡처 증거를 직접 확인하게 하기 위해서입니다.
+재실행 검사는 수락기준 끝의 `[check: …]`이고, 명령은 JSON argv로 씁니다. `[check: command ["bun","run","check"]]`는 받아들이고 `[check: bun run check]`는 TASK 등록 때 거부됩니다. 화면·시각 산출물 작업은 호스트가 캡처 증거를 직접 확인하도록 수락기준 끝에 `[check: file <캡처 경로>]`나 `[check: command ["bun","run","ui-smoke"]]`를 붙입니다.
 
 **코어 반영 절차.** 로컬 `[TASK]`(자동 머지와 Outcome 카드 `머지` 버튼)는 코어가 모델 없이 반영합니다.
 
@@ -1301,16 +1290,13 @@ config `taskAutoLand`를 넣으면 아래 조건을 **모두** 채운 TASK는 �
 
 push가 거부되면 머지·`done`은 그대로 두고 "손으로 push" 경고 카드만 올립니다.
 
-**모델 턴으로 넘기는 경우(handoff).** 판단이 필요한 경우만 스레드에 "머지해"를 넣어 모델 턴으로 넘깁니다(handoff).
+**모델 턴으로 넘기는 경우(handoff).** 판단이 필요한 경우만 봇이 스레드에 "머지해"를 넣어 모델 턴으로 넘깁니다.
 
 - rebase 충돌
 - 짝 없는 증거 해시
 - rebase 뒤 변경 유실
 - worktree에 커밋 안 된 변경(추적 안 된 파일 포함)
-- 실제 라이브 체크아웃일 수 있는 `origin`
-  - `host:path`인데 `.git`으로 끝나지 않는 원격입니다.
-  - 또는 `receive.denyCurrentBranch`가 `ignore`·`updateInstead`인 로컬 체크아웃입니다.
-  - 평범한 로컬 경로·bare 저장소는 해당 없습니다.
+- 실제 라이브 체크아웃일 수 있는 `origin`: `host:path`인데 `.git`으로 끝나지 않는 원격, 또는 `receive.denyCurrentBranch`가 `ignore`·`updateInstead`인 로컬 체크아웃(평범한 로컬 경로·bare 저장소는 해당 없음)
 - 재판정 문제·무결성 경고·판정 오류
 - 검증 뒤 브랜치 이동
 - 원격 호스트 `[TASK]`는 언제나 모델 턴입니다.
@@ -1321,79 +1307,63 @@ push가 거부되면 머지·`done`은 그대로 두고 "손으로 push" 경고 
 
 #### 레인 자동 머지 전 독립 리뷰 (`review`)
 
-`taskAutoLand`에 `review`를 넣으면 작업 레인은 자동 머지 직전에 독립 리뷰를 한 번 받습니다. 기본은 꺼져 있습니다(`review` 없음 = 지금처럼 리뷰 없이 자동 머지).
+`taskAutoLand`에 `review`를 넣으면 작업 레인은 자동 머지 직전에 독립 리뷰를 한 번 받습니다. 기본은 꺼져 있습니다.
 
-로컬 `[TASK]`에는 `review.confident` 밴드(위험등급이 `maxRisk`보다 높고 `confident.maxRisk` 이하)일 때만 적용됩니다.
+로컬 `[TASK]`에는 `review.confident` 밴드(위험등급이 `maxRisk` 초과 `confident.maxRisk` 이하)일 때만 적용됩니다. `maxRisk` 이하 `[TASK]`는 리뷰하지 않습니다.
 
-- 그 `[TASK]`는 Outcome 도달 뒤 브랜치 끝 커밋을 같은 독립 리뷰로 한 번 읽습니다.
-- `CLEAR`(확신도 `minConfidence` 이상) 뒤 `qa`(아래)가 있으면 실행 QA까지 `PASS`여야 코어가 반영합니다.
-- `maxRisk` 이하 `[TASK]`는 리뷰하지 않습니다.
+- 그 `[TASK]`는 Outcome 도달 뒤 브랜치 끝 커밋을 같은 리뷰로 한 번 읽습니다. `CLEAR`(확신도 `minConfidence` 이상) 뒤 `qa`(아래)가 있으면 실행 QA까지 `PASS`여야 코어가 반영합니다.
 
-`taskAutoLand`에 `qa`를 넣으면, 리뷰가 `CLEAR`인 레인·밴드 `[TASK]` 가운데 위험등급이 `minRisk`(기본 `L3`) 이상인 것은 실행 QA를 거칩니다.
+`taskAutoLand`에 `qa`를 넣으면, 리뷰가 `CLEAR`인 레인·밴드 `[TASK]` 중 위험등급이 `minRisk`(기본 `L3`) 이상인 것은 실행 QA를 거칩니다. `qa`가 없으면 QA 없이 동작합니다.
 
-- 분리된 worktree(클레임 커밋을 detached로 복사)에서 `omp -p --model <model>`가 `--config <overlay>`로 한 번 실행됩니다.
-- 그 커밋의 `PASS` 영수증이 있어야 묻지 않고 머지합니다.
-- `overlay`는 존재하는 절대경로 파일이어야 합니다.
-- `model`은 `cursor/`로 시작할 수 없습니다.
-- `timeoutMs`는 기본 600000, 최대 1800000입니다.
+- 분리된 worktree(클레임 커밋을 detached로 복사)에서 `omp -p --model <model>`가 `--config <overlay>`로 한 번 실행됩니다. 그 커밋의 `PASS` 영수증이 있어야 묻지 않고 머지합니다.
+- `overlay`는 존재하는 절대경로 파일이어야 합니다. `model`·`timeoutMs` 제약은 `review`와 같습니다(아래).
 - `FAIL`·시간 초과는 `자동 머지 안 함` 카드로 갑니다.
-- `qa`가 없으면 QA 없이 지금처럼 동작합니다.
-- 주의: `qa.overlay`가 다른 설치본 홈의 파일을 가리키면 그 홈이 옮겨지거나 지워질 때 이쪽 config 로드·apply가 함께 막힙니다(`config_invalid field=taskAutoLand.qa.overlay`).
+- 주의: `qa.overlay`가 다른 설치본 홈의 파일을 가리키면 그 홈이 옮겨지거나 지워지면 이쪽 config 로드·apply도 막힙니다(`config_invalid field=taskAutoLand.qa.overlay`).
 
 ```json
 "taskAutoLand": { "repos": ["/home/me/work/jabbu"], "maxRisk": "L2", "review": { "model": "anthropic/claude-sonnet-5-5:medium", "timeoutMs": 600000 } }
 ```
 
-- `model`(필수, 빈 문자열 불가, `cursor/`로 시작하면 거부)은 `omp --model`에 그대로 넘어갑니다. 마지막 줄 `VERDICT:` 형식을 잘 지키는 모델을 고르세요(예시는 sonnet).
-- `timeoutMs`는 양의 정수이고, 기본 600000(10분), 최대 1800000입니다.
-- `review`의 다른 키는 거부됩니다.
-- 다른 자동 머지 조건을 모두 채운 레인이 닫히면, 코어가 클레임 커밋에 고정한 새 `omp -p`(읽기 전용 도구 `read,grep,glob`, 아래 격리 적용)를 띄웁니다.
-  - 리뷰어는 스펙(레인 제목·브리프·수락기준) → 기준 브랜치와의 merge-base부터 클레임 커밋까지의 diff → 봇이 다시 돌린 `[check:]` 결과 순으로 읽습니다. 레인의 보고는 마지막에 대조만 합니다.
+- `model`(필수, 빈 문자열 불가, `cursor/`로 시작하면 거부)은 `omp --model`에 그대로 넘어갑니다. 마지막 줄 `VERDICT:` 형식을 잘 지키는 모델을 고르세요.
+- `timeoutMs`는 양의 정수이고, 기본 600000(10분), 최대 1800000입니다. `review`의 다른 키는 거부됩니다.
+- 다른 자동 머지 조건을 모두 채운 레인이 닫히면 코어가 클레임 커밋에 고정한 새 `omp -p`(읽기 전용 도구 `read,grep,glob`, 아래 격리 적용)를 띄웁니다.
+  - 리뷰어는 스펙(레인 제목·브리프·수락기준) → 기준 브랜치와의 merge-base부터 클레임 커밋까지의 diff → 봇이 다시 돌린 `[check:]` 결과 순으로 읽고, 레인의 보고는 마지막에 대조만 합니다.
   - 리뷰는 데몬 전체에서 한 번에 하나씩 백그라운드로 돕니다.
 - 마지막 줄이 `VERDICT: CLEAR`면 그 커밋의 영수증이 레인에 남고, `🚚 자동 머지` 카드에 `🔎 독립 리뷰 CLEAR · <모델>` 줄이 붙어 머지됩니다.
   - `VERDICT: BLOCK`이면 `자동 머지 안 함: 독립 리뷰 BLOCK`과 리뷰 지적 인용이 붙은 버튼 카드가 올라옵니다.
   - 시간 초과·종료 코드 오류·VERDICT 줄 없음/여러 줄이면 `독립 리뷰 확인 불가(<이유>)` 카드가 올라옵니다.
 - 리뷰어는 `VERDICT` 줄 바로 위에 `CONFIDENCE: <0~1>`(판정이 맞을 확률) 한 줄을 씁니다.
-  - 형식이 맞는 한 줄일 때만 영수증에 남고, 카드·이벤트에 소수 둘째 자리로 붙습니다(`🔎 독립 리뷰 CLEAR 0.92 · <모델>`).
-  - 없거나 형식이 틀려도 판정은 그대로 유효합니다.
-  - 리뷰어는 `--model`로 준 모델로만 답합니다(overlay가 `retry.modelFallback: false`로 omp 모델 폴백을 끔).
-- **확신도 자동 머지(`review.confident`)**: `"review": { "model": "…", "confident": { "maxRisk": "L3", "minConfidence": 0.85 } }`처럼 넣으면 다음과 같이 동작합니다.
-  - 위험등급을 **명시한** 레인 가운데 `maxRisk`보다 높고 `confident.maxRisk` 이하인 레인도 리뷰를 받습니다.
-  - 리뷰가 `CLEAR`이면서 확신도가 `minConfidence` 이상이면 묻지 않고 머지합니다.
+  - 형식이 맞는 한 줄만 영수증에 남고 카드·이벤트에 소수 둘째 자리로 붙습니다(`🔎 독립 리뷰 CLEAR 0.92 · <모델>`).
+  - 없거나 형식이 틀려도 판정은 그대로 유효합니다. 리뷰어는 `--model`로 준 모델로만 답합니다(overlay가 `retry.modelFallback: false`로 omp 모델 폴백을 끔).
+- **확신도 자동 머지(`review.confident`)**: `"review": { "model": "…", "confident": { "maxRisk": "L3", "minConfidence": 0.85 } }`처럼 넣습니다.
+  - 위험등급을 **명시한** 레인 중 `maxRisk` 초과 `confident.maxRisk` 이하인 레인도 리뷰를 받고, `CLEAR`에 확신도가 `minConfidence` 이상이면 묻지 않고 머지합니다.
   - 확신도가 없거나 낮으면 `독립 리뷰 CLEAR(확신도 0.80 < 0.85, 위험 L3)` 사유의 버튼 카드가 올라옵니다.
-  - `confident.maxRisk`는 `maxRisk`보다 높아야 합니다.
-  - `minConfidence`는 0보다 크고 1 이하인 수입니다.
-  - 등급을 붙이지 않고 연 레인(`L3`로 취급)과 `confident.maxRisk`보다 높은 레인은 리뷰 없이 위험 사유만 단 버튼 카드로 갑니다.
+  - `confident.maxRisk`는 `maxRisk`보다 높아야 하고, `minConfidence`는 0보다 크고 1 이하인 수입니다.
+  - 등급 없이 연 레인(`L3`로 취급)과 `confident.maxRisk`보다 높은 레인은 리뷰 없이 위험 사유만 단 버튼 카드로 갑니다.
   - 켜는 순서: 먼저 `review`만 켜서 2주 동안 카드의 확신도 분포를 본 뒤 `confident`를 더하세요.
-- 오너가 누르는 `머지`·"머지해"는 리뷰 결과와 관계없이 그대로 머지합니다(오너가 리뷰어입니다). 지적을 고치게 하려면 `!reopen <지시>`를 쓰세요. 다시 클레임하면 새 커밋을 다시 리뷰합니다.
-- 같은 커밋은 재시작 뒤에도 다시 리뷰하지 않습니다. 리뷰 도중 데몬이 멈추면 영수증 없이 끝나고 다음 기동 뒤 다시 돕니다.
-- 리뷰한 diff는 `<jabbu home>/reviews/<레인 ID>-<커밋 12자>.diff`(0600)에 남고, 레인이 머지·폐기·`!reopen`되면 지워집니다.
+- 오너가 누르는 `머지`·"머지해"는 리뷰 결과와 관계없이 머지합니다. 지적을 고치게 하려면 `!reopen <지시>`를 쓰세요. 다시 클레임하면 새 커밋을 리뷰합니다.
+- 같은 커밋은 재시작 뒤에도 다시 리뷰하지 않습니다. 리뷰 도중 데몬이 멈추면 영수증 없이 끝나고 다음 기동 뒤 다시 돕니다. 리뷰한 diff는 `<jabbu home>/reviews/<레인 ID>-<커밋 12자>.diff`(0600)에 남고, 레인이 머지·폐기·`!reopen`되면 지워집니다.
 - 리뷰어 격리: 리뷰어는 레인 worktree가 아니라 빈 임시 디렉터리(`reviews/<레인 ID>-<커밋 12자>.cwd/`, 0700)에서 돕니다.
-  - `--config <overlay>`(`.omp.yml`, 0600)를 받습니다. 디스커버리 공급자 전부 끔·프로젝트 MCP 끔·autolearn 끔·memory off입니다.
-  - `--no-extensions --no-skills --no-rules --no-context-files`도 받습니다.
-  - 그래서 worktree의 `.omp/extensions`·`.mcp.json`·`AGENTS.md`·`SYSTEM.md`·`.env`는 리뷰어의 설정·확장·지시·환경이 되지 않습니다. worktree 파일은 절대경로 read·grep·glob으로만 읽힙니다.
+  - `--config <overlay>`(`.omp.yml`, 0600)를 받습니다. 디스커버리 공급자 전부 끔·프로젝트 MCP 끔·autolearn 끔·memory off입니다. `--no-extensions --no-skills --no-rules --no-context-files`도 받습니다.
+  - 그래서 worktree의 `.omp/extensions`·`.mcp.json`·`AGENTS.md`·`SYSTEM.md`·`.env`는 리뷰어의 설정·확장·지시·환경이 되지 않고, worktree 파일은 절대경로 read·grep·glob으로만 읽힙니다.
   - overlay와 빈 디렉터리는 리뷰가 어떻게 끝나든 지워집니다.
-- 남는 한계: 목표는 레인 파일이 리뷰어의 설정·확장·지시·환경이 되는 경로를 막는 것입니다.
-  - 리뷰어가 `read`로 worktree 밖 시스템 파일(데몬 OS 사용자가 읽을 수 있는 모든 파일)을 조회하는 위험은 완전히 막히지 않습니다. OS 수준 샌드박스가 아니기 때문입니다.
-  - `[check:]`는 원래 레인 코드를 데몬 권한으로 실행합니다.
+- 남는 한계: 위 격리의 목표는 그 경로를 막는 것입니다.
+  - 리뷰어가 `read`로 worktree 밖 시스템 파일(데몬 OS 사용자가 읽을 수 있는 모든 파일)을 조회하는 위험은 완전히 막히지 않습니다. OS 수준 샌드박스가 아니기 때문입니다. `[check:]`는 원래 레인 코드를 데몬 권한으로 실행합니다.
 
 ### PR 자동 인테이크 (`pr-intake`)
 
 `jabbu-pocket pr-intake`는 설치본 저장소의 열린 PR을 리뷰→수정→머지 순으로 한 번 훑는 인테이크 상태머신입니다.
 
-- draft와 필수 체크가 진행 중인 PR은 대상에서 제외합니다(skipped).
+- draft와 필수 체크가 진행 중인 PR은 제외합니다(skipped).
 - CI 미통과·머지 충돌·수정 라운드 상한(기본 2회) 초과는 사유와 함께 blocked로 기록합니다.
 - 미해결 리뷰가 있으면 사유를 PR 코멘트로 세탁해 올리고 수정을 기다립니다. 비신뢰 GitHub 텍스트는 1줄로 평탄해 인용 펜스로 감쌉니다.
 - 머지는 autoMerge 정책과 필수 체크 통과, 미해결 리뷰 0건을 모두 채웠을 때만 합니다.
 
-실행 방식은 다음과 같습니다.
-
-- 기본은 dry-run입니다. 아무것도 호출하지 않고 PR마다 판정 줄(`pr-intake pr=<번호> state=<상태> action=<동작> reason=<사유>`)과 요약(`pr_intake_done …`)만 출력합니다.
-  - `--apply`는 상태 파일(`<home>/pr-intake-records.json`)에 전이를 저장하고, 리뷰 코멘트·머지 호출을 실제로 합니다.
-- 상태는 PR마다 head SHA·리뷰 커서(마지막 스레드 코멘트 id)를 기억해, 같은 head와 리뷰 커서를 다시 알려 주는 중복 처리를 막습니다.
+- 기본은 dry-run입니다. 아무것도 호출하지 않고 PR마다 판정 줄(`pr-intake pr=<번호> state=<상태> action=<동작> reason=<사유>`)과 요약(`pr_intake_done …`)만 출력합니다. `--apply`는 상태 파일(`<home>/pr-intake-records.json`)에 전이를 저장하고 리뷰 코멘트·머지 호출을 실제로 합니다.
+- 상태는 PR마다 head SHA·리뷰 커서(마지막 스레드 코멘트 id)를 기억해, 같은 head·리뷰 커서의 중복 처리를 막습니다.
 - `--repo <owner/name>`(기본은 origin 원격)과 `--limit <n>`(기본 50)을 받습니다.
-  - 수정 커밋을 스스로 만들지는 않습니다(`ports` 주입으로 확장). 그래서 기본 포트에서 미해결 리뷰가 남은 PR은 코멘트를 달지 않고 사유와 함께 blocked로 정지합니다.
-  - 머지는 `mergeStateStatus`가 `CLEAN`일 때만 시도합니다. `UNKNOWN`이면 이번 스윕을 건너뛰어 다음 스윕에서 다시 봅니다.
+- 수정 커밋을 스스로 만들지는 않습니다(`ports` 주입으로 확장). 그래서 기본 포트에서 미해결 리뷰가 남은 PR은 코멘트 없이 사유와 함께 blocked로 정지합니다.
+- 머지는 `mergeStateStatus`가 `CLEAN`일 때만 시도합니다. `UNKNOWN`이면 이번 스윕을 건너뛰고 다음 스윕에서 다시 봅니다.
 
 ### 작업 레인
 
