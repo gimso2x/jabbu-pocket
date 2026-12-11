@@ -2378,26 +2378,102 @@ bun src/main.ts apply --detach --merged-at <ISO> --report-origin discord/dm/<DM 
 
 순서와 판정:
 
-1. **사전 검증** — 이 체크아웃의 현재 브랜치가 `main`이고 `HEAD == main`, `git status --porcelain -- src`가 비어 있고, `systemctl --user is-active <유닛>`(4단계)이 0이어야 하고(user bus 없음 포함), `bun`을 찾을 수 있어야 합니다(프로세스 PATH 앞에 `~/.local/bin`, `~/.bun/bin`을 붙이므로 systemd user PATH에서도 찾습니다). 하나라도 어긋나면 아무것도 바꾸지 않고 SKIP(종료 코드 3)입니다. `--merged-at`을 주면 데몬 `ActiveEnterTimestamp`가 그보다 뒤일 때 이미 반영된 것으로 보고 성공(0)으로 끝납니다.
-2. **백업** — `jabbu-pocket backup`과 같은 스냅샷에 더해 `config.json`을 `config.json.bak-<stamp>-apply`(0600)로 복사해 영수증용 기록으로 남깁니다(롤백 대상은 아님). 이어서 방금 만든 DB 스냅샷 사본을 임시 디렉터리에서 이 코드로 한 번 열어 봅니다(스키마 이행 포함). 열지 못하면 `this code cannot open the ledger snapshot: …`으로 이 단계에서 실패(1)하고 drain·재시작을 하지 않습니다(옛 데몬은 그대로 돕니다). config가 가장 최근 `*-apply` 사본과 바이트까지 같으면 새로 만들지 않고 그 사본 경로를 영수증 `configBackup`에 적으며, 새로 만들었으면 `*-apply` 사본을 최신 10개만 남깁니다(손으로 만든 다른 `bak` 이름은 건드리지 않음). 손으로 만든 `config.json.bak-<라벨>` 사본은 보존 규칙이 없어 루트에 계속 쌓이므로, 주기적으로 `archive/<날짜>-hygiene/` 같은 곳에 MANIFEST(라벨·날짜·이유)와 함께 옮겨 정리하세요.
-3. **drain** — `drain --wait`와 같은 경로(`--timeout` 분, 기본 60). `--cut-after <분>`(기본 5)까지 턴이 남아 있으면 끊고 그대로 재시작하며, 끊긴 턴은 `<홈>/restart-cut.json`에 남겨 새 프로세스가 한 번씩 이어 갑니다. `--cut-after 0`이면 끊지 않으므로 시간 초과·소켓 불통은 재시작하지 않고 실패(1)로 끝나며, 시간 초과는 drain을 풀고 끝납니다.
-   - **3b. 의존성** — 재시작 전에 `package.json`·`bun.lock`의 sha256을 설치 마커 `node_modules/.jabbu-deps`와 비교해, 다르거나 마커가 없으면 마커를 지우고 `bun install --frozen-lockfile`(5분 상한)을 돌린 뒤 성공했을 때만 마커를 새로 씁니다(같은 체크아웃의 설치본끼리는 `<git dir>/jabbu-install.lock`으로 한 번에 하나, 먼저 끝난 설치본이 설치했으면 건너뜀). 설치했거나 실패했을 때만 영수증 `deps` 단계가 남고, 실패하면 drain을 풀고 재시작 없이 실패(1)로 끝나며 출력 끝 20줄과 손으로 할 명령을 남깁니다.
-4. **재시작** — `systemctl --user restart <유닛>`. 유닛은 활성 `jabbu*.service` 중 ExecStart가 이 체크아웃의 `src/main.ts daemon`이고 `JABBU_HOME`(없으면 `~/.jabbu`)이 이 홈인 것입니다(못 찾으면 `jabbu`). 1단계의 `is-active` 검사도 같은 유닛을 봅니다.
-5. **준비 대기** — 최대 2분 동안 IPC `status`가 응답하고 `jabbu.lock`의 `startedAt`이 재시작 요청 시각보다 뒤인 새 프로세스일 때만 통과합니다(옛 데몬이 계속 응답하는 경우는 통과하지 않음).
-6. **기록** — `collectGates` 결과와 `doctor` 요약을 영수증에 적습니다. 열린 게이트·doctor 실패는 보고만 하며 반영을 되돌리지 않습니다.
-7. **실패 시 롤백** — 재시작 단계 이후 실패하면 `config.json.last-good`(데몬이 부팅해 `daemon_ready`를 찍은 직후, 재시작 필요 필드 없이 `reload`가 전부 적용된 직후, apply가 새 데몬 준비를 확인한 뒤에 원자적으로 남기는 0600 사본. 데몬은 자신이 검증한 내용만 기록합니다. 부팅 때는 `loadConfig` 직전에 읽은 텍스트를 기준으로 삼아, 그사이 파일이 바뀌었거나(`config_changed_since_boot`) 그 텍스트를 읽지 못했거나(`config_unreadable`) `restart_required`가 있으면 `last_good_config_skipped`만 남깁니다)에서 `config.json`을 복원하고 한 번 더 재시작합니다. last-good이 없으면 "복원할 정상 config 없음"을 영수증에 적고 config는 건드리지 않습니다. 새 데몬을 확인하지 못한 채 끝나는 경로(재시작 실패·롤백 재시작 실패)에서는 IPC `drain_cancel`을 시도하고 결과를 영수증에 남깁니다. 롤백 재시작이 성공하면 코드는 그대로 두고, 영수증에 되돌릴 기준(`head.last-good`이 있으면 그 커밋, 없으면 reflog `HEAD@{1}`)과 되돌리기 명령(`git diff --cached --quiet && git read-tree -m -u HEAD <이전> && git commit` — merge 커밋이 있어도 트리째 복원하되 무관한 로컬 수정·미추적 파일은 보존하고, staged 변경이 있으면 실행하지 않음)을 적습니다. **롤백 재시작도 실패하면 코드를 한 번 되돌립니다**(`code_rollback` 단계): `<홈>/head.last-good`(6단계까지 통과하고 doctor 종료 코드 0, `omp_runtime`·`turns_failing` 게이트가 닫힌 apply만 재시작 때 로드한 커밋을 원자적으로 쓰는 0600 파일, 데몬 기동 때는 쓰지 않음)이 있고, 지금 HEAD와 다르고 그 조상이며, 브랜치가 `main`이고 staged 변경·추적 파일 미커밋 변경(루트 포함)이 없을 때만 config `apply.codeRollback`대로 되돌립니다. 기본 `detach`는 main을 건드리지 않고 `<git dir>/jabbu-code-rollback.json`(journal `{lastGood, head, stamp, home}`, `git rev-parse --absolute-git-dir` 아래라 같은 체크아웃의 모든 홈이 봄)을 먼저 쓴 뒤 `git checkout --detach <last-good>`을 합니다(checkout이 실패하면 journal을 지우고 drain을 풀고 끝나며 `autoland.hold`는 쓰지 않음). `off`는 되돌리지 않고 아래 `code rollback skipped: apply.codeRollback=off`와 되돌리기 명령만 남깁니다. `push`는 위 명령과 같은 방식으로 `revert(apply): <stamp> 기동 실패로 <last-good 7자> 트리로 복원` 커밋(본문에 되돌린 범위와 영수증 경로)을 main에 만들고 `git push origin main`을 한 번 합니다(push 실패는 기록만 하고 계속). 되돌린 트리의 의존성이 설치 마커와 다르면 3b단계와 같은 `bun install --frozen-lockfile`을 돌리고, 실패하면 재시작하지 않고 drain을 풀고 출력 끝 20줄과 손으로 할 명령을 남깁니다. 그다음 한 번 더 재시작해 준비·채팅 연결을 확인하고, 성공하면 8단계처럼 다른 설치본도 되돌린 코드로 재시작합니다(다른 설치본의 apply는 코드를 되돌리지 않음). 조건이 하나라도 안 맞으면 롤백 단계 detail에 `code rollback skipped: <이유>`를 남기고 코드는 그대로입니다. 코드를 되돌린 뒤에도 뜨지 않으면 두 번째 롤백 없이 drain을 풀고 끝냅니다. 코드를 되돌리면 `<홈>/autoland.hold`(사유·시각)가 생겨 `[TASK]`·작업 레인 자동 머지가 건너뛰고(`task_autoland_held` 로그, 카드에 `자동 머지 안 함: autoland.hold: …`), 오너의 `머지해`·`머지`는 막지 않으며, 다음에 성공한 apply가 지웁니다. 보고 inject에는 `코드 롤백함: main에 revert 커밋 <sha>, 원인 수정 뒤 다시 머지`(`detach`면 `코드 롤백함: <sha>로 detached checkout(main 그대로)…`)가 붙습니다. `--no-code-rollback`이면 설정과 상관없이 코드 롤백을 하지 않습니다(`off`와 같음). 어느 경우든 종료 코드는 1이고, 영수증 `codeRollback`과 `preflight` 단계 detail(`codeRollback=<방식>`)에 이 apply가 쓴 방식이 남습니다.
-   - **journal이 있을 때의 사전 검증** — HEAD가 detached이고 journal의 `lastGood`이면 통과합니다(다른 설치본·재시도 포함). 이렇게 detached로 통과한 apply는 `head.last-good`을 쓰지 않고 journal과 `autoland.hold`도 지우지 않습니다. 브랜치가 `main`이고 HEAD가 journal의 `head`(원인 커밋) 그대로면 `원인 커밋 <7자>가 아직 HEAD`(고친 커밋을 받은 뒤 apply, 환경만 고쳤으면 `apply --clear-rollback`)으로 SKIP(3)이고, main이 원인 커밋을 지나 있으면 정상 apply 뒤 `last_good` 단계에서 journal과 hold를 지웁니다. 그 밖의 HEAD(다른 브랜치, 다른 detached 커밋)는 추측하지 않고 SKIP합니다. `--clear-rollback`은 journal을 먼저 지우고 보통 검사를 돕니다. journal이 있는 동안 `jabbu-pocket doctor`는 `warn code rollback: <last-good 7자>로 되돌린 상태(원인 <7자>, apply <stamp>), 복귀: …`를 냅니다.
-   - **`--allow-detached`** — journal 없이 사람이 고른 detached 커밋을 그대로 반영합니다(손 롤백). 다른 설치본에도 넘어가며, `head.last-good`을 쓰지 않고 `autoland.hold`도 지우지 않습니다.
-   - **7b. 현황판** — 성공(6단계 기록 뒤)과 이미 반영(1단계 판정 직후) 모두, 활성 `jabbu*.service` 중 ExecStart가 이 체크아웃의 `src/main.ts dashboard`이고 `JABBU_HOME`(없으면 `~/.jabbu`)이 이 홈인 현황판 유닛이 데몬보다 먼저 떠 있었으면 `systemctl --user restart <그 유닛>`으로 다시 띄웁니다. 현황판은 따로 도는 프로세스라 데몬만 재시작하면 옛 코드(예: 그 뒤 머지된 게이트)를 계속 그리기 때문입니다. 결과는 영수증 `dashboard` 단계에 `restarted <유닛>`·`skipped: <이유>`(현황판 없음, `dashboard newer` 등)·`failed: <이유>`로 남고, 재시작이 실패해도 apply의 상태와 종료 코드는 바뀌지 않습니다. 기다린 apply의 영수증을 그대로 쓰는 `prior_apply` 경로는 앞선 apply가 이미 했으므로 하지 않습니다.
-8. **다른 설치본** — 이 설치본이 성공(이미 반영 포함)으로 끝나면, 같은 체크아웃으로 도는 다른 활성 설치본(`units render --instance`로 만든 `jabbu-<이름>`)마다 1~7단계를 그 홈·유닛으로 차례로 돌립니다(같은 `--timeout`·`--merged-at`·stamp, 보고 inject 없음, 영수증은 각 홈의 `logs/`). 결과는 이 영수증의 `peers` 단계에 `<유닛>=<상태>(<영수증>)`로 적히고, 하나라도 성공·이미 반영이 아니면 전체가 실패(1)입니다. 이 설치본이 SKIP·실패면 다른 설치본은 건드리지 않습니다.
-9. **영수증** — `~/.jabbu/logs/apply-<stamp>.json`에 단계별 `name`·`ok`·`detail`·`ms`, 게이트·doctor 요약, 이전 HEAD, 백업 경로를 남깁니다(0600). 영수증에는 보존 규칙이 없어 계속 쌓이므로, 최근 N개(예: 30개)만 남기고 주기적으로 지우는 위생 정리를 권합니다. `--report-origin`(+`--report-thread`)을 주면 — origin은 `discord/ch/<ID>`·`discord/dm/<ID>`(스레드 origin은 안 됨), 스레드는 메시지 ID(17~20자리 snowflake) — 성공·실패·SKIP 모두 데몬 IPC `notify`로 결과 한 줄(`✅ 재시작 완료 · <head 7자리> · gates 이상 없음` 또는 `⚠️ 재시작 <상태> · <실패 단계: 이유>`, 영수증 경로 포함)을 봇 글로 그 스레드에 남깁니다. 모델 턴은 열지 않습니다. 반영이 실패했으면(`ok`·`already_applied`가 아님) 그 줄을 올린 뒤 `[자동 후속] apply 결과 … 영수증 경로`를 그 스레드에 오너 메시지로 넣어 원인을 읽는 턴을 하나 엽니다(결과 줄이 실패해도 넣습니다). 두 요청의 결과는 영수증 `report`에 함께 기록합니다(실패해도 종료 코드는 바뀌지 않음). 데몬 소켓이 연결을 받지 않으면(`Failed to connect`·ECONNREFUSED·ENOENT — 다른 apply나 수동 재시작으로 잠깐 내려간 때) 요청마다 5초 간격으로 최대 6번까지 시도하고, 데몬이 응답한 거절(`ok:false`)은 다시 시도하지 않습니다(`notify`는 같은 stamp를 한 번만 올립니다). `report.detail`에 시도 횟수(`attempts=N`)가 적힙니다. `--report-plain`을 함께 주면(`!restart`가 씀) 실패해도 턴을 열지 않고 결과 줄만 남깁니다(모델이 죽었을 때도 보고가 옵니다).
+1. **사전 검증** — 아래 조건을 모두 만족해야 진행합니다.
+   - 이 체크아웃의 현재 브랜치가 `main`이고 `HEAD == main`입니다.
+   - `git status --porcelain -- src`가 비어 있습니다.
+   - `systemctl --user is-active <유닛>`(4단계)이 0이어야 합니다. user bus가 없는 경우도 어긋난 것으로 봅니다.
+   - `bun`을 찾을 수 있습니다. 프로세스 PATH 앞에 `~/.local/bin`, `~/.bun/bin`을 붙이므로 systemd user PATH에서도 찾습니다.
 
-- **한 번에 하나** — 같은 홈의 apply는 `<홈>/apply.lock`(`{pid, stamp, startedAt}`, 다 쓴 임시 파일을 `link`로 걸어 반쯤 쓴 락이 없음)을 잡고 1단계부터 돕니다. 다른 apply가 쥐고 있으면 `wait_apply` 단계로 기다리며 그동안 drain·재시작을 하지 않습니다(상한 `--timeout` 분 + 2분, 넘기면 아무것도 바꾸지 않고 `failed` `apply <stamp> still running after N min`). 락을 얻으면 1단계를 돈 뒤 기다린 apply의 영수증을 보고(`prior_apply` 단계), 그 영수증이 끝나 있고 상태가 성공·이미 반영이며 `head`가 지금 HEAD와 같으면 재시작·다른 설치본 없이 `already_applied`(`applied by apply-<stamp>`)로 끝냅니다. 그 apply가 실패(다른 설치본 실패 포함)했거나 HEAD가 다르거나 영수증을 읽지 못하면 2단계부터 전부 다시 돕니다. 락 주인 프로세스가 죽었거나 JSON이 깨진 락은 기다리지 않고 회수합니다(`stale lock <stamp> taken over`, 동시에 회수해도 주인은 하나). 락은 마지막 영수증(보고 inject 결과 포함)을 쓴 뒤에 풀므로, 기다리던 apply는 늘 완결된 영수증을 읽습니다. 다른 설치본은 각자 홈의 락을 씁니다.
+   하나라도 어긋나면 아무것도 바꾸지 않고 SKIP(종료 코드 3)입니다. `--merged-at`을 주면 데몬 `ActiveEnterTimestamp`가 그보다 뒤일 때 이미 반영된 것으로 보고 성공(0)으로 끝납니다.
+2. **백업** — `jabbu-pocket backup`과 같은 스냅샷에 더해 `config.json`을 `config.json.bak-<stamp>-apply`(0600)로 복사해 영수증용 기록으로 남깁니다(롤백 대상은 아님).
+   - 방금 만든 DB 스냅샷 사본을 임시 디렉터리에서 이 코드로 한 번 열어 봅니다(스키마 이행 포함). 열지 못하면 `this code cannot open the ledger snapshot: …`으로 이 단계에서 실패(1)하고 drain·재시작을 하지 않습니다(옛 데몬은 그대로 돕니다).
+   - config가 가장 최근 `*-apply` 사본과 바이트까지 같으면 새로 만들지 않고 그 사본 경로를 영수증 `configBackup`에 적습니다. 새로 만들었으면 `*-apply` 사본을 최신 10개만 남깁니다(손으로 만든 다른 `bak` 이름은 건드리지 않음).
+   - 손으로 만든 `config.json.bak-<라벨>` 사본은 보존 규칙이 없어 루트에 계속 쌓입니다. 주기적으로 `archive/<날짜>-hygiene/` 같은 곳에 MANIFEST(라벨·날짜·이유)와 함께 옮겨 정리하세요.
+3. **drain** — `drain --wait`와 같은 경로입니다(`--timeout` 분, 기본 60).
+   - `--cut-after <분>`(기본 5)까지 턴이 남아 있으면 끊고 그대로 재시작합니다. 끊긴 턴은 `<홈>/restart-cut.json`에 남겨 새 프로세스가 한 번씩 이어 갑니다.
+   - `--cut-after 0`이면 끊지 않으므로 시간 초과·소켓 불통은 재시작하지 않고 실패(1)로 끝납니다. 시간 초과는 drain을 풀고 끝납니다.
+   - **3b. 의존성** — 재시작 전에 `package.json`·`bun.lock`의 sha256을 설치 마커 `node_modules/.jabbu-deps`와 비교합니다.
+     - 다르거나 마커가 없으면 마커를 지우고 `bun install --frozen-lockfile`(5분 상한)을 돌린 뒤, 성공했을 때만 마커를 새로 씁니다.
+     - 같은 체크아웃의 설치본끼리는 `<git dir>/jabbu-install.lock`으로 한 번에 하나만 설치합니다. 먼저 끝난 설치본이 설치했으면 건너뜁니다.
+     - 설치했거나 실패했을 때만 영수증 `deps` 단계가 남습니다.
+     - 실패하면 drain을 풀고 재시작 없이 실패(1)로 끝나며, 출력 끝 20줄과 손으로 할 명령을 남깁니다.
+4. **재시작** — `systemctl --user restart <유닛>`입니다. 유닛은 활성 `jabbu*.service` 중 ExecStart가 이 체크아웃의 `src/main.ts daemon`이고 `JABBU_HOME`(없으면 `~/.jabbu`)이 이 홈인 것입니다(못 찾으면 `jabbu`). 1단계의 `is-active` 검사도 같은 유닛을 봅니다.
+5. **준비 대기** — 최대 2분 동안 기다립니다. IPC `status`가 응답하고 `jabbu.lock`의 `startedAt`이 재시작 요청 시각보다 뒤인 새 프로세스일 때만 통과합니다(옛 데몬이 계속 응답하는 경우는 통과하지 않음).
+6. **기록** — `collectGates` 결과와 `doctor` 요약을 영수증에 적습니다. 열린 게이트·doctor 실패는 보고만 하며 반영을 되돌리지 않습니다.
+7. **실패 시 롤백** — 재시작 단계 이후 실패하면 `config.json.last-good`에서 `config.json`을 복원하고 한 번 더 재시작합니다.
+   - `config.json.last-good`은 0600 사본으로, 아래 세 시점에 원자적으로 남깁니다.
+     - 데몬이 부팅해 `daemon_ready`를 찍은 직후
+     - 재시작 필요 필드 없이 `reload`가 전부 적용된 직후
+     - apply가 새 데몬 준비를 확인한 뒤
+
+     데몬은 자신이 검증한 내용만 기록합니다. 부팅 때는 `loadConfig` 직전에 읽은 텍스트를 기준으로 삼아, 아래 경우에는 `last_good_config_skipped`만 남깁니다.
+     - 그사이 파일이 바뀌었을 때(`config_changed_since_boot`)
+     - 그 텍스트를 읽지 못했을 때(`config_unreadable`)
+     - `restart_required`가 있을 때
+   - last-good이 없으면 "복원할 정상 config 없음"을 영수증에 적고 config는 건드리지 않습니다.
+   - 새 데몬을 확인하지 못한 채 끝나는 경로(재시작 실패·롤백 재시작 실패)에서는 IPC `drain_cancel`을 시도하고 결과를 영수증에 남깁니다.
+   - 롤백 재시작이 성공하면 코드는 그대로 두고, 영수증에 되돌릴 기준과 되돌리기 명령을 적습니다.
+     - 되돌릴 기준은 `head.last-good`이 있으면 그 커밋, 없으면 reflog `HEAD@{1}`입니다.
+     - 되돌리기 명령은 `git diff --cached --quiet && git read-tree -m -u HEAD <이전> && git commit`입니다. merge 커밋이 있어도 트리째 복원하되 무관한 로컬 수정·미추적 파일은 보존하고, staged 변경이 있으면 실행하지 않습니다.
+   - **롤백 재시작도 실패하면 코드를 한 번 되돌립니다**(`code_rollback` 단계). 조건은 다음과 같습니다.
+     - `<홈>/head.last-good`이 있습니다. 이 파일은 6단계까지 통과하고 doctor 종료 코드 0, `omp_runtime`·`turns_failing` 게이트가 닫힌 apply만 재시작 때 로드한 커밋을 원자적으로 쓰는 0600 파일입니다(데몬 기동 때는 쓰지 않음).
+     - 그 커밋이 지금 HEAD와 다르고 그 조상입니다.
+     - 브랜치가 `main`이고 staged 변경·추적 파일 미커밋 변경(루트 포함)이 없습니다.
+
+     조건을 모두 만족할 때만 config `apply.codeRollback`대로 되돌립니다. 조건이 하나라도 안 맞으면 롤백 단계 detail에 `code rollback skipped: <이유>`를 남기고 코드는 그대로입니다.
+     - 기본 `detach`: main을 건드리지 않습니다. `<git dir>/jabbu-code-rollback.json`(journal `{lastGood, head, stamp, home}`, `git rev-parse --absolute-git-dir` 아래라 같은 체크아웃의 모든 홈이 봄)을 먼저 쓴 뒤 `git checkout --detach <last-good>`을 합니다. checkout이 실패하면 journal을 지우고 drain을 풀고 끝나며 `autoland.hold`는 쓰지 않습니다.
+     - `off`: 되돌리지 않고, 위 `code rollback skipped: <이유>` 형식의 `code rollback skipped: apply.codeRollback=off` 한 줄과 되돌리기 명령만 남깁니다.
+     - `push`: 위 되돌리기 명령(`git read-tree …`)과 같은 방식으로 `revert(apply): <stamp> 기동 실패로 <last-good 7자> 트리로 복원` 커밋(본문에 되돌린 범위와 영수증 경로)을 main에 만들고 `git push origin main`을 한 번 합니다(push 실패는 기록만 하고 계속).
+   - 코드를 되돌린 뒤의 흐름은 다음과 같습니다.
+     - 되돌린 트리의 의존성이 설치 마커와 다르면 3b단계와 같은 `bun install --frozen-lockfile`을 돌립니다. 실패하면 재시작하지 않고 drain을 풀고 출력 끝 20줄과 손으로 할 명령을 남깁니다.
+     - 그다음 한 번 더 재시작해 준비·채팅 연결을 확인합니다. 성공하면 8단계처럼 다른 설치본도 되돌린 코드로 재시작합니다(다른 설치본의 apply는 코드를 되돌리지 않음).
+     - 코드를 되돌린 뒤에도 뜨지 않으면 두 번째 롤백 없이 drain을 풀고 끝냅니다.
+   - 코드를 되돌리면 `<홈>/autoland.hold`(사유·시각)가 생깁니다.
+     - `[TASK]`·작업 레인 자동 머지가 건너뜁니다(`task_autoland_held` 로그, 카드에 `자동 머지 안 함: autoland.hold: …`).
+     - 오너의 `머지해`·`머지`는 막지 않습니다.
+     - 다음에 성공한 apply가 `autoland.hold`를 지웁니다.
+   - 보고 inject에는 `코드 롤백함: main에 revert 커밋 <sha>, 원인 수정 뒤 다시 머지`가 붙습니다(`detach`면 `코드 롤백함: <sha>로 detached checkout(main 그대로)…`).
+   - `--no-code-rollback`이면 설정과 상관없이 코드 롤백을 하지 않습니다(`off`와 같음).
+   - 어느 경우든 종료 코드는 1입니다. 이 apply가 쓴 방식은 영수증 `codeRollback`과 `preflight` 단계 detail(`codeRollback=<방식>`)에 남습니다.
+   - **journal이 있을 때의 사전 검증** — HEAD가 detached이고 journal의 `lastGood`이면 통과합니다(다른 설치본·재시도 포함). 이렇게 detached로 통과한 apply는 `head.last-good`을 쓰지 않고 journal과 `autoland.hold`도 지우지 않습니다.
+     - 브랜치가 `main`이고 HEAD가 journal의 `head`(원인 커밋) 그대로면 `원인 커밋 <7자>가 아직 HEAD`로 SKIP(3)입니다. 고친 커밋을 받은 뒤 apply하고, 환경만 고쳤으면 `apply --clear-rollback`을 씁니다.
+     - main이 원인 커밋을 지나 있으면 정상 apply 뒤 `last_good` 단계에서 journal과 hold를 지웁니다.
+     - 그 밖의 HEAD(다른 브랜치, 다른 detached 커밋)는 추측하지 않고 SKIP합니다.
+     - `--clear-rollback`은 journal을 먼저 지우고 보통 검사를 돕니다.
+     - journal이 있는 동안 `jabbu-pocket doctor`는 `warn code rollback: <last-good 7자>로 되돌린 상태(원인 <7자>, apply <stamp>), 복귀: …`를 냅니다.
+   - **`--allow-detached`** — journal 없이 사람이 고른 detached 커밋을 그대로 반영합니다(손 롤백). 다른 설치본에도 넘어가며, `head.last-good`을 쓰지 않고 `autoland.hold`도 지우지 않습니다.
+   - **7b. 현황판** — 성공(6단계 기록 뒤)과 이미 반영(1단계 판정 직후) 모두, 현황판 유닛이 데몬보다 먼저 떠 있었으면 `systemctl --user restart <그 유닛>`으로 다시 띄웁니다.
+     - 현황판 유닛은 활성 `jabbu*.service` 중 ExecStart가 이 체크아웃의 `src/main.ts dashboard`이고 `JABBU_HOME`(없으면 `~/.jabbu`)이 이 홈인 것입니다.
+     - 현황판은 따로 도는 프로세스라 데몬만 재시작하면 옛 코드(예: 그 뒤 머지된 게이트)를 계속 그리기 때문입니다.
+     - 결과는 영수증 `dashboard` 단계에 `restarted <유닛>`·`skipped: <이유>`(현황판 없음, `dashboard newer` 등)·`failed: <이유>`로 남습니다. 재시작이 실패해도 apply의 상태와 종료 코드는 바뀌지 않습니다.
+     - 기다린 apply의 영수증을 그대로 쓰는 `prior_apply` 경로는 앞선 apply가 이미 했으므로 하지 않습니다.
+8. **다른 설치본** — 이 설치본이 성공(이미 반영 포함)으로 끝나면, 같은 체크아웃으로 도는 다른 활성 설치본(`units render --instance`로 만든 `jabbu-<이름>`)마다 1~7단계를 그 홈·유닛으로 차례로 돌립니다.
+   - 같은 `--timeout`·`--merged-at`·stamp를 쓰고 보고 inject는 없습니다. 영수증은 각 홈의 `logs/`에 남습니다.
+   - 결과는 이 영수증의 `peers` 단계에 `<유닛>=<상태>(<영수증>)`로 적힙니다. 하나라도 성공·이미 반영이 아니면 전체가 실패(1)입니다.
+   - 이 설치본이 SKIP·실패면 다른 설치본은 건드리지 않습니다.
+9. **영수증** — `~/.jabbu/logs/apply-<stamp>.json`에 단계별 `name`·`ok`·`detail`·`ms`, 게이트·doctor 요약, 이전 HEAD, 백업 경로를 남깁니다(0600). 영수증에는 보존 규칙이 없어 계속 쌓이므로, 최근 N개(예: 30개)만 남기고 주기적으로 지우는 위생 정리를 권합니다.
+   - `--report-origin`(+`--report-thread`)을 주면 성공·실패·SKIP 모두 데몬 IPC `notify`로 결과 한 줄을 봇 글로 그 스레드에 남깁니다. 모델 턴은 열지 않습니다.
+     - origin은 `discord/ch/<ID>`·`discord/dm/<ID>`입니다(스레드 origin은 안 됨). 스레드는 메시지 ID(17~20자리 snowflake)입니다.
+     - 결과 줄은 `✅ 재시작 완료 · <head 7자리> · gates 이상 없음` 또는 `⚠️ 재시작 <상태> · <실패 단계: 이유>`이고 영수증 경로가 들어 있습니다.
+   - 반영이 실패했으면(`ok`·`already_applied`가 아님) 그 줄을 올린 뒤 `[자동 후속] apply 결과 … 영수증 경로`를 그 스레드에 오너 메시지로 넣어 원인을 읽는 턴을 하나 엽니다(결과 줄이 실패해도 넣습니다).
+   - 두 요청의 결과는 영수증 `report`에 함께 기록합니다(실패해도 종료 코드는 바뀌지 않음).
+   - 데몬 소켓이 연결을 받지 않으면(`Failed to connect`·ECONNREFUSED·ENOENT — 다른 apply나 수동 재시작으로 잠깐 내려간 때) 요청마다 5초 간격으로 최대 6번까지 시도합니다. 데몬이 응답한 거절(`ok:false`)은 다시 시도하지 않습니다(`notify`는 같은 stamp를 한 번만 올립니다). `report.detail`에 시도 횟수(`attempts=N`)가 적힙니다.
+   - `--report-plain`을 함께 주면(`!restart`가 씀) 실패해도 턴을 열지 않고 결과 줄만 남깁니다(모델이 죽었을 때도 보고는 받을 수 있습니다).
+
+- **한 번에 하나** — 같은 홈의 apply는 `<홈>/apply.lock`(`{pid, stamp, startedAt}`, 다 쓴 임시 파일을 `link`로 걸어 반쯤 쓴 락이 없음)을 잡고 1단계부터 돕니다.
+  - 다른 apply가 쥐고 있으면 `wait_apply` 단계로 기다리며 그동안 drain·재시작을 하지 않습니다. 상한은 `--timeout` 분 + 2분이고, 넘기면 아무것도 바꾸지 않고 `failed` `apply <stamp> still running after N min`입니다.
+  - 락을 얻으면 1단계를 돈 뒤 기다린 apply의 영수증을 보고(`prior_apply` 단계), 그 영수증이 끝나 있고 상태가 성공·이미 반영이며 `head`가 지금 HEAD와 같으면 재시작·다른 설치본 없이 `already_applied`(`applied by apply-<stamp>`)로 끝냅니다.
+  - 그 apply가 실패(다른 설치본 실패 포함)했거나 HEAD가 다르거나 영수증을 읽지 못하면 2단계부터 전부 다시 돕니다.
+  - 락 주인 프로세스가 죽었거나 JSON이 깨진 락은 기다리지 않고 회수합니다(`stale lock <stamp> taken over`, 동시에 회수해도 주인은 하나).
+  - 락은 마지막 영수증(보고 inject 결과 포함)을 쓴 뒤에 풀므로, 기다리던 apply는 늘 완결된 영수증을 읽습니다.
+  - 다른 설치본은 각자 홈의 락을 씁니다.
 - `--detach`: 같은 인자로 `systemd-run --user --collect --unit=jabbu-apply-<stamp>`를 띄우고 유닛 이름과 영수증 예정 경로(`apply_detached unit=… receipt=…`)를 출력한 뒤 바로 끝납니다(PATH·`JABBU_HOME`을 유닛에 넘김). 영수증이 생기거나 `--report-origin` 보고가 오지 않으면 `journalctl --user -u jabbu-apply-<stamp>`를 보세요.
 - `--stamp YYYYMMDD-HHMMSS`: 영수증·백업 이름에 쓸 stamp를 고정합니다. `--detach`가 자식 유닛에 자기 stamp를 넘길 때 쓰며, 직접 줄 일은 거의 없습니다(형식이 다르면 사용법 오류 2).
 - 종료 코드: 0 성공·이미 반영, 1 실패(롤백 수행), 2 사용법 오류, 3 사전 검증 SKIP. `--json`은 영수증 JSON 한 줄만 출력합니다.
 - 반영 전 코드 머지·승인은 `apply`의 일이 아닙니다. 같은 날 변경이 여럿이면 머지를 모았다가 한 번에 반영하세요(재시작마다 살아 있던 세션의 캐시가 다시 쓰입니다).
-- **묶음 apply 타이머(선택)** — 모아 반영을 자동으로 돌리려면 systemd user 타이머(`OnCalendar` 등)로 `apply`를 예약하고, 마지막 반영 시각을 상태 파일(예: `<홈>/apply-state.json`)에 적어 두었다가 `--merged-at`으로 넘깁니다. 새로 반영한 것이 없으면 데몬 `ActiveEnterTimestamp`가 그 값보다 뒤라 1단계가 "이미 반영" 성공(0)으로 끝나 재시작이 없고, 영수증의 `head`로 마지막 반영 커밋을 확인합니다.
+- **묶음 apply 타이머(선택)** — 모아 반영을 자동으로 돌리려면 systemd user 타이머(`OnCalendar` 등)로 `apply`를 예약합니다.
+  - 마지막 반영 시각을 상태 파일(예: `<홈>/apply-state.json`)에 적어 두었다가 `--merged-at`으로 넘깁니다.
+  - 새로 반영한 것이 없으면 데몬 `ActiveEnterTimestamp`가 그 값보다 뒤라 1단계가 "이미 반영" 성공(0)으로 끝나 재시작이 없습니다. 마지막 반영 커밋은 영수증의 `head`로 확인합니다.
 
 `apply` 없이 손으로 하려면 아래처럼 drain 뒤에 재시작합니다. 봇과 대화하는 세션이라면 답이 먼저 나가도록 지연 실행으로 겁니다.
 
@@ -2406,16 +2482,35 @@ systemd-run --user --on-active=90 --unit=jabbu-restart \
   bash -lc 'cd ~/opt/jabbu && bun src/main.ts drain --wait --timeout 60 && systemctl --user restart jabbu'
 ```
 
-- `drain`은 데몬 메모리에만 걸리고(재시작하면 풀림), 거는 동안 새 턴 시작·끼워 넣기·명령 실행·모니터 발사·스킬 리뷰를 하지 않습니다. 그동안 들어온 메시지는 👀만 달리고 `pending`으로 기록되며, 재시작한 데몬이 시작하자마자 처리합니다. `!` 명령(`!status` 제외)도 같은 길로 기록되고, 응답 `재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.`가 바로 옵니다.
-- 진행 중 턴·실행 중 호스트 도구(승인 대기·업로드·dispatch)·대기 중 승인이 모두 0이 되면 `drain --wait`가 0으로 끝나고, 시간 초과(기본 60분)면 drain을 풀고 1로 끝나므로 위 명령은 재시작하지 않습니다. `drain --cancel`로 중간에 풀면 그동안 쌓인 pending 메시지를 바로 처리합니다. drain 중에는 멈춘 대기 메시지 재시도 스윕도 쉬므로, 일부러 붙잡아 둔 메시지가 자가보고로 잘못 알려지지 않습니다. drain 중 `작업: …` 레인 요청은 시작하지 않고 '재시작이 끝난 뒤 같은 메시지를 다시 보내 주세요'로 답합니다. drain 중에는 `jabbu-pocket status`와 `!status`에 `재시작 대기(drain) 중 · 진행 턴 N · 호스트 도구 N · 승인 대기 N`이 보입니다.
-- **재시작 알림**: drain을 걸면 진행 중이거나 최근 30분 안에 오너 메시지가 있었던 대화(최대 10곳)의 마지막 스레드에 `🔄 jabbu를 곧 재시작합니다…`를 올리고, 그 스레드 목록을 `~/.jabbu/restart-notice.json`에 남깁니다. 재시작한 데몬은 기동하자마자 같은 스레드에 `✅ … 다시 연결됐습니다`를 올리고 파일을 지웁니다. drain이 취소되거나 시간 초과로 풀리면 `↩️ … 재시작이 취소됐습니다`를 올립니다. 3시간 넘게 지난 파일은 알림 없이 버리고(`restart_notice_dropped`), drain 없이 재시작하면 알림이 없습니다. 알림은 장부에 남지 않는 최선 노력 게시입니다. config `restartNotice: false`로 끕니다.
+- `drain`은 데몬 메모리에만 걸리고(재시작하면 풀림), 거는 동안 새 턴 시작·끼워 넣기·명령 실행·모니터 발사·스킬 리뷰를 하지 않습니다.
+  - 그동안 들어온 메시지는 👀만 달리고 `pending`으로 기록되며, 재시작한 데몬이 시작하자마자 처리합니다.
+  - `!` 명령(`!status` 제외)도 같은 길로 기록되고, 응답 `재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.`가 바로 옵니다.
+- 진행 중 턴·실행 중 호스트 도구(승인 대기·업로드·dispatch)·대기 중 승인이 모두 0이 되면 `drain --wait`가 0으로 끝납니다. 시간 초과(기본 60분)면 drain을 풀고 1로 끝나므로 위 명령은 재시작하지 않습니다.
+  - `drain --cancel`로 중간에 풀면 그동안 쌓인 pending 메시지를 바로 처리합니다.
+  - drain 중에는 멈춘 대기 메시지 재시도 스윕도 쉬므로, 일부러 붙잡아 둔 메시지가 자가보고로 잘못 알려지지 않습니다.
+  - drain 중 `작업: …` 레인 요청은 시작하지 않고 '재시작이 끝난 뒤 같은 메시지를 다시 보내 주세요'로 답합니다.
+  - drain 중에는 `jabbu-pocket status`와 `!status`에 `재시작 대기(drain) 중 · 진행 턴 N · 호스트 도구 N · 승인 대기 N`이 보입니다.
+- **재시작 알림**: drain을 걸면 진행 중이거나 최근 30분 안에 오너 메시지가 있었던 대화(최대 10곳)의 마지막 스레드에 `🔄 jabbu를 곧 재시작합니다…`를 올리고, 그 스레드 목록을 `~/.jabbu/restart-notice.json`에 남깁니다.
+  - 재시작한 데몬은 기동하자마자 같은 스레드에 `✅ … 다시 연결됐습니다`를 올리고 파일을 지웁니다.
+  - drain이 취소되거나 시간 초과로 풀리면 `↩️ … 재시작이 취소됐습니다`를 올립니다.
+  - 3시간 넘게 지난 파일은 알림 없이 버립니다(`restart_notice_dropped`). drain 없이 재시작하면 알림이 없습니다.
+  - 알림은 장부에 남지 않는 최선 노력 게시입니다. config `restartNotice: false`로 끕니다.
 - SIGTERM을 받으면 진행 중인 턴이 끝나기를 최대 20초 기다린 뒤 omp 자식을 내립니다. 그 사이 끝난 턴의 답은 기록되어 다음 기동에서 전달됩니다.
 - 재시작 중 끊긴 턴(drain 없이 재시작했거나 프로세스가 죽은 경우)은 세션 기록으로 답을 복구하고, 복구할 수 없으면 "다시 보내 주세요" 알림을 한 번 보냅니다. 같은 요청을 자동으로 다시 실행하지는 않습니다. 전달 중이던 답은 재전송 머리말을 붙여 다시 보냅니다.
-- 데몬이 SIGKILL·OOM·전원 차단으로 비정상 종료하면 omp 자식(대화·레인·모니터·`[TASK]` 워커 턴)과 그 후손이 남는데, 이들은 다음 데몬 시작 때 SIGTERM을 받고 30초가 지나도 살아 있으면 1분 주기 점검에서 SIGKILL로 끝납니다. 대상은 부모 관계가 아니라 데몬이 봇 RPC 자식 env에 심어 두는 `OMP_HOST_HOME`(홈 실경로) 표지로 가려내므로 다른 설치본의 omp, 사람이 띄운 omp, agy 자식, 이 기능이 들어가기 전에 띄운 omp는 건드리지 않습니다. 정리되면 로그 `orphan_reaped`에 대상 수와 신호를 보낸 pid·시작 시각이 남고, 아직 남아 있으면(데몬이 죽은 채로 남았을 때도) `doctor`가 `warn orphan omp` 줄로 알립니다.
+- 데몬이 SIGKILL·OOM·전원 차단으로 비정상 종료하면 omp 자식(대화·레인·모니터·`[TASK]` 워커 턴)과 그 후손이 남습니다.
+  - 이들은 다음 데몬 시작 때 SIGTERM을 받고, 30초가 지나도 살아 있으면 1분 주기 점검에서 SIGKILL로 끝납니다.
+  - 대상은 부모 관계가 아니라 데몬이 봇 RPC 자식 env에 심어 두는 `OMP_HOST_HOME`(홈 실경로) 표지로 가려냅니다. 그래서 다른 설치본의 omp, 사람이 띄운 omp, agy 자식, 이 기능이 들어가기 전에 띄운 omp는 건드리지 않습니다.
+  - 정리되면 로그 `orphan_reaped`에 대상 수와 신호를 보낸 pid·시작 시각이 남습니다. 아직 남아 있으면(데몬이 죽은 채로 남았을 때도) `doctor`가 `warn orphan omp` 줄로 알립니다.
 
 ### 새 버전 받기와 되돌리기
 
-**새 버전 받기** — `jb update`(= `jabbu-pocket update`) 한 줄입니다. 원격 main에서 닿는 가장 새 안정 릴리즈 태그(`vX.Y.Z`)로 이 체크아웃의 로컬 main을 fast-forward하고, 의존성을 설치한 뒤, 새 코드의 `apply`를 자식 프로세스로 돌립니다. 종료 코드는 그 `apply`의 종료 코드입니다.
+**새 버전 받기** — `jb update`(= `jabbu-pocket update`) 한 줄입니다. 다음 순서로 진행합니다.
+
+1. 원격 main에서 닿는 가장 새 안정 릴리즈 태그(`vX.Y.Z`)로 이 체크아웃의 로컬 main을 fast-forward합니다.
+2. 의존성을 설치합니다.
+3. 새 코드의 `apply`를 자식 프로세스로 돌립니다.
+
+종료 코드는 그 `apply`의 종료 코드입니다.
 
 ```sh
 cd ~/opt/jabbu && jb update
@@ -2425,9 +2520,28 @@ jb update --detach --timeout 60 # 봇 대화 안에서: apply를 분리 실행(�
 jb update --json                # stdout에 JSON 하나(result·apply·rc·fromTag·toTag …)
 ```
 
-`apply`에 넘기는 인자는 `--detach`·`--timeout`·`--cut-after`·`--merged-at`·`--stamp`·`--no-code-rollback`·`--report-origin`·`--report-thread`·`--report-plain`입니다. 체크아웃을 바꾸기 전에 다음을 먼저 확인하고, 하나라도 어긋나면 아무것도 바꾸지 않고 이유 한 줄과 종료 코드 3으로 멈춥니다: `apply.lock`을 쥔 apply가 없음, tracked 파일(`docs/` 포함)에 커밋하지 않은 변경이 없음, main 브랜치 위에 있음(코드 롤백 상태면 아래), 로컬 main이 대상 태그의 조상임(갈라졌거나 현재보다 오래된 태그면 거부). 이미 그 릴리즈면 `이미 최신`으로 끝나고, 없는 태그·원격에 안정 태그 없음·fetch 실패는 종료 코드 1, 잘못된 인자는 2입니다. 코드 롤백 상태(`jabbu-code-rollback.json`)에서는 대상이 롤백의 원인 커밋이면 거부하고, 더 새 릴리즈면 main으로 돌아가 fast-forward하며 다음 `apply`가 롤백 기록을 지웁니다.
+`apply`에 넘기는 인자는 `--detach`·`--timeout`·`--cut-after`·`--merged-at`·`--stamp`·`--no-code-rollback`·`--report-origin`·`--report-thread`·`--report-plain`입니다.
 
-**되돌리기** — 새 버전이 뜨지 않으면 apply가 config를 되돌리고, 그래도 안 되면 `apply.codeRollback`(기본 `detach`)대로 직전에 검증된 커밋(`head.last-good`)을 detached로 checkout해 다시 띄웁니다. main 이력은 그대로라 다음 `jb update`가 깨지지 않습니다. 그 상태에서는 `jabbu-pocket doctor`가 복귀 방법을 알려 줍니다. 고친 릴리즈가 나오면 위 "새 버전 받기"(`jb update`)를 그대로 하면 되고(main이 원인 커밋을 지나 있으면 apply가 journal을 지움), 같은 버전을 환경만 고쳐 다시 올릴 때는 `git checkout main && bun src/main.ts apply --clear-rollback`입니다. 손으로 이전 릴리스로 내리려면:
+체크아웃을 바꾸기 전에 다음을 먼저 확인합니다. 하나라도 어긋나면 아무것도 바꾸지 않고 이유 한 줄과 종료 코드 3으로 멈춥니다.
+
+- `apply.lock`을 쥔 apply가 없습니다.
+- tracked 파일(`docs/` 포함)에 커밋하지 않은 변경이 없습니다.
+- main 브랜치 위에 있습니다(코드 롤백 상태면 아래).
+- 로컬 main이 대상 태그의 조상입니다(갈라졌거나 현재보다 오래된 태그면 거부).
+
+그 밖의 결과는 다음과 같습니다.
+
+- 이미 그 릴리즈면 `이미 최신`으로 끝납니다.
+- 없는 태그·원격에 안정 태그 없음·fetch 실패는 종료 코드 1, 잘못된 인자는 2입니다.
+- 코드 롤백 상태(`jabbu-code-rollback.json`)에서는 대상이 롤백의 원인 커밋이면 거부합니다. 더 새 릴리즈면 main으로 돌아가 fast-forward하며, 다음 `apply`가 롤백 기록을 지웁니다.
+
+**되돌리기** — 새 버전이 뜨지 않으면 apply가 config를 되돌립니다. 그래도 안 되면 `apply.codeRollback`(기본 `detach`)대로 직전에 검증된 커밋(`head.last-good`)을 detached로 checkout해 다시 띄웁니다. main 이력은 그대로라 다음 `jb update`가 깨지지 않습니다.
+
+그 상태에서는 `jabbu-pocket doctor`가 복귀 방법을 알려 줍니다. 직접 할 수 있는 방법은 다음 세 가지입니다.
+
+- 고친 릴리즈가 나오면 위 "새 버전 받기"(`jb update`)를 그대로 하면 됩니다(main이 원인 커밋을 지나 있으면 apply가 journal을 지움).
+- 같은 버전을 환경만 고쳐 다시 올릴 때는 `git checkout main && bun src/main.ts apply --clear-rollback`입니다.
+- 그 밖에, 손으로 이전 릴리스로 내리려면 다음과 같이 합니다.
 
 ```sh
 git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow-detached
@@ -2439,9 +2553,14 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 
 `bun src/main.ts reload`나 `kill -HUP <데몬 pid>`를 보내면 실행 중인 데몬이 `config.json`을 다시 읽습니다. 결과는 `config_reloaded changed=… restart_required=… cli=…` 한 줄로 CLI 출력과 로그에 남습니다.
 
-- **바로 반영(`changed`)**: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `workerOmpArgs`, `workerAgy`, `agyAccounts`, `herdrBoard`, `taskAutoLand`, `lanes`, `restartNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `quotaGate`, `morningBrief`, `council`, `channels.discord.guildIds`·`channels.discord.mentionFreeChannels`·`channels.discord.requireMention`(그 밖 `channels` 값은 재시작 필요). 다음 메시지·승인 카드·답·스윕부터 새 값을 씁니다. `dispatchHosts`·`workerOmpArgs`·`herdrBoard`는 이미 떠 있는 omp 자식의 도구에는 들어가지 않고 다음에 뜨는 자식부터 적용됩니다(스윕 알림의 보드 링크는 바로 반영).
-- **재시작 필요(`restart_required`)**: `channels`(위 세 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `hostSessionCeiling`, `agent`, `agyExecutable`, `herdr`(도구 스키마와 `[TASK]` 스윕을 시작 때 정함), `dashboard`(현황판 서비스가 시작할 때만 읽음), `offsite`(데몬은 `offsite_age` 게이트를 둘지 판단하는 데만 읽고, 복제는 CLI가 실행할 때마다 config를 다시 읽습니다). 바뀐 것을 알려 주기만 하고 적용하지 않습니다.
-- **CLI 전용(`cli`)**: `sessionRetentionDays`, `maxBundleBytes`는 `gc`·`backup`이 실행할 때마다 직접 읽습니다. 데몬은 `maxBundleBytes`를 첫 기동 백업(`boot_backup`)에서만 기동 시점의 값으로 쓰므로, 바꾼 값은 다음 `backup` 실행부터 적용되고 데몬의 첫 기동 백업에는 재시작 뒤에야 반영됩니다. `apply`는 `jabbu-pocket apply`가 실행할 때마다 읽습니다.
+- **바로 반영(`changed`)**: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `workerOmpArgs`, `workerAgy`, `agyAccounts`, `herdrBoard`, `taskAutoLand`, `lanes`, `restartNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `quotaGate`, `morningBrief`, `council`, `channels.discord.guildIds`·`channels.discord.mentionFreeChannels`·`channels.discord.requireMention`(그 밖 `channels` 값은 재시작 필요).
+  - 다음 메시지·승인 카드·답·스윕부터 새 값을 씁니다.
+  - `dispatchHosts`·`workerOmpArgs`·`herdrBoard`는 이미 떠 있는 omp 자식의 도구에는 들어가지 않고 다음에 뜨는 자식부터 적용됩니다(스윕 알림의 보드 링크는 바로 반영).
+- **재시작 필요(`restart_required`)**: `channels`(위 세 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `hostSessionCeiling`, `agent`, `agyExecutable`, `runtime`, `herdr`(도구 스키마와 `[TASK]` 스윕을 시작 때 정함), `dashboard`(현황판 서비스가 시작할 때만 읽음), `offsite`(데몬은 `offsite_age` 게이트를 둘지 판단하는 데만 읽고, 복제는 CLI가 실행할 때마다 config를 다시 읽습니다).
+  - 바뀐 것을 알려 주기만 하고 적용하지 않습니다.
+- **CLI 전용(`cli`)**: `sessionRetentionDays`, `maxBundleBytes`는 `gc`·`backup`이 실행할 때마다 직접 읽습니다.
+  - 데몬은 `maxBundleBytes`를 첫 기동 백업(`boot_backup`)에서만 기동 시점의 값으로 씁니다. 그래서 바꾼 값은 다음 `backup` 실행부터 적용되고, 데몬의 첫 기동 백업에는 재시작 뒤에야 반영됩니다.
+  - `apply`는 `jabbu-pocket apply`가 실행할 때마다 읽습니다.
 - 파일이 없거나 JSON·검증 오류가 있으면 아무것도 바꾸지 않고 `config_reload_failed`를 남기며, `reload`는 1로 끝납니다.
 
 ### 놓친 메시지 백필
