@@ -1,6 +1,7 @@
 import { cutCodePointSafe } from "../channel/text";
 import { APPROVAL_OUTCOMES } from "../core/approval-outcomes";
 import { GATE_LIMITS, gateText } from "../ops/gate-text";
+import { isIrreversibleRollback } from "../safety/choice-types";
 import { typicalNote } from "../store/turn-duration";
 import type { HostSessionsInfo } from "../turn/host-sessions";
 import type { BoardPanel } from "./board";
@@ -517,7 +518,7 @@ export function renderDashboardMain(
 					// Row ids (approval id, origin key) stay out of the text: the detail panel keeps them under 내부 정보.
 					return row(
 						item.approvalId,
-						[left, ...(item.detail?.rollback ? [badge("되돌릴 수 없음", "is-warning")] : [])],
+						[left, ...(isIrreversibleRollback(item.detail?.rollback) ? [badge("되돌릴 수 없음", "is-warning")] : [])],
 						esc(item.title),
 						[
 							`요청 ${esc(item.createdAt.slice(11, 16))} · 만료 ${esc(item.expiresAt.slice(11, 16))}`,
