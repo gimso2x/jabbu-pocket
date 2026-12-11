@@ -1494,12 +1494,7 @@ push가 거부되면 머지·`done`은 그대로 두고 "손으로 push" 경고 
 
 봇이 묻지 않아도 정해진 때에 omp 턴을 돌려, 오너 DM 최상위에 `⏰ <이름>` 메시지로 알립니다.
 
-관리 방법은 두 가지입니다.
-
-- CLI로 관리합니다.
-- 오너 DM 세션의 host tool `jabbu_monitor_add`/`jabbu_monitor_list`/`jabbu_monitor_remove`로 관리합니다("1분 뒤에 …라고 알려줘", "매일 …").
-
-두 방법의 스펙 검증은 같습니다. 모니터·레인 세션에는 이 도구가 없으므로 모니터가 모니터를 만들 수 없습니다.
+CLI나 오너 DM 세션의 host tool `jabbu_monitor_add`/`jabbu_monitor_list`/`jabbu_monitor_remove`("1분 뒤에 …라고 알려줘", "매일 …")로 관리하며 스펙 검증은 같습니다. 서버 스레드·모니터·레인 세션에는 이 도구가 없으므로 모니터가 모니터를 만들 수 없습니다.
 
 ```sh
 bun src/main.ts monitors add --json '{"name":"아침","trigger":{"kind":"cron","schedule":"30 9 * * *"},"instruction":"오늘 일정 요약"}'
@@ -1514,73 +1509,51 @@ bun src/main.ts monitors export --dir <디렉터리> [--with-files]       # 모�
 bun src/main.ts monitors apply --dir <디렉터리> [--prune] [--dry-run]  # 내보낸 파일을 이 홈에 적용
 ```
 
-예시 모니터 [`examples/monitors/weekly-improvement/`](../examples/monitors/weekly-improvement)(주간 개선 회의)는 다음 순서로 설치합니다.
+예시 모니터 [`examples/monitors/weekly-improvement/`](../examples/monitors/weekly-improvement)(주간 개선 회의)는 파일 안의 `@JABBU_HOME@`을 자기 홈으로 바꾸고, `collect.py`·`meeting.py`·`procedure.md`를 `<홈>/scripts/weekly-improvement-<원래 이름>`으로 둔 뒤, 바꾼 `monitor.json` 내용을 `monitors add --json`에 넘겨 설치합니다.
 
-1. 파일 안의 `@JABBU_HOME@`을 자기 홈으로 바꿉니다.
-2. `collect.py`·`meeting.py`·`procedure.md`를 `<홈>/scripts/weekly-improvement-<원래 이름>`으로 둡니다.
-3. 바꾼 `monitor.json` 내용을 `monitors add --json`에 넘깁니다.
-
-`procedure.md`의 `@REVIEWER_MODEL@`은 제안자(봇 기본 모델)와 다른 공급자의 검토 모델 id로 바꿉니다. 검토 모델이 없으면 그 줄을 지웁니다(자세히는 그 디렉터리의 README).
-
-예시 모니터 세 개(`weekly-improvement`·`memory-audit`·`model-review`(주간 모델 점검))는 `model`을 정하지 않으므로 봇 기본 모델로 돕니다.
+`procedure.md`의 `@REVIEWER_MODEL@`은 제안자(봇 기본 모델)와 다른 공급자의 검토 모델 id로 바꾸고, 검토 모델이 없으면 그 줄을 지웁니다(자세히는 그 디렉터리의 README). 예시 모니터 세 개(`weekly-improvement`·`memory-audit`·`model-review`(주간 모델 점검))는 `model`을 정하지 않으므로 봇 기본 모델로 돕니다.
 
 ### 내보내기·적용 (설치본 저장소)
 
-모니터 정의는 DB에만 있습니다. 설치본 저장소(예: `hosts/<host>/monitors/`)에 두려면 `export`로 파일을 만들고, 다른 홈에서는 `apply`로 넣습니다.
+모니터 정의는 DB에만 있으므로 설치본 저장소(예: `hosts/<host>/monitors/`)에는 `export`로 파일을 만들고, 다른 홈에서는 `apply`로 넣습니다.
 
 - `export --dir <d>`: 모니터마다 `<d>/<이름>.json`을 씁니다.
-  - 파일 이름: 이름의 `/`·공백·제어문자를 `-`로 바꾼 것입니다.
-    - 이름이 같아지거나 그 자리에 모니터 파일이 아닌 오너의 파일·디렉터리가 있으면, 이름순으로 `-2`, `-3`을 붙입니다. 오너의 파일은 덮어쓰지 않고 경고합니다.
-    - 255바이트 한계를 넘는 긴 이름은 잘라 이름 해시를 붙입니다. 기준은 파일 안의 `name`입니다.
-  - 파일 하나를 쓰지 못해도 경고만 내고, 나머지 파일과 오래된 파일 정리를 끝냅니다.
-  - 파일 내용: 스펙 필드(`name`·`trigger`·`instruction`·`overlap`·`enabled`·`channel`·`copyChannel`·`model`·`thinking`·`deliver`·`procedureFiles`)만 고정된 키 순서로 담습니다. 모니터 id·커서·상태·시각은 넣지 않습니다.
-  - 경로 치환:
-    - `<홈>/scripts/` 아래 경로는 `@SCRIPTS@/`로, workspaceDir 아래 경로는 `@WORKSPACE@/`로 바꿉니다.
-    - 그 밖의 절대경로는 그대로 두고 stderr에 경고를 냅니다.
-    - 경로는 `..`·`.`을 풀어 정규화한 뒤 판정합니다. 그래서 `<scripts>/../../x`처럼 루트 밖으로 나가는 인자는 루트 밖 경로로 보아 그대로 두고 경고합니다.
-  - 지원하지 않는 옛 트리거(`webhook`·`watcher`)가 남은 행은 내보내지 않고 stderr에 경고를 냅니다.
-  - 디렉터리에 남은 이전 `*.json` 중 지금 DB에 없는 모니터의 파일은 지웁니다. 다른 파일은 그대로 둡니다.
-  - `--with-files`:
-    - `files/scripts/`·`files/workspace/`를 비우고, 참조된 script·절차 파일을 `<d>/files/scripts/`·`<d>/files/workspace/`에 실행 비트와 함께 다시 복사합니다.
-    - `secrets/` 파일과 같은 inode(하드링크)인 파일은 복사하지 않고 경고합니다.
-    - `files/` 밖에는 아무것도 복사하지 않습니다.
+  - 파일 이름: 이름의 `/`·공백·제어문자를 `-`로 바꿉니다.
+    - 이름이 같아지거나 그 자리에 모니터 파일이 아닌 오너의 파일·디렉터리가 있으면 이름순으로 `-2`, `-3`을 붙이며, 오너의 파일은 덮어쓰지 않고 경고합니다.
+    - 255바이트를 넘는 이름은 잘라 이름 해시를 붙입니다. 기준은 파일 안의 `name`입니다.
+  - 파일 하나를 쓰지 못해도 경고만 내고 나머지 파일과 오래된 파일 정리는 끝냅니다.
+  - 내용: 스펙 필드(`name`·`trigger`·`instruction`·`overlap`·`enabled`·`channel`·`copyChannel`·`model`·`thinking`·`deliver`·`procedureFiles`)만 고정 키 순서로 담고, 모니터 id·커서·상태·시각은 넣지 않습니다.
+  - 경로 치환: `<홈>/scripts/` 아래 경로는 `@SCRIPTS@/`로, workspaceDir 아래 경로는 `@WORKSPACE@/`로 바꾸고, 그 밖의 절대경로는 두고 stderr에 경고합니다. `..`·`.`을 풀어 정규화한 뒤 판정하므로 `<scripts>/../../x`처럼 루트 밖으로 나가는 인자도 두고 경고합니다.
+  - 지원하지 않는 옛 트리거(`webhook`·`watcher`)가 남은 행은 내보내지 않고 stderr에 경고합니다. 디렉터리의 이전 `*.json` 중 지금 DB에 없는 모니터의 파일은 지우고 다른 파일은 둡니다.
+  - `--with-files`: `files/scripts/`·`files/workspace/`를 비우고 참조된 script·절차 파일을 `<d>/files/scripts/`·`<d>/files/workspace/`에 실행 비트와 함께 다시 복사합니다. `secrets/` 파일과 같은 inode(하드링크)인 파일은 복사하지 않고 경고하며, `files/` 밖에는 복사하지 않습니다.
   - 출력: `exported=N removed=N`. 쓰기에 실패한 파일이 있으면 ` failed=N`이 붙고 종료 코드는 1입니다.
-- `apply --dir <d>`: `<d>/*.json`의 자리표시자를 이 홈의 경로로 풀고, `monitors add`와 같은 규칙으로 모두 검증합니다.
-  - 파일 하나라도 검증에 실패하면 실패한 파일과 사유를 stderr에 쓰고, 아무것도 바꾸지 않은 채 종료 코드 2로 끝납니다.
-  - 이름으로 기존 모니터를 찾습니다. 없으면 추가하고, 내용이 다를 때만 고칩니다. 같으면 건드리지 않아 `updated_at`도 그대로입니다.
-  - 파일에 없는 필드는 기본값(`overlap` queue, `enabled` true, 옵션 해제)으로 봅니다.
-  - 디렉터리에 없는 모니터는 남기고, `--prune`이면 지웁니다(슬롯·이벤트와 함께).
-  - `--dry-run`은 같은 출력만 내고 DB를 바꾸지 않습니다.
+- `apply --dir <d>`: `<d>/*.json`의 자리표시자를 이 홈의 경로로 풀고 `monitors add`와 같은 규칙으로 모두 검증합니다. 하나라도 검증에 실패하면 실패한 파일과 사유를 stderr에 쓰고 아무것도 바꾸지 않은 채 종료 코드 2로 끝납니다.
+  - 이름으로 기존 모니터를 찾아 없으면 추가하고 내용이 다를 때만 고칩니다. 같으면 건드리지 않아 `updated_at`도 그대로입니다. 파일에 없는 필드는 기본값(`overlap` queue, `enabled` true, 옵션 해제)으로 봅니다.
+  - 디렉터리에 없는 모니터는 남기고 `--prune`이면 지웁니다(슬롯·이벤트와 함께). `--dry-run`은 같은 출력만 내고 DB를 바꾸지 않습니다.
   - 출력: `added=N updated=N unchanged=N removed=N`.
-  - 파일 복사는 하지 않습니다. script·절차 파일은 적용 전에 그 홈의 `scripts`·workspace에 먼저 두어야 합니다.
+  - 파일은 복사하지 않으므로 script·절차 파일은 적용 전에 그 홈의 `scripts`·workspace에 먼저 두어야 합니다.
 
 ### 트리거
 
-- `cron`: 5필드입니다. 기본 시간대는 설정 `timezone`이고(등록할 때 trigger에 채워 저장), `timezone`으로 모니터별로 바꿀 수 있습니다. 재시작 뒤 밀린 발사는 최근 24개·24시간 이내만 다시 돌리고, 나머지는 건너뛴 것으로 기록합니다.
-  - `command`(선택): `{"kind":"cron","schedule":"0 8 * * *","command":["/home/…/.jabbu/scripts/brief.sh"],"timeoutMs":900000}`. 슬롯마다 그 스크립트를 한 번 실행하고, stdout을 턴 없이 그대로 올립니다.
-    - `deliver: "verbatim"`이 필수입니다(없거나 `turn`이면 거부).
-    - 스크립트 검사는 `script` 트리거와 같습니다(`~/.jabbu/scripts` 안의 실행 파일).
-    - `timeoutMs`는 정수 1000~1800000(기본 60000)입니다. `command` 없이 주면 거부합니다.
-    - 스크립트 환경은 `PATH`·`LANG`·`HOME`·`JABBU_HOME`(봇 홈)·`JABBU_MONITOR_ID`뿐입니다.
-    - 0이 아닌 종료·시간 초과는 재시도 없이 바로 `failed_no_retry`가 됩니다. 오너 DM에 사유(stdout 첫 줄, 시간 초과면 `timed out after <n>s`)를 한 번 알립니다.
+- `cron`: 5필드입니다. 기본 시간대는 설정 `timezone`이고(등록할 때 trigger에 채워 저장), trigger의 `timezone`으로 모니터별로 바꿀 수 있습니다. 재시작 뒤 밀린 발사는 최근 24개·24시간 이내만 다시 돌리고 나머지는 건너뜀으로 기록합니다.
+  - `command`(선택): `{"kind":"cron","schedule":"0 8 * * *","command":["/home/…/.jabbu/scripts/brief.sh"],"timeoutMs":900000}`. 슬롯마다 스크립트를 한 번 실행하고 stdout을 턴 없이 그대로 올립니다.
+    - `deliver: "verbatim"`이 필수입니다(없거나 `turn`이면 거부). 스크립트 검사와 환경은 `script` 트리거와 같습니다.
+    - `timeoutMs`는 정수 1000~1800000(기본 60000)이며, `command` 없이 주면 거부합니다.
+    - 0이 아닌 종료·시간 초과는 재시도 없이 바로 `failed_no_retry`가 되고, 오너 DM에 사유(stdout 첫 줄, 시간 초과면 `timed out after <n>s`)를 한 번 알립니다.
     - 종료 코드 0에 빈 출력이거나 마지막 줄이 `{"wakeAgent": false}`면 게시 없이 `no_report`입니다. `[SILENT]`·`NO_REPORT`는 해석하지 않고 글자 그대로 올립니다.
-    - 데몬이 멈추면 도는 명령을 끊고, 다음 기동에서 다시 실행합니다(글은 한 번만 나갑니다).
-    - `monitors update`에서 `command`를 빼면 이전 값을 잇습니다. 턴 모니터로 되돌리려면 `{"trigger":{"command":null},"deliver":"turn"}`을 줍니다.
-    - `monitors test`는 이벤트만 넣고, 명령은 데몬이 실행합니다.
-- `at`: ISO 시각입니다. 오프셋이 없으면 설정 `timezone`의 벽시계로 읽고, 한 번만 발사한 뒤 꺼집니다. 24시간 넘게 지난 시각은 실행하지 않습니다.
-- `script`: `~/.jabbu/scripts` 아래의 실행 파일만 허용합니다. `intervalMs`는 60000 이상이고, 실행은 60초로 제한합니다.
-  - exit 0이면 조건 성립으로 보고, stdout(8000자까지)이 자료로 전달됩니다.
-  - stderr는 판정에 쓰지 않습니다. 마지막 2000자를 `monitor_script` 로그에 붙여 실패 원인을 남깁니다.
-  - `monitor_script` 로그 줄은 결과가 바뀌었을 때, 성립(exit 0)·오류·시간 초과일 때, stderr가 있을 때만 남습니다. 변화 없는 조용한 미성립 검사는 기록하지 않습니다.
-  - 스크립트는 데몬 환경을 물려받지 않습니다. `PATH`·`LANG`·`HOME`·`JABBU_HOME`(봇 홈)과, 그 모니터 id인 `JABBU_MONITOR_ID`만 받습니다.
-  - `fire`(기본 `"edge"`): 성립하지 않던 상태(exit≠0, 또는 첫 관찰)에서 성립으로 바뀔 때 한 번만 발사하고, 다시 실패하면 재무장합니다. `"every"`는 성립한 검사마다 발사합니다.
+    - 데몬이 멈추면 도는 명령을 끊고 다음 기동에서 다시 실행합니다(글은 한 번만 나갑니다).
+    - `update`에서 `command`를 빼면 이전 값을 잇습니다. 턴 모니터로 되돌리려면 `{"trigger":{"command":null},"deliver":"turn"}`을 줍니다. `monitors test`는 이벤트만 넣고 명령은 데몬이 실행합니다.
+- `at`: ISO 시각입니다. 오프셋이 없으면 설정 `timezone`의 벽시계로 읽고, 한 번 발사한 뒤 꺼집니다. 24시간 넘게 지난 시각은 실행하지 않습니다.
+- `script`: `~/.jabbu/scripts` 아래의 실행 파일만 허용합니다. `intervalMs`는 60000 이상이고 실행은 60초로 제한합니다.
+  - exit 0이면 조건 성립으로 보고 stdout(8000자까지)을 자료로 전달합니다. stderr는 판정에 쓰지 않고 마지막 2000자를 `monitor_script` 로그에 붙여 실패 원인을 남깁니다.
+  - `monitor_script` 로그 줄은 결과가 바뀌었을 때, 성립·오류·시간 초과일 때, stderr가 있을 때만 남습니다.
+  - 스크립트는 데몬 환경을 물려받지 않고 `PATH`·`LANG`·`HOME`·`JABBU_HOME`(봇 홈)과 모니터 id인 `JABBU_MONITOR_ID`만 받습니다.
+  - `fire`(기본 `"edge"`): 성립하지 않던 상태(exit≠0, 또는 첫 관찰)에서 성립으로 바뀔 때 한 번 발사하고 다시 실패하면 재무장합니다. `"every"`는 성립한 검사마다 발사합니다.
   - `once: true`: 첫 발사 뒤 모니터가 꺼집니다(일회성 "…되면 알려줘"용).
   - `suppressUnchanged: true`: 성립한 실행의 stdout이 직전과 sha256까지 같으면, 에이전트를 깨우지 않고 `no_change:<해시8>` 스킵으로 기록합니다.
-    - 해시는 에이전트 호출 전에 저장됩니다. 그래서 omp가 실패해도 같은 변경을 무한히 다시 알리지 않습니다.
-    - 다만 재무장 뒤(미성립 뒤 다시 성립)의 반복은 같은 stdout이어도 다시 발사합니다.
+    - 해시는 에이전트 호출 전에 저장되므로 omp가 실패해도 같은 변경을 무한히 다시 알리지 않습니다. 재무장 뒤(미성립 뒤 다시 성립)의 반복은 같은 stdout이어도 다시 발사합니다.
   - **wake gate**: stdout 마지막 줄이 정확히 `{"wakeAgent": false}`면 에이전트 실행과 전달을 모두 건너뜁니다(`wake_gate` 스킵).
-    - 건너뛴 검사는 그 검사만 건너뜁니다. `edge`를 소진하지 않고 `once`도 끄지 않습니다.
-    - 소진되는 것은 에이전트가 실제로 본 발사뿐입니다.
+    - 건너뛴 검사는 `edge`를 소진하지 않고 `once`도 끄지 않습니다. 소진되는 것은 에이전트가 실제로 본 발사뿐입니다.
 
 ### 옵션
 
@@ -1589,44 +1562,34 @@ bun src/main.ts monitors apply --dir <디렉터리> [--prune] [--dry-run]  # 내
 | `name`, `instruction` | 이름, 지시(4000자 이하) |
 | `overlap` | `queue`(기본: 앞 실행이 끝나면 이어서) · `skip`(앞 실행 중이면 건너뜀). 같은 발사 시각(슬롯)은 두 번 실행되지 않습니다 |
 | `enabled` | 켜기·끄기 |
-| `channel` | Discord 채널 id(숫자 17~20자리). 결과를 오너 DM 대신 그 채널 최상위에 올립니다. 긴 답의 나머지는 그 메시지 스레드에 달리고, `<@사용자 ID>`는 실제 멘션이 됩니다 |
-| `copyChannel` | Discord 채널 id(숫자 17~20자리). 끝난 모든 실행의 사본을 그 채널 최상위에 더 올립니다. 조용히 넘어간 실행은 마커 줄을 뺀 답(남는 것이 없으면 `알릴 내용 없음`)으로 올립니다. 실패 알림은 복사하지 않습니다 |
-| `model`, `thinking` | 이 모니터 세션의 모델(`provider/id`)·thinking(`off\|minimal\|low\|medium\|high\|xhigh\|max`)을 고정합니다. 필드별로 대화방 선택보다 우선합니다 |
+| `channel` | Discord 채널 id(숫자 17~20자리). 결과를 오너 DM 대신 그 채널 최상위에 올리고 긴 답의 나머지는 그 메시지 스레드에 답니다. `<@사용자 ID>`는 실제 멘션이 됩니다. 정하지 않으면 등록한 Discord DM ID가 `channel`로 저장되고 결과는 그 DM에 새 글로 옵니다 |
+| `copyChannel` | Discord 채널 id(숫자 17~20자리). 끝난 모든 실행의 사본을 그 채널 최상위에 더 올립니다. 조용히 넘어간 실행은 마커 줄을 뺀 답(남는 것이 없으면 `알릴 내용 없음`)으로 올리고, 실패 알림은 복사하지 않습니다 |
+| `model`, `thinking` | 모니터 세션의 모델(`provider/id`)·thinking(`off\|minimal\|low\|medium\|high\|xhigh\|max`)을 고정하며, 필드별로 대화방 선택보다 우선합니다 |
 | `deliver` | `turn`(기본) · `verbatim`. 아래 참고 |
-| `procedureFiles` | 최대 5개 파일 경로(절대, 또는 workspaceDir 기준 상대). workspaceDir 또는 `~/.jabbu/scripts` 안의 일반 파일만 허용하며(심볼릭 링크는 실제 경로로 판정) 밖이면 거부합니다. 발사할 때마다 디스크에서 다시 읽어, 파일별 `[절차 파일 <경로>]` 블록으로 지시 뒤에 붙입니다. 합계 64KiB까지이고 넘으면 잘림 표시를 하며, 못 읽는 파일은 `읽기 실패` 줄로 남기고 발사는 계속합니다. 긴 절차를 4000자 지시 밖에 두는 용도입니다. `monitors update`에서 `null`이면 해제 |
+| `procedureFiles` | 최대 5개 파일 경로(절대, 또는 workspaceDir 기준 상대). workspaceDir 또는 `~/.jabbu/scripts` 안의 일반 파일만 허용하며(심볼릭 링크는 실제 경로로 판정) 밖이면 거부합니다. 발사마다 디스크에서 다시 읽어 파일별 `[절차 파일 <경로>]` 블록으로 지시 뒤에 붙입니다. 합계 64KiB까지이고 넘으면 잘림 표시를 하며, 못 읽는 파일은 `읽기 실패` 줄로 남기고 발사는 계속합니다. 긴 절차를 4000자 지시 밖에 두는 용도입니다. `monitors update`에서 `null`이면 해제 |
 
 `monitors update`에서 `channel`·`copyChannel`·`model`·`thinking`을 `null`로 주면 해제합니다.
 
-`monitors list`는 다음을 함께 보여 줍니다.
+`monitors list`는 cron 명령(`command=`·`timeout=`)과 설정한 옵션(`channel=`·`copyChannel=`·`model=`·`thinking=`·`fire=`·`once`·`state=`·`deliver=verbatim`)을 보여 주고, `monitors list --json`과 `jabbu_monitor_list`는 `deliver`를 늘 보여 줍니다.
 
-- cron 명령(`command=`·`timeout=`)
-- 설정된 옵션(`channel=`·`copyChannel=`·`model=`·`thinking=`·`fire=`·`once`·`state=`·`deliver=verbatim`)
-
-`monitors list --json`과 `jabbu_monitor_list`는 `deliver`를 늘 보여 줍니다.
-
-장부가 아직 없는 홈(데몬을 한 번도 띄우지 않은 새 설치)에서는 `list`·`show`·`update`·`remove`·`test`·`export`와 `apply --dry-run`이 장부 파일을 만들지 않고 빈 결과(`no monitors`, `monitor not found`)로 답합니다. `add`와 실제 `apply`가 장부를 만듭니다.
+장부가 없는 홈(데몬을 한 번도 띄우지 않은 새 설치)에서는 `list`·`show`·`update`·`remove`·`test`·`export`와 `apply --dry-run`이 장부 파일을 만들지 않고 빈 결과(`no monitors`, `monitor not found`)로 답합니다. `add`와 실제 `apply`가 장부를 만듭니다.
 
 ### 실행과 전달
 
-- **매 발사 새 세션**: 모니터가 쉬고 있으면 발사마다 새 세션으로 시작합니다(`!new`(또는 `/new-jabbu`)와 같은 방식).
-  - 쌓인 컨텍스트를 매번 다시 내지 않기 위해서입니다. 모니터의 상태는 파일과 스크립트 출력에 둡니다.
-  - 앞 턴이 도는 중에 대기열로 들어온 발사는 그 세션을 이어 씁니다.
-- **응답 억제**: 답의 첫 줄이나 마지막 줄(한 줄짜리 답이면 답 전체)이 `NO_REPORT` 또는 `[SILENT]`면, 두 마커 모두 같은 규칙으로 게시하지 않고 결과만 저장합니다.
-- **`deliver: "verbatim"`**(script 트리거, 또는 `command` 있는 cron 트리거 — 이쪽은 필수이고 실패 재시도가 없습니다. 트리거 절 참고): 발사된 이벤트의 payload(스크립트 stdout 그대로)를 omp 턴 없이 `⏰ <이름>\n<payload>`로 바로 올립니다. 그래서 모델·provider 장애가 전달을 막지 않습니다.
-  - 채널·사본·재시도·전달 확인은 턴 모니터와 같습니다. 쌓인 이벤트는 한 점검 주기에 차례로 모두 나갑니다.
-  - payload를 가공하지 않고 `NO_REPORT`·`[SILENT]`도 해석하지 않습니다(빈 payload만 `no_report`).
-  - `instruction`은 필수이지만 설명으로만 남고, `model`·`thinking`은 저장만 됩니다.
-  - verbatim 모니터의 trigger를 script가 아닌 것으로 바꾸려면, 같은 update에서 `"deliver":"turn"`을 함께 줍니다.
-- **실패**: 10분·1시간·4시간 뒤 재시도합니다(`command` 있는 cron은 재시도 없이 첫 실패에서 멈춤). 그래도 실패하면 알림을 한 번 보내고 멈춥니다(`failed_no_retry`). 빈 답도 실패로 셉니다.
-  - 같은 모니터가 같은 오류로 다시 실패하면 24시간 안에는 조용합니다. 오류는 지속시간과 4자리 이상 숫자를 정규화하고, 3자리 코드는 그대로 비교해 같은지 가립니다.
+- **매 발사 새 세션**: 모니터가 쉬고 있으면 발사마다 새 세션으로 시작합니다(`!new`(또는 `/new-jabbu`)와 같은 방식). 쌓인 컨텍스트를 매번 다시 내지 않으려는 것이며 모니터의 상태는 파일과 스크립트 출력에 둡니다. 앞 턴이 도는 중 대기열로 들어온 발사는 그 세션을 이어 씁니다.
+- **응답 억제**: 답의 첫 줄이나 마지막 줄(한 줄짜리 답이면 답 전체)이 `NO_REPORT` 또는 `[SILENT]`면, 게시하지 않고 결과만 저장합니다.
+- **`deliver: "verbatim"`**(script 트리거, 또는 `command` 있는 cron 트리거 — 이쪽은 필수입니다. 트리거 절 참고): 이벤트 payload(스크립트 stdout 그대로)를 omp 턴 없이 `⏰ <이름>\n<payload>`로 올리므로 모델·provider 장애가 전달을 막지 않습니다.
+  - 채널·사본·재시도·전달 확인은 턴 모니터와 같고, 쌓인 이벤트는 한 점검 주기에 차례로 모두 나갑니다. `NO_REPORT`·`[SILENT]`도 해석하지 않습니다(빈 payload만 `no_report`). `instruction`은 필수이지만 설명으로만 남고 `model`·`thinking`은 저장만 됩니다.
+  - trigger를 script가 아닌 것으로 바꾸려면 같은 update에 `"deliver":"turn"`을 함께 줍니다.
+- **실패**: 10분·1시간·4시간 뒤 재시도합니다(`command` 있는 cron은 첫 실패에서 멈춤). 그래도 실패하면 알림을 한 번 보내고 멈춥니다(`failed_no_retry`). 빈 답도 실패입니다.
+  - 같은 모니터가 같은 오류로 다시 실패하면 24시간 안에는 조용합니다. 같은 오류인지는 지속시간과 4자리 이상 숫자를 정규화하고 3자리 코드는 그대로 두고 비교합니다.
   - 성공 실행이 인시던트를 해소하면 다음 실패부터 다시 알립니다.
-- `!status`와 `jabbu-pocket status`는 모니터 개수와 다음 발사(이름·봇 시간대 시각)를 보여 줍니다.
-- 같은 출력에 7일 가용성 두 줄이 붙습니다(`status --json`은 `slo` 객체: `availabilityPct`·`unplannedGaps`·`maxGapMs`·`restarts`·`failedTurnsByCause`).
-  - 기록: 데몬이 스윕 때 5분마다 살아 있음 행을 `~/.jabbu/slo.db`(`jabbu.db`와 따로)에 한 번의 동기 쓰기로 남깁니다. 시작할 때는 `boot`와, 진행 중이거나 30분 안에 시작한 `apply`의 재시작 창을 기록합니다.
+- `!status`와 `jabbu-pocket status`는 모니터 개수와 다음 발사(이름·봇 시간대 시각)에 이어 7일 가용성 두 줄을 보여 줍니다(`status --json`은 `slo` 객체: `availabilityPct`·`unplannedGaps`·`maxGapMs`·`restarts`·`failedTurnsByCause`).
+  - 기록: 데몬이 스윕 때 5분마다 살아 있음 행을 `~/.jabbu/slo.db`(`jabbu.db`와 따로)에 한 번의 동기 쓰기로 남기고, 시작할 때 `boot`와 진행 중이거나 30분 안에 시작한 `apply`의 재시작 창을 기록합니다.
   - 공백: 15분을 넘게 비면 공백입니다. 재시작 창 안의 공백은 세지 않고, 그 밖은 계획 밖 공백입니다. 15분 안에 끝난 재시작은 공백이 아니라 재시작 수에만 들어갑니다.
-  - 실패 턴: 7일 `failed_notified` 입수 행의 알림 글로 한도·루프·재시작·기타를 나눕니다. 알림이 없는 TASK 워커 턴은 기타입니다.
+  - 실패 턴: 7일 `failed_notified` 입수 행의 알림 글로 한도·루프·재시작·기타를 나눕니다. 알림 없는 TASK 워커 턴은 기타입니다.
   - 기록이 없으면 가용성은 `기록 없음`(null)입니다.
-- 회상 블록(`저번에 말한 …`)이 3건·1200바이트 상한 때문에 맞는 기록을 뺐으면, 끝에 `(관련 기록 N건 중 M건만 표시)` 한 줄이 붙습니다. 다 보여 주면 붙지 않습니다.
+- 회상 블록(`저번에 말한 …`)이 3건·1200바이트 상한 때문에 맞는 기록을 뺐으면 끝에 `(관련 기록 N건 중 M건만 표시)` 한 줄이 붙고, 다 보여 주면 붙지 않습니다.
 - 실제 omp E2E: `JABBU_E2E_OMP=1 bun test test/monitor.e2e.test.ts`(토큰 소모).
 
 ## 운영
