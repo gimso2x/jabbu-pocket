@@ -38,9 +38,9 @@
 
 - Linux와 systemd user 세션이 필요합니다.
   - 재부팅 뒤 자동 시작을 원하면 `loginctl enable-linger $USER`를 실행합니다.
-  - WSL2에서도 됩니다. `/etc/wsl.conf`의 `[boot]`에 `systemd=true`를 넣고 Windows에서 `wsl --shutdown`으로 다시 시작하세요. 그다음 `systemctl --user status`가 응답하는지 확인하세요.
+  - WSL2에서도 됩니다. `/etc/wsl.conf`의 `[boot]`에 `systemd=true`를 넣고 Windows에서 `wsl --shutdown`으로 다시 시작한 뒤 `systemctl --user status`가 응답하는지 확인하세요.
   - WSL은 마지막 창을 닫으면 멈출 수 있으니 상시 운영은 Linux 서버가 낫습니다.
-  - systemd user 세션을 켤 수 없는 컨테이너·클라우드 VM에서도 데몬은 돕니다. 다만 자동 재기동·백업 타이머·`apply`/`!restart`가 빠집니다([systemd 없는 호스트](#systemd-없는-호스트)).
+  - systemd user 세션을 켤 수 없는 호스트에서도 데몬은 돕니다. [systemd 없는 호스트](#systemd-없는-호스트)에서 빠지는 것을 확인하세요.
 - [Bun](https://bun.sh): 설치한 omp의 `engines.bun` 이상이어야 합니다(omp 18.16 기준 1.4.4). 낮으면 `bun upgrade`를 실행하세요.
 - omp(oh-my-pi)를 **bun 패키지로** 설치하고 로그인해 둡니다. jabbu-pocket는 omp의 기존 `~/.omp/agent` 설정을 그대로 씁니다.
 
@@ -51,29 +51,16 @@
   omp --version
   ```
 
-  `omp --version`이 `omp/<버전>`을 내는 실행 파일이면 jabbu-pocket는 RPC 자식으로 띄웁니다. 패키지 launcher(`dist/cli.js`)든 단독 실행 파일이든 상관없습니다.
-- (선택) 대화 에이전트를 Antigravity CLI로 쓰려면(`"agent": "agy"`) 다음이 필요합니다.
-  - `agy --version`이 응답해야 합니다.
-  - `agy`를 한 번 실행해 Google 로그인을 마쳐야 합니다.
-  - omp는 여전히 설치돼 있어야 합니다.
-  - 자세한 차이는 [agy 에이전트](#agy-에이전트)를 참고하세요.
-- (선택) 대화 에이전트를 Gajae Code로 쓰려면(`"agent": "gjc"`) 다음이 필요합니다.
-  - `gjc --version`이 0.17.5 이상이어야 합니다.
-  - 설정할 모델이 `gjc models`에 보여야 합니다.
-  - omp는 여전히 설치돼 있어야 합니다.
-  - 자세한 차이는 [gjc 에이전트](#gjc-에이전트)를 참고하세요.
+  `omp --version`이 `omp/<버전>`을 내는 실행 파일이면 RPC 자식으로 띄웁니다. 패키지 launcher(`dist/cli.js`)든 단독 실행 파일이든 상관없습니다(판정은 [건강 게이트와 자가 보고](#건강-게이트와-자가-보고)).
+- (선택) 대화 에이전트를 Antigravity CLI(`"agent": "agy"`)나 Gajae Code(`"agent": "gjc"`)로 쓰려면 omp를 계속 설치해 두고 각 전제를 채웁니다: [agy 에이전트](#agy-에이전트)(`agy --version`·Google 로그인), [gjc 에이전트](#gjc-에이전트)(`gjc --version`이 0.17.5 이상·설정할 모델이 `gjc models`에 보임).
 - 채팅 앱 하나 이상: Discord 봇을 만들고 서버에 초대할 권한이 필요합니다.
-- (선택) 원격 위임에는 대상 호스트로의 ssh(`BatchMode`)가 필요합니다.
-  - `runtime: "ssh-omp"` 원격 호스트와 로컬 `[TASK]`·헤드리스 agy 워커는 herdr 없이 돕니다.
-  - `runtime: "herdr"` 원격 호스트, `herdrBoard`, herdr 폴백 agy 워커에만 herdr와 config `"herdr": {}`가 필요합니다.
-  - [herdr(선택)](#herdr선택)을 참고하세요.
+- (선택) 원격 위임에는 대상 호스트로의 ssh(`BatchMode`)가 필요합니다. herdr와 config `"herdr": {}`는 `runtime: "herdr"` 원격 호스트·`herdrBoard`·herdr 폴백 agy 워커에만 필요하고 `runtime: "ssh-omp"`·로컬 `[TASK]`·헤드리스 agy 워커는 없이 돕니다([herdr(선택)](#herdr선택)).
 
 ## 코어와 설치본
 
-이 저장소(코어)는 코드만 담습니다. 설치한 사람마다 다른 것은 모두 `JABBU_HOME`(기본 `~/.jabbu`) 아래의 설치본입니다.
+이 저장소(코어)는 코드만 담습니다. 설치한 사람마다 다른 것은 `JABBU_HOME`(기본 `~/.jabbu`) 아래의 설치본입니다.
 
-- 설치본에 들어 있는 것: `config.json`, `secrets/`(봇 토큰 파일), `workspace/persona.md`, 세션, `jabbu.db`(모니터 포함), 백업, 로그.
-- 설치본은 git에 넣지 않습니다.
+- 설치본(git에 넣지 않음)에 들어 있는 것: `config.json`, `secrets/`(봇 토큰 파일), `workspace/persona.md`, 세션, `jabbu.db`(모니터 포함), 백업, 로그.
 - systemd 유닛(`packaging/*.service`·`*.timer`)은 템플릿입니다. `jabbu-pocket units render`가 자기 bun·체크아웃·홈 경로로 채웁니다.
 - `examples/`는 그대로 쓰지 않고 자기 경로로 바꿔 쓰는 예시입니다.
 
@@ -92,9 +79,9 @@ bun test          # fail 0이면 됩니다. 실제 omp·gitleaks·root 전용 �
 bun link          # 'jabbu-pocket <명령>'과 짧은 이름 'jb <명령>'(~/.bun/bin이 PATH에 있어야 함)
 ```
 
-운영 봇은 릴리즈 태그만 도는 이 체크아웃에서 돌립니다. 이후 새 버전은 `jb update`로 받습니다([새 버전 받기와 되돌리기](#새-버전-받기와-되돌리기)).
+운영 봇은 릴리즈 태그만 도는 이 체크아웃에서 돌립니다. 새 버전은 `jb update`로 받습니다([새 버전 받기와 되돌리기](#새-버전-받기와-되돌리기)).
 
-갓 clone한 main은 최신 태그보다 앞서 있을 수 있습니다. 그래서 첫 설치만 위 `git checkout -B main …` 한 줄이 필요합니다. 개발·PR은 이 폴더가 아닌 별도 clone에서 합니다.
+갓 clone한 main은 최신 태그보다 앞서 있을 수 있어 첫 설치만 위 `git checkout -B main …` 한 줄이 필요합니다. 개발·PR은 별도 clone에서 합니다.
 
 ### 2. Discord 봇 만들기
 
@@ -107,15 +94,14 @@ bun src/main.ts init --platform discord --owner <Discord 사용자 ID> --app-id 
 ```
 
 - `--owner`: 명령을 받아들일 유일한 사용자입니다. Discord는 개발자 모드에서 내 프로필 → **사용자 ID 복사**(숫자 17~20자리)로 얻습니다.
-- `--app-id`는 Discord Developer Portal의 Application ID입니다.
-- `--owner`·`--app-id` 형식이 틀리면 아무것도 만들지 않고 종료 코드 2입니다.
+- `--app-id`는 Discord Developer Portal의 Application ID입니다. `--owner`·`--app-id` 형식이 틀리면 아무것도 만들지 않고 종료 코드 2입니다.
 - `--omp`를 비우면 PATH의 `omp`를 씁니다(못 찾으면 종료 코드 2). `--workspace`를 비우면 `<홈>/workspace`입니다.
 - 다음을 만듭니다.
   - 홈(`JABBU_HOME`, 기본 `~/.jabbu`, 0700)
   - `secrets/`(0700)
   - workspace 디렉터리
   - 아래 5절의 최소 키만 든 `config.json`(0600)
-- `config.json`이 이미 있으면 아무것도 바꾸지 않고 종료 코드 2로 끝납니다(덮어쓰기 옵션은 없습니다).
+- `config.json`이 이미 있으면 아무것도 바꾸지 않고 종료 코드 2로 끝납니다(덮어쓰기 옵션 없음).
 - 토큰은 묻지도 쓰지도 않습니다. 끝에 토큰 파일 경로(Discord는 `discord-bot-token` 하나)와 다음 단계를 출력합니다.
 
 다른 홈을 쓰려면 모든 명령 앞에 `JABBU_HOME=<경로>`를 붙입니다. `JABBU_HOME=`(빈 값)은 설정하지 않은 것과 같아 `~/.jabbu`를 씁니다.
@@ -124,7 +110,7 @@ bun src/main.ts init --platform discord --owner <Discord 사용자 ID> --app-id 
 
 ### 4. 토큰 파일
 
-토큰은 파일로만 둡니다. 채팅이나 셸 기록에 남기지 마세요.
+토큰은 파일로만 둡니다. 채팅·셸 기록에 남기지 마세요.
 
 ```sh
 umask 077
