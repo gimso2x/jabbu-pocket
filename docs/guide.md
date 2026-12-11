@@ -1909,11 +1909,7 @@ jabbu-pocket apply                          # sync → drain → 재시작
 
 omp를 올린 뒤에는 `jabbu-pocket omp trial`을 돌립니다.
 
-심볼릭 링크 설치라면 `jabbu-pocket omp update [--target <절대경로>]`가 아래 순서로 처리합니다.
-
-- 교체 전 스냅샷을 `<홈>/omp-update.json`에 저장합니다.
-- 후보를 먼저 trial한 뒤 교체하고 설치점을 확인합니다.
-- 확인이 실패하면 즉시 직전 타깃으로 되돌립니다.
+심볼릭 링크 설치라면 위의 `jabbu-pocket omp update [--target <절대경로>]`가 스냅샷 저장·trial·교체·설치점 확인을 처리하고, 확인이 실패하면 즉시 직전 타깃으로 되돌립니다.
 
 그래서 대부분은 수동 복원이 필요 없습니다. 심볼릭 링크 설치가 아니면 전역 omp를 되돌립니다.
 
