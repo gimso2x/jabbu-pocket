@@ -732,6 +732,14 @@ describe("timers on a daemon", () => {
 			((await ipc({ op: "followup_list", ...extra })) as { ok: boolean; text: string }).text;
 		const labelsOf = (text: string) => text.split("\n").map((line) => line.split(" | ")[1]);
 
+		test("a label cut at the 80-char cap drops the whole emoji (no lone surrogate)", async () => {
+			const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+			await armIn("10m", { label: `${"가".repeat(79)}😀 끝`, text: NOTE });
+			const text = await list();
+			expect(labelsOf(text)).toEqual(["가".repeat(79)]);
+			expect(LONE.test(text)).toBe(false);
+		});
+
 		test("a note of astral characters is cut on a code-point boundary with a code-point count", async () => {
 			await armIn("10m", { label: "이모지", text: "🎉".repeat(150) });
 			const text = await list();
