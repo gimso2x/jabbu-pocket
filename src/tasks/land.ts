@@ -361,14 +361,14 @@ export async function landTask(task: TaskRow, deps: TaskLandDeps): Promise<TaskL
 			});
 			if (landed.state === "not-ff") {
 				if (attempt === 0) continue;
-				return handoff(`착지 중 다시 ff 불가: ${landed.reason}`, rebase);
+				return handoff(`반영 중 다시 ff 불가: ${landed.reason}`, rebase);
 			}
 			if (landed.state === "blocked") return { state: "blocked", reason: clip(landed.reason) };
 			const held = deps.holdReason();
 			const notes = landed.cleanup === undefined ? [] : [landed.cleanup];
-			if (held !== undefined) notes.push(clip(`머지 중 착지 보류 발생: ${held}`));
+			if (held !== undefined) notes.push(clip(`머지 중 반영 보류 발생: ${held}`));
 			try {
-				deps.ledger.transition(row.taskId, "done", "core-land", `코어 착지 ${baseBranch} ${sha.slice(0, 12)}`);
+				deps.ledger.transition(row.taskId, "done", "core-land", `코어 반영 ${baseBranch} ${sha.slice(0, 12)}`);
 			} catch (error) {
 				const reason = `머지는 됐지만 원장 done 전이 실패: ${error instanceof Error ? error.message : String(error)}`;
 				return { state: "blocked", reason: clip(reason) };
@@ -380,6 +380,6 @@ export async function landTask(task: TaskRow, deps: TaskLandDeps): Promise<TaskL
 				: { state: "merged-not-pushed", ...done, reason: clip(landed.reason) };
 		}
 	} catch (error) {
-		return handoff(`코어 착지 오류: ${error instanceof Error ? error.message : String(error)}`, rebase);
+		return handoff(`코어 반영 오류: ${error instanceof Error ? error.message : String(error)}`, rebase);
 	}
 }

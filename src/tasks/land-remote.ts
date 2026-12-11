@@ -216,7 +216,7 @@ export function remoteWorktree(
 				await at.preserveEvidence?.();
 				if (!head.clean)
 					return `원격 worktree에 미커밋 변경이 있습니다. — 원격 worktree를 지우지 않았습니다: ${row.worktree}. 확인 뒤 손으로 지우세요`;
-				return `원격 worktree HEAD(${head.sha.slice(0, 12)})가 착지한 커밋이 아니어서 지우지 않았습니다: ${row.worktree} — 확인 뒤 손으로 지우세요`;
+				return `원격 worktree HEAD(${head.sha.slice(0, 12)})가 반영한 커밋이 아니어서 지우지 않았습니다: ${row.worktree} — 확인 뒤 손으로 지우세요`;
 			}
 			await at.beforeCleanup?.();
 			const run = env.run ?? realProcessRunner;

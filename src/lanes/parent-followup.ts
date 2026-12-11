@@ -7,7 +7,7 @@ import { laneRunSeq } from "./proof-card-guard";
 
 /** How a landing ended, as the parent conversation's `[자동 후속]` says it; states still moving have no label. */
 const PARENT_LAND_LABEL: Partial<Record<LaneLandState, string>> = {
-	landed: "착지",
+	landed: "반영",
 	"merged-not-pushed": "머지했지만 push 안 됨",
 	blocked: "머지 막힘",
 	discarded: "폐기",

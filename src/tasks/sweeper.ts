@@ -287,7 +287,7 @@ export class TaskSweeper {
 		// A pull request being waited for is not waiting for the owner: its CI is read, nothing re-alerted.
 		if (row.land?.state === "active") {
 			await this.#deps.pollTaskPrLand?.(row);
-			return this.#plainResult(row, "PR 착지 진행 중", ["pr land poll"]);
+			return this.#plainResult(row, "PR 반영 진행 중", ["pr land poll"]);
 		}
 		if (row.land?.state === "blocked") await this.#deps.retryPrLand?.(row);
 		await this.#resumeGate(row);
