@@ -56,7 +56,7 @@ export function collectSpaces(s: DashboardSnapshot): SpaceInfo[] {
 	};
 	const spaces: SpaceInfo[] = [
 		{ id: "all", label: "전체", theme: "all", ...stat(() => true) },
-		{ id: "self", label: "본체", theme: "self", ...stat((install) => install === undefined) },
+		{ id: "self", label: s.botName || "본체", theme: "self", ...stat((install) => install === undefined) },
 		...installs.map((install, index) => ({
 			id: install,
 			label: install,
@@ -157,6 +157,7 @@ export function scopeSnapshot(s: DashboardSnapshot, space: string): DashboardSna
 	if (space === "" || space === "all") return s;
 	return {
 		...s,
+		tasks: s.tasks.ok ? { ...s.tasks, items: s.tasks.items.filter((task) => matchesSpace(task, space)) } : s.tasks,
 		turns: s.turns.ok
 			? { ...s.turns, threads: s.turns.threads.filter((thread) => matchesSpace(thread, space)) }
 			: s.turns,
@@ -169,6 +170,7 @@ export interface OpenboardNav {
 	rail: string;
 	pins: string;
 	toolbar: string;
+	toggle: string;
 }
 
 /**
@@ -177,14 +179,16 @@ export interface OpenboardNav {
  */
 export function renderOpenboardNav(
 	s: DashboardSnapshot,
-	ui: { space?: string; pins?: PinnedEntry[]; density?: string; obLayout?: string },
+	ui: { space?: string; pins?: PinnedEntry[]; sidebar?: string; density?: string; obLayout?: string },
 ): OpenboardNav {
 	const space = ui.space ?? "";
 	const spaces = collectSpaces(s);
+	const sl = `사이드바 ${ui.sidebar === "1" ? "펼치기" : "접기"}`;
 	return {
 		rail: renderSpaceRail(spaces, space),
 		pins: renderPinnedList(ui.pins ?? []),
 		toolbar: renderBoardToolbar(ui, spaces, space),
+		toggle: `<button type="button" class="ob-side-toggle" data-sidebar-toggle aria-pressed="${ui.sidebar === "1"}" title="${sl} (⌘S)" aria-label="${sl} (⌘S)"><svg class="ico nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 3h12v10H2zM6 3v10"/></svg><span>${sl}</span><kbd>⌘S</kbd></button>`,
 	};
 }
 
@@ -232,7 +236,7 @@ export function renderLanesKanban(lanes: LaneInfo[], helpers: KanbanHelpers): st
 									helpers.state(lane.status),
 									...(land === undefined ? [] : [helpers.badge(land[0], land[1])]),
 								].join("")}</div><p class="ob-kmeta">${esc(meta)}</p>${
-									lane.prUrl === undefined ? "" : '<span class="ob-kpr">PR 열기 ↗</span>'
+									lane.prUrl === undefined ? "" : '<span class="ob-kpr">PR 연결됨</span>'
 								}</a>`;
 							})
 							.join("");

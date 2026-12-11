@@ -95,14 +95,48 @@ describe("space rail", () => {
 		expect(matchesSpace({ install: "서팍" }, "뚱기")).toBe(false);
 	});
 
-	test("scopeSnapshot: turns and lanes drop the other spaces, and 전체 keeps the same object", () => {
-		const s = snapshot([task({ taskId: "T-1" })], [lane({ name: "a" }), lane({ name: "b", install: "서팍" })]);
+	test("collectSpaces: uses botName for self space when present", () => {
+		const s = emptySnapshot({ botName: "송박", tasks: { ok: true, items: [task({ taskId: "T-1" })] } });
+		expect(collectSpaces(s).map((space) => [space.id, space.label])).toEqual([
+			["all", "전체"],
+			["self", "송박"],
+		]);
+	});
+
+	test("scopeSnapshot: tasks, turns and lanes drop the other spaces, and 전체 keeps the same object", () => {
+		const s = snapshot(
+			[task({ taskId: "T-1" }), task({ taskId: "T-2", install: "서팍" })],
+			[lane({ name: "a" }), lane({ name: "b", install: "서팍" })],
+		);
 		expect(scopeSnapshot(s, "")).toBe(s);
 		expect(scopeSnapshot(s, "all")).toBe(s);
 		const self = scopeSnapshot(s, "self");
+		expect(self.tasks.ok && self.tasks.items.map((row) => row.taskId)).toEqual(["T-1"]);
 		expect(self.lanes.ok && self.lanes.items.map((row) => row.name)).toEqual(["a"]);
 		const peer = scopeSnapshot(s, "서팍");
+		expect(peer.tasks.ok && peer.tasks.items.map((row) => row.taskId)).toEqual(["T-2"]);
 		expect(peer.lanes.ok && peer.lanes.items.map((row) => row.name)).toEqual(["b"]);
+	});
+
+	test("renderDashboardMain: space filters closed inbox TASKs, closed lane shows 닫힘, nav items carry title", () => {
+		const s = emptySnapshot({
+			botName: "송박",
+			tasks: {
+				ok: true,
+				items: [
+					task({ taskId: "T-self", open: false, status: "done", title: "송박 완료" }),
+					task({ taskId: "T-peer", open: false, status: "done", title: "서팍 완료", install: "서팍" }),
+				],
+			},
+			lanes: { ok: true, items: [lane({ name: "done-lane", status: "closed" })] },
+		});
+		const peerInbox = renderDashboardMain(s, undefined, undefined, { view: "inbox", space: "서팍" });
+		expect(peerInbox).toContain("서팍 완료");
+		expect(peerInbox).not.toContain("송박 완료");
+		expect(peerInbox).toContain('title="인박스" aria-label="인박스"');
+		expect(peerInbox).toContain('<path d="M2 3h12v10H2zM6 3v10"/>');
+		const lanesHtml = renderDashboardMain(s, undefined, undefined, { view: "lanes" });
+		expect(lanesHtml).toContain("닫힘");
 	});
 });
 
@@ -164,7 +198,7 @@ describe("pins, toolbar and kanban", () => {
 		expect(column("attention")).toContain('data-row="held"');
 		expect(column("working")).toContain('data-row="busy"');
 		expect(column("working")).toContain('class="ob-kcard is-selected" href="?view=lanes&amp;item=busy"');
-		expect(column("working")).toContain('<span class="ob-kpr">PR 열기 ↗</span>');
+		expect(column("working")).toContain('<span class="ob-kpr">PR 연결됨</span>');
 		expect(column("done")).toContain('data-row="merged"');
 		expect(html.replace(/data-row="[^"]*"/g, "").replace(/<[^>]+>/g, "")).not.toContain("undefined");
 	});
