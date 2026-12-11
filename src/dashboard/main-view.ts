@@ -224,7 +224,9 @@ export function renderDashboardMain(
 	const attention = entries.filter((entry) => entry.col === "mine").sort(byAttention);
 	const next = attention[0];
 	const signalBad = !s.daemon.ok || !s.daemon.running || (board !== undefined && !board.ok);
-	const closed = staleOn ? [] : tasks.filter((task) => !task.open && hit(task.title, task.taskId, task.host));
+	const closed = staleOn
+		? []
+		: tasks.filter((t) => !t.open && matchesSpace(t, space) && hit(t.title, t.taskId, t.host));
 
 	const linkOf = (entry: { kind: string; id: string }): string =>
 		`href="${esc(`${entry.kind === "conversation" ? "?view=turns&item=" : `?${entry.kind}=`}${encodeURIComponent(entry.id)}`)}" data-${entry.kind}="${esc(entry.id)}"`;
@@ -1051,12 +1053,11 @@ export function renderDashboardMain(
 	};
 	const navItem = ([id, label]: [string, string]): string => {
 		const [n, warn] = NAV[id] ?? [0, false];
-		const current = id === view;
-		return `<a class="nav-item" href="${id === "inbox" ? "./" : `?view=${id}`}" data-view="${id}"${
-			current ? ' aria-current="page"' : ""
-		}><span>${esc(label)}</span>${
-			id === "alerts" && n === 0 && !warn ? "" : `<span class="nav-count${warn ? " is-warn" : ""}">${n}</span>`
-		}${navIcon(id)}</a>`;
+		const lbl = esc(label);
+		const cur = id === view ? ' aria-current="page"' : "";
+		const cnt =
+			id === "alerts" && n === 0 && !warn ? "" : `<span class="nav-count${warn ? " is-warn" : ""}">${n}</span>`;
+		return `<a class="nav-item" href="${id === "inbox" ? "./" : `?view=${id}`}" data-view="${id}"${cur} title="${lbl}" aria-label="${lbl}"><span>${lbl}</span>${cnt}${navIcon(id)}</a>`;
 	};
 	const primary = new Set(["inbox", "turns", "flow", "approvals"]);
 	const hideNav = (id: string): boolean =>
