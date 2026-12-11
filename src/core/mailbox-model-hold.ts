@@ -91,7 +91,7 @@ export class ModelHold {
 	}
 
 	#warn(threadRef: string, text: string): void {
-		this.#deps.onTurnWarning?.({ originKey: this.#deps.originKey, threadRef, text });
+		this.#deps.onTurnWarning?.({ originKey: this.#deps.originKey, threadRef, text, kind: "model" });
 	}
 
 	/** The child just opened: `active` is the model it reports after the chat-chosen settings were applied. */
@@ -233,7 +233,7 @@ export async function healSessionFileFor(
 			log.warn("model_file_healed", { origin: originKey, from: healed.from, to: healed.to, file });
 			if (threadRef !== undefined) {
 				const text = `🩹 세션에 남은 모델 ${healed.from}이(가) 없어져 ${healed.to}(으)로 고쳤습니다.`;
-				deps.onTurnWarning?.({ originKey, threadRef, text: redact(text) });
+				deps.onTurnWarning?.({ originKey, threadRef, text: redact(text), kind: "model" });
 			}
 		}
 		return healed;

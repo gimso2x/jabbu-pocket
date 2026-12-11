@@ -728,7 +728,7 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 	});
 });
 
-/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). A DM (no thread to mark) gets the inject without `followup arm`, so the four DM scenarios changed again. Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. I25 moved the zone offset out of the static monitor line into the dynamic block, so the three DM scenarios that render that line changed (with and without a zone). */
+/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). A DM (no thread to mark) gets the inject without `followup arm`, so the four DM scenarios changed again. Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. I25 moved the zone offset out of the static monitor line into the dynamic block, so the three DM scenarios that render that line changed (with and without a zone). The worker floor's "착지는 오너와 jabbu가 한다" now says 반영, so the worker hash changed. */
 const BOTH_GOLDEN: Record<string, string> = {
 	noOrigin: "5eaec2d252980b5d7a1d63a3b9cc1ffee50058f45d40823b478a9d9c09a06c35",
 	dmAskable: "52aee83b7e7882411b6de8bc8d41588bbe34950ca1d6cab292a20c204d8d69aa",
@@ -739,7 +739,7 @@ const BOTH_GOLDEN: Record<string, string> = {
 	threadNoLane: "5b4fbf3cd6471a8c273f56ad3c9b7334a113a416c20f5fad42e9c40d37b74ad0",
 	lane: "daaf23962831f732702bac87c70debdddadcad450ed1191f12c93ba06bbf5423",
 	monitor: "766fde0d3a34aef8eb35b0451b96c662ff5230d36700450e82fe61c7cc978ac5",
-	worker: "56b3481a8a22143e1faeaafe9bdaf396d98a012519f8c11b0344f08f0f49f069",
+	worker: "123bdd905b3e78bd0ad270e2c4cad299eb30616efac4cd1e621d52f17ce65470",
 	peerNotice: "c24975ed954b24c98003d703a03d1ad8a4260a1681df3a3cedd5d5109d588563",
 	resume: "9d308cf94678b7329604cf498e72cec582cf9b576b183b39a29ff8cdd9621447",
 };

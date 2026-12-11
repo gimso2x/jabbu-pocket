@@ -125,6 +125,11 @@ describe("loadConfig", () => {
 		expect(cfg.maxBundleBytes).toBe(268_435_456);
 	});
 
+	test("approvalTimeoutMinutes is read as given and absent by default", () => {
+		expect(load(baseConfig({ approvalTimeoutMinutes: 120 })).approvalTimeoutMinutes).toBe(120);
+		expect(load(baseConfig()).approvalTimeoutMinutes).toBeUndefined();
+	});
+
 	test.each([
 		["an empty provider", "anthropic/"],
 		["an empty id", "/claude-x"],
@@ -332,6 +337,9 @@ describe("loadConfig", () => {
 		["ompExecutable", baseConfig({ ompExecutable: "omp" })],
 		["workspaceDir", baseConfig({ workspaceDir: undefined })],
 		["sessionRetentionDays", baseConfig({ sessionRetentionDays: 0 })],
+		["approvalTimeoutMinutes", baseConfig({ approvalTimeoutMinutes: 0 })],
+		["approvalTimeoutMinutes", baseConfig({ approvalTimeoutMinutes: 10_081 })],
+		["approvalTimeoutMinutes", baseConfig({ approvalTimeoutMinutes: "30" })],
 		["maxBundleBytes", baseConfig({ maxBundleBytes: 0 })],
 		["maxBundleBytes", baseConfig({ maxBundleBytes: -1 })],
 		["maxBundleBytes", baseConfig({ maxBundleBytes: 1.5 })],

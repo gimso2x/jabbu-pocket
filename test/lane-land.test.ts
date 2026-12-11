@@ -3633,7 +3633,7 @@ describe("the conversation that started a lane hears how its landing ended", () 
 		const row = rows[0];
 		expect(row?.threadRef).toBe(`${CHANNEL}:${PARENT_THREAD}`);
 		expect(row?.textRef.startsWith("[자동 후속] 레인")).toBe(true);
-		expect(row?.textRef).toContain("착지");
+		expect(row?.textRef).toContain("반영");
 		expect(row?.textRef.length).toBeLessThanOrEqual(AUTO_FOLLOWUP_MAX_CHARS);
 		await ownerLand(h, lane.name);
 		expect(h.store.listInbound({ originKey: PARENT })).toHaveLength(1);

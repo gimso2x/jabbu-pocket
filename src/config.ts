@@ -179,6 +179,8 @@ export interface JabbuConfig {
 	offsite?: { ssh: string; remoteDir: string; keep?: number };
 	/** Minutes after which an idle omp child becomes a candidate to stop (the session stays); 0 disables. Default 30. */
 	idleTimeoutMinutes?: number;
+	/** Minutes an approval card waits for the owner before it counts as denied (1..10080). Default 30. */
+	approvalTimeoutMinutes?: number;
 	/** A conversation of this many tokens resumed past its cache TTL starts a new session (0: off). Default `COLD_RESUME_ROTATE_DEFAULT_TOKENS`. */
 	coldResumeRotateTokens?: number;
 	/** Keeps idle conversation children resident until 50% context, binary change, or pressure (default true; false for `agent: "agy"`). */
@@ -670,6 +672,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const maxBundleBytes = optionalInt(configPath, root, "maxBundleBytes", 1);
 	const idStart = optionalInt(configPath, root, "idStart", 1, 9_000);
 	const idleTimeoutMinutes = optionalInt(configPath, root, "idleTimeoutMinutes", 0);
+	const approvalTimeoutMinutes = optionalInt(configPath, root, "approvalTimeoutMinutes", 1, 10_080);
 	const coldResumeRotateTokens = optionalInt(configPath, root, "coldResumeRotateTokens", 0);
 	const idleKeepResident = root.idleKeepResident;
 	if (idleKeepResident !== undefined && typeof idleKeepResident !== "boolean") invalid(configPath, "idleKeepResident");
@@ -1009,6 +1012,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	if (sessionRetentionDays !== undefined) config.sessionRetentionDays = sessionRetentionDays;
 	if (offsite !== undefined) config.offsite = offsite;
 	const plain = { maxBundleBytes, idleTimeoutMinutes, idleKeepResident, idStart, hostSessionCeiling };
+	if (approvalTimeoutMinutes !== undefined) config.approvalTimeoutMinutes = approvalTimeoutMinutes;
 	for (const [key, value] of Object.entries(plain)) if (value !== undefined) Object.assign(config, { [key]: value });
 	for (const [k, v] of Object.entries({ restartNotice, recallEnabled }))
 		if (v !== undefined) config[k as "restartNotice"] = v;

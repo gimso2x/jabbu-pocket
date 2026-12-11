@@ -91,7 +91,7 @@ export function usedPercentOfLimit(limit: UsageLimit): number | undefined {
 	return undefined;
 }
 
-function causeLabel(limit: UsageLimit): string {
+export function causeLabel(limit: UsageLimit): string {
 	const windowId = limit.window?.id;
 	if (windowId === "5h") return "5시간";
 	if (windowId === "7d" || windowId === "1w") return "주간";

@@ -33,7 +33,7 @@ export function prLandRetryCard(row: TaskRow, note: string): TaskCard {
 
 /** The one line a stopped PR landing tells the thread. */
 export const prLandStopText = (state: "blocked" | "held", reason: string): string =>
-	`⛔ PR 착지 ${state === "held" ? "보류" : "멈춤"}: ${reason}`;
+	`⛔ PR 반영 ${state === "held" ? "보류" : "멈춤"}: ${reason}`;
 
 /** Tells the task's thread that its PR landing stopped, with the retry button. */
 export const postPrLandStop = (

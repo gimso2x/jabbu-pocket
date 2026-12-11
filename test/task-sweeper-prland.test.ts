@@ -232,7 +232,7 @@ describe("TaskSweeper: [TASK] PR 착지의 카드(AC-18)와 레코드 상태(AC-
 		const { r, polls } = landed("active");
 		await r.sweeper.sweep();
 		const [result] = await r.sweep({ at: T0 + REVIEW_REALERT_MS + 3 * MIN });
-		expect(result).toMatchObject({ actions: ["pr land poll"], summary: "PR 착지 진행 중" });
+		expect(result).toMatchObject({ actions: ["pr land poll"], summary: "PR 반영 진행 중" });
 		r.clock.ms = T0 + 3 * REVIEW_REALERT_MS;
 		await r.sweeper.sweep();
 		expect(polls).toEqual([r.row.taskId, r.row.taskId, r.row.taskId]);

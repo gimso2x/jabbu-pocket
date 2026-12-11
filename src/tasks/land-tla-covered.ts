@@ -52,7 +52,7 @@ export async function refreshTlaCovered(
 	if (checked.code !== 0) {
 		return {
 			kind: "rework",
-			notice: `기준 브랜치를 합친 뒤 TLA+ 모델 검사(\`bun ${CHECK} --strict\`)가 실패했습니다. 합쳐진 변경에 맞게 해당 모델(메일박스·착지)을 고치고 \`bun ${COVERED} --record\`로 다시 기록하세요.\n${tailOf(checked)}`,
+			notice: `기준 브랜치를 합친 뒤 TLA+ 모델 검사(\`bun ${CHECK} --strict\`)가 실패했습니다. 합쳐진 변경에 맞게 해당 모델(Mailbox·Land)을 고치고 \`bun ${COVERED} --record\`로 다시 기록하세요.\n${tailOf(checked)}`,
 		};
 	}
 	const recorded = await run([COVERED, "--record"], opts);

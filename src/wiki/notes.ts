@@ -32,7 +32,7 @@ const GIT_TIMEOUT_MS = 20_000;
 const BACKFILL_MS = 3 * 24 * 60 * 60 * 1000;
 /** Sent notes and rows are forgotten after this long. */
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
-const NOT_CORE_LANDING = "코어 착지가 아니라 `jabbu-pocket tasks close --as done`으로 닫힘";
+const NOT_CORE_LANDING = "코어 반영이 아니라 `jabbu-pocket tasks close --as done`으로 닫힘";
 const UNASSIGNED = "unassigned";
 
 type Result = "통과" | "실패" | "확인 불가";
@@ -498,7 +498,7 @@ export function renderNote(draft: NoteDraft): WikiNote {
 	if (draft.commits.length === 0) lines.push("- 확인된 커밋 없음");
 	for (const commit of draft.commits.slice(0, COMMITS_MAX)) lines.push(`- \`${commit.sha}\` ${commit.subject}`);
 	if (draft.commits.length > COMMITS_MAX) lines.push(`- 외 ${draft.commits.length - COMMITS_MAX}개`);
-	if (draft.landing !== undefined) lines.push("", "## 착지", ...draft.landing.lines.map((line) => `- ${line}`));
+	if (draft.landing !== undefined) lines.push("", "## 반영", ...draft.landing.lines.map((line) => `- ${line}`));
 	if (draft.leftovers.length > 0) lines.push("", "## 후속·남은 것", ...draft.leftovers.map((line) => `- ${line}`));
 	lines.push("", "## 출처", ...draft.source.map((line) => `- ${line}`));
 	return {

@@ -43,6 +43,8 @@ export interface CouncilServiceDeps {
 	saveReport: (stamp: string, report: string) => string | undefined;
 	/** 레인 스레드의 읽기 전용 변경 스냅샷: 있으면 협의가 그 코드 근거를 읽는다. 없거나 실패하면 일반 협의로 진행한다. */
 	context?: (input: { originKey: string; threadRef: string }) => Promise<CouncilContext | undefined>;
+	/** 협의가 시작(`true`)·끝(`false`)났다: 그동안 스레드 제목이 `[done]`이 되지 않게 하는 자리. */
+	onRunning?: (input: { originKey: string; threadRef: string }, running: boolean) => void;
 	now: () => number;
 	log: Pick<Logger, "info" | "warn">;
 }
@@ -82,8 +84,12 @@ export class CouncilService {
 		const task = collected
 			.then((context) => this.#run(originKey, threadRef, settings, question, post, stamp, context))
 			.catch((error) => log.warn("council_failed", { origin: originKey, error: String(error) }));
-		const tracked = task.finally(() => this.#running.delete(originKey));
+		const tracked = task.finally(() => {
+			this.#running.delete(originKey);
+			this.#deps.onRunning?.({ originKey, threadRef }, false);
+		});
 		this.#running.set(originKey, tracked);
+		this.#deps.onRunning?.({ originKey, threadRef }, true);
 		const context = await collected;
 		log.info("council_started", { origin: originKey, models: settings.models.length });
 		return startNotice(settings, synthModel, context);

@@ -277,6 +277,40 @@ describe("dashboard approvals", () => {
 		expect(text).not.toContain("discord/ch/300000000000000002/t/1793768647644509");
 	});
 
+	test("AC-2: the irreversible badge follows the rollback wording, not its presence", async () => {
+		openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
+		const db = new Database(dbPath, { strict: true });
+		const insert = db.query(
+			`INSERT INTO approvals (approval_id, channel, message_ts, summary, status, created_at, expires_at, origin_key, detail_json)
+			 VALUES (?, 'C0123456789', ?, ?, 'pending', ?, ?, 'discord/dm/200000000000000001', ?)`,
+		);
+		const hints: Array<[string, string]> = [
+			["reversible", "되돌리기 가능"],
+			["close-pr", "PR을 닫고 원격 브랜치를 삭제하면 됩니다"],
+			["cannot", "되돌릴 수 없음"],
+			["reflog", "지운 브랜치는 reflog로만 살릴 수 있음"],
+		];
+		for (const [index, [id, rollback]] of hints.entries())
+			insert.run(
+				`C0123456789:${id}`,
+				`17937694${index}.000001`,
+				`요청 ${id}`,
+				NOW - MINUTE,
+				NOW + 20 * MINUTE,
+				JSON.stringify({ rollback }),
+			);
+		db.close();
+		const html = renderDashboardMain(await buildSnapshot(deps()), undefined, NOW, { view: "approvals" });
+		const out = html.slice(html.indexOf('<div class="rows">'));
+		const rowOf = (id: string): string => {
+			const start = out.indexOf(`data-item="C0123456789:${id}"`);
+			if (start < 0) throw new Error(`no row ${id}`);
+			return out.slice(out.lastIndexOf("<a ", start), out.indexOf("</a>", start));
+		};
+		for (const id of ["reversible", "close-pr"]) expect(rowOf(id)).not.toContain("되돌릴 수 없음");
+		for (const id of ["cannot", "reflog"]) expect(rowOf(id)).toContain("되돌릴 수 없음");
+	});
+
 	test("AC-7: the detail lists what, why, impact and rollback with card and thread links; ids sit in <details>", async () => {
 		seed();
 		const snapshot = await buildSnapshot(deps());
@@ -285,7 +319,7 @@ describe("dashboard approvals", () => {
 			["할 일", "git worktree remove /home/user/work/jabbu-t-20261102-04"],
 			["이유", "리뷰 끝 · 토큰 [REDACTED] 은 가려져야 함"],
 			["영향", "브랜치 task/T-20261102-04 삭제"],
-			["되돌릴 수 없는 이유", "지운 브랜치는 reflog로만 살릴 수 있음"],
+			["되돌리기", "지운 브랜치는 reflog로만 살릴 수 있음"],
 		] as const) {
 			expect(full).toContain(`<dt>${label}</dt><dd>${value}</dd>`);
 		}

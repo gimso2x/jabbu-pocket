@@ -136,7 +136,7 @@ describe("collectBrief", () => {
 		]);
 		const items = section(brief(), "lanes")?.items ?? [];
 		expect(items.map((i) => `${i.lane}:${i.text}`).sort()).toEqual([
-			"alpha:제목 alpha: 착지 — push origin/main",
+			"alpha:제목 alpha: 반영 — push origin/main",
 			"beta:제목 beta: PR 게시 보류 — 재시작",
 			"beta:제목 beta: 폐기",
 		]);
@@ -206,7 +206,7 @@ describe("collectBrief", () => {
 		const texts = (section(brief(HOUR), "decisions")?.items ?? []).map((i) => i.text);
 		expect(texts).toContain("제목 wait: 머지·폐기 결정 대기");
 		expect(texts).toContain("제목 stuck: 머지 막힘 — 더러운 체크아웃");
-		expect(texts).toContain("작업 T-20261201-07: PR 착지 보류");
+		expect(texts).toContain("작업 T-20261201-07: PR 반영 보류");
 		expect(texts.some((t) => t.startsWith("전달 불명 #1") && t.includes("타임아웃"))).toBe(true);
 		expect(texts.some((t) => t.startsWith("불확실 입력 m1") && t.includes("send_interrupted"))).toBe(true);
 		expect(texts.some((t) => t.includes("done"))).toBe(false);
@@ -256,7 +256,7 @@ describe("renderBrief and the command", () => {
 		seedTask("T-20261201-01", "done", now - HOUR);
 		const text = renderBrief(brief(24 * HOUR, GUILD), "UTC");
 		expect(text).toContain("**작업 레인**");
-		expect(text).toContain("[레인 alpha] 제목 alpha: 착지 https://discord.com/channels/");
+		expect(text).toContain("[레인 alpha] 제목 alpha: 반영 https://discord.com/channels/");
 		expect(text).toContain("[T-20261201-01] 작업 T-20261201-01: 완료");
 		expect(text).not.toContain("**승인");
 	});
@@ -297,7 +297,7 @@ describe("renderBrief and the command", () => {
 		const bad = run(["--since", "soon"]);
 		expect(bad.code).toBe(2);
 		expect(bad.err).toContain("--since");
-		expect(run([]).out.trim()).toContain("착지");
+		expect(run([]).out.trim()).toContain("반영");
 		expect(run(["--since", "30m"]).out.trim()).toBe(BRIEF_EMPTY_LINE);
 	});
 });

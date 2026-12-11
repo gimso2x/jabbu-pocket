@@ -259,7 +259,7 @@ describe("TASK merge button: 막힌 PR 착지는 다시 시도 버튼을 남긴�
 		const fixClick = (taskId: string, cardTs: string): Promise<void> => pressButton(`jabbu:task:fix:${taskId}`, cardTs);
 		const fixMarkers = () => transport.posts((text: string) => text === "🔘 워커가 고치기 (버튼)");
 		const fixInbounds = (taskId: string) =>
-			daemon.store.listInbound().filter((row) => row.textRef.trim().startsWith(`${taskId} PR 착지가 멈췄어`));
+			daemon.store.listInbound().filter((row) => row.textRef.trim().startsWith(`${taskId} PR 반영이 멈췄어`));
 
 		test("멈춘 PR 착지 카드의 클릭: 스레드에 표지 1개와 멈춘 사유를 담은 오너 답 1개, 카드 버튼은 빠지고 착지는 다시 부르지 않는다", async () => {
 			landAnswer = { state: "blocked", reason: "누출 검사 실패 1건: docs/guide.md:344" };
@@ -284,7 +284,7 @@ describe("TASK merge button: 막힌 PR 착지는 다시 시도 버튼을 남긴�
 			await fixClick(taskId, cardTs);
 			expect(fixMarkers()).toHaveLength(0);
 			expect(fixInbounds(taskId)).toHaveLength(0);
-			expect(cardText(cardEdits(cardTs).at(-1))).toContain("이미 처리됐거나 PR 착지가 멈춘 상태가 아님 (review)");
+			expect(cardText(cardEdits(cardTs).at(-1))).toContain("이미 처리됐거나 PR 반영이 멈춘 상태가 아님 (review)");
 			expect(logs.some((l) => l.includes("event=task_fix_ignored"))).toBe(true);
 		});
 	});

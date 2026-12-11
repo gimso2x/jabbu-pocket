@@ -341,7 +341,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 export async function pollPrLanding(input: PrLandInput, deps: PrLandDeps): Promise<PrLandOutcome> {
 	const run = newRun(input, deps);
 	if (run.state.number === undefined || run.state.slug === undefined || run.state.pushedSha === undefined)
-		return blocked("PR 착지 기록에 번호·저장소·커밋이 없습니다.");
+		return blocked("PR 반영 기록에 번호·저장소·커밋이 없습니다.");
 	for (;;) {
 		let stop: PrLandOutcome | undefined;
 		switch (run.state.step) {
@@ -361,7 +361,7 @@ export async function pollPrLanding(input: PrLandInput, deps: PrLandDeps): Promi
 			case "synced":
 				return await finish(run);
 			default:
-				return blocked(`PR 착지 단계를 알 수 없습니다: ${String(run.state.step)}`);
+				return blocked(`PR 반영 단계를 알 수 없습니다: ${String(run.state.step)}`);
 		}
 		if (stop !== undefined) return stop;
 	}
