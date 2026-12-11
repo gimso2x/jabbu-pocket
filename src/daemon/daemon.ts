@@ -90,6 +90,7 @@ import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
+import { watchRepeatedFailures } from "./daemon-repeated-failures";
 import { DaemonSkillReview } from "./daemon-review";
 import { reviewerDeps } from "./daemon-reviewer";
 import { DaemonInbound } from "./daemon-sink";
@@ -280,7 +281,7 @@ export class Daemon {
 			minute: "2-digit",
 			hourCycle: "h23",
 		});
-		this.#log = options.log;
+		this.#log = watchRepeatedFailures(this.#ctx, options.log);
 		this.#frozen = createFreezeProbe(options.config.homeDir);
 	}
 
