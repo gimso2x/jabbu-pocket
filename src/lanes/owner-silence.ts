@@ -1,3 +1,4 @@
+import { cutCodePointSafe } from "../channel/text";
 import { silenceFailedNotice, silenceNotice, silencePrompt } from "../owner-silence";
 import { redact } from "../redact";
 import type { LaneMeta } from "../store/lane-meta";
@@ -16,7 +17,10 @@ export interface LaneProgressOptions {
 /** The open question a lane may go on with when the owner stays silent; `undefined` for anything else (a milestone, an irreversible or recommendation-less question). */
 export function ownerQuestionOf(options: LaneProgressOptions, now: number): LaneMeta["ownerQuestion"] {
 	if (options.needsOwner !== true || options.reversible !== true) return undefined;
-	const recommend = redact((options.recommend ?? "").replace(/\s+/g, " ").trim()).slice(0, MAX_MILESTONE_CHARS);
+	const recommend = cutCodePointSafe(
+		redact((options.recommend ?? "").replace(/\s+/g, " ").trim()),
+		MAX_MILESTONE_CHARS,
+	);
 	return recommend === "" ? undefined : { recommend, askedAt: now };
 }
 

@@ -4,6 +4,7 @@
 
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { cutCodePointSafe } from "../channel/text";
 import { AgyEntryLog } from "./agy-entries";
 import { prependRotationContext } from "./agy-quota";
 import {
@@ -216,7 +217,7 @@ export class GjcDriver implements OmpSessionDriver {
 		if (message === undefined) return;
 		const text = assistantText(message.content);
 		if (message.stopReason === "error" && typeof message.errorMessage === "string")
-			this.#providerError = message.errorMessage.slice(0, ERROR_CHARS);
+			this.#providerError = cutCodePointSafe(message.errorMessage, ERROR_CHARS);
 		this.#lastAssistant = text;
 		if (text !== "")
 			this.#entries.push({
