@@ -339,7 +339,7 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 		throw new Error(`${row.taskId}는 이미 ${row.status}로 닫힌 작업입니다`);
 	// A review task with an active PR landing stays in review: resuming would orphan the landing (the sweep watches it).
 	if (row.status === "review" && row.land?.state === "active")
-		return `재개 안 함: PR 착지 진행 중입니다(${row.land.prLand.branch}의 PR, CI 확인 중). 착지가 끝나거나 PR이 머지된 뒤 다시 재개하세요.`;
+		return `재개 안 함: PR 반영 진행 중입니다(${row.land.prLand.branch}의 PR, CI 확인 중). 반영이 끝나거나 PR이 머지된 뒤 다시 재개하세요.`;
 	if (input.host !== undefined && input.host !== row.host)
 		throw new Error(`${row.taskId}는 ${row.host ?? "로컬"}에서 실행되는 작업입니다(host 불일치)`);
 	const runtime = runtimeOf(deps, row);

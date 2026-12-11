@@ -6,14 +6,14 @@ import { dispatchEnv, ompPrintArgs, realProcessRunner, remoteShellQuote } from "
 import { profileExportLines } from "../ops/host-health";
 import { defaultRemoteProbeCache, type RemoteProbeCache } from "../ops/remote-capacity";
 import { redactThenClip } from "../redact";
-import type { LaneQa, ReceiptRuntime } from "../store/lane-meta";
+import type { LaneQa, ReceiptRuntime, RuntimeIdentity } from "../store/lane-meta";
 import { FULL_HASH, SSH_FAILURE, sshCommand } from "../tasks/host";
 import { pickTaskHost } from "../tasks/host-picker";
 import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import type { GateQaInput, LaneQaDeps } from "./qa";
 import { sweepStaleRemoteQa } from "./qa-remote-sweep";
 import { type GateSubject, REVIEW_OVERLAY_YAML } from "./review";
-import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
+import { argvForReceipt, currentRuntime, overlayHash, receiptRuntime } from "./runtime";
 import { defaultGit, type GitRunner } from "./verify";
 
 const OUTPUT_MAX = 64_000;
@@ -21,6 +21,8 @@ const SETUP_TIMEOUT_MS = 60_000;
 const CLEANUP_TIMEOUT_MS = 30_000;
 /** Delay before the cleanup's one retry: a flaky host at cleanup time must not leak a whole QA checkout. */
 const CLEANUP_RETRY_DELAY_MS = 1_000;
+/** `uname -m` of the usual Linux/macOS machines as `process.arch` writes it. */
+const ARCH_ALIASES: Record<string, string> = { x86_64: "x64", amd64: "x64", aarch64: "arm64" };
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -75,6 +77,8 @@ function buildSetupScript(input: {
 	policyOverlay: string;
 	appendix: string;
 	runnerScript: string;
+	/** The host's `omp` binary: the receipt records the version it printed. */
+	ompBin: string;
 }): string {
 	const qRepo = remoteShellQuote(input.remoteRepo);
 	const qSha = remoteShellQuote(input.sha);
@@ -94,6 +98,10 @@ function buildSetupScript(input: {
 		`printf '%s' ${remoteShellQuote(b64(input.appendix))} | base64 -d > "$QA_DIR/appendix.txt" && chmod 600 "$QA_DIR/appendix.txt"`,
 		`printf '%s' ${remoteShellQuote(b64(input.runnerScript))} | base64 -d > "$QA_DIR/run-qa.sh" && chmod 700 "$QA_DIR/run-qa.sh"`,
 		'printf \'JABBU_QA_HEAD=%s\\nJABBU_QA_COPY=%s\\n\' "$HEAD" "$COPY"',
+		// The receipt records the host it ran on: its own OS, machine type and omp, not this daemon's (`receiptStale`).
+		"printf 'JABBU_QA_OS=%s\\n' \"$(uname -s)\"",
+		"printf 'JABBU_QA_ARCH=%s\\n' \"$(uname -m)\"",
+		`printf 'JABBU_QA_OMP=%s\\n' "$(${remoteShellQuote(input.ompBin)} --version 2>/dev/null | head -1)"`,
 	].join("\n");
 }
 
@@ -161,6 +169,22 @@ async function cleanupRemoteQa(input: {
 		remoteRef: input.remoteRef,
 		error: lastError,
 	});
+}
+
+/**
+ * The remote host's own runtime, out of the `JABBU_QA_OS`·`JABBU_QA_ARCH`·`JABBU_QA_OMP` lines its setup script prints:
+ * its OS as `process.platform` writes it, its machine type as `process.arch` does (`x86_64`→`x64`), its `omp --version`
+ * first line; `unknown` where the host said nothing. The source commit stays this checkout's: the gate code is ours.
+ */
+export function remoteIdentityOf(stdout: string): RuntimeIdentity {
+	const field = (name: string): string | undefined => new RegExp(`^${name}=(.+)$`, "m").exec(stdout)?.[1]?.trim();
+	const machine = field("JABBU_QA_ARCH") ?? "";
+	return {
+		omp: field("JABBU_QA_OMP") || "unknown",
+		source: currentRuntime().source,
+		os: (field("JABBU_QA_OS") ?? "").toLowerCase() || "unknown",
+		arch: ARCH_ALIASES[machine] || machine || "unknown",
+	};
 }
 
 /** Builds the receipt constructors of one QA run; assign `held.runtime` once the worker runtime is known. */
@@ -300,6 +324,7 @@ export async function runRemoteQa(
 				policyOverlay,
 				appendix: deps.systemPromptAppendix,
 				runnerScript,
+				ompBin,
 			});
 			const childEnv = dispatchEnv(deps.inheritedEnv ?? process.env);
 			const setupRes = await run(sshCommand(entry.ssh, ["bash", "-lc", remoteShellQuote(setupScript)]), {
@@ -329,12 +354,16 @@ export async function runRemoteQa(
 				systemPromptAppendix: deps.systemPromptAppendix,
 				model: policy.model,
 			});
-			held.runtime = receiptRuntime({
-				head,
-				...(baseTip?.code === 0 && baseTip.stdout.trim() !== "" ? { base: baseTip.stdout.trim() } : {}),
-				overlay: overlayHash(REVIEW_OVERLAY_YAML, policyOverlay),
-				argv: argvForReceipt(["ssh", entry.ssh, ...remoteArgv]),
-			});
+			held.runtime = receiptRuntime(
+				{
+					head,
+					...(baseTip?.code === 0 && baseTip.stdout.trim() !== "" ? { base: baseTip.stdout.trim() } : {}),
+					overlay: overlayHash(REVIEW_OVERLAY_YAML, policyOverlay),
+					argv: argvForReceipt(["ssh", entry.ssh, ...remoteArgv]),
+					host: hostName,
+				},
+				remoteIdentityOf(setupRes.stdout),
+			);
 
 			if (reservedHost !== null) probeCache.noteInflightEnded(reservedHost);
 			reservedHost = null;

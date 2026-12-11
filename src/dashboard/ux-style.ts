@@ -50,6 +50,8 @@ export const UX_STYLE = `
   display: inline-flex; align-items: center; gap: var(--sp-1);
   padding: 0 var(--sp-1); font-size: var(--fs-caption); color: var(--c-text-3); white-space: nowrap;
 }
+a.bot-pill { border-radius: var(--r-s); text-decoration: none; } a.bot-pill:hover { background: var(--c-hover); color: var(--c-text-1); }
+.flow-title small .meter { width: 56px; margin-right: var(--sp-1); }
 .grp[data-empty] .col-head { color: var(--c-text-3); }
 .card.trow.is-mine { border-left: 3px solid var(--c-warning-tint-text); }
 .card.trow.is-done { color: var(--c-text-2); }

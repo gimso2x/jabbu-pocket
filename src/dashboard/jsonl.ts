@@ -1,5 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { dirname } from "node:path";
+import { skipsLine } from "../omp/session-line-gate";
 import { staysInDir } from "../omp/session-tail";
 import { isRecord } from "../omp/type-guards";
 
@@ -15,13 +16,26 @@ function isUnsafeJsonlFile(file: string): boolean {
 	return stat !== undefined && (!stat.isFile() || stat.nlink > 1 || !staysInDir(file, dirname(file)));
 }
 
+/** How {@link iterJsonlRecords} reads a file: what to do with a corrupt line, and which records the caller wants. */
+export interface JsonlReadOptions {
+	/** Fires once per complete (newline-terminated) line that cannot be parsed — a permanently corrupt line, not the torn last line. */
+	onDrop?: () => void;
+	/**
+	 * Texts that only the records a caller wants hold (a type, a field name, as `JSON.stringify` writes it). A long,
+	 * closed line whose text holds none of them is skipped without a parse, and so is not reported to `onDrop` either:
+	 * a reader that counts corrupt lines passes no needles.
+	 */
+	needles?: readonly string[];
+}
+
 /**
  * The object records of a session `.jsonl`, one at a time and read in chunks, skipping the torn line omp may be
  * writing. A caller that needs only the first records stops early without reading the rest of the file.
  * `onDrop` fires once per complete (newline-terminated) line that cannot be parsed — a permanently corrupt line,
  * not the torn last line.
  */
-export function* iterJsonlRecords(file: string, onDrop?: () => void): Generator<Json> {
+export function* iterJsonlRecords(file: string, options: JsonlReadOptions = {}): Generator<Json> {
+	const { onDrop, needles = [] } = options;
 	if (isUnsafeJsonlFile(file)) return;
 	const fd = openSync(file, "r");
 	try {
@@ -38,14 +52,17 @@ export function* iterJsonlRecords(file: string, onDrop?: () => void): Generator<
 				const end = pending.indexOf("\n", scanned);
 				if (end === -1) break;
 				const line = pending.slice(start, end);
-				const entry = parseJsonlLine(line);
-				if (entry !== undefined) yield entry;
-				else if (line !== "") onDrop?.();
+				if (!skipsLine(line, needles)) {
+					const entry = parseJsonlLine(line);
+					if (entry !== undefined) yield entry;
+					else if (line !== "") onDrop?.();
+				}
 				start = end + 1;
 				scanned = start;
 			}
 			if (last) {
-				const entry = parseJsonlLine(pending.slice(start));
+				const tail = pending.slice(start);
+				const entry = skipsLine(tail, needles) ? undefined : parseJsonlLine(tail);
 				if (entry !== undefined) yield entry;
 				return;
 			}
@@ -80,8 +97,10 @@ export function readJsonlRecords(file: string): Json[] {
 export function readJsonlRecordsCounted(file: string): { records: Json[]; droppedLines: number } {
 	let droppedLines = 0;
 	const records = Array.from(
-		iterJsonlRecords(file, () => {
-			droppedLines += 1;
+		iterJsonlRecords(file, {
+			onDrop: () => {
+				droppedLines += 1;
+			},
 		}),
 	);
 	return { records, droppedLines };

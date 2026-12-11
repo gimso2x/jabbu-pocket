@@ -5,6 +5,7 @@
 // (엔트리 id는 세션 안에서 유일하다).
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { open } from "node:fs/promises";
+import { rawNeedle, skipsLine } from "../omp/session-line-gate";
 
 /** 첫 꼬리 창의 크기. 커서가 보통 꼬리 근처에 있어 한 번의 읽기로 충분하다. */
 export const SESSION_TAIL_INITIAL_BYTES = 64 * 1024;
@@ -31,7 +32,11 @@ export function tailWindowLines(text: string, start: number): string[] {
 
 /** `id`가 `cursorId`인 줄의 위치. 파싱에 실패한 줄은 커서가 아니다(손상 여부는 호출자가 판단한다). */
 function findCursorLine(lines: readonly string[], cursorId: string): number {
+	// The id is compared on the parsed record, so a line that cannot hold it as text — a long, closed record without
+	// the id (the id needs no JSON escape, else there are no needles and nothing is skipped) — is not the cursor line.
+	const needles = rawNeedle(cursorId);
 	return lines.findIndex((line) => {
+		if (skipsLine(line, needles)) return false;
 		try {
 			const parsed: unknown = JSON.parse(line);
 			return typeof parsed === "object" && parsed !== null && "id" in parsed && parsed.id === cursorId;

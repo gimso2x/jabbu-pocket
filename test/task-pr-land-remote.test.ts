@@ -277,7 +277,7 @@ class RemoteWorld {
 			(call) =>
 				call.words[1] === "agent" &&
 				call.words[2] === "prompt" &&
-				(call.words[4] ?? "").includes("PR 착지를 마치지 못했습니다"),
+				(call.words[4] ?? "").includes("PR 반영을 마치지 못했습니다"),
 		);
 	}
 
@@ -494,7 +494,7 @@ describe("원격 fetch: 임시 ref로 가져와 재판정하고 그 sha로 PR을
 			if (point === "leak-passed") rmSync(w.bare, { recursive: true, force: true });
 		};
 		const outcome = await w.daemon.autoLand(row);
-		expect(outcome).toMatchObject({ state: "blocked", reason: expect.stringContaining("착지 오류") });
+		expect(outcome).toMatchObject({ state: "blocked", reason: expect.stringContaining("반영 오류") });
 		expect(git(w.repo, "for-each-ref", "refs/jabbu")).toBe("");
 	});
 

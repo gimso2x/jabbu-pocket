@@ -29,6 +29,8 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	const seeded = boardOn ? document.getElementById("board-data") : null;
 	let board = seeded && seeded.textContent ? JSON.parse(seeded.textContent) : null;
 	const ui = { view: "inbox", q: "", sort: "", desc: false, theme: "system", layout: "", stale: false, bot: "" };
+	// The OpenBoard layer: the space, the pins, the density, the layout and the collapsed sidebar, kept for this browser.
+	const openboard = openboardClient({ ui: ui, snap: () => snapshot, target: () => open, go: setView, reveal: (t) => show(t, "push"), toast: (text) => showToast(text), redraw: () => drawMain(false) });
 	let open = null;
 	let tab = "head";
 	// The turn the 트레이스 tab shows when not the thread's last one (a 최근 턴 row, or the old one-turn address).
@@ -442,16 +444,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		const firstVisit = unreadStore !== null && !readUnread(unreadStore).seeded;
 		const unread = syncUnread(now);
 		syncStack(firstVisit);
-		const html = renderDashboardMain(snapshot, board === null ? undefined : board, now, {
-			view: ui.view,
-			q: ui.q,
-			sort: ui.sort,
-			desc: ui.desc,
-			selected: open ? open.id : "",
-			theme: ui.theme,
-			layout: ui.layout,
-			stale: ui.stale, unread: unread, bot: ui.bot,
-		});
+		const html = renderDashboardMain(snapshot, board === null ? undefined : board, now, { ...ui, selected: open ? open.id : "", unread: unread });
 		if (html === drawnMain) return;
 		const view = document.getElementById("view");
 		const scroll = top || !view ? 0 : view.scrollTop;
@@ -557,7 +550,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			return;
 		}
 		const focused = document.activeElement && document.activeElement.id === "detail-title";
-		taskWork.paint(head, html); uxEnhanceDetail(head);
+		taskWork.paint(head, html); uxEnhanceDetail(head); openboard.paint();
 		drawnHead = html;
 		scrollToHere(head);
 		syncBarTitle();
@@ -984,6 +977,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			{ label: "테마: 라이트 모드", sub: "Theme", run: () => applyTheme("light", true) },
 			{ label: "테마: 다크 모드", sub: "Theme", run: () => applyTheme("dark", true) },
 		];
+		list.push(...openboard.commands());
 		if (snapshot && snapshot.tasks && snapshot.tasks.ok) {
 			for (const t of snapshot.tasks.items) {
 				list.push({
@@ -1007,7 +1001,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	function renderCmdList() {
 		const q = (cmdInput ? cmdInput.value : "").trim().toLowerCase();
 		const all = buildCommands();
-		cmdItems = q === "" ? all : all.filter((item) => item.label.toLowerCase().includes(q) || item.sub.toLowerCase().includes(q));
+		cmdItems = q === "" ? all : all.filter((item) => matchMultiWord(item.label + " " + item.sub, q));
 		if (cmdIdx >= cmdItems.length) cmdIdx = Math.max(0, cmdItems.length - 1);
 		if (!cmdList) return;
 		if (cmdItems.length === 0) {
@@ -1095,6 +1089,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		if (!target) return;
 		if (!target.closest("#event-stack")) stackEl.classList.remove("is-open");
 		if (!target.closest(".limits-pop")) closeLimits();
+		if (openboard.click(target, event)) return;
 		const runToastAct = () => { const fn = toastUndo; toastUndo = null; if (toastTimer) clearTimeout(toastTimer); toast.hidden = true; if (fn) fn(); };
 		if (uxHandleClick(target, event, document, { copyText, showToast, runToastAct, setBot: (v) => { ui.bot = v; syncUrl(); drawMain(false); } })) return;
 		if (handleLimitsClick(target, event, document)) return;
@@ -1291,6 +1286,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			}
 			return;
 		}
+		if (openboard.key(event)) { event.preventDefault(); return; }
 		if (event.metaKey || event.ctrlKey || event.altKey) return;
 		if (gPending) {
 			gPending = false;

@@ -118,6 +118,8 @@ export interface LaneManagerDeps {
 	qaWorktreesDir?: string;
 	/** The one review-or-QA slot, shared with the [TASK] gate (default: a slot of the manager's own). */
 	gateSlot?: GateSlot;
+	/** The QA's own slot (`createGateSlot(1)`), shared with the [TASK] gate's QA; default: `gateSlot`, so reviews and QAs still share one. */
+	qaSlot?: GateSlot;
 	/** Git for the Outcome card's change summary (test seam; default 10 seconds per call, `computeLaneChanges`). */
 	changesGit?: GitRunner;
 	/** `$JABBU_HOME/followups.jsonl`: a merged lane's non-blocking leftovers are appended there (`appendFollowups`); absent: none. */

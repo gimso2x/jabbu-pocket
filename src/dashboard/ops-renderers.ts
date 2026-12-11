@@ -115,6 +115,33 @@ export function renderTurnBotFilters(
 		.join("")}</div>`;
 }
 
+/** A bot's run-state word and badge tone plus its overall level, shared by the `시스템` card and the inbox bot strip. */
+export function peerState(p: PeerHealthInfo): { word: string; tone: string; level: "ok" | "warn" | "bad" } {
+	const bad = !p.running || p.discord === "down" || p.error !== undefined;
+	const warn = !bad && (p.openAlerts > 0 || (p.turns24h?.failed ?? 0) > 0 || p.draining === true);
+	return {
+		word: !p.running ? "꺼짐" : p.draining ? "재시작 중" : "켜짐",
+		tone: !p.running ? "is-danger" : p.draining ? "is-warning" : "is-success",
+		level: bad ? "bad" : warn ? "warn" : "ok",
+	};
+}
+
+/** Inbox head bot strip: one pill per bot, dot by its `시스템` card level, in-flight turns counted; links to that card. */
+export function renderInboxBots(peers: PeerHealthInfo[]): string {
+	const DOT = { ok: "is-success", warn: "is-warning", bad: "is-danger" };
+	const pills = peers.map((p) => {
+		const st = peerState(p);
+		const open = p.turns24h?.open ?? 0;
+		const tip = [p.name, st.word, p.openAlerts > 0 ? `알림 ${p.openAlerts}` : "", p.error ?? ""].filter(
+			(x) => x !== "",
+		);
+		return `<a class="host-ok bot-pill" href="?view=system" data-view="system" title="${esc(tip.join(" · "))}"><i class="sys-dot ${
+			DOT[st.level]
+		}" aria-hidden="true"></i>${esc(p.name)}${open > 0 ? ` · 진행 ${open}` : ""}</a>`;
+	});
+	return pills.length === 0 ? "" : `<div class="badges" aria-label="봇 상태">${pills.join("")}</div>`;
+}
+
 /** `시스템` view card showing live health, 24h turn counts, open alerts, and AGY quota account per peer bot. */
 export function renderPeerBotsCard(
 	peers: PeerHealthInfo[],
@@ -124,12 +151,9 @@ export function renderPeerBotsCard(
 	let level: "ok" | "warn" | "bad" = "ok";
 	const rows = peers
 		.map((p) => {
-			const bad = !p.running || p.discord === "down" || p.error !== undefined;
-			const warn = !bad && (p.openAlerts > 0 || (p.turns24h?.failed ?? 0) > 0 || p.draining === true);
-			if (bad) level = "bad";
-			else if (warn && level === "ok") level = "warn";
-			const stateWord = !p.running ? "꺼짐" : p.draining ? "재시작 중" : "켜짐";
-			const stateTone = !p.running ? "is-danger" : p.draining ? "is-warning" : "is-success";
+			const { word: stateWord, tone: stateTone, level: own } = peerState(p);
+			if (own === "bad") level = "bad";
+			else if (own === "warn" && level === "ok") level = "warn";
 			const parts = [
 				p.host ? `@${p.host}` : "",
 				p.discord === undefined ? "" : `Discord ${p.discord === "up" ? "연결" : "끊김"}`,

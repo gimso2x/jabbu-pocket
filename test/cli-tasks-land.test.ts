@@ -215,7 +215,7 @@ describe("tasks land (CLI → daemon)", () => {
 		expect(result.code).toBe(0);
 		const cards = threadCards().filter((call) => JSON.stringify(call).includes("tasks land 요청"));
 		expect(cards).toHaveLength(1);
-		expect(JSON.stringify(cards[0])).toContain("코어 착지 완료");
+		expect(JSON.stringify(cards[0])).toContain("코어 반영 완료");
 	});
 
 	test("AC-5: a daemon draining for a restart refuses, and the landing never starts", async () => {

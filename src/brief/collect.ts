@@ -16,7 +16,7 @@ import type { BriefItem, BriefReport, BriefSection, BriefSectionId } from "./typ
 
 /** 레인 history 이벤트 → 브리핑 문구. 착지·폐기·보류만 모은다. */
 const LANE_EVENTS: Record<string, string> = {
-	landed: "착지",
+	landed: "반영",
 	merged_not_pushed: "머지됨(push 안 됨)",
 	discarded: "폐기",
 	pr_held: "PR 게시 보류",
@@ -223,7 +223,7 @@ function addOpenWork(lanes: LaneRow[], tasks: TaskRow[], link: Link, add: Add): 
 		if (task.status === "done" || task.status === "cancelled") continue;
 		if (state !== "held" && state !== "blocked") continue;
 		add("decisions", {
-			text: `${task.title}: PR 착지 ${state === "held" ? "보류" : "막힘"}${task.land?.reason === undefined ? "" : ` — ${task.land.reason}`}`,
+			text: `${task.title}: PR 반영 ${state === "held" ? "보류" : "막힘"}${task.land?.reason === undefined ? "" : ` — ${task.land.reason}`}`,
 			taskId: task.taskId,
 			...optionalLink(link(task.originKey, task.threadRef)),
 		});

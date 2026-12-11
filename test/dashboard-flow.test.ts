@@ -332,6 +332,10 @@ describe("flow view", () => {
 		expect(JSON.stringify(snapshot)).not.toContain(TOKEN);
 		expect(html).not.toContain("https://example.test/pr/1");
 		expect(html).toContain("1/3 완료");
+		expect(html).toContain(
+			'<small><span class="meter" role="img" aria-label="진행 33%"><i style="width:33%"></i></span>1/3 완료</small>',
+		);
+		expect(cards[4]).not.toContain('class="meter"');
 		// The flow view is in the side nav, current on its own page.
 		expect(html).toContain('data-view="flow" aria-current="page"');
 		// The request box opens its conversation in the turns view; a TASK box opens its panel here.

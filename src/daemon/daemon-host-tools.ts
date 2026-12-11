@@ -119,30 +119,34 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 		threadTs: () => uploadThreadTs(ctx, originKey, lane?.threadRef),
 	});
 	const { lanes, store } = ctx;
-	const monitorTools = store
-		? buildMonitorTools({
-				originKey,
-				ledger: store.monitors,
-				scriptsRoot: join(config.homeDir, "scripts"),
-				workspaceDir: config.workspaceDir,
-				timezone: config.timezone,
-				now: () => ctx.clock.now(),
-				log: ctx.log,
-			})
-		: [];
-	// Discord conversations get monitors (and lanes where a lane can open); another platform's the base set.
+	// Monitors are the owner-DM persona session's alone (`buildMonitorTools` refuses every other origin too); not
+	// building them elsewhere keeps their schema off a channel or thread child's first call.
+	const monitorTools =
+		store && isPersonaOrigin(originKey)
+			? buildMonitorTools({
+					originKey,
+					ledger: store.monitors,
+					scriptsRoot: join(config.homeDir, "scripts"),
+					workspaceDir: config.workspaceDir,
+					timezone: config.timezone,
+					now: () => ctx.clock.now(),
+					log: ctx.log,
+				})
+			: [];
+	// A Discord chat conversation of a running daemon gets the extra tools below; another platform's the base set.
 	const otherPlatform = chatOrigin !== undefined && chatOrigin.platform !== "discord";
 	const laneChannel = laneChannelOf(ctx, originKey, channel);
+	// The board is shared with the lanes: a context without them has no board to read or post to.
 	const boardTools =
-		store && (lane || chatOrigin)
-			? buildBoardTools(store, originKey, undefined, lanes?.wakeForBoardMention.bind(lanes))
+		lanes !== undefined && store && (lane || chatOrigin)
+			? buildBoardTools(store, originKey, undefined, lanes.wakeForBoardMention.bind(lanes))
 			: [];
 	const startTool =
 		lanes && !lane && channel !== undefined && laneChannel !== undefined
 			? [buildWorkStartTool(lanes, laneChannel, originKey, () => inlineBorrowThreadRef(ctx, originKey))]
 			: [];
 	const extra = !lanes
-		? [...monitorTools, ...boardTools]
+		? monitorTools
 		: lane
 			? [...buildLaneTools(lanes, originKey), ...boardTools]
 			: channel === undefined

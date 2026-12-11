@@ -97,9 +97,10 @@ export function renderFlowCards(
 			.join(" · ");
 		const body = renderChain(chain, selected, false);
 		if (!closed) {
+			const pct = chain.total === 0 ? 0 : Math.round((chain.done / chain.total) * 100);
 			return `<section class="flow-card" data-thread="${esc(chain.threadRef)}"><h2 class="flow-title"><span>${esc(
 				chain.title,
-			)}</span><small>${chain.done}/${chain.total} 완료</small></h2><p class="flow-meta">${esc(
+			)}</span><small><span class="meter" role="img" aria-label="진행 ${pct}%"><i style="width:${pct}%"></i></span>${chain.done}/${chain.total} 완료</small></h2><p class="flow-meta">${esc(
 				meta,
 			)}</p>${body}</section>`;
 		}
@@ -130,7 +131,7 @@ export function renderApprovalCards(detail: Record<string, string | undefined> |
 		["action", "할 일"],
 		["why", "이유"],
 		["impact", "영향"],
-		["rollback", "되돌릴 수 없는 이유"],
+		["rollback", "되돌리기"],
 	];
 	const cells: string[] = [];
 	for (const [key, label] of SECTIONS) {

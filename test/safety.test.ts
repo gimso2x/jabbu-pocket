@@ -562,7 +562,7 @@ describe("ApprovalBroker", () => {
 				"• 할 일: git push --force origin main",
 				"• 이유: rebase 이력 정리",
 				`• 영향: 토큰 ${redact("xoxb-TEST-SECRET-0")} 노출 위험과 원격 커밋 3개 손실`,
-				"• 되돌릴 수 없는 이유: force push는 원격 히스토리를 덮어써 되돌릴 수 없음",
+				"• 되돌리기: force push는 원격 히스토리를 덮어써 되돌릴 수 없음",
 			].join("\n"),
 		);
 		expect(JSON.stringify(transport.calls)).not.toContain("xoxb-TEST-SECRET-0");
@@ -579,7 +579,7 @@ describe("ApprovalBroker", () => {
 	});
 
 	/** The created card's content for a `rollback` hint: reversible-only wording is dropped, a caveat keeps it. */
-	const ROLLBACK_LABEL = "되돌릴 수 없는 이유";
+	const ROLLBACK_LABEL = "되돌리기";
 	type RollbackDetail = { rollback: string; external?: string };
 	const rollbackCard = async (summary: string, detail: RollbackDetail): Promise<string> => {
 		const result = broker.request(CHANNEL, summary, undefined, detail);
@@ -609,8 +609,8 @@ describe("ApprovalBroker", () => {
 			{ rollback: "복원할 수 있음, 롤백할 수 있고 실행 전에는 취소할 수 있음, 원복할 수 있음" },
 		],
 		["r63 F3 en can-be-cancelled", "cancel the deploy", { rollback: "the deploy can be cancelled before it starts" }],
-	])("rollback text is omitted so the card does not contradict its label: %s", async (_name, summary, detail) => {
-		expect(await rollbackCard(summary, detail)).not.toContain(ROLLBACK_LABEL);
+	])("rollback text is preserved under 되돌리기 label for reversible hints too: %s", async (_name, summary, detail) => {
+		expect(await rollbackCard(summary, detail)).toContain(`• ${ROLLBACK_LABEL}: ${detail.rollback}`);
 	});
 
 	test.each<[string, string, RollbackDetail]>([
@@ -1232,7 +1232,7 @@ describe("host tools", () => {
 		expect(text).toContain("• 할 일: bash deploy.sh --prod");
 		expect(text).toContain("• 이유: 버전 1.2.3 출시");
 		expect(text).not.toContain("• 영향");
-		expect(text).not.toContain("되돌릴 수 없는 이유");
+		expect(text).not.toContain("되돌리기");
 		timers.fireAll();
 		expect(await approval).toBe("denied (timeout)");
 	});

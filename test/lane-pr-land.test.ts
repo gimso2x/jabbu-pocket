@@ -728,7 +728,7 @@ describe("AC-8 CI 판정표(호출자 쪽)", () => {
 			argv[0] === "api" ? { code: 1, stdout: "", stderr: "boom" } : realGh(argv, options);
 		await poll(h);
 		await poll(h);
-		const warnings = h.transport.posts().filter((post) => (post.content ?? "").includes("PR 착지 읽기 실패"));
+		const warnings = h.transport.posts().filter((post) => (post.content ?? "").includes("PR 반영 읽기 실패"));
 		expect(warnings).toHaveLength(1);
 		expect(landOf(h, lane.name)?.state).toBe("pr-open");
 		h.close();
