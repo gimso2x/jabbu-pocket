@@ -117,7 +117,7 @@ describe("P0 & P1 dashboard UX improvements", () => {
 		expect(html).toContain('<div class="next-line">');
 		expect(html).not.toContain("is-single");
 		expect(PAGE_CSS).not.toContain("is-single");
-		expect(PAGE_CSS).toContain("@media (max-width:1023px){.hint-bar{display:none}");
+		expect(PAGE_CSS).not.toContain(".hint-bar");
 	});
 
 	test("P2 polish: clamped titles, two-line quota rows, 28px tap targets, and unfolded flow cards at full opacity", () => {
@@ -247,106 +247,18 @@ describe("P0 & P1 dashboard UX improvements", () => {
 		expect(head).toContain("say-hint");
 	});
 
-	test("P1 client helpers: unmarkSeen/restoreMarkSeen, triageRow e/u + undo, and uxPeekLink", () => {
+	test("P1 client helpers: restoreUxOpenState stays shipped while removed shortcut helpers are omitted", () => {
+		for (const removed of ["unmarkSeen", "restoreMarkSeen", "triageRow", "uxPeekLink", "uxHandleKeydown"]) {
+			expect(SCRIPT).not.toContain(removed);
+		}
 		const env = new Function(
 			"document",
 			"setInterval",
-			`${SCRIPT}\nreturn { unmarkSeen, restoreMarkSeen, triageRow, uxPeekLink, uxShowToast, restoreUxOpenState, readUnread, seedStore, unreadIds, inboxEntries };`,
+			`${SCRIPT}
+return { restoreUxOpenState };`,
 		)({ getElementById: () => ({}) }, () => 0) as {
-			unmarkSeen: (store: { get: () => string | null; set: (v: string) => void }, id: string) => unknown;
-			restoreMarkSeen: (store: { get: () => string | null; set: (v: string) => void }, id: string, m: unknown) => void;
-			triageRow: (doc: unknown, mode: "read" | "unread", ctx: Record<string, unknown>) => boolean;
-			uxPeekLink: (link: { getAttribute: (n: string) => string | null }, show: (t: unknown, h: string) => void) => void;
 			restoreUxOpenState: (doc: unknown, saved: unknown) => void;
-			readUnread: (store: { get: () => string | null; set: (v: string) => void }) => {
-				seeded: boolean;
-				seen: Record<string, unknown>;
-			};
-			seedStore: (s: unknown, snap: DashboardSnapshot, board: BoardView, now: number) => boolean;
-			unreadIds: (entries: unknown[], s: unknown) => string[];
-			inboxEntries: (snap: DashboardSnapshot, board: BoardView) => unknown[];
 		};
-		let raw: string | null = null;
-		const store = {
-			get: () => raw,
-			set: (v: string) => {
-				raw = v;
-			},
-		};
-		const snap = baseSnap({
-			tasks: {
-				ok: true,
-				items: [
-					{
-						taskId: "T-9",
-						title: "트리아지 테스트",
-						risk: "L1",
-						status: "review",
-						host: "local",
-						agent: "a9",
-						runtime: "herdr",
-						branch: "task/T-9",
-						open: true,
-						updatedAt: "2026-11-26T11:00:00+09:00",
-						acTotal: 1,
-					},
-				],
-			},
-		});
-		const brd = boardOf();
-		expect(env.seedStore(store, snap, brd, NOW)).toBe(true);
-		const entries = env.inboxEntries(snap, brd);
-		expect(env.unreadIds(entries, store)).toEqual([]);
-
-		let keep = "";
-		let redraws = 0;
-		const toasts: Array<{ text: string; action?: { label?: string; run?: () => void } }> = [];
-		const ctx = {
-			view: "inbox",
-			store,
-			snapshot: snap,
-			board: brd,
-			open: { kind: "task", id: "T-9" },
-			getKeep: () => keep,
-			setKeep: (v: string) => {
-				keep = v;
-			},
-			redraw: () => {
-				redraws += 1;
-			},
-			toast: (text: string, action?: { label?: string; run?: () => void }) => {
-				toasts.push({ text, action });
-			},
-		};
-		const doc = { activeElement: null, getElementById: () => null };
-		expect(env.triageRow(doc, "unread", ctx)).toBe(true);
-		expect(env.unreadIds(entries, store)).toEqual(["T-9"]);
-		expect(keep).toBe("task:T-9");
-		expect(toasts.at(-1)?.text).toBe("안 읽음으로 표시했어요");
-
-		expect(env.triageRow(doc, "read", ctx)).toBe(true);
-		expect(env.unreadIds(entries, store)).toEqual([]);
-		expect(keep).toBe("");
-		expect(toasts.at(-1)?.text).toBe("확인함으로 표시했어요");
-		toasts.at(-1)?.action?.run?.();
-		expect(env.unreadIds(entries, store)).toEqual(["T-9"]);
-		expect(redraws).toBe(3);
-
-		const peeks: Array<[unknown, string]> = [];
-		const g = globalThis as Record<string, unknown>;
-		const prevWin = g.window;
-		const hadWin = Object.hasOwn(g, "window");
-		g.window = { matchMedia: () => ({ matches: true }) };
-		try {
-			env.uxPeekLink({ getAttribute: (n) => (n === "data-task" ? "T-9" : null) }, (target, how) =>
-				peeks.push([target, how]),
-			);
-		} finally {
-			if (hadWin) g.window = prevWin;
-			else delete g.window;
-		}
-		expect(peeks).toEqual([[{ kind: "task", id: "T-9" }, "peek"]]);
-
 		const attrs: Record<string, string> = {};
 		const gridAttrs: Record<string, string> = {};
 		const classes = new Set<string>();
@@ -591,7 +503,7 @@ describe("P2 dashboard trace, diff, system & cost improvements", () => {
 		expect(PAGE_CSS).toMatch(/@media \(pointer:coarse\)\{\.detail-close,[^{]*\{min-height:40px\}/);
 		expect(SCRIPT).toContain("(title && !head.hidden ? title : closer).focus({ preventScroll: true })");
 		const html = renderDashboardMain(baseSnap(), undefined, NOW, { view: "inbox" });
-		expect(html).toContain('aria-label="명령 ⌘K 팔레트 열기"');
+		expect(html).not.toContain("data-cmd-open");
 		expect(html).not.toContain('aria-label="모델 한도 자세히"');
 	});
 });

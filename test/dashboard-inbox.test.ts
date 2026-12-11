@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { BoardCard, BoardView } from "../src/dashboard/board";
 import { renderItemDetail, renderTaskDetail } from "../src/dashboard/detail";
-import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
+import { renderDashboardPage } from "../src/dashboard/html";
 import { inboxAttention } from "../src/dashboard/inbox";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { renderMarkdown } from "../src/dashboard/markdown";
@@ -304,14 +304,13 @@ describe("dashboard inbox", () => {
 		}
 	});
 
-	test("r62 F1: the shortcut help no longer advertises the removed list view", () => {
+	test("r62 F1: shortcut help modal is omitted from the rendered page", () => {
 		const page = renderDashboardPage(SNAPSHOT, { board: BOARD });
 		expect(page).not.toContain("에이전트 목록 (List)");
 		expect(page).not.toContain("<kbd>g</kbd> <kbd>l</kbd>");
 		expect(page).not.toContain("에이전트 인박스 (Board)");
-		expect(page).toContain(
-			'<div class="help-row"><span>에이전트 인박스</span><span><kbd>g</kbd> <kbd>i</kbd></span></div>',
-		);
+		expect(page).not.toContain('id="kb-help"');
+		expect(page).not.toContain('class="help-row"');
 	});
 
 	test("r62 F4: a failed lanes/monitors section stays in the nav with its warning; a non-empty lanes section too", () => {
@@ -616,16 +615,16 @@ describe("dashboard polish", () => {
 		}
 	});
 
-	test("SVG icons, theme toggles, command palette, shortcut help, copy buttons and empty/error next actions", () => {
+	test("SVG icons, theme toggles, copy buttons and empty/error next actions without shortcut chrome", () => {
 		const page = renderDashboardPage(SNAPSHOT, { board: BOARD, card: "w1:p1" });
 		expect(page).toContain('<svg class="ico nav-ico"');
 		expect(page).toContain('<svg class="ico state-ico"');
 		expect(page).toContain('data-theme-set="system" aria-pressed="true"');
 		expect(page).toContain('data-theme-set="light" aria-pressed="false"');
 		expect(page).toContain('data-theme-set="dark" aria-pressed="false"');
-		expect(page).toContain('id="cmd-palette"');
-		expect(page).toContain('id="kb-help"');
-		expect(page).toContain('class="hint-bar"');
+		expect(page).not.toContain('id="cmd-palette"');
+		expect(page).not.toContain('id="kb-help"');
+		expect(page).not.toContain('class="hint-bar"');
 		expect(page).toContain('data-copy="T-20261104-50"');
 		expect(page).toContain('data-copy="task/T-20261104-50"');
 
@@ -671,10 +670,8 @@ describe("dashboard polish", () => {
 		expect(cardPage).toContain('<span id="detail-bar-title" class="detail-bar-title" hidden>pane w1:p1</span>');
 		expect(STYLE).toMatch(/\.tabs\s*\{[^}]*position:\s*sticky/);
 
-		// UX-002: g f, the Command Palette and the side nav all reach the flow view.
+		// UX-002: the side nav reaches the flow view (shortcut and command palette removed).
 		const fullPage = renderDashboardPage(SNAPSHOT, { board: BOARD });
-		expect(SCRIPT).toContain('label: "보기: 흐름"');
-		expect(SCRIPT).toContain('f: "flow"');
 		expect(fullPage).toContain('data-view="flow"');
 
 		// UX-003: Board | List segmented control is removed across all views.

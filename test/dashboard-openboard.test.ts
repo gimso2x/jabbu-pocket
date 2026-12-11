@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { renderItemDetail } from "../src/dashboard/detail";
 import { SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
-import { matchMultiWord } from "../src/dashboard/openboard-client";
 import { renderHistory } from "../src/dashboard/openboard-history";
 import {
 	collectSpaces,
@@ -74,14 +73,14 @@ describe("space rail", () => {
 		]);
 	});
 
-	test("renderSpaceRail: one button per space with its Alt key, accent theme, count and pressed state", () => {
+	test("renderSpaceRail: one button per space with its accent theme, count and pressed state (no key badge)", () => {
 		const html = renderSpaceRail(collectSpaces(snapshot([task({ taskId: "T-1" })])), "self");
 		expect(labels(html)).toEqual(["전체", "본체"]);
 		expect(counts(html)).toEqual(["1", "1"]);
 		expect(html).toContain('data-ob-space="all" data-space-accent="all" aria-pressed="false"');
 		expect(html).toContain('data-ob-space="self" data-space-accent="self" aria-pressed="true" aria-current="true"');
-		expect(html).toContain('title="본체 · Alt+1"');
-		expect(html).toContain('<span class="ob-space-key">1</span>');
+		expect(html).toContain('title="본체"');
+		expect(html).not.toContain("ob-space-key");
 	});
 
 	test("matchesSpace: 전체/self/install, and an entry's own install wins over the TASK it carries", () => {
@@ -310,21 +309,10 @@ describe("status history", () => {
 	});
 });
 
-describe("palette search", () => {
-	test("matchMultiWord: every whitespace-separated token must match, in any order", () => {
-		expect(matchMultiWord("고정 열기: T-20261211-106", "")).toBe(true);
-		expect(matchMultiWord("고정 열기: T-20261211-106", "   ")).toBe(true);
-		expect(matchMultiWord("고정 열기: T-20261211-106", "열기 고정")).toBe(true);
-		expect(matchMultiWord("고정 열기: T-20261211-106", "t-20261211 고정")).toBe(true);
-		expect(matchMultiWord("고정 열기: T-20261211-106", "고정 없는말")).toBe(false);
-		expect(matchMultiWord("고정 열기", "고정")).toBe(true);
-	});
-});
-
 describe("shipped script", () => {
-	test("the page script carries the OpenBoard renderers and the client, with no module references left in", () => {
+	test("the page script carries the OpenBoard renderers and client without palette search or module references", () => {
 		expect(SCRIPT).toContain("function openboardClient(ctx)");
-		expect(SCRIPT).toContain("function matchMultiWord(haystack, query)");
+		expect(SCRIPT).not.toContain("matchMultiWord");
 		expect(SCRIPT).toContain("function renderOpenboardNav(");
 		expect(SCRIPT).toContain("function scopeSnapshot(");
 		expect(SCRIPT).toContain("function renderHistory(");
@@ -334,15 +322,25 @@ describe("shipped script", () => {
 		expect(SCRIPT).not.toContain("ctx.view(");
 	});
 
-	test("the shipped client compiles and its search answers the same way as the module", () => {
-		const factory = new Function("document", "setInterval", `${SCRIPT}\nreturn { matchMultiWord, openboardClient };`);
-		const shipped = factory({}, () => 0) as {
-			matchMultiWord: (haystack: string, query: string) => boolean;
-			openboardClient: unknown;
+	test("the shipped client compiles and exposes click/sync/paint without keyboard or command handlers", () => {
+		const fakeDoc = {
+			documentElement: { setAttribute: () => {} },
+			body: { classList: { toggle: () => {} } },
+			querySelectorAll: () => [],
 		};
-		expect(shipped.matchMultiWord("고정 열기: T-1", "열기 고정")).toBe(true);
-		expect(shipped.matchMultiWord("고정 열기: T-1", "없는말")).toBe(false);
-		expect(typeof shipped.openboardClient).toBe("function");
+		const factory = new Function("document", "setInterval", `${SCRIPT}\nreturn { openboardClient };`);
+		const shipped = factory(fakeDoc, () => 0) as {
+			openboardClient: (ctx: Record<string, unknown>) => Record<string, unknown>;
+		};
+		const instance = shipped.openboardClient({
+			ui: {},
+			target: () => null,
+			go: () => {},
+			reveal: () => {},
+			toast: () => {},
+			redraw: () => {},
+		});
+		expect(Object.keys(instance).sort()).toEqual(["click", "paint", "sync"]);
 	});
 
 	test("the shipped page script renders the inbox, the kanban and both detail panels without a missing global", () => {
