@@ -204,6 +204,7 @@ function reviewPrompt(input: { subject: GateSubject; diff: string; diffPath: str
 		`지금 작업 디렉터리는 빈 폴더다. grep·glob을 부를 때는 path에 반드시 위 worktree 절대경로(${worktree})를 넘겨라.`,
 		"- 테스트를 빼거나 약화하지 않았는가.",
 		"- 범위 밖 변경, 비밀값([REDACTED] 표시 포함), 되돌리기 어려운 부작용이 있는가.",
+		"- 대상 저장소에 docs/architecture.md가 있으면 §10(하지 않는 것) 위반은 BLOCK이며, 지적 첫 줄을 `[설계 위반] §10 …`으로 쓴다.",
 		"구현자 보고(4절)는 마지막에 대조만 하고 판정 근거로 쓰지 않는다.",
 		"BLOCK이면 그 앞에 지적을 파일:줄과 함께 3개 이내로 쓴다.",
 		"마지막 줄 바로 위에는 `CONFIDENCE: <0.00~1.00>` 한 줄을 쓴다. 이 판정이 맞을 확률이다. 스펙·수락기준을 diff에서 하나하나 확인했고 의심할 데가 없으면 0.9 이상, 일부를 확인하지 못했거나 diff가 잘려 다 못 읽었으면 0.7 이하로 쓴다. 다른 줄에는 CONFIDENCE를 쓰지 않는다.",
