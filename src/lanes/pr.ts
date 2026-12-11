@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize, sep } from "node:path";
+import { cutCodePointSafe } from "../channel/text";
 import { buildChildEnv } from "../omp/env";
 import { branchProblem } from "../ref-safety";
 import type { LaneExternalPr } from "../store/lane-meta";
@@ -152,7 +153,7 @@ export function parseExternalPrInput(
 		}
 		out.bodyFile = inside;
 	}
-	if (out.title !== undefined) out.title = oneLine(out.title).slice(0, TITLE_MAX);
+	if (out.title !== undefined) out.title = cutCodePointSafe(oneLine(out.title), TITLE_MAX);
 	return { ok: true, value: out };
 }
 
