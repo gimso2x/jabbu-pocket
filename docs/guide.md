@@ -1374,106 +1374,75 @@ journalctl --user -u jabbu -f
 **DB 스키마 버전**: `jabbu.db`는 `PRAGMA user_version`에 스키마 세대를 기록합니다(코드의 `SCHEMA_VERSION`, 지금은 21). 데몬이 열 때 이행이 끝나면 옛 DB(0)가 현재 버전으로 올라갑니다.
 
 - 버전별 변경은 다음과 같습니다.
-  - 버전 10: `tasks.runtime` 열(`herdr`·`headless`)을 더합니다.
-  - 버전 11: `inbound.state`가 `sending` 값을 받게 합니다.
-  - 버전 12: `web_messages` 표를 더합니다.
-  - 버전 13: 아무도 읽지 않는 옛 표 다섯 개(`thread_mutes`·`turn_feedback`·`discord_board_posts`·`delivery_posts`·`turn_snapshots`, 행 포함)를 지웁니다. 그 이전 코드로 되돌릴 때는 되돌리기 전 백업 복원이 필요합니다.
-  - 버전 14: 웹 대화 기록(`web_messages`)에 `delivery_key` 열을 더합니다.
-  - 버전 15: 쓰이지 않는 `conversation_purposes` 표를 지웁니다.
-  - 버전 16: 만료 전달(`deliveries`)에 펌프 인계 표시(`expired_handed_at`) 열을 더합니다.
-  - 버전 21: 웹 대화 기록 표(`web_messages`)를 지웁니다(행 포함). 그 이전 코드로 되돌릴 때는 되돌리기 전 백업 복원이 필요합니다.
+  - 버전 10: `tasks.runtime` 열(`herdr`·`headless`)을 더합니다. 버전 11: `inbound.state`가 `sending` 값을 받게 합니다. 버전 12: `web_messages` 표를 더합니다.
+  - 버전 13: 아무도 읽지 않는 옛 표 다섯 개(`thread_mutes`·`turn_feedback`·`discord_board_posts`·`delivery_posts`·`turn_snapshots`, 행 포함)를 지웁니다.
+  - 버전 14: 웹 대화 기록(`web_messages`)에 `delivery_key` 열을 더합니다. 버전 15: 쓰이지 않는 `conversation_purposes` 표를 지웁니다. 버전 16: 만료 전달(`deliveries`)에 펌프 인계 표시(`expired_handed_at`) 열을 더합니다.
+  - 버전 21: 웹 대화 기록 표(`web_messages`)를 지웁니다(행 포함). 버전 13·21 이전 코드로 되돌릴 때는 되돌리기 전 백업 복원이 필요합니다.
 - 코드보다 새 버전의 DB는 쓰기 열기(데몬·`gc`·CLI 쓰기)가 `newer_schema`로 거부하고 파일을 건드리지 않습니다. 읽기 전용 열기(`status`·대시보드 등)는 그대로 됩니다.
-- `apply` 결과 자체에는 이 오류가 나오지 않습니다. `apply`가 코드를 되돌린 뒤 데몬이 안 뜨면 다음 순서로 복구합니다.
+- `apply` 결과에는 이 오류가 나오지 않습니다. `apply`가 코드를 되돌린 뒤 데몬이 안 뜨면 다음 순서로 복구합니다.
   1. `journalctl --user -u jabbu -n 50`에서 `daemon_fatal`의 `newer_schema`(DB 버전·코드 버전)를 확인합니다.
   2. 데몬이 꺼진 상태에서 그 코드가 만든 백업으로 `bun src/main.ts restore <백업 db 경로> --yes`를 실행합니다.
 
-- **CLI 입력 오류**: 모든 CLI 명령은 모르는 옵션·값 없는 옵션·`--days -1`처럼 `-`로 시작하는 값을 `<명령>: <사유> (jabbu-pocket --help)` 한 줄과 종료 코드 2로 거부합니다(음수를 값으로 주려면 `--days=-1`).
-  - `<명령> --help`(다른 인자 없이)는 그 명령의 usage를 stdout에 내고 종료 코드 0입니다. `skills rollback --help`처럼 하위 명령 뒤의 `--help`는 위처럼 2입니다.
-  - `reload`는 데몬이 없으면 `reload: daemon not reachable (…)`와 종료 코드 1입니다.
-  - `inject --text`가 비었거나 공백뿐이면 종료 코드 2입니다.
-  - `drain --timeout`은 숫자여야 합니다(빈 값 거부).
-- **데몬 없을 때 `status`**: 토큰 파일을 읽지 않고 DB로 답하며, config.json이 없는 홈에서는 omp 버전을 `unknown`으로 보입니다. `jabbu.db`가 0바이트·손상·테이블 누락이면 원시 SQLiteError 대신 집계 0과 `자가진단 게이트 … ledger_unreadable error=…` 줄을 냅니다. `--json`도 같은 리포트를 JSON으로 냅니다(`jabbu-pocket gates`와 같은 게이트 이름).
-- **붙잡아 둔 전달(`failed_ambiguous`)**: 보냈는지 안 보냈는지 알 수 없게 된 답은 자동으로 다시 보내지 않고 붙잡아 둡니다.
-  - 붙잡을 때 그 답이 가려던 스레드에 안내가 한 번 옵니다(안내 자체가 모호해져도 다시 통지하지 않음).
-  - 정리는 오너가 `jabbu-pocket deliveries list`로 보고 `ack`(도착함) 또는 `resend`(안 옴)로 한 건씩 합니다.
-  - 재시작해도 붙잡힌 전달은 다시 큐에 넣지 않습니다.
-  - 24시간을 넘긴 붙잡힌 전달은 `deliveries_ambiguous_stuck` 게이트가 열어 알립니다.
-  - `jabbu.db`가 없거나 전달 표가 아직 없는 홈(모니터 표만 있는 반쯤 만들어진 장부)에서는, 세 명령이 원시 `no such table` 대신 `no ledger at …`·`… has no deliveries table yet (run the daemon once)` 한 줄과 종료 코드 1로 답합니다. 데몬의 첫 열기가 표를 만듭니다.
-- **omp 실행 파일 점검**: `ompExecutable`이 디렉터리·읽을 수 없는 파일이거나 `--version`에 `omp/<버전>`을 내지 않으면, `jabbu-pocket doctor`·`gates`의 `omp_runtime` 줄/게이트가 `omp_executable_missing`으로 나옵니다.
-- **로그**: `~/.jabbu/logs/jabbu.log`(키=값 형식, 10MB씩 최대 5개 파일로 회전). 토큰 모양 문자열과 알려진 비밀 값은 `[REDACTED]`로 바뀝니다.
-  - 로그 디렉터리에 쓸 수 없으면 데몬이 시작하지 않습니다(`log_dir_unwritable`).
-  - `jabbu.log`를 밖에서 지워도 데몬은 다음 줄부터 새 파일에 이어 쓰고, 보관 파일(`.1`~`.4`)은 그대로 둡니다.
-- **로그 위생**: 반복되는 무의미한 `info` 줄은 한 줄씩 쓰지 않고 센 뒤, 1시간마다 `log_summary window_s=… total=… <이벤트>=<개수> …` 한 줄로 냅니다.
-  - 대상은 다음과 같습니다.
-    - `inbound_dropped`의 `reason=bot_message`·`not_addressed`·`not_owner`·`peer_not_mentioned`·`edit_partial`·`subtype`(키 `inbound_dropped_<reason>`)
-    - 기동 뒤 첫 스윕에서 이미 닫혀 있던 게이트의 `gate_incident_resolved reason=closed_at_boot`(키 `gate_incident_resolved_closed_at_boot`)
-  - `warn`·`error`와 다른 이유의 drop은 그대로 한 줄씩 남습니다.
-  - 접힌 줄의 채널·메시지 id는 로그에 남지 않습니다.
-  - 데몬이 종료될 때 남은 개수도 한 번 비웁니다.
-  - 또 1시간마다 `service_alive uptime_s=… origins=… busy=… pending=… dispatched=…`를 남깁니다. 한 시간 넘게 이 줄이 없으면 데몬이 죽었거나 막힌 것입니다(`grep service_alive ~/.jabbu/logs/jabbu.log`).
+- **CLI 입력 오류**: 모든 CLI 명령은 모르는 옵션·값 없는 옵션·`--days -1`처럼 `-`로 시작하는 값을 `<명령>: <사유> (jabbu-pocket --help)` 한 줄과 종료 코드 2로 거부합니다(음수는 `--days=-1`).
+  - `<명령> --help`(다른 인자 없이)는 usage를 stdout에 내고 종료 코드 0입니다. `skills rollback --help`처럼 하위 명령 뒤의 `--help`는 위처럼 2입니다.
+  - `reload`는 데몬이 없으면 `reload: daemon not reachable (…)`와 종료 코드 1, `inject --text`가 비었거나 공백뿐이면 종료 코드 2입니다. `drain --timeout`은 숫자여야 합니다(빈 값 거부).
+- **데몬 없을 때 `status`**: 토큰 파일을 읽지 않고 DB로 답하며, config.json이 없는 홈에서는 omp 버전을 `unknown`으로 보입니다. `jabbu.db`가 0바이트·손상·테이블 누락이면 원시 SQLiteError 대신 `ledger_unreadable` 보고를 냅니다([건강 게이트와 자가 보고](#건강-게이트와-자가-보고)). `--json`도 같은 리포트를 JSON으로 냅니다(`jabbu-pocket gates`와 같은 게이트 이름).
+- **붙잡아 둔 전달(`failed_ambiguous`)**: 보냈는지 알 수 없는 답은 자동으로 다시 보내지 않고 붙잡아 둡니다. 정리는 오너가 `jabbu-pocket deliveries list`로 보고 `ack`(도착함) 또는 `resend`(안 옴)로 한 건씩 합니다. 스레드 안내·24시간 뒤 `deliveries_ambiguous_stuck` 게이트·재시작 때 큐 제외는 [건강 게이트와 자가 보고](#건강-게이트와-자가-보고)입니다.
+  - `jabbu.db`가 없거나 전달 표가 아직 없는 홈(모니터 표만 있는 반쯤 만들어진 장부)에서는 세 명령이 원시 `no such table` 대신 `no ledger at …`·`… has no deliveries table yet (run the daemon once)` 한 줄과 종료 코드 1로 답합니다. 데몬의 첫 열기가 표를 만듭니다.
+- **로그**: `~/.jabbu/logs/jabbu.log`(키=값 형식, 10MB씩 최대 5개 파일로 회전). 비밀 마스킹은 [보안 메모](#보안-메모)를 봅니다.
+  - 로그 디렉터리에 쓸 수 없으면 데몬이 시작하지 않습니다(`log_dir_unwritable`). `jabbu.log`를 밖에서 지워도 다음 줄부터 새 파일에 이어 쓰고 보관 파일(`.1`~`.4`)은 둡니다.
+- **로그 위생**: 반복되는 무의미한 `info` 줄은 세었다가 1시간마다 `log_summary window_s=… total=… <이벤트>=<개수> …` 한 줄로 냅니다. 접힌 줄의 채널·메시지 id는 남지 않고, 데몬이 종료될 때 남은 개수도 한 번 비웁니다.
+  - 대상은 `inbound_dropped`의 `reason=bot_message`·`not_addressed`·`not_owner`·`peer_not_mentioned`·`edit_partial`·`subtype`(키 `inbound_dropped_<reason>`)과, 기동 뒤 첫 스윕에서 이미 닫혀 있던 게이트의 `gate_incident_resolved reason=closed_at_boot`(키 `gate_incident_resolved_closed_at_boot`)입니다. `warn`·`error`와 다른 이유의 drop은 한 줄씩 남습니다.
+  - 또 1시간마다 `service_alive uptime_s=… origins=… busy=… pending=… dispatched=…`를 남깁니다. 한 시간 넘게 없으면 데몬이 죽었거나 막힌 것입니다(`grep service_alive ~/.jabbu/logs/jabbu.log`).
 - **상태 저장**: `~/.jabbu/jabbu.db`(SQLite WAL), 대화별 omp 세션은 `~/.jabbu/sessions/`. 데몬은 단일 인스턴스 잠금(`jabbu.lock`)과 0600 유닉스 소켓(`jabbu.sock`)을 씁니다.
-- **봇 전용 omp**: 아래 [봇 전용 omp](#봇-전용-omp-프로필과-업데이트-시험)로 사람 omp의 설정·기억에서 봇을 떼어 낼 수 있고, omp 업데이트 직후 `jabbu-pocket omp trial`로 시험할 수 있습니다.
-- **omp 업그레이드**: 데몬은 시작할 때 omp 버전이 바뀌었으면 `omp_version_changed`를 남깁니다. omp를 띄울 때마다 `ompExecutable --version`이 `omp/<버전>`을 내는지 확인하고, 아니면 `omp_executable_missing`으로 바로 실패합니다.
-  - jabbu-pocket는 omp 패키지 내부 파일을 불러오지 않고 공개 stdio RPC 규약(`negotiate_protocol` v2)으로만 말합니다. 그래서 `dist/cli.js`든 `omp update`가 설치하는 단독 실행 파일이든 그대로 띄웁니다.
-  - RPC 규약 v2를 내지 않는 omp는 `omp_rpc_unsupported`로 거부합니다.
-  - 같은 검사가 `omp_runtime` 게이트로도 돌아, 업데이트 직후 5분 안에 자가진단 DM이 갑니다.
-  - 업그레이드 뒤에는 `bun run smoke-omp`로 호환성을 확인하세요(모델 비용 발생). 임시 세션 디렉터리에서 실제 omp로 RPC 계약과 채팅 명령(모델·thinking·compact·followup·queue·idle 해제·resume)을 돌립니다.
-  - 다른 omp는 `JABBU_OMP_EXECUTABLE=/경로/omp`로, 모델은 `JABBU_E2E_OMP_PROVIDER`·`JABBU_E2E_OMP_MODEL`로 고릅니다.
+- **봇 전용 omp**: [봇 전용 omp](#봇-전용-omp-프로필과-업데이트-시험) 참고. 시작 때 omp 버전이 바뀌면 `omp_version_changed`를 남깁니다.
+- **omp 업그레이드**: `ompExecutable`이 디렉터리·읽을 수 없는 파일이거나 `--version`에 `omp/<버전>`을 내지 않으면, omp를 띄울 때마다 `omp_executable_missing`으로 바로 실패하고 `doctor`·`gates`의 `omp_runtime`에도 같은 이름으로 나옵니다(업데이트 직후 5분 안 자가진단 DM은 [건강 게이트와 자가 보고](#건강-게이트와-자가-보고)).
+  - jabbu-pocket는 omp 패키지 내부 파일을 불러오지 않고 공개 stdio RPC 규약(`negotiate_protocol` v2)으로만 말해서 `dist/cli.js`든 `omp update`가 설치하는 단독 실행 파일이든 그대로 띄웁니다. v2를 내지 않는 omp는 `omp_rpc_unsupported`로 거부합니다.
+  - 업그레이드 뒤에는 `bun run smoke-omp`로 호환성을 확인하세요(모델 비용 발생). 임시 세션 디렉터리에서 실제 omp로 RPC 계약과 채팅 명령(모델·thinking·compact·followup·queue·idle 해제·resume)을 돌립니다. 다른 omp는 `JABBU_OMP_EXECUTABLE=/경로/omp`로, 모델은 `JABBU_E2E_OMP_PROVIDER`·`JABBU_E2E_OMP_MODEL`로 고릅니다.
 - ops-check 점검 항목 예시(`svc-jabbu.service`, `jabbu-status`, `jabbu-backup-age`, `jabbu-gates`)는 [`examples/ops-check-jabbu.json`](../examples/ops-check-jabbu.json)에 있습니다. `@BUN@`·`@REPO_DIR@`·`@HOME@`·`@HOST@`를 자기 값으로 바꿔 ops-check 설정의 `checks`에 합칩니다.
 
 ### 환경변수
 
-운영자가 설정하는 `JABBU_*` 환경변수는 아래 네 개뿐입니다. 앞의 셋은 프로세스를 시작할 때 읽으므로 바꾸면 데몬을 다시 띄워야 합니다. 값은 `config.json`이 아니라 서비스 유닛의 `Environment=`나 명령 앞에 붙여 줍니다.
+운영자가 설정하는 `JABBU_*` 환경변수는 아래 네 개뿐입니다. 앞의 셋은 프로세스를 시작할 때 읽으므로 바꾸면 데몬을 다시 띄워야 합니다. 값은 `config.json`이 아니라 서비스 유닛의 `Environment=`나 명령 앞에 붙입니다.
 
 | 이름 | 뜻 | 기본값 | 읽는 곳 |
 | --- | --- | --- | --- |
-| `JABBU_HOME` | 봇 홈 디렉터리. 절대경로이거나 `~`·`~/…`(홈 디렉터리로 풀림)여야 하고 상대경로는 `home_relative`로 거부됩니다. 빈 값은 설정하지 않은 것과 같습니다 | `~/.jabbu` | `config.ts`의 `defaultHomeDir` |
+| `JABBU_HOME` | 봇 홈 디렉터리. 절대경로이거나 `~`·`~/…`(홈 디렉터리로 풀림)여야 하고 상대경로는 `home_relative`로 거부됩니다 | `~/.jabbu` | `config.ts`의 `defaultHomeDir` |
 | `JABBU_LOG_LEVEL` | 로그 최소 수준 `debug`·`info`·`warn`·`error`. 다른 값은 무시하고 기본을 씁니다 | `info` | `daemon/run.ts`, `log.ts` |
-| `JABBU_SECRET_GUARD_FILES` | 비밀 색인에 더할 파일 목록(콜론으로 구분). 그 파일의 값도 로그·DB·전송에서 마스킹합니다. [보안 메모](#보안-메모) 참고 | 없음 | `safety/secret-index.ts` |
+| `JABBU_SECRET_GUARD_FILES` | 비밀 색인에 더할 파일 목록(콜론으로 구분). 그 값도 마스킹합니다([보안 메모](#보안-메모)) | 없음 | `safety/secret-index.ts` |
 | `JABBU_GITLEAKS` | 공개 변경 누출 검사가 쓸 gitleaks 실행 파일 경로 | PATH의 `gitleaks`, 없으면 `~/.local/bin/gitleaks` | `release/leak-check.ts` |
 
-`JABBU_MONITOR_ID`는 설정하는 값이 아닙니다. script 모니터를 실행할 때 코어가 그 프로세스에 넘기는 값(모니터 id)입니다.
+`JABBU_MONITOR_ID`는 설정값이 아니라 script 모니터를 실행할 때 코어가 그 프로세스에 넘기는 모니터 id입니다.
 
 시험·개발 도구용 환경변수(`JABBU_OMP_EXECUTABLE`·`JABBU_E2E_OMP` 등)는 [CONTRIBUTING.md](../CONTRIBUTING.md)를 보세요.
 
 ### 봇 전용 omp: 프로필과 업데이트 시험
 
-봇은 전역 omp(`ompExecutable`)를 그대로 씁니다. 데몬은 대화마다 omp 자식을 띄우고 유휴 시간이 지나면 내립니다. 그래서 `omp update`로 전역 omp가 바뀌면 다음에 뜨는 자식부터 새 버전이 되고, 데몬 재시작은 필요 없습니다.
+봇은 전역 omp(`ompExecutable`)를 씁니다. 데몬은 대화마다 omp 자식을 띄우고 유휴 시간이 지나면 내리므로 `omp update`로 전역 omp가 바뀌면 다음에 뜨는 자식부터 새 버전이 되고, 데몬 재시작은 필요 없습니다.
 
-기본으로는 사람이 쓰는 에이전트 폴더(`~/.omp/agent`)도 함께 써서 사람·QA 세션과 봇이 같은 기억(mnemopi)·규칙을 씁니다. 아래 명령으로 omp 업데이트를 시험하고, 필요하면 에이전트 폴더를 봇 프로필로 떼어 냅니다.
+기본으로는 사람이 쓰는 에이전트 폴더(`~/.omp/agent`)도 함께 써서 사람·QA 세션과 봇이 같은 기억(mnemopi)·규칙을 씁니다. 아래 명령으로 omp 업데이트를 시험하고, 필요하면 봇 프로필(`ompProfile`, [설정 파일](#5-설정-파일-jabbuconfigjson))로 떼어 냅니다.
 
-- `jabbu-pocket omp trial [--executable <절대경로>]`: `--executable`(없으면 `ompExecutable`)의 omp를 봇과 같은 env(`ompProfile`, `model`)로 시험 실행합니다. 세 단계를 돌립니다.
+- `jabbu-pocket omp trial [--executable <절대경로>]`: `--executable`(없으면 `ompExecutable`)의 omp를 봇과 같은 env(`ompProfile`, `model`)로 시험 실행합니다. 아무것도 바꾸거나 재시작하지 않고 세 단계를 돌립니다.
   - ① 런타임 점검(`--version`이 `omp/<버전>`).
   - ② 대화 턴과 같은 RPC 드라이버로 "정확히 OK 라고만 답해(다른 글자 없이)" 한 턴(120초)을 돌려 완료되고 답에 `OK`(또는 `네`)가 있는지 봅니다.
   - ③ `omp -p --no-title`로 같은 질문(120초). 종료 코드 0이고 답에 `OK`(또는 `네`)가 있으면 통과입니다.
-  - 셋 다 통과하면 종료 코드 0입니다. 하나라도 실패하면 실패한 단계와 출력 끝 20줄을 보이며 종료 코드 1입니다.
-  - ②·③은 omp가 공유 로그인(`agent.db`)을 읽는지도 확인합니다.
-  - 아무것도 바꾸거나 재시작하지 않습니다.
-- `jabbu-pocket omp status`: 아래 항목을 보여 줍니다.
-  - 전역 omp 버전, `ompExecutable`, 프로필 폴더
-  - 마지막 sync 시각과, 지금 sync하면 바뀔 파일 수
-  - 그 omp가 봇 env로 `models --json`에 모델을 1개 이상 내는지(로그인 판독; 대상은 `ompExecutable`, `config.json`이 없으면 PATH의 `omp`)
-
-  마지막 점검이 실패하면(omp가 `agent.db` 스키마를 올린 경우 등) 종료 코드 1입니다. `jabbu-pocket doctor`의 `omp models` 줄도 `ompProfile`이 있으면 같은 env로 봅니다.
+  - 셋 다 통과하면 종료 코드 0이고, 하나라도 실패하면 실패한 단계와 출력 끝 20줄을 보이며 1입니다. ②·③은 omp가 공유 로그인(`agent.db`)을 읽는지도 확인합니다.
+- `jabbu-pocket omp status`: 전역 omp 버전·`ompExecutable`·프로필 폴더, 마지막 sync 시각과 지금 sync하면 바뀔 파일 수, 그 omp가 봇 env로 `models --json`에 모델을 1개 이상 내는지(로그인 판독; 대상은 `ompExecutable`, `config.json`이 없으면 PATH의 `omp`)를 보여 줍니다. 마지막 점검이 실패하면(omp가 `agent.db` 스키마를 올린 경우 등) 종료 코드 1입니다. `jabbu-pocket doctor`의 `omp models` 줄도 `ompProfile`이 있으면 같은 env로 봅니다.
 - `jabbu-pocket omp sync [--init]`: 사람 omp의 에이전트 폴더(`PI_CODING_AGENT_DIR`, 없으면 `~/.omp/agent`)를 봇 프로필 `~/.omp/profiles/<ompProfile>/agent`(0700)로 맞춥니다.
-  - `RULES.md`·`extensions/`·`skills/`·`models.yml`·`mcp.json`은 미러입니다(원본에 없으면 지움, `*.bak*` 제외). 그 안의 symlink는 원본 기준 실제 경로를 가리키는 절대경로 링크로 만듭니다(깨진 링크는 `warn` 한 줄 뒤 건너뜀).
-  - `config.yml`은 `~/.omp/agent`·`<HOME>/.omp/agent` 경로를 프로필 폴더로 바꿔 씁니다.
+  - `RULES.md`·`extensions/`·`skills/`·`models.yml`·`mcp.json`은 미러입니다(원본에 없으면 지움, `*.bak*` 제외). 그 안의 symlink는 원본 기준 실제 경로를 가리키는 절대경로 링크가 됩니다(깨진 링크는 `warn` 한 줄 뒤 건너뜀). `config.yml`은 `~/.omp/agent`·`<HOME>/.omp/agent` 경로를 프로필 폴더로 바꿔 씁니다.
   - 로그인 `agent.db`(`-shm`·`-wal`)는 복사하지 않고 원본을 가리키는 symlink로 둡니다(OAuth 갱신 토큰을 두 사본이 따로 갱신하지 않게).
-  - `managed-skills/`는 원본에만 있는 스킬을 더하고, 원본 `SKILL.md`가 다르고 더 새것이면 덮으며, 봇이 만든 스킬은 지우지 않습니다. 덮기 전에 프로필 쪽 `SKILL.md`를 그 스킬의 `revisions/`에 보존하고, 원본이 다르고 더 오래됐으면 덮지 않고 경고를 남깁니다.
-  - `--init`이면 managed-skills를 원본과 같게 맞추고, 프로필에 기억이 없을 때 한 번만 `memories/mnemopi`(본 DB와 `banks/`)를 `VACUUM INTO`로 복사합니다.
-  - 세션·캐시·`history.db`·`models.db`·백업은 옮기지 않습니다.
+  - `managed-skills/`는 원본에만 있는 스킬을 더하고, 원본 `SKILL.md`가 다르고 더 새것이면 프로필 쪽 `SKILL.md`를 그 스킬의 `revisions/`에 보존한 뒤 덮습니다. 원본이 다르고 더 오래됐으면 덮지 않고 경고를 남기며, 봇이 만든 스킬은 지우지 않습니다.
+  - `--init`이면 managed-skills를 원본과 같게 맞추고, 프로필에 기억이 없을 때 한 번만 `memories/mnemopi`(본 DB와 `banks/`)를 `VACUUM INTO`로 복사합니다. 세션·캐시·`history.db`·`models.db`·백업은 옮기지 않습니다.
   - 바뀐 항목마다 한 줄을 내고, 마지막 줄은 `omp_profile_sync changed=<n>`입니다. 시각은 `<홈>/omp/last-sync`에 남습니다.
-- `jabbu-pocket omp update [--target <절대경로>] [--dry-run] [--rollback]`: `ompExecutable`(심볼릭 링크여야 함)을 후보 omp로 바꿉니다. `--target`(절대경로)이 없으면 PATH의 omp가 후보입니다. 순서는 다음과 같습니다.
+- `jabbu-pocket omp update [--target <절대경로>] [--dry-run] [--rollback]`: `ompExecutable`(심볼릭 링크여야 함)을 후보 omp로 바꿉니다. `--target`이 없으면 PATH의 omp가 후보입니다. 순서는 다음과 같습니다.
   - ① 현재 설치점·링크 타깃·버전을 `<홈>/omp-update.json`(0600)에 기록합니다.
-  - ② 후보를 `omp trial`로 먼저 검증합니다(실패하면 교체 없이 끝냅니다).
+  - ② 후보를 `omp trial`로 먼저 검증합니다(실패하면 교체 없이 끝).
   - ③ 링크를 후보로 원자적 교체합니다(예측할 수 없는 임시 이름으로 링크를 만들어 rename).
   - ④ 설치점을 짧게 확인합니다(런타임 점검·`--version`). 실패하면 링크를 즉시 직전 타깃으로 되돌리고 원복 성패까지 보고합니다.
-  - `--dry-run`은 아무 파일도 바꾸지 않고 현재·후보 경로와 버전, 수행할 단계만 보입니다.
-  - `--rollback`은 저장된 스냅샷의 직전 타깃으로 수동 원복하고 스냅샷을 지웁니다(읽을 스냅샷이 없으면 종료 코드 1).
-  - 링크가 이미 후보를 가리키면 교체 없이 trial만 돌립니다.
-  - 종료 코드는 0 성공, 1 실패, 2 사용법 오류입니다.
+  - `--dry-run`은 아무 파일도 바꾸지 않고 현재·후보 경로와 버전, 수행할 단계만 보입니다. `--rollback`은 저장된 스냅샷의 직전 타깃으로 수동 원복하고 스냅샷을 지웁니다(읽을 스냅샷이 없으면 종료 코드 1).
+  - 링크가 이미 후보를 가리키면 교체 없이 trial만 돌립니다. 종료 코드는 0 성공, 1 실패, 2 사용법 오류입니다.
 - `jabbu-pocket apply`는 `ompProfile`이 있으면 drain 전에 sync를 돌려 영수증 `omp_sync` 단계에 `changed=<n>`을 남깁니다. sync가 실패하면 drain·재시작 없이 멈춥니다(돌고 있는 봇은 그대로).
-- 데몬은 기동마다 `ompExecutable --version`의 출력을 `<홈>/omp-version`(0600)에 기록합니다. 이전 기동이 기록한 값과 다르면 로그에 `omp_version_changed`(from·to) 경고를 한 번 남깁니다. 전역 `omp update`가 다음 기동에 닿았다는 신호이니, 그때 `jabbu-pocket omp trial`을 돌려 보세요.
+- 데몬은 기동마다 `ompExecutable --version`의 출력을 `<홈>/omp-version`(0600)에 기록합니다. 이전 기동이 기록한 값과 다르면 `omp_version_changed`(from·to) 경고를 한 번 남깁니다. 전역 `omp update`가 다음 기동에 닿았다는 신호이니, 그때 `jabbu-pocket omp trial`을 돌려 보세요.
 
 처음 프로필을 쓰는 절차:
 
@@ -1484,13 +1453,9 @@ jabbu-pocket omp trial                      # 시험 실행 세 단계
 jabbu-pocket apply                          # sync → drain → 재시작
 ```
 
-omp를 올린 뒤에는 `jabbu-pocket omp trial`을 돌립니다.
+심볼릭 링크 설치라면 위의 `jabbu-pocket omp update [--target <절대경로>]`가 스냅샷 저장·trial·교체·설치점 확인을 처리하고 확인이 실패하면 즉시 직전 타깃으로 되돌리므로 대부분 수동 복원이 필요 없습니다. 심볼릭 링크 설치가 아니면 전역 omp를 되돌립니다.
 
-심볼릭 링크 설치라면 위의 `jabbu-pocket omp update [--target <절대경로>]`가 스냅샷 저장·trial·교체·설치점 확인을 처리하고, 확인이 실패하면 즉시 직전 타깃으로 되돌립니다.
-
-그래서 대부분은 수동 복원이 필요 없습니다. 심볼릭 링크 설치가 아니면 전역 omp를 되돌립니다.
-
-전역 omp(`omp update`, npm)는 `~/.bun/bin/omp`를 미리 백업해 두면(심링크면 링크, 단독 실행 파일이면 파일 사본) 되돌릴 수 있습니다. 1과 2는 설치 형태에 따라 하나만 하고, 3은 공통입니다.
+전역 omp(`omp update`, npm)는 `~/.bun/bin/omp`를 미리 백업해 두면(심링크면 링크, 단독 실행 파일이면 파일 사본) 되돌릴 수 있습니다. 1과 2는 설치 형태에 맞는 하나만, 3은 공통입니다.
 
 1. 단독 실행 파일이었다면 백업 파일을 복원합니다.
 2. 링크 설치였다면 `bun install -g --no-cache --minimum-release-age=0 @oh-my-pi/pi-coding-agent@<v> @oh-my-pi/pi-natives@<n> @oh-my-pi/pi-natives-linux-arm64@<n>`(전역 `package.json`에 적힌 이전 버전)을 실행합니다.
