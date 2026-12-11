@@ -31,10 +31,8 @@ import {
 	inboxEntries,
 	isStale,
 	markSeen,
-	orderKeyTarget,
 	pruneStore,
 	readUnread,
-	replyKeyTarget,
 	STALE_MS,
 	seedStore,
 	tabSignal,
@@ -59,6 +57,9 @@ import {
 	rollLabel,
 	stackHtml,
 } from "./motion";
+import { OPENBOARD_CLIENT } from "./openboard-client";
+import { renderHistory, STATUS_INFO } from "./openboard-history";
+import * as ob from "./openboard-view";
 import * as ops from "./ops-renderers";
 import * as opsViews from "./ops-views";
 import * as p0 from "./p0-renderers";
@@ -93,9 +94,7 @@ import {
 /**
  * Page script (served as `app-<hash>.js`): the renderers above as shipped source, then the page wiring — the 15-second snapshot refresh, the
  * board stream (`api/board/events`, only with a board), view switching (`?view=`), search and List sorting, theme
- * persistence, keyboard navigation (`j`/`k`, `Enter`, `Esc`, `g <key>`, `/`, `?`, `⌘K`/`Ctrl+K`), copy toast, and the
- * detail panel (`?card=`, `?task=`, `?item=` in the address; a card's conversation and plan read through
- * `api/pane/*`). Every request is relative to the page, so any tunnel prefix works.
+ * persistence, `Esc` dismissal, copy toast, and the detail panel (`?card=`, `?task=`, `?item=`; a card's conversation reads `api/pane/*`).
  */
 export const SCRIPT = `${stripClientComments(
 	`const GATE_LIMITS = ${JSON.stringify(GATE_LIMITS)}, TURN_LABELS = ${JSON.stringify(TURN_LABELS)}, TURN_STATE_LABELS = ${JSON.stringify(TURN_STATE_LABELS)}, JOB_LABELS = ${JSON.stringify(JOB_LABELS)}, MONITOR_STAGES = ${JSON.stringify(MONITOR_STAGES)}, APPROVAL_OUTCOMES = ${JSON.stringify(APPROVAL_OUTCOMES)}, APPROVAL_OUTCOME_WORDS = ${JSON.stringify(APPROVAL_OUTCOME_WORDS)};
@@ -114,8 +113,6 @@ const inboxAttention = ${inboxAttention.toString()};
 const turnOf = ${turnOf.toString()};
 const faviconHref = ${faviconHref.toString()};
 const tabSignal = ${tabSignal.toString()};
-const orderKeyTarget = ${orderKeyTarget.toString()};
-const replyKeyTarget = ${replyKeyTarget.toString()};
 const UNREAD_KEY = ${JSON.stringify(UNREAD_KEY)};
 const UNREAD_KEEP_MS = ${JSON.stringify(UNREAD_KEEP_MS)};
 const UNREAD_MAX = ${JSON.stringify(UNREAD_MAX)};
@@ -131,7 +128,7 @@ const formatTypicalRange = ${formatTypicalRange.toString()};
 const typicalNote = ${typicalNote.toString()};
 const hostChecksLevel = ${hostChecksLevel.toString()}, repoCountsText = ${repoCountsText.toString()};
 const usageLevel = ${usageLevel.toString()}, resetIn = ${resetIn.toString()}, monitorModelDetail = ${monitorModelDetail.toString()}, isMonitorTroubled = ${isMonitorTroubled.toString()}, monitorHealthBadges = ${monitorHealthBadges.toString()}, contextBar = ${contextBar.toString()}, costCardBody = ${costCardBody.toString()}, renderLimitsPop = ${renderLimitsPop.toString()};
-const renderStatusPop = ${renderStatusPop.toString()}, renderNavExtras = ${renderNavExtras.toString()}, renderFlowCards = ${renderFlowCards.toString()}, renderApprovalCards = ${renderApprovalCards.toString()}, buildTraceRows = ${buildTraceRows.toString()}, renderTraceFilters = ${renderTraceFilters.toString()}, renderTraceInspector = ${renderTraceInspector.toString()}, renderDiffNav = ${renderDiffNav.toString()}, renderSysStrip = ${renderSysStrip.toString()}, renderInboxMachines = ${ops.renderInboxMachines.toString()}, renderTurnBotFilters = ${ops.renderTurnBotFilters.toString()}, renderPeerBotsCard = ${ops.renderPeerBotsCard.toString()}, renderSystemMachines = ${ops.renderSystemMachines.toString()}, isChannelMainOrigin = ${ops.isChannelMainOrigin.toString()}, isLaneOriginKey = ${ops.isLaneOriginKey.toString()}, laneLandBadge = ${ops.laneLandBadge.toString()}, effectiveLaneColumn = ${ops.effectiveLaneColumn.toString()}, channelDisplayTitle = ${ops.channelDisplayTitle.toString()}, renderTurnsView = ${ops.renderTurnsView.toString()}, fmtContextRatio = ${p0.fmtContextRatio.toString()}, renderHostMetricsBody = ${hmv.renderHostMetricsBody.toString()}, renderHostMetricsCard = ${p0.renderHostMetricsCard.toString()}, renderDispatchPoolBody = ${p0.renderDispatchPoolBody.toString()}, renderDispatchPoolCard = ${p0.renderDispatchPoolCard.toString()}, renderLiveRail = ${p0.renderLiveRail.toString()}, renderQuotaGrid = ${p0.renderQuotaGrid.toString()}, renderQuotaSection = ${p0.renderQuotaSection.toString()}, renderQuotaSysCard = ${p0.renderQuotaSysCard.toString()}, renderActiveCards = ${p0.renderActiveCards.toString()}, renderActiveTurnsSection = ${p0.renderActiveTurnsSection.toString()}, p0 = { fmtContextRatio, renderActiveTurnsSection, renderDispatchPoolCard, renderHostMetricsCard, renderLiveRail, renderQuotaSection, renderQuotaSysCard }, renderInboxPulse = ${ops.renderInboxPulse.toString()}, renderHerdrAgentsBlock = ${opsViews.renderHerdrAgentsBlock.toString()}, renderHostChecksCard = ${opsViews.renderHostChecksCard.toString()};
+const renderStatusPop = ${renderStatusPop.toString()}, renderNavExtras = ${renderNavExtras.toString()}, renderFlowCards = ${renderFlowCards.toString()}, renderApprovalCards = ${renderApprovalCards.toString()}, buildTraceRows = ${buildTraceRows.toString()}, renderTraceFilters = ${renderTraceFilters.toString()}, renderTraceInspector = ${renderTraceInspector.toString()}, renderDiffNav = ${renderDiffNav.toString()}, renderSysStrip = ${renderSysStrip.toString()}, renderInboxMachines = ${ops.renderInboxMachines.toString()}, peerState = ${ops.peerState.toString()}, renderInboxBots = ${ops.renderInboxBots.toString()}, renderTurnBotFilters = ${ops.renderTurnBotFilters.toString()}, renderPeerBotsCard = ${ops.renderPeerBotsCard.toString()}, renderSystemMachines = ${ops.renderSystemMachines.toString()}, isChannelMainOrigin = ${ops.isChannelMainOrigin.toString()}, isLaneOriginKey = ${ops.isLaneOriginKey.toString()}, laneLandBadge = ${ops.laneLandBadge.toString()}, effectiveLaneColumn = ${ops.effectiveLaneColumn.toString()}, channelDisplayTitle = ${ops.channelDisplayTitle.toString()}, renderTurnsView = ${ops.renderTurnsView.toString()}, fmtContextRatio = ${p0.fmtContextRatio.toString()}, renderHostMetricsBody = ${hmv.renderHostMetricsBody.toString()}, renderHostMetricsCard = ${p0.renderHostMetricsCard.toString()}, renderDispatchPoolBody = ${p0.renderDispatchPoolBody.toString()}, renderDispatchPoolCard = ${p0.renderDispatchPoolCard.toString()}, renderLiveRail = ${p0.renderLiveRail.toString()}, renderQuotaGrid = ${p0.renderQuotaGrid.toString()}, renderQuotaSection = ${p0.renderQuotaSection.toString()}, renderQuotaSysCard = ${p0.renderQuotaSysCard.toString()}, renderActiveCards = ${p0.renderActiveCards.toString()}, renderActiveTurnsSection = ${p0.renderActiveTurnsSection.toString()}, p0 = { fmtContextRatio, renderActiveTurnsSection, renderDispatchPoolCard, renderHostMetricsCard, renderLiveRail, renderQuotaSection, renderQuotaSysCard }, renderInboxPulse = ${ops.renderInboxPulse.toString()}, renderHerdrAgentsBlock = ${opsViews.renderHerdrAgentsBlock.toString()}, renderHostChecksCard = ${opsViews.renderHostChecksCard.toString()};
 const renderDashboardMain = ${renderDashboardMain.toString()};
 const renderTaskFacts = ${renderTaskFacts.toString()}, renderFlowChain = ${renderFlowChain.toString()}, discordThreadHref = ${discordThreadHref.toString()};
 const renderTaskDetail = ${renderTaskDetail.toString()}, renderDetailHead = ${renderDetailHead.toString()}, renderItemDetail = ${renderItemDetail.toString()};
@@ -139,12 +136,15 @@ const renderMonitorDetail = ${renderMonitorDetail.toString()}, renderDiffDetail 
 const renderPlan = ${renderPlan.toString()}, renderConversation = ${renderConversation.toString()}, renderLiveTurn = ${renderLiveTurn.toString()};
 const rollDiff = ${rollDiff.toString()}, rollEffects = ${rollEffects.toString()}, rollLabel = ${rollLabel.toString()};
 const freshCards = ${freshCards.toString()}, pushStack = ${pushStack.toString()}, expireStack = ${expireStack.toString()}, stackHtml = ${stackHtml.toString()}, pillMotion = ${pillMotion.toString()}, freshSteps = ${freshSteps.toString()};
-const renderMarkdown = ${renderMarkdown.toString()}, renderTrace = ${renderTrace.toString()};`,
+const renderMarkdown = ${renderMarkdown.toString()}, renderTrace = ${renderTrace.toString()};
+const collectSpaces = ${ob.collectSpaces.toString()}, matchesSpace = ${ob.matchesSpace.toString()}, scopeSnapshot = ${ob.scopeSnapshot.toString()}, renderSpaceRail = ${ob.renderSpaceRail.toString()}, renderPinnedList = ${ob.renderPinnedList.toString()}, renderBoardToolbar = ${ob.renderBoardToolbar.toString()}, renderOpenboardNav = ${ob.renderOpenboardNav.toString()}, renderLanesKanban = ${ob.renderLanesKanban.toString()};
+const STATUS_INFO = ${JSON.stringify(STATUS_INFO)}, renderHistory = ${renderHistory.toString()};`,
 	true,
 )}
 const flowDoing = ${flowDoing.toString()};
 const renderFlow = ${renderFlow.toString()};
 ${stripClientComments(TRACE_CLIENT, true)}
+${stripClientComments(OPENBOARD_CLIENT, true)}
 ${stripClientComments(BOOT_CLIENT).replace(/^\t{2,}/gm, "")}`.replace(/<\/script/gi, "<\\/script");
 
 export interface DashboardPageOptions {
@@ -242,7 +242,7 @@ export function renderDashboardPage(snapshot: DashboardSnapshot, options: Dashbo
 </head>
 <body${open === undefined ? "" : tab === "trace" ? ' class="detail-open detail-trace"' : ' class="detail-open"'}>
 <div class="shell">
-<div class="search"><input id="search" type="search" placeholder="제목·TASK·머신 검색 ( / )" aria-label="제목·TASK ID·머신 검색" autocomplete="off"></div>
+<div class="search"><input id="search" type="search" placeholder="제목·TASK·머신 검색" aria-label="제목·TASK ID·머신 검색" autocomplete="off"></div>
 <div id="main" data-board="${board === undefined ? "0" : "1"}">
 ${renderDashboardMain(snapshot, board, undefined, ui)}
 </div>
@@ -251,7 +251,7 @@ ${open === undefined ? `<aside id="detail" class="detail" aria-label="${label}" 
 		tab === undefined || tab === "head" || barTitle === "" ? " hidden" : ""
 	}>${barTitle}</span><a id="detail-discord" class="button is-ghost detail-reply" href="${discordHref}"${
 		discordHref === "" ? " hidden" : ' target="_blank" rel="noopener noreferrer"'
-	}>${found !== undefined ? "디스코드에서 답하기" : "디스코드에서 보기"}</a><a class="detail-close" href="${back}" data-close>닫기 <kbd>Esc</kbd></a></div>
+	}>${found !== undefined ? "디스코드에서 답하기" : "디스코드에서 보기"}</a><button type="button" class="pin-btn" data-pin-toggle aria-pressed="false" aria-label="고정" hidden>고정</button><a class="detail-close" href="${back}" data-close>닫기 <kbd>Esc</kbd></a></div>
 <div id="detail-tabs" class="tabs" role="tablist" aria-label="상세 보기"${tab === undefined ? " hidden" : ""}>${renderDetailTabs(
 		thread ? "thread" : jobDetail ? "job" : "card",
 		tab ?? "head",
@@ -262,10 +262,7 @@ ${open === undefined ? `<aside id="detail" class="detail" aria-label="${label}" 
 <section id="detail-conv" role="tabpanel" aria-labelledby="tab-conv"${tab === "conv" ? "" : " hidden"}></section>
 <section id="detail-trace" role="tabpanel" aria-labelledby="tab-trace" aria-label="턴 트레이스" hidden></section>
 </aside>
-<footer class="hint-bar" aria-label="단축키 안내"><span class="hint-item"><kbd>j</kbd><kbd>k</kbd><span>이동</span></span><span class="hint-item"><kbd>Enter</kbd><span>열기</span></span><span class="hint-item"><kbd>e</kbd><kbd>u</kbd><span>확인·안읽음</span></span><span class="hint-item"><kbd>1–9</kbd><span>확인 필요 n번째 열기</span></span><span class="hint-item"><kbd>Esc</kbd><span>닫기</span></span><span class="hint-item"><kbd>/</kbd><span>검색</span></span><span class="hint-item"><kbd>g</kbd><kbd>i</kbd><span>인박스</span></span><span class="hint-item"><kbd>g</kbd><kbd>a</kbd><span>승인</span></span><button type="button" class="hint-btn" data-cmd-open><kbd>⌘K</kbd><span>명령 팔레트</span></button><button type="button" class="hint-btn" data-help-open><kbd>?</kbd><span>도움말</span></button></footer>
 </div>
-<div id="cmd-palette" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="명령 팔레트" hidden><div class="modal-card"><div class="cmd-head"><input id="cmd-input" type="text" placeholder="보기 전환, TASK ID·카드 이동, 테마 전환…" aria-label="명령 또는 TASK 검색" autocomplete="off"><button type="button" class="detail-close" data-cmd-close>닫기 <kbd>Esc</kbd></button></div><div id="cmd-list" class="cmd-list" role="listbox" aria-label="명령 목록"></div></div></div>
-<div id="kb-help" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="단축키 도움말" hidden><div class="modal-card"><div class="help-head"><h2 class="h3">키보드 단축키</h2><button type="button" class="detail-close" data-help-close>닫기 <kbd>Esc</kbd></button></div><div class="help-body"><div class="help-group"><h3 class="h3">목록·상세 탐색</h3><div class="help-row"><span>다음·이전 항목</span><span><kbd>j</kbd> <kbd>k</kbd> / <kbd>↓</kbd> <kbd>↑</kbd></span></div><div class="help-row"><span>상세 열기</span><kbd>Enter</kbd></div><div class="help-row"><span>확인함 / 안 읽음</span><span><kbd>e</kbd> / <kbd>u</kbd></span></div><div class="help-row"><span>상세·창 닫기</span><kbd>Esc</kbd></div><div class="help-row"><span>검색창 포커스</span><kbd>/</kbd></div><div class="help-row"><span>확인 필요 n번째 열기</span><span><kbd>1</kbd>–<kbd>9</kbd></span></div><div class="help-row"><span>다음 항목에 답하기(herdr)</span><kbd>r</kbd></div><div class="help-row"><span>명령 팔레트</span><span><kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd></span></div><div class="help-row"><span>단축키 도움말</span><kbd>?</kbd></div></div><div class="help-group"><h3 class="h3">턴 트레이스</h3><div class="help-row"><span>단계 이동</span><span><kbd>↓</kbd> <kbd>↑</kbd> · <kbd>Home</kbd> <kbd>End</kbd></span></div><div class="help-row"><span>펼치기·자식으로</span><kbd>→</kbd></div><div class="help-row"><span>접기·부모로</span><kbd>←</kbd></div><div class="help-row"><span>단계 상세 열고 닫기</span><span><kbd>Enter</kbd> / <kbd>Space</kbd></span></div><div class="help-row"><span>단계 상세 닫기</span><kbd>Esc</kbd></div></div><div class="help-group"><h3 class="h3">보기 바로 이동</h3><div class="help-row"><span>에이전트 인박스</span><span><kbd>g</kbd> <kbd>i</kbd></span></div><div class="help-row"><span>진행 중 턴</span><span><kbd>g</kbd> <kbd>t</kbd></span></div><div class="help-row"><span>흐름</span><span><kbd>g</kbd> <kbd>f</kbd></span></div><div class="help-row"><span>레인</span><span><kbd>g</kbd> <kbd>n</kbd></span></div><div class="help-row"><span>승인 대기</span><span><kbd>g</kbd> <kbd>a</kbd></span></div><div class="help-row"><span>모니터 / 알림 / 시스템</span><span><kbd>g</kbd> <kbd>m</kbd> / <kbd>e</kbd> / <kbd>s</kbd></span></div></div></div></div></div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <div id="event-stack" class="event-stack" hidden><p id="es-say" class="es-say" aria-live="polite"></p><div id="es-body"></div></div>
 <p id="stale" class="stale" role="status" hidden></p>

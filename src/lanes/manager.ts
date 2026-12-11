@@ -2702,7 +2702,7 @@ export class LaneManager {
 				handled: false,
 				text:
 					reservation.state === "waiting"
-						? `예약 #${id}은 아직 선행이 착지하지 않았습니다.`
+						? `예약 #${id}은 아직 선행이 반영되지 않았습니다.`
 						: `예약 #${id}은 이미 ${STATE_TEXT[reservation.state]} 상태입니다.`,
 			};
 		}
@@ -2714,7 +2714,7 @@ export class LaneManager {
 			store.moveLaneReservation(id, ["ready"], "waiting");
 			return {
 				handled: false,
-				text: `예약 #${id}의 선행 ${reservation.after.join(", ")}이 더는 착지 상태가 아닙니다. 다시 기다립니다.`,
+				text: `예약 #${id}의 선행 ${reservation.after.join(", ")}이 더는 반영 상태가 아닙니다. 다시 기다립니다.`,
 			};
 		}
 		// One click wins: a second one finds the reservation already `started`.

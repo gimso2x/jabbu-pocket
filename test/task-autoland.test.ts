@@ -282,7 +282,7 @@ describe("daemon autoLand: core landing seam (task-core-land)", () => {
 		expect(landCalls).toHaveLength(1);
 		const edits = editsOf(ts);
 		expect(edits).toHaveLength(1);
-		expect(edits[0]).toContain("이미 착지 중");
+		expect(edits[0]).toContain("이미 반영 중");
 		expect(inbounds()).toHaveLength(0);
 	});
 
@@ -292,7 +292,7 @@ describe("daemon autoLand: core landing seam (task-core-land)", () => {
 		expect(inbounds()).toHaveLength(1);
 		expect(await gated.autoLand(row)).toEqual({ state: "in_flight" });
 		const ts = await clickMerge(row.taskId);
-		expect(editsOf(ts)).toEqual([expect.stringContaining("이미 착지 중")]);
+		expect(editsOf(ts)).toEqual([expect.stringContaining("이미 반영 중")]);
 		expect(landCalls).toHaveLength(1);
 		expect(inbounds()).toHaveLength(1);
 	});
@@ -303,7 +303,7 @@ describe("daemon autoLand: core landing seam (task-core-land)", () => {
 		const ts = await clickMerge(row.taskId);
 		const edits = editsOf(ts);
 		expect(edits).toHaveLength(2);
-		expect(edits[0]).toContain("코어 착지 중");
+		expect(edits[0]).toContain("코어 반영 중");
 		expect(edits[1]).toContain("push 거부: rejected");
 		expect(landCalls).toHaveLength(1);
 		expect(inbounds()).toHaveLength(0);

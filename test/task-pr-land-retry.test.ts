@@ -146,13 +146,13 @@ beforeEach(() => {
 describe("retry card (AC-1)", () => {
 	test("the card offers 워커가 고치기 (carrying the stop line), PR 다시 올리기 (the 머지 action id) and 취소, under the settled card's header", () => {
 		const row = rig().row();
-		const card = prLandRetryCard(row, "⛔ PR 착지 멈춤: x");
-		const settled = buildMergeSettledCard(row, "⛔ PR 착지 멈춤: x");
+		const card = prLandRetryCard(row, "⛔ PR 반영 멈춤: x");
+		const settled = buildMergeSettledCard(row, "⛔ PR 반영 멈춤: x");
 		expect(card.buttons).toEqual([
 			{
 				actionId: `jabbu:task:fix:${row.taskId}`,
 				label: "워커가 고치기",
-				value: "⛔ PR 착지 멈춤: x",
+				value: "⛔ PR 반영 멈춤: x",
 				style: "primary",
 			},
 			{ actionId: `jabbu:task:merge:${row.taskId}`, label: "PR 다시 올리기", value: row.taskId },
@@ -163,7 +163,7 @@ describe("retry card (AC-1)", () => {
 			buttons: undefined,
 			note: undefined,
 		});
-		expect(card.note?.split("\n")).toEqual(["⛔ PR 착지 멈춤: x", `${FIX_NOTE} · ${CANCEL_NOTE}`]);
+		expect(card.note?.split("\n")).toEqual(["⛔ PR 반영 멈춤: x", `${FIX_NOTE} · ${CANCEL_NOTE}`]);
 	});
 
 	test("only a blocked or held PR record is retryable; other states, ff-less rows and no record are not", () => {
@@ -212,8 +212,8 @@ describe("retry card (AC-1)", () => {
 	});
 
 	test("the stop line keeps the words the 3b tests look for", () => {
-		expect(prLandStopText("held", "r")).toBe("⛔ PR 착지 보류: r");
-		expect(prLandStopText("blocked", "r")).toBe("⛔ PR 착지 멈춤: r");
+		expect(prLandStopText("held", "r")).toBe("⛔ PR 반영 보류: r");
+		expect(prLandStopText("blocked", "r")).toBe("⛔ PR 반영 멈춤: r");
 	});
 });
 
@@ -228,7 +228,7 @@ describe("automatic retry on a new tip (AC-2)", () => {
 
 	test("a landing that stopped again tells the thread once, and a newer tip retries and tells again", async () => {
 		await r.sweep();
-		expect(r.stops).toEqual(["⛔ PR 착지 멈춤: 또 막힘"]);
+		expect(r.stops).toEqual(["⛔ PR 반영 멈춤: 또 막힘"]);
 		r.head.value = { sha: NEWER, clean: true };
 		await r.sweep();
 		expect(r.lands).toHaveLength(2);
@@ -249,7 +249,7 @@ describe("automatic retry on a new tip (AC-2)", () => {
 		const landKeys = () =>
 			Object.keys(failing.ledger.require(failing.row().taskId).notices).filter((key) => key.startsWith("land:"));
 		await failing.sweep();
-		expect(calls).toEqual(["⛔ PR 착지 멈춤: 또 막힘"]);
+		expect(calls).toEqual(["⛔ PR 반영 멈춤: 또 막힘"]);
 		expect(landKeys()).toEqual([]);
 		failing.head.value = { sha: NEWER, clean: true };
 		await failing.sweep();
@@ -490,7 +490,7 @@ describe("the real daemon: a blocked PR landing and a new tip", () => {
 		const cards = w.transport.calls.filter(
 			(call) =>
 				call.method === "createMessage" &&
-				JSON.stringify(call.embeds ?? "").includes("PR 착지 멈춤") &&
+				JSON.stringify(call.embeds ?? "").includes("PR 반영 멈춤") &&
 				JSON.stringify(call.components ?? []).includes(`jabbu:task:merge:${row.taskId}`),
 		);
 		expect(cards).toHaveLength(1);

@@ -270,7 +270,7 @@ export interface SnapshotDeps {
 
 const sharedSessionModel = createSessionModelReader();
 
-/** Identical commands inside one snapshot share one process (one `herdr agent list` per host). */
+/** Identical commands inside one snapshot share one process (one `herdr agent list` or `ps` per host). */
 function sharedRunner(run: ProcessRunner): ProcessRunner {
 	const calls = new Map<string, Promise<RunProcessResult>>();
 	return (cmd, opts) => {
@@ -323,10 +323,10 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 		const hostChecks = opsStatus === undefined ? undefined : readHostChecks(opsStatus.command, deps.run, deps.now);
 		const usageConfig = deps.usageLimits === true ? config?.dashboard?.usageLimits : undefined;
 		const usageLimits = usageConfig && readUsageLimits(usageConfig, deps.run, deps.now);
-		const hostMetrics = deps.usageLimits === true ? readHostMetrics(deps.run, deps.now) : undefined;
+		const hostMetrics = deps.usageLimits === true ? readHostMetrics(run, deps.now) : undefined;
 		const dispatchPool =
 			deps.usageLimits === true && config !== undefined && hasPoolView(config)
-				? readDispatchPool(config, deps.run, deps.now, deps.homeDir, db)
+				? readDispatchPool(config, run, deps.now, deps.homeDir, db)
 				: undefined;
 		void startRemotePeerHealth(deps.peers ?? [], { run, now: () => now });
 		const costLedger = deps.usageLimits === true ? readCostLedger(deps.homeDir, deps.now, timezone) : undefined;

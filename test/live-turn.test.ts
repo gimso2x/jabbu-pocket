@@ -372,4 +372,15 @@ describe("LiveTurn summary cap (qa50b K-1)", () => {
 		expect(view?.running[0]?.summary).toHaveLength(120);
 		expect(view?.toolCalls[0]?.summary).toHaveLength(120);
 	});
+
+	test("an emoji straddling the summary or tail cut leaves no half surrogate in the view", () => {
+		const live = new LiveTurn(clock, "m1");
+		const intent = `${"가".repeat(119)}😀끝`;
+		live.feed({ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: {}, intent });
+		const summary = live.view()?.running[0]?.summary ?? "";
+		expect(/[\uD800-\uDBFF]$/.test(summary)).toBe(false);
+		live.feed(update([{ type: "text", text: `앞😀${"글".repeat(7999)}` }]));
+		const text = live.view()?.text ?? "";
+		expect(/^[\uDC00-\uDFFF]/.test(text)).toBe(false);
+	});
 });

@@ -14,21 +14,19 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	const traceHost = document.getElementById("detail-trace");
 	const trace = traceController(traceHost);
 	const closer = detail.querySelector("[data-close]");
-	const cmdModal = document.getElementById("cmd-palette");
-	const cmdInput = document.getElementById("cmd-input");
-	const cmdList = document.getElementById("cmd-list");
-	const helpModal = document.getElementById("kb-help");
 	const toast = document.getElementById("toast");
 	const stackEl = document.getElementById("event-stack");
 	const stackBody = document.getElementById("es-body");
 	const stackSay = document.getElementById("es-say");
 	const boardOn = main.getAttribute("data-board") === "1";
 	const LABELS = { card: "카드 상세", task: "TASK 상세", item: "항목 상세", diff: "변경 보기" };
-	let snapshot = null;
+	let snapshot = null, snapshotEtag = "";
 	// The board the server drew the page with, so the first snapshot refresh does not redraw without it.
 	const seeded = boardOn ? document.getElementById("board-data") : null;
 	let board = seeded && seeded.textContent ? JSON.parse(seeded.textContent) : null;
 	const ui = { view: "inbox", q: "", sort: "", desc: false, theme: "system", layout: "", stale: false, bot: "" };
+	// The OpenBoard layer: the space, the pins, the density, the layout and the collapsed sidebar, kept for this browser.
+	const openboard = openboardClient({ ui: ui, target: () => open, go: setView, reveal: (t) => show(t, "push"), toast: (text) => showToast(text), redraw: () => drawMain(false) });
 	let open = null;
 	let tab = "head";
 	// The turn the 트레이스 tab shows when not the thread's last one (a 최근 턴 row, or the old one-turn address).
@@ -62,12 +60,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	let settleTicket = Infinity;
 	let reloading = null;
 	let reloadAgain = false;
-	let toastTimer = null, toastUndo = null, keepUnread = "";
-	let chordTimer = null;
-	let gPending = false;
-	let cmdItems = [];
-	let cmdIdx = 0;
-	let prevFocus = null;
+	let toastTimer = null, toastUndo = null;
 	const prevStates = new Map();
 	const changedUntil = new Map();
 	// Cards that newly need the owner or moved column: a 1.6 s ring, once (not on the first draw).
@@ -232,11 +225,6 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		const element = [...main.querySelectorAll("[data-row]")].find((row) => row.getAttribute("data-row") === id);
 		return element ? rowLink(element) : null;
 	};
-	const visibleRows = () =>
-		[...main.querySelectorAll("[data-row]")]
-			.filter((element) => !element.closest("details:not([open])"))
-			.map((element) => ({ id: element.getAttribute("data-row"), link: rowLink(element) }))
-			.filter((row) => row.link);
 	const note = (target, text) => {
 		const line = document.createElement("p");
 		line.className = "note";
@@ -408,8 +396,10 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		const controller = new AbortController();
 		const timer = setTimeout(() => controller.abort(), 8000);
 		try {
-			const response = await fetch("api/snapshot?view=" + encodeURIComponent(ui.view) + (hidden ? "&hidden=1" : ""), { cache: "no-store", signal: controller.signal });
+			const response = await fetch("api/snapshot?view=" + encodeURIComponent(ui.view) + (hidden ? "&hidden=1" : ""), { cache: "no-store", headers: snapshotEtag ? { "if-none-match": snapshotEtag } : undefined, signal: controller.signal });
+			if (response.status === 304) return null;
 			if (!response.ok) throw new Error("HTTP " + response.status);
+			snapshotEtag = response.headers.get("etag") || "";
 			return await response.json();
 		} finally {
 			clearTimeout(timer);
@@ -431,7 +421,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		const opened = open ? entries.find((entry) => entry.id === open.id && (entry.kind === open.kind || (entry.kind === "conversation" && open.kind === "item"))) : undefined;
 		if (!opened) return ids;
 		const key = opened.kind + ":" + opened.id;
-		if (keepUnread === key || (seenOpen === key && !ids.includes(opened.id))) return ids;
+		if (seenOpen === key && !ids.includes(opened.id)) return ids;
 		markSeen(store, opened, now); seenOpen = key;
 		return ids.filter((id) => id !== opened.id);
 	}
@@ -442,16 +432,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		const firstVisit = unreadStore !== null && !readUnread(unreadStore).seeded;
 		const unread = syncUnread(now);
 		syncStack(firstVisit);
-		const html = renderDashboardMain(snapshot, board === null ? undefined : board, now, {
-			view: ui.view,
-			q: ui.q,
-			sort: ui.sort,
-			desc: ui.desc,
-			selected: open ? open.id : "",
-			theme: ui.theme,
-			layout: ui.layout,
-			stale: ui.stale, unread: unread, bot: ui.bot,
-		});
+		const html = renderDashboardMain(snapshot, board === null ? undefined : board, now, { ...ui, selected: open ? open.id : "", unread: unread });
 		if (html === drawnMain) return;
 		const view = document.getElementById("view");
 		const scroll = top || !view ? 0 : view.scrollTop;
@@ -557,7 +538,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			return;
 		}
 		const focused = document.activeElement && document.activeElement.id === "detail-title";
-		taskWork.paint(head, html); uxEnhanceDetail(head);
+		taskWork.paint(head, html); uxEnhanceDetail(head); openboard.paint();
 		drawnHead = html;
 		scrollToHere(head);
 		syncBarTitle();
@@ -855,16 +836,15 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			if (target && before) history.replaceState({ opened: opened }, "", toUrl(target));
 			else if (target) history.pushState({ opened: true }, "", toUrl(target));
 			else history.pushState(null, "", toUrl(null));
-		} else if (how === "peek") history.replaceState(history.state, "", toUrl(target));
+		}
 		if (same) {
-			if (how !== "peek" && target) {
-				if (keepUnread === target.kind + ":" + target.id) { keepUnread = ""; drawMain(false); }
+			if (target) {
 				const t = document.getElementById("detail-title");
 				if (t) t.focus({ preventScroll: true });
 			}
 			return;
 		}
-		open = target; keepUnread = how === "peek" && target ? target.kind + ":" + target.id : "";
+		open = target;
 		loadedKey = null;
 		generation += 1;
 		turns = [];
@@ -903,7 +883,8 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		drawDetail();
 		sync();
 		syncLive();
-		if (how !== "peek") { const title = document.getElementById("detail-title"); (title && !head.hidden ? title : closer).focus({ preventScroll: true }); }
+		const title = document.getElementById("detail-title");
+		(title && !head.hidden ? title : closer).focus({ preventScroll: true });
 	}
 	const CARD_TRACE_NOTES = {
 		no_session: "이 워커의 omp 세션을 찾지 못했어요",
@@ -967,134 +948,13 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		if (target) target.focus({ preventScroll: true });
 	}
 
-	// ---- Command Palette (⌘K / Ctrl+K) and Shortcut Help (?) ----
-	function buildCommands() {
-		const list = [
-			{ label: "보기: 에이전트 인박스", sub: "g i", run: () => setView("inbox") },
-			{ label: "보기: 턴", sub: "g t", run: () => setView("turns") },
-			{ label: "보기: 흐름", sub: "g f", run: () => setView("flow") },
-			...(!snapshot || !snapshot.lanes || !snapshot.lanes.ok || snapshot.lanes.items.length > 0
-				? [{ label: "보기: 레인", sub: "g n", run: () => setView("lanes") }]
-				: []),
-			{ label: "보기: 승인 대기", sub: "g a", run: () => setView("approvals") },
-			{ label: "보기: 모니터", sub: "g m", run: () => setView("monitors") },
-			{ label: "보기: 알림", sub: "g e", run: () => setView("alerts") },
-			{ label: "보기: 시스템", sub: "g s", run: () => setView("system") },
-			{ label: "테마: 시스템 설정 따르기", sub: "Theme", run: () => applyTheme("system", true) },
-			{ label: "테마: 라이트 모드", sub: "Theme", run: () => applyTheme("light", true) },
-			{ label: "테마: 다크 모드", sub: "Theme", run: () => applyTheme("dark", true) },
-		];
-		if (snapshot && snapshot.tasks && snapshot.tasks.ok) {
-			for (const t of snapshot.tasks.items) {
-				list.push({
-					label: "TASK 이동: " + t.taskId + " · " + t.title,
-					sub: t.status,
-					run: () => show({ kind: "task", id: t.taskId }, "push"),
-				});
-			}
-		}
-		if (board && board.ok) {
-			for (const c of board.cards) {
-				list.push({
-					label: "카드 이동: " + c.key + " · " + c.paneLabel,
-					sub: c.machineName,
-					run: () => show({ kind: "card", id: c.key }, "push"),
-				});
-			}
-		}
-		return list;
-	}
-	function renderCmdList() {
-		const q = (cmdInput ? cmdInput.value : "").trim().toLowerCase();
-		const all = buildCommands();
-		cmdItems = q === "" ? all : all.filter((item) => item.label.toLowerCase().includes(q) || item.sub.toLowerCase().includes(q));
-		if (cmdIdx >= cmdItems.length) cmdIdx = Math.max(0, cmdItems.length - 1);
-		if (!cmdList) return;
-		if (cmdItems.length === 0) {
-			cmdList.innerHTML = '<p class="cmd-empty">일치하는 명령이나 TASK가 없어요</p>';
-			return;
-		}
-		cmdList.innerHTML = cmdItems
-			.map(
-				(item, idx) =>
-					'<button type="button" class="cmd-item" role="option" data-cmd-idx="' +
-					idx +
-					'" aria-selected="' +
-					(idx === cmdIdx) +
-					'"><span>' +
-					item.label.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") +
-					'</span><span class="cmd-item-sub">' +
-					item.sub.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") +
-					"</span></button>",
-			)
-			.join("");
-	}
-	function openCmd() {
-		if (!cmdModal) return;
-		if (!helpModal.hidden) helpModal.hidden = true;
-		prevFocus = document.activeElement;
-		cmdModal.hidden = false;
-		cmdIdx = 0;
-		if (cmdInput) {
-			cmdInput.value = "";
-			renderCmdList();
-			cmdInput.focus();
-		}
-	}
-	function closeCmd(restore) {
-		if (!cmdModal || cmdModal.hidden) return;
-		cmdModal.hidden = true;
-		if (restore && prevFocus && typeof prevFocus.focus === "function") prevFocus.focus();
-	}
-	function openHelp() {
-		if (!helpModal) return;
-		if (!cmdModal.hidden) cmdModal.hidden = true;
-		prevFocus = document.activeElement;
-		helpModal.hidden = false;
-		const closeBtn = helpModal.querySelector("[data-help-close]");
-		if (closeBtn) closeBtn.focus();
-	}
-	function closeHelp() {
-		if (!helpModal || helpModal.hidden) return;
-		helpModal.hidden = true;
-		if (prevFocus && typeof prevFocus.focus === "function") prevFocus.focus();
-	}
-	// Tab and Shift+Tab go round the open modal's focusable elements and never reach the page behind it.
-	function trapTab(modal, event) {
-		const items = Array.from(
-			modal.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'),
-		).filter((el) => el.getClientRects().length > 0);
-		event.preventDefault();
-		if (items.length === 0) return;
-		const at = items.indexOf(document.activeElement);
-		const next = event.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at < 0 || at === items.length - 1 ? 0 : at + 1;
-		items[next].focus();
-	}
-
-	function moveRow(delta) {
-		const list = visibleRows();
-		if (list.length === 0) return;
-		const active = document.activeElement;
-		const currentRow = active && main.contains(active) && active.closest("[data-row]");
-		const currentId = currentRow ? currentRow.getAttribute("data-row") : open ? open.id : null;
-		let idx = list.findIndex((item) => item.id === currentId);
-		if (idx < 0) idx = delta > 0 ? 0 : list.length - 1;
-		else idx = Math.max(0, Math.min(list.length - 1, idx + delta));
-		const target = list[idx];
-		if (target && target.link) { target.link.focus(); uxPeekLink(target.link, show); }
-	}
-
-	const touchStack = () => {
-		stackTouched = Date.now();
-	};
-	stackEl.addEventListener("mouseenter", touchStack);
-	stackEl.addEventListener("focusin", touchStack);
 	const plain = (event) => event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 	document.addEventListener("click", (event) => {
 		const target = event.target instanceof Element ? event.target : null;
 		if (!target) return;
 		if (!target.closest("#event-stack")) stackEl.classList.remove("is-open");
 		if (!target.closest(".limits-pop")) closeLimits();
+		if (openboard.click(target, event)) return;
 		const runToastAct = () => { const fn = toastUndo; toastUndo = null; if (toastTimer) clearTimeout(toastTimer); toast.hidden = true; if (fn) fn(); };
 		if (uxHandleClick(target, event, document, { copyText, showToast, runToastAct, setBot: (v) => { ui.bot = v; syncUrl(); drawMain(false); } })) return;
 		if (handleLimitsClick(target, event, document)) return;
@@ -1131,31 +991,6 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		if (themeBtn) {
 			event.preventDefault();
 			return applyTheme(themeBtn.getAttribute("data-theme-set") || "system", true);
-		}
-		if (target.closest("[data-cmd-open]")) {
-			event.preventDefault();
-			return openCmd();
-		}
-		if (target.closest("[data-cmd-close]") || target === cmdModal) {
-			event.preventDefault();
-			return closeCmd(true);
-		}
-		const cmdBtn = target.closest("[data-cmd-idx]");
-		if (cmdBtn) {
-			event.preventDefault();
-			const idx = Number(cmdBtn.getAttribute("data-cmd-idx"));
-			const item = cmdItems[idx];
-			closeCmd(false);
-			if (item) item.run();
-			return;
-		}
-		if (target.closest("[data-help-open]")) {
-			event.preventDefault();
-			return openHelp();
-		}
-		if (target.closest("[data-help-close]") || target === helpModal) {
-			event.preventDefault();
-			return closeHelp();
 		}
 		if (traceHost.contains(target) && trace.click(target)) {
 			event.preventDefault();
@@ -1230,158 +1065,31 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			loadConversation("older");
 		}
 	});
-	if (cmdInput) {
-		cmdInput.addEventListener("input", () => {
-			cmdIdx = 0;
-			renderCmdList();
-		});
-	}
 	document.addEventListener("keydown", (event) => {
-		if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
-			event.preventDefault();
-			if (cmdModal && !cmdModal.hidden) closeCmd(true);
-			else openCmd();
-			return;
-		}
-		if (cmdModal && !cmdModal.hidden) {
-			if (event.key === "Escape") {
-				event.preventDefault();
-				closeCmd(true);
-			} else if (event.key === "ArrowDown") {
-				event.preventDefault();
-				if (cmdItems.length > 0) {
-					cmdIdx = (cmdIdx + 1) % cmdItems.length;
-					renderCmdList();
-				}
-			} else if (event.key === "ArrowUp") {
-				event.preventDefault();
-				if (cmdItems.length > 0) {
-					cmdIdx = (cmdIdx - 1 + cmdItems.length) % cmdItems.length;
-					renderCmdList();
-				}
-			} else if (event.key === "Enter") {
-				event.preventDefault();
-				const item = cmdItems[cmdIdx];
-				closeCmd(false);
-				if (item) item.run();
-			} else if (event.key === "Tab") {
-				trapTab(cmdModal, event);
-			}
-			return;
-		}
-		if (helpModal && !helpModal.hidden) {
-			if (event.key === "Escape" || event.key === "?") {
-				event.preventDefault();
-				closeHelp();
-			} else if (event.key === "Tab") {
-				trapTab(helpModal, event);
-			}
-			return;
-		}
-		// Inside the waterfall its tree keys win; Escape with no details open still closes the panel below.
-		if (event.target instanceof Element && traceHost.contains(event.target) && !event.metaKey && !event.ctrlKey && !event.altKey && trace.key(event)) {
+		if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
+		// Inside the waterfall Escape closes open span details first; otherwise it closes the panel below.
+		if (event.target instanceof Element && traceHost.contains(event.target) && trace.key(event)) {
 			event.preventDefault();
 			return;
 		}
 		const typing = event.target instanceof Element && Boolean(event.target.closest("input, textarea, select, [contenteditable]"));
 		if (typing) {
-			if (event.key === "Escape" && event.target === search) {
+			if (event.target === search) {
 				if (search.value !== "") clearSearch(false);
 				else search.blur();
 			}
 			return;
 		}
-		if (event.metaKey || event.ctrlKey || event.altKey) return;
-		if (gPending) {
-			gPending = false;
-			if (chordTimer) clearTimeout(chordTimer);
-			const G_MAP = { i: "inbox", t: "turns", f: "flow", n: "lanes", a: "approvals", m: "monitors", e: "alerts", s: "system" };
-			const dest = G_MAP[event.key.toLowerCase()];
-			if (dest) {
-				event.preventDefault();
-				setView(dest);
-				return;
-			}
-		}
-		if (event.key === "Escape") {
-			if (uxHandleEscape(document)) {
-				event.preventDefault();
-			} else if (document.querySelector(".limits-pop.is-open, .limits-pop:focus-within")) {
-				event.preventDefault();
-				closeLimits();
-			} else if (open) {
-				event.preventDefault();
-				close();
-			} else if (search.value !== "") {
-				clearSearch(false);
-			}
-			return;
-		}
-		if (event.key === "/") {
+		if (uxHandleEscape(document)) {
 			event.preventDefault();
-			search.focus();
-			search.select();
-			return;
-		}
-		if (event.key === "?") {
+		} else if (document.querySelector(".limits-pop.is-open, .limits-pop:focus-within")) {
 			event.preventDefault();
-			openHelp();
-			return;
-		}
-		if (event.key === "g") {
-			gPending = true;
-			if (chordTimer) clearTimeout(chordTimer);
-			chordTimer = setTimeout(() => {
-				gPending = false;
-			}, 1000);
-			return;
-		}
-		// 1…9 open the 확인 필요 card with that number on screen; r opens the next line's reply link in a new tab.
-		const keyInput = {
-			key: event.key,
-			meta: event.metaKey,
-			ctrl: event.ctrlKey,
-			alt: event.altKey,
-			typing: typing,
-			modalOpen: (cmdModal && !cmdModal.hidden) || (helpModal && !helpModal.hidden),
-			view: ui.view,
-		};
-		const numbered = Array.from(main.querySelectorAll("a[data-order]"));
-		const orderId = orderKeyTarget(
-			keyInput,
-			numbered.map((el) => el.getAttribute("data-row")),
-		);
-		if (orderId) {
+			closeLimits();
+		} else if (open) {
 			event.preventDefault();
-			const card = numbered.find((el) => el.getAttribute("data-row") === orderId);
-			return show({ kind: card && card.hasAttribute("data-conversation") ? "conversation" : card && card.hasAttribute("data-task") ? "task" : "card", id: orderId }, "push");
-		}
-		const replyLink = main.querySelector(".next-reply");
-		const replyHref = replyKeyTarget(keyInput, replyLink ? replyLink.getAttribute("href") : null);
-		if (replyHref) {
-			event.preventDefault();
-			window.open(replyHref, "_blank", "noopener");
-			return;
-		}
-		if (event.key === "j" || event.key === "ArrowDown") {
-			event.preventDefault();
-			moveRow(1);
-			return;
-		}
-		if (event.key === "k" || event.key === "ArrowUp") {
-			event.preventDefault();
-			moveRow(-1);
-			return;
-		}
-		if (uxHandleKeydown(event, { doc: document, view: ui.view, store: unreadStore, snapshot, board, open, show, copyText, showToast, getKeep: () => keepUnread, setKeep: (v) => { keepUnread = v; }, redraw: () => drawMain(false), toast: showToast })) return;
-		if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && event.target instanceof Element && event.target.matches("button[data-tab]")) {
-			event.preventDefault();
-			const order = Array.from(tabs.querySelectorAll("[data-tab]")).map((button) => button.getAttribute("data-tab"));
-			const idx = order.indexOf(tab);
-			const next = order[(idx + (event.key === "ArrowRight" ? 1 : order.length - 1)) % order.length];
-			setTab(next);
-			const btn = tabs.querySelector('[data-tab="' + next + '"]');
-			if (btn) btn.focus();
+			close();
+		} else if (search.value !== "") {
+			clearSearch(false);
 		}
 	});
 	search.addEventListener("input", () => {
@@ -1398,17 +1106,19 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	async function refresh() {
 		const wasJobLive = jobOpen() && jobIsLive(jobOf(open.id));
 		try {
-			snapshot = await getSnapshot();
-			adoptOldTurn();
-			drawMain(false);
-			// Without the board stream this is the only redraw: a ?card= deep link loads its conversation here too.
-			drawDetail();
-			sync();
-			followThread();
-			syncLive();
-			// A ?view=turns&item= deep link starts its waterfall here, and the root row picks up the request line.
-			syncTrace();
-			if (jobOpen() && tab === "trace" && (wasJobLive || jobIsLive(jobOf(open.id)))) trace.reload();
+			const next = await getSnapshot();
+			if (next !== null) { snapshot = next;
+				adoptOldTurn();
+				drawMain(false);
+				// Without the board stream this is the only redraw: a ?card= deep link loads its conversation here too.
+				drawDetail();
+				sync();
+				followThread();
+				syncLive();
+				// A ?view=turns&item= deep link starts its waterfall here, and the root row picks up the request line.
+				syncTrace();
+				if (jobOpen() && tab === "trace" && (wasJobLive || jobIsLive(jobOf(open.id)))) trace.reload();
+			}
 			stale.hidden = true;
 			updateTabSignal();
 		} catch (error) {
@@ -1438,7 +1148,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		if (document.visibilityState === "visible") return;
 		getSnapshot(true)
 			.then((next) => {
-				snapshot = next;
+				if (next !== null) snapshot = next;
 				updateTabSignal();
 			})
 			.catch(() => updateTabSignal(true));

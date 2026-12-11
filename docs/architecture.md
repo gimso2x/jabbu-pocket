@@ -71,7 +71,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 
 | 어디 | 조각(순서대로) | 언제 | 상한 | 만드는 곳 |
 | --- | --- | --- | --- | --- |
-| 시스템 프롬프트(자식을 띄울 때 한 번) | 정적 바닥글 | 자식마다. 캐시가 살아 있으면 정적 바닥글·오너 문서는 앞서 쓴 본을 그대로 쓴다. 동적 바닥글에는 대화 종류에 따라 달라지는 줄만 들어간다(본문 채널, 레인 채널 없음, 온보딩, 피어). 스레드·시각마다 달라지는 값은 여기에 넣지 않는다(I25) | 고정 문구 | `src/safety/floors-text.ts`, `src/safety/prompt.ts`(`spawnSystemPrompt`) |
+| 시스템 프롬프트(자식을 띄울 때 한 번) | 정적 바닥글 | 자식마다. 캐시가 살아 있으면 정적 바닥글·오너 문서는 앞서 쓴 본을 그대로 쓴다. 동적 바닥글에는 대화 종류에 따라 달라지는 줄만 들어간다(본문 채널, 레인 채널 없음, 온보딩, 피어, 모니터 시간대 오프셋). 스레드·시각마다 달라지는 값은 여기에 넣지 않는다(I25) | 고정 문구 | `src/safety/floors-text.ts`, `src/safety/prompt.ts`(`spawnSystemPrompt`) |
 | 시스템 프롬프트(자식을 띄울 때 한 번) | 오너 문서(soul·owner·컨텍스트맵·persona) | 위 행과 같다 | `OWNER_DOCS_MAX_BYTES` | `src/safety/prompt-files.ts` |
 | 시스템 프롬프트(자식을 띄울 때 한 번) | 동적 바닥글(`## 이 대화`) | 위 행과 같다 | 상한 없음 | `src/safety/prompt.ts`(`FloorsDynamicLine`) |
 | 도구 정의 | 대화 종류에 맞는 호스트 도구 스키마 | 자식 수명 동안 고정 | 상한 없음 | `src/daemon/daemon-host-tools.ts`(`hostToolsFor`) |
@@ -217,7 +217,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I22 | 코드를 되돌릴 때 장부가 그 코드보다 새 스키마면, 다시 띄우기 전에 반영 직전 스냅샷으로 장부를 되돌린다. 못 되돌리면 띄우지 않고 복구 명령을 알린다 | `src/ops/apply-rollback-db.ts`, `src/ops/apply.ts`, `src/ops/restore-verify.ts` | `test/apply-rollback-db.test.ts`, `test/schema-version.test.ts` |
 | I23 | 마감·정지 판정(drain, 멈춘 턴, 게이트 평가, 동결 해제 유예)은 단조 시계로 잰다. 벽시계는 달력과 기록에만 쓴다 | `src/core/origin.ts`, `src/daemon/daemon-sweeps.ts`, `src/ops/gates.ts` | `test/gate-sweep.test.ts`, `test/heartbeat-clock.test.ts`, 검사 `src/dev/check-patterns.ts`(`wallclock-deadline`, 시험 `test/check-patterns.test.ts`)가 위 세 파일과 단조 시계 파일 목록(`MONOTONIC_FILES`)의 `Date.now()`·`new Date()`를 막는다. 게이트 없음: 목록 밖 파일과 시계를 감싼 함수 |
 | I24 | 자식을 끝낼 때는 프로세스 그룹과, 미리 적어 둔 그룹 밖 자손까지 끝낸다. 시작 시각이 같은 pid에만 신호를 보낸다 | `src/core/terminate-tree.ts` | `test/terminate-tree.test.ts` |
-| I25 | 시스템 프롬프트에서 대화 종류에 따라 바뀌는 글은 맨 끝의 동적 블록에만 둔다. 그 앞(정적 바닥글·오너 문서)은 같은 설치본의 같은 종류 대화에서 바이트까지 같다. 스레드·메시지마다 달라지는 값은 시스템 프롬프트가 아니라 턴 글에 싣는다 | `src/safety/prompt.ts`(`spawnSystemPrompt`, `FloorsDynamicLine`), `src/safety/inject-target.ts` | `test/spawn-prompt.test.ts`(동적 블록이 맨 끝에 온다, 동적 줄만 바뀌면 앞부분이 그대로다, 한 채널의 두 스레드는 글 전체가 바이트까지 같다) |
+| I25 | 시스템 프롬프트에서 대화 종류에 따라 바뀌는 글은 맨 끝의 동적 블록에만 둔다. 그 앞(정적 바닥글·오너 문서)은 같은 설치본의 같은 종류 대화에서 바이트까지 같다. 스레드·메시지마다 달라지는 값은 시스템 프롬프트가 아니라 턴 글에 싣는다 | `src/safety/prompt.ts`(`spawnSystemPrompt`, `FloorsDynamicLine`), `src/safety/inject-target.ts` | `test/spawn-prompt.test.ts`(동적 블록이 맨 끝에 온다, 동적 줄만 바뀌면 앞부분이 그대로다, 같은 시간대 이름에서 오프셋만 바뀌어도 앞부분이 그대로다, 한 채널의 두 스레드는 글 전체가 바이트까지 같다) |
 | I26 | 프롬프트에 붙는 조각은 §1.3 표에 있고 상한 상수가 있거나 `상한 없음`으로 적혀 있다. 같은 지시를 바닥글과 도구 설명에 따로 적지 않는다(기준 문장은 한 곳) | `src/core/recall.ts`, `src/core/mailbox-thread-context.ts`, `src/safety/prompt-files.ts`, `src/safety/floors-text.ts` | 바닥글 총량은 `src/dev/prompt-size.ts`, 회상 상한은 `test/recall.test.ts`, 표의 상한 상수가 만드는 곳 파일에 있는지와 `상한 없음` 칸 수는 `src/dev/check-doc-drift-skeleton.ts`(`test/check-doc-drift-skeleton.test.ts`). 게이트 없음: 같은 지시의 중복, 표에 없는 새 조각 |
 | I27 | 모델 없이 끝낼 수 있는 일은 코드가 끝낸다(채팅 명령, `작업:` 시작, 글자 그대로 올리는 모니터, 아침 브리핑, `[TASK]` 스윕 판정, 게이트 알림, 반영(`apply`) 결과 알림). 이런 길에 모델 턴을 새로 끼우지 않는다. 반영이 실패했을 때는 결과 줄을 코드가 올린 뒤 원인을 읽는 턴을 따로 연다 | `src/ops/apply.ts`, `src/ops/apply-report.ts`, `src/core/mailbox-commands.ts`, `src/daemon/daemon-sink.ts`, `src/monitors/scheduler.ts`, `src/brief/collect.ts`, `src/tasks/sweeper.ts` | 게이트 없음(리뷰). 반영 결과 알림만 `test/apply.test.ts` |
 | I28 | 같은 사유로 오너에게 두 번 묻지 않는다. 코드가 띄우는 같은 대상·같은 사유의 승인 카드는, 오너가 그 일에 다시 들어오기 전에는 한 번만 띄운다. 오너가 답하지 않아 만료되면 그 일은 멈추고 오너의 말을 기다리며, 같은 카드를 다시 띄우지 않는다. 예외는 둘이다. 오너가 멈춘 일을 다시 돌린 뒤(`계속`)에는 같은 사유여도 한 번 더 물을 수 있다(오너가 사이에 판단했다). 재시작으로 끊긴 카드를 다시 띄우는 것은 두 번째 물음으로 치지 않는다. 재실행 검사 확인 불가 카드는 커밋마다 한 번이다(커밋이 바뀌면 다른 대상으로 본다). 모델이 스스로 부르는 승인 요청은 같은 물음인지 코드가 가릴 수 없어 이 규칙 밖이다(리뷰) | `src/safety/approval.ts`, `src/lanes/manager.ts`, `src/lanes/integrity-approval.ts` | `test/lane-integrity-approval.test.ts`, `test/lane-pause.test.ts` |
@@ -291,8 +291,8 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 - **장부를 직접 여는 파일.** `bun:sqlite`를 import하는 파일이 50개이고 그중 36개가 `src/store/` 밖에 있다(`dashboard` 14, `ops` 10, `cli` 5 등). 표 26개는 다섯 파일이 만든다(§4의 스키마 파일 여덟 가운데 `CREATE TABLE`이 있는 넷과 `src/ops/slo-store.ts`. 나머지 넷은 열·이전·세대를 든다). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
 - **TLA+가 덮지 않는 이웃 파일.** `src/core/mailbox-uncertain.ts`, `src/store/db-sending.ts`, `src/store/db-delivery-facts.ts`, `src/store/db-epoch.ts`는 I1·I4·I16의 동작을 일부 들고 있지만 `COVERED`에 없다.
 - **게이트 없는 불변식.** §3에서 "게이트 없음"이 붙은 줄은 §8의 `ungated-invariants` 예산으로 세고, 늘리지 않는다.
-- **캐시를 깨는 정적 구간의 변동 값.** 모니터 도구 줄의 시간대 오프셋이 정적 바닥글 안에 있다(`src/safety/floors-text.ts`). 서머타임이 있는 시간대에서는 한 해에 두 번 앞부분이 바뀐다(I25).
-- **"읽기 전용"인 현황판의 부수 효과.** 현황판의 GET이 비용 원장 파일을 쓰고(`src/dashboard/cost-ledger.ts`), 사용량 조회를 켜면 바깥 `agy` 프로세스를 띄운다(`src/dashboard/usage-limits-agy.ts`). 장부(`jabbu.db`)는 바꾸지 않는다.
+- **캐시를 깨는 정적 구간의 변동 값.** 12-11에 모니터 도구 줄의 시간대 오프셋을 동적 블록으로 옮겼다(`src/safety/floors-text.ts`의 `monitorOffsetLine`, `src/safety/prompt.ts`의 `FloorsDynamicLine` "timezone"). 정적 바닥글은 같은 시간대 이름에서 서머타임으로 오프셋이 바뀌어도 바이트까지 같다(I25).
+- **"읽기 전용"인 현황판의 부수 효과.** 사용량 조회를 켜면 현황판의 GET이 바깥 `agy` 프로세스를 띄운다(`src/dashboard/usage-limits-agy.ts`). 비용 원장(`src/dashboard/cost-ledger.ts`)은 증분 오프셋을 프로세스 메모리(`Map`)에만 두어 GET이 파일을 쓰지 않는다. 장부(`jabbu.db`)는 바꾸지 않는다.
 - **상한 없는 조각.** 오너 본문, 동적 블록, 도구 스키마 길이에는 상한이 없다. 백그라운드 일이 끝날 때 끼워 넣는 `[자동 후속]` 글은 길이가 `AUTO_FOLLOWUP_MAX_CHARS`(1000자)까지다. 넘으면 `inject`가 거부하고(자르지 않는다, D18) 코드가 대화에 경고 한 줄을 올린다. 횟수는 상한이 없고 `notify`(코드가 올리는 한 줄)로 줄인다(I26). 7일 114건이 턴 112개를 썼다. 턴이 도는 동안 와서 그 턴에 합류한 것은 2건뿐이고, 같은 대화에서 15분 안에 이어진 30건은 턴이 빈 때 와서 기다리지 않고는 묶을 수 없었다(D19). 그 가운데 이 저장소의 코드가 만든 반영 결과 알림 3건(모두 성공)은 이제 코드가 직접 올려 턴을 쓰지 않는다. 실패한 반영만 원인을 읽는 턴을 연다(I27). 나머지는 모델이 건 감시가 보낸 것이라, 줄이려면 바닥글의 끼워 넣기 안내를 고쳐야 한다(정하지 않았다).
 - **같은 지시의 중복.** 승인 카드·질문 카드·파일 올리기·모니터 등록·스레드 분리 규칙이 바닥글과 도구 설명 양쪽에 있다.
 - **학습 루프 계약 분리.** 개선 후보 장부(`<workspaceDir>/candidates.jsonl`)의 `seen` 생산자는 코드 밖의 자체회고 모니터·스킬에 있고, 데몬 접기·제안 경로(`src/daemon/daemon-review.ts` → `src/review/candidates.ts`·`src/review/ledger.ts`)만 저장소 안에 있다. 두 쪽이 같은 JSONL 스키마와 키 규칙에 기대지만 생산자 쪽을 코드로 강제하는 단일 진입점이 없다.
@@ -324,7 +324,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | **편하다** | | | | |
 | CLI 최상위 명령 (`cli-commands`) | 32 | 32 | 사용법 출력의 명령 수 | `bun run check` |
 | 채팅 명령 (`chat-commands`) | 15 | 16 | `COMMAND_TEXT`의 키 수 | `bun run check` |
-| 설정 최상위 키 (`config-root-keys`) | 44 | 44 | `ROOT_KEYS`의 원소 수 | `bun run check` |
+| 설정 최상위 키 (`config-root-keys`) | 45 | 45 | `ROOT_KEYS`의 원소 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 12 | 12 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 21 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |
 | 런타임 의존 패키지 (`runtime-deps`) | 2 | 2 | `package.json`의 `dependencies` 수 | `bun run check` |

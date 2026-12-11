@@ -30,6 +30,8 @@ export interface LedgerRemoved {
 	/** Resolved incident rows past retention; `alerted` rows are never removed. */
 	alertIncidents: number;
 	monitorIncidents: number;
+	boardPosts: number;
+	boardReads: number;
 }
 
 export function emptyLedgerRemoved(): LedgerRemoved {
@@ -42,6 +44,8 @@ export function emptyLedgerRemoved(): LedgerRemoved {
 		inboundConflicts: 0,
 		alertIncidents: 0,
 		monitorIncidents: 0,
+		boardPosts: 0,
+		boardReads: 0,
 	};
 }
 
@@ -57,6 +61,11 @@ export function emptyLedgerRemoved(): LedgerRemoved {
  *   `authored`/`failed`) — the slot row is `claimSlot`'s exactly-once guard while its event lives.
  * - alert_incidents / monitor_incidents: `resolved` rows aged by `last_at` (the resolution time); `alerted` rows
  *   stay, so a standing condition's suppression and count survive.
+ * - board_posts: rows aged by `created_at`. Because `board_posts.id` is `INTEGER PRIMARY KEY` without `AUTOINCREMENT`,
+ *   surviving `board_reads` cursors (`last_read`, `last_noticed`) are clamped to `MAX(id)` after deleting old posts so
+ *   a reused id never falls behind an older cursor.
+ * - board_reads: cursors whose `origin_key` is absent from both `origins` and open `lanes`, or belongs to a `closed`
+ *   lane whose `updated_at` is past retention.
  * Waiting, running and uncertain rows, approvals and usage are never touched. A table missing from an old home
  * makes its rule empty instead of failing; so does a column the migration has not added yet (`thread_ref`):
  * an unmigrated ledger has no `thread_ref` backfill, so the pending-card carve-out cannot apply there.
@@ -106,6 +115,9 @@ export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved 
 	const conflicts = hasTable(db, "inbound_conflicts");
 	const alertIncidents = hasTable(db, "alert_incidents");
 	const monitorIncidents = hasTable(db, "monitor_incidents");
+	const hasBoardPosts = hasTable(db, "board_posts");
+	const hasBoardReads = hasTable(db, "board_reads");
+	const hasLanes = hasTable(db, "lanes");
 	const eventsWhere = "stage IN ('delivered','failed_no_retry','skipped','no_report') AND updated_at < ?";
 	// The live-event stages of PENDING_COUNT_SQL (src/monitors/ledger.ts): a slot whose event still owes a turn
 	// stays, so `claimSlot` keeps its exactly-once guard. Without `monitor_events` there is no live event to keep.
@@ -114,6 +126,14 @@ export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved 
 		: "s.created_at < ?";
 	const count = (sql: string) => (db.query(`SELECT COUNT(*) AS n FROM ${sql}`).get(cutoff) as { n: number }).n;
 	const incidentsWhere = "status = 'resolved' AND last_at < ?";
+	const boardPostsWhere = "created_at < ?";
+	const boardReadsWhere = hasLanes
+		? "(NOT EXISTS (SELECT 1 FROM origins o WHERE o.origin_key = r.origin_key) AND NOT EXISTS (SELECT 1 FROM lanes l WHERE l.origin_key = r.origin_key AND l.status != 'closed')) OR EXISTS (SELECT 1 FROM lanes l WHERE l.origin_key = r.origin_key AND l.status = 'closed' AND l.updated_at < ?)"
+		: "NOT EXISTS (SELECT 1 FROM origins o WHERE o.origin_key = r.origin_key)";
+	const countBoardReads = (): number => {
+		const stmt = db.query(`SELECT COUNT(*) AS n FROM board_reads AS r WHERE ${boardReadsWhere}`);
+		return ((hasLanes ? stmt.get(cutoff) : stmt.get()) as { n: number }).n;
+	};
 	const removed: LedgerRemoved = {
 		inbound: count(`inbound i WHERE ${inboundWhere}`),
 		inboundOrphans: count(`inbound i WHERE ${orphansWhere}`),
@@ -123,6 +143,8 @@ export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved 
 		inboundConflicts: conflicts ? count("inbound_conflicts WHERE created_at < ?") : 0,
 		alertIncidents: alertIncidents ? count(`alert_incidents WHERE ${incidentsWhere}`) : 0,
 		monitorIncidents: monitorIncidents ? count(`monitor_incidents WHERE ${incidentsWhere}`) : 0,
+		boardPosts: hasBoardPosts ? count(`board_posts WHERE ${boardPostsWhere}`) : 0,
+		boardReads: hasBoardReads ? countBoardReads() : 0,
 	};
 	if (options.dryRun === true && options.removingOrigins !== undefined && options.removingOrigins.length > 0) {
 		const unique = [...new Set(options.removingOrigins)];
@@ -135,6 +157,16 @@ export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved 
 				)
 				.get(cutoff, ...chunk) as { n: number };
 			removed.inboundOrphans += row.n;
+			if (hasBoardReads) {
+				const laneKeep = hasLanes
+					? " AND NOT EXISTS (SELECT 1 FROM lanes l WHERE l.origin_key = r.origin_key AND (l.status != 'closed' OR l.updated_at < ?))"
+					: "";
+				const readsSql = `SELECT COUNT(*) AS n FROM board_reads AS r WHERE EXISTS (SELECT 1 FROM origins o WHERE o.origin_key = r.origin_key)${laneKeep} AND r.origin_key IN (${placeholders})`;
+				const readsRow = (hasLanes ? db.query(readsSql).get(cutoff, ...chunk) : db.query(readsSql).get(...chunk)) as {
+					n: number;
+				};
+				removed.boardReads += readsRow.n;
+			}
 		}
 	}
 	if (options.dryRun === true) return removed;
@@ -147,6 +179,20 @@ export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved 
 		if (conflicts) db.query("DELETE FROM inbound_conflicts WHERE created_at < ?").run(cutoff);
 		if (alertIncidents) db.query(`DELETE FROM alert_incidents WHERE ${incidentsWhere}`).run(cutoff);
 		if (monitorIncidents) db.query(`DELETE FROM monitor_incidents WHERE ${incidentsWhere}`).run(cutoff);
+		if (hasBoardReads) {
+			const del = db.query(`DELETE FROM board_reads AS r WHERE ${boardReadsWhere}`);
+			if (hasLanes) del.run(cutoff);
+			else del.run();
+		}
+		if (hasBoardPosts) {
+			db.query(`DELETE FROM board_posts WHERE ${boardPostsWhere}`).run(cutoff);
+			if (hasBoardReads) {
+				const maxId = (db.query("SELECT COALESCE(MAX(id), 0) AS n FROM board_posts").get() as { n: number }).n;
+				db.query(
+					"UPDATE board_reads SET last_read = MIN(last_read, ?1), last_noticed = MIN(last_noticed, ?1) WHERE last_read > ?1 OR last_noticed > ?1",
+				).run(maxId);
+			}
+		}
 	})();
 	return removed;
 }

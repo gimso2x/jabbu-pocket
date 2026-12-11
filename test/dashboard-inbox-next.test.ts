@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { BoardCard, BoardView } from "../src/dashboard/board";
 import { renderDetailHead } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
-import { byAttention, type InboxEntry, orderKeyTarget, replyKeyTarget, tabSignal } from "../src/dashboard/inbox";
+import { byAttention, type InboxEntry, tabSignal } from "../src/dashboard/inbox";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import type { DashboardSnapshot, TaskInfo } from "../src/dashboard/snapshot";
 
@@ -160,21 +160,17 @@ describe("inbox tab signal", () => {
 	});
 });
 
-describe("inbox number keys", () => {
-	const ids = ["T-20261104-60", "w2:b30"];
-	const inbox = { view: "inbox" };
-
-	test("AC-4: 1 opens the first numbered card; typing, a modal, a modifier, another view or an unused number do not", () => {
-		expect(orderKeyTarget({ key: "1", ...inbox }, ids)).toBe("T-20261104-60");
-		expect(orderKeyTarget({ key: "2", ...inbox }, ids)).toBe("w2:b30");
-		expect(orderKeyTarget({ key: "1", typing: true, ...inbox }, ids)).toBeNull();
-		expect(orderKeyTarget({ key: "1", modalOpen: true, ...inbox }, ids)).toBeNull();
-		expect(orderKeyTarget({ key: "1", meta: true, ...inbox }, ids)).toBeNull();
-		expect(orderKeyTarget({ key: "1", ctrl: true, ...inbox }, ids)).toBeNull();
-		expect(orderKeyTarget({ key: "1", alt: true, ...inbox }, ids)).toBeNull();
-		expect(orderKeyTarget({ key: "1", view: "list" }, ids)).toBeNull();
-		expect(orderKeyTarget({ key: "3", ...inbox }, ids)).toBeNull();
-		expect(orderKeyTarget({ key: "0", ...inbox }, ids)).toBeNull();
+describe("inbox keyboard and numbering", () => {
+	test("shipped keydown handler only handles plain Escape and removes command palette shortcuts", () => {
+		const start = SCRIPT.indexOf('document.addEventListener("keydown"');
+		const block = SCRIPT.slice(start, SCRIPT.indexOf("	search.addEventListener(", start));
+		expect(block).toContain('if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;');
+		expect(block).toContain("uxHandleEscape(document)");
+		expect(block).toContain("closeLimits()");
+		expect(block).toContain("close()");
+		expect(SCRIPT).not.toContain("orderKeyTarget");
+		expect(SCRIPT).not.toContain("replyKeyTarget");
+		expect(SCRIPT).not.toContain("buildCommands");
 	});
 
 	test("AC-4: when the search hides item 1 the numbers on screen start again at 1", () => {
@@ -227,7 +223,7 @@ describe("inbox next line, 7·8절 (AC-9)", () => {
 		expect(read.slice(0, read.indexOf("\n\t}\n"))).toMatch(/new AbortController\(\)[\s\S]*8000[\s\S]*signal/);
 	});
 
-	test("the next line has the first item's herdr reply link beside (not inside) the next-up link; r opens it", () => {
+	test("the next line has the first item's herdr reply link beside (not inside) the next-up link", () => {
 		const reply = "https://herdr.example.test/?ws=w2&pane=w2%3Au&view=chat";
 		const board = boardOf([
 			card("w2:u", "mystery", "attention", { unknown: true, replyUrl: reply, since: NOW - 3 * 60_000 }),
@@ -245,14 +241,6 @@ describe("inbox next line, 7·8절 (AC-9)", () => {
 		expect(after).toContain("herdr에서 답하기");
 		const without = renderDashboardMain(AC1, AC1_BOARD, NOW);
 		expect(without).not.toContain("next-reply");
-
-		expect(replyKeyTarget({ key: "r", view: "inbox" }, reply)).toBe(reply);
-		expect(replyKeyTarget({ key: "r", view: "inbox" }, null)).toBeNull();
-		expect(replyKeyTarget({ key: "r", view: "inbox", typing: true }, reply)).toBeNull();
-		expect(replyKeyTarget({ key: "r", view: "inbox", modalOpen: true }, reply)).toBeNull();
-		expect(replyKeyTarget({ key: "r", view: "inbox", meta: true }, reply)).toBeNull();
-		expect(replyKeyTarget({ key: "r", view: "turns" }, reply)).toBeNull();
-		expect(replyKeyTarget({ key: "1", view: "inbox" }, reply)).toBeNull();
 	});
 
 	test("a done pane with no TASK is 확인함, a working TASK's done pane waits for the sweep; only the blocked pane is 내 차례", () => {

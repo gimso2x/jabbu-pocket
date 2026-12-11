@@ -9,6 +9,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
+import { cutCodePointSafe } from "../channel/text";
 import { ompPrintArgs, runOmpPrint } from "../dispatch/omp";
 import type { Logger } from "../log";
 import type { ProcessRunner } from "../omp/process-runner-types";
@@ -143,7 +144,7 @@ export function parseQaVerdict(output: string): { verdict: "PASS" | "FAIL"; find
 		findings: (findings ?? [])
 			.slice(0, FINDINGS_MAX)
 			.map((finding) =>
-				redact(typeof finding === "string" ? finding : JSON.stringify(finding)).slice(0, FINDING_CHARS),
+				cutCodePointSafe(redact(typeof finding === "string" ? finding : JSON.stringify(finding)), FINDING_CHARS),
 			),
 	};
 }

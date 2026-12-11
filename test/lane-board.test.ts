@@ -325,7 +325,7 @@ describe("lane board notice in the next turn prompt", () => {
 		const [first] = prompts(b);
 		expect(first).toContain("새 글 4개");
 		expect(first).not.toContain("글1 ");
-		for (const i of [2, 3, 4]) expect(first).toContain(`글${i} ${"가".repeat(200 - 3)}\n\`\`\`\n<<<end-quoted`);
+		for (const i of [2, 3, 4]) expect(first).toContain(`글${i} ${"가".repeat(200 - 4)}…\n\`\`\`\n<<<end-quoted`);
 		expect(first).not.toContain("가".repeat(200));
 		expect(first).toContain("나머지 1개는 jabbu_board_read로 읽는다");
 		// The uncarried post is announced (no second notice) but nothing was marked read: a read still shows all four.
@@ -333,6 +333,28 @@ describe("lane board notice in the next turn prompt", () => {
 		await turn(b, "다음");
 		expect(prompts(b)[1]).toBe("다음");
 		expect(ids(await board(b).read())).toEqual([1, 2, 3, 4]);
+	});
+
+	test("AC-4: a single truncated post keeps lastRead unread per channel and avoids splitting surrogates", async () => {
+		const a = addLane("lane-a", REPO_1);
+		const b = addLane("lane-b", REPO_1);
+		const repo = boardRepoChannel(REPO_1);
+		const longText = `${"가".repeat(198)}😀끝`;
+		await board(a).post({ text: longText });
+		await board(a).post({ text: "짧은 글", channel: BOARD_GENERAL });
+		await turn(b, "시작");
+		const [first] = prompts(b);
+		expect(first).toContain(`${"가".repeat(198)}…`);
+		expect(first).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+		expect(first).toContain("잘린 글 전문은 jabbu_board_read로 읽는다");
+		expect(store.laneBoard.cursor(b, repo)).toEqual({ lastRead: 0, lastNoticed: 1 });
+		expect(store.laneBoard.cursor(b, BOARD_GENERAL)).toEqual({ lastRead: 2, lastNoticed: 0 });
+		await turn(b, "다음");
+		expect(prompts(b)[1]).toBe("다음");
+		const read = await board(b).read();
+		expect(ids(read)).toEqual([1]);
+		expect(read).toContain(longText);
+		expect(store.laneBoard.cursor(b, repo).lastRead).toBe(1);
 	});
 
 	test("AC-4: a prompt the driver refused carries the posts again next turn and marks nothing", async () => {

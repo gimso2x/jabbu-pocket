@@ -1,7 +1,7 @@
 import type { Server } from "bun";
 import type { LiveView } from "../core/live-turn";
 import { isLiveOrigin } from "./agy-conversation";
-import { appAssets, PAGE_CSS, serveAsset, WEB_MANIFEST, withGzip } from "./assets";
+import { appAssets, PAGE_CSS, serveAsset, serveSnapshot, WEB_MANIFEST, withGzip } from "./assets";
 import {
 	type BoardCard,
 	type BoardPanel,
@@ -482,7 +482,7 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 					"text/html; charset=utf-8",
 					{ "content-security-policy": PAGE_CSP },
 				)
-			: reply(JSON.stringify(snapshot), "application/json; charset=utf-8");
+			: serveSnapshot(request, snapshot, head, COMMON_HEADERS);
 	};
 	return Bun.serve({
 		port: options.port,

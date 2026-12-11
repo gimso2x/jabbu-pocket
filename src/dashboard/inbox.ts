@@ -160,33 +160,6 @@ export function tabSignal(
 	return { count, bad, title, favicon: faviconHref(bad ? "bad" : count > 0 ? "attention" : "ok") };
 }
 
-/** A key press as the number and reply keys see it. */
-interface OrderKeyInput {
-	key: string;
-	meta?: boolean;
-	ctrl?: boolean;
-	alt?: boolean;
-	typing?: boolean;
-	modalOpen?: boolean;
-	view?: string;
-}
-
-/**
- * The id key `1`…`9` opens: the card with that number on screen (`numberedIds` in number order), or null — typing,
- * a modal open, a modifier held, a view other than the inbox, or no card with that number. Self-contained (shipped).
- */
-export function orderKeyTarget(input: OrderKeyInput, numberedIds: string[]): string | null {
-	if (input.typing || input.modalOpen || input.meta || input.ctrl || input.alt || input.view !== "inbox") return null;
-	if (!/^[1-9]$/.test(input.key)) return null;
-	return numberedIds[Number(input.key) - 1] ?? null;
-}
-
-/** The address key `r` opens: the next line's reply link, under the same conditions as {@link orderKeyTarget}. */
-export function replyKeyTarget(input: OrderKeyInput, replyHref: string | null | undefined): string | null {
-	if (input.typing || input.modalOpen || input.meta || input.ctrl || input.alt || input.view !== "inbox") return null;
-	return input.key === "r" && replyHref ? replyHref : null;
-}
-
 /** The `localStorage` key of the inbox read marks ({@link readUnread}); this browser only. Shipped to the page. */
 export const UNREAD_KEY = "jabbu-inbox-seen";
 /** How long the read mark of an entry no longer in the snapshot is kept, from when it was read. Shipped. */

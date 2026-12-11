@@ -8,9 +8,12 @@ import { classifyFailure } from "../core/failure-kind";
 const PEER_FAILURE_HEAD =
 	/^(?:\{\{mention:[A-Za-z0-9_]+\}\}|<@[A-Za-z0-9_]+>)(?: (?:\{\{mention:[A-Za-z0-9_]+\}\}|<@[A-Za-z0-9_]+>))? 응답 실패\(/;
 
-/** Both failure-notice shapes (owner `[turn failed] …`, peer mention head) finish the thread's status as failed. */
+/** Owner-facing notice when an unplanned restart interrupts an in-flight turn (no `[turn failed]` code prefix). */
+export const INTERRUPTED_NOTICE = "⚠️ 봇이 재시작되어 처리 중이던 요청이 중단됐습니다. 다시 보내 주세요.";
+
+/** Failure-notice shapes (owner `[turn failed] …`, restart notice, peer mention head) finish the thread as failed. */
 export function failureNoticeBody(body: string): boolean {
-	return body.startsWith("[turn failed]") || PEER_FAILURE_HEAD.test(body);
+	return body.startsWith("[turn failed]") || body === INTERRUPTED_NOTICE || PEER_FAILURE_HEAD.test(body);
 }
 
 /**

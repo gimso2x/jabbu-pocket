@@ -98,7 +98,7 @@ export async function recordInbound(
 	const outcome = await core.onInbound(inbound);
 	if (outcome?.duplicate) return duplicate(log, inbound.platformMessageId);
 	const parsed = parseThreadRef(inbound.threadRef);
-	if (parsed !== undefined) {
+	if (parsed !== undefined && outcome?.held !== true) {
 		const originKey = core.inboundOrigin?.(inbound.platformMessageId) ?? inbound.originKey;
 		await begin(parsed, (parseCommand(inbound.text)?.kind ?? "followup") === "followup", originKey);
 	}

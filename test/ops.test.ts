@@ -2723,6 +2723,8 @@ describe("jabbu-pocket gc: ledger retention", () => {
 		inboundConflicts: 0,
 		alertIncidents: 0,
 		monitorIncidents: 0,
+		boardPosts: 0,
+		boardReads: 0,
 	};
 	// The 91-day orphan counts under `inbound` (the age rule); `inboundOrphans` are the younger ones.
 	const EXPECTED = { ...NONE, inbound: 5, inboundOrphans: 2, deliveries: 3 };
@@ -2758,7 +2760,7 @@ describe("jabbu-pocket gc: ledger retention", () => {
 		const dry = await runMain(home.dir, ["gc", "--dry-run"]);
 		expect(dry.code, dry.stderr).toBe(0);
 		expect(dry.stdout).toMatch(
-			/gc_done .* inbound=\d+ inbound_orphans=\d+ deliveries=\d+ monitor_events=\d+ monitor_slots=\d+ inbound_conflicts=\d+\n/,
+			/gc_done .* board_posts=\d+ board_reads=\d+ inbound=\d+ inbound_orphans=\d+ deliveries=\d+ monitor_events=\d+ monitor_slots=\d+ inbound_conflicts=\d+\n/,
 		);
 		expect(names("inbound")).toHaveLength(13);
 	});

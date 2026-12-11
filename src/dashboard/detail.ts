@@ -2,8 +2,10 @@ import { discordThreadHref } from "../channel/discord-ids";
 import { APPROVAL_OUTCOMES } from "../core/approval-outcomes";
 import { typicalNote } from "../store/turn-duration";
 import type { BoardCard } from "./board";
+import { laneLandBadge } from "./channel-meta";
 import type { MonitorDetailRun, MonitorProcedure } from "./monitor-detail";
 import { monitorModelDetail } from "./monitor-model";
+import { renderHistory, STATUS_INFO } from "./openboard-history";
 import type { DashboardSnapshot, FlowChainInfo, TaskInfo } from "./snapshot";
 import { renderTaskWork } from "./task-work-client";
 import { alertText, esc, JOB_LABELS, MONITOR_STAGES, monitorTook, openTurnsText, TURN_LABELS } from "./text";
@@ -289,7 +291,7 @@ export function renderTaskDetail(
 				}`;
 	return `<p class="eyebrow">TASK · ${task.install ? `${esc(task.install)} · ` : ""}${esc(task.host)}</p><h2 class="detail-title" id="detail-title" tabindex="-1">${esc(
 		task.title,
-	)}</h2>${actions}<p class="lead">${leadText}</p>${renderTaskFacts(task)}${card}${
+	)}</h2>${actions}<p class="lead">${leadText}</p>${renderTaskFacts(task)}${renderHistory(task)}${card}${
 		chain === undefined ? "" : renderFlowChain(chain, task.taskId, true)
 	}${renderTaskWork(task)}`;
 }
@@ -551,17 +553,10 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 		const chain = s.flows.items.find((item) => item.tasks.some((step) => step.taskId === id));
 		const step = chain?.tasks.find((item) => item.taskId === id);
 		if (chain && step) {
-			const STATUS: Record<string, string> = {
-				working: "진행 중",
-				blocked: "막힘",
-				review: "리뷰 대기",
-				done: "완료",
-				cancelled: "취소",
-			};
 			const task = s.tasks.ok ? s.tasks.items.find((item) => item.taskId === id) : undefined;
 			return `${show(step.title, [
 				["TASK", `<code>${esc(step.taskId)}</code>`],
-				["상태", esc(STATUS[step.status] ?? step.status)],
+				["상태", esc(STATUS_INFO[step.status]?.[0] ?? step.status)],
 				["지금 단계", esc(`${step.stage.label}${step.stage.msg === "" ? "" : ` · ${step.stage.msg}`}`)],
 				["위험", esc(step.risk)],
 				["호스트", esc(step.host)],
@@ -590,11 +585,21 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 	if (view === "lanes" && s.lanes.ok) {
 		const lane = s.lanes.items.find((item) => item.name === id);
 		if (lane) {
+			const ls: Record<string, string> = {
+				working: "진행 중",
+				done: "완료",
+				"done-claimed": "완료 보고",
+				"not-done": "미완료",
+				paused: "멈춤",
+				closed: "닫힘",
+			};
 			const rows: Array<[string, string]> = [
 				...(lane.install ? ([["봇", esc(lane.install)]] as [string, string][]) : []),
 				["이름", esc(lane.name)],
-				["상태", esc(lane.status)],
-				...(lane.landState ? ([["머지 상태", esc(lane.landState)]] as [string, string][]) : []),
+				["상태", esc(ls[lane.status] ?? lane.status)],
+				...(lane.landState
+					? ([["머지 상태", esc(laneLandBadge(lane.landState)?.[0] ?? lane.landState)]] as [string, string][])
+					: []),
 				["cwd", `<code>${esc(lane.cwd)}</code>`],
 				["갱신", at(lane.updatedAt)],
 			];
@@ -606,7 +611,7 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 					? `<a class="button is-ghost" href="?view=turns&amp;item=${esc(encodeURIComponent(lane.originKey))}">이 레인의 대화 보기</a>`
 					: "";
 			const acts = pr || conv ? `<div class="detail-actions">${pr}${conv}</div>` : "";
-			return `${show(lane.title, rows)}${acts}${lane.install === undefined ? terminal(laneCommands(lane.name)) : ""}`;
+			return `${show(lane.title, rows)}${acts}${renderHistory(lane)}${lane.install === undefined ? terminal(laneCommands(lane.name)) : ""}`;
 		}
 	}
 	if (view === "approvals" && s.approvals.ok) {

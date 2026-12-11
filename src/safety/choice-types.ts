@@ -93,7 +93,7 @@ export interface ApprovalDetail {
 	why?: string;
 	/** What changes or breaks when it runs. */
 	impact?: string;
-	/** Why this cannot be undone (omit when it can). */
+	/** How to undo this, or why it cannot be undone. */
 	rollback?: string;
 }
 
@@ -102,12 +102,23 @@ export const DETAIL_SECTIONS: Array<{ key: keyof ApprovalDetail; label: string }
 	{ key: "action", label: "할 일" },
 	{ key: "why", label: "이유" },
 	{ key: "impact", label: "영향" },
-	{ key: "rollback", label: "되돌릴 수 없는 이유" },
+	{ key: "rollback", label: "되돌리기" },
 ];
 
-export const REVERSIBLE_ONLY =
-	/(?:되돌리기\s*가능|되돌릴\s*수\s*있|복구\s*가능|복구할\s*수\s*있|원복\s*가능|복원\s*가능|롤백\s*가능|취소\s*가능|(?:복원|롤백|취소|원복)할\s*수\s*있|\b(?:reversible|undoable|revertible|restorable|(?:can|could)\s+be\s+(?:reverted|undone|rolled\s+back|reversed|restored|cancelled|canceled))\b)/i;
-export const IRREVERSIBLE_CUE =
-	/(?:불가|없음|없습니다|없다|못\s*함|못함|어려움|어렵|안\s*됨|안됨|영구|손실|일부|부분|남(?:음|습니다)|낮(?:음|습니다)|되돌릴\s*수\s*없|복구할\s*수\s*없|\b(?:irreversible|cannot|can't|permanent|impossible|not\s+reversible|lost)\b)/i;
+/**
+ * Wording that says the action cannot be undone — wholly (`되돌릴 수 없음`) or in part (`일부 데이터는 손실됨`,
+ * `reflog로만 살릴 수 있음`).
+ */
+const UNDO_BLOCKED =
+	/(?:되돌릴|되살릴|복구할|원복할|복원할|롤백할|취소할)\s*수\s*없|(?:불가|영구|손실|일부|부분|못\s*함|못함|어려움|어렵|안\s*됨|안됨)|로만\s*(?:살릴|되살릴|복구|되돌릴|되찾)|남(?:음|습니다)|낮(?:음|습니다)|(?:^|[\s,·])없(?:음|습니다|다)|(?:irreversible|cannot|can'?t|permanent|impossible|not\s+reversible|lost)/i;
+
+/**
+ * True when a `rollback` section says the action cannot be undone, wholly or in part. Since #1763 the section reads
+ * `되돌리기` and shows undo hints again, so the dashboard's `되돌릴 수 없음` badge needs its own test: an undo hint
+ * (`되돌리기 가능`, `PR을 닫고 원격 브랜치를 삭제하면 됩니다`) or a missing section is reversible-only, never this.
+ */
+export function isIrreversibleRollback(rollback: string | undefined): boolean {
+	return rollback !== undefined && UNDO_BLOCKED.test(rollback);
+}
+
 export const NONE_EXTERNAL = /^\s*(?:없음|없습니다|해당\s*없음|none|n\/a)\s*$/i;
-/** The filled sections, redacted and cut to `FIELD_LIMIT`; drops reversible-only `rollback` hints and none-ish `external` values so cards never contradict the label. (`취소 가능` counts only as a rollback-context phrase: a pre-run cancel.) */

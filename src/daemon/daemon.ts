@@ -11,7 +11,7 @@ import type { ThreadSource } from "../core/mailbox-thread-context";
 import { threadRefOf } from "../core/normalize";
 import { OriginRouter, sessionDirFor } from "../core/origin";
 import { type ChatPlatform, parseChatOrigin, REMOVED_PLATFORM_PREFIXES } from "../core/origin-key";
-import { isLaneOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
+import { isLaneOrigin } from "../core/origin-prefixes";
 import { COMMAND_OP_REF, type MailboxClock } from "../core/types";
 import { discordSentAt } from "../discord/backfill";
 import { escapeDiscordMarkdown } from "../discord/format";
@@ -23,8 +23,10 @@ import { createLaneLander, type LandLane } from "../lanes/land";
 import { LaneManager } from "../lanes/manager";
 import { landModeOf } from "../lanes/manager-pr-land";
 import { createGateSlot } from "../lanes/qa";
+import { handleLaneWorktreeMissing as laneWorktreeMissing } from "../lanes/worktree-missing";
 import { pidAlive } from "../lock";
 import type { Logger } from "../log";
+import { turnWarningNotice } from "../monitors/monitor-warning";
 import { MonitorScheduler } from "../monitors/scheduler";
 import { latestRotationContext } from "../omp/agy-quota";
 import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
@@ -90,6 +92,7 @@ import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
+import { watchRepeatedFailures } from "./daemon-repeated-failures";
 import { DaemonSkillReview } from "./daemon-review";
 import { reviewerDeps } from "./daemon-reviewer";
 import { DaemonInbound } from "./daemon-sink";
@@ -280,7 +283,7 @@ export class Daemon {
 			minute: "2-digit",
 			hourCycle: "h23",
 		});
-		this.#log = options.log;
+		this.#log = watchRepeatedFailures(this.#ctx, options.log);
 		this.#frozen = createFreezeProbe(options.config.homeDir);
 	}
 
@@ -405,6 +408,7 @@ export class Daemon {
 			},
 		});
 		this.#wikiNotes = wikiNotes;
+		const approvalMs = this.#options.approvalTimeoutMs ?? (config.approvalTimeoutMinutes ?? 0) * 60_000;
 		this.#broker = new ApprovalBroker({
 			channels: this.#channels,
 			ownerUserId: primaryOwnerUserId(config.channels),
@@ -418,7 +422,7 @@ export class Daemon {
 			timezone: config.timezone,
 			onOwnerAnswered: ({ originKey, threadRef: ref }) =>
 				this.#router?.mailbox(originKey).state.busy && adapterOfThread(this.#ctx, ref)?.resumeTyping?.(ref),
-			...(this.#options.approvalTimeoutMs === undefined ? {} : { timeoutMs: this.#options.approvalTimeoutMs }),
+			...(approvalMs > 0 ? { timeoutMs: approvalMs } : {}),
 		});
 		log.info("daemon_start", {
 			boot: this.#options.bootId,
@@ -459,8 +463,7 @@ export class Daemon {
 			// The checkout holding this file (src/daemon/daemon.ts → repo root): the one the daemon runs and apply loads.
 			repoDir: resolve(import.meta.dir, "..", ".."),
 			pathEnv: applyPathEnv(process.env),
-			// As `apply --detach`: a daemon under a non-default home hands it to the unit.
-			...(process.env.JABBU_HOME === undefined ? {} : { homeEnv: config.homeDir }),
+			...(process.env.JABBU_HOME === undefined ? {} : { homeEnv: config.homeDir }), // as `apply --detach`: the unit gets it
 			run: spawnRunner,
 			isAlive: this.#options.pidAlive ?? pidAlive,
 			isExecutable: isExecutableFile,
@@ -534,10 +537,9 @@ export class Daemon {
 			onColdResumeRotated: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatColdResumeNotice(info)),
 			onLargeLaneSession: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatLargeLaneSessionNotice(info)),
 			onSessionMismatch: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatSessionMismatchNotice(info)),
-			// A monitor's turn has no thread to warn: the log line is its record.
 			onTurnWarning: (info) => {
-				if (info.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return;
-				postThreadNotices(this.#ctx, [info.threadRef], redact(info.text));
+				const text = turnWarningNotice(info, (id) => this.#store?.monitors.getMonitor(id)?.name);
+				if (text !== undefined) postThreadNotices(this.#ctx, [info.threadRef], text);
 			},
 			// The registry row is the lane's only hold: a paused lane or one the core is rebasing (not-ff landing) dispatches nothing.
 			isFrozen: () => this.#frozen() !== undefined,
@@ -554,6 +556,7 @@ export class Daemon {
 				isLaneOrigin(originKey) ? this.#lanes?.launchRefusal(originKey, driver) : undefined,
 			onLaunchRefused: (originKey, reason) => this.#lanes?.failLaunch(originKey, reason) ?? Promise.resolve(),
 			onTurnSettled: (info) => handleTurnSettled(this.#ctx, info),
+			onDispatchFailed: (i) => laneWorktreeMissing({ store, channels: this.#channels, clock: this.#clock, log }, i),
 			onStallEscalate: (info) => notifyStall(this.#ctx, info),
 			dialogs: {
 				open: (originKey) => this.#approval.openDialogs(originKey),
@@ -569,8 +572,7 @@ export class Daemon {
 		// The independent review before an auto-merge: a one-shot `omp -p` under the same safety floors.
 		const reviewer = reviewerDeps(() => this.#options.config, log, this.#options.laneReviewRun);
 		const qaWorktreesDir = join(config.homeDir, "qa-worktrees");
-		// One QA at a time, lanes and [TASK]s alike (a QA clears every copy in qa-worktrees when it starts).
-		// A lane's reviews get their own slot of two, so a review never waits behind a QA.
+		// One QA at a time, lanes and [TASK]s alike (it clears every copy in qa-worktrees); a lane's reviews get their own slot of two.
 		const qaSlot = createGateSlot();
 		this.#taskGates = new TaskGateRunner({
 			ledger: store.tasks,

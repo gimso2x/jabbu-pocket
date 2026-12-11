@@ -3,7 +3,7 @@
 
 import { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { originDirName } from "../src/core/origin-dir";
 import {
@@ -68,6 +68,26 @@ describe("AC-5: offsets", () => {
 		const three = await updateCostLedger(home, NOW, TZ);
 		expect(three.bytesRead).toBe(Buffer.byteLength(shorter));
 		expect(three.info.total).toBeCloseTo(1);
+	});
+
+	test("an offset kept in memory: the card writes no file, and clearing the cache drops the offset", async () => {
+		const file = session("discord/ch/1/t/2");
+		const first = user("배포 점검") + call(NOW - DAY, 1.5);
+		writeFileSync(file, first);
+		expect((await updateCostLedger(home, NOW, TZ)).bytesRead).toBe(Buffer.byteLength(first));
+		expect(existsSync(join(home, "state", "cost-ledger.json"))).toBe(false);
+
+		const more = call(NOW, 0.5);
+		appendFileSync(file, more);
+		const card = await readCostLedger(home, () => NOW, TZ);
+		expect(card.ok && card.total).toBeCloseTo(2);
+		expect(existsSync(join(home, "state", "cost-ledger.json"))).toBe(false);
+		expect((await updateCostLedger(home, NOW, TZ)).bytesRead).toBe(0);
+
+		clearCostLedgerCache();
+		const cold = await updateCostLedger(home, NOW, TZ);
+		expect(cold.bytesRead).toBe(Buffer.byteLength(first + more));
+		expect(cold.info.total).toBeCloseTo(2);
 	});
 
 	test("a long tool result between model calls is skipped, and a long call still adds its cost", async () => {
@@ -213,5 +233,27 @@ describe("the system view's 7일 비용 card", () => {
 		expect(ledger.top[0]?.title).toBe("실제 작업 제목");
 		expect(STYLE).toContain('[data-card="cost"] .limit-row');
 		expect(STYLE).toContain('[data-card="cost"] .limit-pct { white-space: nowrap; }');
+	});
+
+	test("streams lines across 256 KiB chunk boundaries without losing usage records", async () => {
+		const filler = `${JSON.stringify({ type: "message", message: { role: "tool", text: "x".repeat(300_000) } })}
+`;
+		const spanned = `${JSON.stringify({
+			type: "message",
+			timestamp: new Date(NOW).toISOString(),
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "y".repeat(270_000) }],
+				usage: { cost: { total: 1.5, cacheWrite: 0.5 } },
+			},
+		})}
+`;
+		const payload = filler + spanned + call(NOW, 2.5, 1);
+		writeFileSync(session("discord/ch/1/t/chunk"), payload);
+		const res = await updateCostLedger(home, NOW, TZ);
+		expect(res.bytesRead).toBe(Buffer.byteLength(payload));
+		expect(res.info.total).toBeCloseTo(4, 6);
+		expect(res.info.cacheWritePct).toBe(38);
+		expect((await updateCostLedger(home, NOW, TZ)).bytesRead).toBe(0);
 	});
 });

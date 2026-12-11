@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { INTERRUPTED_NOTICE } from "../src/channel/failure-notice";
 import { answerFooter, finishDeliveryStatus } from "../src/channel/pump";
 import type { DeliveryItem } from "../src/channel/types";
 
@@ -71,5 +72,25 @@ describe("a peer-opened turn's failure notice finishes the thread status as fail
 			},
 		});
 		expect(finished).toEqual([`${THREAD}:undelivered:update`]);
+	});
+
+	test("the unplanned-restart notice finishes as failed; quoting it in a normal answer stays done", async () => {
+		const outcomes: string[] = [];
+		for (const body of [INTERRUPTED_NOTICE, `참고: ${INTERRUPTED_NOTICE}`]) {
+			answerFooter(item(body), (_ref, _origin, o) => {
+				outcomes.push(o);
+				return undefined;
+			});
+		}
+		expect(outcomes).toEqual(["failed", "done"]);
+		const finished: string[] = [];
+		const finisher = {
+			finishStatus: async (threadRef: string, _originKey: string, o: string, action: string) => {
+				finished.push(`${threadRef}:${o}:${action}`);
+			},
+		};
+		await finishDeliveryStatus(item(INTERRUPTED_NOTICE), "sent", finisher);
+		await finishDeliveryStatus(item(`참고: ${INTERRUPTED_NOTICE}`), "sent", finisher);
+		expect(finished).toEqual([`${THREAD}:failed:delete`, `${THREAD}:done:delete`]);
 	});
 });

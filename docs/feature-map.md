@@ -10,7 +10,7 @@
 
 | 경로 | 종류 | 필수 요소 |
 | --- | --- | --- |
-| `/` | page | `#main[data-board]`, `.topbar`, `nav.sidenav`, `main#view`, `#detail`, `#search`, `#cmd-palette`, `#kb-help` |
+| `/` | page | `#main[data-board]`, `.topbar`, `nav.sidenav`, `main#view`, `#detail`, `#search` |
 | `/?view=turns` | page | `main#view`, `.view-head` |
 | `/?view=turns&layout=list` | page | `main#view`, `.view-head` |
 | `/?view=flow` | page | `main#view`, `.view-head` |
@@ -45,19 +45,19 @@
 - `.topbar`: 위치 `nav.crumbs`, 상태 팝업(`.status-pop`), 모델 한도 팝업(`.limits-pop`), 명령 버튼(`[data-cmd-open]`). 전체 테스트가 돌거나 대기하면 `.heavy-pop`(🧪 칩)이 붙는다.
 - `nav.sidenav`: 보기 이동 `a.nav-item[data-view]`. 주 보기는 인박스·턴·흐름·승인 대기, 나머지(레인·모니터·알림·시스템)는 보조 줄. 레인이 0개면 레인 항목을 숨긴다. 항목마다 개수 `.nav-count`(경고면 `.is-warn`).
 - `main#view`: 선택한 보기의 본문. 제목 줄은 `.view-head`(`h1.view-title`, 개수 `.count-chip`).
-- `#search`: 제목·TASK·머신 검색(`/`로 포커스). 일치하지 않는 행은 `.is-dim`으로 흐려질 뿐 사라지지 않는다.
+- `#search`: 제목·TASK·머신 검색. 일치하지 않는 행은 `.is-dim`으로 흐려질 뿐 사라지지 않는다.
 - `aside#detail`: 상세 패널(`?card=`·`?task=`·`?item=`·`?diff=`로 열림, 닫기 `[data-close]`/`Esc`). 탭 `#detail-tabs`(개요 `#detail-head`, 계획 `#detail-plan`, 대화 `#detail-conv`, 트레이스 `#detail-trace`), 디스코드 답하기 링크 `#detail-discord`.
-- `#cmd-palette`(⌘K/Ctrl+K, `#cmd-input`·`#cmd-list`), `#kb-help`(`?`), `#toast`, `#event-stack`, `#stale`(상태 알림 줄, 보일 때 탭 제목에 실패로 표시), 하단 `.hint-bar`.
-- 키보드: `j`/`k`·↑↓ 이동, `Enter` 열기, `e`/`u` 확인·안 읽음, `Esc` 닫기, `/` 검색, `g` 뒤 글자로 보기 이동, `1`–`9` 확인 필요 n번째 열기, `r` 다음 줄의 답하기 링크(`src/dashboard/boot-client.ts`).
+- `#toast`, `#event-stack`, `#stale`(상태 알림 줄, 보일 때 탭 제목에 실패로 표시).
+- 키보드: `Esc`로 열린 메뉴·팝오버·상세 패널(또는 트레이스 span 상세) 닫기와 검색어 비우기만 지원한다(`src/dashboard/boot-client.ts`).
 - 테마는 시스템·라이트·다크(`[data-theme-set]`), 브라우저 localStorage `jabbu-theme`에 저장한다.
 
 ### 보기
 
 | `view` | 제목(`h1.view-title`) | 요소·동작 |
 | --- | --- | --- |
-| `inbox` | 에이전트 인박스 | 그룹 `section.grp#col-mine`(내 차례)·`#col-working`(진행 중)·`#col-read`(읽을 것)·`#col-done`(확인함). 에이전트 패널·TASK뿐 아니라 확인 필요/진행 중 대화(자신·피어 봇, `a[data-conversation]`)도 포함. 그룹별 `더 보기` `details#more-<그룹>`, `details#closed`(최근 닫힘). 확인 필요 개수 `.view-sum`, 다음 할 일 줄, 방치 필터 칩 |
+| `inbox` | 에이전트 인박스 | 그룹 `section.grp#col-mine`(내 차례)·`#col-working`(진행 중)·`#col-read`(읽을 것)·`#col-done`(확인함). 에이전트 패널·TASK뿐 아니라 확인 필요/진행 중 대화(자신·피어 봇, `a[data-conversation]`)도 포함. 그룹별 `더 보기` `details#more-<그룹>`, `details#closed`(최근 닫힘). 확인 필요 개수 `.view-sum`, 다음 할 일 줄, 방치 필터 칩. 제목 줄의 herdr 머신 옆에 봇 상태 줄 `a.bot-pill`(봇 상태 자료가 있을 때만, 봇마다 시스템 `peers` 카드와 같은 판정의 점·처리 중 턴 수, 누르면 시스템 보기) |
 | `turns` | 턴 | 채널·대화별 턴 보드, `layout=list`면 표. 대화 상세는 개요·대화·트레이스 탭, 잡 상세는 개요·트레이스 |
-| `flow` | 흐름 | 열린 TASK가 있는 요청의 TASK 사슬. 막힌(blocked) TASK가 있으면 탭 경고 |
+| `flow` | 흐름 | 열린 TASK가 있는 요청의 TASK 사슬. 열린 카드 제목에 진행률 막대 `.meter`와 `완료 수/전체`. 막힌(blocked) TASK가 있으면 탭 경고 |
 | `lanes` | 레인 | 레인 목록(레인이 없으면 탭에서 숨김) |
 | `approvals` | 승인 대기 | 열린 승인 카드, 최근 결정, 최근 자동 선택(`.list-section`) |
 | `monitors` | 모니터 | 모니터별 다음 실행·실패 연속·열린 인시던트 |

@@ -509,3 +509,26 @@ describe("GjcBroker", () => {
 		expect(await broker.terminateHost("s1")).toBe("already_gone");
 	});
 });
+
+test("a provider error cut that lands inside an emoji drops the whole emoji, not half of it", async () => {
+	const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+	const broker = fakeBroker();
+	const driver = driverOf(broker);
+	await driver.start();
+	await driver.prompt("hello");
+	const done = nextFinal(driver);
+	broker.relay.push({
+		type: "event",
+		kind: "message_end",
+		payload: {
+			event: {
+				message: { role: "assistant", content: [], stopReason: "error", errorMessage: `${"x".repeat(399)}😀tail` },
+			},
+		},
+		...ids,
+	});
+	broker.relay.push({ type: "agent_failed", error: { code: "agent_error", message: "Agent run failed" }, ...ids });
+	const final = await done;
+	expect(final.status).toBe("error");
+	expect((final as { error?: string }).error ?? "").not.toMatch(LONE);
+});

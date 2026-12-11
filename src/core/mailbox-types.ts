@@ -165,6 +165,8 @@ export interface BoardNotice {
 	commit(): void;
 }
 
+type DispatchReply = { notice?: string; suppressNotice?: boolean } | undefined;
+
 export interface MailboxDeps {
 	originKey: string;
 	store: Store;
@@ -220,6 +222,8 @@ export interface MailboxDeps {
 	onEscalate?: (info: TurnFailureEscalation) => void;
 	/** A turn's omp retry reported a provider usage limit; once per turn, on the actor chain (never await the platform). */
 	onProviderLimit?: (info: ProviderLimitInfo) => void;
+	/** A dispatch threw before anything reached the child (`lane_worktree_missing`): the origin's owner decides what the thread hears. */
+	onDispatchFailed?: (info: { originKey: string; threadRef: string; failure: unknown }) => Promise<DispatchReply>;
 	/** Turn/send failed with a provider quota/rate-limit error; daemon tracks recovery and holds queued turns. */
 	onQuotaError?: (info: { originKey: string; threadRef: string; model?: string; reason: string }) => void;
 	/** Prompt cache miss notice for conversation turns (never monitors). */
@@ -248,8 +252,8 @@ export interface MailboxDeps {
 	onSessionMismatch?: (info: SessionMismatchInfo) => void;
 	/** A turn is being aborted for a tool repeat loop; at most once per turn, only when the abort still owns the turn (a final that settled it first sends nothing). Called on the actor chain, so it must never await the platform. */
 	onStuckLoop?: (info: StuckLoopInfo) => void;
-	/** A turn first reached `costCap.turnUsd` (once per turn): a warning for the turn's thread, the turn keeps running. Called on the actor chain, so it must never await the platform. */
-	onTurnWarning?: (info: { originKey: string; threadRef: string; text: string }) => void;
+	/** A warning for the turn's thread, the turn keeps running: `cost` = the turn first reached `costCap.turnUsd` (once per turn), `model` = the model omp runs is not the chosen one (`ModelHold`, session heal). Called on the actor chain, so it must never await the platform. */
+	onTurnWarning?: (info: { originKey: string; threadRef: string; text: string; kind: "cost" | "model" }) => void;
 	/** omp dialogs (select/confirm/input/editor/ask cards) waiting on the owner; absent: messages never answer one. */
 	dialogs?: OpenDialogs;
 	/** Task-list phases planted with `set_todos` right before the first prompt of a freshly created session (never on a continued session). Only the lane wiring sets it; `undefined` plants nothing. A failure is a warning only. */
@@ -523,7 +527,7 @@ export interface PauseCheck {
 	settled: boolean;
 }
 
-export type RouterMailboxDeps = Pick<MailboxDeps, "promptLanguage" | "sentAt">;
+export type RouterMailboxDeps = Pick<MailboxDeps, "promptLanguage" | "sentAt" | "onDispatchFailed">;
 
 /**
  * What the moved mailbox parts (`mailbox-cost.ts`, `mailbox-commands.ts`) read and call on the

@@ -1,6 +1,5 @@
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, type Stats, statSync } from "node:fs";
+import { closeSync, openSync, readSync, type Stats, statSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { writeFileAtomic } from "../atomic-write";
 import { LANE_ORIGIN_PREFIX, MONITOR_ORIGIN_PREFIX, TASK_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { previewLine } from "../core/preview-line";
 import { CURRENT_REQUEST_MARKER } from "../core/types";
@@ -16,8 +15,9 @@ import { sectionCache } from "./section-cache";
 /**
  * The system view's "7일 비용" card (from herdr-modulor `modulor-cost`): model cost per day, the five costliest
  * sessions and the cache-write share, from the session files under `<home>/sessions` (the `/usage-jabbu` reading,
- * `turn/usage.ts` `usageOf`). `<home>/state/cost-ledger.json` keeps a byte offset per file so a refresh reads only the
- * lines appended since; a file that shrank or got a new inode is read again from the start.
+ * `turn/usage.ts` `usageOf`). A byte offset per file lives in this process only (a `Map` keyed by home) so a refresh
+ * reads only the lines appended since; a file that shrank or got a new inode is read again from the start. The card
+ * writes nothing: a dashboard GET leaves no file behind (`docs/architecture.md` §7).
  */
 
 export const COST_LEDGER_TTL_MS = 15 * 60_000;
@@ -52,77 +52,86 @@ export interface CostLedgerInfo {
 	cacheWritePct: number;
 }
 
-export const costLedgerFile = (home: string): string => join(home, "state", "cost-ledger.json");
+/**
+ * The last refresh's per-file offsets and day costs, by home: in this process only. A refresh replaces its home's entry
+ * with the files inside the seven-day window, so the map keeps nothing a restart could not read again from the start.
+ */
+const states = new Map<string, LedgerState>();
 
-function parseFileEntry(raw: unknown): FileEntry | undefined {
-	if (!isRecord(raw) || typeof raw.ino !== "number" || typeof raw.offset !== "number" || !isRecord(raw.days)) {
-		return undefined;
+const READ_CHUNK_BYTES = 256 * 1024;
+const YIELD_EVERY_BYTES = 4 * 1024 * 1024;
+const USAGE_NEEDLE_BUFS = USAGE_NEEDLE.map((needle) => Buffer.from(needle, "utf8"));
+
+function lineHasUsage(line: Buffer): boolean {
+	for (const needle of USAGE_NEEDLE_BUFS) {
+		if (line.includes(needle)) return true;
 	}
-	const days: DayCosts = {};
-	for (const [day, entry] of Object.entries(raw.days)) {
-		if (isRecord(entry) && typeof entry.cost === "number" && typeof entry.cacheWrite === "number") {
-			days[day] = { cost: entry.cost, cacheWrite: entry.cacheWrite };
-		}
-	}
-	return { ino: raw.ino, offset: raw.offset, days };
+	return false;
 }
 
-function loadState(file: string): LedgerState {
+function addCostLine(line: string, entry: FileEntry, timezone: string): void {
+	if (line.trim() === "") return;
+	if (skipsLine(line, USAGE_NEEDLE)) return;
+	let record: unknown;
 	try {
-		const value: unknown = JSON.parse(readFileSync(file, "utf8"));
-		if (isRecord(value) && isRecord(value.files)) {
-			const files: Record<string, FileEntry> = {};
-			for (const [key, raw] of Object.entries(value.files)) {
-				const entry = parseFileEntry(raw);
-				if (entry !== undefined) files[key] = entry;
-			}
-			return { files };
-		}
+		record = JSON.parse(line);
 	} catch {
-		// first run, or a torn file: start over
+		return;
 	}
-	return { files: {} };
+	const usage = usageOf(record);
+	const at = isRecord(record) && typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
+	if (usage === undefined || Number.isNaN(at)) return;
+	const cost = usage.cost as { total?: unknown; cacheWrite?: unknown } | undefined;
+	const key = localDay(at, timezone);
+	const day = entry.days[key] ?? { cost: 0, cacheWrite: 0 };
+	entry.days[key] = day;
+	day.cost += num(cost?.total);
+	day.cacheWrite += num(cost?.cacheWrite);
 }
 
-/** Reads `file` from `entry.offset` to its last newline, adding each model call's cost to its day. Returns bytes read. */
-function readAppended(file: string, entry: FileEntry, size: number, timezone: string): number {
+/** Reads `file` from `entry.offset` to its last newline in fixed chunks, adding each model call's cost to its day. Returns bytes read. */
+function readAppended(file: string, entry: FileEntry, size: number, timezone: string, chunk: Buffer): number {
 	const length = size - entry.offset;
 	if (length <= 0) return 0;
-	const buffer = Buffer.allocUnsafe(length);
 	const fd = openSync(file, "r");
-	let read = 0;
+	let totalRead = 0;
+	let consumed = 0;
+	let carry: Buffer[] = [];
+	let carryLen = 0;
 	try {
-		while (read < length) {
-			const n = readSync(fd, buffer, read, length - read, entry.offset + read);
+		while (totalRead < length) {
+			const toRead = Math.min(chunk.length, length - totalRead);
+			const n = readSync(fd, chunk, 0, toRead, entry.offset + totalRead);
 			if (n === 0) break;
-			read += n;
+			totalRead += n;
+			let start = 0;
+			while (start < n) {
+				const nl = chunk.indexOf(10, start);
+				if (nl === -1 || nl >= n) {
+					carry.push(Buffer.from(chunk.subarray(start, n)));
+					carryLen += n - start;
+					break;
+				}
+				const seg = chunk.subarray(start, nl);
+				if (carryLen === 0) {
+					if (seg.length > 0 && lineHasUsage(seg)) addCostLine(seg.toString("utf8"), entry, timezone);
+					consumed += nl - start + 1;
+				} else {
+					if (seg.length > 0) carry.push(Buffer.from(seg));
+					const full = Buffer.concat(carry, carryLen + seg.length);
+					if (lineHasUsage(full)) addCostLine(full.toString("utf8"), entry, timezone);
+					consumed += carryLen + seg.length + 1;
+					carry = [];
+					carryLen = 0;
+				}
+				start = nl + 1;
+			}
 		}
 	} finally {
 		closeSync(fd);
 	}
-	const end = buffer.subarray(0, read).lastIndexOf(10);
-	if (end < 0) return read;
-	for (const line of buffer.subarray(0, end).toString("utf8").split("\n")) {
-		if (line.trim() === "") continue;
-		if (skipsLine(line, USAGE_NEEDLE)) continue;
-		let record: unknown;
-		try {
-			record = JSON.parse(line);
-		} catch {
-			continue;
-		}
-		const usage = usageOf(record);
-		const at = isRecord(record) && typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
-		if (usage === undefined || Number.isNaN(at)) continue;
-		const cost = usage.cost as { total?: unknown; cacheWrite?: unknown } | undefined;
-		const key = localDay(at, timezone);
-		const day = entry.days[key] ?? { cost: 0, cacheWrite: 0 };
-		entry.days[key] = day;
-		day.cost += num(cost?.total);
-		day.cacheWrite += num(cost?.cacheWrite);
-	}
-	entry.offset += end + 1;
-	return read;
+	entry.offset += consumed;
+	return totalRead;
 }
 
 /**
@@ -183,7 +192,7 @@ function titleOf(origin: string, files: string[]): string {
 	if (prefix !== undefined) return origin.slice(prefix.length);
 	for (const file of files) {
 		try {
-			for (const record of iterJsonlRecords(file)) {
+			for (const record of iterJsonlRecords(file, { needles: ['"title"', '"user"'] })) {
 				if (record.type === "title" && typeof record.title === "string" && record.title.trim() !== "") {
 					return previewLine(record.title, origin);
 				}
@@ -201,8 +210,8 @@ function titleOf(origin: string, files: string[]): string {
 }
 
 /**
- * One refresh of the ledger: reads the appended bytes of every session file touched within the seven days, saves the
- * offsets and returns the card with the bytes read. Days and files older than the window are dropped.
+ * One refresh of the ledger: reads the appended bytes of every session file touched within the seven days, keeps the
+ * offsets in memory and returns the card with the bytes read. Days and files older than the window are dropped.
  */
 export async function updateCostLedger(
 	home: string,
@@ -210,12 +219,13 @@ export async function updateCostLedger(
 	timezone: string,
 ): Promise<{ info: CostLedgerInfo; bytesRead: number }> {
 	const sessionsRoot = join(home, "sessions");
-	const stateFile = costLedgerFile(home);
-	const state = loadState(stateFile);
+	const state = states.get(home) ?? { files: {} };
 	const today = localDay(now, timezone);
 	const dayKeys = Array.from({ length: DAYS }, (_, i) => dayKeyBefore(today, DAYS - 1 - i));
 	const next: LedgerState = { files: {} };
+	const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
 	let bytesRead = 0;
+	let sinceYield = 0;
 	for (const file of allSessionFiles(sessionsRoot)) {
 		let stat: Stats;
 		try {
@@ -229,18 +239,17 @@ export async function updateCostLedger(
 			known !== undefined && known.ino === stat.ino && known.offset <= stat.size
 				? known
 				: { ino: stat.ino, offset: 0, days: {} };
-		bytesRead += readAppended(file, entry, stat.size, timezone);
+		const read = readAppended(file, entry, stat.size, timezone, chunk);
+		bytesRead += read;
+		sinceYield += read;
 		entry.days = Object.fromEntries(Object.entries(entry.days).filter(([day]) => dayKeys.includes(day)));
 		next.files[file] = entry;
+		if (sinceYield >= YIELD_EVERY_BYTES) {
+			sinceYield = 0;
+			await new Promise<void>((resolve) => setImmediate(resolve));
+		}
 	}
-	try {
-		mkdirSync(dirname(stateFile), { recursive: true });
-		writeFileAtomic(stateFile, JSON.stringify(next));
-	} catch (error) {
-		process.stderr.write(
-			`dashboard: cost ledger not saved: ${error instanceof Error ? error.message : String(error)}\n`,
-		);
-	}
+	states.set(home, next);
 	const perDay = new Map(dayKeys.map((day) => [day, 0]));
 	const perOrigin = new Map<string, { cost: number; files: string[] }>();
 	const perDayOrigin = new Map<string, Map<string, number>>();
@@ -323,5 +332,11 @@ export function readCostLedger(home: string, now: () => number, timezone: string
 	}));
 }
 
-/** Test seam: the module-level card cache is keyed by a fixed key and has no TTL a test can wait out, so tests drop it. */
-export const clearCostLedgerCache = (): void => cache.clear();
+/**
+ * Test seam: the module-level card cache is keyed by a fixed key and has no TTL a test can wait out, so tests drop it —
+ * with the in-memory offsets, which would otherwise carry one home's cursor into the next test.
+ */
+export const clearCostLedgerCache = (): void => {
+	cache.clear();
+	states.clear();
+};

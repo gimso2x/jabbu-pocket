@@ -1,3 +1,4 @@
+import { cutCodePointSafe } from "../channel/text";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import { confidentBand } from "../lanes/land";
 import { readAutoLandHold } from "../ops/apply";
@@ -73,7 +74,7 @@ export class DaemonTaskLanding {
 		const landed = await landReviewed(this.#landHost(), taskId, {
 			logKind: "merge",
 			marker: "🔘 머지 (버튼)",
-			started: (row) => redraw(buildMergeSettledCard(row, `${requested} — 코어 착지 중`)),
+			started: (row) => redraw(buildMergeSettledCard(row, `${requested} — 코어 반영 중`)),
 			handingOff: (row, result) => redraw(buildMergeSettledCard(row, `${requested} — ${taskLandNote(result)}`)),
 		});
 		if (landed.kind === "refused") {
@@ -400,7 +401,7 @@ export class DaemonTaskLanding {
 			const { outcome } = await ingestOwnerText(
 				this.#ctx,
 				{ channel: thread.channel, threadTs: thread.threadTs, kind: "ch" },
-				`다시 요청: ${firstLine.slice(0, 200)}\n(방금 시간 초과로 거부된 승인 요청입니다. 같은 요청을 jabbu_request_approval로 다시 올려 주세요.)`,
+				`다시 요청: ${cutCodePointSafe(firstLine, 200)}\n(방금 시간 초과로 거부된 승인 요청입니다. 같은 요청을 jabbu_request_approval로 다시 올려 주세요.)`,
 				"🔘 다시 요청 (버튼)",
 				undefined,
 				posted,

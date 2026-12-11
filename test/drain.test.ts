@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { INTERRUPTED_NOTICE } from "../src/channel/failure-notice";
 import { waitForDrain } from "../src/cli/drain";
 import type { Daemon } from "../src/daemon/daemon";
 import { DRAIN_DEFERRED_COMMAND_TEXT } from "../src/daemon/daemon-constants";
 import { callDaemon } from "../src/daemon/ipc";
-import { INTERRUPTED_NOTICE } from "../src/daemon/recovery";
 import {
 	RESTART_NOTICE_FILE,
 	RESTART_NOTICE_STALE_MS,

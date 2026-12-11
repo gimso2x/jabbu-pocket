@@ -29,6 +29,7 @@ import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { isRoot } from "./helpers/privileges";
 import { echoes } from "./helpers/turn-prompt";
+import { within } from "./helpers/within";
 
 let home: TestHome;
 let repos: string[];
@@ -44,6 +45,7 @@ beforeEach(() => {
 	repos = [];
 	transport = new WaitingDiscordTransport();
 	logLines = [];
+	logWaiters.clear();
 	daemon = undefined;
 });
 
@@ -57,14 +59,41 @@ async function startDaemon(): Promise<Daemon> {
 	const sessions = new FakeSessionStore();
 	const clock = { now: () => Date.now() };
 	transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-	daemon = testDaemon({
+	const started: Daemon = testDaemon({
 		config: home.config,
 		channels: [discordBinding(transport)],
-		log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		log: createLogger({ sink: writeLogLine, clock, redact }),
+		// The real omp runtime starts the child in `cwdFor`'s directory (`omp-runtime.ts`); the fake asks for it too, so a
+		// lane worktree deleted by hand fails this dispatch exactly as it does in production.
+		driverFactory: (originKey, sessionDir) => {
+			started.cwdFor(originKey);
+			return new FakeOmpDriver({ sessionDir, store: sessions });
+		},
 	});
-	await daemon.start();
-	return daemon;
+	daemon = started;
+	await started.start();
+	return started;
+}
+
+/** Every line the test loggers wrote, and the waiters a matching line resolves (see `waitForLogLine`). */
+const logWaiters = new Set<(line: string) => void>();
+
+/** The sink of every test logger: keeps the lines and wakes whoever subscribed to this line. */
+function writeLogLine(line: string): void {
+	logLines.push(line);
+	for (const waiter of [...logWaiters]) waiter(line);
+}
+
+/** Resolves once the log gets a line matching `match`; subscribe before triggering the work that writes it. */
+function waitForLogLine(match: (line: string) => boolean): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	const waiter = (line: string) => {
+		if (!match(line)) return;
+		logWaiters.delete(waiter);
+		resolve();
+	};
+	logWaiters.add(waiter);
+	return promise;
 }
 
 describe("qa-r #16: the restart notice waits for the IPC server", () => {
@@ -124,7 +153,7 @@ describe("qa-r #16: the restart notice waits for the IPC server", () => {
 			// The backfill only runs with wiki notes on; notes go under the test home, never the real agent dir.
 			config: { ...home.config, wikiNotes: { client: "test", agentDir: join(home.dir, "agent") } },
 			channels: [discordBinding(transport)],
-			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+			log: createLogger({ sink: writeLogLine, clock, redact }),
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		const starting = daemon.start();
@@ -190,6 +219,59 @@ describe("I-19: a lane whose worktree was deleted by hand", () => {
 		rmSync(lane?.cwd ?? "", { recursive: true, force: true });
 		expect(() => d.cwdFor("jabbu/work/ask")).toThrow("lane_worktree_missing");
 	});
+
+	test("a closed lane still answers from the repository it was merged into", async () => {
+		const repo = makeRepo(repos);
+		const d = await startDaemon();
+		await d.inject({ origin: CH_ORIGIN, asOwner: true, text: `작업: ask @${repo}` });
+		await transport.waitForPosts((text) => text.startsWith("ECHO 작업:"));
+		const lane = d.store.getLane("ask");
+		expect(lane?.status).toBe("working");
+		d.store.transitionLane("ask", "done-claimed", { event: "claim" });
+		d.store.transitionLane("ask", "closed", { event: "closed" });
+		rmSync(lane?.cwd ?? "", { recursive: true, force: true });
+		expect(d.cwdFor("jabbu/work/ask")).toBe(repo);
+	});
+
+	test("the first failed message turns the lane not-done and tells the owner once; a later one stays quiet and 폐기해 works", async () => {
+		const repo = makeRepo(repos);
+		const booted = await startDaemon();
+		await booted.inject({ origin: CH_ORIGIN, asOwner: true, text: `작업: ask @${repo}` });
+		await transport.waitForPosts((text) => text.startsWith("ECHO 작업:"));
+		const started = booted.store.getLane("ask");
+		expect(started?.status).toBe("working");
+		const thread = (started?.threadRef ?? "").split(":")[1] ?? "";
+		rmSync(started?.cwd ?? "", { recursive: true, force: true });
+		// Fixing the folder is not the core's call: the child is gone (a restart, an idle stop) and the next message has to start a new one.
+		await booted.stop();
+		const d = await startDaemon();
+		const syncedAt = d.store.getLane("ask")?.meta.lastProgressAt ?? 0;
+		await d.inject({ origin: CH_ORIGIN, asOwner: true, text: "계획을 마저 세워 줘", thread });
+		await transport.waitForPosts((text) => text.includes("작업 폴더가 없습니다"));
+		const failed = d.store.getLane("ask");
+		expect(failed?.status).toBe("not-done");
+		expect(failed?.history.filter((entry) => entry.event === "not-done")).toHaveLength(1);
+		expect(failed?.history.at(-1)?.detail).toBe("lane_worktree_missing");
+		const notices = transport.posts((text) => text.includes("작업 폴더가 없습니다"));
+		expect(notices).toHaveLength(1);
+		expect(notices[0]?.content).not.toContain("dispatch_error");
+		expect(notices[0]?.content).toContain(started?.cwd ?? "");
+		// The transition is drawn into the lane thread too (syncLane), not only written to the registry.
+		expect(d.store.getLane("ask")?.meta.lastProgressAt ?? 0).toBeGreaterThan(syncedAt);
+		// 같은 스레드의 다음 메시지: 다시 옮기거나 알리지 않고 working으로 되살리지도 않는다.
+		const suppressed = waitForLogLine((line) => line.includes("lane_worktree_missing_suppressed"));
+		await d.inject({ origin: CH_ORIGIN, asOwner: true, text: "그래서 어떻게 하지?", thread });
+		await within(suppressed, 10_000, "the suppressed second notice");
+		const quiet = d.store.getLane("ask");
+		expect(quiet?.status).toBe("not-done");
+		expect(quiet?.history.filter((entry) => entry.event === "not-done")).toHaveLength(1);
+		expect(transport.posts((text) => text.includes("작업 폴더가 없습니다"))).toHaveLength(1);
+		expect(d.store.listInbound({ originKey: "jabbu/work/ask", state: "pending" })).toHaveLength(0);
+		// 폐기해: worktree가 없어도 명령은 그대로 받아 closed로 끝난다.
+		await d.inject({ origin: CH_ORIGIN, asOwner: true, text: "폐기해", thread });
+		await transport.waitForPosts((text) => text.includes("폐기했습니다"));
+		expect(d.store.getLane("ask")?.status).toBe("closed");
+	}, 30_000);
 });
 
 describe("I-22: an unreadable restart marker", () => {

@@ -71,7 +71,7 @@ export function renderNavExtras(view: string, moreWarn: boolean, theme: string, 
 	}<svg class="ico nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4" cy="8" r="1" fill="currentColor"/><circle cx="8" cy="8" r="1" fill="currentColor"/><circle cx="12" cy="8" r="1" fill="currentColor"/></svg></button>`;
 	const themeBtn = (mode: string, text: string): string =>
 		`<button type="button" class="seg-item" data-theme-set="${mode}" aria-pressed="${theme === mode}">${text}</button>`;
-	const foot = `<div class="nav-foot"><div class="seg" role="group" aria-label="테마">${themeBtn("system", "시스템")}${themeBtn("light", "라이트")}${themeBtn("dark", "다크")}</div><button type="button" class="nav-help" data-help-open aria-label="단축키 도움말"><span>단축키</span><kbd>?</kbd></button></div>`;
+	const foot = `<div class="nav-foot"><div class="seg" role="group" aria-label="테마">${themeBtn("system", "시스템")}${themeBtn("light", "라이트")}${themeBtn("dark", "다크")}</div></div>`;
 	return `${moreBtn}<div class="nav-sheet">${secondaryNav}${foot}</div>`;
 }
 
@@ -97,9 +97,10 @@ export function renderFlowCards(
 			.join(" · ");
 		const body = renderChain(chain, selected, false);
 		if (!closed) {
+			const pct = chain.total === 0 ? 0 : Math.round((chain.done / chain.total) * 100);
 			return `<section class="flow-card" data-thread="${esc(chain.threadRef)}"><h2 class="flow-title"><span>${esc(
 				chain.title,
-			)}</span><small>${chain.done}/${chain.total} 완료</small></h2><p class="flow-meta">${esc(
+			)}</span><small><span class="meter" role="img" aria-label="진행 ${pct}%"><i style="width:${pct}%"></i></span>${chain.done}/${chain.total} 완료</small></h2><p class="flow-meta">${esc(
 				meta,
 			)}</p>${body}</section>`;
 		}
@@ -130,7 +131,7 @@ export function renderApprovalCards(detail: Record<string, string | undefined> |
 		["action", "할 일"],
 		["why", "이유"],
 		["impact", "영향"],
-		["rollback", "되돌릴 수 없는 이유"],
+		["rollback", "되돌리기"],
 	];
 	const cells: string[] = [];
 	for (const [key, label] of SECTIONS) {

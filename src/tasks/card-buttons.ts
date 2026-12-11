@@ -156,7 +156,7 @@ export const recommendButton = (row: TaskRow, recommend: string): ActionButton =
 });
 
 /** What one click on `워커가 고치기` does: the stop reason goes to the thread as an owner answer, which hands it to the worker. */
-export const FIX_NOTE = "워커가 고치기 = 멈춘 사유를 워커에게 넘겨 고치게 함 · 고친 뒤 다시 착지";
+export const FIX_NOTE = "워커가 고치기 = 멈춘 사유를 워커에게 넘겨 고치게 함 · 고친 뒤 다시 반영";
 
 /** `워커가 고치기` on a stopped PR landing's card; `value` carries the stop line (redacted) so the click can quote it. */
 export const fixButton = (row: TaskRow, reason: string): ActionButton => ({

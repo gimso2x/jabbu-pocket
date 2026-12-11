@@ -1,6 +1,7 @@
 import { cutCodePointSafe } from "../channel/text";
 import { APPROVAL_OUTCOMES } from "../core/approval-outcomes";
 import { GATE_LIMITS, gateText } from "../ops/gate-text";
+import { isIrreversibleRollback } from "../safety/choice-types";
 import { typicalNote } from "../store/turn-duration";
 import type { HostSessionsInfo } from "../turn/host-sessions";
 import type { BoardPanel } from "./board";
@@ -8,9 +9,12 @@ import { discordThreadHref, renderFlowChain } from "./detail";
 import { byAttention, type InboxEntry, inboxEntries, isStale } from "./inbox";
 import { costCardBody, renderLimitsPop } from "./load-view";
 import { isMonitorTroubled, monitorHealthBadges } from "./monitor-model";
+import { STATUS_INFO } from "./openboard-history";
+import { matchesSpace, renderLanesKanban, renderOpenboardNav, scopeSnapshot } from "./openboard-view";
 import {
 	effectiveLaneColumn,
 	laneLandBadge,
+	renderInboxBots,
 	renderInboxMachines,
 	renderInboxPulse,
 	renderPeerBotsCard,
@@ -47,20 +51,19 @@ export interface DashboardUi {
 	unread?: string[];
 	/** Active bot/attention filter chip on the `turns` view. */
 	bot?: string;
+	/** OpenBoard space (`""` = 전체, `self` = 본체, else a peer install), its pins, the collapsed sidebar and the card density (`리스트`/`칸반` too). */
+	space?: string;
+	pins?: Array<{ kind: string; id: string; label: string; view?: string }>;
+	sidebar?: string;
+	density?: string;
+	obLayout?: string;
 }
 
 /**
- * The redrawn part of the page for one snapshot: the top bar, the side navigation and the chosen view. Self-contained
- * on purpose — no imports, and the only module-level helpers are `gateText`/`alertText`/`GATE_LIMITS`/`TURN_LABELS`/
- * `JOB_LABELS`/`MONITOR_STAGES`/`APPROVAL_OUTCOMES`/`monitorTook`,
- * which the page ships next to it: the page ships this very function's source as its inline script, so the server's
- * first render and every client redraw are the same code. Every free string goes through `esc`.
- *
- * Inline 16x16 SVG line icons are hand-crafted for jabbu (MIT, no external requests).
- *
- * Badge colours carry one meaning each: is-success done/healthy · is-info in progress · is-warning someone has to
- * look (blocked, stalled, open gate, frozen, waiting on the owner) · is-danger failed/down/gone · grey idle/waiting.
- * Every status pill pairs an icon shape with its word so status is never conveyed by colour alone.
+ * The redrawn part of the page for one snapshot: the top bar, the side navigation (spaces, pins, views) and the chosen view. Self-contained:
+ * the helpers it calls (`esc`, `gateText`, `laneLandBadge`, the OpenBoard renderers) ship beside it, because the server's first render and
+ * every client redraw run this very source. A badge colour means one thing (is-success done · is-info in progress · is-warning look · is-
+ * danger failed · grey idle) and pairs an icon with its word, so status is never colour alone. Icons are hand-drawn 16x16 SVG (MIT).
  */
 export function renderDashboardMain(
 	s: DashboardSnapshot,
@@ -126,19 +129,11 @@ export function renderDashboardMain(
 	};
 	/** state → [label, badge tone]; anything not listed is grey with its raw name. */
 	const STATES: Record<string, [string, string]> = {
-		working: ["진행 중", "is-info"],
+		...STATUS_INFO,
 		dispatched: ["진행 중", "is-info"],
 		pending: ["대기", ""],
 		uncertain: ["전달 불확실", "is-warning"],
-		idle: ["쉬는 중", ""],
 		unknown: ["알 수 없음", ""],
-		cancelled: ["취소", ""],
-		blocked: ["막힘", "is-warning"],
-		review: ["리뷰 대기", "is-warning"],
-		"not-done": ["미완료", "is-warning"],
-		paused: ["멈춤", "is-warning"],
-		done: ["완료", "is-success"],
-		"done-claimed": ["완료 보고", "is-success"],
 		delivered: ["전달", "is-success"],
 		gone: ["사라짐", "is-danger"],
 		failed: ["실패", "is-danger"],
@@ -186,6 +181,8 @@ export function renderDashboardMain(
 	const theme = ui.theme === "light" || ui.theme === "dark" ? ui.theme : "system";
 	// Read marks change no order, number, next line or tab title: unread is no 확인 필요.
 	const unread = new Set(ui.unread ?? []);
+	const space = ui.space ?? "";
+	const openboardNav = renderOpenboardNav(s, ui);
 	const unreadDot = (id: string): string =>
 		unread.has(id) ? '<span class="unread-dot" title="안 읽음" role="img" aria-label="안 읽음"></span>' : "";
 
@@ -193,7 +190,7 @@ export function renderDashboardMain(
 	type Entry = InboxEntry;
 	const tasks = s.tasks.ok ? s.tasks.items : [];
 	const openTaskHosts = tasks.filter((task) => task.open).map((task) => task.host);
-	const entries = inboxEntries(s, live);
+	const entries = inboxEntries(s, live).filter((entry) => matchesSpace(entry, space));
 	const turns = new Map(entries.map((entry) => [entry.id, turnOf(entry, unread.has(entry.id))]));
 	const turnFor = (entry: Entry): Turn => turns.get(entry.id) ?? turnOf(entry);
 	/** The groups top to bottom: label and how many rows show before 더 보기 (0 = all). */
@@ -208,8 +205,7 @@ export function renderDashboardMain(
 	// 내 차례 keeps the one order (longest wait first); the other groups show the newest first.
 	const byDefault = (a: Entry, b: Entry): number =>
 		RANK[groupOf(a)] - RANK[groupOf(b)] || (groupOf(a) === "mine" ? byAttention(a, b) : b.since - a.since);
-	// The 방치 filter lives on the inbox and list only; its chip counts before the search. Filter and search dim the
-	// rows they leave out instead of dropping them, so nothing moves under the pointer and every count stays whole.
+	// 방치 and search dim the rows they leave out instead of dropping them: nothing moves under the pointer, every count stays whole.
 	const staleOn = ui.stale === true && view === "inbox";
 	const staleCount = entries.filter((entry) => isStale(entry, clock)).length;
 	const hitOf = (entry: Entry): boolean =>
@@ -220,7 +216,9 @@ export function renderDashboardMain(
 	const attention = entries.filter((entry) => entry.col === "mine").sort(byAttention);
 	const next = attention[0];
 	const signalBad = !s.daemon.ok || !s.daemon.running || (board !== undefined && !board.ok);
-	const closed = staleOn ? [] : tasks.filter((task) => !task.open && hit(task.title, task.taskId, task.host));
+	const closed = staleOn
+		? []
+		: tasks.filter((t) => !t.open && matchesSpace(t, space) && hit(t.title, t.taskId, t.host));
 
 	const linkOf = (entry: { kind: string; id: string }): string =>
 		`href="${esc(`${entry.kind === "conversation" ? "?view=turns&item=" : `?${entry.kind}=`}${encodeURIComponent(entry.id)}`)}" data-${entry.kind}="${esc(entry.id)}"`;
@@ -232,11 +230,7 @@ export function renderDashboardMain(
 	/** A row's one state word (방치 says so in place of the word). */
 	const wordOf = (entry: Entry): string =>
 		`<b class="tw">${esc(isStale(entry, clock) ? "방치" : turnFor(entry).word)}</b>`;
-	/**
-	 * One inbox row, two lines: the question or the title, then `저장소 · TASK`, the state word, the worker model and one
-	 * reason; the age at the end. A 내 차례 row carries its number on screen (1…9, `order`). Worker briefs and the
-	 * judge's own wording stay in the detail panel.
-	 */
+	/** One inbox row: the question or title, then `저장소 · TASK`, the state word, the worker model and one reason; the age at the end (a 내 차례 row carries its number). */
 	const rowOf = (entry: Entry, order = 0): string => {
 		const turn = turnFor(entry);
 		const task = entry.task;
@@ -311,7 +305,7 @@ export function renderDashboardMain(
 	if (!s.tasks.ok) banners.push(failed(s.tasks.error));
 	if (asked !== view) {
 		banners.push(
-			`<p class="notice is-warning" role="status">${badge("안내", "is-warning")}<span>알 수 없는 보기 '${esc(asked)}'예요. 인박스를 보여 드려요. 왼쪽 내비나 ⌘K 명령 팔레트에서 다른 보기를 고를 수 있어요.</span></p>`,
+			`<p class="notice is-warning" role="status">${badge("안내", "is-warning")}<span>알 수 없는 보기 '${esc(asked)}'예요. 인박스를 보여 드려요. 왼쪽 내비에서 다른 보기를 고를 수 있어요.</span></p>`,
 		);
 	}
 	const clearBtn =
@@ -344,7 +338,7 @@ export function renderDashboardMain(
 			`<a class="chip" href="#col-${id}">${esc(label)} <b>${entries.filter((entry) => groupOf(entry) === id).length}</b></a>`,
 	).join("")}</p>`;
 	const inboxView = (): string => {
-		const machines = live === undefined ? "" : renderInboxMachines(live.machines, openTaskHosts, badge);
+		const machines = `${live === undefined ? "" : renderInboxMachines(live.machines, openTaskHosts, badge)}${s.peerHealth?.ok ? renderInboxBots(s.peerHealth.items) : ""}`;
 		const idleInbox = entries.length === 0 && q === "" && !staleOn;
 		const columns = GROUPS.map(([id, label, keep]) => {
 			const cards = entries.filter((entry) => groupOf(entry) === id).sort(byDefault);
@@ -400,8 +394,8 @@ export function renderDashboardMain(
 			!idleInbox && showExtra ? p0.renderActiveTurnsSection(s, ago, dur, badge, live !== undefined) : "";
 		const quotaBlock = showExtra ? p0.renderQuotaSection(s.usageLimits, clock) : "";
 		const rail = showExtra ? p0.renderLiveRail(s, ago) : "";
-		const top = `${head("에이전트 인박스", undefined, `<span class="view-sum">확인 필요 <b>${attention.length}</b></span>${staleHead}${machines}`)}${banners.join("")}${nextLine()}`;
-		const bodyInner = `${hits === 0 ? nothing : ""}${idleInbox ? pulse : groupSum}${activeBlock}<div class="groups${idleInbox ? " is-idle-inbox" : ""}">${columns}</div>${quotaBlock}${agents}`;
+		const top = `${head("에이전트 인박스", undefined, `<span class="view-sum">확인 필요 <b>${attention.length}</b></span>${staleHead}${machines}${openboardNav.toolbar}`)}${banners.join("")}${nextLine()}`;
+		const bodyInner = `${hits === 0 ? nothing : ""}${idleInbox ? pulse : groupSum}${activeBlock}<div class="groups${idleInbox ? " is-idle-inbox" : ""}${ui.obLayout === "kanban" ? " is-kanban" : ""}">${columns}</div>${quotaBlock}${agents}`;
 		return `${top}${rail === "" ? bodyInner : `<div class="dash-home has-rail"><div class="dash-main">${bodyInner}</div>${rail}</div>`}`;
 	};
 
@@ -435,7 +429,7 @@ export function renderDashboardMain(
 
 	const sectionView = (): string => {
 		if (view === "turns") {
-			return renderTurnsView(s, ui, d, clock, {
+			return renderTurnsView(scopeSnapshot(s, space), ui, d, clock, {
 				head,
 				banners,
 				failed,
@@ -471,33 +465,37 @@ export function renderDashboardMain(
 			}`;
 		}
 		if (view === "lanes") {
-			const lanes = s.lanes;
+			const lanes = scopeSnapshot(s, space).lanes;
 			if (!lanes.ok) return `${head("레인", undefined)}${banners.join("")}${failed(lanes.error)}`;
-			const rows = lanes.items
-				.filter((lane) => hit(lane.title, lane.name, lane.repo, lane.cwd, lane.install, lane.landState))
-				.map((lane) => {
-					const land = laneLandBadge(lane.landState);
-					return row(
-						lane.name,
-						[
-							...(lane.install ? [badge(lane.install, "")] : []),
-							state(lane.status),
-							...(land === undefined ? [] : [badge(land[0], land[1])]),
-							...overlapOf(lane.originKey),
-						],
-						esc(lane.title),
-						[
-							`${lane.evidence === undefined ? "" : `<span title="${esc(`진행 증거: ${lane.evidence.file} sha256 ${lane.evidence.sha256}`)}">`}${esc(lane.name)}${lane.repo ? ` · ${esc(lane.repo)}` : ""} · 갱신 ${at(lane.updatedAt)}${lane.uncertainCount > 0 ? ` · 보류 ${lane.uncertainCount}건` : ""}${lane.typical === undefined ? "" : ` · 경과 ${Math.floor((lane.elapsedMs ?? 0) / 60_000)}분 · ${typicalNote(lane.elapsedMs ?? 0, lane.typical)}`}${lane.evidence === undefined ? "" : "</span>"}`,
-							`<span${agyTitle(lane.originKey)}>${esc(lane.cwd)}</span>`,
-						],
-					);
-				});
+			const shown = lanes.items.filter((lane) =>
+				hit(lane.title, lane.name, lane.repo, lane.cwd, lane.install, lane.landState),
+			);
+			if (ui.obLayout === "kanban" && shown.length > 0)
+				return `${head("레인", lanes.items.length, openboardNav.toolbar)}${banners.join("")}${renderLanesKanban(shown, { badge, state, at, selected })}`;
+			const rows = shown.map((lane) => {
+				const land = laneLandBadge(lane.landState);
+				return row(
+					lane.name,
+					[
+						...(lane.install ? [badge(lane.install, "")] : []),
+						state(lane.status),
+						...(land === undefined ? [] : [badge(land[0], land[1])]),
+						...overlapOf(lane.originKey),
+					],
+					esc(lane.title),
+					[
+						`${lane.evidence === undefined ? "" : `<span title="${esc(`진행 증거: ${lane.evidence.file} sha256 ${lane.evidence.sha256}`)}">`}${esc(lane.name)}${lane.repo ? ` · ${esc(lane.repo)}` : ""} · 갱신 ${at(lane.updatedAt)}${lane.uncertainCount > 0 ? ` · 보류 ${lane.uncertainCount}건` : ""}${lane.typical === undefined ? "" : ` · 경과 ${Math.floor((lane.elapsedMs ?? 0) / 60_000)}분 · ${typicalNote(lane.elapsedMs ?? 0, lane.typical)}`}${lane.evidence === undefined ? "" : "</span>"}`,
+						`<span${agyTitle(lane.originKey)}>${esc(lane.cwd)}</span>`,
+					],
+				);
+			});
 			return listOf(
 				"레인",
 				rows,
 				lanes.items.length,
 				"열린 레인이 없어요",
 				"채팅에서 '작업: <제목> @<경로>'로 작업 레인을 열면 여기에 표시돼요.",
+				openboardNav.toolbar,
 			);
 		}
 		if (view === "approvals") {
@@ -514,7 +512,7 @@ export function renderDashboardMain(
 					// Row ids (approval id, origin key) stay out of the text: the detail panel keeps them under 내부 정보.
 					return row(
 						item.approvalId,
-						[left, ...(item.detail?.rollback ? [badge("되돌릴 수 없음", "is-warning")] : [])],
+						[left, ...(isIrreversibleRollback(item.detail?.rollback) ? [badge("되돌릴 수 없음", "is-warning")] : [])],
 						esc(item.title),
 						[
 							`요청 ${esc(item.createdAt.slice(11, 16))} · 만료 ${esc(item.expiresAt.slice(11, 16))}`,
@@ -578,8 +576,7 @@ export function renderDashboardMain(
 		if (view === "monitors") {
 			const monitors = s.monitors;
 			if (!monitors.ok) return `${head("모니터", undefined)}${banners.join("")}${failed(monitors.error)}`;
-			// Groups by the day of the next fire against the snapshot's own day; both are written in the snapshot's zone
-			// (`s.timezone`), so the calendar date after `today` is plain date arithmetic, whatever the offset or DST.
+			// Grouped by the day of the next fire, both in the snapshot's zone (`s.timezone`): plain date arithmetic, any DST.
 			const generated = Date.parse(s.generatedAt);
 			const today = s.generatedAt.slice(0, 10);
 			const [year = 0, month = 1, day = 1] = today.split("-").map(Number);
@@ -1048,23 +1045,21 @@ export function renderDashboardMain(
 	};
 	const navItem = ([id, label]: [string, string]): string => {
 		const [n, warn] = NAV[id] ?? [0, false];
-		const current = id === view;
-		return `<a class="nav-item" href="${id === "inbox" ? "./" : `?view=${id}`}" data-view="${id}"${
-			current ? ' aria-current="page"' : ""
-		}><span>${esc(label)}</span>${
-			id === "alerts" && n === 0 && !warn ? "" : `<span class="nav-count${warn ? " is-warn" : ""}">${n}</span>`
-		}${navIcon(id)}</a>`;
+		const lbl = esc(label);
+		const cur = id === view ? ' aria-current="page"' : "";
+		const cnt =
+			id === "alerts" && n === 0 && !warn ? "" : `<span class="nav-count${warn ? " is-warn" : ""}">${n}</span>`;
+		return `<a class="nav-item" href="${id === "inbox" ? "./" : `?view=${id}`}" data-view="${id}"${cur} title="${lbl}" aria-label="${lbl}"><span>${lbl}</span>${cnt}${navIcon(id)}</a>`;
 	};
 	const primary = new Set(["inbox", "turns", "flow", "approvals"]);
-	const hideLanes = s.lanes.ok && s.lanes.items.length === 0 && view !== "lanes";
-	const hideMonitors = view !== "monitors" && s.monitors.ok && !s.monitors.items.some(isMonitorTroubled);
-	const hideNav = (id: string): boolean => (hideLanes && id === "lanes") || (hideMonitors && id === "monitors");
+	const hideNav = (id: string): boolean =>
+		(id === "lanes" && view !== "lanes" && s.lanes.ok && s.lanes.items.length === 0) ||
+		(id === "monitors" && view !== "monitors" && s.monitors.ok && !s.monitors.items.some(isMonitorTroubled));
 	const navOf = (want: boolean) =>
 		VIEWS.filter(([id]) => primary.has(id) === want && !hideNav(id))
 			.map(navItem)
 			.join("");
-	const nav = navOf(true);
-	const secondaryNav = navOf(false);
+
 	const moreWarn = ["lanes", "monitors", "alerts", "system"].some((id) => !hideNav(id) && NAV[id]?.[1]);
 	const statusPop = renderStatusPop(d, board !== undefined && !board.ok, chips.join(""));
 	// The test chip: hidden with nothing running or queued; the queue opens on click.
@@ -1081,9 +1076,9 @@ export function renderDashboardMain(
 			: "";
 	const topbar = `<header class="topbar"><nav class="crumbs" aria-label="위치"><span>jabbu</span><span aria-hidden="true">/</span><span aria-current="page">${esc(
 		viewLabel,
-	)}</span></nav>${statusPop}${heavyChip}${renderLimitsPop(s.usageLimits, clock, roll)}<div class="top-tools"><button type="button" class="cmd-trigger" data-cmd-open aria-label="명령 ⌘K 팔레트 열기"><span>명령</span><kbd>⌘K</kbd></button></div></header>`;
+	)}</span></nav>${statusPop}${heavyChip}${renderLimitsPop(s.usageLimits, clock, roll)}<div class="top-tools">${openboardNav.toggle}</div></header>`;
 	const content = view === "inbox" ? inboxView() : sectionView();
-	return `${topbar}<nav class="sidenav" aria-label="보기">${nav}${renderNavExtras(view, moreWarn, theme, secondaryNav)}</nav><main class="view" id="view" aria-label="${esc(
+	return `${topbar}<nav class="sidenav" aria-label="보기">${openboardNav.rail}${openboardNav.pins}${openboardNav.toggle}${navOf(true)}${renderNavExtras(view, moreWarn, theme, navOf(false))}</nav><main class="view" id="view" aria-label="${esc(
 		viewLabel,
 	)}" tabindex="-1">${content}</main>`;
 }
