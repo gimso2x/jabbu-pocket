@@ -112,7 +112,9 @@ export class ApprovalRetryHarness<T extends WaitingDiscordTransport = WaitingDis
 	}
 
 	/** A settled approval row with its canonical card in the escalation channel and (optionally) a mirror in the thread. */
-	async seed(options: { mirror?: boolean; expire?: boolean; threadRef?: string; rootId?: string } = {}) {
+	async seed(
+		options: { mirror?: boolean; expire?: boolean; threadRef?: string; rootId?: string; summary?: string } = {},
+	) {
 		const rootId = options.rootId ?? ASK_THREAD;
 		const canonical = await this.transport.createMessage({
 			channelId: ESC,
@@ -124,7 +126,7 @@ export class ApprovalRetryHarness<T extends WaitingDiscordTransport = WaitingDis
 			approvalId,
 			channel: ESC,
 			messageTs: canonical.id,
-			summary: "force push main\n자세히",
+			summary: options.summary ?? "force push main\n자세히",
 			createdAt: now,
 			expiresAt: now + 60_000,
 			originKey: this.originKey,
