@@ -780,7 +780,7 @@ omp 에이전트와의 차이:
 Discord에서 오너 한 명의 DM·서버 채널 대화를 받습니다 (`init --platform discord`, [설치 3절](#3-홈과-설정-만들기-init)). 데몬 알림(턴 실패·게이트 등)은 오너의 가장 최근 1:1 대화로 가고 `!home`으로 바꿀 수 있습니다. 봇 만들기·토큰·초대·문제 해결은 [Discord 봇 만들기](discord.md)에 있습니다.
 
 - **켜기**: `config.json`의 `channels.discord`에 아래 키를 넣고 재시작합니다.
-  - `channels`는 `reload`로 반영되지 않습니다. 단 `guildIds`·`mentionFreeChannels`·`requireMention`은 예외로 바로 반영됩니다.
+  - `channels` 값은 `guildIds`·`mentionFreeChannels`·`requireMention`(표) 외에는 `reload`로 반영되지 않습니다([재시작 없이 설정 반영](#재시작-없이-설정-반영)).
   - 토큰 파일이 없으면 `secret_missing`, 0600이 아니면 `secret_permissions`로 기동하지 않습니다.
 
   | `channels.discord` 키 | 뜻 |
@@ -792,72 +792,42 @@ Discord에서 오너 한 명의 DM·서버 채널 대화를 받습니다 (`init 
   | `mentionFreeChannels` | 멘션 없이도 답할 채널 ID 목록(선택). 서버 채널 본문의 새 글은 이 목록의 채널이어야 멘션 없이 받습니다(`requireMention`과 무관). `reload`로 바로 반영 |
   | `peerBots` | 피어 봇 목록(선택): `[{"userId": "<snowflake>", "name": "<1~32자>"}]`. 이 봇을 멘션한 그 봇의 서버 채널 글을 요청으로 받습니다(오너 id는 안 됨, 재시작 필요). [피어 봇](#피어-봇)과 [Discord 안내 7절](discord.md#7-피어-봇두-번째-jabbu-pocket) 참고 |
   | `inlineReplyChannels` | 스레드 없이 채널 본문에 답장으로 답할 서버 채널 ID 목록(선택). `이건 따로 빼줘` 같은 요청이면 스레드를 엽니다. `logChannelId`와 같으면 `config_invalid`. 자세한 동작은 [Discord](discord.md) |
-  | `requireMention` | 봇이 아는 스레드의 글도 멘션만 받음(선택, 기본 false). 서버 채널 본문의 새 글은 이 값과 상관없이 멘션이나 `mentionFreeChannels`가 있어야 받습니다. false면 봇이 아는 스레드는 어느 채널이든 멘션 없이 받고, true면 `mentionFreeChannels` 채널의 스레드만 멘션 없이 받습니다. `reload`로 바로 반영 |
+  | `requireMention` | 봇이 아는 스레드의 글도 멘션만 받음(선택, 기본 false). false면 봇이 아는 스레드는 어느 채널이든 멘션 없이 받고, true면 `mentionFreeChannels` 채널의 스레드만 멘션 없이 받습니다. `reload`로 바로 반영 |
   | `laneChannelId` | Discord DM에서 요청한 작업 레인을 열 서버 텍스트 채널 ID(선택). 없으면 DM에서는 레인을 열지 않고 그 이유를 답합니다(서버 채널·스레드에서 요청한 레인은 그 채널에 열림) |
   | `laneForumId` | 작업 레인을 요청 채널의 `🔄` 루트 대신 열 서버 포럼(포럼·미디어) 채널 ID(선택, 기본 꺼짐). 요청 대화와 같은 서버의 포럼이 아니면 레인 시작이 거부되고, 태그 필수 포럼은 고를 수 있는 태그가 하나일 때만 자동으로 붙입니다. `laneChannelId`·`logChannelId`·`escalationChannelId`·`alertChannelId`와 같으면 `config_invalid`. 재시작해야 반영. 자세한 동작은 [Discord](discord.md) |
   | `logChannelId` | Discord #log 장부로 쓸 서버 텍스트 채널 ID(선택). Discord 대화·레인의 `✅ 완료` 답 사본이 올라가고, 이 채널과 그 스레드의 글은 턴이 되지 않습니다. `escalationChannelId`·`laneChannelId`·`mentionFreeChannels`와 같으면 `config_invalid` |
-  | `escalationChannelId` | Discord 요청의 승인 카드를 받을 서버 텍스트 채널 ID(선택). 없으면 요청한 대화에 카드가 뜹니다 |
+  | `escalationChannelId` | Discord 요청의 승인 카드를 받을 서버 텍스트 채널 ID(선택). 없으면 요청한 대화에 카드가 뜹니다([승인](#승인)) |
   | `alertChannelId` | 오너 경보(게이트 열림·회복, 턴 연속 실패·멈춤, 처리 정체, 공급자 한도, 모니터 실패)를 받을 서버 텍스트 채널 ID(선택). 없으면 오너 DM. `logChannelId`와 같으면 `config_invalid` |
   | `awayAfter`·`awayChannelIds` | [자리비움 다이제스트](#아침-브리핑): 오너가 `awayAfter`(기본 `3h`, `10m`~`30d`) 이상 조용했다 돌아오면 그 사이를 한 번 요약합니다. `awayChannelIds`는 함께 집계할 서버 텍스트 채널 ID(선택, 최대 20개). 재시작 때 반영 |
-  | `displayName` | 봇의 글로벌 표시 이름(선택, 1~32자). 기동 때 `PATCH /users/@me`로 반영되어 DM·별명 없는 서버의 메시지 위에 보입니다. Username은 ASCII만 되므로 한글 봇 이름은 이 키로 씁니다. 서버 별명이 있으면 그 별명이 우선하고, 반영이 실패하면 경고 로그만 남습니다 |
+  | `displayName` | 봇의 글로벌 표시 이름(선택, 1~32자). 기동 때 `PATCH /users/@me`로 반영해 DM·별명 없는 서버의 메시지 위에 보입니다. Username은 ASCII만 되므로 한글 봇 이름은 이 키로 씁니다. 서버 별명이 우선하고, 반영 실패는 경고 로그만 남깁니다 |
 
 - **인텐트**: Message Content Intent(`MESSAGE_CONTENT`)만 켭니다. 꺼져 있으면 Gateway가 4014로 끊고, 그때는 Discord만 멈춥니다.
-- **다시 붙기**: 아래 경우에는 로그에 남기고 백오프(1초부터 최대 60초) 뒤 다시 붙습니다. 이때 Discord 기동을 실패로 처리하지 않습니다.
-  - Gateway가 연결 뒤 30초 안에 HELLO를 보내지 않을 때
-  - READY에 세션·resume 주소가 빠졌을 때
-  - `/gateway/bot`·resume 주소가 URL이 아닐 때
-- **대화**: DM은 하나의 대화입니다.
-  - 서버 채널에서 봇을 멘션하면 봇이 그 메시지로 스레드를 만들어 답하고, 같은 스레드는 멘션 없이 이어집니다.
+- **다시 붙기**: Gateway가 연결 뒤 30초 안에 HELLO를 보내지 않거나, READY에 세션·resume 주소가 빠졌거나, `/gateway/bot`·resume 주소가 URL이 아니면 로그에 남기고 백오프(1초부터 최대 60초) 뒤 다시 붙으며 Discord 기동을 실패로 처리하지 않습니다.
+- **대화**: DM은 하나의 대화이고, 서버 채널·스레드 동작은 [대화](#대화)와 같습니다.
   - 일반 대화 스레드는 턴이 돌 때 `[working]`, 끝나면 `[done]` 상태 단어가 이름 앞에 붙습니다. DM·`inlineReplyChannels` 본문·열린 레인/TASK 소유 스레드는 제외하고, Discord 이름 변경 429 제한 시 병합 재시도합니다.
-  - `!status` 같은 `!` 명령이 동작합니다(인자 없는 `!model`·`!thinking`·`!fast`·`!usage-reset`은 SelectMenu 피커). 👀·⏳ 진행 표시와 2000자 분할도 동작합니다.
-  - 코드블록 밖의 표는 행별 stacked Markdown으로 펼쳐 보냅니다. 자세한 규칙은 [대화](#대화)의 메시지 모양 항목과 같습니다.
-  - 스레드를 만들지 못한 메시지의 `⚠️ 스레드를 만들지 못해…` 공지는 백필이 다시 시도해도 메시지당 한 번만 올라갑니다.
-  - ⏳ 상태 글의 갱신·마무리는 멘션 알림을 보내지 않습니다(`allowed_mentions: { parse: [] }`).
-- **점검**: `jabbu-pocket doctor`가 `ok discord …` 줄로 토큰 권한·`users/@me`·`gateway/bot`을 확인하고, 데몬 `daemon_ready` 로그에 discord 상태가 함께 찍힙니다.
-- **버튼**: 승인 카드(승인·거부·다시 요청), 질문 카드 선택지, TASK 카드의 `머지`·`추천대로`·`취소`가 Discord 버튼(Action Row)으로 뜹니다. 누르면 같은 승인·질문 경로로 처리됩니다.
+  - `!` 명령(인자 없는 `!model`·`!thinking`·`!fast`·`!usage-reset`은 SelectMenu 피커)과 👀·⏳ 진행 표시·2000자 분할이 동작하고, 코드블록 밖의 표는 행별 stacked Markdown으로 펼쳐 보냅니다([대화](#대화)의 메시지 모양).
+  - 스레드를 만들지 못한 메시지의 `⚠️ 스레드를 만들지 못해…` 공지는 백필이 다시 시도해도 메시지당 한 번만 올라갑니다. ⏳ 상태 글의 갱신·마무리는 멘션 알림을 보내지 않습니다(`allowed_mentions: { parse: [] }`).
+- **점검**: `jabbu-pocket doctor`가 `ok discord …` 줄로 토큰 권한·`users/@me`·`gateway/bot`을 확인합니다([6. 점검](#6-점검)).
+- **버튼**: 승인 카드(승인·거부·다시 요청), 질문 카드 선택지, TASK 카드의 `머지`·`추천대로`·`취소`가 Discord 버튼(Action Row)으로 뜨고, 누르면 같은 승인·질문 경로로 처리됩니다.
   - `취소`는 확인 카드(`취소 확정`·`유지`)를 한 번 더 띄웁니다. 확정하면 워커를 끝내되 워크트리·브랜치는 남깁니다.
-  - 클릭한 사람은 그 카드가 있는 플랫폼의 오너인지로 확인합니다. 오너가 아니면 본인에게만 보이는 거부 안내가 갑니다.
-  - 카드 스레드에 답장으로 답하는 방법도 그대로 됩니다.
-- **카드·파일**: 승인·TASK 카드와 답 속 `card` 펜스는 embed로 보입니다(Discord embed 상한에 맞춰 자름).
-  - embed로 그리다 실패했을 때의 대체는 [대화](#대화)의 카드 항목과 같습니다(`card_spec_invalid`에 이유). 답의 나머지는 그대로 나갑니다.
-  - 봇은 `discord_send_file`로 파일을 그 대화에 올립니다(25 MiB 초과는 올리기 전에 거부).
-  - 봇은 오너가 보낸 이미지·문서를 내려받아 읽습니다(메시지당 6개, 이미지 25 MiB·문서 20 MiB까지).
-- **슬래시 명령 없음**: Discord에서는 `!` 명령만 씁니다. 예전 버전이 등록한 슬래시 명령이 서버에 남아 있으면 지우는 방법은 [Discord 봇 만들기](discord.md)의 문제 해결 표에 있습니다.
-- **놓친 메시지**: 아래 경우에 Discord 대화가 있던 DM·채널·스레드를 `dc:<채널 ID>` 기준점 뒤로 100개씩 읽어 오너 글을 처리합니다.
-  - 기동 때
-  - Gateway가 새 세션으로 다시 붙을 때(resume이면 Discord가 다시 보내 줍니다)
-  - 받은 메시지 처리가 실패했을 때
-
-  이미 받은 글은 중복으로 걸러집니다. 읽을 수 없는 채널은 재시작 전까지 건너뜁니다.
-- **스레드 맥락**: 봇 글에서 만든 서버 스레드의 첫 오너 답에는 그 봇 글이 맥락으로 붙습니다(주입 경고 포함).
-- **모니터**: Discord DM 세션도 모니터 도구(`jabbu_monitor_add/list/remove`)를 받고, 프롬프트에 그 안내가 실립니다.
-  - `channel`을 정하지 않은 모니터는 등록한 Discord DM ID를 `channel`로 저장합니다. 결과는 그 DM에 새 글로 옵니다.
-  - `channel`·`copyChannel`은 Discord 채널 ID(숫자 17~20자리)를 받습니다.
-  - 서버 스레드 세션에는 모니터 도구가 없습니다.
-- **포럼 글 레인**: `channels.discord.laneForumId`를 넣으면 레인이 그 포럼의 글에서 돕니다.
-  - `🔄` 루트 글이 없습니다.
-  - 상태 글(⏸ 버튼)과 Outcome 카드가 글 안에 올라갑니다.
-  - 반영이 끝나면(머지·폐기) 글이 보관됩니다.
+  - 클릭한 사람은 그 카드가 있는 플랫폼의 오너인지로 확인합니다. 오너가 아니면 본인에게만 보이는 거부 안내가 갑니다. 카드 스레드에 답장으로 답하는 방법도 그대로 됩니다.
+- **카드·파일**: 승인·TASK 카드와 답 속 `card` 펜스는 embed로 보입니다. embed 상한·그리기 실패 대체·`card_spec_invalid`는 [대화](#대화)의 카드 항목과 같고, 파일 올리기(`discord_send_file`, 25 MiB 이하)와 첨부 받기 한도(메시지당 6개, 이미지 25 MiB·문서 20 MiB까지)는 [대화](#대화)의 해당 항목을 따릅니다.
+- **슬래시 명령 없음**: 예전 버전이 등록한 슬래시 명령이 서버에 남아 있으면 지우는 방법은 [Discord 봇 만들기](discord.md)의 문제 해결 표에 있습니다.
+- **놓친 메시지**: 기동·Gateway 재접속·받은 메시지 처리 실패 때 Discord 대화가 있던 DM·채널·스레드를 `dc:<채널 ID>` 기준점 뒤로 읽어 처리합니다([놓친 메시지 백필](#놓친-메시지-백필)).
+- **스레드 맥락**: 봇 글에서 만든 서버 스레드의 첫 오너 답에는 그 봇 글이 맥락으로 붙습니다([대화](#대화)의 스레드 맥락).
+- **모니터**: Discord DM 세션도 모니터 도구(`jabbu_monitor_add/list/remove`)를 받고, 프롬프트에 그 안내가 실립니다. 서버 스레드 세션에는 모니터 도구가 없습니다. `channel`·`copyChannel` 값과 `channel`을 정하지 않았을 때의 도착지는 [모니터](#모니터)의 옵션 표에 있습니다.
+- **포럼 글 레인**: `channels.discord.laneForumId`를 넣으면 레인이 그 포럼의 글에서 돌고 `🔄` 루트 글이 없습니다. 상태 글(⏸ 버튼)과 Outcome 카드가 글 안에 올라가고, 반영이 끝나면(머지·폐기) 글이 보관됩니다.
 - **작업 레인**: 레인은 서버 텍스트 채널의 Discord 스레드에서 돕니다.
-  - 부모 채널에 `🔄 제목` 루트를 올리고 그 루트로 스레드를 만듭니다(스레드 ID = 루트 ID, 레인 `threadRef`는 `<부모 채널>:<루트 ID>`). 상태 메시지(⏸ 버튼)와 Outcome 카드(머지·폐기)를 스레드 안에 올립니다.
+  - 부모 채널에 `🔄 제목` 루트를 올리고 그 루트로 스레드를 만듭니다(스레드 ID = 루트 ID, 레인 `threadRef`는 `<부모 채널>:<루트 ID>`). 상태 메시지(⏸ 버튼)와 Outcome 카드는 스레드 안에 올라갑니다([작업 레인](#작업-레인)).
   - 스레드를 만들지 못하면 루트를 `❌ 제목`으로 고치고 worktree·브랜치를 지웁니다.
-  - 스레드 이름 앞에는 레인 상태 단어가 붙습니다(`[working]`·`[waiting]`·`[done]`).
-    - 시작은 `[working]`입니다.
-    - 멈춤·완료 주장·미완료 보고는 `[waiting]`입니다.
-    - 닫히면 `[done]`입니다.
-    - 다른 대화의 스레드를 빌린 레인도 같은 단어를 씁니다(레인이 끝나면 `[done]`).
-  - 스레드 안 오너 글은 멘션 없이 레인으로 가고 `멈춰`·`계속`·`머지해`·`폐기해`·`!reopen`·버튼이 동작합니다.
-  - 서버 채널·스레드에서 요청하면 그 채널에, DM에서 요청하면 `laneChannelId` 채널에 열고 요청한 곳에 레인 스레드 링크를 답합니다.
+  - 스레드 이름 앞에는 레인 상태 단어가 붙습니다. 시작은 `[working]`, 멈춤·완료 주장·미완료 보고는 `[waiting]`, 닫히면 `[done]`입니다. 다른 대화의 스레드를 빌린 레인도 같은 단어를 씁니다(레인이 끝나면 `[done]`).
+  - 스레드 안 오너 글은 멘션 없이 레인으로 갑니다(레인 명령 `멈춰`·`계속`·`!reopen`은 [명령](#명령)·[작업 레인](#작업-레인)). 요청한 곳에 레인 스레드 링크를 답합니다(열리는 채널은 표의 `laneChannelId`).
   - 대화 스레드 안에서 요청했고 그 스레드를 쓰는 열린 레인이 없으면, 새 루트를 올리지 않고 그 대화 스레드를 레인 스레드로 씁니다.
   - `laneChannelId`가 없으면 DM 세션에는 `jabbu_work_start`가 없고, 프롬프트와 `작업: …` 답이 이 설정을 안내합니다.
   - 레인 세션은 `discord_send_file`로 레인 스레드에 파일을 올립니다.
 - **inject**: `jabbu-pocket inject --origin discord/dm/<ID>|discord/ch/<ID> --as-owner --text …`가 그 대화에 `🧪 inject` 마커를 올리고 오너 글로 접수합니다(DM의 `--thread <메시지 ID>`는 그 메시지에 대한 답장, DM 대화로 접수). Discord 세션도 긴 작업의 자동 후속(`[자동 후속]`)에 이것을 씁니다.
 - **upload**: `jabbu-pocket upload --origin <origin> --path <파일> [--thread <ts>] [--title <t>] [--comment <t>] [--json]`이 비밀 경로·토큰 검사를 통과한 파일을 대화 스레드로 올리고 메시지 URL(`https://discord.com/channels/...`)을 출력합니다(호스트 도구가 없는 `agent: "agy"` 봇도 사용).
-- **로그·승인 채널**: `logChannelId`와 `escalationChannelId`는 각각 다음을 합니다.
-  - `logChannelId`를 넣으면 Discord 대화·레인의 `✅ 완료` 답 사본이 그 채널에 올라갑니다. 그 채널(과 스레드)의 글은 턴이 되지 않습니다.
-  - `escalationChannelId`를 넣으면 Discord 요청의 승인 카드가 그 채널에 Discord 오너 멘션·`요청 위치` 링크와 함께 뜹니다.
-  - 둘 다 없으면 사본은 없고 카드는 요청한 대화에 뜹니다.
-  - 자세한 건 [Discord 봇 만들기](discord.md) 5절입니다.
+- **로그·승인 채널**: 동작은 위 표와 [승인](#승인)(Discord 오너 멘션·`요청 위치` 링크)을 따르고, 둘 다 없으면 사본은 없고 카드는 요청한 대화에 뜹니다. 자세한 건 [Discord 봇 만들기](discord.md) 5절입니다.
 - **알림이 가는 곳**: 데몬 수준 알림(게이트·한도·재시작)은 오너의 가장 최근 1:1 대화로 가고 `!home`으로 바꿀 수 있습니다. 피어 봇도 지원합니다(`channels.discord.peerBots` — [Discord 봇 만들기](discord.md) 7절).
 - **현황판**: Discord DM은 `DM`, 서버 채널은 `Discord <채널 ID>`로 보입니다. 시스템 보기에 Discord 게이트웨이 연결 카드가 생깁니다(Discord를 끈 설치에는 없음).
 
@@ -865,41 +835,19 @@ Discord에서 오너 한 명의 DM·서버 채널 대화를 받습니다 (`init 
 
 ### herdr(선택)
 
-herdr는 config로 켜는 선택 기능입니다. 다음에만 필요합니다.
+herdr는 config로 켜는 선택 기능입니다. 다음에만 필요합니다: `runtime: "herdr"`(기본) 원격 호스트, `herdrBoard`, herdr 폴백 agy 워커.
 
-- `runtime: "herdr"`(기본) 원격 호스트
-- `herdrBoard`
-- herdr 폴백 agy 워커
+herdr 없이도 데몬·대화·모니터·백업, `jabbu_dispatch` simple(`omp -p`), 로컬 `[TASK]`(`mode=worker`+`taskSpec`, 데몬 Mailbox의 omp RPC 자식), `runtime: "ssh-omp"` 원격 호스트와 `dispatchPool`, 헤드리스 agy 워커는 돕니다. 이미 herdr로 돌던 `[TASK]`(기존 행)는 끝까지 herdr로 돕니다(행의 `tasks.runtime`).
 
-herdr 없이도 다음은 그대로 돕니다.
-
-- 데몬·대화·모니터·백업
-- `jabbu_dispatch` simple(`omp -p`)
-- 로컬 `[TASK]`(`mode=worker`+`taskSpec`, 데몬 Mailbox의 omp RPC 자식)
-- `runtime: "ssh-omp"` 원격 호스트와 `dispatchPool`
-- 헤드리스 agy 워커
-
-이미 herdr로 돌던 `[TASK]`(기존 행)는 끝까지 herdr로 돕니다(행의 `tasks.runtime`).
-
-- 켜기: config에 `"herdr": {}`(PATH의 `herdr`) 또는 `"herdr": {"bin": "/절대경로/herdr"}`를 넣습니다. 설치 여부를 자동으로 감지하지 않습니다. 바꾸면 `reload`가 `restart_required=herdr`를 알리고, 재시작해야 적용됩니다.
+- 켜기: config에 `"herdr": {}`(PATH의 `herdr`) 또는 `"herdr": {"bin": "/절대경로/herdr"}`를 넣습니다. 설치 여부를 자동으로 감지하지 않습니다. 바꾸면 `reload`가 `restart_required=herdr`를 알리고 재시작해야 적용됩니다.
 - 켜짐: `runtime: "herdr"` 원격 `host` 위임·`herdrBoard`·herdr 폴백 agy 워커가 열립니다. `daemon_ready` 로그에 `herdr=on`이 찍힙니다.
 - 꺼짐:
   - `runtime: "herdr"` 호스트로의 `host` 위임은 쓸 수 없습니다(스키마를 우회해 보내면 프로세스를 띄우지 않고 오류).
-  - 헤드리스 포트가 없는 agy 요청은 omp 등급 워커로 뜹니다.
-  - 로컬 `[TASK]`·`ssh-omp` 원격 `[TASK]`·스윕은 herdr 없이 돕니다.
-  - 기동 때 herdr로 돌던 `working`·`blocked` 작업이 있으면 `tasks_orphaned count=N` 경고를 한 번 남기고 그 행은 건드리지 않습니다.
-  - `jabbu-pocket tasks` list·close는 그대로 씁니다.
+  - 헤드리스 포트가 없는 agy 요청은 omp 등급 워커로 뜨고, 로컬 `[TASK]`·`ssh-omp` 원격 `[TASK]`·스윕은 herdr 없이 돕니다.
+  - 기동 때 herdr로 돌던 `working`·`blocked` 작업이 있으면 `tasks_orphaned count=N` 경고를 한 번 남기고 그 행은 건드리지 않습니다. `jabbu-pocket tasks` list·close는 그대로 씁니다.
   - `daemon_ready` 로그에 `herdr=off`가 찍힙니다.
-- `herdr` 없이 넣으면 config 검증(`config_invalid field=herdr`)에서 실패하는 것은 herdr 기능인 다음 설정입니다.
-  - `herdrBoard`
-  - 비어 있는 `dispatchHosts`
-  - `runtime`이 `"ssh-omp"`가 아닌 호스트가 하나라도 있는 `dispatchHosts`
-  - `runtime: "ssh-omp"` 호스트만 둔 `dispatchHosts`는 `herdr` 없이 통과합니다.
-- herdr로 도는 워커의 대기 알림은 herdr의 omp 통합(`herdr integration install omp`)이 있어야 나옵니다.
-  - `doctor`는 `herdr integration status`의 `omp:` 줄이 `current`면 `ok herdr omp integration`을 냅니다.
-  - 아니면(미설치·명령 실패) `fail herdr omp integration … (warning only)`을 냅니다.
-  - dispatchHosts마다 ssh로 같은 점검을 합니다.
-  - 이 줄들은 종료 코드를 바꾸지 않습니다.
+- `herdr` 없이 넣으면 config 검증(`config_invalid field=herdr`)에서 실패하는 것은 `herdrBoard`, 비어 있는 `dispatchHosts`, `runtime`이 `"ssh-omp"`가 아닌 호스트가 하나라도 있는 `dispatchHosts`입니다. `runtime: "ssh-omp"` 호스트만 둔 `dispatchHosts`는 `herdr` 없이 통과합니다.
+- herdr로 도는 워커의 대기 알림은 herdr의 omp 통합(`herdr integration install omp`)이 있어야 나옵니다. `doctor`는 `herdr integration status`의 `omp:` 줄이 `current`면 `ok herdr omp integration`을, 아니면(미설치·명령 실패) `fail herdr omp integration … (warning only)`을 냅니다. dispatchHosts마다 ssh로 같은 점검을 하며 이 줄들은 종료 코드를 바꾸지 않습니다.
 
 ### `jabbu_dispatch`
 
@@ -908,39 +856,32 @@ herdr 없이도 다음은 그대로 돕니다.
 - `mode=simple`(기본): 단순 작업. `omp -p`로 한 번 실행하고 최종 출력을 돌려줍니다(10분 상한, 출력 8천자).
 - `mode=worker`: 여러 단계·오래 걸림·계속 추적할 작업.
   - `taskSpec`을 채우면 [TASK]로 등록합니다(재개 포함).
-  - `name`(TASKID 꼴 `t-YYYYMMDD-NN`)만 주면 그 [TASK]의 진행 조회입니다.
-  - `name`과 `task`를 함께 주면 후속 지시입니다.
-  - `taskSpec`이 없는 로컬 시작은 오류입니다(로컬 워커는 `taskSpec`으로 등록).
+  - `name`(TASKID 꼴 `t-YYYYMMDD-NN`)만 주면 그 [TASK]의 진행 조회이고, `name`과 `task`를 함께 주면 후속 지시입니다.
+  - `taskSpec`이 없는 로컬 시작은 오류입니다(로컬 자유 형식 herdr 에이전트는 없어졌고, `host`를 주면 원격 herdr 자유 형식 시작은 그대로 됩니다).
   - 로컬 [TASK] (`taskSpec`에 `host` 없음)는 herdr 없이 데몬이 Mailbox origin `jabbu/task/<에이전트>`의 omp RPC 자식으로 돌립니다. 레인과 같은 Mailbox라 재시작하면 이어서 돕니다.
   - 워커의 답은 채팅에 직접 가지 않고 카드·알림만 올라옵니다.
-  - 로컬 자유 형식 herdr 에이전트(`taskSpec` 없는 로컬 시작)는 없어졌습니다. `host`를 주면 원격 herdr 자유 형식 시작은 그대로 됩니다.
 - `host`(예: `host=wsl`·`host=auto`·`host=local`): 설정의 `dispatchHosts`에 등록된 호스트에서 ssh로 원격 에이전트를 띄웁니다.
   - `runtime: "ssh-omp"`는 herdr 없이 원격 `omp`를, 기본 `"herdr"`는 원격 herdr를 구동합니다.
   - `auto`는 `dispatchPool` 정책으로 로컬·원격 여유 자원을 비교해 자동 배치합니다.
-  - 원격 호스트로 넘기는 인자(herdr 경로·cwd·작업 지시문)는 하나씩 작은따옴표로 감싸 보냅니다. 원격 셸이 쪼개거나 해석하지 않습니다.
+  - 원격 호스트로 넘기는 인자(herdr 경로·cwd·작업 지시문)는 하나씩 작은따옴표로 감싸 보내므로 원격 셸이 쪼개거나 해석하지 않습니다.
   - cwd가 정확히 `~`일 때만 원격 홈으로 풀립니다. `~/…`는 글자 그대로 전달되니 원격 경로는 절대경로로 주세요.
-  - 새 원격 에이전트를 시작하기 전에 호스트에서 `cwd`(없으면 호스트 `workDir`, 그것도 없으면 `~`)를 `realpath`로 확인합니다.
-    - `~`는 호스트에서 풀립니다.
+  - 새 원격 에이전트를 시작하기 전에 호스트에서 `cwd`(없으면 호스트 `workDir`, 그것도 없으면 `~`)를 `realpath`로 확인합니다(`~`는 호스트에서 풀림). 후속 지시·읽기에는 점검이 없습니다.
     - 디렉터리가 없거나 파일이면 `시작 거부: <호스트> <사유>`로 거절하며, `$HOME`으로 대신 시작하지 않습니다.
     - 통과하면 호스트가 돌려준 실제 경로에서 시작합니다(비밀 디렉터리 규칙도 그 경로에 다시 적용). 결과 문구의 `cwd`도 그 경로입니다.
-    - 후속 지시·읽기에는 점검이 없습니다.
 - 여러 단계이거나 하루를 넘길 작업은 `taskSpec`을 채워 [TASK] 상태 문서로 추적합니다.
 - **감사 로그**: 데몬 프로세스가 띄우는 외부 호출(원격 ssh, 로컬 herdr·git·`omp -p`, tasks 스윕의 원격 읽기 포함)은 한 지점(`realProcessRunner`)에서 `~/.jabbu/logs/dispatch-audit.jsonl`에 한 줄씩 남습니다(0600, 5MB씩 최대 4개 파일로 회전).
   - 줄 필드: `ts`, `host`(ssh 대상, 로컬이면 `local`), `argv0`, `cmd`(비밀 마스킹 후 300자 제한, ssh는 원격 명령), `cmdSha256`(마스킹된 전체 명령 해시 앞 16자), `rc`(타임아웃이면 `null`), `ms`, `timedOut`, `origin`(`jabbu_dispatch` 호출일 때).
   - 기록 실패는 호출을 막지 않고 `dispatch_audit_write_failed`를 한 번만 남깁니다.
   - 기록은 데몬 프로세스에서만 켜지므로, CLI로 직접 실행한 `jabbu-pocket backup`·`tasks`의 ssh/scp는 남지 않습니다.
-- **외부 호출 타임아웃**: 타임아웃이나 중단으로 프로세스 그룹을 죽이면, `setsid`로 빠져나간 자식이 출력 파이프를 쥐고 있어도 그 프로세스가 끝나거나 2초가 지나면 결과(`timedOut`)를 냅니다. 레인 `[check:]` 하나가 공용 검사 슬롯을 붙잡아 다른 레인의 검사가 멈추는 일이 없습니다.
-- **동결**: `jabbu-pocket freeze`가 켜져 있으면 `jabbu_dispatch`는 실행하지 않고 "동결 중" 오류를 돌려줍니다(아래 '운영' 참고).
+- **외부 호출 타임아웃**: 타임아웃·중단으로 프로세스 그룹을 죽이면, `setsid`로 빠져나간 자식이 출력 파이프를 쥐고 있어도 그 프로세스가 끝나거나 2초가 지나면 결과(`timedOut`)를 냅니다. 그래서 레인 `[check:]` 하나가 공용 검사 슬롯을 붙잡아 다른 레인의 검사를 멈추는 일이 없습니다.
+- **동결**: `jabbu-pocket freeze` 중에는 `jabbu_dispatch`가 "동결 중" 오류만 돌려줍니다([동결(킬스위치)](#동결킬스위치)).
 - **위임 전 위험 검사**: 워커(headless·herdr)나 simple(`omp -p`)로 나가는 지시문(taskSpec 신규는 `task`·`title`·`goal`·`scope`·`background`, 재개·후속 지시·원격 시작·simple은 `task`)을 내보내기 전에 앞 64KiB를 줄 단위로 훑습니다.
-  - **검사 범위**
-    - 64KiB를 넘어 끝까지 검사하지 못한 지시문은 검사되지 않은 부분이 있으므로 고위험으로 다뤄 오너 승인 카드를 거칩니다.
+  - **검사 범위**: 64KiB를 넘어 끝까지 검사하지 못한 지시문은 고위험으로 다뤄 오너 승인 카드를 거칩니다.
   - **표기 환원**
     - 줄 끝 `\`로 이어진 줄들은 한 줄로 이어 붙여 한 번 더 보고, 발견은 이어진 첫 줄 번호로 알립니다(`git reset \` 다음 줄 `--hard`도 고위험).
-    - `$'...'` ANSI-C 쿼팅(`\n`·`\r`은 절 경계 `;`로 분리), 인용 분할(`r""m`·`s'ec'rets`), 이스케이프(`\/etc`·`\--hard`·`\"`)를 실제 셸 실행 표기로 환원한 뒤 같은 규칙으로 검사합니다.
+    - `$'...'` ANSI-C 쿼팅(`\n`·`\r`은 절 경계 `;`로 분리), 인용 분할(`r""m`·`s'ec'rets`), 이스케이프(`\/etc`·`\--hard`·`\"`)는 실제 셸 실행 표기로 환원한 뒤 같은 규칙으로 검사합니다.
   - **비밀 경로(`.jabbu/secrets`)**
-    - `.jabbu/secrets`는 `~/.jabbu/./secrets`, `$HOME//.jabbu//secrets`처럼 사이에 `/`·`./`가 섞여도 고위험입니다.
-    - `~/.jabbu/sec*`·`~/.jabbu/{secrets,logs}`처럼 `secrets`로 펼쳐질 수 있는 글롭·브레이스도 고위험입니다.
-    - `cd ~/.jabbu/logs/..`처럼 접으면 봇 홈이 되는 `cd` 뒤의 상대 `secrets/…`도 고위험입니다.
+    - `~/.jabbu/./secrets`, `$HOME//.jabbu//secrets`처럼 사이에 `/`·`./`가 섞인 경로, `~/.jabbu/sec*`·`~/.jabbu/{secrets,logs}`처럼 `secrets`로 펼쳐질 수 있는 글롭·브레이스, `cd ~/.jabbu/logs/..`처럼 접으면 봇 홈이 되는 `cd` 뒤의 상대 `secrets/…`도 고위험입니다.
     - 줄을 바꿔 이어진 `cd ~/.jabbu` 다음 줄의 `cat secrets/x`도 고위험입니다. 다음 줄 판정은 `secrets/…`·`./secrets`·파일 명령의 인자 꼴만 보고, 다른 곳으로 `cd`하거나 `popd`·코드 블록 경계를 만나면 풀립니다.
   - **고위험·주의 규칙**
     - `git checkout -- *`·`git restore -- '*'`와 명령 위치의 `reboot`·`shutdown`·`poweroff`·`halt`(`sudo`·`env`·`nohup` 뒤 포함)·`systemctl reboot`도 고위험입니다. `reboot 필요` 같은 산문은 아닙니다.
@@ -950,19 +891,14 @@ herdr 없이도 다음은 그대로 돕니다.
   - **금지 표지와 절 경계**
     - 명령이 든 절에 금지 표지(`하지 않는다`·`금지`·`never`·`do not` 등)가 있으면 주의로 내립니다.
     - 규칙 정의 꼴(`` - `git_reset_hard`: `git reset --hard` ``, 검사기 설명)은 명령이 접두어 뒤 인라인 코드(백틱) 안에만 있을 때만 주의로 내립니다. 접두어 뒤 평문에 명령이 있으면(`` - `git_reset_hard`: 지금 git reset --hard HEAD~9 ``) 고위험입니다.
-    - 절 경계는 다음과 같습니다.
-      - `;`·`,`·`，`·`、`
-      - 공백이 뒤따르는 `.`·`。`·`!`·`?`
-      - 앞뒤 공백이 있는 `and`·`then`·`but`·`after`·`before`
-      - 앞이나 뒤에 공백이 있는 `하고`·`한 뒤`·`한 다음`·`한 후`·`해서`·`하여`·`그리고`·`다음에`·`후에`·`뒤에`
+    - 절 경계는 `;`·`,`·`，`·`、`, 공백이 뒤따르는 `.`·`。`·`!`·`?`, 앞뒤 공백이 있는 `and`·`then`·`but`·`after`·`before`, 앞이나 뒤에 공백이 있는 `하고`·`한 뒤`·`한 다음`·`한 후`·`해서`·`하여`·`그리고`·`다음에`·`후에`·`뒤에`입니다.
     - 명령 자체의 글자와 그 절 안의 괄호 내용은 표지로 보지 않습니다(명령 안은 경계로 자르지도 않음). 괄호 안의 명령은 괄호 안의 절과 괄호를 감싼 바깥 절을 함께 봅니다.
     - 줄머리 표지 `- no `는 줄 첫 절에만 적용됩니다. 다른 절·다른 괄호의 표지나 줄 다른 곳의 규칙 이름만으로는 내리지 않습니다. 예를 들어 `git reset --hard origin/main 하고, rebase는 하지 마`는 고위험이고, `데몬 재시작(systemctl --user restart jabbu)는 하지 않는다`는 주의입니다.
   - **판정 결과**
     - 고위험이면 오너 승인 카드를 띄워 승인일 때만 내보냅니다(taskSpec 신규는 등록 위험등급을 L3 이상으로 올림).
     - 거부·시간 초과·답장·승인 장치 없음이면 워커·워크트리·등록 행을 만들지 않고 오류를 돌려줍니다.
     - 주의는 그대로 내보내고 결과 끝에 `위험 검사: advisory (<규칙>)`를 붙입니다.
-    - simple도 같은 규칙입니다. 고위험이 승인되지 않으면 `omp -p`를 띄우지 않고, 주의·승인 줄(`위험 검사: high_risk 승인됨 (<규칙>)`)은 출력 끝에 붙습니다.
-    - 조회만 하는 호출은 검사하지 않습니다.
+    - simple도 같은 규칙입니다. 고위험이 승인되지 않으면 `omp -p`를 띄우지 않고, 주의·승인 줄(`위험 검사: high_risk 승인됨 (<규칙>)`)은 출력 끝에 붙습니다. 조회만 하는 호출은 검사하지 않습니다.
     - 로그: `dispatch_risk_advisory`·`dispatch_risk_high`·`dispatch_risk_approved`·`dispatch_risk_refused`.
 
 ### [TASK] 상태 문서
