@@ -13,6 +13,8 @@ export interface SessionSample {
 	kind: SessionKind;
 	/** 첫 호출의 입력 + 캐시 읽기 + 캐시 쓰기(세션 기록의 실제 값). */
 	firstCallTokens: number;
+	/** 첫 호출에서 캐시로 읽은 토큰(첫 호출 토큰의 일부). */
+	cacheReadTokens: number;
 	cacheRead: boolean;
 	pinnedBytes: number;
 	firstUserBytes: number;
@@ -95,6 +97,7 @@ export function sampleOfRecords(kind: SessionKind, lines: readonly string[], pin
 	return {
 		kind,
 		firstCallTokens: first.total,
+		cacheReadTokens: first.cacheRead,
 		cacheRead: first.cacheRead > 0,
 		pinnedBytes,
 		firstUserBytes,
@@ -135,6 +138,25 @@ export function median(values: readonly number[]): number {
 	return sorted.length % 2 === 1 ? (sorted[mid] ?? 0) : Math.round(((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2);
 }
 
+/** 표본 전체의 캐시 히트율: 첫 호출 토큰 가운데 캐시로 읽은 몫. 잴 토큰이 없으면 `percent`는 `undefined`. */
+export interface CacheHitRate {
+	cacheReadTokens: number;
+	totalTokens: number;
+	/** 0..100, 소수 한 자리까지. */
+	percent: number | undefined;
+}
+
+/** 표본의 첫 호출 토큰을 모두 더해 캐시 히트율을 낸다(세션별 비율의 평균이 아니라 토큰 합의 비율). */
+export function cacheHitRate(samples: readonly SessionSample[]): CacheHitRate {
+	const cacheReadTokens = samples.reduce((all, s) => all + s.cacheReadTokens, 0);
+	const totalTokens = samples.reduce((all, s) => all + s.firstCallTokens, 0);
+	return {
+		cacheReadTokens,
+		totalTokens,
+		percent: totalTokens === 0 ? undefined : Math.round((cacheReadTokens / totalTokens) * 1000) / 10,
+	};
+}
+
 /** 종류별 집계 표(Markdown). 표본이 없으면 "세션 0개" 한 줄이다. */
 export function sessionTable(samples: readonly SessionSample[], days: number): string {
 	if (samples.length === 0) return `운영 세션 기록: 최근 ${days}일에 시작한 세션 0개`;
@@ -147,13 +169,13 @@ export function sessionTable(samples: readonly SessionSample[], days: number): s
 		const pieces = (s: SessionSample): number => Math.round((s.pinnedBytes + s.firstUserBytes + s.customBytes) * ratio);
 		const measured = median(own.map(pieces));
 		return [
-			`| ${kind} | ${own.length} | ${median(calls)} | ${Math.min(...calls)} | ${Math.max(...calls)} | ${own.filter((s) => s.cacheRead).length} | ${median(own.map((s) => s.pinnedBytes))} | ${median(own.map((s) => s.firstUserBytes))} | ${median(own.map((s) => s.customBytes))} | ${measured} | ${median(calls) - measured} |`,
+			`| ${kind} | ${own.length} | ${median(calls)} | ${Math.min(...calls)} | ${Math.max(...calls)} | ${own.filter((s) => s.cacheRead).length} | ${median(own.map((s) => s.pinnedBytes))} | ${median(own.map((s) => s.firstUserBytes))} | ${median(own.map((s) => s.customBytes))} | ${measured} | ${median(calls) - measured} | ${(cacheHitRate(own).percent ?? 0).toFixed(1)} |`,
 		];
 	});
 	return [
 		head,
-		"| 종류 | 세션 | 첫 호출 가운데값 | 최소 | 최대 | 캐시 읽은 세션 | 고정 사본 바이트 | 첫 사용자 글 바이트 | 첫 호출 앞 custom_message 바이트 | 잰 조각의 합(토큰) | 나머지(토큰) |",
-		"|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+		"| 종류 | 세션 | 첫 호출 가운데값 | 최소 | 최대 | 캐시 읽은 세션 | 고정 사본 바이트 | 첫 사용자 글 바이트 | 첫 호출 앞 custom_message 바이트 | 잰 조각의 합(토큰) | 나머지(토큰) | 캐시 히트율(%) |",
+		"|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
 		...rows,
 	].join("\n");
 }

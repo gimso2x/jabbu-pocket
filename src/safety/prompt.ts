@@ -21,6 +21,7 @@ import {
 	hardFloorLines,
 	INLINE,
 	monitorLine,
+	monitorOffsetLine,
 	NO_HOST_TOOLS_LINE,
 	NO_LANE_CHANNEL_LINE,
 	NO_TOOLS_APPROVAL_FLOOR,
@@ -46,13 +47,11 @@ export { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, type PersonaFiles, SOUL_MAX_B
 /** This checkout's CLI entry: the background-resume line names it so a detached job can call `inject` when it ends. */
 export const JABBU_MAIN = join(import.meta.dir, "..", "main.ts");
 /**
- * The bun running this daemon, by absolute path: a `systemd-run --user` unit starts with the manager's PATH, which
- * has no `~/.bun/bin`, so a bare `bun` there exits 127 and the `[자동 후속]` never arrives (2026-11-11 code map).
+ * The bun running this daemon, by absolute path: `systemd-run --user` starts with the manager's PATH, which has no `~/.bun/bin`, so a bare `bun` there exits 127 and `[자동 후속]` never arrives (2026-11-11 code map).
  */
 export const JABBU_BUN = process.execPath;
 /**
- * Bun reads the working directory's `.env` on its own (a daemon started from `$HOME` thus takes `~/.env`) and hands
- * those variables to every child it starts, so each omp would get them a second time on top of its own `~/.env` read.
+ * Bun reads the working directory's `.env` on its own (a daemon started from `$HOME` thus takes `~/.env`) and hands those variables to every child it starts, so each omp would get them a second time on top of its own `~/.env` read.
  * Every command line this file writes for a detached run carries the flag the service units carry.
  */
 export const JABBU_NO_ENV_FILE = "--no-env-file";
@@ -118,7 +117,7 @@ export interface FloorsSurface {
 	/** A Discord owner DM without `channels.discord.laneChannelId`: it has no lane tool and is told why. */
 	noLaneChannel?: boolean;
 	inlineChannel?: boolean; // untouched Discord `inlineReplyChannels` body origin: offers `jabbu_open_thread`
-	/** The bot's zone (`config.timezone`) and its offset now: the persona monitor line tells `at` times in them. */
+	/** The bot's zone (`config.timezone`) and its offset now: the static monitor line names the zone, the dynamic one its offset (I25). */
 	timezone?: { name: string; offset: string };
 	/** The peer bots of the conversation's platform, each with its mention token there (`port.mentionUser`). */
 	peers?: ReadonlyArray<{ name: string; mention: string }>;
@@ -127,10 +126,8 @@ export interface FloorsSurface {
 }
 
 /**
- * The floors of a herdr [TASK] worker (agy has no system-prompt flag; herdr refuses omp's multi-line one): put ahead
- * of its first prompt. It keeps the hard floors and drops what only a conversation session has (the workspace cwd,
- * `jabbu-pocket apply`, answer format, host tools); in their place the worker's own bounds. agy has no session file
- * herdr can name, so a question in prose would reach nobody: it goes to PROGRESS.md as a block instead.
+ * The floors of a herdr [TASK] worker (agy has no system-prompt flag; herdr refuses omp's multi-line one): put ahead of its first prompt. It keeps the hard floors and drops what only a conversation session has (the workspace cwd, `jabbu-pocket apply`, answer format, host tools), and adds the worker's own bounds.
+ * agy has no session file herdr can name, so a question in prose would reach nobody: it goes to PROGRESS.md as a block instead.
  */
 export function buildWorkerFloorsPrompt(
 	secretsDir: string,
@@ -145,7 +142,7 @@ export function buildWorkerFloorsPrompt(
 		heading("## ", "워커 범위", "Worker bounds"),
 		bi(`- 이 워크트리(\`${task.worktree}\`) 밖의 파일은 고치지 않는다.`, `Never modify files outside this worktree.`),
 		bi(
-			"- push·머지·배포, 서비스·데몬 조작(systemctl, jabbu 명령, 재시작)은 하지 않는다. 착지는 오너와 jabbu가 한다.",
+			"- push·머지·배포, 서비스·데몬 조작(systemctl, jabbu 명령, 재시작)은 하지 않는다. 반영은 오너와 jabbu가 한다.",
 			"Never push, merge, deploy or touch services or the jabbu-pocket daemon; landing is done by the owner and jabbu.",
 		),
 		bi(`- 커밋은 \`${task.branch}\` 브랜치에만 한다.`, `Commit only on branch \`${task.branch}\`.`),
@@ -224,12 +221,12 @@ function floorsParts(
 }
 
 /** Floors lines that can change between two spawns of the same origin without a code change. */
-export type FloorsDynamicLine = "inlineChannel" | "noLaneChannel" | "onboarding" | "peerTouched" | "peers";
+export type FloorsDynamicLine = "inlineChannel" | "noLaneChannel" | "onboarding" | "peerTouched" | "peers" | "timezone";
 
 /** One floors line; a runtime-dependent one carries its name so the spawn log can tell it apart. */
 type FloorsLine = string | { dynamic: FloorsDynamicLine; text: string };
 
-/** `buildFloorsPrompt` as lines, its runtime-dependent lines tagged (the bun path, the peer taint, the peer bots, a missing lane channel). */
+/** `buildFloorsPrompt` as lines, its runtime-dependent lines tagged (the bun path, the peer taint, the peer bots, a missing lane channel, the zone offset). */
 function floorsLines(
 	secretsDir: string,
 	originKey: string | undefined,
@@ -256,6 +253,7 @@ function floorsLines(
 	const fileTool = conversation ? sendFileToolName(effectivePlatform ?? "discord") : undefined;
 	const askable = ownerDialogs && originKey !== undefined && (chat || isLaneOrigin(originKey));
 	const discord = effectivePlatform === "discord";
+	const zone = persona && platform === "discord" ? surface.timezone : undefined;
 	// `secretsDir` is `<home>/secrets`: the ledger the lookup line names is this home's, not another install's.
 	const dbPath = join(dirname(secretsDir), "jabbu.db");
 	const resumeLine = originKey === undefined ? undefined : backgroundResumeLine(originKey, process.env, language);
@@ -289,7 +287,8 @@ function floorsLines(
 					),
 				].map(s)
 			: []),
-		...(persona && platform === "discord" ? [s(monitorLine(surface.timezone))] : []),
+		...(persona && platform === "discord" ? [s(monitorLine(zone?.name))] : []),
+		...(zone === undefined ? [] : [{ dynamic: "timezone" as const, text: s(monitorOffsetLine(zone)) }]),
 		...(surface.noLaneChannel === true ? [{ dynamic: "noLaneChannel" as const, text: s(NO_LANE_CHANNEL_LINE) }] : []),
 		...(surface.inlineChannel === true && !peerTouched ? [{ dynamic: "inlineChannel" as const, text: s(INLINE) }] : []),
 		...(peerTouched ? [{ dynamic: "peerTouched" as const, text: s(peerTouchedToolsLine(fileTool)) }] : []),

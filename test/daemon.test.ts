@@ -1125,7 +1125,7 @@ describe("sweep retry for stranded pending rows (dispatch_pending_failed follow-
 });
 
 describe("provider limit notice", () => {
-	test("provider limit: two turns hitting the same limit DM the owner once within 24h", async () => {
+	test("provider limit: a limit that returns after a successful turn DMs the owner again (a turn's success resolves the incident)", async () => {
 		const transport = new WaitingDiscordTransport();
 		const daemon = buildDaemon({
 			channels: [discordBinding(transport)],
@@ -1155,7 +1155,8 @@ describe("provider limit notice", () => {
 		await daemon.pump();
 
 		const notices = transport.posts((text) => text.startsWith("⚠️ 모델 공급자 한도 소진("));
-		expect(notices).toHaveLength(1);
+		// Each turn's success ends the standing provider:limit incident, so the next limit is a fresh one and alerts again.
+		expect(notices).toHaveLength(2);
 		expect(notices[0]?.channelId).toBe(OWNER_DM); // the owner DM
 		expect(notices[0]?.content).toContain(ORIGIN);
 		expect(notices[0]?.content).toContain("Limit Exhausted");

@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { measureFixture } from "../scripts/prompt-size-measure";
 import { appendixSpan, measureOmp, type Probe, splitProbes } from "../scripts/prompt-size-omp";
-import { median, readSessions, sampleOfRecords, sessionTable, startOfFile } from "../scripts/prompt-size-sessions";
+import {
+	cacheHitRate,
+	median,
+	readSessions,
+	sampleOfRecords,
+	sessionTable,
+	startOfFile,
+} from "../scripts/prompt-size-sessions";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -61,6 +68,11 @@ describe("session aggregation", () => {
 		expect(cells.slice(2, 8)).toEqual(["3", "1000", "1000", "1000", "2", "100"]);
 		const measured = Number(cells[10]);
 		expect(Number(cells[11])).toBe(1000 - measured);
+		// The cache hit rate rides at the end: (0 + 600 + 999) of the 3 × 1000 first-call tokens.
+		expect(cells[12]).toBe("53.3");
+		expect(cacheHitRate(discord)).toEqual({ cacheReadTokens: 1599, totalTokens: 3000, percent: 53.3 });
+		expect(cacheHitRate(samples)).toEqual({ cacheReadTokens: 1599, totalTokens: 4000, percent: 40 });
+		expect(cacheHitRate([])).toEqual({ cacheReadTokens: 0, totalTokens: 0, percent: undefined });
 	});
 
 	test("an empty home reports zero sessions", () => {
@@ -92,6 +104,55 @@ describe("session aggregation", () => {
 		expect(sampleOfRecords("모니터", [user("hi"), "not json"], 0)).toBeUndefined();
 		expect(startOfFile("2026-12-06T13-38-23-686Z_x.jsonl")).toBe(Date.UTC(2026, 11, 6, 13, 38, 23, 686));
 		expect(startOfFile("pinned-owner-docs.txt")).toBeUndefined();
+	});
+});
+
+/** 지금 기준 `offsetMs` 시각을 세션 파일 이름 모양으로 만든다(`--home`은 실제 시각으로 거르므로 고정 날짜를 쓰지 않는다). */
+const stampAt = (offsetMs: number): string => new Date(Date.now() + offsetMs).toISOString().replace(/[:.]/g, "-");
+
+describe("--min-cache-rate release gate", () => {
+	const run = (home: string, min: string) =>
+		Bun.spawnSync([process.execPath, "src/dev/prompt-size.ts", "--home", home, "--min-cache-rate", min], {
+			cwd: join(import.meta.dir, ".."),
+			env: { ...process.env },
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+
+	/** 최근 두 세션: 첫 호출 2000 토큰 가운데 캐시 읽기 600 = 30.0%. */
+	const twoRecentSessions = (): string => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-prompt-size-test-"));
+		roots.push(home);
+		writeSession(home, "discord/dm/1", stampAt(-3_600_000), [4, 600, 396]);
+		writeSession(home, "discord/dm/2", stampAt(-1_800_000), [10, 0, 990]);
+		return home;
+	};
+
+	test("it passes at the floor and prints both numbers", () => {
+		const ok = run(twoRecentSessions(), "30");
+		expect(ok.exitCode, ok.stderr.toString()).toBe(0);
+		const out = ok.stdout.toString();
+		expect(out).toContain("캐시 히트율(%)");
+		expect(out).toContain("[prompt-size] 캐시 읽기 600 / 첫 호출 2000 = 30% (하한 30%) 통과");
+	});
+
+	test("it fails below the floor", () => {
+		const low = run(twoRecentSessions(), "30.1");
+		expect(low.exitCode).toBe(1);
+		expect(low.stdout.toString()).toContain("[prompt-size] 캐시 읽기 600 / 첫 호출 2000 = 30% (하한 30.1%) 실패");
+	});
+
+	test("a floor outside 0..100 is a usage error", () => {
+		const home = twoRecentSessions();
+		for (const bad of ["101", "-1", "abc"]) expect(run(home, bad).exitCode, bad).toBe(2);
+	});
+
+	test("a home with no sessions cannot pass the gate", () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-prompt-size-test-"));
+		roots.push(home);
+		const none = run(home, "0");
+		expect(none.exitCode).toBe(1);
+		expect(none.stdout.toString()).toContain("잴 세션 없음");
 	});
 });
 

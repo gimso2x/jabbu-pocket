@@ -11,6 +11,7 @@ import type { OmpSessionDriver, TodoPhase } from "../omp/driver";
 import { frozenMessage } from "../ops/freeze";
 import { processStartedAt, startedAtMatches } from "../proc-start";
 import { redact } from "../redact";
+import type { ApprovalOutcome } from "../safety/approval";
 import type { Store } from "../store/db";
 import type { LaneBoardPost } from "../store/lane-board";
 import type {
@@ -25,6 +26,7 @@ import type {
 	LaneQa,
 	LaneReview,
 } from "../store/lane-meta";
+import { isRetryableReviewFormatFailure } from "../store/lane-meta";
 import type { LaneReservation, LaneRow, LaneStatus } from "../store/lane-rows";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
 import { type TaskChecksRun, taskChecksOf } from "../tasks/checker";
@@ -60,6 +62,7 @@ import {
 	approvalCovers,
 	approvalRecord,
 	askIntegrityCard,
+	askLaneCard,
 	holdUnanswered,
 	integrityRefusalsOf,
 	ownerEventCount,
@@ -235,8 +238,9 @@ export class LaneManager {
 	/** Lanes whose run QA is running: its abort switch and when its run (not the announce after it) has ended.
 	 * A landing, discard or `!reopen` aborts it first. */
 	readonly #qaRunning = new Map<string, { abort: AbortController; ended: Promise<void> }>();
-	/** One review or QA at a time across all lanes (and the [TASK] gate when the daemon shares its slot). */
+	/** The review slot (two at once) and the QA's own (one at a time: a QA clears every copy in `qa-worktrees` when it starts). */
 	readonly #reviewSlot: GateSlot;
+	readonly #qaSlot: GateSlot;
 	/** Lanes whose channel was found unregistered by a draw: the skip is logged once per lane per process. */
 	readonly #unroutableWarned = new Set<string>();
 	/** Origins whose lane worktree is under an operation that forbids turns — a core rebase, or a discard removing it (the two never overlap: both hold `#landing`, and `discard` refuses under it). Their mailbox holds its rows (`isCoreRebasing`). */
@@ -253,6 +257,7 @@ export class LaneManager {
 		this.#deps = deps;
 		this.#max = deps.maxLanes ?? DEFAULT_MAX_LANES;
 		this.#reviewSlot = deps.gateSlot ?? createGateSlot();
+		this.#qaSlot = deps.qaSlot ?? this.#reviewSlot;
 		this.#ops = deps.hostOps ?? createTaskHostOps();
 		const ops = this.#ops;
 		this.#land = deps.land ?? createLaneLander({ removeWorktree: (input) => ops.removeWorktree(input) });
@@ -284,11 +289,11 @@ export class LaneManager {
 			sync: (row, reason) => this.#sync(row, reason),
 			recordFollowups: (lane) => this.#recordFollowups(lane),
 		};
-		// QA copies a stop or crash left behind go at start, in the review slot so no QA starts before they are gone.
+		// QA copies a stop or crash left behind go at start, in the QA slot so no QA starts before they are gone.
 		const qaDir = deps.qaWorktreesDir;
 		if (qaDir !== undefined)
 			this.#spawn("qa-worktrees", async () => {
-				const free = await this.#reviewSlot();
+				const free = await this.#qaSlot();
 				try {
 					await cleanQaWorktrees(qaDir, deps.reviewer?.git, deps.log);
 				} finally {
@@ -1386,7 +1391,7 @@ export class LaneManager {
 		fromTick: boolean,
 		held: string | undefined,
 	): Promise<SettleOutcome> {
-		const { log, approvals } = this.#deps;
+		const { log } = this.#deps;
 		const budgetCut = checks.some((check) => check.detail === JOB_TIMEOUT_DETAIL);
 		const limit = budgetCut ? `작업 제한 ${CHECK_JOB_TIMEOUT_MS / 1000}초` : `${CHECK_TIMEOUT_MS / 1000}초 초과`;
 		const refused = () =>
@@ -1406,19 +1411,17 @@ export class LaneManager {
 				text: `재실행 검사 확인 불가(${limit}): ${ids} — 위반은 없습니다. 코어가 ${CLAIM_GRACE_MS / 60_000}분 뒤 이 검사만 다시 돌립니다(같은 커밋에서 최대 ${INCONCLUSIVE_RUNS_MAX}회).`,
 			};
 		}
-		const channel = parseThreadRef(lane.threadRef)?.channel;
-		let verdict: "approved" | "denied" | "timeout" = "timeout";
-		if (approvals !== undefined && channel !== undefined) {
-			try {
-				verdict = await approvals.request(
-					channel,
-					`레인 ${lane.name} 재실행 검사 확인 불가(${limit} ${INCONCLUSIVE_RUNS_MAX}회) — 승인하면 이 검사 없이 닫습니다.\n${checks
-						.map((check) => `- check ${check.id}: ${check.signal}`)
-						.join("\n")}`,
-				);
-			} catch (error) {
-				log.warn("lane_inconclusive_approval_failed", { lane: lane.name, error: String(error) });
-			}
+		let verdict: ApprovalOutcome | "unasked" = "timeout";
+		try {
+			verdict = await askLaneCard(
+				this.#deps,
+				lane,
+				`레인 ${lane.name} 재실행 검사 확인 불가(${limit} ${INCONCLUSIVE_RUNS_MAX}회) — 승인하면 이 검사 없이 닫습니다.\n${checks
+					.map((check) => `- check ${check.id}: ${check.signal}`)
+					.join("\n")}`,
+			);
+		} catch (error) {
+			log.warn("lane_inconclusive_approval_failed", { lane: lane.name, error: String(error) });
 		}
 		// The owner may have answered (back to working) or the lane claimed again while the card waited.
 		const superseded = this.#claimSuperseded(lane);
@@ -1485,14 +1488,9 @@ export class LaneManager {
 		this.#deps.log.info("lane_closed", { lane: lane.name, sha });
 		const rendered = await this.#sync(closed, "transition");
 		const prefix = held === OWNER_ACCEPTED ? `오너 수락으로 닫았습니다: 커밋 ${sha}.` : `검증 통과: 커밋 ${sha}.`;
-		// The turn that made the claim still delivers its closing report before the child stops; the stop is awaited, so a failed stop comes back as a failure text, not a success claim.
-		let text = `${prefix} 레인 ${lane.name}을 닫았습니다.${lands ? ` ${branch}를 ${baseBranch}에 합치는 일은 코어와 오너가 합니다(스레드의 Outcome 카드).` : ""}`;
-		try {
-			await this.#deps.stopWhenIdle(lane.originKey);
-		} catch (error) {
-			this.#deps.log.error("lane_stop_failed", { lane: lane.name, ...errorFields(error) });
-			text = `레인 ${lane.name}은 닫았지만 자식 에이전트를 멈추지 못했습니다(커밋 ${sha}) — 계속 돌 수 있으니 확인해 주세요.`;
-		}
+		// The child stays up: a landing sent back to work (CI failure, base ahead) usually returns within minutes and
+		// resumes on the same child's warm prompt cache. The idle stop or the landing's worktree cleanup ends it.
+		const text = `${prefix} 레인 ${lane.name}을 닫았습니다.${lands ? ` ${branch}를 ${baseBranch}에 합치는 일은 코어와 오너가 합니다(스레드의 Outcome 카드).` : ""}`;
 		if (lands) this.#spawn(lane.name, () => this.#announce(lane.name));
 		return { text, row: rendered };
 	}
@@ -1545,11 +1543,13 @@ export class LaneManager {
 				// A lane in the confident band is held back by its risk only until its review: judge it at that band's top.
 				const band = confidentBand(lane.meta.risk, policy);
 				const gate = band === undefined ? withoutReceipts : { ...withoutReceipts, maxRisk: band.maxRisk };
-				// Only a lane the review alone holds back is reviewed, and one commit only once (a restart keeps the receipt).
+				// Only a lane the review alone holds back is reviewed, one commit once; a malformed VERDICT line gets one retry.
 				if (
 					review !== undefined &&
 					held.length === 0 &&
-					(lane.meta.review?.sha !== lane.meta.sha || reviewStale !== undefined) &&
+					(lane.meta.review?.sha !== lane.meta.sha ||
+						reviewStale !== undefined ||
+						isRetryableReviewFormatFailure(lane.meta.review, lane.meta.sha)) &&
 					laneLandBlockers(lane, gate, matched, frozen, now, prMode).length === 0
 				) {
 					// Up to 30 minutes: in the background, so the tick that announces never waits for it.
@@ -1683,7 +1683,7 @@ export class LaneManager {
 					detail: `${receipt.confidence === undefined ? label : `${label} ${formatConfidence(receipt.confidence)}`} · ${receipt.model}${staleReason === undefined ? "" : ` · 재검사(${staleReason})`}`,
 					sha: receipt.sha,
 				},
-				{ review: receipt },
+				{ review: { ...receipt, attempts: current?.meta.review?.sha === receipt.sha ? 2 : 1 } },
 			);
 			log.info("lane_reviewed", {
 				lane: name,
@@ -1711,10 +1711,10 @@ export class LaneManager {
 	}
 
 	/**
-	 * Runs the QA of the closed lane's claim commit (in the review slot: one review or QA at a time) and records its
-	 * receipt, then announces the lane again with it. An aborted QA (a landing, a discard, `!reopen`, `stop()`) records
-	 * nothing, and neither does one whose lane was landed or moved to another commit meanwhile: the lane is read again
-	 * right before the write.
+	 * Runs the QA of the closed lane's claim commit (in the QA slot: one QA at a time while reviews keep their own
+	 * wider one) and records its receipt, then announces the lane again with it. An aborted QA (a landing, a discard,
+	 * `!reopen`, `stop()`) records nothing, and neither does one whose lane was landed or moved to another commit
+	 * meanwhile: the lane is read again right before the write.
 	 */
 	async #qa(
 		name: string,
@@ -1727,7 +1727,7 @@ export class LaneManager {
 		let recorded = false;
 		try {
 			let receipt: LaneQa;
-			const slot = this.#reviewSlot();
+			const slot = this.#qaSlot();
 			const free = await untilAborted(slot, abort.signal);
 			if (free === undefined) {
 				// Aborted while waiting: the place in the queue is taken already, so it is given back when it comes.
@@ -1982,9 +1982,8 @@ export class LaneManager {
 		await this.#deps.wikiNotes?.laneDraft(lane);
 		let result: LandResult;
 		try {
-			// An idle child of this lane (it answered a question after closing) still has the worktree as its cwd.
-			await this.#deps.stopWhenIdle(lane.originKey);
 			// A turn may have started while the landing was prepared: the tick retries after it, like the entry check.
+			// An idle child stays up until the worktree goes (`beforeCleanup`): a landing sent back to work reuses it.
 			if (this.#deps.laneBusy?.(lane.originKey) === true) {
 				log.info("lane_land_deferred", { lane: name, by, reason: "lane_turn_running" });
 				return LAND_DEFERRED_TEXT;
@@ -1999,7 +1998,11 @@ export class LaneManager {
 					{ repo, baseBranch, branch, worktree, sha, push },
 					{
 						onMerged: (preSha) => void this.#patchLand(name, { preSha }),
-						beforeCleanup: () => preserveLaneArtifacts(this.#deps, name, worktree),
+						// An idle child of this lane still has the worktree as its cwd.
+						beforeCleanup: async () => {
+							await this.#deps.stopWhenIdle(lane.originKey);
+							await preserveLaneArtifacts(this.#deps, name, worktree);
+						},
 						preserveEvidence: () => preserveLaneArtifacts(this.#deps, name, worktree),
 					},
 				);
@@ -2699,7 +2702,7 @@ export class LaneManager {
 				handled: false,
 				text:
 					reservation.state === "waiting"
-						? `예약 #${id}은 아직 선행이 착지하지 않았습니다.`
+						? `예약 #${id}은 아직 선행이 반영되지 않았습니다.`
 						: `예약 #${id}은 이미 ${STATE_TEXT[reservation.state]} 상태입니다.`,
 			};
 		}
@@ -2711,7 +2714,7 @@ export class LaneManager {
 			store.moveLaneReservation(id, ["ready"], "waiting");
 			return {
 				handled: false,
-				text: `예약 #${id}의 선행 ${reservation.after.join(", ")}이 더는 착지 상태가 아닙니다. 다시 기다립니다.`,
+				text: `예약 #${id}의 선행 ${reservation.after.join(", ")}이 더는 반영 상태가 아닙니다. 다시 기다립니다.`,
 			};
 		}
 		// One click wins: a second one finds the reservation already `started`.

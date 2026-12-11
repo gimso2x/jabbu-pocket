@@ -6,7 +6,6 @@ import { DiscordAdapter } from "./adapter";
 import { discordBackfillTargets } from "./backfill-targets";
 import type { DiscordChannel } from "./channel";
 import { threadMessage } from "./thread-message";
-import { threadTitleFromConfig } from "./thread-title";
 
 /** Pages of a thread read for a whole-thread context (oldest first); a longer thread is cut. */
 const THREAD_CONTEXT_MAX_PAGES = 5;
@@ -54,7 +53,6 @@ export class DiscordBinding implements ChannelBinding {
 			hasFollowups: (threadRef) => store.followups.hasRow(threadRef),
 			onInboundFailure: () => adapter.recover(),
 			startWaitMs: this.#options.startWaitMs,
-			generateThreadTitle: threadTitleFromConfig(deps.config),
 			peerPartWaitMs: this.#options.peerPartWaitMs,
 			onFatal: deps.detach,
 			mediaRoot: join(deps.config.homeDir, "media"),

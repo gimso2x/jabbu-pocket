@@ -11,7 +11,6 @@ import { cardRefs, ExpiryRetryQueue, editCardRef } from "./approval-expire";
 import { deadlineNote, mirrorNote } from "./approval-notes";
 import {
 	type ApprovalDetail,
-	type ApprovalLiveState,
 	type ApprovalOrigin,
 	type CardReplyResult,
 	type ChoiceCard,
@@ -20,18 +19,12 @@ import {
 	type ChoiceResult,
 	type ChoiceSource,
 	DETAIL_SECTIONS,
-	describeApprovalLive,
-	IRREVERSIBLE_CUE,
 	NONE_EXTERNAL,
-	parseWebApprovalAction,
-	REVERSIBLE_ONLY,
-	webAnswerId,
 } from "./choice-types";
 
 export type { ApprovalDetail, ApprovalOrigin, CardReplyResult };
 
 import { OwnerClicks } from "./owner-clicks";
-import { ownerTurnInfo, type WebOwnerTurnInfo } from "./owner-turn-info";
 
 export type ApprovalDecision = "approve" | "deny";
 export type ApprovalOutcome = "approved" | "denied" | "timeout";
@@ -47,13 +40,12 @@ const SUMMARY_LIMIT = 2500;
 const FIELD_LIMIT = 400;
 const CARD_LIMIT = 2900;
 
-/** The filled sections, redacted and cut to `FIELD_LIMIT`; drops reversible-only `rollback` hints and none-ish `external` values so cards never contradict the label. (`취소 가능` counts only as a rollback-context phrase: a pre-run cancel.) */
+/** The filled sections, redacted and cut to `FIELD_LIMIT`; drops none-ish `external` values. */
 function shownDetail(detail: ApprovalDetail | undefined): ApprovalDetail {
 	const shown: ApprovalDetail = {};
 	for (const { key } of DETAIL_SECTIONS) {
 		const value = detail?.[key];
 		if (value === undefined || value.trim() === "" || (key === "external" && NONE_EXTERNAL.test(value))) continue;
-		if (key === "rollback" && REVERSIBLE_ONLY.test(value) && !IRREVERSIBLE_CUE.test(value)) continue;
 		shown[key] = cutCodePointSafe(redact(value), FIELD_LIMIT);
 	}
 	return shown;
@@ -233,8 +225,6 @@ export interface ApprovalBrokerOptions {
 	timers?: ApprovalTimers;
 	/** An owner's answer (button, reply, form; no timeout, cancel or abort) closed a card of this thread. */
 	onOwnerAnswered?: ((origin: { originKey: string; threadRef: string }) => void) | undefined;
-	/** Called when an approval or choice card is posted and waiting on the owner. */
-	onOwnerTurn?: ((info: WebOwnerTurnInfo) => void) | undefined;
 }
 
 interface Pending {
@@ -530,7 +520,6 @@ export class ApprovalBroker {
 			});
 			buttonsAttached = true;
 			log.info("approval_requested", { channel, ts: card.messageId });
-			this.#options.onOwnerTurn?.(ownerTurnInfo("approval", channel, card.messageId, shown, origin?.originKey));
 			if (escalated) {
 				mirror =
 					origin.threadTs === undefined
@@ -733,8 +722,6 @@ export class ApprovalBroker {
 			log.warn("choice_buttons_failed", { channel, ts, error: String(error) });
 		}
 		log.info("choice_requested", { channel, ts, origin: origin.originKey, buttons: card.buttons.length });
-		const turnSummary = cutCodePointSafe(body, SUMMARY_LIMIT);
-		this.#options.onOwnerTurn?.(ownerTurnInfo("choice", channel, ts, turnSummary, origin.originKey));
 		if (signal?.aborted) onAbort();
 		const warn = (p: Promise<unknown>, ev: string) =>
 			p.catch((error) => log.warn(ev, { channel, ts, error: String(error) }));
@@ -1091,22 +1078,5 @@ export class ApprovalBroker {
 		const settled = pending.settle(outcome);
 		if (settled) recordAnswer(this.#answers, cardId, action.answerId, value);
 		return settled;
-	}
-	describeLive(id: string): ApprovalLiveState | undefined {
-		return describeApprovalLive(this.#pending.get(id), this.#choices.get(id));
-	}
-	decideFromWeb(id: string, action: string): boolean {
-		const p = this.describeLive(id) === undefined ? undefined : parseWebApprovalAction(id, action);
-		return (
-			p !== undefined &&
-			this.handleAction({
-				actionId: p.actionId,
-				userId: this.#ownerOf(p.channel),
-				answerId: webAnswerId(this.#clock.now()),
-			})
-		);
-	}
-	replyFromWeb(id: string, text: string): boolean {
-		return this.handleCardReply({ approvalId: id, ts: webAnswerId(this.#clock.now()), text })?.kind === "settled";
 	}
 }

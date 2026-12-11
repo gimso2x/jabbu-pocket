@@ -4,14 +4,14 @@ import { join, resolve } from "node:path";
 import type { ChannelAdapter } from "../channel/adapter";
 import { ChannelRegistry } from "../channel/registry";
 import { errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
-import { loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } from "../config";
+import { loadConfig, primaryOwnerUserId } from "../config";
 import { idleKeepOptions } from "../core/idle-keep";
 import { coldResumeTokens, formatColdResumeNotice, formatLargeLaneSessionNotice } from "../core/mailbox-cold-resume";
 import type { ThreadSource } from "../core/mailbox-thread-context";
 import { threadRefOf } from "../core/normalize";
 import { OriginRouter, sessionDirFor } from "../core/origin";
 import { type ChatPlatform, parseChatOrigin, REMOVED_PLATFORM_PREFIXES } from "../core/origin-key";
-import { isLaneOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
+import { isLaneOrigin } from "../core/origin-prefixes";
 import { COMMAND_OP_REF, type MailboxClock } from "../core/types";
 import { discordSentAt } from "../discord/backfill";
 import { escapeDiscordMarkdown } from "../discord/format";
@@ -25,6 +25,7 @@ import { landModeOf } from "../lanes/manager-pr-land";
 import { createGateSlot } from "../lanes/qa";
 import { pidAlive } from "../lock";
 import type { Logger } from "../log";
+import { turnWarningNotice } from "../monitors/monitor-warning";
 import { MonitorScheduler } from "../monitors/scheduler";
 import { latestRotationContext } from "../omp/agy-quota";
 import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
@@ -65,7 +66,6 @@ import { formatCacheMissNotice, formatColdCacheNotice } from "../turn/cache-moni
 import { resolvedCeiling } from "../turn/host-resources";
 import { hostSessionsInfo } from "../turn/host-sessions";
 import { turnNoteRepos } from "../turn/turn-heads";
-import { notifyWebOwnerTurn } from "../web/notify";
 import { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
 import { botUsageProvider } from "./bot-driver";
@@ -91,6 +91,7 @@ import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
+import { watchRepeatedFailures } from "./daemon-repeated-failures";
 import { DaemonSkillReview } from "./daemon-review";
 import { reviewerDeps } from "./daemon-reviewer";
 import { DaemonInbound } from "./daemon-sink";
@@ -281,7 +282,7 @@ export class Daemon {
 			minute: "2-digit",
 			hourCycle: "h23",
 		});
-		this.#log = options.log;
+		this.#log = watchRepeatedFailures(this.#ctx, options.log);
 		this.#frozen = createFreezeProbe(options.config.homeDir);
 	}
 
@@ -406,12 +407,12 @@ export class Daemon {
 			},
 		});
 		this.#wikiNotes = wikiNotes;
+		const approvalMs = this.#options.approvalTimeoutMs ?? (config.approvalTimeoutMinutes ?? 0) * 60_000;
 		this.#broker = new ApprovalBroker({
 			channels: this.#channels,
 			ownerUserId: primaryOwnerUserId(config.channels),
 			platformOwners: {
 				...(config.channels.discord === undefined ? {} : { discord: config.channels.discord.ownerUserId }),
-				...(config.channels.web?.enabled === true ? { web: WEB_OWNER_USER_ID } : {}),
 			},
 			escalationChannel: { discord: config.channels.discord?.escalationChannelId },
 			log,
@@ -420,8 +421,7 @@ export class Daemon {
 			timezone: config.timezone,
 			onOwnerAnswered: ({ originKey, threadRef: ref }) =>
 				this.#router?.mailbox(originKey).state.busy && adapterOfThread(this.#ctx, ref)?.resumeTyping?.(ref),
-			onOwnerTurn: (info) => notifyWebOwnerTurn(this.#ctx, info),
-			...(this.#options.approvalTimeoutMs === undefined ? {} : { timeoutMs: this.#options.approvalTimeoutMs }),
+			...(approvalMs > 0 ? { timeoutMs: approvalMs } : {}),
 		});
 		log.info("daemon_start", {
 			boot: this.#options.bootId,
@@ -537,10 +537,9 @@ export class Daemon {
 			onColdResumeRotated: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatColdResumeNotice(info)),
 			onLargeLaneSession: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatLargeLaneSessionNotice(info)),
 			onSessionMismatch: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatSessionMismatchNotice(info)),
-			// A monitor's turn has no thread to warn: the log line is its record.
 			onTurnWarning: (info) => {
-				if (info.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return;
-				postThreadNotices(this.#ctx, [info.threadRef], redact(info.text));
+				const text = turnWarningNotice(info, (id) => this.#store?.monitors.getMonitor(id)?.name);
+				if (text !== undefined) postThreadNotices(this.#ctx, [info.threadRef], text);
 			},
 			// The registry row is the lane's only hold: a paused lane or one the core is rebasing (not-ff landing) dispatches nothing.
 			isFrozen: () => this.#frozen() !== undefined,
@@ -572,11 +571,12 @@ export class Daemon {
 		// The independent review before an auto-merge: a one-shot `omp -p` under the same safety floors.
 		const reviewer = reviewerDeps(() => this.#options.config, log, this.#options.laneReviewRun);
 		const qaWorktreesDir = join(config.homeDir, "qa-worktrees");
-		// One review or QA at a time, lanes and [TASK]s alike: a QA clears every copy in qa-worktrees when it starts.
-		const gateSlot = createGateSlot();
+		// One QA at a time, lanes and [TASK]s alike (a QA clears every copy in qa-worktrees when it starts).
+		// A lane's reviews get their own slot of two, so a review never waits behind a QA.
+		const qaSlot = createGateSlot();
 		this.#taskGates = new TaskGateRunner({
 			ledger: store.tasks,
-			slot: gateSlot,
+			slot: qaSlot,
 			reviewer,
 			qaWorktreesDir,
 			headOf: (worktree) => localOps.headOf(worktree),
@@ -607,7 +607,6 @@ export class Daemon {
 			...(this.#options.pidAlive === undefined ? {} : { pidAlive: this.#options.pidAlive }),
 			...(this.#options.attachStartedAt === undefined ? {} : { attachStartedAt: this.#options.attachStartedAt }),
 			frozen: this.#frozen,
-			approvals: { request: (channel, summary) => this.#approval.request(channel, summary) },
 			// An external PR's approval goes through `ask` with the lane thread as origin (escalation channel, pointer).
 			requestApproval: ({ channel, summary, detail, origin, signal }) =>
 				this.#approval.ask(channel, summary, { signal, detail, origin }),
@@ -615,12 +614,7 @@ export class Daemon {
 			autoLandPolicy: () => autoLandPolicy(this.#ctx),
 			autoLandHold: () => readAutoLandHold(config.homeDir),
 			// Cards mention the owner on the platform of the lane's thread.
-			ownerUserId: (platform) =>
-				platform === "discord"
-					? config.channels.discord?.ownerUserId
-					: platform === "web"
-						? WEB_OWNER_USER_ID
-						: undefined,
+			ownerUserId: (platform) => (platform === "discord" ? config.channels.discord?.ownerUserId : undefined),
 			// A turn still starting counts as busy: `state.busy` is set only once the prompt resolves.
 			laneBusy: (originKey) => this.#router?.mailbox(originKey).turnPending ?? false,
 			laneModels: () => this.#options.config.lanes?.models,
@@ -631,7 +625,9 @@ export class Daemon {
 			reviewer,
 			// The run QA (`taskAutoLand.qa`) runs in detached copies here, under the reviewer's omp setup.
 			qaWorktreesDir,
-			gateSlot,
+			// Two reviews at once; the QA keeps the one-at-a-time slot it shares with the [TASK] gate.
+			gateSlot: createGateSlot(2),
+			qaSlot,
 			...(this.#options.maxLanes === undefined ? {} : { maxLanes: this.#options.maxLanes }),
 			hostSessions: {
 				ceiling: resolvedCeiling(gateOptionsFromConfig(config).hostSessionCeiling),
@@ -755,7 +751,6 @@ export class Daemon {
 			driver: config.agent ?? "omp",
 			herdr: config.herdr === undefined ? "off" : "on",
 			discord: this.#adapters.has("discord") ? "on" : "off",
-			web: this.#adapters.has("web") ? "on" : "off",
 		});
 		if (bootConfigText === undefined) log.warn("last_good_config_skipped", { reason: "config_unreadable" });
 		else if (readConfigText(config.homeDir) === bootConfigText)

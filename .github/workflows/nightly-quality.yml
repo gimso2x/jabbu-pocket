@@ -25,7 +25,6 @@ on:
       - scripts/quality-metrics.ts
       - docs/feature-map.md
       - src/dashboard/**
-      - src/web/**
 
 permissions:
   contents: read

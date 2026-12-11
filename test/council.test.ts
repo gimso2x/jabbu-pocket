@@ -1,25 +1,29 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError } from "../src/config";
 import { councilOf } from "../src/config-council";
 import { parseCommand } from "../src/core/types";
 import type { DaemonContext } from "../src/daemon/daemon-context";
-import { createCouncilService } from "../src/daemon/daemon-council";
+import { COUNCIL_CONTEXT_FILE, COUNCIL_CONTEXT_INLINE_MAX, createCouncilService } from "../src/daemon/daemon-council";
 import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
 import { LIVE_FIELDS } from "../src/daemon/reload-fields";
 import {
+	answerPrompt,
 	type CouncilCall,
 	type CouncilCallInput,
+	type CouncilContext,
 	type CouncilStage,
 	oneLine,
 	runCouncil,
 } from "../src/dispatch/council";
 import { COUNCIL_UNCONFIGURED_TEXT, CouncilService, type CouncilServiceDeps } from "../src/dispatch/council-run";
 import { runOmpPrintJson } from "../src/dispatch/omp-json";
+import type { GitRunner } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
+import type { LaneRow } from "../src/store/lane-rows";
 
 const MODELS = ["a/one", "b/two", "c/three"];
 
@@ -277,6 +281,19 @@ describe("CouncilService", () => {
 		expect(new Set(posts.map((p) => p.opRef)).size).toBe(posts.length);
 		expect(posts.at(-1)?.text).toContain("원문: `council/");
 		expect(saved).toHaveLength(1);
+	});
+
+	test("onRunning reports start before the reply and end after the result is posted", async () => {
+		const events: string[] = [];
+		const { service } = harness({
+			post: (input) => void events.push(`post:${input.opRef.split(":").at(-1)}`),
+			onRunning: (input, running) => void events.push(`${running ? "start" : "end"}:${input.threadRef}`),
+		});
+		await service.request("origin-1", "thread-1", "Q?");
+		expect(events[0]).toBe("start:thread-1");
+		await service.idle();
+		expect(events.at(-2)).toBe("post:done");
+		expect(events.at(-1)).toBe("end:thread-1");
 	});
 
 	test("one council per origin at a time; another origin may run", async () => {
@@ -876,5 +893,260 @@ describe("default synth model after a fallback", () => {
 		});
 		expect(out.ok).toBe(true);
 		expect(stages.filter((s) => s.startsWith("synth:"))).toEqual(["synth:b/y"]);
+	});
+});
+
+const LANE_SHA = "0123456789abcdef0123456789abcdef01234567";
+const BASE_SHA = "fedcba9876543210fedcba9876543210fedcba98";
+
+/** A worktree lane row as the store returns it; `meta` overrides drop a field (a remote or cleaned lane). */
+function laneRow(meta: Partial<LaneRow["meta"]> = {}): LaneRow {
+	return {
+		name: "L-1",
+		title: "레인 하나",
+		threadRef: "thread-1",
+		originKey: "lane:origin",
+		cwd: "/wt",
+		sessionDir: "/sessions",
+		status: "working",
+		history: [],
+		meta: {
+			startedAt: 0,
+			lastProgressAt: 0,
+			steerSeq: 0,
+			laneId: "L-1",
+			repo: "/repo",
+			worktree: "/wt",
+			branch: "lane/L-1",
+			baseBranch: "main",
+			...meta,
+		},
+		createdAt: 0,
+		updatedAt: 0,
+	};
+}
+
+/** Fake git for a lane snapshot: HEAD, merge-base, and a stat/diff pair for `merge-base..HEAD`; worktree parts are empty. */
+function laneGit(input: { diff?: string; stat?: string; fail?: string } = {}): { git: GitRunner; calls: string[][] } {
+	const calls: string[][] = [];
+	const diff = input.diff ?? "diff --git a/src/x.ts b/src/x.ts\n+const x = 1;\n";
+	const stat = input.stat ?? " src/x.ts | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n";
+	const git: GitRunner = async (args) => {
+		calls.push(args);
+		const joined = args.join(" ");
+		if (input.fail !== undefined && joined.includes(input.fail)) return { code: 1, stdout: "", stderr: "fatal: boom" };
+		if (joined.includes("rev-parse HEAD")) return { code: 0, stdout: `${LANE_SHA}\n`, stderr: "" };
+		if (joined.includes("merge-base")) return { code: 0, stdout: `${BASE_SHA}\n`, stderr: "" };
+		if (joined.includes("status --porcelain")) return { code: 0, stdout: "", stderr: "" };
+		if (args.includes(`${BASE_SHA}..${LANE_SHA}`))
+			return { code: 0, stdout: args.includes("--stat") ? stat : diff, stderr: "" };
+		return { code: 0, stdout: "", stderr: "" }; // 작업트리 diff(HEAD 대비): 변경 없음
+	};
+	return { git, calls };
+}
+
+/** `createCouncilService` over a fake store/git; the runner records every prompt and the `lane.diff` its cwd held. */
+function laneHarness(input: { lane: LaneRow | undefined; git: GitRunner; threadLane?: LaneRow }) {
+	const home = mkdtempSync(join(tmpdir(), "jabbu-council-lane-"));
+	const prompts: string[] = [];
+	const files: Array<string | undefined> = [];
+	const warns: Array<{ event: string; reason?: unknown }> = [];
+	const stdout = JSON.stringify({
+		type: "message_end",
+		message: { role: "assistant", content: [{ type: "text", text: "answer" }] },
+	});
+	const ctx = {
+		options: { config: { homeDir: home, timezone: "UTC", council: { models: ["a/one", "b/two"] } } },
+		clock: { now: () => 1_000 },
+		frozen: () => undefined,
+		store: {
+			getLaneByOrigin: () => input.lane,
+			getLaneByThread: () => input.threadLane,
+			addDailyUsage: () => {},
+			dailyCost: () => 0,
+			recordAnswer: () => {},
+		},
+		log: {
+			info: () => {},
+			warn: (event: string, fields?: { reason?: unknown }) => void warns.push({ event, reason: fields?.reason }),
+		},
+	} as unknown as DaemonContext;
+	const service = createCouncilService(
+		ctx,
+		async (cmd, opts) => {
+			prompts.push(cmd.at(-1) ?? "");
+			let content: string | undefined;
+			try {
+				content = readFileSync(join(opts.cwd ?? "", COUNCIL_CONTEXT_FILE), "utf8");
+			} catch {
+				content = undefined;
+			}
+			files.push(content);
+			return { code: 0, stdout, timedOut: false } as never;
+		},
+		input.git,
+	);
+	return { service, prompts, files, warns, cleanup: () => rmSync(home, { recursive: true, force: true }) };
+}
+
+describe("council lane context", () => {
+	const CONTEXT: CouncilContext = {
+		text: "DIFF-BODY",
+		files: { [COUNCIL_CONTEXT_FILE]: "diff --git a/x b/x" },
+		lane: "L-1",
+		branch: "lane/L-1",
+		sha: LANE_SHA,
+		diffIncluded: true,
+	};
+
+	test("no context: every answer prompt is exactly the old one and calls carry no context", async () => {
+		const { call, calls } = fakeCall();
+		await runCouncil({ config: { models: MODELS }, question: "Q?", call });
+		expect(calls[0]?.task).toBe(answerPrompt("Q?"));
+		expect(calls.every((c) => c.context === undefined)).toBe(true);
+	});
+
+	test("the lane snapshot reaches every prompt and call, and the report names lane, branch and commit", async () => {
+		const { call, calls } = fakeCall();
+		const outcome = await runCouncil({ config: { models: MODELS }, question: "Q?", call, context: CONTEXT });
+		expect(calls).toHaveLength(7); // 3 answers + 3 critiques + synth
+		expect(calls.every((c) => c.context === CONTEXT)).toBe(true);
+		expect(calls.every((c) => c.task.includes("DIFF-BODY") && c.task.includes("lane.diff"))).toBe(true);
+		expect(outcome.report).toContain("## 레인 컨텍스트");
+		expect(outcome.report).toContain("- 레인: L-1");
+		expect(outcome.report).toContain("- 브랜치: lane/L-1");
+		expect(outcome.report).toContain(`- 커밋: ${LANE_SHA}`);
+		expect(outcome.report).toContain("- diff: 포함 (lane.diff)");
+	});
+
+	test("the start notice names the lane, branch, commit and diff inclusion", async () => {
+		const { service, calls, saved } = harness({ context: async () => CONTEXT });
+		const reply = await service.request("lane:origin", "thread-1", "Q?");
+		expect(reply).toContain("레인 `L-1`");
+		expect(reply).toContain("브랜치 `lane/L-1`");
+		expect(reply).toContain(`커밋 \`${LANE_SHA.slice(0, 12)}\``);
+		expect(reply).toContain("diff 포함");
+		await service.idle();
+		expect(calls.every((c) => c.context === CONTEXT)).toBe(true);
+		expect(saved[0]).toContain("## 레인 컨텍스트");
+	});
+
+	test("a collector that throws only warns and runs a plain council", async () => {
+		const warns: string[] = [];
+		const { service, posts, saved } = harness({
+			context: async () => {
+				throw new Error("git down");
+			},
+			log: { info: () => {}, warn: (event) => void warns.push(event) },
+		});
+		const reply = await service.request("o", "t", "Q?");
+		expect(reply).toContain("협의를 시작했습니다");
+		expect(reply).not.toContain("레인 `");
+		await service.idle();
+		expect(warns).toContain("council_context_failed");
+		expect(saved[0]).not.toContain("## 레인 컨텍스트");
+		expect(posts.at(-1)?.text).toContain("협의 결과");
+	});
+});
+
+describe("createCouncilService lane snapshot", () => {
+	test("redacts the lane diff for both the prompt and lane.diff in the isolated cwd", async () => {
+		// 가짜 토큰(`xoxb-TEST-0`): redact()가 xox[a-z]- 모양을 지우는지 보는 값이다. 리터럴로 두면 누출 검사
+		// (gitleaks generic-api-key)가 토큰 모양으로 잡으므로 조각으로 만든다(AGENTS.md 「비밀값」).
+		const token = ["xoxb", "TEST", "0"].join("-");
+		const { git } = laneGit({ diff: `diff --git a/.env b/.env\n+SLACK=${token}\n` });
+		const h = laneHarness({ lane: laneRow(), git });
+		try {
+			const reply = await h.service.request("lane:origin", "thread-1", "Q?");
+			expect(reply).toContain("레인 `L-1`");
+			expect(reply).toContain(`커밋 \`${LANE_SHA.slice(0, 12)}\``);
+			expect(reply).toContain("diff 포함");
+			await h.service.idle();
+			expect(h.prompts).toHaveLength(5); // 2 answers + 2 critiques + synth
+			expect(h.prompts.every((task) => task.includes("레인 변경 스냅샷"))).toBe(true);
+			expect(h.prompts.join("\n")).not.toContain(token);
+			expect(h.files).toHaveLength(5);
+			expect(h.files[0]).toContain("[REDACTED]");
+			expect(h.files[0]).not.toContain(token);
+			expect(h.files[0]).toContain(`merge-base refs/heads/main ${LANE_SHA.slice(0, 12)}`);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	test("a large diff is cut in the prompt and kept whole in lane.diff", async () => {
+		const big = `diff --git a/big b/big\n+${"x".repeat(COUNCIL_CONTEXT_INLINE_MAX * 2)}\n`;
+		const { git } = laneGit({ diff: big });
+		const h = laneHarness({ lane: laneRow(), git });
+		try {
+			await h.service.request("lane:origin", "thread-1", "Q?");
+			await h.service.idle();
+			const task = h.prompts[0] ?? "";
+			expect(task).toContain("diff가 길어 여기서 잘랐다");
+			expect(task.length).toBeLessThan(COUNCIL_CONTEXT_INLINE_MAX + 3_000);
+			expect(h.files[0]?.length ?? 0).toBeGreaterThan(COUNCIL_CONTEXT_INLINE_MAX * 2);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	test("the thread's lane is used when the origin has none", async () => {
+		const { git } = laneGit();
+		const h = laneHarness({ lane: undefined, threadLane: laneRow(), git });
+		try {
+			const reply = await h.service.request("o", "thread-1", "Q?");
+			expect(reply).toContain("레인 `L-1`");
+			await h.service.idle();
+			expect(h.prompts[0]).toContain("레인 변경 스냅샷");
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	test("a thread without a lane runs the plain council and writes no file", async () => {
+		const { git, calls } = laneGit();
+		const h = laneHarness({ lane: undefined, git });
+		try {
+			const reply = await h.service.request("o", "t", "Q?");
+			expect(reply).not.toContain("레인 `");
+			await h.service.idle();
+			expect(calls).toEqual([]);
+			expect(h.files).toEqual([undefined, undefined, undefined, undefined, undefined]);
+			expect(h.prompts[0]).not.toContain("레인 변경 스냅샷");
+			expect(h.warns).toEqual([]);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	test("a lane without a local worktree (remote or cleaned) warns and forges on", async () => {
+		const { git } = laneGit();
+		const h = laneHarness({ lane: laneRow({ worktree: undefined, repo: undefined }), git });
+		try {
+			const reply = await h.service.request("lane:origin", "thread-1", "Q?");
+			expect(reply).toContain("협의를 시작했습니다");
+			expect(reply).not.toContain("레인 `");
+			await h.service.idle();
+			expect(h.warns.map((w) => w.event)).toContain("council_lane_context_skipped");
+			expect(h.prompts[0]).not.toContain("레인 변경 스냅샷");
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	test("a failing git call warns and the council runs without the snapshot", async () => {
+		const { git } = laneGit({ fail: "rev-parse HEAD" });
+		const h = laneHarness({ lane: laneRow(), git });
+		try {
+			const reply = await h.service.request("lane:origin", "thread-1", "Q?");
+			expect(reply).toContain("협의를 시작했습니다");
+			expect(reply).not.toContain("레인 `");
+			await h.service.idle();
+			const warn = h.warns.find((w) => w.event === "council_lane_context_skipped");
+			expect(String(warn?.reason)).toContain("rev-parse 실패");
+			expect(h.files).toEqual([undefined, undefined, undefined, undefined, undefined]);
+		} finally {
+			h.cleanup();
+		}
 	});
 });

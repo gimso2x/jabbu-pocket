@@ -44,7 +44,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 ### 1.1 시스템 경계
 
 - **안:** 데몬 한 개(홈마다 하나), 그 데몬이 띄우는 omp·agy·gjc 자식, 장부 `jabbu.db`, 세션 디렉터리, 루프백 현황판, 같은 유닉스 사용자로 도는 `jabbu-pocket` 명령.
-- **밖:** Discord(와 선택한 웹 대화), 모델 공급자(omp가 부른다. jabbu는 공급자 API를 직접 부르지 않는다), 위임을 받는 원격 호스트(ssh), GitHub(`gh`), 오너의 위키 클라이언트.
+- **밖:** Discord, 모델 공급자(omp가 부른다. jabbu는 공급자 API를 직접 부르지 않는다), 위임을 받는 원격 호스트(ssh), GitHub(`gh`), 오너의 위키 클라이언트.
 - jabbu는 omp 위에 얹는 **운영 계층**이다. 에이전트의 추론·도구 실행·압축·모델 폴백은 omp의 일이고, jabbu는 그 결과를 장부로 받아 전달·승인·위임·감시를 한다.
 
 ### 1.2 신뢰 경계
@@ -60,7 +60,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | agy 자식 → 데몬(로컬 MCP) | `127.0.0.1` 루프백 + origin별 1회용 Bearer 토큰 | 비-루프백 `Host` 머리말, cross-site 요청, 도구 인자(`hostToolsFor` 가드 그대로 통과) | `src/daemon/host-mcp-server.ts`, `src/dashboard/host-guard.ts` |
 | gjc 자식 → 데몬(로컬 MCP) | agy와 같다: `127.0.0.1` 루프백 + origin별 1회용 Bearer 토큰(세션 생성 본문 `mcpServers`로 전달, 자식 정지 시 폐기) | agy와 같다 | `src/daemon/host-mcp-server.ts`, `src/omp/gjc-binding.ts` |
 | 데몬 → 공유 gjc 브로커 | `gjc sdk session ...` CLI(요청 본문은 stdin)와 세션별 `gjc sdk serve --stdio` 릴레이(자식 환경에서 `JABBU_*`·`SLACK_*`·`GAJAEWAY_HOME` 제거) | 브로커·데몬 프로세스 종료(`session-host-internal`만 종료), 메시지 문구로 오류 분류, 멈춘 세션의 되살림(gjc가 거부: 세션은 드라이버 수명) | `src/omp/gjc-broker.ts`, `src/omp/gjc-contract.ts` |
-| 로컬 프로세스 → 데몬 | 같은 사용자의 `0600` 유닉스 소켓 | 루프백 밖의 HTTP, 허용하지 않은 `Host` 머리말, 인증·CSRF 없는 웹 쓰기 | `src/daemon/ipc.ts`, `src/dashboard/host-guard.ts`, `src/web/auth.ts` |
+| 로컬 프로세스 → 데몬 | 같은 사용자의 `0600` 유닉스 소켓 | 루프백 밖의 HTTP, 허용하지 않은 `Host` 머리말, 웹 쓰기 요청 | `src/daemon/ipc.ts`, `src/dashboard/host-guard.ts` |
 | 데몬 → Discord 포럼 | 오너가 설정한 `channels.discord.laneForumId`가 요청 대화와 같은 서버의 포럼 | 다른 서버·포럼 아닌 채널(조용히 레인 채널로 넘어가지 않고 거부), 태그를 추측해 붙이는 일, 모호하게 실패한 글 생성의 재시도. 새 REST 쓰기 길 `POST /channels/{forum}/threads`는 멘션을 달지 않고, 선택 메서드 `ChannelPort.openForumThread`는 redacting 래퍼가 이름·시작 글을 마스킹한 뒤 넘긴다 | `src/discord/forum-post.ts`, `src/discord/forum-tags.ts`, `src/config-lane-forum.ts`, `src/channel/registry.ts` |
 | 데몬 → 원격 호스트 | 오너가 설정한 `dispatchHosts`의 ssh 대상 | 원격이 돌려준 글(로컬 워커 결과와 같은 증거 판정을 거친다). | `src/tasks/ssh-omp-runtime.ts`, `src/config-dispatch-hosts.ts` |
 | 비공개 → 공개 | 누출 검사를 통과한 diff | 토큰·개인 경로·denylist 낱말이 든 변경, 로그·DB·채팅으로 나가는 비밀 원문 | `src/release/leak-check.ts`, `src/redact.ts`, `src/safety/secret-index.ts` |
@@ -71,7 +71,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 
 | 어디 | 조각(순서대로) | 언제 | 상한 | 만드는 곳 |
 | --- | --- | --- | --- | --- |
-| 시스템 프롬프트(자식을 띄울 때 한 번) | 정적 바닥글 | 자식마다. 캐시가 살아 있으면 정적 바닥글·오너 문서는 앞서 쓴 본을 그대로 쓴다. 동적 바닥글에는 대화 종류에 따라 달라지는 줄만 들어간다(본문 채널, 레인 채널 없음, 온보딩, 피어). 스레드·시각마다 달라지는 값은 여기에 넣지 않는다(I25) | 고정 문구 | `src/safety/floors-text.ts`, `src/safety/prompt.ts`(`spawnSystemPrompt`) |
+| 시스템 프롬프트(자식을 띄울 때 한 번) | 정적 바닥글 | 자식마다. 캐시가 살아 있으면 정적 바닥글·오너 문서는 앞서 쓴 본을 그대로 쓴다. 동적 바닥글에는 대화 종류에 따라 달라지는 줄만 들어간다(본문 채널, 레인 채널 없음, 온보딩, 피어, 모니터 시간대 오프셋). 스레드·시각마다 달라지는 값은 여기에 넣지 않는다(I25) | 고정 문구 | `src/safety/floors-text.ts`, `src/safety/prompt.ts`(`spawnSystemPrompt`) |
 | 시스템 프롬프트(자식을 띄울 때 한 번) | 오너 문서(soul·owner·컨텍스트맵·persona) | 위 행과 같다 | `OWNER_DOCS_MAX_BYTES` | `src/safety/prompt-files.ts` |
 | 시스템 프롬프트(자식을 띄울 때 한 번) | 동적 바닥글(`## 이 대화`) | 위 행과 같다 | 상한 없음 | `src/safety/prompt.ts`(`FloorsDynamicLine`) |
 | 도구 정의 | 대화 종류에 맞는 호스트 도구 스키마 | 자식 수명 동안 고정 | 상한 없음 | `src/daemon/daemon-host-tools.ts`(`hostToolsFor`) |
@@ -131,8 +131,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/pr/` | GitHub PR 자동 인테이크 상태머신(queued→reviewing→fixing→ready_to_merge→merged\|blocked\|skipped): 순수 전이·대상 선별·비신뢰 텍스트 세탁·스윕 러너 | `intake-state.ts`, `intake-order.ts`, `intake-runner.ts` |
 | `src/turn/` | 턴마다 코어가 부르는 계산: 비용 상한·턴 상한·캐시 감시·시작 여유·사용량 읽기·턴 머리 기록 | `cost-cap.ts`, `turn-cap.ts`, `cache-monitor.ts`, `start-capacity.ts`, `usage.ts`, `turn-heads.ts` |
 | `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결·쿼터 게이트 | `apply.ts`, `gates.ts`, `freeze.ts`, `quota-gate.ts` |
-| `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판(`channels.web`을 켜면 인증된 웹 대화 라우트를 같이 올린다) | `server.ts`, `snapshot.ts` |
-| `src/web/` | 접근 토큰·CSRF 보호 뒤의 오너 전용 웹 대화 | `adapter.ts`, `auth.ts`, `routes.ts` |
+| `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판 | `server.ts`, `snapshot.ts` |
 | `src/review/`, `src/wiki/` | 스킬 리뷰·개선 후보, 위키 노트 outbox | — |
 | `src/onboarding/` | 첫 실행 온보딩 상태와 그동안의 쓰기 도구 가드 | `state.ts`, `guard.ts`, `tools.ts` |
 | `src/brief/` | 모델 턴 없이 만드는 아침 브리핑 | `away.ts`, `collect.ts`, `render.ts` |
@@ -147,7 +146,7 @@ import는 아래 그림의 아래쪽으로만 향한다. 위쪽이 필요하면 
 ```
 진입     main.ts · cli
 배선     daemon
-표면     discord · web · dashboard
+표면     discord · dashboard
 작업     monitors · dispatch · tasks · lanes · flow · review · wiki · ops · onboarding · brief · pr
 코어     store · channel · omp · safety · core · turn
 기반     src 바로 아래 파일(config · log · redact · time · atomic-write) · release
@@ -156,38 +155,37 @@ import는 아래 그림의 아래쪽으로만 향한다. 위쪽이 필요하면 
 
 `ops`는 작업 줄에 둔다. 운영 명령(apply·백업·복구·게이트)만 남았고, 코어가 부르는 계산은 `turn`(코어 줄), 원자적 파일 쓰기는 `atomic-write`(기반 줄)로 갈랐다. `ops`가 위로 import하는 `daemon`·`cli`는 없다(잠금·하트비트·부팅 백업 같은 공용 조각은 기반 줄과 `ops`로 내렸다).
 
-`src/dev/check-layers.ts`가 **막는** 것은 아래 표가 전부다. 표는 위 그림에서 계산한다(`LAYER_ROWS`): 각 층은 자기보다 위 층을 모두 import할 수 없다. 같은 줄 안의 계층끼리는 규칙이 없고, 표면 줄의 `discord`→`web`·`dashboard`와 `web`→`discord`만 따로 막는다. `src/main.ts`는 진입층 `main`이다. 층 번호가 없는 디렉터리에 파일이 생기면 검사가 실패한다. 이 표는 그 파일의 `FORBIDDEN_LAYERS`와 같아야 한다(게이트: `src/dev/check-doc-drift-skeleton.ts`).
+`src/dev/check-layers.ts`가 **막는** 것은 아래 표가 전부다. 표는 위 그림에서 계산한다(`LAYER_ROWS`): 각 층은 자기보다 위 층을 모두 import할 수 없다. 같은 줄 안의 계층끼리는 규칙이 없고, 표면 줄의 `discord`→`dashboard`만 따로 막는다. `src/main.ts`는 진입층 `main`이다. 층 번호가 없는 디렉터리에 파일이 생기면 검사가 실패한다. 이 표는 그 파일의 `FORBIDDEN_LAYERS`와 같아야 한다(게이트: `src/dev/check-doc-drift-skeleton.ts`).
 
 | 계층 | import하면 안 되는 계층 |
 | --- | --- |
 | `main` | (없음) |
 | `cli` | (없음) |
 | `daemon` | `main` `cli` |
-| `discord` | `main` `cli` `daemon` `web` `dashboard` |
-| `web` | `main` `cli` `daemon` `discord` |
+| `discord` | `main` `cli` `daemon` `dashboard` |
 | `dashboard` | `main` `cli` `daemon` |
-| `monitors` | `main` `cli` `daemon` `discord` `web` `dashboard` |
-| `dispatch` | `main` `cli` `daemon` `discord` `web` `dashboard` |
-| `tasks` | `main` `cli` `daemon` `discord` `web` `dashboard` |
-| `lanes` | `main` `cli` `daemon` `discord` `web` `dashboard` |
-| `flow` | `main` `cli` `daemon` `discord` `web` `dashboard` |
-| `review` | `main` `cli` `daemon` `discord` `web` `dashboard` |
-| `wiki` | `main` `cli` `daemon` `discord` `web` `dashboard` |
-| `ops` | `main` `cli` `daemon` `discord` `web` `dashboard` |
-| `onboarding` | `main` `cli` `daemon` `discord` `web` `dashboard` |
-| `brief` | `main` `cli` `daemon` `discord` `web` `dashboard` |
-| `pr` | `main` `cli` `daemon` `discord` `web` `dashboard` |
-| `store` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
-| `channel` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
-| `omp` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
-| `safety` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
-| `core` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
-| `turn` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
-| `(root)` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `store` `channel` `omp` `safety` `core` `turn` |
-| `release` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `store` `channel` `omp` `safety` `core` `turn` |
-| `dev` | `main` `cli` `daemon` `discord` `web` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `store` `channel` `omp` `safety` `core` `turn` `(root)` `release` |
+| `monitors` | `main` `cli` `daemon` `discord` `dashboard` |
+| `dispatch` | `main` `cli` `daemon` `discord` `dashboard` |
+| `tasks` | `main` `cli` `daemon` `discord` `dashboard` |
+| `lanes` | `main` `cli` `daemon` `discord` `dashboard` |
+| `flow` | `main` `cli` `daemon` `discord` `dashboard` |
+| `review` | `main` `cli` `daemon` `discord` `dashboard` |
+| `wiki` | `main` `cli` `daemon` `discord` `dashboard` |
+| `ops` | `main` `cli` `daemon` `discord` `dashboard` |
+| `onboarding` | `main` `cli` `daemon` `discord` `dashboard` |
+| `brief` | `main` `cli` `daemon` `discord` `dashboard` |
+| `pr` | `main` `cli` `daemon` `discord` `dashboard` |
+| `store` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
+| `channel` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
+| `omp` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
+| `safety` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
+| `core` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
+| `turn` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` |
+| `(root)` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `store` `channel` `omp` `safety` `core` `turn` |
+| `release` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `store` `channel` `omp` `safety` `core` `turn` |
+| `dev` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `store` `channel` `omp` `safety` `core` `turn` `(root)` `release` |
 
-같은 검사가 omp 패키지 import(I7)도 막는다. 표가 막는 역참조의 기준선 `src/dev/layer-baseline.json`은 비었고 줄어들기만 한다(건수는 §8의 `layer-baseline` 행이 센다). `store/db.ts`는 위층 장부를 import하지 않는다: `src/monitors/store-ledgers.ts`가 import될 때 생성 함수를 `registerStoreLedgers`로 등록하고 `declare module`로 `store.monitors`·`store.tasks` 타입을 붙인다. `Store`는 생성자에서 `migrateSchema` 뒤·`recoverInflight` 앞에 같은 연결로 그 함수를 부르고(실패하면 연결을 닫는다), 모니터 정산은 좁은 뷰 `MonitorSettlement`(`src/store/monitor-settlement.ts`)로만 본다. 진입점(`src/main.ts`, 시험 preload, `scripts/ui-smoke.ts`, `scripts/bench/harness.ts`)이 그 파일을 import하고, 등록 없이 `Store`를 만들면 오류로 끝난다. `web`·`brief`는 `DaemonContext`·`DiscordTransport` 대신 자기가 읽는 필드만 담은 타입(`WebDaemonView` 등)을 선언한다.
+같은 검사가 omp 패키지 import(I7)도 막는다. 표가 막는 역참조의 기준선 `src/dev/layer-baseline.json`은 비었고 줄어들기만 한다(건수는 §8의 `layer-baseline` 행이 센다). `store/db.ts`는 위층 장부를 import하지 않는다: `src/monitors/store-ledgers.ts`가 import될 때 생성 함수를 `registerStoreLedgers`로 등록하고 `declare module`로 `store.monitors`·`store.tasks` 타입을 붙인다. `Store`는 생성자에서 `migrateSchema` 뒤·`recoverInflight` 앞에 같은 연결로 그 함수를 부르고(실패하면 연결을 닫는다), 모니터 정산은 좁은 뷰 `MonitorSettlement`(`src/store/monitor-settlement.ts`)로만 본다. 진입점(`src/main.ts`, 시험 preload, `scripts/ui-smoke.ts`, `scripts/bench/harness.ts`)이 그 파일을 import하고, 등록 없이 `Store`를 만들면 오류로 끝난다. `brief`는 `DiscordTransport` 대신 자기가 읽는 필드만 담은 타입을 선언한다.
 
 ## 3. 코어 불변식
 
@@ -204,7 +202,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I7 | omp를 포크·패치·import하지 않는다. 공개 stdio RPC로만 말한다 | `src/omp/rpc-client.ts`, `src/dev/check-layers.ts` | `test/check-layers.test.ts`, `test/omp-mock.e2e.test.ts`(CI `e2e-omp-mock`: 진짜 omp + 가짜 모델). `test/omp-rpc.contract.test.ts`는 `JABBU_E2E_OMP=1`일 때만 돈다 |
 | I8 | 사람은 오너 한 명만 받는다. 오너가 아닌 사용자의 메시지·버튼·파일은 무시하거나 거절한다. 예외는 설정한 피어 봇(`channels.discord.peerBots`)의 서버 채널 멘션뿐이고, 피어 봇의 글은 명령·끼어들기가 아니며, 피어 봇이 쓴 대화에서 새로 뜨는 자식은 줄어든 호스트 도구(파일 올리기·승인 요청·위임)만 받는다(재시작 뒤에도). 그때 이미 떠 있던 자식은 제한된 도구를 부르는 순간 거절된다 | `src/discord/adapter.ts`, `src/core/normalize.ts`(`isOwner`), `src/daemon/daemon-host-tools.ts`(`peerTouched`·`hostToolsFor`) | `test/discord-adapter.test.ts`, `test/discord-interactions.test.ts`, `test/peer-inbound.test.ts`. 오너가 아닌 사람의 첨부를 받지 않는 것을 직접 보는 시험은 없다 |
 | I9 | 비밀값은 로그·DB·채팅 전송 어디에도 원문으로 나가지 않는다. 마스킹은 끄는 스위치가 없다. 공개로 나가는 diff는 머지 직전에 누출 검사를 거친다 | `src/redact.ts`, `src/safety/secret-index.ts`, `src/safety/host-tools.ts`(`checkUploadable`), `src/release/leak-check.ts` | `test/redact.test.ts`, `test/secret-index.test.ts`, `test/release-leak-check.test.ts`, `test/lane-pr-land.test.ts` |
-| I10 | 루프백 밖으로 여는 HTTP는 없다. `bind`는 `127.0.0.1`·`::1`만 허용한다(설정과 명령줄에서 거른다). 이 서버는 모든 요청의 `Host` 머리말을 먼저 보고, 현황판 라우트는 GET·HEAD만 받으며, 상태를 바꾸는 라우트는 선택 웹 대화 것뿐이고 모두 인증 + CSRF 뒤에 있다. 데몬 IPC는 `0600` 유닉스 소켓, 데몬은 홈마다 하나(잠금) | `src/dashboard/server.ts`, `src/dashboard/host-guard.ts`, `src/web/auth.ts`, `src/config.ts`, `src/cli/dashboard.ts`, `src/daemon/ipc.ts`, `src/lock.ts` | `test/config.test.ts`, `test/dashboard.test.ts`, `test/dashboard-cli.test.ts`, `test/lock.test.ts`, `test/web-auth.test.ts`, `test/daemon.test.ts` |
+| I10 | 루프백 밖으로 여는 HTTP는 없다. `bind`는 `127.0.0.1`·`::1`만 허용한다(설정과 명령줄에서 거른다). 이 서버는 모든 요청의 `Host` 머리말을 먼저 보고, 현황판 라우트는 GET·HEAD만 받고 쓰기 요청은 405로 거절한다. 데몬 IPC는 `0600` 유닉스 소켓, 데몬은 홈마다 하나(잠금) | `src/dashboard/server.ts`, `src/dashboard/host-guard.ts`, `src/config.ts`, `src/cli/dashboard.ts`, `src/daemon/ipc.ts`, `src/lock.ts` | `test/config.test.ts`, `test/dashboard.test.ts`, `test/dashboard-cli.test.ts`, `test/lock.test.ts`, `test/daemon.test.ts` |
 | I11 | 되돌릴 수 없거나 밖으로 나가는 일은 승인 카드를 거친다. 승인 장부는 영속이고 두 번 눌러도 한 번만 반영한다 | `src/safety/approval.ts`, `src/safety/answer-ledger.ts` | `test/approval-durable.test.ts`. "그런 일이 모두 카드를 거친다"는 쪽은 게이트 없음(리뷰) |
 | I12 | 새 설정 키는 `LIVE_FIELDS`·`RESTART_FIELDS`·`CLI_FIELDS` 중 하나에 넣는다. 지운 키는 조용히 무시하지 않고 거부한다. `config.json` 저장(파일 감시)·SIGHUP·`reload`는 같은 `reloadConfig` 규칙으로 반영한다 | `src/daemon/reload-fields.ts`, `src/daemon/reload.ts`(`UnclassifiedField`), `src/config-removed-keys.ts` | 컴파일(`bun run check`의 tsc), `test/reload.test.ts`, `test/config.test.ts` |
 | I13 | 모듈 사이 import 순환 0건, 금지된 계층 역참조 신규 0건(§2.1), `src` 파일 줄 수는 기준선+5줄 이하(새 파일 400줄), `test` 총줄은 상한 이하(올림은 오너만 붙이는 `loc-raise` 라벨), 쓰이지 않는 export 없음(`@public` 제외), 빈 catch·`as unknown as`·손으로 짠 tmp+rename 신규 0건, 문서가 말하는 명령·설정 키·경로·링크·게이트가 코드에 있음 | `src/dev/check-loc.ts`, `src/dev/loc-total.ts`, `src/dev/check-layers.ts`, `src/dev/check-patterns.ts`, `src/dev/check-doc-drift.ts` | `bun run check`, `bun run knip` |
@@ -219,7 +217,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I22 | 코드를 되돌릴 때 장부가 그 코드보다 새 스키마면, 다시 띄우기 전에 반영 직전 스냅샷으로 장부를 되돌린다. 못 되돌리면 띄우지 않고 복구 명령을 알린다 | `src/ops/apply-rollback-db.ts`, `src/ops/apply.ts`, `src/ops/restore-verify.ts` | `test/apply-rollback-db.test.ts`, `test/schema-version.test.ts` |
 | I23 | 마감·정지 판정(drain, 멈춘 턴, 게이트 평가, 동결 해제 유예)은 단조 시계로 잰다. 벽시계는 달력과 기록에만 쓴다 | `src/core/origin.ts`, `src/daemon/daemon-sweeps.ts`, `src/ops/gates.ts` | `test/gate-sweep.test.ts`, `test/heartbeat-clock.test.ts`, 검사 `src/dev/check-patterns.ts`(`wallclock-deadline`, 시험 `test/check-patterns.test.ts`)가 위 세 파일과 단조 시계 파일 목록(`MONOTONIC_FILES`)의 `Date.now()`·`new Date()`를 막는다. 게이트 없음: 목록 밖 파일과 시계를 감싼 함수 |
 | I24 | 자식을 끝낼 때는 프로세스 그룹과, 미리 적어 둔 그룹 밖 자손까지 끝낸다. 시작 시각이 같은 pid에만 신호를 보낸다 | `src/core/terminate-tree.ts` | `test/terminate-tree.test.ts` |
-| I25 | 시스템 프롬프트에서 대화 종류에 따라 바뀌는 글은 맨 끝의 동적 블록에만 둔다. 그 앞(정적 바닥글·오너 문서)은 같은 설치본의 같은 종류 대화에서 바이트까지 같다. 스레드·메시지마다 달라지는 값은 시스템 프롬프트가 아니라 턴 글에 싣는다 | `src/safety/prompt.ts`(`spawnSystemPrompt`, `FloorsDynamicLine`), `src/safety/inject-target.ts` | `test/spawn-prompt.test.ts`(동적 블록이 맨 끝에 온다, 동적 줄만 바뀌면 앞부분이 그대로다, 한 채널의 두 스레드는 글 전체가 바이트까지 같다) |
+| I25 | 시스템 프롬프트에서 대화 종류에 따라 바뀌는 글은 맨 끝의 동적 블록에만 둔다. 그 앞(정적 바닥글·오너 문서)은 같은 설치본의 같은 종류 대화에서 바이트까지 같다. 스레드·메시지마다 달라지는 값은 시스템 프롬프트가 아니라 턴 글에 싣는다 | `src/safety/prompt.ts`(`spawnSystemPrompt`, `FloorsDynamicLine`), `src/safety/inject-target.ts` | `test/spawn-prompt.test.ts`(동적 블록이 맨 끝에 온다, 동적 줄만 바뀌면 앞부분이 그대로다, 같은 시간대 이름에서 오프셋만 바뀌어도 앞부분이 그대로다, 한 채널의 두 스레드는 글 전체가 바이트까지 같다) |
 | I26 | 프롬프트에 붙는 조각은 §1.3 표에 있고 상한 상수가 있거나 `상한 없음`으로 적혀 있다. 같은 지시를 바닥글과 도구 설명에 따로 적지 않는다(기준 문장은 한 곳) | `src/core/recall.ts`, `src/core/mailbox-thread-context.ts`, `src/safety/prompt-files.ts`, `src/safety/floors-text.ts` | 바닥글 총량은 `src/dev/prompt-size.ts`, 회상 상한은 `test/recall.test.ts`, 표의 상한 상수가 만드는 곳 파일에 있는지와 `상한 없음` 칸 수는 `src/dev/check-doc-drift-skeleton.ts`(`test/check-doc-drift-skeleton.test.ts`). 게이트 없음: 같은 지시의 중복, 표에 없는 새 조각 |
 | I27 | 모델 없이 끝낼 수 있는 일은 코드가 끝낸다(채팅 명령, `작업:` 시작, 글자 그대로 올리는 모니터, 아침 브리핑, `[TASK]` 스윕 판정, 게이트 알림, 반영(`apply`) 결과 알림). 이런 길에 모델 턴을 새로 끼우지 않는다. 반영이 실패했을 때는 결과 줄을 코드가 올린 뒤 원인을 읽는 턴을 따로 연다 | `src/ops/apply.ts`, `src/ops/apply-report.ts`, `src/core/mailbox-commands.ts`, `src/daemon/daemon-sink.ts`, `src/monitors/scheduler.ts`, `src/brief/collect.ts`, `src/tasks/sweeper.ts` | 게이트 없음(리뷰). 반영 결과 알림만 `test/apply.test.ts` |
 | I28 | 같은 사유로 오너에게 두 번 묻지 않는다. 코드가 띄우는 같은 대상·같은 사유의 승인 카드는, 오너가 그 일에 다시 들어오기 전에는 한 번만 띄운다. 오너가 답하지 않아 만료되면 그 일은 멈추고 오너의 말을 기다리며, 같은 카드를 다시 띄우지 않는다. 예외는 둘이다. 오너가 멈춘 일을 다시 돌린 뒤(`계속`)에는 같은 사유여도 한 번 더 물을 수 있다(오너가 사이에 판단했다). 재시작으로 끊긴 카드를 다시 띄우는 것은 두 번째 물음으로 치지 않는다. 재실행 검사 확인 불가 카드는 커밋마다 한 번이다(커밋이 바뀌면 다른 대상으로 본다). 모델이 스스로 부르는 승인 요청은 같은 물음인지 코드가 가릴 수 없어 이 규칙 밖이다(리뷰) | `src/safety/approval.ts`, `src/lanes/manager.ts`, `src/lanes/integrity-approval.ts` | `test/lane-integrity-approval.test.ts`, `test/lane-pause.test.ts` |
@@ -229,14 +227,14 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 아래 파일은 위 불변식을 직접 들고 있다. 고치는 PR은 일반 변경보다 한 단계 더 한다.
 
-자동 착지도 이 목록을 본다. 경로 목록의 기준은 `src/tasks/protected-paths.ts`다. 변경 파일이 보호 구역에 닿으면 위험 하한이 L3(`src/release/leak-check.ts`·`src/web/auth.ts`는 L4)이 된다. 레인은 닫을 때 변경 파일로 위험 등급을 그 하한까지 올리고(내리지 않는다), `[TASK]`는 등록 위험이 브랜치 diff의 하한보다 낮으면 자동 머지하지 않고 오너에게 묻는다. 변경 파일을 읽지 못하면 자동 머지를 막는다.
+자동 착지도 이 목록을 본다. 경로 목록의 기준은 `src/tasks/protected-paths.ts`다. 변경 파일이 보호 구역에 닿으면 위험 하한이 L3(`src/release/leak-check.ts`는 L4)이 된다. 레인은 닫을 때 변경 파일로 위험 등급을 그 하한까지 올리고(내리지 않는다), `[TASK]`는 등록 위험이 브랜치 diff의 하한보다 낮으면 자동 머지하지 않고 오너에게 묻는다. 변경 파일을 읽지 못하면 자동 머지를 막는다.
 
 | 파일 | 함께 할 일 |
 | --- | --- |
 | `src/core/mailbox*.ts`, `src/store/transitions.ts`, `src/store/db.ts`, `src/daemon/recovery.ts`, `src/channel/pump.ts`. 이 가운데 메일박스 모델이 덮는 파일은 `scripts/tla-covered.ts`의 `COVERED` 목록이다 | `Mailbox.tla`가 바뀐 동작을 여전히 모델링하는지 보고, `bun scripts/tla-check.ts --strict`가 통과한 뒤에만 `bun scripts/tla-covered.ts --record`. 모델이 실패하면 기록하지 않는다. 모델이 다루는 소스를 새로 만들거나 쪼개면 `COVERED`에도 넣는다. 착지 모델(`spec/tla/land/Land.tla`)은 같은 스크립트의 `LAND_COVERED`를 같은 절차로 덮는다 |
-| 스키마를 정의하는 파일: `src/store/db-schema.ts`, `src/store/card-answers.ts`, `src/store/web-messages.ts`, `src/store/db-sending.ts`, `src/store/rename-migration.ts`, `src/store/removed-tables.ts`, `src/store/schema-version.ts`, `src/tasks/ledger-schema.ts`, `src/monitors/ledger.ts` | I6의 버전 올림과 이전 시험(§9) |
+| 스키마를 정의하는 파일: `src/store/db-schema.ts`, `src/store/card-answers.ts`, `src/store/db-sending.ts`, `src/store/rename-migration.ts`, `src/store/removed-tables.ts`, `src/store/schema-version.ts`, `src/tasks/ledger-schema.ts`, `src/monitors/ledger.ts` | I6의 버전 올림과 이전 시험(§9) |
 | `src/release/leak-check.ts` | 누출 검사를 느슨하게 하는 변경(패턴 삭제·건너뛰기 조건 추가)은 그 이유와 대체 검사를 PR 본문에 적는다 |
-| `src/dashboard/server.ts`, `src/dashboard/host-guard.ts`, `src/allowed-hosts.ts`, `src/web/auth.ts`, `src/web/routes.ts`, `src/daemon/ipc.ts`, `src/daemon/host-mcp-server.ts`, `src/lock.ts` | I10. 바인드 주소·권한·Host 검사·웹 인증/CSRF·잠금을 느슨하게 하지 않는다. 바꾸면 거부되는 경우의 시험을 같이 넣는다 |
+| `src/dashboard/server.ts`, `src/dashboard/host-guard.ts`, `src/allowed-hosts.ts`, `src/daemon/ipc.ts`, `src/daemon/host-mcp-server.ts`, `src/lock.ts` | I10. 바인드 주소·권한·Host 검사·잠금을 느슨하게 하지 않는다. 바꾸면 거부되는 경우의 시험을 같이 넣는다 |
 | `src/omp/rpc-client.ts`, `src/omp/rpc-driver.ts`, `src/omp/driver.ts` | `bun run test:omp-mock`(토큰 비용 없음)으로 실제 omp RPC 계약 확인 |
 | `src/redact.ts`, `src/safety/**`, `src/prompt-language.ts` | 비밀이 새는 길·승인을 우회하는 길이 생기지 않는지 적대 시험 추가 |
 | `src/channel/adapter.ts`, `src/channel/port.ts`, `src/channel/types.ts` | 어댑터 계약(선택 메서드 `openForumThread` 포함)이므로 Discord 어댑터와 테스트 전송(`src/discord/test-transport.ts`)을 같은 PR에서 맞춘다 |
@@ -290,11 +288,11 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 - **계층.** 12-06에 §2.1의 그림으로 세면 아래쪽이 위쪽을 import하는 파일 쌍이 75개(계층 쌍 23개)였다. 17-8a가 `ops`→`daemon`·`cli`, `core`→`lanes`·`monitors`, `store`→`lanes`, `omp`→`dispatch`를 0건으로 만들었고, 17-8c가 그림 전체를 규칙으로 올리며 드러난 24건 가운데 21건(`brief`→`discord`·`dashboard`, `dashboard`→`daemon`, `lanes`→`discord`, `safety`→`web`·`lanes`·`dispatch`·`monitors`, 기반 줄 `config*.ts`→위층)을 상수·타입·순수 함수를 아래로 내리거나 주입해 없앴다. 17-8b가 남은 5건(`store/db.ts`의 장부 생성 2건, 타입만 쓰는 `web`→`daemon` 2건·`brief`→`discord` 1건)을 생성 함수 등록과 좁은 인터페이스로 없애 기준선이 비었다(§2.1).
 - **그림 전체가 규칙이다(17-8c).** §2.1 표는 그림에서 계산한다. 같은 줄 안의 방향(`lanes`↔`tasks`, `turn`→`core` 등)에는 규칙이 없다.
-- **장부를 직접 여는 파일.** `bun:sqlite`를 import하는 파일이 53개이고 그중 37개가 `src/store/` 밖에 있다(`dashboard` 14, `ops` 10, `cli` 5 등). 표 27개는 여섯 파일이 만든다(§4의 스키마 파일 아홉 가운데 `CREATE TABLE`이 있는 다섯과 `src/ops/slo-store.ts`. 나머지 넷은 열·이전·세대를 든다). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
+- **장부를 직접 여는 파일.** `bun:sqlite`를 import하는 파일이 50개이고 그중 36개가 `src/store/` 밖에 있다(`dashboard` 14, `ops` 10, `cli` 5 등). 표 26개는 다섯 파일이 만든다(§4의 스키마 파일 여덟 가운데 `CREATE TABLE`이 있는 넷과 `src/ops/slo-store.ts`. 나머지 넷은 열·이전·세대를 든다). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
 - **TLA+가 덮지 않는 이웃 파일.** `src/core/mailbox-uncertain.ts`, `src/store/db-sending.ts`, `src/store/db-delivery-facts.ts`, `src/store/db-epoch.ts`는 I1·I4·I16의 동작을 일부 들고 있지만 `COVERED`에 없다.
 - **게이트 없는 불변식.** §3에서 "게이트 없음"이 붙은 줄은 §8의 `ungated-invariants` 예산으로 세고, 늘리지 않는다.
-- **캐시를 깨는 정적 구간의 변동 값.** 모니터 도구 줄의 시간대 오프셋이 정적 바닥글 안에 있다(`src/safety/floors-text.ts`). 서머타임이 있는 시간대에서는 한 해에 두 번 앞부분이 바뀐다(I25).
-- **"읽기 전용"인 현황판의 부수 효과.** 현황판의 GET이 비용 원장 파일을 쓰고(`src/dashboard/cost-ledger.ts`), 사용량 조회를 켜면 바깥 `agy` 프로세스를 띄운다(`src/dashboard/usage-limits-agy.ts`). 장부(`jabbu.db`)는 바꾸지 않는다.
+- **캐시를 깨는 정적 구간의 변동 값.** 12-11에 모니터 도구 줄의 시간대 오프셋을 동적 블록으로 옮겼다(`src/safety/floors-text.ts`의 `monitorOffsetLine`, `src/safety/prompt.ts`의 `FloorsDynamicLine` "timezone"). 정적 바닥글은 같은 시간대 이름에서 서머타임으로 오프셋이 바뀌어도 바이트까지 같다(I25).
+- **"읽기 전용"인 현황판의 부수 효과.** 사용량 조회를 켜면 현황판의 GET이 바깥 `agy` 프로세스를 띄운다(`src/dashboard/usage-limits-agy.ts`). 비용 원장(`src/dashboard/cost-ledger.ts`)은 증분 오프셋을 프로세스 메모리(`Map`)에만 두어 GET이 파일을 쓰지 않는다. 장부(`jabbu.db`)는 바꾸지 않는다.
 - **상한 없는 조각.** 오너 본문, 동적 블록, 도구 스키마 길이에는 상한이 없다. 백그라운드 일이 끝날 때 끼워 넣는 `[자동 후속]` 글은 길이가 `AUTO_FOLLOWUP_MAX_CHARS`(1000자)까지다. 넘으면 `inject`가 거부하고(자르지 않는다, D18) 코드가 대화에 경고 한 줄을 올린다. 횟수는 상한이 없고 `notify`(코드가 올리는 한 줄)로 줄인다(I26). 7일 114건이 턴 112개를 썼다. 턴이 도는 동안 와서 그 턴에 합류한 것은 2건뿐이고, 같은 대화에서 15분 안에 이어진 30건은 턴이 빈 때 와서 기다리지 않고는 묶을 수 없었다(D19). 그 가운데 이 저장소의 코드가 만든 반영 결과 알림 3건(모두 성공)은 이제 코드가 직접 올려 턴을 쓰지 않는다. 실패한 반영만 원인을 읽는 턴을 연다(I27). 나머지는 모델이 건 감시가 보낸 것이라, 줄이려면 바닥글의 끼워 넣기 안내를 고쳐야 한다(정하지 않았다).
 - **같은 지시의 중복.** 승인 카드·질문 카드·파일 올리기·모니터 등록·스레드 분리 규칙이 바닥글과 도구 설명 양쪽에 있다.
 - **학습 루프 계약 분리.** 개선 후보 장부(`<workspaceDir>/candidates.jsonl`)의 `seen` 생산자는 코드 밖의 자체회고 모니터·스킬에 있고, 데몬 접기·제안 경로(`src/daemon/daemon-review.ts` → `src/review/candidates.ts`·`src/review/ledger.ts`)만 저장소 안에 있다. 두 쪽이 같은 JSONL 스키마와 키 규칙에 기대지만 생산자 쪽을 코드로 강제하는 단일 진입점이 없다.
@@ -310,7 +308,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | **토큰** | | | | |
 | 픽스처 첫 호출의 jabbu 추가분, 추정 토큰 (`prompt-tokens`) | 3,105 | 3,105 | `bun run prompt-size` | `bun run check`(지금 값 ≤ 상한, 예산 칸 = 상한) |
 | 운영: 새 Discord 대화 세션의 첫 호출 토큰(입력+캐시 읽기+캐시 쓰기) 중앙값 | 58,070 | 38,000(목표) | 세션 기록의 첫 usage 합, 7일 | 없음(설치본 목표. `bun src/dev/prompt-size.ts --home`으로 잰다) |
-| 운영: 세션 전체에서 캐시로 읽은 비율 | 0.954 | 0.95 이상 | 같은 기록 | 없음 |
+| 운영: 세션 전체에서 캐시로 읽은 비율 | 0.954 | 0.95 이상 | 같은 기록(`bun src/dev/prompt-size.ts --home <홈> --min-cache-rate 95`) | 없음(릴리스 지표. 하한 미만이면 그 명령이 rc 1) |
 | 운영: 새 Discord 대화 세션 가운데 첫 호출이 캐시를 읽은 세션의 비율 | 55%(2026-12-07, 77세션 가운데 42) | 내려가지 않게 본다 | `bun src/dev/prompt-size.ts --home <홈> --days 7`의 "캐시 읽은 세션" 값 | 없음(설치본 관찰) |
 | 운영: 받은 글 가운데 끼워 넣은 글(`[자동 후속]` 등)의 비율 | 21% | 관찰만(I27의 반영 결과 알림이 코드로 넘어간 뒤 다시 잰다) | 장부의 inbound 행, 7일 | 없음 |
 | 회상 블록 | 3건·1,200바이트 | 그대로 | `src/core/recall.ts`의 상수 | `test/recall.test.ts` |
@@ -366,7 +364,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 - Windows 네이티브 데몬(Linux와 WSL2만. Windows는 정적 검사와 스모크만 돈다).
 - 모델을 따로 띄워 두는 감시자. 감시·점검·알림은 코드가 하고(I27), 판단이 필요할 때만 그 대화의 턴을 연다.
 
-선택 기능(웹 대화, agy 워커, `!council` 협의, 원격 호스트 위임)은 켜지 않아도 되지만, 켜면 §3의 불변식을 똑같이 지킨다. 선택 기능이라는 이유로 느슨한 길을 두지 않는다.
+선택 기능(agy 워커, `!council` 협의, 원격 호스트 위임)은 켜지 않아도 되지만, 켜면 §3의 불변식을 똑같이 지킨다. 선택 기능이라는 이유로 느슨한 길을 두지 않는다.
 
 ## 11. 결정 기록
 

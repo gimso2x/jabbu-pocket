@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { OriginMailbox } from "../src/core/mailbox";
 import { isAutonomousRow } from "../src/core/mailbox-types";
 import { openBotStore } from "../src/core/origin";
-import { laneOriginKey } from "../src/core/origin-prefixes";
-import { composeTurnPrompt } from "../src/core/types";
+import { laneOriginKey, MONITOR_ORIGIN_PREFIX, TASK_ORIGIN_PREFIX } from "../src/core/origin-prefixes";
+import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, composeTurnPrompt } from "../src/core/types";
 import { INTERRUPTED_NOTICE, recoverDispatched, UNKNOWN_NOTICE } from "../src/daemon/recovery";
 import { buildClosedLaneQuestion } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
@@ -961,5 +961,72 @@ describe("inbound.thread_ref migration", () => {
 		} finally {
 			migrated.close();
 		}
+	});
+});
+
+describe("restart check mark", () => {
+	const markOf = (originKey: string) => store.getCursor(`restart_check:${originKey}`);
+	/** A dispatched row of `originKey` (its own origin record, fresh leaf) that recovery closes as interrupted. */
+	const deadRow = (originKey: string, id: string, opRef: string) => {
+		store.ensureOrigin(originKey, SESSION_DIR);
+		dispatchedRow(id, "작업", { opRef, entryCursor: FRESH_LEAF }, { originKey, threadRef: `t-${id}` });
+	};
+
+	test("an interrupted turn and an open-session-failed (unknown) turn mark their op ref", async () => {
+		const { opRef } = await dispatchedTurn("m1", "lost", { finish: false });
+		expect(await recoverAll()).toMatchObject({ interrupted: 1 });
+		expect(markOf(ORIGIN)).toBe(opRef);
+
+		store.deleteCursor(`restart_check:${ORIGIN}`);
+		const unknown = await dispatchedTurn("m2", "lost", { finish: false });
+		expect(await recoverAll(new OmpDriverError("omp_executable_missing", "boom"))).toMatchObject({ unknown: 1 });
+		expect(markOf(ORIGIN)).toBe(unknown.opRef);
+	});
+
+	test("a cut-<id> continuation row closed as interrupted is marked too", async () => {
+		deadRow(ORIGIN, `${CONTINUE_ID_PREFIX}m1`, "op-cont");
+		expect(await recoverAll()).toMatchObject({ interrupted: 1 });
+		expect(markOf(ORIGIN)).toBe("op-cont");
+	});
+
+	test("a planned-restart continuation, an answered turn, and non-conversation closes leave no mark", async () => {
+		// continued: the cut record lists the turn
+		const cut = await dispatchedTurn("m1", "긴 작업", { finish: false });
+		writeRestartCut(dir, {
+			at: clock.now() - 1000,
+			applyStamp: "20261112-210000",
+			opRefs: [{ originKey: ORIGIN, opRef: cut.opRef }],
+		});
+		expect(
+			await recoverDispatched({ store, driverFactory: factory(), log: log(), homeDir: dir, now: clock.now }),
+		).toEqual({ answered: 0, interrupted: 0, continued: 1 });
+		expect(markOf(ORIGIN)).toBeUndefined();
+		// answered
+		await dispatchedTurn("m2", "hello", { finish: true });
+		expect(await recoverAll()).toEqual({ answered: 1, interrupted: 0, continued: 0 });
+		expect(markOf(ORIGIN)).toBeUndefined();
+		// closed lane, closed (gone) task, monitor, command op: each closes as interrupted without a mark
+		const lane = laneOriginKey("done");
+		store.insertLane({
+			name: "done",
+			title: "done",
+			threadRef: "300000000000000001:done",
+			originKey: lane,
+			cwd: "/work/repo",
+			sessionDir: "sess/done",
+			meta: { startedAt: clock.now(), lastProgressAt: clock.now(), steerSeq: 0, repo: "/work/repo" },
+		});
+		store.transitionLane("done", "done-claimed", { event: "claim" });
+		store.transitionLane("done", "closed", { event: "closed" });
+		const task = `${TASK_ORIGIN_PREFIX}T-9`;
+		const monitor = `${MONITOR_ORIGIN_PREFIX}mon1`;
+		expect(COMMAND_OP_REF.test("lane:work:1")).toBe(true);
+		deadRow(lane, "w1", "op-lane");
+		deadRow(task, "w2", "op-task");
+		deadRow(monitor, "w3", "op-mon");
+		deadRow(ORIGIN, "w4", "lane:work:1");
+		const result = await recoverAll();
+		expect(result.interrupted + (result.unknown ?? 0)).toBe(4);
+		for (const originKey of [ORIGIN, lane, task, monitor]) expect(markOf(originKey)).toBeUndefined();
 	});
 });

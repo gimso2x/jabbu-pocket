@@ -5,7 +5,7 @@
 const SSE_HIGH_WATER_MARK = 8;
 /**
  * Data chunks shed in a row for a stalled reader before the stream is closed: the client reconnects with its cursor
- * (an `EventSource` reopens the stream, and the web chat re-asks from its last received id) instead of the server
+ * (an `EventSource` reopens the stream) instead of the server
  * buffering forever. Comment lines (keep-alives) are shed without counting: they carry nothing to catch up on.
  */
 const SSE_MAX_SHED_CHUNKS = 8;

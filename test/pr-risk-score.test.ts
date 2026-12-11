@@ -20,7 +20,7 @@ describe("pr-risk-score", () => {
 	});
 
 	test("protected path (L4/L3) or workflow scores high (red)", () => {
-		const l4 = scorePrRisk([{ path: "src/web/auth.ts", additions: 5, deletions: 1 }]);
+		const l4 = scorePrRisk([{ path: "src/release/leak-check.ts", additions: 5, deletions: 1 }]);
 		expect(l4.grade).toBe("high");
 		expect(l4.pathFloor).toBe("L4");
 		expect(l4.score).toBe(72);

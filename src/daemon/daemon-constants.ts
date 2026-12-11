@@ -55,7 +55,7 @@ export const WINDOW_GATES = new Set(["turns_failing", "monitors_failed", "cost_c
 /** Card note when a `머지` click could not reach the task thread: the owner answers by hand instead. */
 export const MERGE_REJECTED_NOTE = '⚠️ 머지 요청을 넣지 못함 — 스레드에 "머지해"라고 답해 주세요';
 /** Card note of a `머지` click while the task holds its landing lock (`#taskLanding`). */
-export const TASK_LANDING_NOTE = "이미 착지 중";
+export const TASK_LANDING_NOTE = "이미 반영 중";
 /** Card note when a `추천대로` click could not reach the task thread. */
 export const RECOMMEND_REJECTED_NOTE = '⚠️ 추천을 넣지 못함 — 스레드에 "추천대로"라고 답해 주세요';
 /** The owner text and marker of an auto-merge (`taskAutoLand`): the landing starts exactly as after a typed "머지해". */

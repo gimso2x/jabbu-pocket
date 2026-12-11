@@ -24,7 +24,6 @@ import { redact } from "../redact";
 import { contextMapFile } from "../safety/prompt-files";
 import { indexRuntimeSecrets } from "../safety/secret-index";
 import { NewerSchemaError, SCHEMA_VERSION } from "../store/schema-version";
-import { WebBinding } from "../web/binding";
 import { createBotDriverFactory } from "./bot-driver";
 import { reloadGuarded, startConfigWatch } from "./config-watch";
 import { Daemon } from "./daemon";
@@ -86,13 +85,13 @@ function discordBindings(config: JabbuConfig, env: Record<string, string | undef
 	];
 }
 
-/** The chat bindings for the configured platforms (`channels.discord` and enabled `channels.web`). */
+/** The chat bindings for the configured platforms (`channels.discord`). */
 export function channelBindings(
 	config: JabbuConfig,
 	env: Record<string, string | undefined>,
 	log: Logger,
 ): ChannelBinding[] {
-	return [...discordBindings(config, env, log), ...(config.channels.web?.enabled === true ? [new WebBinding()] : [])];
+	return discordBindings(config, env, log);
 }
 
 /** The crash exit: one synchronous `daemon_fatal` line, then the folded counts (`log_summary`) the hourly flush would

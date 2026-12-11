@@ -3,7 +3,7 @@
 
 import { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { originDirName } from "../src/core/origin-dir";
 import {
@@ -68,6 +68,46 @@ describe("AC-5: offsets", () => {
 		const three = await updateCostLedger(home, NOW, TZ);
 		expect(three.bytesRead).toBe(Buffer.byteLength(shorter));
 		expect(three.info.total).toBeCloseTo(1);
+	});
+
+	test("an offset kept in memory: the card writes no file, and clearing the cache drops the offset", async () => {
+		const file = session("discord/ch/1/t/2");
+		const first = user("배포 점검") + call(NOW - DAY, 1.5);
+		writeFileSync(file, first);
+		expect((await updateCostLedger(home, NOW, TZ)).bytesRead).toBe(Buffer.byteLength(first));
+		expect(existsSync(join(home, "state", "cost-ledger.json"))).toBe(false);
+
+		const more = call(NOW, 0.5);
+		appendFileSync(file, more);
+		const card = await readCostLedger(home, () => NOW, TZ);
+		expect(card.ok && card.total).toBeCloseTo(2);
+		expect(existsSync(join(home, "state", "cost-ledger.json"))).toBe(false);
+		expect((await updateCostLedger(home, NOW, TZ)).bytesRead).toBe(0);
+
+		clearCostLedgerCache();
+		const cold = await updateCostLedger(home, NOW, TZ);
+		expect(cold.bytesRead).toBe(Buffer.byteLength(first + more));
+		expect(cold.info.total).toBeCloseTo(2);
+	});
+
+	test("a long tool result between model calls is skipped, and a long call still adds its cost", async () => {
+		const file = session("discord/ch/1/t/9");
+		const longCall = (at: number, total: number): string =>
+			`${JSON.stringify({
+				type: "message",
+				timestamp: new Date(at).toISOString(),
+				message: {
+					role: "assistant",
+					content: [{ type: "text", text: "가".repeat(20_000) }],
+					usage: { input: 1, output: 1, cost: { total, cacheWrite: 0 } },
+				},
+			})}\n`;
+		const toolResult = `${JSON.stringify({ type: "message", timestamp: new Date(NOW).toISOString(), message: { role: "toolResult", content: [{ type: "text", text: "가".repeat(20_000) }] } })}\n`;
+		writeFileSync(
+			file,
+			`${user("긴 출력") + longCall(NOW, 1) + toolResult + call(NOW, 2)}{"type":"corrupt\n${call(NOW, 4)}`,
+		);
+		expect((await updateCostLedger(home, NOW, TZ)).info.total).toBeCloseTo(7);
 	});
 
 	test("a torn last line waits for its newline", async () => {

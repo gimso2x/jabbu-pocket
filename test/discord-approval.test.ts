@@ -25,7 +25,11 @@ let daemon: Daemon | undefined;
 let discord: WaitingDiscordTransport;
 let seq: bigint;
 
-async function boot(approvalTimeoutMs?: number, escalationChannelId?: string): Promise<void> {
+async function boot(
+	approvalTimeoutMs?: number,
+	escalationChannelId?: string,
+	approvalTimeoutMinutes?: number,
+): Promise<void> {
 	discord = new WaitingDiscordTransport();
 	discord.setChannel({ id: DM, type: 1 });
 	const sessions = new FakeSessionStore();
@@ -36,6 +40,7 @@ async function boot(approvalTimeoutMs?: number, escalationChannelId?: string): P
 	daemon = testDaemon({
 		config: {
 			...config,
+			...(approvalTimeoutMinutes === undefined ? {} : { approvalTimeoutMinutes }),
 			channels: {
 				...config.channels,
 				discord: { ...discordConfig, ...(escalationChannelId === undefined ? {} : { escalationChannelId }) },
@@ -139,6 +144,19 @@ describe("approval card on Discord", () => {
 		});
 		expect(await result).toBe("replied: 그래 진행해");
 		expect((await settledCard(card)).content).toContain("💬 답장으로 처리됨");
+	});
+
+	test.each([
+		[undefined, "(30분)"],
+		[90, "(90분)"],
+	])("the card's wait follows approvalTimeoutMinutes=%p", async (minutes, note) => {
+		await boot(undefined, undefined, minutes);
+		const result = ask();
+		const card = await shownCard();
+		const shown = discord.calls.find((c) => isEdit(c) && buttonCount(c) > 0) as Edit;
+		expect(JSON.stringify(shown)).toContain(note);
+		await click(approvalActionId("deny", DM, card), card);
+		expect(await result).toBe("denied");
 	});
 
 	test("an unanswered card times out: `denied (timeout)` and the card says so without buttons", async () => {

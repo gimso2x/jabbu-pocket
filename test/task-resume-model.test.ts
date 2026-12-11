@@ -302,7 +302,7 @@ describe("TASK resume on another worker tier", () => {
 		const promptsBefore = promptsOf(h.herdr).length;
 		const refused = await h.call({ taskSpec: { id: TASK_ID }, task: "하나 더 고쳐" });
 		expect(refused).toContain("재개 안 함");
-		expect(refused).toContain("PR 착지 진행 중");
+		expect(refused).toContain("PR 반영 진행 중");
 		expect(h.ledger.require(TASK_ID).status).toBe("review");
 		expect(startsOf(h.herdr)).toHaveLength(startsBefore);
 		expect(promptsOf(h.herdr)).toHaveLength(promptsBefore);

@@ -107,8 +107,8 @@ describe("inbound uncertain migration", () => {
 			}>
 		).map((row) => row.name);
 
-	test("SCHEMA_VERSION is 20", () => {
-		expect(SCHEMA_VERSION).toBe(20);
+	test("SCHEMA_VERSION is 21", () => {
+		expect(SCHEMA_VERSION).toBe(21);
 	});
 
 	test("a version-10 inbound table (no 'sending') is rebuilt: every column kept, uncertain rows too, sending accepted", () => {
@@ -408,6 +408,29 @@ describe("lane board mentions (schema 19)", () => {
 		db.close();
 		expect(columns).toContain("mentions");
 		expect(row).toEqual({ text: "kept", mentions: null });
+	});
+});
+
+describe("removed web_messages table (schema 21)", () => {
+	test("a version-20 ledger drops web_messages with its index and keeps other tables' rows", () => {
+		const store = open();
+		store.ensureOrigin("o1", "/s/o1");
+		store.recordInbound({ originKey: "o1", platformMessageId: "m1", textRef: "r1" });
+		store.close();
+
+		const old = new Database(path);
+		old.run("CREATE TABLE web_messages (id INTEGER PRIMARY KEY, conversation TEXT, text TEXT)");
+		old.run("CREATE INDEX web_messages_conv_id ON web_messages(conversation, id)");
+		old.run("INSERT INTO web_messages (conversation, text) VALUES ('c1', 'hi')");
+		old.run("PRAGMA user_version = 20");
+		old.close();
+
+		open().close();
+		expect(userVersion(path)).toBe(SCHEMA_VERSION);
+		const db = new Database(path, { readonly: true });
+		expect(db.query("SELECT name FROM sqlite_master WHERE name GLOB 'web_messages*'").all()).toEqual([]);
+		expect((db.query("SELECT COUNT(*) AS n FROM inbound").get() as { n: number }).n).toBe(1);
+		db.close();
 	});
 });
 

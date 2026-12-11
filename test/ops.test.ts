@@ -2720,7 +2720,6 @@ describe("jabbu-pocket gc: ledger retention", () => {
 		deliveries: 0,
 		monitorEvents: 0,
 		monitorSlots: 0,
-		webMessages: 0,
 		inboundConflicts: 0,
 		alertIncidents: 0,
 		monitorIncidents: 0,
@@ -2759,7 +2758,7 @@ describe("jabbu-pocket gc: ledger retention", () => {
 		const dry = await runMain(home.dir, ["gc", "--dry-run"]);
 		expect(dry.code, dry.stderr).toBe(0);
 		expect(dry.stdout).toMatch(
-			/gc_done .* inbound=\d+ inbound_orphans=\d+ deliveries=\d+ monitor_events=\d+ monitor_slots=\d+ inbound_conflicts=\d+ web_messages=\d+\n/,
+			/gc_done .* inbound=\d+ inbound_orphans=\d+ deliveries=\d+ monitor_events=\d+ monitor_slots=\d+ inbound_conflicts=\d+\n/,
 		);
 		expect(names("inbound")).toHaveLength(13);
 	});

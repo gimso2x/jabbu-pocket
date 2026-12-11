@@ -322,11 +322,9 @@ function fakeApprovals(verdict: "approved" | "denied" | "timeout") {
 	const asked: string[] = [];
 	return {
 		asked,
-		approvals: {
-			request: async (_channel: string, summary: string) => {
-				asked.push(summary);
-				return verdict;
-			},
+		requestApproval: async ({ summary }: { summary: string }) => {
+			asked.push(summary);
+			return verdict;
 		},
 	};
 }
@@ -335,7 +333,10 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 	test("(a)(b)(c) inconclusive only: done-claimed, nothing steered; not judged again before the grace; after it only the timed-out check runs, and passing closes", async () => {
 		const host = slowOps();
 		const asked = fakeApprovals("approved");
-		const { h, lane } = await laneOn({ hostOps: host.ops, approvals: asked.approvals }, [CHECK_A, CHECK_SLOW]);
+		const { h, lane } = await laneOn({ hostOps: host.ops, requestApproval: asked.requestApproval }, [
+			CHECK_A,
+			CHECK_SLOW,
+		]);
 		const sha = commitIn(lane.cwd, "a.txt");
 
 		const text = await claim(h, lane, "a 추가");
@@ -383,7 +384,7 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 	test("(d) inconclusive twice: one approval card; approved closes with the 확인 불가 승인 mark, nothing runs again", async () => {
 		const host = slowOps();
 		const asked = fakeApprovals("approved");
-		const { h, lane } = await laneOn({ hostOps: host.ops, approvals: asked.approvals }, [CHECK_SLOW]);
+		const { h, lane } = await laneOn({ hostOps: host.ops, requestApproval: asked.requestApproval }, [CHECK_SLOW]);
 		commitIn(lane.cwd, "a.txt");
 
 		await claim(h, lane, "a 추가");
@@ -414,7 +415,7 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 		test(`(d) inconclusive twice, approval ${verdict}: not-done with the owner's refusal; the same HEAD never asks or runs again`, async () => {
 			const host = slowOps();
 			const asked = fakeApprovals(verdict);
-			const { h, lane } = await laneOn({ hostOps: host.ops, approvals: asked.approvals }, [CHECK_SLOW]);
+			const { h, lane } = await laneOn({ hostOps: host.ops, requestApproval: asked.requestApproval }, [CHECK_SLOW]);
 			commitIn(lane.cwd, "a.txt");
 
 			await claim(h, lane, "a 추가");
@@ -456,7 +457,7 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 	test("(e) a violation beside a timed-out check: not-done as before, the reasons name the violation only", async () => {
 		const host = slowOps();
 		const asked = fakeApprovals("approved");
-		const h = laneHarness(home.dir, { hostOps: host.ops, approvals: asked.approvals });
+		const h = laneHarness(home.dir, { hostOps: host.ops, requestApproval: asked.requestApproval });
 		const lane = await startLane(h, [CHECK_B, CHECK_SLOW]);
 		commitIn(lane.cwd, "a.txt");
 
@@ -477,7 +478,7 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 	test("(f) a claim at a new HEAD starts the count again", async () => {
 		const host = slowOps();
 		const asked = fakeApprovals("approved");
-		const h = laneHarness(home.dir, { hostOps: host.ops, approvals: asked.approvals });
+		const h = laneHarness(home.dir, { hostOps: host.ops, requestApproval: asked.requestApproval });
 		const lane = await startLane(h, [CHECK_SLOW]);
 		const first = commitIn(lane.cwd, "a.txt");
 		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a 추가" });
@@ -518,7 +519,7 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 				},
 			};
 			const asked = fakeApprovals("approved");
-			const h = laneHarness(home.dir, { hostOps: ops, approvals: asked.approvals });
+			const h = laneHarness(home.dir, { hostOps: ops, requestApproval: asked.requestApproval });
 			const lane = await startLane(h, [
 				'첫째가 통과한다 [check: command ["slow"]]',
 				'둘째가 통과한다 [check: command ["never"]]',
@@ -749,11 +750,9 @@ describe("lane verdicts run off the tick", () => {
 		const asked = Promise.withResolvers<void>();
 		const answer = Promise.withResolvers<"approved" | "denied" | "timeout">();
 		const { h } = offTickHarness(held, {
-			approvals: {
-				request: () => {
-					asked.resolve();
-					return answer.promise;
-				},
+			requestApproval: () => {
+				asked.resolve();
+				return answer.promise;
 			},
 		});
 		const a = await startLane(h, []);
@@ -788,11 +787,9 @@ describe("lane verdicts run off the tick", () => {
 			const asked = Promise.withResolvers<void>();
 			const answer = Promise.withResolvers<"approved" | "denied" | "timeout">();
 			const { h } = offTickHarness(held, {
-				approvals: {
-					request: () => {
-						asked.resolve();
-						return answer.promise;
-					},
+				requestApproval: () => {
+					asked.resolve();
+					return answer.promise;
 				},
 			});
 			const a = await startLane(h, []);

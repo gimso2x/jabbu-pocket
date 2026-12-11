@@ -1,4 +1,3 @@
-import { WEB_OWNER_USER_ID } from "../config-web";
 import { type LaneAction, parseLaneActionId } from "../lanes/card";
 import { consumeLaneStop, isStaleLaneCardAction, parseLaneStopActionId } from "../lanes/proof-card-guard";
 import type { DaemonContext } from "./daemon-context";
@@ -12,17 +11,8 @@ export interface ButtonActionInput {
 }
 
 /** Defense-in-depth owner verification for lane and `[TASK]` card actions (`#473`). */
-export function isOwnerAction(ctx: DaemonContext, channel: string | undefined, userId: string): boolean {
-	const platform = channel === undefined ? undefined : ctx.channels.forConversation(channel)?.port.platform;
-	const { discord, web } = ctx.options.config.channels;
-	const expected =
-		platform === "discord"
-			? discord?.ownerUserId
-			: platform === "web"
-				? web?.enabled
-					? WEB_OWNER_USER_ID
-					: undefined
-				: (discord?.ownerUserId ?? (web?.enabled ? WEB_OWNER_USER_ID : undefined));
+export function isOwnerAction(ctx: DaemonContext, userId: string): boolean {
+	const expected = ctx.options.config.channels.discord?.ownerUserId;
 	return expected !== undefined && userId === expected;
 }
 
@@ -94,7 +84,7 @@ async function handleMatchedLaneAction(
 ): Promise<void> {
 	const name = stopAction?.name ?? laneAction?.name ?? "";
 	const kind = stopAction !== undefined ? "stop" : (laneAction?.kind ?? "unknown");
-	if (!isOwnerAction(ctx, input.channel, input.userId)) {
+	if (!isOwnerAction(ctx, input.userId)) {
 		ctx.log.info("lane_button_non_owner_ignored", { lane: name, kind, user: input.userId });
 		input.replyEphemeral?.("오너만 이 버튼을 누를 수 있습니다.");
 		return;

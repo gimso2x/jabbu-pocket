@@ -84,7 +84,7 @@ export interface LaneManagerDeps {
 	integrity?: (input: IntegrityInput) => IntegrityRefusal[];
 	/** Worktree creation and `[check: …]` runs on this machine (test seam; default `createTaskHostOps()`). */
 	hostOps?: TaskHostOps;
-	/** The approval card of an external PR publish and of a forced lane start past a capacity/quota refusal (`ApprovalBroker.ask`, lane thread as `origin`). Absent: `PR 게시` is refused and a forced start is refused. */
+	/** The approval card of an external PR publish, a forced lane start past a capacity/quota refusal and an integrity/inconclusive-check override (`ApprovalBroker.ask`, lane thread as `origin`). Absent: `PR 게시` and a forced start are refused, an override is not asked. */
 	requestApproval?(request: {
 		channel: string;
 		summary: string;
@@ -98,8 +98,6 @@ export interface LaneManagerDeps {
 	landMode?: (repo: string) => Promise<LaneLandMode | undefined>;
 	/** Test seams of the PR landing (default: the real leak check, gitleaks and git). */
 	prLandSeams?: PrLandSeams;
-	/** Owner approval surface: an integrity refusal can be overridden by an explicit click. */
-	approvals?: { request(channel: string, summary: string): Promise<"approved" | "denied" | "timeout"> };
 	/** Joins `<sessionsRoot>/<origin>/e1` the way `sessionDirFor` does (injected to keep this module free of origin.ts). */
 	sessionDirFor: (originKey: string) => string;
 	/** `taskAutoLand`, read at each close (a live setting); `undefined` → every closed lane waits for the owner. */
@@ -120,6 +118,8 @@ export interface LaneManagerDeps {
 	qaWorktreesDir?: string;
 	/** The one review-or-QA slot, shared with the [TASK] gate (default: a slot of the manager's own). */
 	gateSlot?: GateSlot;
+	/** The QA's own slot (`createGateSlot(1)`), shared with the [TASK] gate's QA; default: `gateSlot`, so reviews and QAs still share one. */
+	qaSlot?: GateSlot;
 	/** Git for the Outcome card's change summary (test seam; default 10 seconds per call, `computeLaneChanges`). */
 	changesGit?: GitRunner;
 	/** `$JABBU_HOME/followups.jsonl`: a merged lane's non-blocking leftovers are appended there (`appendFollowups`); absent: none. */

@@ -163,7 +163,8 @@ describe("mailbox with a fake omp child: compaction events", () => {
 					willRetry: false,
 					result: RESULT,
 				},
-				usage(0, 30_000),
+				// Nothing was compacted: the whole 330k context is written again, so no shrink explains it either.
+				usage(0, 330_000),
 			]);
 			expect(missReasons()).toEqual(["unexplained"]);
 		});

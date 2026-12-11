@@ -125,6 +125,11 @@ describe("loadConfig", () => {
 		expect(cfg.maxBundleBytes).toBe(268_435_456);
 	});
 
+	test("approvalTimeoutMinutes is read as given and absent by default", () => {
+		expect(load(baseConfig({ approvalTimeoutMinutes: 120 })).approvalTimeoutMinutes).toBe(120);
+		expect(load(baseConfig()).approvalTimeoutMinutes).toBeUndefined();
+	});
+
 	test.each([
 		["an empty provider", "anthropic/"],
 		["an empty id", "/claude-x"],
@@ -332,6 +337,9 @@ describe("loadConfig", () => {
 		["ompExecutable", baseConfig({ ompExecutable: "omp" })],
 		["workspaceDir", baseConfig({ workspaceDir: undefined })],
 		["sessionRetentionDays", baseConfig({ sessionRetentionDays: 0 })],
+		["approvalTimeoutMinutes", baseConfig({ approvalTimeoutMinutes: 0 })],
+		["approvalTimeoutMinutes", baseConfig({ approvalTimeoutMinutes: 10_081 })],
+		["approvalTimeoutMinutes", baseConfig({ approvalTimeoutMinutes: "30" })],
 		["maxBundleBytes", baseConfig({ maxBundleBytes: 0 })],
 		["maxBundleBytes", baseConfig({ maxBundleBytes: -1 })],
 		["maxBundleBytes", baseConfig({ maxBundleBytes: 1.5 })],
@@ -604,6 +612,13 @@ describe("channels", () => {
 		expect(loadConfig(home).channels).toEqual({
 			discord: { ownerUserId: OWNER_ID, botTokenFile: join(home, "secrets/discord.token"), applicationId: APP_ID },
 		});
+	});
+
+	test("a leftover channels.web block does not block loading: one unknown_key warning, the key is dropped", () => {
+		writeConfig(baseConfig({ channels: { discord: discordBlock(), web: { enabled: true } } }));
+		const loaded = loadConfig(home);
+		expect("web" in loaded.channels).toBe(false);
+		expect(loaded.warnings).toContainEqual({ field: "channels.web", reason: "unknown_key" });
 	});
 
 	test("channels.teams is refused with the removal note, alone or next to a valid discord block", () => {
@@ -1548,6 +1563,7 @@ describe("qa-l low config (#1 #2 #3 #19)", () => {
 			providerConcurrency: { anthropic: 2 },
 			earlyForegroundReply: true,
 			candidates: { mode: "log" },
+			threadTitle: { enabled: true, timeoutMs: 5000 },
 		};
 		for (const [key, value] of Object.entries(removed)) {
 			const loaded = load(baseConfig({ [key]: value }));

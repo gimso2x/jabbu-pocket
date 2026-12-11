@@ -6,14 +6,14 @@ jabbu-pocket 저장소에서 일하는 에이전트가 지킬 규칙이다. 개�
 
 - `bun test`(전체는 `bun run test`), `bun run check`(biome·tsc·시험 sleep·LOC·계층 경계·패턴·TLA+ 덮인 파일·문서↔코드 정합성 `src/dev/check-doc-drift.ts`, 설계 코어의 표와 예산 `src/dev/check-doc-drift-skeleton.ts`), `bun run knip`(미사용 export). PR 전에 셋 모두 0으로 끝나야 한다.
 - 모든 PR과 main push에서 `.github/workflows/ci.yml`이 같은 명령을 돌린다.
-- `src/dashboard/`·`src/web/`를 바꾸는 PR은 `bun run ui-smoke` 요약(Markdown)을 PR 본문에 붙인다. 화면 지도는 `docs/feature-map.md`. Chrome이 없으면 이 스크립트는 건너뛰지 않고 오류로 끝난다(CI 필수 아님).
+- `src/dashboard/`를 바꾸는 PR은 `bun run ui-smoke` 요약(Markdown)을 PR 본문에 붙인다. 화면 지도는 `docs/feature-map.md`. Chrome이 없으면 이 스크립트는 건너뛰지 않고 오류로 끝난다(CI 필수 아님).
 
 ## 범위 밖 (만들지 않는다)
 
 - omp를 포크하거나 패치하지 않는다. omp는 한 줄도 고치지 않고 공개 stdio RPC로만 말한다.
 - Telegram 어댑터, 다중 사용자, 루프백 밖으로 여는 HTTP 엔드포인트, 무인증 쓰기 웹 UI·데스크톱 앱, 음성 전사.
-- 텔레메트리, 범용 플러그인 API, omp·agy 말고 세 번째 에이전트 런타임, Windows 네이티브 데몬, 따로 띄워 두는 감시자 모델. 선택 기능(웹 대화·agy·`!council`·원격 위임)도 불변식은 똑같이 지킨다.
-- 허용: 루프백에만 여는 읽기 전용 현황판(`jabbu-pocket dashboard`), Cloudflare Access·로컬 토큰 인증과 CSRF 보호 뒤의 오너 전용 웹 대화(`channels.web`), 오너 한 명의 DM·서버 채널만 받는 Discord 어댑터.
+- 텔레메트리, 범용 플러그인 API, omp·agy 말고 세 번째 에이전트 런타임, Windows 네이티브 데몬, 따로 띄워 두는 감시자 모델. 선택 기능(agy·`!council`·원격 위임)도 불변식은 똑같이 지킨다.
+- 허용: 루프백에만 여는 읽기 전용 현황판(`jabbu-pocket dashboard`), 오너 한 명의 DM·서버 채널만 받는 Discord 어댑터.
 - 사람이 손으로 확인해야 하는 수락 기준.
 
 ## 비밀값

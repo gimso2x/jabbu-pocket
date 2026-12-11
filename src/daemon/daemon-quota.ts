@@ -26,6 +26,7 @@ import {
 import { buildQuotaResetSnapshot, executeQuotaReset, type QuotaResetSnapshot } from "../ops/quota-reset";
 import { redact } from "../redact";
 import { type DaemonContext, dispatchPending, postThreadNotices } from "./daemon-context";
+import { notePace } from "./daemon-quota-pace";
 import { effectiveProviderOfOrigin } from "./provider-resolve";
 
 /** 데몬의 프로바이더별 쿼터 게이트 및 한도 오류 자동 복구 감시자. */
@@ -210,6 +211,7 @@ export class DaemonQuotaGate {
 			const recovered = this.#recovery.evaluateUsageRecovery(response, holdPct, now);
 			const lifted = this.#recovery.checkLiftsAndExpiry(now, this.#currentLifts(now));
 			this.#releaseEvents([...recovered, ...lifted]);
+			if (afterCfg !== undefined) await notePace(this.#ctx, response, { holdPct, providers: afterCfg.providers }, now);
 		} catch (error) {
 			const now = this.#ctx.clock.now();
 			const message = redact(error instanceof Error ? error.message : String(error));

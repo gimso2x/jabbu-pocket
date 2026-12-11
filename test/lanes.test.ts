@@ -891,12 +891,14 @@ describe("several lanes on one repository (each in its own worktree; no workspac
 });
 
 describe("done claims are verified by the core", () => {
-	test("clean repo + existing commit: lane closed with the sha, root and status become 🔍 (waiting for its merge), child stops after its turn", async () => {
+	test("clean repo + existing commit: lane closed with the sha, root and status become 🔍 (waiting for its merge), child stays up after its turn", async () => {
 		const { h, lane, wt, thread: rootTs } = await startedLane("readme-line");
 		const driver = h.drivers.get(lane.originKey);
 		if (!driver) throw new Error("no driver");
-		const stopped = Promise.withResolvers<void>();
-		driver.onExit(() => stopped.resolve());
+		let exited = false;
+		driver.onExit(() => {
+			exited = true;
+		});
 
 		commitMore(wt);
 		const text = await claimHead(h, lane, "added a line");
@@ -910,11 +912,12 @@ describe("done claims are verified by the core", () => {
 		// Closed is not merged yet: ✅ comes with the landing (test/lane-land.test.ts).
 		expect(h.updates(rootTs).at(-1)).toBe("🔍 readme-line");
 		expect(h.updates(lane.meta.statusTs ?? "").at(-1)).toBe("🔍 readme-line · 머지 대기");
-		// The turn that made the claim is still running: the child lives until it has reported.
+		// The child outlives the closing turn: a landing sent back to work resumes it on a warm prompt cache.
 		expect(h.router.mailbox(lane.originKey).state.driverRunning).toBe(true);
 		driver.release();
-		await stopped.promise;
-		expect(h.router.mailbox(lane.originKey).state.driverRunning).toBe(false);
+		await h.settle();
+		expect(h.router.mailbox(lane.originKey).state.driverRunning).toBe(true);
+		expect(exited).toBe(false);
 	});
 
 	test("uncommitted work -> not-done with reasons steered into the lane; root stays 🔄", async () => {

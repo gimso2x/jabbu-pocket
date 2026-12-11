@@ -131,7 +131,7 @@ export function renderApprovalCards(detail: Record<string, string | undefined> |
 		["action", "할 일"],
 		["why", "이유"],
 		["impact", "영향"],
-		["rollback", "되돌릴 수 없는 이유"],
+		["rollback", "되돌리기"],
 	];
 	const cells: string[] = [];
 	for (const [key, label] of SECTIONS) {

@@ -32,7 +32,6 @@ import { costCapOf, type QuotaGateConfig, quotaGateOf, type TurnTimeoutsConfig, 
 import { SLACK_KEYS } from "./config-removed-keys";
 import { ROOT_KEYS } from "./config-root-keys";
 import { type RuntimeConfig, runtimeOf } from "./config-runtime";
-import { type ThreadTitleConfig, threadTitleOf } from "./config-thread-title";
 import {
 	asRecord,
 	ConfigError,
@@ -52,7 +51,6 @@ import {
 	promptLanguageOf,
 	requiredString,
 } from "./config-validate";
-import { parseWebChannel, WEB_OWNER_USER_ID, type WebChannelConfig } from "./config-web";
 import type { LaneReviewConfident } from "./lane-meta-deps";
 import { TASK_RISKS, type TaskRisk } from "./lane-meta-deps";
 import type { LaneModelTiers } from "./model-tiers";
@@ -60,7 +58,7 @@ import type { PromptLanguage } from "./prompt-language";
 import { hostTimezone, isTimezone } from "./time";
 
 export type { BranchRule, DispatchHostConfig, DispatchPoolConfig };
-export { ConfigError, WEB_OWNER_USER_ID, type WebChannelConfig };
+export { ConfigError };
 /** Which child process powers a conversation: omp's RPC child (default), the Antigravity CLI (`agy`) or Gajae Code (`gjc`). */
 export type AgentKind = "omp" | "agy" | "gjc";
 
@@ -98,15 +96,14 @@ export interface DiscordChannelConfig extends AwayConfig {
 	peerBots?: Array<{ userId: string; name: string }>;
 }
 
-/** Per-platform chat settings: Discord and/or web. */
+/** Per-platform chat settings: Discord. */
 export interface ChannelsConfig {
 	discord?: DiscordChannelConfig;
-	web?: WebChannelConfig;
 }
 
 /** The owner id core-authored mentions use when no platform is implied. */
 export function primaryOwnerUserId(channels: ChannelsConfig): string {
-	const owner = channels.discord?.ownerUserId ?? (channels.web?.enabled ? WEB_OWNER_USER_ID : undefined);
+	const owner = channels.discord?.ownerUserId;
 	if (owner === undefined) throw new Error("no chat channel is configured");
 	return owner;
 }
@@ -182,6 +179,8 @@ export interface JabbuConfig {
 	offsite?: { ssh: string; remoteDir: string; keep?: number };
 	/** Minutes after which an idle omp child becomes a candidate to stop (the session stays); 0 disables. Default 30. */
 	idleTimeoutMinutes?: number;
+	/** Minutes an approval card waits for the owner before it counts as denied (1..10080). Default 30. */
+	approvalTimeoutMinutes?: number;
 	/** A conversation of this many tokens resumed past its cache TTL starts a new session (0: off). Default `COLD_RESUME_ROTATE_DEFAULT_TOKENS`. */
 	coldResumeRotateTokens?: number;
 	/** Keeps idle conversation children resident until 50% context, binary change, or pressure (default true; false for `agent: "agy"`). */
@@ -201,8 +200,6 @@ export interface JabbuConfig {
 	quotaGate?: QuotaGateConfig;
 	morningBrief?: MorningBriefConfig;
 	council?: CouncilConfig;
-	/** 새 오너 스레드 이름을 `omp -p` 한 번으로 짓는 자동 제목(`enabled`, `model`, `timeoutMs`). */
-	threadTitle?: ThreadTitleConfig;
 	/** herdr switch: `{}` enables herdr/taskSpec and [TASK] sweep (`bin` overrides path). */
 	herdr?: { bin?: string };
 	/** Extra arguments for the local herdr worker omp (`herdr agent start … -- <args>`), e.g. `["--prewalk"]`. Not applied to `omp -p` simple dispatch nor to remote hosts (those use `dispatchHosts.<h>.ompArgs`). */
@@ -320,28 +317,28 @@ function modeString(mode: number): string {
 	return `0${(mode & 0o777).toString(8)}`;
 }
 
-/** `channels`: `discord` and/or `web` (leftover `slack` or `teams` is refused with the removal note); at least one active. */
-function parseChannels(configPath: string, root: Record<string, unknown>, home: string): ChannelsConfig {
+/** `channels`: `discord` (leftover `slack` or `teams` is refused with the removal note; the removed `web` is warned and ignored); `discord` is required. */
+function parseChannels(
+	configPath: string,
+	root: Record<string, unknown>,
+	home: string,
+	warnings: ConfigWarning[],
+): ChannelsConfig {
 	for (const key of SLACK_KEYS) {
 		if (root[key] !== undefined) slackRemoved(configPath, key === "slack" ? "channels.slack" : key);
 	}
-	let discord: DiscordChannelConfig | undefined;
-	let web: WebChannelConfig | undefined;
-	if (root.channels !== undefined) {
-		const channels = asRecord(root.channels);
-		if (channels === undefined) invalid(configPath, "channels");
-		for (const key of Object.keys(channels)) {
-			if (key === "slack") slackRemoved(configPath, "channels.slack");
-			if (key === "teams") {
-				throw new ConfigError("config_invalid", configPath, "field=channels.teams (Teams 채널은 제거됨: discord만)");
-			}
-			if (key !== "discord" && key !== "web") invalid(configPath, `channels.${key}`);
+	const channels = asRecord(root.channels ?? {});
+	if (channels === undefined) invalid(configPath, "channels");
+	for (const key of Object.keys(channels)) {
+		if (key === "slack") slackRemoved(configPath, "channels.slack");
+		if (key === "teams") {
+			throw new ConfigError("config_invalid", configPath, "field=channels.teams (Teams 채널은 제거됨: discord만)");
 		}
-		if (channels.discord !== undefined) discord = parseDiscordChannel(configPath, channels.discord, home);
-		if (channels.web !== undefined) web = parseWebChannel(configPath, channels.web);
+		if (key === "web") warnings.push({ field: `channels.${key}`, reason: "unknown_key" });
+		else if (key !== "discord") invalid(configPath, `channels.${key}`);
 	}
-	if (discord === undefined && web?.enabled !== true) invalid(configPath, "channels");
-	return { ...(discord === undefined ? {} : { discord }), ...(web === undefined ? {} : { web }) };
+	if (channels.discord === undefined) invalid(configPath, "channels");
+	return { discord: parseDiscordChannel(configPath, channels.discord, home) };
 }
 
 /** A Discord id (snowflake): 17–20 digits. */
@@ -675,12 +672,13 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const maxBundleBytes = optionalInt(configPath, root, "maxBundleBytes", 1);
 	const idStart = optionalInt(configPath, root, "idStart", 1, 9_000);
 	const idleTimeoutMinutes = optionalInt(configPath, root, "idleTimeoutMinutes", 0);
+	const approvalTimeoutMinutes = optionalInt(configPath, root, "approvalTimeoutMinutes", 1, 10_080);
 	const coldResumeRotateTokens = optionalInt(configPath, root, "coldResumeRotateTokens", 0);
 	const idleKeepResident = root.idleKeepResident;
 	if (idleKeepResident !== undefined && typeof idleKeepResident !== "boolean") invalid(configPath, "idleKeepResident");
 	const hostSessionCeiling = optionalInt(configPath, root, "hostSessionCeiling", 0);
 
-	const channels = parseChannels(configPath, root, home);
+	const channels = parseChannels(configPath, root, home, warnings);
 
 	const costCap = costCapOf(configPath, root.costCap);
 	const turnTimeouts = turnTimeoutsOf(configPath, root.turnTimeouts);
@@ -1014,6 +1012,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	if (sessionRetentionDays !== undefined) config.sessionRetentionDays = sessionRetentionDays;
 	if (offsite !== undefined) config.offsite = offsite;
 	const plain = { maxBundleBytes, idleTimeoutMinutes, idleKeepResident, idStart, hostSessionCeiling };
+	if (approvalTimeoutMinutes !== undefined) config.approvalTimeoutMinutes = approvalTimeoutMinutes;
 	for (const [key, value] of Object.entries(plain)) if (value !== undefined) Object.assign(config, { [key]: value });
 	for (const [k, v] of Object.entries({ restartNotice, recallEnabled }))
 		if (v !== undefined) config[k as "restartNotice"] = v;
@@ -1026,7 +1025,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		quotaGate,
 		morningBrief,
 		council,
-		threadTitle: threadTitleOf(configPath, root.threadTitle),
 	}))
 		if (value !== undefined) Object.assign(config, { [key]: value });
 	if (hostTools !== undefined) config.hostTools = hostTools;

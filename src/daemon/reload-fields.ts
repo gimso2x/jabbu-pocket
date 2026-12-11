@@ -64,6 +64,8 @@ export const RESTART_FIELDS = [
 	"model",
 	"thinking",
 	"idleTimeoutMinutes",
+	// The approval broker takes its wait when the daemon builds it.
+	"approvalTimeoutMinutes",
 	// Read when the daemon builds the router, like the idle time itself.
 	"idleKeepResident",
 	// The lane manager and the [TASK] tool deps take the ceiling when the daemon starts.
@@ -74,8 +76,6 @@ export const RESTART_FIELDS = [
 	"herdr",
 	// Read only when the `jabbu-pocket dashboard` service starts.
 	"dashboard",
-	// The adapter builds the title generator once, at construction (`threadTitleFromConfig`).
-	"threadTitle",
 ] as const satisfies ReadonlyArray<keyof JabbuConfig>;
 
 /**
