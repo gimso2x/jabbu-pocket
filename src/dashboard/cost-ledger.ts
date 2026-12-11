@@ -1,12 +1,12 @@
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, type Stats, statSync } from "node:fs";
+import { closeSync, openSync, readSync, type Stats, statSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { writeFileAtomic } from "../atomic-write";
 import { LANE_ORIGIN_PREFIX, MONITOR_ORIGIN_PREFIX, TASK_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { previewLine } from "../core/preview-line";
 import { CURRENT_REQUEST_MARKER } from "../core/types";
+import { skipsLine } from "../omp/session-line-gate";
 import { isRecord } from "../omp/type-guards";
 import { localDay } from "../time";
-import { allSessionFiles, num, usageOf } from "../turn/usage";
+import { allSessionFiles, num, USAGE_NEEDLE, usageOf } from "../turn/usage";
 import { iterJsonlRecords } from "./jsonl";
 import { readDb } from "./read-db";
 import type { Section } from "./section";
@@ -15,8 +15,9 @@ import { sectionCache } from "./section-cache";
 /**
  * The system view's "7일 비용" card (from herdr-modulor `modulor-cost`): model cost per day, the five costliest
  * sessions and the cache-write share, from the session files under `<home>/sessions` (the `/usage-jabbu` reading,
- * `turn/usage.ts` `usageOf`). `<home>/state/cost-ledger.json` keeps a byte offset per file so a refresh reads only the
- * lines appended since; a file that shrank or got a new inode is read again from the start.
+ * `turn/usage.ts` `usageOf`). A byte offset per file lives in this process only (a `Map` keyed by home) so a refresh
+ * reads only the lines appended since; a file that shrank or got a new inode is read again from the start. The card
+ * writes nothing: a dashboard GET leaves no file behind (`docs/architecture.md` §7).
  */
 
 export const COST_LEDGER_TTL_MS = 15 * 60_000;
@@ -51,37 +52,11 @@ export interface CostLedgerInfo {
 	cacheWritePct: number;
 }
 
-export const costLedgerFile = (home: string): string => join(home, "state", "cost-ledger.json");
-
-function parseFileEntry(raw: unknown): FileEntry | undefined {
-	if (!isRecord(raw) || typeof raw.ino !== "number" || typeof raw.offset !== "number" || !isRecord(raw.days)) {
-		return undefined;
-	}
-	const days: DayCosts = {};
-	for (const [day, entry] of Object.entries(raw.days)) {
-		if (isRecord(entry) && typeof entry.cost === "number" && typeof entry.cacheWrite === "number") {
-			days[day] = { cost: entry.cost, cacheWrite: entry.cacheWrite };
-		}
-	}
-	return { ino: raw.ino, offset: raw.offset, days };
-}
-
-function loadState(file: string): LedgerState {
-	try {
-		const value: unknown = JSON.parse(readFileSync(file, "utf8"));
-		if (isRecord(value) && isRecord(value.files)) {
-			const files: Record<string, FileEntry> = {};
-			for (const [key, raw] of Object.entries(value.files)) {
-				const entry = parseFileEntry(raw);
-				if (entry !== undefined) files[key] = entry;
-			}
-			return { files };
-		}
-	} catch {
-		// first run, or a torn file: start over
-	}
-	return { files: {} };
-}
+/**
+ * The last refresh's per-file offsets and day costs, by home: in this process only. A refresh replaces its home's entry
+ * with the files inside the seven-day window, so the map keeps nothing a restart could not read again from the start.
+ */
+const states = new Map<string, LedgerState>();
 
 /** Reads `file` from `entry.offset` to its last newline, adding each model call's cost to its day. Returns bytes read. */
 function readAppended(file: string, entry: FileEntry, size: number, timezone: string): number {
@@ -103,6 +78,7 @@ function readAppended(file: string, entry: FileEntry, size: number, timezone: st
 	if (end < 0) return read;
 	for (const line of buffer.subarray(0, end).toString("utf8").split("\n")) {
 		if (line.trim() === "") continue;
+		if (skipsLine(line, USAGE_NEEDLE)) continue;
 		let record: unknown;
 		try {
 			record = JSON.parse(line);
@@ -199,8 +175,8 @@ function titleOf(origin: string, files: string[]): string {
 }
 
 /**
- * One refresh of the ledger: reads the appended bytes of every session file touched within the seven days, saves the
- * offsets and returns the card with the bytes read. Days and files older than the window are dropped.
+ * One refresh of the ledger: reads the appended bytes of every session file touched within the seven days, keeps the
+ * offsets in memory and returns the card with the bytes read. Days and files older than the window are dropped.
  */
 export async function updateCostLedger(
 	home: string,
@@ -208,8 +184,7 @@ export async function updateCostLedger(
 	timezone: string,
 ): Promise<{ info: CostLedgerInfo; bytesRead: number }> {
 	const sessionsRoot = join(home, "sessions");
-	const stateFile = costLedgerFile(home);
-	const state = loadState(stateFile);
+	const state = states.get(home) ?? { files: {} };
 	const today = localDay(now, timezone);
 	const dayKeys = Array.from({ length: DAYS }, (_, i) => dayKeyBefore(today, DAYS - 1 - i));
 	const next: LedgerState = { files: {} };
@@ -231,14 +206,7 @@ export async function updateCostLedger(
 		entry.days = Object.fromEntries(Object.entries(entry.days).filter(([day]) => dayKeys.includes(day)));
 		next.files[file] = entry;
 	}
-	try {
-		mkdirSync(dirname(stateFile), { recursive: true });
-		writeFileAtomic(stateFile, JSON.stringify(next));
-	} catch (error) {
-		process.stderr.write(
-			`dashboard: cost ledger not saved: ${error instanceof Error ? error.message : String(error)}\n`,
-		);
-	}
+	states.set(home, next);
 	const perDay = new Map(dayKeys.map((day) => [day, 0]));
 	const perOrigin = new Map<string, { cost: number; files: string[] }>();
 	const perDayOrigin = new Map<string, Map<string, number>>();
@@ -321,5 +289,11 @@ export function readCostLedger(home: string, now: () => number, timezone: string
 	}));
 }
 
-/** Test seam: the module-level card cache is keyed by a fixed key and has no TTL a test can wait out, so tests drop it. */
-export const clearCostLedgerCache = (): void => cache.clear();
+/**
+ * Test seam: the module-level card cache is keyed by a fixed key and has no TTL a test can wait out, so tests drop it —
+ * with the in-memory offsets, which would otherwise carry one home's cursor into the next test.
+ */
+export const clearCostLedgerCache = (): void => {
+	cache.clear();
+	states.clear();
+};

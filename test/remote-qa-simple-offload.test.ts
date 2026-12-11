@@ -93,8 +93,16 @@ const scriptOf = (cmd: string[]): string => unquote(cmd.at(-1) ?? "");
 const sshHost = (cmd: string[]): string => cmd[cmd.indexOf("--") + 1] ?? "";
 
 const REMOTE_PASS = '{"verdict":"PASS","findings":["remote ok"]}';
-/** What the remote QA setup prints once its copy is checked out at `head`. */
-const setupOut = (head: string): string => `JABBU_QA_HEAD=${head}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`;
+/** What the remote QA setup prints once its copy is checked out at `head` (the host's own OS, machine type and omp). */
+const setupOut = (head: string): string =>
+	[
+		`JABBU_QA_HEAD=${head}`,
+		"JABBU_QA_COPY=/home/u/.jabbu-qa/copy",
+		"JABBU_QA_OS=Linux",
+		"JABBU_QA_ARCH=x86_64",
+		"JABBU_QA_OMP=omp 19.4.1",
+		"",
+	].join("\n");
 
 type Step = (script: string) => RunProcessResult | Promise<RunProcessResult>;
 
@@ -451,6 +459,8 @@ describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
 		expect(cleanupCall?.script).toContain("worktree remove --force");
 		expect(cleanupCall?.script).toContain("worktree prune");
 
+		// The receipt carries the host it ran on: its OS, machine type and omp, not this daemon's.
+		expect(passRes.runtime).toMatchObject({ host: "node3", os: "linux", arch: "x64", omp: "omp 19.4.1" });
 		expect(
 			receiptStale("qa", passRes, currentRuntime(), {
 				model: policy.model,

@@ -3,9 +3,12 @@
 // assistant `message_end` usage). The ledger charges these records at turn end (`sessionWindowCost`), so the live
 // total must count them too, windowed by the turn, or the cap judges a smaller spend than the ledger will charge.
 import { open } from "node:fs/promises";
+import { skipsLine } from "../omp/session-line-gate";
 import { bucketFor, type DayShare, daySplitTotals, ledgerDay, timestampOf, type WindowCost } from "./cost-cap";
 import { SESSION_TAIL_GROWTH, SESSION_TAIL_INITIAL_BYTES, tailWindowLines } from "./session-tail";
 import { num, usageOf } from "./usage";
+
+const MODEL_USAGE_NEEDLE = ['"model_usage"']; // the record's type as `JSON.stringify` writes it: the text is enough
 
 /** The `timestamp` of one record line as ms, NaN when the line has none or is not JSON. */
 function lineTimestamp(line: string): number {
@@ -81,6 +84,9 @@ export async function mainModelUsageCost(input: {
 	}
 	const byDay: Record<string, DayShare> = {};
 	for (const [index, line] of tail.lines.entries()) {
+		// Only a `model_usage` record counts here, so a long line without that text needs no parse. `index` stays the
+		// line's own index (`continue` does not consume one), which the r73 rule compares with `tail.firstIndex`.
+		if (skipsLine(line, MODEL_USAGE_NEEDLE)) continue;
 		let record: unknown;
 		try {
 			record = JSON.parse(line);

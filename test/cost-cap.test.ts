@@ -44,7 +44,7 @@ let router: OriginRouter;
 let drivers: FakeOmpDriver[];
 let logLines: string[];
 let escalations: TurnFailureEscalation[];
-let capWarnings: Array<{ originKey: string; threadRef: string; text: string }>;
+let capWarnings: Array<{ originKey: string; threadRef: string; text: string; kind: "cost" | "model" }>;
 let costCap: { turnUsd?: number; dailyUsd?: number } | undefined;
 let escalateAfter: number | undefined;
 let sessionStore: FakeSessionStore;
@@ -305,7 +305,7 @@ describe("AC-1: per-turn cost cap", () => {
 		expect(capWarnings).toHaveLength(0);
 		driver.emitTestEvent(usageEvent(0.5));
 		expect(capWarnings).toHaveLength(1);
-		expect(capWarnings[0]).toMatchObject({ originKey: ORIGIN });
+		expect(capWarnings[0]).toMatchObject({ originKey: ORIGIN, kind: "cost" });
 		expect(capWarnings[0]?.threadRef).toBe(`m${counter}`);
 		expect(capWarnings[0]?.text).toContain("턴 상한 $1.00");
 		expect(capWarnings[0]?.text).toContain("$3.00에서 멈춥니다");
@@ -987,6 +987,37 @@ describe("AC-2: daily ledger", () => {
 			cost: 0,
 			calls: 0,
 			byDay: [],
+		});
+	});
+
+	test("a long cursor line the usage gate would skip still holds the window: the record after it is charged", async () => {
+		// `start` counts the cursor line as record 0, so parsing every line of that tail is what keeps the charge
+		// aligned: a leaf entry is often a big `toolResult`, a line no usage reader would parse for its own sake.
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		const sessionFile = join(dir, "sessions", "long-cursor.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "r0", type: "toolResult", timestamp: at(0), output: "가".repeat(100_000) },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(1_000),
+					message: { role: "assistant", content: [], usage: { cost: { total: 0.25 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		expect(
+			await sessionWindowCost({ sessionFile, afterEntryId: "r0", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" }),
+		).toEqual({
+			cost: 0.25,
+			calls: 1,
+			lastEntryId: "a1",
+			byDay: [{ day: "20261110", cost: 0.25, calls: 1 }],
 		});
 	});
 

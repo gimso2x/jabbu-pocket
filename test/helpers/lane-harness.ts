@@ -74,6 +74,8 @@ export type LaneHarnessExtra = Partial<
 		| "laneBusy"
 		| "reviewer"
 		| "qaWorktreesDir"
+		| "gateSlot"
+		| "qaSlot"
 		| "lanesDir"
 		| "changesGit"
 		| "rebaseGit"
