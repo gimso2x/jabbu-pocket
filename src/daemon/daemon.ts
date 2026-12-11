@@ -23,6 +23,7 @@ import { createLaneLander, type LandLane } from "../lanes/land";
 import { LaneManager } from "../lanes/manager";
 import { landModeOf } from "../lanes/manager-pr-land";
 import { createGateSlot } from "../lanes/qa";
+import { handleLaneWorktreeMissing as laneWorktreeMissing } from "../lanes/worktree-missing";
 import { pidAlive } from "../lock";
 import type { Logger } from "../log";
 import { turnWarningNotice } from "../monitors/monitor-warning";
@@ -462,8 +463,7 @@ export class Daemon {
 			// The checkout holding this file (src/daemon/daemon.ts → repo root): the one the daemon runs and apply loads.
 			repoDir: resolve(import.meta.dir, "..", ".."),
 			pathEnv: applyPathEnv(process.env),
-			// As `apply --detach`: a daemon under a non-default home hands it to the unit.
-			...(process.env.JABBU_HOME === undefined ? {} : { homeEnv: config.homeDir }),
+			...(process.env.JABBU_HOME === undefined ? {} : { homeEnv: config.homeDir }), // as `apply --detach`: the unit gets it
 			run: spawnRunner,
 			isAlive: this.#options.pidAlive ?? pidAlive,
 			isExecutable: isExecutableFile,
@@ -556,6 +556,7 @@ export class Daemon {
 				isLaneOrigin(originKey) ? this.#lanes?.launchRefusal(originKey, driver) : undefined,
 			onLaunchRefused: (originKey, reason) => this.#lanes?.failLaunch(originKey, reason) ?? Promise.resolve(),
 			onTurnSettled: (info) => handleTurnSettled(this.#ctx, info),
+			onDispatchFailed: (i) => laneWorktreeMissing({ store, channels: this.#channels, clock: this.#clock, log }, i),
 			onStallEscalate: (info) => notifyStall(this.#ctx, info),
 			dialogs: {
 				open: (originKey) => this.#approval.openDialogs(originKey),
@@ -571,8 +572,7 @@ export class Daemon {
 		// The independent review before an auto-merge: a one-shot `omp -p` under the same safety floors.
 		const reviewer = reviewerDeps(() => this.#options.config, log, this.#options.laneReviewRun);
 		const qaWorktreesDir = join(config.homeDir, "qa-worktrees");
-		// One QA at a time, lanes and [TASK]s alike (a QA clears every copy in qa-worktrees when it starts).
-		// A lane's reviews get their own slot of two, so a review never waits behind a QA.
+		// One QA at a time, lanes and [TASK]s alike (it clears every copy in qa-worktrees); a lane's reviews get their own slot of two.
 		const qaSlot = createGateSlot();
 		this.#taskGates = new TaskGateRunner({
 			ledger: store.tasks,

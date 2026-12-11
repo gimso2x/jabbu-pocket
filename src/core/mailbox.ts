@@ -1008,19 +1008,22 @@ export class OriginMailbox {
 		const { code, rawReason, notice } = dispatchFailureOutcome(failure, turnPeerOf(row), this.#threadSource());
 		log.error("dispatch_failed", { origin: originKey, id: row.platformMessageId, code, ...errorFields(failure) });
 		this.#logTurnFailed(rawReason, undefined, failure);
+		const handled = await this.#deps.onDispatchFailed?.({ originKey, threadRef: row.threadRef, failure });
+		if (handled?.suppressNotice) {
+			store.discard(row.platformMessageId);
+			return "sent";
+		}
 		const opRef = `failed:${row.platformMessageId}`;
 		store.markDispatched(row.platformMessageId, { opRef, entryCursor: null });
-		store.recordTurnFailure({ originKey, opRef, threadRef: row.threadRef, notice });
-		this.#noteQuotaErrorIfLimit(row.threadRef, rawReason);
-		await this.#noteTurnFailure(row.threadRef, rawReason);
+		store.recordTurnFailure({ originKey, opRef, threadRef: row.threadRef, notice: handled?.notice ?? notice });
+		if (handled === undefined) {
+			this.#noteQuotaErrorIfLimit(row.threadRef, rawReason);
+			await this.#noteTurnFailure(row.threadRef, rawReason);
+		}
 		return "sent";
 	}
 
-	/**
-	 * The HEADs of `turnHeads.headRepos()` before this conversation turn, so a commit reaches the wiki turn notes. Only
-	 * conversation origins of a chat platform: a monitor turn or a lane turn (its own worktree and branch) is left out,
-	 * and with no repository listed no git is ever started.
-	 */
+	/** The HEADs of `turnHeads.headRepos()` before this conversation turn (none for a lane turn or a monitor). */
 	async #captureHeadsBefore(originKey: string): Promise<ActiveTurn["headsBefore"]> {
 		const turnHeads = this.#deps.turnHeads;
 		if (turnHeads === undefined || parseChatOrigin(originKey) === undefined) return undefined;
