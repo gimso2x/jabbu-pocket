@@ -1,3 +1,4 @@
+import { cutCodePointSafe } from "../channel/text";
 import { redact } from "../redact";
 
 export const ERROR_CHARS = 200;
@@ -6,7 +7,7 @@ export const ERROR_CHARS = 200;
 export type Section<T> = ({ ok: true } & T) | { ok: false; error: string };
 
 export const message = (error: unknown): string =>
-	redact(error instanceof Error ? error.message : String(error)).slice(0, ERROR_CHARS);
+	cutCodePointSafe(redact(error instanceof Error ? error.message : String(error)), ERROR_CHARS);
 
 export async function section<T>(build: () => T | Promise<T>): Promise<Section<T>> {
 	try {
