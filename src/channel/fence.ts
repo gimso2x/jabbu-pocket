@@ -69,6 +69,8 @@ export function findLinkSpans(segment: string, baseOffset = 0): Array<readonly [
 	const stack: Array<{ spanStart: number; bracketStart: number; isImage: boolean }> = [];
 	// Position of the first `)` at or after the last URL start; it only moves forward, so all lookups cost O(n) together.
 	let nextClose = segment.indexOf(")");
+	// A matched link disables earlier link openers, not image openers. Keep inactive openers for bracket pairing.
+	let lastLinkStart = -1;
 	for (let i = 0; i < segment.length; i++) {
 		const ch = segment[i];
 		if (ch === "\n") {
@@ -90,7 +92,7 @@ export function findLinkSpans(segment: string, baseOffset = 0): Array<readonly [
 		}
 		if (ch !== "]") continue;
 		const open = stack.pop();
-		if (open === undefined) continue;
+		if (open === undefined || (!open.isImage && open.spanStart < lastLinkStart)) continue;
 		const labelLen = i - open.bracketStart - 1;
 		if (labelLen < 1 || labelLen > LINK_LABEL_MAX || segment[i + 1] !== "(") continue;
 		const urlStart = i + 2;
@@ -115,8 +117,7 @@ export function findLinkSpans(segment: string, baseOffset = 0): Array<readonly [
 		}
 		if (depth === 0 && k - urlStart <= LINK_URL_MAX) {
 			spans.push([baseOffset + open.spanStart, baseOffset + k + 1]);
-			// A matched link deactivates earlier link openers; an enclosing image opener may still close (CommonMark).
-			if (!open.isImage) for (const entry of stack.splice(0)) if (entry.isImage) stack.push(entry);
+			if (!open.isImage) lastLinkStart = open.spanStart;
 			i = k;
 		}
 	}
