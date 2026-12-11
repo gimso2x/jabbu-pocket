@@ -21,17 +21,17 @@ export async function tasksLand(
 	}
 	const answered = await askDaemon(homeDir, { op: "tasks_land", id: row.taskId }, timeoutMs);
 	if (answered === "unreachable") {
-		process.stderr.write("tasks land: 데몬이 떠 있지 않음 (daemon not reachable) — 아무것도 착지하지 않았습니다\n");
+		process.stderr.write("tasks land: 데몬이 떠 있지 않음 (daemon not reachable) — 아무것도 반영하지 않았습니다\n");
 		return 1;
 	}
 	if (answered === "no_response") {
 		process.stderr.write(
-			`tasks land: no daemon answer in ${Math.round(timeoutMs / 1000)}s — 응답 지연 — 착지가 아직 진행 중일 수 있음, \`tasks show ${row.taskId}\`로 확인\n`,
+			`tasks land: no daemon answer in ${Math.round(timeoutMs / 1000)}s — 응답 지연 — 반영이 아직 진행 중일 수 있음, \`tasks show ${row.taskId}\`로 확인\n`,
 		);
 		return 1;
 	}
 	if (answered === "bad_response") {
-		process.stderr.write(`tasks land: malformed daemon reply — 착지 여부 모름, \`tasks show ${row.taskId}\`로 확인\n`);
+		process.stderr.write(`tasks land: malformed daemon reply — 반영 여부 모름, \`tasks show ${row.taskId}\`로 확인\n`);
 		return 1;
 	}
 	process.stdout.write(`${JSON.stringify(answered)}\n`);

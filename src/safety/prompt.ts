@@ -142,7 +142,7 @@ export function buildWorkerFloorsPrompt(
 		heading("## ", "워커 범위", "Worker bounds"),
 		bi(`- 이 워크트리(\`${task.worktree}\`) 밖의 파일은 고치지 않는다.`, `Never modify files outside this worktree.`),
 		bi(
-			"- push·머지·배포, 서비스·데몬 조작(systemctl, jabbu 명령, 재시작)은 하지 않는다. 착지는 오너와 jabbu가 한다.",
+			"- push·머지·배포, 서비스·데몬 조작(systemctl, jabbu 명령, 재시작)은 하지 않는다. 반영은 오너와 jabbu가 한다.",
 			"Never push, merge, deploy or touch services or the jabbu-pocket daemon; landing is done by the owner and jabbu.",
 		),
 		bi(`- 커밋은 \`${task.branch}\` 브랜치에만 한다.`, `Commit only on branch \`${task.branch}\`.`),

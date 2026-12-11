@@ -128,7 +128,7 @@ export function buildWorkStartTool(
 					originKey,
 					threadRef: manager.store.latestInboundThread(originKey),
 				});
-				return `예약됨 #${reservation.id}: ${reservation.after.join(", ")} 착지 뒤 시작 가능 카드를 올립니다 (24시간 안에 시작하지 않으면 만료). tell the owner the reservation is waiting; no lane was started.`;
+				return `예약됨 #${reservation.id}: ${reservation.after.join(", ")} 반영 뒤 시작 가능 카드를 올립니다 (24시간 안에 시작하지 않으면 만료). tell the owner the reservation is waiting; no lane was started.`;
 			}
 			// The first lane of a conversation thread runs in that thread; a reservation (above) always opens its own.
 			const borrow = borrowThreadOf(originKey, inlineThreadRef?.());

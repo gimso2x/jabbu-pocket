@@ -88,7 +88,7 @@ async function handleTaskFixAction(
 			messageTs,
 			row === undefined
 				? missingTaskCard(taskId)
-				: buildMergeSettledCard(row, `이미 처리됐거나 PR 착지가 멈춘 상태가 아님 (${row.status})`),
+				: buildMergeSettledCard(row, `이미 처리됐거나 PR 반영이 멈춘 상태가 아님 (${row.status})`),
 		);
 		return;
 	}
@@ -100,7 +100,7 @@ async function handleTaskFixAction(
 	}
 	const requested = `▶ 워커에게 고치기 요청됨 · ${ctx.clockFormat.format(ctx.clock.now())}`;
 	await host.redraw("fix", taskId, channel, messageTs, buildMergeSettledCard(row, `${reason}\n${requested}`));
-	const ownerText = `${taskId} PR 착지가 멈췄어. 워커에게 이 사유를 고치게 하고, 고치면 PR 다시 올려: ${reason}`;
+	const ownerText = `${taskId} PR 반영이 멈췄어. 워커에게 이 사유를 고치게 하고, 고치면 PR 다시 올려: ${reason}`;
 	const answered = await answerInThread(ctx, "fix", taskId, thread, ownerText, "🔘 워커가 고치기 (버튼)");
 	if (!answered.accepted) {
 		await host.redraw("fix", taskId, channel, messageTs, buildMergeSettledCard(row, FIX_REJECTED_NOTE));
@@ -201,7 +201,7 @@ export async function handleTaskCancelAction(
 					taskId,
 					channel,
 					messageTs,
-					buildCancelSettledCard(row, "이미 착지 중이라 취소할 수 없음"),
+					buildCancelSettledCard(row, "이미 반영 중이라 취소할 수 없음"),
 				);
 				return;
 			}
@@ -253,7 +253,7 @@ export async function handleTaskCancelAction(
 	}
 	if (host.taskLanding.has(taskId)) {
 		log.info("task_cancel_ignored", { task: taskId, reason: "in_flight" });
-		await host.redraw("cancel", taskId, channel, messageTs, settledFor("이미 착지 중이라 취소할 수 없음"));
+		await host.redraw("cancel", taskId, channel, messageTs, settledFor("이미 반영 중이라 취소할 수 없음"));
 		return;
 	}
 	host.settledCards.add(key);

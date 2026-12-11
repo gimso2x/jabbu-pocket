@@ -229,7 +229,7 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 			false,
 		],
 		[{ state: "handoff", reason: "rebase 실패(충돌)" }, "🚚 자동 머지 · 모델 턴", false],
-		[{ state: "in_flight" }, "🚚 자동 머지 · 이미 착지 중", false],
+		[{ state: "in_flight" }, "🚚 자동 머지 · 이미 반영 중", false],
 		[{ state: "blocked", reason: "동결 중" }, "🔍 머지 대기", true],
 	])("task-core-land AC-6: autoLand %o posts exactly one card (%s)", async (outcome, title, button) => {
 		const { r, calls } = autoRig({ landed: async () => outcome });
@@ -241,7 +241,7 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 		expect(hasMergeButton(posts(r)[0])).toBe(button);
 		if (outcome.state === "merged-not-pushed")
 			expect(textOf(posts(r)[0])).toContain("push 거부: rejected — 손으로 push 필요");
-		if (outcome.state === "blocked") expect(textOf(posts(r)[0])).toContain("자동 머지 안 함: ⛔ 착지 멈춤: 동결 중");
+		if (outcome.state === "blocked") expect(textOf(posts(r)[0])).toContain("자동 머지 안 함: ⛔ 반영 멈춤: 동결 중");
 	});
 
 	test("AC-7: a remote task (host set) never reaches repoMatches", async () => {

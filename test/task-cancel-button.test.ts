@@ -364,7 +364,7 @@ describe("TASK cancel 2-step Discord button flow", () => {
 		await landStarted;
 
 		await pressButton(taskCancelActionId(flightRow.taskId), otherCard);
-		expect(cardText(cardEdits(otherCard).at(-1))).toContain("이미 착지 중이라 취소할 수 없음");
+		expect(cardText(cardEdits(otherCard).at(-1))).toContain("이미 반영 중이라 취소할 수 없음");
 		expect(cardEdits(otherCard).at(-1)?.components).toEqual([]);
 		expect(logs.some((l) => l.includes("event=task_cancel_ignored") && l.includes("reason=in_flight"))).toBe(true);
 

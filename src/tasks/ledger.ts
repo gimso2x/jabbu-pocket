@@ -411,7 +411,7 @@ export class TaskLedger {
 			if (row.status === "done" || row.status === "cancelled")
 				throw new TaskTransitionError(`${taskId}: 이미 ${row.status}로 닫힌 작업입니다`);
 			if (actor === "core-land" && !(row.status === "review" && to === "done"))
-				throw new TaskTransitionError(`${taskId}: 코어 착지는 review → done만 옮깁니다(${row.status} → ${to})`);
+				throw new TaskTransitionError(`${taskId}: 코어 반영은 review → done만 옮깁니다(${row.status} → ${to})`);
 			if (actor === "human" && !HUMAN_ONLY.includes(to))
 				throw new TaskTransitionError(`${taskId}: 사람은 done·cancelled로만 옮깁니다`);
 			if (actor === "bot" && !BOT_TRANSITIONS[row.status].includes(to))
