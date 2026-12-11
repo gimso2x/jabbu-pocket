@@ -14,30 +14,34 @@
 
 | 영역 | 기능 | 자세히 |
 | --- | --- | --- |
-| 대화 | DM·채널·채널 스레드별 독립 대화, 일하는 중 끼워 넣기(steer)·`!followup`, 끝맺은 답의 턴 중간 전달, 첨부 받기·파일 올리기, `card` 펜스 카드(embed), 진행 상태 메시지, 같은 도구 반복 감지, 같은 대화 공간의 지난 대화 자동 회상, 전달·첨부 자료의 인젝션 경고 | [대화](#대화) |
-| Discord(선택) | 오너 한 명의 Discord DM·서버 채널 대화(멘션하면 스레드), `!` 명령·진행 표시·승인·질문·TASK 카드 버튼·카드(embed)·파일·놓친 메시지 백필·`doctor` 점검, DM 모니터, 서버 채널 스레드의 작업 레인 | [Discord](#discord선택) |
-| 대화 에이전트 | omp(기본) 대신 Antigravity CLI(`"agent": "agy"`)나 Gajae Code(`"agent": "gjc"`)로 대화를 구동 | [대화 에이전트 고르기](#대화-에이전트-고르기) |
-| 채팅 명령 | 모델·thinking 전환, 컨텍스트 압축, 옛 세션 이어가기, 대기열 보기·취소, 새 대화, 토큰·비용 사용량, 턴만 멈추기(`!stop`), 모델 없는 재시작(`!restart`) | [명령](#명령) |
-| 비용 상한 | 턴 상한(스레드 경고, 3배에서 중단)·하루 상한(`cost_cap` 게이트 알림만, 모니터는 계속 돎) | [설정](#5-설정-파일-jabbuconfigjson) `costCap` |
-| 승인 | 되돌릴 수 없거나 밖으로 나가는 작업 전 승인 버튼(구조화된 카드, 외부 공개 `🌐` 카드, 영속 장부, escalation 채널과 요청 스레드 사본, 다시 요청 버튼, 카드 스레드 답장) | [승인](#승인) |
-| 질문 카드 | omp의 질문 창(select·confirm·input·editor·`ask`)을 대화 스레드의 버튼·답장 카드로, 마감 시 omp와 같은 기본값 | [질문 카드](#질문-카드) |
-| 페르소나·답변 형식 | `workspace/`의 `soul.md`·`owner.md`·`persona.md`와 역할별 `souls/<role>.md`를 세션 시스템 프롬프트에 추가, 답변 형식 규율 | [페르소나와 답변 형식](#페르소나와-답변-형식) |
-| 첫 실행 온보딩 | 새 설치의 첫 대화에서 동의 질문 하나 → 도구별 동의 → 읽기 전용으로 파악 → 오너 관찰지에 요약 초안, 거절하면 다시 묻지 않음 | [첫 실행 온보딩](#첫-실행-온보딩) |
+| 대화 | DM·채널·채널 스레드마다 독립된 대화. 일하는 중 끼워 넣기(steer)·`!followup`. 끝맺은 답을 턴 중간에 전달. 첨부 받기·파일 올리기. `card` 펜스 카드(embed). 진행 상태 메시지. 같은 도구 반복 감지. 같은 대화 공간의 지난 대화 자동 회상. 전달·첨부 자료의 인젝션 경고 | [대화](#대화) |
+| Discord(선택) | 오너 한 명의 Discord DM·서버 채널 대화(멘션하면 스레드). `!` 명령·진행 표시·승인·질문·TASK 카드 버튼·카드(embed)·파일·놓친 메시지 백필·`doctor` 점검. DM 모니터. 서버 채널 스레드의 작업 레인 | [Discord](#discord선택) |
+| 대화 에이전트 | 기본인 omp 대신 Antigravity CLI(`"agent": "agy"`)나 Gajae Code(`"agent": "gjc"`)로 대화를 구동 | [대화 에이전트 고르기](#대화-에이전트-고르기) |
+| 채팅 명령 | 모델·thinking 전환. 컨텍스트 압축. 옛 세션 이어가기. 대기열 보기·취소. 새 대화. 토큰·비용 사용량. 턴만 멈추기(`!stop`). 모델 없는 재시작(`!restart`) | [명령](#명령) |
+| 비용 상한 | 턴 상한(스레드 경고, 3배에서 중단). 하루 상한(`cost_cap` 게이트 알림만 보내고 모니터는 계속 돎) | [설정](#5-설정-파일-jabbuconfigjson) `costCap` |
+| 승인 | 되돌릴 수 없거나 밖으로 나가는 작업 전에 승인 버튼(구조화된 카드, 외부 공개 `🌐` 카드, 영속 장부, escalation 채널과 요청 스레드 사본, 다시 요청 버튼, 카드 스레드 답장) | [승인](#승인) |
+| 질문 카드 | omp의 질문 창(select·confirm·input·editor·`ask`)을 대화 스레드의 버튼·답장 카드로 바꿔 보여 줌. 마감되면 omp와 같은 기본값 적용 | [질문 카드](#질문-카드) |
+| 페르소나·답변 형식 | `workspace/`의 `soul.md`·`owner.md`·`persona.md`와 역할별 `souls/<role>.md`를 세션 시스템 프롬프트에 추가. 답변 형식 규율 | [페르소나와 답변 형식](#페르소나와-답변-형식) |
+| 첫 실행 온보딩 | 새 설치의 첫 대화에서 동의 질문 하나 → 도구별 동의 → 읽기 전용으로 파악 → 오너 관찰지에 요약 초안. 거절하면 다시 묻지 않음 | [첫 실행 온보딩](#첫-실행-온보딩) |
 | 완료 사본 | `✅ 완료`로 시작하는 답을 #log 채널에 사본으로 남김 | [설정](#5-설정-파일-jabbuconfigjson) `channels.discord.logChannelId` |
-| 작업 위임 | `jabbu_dispatch` — 단발(`omp -p`)·장기(데몬 Mailbox 워커)·원격 호스트(`ssh-omp`·herdr), `[TASK]` 상태 문서와 1분 스윕, 머지·추천대로 버튼, 개인 저장소 자동 머지(`taskAutoLand`), 같은 저장소 TASK 파일 겹침 알림 | [작업 위임](#작업-위임) |
-| 작업 레인 | `작업: <제목> @<경로>`로 레인 스레드, 레인마다 전용 worktree·브랜치, 커밋과 `[check: …]` 재실행으로 검증되는 완료, Outcome 카드의 `머지`·`폐기` 버튼, 코어가 하는 ff 머지·push·정리, 개인 저장소 자동 머지(`taskAutoLand`) | [작업 레인](#작업-레인) |
-| 모니터 | cron·한 번·스크립트 조건 트리거, 채널 게시·사본, 모델 고정, 절차 파일, 턴 없이 그대로 전달(verbatim), 실패 재시도·인시던트, 설치본 저장소로 내보내기·적용 | [모니터](#모니터) |
-| 현황판 | 루프백 전용 읽기 전용 웹 현황판: 인박스·턴 보드(대화·생성 중 글·트레이스)·TASK 흐름 고리·모니터·승인 대기·알림·시스템 | [현황판](#현황판) |
-| 신뢰성 | 재시작 뒤 대화 유지·답 복구, 놓친 메시지 백필, 멈춘 대기 메시지 재시도, 건강 게이트와 자가 보고, drain 재시작과 재시작 알림, 재시작 없는 설정 반영, 프롬프트 캐시 미스·식은 캐시 알림 | [운영](#운영) |
-| 아침 브리핑 | `jabbu-pocket brief`와 정기 발송(`morningBrief`): 밤사이 레인·TASK·카드 결과, 지금 오너가 정할 일, 열린 게이트를 모델 턴 없이 요약 | [아침 브리핑](#아침-브리핑) |
-| 백업 | 매일 DB 사본 + 세션·설정 번들, 성공 도장, 보존 | [백업](#백업) |
+| 작업 위임 | `jabbu_dispatch`: 단발(`omp -p`)·장기(데몬 Mailbox 워커)·원격 호스트(`ssh-omp`·herdr). `[TASK]` 상태 문서와 1분 스윕. 머지·추천대로 버튼. 개인 저장소 자동 머지(`taskAutoLand`). 같은 저장소 TASK 파일 겹침 알림 | [작업 위임](#작업-위임) |
+| 작업 레인 | `작업: <제목> @<경로>`로 레인 스레드를 엽니다. 레인마다 전용 worktree·브랜치. 커밋과 `[check: …]` 재실행으로 검증되는 완료. Outcome 카드의 `머지`·`폐기` 버튼. 코어가 하는 ff 머지·push·정리. 개인 저장소 자동 머지(`taskAutoLand`) | [작업 레인](#작업-레인) |
+| 모니터 | cron·한 번·스크립트 조건 트리거. 채널 게시·사본. 모델 고정. 절차 파일. 턴 없이 그대로 전달(verbatim). 실패 재시도·인시던트. 설치본 저장소로 내보내기·적용 | [모니터](#모니터) |
+| 현황판 | 루프백 전용 읽기 전용 웹 현황판. 인박스·턴 보드(대화·생성 중 글·트레이스)·TASK 흐름 고리·모니터·승인 대기·알림·시스템 | [현황판](#현황판) |
+| 신뢰성 | 재시작 뒤 대화 유지·답 복구. 놓친 메시지 백필. 멈춘 대기 메시지 재시도. 건강 게이트와 자가 보고. drain 재시작과 재시작 알림. 재시작 없는 설정 반영. 프롬프트 캐시 미스·식은 캐시 알림 | [운영](#운영) |
+| 아침 브리핑 | `jabbu-pocket brief`와 정기 발송(`morningBrief`)으로 밤사이 레인·TASK·카드 결과, 지금 오너가 정할 일, 열린 게이트를 모델 턴 없이 요약 | [아침 브리핑](#아침-브리핑) |
+| 백업 | 매일 DB 사본 + 세션·설정 번들. 성공 도장. 보존 | [백업](#백업) |
 | 학습 | `!distill`로 스킬 제안(근거·검증 짝 채택 게이트) → 승인 설치 → 개정 롤백 | [스킬 리뷰](#스킬-리뷰) |
 | 보안 | 오너 게이트, 두 겹 비밀 마스킹, 자식 환경 정리, 업로드 차단 목록 | [보안 메모](#보안-메모) |
 
 ## 요구 사항
 
-- Linux, systemd user 세션(재부팅 후 자동 시작을 원하면 `loginctl enable-linger $USER`). WSL2에서도 됩니다. `/etc/wsl.conf`의 `[boot]`에 `systemd=true`를 넣고 Windows에서 `wsl --shutdown`으로 다시 시작한 뒤 `systemctl --user status`가 응답하는지 확인하세요. WSL은 마지막 창을 닫으면 멈출 수 있으니 상시 운영은 Linux 서버가 낫습니다. systemd user 세션을 켤 수 없는 컨테이너·클라우드 VM에서도 데몬은 돌지만 자동 재기동·백업 타이머·`apply`/`!restart`가 빠집니다([systemd 없는 호스트](#systemd-없는-호스트)).
-- [Bun](https://bun.sh): 설치한 omp의 `engines.bun` 이상(omp 18.16 기준 1.4.4). 낮으면 `bun upgrade`.
+- Linux와 systemd user 세션이 필요합니다.
+  - 재부팅 뒤 자동 시작을 원하면 `loginctl enable-linger $USER`를 실행합니다.
+  - WSL2에서도 됩니다. `/etc/wsl.conf`의 `[boot]`에 `systemd=true`를 넣고 Windows에서 `wsl --shutdown`으로 다시 시작하세요. 그다음 `systemctl --user status`가 응답하는지 확인하세요.
+  - WSL은 마지막 창을 닫으면 멈출 수 있으니 상시 운영은 Linux 서버가 낫습니다.
+  - systemd user 세션을 켤 수 없는 컨테이너·클라우드 VM에서도 데몬은 돕니다. 다만 자동 재기동·백업 타이머·`apply`/`!restart`가 빠집니다([systemd 없는 호스트](#systemd-없는-호스트)).
+- [Bun](https://bun.sh): 설치한 omp의 `engines.bun` 이상이어야 합니다(omp 18.16 기준 1.4.4). 낮으면 `bun upgrade`를 실행하세요.
 - omp(oh-my-pi)를 **bun 패키지로** 설치하고 로그인해 둡니다. jabbu-pocket는 omp의 기존 `~/.omp/agent` 설정을 그대로 씁니다.
 
   ```sh
@@ -47,15 +51,31 @@
   omp --version
   ```
 
-  jabbu-pocket는 `omp --version`이 `omp/<버전>`을 내는 실행 파일이면 패키지 launcher(`dist/cli.js`)든 단독 실행 파일이든 RPC 자식으로 띄웁니다.
-- (선택) 대화 에이전트를 Antigravity CLI로 쓰려면(`"agent": "agy"`) `agy --version`이 응답하고 `agy`를 한 번 실행해 Google 로그인을 마쳐야 합니다. omp는 여전히 설치돼 있어야 합니다. 자세한 차이는 [agy 에이전트](#agy-에이전트) 참고
-- (선택) 대화 에이전트를 Gajae Code로 쓰려면(`"agent": "gjc"`) `gjc --version`이 0.17.5 이상이어야 하고, 설정할 모델이 `gjc models`에 보여야 합니다. omp는 여전히 설치돼 있어야 합니다. 자세한 차이는 [gjc 에이전트](#gjc-에이전트) 참고
-- 채팅 앱 하나 이상: Discord 봇을 만들고 서버에 초대할 권한
-- (선택) 원격 위임에는 대상 호스트로의 ssh(`BatchMode`)가 필요합니다. `runtime: "ssh-omp"` 원격 호스트와 로컬 `[TASK]`·헤드리스 agy 워커는 herdr 없이 돕니다. `runtime: "herdr"` 원격 호스트, `herdrBoard`, herdr 폴백 agy 워커에만 herdr와 config `"herdr": {}`가 필요합니다. [herdr(선택)](#herdr선택) 참고.
+  `omp --version`이 `omp/<버전>`을 내는 실행 파일이면 jabbu-pocket는 RPC 자식으로 띄웁니다. 패키지 launcher(`dist/cli.js`)든 단독 실행 파일이든 상관없습니다.
+- (선택) 대화 에이전트를 Antigravity CLI로 쓰려면(`"agent": "agy"`) 다음이 필요합니다.
+  - `agy --version`이 응답해야 합니다.
+  - `agy`를 한 번 실행해 Google 로그인을 마쳐야 합니다.
+  - omp는 여전히 설치돼 있어야 합니다.
+  - 자세한 차이는 [agy 에이전트](#agy-에이전트)를 참고하세요.
+- (선택) 대화 에이전트를 Gajae Code로 쓰려면(`"agent": "gjc"`) 다음이 필요합니다.
+  - `gjc --version`이 0.17.5 이상이어야 합니다.
+  - 설정할 모델이 `gjc models`에 보여야 합니다.
+  - omp는 여전히 설치돼 있어야 합니다.
+  - 자세한 차이는 [gjc 에이전트](#gjc-에이전트)를 참고하세요.
+- 채팅 앱 하나 이상: Discord 봇을 만들고 서버에 초대할 권한이 필요합니다.
+- (선택) 원격 위임에는 대상 호스트로의 ssh(`BatchMode`)가 필요합니다.
+  - `runtime: "ssh-omp"` 원격 호스트와 로컬 `[TASK]`·헤드리스 agy 워커는 herdr 없이 돕니다.
+  - `runtime: "herdr"` 원격 호스트, `herdrBoard`, herdr 폴백 agy 워커에만 herdr와 config `"herdr": {}`가 필요합니다.
+  - [herdr(선택)](#herdr선택)을 참고하세요.
 
 ## 코어와 설치본
 
-이 저장소(코어)는 코드만 담습니다. 설치한 사람마다 다른 것은 모두 `JABBU_HOME`(기본 `~/.jabbu`) 아래의 설치본입니다 — `config.json`, `secrets/`(봇 토큰 파일), `workspace/persona.md`, 세션, `jabbu.db`(모니터 포함), 백업, 로그. 설치본은 git에 넣지 않습니다. systemd 유닛(`packaging/*.service`·`*.timer`)은 템플릿이고 `jabbu-pocket units render`가 자기 bun·체크아웃·홈 경로로 채웁니다. `examples/`는 그대로 쓰지 않고 자기 경로로 바꿔 쓰는 예시입니다.
+이 저장소(코어)는 코드만 담습니다. 설치한 사람마다 다른 것은 모두 `JABBU_HOME`(기본 `~/.jabbu`) 아래의 설치본입니다.
+
+- 설치본에 들어 있는 것: `config.json`, `secrets/`(봇 토큰 파일), `workspace/persona.md`, 세션, `jabbu.db`(모니터 포함), 백업, 로그.
+- 설치본은 git에 넣지 않습니다.
+- systemd 유닛(`packaging/*.service`·`*.timer`)은 템플릿입니다. `jabbu-pocket units render`가 자기 bun·체크아웃·홈 경로로 채웁니다.
+- `examples/`는 그대로 쓰지 않고 자기 경로로 바꿔 쓰는 예시입니다.
 
 ## 설치
 
@@ -72,7 +92,9 @@ bun test          # fail 0이면 됩니다. 실제 omp·gitleaks·root 전용 �
 bun link          # 'jabbu-pocket <명령>'과 짧은 이름 'jb <명령>'(~/.bun/bin이 PATH에 있어야 함)
 ```
 
-운영 봇은 릴리즈 태그만 도는 이 체크아웃에서 돌리고, 이후 새 버전은 `jb update`로 받습니다([새 버전 받기와 되돌리기](#새-버전-받기와-되돌리기)). 갓 clone한 main은 최신 태그보다 앞서 있을 수 있어 첫 설치만 위 `git checkout -B main …` 한 줄이 필요합니다. 개발·PR은 이 폴더가 아닌 별도 clone에서 합니다.
+운영 봇은 릴리즈 태그만 도는 이 체크아웃에서 돌립니다. 이후 새 버전은 `jb update`로 받습니다([새 버전 받기와 되돌리기](#새-버전-받기와-되돌리기)).
+
+갓 clone한 main은 최신 태그보다 앞서 있을 수 있습니다. 그래서 첫 설치만 위 `git checkout -B main …` 한 줄이 필요합니다. 개발·PR은 이 폴더가 아닌 별도 clone에서 합니다.
 
 ### 2. Discord 봇 만들기
 
@@ -84,12 +106,21 @@ bun link          # 'jabbu-pocket <명령>'과 짧은 이름 'jb <명령>'(~/.bu
 bun src/main.ts init --platform discord --owner <Discord 사용자 ID> --app-id <Application ID> [--omp <omp 절대경로>] [--workspace <디렉터리>]   # Discord
 ```
 
-- `--owner`: 명령을 받아들일 유일한 사용자. Discord는 개발자 모드에서 내 프로필 → **사용자 ID 복사**(숫자 17~20자리)입니다. `--app-id`는 Discord Developer Portal의 Application ID입니다. 형식이 틀리면 아무것도 만들지 않고 종료 코드 2입니다.
+- `--owner`: 명령을 받아들일 유일한 사용자입니다. Discord는 개발자 모드에서 내 프로필 → **사용자 ID 복사**(숫자 17~20자리)로 얻습니다.
+- `--app-id`는 Discord Developer Portal의 Application ID입니다.
+- `--owner`·`--app-id` 형식이 틀리면 아무것도 만들지 않고 종료 코드 2입니다.
 - `--omp`를 비우면 PATH의 `omp`를 씁니다(못 찾으면 종료 코드 2). `--workspace`를 비우면 `<홈>/workspace`입니다.
-- 홈(`JABBU_HOME`, 기본 `~/.jabbu`, 0700), `secrets/`(0700), workspace 디렉터리, 아래 5절의 최소 키만 든 `config.json`(0600)을 만듭니다. `config.json`이 이미 있으면 아무것도 바꾸지 않고 종료 코드 2로 끝납니다(덮어쓰기 옵션은 없습니다).
+- 다음을 만듭니다.
+  - 홈(`JABBU_HOME`, 기본 `~/.jabbu`, 0700)
+  - `secrets/`(0700)
+  - workspace 디렉터리
+  - 아래 5절의 최소 키만 든 `config.json`(0600)
+- `config.json`이 이미 있으면 아무것도 바꾸지 않고 종료 코드 2로 끝납니다(덮어쓰기 옵션은 없습니다).
 - 토큰은 묻지도 쓰지도 않습니다. 끝에 토큰 파일 경로(Discord는 `discord-bot-token` 하나)와 다음 단계를 출력합니다.
 
-다른 홈을 쓰려면 모든 명령 앞에 `JABBU_HOME=<경로>`를 붙입니다. `JABBU_HOME=`(빈 값)은 설정하지 않은 것과 같아 `~/.jabbu`를 씁니다. 홈·`secrets/`·workspace 자리(또는 그 상위)에 파일이 있으면 아무것도 만들지 않고 종료 코드 2입니다.
+다른 홈을 쓰려면 모든 명령 앞에 `JABBU_HOME=<경로>`를 붙입니다. `JABBU_HOME=`(빈 값)은 설정하지 않은 것과 같아 `~/.jabbu`를 씁니다.
+
+홈·`secrets/`·workspace 자리(또는 그 상위)에 파일이 있으면 아무것도 만들지 않고 종료 코드 2입니다.
 
 ### 4. 토큰 파일
 
@@ -101,8 +132,7 @@ cat > ~/.jabbu/secrets/discord-bot-token # 봇 토큰 붙여넣고 Ctrl-D
 chmod 600 ~/.jabbu/secrets/*
 ```
 
-Discord를 쓰지 않으면 이 절을 건너뜁니다. 나중에 채널을 끊었으면 그 채널의 secrets 파일도 지우세요 — 쓰지 않는 채널의 토큰 파일이 남으면 유효한 자격증명이 그대로 남습니다.
-
+Discord를 쓰지 않으면 이 절을 건너뜁니다. 나중에 채널을 끊었으면 그 채널의 secrets 파일도 지우세요. 쓰지 않는 채널의 토큰 파일이 남으면 유효한 자격증명이 그대로 남습니다.
 ### 5. 설정 파일 `~/.jabbu/config.json`
 
 `init`이 만든 파일은 다음과 같습니다. 선택 키는 아래 표를 보고 직접 더합니다.
