@@ -149,7 +149,7 @@ const renderHistory = ${renderHistory.toString()};`,
 const flowDoing = ${flowDoing.toString()};
 const renderFlow = ${renderFlow.toString()};
 ${stripClientComments(TRACE_CLIENT, true)}
-${stripClientComments(OPENBOARD_CLIENT)}
+${stripClientComments(OPENBOARD_CLIENT, true)}
 ${stripClientComments(BOOT_CLIENT).replace(/^\t{2,}/gm, "")}`.replace(/<\/script/gi, "<\\/script");
 
 export interface DashboardPageOptions {

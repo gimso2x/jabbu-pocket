@@ -1,4 +1,5 @@
 import { OPENBOARD_STYLE } from "./openboard-style";
+import type { DashboardSnapshot } from "./snapshot";
 import { STYLE } from "./style";
 import { TASK_WORK_STYLE } from "./task-work-client";
 import { UX_STYLE } from "./ux-style";
@@ -129,6 +130,69 @@ export async function withGzip(request: Request, response: Response): Promise<Re
 
 /** The last body gzipped and its result: tabs polling an unchanged snapshot get the same bytes again. */
 let lastGzip: { input: Uint8Array<ArrayBuffer>; output: Uint8Array<ArrayBuffer> } | undefined;
+
+interface SnapshotWire {
+	json: string;
+	etag: string;
+	gzip?: Uint8Array<ArrayBuffer> | null;
+}
+
+const snapshotWires = new WeakMap<DashboardSnapshot, SnapshotWire>();
+
+function etagMatches(header: string | null, etag: string): boolean {
+	if (header === null || header === "") return false;
+	for (const raw of header.split(",")) {
+		const tag = raw.trim();
+		if (tag === "*" || tag === etag || tag === `W/${etag}`) return true;
+	}
+	return false;
+}
+
+/** Serves `/api/snapshot` with per-snapshot JSON/gzip reuse and ETag/304 conditional responses. */
+export function serveSnapshot(
+	request: Request,
+	snapshot: DashboardSnapshot,
+	head: boolean,
+	headers: Record<string, string>,
+): Response {
+	let wire = snapshotWires.get(snapshot);
+	if (wire === undefined) {
+		const json = JSON.stringify(snapshot);
+		const hash = new Bun.CryptoHasher("sha256").update(json).digest("hex").slice(0, 16);
+		wire = { json, etag: `"${hash}"` };
+		snapshotWires.set(snapshot, wire);
+	}
+	if (etagMatches(request.headers.get("if-none-match"), wire.etag)) {
+		return new Response(null, { status: 304, headers: { ...headers, etag: wire.etag, vary: "accept-encoding" } });
+	}
+	if (!head && acceptsGzip(request)) {
+		if (wire.gzip === undefined) {
+			const bytes = Buffer.from(wire.json, "utf8");
+			wire.gzip = bytes.byteLength < MIN_GZIP_BYTES ? null : Bun.gzipSync(bytes, { level: 6 });
+		}
+		if (wire.gzip !== null) {
+			return new Response(wire.gzip, {
+				status: 200,
+				headers: {
+					...headers,
+					"content-type": "application/json; charset=utf-8",
+					"content-encoding": "gzip",
+					vary: "accept-encoding",
+					etag: wire.etag,
+				},
+			});
+		}
+	}
+	return new Response(head ? null : wire.json, {
+		status: 200,
+		headers: {
+			...headers,
+			"content-type": "application/json; charset=utf-8",
+			etag: wire.etag,
+			vary: "accept-encoding",
+		},
+	});
+}
 
 function gzipped(body: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
 	if (lastGzip !== undefined && Buffer.from(lastGzip.input).equals(body)) return lastGzip.output;

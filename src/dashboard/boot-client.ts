@@ -24,7 +24,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	const stackSay = document.getElementById("es-say");
 	const boardOn = main.getAttribute("data-board") === "1";
 	const LABELS = { card: "카드 상세", task: "TASK 상세", item: "항목 상세", diff: "변경 보기" };
-	let snapshot = null;
+	let snapshot = null, snapshotEtag = "";
 	// The board the server drew the page with, so the first snapshot refresh does not redraw without it.
 	const seeded = boardOn ? document.getElementById("board-data") : null;
 	let board = seeded && seeded.textContent ? JSON.parse(seeded.textContent) : null;
@@ -410,8 +410,10 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		const controller = new AbortController();
 		const timer = setTimeout(() => controller.abort(), 8000);
 		try {
-			const response = await fetch("api/snapshot?view=" + encodeURIComponent(ui.view) + (hidden ? "&hidden=1" : ""), { cache: "no-store", signal: controller.signal });
+			const response = await fetch("api/snapshot?view=" + encodeURIComponent(ui.view) + (hidden ? "&hidden=1" : ""), { cache: "no-store", headers: snapshotEtag ? { "if-none-match": snapshotEtag } : undefined, signal: controller.signal });
+			if (response.status === 304) return null;
 			if (!response.ok) throw new Error("HTTP " + response.status);
+			snapshotEtag = response.headers.get("etag") || "";
 			return await response.json();
 		} finally {
 			clearTimeout(timer);
@@ -1394,17 +1396,19 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	async function refresh() {
 		const wasJobLive = jobOpen() && jobIsLive(jobOf(open.id));
 		try {
-			snapshot = await getSnapshot();
-			adoptOldTurn();
-			drawMain(false);
-			// Without the board stream this is the only redraw: a ?card= deep link loads its conversation here too.
-			drawDetail();
-			sync();
-			followThread();
-			syncLive();
-			// A ?view=turns&item= deep link starts its waterfall here, and the root row picks up the request line.
-			syncTrace();
-			if (jobOpen() && tab === "trace" && (wasJobLive || jobIsLive(jobOf(open.id)))) trace.reload();
+			const next = await getSnapshot();
+			if (next !== null) { snapshot = next;
+				adoptOldTurn();
+				drawMain(false);
+				// Without the board stream this is the only redraw: a ?card= deep link loads its conversation here too.
+				drawDetail();
+				sync();
+				followThread();
+				syncLive();
+				// A ?view=turns&item= deep link starts its waterfall here, and the root row picks up the request line.
+				syncTrace();
+				if (jobOpen() && tab === "trace" && (wasJobLive || jobIsLive(jobOf(open.id)))) trace.reload();
+			}
 			stale.hidden = true;
 			updateTabSignal();
 		} catch (error) {
@@ -1434,7 +1438,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		if (document.visibilityState === "visible") return;
 		getSnapshot(true)
 			.then((next) => {
-				snapshot = next;
+				if (next !== null) snapshot = next;
 				updateTabSignal();
 			})
 			.catch(() => updateTabSignal(true));

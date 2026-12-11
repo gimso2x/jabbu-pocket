@@ -58,45 +58,80 @@ export interface CostLedgerInfo {
  */
 const states = new Map<string, LedgerState>();
 
-/** Reads `file` from `entry.offset` to its last newline, adding each model call's cost to its day. Returns bytes read. */
-function readAppended(file: string, entry: FileEntry, size: number, timezone: string): number {
+const READ_CHUNK_BYTES = 256 * 1024;
+const YIELD_EVERY_BYTES = 4 * 1024 * 1024;
+const USAGE_NEEDLE_BUFS = USAGE_NEEDLE.map((needle) => Buffer.from(needle, "utf8"));
+
+function lineHasUsage(line: Buffer): boolean {
+	for (const needle of USAGE_NEEDLE_BUFS) {
+		if (line.includes(needle)) return true;
+	}
+	return false;
+}
+
+function addCostLine(line: string, entry: FileEntry, timezone: string): void {
+	if (line.trim() === "") return;
+	if (skipsLine(line, USAGE_NEEDLE)) return;
+	let record: unknown;
+	try {
+		record = JSON.parse(line);
+	} catch {
+		return;
+	}
+	const usage = usageOf(record);
+	const at = isRecord(record) && typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
+	if (usage === undefined || Number.isNaN(at)) return;
+	const cost = usage.cost as { total?: unknown; cacheWrite?: unknown } | undefined;
+	const key = localDay(at, timezone);
+	const day = entry.days[key] ?? { cost: 0, cacheWrite: 0 };
+	entry.days[key] = day;
+	day.cost += num(cost?.total);
+	day.cacheWrite += num(cost?.cacheWrite);
+}
+
+/** Reads `file` from `entry.offset` to its last newline in fixed chunks, adding each model call's cost to its day. Returns bytes read. */
+function readAppended(file: string, entry: FileEntry, size: number, timezone: string, chunk: Buffer): number {
 	const length = size - entry.offset;
 	if (length <= 0) return 0;
-	const buffer = Buffer.allocUnsafe(length);
 	const fd = openSync(file, "r");
-	let read = 0;
+	let totalRead = 0;
+	let consumed = 0;
+	let carry: Buffer[] = [];
+	let carryLen = 0;
 	try {
-		while (read < length) {
-			const n = readSync(fd, buffer, read, length - read, entry.offset + read);
+		while (totalRead < length) {
+			const toRead = Math.min(chunk.length, length - totalRead);
+			const n = readSync(fd, chunk, 0, toRead, entry.offset + totalRead);
 			if (n === 0) break;
-			read += n;
+			totalRead += n;
+			let start = 0;
+			while (start < n) {
+				const nl = chunk.indexOf(10, start);
+				if (nl === -1 || nl >= n) {
+					carry.push(Buffer.from(chunk.subarray(start, n)));
+					carryLen += n - start;
+					break;
+				}
+				const seg = chunk.subarray(start, nl);
+				if (carryLen === 0) {
+					if (seg.length > 0 && lineHasUsage(seg)) addCostLine(seg.toString("utf8"), entry, timezone);
+					consumed += nl - start + 1;
+				} else {
+					if (seg.length > 0) carry.push(Buffer.from(seg));
+					const full = Buffer.concat(carry, carryLen + seg.length);
+					if (lineHasUsage(full)) addCostLine(full.toString("utf8"), entry, timezone);
+					consumed += carryLen + seg.length + 1;
+					carry = [];
+					carryLen = 0;
+				}
+				start = nl + 1;
+			}
 		}
 	} finally {
 		closeSync(fd);
 	}
-	const end = buffer.subarray(0, read).lastIndexOf(10);
-	if (end < 0) return read;
-	for (const line of buffer.subarray(0, end).toString("utf8").split("\n")) {
-		if (line.trim() === "") continue;
-		if (skipsLine(line, USAGE_NEEDLE)) continue;
-		let record: unknown;
-		try {
-			record = JSON.parse(line);
-		} catch {
-			continue;
-		}
-		const usage = usageOf(record);
-		const at = isRecord(record) && typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
-		if (usage === undefined || Number.isNaN(at)) continue;
-		const cost = usage.cost as { total?: unknown; cacheWrite?: unknown } | undefined;
-		const key = localDay(at, timezone);
-		const day = entry.days[key] ?? { cost: 0, cacheWrite: 0 };
-		entry.days[key] = day;
-		day.cost += num(cost?.total);
-		day.cacheWrite += num(cost?.cacheWrite);
-	}
-	entry.offset += end + 1;
-	return read;
+	entry.offset += consumed;
+	return totalRead;
 }
 
 /**
@@ -157,7 +192,7 @@ function titleOf(origin: string, files: string[]): string {
 	if (prefix !== undefined) return origin.slice(prefix.length);
 	for (const file of files) {
 		try {
-			for (const record of iterJsonlRecords(file)) {
+			for (const record of iterJsonlRecords(file, { needles: ['"title"', '"user"'] })) {
 				if (record.type === "title" && typeof record.title === "string" && record.title.trim() !== "") {
 					return previewLine(record.title, origin);
 				}
@@ -188,7 +223,9 @@ export async function updateCostLedger(
 	const today = localDay(now, timezone);
 	const dayKeys = Array.from({ length: DAYS }, (_, i) => dayKeyBefore(today, DAYS - 1 - i));
 	const next: LedgerState = { files: {} };
+	const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
 	let bytesRead = 0;
+	let sinceYield = 0;
 	for (const file of allSessionFiles(sessionsRoot)) {
 		let stat: Stats;
 		try {
@@ -202,9 +239,15 @@ export async function updateCostLedger(
 			known !== undefined && known.ino === stat.ino && known.offset <= stat.size
 				? known
 				: { ino: stat.ino, offset: 0, days: {} };
-		bytesRead += readAppended(file, entry, stat.size, timezone);
+		const read = readAppended(file, entry, stat.size, timezone, chunk);
+		bytesRead += read;
+		sinceYield += read;
 		entry.days = Object.fromEntries(Object.entries(entry.days).filter(([day]) => dayKeys.includes(day)));
 		next.files[file] = entry;
+		if (sinceYield >= YIELD_EVERY_BYTES) {
+			sinceYield = 0;
+			await new Promise<void>((resolve) => setImmediate(resolve));
+		}
 	}
 	states.set(home, next);
 	const perDay = new Map(dayKeys.map((day) => [day, 0]));

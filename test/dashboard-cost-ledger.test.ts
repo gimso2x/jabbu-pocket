@@ -234,4 +234,26 @@ describe("the system view's 7일 비용 card", () => {
 		expect(STYLE).toContain('[data-card="cost"] .limit-row');
 		expect(STYLE).toContain('[data-card="cost"] .limit-pct { white-space: nowrap; }');
 	});
+
+	test("streams lines across 256 KiB chunk boundaries without losing usage records", async () => {
+		const filler = `${JSON.stringify({ type: "message", message: { role: "tool", text: "x".repeat(300_000) } })}
+`;
+		const spanned = `${JSON.stringify({
+			type: "message",
+			timestamp: new Date(NOW).toISOString(),
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "y".repeat(270_000) }],
+				usage: { cost: { total: 1.5, cacheWrite: 0.5 } },
+			},
+		})}
+`;
+		const payload = filler + spanned + call(NOW, 2.5, 1);
+		writeFileSync(session("discord/ch/1/t/chunk"), payload);
+		const res = await updateCostLedger(home, NOW, TZ);
+		expect(res.bytesRead).toBe(Buffer.byteLength(payload));
+		expect(res.info.total).toBeCloseTo(4, 6);
+		expect(res.info.cacheWritePct).toBe(38);
+		expect((await updateCostLedger(home, NOW, TZ)).bytesRead).toBe(0);
+	});
 });
