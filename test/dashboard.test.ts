@@ -1259,7 +1259,7 @@ describe("dashboard review fixes", () => {
 		expect(copy).toContain("복사 실패");
 		const refresh = /async function refresh\(\) \{([\s\S]*?)\} catch/.exec(script)?.[1] ?? "";
 		expect(refresh).toMatch(/drawDetail\(\);\s*sync\(\);/);
-		expect(script).toContain('event.key === "Tab"');
+		expect(script).not.toContain("trapTab");
 		// The shipped script still parses and its renderer draws what the server drew.
 		const clientRender = new Function("document", "setInterval", `${script}\nreturn renderDashboardMain;`)(
 			{ getElementById: () => ({}) },

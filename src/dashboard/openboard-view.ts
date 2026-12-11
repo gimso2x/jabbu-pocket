@@ -80,17 +80,17 @@ export function matchesSpace(
 	return space === "self" ? install === undefined : install === space;
 }
 
-/** The space rail at the top of the sidebar: one button per space, its Alt number, name and count. */
+/** The space rail at the top of the sidebar: one button per space with its name and count. */
 export function renderSpaceRail(spaces: SpaceInfo[], active: string): string {
 	const current = active === "" ? "all" : active;
 	return `<div class="ob-spaces" role="group" aria-label="작업 공간">${spaces
 		.map(
-			(space, index) =>
+			(space) =>
 				`<button type="button" class="ob-space" data-ob-space="${esc(space.id)}" data-space-accent="${esc(
 					space.theme,
 				)}" aria-pressed="${
 					space.id === current
-				}"${space.id === current ? ' aria-current="true"' : ""} title="${esc(`${space.label} · Alt+${index}`)}"><span class="ob-space-key">${index}</span><span class="ob-space-name">${esc(
+				}"${space.id === current ? ' aria-current="true"' : ""} title="${esc(space.label)}"><span class="ob-space-name">${esc(
 					space.label,
 				)}</span><span class="ob-space-n${space.warn > 0 ? " is-warn" : ""}">${space.count}</span></button>`,
 		)
@@ -188,7 +188,7 @@ export function renderOpenboardNav(
 		rail: renderSpaceRail(spaces, space),
 		pins: renderPinnedList(ui.pins ?? []),
 		toolbar: renderBoardToolbar(ui, spaces, space),
-		toggle: `<button type="button" class="ob-side-toggle" data-sidebar-toggle aria-pressed="${ui.sidebar === "1"}" title="${sl} (⌘S)"><svg class="ico nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 3h12v10H2zM6 3v10"/></svg><span>${sl}</span><kbd>⌘S</kbd></button>`,
+		toggle: `<button type="button" class="ob-side-toggle" data-sidebar-toggle aria-pressed="${ui.sidebar === "1"}" title="${sl}"><svg class="ico nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 3h12v10H2zM6 3v10"/></svg><span>${sl}</span></button>`,
 	};
 }
 

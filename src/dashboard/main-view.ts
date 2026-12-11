@@ -305,7 +305,7 @@ export function renderDashboardMain(
 	if (!s.tasks.ok) banners.push(failed(s.tasks.error));
 	if (asked !== view) {
 		banners.push(
-			`<p class="notice is-warning" role="status">${badge("안내", "is-warning")}<span>알 수 없는 보기 '${esc(asked)}'예요. 인박스를 보여 드려요. 왼쪽 내비나 ⌘K 명령 팔레트에서 다른 보기를 고를 수 있어요.</span></p>`,
+			`<p class="notice is-warning" role="status">${badge("안내", "is-warning")}<span>알 수 없는 보기 '${esc(asked)}'예요. 인박스를 보여 드려요. 왼쪽 내비에서 다른 보기를 고를 수 있어요.</span></p>`,
 		);
 	}
 	const clearBtn =
@@ -1076,7 +1076,7 @@ export function renderDashboardMain(
 			: "";
 	const topbar = `<header class="topbar"><nav class="crumbs" aria-label="위치"><span>jabbu</span><span aria-hidden="true">/</span><span aria-current="page">${esc(
 		viewLabel,
-	)}</span></nav>${statusPop}${heavyChip}${renderLimitsPop(s.usageLimits, clock, roll)}<div class="top-tools">${openboardNav.toggle}<button type="button" class="cmd-trigger" data-cmd-open aria-label="명령 ⌘K 팔레트 열기"><span>명령</span><kbd>⌘K</kbd></button></div></header>`;
+	)}</span></nav>${statusPop}${heavyChip}${renderLimitsPop(s.usageLimits, clock, roll)}<div class="top-tools">${openboardNav.toggle}</div></header>`;
 	const content = view === "inbox" ? inboxView() : sectionView();
 	return `${topbar}<nav class="sidenav" aria-label="보기">${openboardNav.rail}${openboardNav.pins}${openboardNav.toggle}${navOf(true)}${renderNavExtras(view, moreWarn, theme, navOf(false))}</nav><main class="view" id="view" aria-label="${esc(
 		viewLabel,
