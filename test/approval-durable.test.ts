@@ -309,7 +309,7 @@ describe("durable approvals", () => {
 			["할 일", "action"],
 			["이유", "why"],
 			["영향", "impact"],
-			["되돌릴 수 없는 이유", "rollback"],
+			["되돌리기", "rollback"],
 		] as const) {
 			expect(cardText).toContain(JSON.stringify({ name: label, value: stored[key] }).slice(1, -1));
 		}
