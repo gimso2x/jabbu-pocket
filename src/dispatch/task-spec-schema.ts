@@ -8,7 +8,12 @@ export const TASK_SPEC_SCHEMA = {
 	properties: {
 		id: { type: "string", description: "재개할 TASKID(T-YYYYMMDD-NN). 이것만 준다" },
 		title: { type: "string" },
-		risk: { type: "string", enum: ["L0", "L1", "L2", "L3", "L4"] },
+		risk: {
+			type: "string",
+			enum: ["L0", "L1", "L2", "L3", "L4"],
+			description:
+				"보호 구역(src/safety/ 등) 변경은 L3 이상으로 등록한다 — 낮게 적으면 경로 위험 하한에 걸려 자동 반영(오너 승인 없는 머지·PR)이 막힌다",
+		},
 		goal: { type: "string" },
 		scope: { type: "array", items: { type: "string" } },
 		exclusions: { type: "array", items: { type: "string" } },
@@ -16,7 +21,8 @@ export const TASK_SPEC_SCHEMA = {
 		acceptance: {
 			type: "array",
 			items: { type: "string" },
-			description: "수락기준 문구(등록 뒤 바꿀 수 없음)",
+			description:
+				'수락기준 문구(등록 뒤 바꿀 수 없음). taskAutoLand 자동 PR·머지를 쓰려면 최소 1개 항목 끝에 `[check: command ["bun","run","check"]]`(또는 `[check: file <경로>]`)를 붙인다 — 코어가 그 명령을 직접 다시 실행해 통과한 뒤에만 자동 반영하고, 재실행 검사가 없으면 자동 봇 리뷰·PR을 건너뛴다',
 		},
 		repo: { type: "string", description: "대상 호스트의 git 저장소 절대경로" },
 		branch: {
