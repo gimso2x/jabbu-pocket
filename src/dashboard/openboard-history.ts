@@ -25,18 +25,21 @@ interface HistoryStep {
  * closing time, 단계/AC progress, the gate and judge words, a pause, the blocker, the PR landing state and an owner
  * question; a lane carries its update time, state, landing state, 보류, 보낸 시간, landing evidence and bot.
  */
+/** Korean label and tone for a TASK or lane status (shared by detail facts and status history). */
+export const STATUS_INFO: Record<string, [string, string]> = {
+	working: ["진행 중", "is-info"],
+	blocked: ["막힘", "is-warning"],
+	review: ["리뷰 대기", "is-warning"],
+	done: ["완료", "is-success"],
+	cancelled: ["취소", ""],
+	paused: ["멈춤", "is-warning"],
+	"not-done": ["미완료", "is-warning"],
+	"done-claimed": ["완료 보고", "is-success"],
+	closed: ["닫힘", ""],
+	idle: ["쉬는 중", ""],
+};
+
 export function renderHistory(entry: TaskInfo | LaneInfo): string {
-	const statusWords: Record<string, [string, string]> = {
-		working: ["진행 중", "is-info"],
-		blocked: ["막힘", "is-warning"],
-		review: ["리뷰 대기", "is-warning"],
-		done: ["완료", "is-success"],
-		cancelled: ["취소", ""],
-		paused: ["멈춤", "is-warning"],
-		"not-done": ["미완료", "is-warning"],
-		"done-claimed": ["완료 보고", "is-success"],
-		idle: ["쉬는 중", ""],
-	};
 	const landWords: Record<string, [string, string]> = {
 		active: ["PR 반영 중", "is-info"],
 		blocked: ["반영 막힘", "is-warning"],
@@ -64,7 +67,7 @@ export function renderHistory(entry: TaskInfo | LaneInfo): string {
 			const current = task.progress.current === "" ? "" : ` · 지금 ${task.progress.current}`;
 			step(task.progress.updated, "PROGRESS 갱신", `${task.progress.status}${current}`, "");
 		}
-		const [stateWord, stateTone] = statusWords[task.status] ?? [task.status, ""];
+		const [stateWord, stateTone] = STATUS_INFO[task.status] ?? [task.status, ""];
 		step(
 			task.closedAt ?? "",
 			task.closedAt === undefined ? "지금 상태" : "종료 상태",
@@ -87,9 +90,7 @@ export function renderHistory(entry: TaskInfo | LaneInfo): string {
 				"is-warning",
 			);
 		}
-		if (task.progress?.blockedReason !== undefined && task.progress.blockedReason !== "") {
-			step("", "막힌 이유", task.progress.blockedReason, "is-warning");
-		}
+		if (task.progress?.blockedReason) step("", "막힌 이유", task.progress.blockedReason, "is-warning");
 		if (task.land !== undefined) {
 			const [word, tone] = landWords[task.land] ?? [task.land, ""];
 			step("", "PR 반영", word, tone);
@@ -98,17 +99,11 @@ export function renderHistory(entry: TaskInfo | LaneInfo): string {
 	} else {
 		const lane = entry;
 		step(lane.updatedAt, "레인 갱신", "증거 파일이 마지막으로 움직인 시각이에요", "");
-		const [word, tone] = statusWords[lane.status] ?? [lane.status, ""];
+		const [word, tone] = STATUS_INFO[lane.status] ?? [lane.status, ""];
 		step("", "지금 상태", word, tone);
 		if (lane.landState !== undefined) {
-			const land = laneLandBadge(lane.landState);
-			const word = land === undefined ? lane.landState : land[0];
-			step(
-				"",
-				"머지 상태",
-				lane.prUrl === undefined ? word : `${word} · ${lane.prUrl}`,
-				land === undefined ? "is-info" : land[1],
-			);
+			const [lw, lt] = laneLandBadge(lane.landState) ?? [lane.landState, "is-info"];
+			step("", "머지 상태", lane.prUrl ? `${lw} · ${lane.prUrl}` : lw, lt);
 		}
 		if (lane.uncertainCount > 0) step("", "보류 항목", `${lane.uncertainCount}건이 결정을 기다려요`, "is-warning");
 		if (lane.elapsedMs !== undefined) step("", "경과", `${Math.floor(lane.elapsedMs / 60_000)}분`, "");

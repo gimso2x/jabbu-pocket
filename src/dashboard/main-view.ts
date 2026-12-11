@@ -9,6 +9,7 @@ import { discordThreadHref, renderFlowChain } from "./detail";
 import { byAttention, type InboxEntry, inboxEntries, isStale } from "./inbox";
 import { costCardBody, renderLimitsPop } from "./load-view";
 import { isMonitorTroubled, monitorHealthBadges } from "./monitor-model";
+import { STATUS_INFO } from "./openboard-history";
 import { matchesSpace, renderLanesKanban, renderOpenboardNav, scopeSnapshot } from "./openboard-view";
 import {
 	effectiveLaneColumn,
@@ -128,19 +129,11 @@ export function renderDashboardMain(
 	};
 	/** state → [label, badge tone]; anything not listed is grey with its raw name. */
 	const STATES: Record<string, [string, string]> = {
-		working: ["진행 중", "is-info"],
+		...STATUS_INFO,
 		dispatched: ["진행 중", "is-info"],
 		pending: ["대기", ""],
 		uncertain: ["전달 불확실", "is-warning"],
-		idle: ["쉬는 중", ""],
 		unknown: ["알 수 없음", ""],
-		cancelled: ["취소", ""],
-		blocked: ["막힘", "is-warning"],
-		review: ["리뷰 대기", "is-warning"],
-		"not-done": ["미완료", "is-warning"],
-		paused: ["멈춤", "is-warning"],
-		done: ["완료", "is-success"],
-		"done-claimed": ["완료 보고", "is-success"],
 		delivered: ["전달", "is-success"],
 		gone: ["사라짐", "is-danger"],
 		failed: ["실패", "is-danger"],
@@ -190,7 +183,6 @@ export function renderDashboardMain(
 	const unread = new Set(ui.unread ?? []);
 	const space = ui.space ?? "";
 	const openboardNav = renderOpenboardNav(s, ui);
-	const sideToggle = `<button type="button" class="ob-side-toggle ob-top-toggle" data-sidebar-toggle aria-pressed="${ui.sidebar === "1"}" aria-label="사이드바 ${ui.sidebar === "1" ? "펼치기" : "접기"} (⌘S)"><span>사이드바 ${ui.sidebar === "1" ? "펼치기" : "접기"}</span><kbd>⌘S</kbd></button>`;
 	const unreadDot = (id: string): string =>
 		unread.has(id) ? '<span class="unread-dot" title="안 읽음" role="img" aria-label="안 읽음"></span>' : "";
 
@@ -224,7 +216,9 @@ export function renderDashboardMain(
 	const attention = entries.filter((entry) => entry.col === "mine").sort(byAttention);
 	const next = attention[0];
 	const signalBad = !s.daemon.ok || !s.daemon.running || (board !== undefined && !board.ok);
-	const closed = staleOn ? [] : tasks.filter((task) => !task.open && hit(task.title, task.taskId, task.host));
+	const closed = staleOn
+		? []
+		: tasks.filter((t) => !t.open && matchesSpace(t, space) && hit(t.title, t.taskId, t.host));
 
 	const linkOf = (entry: { kind: string; id: string }): string =>
 		`href="${esc(`${entry.kind === "conversation" ? "?view=turns&item=" : `?${entry.kind}=`}${encodeURIComponent(entry.id)}`)}" data-${entry.kind}="${esc(entry.id)}"`;
@@ -1051,23 +1045,21 @@ export function renderDashboardMain(
 	};
 	const navItem = ([id, label]: [string, string]): string => {
 		const [n, warn] = NAV[id] ?? [0, false];
-		const current = id === view;
-		return `<a class="nav-item" href="${id === "inbox" ? "./" : `?view=${id}`}" data-view="${id}"${
-			current ? ' aria-current="page"' : ""
-		}><span>${esc(label)}</span>${
-			id === "alerts" && n === 0 && !warn ? "" : `<span class="nav-count${warn ? " is-warn" : ""}">${n}</span>`
-		}${navIcon(id)}</a>`;
+		const lbl = esc(label);
+		const cur = id === view ? ' aria-current="page"' : "";
+		const cnt =
+			id === "alerts" && n === 0 && !warn ? "" : `<span class="nav-count${warn ? " is-warn" : ""}">${n}</span>`;
+		return `<a class="nav-item" href="${id === "inbox" ? "./" : `?view=${id}`}" data-view="${id}"${cur} title="${lbl}" aria-label="${lbl}"><span>${lbl}</span>${cnt}${navIcon(id)}</a>`;
 	};
 	const primary = new Set(["inbox", "turns", "flow", "approvals"]);
-	const hideLanes = s.lanes.ok && s.lanes.items.length === 0 && view !== "lanes";
-	const hideMonitors = view !== "monitors" && s.monitors.ok && !s.monitors.items.some(isMonitorTroubled);
-	const hideNav = (id: string): boolean => (hideLanes && id === "lanes") || (hideMonitors && id === "monitors");
+	const hideNav = (id: string): boolean =>
+		(id === "lanes" && view !== "lanes" && s.lanes.ok && s.lanes.items.length === 0) ||
+		(id === "monitors" && view !== "monitors" && s.monitors.ok && !s.monitors.items.some(isMonitorTroubled));
 	const navOf = (want: boolean) =>
 		VIEWS.filter(([id]) => primary.has(id) === want && !hideNav(id))
 			.map(navItem)
 			.join("");
-	const nav = navOf(true);
-	const secondaryNav = navOf(false);
+
 	const moreWarn = ["lanes", "monitors", "alerts", "system"].some((id) => !hideNav(id) && NAV[id]?.[1]);
 	const statusPop = renderStatusPop(d, board !== undefined && !board.ok, chips.join(""));
 	// The test chip: hidden with nothing running or queued; the queue opens on click.
@@ -1084,9 +1076,9 @@ export function renderDashboardMain(
 			: "";
 	const topbar = `<header class="topbar"><nav class="crumbs" aria-label="위치"><span>jabbu</span><span aria-hidden="true">/</span><span aria-current="page">${esc(
 		viewLabel,
-	)}</span></nav>${statusPop}${heavyChip}${renderLimitsPop(s.usageLimits, clock, roll)}<div class="top-tools">${sideToggle}<button type="button" class="cmd-trigger" data-cmd-open aria-label="명령 ⌘K 팔레트 열기"><span>명령</span><kbd>⌘K</kbd></button></div></header>`;
+	)}</span></nav>${statusPop}${heavyChip}${renderLimitsPop(s.usageLimits, clock, roll)}<div class="top-tools">${openboardNav.toggle}<button type="button" class="cmd-trigger" data-cmd-open aria-label="명령 ⌘K 팔레트 열기"><span>명령</span><kbd>⌘K</kbd></button></div></header>`;
 	const content = view === "inbox" ? inboxView() : sectionView();
-	return `${topbar}<nav class="sidenav" aria-label="보기">${openboardNav.rail}${openboardNav.pins}${sideToggle}${nav}${renderNavExtras(view, moreWarn, theme, secondaryNav)}</nav><main class="view" id="view" aria-label="${esc(
+	return `${topbar}<nav class="sidenav" aria-label="보기">${openboardNav.rail}${openboardNav.pins}${openboardNav.toggle}${navOf(true)}${renderNavExtras(view, moreWarn, theme, navOf(false))}</nav><main class="view" id="view" aria-label="${esc(
 		viewLabel,
 	)}" tabindex="-1">${content}</main>`;
 }

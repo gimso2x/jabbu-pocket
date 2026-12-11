@@ -60,7 +60,7 @@ import {
 	stackHtml,
 } from "./motion";
 import { OPENBOARD_CLIENT } from "./openboard-client";
-import { renderHistory } from "./openboard-history";
+import { renderHistory, STATUS_INFO } from "./openboard-history";
 import * as ob from "./openboard-view";
 import * as ops from "./ops-renderers";
 import * as opsViews from "./ops-views";
@@ -143,7 +143,7 @@ const rollDiff = ${rollDiff.toString()}, rollEffects = ${rollEffects.toString()}
 const freshCards = ${freshCards.toString()}, pushStack = ${pushStack.toString()}, expireStack = ${expireStack.toString()}, stackHtml = ${stackHtml.toString()}, pillMotion = ${pillMotion.toString()}, freshSteps = ${freshSteps.toString()};
 const renderMarkdown = ${renderMarkdown.toString()}, renderTrace = ${renderTrace.toString()};
 const collectSpaces = ${ob.collectSpaces.toString()}, matchesSpace = ${ob.matchesSpace.toString()}, scopeSnapshot = ${ob.scopeSnapshot.toString()}, renderSpaceRail = ${ob.renderSpaceRail.toString()}, renderPinnedList = ${ob.renderPinnedList.toString()}, renderBoardToolbar = ${ob.renderBoardToolbar.toString()}, renderOpenboardNav = ${ob.renderOpenboardNav.toString()}, renderLanesKanban = ${ob.renderLanesKanban.toString()};
-const renderHistory = ${renderHistory.toString()};`,
+const STATUS_INFO = ${JSON.stringify(STATUS_INFO)}, renderHistory = ${renderHistory.toString()};`,
 	true,
 )}
 const flowDoing = ${flowDoing.toString()};
