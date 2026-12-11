@@ -2,9 +2,10 @@ import { discordThreadHref } from "../channel/discord-ids";
 import { APPROVAL_OUTCOMES } from "../core/approval-outcomes";
 import { typicalNote } from "../store/turn-duration";
 import type { BoardCard } from "./board";
+import { laneLandBadge } from "./channel-meta";
 import type { MonitorDetailRun, MonitorProcedure } from "./monitor-detail";
 import { monitorModelDetail } from "./monitor-model";
-import { renderHistory } from "./openboard-history";
+import { renderHistory, STATUS_INFO } from "./openboard-history";
 import type { DashboardSnapshot, FlowChainInfo, TaskInfo } from "./snapshot";
 import { renderTaskWork } from "./task-work-client";
 import { alertText, esc, JOB_LABELS, MONITOR_STAGES, monitorTook, openTurnsText, TURN_LABELS } from "./text";
@@ -552,17 +553,10 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 		const chain = s.flows.items.find((item) => item.tasks.some((step) => step.taskId === id));
 		const step = chain?.tasks.find((item) => item.taskId === id);
 		if (chain && step) {
-			const STATUS: Record<string, string> = {
-				working: "진행 중",
-				blocked: "막힘",
-				review: "리뷰 대기",
-				done: "완료",
-				cancelled: "취소",
-			};
 			const task = s.tasks.ok ? s.tasks.items.find((item) => item.taskId === id) : undefined;
 			return `${show(step.title, [
 				["TASK", `<code>${esc(step.taskId)}</code>`],
-				["상태", esc(STATUS[step.status] ?? step.status)],
+				["상태", esc(STATUS_INFO[step.status]?.[0] ?? step.status)],
 				["지금 단계", esc(`${step.stage.label}${step.stage.msg === "" ? "" : ` · ${step.stage.msg}`}`)],
 				["위험", esc(step.risk)],
 				["호스트", esc(step.host)],

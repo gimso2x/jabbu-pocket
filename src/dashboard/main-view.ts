@@ -9,6 +9,7 @@ import { discordThreadHref, renderFlowChain } from "./detail";
 import { byAttention, type InboxEntry, inboxEntries, isStale } from "./inbox";
 import { costCardBody, renderLimitsPop } from "./load-view";
 import { isMonitorTroubled, monitorHealthBadges } from "./monitor-model";
+import { STATUS_INFO } from "./openboard-history";
 import { matchesSpace, renderLanesKanban, renderOpenboardNav, scopeSnapshot } from "./openboard-view";
 import {
 	effectiveLaneColumn,
@@ -128,20 +129,11 @@ export function renderDashboardMain(
 	};
 	/** state → [label, badge tone]; anything not listed is grey with its raw name. */
 	const STATES: Record<string, [string, string]> = {
-		working: ["진행 중", "is-info"],
+		...STATUS_INFO,
 		dispatched: ["진행 중", "is-info"],
 		pending: ["대기", ""],
 		uncertain: ["전달 불확실", "is-warning"],
-		idle: ["쉬는 중", ""],
 		unknown: ["알 수 없음", ""],
-		cancelled: ["취소", ""],
-		blocked: ["막힘", "is-warning"],
-		review: ["리뷰 대기", "is-warning"],
-		"not-done": ["미완료", "is-warning"],
-		paused: ["멈춤", "is-warning"],
-		closed: ["닫힘", ""],
-		done: ["완료", "is-success"],
-		"done-claimed": ["완료 보고", "is-success"],
 		delivered: ["전달", "is-success"],
 		gone: ["사라짐", "is-danger"],
 		failed: ["실패", "is-danger"],

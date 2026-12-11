@@ -95,6 +95,36 @@ describe("space rail", () => {
 		expect(matchesSpace({ install: "서팍" }, "뚱기")).toBe(false);
 	});
 
+	test("collectSpaces: attention lanes (not-done, paused, blocked landState) raise space warn", () => {
+		const spaces = collectSpaces(
+			snapshot(
+				[],
+				[
+					lane({ name: "ok-work", status: "working" }),
+					lane({ name: "ok-done", status: "done" }),
+					lane({ name: "need-fix", status: "not-done" }),
+					lane({ name: "blocked-land", status: "closed", landState: "blocked", install: "서팍" }),
+				],
+			),
+		);
+		expect(spaces.map((s) => [s.id, s.count, s.warn])).toEqual([
+			["all", 4, 2],
+			["self", 3, 1],
+			["서팍", 1, 1],
+		]);
+	});
+
+	test("lane detail and history localize closed status and landState", () => {
+		const closed = lane({ name: "lane-closed", status: "closed", landState: "blocked" });
+		const hist = renderHistory(closed);
+		expect(hist).toContain("닫힘");
+		expect(hist).toContain("머지 막힘");
+		expect(hist).not.toContain(">closed<");
+		const det = renderItemDetail(snapshot([], [closed]), "lanes", "lane-closed");
+		expect(det).toContain("<dt>상태</dt><dd>닫힘</dd>");
+		expect(det).toContain("<dt>머지 상태</dt><dd>머지 막힘</dd>");
+	});
+
 	test("collectSpaces: uses botName for self space when present", () => {
 		const s = emptySnapshot({ botName: "송박", tasks: { ok: true, items: [task({ taskId: "T-1" })] } });
 		expect(collectSpaces(s).map((space) => [space.id, space.label])).toEqual([

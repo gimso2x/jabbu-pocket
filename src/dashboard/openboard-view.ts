@@ -51,7 +51,7 @@ export function collectSpaces(s: DashboardSnapshot): SpaceInfo[] {
 			count: tasks.length + lanes.length,
 			warn:
 				tasks.filter((task) => task.status === "blocked" || task.status === "review").length +
-				lanes.filter((lane) => lane.uncertainCount > 0).length,
+				lanes.filter((lane) => effectiveLaneColumn(lane) === "attention").length,
 		};
 	};
 	const spaces: SpaceInfo[] = [
@@ -188,7 +188,7 @@ export function renderOpenboardNav(
 		rail: renderSpaceRail(spaces, space),
 		pins: renderPinnedList(ui.pins ?? []),
 		toolbar: renderBoardToolbar(ui, spaces, space),
-		toggle: `<button type="button" class="ob-side-toggle" data-sidebar-toggle aria-pressed="${ui.sidebar === "1"}" title="${sl} (⌘S)" aria-label="${sl} (⌘S)"><svg class="ico nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 3h12v10H2zM6 3v10"/></svg><span>${sl}</span><kbd>⌘S</kbd></button>`,
+		toggle: `<button type="button" class="ob-side-toggle" data-sidebar-toggle aria-pressed="${ui.sidebar === "1"}" title="${sl} (⌘S)"><svg class="ico nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 3h12v10H2zM6 3v10"/></svg><span>${sl}</span><kbd>⌘S</kbd></button>`,
 	};
 }
 
