@@ -15,6 +15,7 @@ import {
 import type { MailboxDeps, MailboxHost } from "./mailbox-types";
 import { threadRefOfOrigin } from "./normalize";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
+import { clearRestartCheck, restartCheckNote } from "./restart-check";
 import { COMMAND_TEXT } from "./types";
 
 const HANDOFF_CURSOR_PREFIX = "handoff:";
@@ -65,8 +66,10 @@ function readPendingHandoff(store: Store, originKey: string, currentEpoch: numbe
 	};
 }
 
-export function clearPendingHandoff(store: Store, originKey: string): void {
+/** Spends the context cursors a turn's first prompt carried: called once `driver.prompt()` went through. */
+export function spendTurnContextCursors(store: Store, originKey: string): void {
 	store.deleteCursor(handoffCursorKey(originKey));
+	clearRestartCheck(store, originKey);
 }
 
 /** `!handoff [메모]`: rotates an idle chat origin to a fresh epoch and carries a durable handoff summary into its next turn. */
@@ -129,8 +132,21 @@ function handoffContextBlock(deps: Pick<MailboxDeps, "store" | "originKey">, cur
 	return render(dropped).slice(0, ROTATION_BLOCK_MAX_CHARS);
 }
 
-/** Picks the single session-level context block for a new turn (handoff > cold-resume > agy rotation > fresh thread). */
+/**
+ * The session-level context of a new turn: the unplanned-restart check line (read, not spent) in front of the single
+ * block picked (handoff > cold-resume > agy rotation > fresh thread).
+ */
 export function resolveSessionContextBlock(
+	deps: Pick<MailboxDeps, "store" | "originKey">,
+	row: InboundRow,
+	opts: { coldResume: Pick<ColdResumeRotation, "previousEpoch"> | undefined; rotated: boolean; fresh: boolean },
+): string | null {
+	const note = restartCheckNote(deps.store, deps.originKey);
+	const block = pickContextBlock(deps, row, opts);
+	return note === null ? block : block === null ? note : `${note}\n\n${block}`;
+}
+
+function pickContextBlock(
 	deps: Pick<MailboxDeps, "store" | "originKey">,
 	row: InboundRow,
 	opts: { coldResume: Pick<ColdResumeRotation, "previousEpoch"> | undefined; rotated: boolean; fresh: boolean },

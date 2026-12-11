@@ -41,7 +41,7 @@ import {
 import { ContextMemory, type LiveViewWithContext } from "./mailbox-context";
 import { judgeTurnCost, liveTurnCost, recordDailyCost, refreshTurnFileCost } from "./mailbox-cost";
 import { RefusalFallbackTracker } from "./mailbox-fallback";
-import { clearPendingHandoff, resolveSessionContextBlock } from "./mailbox-handoff";
+import { resolveSessionContextBlock, spendTurnContextCursors } from "./mailbox-handoff";
 import { toolActivityText } from "./mailbox-helpers";
 import { headTailReason, rotationCursorKey } from "./mailbox-log-text";
 import { healSessionFileFor, ModelHold } from "./mailbox-model-hold";
@@ -1116,7 +1116,7 @@ export class OriginMailbox {
 		if (peerNotice) this.#skipPeerNotice = true;
 		board?.commit();
 		if (this.#rotatedSession) this.#deps.store.deleteCursor(rotationCursorKey(this.#deps.originKey));
-		clearPendingHandoff(this.#deps.store, this.#deps.originKey);
+		spendTurnContextCursors(this.#deps.store, this.#deps.originKey);
 		this.#rotatedSession = false;
 		this.#coldResume = undefined;
 		// The child already runs this turn: a failed ledger write stops it, so no run goes on untracked.
