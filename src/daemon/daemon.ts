@@ -11,7 +11,7 @@ import type { ThreadSource } from "../core/mailbox-thread-context";
 import { threadRefOf } from "../core/normalize";
 import { OriginRouter, sessionDirFor } from "../core/origin";
 import { type ChatPlatform, parseChatOrigin, REMOVED_PLATFORM_PREFIXES } from "../core/origin-key";
-import { isLaneOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
+import { isLaneOrigin } from "../core/origin-prefixes";
 import { COMMAND_OP_REF, type MailboxClock } from "../core/types";
 import { discordSentAt } from "../discord/backfill";
 import { escapeDiscordMarkdown } from "../discord/format";
@@ -25,6 +25,7 @@ import { landModeOf } from "../lanes/manager-pr-land";
 import { createGateSlot } from "../lanes/qa";
 import { pidAlive } from "../lock";
 import type { Logger } from "../log";
+import { turnWarningNotice } from "../monitors/monitor-warning";
 import { MonitorScheduler } from "../monitors/scheduler";
 import { latestRotationContext } from "../omp/agy-quota";
 import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
@@ -534,10 +535,9 @@ export class Daemon {
 			onColdResumeRotated: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatColdResumeNotice(info)),
 			onLargeLaneSession: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatLargeLaneSessionNotice(info)),
 			onSessionMismatch: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatSessionMismatchNotice(info)),
-			// A monitor's turn has no thread to warn: the log line is its record.
 			onTurnWarning: (info) => {
-				if (info.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return;
-				postThreadNotices(this.#ctx, [info.threadRef], redact(info.text));
+				const text = turnWarningNotice(info, (id) => this.#store?.monitors.getMonitor(id)?.name);
+				if (text !== undefined) postThreadNotices(this.#ctx, [info.threadRef], text);
 			},
 			// The registry row is the lane's only hold: a paused lane or one the core is rebasing (not-ff landing) dispatches nothing.
 			isFrozen: () => this.#frozen() !== undefined,

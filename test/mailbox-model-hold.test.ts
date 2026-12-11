@@ -646,6 +646,9 @@ describe("OriginMailbox model hold", () => {
 		expect(promptCalls(driver)[0]).toContain("fire");
 		expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
 		expect(holdWarnings()).toEqual([]);
+		// Not held, but told: the pinned model omp could not apply is named in one model warning on the fire's thread.
+		expect(warnings).toEqual([expect.objectContaining({ originKey, threadRef: row.threadRef, kind: "model" })]);
+		expect(warnings[0]?.text).toContain(GLM);
 		await settle(router, driver, originKey);
 	});
 

@@ -248,8 +248,8 @@ export interface MailboxDeps {
 	onSessionMismatch?: (info: SessionMismatchInfo) => void;
 	/** A turn is being aborted for a tool repeat loop; at most once per turn, only when the abort still owns the turn (a final that settled it first sends nothing). Called on the actor chain, so it must never await the platform. */
 	onStuckLoop?: (info: StuckLoopInfo) => void;
-	/** A turn first reached `costCap.turnUsd` (once per turn): a warning for the turn's thread, the turn keeps running. Called on the actor chain, so it must never await the platform. */
-	onTurnWarning?: (info: { originKey: string; threadRef: string; text: string }) => void;
+	/** A warning for the turn's thread, the turn keeps running: `cost` = the turn first reached `costCap.turnUsd` (once per turn), `model` = the model omp runs is not the chosen one (`ModelHold`, session heal). Called on the actor chain, so it must never await the platform. */
+	onTurnWarning?: (info: { originKey: string; threadRef: string; text: string; kind: "cost" | "model" }) => void;
 	/** omp dialogs (select/confirm/input/editor/ask cards) waiting on the owner; absent: messages never answer one. */
 	dialogs?: OpenDialogs;
 	/** Task-list phases planted with `set_todos` right before the first prompt of a freshly created session (never on a continued session). Only the lane wiring sets it; `undefined` plants nothing. A failure is a warning only. */

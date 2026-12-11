@@ -44,7 +44,7 @@ let router: OriginRouter;
 let drivers: FakeOmpDriver[];
 let logLines: string[];
 let escalations: TurnFailureEscalation[];
-let capWarnings: Array<{ originKey: string; threadRef: string; text: string }>;
+let capWarnings: Array<{ originKey: string; threadRef: string; text: string; kind: "cost" | "model" }>;
 let costCap: { turnUsd?: number; dailyUsd?: number } | undefined;
 let escalateAfter: number | undefined;
 let sessionStore: FakeSessionStore;
@@ -305,7 +305,7 @@ describe("AC-1: per-turn cost cap", () => {
 		expect(capWarnings).toHaveLength(0);
 		driver.emitTestEvent(usageEvent(0.5));
 		expect(capWarnings).toHaveLength(1);
-		expect(capWarnings[0]).toMatchObject({ originKey: ORIGIN });
+		expect(capWarnings[0]).toMatchObject({ originKey: ORIGIN, kind: "cost" });
 		expect(capWarnings[0]?.threadRef).toBe(`m${counter}`);
 		expect(capWarnings[0]?.text).toContain("턴 상한 $1.00");
 		expect(capWarnings[0]?.text).toContain("$3.00에서 멈춥니다");
