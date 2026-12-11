@@ -15,6 +15,8 @@ const OUTPUT_CHARS = 2000;
 const SUMMARY_CHARS = 120;
 const RETRY_ERROR_CHARS = 160;
 const DONE_KEEP = 6;
+const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/; // a head cut never keeps the high half of a split pair
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/; // a tail cut never keeps the low half of a split pair
 
 /** `LiveTurn.view()`: every string is masked and trimmed to its tail. */
 export interface LiveView {
@@ -44,7 +46,8 @@ interface RunningTool {
 	output: string;
 }
 
-const tail = (text: string, chars: number): string => redact(text).slice(-chars);
+const tail = (text: string, chars: number): string => redact(text).slice(-chars).replace(CUT_LOW_HALF, "");
+const head = (text: string, chars: number): string => redact(text).slice(0, chars).replace(CUT_HIGH_HALF, "");
 
 /**
  * A tool call's one-line summary: omp's `intent` (it strips `i` out of the args it executes and sends it beside them),
@@ -55,7 +58,7 @@ function summaryOf(args: unknown, intent?: unknown): string {
 	if (typeof intent === "string" && intent.trim() !== "") return intent;
 	if (typeof args === "object" && args !== null && "i" in args && typeof args.i === "string") return args.i;
 	if (args === undefined) return "";
-	return redact((JSON.stringify(args) ?? "").replace(/\s+/g, " ")).slice(0, SUMMARY_CHARS);
+	return head((JSON.stringify(args) ?? "").replace(/\s+/g, " "), SUMMARY_CHARS);
 }
 
 /** `partialResult` as text: its `content[].text` parts joined, or the value itself when it is a string. */
@@ -119,7 +122,7 @@ export class LiveTurn {
 				this.#running.delete(callId);
 				this.#done.push({
 					name: redact(tool.name),
-					summary: redact(tool.intent).slice(0, SUMMARY_CHARS),
+					summary: head(tool.intent, SUMMARY_CHARS),
 					ms: Math.max(0, this.#clock.now() - tool.startedAt),
 					failed: event.isError === true,
 				});
@@ -130,7 +133,7 @@ export class LiveTurn {
 				this.#message = undefined;
 				this.#retry = {
 					attempt: typeof event.attempt === "number" ? event.attempt : 0,
-					error: redact(typeof event.errorMessage === "string" ? event.errorMessage : "").slice(0, RETRY_ERROR_CHARS),
+					error: head(typeof event.errorMessage === "string" ? event.errorMessage : "", RETRY_ERROR_CHARS),
 				};
 				break;
 			default:
@@ -160,10 +163,7 @@ export class LiveTurn {
 			else if (part.type === "toolCall") {
 				toolCalls.push({
 					name: redact(typeof part.name === "string" ? part.name : ""),
-					summary: redact(summaryOf(part.arguments, "intent" in part ? part.intent : undefined)).slice(
-						0,
-						SUMMARY_CHARS,
-					),
+					summary: head(summaryOf(part.arguments, "intent" in part ? part.intent : undefined), SUMMARY_CHARS),
 				});
 			}
 		}
@@ -177,7 +177,7 @@ export class LiveTurn {
 			toolCalls,
 			running: [...this.#running.values()].map((tool) => ({
 				name: redact(tool.name),
-				summary: redact(tool.intent).slice(0, SUMMARY_CHARS),
+				summary: head(tool.intent, SUMMARY_CHARS),
 				ageMs: Math.max(0, now - tool.startedAt),
 				outputTail: tail(tool.output, OUTPUT_CHARS),
 			})),
