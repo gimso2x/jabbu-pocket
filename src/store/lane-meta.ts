@@ -198,8 +198,15 @@ export interface LanePrWatch {
 	/** Feedback and check keys already reported, at most 400 (the oldest drop off). */
 	seen: readonly string[];
 	state: "open" | "merged" | "closed";
-	/** ISO time of the last read. */
+	/** ISO time of the last read (a probe that found nothing new counts as a read). */
 	polledAt: string;
+	/** ISO time of the last detailed read; absent on a cursor written before the GraphQL probe. */
+	fullAt?: string;
+	/**
+	 * What the last GraphQL probe saw (`updatedAt`·CI rollup `checks`): the same mark again means nothing changed,
+	 * so the detailed REST read is skipped. Absent = the next pass reads in detail and records it.
+	 */
+	probe?: { readonly updatedAt: string; readonly checks: string };
 	/** ISO time the merged or closed state was first read. */
 	closedAt?: string;
 }

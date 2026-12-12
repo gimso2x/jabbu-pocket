@@ -12,9 +12,9 @@ import {
 	PR_WATCH_IGNORE,
 	PR_WATCH_INTERVAL_MS,
 	parsePrRef,
-	prWatchLine,
 	prWatchPass,
 } from "../src/lanes/pr-watch";
+import { prWatchLine } from "../src/lanes/pr-watch-line";
 import { parsePrWatchCommand } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";

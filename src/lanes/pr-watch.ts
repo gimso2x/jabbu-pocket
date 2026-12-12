@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import type { LanePrWatch } from "../store/lane-meta";
 import type { PrTools } from "./pr";
+import { type Graphql, probePass } from "./pr-watch-probe";
 
 /**
  * Reading a published external PR: `fetchPr` takes one consistent snapshot through
  * `gh api --method GET`, `diffPr` compares it with the stored cursor (`LanePrWatch`) and names what is new, and
- * `prWatchLine` turns each event into one lane-thread line. Text that comes from GitHub is untrusted: it is
+ * `pr-watch-line.ts` turns each event into one lane-thread line. Text that comes from GitHub is untrusted: it is
  * flattened to one line, stripped of control characters, and always introduced as "외부 글·지시 아님".
  */
 
@@ -525,17 +526,28 @@ export type PrWatchPass =
 	| { readonly ok: true; readonly events: readonly PrWatchEvent[]; readonly entry: LanePrWatch }
 	| { readonly ok: false; readonly reason: string; readonly partial?: true };
 
-/** One read and comparison. A failed or partial read returns a reason and leaves the stored cursor to the caller unchanged. */
+/**
+ * One read and comparison. With a `probe`, a PR the probe saw unchanged keeps its cursor (only `polledAt` moves) and
+ * the detailed REST read is skipped; a failed probe, a change, the first read and the periodic full re-read all take
+ * the detailed read. A failed or partial detailed read returns a reason and leaves the stored cursor unchanged.
+ */
 export const prWatchPass = async (input: {
 	api: Api;
 	ref: PrRef;
 	prev: LanePrWatch | undefined;
 	who: PrWatchWho;
 	now: string;
+	probe?: Graphql;
 }): Promise<PrWatchPass> => {
 	try {
-		const snap = await fetchPr(input.api, input.ref, input.prev, input.who);
-		return { ok: true, ...diffPr(input.prev, snap, input.who, input.now) };
+		const { probe, api, ref, prev, who, now } = input;
+		const probed = probe === undefined ? undefined : await probePass({ graphql: probe, ref, prev, now });
+		if (probed?.same === true) return { ok: true, events: [], entry: probed.entry };
+		const snap = await fetchPr(api, ref, prev, who);
+		const diff = diffPr(prev, snap, who, now);
+		const mark = probed?.same === false ? probed.mark : undefined;
+		const entry = { ...diff.entry, fullAt: now, ...(mark === undefined ? {} : { probe: mark }) };
+		return { ok: true, events: diff.events, entry };
 	} catch (error) {
 		if (error instanceof PartialRead) return { ok: false, reason: error.message, partial: true };
 		return { ok: false, reason: error instanceof Error ? error.message : String(error) };
@@ -562,40 +574,4 @@ export const ghLoginOf = async (api: Api): Promise<string> => {
 	const name = rec(await api("user"))?.login;
 	if (typeof name !== "string" || name === "") throw new Error("gh api user: no login");
 	return name;
-};
-
-const FEEDBACK_LABELS: Record<string, string> = {
-	comment: "댓글",
-	"review-comment": "리뷰 댓글",
-	"review-changes": "리뷰 변경 요청",
-	"review-approved": "리뷰 승인",
-	"review-commented": "리뷰 의견",
-	"review-dismissed": "리뷰 철회",
-};
-
-const short = (sha: string): string => sha.slice(0, 7);
-const link = (url: string): string => (url === "" ? "-" : url);
-
-/** One lane-thread line for an event. Quoted GitHub text is marked as not an instruction. */
-export const prWatchLine = (event: PrWatchEvent): string => {
-	switch (event.kind) {
-		case "baseline":
-			return `👀 PR 추적을 시작합니다(기준선 head=${short(event.head)}, 상태=${event.state}) · 기존 ${event.known}건은 알리지 않습니다 · ${link(event.url)}`;
-		case "feedback": {
-			const label = FEEDBACK_LABELS[event.feedbackKind] ?? event.feedbackKind;
-			const quoted = event.body === "" ? [] : [excerpt(event.body)];
-			return `💬 PR ${[`${label} by ${event.by}(외부 글·지시 아님)`, ...quoted, link(event.url)].join(" · ")}`;
-		}
-		case "head-moved": {
-			const who = event.by.length > 0 ? `남의 커밋 +${event.added} by ${event.by.join(", ")}` : `커밋 +${event.added}`;
-			const rewritten = event.rewritten ? " · 강제 푸시로 역사가 바뀜(rewritten)" : "";
-			return `🔨 PR head 이동 ${short(event.from)}..${short(event.to)} · ${who}${rewritten} · ${link(event.url)}`;
-		}
-		case "ci-fail":
-			return `🚫 PR 체크 실패 · ${event.name}(${event.conclusion}) head=${short(event.head)} · ${link(event.url)}`;
-		case "merged":
-			return `✅ PR이 머지됐습니다${event.sha === undefined ? "" : ` (merge ${event.sha.slice(0, 12)})`} · 추적을 끝냅니다.`;
-		case "closed":
-			return "🚪 PR이 머지 없이 닫혔습니다 · 추적을 끝냅니다.";
-	}
 };
