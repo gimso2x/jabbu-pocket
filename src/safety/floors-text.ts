@@ -194,6 +194,16 @@ export const NO_TOOLS_APPROVAL_FLOOR = bi(
 	"Before hard-to-undo or outward-facing actions, ask the owner in your answer and stop; reversible work within the request needs no question.",
 );
 
+/**
+ * The action floor of a subagent — a worker ([TASK], herdr, ssh, agy) and a headless child (reviewer, council, `omp -p`
+ * dispatch) — which gets no owner dialog: the four things nobody may do on its own initiative are named, since an
+ * unattended run cannot ask the owner first. It stands in for the approval floor's own card there (I26: one wording).
+ */
+export const SUBAGENT_ACTION_FLOOR = bi(
+	"- 오너가 시키지 않은 push·머지·배포·서비스·데몬 재시작·데이터 삭제·지출(결제·구독·유료 호출)은 하지 않는다. 그 일이 필요하면 하지 않은 채로 남은 일에 적고, 반영은 오너와 jabbu가 한다.",
+	"- Never push, merge, deploy, restart services or the daemon, delete data, or spend (payments, subscriptions, paid calls) the owner did not ask for: leave it undone, note it among what is left, and let the owner and jabbu land it.",
+);
+
 /** The host tools section of a session whose driver gives the model none (agy). */
 export const NO_HOST_TOOLS_LINE = bi(
 	"- 이 세션에는 호스트 도구(파일 업로드·승인 카드·모니터·위임·레인 도구)가 없다. 파일을 보여야 하면 `jabbu-pocket upload --origin <origin> --path <파일>`로 올려 디스코드 링크를 주거나(불가하면 본문에 요약) 절대 `file://` 링크는 쓰지 않는다.",

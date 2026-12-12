@@ -30,7 +30,7 @@ import {
 	approvalActionId,
 	parseApprovalActionId,
 } from "../src/safety/approval";
-import { WAIT_INTERIM_LINE } from "../src/safety/floors-text";
+import { SUBAGENT_ACTION_FLOOR, WAIT_INTERIM_LINE } from "../src/safety/floors-text";
 import { protectedDirs } from "../src/safety/forbidden-paths";
 import {
 	buildHostTools,
@@ -45,6 +45,7 @@ import {
 	buildFloorsPrompt,
 	buildWorkerFloorsPrompt,
 	floorsSystemPrompt,
+	headlessFloorsPrompt,
 	JABBU_BUN,
 	JABBU_MAIN,
 	JABBU_NO_ENV_FILE,
@@ -222,6 +223,35 @@ describe("prompt and child environment", () => {
 		expect(env).toEqual({ PATH: "/bin" });
 		expect(() => buildChildEnv({ LD_PRELOAD: "/x.so" }, {})).toThrow();
 		expect(() => buildChildEnv({ DYLD_INSERT_LIBRARIES: "/y" }, {})).toThrow();
+	});
+});
+
+describe("subagent action floor", () => {
+	const task = { branch: "task/T-20261212-1", worktree: "/ws-t-20261212-1" };
+	/** The things a subagent may not do on its own initiative, as the Korean floor names them. */
+	const NAMES = ["push", "머지", "배포", "데몬 재시작", "삭제", "지출"];
+
+	test("a task worker's floors carry it, in the session's language", () => {
+		const both = buildWorkerFloorsPrompt("/bot/home/secrets", task);
+		expect(both).toContain(SUBAGENT_ACTION_FLOOR.both);
+		for (const name of NAMES) expect(both).toContain(name);
+		const ko = buildWorkerFloorsPrompt("/bot/home/secrets", task, "ko");
+		expect(ko).toContain(SUBAGENT_ACTION_FLOOR.ko);
+		expect(ko).not.toContain(SUBAGENT_ACTION_FLOOR.en);
+		expect(buildWorkerFloorsPrompt("/bot/home/secrets", task, "en")).toContain(SUBAGENT_ACTION_FLOOR.en);
+	});
+
+	test("a headless child (reviewer, council, omp -p dispatch) gets it too", () => {
+		for (const origin of [undefined, ORIGIN, "lane/L-1"] as const) {
+			const floors = headlessFloorsPrompt("/bot/home/secrets", origin);
+			expect({ origin, floor: floors.includes(SUBAGENT_ACTION_FLOOR.both) }).toEqual({ origin, floor: true });
+		}
+	});
+
+	test("a session that can raise the owner's approval card keeps floor 7 instead", () => {
+		const chat = buildFloorsPrompt("/bot/home/secrets", ORIGIN);
+		expect(chat).not.toContain(SUBAGENT_ACTION_FLOOR.both);
+		expect(chat).toContain("jabbu_request_approval");
 	});
 });
 

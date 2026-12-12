@@ -673,7 +673,7 @@ omp 에이전트와의 차이:
 - **세션 교체(로테이션)**: agy 세션은 압축할 수 없어, 턴이 끝났을 때 컨텍스트 사용량이 창의 70% 이상이면 포인터와 자식을 내리고 다음 턴을 새 세션으로 시작합니다(로그 `agy_conversation_rotated`).
 - **설정 오버레이**: `ompConfigOverlay`는 omp RPC 자식(`jabbu_dispatch` 단순 위임·레인 리뷰·omp 모니터)에만 붙고 agy 자식(대화·모니터 턴)에는 적용되지 않습니다([설정 파일](#5-설정-파일-jabbuconfigjson)).
 - **호스트 도구**: omp 대화와 같은 목록(`discord_send_file`·`jabbu_dispatch`·승인 카드·모니터·레인 등)을 데몬의 루프백 MCP 서버로 받습니다. 세션을 열 때 ACP `mcpServers`(엔드포인트와 대화별 1회용 Bearer 토큰)로 넘기고 자식이 멈추면 폐기합니다.
-  - MCP 등록이 없으면 시스템 프롬프트에 호스트 도구 안내 대신 "호스트 도구 없음" 한 줄이 들어가고 승인 바닥글도 도구 없는 형태(하기 전에 답으로 묻기)가 됩니다.
+  - MCP 등록이 없으면 시스템 프롬프트에 호스트 도구 안내 대신 "호스트 도구 없음" 한 줄이 들어가고 승인 바닥글도 도구 없는 형태(하기 전에 답으로 묻기)가 됩니다. 그 자식에게는 승인 카드가 없어 하위 에이전트용 바닥글 한 줄(`- 오너가 시키지 않은 push·머지·배포·서비스·데몬 재시작·데이터 삭제·지출(결제·구독·유료 호출)은 하지 않는다…`)이 함께 들어갑니다. 워커([TASK]·herdr·원격)의 바닥글도 같은 줄을 씁니다.
 - **미지원**: 위 표의 안 됨 항목(`!compact`는 거절 안내).
 
 ### Discord(선택)
@@ -787,7 +787,7 @@ herdr 없이도 데몬·대화·모니터·백업, `jabbu_dispatch` simple(`omp 
   - **고위험·주의 규칙**
     - `git checkout -- *`·`git restore -- '*'`와 명령 위치의 `reboot`·`shutdown`·`poweroff`·`halt`(`sudo`·`env`·`nohup` 뒤 포함)·`systemctl reboot`도 고위험입니다. `reboot 필요` 같은 산문은 아닙니다.
     - `하지만`·`으나`·`는데`·`으면서`는 절 경계로, `don't be afraid to`는 금지가 아닌 재촉으로 읽습니다.
-    - 하드 리셋·강제 clean·강제 push·보호 브랜치(`main`·`master`) push·`git branch -D`·`/`·`~`·`$HOME` 대상 `rm -rf`·`DROP TABLE` 류·서비스·컨테이너 조작(systemctl·docker·podman·pm2)·`mkfs`·`dd of=/dev/`·`.jabbu/secrets`는 고위험입니다.
+    - 하드 리셋·강제 clean·강제 push·보호 브랜치(`main`·`master`) push·`git branch -D`·`/`·`~`·`$HOME` 대상 `rm -rf`·`/`·`~`·`$HOME`·봇 홈을 걸으며 `-delete`하거나 `-exec`·`-execdir`·`-ok`·`-okdir`로 `rm -rf`·`shred`를 돌리는 `find`·`DROP TABLE` 류·서비스·컨테이너 조작(systemctl·docker·podman·pm2)·`mkfs`·`dd of=/dev/`·`.jabbu/secrets`는 고위험입니다.
     - 패키지 설치와 `OMP_OWNER_APPROVED`는 주의입니다.
   - **금지 표지와 절 경계**
     - 명령이 든 절에 금지 표지(`하지 않는다`·`금지`·`never`·`do not` 등)가 있으면 주의로 내립니다.

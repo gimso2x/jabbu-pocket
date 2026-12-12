@@ -728,18 +728,18 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 	});
 });
 
-/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). A DM (no thread to mark) gets the inject without `followup arm`, so the four DM scenarios changed again. Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. I25 moved the zone offset out of the static monitor line into the dynamic block, so the three DM scenarios that render that line changed (with and without a zone). The worker floor's "착지는 오너와 jabbu가 한다" now says 반영, so the worker hash changed. */
+/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). A DM (no thread to mark) gets the inject without `followup arm`, so the four DM scenarios changed again. Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. I25 moved the zone offset out of the static monitor line into the dynamic block, so the three DM scenarios that render that line changed (with and without a zone). The worker floor's "착지는 오너와 jabbu가 한다" now says 반영, so the worker hash changed. The subagent action floor (no unauthorized merge·deploy·delete·spend, `SUBAGENT_ACTION_FLOOR`) replaced the worker's narrower push·merge line and joined the host-tools-less floors, so `worker`, `noOrigin` and `dmNoHostTools` changed. */
 const BOTH_GOLDEN: Record<string, string> = {
-	noOrigin: "5eaec2d252980b5d7a1d63a3b9cc1ffee50058f45d40823b478a9d9c09a06c35",
+	noOrigin: "6462c5128735906189dd9dc6a74378989103e5ba7d9eeea8bae46d02748fc5de",
 	dmAskable: "52aee83b7e7882411b6de8bc8d41588bbe34950ca1d6cab292a20c204d8d69aa",
 	dmForbidden: "4322b70db9b272e265ba2a381a3ebdad6faf13abeac68ca794285f647e85daee",
-	dmNoHostTools: "15b78a2b1dbc1e70cce9e7163c659f0312993d2fdb513b264f685f0b4dbefd01",
+	dmNoHostTools: "6ad3a9d680e3d38244354a059915ca93d2bb00f87061d4c22d394bb8112b72f9",
 	dmNoZone: "1a155afee2b2f9270f8931cbe33a886734b87e351a48b7453a5bce115449bb96",
 	threadPeerTouched: "854dba8e6c164fa881c15ea191defe514c132e49433508e5ba3acb7a0b7b7708",
 	threadNoLane: "5b4fbf3cd6471a8c273f56ad3c9b7334a113a416c20f5fad42e9c40d37b74ad0",
 	lane: "daaf23962831f732702bac87c70debdddadcad450ed1191f12c93ba06bbf5423",
 	monitor: "766fde0d3a34aef8eb35b0451b96c662ff5230d36700450e82fe61c7cc978ac5",
-	worker: "123bdd905b3e78bd0ad270e2c4cad299eb30616efac4cd1e621d52f17ce65470",
+	worker: "a1a239c1b1e9d4f9ebd23fcd982aa027f89513d7509deb21a98991533b7eb1bc",
 	peerNotice: "c24975ed954b24c98003d703a03d1ad8a4260a1681df3a3cedd5d5109d588563",
 	resume: "9d308cf94678b7329604cf498e72cec582cf9b576b183b39a29ff8cdd9621447",
 };
