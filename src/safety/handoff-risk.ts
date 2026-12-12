@@ -386,13 +386,14 @@ function botHomePath(word: string): string | undefined {
 	return undefined;
 }
 
-/** A path under the bot home with a `..` in it (`~/.jabbu/logs/../secrets`): the rest after the bot home. */
-const BOT_HOME_CLIMB = /(?:\.jabbu|\$\{?JABBU_HOME\}?)((?:\/[^\s/;&|`'"]*)*\/\.\.(?:\/[^\s/;&|`'"]*)*)/gi;
+/** A path under the bot home and its `/`-segments as one linear run: a long `.jabbu/` line is read once, not re-split at every segment. */
+const BOT_HOME_RUN = /(?:\.jabbu|\$\{?JABBU_HOME\}?)((?:\/[^\s/;&|`'"]*)+)/gi;
 
 /** `secret_path` through a `..` that stays inside the bot home: `~/.jabbu/logs/../secrets`, not `~/.jabbu/../secrets`. */
 function climbsIntoSecrets(line: string): Hit[] {
 	const hits: Hit[] = [];
-	for (const match of line.matchAll(BOT_HOME_CLIMB)) {
+	for (const match of line.matchAll(BOT_HOME_RUN)) {
+		if (!/(?:^|\/)\.\.(?:\/|$)/.test(match[1] ?? "")) continue;
 		if (/^home\/secrets(?:\/|$)/i.test(posix.normalize(`home${match[1]}`)))
 			hits.push({ rule: "secret_path", start: match.index, end: match.index + match[0].length });
 	}
