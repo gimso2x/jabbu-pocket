@@ -201,7 +201,7 @@
 	"src/tasks/check-runner.ts": 194,
 	"src/tasks/checker.ts": 306,
 	"src/tasks/dispatch.ts": 497,
-	"src/tasks/docs.ts": 516,
+	"src/tasks/docs.ts": 511,
 	"src/tasks/evaluate.ts": 241,
 	"src/tasks/full-test.ts": 42,
 	"src/tasks/gate.ts": 316,

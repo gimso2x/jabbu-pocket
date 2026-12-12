@@ -4,6 +4,7 @@ import { type CommitCheck, checkTask, summarizeJudgement, type TaskJudgement } f
 import {
 	acceptanceItems,
 	agentNameOf,
+	criterionLine,
 	formatTaskId,
 	type NewTaskSpec,
 	parseOutcome,
@@ -498,5 +499,34 @@ describe("task documents (qa-l low B)", () => {
 		const text = String.raw`인자에 백슬래시가 있다 [check: command ["grep","[check:","a\\"]]`;
 		expect(() => assertCheckPlacement(text)).not.toThrow();
 		expect(() => assertCheckPlacement('[check: command ["a"]] "x [check: y]')).toThrow(/짝이 맞지 않아/);
+	});
+});
+
+describe("task documents (qa-ai n=11)", () => {
+	// qa-ai #11: the block start came from rescanning every `[check:` suffix (O(n²)); one scan finds it now.
+	// These 2000 quoted candidates cost ~760ms on the old loop and ~5ms here, so the budget below is a real guard.
+	test("quoted [check: candidates inside one block stay within the time budget", () => {
+		const quoted = Array.from({ length: 2_000 }, () => '"x [check: y"').join(",");
+		const text = `[check: command ["echo", ${quoted}]]`;
+		const t0 = performance.now();
+		const line = criterionLine(text);
+		expect(performance.now() - t0).toBeLessThan(200);
+		// A candidate quoted inside the block closes inside it, so the whole sentence stays the block.
+		expect(line).toBe(text);
+		// An unterminated run of opens is prose too, and stays linear.
+		const repeated = "[check: ".repeat(10_000);
+		expect(criterionLine(repeated)).toBe(repeated.trim());
+		expect(criterionLine(`${repeated}] tail`)).toBe(`${repeated}] tail`.trim());
+	});
+
+	// A `[check:` quoted inside the block closes inside it, so it is never the block start; the split is unchanged.
+	test("a quoted [check: inside the block does not move the split", () => {
+		const cases = [
+			["say [check: file a] [check: file b]", "say [check: file a] [check: file b]"],
+			['[check: command ["grep","[check:"]]', '[check: command ["grep","[check:"]]'],
+			['[check: file a] [check: command ["grep","[check:"]]', '[check: file a] [check: command ["grep","[check:"]]'],
+			["  say  [check: file a]\n", "say [check: file a]"],
+		] as const;
+		for (const [text, expected] of cases) expect(criterionLine(text)).toBe(expected);
 	});
 });

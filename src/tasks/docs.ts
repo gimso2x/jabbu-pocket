@@ -10,6 +10,7 @@ import { redact } from "../redact";
 import { TASK_PATH_PATTERN } from "../ref-safety";
 import { localIso } from "../time";
 import { type BaseInfo, baseFrontmatter, baseLine, parseBranchBase } from "./base-ref";
+import { trailingCheckOpen } from "./signal-scan";
 import { assertCheckPlacement, checkSignalsOf, parseChecks, type Signal, SignalSyntaxError } from "./signals";
 import { TaskSpecError } from "./spec-error";
 
@@ -169,16 +170,10 @@ export function parseTaskSpecInput(raw: unknown): TaskSpecInput {
 /** Start of the trailing `[check: …]` that `checkSignalsOf` reads in `text`; `-1` without one. */
 function checkBlockStart(text: string): number {
 	if (checkSignalsOf(text).length === 0) return -1;
-	// The block is the last `[check:` whose own suffix still ends in a block (a later one is a quoted argument).
-	for (let open = text.lastIndexOf("[check:"); open !== -1; open = text.lastIndexOf("[check:", open - 1)) {
-		try {
-			if (checkSignalsOf(text.slice(open)).length > 0) return open;
-		} catch {
-			// an unterminated quoted `[check:` inside the block; keep looking further left
-		}
-		if (open === 0) break;
-	}
-	return -1;
+	// One scan for the `[check:` whose own bracket closes the (trimmed) text; a quoted one inside the block never does.
+	// The index is reported against the untrimmed `text`, so the leading blanks trimmed away are added back.
+	const open = trailingCheckOpen(text.trim(), new Map());
+	return open === -1 ? -1 : open + (text.length - text.trimStart().length);
 }
 
 /** `oneLine` for a criterion: the prose before a trailing `[check: …]` collapses; the block stays byte for byte except line breaks. */
