@@ -1,6 +1,7 @@
 import { redactThenClip } from "../redact";
 import { deletedAsDeclared } from "./declared";
 import { guardCode } from "./guard-code";
+import { skippedTest, stubThrow } from "./line-scan";
 import { capRefusals } from "./refusal-cap";
 import type { GitRunner } from "./verify";
 
@@ -39,10 +40,7 @@ const TEST_PATH =
 	/(?:^|\/)(?:tests?|__tests__|specs?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:go|py|rs)$/i;
 const LINKED_REASON = /(?:#\d+|https?:\/\/)/;
 const UNFINISHED = /\b(?:TODO|FIXME|XXX|HACK|WIP|TBD)\b/i;
-const SKIPPED_TEST =
-	/(?:\b(?:test|it|describe)(?:\.(?:concurrent|serial|failing|sequential))*\.(?:skip|only|todo|skipIf)(?:\(|\.)|\b(?:xit|xtest|xdescribe)\(|\b(?:test|it|describe)\b[^\n]*\{[^}]*\bskip\s*:\s*true\b|\bpytest\.(?:mark\.skip(?:if)?\b|skip\s*\()|@unittest\.skip|\bt\.Skip(?:Now|f)?\(|#\[ignore\b)/;
 /** A stub is a throwing/panicking body, judged on the raw line (its message is a string), or a stub macro/call outside string literals. */
-const STUB_THROW = /\b(?:throw|raise|panic)\b.*not[ _-]?implemented/i;
 const STUB_CALL = /(?:\btodo\s*![([{]|unimplemented[!]|\bnot_?implemented\s*\()/i;
 export const GUARD_WORD =
 	/\b(?:throw|refuse|deny|reject|validate|sanitize|permission|allowlist|forbid|guard|assert)\b|권한|거부|검증|금지/i;
@@ -298,9 +296,9 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 		// An issue link is a reason for a marker or a skip; a stub body has no such remedy.
 		if (!LINKED_REASON.test(line.text)) {
 			if (scan.marker) refusals.push(refusal("unfinished_work_marker", line.file, line.text));
-			if (SKIPPED_TEST.test(line.text)) refusals.push(refusal("skipped_test", line.file, line.text));
+			if (skippedTest(line.text)) refusals.push(refusal("skipped_test", line.file, line.text));
 		}
-		if (STUB_THROW.test(line.text) || STUB_CALL.test(withoutStrings(line.text)))
+		if (stubThrow(line.text) || STUB_CALL.test(withoutStrings(line.text)))
 			refusals.push(refusal("stub_implementation", line.file, line.text));
 		if (
 			featureOff === undefined &&
@@ -320,17 +318,21 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 	});
 	// A guard moved as it was (re-added as code anywhere) or edited in place (same file and hunk; a renamed file's new
 	// path) only in a plain string or trailing comment is kept: each added line answers for one deleted guard at most
-	// (qa-l #83, qa-x #73). Buckets are keyed by file, hunk and guard code; a paired line leaves its bucket.
-	const editable = new Map<string, DiffLine[]>();
+	// (qa-l #83, qa-x #73). Buckets are keyed by file, hunk and guard code and read by a cursor, never by shifting.
+	const editable = new Map<string, { lines: DiffLine[]; next: number }>();
 	for (const line of added) {
 		if (inText.has(line)) continue;
 		const key = `${line.file}\0${line.hunk}\0${guardCode(line.text)}`;
-		editable.set(key, [...(editable.get(key) ?? []), line]);
+		const bucket = editable.get(key);
+		if (bucket === undefined) editable.set(key, { lines: [line], next: 0 });
+		else bucket.lines.push(line);
 	}
 	const stillGone = deletedGuards.filter((line) => {
 		if (addedCode.has(line.text.trim())) return false;
 		const bucket = editable.get(`${line.newFile ?? line.file}\0${line.hunk}\0${guardCode(line.text)}`);
-		return bucket?.shift() === undefined;
+		if (bucket === undefined || bucket.next >= bucket.lines.length) return true;
+		bucket.next += 1;
+		return false;
 	});
 	if (stillGone.length > 0 && !hasAdversarialTest) {
 		refusals.push(

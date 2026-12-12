@@ -64,6 +64,25 @@ describe("stripToolCallMarkup", () => {
 		const text = "  `tool_calls` 필드와 <tool_call> 태그 설명입니다.\n";
 		expect(stripToolCallMarkup(text)).toBe(text);
 	});
+
+	test("an orphan closing token cuts its argument JSON and keeps the prose before it", () => {
+		expect(stripToolCallMarkup('앞말 {"command":"ls","i":"Locating"}</|tool▁call▁end|>')).toBe("앞말");
+		expect(stripToolCallMarkup("앞말<|tool▁call▁end|>")).toBe("앞말");
+		expect(stripToolCallMarkup("<|tool▁call▁end|>")).toBe("");
+	});
+
+	test("several orphan closing tokens in one body are cut from the right", () => {
+		const both = '가{"command":"a","i":1}</|tool▁call▁end|>나{"command":"b","i":2}</|tool▁call▁end|>';
+		expect(stripToolCallMarkup(both)).toBe("가나");
+	});
+
+	test("#53: many orphan closing tokens cost one pass, not one per brace", () => {
+		const braces = "{".repeat(5_000);
+		const nasty = braces + "</|tool▁call▁end|>".repeat(1_000);
+		const t0 = performance.now();
+		expect(stripToolCallMarkup(nasty)).toBe(braces);
+		expect(performance.now() - t0).toBeLessThan(200);
+	});
 });
 
 describe("answers drop leaked tool-call markup", () => {
