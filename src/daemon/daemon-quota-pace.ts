@@ -2,7 +2,8 @@
 import type { UsageResponse } from "../omp/usage-json";
 import { evaluatePace, formatPaceWarning, parsePaceTold, QUOTA_PACE_CURSOR, withTold } from "../ops/quota-pace";
 import { redact } from "../redact";
-import { type DaemonContext, ownerTarget } from "./daemon-context";
+import type { DaemonContext } from "./daemon-context";
+import { postOwnerText } from "./daemon-owner-post";
 
 /** 게시·커서 쓰기 예외는 여기서 가둔다: 밖으로 새면 정상 갱신된 게이트 스냅샷이 `quota_gate_poll_failed`로 덮인다. */
 export async function notePace(
@@ -28,10 +29,9 @@ export async function notePace(
 		}
 		let next = told;
 		if (warnings.length > 0) {
-			const owner = ownerTarget(ctx, "quota_pace");
 			const timezone = ctx.options.config.timezone;
 			const text = redact(warnings.map((warning) => formatPaceWarning(warning, timezone)).join("\n"));
-			const posted = await postSafely(owner, text);
+			const posted = await postOwnerText(ctx, "quota_pace", text);
 			if (posted) next = withTold(told, warnings);
 			else ctx.log.warn("quota_pace_notice_failed", { keys: warnings.map((warning) => warning.key) });
 		}
@@ -39,14 +39,5 @@ export async function notePace(
 		if (serialized !== raw) store.setCursor(QUOTA_PACE_CURSOR, serialized);
 	} catch (error) {
 		ctx.log.warn("quota_pace_failed", { error: redact(String(error)) });
-	}
-}
-
-async function postSafely(owner: ReturnType<typeof ownerTarget>, text: string): Promise<boolean> {
-	if (owner === undefined) return false;
-	try {
-		return await owner.adapter.postNotice(owner.channel, text);
-	} catch {
-		return false;
 	}
 }

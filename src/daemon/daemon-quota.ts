@@ -26,6 +26,7 @@ import {
 import { buildQuotaResetSnapshot, executeQuotaReset, type QuotaResetSnapshot } from "../ops/quota-reset";
 import { redact } from "../redact";
 import { type DaemonContext, dispatchPending, postThreadNotices } from "./daemon-context";
+import { noteDisabledCredentials } from "./daemon-quota-oauth";
 import { notePace } from "./daemon-quota-pace";
 import { effectiveProviderOfOrigin } from "./provider-resolve";
 
@@ -211,6 +212,7 @@ export class DaemonQuotaGate {
 			const recovered = this.#recovery.evaluateUsageRecovery(response, holdPct, now);
 			const lifted = this.#recovery.checkLiftsAndExpiry(now, this.#currentLifts(now));
 			this.#releaseEvents([...recovered, ...lifted]);
+			await noteDisabledCredentials(this.#ctx, response);
 			if (afterCfg !== undefined) await notePace(this.#ctx, response, { holdPct, providers: afterCfg.providers }, now);
 		} catch (error) {
 			const now = this.#ctx.clock.now();
