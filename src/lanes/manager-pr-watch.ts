@@ -9,9 +9,10 @@ import {
 	PR_WATCH_IGNORE,
 	PR_WATCH_INTERVAL_MS,
 	parsePrRef,
-	prWatchLine,
 	prWatchPass,
 } from "./pr-watch";
+import { prWatchLine } from "./pr-watch-line";
+import { ghGraphqlOf } from "./pr-watch-probe";
 
 /** What the watcher needs of its lane manager. */
 export interface PrWatchCtx {
@@ -89,7 +90,8 @@ export class PrWatchRunner {
 	/**
 	 * One pr-watch pass: reads the PR through `gh api --method GET`, posts what is new into the
 	 * lane thread — each line first, the cursor after, so a crash repeats a line rather than losing it — and saves the
-	 * cursor to `meta.pr.watch`. A failed read changes nothing for that PR and warns once per distinct reason.
+	 * cursor to `meta.pr.watch`. A failed read changes nothing for that PR and warns once per distinct reason. The
+	 * GraphQL probe runs first: a PR it saw unchanged skips the detailed read (`pr-watch-probe.ts`).
 	 */
 	async #pass(name: string): Promise<void> {
 		const { store, log, clock } = this.#ctx.deps;
@@ -108,7 +110,8 @@ export class PrWatchRunner {
 		if (ref === undefined) return await warn(`PR 주소에서 번호를 읽지 못했습니다: ${pr.url}`);
 		const tools = this.#ctx.deps.prTools ?? defaultPrTools;
 		this.#abort ??= new AbortController();
-		const api = ghApiOf(tools, { cwd: lane.meta.repo ?? process.cwd(), signal: this.#abort.signal });
+		const run = { cwd: lane.meta.repo ?? process.cwd(), signal: this.#abort.signal };
+		const api = ghApiOf(tools, run);
 		if (this.#self === undefined) {
 			try {
 				this.#self = await ghLoginOf(api);
@@ -123,6 +126,7 @@ export class PrWatchRunner {
 			prev: pr.watch,
 			who: { self: this.#self, ignore: PR_WATCH_IGNORE },
 			now: new Date(clock.now()).toISOString(),
+			probe: ghGraphqlOf(tools, run),
 		});
 		if (!pass.ok) return await warn(pass.reason);
 		this.#warned.delete(name);

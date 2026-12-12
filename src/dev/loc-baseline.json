@@ -126,7 +126,7 @@
 	"src/lanes/manager-text.ts": 61,
 	"src/lanes/manager-types.ts": 138,
 	"src/lanes/manager.ts": 3016,
-	"src/lanes/pr-watch.ts": 600,
+	"src/lanes/pr-watch.ts": 576,
 	"src/lanes/pr.ts": 501,
 	"src/lanes/progress-evidence.ts": 147,
 	"src/lanes/qa.ts": 318,
