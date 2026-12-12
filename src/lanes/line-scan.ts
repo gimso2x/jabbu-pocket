@@ -64,7 +64,7 @@ export function stubThrow(text: string): boolean {
 	return false;
 }
 
-/** Skips that name their own call: `test.skip(`, `xit(`, `pytest.mark.skip`, `@unittest.skip`, `t.Skip(`, `#[ignore]`. */
+/** Skips that name their own call: a framework's modifier chain, its x-prefixed aliases, the Python markers and the Rust attribute. */
 const SKIPPED_TEST_CALL =
 	/\b(?:test|it|describe)(?:\.(?:concurrent|serial|failing|sequential))*\.(?:skip|only|todo|skipIf)(?:\(|\.)|\b(?:xit|xtest|xdescribe)\(|\bpytest\.(?:mark\.skip(?:if)?\b|skip\s*\()|@unittest\.skip|\bt\.Skip(?:Now|f)?\(|#\[ignore\b/;
 
@@ -97,7 +97,7 @@ function skipTrueBlock(text: string): boolean {
 	return false;
 }
 
-/** `SKIPPED_TEST`: a skipped/only/todo test call, or a test whose options set `skip: true` on the same line. */
+/** `SKIPPED_TEST`: a test call that is skipped, made the only one or deferred, or whose options turn skipping on. */
 export function skippedTest(text: string): boolean {
 	return SKIPPED_TEST_CALL.test(text) || skipTrueBlock(text);
 }
