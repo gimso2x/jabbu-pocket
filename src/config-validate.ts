@@ -139,7 +139,7 @@ export function optionalArgList(
  * (proxy providers expose ids like `gemini-web/gemini-4-neon`); no whitespace/control chars. The runtime
  * `setModel` (`rpc-driver.ts`, `agy-driver.ts`) splits on the first `/` the same way.
  */
-const MODEL_ID = /^[^/\s\p{Cc}]+\/[^\s\p{Cc}]+$/u;
+export const MODEL_ID = /^[^/\s\p{Cc}]+\/[^\s\p{Cc}]+$/u;
 
 /** `lanes.models`: each tier one of `LANE_MODEL_TIERS`, each model `provider/id`. */
 export function checkLaneModels(configPath: string, value: unknown): void {

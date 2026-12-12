@@ -95,6 +95,7 @@ import { DaemonQuotaGate } from "./daemon-quota";
 import { watchRepeatedFailures } from "./daemon-repeated-failures";
 import { DaemonSkillReview } from "./daemon-review";
 import { reviewerDeps } from "./daemon-reviewer";
+import { DaemonRoutines } from "./daemon-routines";
 import { DaemonInbound } from "./daemon-sink";
 import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
 import { GateSweep, PendingDispatchSweep } from "./daemon-sweeps";
@@ -132,11 +133,9 @@ type AdapterDropEvent = "adapter_start_failed" | "adapter_detached";
 export class Daemon {
 	readonly #options: DaemonOptions;
 	readonly #clock: MailboxClock;
-	/** `HH:MM` in the bot's zone (`config.timezone`), for a card's result line. */
-	readonly #clockFormat: Intl.DateTimeFormat;
+	readonly #clockFormat: Intl.DateTimeFormat; // `HH:MM` in the bot's zone (config.timezone), for a card's result line
 	readonly #log: Logger;
-	/** Unique per Daemon instance; `bootId` is the kernel boot id and repeats across daemon restarts. */
-	readonly #incarnation = randomUUID().slice(0, 8);
+	readonly #incarnation = randomUUID().slice(0, 8); // unique per Daemon; `bootId` repeats across daemon restarts
 	#driverCount = 0;
 	#store: DaemonStore | undefined;
 	#router: OriginRouter | undefined;
@@ -160,11 +159,9 @@ export class Daemon {
 	#herdrHealth: HerdrHealthProbe | undefined; // local `herdr status server` check on the sweep cadence (herdr on only); feeds `herdr_unreachable`
 	/** Background lane tick / mailbox idle sweep in flight: the shutdown awaits them, and the sweep never overlaps them. */
 	readonly #bgSweeps = new Map<"lane" | "idle", Promise<unknown>>();
-	/** The peer silence sweep runs only once the startup Discord recovery pass has fed in the posts missed meanwhile. */
-	#peerSilenceArmed = false;
+	#peerSilenceArmed = false; // the silence sweep waits until startup recovery fed in missed posts
 	#pumping: Promise<void> = Promise.resolve();
-	/** The sweep chain in flight: the shutdown waits for it, so a sweep cannot start work after the idle-waits resolve. */
-	#sweeping: Promise<void> = Promise.resolve();
+	#sweeping: Promise<void> = Promise.resolve(); // shutdown waits on it; no step starts after the idle-waits
 	#sweepingNow = false; // a tick that finds a sweep running is shed, never queued
 	#stopped = false;
 	#stopPromise: Promise<void> | undefined; // the in-flight shutdown; a re-entering stop() awaits it instead of returning
@@ -172,16 +169,13 @@ export class Daemon {
 	#bootBackupWorker: BootBackupHandle | undefined;
 	#phase: NonNullable<StatusReport["phase"]> = "starting";
 	readonly #loadedHead = checkoutHead(); // the HEAD this process loaded: `status` reports it to spot a stale daemon
-	/** `<home>/FROZEN` re-read within seconds; autonomous paths (dispatch, monitors, lanes, task reminders) consult it. */
-	readonly #frozen: () => FreezeState | undefined;
+	readonly #frozen: () => FreezeState | undefined; // `<home>/FROZEN`, re-read within seconds; autonomous paths read it
 	#broker: ApprovalBroker | undefined;
 	#lanes: LaneManager | undefined;
-	/** Outbound posts of the core (approval cards, lanes, tasks, uploads, inject markers), redacted on the way. */
-	readonly #channels: ChannelRegistry;
+	readonly #channels: ChannelRegistry; // outbound core posts (cards, lanes, tasks, uploads), redacted on the way
 	#lander: LandLane | undefined; // the one lander of lanes and [TASK]s: landings of one repository never overlap
 	#taskGates: TaskGateRunner | undefined; // the [TASK] review·QA gate (src/tasks/gate.ts); its running gates are the `#taskGating` of the spec
-	/** The live view of this daemon's state that its parts in the sibling `daemon-*.ts` files read. */
-	readonly #ctx: DaemonContext;
+	readonly #ctx: DaemonContext; // live view of this daemon's state read by the sibling daemon-*.ts parts
 	readonly #inbound: DaemonInbound;
 	readonly #landing: DaemonTaskLanding;
 	readonly #review: DaemonSkillReview;
@@ -193,6 +187,7 @@ export class Daemon {
 	readonly #pending: PendingDispatchSweep;
 	readonly #quota: DaemonQuotaGate;
 	readonly #morningBrief: DaemonMorningBrief;
+	readonly #routines: DaemonRoutines;
 	readonly #media: DaemonMediaSweep;
 	readonly #experiments: DaemonExperimentsSweep;
 	readonly #orphans: DaemonOrphanSweep;
@@ -269,6 +264,7 @@ export class Daemon {
 		this.#quota = new DaemonQuotaGate(this.#ctx);
 		this.#quota.setAgyPool(options.agyPool);
 		this.#morningBrief = new DaemonMorningBrief(this.#ctx);
+		this.#routines = new DaemonRoutines(this.#ctx, (originKey, sessionDir) => this.#makeDriver(originKey, sessionDir));
 		this.#media = new DaemonMediaSweep(this.#ctx);
 		this.#experiments = new DaemonExperimentsSweep(this.#ctx);
 		this.#orphans = new DaemonOrphanSweep(this.#ctx);
@@ -319,11 +315,14 @@ export class Daemon {
 		return this.#inbound.controlTask(taskId, control);
 	}
 
+	routineRun(name: unknown): Promise<{ ok: boolean; text: string }> {
+		return this.#routines.runNow(name);
+	}
+
 	autoLand(row: TaskRow, gate?: TaskGateHooks): Promise<TaskLandOutcome> {
 		return this.#landing.autoLand(row, gate);
 	}
 
-	/** Per platform with a thread reader: what the mailbox reads a turn's thread context through. */
 	#threadSources(): Map<ChatPlatform, ThreadSource> {
 		const timeout =
 			this.#options.threadContextTimeoutMs === undefined ? {} : { timeoutMs: this.#options.threadContextTimeoutMs };
@@ -356,7 +355,6 @@ export class Daemon {
 		return this.#broker;
 	}
 
-	/** Raw factory output wrapped so opRefs are unique across driver instances (see `NamespacedDriver`). */
 	#makeDriver(originKey: string, sessionDir: string): OmpSessionDriver {
 		this.#driverCount += 1;
 		return new NamespacedDriver(
@@ -817,6 +815,7 @@ export class Daemon {
 			await run("pending_sweep", () => this.#pending.sweep());
 			await run("quota_poll", () => this.#quota.maybePoll());
 			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
+			await run("routine_tick", () => this.#routines.maybeTick());
 			await run("picker_prune", () => this.#picker.pruneExpired());
 			await run("feature_health", () => this.#featureHealth.sweep());
 			const evaluated = await this.#gates.sweep().catch((error: unknown) => {
@@ -889,7 +888,6 @@ export class Daemon {
 		this.#phase = "starting";
 	}
 
-	/** Peer silence alerts, from the first sweep after the startup recovery. */
 	#sweepPeerSilence(): void {
 		if (!this.#peerSilenceArmed) return;
 		const alerts = this.#store?.alertSilentPeers() ?? 0;
@@ -1179,6 +1177,7 @@ export class Daemon {
 		if (this.#stopPromise === undefined) {
 			this.#stopped = true;
 			this.#review.stop();
+			this.#routines.stop();
 			this.#council.stop();
 			this.#router?.stopDispatching();
 			// Stop monitors before any await so an in-flight sweep cannot start a new cron command.
@@ -1209,6 +1208,7 @@ export class Daemon {
 		await this.#drainRunningTurns();
 		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 		await this.#morningBrief.idle();
+		await this.#routines.idle();
 		await this.#quota.idle();
 		await this.#router?.close();
 		this.#store?.close();

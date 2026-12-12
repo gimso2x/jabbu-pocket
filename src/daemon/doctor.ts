@@ -5,6 +5,7 @@ import { ConfigError, HOME_MODE, type JabbuConfig, loadConfig } from "../config"
 import { escapeControl } from "../escape-control";
 import { checkLogs } from "../ops/log-health";
 import { readVersion } from "../ops/read-version";
+import { routineDoctorWarnings } from "../routines/checks";
 import { checkCoreDumpLimit } from "./core-dump";
 import {
 	checkBackupBundle,
@@ -102,6 +103,7 @@ export async function runDoctor(
 
 		await getRuntime(config.agent).runDoctorChecks(config, report, warn);
 		checkConfigRepos(config, report, warn);
+		for (const w of routineDoctorWarnings(config)) warn(w.title, w.detail);
 	}
 	// The version beside the path is that bun's own answer; the bun running this report is named only when it differs.
 	const bunPath = Bun.which("bun");
