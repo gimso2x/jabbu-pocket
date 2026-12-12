@@ -7,6 +7,7 @@ import { realProcessRunner } from "../src/dispatch/omp";
 import { laneDeclared, planPathsIn } from "../src/lanes/declared";
 import { classifyLaneCompletion, LaneDiffUnavailable, laneDiffUnavailableRefusal } from "../src/lanes/integrity";
 import { collectLaneDiff } from "../src/lanes/lane-diff";
+import { skippedTest, stubThrow } from "../src/lanes/line-scan";
 import { GitOutputCapError, gitRunner } from "../src/lanes/verify";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { LaneRow } from "../src/store/lane-rows";
@@ -238,6 +239,46 @@ describe("classifyLaneCompletion", () => {
 		expect(categories("테스트 통과, 수정 완료", "")).toEqual([]);
 		expect(categories("bun test 통과, 수정 완료", "")).toEqual([]);
 		expect(categories("평범한 요약", "")).toEqual([]);
+	});
+});
+
+describe("qa-ai n=10 n=30 linear judgements", () => {
+	const sk = ["sk", "ip"].join(""); // 이 파일 자신의 줄이 skip으로 읽히지 않게 조각으로 만든다
+	const notImpl = ["not", "implemented"].join(" ");
+	const judge = (line: string, file = "test/a.test.ts"): string[] => categories("done", DIFF(file, `+${line}`));
+	test("skip:true blocks and skip calls are judged as before", () => {
+		for (const line of [
+			`test("x", { ${sk}: true }, () => {});`,
+			`it("a", () => { return 1; }, { ${sk}: true });`,
+			`test("a", {}, { ${sk}: true });`,
+			`describe("d", { retry: 2 }, { ${sk}: true });`,
+			`test.${sk}("x", () => {});`,
+			`x${"it"}("x", () => {});`,
+			`pytest.mark.${sk}("x");`,
+			`@unittest.${sk}`,
+			`t.S${"kip"}("x");`,
+			"#[ig" + "nore]",
+		])
+			expect(judge(line)).toEqual(["skipped_test"]);
+		for (const line of [`throw new Error("${notImpl}")`, `raise ${"Not"}ImplementedError`, `panic("${notImpl}")`])
+			expect(judge(line, "src/a.ts")).toEqual(["stub_implementation"]);
+		for (const line of [`const m = "${notImpl}"; throw m;`, `test("x", { a${sk}: true })`])
+			expect(judge(line, "src/a.ts")).toEqual([]);
+		expect([judge(`test("x")`), judge(`test("x", { ${sk}: false }, () => {});`)]).toEqual([[], []]);
+	});
+	test("a 260k line and a 20k-line diff are judged in linear time", () => {
+		const line = `${"test ".repeat(40_000)}{ ${"x ".repeat(30_000)}${sk}: true }`;
+		const added = Array.from({ length: 20_000 }, (_, i) => `+\tassert ok, "no ${i}"`);
+		const gone = ["one", "two", "three"].map((m) => `-\tassert ok, "${m}"`);
+		const diff = (add: string[], remove: number): string => DIFF("src/a.py", ...add, ...gone.slice(0, remove));
+		const reads = performance.now();
+		expect([skippedTest(line), stubThrow("throw ".repeat(40_000))]).toEqual([true, false]);
+		expect(performance.now() - reads).toBeLessThan(200);
+		const pairs = performance.now();
+		expect(categories("done", diff(added, 2))).toEqual([]);
+		// 20k 추가 줄에서 옛 구현(버킷마다 배열 복사)은 약 780ms, 커서 구현은 약 70ms다.
+		expect(performance.now() - pairs).toBeLessThan(300);
+		expect(categories("done", diff(added.slice(0, 2), 3))).toEqual(["guard_deletion_without_adversarial_regression"]);
 	});
 });
 

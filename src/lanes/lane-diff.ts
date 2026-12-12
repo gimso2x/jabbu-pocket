@@ -55,15 +55,68 @@ function parseNameStatus(out: string): Bundle[] | undefined {
 	return bundles;
 }
 
+/** A header's path text as its paths: git quotes a path holding a space, so only all-quoted text is split. */
+function headerPaths(text: string): string[] {
+	const paths: string[] = [];
+	let i = 0;
+	while (i < text.length) {
+		if (text[i] !== '"') return [unquoteGitPath(text)];
+		let end = i + 1;
+		while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+		if (end >= text.length) return [unquoteGitPath(text)];
+		paths.push(unquoteGitPath(text.slice(i, end + 1)));
+		i = end + 1;
+		while (text[i] === " ") i += 1;
+	}
+	return paths.length === 0 ? [unquoteGitPath(text)] : paths;
+}
+
+/**
+ * Whether a per-file read is the bundle's own: at least one `diff --git` header, and the `diff --git`, `---` and `+++`
+ * headers (before a hunk, where such a line is content) name the bundle's paths — the old and new for a rename, and
+ * `/dev/null` for an added or deleted side. A `:`-leading path read as pathspec magic names another file or nothing;
+ * any other header path, or a header that does not parse, leaves the read unknown.
+ */
+function headersMatchBundle(part: string, bundle: Bundle): boolean {
+	const old = bundle[0] as string;
+	const last = bundle.at(-1) as string;
+	const files = new Set(bundle.map((path) => `a/${path} b/${path}`));
+	files.add(`a/${old} b/${last}`);
+	const oldSides = new Set([`a/${old}`, "/dev/null"]);
+	const newSides = new Set([`b/${last}`, "/dev/null"]);
+	let sawFile = false;
+	let inHunk = false;
+	let afterOld = false;
+	for (const line of part.split("\n")) {
+		if (line.startsWith("diff --git ")) {
+			if (afterOld) return false;
+			const paths = headerPaths(line.slice("diff --git ".length));
+			if (!files.has(paths.join(" "))) return false;
+			sawFile = true;
+			inHunk = false;
+		} else if (line.startsWith("@@")) {
+			inHunk = true;
+			afterOld = false;
+		} else if (!inHunk && line.startsWith("--- ")) {
+			if (!oldSides.has(headerPaths(line.slice(4)).join(" "))) return false;
+			afterOld = true;
+		} else if (!inHunk && line.startsWith("+++ ")) {
+			if (!afterOld || !newSides.has(headerPaths(line.slice(4)).join(" "))) return false;
+			afterOld = false;
+		}
+	}
+	return sawFile && !afterOld;
+}
+
 const DIFF_OPTIONS = ["--no-ext-diff", "--no-textconv", "--text"];
 
 /**
  * `git diff <from>..sha` of the lane's repository (see `laneRange` for `from`). A base branch that cannot be read
  * throws `LaneDiffUnavailable`; without one, `from` is `baseSha`. "" when the repository, a merge-base with `sha` or
  * the diff cannot be read (the classifier then only sees the claim). A diff over the output cap is read again one
- * changed code file at a time (renames with both paths, so their deleted lines come along); a file over the cap, or
- * one the total limits stop short of, is returned in `unread`. A change list that cannot be read throws
- * `LaneDiffUnavailable`.
+ * changed code file at a time (renames with both paths, so their deleted lines come along; a read whose headers name
+ * another file is not that file's diff and stays unknown); a file over the cap, or one the total limits stop short
+ * of, is returned in `unread`. A change list that cannot be read throws `LaneDiffUnavailable`.
  */
 export async function collectLaneDiff(
 	laneCwd: string,
@@ -75,7 +128,8 @@ export async function collectLaneDiff(
 	const resolved = await laneRange(laneCwd, range, sha, git);
 	if (resolved === undefined || resolved.from === undefined) return { diff: "", unread: [] };
 	const span = `${resolved.from}..${sha}`;
-	const base = ["-C", resolved.root, "-c", "core.quotepath=false"];
+	// Literal pathspecs: a file named `:x.ts` is that file, not a pathspec magic that reads another one (or nothing).
+	const base = ["-C", resolved.root, "-c", "core.quotepath=false", "--literal-pathspecs"];
 	// An old file that cannot be read (or is over the git output cap) is just unknown: the classifier reads line by line.
 	const readOld = async (path: string): Promise<string | undefined> => {
 		const shown = await git([...base, "show", `${resolved.from}:${path}`]).catch(() => undefined);
@@ -133,6 +187,7 @@ export async function collectLaneDiff(
 				...bundle,
 			]);
 			if (part.code !== 0) throw new Error(`git diff exit ${part.code}`);
+			if (!headersMatchBundle(part.stdout, bundle)) throw new Error("diff headers name another file");
 			if (total + part.stdout.length > limits.totalMaxBytes) {
 				stopped = true;
 				unread.push(name);

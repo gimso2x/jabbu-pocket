@@ -59,6 +59,20 @@ describe("a diff past the output cap is read file by file (T-20261124-03 AC-4)",
 		expect(categories(diff)).toEqual(["unfinished_work_marker"]);
 	});
 
+	test("a `:`-leading file name is read as that file, not as pathspec magic", async () => {
+		const { dir, base, head } = repoWith({
+			":colon.ts": "// TODO finish the colon-named file\nexport const colon = 1;\n",
+			"src/a.ts": filler(250, "a"),
+			"src/b.ts": filler(250, "b"),
+			"src/c.ts": filler(250, "c"),
+		});
+		const { diff, unread } = await collectLaneDiff(dir, { baseSha: base }, head);
+		expect(unread).toEqual([]);
+		expect(diff).toContain("+++ b/:colon.ts");
+		expect(diff).toContain("// TODO finish the colon-named file");
+		expect(categories(diff)).toEqual(["unfinished_work_marker"]);
+	});
+
 	test("(b) one code file over 512KB is named as unread; another file's TODO is still found", async () => {
 		const { dir, base, head } = repoWith({
 			"src/huge.ts": filler(700, "huge"),

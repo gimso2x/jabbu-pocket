@@ -49,18 +49,68 @@ function toolcallLeakKind(text: string): Exclude<ToolcallLeakKind, "orphan_end" 
 	return "command" in obj && "i" in obj ? "command_i" : undefined;
 }
 
+const NAME_HEAD = /[A-Za-z_]/u;
+const NAME_TAIL = /[\w.-]/u;
+/** The same whitespace set `String.prototype.trim` drops. */
+const WHITESPACE = /\s/u;
+
+/** Whether the `"` at `at` is a string-literal edge: not escaped, so an even number of `\` precedes it (scanning right to left). */
+function isQuoteEdge(text: string, at: number): boolean {
+	let slashes = 0;
+	for (let k = at - 1; k >= 0 && text[k] === "\\"; k--) slashes++;
+	return slashes % 2 === 0;
+}
+
+/** The `"` that opens the string literal the edge quote at `at` closes, or -1 when none is left. */
+function stringOpenBefore(text: string, at: number): number {
+	for (let k = at - 1; k >= 0; k--) if (text[k] === '"' && isQuoteEdge(text, k)) return k;
+	return -1;
+}
+
+/** The `{` opening the object that the last `}` of `text` closes (braces inside string literals skipped), or -1 when none does. */
+function lastObjectStart(text: string): number {
+	let depth = 0;
+	for (let at = text.length - 1; at >= 0; at--) {
+		const c = text[at];
+		if (c === "}") depth++;
+		else if (c === "{") {
+			depth--;
+			if (depth === 0) return at;
+		} else if (c === '"') {
+			at = stringOpenBefore(text, at);
+			if (at < 0) return -1;
+		}
+	}
+	return -1;
+}
+
+/** The leftmost start of the `[A-Za-z_][\w.-]*` name glued to the `{` at `brace`, or -1 when no name precedes it. */
+function nameStartBefore(text: string, brace: number): number {
+	let at = brace;
+	while (at > 0 && NAME_TAIL.test(text.charAt(at - 1))) at--;
+	while (at < brace && !NAME_HEAD.test(text.charAt(at))) at++;
+	return at === brace ? -1 : at;
+}
+
 /** The text with the argument JSON of every closing token that has no opening token before it cut (`{…}</｜tool▁call▁end｜>`, optionally led by the tool name). */
 function cutOrphanArguments(text: string): { text: string; cut: boolean } {
 	let out = text;
 	let cut = false;
 	for (const close of [...out.matchAll(TOOL_CLOSES)].reverse()) {
-		const before = out.slice(0, close.index);
-		for (const open of before.matchAll(/(?:[A-Za-z_][\w.-]*)?\{/gu)) {
-			if (toolcallLeakKind(before.slice(open.index)) === undefined) continue;
-			out = before.slice(0, open.index) + out.slice(close.index);
-			cut = true;
-			break;
-		}
+		// toolcallLeakKind 는 끝이 `}` 인 텍스트만 인정하므로, 아니면 후보를 훑지 않고 넘어간다(적대적 입력에서도 선형).
+		let end = close.index;
+		while (end > 0 && WHITESPACE.test(out.charAt(end - 1))) end--;
+		if (out.charAt(end - 1) !== "}") continue;
+		const before = out.slice(0, end);
+		// 남은 텍스트 전체가 하나의 객체여야 후보가 되므로, 마지막 `}` 에 대응하는 `{` 하나만 검사하면 된다.
+		const brace = lastObjectStart(before);
+		if (brace === -1) continue;
+		const name = nameStartBefore(before, brace);
+		const named = name === -1 ? undefined : toolcallLeakKind(before.slice(name));
+		const at = named === undefined ? brace : name;
+		if (named === undefined && toolcallLeakKind(before.slice(brace)) === undefined) continue;
+		out = before.slice(0, at) + out.slice(close.index);
+		cut = true;
 	}
 	return { text: out, cut };
 }
