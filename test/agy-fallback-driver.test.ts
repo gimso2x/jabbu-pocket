@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { ROTATION_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
+import { fallbackSystemPrompt } from "../src/daemon/agy-runtime";
 import { createBotDriverFactory } from "../src/daemon/bot-driver";
+import type { CreateOriginDriverInput } from "../src/daemon/runtime-types";
 import { createLogger } from "../src/log";
 import type { AgyAccountEntry, AgyAccountPool } from "../src/omp/agy-account-pool";
 import { AgyOmpDriver } from "../src/omp/agy-driver";
@@ -15,6 +17,7 @@ import { allAccountsExhaustedError } from "../src/omp/agy-quota";
 import { OmpDriverError, type OmpFinal, type OmpOpenResult } from "../src/omp/driver";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { spawnSystemPrompt } from "../src/safety/prompt";
 import type { Store } from "../src/store/db";
 import { makeHome } from "./helpers/bot-home";
 import { FakeClock } from "./helpers/fake-clock";
@@ -553,7 +556,10 @@ test("createBotDriverFactory wraps a conversation's agy driver only when agyAcco
 	const h = makeHome("jabbu-fallback-factory-");
 	try {
 		const clock = { now: () => 1_000_000 };
-		const factoryFor = (fallbackModel: string | undefined) =>
+		const factoryFor = (
+			fallbackModel: string | undefined,
+			registerHostMcp?: Parameters<typeof createBotDriverFactory>[0]["registerHostMcp"],
+		) =>
 			createBotDriverFactory({
 				getConfig: () => ({
 					...h.config,
@@ -580,10 +586,63 @@ test("createBotDriverFactory wraps a conversation's agy driver only when agyAcco
 				rotationContextFor: () => null,
 				botRpcEnv: () => ({ env: {} }),
 				taskDriver: () => new FakeOmpDriver(),
+				...(registerHostMcp === undefined ? {} : { registerHostMcp }),
 			});
 		expect(factoryFor(undefined)(ORIGIN, join(h.dir, "sessions", "a"))).toBeInstanceOf(AgyOmpDriver);
 		expect(factoryFor(MODEL)(ORIGIN, join(h.dir, "sessions", "b"))).toBeInstanceOf(AgyFallbackDriver);
+		// hasHostTools is true here; the fallback still gets its own tool-less prompt render (qa-ai n=49).
+		const hostMcp: Parameters<typeof createBotDriverFactory>[0]["registerHostMcp"] = () => ({
+			descriptor: { type: "http", name: "jabbu-host-tools", url: "http://127.0.0.1:1/mcp", headers: [] },
+			revoke: () => {},
+		});
+		expect(factoryFor(MODEL, hostMcp)(ORIGIN, join(h.dir, "sessions", "c"))).toBeInstanceOf(AgyFallbackDriver);
 	} finally {
 		rmSync(h.dir, { recursive: true, force: true });
 	}
+});
+
+describe("fallbackSystemPrompt (qa-ai n=49)", () => {
+	const inputFor = (renderSystemPrompt?: (hostTools: boolean) => string): CreateOriginDriverInput =>
+		({
+			origin: ORIGIN,
+			sessionDir: "/tmp/sessions/e1",
+			systemPrompt: "PROMPT-WITH-TOOLS",
+			unattended: false,
+			...(renderSystemPrompt === undefined ? {} : { renderSystemPrompt }),
+		}) as CreateOriginDriverInput;
+
+	test("re-renders with hostTools:false and otherwise keeps the agy prompt", () => {
+		const seen: boolean[] = [];
+		const reRendered = fallbackSystemPrompt(
+			inputFor((hostTools) => {
+				seen.push(hostTools);
+				return hostTools ? "TOOLS" : "NO-TOOLS";
+			}),
+		);
+		expect(reRendered).toBe("NO-TOOLS");
+		expect(seen).toEqual([false]);
+		expect(fallbackSystemPrompt(inputFor())).toBe("PROMPT-WITH-TOOLS");
+	});
+
+	test("hostTools:false drops every host tool line and adds the no-tools text", () => {
+		const h = makeHome("jabbu-fallback-prompt-");
+		try {
+			const clock = { now: () => 1_000_000 };
+			const render = (hostTools: boolean) =>
+				spawnSystemPrompt({
+					secretsDir: join(h.dir, "secrets"),
+					originKey: ORIGIN,
+					sessionDir: join(h.dir, "sessions", "e1"),
+					hostTools,
+					now: clock.now(),
+					log: createLogger({ sink: () => {}, clock, redact }),
+				});
+			const withTools = render(true);
+			const without = render(false);
+			expect(withTools).toContain("jabbu_request_approval");
+			expect(without).not.toContain("jabbu_request_approval");
+		} finally {
+			rmSync(h.dir, { recursive: true, force: true });
+		}
+	});
 });

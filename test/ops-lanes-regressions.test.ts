@@ -157,9 +157,11 @@ describe("restore: pre-restore generations", () => {
 		expect(result.applied).toBe(true);
 	});
 
-	test("a backups path that cannot be listed (not a directory) still fails the restore", async () => {
+	test("a backups path that cannot be listed (not a directory) does not fail a finished restore", async () => {
 		const { home, source } = backupOutsideHome();
 		writeFileSync(join(home, "backups"), "not a directory");
-		await expect(runRestore({ homeDir: home, source, yes: true, probeDaemon: noDaemon })).rejects.toThrow(/ENOTDIR/);
+		// The install already replaced the ledger: a prune that cannot list `backups` is post-processing, not a failure.
+		const result = await runRestore({ homeDir: home, source, yes: true, probeDaemon: noDaemon });
+		expect(result.applied).toBe(true);
 	});
 });

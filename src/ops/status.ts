@@ -10,6 +10,7 @@ import type { DrainCounts } from "./drain-types";
 import { type FreezeState, readFreeze } from "./freeze";
 import { assertRegularLedger, type ConfigGateOptions, collectGates } from "./gates";
 import { type LogHealth, logHealth } from "./log-health";
+import type { SloReport } from "./slo";
 import { readSlo } from "./slo-store";
 
 /** A chat adapter the daemon dropped: the loss stays visible after the adapter itself is gone. */
@@ -213,6 +214,15 @@ export function readStatusFromDb(
 type StateCount<S extends string> = { state: S; n: number };
 type OriginRow = { origin_key: string; epoch: number };
 
+/** 가용성 원장(slo.db)은 별도 파일이다: 그 읽기 실패가 원장 수치를 0으로 덮지 않게 undefined로 삼킨다. */
+function readSloQuietly(homeDir: string): SloReport | undefined {
+	try {
+		return readSlo(homeDir, Date.now());
+	} catch {
+		return undefined;
+	}
+}
+
 /** Inbound and delivery counts, origins and monitors of a read-only handle; throws on an unreadable ledger. */
 function readCoreCounts(db: Database): Pick<StatusReport, "inbound" | "ledger" | "origins" | "monitors" | "slo"> {
 	// No prototype: a stored state named `__proto__` is counted like any other, not swallowed by the setter (qa-l #11).
@@ -224,7 +234,7 @@ function readCoreCounts(db: Database): Pick<StatusReport, "inbound" | "ledger" |
 	const originRows = db.query("SELECT origin_key, epoch FROM origins ORDER BY origin_key").all() as OriginRow[];
 	const origins = originRows.map((r) => ({ originKey: r.origin_key, epoch: r.epoch, ompPid: null, busy: false }));
 	const ledger = ledgerFrom(deliveryCounts);
-	return { inbound, ledger, origins, monitors: readMonitorsStatus(db), slo: readSlo(dirname(db.filename), Date.now()) };
+	return { inbound, ledger, origins, monitors: readMonitorsStatus(db), slo: readSloQuietly(dirname(db.filename)) };
 }
 
 /** Monitor count and next fire from a read-only handle; a database that predates monitors has none. */

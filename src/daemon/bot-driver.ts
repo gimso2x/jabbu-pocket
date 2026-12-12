@@ -25,27 +25,30 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 		const mcpReg = runtime.capabilities.hostMcp ? deps.registerHostMcp?.(origin, deps.hostToolsFor(origin)) : undefined;
 		const hasHostTools = runtime.capabilities.hostTools && (!runtime.capabilities.hostMcp || mcpReg !== undefined);
 		const answerDialog = runtime.capabilities.ownerDialogs ? deps.answerDialogsFor(origin) : undefined;
-		const systemPrompt = spawnSystemPrompt({
-			secretsDir: deps.secretsDir,
-			originKey: origin,
-			sessionDir,
-			files: deps.personaFiles,
-			onPersonaError: deps.onPersonaError,
-			herdr: config.herdr !== undefined,
-			ownerDialogs: answerDialog !== undefined,
-			peerTouched: hasHostTools && deps.peerTouched(origin),
-			surface: deps.floorsSurfaceFor(origin),
-			hostTools: hasHostTools,
-			...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
-			now: deps.clock.now(),
-			log: deps.log,
-		});
+		const renderSystemPrompt = (hostTools: boolean): string =>
+			spawnSystemPrompt({
+				secretsDir: deps.secretsDir,
+				originKey: origin,
+				sessionDir,
+				files: deps.personaFiles,
+				onPersonaError: deps.onPersonaError,
+				herdr: config.herdr !== undefined,
+				ownerDialogs: answerDialog !== undefined,
+				peerTouched: hostTools && deps.peerTouched(origin),
+				surface: deps.floorsSurfaceFor(origin),
+				hostTools,
+				...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
+				now: deps.clock.now(),
+				log: deps.log,
+			});
+		const systemPrompt = renderSystemPrompt(hasHostTools);
 		return runtime.createDriver({
 			deps,
 			config,
 			origin,
 			sessionDir,
 			systemPrompt,
+			renderSystemPrompt,
 			unattended,
 			...(answerDialog === undefined ? {} : { answerDialog }),
 			...(mcpReg === undefined ? {} : { mcpReg }),

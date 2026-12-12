@@ -14,6 +14,10 @@ import {
 	withUnattendedEnv,
 } from "./runtime-types";
 
+/** agy 소진 폴백의 omp 자식은 호스트 도구를 등록하지 않는다: 그 프롬프트가 도구를 광고하면 안 된다(qa-ai n=49). */
+export const fallbackSystemPrompt = (input: CreateOriginDriverInput): string =>
+	input.renderSystemPrompt?.(false) ?? input.systemPrompt;
+
 export const agyRuntime: AgentRuntime = {
 	kind: "agy",
 	capabilities: {
@@ -100,7 +104,7 @@ export const agyRuntime: AgentRuntime = {
 					...(config.thinking === undefined ? {} : { thinking: config.thinking }),
 					...withUnattendedEnv(deps.botRpcEnv(config.ompProfile), unattended),
 					...(overlayConfig === undefined ? {} : { overlayConfig }),
-					extraArgs: ["--append-system-prompt", systemPrompt],
+					extraArgs: ["--append-system-prompt", fallbackSystemPrompt(input)],
 					hostTools: [],
 					log: deps.log,
 				}),

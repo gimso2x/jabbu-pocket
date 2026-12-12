@@ -129,11 +129,11 @@ export async function runScript(
 	const done = Promise.withResolvers<{ code: number | null; spawnError?: string }>();
 	child.once("error", (error) => done.resolve({ code: null, spawnError: error.message }));
 	child.once("close", (code) => done.resolve({ code }));
-	// "close" additionally waits for every stdio stream, so a background child that outlives the
-	// script while holding a pipe end delays it to the timeout (a setsid daemon: forever). The
-	// code is already known at "exit": give the streams a short grace to drain, then take the
-	// code and drop the streams with whatever output arrived.
+	// "close" also waits for every stdio stream: a background child holding a pipe end delays it to the
+	// timeout, so an "exit" seen takes the code after a short drain grace and drops the streams.
+	let exitedCode: number | null | undefined;
 	child.once("exit", (code) => {
+		exitedCode = code;
 		const drain = setTimeout(() => {
 			child.stdout?.destroy();
 			child.stderr?.destroy();
@@ -146,6 +146,8 @@ export async function runScript(
 	};
 	let timedOut = false;
 	const timer = setTimeout(() => {
+		// An exit already seen: the drain timer settles the code, so a finished run must not turn timedOut.
+		if (exitedCode !== undefined) return;
 		timedOut = true;
 		killGroup();
 	}, options.timeoutMs ?? SCRIPT_TIMEOUT_MS);
