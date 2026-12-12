@@ -1144,4 +1144,50 @@ describe("shell redirection & separator boundaries (Cataly #529 parity)", () => 
 		expect(scanHandoffBrief(brief).verdict).toBe("clear");
 		expect(scanSlowdown(brief, baseline)).toBeLessThan(10);
 	});
+
+	// qa-ai n=27: a redirection glued to the word before it (no blank) still separates the verb from its subcommand.
+	test("a redirection glued to the command word or an option still folds", () => {
+		const cases: ReadonlyArray<readonly [string, string]> = [
+			["git</dev/null push --force", "git_push_force"],
+			["git>/dev/null push --force", "git_push_force"],
+			["git</dev/null reset --hard", "git_reset_hard"],
+			["git push 2>/dev/null</dev/null --force", "git_push_force"],
+			["rm</dev/null -rf /", "rm_rf_absolute"],
+			["rm -rf</dev/null /", "rm_rf_absolute"],
+			["systemctl</dev/null restart jabbu", "service_control"],
+			["dd</dev/null if=/dev/zero of=/dev/sda", "disk_destructive"],
+			["find</dev/null / -delete", "find_tree_delete"],
+			["find / -exec shred</dev/null {} \\;", "find_tree_delete"],
+			["git 2>/dev/null</dev/null push --force", "git_push_force"],
+			["git</dev/null>/dev/null push --force", "git_push_force"],
+			["git&>/dev/null push --force", "git_push_force"],
+			// An option value with angle brackets stays one word, so the redirect after it still folds.
+			["git --git-dir=<dir> 2>&1 push --force", "git_push_force"],
+		];
+		for (const [brief, rule] of cases) {
+			const scan = scanHandoffBrief(brief);
+			expect({ brief, verdict: scan.verdict, rules: rulesOf(brief) }).toEqual({
+				brief,
+				verdict: "high_risk",
+				rules: [rule],
+			});
+		}
+		// A glued redirection on a command with no destructive word stays clear, and an HTML tag after a verb is prose.
+		for (const brief of [
+			"git</dev/null status",
+			"echo hi</dev/null",
+			"git log --author=a>b",
+			"git<br>never push --force",
+			"Use `git`<br>to push --force",
+		]) {
+			expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
+		}
+	});
+
+	// qa-ai n=28: the bot home climb was a nested-quantifier pattern and backtracked over every split of the path.
+	test("a long run of bot home segments does not backtrack", () => {
+		const brief = ".jabbu/".repeat(9362);
+		expect(scanHandoffBrief(brief).verdict).toBe("clear");
+		expect(scanSlowdown(brief, "cat x ".repeat(9362))).toBeLessThan(10);
+	});
 });
