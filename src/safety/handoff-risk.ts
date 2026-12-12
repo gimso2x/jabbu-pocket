@@ -5,6 +5,7 @@
  */
 
 import { posix } from "node:path";
+import { FIND_HIGH_RISK_RULES, findTreeHits } from "./handoff-find";
 import { escapeRegExp, pushesProtected, REMOTE_WRITE_HIGH_RISK_RULES, remoteWriteHits } from "./handoff-remote-vcs";
 import { INVISIBLE } from "./injection";
 import { foldHeadRedirects } from "./redirect-fold";
@@ -34,10 +35,7 @@ const SEGMENT = "(?:[^;&|`\\n]|&(?=>)|(?<=[<>])&(?!>))*";
 /** A SQL name: bare, `"quoted"`, backtick-quoted or `[bracketed]`; a schema-qualified one is two of them joined by `.`. */
 const SQL_NAME = '(?:\\w+|"[^"]+"|`[^`]+`|\\[[^\\]]+\\])';
 
-/**
- * One argument of a git global option: a quoted string holding a blank, or a word without whitespace or a command
- * separator (a quoted string without a blank is such a word too, so no argument has two readings).
- */
+/** One git global option's argument: a quoted word (it may hold a blank), else a word without a blank or a separator. */
 const GIT_OPTION_ARG = "(?:\"[^\"`\\s]*\\s[^\"`\\n]*\"|'[^'`\\s]*\\s[^'`\\n]*'|[^\\s;&|`]+)";
 /** git global options that may take their value as the next word (`-C <dir>`, `--git-dir <dir>`), past their `-`. */
 const GIT_ARG_OPTION_NAME =
@@ -200,6 +198,7 @@ const NOT_FORBIDDING =
 const HIGH_RISK_RULES = new Set([
 	...HIGH_RISK_PATTERNS.map(({ rule }) => rule),
 	...REMOTE_WRITE_HIGH_RISK_RULES,
+	...FIND_HIGH_RISK_RULES,
 	"rm_rf_absolute",
 ]);
 
@@ -1074,6 +1073,7 @@ function scanSpelling(
 		...pushesProtected(blanked, branches, SEGMENT),
 		...remoteWriteHits(text, blanked, SEGMENT),
 		...removesAbsoluteTree(text, cwd, cds),
+		...findTreeHits(text, cwd !== null && (cwd === "home" || cwd.startsWith("home/"))),
 		...entersBotHome(text),
 		...[...climbsIntoSecrets(text), ...globsIntoSecrets(text)].filter((hit) => !inCdTarget(cds, hit)),
 		...powerCommands(text),

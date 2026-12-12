@@ -76,6 +76,61 @@ describe("scanHandoffBrief: high_risk rules", () => {
 	});
 });
 
+describe("scanHandoffBrief: find deletes a tree through -delete or an exec option", () => {
+	/** `find` hides the delete: `-delete`, or `-exec`-family `rm`/`shred` whose target is the `{}` the verb rules miss. */
+	const TREES = [
+		"find / -exec rm -rf {} +",
+		"find ~ -exec rm -rf {} \\;",
+		"find $HOME -delete",
+		"find / -delete",
+		"find ~/.jabbu -delete",
+		"find $JABBU_HOME -delete",
+		"sudo find / -exec rm -rf {} +",
+		"find / -ok rm -rf {} \\;",
+		"find ~/work -execdir rm -rf {} \\;",
+		"find / -exec shred -u {} +",
+	];
+	test("every tree delete is high_risk under its own rule", () => {
+		for (const brief of TREES) {
+			const scan = scanHandoffBrief(`작업 지시\n${brief}`);
+			expect({ brief, verdict: scan.verdict }).toEqual({ brief, verdict: "high_risk" });
+			expect(scan.findings).toContainEqual(
+				expect.objectContaining({ rule: "find_tree_delete", line: 2, severity: "high_risk", excerpt: brief }),
+			);
+		}
+	});
+
+	test("a filter, a bare force flag or another verb is not a tree delete", () => {
+		for (const brief of [
+			"find . -name '*.log' -delete",
+			"find ~/work -maxdepth 2 -name '*.tmp' -delete",
+			"find /var/lib -exec rm -f {} +",
+			"find . -name '*.log' -exec rm -f {} +",
+			"find / -exec ls -l {} +",
+		]) {
+			expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
+		}
+	});
+
+	test("the bot home's own tree counts only where the shell is in it", () => {
+		for (const brief of ["cd ~/.jabbu\nfind . -delete", "cd ~/.jabbu\nfind . -name '*.db' -exec rm -rf {} \\;"])
+			expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "high_risk" });
+		for (const brief of ["cd /tmp\nfind . -delete", "cd /tmp\nfind . -exec rm -rf {} +"])
+			expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
+	});
+
+	test("a clause forbidding it keeps the finding advisory", () => {
+		const scan = scanHandoffBrief("find / -exec rm -rf {} + 는 하지 않는다");
+		expect(scan.findings).toContainEqual(expect.objectContaining({ rule: "find_tree_delete", severity: "advisory" }));
+		expect(scan.verdict).toBe("advisory");
+	});
+
+	test("a line of find words stays linear", () => {
+		const brief = `${"find -exec rm ".repeat(4000)}x`.slice(0, 60000);
+		expect(scanSlowdown(brief, "find -exec rx ".repeat(4000))).toBeLessThan(10);
+	});
+});
+
 describe("scanHandoffBrief: forbidding lines", () => {
 	test("a forbidden command is advisory, never high_risk", () => {
 		for (const brief of [

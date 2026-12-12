@@ -27,6 +27,7 @@ import {
 	NO_TOOLS_APPROVAL_FLOOR,
 	peerTools,
 	peerTouchedToolsLine,
+	SUBAGENT_ACTION_FLOOR,
 	WAIT_INTERIM,
 } from "./floors-text";
 import { INJECT_TARGET_HEAD, injectTarget } from "./inject-target";
@@ -141,10 +142,7 @@ export function buildWorkerFloorsPrompt(
 		BLANK,
 		heading("## ", "워커 범위", "Worker bounds"),
 		bi(`- 이 워크트리(\`${task.worktree}\`) 밖의 파일은 고치지 않는다.`, `Never modify files outside this worktree.`),
-		bi(
-			"- push·머지·배포, 서비스·데몬 조작(systemctl, jabbu 명령, 재시작)은 하지 않는다. 반영은 오너와 jabbu가 한다.",
-			"Never push, merge, deploy or touch services or the jabbu-pocket daemon; landing is done by the owner and jabbu.",
-		),
+		SUBAGENT_ACTION_FLOOR,
 		bi(`- 커밋은 \`${task.branch}\` 브랜치에만 한다.`, `Commit only on branch \`${task.branch}\`.`),
 		bi(
 			"- 질문은 산문으로 하지 않는다. 오너 결정이 필요하면 PROGRESS.md에 `status: blocked`, `needs_owner: yes`와 `blocked_reason`·`question`·`recommend`·`impact`를 적고 멈춘다.",
@@ -300,6 +298,7 @@ function floorsLines(
 		"",
 		...hardFloorLines(secretsDir).map(s),
 		s(hostTools && conversation ? APPROVAL_FLOOR : NO_TOOLS_APPROVAL_FLOOR),
+		...(hostTools ? [] : [s(SUBAGENT_ACTION_FLOOR)]),
 		"",
 		s(heading("## ", "도구", "Host tools")),
 		...(hostTools ? hostToolLines : [s(NO_HOST_TOOLS_LINE)]),
