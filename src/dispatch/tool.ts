@@ -19,6 +19,7 @@ import type { TaskRow } from "../tasks/ledger";
 import { runtimeFor } from "../tasks/runtime";
 import { hasSshOmpHost, isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import { resolveAgyWorker, resolveWorkerTier, type WorkerTier } from "../tasks/worker-tier";
+import { skipExhaustedSpecTier } from "../tasks/worker-tier-quota";
 import { type BoardLinkResolver, boardCardLink, type HerdrBoardConfig } from "./board";
 import { MAX_TASK_BYTES, OWNER_NAME_PATTERN, START_HERDR_TIMEOUT_MS } from "./omp";
 import { dispatchNewTaskSpec, remoteHostDispatch } from "./remote-dispatch";
@@ -360,14 +361,9 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 			const { worker: workerKind, rest } = takeWorkerKind(params.taskSpec);
 			const input = parseTaskSpecInput(rest);
 			// The repo is the worker's working tree: it is refused inside a secrets directory like a `cwd` (qa-z #7).
+			const remoteHost = rawHost !== undefined && rawHost !== "local" && rawHost !== "auto";
 			const repoProblem =
-				input.kind === "resume"
-					? undefined
-					: secretsCwdProblem(
-							input.spec.repo,
-							rawHost !== undefined && rawHost !== "local" && rawHost !== "auto",
-							deps.homeDir,
-						);
+				input.kind === "resume" ? undefined : secretsCwdProblem(input.spec.repo, remoteHost, deps.homeDir);
 			if (repoProblem !== undefined) throw new Error(repoProblem);
 			if (input.kind === "resume") {
 				if (rawHost === "auto")
@@ -385,7 +381,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 			}
 			return dispatchNewTaskSpec({
 				rawHost,
-				spec: input.spec,
+				spec: skipExhaustedSpecTier(input.spec, deps.laneModels?.(), taskDeps.quotaRefusal),
 				workerKind,
 				task,
 				force: params.force === true,

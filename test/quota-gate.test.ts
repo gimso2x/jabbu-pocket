@@ -459,7 +459,11 @@ describe("LaneManager and startTask integration", () => {
 			session: router.sessionOps(),
 			hostLoad: IDLE_HOST_LOAD,
 			statfs: ROOMY_STATFS,
-			laneModels: () => ({ high: "anthropic/claude-opus-5-5:high", low: "zai/glm-5.4" }),
+			laneModels: () => ({
+				high: "anthropic/claude-opus-5-5:high",
+				middle: "anthropic/claude-opus-5-5",
+				low: "zai/glm-5.4",
+			}),
 			quotaRefusal: (model) =>
 				held && providerOfModel(model) === "anthropic" ? "프로바이더 쿼터 보류(anthropic: 5시간 96% 사용)" : undefined,
 			// The harness models an owner-confirmed force: the forced start passes its card.
@@ -490,6 +494,13 @@ describe("LaneManager and startTask integration", () => {
 
 			const otherProvider = await manager.start({ title: "allowed low lane", cwd: repo, channel: CHANNEL, risk: "L1" });
 			expect(otherProvider.meta.workerModel).toBe("zai/glm-5.4");
+
+			// L2's default (middle) provider is held: the default tier moves to the free one, and says why.
+			const fellBack = await manager.start({ title: "fallback tier lane", cwd: repo, channel: CHANNEL, risk: "L2" });
+			expect(fellBack.meta.workerModel).toBe("zai/glm-5.4");
+			expect(fellBack.meta.tier).toBe("low");
+			expect(fellBack.meta.tierReason).toContain("(middle → low, 공급자 소진 우회)");
+			expect(fellBack.startNote).toContain("middle 티어 모델의 공급자가 소진되어 low 티어로 시작합니다");
 
 			const forced = await manager.start({ ...work, title: "forced high lane", force: true });
 			expect(forced.meta.workerModel).toBe("anthropic/claude-opus-5-5:high");
