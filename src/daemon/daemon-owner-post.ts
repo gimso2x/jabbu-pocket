@@ -10,6 +10,20 @@ import { taskOfOrigin } from "./daemon-task-resume";
 import { formatProviderLimitNotice, formatStallNotice, formatTurnEscalationNotice } from "./notices";
 
 /**
+ * Posts `text` once to the owner's notice target (`ownerTarget`). A missing target or an adapter that throws answers
+ * `false`: one failed notice must never escape into the caller's sweep.
+ */
+export async function postOwnerText(ctx: DaemonContext, notice: string, text: string): Promise<boolean> {
+	const owner = ownerTarget(ctx, notice);
+	if (owner === undefined) return false;
+	try {
+		return await owner.adapter.postNotice(owner.channel, text);
+	} catch {
+		return false;
+	}
+}
+
+/**
  * Posts an owner notice whose incident row was recorded first (24h suppression). Resolves to whether it was posted;
  * on failure, unresolves the incident scope so the next check retries.
  */
