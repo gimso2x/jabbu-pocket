@@ -201,6 +201,14 @@ jb update --no-restart     # 재시작 없이 코드와 의존성만 반영
 | **보안** | [보안 메모](docs/guide.md#보안-메모) · [취약점 보고](SECURITY.md) |
 | **기여** | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
+## 참고한 프로젝트
+
+jabbu-pocket의 설계와 운영 방식은 아래 프로젝트들에서 아이디어를 얻었습니다.
+
+- **omp-superagent (SA)** — 에이전트 워크플로·워커 운용 방식
+- **Cataly** — 릴리즈 설치본 운영, 쿼터 페이싱, 재시작 점검 구조
+- **Gajaeway** — 단일 게이트웨이 기반 대화·워커 조율 구조
+
 ## 라이선스
 
 [MIT](LICENSE)
