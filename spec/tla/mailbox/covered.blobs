@@ -1,5 +1,5 @@
 # bun scripts/tla-covered.ts --record 가 쓴다. 이 파일들이 바뀌면 TLA+ 모델을 다시 본다.
-0b053db445841ad58d50f18ba0fe5cdd65555d18  src/core/mailbox.ts
+a30780e78d0b29b5dfbc5c3e5447d9ef338789e2  src/core/mailbox.ts
 b1bc164ab7b50239ed539ea3c655940bff4e4603  src/core/mailbox-active-turn.ts
 7aad488ab75692fc7913da8adc6a57f1f60d0d10  src/core/mailbox-types.ts
 9e49c4c23bb2a6f23471cc0d1fbfef3062f1c4e9  src/core/mailbox-commands.ts

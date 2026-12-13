@@ -176,6 +176,14 @@ export function askDialogFrame(enabled: boolean): Record<string, unknown> {
 	return { type: "set_ask_dialog", id: `jabbu-ask-dialog-${enabled ? "on" : "off"}`, enabled };
 }
 
+/**
+ * `stateOf`, stamped with the native activity count sampled before the read: the caller passes the count as an
+ * argument, so it is taken before `read()` runs and a goal/dialog arriving during the read shows in the next sample.
+ */
+export async function stateWithIdleVersion(read: () => Promise<RpcState>, idleVersion: number): Promise<OmpState> {
+	return { ...stateOf(await read()), idleVersion };
+}
+
 /** Maps raw `get_state` RPC data into normalized `OmpState`. */
 export function stateOf(raw: RpcState): OmpState {
 	const configured = raw.configuredThinkingLevel;
