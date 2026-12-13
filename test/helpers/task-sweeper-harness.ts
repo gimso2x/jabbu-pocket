@@ -156,7 +156,7 @@ export function rig(
 			| "autoLandHold"
 			| "autoLandReady"
 			| "pollTaskPrLand"
-			| "landsViaPr"
+			| "landKind"
 			| "evaluate"
 			| "recordClosed"
 		>
