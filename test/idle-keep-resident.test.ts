@@ -293,7 +293,7 @@ describe("the daemon's idle wiring by agent", () => {
 	test("omp keeps resting children by default and feels both floors", () => {
 		const omp = wiring("omp");
 		expect(omp.keepResident).toBe(true);
-		expect(omp.maxResident).toBe(4);
+		expect(omp.maxResident).toBe(12);
 		expect(omp.hostPressure?.()).toEqual({ sessionFull: true, memoryLow: true });
 	});
 

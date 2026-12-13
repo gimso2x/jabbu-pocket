@@ -69,5 +69,10 @@ describe("cachedAvailableModels", () => {
 		);
 		expect(await cachedAvailableModels(opts, fetcher, 2500)).toEqual(["p/a", "p/b"]);
 		expect(calls).toBe(3);
+
+		// Different PI_CODING_AGENT_DIR does not share cache
+		const other = { ompExecutable: fakeBin, env: { OMP_PROFILE: "p1", PI_CODING_AGENT_DIR: join(dir, "agent-b") } };
+		expect(await cachedAvailableModels(other, fetcher, 2600)).toEqual(["p/a", "p/b"]);
+		expect(calls).toBe(4);
 	});
 });

@@ -1,5 +1,6 @@
 // Pure helpers of `rpc-driver.ts` (kept apart so that file stays under its LOC baseline).
 import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { Logger } from "../log";
 import type { HostToolDef } from "../safety/host-tools";
 import { type OmpDialogAnswerer, OmpDriverError, type OmpEntries, type OmpState } from "./driver";
@@ -151,15 +152,28 @@ export type ModelsCacheOptions = Pick<
 	"ompExecutable" | "overlayConfig" | "env" | "baseEnv" | "spawn"
 >;
 
+const envOf = (options: ModelsCacheOptions, key: string): string =>
+	options.env?.[key] ?? options.baseEnv?.[key] ?? process.env[key] ?? "";
+
 const modelsCacheKey = (options: ModelsCacheOptions): string | undefined => {
 	if (options.spawn !== undefined) return undefined;
-	const profile = options.env?.OMP_PROFILE ?? options.baseEnv?.OMP_PROFILE ?? process.env.OMP_PROFILE ?? "";
+	const profile = envOf(options, "OMP_PROFILE");
+	const agentDir = envOf(options, "PI_CODING_AGENT_DIR") || envOf(options, "OMP_CODING_AGENT_DIR");
+	const home = envOf(options, "HOME");
+	const modelsFile = agentDir
+		? join(agentDir, "models.yml")
+		: home
+			? join(home, ".omp", ...(profile ? ["profiles", profile] : []), "agent", "models.yml")
+			: "";
 	return JSON.stringify([
 		options.ompExecutable,
 		fileStamp(options.ompExecutable),
 		options.overlayConfig ?? "",
 		fileStamp(options.overlayConfig),
 		profile,
+		agentDir,
+		home,
+		fileStamp(modelsFile),
 	]);
 };
 
