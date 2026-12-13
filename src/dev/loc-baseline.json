@@ -189,7 +189,7 @@
 	"src/safety/host-tools.ts": 302,
 	"src/safety/injection.ts": 156,
 	"src/safety/inside.ts": 10,
-	"src/safety/prompt.ts": 589,
+	"src/safety/prompt.ts": 588,
 	"src/safety/secret-index.ts": 109,
 	"src/store/db-rows.ts": 304,
 	"src/store/db-schema.ts": 279,
