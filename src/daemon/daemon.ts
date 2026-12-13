@@ -534,10 +534,12 @@ export class Daemon {
 			// A [TASK] worker's only hold is the owner's pause (`taskHeld`); `resumeTask` and `계속` lift it.
 			isHeld: (originKey) =>
 				taskHeld(this.#store?.tasks, originKey) ||
-				this.#store?.getLaneByOrigin(originKey)?.status === "paused" ||
-				this.#lanes?.isCoreRebasing(originKey) === true,
-			isAttached: (originKey) => this.#store?.getLaneByOrigin(originKey)?.meta.attach !== undefined,
-			onHeldWork: (info) => this.#lanes?.onHeldWork(info.originKey),
+				(isLaneOrigin(originKey) &&
+					(this.#store?.getLaneByOrigin(originKey)?.status === "paused" ||
+						this.#lanes?.isCoreRebasing(originKey) === true)),
+			isAttached: (originKey) =>
+				isLaneOrigin(originKey) && this.#store?.getLaneByOrigin(originKey)?.meta.attach !== undefined,
+			onHeldWork: (info) => (isLaneOrigin(info.originKey) ? this.#lanes?.onHeldWork(info.originKey) : undefined),
 			// A new lane session starts with its acceptance criteria as omp todos.
 			initialTodos: (originKey) => (isLaneOrigin(originKey) ? this.#lanes?.initialTodos(originKey) : undefined),
 			launchRefusal: (originKey, driver) =>
