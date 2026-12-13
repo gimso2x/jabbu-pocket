@@ -7,8 +7,8 @@
 //
 // The same file identity also scopes where bytes live: `findExistingInboundFile` finds an earlier copy of a file
 // under the inbound root, so a re-sent file is reused instead of downloaded again.
-import { readdir, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { readdir, rm, stat } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 const NOTE = /\[첨부: ([^\]\n]+)\]/g;
 /** A trailing ` (<mime>)` after one space; a handle itself may hold parens, so the leading space is part of the shape. */
@@ -55,7 +55,11 @@ export async function findExistingInboundFile(
 	// past the first 1,000 entries hid behind the slice and came back as a stale copy (or a re-download).
 	const wanted = `${prefix}_${fileKey}.`;
 	const matches = (await readdir(root, { recursive: true }).catch(() => [] as string[]))
-		.filter((name) => basename(name).startsWith(wanted))
+		.filter((name) => {
+			const base = basename(name);
+			// `<dest>.tmp-<hex>` keeps the wanted prefix, but it is an interrupted download's partial bytes.
+			return base.startsWith(wanted) && !base.includes(".tmp-");
+		})
 		.slice(0, 1000);
 	for (const name of matches) {
 		const path = join(root, name);
@@ -65,4 +69,22 @@ export async function findExistingInboundFile(
 		if (mtimeMs > (best?.mtimeMs ?? -1)) best = { path, mtimeMs };
 	}
 	return best?.path;
+}
+
+/**
+ * Removes `<destPath>.tmp-*` leftovers for one destination — bytes an interrupted download left behind. Only entries
+ * older than 60 s go, so a concurrent sibling download of the same destination keeps its in-flight tmp.
+ */
+export async function removeStaleInboundTmp(destPath: string): Promise<void> {
+	const dir = dirname(destPath);
+	const prefix = `${basename(destPath)}.tmp-`;
+	const now = Date.now();
+	for (const name of await readdir(dir).catch(() => [] as string[])) {
+		if (!name.startsWith(prefix)) continue;
+		const path = join(dir, name);
+		const age = await stat(path)
+			.then((s) => now - s.mtimeMs)
+			.catch(() => 0);
+		if (age > 60_000) await rm(path, { force: true }).catch(() => undefined);
+	}
 }

@@ -1,6 +1,6 @@
 // Splitting one GFM table row into cells (shared by the table helpers in text.ts and the Discord table renderer).
 
-/** Splits one GFM table row into trimmed cells; `\|` is a literal pipe, and a pipe inside a backtick span or a `<scheme://…|label>` link stays cell content. */
+/** Splits one GFM table row into trimmed cells; `\|` is a literal pipe, and a pipe inside a backtick span or a Slack token (`<scheme:…>`, `<@U…>`, `<#C…>`) stays cell content. */
 export function splitRowCells(line: string): string[] {
 	let trimmed = line.trim();
 	if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
@@ -23,8 +23,8 @@ function scanRowCells(trimmed: string, ticks: boolean): string[] | undefined {
 			continue;
 		}
 		if (tick === 0 && ch === "<") {
-			// A Slack link `<scheme://…|label>` keeps its pipe: the whole token stays in the cell.
-			const link = /^<[a-z][a-z0-9+.-]*:\/\/[^<>\s]*>/i.exec(trimmed.slice(i));
+			// A Slack token keeps its pipe: `<scheme:…|label>` links, `<@U…|name>` users, `<#C…|name>` channels, `<!here…>`.
+			const link = /^<(?:[a-z][a-z0-9+.-]*:[^<>\s]*|[@#!][^<>\s]*)>/i.exec(trimmed.slice(i));
 			if (link) {
 				cell += link[0];
 				i += link[0].length - 1;

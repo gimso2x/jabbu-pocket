@@ -128,4 +128,10 @@ describe("splitRowCells Slack links (qa-ae B1)", () => {
 			"c",
 		]);
 	});
+
+	test("a user, channel or mailto token keeps its pipe inside one cell", () => {
+		expect(splitRowCells("| a | <@U12345|이름> | c |")).toEqual(["a", "<@U12345|이름>", "c"]);
+		expect(splitRowCells("| a | <#C999|방> | c |")).toEqual(["a", "<#C999|방>", "c"]);
+		expect(splitRowCells("| a | <mailto:x@y.test|메일> | c |")).toEqual(["a", "<mailto:x@y.test|메일>", "c"]);
+	});
 });

@@ -9,6 +9,7 @@ import { type AnswerLedgerContext, answerSeen, recordAnswer } from "./answer-led
 import { cutCard } from "./approval-cut";
 import { cardRefs, ExpiryRetryQueue, editCardRef } from "./approval-expire";
 import { deadlineNote, mirrorNote } from "./approval-notes";
+import { CARD_BODY_LIMIT, choiceMessage } from "./choice-card";
 import {
 	type ApprovalDetail,
 	type ApprovalOrigin,
@@ -623,25 +624,27 @@ export class ApprovalBroker {
 			conversationId: origin.channel,
 			...(origin.threadTs === undefined ? {} : { threadId: origin.threadTs }),
 		};
-		// Reply-only cards carry the deadline in the text: the port shows `buttonsNote` only under buttons.
-		const posted = await port.post(target, { text: card.buttons.length === 0 ? `${body}\n${note}` : body });
+		// A body over Discord's plain content limit goes as an embed body; reply-only cards carry the deadline in the text.
+		const useCard = body.length + note.length + 1 > CARD_BODY_LIMIT;
+		const posted = await port.post(
+			target,
+			useCard
+				? choiceMessage({ text: body, note, buttons: [], card: true })
+				: { text: card.buttons.length === 0 ? `${body}\n${note}` : body },
+		);
 		const channel = posted.conversationId;
 		const ts = posted.messageId;
 		const key = `${channel}:${ts}`;
 		const now = this.#clock.now();
-		const render = (text: string, labels: readonly string[]) =>
-			labels.length === 0
-				? { text: `${text}\n${note}` }
-				: {
-						text,
-						buttons: labels.map((label, index) => ({
-							actionId: choiceActionId(index, channel, ts),
-							label: cutCodePointSafe(redact(label), BUTTON_LABEL_LIMIT),
-							value: String(index),
-							...(card.recommended?.includes(index) ? { style: "primary" as const } : {}),
-						})),
-						buttonsNote: note,
-					};
+		const render = (text: string, labels: readonly string[]) => {
+			const buttons = labels.map((label, index) => ({
+				actionId: choiceActionId(index, channel, ts),
+				label: cutCodePointSafe(redact(label), BUTTON_LABEL_LIMIT),
+				value: String(index),
+				...(card.recommended?.includes(index) ? { style: "primary" as const } : {}),
+			}));
+			return choiceMessage({ text, note, buttons, card: useCard });
+		};
 		try {
 			store.createApproval({
 				approvalId: key,
@@ -769,7 +772,9 @@ export class ApprovalBroker {
 					ts,
 					outcome: ended?.kind ?? (answer === undefined ? "closed" : "answered"),
 				});
-				const finalMsg = { text: `${body}\n${cutCodePointSafe(redact(finalLine), 400)}`, buttons: [] };
+				const finalText = `${body}\n${cutCodePointSafe(redact(finalLine), 400)}`;
+				// A card edit keeps the result in the embed body; plain mode keeps it in the content and clears the buttons.
+				const finalMsg = useCard ? { text: "", body: finalText } : { text: finalText, buttons: [] };
 				await warn(port.edit(posted, finalMsg), "choice_final_update_failed");
 				if (ended === undefined && answer !== undefined) this.#ownerAnswered(origin);
 			},

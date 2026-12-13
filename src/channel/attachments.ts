@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import type { Logger } from "../log";
 import { scanForInjection } from "../safety/injection";
 import { isInside } from "../safety/inside";
-import { findExistingInboundFile } from "./attachment-scope";
+import { findExistingInboundFile, removeStaleInboundTmp } from "./attachment-scope";
 import { errorText, oneLine } from "./text";
 import { MAX_SCANNED_TEXT_BYTES, sniffedText } from "./text-sniff";
 
@@ -115,6 +115,7 @@ export async function downloadFile(args: DownloadFileArgs): Promise<DownloadResu
 	} catch (error) {
 		return { ok: false, error: error instanceof Error ? error.message : String(error) };
 	}
+	await removeStaleInboundTmp(args.destPath);
 	const tmpPath = `${args.destPath}.tmp-${crypto.randomUUID().slice(0, 12)}`;
 
 	for (let attempt = 0; ; attempt++) {
@@ -143,8 +144,7 @@ export async function downloadFile(args: DownloadFileArgs): Promise<DownloadResu
 			if (response.status === 429 || response.status >= 500) {
 				await response.body?.cancel();
 				if (attempt < retries) {
-					// A 429 waits out the server's Retry-After (capped at 60 s; 1 s when absent); 5xx keeps the
-					// caller's linear backoff.
+					// A 429 waits out Retry-After (capped at 60 s, 1 s when absent); 5xx keeps the caller's backoff.
 					const delay = response.status === 429 ? retryAfterDelayMs(response) : retryDelayMs * (attempt + 1);
 					await new Promise((resolve) => setTimeout(resolve, delay));
 					continue;

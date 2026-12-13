@@ -46,7 +46,8 @@ export function answerLine(answer: AskAnswer): string {
 
 /**
  * The `ask` card body: one block per question, answered ones show their answer. When all blocks exceed `limit`, keeps
- * whole question blocks in a sliding window anchored on the first unanswered question and reports remaining count.
+ * whole question blocks in a sliding window anchored on the first unanswered question and reports remaining count; a
+ * block too tall for the window is trimmed in its prose, keeping the numbered options and the reply hint.
  */
 export function askText(
 	questions: readonly OmpAskQuestion[],
@@ -55,24 +56,47 @@ export function askText(
 	limit = ASK_TEXT_LIMIT,
 ): string {
 	const many = questions.length > 1;
-	const blocks = questions.map((question, q) => {
+	type Part = { head: string; block: string; options?: string | undefined; how?: string | undefined };
+	const parts: Part[] = questions.map((question, q) => {
 		const head = `*${questionPrefix(q, many)}${question.header === undefined ? "" : `[${question.header}] `}${question.question}*`;
 		const answer = answers[q];
-		if (answer !== undefined) return `${head}\n→ ${answerLine(answer)}`;
+		if (answer !== undefined) return { head, block: `${head}\n→ ${answerLine(answer)}` };
 		const labels = question.options.map((option) =>
 			option.description === undefined ? option.label : `${option.label} — ${option.description}`,
 		);
+		const options = numbered(labels, question.recommended);
 		const how =
 			question.multi === true
 				? "번호를 쉼표로 답장해 주세요(예: 1,3)"
 				: buttoned.has(q)
 					? "버튼을 누르거나 번호로 답장해 주세요"
 					: "번호로 답장해 주세요";
-		return `${head}\n${numbered(labels, question.recommended)}\n${how}`;
+		return { head, options, how, block: `${head}\n${options}\n${how}` };
 	});
+	const blocks = parts.map((part) => part.block);
 	const header = `❓ 질문 ${questions.length}개 — 답하지 않은 첫 질문부터 답장이 채워집니다`;
 	const full = `${header}\n${blocks.join("\n\n")}`;
 	if (full.length <= limit || blocks.length === 0) return full;
+
+	/** A block too tall for the window: keeps options and the reply hint, trimming the question prose (never over `avail`). */
+	const compact = (part: Part | undefined, avail: number): string => {
+		const block = part?.block ?? "";
+		const head = part?.head ?? "";
+		const options = part?.options ?? "";
+		const how = part?.how ?? "";
+		if (part?.options === undefined || how === "") return cutCodePointSafe(block, avail);
+		const whole = `${head}\n${options}\n${how}`;
+		if (whole.length <= avail) return whole;
+		const headBudget = avail - options.length - how.length - 2;
+		if (headBudget >= 20) return `${cutCodePointSafe(head, headBudget - 1)}…\n${options}\n${how}`;
+		if (avail <= how.length + 2) return cutCodePointSafe(how, avail);
+		const budget = Math.max(1, avail - how.length - 2);
+		const headLen = Math.min(head.length, Math.max(1, Math.floor(budget / 4)));
+		const trimmedHead = headLen >= head.length ? head : `${cutCodePointSafe(head, headLen - 1)}…`;
+		const rest = budget - trimmedHead.length;
+		if (rest <= 1) return `${trimmedHead}\n${how}`;
+		return `${trimmedHead}\n${cutCodePointSafe(options, rest - 1)}…\n${how}`;
+	};
 
 	const fitWindow = (start: number): { end: number; text: string } => {
 		const prefix = start > 0 ? `${header}\n✅ 1~${start}번 답변 완료` : header;
@@ -92,7 +116,7 @@ export function askText(
 		if (end < start) {
 			const tail = footer(start);
 			const avail = Math.max(1, limit - prefix.length - 1 - tail.length);
-			out = `${prefix}\n${cutCodePointSafe(blocks[start] ?? "", avail)}`;
+			out = `${prefix}\n${compact(parts[start], avail)}`;
 			end = start;
 		}
 		return { end, text: `${out}${footer(end)}` };
