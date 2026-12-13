@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { INTERRUPTED_NOTICE } from "../channel/failure-notice";
-import { type DriverFactory, openOriginSession, sessionToResume } from "../core/mailbox";
+import type { DriverFactory } from "../core/mailbox";
 import { settleDeadProcessRows } from "../core/mailbox-sending";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
@@ -51,10 +51,8 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 	const result: RecoveryResult = { answered: 0, interrupted: 0, continued: 0 };
 	// Read on the first unfinished turn only: a boot with nothing to settle never looks at (or warns about) the file.
 	let cutTurns: Map<string, RestartCutEntry> | undefined;
-	const cutTurnsOf = (): Map<string, RestartCutEntry> => {
-		cutTurns ??= deps.homeDir === undefined ? new Map() : readRestartCut(deps.homeDir, (deps.now ?? Date.now)(), log);
-		return cutTurns;
-	};
+	const cutTurnsOf = (): Map<string, RestartCutEntry> =>
+		(cutTurns ??= deps.homeDir === undefined ? new Map() : readRestartCut(deps.homeDir, (deps.now ?? Date.now)(), log));
 	result.toolFreeClosed = (await settleBootToolFreeRows(deps)) || undefined;
 	settleDeadProcessRows(store, log, (deps.now ?? Date.now)());
 	sweepOrphanTurnHeads({ store, log });
@@ -74,6 +72,7 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 			try {
 				driver = deps.driverFactory(originKey, origin.sessionDir);
 				await driver.start();
+				const { openOriginSession, sessionToResume } = require("../core/mailbox") as typeof import("../core/mailbox");
 				const check = await openOriginSession(driver, origin, sessionToResume(origin));
 				// Log only: every settled row below already gets its own answer or interrupted notice in the thread.
 				if (check.mismatch)

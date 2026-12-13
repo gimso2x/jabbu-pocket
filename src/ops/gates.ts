@@ -3,7 +3,6 @@ import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { failureNoticeBody, isProviderLimitFailureNotice } from "../channel/failure-notice";
 import type { JabbuConfig } from "../config";
-import { isAutonomousRow } from "../core/mailbox";
 import { currentBootId, holderAlive } from "../lock";
 import { HEAD_STAGE_SQL, nextFireOf, PENDING_COUNT_SQL, toMonitor } from "../monitors/ledger";
 import { MONITOR_BACKLOG_MAX } from "../monitors/spec";
@@ -471,9 +470,10 @@ export function collectGates(options: GatesOptions): Gate[] {
 			}>;
 			// Freeze-held autonomous rows (incl. an injected auto-followup) count as silent only 15 min after the unfreeze
 			// (mirrors `monitorsStalled`'s thawedAt); owner rows were never held and count as before.
+			const mb = waiting.length ? (require("../core/mailbox") as typeof import("../core/mailbox")) : null;
 			const counted = waiting.filter(
 				(row) =>
-					!isAutonomousRow(row.origin_key, { ...row, injected: row.injected === 1 }) ||
+					!mb?.isAutonomousRow(row.origin_key, { ...row, injected: row.injected === 1 }) ||
 					(freeze === undefined && row.created_at >= graceFloor),
 			);
 			const silent = {
