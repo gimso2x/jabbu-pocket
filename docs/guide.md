@@ -30,7 +30,7 @@
 | 현황판 | 루프백 전용 읽기 전용 웹 현황판. 인박스·턴 보드(대화·생성 중 글·트레이스)·TASK 흐름 고리·모니터·승인 대기·알림·시스템 | [현황판](#현황판) |
 | 신뢰성 | 재시작 뒤 대화 유지·답 복구. 놓친 메시지 백필. 멈춘 대기 메시지 재시도. 건강 게이트와 자가 보고. drain 재시작과 재시작 알림. 재시작 없는 설정 반영. 프롬프트 캐시 미스·식은 캐시 알림 | [운영](#운영) |
 | 아침 브리핑 | `jabbu-pocket brief`와 정기 발송(`morningBrief`)으로 밤사이 레인·TASK·카드 결과, 지금 오너가 정할 일, 열린 게이트를 모델 턴 없이 요약 | [아침 브리핑](#아침-브리핑) |
-| 내장 정기 루틴 | 관찰지 증류·자체회고·기억 교정 세 루틴을 cron으로 등록(opt-in). `routine` 명령으로 목록·수동 실행·단계 실행. 이번 릴리스는 절차와 검사만 내장 | [내장 정기 루틴](#내장-정기-루틴) |
+| 내장 정기 루틴 | 관찰지 증류·자체회고·기억 교정 세 루틴을 cron으로 등록(opt-in). `routine` 명령으로 목록·수동 실행·단계 실행·교정 장부 관리. `ownerDistill`은 수집기·검사·스냅샷까지 내장, 나머지 둘은 PR 3~4 | [내장 정기 루틴](#내장-정기-루틴) |
 | 백업 | 매일 DB 사본 + 세션·설정 번들. 성공 도장. 보존 | [백업](#백업) |
 | 학습 | `!distill`로 스킬 제안(근거·검증 짝 채택 게이트) → 승인 설치 → 개정 롤백 | [스킬 리뷰](#스킬-리뷰) |
 | 보안 | 오너 게이트, 두 겹 비밀 마스킹, 자식 환경 정리, 업로드 차단 목록 | [보안 메모](#보안-메모) |
@@ -1990,15 +1990,42 @@ jabbu-pocket brief [--since <기간, 예: 12h>] [--json]
 세 블록 모두 `enabled`·`cron`·`channel`·`copyChannel`·`model`·`thinking`을 공통으로 받습니다. 기본 cron은 `ownerDistill` `15 23 * * *`, `selfRetro` `30 23 * * *`, `memoryAudit` `0 5 * * 0`이고 설정 시간대(`timezone`)를 따릅니다. 값을 바꾸면 재시작 없이 `reload`로 반영됩니다.
 
 ```sh
-jabbu-pocket routine list
+jabbu-pocket routine list [--json]
 jabbu-pocket routine run ownerDistill
-jabbu-pocket routine collect <name>
-jabbu-pocket routine check <name>
-jabbu-pocket routine verify <name>
-jabbu-pocket routine snapshot <name>
+jabbu-pocket routine collect ownerDistill --hours 6
+jabbu-pocket routine collect ownerDistill --after-id 12345
+jabbu-pocket routine snapshot ownerDistill
+jabbu-pocket routine check ownerDistill --max-bytes 12288 --max-decisions 12
+jabbu-pocket routine verify ownerDistill
+jabbu-pocket routine corrections validate
+jabbu-pocket routine corrections report --days 14 --min 1 --json
 ```
 
-이번 릴리스에는 수집기·검증기 본문이 아직 내장되지 않았습니다. 그래서 `collect`·`check`·`verify`·`snapshot`은 그 단계가 미내장이라는 안내만 내고, 자료를 지어내지 않습니다.
+`collect`·`check`·`snapshot`은 이 프로세스에서 바로 돌고 결과 문장을 그대로 보여 줍니다. 성공이면 stdout·종료 코드 0, 실패(문제 발견·미내장·`jabbu.db` 없음)면 stderr·1입니다.
+
+- `collect <이름>`: 내장 수집기가 `jabbu.db`를 읽기 전용으로 열어 최근 오너 inbound와 그 답변 기록을 모읍니다.
+  - 오너 발화는 2000자, 전체는 24KiB에서 자르고, 잘렸으면 마지막 inbound id를 알려 주므로 `--after-id <그 id>`로 이어서 받습니다.
+  - 비밀 모양(토큰·키)은 마스킹하고, 시각은 설정 시간대의 `MM-DD HH:MM`으로 적습니다.
+  - 훑을 기간은 `--hours`(기본 24)로 덮어씁니다. `jabbu.db`가 없으면 그 이유를 stderr에 쓰고 1로 끝납니다.
+- `snapshot <이름>`: `owner.md`를 `owner-history/YYYY-MM-DD.md`로 하루 한 장 남깁니다. 같은 날 파일이 이미 있으면 덮어쓰지 않고 그대로 둡니다. `owner.md`가 없으면 실패입니다.
+- `check <이름>`: `owner.md`의 다섯 절(선호·말투, 지금 관심사, 결정 기록, 피할 것, 관찰 갱신 기록) 존재와 순서, 항목 날짜 `(MM-DD)` 형식, 12KB 크기, 결정 기록 개수(`--max-decisions`, 기본 12), `지금 관심사` 14일 경과, 그날 스냅샷 대비 결정 사실 유실을 본 뒤 교정 장부 형식까지 검사합니다.
+  - 통과하면 `OWNER_OK` 한 줄, 문제가 있으면 문제마다 `OWNER_PROBLEM <코드>` 한 줄과 장부 문제 `LEDGER_PROBLEM <사유>` 줄을 냅니다. 크기 상한은 `--max-bytes`(기본 12288)로 덮어씁니다.
+- `verify <이름>`: `ownerDistill`의 verify 단계는 아직 없습니다. 그 역할은 `check`와 `corrections validate`가 나눠 맡습니다.
+- `selfRetro`·`memoryAudit`은 수집기·검사기가 아직 내장되지 않았습니다(PR 3~4). `list`에서 `implemented=no`로 나오고, 단계 명령은 미내장 안내를 내고 1로 끝납니다.
+
+`routine corrections`는 `corrections/`의 규칙 표 `rules.tsv`(`id`·`text`·`source` 세 열)와 기록 `ledger.jsonl`(한 줄 한 JSON)을 다룹니다.
+
+```sh
+jabbu-pocket routine corrections rule-add --id r-tone-short --text "답은 짧게" --source owner.md
+jabbu-pocket routine corrections add --inbound-id 12345 --rule r-tone-short --miss "장황하게 답함"
+jabbu-pocket routine corrections validate
+jabbu-pocket routine corrections report --days 14 --min 1 --json
+```
+
+- `rule-add`: `--id`(`r-`로 시작하는 kebab), `--text`(한 줄), `--source`(`owner.md`·`persona`·`soul`·`RULES §n`·`new`)로 규칙을 추가합니다. 같은 id가 있으면 거부합니다.
+- `add`: `--inbound-id`·`--rule`·`--miss`(한 줄)로 오너 발화 하나의 규칙 위반을 기록합니다. 없는 규칙·중복 inbound·피어봇 발화·비밀 모양은 거부하고, 기록에는 날짜·스레드·인용(200자)이 함께 남습니다.
+- `validate`: 두 파일의 머리글·열 수·id 형식·중복·날짜·없는 규칙·비밀 모양을 검사합니다. 파일이 없으면 빈 장부로 보고 정상입니다.
+- `report`: 최근 `--days`(기본 14)일 기록을 규칙별로 세어 `--min`(기본 1) 이상만 보여 줍니다. `--json`이면 한 줄 JSON으로 냅니다.
 
 `jabbu-pocket doctor`는 `routines`가 설정돼 있을 때 두 가지를 경고합니다.
 
