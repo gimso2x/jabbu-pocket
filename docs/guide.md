@@ -30,7 +30,7 @@
 | 현황판 | 루프백 전용 읽기 전용 웹 현황판. 인박스·턴 보드(대화·생성 중 글·트레이스)·TASK 흐름 고리·모니터·승인 대기·알림·시스템 | [현황판](#현황판) |
 | 신뢰성 | 재시작 뒤 대화 유지·답 복구. 놓친 메시지 백필. 멈춘 대기 메시지 재시도. 건강 게이트와 자가 보고. drain 재시작과 재시작 알림. 재시작 없는 설정 반영. 프롬프트 캐시 미스·식은 캐시 알림 | [운영](#운영) |
 | 아침 브리핑 | `jabbu-pocket brief`와 정기 발송(`morningBrief`)으로 밤사이 레인·TASK·카드 결과, 지금 오너가 정할 일, 열린 게이트를 모델 턴 없이 요약 | [아침 브리핑](#아침-브리핑) |
-| 내장 정기 루틴 | 관찰지 증류·자체회고·기억 교정 세 루틴을 cron으로 등록(opt-in). `routine` 명령으로 목록·수동 실행·단계 실행·교정 장부 관리. `ownerDistill`은 수집기·검사·스냅샷까지 내장, 나머지 둘은 PR 3~4 | [내장 정기 루틴](#내장-정기-루틴) |
+| 내장 정기 루틴 | 관찰지 증류·자체회고·기억 교정 세 루틴을 cron으로 등록(opt-in). `routine` 명령으로 목록·수동 실행·단계 실행·교정 장부 관리. `ownerDistill`은 수집기·검사·스냅샷까지 내장, `selfRetro`까지 수집기·검사 내장, `memoryAudit`은 PR 4 | [내장 정기 루틴](#내장-정기-루틴) |
 | 백업 | 매일 DB 사본 + 세션·설정 번들. 성공 도장. 보존 | [백업](#백업) |
 | 학습 | `!distill`로 스킬 제안(근거·검증 짝 채택 게이트) → 승인 설치 → 개정 롤백 | [스킬 리뷰](#스킬-리뷰) |
 | 보안 | 오너 게이트, 두 겹 비밀 마스킹, 자식 환경 정리, 업로드 차단 목록 | [보안 메모](#보안-메모) |
@@ -183,7 +183,7 @@ Discord를 쓰지 않으면 이 절을 건너뜁니다. 나중에 채널을 끊�
 | `turnTimeouts` | 아니요 | 첫 응답 대기 타임아웃 분리(A-1). `{"firstEventSeconds": 60, "monitorFirstEventAbortSeconds": 180}`처럼 초 단위이고 키가 없으면 기본값(각각 60초·180초)입니다. `firstEventSeconds`(10~600)는 턴 시작 뒤 첫 모델·도구 출력(`message_update`, 도구 실행 이벤트, 어시스턴트 `message_end`) 전까지의 침묵 한도로, 이 안에 `stall_alert`이 처음 울립니다(시작 프레임 `agent_start`·`turn_start`·`message_start`는 침묵 시계를 되감지 않음). `monitorFirstEventAbortSeconds`(30~1200)는 모니터 턴이 아무 출력 없이 이 시간을 넘기면 거는 조기 중단 한도입니다(기존 20분 누적 침묵 중단보다 먼저, 세션을 검증(probe)한 뒤 중단). `!status`의 stall 표시와 `stall_alert`·`stall_escalated` 로그에 국면(`first_event`/`stream`)도 나옵니다. `reload`로 바로 반영 |
 | `quotaGate` | 아니요 | 프로바이더별 쿼터 게이트. `{"holdPct": 95, "pollMinutes": 5, "providers": ["anthropic", "zai"], "mode": "hold"}`(모두 선택). `holdPct`는 1~100(기본 95), `pollMinutes`는 1~60(기본 5), `mode`는 `"hold"`(기본) 또는 `"warn"`(경보·스냅샷 기록 전용, 차단 안 함)입니다. `omp usage --json`을 주기적으로 조회해 기준치 이상인 프로바이더의 **새 작업 레인·`[TASK]` 시작만** 보류하고, 다른 프로바이더·기존 세션 재개·`force: true`는 통과합니다. 사용량이 내려가거나 초기화 시각이 지나면 자동 해제됩니다(실패 시 fail-open, `resetsAt`이 없으면 최대 5시간). `jabbu-pocket quota lift [provider]`로 수동 해제도 됩니다. 대화 턴이 공급자 한도 오류(`429` 등)로 실패해도 그 프로바이더 대기열을 보류하고, `omp usage --json`으로 실제 여유 회복이 확인되면 자동 재개합니다. `!model`로 다른 프로바이더 모델로 바꾸거나 `quota lift`를 써도 즉시 풀립니다. 사용률이 `holdPct` 아래여도 창 평균 속도로 초기화 전에 바닥날 한도는 창마다 한 번 알림 대상에 알립니다(`mode: "warn"`이면 막지 않고 알림만 받음). 같은 조회의 `disabledCredentials`(OAuth 자격증명 비활성)도 프로바이더당 한 번 알립니다. `reload`로 바로 반영 |
 | `morningBrief` | 아니요 | 정기 아침 브리핑(`{"cron": "0 9 * * *", "since": "24h", "channel": "<Discord 채널 id>"}`). 셋 다 선택이며 블록을 두면 켜집니다. 설정 시간대(`timezone`)의 cron 시각마다 [아침 브리핑](#아침-브리핑)과 같은 내용을 모델 턴 없이 `channel`로(없으면 `channels.discord.alertChannelId`, 그것도 없으면 오너 홈 대화로) 보냅니다. 끝난(done·cancelled) TASK에 남은 반영 상태는 결정 칸에 넣지 않습니다. `since`는 훑을 기간입니다(`30m`·`12h`·`2d`, 기본 `24h`). 재시작 없이 reload로 켜고 끄고 바꿉니다. |
-| `routines` | 아니요 | 내장 정기 루틴(관찰지 증류·자체회고·기억 교정)입니다. 기본은 꺼짐(opt-in)이고 `{"ownerDistill"?: {…}, "selfRetro"?: {…}, "memoryAudit"?: {…}}` 세 하위 블록만 받습니다. 블록을 두면 그 루틴이 켜집니다. 기본 cron은 `ownerDistill`이 `15 23 * * *`, `selfRetro`가 `30 23 * * *`, `memoryAudit`이 `0 5 * * 0`(설정 시간대)입니다. 공통 키는 `enabled`·`cron`·`channel`·`copyChannel`·`model`·`thinking`이고, 루틴별 키는 `ownerDistill`의 `hours`·`maxBytes`·`maxDecisions`, `selfRetro`의 `repos`, `memoryAudit`의 `limit`·`keepSnapshots`입니다. 재시작 없이 `reload`로 반영합니다. [내장 정기 루틴](#내장-정기-루틴) 참고 |
+| `routines` | 아니요 | 내장 정기 루틴(관찰지 증류·자체회고·기억 교정)입니다. 기본은 꺼짐(opt-in)이고 `{"ownerDistill"?: {…}, "selfRetro"?: {…}, "memoryAudit"?: {…}}` 세 하위 블록만 받습니다. 블록을 두면 그 루틴이 켜집니다. 기본 cron은 `ownerDistill`이 `15 23 * * *`, `selfRetro`가 `30 23 * * *`, `memoryAudit`이 `0 5 * * 0`(설정 시간대)입니다. 공통 키는 `enabled`·`cron`·`channel`·`copyChannel`·`model`·`thinking`이고, 루틴별 키는 `ownerDistill`의 `hours`·`maxBytes`·`maxDecisions`, `selfRetro`의 `hours`·`repos`, `memoryAudit`의 `limit`·`keepSnapshots`입니다. 재시작 없이 `reload`로 반영합니다. [내장 정기 루틴](#내장-정기-루틴) 참고 |
 | `council` | 아니요 | `!council` 협의 설정. `{"models": ["anthropic/claude-sonnet-5", "openai/gpt-5"], "synthModel": "openai/gpt-5", "critiqueRounds": 1, "timeoutSec": 600}`. `models`는 필수이며 omp 모델 id 2~4개(중복 불가), `fallbacks`는 `{"참여 모델": "대체 모델"}`입니다. 그 모델의 독립 답변이 실패(한도 소진·시간 초과 등)하면 대체 모델로 한 번 다시 묻습니다(키는 `models` 안, 값은 `models` 밖). `synthModel`은 종합 모델(기본 `models[0]`, 그 모델이 실패해 대체됐으면 대체 모델), `critiqueRounds`는 `0`(비판 생략) 또는 `1`(기본), `timeoutSec`은 모델 호출 하나당 제한 10~3600초(기본 600)입니다. `reload`로 바로 반영 |
 | `wikiNotes` | 아니요 | 위키 세션 노트 통합 `{"client": "<위키 클라이언트 루트>", "agentDir": "<omp agent dir>", "repos": ["/절대경로/저장소", …]}`. `client`는 `integrations/omp/omp-wiki-session-note.py`를 담은 위키 클라이언트 루트, `agentDir`(생략하면 `~/.omp/agent`)는 `wiki-outbox/`에서 노트를 가져가는 위치입니다. `repos`가 있으면 그 저장소(같은 git 공통 디렉터리라 워크트리 포함) 작업의 노트만, 없거나 비면 모든 저장소의 노트를 씁니다. 노트는 [TASK]가 `done`이 될 때, 작업 레인이 반영할 때, 대화 턴을 마칠 때 세 가지입니다. 대화 턴 노트는 대화 턴(레인·[TASK] 스레드 제외) 중 커밋한 턴과, 커밋이 없어도 정상 완료돼 답 본문(` ```card ` 펜스 제외)이 300자 이상인 턴(실패·중단 턴은 커밋이 있을 때만)을 채널 스레드·스레드 없는 채널·DM마다 하루치씩 모아 그날이 지난 뒤 첫 정리(약 1분 간격) 때 한 장으로 씁니다. 노트에는 턴마다 요청(최대 1,000자)과 답 본문(최대 6,000자, 넘으면 끝에 `…(잘림)`)을 비밀값을 가린 뒤 줄바꿈 그대로 넣고, 그 `#`·`##` 헤딩은 `###`로 낮춥니다(노트에 `## ` 헤딩 없음, 출처는 `### 출처`). 본문이 UTF-8 20,480바이트를 넘으면 턴 경계에서 `-2`, `-3` 후속 노트로 나눕니다. 태그는 `jabbu`·`session-log`·`turns`, project는 그날 첫 커밋 저장소 기준입니다(커밋이 없으면 기본값). 대화 턴의 커밋은 턴 앞뒤 `repos`(비면 `taskAutoLand.repos`) 저장소의 HEAD만 읽어 알아내므로 그 밖 저장소의 대화 커밋은 노트에 들어가지 않습니다. `"turns": false`면 대화 턴 노트만 끕니다(새 행을 모으지 않고 모아 둔 행도 쓰지 않으며 [TASK]·레인 노트는 씀). 노트는 `<agentDir>/wiki-outbox/<sourceId>.json`에 쓰고 `client`의 `integrations/omp/omp-wiki-session-note.py --sweep`을 분리 실행해 가져가게 합니다. [TASK]는 `done`이 되는 모든 경로에서 노트가 됩니다(코어의 반영, `tasks close --as done` 뒤 `tasks_sync`, 데몬이 꺼진 사이 닫힌 최근 3일치는 다음 기동 때). worktree·브랜치가 반영으로 지워지므로 내용(목표·수락기준별 결과·커밋·반영 결과)은 반영 시작 때 초안으로 DB(`wiki_notes`)에 모아 두고, 대화 턴 노트는 `wiki_turn_notes` 장부에 모읍니다. `cancelled`·`merged-not-pushed`·`discarded`와 모니터 턴은 보내지 않고, 쓰기·sweep 실행 실패는 `wiki_note_failed` 경고만 남깁니다. jabbu가 띄우는 [TASK] 워커는 `OMP_WIKI_NOTE_DISABLE=1`로 세션 노트를 끕니다(일반 `jabbu_dispatch` 실행은 그대로). `reload`로 바로 반영 |
 | `hostTools` | 아니요 | `{"extraForbiddenPaths": ["~/my-private", "/srv/keys"]}`. `discord_send_file`이 기본 금지 목록에 더해 올리지 않을 경로입니다(`~/…` 또는 절대경로, 문자열 배열). `reload`로 바로 반영. [보안 메모](#보안-메모) 참고 |
@@ -1984,7 +1984,7 @@ jabbu-pocket brief [--since <기간, 예: 12h>] [--json]
 ```
 
 - `ownerDistill`(관찰지 증류): 오너 발화·전달 기록을 관찰지(`owner.md`)와 교정 장부로 증류합니다. `hours`(훑을 기간)·`maxBytes`·`maxDecisions`(한 번에 쓰는 양)를 받습니다.
-- `selfRetro`(자체회고): 로그·장부·세션 비용·실험 결과를 모아 회고를 씁니다. `repos`로 대상 저장소를 좁힙니다(없으면 전체).
+- `selfRetro`(자체회고): 로그·장부·세션 비용·실험 결과를 모아 회고를 씁니다. `hours`(훑을 기간, 기본 24)와 `repos`(대상 저장소, 없으면 `저장소 미설정` 한 줄)를 받습니다.
 - `memoryAudit`(기억 교정): Mnemopi 기억의 잡음과 미검증 claim을 감사해 교정합니다. `limit`(한 번에 볼 항목 수)·`keepSnapshots`(남길 스냅샷 수)를 받습니다.
 
 세 블록 모두 `enabled`·`cron`·`channel`·`copyChannel`·`model`·`thinking`을 공통으로 받습니다. 기본 cron은 `ownerDistill` `15 23 * * *`, `selfRetro` `30 23 * * *`, `memoryAudit` `0 5 * * 0`이고 설정 시간대(`timezone`)를 따릅니다. 값을 바꾸면 재시작 없이 `reload`로 반영됩니다.
@@ -1996,6 +1996,8 @@ jabbu-pocket routine collect ownerDistill --hours 6
 jabbu-pocket routine collect ownerDistill --after-id 12345
 jabbu-pocket routine snapshot ownerDistill
 jabbu-pocket routine check ownerDistill --max-bytes 12288 --max-decisions 12
+jabbu-pocket routine collect selfRetro --hours 24
+jabbu-pocket routine check selfRetro
 jabbu-pocket routine verify ownerDistill
 jabbu-pocket routine corrections validate
 jabbu-pocket routine corrections report --days 14 --min 1 --json
@@ -2007,11 +2009,13 @@ jabbu-pocket routine corrections report --days 14 --min 1 --json
   - 오너 발화는 2000자, 전체는 24KiB에서 자르고, 잘렸으면 마지막 inbound id를 알려 주므로 `--after-id <그 id>`로 이어서 받습니다.
   - 비밀 모양(토큰·키)은 마스킹하고, 시각은 설정 시간대의 `MM-DD HH:MM`으로 적습니다.
   - 훑을 기간은 `--hours`(기본 24)로 덮어씁니다. `jabbu.db`가 없으면 그 이유를 stderr에 쓰고 1로 끝납니다.
+  - `selfRetro`는 로그·장부·세션 비용·교정 재발·실험과 `repos`의 git 기록(커밋·Revert/hotfix)을 한 장으로 모읍니다. 전체는 24KiB에서 자르고, `--json`은 `{ok, hours, truncated, text, alerts}` 한 줄을 냅니다.
 - `snapshot <이름>`: `owner.md`를 `owner-history/YYYY-MM-DD.md`로 하루 한 장 남깁니다. 같은 날 파일이 이미 있으면 덮어쓰지 않고 그대로 둡니다. `owner.md`가 없으면 실패입니다.
 - `check <이름>`: `owner.md`의 다섯 절(선호·말투, 지금 관심사, 결정 기록, 피할 것, 관찰 갱신 기록) 존재와 순서, 항목 날짜 `(MM-DD)` 형식, 12KB 크기, 결정 기록 개수(`--max-decisions`, 기본 12), `지금 관심사` 14일 경과, 그날 스냅샷 대비 결정 사실 유실을 본 뒤 교정 장부 형식까지 검사합니다.
   - 통과하면 `OWNER_OK` 한 줄, 문제가 있으면 문제마다 `OWNER_PROBLEM <코드>` 한 줄과 장부 문제 `LEDGER_PROBLEM <사유>` 줄을 냅니다. 크기 상한은 `--max-bytes`(기본 12288)로 덮어씁니다.
-- `verify <이름>`: `ownerDistill`의 verify 단계는 아직 없습니다. 그 역할은 `check`와 `corrections validate`가 나눠 맡습니다.
-- `selfRetro`·`memoryAudit`은 수집기·검사기가 아직 내장되지 않았습니다(PR 3~4). `list`에서 `implemented=no`로 나오고, 단계 명령은 미내장 안내를 내고 1로 끝납니다.
+  - `selfRetro`는 `reflections/<날짜>.md`의 존재·비어 있지 않음·비밀 모양 없음과 `candidates.jsonl` 줄마다 JSON 1건인지·비밀 없음을 봅니다. 통과는 `SELF_OK` 한 줄, 문제는 `SELF_PROBLEM <코드>` 줄입니다.
+- `verify <이름>`: `ownerDistill`·`selfRetro`의 verify 단계는 아직 없습니다. 그 역할은 `check`(와 관찰지 증류에서는 `corrections validate`)가 맡습니다.
+- `memoryAudit`은 수집기·검사기가 아직 내장되지 않았습니다(PR 4). `list`에서 `implemented=no`로 나오고, 단계 명령은 미내장 안내를 내고 1로 끝납니다.
 
 `routine corrections`는 `corrections/`의 규칙 표 `rules.tsv`(`id`·`text`·`source` 세 열)와 기록 `ledger.jsonl`(한 줄 한 JSON)을 다룹니다.
 
