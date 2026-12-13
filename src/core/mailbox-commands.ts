@@ -4,15 +4,15 @@ import type { InboundRow } from "../store/db-rows";
 import { compactCommand } from "./mailbox-compaction-barrier";
 import { handoffCommand } from "./mailbox-handoff";
 import { pickOption } from "./mailbox-helpers";
+import { restartCommand } from "./mailbox-restart";
 import { UNCERTAIN_REASON_TEXT } from "./mailbox-sending";
 import { clearPresetFailure, clearSessionCreateBudget } from "./mailbox-session-guard";
 import { fastCommand, usageResetCommand } from "./mailbox-settings";
 import { MAX_LISTED, type MailboxHost, minutes, preview } from "./mailbox-types";
-import { platformOfThreadRef } from "./normalize";
-import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
+import { presetCommand } from "./presets";
 import { pickResumeSession, recordResumeSnapshot } from "./resume-pick";
 import { listSavedSessions } from "./sessions";
-import { COMMAND_TEXT, type ParsedCommand, parseCommand, RESTART_DRAINING_TEXT, RESTART_REFUSED_TEXT } from "./types";
+import { COMMAND_TEXT, type ParsedCommand, parseCommand } from "./types";
 
 /** Answer text of a command; throws when omp refuses it (the caller turns that into a `[turn failed]` notice). */
 export async function commandReply(
@@ -35,6 +35,9 @@ export async function commandReply(
 			return (await host.deps.councilProvider?.(host.deps.originKey, threadRef, arg)) ?? "협의가 연결되지 않았습니다";
 		case "repair":
 			return (await host.deps.repairProvider?.(host.deps.originKey, threadRef, arg, opRef)) ?? "진단 미연결";
+		case "preset":
+			if (arg !== "" && host.turn()) return busyText;
+			return await presetCommand(host, arg);
 		case "queue":
 			return await queueCommand(host, arg, opRef);
 		case "followup":
@@ -66,15 +69,6 @@ export async function commandReply(
 		case "restart":
 			return await restartCommand(host, threadRef);
 	}
-}
-
-/** `!restart`: refuses monitor/draining origins; otherwise launches detached apply via daemon provider. */
-export async function restartCommand(host: MailboxHost, threadRef: string): Promise<string> {
-	if (host.deps.isDraining?.()) return RESTART_DRAINING_TEXT;
-	const platform = platformOfThreadRef(threadRef);
-	if (host.deps.originKey.startsWith(MONITOR_ORIGIN_PREFIX) || platform === undefined) return RESTART_REFUSED_TEXT;
-	if (host.deps.restartProvider === undefined) return "재시작이 연결되지 않았습니다";
-	return await host.deps.restartProvider(host.deps.originKey, threadRef);
 }
 
 export async function modelCommand(host: MailboxHost, arg: string, threadRef: string): Promise<string> {

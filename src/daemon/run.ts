@@ -4,6 +4,8 @@ import type { ChannelBinding } from "../channel/adapter";
 import { errorCause } from "../channel/error-fields";
 import { errorFields } from "../channel/text";
 import { type JabbuConfig, readDiscordToken } from "../config";
+import { splitModel } from "../core/model-id";
+import { resolveOriginPreset } from "../core/presets";
 import { crashHook } from "../crash";
 import { DiscordBinding } from "../discord/binding";
 import { DiscordChannel } from "../discord/channel";
@@ -35,12 +37,7 @@ import { getRuntime } from "./runtime";
 import { createShutdown, stopBounded } from "./shutdown";
 import { startWatchdog, watchdogStallMs } from "./watchdog";
 
-/** `provider/model` in config.json becomes the two RpcClient options. */
-export function splitModel(model: string | undefined): { provider?: string; model?: string } {
-	if (model === undefined) return {};
-	const slash = model.indexOf("/");
-	return slash === -1 ? { model } : { provider: model.slice(0, slash), model: model.slice(slash + 1) };
-}
+export { splitModel };
 
 /**
  * `env` and `baseEnv` of every bot RPC child (chat, lane, monitor and [TASK] worker turns share it). With `ompProfile`
@@ -244,6 +241,7 @@ export async function runDaemon(
 			rotationContextFor: (origin) => daemon.rotationContextFor(origin),
 			botRpcEnv: withHostMark(botRpcEnv, config.homeDir),
 			taskDriver: (origin, sessionDir, rpcEnv) => daemon.taskDriver(origin, sessionDir, rpcEnv),
+			presetFor: (origin) => resolveOriginPreset(daemon.store, daemonOptions.config.presets, origin),
 		}),
 	};
 	const daemon = new Daemon(daemonOptions);

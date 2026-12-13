@@ -1,3 +1,4 @@
+import { resolveOriginPreset } from "../core/presets";
 import { buildDispatchTool } from "../dispatch/tool";
 import type { DispatchApprove, HostToolDef } from "../safety/host-tools";
 import type { HerdrPromptInput } from "../store/db-rows";
@@ -8,6 +9,12 @@ import { taskMailboxPort } from "./daemon-task-resume";
 /** The dispatch tool builder of `originKey` with the config as it is now (live getters read the last reload). */
 export function dispatchToolOf(ctx: DaemonContext, originKey: string): (approve: DispatchApprove) => HostToolDef {
 	const { config } = ctx.options;
+	const presetOf = () =>
+		ctx.options.config.presets === undefined || ctx.store === undefined
+			? undefined
+			: resolveOriginPreset(ctx.store, ctx.options.config.presets, originKey)?.preset;
+	const ompProfile = presetOf()?.ompProfile ?? config.ompProfile;
+	const ompConfigOverlay = presetOf()?.ompConfigOverlay ?? config.ompConfigOverlay;
 	return (approve) =>
 		buildDispatchTool({
 			originKey,
@@ -17,14 +24,14 @@ export function dispatchToolOf(ctx: DaemonContext, originKey: string): (approve:
 			ompExecutable: config.ompExecutable,
 			approve,
 			...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
-			...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
-			...(config.ompConfigOverlay === undefined ? {} : { ompConfigOverlay: config.ompConfigOverlay }),
+			...(ompProfile === undefined ? {} : { ompProfile }),
+			...(ompConfigOverlay === undefined ? {} : { ompConfigOverlay }),
 			dispatchPool: () => ctx.options.config.dispatchPool,
 			dispatchHosts: () => ctx.options.config.dispatchHosts,
 			laneLand: () => ctx.options.config.lanes?.land,
 			...(config.workerOmpArgs === undefined ? {} : { workerOmpArgs: config.workerOmpArgs }),
 			// A live setting like the lane manager's: each new [TASK] reads the config the last reload left.
-			laneModels: () => ctx.options.config.lanes?.models,
+			laneModels: () => presetOf()?.laneModels ?? ctx.options.config.lanes?.models,
 			workerAgy: () => ctx.options.config.workerAgy,
 			...(config.herdrBoard === undefined ? {} : { herdrBoard: config.herdrBoard }),
 			...(config.herdr === undefined ? {} : { herdr: config.herdr }),
@@ -42,7 +49,7 @@ export function dispatchToolOf(ctx: DaemonContext, originKey: string): (approve:
 							now: () => ctx.clock.now(),
 							timezone: config.timezone,
 							...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
-							...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
+							...(ompProfile === undefined ? {} : { ompProfile }),
 							idStart: () => ctx.options.config.idStart, // live: each new [TASK] reads it
 							...(config.recordsRepo === undefined ? {} : { recordsRepo: config.recordsRepo }),
 							...(ctx.options.statfs === undefined

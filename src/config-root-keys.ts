@@ -30,6 +30,7 @@ export const ROOT_KEYS = new Set([
 	"morningBrief",
 	"council",
 	"routines",
+	"presets",
 	"herdr",
 	"workerOmpArgs",
 	"workerAgy",

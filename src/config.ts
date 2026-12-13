@@ -28,6 +28,7 @@ import {
 import { assertNoDuplicateKeys } from "./config-json";
 import { parseLaneForumId } from "./config-lane-forum";
 import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief";
+import { type PresetConfig, presetsOf } from "./config-presets";
 import { costCapOf, type QuotaGateConfig, quotaGateOf, type TurnTimeoutsConfig, turnTimeoutsOf } from "./config-quota";
 import { SLACK_KEYS } from "./config-removed-keys";
 import { ROOT_KEYS } from "./config-root-keys";
@@ -123,7 +124,6 @@ export function peerSilenceMinutes(config: Pick<JabbuConfig, "peerSilenceAlert">
 function slackRemoved(configPath: string, field: string): never {
 	throw new ConfigError("config_invalid", configPath, `field=${field} (Slack 채널은 제거됨: discord만)`);
 }
-
 /**
  * `apply.codeRollback`: `push` commits head.last-good on main and pushes it (the owner's repository); `detach` checks it
  * out detached; `off` reverts nothing and only names the revert command.
@@ -136,9 +136,7 @@ const DEFAULT_CODE_ROLLBACK: CodeRollbackMode = "detach";
 export function codeRollbackMode(config: Pick<JabbuConfig, "apply"> | undefined): CodeRollbackMode {
 	return config?.apply?.codeRollback ?? DEFAULT_CODE_ROLLBACK;
 }
-
 export type { AgyAccountsConfig, WorkerAgyConfig };
-
 export interface JabbuConfig {
 	schemaVersion: 1;
 	homeDir: string;
@@ -244,6 +242,8 @@ export interface JabbuConfig {
 	 * (`jabbu_work_start` `model`); a tier left out cannot be picked. `land`: how each repository's lanes land.
 	 */
 	lanes?: { models?: LaneModelTiers; land?: Record<string, LaneLandRepoConfig> };
+	/** Named conversation presets (`config.json` `presets`): a chat origin picks one with `!preset`/`jabbu_set_preset`, a thread inherits its channel's. */
+	presets?: Record<string, PresetConfig>;
 	/** Post "재시작 중" / "다시 연결됨" / "재시작 취소" notices to recently active conversations; default true. */
 	restartNotice?: boolean;
 	/** Prepend channel-scoped recall of earlier conversation rows to a turn prompt that points at the past. Default true. */
@@ -730,6 +730,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 
 	const dispatchPool = dispatchPoolOf(configPath, root.dispatchPool);
 	const dispatchHosts = dispatchHostsOf(configPath, root.dispatchHosts, warnings);
+	const presets = presetsOf(configPath, home, root.presets, { overlayProblem, ...options, dispatchHosts });
 	checkLaneLandRemotes(configPath, keptLanes.land as Record<string, LaneLandRepoConfig> | undefined, dispatchHosts);
 	if (root.recordsRepo !== undefined && !isRecordsPath(root.recordsRepo)) invalid(configPath, "recordsRepo");
 	const workerOmpArgs = optionalArgList(configPath, root, "workerOmpArgs");
@@ -1035,6 +1036,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	if (herdr !== undefined) config.herdr = herdr;
 	if (dispatchPool !== undefined) config.dispatchPool = dispatchPool;
 	if (dispatchHosts !== undefined) config.dispatchHosts = dispatchHosts;
+	if (presets !== undefined) config.presets = presets;
 	if (workerOmpArgs !== undefined) config.workerOmpArgs = workerOmpArgs;
 	if (workerAgy !== undefined) config.workerAgy = workerAgy;
 	if (root.recordsRepo !== undefined) config.recordsRepo = root.recordsRepo as string;

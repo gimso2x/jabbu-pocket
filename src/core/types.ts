@@ -14,7 +14,6 @@ export interface InboundRecord {
 
 /** `platformMessageId` prefix of a resume row (`cut-<original id>`); a turn of such a row is never resumed again. */
 export const CONTINUE_ID_PREFIX = "cut-";
-
 export type CommandKind =
 	| "new"
 	| "status"
@@ -31,6 +30,7 @@ export type CommandKind =
 	| "distill"
 	| "council"
 	| "repair"
+	| "preset"
 	| "stop"
 	| "restart";
 
@@ -51,6 +51,7 @@ export const COMMAND_TEXT: Record<CommandKind, string> = {
 	distill: "/distill-jabbu",
 	council: "/council-jabbu",
 	repair: "/repair-jabbu",
+	preset: "/preset-jabbu",
 	stop: "/stop-jabbu",
 	restart: "/restart-jabbu",
 };
@@ -72,9 +73,8 @@ export const HOME_COMMAND = "!home";
 export const isHomeCommand = (text: string): boolean => text.trim() === HOME_COMMAND;
 
 /** Kinds that take an argument after the command word; the others only count when they are the whole message. */
-export const TAKES_ARG: ReadonlySet<CommandKind> = new Set(
-	"model thinking fast compact handoff resume queue followup usage-reset council repair".split(" ") as CommandKind[],
-);
+const ARG_WORDS = "model thinking fast compact handoff resume queue followup usage-reset council repair preset";
+export const TAKES_ARG: ReadonlySet<CommandKind> = new Set(ARG_WORDS.split(" ") as CommandKind[]);
 
 export interface ParsedCommand {
 	kind: CommandKind;

@@ -2,6 +2,7 @@ import type { JabbuConfig } from "../config";
 import type { DriverFactory } from "../core/mailbox";
 import { sessionDirFor } from "../core/origin";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
+import { presetOmpModel, type ResolvedPreset, withPresetConfig } from "../core/presets";
 import type { OmpSessionDriver } from "../omp/driver";
 import { spawnSystemPrompt } from "../safety/prompt";
 import type { Store } from "../store/db";
@@ -14,10 +15,28 @@ export { withUnattendedEnv };
 export const isUnattendedOrigin = (origin: string): boolean =>
 	isTaskOrigin(origin) || isLaneOrigin(origin) || origin.startsWith(MONITOR_ORIGIN_PREFIX);
 
+/**
+ * The settings a child of `origin` starts under: the origin's preset laid over config when one is in force (`!preset`,
+ * the channel's for a thread), the config and its boot model otherwise. `createBotDriverFactory` reads it per child; a
+ * test drives it without starting omp.
+ */
+export function childSettingsOf(
+	deps: BotDriverFactoryDeps,
+	origin: string,
+): { config: JabbuConfig; preset?: ResolvedPreset; ompModel: { provider?: string; model?: string } } {
+	const preset = deps.presetFor?.(origin);
+	if (preset === undefined) return { config: deps.getConfig(), ompModel: deps.ompModel };
+	return {
+		config: withPresetConfig(deps.getConfig(), preset.preset),
+		preset,
+		ompModel: presetOmpModel(preset.preset, deps.ompModel),
+	};
+}
+
 /** Builds the per-origin driver factory delegated to the active `AgentRuntime`. */
 export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactory {
 	return (origin: string, sessionDir: string): OmpSessionDriver => {
-		const config = deps.getConfig();
+		const { config, preset, ompModel } = childSettingsOf(deps, origin);
 		const unattended = isUnattendedOrigin(origin);
 		if (isTaskOrigin(origin))
 			return deps.taskDriver(origin, sessionDir, withUnattendedEnv(deps.botRpcEnv(config.ompProfile), true));
@@ -43,7 +62,7 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 			});
 		const systemPrompt = renderSystemPrompt(hasHostTools);
 		return runtime.createDriver({
-			deps,
+			deps: preset === undefined ? deps : { ...deps, ompModel },
 			config,
 			origin,
 			sessionDir,

@@ -142,12 +142,12 @@ export function optionalArgList(
 export const MODEL_ID = /^[^/\s\p{Cc}]+\/[^\s\p{Cc}]+$/u;
 
 /** `lanes.models`: each tier one of `LANE_MODEL_TIERS`, each model `provider/id`. */
-export function checkLaneModels(configPath: string, value: unknown): void {
+export function checkLaneModels(configPath: string, value: unknown, field: string = "lanes.models"): void {
 	const models = asRecord(value);
-	if (models === undefined) invalid(configPath, "lanes.models");
+	if (models === undefined) invalid(configPath, field);
 	for (const [tier, model] of Object.entries(models)) {
-		if (!(LANE_MODEL_TIERS as readonly string[]).includes(tier)) invalid(configPath, `lanes.models.${tier}`);
-		if (typeof model !== "string" || !MODEL_ID.test(model)) invalid(configPath, `lanes.models.${tier}`);
+		if (!(LANE_MODEL_TIERS as readonly string[]).includes(tier)) invalid(configPath, `${field}.${tier}`);
+		if (typeof model !== "string" || !MODEL_ID.test(model)) invalid(configPath, `${field}.${tier}`);
 	}
 }
 
@@ -157,9 +157,13 @@ export function checkLaneModels(configPath: string, value: unknown): void {
  * model through as-is.
  */
 const BARE_MODEL_ID = /^[^/\s\p{Cc}]+$/u;
-export function checkTopModel(configPath: string, model: string | undefined): string | undefined {
+export function checkTopModel(
+	configPath: string,
+	model: string | undefined,
+	field: string = "model",
+): string | undefined {
 	if (model === undefined) return undefined;
-	if (!MODEL_ID.test(model) && !BARE_MODEL_ID.test(model)) invalid(configPath, "model");
+	if (!MODEL_ID.test(model) && !BARE_MODEL_ID.test(model)) invalid(configPath, field);
 	return model;
 }
 
