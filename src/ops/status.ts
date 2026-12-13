@@ -106,12 +106,9 @@ function ledgerFrom(counts: Partial<Record<DeliveryState, number>>): StatusRepor
 
 export type LiveOrigin = Pick<OriginStatus, "ompPid" | "busy">;
 
+/** The `frozen` field of a status report: always a live read (a caller with its own freeze state builds the field itself). */
 export function frozenField(homeDir: string): { frozen?: FreezeState } {
-	return frozenFieldOf(readFreeze(homeDir));
-}
-
-/** The status field of an already-read freeze state: a caller holding the cached probe passes it, never re-reading. */
-export function frozenFieldOf(frozen: FreezeState | undefined): { frozen?: FreezeState } {
+	const frozen = readFreeze(homeDir);
 	return frozen === undefined ? {} : { frozen };
 }
 

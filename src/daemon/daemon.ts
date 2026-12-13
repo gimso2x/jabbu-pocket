@@ -39,7 +39,7 @@ import { cachedLogHealth } from "../ops/log-health";
 import { type RestartCutEntry, writeRestartCut } from "../ops/recovery-restart-cut";
 import { tryCreateSloRecorder } from "../ops/slo-recorder";
 import { readSlo } from "../ops/slo-store";
-import { buildStatus, frozenFieldOf, type StatusReport } from "../ops/status";
+import { buildStatus, frozenField, type StatusReport } from "../ops/status";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
@@ -1061,7 +1061,7 @@ export class Daemon {
 				this.#loadedHead,
 			),
 			phase: this.#phase,
-			...frozenFieldOf(this.#frozen()),
+			...frozenField(home), // a live read: a freeze written a moment ago must show at once (the cached probe would hide it)
 			log: cachedLogHealth(home),
 			slo: readSlo(home, now, {
 				sloRows: this.#heartbeat?.slo?.readRows(now),
