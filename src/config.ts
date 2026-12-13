@@ -31,6 +31,7 @@ import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief"
 import { costCapOf, type QuotaGateConfig, quotaGateOf, type TurnTimeoutsConfig, turnTimeoutsOf } from "./config-quota";
 import { SLACK_KEYS } from "./config-removed-keys";
 import { ROOT_KEYS } from "./config-root-keys";
+import { type RoutinesConfig, routinesOf } from "./config-routines";
 import { type RuntimeConfig, runtimeOf } from "./config-runtime";
 import {
 	asRecord,
@@ -200,6 +201,7 @@ export interface JabbuConfig {
 	quotaGate?: QuotaGateConfig;
 	morningBrief?: MorningBriefConfig;
 	council?: CouncilConfig;
+	routines?: RoutinesConfig;
 	/** herdr switch: `{}` enables herdr/taskSpec and [TASK] sweep (`bin` overrides path). */
 	herdr?: { bin?: string };
 	/** Extra arguments for the local herdr worker omp (`herdr agent start … -- <args>`), e.g. `["--prewalk"]`. Not applied to `omp -p` simple dispatch nor to remote hosts (those use `dispatchHosts.<h>.ompArgs`). */
@@ -630,8 +632,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		// A Windows editor may save a byte-order mark first; JSON.parse refuses it as an unnamed token.
 		parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
 	} catch (error) {
-		// The parser names what it expected but not where; the usual culprits are named so the file can be scanned.
-		// Quoted text in its message can be file content (a token pasted into the wrong place), so it is masked.
+		// The parser names what it expected but not where; quoted text can be file content, so it is masked.
 		const reason = (error instanceof Error ? error.message : String(error)).replace(/(["'])[^"']{2,}\1/g, "…");
 		throw new ConfigError(
 			"config_invalid_json",
@@ -750,8 +751,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 			record.remoteDir.split("/").some((part) => part === "..")
 		)
 			invalid(configPath, "offsite.remoteDir");
-		// `~//x` would make scp's path absolute and `//` leave no directory: repeated slashes collapse here, and a
-		// value that is only slashes still loads (it always did) but is flagged, and the off-site run refuses it.
+		// `~//x` would make scp's path absolute and `//` leave no directory: repeated slashes are collapsed here.
 		const remoteDir = (record.remoteDir as string).replace(/\/{2,}/g, "/");
 		if (!isOffsiteDir(remoteDir)) warnings.push({ field: "offsite.remoteDir", reason: "unusable" });
 		if (record?.keep !== undefined && (!Number.isSafeInteger(record.keep) || (record.keep as number) < 1)) {
@@ -1025,6 +1025,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		quotaGate,
 		morningBrief,
 		council,
+		routines: routinesOf(configPath, root.routines),
 	}))
 		if (value !== undefined) Object.assign(config, { [key]: value });
 	if (hostTools !== undefined) config.hostTools = hostTools;

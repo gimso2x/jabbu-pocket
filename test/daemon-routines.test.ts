@@ -1,0 +1,156 @@
+import { Database } from "bun:sqlite";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { JabbuConfig } from "../src/config";
+import type { RoutineConfig, RoutinesConfig } from "../src/config-routines";
+import type { DaemonContext } from "../src/daemon/daemon-context";
+import { DaemonRoutines } from "../src/daemon/daemon-routines";
+import type { DaemonOptions } from "../src/daemon/daemon-types";
+import { createLogger } from "../src/log";
+import { FakeOmpDriver } from "../src/omp/fake-driver";
+import { redact } from "../src/redact";
+import {
+	readActiveMonitorNames,
+	routineDoctorWarnings,
+	routineManualMonitorOverlap,
+	routineOrderInverted,
+} from "../src/routines/checks";
+import { until } from "./helpers/process-wait";
+
+const MIN = 60_000;
+const SLOT = Date.parse("2026-12-02T00:00:00Z"); // 09:00 KST
+const stampPath = (): string => join(home, "routines", "selfRetro.stamp");
+let home: string, now: number, posted: string[], created: number, last: FakeOmpDriver | undefined;
+let answer: string | null, hold: boolean, frozen: object | undefined, draining: boolean;
+let config: Record<string, unknown>, routines: DaemonRoutines;
+const routine = (): RoutineConfig => ({ enabled: true, cron: "* * * * *", channel: "routines-ch" });
+const stampOf = (): string => readFileSync(stampPath(), "utf8").trim();
+const advancedTo = (ms: number): string => `ts=${new Date(ms).toISOString()}`;
+const cfg = (): RoutineConfig => (config.routines as RoutinesConfig).selfRetro as RoutineConfig;
+const tick = async (): Promise<void> => {
+	routines.maybeTick();
+	await routines.idle();
+};
+function build(): void {
+	const post = async (ch: string, text: string): Promise<boolean> => {
+		posted.push(`${ch}|${text}`);
+		return true;
+	};
+	const respond = (): string => {
+		if (answer === null) throw new Error("routine failed");
+		return answer;
+	};
+	const ctx = {
+		options: { config: config as unknown as JabbuConfig } as unknown as DaemonOptions,
+		clock: { now: () => now },
+		log: createLogger({ sink: () => {}, clock: { now: () => now }, redact }),
+		adapters: new Map([["discord", { postNotice: post }]]),
+		frozen: () => frozen,
+		router: draining ? { draining: true } : undefined,
+	} as unknown as DaemonContext;
+	routines = new DaemonRoutines(ctx, () => {
+		created += 1;
+		last = new FakeOmpDriver({ holdTurns: hold, respond });
+		return last;
+	});
+}
+/** 첫 tick으로 스탬프를 만들고, 설정을 바꾼 뒤 `deltaMs` 지난 tick이 턴 없이 스탬프만 전진시키는지 본다. */
+async function skip(mutate: () => void, deltaMs = MIN): Promise<void> {
+	await tick();
+	mutate();
+	now += deltaMs;
+	await tick();
+	expect(created).toBe(0);
+	expect(stampOf()).toBe(advancedTo(now));
+}
+beforeEach(() => {
+	home = mkdtempSync(join(tmpdir(), "jabbu-routines-"));
+	now = SLOT - MIN;
+	posted = [];
+	answer = "보고";
+	hold = false;
+	frozen = undefined;
+	draining = false;
+	created = 0;
+	last = undefined;
+	config = { homeDir: home, timezone: "Asia/Seoul", channels: {}, routines: { selfRetro: routine() } };
+	build();
+});
+afterEach(() => rmSync(home, { recursive: true, force: true }));
+test("without config.routines nothing runs; the first tick only creates the stamp", async () => {
+	delete config.routines;
+	await tick();
+	expect(existsSync(stampPath())).toBe(false);
+	expect((await routines.runNow("selfRetro")).ok).toBe(false);
+	config.routines = { selfRetro: routine() };
+	await tick();
+	expect([stampOf(), created]).toEqual([advancedTo(now), 0]);
+});
+test("runNow needs no stamp; a silent answer posts nothing; a real one posts and copies", async () => {
+	expect(await routines.runNow("selfRetro")).toEqual({ ok: true, text: "보고" });
+	expect(existsSync(stampPath())).toBe(false);
+	await tick();
+	now += MIN;
+	answer = "[SILENT]";
+	await tick();
+	cfg().copyChannel = "copy-ch";
+	now += MIN;
+	answer = "보고";
+	await tick();
+	expect(posted).toEqual(["routines-ch|보고", "routines-ch|보고", "copy-ch|보고"]);
+});
+test("frozen and draining skip without a driver and advance the stamp", async () => {
+	await skip(() => {
+		frozen = {};
+	});
+	await skip(() => {
+		frozen = undefined;
+		draining = true;
+		build();
+	});
+});
+test("a slot missed by more than two hours is skipped", async () => {
+	await skip(
+		() => {
+			cfg().cron = "0 9 * * *";
+		},
+		3 * 60 * MIN,
+	);
+});
+test("a running turn blocks a second driver; three failures give up", async () => {
+	await tick();
+	now += MIN;
+	hold = true;
+	routines.maybeTick();
+	routines.maybeTick();
+	expect([created, stampOf()]).toEqual([1, advancedTo(now)]);
+	await until(() => last?.calls.some((call) => call.startsWith("prompt:")) === true, "the held routine turn to start");
+	last?.release();
+	await routines.idle();
+	hold = false;
+	answer = null;
+	for (let i = 0; i < 2; i++) {
+		now += MIN;
+		await tick();
+	}
+	expect(stampOf()).toBe(advancedTo(SLOT));
+	now += MIN;
+	await tick();
+	expect([stampOf(), created]).toEqual([advancedTo(now), 4]);
+});
+test("config checks read the ledger and spot overlaps and inverted order", () => {
+	const db = new Database(join(home, "jabbu.db"));
+	db.exec("CREATE TABLE monitors (name TEXT, enabled INTEGER); INSERT INTO monitors VALUES ('자체 회고', 1), ('x', 0)");
+	db.close();
+	const rc: RoutinesConfig = {
+		ownerDistill: { enabled: true, cron: "0 5 * * *" },
+		selfRetro: { enabled: true, cron: "0 4 * * *" },
+	};
+	expect(readActiveMonitorNames(home)).toEqual(["자체 회고"]);
+	expect(routineManualMonitorOverlap(rc, ["자체 회고"])).toEqual([{ routine: "selfRetro", monitor: "자체 회고" }]);
+	expect(routineOrderInverted(rc)).toBe("ownerDistill");
+	const titles = routineDoctorWarnings({ homeDir: home, routines: rc }).map((w) => w.title);
+	expect(titles).toEqual(["routine_manual_monitor_overlap", "routine_order_inverted"]);
+});
