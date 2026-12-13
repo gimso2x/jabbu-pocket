@@ -1,6 +1,7 @@
 // Text rendering of the status report (the human `jabbu-pocket status` lines and a conversation's context line); the
 // report types and computation live in ./status, which never renders.
 
+import { cutCodePointSafe } from "../channel/text";
 import { isThreadOrigin } from "../core/normalize";
 import { chatOriginKey, parseChatOrigin } from "../core/origin-key";
 import type { OmpState } from "../omp/driver";
@@ -49,7 +50,7 @@ export function renderTodoLine(state: OmpState | "idle" | "unknown"): string {
 	const todos = state.todos;
 	if (todos === undefined || todos.total === 0) return "";
 	const percent = Math.round((todos.done / todos.total) * 100);
-	const current = todos.current === undefined ? "unknown" : redact(todos.current).slice(0, TODO_CURRENT_CHARS);
+	const current = todos.current === undefined ? "unknown" : cutCodePointSafe(redact(todos.current), TODO_CURRENT_CHARS);
 	return `📋 할 일 ${todos.done}/${todos.total} (${percent}%) · 현재 ${current}`;
 }
 
