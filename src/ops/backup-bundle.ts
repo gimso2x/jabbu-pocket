@@ -10,6 +10,12 @@ import { refuseSecretHardLink, secretInodes, treeBytes } from "./backup-tree";
  */
 export const BUNDLE_SOURCES = ["sessions", "config.json", "workspace", "scripts"] as const;
 /**
+ * omp's per-session temp dirs, written next to the `.jsonl` under `sessions/<origin>/<epoch>/<session>/`: attached
+ * blobs and the session's `local/` scratch space. They are reproducible droppings — most of a lived-in home's bytes —
+ * and not conversation memory, so the bundle leaves them out of both the size count and the tar.
+ */
+const SESSION_TEMP_DIRS = ["blobs", "local"];
+/**
  * Bound on the bundle's `tar -czf`: a healthy tar finishes far inside it (the bundle is capped at 512 MiB), so a
  * tar wedged on a hung filesystem or behind a lock cannot hang `jabbu backup` forever. Same bound as the
  * boot-backup worker (`BOOT_BACKUP_TIMEOUT_MS`); that path is bounded by the worker, the CLI/daily path is not.
@@ -41,6 +47,17 @@ function tarCreateSucceeded(exitCode: number | null, stderr: string): boolean {
  */
 function tarTimedOut(result: { exitCode: number | null; signalCode?: unknown }): boolean {
 	return result.exitCode === null && result.signalCode === "SIGTERM";
+}
+
+/** `relPath` (from the sessions root) of a session's temp dir: `/origin/epoch/session/(blobs|local)`, nothing deeper. */
+function sessionTempDir(relPath: string): boolean {
+	const parts = relPath.split("/");
+	return parts.length === 5 && SESSION_TEMP_DIRS.includes(parts[4] as string);
+}
+
+/** tar `--exclude` patterns for one sessions root: `<root>/<origin>/<epoch>/<session>/(blobs|local)`, a glob metacharacter in `root` escaped. */
+function sessionTempExcludes(root: string): string[] {
+	return SESSION_TEMP_DIRS.map((name) => `--exclude=${root.replace(/[\\*?[\]]/g, "\\$&")}/*/*/*/${name}`);
 }
 
 /**
@@ -107,7 +124,9 @@ export function createPendingBundle(
 			}
 			reals.set(source, here);
 			if (stat.isDirectory()) {
-				bytes += treeBytes(real, source, secrets);
+				// The session temp dirs are excluded from the count too: a tar-only `--exclude` would still trip the cap
+				// below on a home whose blobs/ outgrew it.
+				bytes += treeBytes(real, source, secrets, source === "sessions" ? sessionTempDir : undefined);
 				// tar skips sockets ("socket ignored"): a source holding only those archives no member below itself.
 				if (readdirSync(real, { withFileTypes: true }).some((entry) => !entry.isSocket())) nonEmpty.add(source);
 			} else {
@@ -131,6 +150,14 @@ export function createPendingBundle(
 				`--transform=s,^\\./${real.slice(1).replace(/[\\.[\]*^$,]/g, "\\$&")}\\(/\\|$\\),${source}\\1,S`,
 		);
 		const plain = sources.filter((source) => !linked.has(source));
+		// tar matches `--exclude` against the name it stores, not the transformed one: a plain source is
+		// `sessions/...`, a linked one `./<real path>/...`, so each sessions root gets its own anchored patterns. Only
+		// four levels are excluded (`--no-wildcards-match-slash`): a `blobs/` someone puts deeper stays in the bundle.
+		const sessionsRoots = [
+			...(plain.includes("sessions") ? ["sessions"] : []),
+			...[...linked].filter(([source]) => source === "sessions").map(([, real]) => `.${real}`),
+		];
+		const excludes = sessionsRoots.flatMap(sessionTempExcludes);
 		const create = Bun.spawnSync(
 			[
 				tarBin,
@@ -138,6 +165,7 @@ export function createPendingBundle(
 				tmp,
 				// GNU tar unquotes backslash escapes in member names given on the command line: a literal `\` in a real path must stay one.
 				"--no-unquote",
+				...(excludes.length > 0 ? ["--anchored", "--no-wildcards-match-slash", ...excludes] : []),
 				...transforms,
 				...(plain.length > 0 ? ["-C", homeDir, ...plain] : []),
 				...(linked.size > 0 ? ["-C", "/", ...[...linked.values()].map((real) => `.${real}`)] : []),
