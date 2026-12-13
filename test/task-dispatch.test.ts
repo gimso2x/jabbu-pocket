@@ -489,11 +489,11 @@ describe("jabbu_dispatch taskSpec: new task", () => {
 
 	test("a remote start whose bare prompt fits validation but tops the ssh budget with the floors is refused early (r63 fresh-owner-code F2)", async () => {
 		// A 95,000-byte brief passes `taskTextProblem` (≤100,000) but needs the owner's approval card past the
-		// 64 KiB handoff gate; the built prompt + the 2,907-byte floors then top the 100,000-byte ssh budget.
+		// 64 KiB handoff gate; the built prompt + the worker floors then top the 100,000-byte ssh budget.
 		const h = harness({ approval: "approved" });
 		const out = await call(h, { taskSpec: GOOD_SPEC, task: "x".repeat(95_000), host: "wsl" });
 		expect(out).toContain(
-			"시작 실패: task가 너무 깁니다(지시문 98889바이트 + 워커 안내 2909바이트, ssh 상한 100000바이트)",
+			"시작 실패: task가 너무 깁니다(지시문 98889바이트 + 워커 안내 2870바이트, ssh 상한 100000바이트)",
 		);
 		// Refusal happens in `startHerdrAgent`, before `herdrRemoteStart` (dispatch-start ref sweep may run ssh).
 		expect(h.herdr.some((cmd) => cmd[0] === "ssh" && cmd.some((w) => w.includes("herdr")))).toBe(false);
@@ -781,7 +781,7 @@ describe("jabbu_dispatch taskSpec: resume and read", () => {
 		// approval card — but the resume prompt + the floors top the ssh budget.
 		const out = await call(h, { taskSpec: { id: "T-20261026-01" }, task: "x".repeat(95_000) });
 		expect(out).toContain(
-			"재개 실패: task가 너무 깁니다(지시문 99235바이트 + 워커 안내 2909바이트, ssh 상한 100000바이트)",
+			"재개 실패: task가 너무 깁니다(지시문 99235바이트 + 워커 안내 2870바이트, ssh 상한 100000바이트)",
 		);
 		expect(h.herdr.some((cmd) => cmd[1] === "agent" && cmd[2] === "start")).toBe(false);
 	});
