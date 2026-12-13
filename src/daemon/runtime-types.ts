@@ -56,6 +56,8 @@ export interface CreateOriginDriverInput {
 	readonly origin: string;
 	readonly sessionDir: string;
 	readonly systemPrompt: string;
+	/** 같은 프롬프트를 호스트 도구가 없는 자식용으로 다시 렌더한다(agy 소진 폴백의 omp 자식). */
+	readonly renderSystemPrompt?: (hostTools: boolean) => string;
 	readonly unattended: boolean;
 	readonly answerDialog?: OmpDialogAnswerer;
 	readonly mcpReg?: McpServerRegistration;

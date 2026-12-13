@@ -1,7 +1,7 @@
 // Regression tests for the ops CLI, restore, portable monitors and lane verification.
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { doctorCommand } from "../src/cli/index";
@@ -157,9 +157,25 @@ describe("restore: pre-restore generations", () => {
 		expect(result.applied).toBe(true);
 	});
 
-	test("a backups path that cannot be listed (not a directory) still fails the restore", async () => {
+	test("a backups path that cannot be listed (not a directory) does not fail a finished restore", async () => {
 		const { home, source } = backupOutsideHome();
 		writeFileSync(join(home, "backups"), "not a directory");
+		// The install already replaced the ledger: a prune that cannot list `backups` is post-processing, not a failure.
+		const result = await runRestore({ homeDir: home, source, yes: true, probeDaemon: noDaemon });
+		expect(result.applied).toBe(true);
+	});
+
+	test("a backups path that is a plain file still fails a restore that must park the old ledger", async () => {
+		const { home, source } = backupOutsideHome();
+		writeFileSync(join(home, "backups"), "not a directory");
+		writeFileSync(`${join(home, "jabbu.db")}-wal`, ""); // parking the sidecars needs backups/ as a directory
 		await expect(runRestore({ homeDir: home, source, yes: true, probeDaemon: noDaemon })).rejects.toThrow(/ENOTDIR/);
+	});
+
+	test("a backups path whose stat fails for another reason still fails the restore", async () => {
+		const { home, source } = backupOutsideHome();
+		const backups = join(home, "backups");
+		symlinkSync(backups, backups); // ELOOP: not "missing" and not a plain file, so the restore still fails
+		await expect(runRestore({ homeDir: home, source, yes: true, probeDaemon: noDaemon })).rejects.toThrow(/ELOOP/);
 	});
 });
