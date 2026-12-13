@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { cachedLogHealth } from "../src/ops/log-health";
 import { seedDb } from "./helpers/backup-fixtures";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
@@ -19,6 +20,29 @@ function home(): TestHome {
 }
 
 describe("status (qa-i low)", () => {
+	test("daemon log health expires after two elapsed seconds even if wall time moves backwards", () => {
+		const { dir } = home();
+		const logs = join(dir, "logs");
+		mkdirSync(logs, { recursive: true });
+		const file = join(logs, "jabbu.log");
+		const wall = Date.now();
+		const elapsed = spyOn(performance, "now").mockReturnValue(100);
+		try {
+			setSystemTime(new Date(wall));
+			writeFileSync(file, "one");
+			expect(cachedLogHealth(dir)?.sizeBytes).toBe(3);
+			writeFileSync(file, "updated");
+			setSystemTime(new Date(wall - 3_600_000));
+			elapsed.mockReturnValue(2_099);
+			expect(cachedLogHealth(dir)?.sizeBytes).toBe(3);
+			elapsed.mockReturnValue(2_100);
+			expect(cachedLogHealth(dir)?.sizeBytes).toBe(7);
+		} finally {
+			elapsed.mockRestore();
+			setSystemTime();
+		}
+	});
+
 	test("a FIFO in the place of jabbu.db reports ledger_unreadable instead of blocking", async () => {
 		const h = home();
 		const db = join(h.dir, "jabbu.db");
