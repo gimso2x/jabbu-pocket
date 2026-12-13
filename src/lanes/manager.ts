@@ -4,35 +4,21 @@ import type { MessageRef } from "../channel/port";
 import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../channel/text";
 import { threadRefOf } from "../core/normalize";
 import { laneOriginKey } from "../core/origin-prefixes";
-import type { TaskCheck } from "../lane-meta-deps";
 import { pidAlive } from "../lock";
 import type { OmpSessionDriver, TodoPhase } from "../omp/driver";
 import { frozenMessage } from "../ops/freeze";
 import { processStartedAt, startedAtMatches } from "../proc-start";
 import { redact } from "../redact";
-import type { ApprovalOutcome } from "../safety/approval";
 import type { Store } from "../store/db";
 import type { LaneBoardPost } from "../store/lane-board";
-import type {
-	LaneChanges,
-	LaneChecksInconclusive,
-	LaneClaim,
-	LaneExternalPr,
-	LaneLand,
-	LanePr,
-	LaneQa,
-	LaneReview,
-} from "../store/lane-meta";
+import type { LaneChanges, LaneClaim, LaneExternalPr, LaneLand, LanePr } from "../store/lane-meta";
 import { isRetryableReviewFormatFailure } from "../store/lane-meta";
 import type { LaneReservation, LaneRow } from "../store/lane-rows";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
-import { type TaskChecksRun, taskChecksOf } from "../tasks/checker";
 import { oneLine, worktreePathOf } from "../tasks/docs";
-import { runWorktreeChecks } from "../tasks/evaluate";
 import { createTaskHostOps, type TaskHostOps } from "../tasks/host";
 import { repoMatchesCommonDir } from "../tasks/repo-match";
 import { applyRiskFloor } from "../tasks/risk-floor";
-import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, type SignalCheck } from "../tasks/signals";
 import { resolveWorkerTier } from "../tasks/worker-tier";
 import { skipExhaustedWorkerTier } from "../tasks/worker-tier-quota";
 import { localDay } from "../time";
@@ -50,13 +36,11 @@ import { gateLaneBrief } from "./brief-gate";
 import { computeLaneChanges } from "./changes";
 import { resolveClaimSha } from "./claim-sha";
 import { planLocations } from "./declared";
-import { noQaReceipt, noReviewerReceipt } from "./gate-receipts";
 import type { IntegrityRefusal } from "./integrity";
 import {
 	approvalCovers,
 	approvalRecord,
 	askIntegrityCard,
-	askLaneCard,
 	holdUnanswered,
 	integrityRefusalsOf,
 	ownerEventCount,
@@ -78,14 +62,13 @@ import { LandProbeCache } from "./land-outside";
 import { confirmLaneForce } from "./lane-force";
 import type { LaneTree } from "./lane-tree";
 import { laneHeadOf, makeLaneWorktree } from "./lane-worktree";
+import { ChecksHost } from "./manager-checks";
 import {
 	AUTO_LAND_OFF,
-	CHECK_DETAIL_MAX,
 	CLAIM_GRACE_MS,
 	CLOSED_LANE_REPLY,
 	DEFAULT_MAX_LANES,
 	DEFERRED_REPLY,
-	INCONCLUSIVE_RUNS_MAX,
 	LAND_ATTEMPTS_MAX,
 	LAND_ERRORS_MAX,
 	LaneCapError,
@@ -96,8 +79,8 @@ import {
 	PR_CUT_BY_RESTART,
 	PR_CUT_BY_STOP,
 	REVIEW_FILE_SUFFIXES,
-	STOPPED_REPLY,
 } from "./manager-constants";
+import { GateHost } from "./manager-gate";
 import {
 	cleanupStartLeftovers,
 	laneWorktreeDirTaken,
@@ -134,15 +117,14 @@ import { type LaneProgressOptions, tickOwnerSilence } from "./owner-silence";
 import { defaultPrTools, resolveExternalPr } from "./pr";
 import { PR_LAND_POLL_MS } from "./pr-land-steps";
 import { resetRunMeta } from "./proof-card-guard";
-import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
+import { cleanQaWorktrees, createGateSlot, type GateSlot } from "./qa";
 import { supersedeLaneReservations } from "./reservation-supersede";
-import { formatConfidence, reviewLane } from "./review";
-import { currentRuntime, primeGateChanges } from "./runtime";
+import { primeGateChanges } from "./runtime";
 import { openLanesOfRepo, type RepoMatcher } from "./same-repo";
 import { appendFollowups, checkLaneScope, parseLaneLeftovers } from "./scope";
 import { sendToLane } from "./send-fence";
 import { parseStartArgs } from "./start-args";
-import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED } from "./status";
+import { OWNER_ACCEPTED } from "./status";
 import { syncLane } from "./sync";
 import { tickLanes } from "./tick-lanes";
 import { buildLanePrompt, buildNotDonePrompt, buildRebasePrompt } from "./trigger";
@@ -214,6 +196,8 @@ export class LaneManager {
 	readonly #publisher: PublishHost;
 	readonly #lifecycle: LifecycleHost;
 	readonly #owner: OwnerHost;
+	readonly #gate: GateHost;
+	readonly #checks: ChecksHost;
 	/** The outside-landing checks' view of this manager (probes, landed patch, cleanup). */
 	readonly #outside: OutsideLandingCtx;
 	readonly #reservations: ReservationHost;
@@ -275,6 +259,30 @@ export class LaneManager {
 			requireLane: (originKey) => this.#requireLane(originKey),
 			removeWorktree: (name, input) => this.#removeLaneWorktree(name, input),
 			pause: (name, by) => this.pause(name, by),
+		});
+		this.#gate = new GateHost({
+			deps,
+			ops,
+			reviewing: this.#reviewing,
+			qaRunning: this.#qaRunning,
+			checkAborts: this.#checkAborts,
+			stopped: () => this.#stopped,
+			reviewSlot: this.#reviewSlot,
+			qaSlot: this.#qaSlot,
+			spawn: (lane, work) => this.#spawn(lane, work),
+			announce: (name) => this.#announce(name),
+			dropReviewFiles: (lane) => this.#dropReviewFiles(lane),
+		});
+		this.#checks = new ChecksHost({
+			deps,
+			ops,
+			checkSlot: () => this.#checkSlot(),
+			checkAborts: this.#checkAborts,
+			stopped: () => this.#stopped,
+			claimSuperseded: (lane) => this.#claimSuperseded(lane),
+			heldByFreeze: (name, fromTick) => this.#heldByFreeze(name, fromTick),
+			notDone: (lane, reasons) => this.#notDone(lane, reasons),
+			close: (lane, sha, held) => this.#close(lane, sha, held),
 		});
 		this.#outside = {
 			deps,
@@ -868,183 +876,14 @@ export class LaneManager {
 		return this.#heldByFreeze(lane.name, fromTick) ?? this.#notDone(lane, refusalRemedies(refusals));
 	}
 
-	/**
-	 * The last gate before `closed`: the `[check: …]` signals of the lane's acceptance run in its worktree, one at a
-	 * time — and one lane's checks at a time across all lanes (the check slot) — at the claimed commit only (HEAD must
-	 * be it, the tree clean). A failed check is not-done; a run that
-	 * cannot finish leaves the claim pending for the tick after the grace. The results are recorded per HEAD, so the
-	 * same commit is never checked twice — except a timed-out (inconclusive) one, which `#inconclusive` handles: run
-	 * again once after the grace, then the owner decides. Lanes without a worktree (older rows) or without checks close
-	 * on git alone.
-	 */
+	/** The last gate before `closed`: the lane's `[check: …]` signals in its worktree (`ChecksHost`). */
 	async #closeIfChecksPass(
 		lane: LaneRow,
 		sha: string,
 		fromTick: boolean,
 		integrityApproved: boolean,
 	): Promise<SettleOutcome> {
-		const { store, log, clock } = this.#deps;
-		const held = integrityApproved ? INTEGRITY_APPROVED : undefined;
-		const worktree = lane.meta.worktree;
-		const requests = worktree === undefined ? [] : taskChecksOf(lane.meta.acceptance ?? []);
-		if (worktree === undefined || requests.length === 0) return this.#close(lane, sha, held);
-		const reasons: string[] = [];
-		let inconclusive: TaskCheck[] = [];
-		let tries: LaneChecksInconclusive | undefined;
-		let capped = false;
-		const abort = new AbortController();
-		const notClaimedHead = (head: string) =>
-			`HEAD가 클레임 커밋이 아님: worktree HEAD ${head}, 클레임 ${sha} — 클레임 커밋을 HEAD로 두고 다시 주장하세요`;
-		try {
-			const head = await this.#ops.headOf(worktree);
-			if (head.sha !== sha) reasons.push(notClaimedHead(head.sha));
-			else if (!head.clean)
-				reasons.push("미커밋 변경이 있어 check를 돌리지 않았습니다 — 모두 커밋한 뒤 다시 주장하세요");
-			else {
-				const known = new Map<string, SignalCheck>();
-				const recorded = lane.meta.checks;
-				const prior = recorded?.inconclusive;
-				// The HEAD whose timed-out checks had their last run: they are not run there again.
-				const cappedAt = prior !== undefined && prior.runs >= INCONCLUSIVE_RUNS_MAX ? prior.head : undefined;
-				// One check run at a time across lanes; git, the integrity read and approval cards stay outside the slot.
-				const free = await this.#checkSlot();
-				let run: TaskChecksRun;
-				try {
-					// The wait may have outlived the claim, a freeze may have begun, or the core may be stopping.
-					const skip = this.#stopped
-						? { text: STOPPED_REPLY }
-						: (this.#claimSuperseded(lane) ?? this.#heldByFreeze(lane.name, fromTick));
-					if (skip !== undefined) return skip;
-					this.#checkAborts.add(abort);
-					run = await runWorktreeChecks(
-						this.#ops,
-						worktree,
-						(at) => {
-							if (recorded?.head === at) {
-								for (const r of recorded.results) {
-									if (r.inconclusive && cappedAt !== at) continue;
-									known.set(r.signal, {
-										signal: r.signal,
-										ok: r.ok,
-										detail: r.detail,
-										...(r.inconclusive ? { inconclusive: true as const } : {}),
-									});
-								}
-							}
-							return known;
-						},
-						requests,
-						abort.signal,
-					);
-				} finally {
-					this.#checkAborts.delete(abort);
-					free();
-				}
-				if (abort.signal.aborted) return { text: STOPPED_REPLY };
-				if ("deferred" in run) reasons.push(run.deferred);
-				else {
-					const failed = run.results.filter((result) => !result.ok && !result.inconclusive);
-					inconclusive = run.results.filter((result) => result.inconclusive === true);
-					capped = cappedAt === run.head;
-					if (inconclusive.length > 0)
-						tries =
-							capped && prior !== undefined
-								? prior
-								: { head: run.head, runs: (prior?.head === run.head ? prior.runs : 0) + 1, lastAt: clock.now() };
-					store.patchLane(
-						lane.name,
-						{
-							event: "checks",
-							detail: `${run.results.length - failed.length - inconclusive.length}/${run.results.length} 통과${inconclusive.length > 0 ? ` · ${inconclusive.length} 확인 불가` : ""}`,
-							sha: run.head,
-						},
-						{
-							checks: {
-								head: run.head,
-								results: run.results,
-								...(tries === undefined ? {} : { inconclusive: tries }),
-								runtime: { ...currentRuntime(), head: run.head },
-							},
-						},
-					);
-					// A commit that landed between the two HEAD reads was checked instead of the claim: the claim is unproven.
-					if (run.head !== sha) reasons.push(notClaimedHead(run.head));
-					for (const check of failed)
-						reasons.push(`check ${check.id} 실패: ${cutCodePointSafe(check.detail, CHECK_DETAIL_MAX)}`);
-				}
-			}
-		} catch (error) {
-			// A check killed by `stop()` is no failure: nothing is recorded.
-			if (abort.signal.aborted) return { text: STOPPED_REPLY };
-			log.warn("lane_checks_unavailable", { lane: lane.name, error: String(error) });
-			store.patchLane(lane.name, { event: "checks_unavailable", detail: String(error) }, {});
-			return { text: DEFERRED_REPLY };
-		}
-		// An owner answer (back to working) or a new claim while the checks ran voids this claim.
-		const superseded = this.#claimSuperseded(lane);
-		if (superseded !== undefined) return superseded;
-		if (reasons.length > 0) return this.#heldByFreeze(lane.name, fromTick) ?? (await this.#notDone(lane, reasons));
-		if (tries !== undefined) return this.#inconclusive(lane, sha, inconclusive, tries.runs, capped, fromTick, held);
-		return this.#close(lane, sha, held);
-	}
-
-	/**
-	 * Only timed-out checks stand between the claim and `closed` (no violation): nothing is steered into the lane, which
-	 * has nothing to fix. After the first such judgement at a HEAD the claim stays `done-claimed` and the tick runs the
-	 * timed-out checks again after `CLAIM_GRACE_MS`; after the second the owner decides once with an approve button
-	 * (as for an integrity refusal) — approved closes the lane, held from auto-merge; denied, timed out, or no approval
-	 * surface is not-done. A HEAD whose card was already asked (`capped`) is not-done without asking again.
-	 */
-	async #inconclusive(
-		lane: LaneRow,
-		sha: string,
-		checks: TaskCheck[],
-		runs: number,
-		capped: boolean,
-		fromTick: boolean,
-		held: string | undefined,
-	): Promise<SettleOutcome> {
-		const { log } = this.#deps;
-		const budgetCut = checks.some((check) => check.detail === JOB_TIMEOUT_DETAIL);
-		const limit = budgetCut ? `작업 제한 ${CHECK_JOB_TIMEOUT_MS / 1000}초` : `${CHECK_TIMEOUT_MS / 1000}초 초과`;
-		const refused = () =>
-			this.#heldByFreeze(lane.name, fromTick) ??
-			this.#notDone(
-				lane,
-				checks.map(
-					(check) =>
-						`check ${check.id} ${limit} ${INCONCLUSIVE_RUNS_MAX}회 — 오너가 닫지 않음. 검사를 빠르게 할 수 있으면 고쳐 새 커밋으로 다시 주장`,
-				),
-			);
-		if (capped) return refused();
-		const ids = checks.map((check) => check.id).join(", ");
-		if (runs < INCONCLUSIVE_RUNS_MAX) {
-			log.info("lane_checks_inconclusive", { lane: lane.name, sha, runs, checks: ids });
-			return {
-				text: `재실행 검사 확인 불가(${limit}): ${ids} — 위반은 없습니다. 코어가 ${CLAIM_GRACE_MS / 60_000}분 뒤 이 검사만 다시 돌립니다(같은 커밋에서 최대 ${INCONCLUSIVE_RUNS_MAX}회).`,
-			};
-		}
-		let verdict: ApprovalOutcome | "unasked" = "timeout";
-		try {
-			verdict = await askLaneCard(
-				this.#deps,
-				lane,
-				`레인 ${lane.name} 재실행 검사 확인 불가(${limit} ${INCONCLUSIVE_RUNS_MAX}회) — 승인하면 이 검사 없이 닫습니다.\n${checks
-					.map((check) => `- check ${check.id}: ${check.signal}`)
-					.join("\n")}`,
-			);
-		} catch (error) {
-			log.warn("lane_inconclusive_approval_failed", { lane: lane.name, error: String(error) });
-		}
-		// The owner may have answered (back to working) or the lane claimed again while the card waited.
-		const superseded = this.#claimSuperseded(lane);
-		if (superseded !== undefined) return superseded;
-		if (verdict === "approved") {
-			log.warn("lane_inconclusive_approved", { lane: lane.name, sha, checks: ids });
-			return this.#close(lane, sha, held ?? INCONCLUSIVE_APPROVED);
-		}
-		log.info("lane_inconclusive_refused", { lane: lane.name, verdict, checks: ids });
-		return refused();
+		return this.#checks.closeIfChecksPass(lane, sha, fromTick, integrityApproved);
 	}
 
 	/**
@@ -1244,171 +1083,19 @@ export class LaneManager {
 		return store.patchLane(lane.name, undefined, { changes });
 	}
 
-	/**
-	 * Runs the independent review of the closed lane's claim commit (one review at a time across lanes) and records
-	 * its receipt, then announces the lane again with it. A review killed by `stop()` records nothing (the tick after
-	 * the restart reviews again); one whose lane moved on meanwhile (reopened) is not recorded either.
-	 */
+	/** Runs the independent review of the closed lane's claim commit (`GateHost`). */
 	async #review(name: string, review: { model: string; timeoutMs: number }, staleReason?: string): Promise<void> {
-		const { store, log, clock } = this.#deps;
-		const abort = new AbortController();
-		let recorded = false;
-		try {
-			let receipt: LaneReview;
-			const free = await this.#reviewSlot();
-			try {
-				const lane = store.getLane(name);
-				if (this.#stopped || lane?.status !== "closed" || lane.meta.sha === undefined) return;
-				this.#checkAborts.add(abort);
-				const reviewer = this.#deps.reviewer;
-				log.info("lane_review_started", { lane: name, sha: lane.meta.sha, model: review.model });
-				receipt =
-					reviewer === undefined
-						? noReviewerReceipt(lane.meta.sha, review.model, clock.now())
-						: await reviewLane(
-								{ lane, model: review.model, timeoutMs: review.timeoutMs, signal: abort.signal },
-								{
-									...reviewer,
-									headOf: (worktree) => this.#ops.headOf(worktree),
-									now: () => clock.now(),
-									log,
-								},
-							);
-			} finally {
-				this.#checkAborts.delete(abort);
-				free();
-			}
-			if (abort.signal.aborted) {
-				log.info("lane_review_stopped", { lane: name });
-				return;
-			}
-			const current = store.getLane(name);
-			if (current?.meta.sha !== receipt.sha) {
-				log.info("lane_review_stale", { lane: name, sha: receipt.sha });
-				if (current !== undefined) this.#dropReviewFiles(current);
-				return;
-			}
-			const label = receipt.verdict === "inconclusive" ? "확인 불가" : receipt.verdict;
-			const row = store.patchLane(
-				name,
-				{
-					event: "review",
-					detail: `${receipt.confidence === undefined ? label : `${label} ${formatConfidence(receipt.confidence)}`} · ${receipt.model}${staleReason === undefined ? "" : ` · 재검사(${staleReason})`}`,
-					sha: receipt.sha,
-				},
-				{ review: { ...receipt, attempts: current?.meta.review?.sha === receipt.sha ? 2 : 1 } },
-			);
-			log.info("lane_reviewed", {
-				lane: name,
-				sha: receipt.sha,
-				verdict: receipt.verdict,
-				reason: receipt.reason ?? "",
-				...(receipt.confidence === undefined ? {} : { confidence: receipt.confidence }),
-			});
-			// The owner merged or discarded it while the review ran: that landing's cleanup may have come first.
-			const state = row.meta.land?.state;
-			if (state !== "pending" && state !== "blocked") this.#dropReviewFiles(row);
-			recorded = true;
-		} finally {
-			this.#reviewing.delete(name);
-		}
-		if (recorded) await this.#announce(name);
+		return this.#gate.review(name, review, staleReason);
 	}
 
 	/** Starts the run QA in the background, registered before any await (a landing or discard finds it at once). */
 	#startQa(name: string, qa: LaneQaPolicy, staleReason?: string): void {
-		const abort = new AbortController();
-		const ended = Promise.withResolvers<void>();
-		this.#qaRunning.set(name, { abort, ended: ended.promise });
-		this.#spawn(name, () => this.#qa(name, qa, abort, ended.resolve, staleReason));
-	}
-
-	/**
-	 * Runs the QA of the closed lane's claim commit (in the QA slot: one QA at a time while reviews keep their own
-	 * wider one) and records its receipt, then announces the lane again with it. An aborted QA (a landing, a discard,
-	 * `!reopen`, `stop()`) records nothing, and neither does one whose lane was landed or moved to another commit
-	 * meanwhile: the lane is read again right before the write.
-	 */
-	async #qa(
-		name: string,
-		qa: LaneQaPolicy,
-		abort: AbortController,
-		end: () => void,
-		staleReason?: string,
-	): Promise<void> {
-		const { store, log, clock } = this.#deps;
-		let recorded = false;
-		try {
-			let receipt: LaneQa;
-			const slot = this.#qaSlot();
-			const free = await untilAborted(slot, abort.signal);
-			if (free === undefined) {
-				// Aborted while waiting: the place in the queue is taken already, so it is given back when it comes.
-				void slot.then((late) => late());
-				log.info("lane_qa_stopped", { lane: name });
-				return;
-			}
-			try {
-				const lane = store.getLane(name);
-				if (this.#stopped || abort.signal.aborted || lane?.status !== "closed" || lane.meta.sha === undefined) return;
-				this.#checkAborts.add(abort);
-				const reviewer = this.#deps.reviewer;
-				log.info("lane_qa_started", { lane: name, sha: lane.meta.sha, model: qa.model });
-				receipt =
-					reviewer === undefined || this.#deps.qaWorktreesDir === undefined
-						? noQaReceipt(lane.meta.sha, qa.model, clock.now())
-						: await runLaneQa(
-								{ lane, policy: qa, signal: abort.signal },
-								qaDepsOf(reviewer, this.#deps.qaWorktreesDir, () => clock.now(), log),
-							);
-			} finally {
-				this.#checkAborts.delete(abort);
-				free();
-			}
-			if (abort.signal.aborted) {
-				log.info("lane_qa_stopped", { lane: name });
-				return;
-			}
-			const current = store.getLane(name);
-			const land = current?.meta.land;
-			if (
-				current?.status !== "closed" ||
-				current.meta.sha !== receipt.sha ||
-				(land?.state !== "pending" && land?.state !== "blocked") ||
-				land.requestedBy !== undefined
-			) {
-				log.info("lane_qa_stale", { lane: name, sha: receipt.sha });
-				return;
-			}
-			const label = receipt.verdict === "inconclusive" ? `확인 불가(${receipt.reason ?? "?"})` : receipt.verdict;
-			const redone = staleReason === undefined ? "" : ` · 재검사(${staleReason})`;
-			store.patchLane(
-				name,
-				{ event: "qa", detail: `${label} · ${receipt.model}${redone}`, sha: receipt.sha },
-				{ qa: receipt },
-			);
-			log.info("lane_qa_recorded", {
-				lane: name,
-				sha: receipt.sha,
-				verdict: receipt.verdict,
-				reason: receipt.reason ?? "",
-			});
-			recorded = true;
-		} finally {
-			// Before the announce: a landing that announce starts must not wait for this QA.
-			this.#qaRunning.delete(name);
-			end();
-		}
-		if (recorded) await this.#announce(name);
+		this.#gate.startQa(name, qa, staleReason);
 	}
 
 	/** Aborts the lane's running QA and waits until its run ended (its copy removed); at once when none runs. */
 	async #stopQa(name: string): Promise<void> {
-		const running = this.#qaRunning.get(name);
-		if (running === undefined) return;
-		running.abort.abort();
-		this.#deps.log.info("lane_qa_aborted", { lane: name });
-		await running.ended;
+		return this.#gate.stopQa(name);
 	}
 
 	/**
