@@ -1,3 +1,5 @@
+import { readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { JabbuConfig } from "../config";
 import { killTree } from "../core/terminate-tree";
 import type { Logger } from "../log";
@@ -87,6 +89,50 @@ export const runGit: GitRunner = async (repo, args, options = {}) => {
  * Only the HEAD of each repository, in parallel (a commit moves the head; uncommitted work does not count). A
  * repository that fails is logged as `turn_head_failed` and left out.
  */
+const HEX_SHA = /^[0-9a-f]{40}$/i;
+
+/** Reads a repo's HEAD SHA directly from .git (loose ref or detached); returns undefined to fall back to git. */
+export function readGitHeadFast(repo: string): string | undefined {
+	try {
+		const dotGit = join(repo, ".git");
+		const st = statSync(dotGit);
+		let gitDir = dotGit;
+		if (st.isFile()) {
+			const raw = readFileSync(dotGit, "utf8").trim();
+			if (!raw.startsWith("gitdir:")) return undefined;
+			gitDir = resolve(repo, raw.slice("gitdir:".length).trim());
+		} else if (!st.isDirectory()) {
+			return undefined;
+		}
+		const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
+		if (HEX_SHA.test(head)) return head;
+		if (!head.startsWith("ref:")) return undefined;
+		const ref = head.slice("ref:".length).trim();
+		if (!ref.startsWith("refs/") || ref.includes("..")) return undefined;
+		for (const base of [gitDir, commonGitDir(gitDir)]) {
+			if (!base) continue;
+			try {
+				const sha = readFileSync(join(base, ref), "utf8").trim();
+				if (HEX_SHA.test(sha)) return sha;
+			} catch {
+				// Loose ref may live in commondir or packed-refs; fall through.
+			}
+		}
+		return undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function commonGitDir(gitDir: string): string | undefined {
+	try {
+		const rel = readFileSync(join(gitDir, "commondir"), "utf8").trim();
+		return rel ? resolve(gitDir, rel) : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 export async function captureHeads(
 	repos: readonly string[],
 	options: { run?: GitRunner; log?: Logger } = {},
@@ -95,6 +141,13 @@ export async function captureHeads(
 	const heads = new Map<string, string>();
 	await Promise.all(
 		repos.map(async (repo) => {
+			if (options.run === undefined) {
+				const fast = readGitHeadFast(repo);
+				if (fast !== undefined) {
+					heads.set(repo, fast);
+					return;
+				}
+			}
 			const outcome = await run(repo, ["rev-parse", "HEAD"]);
 			if (outcome.code === 0) heads.set(repo, outcome.stdout.trim());
 			else

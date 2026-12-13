@@ -21,6 +21,7 @@ import { OmpRpcClient, type PromptResultFrame, type RpcProtocolError } from "./r
 import {
 	askDialogFrame,
 	buildRpcArgs,
+	cachedAvailableModels,
 	leafIdViaCursor,
 	listen,
 	persistFreshRpcSession,
@@ -392,10 +393,10 @@ export class RpcOmpDriver implements OmpSessionDriver {
 
 	switchSession = (f: string) => this.#resetSession((c) => c.switchSession(this.#sessionPath(f)));
 
-	availableModels = async (): Promise<string[]> =>
-		(await this.#call((c) => c.getAvailableModels())).map((m) => `${m.provider}/${m.id}`);
+	availableModels = (): Promise<string[]> =>
+		cachedAvailableModels(this.#options, () => this.#call((c) => c.getAvailableModels()));
 
-	setModel = (model: string): Promise<string> => this.#call((c) => setRpcModel(c, model));
+	setModel = (model: string): Promise<string> => this.#call((c) => setRpcModel(c, model, this.#options));
 
 	/** omp 19.1+ lists the selectors (with `auto`) in `get_state`; older omp only through its separate query. */
 	thinkingLevels = async (): Promise<string[]> => {
