@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, existsSync, readFileSync, watch } from "node:fs";
+import { dirname, join } from "node:path";
 import { sessionToResume } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { laneOriginKey } from "../src/core/origin-prefixes";
@@ -12,6 +12,7 @@ import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { MOCK_DONE_PREFIX, MOCK_PLAIN_REPLY, type MockLlm, startMockLlm, textOf } from "./helpers/mock-llm";
 import { createOmpMockEnv, MOCK_MODEL, type OmpMockEnv } from "./helpers/omp-mock-env";
+import { within } from "./helpers/within";
 
 /**
  * Real `omp --mode rpc` behind the real mailbox, answered by the scripted mock model (test/helpers/mock-llm.ts): zero
@@ -87,6 +88,40 @@ function replyIn(threadRef: string): string {
 
 function userTexts(index: number): string[] {
 	return (llm.requests[index]?.messages ?? []).filter((m) => m.role === "user").map((m) => textOf(m.content));
+}
+
+function hasKickoffUserEntry(filePath: string, needle: string): boolean {
+	try {
+		return readFileSync(filePath, "utf8")
+			.split("\n")
+			.filter((line) => line.trim() !== "")
+			.some((line) => {
+				try {
+					const entry = JSON.parse(line) as { type?: string; message?: { role?: string; content?: unknown } };
+					return (
+						entry.type === "message" && entry.message?.role === "user" && textOf(entry.message.content).includes(needle)
+					);
+				} catch {
+					return false;
+				}
+			});
+	} catch {
+		return false;
+	}
+}
+
+async function waitForKickoffUserEntry(filePath: string, needle: string, timeoutMs: number): Promise<void> {
+	if (hasKickoffUserEntry(filePath, needle)) return;
+	const { promise, resolve } = Promise.withResolvers<void>();
+	const watcher = watch(dirname(filePath), () => {
+		if (hasKickoffUserEntry(filePath, needle)) resolve();
+	});
+	try {
+		if (hasKickoffUserEntry(filePath, needle)) return;
+		await within(promise, timeoutMs, `kickoff user entry in ${filePath}`);
+	} finally {
+		watcher.close();
+	}
 }
 
 beforeAll(() => {
@@ -259,6 +294,11 @@ describe.skipIf(!runnable)(`omp + scripted mock model (${OMP_VERSION})`, () => {
 					"      - id: scripted-reason",
 					"        name: Scripted Reason",
 					"        reasoning: true",
+					"        thinking:",
+					"          mode: effort",
+					"          efforts: [minimal, low, medium, high]",
+					"        compat:",
+					"          thinkingFormat: openai",
 					"        input: [text]",
 					"        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }",
 					"        contextWindow: 128000",
@@ -273,6 +313,7 @@ describe.skipIf(!runnable)(`omp + scripted mock model (${OMP_VERSION})`, () => {
 			const laneDrivers: RpcOmpDriver[] = [];
 			const laneFinals: OmpFinal[] = [];
 			const laneFinalWaiters = new Set<() => void>();
+			const userEnded = Promise.withResolvers<void>();
 			const laneRouter = new OriginRouter({
 				timezone: "Asia/Seoul",
 				store: laneStore,
@@ -289,6 +330,10 @@ describe.skipIf(!runnable)(`omp + scripted mock model (${OMP_VERSION})`, () => {
 						provider: "mock",
 						model: "scripted",
 						env: laneEnv.env,
+					});
+					driver.onEvent((event) => {
+						const message = event.message as { role?: string } | undefined;
+						if (event.type === "message_end" && message?.role === "user") userEnded.resolve();
 					});
 					driver.onFinal((final) => {
 						laneFinals.push(final);
@@ -317,23 +362,16 @@ describe.skipIf(!runnable)(`omp + scripted mock model (${OMP_VERSION})`, () => {
 					threadRef: "lane-t-1",
 				});
 				await llm.untilRequests(before + 1, DEADLINE_MS);
+				expect(llm.requests[before]?.plan.sleepMs).toBe(SLEEP_MS);
 
 				const origin = laneStore.getOrigin(laneOrigin);
 				const file = origin === undefined ? undefined : sessionToResume(origin);
 				expect(file).toBeString();
 				expect(existsSync(file ?? "")).toBe(true);
-				const lines = readFileSync(file ?? "", "utf8")
-					.trim()
-					.split("\n")
-					.map((line) => JSON.parse(line) as { type?: string; message?: { role?: string; content?: unknown } });
-				expect(
-					lines.some(
-						(entry) =>
-							entry.type === "message" &&
-							entry.message?.role === "user" &&
-							textOf(entry.message.content).includes("Record the first request."),
-					),
-				).toBe(true);
+				await within(userEnded.promise, DEADLINE_MS, `kickoff user message_end (${OMP_VERSION})`);
+				await waitForKickoffUserEntry(file ?? "", "Record the first request.", DEADLINE_MS);
+				expect(laneFinals).toHaveLength(0);
+				expect(llm.requests[before]?.aborted).toBe(false);
 
 				const laneDriver = laneDrivers[0];
 				expect(laneDriver).toBeDefined();
