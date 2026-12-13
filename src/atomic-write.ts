@@ -63,3 +63,10 @@ export function writeFileAtomic(
 
 /** `writeFileAtomic` options for owner-only state (stamps, receipts, journals): mode 0600, durable before the rename. */
 export const PRIVATE_DURABLE = { mode: 0o600, fsync: true } as const;
+
+/**
+ * `writeFileAtomic` options for owner-only state that is rewritten on a fixed cadence (the sweep heartbeat): mode
+ * 0600 without the fsync. Losing the last beat in a power cut only leaves the stamp stale, which is exactly what the
+ * stall gate reads it for, so paying a disk flush on every beat buys nothing.
+ */
+export const PRIVATE_MODE = { mode: 0o600 } as const;

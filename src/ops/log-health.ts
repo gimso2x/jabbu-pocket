@@ -36,6 +36,18 @@ export function logHealth(homeDir: string): LogHealth | undefined {
 	}
 }
 
+/** How long `cachedLogHealth` reuses one read: `status` asks far more often than the live file changes. */
+const HEALTH_CACHE_MS = 2_000;
+let cachedHealth: { home: string; at: number; value: LogHealth | undefined } | undefined;
+
+/** `logHealth` behind a 2 s TTL for the daemon's status path; the CLI and doctor keep the exact read. */
+export function cachedLogHealth(homeDir: string): LogHealth | undefined {
+	const now = Date.now();
+	if (cachedHealth === undefined || cachedHealth.home !== homeDir || now - cachedHealth.at >= HEALTH_CACHE_MS)
+		cachedHealth = { home: homeDir, at: now, value: logHealth(homeDir) };
+	return cachedHealth.value;
+}
+
 /**
  * The `logs` doctor check: the daemon refuses to start when the log directory is unwritable, so doctor must not
  * clear a home whose logs it cannot write. A missing directory is fine (the daemon creates it) when the home is

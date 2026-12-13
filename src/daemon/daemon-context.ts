@@ -33,6 +33,7 @@ export interface DaemonContext {
 	readonly store: DaemonStore | undefined;
 	readonly router: OriginRouter | undefined;
 	readonly lanes: LaneManager | undefined;
+	readonly lanesAvailable: boolean; // lane support wired: this never builds `#lanes` (a home that runs no lanes stays light)
 	readonly broker: ApprovalBroker | undefined;
 	readonly wikiNotes: WikiNotes | undefined;
 	readonly taskGates: TaskGateRunner | undefined;
