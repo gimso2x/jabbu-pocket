@@ -107,6 +107,8 @@ export interface RpcState {
 	thinkingLevels?: unknown;
 	/** `{ tokens, contextWindow, percent }`; read field by field, never trusted as typed. */
 	contextUsage?: unknown;
+	/** `TodoPhase[]` (`{ name, tasks: [{ content, status }] }`); read field by field, never trusted as typed. */
+	todoPhases?: unknown;
 	fastModeEnabled?: unknown;
 	fastModeActive?: unknown;
 }

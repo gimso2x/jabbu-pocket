@@ -347,9 +347,10 @@ const inWindowAt = (at: number, from: number, to: number): boolean => {
 
 /**
  * The `<stem>/<name>.jsonl` files of a session, down to `SUB_AGENT_DEPTH`: one level per call, then each
- * transcript's own `<name>/` directory one level deeper, so every file is listed exactly once.
+ * transcript's own `<name>/` directory one level deeper, so every file is listed exactly once. The status listing
+ * (`ops/subagents`) shares it with the cost read, so both see the same files.
  */
-function subAgentFiles(dir: string): string[] {
+export function subAgentFiles(dir: string): string[] {
 	if (!existsSync(dir)) return [];
 	return [...new Bun.Glob("**/*.jsonl").scanSync({ cwd: dir })]
 		.filter((rel) => rel.split(/[\\/]/).length <= SUB_AGENT_DEPTH)

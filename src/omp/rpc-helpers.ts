@@ -98,6 +98,28 @@ export function contextOf(usage: unknown): Pick<OmpState, "context"> {
 	return { context: { tokens, window, percent: tokens === null ? null : (countOf(usage.percent, 0) ?? null) } };
 }
 
+/**
+ * `OmpState.todos` from omp's `todoPhases` (`TodoPhase[]`: phases of `{ content, status }` tasks): nothing for no list
+ * or a list holding no task, so the status line stays silent instead of claiming 0/0.
+ */
+export function todosOf(phases: unknown): Pick<OmpState, "todos"> {
+	if (!Array.isArray(phases)) return {};
+	let done = 0;
+	let total = 0;
+	let current: string | undefined;
+	for (const phase of phases) {
+		if (!isRecord(phase) || !Array.isArray(phase.tasks)) continue;
+		for (const task of phase.tasks) {
+			if (!isRecord(task) || typeof task.content !== "string") continue;
+			total += 1;
+			if (task.status === "completed") done += 1;
+			else if (current === undefined && task.status === "in_progress") current = task.content;
+		}
+	}
+	if (total === 0) return {};
+	return { todos: { done, total, ...(current === undefined ? {} : { current }) } };
+}
+
 /** Builds CLI arguments for spawning `omp --mode rpc` / `rpc-ui`. */
 export function buildRpcArgs(options: RpcOmpDriverOptions): string[] {
 	const args = ["--mode", options.answerDialog === undefined ? "rpc" : "rpc-ui", "--no-title"];
@@ -168,6 +190,7 @@ export function stateOf(raw: RpcState): OmpState {
 		...(raw.thinkingLevel === undefined ? {} : { thinking: raw.thinkingLevel }),
 		...(typeof configured === "string" && configured !== raw.thinkingLevel ? { configuredThinking: configured } : {}),
 		...contextOf(raw.contextUsage),
+		...todosOf(raw.todoPhases),
 		...(typeof raw.fastModeEnabled === "boolean" ? { fastModeEnabled: raw.fastModeEnabled } : {}),
 		...(typeof raw.fastModeActive === "boolean" ? { fastModeActive: raw.fastModeActive } : {}),
 	};

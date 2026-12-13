@@ -7,6 +7,7 @@ import type { OmpState } from "../omp/driver";
 import type { ReadinessReport } from "../ops/functional-readiness";
 import { renderSloLines } from "../ops/slo-render";
 import type { MonitorsStatus, OriginStatus, StatusReport } from "../ops/status";
+import { redact } from "../redact";
 import { formatLocal } from "../time";
 
 function renderMonitorsLine(monitors: MonitorsStatus, timezone: string): string {
@@ -35,20 +36,45 @@ function renderOriginLines(origins: readonly OriginStatus[]): string[] {
 	return lines;
 }
 
+/** The running task is cut here: one long task content must not take the status line over. */
+export const TODO_CURRENT_CHARS = 80;
+
+/**
+ * The session's task list on one line (`get_state.todoPhases`, from the snapshot `!status` already read): how many
+ * tasks finished, its percentage, and the task running now cut to {@link TODO_CURRENT_CHARS} chars (`unknown` when none
+ * runs). `""` without a list, so an empty one adds no line.
+ */
+export function renderTodoLine(state: OmpState | "idle" | "unknown"): string {
+	if (typeof state === "string") return "";
+	const todos = state.todos;
+	if (todos === undefined || todos.total === 0) return "";
+	const percent = Math.round((todos.done / todos.total) * 100);
+	const current = todos.current === undefined ? "unknown" : redact(todos.current).slice(0, TODO_CURRENT_CHARS);
+	return `📋 할 일 ${todos.done}/${todos.total} (${percent}%) · 현재 ${current}`;
+}
+
 /**
  * First line of a conversation's `!status` / `/status-jabbu`: its context use
- * and model. `idle`: no child runs (its state is read at the next message); `unknown`: the child did not answer.
+ * and model, plus the task-list line when the same snapshot carries one. `idle`: no child runs (its state is read at
+ * the next message); `unknown`: the child did not answer.
  */
 export function renderContextLine(state: OmpState | "idle" | "unknown"): string {
 	const head = "이 대화 컨텍스트:";
-	if (state === "idle") return `${head} 세션 쉬는 중(다음 메시지 때 다시 읽음)`;
 	const known = state === "unknown" ? undefined : state;
-	const model = known?.model === undefined ? "" : ` · 모델 ${known.model}`;
-	const context = known?.context;
-	if (context === undefined || context.tokens === null) return `${head} 알 수 없음${model}`;
-	const kilo = (tokens: number): string => `${Math.round(tokens / 1000).toLocaleString("en-US")}k`;
-	const percent = Math.round(context.percent ?? (context.tokens / context.window) * 100);
-	return `${head} ${kilo(context.tokens)} / ${kilo(context.window)} (${percent}%)${model}`;
+	let line: string;
+	if (known === "idle") line = `${head} 세션 쉬는 중(다음 메시지 때 다시 읽음)`;
+	else {
+		const model = known?.model === undefined ? "" : ` · 모델 ${known.model}`;
+		const context = known?.context;
+		if (context === undefined || context.tokens === null) line = `${head} 알 수 없음${model}`;
+		else {
+			const kilo = (tokens: number): string => `${Math.round(tokens / 1000).toLocaleString("en-US")}k`;
+			const percent = Math.round(context.percent ?? (context.tokens / context.window) * 100);
+			line = `${head} ${kilo(context.tokens)} / ${kilo(context.window)} (${percent}%)${model}`;
+		}
+	}
+	const todo = renderTodoLine(state);
+	return todo === "" ? line : `${line}\n${todo}`;
 }
 
 /** Short text for `/status-jabbu` and the human `jabbu-pocket status` output. */

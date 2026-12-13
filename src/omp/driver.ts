@@ -134,8 +134,7 @@ export type OmpDialogResponse =
 	| { data: FormSubmission };
 
 /**
- * Answers one omp dialog for the owner. `signal` aborts when omp withdraws the dialog (its own timeout or an aborted
- * turn); the answer is then dropped. `undefined` or a throw is answered `cancelled` (fail-closed).
+ * Answers one omp dialog for the owner; `signal` aborts when omp withdraws it, and `undefined` or a throw is `cancelled`.
  */
 export type OmpDialogAnswerer = (
 	request: OmpDialogRequest,
@@ -185,6 +184,8 @@ export interface OmpState {
 	configuredThinking?: string;
 	/** Context use (`get_state.contextUsage`); tokens/percent are null when omp does not know them yet. */
 	context?: { tokens: number | null; window: number; percent: number | null };
+	/** The session's task list (`get_state.todoPhases`); undefined without a list, so the status line leaves it out. */
+	todos?: { done: number; total: number; current?: string };
 	fastModeEnabled?: boolean;
 	fastModeActive?: boolean;
 }
