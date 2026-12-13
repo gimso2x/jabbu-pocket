@@ -1,5 +1,6 @@
 // Pure helpers of `rpc-driver.ts` (kept apart so that file stays under its LOC baseline).
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { Logger } from "../log";
 import type { HostToolDef } from "../safety/host-tools";
 import { type OmpDialogAnswerer, OmpDriverError, type OmpEntries, type OmpState } from "./driver";
@@ -133,12 +134,85 @@ export function buildRpcArgs(options: RpcOmpDriverOptions): string[] {
 }
 
 /** Switches the active RPC session's model (`provider/id`) and returns the applied `provider/id`. */
-export async function setRpcModel(client: Pick<OmpRpcClient, "setModel">, model: string): Promise<string> {
+const MODELS_CACHE_TTL_MS = 5 * 60_000;
+const modelsCache = new Map<string, { models: string[]; expiresAt: number }>();
+
+const fileStamp = (path: string | undefined): string => {
+	if (!path) return "";
+	try {
+		const s = statSync(path);
+		return `${s.ino}:${s.mtimeMs}:${s.size}`;
+	} catch {
+		return "";
+	}
+};
+
+export type ModelsCacheOptions = Pick<
+	RpcOmpDriverOptions,
+	"ompExecutable" | "overlayConfig" | "env" | "baseEnv" | "spawn"
+>;
+
+const envOf = (options: ModelsCacheOptions, key: string): string =>
+	options.env?.[key] ?? options.baseEnv?.[key] ?? process.env[key] ?? "";
+
+const modelsCacheKey = (options: ModelsCacheOptions): string | undefined => {
+	if (options.spawn !== undefined) return undefined;
+	const profile = envOf(options, "OMP_PROFILE");
+	const agentDir = envOf(options, "PI_CODING_AGENT_DIR") || envOf(options, "OMP_CODING_AGENT_DIR");
+	const home = envOf(options, "HOME");
+	const modelsFile = agentDir
+		? join(agentDir, "models.yml")
+		: home
+			? join(home, ".omp", ...(profile ? ["profiles", profile] : []), "agent", "models.yml")
+			: "";
+	return JSON.stringify([
+		options.ompExecutable,
+		fileStamp(options.ompExecutable),
+		options.overlayConfig ?? "",
+		fileStamp(options.overlayConfig),
+		profile,
+		agentDir,
+		home,
+		fileStamp(modelsFile),
+	]);
+};
+
+/** Caches real omp get_available_models across spawns for 5m (skipped for injected test spawns). */
+export async function cachedAvailableModels(
+	options: ModelsCacheOptions,
+	fetch: () => Promise<Array<{ provider: string; id: string }>>,
+	now = Date.now(),
+): Promise<string[]> {
+	const key = modelsCacheKey(options);
+	const load = async () => (await fetch()).map((m) => `${m.provider}/${m.id}`);
+	if (key === undefined) return load();
+	const hit = modelsCache.get(key);
+	if (hit !== undefined && hit.expiresAt > now) return [...hit.models];
+	const models = await load();
+	if (models.length > 0) modelsCache.set(key, { models: [...models], expiresAt: now + MODELS_CACHE_TTL_MS });
+	return models;
+}
+
+export function clearAvailableModelsCache(): void {
+	modelsCache.clear();
+}
+
+export async function setRpcModel(
+	client: Pick<OmpRpcClient, "setModel">,
+	model: string,
+	cacheOptions?: ModelsCacheOptions,
+): Promise<string> {
 	const slash = model.indexOf("/");
 	if (slash <= 0 || slash === model.length - 1)
 		throw new OmpDriverError("rpc_error", `model must be provider/id: ${model}`);
-	const set = await client.setModel(model.slice(0, slash), model.slice(slash + 1));
-	return `${set.provider}/${set.id}`;
+	try {
+		const set = await client.setModel(model.slice(0, slash), model.slice(slash + 1));
+		return `${set.provider}/${set.id}`;
+	} catch (error) {
+		const key = cacheOptions ? modelsCacheKey(cacheOptions) : undefined;
+		if (key !== undefined) modelsCache.delete(key);
+		throw error;
+	}
 }
 
 type FreshSessionClient = Pick<

@@ -14,6 +14,9 @@ import { parseChatOrigin } from "./origin-key";
 /** A resting conversation child is stopped at or above this context use (percent). */
 export const IDLE_CONTEXT_STOP_PERCENT = 50;
 
+/** Default cap on resting (due) conversation children kept resident; oldest-rested beyond this are released. */
+export const DEFAULT_IDLE_MAX_RESIDENT = 12;
+
 /** Why an idle child was stopped (log `idle_stop` `reason`). */
 export type IdleStopReason = "context" | "omp_changed" | "host_pressure" | "legacy";
 
@@ -39,6 +42,8 @@ export interface IdleHostPressure {
 /** What the daemon wires for idle keep-resident; absent (or `keepResident` false) = the plain idle stop. */
 export interface IdleKeepOptions {
 	keepResident: boolean;
+	/** Cap on resting (due) conversation children kept resident; longest rested above this are released. */
+	maxResident?: number;
 	/** The omp executable's current identity (read when a child starts and once per sweep); absent = no omp-changed check. */
 	ompIdentity?: () => OmpFileIdentity | undefined;
 	/** Read fresh when resting children are weighed against the host (router only). */
@@ -66,8 +71,10 @@ export function idleKeepOptions(
 	hostLoad: Partial<HostLoadReader> | undefined,
 ): IdleKeepOptions {
 	const agy = config.agent === "agy";
+	const keepResident = config.idleKeepResident ?? !agy;
 	return {
-		keepResident: config.idleKeepResident ?? !agy,
+		keepResident,
+		...(keepResident ? { maxResident: DEFAULT_IDLE_MAX_RESIDENT } : {}),
 		...(agy ? {} : { ompIdentity: () => ompFileIdentity(config.ompExecutable) }),
 		hostPressure: () => {
 			const { sessionFull, memoryLow } = startCapacity(hostLoad, [], { ceiling: resolvedCeiling(ceiling) });
@@ -228,7 +235,8 @@ export async function sweepIdleMailboxes(
 	);
 	let stopped = judged.filter(Boolean).length;
 	const hostPressure = keep?.hostPressure;
-	if (hostPressure === undefined) return stopped;
+	const maxResident = keep?.maxResident;
+	if (hostPressure === undefined && maxResident === undefined) return stopped;
 	const resting = mailboxes
 		.flatMap(([origin, mailbox]) => {
 			const since = mailbox.idleCandidate();
@@ -241,6 +249,10 @@ export async function sweepIdleMailboxes(
 			if (await next.mailbox.stopForPressure().catch(failed(next.origin))) return true;
 		return false;
 	};
+	while (maxResident !== undefined && resting.length > maxResident && (await release())) {
+		stopped += 1;
+	}
+	if (hostPressure === undefined || resting.length === 0) return stopped;
 	let pressure = hostPressure();
 	while (pressure.sessionFull === true && (await release())) {
 		stopped += 1;

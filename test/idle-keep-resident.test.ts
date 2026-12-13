@@ -293,6 +293,7 @@ describe("the daemon's idle wiring by agent", () => {
 	test("omp keeps resting children by default and feels both floors", () => {
 		const omp = wiring("omp");
 		expect(omp.keepResident).toBe(true);
+		expect(omp.maxResident).toBe(12);
 		expect(omp.hostPressure?.()).toEqual({ sessionFull: true, memoryLow: true });
 	});
 
@@ -306,5 +307,28 @@ describe("the daemon's idle wiring by agent", () => {
 	test("an explicit idleKeepResident wins over the agent default", () => {
 		expect(wiring("agy", true).keepResident).toBe(true);
 		expect(wiring("omp", false).keepResident).toBe(false);
+	});
+
+	test("maxResident releases longest-rested due children above the cap even without host pressure", async () => {
+		const { sweepIdleMailboxes } = await import("../src/core/idle-keep");
+		const stopped: string[] = [];
+		const boxes = [1, 2, 3, 4, 5, 6].map((n) => {
+			const id = chat(n);
+			return [
+				id,
+				{
+					sweepIdle: async () => false,
+					idleCandidate: () => n * 1000,
+					stopForPressure: async () => {
+						stopped.push(id);
+						return true;
+					},
+				},
+			] as const;
+		});
+		const log = createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact });
+		const count = await sweepIdleMailboxes(boxes, { keepResident: true, maxResident: 4 }, log);
+		expect(count).toBe(2);
+		expect(stopped).toEqual([chat(1), chat(2)]);
 	});
 });
