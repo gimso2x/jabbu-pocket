@@ -45,11 +45,11 @@ import { createFreezeProbe, type FreezeState } from "../ops/freeze";
 import { gateOptionsFromConfig } from "../ops/gates";
 import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "../ops/heartbeat";
 import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-health";
-import { logHealth } from "../ops/log-health";
+import { cachedLogHealth } from "../ops/log-health";
 import { type RestartCutEntry, writeRestartCut } from "../ops/recovery-restart-cut";
 import { tryCreateSloRecorder } from "../ops/slo-recorder";
 import { readSlo } from "../ops/slo-store";
-import { buildStatus, frozenField, type StatusReport } from "../ops/status";
+import { buildStatus, frozenFieldOf, type StatusReport } from "../ops/status";
 import { OWNER_SILENCE_MINUTES } from "../owner-silence";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
@@ -1115,8 +1115,8 @@ export class Daemon {
 				this.#loadedHead,
 			),
 			phase: this.#phase,
-			...frozenField(home),
-			log: logHealth(home),
+			...frozenFieldOf(this.#frozen()),
+			log: cachedLogHealth(home),
 			slo: readSlo(home, now, {
 				sloRows: this.#heartbeat?.slo?.readRows(now),
 				failedNotices: (s) => this.store.failedTurnNoticesSince(s),
