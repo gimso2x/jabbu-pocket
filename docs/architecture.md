@@ -124,7 +124,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/safety/` | 승인·질문 카드, 호스트 도구, 비밀 색인, 인젝션 경고, 바닥글, 업로드 금지 경로 | `approval.ts`, `host-tools.ts`, `forbidden-paths.ts`, `prompt.ts` |
 | `src/redact.ts` | 비밀 마스킹(로그·DB·전송 전부) | — |
 | `src/atomic-write.ts` | 상태 파일의 임시 파일+rename 쓰기(기반) | — |
-| `src/tasks/`, `src/lanes/`, `src/dispatch/`, `src/flow/` | 작업 위임: `[TASK]` 상태 문서·스윕·착지, 작업 레인(worktree·PR 착지), `jabbu_dispatch`, 원격 호스트 위임, `!council` 협의 | `sweeper.ts`, `manager.ts`, `tool.ts`, `host-picker.ts`, `ssh-omp-runtime.ts`, `council.ts` |
+| `src/tasks/`, `src/lanes/`, `src/dispatch/`, `src/flow/` | 작업 위임: `[TASK]` 상태 문서·스윕·착지, 작업 레인(worktree·PR 착지), `jabbu_dispatch`, 원격 호스트 위임, `!council` 협의, `!repair` 격리 진단 | `sweeper.ts`, `manager.ts`, `tool.ts`, `host-picker.ts`, `ssh-omp-runtime.ts`, `council.ts`, `repair.ts` |
 | `src/monitors/` | cron·at·script 트리거 모니터 | `scheduler.ts`, `spec.ts` |
 | `src/pr/` | GitHub PR 자동 인테이크 상태머신(queued→reviewing→fixing→ready_to_merge→merged\|blocked\|skipped): 순수 전이·대상 선별·비신뢰 텍스트 세탁·스윕 러너 | `intake-state.ts`, `intake-order.ts`, `intake-runner.ts` |
 | `src/routines/` | 내장 정기 루틴(관찰지 증류·자체회고·기억 교정)의 레지스트리·게이트·다음 실행 계산·내장 수집기·검증기·절차 | `registry.ts`, `checks.ts`, `owner-digest.ts`, `owner-check.ts`, `correction-ledger.ts`, `procedures/owner-distill.ts`, `memory-audit-bank.ts`, `memory-audit-collect.ts`, `memory-audit-check.ts`, `memory-audit-snapshot.ts`, `procedures/memory-audit.ts` |
@@ -323,7 +323,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `bun run check` 걸리는 시간 | 7초대 | 15초 | `time bun run check` | 없음 |
 | **편하다** | | | | |
 | CLI 최상위 명령 (`cli-commands`) | 32 | 33 | 사용법 출력의 명령 수 | `bun run check` |
-| 채팅 명령 (`chat-commands`) | 15 | 16 | `COMMAND_TEXT`의 키 수 | `bun run check` |
+| 채팅 명령 (`chat-commands`) | 16 | 17 | `COMMAND_TEXT`의 키 수 | `bun run check` |
 | 설정 최상위 키 (`config-root-keys`) | 45 | 45 | `ROOT_KEYS`의 원소 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 12 | 12 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 21 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |

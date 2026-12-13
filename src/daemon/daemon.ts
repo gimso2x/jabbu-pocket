@@ -18,6 +18,7 @@ import { escapeDiscordMarkdown } from "../discord/format";
 import { createDispatchAudit, installProcessAudit } from "../dispatch/audit";
 import type { CouncilService } from "../dispatch/council-run";
 import { setLocalHerdrBin } from "../dispatch/omp";
+import type { RepairService } from "../dispatch/repair";
 import { boardNoticeFor } from "../lanes/board-notice";
 import { createLaneLander, type LandLane } from "../lanes/land";
 import { LaneManager } from "../lanes/manager";
@@ -92,6 +93,7 @@ import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
+import { createRepairService } from "./daemon-repair";
 import { watchRepeatedFailures } from "./daemon-repeated-failures";
 import { DaemonSkillReview } from "./daemon-review";
 import { reviewerDeps } from "./daemon-reviewer";
@@ -180,6 +182,7 @@ export class Daemon {
 	readonly #landing: DaemonTaskLanding;
 	readonly #review: DaemonSkillReview;
 	readonly #council: CouncilService;
+	readonly #repair: RepairService;
 	readonly #gates: GateSweep;
 	/** Open gates of the last gate evaluation, reused by `status` (`GateSummaryCache`); the sweep records every judgement. */
 	readonly #gateCache = gateSummaryCacheFor(() => this.#ctx); // field initializers run before the ctor stores #ctx; read lazily
@@ -192,7 +195,6 @@ export class Daemon {
 	readonly #experiments: DaemonExperimentsSweep;
 	readonly #orphans: DaemonOrphanSweep;
 	readonly #picker: DaemonCommandPicker;
-
 	constructor(options: DaemonOptions) {
 		const daemon = this;
 		this.#ctx = {
@@ -259,6 +261,7 @@ export class Daemon {
 		this.#landing = new DaemonTaskLanding(this.#ctx);
 		this.#review = new DaemonSkillReview(this.#ctx, (originKey, sessionDir) => this.#makeDriver(originKey, sessionDir));
 		this.#council = createCouncilService(this.#ctx);
+		this.#repair = createRepairService(this.#ctx, () => renderStatusText(this.status()));
 		this.#gates = new GateSweep(this.#ctx);
 		this.#pending = new PendingDispatchSweep(this.#ctx);
 		this.#quota = new DaemonQuotaGate(this.#ctx);
@@ -282,7 +285,6 @@ export class Daemon {
 		this.#log = watchRepeatedFailures(this.#ctx, options.log);
 		this.#frozen = createFreezeProbe(options.config.homeDir);
 	}
-
 	peerTouched(originKey: string): boolean {
 		return peerTouched(this.#ctx, originKey);
 	}
@@ -301,7 +303,6 @@ export class Daemon {
 	cwdFor(originKey: string): string {
 		return cwdFor(this.#ctx, originKey);
 	}
-
 	/** The child of a [TASK] worker origin (`driverFactory`): the agy print driver for an agy row, else omp RPC. */
 	taskDriver(originKey: string, sessionDir: string, rpcEnv: TaskRpcEnv): OmpSessionDriver {
 		return taskDriver(this.#ctx, originKey, sessionDir, rpcEnv);
@@ -496,6 +497,7 @@ export class Daemon {
 			commandPicker: (info) => this.#picker.open(info),
 			distillProvider: (originKey) => this.#review.distill(originKey),
 			councilProvider: (origin, thread, question) => this.#council.request(origin, thread, question),
+			repairProvider: (origin, thread, focus, opRef) => this.#repair.request(origin, thread, focus, opRef),
 			// Discord channels only (DMs, lanes and monitors have no cached place): the port's cache, no call.
 			conversationContext: (originKey) => {
 				const ref = parseChatOrigin(originKey);
@@ -1167,11 +1169,9 @@ export class Daemon {
 	repoMatches(row: TaskRow, repos: readonly string[]): Promise<boolean> {
 		return repoMatchesTask(this.#options.config, row, repos);
 	}
-
 	quotaIdle(): Promise<void> {
 		return this.#quota.idle();
 	}
-
 	/** SIGTERM path: stop intake, drain bounded turns, wait for background sweeps/panel, stop children, and close store. */
 	async stop(): Promise<void> {
 		if (this.#stopPromise === undefined) {
@@ -1179,6 +1179,7 @@ export class Daemon {
 			this.#review.stop();
 			this.#routines.stop();
 			this.#council.stop();
+			this.#repair.stop();
 			this.#router?.stopDispatching();
 			// Stop monitors before any await so an in-flight sweep cannot start a new cron command.
 			this.#monitors?.stop();
@@ -1186,7 +1187,6 @@ export class Daemon {
 		}
 		return this.#stopPromise;
 	}
-
 	async #shutdown(): Promise<void> {
 		this.#bootBackupWorker?.terminate();
 		clearInterval(this.#timer);
