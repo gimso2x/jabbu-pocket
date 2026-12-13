@@ -56,14 +56,16 @@ function bankBytes(path: string): Uint8Array {
  * 다른 은행 파일·임시 파일은 건드리지 않는다. 이름은 정규식 특수문자를 글자 그대로 견주도록 되돌린다
  * (python `re.escape`).
  */
-function pruneSnapshots(outDir: string, name: string, keepSnapshots: number): void {
+function pruneSnapshots(outDir: string, name: string, keepSnapshots: number): string[] {
 	const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	const pattern = new RegExp(`^${escaped}-\\d{8}-\\d{6}\\.db$`);
 	const mine = readdirSync(outDir)
 		.filter((entry) => pattern.test(entry))
 		.sort();
 	const keep = Number.isFinite(keepSnapshots) ? Math.max(0, keepSnapshots) : MEMORY_AUDIT_DEFAULT_KEEP_SNAPSHOTS;
-	for (const old of mine.slice(0, Math.max(0, mine.length - keep))) rmSync(join(outDir, old), { force: true });
+	const expired = mine.slice(0, Math.max(0, mine.length - keep));
+	for (const old of expired) rmSync(join(outDir, old), { force: true });
+	return expired;
 }
 
 /**
@@ -82,7 +84,8 @@ export function snapshotMemoryAudit(options: MemoryAuditSnapshotOptions): Memory
 	try {
 		mkdirSync(outDir, { recursive: true });
 		writeFileAtomic(target, bankBytes(bank), { mode: 0o600, fsync: true });
-		pruneSnapshots(outDir, name, options.keepSnapshots ?? MEMORY_AUDIT_DEFAULT_KEEP_SNAPSHOTS);
+		const expired = pruneSnapshots(outDir, name, options.keepSnapshots ?? MEMORY_AUDIT_DEFAULT_KEEP_SNAPSHOTS);
+		if (expired.includes(basename(target))) return { ok: false, text: "스냅샷 실패: 최신 스냅샷 보존 범위 밖입니다." };
 	} catch (error) {
 		return { ok: false, text: `스냅샷 실패: ${firstLine(error)}` };
 	}
