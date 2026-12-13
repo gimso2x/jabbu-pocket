@@ -43,6 +43,15 @@ export async function routineCommand(
 			miss: { type: "string" },
 			days: { type: "string" },
 			min: { type: "string" },
+			bank: { type: "string" },
+			"banks-root": { type: "string" },
+			"out-dir": { type: "string" },
+			"keep-snapshots": { type: "string" },
+			limit: { type: "string" },
+			since: { type: "string" },
+			now: { type: "string" },
+			file: { type: "string" },
+			record: { type: "boolean" },
 		},
 		allowPositionals: true,
 		strict: true,
@@ -52,7 +61,8 @@ export async function routineCommand(
 	if (sub === "list") return listRoutines(homeDir, flags.json === true, (deps.now ?? Date.now)());
 	if (sub === "run") return await runRoutine(name, homeDir, deps);
 	if (sub === "corrections") return correctionsCommand(positionals.slice(1), homeDir, flags, deps);
-	if (sub !== undefined && isStage(sub)) return stageRoutine(sub, name, args, homeDir, flags, deps);
+	if (sub !== undefined && isStage(sub))
+		return stageRoutine(sub, name, positionals.slice(2), args, homeDir, flags, deps);
 	process.stderr.write(`routine: unknown subcommand: ${sub ?? ""}\n${ROUTINE_USAGE}`);
 	return 2;
 }
@@ -136,12 +146,22 @@ type RoutineFlags = {
 	miss?: string | undefined;
 	days?: string | undefined;
 	min?: string | undefined;
+	bank?: string | undefined;
+	"banks-root"?: string | undefined;
+	"out-dir"?: string | undefined;
+	"keep-snapshots"?: string | undefined;
+	limit?: string | undefined;
+	since?: string | undefined;
+	now?: string | undefined;
+	file?: string | undefined;
+	record?: boolean | undefined;
 };
 
 /** 레지스트리 단계를 이 프로세스에서 돌린다: 성공한 결과는 stdout, 실패는 stderr로 보낸다. */
 function stageRoutine(
 	stage: RoutineStage,
 	name: string | undefined,
+	extra: readonly string[],
 	args: string[],
 	homeDir: string,
 	flags: RoutineFlags,
@@ -152,7 +172,13 @@ function stageRoutine(
 		return 2;
 	}
 	// 플래그는 config 블록의 같은 키를 덮어쓴다: 정수가 아니면 실행하지 않고 사용법만 알린다.
-	const overrides: { hours?: number; maxBytes?: number; maxDecisions?: number } = {};
+	const overrides: {
+		hours?: number;
+		maxBytes?: number;
+		maxDecisions?: number;
+		limit?: number;
+		keepSnapshots?: number;
+	} = {};
 	const ints = [
 		["--hours", flags.hours, "hours"],
 		["--max-bytes", flags["max-bytes"], "maxBytes"],
@@ -166,6 +192,24 @@ function stageRoutine(
 		}
 		overrides[key] = Number(raw);
 	}
+	// memoryAudit 전용 수치: python argparse와 같은 범위로 거른다(limit 1..40, keepSnapshots 1..52).
+	const bounded = [
+		["--limit", flags.limit, "limit", 1, 40],
+		["--keep-snapshots", flags["keep-snapshots"], "keepSnapshots", 1, 52],
+	] as const;
+	for (const [flag, raw, key, low, high] of bounded) {
+		if (raw === undefined) continue;
+		const value = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+		if (!Number.isInteger(value) || value < low || value > high) {
+			process.stderr.write(`routine: invalid ${flag}\n`);
+			return 2;
+		}
+		overrides[key] = value;
+	}
+	// `routine check memoryAudit <파일>`처럼 이름 뒤 첫 위치 인자를 `--file`로 옮겨 단계가 한 가지 모양만 읽게 한다.
+	const stageArgs = [...args];
+	const positionalFile = extra[0];
+	if (flags.file === undefined && positionalFile !== undefined) stageArgs.push("--file", positionalFile);
 	const config = loadConfigIfPresent(homeDir, { checkTokens: false });
 	const base: RoutineConfig = config?.routines?.[name] ?? { enabled: false, cron: DEFAULT_ROUTINE_CRONS[name] };
 	const ctx = routineContext(name, {
@@ -174,7 +218,7 @@ function stageRoutine(
 		timezone: config?.timezone ?? hostTimezone(),
 		config: { ...base, ...overrides },
 		now: (deps.now ?? Date.now)(),
-		args: args.slice(args.indexOf(name) + 1),
+		args: stageArgs.slice(stageArgs.indexOf(name) + 1),
 	});
 	const result = ROUTINES[name].stage(stage, ctx);
 	(result.ok ? process.stdout : process.stderr).write(`${result.text}\n`);
@@ -222,7 +266,7 @@ function correctionsCommand(
 	return result.ok ? 0 : 1;
 }
 
-const STAGES: readonly RoutineStage[] = ["collect", "check", "verify", "snapshot"];
+const STAGES: readonly RoutineStage[] = ["collect", "check", "verify", "snapshot", "find"];
 
 function isStage(value: string): value is RoutineStage {
 	return (STAGES as readonly string[]).includes(value);

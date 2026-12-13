@@ -26,7 +26,7 @@ async function run(args: string[], deps: Parameters<typeof routineCommand>[2] = 
 		process.stderr.write = realErr;
 	}
 }
-test("routine list: 설정이 없으면 세 루틴이 전부 off, memoryAudit만 implemented=no", async () => {
+test("routine list: 설정이 없으면 세 루틴이 전부 off·implemented=yes", async () => {
 	const { code, stdout } = await run(["list"]);
 	expect(code).toBe(0);
 	const lines = stdout.trimEnd().split("\n");
@@ -34,7 +34,7 @@ test("routine list: 설정이 없으면 세 루틴이 전부 off, memoryAudit만
 	const [owner, selfRetro, memory] = lines;
 	expect(owner).toMatch(/\toff\tcron=[^\t]+\tnext=-\tlast=-\timplemented=yes$/);
 	expect(selfRetro).toMatch(/\toff\tcron=[^\t]+\tnext=-\tlast=-\timplemented=yes$/);
-	expect(memory).toMatch(/\toff\tcron=[^\t]+\tnext=-\tlast=-\timplemented=no$/);
+	expect(memory).toMatch(/\toff\tcron=[^\t]+\tnext=-\tlast=-\timplemented=yes$/);
 });
 test("routine list --json: 파싱 가능하고 항목 3개", async () => {
 	const { code, stdout } = await run(["list", "--json"]);
@@ -52,10 +52,11 @@ test("routine run: 데몬 요청 모양과 stdout", async () => {
 	expect([code, stdout]).toEqual([0, "hello\n"]);
 	expect(calls).toEqual([{ op: "routine_run", name: "ownerDistill" }]);
 });
-test("routine collect memoryAudit은 미내장 안내를 stderr로 내고 1, 모르는 이름은 2", async () => {
-	const stage = await run(["collect", "memoryAudit"]);
-	expect([stage.code, stage.stdout]).toEqual([1, ""]);
-	expect(stage.stderr).not.toBe("");
+test("routine collect memoryAudit: 은행이 없으면 0과 소스 상태 missing, 모르는 이름은 2", async () => {
+	const stage = await run(["collect", "memoryAudit", "--banks-root", join(home.dir, "banks")]);
+	expect([stage.code, stage.stderr]).toEqual([0, ""]);
+	expect(stage.stdout).toContain("## 소스 상태");
+	expect(stage.stdout).toContain("- 은행: missing");
 	expect((await run(["run", "nope"])).code).toBe(2);
 });
 test("routine collect selfRetro: 자료원이 없어도 0과 없음 줄을 stdout으로 낸다", async () => {

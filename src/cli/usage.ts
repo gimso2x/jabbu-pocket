@@ -257,10 +257,11 @@ export const BRIEF_USAGE = `  brief [--since <12h|30m|2d>] [--json]
 
 export const ROUTINE_USAGE = `  routine list [--json]          configured built-in routines: on/off, cron, next fire, last run stamp, implemented
   routine run <name>             ask the running daemon to run one routine now
-  routine collect <name> [--hours N] [--after-id N] [--json]  collect a routine's inputs now (ownerDistill·selfRetro are built in)
-  routine check <name> [--max-bytes N] [--max-decisions N]  run a routine's check rules now (ownerDistill: owner.md + corrections ledger · selfRetro: reflections + candidates)
-  routine verify <name>          run a routine's verification now (not built in yet)
-  routine snapshot <name>        take a routine snapshot now (ownerDistill: owner-history/<date>.md)
+  routine collect <name> [--hours N] [--after-id N] [--json] [--limit N] [--bank DB] [--banks-root DIR] [--now ISO]  collect a routine's inputs now
+  routine check <name> [--max-bytes N] [--max-decisions N] [--file FILE] [--bank DB] [--banks-root DIR] [--now ISO]  run a routine's check rules now
+  routine verify <name> [--file FILE] [--record] [--bank DB] [--banks-root DIR] [--now ISO]  run a routine's verification now (memoryAudit only)
+  routine find <name> --since ISO [--bank DB] [--banks-root DIR] [--now ISO]  find a routine's newest retained id (memoryAudit)
+  routine snapshot <name> [--out-dir DIR] [--keep-snapshots N] [--bank DB] [--banks-root DIR] [--now ISO]  take a routine snapshot now (ownerDistill: owner-history/<date>.md · memoryAudit: bank copy)
   routine corrections            manage the corrections ledger (rule-add|add|validate|report)
   routine corrections rule-add [--id ID] [--text TEXT] [--source SRC]
   routine corrections add [--inbound-id N] [--rule ID] [--miss TEXT]

@@ -30,7 +30,7 @@
 | 현황판 | 루프백 전용 읽기 전용 웹 현황판. 인박스·턴 보드(대화·생성 중 글·트레이스)·TASK 흐름 고리·모니터·승인 대기·알림·시스템 | [현황판](#현황판) |
 | 신뢰성 | 재시작 뒤 대화 유지·답 복구. 놓친 메시지 백필. 멈춘 대기 메시지 재시도. 건강 게이트와 자가 보고. drain 재시작과 재시작 알림. 재시작 없는 설정 반영. 프롬프트 캐시 미스·식은 캐시 알림 | [운영](#운영) |
 | 아침 브리핑 | `jabbu-pocket brief`와 정기 발송(`morningBrief`)으로 밤사이 레인·TASK·카드 결과, 지금 오너가 정할 일, 열린 게이트를 모델 턴 없이 요약 | [아침 브리핑](#아침-브리핑) |
-| 내장 정기 루틴 | 관찰지 증류·자체회고·기억 교정 세 루틴을 cron으로 등록(opt-in). `routine` 명령으로 목록·수동 실행·단계 실행·교정 장부 관리. `ownerDistill`은 수집기·검사·스냅샷까지 내장, `selfRetro`까지 수집기·검사 내장, `memoryAudit`은 PR 4 | [내장 정기 루틴](#내장-정기-루틴) |
+| 내장 정기 루틴 | 관찰지 증류·자체회고·기억 교정 세 루틴을 cron으로 등록(opt-in). `routine` 명령으로 목록·수동 실행·단계 실행·교정 장부 관리. `ownerDistill`은 수집기·검사·스냅샷까지 내장, `selfRetro`까지 수집기·검사 내장, `memoryAudit`까지 수집기·검사·스냅샷·검증 내장 | [내장 정기 루틴](#내장-정기-루틴) |
 | 백업 | 매일 DB 사본 + 세션·설정 번들. 성공 도장. 보존 | [백업](#백업) |
 | 학습 | `!distill`로 스킬 제안(근거·검증 짝 채택 게이트) → 승인 설치 → 개정 롤백 | [스킬 리뷰](#스킬-리뷰) |
 | 보안 | 오너 게이트, 두 겹 비밀 마스킹, 자식 환경 정리, 업로드 차단 목록 | [보안 메모](#보안-메모) |
@@ -1960,16 +1960,19 @@ jabbu-pocket brief [--since <기간, 예: 12h>] [--json]
   "routines": {
     "ownerDistill": { "cron": "15 23 * * *", "hours": 24 },
     "selfRetro": { "cron": "30 23 * * *", "repos": ["/home/<user>/work/jabbu-pocket"] },
-    "memoryAudit": { "cron": "0 5 * * 0", "limit": 50, "keepSnapshots": 4 }
+    "memoryAudit": { "cron": "0 5 * * 0", "limit": 30, "keepSnapshots": 4 }
   }
 }
 ```
 
 - `ownerDistill`(관찰지 증류): 오너 발화·전달 기록을 관찰지(`owner.md`)와 교정 장부로 증류합니다. `hours`(훑을 기간)·`maxBytes`·`maxDecisions`(한 번에 쓰는 양)를 받습니다.
 - `selfRetro`(자체회고): 로그·장부·세션 비용·실험 결과를 모아 회고를 씁니다. `hours`(훑을 기간, 기본 24)와 `repos`(대상 저장소, 없으면 `저장소 미설정` 한 줄)를 받습니다.
-- `memoryAudit`(기억 교정): Mnemopi 기억의 잡음과 미검증 claim을 감사해 교정합니다. `limit`(한 번에 볼 항목 수)·`keepSnapshots`(남길 스냅샷 수)를 받습니다.
+- `memoryAudit`(기억 교정): Mnemopi 기억의 잡음과 미검증 claim을 감사해 교정합니다. `limit`(한 번에 볼 claim 수, 기본 30·최대 40)·`keepSnapshots`(같은 은행 스냅샷을 남길 수, 기본 4)를 받습니다.
+  - 은행은 `--bank`로 지정하거나 `--banks-root`(기본 `~/.omp/agent/memories/mnemopi/banks`) 아래 `*/mnemopi.db` 가운데 `working_memory.metadata_json`의 cwd가 설정 `workspaceDir`과 같은 행이 가장 많은 은행을 자동으로 고릅니다. 단계 명령 모두 `--bank`·`--banks-root`를 받고 `--now <ISO8601>`로 기준 시각을 덮어쓰며(시간대가 없으면 설정 `timezone`), 은행 DB는 읽기 전용으로만 엽니다.
+  - 스냅샷은 `<홈>/backups/memory-audit/<은행>-<YYYYmmdd-HHMMSS>.db`에 남기고 같은 은행의 최신 `keepSnapshots`개만 유지합니다. 판정 파일은 `<워크스페이스>/memory-audit/<YYYY-MM-DD>.md`, 검사 이력은 `<워크스페이스>/memory-audit/state.json`(`{id: {audited_at, sha256, verdict}}`, 같은 id·같은 내용 30일 쿨다운)입니다.
+  - 기억을 고치기 전에 스냅샷을 뜨고, 은행을 못 찾거나 못 열어 실패하면 기억을 하나도 고치지 않습니다. claim `무효`+`교체`가 0이면(잡음 무효화만 있었던 주) 답을 `[SILENT]`로 끝냅니다.
 
-세 블록 모두 `enabled`·`cron`·`channel`·`copyChannel`·`model`·`thinking`을 공통으로 받습니다. 기본 cron은 `ownerDistill` `15 23 * * *`, `selfRetro` `30 23 * * *`, `memoryAudit` `0 5 * * 0`이고 설정 시간대(`timezone`)를 따릅니다. 값을 바꾸면 재시작 없이 `reload`로 반영됩니다.
+세 블록 모두 `enabled`·`cron`·`channel`·`copyChannel`·`model`·`thinking`을 공통으로 받습니다. 기본 cron은 `ownerDistill` `15 23 * * *`, `selfRetro` `30 23 * * *`, `memoryAudit` `0 5 * * 0`이고 설정 시간대(`timezone`)를 따릅니다. 값을 바꾸면 재시작 없이 `reload`로 반영됩니다. 세 루틴 모두 내장 구현이 있어 `routine list`의 implemented가 `yes`입니다.
 
 ```sh
 jabbu-pocket routine list [--json]
@@ -1983,21 +1986,31 @@ jabbu-pocket routine check selfRetro
 jabbu-pocket routine verify ownerDistill
 jabbu-pocket routine corrections validate
 jabbu-pocket routine corrections report --days 14 --min 1 --json
+jabbu-pocket routine collect memoryAudit --limit 30
+jabbu-pocket routine snapshot memoryAudit
+jabbu-pocket routine check memoryAudit
+jabbu-pocket routine find memoryAudit --since 2026-11-15T05:02:00+09:00
+jabbu-pocket routine verify memoryAudit --record
 ```
 
-`collect`·`check`·`snapshot`은 이 프로세스에서 바로 돌고 결과 문장을 그대로 보여 줍니다. 성공이면 stdout·종료 코드 0, 실패(문제 발견·미내장·`jabbu.db` 없음)면 stderr·1입니다.
+`collect`·`snapshot`·`check`·`find`·`verify`는 이 프로세스에서 바로 돌고 결과 문장을 그대로 보여 줍니다. 성공이면 stdout·종료 코드 0, 실패(문제 발견·`jabbu.db`나 은행 없음)면 stderr·1입니다.
 
 - `collect <이름>`: 내장 수집기가 `jabbu.db`를 읽기 전용으로 열어 최근 오너 inbound와 그 답변 기록을 모읍니다.
   - 오너 발화는 2000자, 전체는 24KiB에서 자르고, 잘렸으면 마지막 inbound id를 알려 주므로 `--after-id <그 id>`로 이어서 받습니다.
   - 비밀 모양(토큰·키)은 마스킹하고, 시각은 설정 시간대의 `MM-DD HH:MM`으로 적습니다.
   - 훑을 기간은 `--hours`(기본 24)로 덮어씁니다. `jabbu.db`가 없으면 그 이유를 stderr에 쓰고 1로 끝납니다.
   - `selfRetro`는 로그·장부·세션 비용·교정 재발·실험과 `repos`의 git 기록(커밋·Revert/hotfix)을 한 장으로 모읍니다. 전체는 24KiB에서 자르고, `--json`은 `{ok, hours, truncated, text, alerts}` 한 줄을 냅니다.
+  - `memoryAudit`는 은행 DB를 읽기 전용으로 열어 네 절을 씁니다: `## 소스 상태`(은행 이름·경로, state ok/missing/error), `## 지표`(working·episodic 전체·유효·무효화 수와 분류별 유효 수), `## 잡음`(유효한 모니터 턴 기록, 최대 10개), `## 후보`(아직 검사하지 않은 claim, 회상순). 후보 미리보기는 1500자, 전체 출력은 50000자에서 자르고 비밀 모양은 가립니다. `--limit`(기본 30·최대 40)와 `--now`로 덮어쓰며, 은행을 못 찾아도 절만 쓰고 0으로 끝납니다.
 - `snapshot <이름>`: `owner.md`를 `owner-history/YYYY-MM-DD.md`로 하루 한 장 남깁니다. 같은 날 파일이 이미 있으면 덮어쓰지 않고 그대로 둡니다. `owner.md`가 없으면 실패입니다.
+  - `memoryAudit`는 은행 파일을 `<홈>/backups/memory-audit/<은행>-<YYYYmmdd-HHMMSS>.db`로 복사해 그 경로를 냅니다. 같은 은행의 최신 `--keep-snapshots`(기본 4)개만 남기고, 은행을 못 찾거나 복사가 실패하면 1로 끝납니다.
 - `check <이름>`: `owner.md`의 다섯 절(선호·말투, 지금 관심사, 결정 기록, 피할 것, 관찰 갱신 기록) 존재와 순서, 항목 날짜 `(MM-DD)` 형식, 12KB 크기, 결정 기록 개수(`--max-decisions`, 기본 12), `지금 관심사` 14일 경과, 그날 스냅샷 대비 결정 사실 유실을 본 뒤 교정 장부 형식까지 검사합니다.
   - 통과하면 `OWNER_OK` 한 줄, 문제가 있으면 문제마다 `OWNER_PROBLEM <코드>` 한 줄과 장부 문제 `LEDGER_PROBLEM <사유>` 줄을 냅니다. 크기 상한은 `--max-bytes`(기본 12288)로 덮어씁니다.
   - `selfRetro`는 `reflections/<날짜>.md`의 존재·비어 있지 않음·비밀 모양 없음과 `candidates.jsonl` 줄마다 JSON 1건인지·비밀 없음을 봅니다. 통과는 `SELF_OK` 한 줄, 문제는 `SELF_PROBLEM <코드>` 줄입니다.
+  - `memoryAudit`는 판정 파일(기본 `<워크스페이스>/memory-audit/<YYYY-MM-DD>.md`, 위치 인자나 `--file`로 바꿈)의 머리 줄(`# 기억 교정 YYYY-MM-DD`)·`은행:`·`스냅샷:`·`## 판정` 표를 검사합니다. 표는 1~50행·6열이고 ID는 중복 없는 16자리 소문자 16진수이며, 분류·회상·판정 값과 `교체` 행의 교체 id, 근거 출처 태그를 봅니다. 통과하면 아무것도 쓰지 않고 0으로 끝나며, 문제가 있으면 stderr에 `줄 <n>: <사유>`를 쓰고 1로 끝납니다.
 - `verify <이름>`: `ownerDistill`·`selfRetro`의 verify 단계는 아직 없습니다. 그 역할은 `check`(와 관찰지 증류에서는 `corrections validate`)가 맡습니다.
-- `memoryAudit`은 수집기·검사기가 아직 내장되지 않았습니다(PR 4). `list`에서 `implemented=no`로 나오고, 단계 명령은 미내장 안내를 내고 1로 끝납니다.
+  - `memoryAudit`는 verify가 있습니다. 판정 파일을 먼저 형식 검사한 뒤 은행과 대조해 `무효`·`교체` 행이 실제로 무효화됐는지(교체면 `superseded_by`와 교체 메모의 유효성까지)와 `유지` 행이 무효화되지 않았는지 봅니다. 같은 파일의 무효·교체로 설명되는 episodic 파생 행은 `연쇄 <id>` 줄로 알립니다.
+  - 통과는 `검증 통과 <n>행`, 불일치는 줄마다 사유를 stderr에 쓰고 1로 끝납니다. `--record`가 있으면 판정 결과(`audited_at`·`sha256`·`verdict`)를 state.json에 합칩니다. 형식이 틀렸으면 은행을 고치지 않고 끝납니다.
+- `find <이름>`: `memoryAudit` 전용입니다. `--since <ISO8601>` 뒤에 남긴 교체 메모(`source`가 `coding-agent-retain`이고 본문이 `기억 교정 `로 시작하는 기억) 가운데 가장 최근 것의 id 한 줄을 냅니다. 없으면 1로 끝납니다.
 
 `routine corrections`는 `corrections/`의 규칙 표 `rules.tsv`(`id`·`text`·`source` 세 열)와 기록 `ledger.jsonl`(한 줄 한 JSON)을 다룹니다.
 
