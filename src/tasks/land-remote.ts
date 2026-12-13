@@ -61,9 +61,23 @@ export const landModeOfRow = (
 /** Whether a landing mode is a task-on-a-host one (`landModeOfRemote`'s). */
 export const isRemoteMode = (mode: LaneLandMode | RemoteLandMode): mode is RemoteLandMode => "localRepo" in mode;
 
-/** The repository on this machine the task's commits are pushed from. */
+/** The repository on this machine the task's commits are pushed from: the local clone of a task on a host whose repository is mapped here. */
 export const localRepoOf = (row: TaskRow, mode: LaneLandMode | RemoteLandMode | undefined): string =>
 	mode !== undefined && isRemoteMode(mode) ? mode.localRepo : row.repo;
+
+/**
+ * How the task's repository lands here: `pr` or `ff` (the `lanes.land` entry of its local clone — for a task on a
+ * host, the one `lanes.land.*.remotes` or the host's `repos` mapping names), `remote` when nothing maps it to this
+ * machine. A local task without an entry lands by ff.
+ */
+export async function landKindOf(
+	config: Pick<JabbuConfig, "lanes" | "recordsRepo" | "dispatchHosts">,
+	row: TaskRow,
+): Promise<"pr" | "ff" | "remote"> {
+	const mode = await landModeOfRow(config, row);
+	if (mode === undefined) return row.host === null ? "ff" : "remote";
+	return mode.config.mode;
+}
 
 /** Host ops of a task row's host; a host's commands run through `run` when given. */
 export function hostOpsOf(

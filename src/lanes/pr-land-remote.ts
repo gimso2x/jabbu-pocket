@@ -19,18 +19,23 @@ export interface RemoteLandMode extends LaneLandMode {
 
 /**
  * The `lanes.land` entry whose `remotes[host]` is `repo` (the task's repository on that host); `undefined` when no
- * entry names it or the host is not configured.
+ * entry names it or the host is not configured. Without such a `remotes` entry the host's own `repos` mapping (this
+ * machine's path → the host's, the one dispatch starts the task with) names the local clone, defaulting to `ff` when it
+ * has no `lanes.land` entry.
  */
 export function landModeOfRemote(
 	config: Pick<JabbuConfig, "lanes" | "recordsRepo" | "dispatchHosts">,
 	host: string,
 	repo: string,
 ): RemoteLandMode | undefined {
-	const ssh = config.dispatchHosts?.[host]?.ssh;
-	if (ssh === undefined) return undefined;
-	for (const [localRepo, entry] of Object.entries(config.lanes?.land ?? {})) {
-		if (entry.remotes?.[host] !== repo) continue;
-		return { mode: entry.mode, localRepo, remoteRepo: repo, ssh, config: entry, ...denylistOf(config.recordsRepo) };
-	}
-	return undefined;
+	const hostEntry = config.dispatchHosts?.[host];
+	const ssh = hostEntry?.ssh;
+	if (hostEntry === undefined || ssh === undefined) return undefined;
+	const land = config.lanes?.land ?? {};
+	const byRemotes = Object.entries(land).find(([, entry]) => entry.remotes?.[host] === repo)?.[0];
+	const byHostRepos = Object.entries(hostEntry.repos ?? {}).find(([, remote]) => remote === repo)?.[0];
+	const localRepo = byRemotes ?? byHostRepos;
+	if (localRepo === undefined) return undefined;
+	const entry = land[localRepo] ?? { mode: "ff" as const };
+	return { mode: entry.mode, localRepo, remoteRepo: repo, ssh, config: entry, ...denylistOf(config.recordsRepo) };
 }
