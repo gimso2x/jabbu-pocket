@@ -728,18 +728,18 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 	});
 });
 
-/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). A DM (no thread to mark) gets the inject without `followup arm`, so the four DM scenarios changed again. Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. I25 moved the zone offset out of the static monitor line into the dynamic block, so the three DM scenarios that render that line changed (with and without a zone). The worker floor's "착지는 오너와 jabbu가 한다" now says 반영, so the worker hash changed. The subagent action floor (no unauthorized merge·deploy·delete·spend, `SUBAGENT_ACTION_FLOOR`) replaced the worker's narrower push·merge line and joined the host-tools-less floors, so `worker`, `noOrigin` and `dmNoHostTools` changed. */
+/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). A DM (no thread to mark) gets the inject without `followup arm`, so the four DM scenarios changed again. Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. I25 moved the zone offset out of the static monitor line into the dynamic block, so the three DM scenarios that render that line changed (with and without a zone). The worker floor's "착지는 오너와 jabbu가 한다" now says 반영, so the worker hash changed. The subagent action floor (no unauthorized merge·deploy·delete·spend, `SUBAGENT_ACTION_FLOOR`) replaced the worker's narrower push·merge line and joined the host-tools-less floors, so `worker`, `noOrigin` and `dmNoHostTools` changed. The prompt-diet P2 pass shortened the static footer (approval floor 7, the ask/decision lines, the card line, the monitor·thread-lookup·wait lines, and the daemon line), so every scenario changed again; the ko-only lines and the Korean halves of the bilingual ones carried the cut. */
 const BOTH_GOLDEN: Record<string, string> = {
-	noOrigin: "6462c5128735906189dd9dc6a74378989103e5ba7d9eeea8bae46d02748fc5de",
-	dmAskable: "52aee83b7e7882411b6de8bc8d41588bbe34950ca1d6cab292a20c204d8d69aa",
-	dmForbidden: "4322b70db9b272e265ba2a381a3ebdad6faf13abeac68ca794285f647e85daee",
-	dmNoHostTools: "6ad3a9d680e3d38244354a059915ca93d2bb00f87061d4c22d394bb8112b72f9",
-	dmNoZone: "1a155afee2b2f9270f8931cbe33a886734b87e351a48b7453a5bce115449bb96",
-	threadPeerTouched: "854dba8e6c164fa881c15ea191defe514c132e49433508e5ba3acb7a0b7b7708",
-	threadNoLane: "5b4fbf3cd6471a8c273f56ad3c9b7334a113a416c20f5fad42e9c40d37b74ad0",
-	lane: "daaf23962831f732702bac87c70debdddadcad450ed1191f12c93ba06bbf5423",
-	monitor: "766fde0d3a34aef8eb35b0451b96c662ff5230d36700450e82fe61c7cc978ac5",
-	worker: "a1a239c1b1e9d4f9ebd23fcd982aa027f89513d7509deb21a98991533b7eb1bc",
+	noOrigin: "aa1420059bd4b858223597edb0c3ca3ba292a8dd25d3f9a9847b73272e4fff03",
+	dmAskable: "094cf5e1eacb3ae1c18368d0d4f8a841d8874481a9353c244469e79fa338d57d",
+	dmForbidden: "c00f309cfdb29638e31d08eee63bee2f8e1559506ad8c941c4a2c034a7d6161b",
+	dmNoHostTools: "b0e5320ff2444a438386fc7a30c2518241f2d1ef458fa3c897551117fabef06f",
+	dmNoZone: "eb101a568f5debdd116b7e0e7d553266d2cc3c9f15804fff6980c8d1ebf915c8",
+	threadPeerTouched: "99f18f3bb245d7f86b55287fd7c12384adf3a09aff88274f5810bcaee6506c3d",
+	threadNoLane: "b1e8e01611d86ca22a9ff9c8f3ef36a0b6c7e1b3907a52aa3d35a9fa65469380",
+	lane: "e3db161f3472482d5ae934b4fa4c2d318064aa07854f044f0303ed77327c060f",
+	monitor: "56709cc1ee4b54aa83cee42bf927aae4644a0ed1400411894ca5bbd8df9465bd",
+	worker: "9f01f906f7d05c6d40ecba5c710853789330afb1f64e84a5b05997579c46f3af",
 	peerNotice: "c24975ed954b24c98003d703a03d1ad8a4260a1681df3a3cedd5d5109d588563",
 	resume: "9d308cf94678b7329604cf498e72cec582cf9b576b183b39a29ff8cdd9621447",
 };

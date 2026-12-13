@@ -180,7 +180,7 @@ describe("AC-6: prompt and tool texts name config.timezone and its offset", () =
 			timezone: { name: NY, offset: "-05:00" },
 		});
 		// The static line names the zone; the offset daylight saving moves sits in the dynamic block (I25).
-		expect(floors).toContain("America/New_York ISO(오프셋 포함)로 계산한다");
+		expect(floors).toContain("America/New_York ISO(오프셋 포함)");
 		expect(floors.slice(floors.indexOf(FLOORS_DYNAMIC_HEADING))).toContain("-05:00(America/New_York)");
 	});
 
