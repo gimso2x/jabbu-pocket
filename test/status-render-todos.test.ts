@@ -65,6 +65,17 @@ describe("renderTodoLine", () => {
 		expect(line).toBe(`📋 할 일 0/1 (0%) · 현재 ${"가".repeat(80)}`);
 	});
 
+	test("keeps a whole emoji at the limit and drops it when it straddles the limit", () => {
+		const prefix = "📋 할 일 0/1 (0%) · 현재 ";
+		for (const n of [78, 79]) {
+			const label = "가".repeat(n);
+			const current = `${label}🙂 확인`;
+			expect(renderTodoLine(state({ todos: { done: 0, total: 1, current } }))).toBe(
+				`${prefix}${label}${n === 78 ? "🙂" : ""}`,
+			);
+		}
+	});
+
 	test("AC-2: nothing running reads unknown; an empty list adds no line at all", () => {
 		expect(renderTodoLine(state({ todos: { done: 2, total: 2 } }))).toBe("📋 할 일 2/2 (100%) · 현재 unknown");
 		expect(renderTodoLine(state({ todos: { done: 0, total: 0 } }))).toBe("");
