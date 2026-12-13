@@ -60,6 +60,28 @@ export interface LaneStartInput {
 /** A reservation's arguments: `start`'s without thread borrowing or a forced start. */
 export type LaneReserveArgs = Omit<LaneStartInput, "force" | "borrowThread">;
 
+/** The frozen start arguments read back as `start` takes them (`reserve` stored them after `parseStartArgs`). */
+function startInputOf(stored: Record<string, unknown>): LaneStartInput {
+	const { title, cwd, channel } = stored;
+	if (typeof title !== "string" || typeof cwd !== "string" || typeof channel !== "string")
+		throw new LaneInputError("예약에 저장된 시작 인자가 손상됐습니다 (title·cwd·channel).");
+	return {
+		title,
+		cwd,
+		channel,
+		brief: typeof stored.brief === "string" ? stored.brief : undefined,
+		acceptance: stored.acceptance,
+		risk: stored.risk,
+		scope: stored.scope,
+		model: stored.model,
+		tierReason: stored.tierReason,
+		tierConfidence: stored.tierConfidence,
+		externalPr: stored.externalPr,
+		workflow: stored.workflow,
+		host: stored.host,
+	};
+}
+
 /** `jabbu_work_start` with `after`: the start arguments to freeze. */
 export interface LaneReserveInput {
 	args: LaneReserveArgs;
@@ -182,7 +204,7 @@ export class ReservationHost {
 		this.#starting.add(id);
 		try {
 			const lane = await this.#ctx.start({
-				...(reservation.startArgs as unknown as LaneStartInput),
+				...startInputOf(reservation.startArgs),
 				parentOrigin: reservation.originKey,
 			});
 			store.moveLaneReservation(id, ["started"], "started", { laneName: lane.name });
