@@ -57,7 +57,6 @@ import { botUsageProvider } from "./bot-driver";
 import { BootBackupStep } from "./daemon-boot-backup";
 import { DIALOG_AMBIGUOUS_NOTICE, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
 import { adapterOfThread, type DaemonContext, dispatchPending, postThreadNotices } from "./daemon-context";
-import { createCouncilService } from "./daemon-council";
 import { deliverySources } from "./daemon-delivery-sources";
 import { DaemonExperimentsSweep } from "./daemon-experiments-sweep";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
@@ -72,7 +71,6 @@ import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
-import { createRepairService } from "./daemon-repair";
 import { watchRepeatedFailures } from "./daemon-repeated-failures";
 import { DaemonSkillReview } from "./daemon-review";
 import { reviewerDeps } from "./daemon-reviewer";
@@ -164,8 +162,8 @@ export class Daemon {
 	readonly #ctx: DaemonContext; // live view of this daemon's state read by the sibling daemon-*.ts parts
 	readonly #inbound: DaemonInbound;
 	readonly #review: DaemonSkillReview;
-	readonly #council: CouncilService;
-	readonly #repair: RepairService;
+	#council: CouncilService | undefined;
+	#repair: RepairService | undefined;
 	readonly #gates: GateSweep;
 	/** Open gates of the last gate evaluation, reused by `status` (`GateSummaryCache`); the sweep records every judgement. */
 	readonly #gateCache = gateSummaryCacheFor(() => this.#ctx); // field initializers run before the ctor stores #ctx; read lazily
@@ -245,8 +243,6 @@ export class Daemon {
 		};
 		this.#inbound = new DaemonInbound(this.#ctx);
 		this.#review = new DaemonSkillReview(this.#ctx, (originKey, sessionDir) => this.#makeDriver(originKey, sessionDir));
-		this.#council = createCouncilService(this.#ctx);
-		this.#repair = createRepairService(this.#ctx, () => renderStatusText(this.status()));
 		this.#gates = new GateSweep(this.#ctx);
 		this.#pending = new PendingDispatchSweep(this.#ctx);
 		this.#quota = new DaemonQuotaGate(this.#ctx);
@@ -481,8 +477,15 @@ export class Daemon {
 			usageResetProvider: (arg) => this.#quota.resetUsage(arg),
 			commandPicker: (info) => this.#picker.open(info),
 			distillProvider: (originKey) => this.#review.distill(originKey),
-			councilProvider: (origin, thread, question) => this.#council.request(origin, thread, question),
-			repairProvider: (origin, thread, focus, opRef) => this.#repair.request(origin, thread, focus, opRef),
+			councilProvider: (o, t, q) => {
+				if (!this.#council) this.#council = require("./daemon-council").createCouncilService(this.#ctx);
+				return (this.#council as CouncilService).request(o, t, q);
+			},
+			repairProvider: (o, t, f, r) => {
+				const st = () => renderStatusText(this.status());
+				if (!this.#repair) this.#repair = require("./daemon-repair").createRepairService(this.#ctx, st);
+				return (this.#repair as RepairService).request(o, t, f, r);
+			},
 			// Discord channels only (DMs, lanes and monitors have no cached place): the port's cache, no call.
 			conversationContext: (originKey) => {
 				const ref = parseChatOrigin(originKey);
@@ -1104,8 +1107,8 @@ export class Daemon {
 			this.#stopped = true;
 			this.#review.stop();
 			this.#routines.stop();
-			this.#council.stop();
-			this.#repair.stop();
+			this.#council?.stop();
+			this.#repair?.stop();
 			this.#router?.stopDispatching();
 			// Stop monitors before any await so an in-flight sweep cannot start a new cron command.
 			this.#monitors?.stop();
