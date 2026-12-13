@@ -48,7 +48,7 @@ export function floorsSurfaceFor(ctx: DaemonContext, originKey: string): FloorsS
 	const ref = parseChatOrigin(originKey);
 	const noLaneChannel =
 		ref?.platform === "discord" &&
-		ctx.lanes !== undefined &&
+		ctx.lanesAvailable &&
 		isPersonaOrigin(originKey) &&
 		laneChannelOf(ctx, originKey, ref.conversationId) === undefined &&
 		!peerTouched(ctx, originKey);

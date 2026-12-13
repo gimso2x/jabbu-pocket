@@ -242,6 +242,19 @@ describe("loadConfig", () => {
 		expectInvalid(baseConfig({ agent: "claude" }), "field=agent");
 	});
 
+	test("agent gjc (removed) is rejected as an agent error", () => {
+		expectInvalid(baseConfig({ agent: "gjc" }), "field=agent");
+		// A config without the key still loads on the default runtime.
+		expect(load(baseConfig()).agent).toBeUndefined();
+	});
+
+	test("runtime (removed with the gjc runtime) is refused, not silently ignored", () => {
+		// An emptied block is refused the same way: the key itself is gone.
+		expect(loadError(baseConfig({ runtime: {} })).message).toContain("field=runtime");
+		const err = expectInvalid(baseConfig({ runtime: { gjc: { executable: "/usr/local/bin/gjc" } } }), "field=runtime");
+		expect(err.message).toContain("제거된 에이전트 런타임");
+	});
+
 	test("agent agy with an absolute agyExecutable is accepted", () => {
 		const cfg = load(
 			baseConfig({ agent: "agy", agyExecutable: "/home/u/.local/bin/agy", model: "agy/gemini-3.8-flash-high" }),

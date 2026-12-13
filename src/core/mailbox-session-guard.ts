@@ -228,3 +228,17 @@ export function recordPresetFailure(
 export function clearPresetFailure(store: Store, originKey: string, kind: PresetKind): void {
 	store.deleteCursor(presetKey(originKey, kind));
 }
+
+/** Materializes a freshly opened session file on disk before the first prompt; failures warn without dropping the turn. */
+export async function persistFresh(
+	driver: Pick<OmpSessionDriver, "ensureSessionOnDisk">,
+	deps: Pick<MailboxDeps, "originKey" | "log">,
+): Promise<string | undefined> {
+	if (driver.ensureSessionOnDisk === undefined) return undefined;
+	try {
+		return await driver.ensureSessionOnDisk();
+	} catch (error) {
+		deps.log.warn("fresh_session_persist_failed", { origin: deps.originKey, error: String(error) });
+		return undefined;
+	}
+}

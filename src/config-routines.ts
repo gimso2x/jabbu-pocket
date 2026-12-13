@@ -28,7 +28,7 @@ export interface RoutineConfig {
 	copyChannel?: string;
 	model?: string;
 	thinking?: RoutineThinking;
-	/** ownerDistill이 훑는 기간(시간). */
+	/** ownerDistill·selfRetro가 훑는 기간(시간). */
 	hours?: number;
 	maxBytes?: number;
 	maxDecisions?: number;
@@ -49,7 +49,7 @@ const COMMON_KEYS = ["enabled", "cron", "channel", "copyChannel", "model", "thin
 /** 각 루틴에만 허용되는 키(위 공통 키에 더해진다). */
 const OWN_KEYS: Readonly<Record<RoutineName, readonly string[]>> = {
 	ownerDistill: ["hours", "maxBytes", "maxDecisions"],
-	selfRetro: ["repos"],
+	selfRetro: ["hours", "repos"],
 	memoryAudit: ["limit", "keepSnapshots"],
 };
 const DISCORD_ID = /^\d+$/;

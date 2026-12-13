@@ -13,6 +13,7 @@ import { isRecord } from "../omp/type-guards";
 import type { OriginRow } from "../store/db-rows";
 import { TASK_ID_PATTERN } from "../tasks/docs";
 import { orUnreadable } from "./db-error";
+import { agentsCommand } from "./lanes-agents";
 import { sourceAgentDir } from "./omp-sync";
 import { readRange, summarizeEntry, tailBacklog } from "./session-lines";
 import { LANES_USAGE } from "./usage";
@@ -86,9 +87,9 @@ export function resolveWatchTarget(homeDir: string, target: string): { origin: O
 }
 
 /** The file `jabbu-pocket lanes watch` follows, how it names the target, and why that file; a string is the one error line. */
-type WatchPick = { file: string; label: string; source: string } | string;
+export type WatchPick = { file: string; label: string; source: string } | string;
 
-async function pickOriginFile(homeDir: string, target: string, deps: LanesDeps): Promise<WatchPick> {
+export async function pickOriginFile(homeDir: string, target: string, deps: LanesDeps): Promise<WatchPick> {
 	const found = resolveWatchTarget(homeDir, target);
 	if (found === undefined) return `no lane or origin named ${target}`;
 	const { origin } = found;
@@ -354,11 +355,13 @@ async function attachCommand(args: string[], homeDir: string, deps: LanesDeps): 
 	return code === 0 ? 0 : 1;
 }
 
-/** `jabbu-pocket lanes <sub>`: `watch` and `attach`. */
+/** `jabbu-pocket lanes <sub>`: `watch`, `attach` and `agents`. */
 export async function lanesCommand(args: string[], homeDir: string, deps: LanesDeps = {}): Promise<number> {
 	const [sub, ...rest] = args;
 	if (sub === "watch") return await watchCommand(rest, homeDir, deps);
 	if (sub === "attach") return await attachCommand(rest, homeDir, deps);
+	if (sub === "agents")
+		return await agentsCommand(rest, homeDir, deps, (target) => pickOriginFile(homeDir, target, deps));
 	// No subcommand (or `--help`) prints usage; an unknown one is a one-line usage error like every other command.
 	if (sub === undefined || sub === "--help") {
 		process.stderr.write(`usage: jabbu-pocket lanes\n${LANES_USAGE}`);

@@ -1,19 +1,13 @@
 /** Platform-neutral ` ```card ` spec parser/validator and ASCII table/chart helpers (Discord embeds live in `src/discord/card.ts`). */
-import { CardSpecError, standardComponentDefinitions, toCard } from "@json-render/chat";
 import type { CardChild, CardElement } from "chat";
 import { isRecord } from "../omp/type-guards";
-import { graphIssues, repeatIssues, reservedIds } from "./card-graph";
+import { graphIssues, loadJsonRender, repeatIssues, reservedIds } from "./card-graph";
 import { type FenceMark, fenceCloses, fenceOpen } from "./fence";
 import { type ColumnAlign, displayWidth } from "./text";
 
 export type { CardElement } from "chat";
 
 type ChartChild = Extract<CardChild, { type: "chart" }>;
-
-/** The standard json-render components without `Actions`/`Button`: a model-made button must not reach `onAction`. */
-const { Actions: _actions, Button: _button, ...CARD_COMPONENTS } = standardComponentDefinitions;
-
-export { CARD_COMPONENTS };
 
 /** Per-card limits the spec is validated against (kept for every platform: 1 table, 2 charts). */
 export const CARD_LIMITS = {
@@ -274,10 +268,11 @@ export function validateCard(json: string): ValidatedCard {
 	const graph = [...graphIssues(spec), ...repeatIssues(spec)];
 	if (graph.length > 0) return { ok: false, issues: graph };
 	const tone = takeTone(spec);
+	const { mod, components } = loadJsonRender();
 	try {
 		// The spec's shape is checked by toCard itself (zod catalog and structure validation).
-		const card = toCard(spec as unknown as Parameters<typeof toCard>[0], {
-			components: CARD_COMPONENTS,
+		const card = mod.toCard(spec as unknown as Parameters<typeof mod.toCard>[0], {
+			components,
 			limits: CARD_LIMITS,
 		});
 		const badUrls = cardUrlIssues(card);
@@ -287,7 +282,7 @@ export function validateCard(json: string): ValidatedCard {
 		return tone === undefined ? { ok: true, card } : { ok: true, card, tone };
 	} catch (err) {
 		// json-render measures titles and labels in UTF-16 units (an emoji counts 2) but calls them characters.
-		if (err instanceof CardSpecError)
+		if (err instanceof mod.CardSpecError)
 			return { ok: false, issues: err.issues.map((issue) => issue.replace(/ characters$/, " UTF-16 units")) };
 		return { ok: false, issues: [err instanceof Error ? err.message : String(err)] };
 	}

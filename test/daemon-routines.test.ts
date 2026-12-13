@@ -153,6 +153,28 @@ test("a slot missed by more than two hours is skipped", async () => {
 		3 * 60 * MIN,
 	);
 });
+test("a minutely routine runs the current slot after a long downtime without replaying missed slots", async () => {
+	await tick();
+	now += 24 * 60 * MIN;
+	await tick();
+	await tick();
+	expect([created, posted, stampOf()]).toEqual([1, ["routines-ch|보고"], advancedTo(now)]);
+});
+test("a slot at the exact two-hour cutoff is still eligible", async () => {
+	cfg().cron = "0 9 * * *";
+	await tick();
+	now = SLOT + 120 * MIN;
+	await tick();
+	expect(created).toBe(1);
+});
+test("a future slot leaves the stamp unchanged", async () => {
+	cfg().cron = "30 9 * * *";
+	await tick();
+	const stamp = stampOf();
+	now += MIN;
+	await tick();
+	expect([created, stampOf()]).toEqual([0, stamp]);
+});
 test("a running turn blocks a second driver; three failures give up", async () => {
 	await tick();
 	now += MIN;

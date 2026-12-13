@@ -1,9 +1,10 @@
 // Pure helpers of `rpc-driver.ts` (kept apart so that file stays under its LOC baseline).
+import { existsSync } from "node:fs";
 import type { Logger } from "../log";
 import type { HostToolDef } from "../safety/host-tools";
 import { type OmpDialogAnswerer, OmpDriverError, type OmpEntries, type OmpState } from "./driver";
 import type { RpcChild, RpcSpawnOptions } from "./rpc-child";
-import { type PromptResultFrame, RpcCommandError, type RpcState } from "./rpc-client";
+import { type OmpRpcClient, type PromptResultFrame, RpcCommandError, type RpcState } from "./rpc-client";
 import { isRecord } from "./type-guards";
 
 /** Options of `RpcOmpDriver` (kept here so `rpc-driver.ts` stays under its LOC baseline). */
@@ -97,6 +98,92 @@ export function contextOf(usage: unknown): Pick<OmpState, "context"> {
 	return { context: { tokens, window, percent: tokens === null ? null : (countOf(usage.percent, 0) ?? null) } };
 }
 
+/**
+ * `OmpState.todos` from omp's `todoPhases` (`TodoPhase[]`: phases of `{ content, status }` tasks): nothing for no list
+ * or a list holding no task, so the status line stays silent instead of claiming 0/0.
+ */
+export function todosOf(phases: unknown): Pick<OmpState, "todos"> {
+	if (!Array.isArray(phases)) return {};
+	let done = 0;
+	let total = 0;
+	let current: string | undefined;
+	for (const phase of phases) {
+		if (!isRecord(phase) || !Array.isArray(phase.tasks)) continue;
+		for (const task of phase.tasks) {
+			if (!isRecord(task) || typeof task.content !== "string") continue;
+			total += 1;
+			if (task.status === "completed") done += 1;
+			else if (current === undefined && task.status === "in_progress") current = task.content;
+		}
+	}
+	if (total === 0) return {};
+	return { todos: { done, total, ...(current === undefined ? {} : { current }) } };
+}
+
+/** Builds CLI arguments for spawning `omp --mode rpc` / `rpc-ui`. */
+export function buildRpcArgs(options: RpcOmpDriverOptions): string[] {
+	const args = ["--mode", options.answerDialog === undefined ? "rpc" : "rpc-ui", "--no-title"];
+	if (options.provider) args.push("--provider", options.provider);
+	if (options.model) args.push("--model", options.model);
+	args.push("--session-dir", options.sessionDir);
+	if (options.overlayConfig) args.push("--config", options.overlayConfig);
+	if (options.thinking) args.push("--thinking", options.thinking);
+	args.push(...(options.extraArgs ?? []));
+	return args;
+}
+
+/** Switches the active RPC session's model (`provider/id`) and returns the applied `provider/id`. */
+export async function setRpcModel(client: Pick<OmpRpcClient, "setModel">, model: string): Promise<string> {
+	const slash = model.indexOf("/");
+	if (slash <= 0 || slash === model.length - 1)
+		throw new OmpDriverError("rpc_error", `model must be provider/id: ${model}`);
+	const set = await client.setModel(model.slice(0, slash), model.slice(slash + 1));
+	return `${set.provider}/${set.id}`;
+}
+
+type FreshSessionClient = Pick<
+	OmpRpcClient,
+	"getState" | "newSession" | "setModel" | "setThinkingLevel" | "setFastMode"
+>;
+
+/**
+ * Materializes an unpersisted RPC session onto disk via `new_session` (`ensureOnDisk()` in stock omp) while
+ * restoring any model, thinking level, or fast-mode setting that `new_session` reset.
+ */
+export async function persistFreshRpcSession(client: FreshSessionClient): Promise<string | undefined> {
+	const before = stateOf(await client.getState());
+	if (before.sessionFile !== undefined && existsSync(before.sessionFile)) return before.sessionFile;
+	const { cancelled } = await client.newSession();
+	if (cancelled) return undefined;
+	let after = stateOf(await client.getState());
+	if (before.model !== undefined && after.model !== before.model && !before.model.startsWith("?/")) {
+		await setRpcModel(client, before.model);
+		after = stateOf(await client.getState());
+	}
+	const wantThinking = before.configuredThinking ?? before.thinking;
+	const gotThinking = after.configuredThinking ?? after.thinking;
+	if (wantThinking !== undefined && gotThinking !== wantThinking) {
+		await client.setThinkingLevel(wantThinking);
+	}
+	if (before.fastModeEnabled !== undefined && after.fastModeEnabled !== before.fastModeEnabled) {
+		await client.setFastMode(before.fastModeEnabled);
+	}
+	return after.sessionFile;
+}
+
+/** Builds the initial `set_ask_dialog` control frame sent right after RPC startup. */
+export function askDialogFrame(enabled: boolean): Record<string, unknown> {
+	return { type: "set_ask_dialog", id: `jabbu-ask-dialog-${enabled ? "on" : "off"}`, enabled };
+}
+
+/**
+ * `stateOf`, stamped with the native activity count sampled before the read: the caller passes the count as an
+ * argument, so it is taken before `read()` runs and a goal/dialog arriving during the read shows in the next sample.
+ */
+export async function stateWithIdleVersion(read: () => Promise<RpcState>, idleVersion: number): Promise<OmpState> {
+	return { ...stateOf(await read()), idleVersion };
+}
+
 /** Maps raw `get_state` RPC data into normalized `OmpState`. */
 export function stateOf(raw: RpcState): OmpState {
 	const configured = raw.configuredThinkingLevel;
@@ -111,6 +198,7 @@ export function stateOf(raw: RpcState): OmpState {
 		...(raw.thinkingLevel === undefined ? {} : { thinking: raw.thinkingLevel }),
 		...(typeof configured === "string" && configured !== raw.thinkingLevel ? { configuredThinking: configured } : {}),
 		...contextOf(raw.contextUsage),
+		...todosOf(raw.todoPhases),
 		...(typeof raw.fastModeEnabled === "boolean" ? { fastModeEnabled: raw.fastModeEnabled } : {}),
 		...(typeof raw.fastModeActive === "boolean" ? { fastModeActive: raw.fastModeActive } : {}),
 	};

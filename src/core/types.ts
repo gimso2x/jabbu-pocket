@@ -30,6 +30,7 @@ export type CommandKind =
 	| "usage-reset"
 	| "distill"
 	| "council"
+	| "repair"
 	| "stop"
 	| "restart";
 
@@ -49,6 +50,7 @@ export const COMMAND_TEXT: Record<CommandKind, string> = {
 	"usage-reset": "/usage-reset-jabbu",
 	distill: "/distill-jabbu",
 	council: "/council-jabbu",
+	repair: "/repair-jabbu",
 	stop: "/stop-jabbu",
 	restart: "/restart-jabbu",
 };
@@ -64,17 +66,14 @@ export const COMMAND_OP_REF = new RegExp(
 /** Op ref suffix of a `!status` answer in the thread of a running turn: a side post (`isSideOpRef`). */
 export const STATUS_SIDE_SUFFIX = ":side";
 
-/**
- * `!home`: makes the conversation it is typed in the owner's notice home (`Store.ownerHome()`). Typed text only: it has
- * no slash name, so the Discord command set stays as it is. Only the bare word counts.
- */
+/** `!home`: makes the conversation it is typed in the owner's notice home (`Store.ownerHome()`). Typed text only, no slash name, and only the bare word counts. */
 export const HOME_COMMAND = "!home";
 
 export const isHomeCommand = (text: string): boolean => text.trim() === HOME_COMMAND;
 
 /** Kinds that take an argument after the command word; the others only count when they are the whole message. */
 export const TAKES_ARG: ReadonlySet<CommandKind> = new Set(
-	"model thinking fast compact handoff resume queue followup usage-reset council".split(" ") as CommandKind[],
+	"model thinking fast compact handoff resume queue followup usage-reset council repair".split(" ") as CommandKind[],
 );
 
 export interface ParsedCommand {

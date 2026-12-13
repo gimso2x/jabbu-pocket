@@ -16,6 +16,11 @@ export function fileSize(file: string): number {
 	}
 }
 
+/** Returns `file` iff it already exists as a regular file on disk (`attach` never hands a missing path to `omp --resume`). */
+export function existingSessionFile(file: string | undefined): string | undefined {
+	return file !== undefined && statSync(file, { throwIfNoEntry: false })?.isFile() === true ? file : undefined;
+}
+
 /** What the terminal appended to the session file: owner prompts (turns) and the assistant messages' cost. */
 export interface SessionDelta {
 	turns: number;

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
+import { PRIVATE_MODE, writeFileAtomic } from "../atomic-write";
 import type { SloRecorder } from "./slo-recorder";
 import { readStampFields } from "./stamp";
 
@@ -87,7 +87,7 @@ export class SweepHeartbeatWriter {
 		const connections =
 			discord === undefined ? "" : ` discord=${discord.state} discord_since=${new Date(discord.since).toISOString()}`;
 		const line = `ts=${new Date(now).toISOString()} loop_ms=${loopMs} seq=${++this.#seq}${connections} draining=${state.draining ? 1 : 0}\n`;
-		writeFileAtomic(join(this.#homeDir, SWEEP_HEARTBEAT_FILE), line, PRIVATE_DURABLE);
+		writeFileAtomic(join(this.#homeDir, SWEEP_HEARTBEAT_FILE), line, PRIVATE_MODE);
 		this.slo?.tick(now);
 		return loopMs;
 	}

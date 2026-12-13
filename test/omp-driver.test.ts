@@ -663,10 +663,11 @@ test("RpcOmpDriver forwards retry/fallback session events once and agent events 
 	const tool = { type: "tool_execution_start", toolName: "bash" };
 	const end = { type: "auto_retry_end", success: false, attempt: 3 }; // malformed on purpose: no finalError
 	const fallback = { type: "retry_fallback_applied", from: "zai/a", to: "zai/b", role: "default", reason: "429" };
-	for (const frame of [retry, tool, { type: "notice", text: "n" }, end, fallback]) peer.push(frame);
+	const notice = { type: "notice", text: "n" };
+	for (const frame of [retry, tool, notice, end, fallback]) peer.push(frame);
 	await readAll();
-	// tool_execution_start once (agent listener only), notice not forwarded at all.
-	expect(received).toEqual([retry, tool, end, fallback]);
+	// tool_execution_start once (agent listener), and the notice once: omp's cost warning rides a notice frame.
+	expect(received).toEqual([retry, tool, notice, end, fallback]);
 });
 
 test("RpcOmpDriver opts in to the ask dialog only when an answerer is injected", async () => {

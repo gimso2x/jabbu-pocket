@@ -1,9 +1,16 @@
 // 루틴(정기 작업) 카탈로그: 이름·표시 이름·한 줄 요약·기본 cron·실행 절차·단계 수집기 결과를 한곳에 모은다.
-// 단계(`collect|snapshot|check|verify`)는 컨텍스트(홈·워크스페이스·시간대·설정·현재 시각·CLI 인자)를 받아 그 자리에서
-// 내장 수집기·검증기를 부른다. 아직 내장하지 않은 루틴은 미구현(ok: false)으로 답해 자료를 지어내지 않는다.
+// 단계(`collect|snapshot|check|verify|find`)는 컨텍스트(홈·워크스페이스·시간대·설정·현재 시각·CLI 인자)를 받아 그 자리에서
+// 내장 수집기·검증기를 부른다. 단계가 없는 루틴은 미구현(ok: false)으로 답해 자료를 지어내지 않는다.
+
+import { join } from "node:path";
 import { DEFAULT_ROUTINE_CRONS, isRoutineName, type RoutineConfig, type RoutineName } from "../config-routines";
 import { SILENT } from "../store/monitor-settlement";
+import { localDay } from "../time";
 import { ledgerValidate } from "./correction-ledger";
+import { MEMORY_AUDIT_DEFAULT_KEEP_SNAPSHOTS, MEMORY_AUDIT_DEFAULT_LIMIT, parseZonedTime } from "./memory-audit-bank";
+import { checkMemoryAuditFile, findMemoryAuditReplacement, verifyMemoryAudit } from "./memory-audit-check";
+import { collectMemoryAudit } from "./memory-audit-collect";
+import { snapshotMemoryAudit } from "./memory-audit-snapshot";
 import {
 	checkOwnerNotes,
 	OWNER_CHECK_DEFAULT_MAX_BYTES,
@@ -11,9 +18,12 @@ import {
 	snapshotOwnerNotes,
 } from "./owner-check";
 import { collectOwnerDigest } from "./owner-digest";
+import { memoryAuditProcedure } from "./procedures/memory-audit";
 import { ownerDistillProcedure } from "./procedures/owner-distill";
+import { selfRetroProcedure } from "./procedures/self-retro";
+import { checkSelfRetro, collectSelfRetro } from "./self-retro-collect";
 
-export type RoutineStage = "collect" | "check" | "verify" | "snapshot";
+export type RoutineStage = "collect" | "check" | "verify" | "snapshot" | "find";
 
 export interface RoutineStageResult {
 	ok: boolean;
@@ -125,6 +135,79 @@ function ownerDistillStage(stage: RoutineStage, ctx: RoutineContext): RoutineSta
 	};
 }
 
+/** 자체회고: 로그·장부·세션·교정·실험 자료를 모아 회고 파일과 후보 장부 검사를 그대로 돌려준다. */
+function selfRetroStage(stage: RoutineStage, ctx: RoutineContext): RoutineStageResult {
+	if (stage === "collect") {
+		const hours = intArg(ctx.args, "--hours") ?? ctx.config.hours ?? 24;
+		const result = collectSelfRetro({
+			homeDir: ctx.homeDir,
+			workspaceDir: ctx.workspaceDir,
+			now: ctx.now,
+			timezone: ctx.timezone,
+			hours,
+			maxBytes: ctx.config.maxBytes,
+			repos: ctx.config.repos,
+		});
+		if (ctx.args.includes("--json")) {
+			const { ok, truncated, text, alerts } = result;
+			return { ok, text: JSON.stringify({ ok, hours, truncated, text, alerts }) };
+		}
+		return { ok: result.ok, text: result.text };
+	}
+	if (stage === "check") {
+		return checkSelfRetro({ workspaceDir: ctx.workspaceDir, now: ctx.now, timezone: ctx.timezone });
+	}
+	return {
+		ok: false,
+		text: `자체회고: ${stage} 단계는 없다. 회고 파일은 check로 검사한다.`,
+	};
+}
+
+/** `--flag 값` 또는 `--flag=값` CLI 인자 하나를 글자로 읽는다(없거나 다음 인자가 플래그면 undefined). */
+function stringArg(args: readonly string[], flag: string): string | undefined {
+	const at = args.indexOf(flag);
+	const spaced = at < 0 ? undefined : args[at + 1];
+	const value = spaced !== undefined && !spaced.startsWith("--") ? spaced : undefined;
+	return value ?? args.find((arg) => arg.startsWith(`${flag}=`))?.slice(flag.length + 1);
+}
+
+/** 기억 교정: 은행 스냅샷·수집·형식 검사·교체 id 찾기·반영 검증을 내장 수집기·검증기에 그대로 넘긴다. */
+function memoryAuditStage(stage: RoutineStage, ctx: RoutineContext): RoutineStageResult {
+	const bank = stringArg(ctx.args, "--bank");
+	const banksRoot = stringArg(ctx.args, "--banks-root");
+	const rawNow = stringArg(ctx.args, "--now");
+	const now = rawNow === undefined ? ctx.now : parseZonedTime(rawNow, ctx.timezone);
+	if (now === undefined) return { ok: false, text: "routine: invalid --now (ISO8601 시각이 아님)" };
+	const common = {
+		...(bank === undefined ? {} : { bank }),
+		...(banksRoot === undefined ? {} : { banksRoot }),
+		workspaceDir: ctx.workspaceDir,
+		now,
+		timezone: ctx.timezone,
+	};
+	if (stage === "collect") {
+		const limit = intArg(ctx.args, "--limit") ?? ctx.config.limit ?? MEMORY_AUDIT_DEFAULT_LIMIT;
+		return collectMemoryAudit({ ...common, limit });
+	}
+	if (stage === "snapshot") {
+		const outDir = stringArg(ctx.args, "--out-dir") ?? join(ctx.homeDir, "backups", "memory-audit");
+		const keepSnapshots =
+			intArg(ctx.args, "--keep-snapshots") ?? ctx.config.keepSnapshots ?? MEMORY_AUDIT_DEFAULT_KEEP_SNAPSHOTS;
+		return snapshotMemoryAudit({ ...common, outDir, keepSnapshots });
+	}
+	if (stage === "find") {
+		const rawSince = stringArg(ctx.args, "--since");
+		const since = rawSince === undefined ? undefined : parseZonedTime(rawSince, ctx.timezone);
+		if (since === undefined) return { ok: false, text: "routine: --since <ISO8601>이 필요합니다." };
+		return findMemoryAuditReplacement({ ...common, since });
+	}
+	const file =
+		stringArg(ctx.args, "--file") ?? join(ctx.workspaceDir, "memory-audit", `${localDay(now, ctx.timezone)}.md`);
+	if (stage === "check") return checkMemoryAuditFile(file);
+	if (stage === "verify") return verifyMemoryAudit({ ...common, file, record: ctx.args.includes("--record") });
+	return { ok: false, text: `기억 교정: ${stage} 단계는 없다.` };
+}
+
 function entry(name: RoutineName, label: string, summary: string): RoutineEntry {
 	return {
 		name,
@@ -153,8 +236,31 @@ export const ROUTINES: Readonly<Record<RoutineName, RoutineEntry>> = {
 			}),
 		stage: ownerDistillStage,
 	},
-	selfRetro: entry("selfRetro", "자체회고", "로그·장부·세션 비용·실험을 모아 reflections를 쓴다"),
-	memoryAudit: entry("memoryAudit", "기억 교정", "Mnemopi 기억의 잡음·미검증 claim을 감사해 교정한다"),
+	selfRetro: {
+		...entry("selfRetro", "자체회고", "로그·장부·세션 비용·실험을 모아 reflections를 쓴다"),
+		implemented: true,
+		procedure: (ctx) =>
+			selfRetroProcedure({
+				homeDir: ctx.homeDir,
+				workspaceDir: ctx.workspaceDir,
+				timezone: ctx.timezone,
+				hours: ctx.config.hours ?? 24,
+			}),
+		stage: selfRetroStage,
+	},
+	memoryAudit: {
+		...entry("memoryAudit", "기억 교정", "Mnemopi 기억의 잡음·미검증 claim을 감사해 교정한다"),
+		implemented: true,
+		procedure: (ctx) =>
+			memoryAuditProcedure({
+				homeDir: ctx.homeDir,
+				workspaceDir: ctx.workspaceDir,
+				timezone: ctx.timezone,
+				limit: ctx.config.limit ?? MEMORY_AUDIT_DEFAULT_LIMIT,
+				keepSnapshots: ctx.config.keepSnapshots ?? MEMORY_AUDIT_DEFAULT_KEEP_SNAPSHOTS,
+			}),
+		stage: memoryAuditStage,
+	},
 };
 
 export function routineByName(value: string): RoutineEntry | undefined {
