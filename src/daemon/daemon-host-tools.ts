@@ -98,7 +98,7 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 	const channel = lane ? parseThreadRef(lane.threadRef)?.channel : chatOrigin?.conversationId;
 	// With a peer bot in the conversation only file upload, approval and dispatch remain (no lane or monitor tools).
 	const { buildHostTools } = lazy<typeof import("../safety/host-tools")>("../safety/host-tools");
-	const { dispatchToolOf } = lazy<typeof import("./daemon-dispatch-tool")>("./daemon-dispatch-tool");
+	const { dispatchToolOf } = require("./daemon-dispatch-tool") as typeof import("./daemon-dispatch-tool");
 	const base = buildHostTools({
 		originKey,
 		channels: ctx.channels,
