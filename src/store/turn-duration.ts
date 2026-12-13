@@ -40,15 +40,20 @@ export function typicalNote(elapsedMs: number, typical: TypicalDuration | undefi
  * else those of every chat origin. A failing query is logged (`typical_duration_query_failed`) and gives undefined:
  * the turn goes on without it.
  */
+const typicalCache = new WeakMap<object, Map<string, { v: TypicalDuration | undefined; at: number }>>();
 export function typicalTurnDuration(
 	store: { turnDurationSamples(originKey?: string): number[] },
 	originKey: string,
 	log: Logger,
 ): TypicalDuration | undefined {
 	if (chatPlatformOf(originKey) === undefined) return undefined;
+	const hit = typicalCache.get(store)?.get(originKey);
+	if (hit !== undefined && Date.now() - hit.at < 60_000) return hit.v;
 	try {
 		const own = store.turnDurationSamples(originKey);
-		return typicalDuration(own.length >= TYPICAL_MIN_SAMPLES ? own : store.turnDurationSamples());
+		const v = typicalDuration(own.length >= TYPICAL_MIN_SAMPLES ? own : store.turnDurationSamples());
+		typicalCache.set(store, (typicalCache.get(store) ?? new Map()).set(originKey, { v, at: Date.now() }));
+		return v;
 	} catch (error) {
 		log.warn("typical_duration_query_failed", { origin: originKey, error: String(error) });
 		return undefined;
