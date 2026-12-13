@@ -4,7 +4,15 @@
 
 ## Unreleased
 
+## 0.2.14 — 2026-12-14
+
+> ⚠️ DB 스키마 변경 없음(21 유지).
+
+- 성능·경량화: 데몬 부팅·지연 로드(tasks/lanes·host-tools·routines·council·repair·brief·core/mailbox·task-resume), 소형 홈 부팅 백업 마이크로태스크 인라인 실행, SQLite `db.query()` prepared-statement 캐시 확장(256개), `availableModels` 5분 TTL 캐시, `readSlo`·`typicalTurnDuration` 캐시, `buildStatus`·`store/db` 핫패스 최적화 및 유휴 상주 omp 상한 12개 적용.
+- 복구·안전: 스톨·정지 뒤 늦은 활동을 펜스하고 분리 정산에서 불확실 행을 닫으며, 로그 상태 캐시 만료를 단조 시계 기준으로 보정.
 - 복구: 메인 세션이 멈췄을 때 `!repair [초점]`으로 별도의 기본 OMP 격리 세션에서 읽기 전용 진단을 한 번 돌립니다. 봇과 같은 인증 경로(`ompExecutable`·`ompProfile`·환경)를 쓰고, 임시 빈 디렉터리·격리 overlay·`read,grep,glob`만 써서 메인 세션·데몬·HEAD·불확실 작업을 건드리지 않으며 결과는 요청한 스레드에 남깁니다.
+- 원격 TASK·루틴: 원격 TASK 로컬 동일 조건 자동 머지(PR·ff)를 지원하고, 오래 중단된 뒤에도 정기 루틴 최근 실행 시각을 놓치지 않게 보정하며 보존되지 않은 `memoryAudit` 스냅샷을 실패로 보고.
+- 운영·표시·문서: QA에서 발견한 운영·모니터·폴백 결함과 알림·첨부·표·`ask` 카드·할 일 이모지 잘림, 이미지 펜스 중첩 괄호를 수정하고 README에 참고 프로젝트 섹션을 추가.
 
 ## 0.2.13 — 2026-12-13
 
