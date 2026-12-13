@@ -72,6 +72,7 @@ import {
 	clearSessionCreateBudget,
 	dispatchFailureOutcome,
 	openOriginWithBudget,
+	persistFresh,
 	SessionCreateHeldError,
 } from "./mailbox-session-guard";
 import {
@@ -1100,6 +1101,7 @@ export class OriginMailbox {
 		// Only a lane's first prompt has anything to check; every other turn goes on without an extra await.
 		const refusal = this.#freshSession ? this.#deps.launchRefusal?.(driver) : undefined;
 		if (refusal !== undefined && (await this.#refuseLaunch(row, await refusal))) return true;
+		if (driver.ensureSessionOnDisk) this.#sessionFile = (await persistFresh(driver, this.#deps)) ?? this.#sessionFile;
 		// Before `#firstTurnPrompt` clears the fresh flag: a continued session already has its todos.
 		if (this.#freshSession) await this.#plantTodos(driver);
 		const entryCursor = await readEntryCursor(this.#deps, driver, row, "open_turn_cursor_failed");

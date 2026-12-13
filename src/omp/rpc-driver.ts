@@ -18,9 +18,13 @@ import { buildChildEnv } from "./env";
 import type { RpcExit } from "./rpc-child";
 import { OmpRpcClient, type PromptResultFrame, type RpcProtocolError } from "./rpc-client";
 import {
+	askDialogFrame,
+	buildRpcArgs,
 	leafIdViaCursor,
 	listen,
+	persistFreshRpcSession,
 	type RpcOmpDriverOptions,
+	setRpcModel,
 	singleFlight,
 	stateOf,
 	type TurnEnd,
@@ -71,6 +75,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	#stopPromise: Promise<void> | undefined;
 	/** The live child exited: a `#finalize` read that fails then is a dead session, not a slow one. */
 	#exited = false;
+	/** True after a fresh `openSession()` (`resumed: false`) until materialized on disk or replaced. */
+	#freshUnpersisted = false;
 	readonly #finalListeners = new Set<(final: OmpFinal) => void>();
 	readonly #eventListeners = new Set<(event: OmpEvent) => void>();
 	readonly #exitListeners = new Set<(info: OmpExitInfo) => void>();
@@ -113,13 +119,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		if (problem) throw new OmpDriverError(problem.code, problem.message);
 		for (const dir of [options.cwd, options.sessionDir]) mkdirSync(resolve(dir), { recursive: true });
 		// omp builds the `ask` tool only for a UI session; a child whose dialogs reach the owner runs `rpc-ui`.
-		const args = ["--mode", options.answerDialog === undefined ? "rpc" : "rpc-ui", "--no-title"];
-		if (options.provider) args.push("--provider", options.provider);
-		if (options.model) args.push("--model", options.model);
-		args.push("--session-dir", options.sessionDir);
-		if (options.overlayConfig) args.push("--config", options.overlayConfig);
-		if (options.thinking) args.push("--thinking", options.thinking);
-		args.push(...(options.extraArgs ?? []));
+		const args = buildRpcArgs(options);
 
 		// No `#stopping = false` here: start() cleared it, and a stop() issued during the runtime check above must survive.
 		this.#exited = false;
@@ -185,11 +185,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		}
 		this.#client = client;
 		// `ask` is a dialog only when someone answers it; else explicit false, so a default change cannot enable one.
-		this.#writeRaw(client, {
-			type: "set_ask_dialog",
-			id: `jabbu-ask-dialog-${options.answerDialog !== undefined ? "on" : "off"}`,
-			enabled: options.answerDialog !== undefined,
-		});
+		this.#writeRaw(client, askDialogFrame(options.answerDialog !== undefined));
 	}
 
 	#emit(event: OmpEvent): void {
@@ -372,27 +368,35 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		await this.#call((client) => client.abortAndRestoreQueue());
 	}
 
-	newSession = (): Promise<{ cancelled: boolean }> => this.#call((c) => c.newSession());
+	async #resetSession<T>(run: (client: OmpRpcClient) => Promise<T>): Promise<T> {
+		this.#freshUnpersisted = false;
+		return this.#call(run);
+	}
+
+	newSession = (): Promise<{ cancelled: boolean }> => this.#resetSession((c) => c.newSession());
 
 	async openSession(): Promise<OmpOpenResult> {
 		const result = await this.#call((client) => client.openSession(this.#sessionPath(this.#options.sessionDir)));
+		this.#freshUnpersisted = !result.resumed;
 		return { resumed: result.resumed, sessionId: result.sessionId };
+	}
+
+	async ensureSessionOnDisk(): Promise<string | undefined> {
+		if (!this.#freshUnpersisted) return undefined;
+		this.#freshUnpersisted = false;
+		const file = await this.#call((c) => persistFreshRpcSession(c));
+		if (file !== undefined) this.#leafCursor.since = undefined;
+		return file;
 	}
 
 	state = async (): Promise<OmpState> => stateOf(await this.#call((client) => client.getState()));
 
-	switchSession = (f: string) => this.#call((c) => c.switchSession(this.#sessionPath(f)));
+	switchSession = (f: string) => this.#resetSession((c) => c.switchSession(this.#sessionPath(f)));
 
 	availableModels = async (): Promise<string[]> =>
 		(await this.#call((c) => c.getAvailableModels())).map((m) => `${m.provider}/${m.id}`);
 
-	async setModel(model: string): Promise<string> {
-		const slash = model.indexOf("/");
-		if (slash <= 0 || slash === model.length - 1)
-			throw new OmpDriverError("rpc_error", `model must be provider/id: ${model}`);
-		const set = await this.#call((client) => client.setModel(model.slice(0, slash), model.slice(slash + 1)));
-		return `${set.provider}/${set.id}`;
-	}
+	setModel = (model: string): Promise<string> => this.#call((c) => setRpcModel(c, model));
 
 	/** omp 19.1+ lists the selectors (with `auto`) in `get_state`; older omp only through its separate query. */
 	thinkingLevels = async (): Promise<string[]> => {
@@ -433,6 +437,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 
 	async #stopInner(): Promise<void> {
 		this.#stopping = true;
+		this.#freshUnpersisted = false;
 		this.#compacting.current = undefined;
 		await this.#starting?.catch(() => undefined);
 		const client = this.#client;
