@@ -6,7 +6,7 @@ import type { ChannelAdapter } from "../channel/adapter";
 import { enabledRoutineNames, isRoutineName, type RoutineConfig, type RoutineName } from "../config-routines";
 import { wrapQuoted } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
-import { firesBetween, parseCron } from "../cron";
+import { firesBetween, nextFire, parseCron } from "../cron";
 import type { OmpFinal, OmpSessionDriver } from "../omp/driver";
 import { readStampFields } from "../ops/stamp";
 import { routineDoctorWarnings } from "../routines/checks";
@@ -106,14 +106,19 @@ export class DaemonRoutines {
 				this.#ctx.log.info("routine_stamp_created", { routine: name });
 				continue;
 			}
-			const slot = firesBetween(parseCron(cfg.cron), config.timezone, last, now, 1_000).at(-1);
-			if (slot === undefined) continue;
-			const iso = new Date(slot).toISOString();
-			if (now - slot > ROUTINE_LATE_SKIP_MS) {
-				this.#ctx.log.warn("routine_skipped_late", { routine: name, slot: iso });
-				this.#writeStamp(name, now);
+			const cron = parseCron(cfg.cron);
+			// The horizon contains at most 121 minute slots. Include the exact late-cutoff minute if it is unprocessed.
+			const cutoff = now - ROUTINE_LATE_SKIP_MS;
+			const slot = firesBetween(cron, config.timezone, Math.max(last, cutoff - 1), now, 1_000).at(-1);
+			if (slot === undefined) {
+				const missed = last < cutoff ? nextFire(cron, config.timezone, last) : undefined;
+				if (missed !== undefined && missed < cutoff) {
+					this.#ctx.log.warn("routine_skipped_late", { routine: name, slot: new Date(missed).toISOString() });
+					this.#writeStamp(name, now);
+				}
 				continue;
 			}
+			const iso = new Date(slot).toISOString();
 			const frozen = this.#ctx.frozen() !== undefined;
 			const draining = this.#ctx.router?.draining === true;
 			if (frozen || draining) {
