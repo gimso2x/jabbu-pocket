@@ -4,20 +4,17 @@ import { parseThreadRef, platformOfThreadRef } from "../core/normalize";
 import { parseChatOrigin } from "../core/origin-key";
 import { isLaneOrigin, isTaskOrigin } from "../core/origin-prefixes";
 import { isPersonaOrigin } from "../core/persona-origin";
-import { buildBoardTools } from "../lanes/board";
-import { buildLaneTools, buildWorkStartTool } from "../lanes/tools";
-import { buildMonitorTools } from "../monitors/tools";
 import type { OmpDialogAnswerer } from "../omp/driver";
-import { answerDialog } from "../safety/choice";
-import { buildHostTools, type HostToolDef, PEER_TOOL_DENIED } from "../safety/host-tools";
+import type { HostToolDef } from "../safety/host-tools";
 import type { FloorsSurface } from "../safety/prompt";
 import { offsetLabel } from "../time";
 import { approvalOf, type DaemonContext } from "./daemon-context";
-import { dispatchToolOf } from "./daemon-dispatch-tool";
 import { onboardingSurface, withOnboarding } from "./daemon-onboarding";
 import { taskOfOrigin } from "./daemon-task-resume";
 import { buildOpenThreadTool, isInlineChannelOrigin } from "./daemon-thread-handoff";
-import { autonomousDialogRefusal, wrapHostTools } from "./host-tool-run";
+
+const lazy = <T>(id: string): T => require(id) as T;
+
 import { inlineBorrowThreadRef, laneChannelOf, uploadThreadTs } from "./thread-target";
 
 /** Longest wait for the recorded deliveries before a dialog card goes out anyway. */
@@ -65,13 +62,7 @@ export function floorsSurfaceFor(ctx: DaemonContext, originKey: string): FloorsS
 	return surface;
 }
 
-/**
- * Host tools for the omp child of `originKey`, fixed for the child's life. A child started after a peer bot wrote
- * here gets the reduced set. A child started before keeps the full set (no restart, no prompt-cache rewrite), and
- * every tool missing from the reduced set re-reads the ledger when it runs: once a peer row exists it throws
- * instead of running. Each call runs through `runHostTool`: no stall alert while the child waits on the host (an
- * approval click can take minutes), `drain` counts it, and its process calls are audited under the running turn.
- */
+/** Host tools for `originKey` (reduced if a peer bot wrote here; non-reduced tools re-check at call time and wrap via `runHostTool`). */
 export function hostToolsFor(ctx: DaemonContext, originKey: string): HostToolDef[] {
 	if (isTaskOrigin(originKey)) return []; // a [TASK] worker has no jabbu tools: its board is PROGRESS.md
 	const reduced = hostToolSet(ctx, originKey, true);
@@ -81,6 +72,7 @@ export function hostToolsFor(ctx: DaemonContext, originKey: string): HostToolDef
 		: hostToolSet(ctx, originKey, false).map((tool) =>
 				allowed.has(tool.name) ? tool : peerGuarded(ctx, originKey, tool),
 			);
+	const { wrapHostTools } = lazy<typeof import("./host-tool-run")>("./host-tool-run");
 	return wrapHostTools(tools, ctx.router?.mailbox(originKey), originKey, ctx.store);
 }
 
@@ -91,7 +83,7 @@ function peerGuarded(ctx: DaemonContext, originKey: string, tool: HostToolDef): 
 		execute: async (params, context) => {
 			if (peerTouched(ctx, originKey)) {
 				ctx.log.warn("host_tool_denied_peer", { origin: originKey, tool: tool.name });
-				throw new Error(PEER_TOOL_DENIED);
+				throw new Error(lazy<typeof import("../safety/host-tools")>("../safety/host-tools").PEER_TOOL_DENIED);
 			}
 			return tool.execute(params, context);
 		},
@@ -105,6 +97,8 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 	const chatOrigin = parseChatOrigin(originKey);
 	const channel = lane ? parseThreadRef(lane.threadRef)?.channel : chatOrigin?.conversationId;
 	// With a peer bot in the conversation only file upload, approval and dispatch remain (no lane or monitor tools).
+	const { buildHostTools } = lazy<typeof import("../safety/host-tools")>("../safety/host-tools");
+	const { dispatchToolOf } = lazy<typeof import("./daemon-dispatch-tool")>("./daemon-dispatch-tool");
 	const base = buildHostTools({
 		originKey,
 		channels: ctx.channels,
@@ -123,7 +117,7 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 	// building them elsewhere keeps their schema off a channel or thread child's first call.
 	const monitorTools =
 		store && isPersonaOrigin(originKey)
-			? buildMonitorTools({
+			? lazy<typeof import("../monitors/tools")>("../monitors/tools").buildMonitorTools({
 					originKey,
 					ledger: store.monitors,
 					scriptsRoot: join(config.homeDir, "scripts"),
@@ -137,21 +131,27 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 	const otherPlatform = chatOrigin !== undefined && chatOrigin.platform !== "discord";
 	const laneChannel = laneChannelOf(ctx, originKey, channel);
 	// The board is shared with the lanes: a context without them has no board to read or post to.
-	const boardTools =
-		lanes !== undefined && store && (lane || chatOrigin)
-			? buildBoardTools(store, originKey, undefined, lanes.wakeForBoardMention.bind(lanes))
-			: [];
-	const startTool =
-		lanes && !lane && channel !== undefined && laneChannel !== undefined
-			? [buildWorkStartTool(lanes, laneChannel, originKey, () => inlineBorrowThreadRef(ctx, originKey))]
-			: [];
 	const extra = !lanes
 		? monitorTools
-		: lane
-			? [...buildLaneTools(lanes, originKey), ...boardTools]
-			: channel === undefined
-				? []
-				: [...startTool, ...monitorTools, ...boardTools];
+		: (() => {
+				const lt = lazy<typeof import("../lanes/tools")>("../lanes/tools");
+				const boardTools =
+					store && (lane || chatOrigin)
+						? lazy<typeof import("../lanes/board")>("../lanes/board").buildBoardTools(
+								store,
+								originKey,
+								undefined,
+								lanes.wakeForBoardMention.bind(lanes),
+							)
+						: [];
+				if (lane) return [...lt.buildLaneTools(lanes, originKey), ...boardTools];
+				if (channel === undefined) return [];
+				const start =
+					laneChannel === undefined
+						? []
+						: [lt.buildWorkStartTool(lanes, laneChannel, originKey, () => inlineBorrowThreadRef(ctx, originKey))];
+				return [...start, ...monitorTools, ...boardTools];
+			})();
 	const tools = peerTouched || otherPlatform ? base : [...base, ...extra, ...buildOpenThreadTool(ctx, originKey)];
 	return withOnboarding(ctx, originKey, peerTouched, tools);
 }
@@ -168,6 +168,7 @@ export function answerDialogsFor(
 	return (request, signal) => {
 		const threadTs = uploadThreadTs(ctx, originKey, lane?.threadRef);
 		const mailbox = ctx.router?.mailbox(originKey);
+		const { autonomousDialogRefusal } = lazy<typeof import("./host-tool-run")>("./host-tool-run");
 		const refusal = autonomousDialogRefusal(ctx.store, mailbox, originKey, request);
 		if (refusal !== undefined) return Promise.resolve(refusal);
 		const opRef = mailbox?.turnOpRef;
@@ -177,7 +178,7 @@ export function answerDialogsFor(
 			const flushed = await Promise.race([flush(), late.promise]);
 			clearTimeout(timer);
 			if (flushed === "late") ctx.log.warn("dialog_flush_late", { origin: originKey, ms: DIALOG_FLUSH_MS });
-			return answerDialog(
+			return lazy<typeof import("../safety/choice")>("../safety/choice").answerDialog(
 				approvalOf(ctx),
 				{
 					originKey,
