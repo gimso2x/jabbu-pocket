@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite";
 import { lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { sessionDirFor } from "../core/origin";
@@ -131,4 +132,22 @@ export function gcLaneArtifacts(options: { homeDir: string; retentionDays: numbe
 		}
 	}
 	return { removed, skipped };
+}
+
+/** Origin keys of open lanes or unfinished [TASK] workers whose session directories gc must never expire. */
+export function activeWorkOrigins(db: Database, hasTable: (db: Database, name: string) => boolean): Set<string> {
+	const active = new Set<string>();
+	if (hasTable(db, "lanes")) {
+		for (const row of db.query("SELECT origin_key FROM lanes WHERE status != 'closed'").all() as Array<{
+			origin_key: string;
+		}>)
+			active.add(row.origin_key);
+	}
+	if (hasTable(db, "tasks")) {
+		for (const row of db
+			.query("SELECT origin_key FROM tasks WHERE status NOT IN ('done', 'cancelled')")
+			.all() as Array<{ origin_key: string }>)
+			active.add(row.origin_key);
+	}
+	return active;
 }
