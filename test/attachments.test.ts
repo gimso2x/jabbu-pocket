@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -699,6 +700,77 @@ describe("saveInboundAttachment cross-message reuse", () => {
 		expect(await findExistingInboundFile(inbound, "abcdef123456", "img")).toBe(newPath);
 		expect(await findExistingInboundFile(inbound, "000000000000", "img")).toBeUndefined();
 		expect(await findExistingInboundFile(join(dir, "no-such"), "abcdef123456", "img")).toBeUndefined();
+	});
+
+	test("findExistingInboundFile ignores an interrupted download's .tmp- leftover", async () => {
+		const inbound = join(dir, "media", "inbound");
+		const tmp = join(inbound, "m1", "img_abcdef123456.png.tmp-deadbeef1234");
+		const real = join(inbound, "m1", "img_abcdef123456.png");
+		await fsPromises.mkdir(join(inbound, "m1"), { recursive: true });
+		await fsPromises.writeFile(tmp, PNG.subarray(0, 3));
+		expect(await findExistingInboundFile(inbound, "abcdef123456", "img")).toBeUndefined();
+		await fsPromises.writeFile(real, PNG);
+		expect(await findExistingInboundFile(inbound, "abcdef123456", "img")).toBe(real);
+	});
+
+	test("a download sweeps a stale .tmp- leftover for its destination but keeps a fresh one", async () => {
+		const dest = join(dir, "media", "inbound", "m1", "img_abcdef123456.png");
+		const stale = `${dest}.tmp-111111111111`;
+		const fresh = `${dest}.tmp-222222222222`;
+		await fsPromises.mkdir(dirname(dest), { recursive: true });
+		await fsPromises.writeFile(stale, PNG.subarray(0, 3));
+		await fsPromises.writeFile(fresh, PNG.subarray(0, 3));
+		const old = new Date(Date.now() - 120_000);
+		await fsPromises.utimes(stale, old, old);
+		const fake = fakeFetch(() => streamingResponse(200, PNG, { "content-type": "image/png" }));
+		const result = await downloadDiscordAttachment({
+			url: "https://cdn.discordapp.com/attachments/1/2/pic.png",
+			destPath: dest,
+			maxBytes: 1024,
+			fetchImpl: fake.fetch,
+		});
+		expect(result).toMatchObject({ ok: true });
+		expect(existsSync(stale)).toBe(false);
+		expect(existsSync(fresh)).toBe(true);
+		expect(new Uint8Array(readFileSync(dest))).toEqual(PNG);
+	});
+
+	test("a lone .tmp- leftover is never reused: the file is downloaded and the stale tmp swept", async () => {
+		const inbound = join(dir, "media", "inbound");
+		const log = createLogger({ sink: () => undefined, clock: { now: () => 1_800_000_000_150 }, redact });
+		const file = {
+			id: "400000000000000011",
+			name: "pic.png",
+			mimetype: "image/png",
+			url: "https://cdn.discordapp.com/attachments/300000000000000011/400000000000000011/pic.png",
+		};
+		const key = createHash("sha256").update(file.id).digest("hex").slice(0, 12);
+		const dest = join(inbound, "m2", `img_${key}.png`);
+		const tmp = `${dest}.tmp-deadbeef1234`;
+		await fsPromises.mkdir(dirname(tmp), { recursive: true });
+		await fsPromises.writeFile(tmp, PNG.subarray(0, 3));
+		const old = new Date(Date.now() - 120_000);
+		await fsPromises.utimes(tmp, old, old);
+		let downloads = 0;
+		const fake = fakeFetch(() => streamingResponse(200, PNG, { "content-type": "image/png" }));
+		const download: AttachmentDownload = async ({ url, destPath, maxBytes }) => {
+			downloads++;
+			const result = await downloadDiscordAttachment({ url, destPath, maxBytes, fetchImpl: fake.fetch });
+			if (!result.ok) throw new Error(result.error);
+		};
+
+		const note = await saveInboundAttachment({
+			file,
+			dir: join(inbound, "m2"),
+			where: { message: "m2" },
+			log,
+			download,
+		});
+		expect(downloads).toBe(1);
+		expect(note).toContain(dest);
+		expect(note).not.toContain(".tmp-");
+		expect(existsSync(tmp)).toBe(false);
+		expect(new Uint8Array(readFileSync(dest))).toEqual(PNG);
 	});
 
 	test("r70 F4: the newest copy is found even past the first 1,000 listing entries", async () => {

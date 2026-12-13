@@ -70,7 +70,7 @@ import { type AttachmentDeps, collectDiscordAttachments } from "./inbound-attach
 import { InlineRoots } from "./inline-root";
 import { ackInteraction } from "./interaction-ack";
 import { type DiscordParts, renderDiscordMessages } from "./messages";
-import { capQuoted } from "./parts";
+import { capQuoted, chunkPlain } from "./parts";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts, peerText } from "./peer-posts";
 import { peerThreadPromoter } from "./peer-thread";
 import { workingThreadName } from "./thread-status";
@@ -402,14 +402,16 @@ export class DiscordAdapter implements ChannelAdapter {
 	async #postText(conversationId: string, threadId: string | undefined, text: string, event: string): Promise<boolean> {
 		try {
 			const destination = await this.#port.destination(conversationId, threadId);
-			await this.#call(`post:${destination.channelId}`, () =>
-				this.#transport.createMessage({
-					channelId: destination.channelId,
-					content: cutCodePointSafe(text, MESSAGE_CONTENT_LIMIT),
-					messageReference: destination.messageReference,
-					allowedMentions: this.#port.allowedMentions(text),
-				}),
-			);
+			const mentions = this.#port.allowedMentions(text);
+			for (const part of chunkPlain(text, MESSAGE_CONTENT_LIMIT))
+				await this.#call(`post:${destination.channelId}`, () =>
+					this.#transport.createMessage({
+						channelId: destination.channelId,
+						content: part,
+						messageReference: destination.messageReference,
+						allowedMentions: mentions,
+					}),
+				);
 		} catch (err) {
 			this.#log.warn(event, { channel: conversationId, error: errorText(err) });
 			return false;
@@ -476,7 +478,6 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (customId === undefined || message === undefined) return;
 			try {
 				this.#port.rememberMessage(message.id, message.channel_id);
-				// The core's channel is the conversation: a thread's parent, a DM or channel itself.
 				const info = interaction.guild_id === undefined ? undefined : await this.#port.channelInfo(message.channel_id);
 				const channel = info?.parentId !== undefined && isThreadChannel(info) ? info.parentId : message.channel_id;
 				await this.#core.onAction({

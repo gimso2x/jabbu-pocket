@@ -10,6 +10,7 @@ import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { approvalActionId, choiceActionId } from "../src/safety/approval";
+import { askText } from "../src/safety/choice-ask";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
@@ -306,5 +307,95 @@ describe("choice card on Discord", () => {
 		await click(choiceActionId(1, DM, card), card);
 		expect(await answer).toEqual({ answers: [{ id: "q1", selectedOptions: ["production"] }] });
 		expect((await settledCard(card)).content).toContain("✅ 답: 1) production");
+	});
+
+	test("an ask card over the plain content limit goes as an embed body, keeping the last question and the deadline note", async () => {
+		await boot();
+		const answerer = daemon?.answerDialogsFor(ORIGIN);
+		if (answerer === undefined) throw new Error("no dialog answerer");
+		const questions = ["가", "나", "다"].map((fill, q) => ({
+			id: `q${q + 1}`,
+			question: fill.repeat(800),
+			options: [{ label: "staging" }, { label: "production" }],
+		}));
+		const answer = answerer({ method: "ask", id: "dlg-long", questions }, new AbortController().signal);
+		const card = await shownCard();
+		const shown = discord.calls.find((c) => isEdit(c) && buttonCount(c) > 0) as Edit;
+		const description = (shown.embeds as ReadonlyArray<{ description?: string }> | undefined)?.[0]?.description ?? "";
+		expect(description.length).toBeGreaterThan(2000);
+		expect(description).toContain("다".repeat(800));
+		expect(description).toContain("까지 답이 없으면");
+		// Nothing rides in the plain content: Discord would cut it at 2000 and the tail questions would vanish.
+		expect(shown.content ?? "").not.toContain("다".repeat(800));
+		await click(choiceActionId(0, DM, card), card);
+		await click(choiceActionId(2, DM, card), card);
+		await click(choiceActionId(4, DM, card), card);
+		expect(await answer).toEqual({
+			answers: [
+				{ id: "q1", selectedOptions: ["staging"] },
+				{ id: "q2", selectedOptions: ["staging"] },
+				{ id: "q3", selectedOptions: ["staging"] },
+			],
+		});
+		expect((await settledCard(card)).embeds).toBeDefined();
+	});
+});
+
+describe("askText body", () => {
+	test("one question taller than the card limit keeps the options and the reply hint, trimming the prose", () => {
+		const out = askText(
+			[
+				{
+					id: "q-long",
+					question: "가".repeat(3000),
+					options: [{ label: "staging" }, { label: "production" }, { label: "rollback" }],
+				},
+			],
+			[undefined],
+			new Set(),
+		);
+		expect(out.length).toBeLessThanOrEqual(2850);
+		expect(out).toContain("1. staging");
+		expect(out).toContain("3. rollback");
+		expect(out).toContain("번호로 답장해 주세요");
+		expect(out).toContain("…");
+	});
+
+	test("a window anchored on the first unanswered question keeps whole answered blocks and the next question", () => {
+		const out = askText(
+			[
+				{ id: "q1", question: "가".repeat(1500), options: [{ label: "a" }, { label: "b" }] },
+				{ id: "q2", question: "나".repeat(1500), options: [{ label: "c" }, { label: "d" }] },
+			],
+			[{ selectedOptions: ["a"] }, undefined],
+			new Set(),
+		);
+		expect(out.length).toBeLessThanOrEqual(2850);
+		expect(out).toContain("✅ 1~1번 답변 완료");
+		expect(out).toContain("나".repeat(1500));
+		expect(out).not.toContain("가".repeat(1500));
+	});
+
+	test("an answered question keeps its `head → answer` block", () => {
+		const out = askText(
+			[{ id: "q1", question: "어디에 배포할까요?", options: [{ label: "staging" }] }],
+			[{ selectedOptions: ["staging"] }],
+			new Set(),
+		);
+		expect(out).toContain("어디에 배포할까요?");
+		expect(out).toContain("→ staging");
+	});
+
+	test("a very small limit keeps the body inside it, and the reply hint survives once it fits", () => {
+		const long = {
+			id: "q-tight",
+			question: "가".repeat(3000),
+			options: [{ label: "staging" }, { label: "production" }, { label: "rollback" }],
+		};
+		for (const limit of [61, 62, 90, 200, 400]) {
+			const out = askText([long], [undefined], new Set(), limit);
+			expect(out.length).toBeLessThanOrEqual(limit);
+			if (limit > 120) expect(out).toContain("번호로 답장해 주세요");
+		}
 	});
 });

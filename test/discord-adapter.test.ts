@@ -628,12 +628,22 @@ describe("qa50b K-12: a refused thread start retried", () => {
 });
 
 describe("postNotice truncation", () => {
-	test("an overlong notice is cut to 2000 chars instead of being dropped", async () => {
+	test("an overlong notice goes out as 2000-char messages with nothing dropped", async () => {
 		const made = await adapter();
 		expect(await made.postNotice(DM, "x".repeat(2500))).toBe(true);
-		expect(calls("createMessage")).toHaveLength(1);
-		expect(calls("createMessage")[0]?.content).toHaveLength(2000);
+		const sent = calls("createMessage");
+		expect(sent).toHaveLength(2);
+		for (const call of sent) expect((call.content ?? "").length).toBeLessThanOrEqual(2000);
+		expect(sent.map((call) => call.content ?? "").join("")).toHaveLength(2500);
 		expect(logged("notice_failed")).toBe(false);
+	});
+
+	test("a notice that fits stays one message with its text intact", async () => {
+		const made = await adapter();
+		const text = "알림입니다".repeat(10);
+		expect(await made.postNotice(DM, text)).toBe(true);
+		expect(calls("createMessage")).toHaveLength(1);
+		expect(calls("createMessage")[0]?.content).toEqual(text);
 	});
 });
 
