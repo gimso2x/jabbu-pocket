@@ -42,7 +42,7 @@ let cachedHealth: { home: string; at: number; value: LogHealth | undefined } | u
 
 /** `logHealth` behind a 2 s TTL for the daemon's status path; the CLI and doctor keep the exact read. */
 export function cachedLogHealth(homeDir: string): LogHealth | undefined {
-	const now = Date.now();
+	const now = performance.now();
 	if (cachedHealth === undefined || cachedHealth.home !== homeDir || now - cachedHealth.at >= HEALTH_CACHE_MS)
 		cachedHealth = { home: homeDir, at: now, value: logHealth(homeDir) };
 	return cachedHealth.value;
