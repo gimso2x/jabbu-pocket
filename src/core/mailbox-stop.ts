@@ -2,6 +2,7 @@ import type { Logger } from "../log";
 import type { OmpSessionDriver } from "../omp/driver";
 import type { InboundRow } from "../store/db-rows";
 import type { MailboxDeps } from "./mailbox-types";
+import { proveIdle } from "./native-idle";
 
 /** The raw Discord snowflake inside a plain `<channel>:<snowflake>` id (a resumed `cut-` row by its original id); `undefined` for handoffs, lanes, web ids — and for edited rows, whose `#edit:` time is not a snowflake. */
 function snowflakeOf(platformMessageId: string): bigint | undefined {
@@ -103,7 +104,11 @@ export async function abortForStop(
 				if (final.opRef === turn.opRef) droppedSteers = final.droppedSteers ?? 0;
 			});
 			await driver.abort().finally(off);
-			stopChild = (await driver.state()).queuedMessageCount > 0;
+			// A queued message, a goal or a dialog opened during the abort keeps the child: the next turn must start clean.
+			const proof = await proveIdle(driver);
+			stopChild = !proof.settled;
+			if (stopChild)
+				log.warn("owner_stop_idle_unproven", { origin: originKey, opRef: turn.opRef, reason: proof.reason });
 		}
 	} catch (error) {
 		stopChild = true;

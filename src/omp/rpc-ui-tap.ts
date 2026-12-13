@@ -124,7 +124,7 @@ async function answerDialog(
 }
 
 /** Dialogs only a person can answer: the owner through `answerDialog`, else cancelled at once instead of hanging the turn. */
-const DIALOG_METHODS: ReadonlySet<string> = new Set(["select", "confirm", "input", "editor", "ask", "form"]);
+export const DIALOG_METHODS: ReadonlySet<string> = new Set(["select", "confirm", "input", "editor", "ask", "form"]);
 
 /** omp's UI requests that expect no `extension_ui_response`; every other unknown method is cancelled. */
 const NOTICE_METHODS: ReadonlySet<string> = new Set([

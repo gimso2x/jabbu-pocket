@@ -121,7 +121,8 @@ export function hasToolBlock(content: unknown): boolean {
 
 /**
  * `entries` 안에서 `promptText`에 대응하는 턴이 도구 실행 없이 오류/중단으로 끝났는지 검증한다.
- * 빈 tail, 도구 호출 흔적, 정상 `stop` 응답, 알 수 없는 엔트리 타입이 하나라도 있으면 `undefined`를 반환한다.
+ * 그 턴의 첫 사용자 메시지부터 다음 사용자 메시지 전까지가 한 런이다: 뒤에 다른 런이 있어도 이 런의 오류는 그대로
+ * 증명되지만, 이 창 안에 도구 호출 흔적·정상 `stop`·알 수 없는 엔트리 타입이 하나라도 있으면 `undefined`다.
  */
 export function proveToolFreeFailure(
 	entries: readonly OmpEntry[],
