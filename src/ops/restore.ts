@@ -50,7 +50,7 @@ function freshPreRestoreDir(homeDir: string, stamp: string): string {
 
 /** The restore path is the only one that makes `pre-restore-*` generations: drop the ones older than the newest. */
 function prunePreRestoreGenerations(backupsDir: string): void {
-	// Only `backup` makes backups/ as a directory: a plain file there has no generations to prune.
+	// A plain file there has no generations to prune; other read errors still fail.
 	if (!statSync(backupsDir, { throwIfNoEntry: false })?.isDirectory()) return;
 	const entries = readdirSync(backupsDir, { withFileTypes: true });
 	const names = entries
@@ -113,11 +113,8 @@ export async function runRestore(options: RestoreOptions): Promise<RestoreResult
 		const plan: RestorePlan = { source, target, preRestoreDir, moves };
 		if (!options.yes) return { applied: false, plan };
 		install(plan, rename, timezoneOfHome(homeDir));
-		try {
-			prunePreRestoreGenerations(join(homeDir, "backups"));
-		} catch {
-			// best effort (daily retention stays with `pruneBackups`): the ledger is already installed
-		}
+		// Daily retention stays with `pruneBackups` (backup only): the restore path just prunes its own generations.
+		prunePreRestoreGenerations(join(homeDir, "backups"));
 		return { applied: true, plan };
 	} finally {
 		lock.release();
