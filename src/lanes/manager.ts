@@ -2,7 +2,6 @@ import { readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { MessageRef } from "../channel/port";
 import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../channel/text";
-import { sessionToResume } from "../core/mailbox";
 import { threadRefOf } from "../core/normalize";
 import { laneOriginKey } from "../core/origin-prefixes";
 import type { TaskCheck } from "../lane-meta-deps";
@@ -92,8 +91,6 @@ import {
 	LaneCapError,
 	LaneInputError,
 	MAX_BRIEF_CHARS,
-	MAX_LANE_EVIDENCE,
-	MAX_MILESTONE_CHARS,
 	OVERLAP_REPLY,
 	PAUSED_LANE_REPLY,
 	PR_CUT_BY_RESTART,
@@ -101,7 +98,6 @@ import {
 	REVIEW_FILE_SUFFIXES,
 	STOPPED_REPLY,
 } from "./manager-constants";
-import { failLaneLaunch } from "./manager-fail-launch";
 import {
 	cleanupStartLeftovers,
 	laneWorktreeDirTaken,
@@ -109,6 +105,7 @@ import {
 	removeLaneWorktreeOf,
 } from "./manager-host";
 import { LifecycleHost } from "./manager-lifecycle";
+import { OwnerHost } from "./manager-owner";
 import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
 import { PublishHost } from "./manager-publish";
@@ -133,10 +130,9 @@ import type {
 } from "./manager-types";
 import { closeIfLandedOutside, isUnlanded, markPushedOutside, type OutsideLandingCtx } from "./outside-landing";
 import { ownerOriginBlock } from "./owner-origin";
-import { type LaneProgressOptions, ownerQuestionOf, tickOwnerSilence } from "./owner-silence";
+import { type LaneProgressOptions, tickOwnerSilence } from "./owner-silence";
 import { defaultPrTools, resolveExternalPr } from "./pr";
 import { PR_LAND_POLL_MS } from "./pr-land-steps";
-import { verifyProgressEvidence } from "./progress-evidence";
 import { resetRunMeta } from "./proof-card-guard";
 import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
 import { supersedeLaneReservations } from "./reservation-supersede";
@@ -149,16 +145,9 @@ import { parseStartArgs } from "./start-args";
 import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED } from "./status";
 import { syncLane } from "./sync";
 import { tickLanes } from "./tick-lanes";
-import {
-	buildLanePrompt,
-	buildLaneTodos,
-	buildNotDonePrompt,
-	buildRebasePrompt,
-	classifyClosedLaneMessage,
-} from "./trigger";
+import { buildLanePrompt, buildNotDonePrompt, buildRebasePrompt } from "./trigger";
 import { findReusableOpenLane, normalizeLaneTitle } from "./trigger-format";
 import { type ClaimEvidence, defaultGit, type VerifyResult, verifyClaim } from "./verify";
-import { advertisedWorkflow, isUlwWorkflow } from "./workflow";
 import { DEFAULT_LANE_RISK, laneBranchOf, laneIdsOnBranches, nextLaneId, resolveLaneRepo } from "./worktree";
 
 /** A landing deferred because the lane's turn is running (the tick retries it). */
@@ -224,6 +213,7 @@ export class LaneManager {
 	readonly #prLand: PrLandHost;
 	readonly #publisher: PublishHost;
 	readonly #lifecycle: LifecycleHost;
+	readonly #owner: OwnerHost;
 	/** The outside-landing checks' view of this manager (probes, landed patch, cleanup). */
 	readonly #outside: OutsideLandingCtx;
 	readonly #reservations: ReservationHost;
@@ -274,6 +264,17 @@ export class LaneManager {
 			spawn: (lane, work) => this.#spawn(lane, work),
 			stopQa: (name) => this.#stopQa(name),
 			dropReviewFiles: (lane) => this.#dropReviewFiles(lane),
+		});
+		this.#owner = new OwnerHost({
+			deps,
+			reopenRefusal: (lane) => this.reopenRefusal(lane),
+			stopQa: (name) => this.#stopQa(name),
+			dropReviewFiles: (lane) => this.#dropReviewFiles(lane),
+			sync: (row, reason) => this.#sync(row, reason),
+			spawn: (lane, work) => this.#spawn(lane, work),
+			requireLane: (originKey) => this.#requireLane(originKey),
+			removeWorktree: (name, input) => this.#removeLaneWorktree(name, input),
+			pause: (name, by) => this.pause(name, by),
 		});
 		this.#outside = {
 			deps,
@@ -666,51 +667,11 @@ export class LaneManager {
 
 	/**
 	 * The owner wrote in the lane's thread. On a closed lane only `!reopen` reopens it (same recorded session, root 🔄
-	 * again); a question is answered by the lane session while the lane stays closed — an answer-only turn makes no
-	 * commit, so a reopened lane could never leave `working` again — and a control command (`!model`, `!new`…) is
-	 * neither. A pending claim is answered by the message, so it no longer auto-closes.
+	 * again); a question is answered by the lane session while the lane stays closed; a pending claim is answered by
+	 * the message (`OwnerHost`).
 	 */
 	onOwnerMessage(lane: LaneRow, text = ""): void {
-		const { store, clock } = this.#deps;
-		if (lane.meta.ownerQuestion !== undefined) store.patchLane(lane.name, undefined, { ownerQuestion: undefined });
-		const closedAs = lane.status === "closed" ? classifyClosedLaneMessage(text, lane.meta.land?.state) : undefined;
-		// `머지해`/`폐기해` are settled by the caller; a lane without its worktree cannot reopen: no change here.
-		if (closedAs === "land" || closedAs === "discard" || closedAs === "pr") return;
-		if (closedAs === "question") store.patchLane(lane.name, { event: "owner_question" }, {});
-		else if (closedAs === "reopen") {
-			if (this.reopenRefusal(lane) !== undefined) return;
-			const now = clock.now();
-			const reopened = store.transitionLane(
-				lane.name,
-				"working",
-				{ event: "reopened" },
-				{
-					...resetRunMeta(lane.meta, now),
-					integrityApproval: undefined,
-					baseSha: lane.meta.sha ?? lane.meta.baseSha,
-					land: undefined,
-					// Only a PR that exists is kept: the next close asks `PR 갱신` for the same PR.
-					pr: lane.meta.pr?.url === undefined ? undefined : { ...lane.meta.pr, state: "published", reason: undefined },
-					review: undefined,
-					qa: undefined,
-					scopeViolations: undefined,
-					scopeError: undefined,
-					leftovers: undefined,
-				},
-			);
-			this.#deps.log.info("lane_reopened", { lane: lane.name });
-			// A running QA stops; its receipt would not be written anyway (the lane has no claim commit now).
-			void this.#stopQa(lane.name);
-			this.#dropReviewFiles(reopened);
-			void this.#sync(reopened, "transition");
-			const cardTs = lane.meta.land?.cardTs;
-			if (cardTs !== undefined) {
-				this.#spawn(lane.name, () =>
-					editCard(this.#deps, reopened, cardTs, { kind: "rework", reason: "오너가 레인을 다시 열었습니다." }),
-				);
-			}
-		} else if (lane.status === "done-claimed")
-			store.transitionLane(lane.name, "working", { event: "owner_reply" }, { claim: undefined });
+		this.#owner.onOwnerMessage(lane, text);
 	}
 
 	/**
@@ -748,67 +709,27 @@ export class LaneManager {
 		return this.#lifecycle.pickSession(name, index);
 	}
 
-	/**
-	 * The mailbox reports a held lane's driver working on its own (a queued message omp started without a turn).
-	 * The thread is warned once per pause (`pausedAt` is the key, so a restart stays quiet too) and the stop is
-	 * retried once more.
-	 */
+	/** The mailbox reports a held lane's driver working on its own (`OwnerHost`). */
 	onHeldWork(originKey: string): void {
-		const { store, clock, log } = this.#deps;
-		const lane = store.getLaneByOrigin(originKey);
-		if (lane?.status !== "paused") return;
-		const warned = store.getCursor(`lane_paused_work:${lane.name}:${lane.meta.pausedAt ?? 0}`) !== undefined;
-		if (!warned) store.setCursor(`lane_paused_work:${lane.name}:${lane.meta.pausedAt ?? 0}`, String(clock.now()));
-		log.warn("lane_paused_working", { lane: lane.name, warned });
-		this.#spawn(lane.name, async () => {
-			if (!warned) await postInThread(this.#deps, lane, "⚠️ 멈춘 레인이 다시 작업을 시작했습니다 — 다시 멈췄습니다");
-			await this.pause(lane.name, "owner-message");
-		});
+		this.#owner.onHeldWork(originKey);
 	}
 
 	/** The task list a fresh session of the lane starts with (its acceptance criteria, then the wrap-up). */
 	initialTodos(originKey: string): TodoPhase[] | undefined {
-		const lane = this.#deps.store.getLaneByOrigin(originKey);
-		return lane === undefined ? undefined : buildLaneTodos(lane.meta.acceptance ?? []);
+		return this.#owner.initialTodos(originKey);
 	}
 
-	/**
-	 * Why a lane's first prompt must not be sent: the model its tier chose (the origin's setting) is not in omp's model
-	 * list or the list could not be read, or the ULW workflow its head chose is not loaded in this omp (or the
-	 * command list could not be read). `undefined` = send it. A chosen `jevify` (omp's own notice) is not checked.
-	 * Later turns and conversation sessions keep the old behavior: a model omp lacks is logged and the default runs.
-	 */
+	/** Why a lane's first prompt must not be sent (`OwnerHost`). */
 	async launchRefusal(
 		originKey: string,
 		driver: Pick<OmpSessionDriver, "availableCommands" | "availableModels">,
 	): Promise<string | undefined> {
-		const model = this.#deps.store.getOrigin(originKey)?.model;
-		if (model !== null && model !== undefined) {
-			try {
-				if (!(await driver.availableModels()).includes(model))
-					return `레인 모델 \`${model}\`이 레인 omp의 모델 목록에 없습니다`;
-			} catch (error) {
-				return `레인 모델 \`${model}\`을 확인하지 못했습니다: ${cutCodePointSafe(oneLine(String(error)), 200)}`;
-			}
-		}
-		const workflow = this.#deps.store.getLaneByOrigin(originKey)?.meta.workflow;
-		if (workflow === undefined || !isUlwWorkflow(workflow.name)) return undefined;
-		try {
-			if (advertisedWorkflow(await driver.availableCommands(), workflow.name)) return undefined;
-		} catch (error) {
-			return `워크플로 \`${workflow.name}\` 명령을 확인하지 못했습니다: ${cutCodePointSafe(oneLine(String(error)), 200)}`;
-		}
-		return `워크플로 \`${workflow.name}\` 명령이 레인 omp에 로드되어 있지 않습니다`;
+		return this.#owner.launchRefusal(originKey, driver);
 	}
 
 	/** A refused launch closes the lane as failed; the body lives in `manager-fail-launch.ts` (line ratchet). */
 	async failLaunch(originKey: string, reason: string): Promise<void> {
-		return failLaneLaunch(
-			this.#deps,
-			{ removeWorktree: this.#removeLaneWorktree, sync: (lane, why) => this.#sync(lane, why) },
-			originKey,
-			reason,
-		);
+		return this.#owner.failLaunch(originKey, reason);
 	}
 
 	/**
@@ -819,36 +740,9 @@ export class LaneManager {
 	 */
 	#removeLaneWorktree = (name: string, input: LaneTree) => removeLaneWorktreeOf(this.#deps, this.#ops, name, input);
 
-	/**
-	 * Milestone report from the lane (`jabbu_lane_progress`): recorded and shown in the status message at once. It
-	 * needs evidence: a regular file inside the lane's worktree or a tool call the lane session finished, whose sha256
-	 * the core records with the milestone. A
-	 * report that asks the owner to decide (`needsOwner`) is a question, not a claim, and is taken without evidence
-	 * (a valid file is still recorded). Without usable evidence nothing is recorded.
-	 */
+	/** Milestone report from the lane (`jabbu_lane_progress`): recorded and shown at once (`OwnerHost`). */
 	async progress(originKey: string, text: string, options: LaneProgressOptions = {}): Promise<string> {
-		const lane = this.#requireLane(originKey);
-		if (lane.status === "closed") return `lane ${lane.name} ${CLOSED_LANE_REPLY}`;
-		if (lane.status === "paused") return `lane ${lane.name} ${PAUSED_LANE_REPLY}`;
-		const milestone = cutCodePointSafe(redact(text.replace(/\s+/g, " ").trim()), MAX_MILESTONE_CHARS);
-		if (milestone === "") throw new Error("text is required");
-		const origin = this.#deps.store.getOrigin(lane.originKey);
-		const sessionFile =
-			(await this.#deps.session.openFile(lane.originKey)) ??
-			(origin === undefined ? undefined : sessionToResume(origin));
-		const evidence = await verifyProgressEvidence(lane.meta.worktree ?? lane.cwd, options.evidence, sessionFile);
-		if (!evidence.ok && options.needsOwner !== true) return `progress not recorded: ${evidence.reason}`;
-		const recorded = evidence.ok
-			? [...(lane.meta.evidence ?? []), evidence.value].slice(-MAX_LANE_EVIDENCE)
-			: lane.meta.evidence;
-		const ownerQuestion = ownerQuestionOf(options, this.#deps.clock.now());
-		const patched = this.#deps.store.patchLane(
-			lane.name,
-			{ event: options.needsOwner === true ? "needs_owner" : "progress", detail: milestone },
-			{ milestone, milestoneEvidence: evidence.ok ? evidence.value : undefined, evidence: recorded, ownerQuestion },
-		);
-		await this.#sync(patched, "milestone");
-		return "progress recorded";
+		return this.#owner.progress(originKey, text, options);
 	}
 
 	/** The lane says it is done. The core decides with git, not with the lane's word. */
