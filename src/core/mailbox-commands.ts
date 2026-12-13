@@ -33,6 +33,8 @@ export async function commandReply(
 			return await host.deps.distillProvider(host.deps.originKey);
 		case "council":
 			return (await host.deps.councilProvider?.(host.deps.originKey, threadRef, arg)) ?? "협의가 연결되지 않았습니다";
+		case "repair":
+			return (await host.deps.repairProvider?.(host.deps.originKey, threadRef, arg, opRef)) ?? "진단 미연결";
 		case "queue":
 			return await queueCommand(host, arg, opRef);
 		case "followup":
@@ -158,8 +160,7 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 	try {
 		await host.ensureDriver(threadRef);
 	} catch (error) {
-		// The pin was committed before the session proved openable: clear it (at the cost of one more epoch bump),
-		// or every later turn fails the same way at openOriginSession until the owner runs /new.
+		// The pin was committed before the session proved openable: clear it (at the cost of one more epoch bump), or every later turn fails the same way at openOriginSession until the owner runs /new.
 		store.newEpoch(originKey, dirname(picked.file), undefined);
 		throw error;
 	}

@@ -34,6 +34,8 @@ export interface OriginRouterDeps extends RouterMailboxDeps {
 	/** Passed to every mailbox: the `!distill` answer; see `MailboxDeps`. */
 	distillProvider?: MailboxDeps["distillProvider"];
 	councilProvider?: MailboxDeps["councilProvider"];
+	/** Passed to every mailbox: the `!repair [초점]` answer; see `MailboxDeps`. */
+	repairProvider?: MailboxDeps["repairProvider"];
 	/** Per origin: the cached place of a chat origin (see `MailboxDeps.conversationContext`); `undefined`: none. */
 	conversationContext?: (originKey: string) => ConversationContext | undefined;
 	/** Passed to every mailbox: whether a turn prompt may carry channel-scoped recall; see `MailboxDeps`. */
