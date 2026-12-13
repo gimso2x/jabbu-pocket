@@ -9,8 +9,7 @@ import { sessionDirFor } from "../core/origin";
 import { firesBetween, nextFire, parseCron } from "../cron";
 import type { OmpFinal, OmpSessionDriver } from "../omp/driver";
 import { readStampFields } from "../ops/stamp";
-import { routineDoctorWarnings } from "../routines/checks";
-import { routineByName, routineContext, routineOrigin } from "../routines/registry";
+// Lazy-loaded on first routine check/run so a home with no due routines skips the routines/* module graph at boot.
 import { isSilentAnswer } from "../store/monitor-settlement";
 import { type DaemonContext, ownerTarget } from "./daemon-context";
 
@@ -92,6 +91,7 @@ export class DaemonRoutines {
 		const signature = JSON.stringify(config.routines);
 		if (signature !== this.#warnedSignature) {
 			this.#warnedSignature = signature;
+			const { routineDoctorWarnings } = require("../routines/checks") as typeof import("../routines/checks");
 			for (const warning of routineDoctorWarnings({ homeDir: config.homeDir, routines: config.routines }))
 				this.#ctx.log.warn(warning.title, { detail: warning.detail });
 		}
@@ -176,6 +176,8 @@ export class DaemonRoutines {
 			return { ok: true, text: "대상 채널을 찾지 못했습니다." };
 		}
 		const config = this.#ctx.options.config;
+		const { routineByName, routineContext, routineOrigin } =
+			require("../routines/registry") as typeof import("../routines/registry");
 		const entry = routineByName(name);
 		if (entry === undefined) return { ok: false, text: "알 수 없는 루틴" };
 		const ctx = routineContext(name, {
