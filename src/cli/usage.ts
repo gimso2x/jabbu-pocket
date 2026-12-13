@@ -257,8 +257,8 @@ export const BRIEF_USAGE = `  brief [--since <12h|30m|2d>] [--json]
 
 export const ROUTINE_USAGE = `  routine list [--json]          configured built-in routines: on/off, cron, next fire, last run stamp, implemented
   routine run <name>             ask the running daemon to run one routine now
-  routine collect <name> [--hours N] [--after-id N]  collect a routine's inputs now (ownerDistill is built in)
-  routine check <name> [--max-bytes N] [--max-decisions N]  run a routine's check rules now (ownerDistill: owner.md + corrections ledger)
+  routine collect <name> [--hours N] [--after-id N] [--json]  collect a routine's inputs now (ownerDistill·selfRetro are built in)
+  routine check <name> [--max-bytes N] [--max-decisions N]  run a routine's check rules now (ownerDistill: owner.md + corrections ledger · selfRetro: reflections + candidates)
   routine verify <name>          run a routine's verification now (not built in yet)
   routine snapshot <name>        take a routine snapshot now (ownerDistill: owner-history/<date>.md)
   routine corrections            manage the corrections ledger (rule-add|add|validate|report)

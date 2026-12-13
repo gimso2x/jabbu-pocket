@@ -12,6 +12,8 @@ import {
 } from "./owner-check";
 import { collectOwnerDigest } from "./owner-digest";
 import { ownerDistillProcedure } from "./procedures/owner-distill";
+import { selfRetroProcedure } from "./procedures/self-retro";
+import { checkSelfRetro, collectSelfRetro } from "./self-retro-collect";
 
 export type RoutineStage = "collect" | "check" | "verify" | "snapshot";
 
@@ -125,6 +127,34 @@ function ownerDistillStage(stage: RoutineStage, ctx: RoutineContext): RoutineSta
 	};
 }
 
+/** 자체회고: 로그·장부·세션·교정·실험 자료를 모아 회고 파일과 후보 장부 검사를 그대로 돌려준다. */
+function selfRetroStage(stage: RoutineStage, ctx: RoutineContext): RoutineStageResult {
+	if (stage === "collect") {
+		const hours = intArg(ctx.args, "--hours") ?? ctx.config.hours ?? 24;
+		const result = collectSelfRetro({
+			homeDir: ctx.homeDir,
+			workspaceDir: ctx.workspaceDir,
+			now: ctx.now,
+			timezone: ctx.timezone,
+			hours,
+			maxBytes: ctx.config.maxBytes,
+			repos: ctx.config.repos,
+		});
+		if (ctx.args.includes("--json")) {
+			const { ok, truncated, text, alerts } = result;
+			return { ok, text: JSON.stringify({ ok, hours, truncated, text, alerts }) };
+		}
+		return { ok: result.ok, text: result.text };
+	}
+	if (stage === "check") {
+		return checkSelfRetro({ workspaceDir: ctx.workspaceDir, now: ctx.now, timezone: ctx.timezone });
+	}
+	return {
+		ok: false,
+		text: `자체회고: ${stage} 단계는 없다. 회고 파일은 check로 검사한다.`,
+	};
+}
+
 function entry(name: RoutineName, label: string, summary: string): RoutineEntry {
 	return {
 		name,
@@ -153,7 +183,18 @@ export const ROUTINES: Readonly<Record<RoutineName, RoutineEntry>> = {
 			}),
 		stage: ownerDistillStage,
 	},
-	selfRetro: entry("selfRetro", "자체회고", "로그·장부·세션 비용·실험을 모아 reflections를 쓴다"),
+	selfRetro: {
+		...entry("selfRetro", "자체회고", "로그·장부·세션 비용·실험을 모아 reflections를 쓴다"),
+		implemented: true,
+		procedure: (ctx) =>
+			selfRetroProcedure({
+				homeDir: ctx.homeDir,
+				workspaceDir: ctx.workspaceDir,
+				timezone: ctx.timezone,
+				hours: ctx.config.hours ?? 24,
+			}),
+		stage: selfRetroStage,
+	},
 	memoryAudit: entry("memoryAudit", "기억 교정", "Mnemopi 기억의 잡음·미검증 claim을 감사해 교정한다"),
 };
 

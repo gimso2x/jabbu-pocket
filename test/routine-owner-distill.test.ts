@@ -436,8 +436,8 @@ describe("ownerDistillProcedure", () => {
 });
 
 describe("레지스트리 연결", () => {
-	test("ownerDistill만 구현으로 표시된다", () => {
-		expect([ROUTINES.ownerDistill.implemented, ROUTINES.selfRetro.implemented]).toEqual([true, false]);
+	test("ownerDistill·selfRetro가 구현으로 표시된다", () => {
+		expect([ROUTINES.ownerDistill.implemented, ROUTINES.selfRetro.implemented]).toEqual([true, true]);
 	});
 
 	test("collect·snapshot·check 단계가 내장 수집기·검사기를 부른다", () => {

@@ -9,7 +9,7 @@
 
 [![License](https://img.shields.io/badge/license-MIT-white?style=flat-square&labelColor=black)](LICENSE)
 [![Bun](https://img.shields.io/badge/bun-1.4.4%2B-f9f1e1?style=flat-square&labelColor=black&logo=bun)](https://bun.sh)
-[![Agent](https://img.shields.io/badge/agent-omp%20%7C%20agy%20%7C%20gjc-58a6ff?style=flat-square&labelColor=black)](docs/guide.md#대화-에이전트-고르기)
+[![Agent](https://img.shields.io/badge/agent-omp%20%7C%20agy-58a6ff?style=flat-square&labelColor=black)](docs/guide.md#대화-에이전트-고르기)
 [![Workers](https://img.shields.io/badge/workers-herdr%20%28선택%29-bc8cff?style=flat-square&labelColor=black)](https://github.com/herdrdev/herdr)
 [![Discord](https://img.shields.io/badge/Discord-Gateway-5865F2?style=flat-square&labelColor=black&logo=discord)](https://discord.com/developers/docs/events/gateway)
 
@@ -19,7 +19,7 @@
 
 ---
 
-jabbu-pocket는 Discord DM과 채널에서 받은 요청을 내 서버의 [omp](https://github.com/can1357/oh-my-pi)(oh-my-pi, 터미널에서 도는 AI 코딩 에이전트)에게 넘기고, 답을 같은 대화로 돌려보냅니다. 봇을 설치하고 명령할 수 있는 사람은 한 명이고, 이 사람을 오너라고 부릅니다. 대화를 맡을 에이전트는 omp(기본)·Antigravity CLI(agy)·Gajae Code(gjc) 가운데 고릅니다. 봇의 안내 문구와 문서는 한국어입니다.
+jabbu-pocket는 Discord DM과 채널에서 받은 요청을 내 서버의 [omp](https://github.com/can1357/oh-my-pi)(oh-my-pi, 터미널에서 도는 AI 코딩 에이전트)에게 넘기고, 답을 같은 대화로 돌려보냅니다. 봇을 설치하고 명령할 수 있는 사람은 한 명이고, 이 사람을 오너라고 부릅니다. 대화를 맡을 에이전트는 omp(기본)·Antigravity CLI(agy) 가운데 고릅니다. 봇의 안내 문구와 문서는 한국어입니다.
 
 이 봇으로 할 수 있는 일은 다음과 같습니다.
 
@@ -141,7 +141,7 @@ jb update --no-restart     # 재시작 없이 코드와 의존성만 반영
 설정에 키를 넣어야 켜집니다. 조건과 예시는 [설정 파일](docs/guide.md#5-설정-파일-jabbuconfigjson)에 있습니다.
 
 - **[자동 머지](docs/guide.md#task-자동-머지)** (`taskAutoLand`): 재실행 검사를 통과한 개인 저장소의 `[TASK]`·작업 레인을 봇이 직접 머지·push·정리합니다.
-- **대화 에이전트 바꾸기** (`agent`): agy나 gjc로 대화를 돌립니다. 지원 차이는 [대화 에이전트 고르기](docs/guide.md#대화-에이전트-고르기)에 있습니다.
+- **대화 에이전트 바꾸기** (`agent`): agy로 대화를 돌립니다. 지원 차이는 [대화 에이전트 고르기](docs/guide.md#대화-에이전트-고르기)에 있습니다.
 - **비용 상한** (`costCap`): 턴·하루 상한에 닿으면 알립니다.
 - **쿼터 게이트** (`quotaGate`): 한도를 넘긴 공급자로는 새 레인·`[TASK]`를 시작하지 않고, 초기화 전에 바닥날 속도면 미리 알립니다.
 - **원격 실행** (`dispatchHosts`·`dispatchPool`): `[TASK]`를 ssh로 닿는 다른 호스트에 자동 배치합니다.

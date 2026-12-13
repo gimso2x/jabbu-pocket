@@ -32,6 +32,11 @@ describe("routinesOf", () => {
 		expect(enabledRoutineNames(undefined)).toEqual([]);
 	});
 
+	test("selfRetro는 hours를 받고 기본 cron·enabled true를 붙인다", () => {
+		const parsed = routinesOf(CONFIG_PATH, { selfRetro: { hours: 6 } });
+		expect(parsed?.selfRetro).toEqual({ enabled: true, cron: "30 23 * * *", hours: 6 });
+	});
+
 	test("잘못된 키·cron·id·thinking·범위는 routines.<이름>.<키>로 거부한다", () => {
 		rejected("nope", "routines");
 		rejected({ bogus: {} }, "routines.bogus");
@@ -40,6 +45,7 @@ describe("routinesOf", () => {
 		rejected({ selfRetro: { channel: "abc" } }, "routines.selfRetro.channel");
 		rejected({ selfRetro: { thinking: "huge" } }, "routines.selfRetro.thinking");
 		rejected({ ownerDistill: { hours: 0 } }, "routines.ownerDistill.hours");
+		rejected({ selfRetro: { hours: 0 } }, "routines.selfRetro.hours");
 		rejected({ memoryAudit: { keepSnapshots: 0 } }, "routines.memoryAudit.keepSnapshots");
 	});
 });
