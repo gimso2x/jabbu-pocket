@@ -10,6 +10,7 @@ import type { FloorsSurface } from "../safety/prompt";
 import { offsetLabel } from "../time";
 import { approvalOf, type DaemonContext } from "./daemon-context";
 import { onboardingSurface, withOnboarding } from "./daemon-onboarding";
+import { buildPresetTool } from "./daemon-preset-tool";
 import { taskOfOrigin } from "./daemon-task-resume";
 import { buildOpenThreadTool, isInlineChannelOrigin } from "./daemon-thread-handoff";
 
@@ -89,7 +90,6 @@ function peerGuarded(ctx: DaemonContext, originKey: string, tool: HostToolDef): 
 		},
 	};
 }
-
 /** The host tool set of `originKey`, with (`peerTouched`) or without a peer bot; `hostToolsFor` builds both from here. */
 function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean): HostToolDef[] {
 	const { config } = ctx.options;
@@ -150,7 +150,7 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 					laneChannel === undefined
 						? []
 						: [lt.buildWorkStartTool(lanes, laneChannel, originKey, () => inlineBorrowThreadRef(ctx, originKey))];
-				return [...start, ...monitorTools, ...boardTools];
+				return [...start, ...monitorTools, ...boardTools, ...buildPresetTool(ctx, originKey)];
 			})();
 	const tools = peerTouched || otherPlatform ? base : [...base, ...extra, ...buildOpenThreadTool(ctx, originKey)];
 	return withOnboarding(ctx, originKey, peerTouched, tools);

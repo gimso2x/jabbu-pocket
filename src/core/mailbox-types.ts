@@ -187,6 +187,7 @@ export interface MailboxDeps {
 	recallEnabled?: () => boolean;
 	/** Read when a child starts: whether it gets jabbu host tools (an omp child; agy gets none). Absent = yes. */
 	hostTools?: () => boolean;
+	presets?: () => Record<string, import("../config-presets").PresetConfig> | undefined;
 	/**
 	 * Live `costCap` from config, read per assistant call: `turnUsd` steers a turn at the ceiling and stops it at
 	 * 3x. Absent, or a key absent, = that ceiling is off. `dailyUsd` is not read here (`src/turn/cost-cap.ts`).
@@ -526,7 +527,7 @@ export interface PauseCheck {
 	settled: boolean;
 }
 
-export type RouterMailboxDeps = Pick<MailboxDeps, "promptLanguage" | "sentAt" | "onDispatchFailed">;
+export type RouterMailboxDeps = Pick<MailboxDeps, "promptLanguage" | "sentAt" | "onDispatchFailed" | "presets">;
 
 /**
  * What the moved mailbox parts (`mailbox-cost.ts`, `mailbox-commands.ts`) read and call on the

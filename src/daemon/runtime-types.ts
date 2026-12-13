@@ -1,4 +1,5 @@
 import type { AgentKind, JabbuConfig } from "../config";
+import type { ResolvedPreset } from "../core/presets";
 import type { MailboxClock } from "../core/types";
 import type { Logger } from "../log";
 import type { AgyAccountPool } from "../omp/agy-account-pool";
@@ -24,6 +25,8 @@ export interface BotDriverFactoryDeps {
 	log: Logger;
 	agyModel?: string;
 	ompModel: { provider?: string; model?: string };
+	/** The preset in force for an origin (`config.presets` plus the ledger cursor); absent = the config exactly as it is. */
+	presetFor?: (originKey: string) => ResolvedPreset | undefined;
 	agyPool?: AgyAccountPool;
 	cwdFor: (originKey: string) => string;
 	peerTouched: (originKey: string) => boolean;

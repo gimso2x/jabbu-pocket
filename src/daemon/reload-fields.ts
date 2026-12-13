@@ -44,6 +44,8 @@ export const LIVE_FIELDS = [
 	"council",
 	// The lane manager reads `lanes.models` at every lane start.
 	"lanes",
+	// Each `!preset`/`jabbu_set_preset` and the per-child overrides read it live, so a reload changes the list and the settings at once.
+	"presets",
 ] as const satisfies ReadonlyArray<keyof JabbuConfig>;
 
 /** Bound when the daemon starts (tokens, socket, omp children, scheduler). */

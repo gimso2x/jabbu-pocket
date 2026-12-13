@@ -292,7 +292,6 @@ export class Daemon {
 	rotationContextFor(originKey: string): string | null {
 		return latestRotationContext(this.#store, originKey, this.#log);
 	}
-
 	controlTask(taskId: string, control: "pause" | "resume"): Promise<{ ok: boolean; text: string }> {
 		return this.#inbound.controlTask(taskId, control);
 	}
@@ -467,6 +466,7 @@ export class Daemon {
 			recallEnabled: () => this.#options.config.recallEnabled !== false,
 			// Same test as the driver factory (run.ts): only an omp child gets the host tools.
 			hostTools: () => this.#options.config.agent !== "agy",
+			presets: () => this.#options.config.presets,
 			// Only where the board tools are (`#hostToolSet`): an omp child of a lane or a peer-bot-free Discord conversation.
 			boardNotice: (originKey) =>
 				this.#options.config.agent === "agy" || this.peerTouched(originKey)
