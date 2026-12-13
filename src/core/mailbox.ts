@@ -27,6 +27,7 @@ import {
 } from "../turn/cache-monitor";
 import { COST_CAP_STOP_PREFIX, messageCost } from "../turn/turn-cap";
 import { captureHeads, changedHeadRows, dropTurnHeads, saveTurnHeads } from "../turn/turn-heads";
+import { relayCostWarning } from "./cost-warning-relay";
 import { classifyFailure, exitReason } from "./failure-kind";
 import { type IdleKeepDeps, IdleKeeper, type IdleSweepContext } from "./idle-keep";
 import { newActiveTurn, turnSettledInfo } from "./mailbox-active-turn";
@@ -298,8 +299,7 @@ export class OriginMailbox {
 			const driver = this.#driver;
 			if (driver !== undefined) {
 				const turn = this.#turn;
-				// An abort that failed may leave the run going: stop the child before the drain, like
-				// `#abortTurnWith` does, so the next turn never starts on the wedged child.
+				// An abort that failed may leave the run going: stop the child before the drain, like `#abortTurnWith`.
 				let abortFailed = false;
 				try {
 					await driver.abort();
@@ -465,8 +465,7 @@ export class OriginMailbox {
 		}
 		log.info("stuck_loop_steer", { origin: originKey, opRef: turn.opRef, tool: hit.toolName, count: hit.count });
 		this.#background("stuck_steer_failed", async () => {
-			// Real omp starts a run when steered while idle: only steer the turn that is still running. A turn
-			// whose final already arrived is idle too — the final's own settlement may still be queued behind us.
+			// Real omp starts a run when steered while idle: only a turn still running may be steered (a final may be queued).
 			if (this.#turn !== turn || !this.#driver || turn.finalArrived) return;
 			await this.#driver.steer(stuckSteerText(hit.toolName, hit.count, hit));
 		});
@@ -566,6 +565,7 @@ export class OriginMailbox {
 		const turn = this.#turn;
 		const correlation = classifyDriverEvent(event, turn);
 		if (correlation === "foreign") return;
+		relayCostWarning(this.#deps, event, turn);
 		turn?.live.feed(event);
 		if (this.#onRetryEvent(event)) return;
 		const waiting = event.type === TAIL_WAIT_START_EVENT;
