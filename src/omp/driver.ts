@@ -245,6 +245,8 @@ export interface OmpSessionDriver {
 	newSession(): Promise<{ cancelled: boolean }>;
 	/** Continue the newest session in this driver's `sessionDir` (or start a fresh one). */
 	openSession(): Promise<OmpOpenResult>;
+	/** Materialize an unpersisted fresh session onto disk before its first prompt; returns its path when written. */
+	ensureSessionOnDisk?(): Promise<string | undefined>;
 	/** Open a specific session file (`/resume-jabbu`). `resumed` reports whether the requested session was
 	 * actually resumed: false when the driver fell back to a fresh session (drivers that cannot tell omit it). */
 	switchSession(sessionFile: string): Promise<{ cancelled: boolean; resumed?: boolean }>;
@@ -258,10 +260,7 @@ export interface OmpSessionDriver {
 	availableCommands(): Promise<OmpCommand[]>;
 	setThinking(level: string): Promise<void>;
 	setFastMode?(enabled: boolean): Promise<{ enabled: boolean; active: boolean }>;
-	/**
-	 * Replaces the session's task list (omp RPC `set_todos`). Drivers without omp todos (agy) resolve without
-	 * doing anything and log `set_todos_unsupported`; the caller never treats that as a failure.
-	 */
+	/** Replaces the session's task list (omp RPC `set_todos`); drivers without todos log `set_todos_unsupported`. */
 	setTodos(phases: TodoPhase[]): Promise<void>;
 	/** Summarize older context while idle. */
 	compact(instructions?: string): Promise<OmpCompactResult>;

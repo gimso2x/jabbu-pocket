@@ -506,4 +506,18 @@ describe("lane attach / detach through the daemon", () => {
 			server.stop(true);
 		}
 	});
+
+	test("attach refuses a lane whose reported session file does not exist on disk without pausing or pinning", async () => {
+		const d = await startDaemon();
+		const { lane, child } = await runningLane(d, "missing-file");
+		const missing = (await child.state()).sessionFile as string;
+		rmSync(missing);
+
+		const answer = await attach(d, lane.name);
+		expect(answer).toEqual({ ok: false, error: `lane ${lane.name} has no session file yet` });
+		expect(d.store.getLane(lane.name)?.status).toBe("working");
+		expect(d.store.getLane(lane.name)?.meta.attach).toBeUndefined();
+		expect(d.store.getOrigin(lane.originKey)?.sessionFile).toBeNull();
+		expect(child.calls.filter((call) => call === "abort")).toHaveLength(0);
+	});
 });

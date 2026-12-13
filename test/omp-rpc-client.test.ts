@@ -1135,3 +1135,107 @@ describe("stderr tail cuts keep whole surrogate pairs", () => {
 		expect(aligned).toContain("😀");
 	});
 });
+
+describe("ensureSessionOnDisk", () => {
+	test("materializes an unpersisted fresh session via new_session, restores reset model/thinking/fast, and runs once", async () => {
+		const peer = new FakeOmpPeer();
+		const dir = join(root, `fresh-disk-${dirCounter++}`);
+		mkdirSync(dir, { recursive: true });
+		const persistedFile = join(dir, "persisted.jsonl");
+		let state = {
+			sessionId: "s-fresh",
+			sessionFile: join(dir, "unpersisted.jsonl"),
+			isStreaming: false,
+			isCompacting: false,
+			isSettled: true,
+			queuedMessageCount: 0,
+			messageCount: 0,
+			model: { provider: "fake", id: "beta" },
+			thinkingLevel: "high",
+			configuredThinkingLevel: "auto",
+			fastModeEnabled: true,
+		};
+		peer.replies.set("open_session", () => ({ data: { cancelled: false, resumed: false, sessionId: "s-fresh" } }));
+		peer.replies.set("get_state", () => ({ data: state }));
+		peer.replies.set("new_session", () => {
+			writeFileSync(persistedFile, '{"type":"session"}\n');
+			// Simulate an omp reset of model, thinking, and fast mode across new_session.
+			state = {
+				...state,
+				sessionId: "s-persisted",
+				sessionFile: persistedFile,
+				model: { provider: "fake", id: "alpha" },
+				thinkingLevel: "medium",
+				configuredThinkingLevel: "medium",
+				fastModeEnabled: false,
+			};
+			return { data: { cancelled: false } };
+		});
+		peer.replies.set("set_model", (cmd) => {
+			state = { ...state, model: { provider: String(cmd.provider), id: String(cmd.modelId) } };
+			return { data: { provider: cmd.provider, id: cmd.modelId } };
+		});
+		peer.replies.set("set_thinking_level", (cmd) => {
+			state = { ...state, thinkingLevel: String(cmd.level), configuredThinkingLevel: String(cmd.level) };
+			return { data: {} };
+		});
+		peer.replies.set("set_fast_mode", (cmd) => {
+			state = { ...state, fastModeEnabled: Boolean(cmd.enabled) };
+			return { data: { enabled: Boolean(cmd.enabled), active: Boolean(cmd.enabled) } };
+		});
+
+		const driver = await startedDriver(peer);
+		try {
+			expect(await driver.openSession()).toEqual({ resumed: false, sessionId: "s-fresh" });
+			expect(await driver.ensureSessionOnDisk()).toBe(persistedFile);
+			expect(await driver.ensureSessionOnDisk()).toBeUndefined();
+			expect(peer.commands.filter((c) => c.type === "new_session")).toHaveLength(1);
+			expect(peer.commands.filter((c) => c.type === "set_model")).toMatchObject([
+				{ provider: "fake", modelId: "beta" },
+			]);
+			expect(peer.commands.filter((c) => c.type === "set_thinking_level")).toMatchObject([{ level: "auto" }]);
+			expect(peer.commands.filter((c) => c.type === "set_fast_mode")).toMatchObject([{ enabled: true }]);
+		} finally {
+			await driver.stop();
+		}
+	});
+
+	test("skips new_session when resumed or when the session file already exists on disk", async () => {
+		const peer = new FakeOmpPeer();
+		peer.replies.set("open_session", () => ({ data: { cancelled: false, resumed: true, sessionId: "s-resumed" } }));
+		const driver = await startedDriver(peer);
+		try {
+			await driver.openSession();
+			expect(await driver.ensureSessionOnDisk()).toBeUndefined();
+			expect(peer.commands.filter((c) => c.type === "new_session")).toHaveLength(0);
+		} finally {
+			await driver.stop();
+		}
+
+		const peer2 = new FakeOmpPeer();
+		const dir = join(root, `already-disk-${dirCounter++}`);
+		mkdirSync(dir, { recursive: true });
+		const existing = join(dir, "existing.jsonl");
+		writeFileSync(existing, '{"type":"session"}\n');
+		peer2.replies.set("open_session", () => ({ data: { cancelled: false, resumed: false, sessionId: "s-existing" } }));
+		peer2.replies.set("get_state", () => ({
+			data: {
+				sessionId: "s-existing",
+				sessionFile: existing,
+				isStreaming: false,
+				isCompacting: false,
+				isSettled: true,
+				queuedMessageCount: 0,
+				messageCount: 0,
+			},
+		}));
+		const driver2 = await startedDriver(peer2);
+		try {
+			await driver2.openSession();
+			expect(await driver2.ensureSessionOnDisk()).toBe(existing);
+			expect(peer2.commands.filter((c) => c.type === "new_session")).toHaveLength(0);
+		} finally {
+			await driver2.stop();
+		}
+	});
+});

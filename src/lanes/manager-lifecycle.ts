@@ -4,7 +4,7 @@ import { sessionToResume } from "../core/mailbox";
 import { processStartedAt } from "../proc-start";
 import type { LaneAttach, LaneLand, LaneMeta } from "../store/lane-meta";
 import type { LaneRow, LaneStatus } from "../store/lane-rows";
-import { changedFilesSince, fileSize, headOf, sessionDelta } from "./attach";
+import { changedFilesSince, existingSessionFile, fileSize, headOf, sessionDelta } from "./attach";
 import { laneSessionActionId } from "./card";
 import { laneCost } from "./cost";
 import { unansweredRemedies } from "./integrity-approval";
@@ -186,8 +186,8 @@ export class LifecycleHost {
 		this.#ctx.attaching.add(name);
 		try {
 			const origin = store.getOrigin(lane.originKey);
-			const sessionFile =
-				(await session.openFile(lane.originKey)) ?? (origin === undefined ? undefined : sessionToResume(origin));
+			const candidate = (await session.openFile(lane.originKey)) ?? (origin ? sessionToResume(origin) : undefined);
+			const sessionFile = existingSessionFile(candidate);
 			if (sessionFile === undefined) return { ok: false, error: `lane ${name} has no session file yet` };
 			const head = await headOf(this.#ctx.deps.changesGit ?? defaultGit, lane.cwd);
 			const now = clock.now();
