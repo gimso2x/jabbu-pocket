@@ -170,10 +170,10 @@ export interface OmpTurnUsage {
 export interface OmpState {
 	sessionId: string;
 	sessionFile?: string;
-	/** Nothing is streaming or compacting. */
 	idle: boolean;
 	/** Idle and nothing queued or pending (omp `isSettled`). */
 	settled: boolean;
+	idleVersion?: number; // sampled before this read: equal values across two reads saw no goal/dialog/run arrive
 	queuedMessageCount: number;
 	messageCount: number;
 	/** `provider/id` of the active model. */
