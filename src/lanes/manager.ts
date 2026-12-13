@@ -2,49 +2,30 @@ import { readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { MessageRef } from "../channel/port";
 import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../channel/text";
-import { sessionToResume } from "../core/mailbox";
-import { parseThreadRef, threadRefOf } from "../core/normalize";
+import { threadRefOf } from "../core/normalize";
 import { laneOriginKey } from "../core/origin-prefixes";
-import type { TaskCheck } from "../lane-meta-deps";
 import { pidAlive } from "../lock";
 import type { OmpSessionDriver, TodoPhase } from "../omp/driver";
 import { frozenMessage } from "../ops/freeze";
 import { processStartedAt, startedAtMatches } from "../proc-start";
 import { redact } from "../redact";
-import type { ApprovalOutcome } from "../safety/approval";
 import type { Store } from "../store/db";
 import type { LaneBoardPost } from "../store/lane-board";
-import type {
-	LaneAttach,
-	LaneChanges,
-	LaneChecksInconclusive,
-	LaneClaim,
-	LaneExternalPr,
-	LaneLand,
-	LaneMeta,
-	LanePr,
-	LaneQa,
-	LaneReview,
-} from "../store/lane-meta";
+import type { LaneChanges, LaneClaim, LaneExternalPr, LaneLand, LanePr } from "../store/lane-meta";
 import { isRetryableReviewFormatFailure } from "../store/lane-meta";
-import type { LaneReservation, LaneRow, LaneStatus } from "../store/lane-rows";
+import type { LaneReservation, LaneRow } from "../store/lane-rows";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
-import { type TaskChecksRun, taskChecksOf } from "../tasks/checker";
 import { oneLine, worktreePathOf } from "../tasks/docs";
-import { runWorktreeChecks } from "../tasks/evaluate";
 import { createTaskHostOps, type TaskHostOps } from "../tasks/host";
 import { repoMatchesCommonDir } from "../tasks/repo-match";
 import { applyRiskFloor } from "../tasks/risk-floor";
-import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, type SignalCheck } from "../tasks/signals";
 import { resolveWorkerTier } from "../tasks/worker-tier";
 import { skipExhaustedWorkerTier } from "../tasks/worker-tier-quota";
 import { localDay } from "../time";
 import { diskHeadroom } from "../turn/host-resources";
 import { startCapacity } from "../turn/start-capacity";
-import { changedFilesSince, fileSize, headOf, sessionDelta } from "./attach";
 import { type BoardWakeResult, wakeForBoardMention } from "./board-mentions";
 import {
-	type BorrowThreadRequest,
 	claimBorrowedThread,
 	failBorrowedStatus,
 	failLaneRoot,
@@ -52,23 +33,18 @@ import {
 	openLaneThread,
 } from "./borrow-thread";
 import { gateLaneBrief } from "./brief-gate";
-import { laneSessionActionId } from "./card";
 import { computeLaneChanges } from "./changes";
 import { resolveClaimSha } from "./claim-sha";
-import { laneCost } from "./cost";
 import { planLocations } from "./declared";
-import { noQaReceipt, noReviewerReceipt } from "./gate-receipts";
 import type { IntegrityRefusal } from "./integrity";
 import {
 	approvalCovers,
 	approvalRecord,
 	askIntegrityCard,
-	askLaneCard,
 	holdUnanswered,
 	integrityRefusalsOf,
 	ownerEventCount,
 	refusalRemedies,
-	unansweredRemedies,
 	unansweredStands,
 } from "./integrity-approval";
 import {
@@ -86,49 +62,45 @@ import { LandProbeCache } from "./land-outside";
 import { confirmLaneForce } from "./lane-force";
 import type { LaneTree } from "./lane-tree";
 import { laneHeadOf, makeLaneWorktree } from "./lane-worktree";
+import { ChecksHost } from "./manager-checks";
 import {
 	AUTO_LAND_OFF,
-	CHECK_DETAIL_MAX,
 	CLAIM_GRACE_MS,
 	CLOSED_LANE_REPLY,
 	DEFAULT_MAX_LANES,
 	DEFERRED_REPLY,
-	EXPIRY_UNANNOUNCED,
-	INCONCLUSIVE_RUNS_MAX,
 	LAND_ATTEMPTS_MAX,
 	LAND_ERRORS_MAX,
 	LaneCapError,
 	LaneInputError,
 	MAX_BRIEF_CHARS,
-	MAX_LANE_EVIDENCE,
-	MAX_MILESTONE_CHARS,
 	OVERLAP_REPLY,
 	PAUSED_LANE_REPLY,
 	PR_CUT_BY_RESTART,
 	PR_CUT_BY_STOP,
 	REVIEW_FILE_SUFFIXES,
-	STATE_TEXT,
-	STOPPED_REPLY,
 } from "./manager-constants";
-import { failLaneLaunch } from "./manager-fail-launch";
+import { GateHost } from "./manager-gate";
 import {
 	cleanupStartLeftovers,
 	laneWorktreeDirTaken,
 	preserveLaneArtifacts,
 	removeLaneWorktreeOf,
 } from "./manager-host";
+import { LifecycleHost } from "./manager-lifecycle";
+import { OwnerHost } from "./manager-owner";
 import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
-import { heldByFreeze, type LaneReservationMessage, postLaneReservation, showLaneResult } from "./manager-result";
-import { detachSummary, discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
+import { PublishHost } from "./manager-publish";
+import { type LaneReserveInput, type LaneStartInput, ReservationHost } from "./manager-reservations";
+import { heldByFreeze, showLaneResult } from "./manager-result";
+import { discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
 import {
 	archiveForumPost,
 	editCard,
 	ownerOf,
-	ownerOfThread,
 	postCard,
 	postInThread,
-	postInThreadWith,
 	retireStaleCards,
 	threadLink,
 } from "./manager-thread-io";
@@ -141,51 +113,23 @@ import type {
 } from "./manager-types";
 import { closeIfLandedOutside, isUnlanded, markPushedOutside, type OutsideLandingCtx } from "./outside-landing";
 import { ownerOriginBlock } from "./owner-origin";
-import { type LaneProgressOptions, ownerQuestionOf, tickOwnerSilence } from "./owner-silence";
-import {
-	defaultPrTools,
-	type ExternalPrInput,
-	firstLineOf,
-	planPr,
-	publishPr,
-	readPrBody,
-	resolveExternalPr,
-	resolvePushTarget,
-} from "./pr";
+import { type LaneProgressOptions, tickOwnerSilence } from "./owner-silence";
+import { defaultPrTools, resolveExternalPr } from "./pr";
 import { PR_LAND_POLL_MS } from "./pr-land-steps";
-import { verifyProgressEvidence } from "./progress-evidence";
-import { nextGuardOnResume, resetRunMeta } from "./proof-card-guard";
-import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
-import { claimRecoveryLane } from "./recovery-match";
+import { resetRunMeta } from "./proof-card-guard";
+import { cleanQaWorktrees, createGateSlot, type GateSlot } from "./qa";
 import { supersedeLaneReservations } from "./reservation-supersede";
-import {
-	blockerMessage,
-	blockerSignature,
-	buildReservationReadyMessage,
-	expiredNotice,
-	judgeAfter,
-	RESERVATION_AFTER_MAX,
-	RESERVATION_TTL_MS,
-} from "./reservations";
-import { formatConfidence, reviewLane } from "./review";
-import { currentRuntime, primeGateChanges } from "./runtime";
-import { openLanesOfRepo, type RepoMatcher, sameRepo } from "./same-repo";
+import { primeGateChanges } from "./runtime";
+import { openLanesOfRepo, type RepoMatcher } from "./same-repo";
 import { appendFollowups, checkLaneScope, parseLaneLeftovers } from "./scope";
 import { sendToLane } from "./send-fence";
 import { parseStartArgs } from "./start-args";
-import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, isCoreSteerId, OWNER_ACCEPTED, OWNER_PAUSE_HELD } from "./status";
+import { OWNER_ACCEPTED } from "./status";
 import { syncLane } from "./sync";
 import { tickLanes } from "./tick-lanes";
-import {
-	buildLanePrompt,
-	buildLaneTodos,
-	buildNotDonePrompt,
-	buildRebasePrompt,
-	classifyClosedLaneMessage,
-} from "./trigger";
+import { buildLanePrompt, buildNotDonePrompt, buildRebasePrompt } from "./trigger";
 import { findReusableOpenLane, normalizeLaneTitle } from "./trigger-format";
 import { type ClaimEvidence, defaultGit, type VerifyResult, verifyClaim } from "./verify";
-import { advertisedWorkflow, isUlwWorkflow } from "./workflow";
 import { DEFAULT_LANE_RISK, laneBranchOf, laneIdsOnBranches, nextLaneId, resolveLaneRepo } from "./worktree";
 
 /** A landing deferred because the lane's turn is running (the tick retries it). */
@@ -207,8 +151,6 @@ export class LaneManager {
 	readonly #attaching = new Set<string>();
 	/** Lane names a start picked before its row exists (the status message is posted in between). */
 	readonly #reservedNames = new Set<string>();
-	/** Reservations whose ▶ is inside `start` in this process: a `started` row without a lane is not an orphan yet. */
-	readonly #startingReservations = new Set<number>();
 	/** Keys (parentOrigin, title, cwd) of the starts in flight: a second start of the same key is refused. */
 	readonly #startingKeys = new Set<string>();
 	/** Conversation threads (`<channel>:<threadId>`) a start in flight is borrowing: a second start opens a sibling. */
@@ -251,8 +193,14 @@ export class LaneManager {
 	/** Reads the published external PRs (pr-watch) and the PRs of `land: "pr"` lanes: both run in the background. */
 	readonly #prWatch: PrWatchRunner;
 	readonly #prLand: PrLandHost;
+	readonly #publisher: PublishHost;
+	readonly #lifecycle: LifecycleHost;
+	readonly #owner: OwnerHost;
+	readonly #gate: GateHost;
+	readonly #checks: ChecksHost;
 	/** The outside-landing checks' view of this manager (probes, landed patch, cleanup). */
 	readonly #outside: OutsideLandingCtx;
+	readonly #reservations: ReservationHost;
 
 	constructor(deps: LaneManagerDeps) {
 		this.#deps = deps;
@@ -278,6 +226,64 @@ export class LaneManager {
 			post: (lane, text) => postInThread(this.#deps, lane, text),
 			send: (name, kind, text) => this.#send(name, kind, text),
 		});
+		this.#publisher = new PublishHost({
+			deps,
+			ops,
+			landing: this.#landing,
+			publishing: this.#publishing,
+			prWatch: this.#prWatch,
+			patchPr: (name, patch, entry) => this.#patchPr(name, patch, entry),
+			redrawCard: (lane) => this.#redrawCard(lane),
+			sync: (row, reason) => this.#sync(row, reason),
+			spawn: (lane, work) => this.#spawn(lane, work),
+		});
+		this.#lifecycle = new LifecycleHost({
+			deps,
+			landing: this.#landing,
+			attaching: this.#attaching,
+			patchLand: (name, patch, entry) => this.#patchLand(name, patch, entry),
+			claimStamp: (lane) => this.#claimStamp(lane),
+			send: (name, kind, text) => this.#send(name, kind, text),
+			sync: (row, reason) => this.#sync(row, reason),
+			spawn: (lane, work) => this.#spawn(lane, work),
+			stopQa: (name) => this.#stopQa(name),
+			dropReviewFiles: (lane) => this.#dropReviewFiles(lane),
+		});
+		this.#owner = new OwnerHost({
+			deps,
+			reopenRefusal: (lane) => this.reopenRefusal(lane),
+			stopQa: (name) => this.#stopQa(name),
+			dropReviewFiles: (lane) => this.#dropReviewFiles(lane),
+			sync: (row, reason) => this.#sync(row, reason),
+			spawn: (lane, work) => this.#spawn(lane, work),
+			requireLane: (originKey) => this.#requireLane(originKey),
+			removeWorktree: (name, input) => this.#removeLaneWorktree(name, input),
+			pause: (name, by) => this.pause(name, by),
+		});
+		this.#gate = new GateHost({
+			deps,
+			ops,
+			reviewing: this.#reviewing,
+			qaRunning: this.#qaRunning,
+			checkAborts: this.#checkAborts,
+			stopped: () => this.#stopped,
+			reviewSlot: this.#reviewSlot,
+			qaSlot: this.#qaSlot,
+			spawn: (lane, work) => this.#spawn(lane, work),
+			announce: (name) => this.#announce(name),
+			dropReviewFiles: (lane) => this.#dropReviewFiles(lane),
+		});
+		this.#checks = new ChecksHost({
+			deps,
+			ops,
+			checkSlot: () => this.#checkSlot(),
+			checkAborts: this.#checkAborts,
+			stopped: () => this.#stopped,
+			claimSuperseded: (lane) => this.#claimSuperseded(lane),
+			heldByFreeze: (name, fromTick) => this.#heldByFreeze(name, fromTick),
+			notDone: (lane, reasons) => this.#notDone(lane, reasons),
+			close: (lane, sha, held) => this.#close(lane, sha, held),
+		});
 		this.#outside = {
 			deps,
 			landing: this.#landing,
@@ -290,6 +296,11 @@ export class LaneManager {
 			sync: (row, reason) => this.#sync(row, reason),
 			recordFollowups: (lane) => this.#recordFollowups(lane),
 		};
+		this.#reservations = new ReservationHost({
+			deps,
+			matcher: this.#matcher,
+			start: (input) => this.start(input),
+		});
 		// QA copies a stop or crash left behind go at start, in the QA slot so no QA starts before they are gone.
 		const qaDir = deps.qaWorktreesDir;
 		if (qaDir !== undefined)
@@ -405,35 +416,7 @@ export class LaneManager {
 	 * repository's own checkout is never touched, so several lanes can run on one repository. `acceptance` and `risk`
 	 * arrive as the tool received them and are validated here. Throws `LaneInputError` for a refusal (nothing created).
 	 */
-	async start(input: {
-		title: string;
-		cwd: string;
-		brief?: string | undefined;
-		channel: string;
-		acceptance?: unknown;
-		risk?: unknown;
-		/** Repository-relative globs the claim's changes must stay inside (`parseLaneScope`); absent: no check. */
-		scope?: unknown;
-		/** A `lanes.models` tier; absent: the bot's default model. */
-		model?: unknown;
-		/** One line on why that tier (masked, one line); blank or absent keeps the default wording. */
-		tierReason?: unknown;
-		/** The judge's confidence in the tier, 0..1; anything else is a refusal. */
-		tierConfidence?: unknown;
-		/** The conversation that started the lane (`meta.parentOrigin`, read by the request trace). */
-		parentOrigin?: string;
-		/** The lane's work goes out as a GitHub PR (`parseExternalPrInput`); absent: an ordinary lane. */
-		externalPr?: unknown;
-		/** The workflow the starter chose (`workflowChoice`); absent: no keyword line on the first prompt. */
-		workflow?: unknown;
-		/** The owner ordered forcing past a tight host: a refusal passes only on an owner-card confirmation (the load warning still shows). */
-		force?: boolean;
-		/** An open lane of the same conversation, title and path is returned (`reused`) instead of starting another. */
-		reuseOpen?: boolean;
-		/** `parentOrigin`'s own thread, borrowed instead of opening a sibling when free (`claimBorrowedThread`). */
-		borrowThread?: BorrowThreadRequest;
-		host?: unknown; // Work lanes are always local: a host other than blank or "local" is refused (`parseStartArgs`).
-	}): Promise<LaneRow & { startNote?: string; reused?: boolean }> {
+	async start(input: LaneStartInput): Promise<LaneRow & { startNote?: string; reused?: boolean }> {
 		const { store, channels, clock, log } = this.#deps;
 		const frozen = this.#deps.frozen?.();
 		if (frozen !== undefined) {
@@ -692,405 +675,69 @@ export class LaneManager {
 
 	/**
 	 * The owner wrote in the lane's thread. On a closed lane only `!reopen` reopens it (same recorded session, root 🔄
-	 * again); a question is answered by the lane session while the lane stays closed — an answer-only turn makes no
-	 * commit, so a reopened lane could never leave `working` again — and a control command (`!model`, `!new`…) is
-	 * neither. A pending claim is answered by the message, so it no longer auto-closes.
+	 * again); a question is answered by the lane session while the lane stays closed; a pending claim is answered by
+	 * the message (`OwnerHost`).
 	 */
 	onOwnerMessage(lane: LaneRow, text = ""): void {
-		const { store, clock } = this.#deps;
-		if (lane.meta.ownerQuestion !== undefined) store.patchLane(lane.name, undefined, { ownerQuestion: undefined });
-		const closedAs = lane.status === "closed" ? classifyClosedLaneMessage(text, lane.meta.land?.state) : undefined;
-		// `머지해`/`폐기해` are settled by the caller; a lane without its worktree cannot reopen: no change here.
-		if (closedAs === "land" || closedAs === "discard" || closedAs === "pr") return;
-		if (closedAs === "question") store.patchLane(lane.name, { event: "owner_question" }, {});
-		else if (closedAs === "reopen") {
-			if (this.reopenRefusal(lane) !== undefined) return;
-			const now = clock.now();
-			const reopened = store.transitionLane(
-				lane.name,
-				"working",
-				{ event: "reopened" },
-				{
-					...resetRunMeta(lane.meta, now),
-					integrityApproval: undefined,
-					baseSha: lane.meta.sha ?? lane.meta.baseSha,
-					land: undefined,
-					// Only a PR that exists is kept: the next close asks `PR 갱신` for the same PR.
-					pr: lane.meta.pr?.url === undefined ? undefined : { ...lane.meta.pr, state: "published", reason: undefined },
-					review: undefined,
-					qa: undefined,
-					scopeViolations: undefined,
-					scopeError: undefined,
-					leftovers: undefined,
-				},
-			);
-			this.#deps.log.info("lane_reopened", { lane: lane.name });
-			// A running QA stops; its receipt would not be written anyway (the lane has no claim commit now).
-			void this.#stopQa(lane.name);
-			this.#dropReviewFiles(reopened);
-			void this.#sync(reopened, "transition");
-			const cardTs = lane.meta.land?.cardTs;
-			if (cardTs !== undefined) {
-				this.#spawn(lane.name, () =>
-					editCard(this.#deps, reopened, cardTs, { kind: "rework", reason: "오너가 레인을 다시 열었습니다." }),
-				);
-			}
-		} else if (lane.status === "done-claimed")
-			store.transitionLane(lane.name, "working", { event: "owner_reply" }, { claim: undefined });
+		this.#owner.onOwnerMessage(lane, text);
 	}
 
 	/**
-	 * The owner stops this one lane (`멈춰` in the thread or the ⏸ button). The registry goes to `paused` first —
-	 * everything downstream (steers, verdicts, the mailbox's dispatch hold) reads the row, so a restart keeps it —
-	 * then the running turn is aborted. The answer is written only from state re-read after the stop: registry
-	 * `paused`, no turn, the driver settled; anything still off is named, and the owner asking again retries the stop.
+	 * The owner stops this one lane (`멈춰` in the thread or the ⏸ button): registry first, then the turn
+	 * (`LifecycleHost`; a closed lane only has its auto-merge held).
 	 */
 	async pause(
 		name: string,
 		by: "owner-message" | "button" | "integrity-unanswered",
 		detail: string = by,
 	): Promise<LaneRequestOutcome> {
-		const { store, clock, log } = this.#deps;
-		const lane = store.getLane(name);
-		if (lane === undefined) return { handled: false, text: `레인을 찾지 못했습니다: ${name}` };
-		// A closed lane has no turn to stop: only its auto-merge is held; `머지해` and the buttons keep working.
-		if (lane.status === "closed") {
-			const land = lane.meta.land;
-			if (land === undefined || (land.state !== "pending" && land.state !== "blocked"))
-				return { handled: false, text: "이 레인은 이미 완료(closed)되어 멈출 턴이 없습니다." };
-			if (this.#landing.has(name)) return { handled: false, text: "머지가 이미 진행 중이라 보류하지 못했습니다." };
-			// An auto-merge that already began and waits for the lane's turn is withdrawn with it: the card asks again.
-			const withdrawn = land.requestedBy === "auto";
-			if (land.autoLandHeld === undefined || withdrawn) {
-				const held = this.#patchLand(
-					name,
-					{ autoLandHeld: land.autoLandHeld ?? OWNER_PAUSE_HELD, ...(withdrawn ? { requestedBy: undefined } : {}) },
-					{ event: "auto_land_held", detail: OWNER_PAUSE_HELD },
-				);
-				const cardTs = held.meta.land?.cardTs;
-				if (withdrawn && cardTs !== undefined) {
-					await editCard(this.#deps, held, cardTs, {
-						kind: "ask",
-						ownerUserId: ownerOf(this.#deps, held),
-						skipped: [OWNER_PAUSE_HELD],
-					});
-				}
-			}
-			return {
-				handled: true,
-				text: "⏸ 레인이 이미 완료되어 멈출 턴이 없습니다. 자동 머지만 보류합니다 — `머지해`·`머지` 버튼은 계속 동작합니다.",
-			};
-		}
-		if (lane.status !== "paused") {
-			const paused = store.transitionLane(
-				name,
-				"paused",
-				{ event: by === "integrity-unanswered" ? "integrity_unanswered" : "paused", detail },
-				{ pausedFrom: lane.status, pausedAt: clock.now(), pausedBy: by },
-			);
-			log.info("lane_paused", { lane: name, from: lane.status, by });
-			await this.#sync(paused, "transition");
-		}
-		// An owner asking again retries the stop itself: a first abort may not have taken.
-		const check = await this.#deps.pauseTurn(lane.originKey);
-		const wrong: string[] = [];
-		if (store.getLane(name)?.status !== "paused") wrong.push("레인이 멈춘 상태가 아님");
-		if (check.busy) wrong.push("턴이 아직 있음");
-		if (!check.settled) wrong.push("omp가 아직 정리되지 않음");
-		if (wrong.length > 0) {
-			log.warn("lane_pause_unconfirmed", { lane: name, ...check, status: store.getLane(name)?.status });
-			return {
-				handled: true,
-				text: `⚠️ 멈추지 못했습니다: ${wrong.join(" · ")} — 레인은 멈춘 상태로 두었습니다. 다시 말하면 다시 멈춥니다.`,
-			};
-		}
-		return { handled: true, text: "⏸ 멈췄습니다 (확인: 레인 멈춤 · 턴 없음 · omp 정리됨)" };
+		return this.#lifecycle.pause(name, by, detail);
 	}
 
-	/** The owner gives the lane back (`계속`/▶), the only way out of `paused`: back to where it was (an unanswered integrity hold goes to `working` with the fix list), the answer from the re-read registry. */
+	/** The owner gives the lane back (`계속`/▶), the only way out of `paused` (see `LifecycleHost`). */
 	async resume(name: string, by: "owner-message" | "button" | "attach"): Promise<LaneRequestOutcome> {
-		const { store, log } = this.#deps;
-		const lane = store.getLane(name);
-		if (lane?.status !== "paused")
-			return { handled: false, text: `멈춘 레인이 아닙니다 (${lane?.status ?? "레인 없음"}).` };
-		// A terminal omp writes the session now: a child started beside it would tangle the file.
-		if (lane.meta.attach !== undefined) {
-			return {
-				handled: false,
-				text: `터미널 omp가 이 레인 세션을 쓰는 중입니다 (pid ${lane.meta.attach.pid}) — 터미널을 끝내면 돌아옵니다.`,
-			};
-		}
-		// A held owner message answers a pending claim as `onOwnerMessage` would: back to working, claim void.
-		const answered = store
-			.listInbound({ originKey: lane.originKey, state: "pending" })
-			.some((row) => !isCoreSteerId(row.platformMessageId));
-		const unanswered = lane.meta.pausedBy === "integrity-unanswered";
-		const back: LaneStatus =
-			lane.meta.pausedFrom === "done-claimed" && !answered && !unanswered ? "done-claimed" : "working";
-		const patch: Partial<LaneMeta> = {
-			pausedFrom: undefined,
-			pausedAt: undefined,
-			pausedBy: undefined,
-			sessionChoices: undefined,
-			guard: nextGuardOnResume(lane.meta),
-		};
-		// The time held by a pause is not the owner's silence: the question's window starts again at the resume.
-		const asked = lane.meta.ownerQuestion;
-		if (asked && asked.fallbackAt === undefined) patch.ownerQuestion = { ...asked, askedAt: this.#deps.clock.now() };
-		if (back === "done-claimed" && lane.meta.claim !== undefined) {
-			const claimedAt = this.#claimStamp(lane);
-			patch.claim = { ...lane.meta.claim, claimedAt };
-			patch.lastClaimedAt = claimedAt;
-		} else if (lane.meta.pausedFrom === "done-claimed") patch.claim = undefined;
-		const resumed = store.transitionLane(name, back, { event: "resumed", detail: by }, patch);
-		log.info("lane_resumed", { lane: name, to: back, by });
-		await this.#sync(resumed, "transition");
-		await this.#deps.resumePending(lane.originKey);
-		// The resume word follows the held messages (a freeze holds it). A terminal hand-back sends none (its turns are
-		// in the session), nor does a pending claim (a nudge would start a turn the verdict does not need).
-		const frozen = this.#deps.frozen?.() !== undefined;
-		let steerSent = true;
-		if (frozen && !unanswered) log.warn("lane_send_held_frozen", { lane: name });
-		else if (by !== "attach" && back !== "done-claimed")
-			steerSent = await this.#send(
-				name,
-				unanswered ? "not-done" : "resume",
-				unanswered
-					? buildNotDonePrompt(unansweredRemedies(lane))
-					: "[jabbu] 오너가 재개했습니다. 멈추기 전 작업을 이어 하세요.",
-			);
-		if (!steerSent) log.warn("lane_resume_send_failed", { lane: name });
-		if (store.getLane(name)?.status === "paused")
-			return { handled: true, text: "⚠️ 재개하지 못했습니다: 레인이 여전히 paused입니다." };
-		return {
-			handled: true,
-			text: `▶ 재개했습니다${frozen && unanswered ? " — 동결 중이라 고칠 점은 동결이 풀리면 워커에게 갑니다" : frozen ? " — 동결 중이라 재개 안내는 보내지 않았습니다. 동결이 풀린 뒤 이 스레드에 지시를 쓰세요" : steerSent ? "" : " — ⚠️ 재개 안내는 보내지 못했습니다. 이 스레드에 직접 지시하세요"}`,
-		};
+		return this.#lifecycle.resume(name, by);
 	}
 
-	/**
-	 * `jabbu-pocket lanes attach`: hands the lane's session to a terminal omp. The file is read first — the one the running
-	 * child has open, else the one the next child would resume — then the lane is held (`paused`, registry `attach`, so no
-	 * child starts and thread messages wait), its turn is aborted (`wait`: awaited instead) and the child stopped. The
-	 * caller resumes exactly that file; `detach` (or the orphan check of `tick`) gives the lane back.
-	 */
+	/** `jabbu-pocket lanes attach`: hands the lane's session to a terminal omp (`LifecycleHost`). */
 	async attach(name: string, request: { pid: number; wait: boolean; keepPaused: boolean }): Promise<LaneAttachOutcome> {
-		const { store, clock, log, session } = this.#deps;
-		const lane = store.getLane(name);
-		if (lane === undefined) return { ok: false, error: `no lane named ${name}` };
-		if (lane.status === "closed") return { ok: false, error: `lane ${name} is closed; nothing runs to hand over` };
-		if (lane.meta.attach !== undefined || this.#attaching.has(name))
-			return { ok: false, error: `lane ${name} is already attached (pid ${lane.meta.attach?.pid ?? "?"})` };
-		// Marked before the first await: a second attach arriving meanwhile is refused by the check above.
-		this.#attaching.add(name);
-		try {
-			const origin = store.getOrigin(lane.originKey);
-			const sessionFile =
-				(await session.openFile(lane.originKey)) ?? (origin === undefined ? undefined : sessionToResume(origin));
-			if (sessionFile === undefined) return { ok: false, error: `lane ${name} has no session file yet` };
-			const head = await headOf(this.#deps.changesGit ?? defaultGit, lane.cwd);
-			const now = clock.now();
-			const attach: LaneAttach = {
-				pid: request.pid,
-				at: now,
-				pidStartedAt: (this.#deps.attachStartedAt ?? processStartedAt)(request.pid),
-				sessionFile,
-				size: fileSize(sessionFile),
-				...(head === undefined ? {} : { head }),
-				wasPaused: lane.status === "paused",
-				keepPaused: request.keepPaused,
-			};
-			// Held before the child stops: a message arriving in between waits, and no child starts for a command.
-			const held =
-				lane.status === "paused"
-					? store.patchLane(
-							name,
-							{ event: "attached", detail: String(request.pid) },
-							{ attach, sessionChoices: undefined },
-						)
-					: store.transitionLane(
-							name,
-							"paused",
-							{ event: "attached", detail: String(request.pid) },
-							{ pausedFrom: lane.status, pausedAt: now, pausedBy: "attach", attach, sessionChoices: undefined },
-						);
-			if (request.wait) await session.whenTurnEnds(lane.originKey);
-			else await this.#deps.pauseTurn(lane.originKey);
-			await session.release(lane.originKey);
-			if (session.childRunning(lane.originKey)) {
-				log.warn("lane_attach_child_running", { lane: name });
-				return {
-					ok: false,
-					error: `lane ${name}'s omp child did not stop; the core takes the lane back within a minute`,
-				};
-			}
-			// What the stopped turn still wrote belongs to the lane, not to the terminal's summary.
-			store.patchLane(name, undefined, { attach: { ...attach, size: fileSize(sessionFile) } });
-			log.info("lane_attached", { lane: name, pid: request.pid, wait: request.wait, file: sessionFile });
-			await this.#sync(store.getLane(name) ?? held, "transition");
-			await postInThread(
-				this.#deps,
-				held,
-				"🖥 오너가 터미널 omp에서 이 레인을 넘겨받았습니다 — 이 스레드 메시지는 터미널을 끝낸 뒤 전달합니다.",
-			);
-			return { ok: true, sessionFile, cwd: lane.cwd, sessionDir: lane.sessionDir };
-		} finally {
-			this.#attaching.delete(name);
-		}
+		return this.#lifecycle.attach(name, request);
 	}
 
-	/**
-	 * The terminal omp ended (`by: "cli"`) or its `jabbu-pocket lanes attach` process is gone (`"orphan"`): the attached file is
-	 * pinned as the file the next child resumes — no new epoch, no child started here (the next message starts it
-	 * through the mailbox) — and the lane is resumed unless it was paused before, `--keep-paused` was given, or the
-	 * terminal left new session files (`newFiles`, listed by the CLI): then it stays paused and the owner picks the file.
-	 */
+	/** The terminal omp ended (or its attach process is gone): the lane is pinned to its file and resumed. */
 	async detach(
 		name: string,
 		request: { sessionFile: string; newFiles: readonly string[]; by: "cli" | "orphan" },
 	): Promise<LaneRequestOutcome> {
-		const { store, log } = this.#deps;
-		const lane = store.getLane(name);
-		const attach = lane?.meta.attach;
-		if (lane === undefined || attach === undefined) return { handled: false, text: `lane ${name} is not attached` };
-		if (this.#attaching.has(name)) return { handled: false, text: `lane ${name} is still being handed over` };
-		if (request.sessionFile !== attach.sessionFile) {
-			return {
-				handled: false,
-				text: `lane ${name} was handed over as ${attach.sessionFile}, not ${request.sessionFile}`,
-			};
-		}
-		store.pinSessionFile(lane.originKey, attach.sessionFile);
-		const newFiles = request.newFiles.filter((file) => file !== attach.sessionFile);
-		const stay = newFiles.length > 0 || attach.keepPaused || attach.wasPaused;
-		const choices =
-			newFiles.length > 0
-				? { files: [attach.sessionFile, ...newFiles], resume: !attach.keepPaused && !attach.wasPaused }
-				: undefined;
-		const back = store.patchLane(
-			name,
-			{ event: "detached", detail: request.by },
-			{ attach: undefined, ...(choices === undefined ? {} : { sessionChoices: choices }) },
-		);
-		log.info("lane_detached", { lane: name, by: request.by, newFiles: newFiles.length, stay });
-		const delta = sessionDelta(attach.sessionFile, attach.size);
-		const changed = await changedFilesSince(this.#deps.changesGit ?? defaultGit, lane.cwd, attach.head);
-		let cost: { usd: number; calls: number } | undefined;
-		try {
-			const totals = await laneCost(lane);
-			cost = { usd: totals.costTotal, calls: totals.calls };
-		} catch (error) {
-			log.warn("lane_cost_failed", { lane: name, error: String(error) });
-		}
-		const summary = detachSummary(delta.turns, changed, delta.costUsd, request.by === "orphan", cost);
-		if (choices !== undefined) {
-			await this.#sync(back, "transition");
-			const buttons = choices.files.map((_file, index) => ({
-				actionId: laneSessionActionId(name, index),
-				label: index === 0 ? "원래 파일" : `새 파일 ${index}`,
-				value: name,
-			}));
-			const list = choices.files
-				.map((file, index) => `${index === 0 ? "원래" : `새 ${index}`}: \`${file}\``)
-				.join("\n");
-			await postInThreadWith(this.#deps, back, {
-				text: `${summary}\n터미널에서 새 세션 파일이 생겼습니다. 레인은 멈춘 채 원래 파일에 고정했습니다 — 이어 쓸 파일을 고르세요.\n${list}`,
-				buttons,
-			});
-			return { handled: true, text: summary };
-		}
-		if (stay) {
-			await this.#sync(back, "transition");
-			await postInThread(
-				this.#deps,
-				back,
-				`${summary}\n레인은 멈춘 채로 두었습니다 — \`계속\`이나 ▶ 재개로 다시 맡깁니다.`,
-			);
-			return { handled: true, text: summary };
-		}
-		const resumed = await this.resume(name, "attach");
-		await postInThread(this.#deps, back, `${summary}\n${resumed.text} — 다음 메시지부터 같은 세션 파일을 이어 씁니다.`);
-		return { handled: true, text: summary };
+		return this.#lifecycle.detach(name, request);
 	}
 
 	/** The owner picked the session file a lane continues after a terminal hand-back that left new files. */
 	async pickSession(name: string, index: number): Promise<LaneRequestOutcome> {
-		const { store, log } = this.#deps;
-		const lane = store.getLane(name);
-		const choices = lane?.meta.sessionChoices;
-		const file = choices?.files[index];
-		if (lane === undefined || choices === undefined || file === undefined)
-			return { handled: false, text: "고를 세션 파일이 없습니다 (이미 골랐거나 재개됨)." };
-		store.pinSessionFile(lane.originKey, file);
-		store.patchLane(name, { event: "session_picked", detail: file }, { sessionChoices: undefined });
-		log.info("lane_session_picked", { lane: name, file });
-		if (!choices.resume)
-			return { handled: true, text: `이어 쓸 파일을 \`${file}\`로 정했습니다 — 레인은 멈춘 채입니다.` };
-		const resumed = await this.resume(name, "attach");
-		return { handled: true, text: `이어 쓸 파일을 \`${file}\`로 정했습니다. ${resumed.text}` };
+		return this.#lifecycle.pickSession(name, index);
 	}
 
-	/**
-	 * The mailbox reports a held lane's driver working on its own (a queued message omp started without a turn).
-	 * The thread is warned once per pause (`pausedAt` is the key, so a restart stays quiet too) and the stop is
-	 * retried once more.
-	 */
+	/** The mailbox reports a held lane's driver working on its own (`OwnerHost`). */
 	onHeldWork(originKey: string): void {
-		const { store, clock, log } = this.#deps;
-		const lane = store.getLaneByOrigin(originKey);
-		if (lane?.status !== "paused") return;
-		const warned = store.getCursor(`lane_paused_work:${lane.name}:${lane.meta.pausedAt ?? 0}`) !== undefined;
-		if (!warned) store.setCursor(`lane_paused_work:${lane.name}:${lane.meta.pausedAt ?? 0}`, String(clock.now()));
-		log.warn("lane_paused_working", { lane: lane.name, warned });
-		this.#spawn(lane.name, async () => {
-			if (!warned) await postInThread(this.#deps, lane, "⚠️ 멈춘 레인이 다시 작업을 시작했습니다 — 다시 멈췄습니다");
-			await this.pause(lane.name, "owner-message");
-		});
+		this.#owner.onHeldWork(originKey);
 	}
 
 	/** The task list a fresh session of the lane starts with (its acceptance criteria, then the wrap-up). */
 	initialTodos(originKey: string): TodoPhase[] | undefined {
-		const lane = this.#deps.store.getLaneByOrigin(originKey);
-		return lane === undefined ? undefined : buildLaneTodos(lane.meta.acceptance ?? []);
+		return this.#owner.initialTodos(originKey);
 	}
 
-	/**
-	 * Why a lane's first prompt must not be sent: the model its tier chose (the origin's setting) is not in omp's model
-	 * list or the list could not be read, or the ULW workflow its head chose is not loaded in this omp (or the
-	 * command list could not be read). `undefined` = send it. A chosen `jevify` (omp's own notice) is not checked.
-	 * Later turns and conversation sessions keep the old behavior: a model omp lacks is logged and the default runs.
-	 */
+	/** Why a lane's first prompt must not be sent (`OwnerHost`). */
 	async launchRefusal(
 		originKey: string,
 		driver: Pick<OmpSessionDriver, "availableCommands" | "availableModels">,
 	): Promise<string | undefined> {
-		const model = this.#deps.store.getOrigin(originKey)?.model;
-		if (model !== null && model !== undefined) {
-			try {
-				if (!(await driver.availableModels()).includes(model))
-					return `레인 모델 \`${model}\`이 레인 omp의 모델 목록에 없습니다`;
-			} catch (error) {
-				return `레인 모델 \`${model}\`을 확인하지 못했습니다: ${cutCodePointSafe(oneLine(String(error)), 200)}`;
-			}
-		}
-		const workflow = this.#deps.store.getLaneByOrigin(originKey)?.meta.workflow;
-		if (workflow === undefined || !isUlwWorkflow(workflow.name)) return undefined;
-		try {
-			if (advertisedWorkflow(await driver.availableCommands(), workflow.name)) return undefined;
-		} catch (error) {
-			return `워크플로 \`${workflow.name}\` 명령을 확인하지 못했습니다: ${cutCodePointSafe(oneLine(String(error)), 200)}`;
-		}
-		return `워크플로 \`${workflow.name}\` 명령이 레인 omp에 로드되어 있지 않습니다`;
+		return this.#owner.launchRefusal(originKey, driver);
 	}
 
 	/** A refused launch closes the lane as failed; the body lives in `manager-fail-launch.ts` (line ratchet). */
 	async failLaunch(originKey: string, reason: string): Promise<void> {
-		return failLaneLaunch(
-			this.#deps,
-			{ removeWorktree: this.#removeLaneWorktree, sync: (lane, why) => this.#sync(lane, why) },
-			originKey,
-			reason,
-		);
+		return this.#owner.failLaunch(originKey, reason);
 	}
 
 	/**
@@ -1101,36 +748,9 @@ export class LaneManager {
 	 */
 	#removeLaneWorktree = (name: string, input: LaneTree) => removeLaneWorktreeOf(this.#deps, this.#ops, name, input);
 
-	/**
-	 * Milestone report from the lane (`jabbu_lane_progress`): recorded and shown in the status message at once. It
-	 * needs evidence: a regular file inside the lane's worktree or a tool call the lane session finished, whose sha256
-	 * the core records with the milestone. A
-	 * report that asks the owner to decide (`needsOwner`) is a question, not a claim, and is taken without evidence
-	 * (a valid file is still recorded). Without usable evidence nothing is recorded.
-	 */
+	/** Milestone report from the lane (`jabbu_lane_progress`): recorded and shown at once (`OwnerHost`). */
 	async progress(originKey: string, text: string, options: LaneProgressOptions = {}): Promise<string> {
-		const lane = this.#requireLane(originKey);
-		if (lane.status === "closed") return `lane ${lane.name} ${CLOSED_LANE_REPLY}`;
-		if (lane.status === "paused") return `lane ${lane.name} ${PAUSED_LANE_REPLY}`;
-		const milestone = cutCodePointSafe(redact(text.replace(/\s+/g, " ").trim()), MAX_MILESTONE_CHARS);
-		if (milestone === "") throw new Error("text is required");
-		const origin = this.#deps.store.getOrigin(lane.originKey);
-		const sessionFile =
-			(await this.#deps.session.openFile(lane.originKey)) ??
-			(origin === undefined ? undefined : sessionToResume(origin));
-		const evidence = await verifyProgressEvidence(lane.meta.worktree ?? lane.cwd, options.evidence, sessionFile);
-		if (!evidence.ok && options.needsOwner !== true) return `progress not recorded: ${evidence.reason}`;
-		const recorded = evidence.ok
-			? [...(lane.meta.evidence ?? []), evidence.value].slice(-MAX_LANE_EVIDENCE)
-			: lane.meta.evidence;
-		const ownerQuestion = ownerQuestionOf(options, this.#deps.clock.now());
-		const patched = this.#deps.store.patchLane(
-			lane.name,
-			{ event: options.needsOwner === true ? "needs_owner" : "progress", detail: milestone },
-			{ milestone, milestoneEvidence: evidence.ok ? evidence.value : undefined, evidence: recorded, ownerQuestion },
-		);
-		await this.#sync(patched, "milestone");
-		return "progress recorded";
+		return this.#owner.progress(originKey, text, options);
 	}
 
 	/** The lane says it is done. The core decides with git, not with the lane's word. */
@@ -1256,183 +876,14 @@ export class LaneManager {
 		return this.#heldByFreeze(lane.name, fromTick) ?? this.#notDone(lane, refusalRemedies(refusals));
 	}
 
-	/**
-	 * The last gate before `closed`: the `[check: …]` signals of the lane's acceptance run in its worktree, one at a
-	 * time — and one lane's checks at a time across all lanes (the check slot) — at the claimed commit only (HEAD must
-	 * be it, the tree clean). A failed check is not-done; a run that
-	 * cannot finish leaves the claim pending for the tick after the grace. The results are recorded per HEAD, so the
-	 * same commit is never checked twice — except a timed-out (inconclusive) one, which `#inconclusive` handles: run
-	 * again once after the grace, then the owner decides. Lanes without a worktree (older rows) or without checks close
-	 * on git alone.
-	 */
+	/** The last gate before `closed`: the lane's `[check: …]` signals in its worktree (`ChecksHost`). */
 	async #closeIfChecksPass(
 		lane: LaneRow,
 		sha: string,
 		fromTick: boolean,
 		integrityApproved: boolean,
 	): Promise<SettleOutcome> {
-		const { store, log, clock } = this.#deps;
-		const held = integrityApproved ? INTEGRITY_APPROVED : undefined;
-		const worktree = lane.meta.worktree;
-		const requests = worktree === undefined ? [] : taskChecksOf(lane.meta.acceptance ?? []);
-		if (worktree === undefined || requests.length === 0) return this.#close(lane, sha, held);
-		const reasons: string[] = [];
-		let inconclusive: TaskCheck[] = [];
-		let tries: LaneChecksInconclusive | undefined;
-		let capped = false;
-		const abort = new AbortController();
-		const notClaimedHead = (head: string) =>
-			`HEAD가 클레임 커밋이 아님: worktree HEAD ${head}, 클레임 ${sha} — 클레임 커밋을 HEAD로 두고 다시 주장하세요`;
-		try {
-			const head = await this.#ops.headOf(worktree);
-			if (head.sha !== sha) reasons.push(notClaimedHead(head.sha));
-			else if (!head.clean)
-				reasons.push("미커밋 변경이 있어 check를 돌리지 않았습니다 — 모두 커밋한 뒤 다시 주장하세요");
-			else {
-				const known = new Map<string, SignalCheck>();
-				const recorded = lane.meta.checks;
-				const prior = recorded?.inconclusive;
-				// The HEAD whose timed-out checks had their last run: they are not run there again.
-				const cappedAt = prior !== undefined && prior.runs >= INCONCLUSIVE_RUNS_MAX ? prior.head : undefined;
-				// One check run at a time across lanes; git, the integrity read and approval cards stay outside the slot.
-				const free = await this.#checkSlot();
-				let run: TaskChecksRun;
-				try {
-					// The wait may have outlived the claim, a freeze may have begun, or the core may be stopping.
-					const skip = this.#stopped
-						? { text: STOPPED_REPLY }
-						: (this.#claimSuperseded(lane) ?? this.#heldByFreeze(lane.name, fromTick));
-					if (skip !== undefined) return skip;
-					this.#checkAborts.add(abort);
-					run = await runWorktreeChecks(
-						this.#ops,
-						worktree,
-						(at) => {
-							if (recorded?.head === at) {
-								for (const r of recorded.results) {
-									if (r.inconclusive && cappedAt !== at) continue;
-									known.set(r.signal, {
-										signal: r.signal,
-										ok: r.ok,
-										detail: r.detail,
-										...(r.inconclusive ? { inconclusive: true as const } : {}),
-									});
-								}
-							}
-							return known;
-						},
-						requests,
-						abort.signal,
-					);
-				} finally {
-					this.#checkAborts.delete(abort);
-					free();
-				}
-				if (abort.signal.aborted) return { text: STOPPED_REPLY };
-				if ("deferred" in run) reasons.push(run.deferred);
-				else {
-					const failed = run.results.filter((result) => !result.ok && !result.inconclusive);
-					inconclusive = run.results.filter((result) => result.inconclusive === true);
-					capped = cappedAt === run.head;
-					if (inconclusive.length > 0)
-						tries =
-							capped && prior !== undefined
-								? prior
-								: { head: run.head, runs: (prior?.head === run.head ? prior.runs : 0) + 1, lastAt: clock.now() };
-					store.patchLane(
-						lane.name,
-						{
-							event: "checks",
-							detail: `${run.results.length - failed.length - inconclusive.length}/${run.results.length} 통과${inconclusive.length > 0 ? ` · ${inconclusive.length} 확인 불가` : ""}`,
-							sha: run.head,
-						},
-						{
-							checks: {
-								head: run.head,
-								results: run.results,
-								...(tries === undefined ? {} : { inconclusive: tries }),
-								runtime: { ...currentRuntime(), head: run.head },
-							},
-						},
-					);
-					// A commit that landed between the two HEAD reads was checked instead of the claim: the claim is unproven.
-					if (run.head !== sha) reasons.push(notClaimedHead(run.head));
-					for (const check of failed)
-						reasons.push(`check ${check.id} 실패: ${cutCodePointSafe(check.detail, CHECK_DETAIL_MAX)}`);
-				}
-			}
-		} catch (error) {
-			// A check killed by `stop()` is no failure: nothing is recorded.
-			if (abort.signal.aborted) return { text: STOPPED_REPLY };
-			log.warn("lane_checks_unavailable", { lane: lane.name, error: String(error) });
-			store.patchLane(lane.name, { event: "checks_unavailable", detail: String(error) }, {});
-			return { text: DEFERRED_REPLY };
-		}
-		// An owner answer (back to working) or a new claim while the checks ran voids this claim.
-		const superseded = this.#claimSuperseded(lane);
-		if (superseded !== undefined) return superseded;
-		if (reasons.length > 0) return this.#heldByFreeze(lane.name, fromTick) ?? (await this.#notDone(lane, reasons));
-		if (tries !== undefined) return this.#inconclusive(lane, sha, inconclusive, tries.runs, capped, fromTick, held);
-		return this.#close(lane, sha, held);
-	}
-
-	/**
-	 * Only timed-out checks stand between the claim and `closed` (no violation): nothing is steered into the lane, which
-	 * has nothing to fix. After the first such judgement at a HEAD the claim stays `done-claimed` and the tick runs the
-	 * timed-out checks again after `CLAIM_GRACE_MS`; after the second the owner decides once with an approve button
-	 * (as for an integrity refusal) — approved closes the lane, held from auto-merge; denied, timed out, or no approval
-	 * surface is not-done. A HEAD whose card was already asked (`capped`) is not-done without asking again.
-	 */
-	async #inconclusive(
-		lane: LaneRow,
-		sha: string,
-		checks: TaskCheck[],
-		runs: number,
-		capped: boolean,
-		fromTick: boolean,
-		held: string | undefined,
-	): Promise<SettleOutcome> {
-		const { log } = this.#deps;
-		const budgetCut = checks.some((check) => check.detail === JOB_TIMEOUT_DETAIL);
-		const limit = budgetCut ? `작업 제한 ${CHECK_JOB_TIMEOUT_MS / 1000}초` : `${CHECK_TIMEOUT_MS / 1000}초 초과`;
-		const refused = () =>
-			this.#heldByFreeze(lane.name, fromTick) ??
-			this.#notDone(
-				lane,
-				checks.map(
-					(check) =>
-						`check ${check.id} ${limit} ${INCONCLUSIVE_RUNS_MAX}회 — 오너가 닫지 않음. 검사를 빠르게 할 수 있으면 고쳐 새 커밋으로 다시 주장`,
-				),
-			);
-		if (capped) return refused();
-		const ids = checks.map((check) => check.id).join(", ");
-		if (runs < INCONCLUSIVE_RUNS_MAX) {
-			log.info("lane_checks_inconclusive", { lane: lane.name, sha, runs, checks: ids });
-			return {
-				text: `재실행 검사 확인 불가(${limit}): ${ids} — 위반은 없습니다. 코어가 ${CLAIM_GRACE_MS / 60_000}분 뒤 이 검사만 다시 돌립니다(같은 커밋에서 최대 ${INCONCLUSIVE_RUNS_MAX}회).`,
-			};
-		}
-		let verdict: ApprovalOutcome | "unasked" = "timeout";
-		try {
-			verdict = await askLaneCard(
-				this.#deps,
-				lane,
-				`레인 ${lane.name} 재실행 검사 확인 불가(${limit} ${INCONCLUSIVE_RUNS_MAX}회) — 승인하면 이 검사 없이 닫습니다.\n${checks
-					.map((check) => `- check ${check.id}: ${check.signal}`)
-					.join("\n")}`,
-			);
-		} catch (error) {
-			log.warn("lane_inconclusive_approval_failed", { lane: lane.name, error: String(error) });
-		}
-		// The owner may have answered (back to working) or the lane claimed again while the card waited.
-		const superseded = this.#claimSuperseded(lane);
-		if (superseded !== undefined) return superseded;
-		if (verdict === "approved") {
-			log.warn("lane_inconclusive_approved", { lane: lane.name, sha, checks: ids });
-			return this.#close(lane, sha, held ?? INCONCLUSIVE_APPROVED);
-		}
-		log.info("lane_inconclusive_refused", { lane: lane.name, verdict, checks: ids });
-		return refused();
+		return this.#checks.closeIfChecksPass(lane, sha, fromTick, integrityApproved);
 	}
 
 	/**
@@ -1632,171 +1083,19 @@ export class LaneManager {
 		return store.patchLane(lane.name, undefined, { changes });
 	}
 
-	/**
-	 * Runs the independent review of the closed lane's claim commit (one review at a time across lanes) and records
-	 * its receipt, then announces the lane again with it. A review killed by `stop()` records nothing (the tick after
-	 * the restart reviews again); one whose lane moved on meanwhile (reopened) is not recorded either.
-	 */
+	/** Runs the independent review of the closed lane's claim commit (`GateHost`). */
 	async #review(name: string, review: { model: string; timeoutMs: number }, staleReason?: string): Promise<void> {
-		const { store, log, clock } = this.#deps;
-		const abort = new AbortController();
-		let recorded = false;
-		try {
-			let receipt: LaneReview;
-			const free = await this.#reviewSlot();
-			try {
-				const lane = store.getLane(name);
-				if (this.#stopped || lane?.status !== "closed" || lane.meta.sha === undefined) return;
-				this.#checkAborts.add(abort);
-				const reviewer = this.#deps.reviewer;
-				log.info("lane_review_started", { lane: name, sha: lane.meta.sha, model: review.model });
-				receipt =
-					reviewer === undefined
-						? noReviewerReceipt(lane.meta.sha, review.model, clock.now())
-						: await reviewLane(
-								{ lane, model: review.model, timeoutMs: review.timeoutMs, signal: abort.signal },
-								{
-									...reviewer,
-									headOf: (worktree) => this.#ops.headOf(worktree),
-									now: () => clock.now(),
-									log,
-								},
-							);
-			} finally {
-				this.#checkAborts.delete(abort);
-				free();
-			}
-			if (abort.signal.aborted) {
-				log.info("lane_review_stopped", { lane: name });
-				return;
-			}
-			const current = store.getLane(name);
-			if (current?.meta.sha !== receipt.sha) {
-				log.info("lane_review_stale", { lane: name, sha: receipt.sha });
-				if (current !== undefined) this.#dropReviewFiles(current);
-				return;
-			}
-			const label = receipt.verdict === "inconclusive" ? "확인 불가" : receipt.verdict;
-			const row = store.patchLane(
-				name,
-				{
-					event: "review",
-					detail: `${receipt.confidence === undefined ? label : `${label} ${formatConfidence(receipt.confidence)}`} · ${receipt.model}${staleReason === undefined ? "" : ` · 재검사(${staleReason})`}`,
-					sha: receipt.sha,
-				},
-				{ review: { ...receipt, attempts: current?.meta.review?.sha === receipt.sha ? 2 : 1 } },
-			);
-			log.info("lane_reviewed", {
-				lane: name,
-				sha: receipt.sha,
-				verdict: receipt.verdict,
-				reason: receipt.reason ?? "",
-				...(receipt.confidence === undefined ? {} : { confidence: receipt.confidence }),
-			});
-			// The owner merged or discarded it while the review ran: that landing's cleanup may have come first.
-			const state = row.meta.land?.state;
-			if (state !== "pending" && state !== "blocked") this.#dropReviewFiles(row);
-			recorded = true;
-		} finally {
-			this.#reviewing.delete(name);
-		}
-		if (recorded) await this.#announce(name);
+		return this.#gate.review(name, review, staleReason);
 	}
 
 	/** Starts the run QA in the background, registered before any await (a landing or discard finds it at once). */
 	#startQa(name: string, qa: LaneQaPolicy, staleReason?: string): void {
-		const abort = new AbortController();
-		const ended = Promise.withResolvers<void>();
-		this.#qaRunning.set(name, { abort, ended: ended.promise });
-		this.#spawn(name, () => this.#qa(name, qa, abort, ended.resolve, staleReason));
-	}
-
-	/**
-	 * Runs the QA of the closed lane's claim commit (in the QA slot: one QA at a time while reviews keep their own
-	 * wider one) and records its receipt, then announces the lane again with it. An aborted QA (a landing, a discard,
-	 * `!reopen`, `stop()`) records nothing, and neither does one whose lane was landed or moved to another commit
-	 * meanwhile: the lane is read again right before the write.
-	 */
-	async #qa(
-		name: string,
-		qa: LaneQaPolicy,
-		abort: AbortController,
-		end: () => void,
-		staleReason?: string,
-	): Promise<void> {
-		const { store, log, clock } = this.#deps;
-		let recorded = false;
-		try {
-			let receipt: LaneQa;
-			const slot = this.#qaSlot();
-			const free = await untilAborted(slot, abort.signal);
-			if (free === undefined) {
-				// Aborted while waiting: the place in the queue is taken already, so it is given back when it comes.
-				void slot.then((late) => late());
-				log.info("lane_qa_stopped", { lane: name });
-				return;
-			}
-			try {
-				const lane = store.getLane(name);
-				if (this.#stopped || abort.signal.aborted || lane?.status !== "closed" || lane.meta.sha === undefined) return;
-				this.#checkAborts.add(abort);
-				const reviewer = this.#deps.reviewer;
-				log.info("lane_qa_started", { lane: name, sha: lane.meta.sha, model: qa.model });
-				receipt =
-					reviewer === undefined || this.#deps.qaWorktreesDir === undefined
-						? noQaReceipt(lane.meta.sha, qa.model, clock.now())
-						: await runLaneQa(
-								{ lane, policy: qa, signal: abort.signal },
-								qaDepsOf(reviewer, this.#deps.qaWorktreesDir, () => clock.now(), log),
-							);
-			} finally {
-				this.#checkAborts.delete(abort);
-				free();
-			}
-			if (abort.signal.aborted) {
-				log.info("lane_qa_stopped", { lane: name });
-				return;
-			}
-			const current = store.getLane(name);
-			const land = current?.meta.land;
-			if (
-				current?.status !== "closed" ||
-				current.meta.sha !== receipt.sha ||
-				(land?.state !== "pending" && land?.state !== "blocked") ||
-				land.requestedBy !== undefined
-			) {
-				log.info("lane_qa_stale", { lane: name, sha: receipt.sha });
-				return;
-			}
-			const label = receipt.verdict === "inconclusive" ? `확인 불가(${receipt.reason ?? "?"})` : receipt.verdict;
-			const redone = staleReason === undefined ? "" : ` · 재검사(${staleReason})`;
-			store.patchLane(
-				name,
-				{ event: "qa", detail: `${label} · ${receipt.model}${redone}`, sha: receipt.sha },
-				{ qa: receipt },
-			);
-			log.info("lane_qa_recorded", {
-				lane: name,
-				sha: receipt.sha,
-				verdict: receipt.verdict,
-				reason: receipt.reason ?? "",
-			});
-			recorded = true;
-		} finally {
-			// Before the announce: a landing that announce starts must not wait for this QA.
-			this.#qaRunning.delete(name);
-			end();
-		}
-		if (recorded) await this.#announce(name);
+		this.#gate.startQa(name, qa, staleReason);
 	}
 
 	/** Aborts the lane's running QA and waits until its run ended (its copy removed); at once when none runs. */
 	async #stopQa(name: string): Promise<void> {
-		const running = this.#qaRunning.get(name);
-		if (running === undefined) return;
-		running.abort.abort();
-		this.#deps.log.info("lane_qa_aborted", { lane: name });
-		await running.ended;
+		return this.#gate.stopQa(name);
 	}
 
 	/**
@@ -2279,279 +1578,24 @@ export class LaneManager {
 			await editCard(this.#deps, lane, cardTs, { kind: "ask", ownerUserId: ownerOf(this.#deps, lane) });
 	}
 
-	/** Why an external PR lane takes no `PR 게시`/`보류` now; `undefined` = it does. */
-	#publishRefusal(lane: LaneRow | undefined): string | undefined {
-		const land = lane?.meta.land;
-		if (lane === undefined) return "레인을 찾을 수 없습니다.";
-		if (lane.meta.externalPr === undefined) return "외부 PR 레인이 아닙니다 — `!pr`로 먼저 붙이세요.";
-		if (lane.status !== "closed" || land === undefined || (land.state !== "pending" && land.state !== "blocked"))
-			return `PR을 게시할 상태가 아닙니다 (${land?.state ?? lane.status}).`;
-		if (lane.meta.pr?.state === "asking" || this.#publishing.has(lane.name))
-			return "이미 PR 게시 승인을 기다리고 있습니다.";
-		if (this.#landing.has(lane.name)) return "다른 처리가 진행 중입니다. 끝난 뒤 다시 시도하세요.";
-		if (land.requestedBy !== undefined) return "머지가 예약돼 있어 PR을 게시할 수 없습니다.";
-		return undefined;
-	}
-
-	/** `!pr` (설계 1): marks a closed lane's work as a GitHub PR — `repo` given, read from the PR, or from `origin` — */
-	/** and redraws its card. `prNumber` names the open PR the publish continues (`!pr <PR 주소|번호>`). */
+	/** `!pr` (설계 1): marks a closed lane's work as a GitHub PR and redraws its card (`PublishHost`). */
 	async attachExternalPr(name: string, given: { repo?: string; prNumber?: number }): Promise<LaneRequestOutcome> {
-		const lane = this.#deps.store.getLane(name);
-		const land = lane?.meta.land;
-		if (lane?.status !== "closed" || land === undefined || (land.state !== "pending" && land.state !== "blocked")) {
-			return {
-				handled: false,
-				text: `외부 PR로 돌릴 상태가 아닙니다 (${land?.state ?? lane?.status ?? "레인 없음"}).`,
-			};
-		}
-		const { repo, baseBranch, laneId } = lane.meta;
-		if (repo === undefined || baseBranch === undefined || laneId === undefined)
-			return { handled: false, text: "worktree 레인이 아니라 외부 PR로 돌릴 수 없습니다." };
-		if (lane.meta.pr?.state === "asking" || this.#landing.has(name) || land.requestedBy !== undefined)
-			return { handled: false, text: "머지나 PR 게시가 진행 중이라 지금은 바꿀 수 없습니다." };
-		const current = lane.meta.externalPr;
-		const input: ExternalPrInput & { prNumber?: number } = {
-			...(current === undefined
-				? {}
-				: {
-						base: current.base,
-						bodyFile: current.bodyFile,
-						title: current.title,
-						branch: current.branch,
-						...(current.pushRemote === undefined ? {} : { pushRemote: current.pushRemote }),
-						...(given.repo === undefined ? { repo: current.repo } : {}),
-						...(given.prNumber === undefined && current.prNumber !== undefined && given.repo === undefined
-							? { prNumber: current.prNumber }
-							: {}),
-					}),
-			...given,
-		};
-		const resolved = await resolveExternalPr(
-			input,
-			{ repoDir: repo, baseBranch, title: lane.title, laneId },
-			(this.#deps.prTools ?? defaultPrTools).git,
-		);
-		if (!resolved.ok) return { handled: false, text: resolved.problem };
-		const external = resolved.value;
-		const row = this.#deps.store.patchLane(
-			name,
-			{
-				event: "external_pr",
-				detail: `${external.repo}${external.prNumber === undefined ? "" : `#${external.prNumber}`}`,
-			},
-			{ externalPr: external },
-		);
-		this.#deps.log.info("lane_external_pr", { lane: name, repo: external.repo, pr: external.prNumber });
-		await this.#redrawCard(row);
-		await this.#sync(row, "transition");
-		const pr = external.prNumber === undefined ? "" : ` · 기존 PR #${external.prNumber} 이어받기`;
-		return {
-			handled: true,
-			text: `📤 외부 PR 레인으로 바꿨습니다: ${external.repo}:${external.base}${pr}, 본문 ${external.bodyFile}. 카드의 \`PR 게시\`로 올립니다.`,
-		};
+		return this.#publisher.attachExternalPr(name, given);
 	}
 
 	/** `보류` (설계 5): the external PR waits for the owner; nothing goes out. */
 	async hold(name: string): Promise<LaneRequestOutcome> {
-		const refusal = this.#publishRefusal(this.#deps.store.getLane(name));
-		if (refusal !== undefined) return { handled: false, text: refusal };
-		const row = this.#patchPr(name, { state: "held" }, { event: "pr_held", detail: "오너 보류" });
-		await this.#redrawCard(row);
-		await this.#sync(row, "transition");
-		return { handled: true, text: "⏸ PR 게시를 보류했습니다." };
+		return this.#publisher.hold(name);
 	}
 
-	/**
-	 * `PR 게시` (설계 3): checks what needs no network first (worktree at the claim and clean, the body file), records
-	 * `asking`, then — in the background, so the click is answered at once — decides the push target and the PR to
-	 * continue, asks for approval and publishes. A stopping core aborts it (`stop()`).
-	 */
+	/** `PR 게시` (설계 3): the click is answered at once; the approval and publish run in the background. */
 	async requestPublish(name: string): Promise<LaneRequestOutcome> {
-		const { store, log } = this.#deps;
-		const lane = store.getLane(name);
-		const refusal = this.#publishRefusal(lane);
-		if (refusal !== undefined || lane === undefined) return { handled: false, text: refusal ?? "레인 없음" };
-		const approve = this.#deps.requestApproval;
-		const thread = parseThreadRef(lane.threadRef);
-		const { worktree, sha, externalPr } = lane.meta;
-		if (approve === undefined || thread === undefined || worktree === undefined || sha === undefined || !externalPr)
-			return { handled: false, text: "승인 경로나 worktree가 없어 PR을 게시할 수 없습니다." };
-		// Held from here: a second click finds the lane busy.
-		this.#landing.add(name);
-		let started = false;
-		try {
-			let head: { sha: string; clean: boolean };
-			try {
-				head = await this.#ops.headOf(worktree);
-			} catch (error) {
-				return { handled: false, text: `worktree를 읽지 못했습니다: ${cutCodePointSafe(String(error), 200)}` };
-			}
-			if (head.sha !== sha || !head.clean) {
-				return {
-					handled: false,
-					text: "worktree가 완료 커밋과 다릅니다(HEAD 이동 또는 미커밋 변경). `!reopen <지시>`로 정리한 뒤 다시 닫으세요.",
-				};
-			}
-			const body = readPrBody(worktree, externalPr.bodyFile);
-			if (!body.ok) {
-				log.warn("lane_pr_body_refused", { lane: name, reason: body.reason });
-				return { handled: false, text: body.reason };
-			}
-			const firstLine = firstLineOf(body.text);
-			if (firstLine === undefined)
-				return { handled: false, text: `본문 파일 없음: \`${externalPr.bodyFile}\`가 없거나 비어 있습니다.` };
-			const abort = new AbortController();
-			this.#publishing.set(name, abort);
-			started = true;
-			const row = this.#patchPr(name, { state: "asking" }, { event: "pr_requested", sha });
-			log.info("lane_pr_requested", { lane: name, repo: externalPr.repo });
-			await this.#redrawCard(row);
-			await this.#sync(row, "transition");
-			this.#spawn(name, () =>
-				this.#publish(name, abort, { firstLine, approve, channel: thread.channel, threadTs: thread.threadTs }),
-			);
-			return { handled: true, text: "📤 PR 게시 승인 카드를 올립니다. 결과는 이 스레드의 카드에 표시됩니다." };
-		} finally {
-			if (!started) this.#landing.delete(name);
-		}
-	}
-
-	/** The background half of `requestPublish`; every step after an await first checks that `stop()` did not cut it. */
-	async #publish(
-		name: string,
-		abort: AbortController,
-		input: {
-			firstLine: string;
-			approve: NonNullable<LaneManagerDeps["requestApproval"]>;
-			channel: string;
-			threadTs: string;
-		},
-	): Promise<void> {
-		const { store, log } = this.#deps;
-		const { signal } = abort;
-		const tools = this.#deps.prTools ?? defaultPrTools;
-		const finish = async (patch: LanePr, entry: { event: string; detail?: string; sha?: string }) => {
-			if (signal.aborted) return;
-			const row = this.#patchPr(name, patch, entry);
-			if (patch.state === "failed") log.warn("lane_pr_failed", { lane: name, reason: patch.reason });
-			if (patch.state === "published") log.info("lane_pr_published", { lane: name, url: patch.url });
-			this.#publishing.delete(name);
-			this.#landing.delete(name);
-			await this.#redrawCard(row);
-			await this.#sync(row, "transition");
-		};
-		try {
-			const lane = store.getLane(name);
-			const { repo, worktree, sha, externalPr, leftovers, changes } = lane?.meta ?? {};
-			if (lane === undefined || repo === undefined || worktree === undefined || sha === undefined || !externalPr)
-				return await finish({ state: "failed", reason: "레인 정보가 사라졌습니다." }, { event: "pr_failed" });
-			const fail = (reason: string) => finish({ state: "failed", reason }, { event: "pr_failed", detail: reason });
-			const target = await resolvePushTarget(tools, { repoDir: repo, externalPr, signal });
-			if (signal.aborted) return;
-			if (!target.ok) return await fail(target.reason);
-			const planInput = { repoDir: repo, worktree, externalPr, target: target.value, sha, signal };
-			const plan = await planPr(tools, planInput);
-			if (signal.aborted) return;
-			if (!plan.ok) return await fail(plan.reason);
-			const published = (url: string, branch: string, detail: string) =>
-				finish(
-					{
-						state: "published",
-						url,
-						branch,
-						remote: target.value.remote,
-						sha,
-						at: this.#deps.clock.now(),
-						// A (re)publish restarts the pr-watch: a fresh baseline, an earlier `!prwatch off` dropped.
-						watch: undefined,
-						watchOff: undefined,
-					},
-					{ event: "pr_published", detail, sha },
-				);
-			if (plan.value.kind === "update") {
-				// The PR's own head branch is where the lane's commit goes from now on.
-				store.patchLane(name, undefined, {
-					externalPr: { ...externalPr, branch: plan.value.pr.headRefName, prNumber: plan.value.pr.number },
-				});
-				// The lane commit is in the PR already: nothing goes out, so nothing to approve.
-				if (!plan.value.push)
-					return await published(plan.value.pr.url, plan.value.pr.headRefName, `${plan.value.pr.url} (이미 반영됨)`);
-			}
-			const branch = plan.value.kind === "update" ? plan.value.pr.headRefName : externalPr.branch;
-			const what = plan.value.kind === "update" ? `기존 PR #${plan.value.pr.number} 갱신` : "새 PR";
-			const blocking = (leftovers ?? []).filter((item) => item.blocking).map((item) => item.text);
-			const changed =
-				changes?.sha === sha && changes.error === undefined
-					? `${changes.files}개 파일 +${changes.insertions} −${changes.deletions}`
-					: "확인 안 됨";
-			const summary = [
-				`외부 PR 게시(${what}): ${externalPr.repo}:${externalPr.base} ← ${target.value.login}:${branch}`,
-				`레인 ${lane.title} · 커밋 ${sha.slice(0, 12)} · 변경 ${changed}`,
-				`push 대상: ${target.value.url}${target.value.fork && plan.value.kind === "new" ? " (포크를 새로 만듦)" : ""}`,
-				`본문 ${externalPr.bodyFile} 첫 줄: ${cutCodePointSafe(input.firstLine, 200)}`,
-				...(blocking.length === 0 ? [] : [`막는 남은 일: ${blocking.slice(0, 3).join(" · ")}`]),
-			].join("\n");
-			const result = await input.approve({
-				channel: input.channel,
-				summary,
-				signal,
-				origin: { originKey: lane.originKey, channel: input.channel, threadTs: input.threadTs },
-				detail: {
-					external: `github.com/${externalPr.repo} 공개 PR(누구나 봄)`,
-					action: `git push ${target.value.remote} ${sha.slice(0, 12)}:refs/heads/${branch} (force 없음)${
-						plan.value.kind === "new" ? ` → gh pr create --repo ${externalPr.repo} --base ${externalPr.base}` : ""
-					}`,
-					rollback: "gh pr close <url> + 원격 브랜치 삭제(이미 본 사람은 되돌릴 수 없음)",
-				},
-			});
-			if (signal.aborted) return;
-			if (result !== "approved") {
-				const reason =
-					result === "denied"
-						? "승인 거부"
-						: result === "timeout"
-							? "승인 시간 초과"
-							: `답장(승인 아님): ${cutCodePointSafe(oneLine(result.replied), 80)}`;
-				return await finish({ state: "held", reason }, { event: "pr_held", detail: reason });
-			}
-			// The approval can take minutes or hours: re-decide the plan — the picked PR may have closed or merged.
-			if (plan.value.kind === "update") {
-				const fresh = await planPr(tools, planInput);
-				if (signal.aborted) return;
-				if (!fresh.ok) return await fail(fresh.reason);
-				if (fresh.value.kind !== "update" || fresh.value.pr.number !== plan.value.pr.number)
-					return await fail(`승인 뒤 PR #${plan.value.pr.number}이 닫혔습니다 — 다시 게시하세요.`);
-			}
-			const done = await publishPr(tools, {
-				repoDir: repo,
-				worktree,
-				externalPr,
-				target: target.value,
-				plan: plan.value,
-				sha,
-				signal,
-			});
-			if (signal.aborted) return;
-			if (!done.ok) return await fail(done.reason);
-			return await published(done.url, done.branch, done.url);
-		} catch (error) {
-			if (signal.aborted) return;
-			await finish(
-				{ state: "failed", reason: `게시 중 오류: ${cutCodePointSafe(String(error), 200)}` },
-				{ event: "pr_failed", detail: cutCodePointSafe(String(error), 200) },
-			);
-		} finally {
-			// `finish` released it on every recorded end; an abort was released by `stop()`.
-			if (this.#publishing.get(name) === abort) {
-				this.#publishing.delete(name);
-				this.#landing.delete(name);
-			}
-		}
+		return this.#publisher.requestPublish(name);
 	}
 
 	/** `!prwatch off <레인>`: the owner stops reading this lane's published PR (`PrWatchRunner.off`). */
 	stopPrWatch(name: string): Promise<LaneRequestOutcome> {
-		return this.#prWatch.off(name);
+		return this.#publisher.stopPrWatch(name);
 	}
 
 	/**
@@ -2623,212 +1667,23 @@ export class LaneManager {
 	}
 
 	/**
-	 * `jabbu_work_start` with `after`: stores the start arguments instead of starting a lane. Refused (`LaneInputError`, nothing stored) for an argument `start` would refuse, for a
-	 * prerequisite that is missing, in another repository, without a worktree (made before lanes had one) or already
-	 * discarded, for a repeated one, one named like the lane itself, or more than
-	 * `RESERVATION_AFTER_MAX`. `args` is `start`'s input without `parentOrigin` (that is `originKey`) or `force`
-	 * (a reservation never freezes an override: ▶ is judged by the host at click time).
+	 * `jabbu_work_start` with `after`: freezes `start`'s arguments for a later ▶ (`ReservationHost`). Refused
+	 * (`LaneInputError`, nothing stored) for an argument `start` would refuse, for a missing prerequisite, in another
+	 * repository, without a worktree, already discarded, repeated, named like the lane itself, or more than
+	 * `RESERVATION_AFTER_MAX`.
 	 */
-	async reserve(input: {
-		/** No `borrowThread`: a reserved lane starts after the conversation moved on, always in a thread of its own. */
-		args: Omit<Parameters<LaneManager["start"]>[0], "force" | "borrowThread">;
-		after: unknown;
-		originKey: string;
-		threadRef: string | undefined;
-	}): Promise<LaneReservation> {
-		const { store, clock } = this.#deps;
-		const { args } = input;
-		const names = Array.isArray(input.after)
-			? input.after.map((name) => (typeof name === "string" ? name.trim() : ""))
-			: [];
-		if (names.length < 1 || names.length > RESERVATION_AFTER_MAX || names.some((name) => name === ""))
-			throw new LaneInputError(`after는 선행 레인 이름 1~${RESERVATION_AFTER_MAX}개여야 합니다.`);
-		if (new Set(names).size !== names.length) throw new LaneInputError("after에 같은 레인이 두 번 들어 있습니다.");
-		const { title, titleHash } = normalizeLaneTitle(args.title);
-		if (title === "") throw new LaneInputError("작업 제목이 비어 있습니다.");
-		parseStartArgs(args, this.#deps.laneModels?.());
-		if (names.includes(slugify(title)))
-			throw new LaneInputError(
-				`선행 레인 ${slugify(title)}은 이 예약의 레인과 같은 이름입니다 (순환): 제목을 바꾸세요.`,
-			);
-		if (!isAbsolute(args.cwd)) throw new LaneInputError(`프로젝트 경로는 절대경로여야 합니다: ${args.cwd}`);
-		let cwd: string;
-		try {
-			cwd = realpathSync(args.cwd);
-			if (!statSync(cwd).isDirectory()) throw new Error("not a directory");
-		} catch {
-			throw new LaneInputError(`프로젝트 경로가 디렉터리가 아니거나 없습니다: ${args.cwd}`);
-		}
-		const found = await resolveLaneRepo(cwd);
-		if (!found.ok) throw new LaneInputError(found.problem);
-		const { repo } = found.value;
-		for (const name of names) {
-			const lane = store.getLane(name);
-			if (lane === undefined) throw new LaneInputError(`선행 레인을 찾을 수 없습니다: ${name}`);
-			if (lane.meta.repo === undefined)
-				throw new LaneInputError(`선행 레인 ${name}은 worktree 도입 전 레인이라 선행으로 쓸 수 없습니다.`);
-			if (!(await sameRepo(lane.meta.repo, repo, this.#matcher)))
-				throw new LaneInputError(`선행 레인 ${name}은 다른 저장소의 레인입니다.`);
-			if (lane.meta.land?.state === "discarded") throw new LaneInputError(`선행 레인 ${name}은 이미 폐기됐습니다.`);
-		}
-		if (input.threadRef === undefined) throw new LaneInputError("예약을 올릴 대화를 찾지 못했습니다.");
-		const frozen = this.#deps.frozen?.();
-		if (frozen !== undefined) throw new LaneInputError(frozenMessage(frozen));
-		const reservation = store.insertLaneReservation({
-			originKey: input.originKey,
-			threadRef: input.threadRef,
-			repo,
-			after: names,
-			startArgs: {
-				...args,
-				title,
-				...(titleHash === undefined ? {} : { titleHash }),
-				...(args.brief === undefined ? {} : { brief: redact(args.brief) }),
-				...(typeof args.tierReason === "string" ? { tierReason: redact(args.tierReason) } : {}),
-			},
-			expiresAt: clock.now() + RESERVATION_TTL_MS,
-		});
-		this.#deps.log.info("lane_reserved", { reservation: reservation.id, after: names.join(","), title });
-		return reservation;
+	async reserve(input: LaneReserveInput): Promise<LaneReservation> {
+		return this.#reservations.reserve(input);
 	}
 
 	/** ▶ 시작: the prerequisites and the expiry are read again, then the frozen arguments go to `start`. */
 	async startReservation(id: number): Promise<LaneRequestOutcome> {
-		const { store, clock, log } = this.#deps;
-		const reservation = store.getLaneReservation(id);
-		if (reservation === undefined) return { handled: false, text: `예약 #${id}을 찾을 수 없습니다.` };
-		if (reservation.state !== "ready") {
-			return {
-				handled: false,
-				text:
-					reservation.state === "waiting"
-						? `예약 #${id}은 아직 선행이 반영되지 않았습니다.`
-						: `예약 #${id}은 이미 ${STATE_TEXT[reservation.state]} 상태입니다.`,
-			};
-		}
-		if (clock.now() >= reservation.expiresAt) {
-			await this.#expireReservation(reservation);
-			return { handled: false, text: `예약 #${id}은 만료됐습니다.` };
-		}
-		if (!judgeAfter(reservation.after, (name) => store.getLane(name)).ready) {
-			store.moveLaneReservation(id, ["ready"], "waiting");
-			return {
-				handled: false,
-				text: `예약 #${id}의 선행 ${reservation.after.join(", ")}이 더는 반영 상태가 아닙니다. 다시 기다립니다.`,
-			};
-		}
-		// One click wins: a second one finds the reservation already `started`.
-		if (!store.moveLaneReservation(id, ["ready"], "started"))
-			return { handled: false, text: `예약 #${id}은 이미 시작 중입니다.` };
-		this.#startingReservations.add(id);
-		try {
-			const lane = await this.start({
-				...(reservation.startArgs as Parameters<LaneManager["start"]>[0]),
-				parentOrigin: reservation.originKey,
-			});
-			store.moveLaneReservation(id, ["started"], "started", { laneName: lane.name });
-			return { handled: true, text: `▶ 예약 #${id} 시작: 레인 \`${lane.name}\`` };
-		} catch (error) {
-			store.moveLaneReservation(id, ["started"], "ready");
-			log.warn("lane_reservation_start_failed", { reservation: id, error: String(error) });
-			return {
-				handled: false,
-				text: `예약 #${id}을 시작하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`,
-			};
-		} finally {
-			this.#startingReservations.delete(id);
-		}
+		return this.#reservations.startReservation(id);
 	}
 
 	/** ✖ 취소: a `waiting` or `ready` reservation is dropped. */
 	cancelReservation(id: number): LaneRequestOutcome {
-		const { store } = this.#deps;
-		const reservation = store.getLaneReservation(id);
-		if (reservation === undefined) return { handled: false, text: `예약 #${id}을 찾을 수 없습니다.` };
-		if (!store.moveLaneReservation(id, ["waiting", "ready"], "cancelled"))
-			return { handled: false, text: `예약 #${id}은 이미 ${STATE_TEXT[reservation.state]} 상태입니다.` };
-		return { handled: true, text: `✖ 예약 #${id} 취소됨` };
-	}
-
-	/**
-	 * Closes a `waiting` or `ready` reservation as `expired` and announces it. The notice stays owed (`notice`) until a
-	 * post succeeds, so a failed post or an unresolved thread is tried again by the next tick (qa-x #71).
-	 */
-	async #expireReservation(reservation: LaneReservation): Promise<void> {
-		const { store } = this.#deps;
-		if (!store.moveLaneReservation(reservation.id, ["waiting", "ready"], "expired", { notice: EXPIRY_UNANNOUNCED }))
-			return;
-		await this.#announceExpiry(reservation);
-	}
-
-	async #announceExpiry(reservation: LaneReservation): Promise<void> {
-		if (await this.#postReservation(reservation, { text: expiredNotice(reservation) }))
-			this.#deps.store.moveLaneReservation(reservation.id, ["expired"], "expired", { notice: null });
-	}
-
-	/**
-	 * A `started` reservation without its lane and not starting in this process was left by a process that died inside
-	 * `start` (qa-x #70): the lane it opened, if its registry row exists, is recorded; otherwise it goes back to `ready`
-	 * so the owner can click ▶ again or cancel. A start that died before its row leaves no lane the owner could use.
-	 * The match is the frozen start args (brief, scope, acceptance) on top of title, repository and origin, and a lane
-	 * already named by another `started` reservation is never handed out twice (r47 L-F6).
-	 */
-	#recoverStartedReservations(): void {
-		const { store, log } = this.#deps;
-		const started = store.listLaneReservations(["started"]);
-		// A lane already named by another `started` reservation is taken: without this, the first matching row is
-		// handed to every reservation with the same title (r47 L-F6).
-		const claimed = new Set(started.flatMap((row) => (row.laneName === null ? [] : [row.laneName])));
-		const lanes = store.listLanes();
-		for (const reservation of started) {
-			if (reservation.laneName !== null || this.#startingReservations.has(reservation.id)) continue;
-			const lane = claimRecoveryLane(reservation, lanes, claimed);
-			const moved =
-				lane === undefined
-					? store.moveLaneReservation(reservation.id, ["started"], "ready")
-					: store.moveLaneReservation(reservation.id, ["started"], "started", { laneName: lane.name });
-			if (moved) log.warn("lane_reservation_recovered", { reservation: reservation.id, lane: lane?.name ?? "none" });
-		}
-	}
-
-	/** Posts into the reservation's thread; false when the post failed (logged), so the caller tries again next tick. */
-	async #postReservation(reservation: LaneReservation, message: LaneReservationMessage): Promise<boolean> {
-		return postLaneReservation(this.#deps, reservation, message);
-	}
-
-	/**
-	 * The tick's pass over `waiting` and `ready` reservations. Each one reads its prerequisites' registry rows again, so a
-	 * landing, an outside merge and a lane without a worktree are judged by the same rule. Expired ones are closed and
-	 * announced; `ready` ones wait for the owner's click.
-	 */
-	async #tickReservations(): Promise<void> {
-		const { store, clock } = this.#deps;
-		this.#recoverStartedReservations();
-		for (const reservation of store.listLaneReservations(["expired"]))
-			if (reservation.notice === EXPIRY_UNANNOUNCED) await this.#announceExpiry(reservation);
-		for (const reservation of store.listLaneReservations(["waiting", "ready"])) {
-			if (clock.now() >= reservation.expiresAt) {
-				await this.#expireReservation(reservation);
-				continue;
-			}
-			if (reservation.state !== "waiting") continue;
-			const verdict = judgeAfter(reservation.after, (name) => store.getLane(name));
-			if (verdict.ready) {
-				// `ready` before the post: a click on the card must find the reservation startable; a failed post undoes it.
-				if (!store.moveLaneReservation(reservation.id, ["waiting"], "ready", { notice: null })) continue;
-				const card = buildReservationReadyMessage(reservation, ownerOfThread(this.#deps, reservation.threadRef));
-				if (!(await this.#postReservation(reservation, card)))
-					store.moveLaneReservation(reservation.id, ["ready"], "waiting");
-				continue;
-			}
-			const signature = blockerSignature(verdict.blockers);
-			if (signature === (reservation.notice ?? "")) continue;
-			if (signature === "") {
-				store.moveLaneReservation(reservation.id, ["waiting"], "waiting", { notice: null });
-			} else if (await this.#postReservation(reservation, blockerMessage(reservation, verdict.blockers))) {
-				store.moveLaneReservation(reservation.id, ["waiting"], "waiting", { notice: signature });
-			}
-		}
+		return this.#reservations.cancelReservation(id);
 	}
 
 	/**
@@ -2937,7 +1792,7 @@ export class LaneManager {
 			}
 		}
 		try {
-			if (!frozen) await this.#tickReservations();
+			if (!frozen) await this.#reservations.tick();
 		} catch (error) {
 			this.#deps.log.error("lane_reservation_tick_failed", { ...errorFields(error) });
 		}

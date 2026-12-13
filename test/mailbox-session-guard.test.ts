@@ -15,6 +15,7 @@ import { applyFastSetting, applyOriginSettings, FAST_CURSOR_PREFIX } from "../sr
 import type { MailboxDeps, MailboxHost } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { COMMAND_TEXT, type InboundRecord } from "../src/core/types";
+import { NamespacedDriver } from "../src/daemon/opref";
 import { createLogger } from "../src/log";
 import { OmpDriverError, type OmpSessionDriver } from "../src/omp/driver";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
@@ -645,6 +646,112 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 			await expect(driver.compact()).resolves.toMatchObject({ tokensBefore: 500 });
 		} finally {
 			await driver.stop();
+		}
+	});
+});
+
+describe("fresh session persistence before first prompt", () => {
+	test("calls ensureSessionOnDisk after launchRefusal and before setTodos/prompt, ignores failure, and forwards through NamespacedDriver", async () => {
+		const dir = tempDir("jabbu-fresh-persist-");
+		const clock = new FakeClock();
+		const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		const sessions = new FakeSessionStore();
+		const lines: string[] = [];
+		const events: string[] = [];
+		let refuse: string | undefined;
+		let persistError: Error | undefined;
+		class PersistTestDriver extends FakeOmpDriver {
+			#persisted: string | undefined;
+			async ensureSessionOnDisk(): Promise<string | undefined> {
+				events.push("ensureSessionOnDisk");
+				if (persistError !== undefined) throw persistError;
+				const persisted = join(dir, "persisted.jsonl");
+				this.#persisted = persisted;
+				this.calls.push(`ensureSessionOnDisk:${persisted}`);
+				return persisted;
+			}
+			override async state() {
+				const base = await super.state();
+				return this.#persisted === undefined ? base : { ...base, sessionFile: this.#persisted };
+			}
+			override async setTodos(phases: Parameters<FakeOmpDriver["setTodos"]>[0]) {
+				events.push("setTodos");
+				return super.setTodos(phases);
+			}
+			override async prompt(text: string) {
+				events.push("prompt");
+				return super.prompt(text);
+			}
+		}
+		const router = new OriginRouter({
+			timezone: "Asia/Seoul",
+			store,
+			clock,
+			sessionsRoot: join(dir, "sessions"),
+			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+			statusProvider: () => "status",
+			launchRefusal: () => (refuse === undefined ? undefined : Promise.resolve(refuse)),
+			initialTodos: () => [{ name: "Phase 1", tasks: [{ content: "Do work", status: "pending" }] }],
+			driverFactory: (_origin, sessionDir) =>
+				new NamespacedDriver(new PersistTestDriver({ sessionDir, store: sessions, holdTurns: false }), "ns1"),
+		});
+		try {
+			// 1. launchRefusal rejects before ensureSessionOnDisk runs.
+			refuse = "bad model";
+			await router.route({
+				platformMessageId: "fp-1",
+				originKey: "discord/dm/200000000000000001",
+				ownerVerified: true,
+				text: "refused kickoff",
+				threadRef: "th:fp-1",
+			});
+			expect(events).toEqual([]);
+
+			// 2. modelHold holds before ensureSessionOnDisk runs.
+			refuse = undefined;
+			const holdOrigin = "discord/dm/200000000000000002";
+			store.ensureOrigin(holdOrigin, join(dir, "sessions", "hold"));
+			store.setOriginSettings(holdOrigin, { model: "fake/missing" });
+			await router.route({
+				platformMessageId: "fp-2",
+				originKey: holdOrigin,
+				ownerVerified: true,
+				text: "held kickoff",
+				threadRef: "th:fp-2",
+			});
+			expect(events).toEqual([]);
+
+			// 3. Normal fresh kickoff runs ensureSessionOnDisk before setTodos and prompt.
+			const normalOrigin = "discord/dm/200000000000000003";
+			await router.route({
+				platformMessageId: "fp-3",
+				originKey: normalOrigin,
+				ownerVerified: true,
+				text: "normal kickoff",
+				threadRef: "th:fp-3",
+			});
+			expect(events).toEqual(["ensureSessionOnDisk", "setTodos", "prompt"]);
+			expect(await router.mailbox(normalOrigin).openSessionFile()).toBe(join(dir, "persisted.jsonl"));
+
+			// 4. Failure in ensureSessionOnDisk warns and still delivers the prompt.
+			events.length = 0;
+			persistError = new Error("disk full");
+			await router.route({
+				platformMessageId: "fp-4",
+				originKey: "discord/dm/200000000000000004",
+				ownerVerified: true,
+				text: "fallback kickoff",
+				threadRef: "th:fp-4",
+			});
+			expect(events).toEqual(["ensureSessionOnDisk", "setTodos", "prompt"]);
+			expect(lines.some((line) => line.includes("fresh_session_persist_failed"))).toBe(true);
+
+			// 5. NamespacedDriver omits ensureSessionOnDisk when the inner driver does not support it.
+			const plain = new NamespacedDriver(new FakeOmpDriver({ sessionDir: join(dir, "plain"), store: sessions }), "ns2");
+			expect(plain.ensureSessionOnDisk).toBeUndefined();
+		} finally {
+			await router.close();
+			store.close();
 		}
 	});
 });

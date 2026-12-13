@@ -3,12 +3,12 @@ import { existsSync, lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isThreadOrigin } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
-import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
+import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { checkSchemaVersion } from "../store/schema-version";
 import * as ledgerGc from "../turn/gc-ledger";
 import { APPLY_RECEIPT_KEEP, pruneApplyReceipts } from "./apply-receipts";
 import { assertRegularLedger } from "./gates";
-import { gcLaneArtifacts, measureOriginActivity, prunePreviousEpochs } from "./gc-lanes";
+import { activeWorkOrigins, gcLaneArtifacts, measureOriginActivity, prunePreviousEpochs } from "./gc-lanes";
 import { pruneSessionBackups, SESSION_BACKUP_KEEP } from "./session-backups";
 
 export { LEDGER_RETENTION_DAYS } from "../turn/gc-ledger";
@@ -42,27 +42,18 @@ export interface GcResult {
 	threadOriginsRemoved: string[];
 	/** Origins of deleted monitors (`monitor/<id>` with no row in `monitors`) removed whole past retention. */
 	monitorOriginsRemoved: string[];
-	/** Kept file evidence of closed lanes (`<home>/lanes/<lane>`) removed whole past retention. */
+	/** Closed lane (`jabbu/work/*`) and finished task (`jabbu/task/*`) origins removed whole past retention. */
+	workOriginsRemoved: string[];
 	laneArtifactsRemoved: string[];
-	/** Lane directories gc could not read (a permission change, a race with the lane's own cleanup): left for the next gc. */
 	laneArtifactsSkipped: string[];
-	/** Finished conversation rows past `LEDGER_RETENTION_DAYS` deleted (counted only on a dry run). */
 	ledgerRemoved: ledgerGc.LedgerRemoved;
-	/** Apply receipts (`logs/apply-*.json`) pruned past the newest `APPLY_RECEIPT_KEEP`. */
 	applyReceiptsRemoved: string[];
-	/** Pre-heal session backups (`session-backups/<origin>/<stamp>.jsonl`) pruned past the newest `SESSION_BACKUP_KEEP` per origin. */
 	sessionBackupsRemoved: string[];
 }
 
 /**
- * Deletes only session directories of PREVIOUS epochs (`sessions/<origin>/e<N>` with N below the origin's current
- * epoch in the ledger) whose newest file is older than the retention window. The current epoch, unknown origins,
- * and anything not named `e<N>` are never touched. The ledger is opened read-only.
- *
- * Thread-session origins never churn epochs, so their sessions would pile up forever: once the origin's newest
- * activity (newest file mtime; a missing directory ages by `updated_at`) is past the retention window the whole
- * directory goes with the ledger row, and a later message opens a fresh origin. An origin with waiting inbound is
- * never removed, and a symlinked origin directory is never followed.
+ * Prunes previous-epoch session directories older than `retentionDays`, plus whole origins that never churn epochs
+ * (threads, deleted monitors, and closed lane/task sessions) once idle past `retentionDays` with no waiting inbound.
  */
 export function gcSessions(options: GcOptions): GcResult {
 	const result: GcResult = {
@@ -71,6 +62,7 @@ export function gcSessions(options: GcOptions): GcResult {
 		sessionsSkipped: [],
 		threadOriginsRemoved: [],
 		monitorOriginsRemoved: [],
+		workOriginsRemoved: [],
 		laneArtifactsRemoved: [],
 		laneArtifactsSkipped: [],
 		ledgerRemoved: ledgerGc.emptyLedgerRemoved(),
@@ -89,34 +81,32 @@ export function gcSessions(options: GcOptions): GcResult {
 	let waiting: Set<string>;
 	// A home without a `monitors` table has no monitor ids, so the deleted-monitor rule is skipped entirely.
 	let monitorIds: Set<string> | undefined;
+	let activeWork = new Set<string>();
 	try {
 		origins = db
 			.query("SELECT origin_key, epoch, session_dir, updated_at FROM origins ORDER BY origin_key")
 			.all() as typeof origins;
-		const rows = db.query(`SELECT DISTINCT origin_key FROM inbound WHERE ${WAITING}`).all() as Array<{
-			origin_key: string;
-		}>;
+		const rows = db.query(`SELECT DISTINCT origin_key FROM inbound WHERE ${WAITING}`).all() as { origin_key: string }[];
 		waiting = new Set(rows.map((row) => row.origin_key));
-		// Before anything is deleted: a ledger from a newer build must stop gc while every directory is still there.
 		if (!options.dryRun) checkSchemaVersion(db);
 		if (ledgerGc.hasTable(db, "monitors"))
 			monitorIds = new Set((db.query("SELECT id FROM monitors").all() as Array<{ id: string }>).map((row) => row.id));
+		activeWork = activeWorkOrigins(db, ledgerGc.hasTable);
 	} finally {
 		db.close();
 	}
 	const cutoff = options.now - options.retentionDays * 24 * 60 * 60 * 1000;
-	// Thread sessions of the removed Slack and Teams channels no longer parse as a chat origin, but still expire like
-	// any thread.
 	const expiresWhole = (key: string) => isThreadOrigin(key) || REMOVED_PLATFORM_THREAD.test(key);
 	const isOrphanMonitor = (key: string) =>
 		monitorIds !== undefined &&
 		key.startsWith(MONITOR_ORIGIN_PREFIX) &&
 		!monitorIds.has(key.slice(MONITOR_ORIGIN_PREFIX.length));
+	const isExpiredWork = (key: string) => (isLaneOrigin(key) || isTaskOrigin(key)) && !activeWork.has(key);
 	const skippedOrigins = new Set<string>();
 	const originActivity = measureOriginActivity(
 		origins,
 		sessionsRoot,
-		(key) => isOrphanMonitor(key) || expiresWhole(key),
+		(key) => isOrphanMonitor(key) || expiresWhole(key) || isExpiredWork(key),
 		skippedOrigins,
 		result.sessionsSkipped,
 	);
@@ -132,7 +122,8 @@ export function gcSessions(options: GcOptions): GcResult {
 	try {
 		for (const origin of origins) {
 			const orphanMonitor = isOrphanMonitor(origin.origin_key);
-			if (!orphanMonitor && !expiresWhole(origin.origin_key)) continue;
+			const expiredWork = isExpiredWork(origin.origin_key);
+			if (!orphanMonitor && !expiresWhole(origin.origin_key) && !expiredWork) continue;
 			if (skippedOrigins.has(origin.origin_key)) continue;
 			const originDir = dirname(sessionDirFor(sessionsRoot, origin.origin_key, 1));
 			const activity = originActivity.get(origin.origin_key);
@@ -160,14 +151,19 @@ export function gcSessions(options: GcOptions): GcResult {
 				result.retained.push(originDir);
 				continue;
 			}
-			(orphanMonitor ? result.monitorOriginsRemoved : result.threadOriginsRemoved).push(origin.origin_key);
+			const bucket = orphanMonitor
+				? result.monitorOriginsRemoved
+				: expiredWork
+					? result.workOriginsRemoved
+					: result.threadOriginsRemoved;
+			bucket.push(origin.origin_key);
 		}
-		result.ledgerRemoved = ledgerGc.gcLedger(
-			write,
-			options.dryRun
-				? { ...options, removingOrigins: [...result.threadOriginsRemoved, ...result.monitorOriginsRemoved] }
-				: options,
-		);
+		const removingOrigins = [
+			...result.threadOriginsRemoved,
+			...result.monitorOriginsRemoved,
+			...result.workOriginsRemoved,
+		];
+		result.ledgerRemoved = ledgerGc.gcLedger(write, options.dryRun ? { ...options, removingOrigins } : options);
 	} finally {
 		write.close();
 	}

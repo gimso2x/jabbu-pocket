@@ -9,7 +9,7 @@ import { idleKeepOptions } from "../core/idle-keep";
 import { coldResumeTokens, formatColdResumeNotice, formatLargeLaneSessionNotice } from "../core/mailbox-cold-resume";
 import type { ThreadSource } from "../core/mailbox-thread-context";
 import { threadRefOf } from "../core/normalize";
-import { OriginRouter, sessionDirFor } from "../core/origin";
+import { OriginRouter } from "../core/origin";
 import { type ChatPlatform, parseChatOrigin, REMOVED_PLATFORM_PREFIXES } from "../core/origin-key";
 import { isLaneOrigin } from "../core/origin-prefixes";
 import { COMMAND_OP_REF, type MailboxClock } from "../core/types";
@@ -18,72 +18,52 @@ import { escapeDiscordMarkdown } from "../discord/format";
 import { createDispatchAudit, installProcessAudit } from "../dispatch/audit";
 import type { CouncilService } from "../dispatch/council-run";
 import { setLocalHerdrBin } from "../dispatch/omp";
+import type { RepairService } from "../dispatch/repair";
 import { boardNoticeFor } from "../lanes/board-notice";
-import { createLaneLander, type LandLane } from "../lanes/land";
-import { LaneManager } from "../lanes/manager";
-import { landModeOf } from "../lanes/manager-pr-land";
-import { createGateSlot } from "../lanes/qa";
-import { handleLaneWorktreeMissing as laneWorktreeMissing } from "../lanes/worktree-missing";
+import type { LaneManager } from "../lanes/manager";
 import { pidAlive } from "../lock";
 import type { Logger } from "../log";
 import { turnWarningNotice } from "../monitors/monitor-warning";
 import { MonitorScheduler } from "../monitors/scheduler";
 import { latestRotationContext } from "../omp/agy-quota";
 import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
-import {
-	applyPathEnv,
-	isExecutableFile,
-	readAutoLandHold,
-	readConfigText,
-	recordLastGoodConfig,
-	spawnRunner,
-} from "../ops/apply";
-import { readStamp } from "../ops/backup";
-import { type BootBackupHandle, startBootBackup } from "../ops/boot-backup";
+import { applyPathEnv, isExecutableFile, readConfigText, recordLastGoodConfig, spawnRunner } from "../ops/apply";
 import { createFreezeProbe, type FreezeState } from "../ops/freeze";
 import { gateOptionsFromConfig } from "../ops/gates";
 import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "../ops/heartbeat";
-import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-health";
-import { logHealth } from "../ops/log-health";
+import { HERDR_HEALTH_CHECK_MS } from "../ops/herdr-health";
+import { cachedLogHealth } from "../ops/log-health";
 import { type RestartCutEntry, writeRestartCut } from "../ops/recovery-restart-cut";
 import { tryCreateSloRecorder } from "../ops/slo-recorder";
 import { readSlo } from "../ops/slo-store";
 import { buildStatus, frozenField, type StatusReport } from "../ops/status";
-import { OWNER_SILENCE_MINUTES } from "../owner-silence";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
 import type { FloorsSurface } from "../safety/prompt";
 import type { Store } from "../store/db";
-import type { TaskCheckRunner } from "../tasks/check-runner";
 import { docsDirOf } from "../tasks/docs";
-import { type TaskGateHooks, TaskGateRunner } from "../tasks/gate";
+import type { TaskGateHooks } from "../tasks/gate";
 import { resolveTaskHost } from "../tasks/host";
 import type { TaskLandOutcome } from "../tasks/land";
 import { repoMatchesTask } from "../tasks/land-remote";
 import type { TaskRow } from "../tasks/ledger";
-import { TASK_SWEEP_MS, type TaskSweeper } from "../tasks/sweeper";
 import { formatCacheMissNotice, formatColdCacheNotice } from "../turn/cache-monitor";
-import { resolvedCeiling } from "../turn/host-resources";
 import { hostSessionsInfo } from "../turn/host-sessions";
 import { turnNoteRepos } from "../turn/turn-heads";
 import { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
 import { botUsageProvider } from "./bot-driver";
+import { BootBackupStep } from "./daemon-boot-backup";
 import { DIALOG_AMBIGUOUS_NOTICE, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
-import {
-	adapterOfThread,
-	autoLandPolicy,
-	type DaemonContext,
-	dispatchPending,
-	postThreadNotices,
-} from "./daemon-context";
+import { adapterOfThread, type DaemonContext, dispatchPending, postThreadNotices } from "./daemon-context";
 import { createCouncilService } from "./daemon-council";
 import { deliverySources } from "./daemon-delivery-sources";
 import { DaemonExperimentsSweep } from "./daemon-experiments-sweep";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { injectPreview, refuseLongAutoFollowup } from "./daemon-inject";
 import { handleIpc } from "./daemon-ipc";
+import { createLaneManager } from "./daemon-lanes";
 import { DaemonMediaSweep } from "./daemon-media-sweep";
 import { DaemonMorningBrief } from "./daemon-morning-brief";
 import { type NotifyRequest, recordReportNotice, sweepFollowups } from "./daemon-notify";
@@ -92,16 +72,17 @@ import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
+import { createRepairService } from "./daemon-repair";
 import { watchRepeatedFailures } from "./daemon-repeated-failures";
 import { DaemonSkillReview } from "./daemon-review";
 import { reviewerDeps } from "./daemon-reviewer";
+import { DaemonRoutines } from "./daemon-routines";
 import { DaemonInbound } from "./daemon-sink";
 import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
 import { GateSweep, PendingDispatchSweep } from "./daemon-sweeps";
-import { DaemonTaskLanding } from "./daemon-task-land";
 import { ingestOwnerText } from "./daemon-task-land-entry";
+import { LazyTaskRuntime, taskSweepMs } from "./daemon-task-lazy";
 import { handleTurnSettled, type TaskRpcEnv, taskDriver, taskHeld } from "./daemon-task-resume";
-import { createTaskSweep } from "./daemon-task-sweep";
 import type { DaemonOptions, InjectRequest, InjectResult } from "./daemon-types";
 import { sweepDeliveries } from "./delivery-sweep";
 import { discordPolicyOf } from "./discord-policy";
@@ -132,11 +113,9 @@ type AdapterDropEvent = "adapter_start_failed" | "adapter_detached";
 export class Daemon {
 	readonly #options: DaemonOptions;
 	readonly #clock: MailboxClock;
-	/** `HH:MM` in the bot's zone (`config.timezone`), for a card's result line. */
-	readonly #clockFormat: Intl.DateTimeFormat;
+	readonly #clockFormat: Intl.DateTimeFormat; // `HH:MM` in the bot's zone (config.timezone), for a card's result line
 	readonly #log: Logger;
-	/** Unique per Daemon instance; `bootId` is the kernel boot id and repeats across daemon restarts. */
-	readonly #incarnation = randomUUID().slice(0, 8);
+	readonly #incarnation = randomUUID().slice(0, 8); // unique per Daemon; `bootId` repeats across daemon restarts
 	#driverCount = 0;
 	#store: DaemonStore | undefined;
 	#router: OriginRouter | undefined;
@@ -146,7 +125,7 @@ export class Daemon {
 	#ipc: IpcServer | undefined;
 	#hostMcp: HostMcpServer | undefined;
 	#timer: NodeJS.Timeout | undefined;
-	#taskSweeper: TaskSweeper | undefined;
+	#tasks: LazyTaskRuntime | undefined; // tasks/lanes 경계(착지·게이트·스윕): 첫 사용에 만든다
 	#wikiNotes: WikiNotes | undefined;
 	#lastWikiFlushAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
 	readonly #drainDeferNoticed = new Set<string>(); // threads told "재시작 뒤에 처리" for a message held by the current drain: once each
@@ -155,37 +134,38 @@ export class Daemon {
 	#taskSweeping = false;
 	#taskSweepAgain = false; // a sweep was asked for while one ran (a check job ended): it runs once more right after
 	readonly #taskSweepDue = new Set<string>(); // tasks whose check job just ended: the next sweep judges them whatever their cadence
-	#checkRunner: TaskCheckRunner | undefined; // the `[check: …]` queues: the sweep asks them for checks instead of running them
-	#remoteCheckRunner: TaskCheckRunner | undefined;
-	#herdrHealth: HerdrHealthProbe | undefined; // local `herdr status server` check on the sweep cadence (herdr on only); feeds `herdr_unreachable`
 	/** Background lane tick / mailbox idle sweep in flight: the shutdown awaits them, and the sweep never overlaps them. */
 	readonly #bgSweeps = new Map<"lane" | "idle", Promise<unknown>>();
-	/** The peer silence sweep runs only once the startup Discord recovery pass has fed in the posts missed meanwhile. */
-	#peerSilenceArmed = false;
+	#peerSilenceArmed = false; // the silence sweep waits until startup recovery fed in missed posts
 	#pumping: Promise<void> = Promise.resolve();
-	/** The sweep chain in flight: the shutdown waits for it, so a sweep cannot start work after the idle-waits resolve. */
-	#sweeping: Promise<void> = Promise.resolve();
+	#sweeping: Promise<void> = Promise.resolve(); // shutdown waits on it; no step starts after the idle-waits
 	#sweepingNow = false; // a tick that finds a sweep running is shed, never queued
 	#stopped = false;
 	#stopPromise: Promise<void> | undefined; // the in-flight shutdown; a re-entering stop() awaits it instead of returning
 	#heartbeat: SweepHeartbeatWriter | undefined;
-	#bootBackupWorker: BootBackupHandle | undefined;
+	#bootBackup: BootBackupStep | undefined;
 	#phase: NonNullable<StatusReport["phase"]> = "starting";
 	readonly #loadedHead = checkoutHead(); // the HEAD this process loaded: `status` reports it to spot a stale daemon
-	/** `<home>/FROZEN` re-read within seconds; autonomous paths (dispatch, monitors, lanes, task reminders) consult it. */
-	readonly #frozen: () => FreezeState | undefined;
+	readonly #frozen: () => FreezeState | undefined; // `<home>/FROZEN`, re-read within seconds; autonomous paths read it
 	#broker: ApprovalBroker | undefined;
-	#lanes: LaneManager | undefined;
-	/** Outbound posts of the core (approval cards, lanes, tasks, uploads, inject markers), redacted on the way. */
-	readonly #channels: ChannelRegistry;
-	#lander: LandLane | undefined; // the one lander of lanes and [TASK]s: landings of one repository never overlap
-	#taskGates: TaskGateRunner | undefined; // the [TASK] review·QA gate (src/tasks/gate.ts); its running gates are the `#taskGating` of the spec
-	/** The live view of this daemon's state that its parts in the sibling `daemon-*.ts` files read. */
-	readonly #ctx: DaemonContext;
+	#lanesValue: LaneManager | undefined;
+	#laneFactory: (() => LaneManager) | undefined;
+	/** The lane manager, built on the first read: a home that runs no lanes never loads its module graph. */
+	get #lanes(): LaneManager | undefined {
+		if (this.#lanesValue === undefined) this.#lanesValue = this.#laneFactory?.();
+		return this.#lanesValue;
+	}
+	/** The tasks/lanes boundary; only `start()` stores it, so a read before start is a wiring bug. */
+	get #runtime(): LazyTaskRuntime {
+		if (this.#tasks === undefined) throw new Error("daemon not started");
+		return this.#tasks;
+	}
+	readonly #channels: ChannelRegistry; // outbound core posts (cards, lanes, tasks, uploads), redacted on the way
+	readonly #ctx: DaemonContext; // live view of this daemon's state read by the sibling daemon-*.ts parts
 	readonly #inbound: DaemonInbound;
-	readonly #landing: DaemonTaskLanding;
 	readonly #review: DaemonSkillReview;
 	readonly #council: CouncilService;
+	readonly #repair: RepairService;
 	readonly #gates: GateSweep;
 	/** Open gates of the last gate evaluation, reused by `status` (`GateSummaryCache`); the sweep records every judgement. */
 	readonly #gateCache = gateSummaryCacheFor(() => this.#ctx); // field initializers run before the ctor stores #ctx; read lazily
@@ -193,11 +173,11 @@ export class Daemon {
 	readonly #pending: PendingDispatchSweep;
 	readonly #quota: DaemonQuotaGate;
 	readonly #morningBrief: DaemonMorningBrief;
+	readonly #routines: DaemonRoutines;
 	readonly #media: DaemonMediaSweep;
 	readonly #experiments: DaemonExperimentsSweep;
 	readonly #orphans: DaemonOrphanSweep;
 	readonly #picker: DaemonCommandPicker;
-
 	constructor(options: DaemonOptions) {
 		const daemon = this;
 		this.#ctx = {
@@ -231,6 +211,9 @@ export class Daemon {
 			get lanes() {
 				return daemon.#lanes;
 			},
+			get lanesAvailable() {
+				return daemon.#laneFactory !== undefined;
+			},
 			get broker() {
 				return daemon.#broker;
 			},
@@ -238,19 +221,19 @@ export class Daemon {
 				return daemon.#wikiNotes;
 			},
 			get taskGates() {
-				return daemon.#taskGates;
+				return daemon.#tasks?.gates;
 			},
 			get lander() {
-				return daemon.#lander;
+				return daemon.#tasks?.lander;
 			},
 			get checkRunner() {
-				return daemon.#checkRunner;
+				return daemon.#tasks?.checkRunner;
 			},
 			get remoteCheckRunner() {
-				return daemon.#remoteCheckRunner;
+				return daemon.#tasks?.remoteCheckRunner;
 			},
 			get taskSweeper() {
-				return daemon.#taskSweeper;
+				return daemon.#tasks?.taskSweeper;
 			},
 			get hostMcp() {
 				return daemon.#hostMcp;
@@ -261,14 +244,15 @@ export class Daemon {
 			onQuotaError: (info) => daemon.#quota.noteQuotaError(info),
 		};
 		this.#inbound = new DaemonInbound(this.#ctx);
-		this.#landing = new DaemonTaskLanding(this.#ctx);
 		this.#review = new DaemonSkillReview(this.#ctx, (originKey, sessionDir) => this.#makeDriver(originKey, sessionDir));
 		this.#council = createCouncilService(this.#ctx);
+		this.#repair = createRepairService(this.#ctx, () => renderStatusText(this.status()));
 		this.#gates = new GateSweep(this.#ctx);
 		this.#pending = new PendingDispatchSweep(this.#ctx);
 		this.#quota = new DaemonQuotaGate(this.#ctx);
 		this.#quota.setAgyPool(options.agyPool);
 		this.#morningBrief = new DaemonMorningBrief(this.#ctx);
+		this.#routines = new DaemonRoutines(this.#ctx, (originKey, sessionDir) => this.#makeDriver(originKey, sessionDir));
 		this.#media = new DaemonMediaSweep(this.#ctx);
 		this.#experiments = new DaemonExperimentsSweep(this.#ctx);
 		this.#orphans = new DaemonOrphanSweep(this.#ctx);
@@ -286,7 +270,6 @@ export class Daemon {
 		this.#log = watchRepeatedFailures(this.#ctx, options.log);
 		this.#frozen = createFreezeProbe(options.config.homeDir);
 	}
-
 	peerTouched(originKey: string): boolean {
 		return peerTouched(this.#ctx, originKey);
 	}
@@ -305,7 +288,6 @@ export class Daemon {
 	cwdFor(originKey: string): string {
 		return cwdFor(this.#ctx, originKey);
 	}
-
 	/** The child of a [TASK] worker origin (`driverFactory`): the agy print driver for an agy row, else omp RPC. */
 	taskDriver(originKey: string, sessionDir: string, rpcEnv: TaskRpcEnv): OmpSessionDriver {
 		return taskDriver(this.#ctx, originKey, sessionDir, rpcEnv);
@@ -319,11 +301,14 @@ export class Daemon {
 		return this.#inbound.controlTask(taskId, control);
 	}
 
-	autoLand(row: TaskRow, gate?: TaskGateHooks): Promise<TaskLandOutcome> {
-		return this.#landing.autoLand(row, gate);
+	routineRun(name: unknown): Promise<{ ok: boolean; text: string }> {
+		return this.#routines.runNow(name);
 	}
 
-	/** Per platform with a thread reader: what the mailbox reads a turn's thread context through. */
+	autoLand(row: TaskRow, gate?: TaskGateHooks): Promise<TaskLandOutcome> {
+		return this.#runtime.landing.autoLand(row, gate);
+	}
+
 	#threadSources(): Map<ChatPlatform, ThreadSource> {
 		const timeout =
 			this.#options.threadContextTimeoutMs === undefined ? {} : { timeoutMs: this.#options.threadContextTimeoutMs };
@@ -356,7 +341,6 @@ export class Daemon {
 		return this.#broker;
 	}
 
-	/** Raw factory output wrapped so opRefs are unique across driver instances (see `NamespacedDriver`). */
 	#makeDriver(originKey: string, sessionDir: string): OmpSessionDriver {
 		this.#driverCount += 1;
 		return new NamespacedDriver(
@@ -486,10 +470,10 @@ export class Daemon {
 			// Read on every turn: a reload replaces this.#options.config, a captured local config would not follow it.
 			recallEnabled: () => this.#options.config.recallEnabled !== false,
 			// Same test as the driver factory (run.ts): only an omp child gets the host tools.
-			hostTools: () => this.#options.config.agent !== "agy" && this.#options.config.agent !== "gjc",
+			hostTools: () => this.#options.config.agent !== "agy",
 			// Only where the board tools are (`#hostToolSet`): an omp child of a lane or a peer-bot-free Discord conversation.
 			boardNotice: (originKey) =>
-				this.#options.config.agent === "agy" || this.#options.config.agent === "gjc" || this.peerTouched(originKey)
+				this.#options.config.agent === "agy" || this.peerTouched(originKey)
 					? undefined
 					: boardNoticeFor(store, originKey),
 			costCap: () => this.#options.config.costCap,
@@ -498,6 +482,7 @@ export class Daemon {
 			commandPicker: (info) => this.#picker.open(info),
 			distillProvider: (originKey) => this.#review.distill(originKey),
 			councilProvider: (origin, thread, question) => this.#council.request(origin, thread, question),
+			repairProvider: (origin, thread, focus, opRef) => this.#repair.request(origin, thread, focus, opRef),
 			// Discord channels only (DMs, lanes and monitors have no cached place): the port's cache, no call.
 			conversationContext: (originKey) => {
 				const ref = parseChatOrigin(originKey);
@@ -556,7 +541,7 @@ export class Daemon {
 				isLaneOrigin(originKey) ? this.#lanes?.launchRefusal(originKey, driver) : undefined,
 			onLaunchRefused: (originKey, reason) => this.#lanes?.failLaunch(originKey, reason) ?? Promise.resolve(),
 			onTurnSettled: (info) => handleTurnSettled(this.#ctx, info),
-			onDispatchFailed: (i) => laneWorktreeMissing({ store, channels: this.#channels, clock: this.#clock, log }, i),
+			onDispatchFailed: (i) => this.#runtime.handleWorktreeMissing(i),
 			onStallEscalate: (info) => notifyStall(this.#ctx, info),
 			dialogs: {
 				open: (originKey) => this.#approval.openDialogs(originKey),
@@ -565,80 +550,37 @@ export class Daemon {
 			},
 			driverFactory: (origin, dir) => this.#makeDriver(origin, dir),
 		});
-		const localOps = resolveTaskHost(null, undefined);
-		const lander =
-			this.#options.landLane ?? createLaneLander({ removeWorktree: (input) => localOps.removeWorktree(input) });
-		this.#lander = lander;
-		// The independent review before an auto-merge: a one-shot `omp -p` under the same safety floors.
+		// tasks/lanes 경계는 첫 사용까지 미룬다(`daemon-task-lazy.ts`): 부팅의 정적 import에서 `tasks/*`·`lanes/*`를 뺀다.
 		const reviewer = reviewerDeps(() => this.#options.config, log, this.#options.laneReviewRun);
 		const qaWorktreesDir = join(config.homeDir, "qa-worktrees");
-		// One QA at a time, lanes and [TASK]s alike (it clears every copy in qa-worktrees); a lane's reviews get their own slot of two.
-		const qaSlot = createGateSlot();
-		this.#taskGates = new TaskGateRunner({
-			ledger: store.tasks,
-			slot: qaSlot,
-			reviewer,
-			qaWorktreesDir,
-			headOf: (worktree) => localOps.headOf(worktree),
-			now: () => this.#clock.now(),
-			log,
-			land: (row) => this.#landing.landAuto(row),
-		});
-		this.#lanes = new LaneManager({
-			wikiNotes,
-			boardUrl: () => this.#options.config.herdrBoard?.url,
-			recordsRepo: () => this.#options.config.recordsRepo,
-			idStart: () => this.#options.config.idStart,
-			laneForumId: () => this.#options.config.channels.discord?.laneForumId,
-			landMode: (repo) => landModeOf(this.#options.config, repo),
+		this.#tasks = new LazyTaskRuntime(this.#ctx, {
 			store,
-			channels: this.#channels,
-			clock: this.#clock,
-			timezone: config.timezone,
-			log,
-			sessionsRoot,
-			route: (record) => this.#router?.route(record) ?? Promise.resolve(),
-			stopWhenIdle: (originKey) => this.#router?.mailbox(originKey).stopWhenIdle() ?? Promise.resolve(),
-			pauseTurn: (originKey) =>
-				this.#router?.mailbox(originKey).pauseTurn() ?? Promise.resolve({ busy: false, settled: true }),
-			resumePending: (originKey) => this.#router?.mailbox(originKey).resumePending() ?? Promise.resolve(),
-			sessionDirFor: (originKey) => sessionDirFor(sessionsRoot, originKey, 1),
-			session: this.#router.sessionOps(),
-			...(this.#options.pidAlive === undefined ? {} : { pidAlive: this.#options.pidAlive }),
-			...(this.#options.attachStartedAt === undefined ? {} : { attachStartedAt: this.#options.attachStartedAt }),
-			frozen: this.#frozen,
-			// An external PR's approval goes through `ask` with the lane thread as origin (escalation channel, pointer).
-			requestApproval: ({ channel, summary, detail, origin, signal }) =>
-				this.#approval.ask(channel, summary, { signal, detail, origin }),
-			// taskAutoLand is a live setting (`jabbu-pocket reload`); an apply code rollback holds auto-merge (`<home>/autoland.hold`).
-			autoLandPolicy: () => autoLandPolicy(this.#ctx),
-			autoLandHold: () => readAutoLandHold(config.homeDir),
-			// Cards mention the owner on the platform of the lane's thread.
-			ownerUserId: (platform) => (platform === "discord" ? config.channels.discord?.ownerUserId : undefined),
-			// A turn still starting counts as busy: `state.busy` is set only once the prompt resolves.
-			laneBusy: (originKey) => this.#router?.mailbox(originKey).turnPending ?? false,
-			laneModels: () => this.#options.config.lanes?.models,
-			ownerSilenceMinutes: () => OWNER_SILENCE_MINUTES,
-			// A merged lane's non-blocking leftovers (`leftovers`) go to followups.jsonl; a closing lane's file evidence to lanes/.
-			followupsFile: join(config.homeDir, "followups.jsonl"),
-			lanesDir: join(config.homeDir, "lanes"),
+			config,
 			reviewer,
-			// The run QA (`taskAutoLand.qa`) runs in detached copies here, under the reviewer's omp setup.
+			landLane: this.#options.landLane,
 			qaWorktreesDir,
-			// Two reviews at once; the QA keeps the one-at-a-time slot it shares with the [TASK] gate.
-			gateSlot: createGateSlot(2),
-			qaSlot,
-			...(this.#options.maxLanes === undefined ? {} : { maxLanes: this.#options.maxLanes }),
-			hostSessions: {
-				ceiling: resolvedCeiling(gateOptionsFromConfig(config).hostSessionCeiling),
-				onPressure: () => this.#startIdleSweep(),
-			},
-			quotaRefusal: (model, originKey) => this.#quota.refusalFor(model, originKey),
-			...(this.#options.hostLoad === undefined ? {} : { hostLoad: this.#options.hostLoad }),
-			...(this.#options.statfs === undefined ? {} : { statfs: this.#options.statfs }),
-			...(this.#options.verifyClaim === undefined ? {} : { verify: this.#options.verifyClaim }),
-			land: lander,
+			localOps: resolveTaskHost(null, undefined),
+			herdr: config.herdr,
+			herdrRun: this.#options.herdrRun,
+			requestTaskSweep: (taskId) => this.#requestTaskSweep(taskId),
+			repoMatches: (row, repos) => this.repoMatches(row, repos),
+			autoLand: (row, gate) => this.autoLand(row, gate),
+			log,
+			now: () => this.#clock.now(),
 		});
+		// The manager is built at the first lane use (`#lanes`): a home that runs none never pays for its module graph.
+		this.#laneFactory = () =>
+			createLaneManager(this.#ctx, {
+				config,
+				sessionsRoot,
+				wikiNotes,
+				lander: this.#runtime.lander,
+				reviewer,
+				// One QA at a time, lanes and [TASK]s alike (it clears every copy in qa-worktrees).
+				qaSlot: this.#runtime.qaSlot,
+				qaWorktreesDir,
+				quotaRefusal: (model, originKey) => this.#quota.refusalFor(model, originKey),
+			});
 		this.#monitors = new MonitorScheduler({
 			store,
 			router: this.#router,
@@ -656,7 +598,7 @@ export class Daemon {
 			sessionsRoot,
 			drainDeferNoticed: this.#drainDeferNoticed,
 			pending: this.#pending,
-			landing: this.#landing,
+			landing: this.#runtime.landingRef,
 			picker: this.#picker,
 			statusText: (originKey) => this.#statusText(originKey),
 		});
@@ -706,25 +648,18 @@ export class Daemon {
 		// herdr off: the sweep leaves the herdr rows alone (never read or reminded); say so once. Headless rows need no herdr.
 		const orphaned = config.herdr === undefined ? store.tasks.listActive().filter((r) => r.runtime === "herdr") : [];
 		if (orphaned.length > 0) log.warn("tasks_orphaned", { count: orphaned.length });
-		const sweep = createTaskSweep(this.#ctx, {
-			store,
-			config,
-			herdr: config.herdr,
-			herdrRun: this.#options.herdrRun,
-			requestTaskSweep: (taskId) => this.#requestTaskSweep(taskId),
-			repoMatches: (row, repos) => this.repoMatches(row, repos),
-			autoLand: (row, gate) => this.autoLand(row, gate),
-			landReady: () => this.#landing.landReady(),
-			pollTaskPrLand: (row) => this.#landing.pollPrLand(row),
-			retryPrLand: (row) => this.#landing.retryPrLand(row),
-		});
-		this.#herdrHealth = sweep.herdrHealth;
-		this.#checkRunner = sweep.checkRunner;
-		this.#remoteCheckRunner = sweep.remoteCheckRunner;
-		this.#taskSweeper = sweep.taskSweeper;
-		this.#ipc = startIpcServer(this.socketPath, (request) => handleIpc(this.#ctx, this, this.#landing, request));
+		this.#ipc = startIpcServer(this.socketPath, (request) =>
+			handleIpc(this.#ctx, this, this.#runtime.landingRef, request),
+		);
 		this.#hostMcp = startHostMcpServer(this.#log);
-		await this.#bootBackup();
+		this.#bootBackup = new BootBackupStep({
+			config,
+			now: () => this.#clock.now(),
+			...(this.#options.bootBackup === undefined ? {} : { run: this.#options.bootBackup }),
+			log,
+		});
+		if (this.#bootBackup.start()) this.#phase = "boot_backup";
+		if (await this.#bootBackup.done()) this.#phase = "starting";
 		if (this.#stopped) throw new Error("daemon stopped before start");
 		// Rule (1): rows still pending in the ledger are dispatched again (a frozen bot's mailboxes hold autonomous rows).
 		this.#pending.noteFrozenHeld(store.listInbound({ state: "pending" }));
@@ -817,6 +752,7 @@ export class Daemon {
 			await run("pending_sweep", () => this.#pending.sweep());
 			await run("quota_poll", () => this.#quota.maybePoll());
 			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
+			await run("routine_tick", () => this.#routines.maybeTick());
 			await run("picker_prune", () => this.#picker.pruneExpired());
 			await run("feature_health", () => this.#featureHealth.sweep());
 			const evaluated = await this.#gates.sweep().catch((error: unknown) => {
@@ -852,7 +788,9 @@ export class Daemon {
 	}
 
 	#startLaneTick(): void {
-		const lanes = this.#lanes;
+		// A built manager, or lanes a previous process left open: only then is there anything to tick (a home that
+		// never ran a lane must not build the manager just for the tick).
+		const lanes = this.#lanesValue ?? (this.#store?.countOpenLanes() ? this.#lanes : undefined);
 		if (lanes !== undefined) this.#runBgSweep("lane", () => lanes.tick(), "lane_tick_failed");
 	}
 	#startIdleSweep(): void {
@@ -875,21 +813,7 @@ export class Daemon {
 	}
 
 	/** First install without a backup stamp runs one boot backup before the first gate sweep, off-thread: a synchronous backup of a slow, large home would stall the watchdog beat and boot-loop. */
-	async #bootBackup(): Promise<void> {
-		if (readStamp(join(this.#options.config.homeDir, "backups")) !== undefined) return;
-		this.#phase = "boot_backup";
-		const worker = startBootBackup(this.#options.config, new Date(this.#clock.now()), this.#options.bootBackup);
-		this.#bootBackupWorker = worker;
-		try {
-			const result = await worker.done;
-			this.#log.info("boot_backup_done", { file: result.file, bundle: result.bundle ?? "none" });
-		} catch (error) {
-			this.#log.warn("boot_backup_failed", { error: String(error) });
-		}
-		this.#phase = "starting";
-	}
 
-	/** Peer silence alerts, from the first sweep after the startup recovery. */
 	#sweepPeerSilence(): void {
 		if (!this.#peerSilenceArmed) return;
 		const alerts = this.#store?.alertSilentPeers() ?? 0;
@@ -907,7 +831,7 @@ export class Daemon {
 
 	/** Every `taskSweepMs`, in the background: remote reads can take seconds and must not stall the sweep chain. */
 	#maybeSweepTasks(): void {
-		const interval = this.#options.taskSweepMs ?? TASK_SWEEP_MS;
+		const interval = this.#options.taskSweepMs ?? taskSweepMs();
 		const mono = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
 		if (interval <= 0 || mono - this.#lastTaskSweepAt < interval) return;
 		void this.sweepTasks();
@@ -918,9 +842,10 @@ export class Daemon {
 
 	/** One local herdr reachability check (herdr on, with or without tasks): writes the `herdr-health` stamp. */
 	async checkHerdrHealth(): Promise<void> {
-		if (this.#herdrHealth === undefined || this.#stopped) return;
+		const herdrHealth = this.#tasks?.herdrHealth;
+		if (herdrHealth === undefined || this.#stopped) return;
 		try {
-			const health = await this.#herdrHealth.check();
+			const health = await herdrHealth.check();
 			if (!health.ok) this.#log.warn("herdr_health_failed", { fails: health.fails, error: health.error });
 		} catch (error) {
 			this.#log.warn("herdr_health_check_failed", { error: String(error) });
@@ -929,7 +854,8 @@ export class Daemon {
 
 	/** One [TASK] sweep (files and git only); overlapping calls collapse into the running one. */
 	async sweepTasks(): Promise<void> {
-		if (this.#taskSweeping || this.#taskSweeper === undefined || this.#stopped) return;
+		const tasks = this.#tasks;
+		if (this.#taskSweeping || tasks === undefined || this.#stopped) return;
 		this.#taskSweeping = true;
 		// Only a sweep that actually starts stamps the cadence: a no-op call while one runs must not eat it.
 		this.#lastTaskSweepAt = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
@@ -939,7 +865,7 @@ export class Daemon {
 				this.#taskSweepAgain = false;
 				const due = new Set(this.#taskSweepDue);
 				this.#taskSweepDue.clear();
-				await this.#taskSweeper
+				await tasks.taskSweeper
 					.sweep(due)
 					.catch((error: unknown) => this.#log.error("task_sweep_failed", { tasks: due.size, ...errorFields(error) }));
 				again += 1;
@@ -1115,8 +1041,8 @@ export class Daemon {
 				this.#loadedHead,
 			),
 			phase: this.#phase,
-			...frozenField(home),
-			log: logHealth(home),
+			...frozenField(home), // a live read: a freeze written a moment ago must show at once (the cached probe would hide it)
+			log: cachedLogHealth(home),
 			slo: readSlo(home, now, {
 				sloRows: this.#heartbeat?.slo?.readRows(now),
 				failedNotices: (s) => this.store.failedTurnNoticesSince(s),
@@ -1169,17 +1095,17 @@ export class Daemon {
 	repoMatches(row: TaskRow, repos: readonly string[]): Promise<boolean> {
 		return repoMatchesTask(this.#options.config, row, repos);
 	}
-
 	quotaIdle(): Promise<void> {
 		return this.#quota.idle();
 	}
-
 	/** SIGTERM path: stop intake, drain bounded turns, wait for background sweeps/panel, stop children, and close store. */
 	async stop(): Promise<void> {
 		if (this.#stopPromise === undefined) {
 			this.#stopped = true;
 			this.#review.stop();
+			this.#routines.stop();
 			this.#council.stop();
+			this.#repair.stop();
 			this.#router?.stopDispatching();
 			// Stop monitors before any await so an in-flight sweep cannot start a new cron command.
 			this.#monitors?.stop();
@@ -1187,16 +1113,13 @@ export class Daemon {
 		}
 		return this.#stopPromise;
 	}
-
 	async #shutdown(): Promise<void> {
-		this.#bootBackupWorker?.terminate();
+		this.#bootBackup?.terminate();
 		clearInterval(this.#timer);
 		await this.#boundedIdle(this.#inbound.idle(), "stop_away_timeout");
 		await Promise.all([this.#ipc?.stop(), this.#hostMcp?.stop()]);
-		this.#lanes?.stop();
-		this.#landing.stop();
-		await this.#taskGates?.stop();
-		await Promise.all([this.#checkRunner?.stop(), this.#remoteCheckRunner?.stop()]);
+		this.#lanesValue?.stop();
+		await this.#tasks?.stop();
 		this.#heartbeat?.slo?.close();
 		this.#heartbeat?.stop();
 		this.#heartbeat = undefined;
@@ -1209,6 +1132,7 @@ export class Daemon {
 		await this.#drainRunningTurns();
 		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 		await this.#morningBrief.idle();
+		await this.#routines.idle();
 		await this.#quota.idle();
 		await this.#router?.close();
 		this.#store?.close();

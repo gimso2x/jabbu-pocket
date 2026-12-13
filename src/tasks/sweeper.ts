@@ -149,8 +149,8 @@ export interface TaskSweepDeps extends ReworkTipDeps {
 	pollTaskPrLand?(row: TaskRow): Promise<void>;
 	/** Retries a review task's `blocked` PR landing when its branch got a new tip (the tip is the only read otherwise); never throws. */
 	retryPrLand?(row: TaskRow): Promise<void>;
-	/** Whether the task's repository lands through a PR (`lanes.land` pr): the reached card then promises no ff merge or push. */
-	landsViaPr?(row: TaskRow): Promise<boolean>;
+	/** How the task's repository lands (`pr`/`ff` through `lanes.land`, or the local clone a host's `repos` maps it to), `remote` when nothing maps it to this machine. */
+	landKind?(row: TaskRow): Promise<"pr" | "ff" | "remote">;
 	/** Whether a review task's gate was cut off (a restart) before its receipts: the sweep starts it again. */
 	gatePending?(row: TaskRow): Promise<boolean>;
 	/** Why auto-merge is held after an apply code rollback (`<home>/autoland.hold`); undefined = not held. */
@@ -184,8 +184,8 @@ export interface TaskCheckResult {
 export class TaskSweeper {
 	readonly #deps: TaskSweepDeps;
 	readonly #remoteClock = new RemoteJudgeClock();
-	/** Whether each reached task's repository lands through a PR, as of its reach (in memory: only the card wording). */
-	readonly #viaPr = new Map<string, boolean>();
+	/** How each reached task's repository lands, as of its reach (in memory: the auto-merge gate and the card's wording); a task on a host stays `remote` when the lookup is absent. */
+	readonly #landKind = new Map<string, "pr" | "ff" | "remote">();
 	/** Consecutive read failures per task (in memory: a restart only delays the alert). */
 	readonly #failures = new Map<string, { count: number; since: number }>();
 	/** Last `updated` value read from each task's PROGRESS.md (in memory: a restart re-reads it once). */
@@ -574,17 +574,17 @@ export class TaskSweeper {
 		const policy = this.#deps.autoLandPolicy?.();
 		const link = await this.#boardLink(row);
 		const post = this.#reachPost(row, judgement, tip);
-		this.#viaPr.set(row.taskId, (await this.#deps.landsViaPr?.(row)) ?? false);
+		this.#landKind.set(row.taskId, (await this.#deps.landKind?.(row)) ?? (row.host === null ? "ff" : "remote"));
 		if (policy === undefined || this.#deps.autoLand === undefined) {
 			await post(this.#reached(row, judgement, ownerUserId, link));
 			actions.push("Outcome notice");
 			return;
 		}
-		// A task on a host is looked up through its local clone, and only when it lands through a PR (else it is refused for being remote).
+		// A task on a host is landed here when its repository maps to a local clone and it is not in the confident band (a remote task gets no review·QA gate); anything else is refused for being remote.
 		const band = confidentBand(row.risk, policy);
-		const viaPr = this.#viaPr.get(row.taskId) === true;
-		const remoteViaPr = row.host !== null && viaPr && band === undefined;
-		const repoMatched = (row.host === null || viaPr) && (await this.#repoMatches(row, policy.repos));
+		const mapped = this.#landKind.get(row.taskId) !== "remote";
+		const remoteMapped = row.host !== null && mapped && band === undefined;
+		const repoMatched = mapped && (await this.#repoMatches(row, policy.repos));
 		// After an apply reverted the code, the commit that broke the daemon must not be merged again unasked.
 		const hold = this.#deps.autoLandHold?.();
 		if (hold !== undefined) log.info("task_autoland_held", { task: row.taskId, reason: hold });
@@ -598,7 +598,7 @@ export class TaskSweeper {
 		// A task in the confident band is judged without the gate's receipts first: only one the gate alone holds back
 		// reaches `autoLand`, whose gate then runs review → QA → landing.
 		const ungated = band === undefined ? policy : { repos: policy.repos, maxRisk: band.maxRisk };
-		const blockers = [...held, ...autoLandBlockers(row, judgement, ungated, repoMatched, remoteViaPr)];
+		const blockers = [...held, ...autoLandBlockers(row, judgement, ungated, repoMatched, remoteMapped)];
 		if (blockers.length > 0) {
 			log.info("task_autoland_skipped", { task: row.taskId, reasons: blockers.join(" · ") });
 			await post(this.#reached(row, judgement, ownerUserId, link, { kind: "skipped", reasons: blockers }));
@@ -1086,8 +1086,8 @@ export class TaskSweeper {
 		link: string | undefined,
 		note?: ReachedAutoLandNote,
 	): TaskCard {
-		const viaPr = this.#viaPr.get(row.taskId) === true;
-		return buildReachedCard(row, judgement, ownerUserId, link, note, this.#deps.diffLink?.(row), viaPr);
+		const prMode = this.#landKind.get(row.taskId) === "pr";
+		return buildReachedCard(row, judgement, ownerUserId, link, note, this.#deps.diffLink?.(row), prMode);
 	}
 
 	async #boardLink(row: TaskRow): Promise<string | undefined> {

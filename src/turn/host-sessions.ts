@@ -133,7 +133,15 @@ export interface HostSessionsInfo {
 	byInstall?: readonly HostSessionInstallCount[];
 }
 
+const HOST_SESSIONS_TTL_MS = 2_000;
+let cachedSessions: { at: number; count: number | null } | undefined;
+
 /** The status numbers for a config-decided ceiling; `undefined` while no ceiling is decided (test configs without the key). */
 export function hostSessionsInfo(ceiling: number | undefined): HostSessionsInfo | undefined {
-	return ceiling === undefined ? undefined : { count: ompRpcSessions() ?? null, ceiling };
+	if (ceiling === undefined) return undefined;
+	const now = Date.now();
+	if (cachedSessions === undefined || now - cachedSessions.at >= HOST_SESSIONS_TTL_MS) {
+		cachedSessions = { at: now, count: ompRpcSessions() ?? null };
+	}
+	return { count: cachedSessions.count, ceiling };
 }

@@ -34,10 +34,7 @@ export type DriverFactory = (originKey: string, sessionDir: string) => OmpSessio
 /** Consecutive failed turns (dispatch, failed final, mid-turn exit) before the owner escalation fires. */
 export const DEFAULT_ESCALATE_AFTER = 3;
 
-/**
- * Failure signs that mean the session's model is gone (a provider removed it while the child was running, the
- * 2026-10-24 outage): the live driver gets an immediate re-heal, not only on the next session open.
- */
+/** Failure signs that mean the session's model is gone (a provider removed it while the child was running, the 2026-10-24 outage): the live driver gets an immediate re-heal, not only on the next session open. */
 export const MODEL_FAILURE_SIGN = /could not restore model|model not found|unknown model|no such model/i;
 
 /** Whether a failure sign names a missing model and is therefore worth an immediate `#healStaleModel` run. */
@@ -182,6 +179,8 @@ export interface MailboxDeps {
 	distillProvider?: (originKey: string) => Promise<string>;
 	/** `!council <질문>` answer: starts a read-only multi-model deliberation and says so (or why not); absent = not wired. */
 	councilProvider?: (originKey: string, threadRef: string, question: string) => Promise<string>;
+	/** `!repair [초점]` answer: starts one bounded diagnosis in an isolated stock OMP session and says so; absent = not wired. */
+	repairProvider?: (originKey: string, threadRef: string, focus: string, opRef: string) => Promise<string>;
 	/** When the platform says an inbound message was sent (epoch ms); undefined = unknown, and `!stop` then acts as read. */
 	sentAt?: (platformMessageId: string) => number | undefined;
 	/** Read on every new turn: whether its prompt may carry channel-scoped recall. Absent = never. */

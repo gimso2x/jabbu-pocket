@@ -186,6 +186,7 @@ function makeAlertCtx(
 		store: daemon.store as unknown as DaemonStore,
 		router: undefined,
 		lanes: undefined,
+		lanesAvailable: false,
 		broker: undefined,
 		wikiNotes: undefined,
 		taskGates: undefined,

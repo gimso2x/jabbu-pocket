@@ -107,6 +107,7 @@ function ledgerFrom(counts: Partial<Record<DeliveryState, number>>): StatusRepor
 
 export type LiveOrigin = Pick<OriginStatus, "ompPid" | "busy">;
 
+/** The `frozen` field of a status report: always a live read (a caller with its own freeze state builds the field itself). */
 export function frozenField(homeDir: string): { frozen?: FreezeState } {
 	const frozen = readFreeze(homeDir);
 	return frozen === undefined ? {} : { frozen };

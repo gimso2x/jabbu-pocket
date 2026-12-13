@@ -134,8 +134,7 @@ export type OmpDialogResponse =
 	| { data: FormSubmission };
 
 /**
- * Answers one omp dialog for the owner. `signal` aborts when omp withdraws the dialog (its own timeout or an aborted
- * turn); the answer is then dropped. `undefined` or a throw is answered `cancelled` (fail-closed).
+ * Answers one omp dialog for the owner; `signal` aborts when omp withdraws it, and `undefined` or a throw is `cancelled`.
  */
 export type OmpDialogAnswerer = (
 	request: OmpDialogRequest,
@@ -171,10 +170,10 @@ export interface OmpTurnUsage {
 export interface OmpState {
 	sessionId: string;
 	sessionFile?: string;
-	/** Nothing is streaming or compacting. */
 	idle: boolean;
 	/** Idle and nothing queued or pending (omp `isSettled`). */
 	settled: boolean;
+	idleVersion?: number; // sampled before this read: equal values across two reads saw no goal/dialog/run arrive
 	queuedMessageCount: number;
 	messageCount: number;
 	/** `provider/id` of the active model. */
@@ -185,6 +184,8 @@ export interface OmpState {
 	configuredThinking?: string;
 	/** Context use (`get_state.contextUsage`); tokens/percent are null when omp does not know them yet. */
 	context?: { tokens: number | null; window: number; percent: number | null };
+	/** The session's task list (`get_state.todoPhases`); undefined without a list, so the status line leaves it out. */
+	todos?: { done: number; total: number; current?: string };
 	fastModeEnabled?: boolean;
 	fastModeActive?: boolean;
 }
@@ -245,6 +246,8 @@ export interface OmpSessionDriver {
 	newSession(): Promise<{ cancelled: boolean }>;
 	/** Continue the newest session in this driver's `sessionDir` (or start a fresh one). */
 	openSession(): Promise<OmpOpenResult>;
+	/** Materialize an unpersisted fresh session onto disk before its first prompt; returns its path when written. */
+	ensureSessionOnDisk?(): Promise<string | undefined>;
 	/** Open a specific session file (`/resume-jabbu`). `resumed` reports whether the requested session was
 	 * actually resumed: false when the driver fell back to a fresh session (drivers that cannot tell omit it). */
 	switchSession(sessionFile: string): Promise<{ cancelled: boolean; resumed?: boolean }>;
@@ -258,10 +261,7 @@ export interface OmpSessionDriver {
 	availableCommands(): Promise<OmpCommand[]>;
 	setThinking(level: string): Promise<void>;
 	setFastMode?(enabled: boolean): Promise<{ enabled: boolean; active: boolean }>;
-	/**
-	 * Replaces the session's task list (omp RPC `set_todos`). Drivers without omp todos (agy) resolve without
-	 * doing anything and log `set_todos_unsupported`; the caller never treats that as a failure.
-	 */
+	/** Replaces the session's task list (omp RPC `set_todos`); drivers without todos log `set_todos_unsupported`. */
 	setTodos(phases: TodoPhase[]): Promise<void>;
 	/** Summarize older context while idle. */
 	compact(instructions?: string): Promise<OmpCompactResult>;

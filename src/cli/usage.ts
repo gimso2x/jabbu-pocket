@@ -220,6 +220,8 @@ export const LANES_USAGE = `  lanes watch <lane|origin> [--lines N]   follow a l
                                  text and tool calls, one line each (last N, default 10, then new entries); the file is the
                                  one the daemon's running child has open, else the one the next child would resume; Ctrl-C stops
   lanes watch <T-YYYYMMDD-NN>    the same for a local herdr TASK worker: the newest omp session of its worktree
+  lanes agents <lane|origin>     the sub-agents the lane's session has now: its transcript folder beside the session
+                                 file (name, last write, size), newest first; read-only, the daemon need not be running
   lanes attach <lane> [--wait] [--keep-paused]
                                  take a lane's session over in this terminal: the daemon stops the lane's turn (--wait: lets it
                                  finish) and its omp child, then omp --resume opens the same file in the lane's worktree; when
@@ -255,5 +257,19 @@ export const BRIEF_USAGE = `  brief [--since <12h|30m|2d>] [--json]
                                  open health gates, default window 24h; empty sections are left out
 `;
 
+export const ROUTINE_USAGE = `  routine list [--json]          configured built-in routines: on/off, cron, next fire, last run stamp, implemented
+  routine run <name>             ask the running daemon to run one routine now
+  routine collect <name> [--hours N] [--after-id N] [--json] [--limit N] [--bank DB] [--banks-root DIR] [--now ISO]  collect a routine's inputs now
+  routine check <name> [--max-bytes N] [--max-decisions N] [--file FILE] [--bank DB] [--banks-root DIR] [--now ISO]  run a routine's check rules now
+  routine verify <name> [--file FILE] [--record] [--bank DB] [--banks-root DIR] [--now ISO]  run a routine's verification now (memoryAudit only)
+  routine find <name> --since ISO [--bank DB] [--banks-root DIR] [--now ISO]  find a routine's newest retained id (memoryAudit)
+  routine snapshot <name> [--out-dir DIR] [--keep-snapshots N] [--bank DB] [--banks-root DIR] [--now ISO]  take a routine snapshot now (ownerDistill: owner-history/<date>.md · memoryAudit: bank copy)
+  routine corrections            manage the corrections ledger (rule-add|add|validate|report)
+  routine corrections rule-add [--id ID] [--text TEXT] [--source SRC]
+  routine corrections add [--inbound-id N] [--rule ID] [--miss TEXT]
+  routine corrections validate
+  routine corrections report [--days N] [--min N] [--json]
+`;
+
 export const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${PR_INTAKE_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${BRIEF_USAGE}`;
+${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${PR_INTAKE_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${BRIEF_USAGE}${ROUTINE_USAGE}`;

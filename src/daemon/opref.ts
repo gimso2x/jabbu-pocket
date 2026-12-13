@@ -19,6 +19,8 @@ export class NamespacedDriver implements OmpSessionDriver {
 	readonly abortAndClearQueue?: () => Promise<void>;
 	/** Fast mode toggle, defined only when the wrapped driver supports it (absent = unsupported, e.g. agy). */
 	readonly setFastMode?: (enabled: boolean) => Promise<{ enabled: boolean; active: boolean }>;
+	/** Materializes an unpersisted fresh session onto disk when supported (`RpcOmpDriver`). */
+	readonly ensureSessionOnDisk?: () => Promise<string | undefined>;
 
 	constructor(
 		private readonly inner: OmpSessionDriver,
@@ -26,6 +28,7 @@ export class NamespacedDriver implements OmpSessionDriver {
 	) {
 		if (inner.abortAndClearQueue !== undefined) this.abortAndClearQueue = inner.abortAndClearQueue.bind(inner);
 		if (inner.setFastMode !== undefined) this.setFastMode = inner.setFastMode.bind(inner);
+		if (inner.ensureSessionOnDisk !== undefined) this.ensureSessionOnDisk = inner.ensureSessionOnDisk.bind(inner);
 	}
 
 	/** Pid of the omp child when the wrapped driver exposes one (`RpcOmpDriver`). */

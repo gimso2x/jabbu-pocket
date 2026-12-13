@@ -11,7 +11,7 @@ afterAll(() => {
 	for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
 
-test("RpcOmpDriver forwards auto_compaction_start/_end once each, with every field, and not other session notices", async () => {
+test("RpcOmpDriver forwards auto_compaction_start/_end and notice once each, with every field", async () => {
 	const dir = trackedTempDir(tempDirs, "jabbu-compaction-events-");
 	const peer = new FakeOmpPeer();
 	const driver = new RpcOmpDriver({
@@ -43,11 +43,12 @@ test("RpcOmpDriver forwards auto_compaction_start/_end once each, with every fie
 			aborted: false,
 			willRetry: false,
 		};
+		const notice = { type: "notice", text: "n" };
 		// The extension_ui_request frame is pushed last: when it arrives every frame before it was read.
-		for (const frame of [start, skipped, { type: "notice", text: "n" }, start, done]) peer.push(frame);
+		for (const frame of [start, skipped, notice, start, done]) peer.push(frame);
 		peer.push({ type: "extension_ui_request", method: "notify", id: "barrier" });
 		await barrier.promise;
-		expect(received).toEqual([start, skipped, start, done]);
+		expect(received).toEqual([start, skipped, notice, start, done]);
 	} finally {
 		await driver.stop();
 	}

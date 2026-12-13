@@ -242,6 +242,19 @@ describe("loadConfig", () => {
 		expectInvalid(baseConfig({ agent: "claude" }), "field=agent");
 	});
 
+	test("agent gjc (removed) is rejected as an agent error", () => {
+		expectInvalid(baseConfig({ agent: "gjc" }), "field=agent");
+		// A config without the key still loads on the default runtime.
+		expect(load(baseConfig()).agent).toBeUndefined();
+	});
+
+	test("runtime (removed with the gjc runtime) is refused, not silently ignored", () => {
+		// An emptied block is refused the same way: the key itself is gone.
+		expect(loadError(baseConfig({ runtime: {} })).message).toContain("field=runtime");
+		const err = expectInvalid(baseConfig({ runtime: { gjc: { executable: "/usr/local/bin/gjc" } } }), "field=runtime");
+		expect(err.message).toContain("제거된 에이전트 런타임");
+	});
+
 	test("agent agy with an absolute agyExecutable is accepted", () => {
 		const cfg = load(
 			baseConfig({ agent: "agy", agyExecutable: "/home/u/.local/bin/agy", model: "agy/gemini-3.8-flash-high" }),
@@ -593,6 +606,46 @@ describe("loadConfig", () => {
 				ssh: "me@oci",
 			});
 			expect(landModeOfRemote(cfg, "wsl", "/srv/other")).toBeUndefined();
+			expect(landModeOfRemote(cfg, "elsewhere", "/srv/repo")).toBeUndefined();
+		});
+
+		test("landModeOfRemote: remotes가 없으면 dispatchHosts.repos 역매핑으로 그 localRepo의 lanes.land 항목을 찾고, remotes가 같은 경로를 이기고, 매핑 밖은 undefined다(AC-1)", () => {
+			const repoA = makeRepo(repoDirs);
+			const repoB = makeRepo(repoDirs);
+			const repoC = makeRepo(repoDirs);
+			const repoD = makeRepo(repoDirs);
+			writeConfig(
+				baseConfig({
+					lanes: {
+						land: {
+							[repoA]: { mode: "ff" },
+							[repoB]: { mode: "pr" },
+							[repoC]: { mode: "pr", remotes: { wsl: "/srv/shared" } },
+						},
+					},
+					dispatchHosts: {
+						wsl: { ssh: "wsl-box", repos: { [repoA]: "/srv/repo", [repoB]: "/srv/shared", [repoD]: "/srv/plain" } },
+						oci: { ssh: "me@oci", repos: { [repoA]: "/srv/repo" } },
+					},
+					herdr: {},
+				}),
+			);
+			const cfg = loadConfig(home);
+			expect(landModeOfRemote(cfg, "wsl", "/srv/repo")).toMatchObject({
+				mode: "ff",
+				localRepo: repoA,
+				remoteRepo: "/srv/repo",
+				ssh: "wsl-box",
+			});
+			expect(landModeOfRemote(cfg, "oci", "/srv/repo")).toMatchObject({ mode: "ff", localRepo: repoA, ssh: "me@oci" });
+			// 같은 (host, 경로)를 remotes와 repos가 함께 이름하면 remotes가 이긴다.
+			expect(landModeOfRemote(cfg, "wsl", "/srv/shared")).toMatchObject({ mode: "pr", localRepo: repoC });
+			expect(landModeOfRemote(cfg, "wsl", "/srv/plain")).toMatchObject({
+				mode: "ff",
+				localRepo: repoD,
+				ssh: "wsl-box",
+			});
+			expect(landModeOfRemote(cfg, "wsl", "/srv/unmapped")).toBeUndefined();
 			expect(landModeOfRemote(cfg, "elsewhere", "/srv/repo")).toBeUndefined();
 		});
 	});

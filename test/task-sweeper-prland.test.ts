@@ -4,9 +4,8 @@ import { join } from "node:path";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
 import { GATE_STALE_REASON } from "../src/tasks/gate";
 import type { TaskLandOutcome } from "../src/tasks/land";
-import { repoMatchesTask } from "../src/tasks/land-remote";
+import { landKindOf, repoMatchesTask } from "../src/tasks/land-remote";
 import { GATE_RUNNING_LINE, taskLandNote } from "../src/tasks/notify";
-import { landsViaPr } from "../src/tasks/pr-land-task";
 import { REVIEW_REALERT_MS } from "../src/tasks/sweeper";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { git as gitFixture } from "./helpers/git-fixtures";
@@ -71,10 +70,10 @@ describe("TaskSweeper: [TASK] PR 착지의 카드(AC-18)와 레코드 상태(AC-
 	});
 
 	test("AC-18 pr 모드 도달 카드는 ff 머지·push 문구 없이 PR 문구를 쓰고, ff 모드 카드는 그대로다", async () => {
-		const pr = rig({ landsViaPr: async () => true });
+		const pr = rig({ landKind: async () => "pr" });
 		pr.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
 		await pr.sweeper.sweep();
-		const ff = rig({ landsViaPr: async () => false });
+		const ff = rig({ landKind: async () => "ff" });
 		ff.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
 		await ff.sweeper.sweep();
 		expect(posts(pr)).toHaveLength(1);
@@ -286,17 +285,22 @@ describe("TaskSweeper: 원격 pr TASK의 repoMatched(AC-11f)", () => {
 		return repo;
 	}
 
-	/** The sweeper's own `landsViaPr`/`repoMatches` (the daemon's functions) over a config whose `remotes.wsl` is the task's repository `/r/repo`. */
+	/** The sweeper's own `landKind`/`repoMatches` (the daemon's functions) over a config naming the task's repository `/r/repo` on `wsl` (`remotes`, or `dispatchHosts.repos` alone). */
 	function remoteRig(
 		mode: "pr" | "ff",
 		localRepo: string,
 		repos: string[],
 		task: Parameters<typeof rig>[1] = {},
 		band = false,
+		mapping: "remotes" | "repos" | "reposOnly" | "none" = "remotes",
 	) {
+		const useRepos = mapping === "repos" || mapping === "reposOnly";
+		const landEntry = mapping === "remotes" ? { mode, remotes: { wsl: "/r/repo" } } : { mode };
 		const config = {
-			dispatchHosts: { wsl: { ssh: "wsl-ssh", workDir: "/w" } },
-			lanes: { land: { [localRepo]: { mode, remotes: { wsl: "/r/repo" } } } },
+			dispatchHosts: {
+				wsl: { ssh: "wsl-ssh", workDir: "/w", ...(useRepos ? { repos: { [localRepo]: "/r/repo" } } : {}) },
+			},
+			...(mapping === "reposOnly" ? {} : { lanes: { land: { [localRepo]: landEntry } } }),
 		};
 		const landed = { autoLand: 0 };
 		const r = rig(
@@ -308,7 +312,7 @@ describe("TaskSweeper: 원격 pr TASK의 repoMatched(AC-11f)", () => {
 						? { review: { model: "review-model", timeoutMs: 60_000, confident: { maxRisk: "L3", minConfidence: 0.8 } } }
 						: {}),
 				}),
-				landsViaPr: (row) => landsViaPr(config, row),
+				landKind: (row) => landKindOf(config, row),
 				repoMatches: (row, list) => repoMatchesTask(config, row, list),
 				autoLand: async () => {
 					landed.autoLand += 1;
@@ -350,13 +354,31 @@ describe("TaskSweeper: 원격 pr TASK의 repoMatched(AC-11f)", () => {
 		expect(everything(r)).toContain("저장소가 taskAutoLand.repos 밖");
 	});
 
-	test("원격 pr 대조: ff 모드 원격 TASK는 repos 안이어도 '원격 호스트' 사유로 막힌다(저장소 사유는 없다)", async () => {
+	test("원격 ff: repos 안의 localRepo면 '원격 호스트' 사유 없이 autoLand가 불린다(AC-2)", async () => {
 		const local = repoDir();
 		const { r, landed } = remoteRig("ff", local, [local]);
 		await r.sweeper.sweep();
-		expect(landed.autoLand).toBe(0);
-		expect(everything(r)).toContain("원격 호스트(wsl) TASK");
+		expect(landed.autoLand).toBe(1);
+		expect(everything(r)).not.toContain("원격 호스트");
 		expect(everything(r)).not.toContain("저장소가 taskAutoLand.repos 밖");
+	});
+
+	test("원격 ff: dispatchHosts.repos만 있는 매핑(remotes 없음)도 '원격 호스트' 없이 autoLand가 불린다(AC-1)", async () => {
+		const local = repoDir();
+		const { r, landed } = remoteRig("ff", local, [local], {}, false, "repos");
+		await r.sweeper.sweep();
+		expect(landed.autoLand).toBe(1);
+		expect(everything(r)).not.toContain("원격 호스트");
+	});
+
+	test("원격 ff: localRepo가 repos 밖이면 '저장소가 taskAutoLand.repos 밖'으로 막고 autoLand는 0회", async () => {
+		const local = repoDir();
+		const other = repoDir();
+		const { r, landed } = remoteRig("ff", local, [other]);
+		await r.sweeper.sweep();
+		expect(landed.autoLand).toBe(0);
+		expect(everything(r)).toContain("저장소가 taskAutoLand.repos 밖");
+		expect(everything(r)).not.toContain("원격 호스트");
 	});
 
 	test("원격 pr 밴드(L3): 확신도 밴드 위험이면 repos 안·pr 모드여도 스위퍼 카드는 '원격 호스트' 사유로 막고 autoLand는 0회", async () => {
@@ -367,5 +389,21 @@ describe("TaskSweeper: 원격 pr TASK의 repoMatched(AC-11f)", () => {
 		expect(everything(r)).toContain("원격 호스트(wsl) TASK");
 		expect(everything(r)).not.toContain("저장소가 taskAutoLand.repos 밖");
 		expect(posts(r)).toHaveLength(1);
+	});
+
+	test("원격 ff: lanes.land 없이 dispatchHosts.repos만 매핑돼도 autoLand가 불린다(AC-2)", async () => {
+		const local = repoDir();
+		const { r, landed } = remoteRig("ff", local, [local], {}, false, "reposOnly");
+		await r.sweeper.sweep();
+		expect(landed.autoLand).toBe(1);
+		expect(everything(r)).not.toContain("원격 호스트");
+	});
+
+	test("원격 미매핑 거부: remotes·repos 모두 없는 원격 TASK는 '원격 호스트' 사유로 거부하고 autoLand는 0회", async () => {
+		const local = repoDir();
+		const { r, landed } = remoteRig("pr", local, [local], {}, false, "none");
+		await r.sweeper.sweep();
+		expect(landed.autoLand).toBe(0);
+		expect(everything(r)).toContain("원격 호스트(wsl) TASK");
 	});
 });

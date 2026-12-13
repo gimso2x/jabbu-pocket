@@ -339,6 +339,32 @@ async function open(w: RemoteWorld, options: Parameters<RemoteWorld["seed"]>[0] 
 	return seeded;
 }
 
+/** The three documents of a finished task whose one acceptance item is proven by commit `sha`. */
+function writeDocs(w: RemoteWorld, row: TaskRow, sha: string): void {
+	const meta = {
+		taskId: row.taskId,
+		hostLabel: HOST,
+		repo: row.repo,
+		worktree: row.worktree,
+		branch: row.branch,
+		agent: row.agent,
+		threadLink: "x",
+		registeredAt: w.clock.now(),
+		timezone: "Asia/Seoul",
+	};
+	const spec = renderSpec(
+		meta,
+		{ title: "t", risk: "L2", goal: "g", scope: [], exclusions: [], acceptance: [], repo: row.repo },
+		row.acceptance,
+	).replaceAll("- [ ] AC-", "- [x] AC-");
+	writeFileSync(join(row.docsDir, "spec.md"), spec);
+	writeFileSync(join(row.docsDir, "PROGRESS.md"), renderProgress(row.taskId, w.clock.now(), "Asia/Seoul"));
+	writeFileSync(
+		join(row.docsDir, "outcome.md"),
+		`# ${row.taskId} Outcome 증거\n## 요약\n바뀌었습니다.\n## AC-1\n- commit: ${sha.slice(0, 9)} feat: a\n`,
+	);
+}
+
 describe("원격 AC-11: handoff 대신 원격 PR 착지", () => {
 	test("원격 AC-11(b): remotes[host]가 row.repo와 맞고 mode가 pr이면 fetch → PR을 시작하고 '머지해' 인바운드는 0이다", async () => {
 		const w = await start();
@@ -352,8 +378,20 @@ describe("원격 AC-11: handoff 대신 원격 PR 착지", () => {
 		expect(w.row(row.taskId).status).toBe("review");
 	});
 
+	test("원격 AC-11(c): mode가 ff인 매핑이면 '원격 호스트' handoff 없이 로컬 클론에서 ff 머지·push하고 원격 worktree를 정리한다(AC-2)", async () => {
+		const w = await start((hostRepo) => ({ mode: "ff", remotes: { [HOST]: hostRepo } }));
+		const { row, sha } = w.seed({ acceptance: ["하나"] });
+		writeDocs(w, row, sha);
+		expect(await w.daemon.autoLand(row)).toMatchObject({ state: "landed", baseBranch: "main", sha });
+		expect(git(w.repo, "rev-parse", "main")).toBe(sha);
+		expect(git(w.bare, "rev-parse", "main")).toBe(sha);
+		expect(w.mergeInbounds()).toHaveLength(0);
+		expect(ghCalls(w)).toHaveLength(0);
+		expect(existsSync(row.worktree)).toBe(false);
+		expect(w.row(row.taskId).status).toBe("done");
+	});
+
 	const cases: [string, (hostRepo: string) => LandEntry][] = [
-		["ff 모드", (hostRepo) => ({ mode: "ff", remotes: { [HOST]: hostRepo } })],
 		["remotes 없음", () => ({ mode: "pr" })],
 		["remotes가 다른 경로", () => ({ mode: "pr", remotes: { [HOST]: "/somewhere/else" } })],
 	];
@@ -629,32 +667,6 @@ describe("원격 반송: CI 빨강·base 앞섬은 원격 워커로, 코어는 �
 
 describe("원격 merge-base: 워커가 base를 merge한 뒤 무결성 diff의 기준", () => {
 	const TODO_FILE = "base-side.ts";
-
-	/** The three documents of a finished task whose one acceptance item is proven by commit `sha`. */
-	function writeDocs(w: RemoteWorld, row: TaskRow, sha: string): void {
-		const meta = {
-			taskId: row.taskId,
-			hostLabel: HOST,
-			repo: row.repo,
-			worktree: row.worktree,
-			branch: row.branch,
-			agent: row.agent,
-			threadLink: "x",
-			registeredAt: w.clock.now(),
-			timezone: "Asia/Seoul",
-		};
-		const spec = renderSpec(
-			meta,
-			{ title: "t", risk: "L2", goal: "g", scope: [], exclusions: [], acceptance: [], repo: row.repo },
-			row.acceptance,
-		).replaceAll("- [ ] AC-", "- [x] AC-");
-		writeFileSync(join(row.docsDir, "spec.md"), spec);
-		writeFileSync(join(row.docsDir, "PROGRESS.md"), renderProgress(row.taskId, w.clock.now(), "Asia/Seoul"));
-		writeFileSync(
-			join(row.docsDir, "outcome.md"),
-			`# ${row.taskId} Outcome 증거\n## 요약\n바뀌었습니다.\n## AC-1\n- commit: ${sha.slice(0, 9)} feat: a\n`,
-		);
-	}
 
 	/** The base branch's own commit (an unfinished-work marker line in a code file) and the task branch with it merged in by its remote worker. */
 	function mergedTask(w: RemoteWorld) {

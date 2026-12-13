@@ -27,6 +27,7 @@ import {
 } from "../turn/cache-monitor";
 import { COST_CAP_STOP_PREFIX, messageCost } from "../turn/turn-cap";
 import { captureHeads, changedHeadRows, dropTurnHeads, saveTurnHeads } from "../turn/turn-heads";
+import { relayCostWarning } from "./cost-warning-relay";
 import { classifyFailure, exitReason } from "./failure-kind";
 import { type IdleKeepDeps, IdleKeeper, type IdleSweepContext } from "./idle-keep";
 import { newActiveTurn, turnSettledInfo } from "./mailbox-active-turn";
@@ -72,6 +73,7 @@ import {
 	clearSessionCreateBudget,
 	dispatchFailureOutcome,
 	openOriginWithBudget,
+	persistFresh,
 	SessionCreateHeldError,
 } from "./mailbox-session-guard";
 import {
@@ -117,13 +119,15 @@ import {
 	sessionToResume,
 	todoProgress,
 } from "./mailbox-types";
+import { proveIdle } from "./native-idle";
 import { parseThreadRef, TOP_LEVEL_TS } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { buildRecallBlock } from "./recall";
 import { epochDirIsFresh } from "./sessions";
 import { type StuckHit, stuckCancelReason, stuckSteerText } from "./stuck";
-import { readLastAssistantEntry, tryCloseToolFreeFromFile } from "./tool-free-recovery";
+import { readLastAssistantEntry } from "./tool-free-recovery";
+import { sweepUncertainRows } from "./tool-free-sweep";
 import {
 	composeTurnPrompt,
 	EVENT_PERSIST_MS,
@@ -286,10 +290,8 @@ export class OriginMailbox {
 	}
 
 	/**
-	 * Stops the origin's running turn for an owner hold (a paused lane): the child is aborted and the turn settles
-	 * through the normal final path with `error: "lane_paused"` (no failure notice, no failure count). Safe to call
-	 * again — a turn that survived the first abort or a queued message omp started on its own is aborted once more.
-	 * Resolves with the re-read state, which is all the owner is told on.
+	 * Stops the running turn for an owner hold (a paused lane): the child is aborted and the turn settles with
+	 * `lane_paused` (no notice, no failure count). Safe to call again. Resolves with the state, idle only if proven.
 	 */
 	pauseTurn(): Promise<PauseCheck> {
 		return this.#serial(async () => {
@@ -297,8 +299,7 @@ export class OriginMailbox {
 			const driver = this.#driver;
 			if (driver !== undefined) {
 				const turn = this.#turn;
-				// An abort that failed may leave the run going: stop the child before the drain, like
-				// `#abortTurnWith` does, so the next turn never starts on the wedged child.
+				// An abort that failed may leave the run going: stop the child before the drain, like `#abortTurnWith`.
 				let abortFailed = false;
 				try {
 					await driver.abort();
@@ -311,9 +312,10 @@ export class OriginMailbox {
 					await this.#onFinal(driver, final, abortFailed);
 				}
 			}
-			const settled =
-				this.#driver === undefined || (await this.#driver.state().catch(() => ({ settled: false }))).settled !== false;
-			return { busy: this.#turn !== undefined, settled };
+			const proof = this.#driver === undefined ? undefined : await proveIdle(this.#driver);
+			if (proof !== undefined && !proof.settled)
+				log.warn("pause_idle_unproven", { origin: originKey, reason: proof.reason });
+			return { busy: this.#turn !== undefined, settled: proof === undefined || proof.settled };
 		});
 	}
 
@@ -436,9 +438,8 @@ export class OriginMailbox {
 	}
 
 	/**
-	 * Adds one assistant call's price to the running turn, judges the turn with what is known now, and re-reads the
-	 * turn's cost files off the actor's chain (a sub-agent may be spending while this session is quiet, and its own
-	 * session file may have gained `model_usage` records). The judgement is repeated after that read, so a total crossing the ceiling only through those files still warns and stops.
+	 * Adds one assistant call's price to the running turn, judges it, and re-reads the turn's cost files off the
+	 * actor's chain (a sub-agent may be spending while this session is quiet); the judgement repeats after that read.
 	 */
 	#accrueTurnCost(turn: ActiveTurn, message: unknown): void {
 		turn.costUsd += messageCost(message);
@@ -464,8 +465,7 @@ export class OriginMailbox {
 		}
 		log.info("stuck_loop_steer", { origin: originKey, opRef: turn.opRef, tool: hit.toolName, count: hit.count });
 		this.#background("stuck_steer_failed", async () => {
-			// Real omp starts a run when steered while idle: only steer the turn that is still running. A turn
-			// whose final already arrived is idle too — the final's own settlement may still be queued behind us.
+			// Real omp starts a run when steered while idle: only a turn still running may be steered (a final may be queued).
 			if (this.#turn !== turn || !this.#driver || turn.finalArrived) return;
 			await this.#driver.steer(stuckSteerText(hit.toolName, hit.count, hit));
 		});
@@ -565,7 +565,10 @@ export class OriginMailbox {
 		const turn = this.#turn;
 		const correlation = classifyDriverEvent(event, turn);
 		if (correlation === "foreign") return;
+		relayCostWarning(this.#deps, event, turn);
 		turn?.live.feed(event);
+		// A child that settled after its turn ended (a detached job): nothing it left can act now — settle and wake.
+		if (turn === undefined && event.type === "session_settled") this.#wakeAfterSettle();
 		if (this.#onRetryEvent(event)) return;
 		const waiting = event.type === TAIL_WAIT_START_EVENT;
 		if (turn !== undefined && (waiting || event.type === TAIL_WAIT_END_EVENT)) {
@@ -1100,6 +1103,7 @@ export class OriginMailbox {
 		// Only a lane's first prompt has anything to check; every other turn goes on without an extra await.
 		const refusal = this.#freshSession ? this.#deps.launchRefusal?.(driver) : undefined;
 		if (refusal !== undefined && (await this.#refuseLaunch(row, await refusal))) return true;
+		if (driver.ensureSessionOnDisk) this.#sessionFile = (await persistFresh(driver, this.#deps)) ?? this.#sessionFile;
 		// Before `#firstTurnPrompt` clears the fresh flag: a continued session already has its todos.
 		if (this.#freshSession) await this.#plantTodos(driver);
 		const entryCursor = await readEntryCursor(this.#deps, driver, row, "open_turn_cursor_failed");
@@ -1430,20 +1434,18 @@ export class OriginMailbox {
 		});
 	}
 
-	#sweepToolFreeUncertain(): void {
-		const { store, originKey, log } = this.#deps;
-		const uncertain = store.listInbound({ originKey, state: "uncertain" });
-		if (uncertain.length === 0) return;
-		const origin = store.getOrigin(originKey);
-		const sessionFile = origin === undefined ? undefined : sessionToResume(origin);
-		if (sessionFile === undefined) return;
-		const model = this.#turnModel();
-		for (const row of uncertain) {
-			const proof = tryCloseToolFreeFromFile(store, log, row, sessionFile, "post_turn");
-			if (proof?.failureKind === "provider_limit") this.#noteQuotaErrorIfLimit(row.threadRef, proof.reason, model);
-		}
+	#sweepToolFreeUncertain(): Promise<void> {
+		return sweepUncertainRows(this.#deps, this.#driver, this.#turnModel(), this.#noteQuotaErrorIfLimit.bind(this));
 	}
 
+	/** A settled child with no turn of ours: close rows its final proof left open, then wake a queue a cached busy held. */
+	#wakeAfterSettle(): void {
+		this.#background("settled_wake", async () => {
+			if (!this.#acceptingDispatch || this.#deps.isDraining?.()) return;
+			await this.#sweepToolFreeUncertain();
+			await this.#drain();
+		});
+	}
 	async #stopDriver(): Promise<void> {
 		const driver = this.#driver;
 		this.#detach();
@@ -1523,7 +1525,7 @@ export class OriginMailbox {
 			if (stopFirst) await this.#stopDriver();
 			// Record heads after saving answer and before draining so any newly opened turn sees this turn's commits.
 			await this.#recordHeadsAfter(turn, final.status === "completed");
-			this.#sweepToolFreeUncertain();
+			await this.#sweepToolFreeUncertain();
 			await this.#drain();
 			if (this.#stopAfterTurn && !this.#turn) {
 				this.#stopAfterTurn = false;
@@ -1581,7 +1583,7 @@ export class OriginMailbox {
 			}
 		} finally {
 			if (turn) await this.#recordHeadsAfter(turn);
-			this.#sweepToolFreeUncertain();
+			await this.#sweepToolFreeUncertain();
 			await this.#drain();
 		}
 	}

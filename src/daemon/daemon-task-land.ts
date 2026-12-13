@@ -5,8 +5,9 @@ import { readAutoLandHold } from "../ops/apply";
 import { parseTaskCancelAction, parseTaskMergeActionId, type TaskCard } from "../tasks/card-buttons";
 import { evaluateTask, ledgerTaskChecks } from "../tasks/evaluate";
 import type { TaskGateHooks } from "../tasks/gate";
-import { landTask, type TaskLandOutcome, type TaskLandResult, taskLandHold } from "../tasks/land";
-import { hostOpsOf, landModeOfRow } from "../tasks/land-remote";
+import { type TaskLandOutcome, type TaskLandResult, taskLandHold } from "../tasks/land";
+import { hostOpsOf, isRemoteMode, landModeOfRow } from "../tasks/land-remote";
+import { landTaskFor } from "../tasks/land-remote-ff";
 import type { TaskRow } from "../tasks/ledger";
 import { buildMergeSettledCard, cardMessage, postToThread, setStatusReaction, taskLandNote } from "../tasks/notify";
 import type { PrLandRetry } from "../tasks/pr-land-retry";
@@ -128,7 +129,7 @@ export class DaemonTaskLanding {
 		return this.#ctx.router?.draining !== true && this.#ctx.adapters.size > 0 && this.#ctx.store !== undefined;
 	}
 
-	/** Auto-merge of a reached task (`taskAutoLand`): the core lands a local task (`landTask`); only a `handoff` has the bot answer "머지해" in the thread. `not_accepted`: draining or unstarted daemon, bad thread, "머지해" not in. `in_flight`: the landing lock is held. */
+	/** Auto-merge of a reached task (`taskAutoLand`): the core lands it here (`landTask`, its PR path, or the remote ff landing of a mapped repository); only a `handoff` has the bot answer "머지해" in the thread. `not_accepted`: draining or unstarted daemon, bad thread, "머지해" not in. `in_flight`: the landing lock is held. */
 	async autoLand(row: TaskRow, gate?: TaskGateHooks): Promise<TaskLandOutcome> {
 		const log = this.#ctx.log;
 		if (!this.landReady()) {
@@ -190,21 +191,19 @@ export class DaemonTaskLanding {
 		}
 	}
 
-	/** The core's landing of a task (`landTask`, or its PR path in a `lanes.land` pr repository). A remote task is the model turn's. */
+	/** The core's landing of a task (`landTask`, its PR path, or the remote ff one of a mapped repository on a host). A task on a host whose repository nothing maps here is the model turn's. */
 	async #coreLand(row: TaskRow, mode: "auto" | "button"): Promise<TaskLandResult> {
 		const log = this.#ctx.log;
 		const config = this.#ctx.options.config;
 		const landMode = await landModeOfRow(config, row);
-		if (row.host !== null && landMode?.config.mode !== "pr") {
-			log.info("task_land_handoff", { task: row.taskId, mode, reason: "remote" });
+		if (row.host !== null && (landMode === undefined || !isRemoteMode(landMode)))
 			return { state: "handoff", reason: `원격 호스트(${row.host}) TASK` };
-		}
 		const store = this.#ctx.store;
 		const land = this.#ctx.lander;
 		if (store === undefined || land === undefined) throw new Error("daemon not started");
 		const wikiNotes = this.#ctx.wikiNotes;
 		const hostOps = hostOpsOf(config, row.host, this.#ctx.options.herdrRun);
-		const result = await (this.#ctx.options.taskLand ?? landTask)(row, {
+		const result = await landTaskFor(row, landMode, this.#ctx.options, {
 			mode,
 			...(landMode?.config.mode === "pr" ? { pr: this.#prLand.hook(mode, landMode) } : {}),
 			// The worktree and branch go with the landing: the note's content is collected right before it starts.
