@@ -20,10 +20,7 @@ import type { CouncilService } from "../dispatch/council-run";
 import { setLocalHerdrBin } from "../dispatch/omp";
 import type { RepairService } from "../dispatch/repair";
 import { boardNoticeFor } from "../lanes/board-notice";
-import { createLaneLander, type LandLane } from "../lanes/land";
 import type { LaneManager } from "../lanes/manager";
-import { createGateSlot } from "../lanes/qa";
-import { handleLaneWorktreeMissing as laneWorktreeMissing } from "../lanes/worktree-missing";
 import { pidAlive } from "../lock";
 import type { Logger } from "../log";
 import { turnWarningNotice } from "../monitors/monitor-warning";
@@ -34,7 +31,7 @@ import { applyPathEnv, isExecutableFile, readConfigText, recordLastGoodConfig, s
 import { createFreezeProbe, type FreezeState } from "../ops/freeze";
 import { gateOptionsFromConfig } from "../ops/gates";
 import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "../ops/heartbeat";
-import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-health";
+import { HERDR_HEALTH_CHECK_MS } from "../ops/herdr-health";
 import { cachedLogHealth } from "../ops/log-health";
 import { type RestartCutEntry, writeRestartCut } from "../ops/recovery-restart-cut";
 import { tryCreateSloRecorder } from "../ops/slo-recorder";
@@ -45,14 +42,12 @@ import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
 import type { FloorsSurface } from "../safety/prompt";
 import type { Store } from "../store/db";
-import type { TaskCheckRunner } from "../tasks/check-runner";
 import { docsDirOf } from "../tasks/docs";
-import { type TaskGateHooks, TaskGateRunner } from "../tasks/gate";
+import type { TaskGateHooks } from "../tasks/gate";
 import { resolveTaskHost } from "../tasks/host";
 import type { TaskLandOutcome } from "../tasks/land";
 import { repoMatchesTask } from "../tasks/land-remote";
 import type { TaskRow } from "../tasks/ledger";
-import { TASK_SWEEP_MS, type TaskSweeper } from "../tasks/sweeper";
 import { formatCacheMissNotice, formatColdCacheNotice } from "../turn/cache-monitor";
 import { hostSessionsInfo } from "../turn/host-sessions";
 import { turnNoteRepos } from "../turn/turn-heads";
@@ -85,10 +80,9 @@ import { DaemonRoutines } from "./daemon-routines";
 import { DaemonInbound } from "./daemon-sink";
 import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
 import { GateSweep, PendingDispatchSweep } from "./daemon-sweeps";
-import { DaemonTaskLanding } from "./daemon-task-land";
 import { ingestOwnerText } from "./daemon-task-land-entry";
+import { LazyTaskRuntime, taskSweepMs } from "./daemon-task-lazy";
 import { handleTurnSettled, type TaskRpcEnv, taskDriver, taskHeld } from "./daemon-task-resume";
-import { createTaskSweep } from "./daemon-task-sweep";
 import type { DaemonOptions, InjectRequest, InjectResult } from "./daemon-types";
 import { sweepDeliveries } from "./delivery-sweep";
 import { discordPolicyOf } from "./discord-policy";
@@ -131,7 +125,7 @@ export class Daemon {
 	#ipc: IpcServer | undefined;
 	#hostMcp: HostMcpServer | undefined;
 	#timer: NodeJS.Timeout | undefined;
-	#taskSweeper: TaskSweeper | undefined;
+	#tasks: LazyTaskRuntime | undefined; // tasks/lanes 경계(착지·게이트·스윕): 첫 사용에 만든다
 	#wikiNotes: WikiNotes | undefined;
 	#lastWikiFlushAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
 	readonly #drainDeferNoticed = new Set<string>(); // threads told "재시작 뒤에 처리" for a message held by the current drain: once each
@@ -140,9 +134,6 @@ export class Daemon {
 	#taskSweeping = false;
 	#taskSweepAgain = false; // a sweep was asked for while one ran (a check job ended): it runs once more right after
 	readonly #taskSweepDue = new Set<string>(); // tasks whose check job just ended: the next sweep judges them whatever their cadence
-	#checkRunner: TaskCheckRunner | undefined; // the `[check: …]` queues: the sweep asks them for checks instead of running them
-	#remoteCheckRunner: TaskCheckRunner | undefined;
-	#herdrHealth: HerdrHealthProbe | undefined; // local `herdr status server` check on the sweep cadence (herdr on only); feeds `herdr_unreachable`
 	/** Background lane tick / mailbox idle sweep in flight: the shutdown awaits them, and the sweep never overlaps them. */
 	readonly #bgSweeps = new Map<"lane" | "idle", Promise<unknown>>();
 	#peerSilenceArmed = false; // the silence sweep waits until startup recovery fed in missed posts
@@ -164,12 +155,14 @@ export class Daemon {
 		if (this.#lanesValue === undefined) this.#lanesValue = this.#laneFactory?.();
 		return this.#lanesValue;
 	}
+	/** The tasks/lanes boundary; only `start()` stores it, so a read before start is a wiring bug. */
+	get #runtime(): LazyTaskRuntime {
+		if (this.#tasks === undefined) throw new Error("daemon not started");
+		return this.#tasks;
+	}
 	readonly #channels: ChannelRegistry; // outbound core posts (cards, lanes, tasks, uploads), redacted on the way
-	#lander: LandLane | undefined; // the one lander of lanes and [TASK]s: landings of one repository never overlap
-	#taskGates: TaskGateRunner | undefined; // the [TASK] review·QA gate (src/tasks/gate.ts); its running gates are the `#taskGating` of the spec
 	readonly #ctx: DaemonContext; // live view of this daemon's state read by the sibling daemon-*.ts parts
 	readonly #inbound: DaemonInbound;
-	readonly #landing: DaemonTaskLanding;
 	readonly #review: DaemonSkillReview;
 	readonly #council: CouncilService;
 	readonly #repair: RepairService;
@@ -228,19 +221,19 @@ export class Daemon {
 				return daemon.#wikiNotes;
 			},
 			get taskGates() {
-				return daemon.#taskGates;
+				return daemon.#tasks?.gates;
 			},
 			get lander() {
-				return daemon.#lander;
+				return daemon.#tasks?.lander;
 			},
 			get checkRunner() {
-				return daemon.#checkRunner;
+				return daemon.#tasks?.checkRunner;
 			},
 			get remoteCheckRunner() {
-				return daemon.#remoteCheckRunner;
+				return daemon.#tasks?.remoteCheckRunner;
 			},
 			get taskSweeper() {
-				return daemon.#taskSweeper;
+				return daemon.#tasks?.taskSweeper;
 			},
 			get hostMcp() {
 				return daemon.#hostMcp;
@@ -251,7 +244,6 @@ export class Daemon {
 			onQuotaError: (info) => daemon.#quota.noteQuotaError(info),
 		};
 		this.#inbound = new DaemonInbound(this.#ctx);
-		this.#landing = new DaemonTaskLanding(this.#ctx);
 		this.#review = new DaemonSkillReview(this.#ctx, (originKey, sessionDir) => this.#makeDriver(originKey, sessionDir));
 		this.#council = createCouncilService(this.#ctx);
 		this.#repair = createRepairService(this.#ctx, () => renderStatusText(this.status()));
@@ -314,7 +306,7 @@ export class Daemon {
 	}
 
 	autoLand(row: TaskRow, gate?: TaskGateHooks): Promise<TaskLandOutcome> {
-		return this.#landing.autoLand(row, gate);
+		return this.#runtime.landing.autoLand(row, gate);
 	}
 
 	#threadSources(): Map<ChatPlatform, ThreadSource> {
@@ -549,7 +541,7 @@ export class Daemon {
 				isLaneOrigin(originKey) ? this.#lanes?.launchRefusal(originKey, driver) : undefined,
 			onLaunchRefused: (originKey, reason) => this.#lanes?.failLaunch(originKey, reason) ?? Promise.resolve(),
 			onTurnSettled: (info) => handleTurnSettled(this.#ctx, info),
-			onDispatchFailed: (i) => laneWorktreeMissing({ store, channels: this.#channels, clock: this.#clock, log }, i),
+			onDispatchFailed: (i) => this.#runtime.handleWorktreeMissing(i),
 			onStallEscalate: (info) => notifyStall(this.#ctx, info),
 			dialogs: {
 				open: (originKey) => this.#approval.openDialogs(originKey),
@@ -558,24 +550,23 @@ export class Daemon {
 			},
 			driverFactory: (origin, dir) => this.#makeDriver(origin, dir),
 		});
-		const localOps = resolveTaskHost(null, undefined);
-		const lander =
-			this.#options.landLane ?? createLaneLander({ removeWorktree: (input) => localOps.removeWorktree(input) });
-		this.#lander = lander;
-		// The independent review before an auto-merge: a one-shot `omp -p` under the same safety floors.
+		// tasks/lanes 경계는 첫 사용까지 미룬다(`daemon-task-lazy.ts`): 부팅의 정적 import에서 `tasks/*`·`lanes/*`를 뺀다.
 		const reviewer = reviewerDeps(() => this.#options.config, log, this.#options.laneReviewRun);
 		const qaWorktreesDir = join(config.homeDir, "qa-worktrees");
-		// One QA at a time, lanes and [TASK]s alike (it clears every copy in qa-worktrees); a lane's reviews get their own slot of two.
-		const qaSlot = createGateSlot();
-		this.#taskGates = new TaskGateRunner({
-			ledger: store.tasks,
-			slot: qaSlot,
+		this.#tasks = new LazyTaskRuntime(this.#ctx, {
+			store,
+			config,
 			reviewer,
+			landLane: this.#options.landLane,
 			qaWorktreesDir,
-			headOf: (worktree) => localOps.headOf(worktree),
-			now: () => this.#clock.now(),
+			localOps: resolveTaskHost(null, undefined),
+			herdr: config.herdr,
+			herdrRun: this.#options.herdrRun,
+			requestTaskSweep: (taskId) => this.#requestTaskSweep(taskId),
+			repoMatches: (row, repos) => this.repoMatches(row, repos),
+			autoLand: (row, gate) => this.autoLand(row, gate),
 			log,
-			land: (row) => this.#landing.landAuto(row),
+			now: () => this.#clock.now(),
 		});
 		// The manager is built at the first lane use (`#lanes`): a home that runs none never pays for its module graph.
 		this.#laneFactory = () =>
@@ -583,9 +574,10 @@ export class Daemon {
 				config,
 				sessionsRoot,
 				wikiNotes,
-				lander,
+				lander: this.#runtime.lander,
 				reviewer,
-				qaSlot,
+				// One QA at a time, lanes and [TASK]s alike (it clears every copy in qa-worktrees).
+				qaSlot: this.#runtime.qaSlot,
 				qaWorktreesDir,
 				quotaRefusal: (model, originKey) => this.#quota.refusalFor(model, originKey),
 			});
@@ -606,7 +598,7 @@ export class Daemon {
 			sessionsRoot,
 			drainDeferNoticed: this.#drainDeferNoticed,
 			pending: this.#pending,
-			landing: this.#landing,
+			landing: this.#runtime.landingRef,
 			picker: this.#picker,
 			statusText: (originKey) => this.#statusText(originKey),
 		});
@@ -656,23 +648,9 @@ export class Daemon {
 		// herdr off: the sweep leaves the herdr rows alone (never read or reminded); say so once. Headless rows need no herdr.
 		const orphaned = config.herdr === undefined ? store.tasks.listActive().filter((r) => r.runtime === "herdr") : [];
 		if (orphaned.length > 0) log.warn("tasks_orphaned", { count: orphaned.length });
-		const sweep = createTaskSweep(this.#ctx, {
-			store,
-			config,
-			herdr: config.herdr,
-			herdrRun: this.#options.herdrRun,
-			requestTaskSweep: (taskId) => this.#requestTaskSweep(taskId),
-			repoMatches: (row, repos) => this.repoMatches(row, repos),
-			autoLand: (row, gate) => this.autoLand(row, gate),
-			landReady: () => this.#landing.landReady(),
-			pollTaskPrLand: (row) => this.#landing.pollPrLand(row),
-			retryPrLand: (row) => this.#landing.retryPrLand(row),
-		});
-		this.#herdrHealth = sweep.herdrHealth;
-		this.#checkRunner = sweep.checkRunner;
-		this.#remoteCheckRunner = sweep.remoteCheckRunner;
-		this.#taskSweeper = sweep.taskSweeper;
-		this.#ipc = startIpcServer(this.socketPath, (request) => handleIpc(this.#ctx, this, this.#landing, request));
+		this.#ipc = startIpcServer(this.socketPath, (request) =>
+			handleIpc(this.#ctx, this, this.#runtime.landingRef, request),
+		);
 		this.#hostMcp = startHostMcpServer(this.#log);
 		this.#bootBackup = new BootBackupStep({
 			config,
@@ -853,7 +831,7 @@ export class Daemon {
 
 	/** Every `taskSweepMs`, in the background: remote reads can take seconds and must not stall the sweep chain. */
 	#maybeSweepTasks(): void {
-		const interval = this.#options.taskSweepMs ?? TASK_SWEEP_MS;
+		const interval = this.#options.taskSweepMs ?? taskSweepMs();
 		const mono = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
 		if (interval <= 0 || mono - this.#lastTaskSweepAt < interval) return;
 		void this.sweepTasks();
@@ -864,9 +842,10 @@ export class Daemon {
 
 	/** One local herdr reachability check (herdr on, with or without tasks): writes the `herdr-health` stamp. */
 	async checkHerdrHealth(): Promise<void> {
-		if (this.#herdrHealth === undefined || this.#stopped) return;
+		const herdrHealth = this.#tasks?.herdrHealth;
+		if (herdrHealth === undefined || this.#stopped) return;
 		try {
-			const health = await this.#herdrHealth.check();
+			const health = await herdrHealth.check();
 			if (!health.ok) this.#log.warn("herdr_health_failed", { fails: health.fails, error: health.error });
 		} catch (error) {
 			this.#log.warn("herdr_health_check_failed", { error: String(error) });
@@ -875,7 +854,8 @@ export class Daemon {
 
 	/** One [TASK] sweep (files and git only); overlapping calls collapse into the running one. */
 	async sweepTasks(): Promise<void> {
-		if (this.#taskSweeping || this.#taskSweeper === undefined || this.#stopped) return;
+		const tasks = this.#tasks;
+		if (this.#taskSweeping || tasks === undefined || this.#stopped) return;
 		this.#taskSweeping = true;
 		// Only a sweep that actually starts stamps the cadence: a no-op call while one runs must not eat it.
 		this.#lastTaskSweepAt = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
@@ -885,7 +865,7 @@ export class Daemon {
 				this.#taskSweepAgain = false;
 				const due = new Set(this.#taskSweepDue);
 				this.#taskSweepDue.clear();
-				await this.#taskSweeper
+				await tasks.taskSweeper
 					.sweep(due)
 					.catch((error: unknown) => this.#log.error("task_sweep_failed", { tasks: due.size, ...errorFields(error) }));
 				again += 1;
@@ -1139,9 +1119,7 @@ export class Daemon {
 		await this.#boundedIdle(this.#inbound.idle(), "stop_away_timeout");
 		await Promise.all([this.#ipc?.stop(), this.#hostMcp?.stop()]);
 		this.#lanesValue?.stop();
-		this.#landing.stop();
-		await this.#taskGates?.stop();
-		await Promise.all([this.#checkRunner?.stop(), this.#remoteCheckRunner?.stop()]);
+		await this.#tasks?.stop();
 		this.#heartbeat?.slo?.close();
 		this.#heartbeat?.stop();
 		this.#heartbeat = undefined;
