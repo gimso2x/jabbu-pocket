@@ -53,7 +53,12 @@ export function refuseSecretHardLink(stat: Stats, name: string, secrets: Set<str
 }
 
 /** On-disk size of a directory tree (symlinks count as their own link size, never their target). */
-export function treeBytes(root: string, label: string, secrets: Set<string>): number {
+export function treeBytes(
+	root: string,
+	label: string,
+	secrets: Set<string>,
+	exclude?: (relPath: string, name: string, isDir: boolean) => boolean,
+): number {
 	let total = 0;
 	const stack = [root];
 	while (stack.length > 0) {
@@ -61,6 +66,7 @@ export function treeBytes(root: string, label: string, secrets: Set<string>): nu
 		for (const entry of readdirSync(dir, { withFileTypes: true })) {
 			const path = join(dir, entry.name);
 			const stat = lstatSync(path);
+			if (exclude?.(path.slice(root.length), entry.name, stat.isDirectory())) continue;
 			refuseSecretHardLink(stat, `${label}${path.slice(root.length)}`, secrets);
 			if (stat.isDirectory()) stack.push(path);
 			else total += stat.size;

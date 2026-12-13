@@ -204,6 +204,16 @@ describe("runBackup", () => {
 });
 
 describe("backup bundle (sessions + config.json)", () => {
+	/** omp's per-session temp dirs next to the log: `sessions/<origin>/<epoch>/<session>/(blobs|local)`, 64 KiB each. */
+	function seedSessionTempDirs(sessionsRoot: string): void {
+		const session = join(sessionsRoot, "o", "e1", "s1");
+		for (const name of ["blobs", "local"]) {
+			mkdirSync(join(session, name), { recursive: true });
+			writeFileSync(join(session, name, "x.bin"), Buffer.alloc(64 * 1024));
+		}
+		writeFileSync(join(session, "s.jsonl"), '{"memory":true}\n');
+	}
+
 	/** A home that looks lived-in: a session file, a config, and a secret that must never be bundled. */
 	function seedSources(): void {
 		mkdirSync(join(home, "sessions", "discord-dm-200000000000000001", "e1"), { recursive: true });
@@ -396,6 +406,22 @@ describe("backup bundle (sessions + config.json)", () => {
 		expect(entries2.some((e) => e.startsWith("scripts"))).toBe(false);
 	});
 
+	test("session temp dirs (blobs/, local/) stay out of the bundle and out of the size count; the .jsonl stays (P0b)", () => {
+		seedDb(home);
+		writeFileSync(join(home, "config.json"), "{}\n");
+		mkdirSync(join(home, "secrets"));
+		writeFileSync(join(home, "secrets", "discord-bot-token"), "TEST-discord-0\n");
+		seedSessionTempDirs(join(home, "sessions"));
+		// 128 KiB of temp files would blow the 4 KiB cap if the byte count still walked them.
+		const result = runBackup({ homeDir: home, now: new Date(2026, 9, 23, 4, 30, 0), maxBundleBytes: 4096 });
+		const entries = Bun.spawnSync(["tar", "-tzf", result.bundle as string])
+			.stdout.toString()
+			.split("\n");
+		expect(entries).toContain("sessions/o/e1/s1/s.jsonl");
+		expect(entries).toContain("config.json");
+		expect(entries.filter((e) => /\/(blobs|local)\//.test(e))).toEqual([]);
+	});
+
 	describe("sessions as a symlink (B-1)", () => {
 		const now = new Date(2026, 10, 11, 4, 30, 0);
 
@@ -442,6 +468,24 @@ describe("backup bundle (sessions + config.json)", () => {
 			expect(entries).toContain("sessions/discord-dm-200000000000000001/s.jsonl");
 			expect(entries).toContain("config.json");
 			expect(entries.some((e) => e.includes("real-sessions") || e.includes("elsewhere"))).toBe(false);
+		});
+
+		test("a linked sessions root drops blobs/ and local/ too, even when its path has glob metacharacters (P0b)", () => {
+			seedDb(home);
+			writeFileSync(join(home, "config.json"), "{}\n");
+			mkdirSync(join(home, "secrets"));
+			writeFileSync(join(home, "secrets", "discord-bot-token"), "TEST-discord-0\n");
+			// tar matches --exclude as a glob: the `*?[]` in the real path must stay literal or the temp dirs slip in.
+			const real = join(home, "elsewhere*[x]?", "real-sessions");
+			seedSessionTempDirs(real);
+			nodeFs.symlinkSync(real, join(home, "sessions"));
+
+			const result = runBackup({ homeDir: home, now, maxBundleBytes: 4096 });
+			const entries = Bun.spawnSync(["tar", "-tzf", result.bundle as string])
+				.stdout.toString()
+				.split("\n");
+			expect(entries).toContain("sessions/o/e1/s1/s.jsonl");
+			expect(entries.filter((e) => /\/(blobs|local)\//.test(e))).toEqual([]);
 		});
 
 		test("the size cap measures the link target", () => {
