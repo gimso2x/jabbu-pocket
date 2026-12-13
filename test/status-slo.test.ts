@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { INTERRUPTED_NOTICE } from "../src/channel/failure-notice";
@@ -65,4 +65,23 @@ test("a home that never ran a daemon reports no availability instead of failing"
 	const report = readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul");
 	expect(report.slo).toMatchObject({ availabilityPct: null, restarts: 0 });
 	expect(renderStatusText(report)).toContain("가용성 기록 없음");
+});
+
+test("a broken slo.db leaves the mailbox counts intact and does not open ledger_unreadable", () => {
+	const dbPath = join(dir, "jabbu.db");
+	const store = openBotStore(dbPath, { now: () => NOW }, "Asia/Seoul");
+	failTurn(store, 1, INTERRUPTED_NOTICE);
+	store.close();
+	const healthy = readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul");
+	expect(healthy.inbound.failed_notified).toBe(1);
+	expect(healthy.ledger).toEqual({ pending: 1, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 });
+	// slo.db 자리에 디렉터리를 두면 `readSlo`가 던진다: 그 실패가 jabbu.db 수치를 0으로 덮으면 결함이다.
+	mkdirSync(join(dir, "slo.db"));
+	const report = readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul");
+	expect(report.inbound).toEqual(healthy.inbound);
+	expect(report.ledger).toEqual(healthy.ledger);
+	expect(report.origins).toEqual(healthy.origins);
+	expect(healthy.slo).toBeDefined();
+	expect(report.slo).toBeUndefined();
+	expect(report.openGates.map((gate) => gate.name)).not.toContain("ledger_unreadable");
 });

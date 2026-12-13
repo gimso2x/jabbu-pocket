@@ -2023,6 +2023,15 @@ describe("monitors: script runner", () => {
 		expect(performance.now() - started).toBeLessThan(500);
 	});
 
+	test("a held pipe still draining when the time limit passes keeps the finished run's code (qa-ai 31)", async () => {
+		const script = writeScript("heldpast.sh", "#!/bin/sh\n( sleep 30 >&2 ) &\nexit 0\n");
+		const started = performance.now();
+		// exit 0 arrives at once; the 500 ms stream drain outlives the 300 ms limit, which must not flip the run.
+		const result = await runHere([script], { timeoutMs: 300, streamCloseGraceMs: 500 });
+		expect(result).toMatchObject({ fired: true, exitCode: 0, timedOut: false });
+		expect(performance.now() - started).toBeLessThan(4_000);
+	});
+
 	test("without the option a held pipe gets the default 1 s close grace", async () => {
 		const script = writeScript("holder.sh", "#!/bin/sh\n( sleep 30 >&2 ) &\nexit 0\n");
 		const started = performance.now();

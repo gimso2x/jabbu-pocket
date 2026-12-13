@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { timezoneOfHome } from "../config";
 import { acquireLock, LockHeldError } from "../lock";
@@ -50,7 +50,8 @@ function freshPreRestoreDir(homeDir: string, stamp: string): string {
 
 /** The restore path is the only one that makes `pre-restore-*` generations: drop the ones older than the newest. */
 function prunePreRestoreGenerations(backupsDir: string): void {
-	if (!existsSync(backupsDir)) return; // only `backup` makes backups/: nothing to prune yet; other read errors still fail
+	// A plain file there has no generations to prune; other read errors still fail.
+	if (!statSync(backupsDir, { throwIfNoEntry: false })?.isDirectory()) return;
 	const entries = readdirSync(backupsDir, { withFileTypes: true });
 	const names = entries
 		.filter((e) => e.isDirectory() && PRE_RESTORE_PATTERN.test(e.name))
