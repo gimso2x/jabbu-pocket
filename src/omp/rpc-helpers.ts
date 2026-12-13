@@ -181,7 +181,7 @@ const modelsCacheKey = (options: ModelsCacheOptions): string | undefined => {
 export async function cachedAvailableModels(
 	options: ModelsCacheOptions,
 	fetch: () => Promise<Array<{ provider: string; id: string }>>,
-	now = Date.now(),
+	now = performance.now(),
 ): Promise<string[]> {
 	const key = modelsCacheKey(options);
 	const load = async () => (await fetch()).map((m) => `${m.provider}/${m.id}`);
