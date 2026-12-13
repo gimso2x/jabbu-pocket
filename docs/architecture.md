@@ -129,7 +129,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/tasks/`, `src/lanes/`, `src/dispatch/`, `src/flow/` | 작업 위임: `[TASK]` 상태 문서·스윕·착지, 작업 레인(worktree·PR 착지), `jabbu_dispatch`, 원격 호스트 위임, `!council` 협의 | `sweeper.ts`, `manager.ts`, `tool.ts`, `host-picker.ts`, `ssh-omp-runtime.ts`, `council.ts` |
 | `src/monitors/` | cron·at·script 트리거 모니터 | `scheduler.ts`, `spec.ts` |
 | `src/pr/` | GitHub PR 자동 인테이크 상태머신(queued→reviewing→fixing→ready_to_merge→merged\|blocked\|skipped): 순수 전이·대상 선별·비신뢰 텍스트 세탁·스윕 러너 | `intake-state.ts`, `intake-order.ts`, `intake-runner.ts` |
-| `src/routines/` | 내장 정기 루틴(관찰지 증류·자체회고·기억 교정)의 레지스트리·게이트·다음 실행 계산 | `registry.ts`, `checks.ts` |
+| `src/routines/` | 내장 정기 루틴(관찰지 증류·자체회고·기억 교정)의 레지스트리·게이트·다음 실행 계산·내장 수집기·검증기·절차 | `registry.ts`, `checks.ts`, `owner-digest.ts`, `owner-check.ts`, `correction-ledger.ts`, `procedures/owner-distill.ts` |
 | `src/turn/` | 턴마다 코어가 부르는 계산: 비용 상한·턴 상한·캐시 감시·시작 여유·사용량 읽기·턴 머리 기록 | `cost-cap.ts`, `turn-cap.ts`, `cache-monitor.ts`, `start-capacity.ts`, `usage.ts`, `turn-heads.ts` |
 | `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결·쿼터 게이트 | `apply.ts`, `gates.ts`, `freeze.ts`, `quota-gate.ts` |
 | `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판 | `server.ts`, `snapshot.ts` |

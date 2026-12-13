@@ -1,17 +1,26 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { DEFAULT_ROUTINE_CRONS, isRoutineName, ROUTINE_NAMES } from "../config-routines";
+import { DEFAULT_ROUTINE_CRONS, isRoutineName, ROUTINE_NAMES, type RoutineConfig } from "../config-routines";
 import { callDaemon } from "../daemon/ipc";
 import { readStampFields } from "../ops/stamp";
 import { nextRoutineFire } from "../routines/checks";
-import { ROUTINES, type RoutineStage } from "../routines/registry";
+import {
+	type CorrectionLedgerOptions,
+	correctionAdd,
+	type LedgerResult,
+	ledgerReport,
+	ledgerValidate,
+	ruleAdd,
+} from "../routines/correction-ledger";
+import { ROUTINES, type RoutineStage, routineContext } from "../routines/registry";
 import { hostTimezone } from "../time";
 import { loadConfigIfPresent } from "./home-config";
 import { ROUTINE_USAGE } from "./usage";
 
 /**
  * `jabbu-pocket routine`: `list`는 데몬 없이 설정과 스탬프만 읽고, `run`은 돌고 있는 데몬에 한 번 실행을 맡기며,
- * stage(`collect|check|verify|snapshot`)는 이 프로세스에서 레지스트리 결과를 그대로 보고한다.
+ * stage(`collect|check|verify|snapshot`)와 `corrections`는 이 프로세스에서 config.json·플래그로 컨텍스트를 만들어
+ * 레지스트리·교정 장부 결과를 그대로 보고한다. 같은 이름의 플래그가 있으면 설정값을 덮어쓴다.
  */
 export async function routineCommand(
 	args: string[],
@@ -20,13 +29,30 @@ export async function routineCommand(
 ): Promise<number> {
 	const { values, positionals } = parseArgs({
 		args,
-		options: { json: { type: "boolean" } },
+		options: {
+			json: { type: "boolean" },
+			hours: { type: "string" },
+			"after-id": { type: "string" },
+			"max-bytes": { type: "string" },
+			"max-decisions": { type: "string" },
+			id: { type: "string" },
+			text: { type: "string" },
+			source: { type: "string" },
+			"inbound-id": { type: "string" },
+			rule: { type: "string" },
+			miss: { type: "string" },
+			days: { type: "string" },
+			min: { type: "string" },
+		},
 		allowPositionals: true,
+		strict: true,
 	});
+	const flags = values as RoutineFlags;
 	const [sub, name] = positionals;
-	if (sub === "list") return listRoutines(homeDir, values.json === true, (deps.now ?? Date.now)());
+	if (sub === "list") return listRoutines(homeDir, flags.json === true, (deps.now ?? Date.now)());
 	if (sub === "run") return await runRoutine(name, homeDir, deps);
-	if (sub !== undefined && isStage(sub)) return stageRoutine(sub, name);
+	if (sub === "corrections") return correctionsCommand(positionals.slice(1), homeDir, flags, deps);
+	if (sub !== undefined && isStage(sub)) return stageRoutine(sub, name, args, homeDir, flags, deps);
 	process.stderr.write(`routine: unknown subcommand: ${sub ?? ""}\n${ROUTINE_USAGE}`);
 	return 2;
 }
@@ -95,14 +121,104 @@ async function runRoutine(
 	return outcome.ok ? 0 : 1;
 }
 
-/** A registry stage in this process: the collected text goes to stdout on success, stderr otherwise. */
-function stageRoutine(stage: RoutineStage, name: string | undefined): number {
+/** parseArgs가 받는 플래그. 문자열 플래그는 단계·장부가 정수나 글자로 직접 읽는다. */
+type RoutineFlags = {
+	json?: boolean | undefined;
+	hours?: string | undefined;
+	"after-id"?: string | undefined;
+	"max-bytes"?: string | undefined;
+	"max-decisions"?: string | undefined;
+	id?: string | undefined;
+	text?: string | undefined;
+	source?: string | undefined;
+	"inbound-id"?: string | undefined;
+	rule?: string | undefined;
+	miss?: string | undefined;
+	days?: string | undefined;
+	min?: string | undefined;
+};
+
+/** 레지스트리 단계를 이 프로세스에서 돌린다: 성공한 결과는 stdout, 실패는 stderr로 보낸다. */
+function stageRoutine(
+	stage: RoutineStage,
+	name: string | undefined,
+	args: string[],
+	homeDir: string,
+	flags: RoutineFlags,
+	deps: { now?: () => number },
+): number {
 	if (name === undefined || !isRoutineName(name)) {
 		process.stderr.write(`routine: unknown routine: ${name ?? ""}\n${ROUTINE_USAGE}`);
 		return 2;
 	}
-	const result = ROUTINES[name].stage(stage);
+	// 플래그는 config 블록의 같은 키를 덮어쓴다: 정수가 아니면 실행하지 않고 사용법만 알린다.
+	const overrides: { hours?: number; maxBytes?: number; maxDecisions?: number } = {};
+	const ints = [
+		["--hours", flags.hours, "hours"],
+		["--max-bytes", flags["max-bytes"], "maxBytes"],
+		["--max-decisions", flags["max-decisions"], "maxDecisions"],
+	] as const;
+	for (const [flag, raw, key] of ints) {
+		if (raw === undefined) continue;
+		if (!/^\d+$/.test(raw)) {
+			process.stderr.write(`routine: invalid ${flag}\n`);
+			return 2;
+		}
+		overrides[key] = Number(raw);
+	}
+	const config = loadConfigIfPresent(homeDir, { checkTokens: false });
+	const base: RoutineConfig = config?.routines?.[name] ?? { enabled: false, cron: DEFAULT_ROUTINE_CRONS[name] };
+	const ctx = routineContext(name, {
+		homeDir,
+		workspaceDir: config?.workspaceDir ?? join(homeDir, "workspace"),
+		timezone: config?.timezone ?? hostTimezone(),
+		config: { ...base, ...overrides },
+		now: (deps.now ?? Date.now)(),
+		args: args.slice(args.indexOf(name) + 1),
+	});
+	const result = ROUTINES[name].stage(stage, ctx);
 	(result.ok ? process.stdout : process.stderr).write(`${result.text}\n`);
+	return result.ok ? 0 : 1;
+}
+
+/** `routine corrections ...`: 규칙 표·기록 줄을 다루고, 돌려받은 줄을 성공이면 stdout·실패면 stderr로 보낸다. */
+function correctionsCommand(
+	positionals: string[],
+	homeDir: string,
+	flags: RoutineFlags,
+	deps: { now?: () => number },
+): number {
+	const [sub] = positionals;
+	const config = loadConfigIfPresent(homeDir, { checkTokens: false });
+	const options: CorrectionLedgerOptions = {
+		homeDir,
+		workspaceDir: config?.workspaceDir ?? join(homeDir, "workspace"),
+		timezone: config?.timezone ?? hostTimezone(),
+		now: (deps.now ?? Date.now)(),
+	};
+	let result: LedgerResult;
+	if (sub === "rule-add") {
+		result = ruleAdd(options, { id: flags.id ?? "", text: flags.text ?? "", source: flags.source ?? "" });
+	} else if (sub === "add") {
+		const inboundId = Number(flags["inbound-id"]);
+		if (!Number.isInteger(inboundId) || inboundId <= 0) {
+			process.stderr.write(`routine: invalid --inbound-id\n${ROUTINE_USAGE}`);
+			return 2;
+		}
+		result = correctionAdd(options, { inboundId, rule: flags.rule ?? "", miss: flags.miss ?? "" });
+	} else if (sub === "validate") {
+		result = ledgerValidate(options);
+	} else if (sub === "report") {
+		result = ledgerReport(options, {
+			days: Number(flags.days ?? 14),
+			min: Number(flags.min ?? 1),
+			json: flags.json === true,
+		});
+	} else {
+		process.stderr.write(`routine: unknown corrections subcommand\n${ROUTINE_USAGE}`);
+		return 2;
+	}
+	(result.ok ? process.stdout : process.stderr).write(`${result.messages.join("\n")}\n`);
 	return result.ok ? 0 : 1;
 }
 

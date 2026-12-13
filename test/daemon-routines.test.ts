@@ -65,6 +65,34 @@ async function skip(mutate: () => void, deltaMs = MIN): Promise<void> {
 	expect(created).toBe(0);
 	expect(stampOf()).toBe(advancedTo(now));
 }
+/** 데몬이 미리 모으는 자료: 오너 DM inbound 한 건과 그 답변 한 건만 있는 최소 장부. */
+function seedOwnerDb(): void {
+	const db = new Database(join(home, "jabbu.db"));
+	try {
+		db.exec(`CREATE TABLE inbound (
+			inbound_id INTEGER PRIMARY KEY AUTOINCREMENT,
+			origin_key TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			text_ref TEXT NOT NULL,
+			op_ref TEXT,
+			thread_ref TEXT,
+			peer_user_id TEXT
+		);
+		CREATE TABLE deliveries (origin_key TEXT NOT NULL, op_ref TEXT NOT NULL, part INTEGER NOT NULL, body TEXT NOT NULL);`);
+		db.run(
+			"INSERT INTO inbound (origin_key, created_at, text_ref, op_ref, thread_ref, peer_user_id) VALUES (?, ?, ?, ?, ?, NULL)",
+			["discord/dm/1", SLOT - MIN, "짧게 답해줘", "op_1", "discord/dm/1"],
+		);
+		db.run("INSERT INTO deliveries (origin_key, op_ref, part, body) VALUES (?, ?, ?, ?)", [
+			"discord/dm/1",
+			"op_1",
+			0,
+			"짧게 답했습니다",
+		]);
+	} finally {
+		db.close();
+	}
+}
 beforeEach(() => {
 	home = mkdtempSync(join(tmpdir(), "jabbu-routines-"));
 	now = SLOT - MIN;
@@ -75,7 +103,13 @@ beforeEach(() => {
 	draining = false;
 	created = 0;
 	last = undefined;
-	config = { homeDir: home, timezone: "Asia/Seoul", channels: {}, routines: { selfRetro: routine() } };
+	config = {
+		homeDir: home,
+		workspaceDir: join(home, "workspace"),
+		timezone: "Asia/Seoul",
+		channels: {},
+		routines: { selfRetro: routine() },
+	};
 	build();
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
@@ -139,6 +173,30 @@ test("a running turn blocks a second driver; three failures give up", async () =
 	now += MIN;
 	await tick();
 	expect([stampOf(), created]).toEqual([advancedTo(now), 4]);
+});
+test("an implemented routine gets the collected owner text in its prompt and posts the answer", async () => {
+	config.routines = { ownerDistill: routine() };
+	seedOwnerDb();
+	await tick(); // 첫 tick은 스탬프만 만든다
+	now = SLOT;
+	await tick();
+	expect(created).toBe(1);
+	const prompt = last?.calls.find((call) => call.startsWith("prompt:")) ?? "";
+	expect(prompt).toContain("[payload] 아래는");
+	expect(prompt).toContain("오너: 짧게 답해줘");
+	expect(prompt).toContain("답: 짧게 답했습니다");
+	expect(posted).toEqual(["routines-ch|보고"]);
+});
+test("a failed pre-collect still runs the turn, without a payload block", async () => {
+	config.routines = { ownerDistill: routine() };
+	await tick();
+	now = SLOT;
+	await tick();
+	expect(created).toBe(1);
+	const prompt = last?.calls.find((call) => call.startsWith("prompt:")) ?? "";
+	expect(prompt).toContain("임무: 최근 오너 발화");
+	expect(prompt).not.toContain("이번 실행에서 수집된 자료");
+	expect(posted).toEqual(["routines-ch|보고"]);
 });
 test("config checks read the ledger and spot overlaps and inverted order", () => {
 	const db = new Database(join(home, "jabbu.db"));

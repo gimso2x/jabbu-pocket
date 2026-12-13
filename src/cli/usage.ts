@@ -255,12 +255,17 @@ export const BRIEF_USAGE = `  brief [--since <12h|30m|2d>] [--json]
                                  open health gates, default window 24h; empty sections are left out
 `;
 
-export const ROUTINE_USAGE = `  routine list [--json]          configured built-in routines with their cron, next fire and last run stamp
-  routine run <name>             ask the running daemon to run one routine now (ownerDistill|selfRetro|memoryAudit)
-  routine collect <name>         collect a routine's inputs now (collector not built in this release)
-  routine check <name>           run a routine's check rules now (checker not built in this release)
-  routine verify <name>          run a routine's verification now (not built in this release)
-  routine snapshot <name>        take a routine snapshot now (not built in this release)
+export const ROUTINE_USAGE = `  routine list [--json]          configured built-in routines: on/off, cron, next fire, last run stamp, implemented
+  routine run <name>             ask the running daemon to run one routine now
+  routine collect <name> [--hours N] [--after-id N]  collect a routine's inputs now (ownerDistill is built in)
+  routine check <name> [--max-bytes N] [--max-decisions N]  run a routine's check rules now (ownerDistill: owner.md + corrections ledger)
+  routine verify <name>          run a routine's verification now (not built in yet)
+  routine snapshot <name>        take a routine snapshot now (ownerDistill: owner-history/<date>.md)
+  routine corrections            manage the corrections ledger (rule-add|add|validate|report)
+  routine corrections rule-add [--id ID] [--text TEXT] [--source SRC]
+  routine corrections add [--inbound-id N] [--rule ID] [--miss TEXT]
+  routine corrections validate
+  routine corrections report [--days N] [--min N] [--json]
 `;
 
 export const USAGE = `usage: jabbu-pocket <command> [--version]
