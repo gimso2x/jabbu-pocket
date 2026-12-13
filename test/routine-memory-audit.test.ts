@@ -668,6 +668,10 @@ describe("routine CLI memoryAudit", () => {
 		expect([run.code, run.stderr]).toEqual([0, ""]);
 		expect(run.stdout.trim()).toBe(join(outDir, `${BANK_NAME}-20261115-050000.db`));
 		expect(existsSync(run.stdout.trim())).toBe(true);
+		const backdated = await runRoutine(home.dir, [...args.slice(0, -1), daysBefore(1), "--keep-snapshots", "1"]);
+		expect([backdated.code, backdated.stdout]).toEqual([1, ""]);
+		expect(backdated.stderr).toContain("보존 범위");
+		expect(readdirSync(outDir)).toEqual([`${BANK_NAME}-20261115-050000.db`]);
 	});
 
 	test("check는 위치 인자 파일을 받아 통과 0, verify --record는 state를 만든다", async () => {
