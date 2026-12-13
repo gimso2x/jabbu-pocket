@@ -41,7 +41,7 @@ import { skipExhaustedWorkerTier } from "../tasks/worker-tier-quota";
 import { localDay } from "../time";
 import { diskHeadroom } from "../turn/host-resources";
 import { startCapacity } from "../turn/start-capacity";
-import { changedFilesSince, fileSize, headOf, sessionDelta } from "./attach";
+import { changedFilesSince, existingSessionFile, fileSize, headOf, sessionDelta } from "./attach";
 import { type BoardWakeResult, wakeForBoardMention } from "./board-mentions";
 import {
 	type BorrowThreadRequest,
@@ -885,8 +885,8 @@ export class LaneManager {
 		this.#attaching.add(name);
 		try {
 			const origin = store.getOrigin(lane.originKey);
-			const sessionFile =
-				(await session.openFile(lane.originKey)) ?? (origin === undefined ? undefined : sessionToResume(origin));
+			const candidate = (await session.openFile(lane.originKey)) ?? (origin ? sessionToResume(origin) : undefined);
+			const sessionFile = existingSessionFile(candidate);
 			if (sessionFile === undefined) return { ok: false, error: `lane ${name} has no session file yet` };
 			const head = await headOf(this.#deps.changesGit ?? defaultGit, lane.cwd);
 			const now = clock.now();

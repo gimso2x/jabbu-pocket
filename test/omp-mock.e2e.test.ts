@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { OriginRouter, openBotStore } from "../src/core/origin";
+import { sessionToResume } from "../src/core/mailbox-types";
+import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
+import { laneOriginKey } from "../src/core/origin-prefixes";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import type { OmpEvent, OmpFinal } from "../src/omp/driver";
@@ -242,6 +245,111 @@ describe.skipIf(!runnable)(`omp + scripted mock model (${OMP_VERSION})`, () => {
 			const misses = logs.slice(firstLog).filter((line) => line.includes("event=cache_miss"));
 			expect(misses).toHaveLength(1);
 			expect(misses[0]).toContain("reason=compaction");
+		},
+		DEADLINE_MS * 2,
+	);
+
+	test(
+		"6: a fresh headless lane persists its session file and kickoff user entry before the first model reply while keeping model and thinking",
+		async () => {
+			const laneEnv = createOmpMockEnv(llm.baseUrl);
+			appendFileSync(
+				join(laneEnv.agentDir, "models.yml"),
+				[
+					"      - id: scripted-reason",
+					"        name: Scripted Reason",
+					"        reasoning: true",
+					"        input: [text]",
+					"        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }",
+					"        contextWindow: 128000",
+					"        maxTokens: 4096",
+					"",
+				].join("\n"),
+			);
+			const laneStore = openBotStore(join(laneEnv.root, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+			const laneOrigin = laneOriginKey("first-reply-e2e");
+			laneStore.ensureOrigin(laneOrigin, sessionDirFor(laneEnv.sessionsRoot, laneOrigin, 1));
+			laneStore.setOriginSettings(laneOrigin, { model: "mock/scripted-reason", thinking: "high" });
+			const laneDrivers: RpcOmpDriver[] = [];
+			const laneFinals: OmpFinal[] = [];
+			const laneFinalWaiters = new Set<() => void>();
+			const laneRouter = new OriginRouter({
+				timezone: "Asia/Seoul",
+				store: laneStore,
+				clock: { now: () => now },
+				sessionsRoot: laneEnv.sessionsRoot,
+				idleStopMs: 60_000,
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
+				statusProvider: () => "status",
+				driverFactory: (_origin, sessionDir) => {
+					const driver = new RpcOmpDriver({
+						ompExecutable: OMP_EXECUTABLE ?? "omp",
+						cwd: laneEnv.workspace,
+						sessionDir,
+						provider: "mock",
+						model: "scripted",
+						env: laneEnv.env,
+					});
+					driver.onFinal((final) => {
+						laneFinals.push(final);
+						for (const check of laneFinalWaiters) check();
+					});
+					laneDrivers.push(driver);
+					return driver;
+				},
+			});
+			try {
+				const before = llm.requests.length;
+				const settled = Promise.withResolvers<OmpFinal>();
+				const checkSettled = () => {
+					const f = laneFinals[0];
+					if (f !== undefined) {
+						laneFinalWaiters.delete(checkSettled);
+						settled.resolve(f);
+					}
+				};
+				laneFinalWaiters.add(checkSettled);
+				await laneRouter.route({
+					platformMessageId: "lane-first-1",
+					originKey: laneOrigin,
+					ownerVerified: true,
+					text: `[[sleep:${SLEEP_MS}]] Record the first request.`,
+					threadRef: "lane-t-1",
+				});
+				await llm.untilRequests(before + 1, DEADLINE_MS);
+
+				const origin = laneStore.getOrigin(laneOrigin);
+				const file = origin === undefined ? undefined : sessionToResume(origin);
+				expect(file).toBeString();
+				expect(existsSync(file ?? "")).toBe(true);
+				const lines = readFileSync(file ?? "", "utf8")
+					.trim()
+					.split("\n")
+					.map((line) => JSON.parse(line) as { type?: string; message?: { role?: string; content?: unknown } });
+				expect(
+					lines.some(
+						(entry) =>
+							entry.type === "message" &&
+							entry.message?.role === "user" &&
+							textOf(entry.message.content).includes("Record the first request."),
+					),
+				).toBe(true);
+
+				const laneDriver = laneDrivers[0];
+				expect(laneDriver).toBeDefined();
+				const state = await laneDriver?.state();
+				expect(state?.sessionFile).toBe(file);
+				expect(state?.model).toBe("mock/scripted-reason");
+				expect(state?.configuredThinking ?? state?.thinking).toBe("high");
+
+				await laneDriver?.abort();
+				expect(await settled.promise).toMatchObject({ status: "aborted" });
+				await laneRouter.mailbox(laneOrigin).sweepIdle();
+			} finally {
+				await laneRouter.close();
+				laneStore.close();
+				laneEnv.close();
+			}
 		},
 		DEADLINE_MS * 2,
 	);
