@@ -5,20 +5,10 @@ import { sessionToResume, type TurnSettledInfo } from "../core/mailbox-types";
 import { sessionDirFor } from "../core/origin";
 import { isLaneOrigin, isTaskOrigin, TASK_ORIGIN_PREFIX, taskOriginKey } from "../core/origin-prefixes";
 import type { HerdrRunnerOptions } from "../dispatch/omp";
-import { evaluateUnreportedLaneTurn } from "../lanes/turn-utterance";
-import { AGY_LAST_ANSWER_FILE } from "../omp/agy-print-answer";
-import { AgyPrintDriver } from "../omp/agy-print-driver";
-import { AGY_RATE_LIMIT_HEAD } from "../omp/agy-quota";
 import type { OmpSessionDriver } from "../omp/driver";
-import { RpcOmpDriver } from "../omp/rpc-driver";
-import { buildWorkerFloorsPrompt } from "../safety/prompt";
-import { contextMapFile, soulFilesOf } from "../safety/prompt-files";
 import type { TaskDispatchDeps } from "../tasks/dispatch";
 import type { TaskLedger, TaskRow } from "../tasks/ledger";
-import { agyWorkspacesOf } from "../tasks/records-docs";
-import { runtimeFor, type TaskMailboxPort, type TaskRuntime } from "../tasks/runtime";
-import { sshOmpOptionsFromHost, withWorkerFloors } from "../tasks/ssh-omp-runtime";
-import { agyModelOf, agySecretsDirs, agySettings, withWorkerModel } from "../tasks/worker-tier";
+import type { TaskMailboxPort, TaskRuntime } from "../tasks/runtime";
 import { type DaemonContext, startedStore } from "./daemon-context";
 
 /** The ledger row of a [TASK] worker origin `jabbu/task/<agent>`; undefined for any other origin or a row that is gone. */
@@ -45,8 +35,10 @@ export function taskMailboxPort(ctx: DaemonContext): TaskMailboxPort {
 		},
 		lastAgyAnswer: (originKey) => {
 			const origin = startedStore(ctx).getOrigin(originKey);
-			const path = origin === undefined ? undefined : join(origin.sessionDir, AGY_LAST_ANSWER_FILE);
-			return path !== undefined && existsSync(path) ? readFileSync(path, "utf8") : undefined;
+			if (origin === undefined) return undefined;
+			const { AGY_LAST_ANSWER_FILE } = require("../omp/agy-print-answer") as typeof import("../omp/agy-print-answer");
+			const path = join(origin.sessionDir, AGY_LAST_ANSWER_FILE);
+			return existsSync(path) ? readFileSync(path, "utf8") : undefined;
 		},
 		pauseTurn: (originKey) => mailbox(originKey).pauseTurn(),
 		stopWhenIdle: (originKey) => mailbox(originKey).stopWhenIdle(),
@@ -71,6 +63,8 @@ export function headlessResumeArgs(
 	workerModel: string | null,
 	floors: string,
 ): string[] {
+	const { withWorkerFloors } = require("../tasks/ssh-omp-runtime") as typeof import("../tasks/ssh-omp-runtime");
+	const { withWorkerModel } = require("../tasks/worker-tier") as typeof import("../tasks/worker-tier");
 	return withWorkerFloors(withWorkerModel(workerOmpArgs, workerModel), floors);
 }
 
@@ -90,8 +84,13 @@ export function taskDriver(
 	if (row === undefined) throw new Error(`task_row_missing: ${originKey}`);
 	const { config } = ctx.options;
 	const secretsDir = join(config.homeDir, "secrets");
+	const { agyModelOf, agySecretsDirs, agySettings } =
+		require("../tasks/worker-tier") as typeof import("../tasks/worker-tier");
+	const { buildWorkerFloorsPrompt } = require("../safety/prompt") as typeof import("../safety/prompt");
 	const agy = agyModelOf(row.workerModel);
 	if (agy !== undefined) {
+		const { agyWorkspacesOf } = require("../tasks/records-docs") as typeof import("../tasks/records-docs");
+		const { AgyPrintDriver } = require("../omp/agy-print-driver") as typeof import("../omp/agy-print-driver");
 		const workspaces = agyWorkspacesOf(row);
 		return new AgyPrintDriver({
 			agyExecutable: config.agyExecutable ?? "agy",
@@ -110,6 +109,7 @@ export function taskDriver(
 			originKey,
 		});
 	}
+	const { RpcOmpDriver } = require("../omp/rpc-driver") as typeof import("../omp/rpc-driver");
 	return new RpcOmpDriver({
 		ompExecutable: config.ompExecutable,
 		cwd: row.worktree,
@@ -133,8 +133,11 @@ export function taskDriver(
  */
 export function noteAgyTaskLimit(ctx: DaemonContext, info: TurnSettledInfo): void {
 	const error = info.error;
-	if (error === undefined || !error.startsWith(AGY_RATE_LIMIT_HEAD)) return;
+	if (error === undefined) return;
+	const { AGY_RATE_LIMIT_HEAD } = require("../omp/agy-quota") as typeof import("../omp/agy-quota");
+	if (!error.startsWith(AGY_RATE_LIMIT_HEAD)) return;
 	const row = taskOfOrigin(ctx.store?.tasks, info.originKey);
+	const { agyModelOf } = require("../tasks/worker-tier") as typeof import("../tasks/worker-tier");
 	if (
 		row === undefined ||
 		row.runtime !== "headless" ||
@@ -158,6 +161,7 @@ export function handleTurnSettled(ctx: DaemonContext, info: TurnSettledInfo): vo
 	noteAgyTaskLimit(ctx, info);
 	if (!isLaneOrigin(info.originKey)) return;
 	const lane = ctx.store?.getLaneByOrigin(info.originKey);
+	const { evaluateUnreportedLaneTurn } = require("../lanes/turn-utterance") as typeof import("../lanes/turn-utterance");
 	const evaluated = evaluateUnreportedLaneTurn(lane, info);
 	if (evaluated === undefined || lane === undefined) return;
 	const route = ctx.channels.forThreadRef(lane.threadRef);
@@ -172,6 +176,7 @@ export function handleTurnSettled(ctx: DaemonContext, info: TurnSettledInfo): vo
 export function taskResumeDeps(ctx: DaemonContext, ledger: TaskLedger, row: TaskRow): TaskDispatchDeps {
 	const { options, store, channels, clock, log } = ctx;
 	const config = options.config;
+	const { contextMapFile, soulFilesOf } = require("../safety/prompt-files") as typeof import("../safety/prompt-files");
 	return {
 		ledger,
 		originKey: row.originKey,
@@ -255,6 +260,8 @@ export function taskRuntimeOf(ctx: DaemonContext, row: TaskRow, timeoutMs?: numb
 	// A removed dispatch host is an error, not a fallback to the local herdr: herdrOptionsOf returns no sshTarget
 	// for it, and the Esc/status/read would then go to the local herdr about a remote agent.
 	if (row.runtime !== "headless" && !taskHostConfigured(ctx, row)) throw new Error(`알 수 없는 호스트: ${row.host}`);
+	const { runtimeFor } = require("../tasks/runtime") as typeof import("../tasks/runtime");
+	const { sshOmpOptionsFromHost } = require("../tasks/ssh-omp-runtime") as typeof import("../tasks/ssh-omp-runtime");
 	return runtimeFor(row, {
 		herdr: (r) => herdrOptionsOf(ctx, r, timeoutMs),
 		headless: taskMailboxPort(ctx),

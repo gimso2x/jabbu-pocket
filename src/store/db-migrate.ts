@@ -61,6 +61,32 @@ export function migrateSchema(db: Database): void {
 	// pre-'replied' ledger would end this open without it; run on every open, the 'pending' scan stays indexed.
 	db.run("CREATE INDEX IF NOT EXISTS approvals_status ON approvals(status)");
 	migrateOldNames(db);
+	installStatementCache(db);
+}
+
+function installStatementCache(db: Database): void {
+	const stmts = new Map<string, ReturnType<Database["prepare"]>>();
+	const prepare = db.prepare.bind(db);
+	const close = db.close.bind(db);
+	db.query = ((sql: string) => {
+		let stmt = stmts.get(sql);
+		if (stmt !== undefined) return stmt;
+		if (stmts.size >= 256) {
+			const oldest = stmts.keys().next().value;
+			if (oldest !== undefined) {
+				stmts.get(oldest)?.finalize();
+				stmts.delete(oldest);
+			}
+		}
+		stmt = prepare(sql);
+		stmts.set(sql, stmt);
+		return stmt;
+	}) as typeof db.query;
+	db.close = ((throwOnError?: boolean) => {
+		for (const stmt of stmts.values()) stmt.finalize();
+		stmts.clear();
+		return close(throwOnError);
+	}) as typeof db.close;
 }
 
 /**

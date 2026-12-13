@@ -81,16 +81,20 @@ export function summarizeMonitors(rows: MonitorRow[]): MonitorsStatus {
 	return { count: enabled, next: next === null ? null : { name: next.name, at: new Date(next.at).toISOString() } };
 }
 export function summarizeMonitorRows(rows: MonitorSql[]): MonitorsStatus {
-	const readable = rows.flatMap((raw) => {
+	if (rows.length === 0) return { count: 0, next: null };
+	let count = 0;
+	let next: { name: string; at: number } | null = null;
+	for (const raw of rows) {
+		if (raw.enabled !== 0) count += 1;
 		try {
 			const row = toMonitor(raw);
-			nextFireOf(row);
-			return [row];
+			const at = nextFireOf(row);
+			if (at !== null && (next === null || at < next.at)) next = { name: row.name, at };
 		} catch {
-			return [];
+			// bad rows still count when enabled above
 		}
-	});
-	return { ...summarizeMonitors(readable), count: rows.filter((raw) => raw.enabled !== 0).length }; // bad rows count too
+	}
+	return { count, next: next === null ? null : { name: next.name, at: new Date(next.at).toISOString() } };
 }
 
 const emptyInbound = () => ({ pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 });
@@ -143,16 +147,22 @@ export function buildStatus(
 	head?: string,
 ): StatusReport {
 	const counts = store.countInboundByState();
-	const inbound = emptyInbound();
-	for (const state of Object.keys(inbound) as Array<keyof typeof inbound>) inbound[state] = counts[state] ?? 0;
+	const inbound: StatusReport["inbound"] = {
+		pending: counts.pending ?? 0,
+		dispatched: counts.dispatched ?? 0,
+		answered: counts.answered ?? 0,
+		failed_notified: counts.failed_notified ?? 0,
+		discarded: counts.discarded ?? 0,
+		uncertain: counts.uncertain ?? 0,
+	};
 	const deliveryCounts = store.countDeliveriesByState();
-	const origins: OriginStatus[] = store
-		.listInboundOriginsWithEpoch()
-		.map(({ originKey, epoch }) => ({ originKey, epoch, ...live(originKey) }));
-	return {
+	const origins: OriginStatus[] = [];
+	for (const { originKey, epoch } of store.listInboundOriginsWithEpoch()) {
+		const { ompPid, busy } = live(originKey);
+		origins.push({ originKey, epoch, ompPid, busy });
+	}
+	const report: StatusReport = {
 		ompVersion,
-		...(version === undefined ? {} : { version }),
-		...(head === undefined ? {} : { head }),
 		timezone,
 		daemonRunning: true,
 		origins,
@@ -161,6 +171,9 @@ export function buildStatus(
 		monitors: summarizeMonitorRows(store.monitors.listMonitorRows()),
 		openGates,
 	};
+	if (version !== undefined) report.version = version;
+	if (head !== undefined) report.head = head;
+	return report;
 }
 
 /** Read-only fallback when no daemon answers: never opens a `Store`, because opening one re-queues inflight deliveries. */

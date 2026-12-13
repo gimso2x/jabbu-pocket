@@ -7,7 +7,7 @@ import { openStore, type Store } from "../store/db";
 import { evictGoneMailboxes, type IdleKeepOptions, sweepIdleMailboxes } from "./idle-keep";
 import type { LaneSessionOps } from "./lane-session-port";
 import type { LiveView } from "./live-turn";
-import { type BoardNotice, type DriverFactory, type MailboxDeps, OriginMailbox } from "./mailbox";
+import type { BoardNotice, DriverFactory, MailboxDeps, OriginMailbox } from "./mailbox";
 import type { RouterMailboxDeps } from "./mailbox-types";
 import { isThreadOrigin } from "./normalize";
 import { originDirName } from "./origin-dir";
@@ -140,7 +140,7 @@ export class OriginRouter {
 				conversationContext,
 				...rest
 			} = this.#deps;
-			mailbox = new OriginMailbox({
+			mailbox = new (require("./mailbox") as typeof import("./mailbox")).OriginMailbox({
 				...rest,
 				originKey,
 				sessionDirFor: (key, epoch) => sessionDirFor(sessionsRoot, key, epoch),

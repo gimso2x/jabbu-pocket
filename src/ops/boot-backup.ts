@@ -1,3 +1,5 @@
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { JabbuConfig } from "../config";
 import type { BackupOptions, BackupResult } from "./backup";
@@ -34,6 +36,25 @@ export function startBootBackup(
 		...(config.maxBundleBytes === undefined ? {} : { maxBundleBytes: config.maxBundleBytes }),
 	};
 	if (run !== undefined) return { done: Promise.resolve().then(() => run(options)), terminate() {} };
+	const db = join(config.homeDir, "jabbu.db");
+	const sess = join(config.homeDir, "sessions");
+	if ((!existsSync(sess) || readdirSync(sess).length === 0) && (!existsSync(db) || statSync(db).size < 262_144)) {
+		let stopped = false;
+		const { promise: done, resolve, reject } = Promise.withResolvers<BackupResult>();
+		queueMicrotask(() => {
+			if (stopped) return;
+			try {
+				resolve((require("./backup") as typeof import("./backup")).runBackup(options));
+			} catch (error) {
+				reject(error instanceof Error ? error : new Error(String(error)));
+			}
+		});
+		const terminate = (): void => {
+			stopped = true;
+			reject(new Error("boot backup stopped"));
+		};
+		return { done, terminate };
+	}
 	const worker = new Worker(new URL("./boot-backup-worker.ts", import.meta.url), { workerData: options });
 	const { promise: done, resolve, reject } = Promise.withResolvers<BackupResult>();
 	const fail = (error: Error): void => {

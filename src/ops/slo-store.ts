@@ -105,7 +105,27 @@ export interface OpenSloSources {
 	failedNotices?: (since: number) => readonly (string | null)[];
 }
 
+const SLO_REPORT_CACHE_MS = 2_000;
+const sloReportCache = new Map<string, { rows: SloRow[]; at: number; report: SloReport }>();
+
 export function readSlo(homeDir: string, now: number, open?: OpenSloSources): SloReport {
+	if (open?.sloRows !== undefined && open?.failedNotices !== undefined) {
+		const cached = sloReportCache.get(homeDir);
+		if (
+			cached !== undefined &&
+			cached.rows === open.sloRows &&
+			now >= cached.at &&
+			now - cached.at < SLO_REPORT_CACHE_MS
+		) {
+			return cached.report;
+		}
+		const counts: FailedTurnsByCause = { limit: 0, loop: 0, restart: 0, other: 0 };
+		for (const notice of open.failedNotices(now - SLO_WINDOW_DAYS * DAY_MS)) counts[failureCauseOf(notice)] += 1;
+		const report: SloReport = { ...evaluateSlo(open.sloRows, now), failedTurnsByCause: counts };
+		if (sloReportCache.size > 32) sloReportCache.clear();
+		sloReportCache.set(homeDir, { rows: open.sloRows, at: now, report });
+		return report;
+	}
 	let rows: SloRow[] = open?.sloRows ?? [];
 	if (open?.sloRows === undefined) {
 		const sloPath = join(homeDir, SLO_DB_FILE);

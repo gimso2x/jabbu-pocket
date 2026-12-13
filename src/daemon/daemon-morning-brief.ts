@@ -1,7 +1,5 @@
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
-import { collectBrief } from "../brief/collect";
-import { renderBrief } from "../brief/render";
 import type { ChannelAdapter } from "../channel/adapter";
 import { DEFAULT_BRIEF_SINCE, parseBriefSince } from "../config-morning-brief";
 import { firesBetween, parseCron } from "../cron";
@@ -72,6 +70,8 @@ export class DaemonMorningBrief {
 		const owner = this.#target(brief.channel);
 		if (owner === undefined) return;
 		const sinceMs = parseBriefSince(brief.since ?? DEFAULT_BRIEF_SINCE) ?? parseBriefSince(DEFAULT_BRIEF_SINCE) ?? 0;
+		const { collectBrief } = require("../brief/collect") as typeof import("../brief/collect");
+		const { renderBrief } = require("../brief/render") as typeof import("../brief/render");
 		const report = collectBrief({
 			homeDir: config.homeDir,
 			now,

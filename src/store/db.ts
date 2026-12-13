@@ -341,6 +341,8 @@ export class Store {
 	// ---- origins ----
 
 	ensureOrigin(originKey: string, sessionDir: string): OriginRow {
+		const existing = this.getOrigin(originKey);
+		if (existing !== undefined) return existing;
 		this.db
 			.query(
 				"INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, ?, ?) ON CONFLICT DO NOTHING",
@@ -594,11 +596,11 @@ export class Store {
 	} {
 		const origin = this.requireOrigin(input.originKey);
 		const text = this.redact(input.textRef);
-		const result = this.db
+		const inserted = this.db
 			.query(
-				"INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, created_at, thread_ref, peer_user_id, injected) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(platform_message_id) DO NOTHING",
+				"INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, created_at, thread_ref, peer_user_id, injected) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(platform_message_id) DO NOTHING RETURNING *",
 			)
-			.run(
+			.get(
 				input.platformMessageId,
 				input.originKey,
 				origin.epoch,
@@ -607,9 +609,9 @@ export class Store {
 				input.threadRef ?? input.platformMessageId,
 				input.peerUserId ?? null,
 				input.injected === true ? 1 : 0,
-			);
+			) as InboundSql | null;
+		if (inserted !== null) return { inserted: true, row: toInbound(inserted), conflict: false };
 		const row = this.requireInbound(input.platformMessageId);
-		if (result.changes === 1) return { inserted: true, row, conflict: false };
 		const same = inboundIdentity(this.redact(input.identityText ?? input.textRef));
 		if (inboundIdentity(row.textRef) === same) return { inserted: false, row, conflict: false };
 		this.db
@@ -640,20 +642,19 @@ export class Store {
 	 */
 	listInbound(filter: { originKey?: string; state?: InboundState; after?: number; limit?: number } = {}): InboundRow[] {
 		const { originKey, state, after, limit } = filter;
-		return originKey !== undefined && limit !== undefined
-			? this.selectRows(OWNER_SAID_SQL, toInbound, originKey, after ?? Number.MIN_SAFE_INTEGER, limit)
-			: originKey !== undefined && state !== undefined
-				? this.selectRows(
-						"SELECT * FROM inbound WHERE origin_key = ? AND state = ? ORDER BY inbound_id",
-						toInbound,
-						originKey,
-						state,
-					)
+		if (originKey !== undefined && limit !== undefined)
+			return this.selectRows(OWNER_SAID_SQL, toInbound, originKey, after ?? Number.MIN_SAFE_INTEGER, limit);
+		const raw = (
+			originKey !== undefined && state !== undefined
+				? this.db.query("SELECT * FROM inbound WHERE origin_key = ? AND state = ?").all(originKey, state)
 				: originKey !== undefined
-					? this.selectRows("SELECT * FROM inbound WHERE origin_key = ? ORDER BY inbound_id", toInbound, originKey)
+					? this.db.query("SELECT * FROM inbound WHERE origin_key = ?").all(originKey)
 					: state !== undefined
-						? this.selectRows("SELECT * FROM inbound WHERE state = ? ORDER BY inbound_id", toInbound, state)
-						: this.selectRows("SELECT * FROM inbound ORDER BY inbound_id", toInbound);
+						? this.db.query("SELECT * FROM inbound WHERE state = ?").all(state)
+						: this.db.query("SELECT * FROM inbound").all()
+		) as Array<InboundSql & { inbound_id: number }>;
+		if (raw.length > 1) raw.sort((a, b) => a.inbound_id - b.inbound_id);
+		return raw.map(toInbound);
 	}
 
 	/** Per-state inbound row counts (`GROUP BY`, `sending` counted as dispatched); /status counts without loading rows. */
@@ -1641,6 +1642,7 @@ export class Store {
 	 */
 	sweepExpired(): number {
 		const now = this.clock.now();
+		if (this.selectDeliveries("state = 'pending' AND created_at <= ?", [now - FRESHNESS_MS]).length === 0) return 0;
 		const expired = this.db.transaction(() =>
 			this.selectDeliveries("state = 'pending' AND created_at <= ?", [now - FRESHNESS_MS])
 				.map((row) => this.applyEvent(row, "expire_check", now))

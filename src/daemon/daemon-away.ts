@@ -1,5 +1,4 @@
 import { collectAwayRooms, isAway, renderAwayDigest } from "../brief/away";
-import { collectBrief } from "../brief/collect";
 import { DEFAULT_AWAY_AFTER, parseAwayAfter } from "../config-away";
 import { isAutonomousRow } from "../core/mailbox-types";
 import { parseChatOrigin } from "../core/origin-key";
@@ -65,6 +64,7 @@ export class DaemonAway {
 		const owner = ownerTarget(this.#ctx, "away_digest");
 		if (owner === undefined) return;
 		const sinceMs = now - last;
+		const { collectBrief } = require("../brief/collect") as typeof import("../brief/collect");
 		const brief = collectBrief({
 			homeDir: config.homeDir,
 			now,

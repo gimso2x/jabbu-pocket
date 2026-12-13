@@ -1,4 +1,3 @@
-import { isAutonomousRow } from "../core/mailbox";
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import type { InboundRow } from "../store/db-rows";
@@ -23,6 +22,8 @@ export class PendingDispatchSweep {
 	}
 
 	noteFrozenHeld(pending: readonly InboundRow[]): void {
+		if (pending.length === 0) return;
+		const { isAutonomousRow } = require("../core/mailbox") as typeof import("../core/mailbox");
 		const autonomous = pending.filter((row) => isAutonomousRow(row.originKey, row));
 		// No autonomous row, no freeze probe: probing would cache "not frozen" for `FREEZE_CACHE_MS`, hiding a freeze written right after boot.
 		if (autonomous.length === 0 || this.#ctx.frozen() === undefined) return;
@@ -48,15 +49,19 @@ export class PendingDispatchSweep {
 		const now = this.#ctx.clock.now();
 		const { effective, mono } = this.#guard.guard(now, this.#ctx.clock, this.#ctx.options);
 		const pending = store.listInbound({ state: "pending" });
+		const isAutonomousRow =
+			pending.length > 0 ? (require("../core/mailbox") as typeof import("../core/mailbox")).isAutonomousRow : undefined;
 		// The (cached) freeze probe is read only when a freeze could matter: an autonomous row waits or one was held.
-		const held = this.frozenHeldOrigins.size > 0 || pending.some((row) => isAutonomousRow(row.originKey, row));
+		const held =
+			this.frozenHeldOrigins.size > 0 ||
+			(isAutonomousRow !== undefined && pending.some((row) => isAutonomousRow(row.originKey, row)));
 		const frozen = held && this.#ctx.frozen() !== undefined;
 		// A freeze holds autonomous rows on purpose (no retry, count or incident); their origins resume at once after the unfreeze.
 		if (frozen) this.noteFrozenHeld(pending);
 		const released = frozen ? new Set<string>() : new Set(this.frozenHeldOrigins);
 		// Old enough (or released by the unfreeze), and not an autonomous row a freeze still holds.
 		const oldEnough = (row: InboundRow) => effective - row.createdAt >= interval || released.has(row.originKey);
-		const stale = pending.filter((row) => oldEnough(row) && (!frozen || !isAutonomousRow(row.originKey, row)));
+		const stale = pending.filter((row) => oldEnough(row) && (!frozen || !isAutonomousRow?.(row.originKey, row)));
 		if (!frozen) this.frozenHeldOrigins.clear();
 		for (const originKey of new Set(stale.map((row) => row.originKey))) {
 			if (router.mailbox(originKey).state.busy) continue;
