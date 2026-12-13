@@ -10,8 +10,9 @@ import type { TaskCheckRunner } from "../tasks/check-runner";
 import { evaluateTask } from "../tasks/evaluate";
 import type { TaskGateHooks } from "../tasks/gate";
 import type { TaskLandOutcome } from "../tasks/land";
+import { landKindOf } from "../tasks/land-remote";
 import type { TaskRow } from "../tasks/ledger";
-import { integrityBaseOf, landsViaPr } from "../tasks/pr-land-task";
+import { integrityBaseOf } from "../tasks/pr-land-task";
 import { cachedChangedPaths, taskProgressEvidence } from "../tasks/progress-evidence";
 import { notePrompt } from "../tasks/prompt-notes";
 import { recordClosedTasks, recordsTicker, taskHostOf } from "../tasks/records";
@@ -91,7 +92,7 @@ export function createTaskSweep(
 		afterSweep: createAfterSweep({ ctx, store, logOnce: skipOnce }),
 		pollTaskPrLand: (row) => deps.pollTaskPrLand(row),
 		retryPrLand: (row) => deps.retryPrLand(row),
-		landsViaPr: (row) => landsViaPr(ctx.options.config, row),
+		landKind: (row) => landKindOf(ctx.options.config, row),
 		headOf: (row) => hostOf(row.host).headOf(row.worktree),
 		remind: async (row, text) => {
 			const sent = await taskRuntimeOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS).prompt(row, text);
@@ -131,7 +132,6 @@ export function createTaskSweep(
 		repoMatches: (row, repos) => deps.repoMatches(row, repos),
 		changedPaths: cachedChangedPaths(realProcessRunner, (row, reason) => skipOnce("task_overlap_skipped", row, reason)),
 		progressEvidence: async (row) => {
-			// A remote task's worktree is on another machine: no evidence is collected.
 			if (row.host !== null) return undefined;
 			const evidence = await taskProgressEvidence(row, realProcessRunner);
 			return evidence.ok ? evidence.key : skipOnce("task_progress_evidence_skipped", row, evidence.reason);

@@ -245,7 +245,7 @@ const evidenceLine = (row: TaskRow): string =>
 /**
  * Why a reached task is not merged without asking; `[]` = merge it. `repoMatched` is the sweep's git common-directory
  * comparison (of the local clone, for a task on a host). A task on a host is refused for being remote unless
- * `remoteViaPr` (its repository lands through a PR and its risk is not in the confident band). A task in the `confidentBand`
+ * `remoteMapped` (its repository maps to that clone — `lanes.land` pr or ff — and its risk is not in the confident band). A task in the `confidentBand`
  * has no risk reason: it needs the gate's receipts for `head` (its branch tip) — a review `CLEAR` of at least
  * `minConfidence`, then a QA `PASS` (`receiptBlockers`, the lanes' rule); without `head` no receipt counts.
  */
@@ -254,12 +254,12 @@ export function autoLandBlockers(
 	judgement: TaskJudgement,
 	policy: AutoLandPolicy,
 	repoMatched: boolean,
-	remoteViaPr = false,
+	remoteMapped = false,
 	head?: string,
 	now: ReceiptNow = receiptNowOf(policy),
 ): string[] {
 	const blockers: string[] = [];
-	if (row.host !== null && !remoteViaPr) blockers.push(`원격 호스트(${row.host}) TASK`);
+	if (row.host !== null && !remoteMapped) blockers.push(`원격 호스트(${row.host}) TASK`);
 	else if (!repoMatched) blockers.push("저장소가 taskAutoLand.repos 밖");
 	const band = confidentBand(row.risk, policy);
 	if (band === undefined && TASK_RISKS.indexOf(row.risk) > TASK_RISKS.indexOf(policy.maxRisk))

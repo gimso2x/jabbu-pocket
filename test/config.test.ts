@@ -595,6 +595,40 @@ describe("loadConfig", () => {
 			expect(landModeOfRemote(cfg, "wsl", "/srv/other")).toBeUndefined();
 			expect(landModeOfRemote(cfg, "elsewhere", "/srv/repo")).toBeUndefined();
 		});
+
+		test("landModeOfRemote: remotes가 없으면 dispatchHosts.repos 역매핑으로 그 localRepo의 lanes.land 항목을 찾고, remotes가 같은 경로를 이기고, 매핑 밖은 undefined다(AC-1)", () => {
+			const repoA = makeRepo(repoDirs);
+			const repoB = makeRepo(repoDirs);
+			const repoC = makeRepo(repoDirs);
+			writeConfig(
+				baseConfig({
+					lanes: {
+						land: {
+							[repoA]: { mode: "ff" },
+							[repoB]: { mode: "pr" },
+							[repoC]: { mode: "pr", remotes: { wsl: "/srv/shared" } },
+						},
+					},
+					dispatchHosts: {
+						wsl: { ssh: "wsl-box", repos: { [repoA]: "/srv/repo", [repoB]: "/srv/shared" } },
+						oci: { ssh: "me@oci", repos: { [repoA]: "/srv/repo" } },
+					},
+					herdr: {},
+				}),
+			);
+			const cfg = loadConfig(home);
+			expect(landModeOfRemote(cfg, "wsl", "/srv/repo")).toMatchObject({
+				mode: "ff",
+				localRepo: repoA,
+				remoteRepo: "/srv/repo",
+				ssh: "wsl-box",
+			});
+			expect(landModeOfRemote(cfg, "oci", "/srv/repo")).toMatchObject({ mode: "ff", localRepo: repoA, ssh: "me@oci" });
+			// 같은 (host, 경로)를 remotes와 repos가 함께 이름하면 remotes가 이긴다.
+			expect(landModeOfRemote(cfg, "wsl", "/srv/shared")).toMatchObject({ mode: "pr", localRepo: repoC });
+			expect(landModeOfRemote(cfg, "wsl", "/srv/unmapped")).toBeUndefined();
+			expect(landModeOfRemote(cfg, "elsewhere", "/srv/repo")).toBeUndefined();
+		});
 	});
 });
 
