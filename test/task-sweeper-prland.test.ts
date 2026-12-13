@@ -292,13 +292,15 @@ describe("TaskSweeper: 원격 pr TASK의 repoMatched(AC-11f)", () => {
 		repos: string[],
 		task: Parameters<typeof rig>[1] = {},
 		band = false,
-		mapping: "remotes" | "repos" = "remotes",
+		mapping: "remotes" | "repos" | "reposOnly" | "none" = "remotes",
 	) {
+		const useRepos = mapping === "repos" || mapping === "reposOnly";
+		const landEntry = mapping === "remotes" ? { mode, remotes: { wsl: "/r/repo" } } : { mode };
 		const config = {
 			dispatchHosts: {
-				wsl: { ssh: "wsl-ssh", workDir: "/w", ...(mapping === "repos" ? { repos: { [localRepo]: "/r/repo" } } : {}) },
+				wsl: { ssh: "wsl-ssh", workDir: "/w", ...(useRepos ? { repos: { [localRepo]: "/r/repo" } } : {}) },
 			},
-			lanes: { land: { [localRepo]: mapping === "repos" ? { mode } : { mode, remotes: { wsl: "/r/repo" } } } },
+			...(mapping === "reposOnly" ? {} : { lanes: { land: { [localRepo]: landEntry } } }),
 		};
 		const landed = { autoLand: 0 };
 		const r = rig(
@@ -387,5 +389,21 @@ describe("TaskSweeper: 원격 pr TASK의 repoMatched(AC-11f)", () => {
 		expect(everything(r)).toContain("원격 호스트(wsl) TASK");
 		expect(everything(r)).not.toContain("저장소가 taskAutoLand.repos 밖");
 		expect(posts(r)).toHaveLength(1);
+	});
+
+	test("원격 ff: lanes.land 없이 dispatchHosts.repos만 매핑돼도 autoLand가 불린다(AC-2)", async () => {
+		const local = repoDir();
+		const { r, landed } = remoteRig("ff", local, [local], {}, false, "reposOnly");
+		await r.sweeper.sweep();
+		expect(landed.autoLand).toBe(1);
+		expect(everything(r)).not.toContain("원격 호스트");
+	});
+
+	test("원격 미매핑 거부: remotes·repos 모두 없는 원격 TASK는 '원격 호스트' 사유로 거부하고 autoLand는 0회", async () => {
+		const local = repoDir();
+		const { r, landed } = remoteRig("pr", local, [local], {}, false, "none");
+		await r.sweeper.sweep();
+		expect(landed.autoLand).toBe(0);
+		expect(everything(r)).toContain("원격 호스트(wsl) TASK");
 	});
 });

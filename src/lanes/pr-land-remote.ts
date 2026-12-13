@@ -20,8 +20,8 @@ export interface RemoteLandMode extends LaneLandMode {
 /**
  * The `lanes.land` entry whose `remotes[host]` is `repo` (the task's repository on that host); `undefined` when no
  * entry names it or the host is not configured. Without such a `remotes` entry the host's own `repos` mapping (this
- * machine's path → the host's, the one dispatch starts the task with) names the local clone, whose `lanes.land` entry
- * decides the mode.
+ * machine's path → the host's, the one dispatch starts the task with) names the local clone, defaulting to `ff` when it
+ * has no `lanes.land` entry.
  */
 export function landModeOfRemote(
 	config: Pick<JabbuConfig, "lanes" | "recordsRepo" | "dispatchHosts">,
@@ -35,7 +35,7 @@ export function landModeOfRemote(
 	const byRemotes = Object.entries(land).find(([, entry]) => entry.remotes?.[host] === repo)?.[0];
 	const byHostRepos = Object.entries(hostEntry.repos ?? {}).find(([, remote]) => remote === repo)?.[0];
 	const localRepo = byRemotes ?? byHostRepos;
-	const entry = localRepo === undefined ? undefined : land[localRepo];
-	if (localRepo === undefined || entry === undefined) return undefined;
+	if (localRepo === undefined) return undefined;
+	const entry = land[localRepo] ?? { mode: "ff" as const };
 	return { mode: entry.mode, localRepo, remoteRepo: repo, ssh, config: entry, ...denylistOf(config.recordsRepo) };
 }

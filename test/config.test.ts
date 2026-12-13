@@ -600,6 +600,7 @@ describe("loadConfig", () => {
 			const repoA = makeRepo(repoDirs);
 			const repoB = makeRepo(repoDirs);
 			const repoC = makeRepo(repoDirs);
+			const repoD = makeRepo(repoDirs);
 			writeConfig(
 				baseConfig({
 					lanes: {
@@ -610,7 +611,7 @@ describe("loadConfig", () => {
 						},
 					},
 					dispatchHosts: {
-						wsl: { ssh: "wsl-box", repos: { [repoA]: "/srv/repo", [repoB]: "/srv/shared" } },
+						wsl: { ssh: "wsl-box", repos: { [repoA]: "/srv/repo", [repoB]: "/srv/shared", [repoD]: "/srv/plain" } },
 						oci: { ssh: "me@oci", repos: { [repoA]: "/srv/repo" } },
 					},
 					herdr: {},
@@ -626,6 +627,11 @@ describe("loadConfig", () => {
 			expect(landModeOfRemote(cfg, "oci", "/srv/repo")).toMatchObject({ mode: "ff", localRepo: repoA, ssh: "me@oci" });
 			// 같은 (host, 경로)를 remotes와 repos가 함께 이름하면 remotes가 이긴다.
 			expect(landModeOfRemote(cfg, "wsl", "/srv/shared")).toMatchObject({ mode: "pr", localRepo: repoC });
+			expect(landModeOfRemote(cfg, "wsl", "/srv/plain")).toMatchObject({
+				mode: "ff",
+				localRepo: repoD,
+				ssh: "wsl-box",
+			});
 			expect(landModeOfRemote(cfg, "wsl", "/srv/unmapped")).toBeUndefined();
 			expect(landModeOfRemote(cfg, "elsewhere", "/srv/repo")).toBeUndefined();
 		});
