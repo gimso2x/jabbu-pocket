@@ -2766,6 +2766,50 @@ describe("jabbu-pocket gc: ledger retention", () => {
 	});
 });
 
+describe("jabbu-pocket gc: closed lane and finished task origins", () => {
+	let home: TestHome;
+	const sessionOf = (origin: string) => sessionDirFor(join(home.dir, "sessions"), origin, 1);
+
+	beforeEach(() => {
+		home = makeHome("jabbu-ops-gc-work-");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		for (const k of [
+			"jabbu/work/closed-lane",
+			"jabbu/work/open-lane",
+			"jabbu/task/done-task",
+			"jabbu/task/live-task",
+		]) {
+			store.ensureOrigin(k, sessionOf(k));
+			makeBackdatedSession(sessionOf(k), 60, { backdateParent: true });
+		}
+		store.close();
+		const db = new Database(join(home.dir, "jabbu.db"), { strict: true });
+		db.run(
+			"INSERT INTO lanes (name,title,thread_ref,origin_key,cwd,session_dir,status,created_at,updated_at) VALUES ('closed-lane','t','r1','jabbu/work/closed-lane','/tmp','s1','closed',1,1)",
+		);
+		db.run(
+			"INSERT INTO lanes (name,title,thread_ref,origin_key,cwd,session_dir,status,created_at,updated_at) VALUES ('open-lane','t','r2','jabbu/work/open-lane','/tmp','s2','working',1,1)",
+		);
+		db.run(
+			"INSERT INTO tasks (task_id,title,risk,origin_key,thread_ref,repo,worktree,branch,agent,status,acceptance_json,created_at,updated_at) VALUES ('T-1','t','L1','jabbu/task/done-task','r3','/tmp','/tmp','b1','a1','done','[]',1,1)",
+		);
+		db.run(
+			"INSERT INTO tasks (task_id,title,risk,origin_key,thread_ref,repo,worktree,branch,agent,status,acceptance_json,created_at,updated_at) VALUES ('T-2','t','L1','jabbu/task/live-task','r4','/tmp','/tmp','b2','a2','working','[]',1,1)",
+		);
+		db.close();
+	});
+	afterEach(() => home.remove());
+
+	test("prunes expired closed lane and done task sessions while keeping active lane/task sessions", () => {
+		const result = runGc(home.dir);
+		expect(result.workOriginsRemoved.sort()).toEqual(["jabbu/task/done-task", "jabbu/work/closed-lane"]);
+		expect(existsSync(sessionOf("jabbu/work/closed-lane"))).toBe(false);
+		expect(existsSync(sessionOf("jabbu/task/done-task"))).toBe(false);
+		expect(existsSync(sessionOf("jabbu/work/open-lane"))).toBe(true);
+		expect(existsSync(sessionOf("jabbu/task/live-task"))).toBe(true);
+	});
+});
+
 describe("examples/ops-check-jabbu.json", () => {
 	test("is a proposal of uniquely identified checks for the jabbu unit and status command", () => {
 		const proposal = JSON.parse(
