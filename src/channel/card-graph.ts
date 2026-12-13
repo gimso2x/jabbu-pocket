@@ -1,4 +1,5 @@
 // The element-id rules of a card spec: reserved ids and a reference graph json-render can draw without losing content.
+import type * as JsonRenderChat from "@json-render/chat";
 import { isRecord } from "../omp/type-guards";
 
 /** Ids json-render would store with `out[id] = …`, where they hit the prototype instead of an own key. */
@@ -82,4 +83,18 @@ export function repeatIssues(spec: Record<string, unknown>): string[] {
 		}
 	}
 	return issues;
+}
+
+let jr:
+	| {
+			mod: typeof JsonRenderChat;
+			components: Omit<typeof JsonRenderChat.standardComponentDefinitions, "Actions" | "Button">;
+	  }
+	| undefined;
+export function loadJsonRender() {
+	if (jr) return jr;
+	const mod = require("@json-render/chat") as typeof JsonRenderChat;
+	const { Actions: _a, Button: _b, ...components } = mod.standardComponentDefinitions;
+	jr = { mod, components };
+	return jr;
 }
