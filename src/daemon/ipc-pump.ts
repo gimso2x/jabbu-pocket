@@ -68,8 +68,16 @@ export function newConnection(options: Pick<IpcServerOptions, "maxOutBytes"> = {
  * client waits minutes for) is never cut off, the timer just waits for the next idle stretch instead.
  */
 export function armIdleTimer(socket: Bun.Socket<ServerConnection>, timeoutMs: number): void {
-	clearIdleTimer(socket);
-	if (timeoutMs <= 0) return;
+	if (timeoutMs <= 0) {
+		clearIdleTimer(socket);
+		return;
+	}
+	// Every request chunk re-arms the idle clock: restarting the live timer is one call where clear+set allocates two.
+	const armed = socket.data.idleTimer;
+	if (armed !== undefined) {
+		armed.refresh();
+		return;
+	}
 	socket.data.idleTimer = setTimeout(() => {
 		if (socket.data.pending === 0) socket.end();
 		else armIdleTimer(socket, timeoutMs);
@@ -158,6 +166,13 @@ export function handleServerData(
 	}
 }
 
+/** Queues one reply line behind whatever is still draining: no copy when the queue is empty (the one-request case). */
+function appendReply(socket: Bun.Socket<ServerConnection>, json: string): void {
+	const line = Buffer.from(`${json}\n`);
+	const rest = socket.data.out.rest;
+	socket.data.out.rest = rest.length === 0 ? line : Buffer.concat([rest, line]);
+}
+
 /**
  * Answers one request line on `socket`: the handler's answer, or `{ ok: false, error }` when the line is not
  * JSON or the handler throws (a reply is always attempted, so a bad line never hangs the client). The answer is
@@ -171,12 +186,9 @@ export async function answerLine(
 ): Promise<void> {
 	try {
 		const response = await handler(JSON.parse(line));
-		socket.data.out.rest = Buffer.concat([socket.data.out.rest, Buffer.from(`${JSON.stringify(response)}\n`)]);
+		appendReply(socket, JSON.stringify(response));
 	} catch (error) {
-		socket.data.out.rest = Buffer.concat([
-			socket.data.out.rest,
-			Buffer.from(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) })}\n`),
-		]);
+		appendReply(socket, JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }));
 	} finally {
 		pump(socket, socket.data.out);
 		// A client that never reads must not grow the daemon's memory without bound: over the cap, the rest is dropped with the socket.

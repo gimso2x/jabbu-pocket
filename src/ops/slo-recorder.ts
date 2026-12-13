@@ -8,6 +8,9 @@ import { SLO_RESTART_WINDOW_MS, SLO_TICK_MS, type SloRow } from "./slo";
 import { insertRestartWindow, insertSloRow, openSloDb, pruneSlo, readSloRows, SLO_DB_FILE } from "./slo-store";
 import { readRegularText } from "./stamp";
 
+/** How long `SloRecorder.readRows` reuses a read: `status` asks far more often than the ledger changes. */
+const ROWS_CACHE_MS = 5_000;
+
 /** Holder-liveness inputs for planned-restart detection; defaults are the live process table and boot id. */
 export interface SloLiveness {
 	isAlive?: (pid: number) => boolean;
@@ -75,6 +78,8 @@ export class SloRecorder {
 	readonly #db: Database;
 	readonly #log: Logger;
 	#lastTickAt: number;
+	/** Last rows handed to `status`, with the `now` they were read at; dropped on every write (`tick`). */
+	#rows: { at: number; rows: SloRow[] } | undefined;
 
 	constructor(homeDir: string, now: number, log: Logger, liveness: SloLiveness = {}) {
 		this.#db = openSloDb(homeDir);
@@ -95,11 +100,21 @@ export class SloRecorder {
 			return false;
 		}
 		this.#lastTickAt = now;
+		this.#rows = undefined;
 		return true;
 	}
 
+	/**
+	 * The 7-day rows a report reads; `status` asks far more often than the ledger changes (one row per
+	 * `SLO_TICK_MS`), and every write drops the cache, so a repeat within `ROWS_CACHE_MS` reuses the last read — the
+	 * window just slides by those few seconds, which a 7-day report cannot show.
+	 */
 	readRows(now: number): SloRow[] {
-		return readSloRows(this.#db, now);
+		const cached = this.#rows;
+		if (cached !== undefined && now - cached.at < ROWS_CACHE_MS) return cached.rows;
+		const rows = readSloRows(this.#db, now);
+		this.#rows = { at: now, rows };
+		return rows;
 	}
 
 	close(): void {
