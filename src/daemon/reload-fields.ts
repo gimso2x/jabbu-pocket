@@ -62,7 +62,6 @@ export const RESTART_FIELDS = [
 	"promptLanguage",
 	"agent",
 	"agyExecutable",
-	"runtime",
 	"model",
 	"thinking",
 	"idleTimeoutMinutes",
