@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,6 +41,26 @@ describe("readGitHeadFast", () => {
 });
 
 describe("cachedAvailableModels", () => {
+	test("expires at five elapsed minutes even when wall time moves backwards", async () => {
+		const opts = { ompExecutable: "omp", env: { HOME: tmpdir() } };
+		let calls = 0;
+		const fetcher = async () => [{ provider: "fixture", id: String(++calls) }];
+		const wall = Date.now();
+		const elapsed = spyOn(performance, "now").mockReturnValue(100);
+		try {
+			setSystemTime(new Date(wall));
+			expect(await cachedAvailableModels(opts, fetcher)).toEqual(["fixture/1"]);
+			setSystemTime(new Date(wall - 3_600_000));
+			elapsed.mockReturnValue(300_099);
+			expect(await cachedAvailableModels(opts, fetcher)).toEqual(["fixture/1"]);
+			elapsed.mockReturnValue(300_100);
+			expect(await cachedAvailableModels(opts, fetcher)).toEqual(["fixture/2"]);
+		} finally {
+			elapsed.mockRestore();
+			setSystemTime();
+		}
+	});
+
 	test("caches real omp calls within TTL, skips injected spawns, and invalidates on setRpcModel error", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "jabbu-mcache-"));
 		dirs.push(dir);
