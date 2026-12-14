@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 백로그 큐(1차): `tasks queue list|add|cancel|resume` CLI와 `task_queue`·`task_queue_state` 표(스키마 22), 적재 시 위험 하한·고위험 검사·승인 격리, 원자 선점·부팅 정산·dedupe 쿨다운·TTL·상한·서킷 브레이커.
+
 ## 0.2.17 — 2026-12-14
 
 > ⚠️ DB 스키마 변경 없음(21 유지).

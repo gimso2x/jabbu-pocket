@@ -8,6 +8,7 @@ import { localDay } from "../time";
 import { agentNameOf, branchOf, docsDirUnder, formatTaskId, readTierConfidence, worktreePathOf } from "./docs";
 import { migrateTaskSchema, type TaskLandRecord, writeTx } from "./ledger-schema";
 import { BOT_TRANSITIONS, HUMAN_ONLY } from "./ledger-transitions";
+import { TaskQueue } from "./queue";
 import { pruneNotices } from "./sweeper-notices";
 import { objectBroken, parseChecks, parseObject, parseTaskJson, type TaskChecks } from "./task-json";
 
@@ -224,6 +225,8 @@ export class TaskLedger {
 	readonly #log: { warn(event: string, fields?: Record<string, unknown>): void } | undefined;
 	/** Damaged rows already warned about, as `<taskId>:<broken columns>`: a damaged row warns once per ledger lifetime, not on every sweep read. */
 	readonly #warnedBroken = new Set<string>();
+	/** Backlog queue over the same connection (`src/tasks/queue.ts`). */
+	readonly queue: TaskQueue;
 
 	constructor(
 		db: Database,
@@ -243,6 +246,7 @@ export class TaskLedger {
 			checkSchemaVersion(db);
 			migrateTaskSchema(db);
 		}
+		this.queue = new TaskQueue(db, options);
 	}
 
 	/** A row as a `TaskRow`, warning once when its JSON columns are damaged (the damage itself reads as `[]`/`{}`/`null`). */
