@@ -490,6 +490,7 @@ describe("unix socket", () => {
 				head: Bun.spawnSync(["git", "rev-parse", "HEAD"], { stdout: "pipe", stderr: "pipe" }).stdout.toString().trim(),
 				slo: expect.objectContaining({ availabilityPct: 100, unplannedGaps: 0, restarts: 0 }),
 				timezone: "Asia/Seoul",
+				configDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
 				daemonRunning: true,
 				phase: "ready",
 				origins: [{ originKey: ORIGIN, epoch: 1, ompPid: null, busy: false }],
