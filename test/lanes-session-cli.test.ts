@@ -151,6 +151,7 @@ describe("lanes-watch", () => {
 			const seen = lines.find(match);
 			if (seen !== undefined) return Promise.resolve(seen);
 			const { promise, resolve, reject } = Promise.withResolvers<string>();
+			// sleep-ok: upper bound of an event wait (rejects on timeout), not a fixed delay
 			const timer = setTimeout(() => reject(new Error(`no matching line within ${ms}ms: ${lines.join(" | ")}`)), ms);
 			waiters.push({
 				match,

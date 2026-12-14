@@ -157,6 +157,7 @@ describe("heavy-run", () => {
 		const watcher = watch(paths.states, () => {
 			if (ready()) resolve();
 		});
+		// sleep-ok: upper bound of an event wait (fs.watch), not a fixed delay
 		const timer = setTimeout(() => resolve(), DEADLINE_MS);
 		await promise;
 		clearTimeout(timer);
