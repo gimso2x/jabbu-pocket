@@ -5,7 +5,7 @@
     "": {
       "name": "jabbu-pocket",
       "dependencies": {
-        "@json-render/chat": "0.23.2",
+        "@json-render/chat": "0.24.0",
         "zod": "^4.3.6",
       },
       "devDependencies": {
@@ -49,9 +49,9 @@
 
     "@emnapi/wasi-threads": ["@emnapi/wasi-threads@1.2.2", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-c95qOXkHdydNKhscBTebqEC1CVAZpyqOfVfBzQ1qgzyl3gfeldUjIggDbIZgDKsHLgnsM+igH7TJ/eAasaVuMA=="],
 
-    "@json-render/chat": ["@json-render/chat@0.23.2", "", { "dependencies": { "@json-render/core": "0.23.2" }, "peerDependencies": { "chat": "^4.43.0", "zod": "^4.0.0" } }, "sha512-a7nIr/Ac6kSjj4epjkuxoytEMu6pLsyYHG5Wm2tOjk61A7c93gnC/l/fX6bLcgyw7DmqFugtaaaKpcynM8taHg=="],
+    "@json-render/chat": ["@json-render/chat@0.24.0", "", { "dependencies": { "@json-render/core": "0.24.0" }, "peerDependencies": { "chat": "^4.43.0", "zod": "^4.0.0" } }, "sha512-xoPPK36G7UkBx9+k/YvDWPFKbs4nis7gK2B72R6r1w70mvmyZFTq0ALlxxQ5X1zTRtF4wmXh1OpxHrx1Rv2iQw=="],
 
-    "@json-render/core": ["@json-render/core@0.23.2", "", { "dependencies": { "zod": "^4.3.6" } }, "sha512-2BRXjS2uWLLmlPnlw9kvtCYJFSmnYqBhUyqf6dx7MheKhedGoz80rf4s0XTdGDVue2MLwnFqpcamcEnHi1HLeQ=="],
+    "@json-render/core": ["@json-render/core@0.24.0", "", { "dependencies": { "zod": "^4.3.6" } }, "sha512-RoKG8fNTXJ2ovwT1tvb3f6xyjDrzqZo9LTelZZoYnssuMA50oxTlWyBgjWJNy4TP+C/iFNNaI/Qcv/JPS7Te1w=="],
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.2.7", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3", "@emnapi/runtime": "^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3" } }, "sha512-zJccwplOAbgfZju95IUHazLnx9RAPtPN2YGJXI6UbrgeaR9QfPjGrQL6ERkSAtnVCA4Q+83ApGyaX5zdpCaKkQ=="],
 
