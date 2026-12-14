@@ -32,7 +32,6 @@ import {
 	type OpenedLaneThread,
 	openLaneThread,
 } from "./borrow-thread";
-import { gateLaneBrief } from "./brief-gate";
 import { computeLaneChanges } from "./changes";
 import { resolveClaimSha } from "./claim-sha";
 import { planLocations } from "./declared";
@@ -472,7 +471,10 @@ export class LaneManager {
 		const borrowed = claimBorrowedThread(input, this.#borrowingThreads, this.#deps.store);
 		try {
 			// A lane brief reaches an unattended worker: the [TASK] risk scan gates it first (a reuse sends none).
-			const gateSuffix = await gateLaneBrief(this.#deps, { ...input, acceptance });
+			const gateSuffix = await (require("./brief-gate") as typeof import("./brief-gate")).gateLaneBrief(this.#deps, {
+				...input,
+				acceptance,
+			});
 			const found = await resolveLaneRepo(cwd);
 			if (!found.ok) throw new LaneInputError(found.problem);
 			const { repo, baseBranch, sub } = found.value;

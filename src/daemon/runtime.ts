@@ -1,11 +1,13 @@
 import type { AgentKind } from "../config";
-import { agyRuntime } from "./agy-runtime";
 import { ompRuntime } from "./omp-runtime";
 import type { AgentRuntime } from "./runtime-types";
 
+/** The agy runtime loads on first use: an `omp` daemon (the default) never parses its 13-module driver graph at boot. */
 const RUNTIMES: Record<AgentKind, AgentRuntime> = {
 	omp: ompRuntime,
-	agy: agyRuntime,
+	get agy() {
+		return (require("./agy-runtime") as typeof import("./agy-runtime")).agyRuntime;
+	},
 };
 
 /** Resolves the configured agent runtime (defaults to omp); throws on an unknown kind. */

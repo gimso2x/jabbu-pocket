@@ -2,7 +2,6 @@ import { classifyFailure } from "../core/failure-kind";
 import type { ProviderLimitInfo, StallEscalation, TurnFailureEscalation } from "../core/mailbox";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { formatLaneOwnerAlert, type LaneAlertKind } from "../lanes/owner-alerts";
-import { laneStopButton } from "../lanes/proof-card-guard";
 import { redact } from "../redact";
 import { taskStopButton } from "../tasks/card-buttons";
 import { type DaemonContext, ownerTarget } from "./daemon-context";
@@ -80,7 +79,7 @@ async function postWorkOriginAlert(
 	const buttons = !input.attachStop
 		? undefined
 		: laneActive
-			? [laneStopButton(lane)]
+			? [(require("../lanes/proof-card-guard") as typeof import("../lanes/proof-card-guard")).laneStopButton(lane)]
 			: taskActive
 				? [taskStopButton(task)]
 				: undefined;
