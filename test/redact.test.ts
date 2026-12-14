@@ -494,160 +494,152 @@ describe("maskHomePath", () => {
 	});
 });
 
-describe("redact-personal", () => {
-	// The shapes as one global alternation (address, resident number, mobile, landline), the reference the scan must equal.
-	const REFERENCE = new RegExp(
-		[
-			String.raw`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`,
-			String.raw`(?<!\d)\d{6}-[1-4]\d{6}(?!\d)`,
-			String.raw`(?<!\d)01[016789][- ]?\d{3,4}[- ]?\d{4}(?!\d)`,
-			String.raw`(?<!\d)0[2-6]\d?[- ]\d{3,4}[- ]\d{4}(?!\d)`,
-		].join("|"),
-		"g",
-	);
-	const reference = (text: string): string => text.replace(REFERENCE, "[PII]");
+// The shapes as one global alternation (address, resident number, mobile, landline), the reference the scan must equal.
+const REFERENCE = new RegExp(
+	[
+		String.raw`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`,
+		String.raw`(?<!\d)\d{6}-[1-4]\d{6}(?!\d)`,
+		String.raw`(?<!\d)01[016789][- ]?\d{3,4}[- ]?\d{4}(?!\d)`,
+		String.raw`(?<!\d)0[2-6]\d?[- ]\d{3,4}[- ]\d{4}(?!\d)`,
+	].join("|"),
+	"g",
+);
+const reference = (text: string): string => text.replace(REFERENCE, "[PII]");
 
-	describe("maskPersonal", () => {
-		test("an address that starts where the previous match ended is still masked", () => {
-			expect(maskPersonal("x@a.com+y@b.com")).toBe("[PII][PII]");
-			expect(maskPersonal("a@b.c_d@e.f")).toBe("[PII][PII]");
-			expect(maskPersonal("01012345678@a.bc")).toBe("[PII]");
-			expect(maskPersonal("900101-1234567x@a.bc 010-1234-5678")).toBe("[PII] [PII]");
-		});
+describe("maskPersonal", () => {
+	test("an address that starts where the previous match ended is still masked", () => {
+		expect(maskPersonal("x@a.com+y@b.com")).toBe("[PII][PII]");
+		expect(maskPersonal("a@b.c_d@e.f")).toBe("[PII][PII]");
+		expect(maskPersonal("01012345678@a.bc")).toBe("[PII]");
+		expect(maskPersonal("900101-1234567x@a.bc 010-1234-5678")).toBe("[PII] [PII]");
+	});
 
-		test("a long local part is masked whole, and a long run with no address is left as it is", () => {
-			const local = "a".repeat(5000);
-			expect(maskPersonal(`${local}@host.io`)).toBe("[PII]");
-			expect(maskPersonal(`${local}@`)).toBe(`${local}@`);
-			expect(maskPersonal(`${local} x@y.zz`)).toBe(`${local} [PII]`);
-		});
+	test("a long local part is masked whole, and a long run with no address is left as it is", () => {
+		const local = "a".repeat(5000);
+		expect(maskPersonal(`${local}@host.io`)).toBe("[PII]");
+		expect(maskPersonal(`${local}@`)).toBe(`${local}@`);
+		expect(maskPersonal(`${local} x@y.zz`)).toBe(`${local} [PII]`);
+	});
 
-		test("matches the one-alternation reference on seeded random text", () => {
-			const pieces = [
-				..."aZ01._%+-@ /\n한9é０",
-				"x@y.zz",
-				"01012345678",
-				"010-1234-5678",
-				"02-123-4567",
-				"900101-1234567",
-				"a@b.c",
-				"@@",
-				".com",
-				"1234",
-			];
-			let seed = 151;
-			const next = (): number => {
-				seed = (seed * 1664525 + 1013904223) >>> 0;
-				return seed / 2 ** 32;
-			};
-			for (let i = 0; i < 20000; i++) {
-				let text = "";
-				for (let k = 1 + Math.floor(next() * 40); k > 0; k--) text += pieces[Math.floor(next() * pieces.length)];
-				expect(maskPersonal(text)).toBe(reference(text));
-			}
-		});
+	test("matches the one-alternation reference on seeded random text", () => {
+		const pieces = [
+			..."aZ01._%+-@ /\n한9é０",
+			"x@y.zz",
+			"01012345678",
+			"010-1234-5678",
+			"02-123-4567",
+			"900101-1234567",
+			"a@b.c",
+			"@@",
+			".com",
+			"1234",
+		];
+		let seed = 151;
+		const next = (): number => {
+			seed = (seed * 1664525 + 1013904223) >>> 0;
+			return seed / 2 ** 32;
+		};
+		for (let i = 0; i < 20000; i++) {
+			let text = "";
+			for (let k = 1 + Math.floor(next() * 40); k > 0; k--) text += pieces[Math.floor(next() * pieces.length)];
+			expect(maskPersonal(text)).toBe(reference(text));
+		}
+	});
 
-		test("a long unbroken run takes linear time", () => {
-			const started = performance.now();
-			for (const text of ["a".repeat(300_000), `${"1".repeat(300_000)}@`, "-.".repeat(150_000), "a@".repeat(150_000)]) {
-				expect(maskPersonal(text)).toBe(text);
-			}
-			// The regex it replaced took about 6s for the first input alone on this size class.
-			expect(performance.now() - started).toBeLessThan(3000);
-		});
+	test("a long unbroken run takes linear time", () => {
+		const started = performance.now();
+		for (const text of ["a".repeat(300_000), `${"1".repeat(300_000)}@`, "-.".repeat(150_000), "a@".repeat(150_000)]) {
+			expect(maskPersonal(text)).toBe(text);
+		}
+		// The regex it replaced took about 6s for the first input alone on this size class.
+		expect(performance.now() - started).toBeLessThan(3000);
 	});
 });
 
-describe("attachment-scope", () => {
-	const NOTE_LINE = "[첨부: /home/dev/.jabbu/media/inbound/1_2/doc_report.txt (text/plain)]";
+const NOTE_LINE = "[첨부: /home/dev/.jabbu/media/inbound/1_2/doc_report.txt (text/plain)]";
 
-	describe("redactHistoricalAttachments", () => {
-		test("a disk-path note keeps the name and mime, drops the handle, and says it is past material", () => {
-			expect(redactHistoricalAttachments(`자료 봐줘\n${NOTE_LINE}`)).toBe(
-				"자료 봐줘\n[과거 첨부: doc_report.txt (text/plain) — 현재 메시지 첨부 아님]",
-			);
-		});
-
-		test("a CDN URL note loses its query and fragment, keeping the file name", () => {
-			const out = redactHistoricalAttachments(
-				"[첨부: https://cdn.discordapp.com/attachments/11/22/사진.png?ex=abc&is=def&hm=123 (image/png)]",
-			);
-			expect(out).toBe("[과거 첨부: 사진.png (image/png) — 현재 메시지 첨부 아님]");
-		});
-
-		test("a note without a mime keeps the name only", () => {
-			expect(redactHistoricalAttachments("[첨부: /home/dev/x/메모.md]")).toBe(
-				"[과거 첨부: 메모.md — 현재 메시지 첨부 아님]",
-			);
-		});
-
-		test("parens inside a handle do not fool the mime tail", () => {
-			expect(redactHistoricalAttachments("[첨부: /p/a (1).txt (text/plain)]")).toBe(
-				"[과거 첨부: a (1).txt (text/plain) — 현재 메시지 첨부 아님]",
-			);
-		});
-
-		test("every note in a body is redone", () => {
-			const out = redactHistoricalAttachments(
-				"a\n[첨부: /p/one.txt (text/plain)]\nb\n[첨부: https://cdn/x/two.png]\nc",
-			);
-			expect(out).not.toContain("/p/");
-			expect(out).not.toContain("https://");
-			expect(out.match(/\[과거 첨부:/g)?.length).toBe(2);
-		});
-
-		test("text without attachment notes is byte-identical, failure notices included", () => {
-			const body = "본문만 있다\n[첨부 실패: 사진.png — url 없음]\n<<<quoted-abc123>>>\n인용글";
-			expect(redactHistoricalAttachments(body)).toBe(body);
-		});
-
-		test("running twice changes nothing", () => {
-			const once = redactHistoricalAttachments(`a\n${NOTE_LINE}\n[첨부: https://cdn/x/t.png?e=1]`);
-			expect(redactHistoricalAttachments(once)).toBe(once);
-		});
+describe("redactHistoricalAttachments", () => {
+	test("a disk-path note keeps the name and mime, drops the handle, and says it is past material", () => {
+		expect(redactHistoricalAttachments(`자료 봐줘\n${NOTE_LINE}`)).toBe(
+			"자료 봐줘\n[과거 첨부: doc_report.txt (text/plain) — 현재 메시지 첨부 아님]",
+		);
 	});
 
-	describe("replay paths wash past attachment handles", () => {
-		test("a recall block carries the file name and the past marker, not the disk path", () => {
-			const result = buildRecallBlock({
-				text: "저번에 report 파일 준 거 봐줘",
-				candidates: () => [
-					{
-						kind: "inbound",
-						originKey: "discord/ch/1/t/2",
-						threadRef: "1:2",
-						createdAt: Date.UTC(2026, 11, 1, 9, 0),
-						text: `report 파일 분석해줘\n${NOTE_LINE}`,
-						opRef: null,
-					},
-				],
-				freshSession: false,
-				channel: "1",
-				timezone: "Asia/Seoul",
-			});
-			if (result.block === null) throw new Error("expected a recall block");
-			expect(result.block).toContain("doc_report.txt");
-			expect(result.block).toContain("과거 첨부");
-			expect(result.block).not.toContain("/home/dev");
-			expect(result.block).not.toContain("[첨부: ");
-		});
+	test("a CDN URL note loses its query and fragment, keeping the file name", () => {
+		const out = redactHistoricalAttachments(
+			"[첨부: https://cdn.discordapp.com/attachments/11/22/사진.png?ex=abc&is=def&hm=123 (image/png)]",
+		);
+		expect(out).toBe("[과거 첨부: 사진.png (image/png) — 현재 메시지 첨부 아님]");
+	});
 
-		test("a cold-resume exchange block carries the file name and the past marker, not the disk path", () => {
-			const store = {
-				listOriginExchanges: () => [
-					{ question: `질문\n${NOTE_LINE}`, answer: "답", askedAt: 1_000, answeredAt: 2_000 },
-				],
-			};
-			const block = coldResumeContextBlock(
-				{ store, originKey: "discord:chan:1" } as never,
-				{ id: 1 } as never,
-				{ previousEpoch: 1, previousFile: undefined } as never,
-			);
-			if (block === null) throw new Error("expected a block");
-			expect(block).toContain("doc_report.txt");
-			expect(block).toContain("과거 첨부");
-			expect(block).not.toContain("/home/dev");
-			expect(block).not.toContain("[첨부: ");
+	test("a note without a mime keeps the name only", () => {
+		expect(redactHistoricalAttachments("[첨부: /home/dev/x/메모.md]")).toBe(
+			"[과거 첨부: 메모.md — 현재 메시지 첨부 아님]",
+		);
+	});
+
+	test("parens inside a handle do not fool the mime tail", () => {
+		expect(redactHistoricalAttachments("[첨부: /p/a (1).txt (text/plain)]")).toBe(
+			"[과거 첨부: a (1).txt (text/plain) — 현재 메시지 첨부 아님]",
+		);
+	});
+
+	test("every note in a body is redone", () => {
+		const out = redactHistoricalAttachments("a\n[첨부: /p/one.txt (text/plain)]\nb\n[첨부: https://cdn/x/two.png]\nc");
+		expect(out).not.toContain("/p/");
+		expect(out).not.toContain("https://");
+		expect(out.match(/\[과거 첨부:/g)?.length).toBe(2);
+	});
+
+	test("text without attachment notes is byte-identical, failure notices included", () => {
+		const body = "본문만 있다\n[첨부 실패: 사진.png — url 없음]\n<<<quoted-abc123>>>\n인용글";
+		expect(redactHistoricalAttachments(body)).toBe(body);
+	});
+
+	test("running twice changes nothing", () => {
+		const once = redactHistoricalAttachments(`a\n${NOTE_LINE}\n[첨부: https://cdn/x/t.png?e=1]`);
+		expect(redactHistoricalAttachments(once)).toBe(once);
+	});
+});
+
+describe("replay paths wash past attachment handles", () => {
+	test("a recall block carries the file name and the past marker, not the disk path", () => {
+		const result = buildRecallBlock({
+			text: "저번에 report 파일 준 거 봐줘",
+			candidates: () => [
+				{
+					kind: "inbound",
+					originKey: "discord/ch/1/t/2",
+					threadRef: "1:2",
+					createdAt: Date.UTC(2026, 11, 1, 9, 0),
+					text: `report 파일 분석해줘\n${NOTE_LINE}`,
+					opRef: null,
+				},
+			],
+			freshSession: false,
+			channel: "1",
+			timezone: "Asia/Seoul",
 		});
+		if (result.block === null) throw new Error("expected a recall block");
+		expect(result.block).toContain("doc_report.txt");
+		expect(result.block).toContain("과거 첨부");
+		expect(result.block).not.toContain("/home/dev");
+		expect(result.block).not.toContain("[첨부: ");
+	});
+
+	test("a cold-resume exchange block carries the file name and the past marker, not the disk path", () => {
+		const store = {
+			listOriginExchanges: () => [{ question: `질문\n${NOTE_LINE}`, answer: "답", askedAt: 1_000, answeredAt: 2_000 }],
+		};
+		const block = coldResumeContextBlock(
+			{ store, originKey: "discord:chan:1" } as never,
+			{ id: 1 } as never,
+			{ previousEpoch: 1, previousFile: undefined } as never,
+		);
+		if (block === null) throw new Error("expected a block");
+		expect(block).toContain("doc_report.txt");
+		expect(block).toContain("과거 첨부");
+		expect(block).not.toContain("/home/dev");
+		expect(block).not.toContain("[첨부: ");
 	});
 });

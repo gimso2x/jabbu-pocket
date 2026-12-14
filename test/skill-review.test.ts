@@ -839,6 +839,7 @@ describe("skill-review", () => {
 				waiters = waiters.filter((w) => w !== check);
 				resolve();
 			};
+			// sleep-ok: upper bound of an event wait (rejects on timeout), not a fixed delay
 			const timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), 4_000);
 			waiters.push(check);
 			check();

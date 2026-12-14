@@ -479,69 +479,65 @@ describe("terminate-tree", () => {
 	});
 });
 
-describe("bounded-child", () => {
-	/** A grandchild that inherits the piped stdout and outlives its parent: the pipe never reaches EOF on its own. */
-	const GRANDCHILD = 'Bun.spawn(["sleep","10"],{stdout:"inherit"}); await new Promise(()=>{})';
+/** A grandchild that inherits the piped stdout and outlives its parent: the pipe never reaches EOF on its own. */
+const GRANDCHILD = 'Bun.spawn(["sleep","10"],{stdout:"inherit"}); await new Promise(()=>{})';
 
-	describe("runBounded", () => {
-		test("a quick child still returns its output with timedOut false", async () => {
-			const result = await runBounded('console.log("hi"); console.error("err");');
-			expect(result).toEqual({ stdout: "hi\n", stderr: "err\n", timedOut: false });
-		});
+describe("runBounded", () => {
+	test("a quick child still returns its output with timedOut false", async () => {
+		const result = await runBounded('console.log("hi"); console.error("err");');
+		expect(result).toEqual({ stdout: "hi\n", stderr: "err\n", timedOut: false });
+	});
 
-		test("a grandchild holding the pipes does not hang past the limit", async () => {
-			const started = Date.now();
-			const result = await runBounded(GRANDCHILD, 200);
-			expect(result.timedOut).toBe(true);
-			expect(Date.now() - started).toBeLessThan(5000);
-		});
+	test("a grandchild holding the pipes does not hang past the limit", async () => {
+		const started = Date.now();
+		const result = await runBounded(GRANDCHILD, 200);
+		expect(result.timedOut).toBe(true);
+		expect(Date.now() - started).toBeLessThan(5000);
+	});
 
-		test("a grandchild holding the pipes does not hang a child that already exited", async () => {
-			// The middle child backgrounds the sleep and exits at once (a plain Bun.spawn would wait for it).
-			const started = Date.now();
-			const result = await runBounded('Bun.spawn(["sh","-c","sleep 10 &"],{stdout:"inherit"});');
-			expect(result.timedOut).toBe(false);
-			expect(Date.now() - started).toBeLessThan(5000);
-		});
+	test("a grandchild holding the pipes does not hang a child that already exited", async () => {
+		// The middle child backgrounds the sleep and exits at once (a plain Bun.spawn would wait for it).
+		const started = Date.now();
+		const result = await runBounded('Bun.spawn(["sh","-c","sleep 10 &"],{stdout:"inherit"});');
+		expect(result.timedOut).toBe(false);
+		expect(Date.now() - started).toBeLessThan(5000);
 	});
 });
 
-describe("read-version", () => {
-	test("a command that never ends gives `unknown` within 1 s of a 200 ms limit, and its process is gone", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-read-version-"));
-		try {
-			const pidFile = join(dir, "pid");
-			const started = performance.now();
-			const version = await readVersion(["sh", "-c", `echo $$ > ${pidFile}; exec sleep 30`], 200);
-			expect(version).toBe("unknown");
-			expect(performance.now() - started).toBeLessThan(1_000);
-			const pid = Number(readFileSync(pidFile, "utf8").trim());
-			expect(pid).toBeGreaterThan(0);
-			expect(() => process.kill(pid, 0)).toThrow();
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
+test("a command that never ends gives `unknown` within 1 s of a 200 ms limit, and its process is gone", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-read-version-"));
+	try {
+		const pidFile = join(dir, "pid");
+		const started = performance.now();
+		const version = await readVersion(["sh", "-c", `echo $$ > ${pidFile}; exec sleep 30`], 200);
+		expect(version).toBe("unknown");
+		expect(performance.now() - started).toBeLessThan(1_000);
+		const pid = Number(readFileSync(pidFile, "utf8").trim());
+		expect(pid).toBeGreaterThan(0);
+		expect(() => process.kill(pid, 0)).toThrow();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
 
-	test("a grandchild holding stdout does not hold the call: `unknown` within 1.5 s and the whole group is gone", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-read-version-"));
-		try {
-			const pidFile = join(dir, "pid");
-			const started = performance.now();
-			const version = await readVersion(["sh", "-c", `sleep 5 & echo $! > ${pidFile}; wait`], 300);
-			expect(version).toBe("unknown");
-			expect(performance.now() - started).toBeLessThan(1_500);
-			const pid = Number(readFileSync(pidFile, "utf8").trim());
-			expect(pid).toBeGreaterThan(0);
-			expect(() => process.kill(pid, 0)).toThrow();
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
+test("a grandchild holding stdout does not hold the call: `unknown` within 1.5 s and the whole group is gone", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-read-version-"));
+	try {
+		const pidFile = join(dir, "pid");
+		const started = performance.now();
+		const version = await readVersion(["sh", "-c", `sleep 5 & echo $! > ${pidFile}; wait`], 300);
+		expect(version).toBe("unknown");
+		expect(performance.now() - started).toBeLessThan(1_500);
+		const pid = Number(readFileSync(pidFile, "utf8").trim());
+		expect(pid).toBeGreaterThan(0);
+		expect(() => process.kill(pid, 0)).toThrow();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
 
-	test("a command that answers in time still gives its first line", async () => {
-		expect(await readVersion(["sh", "-c", "echo 'omp 1.2.3'; echo second"], 2_000)).toBe("omp 1.2.3");
-	});
+test("a command that answers in time still gives its first line", async () => {
+	expect(await readVersion(["sh", "-c", "echo 'omp 1.2.3'; echo second"], 2_000)).toBe("omp 1.2.3");
 });
 
 // r30 F6: the five timeout kills signal the whole tree (killTree), so a descendant that left the leader's

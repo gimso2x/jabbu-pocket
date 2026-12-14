@@ -20,35 +20,33 @@ import { formatLocal, localDay, localIso, offsetLabel } from "../src/time";
 import { ledgerDay } from "../src/turn/cost-cap";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
-describe("time", () => {
-	const at = (iso: string): number => Date.parse(iso);
+const at = (iso: string): number => Date.parse(iso);
 
-	describe("localDay", () => {
-		test("Asia/Seoul gives the old fixed +9h day key across midnight", () => {
-			expect(localDay(at("2026-11-11T15:00:00Z"), "Asia/Seoul")).toBe("20261112");
-			expect(localDay(at("2026-11-11T14:59:59Z"), "Asia/Seoul")).toBe("20261111");
-		});
-
-		test("America/New_York changes at New York midnight, also on the DST-end day 2026-11-01", () => {
-			// EDT (-04:00) midnight that starts Nov 1.
-			expect(localDay(at("2026-11-01T03:59:59Z"), "America/New_York")).toBe("20261031");
-			expect(localDay(at("2026-11-01T04:00:00Z"), "America/New_York")).toBe("20261101");
-			// Clocks fall back at 06:00Z; the next midnight is EST (-05:00) = 05:00Z on Nov 2.
-			expect(localDay(at("2026-11-02T04:59:59Z"), "America/New_York")).toBe("20261101");
-			expect(localDay(at("2026-11-02T05:00:00Z"), "America/New_York")).toBe("20261102");
-		});
+describe("localDay", () => {
+	test("Asia/Seoul gives the old fixed +9h day key across midnight", () => {
+		expect(localDay(at("2026-11-11T15:00:00Z"), "Asia/Seoul")).toBe("20261112");
+		expect(localDay(at("2026-11-11T14:59:59Z"), "Asia/Seoul")).toBe("20261111");
 	});
 
-	describe("localIso / offsetLabel / formatLocal", () => {
-		test("carry the zone's offset in force at the instant", () => {
-			expect(localIso(at("2026-10-26T06:04:05.900Z"), "Asia/Seoul")).toBe("2026-10-26T15:04:05+09:00");
-			expect(localIso(at("2026-11-12T00:00:00Z"), "America/New_York")).toBe("2026-11-11T19:00:00-05:00");
-			expect(localIso(at("2026-07-01T12:00:00Z"), "America/New_York")).toBe("2026-07-01T08:00:00-04:00");
-			expect(offsetLabel(at("2026-11-12T00:00:00Z"), "America/New_York")).toBe("-05:00");
-			expect(offsetLabel(at("2026-11-12T00:00:00Z"), "Asia/Kolkata")).toBe("+05:30");
-			expect(offsetLabel(at("2026-11-12T00:00:00Z"), "UTC")).toBe("+00:00");
-			expect(formatLocal(at("2026-11-12T00:00:00Z"), "Asia/Seoul")).toBe("2026-11-12 09:00:00");
-		});
+	test("America/New_York changes at New York midnight, also on the DST-end day 2026-11-01", () => {
+		// EDT (-04:00) midnight that starts Nov 1.
+		expect(localDay(at("2026-11-01T03:59:59Z"), "America/New_York")).toBe("20261031");
+		expect(localDay(at("2026-11-01T04:00:00Z"), "America/New_York")).toBe("20261101");
+		// Clocks fall back at 06:00Z; the next midnight is EST (-05:00) = 05:00Z on Nov 2.
+		expect(localDay(at("2026-11-02T04:59:59Z"), "America/New_York")).toBe("20261101");
+		expect(localDay(at("2026-11-02T05:00:00Z"), "America/New_York")).toBe("20261102");
+	});
+});
+
+describe("localIso / offsetLabel / formatLocal", () => {
+	test("carry the zone's offset in force at the instant", () => {
+		expect(localIso(at("2026-10-26T06:04:05.900Z"), "Asia/Seoul")).toBe("2026-10-26T15:04:05+09:00");
+		expect(localIso(at("2026-11-12T00:00:00Z"), "America/New_York")).toBe("2026-11-11T19:00:00-05:00");
+		expect(localIso(at("2026-07-01T12:00:00Z"), "America/New_York")).toBe("2026-07-01T08:00:00-04:00");
+		expect(offsetLabel(at("2026-11-12T00:00:00Z"), "America/New_York")).toBe("-05:00");
+		expect(offsetLabel(at("2026-11-12T00:00:00Z"), "Asia/Kolkata")).toBe("+05:30");
+		expect(offsetLabel(at("2026-11-12T00:00:00Z"), "UTC")).toBe("+00:00");
+		expect(formatLocal(at("2026-11-12T00:00:00Z"), "Asia/Seoul")).toBe("2026-11-12 09:00:00");
 	});
 });
 
@@ -235,22 +233,20 @@ describe("timezone-config", () => {
 	});
 });
 
-describe("iso-ms", () => {
-	// Engines normalize impossible ISO dates (2026-02-31 → 3월 3일); parseIsoMs must reject them (a382).
-	test("parseIsoMs rejects impossible and non-ISO dates", () => {
-		expect(parseIsoMs("2026-02-31T10:00:00Z")).toBeUndefined();
-		expect(parseIsoMs("2026-02-30T10:00:00Z")).toBeUndefined();
-		expect(parseIsoMs("2026-02-29T10:00:00Z")).toBeUndefined();
-		expect(parseIsoMs("2024-02-30T10:00:00Z")).toBeUndefined();
-		expect(parseIsoMs("2026-13-01T00:00:00Z")).toBeUndefined();
-		expect(parseIsoMs("June 5 2026")).toBeUndefined();
-		expect(parseIsoMs("")).toBeUndefined();
-	});
+// Engines normalize impossible ISO dates (2026-02-31 → 3월 3일); parseIsoMs must reject them (a382).
+test("parseIsoMs rejects impossible and non-ISO dates", () => {
+	expect(parseIsoMs("2026-02-31T10:00:00Z")).toBeUndefined();
+	expect(parseIsoMs("2026-02-30T10:00:00Z")).toBeUndefined();
+	expect(parseIsoMs("2026-02-29T10:00:00Z")).toBeUndefined();
+	expect(parseIsoMs("2024-02-30T10:00:00Z")).toBeUndefined();
+	expect(parseIsoMs("2026-13-01T00:00:00Z")).toBeUndefined();
+	expect(parseIsoMs("June 5 2026")).toBeUndefined();
+	expect(parseIsoMs("")).toBeUndefined();
+});
 
-	test("parseIsoMs keeps valid ISO timestamps", () => {
-		expect(parseIsoMs("2026-11-27T04:30:00Z")).toBe(Date.UTC(2026, 10, 27, 4, 30));
-		expect(parseIsoMs("2024-02-29T10:00:00Z")).toBe(Date.UTC(2024, 1, 29, 10));
-		expect(parseIsoMs("2026-11-27")).toBe(Date.UTC(2026, 10, 27));
-		expect(parseIsoMs("2026-10-26T15:35:00+09:00")).toBe(Date.parse("2026-10-26T15:35:00+09:00"));
-	});
+test("parseIsoMs keeps valid ISO timestamps", () => {
+	expect(parseIsoMs("2026-11-27T04:30:00Z")).toBe(Date.UTC(2026, 10, 27, 4, 30));
+	expect(parseIsoMs("2024-02-29T10:00:00Z")).toBe(Date.UTC(2024, 1, 29, 10));
+	expect(parseIsoMs("2026-11-27")).toBe(Date.UTC(2026, 10, 27));
+	expect(parseIsoMs("2026-10-26T15:35:00+09:00")).toBe(Date.parse("2026-10-26T15:35:00+09:00"));
 });

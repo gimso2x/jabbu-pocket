@@ -740,6 +740,7 @@ describe("daemon", () => {
 
 			const first = daemon.stop();
 			const second = daemon.stop(); // the second signal re-enters stop()
+			// sleep-ok: pre-existing wait, moved unchanged when this file was wrapped in describe() (no drain-entered event to await)
 			await new Promise<void>((resolve) => setTimeout(resolve, 50)); // the drain is waiting on the held turn
 			let secondSettled = false;
 			void second.then(() => {
