@@ -104,6 +104,7 @@ import {
 	RESTART_NOTICE_TEXT,
 	writeRestartMarker,
 } from "./restart-notice";
+import { runtimeHasHostTools } from "./runtime";
 import { daemonSessionLeaseChecker } from "./session-lease-check";
 import { renderContextLine, renderStatusText } from "./status-render";
 
@@ -456,6 +457,7 @@ export class Daemon {
 			...this.#options.restart,
 		});
 		const checkSessionLease = daemonSessionLeaseChecker(store, () => this.#options.config, log);
+		const hasHostTools = (): boolean => runtimeHasHostTools(this.#options.config.agent, this.#hostMcp !== undefined);
 		this.#router = new OriginRouter({
 			store,
 			clock: this.#clock,
@@ -469,16 +471,14 @@ export class Daemon {
 			usageProvider: botUsageProvider(() => this.#options.config, store, sessionsRoot),
 			// Read on every turn: a reload replaces this.#options.config, a captured local config would not follow it.
 			recallEnabled: () => this.#options.config.recallEnabled !== false,
-			// Same test as the driver factory (run.ts): only an omp child gets the host tools.
-			hostTools: () => this.#options.config.agent !== "agy",
+			// Matches bot-driver.ts (runtimeHasHostTools): capabilities + live HostMcpServer.
+			hostTools: hasHostTools,
 			checkSessionLease,
 			presets: () => this.#options.config.presets,
 			onPresetApplied: (originKey) => void refreshPresetBoard(this.#ctx, originKey),
-			// Only where the board tools are (`#hostToolSet`): an omp child of a lane or a peer-bot-free Discord conversation.
+			// Only where the board tools are (`#hostToolSet`): a host-tool-capable child of a lane or a peer-bot-free Discord conversation.
 			boardNotice: (originKey) =>
-				this.#options.config.agent === "agy" || this.peerTouched(originKey)
-					? undefined
-					: boardNoticeFor(store, originKey),
+				!hasHostTools() || this.peerTouched(originKey) ? undefined : boardNoticeFor(store, originKey),
 			costCap: () => this.#options.config.costCap,
 			restartProvider: (originKey, threadRef) => restart.request(originKey, threadRef),
 			usageResetProvider: (arg) => this.#quota.resetUsage(arg),

@@ -6,7 +6,7 @@ import { presetOmpModel, type ResolvedPreset, withPresetConfig } from "../core/p
 import type { OmpSessionDriver } from "../omp/driver";
 import { spawnSystemPrompt } from "../safety/prompt";
 import type { Store } from "../store/db";
-import { getRuntime } from "./runtime";
+import { getRuntime, runtimeHasHostTools } from "./runtime";
 import { type BotDriverFactoryDeps, withUnattendedEnv } from "./runtime-types";
 
 export type { BotDriverFactoryDeps };
@@ -42,7 +42,7 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 			return deps.taskDriver(origin, sessionDir, withUnattendedEnv(deps.botRpcEnv(config.ompProfile), true));
 		const runtime = getRuntime(config.agent);
 		const mcpReg = runtime.capabilities.hostMcp ? deps.registerHostMcp?.(origin, deps.hostToolsFor(origin)) : undefined;
-		const hasHostTools = runtime.capabilities.hostTools && (!runtime.capabilities.hostMcp || mcpReg !== undefined);
+		const hasHostTools = runtimeHasHostTools(config.agent, mcpReg !== undefined);
 		const answerDialog = runtime.capabilities.ownerDialogs ? deps.answerDialogsFor(origin) : undefined;
 		const renderSystemPrompt = (hostTools: boolean): string =>
 			spawnSystemPrompt({
