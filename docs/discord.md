@@ -1,6 +1,6 @@
 # Discord 봇 만들기
 
-jabbu-pocket를 Discord에서도 쓰려면 Discord 봇이 하나 필요합니다. 붙여넣을 매니페스트는 없으므로 아래 순서대로 Developer Portal에서 설정하고, 고정된 초대 URL로 서버에 넣습니다. 명령은 `!status`처럼 메시지로 보냅니다. `channels.discord.guildIds`에 적은 서버에는 봇이 기동할 때 `/preset`·`/repair`·`/status`·`/stop`·`/new`·`/model`·`/queue`·`/restart` 8종 슬래시 명령을 자동 등록하고, 누르면 같은 `!name` 명령으로 처리합니다(나머지 명령은 `!`로만).
+jabbu-pocket를 Discord에서도 쓰려면 Discord 봇이 하나 필요합니다. 붙여넣을 매니페스트는 없으므로 아래 순서대로 Developer Portal에서 설정하고, 고정된 초대 URL로 서버에 넣습니다. 명령은 `!status`처럼 메시지로 보냅니다. `channels.discord.guildIds`에 적은 서버에는 봇이 기동할 때 `/help`·`/preset`·`/council`·`/repair`·`/model`·`/queue`·`/status`·`/stop`·`/new`·`/restart` 10종 슬래시 명령을 자동 등록하고, 누르면 같은 `!name` 명령으로 처리합니다(나머지 명령은 `!`로만).
 
 진행 상태: 대화 연결(DM·서버 채널·스레드, `!` 명령, 👀·진행 표시, 2000자 분할, 승인·질문·TASK 카드 버튼, 카드(embed)·파일 첨부, 재시작 중 놓친 메시지 복구, `doctor` 점검)과 운영 기능(DM 모니터, 서버 채널 스레드의 작업 레인과 그 버튼, `inject --origin discord/…`)이 들어 있어 5절의 `channels.discord` 설정을 넣으면 켜집니다. 데몬 수준 알림(게이트·한도·재시작)은 오너의 가장 최근 1:1 대화(예: Discord DM)로 가고 `!home`으로 바꿀 수 있습니다.
 
@@ -211,4 +211,4 @@ bun src/main.ts apply --detach  # 재시작
 | 레인 시작이 `포럼 글을 만들었는지 알 수 없음`으로 거부됨 | 글 생성이 타임아웃·5xx. 포럼에 글이 이미 생겼는지 확인(재시도하지 않음) |
 | DM `작업: …`에 `laneChannelId`가 필요하다는 답 | 5절에 `laneChannelId`를 넣고 재시작 |
 | Public Bot을 끌 때 "기본 승인 링크" 오류 | Installation 탭 Install Link가 Discord Provided Link임. None으로 바꾸고 저장한 뒤 다시 끔(1절 3단계) |
-| 예전 버전이 등록한 `/…-jabbu` 슬래시 명령이 아직 보이고 누르면 "애플리케이션이 응답하지 않았어요"가 뜸 | `guildIds`의 서버는 봇이 기동할 때 그 서버 명령 목록을 8종으로 덮어써 예전 명령이 사라집니다. 전역에 남은 명령은 봇 토큰으로 빈 목록을 덮어써 지웁니다: `PUT /applications/<APP_ID>/commands`에 본문 `[]`(헤더 `Authorization: Bot <토큰>`). 쓰지 않는 명령이 보이는 것 외에 해는 없습니다 |
+| 예전 버전이 등록한 `/…-jabbu` 슬래시 명령이 아직 보이고 누르면 "애플리케이션이 응답하지 않았어요"가 뜸 | `guildIds`의 서버는 봇이 기동할 때 그 서버 명령 목록을 10종으로 덮어써 예전 명령이 사라집니다. 전역에 남은 명령은 봇 토큰으로 빈 목록을 덮어써 지웁니다: `PUT /applications/<APP_ID>/commands`에 본문 `[]`(헤더 `Authorization: Bot <토큰>`). 쓰지 않는 명령이 보이는 것 외에 해는 없습니다 |
