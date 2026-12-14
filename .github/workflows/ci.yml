@@ -22,11 +22,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The whole test suite. The static gates and the TLA+ models run beside it in `static`, so the required path
-  # waits for the longer of the two, not for their sum.
-  test:
+  # The whole test suite, sharded across 4 runners. The static gates and TLA+ models run beside it in `static`,
+  # so the required path waits for the longer of the two, not for their sum.
+  test-shard:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,11 +41,27 @@ jobs:
         run: |
           bash scripts/ci-install-gitleaks.sh "$RUNNER_TEMP/bin"
           echo "JABBU_GITLEAKS=$RUNNER_TEMP/bin/gitleaks" >> "$GITHUB_ENV"
-      - run: bun test --parallel=3
+      - name: Run unit test shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: bun test --parallel=4 --shard="$SHARD/4"
       - if: always() && !cancelled()
         uses: ./.github/actions/check-clean-worktree
 
-  # What `test` does not run: check, knip, repository hygiene and the TLA+ models.
+  # 브랜치 보호 필수 체크(`test`) 유지용 집계 게이트: 4개 샤드가 모두 성공해야 통과한다.
+  test:
+    name: test
+    if: ${{ always() }}
+    needs: [test-shard]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all unit test shards to succeed
+        env:
+          TEST_SHARD_RESULT: ${{ needs.test-shard.result }}
+        run: test "$TEST_SHARD_RESULT" = success
+
+  # What `test` does not run: check, knip, repository hygiene and the TLA+ models (run in parallel).
   static:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -63,11 +83,6 @@ jobs:
         run: |
           labels="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")')"
           if [[ ",${labels}," == *",loc-raise,"* ]]; then echo "LOC_RAISE_LABEL=true" >> "$GITHUB_ENV"; fi
-      - run: bun run check
-        env:
-          LOC_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-      - run: bun run knip
-      - run: bun scripts/check-repo-hygiene.ts
       # TLA+ models (spec/tla/mailbox, spec/tla/land): --strict fails instead of skipping when Java is missing. Only the
       # pinned tla2tools.jar is cached (saved only on main); the script checks its sha256 either way.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -79,8 +94,38 @@ jobs:
         with:
           path: ~/.cache/jabbu-pocket/tla2tools-v1.7.4.jar
           key: tla2tools-v1.7.4-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-      - name: TLA+ models (mailbox, land)
-        run: bun scripts/tla-check.ts --strict
+      - name: Static gates and TLA+ models
+        env:
+          LOC_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          log_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/static-logs.XXXXXX")"
+          bun run check >"$log_dir/check.log" 2>&1 & p_check=$!
+          bun run knip >"$log_dir/knip.log" 2>&1 & p_knip=$!
+          bun scripts/check-repo-hygiene.ts >"$log_dir/hygiene.log" 2>&1 & p_hygiene=$!
+          rc=0
+          for pair in "check:$p_check" "knip:$p_knip" "hygiene:$p_hygiene"; do
+            name="${pair%%:*}"
+            pid="${pair##*:}"
+            if wait "$pid"; then
+              echo "::group::static/$name (pass)"
+              cat "$log_dir/$name.log"
+              echo "::endgroup::"
+            else
+              echo "::error::static/$name failed"
+              cat "$log_dir/$name.log"
+              rc=1
+            fi
+          done
+          if bun scripts/tla-check.ts --strict >"$log_dir/tla.log" 2>&1; then
+            echo "::group::static/tla (pass)"
+            cat "$log_dir/tla.log"
+            echo "::endgroup::"
+          else
+            echo "::error::static/tla failed"
+            cat "$log_dir/tla.log"
+            rc=1
+          fi
+          exit "$rc"
       - if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.ref == 'refs/heads/main' && steps.tla-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -89,12 +134,15 @@ jobs:
       - if: always() && !cancelled()
         uses: ./.github/actions/check-clean-worktree
 
-  # The static gates (without the TLA+ model check) and the test suite in one job, on the arm64 image the daemon
-  # runs on (OCI aarch64).
-  # Not a required check.
+  # The static gates (without the TLA+ model check) and the test suite in one sharded job, on the arm64 image
+  # the daemon runs on (OCI aarch64). Not a required check.
   test-arm64:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,10 +153,16 @@ jobs:
         run: |
           bash scripts/ci-install-gitleaks.sh "$RUNNER_TEMP/bin"
           echo "JABBU_GITLEAKS=$RUNNER_TEMP/bin/gitleaks" >> "$GITHUB_ENV"
-      - run: bun run check
-      - run: bun run knip
-      - run: bun scripts/check-repo-hygiene.ts
-      - run: bun test --parallel=3
+      - if: matrix.shard == 1
+        run: bun run check
+      - if: matrix.shard == 1
+        run: bun run knip
+      - if: matrix.shard == 1
+        run: bun scripts/check-repo-hygiene.ts
+      - name: Run unit test shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: bun test --parallel=4 --shard="$SHARD/4"
       - if: always() && !cancelled()
         uses: ./.github/actions/check-clean-worktree
 
@@ -152,7 +206,7 @@ jobs:
       - name: omp mock e2e
         env:
           JABBU_E2E_OMP_MOCK: "1"
-        run: bun test test/omp-mock.e2e.test.ts test/omp-rpc.contract.test.ts
+        run: bun test --parallel=2 test/omp-mock.e2e.test.ts test/omp-rpc.contract.test.ts
       - if: always() && !cancelled()
         uses: ./.github/actions/check-clean-worktree
 
@@ -195,7 +249,7 @@ jobs:
       - name: omp mock e2e
         env:
           JABBU_E2E_OMP_MOCK: "1"
-        run: bun test test/omp-mock.e2e.test.ts test/omp-rpc.contract.test.ts
+        run: bun test --parallel=2 test/omp-mock.e2e.test.ts test/omp-rpc.contract.test.ts
       - if: always() && !cancelled()
         uses: ./.github/actions/check-clean-worktree
 
@@ -205,6 +259,10 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: windows-2025
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -240,15 +298,21 @@ jobs:
           bash scripts/ci-install-gitleaks.sh "$HOME/.local/bin"
       - name: Install dependencies and run checks and tests in WSL2
         shell: wsl-bash {0}
+        env:
+          SHARD: ${{ matrix.shard }}
+          WSLENV: SHARD
         run: |
+          test -n "$SHARD"
           export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"
           export JABBU_GITLEAKS="$HOME/.local/bin/gitleaks"
           cd "$HOME/repo"
           bun install --frozen-lockfile
-          bun run check
-          bun run knip
-          bun scripts/check-repo-hygiene.ts
-          bun test --parallel=3 --timeout=15000
+          if [ "$SHARD" = "1" ]; then
+            bun run check
+            bun run knip
+            bun scripts/check-repo-hygiene.ts
+          fi
+          bun test --parallel=4 --shard="$SHARD/4" --timeout=15000
       - name: Check for a clean worktree in WSL2
         if: always() && !cancelled()
         shell: wsl-bash {0}
@@ -296,13 +360,13 @@ jobs:
   ci-required:
     name: ci-required
     if: ${{ always() }}
-    needs: [test, static, e2e-omp-mock]
+    needs: [test-shard, static, e2e-omp-mock]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require essential CI jobs to succeed
         env:
-          TEST_RESULT: ${{ needs.test.result }}
+          TEST_RESULT: ${{ needs.test-shard.result }}
           STATIC_RESULT: ${{ needs.static.result }}
           E2E_RESULT: ${{ needs.e2e-omp-mock.result }}
         run: |
