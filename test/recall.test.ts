@@ -12,6 +12,7 @@ import {
 	RECALL_HEADER,
 	rankRecall,
 	recallEntities,
+	recallLogFields,
 	recallTokens,
 } from "../src/core/recall";
 import type { InboundRecord } from "../src/core/types";
@@ -383,7 +384,7 @@ describe("recall", () => {
 				freshSession: false,
 				channel: "300000000000000001",
 			});
-			expect(result).toEqual({ block: RECALL_EMPTY, trigger: "past", hits: 0, items: [] });
+			expect(result).toEqual({ block: RECALL_EMPTY, trigger: "past", hits: 0, found: 0, items: [], scores: [] });
 		});
 
 		test("(5b) a topic-less past question gives the not-found block even when a doc shares 거", () => {
@@ -396,7 +397,7 @@ describe("recall", () => {
 				freshSession: false,
 				channel: "300000000000000001",
 			});
-			expect(result).toEqual({ block: RECALL_EMPTY, trigger: "past", hits: 0, items: [] });
+			expect(result).toEqual({ block: RECALL_EMPTY, trigger: "past", hits: 0, found: 0, items: [], scores: [] });
 		});
 
 		test("(6) non-past text: nothing on a resumed session; a fresh session needs two shared rare words", () => {
@@ -411,7 +412,7 @@ describe("recall", () => {
 					freshSession: false,
 					channel: "300000000000000001",
 				}),
-			).toEqual({ block: null, trigger: null, hits: 0, items: [] });
+			).toEqual({ block: null, trigger: null, hits: 0, found: 0, items: [], scores: [] });
 			expect(
 				buildRecallBlock({
 					timezone: "Asia/Seoul",
@@ -587,7 +588,7 @@ describe("recall", () => {
 				freshSession: false,
 				channel: "300000000000000001",
 			});
-			expect(result).toEqual({ block: null, trigger: null, hits: 0, items: [] });
+			expect(result).toEqual({ block: null, trigger: null, hits: 0, found: 0, items: [], scores: [] });
 			expect(calls).toBe(0);
 		});
 
@@ -773,7 +774,7 @@ describe("recall", () => {
 					freshSession: true,
 					channel: "300000000000000001",
 				}),
-			).toEqual({ block: null, trigger: null, hits: 0, items: [] });
+			).toEqual({ block: null, trigger: null, hits: 0, found: 0, items: [], scores: [] });
 
 			// Matching entity ref:#749 yields only 1 word token ("749"), so freshSession still stays silent.
 			expect(
@@ -784,7 +785,78 @@ describe("recall", () => {
 					freshSession: true,
 					channel: "300000000000000001",
 				}),
-			).toEqual({ block: null, trigger: null, hits: 0, items: [] });
+			).toEqual({ block: null, trigger: null, hits: 0, found: 0, items: [], scores: [] });
+		});
+
+		test("rankRecall and buildRecallBlock expose bm25Score/entityScore breakdown and total found count", () => {
+			inbound("discord/ch/300000000000000001/t/1000001", "300000000000000001:1000001", "배포 스크립트 경로 정리");
+			inbound(
+				"discord/ch/300000000000000001/t/1000002",
+				"300000000000000001:1000002",
+				"src/core/recall.ts 배포 경로 반영",
+			);
+			inbound(
+				"discord/ch/300000000000000001/t/1000003",
+				"300000000000000001:1000003",
+				"커밋 6bdbce50676596086cbf7c4cf837bc161bedf264 반영",
+			);
+			inbound("discord/ch/300000000000000001/t/1000004", "300000000000000001:1000004", "점심 메뉴 추천");
+
+			const all = candidatesOf("300000000000000001");
+			const tokenOnly = rankRecall("배포 스크립트", all);
+			const tokenHit = tokenOnly.find((r) => r.candidate.text.includes("스크립트"));
+			expect(tokenHit).toBeDefined();
+			expect(tokenHit?.bm25Score).toBeGreaterThan(0);
+			expect(tokenHit?.entityScore).toBe(0);
+			expect(tokenHit?.score).toBe(tokenHit?.bm25Score);
+
+			const miss = tokenOnly.find((r) => r.candidate.text === "점심 메뉴 추천");
+			expect(miss?.score).toBe(0);
+			expect(miss?.bm25Score).toBe(0);
+			expect(miss?.entityScore).toBe(0);
+
+			const entityOnly = rankRecall("6bdbce5", all);
+			const shaHit = entityOnly.find((r) => r.candidate.text.includes("6bdbce5067"));
+			expect(shaHit).toBeDefined();
+			expect(shaHit?.bm25Score).toBe(0);
+			expect(shaHit?.entityScore).toBeGreaterThan(0);
+			expect(shaHit?.score).toBe(shaHit?.entityScore);
+
+			const hybrid = rankRecall("저번에 src/core/recall.ts 배포", all);
+			for (const row of hybrid) expect(row.bm25Score + row.entityScore).toBeCloseTo(row.score, 10);
+			const hybridHit = hybrid[0];
+			expect(hybridHit?.bm25Score).toBeGreaterThan(0);
+			expect(hybridHit?.entityScore).toBeGreaterThan(0);
+
+			// Byte ceiling + MAX_ITEMS truncation keeps `found` as the full match count and aligns `scores` with `items`.
+			for (let i = 0; i < 4; i++) {
+				inbound(
+					`discord/ch/300000000000000001/t/200${i}001`,
+					`300000000000000001:200${i}001`,
+					`배포 일정 기록 ${"가".repeat(400)} ${i}`,
+				);
+			}
+			const truncated = buildRecallBlock({
+				timezone: "Asia/Seoul",
+				text: "저번에 말한 배포 일정 기록",
+				candidates: () => candidatesOf("300000000000000001"),
+				freshSession: false,
+				channel: "300000000000000001",
+			});
+			expect(truncated.found).toBeGreaterThan(truncated.hits);
+			expect(truncated.scores).toHaveLength(truncated.items.length);
+			for (const s of truncated.scores) expect(s.bm25Score + s.entityScore).toBeCloseTo(s.score, 10);
+
+			expect(recallLogFields({ trigger: "past", hits: 0, found: 0, bytes: 42, scores: [] })).toEqual({
+				trigger: "past",
+				hits: 0,
+				found: 0,
+				bytes: 42,
+				topScore: 0,
+				topBm25: 0,
+				topEntity: 0,
+				topSharedRare: 0,
+			});
 		});
 	});
 });
@@ -1062,9 +1134,36 @@ describe("recall-wiring", () => {
 			expect(injected[0]).toContain(`origin=${THREAD}`);
 			expect(injected[0]).toContain("trigger=past");
 			expect(injected[0]).toContain("hits=1");
+			expect(injected[0]).toContain("found=1");
 			expect(injected[0]).toMatch(/ bytes=\d+/);
+			expect(injected[0]).toMatch(/ topScore=\d+(\.\d+)? topBm25=\d+(\.\d+)? topEntity=0 topSharedRare=\d+/);
+			expect(injected[0]).not.toContain("/srv/backup");
 			expect(injected[1]).toContain("origin=discord/ch/300000000000000003/t/1001");
 			expect(injected[1]).toContain("hits=0");
+			expect(injected[1]).toContain(
+				`found=0 bytes=${byteLength(RECALL_EMPTY)} topScore=0 topBm25=0 topEntity=0 topSharedRare=0`,
+			);
+		});
+
+		test("(11b) recall_injected logs entity boost breakdown without leaking recalled text", async () => {
+			pastInbound(
+				"discord/ch/300000000000000001/t/1000001",
+				"300000000000000001:1000001",
+				"src/core/recall.ts 백업 경로 비밀메모",
+			);
+			pastInbound(
+				"discord/ch/300000000000000001/t/1000002",
+				"300000000000000001:1000002",
+				"src/core/recall.ts 다른 메모",
+			);
+			await ask(THREAD, THREAD_REF, "저번에 src/core/recall.ts 백업 고친 거");
+			const injected = events("recall_injected");
+			expect(injected).toHaveLength(1);
+			expect(injected[0]).toContain("hits=2 found=2");
+			expect(injected[0]).not.toContain("topEntity=0 ");
+			expect(injected[0]).toMatch(/ topScore=\d+\.\d+ topBm25=\d+\.\d+ topEntity=\d+\.\d+ topSharedRare=\d+/);
+			expect(injected[0]).not.toContain("비밀메모");
+			expect(injected[0]).not.toContain("src/core/recall.ts");
 		});
 	});
 });
