@@ -180,3 +180,51 @@ export function stateValue(db: Database, key: string): number | null {
 export function setState(db: Database, key: string, value: number, at: number): void {
 	queueRun(db, SET_STATE, key, value, at);
 }
+
+/** The task's status and close time when the ledger table exists and holds the row; `undefined` otherwise. */
+export function taskRowOf(
+	db: Database,
+	taskId: string,
+): { status: string; closedAt: number | null; updatedAt: number } | undefined {
+	if (db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'").get() === null) return undefined;
+	const row = db.query("SELECT status, closed_at, updated_at FROM tasks WHERE task_id = ?").get(taskId) as {
+		status: string;
+		closed_at: number | null;
+		updated_at: number;
+	} | null;
+	return row === null ? undefined : { status: row.status, closedAt: row.closed_at, updatedAt: row.updated_at };
+}
+
+/** The duplicate/cooldown answer a `dedupeKey` already earns; `undefined` when it may be queued again. */
+export function dedupeBlocker(db: Database, key: string | null, now: number): QueueEnqueueResult | undefined {
+	if (key === null) return undefined;
+	const active = queueRow(
+		db,
+		`SELECT ${COLUMNS} FROM task_queue WHERE dedupe_key = ? AND status IN ${ACTIVE} ORDER BY created_at DESC LIMIT 1`,
+		key,
+	);
+	if (active !== undefined) return { kind: "duplicate", row: active };
+	const failed = queueRow(
+		db,
+		`SELECT ${COLUMNS} FROM task_queue WHERE dedupe_key = ? AND status = 'failed' AND updated_at > ?
+			ORDER BY updated_at DESC LIMIT 1`,
+		key,
+		now - QUEUE_LIMITS.failedCooldownMs,
+	);
+	if (failed !== undefined)
+		return { kind: "cooldown", row: failed, until: failed.updatedAt + QUEUE_LIMITS.failedCooldownMs };
+	const sent = queueRow(
+		db,
+		`SELECT ${COLUMNS} FROM task_queue WHERE dedupe_key = ? AND status = 'dispatched' AND task_id IS NOT NULL
+			ORDER BY updated_at DESC LIMIT 1`,
+		key,
+	);
+	const task = sent === undefined || sent.taskId === null ? undefined : taskRowOf(db, sent.taskId);
+	if (sent === undefined || task === undefined) return undefined;
+	if (task.status === "working" || task.status === "blocked" || task.status === "review")
+		return { kind: "duplicate", row: sent };
+	const closedAt = task.closedAt ?? task.updatedAt;
+	return closedAt > now - QUEUE_LIMITS.doneCooldownMs
+		? { kind: "cooldown", row: sent, until: closedAt + QUEUE_LIMITS.doneCooldownMs }
+		: undefined;
+}

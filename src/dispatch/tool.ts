@@ -25,7 +25,7 @@ import { MAX_TASK_BYTES, OWNER_NAME_PATTERN, START_HERDR_TIMEOUT_MS } from "./om
 import { dispatchNewTaskSpec, remoteHostDispatch } from "./remote-dispatch";
 import { secretsCwdProblem } from "./secrets-cwd";
 import { runSimpleWithOffload } from "./simple-remote";
-import { TASK_SPEC_SCHEMA } from "./task-spec-schema";
+import { ENQUEUE_ON_FULL_SCHEMA, TASK_SPEC_SCHEMA } from "./task-spec-schema";
 
 export interface DispatchToolDeps {
 	originKey: string;
@@ -222,6 +222,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 					description:
 						"taskSpec 신규 등록이 `시작 거부: 호스트 여유`(메모리·디스크)나 프로바이더 쿼터 보류로 거부된 뒤 오너가 강행을 명시했을 때만 true. 강행은 오너 승인 카드로 확인하고 카드가 거부·시간 초과되면 시작하지 않는다. 다른 거부 사유나 단순 부하 경고에는 쓰지 않고 사유를 오너에게 그대로 전달한다",
 				},
+				enqueueOnFull: ENQUEUE_ON_FULL_SCHEMA,
 				taskSpec: TASK_SPEC_SCHEMA,
 			},
 			additionalProperties: false,
@@ -385,6 +386,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				workerKind,
 				task,
 				force: params.force === true,
+				enqueueOnFull: params.enqueueOnFull === true,
 				herdrOn,
 				hosts,
 				dispatchPool: deps.dispatchPool?.(),
