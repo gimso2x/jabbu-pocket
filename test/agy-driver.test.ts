@@ -714,8 +714,9 @@ test("a timed-out session/load does not fall back to session/new; the pointer ke
 test("a session/load that streams replay updates survives past startupTimeoutMs (r47 D-F2)", async () => {
 	const harness = makeHarness();
 	const sessionId = await pinSession(harness);
-	// The load replays for 600ms while the silence bound is 200ms: only the streaming updates keep it alive.
-	const driver = harness.make({ env: { FAKE_AGY_SLOW_LOAD_MS: "600" }, startupTimeoutMs: 200 });
+	// The load replays for 3s while the silence bound is 1s: only the streaming updates (every 50ms) keep it alive.
+	// The bound is 20 replay ticks wide so a slow runner's scheduling stall (WSL CI missed a 200ms bound) cannot fire it.
+	const driver = harness.make({ env: { FAKE_AGY_SLOW_LOAD_MS: "3000" }, startupTimeoutMs: 1_000 });
 	try {
 		await driver.start();
 		expect(await driver.openSession()).toEqual({ resumed: true, sessionId });
