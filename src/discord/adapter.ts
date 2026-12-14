@@ -55,7 +55,7 @@ import { isHomeCommand, parseCommand, TAKES_ARG } from "../core/types";
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import type { DiscordAdapterOptions } from "./adapter-options";
-import { refInOtherChannel, refMismatch } from "./message-ref";
+import { forwardedTexts, refInOtherChannel, refMismatch } from "./message-ref";
 import { type PeerWake, peerWakeFor } from "./peer-wake";
 
 export type { DiscordAdapterOptions } from "./adapter-options";
@@ -742,11 +742,9 @@ export class DiscordAdapter implements ChannelAdapter {
 		const mismatched = refMismatch(event);
 		if (mismatched) this.#log.info("reply_ref_mismatch", { channel: event.channel_id, id: event.id });
 		const replyContext = mismatched ? undefined : this.#replyContext(event.referenced_message, botUserId);
-		// A forward's text is the snapshots', fenced like any shared message; their files are not fetched.
+		// A forward's text is the snapshots' (content and embeds), fenced like any shared message; files are not fetched.
 		const snapshots = event.message_snapshots ?? [];
-		const forwarded = snapshots
-			.map((snapshot) => snapshot.message?.content ?? "")
-			.filter((content) => content.trim() !== "");
+		const forwarded = forwardedTexts(snapshots);
 		const forwardedFiles = snapshots.reduce((sum, snapshot) => sum + (snapshot.message?.attachments?.length ?? 0), 0);
 		const forwardNote = forwardedFiles === 0 ? [] : [`[전달된 첨부 ${forwardedFiles}개는 받지 않았습니다]`];
 		const args = {

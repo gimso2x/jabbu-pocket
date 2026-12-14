@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { type ChannelOverwrite, parseOverwrites } from "./forum-audience";
 import { type CreateForumPostArgs, type ForumTag, parseForumTags } from "./forum-tags";
+import type { DiscordInboundEmbed, DiscordMessageSnapshot } from "./message-ref";
 // Every Discord call the adapter makes goes through DiscordTransport; tests use FakeDiscordTransport.
 /** Longest `content` Discord accepts in one message. */
 export const MESSAGE_CONTENT_LIMIT = 2000;
@@ -34,11 +35,9 @@ export interface DiscordMessageEvent {
 	referenced_message?: { id: string; author?: DiscordUser | null; content?: string } | null | undefined;
 	attachments?: ReadonlyArray<DiscordAttachment> | undefined;
 	/** Rich embeds of the message (a peer bot's card); only their text is read. */
-	embeds?: ReadonlyArray<{ title?: string | undefined; description?: string | undefined }> | undefined;
+	embeds?: ReadonlyArray<DiscordInboundEmbed> | undefined;
 	/** A forwarded message (`message_reference.type` 1): its own `content` is empty, the original is in here. */
-	message_snapshots?:
-		| ReadonlyArray<{ message?: { content?: string; attachments?: ReadonlyArray<DiscordAttachment> } | undefined }>
-		| undefined;
+	message_snapshots?: ReadonlyArray<DiscordMessageSnapshot> | undefined;
 	timestamp?: string | undefined;
 	/** Set when the author edited the content; an embed refresh leaves it alone. */
 	edited_timestamp?: string | null | undefined;
