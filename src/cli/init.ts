@@ -117,7 +117,7 @@ export function initCommand(args: string[], env: Record<string, string | undefin
 			"next: put the Discord bot token into a file (never into chat or shell history), then run doctor:\n" +
 			"  umask 077\n" +
 			`  cat > ${remoteShellQuote(join(secretsDir, "discord-bot-token"))}   # paste the bot token then Ctrl-D\n` +
-			`  ${homePrefix}bun src/main.ts doctor\n`,
+			`  ${homePrefix}jb doctor   # source checkout without bun link: bun src/main.ts doctor\n`,
 	);
 	return 0;
 }

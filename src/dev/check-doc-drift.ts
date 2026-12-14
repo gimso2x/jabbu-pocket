@@ -179,7 +179,7 @@ const finding = (kind: string, doc: Doc, n: number, token: string, why: string):
 	why,
 });
 
-const CLI = /(?:jabbu-pocket|bun src\/main\.ts)\s+([a-z][a-z0-9-]*)(?:\s+([a-z][a-z0-9-]*))?([^\n]*)/g;
+const CLI = /(?:jabbu-pocket|(?<![\w-])jb|bun src\/main\.ts)\s+([a-z][a-z0-9-]*)(?:\s+([a-z][a-z0-9-]*))?([^\n]*)/g;
 
 const checkCli: Check = (docs, f) => {
 	const out: Finding[] = [];
