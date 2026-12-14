@@ -77,7 +77,7 @@ import {
 	APPLICATION_COMMAND,
 	handleSlashInteraction,
 	type SlashCommandDeps,
-	syncGuildSlashCommands,
+	syncSlashCommands,
 } from "./slash-commands";
 import { workingThreadName } from "./thread-status";
 import {
@@ -207,6 +207,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			guildIds: () => this.#guildIds,
 			seen: this.#seenInteractions,
 			channelInfo: (id) => this.#port.channelInfo(id),
+			presets: options.presets,
 		};
 		this.#gate = new RetryAfterGate({
 			clock: options.clock,
@@ -337,7 +338,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			({ botUserId, applicationId }) => {
 				this.#botUserId = botUserId;
 				this.#log.info("discord_ready", { bot_user_id: botUserId });
-				void syncGuildSlashCommands(this.#transport, applicationId, this.#guildIds ?? [], this.#log);
+				void syncSlashCommands(this.#slash, applicationId);
 				return botUserId;
 			},
 			(err: unknown) => {

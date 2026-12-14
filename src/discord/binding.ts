@@ -40,6 +40,7 @@ export class DiscordBinding implements ChannelBinding {
 			requireMention: discord.requireMention,
 			peerBots: discord.peerBots,
 			peerHopLimit: deps.config.peerHopLimit,
+			presets: deps.config.presets,
 			isTaskRoot: (threadRef) => store.tasks.isTaskRoot(threadRef),
 			isManagedThread: (threadRef) =>
 				(store.getLaneByThread(threadRef)?.status ?? "closed") !== "closed" ||

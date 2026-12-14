@@ -55,6 +55,8 @@ export interface DiscordAdapterOptions {
 	startWaitMs?: number | undefined;
 	/** How long a mentioned peer post waits for the rest of its split answer. Default `PEER_PART_WAIT_MS`; 0: no wait. */
 	peerPartWaitMs?: number | undefined;
+	/** Configured presets (`config.presets`): registered as `/preset` slash command choices. */
+	presets?: Readonly<Record<string, { label?: string | undefined }>> | undefined;
 	/** A fatal gateway close after `start()` returned: the daemon drops this adapter (see `AdapterDeps.detach`). */
 	onFatal?: ((error: Error) => void) | undefined;
 }

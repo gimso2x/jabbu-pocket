@@ -73,7 +73,7 @@ function slash(
 }
 
 /** An adapter over the fake transport; `guildIds` restricts which servers its commands are taken from. */
-async function boot(guildIds?: string[]): Promise<DiscordAdapter> {
+async function boot(guildIds?: string[], presets?: Record<string, { label?: string }>): Promise<DiscordAdapter> {
 	port = new DiscordChannel(transport, { ownerUserId: OWNER });
 	const adapter = new DiscordAdapter({
 		channel: port,
@@ -83,6 +83,7 @@ async function boot(guildIds?: string[]): Promise<DiscordAdapter> {
 		clock: { now: () => NOW },
 		log: logger(),
 		...(guildIds === undefined ? {} : { guildIds }),
+		...(presets === undefined ? {} : { presets }),
 	});
 	await adapter.start();
 	return adapter;
@@ -91,7 +92,11 @@ async function boot(guildIds?: string[]): Promise<DiscordAdapter> {
 type AckCall = Extract<FakeDiscordCall, { method: "respondInteraction" }>;
 type RegistrationCall = Extract<FakeDiscordCall, { method: "putGuildCommands" }>;
 /** The transport types the PUT body as `readonly object[]`; these are the fields the registration sends. */
-type CommandEntry = { name: string; description: string; options?: Array<{ name: string }> };
+type CommandEntry = {
+	name: string;
+	description: string;
+	options?: Array<{ name: string; choices?: Array<{ name: string; value: string }> }>;
+};
 
 const acks = (): AckCall[] => transport.calls.filter((call): call is AckCall => call.method === "respondInteraction");
 const registrations = (): RegistrationCall[] =>
@@ -118,7 +123,19 @@ describe("guild slash command registration", () => {
 		// Only the four argument-taking commands carry the optional `arg` option.
 		const withArg = commands.filter((command) => command.options !== undefined);
 		expect(withArg.map((command) => command.name)).toEqual(["preset", "repair", "model", "queue"]);
+		expect(commands.find((c) => c.name === "preset")?.options?.[0]?.choices).toBeUndefined();
 		expect(ESSENTIAL_SLASH_COMMANDS.map((command) => command.name)).toEqual(NAMES);
+	});
+
+	test("configured presets register as /preset choices with a reset option", async () => {
+		await boot([GUILD], { neon: { label: "네온 기본" }, claude: {} });
+		const commands = (registrations()[0]?.commands ?? []) as CommandEntry[];
+		expect(commands.find((c) => c.name === "preset")?.options?.[0]?.choices).toEqual([
+			{ name: "neon (네온 기본)", value: "neon" },
+			{ name: "claude", value: "claude" },
+			{ name: "기본 (프리셋 해제)", value: "기본" },
+		]);
+		expect(commands.find((c) => c.name === "model")?.options?.[0]?.choices).toBeUndefined();
 	});
 
 	test("a failed registration only warns; startup goes on", async () => {
@@ -137,7 +154,9 @@ describe("slash command handling", () => {
 		await boot([GUILD]);
 		const interaction = slash("preset", { arg: "claude" });
 		await transport.emitInteraction(interaction);
-		expect(acks().map((call) => call.response)).toEqual([{ type: 4, data: { flags: 64 } }]);
+		expect(acks().map((call) => call.response)).toEqual([
+			{ type: 4, data: { content: "✓ !preset claude", flags: 64 } },
+		]);
 		expect(inbounds).toEqual([
 			{
 				platformMessageId: `slash:${interaction.id}`,
@@ -212,5 +231,16 @@ describe("slash command handling", () => {
 		// The id was released when the ACK was refused, so the user's retry is not swallowed as a duplicate.
 		await transport.emitInteraction(interaction);
 		expect(inbounds.map((inbound) => inbound.text)).toEqual(["!stop"]);
+	});
+
+	test("a long slash argument truncates the ephemeral ACK while keeping full inbound text", async () => {
+		await boot([GUILD]);
+		const longArg = "a".repeat(150);
+		await transport.emitInteraction(slash("model", { arg: longArg }));
+		const ackContent = String(acks()[0]?.response.data?.content ?? "");
+		expect(ackContent.startsWith("✓ !model ")).toBe(true);
+		expect(ackContent.endsWith("…")).toBe(true);
+		expect(ackContent.length).toBeLessThanOrEqual(105);
+		expect(inbounds[0]?.text).toBe(`!model ${longArg}`);
 	});
 });
