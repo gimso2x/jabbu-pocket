@@ -7,6 +7,7 @@ import type { LaneFileEvidence, LaneProgressEvidence } from "../lane-meta-deps";
 import type { Logger } from "../log";
 import type { Store } from "../store/db";
 import type { TaskHostOps } from "../tasks/host";
+import { preserveAcrossRoots } from "./artifact-roots";
 import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
 import { type ArtifactProblem, preserveFileEvidence } from "./progress-evidence";
 
@@ -98,10 +99,13 @@ export async function preserveLaneArtifacts(
 	if (lane === undefined || deps.lanesDir === undefined || files.length === 0) return;
 	const artifactsDir = join(deps.lanesDir, name, "artifacts");
 	try {
-		const kept =
+		// The work folder is the worktree root or the lane cwd (`worktree/<sub>`): the entry may be relative to either.
+		const roots = [...new Set([worktree, lane.meta.worktree ?? worktree, lane.cwd])];
+		const kept = await preserveAcrossRoots(roots, lane.meta.evidence ?? [], (root, entries) =>
 			ops === undefined
-				? await preserveFileEvidence(worktree, artifactsDir, lane.meta.evidence ?? [])
-				: await preserveHostEvidence(ops, worktree, artifactsDir, lane.meta.evidence ?? []);
+				? preserveFileEvidence(root, artifactsDir, entries)
+				: preserveHostEvidence(ops, root, artifactsDir, entries),
+		);
 		for (const problem of kept.problems) {
 			deps.log.warn(problem.event, { lane: name, detail: problem.detail });
 			deps.store.patchLane(name, { event: problem.event, detail: problem.detail }, {});

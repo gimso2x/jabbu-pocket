@@ -1152,7 +1152,7 @@ describe("createCouncilService lane snapshot", () => {
 	});
 
 	test("a failing git call warns and the council runs without the snapshot", async () => {
-		const { git } = laneGit({ fail: "rev-parse HEAD" });
+		const { git } = laneGit({ fail: "rev-parse" }); // 작업트리 HEAD도, 브랜치 ref도 못 읽음
 		const h = laneHarness({ lane: laneRow(), git });
 		try {
 			const reply = await h.service.request("lane:origin", "thread-1", "Q?");

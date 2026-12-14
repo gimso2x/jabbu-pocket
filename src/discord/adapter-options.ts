@@ -57,6 +57,8 @@ export interface DiscordAdapterOptions {
 	peerPartWaitMs?: number | undefined;
 	/** Configured presets (`config.presets`): registered as `/preset` slash command choices. */
 	presets?: Readonly<Record<string, { label?: string | undefined }>> | undefined;
+	/** Waits out a spent reaction bucket (tests pass a fake). Default `setTimeout`. */
+	reactionWait?: ((ms: number) => Promise<void>) | undefined;
 	/** A fatal gateway close after `start()` returned: the daemon drops this adapter (see `AdapterDeps.detach`). */
 	onFatal?: ((error: Error) => void) | undefined;
 }

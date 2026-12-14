@@ -1,3 +1,4 @@
+import { CLOSED_LANE_NOTICE } from "../core/lane-notice";
 import { parseCommand, promptTextOf } from "../core/types";
 import type { AcceptanceItem } from "../lane-meta-deps";
 import type { TodoPhase } from "../omp/driver";
@@ -96,8 +97,6 @@ export function classifyClosedLaneMessage(text: string, landState?: LaneLandStat
 	return command === undefined || (command.kind === "followup" && command.arg !== "") ? "question" : "control";
 }
 
-const CLOSED_LANE_NOTICE =
-	"[jabbu] 이 레인은 closed(완료)입니다. 아래 오너 메시지에 답만 하고 파일 수정·커밋·`jabbu_claim_done`·`jabbu_lane_progress`는 하지 마세요. 수정이 필요하면 오너에게 이 스레드에 `!reopen <지시>`를 쓰라고 안내하세요.";
 /**
  * The recorded text of a closed-lane question: the answer-only notice goes in front of what omp will receive. A
  * `!followup` keeps its queueing meaning, so the notice wraps its payload (the mailbox prompts the argument).

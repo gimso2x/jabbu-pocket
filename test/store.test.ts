@@ -105,6 +105,7 @@ describe("store", () => {
 					newSha: expect.stringMatching(/^[0-9a-f]{12}$/),
 					storedLength: 2,
 					newLength: 8,
+					fields: ["text"],
 				},
 			]);
 			const count = new Database(dbPath, { readonly: true }).query("SELECT COUNT(*) AS n FROM inbound_conflicts").get();

@@ -24,10 +24,12 @@ export async function removeLaneWorktreeOf(
 	ops: TaskHostOps,
 	name: string,
 	input: LaneTree,
+	preserve = true,
 ): Promise<string[]> {
 	const warn = (e: unknown) =>
 		deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...input, error: String(e) });
-	await preserveLaneArtifacts(deps, name, input.worktree, ops);
+	// `preserve` is false on a retry: the first attempt already kept (or reported) the evidence.
+	if (preserve) await preserveLaneArtifacts(deps, name, input.worktree, ops);
 	await ops.removeWorktree(input).catch(warn);
 	return laneTreeLeft(defaultGit, input);
 }
@@ -48,6 +50,6 @@ export async function cleanupStartLeftovers(
 	} catch {
 		// The retry below reports what still stands.
 	}
-	left = await removeLaneWorktreeOf(deps, ops, input.laneId, tree);
+	left = await removeLaneWorktreeOf(deps, ops, input.laneId, tree, false);
 	if (left.length > 0) deps.log.warn("lane_worktree_cleanup_left", { lane: input.laneId, left: left.join(", ") });
 }

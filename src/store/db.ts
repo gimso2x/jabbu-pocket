@@ -17,7 +17,7 @@ import { stripToolCallMarkup } from "../omp/tool-markup";
 import type { ApprovalDetail, ApprovalInput, AutoChoiceInput, ExpiredApproval } from "../safety/approval";
 import { type CardAnswerVerdict, insertCardAnswer, judgeCardAnswer } from "./card-answers";
 import { claimPendingDispatched, claimPendingSending, type DispatchInput, markRowDispatched } from "./db-claim";
-import { type DeliveryConflict, DeliveryConflictTracker, sha12 } from "./db-delivery-conflict";
+import { type DeliveryConflict, DeliveryConflictTracker } from "./db-delivery-conflict";
 import { applyDeliveryFacts, listAmbiguousDeliveries, markExpiredHanded } from "./db-delivery-facts";
 import { bumpEpoch } from "./db-epoch";
 import { migrateSchema } from "./db-migrate";
@@ -43,10 +43,10 @@ import {
 	type WikiTurnRow,
 } from "./db-rows";
 import { PEER_CALL_KEEP_MS, SCHEMA } from "./db-schema";
-import { listFailedTurnNoticesSince, listInboundOriginsWithEpoch } from "./db-status";
+import { countInboundFailuresSince, listFailedTurnNoticesSince, listInboundOriginsWithEpoch } from "./db-status";
 import { deliveryClaimWhere, hasEarlierPendingDelivery } from "./delivery-claim";
 import { FollowupLedger } from "./followups";
-import { inboundIdentity } from "./inbound-identity";
+import { inboundDifference } from "./inbound-conflict";
 import { countIncident, incidentSignature, resolveIncidents } from "./incidents";
 import { LaneBoardStore } from "./lane-board";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "./lane-duration";
@@ -202,7 +202,12 @@ export interface InboundConflict {
 	newSha: string;
 	storedLength: number;
 	newLength: number;
+	/** Which of `origin`, `text`, `thread`, `peer`, `injected` differ; the digests and lengths are of the texts compared. */
+	fields: string[];
 }
+
+/** A turn closed as failed: the dialog line it answers and the notice the owner gets instead. */
+type FailureInput = { originKey: string; opRef: string; threadRef: string; notice: string };
 
 /** Where owner notices go when nothing else names a conversation (`Store.ownerHome()`). */
 interface OwnerHome {
@@ -612,8 +617,8 @@ export class Store {
 			) as InboundSql | null;
 		if (inserted !== null) return { inserted: true, row: toInbound(inserted), conflict: false };
 		const row = this.requireInbound(input.platformMessageId);
-		const same = inboundIdentity(this.redact(input.identityText ?? input.textRef));
-		if (inboundIdentity(row.textRef) === same) return { inserted: false, row, conflict: false };
+		const diff = inboundDifference(row, input, this.redact(input.identityText ?? input.textRef));
+		if (diff === undefined) return { inserted: false, row, conflict: false };
 		this.db
 			.query("INSERT INTO inbound_conflicts (platform_message_id, origin_key, created_at) VALUES (?, ?, ?)")
 			.run(input.platformMessageId, input.originKey, this.clock.now());
@@ -621,10 +626,7 @@ export class Store {
 			this.hooks.onInboundConflict?.({
 				platformMessageId: input.platformMessageId,
 				originKey: input.originKey,
-				storedSha: sha12(row.textRef),
-				newSha: sha12(text),
-				storedLength: row.textRef.length,
-				newLength: text.length,
+				...diff,
 			});
 		} catch {
 			// observer only; the duplicate is already recorded
@@ -675,6 +677,9 @@ export class Store {
 	}
 	failedTurnNoticesSince(since: number): Array<string | null> {
 		return listFailedTurnNoticesSince(this.db, since);
+	}
+	inboundFailuresSince(since: number): Record<string, number> {
+		return countInboundFailuresSince(this.db, since);
 	}
 
 	/** pending|sending -> dispatched, with the leafId cursor taken just before the send; the caller's claim owns the row. */
@@ -1013,16 +1018,11 @@ export class Store {
 	 * A monitor origin has no notice: the event retries with backoff, and only the final failure notifies the owner,
 	 * so this returns `undefined` for it until then.
 	 */
-	recordTurnFailure(input: {
-		originKey: string;
-		opRef: string;
-		threadRef: string;
-		notice: string;
-	}): DeliveryRow | undefined {
-		if (input.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return this.recordMonitorFailure(input);
+	recordTurnFailure(input: FailureInput, reason?: string): DeliveryRow | undefined {
+		if (input.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return this.recordMonitorFailure(input, reason);
 		return this.db.transaction(() => {
 			const steered = this.steeredThreads(input);
-			this.closeDispatched(input.originKey, input.opRef, "failed_notified");
+			this.closeDispatched(input.originKey, input.opRef, "failed_notified", reason);
 			const row = isTaskOrigin(input.originKey) ? undefined : this.insertDelivery(input, 0, input.notice);
 			this.notifySteeredThreads(input, steered, input.notice);
 			return row;
@@ -1048,7 +1048,7 @@ export class Store {
 		return this.db.transaction(() => {
 			// recordInbound reads only the resume-row fields of this input (opRef/notice are for the failure below).
 			const { inserted } = this.recordInbound(input);
-			this.recordTurnFailure(input);
+			this.recordTurnFailure(input, "restart_continued");
 			return { inserted };
 		})();
 	}
@@ -1232,10 +1232,10 @@ export class Store {
 		);
 	}
 
-	private recordMonitorFailure(input: { originKey: string; opRef: string; notice: string }): DeliveryRow | undefined {
+	private recordMonitorFailure(input: FailureInput, reason?: string): DeliveryRow | undefined {
 		return this.db.transaction(() => {
 			const eventIds = this.monitorEventsOfOp(input.originKey, input.opRef);
-			this.closeDispatched(input.originKey, input.opRef, "failed_notified");
+			this.closeDispatched(input.originKey, input.opRef, "failed_notified", reason);
 			let notice: DeliveryRow | undefined;
 			for (const eventId of eventIds) notice = this.failMonitorEvent(eventId, input.notice) ?? notice;
 			return notice;
@@ -2096,11 +2096,13 @@ export class Store {
 		return (this.db.query(`SELECT * FROM deliveries WHERE ${where}`).all(...params) as DeliverySql[]).map(toDelivery);
 	}
 
-	private closeDispatched(originKey: string, opRef: string, to: "answered" | "failed_notified"): void {
+	private closeDispatched(originKey: string, opRef: string, to: "answered" | "failed_notified", reason?: string): void {
 		assertInboundTransition("dispatched", to);
 		this.db
-			.query("UPDATE inbound SET state = ? WHERE origin_key = ? AND op_ref = ? AND state = 'dispatched'")
-			.run(to, originKey, opRef);
+			.query(
+				"UPDATE inbound SET state = ?, fail_reason = ? WHERE origin_key = ? AND op_ref = ? AND state = 'dispatched'",
+			)
+			.run(to, reason ?? null, originKey, opRef);
 	}
 
 	private insertDelivery(

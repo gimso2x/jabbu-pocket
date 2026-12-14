@@ -18,6 +18,7 @@ import type {
 	FollowupInteractionArgs,
 	ListMessagesArgs,
 	MessageTarget,
+	RateLimitInfo,
 	ReactionArgs,
 	RespondInteractionArgs,
 	StartThreadArgs,
@@ -133,14 +134,16 @@ export class FakeDiscordTransport implements DiscordTransport {
 		this.#maybeFail("pinMessage");
 	}
 
-	async addReaction(args: ReactionArgs): Promise<void> {
+	async addReaction(args: ReactionArgs): Promise<RateLimitInfo | undefined> {
 		this.calls.push({ method: "addReaction", ...args });
 		this.#maybeFail("addReaction");
+		return undefined;
 	}
 
-	async removeReaction(args: ReactionArgs): Promise<void> {
+	async removeReaction(args: ReactionArgs): Promise<RateLimitInfo | undefined> {
 		this.calls.push({ method: "removeReaction", ...args });
 		this.#maybeFail("removeReaction");
+		return undefined;
 	}
 
 	async startThread(args: StartThreadArgs): Promise<{ id: string }> {

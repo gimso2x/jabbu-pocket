@@ -19,3 +19,18 @@ export function listFailedTurnNoticesSince(db: Database, since: number): Array<s
 			.all(since) as Array<{ notice: string | null }>
 	).map((row) => row.notice);
 }
+
+/** `failed_notified` inbound rows since `since` by `fail_reason` (NULL or empty = `unknown`); a ledger that predates the column has none. */
+export function countInboundFailuresSince(db: Database, since: number): Record<string, number> {
+	try {
+		const rows = db
+			.query(
+				"SELECT COALESCE(NULLIF(fail_reason, ''), 'unknown') AS reason, COUNT(*) AS n FROM inbound WHERE state = 'failed_notified' AND COALESCE(last_event_at, dispatched_at, created_at) >= ? GROUP BY reason",
+			)
+			.all(since) as Array<{ reason: string; n: number }>;
+		return Object.fromEntries(rows.map((row) => [row.reason, row.n]));
+	} catch (error) {
+		if (error instanceof Error && /no such column/.test(error.message)) return {};
+		throw error;
+	}
+}

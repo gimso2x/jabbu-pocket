@@ -187,7 +187,7 @@ describe("lane-artifacts", () => {
 		/** `preserveLaneArtifacts` over fake remote ops: the hash says what the file is, the read says what can be pulled. */
 		async function preserveRemote(content: Uint8Array, recordedSha: string, read: TaskHostOps["readBytes"]) {
 			const events: string[] = [];
-			const lane = { name: "demo", meta: { evidence: [{ file: "report.txt", sha256: recordedSha }] } };
+			const lane = { name: "demo", cwd: "/srv/wt", meta: { evidence: [{ file: "report.txt", sha256: recordedSha }] } };
 			const store = {
 				getLane: () => lane,
 				patchLane: (_name: string, event?: { event: string }, meta?: Record<string, unknown>) => {

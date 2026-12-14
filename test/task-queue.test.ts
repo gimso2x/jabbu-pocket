@@ -77,8 +77,8 @@ async function capture(run: () => Promise<number>): Promise<{ code: number; stdo
 }
 
 describe("AC-1 schema", () => {
-	test("SCHEMA_VERSION is 22 and the queue tables survive a second migrate", () => {
-		expect(SCHEMA_VERSION).toBe(22);
+	test("SCHEMA_VERSION is 23 and the queue tables survive a second migrate", () => {
+		expect(SCHEMA_VERSION).toBe(23);
 		const { db, ledger } = setup();
 		expect(() => migrateTaskSchema(db)).not.toThrow();
 		expect(() => migrateTaskSchema(db)).not.toThrow();

@@ -49,7 +49,7 @@
 	"src/daemon/daemon-ipc.ts": 110,
 	"src/daemon/daemon-review.ts": 156,
 	"src/daemon/daemon-sink.ts": 546,
-	"src/daemon/daemon-store.ts": 89,
+	"src/daemon/daemon-store.ts": 87,
 	"src/daemon/daemon-sweeps.ts": 143,
 	"src/daemon/daemon-task-land.ts": 422,
 	"src/daemon/daemon-task-sweep.ts": 149,

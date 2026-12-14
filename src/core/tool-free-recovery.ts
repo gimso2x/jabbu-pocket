@@ -194,7 +194,7 @@ export function closeToolFreeRow(
 	const notice = toolFreeClosureNotice(row, proof);
 	if (current?.state === "sending") {
 		store.markDispatched(row.platformMessageId, { opRef, entryCursor: row.entryCursor });
-		store.recordTurnFailure({ originKey: row.originKey, opRef, threadRef: row.threadRef, notice });
+		store.recordTurnFailure({ originKey: row.originKey, opRef, threadRef: row.threadRef, notice }, "tool_free_closed");
 	} else if (current?.state === "uncertain") {
 		store.discard(row.platformMessageId, opRef);
 		if (!row.originKey.startsWith(MONITOR_ORIGIN_PREFIX) && !isTaskOrigin(row.originKey)) {

@@ -17,6 +17,7 @@ import type {
 	FollowupInteractionArgs,
 	ListMessagesArgs,
 	MessageTarget,
+	RateLimitInfo,
 	ReactionArgs,
 	RespondInteractionArgs,
 	StartThreadArgs,
@@ -130,13 +131,8 @@ export class DiscordSocketTransport implements DiscordTransport {
 		return this.#rest.deleteMessage(args);
 	}
 
-	addReaction(args: ReactionArgs): Promise<void> {
-		return this.#rest.addReaction(args);
-	}
-
-	removeReaction(args: ReactionArgs): Promise<void> {
-		return this.#rest.removeReaction(args);
-	}
+	addReaction = (args: ReactionArgs): Promise<RateLimitInfo> => this.#rest.addReaction(args);
+	removeReaction = (args: ReactionArgs): Promise<RateLimitInfo> => this.#rest.removeReaction(args);
 
 	startThread(args: StartThreadArgs): Promise<{ id: string }> {
 		return this.#rest.startThread(args);

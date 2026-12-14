@@ -8,7 +8,7 @@ import { errorText } from "./text";
 /** One status step's platform side: the bound transport call, the rate-limit test and the adapter's log. */
 export interface StatusStep {
 	/** The transport call, already inside the adapter's call wrapper (its rate-limit route included). */
-	run: () => Promise<void>;
+	run: () => Promise<unknown>;
 	/** `true` for this platform's rate-limit errors: the tracker retries the step on a later tick. */
 	isRateLimited(err: unknown): boolean;
 	log: Logger;
