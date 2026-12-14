@@ -1,0 +1,36 @@
+{
+	"version": 1,
+	"notes": [
+		"결정적 구조 성능 카운터 상한(docs/architecture.md D16). 시간·RSS 대신 장비에 무관한 쓰기·재읽기 횟수와 바이트만 막는다.",
+		"상한을 올리는 변경은 의도된 커밋으로만 남기고, 줄어든 값은 `bun scripts/check-structural-perf.ts --update`로 내린다."
+	],
+	"counters": {
+		"turnPromptCalls": {
+			"min": 1,
+			"max": 1,
+			"description": "단일 오너 턴에서 omp driver prompt 호출 수"
+		},
+		"turnDbWrites": {
+			"min": 1,
+			"max": 6,
+			"description": "정상 상태 단일 오너 턴의 SQLite INSERT/UPDATE/DELETE 총 횟수"
+		},
+		"statusDbWrites": {
+			"max": 1,
+			"description": "읽기 전용 IPC status 요청 1회의 SQLite 쓰기 횟수"
+		},
+		"costLedgerColdBytes": {
+			"min": 1,
+			"max": 488,
+			"description": "2줄 픽스처 세션 jsonl의 첫 cost-ledger 읽기 바이트(0 탐침 방지)"
+		},
+		"costLedgerUnchangedBytes": {
+			"max": 0,
+			"description": "변경 없는 세션 jsonl 재조회 시 cost-ledger가 다시 읽는 바이트"
+		},
+		"costLedgerAppendOverheadBytes": {
+			"max": 0,
+			"description": "1줄 추가 후 cost-ledger 증분 읽기의 추가 바이트 초과분"
+		}
+	}
+}

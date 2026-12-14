@@ -15,12 +15,17 @@ on:
         description: "PBT runs per property (integer; default 300)"
         required: false
         type: string
+      soak_cycles:
+        description: "Soak cycles (integer; default 200)"
+        required: false
+        type: string
   pull_request:
     paths:
       - .github/workflows/nightly-quality.yml
       - test/helpers/prop.ts
       - test/*.prop.test.ts
       - scripts/ui-smoke.ts
+      - scripts/soak.ts
       - scripts/hotspot-review.ts
       - scripts/quality-metrics.ts
       - docs/feature-map.md
@@ -109,6 +114,25 @@ jobs:
           path: ${{ runner.temp }}/ui-smoke
           retention-days: 7
           if-no-files-found: ignore
+      - name: Check clean worktree
+        if: always() && !cancelled()
+        uses: ./.github/actions/check-clean-worktree
+
+  soak-nightly:
+    if: github.event_name != 'schedule' || github.repository == 'gimso2x/jabbu-pocket'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Run window-slope soak leak check
+        env:
+          INPUT_CYCLES: ${{ inputs.soak_cycles }}
+        run: |
+          set -euo pipefail
+          bun scripts/soak.ts --cycles "${INPUT_CYCLES:-200}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check clean worktree
         if: always() && !cancelled()
         uses: ./.github/actions/check-clean-worktree
