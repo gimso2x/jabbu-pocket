@@ -15,3 +15,12 @@ export function getRuntime(kind: AgentKind | undefined): AgentRuntime {
 	if (runtime === undefined) throw new Error(`unknown agent runtime: ${String(key)}`);
 	return runtime;
 }
+
+/**
+ * Whether a child of `kind` actually receives `jabbu_*` host tools: the runtime declares `hostTools`,
+ * and when it delivers them over the local `HostMcpServer` (`hostMcp`), that server/registration is active.
+ */
+export function runtimeHasHostTools(kind: AgentKind | undefined, hostMcpReady: boolean): boolean {
+	const { hostTools, hostMcp } = getRuntime(kind).capabilities;
+	return hostTools && (!hostMcp || hostMcpReady);
+}
