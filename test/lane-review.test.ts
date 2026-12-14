@@ -121,10 +121,11 @@ const qaDir = (): string => join(home.dir, "qa-worktrees");
 function harness(
 	run: ProcessRunner,
 	policy: AutoLandPolicy | undefined,
-	extra: { git?: GitRunner; land?: LandLane; qa?: boolean } = {},
+	extra: { git?: GitRunner; land?: LandLane; qa?: boolean; laneBusy?: () => boolean } = {},
 ): LaneHarness {
 	const h = laneHarness(home.dir, {
 		...(extra.land === undefined ? {} : { land: extra.land }),
+		...(extra.laneBusy === undefined ? {} : { laneBusy: extra.laneBusy }),
 		...(policy === undefined ? {} : { autoLandPolicy: () => policy }),
 		reviewer: {
 			ompBin: "/bin/omp-fake",
@@ -399,6 +400,48 @@ describe("review before auto-merge", () => {
 			expect(
 				redone.history.some((entry) => entry.event === "review" && entry.detail?.includes("재검사(omp 18.18 → 18.19)")),
 			).toBe(true);
+		} finally {
+			await unknownRuntime();
+		}
+	});
+
+	test("an auto-merge deferred behind the lane's turn whose CLEAR went stale over a restart is reviewed again and lands, not left asking", async () => {
+		const unknownRuntime = () =>
+			bootRuntime({
+				omp: "unknown",
+				sourceDir: "/nonexistent",
+				git: async () => ({ code: 1, stdout: "", stderr: "" }),
+			});
+		const repo = makeRepo(repos);
+		const fake = says("diff가 스펙을 충족한다.\nVERDICT: CLEAR\n");
+		const policy = reviewPolicy(repo);
+		try {
+			await bootRuntime({ omp: "omp 18.18.7", sourceDir: makeRepo(repos) });
+			const first = harness(fake.run, policy, { laneBusy: () => true });
+			const { lane } = await closeLane(first, repo);
+			expect(fake.calls).toHaveLength(1);
+			const deferred = requireLane(first, lane.name).meta.land;
+			expect(deferred).toMatchObject({ state: "pending", requestedBy: "auto" });
+			const staleCard = deferred?.cardTs;
+			expect(staleCard).toBeDefined();
+			first.close();
+
+			await bootRuntime({ omp: "omp 18.19.0", sourceDir: makeRepo(repos) });
+			const counted = countingLand();
+			const second = harness(fake.run, policy, { land: counted.land });
+			second.transport.setChannel({ id: rootIdOf(lane), type: 11, parentId: CHANNEL, guildId: GUILD });
+			// The resumed landing finds the receipt stale: it withdraws and goes back to the announcement.
+			await second.manager.tick();
+			await second.settle();
+			const rewound = requireLane(second, lane.name);
+			expect(rewound.history.some((entry) => entry.event === "auto_land_rereview")).toBe(true);
+			expect(rewound.meta.guard?.retiredCardTs).toContain(staleCard);
+			// The next announce reviews the same commit on this runtime and the fresh CLEAR lands it.
+			await second.manager.tick();
+			await second.settle();
+			expect(fake.calls).toHaveLength(2);
+			expect(requireLane(second, lane.name).meta.review?.runtime?.omp).toBe("omp 18.19.0");
+			expect(counted.calls).toHaveLength(1);
 		} finally {
 			await unknownRuntime();
 		}
