@@ -40,6 +40,7 @@ bun src/main.ts monitors apply --dir <디렉터리> [--prune] [--dry-run]  # 내
 ### 트리거
 
 - `cron`: 5필드. 기본 시간대는 설정 `timezone`(등록 때 trigger에 채워 저장), trigger `timezone`으로 모니터별 변경. 재시작 뒤 밀린 발사는 최근 24개·24시간 이내만 다시 돌리고 나머지는 건너뜀으로 기록합니다.
+  - 게이트(`command`) 없는 cron은 하루 최대 4회(시 슬롯 × 분 슬롯)까지이며 넘으면 거부합니다. 예: `0 */6 * * *`. 더 자주 돌리려면 `command` + `deliver:"verbatim"` 또는 `kind:"script"`를 씁니다.
   - `command`(선택): `{"kind":"cron","schedule":"0 8 * * *","command":["/home/…/.jabbu/scripts/brief.sh"],"timeoutMs":900000}`. 슬롯마다 스크립트를 한 번 실행해 stdout을 턴 없이 그대로 올립니다.
     - `deliver: "verbatim"` 필수(없거나 `turn`이면 거부). 스크립트 검사·환경은 `script` 트리거와 같습니다. `timeoutMs`는 정수 1000~1800000(기본 60000)이고 `command` 없이 주면 거부합니다.
     - 0이 아닌 종료·시간 초과는 재시도 없이 `failed_no_retry`가 되고 오너 DM에 사유(stdout 첫 줄, 시간 초과면 `timed out after <n>s`)를 한 번 알립니다.

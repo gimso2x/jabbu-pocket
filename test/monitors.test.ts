@@ -1206,6 +1206,64 @@ describe("monitors", () => {
 				).trigger,
 			).toEqual({ kind: "cron", schedule: "0 0 29 2 *", timezone: "Asia/Seoul" });
 		});
+
+		test("spec: an ungated cron past 4 fires a day is refused, gated forms and non-trigger edits are not", () => {
+			const ctx = () => ({ scriptsRoot: scriptsRoot(), defaultTimezone: "UTC" });
+			const cron = (schedule: string, timezone = "UTC", extra: Record<string, unknown> = {}) => ({
+				name: "n",
+				trigger: { kind: "cron", schedule, timezone, ...extra },
+				instruction: "x",
+			});
+			for (const schedule of ["0 */4 * * *", "0 9,10,11,12,13 * * 1"]) {
+				const refused = (): unknown => parseMonitorSpec(cron(schedule), ctx());
+				expect(refused).toThrow(MonitorSpecError);
+				expect(refused).toThrow(/script/);
+				expect(refused).toThrow(/command/);
+			}
+			// Hours × minutes is clock- and DST-independent, so a 4-a-day schedule passes in any zone.
+			for (const timezone of ["UTC", "America/New_York"])
+				expect(parseMonitorSpec(cron("0 */6 * * *", timezone), ctx()).trigger).toEqual({
+					kind: "cron",
+					schedule: "0 */6 * * *",
+					timezone,
+				});
+			const script = writeScript("gate.sh", "#!/bin/sh\necho hi\n");
+			const gated = parseMonitorSpec(
+				{ ...cron("*/15 * * * *", "UTC", { command: [script] }), deliver: "verbatim" },
+				ctx(),
+			);
+			expect(gated.trigger.kind).toBe("cron");
+			expect(
+				parseMonitorSpec(
+					{
+						name: "n",
+						trigger: { kind: "script", command: [script], intervalMs: 60000 },
+						instruction: "x",
+					},
+					ctx(),
+				).trigger.kind,
+			).toBe("script");
+			// A stored row may predate the cap: a non-trigger edit keeps it, a trigger edit is re-validated.
+			const current = parseMonitorSpec(cron("0 8 * * *"), ctx());
+			const legacy = { ...current, trigger: { kind: "cron" as const, schedule: "*/15 * * * *", timezone: "UTC" } };
+			expect(mergeMonitorSpec(legacy, { enabled: false }, ctx()).enabled).toBe(false);
+			expect(() =>
+				mergeMonitorSpec(legacy, { trigger: { kind: "cron", schedule: "*/15 * * * *", timezone: "UTC" } }, ctx()),
+			).toThrow(/script|command/);
+			// Dropping the command turns a gated cron into an ungated one, which the cap covers too.
+			const daily = parseMonitorSpec(
+				{ ...cron("0 8 * * *", "UTC", { command: [script] }), deliver: "verbatim" },
+				ctx(),
+			);
+			expect(() => mergeMonitorSpec(daily, { trigger: { command: null }, deliver: "turn" }, ctx())).not.toThrow();
+			const frequent = parseMonitorSpec(
+				{ ...cron("*/15 * * * *", "UTC", { command: [script] }), deliver: "verbatim" },
+				ctx(),
+			);
+			expect(() => mergeMonitorSpec(frequent, { trigger: { command: null }, deliver: "turn" }, ctx())).toThrow(
+				/script|command/,
+			);
+		});
 	});
 
 	describe("monitors: cron command (verbatim, no turn)", () => {
