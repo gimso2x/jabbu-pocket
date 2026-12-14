@@ -25,7 +25,7 @@ export const WINDOWS_SMOKE_TESTS = [
 ] as const;
 
 if (import.meta.main) {
-	const proc = Bun.spawnSync([process.execPath, "test", "--parallel=3", ...WINDOWS_SMOKE_TESTS], {
+	const proc = Bun.spawnSync([process.execPath, "test", "--parallel=4", ...WINDOWS_SMOKE_TESTS], {
 		stdin: "inherit",
 		stdout: "inherit",
 		stderr: "inherit",

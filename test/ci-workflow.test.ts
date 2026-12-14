@@ -30,6 +30,7 @@ type Job = {
 	permissions?: Record<string, string>;
 	"runs-on": string;
 	"timeout-minutes": number;
+	strategy?: { "fail-fast"?: boolean; matrix?: { shard?: number[] } };
 	steps: Step[];
 };
 type Workflow = {
@@ -145,10 +146,13 @@ describe("ci.yml", () => {
 		expect(label?.run).toContain("--json labels");
 		expect(label?.run).toContain("loc-raise");
 		expect(label?.run).toContain("LOC_RAISE_LABEL=true");
-		const check = job.steps[labelIdx + 1];
-		expect(check?.run).toBe("bun run check");
+		const gates = job.steps.find((step) => step.run?.includes("bun run check"));
+		expect(gates?.run).toContain("bun run check");
+		expect(gates?.run).toContain("bun run knip");
+		expect(gates?.run).toContain("bun scripts/check-repo-hygiene.ts");
+		expect(gates?.run).toContain("bun scripts/tla-check.ts --strict");
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
-		expect(check?.env).toEqual({ LOC_BASE_SHA: "${{ github.event.pull_request.base.sha }}" });
+		expect(gates?.env).toEqual({ LOC_BASE_SHA: "${{ github.event.pull_request.base.sha }}" });
 		for (const id of Object.keys(workflow.jobs) as JobId[]) {
 			if (id === "static") continue;
 			expect(workflow.jobs[id].steps.some((step) => step.env?.LOC_BASE_SHA !== undefined)).toBe(false);
@@ -243,12 +247,15 @@ describe("ci.yml", () => {
 			"./.github/actions/setup",
 			'bun scripts/check-finding-gate.ts --event "$GITHUB_EVENT_PATH"',
 		]);
-		// The suite and the static gates are two jobs that run side by side; together they hold what one job held.
+		// The suite is sharded across 4 runners while the static gates + TLA+ run beside it in parallel.
+		for (const jobId of ["test", "test-arm64", "test-wsl"] as const) {
+			expect(workflow.jobs[jobId].strategy).toEqual({ "fail-fast": false, matrix: { shard: [1, 2, 3, 4] } });
+		}
 		expect(workflow.jobs.test.steps.map((step) => step.run ?? step.uses)).toEqual([
 			expect.stringContaining("actions/checkout@"),
 			"./.github/actions/setup",
 			expect.stringContaining("ci-install-gitleaks.sh"),
-			"bun test --parallel=3",
+			'bun test --parallel=4 --shard="$SHARD/4"',
 			"./.github/actions/check-clean-worktree",
 		]);
 		expect(workflow.jobs.static["runs-on"]).toBe("ubuntu-24.04");
@@ -257,25 +264,21 @@ describe("ci.yml", () => {
 			expect.stringContaining("actions/checkout@"),
 			"./.github/actions/setup",
 			expect.stringContaining("gh pr view"),
-			"bun run check",
-			"bun run knip",
-			"bun scripts/check-repo-hygiene.ts",
 			expect.stringContaining("actions/setup-java@"),
 			expect.stringContaining("actions/cache/restore@"),
-			"bun scripts/tla-check.ts --strict",
+			expect.stringContaining("bun scripts/tla-check.ts --strict"),
 			expect.stringContaining("actions/cache/save@"),
 			"./.github/actions/check-clean-worktree",
 		]);
-		// arm64 keeps both halves in one job (not a required check), without the TLA+ models.
-		// The static `bun run check` step carries the LOC raise env (PR base sha), so the gate steps compare by command.
+		// arm64 keeps both halves in one sharded job (static gates on shard 1 only), without the TLA+ models.
 		const gateRuns = ["bun run check", "bun run knip", "bun scripts/check-repo-hygiene.ts"];
 		expect(workflow.jobs["test-arm64"].steps.slice(0, 3)).toEqual(workflow.jobs.test.steps.slice(0, 3));
 		expect(workflow.jobs["test-arm64"].steps.slice(3, 6).map((step) => step.run)).toEqual(gateRuns);
+		expect(workflow.jobs["test-arm64"].steps.slice(3, 6).every((step) => step.if === "matrix.shard == 1")).toBe(true);
 		expect(workflow.jobs["test-arm64"].steps.slice(3, 6).some((step) => step.env !== undefined)).toBe(false);
 		expect(workflow.jobs["test-arm64"].steps.slice(6)).toEqual(workflow.jobs.test.steps.slice(3));
-		expect(
-			workflow.jobs.static.steps.filter((step) => step.run && gateRuns.includes(step.run)).map((s) => s.run),
-		).toEqual(gateRuns);
+		const staticParallel = workflow.jobs.static.steps.find((step) => step.run?.includes("bun run check"))?.run ?? "";
+		for (const cmd of gateRuns) expect(staticParallel).toContain(cmd);
 		expect(workflow.jobs["e2e-omp-mock-arm64"].steps).toEqual(workflow.jobs["e2e-omp-mock"].steps);
 
 		const wslSteps = workflow.jobs["test-wsl"].steps;
@@ -287,10 +290,12 @@ describe("ci.yml", () => {
 			"wsl-shell-user": "runner",
 		});
 		expect(String(setupWsl?.with?.["wsl-conf"])).toContain("systemd=true");
+		const wslRunStep = wslSteps.find((step) => step.run?.includes("bun test --parallel=4"));
+		expect(wslRunStep?.env?.WSLENV).toBe("SHARD");
 		const wslRuns = wslSteps.map((step) => step.run ?? "");
 		expect(wslRuns.some((run) => run.includes("ci-install-bun.sh"))).toBe(true);
 		expect(wslRuns.some((run) => run.includes("ci-install-gitleaks.sh"))).toBe(true);
-		for (const cmd of ["bun run check", "bun run knip", "bun scripts/check-repo-hygiene.ts", "bun test --parallel=3"]) {
+		for (const cmd of [...gateRuns, 'bun test --parallel=4 --shard="$SHARD/4"']) {
 			expect(wslRuns.some((run) => run.includes(cmd))).toBe(true);
 		}
 
@@ -322,7 +327,7 @@ describe("ci.yml", () => {
 		const steps = workflow.jobs.static.steps;
 		const java = steps.find((step) => step.uses?.startsWith("actions/setup-java@"));
 		expect(java?.with).toEqual({ distribution: "temurin", "java-version": "21" });
-		const check = steps.findIndex((step) => step.run === "bun scripts/tla-check.ts --strict");
+		const check = steps.findIndex((step) => step.run?.includes("bun scripts/tla-check.ts --strict"));
 		expect(check).toBeGreaterThan(steps.indexOf(java as Step));
 		const restore = steps[check - 1];
 		expect(restore?.uses).toContain("actions/cache/restore@");
