@@ -8,7 +8,7 @@ import { RECALL_EMPTY, RECALL_HEADER } from "../src/core/recall";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
-import { redact } from "../src/redact";
+import { byteLength, redact } from "../src/redact";
 import { INJECT_TARGET_HEAD } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
@@ -280,8 +280,35 @@ describe("recall in the turn prompt", () => {
 		expect(injected[0]).toContain(`origin=${THREAD}`);
 		expect(injected[0]).toContain("trigger=past");
 		expect(injected[0]).toContain("hits=1");
+		expect(injected[0]).toContain("found=1");
 		expect(injected[0]).toMatch(/ bytes=\d+/);
+		expect(injected[0]).toMatch(/ topScore=\d+(\.\d+)? topBm25=\d+(\.\d+)? topEntity=0 topSharedRare=\d+/);
+		expect(injected[0]).not.toContain("/srv/backup");
 		expect(injected[1]).toContain("origin=discord/ch/300000000000000003/t/1001");
 		expect(injected[1]).toContain("hits=0");
+		expect(injected[1]).toContain(
+			`found=0 bytes=${byteLength(RECALL_EMPTY)} topScore=0 topBm25=0 topEntity=0 topSharedRare=0`,
+		);
+	});
+
+	test("(11b) recall_injected logs entity boost breakdown without leaking recalled text", async () => {
+		pastInbound(
+			"discord/ch/300000000000000001/t/1000001",
+			"300000000000000001:1000001",
+			"src/core/recall.ts 백업 경로 비밀메모",
+		);
+		pastInbound(
+			"discord/ch/300000000000000001/t/1000002",
+			"300000000000000001:1000002",
+			"src/core/recall.ts 다른 메모",
+		);
+		await ask(THREAD, THREAD_REF, "저번에 src/core/recall.ts 백업 고친 거");
+		const injected = events("recall_injected");
+		expect(injected).toHaveLength(1);
+		expect(injected[0]).toContain("hits=2 found=2");
+		expect(injected[0]).not.toContain("topEntity=0 ");
+		expect(injected[0]).toMatch(/ topScore=\d+\.\d+ topBm25=\d+\.\d+ topEntity=\d+\.\d+ topSharedRare=\d+/);
+		expect(injected[0]).not.toContain("비밀메모");
+		expect(injected[0]).not.toContain("src/core/recall.ts");
 	});
 });

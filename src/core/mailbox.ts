@@ -124,7 +124,7 @@ import { proveIdle } from "./native-idle";
 import { parseThreadRef, TOP_LEVEL_TS } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
-import { buildRecallBlock } from "./recall";
+import { buildRecallBlock, recallLogFields } from "./recall";
 import { epochDirIsFresh } from "./sessions";
 import { type StuckHit, stuckCancelReason, stuckSteerText } from "./stuck";
 import { readLastAssistantEntry } from "./tool-free-recovery";
@@ -1234,9 +1234,7 @@ export class OriginMailbox {
 			if (recall.block !== null) {
 				log.info("recall_injected", {
 					origin: originKey,
-					trigger: recall.trigger,
-					hits: recall.hits,
-					bytes: byteLength(recall.block),
+					...recallLogFields({ ...recall, bytes: byteLength(recall.block) }),
 				});
 				// Scan what the block shows of each bot answer (its line, truncated like the block), not the full row.
 				const shown = recall.block.split("\n").slice(1);
