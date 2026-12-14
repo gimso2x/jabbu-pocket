@@ -4,7 +4,7 @@
 // reaction calls, error classes, log fields) is `StatusPlatform` callbacks, which answer `true` when the step hit a
 // Retry-After and must be retried by a later tick.
 import type { TurnProgress } from "../core/mailbox";
-import { parseThreadRef, threadRefOf } from "../core/normalize";
+import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import type { FinalOutcome } from "./text";
 import { FINAL_MARKS, formatElapsed, formatFooter, runningStatusText } from "./text";
 import type { AdapterClock } from "./types";
@@ -170,8 +170,10 @@ export class StatusTracker {
 		if (entry === undefined) {
 			const parsed = parseThreadRef(threadRef);
 			if (parsed === undefined) return;
-			// After a restart nothing is tracked; the thread root is where the first 👀 lives.
+			// After a restart nothing is tracked; the thread root is where the first 👀 lives. A top-level turn (a slash
+			// command typed in the channel) has no root message: `-` is no message id, so it gets no reaction.
 			const now = this.#clock.now();
+			const top = parsed.threadTs === TOP_LEVEL_TS;
 			entry = {
 				channel: parsed.channel,
 				root: parsed.threadTs,
@@ -179,7 +181,7 @@ export class StatusTracker {
 				statusId: undefined,
 				startedAt: now,
 				lastUpdateAt: now,
-				reactions: new Map([[parsed.threadTs, parsed.channel]]),
+				reactions: new Map(top ? [] : [[parsed.threadTs, parsed.channel]]),
 				setup: Promise.resolve(),
 				showStatus: false,
 				final: undefined,
