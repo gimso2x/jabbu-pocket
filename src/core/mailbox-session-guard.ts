@@ -1,5 +1,6 @@
 import type { Logger } from "../log";
 import { OmpDriverError, type OmpSessionDriver } from "../omp/driver";
+import type { SessionLeaseStatus } from "../omp/session-lease";
 import type { Store } from "../store/db";
 import type { OriginRow } from "../store/db-rows";
 import { classifyFailure } from "./failure-kind";
@@ -24,6 +25,25 @@ export class SessionCreateHeldError extends OmpDriverError {
 		);
 		this.failures = failures;
 		this.lastReason = lastReason;
+	}
+}
+
+const SESSION_LEASE_HELD_MESSAGES: Record<Exclude<SessionLeaseStatus, "free">, string> = {
+	held: "다른 omp 터미널이 이 세션을 잡고 있어 재개하지 않았습니다. 그 터미널에서 세션을 닫은 뒤 다시 보내 주세요.",
+	unknown:
+		"세션 점유 상태를 확인하지 못해 재개를 멈췄습니다(안전을 위해 보류). 잠시 뒤 다시 보내거나 /new-jabbu 로 새 세션을 시작해 주세요.",
+	timed_out: "세션 점유 확인이 제한 시간 안에 끝나지 않아 재개를 보류했습니다. 잠시 뒤 다시 보내 주세요.",
+};
+
+/** Error thrown before driver spawn when another omp process holds (or may hold) the session file about to be resumed. */
+export class SessionLeaseHeldError extends OmpDriverError {
+	readonly outcome: Exclude<SessionLeaseStatus, "free">;
+	readonly detail: string | undefined;
+
+	constructor(outcome: Exclude<SessionLeaseStatus, "free">, detail?: string) {
+		super("not_started", SESSION_LEASE_HELD_MESSAGES[outcome]);
+		this.outcome = outcome;
+		this.detail = detail;
 	}
 }
 
@@ -79,12 +99,20 @@ export function assertSessionCreateAllowed(store: Store, originKey: string, log:
 
 /** Spawns a driver and opens the origin session while enforcing and updating the session-create failure budget. */
 export async function openOriginWithBudget(
-	deps: Pick<MailboxDeps, "store" | "originKey" | "driverFactory" | "clock" | "log">,
+	deps: Pick<MailboxDeps, "store" | "originKey" | "driverFactory" | "clock" | "log" | "checkSessionLease">,
 	origin: OriginRow,
 	expected: string | undefined,
 ): Promise<{ driver: OmpSessionDriver; check: SessionOpenCheck }> {
 	const { store, originKey, driverFactory, clock, log } = deps;
 	assertSessionCreateAllowed(store, originKey, log);
+	// 재개할 세션 파일이 있을 때만 점유를 묻는다. 여기서 던지면 생성 실패 예산에 기록되지 않는다.
+	if (expected !== undefined) {
+		const lease = await deps.checkSessionLease?.(originKey, expected);
+		if (lease !== undefined && lease.status !== "free") {
+			log.warn("session_lease_held", { origin: originKey, status: lease.status, detail: lease.detail });
+			throw new SessionLeaseHeldError(lease.status, lease.detail);
+		}
+	}
 	const driver = driverFactory(originKey, origin.sessionDir);
 	let started = false;
 	try {
@@ -107,6 +135,14 @@ export function dispatchFailureOutcome(
 	source: ThreadSource | undefined,
 ): { code: string; rawReason: string; notice: string } {
 	const rawReason = failureSign(failure);
+	if (failure instanceof SessionLeaseHeldError) {
+		return {
+			code: "session_lease_held",
+			rawReason,
+			notice:
+				peer === undefined ? `[turn failed] ${rawReason}` : failedNotice("session_lease_held", peer, source, rawReason),
+		};
+	}
 	if (failure instanceof SessionCreateHeldError) {
 		return {
 			code: "session_create_held",
