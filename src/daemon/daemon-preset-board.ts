@@ -3,6 +3,7 @@
 // a card failure is one warn line and never blocks the preset change itself.
 
 import { DiscordCallError } from "../channel/discord-errors";
+import type { ChannelPort, MessageRef } from "../channel/port";
 import { errorText } from "../channel/text";
 import {
 	boardChannelOf,
@@ -57,13 +58,36 @@ async function refreshOnce(ctx: DaemonContext, channel: PresetBoardChannel): Pro
 			store.deleteCursor(cursorKey);
 		}
 	}
+	const pin = port.pin?.bind(port);
 	try {
 		const posted = await port.post(
 			{ conversationId: channel.conversationId },
-			{ text: `${text}\n${PRESET_BOARD_PIN_LINE}` },
+			{ text: pin === undefined ? `${text}\n${PRESET_BOARD_PIN_LINE}` : text },
 		);
 		store.setCursor(cursorKey, posted.messageId);
+		if (pin !== undefined) await pinCard(ctx, port, posted, text, channel.conversationId, pin);
 	} catch (error) {
 		ctx.log.warn("preset_board_post_failed", { channel: channel.conversationId, error: errorText(error) });
+	}
+}
+
+/** Pins a freshly posted card once (never on an edit); a refusal falls back to the manual-pin line, edit included. */
+async function pinCard(
+	ctx: DaemonContext,
+	port: ChannelPort,
+	ref: MessageRef,
+	text: string,
+	channel: string,
+	pin: (ref: MessageRef) => Promise<void>,
+): Promise<void> {
+	try {
+		await pin(ref);
+	} catch (error) {
+		ctx.log.warn("preset_board_pin_failed", { channel, error: errorText(error) });
+		try {
+			await port.edit(ref, { text: `${text}\n${PRESET_BOARD_PIN_LINE}` });
+		} catch (editError) {
+			ctx.log.warn("preset_board_edit_failed", { channel, error: errorText(editError) });
+		}
 	}
 }

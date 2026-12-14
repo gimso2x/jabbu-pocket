@@ -237,10 +237,8 @@ export class DiscordChannel implements ChannelPort {
 		const clearComponents = isCard(msg) || msg.buttons !== undefined || msg.selectMenus !== undefined;
 		const buttons = clearComponents ? (msg.buttons ?? []) : undefined;
 		const components = clearComponents ? componentRows(buttons ?? [], msg.selectMenus ?? []) : undefined;
-		// New values go down before the edit call: a click that races the edit reads the new ones, while a
-		// retiring button's old value is held until the edit lands. A definitive failure — or a 429, which also means
-		// Discord kept the old message — puts the old values back; ambiguous edits may still land, so their new
-		// values stay. A restore only runs while no newer edit of the message has staged since.
+		// Values are staged before the edit, so a racing click reads the new ones. A definitive failure (or a 429,
+		// which means Discord kept the old message) restores them; ambiguous edits may still land, so their values stay.
 		const staged =
 			this.#buttonValues !== undefined && buttons !== undefined
 				? this.#buttonEdits.stage(this.#buttonValues, ref.messageId, buttons)
@@ -267,6 +265,10 @@ export class DiscordChannel implements ChannelPort {
 	async react(ref: MessageRef, name: string, on: boolean): Promise<void> {
 		const args = { channelId: await this.#messageChannel(ref), messageId: ref.messageId, emoji: toDiscordEmoji(name) };
 		await (on ? this.transport.addReaction(args) : this.transport.removeReaction(args));
+	}
+
+	async pin(ref: MessageRef): Promise<void> {
+		await this.transport.pinMessage({ channelId: await this.#messageChannel(ref), messageId: ref.messageId });
 	}
 
 	async uploadFile(
