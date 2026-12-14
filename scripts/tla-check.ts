@@ -141,6 +141,7 @@ async function runTlc(
 	cfg: string,
 	metaDir: string,
 	workers: string,
+	gcFlag: string,
 ): Promise<TlcRun> {
 	const runDir = join(metaDir, model.tlaFile.replace(/\.tla$/, ""), cfg);
 	const runTmp = join(runDir, "tmp");
@@ -149,7 +150,7 @@ async function runTlc(
 		[
 			java,
 			`-Djava.io.tmpdir=${runTmp}`,
-			"-XX:+UseParallelGC",
+			gcFlag,
 			"-cp",
 			jar,
 			"tlc2.TLC",
@@ -184,32 +185,41 @@ async function main(): Promise<number> {
 	const jar = jarPath();
 	await ensureJar(jar);
 	const metaDir = join(tmpdir(), `jabbu-tla-${process.pid}`);
-	const tasks: Array<{ model: TlaModel; dir: string; cfg: string }> = [];
+	const tasks: Array<{ model: TlaModel; dir: string; cfg: string; isPass: boolean }> = [];
 	for (const model of MODELS) {
 		const dir = join(repo, model.dir);
-		for (const cfg of modelConfigs(dir, model.passCfg)) tasks.push({ model, dir, cfg });
+		for (const cfg of modelConfigs(dir, model.passCfg)) {
+			tasks.push({ model, dir, cfg, isPass: cfg === model.passCfg });
+		}
 	}
-	const cpus = Math.max(1, availableParallelism());
-	const concurrency = Math.min(4, cpus, tasks.length);
-	const passWorkers = String(Math.max(1, Math.floor(cpus / 2)));
 	const results: Array<{ ok: boolean; line: string; verdict?: string }> = new Array(tasks.length);
-	let next = 0;
+	const execOne = async (idx: number, workers: string, gcFlag: string) => {
+		const task = tasks[idx];
+		if (task === undefined) return;
+		const started = Date.now();
+		const run = await runTlc(gate.java, jar, { ...task.model, dir: task.dir }, task.cfg, metaDir, workers, gcFlag);
+		const verdict = judgeRun(task.cfg, readFileSync(join(task.dir, task.cfg), "utf8"), run);
+		const took = `${((Date.now() - started) / 1000).toFixed(1)}s`;
+		const states = distinctStates(run.output) ?? "?";
+		results[idx] =
+			verdict === null
+				? { ok: true, line: `ok   ${task.model.dir}/${task.cfg} (${took}, 상태 ${states}개)` }
+				: { ok: false, verdict, line: `FAIL ${verdict}\n${run.output.split("\n").slice(-40).join("\n")}` };
+	};
+	const passIdxs = tasks.flatMap((t, i) => (t.isPass ? [i] : []));
+	const brokenIdxs = tasks.flatMap((t, i) => (t.isPass ? [] : [i]));
+	const cpus = Math.max(1, availableParallelism());
+	const concurrency = Math.min(4, cpus, Math.max(1, brokenIdxs.length));
 	try {
+		// 상태 공간이 큰 통과 모델은 전 코어(-workers auto)를 독점해 경합 없이 빠르게 끝낸다.
+		for (const idx of passIdxs) await execOne(idx, "auto", "-XX:+UseParallelGC");
+		let next = 0;
 		await Promise.all(
 			Array.from({ length: concurrency }, async () => {
 				while (true) {
-					const idx = next++;
-					const task = tasks[idx];
-					if (task === undefined) break;
-					const started = Date.now();
-					const workers = task.cfg === task.model.passCfg ? passWorkers : "1";
-					const run = await runTlc(gate.java, jar, { ...task.model, dir: task.dir }, task.cfg, metaDir, workers);
-					const verdict = judgeRun(task.cfg, readFileSync(join(task.dir, task.cfg), "utf8"), run);
-					const took = `${((Date.now() - started) / 1000).toFixed(1)}s`;
-					results[idx] =
-						verdict === null
-							? { ok: true, line: `ok   ${task.model.dir}/${task.cfg} (${took}, 상태 ${distinctStates(run.output) ?? "?"}개)` }
-							: { ok: false, verdict, line: `FAIL ${verdict}\n${run.output.split("\n").slice(-40).join("\n")}` };
+					const idx = brokenIdxs[next++];
+					if (idx === undefined) break;
+					await execOne(idx, "1", "-XX:+UseSerialGC");
 				}
 			}),
 		);
