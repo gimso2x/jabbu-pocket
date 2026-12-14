@@ -496,11 +496,12 @@ describe("bench.yml", () => {
 describe("nightly-quality.yml", () => {
 	test("runs random-seed PBT and UI smoke nightly with a fork guard and read-only token", () => {
 		expect(nightlyQuality.permissions).toEqual({ contents: "read" });
-		expect(Object.keys(nightlyQuality.jobs)).toEqual(["pbt-nightly", "fuzz-hotspots", "ui-smoke"]);
+		expect(Object.keys(nightlyQuality.jobs)).toEqual(["pbt-nightly", "fuzz-hotspots", "ui-smoke", "soak-nightly"]);
 		const pbt = nightlyQuality.jobs["pbt-nightly"] as Job;
 		const fuzz = nightlyQuality.jobs["fuzz-hotspots"] as Job;
 		const ui = nightlyQuality.jobs["ui-smoke"] as Job;
-		for (const job of [pbt, fuzz, ui]) {
+		const soak = nightlyQuality.jobs["soak-nightly"] as Job;
+		for (const job of [pbt, fuzz, ui, soak]) {
 			expect(job.if).toBe("github.event_name != 'schedule' || github.repository == 'gimso2x/jabbu-pocket'");
 			expect(job["runs-on"]).toBe("ubuntu-24.04");
 			expect(job["timeout-minutes"]).toBeGreaterThan(0);
@@ -513,6 +514,7 @@ describe("nightly-quality.yml", () => {
 		expect(fuzz.steps.some((step) => step.run?.includes("scripts/hotspot-review.ts"))).toBe(true);
 		expect(ui.steps.some((step) => step.run?.includes("bun run ui-smoke"))).toBe(true);
 		expect(ui.steps.some((step) => step.uses?.startsWith("actions/upload-artifact@"))).toBe(true);
+		expect(soak.steps.some((step) => step.run?.includes("scripts/soak.ts"))).toBe(true);
 	});
 });
 

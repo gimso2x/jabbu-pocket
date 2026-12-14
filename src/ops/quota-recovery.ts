@@ -1,6 +1,7 @@
 // 공급자 한도 오류로 멈춘 대화방 대기열을 `omp usage --json` 실제 여유 회복 확인 뒤 자동 해제한다.
 import type { UsageReport, UsageResponse } from "../omp/usage-json";
 import { FALLBACK_QUOTA_RELEASE_MS, holdResetFormat, type QuotaLiftEntry, usedPercentOfLimit } from "./quota-gate";
+import { loadJsonTextState, type StateLoadResult } from "./state-load";
 
 export const QUOTA_RECOVERY_CURSOR = "quota_recovery:holds";
 export const UNMETERED_QUOTA_HOLD_MS = 5 * 60_000;
@@ -293,11 +294,14 @@ export class QuotaRecoveryTracker {
 				return toSnapshot(exact);
 			}
 		}
-		if (originKey !== undefined) {
-			const wild = this.#holds.get("*");
-			if (wild?.origins.has(originKey) && !isLifted("*", now, lifts) && holdBlocks(wild, now)) {
-				return toSnapshot(wild);
-			}
+		const wild = this.#holds.get("*");
+		if (
+			wild !== undefined &&
+			(wild.origins.size === 0 || (originKey !== undefined && wild.origins.has(originKey))) &&
+			!isLifted("*", now, lifts) &&
+			holdBlocks(wild, now)
+		) {
+			return toSnapshot(wild);
 		}
 		return undefined;
 	}
@@ -367,7 +371,7 @@ export class QuotaRecoveryTracker {
 		return JSON.stringify({ version: 1, holds: this.listHolds() });
 	}
 
-	restore(raw: string | undefined): void {
+	restore(raw: string | undefined, now: number = Date.now()): StateLoadResult<number> {
 		this.#holds.clear();
 		if (raw === undefined) return;
 		try {

@@ -1,11 +1,22 @@
 // 프로바이더별 쿼터 게이트: 한도에 닿은 프로바이더의 새 레인·[TASK] 시작만 보류하고, 다른 프로바이더와 기존 세션 재개는 허용한다.
-import { existsSync, lstatSync, rmSync } from "node:fs";
+import { lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import type { QuotaGateConfig, QuotaGateMode } from "../config-quota";
 import type { UsageLimit, UsageResponse } from "../omp/usage-json";
 import { withFileLock } from "./file-lock";
+import type { ProviderHold, ProviderHoldCause, QuotaGateSnapshot } from "./quota-gate-snapshot";
 import { readRegularText } from "./stamp";
+
+export {
+	loadQuotaGateSnapshot,
+	type ProviderHold,
+	type ProviderHoldCause,
+	type QuotaGateSnapshot,
+	quotaGatePath,
+	readQuotaGateSnapshot,
+	writeQuotaGateSnapshot,
+} from "./quota-gate-snapshot";
 
 export const DEFAULT_QUOTA_HOLD_PCT = 95;
 export const DEFAULT_QUOTA_POLL_MINUTES = 5;
@@ -13,39 +24,15 @@ export const DEFAULT_QUOTA_POLL_MINUTES = 5;
 export const FALLBACK_QUOTA_RELEASE_MS = 5 * 3_600_000;
 export const QUOTA_LIFT_CACHE_MS = 2_000;
 
-export interface ProviderHoldCause {
-	provider: string;
-	label: string;
-	windowId?: string;
-	usedPct: number;
-	releaseAt: number;
-}
-
-export interface ProviderHold {
-	provider: string;
-	causes: readonly ProviderHoldCause[];
-}
-
 export interface QuotaLiftEntry {
 	provider: string;
 	untilMs: number;
 	setAt: number;
 }
 
-export interface QuotaGateSnapshot {
-	updatedAt: number | null;
-	mode?: QuotaGateMode;
-	lastError?: string;
-	held: ProviderHold[];
-}
-
 export type QuotaRefusalCheck = (model: string | undefined, originKey?: string) => string | undefined;
 
 const clampPct = (value: number): number => Math.max(0, Math.min(100, value));
-
-export function quotaGatePath(homeDir: string): string {
-	return join(homeDir, "quota-gate.json");
-}
 
 export function quotaLiftPath(homeDir: string): string {
 	return join(homeDir, "quota-lift.json");
@@ -245,65 +232,29 @@ export function clearQuotaLift(homeDir: string, provider?: string): number {
 	});
 }
 
-/** 저장된 쿼터 게이트 스냅샷을 읽고 만료된 원인을 정리한다. */
-export function readQuotaGateSnapshot(homeDir: string, now: number): QuotaGateSnapshot {
-	const path = quotaGatePath(homeDir);
-	if (!existsSync(path)) return { updatedAt: null, held: [] };
-	try {
-		const parsed = JSON.parse(readRegularText(path)) as Partial<QuotaGateSnapshot>;
-		const updatedAt =
-			typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : null;
-		const mode: QuotaGateMode | undefined = parsed.mode === "hold" || parsed.mode === "warn" ? parsed.mode : undefined;
-		const lastError = typeof parsed.lastError === "string" && parsed.lastError !== "" ? parsed.lastError : undefined;
-		const held: ProviderHold[] = [];
-		if (Array.isArray(parsed.held)) {
-			for (const entry of parsed.held) {
-				if (typeof entry !== "object" || entry === null || typeof entry.provider !== "string") continue;
-				const causes = Array.isArray(entry.causes)
-					? entry.causes.filter(
-							(cause): cause is ProviderHoldCause =>
-								typeof cause === "object" &&
-								cause !== null &&
-								typeof cause.provider === "string" &&
-								typeof cause.label === "string" &&
-								typeof cause.usedPct === "number" &&
-								Number.isFinite(cause.usedPct) &&
-								typeof cause.releaseAt === "number" &&
-								Number.isFinite(cause.releaseAt) &&
-								cause.releaseAt > now,
-						)
-					: [];
-				if (causes.length > 0) held.push({ provider: entry.provider, causes });
-			}
-		}
-		return {
-			updatedAt,
-			...(mode === undefined ? {} : { mode }),
-			...(lastError === undefined ? {} : { lastError }),
-			held,
-		};
-	} catch {
-		return { updatedAt: null, held: [] };
-	}
-}
-
-export function writeQuotaGateSnapshot(homeDir: string, snapshot: QuotaGateSnapshot): void {
-	writeFileAtomic(quotaGatePath(homeDir), `${JSON.stringify(snapshot, null, "\t")}\n`, PRIVATE_DURABLE);
-}
 
 /** 프로바이더별 쿼터 보류 상태 머신. */
 export class ProviderQuotaGate {
 	readonly #holds = new Map<string, ProviderHoldCause[]>();
 	#updatedAt: number | null = null;
 	#lastError: string | undefined;
+	#unreadable: string | undefined;
 
 	get hasHolds(): boolean {
-		return this.#holds.size > 0;
+		return this.#holds.size > 0 || this.#unreadable !== undefined;
+	}
+
+	/** 부팅 시 스냅샷 파일이 손상·읽기 불가면 다음 정상 폴링·수동 해제 전까지 보수적으로 차단한다. */
+	markUnreadable(detail: string): void {
+		this.#holds.clear();
+		this.#unreadable = detail;
+		this.#lastError = `quota-gate.json unreadable: ${detail}`;
 	}
 
 	/** 부팅 시 저장된 스냅샷으로 보류를 되살린다(만료된 원인은 버린다). */
 	restore(snapshot: QuotaGateSnapshot, now: number): void {
 		this.#holds.clear();
+		this.#unreadable = undefined;
 		for (const hold of snapshot.held) {
 			const causes = hold.causes.filter((cause) => cause.releaseAt > now);
 			if (causes.length > 0) this.#holds.set(hold.provider, [...causes]);
@@ -335,6 +286,7 @@ export class ProviderQuotaGate {
 		}
 		this.#updatedAt = now;
 		this.#lastError = undefined;
+		this.#unreadable = undefined;
 		const opened: ProviderHold[] = [];
 		for (const [provider, causes] of this.#holds) {
 			if (!prevHeld.has(provider)) opened.push({ provider, causes: [...causes] });
@@ -365,6 +317,7 @@ export class ProviderQuotaGate {
 	clearAll(): void {
 		this.#holds.clear();
 		this.#lastError = undefined;
+		this.#unreadable = undefined;
 	}
 
 	checkModel(
