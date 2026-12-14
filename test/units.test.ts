@@ -44,6 +44,15 @@ function sections(out: string): Map<string, string> {
 	return result;
 }
 
+/** The body of a unit's `[Service]` section: a directive placed outside it is not a service directive. */
+function serviceSection(unit: string): string {
+	const lines = unit.split("\n");
+	const start = lines.findIndex((line) => line.trim() === "[Service]");
+	if (start < 0) return "";
+	const end = lines.findIndex((line, index) => index > start && /^\[[^\]]+\]$/.test(line));
+	return (end < 0 ? lines.slice(start + 1) : lines.slice(start + 1, end)).join("\n");
+}
+
 describe("jabbu-pocket units render --dry-run", () => {
 	test("AC-4: placeholders and owner paths are gone; ExecStart is this bun and this checkout", async () => {
 		const home = tempDir("jabbu-units-home-");
@@ -97,6 +106,18 @@ describe("jabbu-pocket units render --dry-run", () => {
 		expect(run.out).not.toContain("Environment=JABBU_HOME=");
 	});
 
+	test("AC-1: [Service] keeps the daemon alive when one child is OOM-killed (OOMPolicy=continue)", async () => {
+		const home = tempDir("jabbu-units-home-");
+		const run = await render(["--dry-run"], home);
+		expect(run.code).toBe(0);
+		const service = serviceSection(sections(run.out).get("jabbu.service") ?? "");
+		// Without it systemd's default OOMPolicy=stop stops every unit in the cgroup: the daemon and its other sessions die.
+		expect(service).toContain("OOMPolicy=continue");
+		// It is a [Service] directive: the same line under [Unit] or [Install] would do nothing.
+		expect(sections(run.out).get("jabbu.service")?.split("\n")).toContain("OOMPolicy=continue");
+		expect(service.split("\n")).toEqual(expect.arrayContaining(["KillMode=mixed", "LimitCORE=0"]));
+	});
+
 	test("AC-4: JABBU_HOME adds one Environment=JABBU_HOME= line to every .service and none to timers", async () => {
 		const home = tempDir("jabbu-units-home-");
 		const jabbuHome = join(home, "bot-home");
@@ -137,6 +158,17 @@ describe("jabbu-pocket units render --instance", () => {
 		expect(units.get("jabbu-tteok-gc.service")).toContain("\nAfter=jabbu-tteok-backup.service\n");
 		expect(units.get("jabbu-tteok-gc.service")).toContain("\nRequires=jabbu-tteok-backup.service\n");
 		expect(units.get("jabbu-tteok-backup.timer")).toContain("Description=jabbu-tteok daily backup timer");
+	});
+
+	test("AC-1: --instance demo keeps OOMPolicy=continue inside the renamed unit's [Service]", async () => {
+		const home = tempDir("jabbu-units-home-");
+		const run = await render(["--instance", "demo", "--dry-run"], home, join(home, "demo-home"));
+		expect(run.err).toBe("");
+		expect(run.code).toBe(0);
+		// The instance rewrite touches Description= and After=/Requires= only: the policy must survive it.
+		const service = serviceSection(sections(run.out).get("jabbu-demo.service") ?? "");
+		expect(service).toContain("OOMPolicy=continue");
+		expect(service.split("\n")).toEqual(expect.arrayContaining(["KillMode=mixed", "LimitCORE=0"]));
 	});
 
 	test("without --instance the rendered units are the unchanged ones", async () => {

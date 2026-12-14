@@ -10,6 +10,7 @@ ExecStart=@BUN@ --no-env-file @REPO_DIR@/src/main.ts daemon
 Restart=on-failure
 RestartSec=5
 KillMode=mixed
+OOMPolicy=continue
 KillSignal=SIGTERM
 TimeoutStopSec=90
 LimitCORE=0
