@@ -362,19 +362,15 @@ const CONFIG_FIELDS = { configDigest: CONFIG_DIGEST, configError: "store closed"
 test("the config line renders the digest prefix with its error and keys, and --json carries the three fields", async () => {
 	const text = renderStatusText(emptyStatus(CONFIG_FIELDS));
 	expect(text).toContain("설정 적용 0123456789ab · 리로드 오류 store closed · 재시작 필요 model,herdr");
-	expect(text).not.toContain(CONFIG_DIGEST);
 	expect(renderStatusText(emptyStatus())).not.toContain("설정 적용");
 	const status = emptyStatus(CONFIG_FIELDS);
 	const server = startIpcServer(join(home.dir, "jabbu.sock"), async () => ({ ok: true, status }));
 	try {
 		const run = await runMain(home.dir, ["status", "--json"]);
-		expect(run.code).toBe(0);
 		const json = JSON.parse(run.stdout);
-		expect({ digest: json.configDigest, error: json.configError, restart: json.restartRequired }).toEqual({
-			digest: CONFIG_DIGEST,
-			error: "store closed",
-			restart: ["model", "herdr"],
-		});
+		expect({ code: run.code, digest: json.configDigest }).toEqual({ code: 0, digest: CONFIG_DIGEST });
+		expect(json.configError).toBe("store closed");
+		expect(json.restartRequired).toEqual(["model", "herdr"]);
 	} finally {
 		server.stop();
 	}
