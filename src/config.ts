@@ -28,6 +28,7 @@ import {
 import { assertNoDuplicateKeys } from "./config-json";
 import { parseLaneForumId } from "./config-lane-forum";
 import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief";
+import { type PeerBotConfig, parsePeerBots } from "./config-peer-bots";
 import { type PresetConfig, presetsOf } from "./config-presets";
 import { costCapOf, type QuotaGateConfig, quotaGateOf, type TurnTimeoutsConfig, turnTimeoutsOf } from "./config-quota";
 import { SLACK_KEYS } from "./config-removed-keys";
@@ -94,7 +95,7 @@ export interface DiscordChannelConfig extends AwayConfig {
 	/** The bot's global display name, applied once at daemon start (`PATCH /users/@me`); 1-32 characters, a server nickname wins. */
 	displayName?: string;
 	/** Peer bots whose server channel messages that mention this bot are taken as review requests; a restart applies it. */
-	peerBots?: Array<{ userId: string; name: string }>;
+	peerBots?: PeerBotConfig[];
 }
 
 /** Per-platform chat settings: Discord. */
@@ -414,30 +415,7 @@ function parseDiscordChannel(configPath: string, value: unknown, home: string): 
 	) {
 		invalid(configPath, "channels.discord.displayName");
 	}
-	const peerBotsRaw = record.peerBots;
-	let peerBots: Array<{ userId: string; name: string }> | undefined;
-	if (peerBotsRaw !== undefined) {
-		if (!Array.isArray(peerBotsRaw)) invalid(configPath, "channels.discord.peerBots");
-		peerBots = peerBotsRaw.map((entry, i) => {
-			const peer = asRecord(entry);
-			const field = `channels.discord.peerBots.${i}`;
-			// The owner is never a peer: a peer message carries no owner authority, so listing the owner would only shadow it.
-			if (
-				peer === undefined ||
-				typeof peer.userId !== "string" ||
-				!SNOWFLAKE.test(peer.userId) ||
-				peer.userId === ownerUserId
-			) {
-				invalid(configPath, `${field}.userId`);
-			}
-			if (typeof peer.name !== "string" || peer.name.length < 1 || peer.name.length > 32) {
-				invalid(configPath, `${field}.name`);
-			}
-			for (const key of Object.keys(peer))
-				if (key !== "userId" && key !== "name") invalid(configPath, `${field}.${key}`);
-			return { userId: peer.userId, name: peer.name };
-		});
-	}
+	const peerBots = parsePeerBots(configPath, record.peerBots, ownerUserId);
 	return {
 		ownerUserId,
 		botTokenFile,

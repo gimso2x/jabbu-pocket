@@ -1044,6 +1044,40 @@ describe("config", () => {
 		])("peerBots: %s is config_invalid", (_name, overrides, field) => {
 			expectInvalid(withDiscord(overrides), `field=${field})`);
 		});
+
+		test("peerBots: wakeCommand (an argv of 1-16 strings) loads as written, and stays absent when unset", () => {
+			const sixteen = Array.from({ length: 16 }, (_, i) => `--arg${i}`);
+			writeConfig(
+				withDiscord({
+					peerBots: [
+						{ userId: "678901234567890123", name: "떡", wakeCommand: ["/bin/true"] },
+						{ userId: "789012345678901234", name: "찐", wakeCommand: sixteen },
+					],
+				}),
+			);
+			expect(loadConfig(home).channels.discord?.peerBots).toEqual([
+				{ userId: "678901234567890123", name: "떡", wakeCommand: ["/bin/true"] },
+				{ userId: "789012345678901234", name: "찐", wakeCommand: sixteen },
+			]);
+			writeConfig(withDiscord({ peerBots: [{ userId: "678901234567890123", name: "떡" }] }));
+			expect(loadConfig(home).channels.discord?.peerBots).toEqual([{ userId: "678901234567890123", name: "떡" }]);
+		});
+
+		test.each([
+			["an empty wakeCommand", []],
+			["a wakeCommand that is a string", "/bin/true"],
+			["a numeric argv element", ["/bin/true", 1]],
+			["17 arguments", Array.from({ length: 17 }, () => "a")],
+			["an empty argument", ["/bin/true", ""]],
+			["a whitespace-only argument", ["  "]],
+			["a 513-character argument", [`/${"a".repeat(512)}`]],
+			["a NUL in an argument", ["/bin/true\0"]],
+		])("peerBots: %s is config_invalid", (_name, wakeCommand) => {
+			expectInvalid(
+				withDiscord({ peerBots: [{ userId: "678901234567890123", name: "떡", wakeCommand }] }),
+				"field=channels.discord.peerBots.0.wakeCommand)",
+			);
+		});
 	});
 
 	describe("offsite", () => {

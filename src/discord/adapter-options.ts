@@ -6,6 +6,7 @@ import type { Logger } from "../log";
 import type { BackfillCursors, BackfillTarget } from "./backfill";
 import type { DiscordChannel } from "./channel";
 import type { InlineRoots } from "./inline-root";
+import type { PeerWakeOverrides } from "./peer-wake";
 import type { TypingTimers } from "./typing";
 
 export interface DiscordAdapterOptions {
@@ -28,6 +29,8 @@ export interface DiscordAdapterOptions {
 	requireMention?: boolean | undefined;
 	/** Peer bots whose server channel messages that mention this bot are taken (`channels.discord.peerBots`). */
 	peerBots?: PeerBotList | undefined;
+	/** The wake hook's seams (`peerBots[].wakeCommand`): the spawn, the clock, the timers and the limits (tests). */
+	peerWake?: PeerWakeOverrides | undefined;
 	/** Peer input cap per thread (top-level `peerHopLimit`). Default `DEFAULT_PEER_HOP_LIMIT`. */
 	peerHopLimit?: { turns: number; windowMinutes: number } | undefined;
 	/** Whether a thread root is a registered [TASK]: its status reaction belongs to the task sweep. */

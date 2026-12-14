@@ -55,6 +55,8 @@ import { isHomeCommand, parseCommand, TAKES_ARG } from "../core/types";
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import type { DiscordAdapterOptions } from "./adapter-options";
+import { refInOtherChannel, refMismatch } from "./message-ref";
+import { type PeerWake, peerWakeFor } from "./peer-wake";
 
 export type { DiscordAdapterOptions } from "./adapter-options";
 
@@ -139,6 +141,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #logChannel: string | undefined;
 	#requireMention: boolean;
 	readonly #peerBots: PeerBotList;
+	readonly #peerWake: PeerWake;
 	#peerHopLimit: { turns: number; windowMinutes: number };
 	readonly #isTaskRoot: ((threadRef: string) => boolean) | undefined;
 	readonly #onInboundFailure: (() => void) | undefined;
@@ -200,6 +203,15 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#startWaitMs = options.startWaitMs ?? START_WAIT_MS;
 		this.#peerParts = new PeerParts(options.peerPartWaitMs ?? PEER_PART_WAIT_MS);
 		this.#peerThread = peerThreadPromoter(this.#port, this.#peerBots, this.#inline, this.#log);
+		this.#peerWake = peerWakeFor(this.#peerBots, {
+			ownerUserId: this.#owner,
+			botUserId: () => this.#botUserId,
+			guildIds: () => this.#guildIds,
+			logChannelId: this.#logChannel,
+			roleTokensOf: (userId) => this.#roleTokensOf(userId),
+			log: this.#log,
+			overrides: options.peerWake,
+		});
 		this.#onFatal = options.onFatal;
 		this.#slash = {
 			transport: this.#transport,
@@ -361,6 +373,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	}
 
 	async stop(): Promise<void> {
+		this.#peerWake.stopAll();
 		for (const typing of this.#typing.values()) this.#haltTyping(typing);
 		this.#typing.clear();
 		await this.#transport.stop();
@@ -547,6 +560,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	// ---- inbound messages ----
 
 	async handleMessage(event: DiscordMessageEvent): Promise<void> {
+		this.#peerWake.observe(event);
 		await guardInbound(this.#log, { channel: event.channel_id, id: event.id }, this.#onInboundFailure, () =>
 			this.#processMessage(event, []),
 		);
@@ -569,20 +583,6 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (parseCommand(content) !== undefined) return drop("edit_command");
 			await this.#processMessage(event, [], false, undefined, editedAt);
 		});
-	}
-
-	/** A reply whose reference points at another channel (a reply or forward of a post elsewhere). */
-	#refInOtherChannel(event: DiscordMessageEvent): boolean {
-		const channel = event.message_reference?.channel_id;
-		return channel !== undefined && channel !== event.channel_id;
-	}
-
-	/** Whether the quoted `referenced_message` is not the message `message_reference` names, or sits in another channel. */
-	#refMismatch(event: DiscordMessageEvent): boolean {
-		const ref = event.referenced_message;
-		if (this.#refInOtherChannel(event)) return true;
-		const id = event.message_reference?.message_id;
-		return ref != null && id !== undefined && ref.id !== id;
 	}
 
 	#drop(event: { id: string; channel_id: string }, reason: string, peer?: string): IngestOutcome {
@@ -699,7 +699,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		if (!dm) {
 			// The bot's managed role (`<@&role>`, what the @ autocomplete often picks) counts as a mention of the bot.
 			const tokens = [`<@${botUserId}>`, `<@!${botUserId}>`, ...this.#roleTokensOf(botUserId)];
-			const repliesToBot = !this.#refMismatch(event) && event.referenced_message?.author?.id === botUserId;
+			const repliesToBot = !refMismatch(event) && event.referenced_message?.author?.id === botUserId;
 			// A pinging reply lists its target under `mentions`: for a reply to this bot only a mention in the text counts.
 			const mentioned =
 				tokens.some((token) => text.includes(token)) ||
@@ -739,9 +739,9 @@ export class DiscordAdapter implements ChannelAdapter {
 		}
 		if (editedAt !== undefined)
 			return this.#recordEdit(event, text, { conversationId, threadId, dm, botUserId }, spot, editedAt);
-		const refMismatch = this.#refMismatch(event);
-		if (refMismatch) this.#log.info("reply_ref_mismatch", { channel: event.channel_id, id: event.id });
-		const replyContext = refMismatch ? undefined : this.#replyContext(event.referenced_message, botUserId);
+		const mismatched = refMismatch(event);
+		if (mismatched) this.#log.info("reply_ref_mismatch", { channel: event.channel_id, id: event.id });
+		const replyContext = mismatched ? undefined : this.#replyContext(event.referenced_message, botUserId);
 		// A forward's text is the snapshots', fenced like any shared message; their files are not fetched.
 		const snapshots = event.message_snapshots ?? [];
 		const forwarded = snapshots
@@ -975,7 +975,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		injected: boolean,
 	): Promise<IngestOutcome | undefined> {
 		if (this.#core.onCardReply === undefined || text === "") return undefined;
-		const cards = [this.#refInOtherChannel(event) ? undefined : event.message_reference?.message_id, threadId].filter(
+		const cards = [refInOtherChannel(event) ? undefined : event.message_reference?.message_id, threadId].filter(
 			(id): id is string => id !== undefined && id !== event.id,
 		);
 		for (const card of cards) {
