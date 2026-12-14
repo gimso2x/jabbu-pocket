@@ -1,6 +1,7 @@
 import type { ActionButton } from "../channel/port";
 import type { LaneMeta } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
+import { QA_STALE, REVIEW_STALE } from "./land";
 
 export const LANE_STOP_ACTION_PREFIX = "jabbu:lane:stop:";
 const LANE_NAME = /^[a-z0-9가-힣-]{1,64}$/;
@@ -87,6 +88,35 @@ export function moveCardPointer(
 		...(retiredCardTs === undefined ? {} : { guard: { ...(lane.meta.guard ?? { runSeq: 1 }), retiredCardTs } }),
 		land: { ...current, cardTs },
 	});
+}
+
+/**
+ * An auto-merge withdrawn only because its review/QA receipts went stale (a restart onto new code or a changed
+ * overlay between the review and a landing deferred behind the lane's running turn) goes back to waiting for its
+ * announcement: the card pointer joins the retire list (the next card supersedes it) and nothing stays requested, so
+ * the tick's announce reviews the same commit again on this runtime instead of leaving a card nobody is watching.
+ * `true` when it rewound; any other blocker leaves the lane with the owner's card.
+ */
+export function rewindStaleLanding(
+	store: {
+		patchLane(name: string, event: { event: string; detail?: string } | undefined, patch: Partial<LaneMeta>): LaneRow;
+	},
+	lane: LaneRow,
+	blockers: readonly string[],
+): boolean {
+	const land = lane.meta.land;
+	if (land?.state !== "pending" || blockers.length === 0) return false;
+	if (!blockers.every((reason) => reason.startsWith(REVIEW_STALE) || reason.startsWith(QA_STALE))) return false;
+	const retiredCardTs = nextRetiredCardTs(lane.meta);
+	store.patchLane(
+		lane.name,
+		{ event: "auto_land_rereview", detail: blockers.join(" | ") },
+		{
+			...(retiredCardTs === undefined ? {} : { guard: { ...(lane.meta.guard ?? { runSeq: 1 }), retiredCardTs } }),
+			land: { ...land, cardTs: undefined, requestedBy: undefined },
+		},
+	);
+	return true;
 }
 
 /** Shared transition reset fields when a lane reopens (`!reopen`) or returns for `not-ff` rework. */

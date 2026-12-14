@@ -116,7 +116,7 @@ import { ownerOriginBlock } from "./owner-origin";
 import { type LaneProgressOptions, tickOwnerSilence } from "./owner-silence";
 import { defaultPrTools, resolveExternalPr } from "./pr";
 import { PR_LAND_POLL_MS } from "./pr-land-steps";
-import { resetRunMeta } from "./proof-card-guard";
+import { resetRunMeta, rewindStaleLanding } from "./proof-card-guard";
 import { cleanQaWorktrees, createGateSlot, type GateSlot } from "./qa";
 import { supersedeLaneReservations } from "./reservation-supersede";
 import { primeGateChanges } from "./runtime";
@@ -1263,6 +1263,7 @@ export class LaneManager {
 					{ event: "auto_land_withdrawn", detail: blockers.join(" | ") },
 				);
 				log.info("lane_autoland_skipped", { lane: name, reasons: blockers.join(" | ") });
+				if (rewindStaleLanding(store, row, blockers)) return `자동 머지 보류, 다시 검토: ${blockers.join(" · ")}`;
 				if (land.cardTs !== undefined) {
 					await editCard(this.#deps, row, land.cardTs, {
 						kind: "ask",
