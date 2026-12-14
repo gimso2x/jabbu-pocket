@@ -45,7 +45,6 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 	#log(entry: Record<string, unknown>): void {
 		appendFileSync(this.path, `${JSON.stringify(entry)}\n`);
 	}
-
 	#nextId(): string {
 		this.#seq += 1n;
 		return String(FAKE_ID_BASE + this.#seq);
@@ -59,6 +58,9 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 
 	async editMessage(args: EditMessageArgs): Promise<void> {
 		this.#log({ method: "editMessage", ...args });
+	}
+	async pinMessage(args: MessageTarget): Promise<void> {
+		this.#log({ method: "pinMessage", ...args });
 	}
 	async deleteMessage(args: MessageTarget): Promise<void> {
 		this.#log({ method: "deleteMessage", ...args });
@@ -85,7 +87,6 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 	async getChannel(channelId: string): Promise<DiscordChannelInfo> {
 		return { id: channelId, type: 1 }; // No guild state in file runs: every channel reads as a DM channel.
 	}
-
 	async createForumPost(args: CreateForumPostArgs): Promise<DiscordChannelInfo> {
 		const id = this.#nextId();
 		this.#log({ method: "createForumPost", ...args, id });
@@ -112,7 +113,6 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 	async followupInteraction(args: FollowupInteractionArgs): Promise<void> {
 		this.#log({ method: "followupInteraction", ...args });
 	}
-
 	async triggerTyping(channelId: string): Promise<void> {
 		this.#log({ method: "triggerTyping", channelId });
 	}

@@ -139,9 +139,7 @@ export interface AllowedMentions {
 }
 
 /** A reply target; the message is posted even when the referenced one is gone. */
-export interface MessageReference {
-	messageId: string;
-}
+export type MessageReference = { messageId: string };
 
 export interface CreateMessageArgs {
 	channelId: string;
@@ -237,6 +235,8 @@ export interface DiscordTransport {
 	createMessage(args: CreateMessageArgs): Promise<{ id: string }>;
 	editMessage(args: EditMessageArgs): Promise<void>;
 	deleteMessage(args: MessageTarget): Promise<void>;
+	/** `PUT /channels/{id}/pins/{message_id}`: the bot's role needs to pin (a refusal is definitive). */
+	pinMessage(args: MessageTarget): Promise<void>;
 	addReaction(args: ReactionArgs): Promise<void>;
 	removeReaction(args: ReactionArgs): Promise<void>;
 	/** Thread from a message; Discord gives the thread the message's id. */

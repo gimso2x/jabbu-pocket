@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { type ApplicationInfo, parseApplicationInfo } from "./app-check";
 import type { CreateForumPostArgs } from "./forum-tags";
-import { readCappedResponseText } from "./response-body";
+import { parseJsonOrUndefined, readCappedResponseText } from "./response-body";
 import { GLOBAL_EXEMPT, routeKey } from "./rest-route";
 import {
 	type AllowedMentions,
@@ -124,12 +124,7 @@ export class DiscordRest {
 		}
 
 		const text = await readCappedResponseText(res);
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(text);
-		} catch {
-			parsed = undefined;
-		}
+		const parsed = parseJsonOrUndefined(text);
 		const fields = (typeof parsed === "object" && parsed !== null ? parsed : {}) as Record<string, unknown>;
 
 		if (res.status === 429) {
@@ -225,6 +220,10 @@ export class DiscordRest {
 
 	async deleteMessage(args: MessageTarget): Promise<void> {
 		await this.#request("DELETE", `/channels/${args.channelId}/messages/${args.messageId}`);
+	}
+
+	async pinMessage(args: MessageTarget): Promise<void> {
+		await this.#request("PUT", `/channels/${args.channelId}/pins/${args.messageId}`);
 	}
 
 	async addReaction(args: ReactionArgs): Promise<void> {
