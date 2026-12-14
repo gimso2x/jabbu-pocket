@@ -34,6 +34,7 @@ function redacting(port: ChannelPort): ChannelPort {
 		post: (target, msg) => port.post(target, redactMessage(msg)),
 		edit: (ref, msg) => port.edit(ref, redactMessage(msg)),
 		react: (ref, name, on) => port.react(ref, name, on),
+		...(port.pin === undefined ? {} : { pin: port.pin.bind(port) }),
 		uploadFile: (target, file) =>
 			port.uploadFile(target, {
 				path: file.path,

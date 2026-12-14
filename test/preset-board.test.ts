@@ -76,6 +76,10 @@ const posted = (): string[] =>
 	transport.calls.flatMap((call) => (call.method === "createMessage" ? [call.content ?? ""] : []));
 const edited = (): string[] =>
 	transport.calls.flatMap((call) => (call.method === "editMessage" ? [call.content ?? ""] : []));
+const pinned = (): Array<{ channelId: string; messageId: string }> =>
+	transport.calls.flatMap((call) =>
+		call.method === "pinMessage" ? [{ channelId: call.channelId, messageId: call.messageId }] : [],
+	);
 
 describe("boardChannelOf", () => {
 	test("a thread's card is its parent channel's; a monitor owns none", () => {
@@ -126,9 +130,10 @@ describe("refreshPresetBoard", () => {
 		await refreshPresetBoard(ctxOf(PRESETS), CHANNEL);
 		expect(posted()).toHaveLength(1);
 		expect(posted()[0] ?? "").toContain("현재 프리셋: claude (Opus + WSL)");
-		expect(posted()[0]).toContain(PRESET_BOARD_PIN_LINE);
+		expect(posted()[0] ?? "").not.toContain(PRESET_BOARD_PIN_LINE);
 		const cursor = store.getCursor(presetBoardCursorKey("300000000000000001"));
 		expect(cursor).toBeDefined();
+		expect(pinned()).toEqual([{ channelId: "300000000000000001", messageId: cursor ?? "" }]);
 
 		store.setCursor(presetCursorKey(CHANNEL), "deep");
 		await refreshPresetBoard(ctxOf(PRESETS), THREAD);
@@ -136,6 +141,7 @@ describe("refreshPresetBoard", () => {
 		expect(edited()).toHaveLength(1);
 		expect(edited()[0] ?? "").toContain("현재 프리셋: deep — deepseek/deepseek-v4 · thinking low");
 		expect(edited()[0] ?? "").not.toContain("📌");
+		expect(pinned()).toHaveLength(1); // an edit never pins again
 		expect(store.getCursor(presetBoardCursorKey("300000000000000001"))).toBe(cursor);
 	});
 
@@ -147,7 +153,37 @@ describe("refreshPresetBoard", () => {
 		expect(posted()).toHaveLength(2);
 		const second = store.getCursor(presetBoardCursorKey("300000000000000001"));
 		expect(second).not.toBe(first);
-		expect(posted()[1] ?? "").toContain(PRESET_BOARD_PIN_LINE);
+		expect(posted()[1] ?? "").not.toContain(PRESET_BOARD_PIN_LINE);
+		expect(pinned()).toHaveLength(2);
+	});
+
+	test("a pin Discord refuses warns and falls back to the manual-pin line", async () => {
+		transport.failNext.pinMessage = [new DiscordCallError("definitive", "missing permissions", 403, 50013)];
+		await refreshPresetBoard(ctxOf(PRESETS), CHANNEL);
+		expect(posted()).toHaveLength(1);
+		expect(posted()[0] ?? "").not.toContain(PRESET_BOARD_PIN_LINE);
+		expect(pinned()).toHaveLength(1);
+		expect(edited()[0] ?? "").toContain(PRESET_BOARD_PIN_LINE);
+		expect(lines.some((line) => line.includes("preset_board_pin_failed"))).toBe(true);
+		expect(store.getCursor(presetBoardCursorKey("300000000000000001"))).toBeDefined();
+	});
+
+	test("a port that cannot pin posts the manual-pin line itself", async () => {
+		const inner = new DiscordChannel(transport, { ownerUserId: OWNER });
+		// A platform without `pin`: the card has to ask for the manual pin instead.
+		channels = registryOf({
+			platform: inner.platform,
+			post: (target, msg) => inner.post(target, msg),
+			edit: (ref, msg) => inner.edit(ref, msg),
+			react: (ref, name, on) => inner.react(ref, name, on),
+			uploadFile: (target, file) => inner.uploadFile(target, file),
+			permalink: (ref) => inner.permalink(ref),
+			mentionUser: (userId) => inner.mentionUser(userId),
+		});
+		await refreshPresetBoard(ctxOf(PRESETS), CHANNEL);
+		expect(posted()).toHaveLength(1);
+		expect(posted()[0] ?? "").toContain(PRESET_BOARD_PIN_LINE);
+		expect(pinned()).toHaveLength(0);
 	});
 
 	test("a transient edit failure keeps the card and its id, and only warns", async () => {
