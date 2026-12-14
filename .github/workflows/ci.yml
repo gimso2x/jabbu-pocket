@@ -89,9 +89,8 @@ jobs:
           bun run check >"$log_dir/check.log" 2>&1 & p_check=$!
           bun run knip >"$log_dir/knip.log" 2>&1 & p_knip=$!
           bun scripts/check-repo-hygiene.ts >"$log_dir/hygiene.log" 2>&1 & p_hygiene=$!
-          bun scripts/tla-check.ts --strict >"$log_dir/tla.log" 2>&1 & p_tla=$!
           rc=0
-          for pair in "check:$p_check" "knip:$p_knip" "hygiene:$p_hygiene" "tla:$p_tla"; do
+          for pair in "check:$p_check" "knip:$p_knip" "hygiene:$p_hygiene"; do
             name="${pair%%:*}"
             pid="${pair##*:}"
             if wait "$pid"; then
@@ -104,6 +103,15 @@ jobs:
               rc=1
             fi
           done
+          if bun scripts/tla-check.ts --strict >"$log_dir/tla.log" 2>&1; then
+            echo "::group::static/tla (pass)"
+            cat "$log_dir/tla.log"
+            echo "::endgroup::"
+          else
+            echo "::error::static/tla failed"
+            cat "$log_dir/tla.log"
+            rc=1
+          fi
           exit "$rc"
       - if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.ref == 'refs/heads/main' && steps.tla-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
