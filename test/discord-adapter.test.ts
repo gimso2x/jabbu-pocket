@@ -1529,7 +1529,7 @@ describe("discord-adapter", () => {
 
 	// T-20261112-36 AC-4: a forwarded message comes with an empty `content`; its text is in `message_snapshots`.
 	describe("forwarded messages", () => {
-		const forward = (snapshot: { content?: string; attachments?: DiscordMessageEvent["attachments"] }) =>
+		const forward = (snapshot: NonNullable<NonNullable<DiscordMessageEvent["message_snapshots"]>[number]["message"]>) =>
 			message("", {
 				channel_id: DM,
 				guild_id: undefined,
@@ -1580,6 +1580,57 @@ describe("discord-adapter", () => {
 				{ method: "startThread", channelId: CH, messageId: root.id, name: "[working] 배포 로그 확인", id: root.id },
 			]);
 			expect(inbound.map((m) => m.originKey)).toEqual([`discord/ch/${CH}/t/${root.id}`]);
+		});
+
+		test("an embed-only forward (webhook/alert card) is accepted and names its server thread from the embed title", async () => {
+			await adapter({ mentionFreeChannels: [CH] });
+			const root = message("", {
+				message_reference: { message_id: "700000000000009999", channel_id: "999999999999999999" },
+				message_snapshots: [
+					{
+						message: {
+							content: "",
+							embeds: [
+								{
+									title: "❌ host-a 5/6 정상 — 데몬: deactivating",
+									description: "서비스 상태 이상",
+									fields: [{ name: "호스트", value: "host-a" }],
+									footer: { text: "health-check" },
+								},
+							],
+						},
+					},
+				],
+			});
+			await transport.emitMessage(root);
+			expect(inbound).toHaveLength(1);
+			const text = inbound[0]?.text ?? "";
+			expect(text).toContain("❌ host-a 5/6 정상 — 데몬: deactivating");
+			expect(text).toContain("서비스 상태 이상");
+			expect(text).toContain("호스트: host-a");
+			expect(text).toContain("health-check");
+			expect(logged("inbound_dropped")).toBe(false);
+			expect(calls("startThread")).toEqual([
+				{
+					method: "startThread",
+					channelId: CH,
+					messageId: root.id,
+					name: "[working] ❌ host-a 5/6 정상 — 데몬: deactivating",
+					id: root.id,
+				},
+			]);
+		});
+
+		test("a forward with content and embeds keeps both, and a blank embed still drops as empty", async () => {
+			await adapter();
+			await transport.emitMessage(forward({ content: "참고", embeds: [{ title: "알림", description: "상세" }] }));
+			await transport.emitMessage(forward({ content: "", embeds: [{ title: "   ", description: "" }] }));
+			expect(inbound).toHaveLength(1);
+			expect(inbound[0]?.text).toContain("참고");
+			expect(inbound[0]?.text).toContain("알림\n상세");
+			expect(
+				logs.filter((line) => line.includes("event=inbound_dropped") && line.includes("reason=empty")),
+			).toHaveLength(1);
 		});
 	});
 
