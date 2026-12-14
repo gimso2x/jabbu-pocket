@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { normalizePeerInbound } from "../src/core/normalize";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { listSavedSessions, pickSession } from "../src/core/sessions";
-import { type InboundRecord, parseCommand, promptTextOf } from "../src/core/types";
+import { COMMAND_TEXT, type InboundRecord, parseCommand, promptTextOf } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
@@ -120,6 +120,8 @@ describe("command parsing", () => {
 		expect(parseCommand("!queue now")).toEqual({ kind: "queue", arg: "now" });
 		expect(parseCommand("!queue close 1")).toEqual({ kind: "queue", arg: "close 1" });
 		expect(parseCommand("/queue-jabbu retry 2")).toEqual({ kind: "queue", arg: "retry 2" });
+		for (const t of ["!help", "/help-jabbu", "  !help  "]) expect(parseCommand(t)).toEqual({ kind: "help", arg: "" });
+		for (const t of ["!help foo", "/help-jabbu foo"]) expect(parseCommand(t)).toBeUndefined();
 		expect(parseCommand("/new-jabbu please")).toBeUndefined();
 		expect(parseCommand("/model 이거 어때")).toBeUndefined();
 		expect(parseCommand("모델 바꿔 !model")).toBeUndefined();
@@ -197,12 +199,16 @@ describe("① model and thinking", () => {
 		expect(store.getOrigin(ORIGIN)?.thinking).toBe("high");
 	});
 
-	test("switching is refused while a turn runs", async () => {
+	test("read-only commands answer while a turn runs; model and thinking are refused", async () => {
 		driverOptions = { holdTurns: true };
 		await router.route(msg("long job"));
 		expect(await send("/model-jabbu fake/beta")).toContain("작업 중에는");
 		expect(await send("/thinking-jabbu low")).toContain("작업 중에는");
 		expect(lastDriver().calls.filter((c) => c.startsWith("set"))).toEqual([]);
+		const h = await send("!help");
+		expect(h.length <= 2000).toBe(true);
+		for (const k of Object.keys(COMMAND_TEXT)) expect(h.includes(`/${k}`) || h.includes(`!${k}`)).toBe(true);
+		expect([h.includes("!usage"), h.includes("!prwatch off <레인>"), h.includes("작업:")]).toEqual([true, true, true]);
 	});
 });
 

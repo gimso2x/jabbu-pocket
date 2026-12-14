@@ -1,4 +1,4 @@
-// Discord's guild slash commands: the eight the bot keeps (`/preset`, `/status` …) are registered per server and
+// Discord's guild slash commands: the ten the bot keeps (`/help`, `/preset`, `/status` …) are registered per server and
 // turned into the typed `!name <arg>` form, so the mailbox sees one kind of input however it was sent. Every other
 // command stays typed-only (`docs/discord.md`).
 import { DENIED_TEXT, errorText } from "../channel/text";
@@ -53,14 +53,28 @@ export interface SlashCommand {
  * `!handoff` …): they are rare enough that a server-wide menu entry would be noise.
  */
 export const ESSENTIAL_SLASH_COMMANDS: readonly SlashCommand[] = [
+	{ name: "help", description: "사용 가능한 명령어 목록을 보여줍니다" },
 	{
 		name: "preset",
 		description: "대화 프리셋을 고르거나 지금 프리셋을 보여줍니다",
 		arg: "프리셋 이름 (생략하면 목록)",
 	},
-	{ name: "repair", description: "멈춘 레인·작업을 점검해 고칩니다", arg: "고칠 대상 (생략하면 전체 점검)" },
+	{
+		name: "council",
+		description: "여러 모델이 질문을 협의해 종합 답을 냅니다",
+		arg: "협의할 질문 (생략하면 사용법)",
+	},
+	{
+		name: "repair",
+		description: "현재 상태를 격리 세션에서 읽기 전용으로 진단합니다",
+		arg: "진단 초점 (생략하면 전체 점검)",
+	},
 	{ name: "model", description: "이 대화의 모델을 고르거나 지금 모델을 보여줍니다", arg: "모델 이름 (생략하면 목록)" },
-	{ name: "queue", description: "대기 중인 작업을 보여줍니다", arg: "대기열 이름 (생략하면 전부)" },
+	{
+		name: "queue",
+		description: "진행 중인 작업과 대기열을 보거나 항목을 관리합니다",
+		arg: "drop|close|retry <번호> (생략하면 목록)",
+	},
 	{ name: "status", description: "지금 상태를 보여줍니다" },
 	{ name: "stop", description: "진행 중인 턴을 멈춥니다" },
 	{ name: "new", description: "새 세션을 시작합니다" },

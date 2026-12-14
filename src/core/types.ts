@@ -32,9 +32,10 @@ export type CommandKind =
 	| "repair"
 	| "preset"
 	| "stop"
-	| "restart";
+	| "restart"
+	| "help";
 
-/** Canonical `/<kind>-jabbu` text form of each command kind. Discord registers eight of them as guild slash commands that arrive as `!<kind>` text (`src/discord/slash-commands.ts`); the rest are typed as plain text, and `parseCommand` still recognizes `/<kind>-jabbu` for internal/compat callers and tests. */
+/** Canonical `/<kind>-jabbu` text form of each command kind. Discord registers ten of them as guild slash commands that arrive as `!<kind>` text (`src/discord/slash-commands.ts`); the rest are typed as plain text, and `parseCommand` still recognizes `/<kind>-jabbu` for internal/compat callers and tests. */
 export const COMMAND_TEXT: Record<CommandKind, string> = {
 	new: "/new-jabbu",
 	status: "/status-jabbu",
@@ -54,6 +55,7 @@ export const COMMAND_TEXT: Record<CommandKind, string> = {
 	preset: "/preset-jabbu",
 	stop: "/stop-jabbu",
 	restart: "/restart-jabbu",
+	help: "/help-jabbu",
 };
 
 /** First half of a peer failure notice (`failedNotice`): a peer turn opened by it never mentions back, and it is no recorded `peer_calls` call. */
@@ -139,10 +141,8 @@ export interface MailboxClock {
 /** Idle omp children are stopped after this long without a turn or inbound message (session kept; 0 disables). */
 export const IDLE_STOP_MS = 30 * 60 * 1000;
 
-/**
- * A monitor origin's child is stopped this soon after its work (its next run is usually hours away; a finished
- * self-retro child held 2.6 GiB for 30 minutes). Runs arriving in a burst within it still reuse the child.
- */
+/** A monitor origin's child is stopped this soon after its work (its next run is usually hours away; a
+ * finished self-retro child held 2.6 GiB for 30 minutes). Runs arriving in a burst within it still reuse the child. */
 export const MONITOR_IDLE_STOP_MS = 2 * 60 * 1000;
 
 /** A running turn that emits no omp event for this long is reported as stalled (log `stall_alert` + status text). */

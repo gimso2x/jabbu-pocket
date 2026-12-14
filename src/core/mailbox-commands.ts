@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { InboundRow } from "../store/db-rows";
+import { helpCommandText } from "./command-help";
 import { compactCommand } from "./mailbox-compaction-barrier";
 import { handoffCommand } from "./mailbox-handoff";
 import { pickOption } from "./mailbox-helpers";
@@ -23,6 +24,8 @@ export async function commandReply(
 ): Promise<string> {
 	const busyText = `⏳ 작업 중에는 쓸 수 없습니다. 끝난 뒤 다시 보내거나 \`${COMMAND_TEXT.queue}\`로 확인하세요.`;
 	switch (kind) {
+		case "help":
+			return helpCommandText();
 		case "status":
 			return await host.deps.statusProvider(host.deps.originKey);
 		case "usage":

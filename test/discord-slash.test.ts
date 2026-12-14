@@ -1,6 +1,5 @@
-// Discord's eight guild slash commands: registered on Ready (a failure only warns), then handled through the same
-// owner/server gates and the typed `!name` pipeline a message takes — an empty ephemeral ACK, the thread's origin
-// when the command was run in a thread, and never a blind run after a refused ACK.
+// Discord's ten guild slash commands: registered on Ready (a failure only warns), then handled through the same
+// owner/server gates and typed `!name` pipeline as a message; an empty ACK, the thread's origin, no blind run.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { DiscordCallError } from "../src/channel/discord-errors";
 import { snowflakeAt } from "../src/channel/discord-ids";
@@ -23,7 +22,7 @@ const OTHER_GUILD = "300000000000000002";
 const CH = "111111111111111111";
 const THREAD = "222222222222222222";
 const NOW = 1_800_000_000_000;
-const NAMES = ["preset", "repair", "model", "queue", "status", "stop", "new", "restart"];
+const NAMES = ["help", "preset", "council", "repair", "model", "queue", "status", "stop", "new", "restart"];
 
 type Inbound = Parameters<CoreSink["onInbound"]>[0];
 
@@ -112,19 +111,22 @@ beforeEach(() => {
 });
 
 describe("guild slash command registration", () => {
-	test("Ready puts the eight commands on every configured server", async () => {
+	test("Ready puts the ten commands on every configured server", async () => {
 		await boot([GUILD, OTHER_GUILD]);
 		const calls = registrations();
 		expect(calls.map((call) => call.guildId)).toEqual([GUILD, OTHER_GUILD]);
 		expect(calls[0]?.applicationId).toBe(APP);
 		const commands = (calls[0]?.commands ?? []) as CommandEntry[];
-		expect(commands).toHaveLength(8);
+		expect(commands).toHaveLength(10);
 		expect(commands.map((command) => command.name)).toEqual(NAMES);
-		// Only the four argument-taking commands carry the optional `arg` option.
+		// Only the five argument-taking commands carry the optional `arg` option.
 		const withArg = commands.filter((command) => command.options !== undefined);
-		expect(withArg.map((command) => command.name)).toEqual(["preset", "repair", "model", "queue"]);
+		expect(withArg.map((command) => command.name)).toEqual(["preset", "council", "repair", "model", "queue"]);
 		expect(commands.find((c) => c.name === "preset")?.options?.[0]?.choices).toBeUndefined();
 		expect(ESSENTIAL_SLASH_COMMANDS.map((command) => command.name)).toEqual(NAMES);
+		expect(ESSENTIAL_SLASH_COMMANDS[5]?.arg).toBe("drop|close|retry <번호> (생략하면 목록)");
+		expect(ESSENTIAL_SLASH_COMMANDS[3]?.description).toBe("현재 상태를 격리 세션에서 읽기 전용으로 진단합니다");
+		expect(ESSENTIAL_SLASH_COMMANDS[3]?.arg).toBe("진단 초점 (생략하면 전체 점검)");
 	});
 
 	test("configured presets register as /preset choices with a reset option", async () => {
@@ -176,12 +178,15 @@ describe("slash command handling", () => {
 		expect(inbounds[0]?.threadRef).toBe(`${CH}:${THREAD}`);
 	});
 
-	test("an argless /repair and /status arrive as their typed forms", async () => {
+	test("argless /repair, /status, /council and /help arrive as their typed forms", async () => {
 		await boot([GUILD]);
 		await transport.emitInteraction(slash("repair"));
 		await transport.emitInteraction(slash("status"));
-		expect(inbounds.map((inbound) => inbound.text)).toEqual(["!repair", "!status"]);
-		expect(acks()).toHaveLength(2);
+		await transport.emitInteraction(slash("council"));
+		await transport.emitInteraction(slash("council", { arg: "질문" }));
+		await transport.emitInteraction(slash("help", { arg: "무시" }));
+		expect(inbounds.map((i) => i.text)).toEqual(["!repair", "!status", "!council", "!council 질문", "!help"]);
+		expect(acks()).toHaveLength(5);
 	});
 
 	test("a stranger gets an ephemeral denial and no command runs", async () => {
