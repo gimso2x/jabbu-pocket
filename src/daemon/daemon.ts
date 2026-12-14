@@ -70,6 +70,7 @@ import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
+import { refreshPresetBoard } from "./daemon-preset-board";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { watchRepeatedFailures } from "./daemon-repeated-failures";
 import { DaemonSkillReview } from "./daemon-review";
@@ -467,6 +468,7 @@ export class Daemon {
 			// Same test as the driver factory (run.ts): only an omp child gets the host tools.
 			hostTools: () => this.#options.config.agent !== "agy",
 			presets: () => this.#options.config.presets,
+			onPresetApplied: (originKey) => void refreshPresetBoard(this.#ctx, originKey),
 			// Only where the board tools are (`#hostToolSet`): an omp child of a lane or a peer-bot-free Discord conversation.
 			boardNotice: (originKey) =>
 				this.#options.config.agent === "agy" || this.peerTouched(originKey)
@@ -683,8 +685,7 @@ export class Daemon {
 			});
 		}, this.#options.sweepMs ?? DEFAULT_SWEEP_MS);
 		this.#nudgePump();
-		// Proof of life from the very first moment: a fresh stamp means the sweep_stalled gate starts closed.
-		this.#beat();
+		this.#beat(); // Proof of life from the very first moment: a fresh stamp means the sweep_stalled gate starts closed.
 		this.#phase = "ready";
 		log.info("daemon_ready", {
 			socket: this.socketPath,
@@ -1112,8 +1113,7 @@ export class Daemon {
 			this.#council?.stop();
 			this.#repair?.stop();
 			this.#router?.stopDispatching();
-			// Stop monitors before any await so an in-flight sweep cannot start a new cron command.
-			this.#monitors?.stop();
+			this.#monitors?.stop(); // before any await: an in-flight sweep must not start a new cron command
 			this.#stopPromise = this.#shutdown();
 		}
 		return this.#stopPromise;
