@@ -1,17 +1,19 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
+import { openBotStore } from "../src/core/origin";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { GateSweep } from "../src/daemon/daemon-sweeps";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { checkDiscordGateway, checkSweepHeartbeat } from "../src/daemon/doctor-checks";
+import { WATCHDOG_STALL_MS, watchdogStallMs } from "../src/daemon/watchdog";
 import { readPeerHealth } from "../src/dashboard/peer-health";
 import type { PeerInstall } from "../src/dashboard/peers";
 import { currentBootId } from "../src/lock";
-import { createLogger } from "../src/log";
+import { createLogger, type Logger } from "../src/log";
 import { STAMP_FILE } from "../src/ops/backup";
 import { BACKUP_FUTURE_TOLERANCE_MS, collectGates, SWEEP_STALLED_MS } from "../src/ops/gates";
 import { readSweepHeartbeat, SWEEP_HEARTBEAT_FILE, SweepHeartbeatWriter } from "../src/ops/heartbeat";
@@ -22,9 +24,14 @@ import {
 	judgeSweepHeartbeat,
 	MAX_OBSERVED_HOMES,
 } from "../src/ops/heartbeat-clock";
+import { evaluateSlo, SLO_GAP_MS, SLO_TICK_MS, type SloRow } from "../src/ops/slo";
+import { SloRecorder, tryCreateSloRecorder } from "../src/ops/slo-recorder";
+import { insertSloRow, openSloDb, readSlo } from "../src/ops/slo-store";
 import { ROOMY_STATFS } from "../src/ops/test-host-hooks";
 import { redact } from "../src/redact";
 import { openStore, Store } from "../src/store/db";
+import { makeHome, type TestHome } from "./helpers/bot-home";
+import { killSpawned, spawnDaemon } from "./helpers/daemon-process";
 
 function healthyHostHooks() {
 	return {
@@ -533,5 +540,466 @@ describe("JumpGuardedClock: jump-guarded effective now (r50 F2/F3)", () => {
 		wall += 4_000;
 		mono += 4_000;
 		expect(guard.guard(wall, clock).effective).toBe(WALL + 4_000);
+	});
+});
+
+const WATCHDOG = join(import.meta.dir, "..", "src", "daemon", "watchdog.ts");
+const STALL_MS = 1_000;
+
+/**
+ * A child bun process using the watchdog: `block` stalls its main thread for good, `idle` keeps an idle event loop
+ * for three stall windows, `stopped` stops the watchdog and then stalls for three windows. The surviving modes print
+ * `survived` and exit 0 on their own. Real time on purpose: the watchdog thread reads the wall clock of another
+ * thread, which fake timers cannot drive; the test only awaits the child's exit.
+ */
+const CHILD = `
+import { startWatchdog } from ${JSON.stringify(WATCHDOG)};
+const [mode, logPath] = process.argv.slice(2);
+const stallMs = ${STALL_MS};
+const watchdog = startWatchdog({ stallMs, beatMs: 100, logPath });
+console.log("ready");
+if (mode === "block") {
+	for (;;) {}
+}
+if (mode === "idle") {
+	setTimeout(() => {
+		console.log("survived");
+		process.exit(0);
+	}, 3 * stallMs);
+}
+if (mode === "stopped") {
+	watchdog.stop();
+	const until = Date.now() + 3 * stallMs;
+	while (Date.now() < until) {}
+	console.log("survived");
+	process.exit(0);
+}
+`;
+
+type Mode = "block" | "idle" | "stopped";
+const dirs: string[] = [];
+const children = new Set<Bun.Subprocess>();
+
+/**
+ * Runs one child to its end in a directory of its own (its script and `jabbu.log`: the `block` child's kill line
+ * must not reach another child's log). Bounded: a child still running after `limitMs` is killed and reported.
+ */
+interface ChildResult {
+	code: number;
+	signal: number | NodeJS.Signals | null;
+	stdout: string;
+	stderr: string;
+	log: string;
+	elapsedMs: number;
+}
+
+async function runChild(mode: Mode, limitMs = 15_000, fifoLog = false): Promise<ChildResult> {
+	const dir = mkdtempSync(join(tmpdir(), `jabbu-watchdog-${mode}-`));
+	dirs.push(dir);
+	writeFileSync(join(dir, "child.ts"), CHILD);
+	const logPath = join(dir, "jabbu.log");
+	// A FIFO nobody reads: opening it for the kill record blocks for good.
+	if (fifoLog) expect(Bun.spawnSync(["mkfifo", logPath]).exitCode).toBe(0);
+	const child = Bun.spawn(["bun", join(dir, "child.ts"), mode, logPath], {
+		stdout: "pipe",
+		stderr: "pipe",
+		stdin: "ignore",
+	});
+	children.add(child);
+	const startedAt = Date.now();
+	const limit = setTimeout(() => child.kill("SIGTERM"), limitMs);
+	const [stdout, stderr, code] = await Promise.all([
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+		child.exited,
+	]);
+	clearTimeout(limit);
+	children.delete(child);
+	let log = "";
+	try {
+		if (!fifoLog) log = readFileSync(logPath, "utf8");
+	} catch {
+		// no kill line written
+	}
+	return { code, signal: child.signalCode, stdout, stderr, log, elapsedMs: Date.now() - startedAt };
+}
+
+describe("startWatchdog (child bun process)", () => {
+	// The three children run at the same time: the file waits for the longest one instead of their sum.
+	let results: Record<Mode, ChildResult>;
+	beforeAll(async () => {
+		const [block, idle, stopped] = await Promise.all([runChild("block"), runChild("idle"), runChild("stopped")]);
+		results = { block, idle, stopped };
+	}, 20_000);
+	afterAll(() => {
+		for (const child of children) child.kill("SIGKILL");
+		children.clear();
+		for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("a main thread stuck in a loop is SIGKILLed a few seconds after the stall limit, with watchdog_kill on stderr and in the log", () => {
+		const result = results.block;
+		expect(result.stdout).toBe("ready\n");
+		expect(result.signal).toBe("SIGKILL");
+		expect(result.elapsedMs).toBeGreaterThanOrEqual(STALL_MS);
+		expect(result.elapsedMs).toBeLessThan(STALL_MS + 8_000);
+		const line = JSON.parse(result.stderr.trim().split("\n").at(-1) ?? "{}");
+		expect(line).toMatchObject({ level: "error", event: "watchdog_kill" });
+		expect(line.stalled_ms).toBeGreaterThanOrEqual(STALL_MS);
+		expect(typeof line.host).toBe("object");
+		if (process.platform === "linux") expect(line.host.mem_available_kb).toBeGreaterThan(0);
+		expect(result.log).toContain('"event":"watchdog_kill"');
+	});
+
+	test("a kill record that blocks (log path is a FIFO without reader) still ends in SIGKILL", async () => {
+		const result = await runChild("block", 15_000, true);
+		expect(result.signal).toBe("SIGKILL");
+		expect(result.elapsedMs).toBeLessThan(STALL_MS + 8_000);
+		expect(result.stderr).toContain('"event":"watchdog_kill"');
+	}, 20_000);
+
+	test("an idle but responsive main thread outlives three stall windows", () => {
+		const result = results.idle;
+		expect(result).toMatchObject({ code: 0, signal: null, stdout: "ready\nsurvived\n", log: "" });
+		expect(result.stderr).not.toContain("watchdog_kill");
+	});
+
+	test("after stop() a stalled main thread is left alone", () => {
+		expect(results.stopped).toMatchObject({ code: 0, signal: null, stdout: "ready\nsurvived\n", log: "" });
+	});
+
+	test("the stall limit is 120 s unless the test hooks set it", () => {
+		expect(watchdogStallMs({})).toBe(WATCHDOG_STALL_MS);
+		expect(WATCHDOG_STALL_MS).toBe(120_000);
+		expect(watchdogStallMs({ JABBU_WATCHDOG_STALL_MS: "1000" })).toBe(WATCHDOG_STALL_MS);
+		expect(watchdogStallMs({ JABBU_TEST_HOOKS: "1", JABBU_WATCHDOG_STALL_MS: "1000" })).toBe(1_000);
+	});
+});
+
+describe("runDaemon exit record (real daemon process)", () => {
+	let home: TestHome;
+	beforeEach(() => {
+		home = makeHome("jabbu-exit-");
+	});
+	afterEach(() => {
+		killSpawned();
+		home.remove();
+	});
+	const logFile = () => readFileSync(join(home.dir, "logs", "jabbu.log"), "utf8");
+
+	for (const [hook, kind] of [
+		["rejection", "unhandledRejection"],
+		["exception", "uncaughtException"],
+	] as const) {
+		test(`an ${kind} leaves one daemon_fatal line in jabbu.log and exits 1`, async () => {
+			const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), { JABBU_TEST_FATAL: hook });
+			expect(await daemon.exited).toBe(1);
+			const fatal = logFile()
+				.split("\n")
+				.filter((line) => line.includes("event=daemon_fatal"));
+			expect(fatal).toHaveLength(1);
+			expect(fatal[0]).toContain(`kind=${kind}`);
+			expect(fatal[0]).toContain("test_fatal");
+			expect(logFile()).toContain("event=daemon_exit code=1");
+			await daemon.waitLog(/event=daemon_fatal/);
+		}, 30_000);
+	}
+
+	test("a main thread stuck while the daemon boots is killed by the watchdog too", async () => {
+		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), {
+			JABBU_TEST_START_STALL: "1",
+			JABBU_WATCHDOG_STALL_MS: "1000",
+		});
+		const line = await daemon.waitLog(/watchdog_kill/, 15_000);
+		expect(line).toContain("watchdog_kill");
+		expect(await daemon.exited).toBe(137);
+	}, 30_000);
+
+	test("a SIGTERM stop records daemon_exit code=0", async () => {
+		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"));
+		await daemon.waitLog(/event=daemon_ready/);
+		daemon.signal("SIGTERM");
+		expect(await daemon.exited).toBe(0);
+		expect(logFile()).toContain("event=daemon_exit code=0");
+		expect(logFile()).not.toContain("daemon_fatal");
+		await daemon.waitLog(/event=daemon_exit code=0/);
+	}, 30_000);
+
+	test("an agy daemon boots without omp (r55 operator F3)", async () => {
+		const config = JSON.parse(readFileSync(join(home.dir, "config.json"), "utf8")) as Record<string, unknown>;
+		writeFileSync(
+			join(home.dir, "config.json"),
+			JSON.stringify({ ...config, agent: "agy", ompExecutable: join(home.dir, "no-such-omp") }),
+		);
+		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"));
+		await daemon.waitLog(/event=daemon_ready/);
+		expect(logFile()).not.toContain("omp_executable_missing");
+		daemon.signal("SIGTERM");
+		expect(await daemon.exited).toBe(0);
+	}, 30_000);
+
+	test("a second SIGTERM while the stop stalls force-exits 1 with stop_forced (no daemon_stop)", async () => {
+		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), { JABBU_TEST_STOP_STALL_MS: "5000" });
+		await daemon.waitLog(/event=daemon_ready/);
+		daemon.signal("SIGTERM");
+		await daemon.waitLog(/event=signal signal=SIGTERM/);
+		daemon.signal("SIGTERM");
+		expect(await daemon.exited).toBe(1);
+		expect(logFile()).toContain("event=stop_forced signal=SIGTERM");
+		expect(logFile()).toContain("event=daemon_exit code=1");
+		expect(logFile()).not.toContain("event=daemon_stop");
+	}, 30_000);
+
+	test("a stop stalled past the bound exits 1 with stop_timeout (no daemon_stop)", async () => {
+		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), {
+			JABBU_TEST_STOP_STALL_MS: "5000",
+			JABBU_TEST_SHUTDOWN_TIMEOUT_MS: "500",
+		});
+		await daemon.waitLog(/event=daemon_ready/);
+		daemon.signal("SIGTERM");
+		expect(await daemon.exited).toBe(1);
+		expect(logFile()).toContain("event=stop_timeout boundMs=500");
+		expect(logFile()).toContain("event=daemon_exit code=1");
+		expect(logFile()).not.toContain("event=daemon_stop");
+	}, 30_000);
+
+	test("a SIGTERM while the daemon is still booting exits 0 as an interrupted start, not a start failure", async () => {
+		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), {
+			JABBU_TEST_START_DELAY_MS: "2000",
+		});
+		await daemon.waitLog(/event=runtime_booted/);
+		// No log line marks signal-handler installation, which happens a few ms after runtime_booted.
+		// sleep-ok: the 0.5 s settle waits for it inside the 2 s start delay, so the SIGTERM is handled, not fatal.
+		await Bun.sleep(500);
+		daemon.signal("SIGTERM");
+		expect(await daemon.exited).toBe(0);
+		expect(logFile()).toContain("event=daemon_start_interrupted");
+		expect(logFile()).toContain("event=daemon_exit code=0");
+		expect(logFile()).not.toContain("event=daemon_start_failed");
+		expect(logFile()).not.toContain("event=daemon_ready");
+	}, 30_000);
+});
+
+const MIN = 60_000;
+const DAY = 24 * 60 * MIN;
+const NOW = Date.UTC(2026, 11, 2);
+
+/** A tick every five minutes from `from` to `to`, skipping the ticks strictly between `holes`. */
+function ticks(from: number, to: number, holes: ReadonlyArray<readonly [number, number]> = []): SloRow[] {
+	const rows: SloRow[] = [];
+	for (let at = from; at <= to; at += SLO_TICK_MS) {
+		if (holes.some(([a, b]) => at > a && at < b)) continue;
+		rows.push({ at, kind: "alive" });
+	}
+	return rows;
+}
+
+/** Planned-restart windows recorded in `<home>/slo.db`. */
+function restartRows(homeDir: string): number {
+	const db = new Database(join(homeDir, "slo.db"), { readonly: true, strict: true });
+	try {
+		return (db.query("SELECT COUNT(*) AS n FROM slo_ledger WHERE kind = 'restart'").get() as { n: number }).n;
+	} finally {
+		db.close();
+	}
+}
+
+describe("evaluateSlo", () => {
+	test("a ledger with no gap is 100% with no restarts", () => {
+		const r = evaluateSlo(ticks(NOW - 7 * DAY, NOW), NOW);
+		expect(r).toMatchObject({ availabilityPct: 100, unplannedGaps: 0, maxGapMs: 0, restarts: 0 });
+	});
+
+	test("an empty ledger reports no availability", () => {
+		expect(evaluateSlo([], NOW)).toMatchObject({ availabilityPct: null, unplannedGaps: 0, restarts: 0 });
+	});
+
+	test("an unplanned two-hour gap and a planned restart over seven days", () => {
+		const start = NOW - 7 * DAY;
+		const lost = NOW - 3 * DAY; // last tick before the crash; the daemon boots again two hours later
+		const planned = NOW - 1 * DAY; // apply starts; the daemon is away 25 minutes between two ticks
+		const rows: SloRow[] = [
+			...ticks(start, NOW, [
+				[lost, lost + 120 * MIN],
+				[planned, planned + 25 * MIN],
+			]),
+			{ at: lost + 120 * MIN, kind: "boot" },
+			{ at: planned + 25 * MIN, kind: "boot" },
+			{ at: planned, kind: "restart" },
+		];
+		const r = evaluateSlo(rows, NOW);
+		expect(r.unplannedGaps).toBe(1);
+		expect(r.maxGapMs).toBe(115 * MIN);
+		expect(r.restarts).toBe(2);
+		expect(r.availabilityPct).toBe(Math.round((1 - (115 * MIN) / (7 * DAY)) * 10_000) / 100);
+	});
+
+	test("the same planned gap without its window is counted", () => {
+		const planned = NOW - DAY;
+		const rows = [...ticks(NOW - 7 * DAY, NOW, [[planned, planned + 25 * MIN]])];
+		expect(evaluateSlo(rows, NOW).unplannedGaps).toBe(1);
+	});
+
+	test("a gap shorter than the threshold is not a gap, and a dead daemon's open stretch is", () => {
+		const short = NOW - DAY;
+		expect(evaluateSlo(ticks(NOW - 7 * DAY, NOW, [[short, short + SLO_GAP_MS]]), NOW).unplannedGaps).toBe(0);
+		const dead = evaluateSlo(ticks(NOW - 7 * DAY, NOW - 60 * MIN), NOW);
+		expect(dead.unplannedGaps).toBe(1);
+		expect(dead.maxGapMs).toBe(55 * MIN);
+	});
+
+	test("rows older than the window do not count, and the first boot is not a restart", () => {
+		const rows: SloRow[] = [
+			{ at: NOW - 9 * DAY, kind: "boot" },
+			{ at: NOW - 2 * DAY, kind: "boot" },
+			...ticks(NOW - 2 * DAY, NOW),
+		];
+		const r = evaluateSlo(rows, NOW);
+		expect(r.restarts).toBe(1);
+		expect(r.unplannedGaps).toBe(1);
+		expect(r.availabilityPct).toBeLessThan(100);
+	});
+});
+
+describe("readSlo", () => {
+	let home: string;
+	beforeEach(() => {
+		home = mkdtempSync(join(tmpdir(), "jabbu-slo-window-"));
+		openBotStore(join(home, "jabbu.db"), { now: () => NOW }, "Asia/Seoul").close();
+	});
+	afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+	test("a 30-day ledger reports the same as a full scan, including the gap that crosses the window start", () => {
+		// The daemon was down from 8 days ago to 6.8 days ago: that gap opens before the 7-day window and ends inside it,
+		// so the report has to see the last liveness point before the window, not just the rows in it.
+		const rows = ticks(NOW - 30 * DAY, NOW, [
+			[NOW - 8 * DAY, NOW - 6.8 * DAY],
+			[NOW - 2 * DAY, NOW - 2 * DAY + 40 * MIN],
+		]);
+		const db = openSloDb(home);
+		db.run("BEGIN");
+		for (const row of rows) insertSloRow(db, row.at, row.kind);
+		db.run("COMMIT");
+		db.close();
+		const full = evaluateSlo(rows, NOW);
+		const report = readSlo(home, NOW);
+		expect(report.availabilityPct).toBe(full.availabilityPct);
+		expect(report.maxGapMs).toBe(full.maxGapMs);
+		expect(report.unplannedGaps).toBe(full.unplannedGaps);
+		expect(report.availabilityPct).toBeLessThan(100);
+	});
+
+	test("a planned restart window that began just before the report start still excuses its gap", () => {
+		const restart = NOW - 7 * DAY - 10 * MIN;
+		const rows: SloRow[] = [
+			...ticks(NOW - 30 * DAY, restart, []),
+			{ at: restart, kind: "restart" },
+			...ticks(restart + 25 * MIN, NOW, []),
+			{ at: restart + 25 * MIN, kind: "boot" },
+		];
+		const db = openSloDb(home);
+		db.run("BEGIN");
+		for (const row of rows) insertSloRow(db, row.at, row.kind);
+		db.run("COMMIT");
+		db.close();
+		expect(readSlo(home, NOW)).toMatchObject(evaluateSlo(rows, NOW));
+	});
+});
+
+describe("SloRecorder", () => {
+	let home: string;
+	const log: Logger = { debug() {}, info() {}, warn() {}, error() {} } as unknown as Logger;
+	beforeEach(() => {
+		home = mkdtempSync(join(tmpdir(), "jabbu-slo-"));
+		openBotStore(join(home, "jabbu.db"), { now: () => NOW }, "Asia/Seoul").close();
+	});
+	afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+	test("writes a tick only when five minutes have passed, and a restart window from the held apply lock", () => {
+		writeFileSync(
+			join(home, "apply.lock"),
+			`${JSON.stringify({ pid: 1, stamp: "20261202-000000", startedAt: new Date(NOW - 2 * MIN).toISOString() })}\n`,
+		);
+		mkdirSync(join(home, "logs"));
+		const recorder = new SloRecorder(home, NOW, log);
+		expect(recorder.tick(NOW + MIN)).toBe(false);
+		expect(recorder.tick(NOW + SLO_TICK_MS)).toBe(true);
+		recorder.close();
+		// One run so far: its boot is not a restart.
+		const report = readSlo(home, NOW + SLO_TICK_MS);
+		expect(report).toMatchObject({ availabilityPct: 100, unplannedGaps: 0, restarts: 0 });
+		const second = new SloRecorder(home, NOW + 20 * MIN, log);
+		second.close();
+		// The second boot follows the tick at NOW+5 by 15 minutes: a restart, not a gap; the lock's window was recorded once.
+		expect(readSlo(home, NOW + 20 * MIN)).toMatchObject({ unplannedGaps: 0, restarts: 1 });
+	});
+
+	test("a tick is one synchronous write that takes under 10 ms", () => {
+		const recorder = new SloRecorder(home, NOW, log);
+		let worst = 0;
+		for (let i = 1; i <= 20; i++) {
+			const t0 = performance.now();
+			recorder.tick(NOW + i * SLO_TICK_MS);
+			worst = Math.max(worst, performance.now() - t0);
+		}
+		recorder.close();
+		expect(worst).toBeLessThan(10);
+	});
+
+	test("a corrupt slo.db disables the recorder and quarantines the file instead of throwing (r43 F1)", () => {
+		writeFileSync(join(home, "slo.db"), "not a database\n".repeat(4));
+		const warned: string[] = [];
+		const capturing = {
+			debug() {},
+			info() {},
+			warn(event: string) {
+				warned.push(event);
+			},
+			error() {},
+		} as unknown as Logger;
+		expect(tryCreateSloRecorder(home, NOW, capturing)).toBeUndefined();
+		expect(warned).toContain("slo_recorder_disabled");
+		expect(existsSync(join(home, "slo.db"))).toBe(false);
+		expect(readdirSync(home).filter((n) => n.startsWith("slo.db.corrupt-")).length).toBe(1);
+		// The next boot recreates a fresh ledger instead of failing forever.
+		const recreated = tryCreateSloRecorder(home, NOW, capturing);
+		expect(recreated).toBeDefined();
+		recreated?.close();
+	});
+
+	test("a lock held by a dead process plans no restart (r43 F2)", () => {
+		writeFileSync(
+			join(home, "apply.lock"),
+			`${JSON.stringify({ pid: 999999, stamp: "20261202-000000", startedAt: new Date(NOW - 2 * MIN).toISOString() })}\n`,
+		);
+		const recorder = new SloRecorder(home, NOW, log, { isAlive: () => false });
+		recorder.close();
+		expect(restartRows(home)).toBe(0);
+	});
+
+	test("a lock from a previous boot plans no restart, one from this boot does (r43 F2)", () => {
+		const lock = (bootId: string) =>
+			`${JSON.stringify({ pid: 1, stamp: "20261202-000000", startedAt: new Date(NOW - 2 * MIN).toISOString(), bootId })}\n`;
+		writeFileSync(join(home, "apply.lock"), lock("another-boot"));
+		const stale = new SloRecorder(home, NOW, log, { isAlive: () => true, bootId: "this-boot" });
+		stale.close();
+		expect(restartRows(home)).toBe(0);
+		writeFileSync(join(home, "apply.lock"), lock("this-boot"));
+		const live = new SloRecorder(home, NOW, log, { isAlive: () => true, bootId: "this-boot" });
+		live.close();
+		expect(restartRows(home)).toBe(1);
+	});
+
+	test("more than three receipts in the window all plan their restarts (r43 F2)", () => {
+		mkdirSync(join(home, "logs"));
+		for (let i = 0; i < 4; i++) {
+			writeFileSync(
+				join(home, "logs", `apply-20261202-00000${i}.json`),
+				JSON.stringify({ startedAt: new Date(NOW - (i + 1) * MIN).toISOString() }),
+			);
+		}
+		const recorder = new SloRecorder(home, NOW, log);
+		recorder.close();
+		expect(restartRows(home)).toBe(4);
 	});
 });
