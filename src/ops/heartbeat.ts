@@ -67,10 +67,15 @@ export function readSweepHeartbeat(homeDir: string): SweepHeartbeat | undefined 
  * stamp is the proof of life after the fact: its age opens the `sweep_stalled` gate even when the loop never got a
  * chance to say anything while it was stuck, and the recorded `loop_ms` leaves a trace of how bad it was.
  */
+/** How stale the stamp file may be: five rewrites per gate-window buy nothing under a 45 s stall gate. */
+const HEARTBEAT_STAMP_MS = 5_000;
+
 export class SweepHeartbeatWriter {
 	readonly #homeDir: string;
 	readonly #histogram: LoopHistogram;
 	#seq = 0;
+	/** When the stamp file was last rewritten: the file only has to be fresher than the stall gates read it. */
+	#stampedAt: number | undefined;
 	slo: SloRecorder | undefined;
 
 	constructor(homeDir: string) {
@@ -87,7 +92,12 @@ export class SweepHeartbeatWriter {
 		const connections =
 			discord === undefined ? "" : ` discord=${discord.state} discord_since=${new Date(discord.since).toISOString()}`;
 		const line = `ts=${new Date(now).toISOString()} loop_ms=${loopMs} seq=${++this.#seq}${connections} draining=${state.draining ? 1 : 0}\n`;
-		writeFileAtomic(join(this.#homeDir, SWEEP_HEARTBEAT_FILE), line, PRIVATE_MODE);
+		// The stamp is read for its age (the `sweep_stalled` gate, 45 s in the watchdog, 2 min in the gate), so a rewrite
+		// per sweep is 90 refreshes where one per second suffices: each is a temp file, a write and a rename.
+		if (this.#stampedAt === undefined || now - this.#stampedAt >= HEARTBEAT_STAMP_MS || state.draining) {
+			writeFileAtomic(join(this.#homeDir, SWEEP_HEARTBEAT_FILE), line, PRIVATE_MODE);
+			this.#stampedAt = now;
+		}
 		this.slo?.tick(now);
 		return loopMs;
 	}
