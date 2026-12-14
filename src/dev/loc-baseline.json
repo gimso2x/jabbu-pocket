@@ -25,7 +25,7 @@
 	"src/cli/skills.ts": 31,
 	"src/cli/tasks.ts": 204,
 	"src/cli/units.ts": 225,
-	"src/config.ts": 1048,
+	"src/config.ts": 1030,
 	"src/core/failure-kind.ts": 58,
 	"src/core/live-turn.ts": 188,
 	"src/core/mailbox-commands.ts": 261,

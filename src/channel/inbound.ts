@@ -1,5 +1,6 @@
 // Inbound steps of a chat adapter: addressing, card replies, the core records, thread-link tokens and the peer-bot
 // limits. Platform work (ids, posting, the status message) comes in as callbacks.
+import type { PeerBotConfig } from "../config-peer-bots";
 import { parseThreadRef, THREAD_LINK_PREFIX } from "../core/normalize";
 import { parseCommand } from "../core/types";
 import type { Logger } from "../log";
@@ -11,8 +12,8 @@ export const PEER_HOP_NOTICE = "피어 대화 상한에 닿았습니다. 이어 
 /** Default per-thread cap on peer input (`peerHopLimit` unset). */
 export const DEFAULT_PEER_HOP_LIMIT = { turns: 3, windowMinutes: 30 } as const;
 
-/** Peer bots an adapter accepts (`channels.discord.peerBots`). */
-export type PeerBotList = ReadonlyArray<{ userId: string; name: string }>;
+/** Peer bots an adapter accepts (`channels.discord.peerBots`); `wakeCommand` wakes a sleeping one (`src/discord/peer-wake.ts`). */
+export type PeerBotList = ReadonlyArray<PeerBotConfig>;
 
 /** Logs a redelivery and reports it. */
 export function duplicate(log: Logger, id: string): IngestOutcome {

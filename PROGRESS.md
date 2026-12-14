@@ -47,3 +47,35 @@
 - `bun test test/completeness-defects.test.ts` 22건 통과(수정 뒤). AC별 확인 명령(`-t D1`~`-t D6`)도 각각 통과한다.
 - `bun run check` 0(바이옴·tsc·잠금 시험·LOC·계층·패턴·TLA 덮인 파일·프롬프트 크기·구조 성능·문서 정합성).
 - `bun scripts/tla-covered.ts` 0(바꾼 `src/core/mailbox.ts`·`src/store/db.ts`·`src/daemon/recovery.ts`를 `spec/tla/mailbox/covered.blobs`에 다시 기록).
+
+# 디스코드 피어 봇 멘션 깨우기 훅 (`peerBots[].wakeCommand`) (레인 기록)
+
+스펙: 기록 저장소의 계획 문서 2판. 레인 브랜치 `lane/L-20261215-104`, 기준 main `d1153513`. 위의 완성도-10점 기록은 그대로 둔다.
+
+## 만든 것
+
+- `src/discord/peer-wake.ts`(새): 실시간 서버 글 하나로 판정한다 — `wakeCommand` 있는 피어가 없으면 즉시 반환, DM·`guildIds` 밖 길드·로그 채널 제외, 작성자는 오너·이 봇·등록 피어만, 피어별로 `<@id>`·`<@!id>`·관리 역할·`mentions` 멘션 판정, 120초 창·진행 중 무시(스킵한 멘션은 창을 옮기지 않는다). 실행은 셸 없이 argv 그대로, stdio 셋 다 `ignore`, env·cwd 상속, 180초 상한(SIGTERM, 5초 유예 뒤 SIGKILL). `observe`는 동기·무예외, `stopAll()`은 진행 중 자식에 SIGTERM·타이머 해제·이후 무시.
+- `src/config-peer-bots.ts`(새): `peerBots` 파싱을 `src/config.ts`에서 옮기고 `wakeCommand` 검증(배열 1~16개, 각 원소 1~512자 문자열, 공백만·NUL 거부, 그 밖 키 거부)을 더했다. 오너를 피어로 넣는 기존 거부는 그대로다.
+- `src/discord/message-ref.ts`(새): 어댑터의 `#refInOtherChannel`·`#refMismatch`(인스턴스 상태를 쓰지 않는 순수 함수)를 모듈 함수로 옮겼다.
+- `src/discord/adapter.ts`: 필드 1줄, 생성 시 `peerWakeFor(...)` 9줄, `handleMessage`의 `observe` 1줄, `stop()`의 `stopAll` 1줄, import 2줄만 더하고 위 두 헬퍼 14줄을 뺐다 — 1275줄 → 1275줄(증감 0, AC-9 통과).
+- 타입: `PeerBotConfig.wakeCommand`(`src/config-peer-bots.ts`), `PeerBotList = ReadonlyArray<PeerBotConfig>`(`src/channel/inbound.ts`), `DiscordAdapterOptions.peerWake`(테스트 seam, `src/discord/adapter-options.ts`).
+- 문서: `docs/discord.md` 피어 봇 절에 `wakeCommand` 단락, `docs/architecture.md` I8 행에 "등록 피어의 `wakeCommand`는 오너·이 봇·등록 피어의 멘션으로만 실행된다"와 지키는 곳에 `src/discord/peer-wake.ts`.
+- 시험: `test/discord-peer-wake.test.ts`(신규 17건, 가짜 spawn·시계·타이머 주입), `test/config.test.ts`(wakeCommand 수락 1건 + 거부 8건).
+
+## 재현 근거 (수정 전 실패, AC-8)
+
+회귀 시험을 먼저 쓰고 수정 전 트리(기준 main `d1153513` 그대로)에서 돌려 실패를 확인했다.
+
+- `bun test test/discord-peer-wake.test.ts` → `2 pass / 15 fail`.
+- AC-2 실패 줄: `(fail) discord peer wake > AC-2 one mention runs the configured command once > an owner post that mentions the peer spawns the configured argv with every stdio ignored, and is dropped as before [6.23ms]` — `expect(runs).toHaveLength(1)`에서 `error: expect(received).toHaveLength(expected) / Expected length: 1 / Received length: 0` (`test/discord-peer-wake.test.ts:211`). 가짜 spawn이 한 번도 불리지 않았다.
+- 같은 실행에서 AC-3·AC-5·AC-6·AC-7 시험도 실패했다(멘션 훅이 없어 spawn 0회·`peer_wake_*` 로그 0건). AC-4의 제외 시험은 수정 전에도 통과한다(애초에 아무것도 띄우지 않으므로) — 수정 뒤에도 통과하는 것으로 확인했다.
+
+## 게이트 (수정 뒤)
+
+- `bun test test/discord-peer-wake.test.ts` → 17 pass / 0 fail.
+- `bun test test/config.test.ts` → 353 pass / 0 fail.
+- `bun run test`(전체) → 10185 pass / 30 skip / 0 fail (295 파일, 166초).
+- `bun run check` → 0(바이옴·tsc·잠금 시험·LOC·계층·패턴·TLA 덮인 파일·프롬프트 크기·구조 성능, `doc-drift: 0건`).
+- `bun run knip` → 출력 없음(쓰이지 않는 export 0).
+- AC-9: `d=$(( $(wc -l < src/discord/adapter.ts) - $(git show <base>:src/discord/adapter.ts | wc -l) ))` = 0 → 통과.
+- `bun src/dev/check-loc.ts --update` → `src/config.ts` 기준선 1048 → 1030(파싱을 옮겨 줄었다). `src/discord/adapter.ts` 1270 기준선은 그대로.
