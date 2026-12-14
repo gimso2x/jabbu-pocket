@@ -76,6 +76,8 @@ export class SweepHeartbeatWriter {
 	#seq = 0;
 	/** When the stamp file was last rewritten: the file only has to be fresher than the stall gates read it. */
 	#stampedAt: number | undefined;
+	/** The state fields of the last written stamp: a connection or drain change is written at once, not at the window. */
+	#writtenState: string | undefined;
 	slo: SloRecorder | undefined;
 
 	constructor(homeDir: string) {
@@ -92,11 +94,18 @@ export class SweepHeartbeatWriter {
 		const connections =
 			discord === undefined ? "" : ` discord=${discord.state} discord_since=${new Date(discord.since).toISOString()}`;
 		const line = `ts=${new Date(now).toISOString()} loop_ms=${loopMs} seq=${++this.#seq}${connections} draining=${state.draining ? 1 : 0}\n`;
-		// The stamp is read for its age (the `sweep_stalled` gate, 45 s in the watchdog, 2 min in the gate), so a rewrite
-		// per sweep is 90 refreshes where one per second suffices: each is a temp file, a write and a rename.
-		if (this.#stampedAt === undefined || now - this.#stampedAt >= HEARTBEAT_STAMP_MS || state.draining) {
+		// The stamp is read for its age (the `sweep_stalled` gate, 45 s in the watchdog, 2 min in the gate) and for the
+		// connection fields, so a rewrite per sweep is 90 refreshes where one per window would do: each is a temp file, a
+		// write and a rename. A changed state (a connection, a drain) or a changed loop maximum is written at once.
+		const written = `${connections} draining=${state.draining ? 1 : 0} loop_ms=${loopMs}`;
+		if (
+			this.#stampedAt === undefined ||
+			now - this.#stampedAt >= HEARTBEAT_STAMP_MS ||
+			written !== this.#writtenState
+		) {
 			writeFileAtomic(join(this.#homeDir, SWEEP_HEARTBEAT_FILE), line, PRIVATE_MODE);
 			this.#stampedAt = now;
+			this.#writtenState = written;
 		}
 		this.slo?.tick(now);
 		return loopMs;
