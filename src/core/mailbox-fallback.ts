@@ -4,7 +4,7 @@ import {
 	PRESET_MAX_NON_TRANSIENT_FAILURES,
 	PRESET_MAX_TRANSIENT_FAILURES,
 } from "./mailbox-session-guard";
-import { effectiveOriginSettings } from "./mailbox-settings";
+import { effectiveOriginSettings, originDefaultModel } from "./mailbox-settings";
 import type { MailboxDeps } from "./mailbox-types";
 
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]);
@@ -62,7 +62,10 @@ export class RefusalFallbackTracker {
 	#pending: PendingRefusalRestore | undefined;
 
 	/** Logs `retry_fallback_applied` and arms a pre-turn restore when a session role fell back on a refusal. */
-	observe(event: OmpEvent, deps: Pick<MailboxDeps, "log" | "originKey" | "store" | "defaultModel">): boolean {
+	observe(
+		event: OmpEvent,
+		deps: Pick<MailboxDeps, "log" | "originKey" | "store" | "presets" | "defaultModel">,
+	): boolean {
 		if (event.type !== "retry_fallback_applied") return false;
 		const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 		const from = text(event.from);
@@ -81,7 +84,7 @@ export class RefusalFallbackTracker {
 		const parsed = parseFallbackSelector(from);
 		const origin = deps.store.getOrigin(deps.originKey);
 		const effective = origin === undefined ? undefined : effectiveOriginSettings(deps.store, deps.originKey, origin);
-		const model = parsed?.model ?? effective?.model ?? deps.defaultModel;
+		const model = parsed?.model ?? effective?.model ?? originDefaultModel(deps);
 		if (model === undefined) return true;
 		this.#pending = {
 			model,

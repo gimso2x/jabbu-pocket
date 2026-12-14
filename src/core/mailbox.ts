@@ -81,6 +81,7 @@ import {
 	effectiveOriginSettings,
 	healStaleSessionModel,
 	isPickerCommand,
+	originDefaultModel,
 	runPickerCommand,
 } from "./mailbox-settings";
 import {
@@ -1088,10 +1089,8 @@ export class OriginMailbox {
 			this.#activeModel = restored.restored;
 			this.#modelHold.observeApplied(restored.restored);
 		} else if (restored !== undefined) this.#modelHold.observeRestoreAbandoned();
-		const pinned = this.#pinnedModel();
-		const model = pinned ?? this.#deps.defaultModel;
 		// Held: nothing sent (no write-ahead yet), the row stays pending until the owner settles the model.
-		if (this.#modelHold.check(row.threadRef, { model, pinned: !!pinned })) return false;
+		if (this.#modelHold.check(row.threadRef, this.#pinnedModel())) return false;
 		await this.#compaction.runIfPending(
 			driver,
 			this.#deps,
@@ -1348,7 +1347,7 @@ export class OriginMailbox {
 			store,
 			originKey,
 			origin,
-			defaultModel: this.#deps.defaultModel,
+			defaultModel: originDefaultModel(this.#deps),
 			log,
 		});
 		this.#modelHold.observeOpen(this.#activeModel);
@@ -1382,7 +1381,7 @@ export class OriginMailbox {
 					store: this.#deps.store,
 					originKey,
 					origin,
-					defaultModel: this.#deps.defaultModel,
+					defaultModel: originDefaultModel(this.#deps),
 					log,
 				}).catch((error: unknown) => {
 					log.warn("model_heal_failed", { origin: originKey, error: String(error) });
@@ -1411,7 +1410,7 @@ export class OriginMailbox {
 	}
 
 	#turnModel(): string | undefined {
-		return this.#activeModel ?? this.#pinnedModel() ?? this.#deps.defaultModel;
+		return this.#activeModel ?? this.#pinnedModel() ?? originDefaultModel(this.#deps);
 	}
 
 	/** After `!model`/the picker: only a choice that took effect ends the model hold (its rows go out in this sweep) and drops the pending refusal-fallback restore; a bare listing, an unpickable arg, or a busy refusal changes nothing. */
