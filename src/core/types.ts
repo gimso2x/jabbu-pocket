@@ -34,7 +34,7 @@ export type CommandKind =
 	| "stop"
 	| "restart";
 
-/** Canonical `/<kind>-jabbu` text form of each command kind. Discord no longer registers or receives slash commands — owners type `!<kind>` as plain text, while `parseCommand` still recognizes `/<kind>-jabbu` for internal/compat callers and tests. */
+/** Canonical `/<kind>-jabbu` text form of each command kind. Discord registers eight of them as guild slash commands that arrive as `!<kind>` text (`src/discord/slash-commands.ts`); the rest are typed as plain text, and `parseCommand` still recognizes `/<kind>-jabbu` for internal/compat callers and tests. */
 export const COMMAND_TEXT: Record<CommandKind, string> = {
 	new: "/new-jabbu",
 	status: "/status-jabbu",

@@ -28,7 +28,7 @@
 	"src/config.ts": 1048,
 	"src/core/failure-kind.ts": 58,
 	"src/core/live-turn.ts": 188,
-	"src/core/mailbox-commands.ts": 262,
+	"src/core/mailbox-commands.ts": 261,
 	"src/core/mailbox-cost.ts": 78,
 	"src/core/mailbox-helpers.ts": 35,
 	"src/core/mailbox-notices.ts": 85,
