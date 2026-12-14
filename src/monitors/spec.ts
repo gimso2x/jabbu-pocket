@@ -2,6 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { assertTimezone, CronError, nextFire, parseCron } from "../cron";
 import { realOrSelf } from "../safety/forbidden-paths";
+import { ungatedCronBudgetViolation } from "./cron-budget";
 import { zonedToUtc } from "./zoned-time";
 
 export const MAX_INSTRUCTION_CHARS = 4000;
@@ -300,6 +301,8 @@ function parseTrigger(raw: unknown, ctx: SpecContext, base?: MonitorTrigger): Mo
 			// A schedule that never matches (e.g. `0 0 31 2 *`) is refused: `nextFire` gives up after five years.
 			if (nextFire(parsed, timezone, Date.now()) === undefined)
 				throw new MonitorSpecError(`trigger.schedule "${parsed.source}" never fires in ${timezone}`);
+			const budget = command === undefined ? ungatedCronBudgetViolation(parsed) : null;
+			if (budget !== null) throw new MonitorSpecError(budget);
 			return {
 				kind: "cron",
 				schedule: parsed.source,
