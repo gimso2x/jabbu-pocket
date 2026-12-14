@@ -14,6 +14,9 @@ import { RpcOmpDriver, type RpcOmpDriverOptions } from "../src/omp/rpc-driver";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
+/** The prefix a non-isolated `omp -p` argv now starts with: the binary, then the hosted overlay ahead of the owner's. */
+const printPrefix = (bin = "omp") => [bin, "-p", "--no-session", "--config", hostedOmpOverlayPath()];
+
 const SESSIONS = mkdtempSync(join(tmpdir(), "jabbu-profile-sessions-"));
 const SESSION_DIR = join(SESSIONS, "s");
 afterAll(() => rmSync(SESSIONS, { recursive: true, force: true }));
@@ -100,17 +103,7 @@ describe("AC-1: without ompProfile the children are what they were", () => {
 		expect(calls[0]?.opts.env).toEqual(dispatchEnv(BASE));
 		expect(calls[0]?.opts.env?.PI_CODING_AGENT_DIR).toBe("/custom/agent");
 		expect(calls[0]?.opts.env).not.toHaveProperty("OMP_PROFILE");
-		expect(calls[0]?.cmd).toEqual([
-			"/bin/omp",
-			"-p",
-			"--no-session",
-			"--config",
-			hostedOmpOverlayPath(),
-			"--append-system-prompt",
-			"FLOORS",
-			"--",
-			"요약",
-		]);
+		expect(calls[0]?.cmd).toEqual([...printPrefix("/bin/omp"), "--append-system-prompt", "FLOORS", "--", "요약"]);
 	});
 });
 
@@ -277,16 +270,8 @@ describe("ompConfigOverlay: one --config for every omp child of the install", ()
 			"--x",
 		]);
 		const argv = await simpleDispatchArgv(overlay);
-		expect(argv.slice(0, 8)).toEqual([
-			"omp",
-			"-p",
-			"--no-session",
-			"--config",
-			hostedOmpOverlayPath(),
-			"--config",
-			overlay,
-			"--append-system-prompt",
-		]);
+		expect(argv.slice(0, 7)).toEqual([...printPrefix(), "--config", overlay]);
+		expect(argv[7]).toBe("--append-system-prompt");
 		expect(argv.slice(-2)).toEqual(["--", "빌드 상태 요약"]);
 	});
 
@@ -296,14 +281,8 @@ describe("ompConfigOverlay: one --config for every omp child of the install", ()
 		const before = await rpcChild({ model: "m", env: { OMP_WIKI_NOTE_DISABLE: "1" }, extraArgs: ["--x"] });
 		expect(before.cmd).toEqual(["--mode", "rpc", "--no-title", "--model", "m", "--session-dir", SESSION_DIR, "--x"]);
 		const argv = await simpleDispatchArgv(undefined);
-		expect(argv.slice(0, 6)).toEqual([
-			"omp",
-			"-p",
-			"--no-session",
-			"--config",
-			hostedOmpOverlayPath(),
-			"--append-system-prompt",
-		]);
+		expect(argv.slice(0, 5)).toEqual(printPrefix());
+		expect(argv[5]).toBe("--append-system-prompt");
 		expect(argv).toHaveLength(9);
 		expect(argv.filter((arg) => arg === "--config")).toHaveLength(1);
 	});
