@@ -51,6 +51,8 @@ export class DiscordSocketTransport implements DiscordTransport {
 		this.#rest.addThreadMember(threadId, userId);
 	readonly createForumPost = (args: CreateForumPostArgs) => this.#rest.createForumPost(args);
 	readonly triggerTyping = (channelId: string): Promise<void> => this.#rest.triggerTyping(channelId);
+	readonly putGuildCommands = (args: { applicationId: string; guildId: string; commands: readonly object[] }) =>
+		this.#rest.putGuildCommands(args);
 	constructor(tokens: { botToken: string }, options: DiscordSocketTransportOptions = {}) {
 		this.#token = tokens.botToken;
 		this.#options = options;
@@ -88,8 +90,7 @@ export class DiscordSocketTransport implements DiscordTransport {
 			if (this.#gateway !== gateway) throw new Error("discord transport stopped before start"); // a stop during preflight already stopped this gateway and cleared the slot
 			ids = await gateway.start();
 		} catch (err) {
-			// Failed start leaves no stale gateway so a later start() creates a fresh one.
-			if (this.#gateway === gateway) this.#gateway = undefined;
+			if (this.#gateway === gateway) this.#gateway = undefined; // no stale gateway: a later start() builds a fresh one
 			throw err;
 		}
 		const displayName = this.#options.displayName;
@@ -154,8 +155,7 @@ export class DiscordSocketTransport implements DiscordTransport {
 	}
 
 	async downloadAttachment(args: DownloadAttachmentArgs): Promise<void> {
-		// 5xx / network retries wait 1 s, then 2 s: the shared default is 0, which would hit a struggling CDN
-		// with three immediate back-to-back retries. (The 429 path already waits out Retry-After, min 1 s.)
+		// 5xx/network retries wait 1 s, then 2 s: the default 0 would hit a struggling CDN three times back-to-back.
 		const result = await downloadDiscordAttachment({
 			...args,
 			retryDelayMs: 1_000,

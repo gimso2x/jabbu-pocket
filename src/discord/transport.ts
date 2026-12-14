@@ -60,7 +60,13 @@ export interface DiscordInteraction {
 	channel_id?: string | undefined;
 	guild_id?: string | undefined;
 	data?:
-		| { custom_id?: string | undefined; component_type?: number | undefined; values?: readonly string[] | undefined }
+		| {
+				custom_id?: string | undefined;
+				component_type?: number | undefined;
+				values?: readonly string[] | undefined;
+				name?: string | undefined; // application command: its name, and the options it was run with
+				options?: readonly { name?: string | undefined; value?: unknown }[] | undefined;
+		  }
 		| undefined;
 	/** Guild interactions carry the user under `member`, DM interactions under `user`. */
 	member?: { user: DiscordUser } | undefined;
@@ -107,10 +113,7 @@ export interface DiscordChannelInfo {
 	permissionOverwrites?: ChannelOverwrite[] | undefined; // 원본 채널과 비교할 공개 범위; 없으면 키를 아예 비운다
 }
 
-/**
- * A channel object (REST body or gateway payload) as the adapter caches it; `undefined` when it has no id or type.
- * `guildId` fills in `guild_id` for the entries of a `GUILD_CREATE` array, which may not carry it.
- */
+/** A channel object (REST body or gateway payload) as the adapter caches it; `undefined` without an id or type, `guildId` filling in `guild_id` for a `GUILD_CREATE` array's entries. */
 export function parseChannelInfo(value: unknown, guildId?: string): DiscordChannelInfo | undefined {
 	const body = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
 	if (typeof body.id !== "string" || typeof body.type !== "number") return undefined;
@@ -255,6 +258,8 @@ export interface DiscordTransport {
 	respondInteraction(args: RespondInteractionArgs): Promise<void>;
 	/** A message after the acknowledgement (`POST /webhooks/{app}/{token}`); the token stays valid for 15 minutes. */
 	followupInteraction(args: FollowupInteractionArgs): Promise<void>;
+	/** `PUT /applications/{app}/guilds/{guild}/commands`: replaces the guild's whole command list. Optional: without it no command is registered. */
+	putGuildCommands?(args: { applicationId: string; guildId: string; commands: readonly object[] }): Promise<void>;
 	/** `POST /channels/{id}/typing`: Discord shows "typing…" in that channel for about 10 s. */
 	triggerTyping(channelId: string): Promise<void>;
 }

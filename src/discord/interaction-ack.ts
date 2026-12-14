@@ -5,6 +5,8 @@ import type { AdapterClock } from "../channel/types";
 import type { Logger } from "../log";
 import type { DiscordInteraction, DiscordTransport } from "./transport";
 
+/** Interaction ids remembered against gateway replays; the oldest are forgotten past this. */
+export const SEEN_INTERACTIONS_MAX = 1000;
 /** Discord's 3 s window for acknowledging a click, less the margin for the retry itself to land. */
 const ACK_WINDOW_MS = 3_000;
 const ACK_MARGIN_MS = 250;

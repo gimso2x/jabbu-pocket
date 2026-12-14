@@ -40,6 +40,7 @@ export type FakeDiscordCall =
 	| ({ method: "downloadAttachment" } & DownloadAttachmentArgs)
 	| ({ method: "respondInteraction" } & RespondInteractionArgs)
 	| ({ method: "followupInteraction" } & FollowupInteractionArgs)
+	| { method: "putGuildCommands"; applicationId: string; guildId: string; commands: readonly object[] }
 	| { method: "getChannel"; channelId: string }
 	| ({ method: "listMessages" } & ListMessagesArgs);
 
@@ -232,6 +233,11 @@ export class FakeDiscordTransport implements DiscordTransport {
 	async followupInteraction(args: FollowupInteractionArgs): Promise<void> {
 		this.calls.push({ method: "followupInteraction", ...args });
 		this.#maybeFail("followupInteraction");
+	}
+
+	async putGuildCommands(args: { applicationId: string; guildId: string; commands: readonly object[] }): Promise<void> {
+		this.calls.push({ method: "putGuildCommands", ...args });
+		this.#maybeFail("putGuildCommands");
 	}
 
 	async triggerTyping(channelId: string): Promise<void> {

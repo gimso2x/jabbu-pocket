@@ -68,11 +68,17 @@ import { backfillEditAt, EDIT_WINDOW_MS } from "./edit-window";
 import { toDiscordEmoji } from "./emoji";
 import { type AttachmentDeps, collectDiscordAttachments } from "./inbound-attachments";
 import { InlineRoots } from "./inline-root";
-import { ackInteraction } from "./interaction-ack";
+import { ackInteraction, SEEN_INTERACTIONS_MAX } from "./interaction-ack";
 import { type DiscordParts, renderDiscordMessages } from "./messages";
 import { capQuoted, chunkPlain } from "./parts";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts, peerText } from "./peer-posts";
 import { peerThreadPromoter } from "./peer-thread";
+import {
+	APPLICATION_COMMAND,
+	handleSlashInteraction,
+	type SlashCommandDeps,
+	syncGuildSlashCommands,
+} from "./slash-commands";
 import { workingThreadName } from "./thread-status";
 import {
 	type DiscordHandlers,
@@ -100,8 +106,6 @@ const DEFERRED_UPDATE_MESSAGE = 6;
 const EPHEMERAL = 64;
 /** The ephemeral line after a click that was acknowledged but could not be carried out. */
 const ACTION_FAILURE_TEXT = "버튼을 처리하지 못했습니다 — 다시 눌러 주세요";
-/** Interaction ids remembered against gateway replays; the oldest are forgotten past this. */
-const SEEN_INTERACTIONS_MAX = 1000;
 /** Messages whose refused-thread notice was posted; the set is emptied past this. */
 const THREAD_NOTICE_MEMORY = 1000;
 /** Characters of the replied-to post put in the prompt's context line. */
@@ -149,6 +153,8 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #backfillCursors: BackfillCursors | undefined;
 	/** Recovered server roots that opened their thread until their scan notice picks one; `#seenInteractions` deduplicates replayed interactions. */
 	readonly #seenInteractions = new Set<string>();
+	/** Slash commands (`/preset` …): the same owner/server gates and the `!name` pipeline (`slash-commands.ts`). */
+	readonly #slash: SlashCommandDeps;
 	readonly #threadNoticeSent = new Set<string>();
 	readonly #recoveredThreads = new Set<string>();
 	/** Serialized chains in flight: `place:<channel>` for placement, thread refs for intake. */
@@ -192,6 +198,16 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#peerParts = new PeerParts(options.peerPartWaitMs ?? PEER_PART_WAIT_MS);
 		this.#peerThread = peerThreadPromoter(this.#port, this.#peerBots, this.#inline, this.#log);
 		this.#onFatal = options.onFatal;
+		this.#slash = {
+			transport: this.#transport,
+			clock: this.#clock,
+			log: this.#log,
+			core: this.#core,
+			ownerUserId: this.#owner,
+			guildIds: () => this.#guildIds,
+			seen: this.#seenInteractions,
+			channelInfo: (id) => this.#port.channelInfo(id),
+		};
 		this.#gate = new RetryAfterGate({
 			clock: options.clock,
 			park: (route, retryAfterMs) => options.log.warn("discord_rate_limited", { route, retry_after_ms: retryAfterMs }),
@@ -293,8 +309,8 @@ export class DiscordAdapter implements ChannelAdapter {
 			message: (event) => this.handleMessage(event),
 			messageUpdate: (event) => this.handleMessageUpdate(event),
 			interaction: (interaction) => this.handleInteraction(interaction),
-			// A new session lost the events in between (a resume replays them). The first Ready comes before start()
-			// has the bot id: that one is the daemon's own startup recover(). Marks go first: a thread may have replaced one.
+			// A new session lost the events in between (a resume replays them): the first Ready comes before start() has the
+			// bot id, so that one is the daemon's own startup recover(). Marks go first: a thread may have replaced one.
 			ready: ({ resumed }) => {
 				if (resumed || this.#botUserId === undefined) return;
 				this.#inline.forgetAllMarks();
@@ -318,9 +334,10 @@ export class DiscordAdapter implements ChannelAdapter {
 			},
 		};
 		this.#ready = this.#transport.start(handlers).then(
-			({ botUserId }) => {
+			({ botUserId, applicationId }) => {
 				this.#botUserId = botUserId;
 				this.#log.info("discord_ready", { bot_user_id: botUserId });
+				void syncGuildSlashCommands(this.#transport, applicationId, this.#guildIds ?? [], this.#log);
 				return botUserId;
 			},
 			(err: unknown) => {
@@ -419,11 +436,8 @@ export class DiscordAdapter implements ChannelAdapter {
 		return true;
 	}
 
-	/**
-	 * The recovery notice where the recovered answers show: a reply to the oldest recovered DM message, or in the
-	 * thread of the oldest recovered server root that opened one. A thread channel gets none (its answers are in it),
-	 * nor does a channel whose recovered messages opened no thread (commands): the channel body stays clean.
-	 */
+	/** The recovery notice where the recovered answers show: a reply to the oldest recovered DM message, or in the thread
+	 * of the oldest recovered server root that opened one. A thread channel or one whose messages opened no thread gets none. */
 	async #recoveryNotice(target: { channelId: string; dm: boolean; recovered: readonly string[] }): Promise<void> {
 		const opened = target.recovered.filter((id) => this.#recoveredThreads.delete(id));
 		const anchor = (target.dm ? target.recovered : opened).reduce<string | undefined>(
@@ -443,6 +457,7 @@ export class DiscordAdapter implements ChannelAdapter {
 
 	/** Component interaction (button/select): ACK within 3s (ephemeral denial or type 6), then dispatch `core.onAction`. */
 	async handleInteraction(interaction: DiscordInteraction): Promise<void> {
+		if (interaction.type === APPLICATION_COMMAND) return handleSlashInteraction(this.#slash, interaction);
 		if (interaction.type !== MESSAGE_COMPONENT) return;
 		if (this.#seenInteractions.has(interaction.id)) {
 			this.#log.info("interaction_duplicate", { id: interaction.id });
@@ -529,11 +544,8 @@ export class DiscordAdapter implements ChannelAdapter {
 		);
 	}
 
-	/**
-	 * An owner's edit of a message the bot recorded: taken once as a new owner
-	 * input under the original's keys, led by `EDIT_MARKER`. Anything else a `MESSAGE_UPDATE` carries (embed refresh,
-	 * partial payload, an edit of a message the bot never took or of a command, a late edit) is dropped.
-	 */
+	/** An owner's edit of a message the bot recorded: taken once as a new owner input under the original's keys, led by
+	 * `EDIT_MARKER`. Any other `MESSAGE_UPDATE` (embed refresh, partial payload, a message never taken, a command) is dropped. */
 	async handleMessageUpdate(update: DiscordMessageUpdate): Promise<void> {
 		await guardInbound(this.#log, { channel: update.channel_id, id: update.id }, this.#onInboundFailure, async () => {
 			const { type, content, author, edited_timestamp: editedAt } = update;
@@ -594,10 +606,8 @@ export class DiscordAdapter implements ChannelAdapter {
 		return run;
 	}
 
-	/**
-	 * `injected`: a `jabbu-pocket inject` message (`OwnerIngest.injected`), which may not answer a card. `onThread`: told when
-	 * the message opened its own thread (recovery picks its notice's place by it).
-	 */
+	/** `injected`: a `jabbu-pocket inject` message (`OwnerIngest.injected`), which may not answer a card. `onThread`: told
+	 * when the message opened its own thread (recovery picks its notice's place by it). */
 	async #processMessage(
 		event: DiscordMessageEvent,
 		quoted: readonly string[],
@@ -639,9 +649,8 @@ export class DiscordAdapter implements ChannelAdapter {
 			({ conversationId, threadId } = place);
 		}
 		if (!fromBackfill) seedBackfillTarget(this.#backfillCursors, this.#clock.now(), event.channel_id); // after the gates: only a taken message enrols its channel (r70 F7)
-		// One thread's intake runs in arrival order: an edit must not overtake the original, a reply must not record before
-		// its root (other threads run beside). A DM shares the conversation's top-level key, so a slow download is not
-		// overtaken by the plain message after it. A thread reply first waits out its root's placement, so it queues behind the root.
+		// One thread's intake runs in arrival order: an edit must not overtake the original, a reply must not record before its
+		// root. A thread reply waits out its root's placement (other threads run beside); a DM shares the top-level key.
 		if (threadId !== undefined) await this.#chains.get(`place:${conversationId}`);
 		const intakeKey = threadRefOf(conversationId, dm ? TOP_LEVEL_TS : (threadId ?? event.id));
 		return this.#chain(this.#chains, intakeKey, () =>
@@ -650,8 +659,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				quoted,
 				injected,
 				onThread,
-				// Inside the chain, like the edit checks below it: a backfill row the owner edited meanwhile goes the
-				// edit way when the bot took its original.
+				// Inside the chain, like the edit checks below it: a row the owner edited meanwhile goes the edit way.
 				fromBackfill
 					? backfillEditAt(event, this.#core.hasInbound?.(threadRefOf(conversationId, event.id)) === true)
 					: editedAt,
@@ -746,8 +754,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			channelType: dm ? "im" : "channel",
 			platform: "discord" as const,
 		};
-		// The owner gate and addressing are settled above, before any download; the placeholder only stands in for the
-		// notes the download adds to an empty text.
+		// The owner gate and addressing are settled above, before any download; the placeholder stands in for the notes.
 		const files = event.attachments ?? [];
 		const gate = normalizeInbound({
 			...args,
@@ -787,12 +794,10 @@ export class DiscordAdapter implements ChannelAdapter {
 	}
 
 	/**
-	 * The edit as an owner input. `normalizeInbound` sees the original id and the edited text only, so the origin key
-	 * and thread ref come out as the original's; then the id gets its `#edit:` tail (a redelivery is a duplicate) and the
-	 * text its marker. A channel root's edit goes where the original went (the channel session or the thread it opened); none is opened here.
-	 * The origin is the one the original was recorded under, not the place-derived one: a lane-thread message was
-	 * recorded under the lane's origin and a routed card reply under the asking origin, and the edit's correction
-	 * belongs to that same session.
+	 * The edit as an owner input: `normalizeInbound` sees only the original id and the edited text, so origin key and thread
+	 * ref come out as the original's; the id gets its `#edit:` tail (a redelivery is a duplicate) and the text its marker,
+	 * and a channel root's edit goes where the original went. The origin is the original's recorded one (a lane thread's
+	 * message was recorded under the lane's origin), never the place-derived one, so the correction belongs to that session.
 	 */
 	async #recordEdit(
 		event: DiscordMessageEvent,
@@ -955,10 +960,8 @@ export class DiscordAdapter implements ChannelAdapter {
 		});
 	}
 
-	/**
-	 * An owner reply to an approval card settles it: in a DM or channel the reply points at the card message, inside a
-	 * thread started from the card the thread is the card. `undefined`: no card behind it, the normal path goes on.
-	 */
+	/** An owner reply to an approval card settles it: in a DM or channel the reply points at the card message, inside a
+	 * thread started from the card the thread is the card. `undefined`: no card behind it, the normal path goes on. */
 	async #processCardReply(
 		event: DiscordMessageEvent,
 		conversationId: string,
@@ -996,10 +999,8 @@ export class DiscordAdapter implements ChannelAdapter {
 		}
 	}
 
-	/**
-	 * Registers the thread before any await, so a delivery finishing it meanwhile waits for `setup`. `typing`: an owner
-	 * message whose turn shows its status also gets the typing indicator (a peer's never does).
-	 */
+	/** Registers the thread before any await, so a delivery finishing it meanwhile waits for `setup`. `typing`: an owner
+	 * message whose turn shows its status also gets the typing indicator (a peer's never does). */
 	#beginStatus(
 		threadRef: string,
 		conversationId: string,
@@ -1023,9 +1024,9 @@ export class DiscordAdapter implements ChannelAdapter {
 	// ---- typing indicator ----
 
 	/**
-	 * Types once at once, then every `TYPING_INTERVAL_MS` on the adapter's own timer, until the first answer, the turn's
-	 * end, `TYPING_MAX_MS` or a failed call. One entry per thread: a second message of the same turn adds nothing. A
-	 * restart drain types nothing (the message waits for the next process).
+	 * Types once at once, then every `TYPING_INTERVAL_MS` on the adapter's own timer, until the first answer, the turn's end,
+	 * `TYPING_MAX_MS` or a failed call. One entry per thread: a second message of the same turn adds nothing, and a restart
+	 * drain types nothing (the message waits for the next process).
 	 */
 	async #startTyping(threadRef: string, conversationId: string, root: string): Promise<void> {
 		if (this.#typing.has(threadRef) || this.#core.isDraining?.() === true) return;
@@ -1162,10 +1163,8 @@ export class DiscordAdapter implements ChannelAdapter {
 		return info !== undefined && isThreadChannel(info) && (parentId === undefined || info.parentId === parentId);
 	};
 
-	/**
-	 * Marks the turn finished: the status message is deleted (`delete`: the answer carries the footer) or becomes
-	 * ✅/⚠️ (`update`), 👀 is removed and the result mark added. Retried by tick() under a rate limit. Only `origin`'s turn.
-	 */
+	/** Marks the turn finished: the status message is deleted (`delete`: the answer carries the footer) or becomes
+	 * ✅/⚠️ (`update`), 👀 is removed and the result mark added. Retried by tick() under a rate limit. Only `origin`'s turn. */
 	async finishStatus(ref: string, origin: string, outcome: FinalOutcome, action: "delete" | "update"): Promise<void> {
 		this.#stopTyping(ref, true);
 		await Promise.all([this.#status.finish(ref, origin, outcome, action), this.#threadStatus.finish(ref)]);
