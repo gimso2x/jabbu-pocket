@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { renderUnit } from "../src/cli/units";
+import { EXIT_START_REFUSED } from "../src/discord/app-check";
 import { runCliCapture } from "./helpers/daemon-process";
 import { isRoot } from "./helpers/privileges";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
@@ -116,6 +117,16 @@ describe("jabbu-pocket units render --dry-run", () => {
 		// It is a [Service] directive: the same line under [Unit] or [Install] would do nothing.
 		expect(sections(run.out).get("jabbu.service")?.split("\n")).toContain("OOMPolicy=continue");
 		expect(service.split("\n")).toEqual(expect.arrayContaining(["KillMode=mixed", "LimitCORE=0"]));
+	});
+
+	test("[Service] does not restart a daemon whose start Discord refused for good (the daemon's exit status)", async () => {
+		const home = tempDir("jabbu-units-home-");
+		const run = await render(["--dry-run"], home);
+		expect(run.code).toBe(0);
+		const service = serviceSection(sections(run.out).get("jabbu.service") ?? "").split("\n");
+		expect(service).toEqual(
+			expect.arrayContaining(["Restart=on-failure", `RestartPreventExitStatus=${EXIT_START_REFUSED}`]),
+		);
 	});
 
 	test("AC-4: JABBU_HOME adds one Environment=JABBU_HOME= line to every .service and none to timers", async () => {

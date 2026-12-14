@@ -7,6 +7,7 @@ import { type JabbuConfig, readDiscordToken } from "../config";
 import { splitModel } from "../core/model-id";
 import { resolveOriginPreset } from "../core/presets";
 import { crashHook } from "../crash";
+import { EXIT_START_REFUSED, startRefusedForGood } from "../discord/app-check";
 import { DiscordBinding } from "../discord/binding";
 import { DiscordChannel } from "../discord/channel";
 import { DiscordSocketTransport } from "../discord/socket-transport";
@@ -279,7 +280,7 @@ export async function runDaemon(
 		watchdog.stop();
 		log.stop();
 		lock.release();
-		return shutdown.stopping ? 0 : 1;
+		return shutdown.stopping ? 0 : startRefusedForGood(error) ? EXIT_START_REFUSED : 1;
 	}
 	configWatch = startConfigWatch({ homeDir: config.homeDir, daemon, log });
 	// A change saved after `bootConfigText` was read but before the watcher started is past its fingerprint: apply it once (r58 F1).
