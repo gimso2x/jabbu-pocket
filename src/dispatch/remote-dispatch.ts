@@ -13,6 +13,7 @@ import { agyOccupant, startTask, type TaskDispatchDeps, taskSummaryLine } from "
 import type { NewTaskSpec } from "../tasks/docs";
 import { pickTaskHost } from "../tasks/host-picker";
 import { notePrompt } from "../tasks/prompt-notes";
+import type { QueueEnqueueResult } from "../tasks/queue";
 import { type SyncLocalBaseResult, syncLocalBaseToRemote } from "../tasks/remote-base-sync";
 import { applyRiskFloor } from "../tasks/risk-floor";
 import {
@@ -148,13 +149,39 @@ export interface NewTaskSpecDispatchInput {
 	originKey: string;
 	herdrOffMessage: string;
 	taskDeps: TaskDispatchDeps;
-	gateWork: (text: string | undefined, signal: AbortSignal) => Promise<{ suffix: string; approved: boolean }>;
+	gateWork: (text: string | undefined, signal: AbortSignal) => Promise<DispatchSpecGate>;
 	signal: AbortSignal;
 }
 
+/** Result of the safety gate: the reply suffix, whether the owner approved, and why a non-interactive caller was held. */
+export interface DispatchSpecGate {
+	suffix: string;
+	approved: boolean;
+	refused?: string[];
+}
+
+export type DispatchSpecResult =
+	| { kind: "started"; taskId: string; text: string }
+	| { kind: "refused"; reasons: string[]; text: string }
+	| { kind: "failed"; error: string; text: string }
+	| { kind: "needs_approval"; reasons: string[]; text: string };
+
+/** The tool reply of a new `[TASK]` dispatch. */
+export async function dispatchNewTaskSpec(
+	input: NewTaskSpecDispatchInput & { enqueueOnFull?: boolean },
+): Promise<string> {
+	return (await dispatchTaskSpecCore(input)).text;
+}
+
 /** Picks target host (`dispatchPool` / explicit / `local`), runs safety checks and starts a new `[TASK]`. */
-export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Promise<string> {
+export async function dispatchTaskSpecCore(
+	input: NewTaskSpecDispatchInput & { enqueueOnFull?: boolean },
+): Promise<DispatchSpecResult> {
 	const { rawHost, spec, workerKind, task, force, herdrOn, hosts, taskDeps } = input;
+	let startedId: string | undefined;
+	const onRegistered = (id: string): void => {
+		startedId = id;
+	};
 	const cache = input.probeCache ?? defaultRemoteProbeCache;
 	// Pre-pick reservation counts: the re-check compares against these (a concurrent pick shares the probe snapshot).
 	const reservedBefore = new Map(Object.keys(hosts ?? {}).map((host) => [host, cache.inflightCount(host)] as const));
@@ -220,7 +247,7 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 		(topic): topic is string => topic !== undefined,
 	);
 	const refusePoolNow = picked.kind === "refused" && (!force || taskDeps.confirmForce === undefined);
-	const gate = refusePoolNow
+	const gate: DispatchSpecGate = refusePoolNow
 		? { suffix: "", approved: false }
 		: await input
 				.gateWork(task === undefined || task === "" ? undefined : [task, ...topics].join("\n"), input.signal)
@@ -228,6 +255,10 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 					releaseReservation();
 					throw error;
 				});
+	if (gate.refused !== undefined && gate.refused.length > 0) {
+		releaseReservation();
+		return { kind: "needs_approval", reasons: gate.refused, text: "" };
+	}
 	const approvedRisk = gate.approved && ["L0", "L1", "L2"].includes(spec.risk) ? "L3" : spec.risk;
 	const floored = applyRiskFloor(approvedRisk, topics);
 	if (floored.note !== undefined)
@@ -241,21 +272,47 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 		runtime: herdrOn || taskDeps.headless !== undefined,
 	};
 	const worker = workerKind === "agy" ? resolveAgyWorker(tier, agyOptions) : tier;
-	let startDeps = taskDeps;
+	let startDeps: TaskDispatchDeps = { ...taskDeps, onRegistered };
 	if (picked.kind === "refused") {
 		const quotaHold = taskDeps.quotaRefusal?.(worker.model ?? undefined);
 		const reasons = [...(quotaHold === undefined ? [] : [quotaHold]), ...picked.reasons];
 		const confirmed = force && taskDeps.confirmForce !== undefined && (await taskDeps.confirmForce(reasons));
 		if (!confirmed) {
 			taskDeps.log.warn("task_start_refused_pool", { repo: spec.repo, reasons });
-			return `시작 거부: ${reasons.join(", ")}`;
+			let text = `시작 거부: ${reasons.join(", ")}`;
+			const queue = taskDeps.ledger.queue;
+			if (input.enqueueOnFull === true && queue !== undefined) {
+				const threadRef = taskDeps.threadRef();
+				try {
+					const result = queue.enqueue(
+						{
+							rawSpec: spec,
+							task: task ?? "",
+							originKey: input.originKey,
+							...(threadRef === undefined ? {} : { threadRef }),
+							...(rawHost === undefined ? {} : { requestedHost: rawHost }),
+							...(workerKind === undefined ? {} : { workerKind }),
+						},
+						{
+							homeDir: input.homeDir,
+							...(resolvedHostEntry?.branchRules === undefined ? {} : { branchRules: resolvedHostEntry.branchRules }),
+						},
+					);
+					text += queueLine(result);
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					taskDeps.log.warn("task_queue_enqueue_failed", { repo: spec.repo, error: message });
+					text += `\n큐 적재 실패: ${message}`;
+				}
+			}
+			return { kind: "refused", reasons, text };
 		}
 		// A force-confirmed fallback start reserves its host too, so two confirmed dispatches cannot overfill it (r74 F7).
 		if (picked.fallback.host !== null) {
 			reservedHost = picked.fallback.host;
 			cache.noteInflightStarted(reservedHost);
 		}
-		startDeps = { ...taskDeps, confirmForce: async () => true };
+		startDeps = { ...taskDeps, onRegistered, confirmForce: async () => true };
 	} else if (picked.auto) {
 		taskDeps.log.info("dispatch_pool_picked", {
 			origin: input.originKey,
@@ -308,10 +365,29 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 	if (!synced?.ok) {
 		const syncError = synced?.error;
 		taskDeps.log.warn("dispatch_remote_base_sync_failed", { host: resolvedHost, repo: spec.repo, error: syncError });
-		return `시작 실패: ${syncError}`;
+		return { kind: "failed", error: String(syncError), text: `시작 실패: ${syncError}` };
 	}
-	if (resolvedHost !== null && !started.startsWith("시작 실패:") && !started.startsWith("시작 거부:")) {
-		cache.noteWorkerStarted(resolvedHost);
+	const failedStart = started.startsWith("시작 실패:");
+	const refusedStart = started.startsWith("시작 거부:");
+	if (resolvedHost !== null && !failedStart && !refusedStart) cache.noteWorkerStarted(resolvedHost);
+	const text = redact(started) + (floored.note === undefined ? "" : `\n${floored.note}`) + gate.suffix;
+	if (failedStart) return { kind: "failed", error: started.slice("시작 실패:".length).trim(), text };
+	if (refusedStart) return { kind: "refused", reasons: [started.slice("시작 거부:".length).trim()], text };
+	return { kind: "started", taskId: startedId ?? "", text };
+}
+
+/** The one-line queue outcome appended to a pool refusal. */
+function queueLine(result: QueueEnqueueResult): string {
+	switch (result.kind) {
+		case "queued":
+			return `\n작업 백로그 큐에 넣었습니다(${result.row.queueId}) — 빈 슬롯이 나면 자동으로 시작합니다.`;
+		case "needs_approval":
+			return `\n승인이 필요해 큐에 보류로 넣었습니다(${result.row.queueId}): ${result.reasons.join(", ")}`;
+		case "duplicate":
+			return `\n같은 작업이 이미 큐에 있습니다(${result.row.queueId}).`;
+		case "cooldown":
+			return `\n같은 작업이 최근에 실패해 잠시 다시 넣지 않습니다(${result.row.queueId}).`;
+		case "refused":
+			return `\n큐에도 넣지 못했습니다: ${result.reasons.join(", ")}`;
 	}
-	return redact(started) + (floored.note === undefined ? "" : `\n${floored.note}`) + gate.suffix;
 }

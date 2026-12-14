@@ -49,6 +49,7 @@ type HostEntry = DispatchHostConfig;
 export interface TaskDispatchDeps {
 	ledger: TaskLedger;
 	originKey: string;
+	onRegistered?(taskId: string): void;
 	/** The session's current conversation thread (`<channel>:<ts>`); the task thread. */
 	threadRef(): string | undefined;
 	/** The [TASK] root message text, from the inbound ledger. */
@@ -223,6 +224,7 @@ export async function startTask(deps: TaskDispatchDeps, input: TaskStartInput): 
 		acceptance: acceptanceItems(spec.acceptance),
 		worker: { ...worker, ...(spec.tierConfidence === undefined ? {} : { tierConfidence: spec.tierConfidence }) },
 	});
+	deps.onRegistered?.(row.taskId);
 	const git = { repo: row.repo, worktree: row.worktree, branch: row.branch };
 	let worktreeCreated = false,
 		recorded = false;

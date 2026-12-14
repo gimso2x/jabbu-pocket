@@ -16,6 +16,7 @@ import {
 	CLAIM,
 	COLUMNS,
 	DISPATCH,
+	dedupeBlocker,
 	EXPIRE,
 	FAIL_INTERRUPTED,
 	MOVE,
@@ -44,6 +45,7 @@ import {
 	setState,
 	stateValue,
 	TODAY,
+	taskRowOf,
 } from "./queue-records";
 import { applyRiskFloor } from "./risk-floor";
 
@@ -132,7 +134,7 @@ export class TaskQueue {
 		};
 		return writeTx(this.#db, (): QueueEnqueueResult => {
 			const now = this.#clock.now();
-			const blocked = this.#dedupeBlocker(dedupeKey, now);
+			const blocked = dedupeBlocker(this.#db, dedupeKey, now);
 			if (blocked !== undefined) return blocked;
 			const depth = queueCount(this.#db, `SELECT COUNT(*) AS n FROM task_queue WHERE status IN ${ACTIVE}`);
 			if (depth >= QUEUE_LIMITS.maxActive) return refuse([`큐가 ${QUEUE_LIMITS.maxActive}개로 가득 찼습니다`]);
@@ -206,7 +208,7 @@ export class TaskQueue {
 			const now = this.#clock.now();
 			const result: QueueReconcileResult = { dispatched: 0, requeued: 0, failed: 0, kept: 0 };
 			for (const row of queueRows(this.#db, `SELECT ${COLUMNS} FROM task_queue WHERE status = 'dispatching'`)) {
-				if (row.taskId !== null && this.#taskRow(row.taskId) !== undefined) {
+				if (row.taskId !== null && taskRowOf(this.#db, row.taskId) !== undefined) {
 					queueRun(this.#db, SET_DISPATCHED, now, row.queueId);
 					result.dispatched++;
 				} else if (row.claimedAt !== null && now - row.claimedAt < QUEUE_LIMITS.staleClaimMs) result.kept++;
@@ -283,6 +285,38 @@ export class TaskQueue {
 		});
 	}
 
+	/** `dispatching` → `needs_approval`: 승인 대기로 보류하며 시도 횟수는 그대로 둡니다. */
+	hold(queueId: string, reason: string): QueueRow {
+		this.#writable("hold");
+		return writeTx(this.#db, () => {
+			this.#require(queueId, "dispatching");
+			queueRun(
+				this.#db,
+				"UPDATE task_queue SET status = 'needs_approval', claimed_at = NULL, last_error = ?, updated_at = ? WHERE queue_id = ? AND status = 'dispatching'",
+				redact(reason).slice(0, 500),
+				this.#clock.now(),
+				queueId,
+			);
+			return this.#row(queueId);
+		});
+	}
+
+	/** 행의 스레드 참조를 기록합니다(상태 무관). */
+	setThreadRef(queueId: string, threadRef: string): QueueRow {
+		this.#writable("setThreadRef");
+		return writeTx(this.#db, () => {
+			this.#require(queueId);
+			queueRun(
+				this.#db,
+				"UPDATE task_queue SET thread_ref = ?, updated_at = ? WHERE queue_id = ?",
+				redact(threadRef).trim(),
+				this.#clock.now(),
+				queueId,
+			);
+			return this.#row(queueId);
+		});
+	}
+
 	/** Cancels a row that has not started dispatching; a claimed or settled row is refused. */
 	cancel(queueId: string): QueueRow {
 		return this.#settle("cancel", queueId, "cancelled", ["queued", "needs_approval"]);
@@ -318,52 +352,6 @@ export class TaskQueue {
 			consecutiveFailures: stateValue(this.#db, "consecutive_failures") ?? 0,
 			circuitOpenedAt: openedAt > 0 ? openedAt : null,
 		};
-	}
-
-	/** The duplicate/cooldown answer a `dedupeKey` already earns; `undefined` when it may be queued again. */
-	#dedupeBlocker(key: string | null, now: number): QueueEnqueueResult | undefined {
-		if (key === null) return undefined;
-		const active = queueRow(
-			this.#db,
-			`SELECT ${COLUMNS} FROM task_queue WHERE dedupe_key = ? AND status IN ${ACTIVE} ORDER BY created_at DESC LIMIT 1`,
-			key,
-		);
-		if (active !== undefined) return { kind: "duplicate", row: active };
-		const failed = queueRow(
-			this.#db,
-			`SELECT ${COLUMNS} FROM task_queue WHERE dedupe_key = ? AND status = 'failed' AND updated_at > ?
-				ORDER BY updated_at DESC LIMIT 1`,
-			key,
-			now - QUEUE_LIMITS.failedCooldownMs,
-		);
-		if (failed !== undefined)
-			return { kind: "cooldown", row: failed, until: failed.updatedAt + QUEUE_LIMITS.failedCooldownMs };
-		const sent = queueRow(
-			this.#db,
-			`SELECT ${COLUMNS} FROM task_queue WHERE dedupe_key = ? AND status = 'dispatched' AND task_id IS NOT NULL
-				ORDER BY updated_at DESC LIMIT 1`,
-			key,
-		);
-		const task = sent === undefined || sent.taskId === null ? undefined : this.#taskRow(sent.taskId);
-		if (sent === undefined || task === undefined) return undefined;
-		if (task.status === "working" || task.status === "blocked" || task.status === "review")
-			return { kind: "duplicate", row: sent };
-		const closedAt = task.closedAt ?? task.updatedAt;
-		return closedAt > now - QUEUE_LIMITS.doneCooldownMs
-			? { kind: "cooldown", row: sent, until: closedAt + QUEUE_LIMITS.doneCooldownMs }
-			: undefined;
-	}
-
-	/** The task's status and close time when the ledger table exists and holds the row; `undefined` otherwise. */
-	#taskRow(taskId: string): { status: string; closedAt: number | null; updatedAt: number } | undefined {
-		if (this.#db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'").get() === null)
-			return undefined;
-		const row = this.#db.query("SELECT status, closed_at, updated_at FROM tasks WHERE task_id = ?").get(taskId) as {
-			status: string;
-			closed_at: number | null;
-			updated_at: number;
-		} | null;
-		return row === null ? undefined : { status: row.status, closedAt: row.closed_at, updatedAt: row.updated_at };
 	}
 
 	/** The shared move of a row that has not started: only from `from`, so a settled row never moves. */
