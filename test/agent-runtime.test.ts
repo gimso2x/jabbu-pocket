@@ -3,7 +3,7 @@ import type { AgentKind, JabbuConfig } from "../src/config";
 import { readBotUsageSummary } from "../src/daemon/bot-driver";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { effectiveProviderOfOrigin } from "../src/daemon/provider-resolve";
-import { getRuntime } from "../src/daemon/runtime";
+import { getRuntime, runtimeHasHostTools } from "../src/daemon/runtime";
 
 function stubConfig(overrides: Partial<JabbuConfig> = {}): JabbuConfig {
 	return {
@@ -45,6 +45,14 @@ describe("AgentRuntime registry", () => {
 
 	test("throws on unknown runtime kind", () => {
 		expect(() => getRuntime("unknown-kind" as AgentKind)).toThrow("unknown agent runtime");
+	});
+
+	test("runtimeHasHostTools matches runtime capabilities and live HostMcpServer readiness", () => {
+		expect(runtimeHasHostTools(undefined, false)).toBe(true);
+		expect(runtimeHasHostTools("omp", false)).toBe(true);
+		expect(runtimeHasHostTools("omp", true)).toBe(true);
+		expect(runtimeHasHostTools("agy", true)).toBe(true);
+		expect(runtimeHasHostTools("agy", false)).toBe(false);
 	});
 
 	test("preserves effectiveProviderOfOrigin behavior for omp and agy", () => {

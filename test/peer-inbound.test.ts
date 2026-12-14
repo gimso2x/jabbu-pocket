@@ -12,6 +12,7 @@ import { normalizePeerInbound, originKeyForMessage, threadRefOf } from "../src/c
 import { isTurnPromptFor, parseCommand, promptTextOf } from "../src/core/types";
 import type { Daemon } from "../src/daemon/daemon";
 import type { DiscordMessageEvent } from "../src/discord/transport";
+import { BOARD_NOTICE_HEAD } from "../src/lanes/board-notice";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearFreeze, writeFreeze } from "../src/ops/freeze";
@@ -477,6 +478,74 @@ describe("daemon: peer bot input", () => {
 		expect(after?.tools.sort()).toEqual(["discord_send_file", "jabbu_dispatch", "jabbu_request_approval"]);
 		const restartedPrompt = after?.driver.calls.find((c) => c.startsWith("prompt:")) ?? "";
 		expect(restartedPrompt).not.toContain(peerTouchedTurnNotice(origin));
+	});
+
+	test("agy with active hostMcp delivers peerTouchedTurnNotice once a peer joins a conversation", async () => {
+		await boot(true, { agent: "agy" });
+		const origin = thread(8001);
+		await send(ownerEvent(8001, "agy 첫 질문"));
+		await logs.waitFor(() => logs.count(/event=turn_start /) >= 1, "agy owner turn_start");
+		await send(peerEvent(8002, `<@${BOT}> 검토`, 8001));
+		built[0]?.driver.release();
+		await logs.waitFor(() => logs.count(/event=turn_start /) >= 2, "agy peer turn_start");
+		const prompts = (built[0]?.driver.calls ?? []).filter((c) => c.startsWith("prompt:")).map((c) => c.slice(7));
+		expect(prompts[1]).toContain(peerTouchedTurnNotice(origin));
+	});
+
+	test("agy with active hostMcp delivers boardNotice on untouched lanes and omits it on peer-touched lanes", async () => {
+		await boot(false, { agent: "agy" });
+		daemon?.store.insertLane({
+			name: "clean-lane",
+			title: "clean",
+			threadRef: `${CH}:${sf(8101)}`,
+			originKey: "jabbu/work/clean-lane",
+			cwd: home.dir,
+			sessionDir: join(home.dir, "sessions", "clean-lane"),
+			meta: { startedAt: 0, lastProgressAt: 0, steerSeq: 0 },
+		});
+		daemon?.store.insertLane({
+			name: "tainted-lane",
+			title: "tainted",
+			threadRef: `${CH}:${sf(8102)}`,
+			originKey: "jabbu/work/tainted-lane",
+			cwd: home.dir,
+			sessionDir: join(home.dir, "sessions", "tainted-lane"),
+			meta: { startedAt: 0, lastProgressAt: 0, steerSeq: 0 },
+		});
+		daemon?.store.laneBoard.addPost({
+			channel: "general",
+			authorOrigin: `discord/dm/${DM}`,
+			authorLabel: "main",
+			text: "agy 보드 공지",
+		});
+		transport.setChannel({ id: sf(8101), type: 11, parentId: CH, guildId: GUILD });
+		await send(ownerEvent(8104, "클린 레인 확인", 8101));
+		await logs.waitFor(() => logs.count(/event=turn_start .*origin=jabbu\/work\/clean-lane/) >= 1, "clean lane turn");
+		const cleanPrompt =
+			built.find((b) => b.origin === "jabbu/work/clean-lane")?.driver.calls.find((c) => c.startsWith("prompt:")) ?? "";
+		expect(cleanPrompt).toContain(BOARD_NOTICE_HEAD);
+		expect(cleanPrompt).toContain("agy 보드 공지");
+
+		daemon?.store.recordInbound({
+			originKey: "jabbu/work/tainted-lane",
+			platformMessageId: `${CH}:${sf(8103)}`,
+			textRef: "peer",
+			peerUserId: PEER,
+		});
+		daemon?.store.discard(`${CH}:${sf(8103)}`, "peer-taint");
+		transport.setChannel({ id: sf(8102), type: 11, parentId: CH, guildId: GUILD });
+		await send(ownerEvent(8105, "피어 레인 확인", 8102));
+		await logs.waitFor(
+			() =>
+				built
+					.find((b) => b.origin === "jabbu/work/tainted-lane")
+					?.driver.calls.some((c) => c.startsWith("prompt:") && isTurnPromptFor(c.slice(7), "피어 레인 확인")) ?? false,
+			"tainted lane owner turn",
+		);
+		const taintedPrompts = (built.find((b) => b.origin === "jabbu/work/tainted-lane")?.driver.calls ?? [])
+			.filter((c) => c.startsWith("prompt:"))
+			.map((c) => c.slice(7));
+		expect(taintedPrompts.some((p) => p.includes(BOARD_NOTICE_HEAD))).toBe(false);
 	});
 
 	describe("call-time guard over the tools only an untouched conversation has (AC-2·AC-3·AC-5)", () => {
