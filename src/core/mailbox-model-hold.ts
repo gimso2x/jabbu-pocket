@@ -3,12 +3,12 @@ import type { OmpEvent } from "../omp/driver";
 import { type HealedSessionModel, healSessionModelFile, newestSessionFile } from "../omp/session-heal";
 import { redact } from "../redact";
 import { isRefusalFallbackReason, NON_SESSION_ROLES, parseFallbackSelector } from "./mailbox-fallback";
-import { effectiveOriginSettings } from "./mailbox-settings";
+import { effectiveOriginSettings, originDefaultModel } from "./mailbox-settings";
 import type { MailboxDeps } from "./mailbox-types";
 import { originDirName } from "./origin-dir";
 
 type ModelHoldKind = "conversation" | "work" | "monitor";
-type HoldDeps = Pick<MailboxDeps, "log" | "originKey" | "store" | "defaultModel" | "onTurnWarning">;
+type HoldDeps = Pick<MailboxDeps, "log" | "originKey" | "store" | "presets" | "defaultModel" | "onTurnWarning">;
 interface Fallback {
 	from: string | undefined;
 	to: string;
@@ -147,14 +147,14 @@ export class ModelHold {
 	}
 
 	/**
-	 * Before a new turn's prompt: true when the turn must wait (the row stays pending). `expected.pinned` says the
-	 * owner chose the model for this conversation (`!model`), as opposed to the config default.
+	 * Before a new turn's prompt: true when the turn must wait (the row stays pending). `pinned` is the model the owner
+	 * chose for this conversation (`!model`); without one the expected model is the preset's or the config default.
 	 */
-	check(threadRef: string, expected: { model: string | undefined; pinned: boolean }): boolean {
+	check(threadRef: string, pinned: string | null | undefined): boolean {
 		const { log, originKey } = this.#deps;
 		this.#threadRef = threadRef;
 		this.#held = undefined;
-		const want = expected.model;
+		const want = pinned ?? originDefaultModel(this.#deps);
 		if (want === undefined || want.startsWith("agy/")) {
 			this.#expected = undefined;
 			return false;
@@ -174,7 +174,7 @@ export class ModelHold {
 			this.#tellFallback();
 			return false;
 		}
-		const hold = this.#kind === "conversation" && expected.pinned;
+		const hold = this.#kind === "conversation" && !!pinned;
 		this.#noticeOnce(threadRef, want, active, hold);
 		if (hold) this.#held = { expected: want, active };
 		return hold;
@@ -219,11 +219,11 @@ export async function healSessionFileFor(
 	deps: HoldDeps & Pick<MailboxDeps, "sessionBackupsRoot">,
 	threadRef?: string,
 ): Promise<HealedSessionModel | undefined> {
-	const { store, log, originKey, defaultModel, sessionBackupsRoot } = deps;
+	const { store, log, originKey, sessionBackupsRoot } = deps;
 	if (sessionBackupsRoot === undefined) return undefined;
 	const origin = store.getOrigin(originKey);
 	if (origin === undefined) return undefined;
-	const fallback = effectiveOriginSettings(store, originKey, origin).model ?? defaultModel;
+	const fallback = effectiveOriginSettings(store, originKey, origin).model ?? originDefaultModel(deps);
 	if (fallback === undefined) return undefined;
 	const file = origin.sessionFile ?? newestSessionFile(origin.sessionDir);
 	if (file === undefined) return undefined;
