@@ -232,7 +232,6 @@ export function clearQuotaLift(homeDir: string, provider?: string): number {
 	});
 }
 
-
 /** 프로바이더별 쿼터 보류 상태 머신. */
 export class ProviderQuotaGate {
 	readonly #holds = new Map<string, ProviderHoldCause[]>();
@@ -328,11 +327,13 @@ export class ProviderQuotaGate {
 		this.pruneExpired(now);
 		const provider = providerOfModel(model);
 		if (provider === undefined) return undefined;
-		if (lifts !== undefined) {
-			const allLift = lifts.get("*");
-			if (allLift !== undefined && allLift.untilMs > now) return undefined;
-			const providerLift = lifts.get(provider);
-			if (providerLift !== undefined && providerLift.untilMs > now) return undefined;
+		if (lifts !== undefined && ((lifts.get("*")?.untilMs ?? 0) > now || (lifts.get(provider)?.untilMs ?? 0) > now))
+			return undefined;
+		if (this.#unreadable !== undefined) {
+			return {
+				provider,
+				causes: [{ provider, label: "상태 파일 손상", usedPct: 100, releaseAt: now + FALLBACK_QUOTA_RELEASE_MS }],
+			};
 		}
 		const causes = this.#holds.get(provider);
 		return causes === undefined || causes.length === 0 ? undefined : { provider, causes: [...causes] };

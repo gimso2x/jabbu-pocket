@@ -9,6 +9,7 @@ import {
 	DEFAULT_QUOTA_HOLD_PCT,
 	DEFAULT_QUOTA_POLL_MINUTES,
 	formatHoldRefusal,
+	loadQuotaGateSnapshot,
 	ProviderQuotaGate,
 	providerOfModel,
 	QUOTA_LIFT_CACHE_MS,

@@ -33,27 +33,11 @@ interface InternalHold {
 	origins: Set<string>;
 }
 
-const UNIT_MS: Record<string, number> = {
-	ms: 1,
-	s: 1_000,
-	sec: 1_000,
-	secs: 1_000,
-	second: 1_000,
-	seconds: 1_000,
-	m: 60_000,
-	min: 60_000,
-	mins: 60_000,
-	minute: 60_000,
-	minutes: 60_000,
-	h: 3_600_000,
-	hr: 3_600_000,
-	hrs: 3_600_000,
-	hour: 3_600_000,
-	hours: 3_600_000,
-	d: 86_400_000,
-	day: 86_400_000,
-	days: 86_400_000,
-};
+const UNIT_MS: Record<string, number> = Object.fromEntries(
+	"ms:1,s:1e3,sec:1e3,secs:1e3,second:1e3,seconds:1e3,m:6e4,min:6e4,mins:6e4,minute:6e4,minutes:6e4,h:36e5,hr:36e5,hrs:36e5,hour:36e5,hours:36e5,d:864e5,day:864e5,days:864e5"
+		.split(",")
+		.map((e) => [e.slice(0, e.indexOf(":")), Number(e.slice(e.indexOf(":") + 1))]),
+);
 
 function wallPartsInZone(
 	utcMs: number,
@@ -373,32 +357,40 @@ export class QuotaRecoveryTracker {
 
 	restore(raw: string | undefined, now: number = Date.now()): StateLoadResult<number> {
 		this.#holds.clear();
-		if (raw === undefined) return;
-		try {
-			const parsed = JSON.parse(raw) as { version?: unknown; holds?: unknown };
-			if (parsed?.version !== 1 || !Array.isArray(parsed.holds)) return;
-			for (const item of parsed.holds) {
-				if (typeof item !== "object" || item === null) continue;
-				const rec = item as Partial<RuntimeQuotaHold>;
-				if (typeof rec.provider !== "string" || typeof rec.reason !== "string") continue;
-				if (typeof rec.hitAt !== "number" || !Number.isFinite(rec.hitAt)) continue;
-				if (rec.resetAt !== undefined && (typeof rec.resetAt !== "number" || !Number.isFinite(rec.resetAt))) continue;
-				const origins = Array.isArray(rec.origins)
-					? rec.origins.filter((o): o is string => typeof o === "string" && o !== "")
-					: [];
-				const key = rec.provider.trim().toLowerCase() || "*";
-				this.#holds.set(key, {
-					provider: key,
-					reason: rec.reason,
-					hitAt: rec.hitAt,
-					// Cursors written before `lastErrorAt` existed carry none: the window arms off `hitAt`.
-					...(Number.isFinite(rec.lastErrorAt) ? { lastErrorAt: rec.lastErrorAt as number } : {}),
-					...(rec.resetAt === undefined ? {} : { resetAt: rec.resetAt }),
-					origins: new Set(origins),
-				});
-			}
-		} catch {
-			this.#holds.clear();
+		const loaded = loadJsonTextState(raw, (value) => {
+			if (typeof value !== "object" || value === null) return undefined;
+			const parsed = value as { version?: unknown; holds?: unknown };
+			return parsed.version === 1 && Array.isArray(parsed.holds) ? parsed.holds : undefined;
+		});
+		if (loaded.kind === "missing") return loaded;
+		if (loaded.kind === "unreadable") {
+			this.#holds.set("*", {
+				provider: "*",
+				reason: `quota recovery cursor unreadable: ${loaded.detail}`,
+				hitAt: now,
+				origins: new Set(),
+			});
+			return loaded;
 		}
+		for (const item of loaded.value) {
+			if (typeof item !== "object" || item === null) continue;
+			const rec = item as Partial<RuntimeQuotaHold>;
+			if (typeof rec.provider !== "string" || typeof rec.reason !== "string") continue;
+			if (typeof rec.hitAt !== "number" || !Number.isFinite(rec.hitAt)) continue;
+			if (rec.resetAt !== undefined && (typeof rec.resetAt !== "number" || !Number.isFinite(rec.resetAt))) continue;
+			const origins = Array.isArray(rec.origins)
+				? rec.origins.filter((o): o is string => typeof o === "string" && o !== "")
+				: [];
+			const key = rec.provider.trim().toLowerCase() || "*";
+			this.#holds.set(key, {
+				provider: key,
+				reason: rec.reason,
+				hitAt: rec.hitAt,
+				...(Number.isFinite(rec.lastErrorAt) ? { lastErrorAt: rec.lastErrorAt as number } : {}),
+				...(rec.resetAt === undefined ? {} : { resetAt: rec.resetAt }),
+				origins: new Set(origins),
+			});
+		}
+		return { kind: "ok", value: this.#holds.size };
 	}
 }
