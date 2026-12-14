@@ -24,7 +24,7 @@ concurrency:
 jobs:
   # The whole test suite, sharded across 4 runners. The static gates and TLA+ models run beside it in `static`,
   # so the required path waits for the longer of the two, not for their sum.
-  test:
+  test-shard:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -47,6 +47,19 @@ jobs:
         run: bun test --parallel=4 --shard="$SHARD/4"
       - if: always() && !cancelled()
         uses: ./.github/actions/check-clean-worktree
+
+  # 브랜치 보호 필수 체크(`test`) 유지용 집계 게이트: 4개 샤드가 모두 성공해야 통과한다.
+  test:
+    name: test
+    if: ${{ always() }}
+    needs: [test-shard]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all unit test shards to succeed
+        env:
+          TEST_SHARD_RESULT: ${{ needs.test-shard.result }}
+        run: test "$TEST_SHARD_RESULT" = success
 
   # What `test` does not run: check, knip, repository hygiene and the TLA+ models (run in parallel).
   static:
@@ -347,13 +360,13 @@ jobs:
   ci-required:
     name: ci-required
     if: ${{ always() }}
-    needs: [test, static, e2e-omp-mock]
+    needs: [test-shard, static, e2e-omp-mock]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require essential CI jobs to succeed
         env:
-          TEST_RESULT: ${{ needs.test.result }}
+          TEST_RESULT: ${{ needs.test-shard.result }}
           STATIC_RESULT: ${{ needs.static.result }}
           E2E_RESULT: ${{ needs.e2e-omp-mock.result }}
         run: |

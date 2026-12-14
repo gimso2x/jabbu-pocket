@@ -19,9 +19,9 @@ type Step = {
 	env?: Record<string, string>;
 	with?: Record<string, unknown>;
 };
-const LINUX_CORE_JOB_IDS = ["test", "test-arm64", "e2e-omp-mock", "e2e-omp-mock-arm64"] as const;
+const LINUX_CORE_JOB_IDS = ["test-shard", "test-arm64", "e2e-omp-mock", "e2e-omp-mock-arm64"] as const;
 const WORKTREE_GUARDED_JOB_IDS = [...LINUX_CORE_JOB_IDS, "static", "test-wsl", "test-windows-smoke"] as const;
-const JOB_IDS = [...WORKTREE_GUARDED_JOB_IDS, "finding-gate", "ci-required"] as const;
+const JOB_IDS = [...WORKTREE_GUARDED_JOB_IDS, "test", "finding-gate", "ci-required"] as const;
 type JobId = (typeof JOB_IDS)[number];
 type Job = {
 	name?: string;
@@ -220,6 +220,7 @@ describe("ci.yml", () => {
 
 	test("all CI jobs keep their structure, hygiene gate, multi-env coverage and clean-worktree guard", () => {
 		expect(Object.keys(workflow.jobs)).toEqual([
+			"test-shard",
 			"test",
 			"static",
 			"test-arm64",
@@ -231,6 +232,7 @@ describe("ci.yml", () => {
 			"ci-required",
 		]);
 		expect(workflow.jobs["test-arm64"]["runs-on"]).toBe("ubuntu-24.04-arm");
+		expect(workflow.jobs["test-shard"]["runs-on"]).toBe("ubuntu-24.04");
 		expect(workflow.jobs.test["runs-on"]).toBe("ubuntu-24.04");
 		expect(workflow.jobs["e2e-omp-mock"]["runs-on"]).toBe("ubuntu-24.04");
 		expect(workflow.jobs["e2e-omp-mock-arm64"]["runs-on"]).toBe("ubuntu-24.04-arm");
@@ -248,16 +250,20 @@ describe("ci.yml", () => {
 			'bun scripts/check-finding-gate.ts --event "$GITHUB_EVENT_PATH"',
 		]);
 		// The suite is sharded across 4 runners while the static gates + TLA+ run beside it in parallel.
-		for (const jobId of ["test", "test-arm64", "test-wsl"] as const) {
+		for (const jobId of ["test-shard", "test-arm64", "test-wsl"] as const) {
 			expect(workflow.jobs[jobId].strategy).toEqual({ "fail-fast": false, matrix: { shard: [1, 2, 3, 4] } });
 		}
-		expect(workflow.jobs.test.steps.map((step) => step.run ?? step.uses)).toEqual([
+		expect(workflow.jobs["test-shard"].steps.map((step) => step.run ?? step.uses)).toEqual([
 			expect.stringContaining("actions/checkout@"),
 			"./.github/actions/setup",
 			expect.stringContaining("ci-install-gitleaks.sh"),
 			'bun test --parallel=4 --shard="$SHARD/4"',
 			"./.github/actions/check-clean-worktree",
 		]);
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
+		expect(workflow.jobs.test.if).toBe("${{ always() }}");
+		expect(workflow.jobs.test.needs).toEqual(["test-shard"]);
+		expect(workflow.jobs.test.steps[0]?.run).toContain('test "$TEST_SHARD_RESULT" = success');
 		expect(workflow.jobs.static["runs-on"]).toBe("ubuntu-24.04");
 		expect(workflow.jobs.static.needs).toBeUndefined();
 		expect(workflow.jobs.static.steps.map((step) => step.run ?? step.uses)).toEqual([
@@ -272,11 +278,11 @@ describe("ci.yml", () => {
 		]);
 		// arm64 keeps both halves in one sharded job (static gates on shard 1 only), without the TLA+ models.
 		const gateRuns = ["bun run check", "bun run knip", "bun scripts/check-repo-hygiene.ts"];
-		expect(workflow.jobs["test-arm64"].steps.slice(0, 3)).toEqual(workflow.jobs.test.steps.slice(0, 3));
+		expect(workflow.jobs["test-arm64"].steps.slice(0, 3)).toEqual(workflow.jobs["test-shard"].steps.slice(0, 3));
 		expect(workflow.jobs["test-arm64"].steps.slice(3, 6).map((step) => step.run)).toEqual(gateRuns);
 		expect(workflow.jobs["test-arm64"].steps.slice(3, 6).every((step) => step.if === "matrix.shard == 1")).toBe(true);
 		expect(workflow.jobs["test-arm64"].steps.slice(3, 6).some((step) => step.env !== undefined)).toBe(false);
-		expect(workflow.jobs["test-arm64"].steps.slice(6)).toEqual(workflow.jobs.test.steps.slice(3));
+		expect(workflow.jobs["test-arm64"].steps.slice(6)).toEqual(workflow.jobs["test-shard"].steps.slice(3));
 		const staticParallel = workflow.jobs.static.steps.find((step) => step.run?.includes("bun run check"))?.run ?? "";
 		for (const cmd of gateRuns) expect(staticParallel).toContain(cmd);
 		expect(workflow.jobs["e2e-omp-mock-arm64"].steps).toEqual(workflow.jobs["e2e-omp-mock"].steps);
@@ -317,7 +323,7 @@ describe("ci.yml", () => {
 		const required = workflow.jobs["ci-required"];
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
 		expect(required.if).toBe("${{ always() }}");
-		expect(required.needs).toEqual(["test", "static", "e2e-omp-mock"]);
+		expect(required.needs).toEqual(["test-shard", "static", "e2e-omp-mock"]);
 		expect(required.steps[0]?.run).toContain('test "$TEST_RESULT" = success');
 		expect(required.steps[0]?.run).toContain('test "$STATIC_RESULT" = success');
 		expect(required.steps[0]?.run).toContain('test "$E2E_RESULT" = success');
@@ -339,7 +345,7 @@ describe("ci.yml", () => {
 		expect(save?.if).toContain("refs/heads/main");
 		expect(save?.if).toContain("pull_request");
 		expect(save?.if).toContain("tla-cache.outputs.cache-hit != 'true'");
-		const others = ["test", "test-arm64", "e2e-omp-mock", "e2e-omp-mock-arm64", "test-wsl", "test-windows-smoke"];
+		const others = [...LINUX_CORE_JOB_IDS, "test", "test-wsl", "test-windows-smoke"];
 		for (const job of others as JobId[])
 			expect(workflow.jobs[job].steps.some((step) => step.run?.includes("tla-check"))).toBe(false);
 	});
@@ -359,7 +365,7 @@ describe("ci.yml", () => {
 	});
 
 	test("every setup-action job installs dependencies through the shared setup action", () => {
-		for (const job of ["test", "test-arm64", "e2e-omp-mock", "e2e-omp-mock-arm64", "test-windows-smoke"] as const)
+		for (const job of [...LINUX_CORE_JOB_IDS, "test-windows-smoke"] as const)
 			expect(workflow.jobs[job].steps.some((step) => step.uses === "./.github/actions/setup")).toBe(true);
 	});
 
