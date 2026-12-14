@@ -707,6 +707,7 @@ test("status reports the applied config body, the last reload's error and the he
 	const boot = readFileSync(join(home.dir, "config.json"), "utf8");
 	daemon = await startReloadDaemon("boot-config-digest", { bootConfigText: boot });
 	expect(configFieldsOf(daemon)).toEqual({ digest: configDigestOfText(boot), error: undefined, restart: undefined });
+	expect(JSON.stringify(daemon.status())).not.toMatch(/"configError"|"restartRequired"/);
 	patchConfig({ model: "p/restart-bound" });
 	const held = readFileSync(join(home.dir, "config.json"), "utf8");
 	expect(daemon.reloadConfig("ipc")).toMatchObject({ ok: true, restartRequired: ["model"] });
