@@ -155,6 +155,7 @@ bun src/main.ts monitors apply --dir <디렉터리> [--prune] [--dry-run]  # 내
   - 임계값 상수는 `src/core/types.ts`. 데몬 재시작 뒤 카운터는 0부터라 같은 턴 알림이 한 번 더 갈 수 있습니다.
 - **모델 공급자 한도**: 공급자 한도(429·rate limit·usage limit)가 omp 재시도 이벤트(`auto_retry_start`, `auto_retry_end`)로 감지되면 오너 DM `⚠️ 모델 공급자 한도 소진(<origin>): <오류 요약> — omp가 재시도·폴백 중…`를 24시간에 1회 보냅니다(모니터 턴 포함). 폴백 적용은 `retry_fallback_applied`로 남고 omp가 폴백 체인으로 모델을 바꾸면 모델 이름(원래→폴백)을 스레드에 한 번 알립니다.
 - **OAuth 자격증명 비활성**: `omp usage --json`의 `disabledCredentials`에 없던 프로바이더가 나타나면 알림 대상에 `🔑 OMP OAuth 자격증명 비활성: <프로바이더>`를 한 번 보냅니다(계정 이름 없이 프로바이더 표시 이름만, 목록에 남아 있는 동안은 재전송 없고 사라졌다 다시 나타나면 또 보냄, 데몬이 처음 본 목록은 기록만). `quotaGate`가 켜져 `omp usage` 조회가 도는 곳에서 판정합니다.
+  - **agy 로그인 만료**: `agent: "agy"` 이고 `agyAccounts` 가 설정된 데몬은 `quotaGate` 와 무관하게 `quotaGate.pollMinutes`(기본 `DEFAULT_QUOTA_POLL_MINUTES`) 주기로 계정별 `agy -p /usage` 를 조회해, 새로 만료된 계정과 복구된 계정을 각각 한 번씩 오너 알림(`🔑 agy 로그인 만료`·`✅ agy 로그인 복구`)으로 보내고 커서 `agy_login_expired` 에 현재 만료 계정만 남긴다(첫 조회는 기록만, 403 소프트 스로틀·WAF·타임아웃 같은 비로그인 오류는 판정 보류).
 
 ## 아침 브리핑
 

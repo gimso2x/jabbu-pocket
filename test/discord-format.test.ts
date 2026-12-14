@@ -23,6 +23,7 @@ import { createLogger } from "../src/log";
 import { AgyAccountPool } from "../src/omp/agy-account-pool";
 import type { OmpFinal, OmpSessionDriver } from "../src/omp/driver";
 import { FakeOmpDriver } from "../src/omp/fake-driver";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { PICKER_TTL_MS, parsePickerActionId, pickerActionId, renderPickerMessage } from "../src/ops/picker";
 import { ProviderQuotaGate, readQuotaLifts, writeQuotaLift } from "../src/ops/quota-gate";
 import { QuotaRecoveryTracker } from "../src/ops/quota-recovery";
@@ -949,6 +950,7 @@ describe("discord-mobile-ui", () => {
 			holdTurns?: boolean;
 			configPatch?: Record<string, unknown>;
 			agyPool?: AgyAccountPool;
+			usageLimitsRun?: ProcessRunner;
 			clockNow?: () => number;
 			failNextModel?: string;
 		}) {
@@ -975,6 +977,7 @@ describe("discord-mobile-ui", () => {
 				config,
 				channels: [discordBinding(transport)],
 				agyPool: opts?.agyPool,
+				usageLimitsRun: opts?.usageLimitsRun,
 				clock: opts?.clockNow === undefined ? undefined : { now: opts.clockNow },
 				driverFactory: (_originKey, sessionDir) => {
 					const base = new FakeOmpDriver({
@@ -1270,6 +1273,7 @@ describe("discord-mobile-ui", () => {
 			const agyBoot = await bootPickerDaemon({
 				configPatch: { agent: "agy", agyAccounts: { dir: accDir } },
 				agyPool,
+				usageLimitsRun: async () => ({ code: 0, timedOut: false, stdout: "" }),
 				clockNow: () => 5_000_000,
 			});
 			const uOpen = await sendDmAndWaitPicker(agyBoot.transport, "dm-u1", "!usage-reset", "🔄 사용량·쿼터 초기화");

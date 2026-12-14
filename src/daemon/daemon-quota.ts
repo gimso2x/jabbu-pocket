@@ -26,6 +26,7 @@ import {
 import { buildQuotaResetSnapshot, executeQuotaReset, type QuotaResetSnapshot } from "../ops/quota-reset";
 import { redact } from "../redact";
 import { type DaemonContext, dispatchPending, postThreadNotices } from "./daemon-context";
+import { pollAgyLoginExpired, shouldPollAgy } from "./daemon-quota-agy";
 import { noteDisabledCredentials } from "./daemon-quota-oauth";
 import { notePace } from "./daemon-quota-pace";
 import { effectiveProviderOfOrigin } from "./provider-resolve";
@@ -131,12 +132,13 @@ export class DaemonQuotaGate {
 				this.#saveSnapshot(config.homeDir, now);
 			}
 			this.#lastConfigKey = undefined;
-			if (config.agent !== "agy" && this.#recovery.hasHolds) {
-				const defaultPollMs = DEFAULT_QUOTA_POLL_MINUTES * 60_000;
-				if (!this.#polling && this.#recovery.shouldProbeNow(now, this.#lastPollAt, defaultPollMs)) {
-					this.#lastPollAt = now;
-					void this.pollNow();
-				}
+			const recoveryDue =
+				config.agent !== "agy" &&
+				this.#recovery.hasHolds &&
+				this.#recovery.shouldProbeNow(now, this.#lastPollAt, DEFAULT_QUOTA_POLL_MINUTES * 60_000);
+			if (shouldPollAgy(config, this.#polling, now, this.#lastPollAt) || (!this.#polling && recoveryDue)) {
+				this.#lastPollAt = now;
+				void this.pollNow();
 			}
 			return;
 		}
@@ -169,9 +171,13 @@ export class DaemonQuotaGate {
 	async #runPoll(): Promise<void> {
 		const config = this.#ctx.options.config;
 		this.#ensureLoaded();
-		if (config.agent === "agy" || (config.quotaGate === undefined && !this.#recovery.hasHolds)) return;
+		if (config.agent !== "agy" && config.quotaGate === undefined && !this.#recovery.hasHolds) return;
 		this.#polling = true;
 		try {
+			if (config.agent === "agy") {
+				await pollAgyLoginExpired(this.#ctx, this.#run ?? this.#ctx.options.usageLimitsRun ?? realProcessRunner);
+				return;
+			}
 			const response = await readOmpUsage({
 				executable: config.ompExecutable,
 				...(config.ompProfile === undefined ? {} : { profile: config.ompProfile }),
