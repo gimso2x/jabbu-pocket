@@ -79,3 +79,13 @@
 - `bun run knip` → 출력 없음(쓰이지 않는 export 0).
 - AC-9: `d=$(( $(wc -l < src/discord/adapter.ts) - $(git show <base>:src/discord/adapter.ts | wc -l) ))` = 0 → 통과.
 - `bun src/dev/check-loc.ts --update` → `src/config.ts` 기준선 1048 → 1030(파싱을 옮겨 줄었다). `src/discord/adapter.ts` 1270 기준선은 그대로.
+
+## 병합 뒤 재검증 (main이 앞서 되돌아온 뒤)
+
+`origin/main`이 한 커밋 앞서 있어(모니터·회상 레인) `git merge origin/main`으로 합쳤다(충돌 0건, 내가 고친 파일과 겹치는 파일 없음; rebase·amend 없음).
+
+- `bun run check` → exit 0(`doc-drift: 0건`).
+- `bun test test/discord-peer-wake.test.ts test/config.test.ts` → 370 pass / 0 fail.
+- `bun run test`(전체) → 10188 pass / 30 skip / 0 fail(296 파일).
+- `bun run knip` → 출력 없음.
+- AC-9 재계산: merge-base가 `d2213c23`으로 바뀌었고 `src/discord/adapter.ts` 증감은 여전히 0.
