@@ -6,6 +6,7 @@ import { sessionDirFor } from "../core/origin";
 import { isLaneOrigin, isTaskOrigin, TASK_ORIGIN_PREFIX, taskOriginKey } from "../core/origin-prefixes";
 import type { HerdrRunnerOptions } from "../dispatch/omp";
 import type { OmpSessionDriver } from "../omp/driver";
+import { hostedOmpOverlayPath } from "../omp/hosted-overlay";
 import type { TaskDispatchDeps } from "../tasks/dispatch";
 import type { TaskLedger, TaskRow } from "../tasks/ledger";
 import type { TaskMailboxPort, TaskRuntime } from "../tasks/runtime";
@@ -115,6 +116,7 @@ export function taskDriver(
 		cwd: row.worktree,
 		sessionDir,
 		...rpcEnv,
+		baseOverlayConfig: hostedOmpOverlayPath(),
 		...(config.ompConfigOverlay === undefined ? {} : { overlayConfig: config.ompConfigOverlay }),
 		extraArgs: headlessResumeArgs(
 			config.workerOmpArgs,

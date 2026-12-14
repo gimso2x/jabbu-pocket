@@ -11,6 +11,7 @@ import { START_HERDR_TIMEOUT_MS } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import type { TaskRisk } from "../src/lane-meta-deps";
 import type { LaneModelTiers } from "../src/model-tiers";
+import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { ApprovalDetail, ApprovalResult } from "../src/safety/approval";
 import type { HostToolDef } from "../src/safety/host-tools";
@@ -1250,6 +1251,8 @@ describe("worker omp arguments (workerOmpArgs, dispatchHosts.<h>.ompArgs)", () =
 			"omp",
 			"-p",
 			"--no-session",
+			"--config",
+			hostedOmpOverlayPath(),
 			"--append-system-prompt",
 			expect.any(String),
 			"--",
