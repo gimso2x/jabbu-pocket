@@ -3,7 +3,7 @@
 // Java가 없으면 로컬은 skip(0), `CI` 환경변수나 `--strict`이면 실패(1)다.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { availableParallelism, homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 /** 불변 정식 릴리스 태그의 jar. 롤링 프리릴리스(v1.8.0)는 쓰지 않는다. README.md에 같은 값을 적는다. */
@@ -140,20 +140,26 @@ async function runTlc(
 	model: TlaModel,
 	cfg: string,
 	metaDir: string,
+	workers: string,
+	gcFlag: string,
 ): Promise<TlcRun> {
+	const runDir = join(metaDir, model.tlaFile.replace(/\.tla$/, ""), cfg);
+	const runTmp = join(runDir, "tmp");
+	mkdirSync(runTmp, { recursive: true });
 	const proc = Bun.spawn(
 		[
 			java,
-			"-XX:+UseParallelGC",
+			`-Djava.io.tmpdir=${runTmp}`,
+			gcFlag,
 			"-cp",
 			jar,
 			"tlc2.TLC",
 			"-deadlock", // 행이 다 끝난 상태에서 멈추는 것은 정상이다
 			"-workers",
-			"auto",
+			workers,
 			"-cleanup",
 			"-metadir",
-			join(metaDir, model.tlaFile.replace(/\.tla$/, ""), cfg),
+			join(runDir, "meta"),
 			"-config",
 			cfg,
 			model.tlaFile,
@@ -179,29 +185,56 @@ async function main(): Promise<number> {
 	const jar = jarPath();
 	await ensureJar(jar);
 	const metaDir = join(tmpdir(), `jabbu-tla-${process.pid}`);
-	const failures: string[] = [];
-	let checked = 0;
-	try {
-		for (const model of MODELS) {
-			const dir = join(repo, model.dir);
-			for (const cfg of modelConfigs(dir, model.passCfg)) {
-				checked++;
-				const started = Date.now();
-				const run = await runTlc(gate.java, jar, { ...model, dir }, cfg, metaDir);
-				const verdict = judgeRun(cfg, readFileSync(join(dir, cfg), "utf8"), run);
-				const took = `${((Date.now() - started) / 1000).toFixed(1)}s`;
-				if (verdict === null) {
-					console.log(`ok   ${model.dir}/${cfg} (${took}, 상태 ${distinctStates(run.output) ?? "?"}개)`);
-				} else {
-					failures.push(verdict);
-					console.error(`FAIL ${verdict}\n${run.output.split("\n").slice(-40).join("\n")}`);
-				}
-			}
+	const tasks: Array<{ model: TlaModel; dir: string; cfg: string; isPass: boolean }> = [];
+	for (const model of MODELS) {
+		const dir = join(repo, model.dir);
+		for (const cfg of modelConfigs(dir, model.passCfg)) {
+			tasks.push({ model, dir, cfg, isPass: cfg === model.passCfg });
 		}
+	}
+	const results: Array<{ ok: boolean; line: string; verdict?: string }> = new Array(tasks.length);
+	const execOne = async (idx: number, workers: string, gcFlag: string) => {
+		const task = tasks[idx];
+		if (task === undefined) return;
+		const started = Date.now();
+		const run = await runTlc(gate.java, jar, { ...task.model, dir: task.dir }, task.cfg, metaDir, workers, gcFlag);
+		const verdict = judgeRun(task.cfg, readFileSync(join(task.dir, task.cfg), "utf8"), run);
+		const took = `${((Date.now() - started) / 1000).toFixed(1)}s`;
+		const states = distinctStates(run.output) ?? "?";
+		results[idx] =
+			verdict === null
+				? { ok: true, line: `ok   ${task.model.dir}/${task.cfg} (${took}, 상태 ${states}개)` }
+				: { ok: false, verdict, line: `FAIL ${verdict}\n${run.output.split("\n").slice(-40).join("\n")}` };
+	};
+	const passIdxs = tasks.flatMap((t, i) => (t.isPass ? [i] : []));
+	const brokenIdxs = tasks.flatMap((t, i) => (t.isPass ? [] : [i]));
+	const cpus = Math.max(1, availableParallelism());
+	const concurrency = Math.min(4, cpus, Math.max(1, brokenIdxs.length));
+	try {
+		// 상태 공간이 큰 통과 모델은 전 코어(-workers auto)를 독점해 경합 없이 빠르게 끝낸다.
+		for (const idx of passIdxs) await execOne(idx, "auto", "-XX:+UseParallelGC");
+		let next = 0;
+		await Promise.all(
+			Array.from({ length: concurrency }, async () => {
+				while (true) {
+					const idx = brokenIdxs[next++];
+					if (idx === undefined) break;
+					await execOne(idx, "1", "-XX:+UseSerialGC");
+				}
+			}),
+		);
 	} finally {
 		rmSync(metaDir, { recursive: true, force: true });
 	}
-	console.log(`[tla-check] TLC ${TLC.tag}: 모델 ${MODELS.length}개의 cfg ${checked}개 중 실패 ${failures.length}개`);
+	const failures: string[] = [];
+	for (const res of results) {
+		if (res.ok) console.log(res.line);
+		else {
+			failures.push(res.verdict ?? res.line);
+			console.error(res.line);
+		}
+	}
+	console.log(`[tla-check] TLC ${TLC.tag}: 모델 ${MODELS.length}개의 cfg ${tasks.length}개 중 실패 ${failures.length}개`);
 	return failures.length === 0 ? 0 : 1;
 }
 
