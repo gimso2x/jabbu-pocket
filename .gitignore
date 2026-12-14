@@ -5,3 +5,5 @@ node_modules
 # super-run 세션 로컬 상태(하네스가 재작성하는 live 파일 — 저장소에 두지 않는다)
 /doc/boulder.json
 /doc/ulw-execute/
+# 레인 세션의 진행 기록(증거 파일로 워크트리에만 둔다; [TASK] 4문서는 docs/tasks/<ID>/PROGRESS.md)
+/PROGRESS.md
