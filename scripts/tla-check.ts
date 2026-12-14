@@ -142,9 +142,13 @@ async function runTlc(
 	metaDir: string,
 	workers: string,
 ): Promise<TlcRun> {
+	const runDir = join(metaDir, model.tlaFile.replace(/\.tla$/, ""), cfg);
+	const runTmp = join(runDir, "tmp");
+	mkdirSync(runTmp, { recursive: true });
 	const proc = Bun.spawn(
 		[
 			java,
+			`-Djava.io.tmpdir=${runTmp}`,
 			"-XX:+UseParallelGC",
 			"-cp",
 			jar,
@@ -154,7 +158,7 @@ async function runTlc(
 			workers,
 			"-cleanup",
 			"-metadir",
-			join(metaDir, model.tlaFile.replace(/\.tla$/, ""), cfg),
+			join(runDir, "meta"),
 			"-config",
 			cfg,
 			model.tlaFile,
