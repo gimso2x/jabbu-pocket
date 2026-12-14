@@ -166,6 +166,8 @@ export const UNREAD_KEY = "jabbu-inbox-seen";
 export const UNREAD_KEEP_MS = 14 * 86_400_000;
 /** The most read marks kept; past it the longest-read entries no longer in the snapshot go first. Shipped. */
 export const UNREAD_MAX = 1000;
+/** A 내 차례 entry read this long ago and still waiting is unread again (the dot only, no order). Shipped. */
+export const UNREAD_SNOOZE_MS = 30 * 60_000;
 
 /** What the owner saw of an entry: its {@link entrySig}, its `since`, and when it was read. */
 interface UnreadMark {
@@ -228,16 +230,18 @@ export function entrySig(entry: InboxEntry): string {
 }
 
 /**
- * The ids changed since the owner last opened them: a changed {@link entrySig}, a non-TASK whose known `since` moved,
- * or — once seeded — an entry never seen. Self-contained apart from `readUnread`/`entrySig`.
+ * The ids changed since the owner last opened them: a changed {@link entrySig}, a 내 차례 entry read
+ * `UNREAD_SNOOZE_MS` ago, a non-TASK whose known `since` moved, or — once seeded — an entry never seen.
+ * Self-contained apart from `readUnread`/`entrySig`/`UNREAD_SNOOZE_MS`.
  */
-export function unreadIds(entries: InboxEntry[], store: UnreadStorage): string[] {
+export function unreadIds(entries: InboxEntry[], store: UnreadStorage, now: number): string[] {
 	const state = readUnread(store);
 	return entries
 		.filter((entry) => {
 			const mark = Object.hasOwn(state.seen, entry.id) ? state.seen[entry.id] : undefined;
 			if (mark === undefined) return state.seeded;
 			if (mark.sig !== entrySig(entry)) return true;
+			if (entry.col === "mine" && now - mark.at >= UNREAD_SNOOZE_MS) return true;
 			return entry.kind !== "task" && mark.since !== 0 && entry.since !== 0 && mark.since !== entry.since;
 		})
 		.map((entry) => entry.id);

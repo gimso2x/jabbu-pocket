@@ -89,7 +89,7 @@ export function ompPrintArgs(
 		"--append-system-prompt",
 		options.systemPromptAppendix,
 		...(options.model === undefined ? [] : ["--model", options.model]),
-		...(options.tools === undefined ? [] : ["--tools", options.tools]),
+		...(options.tools === undefined ? [] : options.tools === "" ? ["--no-tools"] : ["--tools", options.tools]),
 	];
 }
 

@@ -235,7 +235,7 @@ export function createCouncilService(
 					timeoutMs,
 					maxChars: COUNCIL_OUTPUT_MAX,
 					model,
-					tools: REVIEW_TOOLS,
+					tools: config.council?.noToolModels?.includes(model) ? "" : REVIEW_TOOLS,
 					inheritedEnv: process.env,
 					...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
 					...(signal === undefined ? {} : { signal }),

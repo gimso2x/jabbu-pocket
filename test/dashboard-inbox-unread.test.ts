@@ -13,6 +13,7 @@ import {
 	tabSignal,
 	UNREAD_KEEP_MS,
 	UNREAD_MAX,
+	UNREAD_SNOOZE_MS,
 	type UnreadState,
 	type UnreadStorage,
 	unreadIds,
@@ -126,7 +127,7 @@ const entryOf = (s: DashboardSnapshot, board: BoardView | undefined, id: string)
 const unreadAfter = (before: InboxEntry, after: InboxEntry): boolean => {
 	const store = storeOf(stateOf(true));
 	markSeen(store, before, NOW);
-	return unreadIds([after], store).includes(after.id);
+	return unreadIds([after], store, NOW).includes(after.id);
 };
 
 const loneTask = (extra: Partial<TaskInfo> = {}): InboxEntry =>
@@ -226,11 +227,19 @@ describe("AC-1: entrySig and unreadIds", () => {
 		expect(entrySig(known)).toBe(entrySig(later));
 	});
 
+	test("a 내 차례 entry read UNREAD_SNOOZE_MS ago is unread again; one in another column stays read", () => {
+		const store = storeOf(stateOf(true));
+		const entries = [paneCard({ status: "blocked", column: "attention" }), { ...paneCard(), id: "w3:p2" }];
+		for (const entry of entries) markSeen(store, entry, NOW);
+		expect(unreadIds(entries, store, NOW + UNREAD_SNOOZE_MS - 1)).toEqual([]);
+		expect(unreadIds(entries, store, NOW + UNREAD_SNOOZE_MS)).toEqual(["w3:p1"]);
+	});
+
 	test("an entry never seen is unread only once the store is seeded", () => {
 		const entry = loneTask();
-		expect(unreadIds([entry], storeOf(stateOf(false)))).toEqual([]);
-		expect(unreadIds([entry], storeOf(null))).toEqual([]);
-		expect(unreadIds([entry], storeOf(stateOf(true)))).toEqual([entry.id]);
+		expect(unreadIds([entry], storeOf(stateOf(false)), NOW)).toEqual([]);
+		expect(unreadIds([entry], storeOf(null), NOW)).toEqual([]);
+		expect(unreadIds([entry], storeOf(stateOf(true)), NOW)).toEqual([entry.id]);
 	});
 
 	test("a broken stored value is the empty unseeded state, no throw", () => {
@@ -246,7 +255,7 @@ describe("AC-1: entrySig and unreadIds", () => {
 		]) {
 			const store = storeOf(raw);
 			expect(readUnread(store)).toEqual({ v: 1, seeded: false, seen: {} });
-			expect(unreadIds([entry], store)).toEqual([]);
+			expect(unreadIds([entry], store, NOW)).toEqual([]);
 		}
 		// A mark of the wrong shape is dropped, the rest kept.
 		const mixed = storeOf(
@@ -297,13 +306,14 @@ describe("AC-2: seedStore, markSeen and pruneStore", () => {
 		// Seeded once: a second look writes nothing and nothing is unread.
 		expect(seedStore(store, s, BOARD, NOW + 1)).toBe(false);
 		expect(store.writes).toBe(1);
-		expect(unreadIds(inboxEntries(s, BOARD), store)).toEqual([]);
+		expect(unreadIds(inboxEntries(s, BOARD), store, NOW)).toEqual([]);
 		// The board off (undefined): the TASK list alone is the whole inbox.
 		const tasksOnly = storeOf();
 		expect(seedStore(tasksOnly, s, undefined, NOW)).toBe(true);
 		expect(Object.keys(readUnread(tasksOnly).seen).sort()).toEqual(["T-20261104-72", "T-20261104-73"]);
 		// The seeded store's search is not involved: the rendered page searched for one card still has every entry read.
-		const html = renderDashboardMain(s, BOARD, NOW, { q: "w3:a", unread: unreadIds(inboxEntries(s, BOARD), store) });
+		const unread = unreadIds(inboxEntries(s, BOARD), store, NOW);
+		const html = renderDashboardMain(s, BOARD, NOW, { q: "w3:a", unread });
 		expect(html).not.toContain("unread-dot");
 	});
 
@@ -435,6 +445,7 @@ describe("AC-4: the page ships the read-mark functions and constants", () => {
 		expect(html).toContain('const UNREAD_KEY = "jabbu-inbox-seen";');
 		expect(html).toContain(`const UNREAD_KEEP_MS = ${14 * DAY};`);
 		expect(html).toContain("const UNREAD_MAX = 1000;");
+		expect(html).toContain(`const UNREAD_SNOOZE_MS = ${30 * 60_000};`);
 	});
 
 	test("the shipped functions run on their own with the page's other helpers", () => {
@@ -450,7 +461,7 @@ describe("AC-4: the page ships the read-mark functions and constants", () => {
 		const store = storeOf();
 		expect(shipped.seedStore(store, s, undefined, NOW)).toBe(true);
 		const fresh = snapshotOf([task("T-20261104-77"), task("T-20261104-78")]);
-		expect(shipped.unreadIds(shipped.inboxEntries(fresh, undefined), store)).toEqual(["T-20261104-78"]);
+		expect(shipped.unreadIds(shipped.inboxEntries(fresh, undefined), store, NOW)).toEqual(["T-20261104-78"]);
 	});
 
 	test("turnOf ships beside inboxEntries: a client redraw groups and draws the rows like the server (no ReferenceError)", () => {
