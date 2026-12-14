@@ -417,7 +417,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		seedStore(store, snapshot, boardArg, now);
 		pruneStore(store, snapshot, boardArg, now);
 		const entries = inboxEntries(snapshot, board === null ? undefined : board);
-		const ids = unreadIds(entries, store);
+		const ids = unreadIds(entries, store, now);
 		const opened = open ? entries.find((entry) => entry.id === open.id && (entry.kind === open.kind || (entry.kind === "conversation" && open.kind === "item"))) : undefined;
 		if (!opened) return ids;
 		const key = opened.kind + ":" + opened.id;
