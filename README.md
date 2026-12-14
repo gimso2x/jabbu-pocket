@@ -103,7 +103,7 @@ loginctl enable-linger "$USER"   # (선택) 로그아웃·재부팅 뒤에도 �
 ```
 
 - 첫 설치에서는 `warn backup bundle`·`warn omp judge`·`warn supervisor`가 나와도 정상입니다. 경고는 점검 결과(종료 코드 0)에 들어가지 않습니다.
-- 서비스를 켜고 데몬이 첫 백업을 마친 뒤(`journalctl --user -u jabbu`에 `boot_backup_done`) `jb doctor`를 다시 돌리면 `warn supervisor`와 `warn backup bundle`은 사라집니다. `warn omp judge`는 omp 설정을 덮어쓰는 파일(`ompConfigOverlay`)이 없는 설치본에 계속 남습니다.
+- 서비스를 켜고 데몬이 첫 백업을 마친 뒤(`journalctl --user -u jabbu`에 `boot_backup_done`) `jb doctor`를 다시 돌리면 `warn supervisor`와 `warn backup bundle`은 사라집니다. `warn omp judge`는 omp에 judge 역할이 비어 있으면 남습니다. omp의 `/models` → Roles → Judge에서 정하면 사라집니다.
 - `doctor`의 `omp models` 줄이 `available=0`이면 봇을 돌리는 계정에서 `omp login`을 다시 실행합니다.
 - 시간대는 서버 시간대를 따릅니다. 바꾸려면 `~/.jabbu/config.json`에 `"timezone": "Asia/Seoul"`처럼 IANA 이름을 넣고 봇을 재시작합니다.
 
