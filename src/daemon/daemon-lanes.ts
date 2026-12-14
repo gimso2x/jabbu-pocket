@@ -2,9 +2,7 @@ import { join } from "node:path";
 import type { JabbuConfig } from "../config";
 import { sessionDirFor } from "../core/origin";
 import type { LaneManager } from "../lanes/manager";
-import { landModeOf } from "../lanes/manager-pr-land";
 import type { LaneManagerDeps } from "../lanes/manager-types";
-import { createGateSlot } from "../lanes/qa";
 import { readAutoLandHold } from "../ops/apply";
 import { gateOptionsFromConfig } from "../ops/gates";
 import { OWNER_SILENCE_MINUTES } from "../owner-silence";
@@ -42,7 +40,11 @@ export function createLaneManager(ctx: DaemonContext, wiring: LaneWiring): LaneM
 		recordsRepo: () => ctx.options.config.recordsRepo,
 		idStart: () => ctx.options.config.idStart,
 		laneForumId: () => ctx.options.config.channels.discord?.laneForumId,
-		landMode: (repo) => landModeOf(ctx.options.config, repo),
+		landMode: (repo) =>
+			(require("../lanes/manager-pr-land") as typeof import("../lanes/manager-pr-land")).landModeOf(
+				ctx.options.config,
+				repo,
+			),
 		store: startedStore(ctx),
 		channels: ctx.channels,
 		clock: ctx.clock,
@@ -77,7 +79,7 @@ export function createLaneManager(ctx: DaemonContext, wiring: LaneWiring): LaneM
 		// The run QA (`taskAutoLand.qa`) runs in detached copies here, under the reviewer's omp setup.
 		qaWorktreesDir: wiring.qaWorktreesDir,
 		// Two reviews at once; the QA keeps the one-at-a-time slot it shares with the [TASK] gate.
-		gateSlot: createGateSlot(2),
+		gateSlot: (require("../lanes/qa") as typeof import("../lanes/qa")).createGateSlot(2),
 		qaSlot: wiring.qaSlot,
 		...(ctx.options.maxLanes === undefined ? {} : { maxLanes: ctx.options.maxLanes }),
 		hostSessions: {

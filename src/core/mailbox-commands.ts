@@ -15,7 +15,7 @@ import { pickResumeSession, recordResumeSnapshot } from "./resume-pick";
 import { listSavedSessions } from "./sessions";
 import { COMMAND_TEXT, type ParsedCommand, parseCommand } from "./types";
 
-/** Answer text of a command; throws when omp refuses it (the caller turns that into a `[turn failed]` notice). */
+/** @public Answer text of a command; throws when omp refuses it (the caller turns that into a `[turn failed]` notice). */
 export async function commandReply(
 	host: MailboxHost,
 	{ kind, arg }: ParsedCommand,

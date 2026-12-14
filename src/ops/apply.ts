@@ -27,7 +27,7 @@ export class BackupUnusableError extends Error {
 import { APPLY_LOCK_FILE, type ApplyLockInfo, errorCode, releaseApplyLock } from "./apply-lock";
 import { acquireApplyLock, type LockWaitResult } from "./apply-lock-wait";
 import { sendApplyReport } from "./apply-report";
-import { type RollbackDbResult, restoreLedgerForRollback } from "./apply-rollback-db";
+import type { RollbackDbResult } from "./apply-rollback-db";
 import { waitTransports } from "./apply-wait";
 import { type EnsureDepsResult, ensureDeps } from "./deps";
 import type { Gate } from "./gates";
@@ -1097,7 +1097,9 @@ async function applyUnderLock(
 		if (!installed.ok) return failed(`${installed.detail}\nnot restarted; by hand: ${byHand}`);
 		details.push(installed.detail);
 		// A migrated ledger would make the rolled-back code exit on `newer_schema`: restore the snapshot first.
-		const restoredDb = await restoreLedgerForRollback(deps, { homeDir, repoDir, unit }, receipt.backupFile);
+		const restoredDb = await (
+			require("./apply-rollback-db") as typeof import("./apply-rollback-db")
+		).restoreLedgerForRollback(deps, { homeDir, repoDir, unit }, receipt.backupFile);
 		if (!restoredDb.ok) return failed(restoredDb.detail);
 		if (restoredDb.detail !== "") details.push(restoredDb.detail);
 		const r = await restartAndWait();

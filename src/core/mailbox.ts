@@ -33,7 +33,6 @@ import { type IdleKeepDeps, IdleKeeper, type IdleSweepContext } from "./idle-kee
 import { newActiveTurn, turnSettledInfo } from "./mailbox-active-turn";
 import { collectTurnAnswer, toolcallLeakLogger } from "./mailbox-answer";
 import { noticeColdResumeRotated, rotateOnColdResume, warnColdCache } from "./mailbox-cold-resume";
-import { commandReply, waitingRows } from "./mailbox-commands";
 import {
 	type CompactionBarrierArmResult,
 	coalescePendingCompacts,
@@ -142,6 +141,9 @@ import {
 	STALL_RELEASE_MS,
 	STATUS_SIDE_SUFFIX,
 } from "./types";
+
+/** Slash-command replies load on first use: a turn with no command (every ordinary message) never parses them. */
+const commands = () => require("./mailbox-commands") as typeof import("./mailbox-commands");
 
 export type {
 	BoardNotice,
@@ -1625,7 +1627,7 @@ export class OriginMailbox {
 		}
 		let text: string;
 		try {
-			text = await commandReply(this.#host, command, opRef, threadRef);
+			text = await commands().commandReply(this.#host, command, opRef, threadRef);
 		} catch (error) {
 			const reason = error instanceof OmpDriverError ? error.message : String(error);
 			log.error("command_failed", { origin: originKey, command: command.kind, ...errorFields(error) });
@@ -1652,7 +1654,7 @@ export class OriginMailbox {
 			runPickerCommand(
 				this.#host,
 				command,
-				(cmd, opRef) => commandReply(this.#host, cmd, opRef, threadRef),
+				(cmd, opRef) => commands().commandReply(this.#host, cmd, opRef, threadRef),
 				async () => {
 					this.#modelChosen(true);
 					if (!this.#redrain) return;
@@ -1693,7 +1695,9 @@ export class OriginMailbox {
 		const createdAtOf = (id: string): number | undefined => store.getInbound(id)?.createdAt;
 		const pendingIds = store.listInbound({ originKey, state: "pending" }).map((pending) => pending.platformMessageId);
 		const { sentAfterStop, earlier } = stopScopeOf(sentAt, pendingIds, row.platformMessageId, createdAtOf);
-		const cancelled = waitingRows(this.#host).filter((waiting) => earlier.has(waiting.row.platformMessageId));
+		const cancelled = commands()
+			.waitingRows(this.#host)
+			.filter((waiting) => earlier.has(waiting.row.platformMessageId));
 		// Mark first so a failing command never leaves its text pending; a row another writer took first is not marked twice.
 		if (store.claimDispatched(row.platformMessageId, { opRef, entryCursor: null }) === undefined) return;
 		for (const waiting of cancelled) store.discard(waiting.row.platformMessageId, opRef);

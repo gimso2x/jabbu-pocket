@@ -19,7 +19,6 @@ import { createDispatchAudit, installProcessAudit } from "../dispatch/audit";
 import type { CouncilService } from "../dispatch/council-run";
 import { setLocalHerdrBin } from "../dispatch/omp";
 import type { RepairService } from "../dispatch/repair";
-import { boardNoticeFor } from "../lanes/board-notice";
 import type { LaneManager } from "../lanes/manager";
 import { pidAlive } from "../lock";
 import type { Logger } from "../log";
@@ -47,7 +46,6 @@ import { docsDirOf } from "../tasks/docs";
 import type { TaskGateHooks } from "../tasks/gate";
 import { resolveTaskHost } from "../tasks/host";
 import type { TaskLandOutcome } from "../tasks/land";
-import { repoMatchesTask } from "../tasks/land-remote";
 import type { TaskRow } from "../tasks/ledger";
 import { formatCacheMissNotice, formatColdCacheNotice } from "../turn/cache-monitor";
 import { hostSessionsInfo } from "../turn/host-sessions";
@@ -480,7 +478,9 @@ export class Daemon {
 			onPresetApplied: (originKey) => void refreshPresetBoard(this.#ctx, originKey),
 			// Only where the board tools are (`#hostToolSet`): a host-tool-capable child of a lane or a peer-bot-free Discord conversation.
 			boardNotice: (originKey) =>
-				!hasHostTools() || this.peerTouched(originKey) ? undefined : boardNoticeFor(store, originKey),
+				!hasHostTools() || this.peerTouched(originKey)
+					? undefined
+					: require("../lanes/board-notice").boardNoticeFor(store, originKey),
 			costCap: () => this.#options.config.costCap,
 			restartProvider: (originKey, threadRef) => restart.request(originKey, threadRef),
 			usageResetProvider: (arg) => this.#quota.resetUsage(arg),
@@ -1081,7 +1081,7 @@ export class Daemon {
 
 	/** Whether a task's repository (a task on a host: its local clone) is one of `repos` (the same git common directory). */
 	repoMatches(row: TaskRow, repos: readonly string[]): Promise<boolean> {
-		return repoMatchesTask(this.#options.config, row, repos);
+		return require("../tasks/land-remote").repoMatchesTask(this.#options.config, row, repos);
 	}
 	quotaIdle(): Promise<void> {
 		return this.#quota.idle();
