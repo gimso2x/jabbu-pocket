@@ -1,15 +1,21 @@
 import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
 import type { HerdrAgentStatusResult } from "../src/dispatch/omp";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { LastAnswer } from "../src/omp/session-tail";
 import { acceptanceItems } from "../src/tasks/docs";
 import type { TaskEvaluation } from "../src/tasks/evaluate";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
+import { CHANGED_PATHS_BACKSTOP_MS, cachedChangedPaths, taskChangedPaths } from "../src/tasks/progress-evidence";
+import { batchAgentStatuses } from "../src/tasks/runtime";
 import { STALE_REMIND_MS, TASK_SWEEP_MS, type TaskSweepDeps, TaskSweeper } from "../src/tasks/sweeper";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { git, makeRepo } from "./helpers/git-fixtures";
 import { judgement, MIN, noop, postsOf, registerTask, T0, T1, T2, T3, textOf } from "./helpers/task-sweeper-harness";
 
 describe("TaskSweeper: file overlap between active tasks of one repository", () => {
@@ -428,4 +434,191 @@ describe("TaskSweeper: r41 F4+F5+F6 (probe pre-warm · repo-pair memo · judged 
 		expect(pass3).toHaveLength(1);
 		expect(pass3[0]?.taskId).toBe(a.taskId);
 	});
+});
+
+describe("task-changed-paths-cache", () => {
+	const repos: string[] = [];
+	afterEach(() => {
+		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+
+	const realRun: ProcessRunner = async (cmd, opts) => {
+		const run = Bun.spawnSync(cmd, {
+			stdout: "pipe",
+			stderr: "pipe",
+			cwd: opts?.cwd,
+			env: { ...process.env, ...(opts?.env ?? {}) },
+		});
+		return { code: run.exitCode ?? 1, stdout: run.stdout.toString(), timedOut: false };
+	};
+
+	/** `git` calls the dep makes, by argv word (a full probe: symbolic-ref, rev-parse, merge-base, diff, status). */
+	function countingRun(): { run: ProcessRunner; calls: string[][] } {
+		const calls: string[][] = [];
+		const run: ProcessRunner = async (cmd, opts) => {
+			calls.push(cmd);
+			return realRun(cmd, opts);
+		};
+		return { run, calls };
+	}
+
+	const count = (calls: string[][], word: string): number => calls.filter((cmd) => cmd.includes(word)).length;
+
+	test("r55 opt F3: an unchanged worktree reuses the paths (one rev-parse, no new diff or status)", async () => {
+		const dir = makeRepo(repos);
+		writeFileSync(join(dir, "a.txt"), "x\n");
+		git(dir, "add", "a.txt");
+		git(dir, "commit", "-q", "-m", "a");
+		const { run, calls } = countingRun();
+		const now = { ms: 1_000_000 };
+		const changedPaths = cachedChangedPaths(
+			run,
+			() => undefined,
+			() => now.ms,
+		);
+		const row = { taskId: "T-1", worktree: dir };
+		writeFileSync(join(dir, "b.txt"), "y\n");
+		expect(await changedPaths(row)).toEqual(["b.txt"]);
+		expect(count(calls, "diff")).toBe(1);
+		expect(count(calls, "status")).toBe(1);
+		await changedPaths(row);
+		expect(count(calls, "diff")).toBe(1);
+		expect(count(calls, "status")).toBe(1);
+		expect(count(calls, "rev-parse")).toBe(3);
+	});
+
+	test("r55 opt F3: a new commit and the backstop re-read the paths", async () => {
+		const dir = makeRepo(repos);
+		writeFileSync(join(dir, "a.txt"), "x\n");
+		git(dir, "add", "a.txt");
+		git(dir, "commit", "-q", "-m", "a");
+		const { run, calls } = countingRun();
+		const now = { ms: 1_000_000 };
+		const changedPaths = cachedChangedPaths(
+			run,
+			() => undefined,
+			() => now.ms,
+		);
+		const row = { taskId: "T-1", worktree: dir };
+		writeFileSync(join(dir, "b.txt"), "y\n");
+		expect(await changedPaths(row)).toEqual(["b.txt"]);
+		git(dir, "add", "b.txt");
+		git(dir, "commit", "-q", "-m", "b");
+		writeFileSync(join(dir, "c.txt"), "z\n");
+		expect(await changedPaths(row)).toEqual(["c.txt"]);
+		expect(count(calls, "diff")).toBe(2);
+		await changedPaths(row);
+		expect(count(calls, "diff")).toBe(2);
+		now.ms += CHANGED_PATHS_BACKSTOP_MS + 1;
+		expect(await changedPaths(row)).toEqual(["c.txt"]);
+		expect(count(calls, "diff")).toBe(3);
+	});
+
+	test("r55 opt F3: a failed read is not cached (onSkip answers every time)", async () => {
+		const { run } = countingRun();
+		const skipped: string[] = [];
+		const changedPaths = cachedChangedPaths(run, (_row, reason) => {
+			skipped.push(reason);
+			return undefined;
+		});
+		const row = { taskId: "T-1", worktree: "/no-such-worktree" };
+		expect(await changedPaths(row)).toBeUndefined();
+		expect(await changedPaths(row)).toBeUndefined();
+		expect(skipped).toHaveLength(2);
+	});
+});
+
+describe("task-changed-paths-rename", () => {
+	const repos: string[] = [];
+	afterEach(() => {
+		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+
+	const realRun: ProcessRunner = async (cmd, opts) => {
+		const run = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe", cwd: opts?.cwd });
+		return { code: run.exitCode ?? 1, stdout: run.stdout.toString(), timedOut: false };
+	};
+
+	const BODY = "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n";
+
+	test("a staged rename lists the new and the old path, once each", async () => {
+		const dir = makeRepo(repos);
+		writeFileSync(join(dir, "a.txt"), BODY);
+		git(dir, "add", "a.txt");
+		git(dir, "commit", "-q", "-m", "a");
+		git(dir, "mv", "a.txt", "b.txt");
+		const changed = await taskChangedPaths(dir, realRun);
+		expect(changed).toEqual({ ok: true, paths: ["a.txt", "b.txt"] });
+	});
+
+	test("an intent-to-add rename (the rename flag sits in the worktree column) adds no clipped path", async () => {
+		const dir = makeRepo(repos);
+		writeFileSync(join(dir, "a.txt"), BODY);
+		git(dir, "add", "a.txt");
+		git(dir, "commit", "-q", "-m", "a");
+		renameSync(join(dir, "a.txt"), join(dir, "b.txt"));
+		git(dir, "add", "-N", "b.txt");
+		expect(git(dir, "status", "--porcelain", "-z").startsWith(" R b.txt\0a.txt\0")).toBe(true);
+		const changed = await taskChangedPaths(dir, realRun);
+		expect(changed).toEqual({ ok: true, paths: ["a.txt", "b.txt"] });
+	});
+});
+
+/** A `herdr agent list` fake: one list per host key, with every call recorded. */
+function listRun(lists: Record<string, unknown>): { run: ProcessRunner; calls: string[][] } {
+	const calls: string[][] = [];
+	const run: ProcessRunner = async (cmd) => {
+		calls.push(cmd);
+		const list = lists[cmd.join(" ")];
+		if (list === undefined) return { code: 1, stdout: "", timedOut: false };
+		return { code: 0, stdout: JSON.stringify(list), timedOut: false };
+	};
+	return { run, calls };
+}
+
+const row = (over: { taskId: string; agent: string; host?: string | null; runtime?: TaskRow["runtime"] }): TaskRow =>
+	({ taskId: over.taskId, agent: over.agent, host: over.host ?? null, runtime: over.runtime ?? "herdr" }) as TaskRow;
+
+const LIST = {
+	result: {
+		agents: [
+			{ name: "agent-a", agent_status: "working", agent_session: { kind: "path", value: "/s/a.jsonl" } },
+			{ name: "agent-b", agent_status: "idle" },
+			{ name: "agent-x", agent_status: "weird" },
+		],
+	},
+};
+
+test("r55 opt F2: one list fetch per host answers every task on it", async () => {
+	const { run, calls } = listRun({ "herdr agent list": LIST });
+	const rows = [row({ taskId: "T-1", agent: "agent-a" }), row({ taskId: "T-2", agent: "agent-b" })];
+	const statuses = await batchAgentStatuses(rows, () => ({ run }));
+	expect(calls).toHaveLength(1);
+	expect(statuses.get("T-1")).toEqual({ ok: true, status: "working", sessionPath: "/s/a.jsonl" });
+	expect(statuses.get("T-2")).toEqual({ ok: true, status: "idle" });
+});
+
+test("r55 opt F2: a missing agent is gone, an unreported status is unknown, another host fetches again", async () => {
+	const { run, calls } = listRun({ "herdr agent list": LIST });
+	const rows = [
+		row({ taskId: "T-1", agent: "agent-missing" }),
+		row({ taskId: "T-2", agent: "agent-x" }),
+		row({ taskId: "T-3", agent: "agent-a", host: "peer" }),
+	];
+	const statuses = await batchAgentStatuses(rows, () => ({ run }));
+	expect(calls).toHaveLength(2);
+	expect(statuses.get("T-1")).toEqual({ ok: true, status: "gone" });
+	expect(statuses.get("T-2")).toEqual({ ok: true, status: "unknown" });
+	expect(statuses.get("T-3")).toEqual({ ok: true, status: "working", sessionPath: "/s/a.jsonl" });
+});
+
+test("r55 opt F2: a failed list leaves its tasks out (the caller falls back); non-herdr rows are skipped", async () => {
+	const { run, calls } = listRun({});
+	const rows = [
+		row({ taskId: "T-1", agent: "agent-a" }),
+		row({ taskId: "T-2", agent: "agent-a", runtime: "headless" }),
+	];
+	const statuses = await batchAgentStatuses(rows, () => ({ run }));
+	expect(calls).toHaveLength(1);
+	expect(statuses.size).toBe(0);
 });

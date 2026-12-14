@@ -1,5 +1,3 @@
-// First-run onboarding: the state machine and its owner-words check (store + tool), the daemon's read-only guard and
-// prompt line on a real daemon ledger, the owner notes append, the CLI reset and the Cataly marker gate.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -42,6 +40,8 @@ import { CHANNEL, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransp
 import { registryOf } from "./helpers/channels";
 import { testDaemon } from "./helpers/disk";
 
+// First-run onboarding: the state machine and its owner-words check (store + tool), the daemon's read-only guard and
+// prompt line on a real daemon ledger, the owner notes append, the CLI reset and the Cataly marker gate.
 const ORIGIN = `discord/dm/${OWNER_DM}`;
 const quietLog = (sink: (line: string) => void = () => {}) => createLogger({ sink, clock: { now: () => 0 }, redact });
 const noSignal = { signal: new AbortController().signal };
@@ -955,5 +955,39 @@ describe("AC-9: no Cataly port marker in the repository", () => {
 		const out = await new Response(proc.stdout).text();
 		await proc.exited;
 		expect(out.trim()).toBe("");
+	});
+});
+
+const REPO_ROOT = join(import.meta.dir, "..");
+const MAIN = join(REPO_ROOT, "src", "main.ts");
+
+describe("qa12 item 8: --help on onboarding and check-backup-migrates", () => {
+	test("onboarding --help prints usage and exits 0", () => {
+		const res = Bun.spawnSync([process.execPath, MAIN, "onboarding", "--help"], {
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		expect(res.exitCode).toBe(0);
+		expect(res.stdout.toString()).toContain("usage:");
+		expect(res.stdout.toString()).toContain("onboarding [--reset]");
+		expect(res.stderr.toString()).toBe("");
+	});
+
+	test("check-backup-migrates --help prints usage and top-level --help lists it", () => {
+		const sub = Bun.spawnSync([process.execPath, MAIN, "check-backup-migrates", "--help"], {
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		expect(sub.exitCode).toBe(0);
+		expect(sub.stdout.toString()).toContain("usage:");
+		expect(sub.stdout.toString()).toContain("check-backup-migrates <backup>");
+		expect(sub.stderr.toString()).toBe("");
+
+		const top = Bun.spawnSync([process.execPath, MAIN, "--help"], {
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		expect(top.exitCode).toBe(0);
+		expect(top.stderr.toString()).toContain("check-backup-migrates <backup>");
 	});
 });
