@@ -143,6 +143,45 @@ describe("recall", () => {
 			expect(ranked[3]?.score).toBe(0);
 		});
 
+		const mkKind = (
+			kind: RecallCandidate["kind"],
+			text: string,
+			createdAt: number,
+			opRef: string | null,
+		): RecallCandidate => ({ ...mk(text, createdAt), kind, opRef });
+
+		test("automatic follow-up rows rank below ordinary matches but above non-matching rows", () => {
+			const ranked = rankRecall("배포 스크립트", [
+				mkKind("inbound", "[자동 후속] 배포 스크립트 결과", 5, "op-a"),
+				mkKind("delivery", "배포 스크립트 완료 보고", 6, "op-a"),
+				mkKind("inbound", "⚠️ [자동 후속] 배포 로그 실패", 7, "op-b"),
+				mkKind("inbound", "회의록", 9, null),
+				mkKind("inbound", "배포 스크립트 위치", 1, null),
+			]);
+			expect(ranked).toHaveLength(5);
+			expect(ranked[0]?.candidate.createdAt).toBe(1);
+			expect(ranked[4]?.candidate.createdAt).toBe(9);
+			expect(ranked[4]?.score).toBe(0);
+			const auto = ranked.slice(1, 4);
+			expect(auto.map((r) => r.candidate.createdAt).sort((a, b) => a - b)).toEqual([5, 6, 7]);
+			expect(auto.every((r) => r.score > 0)).toBe(true);
+			// Among the demoted rows the order is still score first, then newer first.
+			const expected = [...auto].sort((a, b) => b.score - a.score || b.candidate.createdAt - a.candidate.createdAt);
+			expect(auto.map((r) => r.candidate.createdAt)).toEqual(expected.map((r) => r.candidate.createdAt));
+		});
+
+		test("automatic follow-up rows are still returned when nothing ordinary matches", () => {
+			const ranked = rankRecall("배포 스크립트", [
+				mkKind("inbound", "[자동 후속] 배포 스크립트 결과", 1, null),
+				mkKind("inbound", "  ⚠️ [자동 후속] 배포 스크립트 실패", 2, null),
+				mkKind("inbound", "회의록", 3, null),
+			]);
+			expect(ranked).toHaveLength(3);
+			expect(ranked[0]?.candidate.text).toContain("[자동 후속]");
+			expect(ranked[0]?.score).toBeGreaterThan(0);
+			expect(ranked[2]?.score).toBe(0);
+		});
+
 		test("a list-marker candidate no longer outranks the topical doc on #12", () => {
 			// At base the list marker `#12` added a ref-entity boost (1.92 vs 0.88); after the
 			// line-start guard the marker is not an entity, the scores tie, and the newer topical doc wins.

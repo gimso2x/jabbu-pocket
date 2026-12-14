@@ -65,7 +65,7 @@ export function buildMonitorTools(deps: MonitorToolDeps): HostToolDef[] {
 		{
 			name: "jabbu_monitor_add",
 			label: "Add monitor",
-			description: `Register a monitor: at the given time(s) the bot runs \`instruction\` in its own session and posts the result to the owner DM as a top-level message starting with ⏰. trigger is one of {kind:'at', at:<ISO time, ${timezone} (now ${offset}) unless an offset is given>} (once), {kind:'cron', schedule:<5 fields>, timezone?:<default ${timezone}>, command?:<as script>} (recurring; with command, deliver:'verbatim' posts stdout), {kind:'script', command:[<absolute path under the bot scripts dir>, ...args], intervalMs:60000..31622400000, fire?:'edge'|'every', once?:boolean} (the script exits 0 while the condition holds; its stdout is passed to the run). For a script trigger, by default (fire:'edge') it fires once when the condition turns true and re-arms only after the script has failed again; fire:'every' fires on every check that passes. Set once:true for a one-off watch so the monitor turns itself off after its first fire. Compute \`at\` from the current time in ${timezone} (check with \`date\`). Returns the monitor id and the next fire time (${timezone}). At most 100 monitors may be registered; remove one to add another.`,
+			description: `Register a monitor: at the given time(s) the bot runs \`instruction\` in its own session and posts the result to the owner DM as a top-level message starting with ⏰. trigger is one of {kind:'at', at:<ISO time, ${timezone} (now ${offset}) unless an offset is given>} (once), {kind:'cron', schedule:<5 fields>, timezone?:<default ${timezone}>, command?:<as script>} (recurring; with command, deliver:'verbatim' posts stdout); without command a cron may fire at most 4 times a day (hours × minutes, e.g. 0 */6 * * *), more is refused and needs command + deliver:'verbatim' or kind:'script', {kind:'script', command:[<absolute path under the bot scripts dir>, ...args], intervalMs:60000..31622400000, fire?:'edge'|'every', once?:boolean} (the script exits 0 while the condition holds; its stdout is passed to the run). For a script trigger, by default (fire:'edge') it fires once when the condition turns true and re-arms only after the script has failed again; fire:'every' fires on every check that passes. Set once:true for a one-off watch so the monitor turns itself off after its first fire. Compute \`at\` from the current time in ${timezone} (check with \`date\`). Returns the monitor id and the next fire time (${timezone}). At most 100 monitors may be registered; remove one to add another.`,
 			parameters: {
 				type: "object",
 				properties: {
@@ -76,7 +76,10 @@ export function buildMonitorTools(deps: MonitorToolDeps): HostToolDef[] {
 						properties: {
 							kind: { type: "string", enum: ["at", "cron", "script"] },
 							at: { type: "string", description: `kind=at: ISO time, e.g. 2026-10-19T15:04:00${offset}` },
-							schedule: { type: "string", description: "kind=cron: 5-field cron, e.g. 0 9 * * *" },
+							schedule: {
+								type: "string",
+								description: "kind=cron: 5-field cron, e.g. 0 9 * * *; without command at most 4 fires a day",
+							},
 							timezone: { type: "string", description: `IANA zone; default ${timezone}` },
 							command: {
 								type: "array",

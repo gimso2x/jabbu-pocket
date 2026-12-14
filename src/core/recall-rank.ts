@@ -1,4 +1,5 @@
 import type { RecallCandidate } from "../store/db-rows";
+import { autoFollowUpOpRefs, recallRankComparator } from "./recall-demote";
 
 const BM25_K1 = 1.2;
 const BM25_B = 0.75;
@@ -351,6 +352,7 @@ export function scoreRecallCandidates(
 	const avgDocLen = Math.max(1, totalLen / n);
 	const rareDf = Math.max(2, Math.ceil(0.05 * n));
 
+	const opRefs = autoFollowUpOpRefs(candidates);
 	return docs
 		.map(({ candidate, tf, docLen, entities }) => {
 			let bm25Score = 0;
@@ -385,5 +387,5 @@ export function scoreRecallCandidates(
 
 			return { candidate, score: bm25Score + entityScore, bm25Score, entityScore, sharedRare };
 		})
-		.sort((a, b) => b.score - a.score || b.candidate.createdAt - a.candidate.createdAt);
+		.sort(recallRankComparator(opRefs));
 }
