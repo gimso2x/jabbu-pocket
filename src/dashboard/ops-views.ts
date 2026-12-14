@@ -10,9 +10,11 @@ export function renderHerdrAgentsBlock(
 	badge: (text: string, tone: string) => string,
 	state: (name: string) => string,
 ): string {
-	if (herdr.ok && herdr.hosts.length === 0) return "";
+	// An install without herdr (config.herdr unset) is not a failed host: hide it like the machines card does.
+	const hosts = herdr.ok ? herdr.hosts.filter((host) => host.ok || host.error !== "herdr is not configured") : [];
+	if (herdr.ok && hosts.length === 0) return "";
 	const body = herdr.ok
-		? herdr.hosts
+		? hosts
 				.map(
 					(host) =>
 						`<p class="group">${esc(host.host)}</p>${
