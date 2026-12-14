@@ -1,14 +1,5 @@
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
 import { ompPrintArgs, runOmpPrint } from "../dispatch/omp";
 import type { Logger } from "../log";
@@ -18,6 +9,7 @@ import type { LaneQa } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
 import { clipGateSections } from "./gate-sections";
+import { cleanQaWorktrees, createQaCopy, type OvnfsRunner, removeQaCopy, resolveOvnfsRunner } from "./qa-copy";
 import { type RemoteQaDeps, receiptBuilders, remoteQaField, runRemoteQa } from "./qa-remote";
 import {
 	checkLines,
@@ -31,12 +23,12 @@ import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
 import { defaultGit, type GitRunner } from "./verify";
 
 /**
- * The run QA of a closed lane before its auto-merge (`taskAutoLand.qa`): a
- * detached copy of the claim commit (`git worktree add --detach <worktreesDir>/<lane>-<sha> <sha>`, the lane's own
- * worktree is never touched) where a fresh `omp -p --model <qa.model>` runs under the reviewer's isolation overlay
- * and then `qa.overlay`, exercises the acceptance criteria and ends with one JSON line `{verdict, findings}`. The
- * receipt is bound to the claim commit, the copy goes whatever the end. Everything that goes wrong is an
- * `inconclusive` receipt, never a throw.
+ * The run QA of a closed lane before its auto-merge (`taskAutoLand.qa`): a detached copy of the claim commit
+ * (`<worktreesDir>/<lane>-<sha>`, an ovnfs CoW checkout when ovnfs is available and a `git worktree add --detach`
+ * otherwise; the lane's own worktree is never touched) where a fresh `omp -p --model <qa.model>` runs under the
+ * reviewer's isolation overlay and then `qa.overlay`, exercises the acceptance criteria and ends with one JSON line
+ * `{verdict, findings}`. The receipt is bound to the claim commit, the copy goes whatever the end. Everything that
+ * goes wrong is an `inconclusive` receipt, never a throw.
  */
 
 const FINDINGS_MAX = 10;
@@ -57,6 +49,11 @@ export interface LaneQaDeps {
 	now(): number;
 	run?: ProcessRunner;
 	git?: GitRunner;
+	/**
+	 * QA 사본을 뜨는 체크아웃 실행기. `false`면 항상 plain `git worktree` 사본을 쓰고, 비우면 ovnfs를 찾을 수 있을 때
+	 * ovnfs CoW 체크아웃을 쓴다(직접 넣은 `git` 실행기면 plain 쪽을 유지한다).
+	 */
+	ovnfs?: OvnfsRunner | false;
 	inheritedEnv?: Record<string, string | undefined>;
 	/** Where a failed removal of a copy or the overlay is logged. */
 	log?: Pick<Logger, "warn" | "info">;
@@ -171,19 +168,28 @@ export async function runQa(input: GateQaInput, deps: LaneQaDeps): Promise<LaneQ
 	const { repo, worktree } = subject;
 	if (sha === "" || repo === undefined) return inconclusive("레인에 저장소나 클레임 커밋이 없음");
 	const git = deps.git ?? defaultGit;
+	const ovnfs = resolveOvnfsRunner({
+		...(deps.ovnfs === undefined ? {} : { ovnfs: deps.ovnfs }),
+		...(deps.git === undefined ? {} : { git: deps.git }),
+	});
 	const copy = join(deps.worktreesDir, `${subject.id}-${sha}`);
 	const overlay = `${gateFileStem(deps.overlaysDir, subject.id, sha)}.qa.omp.yml`;
 	try {
 		mkdirSync(deps.worktreesDir, { recursive: true, mode: 0o700 });
 		chmodSync(deps.worktreesDir, 0o700);
 		// Leftovers of an earlier run (a killed daemon) go first: QA runs one at a time, so every entry is stale.
-		await cleanQaWorktrees(deps.worktreesDir, git, deps.log);
-		const added = await git(["-C", repo, "worktree", "add", "--detach", copy, sha]);
-		if (added.code !== 0) return inconclusive(`QA 사본 생성 실패: ${added.stderr.trim().slice(0, 160)}`);
+		await cleanQaWorktrees(deps.worktreesDir, git, deps.log, ovnfs);
+		const created = await createQaCopy({
+			repo,
+			sha,
+			copy,
+			...(worktree === undefined ? {} : { worktree }),
+			git,
+			...(ovnfs === undefined ? {} : { ovnfs }),
+			...(deps.log === undefined ? {} : { log: deps.log }),
+		});
+		if (!created.ok) return inconclusive(`QA 사본 생성 실패: ${created.reason}`);
 		try {
-			// No install in the copy: the lane worktree's dependencies are linked when it has them.
-			const modules = worktree === undefined ? undefined : join(worktree, "node_modules");
-			if (modules !== undefined && existsSync(modules)) symlinkSync(modules, join(copy, "node_modules"));
 			// The copy's own HEAD is what runs: it must be the commit the receipt is bound to.
 			const copyHead = await git(["-C", copy, "rev-parse", "HEAD"]);
 			const head = copyHead.stdout.trim();
@@ -237,7 +243,7 @@ export async function runQa(input: GateQaInput, deps: LaneQaDeps): Promise<LaneQ
 			} catch (error) {
 				deps.log?.warn("lane_qa_file_remove_failed", { file: overlay, error: String(error) });
 			}
-			await removeQaWorktree(copy, git, deps.log);
+			await removeQaCopy(copy, git, deps.log, ovnfs);
 		}
 	} catch (error) {
 		return inconclusive(`QA 실행 실패: ${String(error).slice(0, 200)}`);
@@ -276,47 +282,5 @@ export function createGateSlot(limit = 1): GateSlot {
 	};
 }
 
-/**
- * Removes every copy left in `worktreesDir` (a QA cut off by a stop or a crash): `git worktree remove --force`, the
- * directory itself, then `git worktree prune` of its repository. A missing directory is nothing to do; a failure is
- * logged, never thrown.
- */
-export async function cleanQaWorktrees(
-	worktreesDir: string,
-	git: GitRunner = defaultGit,
-	log?: Pick<Logger, "warn">,
-): Promise<void> {
-	let entries: string[];
-	try {
-		entries = readdirSync(worktreesDir);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-			log?.warn("lane_qa_worktrees_unreadable", { dir: worktreesDir, error: String(error) });
-		}
-		return;
-	}
-	for (const entry of entries) await removeQaWorktree(join(worktreesDir, entry), git, log);
-}
-
-/** One copy (QA's): its repository is read from the copy's `.git` file (`gitdir: <common>/worktrees/<name>`) before removal. */
-async function removeQaWorktree(copy: string, git: GitRunner, log?: Pick<Logger, "warn">): Promise<void> {
-	const common = commonDirOf(copy);
-	try {
-		if (common !== undefined) await git(["--git-dir", common, "worktree", "remove", "--force", copy]);
-		rmSync(copy, { force: true, recursive: true });
-		if (common !== undefined) await git(["--git-dir", common, "worktree", "prune"]);
-	} catch (error) {
-		log?.warn("lane_qa_worktree_remove_failed", { worktree: copy, error: String(error).slice(0, 200) });
-	}
-}
-
-/** The git common directory a linked worktree's `.git` file points into; undefined when it is no such worktree. */
-function commonDirOf(copy: string): string | undefined {
-	try {
-		const gitdir = /^gitdir:\s*(.+)$/m.exec(readFileSync(join(copy, ".git"), "utf8"))?.[1]?.trim();
-		if (gitdir === undefined) return undefined;
-		return isAbsolute(gitdir) ? resolve(gitdir, "..", "..") : resolve(copy, gitdir, "..", "..");
-	} catch {
-		return undefined;
-	}
-}
+/** Re-exported for the lane manager (`./manager`), which cleans the QA copies by this path; the body lives in `./qa-copy`. */
+export { cleanQaWorktrees } from "./qa-copy";

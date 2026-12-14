@@ -992,7 +992,8 @@ push가 거부되면 머지·`done`은 그대로 두고 "손으로 push" 경고 
 
 `taskAutoLand`에 `qa`를 넣으면, 리뷰가 `CLEAR`인 레인·밴드 `[TASK]` 중 위험등급이 `minRisk`(기본 `L3`) 이상인 것은 실행 QA를 거칩니다. `qa`가 없으면 QA 없이 동작합니다.
 
-- 분리된 worktree(클레임 커밋을 detached로 복사)에서 `omp -p --model <model>`가 `--config <overlay>`로 한 번 실행됩니다. 그 커밋의 `PASS` 영수증이 있어야 묻지 않고 머지합니다.
+- 클레임 커밋만 꺼낸 임시 사본에서 `omp -p --model <model>`가 `--config <overlay>`로 한 번 실행됩니다. 그 커밋의 `PASS` 영수증이 있어야 묻지 않고 머지합니다.
+  - 사본은 `ovnfs`가 있으면 그 CoW 체크아웃(`ovnfs new --rev <커밋>`)이고, 사본 옆 `*.ovnfs` 표식이 그 체크아웃의 이름을 들고 있어 정리도 `ovnfs rm`으로 합니다. 없거나 실패하면 지금까지처럼 분리된 `git worktree`(`--detach`, 클레임 커밋 복사)로 대신하고 `lane_qa_ovnfs_fallback`을 남깁니다.
 - `overlay`는 존재하는 절대경로 파일이어야 합니다. `model`·`timeoutMs` 제약은 `review`와 같습니다(아래).
 - `FAIL`·시간 초과는 `자동 머지 안 함` 카드로 갑니다.
 - 주의: `qa.overlay`가 다른 설치본 홈의 파일이면 그 홈을 옮기거나 지울 때 이쪽 config 로드·apply도 막힙니다(`config_invalid field=taskAutoLand.qa.overlay`).
