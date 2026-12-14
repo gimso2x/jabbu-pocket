@@ -1663,7 +1663,8 @@ describe("qa50b lane H: local worker follow-up and pipe-holding children", () =>
 		} finally {
 			// The setsid grandchild is in its own session: the runner cannot kill it, so the test does (its own pid).
 			if (existsSync(join(dir, "pid"))) grandchild = Number(readFileSync(join(dir, "pid"), "utf8").trim());
-			if (grandchild !== undefined && alive(grandchild)) process.kill(grandchild, "SIGKILL");
+			// An empty file (created by `>` before `echo` wrote) reads as 0: kill(0) would signal the runner's own group.
+			if (grandchild !== undefined && grandchild > 0 && alive(grandchild)) process.kill(grandchild, "SIGKILL");
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});

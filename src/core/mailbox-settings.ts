@@ -3,8 +3,9 @@ import { OmpDriverError, type OmpSessionDriver } from "../omp/driver";
 import type { Store } from "../store/db";
 import type { OriginRow } from "../store/db-rows";
 import { clearPresetFailure, isPresetAbandoned, recordPresetFailure } from "./mailbox-session-guard";
-import type { MailboxHost, PickerCommandKind } from "./mailbox-types";
+import type { MailboxDeps, MailboxHost, PickerCommandKind } from "./mailbox-types";
 import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
+import { resolveOriginPreset } from "./presets";
 import { COMMAND_TEXT, type CommandKind, type ParsedCommand } from "./types";
 
 const PICKER_KINDS: ReadonlySet<CommandKind> = new Set(["model", "thinking", "fast", "usage-reset"]);
@@ -101,6 +102,16 @@ export function effectiveOriginSettings(
 	const parent = store.getOrigin(originKey.slice(0, threadMark));
 	if (parent === undefined) return { model: origin.model, thinking: origin.thinking };
 	return { model: origin.model ?? parent.model, thinking: origin.thinking ?? parent.thinking };
+}
+
+/**
+ * The model a child of `originKey` starts on when the chat pins none: the preset in force (`!preset`, the channel's for
+ * a thread) when it names one, else the config default. `createBotDriverFactory` starts the child on the same model.
+ */
+export function originDefaultModel(
+	deps: Pick<MailboxDeps, "store" | "originKey" | "presets" | "defaultModel">,
+): string | undefined {
+	return resolveOriginPreset(deps.store, deps.presets?.(), deps.originKey)?.preset.model ?? deps.defaultModel;
 }
 
 /** Switches a restored session away from a vanished model to the chat-chosen or config default fallback. */

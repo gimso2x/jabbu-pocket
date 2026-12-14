@@ -1,4 +1,5 @@
-import { collectGates, type Gate, type GateState, gateOptionsFromConfig, LEDGER_GATE_NAMES } from "../ops/gates";
+import type { Gate, GateState } from "../ops/gates";
+import { collectGates, GATE_NAMES, gateOptionsFromConfig, LEDGER_GATE_NAMES } from "../ops/gates";
 import { HeartbeatObserver, JumpGuardedClock } from "../ops/heartbeat-clock";
 import { DEFAULT_GATE_SWEEP_MS, GATE_RESOLVE_CLOSED_SWEEPS, WINDOW_GATES } from "./daemon-constants";
 import { type DaemonContext, ownerTarget } from "./daemon-context";
@@ -44,7 +45,8 @@ export class GateSweep {
 		this.#lastGateSweepMono = mono;
 		const owner = ownerTarget(this.#ctx, "gate_sweep");
 		if (owner === undefined) return;
-		const unevaluated = new Set(this.#gateStates.keys());
+		// After a restart the map is empty: every known gate counts, so an alerted row of a gate this process never evaluates resolves.
+		const unevaluated = new Set<string>(this.#gateStates.size === 0 ? GATE_NAMES : this.#gateStates.keys());
 		const gates = collectGates({
 			homeDir: this.#ctx.options.config.homeDir,
 			now,
