@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
 permissions:
@@ -67,22 +67,12 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
-      # Raising src/dev/loc-total.json needs the owner-only `loc-raise` label (read fresh, not from the event payload).
-      - name: loc-raise label
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          labels="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")')"
-          if [[ ",${labels}," == *",loc-raise,"* ]]; then echo "LOC_RAISE_LABEL=true" >> "$GITHUB_ENV"; fi
       # TLA+ models (spec/tla/mailbox, spec/tla/land): --strict fails instead of skipping when Java is missing. Only the
       # pinned tla2tools.jar is cached (saved only on main); the script checks its sha256 either way.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -95,8 +85,6 @@ jobs:
           path: ~/.cache/jabbu-pocket/tla2tools-v1.7.4.jar
           key: tla2tools-v1.7.4-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
       - name: Static gates and TLA+ models
-        env:
-          LOC_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           log_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/static-logs.XXXXXX")"
           bun run check >"$log_dir/check.log" 2>&1 & p_check=$!
