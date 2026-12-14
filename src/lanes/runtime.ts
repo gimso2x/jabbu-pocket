@@ -14,6 +14,7 @@ import { defaultGit, type GitRunner } from "./verify";
 export const GATE_PATHS = [
 	"src/lanes/review.ts",
 	"src/lanes/qa.ts",
+	"src/lanes/qa-copy.ts",
 	"src/lanes/qa-remote.ts",
 	"src/lanes/land.ts",
 	"src/lanes/verify.ts",
@@ -117,9 +118,8 @@ export interface StaleContext {
  * Why a receipt made on another runtime no longer counts (`undefined`: it does). Pure — no git, files or processes. A
  * receipt without `runtime` (an earlier one) is always current. Stale: the model or overlay content differs, the omp
  * `major.minor` differs, a QA's OS or arch differs, the gate source changed. A receipt made on another host
- * (`runtime.host`: a remote QA) is compared by its head, model, overlay and gate source only — its omp, OS and arch
- * are that host's, not this daemon's. Patch versions, source changes outside the gate paths and anything `unknown` are
- * recorded only.
+ * (`runtime.host`: a remote QA) is compared by its head, model, overlay and gate source only — its omp, OS and arch are
+ * that host's. Patch versions, source changes outside the gate paths and anything `unknown` are recorded only.
  */
 export function receiptStale(
 	kind: "review" | "qa",

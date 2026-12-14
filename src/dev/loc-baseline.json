@@ -129,7 +129,7 @@
 	"src/lanes/pr-watch.ts": 576,
 	"src/lanes/pr.ts": 501,
 	"src/lanes/progress-evidence.ts": 147,
-	"src/lanes/qa.ts": 318,
+	"src/lanes/qa.ts": 286,
 	"src/lanes/reservations.ts": 112,
 	"src/lanes/review.ts": 394,
 	"src/lanes/runtime.ts": 184,
