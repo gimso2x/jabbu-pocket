@@ -1,8 +1,42 @@
-import { describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { classifyFailure, exitReason, formatResetHint, PROVIDER_LIMIT } from "../src/core/failure-kind";
 import { ownerFailureTail, toolFreeFailureTail } from "../src/core/failure-notice";
-import { isProviderLimit } from "../src/core/mailbox";
+import {
+	AUTH_CODE_NUMBER,
+	AUTH_CONTEXTUAL_PHRASE,
+	extractResetDurationOrTime,
+	HTTP_402,
+	isAuthError,
+	SERVER_UNAVAILABLE,
+} from "../src/core/failure-patterns";
+import {
+	isProviderLimit,
+	type ProviderLimitInfo,
+	type StallEscalation,
+	type TurnFailureEscalation,
+} from "../src/core/mailbox";
+import { COMMAND_TEXT } from "../src/core/types";
+import { DaemonStore } from "../src/daemon/daemon-store";
+import {
+	formatGateClosedNotice,
+	formatGateOpenNotice,
+	formatPendingDispatchNotice,
+	formatProviderLimitNotice,
+	formatStallNotice,
+	formatTurnEscalationNotice,
+	NO_BACKUP_YET_HINT,
+} from "../src/daemon/notices";
 import { ownerFailureSummary } from "../src/lanes/owner-alerts";
+import { createLogger } from "../src/log";
+import type { Gate } from "../src/ops/gates";
+import { parseResetAtMs } from "../src/ops/quota-recovery";
+import { redact } from "../src/redact";
+import { OWNER_DM } from "./helpers/bot-home";
+import { FakeClock } from "./helpers/fake-clock";
 
 describe("classifyFailure", () => {
 	test("provider_limit: zai 429 with reset timestamp extracts kind, limitScope=quota, and resetAt", () => {
@@ -295,5 +329,460 @@ describe("failure notices", () => {
 			" 봇 계정 인증 문제입니다. 다시 보내도 같습니다 — 오너가 로그인·키를 확인해야 합니다.",
 		);
 		expect(toolFreeFailureTail("aborted")).toBe(" 다시 보내 주세요.");
+	});
+});
+
+// A whitespace run that two adjacent quantifiers could split many ways cost O(N²) to reject. The patterns now name one
+// split; these tests keep the language the same (differential against the old fragments) and keep the scan linear.
+
+const NEW_GAP = String.raw`["']?(?:\s+|\s*[:=(]\s*)`;
+const OLD_GAP = String.raw`["']?\s*[:=\s(]\s*`;
+const NEW_CONTEXT_GAP = String.raw`\s*(?:[:=-]\s*)?)(?:unauthorized`;
+const OLD_CONTEXT_GAP = String.raw`\s*[:=-]?\s*)(?:unauthorized`;
+
+function older(pattern: RegExp, from: string, to: string): RegExp {
+	expect(pattern.source).toContain(from);
+	return new RegExp(pattern.source.replaceAll(from, to), pattern.flags);
+}
+
+const OLD_GAP_PATTERNS: [string, RegExp, RegExp][] = [
+	["HTTP_402", HTTP_402, older(HTTP_402, NEW_GAP, OLD_GAP)],
+	["SERVER_UNAVAILABLE", SERVER_UNAVAILABLE, older(SERVER_UNAVAILABLE, NEW_GAP, OLD_GAP)],
+	["AUTH_CODE_NUMBER", AUTH_CODE_NUMBER, older(AUTH_CODE_NUMBER, NEW_GAP, OLD_GAP)],
+	["AUTH_CONTEXTUAL_PHRASE", AUTH_CONTEXTUAL_PHRASE, older(AUTH_CONTEXTUAL_PHRASE, NEW_CONTEXT_GAP, OLD_CONTEXT_GAP)],
+];
+
+const PIECES = [
+	"request",
+	"api",
+	"http",
+	"http/1.1",
+	"auth",
+	"provider",
+	"status",
+	"status_code",
+	"error",
+	"error code",
+	"failed",
+	"response",
+	"code",
+	"401",
+	"403",
+	"402",
+	"500",
+	"529",
+	"returned",
+	"with",
+	"unauthorized",
+	"forbidden",
+	"overloaded",
+	" ",
+	"  ",
+	"\t",
+	"\n",
+	"\u00a0",
+	"\u3000",
+	":",
+	"=",
+	"-",
+	"(",
+	'"',
+	"'",
+	".",
+	"#",
+	"7",
+	"x",
+];
+
+function lcg(seed: number): () => number {
+	let s = seed >>> 0;
+	return () => {
+		s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+		return s / 2 ** 32;
+	};
+}
+
+function randomText(rand: () => number): string {
+	const len = 1 + Math.floor(rand() * 10);
+	let text = "";
+	for (let i = 0; i < len; i++) text += PIECES[Math.floor(rand() * PIECES.length)];
+	return text;
+}
+
+describe("failure patterns: whitespace gaps", () => {
+	test("each rewritten pattern matches exactly the texts the old one matched (30000 random strings each)", () => {
+		for (const [name, now, old] of OLD_GAP_PATTERNS) {
+			const rand = lcg(name.length * 7919);
+			let hits = 0;
+			for (let i = 0; i < 30_000; i++) {
+				const text = randomText(rand);
+				const expected = old.test(text);
+				if (expected) hits++;
+				if (now.test(text) !== expected) throw new Error(`${name} differs on ${JSON.stringify(text)}`);
+			}
+			expect(hits).toBeGreaterThan(100);
+		}
+	});
+
+	test("reset extraction returns the same value as before for spaced, comma and 'and' durations", () => {
+		const oldDuration =
+			"(\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?![a-z])(?:(?:\\s*,?\\s*and\\s+|\\s*)\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?![a-z])){0,3})";
+		// The `(?![a-z])` unit guard is pinned separately above; the old fragment carries it too so this
+		// differential keeps testing only the whitespace/and split change it was written for.
+		const oldReset = new RegExp(`resets?\\s+in\\s+${oldDuration}`, "i");
+		const oldRetry = new RegExp(`\\b(?:retry(?:\\s+again)?|try\\s+again)\\s+(?:in|after)\\s+${oldDuration}`, "i");
+		const parts = [
+			"1",
+			"2.5",
+			"30",
+			" ",
+			"  ",
+			",",
+			" , ",
+			"and",
+			" and ",
+			"s",
+			"m",
+			"h",
+			"min",
+			"hours",
+			"ms",
+			"x",
+			"\n",
+		];
+		const rand = lcg(4242);
+		let hits = 0;
+		for (let i = 0; i < 20_000; i++) {
+			let tail = "";
+			for (let j = 0, n = 1 + Math.floor(rand() * 9); j < n; j++) tail += parts[Math.floor(rand() * parts.length)];
+			for (const [lead, old] of [
+				["resets in ", oldReset],
+				["retry again in ", oldRetry],
+			] as const) {
+				const text = `${lead}${tail}`;
+				const match = old.exec(text)?.[1];
+				const expected = match === undefined ? undefined : `${match.trim().slice(0, 40)} 뒤`;
+				if (expected !== undefined) hits++;
+				expect(extractResetDurationOrTime(text)).toBe(expected);
+			}
+		}
+		expect(hits).toBeGreaterThan(500);
+		expect(extractResetDurationOrTime("retry in 30 m and 5 s")).toBe("30 m and 5 s 뒤");
+	});
+
+	test("a long whitespace run after a keyword is rejected in linear time through classifyFailure", () => {
+		const run = " ".repeat(200_000);
+		for (const keyword of [
+			"request",
+			"error",
+			"status code",
+			"http",
+			"error code",
+			"code:",
+			"429 resets in 1 s",
+			"403 reset after 1 m",
+			"retry again in 1 m",
+		]) {
+			const started = performance.now();
+			expect(isAuthError(`${keyword}${run}x`)).toBe(false);
+			classifyFailure(`omp_exited code=1: ${keyword}${run}x`);
+			expect(performance.now() - started).toBeLessThan(1000);
+		}
+	});
+
+	test("a long whitespace run before the awaited word still matches", () => {
+		const gap = " \t\n".repeat(70_000);
+		expect(isAuthError(`error${gap}: ${gap}forbidden`)).toBe(true);
+		expect(isAuthError(`http status${gap}401`)).toBe(true);
+		expect(classifyFailure(`status code${gap}402`).kind).toBe("provider_limit");
+		expect(classifyFailure(`HTTP${gap}529`).kind).toBe("transient");
+		expect(extractResetDurationOrTime(`resets in 5${gap}min`)).toBe(`${`5${gap}min`.slice(0, 40)} 뒤`);
+		expect(extractResetDurationOrTime(`reset after 5${gap}min`)).toBe(`${`5${gap}min`.slice(0, 40)} 뒤`);
+	});
+});
+
+describe("extractResetDurationOrTime long-form units", () => {
+	// Long unit words must not clip to their shortest prefix: "2 hours" captured as "2 h" understated the wait
+	// and made parseResetAtMs schedule recovery early (a325).
+	test.each([
+		["rate limited, resets in 2 hours and 30 minutes", "2 hours and 30 minutes 뒤"],
+		["rate limited, resets in 2 hours", "2 hours 뒤"],
+		["please retry after 45 minutes", "45 minutes 뒤"],
+		["resets in 90 seconds", "90 seconds 뒤"],
+		["resets in 1 day and 2 hours", "1 day and 2 hours 뒤"],
+		["resets in 1h 30m", "1h 30m 뒤"],
+		["reset after 2m", "2m 뒤"],
+	])("%p -> %p", (input, expected) => {
+		expect(extractResetDurationOrTime(input)).toBe(expected);
+	});
+
+	test("long-form compound schedules the full wait", () => {
+		const now = 1_780_000_000_000;
+		const ext = extractResetDurationOrTime("resets in 2 hours and 30 minutes");
+		expect(parseResetAtMs(ext, now, "Asia/Seoul")).toBe(now + 150 * 60 * 1000);
+	});
+});
+
+// provider:limit 사고 해소: 실제 턴 응답(DaemonStore.recordAnswer)만 열린 사고를 resolved로 바꾸고,
+// 채팅 명령(`status:1` 같은 COMMAND_OP_REF)과 모니터 응답은 사고를 그대로 둔다. 해소 뒤 다시 뜬 한도는
+// 새 사고로 크게 알린 뒤 그 다음 실제 턴이 또 해소한다.
+describe("provider-limit-resolve", () => {
+	let dir: string;
+	let dbPath: string;
+	let clock: FakeClock;
+	const opened: DaemonStore[] = [];
+
+	/** 원장에서 사고 상태를 바로 읽는다(읽기 전용 연결이라 데몬 쪽 쓰기와 부딪히지 않는다). */
+	function incidentStatus(scope: string): string | undefined {
+		const db = new Database(dbPath, { readonly: true });
+		try {
+			const row = db.query("SELECT status FROM alert_incidents WHERE scope = ?").get(scope) as {
+				status: string;
+			} | null;
+			return row?.status;
+		} finally {
+			db.close();
+		}
+	}
+
+	/** 열린 provider:limit 사고 하나와, 그 사고를 읽는 도구·원본을 담은 데몬 장부. */
+	function openLimitIncident(): { store: DaemonStore; status(scope: string): string | undefined } {
+		const store = new DaemonStore(
+			dbPath,
+			clock,
+			() => {},
+			() => {},
+			createLogger({ sink: () => {}, clock, redact }),
+			{},
+			"Asia/Seoul",
+		);
+		opened.push(store);
+		store.ensureOrigin("discord/dm/1", "/s/discord/dm/1");
+		expect(store.recordAlertIncident("provider:limit", "provider-limit", clock.now()).notify).toBe(true);
+		expect(incidentStatus("provider:limit")).toBe("alerted");
+		return { store, status: incidentStatus };
+	}
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "jabbu-provider-limit-"));
+		dbPath = join(dir, "jabbu.db");
+		clock = new FakeClock();
+	});
+
+	afterEach(() => {
+		for (const store of opened.splice(0)) {
+			try {
+				store.close();
+			} catch {}
+		}
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	describe("provider:limit 해소", () => {
+		test("실제 턴 응답이 성공하면 열린 provider:limit 사고를 resolved로 바꾼다", () => {
+			const { store, status } = openLimitIncident();
+			store.recordAnswer({ originKey: "discord/dm/1", opRef: "op1", threadRef: "t1", parts: ["답"] });
+			expect(status("provider:limit")).toBe("resolved");
+		});
+
+		test("채팅 명령 응답(status:1)은 사고를 열린 채로 둔다", () => {
+			const { store, status } = openLimitIncident();
+			store.recordAnswer({ originKey: "discord/dm/1", opRef: "status:1", threadRef: "t1", parts: ["상태"] });
+			expect(status("provider:limit")).toBe("alerted");
+		});
+
+		test("모니터 응답은 사고를 열린 채로 둔다", () => {
+			const { store, status } = openLimitIncident();
+			store.recordAnswer({ originKey: "monitor/m1", opRef: "op1", threadRef: "t1", parts: ["tick"] });
+			expect(status("provider:limit")).toBe("alerted");
+		});
+
+		test("턴 실패 사고(turns:)도 실제 턴에서만 해소된다", () => {
+			const { store, status } = openLimitIncident();
+			const scope = "turns:discord/dm/1";
+			expect(store.recordAlertIncident(scope, "boom", clock.now()).notify).toBe(true);
+			store.recordAnswer({ originKey: "discord/dm/1", opRef: "status:1", threadRef: "t1", parts: ["상태"] });
+			expect(status(scope)).toBe("alerted");
+			store.recordAnswer({ originKey: "discord/dm/1", opRef: "op2", threadRef: "t1", parts: ["답"] });
+			expect(status(scope)).toBe("resolved");
+		});
+
+		test("해소 뒤 다시 뜬 한도는 새 사고로 서고, 그 다음 실제 턴이 다시 해소한다", () => {
+			const { store, status } = openLimitIncident();
+			store.recordAnswer({ originKey: "discord/dm/1", opRef: "op1", threadRef: "t1", parts: ["답"] });
+			expect(status("provider:limit")).toBe("resolved");
+			clock.advance(60_000);
+			expect(store.recordAlertIncident("provider:limit", "provider-limit", clock.now()).notify).toBe(true);
+			expect(status("provider:limit")).toBe("alerted");
+			store.recordAnswer({ originKey: "discord/dm/1", opRef: "usage:1", threadRef: "t1", parts: ["사용량"] });
+			expect(status("provider:limit")).toBe("alerted");
+			store.recordAnswer({ originKey: "discord/dm/1", opRef: "op2", threadRef: "t1", parts: ["답2"] });
+			expect(status("provider:limit")).toBe("resolved");
+		});
+	});
+});
+
+const HOUR = 3_600_000;
+const DM_ORIGIN = `discord/dm/${OWNER_DM}`;
+
+/** A high surrogate not followed by a low one, or a low one not preceded by a high one. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+const escalation = (overrides: Partial<TurnFailureEscalation> = {}): TurnFailureEscalation => ({
+	originKey: DM_ORIGIN,
+	threadRef: `${OWNER_DM}:1700`,
+	failures: 3,
+	reason: "Could not restore model: fake/alpha",
+	modelHealed: false,
+	...overrides,
+});
+
+const gate = (name = "backup_age"): Gate => ({ name, state: "open", detail: "hours=40.0" });
+
+describe("formatTurnEscalationNotice", () => {
+	test("first occurrence: origin, failure count and a one-line sign; no repeat suffix, no heal note", () => {
+		const text = formatTurnEscalationNotice(escalation(), 1);
+		expect(text).toBe(
+			[
+				`🚨 [자가보고] ${DM_ORIGIN} 작업이 3번 연속 실패했습니다`,
+				"마지막 사인: Could not restore model: fake/alpha",
+			].join("\n"),
+		);
+	});
+
+	test("a repeat occurrence names its round; a healed model tells the owner to re-check", () => {
+		const text = formatTurnEscalationNotice(escalation({ modelHealed: true }), 2);
+		expect(text).toContain("같은 사안 반복 2회차");
+		expect(text).toContain("자동 교체했습니다. 다음 메시지로 정상 동작을 확인해 주세요.");
+	});
+
+	test("a long multi-line sign collapses to one attacker-safe line", () => {
+		const text = formatTurnEscalationNotice(escalation({ reason: "line1\nline2\n\nline3" }), 1);
+		expect(text).toContain("마지막 사인: line1 line2 line3");
+	});
+});
+
+describe("formatPendingDispatchNotice", () => {
+	test("names the origin, the waiting minutes and a one-line sign; a repeat occurrence names its round", () => {
+		const text = formatPendingDispatchNotice(DM_ORIGIN, 90_500, "OmpDriverError: abort wedged\nline2", 1);
+		expect(text).toBe(
+			[
+				`🚨 [자가보고] ${DM_ORIGIN}의 메시지를 2분째 보내지 못하고 있습니다`,
+				"마지막 사인: OmpDriverError: abort wedged line2",
+				"스위프가 계속 재시도합니다 — 원인이 해소되면 자동으로 전송됩니다.",
+				"대기 중인 일반 메시지는 `/queue-jabbu`에서 취소할 수 있습니다.",
+			].join("\n"),
+		);
+		expect(formatPendingDispatchNotice(DM_ORIGIN, 90_500, "boom", 2)).toContain("같은 사안 반복 2회차");
+	});
+});
+
+describe("formatGateOpenNotice", () => {
+	test("a fresh open names the gate and its detail, and promises the recovery report", () => {
+		const now = 10 * HOUR;
+		const text = formatGateOpenNotice(gate(), now - 2 * HOUR, now);
+		expect(text).toBe(
+			["🚨 [자가진단] 게이트 backup_age 열림", "상태: hours=40.0", "회복되면 다시 알립니다."].join("\n"),
+		);
+	});
+
+	test("a home never backed up (first install) gets the what-to-do line; an old backup does not", () => {
+		const now = 10 * HOUR;
+		const missing: Gate = { name: "backup_age", state: "open", detail: "stamp=missing" };
+		expect(formatGateOpenNotice(missing, now, now)).toBe(
+			[
+				"🚨 [자가진단] 게이트 backup_age 열림",
+				"상태: stamp=missing",
+				NO_BACKUP_YET_HINT,
+				"회복되면 다시 알립니다.",
+			].join("\n"),
+		);
+		expect(formatGateOpenNotice(gate(), now, now)).not.toContain(NO_BACKUP_YET_HINT);
+		expect(formatGateOpenNotice({ ...missing, name: "offsite_age" }, now, now)).not.toContain(NO_BACKUP_YET_HINT);
+	});
+
+	test("a gate still open past 24h says how many whole hours it has stood", () => {
+		const now = 30 * HOUR;
+		expect(formatGateOpenNotice(gate("turns_failing"), 0, now)).toContain("게이트 turns_failing 열림 · 30시간째 지속");
+		expect(formatGateOpenNotice(gate("turns_failing"), now - 23 * HOUR, now)).not.toContain("시간째 지속");
+	});
+});
+
+describe("formatGateClosedNotice", () => {
+	test("the recovery line names the gate and says the problem is gone", () => {
+		expect(formatGateClosedNotice(gate("lanes_stuck"))).toBe(
+			"✅ [자가진단] 게이트 lanes_stuck 회복 — 이전 문제가 해결되었습니다.",
+		);
+	});
+});
+
+describe("formatStallNotice", () => {
+	const stall = (overrides: Partial<StallEscalation> = {}): StallEscalation => ({
+		originKey: DM_ORIGIN,
+		threadRef: `${OWNER_DM}:1700`,
+		opRef: "op:1",
+		kind: "notify",
+		phase: "stream",
+		count: 3,
+		totalSilentMs: 33 * 60_000,
+		...overrides,
+	});
+
+	test("conversation: names the origin and minutes, says the turn was not cut, points at the real new-session command", () => {
+		const text = formatStallNotice(stall());
+		expect(text).toContain(DM_ORIGIN);
+		expect(text).toContain("33분째");
+		expect(text).toContain("자동으로 끊지 않았습니다");
+		expect(text).toContain("(알림 3회)");
+		expect(text).toContain(COMMAND_TEXT.new);
+	});
+
+	test("monitor: says the run was aborted and recorded as a failure", () => {
+		const text = formatStallNotice(stall({ originKey: "monitor/m1", kind: "abort", totalSilentMs: 20 * 60_000 }));
+		expect(text).toContain("monitor/m1");
+		expect(text).toContain("20분째");
+		expect(text).toContain("중단");
+		expect(text).toContain("(중단 3회)");
+		expect(text).not.toContain(COMMAND_TEXT.new);
+	});
+});
+
+describe("formatProviderLimitNotice", () => {
+	const info = (errorMessage: string): ProviderLimitInfo => ({
+		originKey: "monitor/m1",
+		threadRef: "m1:1",
+		attempt: 1,
+		maxAttempts: 10,
+		errorMessage,
+	});
+
+	test("provider limit: first occurrence names the origin and the one-line error, no repeat suffix", () => {
+		const text = formatProviderLimitNotice(info('429 rate_limit_error\n"[1310][Weekly/Monthly Limit Exhausted]"'), 1);
+		expect(text).toBe(
+			'⚠️ 모델 공급자 한도 소진(monitor/m1): 429 rate_limit_error "[1310][Weekly/Monthly Limit Exhausted]" — omp가 재시도·폴백 중이라 응답이 늦어질 수 있습니다.',
+		);
+	});
+
+	test("provider limit: a repeat count is appended and the error head is capped and redacted", () => {
+		const secret = `xoxb-${"1234567890-".repeat(3)}abcdefghijkl`;
+		const text = formatProviderLimitNotice(info(`429 quota ${secret} ${"x".repeat(400)}`), 4);
+		expect(text.startsWith("⚠️ 모델 공급자 한도 소진(")).toBe(true);
+		expect(text).not.toContain(secret);
+		expect(text).not.toContain("x".repeat(170));
+		expect(text.endsWith(" (처음 감지 뒤 4회)")).toBe(true);
+		expect(text).not.toContain("24시간 동안");
+		expect(text).not.toContain("\n");
+	});
+
+	test("r26 F6: an astral character straddling the 160-char cut leaves no lone surrogate", () => {
+		const text = formatProviderLimitNotice(info(`${"x".repeat(159)}🔥${"y".repeat(50)}`), 1);
+		expect(text).not.toMatch(LONE_SURROGATE);
+		expect(text).not.toContain("🔥");
+	});
+
+	test("an astral character that fits exactly survives the cut whole", () => {
+		const text = formatProviderLimitNotice(info(`${"x".repeat(158)}🔥${"y".repeat(50)}`), 1);
+		expect(text).toContain("🔥");
+		expect(text).not.toMatch(LONE_SURROGATE);
 	});
 });

@@ -1,7 +1,3 @@
-// Approval cards in the asking thread: the escalation card stays the
-// canonical one, a mirror card with the same buttons lands in the asking thread, one decision settles both, and a
-// timed-out card offers `다시 요청`. Broker tests drive timeouts with manual timers; daemon tests click through the
-// Discord adapter. Waits are on transport calls and log lines (bounded), never sleeps.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,6 +21,10 @@ import { BOT, CHANNEL, GUILD, hasButtons, OWNER, OWNER_DM, WaitingDiscordTranspo
 import { registryOf } from "./helpers/channels";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 
+// Approval cards in the asking thread: the escalation card stays the
+// canonical one, a mirror card with the same buttons lands in the asking thread, one decision settles both, and a
+// timed-out card offers `다시 요청`. Broker tests drive timeouts with manual timers; daemon tests click through the
+// Discord adapter. Waits are on transport calls and log lines (bounded), never sleeps.
 const REQ = CHANNEL;
 const THREAD = "700000000000000077";
 const WAIT_MS = 4_000;
@@ -602,5 +602,154 @@ describe("daemon: inlineReplyChannels 만료 승인 카드 다시 요청", () =>
 			threadRef: `${INLINE_CH}:${markers[0]?.id}`,
 		});
 		expect(contextText(h.lastEdit(INLINE_CH, mirrorTs)?.embeds)).toMatch(/^-# ▶ 다시 요청됨 · \d\d:\d\d$/);
+	});
+});
+
+// R34 F5: a failed re-ask must not consume the only retry. Before the fix `handleApprovalRetry` marked
+// the retry consumed and stripped the button before ingesting, so a failed ingest left a card with the
+// failure note and no way to retry except typing the request by hand. The test fails the first re-ask
+// (marker post refused), then retries the same card: the second click must go through.
+describe("approval-r34-f5", () => {
+	const DM = OWNER_DM;
+	let h: ApprovalRetryHarness;
+
+	beforeEach(async () => {
+		h = await ApprovalRetryHarness.start({ prefix: "jabbu-approval-r34-f5-" });
+	});
+
+	afterEach(() => h.stop());
+
+	describe("r34 F5: a failed re-ask keeps the retry", () => {
+		test("marker post fails, then the same card retries fine: one marker, one inbound, no duplicate", async () => {
+			const { canonicalTs, mirrorTs } = await h.seed();
+			const retryId = `jabbu:approval:retry:${ESC}:${canonicalTs}`;
+			h.transport.failNext.createMessage = [
+				new DiscordCallError("definitive", "discord_http_403:50001 Missing Access", 403, 50001),
+			];
+			await h.retry(canonicalTs, { channel: DM, ts: mirrorTs });
+			expect(h.retryInbounds()).toHaveLength(0);
+			expect(h.logs.filter((l) => l.includes("event=approval_retry_inject_rejected"))).toHaveLength(1);
+			// The failure note is shown, but the retry button stays on both cards.
+			for (const [channel, ts] of [
+				[ESC, canonicalTs],
+				[DM, mirrorTs],
+			] as const) {
+				const edit = h.lastEdit(channel, ts);
+				expect(actionIds(edit?.components)).toEqual([retryId]);
+				expect(contextText(edit?.embeds)).toContain("⚠️ 다시 요청을 넣지 못함");
+			}
+
+			// The same card retries: the failed attempt did not consume the retry. (The failed marker post is
+			// still recorded in `calls`, so the inbound — not the marker count — is the success signal.)
+			await h.retry(canonicalTs, { channel: DM, ts: mirrorTs });
+			const inbound = h.retryInbounds();
+			expect(inbound).toHaveLength(1);
+			expect(inbound[0]?.threadRef).toBe(`${DM}:${h.markers().at(-1)?.id}`);
+			expect(h.logs.filter((l) => l.includes("event=approval_retry_ignored"))).toHaveLength(0);
+			for (const [channel, ts] of [
+				[ESC, canonicalTs],
+				[DM, mirrorTs],
+			] as const) {
+				const edit = h.lastEdit(channel, ts);
+				expect(actionIds(edit?.components)).toEqual([]);
+				expect(contextText(edit?.embeds)).toMatch(/^-# ▶ 다시 요청됨 · \d\d:\d\d$/);
+			}
+		});
+	});
+});
+
+// R34 F6: retry consumption must survive a restart. Before the fix `#retryClicks` was process-memory
+// only, so a retry button left on a card by a failed redraw re-fired after a restart and re-asked the
+// same approval. The fix records consumption durably with the store's cursor KV (`approval_retry:<id>`).
+// The test fails the mirror's redraw edit, restarts the daemon, and clicks the surviving mirror button.
+describe("approval-r34-f6", () => {
+	const DM = OWNER_DM;
+
+	/** Fails the edit of one message (the mirror), so its retry button survives the redraw. */
+	class MirrorEditFailTransport extends WaitingDiscordTransport {
+		failMirrorTs: string | undefined;
+		override async editMessage(args: EditMessageArgs): Promise<void> {
+			if (args.messageId === this.failMirrorTs)
+				throw new DiscordCallError("definitive", "discord_http_500:500 Internal Server Error", 500, 0);
+			await super.editMessage(args);
+		}
+	}
+
+	let h: ApprovalRetryHarness<MirrorEditFailTransport>;
+
+	beforeEach(async () => {
+		h = await ApprovalRetryHarness.start({
+			prefix: "jabbu-approval-r34-f6-",
+			transport: new MirrorEditFailTransport(),
+		});
+	});
+
+	afterEach(() => h.stop());
+
+	describe("r34 F6: retry consumption survives a restart", () => {
+		test("a surviving mirror button re-fires once, then the restarted daemon ignores it", async () => {
+			const { approvalId, canonicalTs, mirrorTs } = await h.seed();
+			const retryId = `jabbu:approval:retry:${ESC}:${canonicalTs}`;
+			h.transport.failMirrorTs = mirrorTs;
+			await h.retry(canonicalTs, { channel: DM, ts: mirrorTs });
+			// The re-ask went in, the canonical card was redrawn, but the mirror's edit failed: its button survives.
+			expect(h.retryInbounds()).toHaveLength(1);
+			expect(
+				h.logs.filter((l) => l.includes("event=approval_redraw_failed") && l.includes(`ts=${mirrorTs}`)),
+			).toHaveLength(1);
+			expect(actionIds(h.lastEdit(ESC, canonicalTs)?.components)).toEqual([]);
+			expect(contextText(h.lastEdit(ESC, canonicalTs)?.embeds)).toMatch(/^-# ▶ 다시 요청됨 · \d\d:\d\d$/);
+			expect(h.lastEdit(DM, mirrorTs)).toBeUndefined();
+			expect(h.daemon.store.getApproval(approvalId)?.status).toBe("expired");
+			// The consumption is recorded durably, not just in the process's set.
+			expect(h.daemon.store.getCursor(`approval_retry:${approvalId}`)).toBeDefined();
+
+			// Restart: a fresh process with an empty in-memory set.
+			const transport2 = new MirrorEditFailTransport();
+			const { logs: logs2 } = await h.restart(transport2);
+			expect(h.daemon.store.getCursor(`approval_retry:${approvalId}`)).toBeDefined();
+
+			// The surviving mirror button is clicked again: ignored as a duplicate, nothing re-asked.
+			await h.retry(canonicalTs, { channel: DM, ts: mirrorTs }, { transport: transport2 });
+			expect(
+				logs2.filter((l) => l.includes("event=approval_retry_ignored") && l.includes("reason=duplicate")),
+			).toHaveLength(1);
+			expect(h.retryInbounds()).toHaveLength(1);
+			expect(h.markers(transport2)).toHaveLength(0);
+			expect(retryId).toBeDefined();
+		});
+	});
+});
+
+// 승인 재요청(`다시 요청`)에 인용하는 승인 요약 첫 줄의 200자 컷이 이모지(서로게이트 쌍) 중간을 끊으면
+// 고아 서로게이트가 정규화 과정에서 U+FFFD(�)가 되어 인바운드 행(프롬프트로 이어짐)에 남는다. 컷은 이모지를 통째로 버려야 한다.
+describe("approval-retry-emoji", () => {
+	const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+	let h: ApprovalRetryHarness;
+
+	beforeEach(async () => {
+		h = await ApprovalRetryHarness.start({ prefix: "jabbu-approval-retry-emoji-" });
+	});
+
+	afterEach(() => h.stop());
+
+	test("다시 요청 인용 컷은 이모지를 통째로 버린다(200자 경계)", async () => {
+		const { canonicalTs, mirrorTs } = await h.seed({ summary: `${"가".repeat(199)}😀\n자세히` });
+		await h.retry(canonicalTs, { channel: OWNER_DM, ts: mirrorTs });
+		const rows = h.daemon.store.listInbound().filter((row) => row.textRef.startsWith("다시 요청: "));
+		expect(rows).toHaveLength(1);
+		const quoted = rows[0]?.textRef.split("\n")[0] ?? "";
+		expect(quoted).toBe(`다시 요청: ${"가".repeat(199)}`);
+		expect(quoted).not.toContain("\uFFFD");
+		expect(LONE.test(quoted)).toBe(false);
+	});
+
+	test("짧은 요약은 그대로 인용된다", async () => {
+		const { canonicalTs, mirrorTs } = await h.seed({ summary: "짧은 요약 😀\n자세히" });
+		await h.retry(canonicalTs, { channel: OWNER_DM, ts: mirrorTs });
+		const rows = h.daemon.store.listInbound().filter((row) => row.textRef.startsWith("다시 요청: "));
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.textRef.split("\n")[0]).toBe("다시 요청: 짧은 요약 😀");
 	});
 });
