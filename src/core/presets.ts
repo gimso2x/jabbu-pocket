@@ -111,7 +111,7 @@ export function applyOriginPreset(store: PresetStore, originKey: string, pick: P
 }
 
 /** The omp settings a preset block overrides in lists: model, profile, and whether it changes the lane tiers. */
-function presetDetail(preset: PresetConfig): string {
+export function presetDetail(preset: PresetConfig): string {
 	return [
 		...(preset.model === undefined ? [] : [preset.model]),
 		...(preset.thinking === undefined ? [] : [`thinking ${preset.thinking}`]),
@@ -126,12 +126,12 @@ export function presetTitle(name: string, preset: PresetConfig): string {
 	return preset.label === undefined || preset.label === "" ? name : `${name} (${preset.label})`;
 }
 
-/** The `!preset` list answer: the preset in force, every configured block, and how to switch. */
-export function presetListText(
+/** The `!preset` list answer's lines: the preset in force, every configured block, and how to switch. */
+export function presetListLines(
 	presets: Record<string, PresetConfig>,
 	store: Pick<Store, "getCursor">,
 	originKey: string,
-): string {
+): string[] {
 	const current = effectivePresetName(store, originKey);
 	const names = Object.keys(presets);
 	return [
@@ -145,7 +145,16 @@ export function presetListText(
 			return `${i + 1}. ${presetTitle(name, preset)}${detail === "" ? "" : ` — ${detail}`}${mark}`;
 		}),
 		`바꾸기: \`${COMMAND_TEXT.preset} <이름|기본>\``,
-	].join("\n");
+	];
+}
+
+/** The `!preset` list answer. */
+export function presetListText(
+	presets: Record<string, PresetConfig>,
+	store: Pick<Store, "getCursor">,
+	originKey: string,
+): string {
+	return presetListLines(presets, store, originKey).join("\n");
 }
 
 /**
@@ -156,7 +165,11 @@ export async function presetCommand(host: MailboxHost, arg: string): Promise<str
 	const { originKey, store, log } = host.deps;
 	const presets = host.deps.presets?.();
 	if (presets === undefined) return "프리셋이 설정되어 있지 않습니다 (config.json `presets`).";
-	if (arg === "") return presetListText(presets, store, originKey);
+	if (arg === "") {
+		const text = presetListText(presets, store, originKey);
+		host.deps.onPresetApplied?.(originKey);
+		return text;
+	}
 	const pick = matchPresetArg(presets, arg);
 	if (pick.kind === "ambiguous") return [`프리셋을 하나로 고를 수 없습니다: ${arg}`, ...pick.candidates].join("\n");
 	if (pick.kind === "missing") {
@@ -164,6 +177,7 @@ export async function presetCommand(host: MailboxHost, arg: string): Promise<str
 	}
 	applyOriginPreset(store, originKey, pick);
 	log.info("preset_set", { origin: originKey, preset: pick.kind === "preset" ? pick.name : null });
+	host.deps.onPresetApplied?.(originKey);
 	await host.stopDriver();
 	if (pick.kind === "reset") return "↩️ 프리셋을 해제했습니다. 이 대화방의 다음 작업은 config 기본 설정으로 시작합니다.";
 	const chosen = presets[pick.name] ?? {};

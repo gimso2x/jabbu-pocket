@@ -28,6 +28,7 @@ import { createLogger } from "../src/log";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
+import { registryOf } from "./helpers/channels";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 const tempDir = useTempDirs();
@@ -377,6 +378,7 @@ describe("jabbu_set_preset", () => {
 		({
 			options: { config: { ...baseConfig, ...(presets === undefined ? {} : { presets }) } },
 			store,
+			channels: registryOf(),
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
 			router: {
 				mailbox: () => ({

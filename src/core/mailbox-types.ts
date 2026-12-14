@@ -115,10 +115,7 @@ export interface TurnFailureEscalation {
 /** A turn that ended through the final path (`MailboxDeps.onTurnSettled`). */
 export interface TurnSettledInfo {
 	originKey: string;
-	/**
-	 * Why the turn did not end normally: omp's error, `lane_paused`, a stall/stuck/cost-cap stop reason, or the status
-	 * (`aborted`/`error`) when omp named none. Absent = the turn completed.
-	 */
+	/** Why the turn did not end normally: omp's error, `lane_paused`, a stall/stuck/cost-cap stop reason, or the status (`aborted`/`error`) when omp named none. Absent = the turn completed. */
 	error?: string;
 	/** The turn's final assistant text (`""` when there is none). */
 	text: string;
@@ -188,10 +185,9 @@ export interface MailboxDeps {
 	/** Read when a child starts: whether it gets jabbu host tools (an omp child; agy gets none). Absent = yes. */
 	hostTools?: () => boolean;
 	presets?: () => Record<string, import("../config-presets").PresetConfig> | undefined;
-	/**
-	 * Live `costCap` from config, read per assistant call: `turnUsd` steers a turn at the ceiling and stops it at
-	 * 3x. Absent, or a key absent, = that ceiling is off. `dailyUsd` is not read here (`src/turn/cost-cap.ts`).
-	 */
+	/** `!preset` (list or switch) reached the origin's ledger: refresh the channel's preset card (best effort, never awaited). */
+	onPresetApplied?: (originKey: string) => void;
+	/** Live `costCap` from config, read per assistant call: `turnUsd` steers a turn at the ceiling and stops it at 3x (`dailyUsd` is not read here); absent, or a key absent, = that ceiling is off. */
 	costCap?: () => { turnUsd?: number; dailyUsd?: number } | undefined;
 	/** Live `turnTimeouts` from config (A-1): first-event stall and monitor first-event abort ceilings; absent = defaults. */
 	turnTimeouts?: () => TurnTimeouts | undefined;
@@ -409,10 +405,7 @@ export interface ActiveTurn {
 	startedMono: number;
 	/** Monotonic time of the turn's first model/tool output; undefined while it still waits (`first_event` phase). */
 	firstResponseAt: number | undefined;
-	/**
-	 * Priced cost of this turn's own assistant calls so far. The turn ceiling judges `costUsd + subAgentUsd + mainModelUsageUsd`;
-	 * the daily ledger falls back to this own-session total alone, so the sub-agent part is counted once (from files).
-	 */
+	/** Priced cost of this turn's own assistant calls so far. The turn ceiling judges `costUsd + subAgentUsd + mainModelUsageUsd`; the daily ledger falls back to this own-session total alone, so the sub-agent part is counted once (from files). */
 	costUsd: number;
 	/** Priced cost of the turn's sub-agent transcripts inside its window, re-read on messages and `task` ends. */
 	subAgentUsd: number;
@@ -527,7 +520,10 @@ export interface PauseCheck {
 	settled: boolean;
 }
 
-export type RouterMailboxDeps = Pick<MailboxDeps, "promptLanguage" | "sentAt" | "onDispatchFailed" | "presets">;
+export type RouterMailboxDeps = Pick<
+	MailboxDeps,
+	"promptLanguage" | "sentAt" | "onDispatchFailed" | "presets" | "onPresetApplied"
+>;
 
 /**
  * What the moved mailbox parts (`mailbox-cost.ts`, `mailbox-commands.ts`) read and call on the
