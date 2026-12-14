@@ -19,6 +19,7 @@ import {
 	runCouncil,
 } from "../src/dispatch/council";
 import { COUNCIL_UNCONFIGURED_TEXT, CouncilService, type CouncilServiceDeps } from "../src/dispatch/council-run";
+import { ompPrintArgs } from "../src/dispatch/omp";
 import { runOmpPrintJson } from "../src/dispatch/omp-json";
 import type { GitRunner } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
@@ -946,9 +947,15 @@ function laneGit(input: { diff?: string; stat?: string; fail?: string } = {}): {
 }
 
 /** `createCouncilService` over a fake store/git; the runner records every prompt and the `lane.diff` its cwd held. */
-function laneHarness(input: { lane: LaneRow | undefined; git: GitRunner; threadLane?: LaneRow }) {
+function laneHarness(input: {
+	lane: LaneRow | undefined;
+	git: GitRunner;
+	threadLane?: LaneRow;
+	noToolModels?: string[];
+}) {
 	const home = mkdtempSync(join(tmpdir(), "jabbu-council-lane-"));
 	const prompts: string[] = [];
+	const cmds: string[][] = [];
 	const files: Array<string | undefined> = [];
 	const warns: Array<{ event: string; reason?: unknown }> = [];
 	const stdout = JSON.stringify({
@@ -956,7 +963,16 @@ function laneHarness(input: { lane: LaneRow | undefined; git: GitRunner; threadL
 		message: { role: "assistant", content: [{ type: "text", text: "answer" }] },
 	});
 	const ctx = {
-		options: { config: { homeDir: home, timezone: "UTC", council: { models: ["a/one", "b/two"] } } },
+		options: {
+			config: {
+				homeDir: home,
+				timezone: "UTC",
+				council: {
+					models: ["a/one", "b/two"],
+					...(input.noToolModels ? { noToolModels: input.noToolModels } : {}),
+				},
+			},
+		},
 		clock: { now: () => 1_000 },
 		frozen: () => undefined,
 		store: {
@@ -974,6 +990,7 @@ function laneHarness(input: { lane: LaneRow | undefined; git: GitRunner; threadL
 	const service = createCouncilService(
 		ctx,
 		async (cmd, opts) => {
+			cmds.push([...cmd]);
 			prompts.push(cmd.at(-1) ?? "");
 			let content: string | undefined;
 			try {
@@ -986,7 +1003,7 @@ function laneHarness(input: { lane: LaneRow | undefined; git: GitRunner; threadL
 		},
 		input.git,
 	);
-	return { service, prompts, files, warns, cleanup: () => rmSync(home, { recursive: true, force: true }) };
+	return { service, prompts, cmds, files, warns, cleanup: () => rmSync(home, { recursive: true, force: true }) };
 }
 
 describe("council lane context", () => {
@@ -1145,6 +1162,54 @@ describe("createCouncilService lane snapshot", () => {
 			const warn = h.warns.find((w) => w.event === "council_lane_context_skipped");
 			expect(String(warn?.reason)).toContain("rev-parse 실패");
 			expect(h.files).toEqual([undefined, undefined, undefined, undefined, undefined]);
+		} finally {
+			h.cleanup();
+		}
+	});
+});
+
+describe("council noToolModels", () => {
+	test("councilOf accepts models listed in council and rejects unknown or duplicate entries", () => {
+		const ok = councilOf("c.json", {
+			models: ["a/one", "b/two"],
+			fallbacks: { "b/two": "c/three" },
+			noToolModels: ["a/one", "c/three"],
+		});
+		expect(ok?.noToolModels).toEqual(["a/one", "c/three"]);
+		expect(() => councilOf("c.json", { models: ["a/one", "b/two"], noToolModels: ["x/missing"] })).toThrow(ConfigError);
+		expect(() => councilOf("c.json", { models: ["a/one", "b/two"], noToolModels: ["a/one", "a/one"] })).toThrow(
+			ConfigError,
+		);
+	});
+
+	test("ompPrintArgs emits --no-tools when tools is empty and --tools otherwise", () => {
+		const baseArgs = { ompBin: "omp", systemPromptAppendix: "S", model: "m/1" };
+		const noTools = ompPrintArgs({ ...baseArgs, tools: "" });
+		expect(noTools).toContain("--no-tools");
+		expect(noTools).not.toContain("--tools");
+		const withTools = ompPrintArgs({ ...baseArgs, tools: "read,grep,glob" });
+		expect(withTools).toContain("--tools");
+		expect(withTools).not.toContain("--no-tools");
+	});
+
+	test("createCouncilService passes --no-tools only for models in noToolModels", async () => {
+		const { git } = laneGit();
+		const h = laneHarness({ lane: undefined, git, noToolModels: ["b/two"] });
+		try {
+			await h.service.request("o", "t", "Q?");
+			await h.service.idle();
+			const forA = h.cmds.filter((c) => c[c.indexOf("--model") + 1] === "a/one");
+			const forB = h.cmds.filter((c) => c[c.indexOf("--model") + 1] === "b/two");
+			expect(forA.length).toBeGreaterThan(0);
+			expect(forB.length).toBeGreaterThan(0);
+			for (const c of forA) {
+				expect(c).toContain("--tools");
+				expect(c).not.toContain("--no-tools");
+			}
+			for (const c of forB) {
+				expect(c).toContain("--no-tools");
+				expect(c).not.toContain("--tools");
+			}
 		} finally {
 			h.cleanup();
 		}

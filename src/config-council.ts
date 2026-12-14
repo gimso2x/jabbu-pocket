@@ -7,13 +7,15 @@ export interface CouncilConfig {
 	/** 참여 모델 → 대체 모델: 그 모델의 독립 답변이 실패(한도 소진·시간 초과 등)로 끝났을 때 대체 모델로 한 번 다시 묻는다. */
 	fallbacks?: Record<string, string>;
 	synthModel?: string;
+	/** 도구 호출을 지원하지 않는 텍스트 전용 모델 id 목록: `--tools` 대신 `--no-tools`로 호출한다. */
+	noToolModels?: string[];
 	critiqueRounds?: 0 | 1;
 	timeoutSec?: number;
 }
 
 export const COUNCIL_MIN_MODELS = 2;
 export const COUNCIL_MAX_MODELS = 4;
-const COUNCIL_KEYS = new Set(["models", "fallbacks", "synthModel", "critiqueRounds", "timeoutSec"]);
+const COUNCIL_KEYS = new Set(["models", "fallbacks", "noToolModels", "synthModel", "critiqueRounds", "timeoutSec"]);
 /** omp 모델 id(`provider/id`)에 쓰는 글자만 허용한다: 인자로 그대로 `--model`에 들어간다. */
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
 
@@ -35,6 +37,12 @@ export function councilOf(configPath: string, value: unknown): CouncilConfig | u
 	const fallbacks = fallbacksOf(configPath, record.fallbacks, models as string[]);
 	const synthModel = optionalString(configPath, record, "synthModel", "council.synthModel");
 	if (synthModel !== undefined && !MODEL_ID.test(synthModel)) invalid(configPath, "council.synthModel");
+	const allowed = new Set([
+		...(models as string[]),
+		...Object.values(fallbacks ?? {}),
+		...(synthModel ? [synthModel] : []),
+	]);
+	const noToolModels = noToolModelsOf(configPath, record.noToolModels, allowed);
 	const rounds = record.critiqueRounds;
 	if (rounds !== undefined && rounds !== 0 && rounds !== 1) invalid(configPath, "council.critiqueRounds");
 	let timeoutSec: number | undefined;
@@ -46,6 +54,7 @@ export function councilOf(configPath: string, value: unknown): CouncilConfig | u
 	return {
 		models: models as string[],
 		...(fallbacks === undefined ? {} : { fallbacks }),
+		...(noToolModels === undefined ? {} : { noToolModels }),
 		...(synthModel === undefined ? {} : { synthModel }),
 		...(rounds === undefined ? {} : { critiqueRounds: rounds }),
 		...(timeoutSec === undefined ? {} : { timeoutSec }),
@@ -69,4 +78,16 @@ function fallbacksOf(configPath: string, value: unknown, models: string[]): Reco
 	}
 	if (new Set(Object.values(record)).size !== Object.keys(record).length) invalid(configPath, "council.fallbacks");
 	return record as Record<string, string>;
+}
+
+/** `council.noToolModels`: 협의에 등장하는 모델 id의 중복 없는 배열. */
+function noToolModelsOf(configPath: string, value: unknown, allowed: Set<string>): string[] | undefined {
+	if (value === undefined) return undefined;
+	if (
+		!Array.isArray(value) ||
+		value.some((m, i) => typeof m !== "string" || !allowed.has(m) || value.indexOf(m) !== i)
+	) {
+		invalid(configPath, "council.noToolModels");
+	}
+	return value as string[];
 }
