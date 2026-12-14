@@ -308,8 +308,7 @@ export class DiscordRest {
 		});
 		form.append("payload_json", payloadJson);
 		form.append("files[0]", Bun.file(args.filePath), filename);
-		// A wall-clock deadline kills a progressing upload too: an upload gets a size-proportional deadline at a
-		// 256 KiB/s floor (a 25 MiB file gets ~100 s), capped at 5 minutes, never less than the default.
+		// Not a wall-clock deadline (it would kill a slow upload): size-proportional, 256 KiB/s floor, 5 min cap.
 		const timeoutMs = Math.min(300_000, Math.max(this.#timeoutMs, Math.ceil((size / 262_144) * 1000)));
 		const body = await this.#request("POST", `/channels/${args.channelId}/messages`, { form }, timeoutMs);
 		return { id: messageId(body, "upload") };
@@ -333,6 +332,10 @@ export class DiscordRest {
 	/** `POST /channels/{id}/typing` (no body): the typing indicator for about 10 s. */
 	async triggerTyping(channelId: string): Promise<void> {
 		await this.#request("POST", `/channels/${channelId}/typing`);
+	}
+	async putGuildCommands(args: { applicationId: string; guildId: string; commands: readonly object[] }): Promise<void> {
+		const path = `/applications/${args.applicationId}/guilds/${args.guildId}/commands`;
+		await this.#request("PUT", path, { json: args.commands }); // replaces the guild's whole command list
 	}
 }
 
