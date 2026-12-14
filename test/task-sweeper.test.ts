@@ -759,7 +759,8 @@ describe("daemon: herdr off (config without herdr)", () => {
 			["herdr", "status", "server"],
 		]);
 		expect(readFileSync(join(home.dir, "herdr-health"), "utf8")).toMatch(/^ts=\S+ ok=0 fails=2 since=\S+ error=\S+\n$/);
-		expect(on.lines.filter((l) => l.includes("event=herdr_health_failed"))).toHaveLength(2);
+		// The stamp counts both failures; the log line is once per cause (D6 of the completeness fixes).
+		expect(on.lines.filter((l) => l.includes("event=herdr_health_failed"))).toHaveLength(1);
 	});
 
 	test("chat host tools: without herdr the dispatch tool still has taskSpec (headless workers), the same schema as herdr on", async () => {

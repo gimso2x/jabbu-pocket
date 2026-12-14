@@ -17,6 +17,7 @@ import {
 	type MessageReference,
 	type MessageTarget,
 	parseChannelInfo,
+	type RateLimitInfo,
 	type ReactionArgs,
 	type RespondInteractionArgs,
 	type StartThreadArgs,
@@ -98,7 +99,7 @@ export class DiscordRest {
 		return this.#blocked.size;
 	}
 
-	async #request(method: string, path: string, body?: RequestBody, timeoutMs: number = this.#timeoutMs) {
+	async #request(method: string, path: string, body?: RequestBody, timeoutMs = this.#timeoutMs, rate?: RateLimitInfo) {
 		const key = routeKey(method, path);
 		const now = this.#now();
 		// Per-interaction keys never repeat: drop entries whose reset has passed, or they pile up.
@@ -145,7 +146,9 @@ export class DiscordRest {
 		}
 
 		const resetAfter = secondsToMs(res.headers.get("x-ratelimit-reset-after"));
-		if (res.headers.get("x-ratelimit-remaining") === "0" && resetAfter !== undefined) {
+		const spent = res.headers.get("x-ratelimit-remaining") === "0";
+		if (rate) Object.assign(rate, { remaining: spent ? 0 : undefined, resetAfterMs: resetAfter });
+		if (spent && resetAfter !== undefined) {
 			this.#blocked.set(key, Math.max(this.#blocked.get(key) ?? 0, this.#now() + resetAfter));
 		} else if ((this.#blocked.get(key) ?? 0) <= now) {
 			// Only an expired block goes: a response that was in flight when a 429 set one must not lift it.
@@ -226,18 +229,14 @@ export class DiscordRest {
 		await this.#request("PUT", `/channels/${args.channelId}/pins/${args.messageId}`);
 	}
 
-	async addReaction(args: ReactionArgs): Promise<void> {
-		await this.#request(
-			"PUT",
-			`/channels/${args.channelId}/messages/${args.messageId}/reactions/${encodeURIComponent(args.emoji)}/@me`,
-		);
-	}
+	addReaction = (args: ReactionArgs) => this.#reaction("PUT", args);
+	removeReaction = (args: ReactionArgs) => this.#reaction("DELETE", args);
 
-	async removeReaction(args: ReactionArgs): Promise<void> {
-		await this.#request(
-			"DELETE",
-			`/channels/${args.channelId}/messages/${args.messageId}/reactions/${encodeURIComponent(args.emoji)}/@me`,
-		);
+	async #reaction(method: string, args: ReactionArgs): Promise<RateLimitInfo> {
+		const rate: RateLimitInfo = {}; // filled with the answer's rate-limit headers
+		const path = `/channels/${args.channelId}/messages/${args.messageId}/reactions/${encodeURIComponent(args.emoji)}/@me`;
+		await this.#request(method, path, undefined, undefined, rate);
+		return rate;
 	}
 
 	async startThread(args: StartThreadArgs): Promise<{ id: string }> {

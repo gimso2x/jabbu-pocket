@@ -62,11 +62,25 @@ async function gitOptional(git: GitRunner, args: string[]): Promise<string> {
  */
 async function laneSnapshot(lane: LaneRow, git: GitRunner): Promise<CouncilContext> {
 	const { repo, worktree, branch, baseBranch } = lane.meta;
-	if (repo === undefined || worktree === undefined || baseBranch === undefined) {
+	if (repo === undefined || baseBranch === undefined || (worktree === undefined && branch === undefined)) {
 		throw new LaneContextSkip("레인에 로컬 worktree나 기준 브랜치가 없음(원격·정리된 레인)");
 	}
-	const sha = (await gitText(git, "rev-parse 실패", ["-C", worktree, "rev-parse", "HEAD"])).trim();
-	if (sha === "") throw new LaneContextSkip("worktree HEAD 없음");
+	let sha = "";
+	// The work tree is used while it answers; a deleted or broken one falls back to the lane branch in the repository.
+	let tree = worktree;
+	if (tree !== undefined) {
+		try {
+			sha = (await gitText(git, "rev-parse 실패", ["-C", tree, "rev-parse", "HEAD"])).trim();
+			if (sha === "") throw new LaneContextSkip("worktree HEAD 없음");
+		} catch (error) {
+			if (!(error instanceof LaneContextSkip) || branch === undefined) throw error;
+			tree = undefined;
+		}
+	}
+	if (tree === undefined) {
+		sha = (await gitText(git, "rev-parse 실패", ["-C", repo, "rev-parse", `refs/heads/${branch}`])).trim();
+		if (sha === "") throw new LaneContextSkip("브랜치 커밋 없음");
+	}
 	const base = (
 		await gitText(git, "merge-base 실패", ["-C", repo, "merge-base", `refs/heads/${baseBranch}`, sha])
 	).trim();
@@ -78,7 +92,7 @@ async function laneSnapshot(lane: LaneRow, git: GitRunner): Promise<CouncilConte
 	// 작업트리(미커밋): HEAD 대비 추적 파일 변경과 추적 안 된 파일 목록. 실패해도 커밋 diff는 남긴다.
 	const worktreeArgs = [
 		"-C",
-		worktree,
+		tree ?? repo,
 		"-c",
 		"core.quotepath=false",
 		"diff",
@@ -86,21 +100,24 @@ async function laneSnapshot(lane: LaneRow, git: GitRunner): Promise<CouncilConte
 		"--no-textconv",
 		"--no-color",
 	];
-	const worktreeStat = (await gitOptional(git, [...worktreeArgs, "--stat", "HEAD"])).trimEnd();
-	const worktreeDiff = (await gitOptional(git, [...worktreeArgs, "--unified=3", "HEAD"])).trimEnd();
-	const untracked = (await gitOptional(git, ["-C", worktree, "status", "--porcelain"])).trimEnd();
+	const worktreeStat =
+		tree === undefined ? "" : (await gitOptional(git, [...worktreeArgs, "--stat", "HEAD"])).trimEnd();
+	const worktreeDiff =
+		tree === undefined ? "" : (await gitOptional(git, [...worktreeArgs, "--unified=3", "HEAD"])).trimEnd();
+	const untracked = tree === undefined ? "" : (await gitOptional(git, ["-C", tree, "status", "--porcelain"])).trimEnd();
 
 	const name = lane.meta.laneId ?? lane.name;
 	const lines = [
 		`# 레인 ${name} · 브랜치 ${branch ?? "(없음)"} · 커밋 ${sha}`,
 		`# 기준: merge-base refs/heads/${baseBranch} ${sha.slice(0, 12)} = ${base.slice(0, 12)}`,
+		...(tree === undefined ? ["# worktree 없음: 미커밋 변경은 확인하지 못함(브랜치 커밋만 비교)"] : []),
 		"",
 		stat.trimEnd(),
 		"",
 		full.trimEnd(),
 	];
 	if (worktreeStat !== "" || worktreeDiff !== "" || untracked !== "") {
-		lines.push("", `# 작업트리 변경(미커밋, HEAD 대비, ${worktree})`, worktreeStat, worktreeDiff);
+		lines.push("", `# 작업트리 변경(미커밋, HEAD 대비, ${tree})`, worktreeStat, worktreeDiff);
 	}
 	if (untracked !== "") lines.push("", "# 추적 안 된 파일(git status --porcelain)", untracked);
 	const diff = redact(lines.join("\n"));

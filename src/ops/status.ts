@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { type MonitorRow, type MonitorSql, nextFireOf, toMonitor } from "../monitors/ledger";
 import type { AgyAccountsStatus } from "../omp/agy-account-pool";
 import { type DeliveryState, INBOUND_COUNT_SQL, type InboundState, type Store } from "../store/db";
+import { countInboundFailuresSince } from "../store/db-status";
 import { formatLedgerErrorDetail } from "../store/sqlite-error";
 import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
 import { type HostSessionsInfo, hostSessionsInfo } from "../turn/host-sessions";
@@ -45,6 +46,8 @@ export interface StatusReport {
 	ledger: { pending: number; inflight: number; confirmed: number; ambiguous: number; expired: number };
 	inbound: Record<Exclude<InboundState, "sending">, number>; // a `sending` row counts as dispatched (running)
 	monitors: MonitorsStatus;
+	/** `failed_notified` inbound rows of the last 24h by `fail_reason` (`unknown` = none recorded); empty when none or the ledger is unreadable. */
+	inboundFailures24h?: Record<string, number>;
 	/** Open health gates (the same projection as `jabbu-pocket gates`; the daemon reuses its last gate evaluation for up to a minute, `GateSummaryCache`); empty when every gate is closed. */
 	openGates: OpenGateSummary[];
 	/** Present while `<home>/FROZEN` exists: no autonomous action runs, owner conversation continues. */
@@ -103,6 +106,7 @@ export function summarizeMonitorRows(rows: MonitorSql[]): MonitorsStatus {
 	return { count, next: next === null ? null : { name: next.name, at: new Date(next.at).toISOString() } };
 }
 
+const DAY_MS = 24 * 3_600_000;
 const emptyInbound = () => ({ pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 });
 
 function ledgerFrom(counts: Partial<Record<DeliveryState, number>>): StatusReport["ledger"] {
@@ -175,6 +179,7 @@ export function buildStatus(
 		ledger: ledgerFrom(deliveryCounts),
 		inbound,
 		monitors: summarizeMonitorRows(store.monitors.listMonitorRows()),
+		inboundFailures24h: store.inboundFailuresSince(Date.now() - DAY_MS),
 		openGates,
 	};
 	if (version !== undefined) report.version = version;
@@ -193,7 +198,7 @@ export function readStatusFromDb(
 ): StatusReport {
 	const openGates = (): OpenGateSummary[] => openGateSummary(dbPath, Date.now(), gateOptions, hostLoad, statfs);
 	let db: Database | undefined;
-	let counts: Pick<StatusReport, "inbound" | "ledger" | "origins" | "monitors" | "slo">;
+	let counts: Pick<StatusReport, "inbound" | "ledger" | "origins" | "monitors" | "inboundFailures24h" | "slo">;
 	try {
 		assertRegularLedger(dbPath);
 		db = new Database(dbPath, { readonly: true, strict: true });
@@ -209,6 +214,7 @@ export function readStatusFromDb(
 			ledger: ledgerFrom({}),
 			inbound: emptyInbound(),
 			monitors: { count: 0, next: null },
+			inboundFailures24h: {},
 			openGates: gates.some((gate) => gate.name === "ledger_unreadable")
 				? gates
 				: [{ name: "ledger_unreadable", detail: formatLedgerErrorDetail(error) }, ...gates],
@@ -244,7 +250,9 @@ function readSloQuietly(homeDir: string): SloReport | undefined {
 }
 
 /** Inbound and delivery counts, origins and monitors of a read-only handle; throws on an unreadable ledger. */
-function readCoreCounts(db: Database): Pick<StatusReport, "inbound" | "ledger" | "origins" | "monitors" | "slo"> {
+function readCoreCounts(
+	db: Database,
+): Pick<StatusReport, "inbound" | "ledger" | "origins" | "monitors" | "inboundFailures24h" | "slo"> {
 	// No prototype: a stored state named `__proto__` is counted like any other, not swallowed by the setter (qa-l #11).
 	const inbound = Object.assign(Object.create(null) as Record<InboundState, number>, emptyInbound());
 	for (const row of db.query(INBOUND_COUNT_SQL).all() as StateCount<InboundState>[]) inbound[row.state] = row.n;
@@ -254,7 +262,14 @@ function readCoreCounts(db: Database): Pick<StatusReport, "inbound" | "ledger" |
 	const originRows = db.query("SELECT origin_key, epoch FROM origins ORDER BY origin_key").all() as OriginRow[];
 	const origins = originRows.map((r) => ({ originKey: r.origin_key, epoch: r.epoch, ompPid: null, busy: false }));
 	const ledger = ledgerFrom(deliveryCounts);
-	return { inbound, ledger, origins, monitors: readMonitorsStatus(db), slo: readSloQuietly(dirname(db.filename)) };
+	return {
+		inbound,
+		ledger,
+		origins,
+		monitors: readMonitorsStatus(db),
+		inboundFailures24h: countInboundFailuresSince(db, Date.now() - DAY_MS),
+		slo: readSloQuietly(dirname(db.filename)),
+	};
 }
 
 /** Monitor count and next fire from a read-only handle; a database that predates monitors has none. */

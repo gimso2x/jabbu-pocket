@@ -530,6 +530,7 @@ describe("daemon", () => {
 					},
 					inbound: { pending: 0, dispatched: 0, answered: 1, failed_notified: 0, discarded: 0, uncertain: 0 },
 					monitors: { count: 0, next: null },
+					inboundFailures24h: {}, // no turn failed in this home
 					openGates: [], // makeHome writes no backup stamp; the boot backup writes the first one
 					hostSessions: { count: expect.any(Number), ceiling: 8 },
 				},

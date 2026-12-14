@@ -176,7 +176,8 @@ export const INBOUND_DDL = `CREATE TABLE IF NOT EXISTS inbound (
 	peer_user_id TEXT,
 	uncertain_reason TEXT,
 	uncertain_at INTEGER,
-	injected INTEGER NOT NULL DEFAULT 0
+	injected INTEGER NOT NULL DEFAULT 0,
+	fail_reason TEXT
 );`;
 
 export const INBOUND_INDEXES_DDL = `CREATE INDEX IF NOT EXISTS inbound_origin_state ON inbound(origin_key, state);

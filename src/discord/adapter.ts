@@ -73,6 +73,7 @@ import { type DiscordParts, renderDiscordMessages } from "./messages";
 import { capQuoted, chunkPlain } from "./parts";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts, peerText } from "./peer-posts";
 import { peerThreadPromoter } from "./peer-thread";
+import { ReactionPacer } from "./reaction-pacer";
 import {
 	APPLICATION_COMMAND,
 	handleSlashInteraction,
@@ -88,6 +89,7 @@ import {
 	type DiscordTransport,
 	deliveryNonce,
 	MESSAGE_CONTENT_LIMIT,
+	type RateLimitInfo,
 } from "./transport";
 import { INTERVAL_TIMERS, TYPING_INTERVAL_MS, TYPING_MAX_MS, type TypingEntry, type TypingTimers } from "./typing";
 
@@ -121,7 +123,7 @@ interface MessageSpot {
 }
 
 /** One adapter-level block per kind of call, and per destination channel for posts: a 429 on one channel must not stop another channel's posts or status edits. */
-type Route = `post:${string}` | "edit" | "delete" | "react" | "typing";
+type Route = `post:${string}` | `react:${string}` | "edit" | "delete" | "typing";
 
 export class DiscordAdapter implements ChannelAdapter {
 	readonly platform = "discord" as const;
@@ -148,6 +150,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #typing = new Map<string, TypingEntry>();
 	readonly #typingTimers: TypingTimers;
 	readonly #gate: RetryAfterGate;
+	readonly #pacer: ReactionPacer;
 	readonly #pump: DeliveryPump;
 	readonly #recovery: DiscordBackfill | undefined;
 	readonly #backfillCursors: BackfillCursors | undefined;
@@ -213,6 +216,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			clock: options.clock,
 			park: (route, retryAfterMs) => options.log.warn("discord_rate_limited", { route, retry_after_ms: retryAfterMs }),
 		});
+		this.#pacer = new ReactionPacer(options.clock, options.reactionWait);
 		this.#pump = new DeliveryPump({
 			source: options.deliveries,
 			sender: deliverySender({
@@ -237,7 +241,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				edit: (entry, text, final) => this.#editStatus(entry, text, final),
 				remove: (entry) => this.#removeStatus(entry),
 				removeEyes: (target) =>
-					this.#swapReaction(() =>
+					this.#swapReaction(target.channelId, () =>
 						this.#transport.removeReaction({
 							channelId: target.channelId,
 							messageId: target.messageId,
@@ -245,7 +249,7 @@ export class DiscordAdapter implements ChannelAdapter {
 						}),
 					),
 				addMark: (target, mark) =>
-					this.#swapReaction(() =>
+					this.#swapReaction(target.channelId, () =>
 						this.#transport.addReaction({
 							channelId: target.channelId,
 							messageId: target.messageId,
@@ -310,8 +314,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			message: (event) => this.handleMessage(event),
 			messageUpdate: (event) => this.handleMessageUpdate(event),
 			interaction: (interaction) => this.handleInteraction(interaction),
-			// A new session lost the events in between (a resume replays them): the first Ready comes before start() has the
-			// bot id, so that one is the daemon's own startup recover(). Marks go first: a thread may have replaced one.
+			// A new session lost the events in between (a resume replays them); the first Ready is the daemon's own startup recover(). Marks go first.
 			ready: ({ resumed }) => {
 				if (resumed || this.#botUserId === undefined) return;
 				this.#inline.forgetAllMarks();
@@ -416,6 +419,11 @@ export class DiscordAdapter implements ChannelAdapter {
 		);
 	}
 
+	/** A reaction call paced per channel (Discord's reaction bucket), under that channel's own Retry-After block. */
+	#react(channelId: string, fn: () => Promise<RateLimitInfo | undefined>) {
+		return this.#call(`react:${channelId}`, () => this.#pacer.run(channelId, fn));
+	}
+
 	/** Best-effort post; failures are logged under `event`, never thrown. */
 	async #postText(conversationId: string, threadId: string | undefined, text: string, event: string): Promise<boolean> {
 		try {
@@ -484,8 +492,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			}
 			const customId = interaction.data?.custom_id;
 			const message = interaction.message;
-			// Discord refused the ACK, so the owner saw this click fail: running the action would execute it blind,
-			// and the owner's re-click would run it a second time. An ambiguous failure may have landed, so it runs.
+			// A refused ACK showed the owner a failed click: running the action blind would run it twice on re-click. Ambiguous: it runs.
 			if ((await respond({ type: DEFERRED_UPDATE_MESSAGE })) === "failed-definitive") {
 				// The action never ran: a gateway replay of this id must not read as a duplicate.
 				this.#seenInteractions.delete(interaction.id);
@@ -650,8 +657,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			({ conversationId, threadId } = place);
 		}
 		if (!fromBackfill) seedBackfillTarget(this.#backfillCursors, this.#clock.now(), event.channel_id); // after the gates: only a taken message enrols its channel (r70 F7)
-		// One thread's intake runs in arrival order: an edit must not overtake the original, a reply must not record before its
-		// root. A thread reply waits out its root's placement (other threads run beside); a DM shares the top-level key.
+		// One thread's intake runs in arrival order (an edit never overtakes its original, a reply never records before its root).
 		if (threadId !== undefined) await this.#chains.get(`place:${conversationId}`);
 		const intakeKey = threadRefOf(conversationId, dm ? TOP_LEVEL_TS : (threadId ?? event.id));
 		return this.#chain(this.#chains, intakeKey, () =>
@@ -773,8 +779,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			await this.#startThread(conversationId, event, text.trim() === "" ? (forwarded[0] ?? "") : text);
 			onThread?.();
 		}
-		// Any argless command (`!stop`, `!status`, `!home`, …) would break once notes were appended, so its files are
-		// neither fetched nor noted across DMs, threads, and server roots.
+		// An argless command (`!stop`, `!status`, `!home`, …) would break with notes appended: no files fetched or noted.
 		const command = parseCommand(inbound.text);
 		const argless = (command !== undefined && !TAKES_ARG.has(command.kind)) || isHomeCommand(inbound.text);
 		if (!argless && (opensThread || files.length > 0)) {
@@ -824,8 +829,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			platform: "discord",
 		});
 		if (!gate.accept) return this.#drop(event, gate.reason);
-		// An edit that adds (or replaces) a file fetches it like the original did; the download is
-		// idempotent (same `<message id>` dir, existing files skipped), so an unchanged file costs nothing.
+		// An edit that adds (or replaces) a file fetches it like the original; the download is idempotent (existing files skipped).
 		const notes = files.length === 0 ? [] : await collectDiscordAttachments(this.#attachments, event, files);
 		const recorded = {
 			...gate.inbound,
@@ -860,8 +864,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			return drop("peer_not_mentioned");
 		}
 		if (this.#core.onPeerInbound === undefined) return drop("peer_unsupported");
-		// The gather starts now so split parts keep joining while the post waits for its intake slot; the wait itself
-		// is awaited inside the chain, so a newer owner post queues behind this one instead of recording first (r71 F4).
+		// The gather starts now so split parts keep joining; it is awaited inside the chain, so a newer owner post queues behind it.
 		const gathered = fromBackfill ? Promise.resolve(event.content) : this.#peerParts.gather(partKey, event.content);
 		const { conversationId, threadId } = await this.#serverPlace(event);
 		if (conversationId === this.#logChannel) return drop("log_channel");
@@ -993,7 +996,7 @@ export class DiscordAdapter implements ChannelAdapter {
 
 	async #acknowledge(spot: MessageSpot, originKey: string): Promise<void> {
 		try {
-			await this.#call("react", () => this.#transport.addReaction({ ...spot, emoji: toDiscordEmoji("eyes") }));
+			await this.#react(spot.channelId, () => this.#transport.addReaction({ ...spot, emoji: toDiscordEmoji("eyes") }));
 			this.#log.info("inbound_ack", { origin: originKey, id: spot.messageId });
 		} catch (err) {
 			this.#log.warn("ack_failed", { origin: originKey, id: spot.messageId, error: errorText(err) });
@@ -1172,9 +1175,9 @@ export class DiscordAdapter implements ChannelAdapter {
 	}
 
 	/** True when the step must be retried later (rate limited); other errors (unknown reaction) are final. */
-	async #swapReaction(fn: () => Promise<void>): Promise<boolean> {
+	async #swapReaction(channelId: string, fn: () => Promise<RateLimitInfo | undefined>): Promise<boolean> {
 		return swapStatusReaction({
-			run: () => this.#call("react", fn),
+			run: () => this.#react(channelId, fn),
 			isRateLimited: (err) => err instanceof DiscordRateLimitedError,
 			log: this.#log,
 		});
@@ -1201,8 +1204,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				kind: "deferred",
 				error: err,
 				retry: {
-					// `untilOf` may return an already-passed block, so an off-path 429 must not schedule in the past:
-					// the row would be instantly claimable again and spin without counting a failure.
+					// `untilOf` may be already past: a retry scheduled there would be claimable at once and spin uncounted.
 					at: Math.max(this.#gate.untilOf(key) ?? 0, this.#clock.now() + err.retryAfterMs),
 					sentParts: sent,
 					...(topLevel && replyTo !== undefined ? { replyTs: replyTo } : {}),
@@ -1219,13 +1221,11 @@ export class DiscordAdapter implements ChannelAdapter {
 			parts = renderDiscordMessages(body, delivery.redelivered, footer);
 			const issues = parts.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
 			if (issues !== undefined) this.#log.warn("card_spec_invalid", { id: delivery.deliveryId, issues });
-			// A resume past every re-rendered part is held, never confirmed (round 14 F1); every part already out
-			// confirms instead of re-holding forever (round 42 D-F1).
+			// A resume past every re-rendered part is held, never confirmed; every part already out confirms (no endless hold).
 			if (sent > parts.length)
 				return failedDelivery(`resume rendered ${parts.length} parts, ${sent} already sent`, parts.length);
 			if (sent === parts.length && parts.length > 0) return { kind: "sent", parts: parts.length };
-			// A thread the ledger knows that Discord no longer has is deleted, not not-yet-created (a restart lost the
-			// tombstone): fail it before `destination()` can reply in the parent channel.
+			// A known thread Discord no longer has is deleted (a restart lost the tombstone): fail before `destination()` replies in the parent.
 			if (!topLevel) await throwIfThreadDeleted(this.#port, this.#core, target, delivery.originKey);
 			if (!topLevel) await this.#peerThread(delivery, target, body);
 			destination = topLevel ? undefined : await this.#port.destination(target.channel, target.threadTs);

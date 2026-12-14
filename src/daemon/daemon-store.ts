@@ -6,6 +6,7 @@ import type { Logger } from "../log";
 import { redact } from "../redact";
 import { type LogChannels, type PeerCallPolicy, Store } from "../store/db";
 import type { DeliveryRow, InboundRow } from "../store/db-rows";
+import { conflictLogFields } from "../store/inbound-conflict";
 
 /** The peer call policy of a config: Discord peer bots with `peerSilenceAlert` on; `undefined` (off) otherwise. */
 export function peerCallPolicyOf(config: JabbuConfig): PeerCallPolicy | undefined {
@@ -40,15 +41,7 @@ export class DaemonStore extends Store {
 				afterInboundAnswered: () => crash("after_final_before_answered"),
 				onDeliveryState: ({ deliveryId, from, to }) => log.info("delivery_state", { id: deliveryId, from, to }),
 				onDeliveryConflict: (conflict) => log.warn("delivery_conflict", { ...conflict }),
-				onInboundConflict: ({ platformMessageId, originKey, storedSha, newSha, storedLength, newLength }) =>
-					log.warn("inbound_identity_conflict", {
-						id: platformMessageId,
-						origin: originKey,
-						stored: storedSha,
-						received: newSha,
-						storedLength,
-						receivedLength: newLength,
-					}),
+				onInboundConflict: (conflict) => log.warn("inbound_identity_conflict", conflictLogFields(conflict)),
 				onOwnerNoticeUnroutable: ({ originKey, opRef }) =>
 					log.warn("owner_notice_unroutable", { origin: originKey, op: opRef }),
 				onExpiredDropped: (dropped) => log.warn("expired_dropped", { ids: dropped.map((r) => r.deliveryId) }),

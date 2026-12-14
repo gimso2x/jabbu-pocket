@@ -27,6 +27,7 @@ export function migrateSchema(db: Database): void {
 		["last_event_at", "INTEGER"],
 		["peer_user_id", "TEXT"],
 		["injected", "INTEGER NOT NULL DEFAULT 0"],
+		["fail_reason", "TEXT"],
 	]) {
 		if (!columns.some((c) => c.name === column)) db.run(`ALTER TABLE inbound ADD COLUMN ${column} ${ddl}`);
 	}

@@ -9,6 +9,7 @@ import type {
 	EditMessageArgs,
 	FollowupInteractionArgs,
 	MessageTarget,
+	RateLimitInfo,
 	ReactionArgs,
 	RespondInteractionArgs,
 	StartThreadArgs,
@@ -65,13 +66,12 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 	async deleteMessage(args: MessageTarget): Promise<void> {
 		this.#log({ method: "deleteMessage", ...args });
 	}
-	async addReaction(args: ReactionArgs): Promise<void> {
-		this.#log({ method: "addReaction", ...args });
+	async addReaction(args: ReactionArgs): Promise<RateLimitInfo | undefined> {
+		return void this.#log({ method: "addReaction", ...args });
 	}
-	async removeReaction(args: ReactionArgs): Promise<void> {
-		this.#log({ method: "removeReaction", ...args });
+	async removeReaction(args: ReactionArgs): Promise<RateLimitInfo | undefined> {
+		return void this.#log({ method: "removeReaction", ...args });
 	}
-
 	async startThread(args: StartThreadArgs): Promise<{ id: string }> {
 		this.#log({ method: "startThread", ...args });
 		return { id: args.messageId };

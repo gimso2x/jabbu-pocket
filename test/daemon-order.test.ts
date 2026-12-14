@@ -318,6 +318,7 @@ describe("daemon-process", () => {
 			ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
 			inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
 			monitors: { count: 0, next: null },
+			inboundFailures24h: {}, // no turn failed in this home
 			openGates: [], // makeHome writes no backup stamp; the boot backup writes the first one
 			hostSessions: { count: expect.any(Number), ceiling: 8 },
 			log: {

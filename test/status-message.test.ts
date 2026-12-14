@@ -4,7 +4,13 @@ import { openBotStore } from "../src/core/origin";
 import type { Daemon } from "../src/daemon/daemon";
 import { startIpcServer } from "../src/daemon/ipc";
 import { renderContextLine, renderStatusText, renderTodoLine, TODO_CURRENT_CHARS } from "../src/daemon/status-render";
-import type { CreateMessageArgs, EditMessageArgs, MessageTarget, ReactionArgs } from "../src/discord/transport";
+import type {
+	CreateMessageArgs,
+	EditMessageArgs,
+	MessageTarget,
+	RateLimitInfo,
+	ReactionArgs,
+} from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import type { OmpState } from "../src/omp/driver";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
@@ -43,14 +49,14 @@ describe("status-finish", () => {
 			this.#notify();
 		}
 
-		override async addReaction(args: ReactionArgs): Promise<void> {
-			await super.addReaction(args);
+		override async addReaction(args: ReactionArgs): Promise<RateLimitInfo | undefined> {
 			this.#notify();
+			return super.addReaction(args);
 		}
 
-		override async removeReaction(args: ReactionArgs): Promise<void> {
-			await super.removeReaction(args);
+		override async removeReaction(args: ReactionArgs): Promise<RateLimitInfo | undefined> {
 			this.#notify();
+			return super.removeReaction(args);
 		}
 
 		/** Status messages (`⏳` posts) neither deleted nor relabelled: their last text is still `⏳`. */

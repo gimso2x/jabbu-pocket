@@ -2,13 +2,10 @@ import { createHash } from "node:crypto";
 import { type ChannelOverwrite, parseOverwrites } from "./forum-audience";
 import { type CreateForumPostArgs, type ForumTag, parseForumTags } from "./forum-tags";
 // Every Discord call the adapter makes goes through DiscordTransport; tests use FakeDiscordTransport.
-
 /** Longest `content` Discord accepts in one message. */
 export const MESSAGE_CONTENT_LIMIT = 2000;
-
 /** Whole-request cap of a message with attachments (Create Message); larger files fail before the request. */
 export const UPLOAD_LIMIT_BYTES = 25 * 1024 * 1024;
-
 export interface DiscordUser {
 	id: string;
 	username?: string | undefined;
@@ -167,6 +164,9 @@ export interface MessageTarget {
 	messageId: string;
 }
 
+/** A reaction answer's rate-limit headers: `remaining: 0` with `resetAfterMs` means the bucket is spent until then. */
+export type RateLimitInfo = { remaining?: number; resetAfterMs?: number };
+
 export interface ReactionArgs extends MessageTarget {
 	/** Unicode emoji (see `emoji.ts`); URL-encoded by the transport. */
 	emoji: string;
@@ -237,8 +237,8 @@ export interface DiscordTransport {
 	deleteMessage(args: MessageTarget): Promise<void>;
 	/** `PUT /channels/{id}/pins/{message_id}`: the bot's role needs to pin (a refusal is definitive). */
 	pinMessage(args: MessageTarget): Promise<void>;
-	addReaction(args: ReactionArgs): Promise<void>;
-	removeReaction(args: ReactionArgs): Promise<void>;
+	addReaction(args: ReactionArgs): Promise<RateLimitInfo | undefined>;
+	removeReaction(args: ReactionArgs): Promise<RateLimitInfo | undefined>;
 	/** Thread from a message; Discord gives the thread the message's id. */
 	startThread(args: StartThreadArgs): Promise<{ id: string }>;
 	/** `PUT /channels/{thread}/thread-members/{user}`: adds that user to a thread. Optional: a bot without the scope cannot invite. */

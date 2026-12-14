@@ -84,7 +84,7 @@ bun src/main.ts monitors apply --dir <디렉터리> [--prune] [--dry-run]  # 내
 - **응답 억제**: 답의 첫 줄이나 마지막 줄(한 줄 답이면 전체)이 `NO_REPORT` 또는 `[SILENT]`면 게시하지 않고 결과만 저장합니다.
 - **`deliver: "verbatim"`**(script 트리거, 또는 `command` 있는 cron — 이쪽은 필수): payload(스크립트 stdout 그대로)를 omp 턴 없이 `⏰ <이름>\n<payload>`로 올려 모델·provider 장애가 전달을 막지 않습니다. 채널·사본·재시도·전달 확인은 턴 모니터와 같고 쌓인 이벤트는 한 점검 주기에 모두 나갑니다. `NO_REPORT`·`[SILENT]`는 해석하지 않고(빈 payload만 `no_report`), `instruction`은 필수이나 설명으로만 남고 `model`·`thinking`은 저장만 됩니다. trigger를 script가 아닌 것으로 바꾸려면 같은 update에 `"deliver":"turn"`을 줍니다.
 - **실패**: 10분·1시간·4시간 뒤 재시도(`command` 있는 cron은 첫 실패에서 멈춤)하고 그래도 실패하면 알림 한 번 뒤 멈춥니다(`failed_no_retry`). 빈 답도 실패입니다. 같은 모니터가 같은 오류(지속시간·4자리 이상 숫자를 정규화, 3자리 코드는 그대로 비교)로 다시 실패하면 24시간은 조용하고, 성공 실행이 인시던트를 해소하면 다음 실패부터 다시 알립니다.
-- `!status`·`jabbu-pocket status`는 모니터 개수와 다음 발사(이름·봇 시간대 시각), 이어 7일 가용성 두 줄을 보입니다(`status --json`의 `slo`: `availabilityPct`·`unplannedGaps`·`maxGapMs`·`restarts`·`failedTurnsByCause`).
+- `!status`·`jabbu-pocket status`는 모니터 개수와 다음 발사(이름·봇 시간대 시각), 이어 7일 가용성 두 줄을 보입니다(`status --json`의 `slo`: `availabilityPct`·`unplannedGaps`·`maxGapMs`·`restarts`·`failedTurnsByCause`). `status --json`의 `inboundFailures24h`는 최근 24시간에 실패로 끝난 대화 턴을 실패 사유 코드별로 셉니다(기록된 사유가 없으면 `unknown`).
   - 기록: 데몬이 스윕 때 5분마다 살아 있음 행을 `~/.jabbu/slo.db`(`jabbu.db`와 별개)에 남기고 시작 때 `boot`와 진행 중이거나 30분 안에 시작한 `apply`의 재시작 창을 기록합니다.
   - 15분을 넘게 비면 공백이고, 재시작 창 안 공백은 안 세며 그 밖은 계획 밖 공백입니다. 15분 안에 끝난 재시작은 재시작 수에만 들어갑니다.
   - 실패 턴은 7일 `failed_notified` 입수 행의 알림 글로 한도·루프·재시작·기타를 나눕니다(알림 없는 TASK 워커 턴은 기타). 기록이 없으면 가용성은 `기록 없음`(null).

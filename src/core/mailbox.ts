@@ -1019,7 +1019,7 @@ export class OriginMailbox {
 		}
 		const opRef = `failed:${row.platformMessageId}`;
 		store.markDispatched(row.platformMessageId, { opRef, entryCursor: null });
-		store.recordTurnFailure({ originKey, opRef, threadRef: row.threadRef, notice: handled?.notice ?? notice });
+		store.recordTurnFailure({ originKey, opRef, threadRef: row.threadRef, notice: handled?.notice ?? notice }, code);
 		if (handled === undefined) {
 			this.#noteQuotaErrorIfLimit(row.threadRef, rawReason);
 			await this.#noteTurnFailure(row.threadRef, rawReason);
@@ -1509,7 +1509,7 @@ export class OriginMailbox {
 				this.#logTurnFailed(rawReason);
 				if (classifyFailure(rawReason).kind === "context_overflow") this.#compaction.noteOverflow(this.#deps);
 				const notice = noticeWithProgress(failedNotice(rawReason, turn.peer, this.#threadSource()), turn);
-				store.recordTurnFailure({ ...base, notice });
+				store.recordTurnFailure({ ...base, notice }, classifyFailure(rawReason).kind);
 				// A spend brake, not a breakage: the notice carries the reason, the failure run stays as it was.
 				if (!rawReason.startsWith(COST_CAP_STOP_PREFIX)) {
 					this.#noteQuotaErrorIfLimit(turn.threadRef, rawReason, turn.model);
@@ -1569,12 +1569,11 @@ export class OriginMailbox {
 				const classifyReason = exitReason(codeReason, info);
 				// Full text: #logTurnFailed keeps the head + tail — a pre-cut copy would miscount the dropped chars.
 				this.#logTurnFailed(classifyReason);
-				store.recordTurnFailure({
-					originKey,
-					opRef: turn.opRef,
-					threadRef: turn.threadRef,
-					notice: noticeWithProgress(failedNotice(codeReason, turn.peer, this.#threadSource(), classifyReason), turn),
-				});
+				const notice = noticeWithProgress(
+					failedNotice(codeReason, turn.peer, this.#threadSource(), classifyReason),
+					turn,
+				);
+				store.recordTurnFailure({ originKey, opRef: turn.opRef, threadRef: turn.threadRef, notice }, "omp_exited");
 				this.#noteQuotaErrorIfLimit(turn.threadRef, classifyReason, turn.model);
 				await this.#noteTurnFailure(turn.threadRef, codeReason);
 			}
@@ -1631,7 +1630,7 @@ export class OriginMailbox {
 			const reason = error instanceof OmpDriverError ? error.message : String(error);
 			log.error("command_failed", { origin: originKey, command: command.kind, ...errorFields(error) });
 			const notice = NO_MODEL_SIGN.test(reason) ? NO_MODEL_NOTICE : failedNotice(`${command.kind}: ${reason}`);
-			store.recordTurnFailure({ originKey, opRef, threadRef, notice });
+			store.recordTurnFailure({ originKey, opRef, threadRef, notice }, "command_failed");
 			return;
 		}
 		if (command.kind === "model") this.#modelChosen(command.arg !== "");

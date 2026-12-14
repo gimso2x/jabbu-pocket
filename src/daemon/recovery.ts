@@ -118,6 +118,7 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					markable &&
 					!group.some((row) => row.platformMessageId.startsWith(CONTINUE_ID_PREFIX));
 				const resumed = resumable ? cutTurnsOf().get(opRef) : undefined;
+				const failed = { originKey, opRef, threadRef: lead.threadRef }; // closed as failed: the dialog line, its notice below
 				if (parts === undefined && resumed !== undefined) {
 					const id = `${CONTINUE_ID_PREFIX}${lead.platformMessageId}`;
 					const locks = [...new Set(deps.lockRepos?.(originKey) ?? [])].map(indexLockOf).filter(existsSync);
@@ -137,12 +138,12 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 				} else if (parts === undefined && !cursorRead) {
 					// Fate unknowable: no session view and no filed answer, so neither resume nor assert interrupted.
 					if (markable) markRestartCheck(store, originKey, opRef); // before the close: a crash in between re-marks
-					store.recordTurnFailure({ originKey, opRef, threadRef: lead.threadRef, notice: UNKNOWN_NOTICE });
+					store.recordTurnFailure({ ...failed, notice: UNKNOWN_NOTICE }, unknownReason);
 					result.unknown = (result.unknown ?? 0) + 1;
 					log.info("recovery_unknown", { origin: originKey, id: lead.platformMessageId, opRef, reason: unknownReason });
 				} else if (parts === undefined) {
 					if (markable) markRestartCheck(store, originKey, opRef);
-					store.recordTurnFailure({ originKey, opRef, threadRef: lead.threadRef, notice: INTERRUPTED_NOTICE });
+					store.recordTurnFailure({ ...failed, notice: INTERRUPTED_NOTICE }, "interrupted");
 					result.interrupted += 1;
 					log.info("recovery_interrupted", { origin: originKey, id: lead.platformMessageId, opRef });
 				} else {
