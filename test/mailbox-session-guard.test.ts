@@ -1,15 +1,19 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { mentionToken } from "../src/channel/port";
 import { coalescePendingCompacts, compactCommand, PreCompactionBarrier } from "../src/core/mailbox-compaction-barrier";
 import { RefusalFallbackTracker } from "../src/core/mailbox-fallback";
 import {
 	assertSessionCreateAllowed,
 	clearSessionCreateBudget,
+	dispatchFailureOutcome,
+	openOriginWithBudget,
 	PRESET_MAX_NON_TRANSIENT_FAILURES,
 	PRESET_MAX_TRANSIENT_FAILURES,
 	readSessionCreateBudget,
 	SESSION_CREATE_MAX_FAILURES,
 	SessionCreateHeldError,
+	SessionLeaseHeldError,
 } from "../src/core/mailbox-session-guard";
 import { applyFastSetting, applyOriginSettings, FAST_CURSOR_PREFIX } from "../src/core/mailbox-settings";
 import type { MailboxDeps, MailboxHost } from "../src/core/mailbox-types";
@@ -20,6 +24,7 @@ import { createLogger } from "../src/log";
 import { OmpDriverError, type OmpSessionDriver } from "../src/omp/driver";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
+import type { SessionLeaseCheck } from "../src/omp/session-lease";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
@@ -753,5 +758,92 @@ describe("fresh session persistence before first prompt", () => {
 			await router.close();
 			store.close();
 		}
+	});
+});
+
+describe("session lease guard before spawning a driver", () => {
+	const ORIGIN = "discord/dm/200000000000000001";
+	const EXPECTED = "/sessions/resume-target.jsonl";
+	let dir: string;
+	let clock: FakeClock;
+	let store: Store;
+	let sessions: FakeSessionStore;
+	let spawned: number;
+	let leaseCalls: number;
+	let driver: FakeOmpDriver | undefined;
+
+	beforeEach(() => {
+		dir = tempDir("jabbu-lease-guard-");
+		clock = new FakeClock();
+		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		sessions = new FakeSessionStore();
+		spawned = 0;
+		leaseCalls = 0;
+		driver = undefined;
+	});
+
+	afterEach(async () => {
+		await driver?.stop();
+		store.close();
+	});
+
+	const depsWith = (lease: SessionLeaseCheck) => {
+		return {
+			store,
+			originKey: ORIGIN,
+			clock,
+			log: createLogger({ sink: () => {}, clock, redact }),
+			driverFactory: (_origin: string, sessionDir: string) => {
+				spawned += 1;
+				driver = new FakeOmpDriver({ sessionDir, store: sessions });
+				return driver;
+			},
+			checkSessionLease: async () => {
+				leaseCalls += 1;
+				return lease;
+			},
+		};
+	};
+
+	for (const status of ["held", "unknown", "timed_out"] as const) {
+		test(`${status}: throws SessionLeaseHeldError before spawning and leaves the create budget clean`, async () => {
+			const origin = store.ensureOrigin(ORIGIN, join(dir, "s"));
+			await expect(
+				openOriginWithBudget(depsWith({ status, detail: "probe detail" }), origin, EXPECTED),
+			).rejects.toBeInstanceOf(SessionLeaseHeldError);
+			expect(leaseCalls).toBe(1);
+			expect(spawned).toBe(0);
+			expect(readSessionCreateBudget(store, ORIGIN)).toBeUndefined();
+		});
+	}
+
+	test("free: spawns and starts the driver, budget stays clean", async () => {
+		const origin = store.ensureOrigin(ORIGIN, join(dir, "s"));
+		const opened = await openOriginWithBudget(depsWith({ status: "free" }), origin, EXPECTED);
+		expect(opened.driver).toBe(driver as OmpSessionDriver);
+		expect(leaseCalls).toBe(1);
+		expect(spawned).toBe(1);
+		expect(readSessionCreateBudget(store, ORIGIN)).toBeUndefined();
+	});
+
+	test("no expected session: the lease query is skipped and the driver still starts", async () => {
+		const origin = store.ensureOrigin(ORIGIN, join(dir, "s"));
+		await openOriginWithBudget(depsWith({ status: "held" }), origin, undefined);
+		expect(leaseCalls).toBe(0);
+		expect(spawned).toBe(1);
+	});
+
+	test("dispatchFailureOutcome maps the lease error to session_lease_held, with and without a peer", () => {
+		const failure = new SessionLeaseHeldError("held");
+		const owner = dispatchFailureOutcome(failure, undefined, undefined);
+		expect(owner.code).toBe("session_lease_held");
+		expect(owner.rawReason).toBe(failure.message);
+		expect(owner.notice).toBe(`[turn failed] ${failure.message}`);
+		expect(owner.notice).toContain("다른 omp 터미널이 이 세션을 잡고 있어");
+
+		const peer = dispatchFailureOutcome(failure, { userId: "300000000000000009", fromFailureNotice: false }, undefined);
+		expect(peer.code).toBe("session_lease_held");
+		expect(peer.notice).toContain(mentionToken("300000000000000009"));
+		expect(peer.notice).not.toBe(owner.notice);
 	});
 });

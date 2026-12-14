@@ -104,6 +104,7 @@ import {
 	RESTART_NOTICE_TEXT,
 	writeRestartMarker,
 } from "./restart-notice";
+import { daemonSessionLeaseChecker } from "./session-lease-check";
 import { renderContextLine, renderStatusText } from "./status-render";
 
 const TASK_SWEEP_AGAIN_MAX = 2; // immediate re-passes of one sweepTasks call, past the first pass
@@ -454,6 +455,7 @@ export class Daemon {
 			log,
 			...this.#options.restart,
 		});
+		const checkSessionLease = daemonSessionLeaseChecker(store, () => this.#options.config, log);
 		this.#router = new OriginRouter({
 			store,
 			clock: this.#clock,
@@ -469,6 +471,7 @@ export class Daemon {
 			recallEnabled: () => this.#options.config.recallEnabled !== false,
 			// Same test as the driver factory (run.ts): only an omp child gets the host tools.
 			hostTools: () => this.#options.config.agent !== "agy",
+			checkSessionLease,
 			presets: () => this.#options.config.presets,
 			onPresetApplied: (originKey) => void refreshPresetBoard(this.#ctx, originKey),
 			// Only where the board tools are (`#hostToolSet`): an omp child of a lane or a peer-bot-free Discord conversation.

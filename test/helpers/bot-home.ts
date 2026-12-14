@@ -32,7 +32,7 @@ export interface TestHome {
 
 /**
  * A 0700 bot home with a config.json (`channels.discord`, owner `OWNER`), a 0600 fake bot token file and a stub
- * `omp` that only answers `--version`. Nothing here can talk to Discord or start a real omp.
+ * `omp` that answers `--version` and an empty `session lease`. Nothing here can talk to Discord or start a real omp.
  */
 export function makeHome(
 	prefix = "jabbu-home-",
@@ -45,8 +45,19 @@ export function makeHome(
 	const botTokenFile = join(secrets, "discord-bot-token");
 	writeFileSync(botTokenFile, `${["TEST", "discord", "0"].join("-")}\n`, { mode: 0o600 });
 	const ompExecutable = real?.ompExecutable ?? join(dir, "fake-omp");
-	// Answers `--version` the way omp does (`omp/<x.y.z>`), so the omp_runtime gate stays closed.
-	if (!real) writeFileSync(ompExecutable, '#!/bin/sh\necho "omp/0.0.0-stub"\n', { mode: 0o755 });
+	// Answers `--version` the way omp does (`omp/<x.y.z>`) and the read-only `session lease` query with an empty lease,
+	// so the omp_runtime gate stays closed and a resuming daemon sees a free session.
+	if (!real)
+		writeFileSync(
+			ompExecutable,
+			`#!/bin/sh
+case "$*" in
+  *"session lease"*) echo '{"held":[],"unknown":[]}' ;;
+  *) echo "omp/0.0.0-stub" ;;
+esac
+`,
+			{ mode: 0o755 },
+		);
 	const workspaceDir = join(dir, "workspace");
 	mkdirSync(workspaceDir, { mode: 0o700 });
 	const configPath = join(dir, "config.json");

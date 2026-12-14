@@ -4,6 +4,7 @@ import type { Logger } from "../log";
 import { differingSession } from "../omp/agy-quota";
 import { OmpDriverError, type OmpFinal, type OmpSessionDriver, type TodoPhase } from "../omp/driver";
 import { newestSessionFile } from "../omp/session-heal";
+import type { SessionLeaseCheck } from "../omp/session-lease";
 import type { Store } from "../store/db";
 import type { InboundRow, OriginRow } from "../store/db-rows";
 import type { TypicalDuration } from "../store/turn-duration";
@@ -242,6 +243,8 @@ export interface MailboxDeps {
 	isFrozen?: () => boolean;
 	/** True while attached to a terminal omp: no child or `!` command runs until detached. */
 	isAttached?: () => boolean;
+	/** Before resuming an existing session: whether another omp process holds its lease (read-only); absent = no check. */
+	checkSessionLease?: (originKey: string, sessionFile: string) => Promise<SessionLeaseCheck>;
 	/** The held origin's driver started working on its own (a queued message omp began without the mailbox: a `tool_execution_start` outside any turn). Once per pause is the caller's (the lane warns and re-aborts). */
 	onHeldWork?: (info: { originKey: string }) => void;
 	/** A child opened another session file than the one to resume; once per (origin, epoch), never blocks the turn. */
@@ -522,7 +525,7 @@ export interface PauseCheck {
 
 export type RouterMailboxDeps = Pick<
 	MailboxDeps,
-	"promptLanguage" | "sentAt" | "onDispatchFailed" | "presets" | "onPresetApplied"
+	"promptLanguage" | "sentAt" | "onDispatchFailed" | "presets" | "onPresetApplied" | "checkSessionLease"
 >;
 
 /**

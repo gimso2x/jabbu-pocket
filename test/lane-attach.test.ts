@@ -33,6 +33,10 @@ import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 let fileSeq = 0;
 
+/** A real omp session header (title line, then the session id line) for fixture files the daemon resumes. */
+const sessionHeader = (): string =>
+	`${JSON.stringify({ type: "title", title: "lane" })}\n${JSON.stringify({ type: "session", id: crypto.randomUUID() })}\n`;
+
 class FileSessionDriver extends FakeOmpDriver {
 	readonly dir: string;
 	file: string | undefined;
@@ -50,7 +54,8 @@ class FileSessionDriver extends FakeOmpDriver {
 		if (this.file === undefined) {
 			fileSeq += 1;
 			this.file = join(this.dir, `2027-01-01T00-00-${String(fileSeq).padStart(2, "0")}-000Z_child.jsonl`);
-			writeFileSync(this.file, "");
+			// Like omp: a new session file starts with its title/session header, so resuming it passes the lease check.
+			writeFileSync(this.file, sessionHeader());
 		}
 		this.alive = true;
 	}
@@ -286,7 +291,8 @@ describe("lane attach / detach through the daemon", () => {
 		const { lane, rootTs } = await runningLane(d, "pick-one");
 		const file = (await attach(d, lane.name)).sessionFile as string;
 		const created = join(lane.sessionDir, "2027-03-01T00-00-00-000Z_new.jsonl");
-		writeFileSync(created, "");
+		// The terminal's new session is a real omp file (header first); picking it resumes it.
+		writeFileSync(created, sessionHeader());
 
 		expect(await detach(d, lane.name, file, [created])).toMatchObject({ ok: true });
 		const after = d.store.getLane(lane.name);
