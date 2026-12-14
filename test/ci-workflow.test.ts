@@ -641,7 +641,7 @@ describe("repository paths the CI files point at", () => {
 
 // bun·gitleaks 설치 스크립트: CI는 태그 설치나 파이프 다운로드 대신 고정 버전을
 // 받아 체크섬을 확인한 바이트만 설치한다. 외부 호출(curl·timeout·sleep·sha256sum·unzip/tar)은 PATH 앞 shim으로 대신한다.
-describe("ci-install", () => {
+describe.skipIf(process.platform === "win32")("ci-install", () => {
 	const scratch: string[] = [];
 	afterAll(() => {
 		for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });

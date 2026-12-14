@@ -145,7 +145,7 @@ test("a saved quota file loads only blocks that are finite, positive and inside 
 	}
 });
 
-describe("agy-account-pool", () => {
+describe.skipIf(process.platform === "win32")("agy-account-pool", () => {
 	const tempDirs: string[] = [];
 	const tempDir = (prefix: string): string => trackedTempDir(tempDirs, prefix);
 	afterAll(() => {

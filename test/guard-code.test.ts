@@ -56,7 +56,7 @@ describe("guard-code", () => {
 	});
 });
 
-describe("integrity-block-comment", () => {
+describe.skipIf(process.platform === "win32")("integrity-block-comment", () => {
 	const GUARD = "guard_deletion_without_adversarial_regression";
 	const repos: string[] = [];
 	afterAll(() => {

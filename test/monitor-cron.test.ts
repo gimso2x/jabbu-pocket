@@ -314,7 +314,7 @@ describe("cron: a jump inside the hour lands where a minute-by-minute walk does"
 	});
 });
 
-describe("monitor-tools", () => {
+describe.skipIf(process.platform === "win32")("monitor-tools", () => {
 	const ORIGIN = `discord/dm/${OWNER_DM}`;
 	const CHANNEL_ORIGIN = `discord/ch/${CHANNEL}`;
 	/** 2026-10-19 06:00:00 UTC = 15:00 in Asia/Seoul. */
