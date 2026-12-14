@@ -5,6 +5,7 @@ import { realProcessRunner } from "../dispatch/omp";
 import type { Logger } from "../log";
 import type { OmpSessionDriver } from "../omp/driver";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
+import { hostedOmpOverlayPath } from "../omp/hosted-overlay";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { checkOmpRuntime } from "../omp/runtime-check";
 import { usageLimitsBlock } from "../omp/usage-json";
@@ -95,6 +96,7 @@ export const ompRuntime: AgentRuntime = {
 			...deps.ompModel,
 			...(config.thinking === undefined ? {} : { thinking: config.thinking }),
 			...withUnattendedEnv(deps.botRpcEnv(config.ompProfile), unattended),
+			baseOverlayConfig: hostedOmpOverlayPath(),
 			...(overlayConfig === undefined ? {} : { overlayConfig }),
 			extraArgs: ["--append-system-prompt", systemPrompt],
 			hostTools: deps.hostToolsFor(origin),

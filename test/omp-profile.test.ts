@@ -8,10 +8,14 @@ import { botRpcEnv } from "../src/daemon/run";
 import { dispatchEnv, runOmpPrint } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { buildChildEnv } from "../src/omp/env";
+import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import type { RunProcessOptions } from "../src/omp/process-runner-types";
 import { RpcOmpDriver, type RpcOmpDriverOptions } from "../src/omp/rpc-driver";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
+
+/** The prefix a non-isolated `omp -p` argv now starts with: the binary, then the hosted overlay ahead of the owner's. */
+const printPrefix = (bin = "omp") => [bin, "-p", "--no-session", "--config", hostedOmpOverlayPath()];
 
 const SESSIONS = mkdtempSync(join(tmpdir(), "jabbu-profile-sessions-"));
 const SESSION_DIR = join(SESSIONS, "s");
@@ -93,13 +97,13 @@ describe("AC-1: without ompProfile the children are what they were", () => {
 		);
 	});
 
-	test("runOmpPrint keeps the inherited agent dir, adds no OMP_PROFILE and keeps its argv", async () => {
+	test("runOmpPrint keeps the inherited agent dir, adds no OMP_PROFILE and only the hosted overlay to its argv", async () => {
 		const { calls, run } = recordingRunner();
 		await runOmpPrint({ ...PRINT, inheritedEnv: BASE, run });
 		expect(calls[0]?.opts.env).toEqual(dispatchEnv(BASE));
 		expect(calls[0]?.opts.env?.PI_CODING_AGENT_DIR).toBe("/custom/agent");
 		expect(calls[0]?.opts.env).not.toHaveProperty("OMP_PROFILE");
-		expect(calls[0]?.cmd).toEqual(["/bin/omp", "-p", "--no-session", "--append-system-prompt", "FLOORS", "--", "요약"]);
+		expect(calls[0]?.cmd).toEqual([...printPrefix("/bin/omp"), "--append-system-prompt", "FLOORS", "--", "요약"]);
 	});
 });
 
@@ -203,8 +207,6 @@ describe("AC-3: ompProfile follows omp's profile name rule", () => {
 });
 
 describe("ompConfigOverlay: one --config for every omp child of the install", () => {
-	const OLD_PRINT_ARGV = ["omp", "-p", "--no-session", "--append-system-prompt"];
-
 	/** A loaded config (tokens unchecked) whose home has `overlay` as `glm.omp.yml`, set as `ompConfigOverlay` unless `null`. */
 	function loaded(overlay: string | null, extra: Record<string, unknown> = {}): JabbuConfig {
 		const home = tempDir("jabbu-overlay-cfg-");
@@ -268,19 +270,21 @@ describe("ompConfigOverlay: one --config for every omp child of the install", ()
 			"--x",
 		]);
 		const argv = await simpleDispatchArgv(overlay);
-		expect(argv.slice(0, 6)).toEqual(["omp", "-p", "--no-session", "--config", overlay, "--append-system-prompt"]);
+		expect(argv.slice(0, 7)).toEqual([...printPrefix(), "--config", overlay]);
+		expect(argv[7]).toBe("--append-system-prompt");
 		expect(argv.slice(-2)).toEqual(["--", "빌드 상태 요약"]);
 	});
 
-	test("AC-2: without the key the RPC child argv and the simple dispatch argv are byte for byte the old ones", async () => {
+	test("AC-2: without the key the RPC child argv is byte for byte the old one and the simple dispatch gets only the hosted overlay", async () => {
 		const config = loaded(null);
 		expect("ompConfigOverlay" in config).toBe(false);
 		const before = await rpcChild({ model: "m", env: { OMP_WIKI_NOTE_DISABLE: "1" }, extraArgs: ["--x"] });
 		expect(before.cmd).toEqual(["--mode", "rpc", "--no-title", "--model", "m", "--session-dir", SESSION_DIR, "--x"]);
 		const argv = await simpleDispatchArgv(undefined);
-		expect(argv.slice(0, 4)).toEqual(OLD_PRINT_ARGV);
-		expect(argv).toHaveLength(7);
-		expect(argv).not.toContain("--config");
+		expect(argv.slice(0, 5)).toEqual(printPrefix());
+		expect(argv[5]).toBe("--append-system-prompt");
+		expect(argv).toHaveLength(9);
+		expect(argv.filter((arg) => arg === "--config")).toHaveLength(1);
 	});
 });
 

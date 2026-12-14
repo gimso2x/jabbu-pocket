@@ -1,6 +1,7 @@
 // `omp -p --mode json` 한 번의 실행: 이벤트 줄에서 최종 답과 모델 호출 비용(`usage.cost.total`)을 읽는다(`!council`의 비용 집계용).
 
 import { withOmpProfile } from "../omp/env";
+import { withHostedBaseOverlay } from "../omp/hosted-overlay";
 import { redactThenClip } from "../redact";
 import { messageCost } from "../turn/turn-cap";
 import { dispatchEnv, type OmpPrintOptions, type OmpPrintResult, ompPrintArgs, realProcessRunner } from "./omp";
@@ -55,7 +56,7 @@ export function parseJsonRun(stdout: string): { text: string; costUsd: number; c
 /** `runOmpPrint`와 같은 인자·환경·실패 표기로 `--mode json`을 돌려 사용량까지 돌려준다. */
 export async function runOmpPrintJson(options: OmpPrintOptions): Promise<OmpJsonResult> {
 	const result = await (options.run ?? realProcessRunner)(
-		[...ompPrintArgs(options), "--mode", "json", "--", options.task],
+		[...ompPrintArgs(withHostedBaseOverlay(options)), "--mode", "json", "--", options.task],
 		{
 			cwd: options.cwd,
 			timeoutMs: options.timeoutMs ?? 600_000,

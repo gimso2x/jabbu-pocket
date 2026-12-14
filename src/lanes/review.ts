@@ -12,10 +12,9 @@ import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
 import { defaultGit, type GitRunner } from "./verify";
 
 /**
- * The independent review of a closed lane before its auto-merge (`taskAutoLand.review`): a fresh `omp -p` with
- * read-only tools reads the lane's spec, the diff of its claim commit against the base branch and the checks the core
- * re-ran — the lane's own report last, for comparison only — and ends with `VERDICT: CLEAR` or `VERDICT: BLOCK`. The
- * receipt is bound to the claim commit. Everything that goes wrong is an `inconclusive` receipt, never a throw.
+ * The independent review of a closed lane before its auto-merge (`taskAutoLand.review`): a fresh `omp -p` with read-only
+ * tools reads the lane's spec, the claim commit's diff against the base branch and the core's re-run checks (the lane's
+ * own report last), ends `VERDICT: CLEAR` or `BLOCK`, and binds its receipt to the claim commit. Failures stay receipts.
  */
 
 /** Diff characters put into the prompt; the rest is read from the diff file. */
@@ -30,8 +29,7 @@ export const REVIEW_TOOLS = "read,grep,glob";
 
 /**
  * omp 19.3 discovery provider ids the reviewer's overlay disables, so nothing in the lane's worktree (or the user's
- * agent configs) becomes the reviewer's context, rules, MCP servers or plugins. `cursor` is also a model provider id:
- * `taskAutoLand.review.model` may not start with `cursor/` (config validation).
+ * agent configs) becomes its context, rules, MCP servers or plugins. `cursor` is also a model provider id (config check).
  */
 export const REVIEW_DISABLED_DISCOVERY = [
 	"native",
@@ -66,6 +64,8 @@ export const ISOLATION_OVERLAY_YAML = [
 	...REVIEW_DISABLED_DISCOVERY.map((id) => `  - ${id}`),
 	"mcp:",
 	"  enableProjectConfig: false",
+	"lsp:", // no shared LSP daemon: a lane run's LSP state must not outlive it (omp defaults lsp.shared to true)
+	"  shared: false",
 	"autolearn:",
 	"  enabled: false",
 	"memory:",

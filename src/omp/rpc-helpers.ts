@@ -19,6 +19,11 @@ export interface RpcOmpDriverOptions {
 	thinking?: string;
 	/** jabbu-owned `--config` overlay file, only when needed. */
 	overlayConfig?: string;
+	/**
+	 * `--config` overlay read before `overlayConfig` (`hostedOmpOverlayPath`): the hosted defaults, which the owner's
+	 * overlay may override since a later `--config` wins.
+	 */
+	baseOverlayConfig?: string;
 	/** Extra child env, e.g. `{ OMP_WIKI_NOTE_DISABLE: "1" }`. `SLACK_`/`JABBU_` keys are rejected. */
 	env?: Record<string, string>;
 	extraArgs?: string[];
@@ -127,6 +132,7 @@ export function buildRpcArgs(options: RpcOmpDriverOptions): string[] {
 	if (options.provider) args.push("--provider", options.provider);
 	if (options.model) args.push("--model", options.model);
 	args.push("--session-dir", options.sessionDir);
+	if (options.baseOverlayConfig) args.push("--config", options.baseOverlayConfig);
 	if (options.overlayConfig) args.push("--config", options.overlayConfig);
 	if (options.thinking) args.push("--thinking", options.thinking);
 	args.push(...(options.extraArgs ?? []));
