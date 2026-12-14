@@ -1737,9 +1737,9 @@ describe("apply report origin on Discord", () => {
 		expect(text).toContain("--report-thread needs --report-origin and a Discord message id");
 	});
 
-	test("APPLY_USAGE and docs/guide.md show the Discord report form", () => {
+	test("APPLY_USAGE and docs/operations.md show the Discord report form", () => {
 		expect(APPLY_USAGE).toContain("--report-origin <discord/ch/<id>|discord/dm/<id>> --report-thread <message id>");
-		const guide = readFileSync(join(import.meta.dir, "..", "docs", "guide.md"), "utf8");
+		const guide = readFileSync(join(import.meta.dir, "..", "docs", "operations.md"), "utf8");
 		expect(guide).toContain("--report-origin discord/dm/<DM ID> --report-thread <메시지 ID>");
 	});
 

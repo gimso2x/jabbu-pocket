@@ -1,6 +1,6 @@
 # AGENTS.md
 
-jabbu-pocket 저장소에서 일하는 에이전트가 지킬 규칙이다. 개요와 설치는 `README.md`, 동작 전체는 `docs/guide.md`, Discord 봇 설정은 `docs/discord.md`, 기여 절차는 `CONTRIBUTING.md`에 있다. 코드를 고치기 전에 `docs/architecture.md`(모듈 지도·코어 불변식·보호 구역·동시 PR 규칙)를 읽는다.
+jabbu-pocket 저장소에서 일하는 에이전트가 지킬 규칙이다. 개요와 설치는 `README.md`, 동작 전체는 `docs/guide.md`(주제별 문서 목차), Discord 봇 설정은 `docs/discord.md`, 기여 절차는 `CONTRIBUTING.md`에 있다. 코드를 고치기 전에 `docs/architecture.md`(모듈 지도·코어 불변식·보호 구역·동시 PR 규칙)를 읽는다.
 
 ## 검증
 
