@@ -276,7 +276,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `src/dev/layer-baseline.json`, `src/dev/pattern-baseline.json` | 같은 식으로 main 본을 받은 뒤 `bun src/dev/check-layers.ts --update`, `bun src/dev/check-patterns.ts --update`. 내려가기만 한다 |
 | `spec/tla/mailbox/covered.blobs`, `spec/tla/land/covered.blobs` | 손으로 합치지 않는다. main 본을 받은 뒤, 합친 트리에서 `bun scripts/tla-check.ts --strict` 통과 → `bun scripts/tla-covered.ts --record` |
 | 이 문서의 예산표(§8) | 두 PR이 같은 예산을 올렸으면 합친 트리에서 `bun run check`가 말하는 지금 값으로 맞춘다. 예산을 올린 이유는 두 PR 본문에 각각 남는다 |
-| `CHANGELOG.md` `Unreleased`, `docs/guide.md` 설정·명령 표 | 양쪽 줄을 모두 남기고 표 순서를 맞춘다 |
+| `CHANGELOG.md` `Unreleased`, `docs/install.md` 설정 표, `docs/usage.md` 명령 표 | 양쪽 줄을 모두 남기고 표 순서를 맞춘다 |
 
 4. **같은 결함을 두 PR이 고치면** 먼저 머지된 쪽을 기준으로 뒤 PR을 닫거나 남은 차이만 남긴다.
 5. **자동 착지의 한계.** `[TASK]` PR 착지(`src/tasks/pr-land-task.ts`)는 기준 브랜치가 앞서 있으면 task 브랜치에 merge하고, 충돌이 없을 때만 TLA+ 모델 통과 뒤 `covered.blobs`를 다시 기록한다(`src/tasks/land-tla-covered.ts`). merge 충돌은 워커에게 되돌린다. 원격 호스트 TASK(`src/tasks/land-remote.ts`)와 작업 레인 PR 착지(`src/lanes/pr-land.ts`)는 이 자동 재기록을 하지 않는다. 레인 착지는 머지가 실패하면 다시 시도하지 않고 `held`로 멈춘다(I19). main 보호의 "최신 기준이어야 머지"(`strict`)는 꺼져 있고, 위 1번을 사람과 착지 코드가 지킨다. 켤지는 자동 착지가 뒤처진 기준을 되돌려 보낸 기록을 2주 본 뒤 정한다.

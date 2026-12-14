@@ -4,13 +4,19 @@
 
 ## 개발 환경
 
-필요한 것은 [사용 설명서 › 요구 사항](docs/guide.md#요구-사항)과 같습니다(Linux, Bun, bun 패키지로 설치한 omp).
+필요한 것은 [사용 설명서 › 요구 사항](docs/install.md#요구-사항)과 같습니다(Linux, Bun, bun 패키지로 설치한 omp).
 
 ```sh
 bun install
-bun test          # 0 fail이어야 합니다(실제 omp E2E는 기본으로 건너뜁니다)
-bun run check     # 린트·타입·구조 검사와 문서 정합성 검사
-bun run knip      # 쓰이지 않는 export 검사
+bun test                          # 0 fail이어야 합니다(실제 omp E2E는 기본으로 건너뜁니다)
+bun run test                      # 전체 단위 테스트(scripts/heavy-run으로 호스트당 한 번에 하나, 작업자는 코어 수의 절반·3~8개)
+bun run check                     # 린트·타입·구조 검사와 문서 정합성 검사
+bun run knip                      # 쓰이지 않는 export 검사
+bun run test:omp-mock             # 진짜 omp와 가짜 모델로 RPC E2E(토큰 비용 없음)
+bun run smoke-omp                 # omp 업그레이드 뒤 RPC 계약·채팅 명령 확인(모델 비용 발생)
+bun run test:prop                 # 속성 기반 테스트(고정 seed; JABBU_PROP_SEED·JABBU_PROP_RUNS로 바꿈)
+bun scripts/tla-check.ts --strict # 메일박스·반영 TLA+ 모델 전부(Java 필요, CI와 같음)
+bun run ui-smoke                  # 루프백 현황판을 헤드리스 Chrome으로 순회
 ```
 
 `bun run check`는 biome check → tsc → test-sleeps → check-loc → check-layers → check-patterns → tla-covered → prompt-size → check-doc-drift 순서로 돕니다. 마지막 check-doc-drift는 두 가지를 봅니다.
@@ -25,7 +31,24 @@ bun run knip      # 쓰이지 않는 export 검사
 - `JABBU_OMP_EXECUTABLE`(omp 실행 파일 절대경로), `JABBU_OMP_EXPECT_VERSION`(정확한 `x.y.z`): `src/dev/check-test-fixtures.ts`가 고정 omp·최신 omp 검사에 씁니다.
 - `JABBU_GITLEAKS`(gitleaks 경로): 같은 검사와 누출 검사가 함께 씁니다. 없으면 PATH에서 찾고, 누출 검사는 `~/.local/bin/gitleaks`까지 봅니다.
 
-운영자용 환경변수(`JABBU_HOME`·`JABBU_LOG_LEVEL` 등)는 [가이드](docs/guide.md#환경변수)에 있습니다.
+운영자용 환경변수(`JABBU_HOME`·`JABBU_LOG_LEVEL` 등)는 [운영 안내](docs/operations.md#환경변수)에 있습니다.
+
+## 품질 지표와 야간 게이트
+
+`.github/workflows/nightly-quality.yml`이 매일 04:15 KST에 세 가지를 돌립니다(UI·PBT·핫스팟 경로 PR·수동 실행에서도).
+
+| job | 하는 일 |
+| --- | --- |
+| `pbt-nightly` | 무작위 seed로 `bun run test:prop`. seed는 job summary에 남고 `JABBU_PROP_SEED=<seed>`로 재현됩니다 |
+| `fuzz-hotspots` | `scripts/hotspot-review.ts`로 반복 수정이 많은 디렉터리 표를 냅니다 |
+| `ui-smoke` | `bun run ui-smoke`로 화면을 순회하고 스크린샷을 아티팩트로 남깁니다(7일) |
+
+이력 지표는 따로 돌립니다(보고 전용, 실패시키지 않음). 반복 결함 종류는 `src/dev/finding-classes.json`에 있고 `scripts/quality-metrics.ts`가 재발 횟수를 셉니다.
+
+```sh
+bun scripts/quality-metrics.ts --commits 500   # 테스트 동반율·재수정률(파일 손길 나이 보정)·수정 범위·결함 종류
+bun scripts/hotspot-review.ts --top 10         # 반복 수정이 많은 디렉터리와 그 PR이 적을 Gate:/Class:
+```
 
 ## PR을 보내기 전에
 
@@ -34,7 +57,7 @@ bun run knip      # 쓰이지 않는 export 검사
 - `bun test`, `bun run check`, `bun run knip`이 모두 통과해야 합니다.
 - 동작을 바꾸면 그 동작을 확인하는 테스트를 같은 PR에 넣어 주세요. 문구만 바꾼 변경에는 테스트가 필요 없습니다.
 - 리뷰 지적을 고치는 PR(제목 `(rNN Fk)`)은 본문에 `Gate: test|property|lint|tla`(쉼표로 여러 개)와 `Class: <종류 id>`를 적고, 선언한 게이트에 맞는 변경을 같이 넣어 주세요. 같은 종류(`src/dev/finding-classes.json`)가 3회째면 test만으로는 부족하고 property 또는 lint가 필요합니다. CI의 `finding-gate`가 확인합니다.
-- 설정 키·명령·출력 형식이 바뀌면 [docs/guide.md](docs/guide.md)도 같이 고쳐 주세요.
+- 설정 키·명령·출력 형식이 바뀌면 [사용 설명서](docs/guide.md)의 문서 지도에서 그 주제 문서를 찾아 같이 고쳐 주세요.
 - 토큰, 실제 Discord ID, 호스트 이름 같은 개인 식별자는 넣지 마세요. 예시에는 `111111111111111111` 같은 자리표시자를 씁니다.
 
 ## 증거 적는 법
