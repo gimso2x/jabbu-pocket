@@ -15,12 +15,31 @@ export const APPLICATION_COMMAND = 2;
 const STRING_OPTION = 3;
 /** The option a command takes its argument in (`/preset claude` arrives as `/preset` + `arg=claude`). */
 const ARG_OPTION = "arg";
-/** Interaction callback type: a message (here an empty ephemeral one; the answer is posted as its own message). */
+/** Interaction callback type: a message (ephemeral ACK; the answer itself is posted as its own message). */
 const CHANNEL_MESSAGE = 4;
 /** Message flag: only the user who ran the command sees the response. */
 const EPHEMERAL = 64;
 /** Ephemeral answer when the server is not one `channels.discord.guildIds` lists. */
 const GUILD_DENIED_TEXT = "이 서버에서는 슬래시 명령을 받지 않습니다";
+/** Discord caps option choices at 25; leave 1 slot for the reset choice (`기본`). */
+const MAX_PRESET_CHOICES = 24;
+const CHOICE_LABEL_MAX = 100;
+const ACK_TEXT_MAX = 100;
+
+export type SlashPresetMap = Readonly<Record<string, { label?: string | undefined }>>;
+
+function presetChoices(presets: SlashPresetMap | undefined): Array<{ name: string; value: string }> | undefined {
+	if (presets === undefined) return undefined;
+	const entries = Object.entries(presets);
+	if (entries.length === 0 || entries.length > MAX_PRESET_CHOICES) return undefined;
+	return [
+		...entries.map(([name, preset]) => ({
+			name: (preset.label ? `${name} (${preset.label})` : name).slice(0, CHOICE_LABEL_MAX),
+			value: name,
+		})),
+		{ name: "기본 (프리셋 해제)", value: "기본" },
+	];
+}
 
 /** One registered command: its name, a one-line Korean description, and the description of its optional `arg`. */
 export interface SlashCommand {
@@ -69,15 +88,27 @@ export async function syncGuildSlashCommands(
 	applicationId: string,
 	guildIds: Iterable<string>,
 	log: Logger,
+	presets?: SlashPresetMap,
 ): Promise<void> {
 	const put = transport.putGuildCommands?.bind(transport);
 	if (put === undefined) return;
+	const choices = presetChoices(presets);
 	const commands = ESSENTIAL_SLASH_COMMANDS.map((command) => ({
 		name: command.name,
 		description: command.description,
 		...(command.arg === undefined
 			? {}
-			: { options: [{ type: STRING_OPTION, name: ARG_OPTION, description: command.arg, required: false }] }),
+			: {
+					options: [
+						{
+							type: STRING_OPTION,
+							name: ARG_OPTION,
+							description: command.arg,
+							required: false,
+							...(command.name === "preset" && choices !== undefined ? { choices } : {}),
+						},
+					],
+				}),
 	}));
 	let registered = 0;
 	for (const guildId of guildIds) {
@@ -90,6 +121,10 @@ export async function syncGuildSlashCommands(
 	}
 	if (registered > 0) log.info("discord_slash_commands_registered", { guilds: registered, count: commands.length });
 }
+
+/** Registers guild slash commands from an adapter's `SlashCommandDeps`. */
+export const syncSlashCommands = (deps: SlashCommandDeps, applicationId: string): Promise<void> =>
+	syncGuildSlashCommands(deps.transport, applicationId, deps.guildIds() ?? [], deps.log, deps.presets);
 
 /** What `handleSlashInteraction` needs of the adapter: the same owner and server gates a message passes. */
 export interface SlashCommandDeps {
@@ -104,12 +139,14 @@ export interface SlashCommandDeps {
 	seen: Set<string>;
 	/** The port's channel cache (a thread knows its parent); `undefined` on 404, other errors reach the caller. */
 	channelInfo(channelId: string): Promise<DiscordChannelInfo | undefined>;
+	/** Configured presets, forwarded to `syncGuildSlashCommands` for `/preset` choices. */
+	presets?: SlashPresetMap | undefined;
 }
 
 /**
  * A slash interaction: the owner and server gates, then the same `!name` pipeline a typed command takes. The ACK
- * is an empty ephemeral one inside Discord's 3 s window — the answer is posted by the turn itself, not by the
- * interaction. A refused ACK (`failed-definitive`) means the user saw the command fail, so it never runs blind.
+ * is a short ephemeral confirmation inside Discord's 3 s window (Discord rejects empty type-4 messages with 50006)
+ * — the answer is posted by the turn itself. A refused ACK means the user saw it fail, so it never runs blind.
  */
 export async function handleSlashInteraction(deps: SlashCommandDeps, interaction: DiscordInteraction): Promise<void> {
 	const { log } = deps;
@@ -136,7 +173,10 @@ export async function handleSlashInteraction(deps: SlashCommandDeps, interaction
 	const text = slashCommandText(interaction);
 	const channelId = interaction.channel_id;
 	if (text === undefined || channelId === undefined) return;
-	if ((await respond({ type: CHANNEL_MESSAGE, data: { flags: EPHEMERAL } })) === "failed-definitive") {
+	const ackContent = `✓ ${text.length > ACK_TEXT_MAX ? `${text.slice(0, ACK_TEXT_MAX)}…` : text}`;
+	if (
+		(await respond({ type: CHANNEL_MESSAGE, data: { content: ackContent, flags: EPHEMERAL } })) === "failed-definitive"
+	) {
 		// The command never ran: a gateway replay of this id must not read as a duplicate.
 		deps.seen.delete(interaction.id);
 		return;
