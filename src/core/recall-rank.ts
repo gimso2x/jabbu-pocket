@@ -119,12 +119,58 @@ const TASK_ID_RE = /(?:^|[^a-z0-9_-])(t-\d{8}-\d{2,})(?![a-z0-9_-])/g;
 const ISSUE_REF_RE = /(?:^|[^a-z0-9_&/#])(#\d{2,7})(?![a-z0-9_])/g;
 const COMMIT_SHA_RE = /(?:^|[^a-z0-9_-])([0-9a-f]{7,40})(?![a-z0-9_-])/g;
 
-export interface RankedCandidate {
-	candidate: RecallCandidate;
+export interface RecallScoreSummary {
 	/** BM25 score over query words plus IDF-weighted technical entity boost. */
 	score: number;
+	/** BM25 component of `score`. */
+	bm25Score: number;
+	/** Technical entity boost component of `score`. */
+	entityScore: number;
 	/** Query words the candidate shares that are rare among the candidates. */
 	sharedRare: number;
+}
+
+export interface RankedCandidate extends RecallScoreSummary {
+	candidate: RecallCandidate;
+}
+
+export type RecallLogFields = {
+	trigger: "past" | "fresh" | null;
+	hits: number;
+	found: number;
+	bytes: number;
+	topScore: number;
+	topBm25: number;
+	topEntity: number;
+	topSharedRare: number;
+};
+
+const roundScore = (n: number): number => Math.round(n * 1000) / 1000 || 0;
+
+/** Picks score fields out of a ranked item into a standalone summary. */
+export function scoreSummary({ score, bm25Score, entityScore, sharedRare }: RankedCandidate): RecallScoreSummary {
+	return { score, bm25Score, entityScore, sharedRare };
+}
+
+/** Structured numeric log summary for `recall_injected` (carries no message text). */
+export function recallLogFields(input: {
+	trigger: "past" | "fresh" | null;
+	hits: number;
+	found: number;
+	bytes: number;
+	scores: readonly RecallScoreSummary[];
+}): RecallLogFields {
+	const top = input.scores[0];
+	return {
+		trigger: input.trigger,
+		hits: input.hits,
+		found: input.found,
+		bytes: input.bytes,
+		topScore: top === undefined ? 0 : roundScore(top.score),
+		topBm25: top === undefined ? 0 : roundScore(top.bm25Score),
+		topEntity: top === undefined ? 0 : roundScore(top.entityScore),
+		topSharedRare: top === undefined ? 0 : top.sharedRare,
+	};
 }
 
 /** A lone Hangul syllable (집, 차, 돈) is a content noun, not a fragment — but a lone particle (에, 가, 도) is not. */
@@ -307,7 +353,8 @@ export function scoreRecallCandidates(
 
 	return docs
 		.map(({ candidate, tf, docLen, entities }) => {
-			let score = 0;
+			let bm25Score = 0;
+			let entityScore = 0;
 			let sharedRare = 0;
 			const norm = 1 - BM25_B + BM25_B * (docLen / avgDocLen);
 
@@ -315,7 +362,7 @@ export function scoreRecallCandidates(
 				const count = tf.get(token) ?? 0;
 				if (count === 0) continue;
 				const freq = df.get(token) ?? 0;
-				score += positiveIdf(n, freq) * ((count * (BM25_K1 + 1)) / (count + BM25_K1 * norm));
+				bm25Score += positiveIdf(n, freq) * ((count * (BM25_K1 + 1)) / (count + BM25_K1 * norm));
 				if (freq <= rareDf) sharedRare += 1;
 			}
 
@@ -333,10 +380,10 @@ export function scoreRecallCandidates(
 					if (sameMention) continue;
 				}
 				const ef = entityDf.get(entity) ?? 0;
-				score += ENTITY_BOOST_WEIGHT * positiveIdf(n, ef);
+				entityScore += ENTITY_BOOST_WEIGHT * positiveIdf(n, ef);
 			}
 
-			return { candidate, score, sharedRare };
+			return { candidate, score: bm25Score + entityScore, bm25Score, entityScore, sharedRare };
 		})
 		.sort((a, b) => b.score - a.score || b.candidate.createdAt - a.candidate.createdAt);
 }
