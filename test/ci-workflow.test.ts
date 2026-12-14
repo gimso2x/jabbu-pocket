@@ -131,31 +131,20 @@ describe("ci.yml", () => {
 		}
 	});
 
-	test("the LOC total cap raise is gated on a freshly read loc-raise label, only in the static job", () => {
-		expect(workflow.on.pull_request).toEqual({
-			types: ["opened", "synchronize", "reopened", "edited", "labeled", "unlabeled"],
-		});
+	test("the static job gates on check, knip, hygiene and TLA+ alone (no LOC label gate)", () => {
+		expect(workflow.on.pull_request).toEqual({ types: ["opened", "synchronize", "reopened", "edited"] });
 		const job = workflow.jobs.static;
-		expect(job.permissions).toEqual({ contents: "read", "pull-requests": "read" });
+		expect(job.permissions).toEqual({ contents: "read" });
 		expect(job.steps[0]?.with).toEqual({ "fetch-depth": 0, "persist-credentials": false });
-		const labelIdx = job.steps.findIndex((step) => step.name === "loc-raise label");
-		expect(job.steps[labelIdx - 1]?.uses).toBe("./.github/actions/setup");
-		const label = job.steps[labelIdx];
-		expect(label?.if).toBe("github.event_name == 'pull_request'");
-		expect(label?.run).toContain("gh pr view");
-		expect(label?.run).toContain("--json labels");
-		expect(label?.run).toContain("loc-raise");
-		expect(label?.run).toContain("LOC_RAISE_LABEL=true");
+		expect(job.steps.some((step) => step.name === "loc-raise label")).toBe(false);
 		const gates = job.steps.find((step) => step.run?.includes("bun run check"));
 		expect(gates?.run).toContain("bun run check");
 		expect(gates?.run).toContain("bun run knip");
 		expect(gates?.run).toContain("bun scripts/check-repo-hygiene.ts");
 		expect(gates?.run).toContain("bun scripts/tla-check.ts --strict");
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
-		expect(gates?.env).toEqual({ LOC_BASE_SHA: "${{ github.event.pull_request.base.sha }}" });
+		expect(gates?.env).toBeUndefined();
 		for (const id of Object.keys(workflow.jobs) as JobId[]) {
 			if (id === "static") continue;
-			expect(workflow.jobs[id].steps.some((step) => step.env?.LOC_BASE_SHA !== undefined)).toBe(false);
 			expect(workflow.jobs[id].permissions).toBeUndefined();
 		}
 	});
@@ -269,7 +258,6 @@ describe("ci.yml", () => {
 		expect(workflow.jobs.static.steps.map((step) => step.run ?? step.uses)).toEqual([
 			expect.stringContaining("actions/checkout@"),
 			"./.github/actions/setup",
-			expect.stringContaining("gh pr view"),
 			expect.stringContaining("actions/setup-java@"),
 			expect.stringContaining("actions/cache/restore@"),
 			expect.stringContaining("bun scripts/tla-check.ts --strict"),

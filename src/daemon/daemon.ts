@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { ChannelAdapter } from "../channel/adapter";
 import { ChannelRegistry } from "../channel/registry";
 import { errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
-import { loadConfig, primaryOwnerUserId } from "../config";
+import { primaryOwnerUserId } from "../config";
 import { idleKeepOptions } from "../core/idle-keep";
 import { coldResumeTokens, formatColdResumeNotice, formatLargeLaneSessionNotice } from "../core/mailbox-cold-resume";
 import type { ThreadSource } from "../core/mailbox-thread-context";
@@ -54,6 +54,7 @@ import { turnNoteRepos } from "../turn/turn-heads";
 import { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
 import { botUsageProvider } from "./bot-driver";
+import { ConfigStatusTracker, type ReloadTrigger, runConfigReload } from "./config-status";
 import { BootBackupStep } from "./daemon-boot-backup";
 import { DIALOG_AMBIGUOUS_NOTICE, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
 import { adapterOfThread, type DaemonContext, dispatchPending, postThreadNotices } from "./daemon-context";
@@ -84,7 +85,6 @@ import { LazyTaskRuntime, taskSweepMs } from "./daemon-task-lazy";
 import { handleTurnSettled, type TaskRpcEnv, taskDriver, taskHeld } from "./daemon-task-resume";
 import type { DaemonOptions, InjectRequest, InjectResult } from "./daemon-types";
 import { sweepDeliveries } from "./delivery-sweep";
-import { discordPolicyOf } from "./discord-policy";
 import { FeatureHealth } from "./feature-health";
 import { gateSummaryCacheFor } from "./gate-summary-cache";
 import { type HostMcpServer, startHostMcpServer } from "./host-mcp-server";
@@ -93,7 +93,7 @@ import { formatSessionMismatchNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
 import { checkoutHead, packageVersion } from "./package-version";
 import { recoverDispatched } from "./recovery";
-import { currentReloadStep, planReload, type ReloadPlan, type ReloadResult, runStep as step } from "./reload";
+import type { ReloadResult } from "./reload";
 import { discardRemovedPlatformRows } from "./removed-platform";
 import { RestartLauncher } from "./restart";
 import { announceRestartMarker } from "./restart-announce";
@@ -144,6 +144,7 @@ export class Daemon {
 	#heartbeat: SweepHeartbeatWriter | undefined;
 	#bootBackup: BootBackupStep | undefined;
 	#phase: NonNullable<StatusReport["phase"]> = "starting";
+	readonly #configStatus = new ConfigStatusTracker(); // 적용 config 본문·리로드 오류·보류 키: status가 보고한다
 	readonly #loadedHead = checkoutHead(); // the HEAD this process loaded: `status` reports it to spot a stale daemon
 	readonly #frozen: () => FreezeState | undefined; // `<home>/FROZEN`, re-read within seconds; autonomous paths read it
 	#broker: ApprovalBroker | undefined;
@@ -351,6 +352,7 @@ export class Daemon {
 		// The text this boot runs on: recorded as last-good at ready only if nobody edited the file meanwhile.
 		const bootConfigText =
 			"bootConfigText" in this.#options ? this.#options.bootConfigText : readConfigText(config.homeDir);
+		this.#configStatus.applyBoot(bootConfigText);
 		const log = this.#log;
 		const crash = this.#options.crash ?? (() => undefined);
 		this.#heartbeat = new SweepHeartbeatWriter(config.homeDir);
@@ -954,49 +956,23 @@ export class Daemon {
 	}
 
 	/** `jabbu-pocket reload` / SIGHUP: re-reads config.json and applies the live fields (see `LIVE_FIELDS`); restart-bound fields are reported, not applied. An unreadable or invalid file keeps the running config untouched. */
-	reloadConfig(trigger: "ipc" | "sighup" | "watch"): ReloadResult {
-		const current = this.#options.config;
-		const text = readConfigText(current.homeDir);
-		let plan: ReloadPlan;
-		try {
-			const fresh = loadConfig(current.homeDir, { checkTokens: false, bootChecks: false });
-			plan = planReload(current, fresh);
-			// `warnings` is no reload field: carry the new file's own, so a typo'd key is flagged on reload as at boot.
-			if (fresh.warnings === undefined) delete plan.next.warnings;
-			else plan.next.warnings = fresh.warnings;
-			for (const w of fresh.warnings ?? []) this.#log.warn("config_warning", { ...w, trigger });
-			this.#options.config = plan.next;
-			const discord = plan.next.channels.discord;
-			// `channels` stays restart-bound apart from Discord's live policy keys, so these still carry the started values.
-			step("logChannelId", () => this.#store?.setLogChannel({ discord: discord?.logChannelId }));
-			step("alertChannelId", () => this.#store?.setAlertChannel({ discord: discord?.alertChannelId }));
-			if (plan.changed.includes("peerSilenceAlert"))
-				step("peerSilenceAlert", () => this.#store?.setPeerCallPolicy(peerCallPolicyOf(plan.next)));
-			if (plan.changed.includes("quotaGate")) step("quotaGate", () => this.#quota.maybePoll());
-			step("escalationChannelId", () => this.#broker?.setEscalationChannel({ discord: discord?.escalationChannelId }));
-			// The reload-carried Discord policy: `channels.discord`'s connection keys plus the top-level peer hop cap.
-			step("channels.discord", () => this.#adapters.get("discord")?.setChannelPolicy(discordPolicyOf(plan.next)));
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			const partial = this.#options.config !== current;
-			if (partial) this.#log.warn("config_reload_partial", { trigger, field: currentReloadStep.field, error: message });
-			else this.#log.warn("config_reload_failed", { trigger, error: message });
-			return partial ? { ok: false, error: message, partial: true } : { ok: false, error: message };
-		}
-		const changed = plan.changed.join(",") || "-";
-		const restartFields = plan.restartRequired.join(",");
-		const cli = plan.cli.join(",") || "-";
-		this.#log.info("config_reloaded", { trigger, changed, restart_required: restartFields || "-", cli });
-		// A reload that turns the wiki notes on backfills like the boot does: tasks closed while they were off.
-		if (plan.changed.includes("wikiNotes") && plan.next.wikiNotes !== undefined) void this.#wikiNotes?.backfillTasks();
-		// Only a file the running daemon fully applies is a rollback target: restart-bound fields were never booted on.
-		if (restartFields !== "")
-			this.#log.info("last_good_config_skipped", { reason: "restart_required", fields: restartFields });
-		else if (text === undefined || readConfigText(current.homeDir) !== text)
-			this.#log.warn("last_good_config_skipped", { reason: "config_changed_during_reload" });
-		else recordLastGoodConfig(current.homeDir, (error) => this.#log.warn("last_good_config_failed", { error }), text);
-		const warnings = plan.next.warnings ?? [];
-		return { ok: true, changed: plan.changed, restartRequired: plan.restartRequired, cli: plan.cli, warnings };
+	reloadConfig(trigger: ReloadTrigger): ReloadResult {
+		return runConfigReload(
+			{
+				current: () => this.#options.config,
+				apply: (next) => {
+					this.#options.config = next;
+				},
+				log: this.#log,
+				store: this.#store,
+				quota: this.#quota,
+				broker: this.#broker,
+				adapters: this.#adapters,
+				wikiNotes: this.#wikiNotes,
+				status: this.#configStatus,
+			},
+			trigger,
+		);
 	}
 
 	/** Drain start: tell the active conversations a restart is coming and remember them for the "back" notice. */
@@ -1054,6 +1030,7 @@ export class Daemon {
 				failedNotices: (s) => this.store.failedTurnNoticesSince(s),
 			}),
 			hostSessions: hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling),
+			...this.#configStatus.fields(),
 		};
 		this.#featureHealth.attachReadiness(report, now);
 		const agyAccounts = this.#options.agyStatus?.();

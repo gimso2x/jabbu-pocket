@@ -35,6 +35,7 @@ test("real daemon process: status --json schema, second instance refused, SIGTER
 		head: expect.stringMatching(/^[0-9a-f]{40}$|^unknown$/), // r34 F4: the daemon reports the HEAD it loaded
 		slo: expect.objectContaining({ availabilityPct: 100, unplannedGaps: 0, restarts: 0 }),
 		timezone: "Asia/Seoul",
+		configDigest: expect.stringMatching(/^[0-9a-f]{64}$/), // 실데몬이 부팅 본문으로 남긴 digest
 		daemonRunning: true,
 		phase: "ready",
 		origins: [],

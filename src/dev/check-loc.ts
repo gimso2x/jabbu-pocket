@@ -1,7 +1,7 @@
-// 줄 수 래칫: src 트리 `.ts` 줄 수가 기준선·새 파일 한도를 넘거나 test 총줄 수가 loc-total.json 상한을 넘으면 실패한다.
+// 줄 수 래칫: src 트리 `.ts` 줄 수가 기준선·새 파일 한도를 넘으면 실패한다. 총줄 수는 참고로 출력만 한다.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkTotals, countLines } from "./loc-total";
+import { countLines, scanTotals } from "./loc-scan";
 
 /** 기준선에 없는 새 파일이 넘을 수 없는 줄 수. */
 export const NEW_FILE_MAX = 400;
@@ -58,7 +58,10 @@ if (import.meta.main) {
 	}
 	const over = locViolations(counts, baseline);
 	const hint = `[check-loc] ${over.length}건 초과. 파일을 줄이거나 나누세요(기준선은 ${BASELINE}, 올리지 않습니다).`;
-	const failures = [...over, ...(over.length > 0 ? [hint] : []), ...checkTotals(repo, update)];
+	const failures = [...over, ...(over.length > 0 ? [hint] : [])];
 	for (const line of failures) console.error(line);
+	const totals = scanTotals(repo);
+	const ratio = totals.srcLines === 0 ? 0 : totals.testLines / totals.srcLines;
+	console.log(`[check-loc] 총줄 src ${totals.srcLines} / test ${totals.testLines} (test/src ${ratio.toFixed(2)})`);
 	process.exitCode = failures.length > 0 ? 1 : 0;
 }

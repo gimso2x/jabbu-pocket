@@ -78,15 +78,27 @@ export function renderContextLine(state: OmpState | "idle" | "unknown"): string 
 	return todo === "" ? line : `${line}\n${todo}`;
 }
 
+/** The applied config body, the last reload's failure and the held-back restart keys on one line; absent when the report carries none (an older daemon, the database fallback). */
+function renderConfigLine(report: StatusReport): string | undefined {
+	const parts: string[] = [];
+	if (report.configDigest !== undefined) parts.push(`적용 ${report.configDigest.slice(0, 12)}`);
+	if (report.configError !== undefined) parts.push(`리로드 오류 ${report.configError}`);
+	if (report.restartRequired !== undefined && report.restartRequired.length > 0)
+		parts.push(`재시작 필요 ${report.restartRequired.join(",")}`);
+	return parts.length === 0 ? undefined : `설정 ${parts.join(" · ")}`;
+}
+
 /** Short text for `/status-jabbu` and the human `jabbu-pocket status` output. */
 export function renderStatusText(report: StatusReport & { readiness?: ReadinessReport }): string {
 	const { ledger, inbound } = report;
+	const configLine = renderConfigLine(report);
 	const lines = [
 		`jabbu · omp ${report.ompVersion} · 데몬 ${report.daemonRunning ? "실행 중" : "중지"}${report.phase === "boot_backup" ? " · 초기 백업 중" : ""}${report.version === undefined ? "" : ` · 데몬 버전 ${report.version}`} · origin ${report.origins.length}개`,
 		...renderOriginLines(report.origins),
 		`장부 대기/진행/확정/모호/만료: ${ledger.pending}/${ledger.inflight}/${ledger.confirmed}/${ledger.ambiguous}/${ledger.expired}`,
 		`입수 pending=${inbound.pending} dispatched=${inbound.dispatched} answered=${inbound.answered} failed=${inbound.failed_notified} discarded=${inbound.discarded} uncertain=${inbound.uncertain}`,
 		renderMonitorsLine(report.monitors, report.timezone),
+		...(configLine === undefined ? [] : [configLine]),
 		...(report.slo === undefined ? [] : renderSloLines(report.slo)),
 	];
 	if (report.log !== undefined) {
