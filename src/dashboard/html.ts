@@ -39,6 +39,7 @@ import {
 	UNREAD_KEEP_MS,
 	UNREAD_KEY,
 	UNREAD_MAX,
+	UNREAD_SNOOZE_MS,
 	unreadIds,
 	unreadReady,
 } from "./inbox";
@@ -116,6 +117,7 @@ const tabSignal = ${tabSignal.toString()};
 const UNREAD_KEY = ${JSON.stringify(UNREAD_KEY)};
 const UNREAD_KEEP_MS = ${JSON.stringify(UNREAD_KEEP_MS)};
 const UNREAD_MAX = ${JSON.stringify(UNREAD_MAX)};
+const UNREAD_SNOOZE_MS = ${JSON.stringify(UNREAD_SNOOZE_MS)};
 const readUnread = ${readUnread.toString()};
 const cardSay = ${cardSay.toString()};
 const entrySig = ${entrySig.toString()};
