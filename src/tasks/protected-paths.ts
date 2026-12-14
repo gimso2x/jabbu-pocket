@@ -53,7 +53,11 @@ const ZONES: ReadonlyArray<{ floor: TaskRisk; globs: readonly string[] }> = [
 	},
 ];
 
-const MATCHERS = ZONES.map((zone) => ({ floor: zone.floor, globs: zone.globs.map((glob) => new Bun.Glob(glob)) }));
+const MATCHERS = ZONES.map((zone) => ({
+	floor: zone.floor,
+	patterns: zone.globs,
+	globs: zone.globs.map((glob) => new Bun.Glob(glob)),
+}));
 const HITS_SHOWN = 3;
 const rank = (risk: TaskRisk): number => TASK_RISKS.indexOf(risk);
 
@@ -105,4 +109,46 @@ export function raisedLaneRisk(
 export function pathFloorBlockers(risk: TaskRisk, pathRisk: { floor: TaskRisk; hits: string[] } | undefined): string[] {
 	if (pathRisk === undefined || rank(pathRisk.floor) <= rank(risk)) return [];
 	return [`보호 구역 변경: 등록 위험 ${risk} < 경로 하한 ${pathRisk.floor} (${shownHits(pathRisk.hits)})`];
+}
+
+/** A path-shaped word of a scope line: letters, digits and `_ . @ + -` in slash-separated segments (a glob may hold `*`). */
+const SCOPE_TOKEN = /^[A-Za-z0-9_.@+-]+(?:\/[A-Za-z0-9_.@+*-]+)*$/;
+/** What separates one path candidate of a scope line from the next: blanks, `, ; ( ) （ ）`, backticks and quotes. */
+const SCOPE_SPLIT = /[\s,;()（）`"']+/;
+
+/** The part of a path glob before its first `*` (the whole glob without one). */
+const globPrefix = (glob: string): string => glob.slice(0, glob.indexOf("*") === -1 ? glob.length : glob.indexOf("*"));
+
+/** Whether a scope candidate and a zone glob may name the same files: a literal is matched by the glob, holds a file the glob names, or is a directory the glob starts under; a glob overlaps when their literal prefixes prefix each other and neither is empty. */
+function zoneOverlap(candidate: string, pattern: string, matcher: Bun.Glob): boolean {
+	const zone = globPrefix(pattern);
+	if (!candidate.includes("*")) {
+		if (matcher.match(candidate) || matcher.match(`${candidate}/x`)) return true;
+		return zone !== "" && (zone.startsWith(`${candidate}/`) || `${candidate}/`.startsWith(zone));
+	}
+	const own = globPrefix(candidate);
+	return own !== "" && zone !== "" && (own.startsWith(zone) || zone.startsWith(own));
+}
+
+/**
+ * The risk floor a task's `scope` lines put under it (the highest protected zone they name) and the scope lines that set
+ * it; `{floor: "L0", hits: []}` when none is named. A glob scope is raised conservatively: any zone whose literal prefix
+ * overlaps it counts, because the files it will touch cannot be known before the work.
+ */
+export function scopeRiskFloor(scope: readonly string[]): { floor: TaskRisk; hits: string[] } {
+	const perLine = scope.map((line) => {
+		const floors = new Set<TaskRisk>();
+		for (const word of line.split(SCOPE_SPLIT)) {
+			const candidate = word.replace(/\/+$/, "");
+			if (!SCOPE_TOKEN.test(candidate) || !(candidate.includes("/") || candidate.endsWith("**"))) continue;
+			for (const zone of MATCHERS)
+				if (zone.globs.some((matcher, index) => zoneOverlap(candidate, zone.patterns[index] ?? "", matcher)))
+					floors.add(zone.floor);
+		}
+		return floors;
+	});
+	let floor: TaskRisk = "L0";
+	for (const floors of perLine) for (const risk of floors) if (rank(risk) > rank(floor)) floor = risk;
+	if (floor === "L0") return { floor, hits: [] };
+	return { floor, hits: scope.filter((_line, index) => perLine[index]?.has(floor) === true) };
 }

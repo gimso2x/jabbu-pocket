@@ -919,6 +919,22 @@ bun src/main.ts tasks pause <T-…>                       # 오너 멈춤: 스�
 bun src/main.ts tasks resume <T-…>                      # 멈춤을 풉니다(스윕 보류만 풀고 워커에 재개 프롬프트는 보내지 않음)
 ```
 
+`tasks queue`는 바로 띄우지 않을 TASK 지시서를 백로그 큐(`task_queue`)에 쌓아 둡니다.
+
+```sh
+bun src/main.ts tasks queue list [--status queued|needs_approval|dispatching|dispatched|failed|cancelled|all] [--json]
+bun src/main.ts tasks queue add --origin <key> --spec <file> --task <file|text> [--priority N] [--source manual|retro|monitor] [--dedupe <key>]
+bun src/main.ts tasks queue cancel <queue_id>           # 기다리는 행만 취소합니다(이미 dispatching인 행은 못 함)
+bun src/main.ts tasks queue resume                      # 서킷 브레이커를 오너가 수동으로 풉니다
+```
+
+- 적재할 때 검사합니다: 위험 하한, 지시문 고위험 검사, scope 보호 경로·비밀 디렉터리, branch/base. 통과 못 하면 `refused`(종료 코드 1)입니다.
+- L3 이상이거나 `high_risk`인 지시서는 `needs_approval`로 멈추고, 승인은 오너 카드로만 됩니다. CLI에는 승인 명령이 없습니다(`tasks queue approve`는 종료 코드 2).
+- 같은 `--dedupe` 키는 `failed` 뒤 24시간, 완료 뒤 1시간 동안 쿨다운(`cooldown`)이라 다시 쌓이지 않습니다.
+- 행은 TTL이 지나면 만료됩니다(manual 72시간, retro·monitor 48시간).
+- 자동 출처(retro·monitor)는 하루 3건, 활성 행은 50건까지만 받습니다.
+- 자동 실행이 연속 3회 실패하면 서킷 브레이커가 열려 선점이 멈춥니다. 원인을 본 뒤 `tasks queue resume`으로 풉니다.
+
 `tasks check`는 데몬 답을 `[check:]` 신호 수 × 900초 + 60초까지 기다립니다.
 
 - 소켓이 없거나 연결이 거부되면 "daemon not reachable — judging only, nothing posted"와 함께 로컬에서만 판정합니다. 요청은 보냈는데 답이 안 오면 "응답 지연 — 게시 여부 모름"을 알리고 로컬 재판정은 하지 않습니다(종료 코드 1).

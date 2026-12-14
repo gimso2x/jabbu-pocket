@@ -5,6 +5,7 @@
 ## Unreleased
 
 - 개발: `test` 총줄 상한 검사와 오너 전용 인상 라벨 게이트를 없애고, `check-loc`은 총줄 수를 참고로 출력만 합니다. 파일별 래칫(기준선+5줄·새 파일 400줄)은 그대로입니다.
+- 백로그 큐(1차): `tasks queue list|add|cancel|resume` CLI와 `task_queue`·`task_queue_state` 표(스키마 22), 적재 시 위험 하한·고위험 검사·승인 격리, 원자 선점·부팅 정산·dedupe 쿨다운·TTL·상한·서킷 브레이커.
 
 ## 0.2.16 — 2026-12-14
 

@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { LanePrLand } from "../lane-meta-deps";
+import { migrateQueueSchema } from "./queue-schema";
 
 /**
  * Where a task's own PR landing stands (`tasks.land_json`, `mode` pr only): `active` is being driven, `blocked` and
@@ -80,6 +81,7 @@ const LATER_TASK_COLUMNS = [
  */
 export function migrateTaskSchema(db: Database): void {
 	db.run(TASK_SCHEMA);
+	migrateQueueSchema(db);
 	// BEGIN IMMEDIATE, then re-read the columns inside it: two openers on an unmigrated ledger used to read the
 	// columns and then race their ADD COLUMNs, and the loser threw `duplicate column name`. The second opener now
 	// waits on the write lock (busy_timeout is set first by `openTaskLedger` / `Store`) and re-reads, so the adds

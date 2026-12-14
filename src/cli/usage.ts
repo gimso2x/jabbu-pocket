@@ -214,6 +214,13 @@ export const TASKS_USAGE = `  tasks list [--json]            [TASK] registry
   tasks close <id> --as done|cancelled   human-only completion (the bot can never do this); worktree and branch stay
   tasks pause <id>               owner pause: the sweep holds prompts, stale notice and auto-merge; the worker gets an Esc
   tasks resume <id>              lifts the pause (sweep hold only; the worker is not prompted)
+  tasks queue list [--status queued|needs_approval|dispatching|dispatched|failed|cancelled|all] [--json]   backlog queue
+  tasks queue add --origin <key> --spec <file> --task <file|text> [--priority N] [--campaign <id>] [--dedupe <key>]
+                                 [--source manual|retro|monitor] [--ttl-hours N] [--host <name>] [--thread <ts>] [--worker agy]
+                                 validated when queued (risk floor, handoff scan, scope protected paths, branch/base);
+                                 an L3+ or high-risk brief waits as needs_approval — only the owner card releases it, never the CLI
+  tasks queue cancel <queue_id>  cancel a waiting row (never one already dispatching)
+  tasks queue resume             release the auto-dispatch circuit breaker (owner action after 3 consecutive failures)
 `;
 
 export const LANES_USAGE = `  lanes watch <lane|origin> [--lines N]   follow a lane's or conversation's omp session read-only: user text, assistant
