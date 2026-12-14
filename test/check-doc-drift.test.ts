@@ -76,6 +76,7 @@ describe("check-doc-drift", () => {
 		expect(drift("`jabbu-pocket nosuch`")).toEqual(["cli nosuch"]);
 		expect(drift("`jabbu-pocket omp trial`")).toEqual(["cli omp trial"]);
 		expect(drift("`jabbu-pocket backup --nope`")).toEqual(["cli backup --nope"]);
+		expect(drift("`jb nosuch`·`jb backup --keep 3`")).toEqual(["cli nosuch"]);
 		expect(drift("`jabbu-pocket daemon9 --force9`")).toEqual(["cli daemon9", "cli daemon9 --force9"]);
 		expect(drift("", `${USAGE}\n  gc [--dry-run]                 delete`)).toEqual(["cli --dry-run"]);
 	});

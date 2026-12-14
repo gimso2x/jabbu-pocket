@@ -56,9 +56,7 @@ describe("jabbu-pocket init: the printed next-step commands", () => {
 		const commands = run.out.split("\n").filter((line) => line.startsWith("  cat >") || line.includes("JABBU_HOME="));
 		expect(commands.length).toBe(2);
 		const script = commands
-			.map((line) =>
-				line.replace("cat >", "printf '%s\\n'").replace("bun src/main.ts doctor", "/usr/bin/printenv JABBU_HOME"),
-			)
+			.map((line) => line.replace("cat >", "printf '%s\\n'").replace("jb doctor", "/usr/bin/printenv JABBU_HOME"))
 			.join("\n");
 		const syntax = Bun.spawnSync(["bash", "-n", "-c", script], { stderr: "pipe" });
 		expect(syntax.stderr.toString()).toBe("");
