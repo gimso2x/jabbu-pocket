@@ -17,8 +17,9 @@ import {
 } from "../src/omp/driver";
 import { buildChildEnv } from "../src/omp/env";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
+import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import { RpcOmpDriver, type RpcOmpDriverOptions, TAIL_WAIT_MS } from "../src/omp/rpc-driver";
-import { leafIdViaCursor } from "../src/omp/rpc-helpers";
+import { buildRpcArgs, leafIdViaCursor } from "../src/omp/rpc-helpers";
 import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import { redact } from "../src/redact";
 import type { HostToolDef } from "../src/safety/host-tools";
@@ -109,6 +110,7 @@ test("RpcOmpDriver starts the executable itself (no bun in front) with the RPC a
 		provider: "p",
 		model: "m",
 		thinking: "low",
+		baseOverlayConfig: hostedOmpOverlayPath(),
 		overlayConfig: "/o.yml",
 		extraArgs: ["--append-system-prompt", "S"],
 		env: { OMP_WIKI_NOTE_DISABLE: "1" },
@@ -128,6 +130,8 @@ test("RpcOmpDriver starts the executable itself (no bun in front) with the RPC a
 		"--session-dir",
 		join(dir, "s"),
 		"--config",
+		hostedOmpOverlayPath(),
+		"--config",
 		"/o.yml",
 		"--thinking",
 		"low",
@@ -138,6 +142,29 @@ test("RpcOmpDriver starts the executable itself (no bun in front) with the RPC a
 		cwd: join(dir, "ws"),
 		env: { PATH: process.env.PATH ?? "", OMP_WIKI_NOTE_DISABLE: "1" },
 	});
+});
+
+test("hosted overlay AC-1: buildRpcArgs reads src/omp/hosted-overlay.yml ahead of the owner's overlay, with or without one", () => {
+	const hosted = hostedOmpOverlayPath();
+	expect(hosted).toBe(join(import.meta.dir, "..", "src", "omp", "hosted-overlay.yml"));
+	expect(existsSync(hosted)).toBe(true);
+	expect(readFileSync(hosted, "utf8")).toContain("shared: false");
+	const base = { ompExecutable: "omp", cwd: "/ws", sessionDir: "/s" };
+	expect(buildRpcArgs({ ...base, baseOverlayConfig: hosted })).toEqual([
+		"--mode",
+		"rpc",
+		"--no-title",
+		"--session-dir",
+		"/s",
+		"--config",
+		hosted,
+	]);
+	expect(buildRpcArgs({ ...base, baseOverlayConfig: hosted, overlayConfig: "/o.yml" }).slice(-4)).toEqual([
+		"--config",
+		hosted,
+		"--config",
+		"/o.yml",
+	]);
 });
 
 test("FakeOmpDriver: entriesSince is strict and returns leafId", async () => {

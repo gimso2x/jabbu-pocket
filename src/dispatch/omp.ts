@@ -1,5 +1,6 @@
 import { remoteShellQuote } from "../core/remote-shell";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
+import { withHostedBaseOverlay } from "../omp/hosted-overlay";
 import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { type AssistantTail, lastAssistantProgram, parseLastAssistantOutput, sessionPathOf } from "../omp/session-tail";
 import { redact, redactThenClip } from "../redact";
@@ -46,16 +47,12 @@ export interface OmpPrintOptions {
 	tools?: string;
 	/** Aborting it kills the run's process tree (the runner's `signal`). */
 	signal?: AbortSignal;
-	/**
-	 * A run that must not take anything from its cwd or the user's discovery (the lane reviewer): `--config <configPath>`
-	 * (an overlay) and `--no-extensions --no-skills --no-rules --no-context-files` right after `--no-session`.
-	 */
+	/** A run that must not take anything from its cwd or the user's discovery (the lane reviewer): `--config <configPath>` (an overlay) and the four `--no-*` flags right after `--no-session`. */
 	isolation?: { configPath: string };
-	/**
-	 * `--config <overlayConfig>` right after `--no-session` (config `ompConfigOverlay`), or after the isolation flags when
-	 * both are given (the lane QA run: isolation first, then `taskAutoLand.qa.overlay`).
-	 */
+	/** `--config <overlayConfig>` (config `ompConfigOverlay`), read after `baseOverlayConfig` so it wins; both come after the isolation flags (the lane QA run: isolation first, then `taskAutoLand.qa.overlay`). */
 	overlayConfig?: string;
+	/** The hosted defaults ahead of the owner's overlay (`hostedOmpOverlayPath`); `withHostedBaseOverlay` sets it. */
+	baseOverlayConfig?: string;
 	/** Variables set on top of the cleaned inherited env. */
 	env?: Record<string, string>;
 	/** Config `ompProfile`: `OMP_PROFILE` in the child env and the inherited `PI_CODING_AGENT_DIR` dropped (`withOmpProfile`). */
@@ -77,13 +74,17 @@ export interface OmpPrintResult {
 
 /** The argv of `runOmpPrint` before the `--` and the task: the binary, the flags in the order omp reads them. */
 export function ompPrintArgs(
-	options: Pick<OmpPrintOptions, "ompBin" | "isolation" | "overlayConfig" | "systemPromptAppendix" | "model" | "tools">,
+	options: Pick<
+		OmpPrintOptions,
+		"ompBin" | "isolation" | "overlayConfig" | "baseOverlayConfig" | "systemPromptAppendix" | "model" | "tools"
+	>,
 ): string[] {
 	return [
 		options.ompBin,
 		"-p",
 		"--no-session",
 		...(options.isolation === undefined ? [] : ["--config", options.isolation.configPath, ...OMP_ISOLATION_FLAGS]),
+		...(options.baseOverlayConfig === undefined ? [] : ["--config", options.baseOverlayConfig]),
 		...(options.overlayConfig === undefined ? [] : ["--config", options.overlayConfig]),
 		"--append-system-prompt",
 		options.systemPromptAppendix,
@@ -106,7 +107,8 @@ export function printResult({ stdout, stderr, code, timedOut }: RunProcessResult
 
 /** `omp -p … -- <task>`: one-shot agent run for simple tasks. The task comes last after `--`, so a task starting with `-` is the prompt, never an omp flag. Output is capped; timeout kills the process tree. */
 export async function runOmpPrint(options: OmpPrintOptions): Promise<OmpPrintResult> {
-	const result = await (options.run ?? realProcessRunner)([...ompPrintArgs(options), "--", options.task], {
+	const args = ompPrintArgs(withHostedBaseOverlay(options));
+	const result = await (options.run ?? realProcessRunner)([...args, "--", options.task], {
 		cwd: options.cwd,
 		timeoutMs: options.timeoutMs ?? 600_000,
 		env: { ...withOmpProfile(dispatchEnv(options.inheritedEnv ?? process.env), options.ompProfile), ...options.env },
