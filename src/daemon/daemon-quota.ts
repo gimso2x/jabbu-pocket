@@ -9,11 +9,11 @@ import {
 	DEFAULT_QUOTA_HOLD_PCT,
 	DEFAULT_QUOTA_POLL_MINUTES,
 	formatHoldRefusal,
+	loadQuotaGateSnapshot,
 	ProviderQuotaGate,
 	providerOfModel,
 	QUOTA_LIFT_CACHE_MS,
 	type QuotaLiftEntry,
-	readQuotaGateSnapshot,
 	readQuotaLifts,
 	writeQuotaGateSnapshot,
 } from "../ops/quota-gate";
@@ -319,10 +319,19 @@ export class DaemonQuotaGate {
 		if (this.#loaded) return;
 		this.#loaded = true;
 		const now = this.#ctx.clock.now();
-		this.#gate.restore(readQuotaGateSnapshot(this.#ctx.options.config.homeDir, now), now);
+		const loaded = loadQuotaGateSnapshot(this.#ctx.options.config.homeDir, now);
+		if (loaded.kind === "ok") {
+			this.#gate.restore(loaded.value, now);
+		} else if (loaded.kind === "unreadable") {
+			this.#gate.markUnreadable(loaded.detail);
+			this.#ctx.log.warn("quota_gate_snapshot_unreadable", { reason: loaded.reason, error: loaded.detail });
+		}
 		const store = this.#ctx.store;
 		if (store === undefined) return;
-		this.#recovery.restore(store.getCursor(QUOTA_RECOVERY_CURSOR));
+		const rec = this.#recovery.restore(store.getCursor(QUOTA_RECOVERY_CURSOR), now);
+		if (rec.kind === "unreadable") {
+			this.#ctx.log.warn("quota_recovery_cursor_unreadable", { reason: rec.reason, error: rec.detail });
+		}
 	}
 
 	#saveRecovery(): void {

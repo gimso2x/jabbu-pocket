@@ -1,6 +1,7 @@
 import type { TaskLedger, TaskRow } from "../tasks/ledger";
 import { postToThread } from "../tasks/notify";
 import type { DaemonContext } from "./daemon-context";
+import { queueSweepOf } from "./daemon-queue-sweep";
 import type { DaemonStore } from "./daemon-store";
 import { ledgerOf, taskHostConfigured } from "./daemon-task-resume";
 import { taskThreadStatusSync } from "./task-thread-status";
@@ -68,5 +69,8 @@ export function createAfterSweep(deps: {
 	return async () => {
 		await threadStatusSync();
 		await notifyRemovedHosts(ctx, store, logOnce);
+		await queueSweepOf(ctx)
+			.run()
+			.catch((error: unknown) => log.warn("task_queue_sweep_failed", { error: String(error) }));
 	};
 }

@@ -390,7 +390,7 @@ describe("qa-z-ops-config", () => {
 			} finally {
 				process.stderr.write = realWrite;
 			}
-			const guide = readFileSync(join(import.meta.dir, "..", "docs", "guide.md"), "utf8");
+			const guide = readFileSync(join(import.meta.dir, "..", "docs", "monitors.md"), "utf8");
 			const readme = readFileSync(join(import.meta.dir, "..", "README.md"), "utf8");
 			for (const name of GATE_NAMES) {
 				expect(help).toContain(name);

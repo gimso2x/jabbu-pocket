@@ -5,12 +5,14 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import * as fc from "fast-check";
 import type { BranchRule, WorkerAgyConfig } from "../src/config";
+import type { DispatchPoolConfig } from "../src/config-dispatch-hosts";
 import { DiscordChannel } from "../src/discord/channel";
 import type { HerdrBoardConfig } from "../src/dispatch/board";
 import { START_HERDR_TIMEOUT_MS } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import type { TaskRisk } from "../src/lane-meta-deps";
 import type { LaneModelTiers } from "../src/model-tiers";
+import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { ApprovalDetail, ApprovalResult } from "../src/safety/approval";
 import type { HostToolDef } from "../src/safety/host-tools";
@@ -187,6 +189,8 @@ describe("task-dispatch", () => {
 			quotaFor?: (model: string | undefined) => string | undefined;
 			/** The start-capacity memory readers a local [TASK] start sees; absent → an idle host (never this machine's). */
 			hostLoad?: Partial<HostLoadReader>;
+			/** Config `dispatchPool`; absent → no pool (every start stays local and is never refused by it). */
+			pool?: DispatchPoolConfig;
 			/** Config `workerOmpArgs`. */
 			workerOmpArgs?: string[];
 			/** Config `dispatchHosts.wsl.ompArgs`. */
@@ -285,6 +289,7 @@ describe("task-dispatch", () => {
 					...(options.wslBranchRules === undefined ? {} : { branchRules: options.wslBranchRules }),
 				},
 			}),
+			...(options.pool === undefined ? {} : { dispatchPool: () => options.pool }),
 			...(options.workerOmpArgs === undefined ? {} : { workerOmpArgs: options.workerOmpArgs }),
 			...(options.models === undefined ? {} : { laneModels: () => options.models?.current }),
 			...(options.agy === undefined ? {} : { workerAgy: () => options.agy }),
@@ -588,6 +593,44 @@ describe("task-dispatch", () => {
 			expect(h.host.calls).toEqual([]);
 			expect(h.transport.calls).toEqual([]);
 			expect(h.herdr).toEqual([]);
+		});
+	});
+
+	describe("dispatchTaskSpecCore", () => {
+		test("시작되면 TASKID가 등록되고, 같은 호출은 같은 답을 준다", async () => {
+			const h = harness();
+			const result = await call(h, { taskSpec: GOOD_SPEC, task: "회전을 구현해" });
+			expect(result).toContain("T-20261026-01 등록·시작했습니다");
+			expect(h.ledger.listActive().map((row) => row.taskId)).toEqual(["T-20261026-01"]);
+			const again = harness();
+			expect(await call(again, { taskSpec: GOOD_SPEC, task: "회전을 구현해" })).toBe(result);
+		});
+
+		test("enqueueOnFull: 풀 거부면 백로그 큐에 한 줄을 넣고 작업은 등록하지 않는다", async () => {
+			const h = harness({ pool: { defaultAuto: true }, disk: { freeBytes: 1, totalBytes: 10, asked: [] } });
+			const result = await call(h, { taskSpec: GOOD_SPEC, task: "회전을 구현해", enqueueOnFull: true });
+			expect(result).toStartWith("시작 거부:");
+			expect(result).toContain("작업 백로그 큐에 넣었습니다(Q-");
+			const rows = h.ledger.queue.list();
+			expect(rows).toHaveLength(1);
+			expect(rows[0]).toMatchObject({
+				status: "queued",
+				risk: "L2",
+				repo: "/r/repo",
+				threadRef: "111111111111111111:222222222222222222",
+				attempts: 0,
+			});
+			expect(rows[0]?.spec?.spec.title).toBe(GOOD_SPEC.title);
+			expect(h.ledger.listActive()).toEqual([]);
+			expect(h.host.calls.some((c) => c.startsWith("create"))).toBe(false);
+		});
+
+		test("enqueueOnFull이 없으면 거부만 하고 큐에는 아무것도 넣지 않는다", async () => {
+			const h = harness({ pool: { defaultAuto: true }, disk: { freeBytes: 1, totalBytes: 10, asked: [] } });
+			const result = await call(h, { taskSpec: GOOD_SPEC, task: "회전을 구현해" });
+			expect(result).toStartWith("시작 거부:");
+			expect(result).not.toContain("큐에");
+			expect(h.ledger.queue.list()).toEqual([]);
 		});
 	});
 
@@ -1258,6 +1301,8 @@ describe("task-dispatch", () => {
 				"omp",
 				"-p",
 				"--no-session",
+				"--config",
+				hostedOmpOverlayPath(),
 				"--append-system-prompt",
 				expect.any(String),
 				"--",

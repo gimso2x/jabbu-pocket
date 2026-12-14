@@ -261,10 +261,13 @@ const checkConfigKeys: Check = (docs, f) => {
 				out.push(finding("config", doc, n, `${parent}.${key}`, "설정 하위 키 아님(예시 객체)"));
 		}
 	}
-	const guide = docs.find((d) => d.rel === "docs/guide.md");
-	const head = guide?.lines.findIndex((l) => /^### .*config\.json/.test(l.text)) ?? -1;
+	// 설정 표는 사용 설명서의 어느 주제 문서에 있든 찾는다(문서를 나누거나 옮겨도 검사가 조용히 빠지지 않게).
+	const configHead = /^(#{2,3}) .*config\.json/;
+	const guide = docs.find((d) => d.lines.some((l) => configHead.test(l.text)));
+	const head = guide?.lines.findIndex((l) => configHead.test(l.text)) ?? -1;
 	if (guide !== undefined && head >= 0) {
-		const end = guide.lines.findIndex((l, i) => i > head && /^### /.test(l.text));
+		const level = configHead.exec(guide.lines[head]?.text ?? "")?.[1]?.length ?? 3;
+		const end = guide.lines.findIndex((l, i) => i > head && (/^(#+) /.exec(l.text)?.[1]?.length ?? 7) <= level);
 		const rows = guide.lines.slice(head, end < 0 ? undefined : end).flatMap((l) => {
 			const cell = /^\|([^|]*)\|/.exec(l.text)?.[1] ?? "";
 			return [...cell.matchAll(/`([A-Za-z]+)[`.]/g)].map((m) => m[1] ?? "");
@@ -347,8 +350,9 @@ const checkGates: Check = (docs, f) => {
 			if (!f.gates.includes(g)) out.push({ kind, doc, token: g, why: `GATE_NAMES에 없는 게이트(${what})` });
 	};
 	if (f.gates.length > 0 && f.usageGates.size > 0) diff("gate", "usage", f.usageGates, "USAGE");
-	const guide = docs.find((d) => d.rel === "docs/guide.md");
-	const at = guide?.lines.findIndex((l) => /^\| 게이트 \|/.test(l.text)) ?? -1;
+	const gateHead = /^\| 게이트 \| 열리는 조건 \|/;
+	const guide = docs.find((d) => d.lines.some((l) => gateHead.test(l.text)));
+	const at = guide?.lines.findIndex((l) => gateHead.test(l.text)) ?? -1;
 	if (guide !== undefined && at >= 0 && f.gates.length > 0) {
 		const names = new Set<string>();
 		for (const l of guide.lines.slice(at + 2)) {
@@ -356,7 +360,7 @@ const checkGates: Check = (docs, f) => {
 			if (m === null) break;
 			names.add(m[1] ?? "");
 		}
-		diff("gate", `docs/guide.md:${guide.lines[at]?.n}`, names, "게이트 표");
+		diff("gate", `${guide.rel}:${guide.lines[at]?.n}`, names, "게이트 표");
 	}
 	const readme = docs.find((d) => d.rel === "README.md");
 	for (const l of readme?.lines ?? []) {

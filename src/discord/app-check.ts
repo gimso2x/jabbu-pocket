@@ -31,6 +31,22 @@ export function messageContentIntentError(flags: number | undefined): DiscordGat
 	return new DiscordGatewayFatalError(4014, INTENT_REASON);
 }
 
+/** Exit status of a daemon whose start Discord refused for good; the unit names it in `RestartPreventExitStatus`. */
+export const EXIT_START_REFUSED = 78;
+
+/**
+ * Whether `error` or a cause in its chain is a gateway close Discord never retries (4004 token, 4010–4014 intents):
+ * a restart meets the same refusal, so the daemon exits `EXIT_START_REFUSED` instead of looping every few seconds.
+ */
+export function startRefusedForGood(error: unknown): boolean {
+	let at: unknown = error;
+	for (let depth = 0; at instanceof Error && depth < 8; depth++) {
+		if (at instanceof DiscordGatewayFatalError) return true;
+		at = at.cause;
+	}
+	return false;
+}
+
 /** A fatal start refusal when the app routes button clicks to its own HTTP endpoint instead of the gateway:
  * every button would silently die, so the start fails like the 4014 intent refusal instead of warning into the log. */
 export function interactionsEndpointError(url: string | undefined): Error | undefined {

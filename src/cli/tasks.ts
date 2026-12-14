@@ -9,6 +9,7 @@ import { openTaskLedger, type TaskLedger, type TaskRow, TaskTransitionError } fr
 import { taskHostOf } from "../tasks/records";
 import { askDaemon, checkIpcTimeoutMs } from "./tasks-ipc";
 import { tasksLand } from "./tasks-land";
+import { tasksQueueCommand } from "./tasks-queue";
 import { TASKS_USAGE } from "./usage";
 
 /** One `tasks list` line; ledger text is escaped so a title cannot start a forged line or move the cursor. */
@@ -44,6 +45,7 @@ export async function tasksCommand(
 	options: TasksCommandOptions = {},
 ): Promise<number> {
 	const [sub, ...rest] = args;
+	if (sub === "queue") return tasksQueueCommand(rest, homeDir);
 	if (!TASK_SUBS.includes(sub ?? "")) {
 		// No subcommand is a usage error; an unknown one is a one-line usage error like every other command.
 		process.stderr.write(

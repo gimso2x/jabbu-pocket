@@ -445,6 +445,8 @@ describe("remote-qa-simple-offload", () => {
 			expect(setupCall?.script).toContain("policy.omp.yml");
 			expect(setupCall?.script).toContain("appendix.txt");
 			expect(setupCall?.script).toContain("run-qa.sh");
+			// AC-2: the remote host has no copy of the local hosted overlay, so its argv must not name one.
+			for (const call of sshScripts) expect(call.script + (call.stdin ?? "")).not.toContain("hosted-overlay");
 
 			const execCall = sshScripts.find((s) => s.script.includes("systemd-run"));
 			expect(execCall?.host).toBe("node3");

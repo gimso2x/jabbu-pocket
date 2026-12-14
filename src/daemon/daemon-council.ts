@@ -14,8 +14,8 @@ import { redact } from "../redact";
 import { headlessFloorsPrompt } from "../safety/prompt";
 import type { LaneRow } from "../store/lane-rows";
 import { ledgerDay } from "../turn/cost-cap";
-import { usd } from "../turn/turn-cap";
 import { type DaemonContext, startedStore } from "./daemon-context";
+import { dailyCostRefusal } from "./daemon-cost";
 import { settleThreads } from "./daemon-notify";
 
 /** 협의 대기 행의 만료: 협의 하나(모델 호출 몇 번)보다 넉넉히 길다. */
@@ -145,16 +145,6 @@ function laneContextCollector(
 	};
 }
 
-/** Priced spend of every running turn (the ledger only sees settled turns); 0 without a router. */
-function liveTurnSpend(ctx: DaemonContext): number {
-	const router = ctx.router;
-	if (router === undefined) return 0;
-	let total = 0;
-	// `busyOrigins` only lists origins that already have a mailbox, so `mailbox()` creates none here.
-	for (const originKey of router.busyOrigins()) total += router.mailbox(originKey).state.liveCostUsd ?? 0;
-	return total;
-}
-
 /** `!council`의 서비스: 설정은 호출 때마다 `ctx`에서 읽으므로 reload가 바로 반영된다. */
 export function createCouncilService(
 	ctx: DaemonContext,
@@ -235,7 +225,7 @@ export function createCouncilService(
 					timeoutMs,
 					maxChars: COUNCIL_OUTPUT_MAX,
 					model,
-					tools: REVIEW_TOOLS,
+					tools: config.council?.noToolModels?.includes(model) ? "" : REVIEW_TOOLS,
 					inheritedEnv: process.env,
 					...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
 					...(signal === undefined ? {} : { signal }),
@@ -255,20 +245,13 @@ export function createCouncilService(
 		quotaRefusal: (model, originKey) => ctx.quotaRefusal?.(model, originKey),
 		noteQuotaError: (info) => ctx.onQuotaError?.(info),
 
+		// 아직 장부에 안 오른 오늘 대기분도 더한다: 재시도 전에 들어온 판정이 하루 합계를 과소평가하지 않게 한다.
 		costRefusal: () => {
-			const cap = ctx.options.config.costCap?.dailyUsd;
-			if (cap === undefined) return undefined;
-			// The ledger only holds settled turns: add the running turns' live spend, or a council could
-			// start after the day's cap was already effectively reached.
 			const day = ledgerDay(ctx.clock.now(), ctx.options.config.timezone);
-			const booked = startedStore(ctx).dailyCost(day);
-			const live = liveTurnSpend(ctx);
-			// 아직 장부에 안 오른 오늘 대기분도 더한다: 재시도 전에 들어온 판정이 하루 합계를 과소평가하지 않게 한다.
-			const pendingToday = pendingCharges.filter((p) => p.day === day).reduce((sum, p) => sum + p.cost, 0);
-			const spent = booked + live + pendingToday;
-			return spent >= cap
-				? `오늘 비용이 하루 상한에 닿았습니다(${usd(spent)} / ${usd(cap)}${live > 0 ? `, 진행 중인 턴 ${usd(live)} 포함` : ""}).`
-				: undefined;
+			return dailyCostRefusal(
+				ctx,
+				pendingCharges.filter((p) => p.day === day).reduce((sum, p) => sum + p.cost, 0),
+			);
 		},
 		saveReport: (stamp, report) => {
 			try {

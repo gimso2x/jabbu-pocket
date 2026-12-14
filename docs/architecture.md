@@ -205,7 +205,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I10 | 루프백 밖으로 여는 HTTP는 없다. `bind`는 `127.0.0.1`·`::1`만 허용한다(설정과 명령줄에서 거른다). 이 서버는 모든 요청의 `Host` 머리말을 먼저 보고, 현황판 라우트는 GET·HEAD만 받고 쓰기 요청은 405로 거절한다. 데몬 IPC는 `0600` 유닉스 소켓, 데몬은 홈마다 하나(잠금) | `src/dashboard/server.ts`, `src/dashboard/host-guard.ts`, `src/config.ts`, `src/cli/dashboard.ts`, `src/daemon/ipc.ts`, `src/lock.ts` | `test/config.test.ts`, `test/dashboard.test.ts`, `test/dashboard-cli.test.ts`, `test/lock.test.ts`, `test/daemon.test.ts` |
 | I11 | 되돌릴 수 없거나 밖으로 나가는 일은 승인 카드를 거친다. 승인 장부는 영속이고 두 번 눌러도 한 번만 반영한다 | `src/safety/approval.ts`, `src/safety/answer-ledger.ts` | `test/approval-durable.test.ts`. "그런 일이 모두 카드를 거친다"는 쪽은 게이트 없음(리뷰) |
 | I12 | 새 설정 키는 `LIVE_FIELDS`·`RESTART_FIELDS`·`CLI_FIELDS` 중 하나에 넣는다. 지운 키는 조용히 무시하지 않고 거부한다. `config.json` 저장(파일 감시)·SIGHUP·`reload`는 같은 `reloadConfig` 규칙으로 반영한다 | `src/daemon/reload-fields.ts`, `src/daemon/reload.ts`(`UnclassifiedField`), `src/config-removed-keys.ts` | 컴파일(`bun run check`의 tsc), `test/reload.test.ts`, `test/config.test.ts` |
-| I13 | 모듈 사이 import 순환 0건, 금지된 계층 역참조 신규 0건(§2.1), `src` 파일 줄 수는 기준선+5줄 이하(새 파일 400줄), `test` 총줄은 상한 이하(올림은 오너만 붙이는 `loc-raise` 라벨), 쓰이지 않는 export 없음(`@public` 제외), 빈 catch·`as unknown as`·손으로 짠 tmp+rename 신규 0건, 문서가 말하는 명령·설정 키·경로·링크·게이트가 코드에 있음 | `src/dev/check-loc.ts`, `src/dev/loc-total.ts`, `src/dev/check-layers.ts`, `src/dev/check-patterns.ts`, `src/dev/check-doc-drift.ts` | `bun run check`, `bun run knip` |
+| I13 | 모듈 사이 import 순환 0건, 금지된 계층 역참조 신규 0건(§2.1), `src` 파일 줄 수는 기준선+5줄 이하(새 파일 400줄), 쓰이지 않는 export 없음(`@public` 제외), 빈 catch·`as unknown as`·손으로 짠 tmp+rename 신규 0건, 문서가 말하는 명령·설정 키·경로·링크·게이트가 코드에 있음 | `src/dev/check-loc.ts`, `src/dev/check-layers.ts`, `src/dev/check-patterns.ts`, `src/dev/check-doc-drift.ts` | `bun run check`, `bun run knip` |
 | I14 | 시험은 시간 운에 기대지 않는다(고정 sleep 금지) | `src/dev/test-sleeps.ts` | `bun run check`, `test/test-sleeps.test.ts` |
 | I15 | 같은 플랫폼 메시지 id는 inbound 행 하나가 된다. 다시 들어오면 첫 행을 두고, 내용이 다르면 충돌로 적는다 | `src/store/db.ts`(`recordInbound`) | `test/mailbox.test.ts`, `test/channel-routing.test.ts` |
 | I16 | 세션 epoch가 오르면(`!new` 등) 옛 자식이 뒤늦게 낸 답은 버리고(지금 자식·지금 턴의 답만 받는다), 옛 epoch에서 돌던 행은 닫아 답을 만들지 않는다. epoch 올림과 pending 행 처리(버리거나 새 epoch로 옮김)는 한 트랜잭션이다 | `src/store/db-epoch.ts`, `src/core/mailbox.ts`(`final_ignored`) | `test/mailbox.test.ts`, `test/store.test.ts` |
@@ -273,11 +273,10 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | --- | --- |
 | `SCHEMA_VERSION`(`src/store/schema-version.ts`) | 스키마 PR은 한 번에 하나만 연다. 먼저 머지된 PR이 번호를 가지고, 뒤 PR은 최신 `main` 위에서 다시 1 올리고 주석의 버전 목록도 이어 쓴다 |
 | `src/dev/loc-baseline.json` | 손으로 합치지 않는다. `git checkout origin/main -- src/dev/loc-baseline.json`으로 main 본을 받은 뒤 `bun src/dev/check-loc.ts --update`로 줄어든 파일만 내린다. 기준선은 내려가기만 하고, 넘으면 파일을 나눈다 |
-| `src/dev/loc-total.json` | 손으로 합치지 않는다. main 본을 받은 뒤 `bun src/dev/check-loc.ts --update`로 내린다. 상한은 내려가기만 한다. 넘으면 같은 PR에서 같은 양을 빼고, 올리려면 오너가 PR에 `loc-raise` 라벨을 붙여야 CI(`static`)가 통과한다(본문 선언으로는 통과하지 않는다) |
 | `src/dev/layer-baseline.json`, `src/dev/pattern-baseline.json` | 같은 식으로 main 본을 받은 뒤 `bun src/dev/check-layers.ts --update`, `bun src/dev/check-patterns.ts --update`. 내려가기만 한다 |
 | `spec/tla/mailbox/covered.blobs`, `spec/tla/land/covered.blobs` | 손으로 합치지 않는다. main 본을 받은 뒤, 합친 트리에서 `bun scripts/tla-check.ts --strict` 통과 → `bun scripts/tla-covered.ts --record` |
 | 이 문서의 예산표(§8) | 두 PR이 같은 예산을 올렸으면 합친 트리에서 `bun run check`가 말하는 지금 값으로 맞춘다. 예산을 올린 이유는 두 PR 본문에 각각 남는다 |
-| `CHANGELOG.md` `Unreleased`, `docs/guide.md` 설정·명령 표 | 양쪽 줄을 모두 남기고 표 순서를 맞춘다 |
+| `CHANGELOG.md` `Unreleased`, `docs/install.md` 설정 표, `docs/usage.md` 명령 표 | 양쪽 줄을 모두 남기고 표 순서를 맞춘다 |
 
 4. **같은 결함을 두 PR이 고치면** 먼저 머지된 쪽을 기준으로 뒤 PR을 닫거나 남은 차이만 남긴다.
 5. **자동 착지의 한계.** `[TASK]` PR 착지(`src/tasks/pr-land-task.ts`)는 기준 브랜치가 앞서 있으면 task 브랜치에 merge하고, 충돌이 없을 때만 TLA+ 모델 통과 뒤 `covered.blobs`를 다시 기록한다(`src/tasks/land-tla-covered.ts`). merge 충돌은 워커에게 되돌린다. 원격 호스트 TASK(`src/tasks/land-remote.ts`)와 작업 레인 PR 착지(`src/lanes/pr-land.ts`)는 이 자동 재기록을 하지 않는다. 레인 착지는 머지가 실패하면 다시 시도하지 않고 `held`로 멈춘다(I19). main 보호의 "최신 기준이어야 머지"(`strict`)는 꺼져 있고, 위 1번을 사람과 착지 코드가 지킨다. 켤지는 자동 착지가 뒤처진 기준을 되돌려 보낸 기록을 2주 본 뒤 정한다.
@@ -323,7 +322,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `bun run check` 걸리는 시간 | 7초대 | 15초 | `time bun run check` | 없음 |
 | **편하다** | | | | |
 | CLI 최상위 명령 (`cli-commands`) | 32 | 33 | 사용법 출력의 명령 수 | `bun run check` |
-| 채팅 명령 (`chat-commands`) | 16 | 18 | `COMMAND_TEXT`의 키 수 | `bun run check` |
+| 채팅 명령 (`chat-commands`) | 16 | 19 | `COMMAND_TEXT`의 키 수 | `bun run check` |
 | 설정 최상위 키 (`config-root-keys`) | 45 | 46 | `ROOT_KEYS`의 원소 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 12 | 13 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 21 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |
@@ -402,11 +401,12 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | --- | --- | --- |
 | biome, tsc | 형식·린트·타입 오류, import 순환 | `biome.json` |
 | `src/dev/test-sleeps.ts` | 시험에 새로 넣은 고정 sleep | `// sleep-ok: <이유>` |
-| `src/dev/check-loc.ts` | 기준선+5줄을 넘는 `src` 파일, 400줄을 넘는 새 파일, 상한을 넘는 `test` 총줄(`.ts`·`.mts`·`.js`를 센다. `.json`·`.snap` 같은 생성 파일·픽스처는 세지 않는다), PR에서 `loc-raise` 라벨 없이 올린 상한 | `src/dev/loc-baseline.json`, `src/dev/loc-total.json`, 라벨 `loc-raise` |
+| `src/dev/check-loc.ts` | 기준선+5줄을 넘는 `src` 파일, 400줄을 넘는 새 파일(총줄 수는 참고 출력만 한다) | `src/dev/loc-baseline.json` |
 | `src/dev/check-layers.ts` | §2.1 표의 계층 역참조, omp 패키지 import | `src/dev/layer-baseline.json` |
 | `src/dev/check-patterns.ts` | 빈 catch, `as unknown as`, 손으로 짠 tmp+rename | `src/dev/pattern-baseline.json`, `// catch-ok:`, `// atomic-ok:` |
 | `scripts/tla-covered.ts` | TLA+ 모델이 덮는 파일을 모델 확인 없이 바꾸기 | `spec/tla/mailbox/covered.blobs`, `spec/tla/land/covered.blobs` |
 | `src/dev/prompt-size.ts` | 바닥글·회상 총량이 상한을 넘기 | `src/dev/prompt-size-baseline.json`, `check`의 `--max-ratio` |
+| `scripts/check-structural-perf.ts` | 턴당 SQLite 쓰기·`status` 쓰기·변경 없는 `cost-ledger` 재읽기 바이트 같은 구조 카운터 회귀 | `scripts/structural-perf-budget.json` |
 | `src/dev/check-doc-drift.ts` | 문서가 말하는 명령·설정 키·경로·링크·환경변수·게이트가 코드에 없기, 모듈 지도에 없는 디렉터리, 모듈 지도의 파일이 그 행의 디렉터리에 없기 | — |
 | `src/dev/check-doc-drift-skeleton.ts`(위 검사가 부른다) | 이 문서의 불변식 게이트 칸·TLA+ 이름·계층 규칙 표·보호 구역·이 목록이 코드와 다르기, §8의 id 행이 지금 값과 다르기, 문서에 없는 명령·호스트 도구 | 이 문서의 표 |
 

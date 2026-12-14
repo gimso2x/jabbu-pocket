@@ -65,3 +65,10 @@ export const TASK_SPEC_SCHEMA = {
 	},
 	additionalProperties: false,
 } as const;
+
+/** `enqueueOnFull` of `jabbu_dispatch`: park a pool-saturated `taskSpec` registration in the backlog queue. */
+export const ENQUEUE_ON_FULL_SCHEMA = {
+	type: "boolean",
+	description:
+		"taskSpec 신규 등록이 모든 후보 호스트의 포화(refused)로 거부됐을 때 바로 실패로 끝내지 않고 작업 백로그 큐에 적재한다. 빈 슬롯이 나면(60초 쿨다운) 디스패처가 자동 착수하고, L3 이상·고위험 지시문은 승인 대기로 격리된다. 포화가 아닌 다른 거부 사유에는 영향을 주지 않는다",
+} as const;

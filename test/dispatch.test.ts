@@ -23,6 +23,7 @@ import {
 } from "../src/dispatch/omp";
 import { buildDispatchTool, type DispatchToolDeps, LONG_WORK_ROUTE } from "../src/dispatch/tool";
 import { buildWorkStartTool } from "../src/lanes/tools";
+import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import type { ApprovalResult } from "../src/safety/approval";
 import { HANDOFF_SCAN_BYTES } from "../src/safety/handoff-risk";
@@ -31,6 +32,9 @@ import { openStore } from "../src/store/db";
 import { localTask } from "./helpers/local-task";
 import { aliveNotZombie as alive } from "./helpers/process-wait";
 import { within } from "./helpers/within";
+
+/** What every non-isolated `omp -p` now starts with: the binary, then the hosted overlay ahead of the owner's. */
+const HOSTED_PRINT = ["/bin/omp", "-p", "--no-session", "--config", hostedOmpOverlayPath()];
 
 function runner(routes: Array<{ match: (cmd: string[]) => boolean; respond: (cmd: string[]) => RunProcessResult }>) {
 	return async (cmd: string[]): Promise<RunProcessResult> => {
@@ -267,7 +271,7 @@ describe("runOmpPrint (simple mode)", () => {
 					return { code: 0, stdout: "ok", timedOut: false };
 				},
 			});
-			expect(seen).toEqual(["/bin/omp", "-p", "--no-session", "--append-system-prompt", "FLOORS", "--", task]);
+			expect(seen).toEqual([...HOSTED_PRINT, "--append-system-prompt", "FLOORS", "--", task]);
 		}
 	});
 
@@ -305,9 +309,7 @@ describe("runOmpPrint (simple mode)", () => {
 		});
 		await runOmpPrint({ task: "t", cwd: "/ws", systemPromptAppendix: "F", ompBin: "/bin/omp", run });
 		expect(seen[0]?.cmd).toEqual([
-			"/bin/omp",
-			"-p",
-			"--no-session",
+			...HOSTED_PRINT,
 			"--append-system-prompt",
 			"F",
 			"--model",
@@ -318,7 +320,7 @@ describe("runOmpPrint (simple mode)", () => {
 			"t",
 		]);
 		expect(seen[0]?.signal).toBe(abort.signal);
-		expect(seen[1]?.cmd).toEqual(["/bin/omp", "-p", "--no-session", "--append-system-prompt", "F", "--", "t"]);
+		expect(seen[1]?.cmd).toEqual([...HOSTED_PRINT, "--append-system-prompt", "F", "--", "t"]);
 		expect(seen[1]?.signal).toBeUndefined();
 	});
 
@@ -349,7 +351,22 @@ describe("runOmpPrint (simple mode)", () => {
 			"-t",
 		]);
 		expect(seen[0]?.at(-1)).toBe("-t");
-		expect(seen[1]).toEqual(["/bin/omp", "-p", "--no-session", "--append-system-prompt", "F", "--", "-t"]);
+		expect(seen[1]).toEqual([...HOSTED_PRINT, "--append-system-prompt", "F", "--", "-t"]);
+	});
+
+	test("hosted overlay AC-2: the hosted overlay comes ahead of the owner's overlay, and an isolated run gets neither", async () => {
+		const seen: string[][] = [];
+		const run = async (cmd: string[]) => {
+			seen.push(cmd);
+			return { code: 0, stdout: "ok", timedOut: false };
+		};
+		const base = { task: "t", cwd: "/ws", systemPromptAppendix: "F", ompBin: "/bin/omp", run };
+		expect(existsSync(hostedOmpOverlayPath())).toBe(true);
+		await runOmpPrint({ ...base, overlayConfig: "/o/user.omp.yml" });
+		expect(seen[0]?.slice(3, 7)).toEqual(["--config", hostedOmpOverlayPath(), "--config", "/o/user.omp.yml"]);
+		await runOmpPrint({ ...base, isolation: { configPath: "/r/L-1.omp.yml" }, overlayConfig: "/o/user.omp.yml" });
+		expect(seen[1]).not.toContain(hostedOmpOverlayPath());
+		expect(seen[1]?.slice(2, 6)).toEqual(["--no-session", "--config", "/r/L-1.omp.yml", "--no-extensions"]);
 	});
 });
 
@@ -1541,7 +1558,7 @@ describe("worker omp arguments (agentArgs)", () => {
 		}
 		const r = recorder();
 		await runOmpPrint({ task: "t", cwd: "/ws", systemPromptAppendix: "F", ompBin: "/bin/omp", run: r.run });
-		expect(r.seen).toEqual([["/bin/omp", "-p", "--no-session", "--append-system-prompt", "F", "--", "t"]]);
+		expect(r.seen).toEqual([[...HOSTED_PRINT, "--append-system-prompt", "F", "--", "t"]]);
 	});
 
 	test("local agentArgs end the agent start argv after `--`; nothing else changes", async () => {
@@ -1648,7 +1665,8 @@ describe("qa50b lane H: local worker follow-up and pipe-holding children", () =>
 		} finally {
 			// The setsid grandchild is in its own session: the runner cannot kill it, so the test does (its own pid).
 			if (existsSync(join(dir, "pid"))) grandchild = Number(readFileSync(join(dir, "pid"), "utf8").trim());
-			if (grandchild !== undefined && alive(grandchild)) process.kill(grandchild, "SIGKILL");
+			// An empty file (created by `>` before `echo` wrote) reads as 0: kill(0) would signal the runner's own group.
+			if (grandchild !== undefined && grandchild > 0 && alive(grandchild)) process.kill(grandchild, "SIGKILL");
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});

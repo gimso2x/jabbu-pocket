@@ -45,8 +45,8 @@ export class DiscordSocketTransport implements DiscordTransport {
 	readonly #options: DiscordSocketTransportOptions;
 	readonly #createdAt = Date.now();
 	#gateway: DiscordGateway | undefined;
-
 	readonly patchChannel = (args: PatchChannelArgs): Promise<void> => this.#rest.patchChannel(args);
+	readonly pinMessage = (args: MessageTarget): Promise<void> => this.#rest.pinMessage(args);
 	readonly addThreadMember = (threadId: string, userId: string): Promise<void> =>
 		this.#rest.addThreadMember(threadId, userId);
 	readonly createForumPost = (args: CreateForumPostArgs) => this.#rest.createForumPost(args);

@@ -891,7 +891,7 @@ describe("quota-gate", () => {
 			}
 		});
 
-		test("DaemonQuotaGate treats a corrupt quota snapshot as an empty gate", () => {
+		test("DaemonQuotaGate fails closed on a corrupt quota snapshot until lifted or refreshed", async () => {
 			const now = BASE_NOW;
 			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
 			try {
@@ -904,7 +904,10 @@ describe("quota-gate", () => {
 						[],
 						{ store },
 					),
+					usageRunner(() => usagePayload(report("anthropic", "Claude 5h", 0.2, now + 3_600_000))),
 				);
+				expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toContain("상태 파일 손상");
+				await daemonQuota.pollNow();
 				expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toBeUndefined();
 			} finally {
 				store.close();

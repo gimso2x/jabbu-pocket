@@ -3,6 +3,15 @@ import { DiscordCallError } from "../channel/discord-errors";
 /** Largest Discord response body accepted: success/error bodies are small (a 100-message list is the largest). */
 export const DISCORD_BODY_MAX_BYTES = 2 * 1024 * 1024;
 
+/** `JSON.parse(text)`, or `undefined` when the body is not JSON (an empty 204 body, an HTML error page). */
+export function parseJsonOrUndefined(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * Reads a response body with a byte cap (`Content-Length` pre-check, then a streaming read). A body that fails to
  * read or runs past the cap is an `ambiguous` call error carrying the original failure as `cause` — never an empty

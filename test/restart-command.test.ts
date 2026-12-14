@@ -281,7 +281,7 @@ describe("RestartLauncher (AC-3, fake spawnRunner)", () => {
 		const answer = await launcher().request(DM_ORIGIN, dmRef(1));
 		expect(answer).toStartWith("⚠️ 재시작을 시작하지 못했습니다: systemd-run rc=1");
 		expect(answer).toContain("systemd user 세션이 없습니다");
-		expect(answer).toContain("docs/guide.md#systemd-없는-호스트");
+		expect(answer).toContain("docs/install.md#systemd-없는-호스트");
 	});
 
 	test("a failed list-units with no systemd user session names the missing session", async () => {

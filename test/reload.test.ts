@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import * as real from "node:fs";
 import {
 	chmodSync,
@@ -562,6 +563,7 @@ describe("reload", () => {
 		test("without the text loadConfig read the reason is config_unreadable and nothing is recorded", async () => {
 			const lines = await boot(undefined);
 			expect(existsSync(lastGood())).toBe(false);
+			expect(Object.keys(daemon?.status() ?? {})).not.toContain("configDigest");
 			expect(lines.some((l) => l.includes("event=last_good_config_skipped reason=config_unreadable"))).toBe(true);
 		});
 	});
@@ -695,6 +697,46 @@ describe("reload", () => {
 		expect(warned).toHaveLength(1);
 		expect(warned[0]).toContain("field=peerHopLimitt");
 		expect(warned[0]).toContain("reason=unknown_key");
+	});
+
+	const configDigestOfText = (text: string) => createHash("sha256").update(text).digest("hex");
+	const configFieldsOf = (d: Daemon) => {
+		const report = d.status();
+		return { digest: report.configDigest, error: report.configError, restart: report.restartRequired };
+	};
+	const throwOnStoreWrite = () => {
+		throw new Error("xoxb-TEST-0 boom");
+	};
+
+	test("status reports the applied config body, the last reload's error and the held-back restart keys", async () => {
+		const boot = readFileSync(join(home.dir, "config.json"), "utf8");
+		daemon = await startReloadDaemon("boot-config-digest", { bootConfigText: boot });
+		expect(configFieldsOf(daemon)).toEqual({ digest: configDigestOfText(boot), error: undefined, restart: undefined });
+		expect(JSON.stringify(daemon.status())).not.toMatch(/"configError"|"restartRequired"/);
+		patchConfig({ model: "p/restart-bound" });
+		const held = readFileSync(join(home.dir, "config.json"), "utf8");
+		expect(daemon.reloadConfig("ipc")).toMatchObject({ ok: true, restartRequired: ["model"] });
+		expect(configFieldsOf(daemon)).toEqual({ digest: configDigestOfText(held), error: undefined, restart: ["model"] });
+		writeFileSync(join(home.dir, "config.json"), "{ not json", { mode: 0o600 });
+		expect(daemon.reloadConfig("ipc")).toMatchObject({ ok: false });
+		expect(configFieldsOf(daemon)).toMatchObject({ digest: configDigestOfText(held), restart: ["model"] });
+		expect(configFieldsOf(daemon).error).toMatch(/^[\s\S]{0,200}$/); // 채워졌고 200자 이하
+		writeFileSync(join(home.dir, "config.json"), boot, { mode: 0o600 });
+		expect(daemon.reloadConfig("ipc")).toMatchObject({ restartRequired: [] });
+		expect(configFieldsOf(daemon)).toEqual({ digest: configDigestOfText(boot), error: undefined, restart: undefined });
+		patchConfig({ recallEnabled: true });
+		const store = daemon.store;
+		const setLogChannel = store.setLogChannel.bind(store);
+		store.setLogChannel = throwOnStoreWrite;
+		try {
+			expect(daemon.reloadConfig("ipc")).toMatchObject({ ok: false, partial: true });
+		} finally {
+			store.setLogChannel = setLogChannel;
+		}
+		const { configDigest, configError } = daemon.status();
+		expect(configDigest).toBe(configDigestOfText(boot));
+		expect(configError).toContain("부분 적용: [REDACTED]");
+		expect(configError).not.toContain("xoxb-TEST-0");
 	});
 });
 

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { openBotStore } from "../src/core/origin";
 import type { Daemon } from "../src/daemon/daemon";
+import { startIpcServer } from "../src/daemon/ipc";
 import { renderContextLine, renderStatusText, renderTodoLine, TODO_CURRENT_CHARS } from "../src/daemon/status-render";
 import type { CreateMessageArgs, EditMessageArgs, MessageTarget, ReactionArgs } from "../src/discord/transport";
 import { createLogger } from "../src/log";
@@ -13,7 +14,9 @@ import { REDACTED, redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
+import { runMain } from "./helpers/daemon-process";
 import { ROOMY_STATFS, testDaemon } from "./helpers/disk";
+import { emptyStatus } from "./helpers/status-report";
 import { turnPrompt } from "./helpers/turn-prompt";
 
 describe("status-finish", () => {
@@ -328,6 +331,30 @@ describe("status-finish", () => {
 			expect(transport.stuckStatuses()).toEqual([]);
 			expect(transport.eyesLeft()).toEqual([]);
 		});
+	});
+
+	const CONFIG_DIGEST = "0123456789abcdef".repeat(4);
+	const CONFIG_FIELDS = {
+		configDigest: CONFIG_DIGEST,
+		configError: "store closed",
+		restartRequired: ["model", "herdr"],
+	};
+	test("the config line renders the digest prefix with its error and keys, and --json carries the three fields", async () => {
+		const text = renderStatusText(emptyStatus(CONFIG_FIELDS));
+		expect(text).toContain("설정 적용 0123456789ab · 리로드 오류 store closed · 재시작 필요 model,herdr");
+		expect(text).not.toContain(CONFIG_DIGEST);
+		expect(renderStatusText(emptyStatus())).not.toContain("설정 적용");
+		const status = emptyStatus(CONFIG_FIELDS);
+		const server = startIpcServer(join(home.dir, "jabbu.sock"), async () => ({ ok: true, status }));
+		try {
+			const run = await runMain(home.dir, ["status", "--json"]);
+			const json = JSON.parse(run.stdout);
+			expect({ code: run.code, digest: json.configDigest }).toEqual({ code: 0, digest: CONFIG_DIGEST });
+			expect(json.configError).toBe("store closed");
+			expect(json.restartRequired).toEqual(["model", "herdr"]);
+		} finally {
+			server.stop();
+		}
 	});
 
 	describe("jabbu-pocket status: uncertain inbound", () => {

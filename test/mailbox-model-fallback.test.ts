@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { PresetConfig } from "../src/config-presets";
 import { isRefusalFallbackReason, parseFallbackSelector } from "../src/core/mailbox-fallback";
 import { sameModelBase } from "../src/core/mailbox-model-hold";
 import { recordPresetFailure } from "../src/core/mailbox-session-guard";
 import { applyOriginSettings } from "../src/core/mailbox-settings";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { laneOriginKey, monitorOrigin, taskOriginKey } from "../src/core/origin-prefixes";
+import { presetCursorKey } from "../src/core/presets";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger, type Logger } from "../src/log";
 import { OmpDriverError, type OmpOpenResult, type OmpState } from "../src/omp/driver";
@@ -477,6 +479,7 @@ describe("mailbox-model-hold", () => {
 	const tempDir = useTempDirs();
 
 	const ORIGIN = "discord/dm/200000000000000001";
+	const PRESET_CHANNEL = "discord/ch/300000000000000001";
 	const OPUS = "anthropic/claude-opus-5-5";
 	const GLM = "glm/glm-5.4";
 	const HYEON = "hyeon/deepseek-v4.1-flash";
@@ -668,6 +671,7 @@ describe("mailbox-model-hold", () => {
 		let log: Logger;
 		let driverOptions: FakeOmpDriverOptions;
 		let defaultModel: string | undefined;
+		let presets: Record<string, PresetConfig> | undefined;
 		let restoreListed: readonly string[] | undefined;
 		let sessionBackupsRoot: string | undefined;
 		let routers: OriginRouter[];
@@ -685,6 +689,7 @@ describe("mailbox-model-hold", () => {
 				sessionsRoot: join(dir, "sessions"),
 				statusProvider: async () => "ok",
 				...(defaultModel === undefined ? {} : { defaultModel }),
+				...(presets === undefined ? {} : { presets: () => presets }),
 				...(sessionBackupsRoot === undefined ? {} : { sessionBackupsRoot }),
 				onTurnWarning: (info) => {
 					warnings.push(info);
@@ -825,6 +830,7 @@ describe("mailbox-model-hold", () => {
 			log = createLogger({ sink: (line) => lines.push(line), clock, redact });
 			driverOptions = {};
 			defaultModel = undefined;
+			presets = undefined;
 			restoreListed = undefined;
 			sessionBackupsRoot = undefined;
 			routers = [];
@@ -1072,6 +1078,39 @@ describe("mailbox-model-hold", () => {
 			expect(promptCalls(driver)).toHaveLength(2);
 			expect(warnings).toHaveLength(1);
 			await settle(router, driver);
+		});
+
+		/** A thread whose channel chose the `neon` preset (GLM) over the config default OPUS. */
+		function channelPresetThread(): string {
+			defaultModel = OPUS;
+			presets = { neon: { model: GLM } };
+			store.setCursor(presetCursorKey(PRESET_CHANNEL), "neon");
+			return `${PRESET_CHANNEL}/t/300000000000000002`;
+		}
+
+		test("8b. a thread running its channel preset's model is not told about the config default", async () => {
+			const thread = channelPresetThread();
+			driverOptions = { restoredModel: GLM };
+			const { router, driver } = await firstTurn(msg("turn 1", { originKey: thread }));
+			expect(promptCalls(driver)).toEqual([promptCall("turn 1", thread)]);
+			expect(warnings).toEqual([]);
+			expect(lines.some((line) => line.includes("event=model_mismatch"))).toBe(false);
+			await settle(router, driver, thread);
+		});
+
+		test("8c. a thread running the config default under a channel preset warns once with the preset's model expected", async () => {
+			const thread = channelPresetThread();
+			driverOptions = { restoredModel: OPUS };
+			const first = msg("turn 1", { originKey: thread });
+			const { router, driver } = await firstTurn(first);
+			expect(promptCalls(driver)).toEqual([promptCall("turn 1", thread)]);
+			expect(store.getInbound(first.platformMessageId)?.state).not.toBe("pending");
+			expect(warnings).toHaveLength(1);
+			expect(holdWarnings()).toEqual([]);
+			const mismatch = lines.filter((line) => line.includes("event=model_mismatch"));
+			expect(mismatch).toHaveLength(1);
+			expect(mismatch[0]).toContain(`expected=${GLM} active=${OPUS}`);
+			await settle(router, driver, thread);
 		});
 
 		for (const [label, originKey] of [

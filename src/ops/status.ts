@@ -57,6 +57,12 @@ export interface StatusReport {
 	/** Live log file (`<home>/logs/jabbu.log`): path, size and writability; absent before the first daemon start. */
 	log?: LogHealth;
 	slo?: ReturnType<typeof readSlo> | undefined; // 7-day availability, restarts, failed turns by cause
+	/** SHA-256 (64 lowercase hex) of the config.json body the daemon applied; absent when it booted without reading one. */
+	configDigest?: string;
+	/** The last reload's failure, masked and clipped to 200 characters; absent after a clean reload. */
+	configError?: string;
+	/** Restart-bound keys the running config holds back until a restart; absent when none. */
+	restartRequired?: string[];
 	detachedAdapters?: DetachedAdapter[]; // chat adapters dropped since boot; absent when none lost
 }
 

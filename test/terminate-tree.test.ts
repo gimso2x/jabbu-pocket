@@ -652,7 +652,11 @@ describe("r30-f6-tree-kills", () => {
 });
 
 describe("spawn-process-group", () => {
-	/** A bounded hop-by-hop wait (one macrotask per hop, no fixed delay) until `ready` holds. */
+	/** The pid the trap wrote, `0` while the file is still empty or half written (never a pid to signal). */
+	const sleeperPid = (file: string): number => {
+		const pid = Number(readFileSync(file, "utf8").trim());
+		return Number.isInteger(pid) && pid > 0 ? pid : 0;
+	};
 	test("spawnProcessGroup signal() kills a descendant spawned between the SIGTERM and SIGKILL waves", async () => {
 		const root = mkdtempSync(join(tmpdir(), "jabbu-spawn-group-"));
 		const readyFile = join(root, "ready");
@@ -683,14 +687,15 @@ describe("spawn-process-group", () => {
 			});
 			await until(() => existsSync(readyFile), "the leader is ready");
 			child.signal("SIGTERM");
-			await until(() => existsSync(pidFile), "the setsid sleeper pid");
-			sleeper = Number(readFileSync(pidFile, "utf8").trim());
-			expect(Number.isInteger(sleeper) && sleeper > 0).toBe(true);
+			// The shell creates the file (`>`) before `echo` writes the pid: an empty read is `Number("") === 0`, and
+			// `process.kill(0, …)` in the cleanup below would signal this test runner's own process group.
+			await until(() => existsSync(pidFile) && sleeperPid(pidFile) > 0, "the setsid sleeper pid");
+			sleeper = sleeperPid(pidFile);
 			child.signal("SIGKILL");
 			await child.exited.catch(() => null);
 			await until(() => !alive(sleeper as number), "the between-waves sleeper dies with the child");
 		} finally {
-			if (sleeper !== undefined && alive(sleeper)) process.kill(sleeper, "SIGKILL");
+			if (sleeper !== undefined && sleeper > 0 && alive(sleeper)) process.kill(sleeper, "SIGKILL");
 			rmSync(root, { recursive: true, force: true });
 		}
 	}, 30_000);

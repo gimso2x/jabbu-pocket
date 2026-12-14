@@ -30,7 +30,7 @@ const PUBLIC_THREAD = 11;
 export type FakeDiscordCall =
 	| ({ method: "createMessage"; id: string } & CreateMessageArgs)
 	| ({ method: "editMessage" } & EditMessageArgs)
-	| ({ method: "deleteMessage" } & MessageTarget)
+	| ({ method: "deleteMessage" | "pinMessage" } & MessageTarget)
 	| ({ method: "addReaction" | "removeReaction" } & ReactionArgs)
 	| ({ method: "startThread"; id: string } & StartThreadArgs)
 	| ({ method: "patchChannel" } & PatchChannelArgs)
@@ -126,6 +126,11 @@ export class FakeDiscordTransport implements DiscordTransport {
 	async deleteMessage(args: MessageTarget): Promise<void> {
 		this.calls.push({ method: "deleteMessage", ...args });
 		this.#maybeFail("deleteMessage");
+	}
+
+	async pinMessage(args: MessageTarget): Promise<void> {
+		this.calls.push({ method: "pinMessage", ...args });
+		this.#maybeFail("pinMessage");
 	}
 
 	async addReaction(args: ReactionArgs): Promise<void> {

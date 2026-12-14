@@ -176,11 +176,11 @@ describe("dashboard-inbox-conversations", () => {
 			const store = storeOf(JSON.stringify({ v: 1, seeded: true, seen: {} }));
 			const before = inboxEntries(snap([thread("own:work", "working")]));
 			for (const entry of before) markSeen(store, entry, NOW);
-			expect(unreadIds(before, store)).toEqual([]);
+			expect(unreadIds(before, store, NOW)).toEqual([]);
 			const next = thread("own:work", "working");
 			next.latest.inboundId = 2;
 			const after = inboxEntries(snap([next]));
-			expect(unreadIds(after, store)).toEqual(["own:work"]);
+			expect(unreadIds(after, store, NOW)).toEqual(["own:work"]);
 		});
 
 		test("without a readable turn list nothing changes: no conversation seeded, none pruned", () => {

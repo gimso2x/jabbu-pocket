@@ -9,7 +9,10 @@ Environment=PATH=@PATH@
 ExecStart=@BUN@ --no-env-file @REPO_DIR@/src/main.ts daemon
 Restart=on-failure
 RestartSec=5
+# 78: Discord refused the start for good (token, intents) — restarting meets the same refusal (EXIT_START_REFUSED).
+RestartPreventExitStatus=78
 KillMode=mixed
+OOMPolicy=continue
 KillSignal=SIGTERM
 TimeoutStopSec=90
 LimitCORE=0

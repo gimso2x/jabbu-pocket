@@ -4,7 +4,7 @@
 import type { Runner, RunOptions } from "./run-types";
 
 /** Guide section for running jabbu without systemd. */
-export const NO_SYSTEMD_GUIDE = "docs/guide.md#systemd-없는-호스트";
+export const NO_SYSTEMD_GUIDE = "docs/install.md#systemd-없는-호스트";
 
 /** Whether `systemctl --user` reaches a user manager on this host (a spawn failure counts as no). */
 export async function hasUserSession(run: Runner, options: RunOptions): Promise<boolean> {
