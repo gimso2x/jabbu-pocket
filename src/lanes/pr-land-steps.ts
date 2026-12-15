@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../config-validate";
-import type { LanePrLand, PrLandOutcome, PrStep } from "../lane-meta-deps";
+import type { LanePrLand, PrAllowMerge, PrLandOutcome, PrStep } from "../lane-meta-deps";
 import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";
 import { checkoutOf, type LanderDeps, statusOf, type worktreeDrift } from "./land";
 import { mergeClaimPatched } from "./merge-claim";
@@ -27,13 +27,36 @@ export interface PrLandInput {
 	/** `<recordsRepo>/release/denylist.txt`; absent = no leak check is possible. */
 	denylistFile: string | undefined;
 	frozen: boolean;
+	/** `auto`/`owner`/`false`; absent falls back to `prLand.mergeApproved` and `config.autoMerge`. */
+	allowMerge?: PrAllowMerge;
 	prLand?: LanePrLand | undefined;
 }
 
-/**
- * Test-only crash points: a step's own name is right after it was saved; the others are after a side effect and before
- * its record (`leak-passed`, `push-done`, `create-done`, `merge-done`, `ff-done`).
- */
+/** What a lane sent back for a new commit keeps: the PR and the failure it was sent back for, no step. */
+export function reworkedPrLand(prLand: LanePrLand): LanePrLand {
+	const kept: LanePrLand = { branch: prLand.branch };
+	for (const key of ["number", "url", "slug", "pushedSha", "failedSig", "failedSha", "rerunSha", "bounces"] as const) {
+		const value = prLand[key];
+		if (value !== undefined) Object.assign(kept, { [key]: value });
+	}
+	return kept;
+}
+
+/** Whether the core merges a green PR, from the run's input or the repository's `lanes.land` entry. */
+export function allowMergeOf(input: Pick<PrLandInput, "allowMerge" | "prLand" | "config">): PrAllowMerge {
+	return (
+		input.allowMerge ?? (input.prLand?.mergeApproved ? "owner" : input.config.autoMerge === false ? false : "auto")
+	);
+}
+
+/** The owner-facing line after a PR is opened: whether the core will merge it or the owner must confirm. */
+export function prOpenedText(url: string | undefined, autoMerge: boolean): string {
+	return autoMerge === false
+		? `🔄 PR을 열었습니다 — 자동 머지 꺼짐(확인 후 머지 대기): ${url ?? ""}`
+		: `🔄 PR을 열었습니다 — CI가 초록이면 코어가 squash 머지합니다: ${url ?? ""}`;
+}
+
+/** Test-only crash points: a step's own name right after it was saved, else after a side effect and before its record (`leak-passed`, `push-done`, `create-done`, `merge-done`, `ff-done`). */
 export type PrLandCrashPoint = PrStep | "leak-passed" | "push-done" | "create-done" | "merge-done" | "ff-done";
 
 export interface PrLandDeps {
@@ -140,9 +163,8 @@ async function rerunFailedJobs(run: PrRun, ci: CiRead): Promise<boolean> {
 }
 
 /**
- * A red CI the lane would be sent back for. The failed jobs are first re-run once per commit: a flaky job (a hook
- * timeout on one runner) then goes green without asking the lane for a change it cannot make. Red again after
- * the grace, or a re-run GitHub refused: the lane is sent back.
+ * A red CI the lane is sent back for: failed jobs are re-run once per commit so a flaky job goes green without a bounce;
+ * red again after the grace, or a re-run GitHub refused, sends the lane back.
  */
 export async function rerunOrRework(
 	run: PrRun,
@@ -344,12 +366,8 @@ export async function syncLocalBase(run: PrRun): Promise<string | undefined> {
 	return moved.code === 0 ? undefined : note(failureOf(moved));
 }
 
-/**
- * Whether the judged commit reached the base branch through the merged PR: as it is, or by an equal patch. A squash
- * merge does not make it an ancestor, so an ancestor check alone is the wrong test — the `git cherry` test is the
- * same one `claimInBase` uses (only the claim's own line counts, or a merge claim's own equal patch: a merge commit
- * has no cherry line). Throws when git fails, so the poll retries instead of holding on a read error.
- */
+/** Whether the judged commit reached the base branch through the merged PR (as it is or by an equal patch); a git
+ * failure throws so the poll retries. */
 async function claimMerged(run: PrRun): Promise<boolean> {
 	const { input, deps } = run;
 	const pushed = String(run.state.pushedSha);

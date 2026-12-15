@@ -7,11 +7,11 @@ import { repoMatchesCommonDir } from "../tasks/repo-match";
 import type { LaneCardView } from "./card";
 import type { LandResult } from "./land";
 import type { LaneManagerDeps } from "./manager-types";
-import { isPollStep, reworkedPrLand, runPrLanding } from "./pr-land";
+import { isPollStep, runPrLanding } from "./pr-land";
 import { prLandDeps } from "./pr-land-deps";
 import { runPrLandSerialized } from "./pr-land-queue";
 import { denylistOf } from "./pr-land-remote";
-import type { LaneLandMode, PrLandDeps } from "./pr-land-steps";
+import { allowMergeOf, type LaneLandMode, type PrLandDeps, prOpenedText, reworkedPrLand } from "./pr-land-steps";
 
 /** `lanes.land` entry of the repository `repo` (live config), matched like `taskAutoLand.repos`; `undefined` = none. */
 export async function landModeOf(
@@ -86,7 +86,14 @@ export class PrLandHost {
 		// budgets: the clock and the failure budgets start over.
 		const resumed = land?.requestedBy === "owner" && prLand !== undefined && isPollStep(prLand);
 		if (resumed && prLand !== undefined)
-			prLand = { ...prLand, pushedAt: now, readFails: 0, bounces: 0, mergeReadFails: 0 };
+			prLand = {
+				...prLand,
+				mergeApproved: true,
+				pushedAt: now,
+				readFails: 0,
+				bounces: 0,
+				mergeReadFails: 0,
+			};
 		if (land?.mode !== "pr" || prLand !== land?.prLand) {
 			this.#ctx.patchLand(name, {
 				mode: "pr",
@@ -104,6 +111,7 @@ export class PrLandHost {
 					config: mode.config,
 					denylistFile: mode.denylistFile,
 					frozen: deps.frozen?.() !== undefined,
+					allowMerge: resumed ? "owner" : allowMergeOf({ prLand, config: mode.config }),
 					prLand,
 				},
 				prLandDeps({
@@ -171,7 +179,7 @@ export class PrLandHost {
 				);
 				log.info("lane_pr_land_open", { lane: name, url: outcome.prLand.url ?? "" });
 				await this.#ctx.showResult(await this.#ctx.sync(row), unattended);
-				return `🔄 PR을 열었습니다 — CI가 초록이면 코어가 squash 머지합니다: ${outcome.prLand.url ?? ""}`;
+				return prOpenedText(outcome.prLand.url, outcome.autoMerge !== false);
 			}
 			case "rework":
 				return this.#rework(lane, outcome.reason, outcome.notice, outcome.prLand);

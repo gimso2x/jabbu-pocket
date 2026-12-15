@@ -26,7 +26,7 @@ import {
 	prLandRetryCard,
 	prLandStopText,
 } from "../src/tasks/pr-land-retry";
-import { integrityBaseOf } from "../src/tasks/pr-land-task";
+import { finishTaskPrLand, integrityBaseOf } from "../src/tasks/pr-land-task";
 import { git } from "./helpers/git-fixtures";
 import { PLANTED, passed, SLUG, TaskPrWorld } from "./helpers/task-pr-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -735,23 +735,24 @@ describe("task-pr-land", () => {
 		}
 
 		for (const state of ["blocked", "held", "rework"] as const) {
-			test(`레코드 상태: 오너의 머지 버튼만 ${state} 레코드를 rejudge부터 다시 돌려 active로 되돌린다`, async () => {
+			test(`레코드 상태: 오너의 머지 버튼이 ${state} 레코드를 active로 되돌린다(step이 있으면 rejudge 없이 이어서, rework은 rejudge부터)`, async () => {
 				const row = await waiting(state);
 				const judged = w.judgeCalls.length;
 				const checks = w.leakInputs.length;
 				await w.clickMerge(row.taskId);
-				expect(w.judgeCalls).toHaveLength(judged + 1);
+				// A record with a poll step resumes its poll step without preparing and judging again; a rework record
+				// starts at the gate again.
+				expect(w.judgeCalls).toHaveLength(state === "rework" ? judged + 1 : judged);
 				expect(w.record(row.taskId)).toMatchObject({ mode: "pr", state: "active", requestedBy: "owner" });
 				expect(w.record(row.taskId)?.sha).toBeString();
 				expect(w.record(row.taskId)?.baseBranch).toBe("main");
 				expect(w.record(row.taskId)?.reason).toBeUndefined();
-				// A rework record starts at the gate again; a record with a step goes on from it.
 				expect(w.leakInputs).toHaveLength(state === "rework" ? checks + 1 : checks);
 				expect(w.fake.callsOf("gh", "pr", "create")).toHaveLength(1);
 			});
 		}
 
-		test("레코드 상태: held의 poll 단계 재개는 pushedAt을 다시 잡는다", async () => {
+		test("레코드 상태: foreign head로 held 된 poll 단계를 재개하면 prepareLocal 없이 다시 held 되고, pushedAt·예산은 새로 잡힌다", async () => {
 			const { row } = await open();
 			const sha = w.record(row.taskId)?.sha ?? "";
 			const startedAt = w.record(row.taskId)?.prLand.pushedAt ?? 0;
@@ -770,13 +771,22 @@ describe("task-pr-land", () => {
 				...held,
 				prLand: { ...held.prLand, readFails: 2, bounces: 2 },
 			});
+			const judged = w.judgeCalls.length;
 			w.advance(5 * 60_000);
 			await w.clickMerge(row.taskId);
-			expect(w.record(row.taskId)).toMatchObject({ state: "active", prLand: { step: "pr-created", pushedSha: sha } });
+			// The local branch is at the saved tip: the button resumes the poll step instead of judging again, and that
+			// poll reads the foreign head again.
+			expect(w.judgeCalls).toHaveLength(judged);
+			expect(w.record(row.taskId)).toMatchObject({
+				state: "held",
+				reason: expect.stringMatching(/^보류: PR head가 바뀜/),
+				prLand: { step: "pr-created", pushedSha: sha, mergeApproved: true },
+			});
 			expect(w.record(row.taskId)?.prLand.pushedAt).toBe(w.clock.now());
 			expect(w.record(row.taskId)?.prLand.pushedAt).toBeGreaterThan(startedAt);
 			expect(w.record(row.taskId)?.prLand.readFails).toBe(0);
 			expect(w.record(row.taskId)?.prLand.bounces).toBe(0);
+			expect(w.fake.callsOf("gh", "merge")).toHaveLength(0);
 			expect(w.fake.callsOf("gh", "pr", "create")).toHaveLength(1);
 		});
 

@@ -158,13 +158,14 @@ export class TaskPrWorld {
 
 	/**
 	 * `autoLand`: `taskAutoLand` is on for the pr-mode repository (a `blocked` landing is then retried on a new tip);
-	 * `requiredChecks`: the repository's `lanes.land` entry names the PR CI's required checks.
+	 * `requiredChecks`: the repository's `lanes.land` entry names the PR CI's required checks; `autoMerge`: the entry's
+	 * `autoMerge` (`false`: the core leaves the merge to the owner).
 	 */
 	static async start(options: { autoLand?: boolean; requiredChecks?: string[] } = {}): Promise<TaskPrWorld> {
 		const root = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-task-pr-")));
 		const { bare, repo, records, denylistFile } = initRepoOf(root);
 		const world = new TaskPrWorld(root, repo, bare, records, denylistFile);
-		await world.#boot(options.autoLand === true, options.requiredChecks);
+		await world.#boot(options.autoLand === true, options.requiredChecks, options.autoMerge);
 		return world;
 	}
 
@@ -175,7 +176,7 @@ export class TaskPrWorld {
 		this.#offset += ms;
 	}
 
-	async #boot(autoLand: boolean, requiredChecks: string[] | undefined): Promise<void> {
+	async #boot(autoLand: boolean, requiredChecks: string[] | undefined, autoMerge: boolean | undefined): Promise<void> {
 		const gitSeam: GitRunner = async (args) => {
 			this.gitCalls.push(args);
 			this.beforeGit?.(args);
@@ -196,7 +197,15 @@ export class TaskPrWorld {
 				...this.home.config,
 				herdr: { bin: "herdr" },
 				recordsRepo: this.records,
-				lanes: { land: { [this.repo]: { mode: "pr", ...(requiredChecks === undefined ? {} : { requiredChecks }) } } },
+				lanes: {
+					land: {
+						[this.repo]: {
+							mode: "pr",
+							...(requiredChecks === undefined ? {} : { requiredChecks }),
+							...(autoMerge === undefined ? {} : { autoMerge }),
+						},
+					},
+				},
 				...(autoLand ? { taskAutoLand: { repos: [this.repo] } } : {}),
 			},
 			channels: [discordBinding(this.transport)],
