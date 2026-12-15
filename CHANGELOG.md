@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 개발: `bun scripts/main-green.ts`가 모든 job이 끝난 가장 최근 main 실행에서 비필수 `test-wsl` 샤드가 실패·시간 초과로 끝났으면 경고 한 줄을 stderr에 냅니다. PR에서는 돌지 않는 WSL 시험의 main 실패를 연속 머지 중에 놓치지 않게 하려는 것이고, 종료 코드(판정)는 그대로입니다.
+
 ## 0.2.20 — 2026-12-15
 
 > ⚠️ DB 스키마 변동 없음(23). 설정 `channels.discord.peerBots[]`에 선택 키 `wakeCommand`가 생겼습니다(재시작 키). 저장소 루트 `PROGRESS.md`는 더 이상 추적하지 않습니다.

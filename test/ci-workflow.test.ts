@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { checkRepoHygiene, MAX_BLOB_BYTES } from "../scripts/check-repo-hygiene";
-import { GATE_JOB, mainVerdict, waitVerdict } from "../scripts/main-green";
+import { failedWslJobs, GATE_JOB, mainVerdict, waitVerdict } from "../scripts/main-green";
 import { TLC } from "../scripts/tla-check";
 import { WINDOWS_SMOKE_TESTS } from "../scripts/windows-smoke-tests";
 import { makeInstallerRunner } from "./helpers/installer-shims";
@@ -792,6 +792,20 @@ const job = (name: string, status: string, conclusion = "") => ({ name, status, 
 describe("main-green", () => {
 	test("ci-required가 성공으로 끝났으면 비필수 job이 실패해도 초록이다", () => {
 		expect(mainVerdict([job("test-wsl", "completed", "failure"), job(GATE_JOB, "completed", "success")])).toBe("green");
+	});
+
+	test("경고 대상은 실패·시간 초과로 끝난 test-wsl 샤드뿐이다(취소·성공·진행 중·다른 job 실패는 제외)", () => {
+		const jobs = [
+			job("test-wsl (1)", "completed", "failure"),
+			job("test-wsl (2)", "completed", "timed_out"),
+			job("test-wsl (3)", "completed", "cancelled"),
+			job("test-wsl (4)", "completed", "success"),
+			job("test-wsl (5)", "in_progress"),
+			job("test-windows-smoke", "completed", "failure"),
+			job(GATE_JOB, "completed", "success"),
+		];
+		expect(failedWslJobs(jobs)).toEqual(["test-wsl (1)", "test-wsl (2)"]);
+		expect(failedWslJobs([job("test-wsl (1)", "completed", "success")])).toEqual([]);
 	});
 
 	test("ci-required가 실패·취소로 끝났으면 빨강이다", () => {

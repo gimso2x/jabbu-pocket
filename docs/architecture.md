@@ -261,7 +261,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 `main`은 PR 필수·선형 이력(squash만)이고 `strict`는 꺼져 있다(저장소 밖 GitHub 설정이라 게이트 없음. 2026-12-06에 읽어 확인했고 바꾸면 이 절을 고친다). 필수 체크(`test`·`static`·`e2e-omp-mock`, 묶음 `ci-required`)는 PR 브랜치 기준이라, 서로 모르는 두 PR이 각각 초록이어도 합친 결과는 검사되지 않았을 수 있다.
 
-1. **머지 직전에 최신 `main`을 합치고(merge. rebase·force push 아님) CI가 다시 초록일 때 머지한다.** 여러 PR을 이어 머지할 때는 사이마다 `bun scripts/main-green.ts --wait`로 직전 머지의 main CI를 보고, 빨간 main 위에는 main을 고치는 PR만 합친다.
+1. **머지 직전에 최신 `main`을 합치고(merge. rebase·force push 아님) CI가 다시 초록일 때 머지한다.** 여러 PR을 이어 머지할 때는 사이마다 `bun scripts/main-green.ts --wait`로 직전 머지의 main CI를 보고, 빨간 main 위에는 main을 고치는 PR만 합친다. 이 스크립트는 모든 job이 끝난 가장 최근 main 실행의 비필수 `test-wsl`이 실패했으면 경고 한 줄을 내지만 종료 코드는 바꾸지 않는다.
 2. **한 PR은 한 가지 일만 한다.** 리팩터·동작 변경·서로 다른 결함 수정을 섞지 않는다. 같은 결함을 두 PR이 고치면 먼저 머지된 쪽을 기준으로 뒤 PR을 닫거나 남은 차이만 남긴다.
 3. **자주 겹치는 자리:**
 
