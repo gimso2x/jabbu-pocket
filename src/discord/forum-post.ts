@@ -4,12 +4,11 @@ import { cutCodePointSafe } from "../channel/text";
 import type { Logger } from "../log";
 import { mrkdwnToDiscord } from "./format";
 import { forumAudienceMismatch } from "./forum-audience";
-import type { ForumTag } from "./forum-tags";
+import { initialWorkingTagId } from "./forum-status-tags";
+import { type ForumTag, MAX_POST_TAGS } from "./forum-tags";
 import { THREAD_NAME_MAX } from "./thread-status";
 import { type DiscordChannelInfo, type DiscordTransport, MESSAGE_CONTENT_LIMIT } from "./transport";
 
-/** Most tags Discord lets one forum post carry. */
-const MAX_POST_TAGS = 5;
 /** `REQUIRE_TAG` channel flag: every post in the forum needs at least one tag. */
 const REQUIRE_TAG = 1 << 4;
 
@@ -108,7 +107,8 @@ export async function openForumLaneThread(
 		host.log?.warn("lane_forum_audience_mismatch", { forumId, originId: from.id });
 		throw new Error(`작업 포럼의 공개 범위가 원래 채널과 달라 포럼 글을 열지 않았습니다: ${forumId}`);
 	}
-	const chosen = chooseTags(info, []);
+	const workingId = initialWorkingTagId(info);
+	const chosen = chooseTags(info, workingId === undefined ? [] : [workingId]);
 	if (!chosen.ok) throw new Error(chosen.reason);
 	let thread: DiscordChannelInfo;
 	try {

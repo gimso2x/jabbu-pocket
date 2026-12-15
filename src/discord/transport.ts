@@ -1,11 +1,10 @@
 import { createHash } from "node:crypto";
 import { type ChannelOverwrite, parseOverwrites } from "./forum-audience";
-import { type CreateForumPostArgs, type ForumTag, parseForumTags } from "./forum-tags";
+import { type CreateForumPostArgs, type ForumTag, parseAppliedTags, parseForumTags } from "./forum-tags";
 import type { DiscordInboundEmbed, DiscordMessageSnapshot } from "./message-ref";
 // Every Discord call the adapter makes goes through DiscordTransport; tests use FakeDiscordTransport.
-/** Longest `content` Discord accepts in one message. */
+/** Longest `content` in one message; a message with attachments is capped whole at `UPLOAD_LIMIT_BYTES`. */
 export const MESSAGE_CONTENT_LIMIT = 2000;
-/** Whole-request cap of a message with attachments (Create Message); larger files fail before the request. */
 export const UPLOAD_LIMIT_BYTES = 25 * 1024 * 1024;
 export interface DiscordUser {
 	id: string;
@@ -106,6 +105,7 @@ export interface DiscordChannelInfo {
 	topic?: string | undefined;
 	flags?: number | undefined; // a forum's `1 << 4`: every post needs a tag
 	availableTags?: ForumTag[] | undefined; // forum (type 15) and media (16) channels only
+	appliedTags?: string[] | undefined; // a forum post's applied tag ids, in Discord's order
 	permissionOverwrites?: ChannelOverwrite[] | undefined; // 원본 채널과 비교할 공개 범위; 없으면 키를 아예 비운다
 }
 
@@ -124,6 +124,7 @@ export function parseChannelInfo(value: unknown, guildId?: string): DiscordChann
 		...(typeof body.topic === "string" ? { topic: body.topic } : {}),
 		...(typeof body.flags === "number" ? { flags: body.flags } : {}),
 		...(body.type === 15 || body.type === 16 ? { availableTags: parseForumTags(body.available_tags) } : {}),
+		...(Array.isArray(body.applied_tags) ? { appliedTags: parseAppliedTags(body.applied_tags) } : {}),
 		...(overwrites === undefined ? {} : { permissionOverwrites: overwrites }),
 	};
 }
@@ -242,8 +243,8 @@ export interface DiscordTransport {
 	startThread(args: StartThreadArgs): Promise<{ id: string }>;
 	/** `PUT /channels/{thread}/thread-members/{user}`: adds that user to a thread. Optional: a bot without the scope cannot invite. */
 	addThreadMember?(threadId: string, userId: string): Promise<void>;
-	/** `PATCH /channels/{id}`: a new name, an archived state, or both (a new message reopens an archived thread). */
-	patchChannel(args: { channelId: string; name?: string; archived?: boolean }): Promise<void>;
+	/** `PATCH /channels/{id}`: a new name, an archived state, applied forum tags, or a mix. */
+	patchChannel(args: { channelId: string; name?: string; archived?: boolean; appliedTags?: string[] }): Promise<void>;
 	/** `POST /channels/{forum}/threads`: a forum post; resolves the created thread. */
 	createForumPost(args: CreateForumPostArgs): Promise<DiscordChannelInfo>;
 	getChannel(channelId: string): Promise<DiscordChannelInfo>;

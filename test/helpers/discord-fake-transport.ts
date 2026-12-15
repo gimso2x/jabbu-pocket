@@ -171,6 +171,7 @@ export class FakeDiscordTransport implements DiscordTransport {
 			parentId: args.channelId,
 			guildId: this.#channels.get(args.channelId)?.guildId,
 			name: args.name,
+			...(args.appliedTags === undefined ? {} : { appliedTags: [...args.appliedTags] }),
 			...this.forumPostOverride,
 		};
 		this.#channels.set(thread.id, thread);
@@ -181,7 +182,12 @@ export class FakeDiscordTransport implements DiscordTransport {
 		this.calls.push({ method: "patchChannel", ...args });
 		this.#maybeFail("patchChannel");
 		const info = this.#channels.get(args.channelId);
-		if (info !== undefined && args.name !== undefined) this.#channels.set(args.channelId, { ...info, name: args.name });
+		if (info !== undefined)
+			this.#channels.set(args.channelId, {
+				...info,
+				...(args.name === undefined ? {} : { name: args.name }),
+				...(args.appliedTags === undefined ? {} : { appliedTags: args.appliedTags }),
+			});
 	}
 
 	async addThreadMember(threadId: string, userId: string): Promise<void> {

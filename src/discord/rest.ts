@@ -5,6 +5,7 @@ import { type ApplicationInfo, parseApplicationInfo } from "./app-check";
 import type { CreateForumPostArgs } from "./forum-tags";
 import { parseJsonOrUndefined, readCappedResponseText } from "./response-body";
 import { GLOBAL_EXEMPT, routeKey } from "./rest-route";
+import type { PatchChannelArgs } from "./thread-status";
 import {
 	type AllowedMentions,
 	type CreateMessageArgs,
@@ -258,8 +259,9 @@ export class DiscordRest {
 		await this.#request("PUT", `/channels/${threadId}/thread-members/${userId}`);
 	}
 
-	async patchChannel({ channelId, ...json }: { channelId: string; name?: string; archived?: boolean }): Promise<void> {
-		await this.#request("PATCH", `/channels/${channelId}`, { json });
+	async patchChannel({ channelId, appliedTags, ...json }: PatchChannelArgs): Promise<void> {
+		const tags = appliedTags === undefined ? {} : { applied_tags: appliedTags };
+		await this.#request("PATCH", `/channels/${channelId}`, { json: { ...json, ...tags } });
 	}
 
 	async getChannel(channelId: string): Promise<DiscordChannelInfo> {

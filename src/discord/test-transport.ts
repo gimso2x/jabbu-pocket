@@ -1,5 +1,6 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import type { CreateForumPostArgs } from "./forum-tags";
+import type { PatchChannelArgs } from "./thread-status";
 import type {
 	CreateMessageArgs,
 	DiscordChannelInfo,
@@ -42,7 +43,6 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 	}
 
 	async stop(): Promise<void> {}
-
 	#log(entry: Record<string, unknown>): void {
 		appendFileSync(this.path, `${JSON.stringify(entry)}\n`);
 	}
@@ -77,7 +77,7 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 		return { id: args.messageId };
 	}
 
-	async patchChannel(args: { channelId: string; name?: string; archived?: boolean }): Promise<void> {
+	async patchChannel(args: PatchChannelArgs): Promise<void> {
 		this.#log({ method: "patchChannel", ...args });
 	}
 	async addThreadMember(threadId: string, userId: string): Promise<void> {
