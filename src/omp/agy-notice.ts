@@ -178,8 +178,15 @@ function advanceFence(state: NoticeScanState, line: string): boolean {
 const INLINE_SPACE = /[^\S\n]/;
 const isInlineSpace = (ch: string | undefined): boolean =>
 	ch !== undefined && (ch === " " || ch === "\t" || (ch !== "\n" && INLINE_SPACE.test(ch)));
-const pendingHead = (rest: string, head: string, tail: RegExp): boolean =>
-	rest.length < head.length ? head.startsWith(rest) : rest.startsWith(head) && tail.test(rest.slice(head.length));
+// Longest text after the notice head that can still be a pending (unfinished) notice. A real attempt counter plus
+// `): ` is a few chars; anything longer is prose, so the tail is declared dead instead of re-tested per chunk.
+const MAX_PENDING_DETAIL = 160;
+const pendingHead = (rest: string, head: string, tail: RegExp): boolean => {
+	if (rest.length < head.length) return head.startsWith(rest);
+	if (!rest.startsWith(head)) return false;
+	const detail = rest.slice(head.length);
+	return detail.length <= MAX_PENDING_DETAIL && tail.test(detail);
+};
 
 function skipNoticePrefix(text: string, start: number): number {
 	let i = start;

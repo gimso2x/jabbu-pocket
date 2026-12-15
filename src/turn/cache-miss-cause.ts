@@ -4,8 +4,10 @@
  * the session file). Both read off the disk, never from mailbox memory.
  */
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
+import { writeFileAtomic } from "../atomic-write";
+import { openRegularFile } from "../safety/prompt-files";
 
 export const SPAWN_PROMPT_FILE = ".jabbu-spawn-prompt.sha256";
 const DIGEST_PATTERN = /"customType":"system-prompt-digest","data":"([^"]*)"/g;
@@ -27,14 +29,27 @@ export function recordSpawnPrompt(sessionDir: string, prompt: string): void {
 	const file = join(sessionDir, SPAWN_PROMPT_FILE);
 	const previous = readHashes(sessionDir)[0] ?? "";
 	mkdirSync(sessionDir, { recursive: true });
-	writeFileSync(file, `${createHash("sha256").update(prompt).digest("hex")}\n${previous}\n`);
+	writeFileAtomic(file, `${createHash("sha256").update(prompt).digest("hex")}\n${previous}\n`);
 }
 
+const MAX_HASH_FILE_BYTES = 4096;
+
+/** The hash file's lines; empty when it is a symlink, not a regular file, over 4 KiB or unreadable. */
 function readHashes(sessionDir: string): string[] {
+	const file = join(sessionDir, SPAWN_PROMPT_FILE);
+	let fd: number | undefined;
 	try {
-		return readFileSync(join(sessionDir, SPAWN_PROMPT_FILE), "utf8").split("\n");
+		if (!lstatSync(file).isFile()) return [];
+		fd = openRegularFile(file);
+		const size = fstatSync(fd).size;
+		if (size > MAX_HASH_FILE_BYTES) return [];
+		const buffer = Buffer.alloc(size);
+		const got = size === 0 ? 0 : readSync(fd, buffer, 0, size, 0);
+		return buffer.subarray(0, got).toString("utf8").split("\n");
 	} catch {
 		return [];
+	} finally {
+		if (fd !== undefined) closeSync(fd);
 	}
 }
 

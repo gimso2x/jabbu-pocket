@@ -217,7 +217,13 @@ export class OmpRpcClient {
 		);
 		void this.#read(child);
 		const timer = setTimeout(
-			() => ready.reject(new Error(`omp did not become ready within ${READY_TIMEOUT_MS / 1000}s: ${child.stderr()}`)),
+			() =>
+				ready.reject(
+					new OmpDriverError(
+						"not_started",
+						`omp did not become ready within ${READY_TIMEOUT_MS / 1000}s: ${child.stderr()}`,
+					),
+				),
 			READY_TIMEOUT_MS,
 		);
 		try {
@@ -299,7 +305,7 @@ export class OmpRpcClient {
 			sinceLastMs: Date.now() - (this.#lastAt || this.#spawnedAt),
 		};
 		if (stdoutLast !== undefined) exit.stdoutLast = stdoutLast;
-		this.#ready?.reject(new Error(exitMessage(exit, " before ready")));
+		this.#ready?.reject(new OmpDriverError("not_started", exitMessage(exit, " before ready")));
 		const message = exitMessage(exit);
 		this.#exitError = new OmpDriverError("not_started", message);
 		this.#rejectAll(new Error(message));
@@ -316,9 +322,11 @@ export class OmpRpcClient {
 	}
 
 	#rejectAll(error: Error): void {
-		for (const request of this.#pending.values()) request.reject(error);
+		const reason =
+			error instanceof OmpDriverError ? error : new OmpDriverError("rpc_error", error.message, { cause: error });
+		for (const request of this.#pending.values()) request.reject(reason);
 		this.#pending.clear();
-		for (const controller of this.#toolCalls.values()) controller.abort(error);
+		for (const controller of this.#toolCalls.values()) controller.abort(reason);
 		this.#toolCalls.clear();
 	}
 
@@ -566,8 +574,11 @@ export class OmpRpcClient {
 		return this.#data(await this.#request({ type: "get_entries", since }));
 	}
 
-	async getLastAssistantText(): Promise<string | null> {
-		return this.#data<{ text: string | null }>(await this.#request({ type: "get_last_assistant_text" })).text;
+	async getLastAssistantText(timeoutMs?: number): Promise<string | null> {
+		const data = this.#data<unknown>(await this.#request({ type: "get_last_assistant_text" }, timeoutMs));
+		if (!isRecord(data) || (typeof data.text !== "string" && data.text !== null))
+			throw new OmpDriverError("rpc_error", "invalid get_last_assistant_text response");
+		return data.text;
 	}
 
 	async getAvailableModels(): Promise<Array<{ provider: string; id: string }>> {
