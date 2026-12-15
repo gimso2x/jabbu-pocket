@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import type { LaneLandRepoConfig } from "../src/config-validate";
+import type { LanePrLand, PrLandOutcome } from "../src/lane-meta-deps";
 import { type PrLandCtx, PrLandHost } from "../src/lanes/manager-pr-land";
+import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";
 import { runPrLandSerialized } from "../src/lanes/pr-land-queue";
+import { allowMergeOf, type PrLandDeps, type PrLandInput, prOpenedText } from "../src/lanes/pr-land-steps";
 import type { LaneLand } from "../src/store/lane-meta";
 import type { LaneRow } from "../src/store/lane-rows";
 import type { TaskRow } from "../src/tasks/ledger";
@@ -221,6 +225,247 @@ describe("pr-land-remerge", () => {
 			expect(w.fake.callsOf("git", "push")).toHaveLength(0);
 			expect(w.row(row.taskId).status).toBe("working");
 			expect(git(row.worktree, "status", "--porcelain")).toBe("");
+		});
+	});
+});
+
+describe("autoMerge 게이트 (AC-2·AC-3, stubbed deps)", () => {
+	// The landing pieces are scripted at the `PrLandDeps` boundary: no git, no gh, no worktree — only the calls made and
+	// the state saved are observed. The clock is injected, so the CI grace holds are waited out without sleeping.
+
+	const SLUG = "acme/widgets";
+	const URL = `https://github.com/${SLUG}/pull/7`;
+	const GITHUB_URL = `https://github.com/${SLUG}.git`;
+	const SHA = "a".repeat(40);
+	const MERGED_SHA = "c".repeat(40);
+
+	interface Landing {
+		config: LaneLandRepoConfig;
+		deps: PrLandDeps;
+		/** Every state the landing saved. */
+		saves: LanePrLand[];
+		/** `gh` argv of every call. */
+		gh: string[][];
+		/** `git` argv of every call (both the local reads and the network tools). */
+		git: string[][];
+		/** Every leak check run. */
+		leaks: Parameters<PrLandDeps["checkLeaks"]>[0][];
+		/** `gh pr merge` argv of every call. */
+		merges: string[][];
+		/** `gh api` (check-run / workflow-run) reads. */
+		api: number;
+		/** What `gh pr view` answers: the merge call moves it to MERGED, like GitHub. */
+		state: "OPEN" | "MERGED" | "CLOSED";
+		now: number;
+	}
+
+	/** A landing over a scripted `gh`: a PR 7 on `lane/x`, no check runs, a clean leak check. */
+	function landing(opts: { config?: Partial<LaneLandRepoConfig>; head?: string } = {}): Landing {
+		const world = {
+			config: { mode: "pr", ...opts.config } as LaneLandRepoConfig,
+			deps: undefined as unknown as PrLandDeps,
+			saves: [] as LanePrLand[],
+			gh: [] as string[][],
+			git: [] as string[][],
+			leaks: [] as Parameters<PrLandDeps["checkLeaks"]>[0][],
+			merges: [] as string[][],
+			api: 0,
+			state: "OPEN" as Landing["state"],
+			now: 1_000_000,
+		};
+		const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+		world.deps = {
+			git: async (argv) => {
+				world.git.push(argv);
+				return argv.includes("--get") ? ok(`${GITHUB_URL}\n`) : ok();
+			},
+			tools: {
+				git: async (argv) => {
+					world.git.push(argv);
+					return ok();
+				},
+				gh: async (argv) => {
+					world.gh.push(argv);
+					const [group, verb] = argv;
+					if (group === "api") {
+						world.api += 1;
+						// No check run at all: `none`, unless the landing never reads the CI.
+						return ok('{"total_count":0,"check_runs":[]}');
+					}
+					if (group !== "pr") return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+					if (verb === "list") return ok("[]");
+					if (verb === "create") return ok(`${URL}\n`);
+					if (verb === "merge") {
+						world.merges.push(argv);
+						world.state = "MERGED";
+						return ok();
+					}
+					if (verb === "view")
+						return ok(
+							JSON.stringify({
+								state: world.state,
+								headRefOid: opts.head ?? SHA,
+								mergeCommit: world.state === "MERGED" ? { oid: MERGED_SHA } : null,
+								title: "t",
+								body: "b",
+							}),
+						);
+					return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+				},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async (input) => {
+				world.leaks.push(input);
+				return { ok: true };
+			},
+			gitleaks: undefined,
+			worktree: { drift: async () => undefined, cleanUp: async () => undefined },
+			removeWorktree: async () => {},
+			now: () => world.now,
+			save: (saved) => {
+				world.saves.push(saved);
+			},
+		};
+		return world;
+	}
+
+	function inputOf(world: Landing, over: Partial<PrLandInput> = {}): PrLandInput {
+		return {
+			repo: "/repo",
+			worktree: "/repo/none",
+			branch: "lane/x",
+			baseBranch: "main",
+			sha: SHA,
+			checksHead: SHA,
+			title: "t",
+			summary: "s",
+			config: world.config,
+			denylistFile: "/denylist.txt",
+			frozen: false,
+			...over,
+		};
+	}
+
+	/** An opened PR of this landing, as `pollPrLanding` finds it. */
+	const opened = (over: Partial<LanePrLand> = {}): LanePrLand => ({
+		branch: "lane/x",
+		number: 7,
+		url: URL,
+		slug: SLUG,
+		pushedSha: SHA,
+		pushedAt: 0,
+		step: "pr-created",
+		...over,
+	});
+
+	const reasonOf = (outcome: PrLandOutcome): string => ("reason" in outcome ? outcome.reason : "");
+
+	test("AC-2 autoMerge:false — 누출 검사·push·PR 생성은 그대로 하고 ci-green에서 머지 없이 held", async () => {
+		const world = landing({ config: { autoMerge: false, requiredChecks: [] } });
+		const outcome = await openPrLanding(inputOf(world), world.deps);
+		expect(outcome).toMatchObject({ kind: "pr-open", autoMerge: false });
+		expect(world.leaks).toHaveLength(1);
+		expect(world.git.some((argv) => argv.includes("push"))).toBe(true);
+		expect(world.gh.some((argv) => argv[0] === "pr" && argv[1] === "create")).toBe(true);
+		const saved = world.saves.at(-1);
+		expect(saved).toMatchObject({ number: 7, url: URL, slug: SLUG, pushedSha: SHA, step: "pr-created" });
+
+		const polled = await pollPrLanding({ ...inputOf(world), prLand: saved }, world.deps);
+		expect(polled).toMatchObject({ kind: "held" });
+		expect(reasonOf(polled)).toContain("PR 생성 완료 — 자동 머지 꺼짐");
+		expect(reasonOf(polled)).toContain(URL);
+		expect(world.gh.filter((argv) => argv[1] === "view")).toHaveLength(1);
+		expect(world.api).toBe(0);
+		expect(world.merges).toHaveLength(0);
+	});
+
+	test("AC-2 step merging 재개는 차단되지 않는다: 누출 재검사 뒤 gh pr merge 1회로 병합·sync·landed", async () => {
+		const world = landing({ config: { autoMerge: false, requiredChecks: [] } });
+		const outcome = await pollPrLanding({ ...inputOf(world), prLand: opened({ step: "merging" }) }, world.deps);
+		expect(outcome).toMatchObject({ kind: "landed", mergedSha: MERGED_SHA, pushed: "origin/main" });
+		expect(world.leaks).toHaveLength(1);
+		expect(world.merges).toHaveLength(1);
+		expect(world.merges[0]).toEqual(expect.arrayContaining(["--squash", "--match-head-commit", SHA]));
+		expect(world.saves.some((saved) => saved.step === "merged")).toBe(true);
+		expect(world.saves.at(-1)).toMatchObject({ step: "synced", mergedSha: MERGED_SHA });
+	});
+
+	test("AC-2 GitHub에서 이미 MERGED된 PR은 머지 0회로 merged→synced→landed로 정리한다", async () => {
+		const world = landing({ config: { autoMerge: false, requiredChecks: [] } });
+		world.state = "MERGED";
+		const outcome = await pollPrLanding({ ...inputOf(world), prLand: opened() }, world.deps);
+		expect(outcome).toMatchObject({ kind: "landed", mergedSha: MERGED_SHA });
+		expect(world.merges).toHaveLength(0);
+		// The judged commit is the merged head: no cherry/merge-base probe of the base branch.
+		expect(world.git.some((argv) => argv.includes("cherry"))).toBe(false);
+		expect(world.saves.some((saved) => saved.step === "merged")).toBe(true);
+		expect(world.saves.at(-1)).toMatchObject({ step: "synced", mergedSha: MERGED_SHA });
+	});
+
+	test("AC-3 requiredChecks: [] + allowMerge false — viewPr 뒤 CI를 읽지 않고(gh api 0) 바로 held", async () => {
+		const world = landing({ config: { requiredChecks: [] } });
+		const outcome = await pollPrLanding({ ...inputOf(world), prLand: opened(), allowMerge: false }, world.deps);
+		expect(outcome).toMatchObject({ kind: "held" });
+		expect(reasonOf(outcome)).toContain("PR 생성 완료 — 자동 머지 꺼짐");
+		expect(reasonOf(outcome)).toContain(URL);
+		expect(world.gh.filter((argv) => argv[1] === "view")).toHaveLength(1);
+		expect(world.api).toBe(0);
+		expect(world.merges).toHaveLength(0);
+	});
+
+	test("AC-3 requiredChecks: [] + allowMerge owner — ci-green을 거쳐 누출 재검사·--match-head-commit로 머지한다", async () => {
+		const world = landing({ config: { requiredChecks: [] } });
+		const outcome = await pollPrLanding({ ...inputOf(world), prLand: opened(), allowMerge: "owner" }, world.deps);
+		expect(outcome).toMatchObject({ kind: "landed", mergedSha: MERGED_SHA });
+		expect(world.api).toBe(0);
+		// The pre-merge leak check on the PR's own title/body, once.
+		expect(world.leaks).toHaveLength(1);
+		expect(world.merges).toHaveLength(1);
+		expect(world.merges[0]).toEqual(expect.arrayContaining(["--squash", "--match-head-commit", SHA]));
+		expect(world.saves.some((saved) => saved.step === "ci-green")).toBe(true);
+	});
+
+	test("AC-3 requiredChecks: [] + allowMerge auto — CI 없음은 ciGraceMs까지 기다리고 그 뒤 held", async () => {
+		const world = landing({ config: { requiredChecks: [], ciGraceMs: 10 * 60_000 } });
+		const first = await pollPrLanding(
+			{ ...inputOf(world), prLand: opened({ pushedAt: world.now }), allowMerge: "auto" },
+			world.deps,
+		);
+		expect(first).toMatchObject({ kind: "waiting" });
+		// The auto path still reads the CI (the shortcut is only for the two owner paths).
+		expect(world.api).toBeGreaterThan(0);
+		const kept = world.saves.at(-1);
+		expect(kept).toMatchObject({ ci: { verdict: "none", sha: SHA } });
+		world.now += 10 * 60_000;
+		const second = await pollPrLanding({ ...inputOf(world), prLand: kept, allowMerge: "auto" }, world.deps);
+		expect(second).toMatchObject({ kind: "held" });
+		expect(reasonOf(second)).toContain("CI가 돌지 않음");
+		expect(world.merges).toHaveLength(0);
+	});
+
+	describe("해석 규칙", () => {
+		test("allowMergeOf: 입력 > mergeApproved > config.autoMerge", () => {
+			expect(allowMergeOf({ config: { mode: "pr" } })).toBe("auto");
+			expect(allowMergeOf({ config: { mode: "pr", autoMerge: false } })).toBe(false);
+			expect(
+				allowMergeOf({ config: { mode: "pr", autoMerge: false }, prLand: { branch: "b", mergeApproved: true } }),
+			).toBe("owner");
+			// An explicit input wins over both: a `merging` re-entry keeps going, a fresh open with autoMerge off does not.
+			expect(
+				allowMergeOf({
+					config: { mode: "pr", autoMerge: false },
+					prLand: { branch: "b", mergeApproved: true },
+					allowMerge: false,
+				}),
+			).toBe(false);
+			expect(allowMergeOf({ config: { mode: "pr" }, allowMerge: "owner" })).toBe("owner");
+		});
+
+		test("prOpenedText: autoMerge false는 오너 확인 문구, 그 밖에는 코어 머지 문구", () => {
+			expect(prOpenedText(URL, false)).toBe(`🔄 PR을 열었습니다 — 자동 머지 꺼짐(확인 후 머지 대기): ${URL}`);
+			expect(prOpenedText(URL, true)).toBe(`🔄 PR을 열었습니다 — CI가 초록이면 코어가 squash 머지합니다: ${URL}`);
+			expect(prOpenedText(undefined, false)).toContain("자동 머지 꺼짐");
+			expect(prOpenedText(undefined, true)).toContain("squash 머지합니다");
 		});
 	});
 });

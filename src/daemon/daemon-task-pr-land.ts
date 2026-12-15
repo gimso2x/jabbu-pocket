@@ -1,29 +1,42 @@
 import type { LanePrLand, PrLandOutcome } from "../lane-meta-deps";
 import { defaultPrTools, type PrTools } from "../lanes/pr";
-import { BOUNCES_MAX, isPollStep, openPrLanding, reworkedPrLand, runPrLanding } from "../lanes/pr-land";
+import { BOUNCES_MAX, openPrLanding, runPrLanding } from "../lanes/pr-land";
 import { prLandDeps } from "../lanes/pr-land-deps";
 import { runPrLandSerialized } from "../lanes/pr-land-queue";
 import type { RemoteLandMode } from "../lanes/pr-land-remote";
-import { type LaneLandMode, PR_LAND_POLL_MS, type PrLandDeps } from "../lanes/pr-land-steps";
+import {
+	type LaneLandMode,
+	PR_LAND_POLL_MS,
+	type PrLandDeps,
+	prOpenedText,
+	reworkedPrLand,
+} from "../lanes/pr-land-steps";
 import { defaultGit, type GitRunner } from "../lanes/verify";
 import { readAutoLandHold } from "../ops/apply";
 import { resumeTask } from "../tasks/dispatch";
 import { resolveTaskHost } from "../tasks/host";
 import { clip, type TaskLandDeps, type TaskLandResult, taskLandHold } from "../tasks/land";
 import {
-	dropTempRef,
+	dropTaskTempRef,
 	isRemoteMode,
 	landModeOfRow,
 	localRepoOf,
-	prepareRemote,
 	type RemoteLandEnv,
 	remoteWorktree,
 } from "../tasks/land-remote";
 import type { TaskRow } from "../tasks/ledger";
 import type { TaskLandRecord } from "../tasks/ledger-schema";
-import { taskLandNote } from "../tasks/notify";
 import { postPrLandStop, prLandNoticeKey } from "../tasks/pr-land-retry";
-import { openPrAtTip, prepareLocal, prLandInputOf, reworkPrompt } from "../tasks/pr-land-task";
+import {
+	activePrLandRecord,
+	allowMergeOf,
+	finishTaskPrLand,
+	openPrAtTip,
+	planTaskPrLand,
+	prLandInputOf,
+	reworkPrompt,
+	settledPrLandRecord,
+} from "../tasks/pr-land-task";
 import { type DaemonContext, postThreadNotices } from "./daemon-context";
 import { reworkRecord, stoppedRecord } from "./daemon-task-pr-rework";
 import { taskResumeDeps } from "./daemon-task-resume";
@@ -133,61 +146,66 @@ export class DaemonTaskPrLand {
 	): Promise<TaskLandResult> {
 		const requestedBy = mode === "auto" ? "auto" : "owner";
 		const tasks = this.#store();
+		const now = this.#ctx.clock.now();
 		let latest: LanePrLand | undefined;
 		const record = tasks.get(row.taskId)?.land ?? undefined;
 		try {
-			const open =
-				mode === "button" && !isRemoteMode(landMode)
-					? await openPrAtTip(row, record, deps.git ?? defaultGit)
-					: undefined;
+			const git = deps.git ?? defaultGit;
+			const open = mode === "button" && !isRemoteMode(landMode) ? await openPrAtTip(row, record, git) : undefined;
 			if (open !== undefined) return { state: "pr-open", url: open };
 			await deps.stopChecks?.(row.taskId);
-			const prepared = isRemoteMode(landMode)
-				? await prepareRemote(this.#remoteEnv(deps.git ?? defaultGit), row, landMode, deps)
-				: await prepareLocal(row, deps, this.#tools(), landMode.config, record?.prLand, this.#ctx.log);
-			if ("stop" in prepared) return await this.#stopped(row, prepared.stop, deps);
-			const { sha, baseBranch } = prepared;
-			if ("rework" in prepared) {
-				return await this.#settle(row, { requestedBy, sha, baseBranch }, { kind: "rework", ...prepared.rework });
-			}
-			let saved = record?.prLand;
-			const at: LandAt = { requestedBy, sha, baseBranch };
-			// A new commit: the saved step is dropped and the landing starts at the gate again (the PR stays).
-			const known = saved?.pushedSha ?? record?.sha;
-			if (saved !== undefined && known !== undefined && known !== sha) saved = reworkedPrLand(saved);
-			// The owner's resume of a held landing starts its CI wait afresh: the clock and the failure budgets start over.
-			if (mode === "button" && saved !== undefined && isPollStep(saved))
-				saved = { ...saved, pushedAt: this.#ctx.clock.now(), readFails: 0, bounces: 0, mergeReadFails: 0 };
-			latest = saved;
+			const plan = await planTaskPrLand({
+				row,
+				landMode,
+				mode,
+				record,
+				deps,
+				env: this.#remoteEnv(git),
+				tools: this.#tools(),
+				git,
+				log: this.#ctx.log,
+				now,
+			});
+			if (plan.kind === "stop") return await this.#stopped(row, plan.reason, deps);
+			const { sha, baseBranch } = plan;
+			if (plan.kind === "rework")
+				return await this.#settle(row, { requestedBy, sha, baseBranch }, { kind: "rework", ...plan.rework });
+			latest = plan.prLand;
 			const frozenNow = this.#ctx.frozen() !== undefined;
-			const outcome = await runPrLandSerialized(prepared.repo, () =>
-				openPrLanding(
-					prLandInputOf(row, landMode, { repo: prepared.repo, baseBranch, sha, frozen: frozenNow, prLand: saved }),
+			const outcome = await runPrLandSerialized(plan.repo, () =>
+				(plan.resume ? runPrLanding : openPrLanding)(
+					prLandInputOf(row, landMode, {
+						repo: plan.repo,
+						baseBranch,
+						sha,
+						frozen: frozenNow,
+						prLand: plan.prLand,
+						...(plan.allowMerge === undefined ? {} : { allowMerge: plan.allowMerge }),
+					}),
 					this.#depsOf(
 						row,
 						(prLand) => {
 							latest = prLand;
 							tasks.setLand(row.taskId, { mode: "pr", state: "active", requestedBy, sha, baseBranch, prLand });
 						},
-						isRemoteMode(landMode) ? { mode: landMode, sha, baseBranch } : undefined,
+						isRemoteMode(landMode) ? { mode: landMode, sha, baseBranch, slug: plan.prLand?.slug } : undefined,
 					),
 				),
 			);
 			this.#errors.delete(row.taskId);
-			if (outcome.kind === "waiting" || outcome.kind === "landed")
-				return await this.#stopped(row, `PR 열기가 예상 밖의 결과로 끝났습니다: ${outcome.kind}`, deps, sha);
+			const at: LandAt = { requestedBy, sha, baseBranch };
+			if (outcome.kind === "waiting") {
+				const parked = { ...(latest ?? { branch: row.branch }), lastPolledAt: now };
+				tasks.setLand(row.taskId, { mode: "pr", state: "active", requestedBy, sha, baseBranch, prLand: parked });
+				return { state: "pr-open", url: parked.url ?? "" };
+			}
+			if (outcome.kind === "landed")
+				return await this.#landed(row, at, outcome, latest ?? { branch: row.branch }, false);
 			return await this.#settle(row, at, outcome, latest);
 		} catch (error) {
 			await this.#failed(row.taskId, error);
 			return { state: "blocked", reason: clip(`반영 오류: ${error instanceof Error ? error.message : String(error)}`) };
 		}
-	}
-
-	/** A remote landing that settles without a merge leaves its fetched temporary ref behind: drop it (best-effort). */
-	async #dropTempRef(row: TaskRow): Promise<void> {
-		if (row.host === null) return;
-		const mode = await landModeOfRow(this.#ctx.options.config, row);
-		if (mode !== undefined && isRemoteMode(mode)) await dropTempRef(this.#remoteEnv(defaultGit), mode, row);
 	}
 
 	/** A landing that stopped before the PR: the record that exists (a landing of an earlier commit) waits for the owner too. */
@@ -207,31 +225,17 @@ export class DaemonTaskPrLand {
 		announce = false,
 	): Promise<TaskLandResult> {
 		const tasks = this.#store();
-		const record = { mode: "pr", requestedBy: at.requestedBy } as const;
-		if (outcome.kind !== "pr-open") await this.#dropTempRef(row);
+		if (outcome.kind !== "pr-open") await dropTaskTempRef(this.#remoteEnv(defaultGit), this.#ctx.options.config, row);
 		switch (outcome.kind) {
-			case "pr-open": {
-				tasks.setLand(row.taskId, {
-					...record,
-					state: "active",
-					sha: at.sha,
-					baseBranch: at.baseBranch,
-					prLand: outcome.prLand,
-				});
-				this.#tell(row, `🔄 PR을 열었습니다 — CI가 초록이면 코어가 squash 머지합니다: ${outcome.prLand.url ?? ""}`);
+			case "pr-open":
+				tasks.setLand(row.taskId, activePrLandRecord(at, outcome.prLand));
+				this.#tell(row, prOpenedText(outcome.prLand.url, outcome.autoMerge !== false));
 				return { state: "pr-open", url: outcome.prLand.url ?? "" };
-			}
 			case "blocked":
 			case "held": {
 				const reason = clip(outcome.reason);
-				tasks.setLand(row.taskId, {
-					...record,
-					state: outcome.kind,
-					sha: at.sha,
-					baseBranch: at.baseBranch,
-					reason,
-					prLand: latest ?? tasks.get(row.taskId)?.land?.prLand ?? { branch: row.branch },
-				});
+				const prLand = latest ?? tasks.get(row.taskId)?.land?.prLand ?? { branch: row.branch };
+				tasks.setLand(row.taskId, settledPrLandRecord(at, outcome.kind, reason, prLand));
 				const key = prLandNoticeKey(outcome.kind, at.sha, reason);
 				if (announce && !(key in tasks.require(row.taskId).notices))
 					if (await postPrLandStop(this.#ctx, row, outcome.kind, reason)) tasks.recordNotice(row.taskId, key);
@@ -316,6 +320,7 @@ export class DaemonTaskPrLand {
 			sha,
 			frozen: hold !== undefined,
 			prLand: record.prLand,
+			allowMerge: allowMergeOf(record.prLand, landMode.config),
 		});
 		const remote = isRemoteMode(landMode) ? { mode: landMode, sha, baseBranch, slug: record.prLand.slug } : undefined;
 		const outcome = await runPrLandSerialized(localRepoOf(row, landMode), () =>
@@ -350,33 +355,28 @@ export class DaemonTaskPrLand {
 	}
 
 	/** Merged and synced: the task is `done` by the core, its worker and note are closed out, the thread told once. */
-	async #landed(row: TaskRow, at: LandAt, outcome: Extract<PrLandOutcome, { kind: "landed" }>, prLand: LanePrLand) {
-		const { log, wikiNotes } = this.#ctx;
-		const notes = outcome.cleanup === undefined ? [] : [outcome.cleanup];
-		try {
-			this.#store().transition(
-				row.taskId,
-				"done",
-				"core-land",
-				`코어 반영 ${at.baseBranch} ${outcome.mergedSha.slice(0, 12)} (PR)`,
-			);
-		} catch (error) {
-			notes.push(clip(`원장 done 전이 실패: ${error instanceof Error ? error.message : String(error)}`));
-		}
-		notes.push(...(await this.#afterDone(row)));
-		await wikiNotes?.taskDone(row.taskId, [
-			`${at.baseBranch}에 PR squash 머지 (${outcome.mergedSha.slice(0, 12)})`,
-			`PR ${prLand.url ?? ""}`,
-		]);
-		const landed: TaskLandResult = {
-			state: "landed",
-			baseBranch: at.baseBranch,
-			sha: outcome.mergedSha,
-			pushed: outcome.pushed,
-			notes,
-		};
-		log.info("task_land_landed", { task: row.taskId, mode: "pr", ...landed });
-		this.#tell(row, `${taskLandNote(landed)}${prLand.url === undefined ? "" : ` · ${prLand.url}`}`);
+	async #landed(
+		row: TaskRow,
+		at: LandAt,
+		outcome: Extract<PrLandOutcome, { kind: "landed" }>,
+		prLand: LanePrLand,
+		noteWiki = true,
+	): Promise<TaskLandResult> {
+		const wikiNotes = this.#ctx.wikiNotes;
+		return await finishTaskPrLand({
+			row,
+			at,
+			outcome,
+			prLand,
+			noteWiki,
+			transition: (reason) => this.#store().transition(row.taskId, "done", "core-land", reason),
+			afterDone: () => this.#afterDone(row),
+			wikiDone: async (lines) => {
+				await wikiNotes?.taskDone(row.taskId, lines);
+			},
+			log: this.#ctx.log,
+			tell: (text) => this.#tell(row, text),
+		});
 	}
 
 	/** A run that threw (git or gh could not run): the fetched temporary ref is dropped on every error — the next attempt re-fetches it, and a restart resets this in-memory count — the step stays saved and the third in a row waits for the owner. The stop card is posted once per reason: the settle path's `prLandNoticeKey` dedup applies here too, so a retried landing that fails three more times does not post the same card again. */
@@ -386,13 +386,13 @@ export class DaemonTaskPrLand {
 		const text = error instanceof Error ? error.message : String(error);
 		this.#ctx.log.warn("task_pr_land_failed", { task: taskId, count, error: text });
 		const row = this.#store().get(taskId);
-		if (row !== undefined) await this.#dropTempRef(row);
+		if (row !== undefined) await dropTaskTempRef(this.#remoteEnv(defaultGit), this.#ctx.options.config, row);
 		if (count < ERRORS_MAX || row?.land === null || row === undefined) return;
 		this.#errors.delete(taskId);
 		const reason = clip(`${count}번 연속 실패: ${text}`);
 		const key = prLandNoticeKey("blocked", row.land?.sha, reason);
 		this.#store().setLand(taskId, { ...row.land, state: "blocked", reason });
-		await this.#dropTempRef(row);
+		await dropTaskTempRef(this.#remoteEnv(defaultGit), this.#ctx.options.config, row);
 		if (!(key in this.#store().require(taskId).notices) && (await postPrLandStop(this.#ctx, row, "blocked", reason)))
 			this.#store().recordNotice(taskId, key);
 	}

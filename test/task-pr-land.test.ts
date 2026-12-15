@@ -26,7 +26,7 @@ import {
 	prLandRetryCard,
 	prLandStopText,
 } from "../src/tasks/pr-land-retry";
-import { integrityBaseOf } from "../src/tasks/pr-land-task";
+import { finishTaskPrLand, integrityBaseOf } from "../src/tasks/pr-land-task";
 import { git } from "./helpers/git-fixtures";
 import { PLANTED, passed, SLUG, TaskPrWorld } from "./helpers/task-pr-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -735,23 +735,24 @@ describe("task-pr-land", () => {
 		}
 
 		for (const state of ["blocked", "held", "rework"] as const) {
-			test(`레코드 상태: 오너의 머지 버튼만 ${state} 레코드를 rejudge부터 다시 돌려 active로 되돌린다`, async () => {
+			test(`레코드 상태: 오너의 머지 버튼이 ${state} 레코드를 active로 되돌린다(step이 있으면 rejudge 없이 이어서, rework은 rejudge부터)`, async () => {
 				const row = await waiting(state);
 				const judged = w.judgeCalls.length;
 				const checks = w.leakInputs.length;
 				await w.clickMerge(row.taskId);
-				expect(w.judgeCalls).toHaveLength(judged + 1);
+				// A record with a poll step resumes its poll step without preparing and judging again; a rework record
+				// starts at the gate again.
+				expect(w.judgeCalls).toHaveLength(state === "rework" ? judged + 1 : judged);
 				expect(w.record(row.taskId)).toMatchObject({ mode: "pr", state: "active", requestedBy: "owner" });
 				expect(w.record(row.taskId)?.sha).toBeString();
 				expect(w.record(row.taskId)?.baseBranch).toBe("main");
 				expect(w.record(row.taskId)?.reason).toBeUndefined();
-				// A rework record starts at the gate again; a record with a step goes on from it.
 				expect(w.leakInputs).toHaveLength(state === "rework" ? checks + 1 : checks);
 				expect(w.fake.callsOf("gh", "pr", "create")).toHaveLength(1);
 			});
 		}
 
-		test("레코드 상태: held의 poll 단계 재개는 pushedAt을 다시 잡는다", async () => {
+		test("레코드 상태: foreign head로 held 된 poll 단계를 재개하면 prepareLocal 없이 다시 held 되고, pushedAt·예산은 새로 잡힌다", async () => {
 			const { row } = await open();
 			const sha = w.record(row.taskId)?.sha ?? "";
 			const startedAt = w.record(row.taskId)?.prLand.pushedAt ?? 0;
@@ -770,13 +771,22 @@ describe("task-pr-land", () => {
 				...held,
 				prLand: { ...held.prLand, readFails: 2, bounces: 2 },
 			});
+			const judged = w.judgeCalls.length;
 			w.advance(5 * 60_000);
 			await w.clickMerge(row.taskId);
-			expect(w.record(row.taskId)).toMatchObject({ state: "active", prLand: { step: "pr-created", pushedSha: sha } });
+			// The local branch is at the saved tip: the button resumes the poll step instead of judging again, and that
+			// poll reads the foreign head again.
+			expect(w.judgeCalls).toHaveLength(judged);
+			expect(w.record(row.taskId)).toMatchObject({
+				state: "held",
+				reason: expect.stringMatching(/^보류: PR head가 바뀜/),
+				prLand: { step: "pr-created", pushedSha: sha, mergeApproved: true },
+			});
 			expect(w.record(row.taskId)?.prLand.pushedAt).toBe(w.clock.now());
 			expect(w.record(row.taskId)?.prLand.pushedAt).toBeGreaterThan(startedAt);
 			expect(w.record(row.taskId)?.prLand.readFails).toBe(0);
 			expect(w.record(row.taskId)?.prLand.bounces).toBe(0);
+			expect(w.fake.callsOf("gh", "merge")).toHaveLength(0);
 			expect(w.fake.callsOf("gh", "pr", "create")).toHaveLength(1);
 		});
 
@@ -795,6 +805,133 @@ describe("task-pr-land", () => {
 			await w.clickMerge(row.taskId);
 			expect(w.judgeCalls).toHaveLength(before.judged + 1);
 			expect(w.record(row.taskId)?.sha).toBe(tipOf(row));
+		});
+	});
+
+	describe("AC-4 autoMerge:false — 코어는 머지하지 않고 오너의 버튼을 기다린다", () => {
+		/** The world `beforeEach` built is replaced by one whose repository has `autoMerge: false` (the old one stopped). */
+		async function worldWithoutAutomation(options: { requiredChecks?: string[] } = {}): Promise<void> {
+			await w.close();
+			w = await TaskPrWorld.start({ autoMerge: false, ...options });
+		}
+
+		test("requiredChecks: [] — 첫 poll은 CI를 읽지 않고 held(머지 0회), 오너 버튼이 이어서 머지·sync·정리·done", async () => {
+			await worldWithoutAutomation({ requiredChecks: [] });
+			const { row } = await open();
+			expect(w.posts().some((text) => text.includes("자동 머지 꺼짐"))).toBe(true);
+			const sha = w.record(row.taskId)?.sha ?? "";
+			const api = w.fake.calls.filter((call) => call.program === "gh" && call.argv[0] === "api").length;
+			const judged = w.judgeCalls.length;
+			await w.poll();
+			expect(w.record(row.taskId)).toMatchObject({
+				state: "held",
+				reason: expect.stringContaining("PR 생성 완료 — 자동 머지 꺼짐"),
+			});
+			expect(w.record(row.taskId)?.prLand).toMatchObject({ step: "pr-created" });
+			expect(w.record(row.taskId)?.prLand.mergeApproved).toBeUndefined();
+			// No CI read at all: `requiredChecks: []` names no check and the core will not merge it anyway.
+			expect(w.fake.calls.filter((call) => call.program === "gh" && call.argv[0] === "api")).toHaveLength(api);
+			expect(w.fake.callsOf("gh", "merge")).toHaveLength(0);
+			const before = tipOf(row, "main");
+			await w.clickMerge(row.taskId);
+			expect(w.judgeCalls).toHaveLength(judged);
+			expect(w.record(row.taskId)?.prLand.mergeApproved).toBe(true);
+			const merges = w.fake.callsOf("gh", "merge");
+			expect(merges).toHaveLength(1);
+			expect(merges[0]?.argv).toEqual(expect.arrayContaining(["--squash", "--match-head-commit", sha]));
+			const remoteBase = git(w.bare, "rev-parse", "refs/heads/main");
+			expect(remoteBase).not.toBe(before);
+			expect(git(w.repo, "rev-parse", "refs/heads/main")).toBe(remoteBase);
+			expect(existsSync(row.worktree)).toBe(false);
+			expect(git(w.repo, "branch", "--list", row.branch)).toBe("");
+			expect(w.row(row.taskId).status).toBe("done");
+			expect(w.daemon.store.tasks.history(row.taskId).at(-1)).toMatchObject({ toStatus: "done", actor: "core-land" });
+		});
+
+		test('requiredChecks: ["test"] — CI 초록 뒤 held, 오너 버튼이 prepareLocal 없이 머지·sync·정리·done', async () => {
+			await worldWithoutAutomation({ requiredChecks: ["test"] });
+			const { row } = await open();
+			const sha = w.record(row.taskId)?.sha ?? "";
+			w.fake.setCi(sha, "success", ["test"]);
+			const judged = w.judgeCalls.length;
+			await w.poll();
+			expect(w.record(row.taskId)).toMatchObject({
+				state: "held",
+				reason: expect.stringMatching(/^보류: CI 통과 — 자동 머지 꺼짐/),
+			});
+			expect(w.record(row.taskId)?.prLand).toMatchObject({ step: "ci-green" });
+			expect(w.fake.callsOf("gh", "merge")).toHaveLength(0);
+			const before = tipOf(row, "main");
+			await w.clickMerge(row.taskId);
+			expect(w.judgeCalls).toHaveLength(judged);
+			expect(w.record(row.taskId)?.prLand.mergeApproved).toBe(true);
+			const merges = w.fake.callsOf("gh", "merge");
+			expect(merges).toHaveLength(1);
+			expect(merges[0]?.argv).toEqual(
+				expect.arrayContaining(["--squash", "--delete-branch", "--match-head-commit", sha]),
+			);
+			const remoteBase = git(w.bare, "rev-parse", "refs/heads/main");
+			expect(remoteBase).not.toBe(before);
+			expect(git(w.repo, "rev-parse", "refs/heads/main")).toBe(remoteBase);
+			expect(existsSync(row.worktree)).toBe(false);
+			expect(git(w.repo, "branch", "--list", row.branch)).toBe("");
+			expect(w.row(row.taskId).status).toBe("done");
+		});
+
+		test("CI가 도는 중의 held 레코드에서 버튼 재개는 waiting(active·mergeApproved)으로 남고, CI가 초록이면 다음 poll이 머지한다", async () => {
+			await worldWithoutAutomation({ requiredChecks: ["test"] });
+			const { row } = await open();
+			const sha = w.record(row.taskId)?.sha ?? "";
+			w.fake.setCi(sha, "pending", ["test"]);
+			// The CI wait runs out: the landing is held at its poll step.
+			await w.poll(2 * 60 * 60_000);
+			expect(w.record(row.taskId)).toMatchObject({ state: "held", reason: expect.stringContaining("CI 시간 초과") });
+			const judged = w.judgeCalls.length;
+			await w.clickMerge(row.taskId);
+			expect(w.judgeCalls).toHaveLength(judged);
+			expect(w.record(row.taskId)).toMatchObject({ state: "active", requestedBy: "owner" });
+			expect(w.record(row.taskId)?.prLand).toMatchObject({ mergeApproved: true, ci: { verdict: "pending" } });
+			expect(w.fake.callsOf("gh", "merge")).toHaveLength(0);
+			w.fake.setCi(sha, "success", ["test"]);
+			await w.poll();
+			expect(w.record(row.taskId)?.prLand.mergeApproved).toBe(true);
+			expect(w.fake.callsOf("gh", "merge")).toHaveLength(1);
+			expect(w.row(row.taskId).status).toBe("done");
+		});
+
+		describe("taskDone 중복 방지", () => {
+			/** The landing result finish of one PR landing, with the wiki hook recorded. */
+			async function finish(noteWiki: boolean): Promise<string[][]> {
+				const wiki: string[][] = [];
+				await finishTaskPrLand({
+					row: { taskId: "T-1", branch: "task/T-1" } as unknown as TaskRow,
+					at: { baseBranch: "main" },
+					outcome: {
+						kind: "landed",
+						mergedSha: "c".repeat(40),
+						pushed: "origin/main",
+						preSha: "a".repeat(40),
+					},
+					prLand: { branch: "task/T-1", url: `https://github.com/${SLUG}/pull/1` },
+					transition: () => {},
+					afterDone: async () => [],
+					noteWiki,
+					wikiDone: async (lines) => {
+						wiki.push(lines);
+					},
+					log: { info: () => {} },
+					tell: () => {},
+				});
+				return wiki;
+			}
+
+			test("noteWiki false는 taskDone을 부르지 않는다 — 버튼 경로(#land)는 #coreLand의 한 번만 남긴다", async () => {
+				expect(await finish(false)).toHaveLength(0);
+				const once = await finish(true);
+				expect(once).toHaveLength(1);
+				expect(once[0]?.[0]).toContain("main에 PR squash 머지");
+				expect(once[0]?.[1]).toContain("/pull/1");
+			});
 		});
 	});
 });

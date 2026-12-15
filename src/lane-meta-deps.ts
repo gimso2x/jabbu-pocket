@@ -31,6 +31,9 @@ export interface AcceptanceItem {
 /** Where a PR landing stands; each step is saved right after it is done and a re-run continues from it. */
 export type PrStep = "leak-checked" | "pushed" | "pr-created" | "ci-green" | "merging" | "merged" | "synced";
 
+/** Whether the core merges a green PR: `auto` by config, `owner` after the owner approved, `false` waits for a manual merge. */
+export type PrAllowMerge = "auto" | "owner" | false;
+
 /** What `meta.land.prLand` keeps of a lane's own-repository PR landing. */
 export interface LanePrLand {
 	number?: number;
@@ -65,6 +68,8 @@ export interface LanePrLand {
 	preSha?: string;
 	/** Why the local base branch was not brought up to date (the merge itself stands). */
 	syncNote?: string;
+	/** The owner approved this landing's merge: a waiting/restarted poll keeps merging (`allowMerge: "owner"`). */
+	mergeApproved?: boolean;
 	step?: PrStep;
 }
 
@@ -86,8 +91,8 @@ export type LaneProgressEvidence = LaneFileEvidence | LaneToolEvidence;
 
 /** What one run of the PR landing ended with (`openPrLanding`, `pollPrLanding`). */
 export type PrLandOutcome =
-	/** PR open, CI to be waited for. */
-	| { kind: "pr-open"; prLand: LanePrLand }
+	/** PR open, CI to be waited for; `autoMerge` is whether the core will merge it when CI is green. */
+	| { kind: "pr-open"; prLand: LanePrLand; autoMerge?: boolean }
 	/** Nothing was done; the owner has to look (`reason` in Korean). */
 	| { kind: "blocked"; reason: string }
 	/** The PR stays open and the core lets go of it; the owner decides. */

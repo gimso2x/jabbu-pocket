@@ -184,6 +184,8 @@ export interface LaneLandRepoConfig {
 	/** CI not green this long after the push: the landing is held for the owner (default 1 hour). */
 	ciTimeoutMs?: number;
 	requiredChecks?: string[];
+	/** `false`: the PR is left open after CI (the owner merges it); omitted means the core squash-merges it. */
+	autoMerge?: boolean;
 	/**
 	 * Where this repository lives on a `dispatchHosts` host (host name → absolute path): a [TASK] of that host's
 	 * repository lands by this entry's mode.
@@ -191,7 +193,15 @@ export interface LaneLandRepoConfig {
 	remotes?: Record<string, string>;
 }
 
-const LANE_LAND_KEYS = new Set(["mode", "remote", "ciGraceMs", "ciTimeoutMs", "requiredChecks", "remotes"]);
+const LANE_LAND_KEYS = new Set([
+	"mode",
+	"remote",
+	"ciGraceMs",
+	"ciTimeoutMs",
+	"requiredChecks",
+	"autoMerge",
+	"remotes",
+]);
 
 /** Default CI wait bounds of a landed PR; `lanes.pr-land` falls back to these when the config leaves them unset. */
 export const CI_GRACE_MS = 300_000;
@@ -211,6 +221,9 @@ export function laneLandOf(configPath: string, value: unknown): Record<string, L
 		for (const key of Object.keys(entry)) if (!LANE_LAND_KEYS.has(key)) invalid(configPath, `${field}.${key}`);
 		const mode = entry.mode ?? "ff";
 		if (mode !== "ff" && mode !== "pr") invalid(configPath, `${field}.mode`);
+		const autoMerge = entry.autoMerge;
+		if (autoMerge !== undefined && (typeof autoMerge !== "boolean" || mode !== "pr"))
+			invalid(configPath, `${field}.autoMerge`);
 		const remote = optionalString(configPath, entry, "remote", `${field}.remote`);
 		if (remote !== undefined && !REMOTE_NAME.test(remote)) invalid(configPath, `${field}.remote`);
 		const ms = (key: "ciGraceMs" | "ciTimeoutMs"): number | undefined => {
@@ -249,6 +262,7 @@ export function laneLandOf(configPath: string, value: unknown): Record<string, L
 			...(ciGraceMs === undefined ? {} : { ciGraceMs }),
 			...(ciTimeoutMs === undefined ? {} : { ciTimeoutMs }),
 			...(required === undefined ? {} : { requiredChecks: [...(required as string[])] }),
+			...(autoMerge === undefined ? {} : { autoMerge }),
 			...(remotesRaw === undefined ? {} : { remotes: Object.fromEntries(remotes) }),
 		};
 	}
