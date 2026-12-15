@@ -7,7 +7,6 @@ import {
 	coldResumeTokens,
 	formatColdResumeNotice,
 	formatLargeLaneSessionNotice,
-	ROTATION_BLOCK_MAX_CHARS,
 	SESSION_ROTATE_MAX_BYTES,
 } from "../src/core/mailbox-cold-resume";
 import { HANDOFF_CONTEXT_HEADER } from "../src/core/mailbox-handoff";
@@ -151,14 +150,12 @@ describe("mailbox-cold-resume", () => {
 			expect(rotatedPrompt).not.toContain("이전 세션 파일");
 			expect(rotatedPrompt).not.toContain(previousFile);
 			expect(rotatedPrompt.endsWith("\n\n[현재 요청]\n지금 요청입니다")).toBe(true);
-			const block = rotatedPrompt.slice("prompt:".length, rotatedPrompt.indexOf("\n\n[현재 요청]\n"));
-			expect(block.length).toBeLessThanOrEqual(ROTATION_BLOCK_MAX_CHARS);
 			// The turn after the rotated one carries no rotation block.
 			await h.turn("다음 요청");
 			expect(promptsOf().at(-1)).toBe("prompt:[현재 요청]\n다음 요청");
 		});
 
-		test("AC-4: a block over 8000 characters drops the oldest exchanges first", async () => {
+		test("AC-4: a block over 8000 characters keeps every exchange", async () => {
 			h = new ColdResumeHarness({ tokens: 100_000 });
 			h.respond = (prompt) => `답:${prompt.at(-1)}${"긴".repeat(990)}`;
 			h.events = [usageEvent(100_000, 1_000)];
@@ -167,9 +164,8 @@ describe("mailbox-cold-resume", () => {
 			await h.turn("지금");
 			const rotatedPrompt = promptsOf().at(-1) ?? "";
 			const block = rotatedPrompt.slice("prompt:".length, rotatedPrompt.indexOf("\n\n[현재 요청]\n"));
-			expect(block.length).toBeLessThanOrEqual(ROTATION_BLOCK_MAX_CHARS);
-			expect(block).toContain("답:5");
-			expect(block).not.toContain("답:1");
+			expect(block.length).toBeGreaterThan(8000);
+			for (const tag of ["1", "2", "3", "4", "5"]) expect(block).toContain(`답:${tag}`);
 		});
 
 		test("AC-4b: the pending row survives the rotation in the new epoch, is sent once, and its delivery follows", async () => {
@@ -660,7 +656,6 @@ describe("mailbox-handoff", () => {
 			expect(firstPrompt).toContain("오너 인계 메모: 다음 세대에서는 배포 체크부터 시작");
 			expect(firstPrompt).toContain("첫 번째 작업 정리해줘");
 			expect(firstPrompt).toContain("이어서 진행해줘");
-			expect(firstPrompt.length).toBeLessThanOrEqual(ROTATION_BLOCK_MAX_CHARS + 500);
 
 			await chatTurn("두 번째 질문");
 			const secondPrompt = promptsOf(drivers[1])[1] ?? "";

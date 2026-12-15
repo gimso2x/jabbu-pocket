@@ -26,8 +26,6 @@ import { threadRefOfOrigin } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 
-/** The rotation block's ceiling in characters; the oldest exchanges go first. */
-export const ROTATION_BLOCK_MAX_CHARS = 8000;
 /** Characters of one question or answer in the block (the agy path keeps its own, byte-based preview). */
 const EXCHANGE_PREVIEW_CHARS = 1000;
 /**
@@ -226,7 +224,7 @@ const preview = (text: string): string => {
 
 /**
  * The first prompt's context of a rotated omp session: the thread head and the previous epoch's latest exchanges
- * (oldest dropped first to stay within `ROTATION_BLOCK_MAX_CHARS`). The previous session file is deliberately not
+ * (all of them, without a total ceiling). The previous session file is deliberately not
  * named: it is raw omp JSONL carrying live attachment handles, and the washed exchanges already carry its content.
  */
 export function coldResumeContextBlock(
@@ -244,11 +242,7 @@ export function coldResumeContextBlock(
 			`${OWN_ANSWER_LINE}(${new Date(exchange.answeredAt).toISOString()}): ${preview(redactHistoricalAttachments(exchange.answer))}`,
 		]);
 	if (head.length + pairs.length === 0) return null;
-	const render = (dropped: number): string =>
-		[ROTATION_CONTEXT_HEADER, ...head, ...pairs.slice(dropped).flat()].join("\n");
-	let dropped = 0;
-	while (dropped < pairs.length && render(dropped).length > ROTATION_BLOCK_MAX_CHARS) dropped++;
-	return render(dropped).slice(0, ROTATION_BLOCK_MAX_CHARS);
+	return [ROTATION_CONTEXT_HEADER, ...head, ...pairs.flat()].join("\n");
 }
 
 /** One line to the new turn's thread when it resumes a large conversation whose cache has expired; returns the baseline noticed. */

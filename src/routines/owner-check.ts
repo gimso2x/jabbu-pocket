@@ -5,8 +5,6 @@ import { dirname, join } from "node:path";
 import { localDay } from "../time";
 import { hasSecretShape } from "./secret-shape";
 
-/** @public 관찰지 크기 상한(바이트). 넘으면 세션 주입 때 잘릴 수 있다. */
-export const OWNER_CHECK_DEFAULT_MAX_BYTES = 12288;
 /** @public `결정 기록`에 둘 수 있는 항목 수 상한. */
 export const OWNER_CHECK_DEFAULT_MAX_DECISIONS = 12;
 /** @public 관찰지의 다섯 절 이름. 파일에 이 순서대로 있어야 한다. */
@@ -147,10 +145,11 @@ export function checkOwnerNotes(options: OwnerCheckOptions): OwnerCheckResult {
 		problems.push(`missing: owner.md 없음(${path})`);
 		return toResult(problems);
 	}
-	const maxBytes = options.maxBytes ?? OWNER_CHECK_DEFAULT_MAX_BYTES;
 	const maxDecisions = options.maxDecisions ?? OWNER_CHECK_DEFAULT_MAX_DECISIONS;
 	const size = statSync(path).size;
-	if (size > maxBytes) problems.push(`size_over: ${size}B > ${maxBytes}B`);
+	if (options.maxBytes !== undefined && size > options.maxBytes) {
+		problems.push(`size_over: ${size}B > ${options.maxBytes}B`);
+	}
 
 	const text = readFileSync(path, "utf8");
 	const lines = text.split("\n");

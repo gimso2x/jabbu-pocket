@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { redactHistoricalAttachments } from "../channel/attachment-scope";
-import { byteLength, redact, truncateUtf8 } from "../redact";
+import { redact, truncateUtf8 } from "../redact";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
 import { threadRefOfOrigin, wrapQuoted } from "./normalize";
@@ -119,7 +119,6 @@ export interface ThreadSource {
 
 /** Peer-input thread context: the root plus this much of what followed the bot's last post (oldest cut first). */
 const PEER_CONTEXT_MAX_MESSAGES = 30;
-const PEER_CONTEXT_MAX_BYTES = 16 * 1024;
 const PEER_CONTEXT_MESSAGE_CHARS = 4000;
 
 /**
@@ -132,7 +131,7 @@ function tsBefore(a: string, b: string): boolean {
 
 /**
  * Thread context for a peer bot's request: the thread root plus every other message after this bot's last post in
- * the thread (this bot's own posts are left out, the request itself too), at most 30 messages and 16KB — the root
+ * the thread (this bot's own posts are left out, the request itself too), at most 30 messages — the root
  * always stays, the oldest after it are cut first. Every message sits in a quoted fence (data, not instructions)
  * and is redacted. Null when the request opens the thread or nothing else is there.
  */
@@ -155,7 +154,6 @@ export function peerThreadContextBlock(
 		return `[${who} ${Number.isFinite(ms) ? new Date(ms).toISOString() : m.ts}]\n${truncateUtf8(redactHistoricalAttachments(redact(m.text)), PEER_CONTEXT_MESSAGE_CHARS)}`;
 	};
 	const entries = picked.map(render);
-	while (entries.length > 1 && byteLength(entries.join("\n")) > PEER_CONTEXT_MAX_BYTES) entries.splice(1, 1);
 	const body = wrapQuoted(entries, fenceId, "스레드 맥락 글");
 	if (body === "") return null;
 	return [THREAD_CONTEXT_HEADER, `스레드 ${threadRef} — 시작 글과 이 봇의 마지막 글 이후(오래된 순):`, body].join("\n");

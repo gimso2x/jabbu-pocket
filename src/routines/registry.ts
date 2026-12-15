@@ -11,12 +11,7 @@ import { MEMORY_AUDIT_DEFAULT_KEEP_SNAPSHOTS, MEMORY_AUDIT_DEFAULT_LIMIT, parseZ
 import { checkMemoryAuditFile, findMemoryAuditReplacement, verifyMemoryAudit } from "./memory-audit-check";
 import { collectMemoryAudit } from "./memory-audit-collect";
 import { snapshotMemoryAudit } from "./memory-audit-snapshot";
-import {
-	checkOwnerNotes,
-	OWNER_CHECK_DEFAULT_MAX_BYTES,
-	OWNER_CHECK_DEFAULT_MAX_DECISIONS,
-	snapshotOwnerNotes,
-} from "./owner-check";
+import { checkOwnerNotes, OWNER_CHECK_DEFAULT_MAX_DECISIONS, snapshotOwnerNotes } from "./owner-check";
 import { collectOwnerDigest } from "./owner-digest";
 import { memoryAuditProcedure } from "./procedures/memory-audit";
 import { ownerDistillProcedure } from "./procedures/owner-distill";
@@ -113,7 +108,7 @@ function ownerDistillStage(stage: RoutineStage, ctx: RoutineContext): RoutineSta
 			workspaceDir: ctx.workspaceDir,
 			now: ctx.now,
 			timezone: ctx.timezone,
-			maxBytes: ctx.config.maxBytes ?? OWNER_CHECK_DEFAULT_MAX_BYTES,
+			maxBytes: ctx.config.maxBytes,
 			maxDecisions: ctx.config.maxDecisions ?? OWNER_CHECK_DEFAULT_MAX_DECISIONS,
 		});
 		const ledger = ledgerValidate({

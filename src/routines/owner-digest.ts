@@ -8,7 +8,6 @@ import { formatLocal } from "../time";
 import { maskRoutineText } from "./secret-shape";
 
 export const OWNER_DIGEST_MAX_OWNER_CHARS = 2000;
-export const OWNER_DIGEST_MAX_BYTES = 24 * 1024;
 export const OWNER_DIGEST_DELIVERY_CHARS = 300;
 
 /** 한 항목의 오너 발화가 화면에서 차지하는 최대 글자수(수집·상한과 별개의 표시 한도). */
@@ -85,7 +84,7 @@ export function collectOwnerDigest(options: OwnerDigestOptions): OwnerDigestResu
 	const hours = options.hours ?? 24;
 	const afterId = options.afterId ?? 0;
 	const ownerCap = options.maxOwnerChars ?? OWNER_DIGEST_MAX_OWNER_CHARS;
-	const byteCap = options.maxBytes ?? OWNER_DIGEST_MAX_BYTES;
+	const byteCap = options.maxBytes;
 	const sinceMs = options.now - hours * 3_600_000;
 	const dbPath = join(options.homeDir, "jabbu.db");
 	const empty = (ok: boolean, text: string): OwnerDigestResult => ({
@@ -144,7 +143,7 @@ export function collectOwnerDigest(options: OwnerDigestOptions): OwnerDigestResu
 			);
 			const nextBlocks = [...blocks, candidate];
 			const trial = [headerLine(hours, nextBlocks.length, afterId), ...nextBlocks].join("\n");
-			if (ownerChars + ownerText.length > ownerCap || byteLength(trial) > byteCap) {
+			if (ownerChars + ownerText.length > ownerCap || (byteCap !== undefined && byteLength(trial) > byteCap)) {
 				truncated = true;
 				break;
 			}
