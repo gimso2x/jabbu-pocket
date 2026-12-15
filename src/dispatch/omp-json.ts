@@ -2,6 +2,7 @@
 
 import { withOmpProfile } from "../omp/env";
 import { withHostedBaseOverlay } from "../omp/hosted-overlay";
+import { withSystemPromptFile } from "../omp/system-prompt-file";
 import { redactThenClip } from "../redact";
 import { messageCost } from "../turn/turn-cap";
 import { dispatchEnv, type OmpPrintOptions, type OmpPrintResult, ompPrintArgs, realProcessRunner } from "./omp";
@@ -55,15 +56,19 @@ export function parseJsonRun(stdout: string): { text: string; costUsd: number; c
 
 /** `runOmpPrint`와 같은 인자·환경·실패 표기로 `--mode json`을 돌려 사용량까지 돌려준다. */
 export async function runOmpPrintJson(options: OmpPrintOptions): Promise<OmpJsonResult> {
-	const result = await (options.run ?? realProcessRunner)(
+	const result = await withSystemPromptFile(
 		[...ompPrintArgs(withHostedBaseOverlay(options)), "--mode", "json", "--", options.task],
-		{
-			cwd: options.cwd,
-			timeoutMs: options.timeoutMs ?? 600_000,
-			stdoutCap: JSON_STDOUT_CAP,
-			env: { ...withOmpProfile(dispatchEnv(options.inheritedEnv ?? process.env), options.ompProfile), ...options.env },
-			...(options.signal === undefined ? {} : { signal: options.signal }),
-		},
+		(argv) =>
+			(options.run ?? realProcessRunner)(argv, {
+				cwd: options.cwd,
+				timeoutMs: options.timeoutMs ?? 600_000,
+				stdoutCap: JSON_STDOUT_CAP,
+				env: {
+					...withOmpProfile(dispatchEnv(options.inheritedEnv ?? process.env), options.ompProfile),
+					...options.env,
+				},
+				...(options.signal === undefined ? {} : { signal: options.signal }),
+			}),
 	);
 	const parsed = parseJsonRun(result.stdout);
 	const suffix = result.timedOut ? "\n\n[시간 초과로 중단됨 — 출력 일부만 수집]" : "";

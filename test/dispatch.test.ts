@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { herdrFailure } from "../src/dispatch/herdr-output";
@@ -31,6 +31,7 @@ import { buildFloorsPrompt, floorsSystemPrompt } from "../src/safety/prompt";
 import { openStore } from "../src/store/db";
 import { localTask } from "./helpers/local-task";
 import { aliveNotZombie as alive } from "./helpers/process-wait";
+import { inlinePromptFile } from "./helpers/prompt-file";
 import { within } from "./helpers/within";
 
 /** What every non-isolated `omp -p` now starts with: the binary, then the hosted overlay ahead of the owner's. */
@@ -245,7 +246,7 @@ describe("runOmpPrint (simple mode)", () => {
 			maxChars: 8_000,
 			inheritedEnv: { PATH: "/usr/bin", SLACK_BOT_TOKEN: "xoxb-x" },
 			run: async (cmd) => {
-				seen = cmd;
+				seen = inlinePromptFile(cmd);
 				return { code: 0, stdout: output, timedOut: false };
 			},
 		});
@@ -258,6 +259,28 @@ describe("runOmpPrint (simple mode)", () => {
 		expect(result.output.length).toBeLessThanOrEqual(8_000);
 	});
 
+	test("the appendix reaches omp as an owner-only file path, not argv text, and the file is gone after the run", async () => {
+		const appendix = `FLOORS\n${"규칙".repeat(50_000)}`;
+		let raw: string[] = [];
+		let during: { text: string; mode: number } | undefined;
+		await runOmpPrint({
+			task: "t",
+			cwd: "/ws",
+			systemPromptAppendix: appendix,
+			ompBin: "/bin/omp",
+			run: async (cmd) => {
+				raw = cmd;
+				const path = cmd[cmd.indexOf("--append-system-prompt") + 1] as string;
+				during = { text: readFileSync(path, "utf8"), mode: statSync(path).mode & 0o777 };
+				return { code: 0, stdout: "ok", timedOut: false };
+			},
+		});
+		const path = raw[raw.indexOf("--append-system-prompt") + 1] as string;
+		expect(raw.some((word) => word.includes("FLOORS"))).toBe(false);
+		expect(during).toEqual({ text: appendix, mode: 0o600 });
+		expect(existsSync(path)).toBe(false);
+	});
+
 	test("a task that starts with '-' goes after `--`, so omp reads it as the prompt, not a flag (B-3)", async () => {
 		for (const task of ["- 빌드", "--version"]) {
 			let seen: string[] = [];
@@ -267,7 +290,7 @@ describe("runOmpPrint (simple mode)", () => {
 				systemPromptAppendix: "FLOORS",
 				ompBin: "/bin/omp",
 				run: async (cmd) => {
-					seen = cmd;
+					seen = inlinePromptFile(cmd);
 					return { code: 0, stdout: "ok", timedOut: false };
 				},
 			});
@@ -293,7 +316,7 @@ describe("runOmpPrint (simple mode)", () => {
 	test("lane review: model, tools and signal reach the runner; without them the argv is unchanged", async () => {
 		const seen: { cmd: string[]; signal?: AbortSignal | undefined }[] = [];
 		const run = async (cmd: string[], opts: { signal?: AbortSignal }) => {
-			seen.push({ cmd, signal: opts.signal });
+			seen.push({ cmd: inlinePromptFile(cmd), signal: opts.signal });
 			return { code: 0, stdout: "ok", timedOut: false };
 		};
 		const abort = new AbortController();
@@ -327,7 +350,7 @@ describe("runOmpPrint (simple mode)", () => {
 	test("lane review isolation AC-1: --config <overlay> and the four --no-* flags follow --no-session; absent, the argv is unchanged", async () => {
 		const seen: string[][] = [];
 		const run = async (cmd: string[]) => {
-			seen.push(cmd);
+			seen.push(inlinePromptFile(cmd));
 			return { code: 0, stdout: "ok", timedOut: false };
 		};
 		const base = { task: "-t", cwd: "/ws", systemPromptAppendix: "F", ompBin: "/bin/omp", run };
@@ -357,7 +380,7 @@ describe("runOmpPrint (simple mode)", () => {
 	test("hosted overlay AC-2: the hosted overlay comes ahead of the owner's overlay, and an isolated run gets neither", async () => {
 		const seen: string[][] = [];
 		const run = async (cmd: string[]) => {
-			seen.push(cmd);
+			seen.push(inlinePromptFile(cmd));
 			return { code: 0, stdout: "ok", timedOut: false };
 		};
 		const base = { task: "t", cwd: "/ws", systemPromptAppendix: "F", ompBin: "/bin/omp", run };
@@ -377,7 +400,7 @@ describe("simple mode risk gate", () => {
 		const approvals: string[] = [];
 		const built = buildTool({
 			run: async (cmd) => {
-				runs.push(cmd);
+				runs.push(inlinePromptFile(cmd));
 				return exit0("결과 요약\n");
 			},
 			...(approval === undefined
@@ -1501,7 +1524,7 @@ describe("worker omp arguments (agentArgs)", () => {
 	function recorder() {
 		const seen: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
-			seen.push(cmd);
+			seen.push(inlinePromptFile(cmd));
 			const created = { workspace: { workspace_id: "W1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } };
 			const isCreate = cmd.some((word) => word === "create" || word === "'create'");
 			return isCreate ? resultJson(created) : exit0("{}");
@@ -2272,7 +2295,7 @@ describe("dispatch-qa-i-low", () => {
 				workspaceDir: "/h/workspace",
 				log: { info() {}, warn() {} },
 				run: async (cmd, opts) => {
-					cmdSeen = cmd;
+					cmdSeen = inlinePromptFile(cmd);
 					seenSignal = opts.signal;
 					return { code: 0, stdout: "ok", timedOut: false };
 				},
@@ -2281,6 +2304,7 @@ describe("dispatch-qa-i-low", () => {
 			await tool.execute({ task: "빌드 상태 요약" }, { signal: controller.signal });
 			expect(seenSignal).toBe(controller.signal);
 			const appendix = cmdSeen[cmdSeen.indexOf("--append-system-prompt") + 1] ?? "";
+			expect(appendix).toContain("never use the `ask` tool");
 			expect(appendix).not.toContain("discord_send_file");
 			expect(appendix).not.toContain("jabbu_request_approval(");
 		});

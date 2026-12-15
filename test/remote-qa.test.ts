@@ -698,6 +698,50 @@ describe("remote-qa-simple-offload", () => {
 	});
 
 	describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatchTool)", () => {
+		test("the print script really run by bash: an appendix past 128 KiB and a multi-line task arrive whole, the appendix as a file path", async () => {
+			const dir = tmpDir();
+			const workDir = join(dir, "work");
+			mkdirSync(workDir);
+			const appendix = `FLOORS\n${"원격".repeat(50_000)}\n끝`;
+			const task = "첫 줄\n- 둘째 줄 '따옴표' $HOME";
+			expect(Buffer.byteLength(appendix)).toBeGreaterThan(128 * 1024);
+			const expected = join(dir, "expected-appendix.txt");
+			writeFileSync(expected, appendix);
+			const ompBin = join(dir, "omp");
+			writeFileSync(
+				ompBin,
+				[
+					"#!/bin/bash",
+					'for a in "$@"; do last="$a"; done',
+					'while [ $# -gt 0 ]; do if [ "$1" = --append-system-prompt ]; then shift; P="$1"; fi; shift; done',
+					`if [ -f "$P" ] && cmp -s "$P" ${JSON.stringify(expected)}; then printf 'SIMPLE_OK\\n%s' "$last"; else echo "bad appendix arg: $P" >&2; exit 3; fi`,
+					"",
+				].join("\n"),
+				{ mode: 0o755 },
+			);
+			let script = "";
+			const run = simpleRunner({
+				cwd: workDir,
+				print: (sent, _host, stdin) => {
+					script = sent;
+					const res = spawnSync("bash", ["-c", sent], {
+						encoding: "utf8",
+						input: stdin,
+						env: { ...process.env, HOME: dir },
+					});
+					return { code: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "", timedOut: false };
+				},
+			});
+			const res = await runSimpleWithOffload(
+				{ task, cwd: dir, systemPromptAppendix: appendix, ompBin: "/bin/omp-local", run },
+				simpleCtx(dir, { dispatchHosts: { node3: { ...node3Host, ompBin, workDir } } }),
+			);
+			expect(res).toMatchObject({ ok: true, code: 0 });
+			expect(res.output).toBe(`SIMPLE_OK\n${task}`);
+			expect(script).not.toContain(Buffer.from(appendix, "utf8").toString("base64").slice(0, 64));
+			expect(Buffer.byteLength(script)).toBeLessThan(64 * 1024);
+		});
+
 		test("referencesLocalWorkspace detects workspaceDir or homeDir paths", () => {
 			expect(referencesLocalWorkspace("/home/u/workspace/notes.md 읽어줘", "/home/u/workspace", "/home/u/.jabbu")).toBe(
 				true,
@@ -754,7 +798,11 @@ describe("remote-qa-simple-offload", () => {
 			expect(remoteAns).not.toContain(fakeSecret);
 			expect(sshExecs).toHaveLength(1);
 			expect(sshExecs[0]?.host).toBe("node3");
-			expect(sshExecs[0]?.stdin).toBe("TypeScript 구조 설명");
+			const [appendixLine, ...taskLines] = (sshExecs[0]?.stdin ?? "").split("\n");
+			expect(taskLines.join("\n")).toBe("TypeScript 구조 설명");
+			expect(Buffer.from(appendixLine ?? "", "base64").toString("utf8")).toContain("never use the `ask` tool");
+			expect(sshExecs[0]?.script).toContain('--append-system-prompt "$TMPDIR/appendix.txt"');
+			expect(sshExecs[0]?.script).not.toContain(appendixLine ?? "");
 			expect(sshExecs[0]?.script).toContain("trap 'rm -rf \"$TMPDIR\"' EXIT HUP INT TERM");
 			expect(sshExecs[0]?.script).toContain("appendix.txt");
 			expect(sshExecs[0]?.script).toContain("overlay.yml");
@@ -1454,7 +1502,14 @@ describe("remote-qa-remote", () => {
 				mkdirSync(join(qaDir, "copy"), { recursive: true });
 				const payload = /'([A-Za-z0-9+/=]+)' \| base64 -d > "\$QA_DIR\/run-qa\.sh"/.exec(raw)?.[1] ?? "";
 				writeFileSync(join(qaDir, "run-qa.sh"), Buffer.from(payload, "base64"), { mode: 0o700 });
-				writeFileSync(join(qaDir, "appendix.txt"), "");
+				// The setup script's own appendix line, really run: the appendix comes on the setup's stdin.
+				const appendixLine = raw.split("\n").find((line) => line.includes('"$QA_DIR/appendix.txt"')) ?? "exit 9";
+				const wrote = spawnSync("bash", ["-c", `set -e\nQA_DIR=${JSON.stringify(qaDir)}\n${appendixLine}`], {
+					encoding: "utf8",
+					input: opts.stdin ?? "",
+				});
+				if (wrote.status !== 0)
+					return { code: 1, stdout: "", stderr: `appendix line failed: ${wrote.stderr}`, timedOut: false };
 				return {
 					code: 0,
 					stdout: `JABBU_QA_HEAD=${sha}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`,
@@ -1495,12 +1550,13 @@ describe("remote-qa-remote", () => {
 		hosts: Record<string, DispatchHostConfig>;
 		run: ProcessRunner;
 		qaFallbackLocal: boolean;
+		systemPromptAppendix?: string;
 	}) {
 		const deps = attachRemoteQa(
 			{
 				ompBin: "/bin/omp-local",
 				ompProfile: "qa-prof",
-				systemPromptAppendix: "FLOORS",
+				systemPromptAppendix: input.systemPromptAppendix ?? "FLOORS",
 				worktreesDir: join(input.dir, "qa-worktrees"),
 				overlaysDir: join(input.dir, "reviews"),
 				now: () => 1_700_000_000_000,
@@ -1576,6 +1632,47 @@ describe("remote-qa-remote", () => {
 			expect(res.verdict).toBe("inconclusive");
 			expect((res as { reason?: string }).reason).toContain("254");
 			expect((res as { reason?: string }).reason).not.toContain("SSH 실패");
+		});
+	});
+
+	describe("remote QA: the appendix rides on the setup's stdin and reaches omp as a file path", () => {
+		test("an appendix past one argv element's 128 KiB is in no ssh script, and omp gets the path of a file holding it whole", async () => {
+			const appendix = `FLOORS\n${"검수".repeat(50_000)}\n[역할 정체성(review)]`;
+			expect(Buffer.byteLength(appendix)).toBeGreaterThan(128 * 1024);
+			const expected = join(tmpDir(), "expected-appendix.txt");
+			writeFileSync(expected, appendix);
+			const { bin, home, ompBin } = fakeBin(
+				[
+					"#!/bin/bash",
+					'while [ $# -gt 0 ]; do if [ "$1" = --append-system-prompt ]; then shift; P="$1"; fi; shift; done',
+					`if [ -f "$P" ] && cmp -s "$P" ${JSON.stringify(expected)}; then echo '{"verdict":"PASS","findings":["appendix by path"]}'; else echo "bad appendix arg: $P" >&2; exit 3; fi`,
+					"",
+				].join("\n"),
+				passthroughSystemdRun,
+			);
+			const { dir, sha, policy, subject, hosts } = qaFixture(ompBin);
+			const scripts: string[] = [];
+			const inner = fakeHostRun({ home, bin, sha, onLocal: () => {} });
+			const res = await runRemote({
+				dir,
+				sha,
+				policy,
+				subject: subject as unknown as Record<string, unknown>,
+				hosts,
+				run: async (cmd, opts) => {
+					if (cmd[0] === "ssh") scripts.push(cmd.at(-1) ?? "");
+					return inner(cmd, opts);
+				},
+				qaFallbackLocal: false,
+				systemPromptAppendix: appendix,
+			});
+			expect(res.verdict).toBe("PASS");
+			expect(res.findings).toEqual(["appendix by path"]);
+			const encoded = Buffer.from(appendix, "utf8").toString("base64").slice(0, 64);
+			for (const script of scripts) {
+				expect(script).not.toContain(encoded);
+				expect(Buffer.byteLength(script)).toBeLessThan(64 * 1024);
+			}
 		});
 	});
 

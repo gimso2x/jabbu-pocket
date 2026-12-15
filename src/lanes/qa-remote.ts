@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { type DispatchHostConfig, type DispatchPoolConfig, MEMORY_LIMIT } from "../config-dispatch-hosts";
 import type { LaneLandRepoConfig } from "../config-validate";
 import { dispatchEnv, ompPrintArgs, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { asFilePrompt } from "../omp/system-prompt-file";
 import { profileExportLines } from "../ops/host-health";
 import { defaultRemoteProbeCache, type RemoteProbeCache } from "../ops/remote-capacity";
 import { redactThenClip } from "../redact";
@@ -65,7 +66,7 @@ function buildRunnerScript(runKey: string, ompBin: string, model: string, ompPro
 		`QA_DIR="$HOME/.jabbu-qa/${runKey}"`,
 		'cd "$QA_DIR/copy" || exit 1',
 		// omp's own 255 is the same byte as ssh's failure code on the wire: remap it so the caller only falls back to a local run on a genuine ssh 255 (simple-remote r51 F3 does the same in its wrapper).
-		`${remoteShellQuote(ompBin)} -p --no-session --config "$QA_DIR/isolation.omp.yml" --no-extensions --no-skills --no-rules --no-context-files --config "$QA_DIR/policy.omp.yml" --append-system-prompt "$(cat "$QA_DIR/appendix.txt")" --model ${remoteShellQuote(model)} -- "$(cat "$QA_DIR/prompt.txt")"; rc=$?; if [ "$rc" = 255 ]; then echo "omp exited 255 (remapped to 254: ssh failure is 255)" >&2; rc=254; fi; exit "$rc"`,
+		`${remoteShellQuote(ompBin)} -p --no-session --config "$QA_DIR/isolation.omp.yml" --no-extensions --no-skills --no-rules --no-context-files --config "$QA_DIR/policy.omp.yml" --append-system-prompt "$QA_DIR/appendix.txt" --model ${remoteShellQuote(model)} -- "$(cat "$QA_DIR/prompt.txt")"; rc=$?; if [ "$rc" = 255 ]; then echo "omp exited 255 (remapped to 254: ssh failure is 255)" >&2; rc=254; fi; exit "$rc"`,
 	].join("\n");
 }
 
@@ -75,7 +76,6 @@ function buildSetupScript(input: {
 	/** The claim commit: the worktree is built from the sha, never the ref name — a sweep deleting the ref between push and setup cannot break it (exit 128). */
 	sha: string;
 	policyOverlay: string;
-	appendix: string;
 	runnerScript: string;
 	/** The host's `omp` binary: the receipt records the version it printed. */
 	ompBin: string;
@@ -95,7 +95,8 @@ function buildSetupScript(input: {
 		'if [ -d "$REMOTE_REPO/node_modules" ] && [ ! -e "$COPY/node_modules" ]; then ln -s "$REMOTE_REPO/node_modules" "$COPY/node_modules"; fi',
 		`printf '%s' ${remoteShellQuote(b64(REVIEW_OVERLAY_YAML))} | base64 -d > "$QA_DIR/isolation.omp.yml" && chmod 600 "$QA_DIR/isolation.omp.yml"`,
 		`printf '%s' ${remoteShellQuote(b64(input.policyOverlay))} | base64 -d > "$QA_DIR/policy.omp.yml" && chmod 600 "$QA_DIR/policy.omp.yml"`,
-		`printf '%s' ${remoteShellQuote(b64(input.appendix))} | base64 -d > "$QA_DIR/appendix.txt" && chmod 600 "$QA_DIR/appendix.txt"`,
+		// The appendix comes on stdin, not in this script (one argv element, 128 KiB on Linux); omp reads the file by path.
+		'cat > "$QA_DIR/appendix.txt" && chmod 600 "$QA_DIR/appendix.txt"',
 		`printf '%s' ${remoteShellQuote(b64(input.runnerScript))} | base64 -d > "$QA_DIR/run-qa.sh" && chmod 700 "$QA_DIR/run-qa.sh"`,
 		'printf \'JABBU_QA_HEAD=%s\\nJABBU_QA_COPY=%s\\n\' "$HEAD" "$COPY"',
 		// The receipt records the host it ran on: its own OS, machine type and omp, not this daemon's (`receiptStale`).
@@ -322,7 +323,6 @@ export async function runRemoteQa(
 				remoteRepo,
 				sha,
 				policyOverlay,
-				appendix: deps.systemPromptAppendix,
 				runnerScript,
 				ompBin,
 			});
@@ -330,6 +330,7 @@ export async function runRemoteQa(
 			const setupRes = await run(sshCommand(entry.ssh, ["bash", "-lc", remoteShellQuote(setupScript)]), {
 				timeoutMs: SETUP_TIMEOUT_MS,
 				env: childEnv,
+				stdin: asFilePrompt(deps.systemPromptAppendix),
 				...(input.signal === undefined ? {} : { signal: input.signal }),
 			});
 			const setupSshFailed = setupRes.code === SSH_FAILURE || setupRes.code === null;
