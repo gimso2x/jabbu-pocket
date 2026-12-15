@@ -146,7 +146,7 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)은 스레�
   | `souls/review.md` | 레인·[TASK] 독립 리뷰(`omp -p`) 시스템 프롬프트(리뷰마다 새로 읽음) |
   | `souls/monitor.md` | 모니터 세션. 있으면 기본 `soul.md` 절 대신 붙고 `owner.md`는 그대로 |
 
-  `jabbu-pocket doctor`는 `souls/`에 위 네 이름 아닌 파일이 있으면 `unknown role`, 역할 파일이 4KB의 90%를 넘으면 경고합니다. `workspace/` 전체가 [백업](operations.md#백업) 번들에 들어갑니다.
+  `jabbu-pocket doctor`는 `souls/`에 위 네 이름 아닌 파일이 있으면 `unknown role`, 역할 파일이 4KB의 90%를 넘으면 경고합니다. `workspace/` 전체가 [백업](operations.md#백업) 번들에 들어갑니다. 고쳐 쓸 출발점은 [`examples/souls/`](../examples/souls)(말투 `soul.md`와 역할 파일 `lane`·`task`·`review`)에 있습니다.
 - **캐시 고정**: 세 파일을 고쳐도 캐시가 산 대화는 깨지 않습니다(프롬프트가 한 글자라도 바뀌면 대화 전체를 캐시에 다시 써야 함). 대화(오리진의 epoch)마다 안전 바닥글 고정 부분과 세 파일 내용을 세션 디렉터리 `pinned-owner-docs.txt`(0600)에 고정해 같은 epoch의 다음 자식도 씁니다(데몬 메모리 키로 서명(HMAC)해 자식이 바꿔도 무시).
   - 고친 내용은 그 대화의 마지막 모델 호출이 공급자 캐시 수명(Anthropic 1시간)보다 오래됐을 때·`!new`로 새 epoch를 열 때·처음 띄울 때 들어갑니다. 마지막 호출 시각을 모르면(세션 파일 없음·캐시 수명 모르는 공급자·agy 드라이버) 고정 없이 매번 새로 읽습니다. 그래서 배포로 바닥글이 바뀌어도 캐시 산 대화에는 최대 캐시 수명만큼 늦게 들어갑니다.
   - 고정본이 깨졌거나 읽을 수 없으면 새로 읽고 `pinned_owner_docs_unusable`. 대화마다 바뀌는 바닥글 줄(피어 봇 목록·피어 글로 줄어든 도구 안내·레인 채널 없음 안내·자동 후속 줄)은 고정 없이 `## 이 대화 / This conversation` 아래 맨 뒤에 매번 붙입니다. 작업 레인·스킬 리뷰 세션은 고정본 없이 매번 새로 만듭니다.

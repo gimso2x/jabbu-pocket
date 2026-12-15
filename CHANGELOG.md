@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 소울 예시: `examples/souls/`에 말투만 정한 `soul.md`(오너 원문 블록·행동 수준 말투 줄·예문·말투가 닿는 곳)와 말투 없는 역할 파일 `souls/lane.md`·`task.md`·`review.md`를 넣고 [페르소나와 답변 형식](docs/usage.md#페르소나와-답변-형식)에서 연결했습니다. 코드 변경은 없습니다.
+
 ## 0.2.20 — 2026-12-15
 
 > ⚠️ DB 스키마 변동 없음(23). 설정 `channels.discord.peerBots[]`에 선택 키 `wakeCommand`가 생겼습니다(재시작 키). 저장소 루트 `PROGRESS.md`는 더 이상 추적하지 않습니다.
