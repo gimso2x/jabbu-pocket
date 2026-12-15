@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError } from "../src/config";
@@ -18,6 +18,14 @@ import {
 	oneLine,
 	runCouncil,
 } from "../src/dispatch/council";
+import {
+	clipUtf8,
+	extractReferencedPaths,
+	NO_TOOL_PROMPT_MAX_BYTES,
+	readReferencedFiles,
+	runNoToolCall,
+	splitMaterialChunks,
+} from "../src/dispatch/council-notool";
 import { COUNCIL_UNCONFIGURED_TEXT, CouncilService, type CouncilServiceDeps } from "../src/dispatch/council-run";
 import { ompPrintArgs } from "../src/dispatch/omp";
 import { runOmpPrintJson } from "../src/dispatch/omp-json";
@@ -1235,6 +1243,126 @@ describe("council noToolModels", () => {
 			}
 		} finally {
 			h.cleanup();
+		}
+	});
+
+	test("extractReferencedPaths strips Korean particles and ignores URLs", () => {
+		const paths = extractReferencedPaths(
+			"/tmp/pr-1879.diff를 읽고 https://github.com/a/b/pull/1 과 /tmp/spec.md의 쟁점을 봐",
+		);
+		expect(paths).toEqual(["/tmp/pr-1879.diff", "/tmp/spec.md"]);
+	});
+
+	test("readReferencedFiles blocks secrets dir and sensitive filenames while redacting tokens", () => {
+		const dir = mkdtempSync(join(tmpdir(), "council-nt-"));
+		try {
+			const secrets = join(dir, "secrets");
+			mkdirSync(secrets, { recursive: true });
+			const okFile = join(dir, "review.diff");
+			const secretFile = join(secrets, "api.txt");
+			const envFile = join(dir, ".env.local");
+			const keyFile = join(dir, "priv.key");
+			writeFileSync(okFile, ["diff --git a/x b/x", "+const k = 'sk-1234567890abcdef1234567890abcdef';", ""].join("\n"));
+			writeFileSync(secretFile, "TOP_SECRET_VALUE");
+			writeFileSync(envFile, "ENV_SECRET=1");
+			writeFileSync(keyFile, "PRIVATE_KEY");
+			const files = readReferencedFiles(`${okFile} ${secretFile} ${envFile} ${keyFile}`, secrets);
+			expect(files.map((f) => f.label)).toEqual([okFile]);
+			expect(files[0]?.content).not.toContain("sk-1234567890abcdef1234567890abcdef");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("splitMaterialChunks splits multi-file git diff under byte cap and clips utf-8 safely", () => {
+		const f1 = `diff --git a/a.ts b/a.ts
+@@ -1,2 +1,2 @@
++${"가".repeat(250)}
+`;
+		const f2 = `diff --git a/b.ts b/b.ts
+@@ -1,2 +1,2 @@
++${"나".repeat(250)}
+`;
+		const { chunks, truncated } = splitMaterialChunks(f1 + f2, 900, 4);
+		expect(truncated).toBe(false);
+		expect(chunks.length).toBe(2);
+		for (const c of chunks) expect(Buffer.byteLength(c, "utf8")).toBeLessThanOrEqual(900);
+		expect(clipUtf8("가나다라", 7)).toBe("가나");
+	});
+
+	test("runNoToolCall chunks large files and synthesizes a combined answer", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "council-chunk-"));
+		try {
+			const diffPath = join(dir, "big.diff");
+			writeFileSync(
+				diffPath,
+				`diff --git a/one.ts b/one.ts
+@@ -1 +1 @@
++${"a".repeat(700)}
+diff --git a/two.ts b/two.ts
+@@ -1 +1 @@
++${"b".repeat(700)}
+`,
+			);
+			const seen: string[] = [];
+			const res = await runNoToolCall({
+				stage: "answer",
+				task: `${diffPath}를 검토해`,
+				timeoutMs: 30_000,
+				secretsDir: join(dir, "secrets"),
+				chunkBytes: 850,
+				runOnce: async (prompt) => {
+					seen.push(prompt);
+					return { ok: true, output: `답-${seen.length}`, costUsd: 0.01, calls: 1 };
+				},
+			});
+			expect(res.ok).toBe(true);
+			expect(seen.length).toBe(3); // 2 chunks + 1 synthesis
+			expect(seen[0]).toContain("[분할 검토 1/2]");
+			expect(seen[1]).toContain("[분할 검토 2/2]");
+			expect(seen[2]).toContain("2개 조각으로 나눠 검토한 결과");
+			expect(res.output).toBe("답-3");
+			expect(res.calls).toBe(3);
+			expect(res.costUsd).toBeCloseTo(0.03, 5);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("runNoToolCall clips oversized critique prompt under byte cap", async () => {
+		let sent = "";
+		const res = await runNoToolCall({
+			stage: "critique",
+			task: "x".repeat(NO_TOOL_PROMPT_MAX_BYTES + 5_000),
+			timeoutMs: 10_000,
+			secretsDir: "/nonexistent/secrets",
+			runOnce: async (prompt) => {
+				sent = prompt;
+				return { ok: true, output: "ok" };
+			},
+		});
+		expect(res.ok).toBe(true);
+		expect(sent).toContain("입력 크기 상한으로 뒤쪽 생략");
+		expect(Buffer.byteLength(sent, "utf8")).toBeLessThanOrEqual(NO_TOOL_PROMPT_MAX_BYTES + 100);
+	});
+
+	test("createCouncilService inlines referenced diff only for noToolModels", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "council-inline-"));
+		const { git } = laneGit();
+		const h = laneHarness({ lane: undefined, git, noToolModels: ["b/two"] });
+		try {
+			const diffPath = join(dir, "sample.diff");
+			writeFileSync(diffPath, ["diff --git a/foo.ts b/foo.ts", "+const UNIQUE_MARKER_123 = true;", ""].join("\n"));
+			await h.service.request("o", "t", `${diffPath}를 읽고 검토해`);
+			await h.service.idle();
+			const promptForA = h.cmds.find((c) => c[c.indexOf("--model") + 1] === "a/one")?.at(-1) ?? "";
+			const promptForB = h.cmds.find((c) => c[c.indexOf("--model") + 1] === "b/two")?.at(-1) ?? "";
+			expect(promptForA).not.toContain("UNIQUE_MARKER_123");
+			expect(promptForB).toContain("UNIQUE_MARKER_123");
+			expect(promptForB).toContain("첨부 자료(도구 없는 모델용 인라인)");
+		} finally {
+			h.cleanup();
+			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 });
