@@ -2,6 +2,7 @@ import { redact } from "../redact";
 import { nearlySame } from "./answer-dedupe";
 import { entryText, type OmpEntry } from "./driver";
 import { isProceduralInterim } from "./interim-speech";
+import { guardRunawayAnswer } from "./repetition-guard";
 import { stripToolCallMarkup, type ToolcallLeakHandler } from "./tool-markup";
 
 /** Turn-end body when the turn had no answer at all. */
@@ -15,13 +16,18 @@ export const INTERIM_CLOSING = "✅ 위 답으로 마칩니다";
  * non-assistant messages are left out, and an answer that nearly repeats the one right before it replaces it (the later
  * one is the latest wording), so a reminder-continued turn that re-writes its report sends it once.
  */
-export function turnAnswerParts(entries: readonly OmpEntry[], onLeak?: ToolcallLeakHandler): string[] {
+export function turnAnswerParts(
+	entries: readonly OmpEntry[],
+	onLeak?: ToolcallLeakHandler,
+	onRunaway?: (chars: number) => void,
+): string[] {
 	const parts: string[] = [];
 	for (const entry of entries) {
 		if (entry.type !== "message" || entry.message?.role !== "assistant" || entry.message.stopReason !== "stop")
 			continue;
-		const text = stripToolCallMarkup(entryText(entry), onLeak);
-		if (text.trim() === "") continue;
+		const stripped = stripToolCallMarkup(entryText(entry), onLeak);
+		if (stripped.trim() === "") continue;
+		const text = guardRunawayAnswer(stripped, onRunaway);
 		const previous = parts.at(-1);
 		if (previous !== undefined && nearlySame(previous, text)) parts.pop();
 		parts.push(text);
@@ -47,7 +53,7 @@ export function interimOf(
 	const { role, content, stopReason } = message as { role?: unknown; content?: unknown; stopReason?: unknown };
 	if (role !== "assistant") return undefined;
 	const text = stripToolCallMarkup(entryText({ id: "", type: "message", message: { content } }), onLeak);
-	if (stopReason === "stop") return text.trim() === "" ? undefined : { kind: "answer", text };
+	if (stopReason === "stop") return text.trim() === "" ? undefined : { kind: "answer", text: guardRunawayAnswer(text) };
 	if (stopReason !== "toolUse" || !Array.isArray(content)) return undefined;
 	const waits = content.some(
 		(part) =>

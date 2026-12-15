@@ -1,4 +1,5 @@
 import type { OmpFinal } from "../omp/driver";
+import { RunawayStreamWatch } from "../omp/repetition-guard";
 import type { InboundRow } from "../store/db-rows";
 import { createSubAgentCostCache } from "../turn/cost-cap";
 import { LiveTurn } from "./live-turn";
@@ -39,6 +40,9 @@ export function newActiveTurn(
 		tailWaiting: false,
 		providerLimitSeen: false,
 		stuck: createStuckDetector(),
+		repetitionText: new RunawayStreamWatch(),
+		repetitionThinking: new RunawayStreamWatch(),
+		repetitionAborting: false,
 		progress: { tools: 0, recentTools: [], steers: 0, retries: 0 },
 		live: new LiveTurn(clock, row.platformMessageId),
 		interim: [],

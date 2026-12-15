@@ -3,6 +3,7 @@ import type { ConversationContext } from "../channel/port";
 import type { Logger } from "../log";
 import { differingSession } from "../omp/agy-quota";
 import { OmpDriverError, type OmpFinal, type OmpSessionDriver, type TodoPhase } from "../omp/driver";
+import type { RunawayStreamWatch } from "../omp/repetition-guard";
 import { newestSessionFile } from "../omp/session-heal";
 import type { SessionLeaseCheck } from "../omp/session-lease";
 import type { Store } from "../store/db";
@@ -446,6 +447,10 @@ export interface ActiveTurn {
 	providerLimitSeen: boolean;
 	/** Tool repeat-loop counts of this turn (reset per turn). */
 	stuck: StuckDetector;
+	/** Stream repetition detectors (reset per assistant message) and abort latch. */
+	repetitionText?: RunawayStreamWatch;
+	repetitionThinking?: RunawayStreamWatch;
+	repetitionAborting?: boolean;
 	/** What the status message shows (`onProgress`). */
 	progress: TurnProgress;
 	/** What the turn is writing right now (dashboard `live` op); goes with the turn object, so every turn end clears it. */

@@ -1,3 +1,4 @@
+import { REPETITION_ABORT_PREFIX, REPETITION_LOOP_NOTICE } from "../omp/repetition-guard";
 import { classifyFailure, type FailureKind, formatResetHint } from "./failure-kind";
 
 /**
@@ -32,6 +33,7 @@ function fillReset(template: string, resetAt: string | undefined, fallback = "")
 
 /** Shared tail body for `reason`, without leading space or trailing `.`. */
 function failureTailBody(reason: string): string {
+	if (reason.startsWith(REPETITION_ABORT_PREFIX)) return REPETITION_LOOP_NOTICE.replace(/\.$/, "");
 	const { kind, limitScope, resetAt } = classifyFailure(reason);
 	if (kind === "provider_limit" && limitScope === "rate_limited") {
 		return fillReset(RATE_LIMITED_TAIL, resetAt, "잠시 뒤 ");
