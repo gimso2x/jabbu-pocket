@@ -711,6 +711,7 @@ export class OriginMailbox {
 			turn === undefined ||
 			originKey.startsWith(MONITOR_ORIGIN_PREFIX) ||
 			(miss.reason !== "child_restart" && miss.reason !== "unexplained") ||
+			(miss.reason === "unexplained" && miss.cacheWrite === 0) ||
 			miss.missedTokens < CACHE_MISS_NOTIFY_TOKENS ||
 			(this.#cacheNoticedAt !== undefined && call.at - this.#cacheNoticedAt < CACHE_MISS_NOTIFY_MS)
 		) {
