@@ -128,11 +128,14 @@ describe("mailbox-fallback", () => {
 				"Turn stopped: Refusal",
 				"Refusal (reasoning_extraction): blocked",
 				"Request failed: Content flagged by safety filters",
+				"Request failed: upstream reply had only an unparseable tool_call block (tool_call body 1538 bytes: invalid character '%' after object key:value pair at offset 979; raw 20999 bytes)",
+				"Request failed: upstream error: upstream reply had only an unparseable tool_call block (tool_call body 2103 bytes: invalid character 'h' at offset 1588; raw 119149 bytes)",
 			]) {
 				expect(isRefusalFallbackReason(reason)).toBe(true);
 			}
 			for (const reason of [
 				"Request failed: 429 rate_limit_error",
+				"Request failed: 502 Bad Gateway",
 				"Request failed: 529 overloaded_error",
 				"Request failed: 503 Service Unavailable",
 				"Request failed: 402 Payment Required",

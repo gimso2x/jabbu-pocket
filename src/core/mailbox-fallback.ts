@@ -9,7 +9,7 @@ import type { MailboxDeps } from "./mailbox-types";
 
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]);
 const REFUSAL_FALLBACK_REASON =
-	/^(?:(?:Request failed|Turn stopped):\s*)?(?:Refusal(?:\s*\([^)]*\)|\b)|Content flagged by safety filters\b)/i;
+	/^(?:(?:Request failed|Turn stopped):\s*)?(?:Refusal(?:\s*\([^)]*\)|\b)|Content flagged by safety filters\b|(?:upstream error:\s*)?upstream reply had only an unparseable tool_call block\b)/i;
 export const NON_SESSION_ROLES = new Set(["advisor", "fireworks-fast"]);
 
 interface PendingRefusalRestore {
