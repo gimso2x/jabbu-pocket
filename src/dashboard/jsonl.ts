@@ -51,12 +51,18 @@ export function* iterJsonlRecords(file: string, options: JsonlReadOptions = {}):
 				const end = piece.indexOf("\n", start);
 				if (end === -1) break;
 				const seg = piece.slice(start, end);
-				const line = parts.length === 0 ? seg : parts.join("") + seg;
-				if (parts.length > 0) parts.length = 0;
+				let line: string;
+				if (parts.length === 0) {
+					line = seg;
+				} else {
+					if (seg !== "") parts.push(seg);
+					line = parts.join("");
+					parts.length = 0;
+				}
 				if (!skipsLine(line, needles)) {
 					const entry = parseJsonlLine(line);
 					if (entry !== undefined) yield entry;
-					else if (line !== "") onDrop?.();
+					else if (line !== "" && line !== "\r") onDrop?.();
 				}
 				start = end + 1;
 			}
@@ -174,7 +180,7 @@ export function readTailJsonlRecords(
 				continue;
 			}
 			// The last element is the unterminated tail (the torn line); every other unparseable line is corrupt.
-			if (line !== "" && index < lines.length - 1) droppedLines += 1;
+			if (line !== "" && line !== "\r" && index < lines.length - 1) droppedLines += 1;
 		}
 		return { records, wholeFile: start === 0, droppedLines };
 	} finally {
