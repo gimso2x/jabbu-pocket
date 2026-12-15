@@ -41,6 +41,7 @@ import { RpcOmpDriver, type RpcOmpDriverOptions } from "../src/omp/rpc-driver";
 import { defaultDiskPaths } from "../src/ops/disk-gate";
 import { withSkillLock } from "../src/review/skill-io";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
+import { inlinePromptFile } from "./helpers/prompt-file";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 describe("omp-cli", () => {
@@ -1457,7 +1458,7 @@ describe("omp-profile", () => {
 		return {
 			calls,
 			run: async (cmd, opts) => {
-				calls.push({ cmd, opts });
+				calls.push({ cmd: inlinePromptFile(cmd), opts });
 				return { code: 0, stdout: "OK\n", timedOut: false };
 			},
 		};

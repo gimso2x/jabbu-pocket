@@ -3,6 +3,7 @@ import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { withHostedBaseOverlay } from "../omp/hosted-overlay";
 import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { type AssistantTail, lastAssistantProgram, parseLastAssistantOutput, sessionPathOf } from "../omp/session-tail";
+import { withSystemPromptFile } from "../omp/system-prompt-file";
 import { redact, redactThenClip } from "../redact";
 import {
 	type HerdrAgentList,
@@ -105,15 +106,17 @@ export function printResult({ stdout, stderr, code, timedOut }: RunProcessResult
 	};
 }
 
-/** `omp -p … -- <task>`: one-shot agent run for simple tasks. The task comes last after `--`, so a task starting with `-` is the prompt, never an omp flag. Output is capped; timeout kills the process tree. */
+/** `omp -p … -- <task>`: one-shot agent run for simple tasks. The task comes last after `--`, so a task starting with `-` is the prompt, never an omp flag. The appendix rides in a temp file, not argv (`withSystemPromptFile`). Output is capped; timeout kills the process tree. */
 export async function runOmpPrint(options: OmpPrintOptions): Promise<OmpPrintResult> {
 	const args = ompPrintArgs(withHostedBaseOverlay(options));
-	const result = await (options.run ?? realProcessRunner)([...args, "--", options.task], {
-		cwd: options.cwd,
-		timeoutMs: options.timeoutMs ?? 600_000,
-		env: { ...withOmpProfile(dispatchEnv(options.inheritedEnv ?? process.env), options.ompProfile), ...options.env },
-		...(options.signal === undefined ? {} : { signal: options.signal }),
-	});
+	const result = await withSystemPromptFile([...args, "--", options.task], (argv) =>
+		(options.run ?? realProcessRunner)(argv, {
+			cwd: options.cwd,
+			timeoutMs: options.timeoutMs ?? 600_000,
+			env: { ...withOmpProfile(dispatchEnv(options.inheritedEnv ?? process.env), options.ompProfile), ...options.env },
+			...(options.signal === undefined ? {} : { signal: options.signal }),
+		}),
+	);
 	return printResult(result, options.maxChars ?? 8_000);
 }
 

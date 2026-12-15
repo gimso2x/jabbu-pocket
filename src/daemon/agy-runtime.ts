@@ -6,6 +6,7 @@ import { AgyOmpDriver } from "../omp/agy-driver";
 import { AgyFallbackDriver } from "../omp/agy-fallback-driver";
 import type { OmpSessionDriver } from "../omp/driver";
 import { RpcOmpDriver } from "../omp/rpc-driver";
+import { writeSystemPromptFile } from "../omp/system-prompt-file";
 import { readVersion } from "../ops/read-version";
 import {
 	type AgentRuntime,
@@ -17,6 +18,12 @@ import {
 /** agy 소진 폴백의 omp 자식은 호스트 도구를 등록하지 않는다: 그 프롬프트가 도구를 광고하면 안 된다(qa-ai n=49). */
 export const fallbackSystemPrompt = (input: CreateOriginDriverInput): string =>
 	input.renderSystemPrompt?.(false) ?? input.systemPrompt;
+
+/** The fallback child's `--append-system-prompt`: the chat prompt carries the owner docs (no size cap), so it is a file in the fallback's session dir, never argv text (as `omp-runtime`). */
+export const fallbackSystemPromptArgs = (fallbackDir: string, input: CreateOriginDriverInput): string[] => [
+	"--append-system-prompt",
+	writeSystemPromptFile(fallbackDir, fallbackSystemPrompt(input)),
+];
 
 export const agyRuntime: AgentRuntime = {
 	kind: "agy",
@@ -94,20 +101,22 @@ export const agyRuntime: AgentRuntime = {
 		if (fallbackModel === undefined) return agy;
 		return new AgyFallbackDriver({
 			agy,
-			createFallback: () =>
-				new RpcOmpDriver({
+			createFallback: () => {
+				const fallbackDir = join(sessionDir, "omp-fallback");
+				return new RpcOmpDriver({
 					ompExecutable: config.ompExecutable,
 					cwd: deps.cwdFor(origin),
-					sessionDir: join(sessionDir, "omp-fallback"),
+					sessionDir: fallbackDir,
 					provider: fallbackModel.slice(0, fallbackModel.indexOf("/")),
 					model: fallbackModel.slice(fallbackModel.indexOf("/") + 1),
 					...(config.thinking === undefined ? {} : { thinking: config.thinking }),
 					...withUnattendedEnv(deps.botRpcEnv(config.ompProfile), unattended),
 					...(overlayConfig === undefined ? {} : { overlayConfig }),
-					extraArgs: ["--append-system-prompt", fallbackSystemPrompt(input)],
+					extraArgs: fallbackSystemPromptArgs(fallbackDir, input),
 					hostTools: [],
 					log: deps.log,
-				}),
+				});
+			},
 			fallbackModel,
 			...(deps.agyPool === undefined ? {} : { accounts: deps.agyPool }),
 			now: () => deps.clock.now(),

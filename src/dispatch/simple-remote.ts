@@ -141,9 +141,12 @@ function buildRemotePrintScript(
 		// A missing workdir fails the run instead of silently substituting $HOME: the preflight in
 		// `runSimpleWithOffload` refuses it first, and this guards the dir vanishing between the check and the run.
 		'[ -d "$WD" ] || exit 1',
+		// stdin is the appendix's base64 on one line, then the task (`remotePrintStdin`): neither rides in this script,
+		// which travels as one argv element (128 KiB on Linux) on both ends of ssh. `read` takes exactly that line.
+		"IFS= read -r APPENDIX_B64 || exit 1",
+		'printf \'%s\' "$APPENDIX_B64" | base64 -d > "$TMPDIR/appendix.txt" && chmod 600 "$TMPDIR/appendix.txt" || exit 1',
 		'cat > "$TMPDIR/prompt.txt"',
 		'chmod 600 "$TMPDIR/prompt.txt"',
-		`printf '%s' ${remoteShellQuote(b64(options.systemPromptAppendix))} | base64 -d > "$TMPDIR/appendix.txt" && chmod 600 "$TMPDIR/appendix.txt"`,
 		...(overlayText === undefined
 			? []
 			: [
@@ -155,8 +158,9 @@ function buildRemotePrintScript(
 			"-p",
 			"--no-session",
 			...(overlayText === undefined ? [] : ["--config", '"$TMPDIR/overlay.yml"']),
+			// A path without a newline: omp reads the file (`writeSystemPromptFile`), so the appendix never rides in argv.
 			"--append-system-prompt",
-			'"$(cat "$TMPDIR/appendix.txt")"',
+			'"$TMPDIR/appendix.txt"',
 			...extraFlags.map(remoteShellQuote),
 			"--",
 			'"$(cat "$TMPDIR/prompt.txt")"',
@@ -168,6 +172,10 @@ function buildRemotePrintScript(
 		'exit "$rc"',
 	].join("\n");
 }
+
+/** The remote print script's stdin: the appendix as one base64 line (no newline inside), then the task verbatim. */
+const remotePrintStdin = (appendix: string, task: string): string =>
+	`${Buffer.from(appendix, "utf8").toString("base64")}\n${task}`;
 
 async function runRemoteOmpPrint(entry: DispatchHostConfig, options: OmpPrintOptions): Promise<OmpPrintResult> {
 	let overlayText: string | undefined;
@@ -188,7 +196,7 @@ async function runRemoteOmpPrint(entry: DispatchHostConfig, options: OmpPrintOpt
 		{
 			timeoutMs: options.timeoutMs ?? 600_000,
 			env: dispatchEnv(options.inheritedEnv ?? process.env),
-			stdin: options.task,
+			stdin: remotePrintStdin(options.systemPromptAppendix, options.task),
 			...(options.signal === undefined ? {} : { signal: options.signal }),
 		},
 	);

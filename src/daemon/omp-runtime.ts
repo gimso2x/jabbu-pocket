@@ -1,6 +1,5 @@
-import { existsSync, mkdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
+import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import type { JabbuConfig } from "../config";
 import { realProcessRunner } from "../dispatch/omp";
 import type { Logger } from "../log";
@@ -9,6 +8,7 @@ import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { hostedOmpOverlayPath } from "../omp/hosted-overlay";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { checkOmpRuntime } from "../omp/runtime-check";
+import { writeSystemPromptFile } from "../omp/system-prompt-file";
 import { usageLimitsBlock } from "../omp/usage-json";
 import { recordSpawnPrompt } from "../turn/cache-miss-cause";
 import { allSessionFiles, conversationSessionFiles, renderUsage, summarizeSessionFiles } from "../turn/usage";
@@ -28,24 +28,6 @@ function recordSpawnPromptHash(log: Logger, sessionDir: string, prompt: string):
 	} catch (error) {
 		log.warn("spawn_prompt_hash_failed", { sessionDir, error: String(error) });
 	}
-}
-
-/** The file in a session directory that holds the child's appended system prompt. */
-export const SYSTEM_PROMPT_FILE = "system-prompt.md";
-
-/**
- * Writes the child's appended system prompt to `<sessionDir>/system-prompt.md` and returns its absolute path, the
- * value of `--append-system-prompt`. omp reads a value without a newline as a file path, so the prompt (owner docs
- * have no size cap) never rides in argv, where one argument tops out at 128 KiB (Linux `MAX_ARG_STRLEN`).
- */
-export function writeSystemPromptFile(sessionDir: string, systemPrompt: string): string {
-	const path = resolve(join(sessionDir, SYSTEM_PROMPT_FILE));
-	if (/[\r\n]/.test(path)) {
-		throw new Error(`sessionDir must not contain a newline (got ${JSON.stringify(path)})`);
-	}
-	mkdirSync(dirname(path), { recursive: true });
-	writeFileAtomic(path, systemPrompt, PRIVATE_DURABLE);
-	return path;
 }
 
 export const ompRuntime: AgentRuntime = {

@@ -1,0 +1,47 @@
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
+
+/** The flag whose value is the child's appended system prompt: its text, or a file path omp reads. */
+const APPEND_SYSTEM_PROMPT_FLAG = "--append-system-prompt";
+
+/** The file that holds a child's appended system prompt: in its session directory, or a one-shot run's temp dir. */
+export const SYSTEM_PROMPT_FILE = "system-prompt.md";
+
+/**
+ * Writes the child's appended system prompt to `<dir>/system-prompt.md` (0600) and returns its absolute path, the
+ * value of `--append-system-prompt`. omp reads a value without a newline as a file path, so the prompt (owner docs
+ * and role souls have no size cap) never rides in argv, where one argument tops out at 128 KiB (Linux `MAX_ARG_STRLEN`).
+ */
+export function writeSystemPromptFile(dir: string, systemPrompt: string): string {
+	const path = resolve(join(dir, SYSTEM_PROMPT_FILE));
+	if (/[\r\n]/.test(path)) {
+		throw new Error(`system prompt dir must not contain a newline (got ${JSON.stringify(path)})`);
+	}
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileAtomic(path, systemPrompt, PRIVATE_DURABLE);
+	return path;
+}
+
+/**
+ * Runs a one-shot child (`omp -p`) whose `--append-system-prompt` text is swapped for the path of a 0600 file holding
+ * it, in a fresh 0700 temp dir removed once `run` settles: omp reads the file at startup, and the run's promise
+ * settles only after the child exits. Args without the flag (or with no value after it) run as they are.
+ */
+export async function withSystemPromptFile<T>(
+	args: readonly string[],
+	run: (args: string[]) => Promise<T>,
+): Promise<T> {
+	const at = args.indexOf(APPEND_SYSTEM_PROMPT_FLAG);
+	const text = at === -1 ? undefined : args[at + 1];
+	if (text === undefined) return await run([...args]);
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-prompt-"));
+	try {
+		const swapped = [...args];
+		swapped[at + 1] = writeSystemPromptFile(dir, text);
+		return await run(swapped);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}

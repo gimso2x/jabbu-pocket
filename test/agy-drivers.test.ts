@@ -17,7 +17,7 @@ import { ROTATION_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { createStuckDetector } from "../src/core/stuck";
 import type { InboundRecord } from "../src/core/types";
-import { fallbackSystemPrompt } from "../src/daemon/agy-runtime";
+import { fallbackSystemPrompt, fallbackSystemPromptArgs } from "../src/daemon/agy-runtime";
 import { createBotDriverFactory } from "../src/daemon/bot-driver";
 import type { CreateOriginDriverInput } from "../src/daemon/runtime-types";
 import { createLogger } from "../src/log";
@@ -1527,6 +1527,22 @@ describe("fallbackSystemPrompt (qa-ai n=49)", () => {
 		expect(reRendered).toBe("NO-TOOLS");
 		expect(seen).toEqual([false]);
 		expect(fallbackSystemPrompt(inputFor())).toBe("PROMPT-WITH-TOOLS");
+	});
+
+	test("the fallback child gets the re-rendered prompt as an owner-only file path in its session dir, not argv text", () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-fallback-args-"));
+		try {
+			const big = `NO-TOOLS\n${"소울".repeat(50_000)}`;
+			const args = fallbackSystemPromptArgs(
+				join(dir, "omp-fallback"),
+				inputFor(() => big),
+			);
+			expect(args).toEqual(["--append-system-prompt", join(dir, "omp-fallback", "system-prompt.md")]);
+			expect(readFileSync(args[1] as string, "utf8")).toBe(big);
+			expect(statSync(args[1] as string).mode & 0o777).toBe(0o600);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test("hostTools:false drops every host tool line and adds the no-tools text", () => {

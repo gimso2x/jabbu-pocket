@@ -46,6 +46,7 @@ import { promptClockOf } from "../src/tasks/prompt-clock";
 import { taskSoulOf } from "../src/tasks/prompt-notes";
 import { runBounded } from "./helpers/bounded-child";
 import { floorsScenarios } from "./helpers/floors-scenarios";
+import { inlinePromptFile } from "./helpers/prompt-file";
 
 describe("spawn-prompt", () => {
 	const NOW = Date.parse("2026-11-11T08:00:00.000Z");
@@ -1564,7 +1565,7 @@ describe("role-souls", () => {
 		async function appendixOf(roleSoul?: () => string): Promise<string> {
 			const argvs: string[][] = [];
 			const run: ProcessRunner = async (cmd) => {
-				argvs.push(cmd);
+				argvs.push(inlinePromptFile(cmd));
 				return { code: 0, stdout: "VERDICT: CLEAR", timedOut: false };
 			};
 			await reviewSubject(
