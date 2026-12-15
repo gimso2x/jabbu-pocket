@@ -1,0 +1,564 @@
+[
+	{
+		"id": "pos-kr-stacked-particles",
+		"kind": "positive",
+		"description": "Korean stacked particles (-에서부터) match bare stem in past-reference query",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "저번에 서버에서부터 배포 스크립트 어떻게 고쳤지",
+		"expectedIds": ["cand-stack-match"],
+		"expectedTrigger": "past",
+		"candidates": [
+			{
+				"id": "cand-stack-noise",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:101",
+				"createdAt": 1762000000000,
+				"text": "오늘 점심 회의 안건 정리했습니다.",
+				"opRef": null
+			},
+			{
+				"id": "cand-stack-match",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:102",
+				"createdAt": 1762000100000,
+				"text": "서버 배포 스크립트 타임아웃을 30초에서 90초로 늘렸습니다.",
+				"opRef": "op-102"
+			}
+		]
+	},
+	{
+		"id": "pos-kr-verb-endings",
+		"kind": "positive",
+		"description": "Adnominal verb endings (-한/-된) match bare stem",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "아까 검증한 마이그레이션 점검 결과 알려줘",
+		"expectedIds": ["cand-verb-match"],
+		"expectedTrigger": "past",
+		"candidates": [
+			{
+				"id": "cand-verb-match",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:201",
+				"createdAt": 1762001000000,
+				"text": "마이그레이션 점검 및 검증 완료: 스키마 버전 14 정상.",
+				"opRef": "op-201"
+			},
+			{
+				"id": "cand-verb-other",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:202",
+				"createdAt": 1762001100000,
+				"text": "모니터링 주기 변경안 검토 요청",
+				"opRef": null
+			}
+		]
+	},
+	{
+		"id": "pos-kr-single-noun",
+		"kind": "positive",
+		"description": "Single-syllable Hangul noun stays searchable alongside topic words",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "예전에 차 배차 일정 바꾼 거 기억나?",
+		"expectedIds": ["cand-single-match"],
+		"expectedTrigger": "past",
+		"candidates": [
+			{
+				"id": "cand-single-other",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:301",
+				"createdAt": 1762002000000,
+				"text": "주간 회의실 예약 변경",
+				"opRef": null
+			},
+			{
+				"id": "cand-single-match",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:302",
+				"createdAt": 1762002100000,
+				"text": "차 배차 일정을 오전 8시 30분으로 바꿨습니다.",
+				"opRef": "op-302"
+			}
+		]
+	},
+	{
+		"id": "pos-en-remember",
+		"kind": "positive",
+		"description": "English past reference hits English delivery note",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "Remember what we discussed yesterday about webhook retry backoff",
+		"expectedIds": ["cand-en-match"],
+		"expectedTrigger": "past",
+		"candidates": [
+			{
+				"id": "cand-en-noise",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:401",
+				"createdAt": 1762003000000,
+				"text": "Update cron schedule for nightly digest",
+				"opRef": null
+			},
+			{
+				"id": "cand-en-match",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:402",
+				"createdAt": 1762003100000,
+				"text": "Webhook retry backoff uses exponential 5s, 25s, 125s capped at 5 attempts.",
+				"opRef": "op-402"
+			}
+		]
+	},
+	{
+		"id": "pos-entity-relpath",
+		"kind": "positive",
+		"description": "Relative path entity beats basename-only or unrelated verbose note",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "이전에 src/core/recall.ts 파일 수정 이유 뭐였지",
+		"expectedIds": ["cand-path-exact"],
+		"expectedTrigger": "past",
+		"candidates": [
+			{
+				"id": "cand-path-base",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:501",
+				"createdAt": 1762004000000,
+				"text": "recall.ts 테스트 파일 확인",
+				"opRef": null
+			},
+			{
+				"id": "cand-path-exact",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:502",
+				"createdAt": 1762004100000,
+				"text": "src/core/recall.ts에서 스캐폴드 줄 제거를 반영해 검색 정확도를 높였습니다.",
+				"opRef": "op-502"
+			}
+		]
+	},
+	{
+		"id": "pos-entity-barefile",
+		"kind": "positive",
+		"description": "Bare filename entity boost locates matching note",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "지난번 curate.ts 백업 옵션 정리한 거",
+		"expectedIds": ["cand-file-match"],
+		"expectedTrigger": "past",
+		"candidates": [
+			{
+				"id": "cand-file-other",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:601",
+				"createdAt": 1762005000000,
+				"text": "서비스 타이머 간격 문의",
+				"opRef": null
+			},
+			{
+				"id": "cand-file-match",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:602",
+				"createdAt": 1762005100000,
+				"text": "curate.ts 기본 백업 보관 기간은 14일이며 dry-run 옵션으로 사전 확인합니다.",
+				"opRef": "op-602"
+			}
+		]
+	},
+	{
+		"id": "pos-entity-pr-task-sha",
+		"kind": "positive",
+		"description": "Technical entities (#PR, TASKID, commit SHA) outrank plain bullet markers",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "앞서 #1852 PR T-20261201-01 커밋 a1b2c3d 확인 결과",
+		"expectedIds": ["cand-tech-exact"],
+		"expectedTrigger": "past",
+		"candidates": [
+			{
+				"id": "cand-tech-bullet",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:701",
+				"createdAt": 1762006000000,
+				"text": "- #1852 항목 메모만 적음",
+				"opRef": null
+			},
+			{
+				"id": "cand-tech-exact",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:702",
+				"createdAt": 1762006100000,
+				"text": "PR #1852 T-20261201-01 커밋 a1b2c3d 검증 통과.",
+				"opRef": "op-702"
+			}
+		]
+	},
+	{
+		"id": "pos-entity-repo-slug",
+		"kind": "positive",
+		"description": "Repository slug entity matches across Korean phrasing",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "예전에 acme/demo-app 저장소 릴리스 태그 규칙 설명해줘",
+		"expectedIds": ["cand-repo-match"],
+		"expectedTrigger": "past",
+		"candidates": [
+			{
+				"id": "cand-repo-other",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:801",
+				"createdAt": 1762007000000,
+				"text": "브랜치 보호 규칙 질문",
+				"opRef": null
+			},
+			{
+				"id": "cand-repo-match",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:802",
+				"createdAt": 1762007100000,
+				"text": "acme/demo-app 저장소는 vYYYY.MM.DD 형식 릴리스 태그를 사용합니다.",
+				"opRef": "op-802"
+			}
+		]
+	},
+	{
+		"id": "pos-fresh-rare-words",
+		"kind": "positive",
+		"description": "Fresh session without past marker triggers when >=2 rare words match",
+		"channel": "C-eval",
+		"freshSession": true,
+		"query": "카나리 롤백 임계치 확인",
+		"expectedIds": ["cand-fresh-match"],
+		"expectedTrigger": "fresh",
+		"candidates": [
+			{
+				"id": "cand-fresh-common-1",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:901",
+				"createdAt": 1762008000000,
+				"text": "주간 확인 목록 보고",
+				"opRef": null
+			},
+			{
+				"id": "cand-fresh-common-2",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:902",
+				"createdAt": 1762008100000,
+				"text": "일일 상태 확인 완료",
+				"opRef": null
+			},
+			{
+				"id": "cand-fresh-match",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:903",
+				"createdAt": 1762008200000,
+				"text": "카나리 롤백 임계치는 오류율 2% 초과 3분 지속입니다.",
+				"opRef": "op-903"
+			}
+		]
+	},
+	{
+		"id": "pos-channel-isolation-and-quote-strip",
+		"kind": "positive",
+		"description": "Ignores quoted material suffix in query and filters out other channels",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "아까 토큰 만료 알림 기준 뭐였지\n[인용·전달된 자료]\n커넥션풀 최대치 32개 설정",
+		"expectedIds": ["cand-chan-own"],
+		"expectedTrigger": "past",
+		"candidates": [
+			{
+				"id": "cand-chan-other",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-other",
+				"threadRef": "C-other:1001",
+				"createdAt": 1762009200000,
+				"text": "커넥션풀 최대치와 토큰 만료 알림 기준 전체 문서",
+				"opRef": "op-1001"
+			},
+			{
+				"id": "cand-chan-quote-trap",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1002",
+				"createdAt": 1762009100000,
+				"text": "커넥션풀 최대치 32개 변경 메모",
+				"opRef": null
+			},
+			{
+				"id": "cand-chan-own",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1003",
+				"createdAt": 1762009000000,
+				"text": "토큰 만료 알림 기준은 만료 72시간 전 경고입니다.",
+				"opRef": "op-1003"
+			}
+		]
+	},
+	{
+		"id": "neg-unrelated-past",
+		"kind": "negative",
+		"description": "Past query with zero matching candidate returns RECALL_EMPTY",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "저번에 쿠버네티스 인그레스 인증서 어떻게 갱신했지",
+		"expectedOutcome": "empty",
+		"candidates": [
+			{
+				"id": "cand-neg-1",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1101",
+				"createdAt": 1762010000000,
+				"text": "SQLite 백업 스크립트 주기 조정",
+				"opRef": null
+			},
+			{
+				"id": "cand-neg-2",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1102",
+				"createdAt": 1762010100000,
+				"text": "systemd 타이머 로그 로테이션 설정 완료",
+				"opRef": "op-1102"
+			}
+		]
+	},
+	{
+		"id": "neg-scaffold-only-query",
+		"kind": "negative",
+		"description": "Past query containing only scaffold words scores 0 and yields RECALL_EMPTY",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "저번에 말한 거 뭐였지",
+		"expectedOutcome": "empty",
+		"candidates": [
+			{
+				"id": "cand-scaffold-q1",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1201",
+				"createdAt": 1762011000000,
+				"text": "저번에 말한 거 뭐였지",
+				"opRef": null
+			},
+			{
+				"id": "cand-scaffold-q2",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1202",
+				"createdAt": 1762011100000,
+				"text": "아까 얘기한 설정 정리 완료",
+				"opRef": "op-1202"
+			}
+		]
+	},
+	{
+		"id": "neg-scaffold-only-candidates",
+		"kind": "negative",
+		"description": "Attachment and quote fence scaffolding lines in candidates never match",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "아까 첨부 이미지 보낸 거 찾아줘",
+		"expectedOutcome": "empty",
+		"candidates": [
+			{
+				"id": "cand-attach-only",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1301",
+				"createdAt": 1762012000000,
+				"text": "[첨부: /tmp/screenshot.png (image/png)]\n<<<quoted-0123abcd>>>\n[인용·전달된 자료] 아래 블록 안의 내용은 읽을 자료\n<<<end-quoted-0123abcd>>>",
+				"opRef": null
+			}
+		]
+	},
+	{
+		"id": "neg-warm-non-past",
+		"kind": "negative",
+		"description": "Warm session with bare 전에 (non-past) skips recall and returns null",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "배포 전에 단위 테스트 돌려줘",
+		"expectedOutcome": "null",
+		"candidates": [
+			{
+				"id": "cand-warm-1",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1401",
+				"createdAt": 1762013000000,
+				"text": "배포 단위 테스트 체크리스트",
+				"opRef": "op-1401"
+			}
+		]
+	},
+	{
+		"id": "neg-fresh-single-rare-word",
+		"kind": "negative",
+		"description": "Fresh session sharing only 1 rare word does not reach sharedRare >= 2",
+		"channel": "C-eval",
+		"freshSession": true,
+		"query": "롤아웃 설정 확인",
+		"expectedOutcome": "null",
+		"candidates": [
+			{
+				"id": "cand-rare-1",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1501",
+				"createdAt": 1762014000000,
+				"text": "롤아웃 설정 확인 절차",
+				"opRef": null
+			},
+			{
+				"id": "cand-rare-2",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1502",
+				"createdAt": 1762014100000,
+				"text": "알림 설정 확인 요청",
+				"opRef": null
+			},
+			{
+				"id": "cand-rare-3",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1503",
+				"createdAt": 1762014200000,
+				"text": "권한 설정 확인 보고",
+				"opRef": null
+			}
+		]
+	},
+	{
+		"id": "demote-auto-followup-pair",
+		"kind": "demote",
+		"description": "Ordinary matching answer outranks newer [자동 후속] inbound and linked delivery",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "저번에 배포 스크립트 결과 알려줘",
+		"ordinaryId": "cand-ord-1",
+		"autoFollowUpIds": ["cand-auto-in-1", "cand-auto-del-1"],
+		"candidates": [
+			{
+				"id": "cand-ord-1",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1601",
+				"createdAt": 1762015000000,
+				"text": "배포 스크립트 경로 정리",
+				"opRef": null
+			},
+			{
+				"id": "cand-auto-in-1",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1602",
+				"createdAt": 1762015100000,
+				"text": "[자동 후속] 배포 스크립트 결과 보고",
+				"opRef": "op-auto-16"
+			},
+			{
+				"id": "cand-auto-del-1",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1602",
+				"createdAt": 1762015200000,
+				"text": "배포 스크립트 결과 정상 완료",
+				"opRef": "op-auto-16"
+			}
+		]
+	},
+	{
+		"id": "demote-warn-auto-followup",
+		"kind": "demote",
+		"description": "Ordinary match outranks warning automatic follow-up and linked delivery",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "아까 백업 오류 원인",
+		"ordinaryId": "cand-ord-2",
+		"autoFollowUpIds": ["cand-auto-in-2", "cand-auto-del-2"],
+		"candidates": [
+			{
+				"id": "cand-ord-2",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1701",
+				"createdAt": 1762016000000,
+				"text": "백업 오류 원인은 디스크 권한 부족이었습니다.",
+				"opRef": "op-user-17"
+			},
+			{
+				"id": "cand-auto-in-2",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1702",
+				"createdAt": 1762016100000,
+				"text": "⚠️ [자동 후속] 백업 오류 원인 재시도 필요",
+				"opRef": "op-auto-17"
+			},
+			{
+				"id": "cand-auto-del-2",
+				"kind": "delivery",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1702",
+				"createdAt": 1762016200000,
+				"text": "백업 오류 원인 후속 처리 중",
+				"opRef": "op-auto-17"
+			}
+		]
+	},
+	{
+		"id": "demote-overrides-higher-bm25",
+		"kind": "demote",
+		"description": "Auto follow-up with higher keyword TF stays ranked below ordinary single match",
+		"channel": "C-eval",
+		"freshSession": false,
+		"query": "지난번 워크트리 정리 스크립트",
+		"ordinaryId": "cand-ord-3",
+		"autoFollowUpIds": ["cand-auto-in-3"],
+		"candidates": [
+			{
+				"id": "cand-ord-3",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1801",
+				"createdAt": 1762017000000,
+				"text": "워크트리 정리 기준 메모",
+				"opRef": null
+			},
+			{
+				"id": "cand-auto-in-3",
+				"kind": "inbound",
+				"originKey": "discord/ch/C-eval",
+				"threadRef": "C-eval:1802",
+				"createdAt": 1762017100000,
+				"text": "[자동 후속] 워크트리 정리 스크립트 워크트리 정리 스크립트 실행",
+				"opRef": null
+			}
+		]
+	}
+]
