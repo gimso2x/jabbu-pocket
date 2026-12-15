@@ -1,9 +1,10 @@
 import { Database } from "bun:sqlite";
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BoardSource } from "../src/dashboard/board";
 import { SCRIPT } from "../src/dashboard/html";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import { startDashboardServer } from "../src/dashboard/server";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { readCwdTrace, readTurnTrace, type TraceError, type TraceSpan, type TurnTrace } from "../src/dashboard/trace";
@@ -11,6 +12,8 @@ import { flowDoing, renderFlow, renderTrace, type TraceViewState } from "../src/
 import { ompSessionDirFor } from "../src/omp/session-dir";
 import { openStore } from "../src/store/db";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+afterEach(closeReadDbs);
 
 const tempDir = useTempDirs();
 

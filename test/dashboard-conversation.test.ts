@@ -4,6 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileS
 import { join } from "node:path";
 import type { LiveView } from "../src/core/live-turn";
 import { agyTranscriptFile, readAgyConversation, readThreadLive } from "../src/dashboard/agy-conversation";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import { startDashboardServer } from "../src/dashboard/server";
 import {
 	type ChunkReader,
@@ -15,6 +16,8 @@ import { readSessionConversation, readThreadConversation } from "../src/dashboar
 import { readSessionTrace } from "../src/dashboard/trace";
 import { openStore } from "../src/store/db";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+afterEach(closeReadDbs);
 
 describe("dashboard-agy-conversation", () => {
 	const tempDir = useTempDirs();

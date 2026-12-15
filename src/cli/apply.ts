@@ -237,23 +237,28 @@ export function homeDeps(homeDir: string, unit: string, pathEnv: string, guard?:
 	};
 }
 
+/** Options `apply` and `update` both accept (update forwards them to apply). */
+export const SHARED_APPLY_OPTIONS = {
+	detach: { type: "boolean" },
+	timeout: { type: "string" },
+	"cut-after": { type: "string" },
+	"merged-at": { type: "string" },
+	"report-origin": { type: "string" },
+	"report-thread": { type: "string" },
+	"report-plain": { type: "boolean" },
+	json: { type: "boolean" },
+	"no-code-rollback": { type: "boolean" },
+	stamp: { type: "string" },
+	help: { type: "boolean" },
+} as const;
+
 function parseValues(args: string[]) {
 	return parseArgs({
 		args,
 		options: {
-			detach: { type: "boolean" },
-			timeout: { type: "string" },
-			"cut-after": { type: "string" },
-			"merged-at": { type: "string" },
-			"report-origin": { type: "string" },
-			"report-thread": { type: "string" },
-			"report-plain": { type: "boolean" },
-			json: { type: "boolean" },
-			"no-code-rollback": { type: "boolean" },
+			...SHARED_APPLY_OPTIONS,
 			"clear-rollback": { type: "boolean" },
 			"allow-detached": { type: "boolean" },
-			stamp: { type: "string" },
-			help: { type: "boolean" },
 		},
 		strict: true,
 	}).values;

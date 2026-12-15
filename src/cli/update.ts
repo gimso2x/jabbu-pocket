@@ -16,6 +16,7 @@ import { backupStamp } from "../ops/backup";
 import { ensureDeps } from "../ops/deps";
 import type { Runner } from "../ops/run-types";
 import { processStartedAt } from "../proc-start";
+import { SHARED_APPLY_OPTIONS } from "./apply";
 import { UPDATE_USAGE } from "./usage";
 
 /** Checkout holding this very file's `src/main.ts` (src/cli/update.ts → repo root). */
@@ -131,17 +132,7 @@ function parseValues(args: string[]): UpdateValues {
 		options: {
 			tag: { type: "string" },
 			"no-restart": { type: "boolean" },
-			json: { type: "boolean" },
-			help: { type: "boolean" },
-			detach: { type: "boolean" },
-			timeout: { type: "string" },
-			"cut-after": { type: "string" },
-			"merged-at": { type: "string" },
-			stamp: { type: "string" },
-			"no-code-rollback": { type: "boolean" },
-			"report-origin": { type: "string" },
-			"report-thread": { type: "string" },
-			"report-plain": { type: "boolean" },
+			...SHARED_APPLY_OPTIONS,
 		},
 		strict: true,
 	}).values;

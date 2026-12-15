@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { renderDetailTabs, renderItemDetail } from "../src/dashboard/detail";
 import { SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import { startDashboardServer } from "../src/dashboard/server";
 import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import type { JobInfo } from "../src/dashboard/snapshot-jobs";
@@ -14,6 +15,8 @@ import { ompSessionDirFor } from "../src/omp/session-dir";
 import { openStore } from "../src/store/db";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+afterEach(closeReadDbs);
 
 describe("dashboard-jobs", () => {
 	const tempDir = useTempDirs();

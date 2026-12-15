@@ -21,11 +21,14 @@ import {
 	type StackCard,
 	stackHtml,
 } from "../src/dashboard/motion";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import type { DashboardSnapshot, FlowChainInfo } from "../src/dashboard/snapshot";
 import { STYLE } from "../src/dashboard/style";
 import { readTranscript } from "../src/dashboard/trace-transcript";
 import { renderTrace, type TraceViewState } from "../src/dashboard/trace-view";
 import { SCRIPT_GZIP_BUDGET, STYLE_GZIP_BUDGET } from "./helpers/dashboard-budget";
+
+afterEach(closeReadDbs);
 
 describe("dashboard size budget", () => {
 	// The page's script and style ship as cached assets, but a first load still pays for them, so they carry the budget.

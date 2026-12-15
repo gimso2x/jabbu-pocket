@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { redact, secretIndexGeneration } from "../redact";
 import { INJECTION_WARNING_HEAD } from "../safety/injection";
 import { QUOTED_HEADER } from "./normalize";
@@ -58,27 +59,43 @@ export function previewLine(text: string, fallback?: string, limit = PREVIEW_CHA
 	return line;
 }
 
-/** Most distinct texts the memo keeps; a full memo starts over. A key is a whole request (up to 7.5 KB). */
-const MEMO_LIMIT = 1024;
-let lines = new Map<string, string>();
+/** Most distinct texts the memo keeps; a miss on a full memo drops the least recently used one. */
+const MEMO_LIMIT = 2048;
+/** Texts up to this length are keyed whole; longer ones (a request can be 7.5 KB) by length and a SHA-256 prefix. */
+const RAW_KEY_MAX = 256;
+const lines = new Map<string, string>();
 let linesGeneration = secretIndexGeneration;
+
+function memoKey(text: string): string {
+	if (text.length <= RAW_KEY_MAX) return `r:${text}`;
+	return `h:${text.length}:${createHash("sha256").update(text).digest("hex").slice(0, 32)}`;
+}
 
 /**
  * A {@link previewLine} that makes each distinct text's line once, also across snapshot builds: the dashboard shows the
  * same requests build after build. The lines depend on the secret index, so a memo made under an older index is dropped
- * whole (a secret indexed since must mask the line), and the memo is dropped when it is full.
+ * whole before any lookup (a secret indexed since must mask the line). The memo is least-recently-used: a hit only
+ * refreshes recency, and only a miss on a full memo evicts the oldest entry.
  */
 export function previewMemo(): (text: string) => string {
 	return (text) => {
-		if (linesGeneration !== secretIndexGeneration || lines.size >= MEMO_LIMIT) {
-			lines = new Map();
+		if (linesGeneration !== secretIndexGeneration) {
+			lines.clear();
 			linesGeneration = secretIndexGeneration;
 		}
-		let line = lines.get(text);
-		if (line === undefined) {
-			line = previewLine(text);
-			lines.set(text, line);
+		const key = memoKey(text);
+		const hit = lines.get(key);
+		if (hit !== undefined) {
+			lines.delete(key);
+			lines.set(key, hit);
+			return hit;
 		}
+		const line = previewLine(text);
+		if (lines.size >= MEMO_LIMIT) {
+			const oldest = lines.keys().next().value;
+			if (oldest !== undefined) lines.delete(oldest);
+		}
+		lines.set(key, line);
 		return line;
 	};
 }
