@@ -1,6 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	linkSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkInjectedFiles } from "../src/daemon/doctor";
@@ -30,6 +41,7 @@ import {
 	ownerDocsPrompt,
 	type PersonaFiles as PersonaFilesFromPromptFiles,
 	ROLE_SOUL_MAX_BYTES,
+	ROLE_SOUL_ROLES,
 	roleSoulPrompt,
 	skillMapFile,
 	soulFilesOf,
@@ -1653,6 +1665,19 @@ describe("role-souls", () => {
 			expect(run()).toEqual([
 				"warn injected souls/task.md: 5000/4096 bytes (122%): over the cap, injected with its tail cut off",
 			]);
+		});
+
+		test("examples/souls installs as docs say: doctor stays silent and every shipped file reaches its session", () => {
+			const example = join(import.meta.dir, "..", "examples", "souls");
+			copyFileSync(join(example, "soul.md"), join(home, "workspace", "soul.md"));
+			const shipped = ROLE_SOUL_ROLES.filter((role) => existsSync(join(example, "souls", `${role}.md`)));
+			for (const role of shipped)
+				copyFileSync(join(example, "souls", `${role}.md`), join(home, "workspace", "souls", `${role}.md`));
+			expect(shipped).toEqual(["lane", "task", "review"]);
+			expect(run()).toEqual([]);
+			expect(floorsSystemPrompt(SECRETS, DM, files())).toContain("[정체성(soul)]");
+			for (const role of shipped)
+				expect(roleSoulPrompt(role, soulFilesOf(home), undefined)).toContain(`[역할 정체성(${role})]`);
 		});
 	});
 });
