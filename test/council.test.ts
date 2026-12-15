@@ -1343,7 +1343,75 @@ diff --git a/two.ts b/two.ts
 		});
 		expect(res.ok).toBe(true);
 		expect(sent).toContain("입력 크기 상한으로 뒤쪽 생략");
-		expect(Buffer.byteLength(sent, "utf8")).toBeLessThanOrEqual(NO_TOOL_PROMPT_MAX_BYTES + 100);
+		expect(Buffer.byteLength(sent, "utf8")).toBeLessThanOrEqual(NO_TOOL_PROMPT_MAX_BYTES);
+	});
+
+	test("readReferencedFiles blocks .git/config, .npmrc, .netrc, id_rsa and enforces file/byte caps", () => {
+		const dir = mkdtempSync(join(tmpdir(), "council-nt-cap-"));
+		try {
+			mkdirSync(join(dir, ".git"), { recursive: true });
+			const gitCfg = join(dir, ".git", "config");
+			const npmrc = join(dir, ".npmrc");
+			const netrc = join(dir, ".netrc");
+			const idRsa = join(dir, "id_rsa");
+			const a = join(dir, "a.txt");
+			const b = join(dir, "b.txt");
+			const c = join(dir, "c.txt");
+			writeFileSync(gitCfg, "[remote]");
+			writeFileSync(npmrc, "//reg:_authToken=abc");
+			writeFileSync(netrc, "machine x password y");
+			writeFileSync(idRsa, "PRIVATE");
+			writeFileSync(a, "a".repeat(400));
+			writeFileSync(b, "b".repeat(400));
+			writeFileSync(c, "c".repeat(400));
+			const blocked = readReferencedFiles(`${gitCfg} ${npmrc} ${netrc} ${idRsa} ${a}`, join(dir, "secrets"));
+			expect(blocked.map((f) => f.label)).toEqual([a]);
+			const cappedByCount = readReferencedFiles(`${a} ${b} ${c}`, join(dir, "secrets"), { maxFiles: 2 });
+			expect(cappedByCount.map((f) => f.label)).toEqual([a, b]);
+			const cappedByBytes = readReferencedFiles(`${a} ${b} ${c}`, join(dir, "secrets"), { maxTotalBytes: 600 });
+			expect(cappedByBytes.map((f) => f.label)).toEqual([a]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("runNoToolCall enforces 20KB prompt cap, redacts context files, notes partial chunk failure, and shares timeout", async () => {
+		const seen: Array<{ prompt: string; ms: number }> = [];
+		const res = await runNoToolCall({
+			stage: "answer",
+			task: `${"Q ".repeat(2_000)}\n\n## 참고 자료 (레인 변경 스냅샷, 읽기 전용)\nsummary`,
+			timeoutMs: 30_000,
+			secretsDir: "/nonexistent/secrets",
+			context: {
+				lane: "test-lane",
+				diffIncluded: true,
+				text: "summary",
+				files: {
+					"lane.diff": `diff --git a/a.ts b/a.ts
+@@ -1 +1 @@
++const k = 'sk-1234567890abcdef1234567890abcdef';
++${"a".repeat(17_000)}
+diff --git a/b.ts b/b.ts
+@@ -1 +1 @@
++${"b".repeat(17_000)}
+`,
+				},
+			},
+			runOnce: async (prompt, ms) => {
+				seen.push({ prompt, ms });
+				if (seen.length === 2) return { ok: false, output: "", failure: "chunk-2-fail" };
+				return { ok: true, output: `ok-${seen.length}` };
+			},
+		});
+		expect(res.ok).toBe(true);
+		expect(seen.length).toBeGreaterThanOrEqual(3);
+		for (const call of seen) {
+			expect(Buffer.byteLength(call.prompt, "utf8")).toBeLessThanOrEqual(NO_TOOL_PROMPT_MAX_BYTES);
+			expect(call.prompt).not.toContain("sk-1234567890abcdef1234567890abcdef");
+		}
+		expect(seen[0]?.prompt).toContain("입력 크기 상한으로 뒤쪽 생략");
+		expect(seen[0]?.ms).toBeLessThan(30_000);
+		expect(seen.at(-1)?.prompt).toContain("일부 조각 실패·누락");
 	});
 
 	test("createCouncilService inlines referenced diff only for noToolModels", async () => {

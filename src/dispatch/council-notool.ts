@@ -7,9 +7,14 @@ import type { CouncilCallResult, CouncilContext, CouncilStage } from "./council"
 export const NO_TOOL_CHUNK_BYTES = 18_000;
 export const NO_TOOL_PROMPT_MAX_BYTES = 20_000;
 export const NO_TOOL_MAX_CHUNKS = 8;
+export const NO_TOOL_MAX_FILES = 16;
+export const NO_TOOL_MAX_TOTAL_READ_BYTES = 2 * 1024 * 1024;
 const MAX_READ_BYTES = 2 * 1024 * 1024;
-const SENSITIVE_DIR = /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|secrets)(?:\/|$)/i;
-const SENSITIVE_NAME = /^\.env(?:\.|$)|\.(?:key|pem|p12|pfx)$|credentials|token|secret/i;
+const HEAD_MAX_BYTES = 3_000;
+const CLIP_SUFFIX = "\n...(입력 크기 상한으로 뒤쪽 생략)";
+const SENSITIVE_DIR = /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.git|secrets)(?:\/|$)/i;
+const SENSITIVE_NAME =
+	/^\.(?:env(?:\.|$)|npmrc$|netrc$|pypirc$)|\.(?:key|pem|p12|pfx)$|(?:^|[_.-])id_(?:rsa|dsa|ecdsa|ed25519)(?:\.|$)|credentials|token|secret/i;
 
 export function clipUtf8(text: string, maxBytes: number): string {
 	if (maxBytes <= 0) return "";
@@ -36,7 +41,13 @@ export function extractReferencedPaths(text: string): string[] {
 	return out;
 }
 
-export function readReferencedFiles(task: string, secretsDir: string): Array<{ label: string; content: string }> {
+export function readReferencedFiles(
+	task: string,
+	secretsDir: string,
+	limits: { maxFiles?: number; maxTotalBytes?: number } = {},
+): Array<{ label: string; content: string }> {
+	const maxFiles = limits.maxFiles ?? NO_TOOL_MAX_FILES;
+	const maxTotalBytes = limits.maxTotalBytes ?? NO_TOOL_MAX_TOTAL_READ_BYTES;
 	let secretsReal: string | undefined;
 	try {
 		secretsReal = realpathSync(secretsDir);
@@ -45,7 +56,9 @@ export function readReferencedFiles(task: string, secretsDir: string): Array<{ l
 	}
 	const out: Array<{ label: string; content: string }> = [];
 	const seen = new Set<string>();
+	let totalBytes = 0;
 	for (const candidate of extractReferencedPaths(task)) {
+		if (out.length >= maxFiles || totalBytes >= maxTotalBytes) break;
 		try {
 			const real = realpathSync(candidate);
 			const blocked =
@@ -55,9 +68,11 @@ export function readReferencedFiles(task: string, secretsDir: string): Array<{ l
 			if (seen.has(real) || blocked) continue;
 			const st = statSync(real);
 			if (!st.isFile() || st.size === 0 || st.size > MAX_READ_BYTES) continue;
+			if (totalBytes + st.size > maxTotalBytes) continue;
 			const buf = readFileSync(real);
 			if (buf.includes(0)) continue;
 			seen.add(real);
+			totalBytes += st.size;
 			out.push({ label: candidate, content: redact(buf.toString("utf8")) });
 		} catch {
 			// catch-ok: 존재하지 않거나 권한 없는 경로는 건너뛴다.
@@ -140,16 +155,17 @@ export interface NoToolCallInput {
 	maxChunks?: number;
 }
 
-function clipTask(task: string): string {
-	const clipped = clipUtf8(task, NO_TOOL_PROMPT_MAX_BYTES);
-	return clipped.length < task.length ? `${clipped}\n...(입력 크기 상한으로 뒤쪽 생략)` : clipped;
+function clipWithin(text: string, maxBytes: number): string {
+	if (byteLength(text) <= maxBytes) return text;
+	const suffixBytes = byteLength(CLIP_SUFFIX);
+	return maxBytes <= suffixBytes ? clipUtf8(text, maxBytes) : `${clipUtf8(text, maxBytes - suffixBytes)}${CLIP_SUFFIX}`;
 }
 
 /** 도구 없는 모델 호출: 1조각이면 인라인 1회, 넘치면 조각별 검토 후 종합 1회(토탈). */
 export async function runNoToolCall(input: NoToolCallInput): Promise<CouncilCallResult> {
 	const chunkBytes = input.chunkBytes ?? NO_TOOL_CHUNK_BYTES;
 	const maxChunks = input.maxChunks ?? NO_TOOL_MAX_CHUNKS;
-	if (input.stage !== "answer") return input.runOnce(clipTask(input.task), input.timeoutMs);
+	if (input.stage !== "answer") return input.runOnce(clipWithin(input.task, NO_TOOL_PROMPT_MAX_BYTES), input.timeoutMs);
 	const materials = readReferencedFiles(input.task, input.secretsDir);
 	let baseTask = input.task;
 	if (input.context !== undefined) {
@@ -157,33 +173,46 @@ export async function runNoToolCall(input: NoToolCallInput): Promise<CouncilCall
 		const entries = Object.entries(input.context.files);
 		if (entries.length > 0 && (cutIdx >= 0 || byteLength(input.context.text) > chunkBytes)) {
 			if (cutIdx >= 0) baseTask = baseTask.slice(0, cutIdx);
-			for (const [label, content] of entries) materials.push({ label, content });
+			for (const [label, content] of entries) materials.push({ label, content: redact(content) });
 		}
 	}
-	if (materials.length === 0) return input.runOnce(clipTask(baseTask), input.timeoutMs);
-	const head = clipUtf8(baseTask, 3_000);
+	if (materials.length === 0) return input.runOnce(clipWithin(baseTask, NO_TOOL_PROMPT_MAX_BYTES), input.timeoutMs);
+	const head = clipWithin(baseTask, HEAD_MAX_BYTES);
+	const effectiveChunkBytes = Math.min(chunkBytes, Math.max(512, NO_TOOL_PROMPT_MAX_BYTES - byteLength(head) - 400));
 	const combined = materials.map((m) => `### 파일: ${m.label}\n${m.content}`).join("\n\n");
-	const { chunks, truncated } = splitMaterialChunks(combined, chunkBytes, maxChunks);
+	const { chunks, truncated } = splitMaterialChunks(combined, effectiveChunkBytes, maxChunks);
 	if (chunks.length === 1)
-		return input.runOnce(`${head}\n\n## 첨부 자료(도구 없는 모델용 인라인)\n${chunks[0]}`, input.timeoutMs);
+		return input.runOnce(
+			clipWithin(`${head}\n\n## 첨부 자료(도구 없는 모델용 인라인)\n${chunks[0]}`, NO_TOOL_PROMPT_MAX_BYTES),
+			input.timeoutMs,
+		);
 	const started = Date.now();
 	let totalCost = 0;
 	let totalCalls = 0;
 	const parts: string[] = [];
+	const failedChunks: number[] = [];
 	let lastFailure: CouncilCallResult | undefined;
 	const note = truncated ? ` (전체가 커서 앞 ${chunks.length}조각만 검토)` : "";
 	for (let i = 0; i < chunks.length; i += 1) {
 		const left = input.timeoutMs - (Date.now() - started);
 		if (left <= 1_000) {
 			lastFailure = { ok: false, output: "", timedOut: true, failure: "시간 초과" };
+			for (let j = i; j < chunks.length; j += 1) failedChunks.push(j + 1);
 			break;
 		}
-		const partPrompt = `${head}\n\n[분할 검토 ${i + 1}/${chunks.length}${note}] 아래 조각만 보고 핵심 발견·위험·근거를 한국어로 간결하게 정리하세요.\n\n${chunks[i]}`;
-		const res = await input.runOnce(partPrompt, left);
+		const sliceMs = Math.max(1_000, Math.floor(left / (chunks.length - i + 1)));
+		const partPrompt = clipWithin(
+			`${head}\n\n[분할 검토 ${i + 1}/${chunks.length}${note}] 아래 조각만 보고 핵심 발견·위험·근거를 한국어로 간결하게 정리하세요.\n\n${chunks[i]}`,
+			NO_TOOL_PROMPT_MAX_BYTES,
+		);
+		const res = await input.runOnce(partPrompt, sliceMs);
 		totalCost += res.costUsd ?? 0;
 		totalCalls += res.calls ?? 0;
 		if (res.ok) parts.push(`### 조각 ${i + 1}/${chunks.length}\n${res.output}`);
-		else lastFailure = res;
+		else {
+			failedChunks.push(i + 1);
+			lastFailure = res;
+		}
 	}
 	if (parts.length === 0)
 		return {
@@ -191,16 +220,17 @@ export async function runNoToolCall(input: NoToolCallInput): Promise<CouncilCall
 			costUsd: totalCost,
 			calls: totalCalls,
 		};
+	const failNote = failedChunks.length > 0 ? ` (일부 조각 실패·누락: ${failedChunks.join(", ")}/${chunks.length})` : "";
+	const fallbackOutput = () =>
+		failedChunks.length > 0 ? `[부분 검토${failNote}]\n\n${parts.join("\n\n")}` : parts.join("\n\n");
 	const left = input.timeoutMs - (Date.now() - started);
-	if (left <= 1_000) return { ok: true, output: parts.join("\n\n"), costUsd: totalCost, calls: totalCalls };
-	const synthBody = clipUtf8(parts.join("\n\n"), chunkBytes);
-	const synth = await input.runOnce(
-		`${head}\n\n아래는 자료를 ${chunks.length}개 조각으로 나눠 검토한 결과입니다${note}. 중복을 합치고 쟁점을 정리해 최종 독립 답변 하나를 한국어로 간결하게 작성하세요.\n\n${synthBody}`,
-		left,
-	);
+	if (left <= 1_000) return { ok: true, output: fallbackOutput(), costUsd: totalCost, calls: totalCalls };
+	const synthHeader = `${head}\n\n아래는 자료를 ${chunks.length}개 조각으로 나눠 검토한 결과입니다${note}${failNote}. 중복을 합치고 쟁점을 정리해 최종 독립 답변 하나를 한국어로 간결하게 작성하세요.\n\n`;
+	const synthBody = clipWithin(parts.join("\n\n"), Math.max(512, NO_TOOL_PROMPT_MAX_BYTES - byteLength(synthHeader)));
+	const synth = await input.runOnce(clipWithin(`${synthHeader}${synthBody}`, NO_TOOL_PROMPT_MAX_BYTES), left);
 	totalCost += synth.costUsd ?? 0;
 	totalCalls += synth.calls ?? 0;
 	return synth.ok
 		? { ...synth, costUsd: totalCost, calls: totalCalls }
-		: { ok: true, output: parts.join("\n\n"), costUsd: totalCost, calls: totalCalls };
+		: { ok: true, output: fallbackOutput(), costUsd: totalCost, calls: totalCalls };
 }
