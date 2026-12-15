@@ -11,7 +11,6 @@ export interface DiscordUser {
 	username?: string | undefined;
 	bot?: boolean | undefined;
 }
-
 export interface DiscordAttachment {
 	id: string;
 	filename: string;
@@ -46,7 +45,7 @@ export interface DiscordMessageEvent {
 export type DiscordMessageUpdate = Pick<DiscordMessageEvent, "id" | "channel_id"> &
 	Partial<Omit<DiscordMessageEvent, "id" | "channel_id">>;
 
-/** `INTERACTION_CREATE`: type 2 application command, type 3 message component. */
+/** `INTERACTION_CREATE`: type 2 application command, type 3 message component, type 5 modal submit. */
 export interface DiscordInteraction {
 	id: string;
 	application_id: string;
@@ -59,6 +58,7 @@ export interface DiscordInteraction {
 				custom_id?: string | undefined;
 				component_type?: number | undefined;
 				values?: readonly string[] | undefined;
+				components?: readonly unknown[] | undefined;
 				name?: string | undefined; // application command: its name, and the options it was run with
 				options?: readonly { name?: string | undefined; value?: unknown }[] | undefined;
 		  }
