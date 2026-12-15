@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- 개발: `bun scripts/main-green.ts`가 모든 job이 끝난 가장 최근 main 실행에서 비필수 `test-wsl` 샤드가 실패·시간 초과로 끝났으면 경고 한 줄을 stderr에 냅니다. PR에서는 돌지 않는 WSL 시험의 main 실패를 연속 머지 중에 놓치지 않게 하려는 것이고, 종료 코드(판정)는 그대로입니다.
 - 소울 예시: `examples/souls/`에 말투만 정한 `soul.md`(오너 원문 블록·행동 수준 말투 줄·예문·말투가 닿는 곳)와 말투 없는 역할 파일 `souls/lane.md`·`task.md`·`review.md`를 넣고 [페르소나와 답변 형식](docs/usage.md#페르소나와-답변-형식)에서 연결했습니다. 코드 변경은 없습니다.
 
 ## 0.2.20 — 2026-12-15
