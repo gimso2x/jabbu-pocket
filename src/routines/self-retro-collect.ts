@@ -13,7 +13,6 @@ import { hasSecretShape, maskRoutineText } from "./secret-shape";
 import { reposSection } from "./self-retro-repos";
 import { collectSessionRetro } from "./self-retro-sessions";
 
-export const SELF_RETRO_MAX_BYTES = 24 * 1024;
 export const SELF_RETRO_DEFAULT_HOURS = 24;
 
 export interface SelfRetroOptions {
@@ -335,7 +334,7 @@ export function collectSelfRetro(options: SelfRetroOptions): SelfRetroResult {
 		return { ok: false, text: maskRoutineText(`홈 디렉터리 없음: ${options.homeDir}`), truncated: false, alerts };
 	}
 	const hours = options.hours ?? SELF_RETRO_DEFAULT_HOURS;
-	const maxBytes = options.maxBytes ?? SELF_RETRO_MAX_BYTES;
+	const maxBytes = options.maxBytes;
 	const sinceMs = options.now - hours * 3_600_000;
 	const log = logSection(options.homeDir, sinceMs, options.now);
 	const ledger = ledgerSection(options.homeDir, sinceMs);
@@ -361,7 +360,7 @@ export function collectSelfRetro(options: SelfRetroOptions): SelfRetroResult {
 		alertsSection(alerts),
 	].join("\n\n");
 	const text = maskRoutineText(raw);
-	if (byteLength(text) <= maxBytes) return { ok: true, text, truncated: false, alerts };
+	if (maxBytes === undefined || byteLength(text) <= maxBytes) return { ok: true, text, truncated: false, alerts };
 	return { ok: true, text: clipToBytes(text, maxBytes), truncated: true, alerts };
 }
 

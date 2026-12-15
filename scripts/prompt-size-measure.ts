@@ -10,7 +10,7 @@ import { buildLaneTools, buildWorkStartTool } from "../src/lanes/tools";
 import type { Logger } from "../src/log";
 import { buildMonitorTools } from "../src/monitors/tools";
 import { buildHostTools, type HostToolDef } from "../src/safety/host-tools";
-import { OWNER_NOTES_MAX_BYTES, ownerDocsPrompt, type PersonaFiles } from "../src/safety/prompt-files";
+import { ownerDocsPrompt, type PersonaFiles } from "../src/safety/prompt-files";
 import { FLOORS_DYNAMIC_HEADING, JABBU_BUN, JABBU_MAIN, spawnSystemPrompt } from "../src/safety/prompt";
 import type { RecallCandidate } from "../src/store/db-rows";
 
@@ -159,7 +159,7 @@ function fixtureSpawn(dir: string): FixtureSpawn {
 	};
 	const files: PersonaFiles = {
 		soul: doc("soul.md", "정체성", FIXTURE_DOC_BYTES.soul),
-		owner: doc("owner.md", "오너 관찰", Math.min(FIXTURE_DOC_BYTES.owner, OWNER_NOTES_MAX_BYTES)),
+		owner: doc("owner.md", "오너 관찰", FIXTURE_DOC_BYTES.owner),
 		persona: doc("persona.md", "페르소나", FIXTURE_DOC_BYTES.persona),
 		contextMap: doc("context-map.md", "컨텍스트맵", FIXTURE_DOC_BYTES.contextMap),
 		secrets: { secretsDir: join(dir, "secrets"), configFile: join(dir, "config.json") },

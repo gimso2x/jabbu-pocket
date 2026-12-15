@@ -441,7 +441,7 @@ describe("discord-peer-core", () => {
 			expect(block?.match(/peer-\d+/g)).toHaveLength(29); // root + the newest 29 after it
 		});
 
-		test("a thread over 16KB keeps the root: the byte trim cuts the oldest after the root first", () => {
+		test("a thread over 16KB keeps the root and every message: only the message count trims", () => {
 			const x = 1300000000000000000n;
 			const messages: ThreadMessage[] = [
 				{ ts: "1299999999999990000", text: "ROOT-QUESTION", user: OWNER, at: 1_700_000_000_000 },
@@ -465,7 +465,7 @@ describe("discord-peer-core", () => {
 			expect(block).toContain("ROOT-QUESTION");
 			expect(block).toContain("peer-4-");
 			expect(block).toContain("peer-1-");
-			expect(block).not.toContain("peer-0-");
+			expect(block).toContain("peer-0-");
 			expect(block).not.toContain("current request");
 		});
 	});

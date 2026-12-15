@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 상한 제거: 오너 문서(`soul.md` 8KB·`owner.md` 16KB·`persona.md` 8KB·`context-map.md` 8KB·`souls/<역할>.md` 4KB)를 자르지 않고 통째로 주입하고, 그 크기 경고(`doctor`)와 온보딩 관찰지 덧붙이기 거부를 없앴습니다. 로컬 omp 자식의 시스템 프롬프트는 argv 대신 세션 폴더의 `system-prompt.md` 경로로 넘겨 인자 하나 128KiB 한계에 걸리지 않습니다. `experiments.md` 100KiB 상한(30일 지난 항목 강제 이동·`experiments_over_cap`·`doctor` 크기 경고)을 빼고 판정 난 항목의 7일 뒤 보관만 남겼습니다. 루틴 수집 기본 상한(owner-digest·self-retro 24KiB, owner-check 12KB, `--max-bytes`를 주면 그대로 지킴), `[자동 후속]` 1,000자 거부, 인계 메모 1,500자, 세션 맥락 8,000자, 위키 노트 20KB 분할, 다른 봇 문맥 16KB를 없앴고, `src` 파일 줄 수 검사(`check-loc`·`loc-baseline.json`)를 지웠습니다.
+
 ## 0.2.21 — 2026-12-15
 
 > ⚠️ DB 스키마 변동 없음(23). 설정 `lanes.land.<저장소>`에 선택 키 `autoMerge`(기본 자동 머지, `false`면 PR만 열고 오너 확인 대기)가 생겼습니다(reload 키).

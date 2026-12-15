@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DiscordCallError } from "../src/channel/discord-errors";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
-import { AUTO_FOLLOWUP_MAX_CHARS } from "../src/core/mailbox-types";
 import { parseThreadRef } from "../src/core/normalize";
 import type { Daemon } from "../src/daemon/daemon";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
@@ -3655,7 +3654,6 @@ describe("lane-land", () => {
 			expect(row?.threadRef).toBe(`${CHANNEL}:${PARENT_THREAD}`);
 			expect(row?.textRef.startsWith("[자동 후속] 레인")).toBe(true);
 			expect(row?.textRef).toContain("반영");
-			expect(row?.textRef.length).toBeLessThanOrEqual(AUTO_FOLLOWUP_MAX_CHARS);
 			await ownerLand(h, lane.name);
 			expect(h.store.listInbound({ originKey: PARENT })).toHaveLength(1);
 		});

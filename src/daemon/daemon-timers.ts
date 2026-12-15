@@ -19,7 +19,7 @@ const DAY_MS = 24 * HOUR_MS;
 /** A one-shot timer is due 1 minute .. 7 days ahead (the sweep runs every 15 s, so less cannot be kept). */
 const MIN_AHEAD_MS = MINUTE_MS;
 const MAX_AHEAD_MS = 7 * DAY_MS;
-/** Longest wake text; with the head it stays under `AUTO_FOLLOWUP_MAX_CHARS` (`refuseLongAutoFollowup`). */
+/** Longest wake text. */
 const NOTE_MAX = 800;
 const OPEN_PER_ORIGIN_MAX = 16;
 /** An occurrence this much past its time is announced as late. */

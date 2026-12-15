@@ -3,7 +3,7 @@ import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
-import { type ColdResumeRotation, coldResumeContextBlock, ROTATION_BLOCK_MAX_CHARS } from "./mailbox-cold-resume";
+import { type ColdResumeRotation, coldResumeContextBlock } from "./mailbox-cold-resume";
 import { clearSessionCreateBudget } from "./mailbox-session-guard";
 import {
 	MAX_ROTATION_EXCHANGES,
@@ -19,7 +19,6 @@ import { clearRestartCheck, restartCheckNote } from "./restart-check";
 import { COMMAND_TEXT } from "./types";
 
 const HANDOFF_CURSOR_PREFIX = "handoff:";
-const HANDOFF_NOTE_MAX_CHARS = 1500;
 const EXCHANGE_PREVIEW_CHARS = 1000;
 
 /** Header of the context block injected on the first turn after `!handoff`. */
@@ -80,7 +79,7 @@ export async function handoffCommand(host: MailboxHost, arg: string): Promise<st
 	}
 	const origin = store.getOrigin(originKey);
 	if (!origin) return "아직 시작된 대화가 없습니다.";
-	const note = arg.trim() === "" ? "" : clipSafe(redact(arg.trim()), HANDOFF_NOTE_MAX_CHARS);
+	const note = arg.trim() === "" ? "" : redact(arg.trim());
 	const previousEpoch = origin.epoch;
 	const exchanges = store.listOriginExchanges(originKey, previousEpoch, MAX_ROTATION_EXCHANGES);
 	if (exchanges.length === 0 && note === "") {
@@ -108,7 +107,7 @@ export async function handoffCommand(host: MailboxHost, arg: string): Promise<st
 	return `🔄 새 세대로 세션을 인계했습니다 (${detail}). 다음 메시지부터 새 세션에 인계 맥락을 실어 이어갑니다.`;
 }
 
-/** Builds the first-turn context block for a pending `!handoff`, bounded by `ROTATION_BLOCK_MAX_CHARS`. */
+/** Builds the first-turn context block for a pending `!handoff`. */
 function handoffContextBlock(deps: Pick<MailboxDeps, "store" | "originKey">, current: InboundRow): string | null {
 	const { store, originKey } = deps;
 	const origin = store.getOrigin(originKey);
@@ -125,11 +124,7 @@ function handoffContextBlock(deps: Pick<MailboxDeps, "store" | "originKey">, cur
 			`${OWN_ANSWER_LINE}(${new Date(exchange.answeredAt).toISOString()}): ${clipSafe(redactHistoricalAttachments(exchange.answer), EXCHANGE_PREVIEW_CHARS)}`,
 		]);
 	if (noteLines.length + head.length + pairs.length === 0) return null;
-	const render = (dropped: number): string =>
-		[HANDOFF_CONTEXT_HEADER, ...noteLines, ...head, ...pairs.slice(dropped).flat()].join("\n");
-	let dropped = 0;
-	while (dropped < pairs.length && render(dropped).length > ROTATION_BLOCK_MAX_CHARS) dropped++;
-	return render(dropped).slice(0, ROTATION_BLOCK_MAX_CHARS);
+	return [HANDOFF_CONTEXT_HEADER, ...noteLines, ...head, ...pairs.flat()].join("\n");
 }
 
 /**

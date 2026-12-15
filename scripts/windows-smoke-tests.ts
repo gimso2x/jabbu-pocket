@@ -8,7 +8,6 @@ export const WINDOWS_SMOKE_TESTS = [
 	"test/channel-shared.test.ts",
 	"test/channel-text-edges.test.ts",
 	"test/chat-commands.test.ts",
-	"test/check-loc.test.ts",
 	"test/ci-workflow.test.ts",
 	"test/cost-cap.test.ts",
 	"test/delivery-platform.test.ts",

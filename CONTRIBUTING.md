@@ -19,7 +19,7 @@ bun scripts/tla-check.ts --strict # 메일박스·반영 TLA+ 모델 전부(Java
 bun run ui-smoke                  # 루프백 현황판을 헤드리스 Chrome으로 순회
 ```
 
-`bun run check`는 biome check → tsc → test-sleeps → check-loc → check-layers → check-patterns → tla-covered → prompt-size → check-doc-drift 순서로 돕니다. check-doc-drift는 문서의 명령·설정 키·경로·링크·게이트 이름과 개수가 코드와 맞는지, 설계 코어의 표(모듈 지도·계층·보호 구역·예산)가 코드와 같은지 봅니다.
+`bun run check`는 biome check → tsc → test-sleeps → check-layers → check-patterns → tla-covered → prompt-size → check-doc-drift 순서로 돕니다. check-doc-drift는 문서의 명령·설정 키·경로·링크·게이트 이름과 개수가 코드와 맞는지, 설계 코어의 표(모듈 지도·계층·보호 구역·예산)가 코드와 같은지 봅니다.
 
 실제 omp를 띄우는 E2E는 `JABBU_E2E_OMP=1 bun test`로 돌립니다(모델 호출 비용 발생). 시험·개발 도구가 읽는 환경변수는 다음과 같고, 이 목록도 문서 정합성 검사가 코드와 맞춥니다.
 

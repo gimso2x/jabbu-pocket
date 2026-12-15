@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ChannelBinding } from "../src/channel/adapter";
 import type { JabbuConfig } from "../src/config";
-import { AUTO_FOLLOWUP_MAX_CHARS } from "../src/core/mailbox-types";
 import type { Daemon } from "../src/daemon/daemon";
 import { renderStatusText } from "../src/daemon/status-render";
 import { DiscordBinding } from "../src/discord/binding";
@@ -356,39 +355,15 @@ describe("discord-inject", () => {
 		const withLength = (lead: string, length: number): string =>
 			`${lead}${prefix}${"가".repeat(length - prefix.length)}`;
 
-		test("an over-long [자동 후속] text is refused: no marker, no inbound row, one warning line from code", async () => {
-			const text = withLength("", AUTO_FOLLOWUP_MAX_CHARS + 1);
-			expect(text.length).toBe(AUTO_FOLLOWUP_MAX_CHARS + 1);
-			await expect(daemon.inject({ origin: DM_ORIGIN, asOwner: true, text })).rejects.toThrow(
-				`[자동 후속] 글은 ${AUTO_FOLLOWUP_MAX_CHARS}자까지입니다(받은 글 ${text.length}자)`,
-			);
-			await discord.waitForPosts((post) => post.includes("받지 않았습니다"));
-			const warnings = discord.posts((post) => post.includes("받지 않았습니다"));
-			expect(warnings).toHaveLength(1);
-			expect(warnings[0]?.content).toContain(`(${text.length}자)`);
-			expect(discord.posts((post) => post.startsWith("🧪 inject"))).toHaveLength(0);
-			expect(daemon.store.listInbound().filter((row) => row.textRef.startsWith("[자동 후속"))).toHaveLength(0);
-		});
-
-		test("leading whitespace does not hide the prefix", async () => {
-			const text = withLength("  \n", AUTO_FOLLOWUP_MAX_CHARS + 1);
-			await expect(daemon.inject({ origin: DM_ORIGIN, asOwner: true, text })).rejects.toThrow("글은");
-			expect(discord.posts((post) => post.startsWith("🧪 inject"))).toHaveLength(0);
-		});
-
-		test("a text of the same length without the prefix goes in", async () => {
-			const text = "가".repeat(AUTO_FOLLOWUP_MAX_CHARS + 1);
+		test("a long [자동 후속] text goes in whole: one marker, one inbound row, no warning", async () => {
+			const text = withLength("", 5000);
 			const { nonce } = await daemon.inject({ origin: DM_ORIGIN, asOwner: true, text });
 			expect(discord.posts((post) => post.startsWith(`🧪 inject ${nonce}`))).toHaveLength(1);
+			expect(discord.posts((post) => post.includes("받지 않았습니다"))).toHaveLength(0);
+			expect(daemon.store.listInbound().filter((row) => row.textRef === text)).toHaveLength(1);
 		});
 
-		test("a [자동 후속] text of exactly the cap goes in", async () => {
-			const text = withLength("", AUTO_FOLLOWUP_MAX_CHARS);
-			const { nonce } = await daemon.inject({ origin: DM_ORIGIN, asOwner: true, text });
-			expect(discord.posts((post) => post.startsWith(`🧪 inject ${nonce}`))).toHaveLength(1);
-		});
-
-		test("the [자동 후속] text apply writes for a failed step stays within the cap and keeps the receipt path and the instruction", async () => {
+		test("the [자동 후속] text apply writes for a failed step carries the whole detail, the receipt path and the instruction", async () => {
 			const receiptPath = "/tmp/apply-receipt-20261207-000000.json";
 			const requests: Record<string, unknown>[] = [];
 			const receipt = {
@@ -409,9 +384,8 @@ describe("discord-inject", () => {
 				{ origin: DM_ORIGIN, thread: undefined, plain: false, stamp: "20261207-000000", reverted: "", receipt },
 			);
 			const text = String(requests.find((request) => request.op === "inject")?.text);
-			expect(text.length).toBeLessThanOrEqual(AUTO_FOLLOWUP_MAX_CHARS);
 			expect(text.startsWith("[자동 후속] apply 결과 failed")).toBe(true);
-			expect(text).toContain("…");
+			expect(text).toContain("E".repeat(5000));
 			expect(text).toContain(`영수증 ${receiptPath}`);
 			expect(text).toContain("새 수정·재시작 금지");
 		});

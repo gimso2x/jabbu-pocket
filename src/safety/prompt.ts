@@ -31,19 +31,10 @@ import {
 	WAIT_INTERIM,
 } from "./floors-text";
 import { INJECT_TARGET_HEAD, injectTarget } from "./inject-target";
-import {
-	lanePointerSuffix,
-	OWNER_DOCS_MAX_BYTES,
-	OWNER_NOTES_MAX_BYTES,
-	openRegularFile,
-	ownerDocsPrompt,
-	PERSONA_MAX_BYTES,
-	type PersonaFiles,
-	SOUL_MAX_BYTES,
-} from "./prompt-files";
+import { lanePointerSuffix, openRegularFile, ownerDocsPrompt, type PersonaFiles } from "./prompt-files";
 import { isArmableThread, plainResumeLine } from "./resume-line";
 
-export { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, type PersonaFiles, SOUL_MAX_BYTES };
+export type { PersonaFiles };
 
 /** This checkout's CLI entry: the background-resume line names it so a detached job can call `inject` when it ends. */
 export const JABBU_MAIN = join(import.meta.dir, "..", "main.ts");
@@ -487,12 +478,8 @@ export function pinPrefix(
 					}
 					report(new Error(`forged or corrupt ${PINNED_OWNER_DOCS_FILE}: mac mismatch`));
 				} else if (staticLength <= body.length && body.slice(0, staticLength) === fresh.floors) {
-					// A forged owner part must not inflate the prompt past what ownerDocsPrompt itself can return.
-					const owner = body.slice(staticLength);
-					if (Buffer.byteLength(owner) <= OWNER_DOCS_MAX_BYTES) {
-						kept = { floors: fresh.floors, owner };
-						pin = "owner";
-					}
+					kept = { floors: fresh.floors, owner: body.slice(staticLength) };
+					pin = "owner";
 				}
 			}
 		} catch (error) {

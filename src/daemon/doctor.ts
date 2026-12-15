@@ -18,7 +18,6 @@ import {
 	modeOf,
 	octal,
 } from "./doctor-checks";
-import { checkExperimentsArchiveSize, checkExperimentsSize } from "./doctor-experiments-check";
 import { checkOrphanOmp } from "./doctor-orphan-check";
 import { checkConfigRepos } from "./doctor-repos";
 import { checkSupervisorDefault } from "./doctor-supervisor";
@@ -121,8 +120,6 @@ export async function runDoctor(
 	if (config !== undefined) checkRecordsBackup(config, homeDir, warn);
 	checkInjectedFiles(homeDir, warn);
 	checkOrphanOmp(homeDir, warn);
-	if (config !== undefined) checkExperimentsSize(join(config.workspaceDir, "experiments.md"), warn);
-	if (config !== undefined) checkExperimentsArchiveSize(config.workspaceDir, warn);
 	checkCoreDumpLimit(join(process.env.HOME || homedir(), ".config", "systemd", "user"), warn);
 	if (repoDir !== undefined) checkCodeRollbackJournal(repoDir, warn);
 	if (repoDir !== undefined) await checkSupervisorDefault(homeDir, repoDir, warn);

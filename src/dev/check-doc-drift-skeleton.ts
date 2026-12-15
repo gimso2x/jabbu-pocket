@@ -34,7 +34,6 @@ const FRAGMENT_HEAD = /^\| 어디 \| 조각\(순서대로\) \| 언제 \| 상한 
 const NO_CAP = "상한 없음";
 const FIXED_TEXT = "고정 문구";
 const BUDGET_HEAD = /^\| 지표 \| 기준선 \| 예산 \|/;
-const OWNER_DOC_CAP = /^export const (?:SOUL|OWNER_NOTES|CONTEXT_MAP|PERSONA)_MAX_BYTES = (\d+);/gm;
 const GATE_FILE = /^(?:test|src\/dev|scripts|spec)\/[\w./-]+$/;
 const TICKED = /`([^`\n]+)`/g;
 
@@ -291,7 +290,6 @@ export function checkSkeleton(docs: SkeletonDoc[], facts: SkeletonFacts): Findin
 	};
 	const promptCap = Number.isFinite(ratio) && baseline.totalTokens !== undefined;
 	const layerBaseline = JSON.parse(readText(facts.root, "src/dev/layer-baseline.json") || "[]") as string[];
-	const ownerDocCaps = [...readText(facts.root, "src/safety/prompt-files.ts").matchAll(OWNER_DOC_CAP)];
 	const tla = readTlaRules(facts.root);
 	return [
 		...checkInvariantGates(arch, tla.all, new Set(Object.keys(pkg.scripts ?? {})), (rel) =>
@@ -311,7 +309,6 @@ export function checkSkeleton(docs: SkeletonDoc[], facts: SkeletonFacts): Findin
 			"uncapped-fragments": uncappedFragments(arch),
 			"pending-landings": arch.lines.filter((l) => l.text.includes(PENDING)).length,
 			"layer-baseline": layerBaseline.length,
-			"owner-docs-kib": ownerDocCaps.reduce((sum, m) => sum + Number(m[1]), 0) / 1024,
 			...(promptCap ? { "prompt-tokens": Math.floor((baseline.totalTokens ?? 0) * ratio) } : {}),
 		}),
 		...(promptCap

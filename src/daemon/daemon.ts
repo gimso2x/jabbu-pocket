@@ -60,7 +60,7 @@ import { adapterOfThread, type DaemonContext, dispatchPending, postThreadNotices
 import { deliverySources } from "./daemon-delivery-sources";
 import { DaemonExperimentsSweep } from "./daemon-experiments-sweep";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
-import { injectPreview, refuseLongAutoFollowup } from "./daemon-inject";
+import { injectPreview } from "./daemon-inject";
 import { handleIpc } from "./daemon-ipc";
 import { createLaneManager } from "./daemon-lanes";
 import { DaemonMediaSweep } from "./daemon-media-sweep";
@@ -1055,7 +1055,6 @@ export class Daemon {
 		const channel = ref.conversationId;
 		if (request.thread !== undefined && !/^\d{17,20}$/.test(request.thread))
 			throw new Error(`inject thread is not a message id: ${request.thread}`);
-		refuseLongAutoFollowup(this.#ctx, request);
 		const nonce = randomBytes(6).toString("hex");
 		const preview = injectPreview(request.text);
 		const { outcome, markerTs } = await ingestOwnerText(

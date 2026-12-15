@@ -560,7 +560,7 @@ esac
 		}, 30_000);
 	});
 
-	describe("doctor: injected file caps", () => {
+	describe("doctor: injected files", () => {
 		const workspace = (): string => {
 			const dir = join(home.dir, "workspace");
 			mkdirSync(dir, { recursive: true });
@@ -572,19 +572,10 @@ esac
 			return lines;
 		};
 
-		test("persona: 91% warns once, 73% and a missing file say nothing, over the cap warns of the cut", () => {
+		test("persona: a missing file and a file of any size say nothing (no size cap)", () => {
 			expect(check()).toEqual([]);
-			const persona = join(workspace(), "persona.md");
-			writeFileSync(persona, "x".repeat(6000));
+			writeFileSync(join(workspace(), "persona.md"), "x".repeat(200_000));
 			expect(check()).toEqual([]);
-			writeFileSync(persona, "x".repeat(7500));
-			expect(check()).toEqual([
-				"warn injected persona.md: 7500/8192 bytes (91%): near the cap, trim it before it is cut off",
-			]);
-			writeFileSync(persona, "x".repeat(9000));
-			expect(check()).toEqual([
-				"warn injected persona.md: 9000/8192 bytes (109%): over the cap, injected with its tail cut off",
-			]);
 		});
 
 		test("qa-l #10: a persona.md that is a directory is reported as not a regular file, not as injected", () => {
@@ -592,17 +583,14 @@ esac
 			expect(check()).toEqual(["warn injected persona.md: EISDIR: not a regular file"]);
 		});
 
-		test("owner.md and soul.md symlinks are judged by their target's size", () => {
+		test("owner.md and soul.md symlinks are judged by their target: a regular file says nothing, a directory warns", () => {
 			const target = join(home.dir, "notes");
 			mkdirSync(target);
-			writeFileSync(join(target, "owner.md"), "x".repeat(15_000));
-			writeFileSync(join(target, "soul.md"), "x".repeat(7500));
+			writeFileSync(join(target, "owner.md"), "x".repeat(50_000));
+			mkdirSync(join(target, "soul.md"));
 			symlinkSync(join(target, "owner.md"), join(workspace(), "owner.md"));
 			symlinkSync(join(target, "soul.md"), join(workspace(), "soul.md"));
-			expect(check()).toEqual([
-				"warn injected soul.md: 7500/8192 bytes (91%): near the cap, trim it before it is cut off",
-				"warn injected owner.md: 15000/16384 bytes (91%): near the cap, trim it before it is cut off",
-			]);
+			expect(check()).toEqual(["warn injected soul.md: EISDIR: not a regular file"]);
 		});
 	});
 

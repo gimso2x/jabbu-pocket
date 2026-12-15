@@ -1,7 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, writeSync } from "node:fs";
 import type { Logger } from "../log";
 import type { HostToolDef } from "../safety/host-tools";
-import { OWNER_NOTES_MAX_BYTES } from "../safety/prompt-files";
 import { formatLocal } from "../time";
 import {
 	type CursorStore,
@@ -257,9 +256,6 @@ function appendNotes(path: string, section: string): void {
 		size = entry.size;
 	}
 	const bytes = Buffer.from(size === 0 ? section.replace(/^\n/, "") : section, "utf8");
-	if (size + bytes.length > OWNER_NOTES_MAX_BYTES) {
-		throw new OnboardingError(`finish: 덧붙이면 관찰지가 ${OWNER_NOTES_MAX_BYTES}바이트를 넘는다. text를 줄인다`);
-	}
 	const flags =
 		entry === undefined
 			? constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW

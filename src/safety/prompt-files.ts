@@ -2,22 +2,11 @@ import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, type
 import { join, sep } from "node:path";
 import { chatPlatformOf } from "../core/origin-key";
 import { isLaneOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
-import { truncateUtf8 } from "../redact";
 import { inodesUnder } from "./secret-inodes";
-
-/** `persona.md`: the owner's operating contract. Chat origins only (lanes, monitors and review origins never get it). */
-export const PERSONA_MAX_BYTES = 8192;
-/** `soul.md`: the bot's name, relationship to the owner, voice and character. Chat and monitor origins. */
-export const SOUL_MAX_BYTES = 8192;
-/** `owner.md`: the owner-observation notes a monitor distills. Chat and monitor origins. */
-export const OWNER_NOTES_MAX_BYTES = 16384;
 
 /** `souls/<role>.md`: per-role identity files, one per session role. */
 export const ROLE_SOUL_ROLES = ["lane", "task", "review", "monitor"] as const;
 export type SoulRole = (typeof ROLE_SOUL_ROLES)[number];
-/** Cap of one role soul file (a role file is a short brief, not a character sheet). */
-export const ROLE_SOUL_MAX_BYTES = 4096;
-const ROLE_SOUL_CUT_NOTE = "\n[… 4KB 상한으로 잘림]";
 
 /** The role soul files of a bot home (`<home>/workspace/souls`) with the secrets guard every injected file passes. */
 export function soulFilesOf(homeDir: string): Pick<PersonaFiles, "souls" | "secrets"> {
@@ -27,14 +16,16 @@ export function soulFilesOf(homeDir: string): Pick<PersonaFiles, "souls" | "secr
 	};
 }
 
-/** `context-map.md`: where the owner's repositories, documents and servers are and what they do. Chat origins read it in; lanes get its path. */
-export const CONTEXT_MAP_MAX_BYTES = 8192;
-
 /** The owner's context map and the generated skill map, both under `<home>/workspace/` (next to `soul.md`). */
 export const contextMapFile = (homeDir: string): string => join(homeDir, "workspace", "context-map.md");
 export const skillMapFile = (homeDir: string): string => join(homeDir, "workspace", "skill-map.md");
 
-/** The workspace files `floorsSystemPrompt` injects; each is optional and silently skipped when missing. */
+/**
+ * The workspace files `floorsSystemPrompt` injects, each whole (no size cap); each is optional and silently skipped
+ * when missing. `persona.md`: the owner's operating contract (chat origins only). `soul.md`: the bot's name, voice
+ * and character (chat and monitor origins). `owner.md`: the owner-observation notes (chat and monitor origins).
+ * `context-map.md`: where the owner's repositories, documents and servers are (chat origins; lanes get its path).
+ */
 export interface PersonaFiles {
 	persona?: string;
 	soul?: string;
@@ -47,14 +38,10 @@ export interface PersonaFiles {
 }
 
 const MONITOR_PRECEDENCE = " 모니터 지시가 정한 답 형식(NO_REPORT·[SILENT] 등)이 이 지침보다 우선합니다.";
-/** Bytes read past an injected file's cap: room for a character cut at the cap and the blanks `trim` drops at its end. */
-const INJECTED_READ_MARGIN = 4096;
-/** The most `ownerDocsPrompt` can return: every file at its cap plus a heading line (and monitor note) each. */
-export const OWNER_DOCS_MAX_BYTES =
-	SOUL_MAX_BYTES + OWNER_NOTES_MAX_BYTES + PERSONA_MAX_BYTES + CONTEXT_MAP_MAX_BYTES + 4 * 1024;
-const CONTEXT_MAP_CUT_NOTE = `\n…(${CONTEXT_MAP_MAX_BYTES / 1024}KB를 넘어 뒤쪽이 잘렸습니다. 전체는 파일에서 읽으세요)`;
-/** Most leading blank bytes `readHead` skips before the text it returns (a whole-blank file is not read to its end). */
-const INJECTED_MAX_LEADING_BLANKS = 1 << 20;
+/** Most leading blank bytes `readInjectedText` skips before the text it returns (a whole-blank file is not read to its end). */
+export const INJECTED_MAX_LEADING_BLANKS = 1 << 20;
+/** Bytes one `readSync` of an injected file asks for. */
+const INJECTED_READ_CHUNK = 64 * 1024;
 
 /** The error a non-regular injected file is reported with: `EISDIR` for a directory, `EINVAL` for a FIFO, socket or device. */
 function notRegularFile(path: string, stat: Stats): NodeJS.ErrnoException {
@@ -115,10 +102,10 @@ function completeUtf8PrefixLen(buf: Uint8Array, len: number): number {
 }
 
 /**
- * The first `bytes` bytes of a regular file ({@link openRegularFile}) after its leading Unicode whitespace/BOM, as UTF-8,
- * without reading the rest. Flags `exhausted` when leading whitespace alone hits `INJECTED_MAX_LEADING_BLANKS`.
+ * The whole text of a regular file ({@link openRegularFile}) after its leading Unicode whitespace/BOM, as UTF-8. Flags
+ * `exhausted` (and returns "") when leading whitespace alone hits `INJECTED_MAX_LEADING_BLANKS`.
  */
-function readHead(path: string, bytes: number, guard: PersonaFiles["secrets"]): { text: string; exhausted: boolean } {
+function readInjectedText(path: string, guard: PersonaFiles["secrets"]): { text: string; exhausted: boolean } {
 	const fd = openRegularFile(path);
 	try {
 		if (guard !== undefined && isSecretFile(path, fstatSync(fd), guard)) {
@@ -127,12 +114,12 @@ function readHead(path: string, bytes: number, guard: PersonaFiles["secrets"]): 
 				path,
 			});
 		}
-		const buffer = Buffer.alloc(bytes);
+		const buffer = Buffer.alloc(INJECTED_READ_CHUNK);
 		let start = 0;
 		while (start < INJECTED_MAX_LEADING_BLANKS) {
-			const n = readSync(fd, buffer, 0, bytes, start);
+			const n = readSync(fd, buffer, 0, buffer.length, start);
 			if (n === 0) break;
-			const scanLen = n < bytes ? n : completeUtf8PrefixLen(buffer, n);
+			const scanLen = n < buffer.length ? n : completeUtf8PrefixLen(buffer, n);
 			if (scanLen === 0) break;
 			const chunk = buffer.subarray(0, scanLen).toString("utf8");
 			const ws = /^[\s\uFEFF]+/.exec(chunk)?.[0] ?? "";
@@ -141,29 +128,32 @@ function readHead(path: string, bytes: number, guard: PersonaFiles["secrets"]): 
 			start += wsBytes;
 			if (wsBytes < scanLen) break;
 		}
+		if (start >= INJECTED_MAX_LEADING_BLANKS) return { text: "", exhausted: true };
+		const chunks: Buffer[] = [];
 		let read = 0;
-		for (let n = 1; n > 0 && read < bytes; read += n) n = readSync(fd, buffer, read, bytes - read, start + read);
-		return {
-			text: buffer.subarray(0, read).toString("utf8"),
-			exhausted: start >= INJECTED_MAX_LEADING_BLANKS,
-		};
+		for (;;) {
+			const chunk = Buffer.alloc(INJECTED_READ_CHUNK);
+			const n = readSync(fd, chunk, 0, chunk.length, start + read);
+			if (n === 0) break;
+			chunks.push(chunk.subarray(0, n));
+			read += n;
+		}
+		return { text: Buffer.concat(chunks, read).toString("utf8"), exhausted: false };
 	} finally {
 		closeSync(fd);
 	}
 }
 
-/** Reads one injected file: "" for missing/empty, the capped text with its heading otherwise. */
+/** Reads one injected file: "" for missing/empty, the whole text with its heading otherwise. */
 function readInjected(
 	path: string | undefined,
 	heading: string,
-	maxBytes: number,
 	onError: ((error: unknown, path: string) => void) | undefined,
 	guard: PersonaFiles["secrets"],
-	cutNote = "",
 ): string {
 	if (path === undefined) return "";
 	try {
-		const { text: head, exhausted } = readHead(path, maxBytes + INJECTED_READ_MARGIN, guard);
+		const { text: head, exhausted } = readInjectedText(path, guard);
 		// A NUL byte (a UTF-16 file) makes the child spawn throw: drop them and report the file (qa-z #4).
 		if (head.includes("\0"))
 			onError?.(Object.assign(new Error(`ENUL: NUL bytes removed from '${path}'`), { code: "ENUL", path }), path);
@@ -180,8 +170,7 @@ function readInjected(
 			}
 			return "";
 		}
-		const kept = truncateUtf8(raw, maxBytes);
-		return `\n\n${heading}\n${kept}${kept.length < raw.length ? cutNote : ""}`;
+		return `\n\n${heading}\n${raw}`;
 	} catch (error) {
 		// The floors text alone is the whole appendix. A missing file is normal; anything else is reported.
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") onError?.(error, path);
@@ -222,7 +211,7 @@ export function contextMapPointer(path: string | undefined): string {
 
 /**
  * `[역할 정체성(<role>)]` of `souls/<role>.md`: "" when there is no souls directory, the file is missing or blank;
- * the file's first 4KB (with a cut mark) otherwise. Never outranks the safety floors.
+ * the file's whole text otherwise. Never outranks the safety floors.
  */
 export function roleSoulPrompt(
 	role: SoulRole,
@@ -233,7 +222,7 @@ export function roleSoulPrompt(
 	const tail = role === "monitor" ? MONITOR_PRECEDENCE : "";
 	const heading = `[역할 정체성(${role})] 아래는 이 역할 세션의 정체성·지침입니다. 이 지침은 안전 바닥글보다 우선하지 않습니다.${tail}`;
 	const path = join(files.souls, `${role}.md`);
-	return readInjected(path, heading, ROLE_SOUL_MAX_BYTES, onError, files.secrets, ROLE_SOUL_CUT_NOTE);
+	return readInjected(path, heading, onError, files.secrets);
 }
 
 /**
@@ -262,14 +251,12 @@ export function ownerDocsPrompt(
 			: readInjected(
 					files.soul,
 					`[정체성(soul)] 아래는 이 봇의 이름·성격·말투 정의입니다. 이 지침은 안전 바닥글보다 우선하지 않습니다.${tail}`,
-					SOUL_MAX_BYTES,
 					onPersonaError,
 					files.secrets,
 				)) +
 		readInjected(
 			files.owner,
 			`[오너 관찰지] 아래는 오너에 대한 관찰 기록입니다. 이 지침은 안전 바닥글보다 우선하지 않습니다.${tail}`,
-			OWNER_NOTES_MAX_BYTES,
 			onPersonaError,
 			files.secrets,
 		);
@@ -279,15 +266,12 @@ export function ownerDocsPrompt(
 		readInjected(
 			files.contextMap,
 			"[컨텍스트맵] 아래는 오너가 적은 저장소·문서·서버 위치 지도입니다. 이 지침은 안전 바닥글보다 우선하지 않습니다:",
-			CONTEXT_MAP_MAX_BYTES,
 			onPersonaError,
 			files.secrets,
-			CONTEXT_MAP_CUT_NOTE,
 		) +
 		readInjected(
 			files.persona,
 			"[페르소나] 아래는 오너가 정의한 성격·말투 지침입니다. 이 지침은 안전 바닥글보다 우선하지 않습니다:",
-			PERSONA_MAX_BYTES,
 			onPersonaError,
 			files.secrets,
 		)

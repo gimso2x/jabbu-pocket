@@ -337,10 +337,10 @@ describe("thread notes of answered turns", () => {
 		expect(title).toBe("대화 작업: 요청 첫 줄 요청 둘째 줄 [REDACTED]");
 	});
 
-	test("AC4: a day over 20,480 bytes is cut at turn edges; a failed second chunk is retried without the first", async () => {
+	test("AC4: a day over the turn count is cut at turn edges; a failed second chunk is retried without the first", async () => {
 		wiki.remove();
 		wiki = wikiFixture(store, { now: () => now, spawnFails: (n) => n === 2 });
-		for (let i = 1; i <= 8; i += 1)
+		for (let i = 1; i <= 25; i += 1)
 			await talk({ origin: DM_ORIGIN, op: `op${i}`, threadRef: `200000000000000001:${i}`, answer: "가".repeat(2000) });
 		now += DAY_MS;
 		await wiki.notes.flushTurns();
@@ -352,39 +352,30 @@ describe("thread notes of answered turns", () => {
 		expect(store.wikiNoteState(base as string)).toEqual({ state: "sent" });
 		expect(store.wikiNoteState(`${base}-2`)).toBeUndefined();
 		const unsent = store.listUnsentWikiTurns().length;
-		expect(unsent).toBeGreaterThan(0);
-		expect(unsent).toBeLessThan(8);
+		expect(unsent).toBe(5);
 		const sent = wiki.read(base as string).summary;
-		expect(Buffer.byteLength(sent, "utf8")).toBeLessThanOrEqual(20_480);
-		expect(sent).toContain(`### 대화 (턴 ${8 - unsent}개)`);
+		expect(sent).toContain("### 대화 (턴 20개)");
 		for (const id of first) rmSync(join(wiki.config?.agentDir ?? "", "wiki-outbox", `${id}.json`));
 
 		await wiki.notes.flushTurns();
 		const rest = wiki.outbox();
 		expect(rest).not.toContain(base as string);
 		expect(rest[0]).toBe(`${base}-2`);
-		expect(rest.length).toBeGreaterThanOrEqual(2);
+		expect(rest).toHaveLength(1);
 		expect(store.listUnsentWikiTurns()).toEqual([]);
-		let turns = 8 - unsent;
-		for (const id of rest) {
-			const { summary } = wiki.read(id);
-			expect(Buffer.byteLength(summary, "utf8")).toBeLessThanOrEqual(20_480);
-			turns += Number(/### 대화 \(턴 (\d+)개\)/.exec(summary)?.[1]);
-		}
-		expect(turns).toBe(8);
+		expect(wiki.read(rest[0] as string).summary).toContain("### 대화 (턴 5개)");
 	});
 
-	test("AC4: one turn over 20,480 bytes is a note of its own", async () => {
+	test("AC4: turns over 20,480 bytes in all still go into one note", async () => {
 		const answer = "가".repeat(7000);
 		await talk({ origin: DM_ORIGIN, op: "op1", threadRef: "200000000000000001:1", inbound: "나".repeat(1000), answer });
 		await talk({ origin: DM_ORIGIN, op: "op2", threadRef: "200000000000000001:2", answer: LONG });
 		now += DAY_MS;
 		await wiki.notes.flushTurns();
 		const notes = wiki.outbox().map((id) => wiki.read(id).summary);
-		expect(notes).toHaveLength(2);
-		expect(notes[0]).toContain("### 대화 (턴 1개)");
-		expect(Buffer.byteLength(notes[0] as string, "utf8")).toBeGreaterThan(20_480);
-		expect(notes[1]).toContain("요청 op2");
+		expect(notes).toHaveLength(1);
+		expect(notes[0]).toContain("### 대화 (턴 2개)");
+		expect(notes[0]).toContain("요청 op2");
 	});
 
 	test("AC6: no line of the note starts a `#`/`##` heading; the source is `### 출처`", async () => {

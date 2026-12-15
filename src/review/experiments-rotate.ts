@@ -15,20 +15,14 @@ import { dateIn } from "./candidates";
 import { DAY_MS } from "./ledger";
 
 /**
- * Size management of the experiments ledger (`experiments.md`): over `capBytes`, entries settled more than `keepDays`
- * ago move, byte for byte, to an archive next to it; with `archiveSettled`, settled entries (효과·미달·반증·보류(종결))
- * also move `EXPERIMENTS_SETTLED_KEEP_DAYS` after their verdict, under the cap too, so the ledger keeps only live
- * experiments. Entries without a settled verdict (none, 보류, 대기) age from the date in their id and carry a
- * ` (판정 없음)` mark in the archive copy only. Nothing newer is moved to hit the cap: a ledger still over it is
- * reported (`overCap`), not trimmed further.
+ * Settled-entry archiving of the experiments ledger (`experiments.md`): settled entries (효과·미달·반증·보류(종결)) move,
+ * byte for byte, to an archive next to it `EXPERIMENTS_SETTLED_KEEP_DAYS` after their verdict, so the ledger keeps
+ * only live experiments. Entries without a settled verdict (none, 보류, 대기) never move. The ledger has no size cap.
  */
 
-export const EXPERIMENTS_CAP_BYTES = 102_400;
-export const EXPERIMENTS_KEEP_DAYS = 30;
-/** With `archiveSettled`, a settled entry stays this long after its verdict date, then moves even under the cap. */
+/** A settled entry stays this long after its verdict date, then moves to the archive. */
 export const EXPERIMENTS_SETTLED_KEEP_DAYS = 7;
 const ARCHIVE_HEAD = "# 실험 장부 보관(오래된 항목)\n";
-const UNJUDGED_MARK = " (판정 없음)";
 
 export type ExperimentVerdict = "효과" | "미달" | "반증" | "보류(종결)" | "보류" | "대기" | "none";
 
@@ -111,33 +105,22 @@ export function splitExperiments(text: string): { head: string; entries: Experim
 	return { head: text.slice(0, starts[0]?.at ?? text.length), entries };
 }
 
-export interface RotationOptions {
-	capBytes?: number;
-	keepDays?: number;
-	/** Move settled entries older than `EXPERIMENTS_SETTLED_KEEP_DAYS` even when the ledger is under `capBytes`. */
-	archiveSettled?: boolean;
-}
-
-/** Pure plan: which entries to move, what stays, and whether the kept part is still over the cap. `moving` carries
- * the exact entries selected (by age), so callers must not re-derive them by id — duplicate ids exist. */
+/** Pure plan: which entries to move and the bytes that stay. `moving` carries the exact entries selected (by age), so
+ * callers must not re-derive them by id — duplicate ids exist. */
 export function planRotation(
 	text: string,
 	now: number,
 	tz: string,
-	opts: RotationOptions = {},
-): { moveIds: string[]; moving: ExperimentEntry[]; keptBytes: number; overCap: boolean } {
-	const cap = opts.capBytes ?? EXPERIMENTS_CAP_BYTES;
-	const keepDays = opts.keepDays ?? EXPERIMENTS_KEEP_DAYS;
+): { moveIds: string[]; moving: ExperimentEntry[]; keptBytes: number } {
 	const size = Buffer.byteLength(text);
-	if (size <= cap && !opts.archiveSettled) return { moveIds: [], moving: [], keptBytes: size, overCap: false };
 	const today = Date.parse(`${dateIn(now, tz)}T00:00:00Z`);
-	const moved = splitExperiments(text).entries.filter((e) => {
-		const age = (today - Date.parse(`${e.settledOn}T00:00:00Z`)) / DAY_MS;
-		if (size > cap && age > keepDays) return true;
-		return opts.archiveSettled === true && SETTLED.has(e.verdict) && age > EXPERIMENTS_SETTLED_KEEP_DAYS;
-	});
+	const moved = splitExperiments(text).entries.filter(
+		(e) =>
+			SETTLED.has(e.verdict) &&
+			(today - Date.parse(`${e.settledOn}T00:00:00Z`)) / DAY_MS > EXPERIMENTS_SETTLED_KEEP_DAYS,
+	);
 	const keptBytes = size - moved.reduce((sum, e) => sum + e.bytes, 0);
-	return { moveIds: moved.map((e) => e.id), moving: moved, keptBytes, overCap: keptBytes > cap };
+	return { moveIds: moved.map((e) => e.id), moving: moved, keptBytes };
 }
 
 export interface RotateDeps {
@@ -147,9 +130,6 @@ export interface RotateDeps {
 	archivePathFor?: (entry: ExperimentEntry) => string;
 	now: number;
 	timeZone: string;
-	capBytes?: number;
-	keepDays?: number;
-	archiveSettled?: boolean;
 	/** Test seam: runs after the new ledger is written to its temp file, before the conflict check and rename. */
 	beforeSwap?: () => void;
 	/** Test seam: runs after the conflict check, immediately before the rename — simulates a write landing in the
@@ -161,11 +141,10 @@ export interface RotateDeps {
 }
 
 export interface RotateResult {
-	/** `idle`: nothing to do (absent, under the cap, or nothing old enough); `conflict`: the ledger changed under us. */
+	/** `idle`: nothing to do (absent, or nothing settled long enough); `conflict`: the ledger changed under us. */
 	status: "idle" | "rotated" | "conflict";
 	moved: number;
 	keptBytes: number;
-	overCap: boolean;
 }
 
 /** `experiments-archive.md` beside the ledger. */
@@ -177,11 +156,9 @@ export const monthlyArchivePathOf = (workspaceDir: string, settledOn: string): s
 
 class RotateConflict extends Error {}
 
-function markUnjudged(e: ExperimentEntry): string {
-	const raw = e.raw.endsWith("\n") ? e.raw : `${e.raw}\n`;
-	if (SETTLED.has(e.verdict)) return raw;
-	const nl = raw.indexOf("\n");
-	return `${raw.slice(0, nl)}${UNJUDGED_MARK}${raw.slice(nl)}`;
+/** The entry's text as archived: its stored text, ending in a newline. */
+function archivedText(e: ExperimentEntry): string {
+	return e.raw.endsWith("\n") ? e.raw : `${e.raw}\n`;
 }
 
 /** Best-effort fsync of the directory holding `path`, so the rename itself (not just the file bytes) reaches the
@@ -218,27 +195,22 @@ function readFd(fd: number, size: number): string {
  * file never land on the new ledger as garbage, and the rewrite is reported via `onTailConflict`.
  */
 export function rotateExperiments(deps: RotateDeps): RotateResult {
-	const cap = deps.capBytes ?? EXPERIMENTS_CAP_BYTES;
-	if (!existsSync(deps.path)) return { status: "idle", moved: 0, keptBytes: 0, overCap: false };
+	if (!existsSync(deps.path)) return { status: "idle", moved: 0, keptBytes: 0 };
 	// Held open across the rotation: after the ledger rename it still refers to the pre-rename inode, so a write
 	// that landed on that inode in the post-check window can be detected and its tail restored.
 	const fd = openSync(deps.path, "r");
 	try {
-		return rotateWithFd(deps, fd, cap);
+		return rotateWithFd(deps, fd);
 	} finally {
 		closeSync(fd);
 	}
 }
 
-function rotateWithFd(deps: RotateDeps, fd: number, cap: number): RotateResult {
+function rotateWithFd(deps: RotateDeps, fd: number): RotateResult {
 	const before = fstatSync(fd);
 	const text = readFd(fd, before.size);
-	const plan = planRotation(text, deps.now, deps.timeZone, {
-		capBytes: cap,
-		keepDays: deps.keepDays,
-		archiveSettled: deps.archiveSettled,
-	});
-	if (plan.moveIds.length === 0) return { status: "idle", moved: 0, keptBytes: plan.keptBytes, overCap: plan.overCap };
+	const plan = planRotation(text, deps.now, deps.timeZone);
+	if (plan.moveIds.length === 0) return { status: "idle", moved: 0, keptBytes: plan.keptBytes };
 
 	const moving = plan.moving;
 	const mode = before.mode & 0o777;
@@ -259,7 +231,7 @@ function rotateWithFd(deps: RotateDeps, fd: number, cap: number): RotateResult {
 		const replacements: { start: number; end: number; text: string }[] = [];
 		const appended: string[] = [];
 		for (const e of group) {
-			const marked = markUnjudged(e);
+			const marked = archivedText(e);
 			const old = archivedById.get(e.id);
 			if (old === undefined) {
 				appended.push(marked);
@@ -298,14 +270,14 @@ function rotateWithFd(deps: RotateDeps, fd: number, cap: number): RotateResult {
 		});
 	} catch (error) {
 		if (error instanceof RotateConflict) {
-			// The size the ledger has now (it moved): an honest answer to "still over the cap?".
+			// The size the ledger has now (it moved).
 			let current = before.size;
 			try {
 				current = statSync(deps.path).size;
 			} catch {
 				// The ledger vanished mid-conflict; report the size it had when read.
 			}
-			return { status: "conflict", moved: 0, keptBytes: current, overCap: current > cap };
+			return { status: "conflict", moved: 0, keptBytes: current };
 		}
 		throw error;
 	}
@@ -326,5 +298,5 @@ function rotateWithFd(deps: RotateDeps, fd: number, cap: number): RotateResult {
 		}
 	}
 	const keptBytes = statSync(deps.path).size;
-	return { status: "rotated", moved: moving.length, keptBytes, overCap: keptBytes > cap };
+	return { status: "rotated", moved: moving.length, keptBytes };
 }
