@@ -8,8 +8,7 @@ import { BUNDLE_SOURCES, readStamp } from "../ops/backup";
 import { BACKUP_FUTURE_TOLERANCE_MS, BACKUP_MAX_AGE_MS } from "../ops/gates";
 import { readSweepHeartbeat } from "../ops/heartbeat";
 import { type HeartbeatObserver, judgeSweepHeartbeat } from "../ops/heartbeat-clock";
-import { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, SOUL_MAX_BYTES } from "../safety/prompt";
-import { CONTEXT_MAP_MAX_BYTES, ROLE_SOUL_MAX_BYTES, ROLE_SOUL_ROLES } from "../safety/prompt-files";
+import { ROLE_SOUL_ROLES } from "../safety/prompt-files";
 
 export const modeOf = (path: string): number => statSync(path).mode & 0o777;
 export const octal = (mode: number): string => `0${mode.toString(8)}`;
@@ -227,9 +226,6 @@ export function checkSweepHeartbeat(
 	}
 }
 
-/** Share of an injected file's cap from which doctor warns that it is about to be cut. */
-const INJECTED_WARN_RATIO = 0.9;
-
 /**
  * The `records` line: task records are committed into `recordsRepo`, but nothing pushes them and the daily bundle
  * does not include the checkout — so a `recordsRepo` with no git remote and outside every bundle source has no second
@@ -286,16 +282,17 @@ function isUnderBundleSource(path: string, homeDir: string): boolean {
 
 /**
  * `warn` lines for the workspace files the floors prompt injects (`persona.md`, `soul.md`, `owner.md`, `context-map.md`,
- * `souls/<role>.md`) at or over 90% of their cap, or past it (then their tail is cut off). Sizes are of the symlink
- * target; a missing file says nothing. A file in `souls/` that is no known role (never injected) is a `warn` of its own.
+ * `souls/<role>.md`) that are not regular files (then they are never injected); a missing file says nothing. Sizes
+ * are not checked: the files are injected whole. A file in `souls/` that is no known role (never injected) is a
+ * `warn` of its own.
  */
 export function checkInjectedFiles(homeDir: string, warn: (name: string, detail: string) => void): void {
-	const caps: ReadonlyArray<[string, number]> = [
-		["persona.md", PERSONA_MAX_BYTES],
-		["soul.md", SOUL_MAX_BYTES],
-		["owner.md", OWNER_NOTES_MAX_BYTES],
-		["context-map.md", CONTEXT_MAP_MAX_BYTES],
-		...ROLE_SOUL_ROLES.map((role): [string, number] => [`souls/${role}.md`, ROLE_SOUL_MAX_BYTES]),
+	const names = [
+		"persona.md",
+		"soul.md",
+		"owner.md",
+		"context-map.md",
+		...ROLE_SOUL_ROLES.map((role) => `souls/${role}.md`),
 	];
 	const known = new Set<string>(ROLE_SOUL_ROLES.map((role) => `${role}.md`));
 	try {
@@ -306,24 +303,14 @@ export function checkInjectedFiles(homeDir: string, warn: (name: string, detail:
 	} catch {
 		// no souls/ directory: nothing to check
 	}
-	for (const [name, cap] of caps) {
-		let size: number;
+	for (const name of names) {
+		let stat: ReturnType<typeof statSync>;
 		try {
-			const stat = statSync(join(homeDir, "workspace", name));
-			if (!stat.isFile()) {
-				warn(`injected ${name}`, `${stat.isDirectory() ? "EISDIR: " : ""}not a regular file`);
-				continue;
-			}
-			size = stat.size;
+			stat = statSync(join(homeDir, "workspace", name));
 		} catch {
 			continue;
 		}
-		const percent = Math.floor((size / cap) * 100);
-		if (size > cap) {
-			warn(`injected ${name}`, `${size}/${cap} bytes (${percent}%): over the cap, injected with its tail cut off`);
-		} else if (size >= cap * INJECTED_WARN_RATIO) {
-			warn(`injected ${name}`, `${size}/${cap} bytes (${percent}%): near the cap, trim it before it is cut off`);
-		}
+		if (!stat.isFile()) warn(`injected ${name}`, `${stat.isDirectory() ? "EISDIR: " : ""}not a regular file`);
 	}
 }
 

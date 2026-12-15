@@ -33,7 +33,6 @@ import { ApprovalBroker } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
 import type { HostToolDef } from "../src/safety/host-tools";
 import { spawnSystemPrompt } from "../src/safety/prompt";
-import { OWNER_NOTES_MAX_BYTES } from "../src/safety/prompt-files";
 import { openStore, type Store } from "../src/store/db";
 import { ManualTimers } from "./helpers/approval-timers";
 import { CHANNEL, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
@@ -373,14 +372,10 @@ describe("state machine", () => {
 		expect(stateOf().phase).toBe("running");
 	});
 
-	test("AC-7: finish refuses over-long text, an over-cap file and a symlink; running and the file stay", async () => {
+	test("AC-7: finish refuses over-long text and a symlink; running and the file stay", async () => {
 		await toFinish();
 		const running = raw();
 		await refused({ op: "finish", text: "가".repeat(FINISH_TEXT_MAX_CHARS + 1) }, running);
-		writeFileSync(notes, "x".repeat(OWNER_NOTES_MAX_BYTES - 10));
-		await refused({ op: "finish", text: "요약이 십 바이트보다 길다" }, running);
-		expect(readFileSync(notes, "utf8")).toBe("x".repeat(OWNER_NOTES_MAX_BYTES - 10));
-		rmSync(notes);
 		const target = join(dir, "elsewhere.md");
 		writeFileSync(target, "다른 파일\n");
 		symlinkSync(target, notes);

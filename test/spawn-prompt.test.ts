@@ -26,21 +26,16 @@ import {
 	FLOORS_DYNAMIC_HEADING,
 	floorsSystemPrompt,
 	jabbuCli,
-	OWNER_NOTES_MAX_BYTES,
-	PERSONA_MAX_BYTES,
 	type PersonaFiles,
 	PINNED_OWNER_DOCS_FILE,
 	pinPrefix,
-	SOUL_MAX_BYTES,
 	type SpawnPromptOptions,
 	spawnSystemPrompt,
 } from "../src/safety/prompt";
 import {
-	CONTEXT_MAP_MAX_BYTES,
 	contextMapFile,
 	ownerDocsPrompt,
 	type PersonaFiles as PersonaFilesFromPromptFiles,
-	ROLE_SOUL_MAX_BYTES,
 	ROLE_SOUL_ROLES,
 	roleSoulPrompt,
 	skillMapFile,
@@ -581,17 +576,14 @@ describe("spawn-prompt", () => {
 			...extra,
 		});
 
-		test("L-11 an owner doc past its cap injects its head, cut at the cap on a whole character", () => {
-			// 3 bytes per character: the cap falls inside one, which must not leave a broken character.
-			writeFileSync(files.soul as string, `${SOUL}\n${"가".repeat(SOUL_MAX_BYTES)}TAIL-MARKER`);
+		test("L-11 an owner doc of any size is injected whole", () => {
+			writeFileSync(files.soul as string, `${SOUL}\n${"가".repeat(200_000)}TAIL-MARKER`);
 			const errors: string[] = [];
 			const prompt = spawnSystemPrompt(options({ onPersonaError: (error) => errors.push(String(error)) }));
 			expect(errors).toEqual([]);
 			expect(prompt).toContain(SOUL);
-			expect(prompt).not.toContain("TAIL-MARKER");
+			expect(prompt).toContain(`${"가".repeat(200_000)}TAIL-MARKER`);
 			expect(prompt).not.toContain("\uFFFD");
-			const soulPart = prompt.slice(prompt.indexOf(SOUL), prompt.indexOf("[오너 관찰지]")).trimEnd();
-			expect(Buffer.byteLength(soulPart)).toBeLessThanOrEqual(SOUL_MAX_BYTES);
 			expect(prompt).toContain(OWNER_V1);
 		});
 
@@ -959,18 +951,10 @@ describe("context-map", () => {
 			expect(ownerDocsPrompt(DM, filesOf(), undefined)).toBe("");
 		});
 
-		test("a file over 8KB is cut at the cap and says so", () => {
-			writeFileSync(contextMapFile(home), `${"가".repeat(CONTEXT_MAP_MAX_BYTES)}끝표시`);
+		test("a large file is injected whole", () => {
+			writeFileSync(contextMapFile(home), `${"가".repeat(100_000)}끝표시`);
 			const docs = ownerDocsPrompt(DM, filesOf(), undefined) ?? "";
-			expect(docs).toContain("잘렸습니다");
-			expect(docs).not.toContain("끝표시");
-			expect(Buffer.byteLength(docs)).toBeLessThan(CONTEXT_MAP_MAX_BYTES + 1024);
-		});
-
-		test("a file at exactly the cap is kept whole, without the cut note", () => {
-			writeFileSync(contextMapFile(home), "a".repeat(CONTEXT_MAP_MAX_BYTES));
-			const docs = ownerDocsPrompt(DM, filesOf(), undefined) ?? "";
-			expect(docs).not.toContain("잘렸습니다");
+			expect(docs).toContain(`${"가".repeat(100_000)}끝표시`);
 		});
 
 		test("monitor and lane origins get no section in the owner docs", () => {
@@ -1192,17 +1176,11 @@ describe("persona-prompt", () => {
 			expect(floorsSystemPrompt(SECRETS, DM, empty)).toBe(floorsSystemPrompt(SECRETS, DM));
 		});
 
-		test("the persona text is capped at PERSONA_MAX_BYTES", () => {
-			const path = personaFile("가".repeat(10_000));
+		test("the persona text is injected whole", () => {
+			const path = personaFile(`${"가".repeat(50_000)}끝`);
 			const prompt = floorsSystemPrompt(SECRETS, DM, path);
-			const personaStart = prompt.indexOf("[페르소나]");
-			expect(personaStart).toBeGreaterThan(0);
-			expect(
-				Buffer.byteLength(prompt.slice(personaStart, prompt.indexOf(FLOORS_DYNAMIC_HEADING))) -
-					Buffer.byteLength(
-						"[페르소나] 아래는 오너가 정의한 성격·말투 지침입니다. 이 지침은 안전 바닥글보다 우선하지 않습니다:\n",
-					),
-			).toBeLessThanOrEqual(PERSONA_MAX_BYTES);
+			expect(prompt.indexOf("[페르소나]")).toBeGreaterThan(0);
+			expect(prompt).toContain(`${"가".repeat(50_000)}끝`);
 		});
 
 		test("the persona section is labeled as subordinate to the safety floors", () => {
@@ -1245,7 +1223,7 @@ describe("persona-prompt", () => {
 			expect(floorsSystemPrompt(SECRETS, undefined, all())).toBe(floorsSystemPrompt(SECRETS));
 		});
 
-		test("soul and owner notes are capped at their own limits", () => {
+		test("soul and owner notes are injected whole", () => {
 			const prompt = floorsSystemPrompt(SECRETS, DM, files({ soul: "가".repeat(10_000), owner: "나".repeat(20_000) }));
 			const soulAt = prompt.indexOf("[정체성(soul)]");
 			const ownerAt = prompt.indexOf("[오너 관찰지]");
@@ -1253,10 +1231,8 @@ describe("persona-prompt", () => {
 			// A DM with no peer and no onboarding has no dynamic section, so the owner notes run to the end.
 			const dynamicAt = prompt.indexOf(FLOORS_DYNAMIC_HEADING);
 			const ownerBody = prompt.slice(prompt.indexOf("\n", ownerAt) + 1, dynamicAt === -1 ? undefined : dynamicAt);
-			expect(Buffer.byteLength(soulBody.trim())).toBeLessThanOrEqual(SOUL_MAX_BYTES);
-			expect(Buffer.byteLength(soulBody.trim())).toBeGreaterThan(SOUL_MAX_BYTES - 4);
-			expect(Buffer.byteLength(ownerBody.trim())).toBeLessThanOrEqual(OWNER_NOTES_MAX_BYTES);
-			expect(Buffer.byteLength(ownerBody.trim())).toBeGreaterThan(OWNER_NOTES_MAX_BYTES - 4);
+			expect(soulBody.trim()).toBe("가".repeat(10_000));
+			expect(ownerBody.trim()).toBe("나".repeat(20_000));
 		});
 
 		test("missing soul and owner files add nothing and raise no error", () => {
@@ -1458,16 +1434,10 @@ describe("role-souls", () => {
 			expect(prompt).not.toContain("MONITOR 전용");
 		});
 
-		test("a role file over 4KB is cut at the cap and marked; a multi-byte cut never splits a character", () => {
-			soul("lane", "가".repeat(3000)); // 9000 bytes
+		test("a role file of any size is injected whole", () => {
+			soul("lane", `${"가".repeat(30_000)}끝`);
 			const section = roleSoulPrompt("lane", files(), undefined);
-			const body = section.slice(section.indexOf("\n", 3));
-			expect(section).toContain("[… 4KB 상한으로 잘림]");
-			const kept = body.replaceAll("\n", "").replace("[… 4KB 상한으로 잘림]", "");
-			expect(kept.length).toBe(Math.floor(ROLE_SOUL_MAX_BYTES / 3));
-			expect(kept).not.toContain("\uFFFD");
-			soul("lane", "x".repeat(ROLE_SOUL_MAX_BYTES));
-			expect(roleSoulPrompt("lane", files(), undefined)).not.toContain("잘림");
+			expect(section).toContain(`${"가".repeat(30_000)}끝`);
 		});
 
 		test("the monitor role replaces the default soul; without it the default soul stays; chat origins are unchanged", () => {

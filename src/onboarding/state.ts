@@ -1,6 +1,6 @@
 import { closeSync, readSync } from "node:fs";
 import { isRecord } from "../omp/type-guards";
-import { OWNER_NOTES_MAX_BYTES, openRegularFile } from "../safety/prompt-files";
+import { INJECTED_MAX_LEADING_BLANKS, openRegularFile } from "../safety/prompt-files";
 
 /** Ledger cursor that holds the first-run onboarding state as JSON (no schema change: like the ops panel's state). */
 export const ONBOARDING_CURSOR = "onboarding";
@@ -141,8 +141,11 @@ export function writeState(store: CursorStore, state: OnboardingState): void {
 /** What `jabbu-pocket onboarding --reset` stores. */
 export const RESET_STATE: OnboardingState = { phase: "new", forced: true, tools: {} };
 
-/** Bytes of the notes file the blankness check reads: the head decides blankness, never the tail. */
-const OWNER_NOTES_BLANK_HEAD_BYTES = OWNER_NOTES_MAX_BYTES + 1;
+/**
+ * Bytes of the notes file the blankness check reads: the leading blanks prompt injection skips before it gives up, so
+ * a file the injection reads as blank is blank here too.
+ */
+const OWNER_NOTES_BLANK_HEAD_BYTES = INJECTED_MAX_LEADING_BLANKS;
 
 /**
  * Whether the owner notes file has nothing in it: missing or whitespace only. The read goes through the bounded

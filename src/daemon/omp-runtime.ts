@@ -1,5 +1,6 @@
-import { existsSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import type { JabbuConfig } from "../config";
 import { realProcessRunner } from "../dispatch/omp";
 import type { Logger } from "../log";
@@ -27,6 +28,21 @@ function recordSpawnPromptHash(log: Logger, sessionDir: string, prompt: string):
 	} catch (error) {
 		log.warn("spawn_prompt_hash_failed", { sessionDir, error: String(error) });
 	}
+}
+
+/** The file in a session directory that holds the child's appended system prompt. */
+export const SYSTEM_PROMPT_FILE = "system-prompt.md";
+
+/**
+ * Writes the child's appended system prompt to `<sessionDir>/system-prompt.md` and returns its absolute path, the
+ * value of `--append-system-prompt`. omp reads a value without a newline as a file path, so the prompt (owner docs
+ * have no size cap) never rides in argv, where one argument tops out at 128 KiB (Linux `MAX_ARG_STRLEN`).
+ */
+export function writeSystemPromptFile(sessionDir: string, systemPrompt: string): string {
+	const path = resolve(join(sessionDir, SYSTEM_PROMPT_FILE));
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileAtomic(path, systemPrompt, PRIVATE_DURABLE);
+	return path;
 }
 
 export const ompRuntime: AgentRuntime = {
@@ -98,7 +114,7 @@ export const ompRuntime: AgentRuntime = {
 			...withUnattendedEnv(deps.botRpcEnv(config.ompProfile), unattended),
 			baseOverlayConfig: hostedOmpOverlayPath(),
 			...(overlayConfig === undefined ? {} : { overlayConfig }),
-			extraArgs: ["--append-system-prompt", systemPrompt],
+			extraArgs: ["--append-system-prompt", writeSystemPromptFile(sessionDir, systemPrompt)],
 			hostTools: deps.hostToolsFor(origin),
 			answerDialog,
 			log: deps.log,
