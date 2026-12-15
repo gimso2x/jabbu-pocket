@@ -719,20 +719,6 @@ describe("spawn-prompt", () => {
 			expect(sidecarBody()).toBe(body);
 		});
 
-		test("an owner part over the owner docs cap is not reused: the fresh owner docs go in", () => {
-			spawn({ key: keyA });
-			sessionWithCall(sessionDir(), 10 * MINUTE);
-			const body = sidecarBody();
-			const staticLength = Number(/static=(\d+)/.exec(sidecarHeader())?.[1]);
-			rewriteBody(`${body.slice(0, staticLength)}${"X".repeat(60_000)}`);
-
-			const text = spawn({ key: keyB });
-			expect(text).not.toContain("XXXX");
-			expect(text).toContain(OWNER_V1);
-			expect(lastSpawnLog().pin).toBe("none");
-			expect(sidecarBody()).not.toContain("XXXX");
-		});
-
 		test("cold cache under keyB: the new owner docs go in with pin=none", () => {
 			spawn({ key: keyA });
 			sessionWithCall(sessionDir(), 61 * MINUTE);
@@ -1617,7 +1603,7 @@ describe("role-souls", () => {
 			return lines;
 		};
 
-		test("a file that is no known role warns; known roles say nothing until 90% of 4KB, then warn of the cut", () => {
+		test("a file that is no known role warns; known roles say nothing at any size", () => {
 			expect(run()).toEqual([]);
 			soul("lane", "짧다");
 			expect(run()).toEqual([]);
@@ -1627,14 +1613,8 @@ describe("role-souls", () => {
 			]);
 			soul("planner", "");
 			rmSync(join(home, "workspace", "souls", "planner.md"));
-			soul("task", "x".repeat(3800));
-			expect(run()).toEqual([
-				"warn injected souls/task.md: 3800/4096 bytes (92%): near the cap, trim it before it is cut off",
-			]);
-			soul("task", "x".repeat(5000));
-			expect(run()).toEqual([
-				"warn injected souls/task.md: 5000/4096 bytes (122%): over the cap, injected with its tail cut off",
-			]);
+			soul("task", "x".repeat(50_000));
+			expect(run()).toEqual([]);
 		});
 
 		test("examples/souls installs as docs say: doctor stays silent and every shipped file reaches its session", () => {

@@ -17,8 +17,8 @@ PR이 수십 개 붙어도 바뀌지 않아야 하는 결정만 적는다. 동�
 | --- | --- | --- |
 | **빠르다** | 글이 omp에 닿기까지·명령이 뜨기까지·유휴 자원이 작다 | §8 지연·자원 예산 |
 | **편하다** | 설치 단계·명령·설정 키·오너에게 묻는 횟수가 늘지 않는다. 실패하면 스스로 복구하고, 못 하면 한 번만 알린다 | §8 표면 예산, I1·I2·I17·I18·I22 |
-| **말 잘 알아먹는다** | 오너의 짧은 글에 맥락(스레드·자리·지난 대화)이 정해진 순서·상한으로 붙는다. 같은 규칙을 두 곳에서 다르게 말하지 않는다 | §1.3, I25·I26 |
-| **쓸데없는 토큰 소모 없다** | 모델 없이 끝낼 일은 코드가 끝낸다. 프롬프트 조각엔 상한이 있고, 캐시를 깨는 변동 값은 맨 끝에만 둔다 | §8 토큰 예산, I25·I26·I27 |
+| **말 잘 알아먹는다** | 오너의 짧은 글에 맥락(스레드·자리·지난 대화)이 정해진 순서로 붙는다. 같은 규칙을 두 곳에서 다르게 말하지 않는다 | §1.3, I25·I26 |
+| **쓸데없는 토큰 소모 없다** | 모델 없이 끝낼 일은 코드가 끝낸다. 프롬프트 조각은 §1.3 표에 상한(없으면 `상한 없음`)과 함께 적고, 캐시를 깨는 변동 값은 맨 끝에만 둔다 | §8 토큰 예산, I25·I26·I27 |
 
 ## 1. 한 줄 요약
 
@@ -60,12 +60,12 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | 어디 | 조각(순서대로) | 언제 | 상한 | 만드는 곳 |
 | --- | --- | --- | --- | --- |
 | 시스템 프롬프트(자식 띄울 때 한 번) | 정적 바닥글 | 자식마다. 캐시가 살아 있으면 정적 바닥글·오너 문서는 앞서 쓴 본을 그대로 쓴다. 동적 바닥글에는 대화 종류에 따라 달라지는 줄만 든다(본문 채널, 레인 채널 없음, 온보딩, 피어, 모니터 시간대 오프셋). 스레드·시각마다 달라지는 값은 넣지 않는다(I25) | 고정 문구 | `src/safety/floors-text.ts`, `src/safety/prompt.ts`(`spawnSystemPrompt`) |
-| 시스템 프롬프트(자식 띄울 때 한 번) | 오너 문서(soul·owner·컨텍스트맵·persona) | 위와 같다 | `OWNER_DOCS_MAX_BYTES` | `src/safety/prompt-files.ts` |
+| 시스템 프롬프트(자식 띄울 때 한 번) | 오너 문서(soul·owner·컨텍스트맵·persona) | 위와 같다 | 상한 없음 | `src/safety/prompt-files.ts` |
 | 시스템 프롬프트(자식 띄울 때 한 번) | 동적 바닥글(`## 이 대화`) | 위와 같다 | 상한 없음 | `src/safety/prompt.ts`(`FloorsDynamicLine`) |
 | 도구 정의 | 대화 종류에 맞는 호스트 도구 스키마 | 자식 수명 동안 고정 | 상한 없음 | `src/daemon/daemon-host-tools.ts`(`hostToolsFor`) |
 | 턴 글(새 턴) | `[inject 대상]` 줄(Discord 대화만. 이 대화·스레드로 글을 끼워 넣을 주소) | 조각마다 조건이 다르다. `[현재 요청]` 표지는 앞에 조각이 하나라도 붙을 때만 넣는다. 끼어든 글(steer)에는 `[inject 대상]` 줄·"앞의 답을 보기 전에 쓴 글" 안내·스레드 맥락만 붙고 회상·자리·게시판은 붙지 않는다. `/`로 시작하는 글에는 아무것도 붙이지 않는다(omp가 명령으로 읽는다) | 고정 문구 | `src/safety/inject-target.ts` |
 | 턴 글(새 턴) | 피어 안내 | 피어 봇 글이 들어온 뒤의 첫 턴 | 고정 문구 | `src/safety/prompt.ts`(`peerTouchedTurnNotice`) |
-| 턴 글(새 턴) | 세션 맥락(새 세션·회전·콜드 재개의 첫 글만) | 위와 같다 | `ROTATION_BLOCK_MAX_CHARS` | `src/core/mailbox-cold-resume.ts` |
+| 턴 글(새 턴) | 세션 맥락(새 세션·회전·콜드 재개의 첫 글만) | 위와 같다 | 상한 없음 | `src/core/mailbox-cold-resume.ts` |
 | 턴 글(새 턴) | 플랫폼 스레드 맥락 | 위와 같다 | `MAX_THREAD_ROOT_CHARS`·`MAX_THREAD_ANSWERS` | `src/core/mailbox-thread-context.ts` |
 | 턴 글(새 턴) | 자리·용도 | 위와 같다 | `TOPIC_MAX`·`PLACE_NAME_MAX` | `src/core/mailbox-thread-context.ts` |
 | 턴 글(새 턴) | 회상 블록 | 위와 같다 | `MAX_BLOCK_BYTES` | `src/core/recall.ts` |
@@ -123,7 +123,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/brief/` | 모델 턴 없이 만드는 아침 브리핑 (파일: `away.ts`, `collect.ts`, `render.ts`) |
 | `src/release/` | 공개로 나가는 변경의 누출 검사 (파일: `leak-check.ts`) |
 | `src/config*.ts` | 설정 읽기·검증·옛 키 거부 (파일: `config.ts`, `config-validate.ts`, `config-root-keys.ts`) |
-| `src/dev/`, `scripts/` | 저장소 게이트(§12) (파일: `check-loc.ts`, `check-layers.ts`, `check-patterns.ts`, `check-doc-drift.ts`) |
+| `src/dev/`, `scripts/` | 저장소 게이트(§12) (파일: `check-layers.ts`, `check-patterns.ts`, `check-doc-drift.ts`) |
 
 ### 2.1 계층과 의존 방향
 
@@ -197,7 +197,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I10 | 루프백 밖으로 여는 HTTP는 없다. `bind`는 `127.0.0.1`·`::1`만 허용한다(설정과 명령줄에서 거른다). 모든 요청의 `Host`를 먼저 보고, 현황판 라우트는 GET·HEAD만 받고 쓰기는 405다. 데몬 IPC는 `0600` 유닉스 소켓, 데몬은 홈마다 하나(`src/lock.ts` 잠금) (지키는 곳: `src/dashboard/server.ts`, `src/dashboard/host-guard.ts`, `src/config.ts`, `src/cli/dashboard.ts`, `src/daemon/ipc.ts`) | `test/config.test.ts`, `test/dashboard.test.ts` |
 | I11 | 되돌릴 수 없거나 밖으로 나가는 일은 승인 카드를 거친다. 승인 장부는 영속이고 두 번 눌러도 한 번만 반영한다 (지키는 곳: `src/safety/approval.ts`, `src/safety/answer-ledger.ts`) | `test/approval-durable.test.ts`. "모두 카드를 거친다"는 쪽은 게이트 없음(리뷰) |
 | I12 | 새 설정 키는 `LIVE_FIELDS`·`RESTART_FIELDS`·`CLI_FIELDS`(`src/daemon/reload-fields.ts`) 중 하나에 넣는다. 지운 키는 조용히 무시하지 않고 거부한다(`src/config-removed-keys.ts`). `config.json` 저장(파일 감시)·SIGHUP·`reload`는 같은 `reloadConfig` 규칙으로 반영한다 (지키는 곳: `src/daemon/reload.ts`(`UnclassifiedField`)) | 컴파일(`bun run check`의 tsc, `UnclassifiedField`), `test/reload.test.ts` |
-| I13 | 모듈 import 순환 0건, 금지된 계층 역참조 신규 0건(§2.1), `src` 파일 줄 수는 기준선+5줄 이하(새 파일 400줄), 쓰이지 않는 export 없음(`@public` 제외), 빈 catch·`as unknown as`·손으로 짠 tmp+rename 신규 0건, 문서가 말하는 명령·설정 키·경로·링크·게이트가 코드에 있음 (지키는 곳: `src/dev/check-loc.ts`, `src/dev/check-layers.ts`, `src/dev/check-patterns.ts`, `src/dev/check-doc-drift.ts`) | `bun run check`, `bun run knip` |
+| I13 | 모듈 import 순환 0건, 금지된 계층 역참조 신규 0건(§2.1), 쓰이지 않는 export 없음(`@public` 제외), 빈 catch·`as unknown as`·손으로 짠 tmp+rename 신규 0건, 문서가 말하는 명령·설정 키·경로·링크·게이트가 코드에 있음 (지키는 곳: `src/dev/check-layers.ts`, `src/dev/check-patterns.ts`, `src/dev/check-doc-drift.ts`) | `bun run check`, `bun run knip` |
 | I14 | 시험은 시간 운에 기대지 않는다(고정 sleep 금지) (지키는 곳: `src/dev/test-sleeps.ts`) | `src/dev/test-sleeps.ts`, `test/test-sleeps.test.ts` |
 | I15 | 같은 플랫폼 메시지 id는 inbound 행 하나다(`recordInbound`). 다시 들어오면 첫 행을 두고, 내용이 다르면 충돌로 적는다 (지키는 곳: `src/store/db.ts`(`recordInbound`)) | `test/mailbox.test.ts`, `test/channel-routing.test.ts` |
 | I16 | 세션 epoch가 오르면(`!new` 등) 옛 자식의 뒤늦은 답은 버리고(`final_ignored`), 옛 epoch의 행은 닫아 답을 만들지 않는다. epoch 올림과 pending 행 처리(버림·새 epoch로 이동)는 한 트랜잭션이다(`src/store/db-epoch.ts`) (지키는 곳: `src/core/mailbox.ts`(`final_ignored`)) | `test/mailbox.test.ts`, `test/store.test.ts` |
@@ -268,7 +268,6 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 자리 | 충돌 때 할 일 |
 | --- | --- |
 | `SCHEMA_VERSION`(`src/store/schema-version.ts`) | 스키마 PR은 한 번에 하나만 연다. 먼저 머지된 PR이 번호를 갖고, 뒤 PR은 최신 `main` 위에서 다시 1 올리고 주석의 버전 목록도 이어 쓴다 |
-| `src/dev/loc-baseline.json` | 손으로 합치지 않는다. `git checkout origin/main -- src/dev/loc-baseline.json` 뒤 `bun src/dev/check-loc.ts --update`. 기준선은 내려가기만 하고, 넘으면 파일을 나눈다 |
 | `src/dev/layer-baseline.json`, `src/dev/pattern-baseline.json` | 같은 식으로 main 본을 받은 뒤 `bun src/dev/check-layers.ts --update`, `bun src/dev/check-patterns.ts --update` |
 | `spec/tla/mailbox/covered.blobs`, `spec/tla/land/covered.blobs` | 손으로 합치지 않는다. main 본을 받고 합친 트리에서 `bun scripts/tla-check.ts --strict` 통과 → `bun scripts/tla-covered.ts --record` |
 | 이 문서의 예산표(§8) | 두 PR이 같은 예산을 올렸으면 합친 트리에서 `bun run check`가 말하는 지금 값으로 맞춘다. 올린 이유는 두 PR 본문에 각각 남는다 |
@@ -285,7 +284,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 - **TLA+가 덮지 않는 이웃 파일.** `src/core/mailbox-uncertain.ts`, `src/store/db-sending.ts`, `src/store/db-delivery-facts.ts`, `src/store/db-epoch.ts`는 I1·I4·I16 동작을 일부 들지만 `COVERED`에 없다.
 - **게이트 없는 불변식.** §8 `ungated-invariants`로 세고 늘리지 않는다.
 - **"읽기 전용"인 현황판의 부수 효과.** 사용량 조회를 켜면 GET이 바깥 `agy` 프로세스를 띄운다(`src/dashboard/usage-limits-agy.ts`). 비용 원장(`src/dashboard/cost-ledger.ts`)은 증분 오프셋을 메모리(`Map`)에만 두어 GET이 파일을 쓰지 않는다. `jabbu.db`는 바꾸지 않는다.
-- **상한 없는 조각.** 오너 본문·동적 블록·도구 스키마 길이에는 상한이 없다. `[자동 후속]` 글은 `AUTO_FOLLOWUP_MAX_CHARS`(1000자)까지고 넘으면 `inject`가 거부하고(자르지 않는다, D18) 코드가 경고 한 줄을 올린다. 횟수 상한은 없고 `notify`(코드가 올리는 한 줄)로 줄인다(I26). 7일간 114건이 턴 112개를 썼다(턴이 도는 동안 합류한 것 2건, 15분 안에 이어진 30건은 턴이 빈 때 와서 묶을 수 없었다, D19). 코드가 만든 반영 결과 알림 3건은 이제 코드가 직접 올리고, 실패한 반영만 원인 읽는 턴을 연다(I27). 나머지는 모델이 건 감시가 보낸 것이라 줄이려면 바닥글의 끼워 넣기 안내를 고쳐야 한다(정하지 않았다).
+- **상한 없는 조각.** 오너 본문·오너 문서·세션 맥락·동적 블록·도구 스키마 길이에는 상한이 없다. `[자동 후속]` 글도 길이 상한이 없어 거부하거나 자르지 않는다. 횟수 상한은 없고 `notify`(코드가 올리는 한 줄)로 줄인다(I26). 7일간 114건이 턴 112개를 썼다(턴이 도는 동안 합류한 것 2건, 15분 안에 이어진 30건은 턴이 빈 때 와서 묶을 수 없었다, D19). 코드가 만든 반영 결과 알림 3건은 이제 코드가 직접 올리고, 실패한 반영만 원인 읽는 턴을 연다(I27). 나머지는 모델이 건 감시가 보낸 것이라 줄이려면 바닥글의 끼워 넣기 안내를 고쳐야 한다(정하지 않았다).
 - **같은 지시의 중복.** 승인 카드·질문 카드·파일 올리기·모니터 등록·스레드 분리 규칙이 바닥글과 도구 설명 양쪽에 있다.
 - **학습 루프 계약 분리.** 개선 후보 장부(`<workspaceDir>/candidates.jsonl`)의 `seen` 생산자는 코드 밖 자체회고 모니터·스킬에 있고, 데몬 접기·제안 경로(`src/daemon/daemon-review.ts` → `src/review/candidates.ts`·`src/review/ledger.ts`)만 저장소 안에 있다. 생산자를 코드로 강제하는 단일 진입점이 없다.
 
@@ -306,7 +305,6 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 운영: 새 Discord 대화 세션 가운데 첫 호출이 캐시를 읽은 세션 비율 | 55%(2026-12-07, 77세션 중 42) | 내려가지 않게 본다 | `bun src/dev/prompt-size.ts --home <홈> --days 7`의 "캐시 읽은 세션" | 없음(관찰) |
 | 운영: 받은 글 가운데 끼워 넣은 글(`[자동 후속]` 등) 비율 | 21% | 관찰만(I27의 반영 결과 알림이 코드로 넘어간 뒤 다시 잰다) | 장부의 inbound 행, 7일 | 없음 |
 | 회상 블록 | 3건·1,200바이트 | 그대로 | `src/core/recall.ts`의 상수 | `test/recall.test.ts` |
-| 오너 문서 상한의 합, KiB (`owner-docs-kib`) | 40(soul 8·owner 16·컨텍스트맵 8·persona 8) | 40 | `src/safety/prompt-files.ts`의 상수 넷의 합 | `bun run check` |
 | **빠르다** | | | | |
 | 오너 글 → omp 전달, 운영 중앙값·p90 | 0.06초·4.05초 | 0.1초·5초 | 장부의 수신·전달 시각, 7일 | 없음 |
 | 벤치: 인바운드 → prompt p50·p95 | 3.1·11.5 ms | 기준 대비 2배 | `bun run bench` | 보고만. 보고서 끝에 판정 줄(`scripts/bench/harness-report.ts`, `.github/workflows/bench.yml`) |
@@ -325,13 +323,13 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 설치: 꼭 있어야 하는 설정 키 | 6 | 6 | `jabbu-pocket init`이 쓰는 키 | 없음(리뷰) |
 | **뼈대** | | | | |
 | 게이트 없는 불변식 (`ungated-invariants`) | 4 | 4 | §3에서 "게이트 없음"이 붙은 행 수 | `bun run check` |
-| 상한 없는 프롬프트 조각 (`uncapped-fragments`) | 3 | 3 | §1.3 표에서 상한 칸이 `상한 없음`인 행 수(오너 본문, 동적 바닥글, 도구 스키마) | `bun run check` |
+| 상한 없는 프롬프트 조각 (`uncapped-fragments`) | 3 | 5 | §1.3 표에서 상한 칸이 `상한 없음`인 행 수(오너 본문, 오너 문서, 세션 맥락, 동적 바닥글, 도구 스키마) | `bun run check` |
 | 정했지만 코드가 아직 따르지 않는 규칙 (`pending-landings`) | 0 | 0 | 이 문서에서 착지 전 표시가 붙은 줄 수 | `bun run check` |
 | 계층 역참조 기준선 (`layer-baseline`) | 0 | 0 | `src/dev/layer-baseline.json`의 항목 수. 내려가기만 한다 | `bun run check`, `src/dev/check-layers.ts` |
 
 재는 스크립트가 없는 운영 지표는 예산이 아니라 목표다. 지연 지표는 CI 필수 게이트가 아니라 벤치 보고 끝의 `verdict:` 줄(예산 안이면 `within budget`, 넘으면 넘은 지표와 배수, D16)로만 본다.
 
-첫 호출 토큰은 세 주인이 나눈다: **저장소 몫**(jabbu 추가분 `prompt-tokens`·오너 문서 상한), **설치본 몫**(스킬 목록·공통 규칙 파일), **omp 몫**(기본 프롬프트·도구 정의). 저장소 게이트는 첫째만 막고, 운영 첫 호출 숫자는 `bun src/dev/prompt-size.ts --home`으로 잰다.
+첫 호출 토큰은 세 주인이 나눈다: **저장소 몫**(jabbu 추가분 `prompt-tokens`), **설치본 몫**(스킬 목록·공통 규칙 파일), **omp 몫**(기본 프롬프트·도구 정의). 저장소 게이트는 첫째만 막고, 운영 첫 호출 숫자는 `bun src/dev/prompt-size.ts --home`으로 잰다.
 
 ## 9. 상태와 저장
 
@@ -392,7 +390,6 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | --- | --- | --- |
 | biome, tsc | 형식·린트·타입 오류, import 순환 | `biome.json` |
 | `src/dev/test-sleeps.ts` | 시험에 새로 넣은 고정 sleep | `// sleep-ok: <이유>` |
-| `src/dev/check-loc.ts` | 기준선+5줄을 넘는 `src` 파일, 400줄을 넘는 새 파일(총줄 수는 참고 출력만) | `src/dev/loc-baseline.json` |
 | `src/dev/check-layers.ts` | §2.1 표의 계층 역참조, omp 패키지 import | `src/dev/layer-baseline.json` |
 | `src/dev/check-patterns.ts` | 빈 catch, `as unknown as`, 손으로 짠 tmp+rename | `src/dev/pattern-baseline.json`, `// catch-ok:`, `// atomic-ok:` |
 | `scripts/tla-covered.ts` | TLA+ 모델이 덮는 파일을 모델 확인 없이 바꾸기 | `spec/tla/mailbox/covered.blobs`, `spec/tla/land/covered.blobs` |

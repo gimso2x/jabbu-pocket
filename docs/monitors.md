@@ -215,12 +215,12 @@ jabbu-pocket routine verify memoryAudit --record
 `collect`·`snapshot`·`check`·`find`·`verify`는 이 프로세스에서 바로 돌고 성공이면 stdout·종료 코드 0, 실패(문제 발견·`jabbu.db`나 은행 없음)면 stderr·1입니다.
 
 - `collect <이름>`: 내장 수집기가 `jabbu.db`를 읽기 전용으로 열어 모읍니다.
-  - `ownerDistill`: 최근 오너 inbound와 답변 기록. 오너 발화 2000자·전체 24KiB에서 자르고 잘렸으면 마지막 inbound id를 알려 주므로 `--after-id <그 id>`로 이어 받습니다. 비밀 모양(토큰·키)은 마스킹, 시각은 설정 시간대의 `MM-DD HH:MM`, 기간은 `--hours`(기본 24). `jabbu.db`가 없으면 이유를 stderr에 쓰고 1.
-  - `selfRetro`: 로그·장부·세션 비용·교정 재발·실험과 `repos`의 git 기록(커밋·Revert/hotfix)을 한 장으로(24KiB에서 자름). `--json`은 `{ok, hours, truncated, text, alerts}` 한 줄.
+  - `ownerDistill`: 최근 오너 inbound와 답변 기록. 오너 발화는 2000자에서 자르고, 전체는 `--max-bytes`를 줬을 때만 그 크기에서 자릅니다. 잘렸으면 마지막 inbound id를 알려 주므로 `--after-id <그 id>`로 이어 받습니다. 비밀 모양(토큰·키)은 마스킹, 시각은 설정 시간대의 `MM-DD HH:MM`, 기간은 `--hours`(기본 24). `jabbu.db`가 없으면 이유를 stderr에 쓰고 1.
+  - `selfRetro`: 로그·장부·세션 비용·교정 재발·실험과 `repos`의 git 기록(커밋·Revert/hotfix)을 한 장으로(`--max-bytes`를 주면 그 크기에서 자름). `--json`은 `{ok, hours, truncated, text, alerts}` 한 줄.
   - `memoryAudit`: 은행 DB를 읽기 전용으로 열어 네 절을 씁니다: `## 소스 상태`(은행 이름·경로, state ok/missing/error) · `## 지표`(working·episodic 전체·유효·무효화 수와 분류별 유효 수) · `## 잡음`(유효한 모니터 턴 기록, 최대 10개) · `## 후보`(아직 검사 안 한 claim, 회상순). 후보 미리보기 1500자·전체 50000자에서 자르고 비밀 모양은 가립니다. `--limit`(기본 30·최대 40)·`--now`로 덮어쓰며 은행을 못 찾아도 절만 쓰고 0.
 - `snapshot <이름>`: `owner.md`를 `owner-history/YYYY-MM-DD.md`로 하루 한 장 남깁니다(같은 날 파일이 있으면 그대로 둠, `owner.md`가 없으면 실패). `memoryAudit`는 은행 파일을 위 스냅샷 경로로 복사해 경로를 내고 최신 `--keep-snapshots`(기본 4)개만 남기며 은행을 못 찾거나 복사가 실패하면 1.
 - `check <이름>`:
-  - `ownerDistill`: `owner.md`의 다섯 절(선호·말투, 지금 관심사, 결정 기록, 피할 것, 관찰 갱신 기록) 존재·순서, 항목 날짜 `(MM-DD)` 형식, 12KB 크기(`--max-bytes`, 기본 12288), 결정 기록 개수(`--max-decisions`, 기본 12), `지금 관심사` 14일 경과, 그날 스냅샷 대비 결정 사실 유실, 교정 장부 형식. 통과 `OWNER_OK`, 문제마다 `OWNER_PROBLEM <코드>`와 장부 문제 `LEDGER_PROBLEM <사유>` 줄.
+  - `ownerDistill`: `owner.md`의 다섯 절(선호·말투, 지금 관심사, 결정 기록, 피할 것, 관찰 갱신 기록) 존재·순서, 항목 날짜 `(MM-DD)` 형식, 크기(`--max-bytes`를 줬을 때만), 결정 기록 개수(`--max-decisions`, 기본 12), `지금 관심사` 14일 경과, 그날 스냅샷 대비 결정 사실 유실, 교정 장부 형식. 통과 `OWNER_OK`, 문제마다 `OWNER_PROBLEM <코드>`와 장부 문제 `LEDGER_PROBLEM <사유>` 줄.
   - `selfRetro`: `reflections/<날짜>.md`의 존재·비어 있지 않음·비밀 모양 없음과 `candidates.jsonl` 줄마다 JSON 1건·비밀 없음. 통과 `SELF_OK`, 문제 `SELF_PROBLEM <코드>`.
   - `memoryAudit`: 판정 파일(기본 `<워크스페이스>/memory-audit/<YYYY-MM-DD>.md`, 위치 인자나 `--file`로 변경)의 머리 줄(`# 기억 교정 YYYY-MM-DD`)·`은행:`·`스냅샷:`·`## 판정` 표. 표는 1~50행·6열, ID는 중복 없는 16자리 소문자 16진수이며 분류·회상·판정 값과 `교체` 행의 교체 id, 근거 출처 태그를 봅니다. 통과하면 0, 문제는 stderr `줄 <n>: <사유>`와 1.
 - `verify <이름>`: `ownerDistill`·`selfRetro`는 verify 단계가 아직 없고 `check`(관찰지 증류는 `corrections validate`도)가 그 역할입니다.
@@ -252,7 +252,7 @@ jabbu-pocket routine corrections report --days 14 --min 1 --json
 - 대화 턴에서 `child_restart`·`unexplained` 미스가 15만 토큰 이상이면 그 스레드에 `⚠️ 프롬프트 캐시 재작성 312k 토큰(≈$2.51) — 원인 child_restart`를 대화방마다 24시간 1회 올립니다(그 호출의 캐시 신규 기록이 0이면 `⚠️ 프롬프트 캐시 미스 302k 토큰 — 원인 unexplained`처럼 읽지 못한 양을 적음). agy 응답은 한 턴 호출을 합산한 사용량이라 뺍니다.
 - `child_restart` 로그에는 원인 필드 `jabbu_prompt_changed`(이번 스폰 프롬프트 해시 vs 직전 스폰, 세션 디렉터리 `.jabbu-spawn-prompt.sha256`에 보관해 재시작 뒤에도 비교)와 `omp_digest_changed`(자식이 뜬 뒤 omp가 세션 파일에 쓴 `system-prompt-digest` vs 그 전 마지막 것)가 `true`·`false`·`unknown`으로 붙습니다(다른 `reason`에는 없음).
 - **식은 캐시 회전**: 접두가 `coldResumeRotateTokens`(기본 150000, 0이면 끔, reload 즉시 반영) 이상이고 마지막 호출 뒤 캐시 보존 시간을 넘겨 새 턴이 오면 그 턴은 새 epoch(새 세션)에서 시작합니다.
-    - 채팅 대화에만 적용(모니터·TASK·레인·agy 봇 제외). 받은 요청은 새 epoch로 옮기고 첫 프롬프트에 이전 epoch의 문답과 이전 세션 파일 경로를 8000자 안으로 붙이며 스레드에 `-# 오래 쉰 대화라 새 세션으로 이어 갑니다`를 올립니다.
+    - 채팅 대화에만 적용(모니터·TASK·레인·agy 봇 제외). 받은 요청은 새 epoch로 옮기고 첫 프롬프트에 이전 epoch의 문답과 이전 세션 파일 경로를 붙이며 스레드에 `-# 오래 쉰 대화라 새 세션으로 이어 갑니다`를 올립니다.
     - 로그 `epoch_new reason=cold_resume`이고 회전한 턴에는 아래 식은 캐시 알림을 안 냅니다.
     - 세션 파일을 못 읽으면 회전 없이 `cold_resume_baseline_failed` 경고만 남깁니다.
 - **식은 캐시**: 20만 토큰 이상 대화가 마지막 호출 뒤 캐시 보존 시간(anthropic 1시간)을 넘겨 새 턴을 시작하면 그 스레드에 `ℹ️ 캐시가 식은 대화입니다(컨텍스트 312k, 마지막 호출 3시간 전). 이번 턴에 약 $2.50 재작성 — 새로 시작하려면 /new-jabbu`를 한 번 올립니다(같은 기준에서 반복 안 함, 단가를 모르면 금액 생략).
@@ -287,8 +287,7 @@ jabbu-pocket routine corrections report --days 14 --min 1 --json
 - 후보는 오너 DM에 승인 카드로 올라가며(카드 문구는 토큰 모양을 가림) 승인하면 `approved`와 함께 `<workspaceDir>/experiments.md` 끝에 `## E-YYYYMMDD-NN` 골격(판정일 +7일, `판정: 대기`)을 덧붙이고, 거부하면 `rejected`를 남기며 무응답 만료면 장부를 그대로 둡니다.
 - 한 번 올린 후보(만료된 카드)·한 번 거부한 후보는 7일(`snoozeDays`) 뒤 다시 후보가 됩니다. 승인한 후보와 두 번 거부한 후보는 다시 올리지 않고 이후 `seen`이 와도 되돌아가지 않습니다. 값은 코드 상수 `DEFAULT_CANDIDATES`(3일 이상 반복, 14일 창, 카드 1장, 7일 스누즈)이고 설정 키는 없습니다.
 - **실험 장부 보관**: 데몬은 한 시간마다 `<workspaceDir>/experiments.md`에서 종결된 항목(`효과`·`미달`·`반증`·`보류(종결)`)을 판정 날짜 7일 뒤 월별 보관 파일 `experiments-archive-YYYY-MM.md`(같은 폴더, 판정 날짜의 달)로 옮겨 진행 중인 실험만 남깁니다.
-  - 장부가 100KiB를 넘으면 30일 넘은 항목도 판정과 상관없이 원문 그대로 옮기며 보관 파일을 먼저 쓰고 장부를 원자적으로 다시 씁니다(예전 단일 `experiments-archive.md`는 둠). 기준 날짜는 종결 판정이면 판정 날짜, 그 밖(`대기`·`보류`·판정 없음)이면 항목 id의 날짜이며 이런 항목은 보관 사본 머리에 ` (판정 없음)`이 붙습니다.
-  - 30일 이하 항목은 상한을 넘어도 안 옮깁니다. 그래도 넘으면 로그 `experiments_over_cap`을 하루 한 번 남기고 `doctor`가 상한 90%부터 경고합니다.
+  - 원문 그대로 옮기며 보관 파일을 먼저 쓰고 장부를 원자적으로 다시 씁니다(예전 단일 `experiments-archive.md`는 둠). 판정이 나지 않은 항목(`대기`·`보류`·판정 없음)은 옮기지 않고, 장부 크기 상한은 없습니다.
 - **운영 변경 자동 기록**: 오너 승인 카드로 스킬을 설치(`create`)·갱신(`patch`)하면 `experiments.md` 끝 `## 운영 변경 기록` 절에 ``- YYYY-MM-DD 스킬 신설|갱신 `<이름>` — 승인 카드 설치(자동 기록, 실험 아님)`` 한 줄을 남깁니다(실험이 아니라 가설·지표·판정 줄이 없고 회전은 `## ` 경계에서 끊으므로 보관 대상 아님). 같은 날 같은 줄은 다시 안 쓰고 쓰기가 실패하면 로그 `ops_change_record_failed`만 남기고 설치는 유지합니다.
     - `apply` 영수증(`apply-*.json`)·`omp` 업데이트·`omp-superkit` 갱신·설정 `reload`처럼 설치를 따라 도는 정기 자동 갱신은 기록하지 않습니다(쌓이면 없애려는 잡음이 돌아옴).
 - **주간 Top-1 수선 초안**: 데몬이 한 시간마다 후보 장부를 최근 14일 창으로 접어 `rule`·`fix` 후보 중 반복 일수가 가장 많은 1건(동률이면 key 순, 이미 승인된 key 제외)을 고릅니다. 그 ISO 주에 초안이 없으면 `<workspaceDir>/weekly-repair-draft-YYYY-Www.md`를 만들고 있으면 다시 안 씁니다. 초안에는 후보 key·종류·반복 일수·근거, 수선 범위 제안, 검증 명령, 반증 기준이 들어가며 모델은 부르지 않습니다. 글일 뿐 자동 실행·규칙 수정은 없고(D21) 착수는 오너가 `[TASK]`로 등록합니다.
