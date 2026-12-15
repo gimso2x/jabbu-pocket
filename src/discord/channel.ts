@@ -1,5 +1,13 @@
 import { stat } from "node:fs/promises";
-import type { ChannelPort, ConversationContext, MessageRef, OutboundMessage, PostTarget } from "../channel/port";
+import type {
+	ChannelPort,
+	ConversationContext,
+	MessageRef,
+	OutboundMessage,
+	PostTarget,
+	SecretModalHandle,
+	SecretModalOptions,
+} from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
 import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import type { Logger } from "../log";
@@ -70,6 +78,7 @@ export class DiscordChannel implements ChannelPort {
 	#buttonEdits = new ButtonEditGuard();
 	/** Ledger-known threads (`useKnownThread`): a 404 for one is a deleted thread, not a not-yet-created one. */
 	#knownThread: ((threadRef: string) => boolean) | undefined;
+	#secretModal: ((options: SecretModalOptions) => SecretModalHandle) | undefined;
 
 	constructor(
 		transport: DiscordTransport,
@@ -126,6 +135,15 @@ export class DiscordChannel implements ChannelPort {
 
 	forgetGuildChannels(guildId: string, keep: ReadonlySet<string>): void {
 		for (const [id, info] of this.#channels) if (info?.guildId === guildId && !keep.has(id)) this.#channels.delete(id);
+	}
+
+	/** Wires the adapter's one-shot secret modal broker into this channel port; set by DiscordAdapter at construction. */
+	useSecretModal(fn: (options: SecretModalOptions) => SecretModalHandle): void {
+		this.#secretModal = fn;
+	}
+
+	requestSecretModal(options: SecretModalOptions): SecretModalHandle | undefined {
+		return this.#secretModal?.(options);
 	}
 
 	/** Cached name, topic and thread name of this place; nothing is fetched. */

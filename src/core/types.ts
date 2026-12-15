@@ -30,6 +30,7 @@ export type CommandKind =
 	| "distill"
 	| "council"
 	| "repair"
+	| "secret"
 	| "preset"
 	| "stop"
 	| "restart"
@@ -52,6 +53,7 @@ export const COMMAND_TEXT: Record<CommandKind, string> = {
 	distill: "/distill-jabbu",
 	council: "/council-jabbu",
 	repair: "/repair-jabbu",
+	secret: "/secret-jabbu",
 	preset: "/preset-jabbu",
 	stop: "/stop-jabbu",
 	restart: "/restart-jabbu",
@@ -75,7 +77,7 @@ export const HOME_COMMAND = "!home";
 export const isHomeCommand = (text: string): boolean => text.trim() === HOME_COMMAND;
 
 /** Kinds that take an argument after the command word; the others only count when they are the whole message. */
-const ARG_WORDS = "model thinking fast compact handoff resume queue followup usage-reset council repair preset";
+const ARG_WORDS = "model thinking fast compact handoff resume queue followup usage-reset council repair secret preset";
 export const TAKES_ARG: ReadonlySet<CommandKind> = new Set(ARG_WORDS.split(" ") as CommandKind[]);
 
 export interface ParsedCommand {

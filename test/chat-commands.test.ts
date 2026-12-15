@@ -30,6 +30,7 @@ describe("chat-commands", () => {
 	let idleStopMs: number | undefined;
 	let usageProvider: ((originKey: string) => Promise<string>) | undefined;
 	let distillProvider: ((originKey: string) => Promise<string>) | undefined;
+	let secretProvider: ((originKey: string, threadRef: string, arg: string) => Promise<string>) | undefined;
 	let router: OriginRouter;
 
 	const clock = { now: () => now };
@@ -45,6 +46,7 @@ describe("chat-commands", () => {
 			...(idleStopMs === undefined ? {} : { idleStopMs }),
 			...(usageProvider === undefined ? {} : { usageProvider }),
 			...(distillProvider === undefined ? {} : { distillProvider }),
+			...(secretProvider === undefined ? {} : { secretProvider }),
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ ...driverOptions, sessionDir, store: sessionStore });
 				drivers.push(driver);
@@ -64,6 +66,7 @@ describe("chat-commands", () => {
 		idleStopMs = undefined;
 		usageProvider = undefined;
 		distillProvider = undefined;
+		secretProvider = undefined;
 		router = makeRouter();
 	});
 
@@ -505,6 +508,43 @@ describe("chat-commands", () => {
 
 		test("without a provider it says the count is not wired", async () => {
 			expect(await send("!usage")).toBe("사용량 집계가 연결되지 않았습니다");
+		});
+	});
+
+	describe("secret", () => {
+		test("!secret, !secret test and /secret-jabbu parse with their argument", () => {
+			expect(parseCommand("!secret")).toEqual({ kind: "secret", arg: "" });
+			expect(parseCommand("!secret test")).toEqual({ kind: "secret", arg: "test" });
+			expect(parseCommand("  !secret  api-key ")).toEqual({ kind: "secret", arg: "api-key" });
+			expect(parseCommand("/secret-jabbu")).toEqual({ kind: "secret", arg: "" });
+			expect(parseCommand("/secret-jabbu test")).toEqual({ kind: "secret", arg: "test" });
+			expect(parseCommand("비밀 !secret")).toBeUndefined();
+		});
+
+		test("the provider gets the origin, thread and argument and its string is the reply", async () => {
+			await router.close();
+			const asked: Array<[string, string, string]> = [];
+			secretProvider = async (originKey, threadRef, arg) => {
+				asked.push([originKey, threadRef, arg]);
+				return `카드 ${arg}`;
+			};
+			router = makeRouter();
+			const record = msg("!secret test");
+			await router.route(record);
+			expect(replyIn(record.threadRef)).toBe("카드 test");
+			expect(asked).toEqual([[ORIGIN, record.threadRef, "test"]]);
+			const bare = msg("/secret-jabbu");
+			await router.route(bare);
+			expect(replyIn(bare.threadRef)).toBe("카드 ");
+			expect(asked[1]).toEqual([ORIGIN, bare.threadRef, ""]);
+		});
+
+		test("without a provider it says secret input is not wired", async () => {
+			expect(await send("!secret test")).toBe("비밀 입력이 연결되지 않았습니다");
+		});
+
+		test("!help lists !secret", async () => {
+			expect(await send("!help")).toContain("!secret");
 		});
 	});
 

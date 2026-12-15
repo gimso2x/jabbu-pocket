@@ -3,15 +3,25 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ActionButton, ChannelPort, MessageRef, OutboundMessage, PostTarget } from "../src/channel/port";
+import type {
+	ActionButton,
+	ChannelPort,
+	MessageRef,
+	OutboundMessage,
+	PostTarget,
+	SecretModalHandle,
+	SecretModalOptions,
+} from "../src/channel/port";
+import type { CoreSink, DeliverySource } from "../src/channel/types";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
+import { DiscordAdapter } from "../src/discord/adapter";
 import { buttonRows, DiscordChannel } from "../src/discord/channel";
 import { mrkdwnToDiscord } from "../src/discord/format";
 import { createLogger } from "../src/log";
 import type { OmpAskQuestion, OmpDialogAnswerer, OmpDialogRequest, OmpDialogResponse } from "../src/omp/driver";
 import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
-import { redact } from "../src/redact";
+import { clearSecretIndex, redact } from "../src/redact";
 import {
 	ApprovalBroker,
 	type ApprovalStore,
@@ -22,12 +32,15 @@ import {
 	type ExpiredApproval,
 	parseApprovalActionId,
 	parseChoiceActionId,
+	RESTART_CUT_CARD_TEXT,
 } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
+import { deadlineOf } from "../src/safety/choice-common";
 import { openStore, type Store } from "../src/store/db";
 import { CardTransport, ManualTimers } from "./helpers/approval-timers";
 import { makeHome, OWNER, OWNER_DM, type TestHome } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
+import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { within } from "./helpers/within";
 
 describe("choice", () => {
@@ -1385,5 +1398,236 @@ describe("ask-click-typing", () => {
 			await second.close("취소됨", undefined);
 			expect(answered).toEqual([]);
 		});
+	});
+});
+
+describe("secret-modal-wired", () => {
+	const GUILD = "300000000000000001";
+	const CH = "111111111111111111";
+	const BOT = "500000000000000000";
+	const APP = "600000000000000000";
+	const SECRET = "fake-secret-value-0123456789-abcdef";
+	const origin = { originKey: `discord/guild/${CH}`, channel: CH, threadTs: undefined };
+	const noDeliveries: DeliverySource = { claimDue: () => [], confirm: () => {}, fail: () => false, defer: () => {} };
+	const core: CoreSink = { onInbound: () => undefined, onCommand: () => undefined, onAction: () => {} };
+
+	type EditCall = Extract<FakeDiscordCall, { method: "editMessage" }>;
+	type RespondCall = Extract<FakeDiscordCall, { method: "respondInteraction" }>;
+
+	/** The first `custom_id` found anywhere in a components payload. */
+	function findCustomId(node: unknown): string | undefined {
+		if (Array.isArray(node)) {
+			for (const item of node) {
+				const found = findCustomId(item);
+				if (found !== undefined) return found;
+			}
+			return undefined;
+		}
+		if (typeof node !== "object" || node === null) return undefined;
+		if ("custom_id" in node && typeof node.custom_id === "string") return node.custom_id;
+		for (const value of Object.values(node)) {
+			const found = findCustomId(value);
+			if (found !== undefined) return found;
+		}
+		return undefined;
+	}
+
+	/** Resolves `posted` with the card id and its button's custom id once a card with a button goes out. */
+	class ModalTransport extends FakeDiscordTransport {
+		posted = Promise.withResolvers<{ id: string; customId: string }>();
+		override async createMessage(args: Parameters<FakeDiscordTransport["createMessage"]>[0]): Promise<{ id: string }> {
+			const created = await super.createMessage(args);
+			const customId = findCustomId(args.components);
+			if (customId !== undefined) this.posted.resolve({ id: created.id, customId });
+			return created;
+		}
+	}
+
+	/** A Discord channel that remembers the options each modal request carried. */
+	class RecordingChannel extends DiscordChannel {
+		readonly modalOptions: SecretModalOptions[] = [];
+		override requestSecretModal(options: SecretModalOptions): SecretModalHandle | undefined {
+			this.modalOptions.push(options);
+			return super.requestSecretModal(options);
+		}
+	}
+
+	let dir: string;
+	let store: Store;
+	let transport: ModalTransport;
+	let channel: RecordingChannel;
+	let adapter: DiscordAdapter;
+	let timers: ManualTimers;
+	let broker: ApprovalBroker;
+	let seq: bigint;
+
+	beforeEach(async () => {
+		dir = mkdtempSync(join(tmpdir(), "jabbu-secret-modal-wired-"));
+		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
+		transport = new ModalTransport({ botUserId: BOT, applicationId: APP });
+		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
+		channel = new RecordingChannel(transport, { ownerUserId: OWNER });
+		adapter = new DiscordAdapter({
+			channel,
+			core,
+			deliveries: noDeliveries,
+			ownerUserId: OWNER,
+			clock: { now: () => 1_000 },
+			log: createLogger({ sink: () => {}, clock: { now: () => 0 }, redact }),
+		});
+		await adapter.start();
+		timers = new ManualTimers();
+		broker = brokerOn(channel);
+		seq = 0n;
+	});
+
+	afterEach(async () => {
+		await adapter.stop();
+		store.close();
+		rmSync(dir, { recursive: true, force: true });
+		clearSecretIndex();
+	});
+
+	function brokerOn(port: ChannelPort): ApprovalBroker {
+		return new ApprovalBroker({
+			timezone: "Asia/Seoul",
+			channels: registryOf(port),
+			ownerUserId: OWNER,
+			log: createLogger({ sink: () => {}, clock: { now: () => 0 }, redact }),
+			store,
+			clock: { now: () => 1_000 },
+			timers,
+		});
+	}
+
+	const nextId = (): string => String(820_000_000_000_000_000n + ++seq);
+	const click = (customId: string, userId = OWNER) => {
+		const id = nextId();
+		return transport.emitInteraction({
+			id,
+			application_id: APP,
+			type: 3,
+			token: `tok-${id}`,
+			channel_id: CH,
+			data: { custom_id: customId, component_type: 2 },
+			member: { user: { id: userId } },
+		});
+	};
+	const submit = (customId: string, value: string) => {
+		const id = nextId();
+		return transport.emitInteraction({
+			id,
+			application_id: APP,
+			type: 5,
+			token: `tok-${id}`,
+			channel_id: CH,
+			data: {
+				custom_id: customId,
+				components: [{ type: 1, components: [{ type: 4, custom_id: "secret_value", value }] }],
+			},
+			member: { user: { id: OWNER } },
+		});
+	};
+	const responses = (): RespondCall[] =>
+		transport.calls.filter((call): call is RespondCall => call.method === "respondInteraction");
+	const edits = (messageId: string): EditCall[] =>
+		transport.calls.filter((call): call is EditCall => call.method === "editMessage" && call.messageId === messageId);
+
+	const secretRequest = { method: "input", id: "s1", title: "API 키", secret: true, timeout: 60_000 } as const;
+	const ask = (signal: AbortSignal = new AbortController().signal) =>
+		answerDialog(broker, origin, secretRequest, signal);
+	const shownCard = () => within(transport.posted.promise, 2_000, "the secret card");
+
+	test("AC-1: button card, owner click opens a modal, submit answers { value } and masks it afterwards", async () => {
+		const done = ask();
+		const card = await shownCard();
+		await click(card.customId);
+		expect(responses().map((call) => call.response.type)).toEqual([9]);
+		await submit(card.customId, SECRET);
+		expect(responses().map((call) => call.response.type)).toEqual([9, 4]);
+		expect(await within(done, 2_000, "the secret answer")).toEqual({ value: SECRET });
+
+		expect(redact(`leak ${SECRET}`)).not.toContain(SECRET);
+		const final = edits(card.id);
+		expect(final).toHaveLength(1);
+		expect(final[0]?.components).toEqual([]);
+		expect(JSON.stringify(transport.calls)).not.toContain(SECRET);
+		expect(broker.openDialogs(origin.originKey)).toBe(0);
+	});
+
+	test("AC-1: ttl follows the dialog deadline and the broker's own timer; expiry answers timedOut and cuts the buttons", async () => {
+		const done = ask();
+		const card = await shownCard();
+		const ttl = deadlineOf(secretRequest);
+		expect(ttl).toBe(59_000);
+		expect(channel.modalOptions.map((o) => o.ttlMs)).toEqual([ttl]);
+		expect(timers.delays).toEqual([59_000]);
+		timers.fireAll();
+		expect(await within(done, 2_000, "the expiry answer")).toEqual({ cancelled: true, timedOut: true });
+		const final = edits(card.id);
+		expect(final).toHaveLength(1);
+		expect(final[0]?.components).toEqual([]);
+		expect(JSON.stringify(final[0])).toContain("시간 초과");
+		// The modal is gone with the card: a late click gets the ephemeral expired answer, not a modal.
+		await click(card.customId);
+		expect(responses().map((call) => call.response.type)).toEqual([4]);
+	});
+
+	test("AC-1: a dialog without a timeout waits the default modal ttl", async () => {
+		const done = answerDialog(
+			broker,
+			origin,
+			{ method: "input", id: "s2", title: "API 키", secret: true },
+			new AbortController().signal,
+		);
+		await shownCard();
+		expect(channel.modalOptions.map((o) => o.ttlMs)).toEqual([undefined]);
+		expect(timers.delays).toEqual([300_000]);
+		timers.fireAll();
+		expect(await within(done, 2_000, "the expiry answer")).toEqual({ cancelled: true, timedOut: true });
+	});
+
+	test("AC-1: an abort answers cancelled and removes the buttons", async () => {
+		const controller = new AbortController();
+		const done = ask(controller.signal);
+		const card = await shownCard();
+		controller.abort();
+		expect(await within(done, 2_000, "the cancelled answer")).toEqual({ cancelled: true });
+		const final = edits(card.id);
+		expect(final).toHaveLength(1);
+		expect(final[0]?.components).toEqual([]);
+		expect(JSON.stringify(final[0])).toContain("취소됨");
+	});
+
+	test("AC-1: cancelForRestart cuts the card to the restart line and settles cancelled", async () => {
+		const done = ask();
+		const card = await shownCard();
+		expect(await broker.cancelForRestart()).toBe(1);
+		expect(await within(done, 2_000, "the cancelled answer")).toEqual({ cancelled: true });
+		const final = edits(card.id);
+		expect(final).toHaveLength(1);
+		expect(final[0]?.components).toEqual([]);
+		expect(JSON.stringify(final[0])).toContain(RESTART_CUT_CARD_TEXT);
+		expect(broker.openDialogs(origin.originKey)).toBe(0);
+	});
+
+	test("AC-1: a plain reply while waiting is not the secret; only the modal submit is", async () => {
+		const done = ask();
+		const card = await shownCard();
+		expect(broker.openDialogs(origin.originKey)).toBe(1);
+		expect(await broker.answerDialog(origin.originKey, "not-the-secret-reply")).toBe(false);
+		expect(broker.openDialogs(origin.originKey)).toBe(1);
+		await click(card.customId);
+		await submit(card.customId, SECRET);
+		expect(await within(done, 2_000, "the secret answer")).toEqual({ value: SECRET });
+	});
+
+	test("AC-1: a channel whose modal is not wired keeps the fail-closed cancel", async () => {
+		const bare = new DiscordChannel(transport, { ownerUserId: OWNER });
+		expect(bare.requestSecretModal({ title: "t", label: "l" })).toBeUndefined();
+		broker = brokerOn(bare);
+		const answer = await within(ask(), 2_000, "the fail-closed answer");
+		expect(answer).toEqual({ cancelled: true });
+		expect(channel.modalOptions).toEqual([]);
 	});
 });

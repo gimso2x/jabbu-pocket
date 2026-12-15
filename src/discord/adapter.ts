@@ -187,6 +187,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#transport = options.channel.transport;
 		this.#core = options.core;
 		this.#port.useKnownThread((threadRef) => isKnownThread(this.#core, threadRef, options));
+		this.#port.useSecretModal((options) => this.requestSecretModal(options));
 		this.#owner = options.ownerUserId;
 		this.#clock = options.clock;
 		this.#log = options.log;

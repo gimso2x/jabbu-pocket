@@ -2,7 +2,23 @@ import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import { type ChatPlatform, platformOfConversationId } from "../core/origin-key";
 import { redact } from "../redact";
 import { redactSelectMenus } from "./components";
-import type { ChannelPort, OutboundMessage, PostTarget } from "./port";
+import type { ChannelPort, OutboundMessage, PostTarget, SecretModalHandle, SecretModalOptions } from "./port";
+import { cutCodePointSafe } from "./text";
+
+const SECRET_TITLE_LIMIT = 45;
+const SECRET_LABEL_LIMIT = 45;
+const SECRET_PLACEHOLDER_LIMIT = 100;
+
+function redactSecretModalOptions(options: SecretModalOptions): SecretModalOptions {
+	return {
+		...options,
+		title: cutCodePointSafe(redact(options.title), SECRET_TITLE_LIMIT),
+		label: cutCodePointSafe(redact(options.label), SECRET_LABEL_LIMIT),
+		...(options.placeholder === undefined
+			? {}
+			: { placeholder: cutCodePointSafe(redact(options.placeholder), SECRET_PLACEHOLDER_LIMIT) }),
+	};
+}
 
 function redactMessage(msg: OutboundMessage): OutboundMessage {
 	const fields = msg.fields?.map((field) => ({ label: redact(field.label), value: redact(field.value) }));
@@ -29,6 +45,7 @@ function redacting(port: ChannelPort): ChannelPort {
 	const archiveThread = port.archiveThread?.bind(port);
 	const openForumThread = port.openForumThread?.bind(port);
 	const conversationContext = port.conversationContext?.bind(port);
+	const requestSecretModal = port.requestSecretModal?.bind(port);
 	return {
 		platform: port.platform,
 		post: (target, msg) => port.post(target, redactMessage(msg)),
@@ -50,6 +67,12 @@ function redacting(port: ChannelPort): ChannelPort {
 		...(archiveThread === undefined ? {} : { archiveThread: (ref) => archiveThread(ref) }),
 		...(port.setThreadStatus === undefined ? {} : { setThreadStatus: port.setThreadStatus.bind(port) }),
 		...(conversationContext === undefined ? {} : { conversationContext }),
+		...(requestSecretModal === undefined
+			? {}
+			: {
+					requestSecretModal: (options: SecretModalOptions): SecretModalHandle | undefined =>
+						requestSecretModal(redactSecretModalOptions(options)),
+				}),
 	};
 }
 

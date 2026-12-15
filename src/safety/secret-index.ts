@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type JabbuConfig, readDiscordToken } from "../config";
@@ -66,9 +66,29 @@ function indexFile(path: string, index: (candidate: string) => void): void {
 	for (let at = 0; at < trimmed.length; at += MAX_FILE_BYTES) index(trimmed.slice(at, at + MAX_FILE_BYTES + 32));
 }
 
+/** Indexes the regular files directly inside a real (non-symlink) directory; no recursion, symlinks and unreadable entries are skipped. */
+function indexSecretsDir(dir: string, index: (candidate: string) => void): void {
+	let names: string[];
+	try {
+		if (!lstatSync(dir).isDirectory()) return;
+		names = readdirSync(dir);
+	} catch {
+		return; // a missing or unreadable directory simply contributes nothing
+	}
+	for (const name of names) {
+		const path = join(dir, name);
+		try {
+			if (!lstatSync(path).isFile()) continue;
+		} catch {
+			continue; // an entry that vanished or cannot be inspected is skipped
+		}
+		indexFile(path, index);
+	}
+}
+
 /**
- * Seeds the redaction value index at startup from the Discord token, agy/web token files, secret env vars and
- * `JABBU_SECRET_GUARD_FILES` (colon-separated). Startup-only and always on. Returns the indexed value count.
+ * Seeds the redaction value index at startup from the Discord token, agy/web token files, the regular files of
+ * `<homeDir>/secrets`, secret env vars and `JABBU_SECRET_GUARD_FILES` (colon-separated). Startup-only and always on. Returns the indexed value count.
  */
 export function indexRuntimeSecrets(config: JabbuConfig, env: Record<string, string | undefined>, log: Logger): number {
 	let known = 0;
@@ -87,6 +107,7 @@ export function indexRuntimeSecrets(config: JabbuConfig, env: Record<string, str
 	indexFile(join(osHome, ".gemini", "oauth_creds.json"), index);
 	indexFile(join(osHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"), index);
 	indexFile(join(config.homeDir, "state", "web-local.token"), index);
+	indexSecretsDir(join(config.homeDir, "secrets"), index);
 	known += indexEnvSecrets(env);
 	log.info("secret_index_loaded", { known });
 	return known;

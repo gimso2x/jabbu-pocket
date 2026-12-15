@@ -1,5 +1,11 @@
 // One-time secret input through a Discord modal: pending requests expire, cancel, or are consumed atomically.
 import { randomBytes } from "node:crypto";
+import {
+	DEFAULT_SECRET_MODAL_TTL_MS,
+	type SecretModalHandle,
+	type SecretModalOptions,
+	type SecretModalResult,
+} from "../channel/port";
 import { DENIED_TEXT } from "../channel/text";
 import type { AdapterClock } from "../channel/types";
 import { isOwner } from "../core/normalize";
@@ -10,26 +16,9 @@ import type { DiscordInteraction, DiscordTransport, InteractionResponse } from "
 
 export const SECRET_MODAL_PREFIX = "jabbu:secret:";
 export const SECRET_MODAL_FIELD_ID = "secret_value";
-export const DEFAULT_SECRET_MODAL_TTL_MS = 300_000;
-
-export type SecretModalResult =
-	| { ok: true; value: string }
-	| { ok: false; reason: "expired" | "cancelled" | "disposed" };
-
-export interface SecretModalOptions {
-	title: string;
-	label: string;
-	placeholder?: string | undefined;
-	minLength?: number | undefined;
-	maxLength?: number | undefined;
-	ttlMs?: number | undefined;
-}
-
-export interface SecretModalHandle {
-	customId: string;
-	promise: Promise<SecretModalResult>;
-	cancel: () => void;
-}
+/** @public Modal outcome type kept available from this module for Discord callers. */
+export type { SecretModalHandle, SecretModalOptions, SecretModalResult };
+export { DEFAULT_SECRET_MODAL_TTL_MS };
 
 export interface SecretModalDeps {
 	broker: SecretModalBroker;

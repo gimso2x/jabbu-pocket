@@ -38,6 +38,10 @@ export async function commandReply(
 			return (await host.deps.councilProvider?.(host.deps.originKey, threadRef, arg)) ?? "협의가 연결되지 않았습니다";
 		case "repair":
 			return (await host.deps.repairProvider?.(host.deps.originKey, threadRef, arg, opRef)) ?? "진단 미연결";
+		case "secret":
+			return (
+				(await host.deps.secretProvider?.(host.deps.originKey, threadRef, arg)) ?? "비밀 입력이 연결되지 않았습니다"
+			);
 		case "preset":
 			if (arg !== "" && host.turn()) return busyText;
 			return await presetCommand(host, arg);

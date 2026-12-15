@@ -1,9 +1,18 @@
-import type { ActionButton, ChannelPort, MessageRef, OutboundMessage } from "../channel/port";
+import {
+	type ActionButton,
+	type ChannelPort,
+	DEFAULT_SECRET_MODAL_TTL_MS,
+	type MessageRef,
+	type OutboundMessage,
+	type SecretModalHandle,
+	type SecretModalOptions,
+	type SecretModalResult,
+} from "../channel/port";
 import type { ChannelRegistry } from "../channel/registry";
 import { cutCodePointSafe } from "../channel/text";
 import { type ChatPlatform, parseChatOrigin, platformOfConversationId } from "../core/origin-key";
 import type { Logger } from "../log";
-import { redact } from "../redact";
+import { indexSecretValue, redact } from "../redact";
 import type { CardAnswerStore } from "../store/card-answers";
 import { type AnswerLedgerContext, answerSeen, recordAnswer } from "./answer-ledger";
 import { cutCard } from "./approval-cut";
@@ -271,6 +280,27 @@ const ABORTED_TEXT = "⌛ 기다리던 작업이 중단돼 만료됨(데몬 재�
 /** The longest delay `setTimeout` keeps (2^31-1 ms, about 24.8 days); a longer one fires at once. */
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
+interface SecretRequestOptions {
+	signal?: AbortSignal | undefined;
+	cardText?: string;
+	buttonLabel?: string;
+	indexValue?: boolean;
+	trackDialog?: boolean;
+	/** Called after the button card post succeeds, before waiting for the modal result (lets a caller confirm posting). */
+	onPosted?: (card: MessageRef) => void;
+}
+
+/** A secret modal request waiting for its result: the button card, the modal handle and how a restart cut ends it. */
+interface PendingSecretDialog {
+	originKey: string;
+	card: MessageRef;
+	handle: SecretModalHandle;
+	trackDialog: boolean;
+	cut: boolean;
+	isSettled: () => boolean;
+	settle: (result: SecretModalResult) => void;
+}
+
 /** Posts approve/deny buttons in the owner's DM and resolves on owner click (timeout counts as denied). */
 export class ApprovalBroker {
 	readonly #options: ApprovalBrokerOptions;
@@ -286,6 +316,8 @@ export class ApprovalBroker {
 	readonly #cut = new Set<string>();
 	#cutEpoch = 0;
 	readonly #cutChoices = new Set<ChoicePending>();
+	readonly #secretDialogs = new Map<string, PendingSecretDialog>();
+	readonly #cutSecretDialogs = new Set<PendingSecretDialog>();
 	/** Cards whose expiry rewrite failed: retried on later sweeps, dropped after ten tries. */
 	readonly #failedExpiry = new ExpiryRetryQueue();
 	/** The `ask` labels the owner confirmed, the evidence the onboarding tool takes. */
@@ -360,7 +392,19 @@ export class ApprovalBroker {
 			this.#choices.delete(key);
 			log.info("approval_cut", { id: key });
 		}
-		return cut + choices.length;
+		const secrets = [...this.#secretDialogs.entries()].filter(([, d]) => !d.isSettled());
+		let secretCut = 0;
+		for (const [key, dialog] of secrets) {
+			if (epoch !== this.#cutEpoch) break;
+			dialog.cut = true;
+			this.#cutSecretDialogs.add(dialog);
+			dialog.handle.cancel();
+			await cutCard(portFor, log, dialog.card, { text: RESTART_CUT_CARD_TEXT, buttons: [] }, RESTART_CUT_CARD_TEXT);
+			this.#secretDialogs.delete(key);
+			log.info("approval_cut", { id: key });
+			secretCut += 1;
+		}
+		return cut + choices.length + secretCut;
 	}
 
 	/** A drain cancelled after a cut settles every cut wait still open as a timeout: its turn proceeds as denied at once (no 30-minute wait on a buttonless card) and the card shows the timeout line instead of the restart-cancelled text. Cut choice dialogs end the same way, so their waiting dialog returns promptly instead of parking until its own deadline. */
@@ -370,6 +414,11 @@ export class ApprovalBroker {
 		this.#cut.clear();
 		for (const choice of this.#cutChoices) choice.end({ kind: "timeout" });
 		this.#cutChoices.clear();
+		for (const dialog of this.#cutSecretDialogs) {
+			dialog.settle({ ok: false, reason: "cancelled" });
+			dialog.handle.cancel();
+		}
+		this.#cutSecretDialogs.clear();
 	}
 
 	/** Config reload: cards requested from now on go to the new escalation channels */
@@ -789,7 +838,130 @@ export class ApprovalBroker {
 
 	/** Choice cards of `originKey` still waiting for the owner. */
 	openDialogs(originKey: string): number {
-		return [...this.#choices.values()].filter((choice) => choice.originKey === originKey && choice.isOpen()).length;
+		const choices = [...this.#choices.values()].filter(
+			(choice) => choice.originKey === originKey && choice.isOpen(),
+		).length;
+		const secrets = [...this.#secretDialogs.values()].filter(
+			(dialog) => dialog.originKey === originKey && dialog.trackDialog && !dialog.isSettled(),
+		).length;
+		return choices + secrets;
+	}
+
+	/**
+	 * Posts a button card whose press opens a secret-entry modal and waits for the typed value, so the secret never
+	 * touches chat. Resolves `undefined` when the origin's port has no modal wired (fail-closed: the caller cancels).
+	 * The received value is added to the redaction index unless `indexValue` is false, and a success counts as the
+	 * owner answering in the thread (`#ownerAnswered`). The card never shows the value, only its length.
+	 */
+	async requestSecret(
+		origin: ApprovalOrigin,
+		options: SecretModalOptions,
+		opts: SecretRequestOptions = {},
+	): Promise<SecretModalResult | undefined> {
+		const { log } = this.#options;
+		const port = this.#port(origin.channel);
+		const requestModal = port.requestSecretModal?.bind(port);
+		if (requestModal === undefined) return undefined;
+		let handle: SecretModalHandle | undefined;
+		try {
+			handle = requestModal(options);
+		} catch (error) {
+			log.warn("secret_modal_request_failed", { channel: origin.channel, error: String(error) });
+			return undefined;
+		}
+		if (handle === undefined) return undefined;
+		const target = {
+			conversationId: origin.channel,
+			...(origin.threadTs === undefined ? {} : { threadId: origin.threadTs }),
+		};
+		const cardText = cutCodePointSafe(
+			redact(
+				opts.cardText ??
+					`🔒 ${options.title}\n아래 버튼을 눌러 모달에서 비밀값을 입력하세요. 비밀값을 채팅에 쓰지 마세요.`,
+			),
+			CARD_LIMIT,
+		);
+		const buttonLabel = cutCodePointSafe(redact(opts.buttonLabel ?? "🔒 비밀 입력"), BUTTON_LABEL_LIMIT);
+		let posted: MessageRef;
+		try {
+			posted = await port.post(target, {
+				text: cardText,
+				buttons: [{ actionId: handle.customId, label: buttonLabel, style: "primary" }],
+			});
+		} catch (error) {
+			handle.cancel();
+			throw error;
+		}
+		const outcome = Promise.withResolvers<SecretModalResult>();
+		let settled = false;
+		const settle = (result: SecretModalResult): void => {
+			if (settled) return;
+			settled = true;
+			outcome.resolve(result);
+		};
+		const key = `${posted.conversationId}:${posted.messageId}`;
+		const dialog: PendingSecretDialog = {
+			originKey: origin.originKey,
+			card: posted,
+			handle,
+			trackDialog: opts.trackDialog !== false,
+			cut: false,
+			isSettled: () => settled,
+			settle,
+		};
+		this.#secretDialogs.set(key, dialog);
+		const modal = handle;
+		const timer = this.#timers.set(
+			() => {
+				modal.cancel();
+				settle({ ok: false, reason: "expired" });
+			},
+			Math.min(options.ttlMs ?? DEFAULT_SECRET_MODAL_TTL_MS, MAX_TIMER_DELAY_MS),
+		);
+		const onAbort = () => {
+			modal.cancel();
+			settle({ ok: false, reason: "cancelled" });
+		};
+		opts.signal?.addEventListener("abort", onAbort, { once: true });
+		if (opts.signal?.aborted === true) onAbort();
+		modal.promise.then(settle, (error) => {
+			log.warn("secret_modal_failed", { channel: posted.conversationId, ts: posted.messageId, error: String(error) });
+			settle({ ok: false, reason: "cancelled" });
+		});
+		try {
+			opts.onPosted?.(posted);
+		} catch (error) {
+			log.warn("secret_modal_on_posted_failed", { channel: posted.conversationId, error: String(error) });
+		}
+		let result: SecretModalResult;
+		try {
+			result = await outcome.promise;
+		} finally {
+			this.#timers.clear(timer);
+			opts.signal?.removeEventListener("abort", onAbort);
+			this.#secretDialogs.delete(key);
+		}
+		const cut = dialog.cut || this.#cutSecretDialogs.delete(dialog);
+		if (cut) return { ok: false, reason: "cancelled" };
+		if (result.ok) {
+			if (opts.indexValue !== false) indexSecretValue(result.value);
+			this.#ownerAnswered(origin);
+		}
+		const statusLine = result.ok
+			? `✅ 비밀값 수신 완료 (${result.value.length}자)`
+			: result.reason === "expired"
+				? "⏱️ 시간 초과"
+				: "🚫 취소됨";
+		try {
+			await port.edit(posted, { text: statusLine, buttons: [] });
+		} catch (error) {
+			log.warn("secret_modal_card_edit_failed", {
+				channel: posted.conversationId,
+				ts: posted.messageId,
+				error: String(error),
+			});
+		}
+		return result;
 	}
 
 	/**
