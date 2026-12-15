@@ -5,6 +5,8 @@ import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { defaultHomeDir, timezoneOfHome } from "../config";
+// Registers the ledger constructors Store calls; without it opening a store fails.
+import "../monitors/store-ledgers";
 import { openBotStore } from "../core/origin";
 import { BackupUnusableError, findBun, isExecutableFile, SYSTEMCTL_TIMEOUT_MS, spawnRunner } from "../ops/apply";
 import { CHECK_BACKUP_MIGRATES_USAGE } from "./usage";
