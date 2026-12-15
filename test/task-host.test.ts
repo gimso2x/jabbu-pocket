@@ -1027,7 +1027,7 @@ describe("task-host-sync", () => {
 			await git(["-C", dir, "init", "-q"]);
 			writeFileSync(
 				join(dir, ".gitignore"),
-				"/doc/boulder.json\n/doc/ulw-execute/\n/doc/super-run/\n.env\nPROGRESS.md\ndoc/notes.md\nsub/doc/boulder.json\n",
+				"/doc/boulder.json\n/doc/ulw-execute/\n/doc/super-run/\n/pr-body.md\n.env\nPROGRESS.md\ndoc/notes.md\nsub/doc/boulder.json\n",
 			);
 			for (const file of files) {
 				mkdirSync(dirname(join(dir, file)), { recursive: true });
@@ -1035,7 +1035,7 @@ describe("task-host-sync", () => {
 			}
 			return dir;
 		}
-		const HARNESS = ["doc/boulder.json", "doc/ulw-execute/a/state.json", "doc/super-run/run.json"];
+		const HARNESS = ["doc/boulder.json", "doc/ulw-execute/a/state.json", "doc/super-run/run.json", "pr-body.md"];
 
 		test("only harness state (the listing carries a `doc/` line): nothing is kept", async () => {
 			const dir = await worktree(HARNESS);

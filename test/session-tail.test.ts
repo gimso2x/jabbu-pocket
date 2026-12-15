@@ -498,6 +498,19 @@ describe("trace-jsonl-stream", () => {
 		expect(readJsonlRecordsCounted(fifo)).toEqual({ records: [], droppedLines: 0 });
 		expect(readTailJsonlRecords(fifo, 1 << 20)).toEqual({ records: [], wholeFile: true, droppedLines: 0 });
 	});
+
+	test("CRLF empty lines do not count as dropped", () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-jsonl-crlf-"));
+		tempDirs.push(dir);
+		const file = join(dir, "crlf.jsonl");
+		writeFileSync(file, `${user("첫째")}\r\n\r\n${user("둘째")}\r\n`);
+		const counted = readJsonlRecordsCounted(file);
+		expect(counted.records.length).toBe(2);
+		expect(counted.droppedLines).toBe(0);
+		const tail = readTailJsonlRecords(file, 1 << 20);
+		expect(tail.records.length).toBe(2);
+		expect(tail.droppedLines).toBe(0);
+	});
 });
 
 // The raw-text gate's contract: a reader that wants only some records skips the long lines it cannot want, and gets

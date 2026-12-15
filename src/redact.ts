@@ -253,14 +253,11 @@ export const redactThenClip = (text: string, max: number): string => {
 	return /[\uD800-\uDBFF]$/.test(clipped) ? clipped.slice(0, -1) : clipped;
 };
 
-/** A watch root as a display surface shows it: the last segment only (`/` stays `/`), secrets redacted. */
 /** A gate receipt's reason as a card shows it: masked, at most 200 characters, `?` when there is none. */
 export const cardReason = (reason = "?"): string => redactThenClip(reason, 200);
 
-const encoder = new TextEncoder();
-
 export function byteLength(text: string): number {
-	return encoder.encode(text).length;
+	return Buffer.byteLength(text, "utf8");
 }
 
 /** Longest prefix of `text` whose UTF-8 encoding fits in `maxBytes`, never splitting a code point. */

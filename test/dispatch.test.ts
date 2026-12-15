@@ -142,15 +142,13 @@ async function goneWithin(pid: number, ms: number): Promise<void> {
 }
 
 /** Aborts a shell that backgrounds `sleeper` (a sleep command) and checks the run returns and the sleeper dies. */
-async function abortKillsSleeper(prefix: string, sleeper: string): Promise<void> {
+async function abortKillsSleeper(prefix: string, sleeper: string, selfPid = false): Promise<void> {
 	const dir = mkdtempSync(join(tmpdir(), prefix));
 	let grandchild: number | undefined;
 	try {
 		const ready = fileAppears(dir, "pid");
 		const abort = new AbortController();
-		const cmd = sleeper.includes("pid.tmp")
-			? `${sleeper} & wait`
-			: `${sleeper} & echo $! > pid.tmp && mv pid.tmp pid; wait`;
+		const cmd = selfPid ? `${sleeper} & wait` : `${sleeper} & echo $! > pid.tmp && mv pid.tmp pid; wait`;
 		const run = realProcessRunner(["sh", "-c", cmd], {
 			cwd: dir,
 			timeoutMs: 600_000,
@@ -188,6 +186,7 @@ describe("realProcessRunner signal", () => {
 		await abortKillsSleeper(
 			"jabbu-abort-setsid-",
 			"setsid sh -c 'echo $$ > pid.tmp && mv pid.tmp pid && exec sleep 300'",
+			true,
 		);
 	});
 

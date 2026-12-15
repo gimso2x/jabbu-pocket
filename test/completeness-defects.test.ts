@@ -436,13 +436,50 @@ describe("D4 council lane context without a worktree", () => {
 		}
 	});
 
-	test("D4 a closed landed lane looked up by thread from a regular chat origin skips without warning", async () => {
-		const closedLanded: LaneRow = {
-			...d4LaneRow(),
-			status: "closed",
-			meta: { ...d4LaneRow().meta, land: { state: "landed", attempts: 0 } },
-		};
-		const home = mkdtempSync(join(tmpdir(), "d4-council-closed-"));
+	for (const landState of ["landed", "discarded"] as const) {
+		test(`D4 a closed ${landState} lane looked up by thread from a regular chat origin skips without warning`, async () => {
+			const closed: LaneRow = {
+				...d4LaneRow(),
+				status: "closed",
+				meta: { ...d4LaneRow().meta, land: { state: landState, attempts: 0 } },
+			};
+			const home = mkdtempSync(join(tmpdir(), `d4-council-${landState}-`));
+			const warns: string[] = [];
+			const ctx = {
+				options: { config: { homeDir: home, timezone: "UTC", council: { models: ["a/one", "b/two"] } } },
+				clock: { now: () => 1_000 },
+				frozen: () => undefined,
+				store: {
+					getLaneByOrigin: () => undefined,
+					getLaneByThread: () => closed,
+					addDailyUsage: () => {},
+					dailyCost: () => 0,
+					recordAnswer: () => {},
+				},
+				log: { info: () => {}, warn: (event: string) => void warns.push(event) },
+			} as unknown as DaemonContext;
+			const stdout = JSON.stringify({
+				type: "message_end",
+				message: { role: "assistant", content: [{ type: "text", text: "answer" }] },
+			});
+			const service = createCouncilService(
+				ctx,
+				async () => ({ code: 0, stdout, timedOut: false }) as never,
+				d4Git(true).git,
+			);
+			try {
+				const reply = await service.request("discord/ch/1/t/2", "thread-1", "Q?");
+				expect(reply).not.toContain("레인 `");
+				await service.idle();
+				expect(warns).not.toContain("council_lane_context_skipped");
+			} finally {
+				rmSync(home, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test("D4 an open lane looked up by thread from a regular chat origin still attaches lane context", async () => {
+		const home = mkdtempSync(join(tmpdir(), "d4-council-open-thread-"));
 		const warns: string[] = [];
 		const ctx = {
 			options: { config: { homeDir: home, timezone: "UTC", council: { models: ["a/one", "b/two"] } } },
@@ -450,7 +487,7 @@ describe("D4 council lane context without a worktree", () => {
 			frozen: () => undefined,
 			store: {
 				getLaneByOrigin: () => undefined,
-				getLaneByThread: () => closedLanded,
+				getLaneByThread: () => d4LaneRow(),
 				addDailyUsage: () => {},
 				dailyCost: () => 0,
 				recordAnswer: () => {},
@@ -461,14 +498,10 @@ describe("D4 council lane context without a worktree", () => {
 			type: "message_end",
 			message: { role: "assistant", content: [{ type: "text", text: "answer" }] },
 		});
-		const service = createCouncilService(
-			ctx,
-			async () => ({ code: 0, stdout, timedOut: false }) as never,
-			d4Git(true).git,
-		);
+		const service = createCouncilService(ctx, async () => ({ code: 0, stdout, timedOut: false }) as never, d4Git().git);
 		try {
 			const reply = await service.request("discord/ch/1/t/2", "thread-1", "Q?");
-			expect(reply).not.toContain("레인 `");
+			expect(reply).toContain(`커밋 \`${D4_SHA.slice(0, 12)}\``);
 			await service.idle();
 			expect(warns).not.toContain("council_lane_context_skipped");
 		} finally {
