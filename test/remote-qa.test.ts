@@ -1502,8 +1502,14 @@ describe("remote-qa-remote", () => {
 				mkdirSync(join(qaDir, "copy"), { recursive: true });
 				const payload = /'([A-Za-z0-9+/=]+)' \| base64 -d > "\$QA_DIR\/run-qa\.sh"/.exec(raw)?.[1] ?? "";
 				writeFileSync(join(qaDir, "run-qa.sh"), Buffer.from(payload, "base64"), { mode: 0o700 });
-				// The setup script's `cat > "$QA_DIR/appendix.txt"`: the appendix comes on the setup's stdin.
-				writeFileSync(join(qaDir, "appendix.txt"), opts.stdin ?? "");
+				// The setup script's own appendix line, really run: the appendix comes on the setup's stdin.
+				const appendixLine = raw.split("\n").find((line) => line.includes('"$QA_DIR/appendix.txt"')) ?? "exit 9";
+				const wrote = spawnSync("bash", ["-c", `set -e\nQA_DIR=${JSON.stringify(qaDir)}\n${appendixLine}`], {
+					encoding: "utf8",
+					input: opts.stdin ?? "",
+				});
+				if (wrote.status !== 0)
+					return { code: 1, stdout: "", stderr: `appendix line failed: ${wrote.stderr}`, timedOut: false };
 				return {
 					code: 0,
 					stdout: `JABBU_QA_HEAD=${sha}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`,

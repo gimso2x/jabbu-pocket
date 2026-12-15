@@ -294,6 +294,7 @@ jb doctor
 - 홈 권한 0700, 토큰 파일 0600과 접두사. 토큰·omp 경로 실패 줄에는 고치는 명령(`chmod 600 …`, `command -v omp`로 `ompExecutable` 고치기)이 붙고 나머지 점검은 이어집니다. `config.json` 문법 오류는 파서가 기대한 것과 흔한 원인(끝 쉼표·빠진 쉼표·따옴표 없는 키)을 알려 줍니다.
 - omp·bun 경로와 버전(`bun` 줄은 실행 중인 bun과 다르면 `(running <버전>)`).
 - `omp runtime`: `omp --version`이 `omp/<버전>`을 내는지(데몬이 omp를 띄우기 전마다 하는 검사와 같음).
+- `omp prompt file`: `omp --help`의 `--append-system-prompt` 줄이 파일 지원을 말하지 않으면 경고합니다. jabbu는 시스템 프롬프트를 파일 경로로 넘기므로, 파일을 못 읽는 옛 omp는 경로 글자를 프롬프트로 씁니다.
 - `omp models`: 봇이 omp에 주는 환경으로 `omp models --json`을 돌려 `available=0`이면 실패합니다. 로그인도 API 키도 없으면 모든 턴이 `No default model selected`로 실패하고 대화창에 `[turn failed] omp_no_model …`이 갑니다. config에 `model`이 있으면 목록에 있는지도 봅니다(없으면 `omp model` 줄 실패).
 - Discord를 쓰면 토큰 파일과 `discord users/@me`·`discord gateway/bot` 호출을 확인해 `ok discord …`로 보입니다(데몬 `daemon_ready` 로그에도 discord 상태).
 - 백업 번들 존재·나이(36시간). `jabbu.db`가 아직 없는 첫 설치는 `warn backup bundle: stamp=missing …`이며 종료 코드에 안 들어가고, 서비스를 띄우면 데몬이 첫 백업을 만들어 `ok`가 됩니다. `jabbu.db`는 데몬이 처음 뜰 때 만들어지므로 그 전의 `jb backup`은 `db_missing`으로 실패합니다.

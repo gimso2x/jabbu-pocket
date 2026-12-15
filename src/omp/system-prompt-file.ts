@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
+import { PRIVATE_DURABLE, PRIVATE_MODE, writeFileAtomic } from "../atomic-write";
 
 /** The flag whose value is the child's appended system prompt: its text, or a file path omp reads. */
 const APPEND_SYSTEM_PROMPT_FLAG = "--append-system-prompt";
@@ -31,13 +31,17 @@ export function asFilePrompt(text: string): string {
  * value of `--append-system-prompt`. omp reads a value without a newline as a file path, so the prompt (owner docs
  * and role souls have no size cap) never rides in argv, where one argument tops out at 128 KiB (Linux `MAX_ARG_STRLEN`).
  */
-export function writeSystemPromptFile(dir: string, systemPrompt: string): string {
+export function writeSystemPromptFile(
+	dir: string,
+	systemPrompt: string,
+	write: typeof PRIVATE_DURABLE | typeof PRIVATE_MODE = PRIVATE_DURABLE,
+): string {
 	const path = resolve(join(dir, SYSTEM_PROMPT_FILE));
 	if (/[\r\n]/.test(path)) {
 		throw new Error(`system prompt dir must not contain a newline (got ${JSON.stringify(path)})`);
 	}
 	mkdirSync(dirname(path), { recursive: true });
-	writeFileAtomic(path, asFilePrompt(systemPrompt), PRIVATE_DURABLE);
+	writeFileAtomic(path, asFilePrompt(systemPrompt), write);
 	return path;
 }
 
@@ -56,7 +60,7 @@ export async function withSystemPromptFile<T>(
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-prompt-"));
 	try {
 		const swapped = [...args];
-		swapped[at + 1] = writeSystemPromptFile(dir, text);
+		swapped[at + 1] = writeSystemPromptFile(dir, text, PRIVATE_MODE); // gone after the run: no flush to pay for
 		return await run(swapped);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
