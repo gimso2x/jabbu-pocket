@@ -98,7 +98,7 @@ export function taskDriver(
 			cwd: row.worktree,
 			sessionDir,
 			model: agy,
-			settings: agySettings(workspaces, agySecretsDirs(secretsDir)),
+			settings: agySettings(workspaces, agySecretsDirs(secretsDir), config.hostTools?.extraDenyCommands),
 			addDirs: workspaces.filter((dir) => dir !== row.worktree),
 			workerFloors: buildWorkerFloorsPrompt(secretsDir, row, config.promptLanguage),
 			rotateTokens: config.coldResumeRotateTokens ?? COLD_RESUME_ROTATE_DEFAULT_TOKENS,
@@ -194,6 +194,9 @@ export function taskResumeDeps(ctx: DaemonContext, ledger: TaskLedger, row: Task
 		...(config.dispatchHosts === undefined ? {} : { dispatchHosts: config.dispatchHosts }),
 		...(config.recordsRepo === undefined ? {} : { recordsRepo: config.recordsRepo }),
 		...(config.workerOmpArgs === undefined ? {} : { workerOmpArgs: config.workerOmpArgs }),
+		...(config.hostTools?.extraDenyCommands === undefined
+			? {}
+			: { extraDenyCommands: config.hostTools.extraDenyCommands }),
 		secretsDir: join(config.homeDir, "secrets"),
 		soulFiles: soulFilesOf(config.homeDir),
 		...(options.herdrRun === undefined ? {} : { run: options.herdrRun }),

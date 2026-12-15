@@ -73,6 +73,8 @@ export interface TaskDispatchDeps {
 	recordsRepo?: string;
 	/** Config `workerOmpArgs`: extra omp arguments of a local task agent (a remote one takes its host's `ompArgs`). */
 	workerOmpArgs?: string[];
+	/** Config `hostTools.extraDenyCommands`: propagated to agy worker `--settings` `permissions.deny`. */
+	extraDenyCommands?: readonly string[];
 	/** This bot home's secrets directory: the agy worker's floors name it and its `read_file` deny rule covers it. */
 	secretsDir: string;
 	/** The role soul files (`soulFilesOf(homeDir)`): `souls/task.md` goes into every worker prompt; absent → none. */

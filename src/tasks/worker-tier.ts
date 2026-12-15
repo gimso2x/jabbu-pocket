@@ -107,9 +107,18 @@ export const AGY_DENIED_COMMANDS = [
  * directory outside it) as trusted workspaces (without them the start stops on agy's trust question) and the deny
  * rules — the commands above and `read_file` of each secrets directory.
  */
-export function agySettings(workspaces: readonly string[], secretsDirs: readonly string[]): string {
+export function agySettings(
+	workspaces: readonly string[],
+	secretsDirs: readonly string[],
+	extraDenyCommands?: readonly string[],
+): string {
+	const commands = new Set<string>(AGY_DENIED_COMMANDS);
+	for (const raw of extraDenyCommands ?? []) {
+		const trimmed = raw.trim();
+		if (trimmed !== "") commands.add(trimmed);
+	}
 	const deny = [
-		...AGY_DENIED_COMMANDS.map((command) => `command(${command})`),
+		...[...commands].map((command) => `command(${command})`),
 		...secretsDirs.map((dir) => `read_file(${dir})`),
 	];
 	return JSON.stringify({ trustedWorkspaces: workspaces, permissions: { deny } });
@@ -129,8 +138,19 @@ export function agySecretsDirs(secretsDir: string): string[] {
  * What agy gets after herdr's `--`: the model, no permission prompts (an unanswered one would hang the pane forever),
  * and the session settings.
  */
-export function agyWorkerArgs(model: string, workspaces: readonly string[], secretsDirs: readonly string[]): string[] {
-	return ["--model", model, "--dangerously-skip-permissions", "--settings", agySettings(workspaces, secretsDirs)];
+export function agyWorkerArgs(
+	model: string,
+	workspaces: readonly string[],
+	secretsDirs: readonly string[],
+	extraDenyCommands?: readonly string[],
+): string[] {
+	return [
+		"--model",
+		model,
+		"--dangerously-skip-permissions",
+		"--settings",
+		agySettings(workspaces, secretsDirs, extraDenyCommands),
+	];
 }
 
 interface AgyAsk {

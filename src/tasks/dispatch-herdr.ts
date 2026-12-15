@@ -80,7 +80,9 @@ export async function startHerdrAgent(
 	// The model fixed at registration, on a start and on every restart by resume alike.
 	const ompArgs = withWorkerModel(entry === undefined ? deps.workerOmpArgs : entry.ompArgs, row.workerModel);
 	const agentArgs =
-		agy === undefined ? ompArgs : agyWorkerArgs(agy, agyWorkspacesOf(row), agySecretsDirs(deps.secretsDir));
+		agy === undefined
+			? ompArgs
+			: agyWorkerArgs(agy, agyWorkspacesOf(row), agySecretsDirs(deps.secretsDir), deps.extraDenyCommands);
 	// herdr types the agent command into the pane's shell, so a multi-line argument is rejected there
 	// (`invalid_agent_argument`): refuse here, naming the offending arg, before any start is attempted.
 	const multiLine = agentArgs?.find((arg) => /[\r\n]/.test(arg));

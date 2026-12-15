@@ -255,8 +255,8 @@ export interface JabbuConfig {
 	 * work in those repositories. Absent = no note is written.
 	 */
 	wikiNotes?: { client: string; agentDir?: string; repos?: string[]; turns?: boolean };
-	/** Host tools (`jabbu_*`). `extraForbiddenPaths`: paths (`~/…` or absolute) the file tools refuse on top of the built-in list, matched the same way (symlinks resolved, everything under them included). */
-	hostTools?: { extraForbiddenPaths?: string[] };
+	/** Host tools (`jabbu_*`). `extraForbiddenPaths`: paths (`~/…` or absolute) the file tools refuse on top of the built-in list, matched the same way (symlinks resolved, everything under them included). `extraDenyCommands`: owner fnmatch command globs enforced fail-closed ahead of approval cards, queues, and agy worker settings. */
+	hostTools?: { extraForbiddenPaths?: string[]; extraDenyCommands?: string[] };
 	/**
 	 * Read-only status page of `jabbu-pocket dashboard` (a separate process; `--port`/`--bind` override). `bind` must be a
 	 * loopback address; the default is 127.0.0.1. Absent = the command needs `--port`. `herdrWebUrl` is herdr-web-ui's
@@ -295,6 +295,33 @@ export function isOffsiteDir(dir: string): boolean {
 	if (!OFFSITE_DIR.test(dir) || dir.split("/").some((part) => part === "..")) return false;
 	const collapsed = dir.replace(/\/{2,}/g, "/").replace(/\/+$/, "");
 	return collapsed !== "" && collapsed !== "~";
+}
+
+function isValidCommandGlobSyntax(pattern: string): boolean {
+	if (pattern.length === 0 || pattern.length > 256 || /\p{Cc}/u.test(pattern)) return false;
+	const lower = pattern.toLowerCase();
+	for (let i = 0; i < lower.length; ) {
+		if (lower.charAt(i) !== "[") {
+			i += 1;
+			continue;
+		}
+		let j = i + 1;
+		if (lower.charAt(j) === "!" || lower.charAt(j) === "^") j += 1;
+		let count = 0;
+		while (j < lower.length && lower.charAt(j) !== "]") {
+			const startCode = lower.charCodeAt(j);
+			if (j + 2 < lower.length && lower.charAt(j + 1) === "-" && lower.charAt(j + 2) !== "]") {
+				if (startCode > lower.charCodeAt(j + 2)) return false;
+				j += 3;
+			} else {
+				j += 1;
+			}
+			count += 1;
+		}
+		if (j >= lower.length || count === 0) return false;
+		i = j + 1;
+	}
+	return true;
 }
 
 export const HOME_MODE = 0o700;
@@ -871,7 +898,9 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	if (hostToolsRaw !== undefined) {
 		const record = asRecord(hostToolsRaw);
 		if (record === undefined) invalid(configPath, "hostTools");
-		for (const key of Object.keys(record)) if (key !== "extraForbiddenPaths") invalid(configPath, `hostTools.${key}`);
+		for (const key of Object.keys(record)) {
+			if (key !== "extraForbiddenPaths" && key !== "extraDenyCommands") invalid(configPath, `hostTools.${key}`);
+		}
 		const extra = record.extraForbiddenPaths;
 		if (extra !== undefined) {
 			if (!Array.isArray(extra)) invalid(configPath, "hostTools.extraForbiddenPaths");
@@ -882,7 +911,21 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 				}
 			});
 		}
-		hostTools = extra === undefined ? {} : { extraForbiddenPaths: extra as string[] };
+		const denyRaw = record.extraDenyCommands;
+		let extraDenyCommands: string[] | undefined;
+		if (denyRaw !== undefined) {
+			if (!Array.isArray(denyRaw)) invalid(configPath, "hostTools.extraDenyCommands");
+			extraDenyCommands = denyRaw.map((cmd: unknown, i: number) => {
+				if (typeof cmd !== "string" || /\p{Cc}/u.test(cmd)) invalid(configPath, `hostTools.extraDenyCommands.${i}`);
+				const trimmed = cmd.trim();
+				if (!isValidCommandGlobSyntax(trimmed)) invalid(configPath, `hostTools.extraDenyCommands.${i}`);
+				return trimmed;
+			});
+		}
+		hostTools = {
+			...(extra === undefined ? {} : { extraForbiddenPaths: extra as string[] }),
+			...(extraDenyCommands === undefined ? {} : { extraDenyCommands }),
+		};
 	}
 
 	const wikiNotesRaw = root.wikiNotes;

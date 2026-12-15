@@ -75,6 +75,7 @@ export interface QueueEnqueueDeps {
 	homeDir: string;
 	branchRules?: readonly BranchRule[];
 	ownerApproved?: boolean;
+	extraDenyCommands?: readonly string[];
 }
 
 export type QueueEnqueueResult =

@@ -33,6 +33,7 @@ export function dispatchToolOf(ctx: DaemonContext, originKey: string): (approve:
 			// A live setting like the lane manager's: each new [TASK] reads the config the last reload left.
 			laneModels: () => presetOf()?.laneModels ?? ctx.options.config.lanes?.models,
 			workerAgy: () => ctx.options.config.workerAgy,
+			extraDenyCommands: () => ctx.options.config.hostTools?.extraDenyCommands,
 			...(config.herdrBoard === undefined ? {} : { herdrBoard: config.herdrBoard }),
 			...(config.herdr === undefined ? {} : { herdr: config.herdr }),
 			frozen: ctx.frozen,

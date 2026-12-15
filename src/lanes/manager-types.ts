@@ -138,5 +138,7 @@ export interface LaneManagerDeps {
 	statfs?: StatfsReader;
 	hostSessions?: SessionCeilingGate;
 	quotaRefusal?: QuotaRefusalCheck;
+	/** Config `hostTools.extraDenyCommands`, read at every lane brief gate (live on reload). */
+	extraDenyCommands?: () => readonly string[] | undefined;
 }
 export type { LaneAttachOutcome };
