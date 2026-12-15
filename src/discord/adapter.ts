@@ -77,6 +77,13 @@ import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts, pee
 import { peerThreadPromoter } from "./peer-thread";
 import { ReactionPacer } from "./reaction-pacer";
 import {
+	handleSecretModalInteraction,
+	isSecretModalCustomId,
+	SecretModalBroker,
+	type SecretModalHandle,
+	type SecretModalOptions,
+} from "./secret-modal";
+import {
 	APPLICATION_COMMAND,
 	handleSlashInteraction,
 	type SlashCommandDeps,
@@ -99,10 +106,11 @@ import { INTERVAL_TIMERS, TYPING_INTERVAL_MS, TYPING_MAX_MS, type TypingEntry, t
 const READ_TYPES: ReadonlySet<number> = new Set([0, 19]);
 /** First line of an edited owner message's text: the model sees an edit, not a new request. */
 const EDIT_MARKER = "[오너가 앞 글을 고쳤다 — 이미 답했다면 바뀐 부분만 반영한다]";
-
 const DM_CHANNEL = 1;
 /** Interaction type of a message component (button click). */
 const MESSAGE_COMPONENT = 3;
+/** Interaction type of a modal submit. */
+const MODAL_SUBMIT = 5;
 /** Interaction callback types: a message (with flags), and the deferred update that only acknowledges a click. */
 const CHANNEL_MESSAGE = 4;
 const DEFERRED_UPDATE_MESSAGE = 6;
@@ -114,10 +122,8 @@ const ACTION_FAILURE_TEXT = "버튼을 처리하지 못했습니다 — 다시 �
 const THREAD_NOTICE_MEMORY = 1000;
 /** Characters of the replied-to post put in the prompt's context line. */
 const REPLY_CONTEXT_MAX = 300;
-
 /** The longest `start()` waits for the first Ready; a gateway that is still failing to connect goes on in the background. */
 export const START_WAIT_MS = 30_000;
-
 /** Where one owner message is: the channel it was posted in and its id (👀 goes there). */
 interface MessageSpot {
 	channelId: string;
@@ -126,7 +132,6 @@ interface MessageSpot {
 
 /** One adapter-level block per kind of call, and per destination channel for posts: a 429 on one channel must not stop another channel's posts or status edits. */
 type Route = `post:${string}` | `react:${string}` | "edit" | "delete" | "typing";
-
 export class DiscordAdapter implements ChannelAdapter {
 	readonly platform = "discord" as const;
 	readonly #port: DiscordChannel;
@@ -159,6 +164,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #backfillCursors: BackfillCursors | undefined;
 	/** Recovered server roots that opened their thread until their scan notice picks one; `#seenInteractions` deduplicates replayed interactions. */
 	readonly #seenInteractions = new Set<string>();
+	readonly #secretModals = new SecretModalBroker();
 	/** Slash commands (`/preset` …): the same owner/server gates and the `!name` pipeline (`slash-commands.ts`). */
 	readonly #slash: SlashCommandDeps;
 	readonly #threadNoticeSent = new Set<string>();
@@ -176,7 +182,6 @@ export class DiscordAdapter implements ChannelAdapter {
 	#botUserId: string | undefined;
 	/** Managed bot roles seen on the gateway (`tags.bot_id`): role id → the bot's user id. */
 	readonly #botRoles = new Map<string, { botId: string; guildId: string | undefined }>();
-
 	constructor(options: DiscordAdapterOptions) {
 		this.#port = options.channel;
 		this.#transport = options.channel.transport;
@@ -310,16 +315,13 @@ export class DiscordAdapter implements ChannelAdapter {
 					});
 		this.#backfillCursors = recovery?.cursors;
 	}
-
 	get botUserId(): string | undefined {
 		return this.#botUserId;
 	}
-
 	/** `<@&role>` tokens of the managed roles of the bot with this user id. */
 	#roleTokensOf(userId: string): string[] {
 		return [...this.#botRoles].filter(([, role]) => role.botId === userId).map(([roleId]) => `<@&${roleId}>`);
 	}
-
 	/** Waits for the first Ready no longer than `startWaitMs`; a fatal close (4004/4014) before that rejects, one after it goes to `onFatal`. */
 	async start(): Promise<void> {
 		const handlers: DiscordHandlers = {
@@ -376,17 +378,14 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#peerWake.stopAll();
 		for (const typing of this.#typing.values()) this.#haltTyping(typing);
 		this.#typing.clear();
+		this.#secretModals.dispose();
 		await this.#transport.stop();
 	}
-
 	connectionState = (): { state: "up" | "down"; since: number } | undefined => this.#transport.connectionState?.();
-
 	/** Starts a missed-message pass over every Discord conversation's channel (one at a time; extra triggers coalesce). */
 	recover = (): void => this.#recovery?.trigger();
-
 	/** Resolves once no recovery pass runs or waits (tests, shutdown). */
 	recoveryIdle = (): Promise<void> => this.#recovery?.waitForIdle() ?? Promise.resolve();
-
 	/** Config reload: `peerHopLimit` and Discord's own `channels.discord` policy keys apply to the next inbound. */
 	setChannelPolicy(policy: ChannelPolicy): void {
 		this.#peerHopLimit = policy.peerHopLimit ?? DEFAULT_PEER_HOP_LIMIT;
@@ -394,7 +393,6 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#mentionFree = new Set(policy.mentionFreeChannels ?? []);
 		this.#requireMention = policy.requireMention === true;
 	}
-
 	/** An owner message the daemon puts in, fed through the live path as the owner's own message. */
 	async ingestOwner(input: OwnerIngest): Promise<IngestOutcome> {
 		const botUserId = await this.#ready;
@@ -422,7 +420,6 @@ export class DiscordAdapter implements ChannelAdapter {
 	}
 
 	// ---- Discord calls with per-route Retry-After blocking ----
-
 	async #call<T>(route: Route, fn: () => Promise<T>): Promise<T> {
 		return this.#gate.call(
 			route,
@@ -431,12 +428,10 @@ export class DiscordAdapter implements ChannelAdapter {
 			(err) => (err instanceof DiscordRateLimitedError ? err.retryAfterMs : undefined),
 		);
 	}
-
 	/** A reaction call paced per channel (Discord's reaction bucket), under that channel's own Retry-After block. */
 	#react(channelId: string, fn: () => Promise<RateLimitInfo | undefined>) {
 		return this.#call(`react:${channelId}`, () => this.#pacer.run(channelId, fn));
 	}
-
 	/** Best-effort post; failures are logged under `event`, never thrown. */
 	async #postText(conversationId: string, threadId: string | undefined, text: string, event: string): Promise<boolean> {
 		try {
@@ -457,7 +452,6 @@ export class DiscordAdapter implements ChannelAdapter {
 		}
 		return true;
 	}
-
 	/** The recovery notice where the recovered answers show: a reply to the oldest recovered DM message, or in the thread
 	 * of the oldest recovered server root that opened one. A thread channel or one whose messages opened no thread gets none. */
 	async #recoveryNotice(target: { channelId: string; dm: boolean; recovered: readonly string[] }): Promise<void> {
@@ -469,7 +463,6 @@ export class DiscordAdapter implements ChannelAdapter {
 		if (anchor === undefined) return;
 		await this.#postText(target.channelId, anchor, recoveryNotice(target.recovered.length), "backfill_notice_failed");
 	}
-
 	/** Best-effort notice at the channel's top level, or under `threadId` (a thread, or the message it answers). */
 	async postNotice(conversationId: string, text: string, threadId?: string): Promise<boolean> {
 		return await this.#postText(conversationId, threadId, text, "notice_failed");
@@ -477,10 +470,14 @@ export class DiscordAdapter implements ChannelAdapter {
 
 	// ---- button clicks ----
 
-	/** Component interaction (button/select): ACK within 3s (ephemeral denial or type 6), then dispatch `core.onAction`. */
+	/** Registers a one-shot owner-only secret/OTP modal request; put its customId on a button in a message. */
+	requestSecretModal(options: SecretModalOptions): SecretModalHandle {
+		return this.#secretModals.register(options);
+	}
+	/** Component (type 3) or modal submit (type 5): ACK within 3s, dispatch `core.onAction` or the secret modal. */
 	async handleInteraction(interaction: DiscordInteraction): Promise<void> {
 		if (interaction.type === APPLICATION_COMMAND) return handleSlashInteraction(this.#slash, interaction);
-		if (interaction.type !== MESSAGE_COMPONENT) return;
+		if (interaction.type !== MESSAGE_COMPONENT && interaction.type !== MODAL_SUBMIT) return;
 		if (this.#seenInteractions.has(interaction.id)) {
 			this.#log.info("interaction_duplicate", { id: interaction.id });
 			return;
@@ -488,6 +485,21 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#seenInteractions.add(interaction.id);
 		if (this.#seenInteractions.size > SEEN_INTERACTIONS_MAX)
 			this.#seenInteractions.delete(this.#seenInteractions.values().next().value as string);
+		if (isSecretModalCustomId(interaction.data?.custom_id)) {
+			const status = await handleSecretModalInteraction(
+				{
+					broker: this.#secretModals,
+					transport: this.#transport,
+					clock: this.#clock,
+					log: this.#log,
+					ownerUserId: this.#owner,
+				},
+				interaction,
+			);
+			if (status === "failed-definitive") this.#seenInteractions.delete(interaction.id);
+			return;
+		}
+		if (interaction.type !== MESSAGE_COMPONENT) return;
 		const userId = (interaction.member?.user ?? interaction.user)?.id ?? "";
 		const actionContext = {
 			customId: interaction.data?.custom_id,
@@ -534,7 +546,6 @@ export class DiscordAdapter implements ChannelAdapter {
 			this.#log.error("action_failed", { ...errorFields(err), ...actionContext });
 		}
 	}
-
 	/** Sends an ephemeral follow-up via webhook without overwriting `@original` (the card message itself). Past the token's near-expiry — 14 of its 15 minutes from the interaction id's own snowflake — the confirmation goes as a normal reply under the card instead, so a slow action's confirmation is not silently lost. An id that is not a snowflake takes the webhook path (its age is unknown). */
 	async #followupEphemeral(interaction: DiscordInteraction, text: string, logEvent: string): Promise<void> {
 		const message = interaction.message;
@@ -558,7 +569,6 @@ export class DiscordAdapter implements ChannelAdapter {
 	}
 
 	// ---- inbound messages ----
-
 	async handleMessage(event: DiscordMessageEvent): Promise<void> {
 		this.#peerWake.observe(event);
 		await guardInbound(this.#log, { channel: event.channel_id, id: event.id }, this.#onInboundFailure, () =>
@@ -584,12 +594,10 @@ export class DiscordAdapter implements ChannelAdapter {
 			await this.#processMessage(event, [], false, undefined, editedAt);
 		});
 	}
-
 	#drop(event: { id: string; channel_id: string }, reason: string, peer?: string): IngestOutcome {
 		this.#log.info("inbound_dropped", { reason, channel: event.channel_id, id: event.id, ...(peer && { peer }) });
 		return "dropped";
 	}
-
 	/** Prompt context line for a reply (`답장 대상(<author>): …`); only bot/owner/peer posts, no extra API call. */
 	#replyContext(ref: DiscordMessageEvent["referenced_message"], botUserId: string): string | undefined {
 		const author = ref?.author?.id;
@@ -604,7 +612,6 @@ export class DiscordAdapter implements ChannelAdapter {
 		if (label === undefined) return undefined;
 		return `답장 대상(${label}): ${cutCodePointSafe(content, REPLY_CONTEXT_MAX)}`;
 	}
-
 	/** Runs `work` after the previous run on `key` settles; the chain survives a rejection. */
 	#chain<T>(map: Map<string, Promise<void>>, key: string, work: () => Promise<T>): Promise<T> {
 		const run = (map.get(key) ?? Promise.resolve()).then(work);
@@ -613,7 +620,6 @@ export class DiscordAdapter implements ChannelAdapter {
 		void chained.finally(() => void (map.get(key) === chained && map.delete(key)));
 		return run;
 	}
-
 	/** `injected`: a `jabbu-pocket inject` message (`OwnerIngest.injected`), which may not answer a card. `onThread`: told
 	 * when the message opened its own thread (recovery picks its notice's place by it). */
 	async #processMessage(
@@ -674,7 +680,6 @@ export class DiscordAdapter implements ChannelAdapter {
 			),
 		);
 	}
-
 	/** The rest of `#processMessage` once the thread is known, run serialized per thread ref (see there). */
 	async #processMessagePlaced(
 		event: DiscordMessageEvent,
@@ -796,7 +801,6 @@ export class DiscordAdapter implements ChannelAdapter {
 			}),
 		);
 	}
-
 	/**
 	 * The edit as an owner input: `normalizeInbound` sees only the original id and the edited text, so origin key and thread
 	 * ref come out as the original's; the id gets its `#edit:` tail (a redelivery is a duplicate) and the text its marker,
@@ -842,7 +846,6 @@ export class DiscordAdapter implements ChannelAdapter {
 			}),
 		);
 	}
-
 	/** Allowlisted peer bot post: server channel/thread only, this bot mentioned, no owner path, capped per thread. */
 	async #processPeerMessage(
 		event: DiscordMessageEvent,
@@ -1116,7 +1119,6 @@ export class DiscordAdapter implements ChannelAdapter {
 	async tick(): Promise<void> {
 		await Promise.all([this.#status.tick(), this.#threadStatus.tick()]);
 	}
-
 	async setStalled(threadRef: string, originKey: string, stalled: boolean): Promise<void> {
 		await this.#status.setStalled(threadRef, originKey, stalled);
 	}
