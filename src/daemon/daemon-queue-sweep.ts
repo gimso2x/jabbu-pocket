@@ -43,6 +43,9 @@ function taskDepsOf(ctx: DaemonContext, row: QueueRow, threadRef: string): TaskD
 		workspaceDir: config.workspaceDir,
 		...(config.dispatchHosts === undefined ? {} : { dispatchHosts: config.dispatchHosts }),
 		...(config.workerOmpArgs === undefined ? {} : { workerOmpArgs: config.workerOmpArgs }),
+		...(config.hostTools?.extraDenyCommands === undefined
+			? {}
+			: { extraDenyCommands: config.hostTools.extraDenyCommands }),
 		secretsDir: join(config.homeDir, "secrets"),
 		soulFiles: soulFilesOf(config.homeDir),
 		contextMap: contextMapFile(config.homeDir),
@@ -74,6 +77,9 @@ async function dispatchRow(
 		laneLand: config.lanes?.land,
 		laneModels,
 		workerAgy: config.workerAgy,
+		...(config.hostTools?.extraDenyCommands === undefined
+			? {}
+			: { extraDenyCommands: config.hostTools.extraDenyCommands }),
 		probeCache: undefined,
 		run: undefined,
 		homeDir: config.homeDir,
@@ -148,6 +154,7 @@ export function queueSweepOf(ctx: DaemonContext): { run(): Promise<void> } {
 		costRefusal: () => dailyCostRefusal(ctx),
 		quotaRefusal: (model, originKey) => ctx.quotaRefusal?.(model, originKey),
 		laneModels: () => ctx.options.config.lanes?.models,
+		extraDenyCommands: () => ctx.options.config.hostTools?.extraDenyCommands,
 		dispatch: (row, input) => dispatchRow(ctx, row, input),
 		thread: (row) => openRowThread(ctx, row),
 		notify: (threadRef, text) => postThreadNotices(ctx, [threadRef], text),

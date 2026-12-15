@@ -62,13 +62,24 @@ function taskTextOf(value: string): string {
 	return value;
 }
 
-function branchRulesOf(homeDir: string, host: string | undefined) {
-	if (host === undefined) return undefined;
-	try {
-		return loadConfig(homeDir).dispatchHosts?.[host]?.branchRules;
-	} catch {
-		return undefined;
-	}
+function enqueueConfigOf(
+	homeDir: string,
+	host: string | undefined,
+): {
+	branchRules?: ReturnType<typeof loadConfig>["dispatchHosts"] extends infer D
+		? D extends Record<string, { branchRules?: infer B }>
+			? B
+			: undefined
+		: undefined;
+	extraDenyCommands?: string[];
+} {
+	if (!existsSync(join(homeDir, "config.json"))) return {};
+	const cfg = loadConfig(homeDir, { bootChecks: false });
+	const branchRules = host === undefined ? undefined : cfg.dispatchHosts?.[host]?.branchRules;
+	return {
+		...(branchRules === undefined ? {} : { branchRules }),
+		...(cfg.hostTools?.extraDenyCommands === undefined ? {} : { extraDenyCommands: cfg.hostTools.extraDenyCommands }),
+	};
 }
 
 function listCommand(ledger: TaskLedger, status: QueueStatus | "all", json: boolean): number {
@@ -129,10 +140,16 @@ function addCommand(ledger: TaskLedger, { values }: QueueArgs, homeDir: string):
 		...(host !== undefined && { requestedHost: host }),
 		...(worker === "agy" && { workerKind: "agy" as const }),
 	};
-	const branchRules = branchRulesOf(homeDir, host);
+	let enqueueConfig: ReturnType<typeof enqueueConfigOf>;
+	try {
+		enqueueConfig = enqueueConfigOf(homeDir, host);
+	} catch (error) {
+		ERR(`tasks queue add: ${error instanceof Error ? error.message : String(error)}`);
+		return 1;
+	}
 	let result: QueueEnqueueResult;
 	try {
-		result = ledger.queue.enqueue(input, { homeDir, ...(branchRules && { branchRules }) });
+		result = ledger.queue.enqueue(input, { homeDir, ...enqueueConfig });
 	} catch (error) {
 		if (!(error instanceof QueueError)) throw error;
 		ERR(`tasks queue add: ${error.message}`);

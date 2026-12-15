@@ -5,6 +5,7 @@
  */
 
 import { posix } from "node:path";
+import { type CompiledCommandGlob, compileCommandGlob, matchCommandGlobInText } from "./command-glob";
 import { FIND_HIGH_RISK_RULES, findTreeHits } from "./handoff-find";
 import { escapeRegExp, pushesProtected, REMOTE_WRITE_HIGH_RISK_RULES, remoteWriteHits } from "./handoff-remote-vcs";
 import { INVISIBLE } from "./injection";
@@ -22,6 +23,8 @@ export interface HandoffScan {
 	verdict: HandoffVerdict;
 	findings: HandoffFinding[];
 	truncated: boolean;
+	/** Non-empty when at least one `hostTools.extraDenyCommands` rule (or its truncated/invalid guard) fired; cannot be downgraded or approved away. */
+	ownerDenied?: string[];
 }
 
 export const HANDOFF_SCAN_BYTES = 65536;
@@ -995,13 +998,69 @@ function gitAliasEdits(text: string): Edit[] {
 	return edits;
 }
 
+function ownerDenyFindings(
+	text: string,
+	line: number,
+	readings: readonly Spelling[],
+	folded: readonly Spelling[],
+	compiledDeny: readonly CompiledCommandGlob[],
+): HandoffFinding[] {
+	if (compiledDeny.length === 0) return [];
+	const candidates: Array<{ candidateText: string; offsetInWritten: (innerAt: number) => number }> = [];
+	const seenTexts = new Set<string>();
+	const pushCandidate = (candidateText: string, offsetInWritten: (innerAt: number) => number) => {
+		if (candidateText === "" || seenTexts.has(candidateText)) return;
+		seenTexts.add(candidateText);
+		candidates.push({ candidateText, offsetInWritten });
+	};
+	for (const spelling of [...readings, ...folded]) {
+		pushCandidate(spelling.text, (at) => inLine(spelling, at));
+		const blanked = blankGitGlobalOptions(spelling.text);
+		if (blanked !== spelling.text) pushCandidate(blanked, (at) => inLine(spelling, at));
+	}
+	for (const match of text.matchAll(/`([^`\n]+)`/g)) {
+		const rawSpan = match[1] ?? "";
+		const start = match.index + 1;
+		const spanSpelling: Spelling = { text: rawSpan };
+		const spanShell = /['"\\]/.test(rawSpan) ? shellSpelling(spanSpelling) : spanSpelling;
+		for (const sp of [spanSpelling, spanShell]) {
+			pushCandidate(sp.text, () => start);
+			const blanked = blankGitGlobalOptions(sp.text);
+			if (blanked !== sp.text) pushCandidate(blanked, () => start);
+		}
+	}
+	const out: HandoffFinding[] = [];
+	for (const compiled of compiledDeny) {
+		for (const candidate of candidates) {
+			const hitAt = matchCommandGlobInText(compiled, candidate.candidateText);
+			if (hitAt >= 0) {
+				out.push({
+					rule: `owner_deny:${compiled.pattern}`,
+					line,
+					excerpt: excerptOf(text, candidate.offsetInWritten(hitAt)),
+					severity: "high_risk",
+				});
+				break;
+			}
+		}
+	}
+	return out;
+}
+
 /**
  * The findings of one line of a brief (`line` is its 1-based number for the report) in three spellings: as written,
  * as the shell reads its words (`shellSpelling`), and with its git aliases expanded, invisible characters dropped and
  * markdown rendered before the shell reading (plus one only the SQL rule reads, `$'..\n..'` newline as a space). A
- * rule keeps the more severe finding, its excerpt cut from the line as written.
+ * rule keeps the more severe finding, its excerpt cut from the line as written. Owner deny globs stay high_risk
+ * regardless of forbidding/defining clauses.
  */
-function scanLine(text: string, line: number, branches: readonly string[], cwd: Cwd): HandoffFinding[] {
+function scanLine(
+	text: string,
+	line: number,
+	branches: readonly string[],
+	cwd: Cwd,
+	compiledDeny: readonly CompiledCommandGlob[] = [],
+): HandoffFinding[] {
 	const written: Spelling = { text };
 	// Each spelling only when the line has what it changes; most lines are scanned once.
 	const aliased = /alias\./i.test(text) ? edited(written, gitAliasEdits(text)) : written;
@@ -1027,6 +1086,7 @@ function scanLine(text: string, line: number, branches: readonly string[], cwd: 
 			else if (SEVERITY_RANK[finding.severity] > SEVERITY_RANK[found.severity]) findings[index] = finding;
 		}
 	}
+	findings.push(...ownerDenyFindings(text, line, readings, folded, compiledDeny));
 	return findings;
 }
 
@@ -1171,8 +1231,19 @@ const SEVERITY_RANK = { advisory: 0, high_risk: 1 } as const;
  * join lines, scanned joined and reported at the first, without duplicating rules already found on those own lines.
  * Past the cap: unverified, so high_risk.
  */
-export function scanHandoffBrief(brief: string, options: { protectedBranches?: readonly string[] } = {}): HandoffScan {
+export function scanHandoffBrief(
+	brief: string,
+	options: { protectedBranches?: readonly string[]; denyGlobs?: readonly string[] } = {},
+): HandoffScan {
 	const branches = options.protectedBranches ?? DEFAULT_PROTECTED_BRANCHES;
+	const rawDenyGlobs = options.denyGlobs ?? [];
+	const compiledDeny: CompiledCommandGlob[] = [];
+	let hasInvalidDenyGlob = false;
+	for (const raw of rawDenyGlobs) {
+		const compiled = compileCommandGlob(raw);
+		if (compiled === null) hasInvalidDenyGlob = true;
+		else compiledDeny.push(compiled);
+	}
 	const { head, truncated } = headBytes(brief);
 	const findings: HandoffFinding[] = [];
 	// Every character chat clients, editors and browsers break a line at, numbered in order (CRLF is one break).
@@ -1183,7 +1254,7 @@ export function scanHandoffBrief(brief: string, options: { protectedBranches?: r
 		while (last + 1 < lines.length && CONTINUED.test(lines[last] ?? "")) last++;
 		const own: HandoffFinding[] = [];
 		for (let index = first; index <= last; index++)
-			own.push(...scanLine(lines[index] ?? "", index + 1, branches, inBotHome[index] ?? null));
+			own.push(...scanLine(lines[index] ?? "", index + 1, branches, inBotHome[index] ?? null, compiledDeny));
 		findings.push(...own);
 		if (last > first) {
 			const parts = lines
@@ -1191,7 +1262,7 @@ export function scanHandoffBrief(brief: string, options: { protectedBranches?: r
 				.map((text, offset) => (first + offset < last ? text.replace(CONTINUED, "") : text));
 			// Joined with a blank (a break between words) and without one (the shell's reading of a break inside a word).
 			for (const joined of [parts.join(" "), parts.join("")]) {
-				for (const finding of scanLine(joined, first + 1, branches, inBotHome[first] ?? null)) {
+				for (const finding of scanLine(joined, first + 1, branches, inBotHome[first] ?? null, compiledDeny)) {
 					const seen = own.some(
 						(found) => found.rule === finding.rule && SEVERITY_RANK[found.severity] >= SEVERITY_RANK[finding.severity],
 					);
@@ -1205,7 +1276,7 @@ export function scanHandoffBrief(brief: string, options: { protectedBranches?: r
 	}
 	for (const [first, last] of quotedLineRuns(lines)) {
 		const joined = lines.slice(first, last + 1).join(" ");
-		for (const f of scanLine(joined, first + 1, branches, inBotHome[first] ?? null)) {
+		for (const f of scanLine(joined, first + 1, branches, inBotHome[first] ?? null, compiledDeny)) {
 			const seen = (g: HandoffFinding) =>
 				g.line > first &&
 				g.line <= last + 1 &&
@@ -1214,11 +1285,30 @@ export function scanHandoffBrief(brief: string, options: { protectedBranches?: r
 			if (!findings.some(seen)) findings.push(f);
 		}
 	}
+	if (hasInvalidDenyGlob) {
+		findings.push({
+			rule: "owner_deny:invalid_glob",
+			line: 1,
+			excerpt: "유효하지 않은 오너 명령 차단 글로브가 포함되어 안전을 위해 차단합니다",
+			severity: "high_risk",
+		});
+	}
+	if (rawDenyGlobs.length > 0 && truncated) {
+		findings.push({
+			rule: "owner_deny:truncated",
+			line: lines.length,
+			excerpt: "지시문이 64KiB를 넘어 오너 명령 차단 목록을 끝까지 검사하지 못했습니다",
+			severity: "high_risk",
+		});
+	}
+	const ownerDenied = [
+		...new Set(findings.filter((f) => f.rule.startsWith("owner_deny:")).map((f) => f.rule.slice("owner_deny:".length))),
+	];
 	const verdict: HandoffVerdict =
 		truncated || findings.some((f) => f.severity === "high_risk")
 			? "high_risk"
 			: findings.length > 0
 				? "advisory"
 				: "clear";
-	return { verdict, findings, truncated };
+	return { verdict, findings, truncated, ...(ownerDenied.length > 0 ? { ownerDenied } : {}) };
 }

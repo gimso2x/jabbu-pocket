@@ -143,6 +143,7 @@ export interface NewTaskSpecDispatchInput {
 	laneLand: Record<string, LaneLandRepoConfig> | undefined;
 	laneModels: LaneModelTiers | undefined;
 	workerAgy: WorkerAgyConfig | undefined;
+	extraDenyCommands?: readonly string[];
 	probeCache: RemoteProbeCache | undefined;
 	run: ProcessRunner | undefined;
 	homeDir: string;
@@ -158,6 +159,7 @@ export interface DispatchSpecGate {
 	suffix: string;
 	approved: boolean;
 	refused?: string[];
+	ownerDenied?: string[];
 }
 
 export type DispatchSpecResult =
@@ -255,6 +257,11 @@ export async function dispatchTaskSpecCore(
 					releaseReservation();
 					throw error;
 				});
+	if (gate.ownerDenied !== undefined && gate.ownerDenied.length > 0) {
+		releaseReservation();
+		const error = `오너 명령 차단 목록(${gate.ownerDenied.join(", ")})에 걸려 착수할 수 없습니다(승인 카드로도 우회할 수 없습니다)`;
+		return { kind: "failed", error, text: `시작 거부: ${error}` };
+	}
 	if (gate.refused !== undefined && gate.refused.length > 0) {
 		releaseReservation();
 		return { kind: "needs_approval", reasons: gate.refused, text: "" };
@@ -296,6 +303,9 @@ export async function dispatchTaskSpecCore(
 						{
 							homeDir: input.homeDir,
 							...(resolvedHostEntry?.branchRules === undefined ? {} : { branchRules: resolvedHostEntry.branchRules }),
+							...(input.extraDenyCommands === undefined || input.extraDenyCommands.length === 0
+								? {}
+								: { extraDenyCommands: input.extraDenyCommands }),
 						},
 					);
 					text += queueLine(result);

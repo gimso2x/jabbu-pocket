@@ -87,6 +87,7 @@ export function createLaneManager(ctx: DaemonContext, wiring: LaneWiring): LaneM
 			onPressure: () => ctx.requestIdleSweep(),
 		},
 		quotaRefusal: wiring.quotaRefusal,
+		extraDenyCommands: () => ctx.options.config.hostTools?.extraDenyCommands,
 		...(ctx.options.hostLoad === undefined ? {} : { hostLoad: ctx.options.hostLoad }),
 		...(ctx.options.statfs === undefined ? {} : { statfs: ctx.options.statfs }),
 		...(ctx.options.verifyClaim === undefined ? {} : { verify: ctx.options.verifyClaim }),

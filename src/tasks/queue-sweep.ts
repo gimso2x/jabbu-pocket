@@ -10,6 +10,7 @@ export interface NonInteractiveGate {
 	suffix: string;
 	approved: boolean;
 	refused?: string[];
+	ownerDenied?: string[];
 }
 
 /** 큐 한 건을 `[TASK]`로 시작한 결과. */
@@ -56,6 +57,8 @@ export interface QueueSweepDeps {
 	/** 모델별 쿼터 거절 사유. */
 	quotaRefusal?(model: string | undefined, originKey: string): string | undefined;
 	laneModels?(): LaneModelTiers | undefined;
+	/** Config `hostTools.extraDenyCommands`, read at every sweep dispatch (live on reload). */
+	extraDenyCommands?(): readonly string[] | undefined;
 	dispatch(
 		row: QueueRow,
 		input: { threadRef: string; gate: (text: string | undefined) => NonInteractiveGate; signal: AbortSignal },
@@ -66,9 +69,17 @@ export interface QueueSweepDeps {
 	signal: AbortSignal;
 }
 
-/** 무인 착수용 위험 판정: 고위험 지시문은 거절 사유를 달고, 주의 수준은 꼬리표만 붙인다. */
-export function deferGateWork(text: string | undefined): NonInteractiveGate {
-	const scan = scanHandoffBrief(text ?? "");
+/** 무인 착수용 위험 판정: 오너 차단 명령·고위험 지시문은 거절 사유를 달고, 주의 수준은 꼬리표만 붙인다. */
+export function deferGateWork(text: string | undefined, denyGlobs?: readonly string[]): NonInteractiveGate {
+	const scan = scanHandoffBrief(text ?? "", denyGlobs !== undefined && denyGlobs.length > 0 ? { denyGlobs } : {});
+	if (scan.ownerDenied !== undefined && scan.ownerDenied.length > 0) {
+		return {
+			suffix: "",
+			approved: false,
+			refused: [`오너 명령 차단 목록(${scan.ownerDenied.join(", ")})에 걸려 무인 착수하지 않습니다`],
+			ownerDenied: scan.ownerDenied,
+		};
+	}
 	if (scan.verdict === "high_risk")
 		return { suffix: "", approved: false, refused: ["고위험 지시문 — 오너 승인 없이는 무인 착수하지 않습니다"] };
 	if (scan.verdict === "advisory") {
@@ -141,7 +152,11 @@ export class QueueSweep {
 		const queueId = row.queueId;
 		let result: QueueSweepDispatchResult;
 		try {
-			result = await d.dispatch(row, { threadRef, gate: deferGateWork, signal: d.signal });
+			result = await d.dispatch(row, {
+				threadRef,
+				gate: (text) => deferGateWork(text, d.extraDenyCommands?.()),
+				signal: d.signal,
+			});
 		} catch (error) {
 			result = { kind: "failed", error: error instanceof Error ? error.message : String(error) };
 		}

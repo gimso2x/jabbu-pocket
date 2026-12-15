@@ -13,7 +13,7 @@ import type { LaneManagerDeps } from "./manager-types";
  * `no_approver`. Returns the gate's reply suffix (advisory/approved, else "").
  */
 export async function gateLaneBrief(
-	deps: Pick<LaneManagerDeps, "requestApproval" | "frozen" | "log">,
+	deps: Pick<LaneManagerDeps, "requestApproval" | "frozen" | "log" | "extraDenyCommands">,
 	input: {
 		title?: string | undefined;
 		brief?: string | undefined;
@@ -54,6 +54,7 @@ export async function gateLaneBrief(
 					const frozen = deps.frozen?.();
 					if (frozen !== undefined) throw new LaneInputError(frozenMessage(frozen));
 				},
+				...(deps.extraDenyCommands === undefined ? {} : { extraDenyCommands: deps.extraDenyCommands }),
 				log: deps.log,
 			},
 			scanned,

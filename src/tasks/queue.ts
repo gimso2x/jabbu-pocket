@@ -103,7 +103,16 @@ export class TaskQueue {
 		const texts = [spec.title, spec.goal, ...spec.scope, spec.background ?? "", spec.assumptions ?? ""];
 		const topics = texts.filter((text) => text.trim() !== "");
 		const floored = applyRiskFloor(spec.risk, topics);
-		const scan = scanHandoffBrief([task, ...topics].join("\n"));
+		const denyGlobs = deps.extraDenyCommands;
+		const scan = scanHandoffBrief(
+			[task, ...topics].join("\n"),
+			denyGlobs !== undefined && denyGlobs.length > 0 ? { denyGlobs } : {},
+		);
+		if (scan.ownerDenied !== undefined && scan.ownerDenied.length > 0) {
+			return refuse([
+				`오너 명령 차단 목록(${scan.ownerDenied.join(", ")})에 걸려 큐에 넣을 수 없습니다(승인 카드로도 우회할 수 없습니다)`,
+			]);
+		}
 		const pathFloor = scopeRiskFloor(spec.scope);
 		const risk = rank(pathFloor.floor) > rank(floored.risk) ? pathFloor.floor : floored.risk;
 		const remote = requestedHost !== undefined && requestedHost !== "local" && requestedHost !== "auto";

@@ -51,6 +51,8 @@ export interface DispatchToolDeps {
 	laneModels?: () => LaneModelTiers | undefined;
 	/** Config `workerAgy`, read at every new [TASK] and agy start; absent → `taskSpec.worker: "agy"` runs on omp. */
 	workerAgy?: () => WorkerAgyConfig | undefined;
+	/** Config `hostTools.extraDenyCommands`, read at every call (live on reload); fail-closed ahead of approval cards. */
+	extraDenyCommands?: () => readonly string[] | undefined;
 	/** Test seam: process runner override. */
 	run?: import("../omp/process-runner-types").ProcessRunner;
 	/** herdr-web-ui task board (`config.herdrBoard`): started agents get a card link; absent → no links. */
@@ -63,6 +65,7 @@ export interface DispatchToolDeps {
 		| "dispatchHosts"
 		| "workerOmpArgs"
 		| "workerAgy"
+		| "extraDenyCommands"
 		| "secretsDir"
 		| "run"
 		| "log"
@@ -131,12 +134,19 @@ function takeWorkerKind(raw: unknown): { worker: "agy" | undefined; rest: unknow
  * else throws before a worker is touched. `afterApproval` runs once a card came back approved (the freeze re-check).
  */
 export async function gateHandoff(
-	deps: Pick<DispatchToolDeps, "originKey" | "approve" | "log"> & { afterApproval?: () => void },
+	deps: Pick<DispatchToolDeps, "originKey" | "approve" | "log" | "extraDenyCommands"> & { afterApproval?: () => void },
 	text: string,
 	signal: AbortSignal,
 ): Promise<{ suffix: string; approved: boolean }> {
-	const scan = scanHandoffBrief(text);
+	const denyGlobs = deps.extraDenyCommands?.();
+	const scan = scanHandoffBrief(text, denyGlobs !== undefined && denyGlobs.length > 0 ? { denyGlobs } : {});
 	const origin = deps.originKey;
+	if (scan.ownerDenied !== undefined && scan.ownerDenied.length > 0) {
+		deps.log.warn("dispatch_owner_deny_blocked", { origin, patterns: scan.ownerDenied });
+		throw new Error(
+			`오너 명령 차단 목록(${scan.ownerDenied.join(", ")})에 걸려 실행할 수 없습니다(승인 카드로도 우회할 수 없습니다). 지시문에서 해당 명령을 빼고 다시 시도하세요`,
+		);
+	}
 	if (scan.verdict === "clear") return CLEAR_GATE;
 	if (scan.verdict === "advisory") {
 		const rules = [...new Set(scan.findings.map((finding) => finding.rule))];
@@ -326,6 +336,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 					"워커로 보내는 task는 `-`로 시작할 수 없습니다(옵션으로 읽힙니다). 첫 글자를 바꿔 다시 보내세요",
 				);
 		}
+		const extraDeny = deps.extraDenyCommands?.();
 		const taskDeps: TaskDispatchDeps | undefined =
 			deps.tasks === undefined
 				? undefined
@@ -335,6 +346,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 						workspaceDir: deps.workspaceDir,
 						...(hosts === undefined ? {} : { dispatchHosts: hosts }),
 						...(deps.workerOmpArgs === undefined ? {} : { workerOmpArgs: deps.workerOmpArgs }),
+						...(extraDeny === undefined || extraDeny.length === 0 ? {} : { extraDenyCommands: extraDeny }),
 						secretsDir: join(deps.homeDir, "secrets"),
 						soulFiles: soulFilesOf(deps.homeDir),
 						contextMap: contextMapFile(deps.homeDir),
@@ -393,6 +405,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				laneLand: deps.laneLand?.(),
 				laneModels: deps.laneModels?.(),
 				workerAgy: deps.workerAgy?.(),
+				...(extraDeny === undefined || extraDeny.length === 0 ? {} : { extraDenyCommands: extraDeny }),
 				probeCache: deps.probeCache,
 				run: deps.run,
 				homeDir: deps.homeDir,
