@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { rmSync } from "node:fs";
 import { columnsOf } from "../store/db-sending";
+import { reclaimLedgerSpace } from "./gc-ledger-reclaim";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -170,6 +171,7 @@ export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved 
 		}
 	}
 	if (options.dryRun === true) return removed;
+	const removedTotal = Object.values(removed).reduce((total, count) => total + count, 0);
 	db.transaction(() => {
 		if (hasDeliveries) db.query(`DELETE FROM deliveries AS d WHERE ${deliveriesWhere}`).run(cutoff);
 		db.query(`DELETE FROM inbound AS i WHERE ${inboundWhere}`).run(cutoff);
@@ -194,5 +196,7 @@ export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved 
 			}
 		}
 	})();
+	// A dry run returned above; only a pass that actually deleted rows pays for the maintenance pragmas.
+	if (removedTotal > 0) reclaimLedgerSpace(db);
 	return removed;
 }
