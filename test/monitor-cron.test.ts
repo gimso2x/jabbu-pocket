@@ -670,9 +670,21 @@ describe.skipIf(process.platform === "win32")("monitor-tools", () => {
 				// A server channel or thread can open a lane; the owner DM cannot without channels.discord.laneChannelId. Every Discord conversation also gets the lane board.
 				const boardNames = ["jabbu_board_post", "jabbu_board_read"];
 				// Every chat conversation of an omp bot also gets the first-run onboarding tool.
-				expect(names(discordDm)).toEqual([...base, ...monitorNames, ...boardNames, "jabbu_onboarding"]);
+				expect(names(discordDm)).toEqual([
+					...base,
+					...monitorNames,
+					...boardNames,
+					"jabbu_request_secret",
+					"jabbu_onboarding",
+				]);
 				for (const origin of [discordThread, CHANNEL_ORIGIN]) {
-					expect(names(origin)).toEqual([...base, "jabbu_work_start", ...boardNames, "jabbu_onboarding"]);
+					expect(names(origin)).toEqual([
+						...base,
+						"jabbu_work_start",
+						...boardNames,
+						"jabbu_request_secret",
+						"jabbu_onboarding",
+					]);
 				}
 			} finally {
 				await daemon.stop();

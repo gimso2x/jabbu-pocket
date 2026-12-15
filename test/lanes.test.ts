@@ -1620,6 +1620,7 @@ describe("lanes inside the daemon", () => {
 			"jabbu_claim_done",
 			"jabbu_board_post",
 			"jabbu_board_read",
+			"jabbu_request_secret",
 		]);
 		expect(daemon.hostToolsFor(DM_ORIGIN).map((tool) => tool.name)).toContain("jabbu_work_start");
 		expect(laneTools).not.toContain("jabbu_work_start");

@@ -321,6 +321,7 @@ describe("host-tools-scope", () => {
 	const CHAT_BASE = ["jabbu_dispatch", "discord_send_file", "jabbu_request_approval"];
 	const MONITORS = ["jabbu_monitor_add", "jabbu_monitor_list", "jabbu_monitor_remove"];
 	const BOARD = ["jabbu_board_post", "jabbu_board_read"];
+	const SECRET = ["jabbu_request_secret"];
 
 	const sorted = (names: readonly string[]): string[] => [...names].sort();
 	const log = createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact });
@@ -359,19 +360,19 @@ describe("host-tools-scope", () => {
 	describe("host tool scope by origin kind", () => {
 		test("the owner DM gets the monitors, the work start, the board and onboarding", () => {
 			expect(sorted(names(DM_ORIGIN))).toEqual(
-				sorted([...CHAT_BASE, ...MONITORS, "jabbu_work_start", ...BOARD, "jabbu_onboarding"]),
+				sorted([...CHAT_BASE, ...MONITORS, "jabbu_work_start", ...BOARD, ...SECRET, "jabbu_onboarding"]),
 			);
 		});
 
 		test("a server channel body keeps work start, upload, approval and the board, and gets no monitor tools", () => {
 			expect(sorted(names(CHANNEL_ORIGIN))).toEqual(
-				sorted([...CHAT_BASE, "jabbu_work_start", ...BOARD, "jabbu_onboarding"]),
+				sorted([...CHAT_BASE, "jabbu_work_start", ...BOARD, ...SECRET, "jabbu_onboarding"]),
 			);
 		});
 
 		test("a thread keeps the same chat tools as its channel, and gets no monitor tools", () => {
 			expect(sorted(names(THREAD_ORIGIN))).toEqual(
-				sorted([...CHAT_BASE, "jabbu_work_start", ...BOARD, "jabbu_onboarding"]),
+				sorted([...CHAT_BASE, "jabbu_work_start", ...BOARD, ...SECRET, "jabbu_onboarding"]),
 			);
 		});
 
@@ -388,7 +389,14 @@ describe("host-tools-scope", () => {
 			});
 			const laneNames = names(LANE);
 			expect(sorted(laneNames)).toEqual(
-				sorted(["discord_send_file", "jabbu_request_approval", "jabbu_lane_progress", "jabbu_claim_done", ...BOARD]),
+				sorted([
+					"discord_send_file",
+					"jabbu_request_approval",
+					"jabbu_lane_progress",
+					"jabbu_claim_done",
+					...BOARD,
+					...SECRET,
+				]),
 			);
 		});
 
@@ -417,8 +425,8 @@ describe("host-tools-scope", () => {
 				lanes: undefined,
 			} as unknown as DaemonContext;
 			const toolsOf = (originKey: string) => hostToolsFor(ctx, originKey).map((tool) => tool.name);
-			expect(sorted(toolsOf(CHANNEL_ORIGIN))).toEqual(sorted([...CHAT_BASE, "jabbu_onboarding"]));
-			expect(sorted(toolsOf(DM_ORIGIN))).toEqual(sorted([...CHAT_BASE, ...MONITORS, "jabbu_onboarding"]));
+			expect(sorted(toolsOf(CHANNEL_ORIGIN))).toEqual(sorted([...CHAT_BASE, ...SECRET, "jabbu_onboarding"]));
+			expect(sorted(toolsOf(DM_ORIGIN))).toEqual(sorted([...CHAT_BASE, ...MONITORS, ...SECRET, "jabbu_onboarding"]));
 		});
 	});
 });
