@@ -169,12 +169,13 @@ export class CacheMonitor {
 		this.#setBaseline(call);
 	}
 
-	/** Classifies one call, clears the pending causes and moves the baseline (a zero-prefix call leaves it). */
+	/** Classifies one call, clears pending causes, moves baseline (same-model zero-prefix keeps it; uncached model switch clears it). */
 	observe(call: CacheCall): CacheMiss | undefined {
 		const miss = classifyCacheMiss(this.#baseline, call, this.#flags);
 		this.#flags = { childRestarted: false, compacted: false };
 		this.#learnPrice(call);
-		this.#setBaseline(call);
+		if (miss?.reason === "model_switch" && call.cacheRead + call.cacheWrite === 0) this.#baseline = undefined;
+		else this.#setBaseline(call);
 		return miss;
 	}
 

@@ -142,6 +142,22 @@ describe("CacheMonitor", () => {
 		expect(monitor.baseline).toBe(kept);
 	});
 
+	test("switching to an uncached model logs model_switch once and clears the stale baseline", () => {
+		const monitor = new CacheMonitor();
+		expect(monitor.observe(call({ at: T0, cacheRead: 160_000, cacheWrite: 0 }))).toBeUndefined();
+		const uncached = call({
+			at: T0 + MIN,
+			provider: "gimso2xproxy",
+			model: "gemini-web/gemini-4-neon",
+			input: 65_000,
+			cacheRead: 0,
+			cacheWrite: 0,
+		});
+		expect(monitor.observe(uncached)?.reason).toBe("model_switch");
+		expect(monitor.baseline).toBeUndefined();
+		expect(monitor.observe({ ...uncached, at: T0 + 2 * MIN })).toBeUndefined();
+	});
+
 	test("seed fills an empty baseline only", () => {
 		const monitor = new CacheMonitor();
 		monitor.seed(call({ at: T0, cacheRead: 300_000, cacheWrite: 30_000 }));

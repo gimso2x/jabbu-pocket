@@ -3459,6 +3459,42 @@ describe("mailbox: prompt cache monitor", () => {
 		expect(cacheMisses).toHaveLength(0);
 	});
 
+	test("unexplained miss with zero cacheWrite logs but does not call onCacheMiss; positive cacheWrite still notifies", async () => {
+		events.push({
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [],
+				provider: "gimso2xproxy",
+				model: "deepseek-v4.1-flash",
+				usage: { input: 3_000, output: 100, cacheRead: 190_000, cacheWrite: 0, cost: { cacheWrite: 0 } },
+			},
+		});
+		await turn("ds-1");
+		events.splice(0, events.length, {
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [],
+				provider: "gimso2xproxy",
+				model: "deepseek-v4.1-flash",
+				usage: { input: 169_000, output: 100, cacheRead: 32_000, cacheWrite: 0, cost: { cacheWrite: 0 } },
+			},
+		});
+		await turn("ds-2");
+		expect(cacheMissLogs().filter((line) => line.includes("reason=unexplained"))).toHaveLength(1);
+		expect(cacheMisses).toHaveLength(0);
+
+		// Contrast: an anthropic unexplained miss with cacheWrite > 0 still notifies.
+		const paidOrigin = "discord/ch/300000000000000009";
+		events.splice(0, events.length, usageEvent(160_000, 2_000));
+		await turn("paid-1", paidOrigin);
+		events.splice(0, events.length, usageEvent(0, 162_000));
+		await turn("paid-2", paidOrigin);
+		expect(cacheMisses).toHaveLength(1);
+		expect(cacheMisses[0]).toMatchObject({ originKey: paidOrigin, reason: "unexplained", cacheWrite: 162_000 });
+	});
+
 	test("AC-2b: a new mailbox seeds its baseline from the session's last assistant usage", async () => {
 		seedSession(ORIGIN, clock.now() - 10 * MIN, { cacheRead: 300_000, cacheWrite: 30_000 });
 		events.push(usageEvent(28_000, 302_000));
