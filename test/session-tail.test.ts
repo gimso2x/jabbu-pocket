@@ -444,9 +444,13 @@ describe("trace-jsonl-stream", () => {
 		const wholeFile = () => JSON.parse(readFileSync(file, "utf8"));
 		const time = (read: () => unknown) => {
 			read(); // warm the cache and the JIT
-			const start = performance.now();
-			read();
-			return performance.now() - start;
+			const samples = [0, 1, 2].map(() => {
+				const start = performance.now();
+				read();
+				return performance.now() - start;
+			});
+			samples.sort((a, b) => a - b);
+			return samples[1] ?? 0;
 		};
 		const base = time(wholeFile);
 		const streamed = time(() => readJsonlRecords(file));
