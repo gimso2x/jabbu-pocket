@@ -115,6 +115,23 @@ async function answerText(
 	signal: AbortSignal,
 ): Promise<OmpDialogResponse> {
 	if (request.method === "input" && request.secret === true) {
+		const ttlMs = deadlineOf(request);
+		const started = await broker.requestSecret(
+			origin,
+			{
+				title: request.title,
+				label: request.title,
+				...(request.placeholder === undefined || request.placeholder === ""
+					? {}
+					: { placeholder: request.placeholder }),
+				...(ttlMs === undefined ? {} : { ttlMs: Math.max(ttlMs, 1) }),
+			},
+			{ signal },
+		);
+		if (started?.ok === true) return { value: started.value };
+		if (started !== undefined) {
+			return started.reason === "expired" ? { cancelled: true, timedOut: true } : { cancelled: true };
+		}
 		const card = await broker.choose(
 			origin,
 			{
@@ -225,7 +242,7 @@ async function answerAsk(
 /**
  * Puts one omp dialog to the owner as a choice card in `origin`'s conversation and returns the omp response: buttons
  * for select/confirm (numbered past `MAX_CHOICE_BUTTONS`), a reply for input/editor, one block per ask question,
- * `answerForm`'s card for a form; a secret is cancelled at once.
+ * `answerForm`'s card for a form; a secret goes through a modal (cancelled at once when the channel has none).
  */
 export function answerDialog(
 	broker: ApprovalBroker,

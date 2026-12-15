@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { ChannelPort } from "../src/channel/port";
 import { DENIED_TEXT } from "../src/channel/text";
 import type { CoreSink, DeliverySource } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
@@ -14,7 +15,8 @@ import {
 } from "../src/discord/secret-modal";
 import type { DiscordInteraction } from "../src/discord/transport";
 import { createLogger } from "../src/log";
-import { redact } from "../src/redact";
+import { clearSecretIndex, indexSecretValue, redact } from "../src/redact";
+import { registryOf } from "./helpers/channels";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 
 const OWNER = "100000000000000001";
@@ -38,6 +40,7 @@ type ModalData = {
 describe("secret-modal", () => {
 	let transport: FakeDiscordTransport;
 	let adapter: DiscordAdapter;
+	let channel: DiscordChannel;
 	let logs: string[];
 	let handles: SecretModalHandle[];
 	let stoppedAdapter: DiscordAdapter | null;
@@ -63,8 +66,9 @@ describe("secret-modal", () => {
 		handles = [];
 		stoppedAdapter = null;
 		seq = 0n;
+		channel = new DiscordChannel(transport, { ownerUserId: OWNER });
 		adapter = new DiscordAdapter({
-			channel: new DiscordChannel(transport, { ownerUserId: OWNER }),
+			channel,
 			core,
 			deliveries: noDeliveries,
 			ownerUserId: OWNER,
@@ -75,6 +79,7 @@ describe("secret-modal", () => {
 	});
 
 	afterEach(async () => {
+		clearSecretIndex();
 		for (const handle of handles) handle.cancel();
 		if (adapter !== stoppedAdapter) await adapter.stop();
 	});
@@ -368,6 +373,75 @@ describe("secret-modal", () => {
 			required: true,
 			min_length: 1,
 			max_length: 4000,
+		});
+	});
+	describe("redacting port wrapper", () => {
+		const SECRET = "fake-secret-value-0123456789-abcdef";
+		const wrapped = (port: ChannelPort): ChannelPort => registryOf(port).get("discord");
+
+		/** Options the wrapped adapter received, with a handle the test cancels. */
+		function capturing(): { port: ChannelPort; seen: SecretModalOptions[] } {
+			const seen: SecretModalOptions[] = [];
+			const port: ChannelPort = {
+				platform: "discord",
+				post: async (target) => ({ platform: "discord", conversationId: target.conversationId, messageId: "1" }),
+				edit: async () => {},
+				react: async () => {},
+				uploadFile: async () => ({ fileId: "F1" }),
+				permalink: async () => undefined,
+				mentionUser: (userId) => `<@${userId}>`,
+				requestSecretModal: (options) => {
+					seen.push(options);
+					return adapter.requestSecretModal(options);
+				},
+			};
+			return { port, seen };
+		}
+
+		test("title and label are cut to 45 codepoints after redaction, the placeholder to 100", () => {
+			indexSecretValue(SECRET);
+			const { port, seen } = capturing();
+			const longTitle = `${"t".repeat(40)} ${SECRET}`;
+			// Redaction swaps the secret for a longer marker: cutting before it would overflow Discord's limit.
+			expect(redact(longTitle).length).toBeGreaterThan(45);
+			const handle = wrapped(port).requestSecretModal?.({
+				title: longTitle,
+				label: `${"😀".repeat(30)}${SECRET}`,
+				placeholder: `${"p".repeat(95)}${SECRET}`,
+			});
+			expect(handle).toBeDefined();
+			if (handle !== undefined) handles.push(handle);
+			expect(seen).toHaveLength(1);
+			const [options] = seen;
+			expect([...(options?.title ?? "")].length).toBeLessThanOrEqual(45);
+			expect([...(options?.label ?? "")].length).toBeLessThanOrEqual(45);
+			expect([...(options?.placeholder ?? "")].length).toBeLessThanOrEqual(100);
+			expect(options?.label.isWellFormed()).toBe(true);
+			for (const field of [options?.title, options?.label, options?.placeholder])
+				expect(field ?? "").not.toContain(SECRET);
+		});
+
+		test("the submitted value reaches the caller raw even while it is indexed for masking", async () => {
+			indexSecretValue(SECRET);
+			const { port } = capturing();
+			const handle = wrapped(port).requestSecretModal?.({ title: "Secret", label: "Value" });
+			expect(handle).toBeDefined();
+			if (handle === undefined) return;
+			handles.push(handle);
+			await transport.emitInteraction(submitInteraction(handle.customId, SECRET));
+			expect(await handle.promise).toEqual({ ok: true, value: SECRET });
+		});
+
+		test("an unwired port stays unwired and an unwired Discord channel answers undefined", () => {
+			const { port } = capturing();
+			const { requestSecretModal: _wired, ...bare } = port;
+			expect(wrapped(bare).requestSecretModal).toBeUndefined();
+			const unwired = new DiscordChannel(transport, { ownerUserId: OWNER });
+			expect(unwired.requestSecretModal({ title: "t", label: "l" })).toBeUndefined();
+			expect(wrapped(unwired).requestSecretModal?.({ title: "t", label: "l" })).toBeUndefined();
+			const live = channel.requestSecretModal({ title: "t", label: "l" });
+			expect(live).toBeDefined();
+			live?.cancel();
 		});
 	});
 });

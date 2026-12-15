@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
@@ -152,6 +152,36 @@ describe("indexRuntimeSecrets", () => {
 			expect(redact(`stderr: agy acp start failed: ${value}`)).toContain(REDACTED);
 		// Non-secret metadata from the same JSON files is NOT masked.
 		expect(redact("account owner@example.com")).toBe("account owner@example.com");
+	});
+
+	test("regular files directly under <homeDir>/secrets are indexed; subdirectories, symlinks and a symlinked secrets dir are skipped", () => {
+		const osHome = join(home, "os-home");
+		mkdirSync(osHome);
+		const direct = `direct-${TOKEN}`;
+		const nested = `nested-${["Hq8Ld2Wm", "5Zc7Rb3Nx"].join("")}`;
+		const linked = `linked-${["Ms4Vk9Ye", "1Gt6Pj0Ua"].join("")}`;
+		const elsewhere = `elsewhere-${["Bn3Xf8Kd", "2Wr5Oz7Ci"].join("")}`;
+		const outside = join(home, "outside");
+		mkdirSync(outside);
+		writeFileSync(join(outside, "target"), `${linked}\n`);
+		mkdirSync(join(home, "secrets", "sub"), { recursive: true });
+		writeFileSync(join(home, "secrets", "api-key"), `  ${direct}\n`, { mode: 0o600 });
+		writeFileSync(join(home, "secrets", "sub", "deep"), nested);
+		symlinkSync(join(outside, "target"), join(home, "secrets", "alias"));
+
+		expect(indexRuntimeSecrets(fakeConfig(join(home, "missing-bot")), { HOME: osHome }, logger())).toBe(1);
+		expect(redact(`k ${direct}`)).toBe(`k ${REDACTED}`);
+		expect(redact(`k ${nested}`)).toBe(`k ${nested}`);
+		expect(redact(`k ${linked}`)).toBe(`k ${linked}`);
+
+		// A symlinked secrets directory contributes nothing, even though its target holds a regular file.
+		clearSecretIndex();
+		rmSync(join(home, "secrets"), { recursive: true });
+		mkdirSync(join(outside, "dir"));
+		writeFileSync(join(outside, "dir", "file"), elsewhere);
+		symlinkSync(join(outside, "dir"), join(home, "secrets"));
+		expect(indexRuntimeSecrets(fakeConfig(join(home, "missing-bot")), { HOME: osHome }, logger())).toBe(0);
+		expect(redact(`k ${elsewhere}`)).toBe(`k ${elsewhere}`);
 	});
 
 	test("PASS/PWD/PASSPHRASE env vars are indexed, lookalikes are not", () => {

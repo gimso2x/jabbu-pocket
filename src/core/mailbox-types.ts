@@ -179,6 +179,8 @@ export interface MailboxDeps {
 	councilProvider?: (originKey: string, threadRef: string, question: string) => Promise<string>;
 	/** `!repair [초점]` answer: starts one bounded diagnosis in an isolated stock OMP session and says so; absent = not wired. */
 	repairProvider?: (originKey: string, threadRef: string, focus: string, opRef: string) => Promise<string>;
+	/** `!secret`: opens a one-shot secret input modal (`test` or a file name under `<homeDir>/secrets`). */
+	secretProvider?: (originKey: string, threadRef: string, arg: string) => Promise<string>;
 	/** When the platform says an inbound message was sent (epoch ms); undefined = unknown, and `!stop` then acts as read. */
 	sentAt?: (platformMessageId: string) => number | undefined;
 	/** Read on every new turn: whether its prompt may carry channel-scoped recall. Absent = never. */

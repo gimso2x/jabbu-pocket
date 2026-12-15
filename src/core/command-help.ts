@@ -1,7 +1,7 @@
 /** `!help` answer: the command surface in three short sections, under Discord's 2000-character message limit. */
 const COMMON = "/help · /preset · /council · /repair · /model · /queue · /status · /stop · /new · /restart";
 const TYPED =
-	"!usage · !usage-reset · !thinking · !fast · !compact · !handoff · !resume · !followup · !distill · !home";
+	"!usage · !usage-reset · !thinking · !fast · !compact · !handoff · !resume · !followup · !distill · !home · !secret";
 const LANE = "!reopen · !pr · !prwatch off <레인> · !pause · !unpause(`멈춰`·`계속`)";
 
 /** `!help`·`/help` answer: what can be typed, without a model turn. */

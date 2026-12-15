@@ -76,6 +76,7 @@ import { watchRepeatedFailures } from "./daemon-repeated-failures";
 import { DaemonSkillReview } from "./daemon-review";
 import { reviewerDeps } from "./daemon-reviewer";
 import { DaemonRoutines } from "./daemon-routines";
+import type { SecretService } from "./daemon-secret";
 import { DaemonInbound } from "./daemon-sink";
 import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
 import { GateSweep, PendingDispatchSweep } from "./daemon-sweeps";
@@ -168,6 +169,7 @@ export class Daemon {
 	readonly #review: DaemonSkillReview;
 	#council: CouncilService | undefined;
 	#repair: RepairService | undefined;
+	#secret: SecretService | undefined;
 	readonly #gates: GateSweep;
 	/** Open gates of the last gate evaluation, reused by `status` (`GateSummaryCache`); the sweep records every judgement. */
 	readonly #gateCache = gateSummaryCacheFor(() => this.#ctx); // field initializers run before the ctor stores #ctx; read lazily
@@ -494,6 +496,10 @@ export class Daemon {
 				const st = () => renderStatusText(this.status());
 				if (!this.#repair) this.#repair = require("./daemon-repair").createRepairService(this.#ctx, st);
 				return (this.#repair as RepairService).request(o, t, f, r);
+			},
+			secretProvider: (o, t, a) => {
+				if (!this.#secret) this.#secret = require("./daemon-secret").createSecretService(this.#ctx);
+				return (this.#secret as SecretService).request(o, t, a);
 			},
 			// Discord channels only (DMs, lanes and monitors have no cached place): the port's cache, no call.
 			conversationContext: (originKey) => {
@@ -1093,6 +1099,7 @@ export class Daemon {
 			this.#routines.stop();
 			this.#council?.stop();
 			this.#repair?.stop();
+			this.#secret?.stop();
 			this.#router?.stopDispatching();
 			this.#monitors?.stop(); // before any await: an in-flight sweep must not start a new cron command
 			this.#stopPromise = this.#shutdown();
@@ -1110,6 +1117,8 @@ export class Daemon {
 		this.#heartbeat?.stop();
 		this.#heartbeat = undefined;
 		installProcessAudit(undefined);
+		this.#secret?.stop();
+		await this.#boundedIdle(this.#secret?.idle() ?? Promise.resolve(), "stop_secret_timeout");
 		for (const adapter of this.#adapters.values()) await adapter.stop();
 		await this.#pumping;
 		await this.#boundedIdle(this.#sweeping, "stop_sweep_timeout");

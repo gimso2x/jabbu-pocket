@@ -40,6 +40,27 @@ export interface OutboundMessage {
 	tone?: CardTone;
 }
 
+export type SecretModalResult =
+	| { ok: true; value: string }
+	| { ok: false; reason: "expired" | "cancelled" | "disposed" };
+
+export interface SecretModalOptions {
+	title: string;
+	label: string;
+	placeholder?: string | undefined;
+	minLength?: number | undefined;
+	maxLength?: number | undefined;
+	ttlMs?: number | undefined;
+}
+
+export interface SecretModalHandle {
+	customId: string;
+	promise: Promise<SecretModalResult>;
+	cancel: () => void;
+}
+
+export const DEFAULT_SECRET_MODAL_TTL_MS = 300_000;
+
 export interface ChannelPort {
 	readonly platform: ChatPlatform;
 	post(target: PostTarget, msg: OutboundMessage): Promise<MessageRef>;
@@ -62,6 +83,8 @@ export interface ChannelPort {
 	setThreadStatus?(ref: MessageRef, word: "working" | "waiting" | "done"): Promise<void>;
 	/** Cached channel name, topic, and thread name (no network call); absent where the platform has none. */
 	conversationContext?(conversationId: string, threadId?: string): ConversationContext | undefined;
+	/** One-time secret/OTP input through a platform modal; `undefined` where no modal is wired (fail-closed). */
+	requestSecretModal?(options: SecretModalOptions): SecretModalHandle | undefined;
 }
 
 /** Name of the channel and thread a conversation sits in, and the channel topic; each only when known. */
