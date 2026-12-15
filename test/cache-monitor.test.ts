@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { OriginMailbox } from "../src/core/mailbox";
@@ -285,6 +285,63 @@ describe("childRestartCause", () => {
 		expect(childRestartCause(snapshot).omp_digest_changed).toBe("false");
 		appendFileSync(file, digestLine("bbb"));
 		expect(childRestartCause(snapshot).omp_digest_changed).toBe("true");
+		expect(childRestartCause(spawnSnapshot(dir, undefined)).omp_digest_changed).toBe("unknown");
+	});
+
+	const CHUNK = 64 * 1024;
+
+	test("finds the digest whose record straddles a 64 KiB chunk boundary, and not an older one", () => {
+		const { dir, file } = session();
+		const target = digestLine("target");
+		const tail = `${"y".repeat(CHUNK - Math.floor(target.length / 2) - 1)}\n`;
+		writeFileSync(file, `${digestLine("old")}${"x".repeat(1000)}\n${target}${tail}`);
+		expect(spawnSnapshot(dir, file).lastDigest).toBe("target");
+	});
+
+	test("finds a digest in a single line longer than a chunk", () => {
+		const { dir, file } = session();
+		writeFileSync(file, `${digestLine("old")}${digestLine("deep").trimEnd()}${"é".repeat(2 * CHUNK)}\n`);
+		expect(spawnSnapshot(dir, file).lastDigest).toBe("deep");
+	});
+
+	test("picks the rightmost digest when several share one chunk", () => {
+		const { dir, file } = session();
+		writeFileSync(file, `${"x".repeat(CHUNK * 2)}\n${digestLine("one")}${digestLine("two")}${digestLine("three")}`);
+		const snapshot = spawnSnapshot(dir, file);
+		expect(snapshot.lastDigest).toBe("three");
+		appendFileSync(file, `${digestLine("four")}${digestLine("three")}`);
+		expect(childRestartCause(snapshot).omp_digest_changed).toBe("false");
+	});
+
+	test("scans only the bytes appended after the spawn", () => {
+		const { dir, file } = session();
+		const snapshot = spawnSnapshot(dir, file);
+		appendFileSync(file, `${"x".repeat(CHUNK * 2)}\n${digestLine("new")}`);
+		expect(childRestartCause(snapshot).omp_digest_changed).toBe("true");
+	});
+
+	test("omp_digest_changed is unknown when the file shrank, was replaced, vanished or was never given", () => {
+		const { dir, file } = session();
+		const snapshot = spawnSnapshot(dir, file);
+		appendFileSync(file, digestLine("bbb"));
+		expect(childRestartCause(snapshot).omp_digest_changed).toBe("true");
+
+		writeFileSync(file, "");
+		expect(childRestartCause(snapshot).omp_digest_changed).toBe("unknown");
+
+		writeFileSync(file, digestLine("aaa"));
+		expect(childRestartCause(snapshot).omp_digest_changed).toBe("unknown");
+
+		const grown = spawnSnapshot(dir, file);
+		const moved = join(dir, "moved.jsonl");
+		renameSync(file, moved);
+		writeFileSync(file, `${digestLine("aaa")}${digestLine("ccc")}${digestLine("ddd")}`);
+		expect(statSync(file).ino).not.toBe(grown.ino);
+		expect(childRestartCause(grown).omp_digest_changed).toBe("unknown");
+
+		rmSync(file);
+		expect(childRestartCause(grown).omp_digest_changed).toBe("unknown");
+		expect(spawnSnapshot(dir, join(dir, "missing.jsonl")).lastDigest).toBeUndefined();
 		expect(childRestartCause(spawnSnapshot(dir, undefined)).omp_digest_changed).toBe("unknown");
 	});
 });

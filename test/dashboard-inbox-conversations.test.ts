@@ -14,12 +14,15 @@ import {
 } from "../src/dashboard/inbox";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { stackHtml } from "../src/dashboard/motion";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps, type TaskInfo } from "../src/dashboard/snapshot";
 import type { HerdrAgentInfo } from "../src/dashboard/snapshot-herdr";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+afterEach(closeReadDbs);
 
 describe("dashboard-inbox-conversations", () => {
 	const NOW = Date.parse("2026-12-04T02:00:00Z");

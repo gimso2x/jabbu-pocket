@@ -3,8 +3,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { runCli } from "../src/cli";
 import { boardSourceFor } from "../src/cli/dashboard";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import { openStore } from "../src/store/db";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+
+afterEach(closeReadDbs);
 
 const MAIN = join(resolve(import.meta.dir, ".."), "src", "main.ts");
 const SNAPSHOT_KEYS = [

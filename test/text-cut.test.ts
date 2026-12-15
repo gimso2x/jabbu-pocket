@@ -124,7 +124,65 @@ describe("previewMemo across builds", () => {
 
 	test("more texts than the memo keeps still come back as previewLine's lines", () => {
 		const memo = previewMemo();
-		const texts = Array.from({ length: 1_500 }, (_, n) => `요청 ${n}`);
+		const texts = Array.from({ length: 2_500 }, (_, n) => `요청 ${n}`);
 		for (const text of [...texts, ...texts.slice(0, 50)]) expect(memo(text)).toBe(previewLine(text));
+	});
+
+	const redactCalls = <T>(run: () => T): { value: T; calls: number } => {
+		const spy = spyOn(redactModule, "redact");
+		try {
+			const value = run();
+			return { value, calls: spy.mock.calls.length };
+		} finally {
+			spy.mockRestore();
+		}
+	};
+
+	test("a full memo answers every kept text again without evicting any", () => {
+		const memo = previewMemo();
+		const texts = Array.from({ length: 2_048 }, (_, n) => `full-memo-hit ${n}`);
+		for (const text of texts) memo(text);
+		const { calls } = redactCalls(() => {
+			for (const text of texts) memo(text);
+		});
+		expect(calls).toBe(0);
+	});
+
+	test("a miss on a full memo evicts the least recently used text and keeps the hot ones", () => {
+		const memo = previewMemo();
+		const texts = Array.from({ length: 2_048 }, (_, n) => `lru-order ${n}`);
+		for (const text of texts) memo(text);
+		const hot = texts[0] as string;
+		const second = texts[1] as string;
+		const third = texts[2] as string;
+		expect(redactCalls(() => memo(hot)).calls).toBe(0); // refreshed: now the newest
+		expect(redactCalls(() => memo("lru-order new")).calls).toBe(1); // evicts `second`, the oldest
+		expect(redactCalls(() => memo(hot)).calls).toBe(0);
+		expect(redactCalls(() => memo(third)).calls).toBe(0);
+		expect(redactCalls(() => memo(second)).calls).toBe(1);
+	});
+
+	test("a long text is made once and answered from the memo on a repeat", () => {
+		const memo = previewMemo();
+		const long = `long-request ${"긴 요청 ".repeat(100)}`;
+		expect(long.length).toBeGreaterThan(256);
+		const first = redactCalls(() => memo(long));
+		const second = redactCalls(() => memo(long));
+		expect(first.calls).toBe(1);
+		expect(second.calls).toBe(0);
+		expect(second.value).toBe(first.value);
+		expect(second.value).toBe(previewLine(long));
+	});
+
+	test("a long text memoized before a secret was indexed is masked right away after", () => {
+		const memo = previewMemo();
+		const long = `long-secret ${SECRET} ${"뒤 ".repeat(200)}`;
+		expect(long.length).toBeGreaterThan(256);
+		expect(memo(long)).toContain(SECRET);
+		indexSecretValue(SECRET);
+		const masked = memo(long);
+		expect(masked).toBe(previewLine(long));
+		expect(masked).toContain(REDACTED);
+		expect(masked).not.toContain(SECRET);
 	});
 });

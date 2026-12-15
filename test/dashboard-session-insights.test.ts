@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LiveTurn, type LiveView } from "../src/core/live-turn";
@@ -23,6 +23,7 @@ import {
 import { SCRIPT } from "../src/dashboard/html";
 import { inboxAttention } from "../src/dashboard/inbox";
 import { renderDashboardMain } from "../src/dashboard/main-view";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import {
 	buildSnapshot,
 	type DashboardSnapshot,
@@ -37,6 +38,8 @@ import type { OmpState } from "../src/omp/driver";
 import { openStore } from "../src/store/db";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+afterEach(closeReadDbs);
 
 // T-20261125-08 item 3: the thread card's context bar — from the daemon's `live` answer for a running turn, from the
 // session file's last assistant usage (with a window a `live` answer taught) for an ended one; tones at 79/80/90%.

@@ -8,6 +8,7 @@ import { callDaemon } from "../src/daemon/ipc";
 import { renderItemDetail } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import { startDashboardServer } from "../src/dashboard/server";
 import {
 	buildSnapshot,
@@ -44,6 +45,8 @@ import { makeHome, type TestHome } from "./helpers/bot-home";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { emptyStatus } from "./helpers/status-report";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+afterEach(closeReadDbs);
 
 // T-20261116-04: the system view's "모델 한도" card from config
 // `dashboard.usageLimits`, its parsers, failure isolation and the module-level 15-minute cache.

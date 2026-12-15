@@ -9,6 +9,7 @@ import { MONITOR_BACKLOG_MAX } from "../monitors/spec";
 import { checkOmpRuntimeSync } from "../omp/runtime-check";
 import { formatLedgerErrorDetail } from "../store/sqlite-error";
 import { localDay } from "../time";
+import { hasTable } from "../turn/gc-ledger";
 import { type HostLoadReader, hostPressure, type StatfsReader } from "../turn/host-resources";
 import { DEFAULT_HOST_SESSION_CEILING } from "../turn/host-sessions";
 import { APPLY_LOCK_FILE, parseApplyLock } from "./apply-lock";
@@ -212,10 +213,6 @@ function unknownGate(name: string, detail: string): Gate {
 	return { name, state: "unknown", detail };
 }
 
-function tableExists(db: Database, name: string): boolean {
-	return db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) != null;
-}
-
 /** The ledger is opened read-only, so a database the daemon has not migrated yet may lack newer columns. */
 function columnExists(db: Database, table: string, column: string): boolean {
 	return (db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some((c) => c.name === column);
@@ -236,7 +233,7 @@ function dailySpend(db: Database, day: string): number {
 
 /** Whether a `skip` fire would be skipped by an owed predecessor — the gate's read-only mirror of `MonitorLedger.skipBlocked`. */
 function monitorSkipBlocked(db: Database, monitorId: string): boolean {
-	if (!tableExists(db, "monitor_events")) return false;
+	if (!hasTable(db, "monitor_events")) return false;
 	const head = db.query(HEAD_STAGE_SQL).get(monitorId) as { stage: string } | null;
 	if (head === null) return false;
 	if (head.stage !== "failed") return true;
@@ -264,7 +261,7 @@ function monitorsStalled(
 	if (heartbeat.draining) return gate(name, false, "draining");
 	if (frozen) return gate(name, false, "frozen");
 	const requiredCols = ["trigger_json", "cursor_at", "enabled"];
-	if (!tableExists(db, "monitors") || !requiredCols.every((c) => columnExists(db, "monitors", c)))
+	if (!hasTable(db, "monitors") || !requiredCols.every((c) => columnExists(db, "monitors", c)))
 		return gate(name, false, "schema=old");
 	let overdue = 0;
 	for (const raw of db.query("SELECT * FROM monitors WHERE enabled = 1").all()) {
@@ -423,13 +420,13 @@ export function collectGates(options: GatesOptions): Gate[] {
 	try {
 		assertRegularLedger(dbPath);
 		db = new Database(dbPath, { readonly: true, strict: true });
-		if (!tableExists(db, "inbound") || !tableExists(db, "deliveries")) throw new Error("ledger tables missing");
+		if (!hasTable(db, "inbound") || !hasTable(db, "deliveries")) throw new Error("ledger tables missing");
 		const lastSign = columnExists(db, "inbound", "last_event_at")
 			? "COALESCE(last_event_at, dispatched_at)"
 			: "dispatched_at";
 		// Origins waiting on a live approval card; one past `expires_at` (ms epoch) exempts nothing even if still `pending`.
 		const pendingApprovals =
-			tableExists(db, "approvals") && columnExists(db, "approvals", "origin_key")
+			hasTable(db, "approvals") && columnExists(db, "approvals", "origin_key")
 				? `SELECT origin_key FROM approvals WHERE status = 'pending' AND origin_key IS NOT NULL${
 						columnExists(db, "approvals", "expires_at") ? ` AND expires_at > ${now}` : ""
 					}`
@@ -449,7 +446,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 		} else {
 			// A paused lane holds its owner messages until the owner resumes it: a wait on the owner, not a silence.
 			const heldByPause =
-				tableExists(db, "lanes") && columnExists(db, "lanes", "origin_key")
+				hasTable(db, "lanes") && columnExists(db, "lanes", "origin_key")
 					? " AND origin_key NOT IN (SELECT origin_key FROM lanes WHERE status = 'paused')"
 					: "";
 			// A freeze holds autonomous rows (peer, lane, monitor) pending on purpose; the owner's rows still wait on a turn.
@@ -514,14 +511,14 @@ export function collectGates(options: GatesOptions): Gate[] {
 		// A quiet working lane is not stuck while a turn dispatched inside the same 24h window still runs on its origin,
 		// or while it waits on the owner (a live approval card for that origin); only the rest are orphans. A turn
 		// dispatched before the window has itself gone a day without lane progress, however many events it emits.
-		const laneOrigin = tableExists(db, "lanes") && columnExists(db, "lanes", "origin_key");
+		const laneOrigin = hasTable(db, "lanes") && columnExists(db, "lanes", "origin_key");
 		const laneRunning =
 			laneOrigin && columnExists(db, "inbound", "origin_key")
 				? `origin_key IN (SELECT origin_key FROM inbound WHERE state = 'dispatched' AND dispatched_at > ${windowNow - LANE_STUCK_MS})`
 				: "0";
 		const laneApproval = laneOrigin && pendingApprovals !== undefined ? `origin_key IN (${pendingApprovals})` : "0";
 		const quietLanes = (
-			tableExists(db, "lanes")
+			hasTable(db, "lanes")
 				? db
 						.query(
 							`SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN ${laneRunning} THEN 1 ELSE 0 END), 0) AS running,
@@ -534,7 +531,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 		const orphanLanes = quietLanes.total - quietLanes.running - quietLanes.approval;
 		// A closed lane whose merge is still pending or blocked is work nobody landed: no turn runs it, so it only ages.
 		const unlandedLanes =
-			tableExists(db, "lanes") && columnExists(db, "lanes", "meta")
+			hasTable(db, "lanes") && columnExists(db, "lanes", "meta")
 				? scalar(
 						db,
 						`SELECT COUNT(*) AS n FROM lanes WHERE status = 'closed' AND ${laneActivity} <= ${windowNow - LANE_STUCK_MS}
@@ -552,7 +549,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 		// A monitor whose run after the failure succeeded (delivered or deliberately silent) has recovered: the same
 		// success resolves its incidents, so it no longer gates even while the failure is inside the window.
 		const failedMonitors =
-			tableExists(db, "monitor_events") && tableExists(db, "monitors")
+			hasTable(db, "monitor_events") && hasTable(db, "monitors")
 				? scalar(
 						db,
 						`SELECT COUNT(DISTINCT e.monitor_id) AS n FROM monitor_events e JOIN monitors m ON m.id = e.monitor_id
@@ -578,7 +575,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 
 		// Only reported, never open: a re-received id keeps its first row, so nothing is stuck. A pre-table ledger reads zero.
 		const conflictSince = windowNow - INBOUND_CONFLICT_WINDOW_MS;
-		const conflicts = tableExists(db, "inbound_conflicts")
+		const conflicts = hasTable(db, "inbound_conflicts")
 			? scalar(db, `SELECT COUNT(*) AS n FROM inbound_conflicts WHERE created_at > ${conflictSince}`)
 			: 0;
 		ledger.push(gate("inbound_identity_conflicts", false, `last24h=${conflicts}`));
@@ -587,7 +584,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 		// stopped). A ledger without the table (a daemon that never finished a turn) reads as zero spend.
 		if (options.dailyCap !== undefined) {
 			const day = localDay(now, options.dailyCap.timezone);
-			const spend = tableExists(db, "usage_daily") ? dailySpend(db, day) : 0;
+			const spend = hasTable(db, "usage_daily") ? dailySpend(db, day) : 0;
 			ledger.push(
 				gate(
 					"cost_cap",

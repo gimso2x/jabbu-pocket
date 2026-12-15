@@ -5,6 +5,7 @@
  */
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { redactHistoricalAttachments } from "../channel/attachment-scope";
+import { cutCodePointSafe } from "../channel/text";
 import { COLD_RESUME_ROTATE_DEFAULT_TOKENS, type JabbuConfig } from "../config";
 import { SESSION_TAIL_MAX_BYTES } from "../omp/session-tail";
 import type { InboundRow } from "../store/db-rows";
@@ -215,12 +216,7 @@ export function noticeColdResumeRotated(
  * `text` on one line, cut to `EXCHANGE_PREVIEW_CHARS` characters (not bytes: a Korean answer survives whole). A cut
  * that would split an emoji drops its high half too: the block is a model prompt, and a lone surrogate is invalid in it.
  */
-const preview = (text: string): string => {
-	const flat = text.replace(/\s+/g, " ").trim();
-	if (flat.length <= EXCHANGE_PREVIEW_CHARS) return flat;
-	const split = (flat.charCodeAt(EXCHANGE_PREVIEW_CHARS - 1) & 0xfc00) === 0xd800;
-	return flat.slice(0, split ? EXCHANGE_PREVIEW_CHARS - 1 : EXCHANGE_PREVIEW_CHARS);
-};
+const preview = (text: string): string => cutCodePointSafe(text.replace(/\s+/g, " ").trim(), EXCHANGE_PREVIEW_CHARS);
 
 /**
  * The first prompt's context of a rotated omp session: the thread head and the previous epoch's latest exchanges

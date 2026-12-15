@@ -10,6 +10,7 @@ import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { renderMarkdown } from "../src/dashboard/markdown";
 import { resolvePeers } from "../src/dashboard/peers";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import { startDashboardServer } from "../src/dashboard/server";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { readThreadConversation } from "../src/dashboard/thread-conversation";
@@ -17,6 +18,9 @@ import { openStore } from "../src/store/db";
 import { localIso } from "../src/time";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+/** Dashboard reads keep a read-only handle per database; release them so no temporary home keeps a file open. */
+afterEach(closeReadDbs);
 
 describe("dashboard-turn-board", () => {
 	const tempDir = useTempDirs();

@@ -3,11 +3,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { renderItemDetail } from "../src/dashboard/detail";
 import { renderDashboardMain } from "../src/dashboard/main-view";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import { startDashboardServer } from "../src/dashboard/server";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import type { ApprovalInfo } from "../src/dashboard/snapshot-approvals";
 import { openStore } from "../src/store/db";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+
+afterEach(closeReadDbs);
 
 const NOW = Date.parse("2026-11-04T05:20:00Z");
 const MINUTE = 60_000;
