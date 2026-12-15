@@ -136,9 +136,9 @@ describe("check-doc-drift-skeleton", () => {
 		});
 
 		test("check 스크립트의 검사 파일이 문서에 없으면 잡는다", () => {
-			const script = "tsc --noEmit && bun src/dev/check-loc.ts && bun scripts/tla-covered.ts";
-			expect(checkCheckSteps(arch("`src/dev/check-loc.ts` `scripts/tla-covered.ts`"), script)).toEqual([]);
-			expect(tokens(checkCheckSteps(arch("`src/dev/check-loc.ts`"), script))).toEqual([
+			const script = "tsc --noEmit && bun src/dev/check-layers.ts && bun scripts/tla-covered.ts";
+			expect(checkCheckSteps(arch("`src/dev/check-layers.ts` `scripts/tla-covered.ts`"), script)).toEqual([]);
+			expect(tokens(checkCheckSteps(arch("`src/dev/check-layers.ts`"), script))).toEqual([
 				"check-step scripts/tla-covered.ts",
 			]);
 		});
@@ -211,7 +211,7 @@ describe("check-doc-drift-skeleton", () => {
 			"",
 			"긴 일은 한 길로 간다. (착지 전: 지금은 두 길이다.)",
 			"",
-			"`src/core/mailbox*.ts` `src/dev/check-loc.ts` `src/dev/prompt-size.ts` `jabbu-pocket status` `!new` `jabbu_dispatch`",
+			"`src/core/mailbox*.ts` `src/dev/check-layers.ts` `src/dev/prompt-size.ts` `jabbu-pocket status` `!new` `jabbu_dispatch`",
 			"",
 			"| 어디 | 조각(순서대로) | 언제 | 상한 | 만드는 곳 |",
 			"| --- | --- | --- | --- | --- |",
@@ -238,7 +238,7 @@ describe("check-doc-drift-skeleton", () => {
 			root = mkdtempSync(path.join(tmpdir(), "doc-drift-skeleton-"));
 			const files: Record<string, string> = {
 				"package.json": JSON.stringify({
-					scripts: { check: "bun src/dev/check-loc.ts && bun src/dev/prompt-size.ts --fixture --max-ratio 0.6" },
+					scripts: { check: "bun src/dev/check-layers.ts && bun src/dev/prompt-size.ts --fixture --max-ratio 0.6" },
 					dependencies: { zod: "1" },
 				}),
 				"src/dev/prompt-size-baseline.json": '{ "totalTokens": 100 }',
@@ -287,7 +287,7 @@ describe("check-doc-drift-skeleton", () => {
 		test("check에 prompt-size 상한 단계가 없으면 알린다", () => {
 			writeFileSync(
 				path.join(root, "package.json"),
-				JSON.stringify({ scripts: { check: "bun src/dev/check-loc.ts" }, dependencies: { zod: "1" } }),
+				JSON.stringify({ scripts: { check: "bun src/dev/check-layers.ts" }, dependencies: { zod: "1" } }),
 			);
 			expect(tokens(checkSkeleton([arch(ARCH_OK)], facts())).filter((t) => t.startsWith("budget "))).toEqual([
 				"budget prompt-tokens",
