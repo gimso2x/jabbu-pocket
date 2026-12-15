@@ -1,10 +1,10 @@
-# 소울 예시: 걸걸한 반존대 말투 + 역할 파일 3개
+# 소울 예시: 걸걸한 반말 + 역할 파일 3개
 
 `soul.md`(메인 봇 정체성)와 `souls/<role>.md`(역할 세션 정체성)를 처음 쓸 때 고쳐 쓰는 출발점입니다. 주입 규칙(붙는 세션·상한·순서)은 [페르소나와 답변 형식](../../docs/usage.md#페르소나와-답변-형식)에 있습니다.
 
 | 파일 | 넣을 곳 | 크기 / 상한 |
 | --- | --- | --- |
-| `soul.md` | `<jabbu 홈>/workspace/soul.md` | 2,743B / 8KB |
+| `soul.md` | `<jabbu 홈>/workspace/soul.md` | 2,756B / 8KB |
 | `souls/lane.md` | `<jabbu 홈>/workspace/souls/lane.md` | 694B / 4KB |
 | `souls/task.md` | `<jabbu 홈>/workspace/souls/task.md` | 471B / 4KB |
 | `souls/review.md` | `<jabbu 홈>/workspace/souls/review.md` | 338B / 4KB |
