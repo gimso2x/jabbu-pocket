@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { killTree } from "../core/terminate-tree";
+import { redact } from "../redact";
 import { LastLineTracker, trimmedHash } from "./script-stream";
 import { resolveScript, SCRIPT_TIMEOUT_MS } from "./spec";
 
@@ -168,19 +169,20 @@ export async function runScript(
 	}
 	pushStdoutText(stdoutDecoder.end());
 	const last = lastLine.finish();
-	const headTrimmed = head.trim();
+	const headTrimmed = redact(head.trim());
+	const lastLineRedacted = redact(last.line);
 	const stdout = !headOverflow
 		? capPayload(headTrimmed)
 		: headTrimmed === ""
-			? capPayload(last.line)
-			: capPayload(`${headTrimmed.slice(0, MAX_SCRIPT_OUTPUT_CHARS)}${TRUNCATION_MARK}${last.line}`);
+			? capPayload(lastLineRedacted)
+			: capPayload(`${headTrimmed.slice(0, MAX_SCRIPT_OUTPUT_CHARS)}${TRUNCATION_MARK}${lastLineRedacted}`);
 	return {
 		fired: !timedOut && !aborted && code === 0,
 		exitCode: code,
 		timedOut,
 		...(aborted ? { aborted } : {}),
 		stdout,
-		stderr: tailOf(stderr.trim()),
+		stderr: tailOf(redact(stderr.trim())),
 		outputHash: hash.digest(),
 		wakeOff: !last.overflow && isWakeGateOff(last.line),
 	};

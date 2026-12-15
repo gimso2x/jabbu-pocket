@@ -59,6 +59,54 @@ export const IMAGE_MAGIC: Array<{ mime: string; segments: Array<{ offset: number
 /** Longest magic prefix any entry needs. */
 export const MAGIC_HEAD_BYTES = 12;
 
+function decodeUtf16Bytes(body: Uint8Array, littleEndian: boolean): string {
+	const even = body.length - (body.length % 2);
+	const out = Buffer.allocUnsafe(even);
+	for (let i = 0; i < even; i += 2) {
+		const a = body[i] ?? 0;
+		const b = body[i + 1] ?? 0;
+		if (littleEndian) {
+			out[i] = a;
+			out[i + 1] = b;
+		} else {
+			out[i] = b;
+			out[i + 1] = a;
+		}
+	}
+	return out.toString("utf16le");
+}
+
+/** BOM-less UTF-16 only when one byte side is mostly NUL and the other is printable ASCII/newline. */
+function bomlessUtf16(bytes: Uint8Array): "le" | "be" | undefined {
+	if (bytes.length < 8 || bytes.length % 2 !== 0) return undefined;
+	const pairs = bytes.length / 2;
+	let oddNul = 0;
+	let evenNul = 0;
+	let oddPrintable = 0;
+	let evenPrintable = 0;
+	const printable = (byte: number): boolean =>
+		(byte >= 0x20 && byte <= 0x7e) || byte === 0x09 || byte === 0x0a || byte === 0x0d;
+	for (let i = 0; i < bytes.length; i += 2) {
+		const even = bytes[i] ?? 0;
+		const odd = bytes[i + 1] ?? 0;
+		if (odd === 0) oddNul += 1;
+		if (even === 0) evenNul += 1;
+		if (printable(odd)) oddPrintable += 1;
+		if (printable(even)) evenPrintable += 1;
+	}
+	if (oddNul / pairs >= 0.4 && evenPrintable / pairs >= 0.85) return "le";
+	if (evenNul / pairs >= 0.4 && oddPrintable / pairs >= 0.85) return "be";
+	return undefined;
+}
+
+function decodeListedText(bytes: Uint8Array): string {
+	if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return decodeUtf16Bytes(bytes.subarray(2), true);
+	if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return decodeUtf16Bytes(bytes.subarray(2), false);
+	const bomless = bomlessUtf16(bytes);
+	if (bomless !== undefined) return decodeUtf16Bytes(bytes, bomless === "le");
+	return Buffer.from(bytes).toString("utf8");
+}
+
 /** Sniffs the first bytes; `undefined` when the content is not a supported image (HTML error pages etc.). */
 export function sniffImageMime(head: Uint8Array): string | undefined {
 	const at = (offset: number, bytes: number[]): boolean => bytes.every((byte, i) => head[offset + i] === byte);
@@ -284,7 +332,7 @@ export async function saveInboundAttachment(input: {
 			// A listed type is read as text whatever its bytes; any other file only when its bytes are text (as on the web).
 			const listed = (file.mimetype ?? "").startsWith("text/") || SCANNED_TEXT_EXT.has(ext);
 			const bytes = await readFile(found);
-			const text = listed ? bytes.toString("utf8") : sniffedText(bytes);
+			const text = listed ? decodeListedText(bytes) : sniffedText(bytes);
 			if (text === undefined) return note;
 			const findings = scanForInjection(text, `첨부 ${name}`);
 			if (findings.length === 0) return note;

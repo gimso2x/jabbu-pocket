@@ -109,6 +109,8 @@ export class ChecksHost {
 						},
 						requests,
 						abort.signal,
+						undefined,
+						this.#ctx.deps.extraDenyCommands,
 					);
 				} finally {
 					this.#ctx.checkAborts.delete(abort);
@@ -144,7 +146,9 @@ export class ChecksHost {
 					// A commit that landed between the two HEAD reads was checked instead of the claim: the claim is unproven.
 					if (run.head !== sha) reasons.push(notClaimedHead(run.head));
 					for (const check of failed)
-						reasons.push(`check ${check.id} 실패: ${cutCodePointSafe(check.detail, CHECK_DETAIL_MAX)}`);
+						reasons.push(
+							`check ${check.id} 실패: ${cutCodePointSafe(check.detail.replace(/\{\{mention:/gi, "{ {mention:"), CHECK_DETAIL_MAX)}`,
+						);
 				}
 			}
 		} catch (error) {

@@ -1,6 +1,6 @@
 import type { CheckJobEnd } from "./check-runner";
 import { type TaskChecksRun, taskChecksOf } from "./checker";
-import { runTaskChecks, type TaskCheckCache } from "./evaluate";
+import { type ExtraDenyCommands, runTaskChecks, type TaskCheckCache } from "./evaluate";
 import type { TaskHostOps } from "./host";
 import type { TaskRow } from "./ledger";
 
@@ -16,11 +16,12 @@ export async function runCheckJob(
 	ops: TaskHostOps,
 	cache: TaskCheckCache,
 	signal: AbortSignal,
+	extraDenyCommands?: ExtraDenyCommands,
 ): Promise<CheckJobEnd> {
 	const before = await ops.headOf(row.worktree);
 	let run: TaskChecksRun | undefined;
 	try {
-		run = await runTaskChecks(row, ops, cache, taskChecksOf(row.acceptance), signal);
+		run = await runTaskChecks(row, ops, cache, taskChecksOf(row.acceptance), signal, undefined, extraDenyCommands);
 		// Whatever the run came to, a HEAD that is not the one it started at (a worker commit) makes it no verdict.
 		if ((await ops.headOf(row.worktree)).sha !== before.sha)
 			return { kind: "stale", ...("head" in run ? { head: run.head } : {}), run };

@@ -85,6 +85,8 @@ export interface CouncilInput {
 	context?: CouncilContext;
 }
 
+export const COUNCIL_SNAPSHOT_HEADER = "## 참고 자료 (레인 변경 스냅샷, 읽기 전용)";
+
 const ANSWER_RULES =
 	"읽기 전용 조사 참가자입니다. 파일을 쓰거나 명령을 실행하지 말고 아는 것과 읽을 수 있는 자료로만 답하세요. 한국어로 간결하게 답하세요.";
 
@@ -99,7 +101,7 @@ function withContext(prompt: string, context: CouncilContext | undefined): strin
 		files.length === 0
 			? ""
 			: `\n\n읽기 전용 자료 파일이 작업 디렉터리에 있다: ${files.map((name) => `\`${name}\``).join(", ")} — read·grep·glob으로 읽어라.`;
-	return `${prompt}\n\n## 참고 자료 (레인 변경 스냅샷, 읽기 전용)\n${context.text}${tail}`;
+	return `${prompt}\n\n${COUNCIL_SNAPSHOT_HEADER}\n${context.text}${tail}`;
 }
 
 export function answerPrompt(question: string, context?: CouncilContext): string {

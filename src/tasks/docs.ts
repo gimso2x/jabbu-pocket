@@ -64,12 +64,18 @@ export function oneLine(text: string): string {
 	return text.replace(/\s+/g, " ").trim();
 }
 
+/** Redacts before collapsing: a truncated PEM pattern needs its line breaks to match. */
+const redactOneLine = (text: string): string => oneLine(redact(text));
+
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
 	typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 
 function requireText(record: Record<string, unknown>, key: string): string {
 	const value = record[key];
-	if (typeof value === "string" && oneLine(value) !== "") return oneLine(value);
+	if (typeof value === "string") {
+		const normalized = redactOneLine(value);
+		if (normalized !== "") return normalized;
+	}
 	throw new TaskSpecError(`taskSpec.${key}는 비어 있지 않은 문자열이어야 합니다`);
 }
 
@@ -77,7 +83,7 @@ function textList(
 	record: Record<string, unknown>,
 	key: string,
 	min: number,
-	normalize: (text: string) => string = oneLine,
+	normalize: (text: string) => string = redactOneLine,
 ): string[] {
 	const value = record[key] ?? [];
 	if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || oneLine(item) === ""))
@@ -115,9 +121,9 @@ export function parseTaskSpecInput(raw: unknown): TaskSpecInput {
 			kind: "resume",
 			id: record.id,
 			...(resumeTier === undefined ? {} : { tier: resumeTier as LaneModelTier }),
-			...(resumeReason === undefined || oneLine(resumeReason) === ""
+			...(resumeReason === undefined || redactOneLine(resumeReason) === ""
 				? {}
-				: { tierReason: redact(oneLine(resumeReason)) }),
+				: { tierReason: redactOneLine(resumeReason) }),
 		};
 	}
 	const unknown = Object.keys(record).find((key) => !NEW_SPEC_KEY.test(key));
@@ -140,27 +146,27 @@ export function parseTaskSpecInput(raw: unknown): TaskSpecInput {
 	// Masked here once: the ledger row, the four documents, the accepted card and the logs all take these values.
 	// Raw here: redactCriterion validates the check block as written, then collapses only the prose around it.
 	const acceptance = textList(record, "acceptance", 1, (text) => text).map(redactCriterion);
-	const falsePasses = textList(record, "falsePasses", 0).map(redact);
+	const falsePasses = textList(record, "falsePasses", 0);
 	// A bare `AC-1:` would be snapshotted as "" and no claim could ever match it (qa-l #38).
 	if (acceptance.some((text) => stripAcPrefix(criterionLine(text)) === ""))
 		throw new TaskSpecError("taskSpec.acceptance는 비어 있지 않은 문자열 배열이어야 합니다");
 	return {
 		kind: "new",
 		spec: {
-			title: redact(requireText(record, "title")),
+			title: requireText(record, "title"),
 			risk: risk as TaskRisk,
-			goal: redact(requireText(record, "goal")),
-			scope: textList(record, "scope", 0).map(redact),
-			exclusions: textList(record, "exclusions", 0).map(redact),
+			goal: requireText(record, "goal"),
+			scope: textList(record, "scope", 0),
+			exclusions: textList(record, "exclusions", 0),
 			...(falsePasses.length === 0 ? {} : { falsePasses }),
 			acceptance,
 			repo: repo.replace(/\/+$/, ""),
 			...(background === undefined || oneLine(background) === "" ? {} : { background: redact(background.trim()) }),
-			...(assumptions === undefined || oneLine(assumptions) === ""
-				? {}
-				: { assumptions: redact(oneLine(assumptions)) }),
+			...(assumptions === undefined || oneLine(assumptions) === "" ? {} : { assumptions: redactOneLine(assumptions) }),
 			...(tier === undefined ? {} : { tier: tier as LaneModelTier }),
-			...(tierReason === undefined || oneLine(tierReason) === "" ? {} : { tierReason: redact(oneLine(tierReason)) }),
+			...(tierReason === undefined || redactOneLine(tierReason) === ""
+				? {}
+				: { tierReason: redactOneLine(tierReason) }),
 			...(tierConfidence === undefined ? {} : { tierConfidence }),
 			...parseBranchBase(record),
 		},
@@ -207,10 +213,17 @@ export function redactCriterion(text: string, index: number): string {
 		if (!(error instanceof SignalSyntaxError)) throw error;
 		throw new TaskSpecError(`taskSpec.acceptance[${index}]의 check 형식 오류: ${redact(error.message)}`);
 	}
-	const line = criterionLine(text);
-	const start = checkBlockStart(line);
-	if (start === -1) return redact(line);
-	const block = line.slice(start);
+	let start = -1;
+	try {
+		start = checkBlockStart(text);
+	} catch (error) {
+		if (!(error instanceof SignalSyntaxError)) throw error;
+	}
+	if (start === -1) return oneLine(redact(text));
+	const block = text
+		.slice(start)
+		.trim()
+		.replace(/[\r\n]+/g, " ");
 	// The decoded values too: a JSON `\u` escape spells the token differently in the block than in the argv run.
 	const decoded = signals.flatMap((signal) =>
 		signal.kind === "command"
@@ -225,7 +238,8 @@ export function redactCriterion(text: string, index: number): string {
 			`taskSpec 수락기준 AC-${index + 1}의 [check:] 명령에 비밀값으로 보이는 문자열이 있습니다 — 환경변수나 파일 경로로 넘기세요`,
 		);
 	}
-	return redact(line.slice(0, start)) + block;
+	const prose = oneLine(redact(text.slice(0, start)));
+	return prose === "" ? block : `${prose} ${block}`;
 }
 
 // ---- ids, paths ----

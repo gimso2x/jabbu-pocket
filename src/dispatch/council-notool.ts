@@ -1,8 +1,10 @@
 // 도구 없는 협의 모델(`council.noToolModels`)용 자료 인라인·분할 검토·종합(토탈).
 import { readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, sep } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, sep } from "node:path";
 import { byteLength, redact } from "../redact";
-import type { CouncilCallResult, CouncilContext, CouncilStage } from "./council";
+import { protectedDirs } from "../safety/forbidden-paths";
+import { COUNCIL_SNAPSHOT_HEADER, type CouncilCallResult, type CouncilContext, type CouncilStage } from "./council";
 
 export const NO_TOOL_CHUNK_BYTES = 18_000;
 export const NO_TOOL_PROMPT_MAX_BYTES = 20_000;
@@ -45,9 +47,11 @@ export function readReferencedFiles(
 	task: string,
 	secretsDir: string,
 	limits: { maxFiles?: number; maxTotalBytes?: number } = {},
+	homeDir: string = homedir(),
 ): Array<{ label: string; content: string }> {
 	const maxFiles = limits.maxFiles ?? NO_TOOL_MAX_FILES;
 	const maxTotalBytes = limits.maxTotalBytes ?? NO_TOOL_MAX_TOTAL_READ_BYTES;
+	const protectedPaths = protectedDirs(dirname(secretsDir), homeDir);
 	let secretsReal: string | undefined;
 	try {
 		secretsReal = realpathSync(secretsDir);
@@ -63,6 +67,7 @@ export function readReferencedFiles(
 			const real = realpathSync(candidate);
 			const blocked =
 				(secretsReal !== undefined && (real === secretsReal || real.startsWith(`${secretsReal}${sep}`))) ||
+				protectedPaths.some((dir) => real === dir || real.startsWith(`${dir}${sep}`)) ||
 				SENSITIVE_DIR.test(real) ||
 				SENSITIVE_NAME.test(basename(real));
 			if (seen.has(real) || blocked) continue;
@@ -149,6 +154,7 @@ export interface NoToolCallInput {
 	task: string;
 	timeoutMs: number;
 	secretsDir: string;
+	homeDir?: string;
 	context?: CouncilContext;
 	runOnce: (task: string, timeoutMs: number) => Promise<CouncilCallResult>;
 	chunkBytes?: number;
@@ -166,10 +172,13 @@ export async function runNoToolCall(input: NoToolCallInput): Promise<CouncilCall
 	const chunkBytes = input.chunkBytes ?? NO_TOOL_CHUNK_BYTES;
 	const maxChunks = input.maxChunks ?? NO_TOOL_MAX_CHUNKS;
 	if (input.stage !== "answer") return input.runOnce(clipWithin(input.task, NO_TOOL_PROMPT_MAX_BYTES), input.timeoutMs);
-	const materials = readReferencedFiles(input.task, input.secretsDir);
+	const snapshotMarker = `\n\n${COUNCIL_SNAPSHOT_HEADER}`;
+	const snapshotAt = input.task.indexOf(snapshotMarker);
+	const questionTask = snapshotAt >= 0 ? input.task.slice(0, snapshotAt) : input.task;
+	const materials = readReferencedFiles(questionTask, input.secretsDir, {}, input.homeDir);
 	let baseTask = input.task;
 	if (input.context !== undefined) {
-		const cutIdx = baseTask.indexOf("\n\n## 참고 자료 (레인 변경 스냅샷, 읽기 전용)");
+		const cutIdx = baseTask.indexOf(snapshotMarker);
 		const entries = Object.entries(input.context.files);
 		if (entries.length > 0 && (cutIdx >= 0 || byteLength(input.context.text) > chunkBytes)) {
 			if (cutIdx >= 0) baseTask = baseTask.slice(0, cutIdx);

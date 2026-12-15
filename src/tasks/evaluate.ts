@@ -1,13 +1,25 @@
 import type { TaskCheck, TaskCheckRequest } from "../lane-meta-deps";
 import { planPathsIn } from "../lanes/declared";
 import { type OldBlockAt, oldBlockLookup } from "../lanes/old-block-lookup";
+import { redactThenClip } from "../redact";
+import { compileCommandGlob, matchDeniedArgv } from "../safety/command-glob";
 import type { TaskCheckRunner } from "./check-runner";
 import { checkTask, type TaskChecksPending, type TaskChecksRun, type TaskJudgement } from "./checker";
 import { docsDirOf } from "./docs";
 import type { TaskHostOps } from "./host";
 import type { TaskChecks, TaskLedger, TaskRow } from "./ledger";
 import { diffFiles, pathRiskFloor } from "./protected-paths";
-import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, runSignal, type SignalCheck } from "./signals";
+import {
+	CHECK_JOB_TIMEOUT_MS,
+	CHECK_TIMEOUT_MS,
+	JOB_TIMEOUT_DETAIL,
+	parseSignal,
+	runSignal,
+	type Signal,
+	type SignalCheck,
+} from "./signals";
+
+export type ExtraDenyCommands = readonly string[] | (() => readonly string[] | undefined);
 
 export type TaskEvaluation = { ok: true; judgement: TaskJudgement } | { ok: false; error: string };
 
@@ -54,11 +66,33 @@ export async function runWorktreeChecks(
 	requests: readonly TaskCheckRequest[],
 	signal?: AbortSignal,
 	verified?: { sha: string; clean: boolean },
+	extraDenyCommands?: ExtraDenyCommands,
 ): Promise<TaskChecksRun> {
 	const startedAt = Date.now();
 	const head = verified ?? (await ops.headOf(worktree));
 	if (!head.clean) return { deferred: UNCOMMITTED, head: head.sha };
 	const known = resultsAt(head.sha);
+	const denyRaw = typeof extraDenyCommands === "function" ? extraDenyCommands() : extraDenyCommands;
+	const denyGlobs = (denyRaw ?? [])
+		.map((pattern) => compileCommandGlob(pattern))
+		.filter((glob): glob is NonNullable<typeof glob> => glob !== null);
+	const denied = (rawSignal: string): SignalCheck | undefined => {
+		if (denyGlobs.length === 0) return undefined;
+		let parsed: Signal;
+		try {
+			parsed = parseSignal(rawSignal);
+		} catch {
+			return undefined;
+		}
+		if (parsed.kind !== "command") return undefined;
+		const hit = denyGlobs.find((glob) => matchDeniedArgv(glob, parsed.argv));
+		if (hit === undefined) return undefined;
+		return {
+			signal: rawSignal,
+			ok: false,
+			detail: redactThenClip(`owner_deny: ${hit.pattern} — ${parsed.argv.join(" ")}`, 240),
+		};
+	};
 	const io = {
 		runCheck: (argv: string[]) =>
 			ops.runCheck({ worktree, argv, timeoutMs: CHECK_TIMEOUT_MS, ...(signal === undefined ? {} : { signal }) }),
@@ -72,7 +106,12 @@ export async function runWorktreeChecks(
 	const ran: string[] = [];
 	// One at a time: two test suites racing in one worktree would judge each other.
 	for (const request of requests) {
-		let result = known.get(request.signal);
+		const blocked = denied(request.signal);
+		let result: SignalCheck | undefined;
+		if (blocked !== undefined) {
+			known.delete(request.signal);
+			result = blocked;
+		} else result = known.get(request.signal);
 		if (result === undefined && Date.now() - startedAt >= CHECK_JOB_TIMEOUT_MS)
 			result = { signal: request.signal, ok: false, detail: JOB_TIMEOUT_DETAIL, inconclusive: true };
 		if (result === undefined) {
@@ -115,6 +154,7 @@ export async function runTaskChecks(
 	requests: readonly TaskCheckRequest[],
 	signal?: AbortSignal,
 	verified?: { sha: string; clean: boolean },
+	extraDenyCommands?: ExtraDenyCommands,
 ): Promise<TaskChecksRun> {
 	const stored = cache.read(row.taskId);
 	let at: { head: string; known: Map<string, SignalCheck> } | undefined;
@@ -130,6 +170,7 @@ export async function runTaskChecks(
 		requests,
 		signal,
 		verified,
+		extraDenyCommands,
 	);
 	if (at !== undefined) cache.write(row.taskId, { head: at.head, results: [...at.known.values()] });
 	return run;
@@ -145,13 +186,14 @@ async function queuedTaskChecks(
 	cache: TaskCheckCache,
 	requests: readonly TaskCheckRequest[],
 	runner: TaskCheckRunner,
+	extraDenyCommands?: ExtraDenyCommands,
 ): Promise<TaskChecksRun | TaskChecksPending> {
 	const head = await ops.headOf(row.worktree);
 	if (!head.clean) return { deferred: UNCOMMITTED };
 	const stored = cache.read(row.taskId);
 	const cached = stored?.head === head.sha ? stored.results : [];
 	if (requests.every((request) => cached.some((result) => result.signal === request.signal)))
-		return runTaskChecks(row, ops, cache, requests, undefined, head);
+		return runTaskChecks(row, ops, cache, requests, undefined, head, extraDenyCommands);
 	const state = runner.request(row.taskId, head.sha);
 	if (state.state === "settled") return state.run;
 	if (state.state === "failed") throw new Error(state.error);
@@ -197,6 +239,7 @@ export async function evaluateTask(
 	checks?: TaskCheckCache,
 	runner?: TaskCheckRunner,
 	integrityBase?: string | (() => Promise<string | undefined>),
+	extraDenyCommands?: ExtraDenyCommands,
 ): Promise<TaskEvaluation> {
 	const dir = docsDirOf(row);
 	const { baseSha, worktree, branch } = row;
@@ -226,8 +269,8 @@ export async function evaluateTask(
 				: {
 						runChecks: (requests) =>
 							runner !== undefined
-								? queuedTaskChecks(row, ops, checks, requests, runner)
-								: runTaskChecks(row, ops, checks, requests),
+								? queuedTaskChecks(row, ops, checks, requests, runner, extraDenyCommands)
+								: runTaskChecks(row, ops, checks, requests, undefined, undefined, extraDenyCommands),
 						integrity,
 					}),
 		});

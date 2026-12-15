@@ -18,7 +18,7 @@ function describe(row: TaskRow, paused: boolean): string {
 	return `${row.taskId}  ${row.status.padEnd(9)}  ${row.risk}  ${escapeControl(row.title)}  [${where} ${escapeControl(row.branch)}]  agent=${escapeControl(row.agent)}  AC=${row.acceptance.length}${paused ? " (멈춤)" : ""}`;
 }
 
-function taskConfigOf(homeDir: string): Pick<JabbuConfig, "dispatchHosts" | "recordsRepo"> {
+function taskConfigOf(homeDir: string): Pick<JabbuConfig, "dispatchHosts" | "recordsRepo" | "hostTools"> {
 	try {
 		return loadConfig(homeDir);
 	} catch (error) {
@@ -176,7 +176,15 @@ export async function tasksCommand(
 			const note = checked === "unreachable" ? "daemon not reachable" : `daemon refused: ${String(checked.error)}`;
 			process.stderr.write(`tasks check: ${note} — judging only, nothing posted\n`);
 		}
-		const evaluation = await evaluateTask(row, taskHostOf(taskConfigOf(homeDir), row.host));
+		const config = taskConfigOf(homeDir);
+		const evaluation = await evaluateTask(
+			row,
+			taskHostOf(config, row.host),
+			undefined,
+			undefined,
+			undefined,
+			config.hostTools?.extraDenyCommands,
+		);
 		if (!evaluation.ok) {
 			process.stderr.write(`tasks ${sub}: read failed: ${evaluation.error}\n`);
 			out(sub === "show" ? { task: row, history: ledger.history(row.taskId) } : { task: row });

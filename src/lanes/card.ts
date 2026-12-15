@@ -1,5 +1,5 @@
 import { type ActionButton, mentionToken } from "../channel/port";
-import { cutCodePointSafe, escapeMrkdwn } from "../channel/text";
+import { escapeMrkdwn as baseEscapeMrkdwn, cutCodePointSafe } from "../channel/text";
 import { diffViewLink } from "../dispatch/board";
 import { cardReason, redact } from "../redact";
 import type { LaneRow } from "../store/lane-rows";
@@ -40,6 +40,10 @@ const QA_FINDINGS_SHOWN = 3;
 /** Paths outside the lane's scope named on a card (the rest are counted). */
 const SCOPE_SHOWN = 5;
 const EVIDENCE_SHOWN = 5;
+
+/** Worker/model text cannot close or construct a `{{mention:…}}` token, including nested or mixed-case spellings. */
+const neutralizeMentions = (text: string): string => text.replace(/\{\{mention:/gi, "{ {mention:");
+const escapeMrkdwn = (text: string): string => baseEscapeMrkdwn(neutralizeMentions(text));
 
 /** Worker session cost line shown on the Outcome card and in detach summaries. Fixed to 2 decimal places. */
 export function laneCostLine(cost: { usd: number; calls: number }): string {
@@ -164,6 +168,7 @@ export function buildLaneOutcomeCard(
 	boardUrl?: string,
 ): TaskCard {
 	const { meta } = lane;
+	const laneTitle = neutralizeMentions(lane.title);
 	const base = meta.baseBranch ?? "?";
 	const steps =
 		meta.land?.mode === "pr" ? `${PR_MERGE_STEPS} → worktree 정리` : `ff 머지 → push origin/${base} → worktree 정리`;
@@ -199,7 +204,7 @@ export function buildLaneOutcomeCard(
 						.map((proof) => escapeMrkdwn(evidenceLabel(proof)))
 						.join(", ")}`,
 				];
-	const summary = [...claimed, ...(worker === undefined ? [] : [worker]), ...costLine, ...proofLine];
+	const summary = [...claimed, ...(worker === undefined ? [] : [escapeMrkdwn(worker)]), ...costLine, ...proofLine];
 	const checkLine =
 		checks.length === 0
 			? ["재실행 검사 없음 — 봇이 직접 확인한 수락기준이 없습니다."]
@@ -297,14 +302,14 @@ export function buildLaneOutcomeCard(
 		const target = `→ \`${external.repo}:${external.base}\` PR, 본문 \`${external.bodyFile}\``;
 		const verb = pr?.url === undefined ? "게시" : "갱신";
 		if (phase === "asking") {
-			return card(`📤 PR 승인 대기 · ${lane.title}`, [
+			return card(`📤 PR 승인 대기 · ${laneTitle}`, [
 				target,
 				"승인 카드에서 승인하면 push하고 PR을 만듭니다. 결과는 이 카드에 표시됩니다.",
 			]);
 		}
 		if (phase === "published") {
 			return card(
-				`✅ PR 게시됨 · ${lane.title}`,
+				`✅ PR 게시됨 · ${laneTitle}`,
 				[
 					`PR: ${pr?.url ?? "?"}`,
 					`브랜치 \`${pr?.remote ?? "?"}\` \`${pr?.branch ?? external.branch}\` ← \`${sha}\``,
@@ -316,7 +321,7 @@ export function buildLaneOutcomeCard(
 		}
 		if (phase === "failed") {
 			return card(
-				`🚧 PR ${verb} 실패 · ${lane.title}`,
+				`🚧 PR ${verb} 실패 · ${laneTitle}`,
 				[
 					`PR을 ${verb}하지 못했습니다.${mention(ownerUserId)}`,
 					`사유: ${escapeMrkdwn(redact(pr?.reason ?? "(알 수 없음)"))}`,
@@ -329,7 +334,7 @@ export function buildLaneOutcomeCard(
 		}
 		if (phase === "held") {
 			return card(
-				`⏸ 보류 · ${lane.title}`,
+				`⏸ 보류 · ${laneTitle}`,
 				[
 					...(pr?.reason === undefined ? [] : [`사유: ${escapeMrkdwn(redact(pr.reason))}`]),
 					target,
@@ -340,7 +345,7 @@ export function buildLaneOutcomeCard(
 			);
 		}
 		return card(
-			`📤 PR ${verb} 대기 · ${lane.title}`,
+			`📤 PR ${verb} 대기 · ${laneTitle}`,
 			[
 				...summary,
 				...qaLines,
@@ -387,7 +392,7 @@ export function buildLaneOutcomeCard(
 		// Blocking leftovers: no merge button; the owner's "머지해" stays (an explicit decision in words).
 		if (blockingItems.length > 0) {
 			return card(
-				`🔍 남은 일 대기 · ${lane.title}`,
+				`🔍 남은 일 대기 · ${laneTitle}`,
 				[
 					...common,
 					`남은 일 ${leftoverCount}`,
@@ -398,7 +403,7 @@ export function buildLaneOutcomeCard(
 			);
 		}
 		return card(
-			`🔍 머지 대기 · ${lane.title}`,
+			`🔍 머지 대기 · ${laneTitle}`,
 			[
 				...common,
 				...(leftovers.length === 0 ? [] : [`남은 일 ${leftoverCount}`]),
@@ -409,7 +414,7 @@ export function buildLaneOutcomeCard(
 		);
 	}
 	if (view.kind === "auto") {
-		return card(`🚚 자동 머지 · ${lane.title}`, [
+		return card(`🚚 자동 머지 · ${laneTitle}`, [
 			`레인 완료 · 재실행 검사 ${passed}/${checks.length} 통과 — ${meta.land?.mode === "pr" ? "사람 승인 없이" : "개인 저장소라"} 바로 머지합니다(${steps}).`,
 			...(review?.verdict === "CLEAR"
 				? [
@@ -421,7 +426,7 @@ export function buildLaneOutcomeCard(
 		]);
 	}
 	if (view.kind === "merging") {
-		return card(`⏳ 머지 중 · ${lane.title}`, [
+		return card(`⏳ 머지 중 · ${laneTitle}`, [
 			view.queued
 				? `레인이 마무리 보고를 끝내는 대로 \`${base}\`에 머지합니다(${steps}).`
 				: `\`${base}\`에 머지하고 있습니다(${steps}).`,
@@ -429,8 +434,8 @@ export function buildLaneOutcomeCard(
 		]);
 	}
 	if (view.kind === "rework") {
-		return card(`🔄 다시 작업 중 · ${lane.title}`, [
-			view.reason,
+		return card(`🔄 다시 작업 중 · ${laneTitle}`, [
+			escapeMrkdwn(view.reason),
 			...(view.typical === undefined
 				? []
 				: [`레인은 보통 ${formatTypicalRange(view.typical)} 걸립니다(지난 레인 중앙값~p90).`]),
@@ -438,16 +443,16 @@ export function buildLaneOutcomeCard(
 		]);
 	}
 	if (view.kind === "superseded") {
-		return card(`🗂 지난 카드 · ${lane.title}`, ["이 카드는 지난 것입니다. 아래 새 카드를 봐 주세요."]);
+		return card(`🗂 지난 카드 · ${laneTitle}`, ["이 카드는 지난 것입니다. 아래 새 카드를 봐 주세요."]);
 	}
 
 	const land = meta.land;
 	const how = land?.requestedBy === "auto" ? "자동 머지" : "오너 요청";
-	if (land?.state === "pr-open") return card(`🔄 PR · CI 대기 · ${lane.title}`, [...prOpenLines(lane), ...summary]);
+	if (land?.state === "pr-open") return card(`🔄 PR · CI 대기 · ${laneTitle}`, [...prOpenLines(lane), ...summary]);
 	if (land?.state === "landed") {
 		const push =
 			land.pushed === undefined ? "push 없음(origin 원격이 없거나 push 대상이 아님)" : `push \`${land.pushed}\``;
-		return card(`✅ 머지 완료 · ${lane.title}`, [
+		return card(`✅ 머지 완료 · ${laneTitle}`, [
 			`\`${base}\` ← \`${sha}\` (${how}) · ${push} · ${land.cleanup === undefined ? "worktree·브랜치 정리" : `⚠️ ${escapeMrkdwn(redact(land.cleanup))}`}`,
 			...summary,
 			undoLine(lane),
@@ -455,7 +460,7 @@ export function buildLaneOutcomeCard(
 		]);
 	}
 	if (land?.state === "merged-not-pushed") {
-		return card(`⚠️ 머지됨 · push 안 됨 · ${lane.title}`, [
+		return card(`⚠️ 머지됨 · push 안 됨 · ${laneTitle}`, [
 			`\`${base}\` ← \`${sha}\` (${how}) ${land.cleanup === undefined ? "머지와 worktree 정리는" : "머지는"} 끝났지만 push origin/${base}가 되지 않았습니다.${mention(view.ownerUserId)}`,
 			`사유: ${escapeMrkdwn(redact(land.reason ?? "(알 수 없음)"))}`,
 			...(land.cleanup === undefined ? [] : [`⚠️ ${escapeMrkdwn(redact(land.cleanup))}`]),
@@ -464,7 +469,7 @@ export function buildLaneOutcomeCard(
 		]);
 	}
 	if (land?.state === "discarded") {
-		return card(`🗑 폐기 · ${lane.title}`, [
+		return card(`🗑 폐기 · ${laneTitle}`, [
 			`worktree와 브랜치 \`${meta.branch ?? "?"}\`를 지웠습니다. 머지하지 않았습니다.`,
 			`커밋 \`${sha}\`는 \`git -C ${meta.repo ?? "<repo>"} branch <이름> ${sha}\`로 되살릴 수 있습니다(reflog에 남아 있는 동안).`,
 			...(meta.pr?.url === undefined ? [] : [`PR ${meta.pr.url}은 그대로입니다.`]),
@@ -472,7 +477,7 @@ export function buildLaneOutcomeCard(
 	}
 	// blocked (and anything unexpected): the owner decides again.
 	return card(
-		`🚧 머지 막힘 · ${lane.title}`,
+		`🚧 머지 막힘 · ${laneTitle}`,
 		[
 			`머지를 끝내지 못했습니다.${mention(view.ownerUserId)}`,
 			`사유: ${escapeMrkdwn(redact(land?.reason ?? "(알 수 없음)"))}`,

@@ -77,6 +77,7 @@ export function createTaskSweep(
 		onDone: (taskId) => deps.requestTaskSweep(taskId),
 		now: () => ctx.clock.now(),
 		log,
+		extraDenyCommands: () => ctx.options.config.hostTools?.extraDenyCommands,
 	});
 	const taskSweeper = new TaskSweeper({
 		ledger: sweepLedgerOf(store.tasks, deps.herdr === undefined, ctx),
@@ -86,7 +87,14 @@ export function createTaskSweep(
 			await recordTask(row);
 			const { tools, seams } = ctx.options.prLand ?? {};
 			const base = () => integrityBaseOf(ctx.options.config, row, tools, seams?.address);
-			return evaluateTask(row, hostOf(row.host), checks, row.host === null ? checkRunner : remoteCheckRunner, base);
+			return evaluateTask(
+				row,
+				hostOf(row.host),
+				checks,
+				row.host === null ? checkRunner : remoteCheckRunner,
+				base,
+				() => ctx.options.config.hostTools?.extraDenyCommands,
+			);
 		},
 		recordClosed: () => recordClosedTasks(store.tasks, recordTask, ctx.clock.now(), closedOpts()),
 		afterSweep: createAfterSweep({ ctx, store, logOnce: skipOnce }),
