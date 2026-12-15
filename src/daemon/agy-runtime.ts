@@ -7,6 +7,7 @@ import { AgyFallbackDriver } from "../omp/agy-fallback-driver";
 import type { OmpSessionDriver } from "../omp/driver";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { readVersion } from "../ops/read-version";
+import { writeSystemPromptFile } from "./omp-runtime";
 import {
 	type AgentRuntime,
 	type CreateOriginDriverInput,
@@ -94,20 +95,22 @@ export const agyRuntime: AgentRuntime = {
 		if (fallbackModel === undefined) return agy;
 		return new AgyFallbackDriver({
 			agy,
-			createFallback: () =>
-				new RpcOmpDriver({
+			createFallback: () => {
+				const fallbackDir = join(sessionDir, "omp-fallback");
+				return new RpcOmpDriver({
 					ompExecutable: config.ompExecutable,
 					cwd: deps.cwdFor(origin),
-					sessionDir: join(sessionDir, "omp-fallback"),
+					sessionDir: fallbackDir,
 					provider: fallbackModel.slice(0, fallbackModel.indexOf("/")),
 					model: fallbackModel.slice(fallbackModel.indexOf("/") + 1),
 					...(config.thinking === undefined ? {} : { thinking: config.thinking }),
 					...withUnattendedEnv(deps.botRpcEnv(config.ompProfile), unattended),
 					...(overlayConfig === undefined ? {} : { overlayConfig }),
-					extraArgs: ["--append-system-prompt", fallbackSystemPrompt(input)],
+					extraArgs: ["--append-system-prompt", writeSystemPromptFile(fallbackDir, fallbackSystemPrompt(input))],
 					hostTools: [],
 					log: deps.log,
-				}),
+				});
+			},
 			fallbackModel,
 			...(deps.agyPool === undefined ? {} : { accounts: deps.agyPool }),
 			now: () => deps.clock.now(),

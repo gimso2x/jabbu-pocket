@@ -1,3 +1,6 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { remoteShellQuote } from "../core/remote-shell";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { withHostedBaseOverlay } from "../omp/hosted-overlay";
@@ -105,16 +108,40 @@ export function printResult({ stdout, stderr, code, timedOut }: RunProcessResult
 	};
 }
 
+/**
+ * Threshold above which `runOmpPrint` writes `systemPromptAppendix` to a private temp file instead of passing it inline
+ * in argv, avoiding Linux's 128 KiB per-argument limit (`MAX_ARG_STRLEN` / `E2BIG`) when uncapped role souls grow.
+ */
+export const OMP_PRINT_APPENDIX_ARGV_MAX_BYTES = 64 * 1024;
+
 /** `omp -p … -- <task>`: one-shot agent run for simple tasks. The task comes last after `--`, so a task starting with `-` is the prompt, never an omp flag. Output is capped; timeout kills the process tree. */
 export async function runOmpPrint(options: OmpPrintOptions): Promise<OmpPrintResult> {
-	const args = ompPrintArgs(withHostedBaseOverlay(options));
-	const result = await (options.run ?? realProcessRunner)([...args, "--", options.task], {
-		cwd: options.cwd,
-		timeoutMs: options.timeoutMs ?? 600_000,
-		env: { ...withOmpProfile(dispatchEnv(options.inheritedEnv ?? process.env), options.ompProfile), ...options.env },
-		...(options.signal === undefined ? {} : { signal: options.signal }),
-	});
-	return printResult(result, options.maxChars ?? 8_000);
+	let appendixDir: string | undefined;
+	let effective = options;
+	if (Buffer.byteLength(options.systemPromptAppendix) > OMP_PRINT_APPENDIX_ARGV_MAX_BYTES) {
+		appendixDir = mkdtempSync(join(tmpdir(), "jabbu-omp-prompt-"));
+		chmodSync(appendixDir, 0o700);
+		const appendixPath = join(appendixDir, "system-prompt.md");
+		if (/[\r\n]/.test(appendixPath)) {
+			rmSync(appendixDir, { recursive: true, force: true });
+			throw new Error(`temp prompt path must not contain a newline (got ${JSON.stringify(appendixPath)})`);
+		}
+		writeFileSync(appendixPath, options.systemPromptAppendix, { mode: 0o600 });
+		chmodSync(appendixPath, 0o600);
+		effective = { ...options, systemPromptAppendix: appendixPath };
+	}
+	try {
+		const args = ompPrintArgs(withHostedBaseOverlay(effective));
+		const result = await (options.run ?? realProcessRunner)([...args, "--", options.task], {
+			cwd: options.cwd,
+			timeoutMs: options.timeoutMs ?? 600_000,
+			env: { ...withOmpProfile(dispatchEnv(options.inheritedEnv ?? process.env), options.ompProfile), ...options.env },
+			...(options.signal === undefined ? {} : { signal: options.signal }),
+		});
+		return printResult(result, options.maxChars ?? 8_000);
+	} finally {
+		if (appendixDir !== undefined) rmSync(appendixDir, { recursive: true, force: true });
+	}
 }
 
 export interface HerdrRunnerOptions {
