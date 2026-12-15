@@ -161,7 +161,9 @@ export class TaskPrWorld {
 	 * `requiredChecks`: the repository's `lanes.land` entry names the PR CI's required checks; `autoMerge`: the entry's
 	 * `autoMerge` (`false`: the core leaves the merge to the owner).
 	 */
-	static async start(options: { autoLand?: boolean; requiredChecks?: string[] } = {}): Promise<TaskPrWorld> {
+	static async start(
+		options: { autoLand?: boolean; requiredChecks?: string[]; autoMerge?: boolean } = {},
+	): Promise<TaskPrWorld> {
 		const root = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-task-pr-")));
 		const { bare, repo, records, denylistFile } = initRepoOf(root);
 		const world = new TaskPrWorld(root, repo, bare, records, denylistFile);
