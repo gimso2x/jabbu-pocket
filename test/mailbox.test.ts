@@ -4594,3 +4594,46 @@ describe("mailbox: idle keep resident", () => {
 		expect(busy.idleCandidate()).toBeUndefined();
 	});
 });
+
+describe("mailbox: injected [자동 후속] waits for idle instead of steering", () => {
+	test("an injected [자동 후속] row waits for the running turn to finish and runs as the next turn without blocking an owner steer", async () => {
+		driverOptions = { holdTurns: true };
+		const mailbox = router.mailbox(ORIGIN);
+		const first = msg("long opus turn");
+		await router.route(first);
+		const driver = drivers[0] as SteerFailingDriver;
+
+		const auto = msg("[자동 후속] 릴리스 PR 머지 완료", { injected: true });
+		await router.route(auto);
+		expect(driver.calls).toEqual(["openSession", P("long opus turn")]);
+		expect(store.getInbound(auto.platformMessageId)?.state).toBe("pending");
+
+		// An owner message behind the waiting auto-followup still steers the running turn.
+		const ownerSteer = msg("중간에 하나만 확인");
+		await router.route(ownerSteer);
+		expect(driver.calls).toEqual(["openSession", P("long opus turn"), S("중간에 하나만 확인")]);
+		expect(store.getInbound(auto.platformMessageId)?.state).toBe("pending");
+
+		// Once the running turn finishes, the waiting auto-followup opens the next turn.
+		await untilFinal(mailbox, driver, () => driver.release());
+		expect(driver.calls).toEqual([
+			"openSession",
+			P("long opus turn"),
+			S("중간에 하나만 확인"),
+			P("[자동 후속] 릴리스 PR 머지 완료"),
+		]);
+		await untilFinal(mailbox, driver, () => driver.release());
+		expect(store.getInbound(auto.platformMessageId)?.state).toBe("answered");
+	});
+
+	test("a non-injected owner message starting with [자동 후속 still steers a running turn", async () => {
+		driverOptions = { holdTurns: true };
+		await router.route(msg("working"));
+		const driver = drivers[0] as SteerFailingDriver;
+
+		await router.route(msg("[자동 후속] 오너가 직접 보낸 글"));
+		expect(driver.calls).toEqual(["openSession", P("working"), S("[자동 후속] 오너가 직접 보낸 글")]);
+		driver.release();
+		await router.mailbox(ORIGIN).sweepIdle();
+	});
+});

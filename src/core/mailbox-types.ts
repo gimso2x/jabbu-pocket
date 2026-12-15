@@ -79,6 +79,10 @@ export interface ColdCacheInfo {
 
 export const AUTO_FOLLOWUP_PREFIX = "[자동 후속";
 type AutonomousProbe = Pick<InboundRow, "peerUserId" | "platformMessageId" | "injected" | "textRef">;
+/** Injected `[자동 후속` report (detached job, timer, lane landing, apply receipt): waits for idle instead of steering. */
+export function isAutoFollowupRow(row: Pick<InboundRow, "injected" | "textRef">): boolean {
+	return row.injected && row.textRef.trimStart().startsWith(AUTO_FOLLOWUP_PREFIX);
+}
 /**
  * Work the bot starts by itself, not at the owner's word: a peer bot's message, a monitor or [TASK] origin's row, a lane's
  * automatic instruction (`lane:<name>:<kind>:<seq>`), an injected `[자동 후속` report (I18/D20). A frozen bot holds exactly
@@ -93,7 +97,7 @@ export function isAutonomousRow(originKey: string, row: AutonomousProbe): boolea
 		isTaskOrigin(originKey) ||
 		originKey.startsWith(MONITOR_ORIGIN_PREFIX) ||
 		id.startsWith("lane:") ||
-		(row.injected && row.textRef.trimStart().startsWith(AUTO_FOLLOWUP_PREFIX))
+		isAutoFollowupRow(row)
 	);
 }
 
