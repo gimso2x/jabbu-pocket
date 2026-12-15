@@ -179,3 +179,21 @@ function overlayJudgeRole(overlayConfig: string): string | undefined {
 	const judge = mappingOf(mappingOf(parsed)?.modelRoles)?.judge;
 	return typeof judge === "string" && judge.trim() !== "" ? judge : undefined;
 }
+
+/**
+ * Whether `omp --help` documents `--append-system-prompt` as accepting a file path (`file`). Returns `"supported"`
+ * when it does, `"unsupported"` when `--append-system-prompt` is listed without mentioning `file` (an older omp
+ * would pass the path string literally as prompt text), or `"unknown"` when `--help` fails or omits the flag.
+ */
+export async function checkOmpPromptFileSupport(
+	ompExecutable: string,
+	timeoutMs = 10_000,
+	ompProfile?: string,
+	base: Record<string, string | undefined> = process.env,
+): Promise<"supported" | "unsupported" | "unknown"> {
+	const probe = await probeOmp(ompExecutable, ["--help"], timeoutMs, ompProfile, base);
+	if ("failure" in probe || probe.code !== 0) return "unknown";
+	const line = probe.out.split("\n").find((entry) => entry.includes("--append-system-prompt"));
+	if (line === undefined) return "unknown";
+	return /\bfile\b/i.test(line) ? "supported" : "unsupported";
+}
