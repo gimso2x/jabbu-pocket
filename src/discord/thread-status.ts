@@ -1,12 +1,15 @@
+import { DiscordCallError } from "../channel/discord-errors";
 import type { MessageRef } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
+import { nextForumStatusTags } from "./forum-status-tags";
 import type { DiscordChannelInfo, DiscordTransport } from "./transport";
 
-/** A `PATCH /channels/{id}` body: a thread's new name, its archived state, or both. */
+/** A `PATCH /channels/{id}` body: a thread's new name, its archived state, its applied forum tags, or a mix. */
 export interface PatchChannelArgs {
 	channelId: string;
 	name?: string;
 	archived?: boolean;
+	appliedTags?: string[];
 }
 
 /** Discord's limit on a thread name. */
@@ -52,18 +55,52 @@ export function threadPlace(name: string): string {
 	return withoutThreadWord(name) || name;
 }
 
-/** The Discord side of `ChannelPort.setThreadStatus`: read the name fresh, replace the word, remember the new name. */
+/** A tag change Discord refused for the tags themselves (a deleted tag id, no Manage Threads). */
+function tagRefusal(err: unknown): boolean {
+	return err instanceof DiscordCallError && err.kind === "definitive" && (err.status === 400 || err.status === 403);
+}
+
+/**
+ * The Discord side of `ChannelPort.setThreadStatus`: read the thread fresh, move its lane state word and — in a forum
+ * post — its state tag in one PATCH, and remember what actually landed. A PATCH carrying tags that Discord refuses as
+ * a whole is retried once as the name alone, so a forum whose tag was deleted still shows the state in the title.
+ */
 export function threadStatusOf(deps: {
 	transport: DiscordTransport;
 	remember(info: DiscordChannelInfo): void;
+	channelInfo?(id: string): Promise<DiscordChannelInfo | undefined>;
 }): (ref: MessageRef, word: "working" | "waiting" | "done") => Promise<void> {
 	return async (ref, word) => {
 		const threadId = ref.threadId ?? ref.messageId;
 		const info = await deps.transport.getChannel(threadId);
 		const current = info.name ?? "";
 		const title = titledThreadName(current, word);
-		if (title === undefined || title === current) return;
-		await deps.transport.patchChannel({ channelId: threadId, name: title });
-		deps.remember({ ...info, name: title });
+		const titleChanged = title !== undefined && title !== current;
+		// Called on `deps` (not destructured) so the cache's `this` binding survives; a failed read is no tags.
+		const parent =
+			info.parentId === undefined ? undefined : await deps.channelInfo?.(info.parentId).catch(() => undefined);
+		const nextTags = parent === undefined ? undefined : nextForumStatusTags(parent, info.appliedTags, word);
+		if (!titleChanged && nextTags === undefined) return;
+		let applied: string[] | undefined = nextTags;
+		if (titleChanged && title !== undefined && nextTags !== undefined) {
+			try {
+				await deps.transport.patchChannel({ channelId: threadId, name: title, appliedTags: nextTags });
+			} catch (err) {
+				if (!tagRefusal(err)) throw err;
+				await deps.transport.patchChannel({ channelId: threadId, name: title });
+				applied = undefined;
+			}
+		} else {
+			await deps.transport.patchChannel({
+				channelId: threadId,
+				...(titleChanged && title !== undefined ? { name: title } : {}),
+				...(nextTags === undefined ? {} : { appliedTags: nextTags }),
+			});
+		}
+		deps.remember({
+			...info,
+			...(titleChanged && title !== undefined ? { name: title } : {}),
+			...(applied === undefined ? {} : { appliedTags: [...applied] }),
+		});
 	};
 }

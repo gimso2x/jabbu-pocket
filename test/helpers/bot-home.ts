@@ -5,6 +5,7 @@ import type { ChannelBinding } from "../../src/channel/adapter";
 import type { JabbuConfig } from "../../src/config";
 import { DiscordBinding } from "../../src/discord/binding";
 import { DiscordChannel } from "../../src/discord/channel";
+import type { PatchChannelArgs } from "../../src/discord/thread-status";
 import type {
 	CreateMessageArgs,
 	DiscordHandlers,
@@ -141,7 +142,7 @@ export class WaitingDiscordTransport extends FakeDiscordTransport {
 		for (const waiter of [...this.#waiters]) waiter();
 	}
 
-	override async patchChannel(args: { channelId: string; name?: string; archived?: boolean }): Promise<void> {
+	override async patchChannel(args: PatchChannelArgs): Promise<void> {
 		await super.patchChannel(args);
 		for (const waiter of [...this.#waiters]) waiter();
 	}

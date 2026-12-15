@@ -5,6 +5,9 @@ export interface ForumTag {
 	moderated: boolean;
 }
 
+/** Most tags Discord lets one forum post carry. */
+export const MAX_POST_TAGS = 5;
+
 /** `POST /channels/{forum}/threads`: a forum post (a thread whose first message is `content`). */
 export interface CreateForumPostArgs {
 	channelId: string;
@@ -12,6 +15,11 @@ export interface CreateForumPostArgs {
 	name: string;
 	content: string;
 	appliedTags?: readonly string[] | undefined;
+}
+
+/** The string ids a post's `applied_tags` carries; anything that is not an array of strings gives none. */
+export function parseAppliedTags(value: unknown): string[] {
+	return Array.isArray(value) ? (value as unknown[]).filter((id): id is string => typeof id === "string") : [];
 }
 
 /** The well-formed entries of a channel's `available_tags`; anything that is not an array gives none. */
