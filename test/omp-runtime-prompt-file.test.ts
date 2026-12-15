@@ -37,4 +37,9 @@ describe("writeSystemPromptFile", () => {
 		const path = writeSystemPromptFile(sessionDir, "둘째 프롬프트");
 		expect(readFileSync(path, "utf8")).toBe("둘째 프롬프트");
 	});
+
+	test("rejects a sessionDir containing a newline so omp never treats the path as inline prompt text", () => {
+		expect(() => writeSystemPromptFile(join(tmp(), "bad\ndir"), "prompt")).toThrow(/newline/);
+		expect(() => writeSystemPromptFile(join(tmp(), "bad\rdir"), "prompt")).toThrow(/newline/);
+	});
 });

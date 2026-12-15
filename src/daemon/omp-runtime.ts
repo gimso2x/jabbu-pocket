@@ -40,6 +40,9 @@ export const SYSTEM_PROMPT_FILE = "system-prompt.md";
  */
 export function writeSystemPromptFile(sessionDir: string, systemPrompt: string): string {
 	const path = resolve(join(sessionDir, SYSTEM_PROMPT_FILE));
+	if (/[\r\n]/.test(path)) {
+		throw new Error(`sessionDir must not contain a newline (got ${JSON.stringify(path)})`);
+	}
 	mkdirSync(dirname(path), { recursive: true });
 	writeFileAtomic(path, systemPrompt, PRIVATE_DURABLE);
 	return path;
