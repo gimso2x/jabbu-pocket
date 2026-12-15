@@ -159,7 +159,8 @@ function buildRemotePrintScript(
 			"-p",
 			"--no-session",
 			...(overlayText === undefined ? [] : ["--config", '"$TMPDIR/overlay.yml"']),
-			// A path without a newline: omp reads the file (`writeSystemPromptFile`), so the appendix never rides in argv.
+			// A path without a newline: omp reads the file the script wrote from stdin (`remotePrintStdin`, imports
+			// defused by `asFilePrompt`), so the appendix never rides in argv.
 			"--append-system-prompt",
 			'"$TMPDIR/appendix.txt"',
 			...extraFlags.map(remoteShellQuote),

@@ -9,14 +9,18 @@ const APPEND_SYSTEM_PROMPT_FLAG = "--append-system-prompt";
 /** The file that holds a child's appended system prompt: in its session directory, or a one-shot run's temp dir. */
 export const SYSTEM_PROMPT_FILE = "system-prompt.md";
 
-/** An `@` omp would read as an import: at a line start or after a space or tab, before a path-like character (omp's `discovery/at-imports.ts`). */
-const AT_IMPORT = /(^|[ \t])@(?=[./~A-Za-z0-9_-])/gm;
+/**
+ * An `@` omp would read as an import: at a line start or after a space or tab, before a path-like character (omp's
+ * `discovery/at-imports.ts`). A line start may carry a BOM: `Bun.file().text()` strips a leading one before omp matches.
+ */
+const AT_IMPORT = /(^\uFEFF?|[ \t])@(?=[./~A-Za-z0-9_-])/gm;
 
 /**
  * The appendix as it must sit in a file so omp reads what argv text would have said: omp expands `@path` imports in a
  * system prompt it reads from a file (19.6.1, `expandAtImports`), never in argv text. A zero-width space (U+200B) goes
- * before each such `@`: the text reads the same, and an owner doc's or role soul's `@~/notes.md` (or a secret's path)
- * is never pulled into the prompt sent to the model.
+ * before each such `@`: the visible text is the same, and an owner doc's or role soul's `@~/notes.md` (or a secret's
+ * path) is never pulled into the prompt sent to the model. It errs wide: an `@` omp would skip (inside a code fence or
+ * span, after a lone `\r`) gets one too, so a code example there carries an invisible U+200B before its `@`.
  */
 export function asFilePrompt(text: string): string {
 	return text.replace(AT_IMPORT, "$1\u200B@");

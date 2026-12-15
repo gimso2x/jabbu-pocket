@@ -81,6 +81,17 @@ describe("asFilePrompt", () => {
 		expect(asFilePrompt("바닥글\n규칙")).toBe("바닥글\n규칙");
 	});
 
+	test("a leading BOM (which omp's file read strips) does not shield an `@` at the start", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-prompt-file-"));
+		try {
+			const text = await Bun.file(writeSystemPromptFile(dir, "\uFEFF@~/notes.md 참고")).text();
+			expect(ompImports(text)).toEqual([]);
+			expect(text.replaceAll("\u200B", "")).toBe("@~/notes.md 참고");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("writeSystemPromptFile writes the prompt with its imports defused", () => {
 		const dir = mkdtempSync(join(tmpdir(), "jabbu-prompt-file-"));
 		try {
