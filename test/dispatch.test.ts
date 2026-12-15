@@ -534,7 +534,7 @@ describe("remote dispatch (host qualifier)", () => {
 	test("an agent list whose agents is not an array is an error, and nothing is started (r46 F1)", async () => {
 		const seen: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
-			seen.push(inlinePromptFile(cmd));
+			seen.push(cmd);
 			if (cmd.includes("'agent'") && cmd.includes("'list'")) return resultJson({ agents: "degraded" });
 			return remoteRun(cmd, {});
 		};
@@ -553,7 +553,7 @@ describe("remote dispatch (host qualifier)", () => {
 	test("every remote herdr word is single-quoted so ssh delivers it verbatim", async () => {
 		const seen: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
-			seen.push(inlinePromptFile(cmd));
+			seen.push(cmd);
 			return remoteRun(cmd, {});
 		};
 		const task = "a b it's $(x) (괄호) `y`; z\nw";
@@ -587,7 +587,7 @@ describe("remote dispatch (host qualifier)", () => {
 	test("the host herdrBin is used for every remote herdr call (non-login ssh PATH lacks ~/.local/bin)", async () => {
 		const seen: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
-			seen.push(inlinePromptFile(cmd));
+			seen.push(cmd);
 			return remoteRun(cmd, {});
 		};
 		const herdrBin = "/home/dev/.local/bin/herdr";
@@ -1335,7 +1335,7 @@ describe("herdrAgentStatus", () => {
 			sshTarget: "wsl",
 			herdrBin: "/home/dev/.local/bin/herdr",
 			run: async (cmd) => {
-				seen.push(inlinePromptFile(cmd));
+				seen.push(cmd);
 				return listing([{ name: "t-1", agent_status: "blocked" }]);
 			},
 		});
@@ -1355,7 +1355,7 @@ describe("herdrCloseTaskAgent", () => {
 	const recording = (answer: RunProcessResult = listing) => {
 		const seen: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
-			seen.push(inlinePromptFile(cmd));
+			seen.push(cmd);
 			// Over ssh every remote word is quoted, so the list call is found in the joined argv.
 			return cmd.join(" ").includes("list") ? answer : exit0("");
 		};
@@ -1947,7 +1947,7 @@ describe("herdr start guards and agent list shape (qa-l low B)", () => {
 		controller.abort();
 		const seen: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
-			seen.push(inlinePromptFile(cmd));
+			seen.push(cmd);
 			return ok("{}");
 		};
 		const local = await herdrStartAgent({
@@ -1979,7 +1979,7 @@ describe("herdr start guards and agent list shape (qa-l low B)", () => {
 			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
 			log: { info() {}, warn() {} },
 			run: async (cmd) => {
-				seen.push(inlinePromptFile(cmd));
+				seen.push(cmd);
 				// The preflight health script (quoted as one argv word): answer with the asked directory, as a real
 				// host's `realpath` would, so the start proceeds to the aborted turn instead of being refused.
 				const script = cmd.at(-1) ?? "";
@@ -2071,7 +2071,7 @@ describe("dispatch-qa-j", () => {
 		test("a task with a NUL byte or over the argv limit is refused before a process starts", async () => {
 			const runs: string[][] = [];
 			const tool = toolWith(async (cmd) => {
-				runs.push(inlinePromptFile(cmd));
+				runs.push(cmd);
 				return { code: 0, stdout: "ok", timedOut: false };
 			});
 			await expect(tool.execute({ task: "a\0b" }, SIGNAL)).rejects.toThrow("제어문자");
@@ -2135,7 +2135,7 @@ describe("dispatch-qa-j", () => {
 			const { row, tasks } = localTask();
 			const tool = toolWith(
 				async (cmd) => {
-					runs.push(inlinePromptFile(cmd));
+					runs.push(cmd);
 					return { code: 1, stdout: "", stderr: "no herdr", timedOut: false };
 				},
 				{ herdr: {}, tasks },
@@ -2153,7 +2153,7 @@ describe("dispatch-qa-j", () => {
 			const { tasks } = localTask();
 			const tool = toolWith(
 				async (cmd) => {
-					runs.push(inlinePromptFile(cmd));
+					runs.push(cmd);
 					return { code: 0, stdout: "{}", timedOut: false };
 				},
 				{ herdr: {}, tasks },
@@ -2171,7 +2171,7 @@ describe("dispatch-qa-j", () => {
 			const { tasks } = localTask();
 			const tool = toolWith(
 				async (cmd) => {
-					runs.push(inlinePromptFile(cmd));
+					runs.push(cmd);
 					return { code: 0, stdout: "{}", timedOut: false };
 				},
 				{ herdr: {}, tasks },
@@ -2191,7 +2191,7 @@ describe("dispatch-qa-j", () => {
 			const { row, tasks } = localTask();
 			const tool = toolWith(
 				async (cmd) => {
-					runs.push(inlinePromptFile(cmd));
+					runs.push(cmd);
 					return { code: 0, stdout: "{}", timedOut: false };
 				},
 				{ herdr: {}, tasks },
@@ -2272,7 +2272,7 @@ describe("dispatch-qa-i-low", () => {
 				log: { info() {}, warn() {} },
 				frozen: () => frozen as never,
 				run: async (cmd) => {
-					runs.push(inlinePromptFile(cmd));
+					runs.push(cmd);
 					return { code: 0, stdout: "ok", timedOut: false };
 				},
 				approve: async () => {
@@ -2304,6 +2304,7 @@ describe("dispatch-qa-i-low", () => {
 			await tool.execute({ task: "빌드 상태 요약" }, { signal: controller.signal });
 			expect(seenSignal).toBe(controller.signal);
 			const appendix = cmdSeen[cmdSeen.indexOf("--append-system-prompt") + 1] ?? "";
+			expect(appendix).toContain("never use the `ask` tool");
 			expect(appendix).not.toContain("discord_send_file");
 			expect(appendix).not.toContain("jabbu_request_approval(");
 		});

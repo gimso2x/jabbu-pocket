@@ -1529,7 +1529,7 @@ describe("fallbackSystemPrompt (qa-ai n=49)", () => {
 		expect(fallbackSystemPrompt(inputFor())).toBe("PROMPT-WITH-TOOLS");
 	});
 
-	test("the fallback child gets the re-rendered prompt as an owner-only file path in its session dir, not argv text", () => {
+	test("fallbackSystemPromptArgs: the re-rendered prompt becomes an owner-only file path in the fallback's session dir, not argv text", () => {
 		const dir = mkdtempSync(join(tmpdir(), "jabbu-fallback-args-"));
 		try {
 			const big = `NO-TOOLS\n${"소울".repeat(50_000)}`;

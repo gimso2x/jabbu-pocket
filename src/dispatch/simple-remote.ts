@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { type DispatchHostConfig, type DispatchPoolConfig, trimTrailing } from "../config-dispatch-hosts";
+import { asFilePrompt } from "../omp/system-prompt-file";
 import { type HostHealthCache, profileExportLines } from "../ops/host-health";
 import {
 	DEFAULT_PROBE_TIMEOUT_MS,
@@ -173,9 +174,9 @@ function buildRemotePrintScript(
 	].join("\n");
 }
 
-/** The remote print script's stdin: the appendix as one base64 line (no newline inside), then the task verbatim. */
+/** The remote print script's stdin: the appendix as it must sit in a file (`asFilePrompt`), as one base64 line (no newline inside), then the task verbatim. */
 const remotePrintStdin = (appendix: string, task: string): string =>
-	`${Buffer.from(appendix, "utf8").toString("base64")}\n${task}`;
+	`${Buffer.from(asFilePrompt(appendix), "utf8").toString("base64")}\n${task}`;
 
 async function runRemoteOmpPrint(entry: DispatchHostConfig, options: OmpPrintOptions): Promise<OmpPrintResult> {
 	let overlayText: string | undefined;

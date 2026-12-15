@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError } from "../src/config";
@@ -591,6 +591,29 @@ describe("council cost accounting", () => {
 		expect(argv.slice(-4)).toEqual(["--mode", "json", "--", "T"]);
 		expect(result).toMatchObject({ ok: true, output: "final answer", calls: 2 });
 		expect(result.costUsd).toBeCloseTo(0.3);
+	});
+
+	test("omp json mode: the appendix reaches omp as an owner-only file path, not argv text, gone after the run", async () => {
+		const appendix = `FLOORS\n${"회의".repeat(50_000)}`;
+		let raw: string[] = [];
+		let during: { text: string; mode: number } | undefined;
+		await runOmpPrintJson({
+			task: "T",
+			cwd: "/tmp",
+			systemPromptAppendix: appendix,
+			ompBin: "omp",
+			run: async (cmd) => {
+				raw = cmd;
+				const path = cmd[cmd.indexOf("--append-system-prompt") + 1] as string;
+				during = { text: readFileSync(path, "utf8"), mode: statSync(path).mode & 0o777 };
+				return { code: 0, stdout: "", timedOut: false };
+			},
+		});
+		const path = raw[raw.indexOf("--append-system-prompt") + 1] as string;
+		expect(raw.some((word) => word.includes("FLOORS"))).toBe(false);
+		expect(during).toEqual({ text: appendix, mode: 0o600 });
+		expect(existsSync(path)).toBe(false);
+		expect(raw.slice(-4)).toEqual(["--mode", "json", "--", "T"]);
 	});
 });
 

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { type DispatchHostConfig, type DispatchPoolConfig, MEMORY_LIMIT } from "../config-dispatch-hosts";
 import type { LaneLandRepoConfig } from "../config-validate";
 import { dispatchEnv, ompPrintArgs, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { asFilePrompt } from "../omp/system-prompt-file";
 import { profileExportLines } from "../ops/host-health";
 import { defaultRemoteProbeCache, type RemoteProbeCache } from "../ops/remote-capacity";
 import { redactThenClip } from "../redact";
@@ -329,7 +330,7 @@ export async function runRemoteQa(
 			const setupRes = await run(sshCommand(entry.ssh, ["bash", "-lc", remoteShellQuote(setupScript)]), {
 				timeoutMs: SETUP_TIMEOUT_MS,
 				env: childEnv,
-				stdin: deps.systemPromptAppendix,
+				stdin: asFilePrompt(deps.systemPromptAppendix),
 				...(input.signal === undefined ? {} : { signal: input.signal }),
 			});
 			const setupSshFailed = setupRes.code === SSH_FAILURE || setupRes.code === null;

@@ -9,8 +9,21 @@ const APPEND_SYSTEM_PROMPT_FLAG = "--append-system-prompt";
 /** The file that holds a child's appended system prompt: in its session directory, or a one-shot run's temp dir. */
 export const SYSTEM_PROMPT_FILE = "system-prompt.md";
 
+/** An `@` omp would read as an import: at a line start or after a space or tab, before a path-like character (omp's `discovery/at-imports.ts`). */
+const AT_IMPORT = /(^|[ \t])@(?=[./~A-Za-z0-9_-])/gm;
+
 /**
- * Writes the child's appended system prompt to `<dir>/system-prompt.md` (0600) and returns its absolute path, the
+ * The appendix as it must sit in a file so omp reads what argv text would have said: omp expands `@path` imports in a
+ * system prompt it reads from a file (19.6.1, `expandAtImports`), never in argv text. A zero-width space (U+200B) goes
+ * before each such `@`: the text reads the same, and an owner doc's or role soul's `@~/notes.md` (or a secret's path)
+ * is never pulled into the prompt sent to the model.
+ */
+export function asFilePrompt(text: string): string {
+	return text.replace(AT_IMPORT, "$1\u200B@");
+}
+
+/**
+ * Writes the child's appended system prompt (`asFilePrompt`) to `<dir>/system-prompt.md` (0600) and returns its absolute path, the
  * value of `--append-system-prompt`. omp reads a value without a newline as a file path, so the prompt (owner docs
  * and role souls have no size cap) never rides in argv, where one argument tops out at 128 KiB (Linux `MAX_ARG_STRLEN`).
  */
@@ -20,7 +33,7 @@ export function writeSystemPromptFile(dir: string, systemPrompt: string): string
 		throw new Error(`system prompt dir must not contain a newline (got ${JSON.stringify(path)})`);
 	}
 	mkdirSync(dirname(path), { recursive: true });
-	writeFileAtomic(path, systemPrompt, PRIVATE_DURABLE);
+	writeFileAtomic(path, asFilePrompt(systemPrompt), PRIVATE_DURABLE);
 	return path;
 }
 

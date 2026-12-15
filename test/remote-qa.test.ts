@@ -738,7 +738,7 @@ describe("remote-qa-simple-offload", () => {
 			);
 			expect(res).toMatchObject({ ok: true, code: 0 });
 			expect(res.output).toBe(`SIMPLE_OK\n${task}`);
-			expect(script).not.toContain("원격원격");
+			expect(script).not.toContain(Buffer.from(appendix, "utf8").toString("base64").slice(0, 64));
 			expect(Buffer.byteLength(script)).toBeLessThan(64 * 1024);
 		});
 
@@ -1664,7 +1664,6 @@ describe("remote-qa-remote", () => {
 			expect(res.findings).toEqual(["appendix by path"]);
 			const encoded = Buffer.from(appendix, "utf8").toString("base64").slice(0, 64);
 			for (const script of scripts) {
-				expect(script).not.toContain("검수검수");
 				expect(script).not.toContain(encoded);
 				expect(Buffer.byteLength(script)).toBeLessThan(64 * 1024);
 			}

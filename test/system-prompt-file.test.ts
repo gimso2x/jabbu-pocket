@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { SYSTEM_PROMPT_FILE, withSystemPromptFile, writeSystemPromptFile } from "../src/omp/system-prompt-file";
+import {
+	asFilePrompt,
+	SYSTEM_PROMPT_FILE,
+	withSystemPromptFile,
+	writeSystemPromptFile,
+} from "../src/omp/system-prompt-file";
 
 describe("writeSystemPromptFile", () => {
 	const dirs: string[] = [];
@@ -41,6 +46,50 @@ describe("writeSystemPromptFile", () => {
 	test("rejects a sessionDir containing a newline so omp never treats the path as inline prompt text", () => {
 		expect(() => writeSystemPromptFile(join(tmp(), "bad\ndir"), "prompt")).toThrow(/newline/);
 		expect(() => writeSystemPromptFile(join(tmp(), "bad\rdir"), "prompt")).toThrow(/newline/);
+	});
+});
+
+describe("asFilePrompt", () => {
+	/** omp 19.6.1's own import matcher (`discovery/at-imports.ts` `AT_IMPORT_REGEX`), run per line as omp does. */
+	const ompImports = (text: string): string[] =>
+		text
+			.split("\n")
+			.flatMap((line) => [...line.matchAll(/(^|[ \t])@([./~A-Za-z0-9_-](?:\\ |[^\s])*)/g)].map((m) => m[2] ?? ""));
+	const SAMPLE = [
+		"@~/notes.md 를 먼저 본다",
+		"- 참고 @/home/u/.jabbu/secrets/discord-token 와 @docs/a.md.",
+		"\t@./b.md",
+		"메일 user@example.com, git@github.com:o/r, 호칭 @gimso2x",
+		"`@~/inline.md`는 코드",
+	].join("\n");
+
+	test("no `@` omp would import survives, and the text reads the same once the zero-width spaces go", () => {
+		expect(ompImports(SAMPLE)).toEqual([
+			"~/notes.md",
+			"/home/u/.jabbu/secrets/discord-token",
+			"docs/a.md.",
+			"./b.md",
+			"gimso2x",
+		]);
+		const filed = asFilePrompt(SAMPLE);
+		expect(ompImports(filed)).toEqual([]);
+		expect(filed.replaceAll("\u200B", "")).toBe(SAMPLE);
+	});
+
+	test("an `@` inside a word (mail, git remotes) and text without imports are left as they are", () => {
+		expect(asFilePrompt("user@example.com git@github.com:o/r")).toBe("user@example.com git@github.com:o/r");
+		expect(asFilePrompt("바닥글\n규칙")).toBe("바닥글\n규칙");
+	});
+
+	test("writeSystemPromptFile writes the prompt with its imports defused", () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-prompt-file-"));
+		try {
+			const text = readFileSync(writeSystemPromptFile(dir, SAMPLE), "utf8");
+			expect(text).toBe(asFilePrompt(SAMPLE));
+			expect(ompImports(text)).toEqual([]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
 
@@ -95,10 +144,18 @@ describe("withSystemPromptFile", () => {
 	});
 
 	test("args without the flag, or with no value after it, run unchanged and make no temp dir", async () => {
-		expect(await withSystemPromptFile(["omp", "-p", "--", "t"], async (a) => a)).toEqual(["omp", "-p", "--", "t"]);
-		expect(await withSystemPromptFile(["omp", "--append-system-prompt"], async (a) => a)).toEqual([
+		const promptDirs = (): number => readdirSync(tmpdir()).filter((name) => name.startsWith("jabbu-prompt-")).length;
+		const before = promptDirs();
+		const during: number[] = [];
+		const seen = async (a: string[]) => {
+			during.push(promptDirs());
+			return a;
+		};
+		expect(await withSystemPromptFile(["omp", "-p", "--", "t"], seen)).toEqual(["omp", "-p", "--", "t"]);
+		expect(await withSystemPromptFile(["omp", "--append-system-prompt"], seen)).toEqual([
 			"omp",
 			"--append-system-prompt",
 		]);
+		expect(during).toEqual([before, before]);
 	});
 });
