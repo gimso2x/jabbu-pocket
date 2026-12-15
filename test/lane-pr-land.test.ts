@@ -14,6 +14,7 @@ import {
 	PR_LAND_POLL_MS,
 	type PrLandDeps,
 	type PrLandInput,
+	reworkedPrLand,
 	viewPr,
 } from "../src/lanes/pr-land-steps";
 import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED, OWNER_PAUSE_HELD } from "../src/lanes/status";
@@ -1968,6 +1969,121 @@ describe("lane-pr-land", () => {
 			expect(outcome.text).toContain("외부 PR 레인");
 			expect(ghCalls(fx)).toHaveLength(0);
 			h.close();
+		});
+	});
+
+	describe("AC-4 autoMerge:false — 코어는 머지하지 않고 오너 확인을 기다린다", () => {
+		/** The lane's PR open, the repository with `autoMerge: false`, the open line the owner saw. */
+		async function openedWithoutAutomation(): Promise<{
+			fx: Fixture;
+			h: LaneHarness;
+			lane: Closed;
+			text: string;
+		}> {
+			const fx = fixture({ autoMerge: false });
+			const h = prHarness(fx);
+			const lane = await closeLane(h, fx.repo);
+			const answer = await h.manager.requestLand(lane.name, "owner");
+			await h.settle();
+			expect(landOf(h, lane.name)?.state).toBe("pr-open");
+			return { fx, h, lane, text: answer.text };
+		}
+
+		test("PR을 열고(열림 문구도 꺼짐), CI가 초록이어도 머지 0회로 blocked", async () => {
+			const { fx, h, lane, text } = await openedWithoutAutomation();
+			expect(text).toContain("자동 머지 꺼짐");
+			fx.fake.setCi(lane.sha, "success");
+			await poll(h);
+			expect(landOf(h, lane.name)?.state).toBe("blocked");
+			expect(reasonOf(h, lane.name)).toMatch(/^보류: CI 통과 — 자동 머지 꺼짐/);
+			expect(reasonOf(h, lane.name)).toContain("/pull/");
+			expect(landOf(h, lane.name)?.prLand).toMatchObject({ step: "ci-green" });
+			expect(landOf(h, lane.name)?.prLand?.mergeApproved).toBeUndefined();
+			expect(fx.fake.callsOf("gh", "merge")).toHaveLength(0);
+			h.close();
+		});
+
+		test("오너 재개(머지해/버튼)는 mergeApproved를 저장하고 머지·base sync·worktree 제거까지 간다", async () => {
+			const { fx, h, lane } = await openedWithoutAutomation();
+			fx.fake.setCi(lane.sha, "success");
+			await poll(h);
+			expect(landOf(h, lane.name)?.state).toBe("blocked");
+			const before = headOf(fx.repo);
+			await land(h, lane.name);
+			const landed = landOf(h, lane.name);
+			expect(landed?.state).toBe("landed");
+			expect(landed?.prLand).toMatchObject({ mergeApproved: true });
+			expect(landed?.preSha).toBe(before);
+			const merges = fx.fake.callsOf("gh", "merge");
+			expect(merges).toHaveLength(1);
+			expect(merges[0]?.argv).toEqual(expect.arrayContaining(["--squash", "--match-head-commit", lane.sha]));
+			const remoteBase = headOf(fx.bare, "refs/heads/main");
+			expect(headOf(fx.repo, "refs/heads/main")).toBe(remoteBase);
+			expect(existsSync(lane.cwd)).toBe(false);
+			expect(git(fx.repo, "branch", "--list", lane.branch)).toBe("");
+			h.close();
+		});
+
+		test("재개가 동결에 막혀 pr-open으로 남아도 mergeApproved·새 pushedAt이 남고, 풀리면 머지한다", async () => {
+			const fx = fixture({ autoMerge: false });
+			let frozen = false;
+			const h = prHarness(fx, {
+				frozen: () => (frozen ? { since: "2027-01-15T00:00:00.000Z", reason: "", by: "test" } : undefined),
+			});
+			const lane = await openLane(fx, h);
+			fx.fake.setCi(lane.sha, "success");
+			await poll(h);
+			expect(landOf(h, lane.name)?.state).toBe("blocked");
+			const beforeResume = landOf(h, lane.name)?.prLand?.pushedAt ?? 0;
+			frozen = true;
+			h.advance(5 * 60_000);
+			await land(h, lane.name);
+			const waiting = landOf(h, lane.name);
+			expect(waiting?.state).toBe("pr-open");
+			expect(waiting?.prLand).toMatchObject({ mergeApproved: true, step: "ci-green", readFails: 0, bounces: 0 });
+			expect(waiting?.prLand?.pushedAt ?? 0).toBeGreaterThan(beforeResume);
+			expect(fx.fake.callsOf("gh", "merge")).toHaveLength(0);
+			frozen = false;
+			await poll(h);
+			expect(landOf(h, lane.name)?.state).toBe("landed");
+			expect(fx.fake.callsOf("gh", "merge")).toHaveLength(1);
+			h.close();
+		});
+
+		test("autoMerge:true는 지금처럼 코어가 머지한다", async () => {
+			const fx = fixture({ autoMerge: true });
+			const h = prHarness(fx);
+			const lane = await openLane(fx, h);
+			fx.fake.setCi(lane.sha, "success");
+			await poll(h);
+			expect(landOf(h, lane.name)?.state).toBe("landed");
+			expect(fx.fake.callsOf("gh", "merge")).toHaveLength(1);
+			h.close();
+		});
+
+		test("reworkedPrLand는 mergeApproved를 지운다 — 새 커밋은 오너 승인을 새로 받는다", () => {
+			const saved: LanePrLand = {
+				branch: "lane/x",
+				number: 7,
+				url: `https://github.com/${SLUG}/pull/7`,
+				slug: SLUG,
+				pushedSha: "a".repeat(40),
+				pushedAt: 5,
+				mergeApproved: true,
+				step: "ci-green",
+				bounces: 1,
+			};
+			const reworked = reworkedPrLand(saved);
+			expect(reworked).not.toHaveProperty("mergeApproved");
+			expect(reworked).not.toHaveProperty("step");
+			expect(reworked).toMatchObject({
+				branch: "lane/x",
+				number: 7,
+				url: `https://github.com/${SLUG}/pull/7`,
+				slug: SLUG,
+				pushedSha: "a".repeat(40),
+				bounces: 1,
+			});
 		});
 	});
 });

@@ -18,6 +18,7 @@ import type { ActiveTurn, StallEscalation as StallEscalationFromMailboxTypes } f
 import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { MONITOR_ORIGIN_PREFIX } from "../src/core/origin-prefixes";
+import { createToolReceiptLedger } from "../src/core/tool-receipts";
 import {
 	composeTurnPrompt,
 	FIRST_EVENT_STALL_MS,
@@ -107,7 +108,7 @@ describe("mailbox-stall-guard", () => {
 			stallEscalated: false,
 			tailWaiting: false,
 			providerLimitSeen: false,
-			stuck: { observe: () => null },
+			stuck: { receipts: createToolReceiptLedger(), observe: () => null },
 			progress: { tools: 0, recentTools: [], steers: 0, retries: 0 },
 			live: { feed: () => undefined, view: () => null } as unknown as ActiveTurn["live"],
 			interim: [],

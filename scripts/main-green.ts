@@ -20,16 +20,44 @@ export function mainVerdict(jobs: readonly Job[]): MainVerdict {
 	return gate.conclusion === "success" ? "green" : "red";
 }
 
+const WSL_JOB_NAME = /^test-wsl(?: \(\d+\))?$/;
+
 /** 비필수 `test-wsl` 샤드 가운데 실패·시간 초과로 끝난 job 이름. 새 push에 밀린 `cancelled`는 회귀가 아니라 넣지 않는다. */
 export function failedWslJobs(jobs: readonly Job[]): string[] {
 	return jobs
 		.filter(
 			(job) =>
-				job.name.startsWith("test-wsl") &&
+				WSL_JOB_NAME.test(job.name) &&
 				job.status === "completed" &&
 				(job.conclusion === "failure" || job.conclusion === "timed_out"),
 		)
 		.map((job) => job.name);
+}
+
+interface CompletedRun {
+	databaseId: number;
+	headSha: string;
+	url: string;
+}
+
+/** 가장 최근 완료된 main 실행의 `test-wsl` 실패 경고 한 줄을 만든다. 조회 실패 시 판정에 영향을 주지 않고 `undefined`를 돌려준다. */
+export function latestWslWarning(
+	currentRun: string,
+	currentJobs: readonly Job[],
+	listDone: () => CompletedRun | undefined,
+	readJobs: (runId: string) => readonly Job[],
+): string | undefined {
+	try {
+		const done = listDone();
+		if (done === undefined) return undefined;
+		const doneId = String(done.databaseId);
+		const jobs = doneId === currentRun ? currentJobs : readJobs(doneId);
+		const failed = failedWslJobs(jobs);
+		if (failed.length === 0) return undefined;
+		return `[main-green] 경고: main ${done.headSha.slice(0, 7)}의 ${failed.join(", ")} 실패 — 비필수라 판정에는 안 넣지만 WSL 회귀일 수 있다 (${done.url})`;
+	} catch {
+		return undefined;
+	}
 }
 
 const POLL_GAP_MS = 30_000;
@@ -77,20 +105,13 @@ if (import.meta.main) {
 	const verdict = mainVerdict(view.jobs);
 	// test-wsl은 ci-required보다 늦게 끝나 이번 실행에서는 대개 아직 돈다. 모든 job이 끝난 가장 최근 main 실행을 본다.
 	const doneFilter = ["--workflow", "ci", "--branch", "main", "--event", "push", "--status", "completed", "-L", "1"];
-	const [done] = JSON.parse(gh(["run", "list", ...doneFilter, "--json", "databaseId,headSha,url"])) as {
-		databaseId: number;
-		headSha: string;
-		url: string;
-	}[];
-	if (done !== undefined) {
-		const doneId = String(done.databaseId);
-		const doneView: { jobs: Job[] } = doneId === run ? view : JSON.parse(gh(["run", "view", doneId, "--json", "jobs"]));
-		const failed = failedWslJobs(doneView.jobs);
-		if (failed.length > 0)
-			console.warn(
-				`[main-green] 경고: main ${done.headSha.slice(0, 7)}의 ${failed.join(", ")} 실패 — 비필수라 판정에는 안 넣지만 WSL 회귀일 수 있다 (${done.url})`,
-			);
-	}
+	const wslWarning = latestWslWarning(
+		run,
+		view.jobs,
+		() => (JSON.parse(gh(["run", "list", ...doneFilter, "--json", "databaseId,headSha,url"])) as CompletedRun[])[0],
+		(doneId) => (JSON.parse(gh(["run", "view", doneId, "--json", "jobs"])) as { jobs: Job[] }).jobs,
+	);
+	if (wslWarning !== undefined) console.warn(wslWarning);
 	const label = { green: "초록", red: "빨강 — main을 고치는 PR만 머지한다", pending: "아직 도는 중" }[verdict];
 	console.log(`[main-green] main ${short} ${GATE_JOB}: ${label} (${view.url})`);
 	process.exit({ green: 0, red: 1, pending: 2 }[verdict]);

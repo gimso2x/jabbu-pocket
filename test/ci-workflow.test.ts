@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { checkRepoHygiene, MAX_BLOB_BYTES } from "../scripts/check-repo-hygiene";
-import { failedWslJobs, GATE_JOB, mainVerdict, waitVerdict } from "../scripts/main-green";
+import { failedWslJobs, GATE_JOB, latestWslWarning, mainVerdict, waitVerdict } from "../scripts/main-green";
 import { TLC } from "../scripts/tla-check";
 import { WINDOWS_SMOKE_TESTS } from "../scripts/windows-smoke-tests";
 import { makeInstallerRunner } from "./helpers/installer-shims";
@@ -796,16 +796,65 @@ describe("main-green", () => {
 
 	test("경고 대상은 실패·시간 초과로 끝난 test-wsl 샤드뿐이다(취소·성공·진행 중·다른 job 실패는 제외)", () => {
 		const jobs = [
+			job("test-wsl", "completed", "failure"),
 			job("test-wsl (1)", "completed", "failure"),
 			job("test-wsl (2)", "completed", "timed_out"),
 			job("test-wsl (3)", "completed", "cancelled"),
 			job("test-wsl (4)", "completed", "success"),
 			job("test-wsl (5)", "in_progress"),
+			job("test-wsl-extra", "completed", "failure"),
 			job("test-windows-smoke", "completed", "failure"),
 			job(GATE_JOB, "completed", "success"),
 		];
-		expect(failedWslJobs(jobs)).toEqual(["test-wsl (1)", "test-wsl (2)"]);
+		expect(failedWslJobs(jobs)).toEqual(["test-wsl", "test-wsl (1)", "test-wsl (2)"]);
 		expect(failedWslJobs([job("test-wsl (1)", "completed", "success")])).toEqual([]);
+	});
+
+	test("latestWslWarning은 완료 실행 없음·같은 실행 재사용·조회 실패를 안전하게 처리한다", () => {
+		const currentJobs = [job("test-wsl (2)", "completed", "failure")];
+		// 완료된 실행 없음
+		expect(
+			latestWslWarning(
+				"10",
+				currentJobs,
+				() => undefined,
+				() => [],
+			),
+		).toBeUndefined();
+		// 같은 실행이면 readJobs를 다시 부르지 않고 currentJobs를 재사용한다
+		let readCalled = 0;
+		const reused = latestWslWarning(
+			"10",
+			currentJobs,
+			() => ({ databaseId: 10, headSha: "abcdef123456", url: "https://example.invalid/10" }),
+			() => {
+				readCalled++;
+				return [];
+			},
+		);
+		expect(readCalled).toBe(0);
+		expect(reused).toContain("abcdef1");
+		expect(reused).toContain("test-wsl (2)");
+		// 다른 완료 실행이면 readJobs로 조회한다
+		const other = latestWslWarning(
+			"10",
+			[],
+			() => ({ databaseId: 9, headSha: "1234567890ab", url: "https://example.invalid/9" }),
+			() => [job("test-wsl (4)", "completed", "timed_out")],
+		);
+		expect(other).toContain("1234567");
+		expect(other).toContain("test-wsl (4)");
+		// 조회 예외는 무시하고 undefined를 반환해 판정 종료 코드를 바꾸지 않는다
+		expect(
+			latestWslWarning(
+				"10",
+				currentJobs,
+				() => {
+					throw new Error("gh failed");
+				},
+				() => [],
+			),
+		).toBeUndefined();
 	});
 
 	test("ci-required가 실패·취소로 끝났으면 빨강이다", () => {

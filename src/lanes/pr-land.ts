@@ -5,6 +5,7 @@ import { githubRepoOfUrl } from "./pr";
 import { type CiRead, readCi } from "./pr-ci";
 import {
 	advance,
+	allowMergeOf,
 	createPr,
 	failureOf,
 	fetchBase,
@@ -37,22 +38,6 @@ const POLL_STEPS: ReadonlySet<PrStep | undefined> = new Set(["pr-created", "ci-g
 
 const blocked = (reason: string): PrLandOutcome => ({ kind: "blocked", reason });
 const held = (reason: string): PrLandOutcome => ({ kind: "held", reason: `보류: ${reason}` });
-
-/** What a lane sent back for a new commit keeps: the PR and the failure it was sent back for, no step. */
-export function reworkedPrLand(prLand: LanePrLand): LanePrLand {
-	const { number, url, branch, slug, pushedSha, failedSig, failedSha, rerunSha, bounces } = prLand;
-	return {
-		...(rerunSha === undefined ? {} : { rerunSha }),
-		branch,
-		...(number === undefined ? {} : { number }),
-		...(url === undefined ? {} : { url }),
-		...(slug === undefined ? {} : { slug }),
-		...(pushedSha === undefined ? {} : { pushedSha }),
-		...(failedSig === undefined ? {} : { failedSig }),
-		...(failedSha === undefined ? {} : { failedSha }),
-		...(bounces === undefined ? {} : { bounces }),
-	};
-}
 
 /** Whether `prLand` is past the open (the PR exists): the next run polls instead of opening. */
 export const isPollStep = (prLand: LanePrLand | undefined): boolean => POLL_STEPS.has(prLand?.step);
@@ -188,7 +173,7 @@ export async function openPrLanding(input: PrLandInput, deps: PrLandDeps): Promi
 		if (stop !== undefined) return stop;
 	}
 	if (run.state.step === "pushed") await ensurePr(run);
-	return { kind: "pr-open", prLand: run.state };
+	return { kind: "pr-open", prLand: run.state, autoMerge: allowMergeOf(input) !== false };
 }
 
 /** Which jobs failed, by stable identity: the name and conclusion. A GitHub check-run id is per run, so it must not be part of the signature — every re-run would look like a new failure. */
@@ -247,6 +232,15 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 		if (view.state === "CLOSED") return closedPr(run);
 		if (view.headRefOid !== state.pushedSha)
 			return held(`PR head가 바뀜(${shortSha(view.headRefOid)}) — 검사한 커밋이 아닙니다.`);
+		const allowMerge = allowMergeOf(input);
+		if (allowMerge !== "auto" && input.config.requiredChecks?.length === 0) {
+			if (allowMerge === false)
+				return held(
+					`PR 생성 완료 — 자동 머지 꺼짐. 확인 후 직접 머지(머지 후 '머지해'/버튼으로 정리)하거나 '머지해'/버튼으로 진행하세요: ${state.url ?? ""}`,
+				);
+			advance(run, { lastPolledAt: deps.now(), step: "ci-green", readFails: 0 });
+			return undefined;
+		}
 		const api = ghApiOf(deps.tools, { cwd: input.repo, signal: deps.signal });
 		ci = await readCi(api, String(state.slug), String(state.pushedSha), {
 			required: await requiredChecksOf(run, String(state.pushedSha)),
@@ -307,6 +301,11 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { view } = first;
 	if (view.state === "MERGED") return mergedStep(run, view);
 	if (view.state === "CLOSED") return closedPr(run);
+	// Only `ci-green` waits for the owner's go: a `merging` re-entry is a crash recovery and must finish the merge.
+	if (run.state.step === "ci-green" && allowMergeOf(input) === false)
+		return held(
+			`CI 통과 — 자동 머지 꺼짐. 확인 후 직접 머지(머지 후 '머지해'/버튼으로 정리)하거나 '머지해'/버튼으로 진행하세요: ${run.state.url ?? ""}`,
+		);
 	if (run.state.step === "ci-green" || run.state.step === "merging") {
 		const stop = await checkBeforeMerge(run, view, pinned);
 		if (stop !== undefined) return stop;

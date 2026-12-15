@@ -417,6 +417,11 @@ describe("config", () => {
 			["lanes.land./r.ciGraceMs", baseConfig({ lanes: { land: { "/r": { mode: "pr", ciGraceMs: 3700000 } } } })],
 			["lanes.land./r.ciTimeoutMs", baseConfig({ lanes: { land: { "/r": { mode: "pr", ciTimeoutMs: 200000 } } } })],
 			["lanes.land./r.requiredChecks", baseConfig({ lanes: { land: { "/r": { mode: "pr", requiredChecks: [""] } } } })],
+			// `autoMerge` only means something for a PR landing: an ff entry cannot turn a merge off.
+			["lanes.land./r.autoMerge", baseConfig({ lanes: { land: { "/r": { mode: "ff", autoMerge: false } } } })],
+			["lanes.land./r.autoMerge", baseConfig({ lanes: { land: { "/r": { autoMerge: true } } } })],
+			["lanes.land./r.autoMerge", baseConfig({ lanes: { land: { "/r": { mode: "pr", autoMerge: "no" } } } })],
+			["lanes.land./r.autoMerge", baseConfig({ lanes: { land: { "/r": { mode: "pr", autoMerge: 1 } } } })],
 		])("invalid field %s is reported by name", (field, cfg) => {
 			expectInvalid(cfg, `field=${field}`);
 		});
@@ -521,6 +526,17 @@ describe("config", () => {
 			expect(loadConfig(home).lanes?.land?.[repo]).toEqual({ mode: "pr", ciGraceMs: 100000 });
 			writeConfig(baseConfig({ lanes: { land: { [repo]: { mode: "pr", ciTimeoutMs: 7200000 } } } }));
 			expect(loadConfig(home).lanes?.land?.[repo]).toEqual({ mode: "pr", ciTimeoutMs: 7200000 });
+		});
+
+		test("AC-1: lanes.land autoMerge loads as given for a pr entry; omitted stays omitted", () => {
+			const repo = makeRepo(repoDirs);
+			writeConfig(baseConfig({ lanes: { land: { [repo]: { mode: "pr", autoMerge: false } } } }));
+			expect(loadConfig(home).lanes?.land?.[repo]).toEqual({ mode: "pr", autoMerge: false });
+			writeConfig(baseConfig({ lanes: { land: { [repo]: { mode: "pr", autoMerge: true } } } }));
+			expect(loadConfig(home).lanes?.land?.[repo]).toEqual({ mode: "pr", autoMerge: true });
+			// Omitted: the core merges a green PR, as it did before `autoMerge` existed.
+			writeConfig(baseConfig({ lanes: { land: { [repo]: { mode: "pr" } } } }));
+			expect(loadConfig(home).lanes?.land?.[repo]).toEqual({ mode: "pr" });
 		});
 
 		test("r47 C-F6: a lanes.land key that is not a git repo is rejected; bootChecks: false loads it", () => {

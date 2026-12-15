@@ -61,6 +61,17 @@ export const landModeOfRow = (
 /** Whether a landing mode is a task-on-a-host one (`landModeOfRemote`'s). */
 export const isRemoteMode = (mode: LaneLandMode | RemoteLandMode): mode is RemoteLandMode => "localRepo" in mode;
 
+/** Drops the temporary ref of a task on a host once a landing settles without a merge (best-effort). */
+export async function dropTaskTempRef(
+	env: RemoteLandEnv,
+	config: Pick<JabbuConfig, "lanes" | "recordsRepo" | "dispatchHosts">,
+	row: TaskRow,
+): Promise<void> {
+	if (row.host === null) return;
+	const mode = await landModeOfRow(config, row);
+	if (mode !== undefined && isRemoteMode(mode)) await dropTempRef(env, mode, row);
+}
+
 /** The repository on this machine the task's commits are pushed from: the local clone of a task on a host whose repository is mapped here. */
 export const localRepoOf = (row: TaskRow, mode: LaneLandMode | RemoteLandMode | undefined): string =>
 	mode !== undefined && isRemoteMode(mode) ? mode.localRepo : row.repo;
