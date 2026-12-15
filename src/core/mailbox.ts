@@ -9,6 +9,7 @@ import {
 	type OmpSessionDriver,
 	type OmpState,
 } from "../omp/driver";
+import { extractMessageChannels, guardRunawayAnswer, REPETITION_ABORT_PREFIX } from "../omp/repetition-guard";
 import { TAIL_WAIT_END_EVENT, TAIL_WAIT_START_EVENT } from "../omp/rpc-driver";
 import { byteLength, redact } from "../redact";
 import { injectTargetBlocks } from "../safety/inject-target";
@@ -474,6 +475,34 @@ export class OriginMailbox {
 		});
 	}
 
+	/** Checks accumulated `text` and `thinking` stream channels for a runaway repetition loop and aborts the turn. */
+	#observeRepetition(turn: ActiveTurn, message: unknown): void {
+		if (turn.repetitionAborting) return;
+		const { text, thinking } = extractMessageChannels(message);
+		const channel = turn.repetitionText?.observe(text)
+			? ("text" as const)
+			: turn.repetitionThinking?.observe(thinking)
+				? ("thinking" as const)
+				: undefined;
+		if (channel === undefined) return;
+		const chars = channel === "text" ? text.length : thinking.length;
+		turn.repetitionAborting = true;
+		this.#deps.log.warn("repetition_loop_abort", {
+			origin: this.#deps.originKey,
+			opRef: turn.opRef,
+			channel,
+			chars,
+		});
+		this.#background("repetition_abort_failed", () =>
+			this.#abortTurnWith(
+				turn,
+				`${REPETITION_ABORT_PREFIX} ${channel} (${chars} chars)`,
+				false,
+				"repetition_abort_failed",
+			),
+		);
+	}
+
 	/** Host tool calls of this origin's child running now. */
 	get hostToolsRunning(): number {
 		return this.#hostToolsRunning;
@@ -583,11 +612,16 @@ export class OriginMailbox {
 		if (compacting !== undefined) this.#autoCompacting = compacting;
 		if (event.type === "message_end") this.#observeCache(event.message);
 		if (event.type === "message_end" && turn) this.#accrueTurnCost(turn, event.message);
+		if (turn && (event.type === "message_end" || event.type === "auto_retry_start")) {
+			turn.repetitionText?.reset();
+			turn.repetitionThinking?.reset();
+		}
+		if (turn && event.type === "message_update") this.#observeRepetition(turn, event.message);
 		// A `task` result is where sub-agent spend lands: re-read before the turn goes on, so the cap sees it.
 		if (event.type === "tool_execution_end" && event.toolName === "task" && turn) refreshTurnFileCost(this.#host, turn);
 		if (turn && (event.type === "tool_execution_start" || event.type === "tool_execution_end"))
 			this.#observeTool(turn, event);
-		if (turn) this.#sendInterimOf(turn, event);
+		if (turn && !turn.repetitionAborting) this.#sendInterimOf(turn, event);
 		if (event.type === "tool_execution_start") {
 			const tool = typeof event.toolName === "string" ? event.toolName : undefined;
 			this.#deps.log.info("tool_start", { origin: this.#deps.originKey, tool });
@@ -1535,8 +1569,16 @@ export class OriginMailbox {
 
 	/** Collects every stop-ended answer since start cursor ending with `finalText`, minus interim deliveries. */
 	#turnAnswer(driver: OmpSessionDriver, turn: ActiveTurn, finalText: string, skipEntries = false) {
-		if (this.#deps.originKey.startsWith(MONITOR_ORIGIN_PREFIX))
-			return { body: finalText.trim() === "" ? NO_ANSWER : finalText, whole: finalText };
+		if (this.#deps.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) {
+			const guarded = guardRunawayAnswer(finalText, (chars) =>
+				this.#deps.log.warn("answer_repetition_loop", {
+					origin: this.#deps.originKey,
+					opRef: turn.opRef,
+					chars,
+				}),
+			);
+			return { body: guarded.trim() === "" ? NO_ANSWER : guarded, whole: guarded };
+		}
 		return collectTurnAnswer(this.#deps, driver, turn, finalText, skipEntries);
 	}
 

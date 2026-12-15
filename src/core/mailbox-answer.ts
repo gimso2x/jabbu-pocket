@@ -1,5 +1,6 @@
 import { closingAnswer, turnAnswerParts } from "../omp/answers";
 import type { OmpSessionDriver } from "../omp/driver";
+import { guardRunawayAnswer } from "../omp/repetition-guard";
 import { stripToolCallMarkup, type ToolcallLeakHandler } from "../omp/tool-markup";
 import { redactThenClip } from "../redact";
 import type { ActiveTurn, MailboxDeps } from "./mailbox-types";
@@ -29,17 +30,24 @@ export async function collectTurnAnswer(
 	skipEntries: boolean,
 ): Promise<{ body: string; whole: string }> {
 	const { store, originKey, log } = deps;
+	let loggedRunaway = false;
+	const onRunaway = (chars: number) => {
+		if (loggedRunaway) return;
+		loggedRunaway = true;
+		log.warn("answer_repetition_loop", { origin: originKey, opRef: turn.opRef, chars });
+	};
 	let parts: string[] = [];
 	if (!skipEntries) {
 		try {
 			const { entries } = await driver.entriesSince(turn.entryCursor ?? undefined);
-			parts = turnAnswerParts(entries, toolcallLeakLogger(deps, turn));
+			parts = turnAnswerParts(entries, toolcallLeakLogger(deps, turn), onRunaway);
 		} catch (error) {
 			log.warn("answer_entries_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
 		}
 	}
 	// The settled text is already stripped by the driver; a leak is logged here only when no entry was scanned for it.
-	const final = stripToolCallMarkup(finalText, parts.length === 0 ? toolcallLeakLogger(deps, turn) : undefined);
+	const rawFinal = stripToolCallMarkup(finalText, parts.length === 0 ? toolcallLeakLogger(deps, turn) : undefined);
+	const final = rawFinal.trim() === "" ? rawFinal : guardRunawayAnswer(rawFinal, onRunaway);
 	if (final.trim() !== "" && parts.at(-1)?.trim() !== final.trim()) parts.push(final);
 	return closingAnswer(parts, store.interimBodies(originKey, turn.opRef));
 }
