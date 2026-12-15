@@ -1,11 +1,8 @@
 /*
- * Tool repeat-loop detection, ported to TypeScript from omp-bot:
- * https://github.com/jryang1997/omp-bot commit 2173ea1, `src/stuck.mjs` (MIT License,
+ * Tool repeat-loop detection, ported to TypeScript from omp-bot (commit 2173ea1, `src/stuck.mjs`, MIT License,
  * Copyright (c) 2026 omp-bot contributors). Messages were rewritten in Korean; exempt tools were added for jabbu.
- *
- * Fingerprint = tool name + args + result (with isError). Same args with a changed result is progress (a poll that
- * reached a new state), not a repeat. Counts span the whole turn, not only consecutive calls, so an A,B,A,B loop is
- * caught too. Pure functions: no model, no process.
+ * Fingerprint = tool name + args + result (isError): same args with a changed result is progress. Counts span the
+ * whole turn, so an A,B,A,B loop is caught too. Pure functions: no model, no process.
  */
 
 import { createHash } from "node:crypto";
@@ -20,6 +17,7 @@ import {
 	summarizeStuckArgs,
 	summarizeStuckResult,
 } from "./stuck-format";
+import { createToolReceiptLedger, type ToolReceiptLedger } from "./tool-receipts";
 
 /** Machine prefix of a stuck-loop failure reason; a human sentence follows. */
 const STUCK_CODE = "stuck-loop";
@@ -82,6 +80,8 @@ export interface StuckHit {
 }
 
 export interface StuckDetector {
+	/** Receipts issued for every tool call this detector observed, including exempt tools. */
+	readonly receipts: ToolReceiptLedger;
 	/**
 	 * Feeds one omp event (`tool_execution_start` records the call's args, `tool_execution_end` counts it; other events
 	 * are ignored). Returns a steer at most once per fingerprint up to `maxSteers` and a cancel at most once per turn.
@@ -104,10 +104,13 @@ export function createStuckDetector({
 	const argsByCall = new Map<string, unknown>();
 	const counts = new Map<string, number>();
 	const steered = new Set<string>();
+	const receipts = createToolReceiptLedger();
 	let cancelled = false;
 	return {
+		receipts,
 		observe(event) {
 			if (cancelled) return null;
+			receipts.observe(event);
 			const callId = typeof event.toolCallId === "string" ? event.toolCallId : undefined;
 			if (event.type === "tool_execution_start") {
 				if (callId !== undefined) argsByCall.set(callId, event.args);
