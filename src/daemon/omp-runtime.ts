@@ -12,7 +12,7 @@ import { writeSystemPromptFile } from "../omp/system-prompt-file";
 import { usageLimitsBlock } from "../omp/usage-json";
 import { recordSpawnPrompt } from "../turn/cache-miss-cause";
 import { allSessionFiles, conversationSessionFiles, renderUsage, summarizeSessionFiles } from "../turn/usage";
-import { listOmpModels, readJudgeRole } from "./doctor-omp";
+import { checkOmpPromptFileSupport, listOmpModels, readJudgeRole } from "./doctor-omp";
 import { assertOmpRunnable, checkOmpVersion } from "./omp-boot";
 import {
 	type AgentRuntime,
@@ -55,6 +55,15 @@ export const ompRuntime: AgentRuntime = {
 			"omp runtime",
 			problem === undefined ? `executable=${config.ompExecutable}` : `${problem.code} ${problem.message}`,
 		);
+		if (problem === undefined) {
+			const promptFile = await checkOmpPromptFileSupport(config.ompExecutable, 10_000, config.ompProfile);
+			if (promptFile === "unsupported") {
+				warn(
+					"omp prompt file",
+					`${config.ompExecutable} --help lists --append-system-prompt without file support; upgrade omp so system-prompt.md is read as a file`,
+				);
+			}
+		}
 		const models = await listOmpModels(config.ompExecutable, 30_000, config.ompProfile);
 		const modelsDetail = Array.isArray(models)
 			? models.length > 0

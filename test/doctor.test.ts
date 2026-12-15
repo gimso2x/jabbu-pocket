@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { checkCoreDumpLimit } from "../src/daemon/core-dump";
 import { checkBackupBundle, checkDiscord, checkInjectedFiles, runDoctor } from "../src/daemon/doctor";
 import { checkDiscordGateway, checkSweepHeartbeat } from "../src/daemon/doctor-checks";
-import { countOmpModels, listOmpModels, readJudgeRole } from "../src/daemon/doctor-omp";
+import { checkOmpPromptFileSupport, countOmpModels, listOmpModels, readJudgeRole } from "../src/daemon/doctor-omp";
 import { checkConfigRepos } from "../src/daemon/doctor-repos";
 import { checkSupervisor } from "../src/daemon/doctor-supervisor";
 import { STAMP_FILE } from "../src/ops/backup";
@@ -1087,5 +1088,30 @@ describe("checkSupervisor", () => {
 		expect(lines[1]).toStartWith(
 			"supervisor: no active systemd user unit runs this home's daemon: fix the unreadable unit file first (jabbu-broken)",
 		);
+	});
+});
+
+describe("checkOmpPromptFileSupport", () => {
+	const dirs: string[] = [];
+	afterEach(() => {
+		for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+	const makeBin = (body: string): string => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-omp-help-"));
+		dirs.push(dir);
+		const bin = join(dir, "omp");
+		writeFileSync(bin, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+		return bin;
+	};
+
+	test("detects supported, unsupported, and unknown --append-system-prompt file support", async () => {
+		const supported = makeBin(
+			"echo '  --append-system-prompt=<value>  Append text or file contents to the system prompt'",
+		);
+		const unsupported = makeBin("echo '  --append-system-prompt=<value>  Append text to the system prompt'");
+		const stub = makeBin("echo 'omp/0.0.0-stub'");
+		expect(await checkOmpPromptFileSupport(supported)).toBe("supported");
+		expect(await checkOmpPromptFileSupport(unsupported)).toBe("unsupported");
+		expect(await checkOmpPromptFileSupport(stub)).toBe("unknown");
 	});
 });
