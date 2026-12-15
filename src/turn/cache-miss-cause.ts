@@ -58,21 +58,24 @@ function lastDigestInRange(fd: number, floor: number, end: number): string | und
 		let lo = Math.max(floor, hi - CHUNK);
 		let buffer = Buffer.alloc(hi - lo);
 		readSync(fd, buffer, 0, buffer.length, lo);
+		const tail: Buffer[] = [];
 		let cut = 0;
 		while (lo > floor) {
 			const newline = buffer.indexOf(NEWLINE);
-			// A newline only in the last byte would leave nothing to scan and no progress: keep pulling earlier bytes in.
-			if (newline >= 0 && newline < buffer.length - 1) {
+			// On the first chunk, a trailing newline alone leaves nothing to scan.
+			if (newline >= 0 && (newline < buffer.length - 1 || tail.length > 0)) {
 				cut = newline + 1;
 				break;
 			}
+			// Keep long lines in chunks so each byte is copied at most once.
+			tail.push(buffer);
 			const more = Math.max(floor, lo - CHUNK);
-			const head = Buffer.alloc(lo - more);
-			readSync(fd, head, 0, head.length, more);
-			buffer = Buffer.concat([head, buffer]);
+			buffer = Buffer.alloc(lo - more);
+			readSync(fd, buffer, 0, buffer.length, more);
 			lo = more;
 		}
-		const found = lastMatch(cut > 0 ? buffer.subarray(cut) : buffer);
+		const head = buffer.subarray(cut);
+		const found = lastMatch(tail.length === 0 ? head : Buffer.concat([head, ...tail.reverse()]));
 		if (found !== undefined) return found;
 		hi = lo + cut;
 		if (cut === 0) break;
