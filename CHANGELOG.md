@@ -4,8 +4,14 @@
 
 ## Unreleased
 
-- 개발: `bun scripts/main-green.ts`가 모든 job이 끝난 가장 최근 main 실행에서 비필수 `test-wsl` 샤드가 실패·시간 초과로 끝났으면 경고 한 줄을 stderr에 냅니다. PR에서는 돌지 않는 WSL 시험의 main 실패를 연속 머지 중에 놓치지 않게 하려는 것이고, 종료 코드(판정)는 그대로입니다.
-- 소울 예시: `examples/souls/`에 말투만 정한 `soul.md`(오너 원문 블록·행동 수준 말투 줄·예문·말투가 닿는 곳)와 말투 없는 역할 파일 `souls/lane.md`·`task.md`·`review.md`를 넣고 [페르소나와 답변 형식](docs/usage.md#페르소나와-답변-형식)에서 연결했습니다. 코드 변경은 없습니다.
+## 0.2.21 — 2026-12-15
+
+> ⚠️ DB 스키마 변동 없음(23). 설정 `lanes.land.<저장소>`에 선택 키 `autoMerge`(기본 자동 머지, `false`면 PR만 열고 오너 확인 대기)가 생겼습니다(reload 키).
+
+- 레인·반영(#1873): `lanes.land.<저장소>.autoMerge: false` 옵션을 추가해 PR을 연 뒤 CI 초록 후 자동 머지하지 않고 오너 확인(`held`)을 기다리게 할 수 있습니다.
+- Discord(#1870, #1868, #1866): 비밀·OTP 입력용 일회성 비공개 모달 경로(`SecretModalBroker`, `requestSecretModal`)를 추가했고(#1870), 포럼 글의 상태 태그가 스레드 상태 전이에 맞춰 옮겨집니다(#1868). 임베드만 있는 전달 메시지(`message_snapshots.embeds`) 본문을 읽어 빈 메시지로 버리지 않습니다(#1866).
+- 코어·운영(#1871, #1867, #1865): 턴별 임시 256비트 키로 도구 호출을 서명·검증하는 HMAC-SHA256 영수증 장부(`createToolReceiptLedger`, `StuckDetector.receipts`)를 추가했고(#1871), `gc` 삭제 뒤 증분 vacuum·`PRAGMA optimize`·WAL 체크포인트를 best-effort로 돌립니다(#1867). `agy` 계정의 로그인 만료·복구 전이를 첫 틱 무음으로 1회 알립니다(#1865).
+- 개발·소울 예시·시험(#1872, #1869, #1864): `bun scripts/main-green.ts`가 모든 job이 끝난 가장 최근 main 실행에서 비필수 `test-wsl` 샤드가 실패·시간 초과로 끝났으면 경고 한 줄을 stderr에 냅니다(종료 코드 유지, #1872). `examples/souls/`에 말투만 정한 `soul.md`와 역할 파일 `souls/lane.md`·`task.md`·`review.md`를 넣어 [페르소나와 답변 형식](docs/usage.md#페르소나와-답변-형식)에서 연결했고(#1869), 느린 `session/load` 시험의 침묵 한도를 넓혀 WSL CI 흔들림을 줄였습니다(#1864).
 
 ## 0.2.20 — 2026-12-15
 
