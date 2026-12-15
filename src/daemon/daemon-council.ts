@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import type { CouncilContext } from "../dispatch/council";
+import { runNoToolCall } from "../dispatch/council-notool";
 import { CouncilService } from "../dispatch/council-run";
 import { runOmpPrintJson } from "../dispatch/omp-json";
 import { REVIEW_OVERLAY_YAML, REVIEW_TOOLS } from "../lanes/review";
@@ -222,7 +223,7 @@ export function createCouncilService(
 	};
 	return new CouncilService({
 		config: () => ctx.options.config.council,
-		call: async ({ model, task, timeoutMs, signal, context }) => {
+		call: async ({ model, stage, task, timeoutMs, signal, context }) => {
 			const config = ctx.options.config;
 			// 호출마다 새 0700 작업 디렉터리와 격리 overlay: 작업 트리·사용자 규칙·확장이 협의 문맥이 되지 않는다.
 			mkdirSync(dir(), { recursive: true, mode: 0o700 });
@@ -237,20 +238,32 @@ export function createCouncilService(
 					if (!CONTEXT_FILE_NAME.test(name)) continue;
 					writeFileSync(join(work, "cwd", name), content, { mode: 0o600 });
 				}
-				return await runOmpPrintJson({
+				const noTool = config.council?.noToolModels?.includes(model) === true;
+				const secretsDir = join(home(), "secrets");
+				const runOnce = (prompt: string, ms: number) =>
+					runOmpPrintJson({
+						task: prompt,
+						cwd: join(work, "cwd"),
+						isolation: { configPath: join(work, "overlay.yml") },
+						systemPromptAppendix: headlessFloorsPrompt(secretsDir, undefined, config.promptLanguage),
+						ompBin: config.ompExecutable,
+						timeoutMs: ms,
+						maxChars: COUNCIL_OUTPUT_MAX,
+						model,
+						tools: noTool ? "" : REVIEW_TOOLS,
+						inheritedEnv: process.env,
+						...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
+						...(signal === undefined ? {} : { signal }),
+						...(run === undefined ? {} : { run }),
+					});
+				if (!noTool) return await runOnce(task, timeoutMs);
+				return await runNoToolCall({
+					stage,
 					task,
-					cwd: join(work, "cwd"),
-					isolation: { configPath: join(work, "overlay.yml") },
-					systemPromptAppendix: headlessFloorsPrompt(join(home(), "secrets"), undefined, config.promptLanguage),
-					ompBin: config.ompExecutable,
 					timeoutMs,
-					maxChars: COUNCIL_OUTPUT_MAX,
-					model,
-					tools: config.council?.noToolModels?.includes(model) ? "" : REVIEW_TOOLS,
-					inheritedEnv: process.env,
-					...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
-					...(signal === undefined ? {} : { signal }),
-					...(run === undefined ? {} : { run }),
+					secretsDir,
+					...(context === undefined ? {} : { context }),
+					runOnce,
 				});
 			} finally {
 				rmSync(work, { force: true, recursive: true });
