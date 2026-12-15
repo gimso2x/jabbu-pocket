@@ -71,6 +71,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	#stopPromise: Promise<void> | undefined;
 	/** The live child exited: a `#finalize` read that fails then is a dead session, not a slow one. */
 	#exited = false;
+	/** Set when the stream broke the RPC protocol; a settlement read then fails at once instead of waiting. */
+	#protocolError: string | undefined;
 	/** True after a fresh `openSession()` (`resumed: false`) until materialized on disk or replaced. */
 	#freshUnpersisted = false;
 	readonly #finalListeners = new Set<(final: OmpFinal) => void>();
@@ -120,6 +122,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 
 		// No `#stopping = false` here: start() cleared it, and a stop() issued during the runtime check above must survive.
 		this.#exited = false;
+		this.#protocolError = undefined;
 		const client: OmpRpcClient = new OmpRpcClient({
 			executable: options.ompExecutable,
 			args,
@@ -215,6 +218,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	 * prompts can no longer get a result, so they end now with an error final and the next message starts a fresh one.
 	 */
 	#onProtocolError(error: RpcProtocolError): void {
+		this.#protocolError = `omp stream broken: ${error.message}`;
 		this.#unsettled.clear();
 		const opRefs = [...this.#admitted];
 		this.#options.log?.warn("omp_stream_protocol_error", { error: error.message, prompts: opRefs.length });
@@ -292,7 +296,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	#settlementReadOpts(opRef: string, client: OmpRpcClient) {
 		return {
 			opRef,
-			readText: () => client.getLastAssistantText(),
+			readText: (timeoutMs?: number) => client.getLastAssistantText(timeoutMs),
+			protocolError: () => this.#protocolError,
 			isExited: () => this.#exited,
 			isStopped: () => this.#stopping || this.#client !== client,
 			retryDelaysMs: this.#options.settlementRetryDelaysMs,
@@ -303,17 +308,19 @@ export class RpcOmpDriver implements OmpSessionDriver {
 
 	async #finalize(opRef: string, frame: TurnEnd): Promise<void> {
 		this.#finalizing.add(opRef);
+		let final: OmpFinal = { opRef, status: frame.status, text: "" };
+		if (frame.error) final.error = frame.error.message;
 		try {
 			this.#admitted.delete(opRef);
-			const final: OmpFinal = { opRef, status: frame.status, text: "" };
-			if (frame.error) final.error = frame.error.message;
 			if (frame.status === "completed" && this.#client) {
 				await applySettlementTextRead(final, this.#settlementReadOpts(opRef, this.#client));
 			}
-			this.#emitFinal(final);
+		} catch (error) {
+			final = { opRef, status: "error", text: "", error: error instanceof Error ? error.message : String(error) };
 		} finally {
 			this.#finalizing.delete(opRef);
 		}
+		this.#emitFinal(final);
 	}
 
 	#sessionPath = (f: string): string => resolve(f);

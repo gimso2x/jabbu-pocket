@@ -187,15 +187,19 @@ function recallTermList(text: string): string[] {
 		// Korean stacks particles (에서+부터, 이랑+도): strip repeatedly until none applies or fewer
 		// than 2 characters would remain. Each strip shortens the word, so the loop terminates.
 		// Verb endings (-한/-된) strip in the same loop and guard: "확인한" -> "확인", "정한" stays.
-		const findEnding = (w: string): string | undefined =>
-			PARTICLES.find((p) => w.endsWith(p) && [...w].length - [...p].length >= 2) ??
-			VERB_ENDINGS.find((p) => w.endsWith(p) && [...w].length - [...p].length >= 2);
-		let ending = findEnding(word);
+		// The code-point length is computed once and decremented per strip; tokens over 128 code points are
+		// not natural words, so stripping is skipped to keep huge repeated-Hangul input linear.
+		let len = [...word].length;
+		const findEnding = (w: string, wLen: number): string | undefined =>
+			PARTICLES.find((p) => w.endsWith(p) && wLen - [...p].length >= 2) ??
+			VERB_ENDINGS.find((p) => w.endsWith(p) && wLen - [...p].length >= 2);
+		let ending = len > 128 ? undefined : findEnding(word, len);
 		while (ending !== undefined) {
 			word = word.slice(0, -ending.length);
-			ending = findEnding(word);
+			len -= [...ending].length;
+			ending = findEnding(word, len);
 		}
-		if (([...word].length < 2 && !isSingleHangulNoun(word)) || STOP_WORDS[word] === true) continue;
+		if ((len < 2 && !isSingleHangulNoun(word)) || STOP_WORDS[word] === true) continue;
 		tokens.push(word);
 	}
 	return tokens;

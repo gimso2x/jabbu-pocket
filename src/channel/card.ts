@@ -246,6 +246,23 @@ function repeatedCategories(children: readonly CardChild[]): string[] {
 	return issues;
 }
 
+/** One issue per non-pie chart axis label (xLabel/yLabel, sections searched too) over `CARD_LIMITS.chartLabel` UTF-16 units. */
+function overlongChartLabels(children: readonly CardChild[]): string[] {
+	const issues: string[] = [];
+	for (const child of children) {
+		if (child.type === "section") issues.push(...overlongChartLabels(child.children));
+		if (child.type !== "chart" || child.chart.type === "pie") continue;
+		for (const field of ["xLabel", "yLabel"] as const) {
+			const label: unknown = child.chart[field];
+			if (typeof label === "string" && label.length > CARD_LIMITS.chartLabel)
+				issues.push(
+					`chart "${child.title}": ${field} is ${label.length} UTF-16 units (limit ${CARD_LIMITS.chartLabel})`,
+				);
+		}
+	}
+	return issues;
+}
+
 /** A card fence's JSON as a validated card; never throws. Bad JSON and a `CardSpecError` come back as `issues`. */
 export function validateCard(json: string): ValidatedCard {
 	let spec: unknown;
@@ -279,6 +296,8 @@ export function validateCard(json: string): ValidatedCard {
 		if (badUrls.length > 0) return { ok: false, issues: badUrls };
 		const repeated = repeatedCategories(card.children);
 		if (repeated.length > 0) return { ok: false, issues: repeated };
+		const longLabels = overlongChartLabels(card.children);
+		if (longLabels.length > 0) return { ok: false, issues: longLabels };
 		return tone === undefined ? { ok: true, card } : { ok: true, card, tone };
 	} catch (err) {
 		// json-render measures titles and labels in UTF-16 units (an emoji counts 2) but calls them characters.
@@ -287,6 +306,9 @@ export function validateCard(json: string): ValidatedCard {
 		return { ok: false, issues: [err instanceof Error ? err.message : String(err)] };
 	}
 }
+
+/** Padding/rule width cap: one huge cell must not pad every other row of its column to that width. */
+const MAX_TABLE_COLUMN_WIDTH = 120;
 
 /**
  * A fixed-width table: columns padded to their widest cell by display width (Hangul = 2), ` | ` between them.
@@ -301,7 +323,9 @@ export function tableToAscii(
 	// A loop, not `Math.max(...)`: a spread of a huge table's rows overflows the argument stack.
 	const widths = table.headers.map((_, column) => {
 		let widest = 0;
-		for (const row of rows) widest = Math.max(widest, displayWidth(row[column] ?? ""));
+		for (const row of rows) {
+			widest = Math.max(widest, Math.min(displayWidth(row[column] ?? ""), MAX_TABLE_COLUMN_WIDTH));
+		}
 		return widest;
 	});
 	const lines = rows.map((row) =>

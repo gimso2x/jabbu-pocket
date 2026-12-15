@@ -15,7 +15,10 @@ const KEY_COLUMN = { alert_incidents: "scope", monitor_incidents: "monitor_id" }
 export function normalizeIncidentError(error: string): string {
 	const normalized = error
 		.replace(/^\[turn failed\]\s*/, "")
-		.replace(/\d+(\.\d+)?\s*(ms|초|분|시간|(?:s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?)\b)/gi, "N")
+		.replace(
+			/(?<!\d)\d+(?:\.\d+)?\s*(ms|초|분|시간|(?:s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?)\b)/gi,
+			"N",
+		)
 		.replace(/\d{4,}/g, "N")
 		.replace(/\s+/g, " ")
 		.trim();
