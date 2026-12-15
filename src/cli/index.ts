@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { ConfigError, defaultHomeDir, loadConfig } from "../config";
 import type { doctorCommand as DoctorCommand } from "./doctor";
 import type { GatesCommandDeps } from "./gates";
 import { joinLines, parseArgsReason } from "./linear-text";
@@ -40,16 +39,22 @@ export function versionCommand(pkgPath: string = join(REPO_DIR, "package.json"))
 export async function runCli(argv: string[], env: Record<string, string | undefined> = process.env): Promise<number> {
 	const [command, ...rest] = argv;
 	try {
-		const homeDir = resolve(defaultHomeDir(env));
-		// `<command> --help` (exactly that one argument) is the only shape `commandHelp` answers.
-		const help =
-			command !== undefined && rest.length === 1 && rest[0] === "--help"
-				? (await import("./help")).commandHelp(command, rest)
-				: undefined;
-		if (help !== undefined) {
-			process.stdout.write(help);
+		// Fast paths answer before `../config` is loaded: `--version` and the usage texts need neither the home nor the ledgers.
+		if ((command === "version" || command === "--version") && rest.length === 0) return versionCommand();
+		if (command === undefined || ((command === "--help" || command === "help") && rest.length === 0)) {
+			process.stderr.write((await import("./help")).USAGE);
 			return 0;
 		}
+		// `<command> --help` (exactly that one argument) is the only shape `commandHelp` answers.
+		if (command !== undefined && rest.length === 1 && rest[0] === "--help") {
+			const help = (await import("./help")).commandHelp(command, rest);
+			if (help !== undefined) {
+				process.stdout.write(help);
+				return 0;
+			}
+		}
+		const { defaultHomeDir, loadConfig } = await import("../config");
+		const homeDir = resolve(defaultHomeDir(env));
 		// `daemon`, `doctor` and `reload` take no arguments: refuse any stray one here, so
 		// `daemon --help` cannot boot the daemon and `doctor --json` cannot run unchecked.
 		if (["daemon", "doctor", "reload"].includes(command ?? "") && rest.length > 0)
@@ -132,9 +137,8 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 			case "dashboard":
 				return await (await import("./dashboard")).dashboardCommand(rest, homeDir);
 			default:
-				if ((command === "version" || command === "--version") && rest.length === 0) return versionCommand();
 				process.stderr.write((await import("./help")).USAGE);
-				return command === undefined || ((command === "--help" || command === "help") && rest.length === 0) ? 0 : 2;
+				return 2;
 		}
 	} catch (error) {
 		// node:util parseArgs (unknown option, missing value, `--days -1`): an argument mistake, so a usage error.
@@ -143,18 +147,23 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 			return 2;
 		}
 		// A relative JABBU_HOME names a different home per cwd: a usage error, like a bad flag.
-		if (error instanceof ConfigError && error.code === "home_relative") {
+		if (isConfigError(error) && error.code === "home_relative") {
 			process.stderr.write(`${command}: ${error.message}\n`);
 			return 2;
 		}
 		// A missing home (or config) before `init` names the next command: the bare `home_missing: <path>` does not.
-		if (error instanceof ConfigError && (error.code === "home_missing" || error.code === "config_missing")) {
+		if (isConfigError(error) && (error.code === "home_missing" || error.code === "config_missing")) {
 			process.stderr.write(`${command}: ${error.message} (no home yet: run the \`init\` command first)\n`);
 			return 1;
 		}
-		process.stderr.write(`${command}: ${error instanceof ConfigError ? error.message : String(error)}\n`);
+		process.stderr.write(`${command}: ${isConfigError(error) ? error.message : String(error)}\n`);
 		return 1;
 	}
+}
+
+/** A `ConfigError` from `../config` (name + string `code`), recognised by shape: the module is loaded lazily. */
+function isConfigError(error: unknown): error is Error & { code: string } {
+	return error instanceof Error && error.name === "ConfigError" && "code" in error && typeof error.code === "string";
 }
 
 function isParseArgsError(error: unknown): error is Error {

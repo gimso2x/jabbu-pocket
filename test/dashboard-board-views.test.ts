@@ -21,6 +21,7 @@ import {
 	scopeSnapshot,
 } from "../src/dashboard/openboard-view";
 import { resolvePeers } from "../src/dashboard/peers";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import { startDashboardServer } from "../src/dashboard/server";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps, type TaskInfo } from "../src/dashboard/snapshot";
 import { renderTaskWork, withoutTaskThreads } from "../src/dashboard/task-work-client";
@@ -29,6 +30,9 @@ import { openStore } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+/** Dashboard reads keep a read-only handle per database; release them so no temporary home keeps a file open. */
+afterEach(closeReadDbs);
 
 describe("dashboard-stale", () => {
 	const NOW = Date.parse("2026-11-04T01:00:00Z");

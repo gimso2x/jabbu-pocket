@@ -1,4 +1,5 @@
 import { redactHistoricalAttachments } from "../channel/attachment-scope";
+import { cutCodePointSafe } from "../channel/text";
 import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
@@ -33,12 +34,8 @@ interface PendingHandoff {
 
 const handoffCursorKey = (originKey: string): string => `${HANDOFF_CURSOR_PREFIX}${originKey}`;
 
-const clipSafe = (text: string, maxChars: number): string => {
-	const flat = text.replace(/\s+/g, " ").trim();
-	if (flat.length <= maxChars) return flat;
-	const split = (flat.charCodeAt(maxChars - 1) & 0xfc00) === 0xd800;
-	return flat.slice(0, split ? maxChars - 1 : maxChars);
-};
+const clipSafe = (text: string, maxChars: number): string =>
+	cutCodePointSafe(text.replace(/\s+/g, " ").trim(), maxChars);
 
 function readPendingHandoff(store: Store, originKey: string, currentEpoch: number): PendingHandoff | undefined {
 	const raw = store.getCursor(handoffCursorKey(originKey));

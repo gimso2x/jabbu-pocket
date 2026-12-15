@@ -46,6 +46,7 @@ import {
 } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
+import { readDb } from "./read-db";
 import { mergedPeerHealthSection, startRemotePeerHealth } from "./remote-peer-health";
 import { message, type Section, section } from "./section";
 import { createSessionModelReader } from "./session-model";
@@ -663,15 +664,10 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 export function readBoardTasks(homeDir: string): BoardTaskRef[] {
 	const dbPath = join(homeDir, "jabbu.db");
 	if (!existsSync(dbPath)) return [];
-	const db = new Database(dbPath, { readonly: true, strict: true });
-	try {
-		return rows<{ task_id: string; agent: string; worktree: string }>(
-			db,
-			"SELECT task_id, agent, worktree FROM tasks WHERE status IN ('working','blocked','review') ORDER BY task_id",
-		).map((r) => ({ taskId: r.task_id, agent: r.agent, worktree: r.worktree }));
-	} finally {
-		db.close();
-	}
+	return rows<{ task_id: string; agent: string; worktree: string }>(
+		readDb(dbPath),
+		"SELECT task_id, agent, worktree FROM tasks WHERE status IN ('working','blocked','review') ORDER BY task_id",
+	).map((r) => ({ taskId: r.task_id, agent: r.agent, worktree: r.worktree }));
 }
 
 /**
@@ -680,19 +676,15 @@ export function readBoardTasks(homeDir: string): BoardTaskRef[] {
 export function readBoardPrompts(homeDir: string): BoardPromptRef[] {
 	const dbPath = join(homeDir, "jabbu.db");
 	if (!existsSync(dbPath)) return [];
-	const db = new Database(dbPath, { readonly: true, strict: true });
-	try {
-		const table = rows<{ n: number }>(
-			db,
-			"SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'herdr_prompts'",
-		);
-		if ((table[0]?.n ?? 0) === 0) return [];
-		return rows<BoardPromptRef>(
-			db,
-			`SELECT id, host, agent, kind, preview, at FROM herdr_prompts
-				WHERE id IN (SELECT MAX(id) FROM herdr_prompts GROUP BY host, agent)`,
-		);
-	} finally {
-		db.close();
-	}
+	const db = readDb(dbPath);
+	const table = rows<{ n: number }>(
+		db,
+		"SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'herdr_prompts'",
+	);
+	if ((table[0]?.n ?? 0) === 0) return [];
+	return rows<BoardPromptRef>(
+		db,
+		`SELECT id, host, agent, kind, preview, at FROM herdr_prompts
+			WHERE id IN (SELECT MAX(id) FROM herdr_prompts GROUP BY host, agent)`,
+	);
 }

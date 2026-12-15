@@ -13,11 +13,14 @@ import { contextBar } from "../src/dashboard/load-view";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { readBotHealth, readPeerAlerts, readPeerHealth, withInstallSessions } from "../src/dashboard/peer-health";
 import type { PeerInstall } from "../src/dashboard/peers";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
 import { openStore } from "../src/store/db";
 import type { HostSessionsInfo } from "../src/turn/host-sessions";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+
+afterEach(closeReadDbs);
 
 const NOW = Date.parse("2026-11-26T12:00:00+09:00");
 const MINUTE = 60_000;

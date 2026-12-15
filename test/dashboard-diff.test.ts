@@ -6,6 +6,7 @@ import { renderDiffDetail } from "../src/dashboard/detail";
 import { DIFF_FILE_MAX, DIFF_TOTAL_MAX, parseDiff, readDiff } from "../src/dashboard/diff";
 import { unquoteGitPath } from "../src/dashboard/git-quoted-path";
 import { renderDashboardPage } from "../src/dashboard/html";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import { startDashboardServer } from "../src/dashboard/server";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { gitRunner } from "../src/lanes/verify";
@@ -13,6 +14,8 @@ import { openStore } from "../src/store/db";
 import { TASK_SCHEMA } from "../src/tasks/ledger-schema";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { git, makeRepo } from "./helpers/git-fixtures";
+
+afterEach(closeReadDbs);
 
 describe("dashboard-diff", () => {
 	let home: TestHome;

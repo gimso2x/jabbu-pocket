@@ -193,14 +193,27 @@ function readInstallTurns(
 	for (const l of lanes) if (l.status === "done-claimed") waitingOnOwner.add(l.origin_key);
 	const running = new Set(open.filter((r) => r.state === "dispatched").map((r) => r.origin_key));
 	const previewOf = previewMemo(); // one request is shown by several queries of a build
+	const previewCache = new Map<string, string>(); // command and repeated request texts share one preview lookup
+	const previewText = (text: string): string => {
+		const hit = previewCache.get(text);
+		if (hit !== undefined) return hit;
+		const line = previewOf(text);
+		previewCache.set(text, line);
+		return line;
+	};
+	const turnCache = new Map<number, TurnInfo>(); // open, recent and first rows overlap; build each turn once
 	const turnOf = (r: TurnSql): TurnInfo => {
+		const cached = turnCache.get(r.inbound_id);
+		if (cached !== undefined) return cached;
 		const slash = r.platform_message_id.startsWith("slash:");
-		const command = parseCommand(r.text_ref);
+		// Every command word starts with `/` or `!`: skip parseCommand's word scan and 19-kind loop for plain requests.
+		const head = r.text_ref.trimStart();
+		const command = head.startsWith("/") || head.startsWith("!") ? parseCommand(r.text_ref) : undefined;
 		const kind: TurnKind = r.origin_key.startsWith(MONITOR_ORIGIN_PREFIX)
 			? "monitor"
 			: command !== undefined || slash
 				? "command"
-				: r.text_ref.trimStart().startsWith(AUTO_FOLLOWUP_PREFIX)
+				: head.startsWith(AUTO_FOLLOWUP_PREFIX)
 					? "auto"
 					: "message";
 		const request =
@@ -218,7 +231,7 @@ function readInstallTurns(
 		const lastSign = r.state === "dispatched" ? (r.last_event_at ?? r.dispatched_at) : null;
 		const silentMs = lastSign === null ? null : now - lastSign;
 		const sentAt = discordSentAt(r.platform_message_id) ?? r.created_at;
-		return {
+		const turn: TurnInfo = {
 			inboundId: r.inbound_id,
 			originKey: r.origin_key,
 			threadRef: r.thread_ref,
@@ -232,13 +245,15 @@ function readInstallTurns(
 				silentMs > INBOUND_STARVATION_MS &&
 				!waitingOnOwner.has(r.origin_key),
 			kind,
-			preview: kind === "monitor" ? null : previewOf(request),
+			preview: kind === "monitor" ? null : previewText(request),
 			waitReason,
 			blocksRestart: !isPeer && draining && r.state === "dispatched",
 			topLevel: r.thread_ref?.endsWith(`:${TOP_LEVEL_TS}`) === true,
 			slash,
 			...(install === undefined ? {} : { install }),
 		};
+		turnCache.set(r.inbound_id, turn);
+		return turn;
 	};
 	const brief = (turn: TurnInfo): ThreadTurn => ({
 		inboundId: turn.inboundId,
@@ -248,82 +263,143 @@ function readInstallTurns(
 	});
 	const since = now - THREAD_WINDOW_MS;
 	const ACTIVE = "COALESCE(last_event_at, dispatched_at, created_at)";
-	const threadModel = (key: string): SessionModel | undefined => {
-		try {
-			const [origin] = rows<Parameters<typeof sessionModel>[0]>(
-				handle,
-				"SELECT session_dir AS sessionDir, session_file AS sessionFile, model, thinking FROM origins WHERE origin_key = ?",
-				key,
-			);
-			return origin === undefined ? undefined : sessionModel(origin);
-		} catch {
-			return undefined;
-		}
-	};
-	const monitorNames = new Map(
-		rows<{ id: string; name: string }>(handle, "SELECT id, name FROM monitors").map((m) => [m.id, m.name]),
-	);
-	const laneTitles = readLaneTitleMap(handle);
 	const activeThreads = [...new Set(activeJobs.map((job) => job.thread as string))];
 	const jobSelect =
 		activeThreads.length === 0
 			? "0 AS has_job"
 			: `MAX(CASE WHEN thread_ref IN (${activeThreads.map(() => "?").join(",")}) THEN 1 ELSE 0 END) AS has_job`;
 	const having = "open > 0 OR active >= ? OR has_job > 0";
-	const threadRows = rows<{ origin_key: string; active: number }>(
+	const threadRows = rows<{
+		origin_key: string;
+		active: number;
+		open: number;
+		turn_count: number;
+		pending_count: number;
+		stalled_count: number;
+		uncertain_count: number;
+	}>(
 		handle,
-		`SELECT origin_key, MAX(${ACTIVE}) AS active, SUM(CASE WHEN state IN ${openStates} THEN 1 ELSE 0 END) AS open, ${jobSelect} FROM inbound
-			GROUP BY origin_key HAVING ${having} ORDER BY (open > 0 OR has_job > 0) DESC, active DESC LIMIT ?`,
+		`SELECT origin_key, MAX(${ACTIVE}) AS active, SUM(CASE WHEN state IN ${openStates} THEN 1 ELSE 0 END) AS open, ${jobSelect},
+			SUM(CASE WHEN state IN ${openStates} OR ${ACTIVE} >= ? THEN 1 ELSE 0 END) AS turn_count,
+			SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END) AS pending_count,
+			SUM(CASE WHEN state IN ('sending', 'dispatched') AND dispatched_at IS NOT NULL
+				AND ? - COALESCE(last_event_at, dispatched_at) > ? THEN 1 ELSE 0 END) AS stalled_count,
+			SUM(CASE WHEN state = 'uncertain' THEN 1 ELSE 0 END) AS uncertain_count
+			FROM inbound GROUP BY origin_key HAVING ${having} ORDER BY (open > 0 OR has_job > 0) DESC, active DESC LIMIT ?`,
 		...activeThreads,
+		since,
+		now,
+		INBOUND_STARVATION_MS,
 		since,
 		isPeer ? 40 : THREAD_LIMIT,
 	);
-	const turnsOf = (key: string, rest: string): TurnInfo[] =>
-		rows<TurnSql>(handle, `SELECT ${TURN_COLUMNS} FROM inbound WHERE origin_key = ? ${rest}`, key).map(turnOf);
+	if (threadRows.length === 0) return { items: open.map(turnOf), threads: [] };
+	const monitorNames = new Map(
+		rows<{ id: string; name: string }>(handle, "SELECT id, name FROM monitors").map((m) => [m.id, m.name]),
+	);
+	const laneTitles = readLaneTitleMap(handle);
+	const threadKeys = threadRows.map((t) => t.origin_key);
+	const placeholders = threadKeys.map(() => "?").join(",");
+	const runs = new Map(
+		rows<{ origin_key: string; run_count: number }>(
+			handle,
+			`SELECT origin_key, COUNT(DISTINCT COALESCE(op_ref, 'row:' || inbound_id)) AS run_count
+				FROM inbound WHERE origin_key IN (${placeholders}) AND state = 'dispatched' GROUP BY origin_key`,
+			...threadKeys,
+		).map((r) => [r.origin_key, r.run_count]),
+	);
+	// One index-limited lookup per key: a window over all rows of the keys would read every row of a thread with
+	// thousands of turns, while the index stops after 20 (or 1) rows per key.
+	const keyRows = rows<{ origin_key: string; recent_ids: string | null; first_id: number | null }>(
+		handle,
+		`SELECT k.value AS origin_key,
+			(SELECT json_group_array(id) FROM (
+				SELECT inbound_id AS id FROM inbound WHERE origin_key = k.value
+				ORDER BY created_at DESC, inbound_id DESC LIMIT ?
+			)) AS recent_ids,
+			(SELECT inbound_id FROM inbound WHERE origin_key = k.value
+				ORDER BY created_at ASC, inbound_id ASC LIMIT 1) AS first_id
+			FROM json_each(?) k`,
+		THREAD_RECENT,
+		JSON.stringify(threadKeys),
+	);
+	const recentIdsByKey = new Map<string, number[]>();
+	const firstIdByKey = new Map<string, number>();
+	const wantedIds = new Set<number>();
+	for (const row of keyRows) {
+		const ids = row.recent_ids === null ? [] : (JSON.parse(row.recent_ids) as number[]);
+		recentIdsByKey.set(row.origin_key, ids);
+		for (const id of ids) wantedIds.add(id);
+		if (row.first_id !== null) {
+			firstIdByKey.set(row.origin_key, row.first_id);
+			wantedIds.add(row.first_id);
+		}
+	}
+	const turnsById = new Map<number, TurnSql>();
+	const ids = [...wantedIds];
+	if (ids.length > 0) {
+		for (const turn of rows<TurnSql>(
+			handle,
+			`SELECT ${TURN_COLUMNS} FROM inbound WHERE inbound_id IN (${ids.map(() => "?").join(",")})`,
+			...ids,
+		)) {
+			turnsById.set(turn.inbound_id, turn);
+		}
+	}
+	const originsByKey = new Map<string, Parameters<typeof sessionModel>[0]>();
+	try {
+		for (const origin of rows<Parameters<typeof sessionModel>[0] & { origin_key: string }>(
+			handle,
+			`SELECT origin_key, session_dir AS sessionDir, session_file AS sessionFile, model, thinking FROM origins
+				WHERE origin_key IN (${placeholders})`,
+			...threadKeys,
+		)) {
+			if (!originsByKey.has(origin.origin_key)) originsByKey.set(origin.origin_key, origin);
+		}
+	} catch {
+		// catch-ok: an older ledger has no origins.model/session_file columns; those threads show no model chip.
+	}
+	const modelOf = (key: string): SessionModel | undefined => {
+		const origin = originsByKey.get(key);
+		if (origin === undefined) return undefined;
+		try {
+			return sessionModel(origin);
+		} catch {
+			// catch-ok: one thread's unreadable session model must not drop the board.
+			return undefined;
+		}
+	};
 	const threads = threadRows.flatMap((thread): ThreadInfo[] => {
 		const key = thread.origin_key;
-		const recent = rows<TurnSql>(
-			handle,
-			`SELECT ${TURN_COLUMNS} FROM inbound WHERE origin_key = ? ORDER BY created_at DESC, inbound_id DESC LIMIT ?`,
-			key,
-			THREAD_RECENT,
-		).map(turnOf);
-		// Under the cap `recent` is the whole thread: its oldest row and its open rows are in it, with no further query.
-		const whole = recent.length < THREAD_RECENT;
-		const first = whole ? recent.at(-1) : turnsOf(key, "ORDER BY created_at, inbound_id LIMIT 1")[0];
+		const recent = (recentIdsByKey.get(key) ?? [])
+			.map((id) => turnsById.get(id))
+			.filter((row): row is TurnSql => row !== undefined)
+			.sort((a, b) => b.created_at - a.created_at || b.inbound_id - a.inbound_id)
+			.map(turnOf);
+		const firstId = firstIdByKey.get(key);
+		const firstRow = firstId === undefined ? undefined : turnsById.get(firstId);
+		const first = firstRow === undefined ? undefined : turnOf(firstRow);
 		const latest = recent[0];
 		if (latest === undefined || first === undefined) return [];
-		const openTurns = whole
-			? recent.filter((turn) => ["pending", "dispatched", "uncertain"].includes(turn.state)) // as TURN_COLUMNS reads them
-			: turnsOf(key, `AND state IN ${openStates}`);
-		const [count] = rows<{ n: number }>(
-			handle,
-			`SELECT COUNT(*) AS n FROM inbound WHERE origin_key = ? AND (state IN ${openStates} OR ${ACTIVE} >= ?)`,
-			key,
-			since,
-		);
-		const [runs] = rows<{ n: number }>(
-			handle,
-			`SELECT COUNT(DISTINCT COALESCE(op_ref, 'row:' || inbound_id)) AS n FROM inbound
-				WHERE origin_key = ? AND state = 'dispatched'`,
-			key,
-		);
-		const stalledCount = openTurns.filter((turn) => turn.stalled).length;
+		const openCount = thread.open;
+		const pendingCount = thread.pending_count;
+		const stalledCount = waitingOnOwner.has(key) ? 0 : thread.stalled_count;
+		const hasUncertain = thread.uncertain_count > 0;
 		const threadRef = latest.threadRef ?? first.threadRef;
 		const threadJobs =
 			threadRef === null ? [] : activeJobs.filter((job) => job.thread === threadRef).map((job) => job.name);
 		const column: ThreadColumn =
 			stalledCount > 0 ||
-			openTurns.some((turn) => turn.state === "uncertain") ||
-			(openTurns.length === 0 && latest.state === "failed_notified" && laneStatus.get(key) !== "closed")
+			hasUncertain ||
+			(openCount === 0 && latest.state === "failed_notified" && laneStatus.get(key) !== "closed")
 				? "attention"
-				: openTurns.length > 0 || threadJobs.length > 0
+				: openCount > 0 || threadJobs.length > 0
 					? "working"
 					: "done";
 		const monitor = key.startsWith(MONITOR_ORIGIN_PREFIX)
 			? (monitorNames.get(key.slice(MONITOR_ORIGIN_PREFIX.length)) ?? key)
 			: undefined;
-		const model = threadModel(key);
+		const model = modelOf(key);
 		return [
 			{
 				originKey: install === undefined ? key : `${install}:${key}`,
@@ -338,10 +414,10 @@ function readInstallTurns(
 					stalled: latest.stalled,
 					waitReason: latest.waitReason,
 				},
-				turnCount: count?.n ?? 0,
-				openCount: openTurns.length,
-				runCount: runs?.n ?? 0,
-				pendingCount: openTurns.filter((turn) => turn.state === "pending").length,
+				turnCount: thread.turn_count,
+				openCount,
+				runCount: runs.get(key) ?? 0,
+				pendingCount,
 				stalledCount,
 				updatedAt: iso(thread.active),
 				recent: recent.map(brief),

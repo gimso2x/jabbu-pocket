@@ -28,6 +28,7 @@ import { fmtContextRatio, renderActiveCards, renderQuotaGrid, renderQuotaSysCard
 import { type PeerHealthInfo, readPeerAlerts } from "../src/dashboard/peer-health";
 import type { PeerInstall } from "../src/dashboard/peers";
 import type { PoolNodeInfo } from "../src/dashboard/pool-nodes";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import {
 	buildRemotePeerProbeScript,
 	clearRemotePeerHealthCache,
@@ -55,6 +56,8 @@ import { makeHome } from "./helpers/bot-home";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { emptyStatus } from "./helpers/status-report";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+afterEach(closeReadDbs);
 
 describe("dashboard-p0-upgrade", () => {
 	const NOW = Date.parse("2026-11-27T14:00:00+09:00");

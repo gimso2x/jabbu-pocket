@@ -10,13 +10,18 @@ import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { renderMarkdown } from "../src/dashboard/markdown";
 import { resolvePeers } from "../src/dashboard/peers";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import { startDashboardServer } from "../src/dashboard/server";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { readThreadConversation } from "../src/dashboard/thread-conversation";
+import { buildTurnsSection, type TurnsSectionDeps } from "../src/dashboard/turn-board";
 import { openStore } from "../src/store/db";
 import { localIso } from "../src/time";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+/** Dashboard reads keep a read-only handle per database; release them so no temporary home keeps a file open. */
+afterEach(closeReadDbs);
 
 describe("dashboard-turn-board", () => {
 	const tempDir = useTempDirs();
@@ -1009,6 +1014,159 @@ describe("dashboard-turn-board", () => {
 					null,
 				).search,
 			).not.toContain("bot=");
+		});
+	});
+
+	describe("turn board batched queries", () => {
+		const keyOf = (n: number): string => `discord/ch/30000000000000${String(n).padStart(4, "0")}/t/100000000000000001`;
+		const sectionDeps = (sessionModel: TurnsSectionDeps["sessionModel"] = () => undefined): TurnsSectionDeps => ({
+			now: NOW,
+			iso: (ms) => localIso(ms, "Asia/Seoul"),
+			draining: false,
+			frozen: false,
+			activeJobs: [],
+			sessionModel,
+		});
+		/** A read-only handle that records the SQL of every query it prepares. */
+		function counted(path: string) {
+			const db = new Database(path, { readonly: true, strict: true });
+			const sqls: string[] = [];
+			const query = db.query.bind(db);
+			Object.defineProperty(db, "query", {
+				value: (sql: string) => {
+					sqls.push(sql);
+					return query(sql);
+				},
+			});
+			return { db, sqls };
+		}
+		/** `count` answered rows within an hour, the oldest one `pending`. */
+		const spread = (origin: string, count: number, label: string): Row[] =>
+			Array.from({ length: count }, (_, i) => ({
+				origin,
+				text: i === 0 ? `${label} oldest` : `${label} ${i}`,
+				state: i === 0 ? "pending" : "answered",
+				createdAt: NOW - 50 * MINUTE + i * MINUTE,
+			}));
+
+		test("a board with no thread returns before any batch query, with or without tables", () => {
+			seed([]);
+			const { db, sqls } = counted(join(home, "jabbu.db"));
+			expect(buildTurnsSection(db, sectionDeps())).toEqual({ items: [], threads: [] });
+			db.close();
+			expect(sqls.filter((sql) => /origin_key IN \(|json_each\(|inbound_id IN \(/.test(sql))).toHaveLength(0);
+
+			const bare = new Database(join(tempDir("jabbu-turn-board-bare-"), "jabbu.db"), { strict: true });
+			expect(buildTurnsSection(bare, sectionDeps())).toEqual({ items: [], threads: [] });
+			bare.close();
+		});
+
+		test("threads of 19, 20 and 21 rows agree on recent, title, counts and column across the recent cap", async () => {
+			seed([19, 20, 21].flatMap((n) => spread(keyOf(n), n, `n${n}`)));
+			const snapshot = await buildSnapshot(deps());
+			const threads = threadsOf(snapshot);
+			expect(threads).toHaveLength(3);
+			for (const n of [19, 20, 21]) {
+				const thread = threads.find((t) => t.originKey === keyOf(n));
+				if (thread === undefined) throw new Error(`thread ${n} missing`);
+				expect(thread.recent).toHaveLength(Math.min(n, 20));
+				expect(thread.title).toBe(`n${n} oldest`);
+				expect([thread.turnCount, thread.runCount, thread.openCount, thread.column]).toEqual([n, 0, 1, "working"]);
+			}
+		});
+
+		test("rows created in the same millisecond keep inbound_id order: newest first in recent, lowest id as the title", async () => {
+			seed(
+				Array.from({ length: 25 }, (_, i) => ({
+					origin: keyOf(1),
+					text: `tie ${i}`,
+					state: "answered",
+					createdAt: NOW - MINUTE,
+				})),
+			);
+			const [thread] = threadsOf(await buildSnapshot(deps()));
+			expect(thread?.recent.map((turn) => turn.preview)).toEqual(Array.from({ length: 20 }, (_, i) => `tie ${24 - i}`));
+			expect([thread?.title, thread?.turnCount]).toEqual(["tie 0", 25]);
+		});
+
+		test("a peer thread past the recent cap keeps its oldest title and open count", async () => {
+			seed([]);
+			const peer = tempDir("jabbu-turn-board-peer-");
+			seed(spread(keyOf(1), 22, "peer"), peer);
+			const peers = resolvePeers({ port: 1, peerHomes: [{ name: "bot-a", home: peer }] }, "Asia/Seoul");
+			const snapshot = await buildSnapshot({ ...deps(), peers });
+			const thread = threadsOf(snapshot).find((t) => t.install === "bot-a");
+			expect(thread?.originKey).toBe(`bot-a:${keyOf(1)}`);
+			expect(thread?.recent).toHaveLength(20);
+			expect(thread?.title).toBe("bot-a · peer oldest");
+			expect(thread?.openCount).toBe(1);
+		});
+
+		test("a ledger without the origins model columns still lists the thread, with no model", () => {
+			const path = join(home, "old.db");
+			const db = new Database(path, { strict: true });
+			db.run("CREATE TABLE origins (origin_key TEXT PRIMARY KEY, epoch INTEGER, session_dir TEXT, updated_at INTEGER)");
+			db.run(`CREATE TABLE inbound (inbound_id INTEGER PRIMARY KEY AUTOINCREMENT, platform_message_id TEXT, origin_key TEXT,
+				text_ref TEXT, thread_ref TEXT, state TEXT, created_at INTEGER, dispatched_at INTEGER, last_event_at INTEGER, op_ref TEXT)`);
+			db.run("INSERT INTO origins VALUES (?, 1, '/sessions/x', ?)", [keyOf(1), NOW]);
+			db.run(
+				"INSERT INTO inbound (platform_message_id, origin_key, text_ref, state, created_at) VALUES ('m0', ?, 'old', 'answered', ?)",
+				[keyOf(1), NOW - MINUTE],
+			);
+			const { threads } = buildTurnsSection(
+				db,
+				sectionDeps(() => ({ model: "m", thinking: null, fallback: false })),
+			);
+			db.close();
+			expect(threads).toHaveLength(1);
+			expect(threads[0]?.model).toBeUndefined();
+		});
+
+		test("a session model that throws for one origin leaves only that thread without a model", async () => {
+			seed(
+				["answered", "answered"].map((state, i) => ({
+					origin: keyOf(i + 1),
+					text: `t${i}`,
+					state,
+					createdAt: NOW - MINUTE,
+				})),
+			);
+			const { db } = counted(join(home, "jabbu.db"));
+			const { threads } = buildTurnsSection(
+				db,
+				sectionDeps((origin) => {
+					if (origin.sessionDir.includes(encodeURIComponent(keyOf(1)))) throw new Error("unreadable session");
+					return { model: "m", thinking: null, fallback: false };
+				}),
+			);
+			db.close();
+			expect(threads.map((t) => [t.originKey, t.model?.model])).toEqual(
+				expect.arrayContaining([
+					[keyOf(1), undefined],
+					[keyOf(2), "m"],
+				]),
+			);
+			expect(threads).toHaveLength(2);
+		});
+
+		test("the query count does not grow with the number of threads", () => {
+			seed(spread(keyOf(1), 25, "solo"));
+			const other = tempDir("jabbu-turn-board-many-");
+			seed(Array.from({ length: 30 }, (_, t) => spread(keyOf(t + 1), t < 15 ? 25 : 10, `thread${t}`)).flat(), other);
+			const a = counted(join(home, "jabbu.db"));
+			buildTurnsSection(a.db, sectionDeps());
+			a.db.close();
+			const b = counted(join(other, "jabbu.db"));
+			const board = buildTurnsSection(b.db, sectionDeps());
+			b.db.close();
+			for (const { sqls } of [a, b]) {
+				expect(sqls.filter((sql) => sql.includes("origin_key = ?"))).toHaveLength(0);
+				const batches = sqls.filter((sql) => /origin_key IN \(|json_each\(|inbound_id IN \(/.test(sql));
+				expect(batches.length).toBeGreaterThan(0);
+				expect(batches.length).toBeLessThanOrEqual(5);
+			}
+			expect(b.sqls).toHaveLength(a.sqls.length);
+			expect(board.threads).toHaveLength(30);
 		});
 	});
 });

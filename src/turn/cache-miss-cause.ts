@@ -4,7 +4,7 @@
  * the session file). Both read off the disk, never from mailbox memory.
  */
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const SPAWN_PROMPT_FILE = ".jabbu-spawn-prompt.sha256";
@@ -16,7 +16,10 @@ export type CauseVerdict = "true" | "false" | "unknown";
 export interface SpawnSnapshot {
 	sessionDir: string;
 	file: string | undefined;
-	digests: string[];
+	/** Inode and byte size of `file` at spawn; a later scan only trusts the same inode that has grown past `offset`. */
+	ino: number;
+	offset: number;
+	lastDigest: string | undefined;
 }
 
 /** Writes this spawn's prompt hash to the session dir, the previous spawn's hash on the second line. */
@@ -35,18 +38,83 @@ function readHashes(sessionDir: string): string[] {
 	}
 }
 
-function digestsOf(file: string | undefined): string[] {
-	if (file === undefined) return [];
+const CHUNK = 64 * 1024;
+const NEWLINE = 0x0a;
+
+function lastMatch(buffer: Buffer): string | undefined {
+	let found: string | undefined;
+	for (const match of buffer.toString("utf8").matchAll(DIGEST_PATTERN)) found = match[1] ?? "";
+	return found;
+}
+
+/**
+ * The newest digest in bytes [floor, end) of `fd`, scanning backwards in 64 KiB chunks. Each chunk starts right after
+ * a newline (a line longer than a chunk is read in full by pulling earlier chunks in), so a record is never cut and
+ * multibyte characters stay whole. Within a chunk the rightmost match wins.
+ */
+function lastDigestInRange(fd: number, floor: number, end: number): string | undefined {
+	let hi = end;
+	while (hi > floor) {
+		let lo = Math.max(floor, hi - CHUNK);
+		let buffer = Buffer.alloc(hi - lo);
+		readSync(fd, buffer, 0, buffer.length, lo);
+		const tail: Buffer[] = [];
+		let cut = 0;
+		while (lo > floor) {
+			const newline = buffer.indexOf(NEWLINE);
+			// On the first chunk, a trailing newline alone leaves nothing to scan.
+			if (newline >= 0 && (newline < buffer.length - 1 || tail.length > 0)) {
+				cut = newline + 1;
+				break;
+			}
+			// Keep long lines in chunks so each byte is copied at most once.
+			tail.push(buffer);
+			const more = Math.max(floor, lo - CHUNK);
+			buffer = Buffer.alloc(lo - more);
+			readSync(fd, buffer, 0, buffer.length, more);
+			lo = more;
+		}
+		const head = buffer.subarray(cut);
+		const found = lastMatch(tail.length === 0 ? head : Buffer.concat([head, ...tail.reverse()]));
+		if (found !== undefined) return found;
+		hi = lo + cut;
+		if (cut === 0) break;
+	}
+	return undefined;
+}
+
+/** Before the child starts: where `file` (the session it resumes) ends and the newest digest it holds. */
+export function spawnSnapshot(sessionDir: string, file: string | undefined): SpawnSnapshot {
+	const empty = { sessionDir, file, ino: 0, offset: 0, lastDigest: undefined };
+	if (file === undefined) return empty;
 	try {
-		return [...readFileSync(file, "utf8").matchAll(DIGEST_PATTERN)].map((match) => match[1] ?? "");
+		const fd = openSync(file, "r");
+		try {
+			const { ino, size } = fstatSync(fd);
+			return { sessionDir, file, ino, offset: size, lastDigest: lastDigestInRange(fd, 0, size) };
+		} finally {
+			closeSync(fd);
+		}
 	} catch {
-		return [];
+		return empty;
 	}
 }
 
-/** Before the child starts: the digests `file` (the session it resumes) holds. */
-export function spawnSnapshot(sessionDir: string, file: string | undefined): SpawnSnapshot {
-	return { sessionDir, file, digests: digestsOf(file) };
+/** The newest digest appended since the snapshot (undefined when the file shrank, was replaced or is gone). */
+function digestSince(spawn: SpawnSnapshot): string | undefined {
+	if (spawn.file === undefined) return undefined;
+	try {
+		const fd = openSync(spawn.file, "r");
+		try {
+			const { ino, size } = fstatSync(fd);
+			if (ino !== spawn.ino || size <= spawn.offset) return undefined;
+			return lastDigestInRange(fd, spawn.offset, size);
+		} finally {
+			closeSync(fd);
+		}
+	} catch {
+		return undefined;
+	}
 }
 
 /**
@@ -56,9 +124,8 @@ export function spawnSnapshot(sessionDir: string, file: string | undefined): Spa
  */
 export function childRestartCause(spawn: SpawnSnapshot): Record<string, CauseVerdict> {
 	const [current, previous] = readHashes(spawn.sessionDir);
-	const now = digestsOf(spawn.file);
-	const before = spawn.digests.at(-1);
-	const after = now.length > spawn.digests.length ? now.at(-1) : undefined;
+	const before = spawn.lastDigest;
+	const after = digestSince(spawn);
 	return {
 		jabbu_prompt_changed: !current || !previous ? "unknown" : (String(current !== previous) as CauseVerdict),
 		omp_digest_changed:

@@ -7,6 +7,7 @@ import { previewLine } from "../src/core/preview-line";
 import type { BoardView } from "../src/dashboard/board";
 import { discordThreadHref, renderFlowChain, renderTaskFacts } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
+import { closeReadDbs } from "../src/dashboard/read-db";
 import {
 	buildSnapshot,
 	type DashboardSnapshot,
@@ -21,6 +22,8 @@ import { formatTypicalRange, typicalNote } from "../src/store/turn-duration";
 import type { TaskHostOps } from "../src/tasks/host";
 import { localIso } from "../src/time";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+
+afterEach(closeReadDbs);
 
 const NOW = Date.parse("2026-11-10T01:00:00Z");
 const MIN = 60_000;

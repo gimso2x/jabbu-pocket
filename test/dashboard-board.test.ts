@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as fc from "fast-check";
 import {
@@ -19,6 +19,7 @@ import { eventStream } from "../src/dashboard/event-stream";
 import { SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { renderMarkdown } from "../src/dashboard/markdown";
+import { closeReadDbs, readDb } from "../src/dashboard/read-db";
 import { type DashboardBoardOptions, startDashboardServer } from "../src/dashboard/server";
 import { buildSnapshot, type DashboardSnapshot, readBoardPrompts, readBoardTasks } from "../src/dashboard/snapshot";
 import { readCardTrace, type TurnTrace } from "../src/dashboard/trace";
@@ -27,6 +28,9 @@ import { openStore } from "../src/store/db";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { assertAsyncProp } from "./helpers/prop";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+/** Dashboard reads keep a read-only handle per database; release them so no temporary home keeps a file open. */
+afterEach(closeReadDbs);
 
 describe("dashboard-board", () => {
 	const tempDir = useTempDirs();
@@ -1594,5 +1598,65 @@ describe("dashboard-sse-fanout", () => {
 			expect(calls).toBe(3);
 			await client.close();
 		});
+	});
+});
+
+describe("dashboard-board-read-db", () => {
+	const tempDir = useTempDirs();
+
+	function makeTasksDb(path: string, taskIds: string[]): void {
+		const db = new Database(path, { create: true, strict: true });
+		db.run("CREATE TABLE tasks (task_id TEXT, agent TEXT, worktree TEXT, status TEXT)");
+		for (const id of taskIds) db.run("INSERT INTO tasks VALUES (?, 'a', '/w', 'working')", [id]);
+		db.close();
+	}
+
+	function makePromptsDb(path: string, previews: string[]): void {
+		const db = new Database(path, { create: true, strict: true });
+		db.run(
+			"CREATE TABLE herdr_prompts (id INTEGER PRIMARY KEY, host TEXT, agent TEXT, kind TEXT, preview TEXT, at INTEGER)",
+		);
+		for (const [i, preview] of previews.entries()) {
+			db.run("INSERT INTO herdr_prompts (host, agent, kind, preview, at) VALUES (NULL, ?, 'start', ?, ?)", [
+				`agent-${i}`,
+				preview,
+				i,
+			]);
+		}
+		db.close();
+	}
+
+	test("AC-2: readBoardTasks keeps one handle between calls and reads a file renamed over the database fresh", () => {
+		const dir = tempDir("jabbu-board-readdb-");
+		const path = join(dir, "jabbu.db");
+		makeTasksDb(path, ["T-1"]);
+		expect(readBoardTasks(dir).map((t) => t.taskId)).toEqual(["T-1"]);
+		const handle = readDb(path);
+		expect(readBoardTasks(dir).map((t) => t.taskId)).toEqual(["T-1"]);
+		expect(readDb(path)).toBe(handle);
+		expect(() => handle.query("SELECT 1").get()).not.toThrow();
+
+		const copy = join(dir, "restored.db");
+		makeTasksDb(copy, ["T-2", "T-3"]);
+		renameSync(copy, path);
+		expect(readBoardTasks(dir).map((t) => t.taskId)).toEqual(["T-2", "T-3"]);
+		expect(readDb(path)).not.toBe(handle);
+		expect(() => handle.query("SELECT 1").get()).toThrow();
+	});
+
+	test("AC-2: readBoardPrompts keeps one handle between calls and reads a file renamed over the database fresh", () => {
+		const dir = tempDir("jabbu-board-readdb-");
+		const path = join(dir, "jabbu.db");
+		makePromptsDb(path, ["first"]);
+		expect(readBoardPrompts(dir).map((p) => p.preview)).toEqual(["first"]);
+		const handle = readDb(path);
+		expect(readBoardPrompts(dir).map((p) => p.preview)).toEqual(["first"]);
+		expect(readDb(path)).toBe(handle);
+
+		const copy = join(dir, "restored.db");
+		makePromptsDb(copy, ["x", "y"]);
+		renameSync(copy, path);
+		expect(readBoardPrompts(dir).map((p) => p.preview)).toEqual(["x", "y"]);
+		expect(readDb(path)).not.toBe(handle);
 	});
 });

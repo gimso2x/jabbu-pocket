@@ -13,6 +13,18 @@ import { renderApprovalCards, renderDiffNav } from "./ux-renderers";
 
 export { discordThreadHref };
 
+/** `방금` / `N분 전` / `N시간 전` / `N일 전` for the time since `at` (ms), never negative. Self-contained (shipped to the page). */
+export function relativeTime(now: number, at: number): string {
+	const minutes = Math.floor(Math.max(0, now - at) / 60_000);
+	return minutes < 1
+		? "방금"
+		: minutes < 60
+			? `${minutes}분 전`
+			: minutes < 1440
+				? `${Math.floor(minutes / 60)}시간 전`
+				: `${Math.floor(minutes / 1440)}일 전`;
+}
+
 /**
  * A TASK's facts for the detail panel: ID and risk, branch, machine, AC and step progress, PROGRESS, blocker, worker.
  * Only what the snapshot already carries. Self-contained (shipped to the page).
@@ -318,15 +330,7 @@ export function renderDetailHead(
 		blocked: ["막힘", "is-warning"],
 	};
 	const [label, tone] = TONES[card.status] ?? [`알 수 없음 · ${card.status}`, "is-warning"];
-	const minutes = Math.floor(Math.max(0, now - card.since) / 60_000);
-	const ago =
-		minutes < 1
-			? "방금"
-			: minutes < 60
-				? `${minutes}분 전`
-				: minutes < 1440
-					? `${Math.floor(minutes / 60)}시간 전`
-					: `${Math.floor(minutes / 1440)}일 전`;
+	const ago = relativeTime(now, card.since);
 	const badges = [`<span class="badge ${tone}">${esc(label)}</span>`];
 	if (card.taskId) badges.push(`<span class="badge is-info">${esc(card.taskId)}</span>`);
 	if (task !== undefined) {
@@ -380,21 +384,12 @@ export function renderDetailHead(
 					: "";
 	const sayError = card.sayError ? `<p class="note-sub">${esc(card.sayError)}</p>` : "";
 	const prompt = card.lastPrompt;
-	const promptMinutes = prompt === undefined ? 0 : Math.floor(Math.max(0, now - prompt.at) / 60_000);
 	const promptHtml =
 		prompt === undefined
 			? ""
 			: `<section class="detail-say" aria-label="마지막 지시"><h3 class="h3">마지막 지시</h3><p class="lead">${esc(
 					prompt.preview,
-				)}</p><p class="note-sub">${prompt.kind === "remind" ? "리마인더 · " : prompt.kind === "start" ? "시작 지시 · " : ""}${
-					promptMinutes < 1
-						? "방금"
-						: promptMinutes < 60
-							? `${promptMinutes}분 전`
-							: promptMinutes < 1440
-								? `${Math.floor(promptMinutes / 60)}시간 전`
-								: `${Math.floor(promptMinutes / 1440)}일 전`
-				}</p></section>`;
+				)}</p><p class="note-sub">${prompt.kind === "remind" ? "리마인더 · " : prompt.kind === "start" ? "시작 지시 · " : ""}${relativeTime(now, prompt.at)}</p></section>`;
 	const about =
 		task === undefined
 			? ""
@@ -967,16 +962,7 @@ export function renderConversation(body: unknown, agent: string, md: (text: stri
 	const turns = answer.turns.map((turn: { role?: unknown; ts?: unknown; parts?: unknown } | null) => {
 		const user = turn?.role === "user";
 		const at = typeof turn?.ts === "number" ? turn.ts : typeof turn?.ts === "string" ? Date.parse(turn.ts) : Number.NaN;
-		const minutes = Math.floor(Math.max(0, now - at) / 60_000);
-		const when = Number.isNaN(at)
-			? ""
-			: minutes < 1
-				? "방금"
-				: minutes < 60
-					? `${minutes}분 전`
-					: minutes < 1440
-						? `${Math.floor(minutes / 60)}시간 전`
-						: `${Math.floor(minutes / 1440)}일 전`;
+		const when = Number.isNaN(at) ? "" : relativeTime(now, at);
 		const parts = (Array.isArray(turn?.parts) ? turn.parts : []).map(part).join("");
 		return `<article class="turn${user ? " is-user" : ""}"><p class="turn-head"><b>${user ? "나" : esc(agent)}</b><span>${when}</span></p>${parts}</article>`;
 	});
