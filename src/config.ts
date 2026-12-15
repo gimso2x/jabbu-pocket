@@ -255,7 +255,7 @@ export interface JabbuConfig {
 	 * work in those repositories. Absent = no note is written.
 	 */
 	wikiNotes?: { client: string; agentDir?: string; repos?: string[]; turns?: boolean };
-	/** Host tools (`jabbu_*`). `extraForbiddenPaths`: paths (`~/…` or absolute) the file tools refuse on top of the built-in list, matched the same way (symlinks resolved, everything under them included). `extraDenyCommands`: owner fnmatch command globs enforced fail-closed ahead of approval cards, queues, and agy worker settings. */
+	/** Host tools (`jabbu_*`). `extraForbiddenPaths`: paths (`~/…` or absolute) the file tools refuse on top of the built-in list, matched the same way (symlinks resolved, everything under them included). `extraDenyCommands`: owner fnmatch command globs enforced fail-closed ahead of approval cards, queues, agy worker settings, and `[check: command …]` signals. */
 	hostTools?: { extraForbiddenPaths?: string[]; extraDenyCommands?: string[] };
 	/**
 	 * Read-only status page of `jabbu-pocket dashboard` (a separate process; `--port`/`--bind` override). `bind` must be a

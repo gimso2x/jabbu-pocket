@@ -9,7 +9,10 @@ export type GlobToken =
 export interface CompiledCommandGlob {
 	pattern: string;
 	literalHead: string;
+	literalSuffix: string;
+	literalRuns: readonly string[];
 	match: (lowerText: string) => boolean;
+	matchFrom: (lowerText: string, start: number) => boolean;
 }
 
 const MAX_GLOB_LEN = 256;
@@ -56,9 +59,9 @@ function matchesClass(tok: Extract<GlobToken, { kind: "class" }>, ch: string): b
 	return tok.negated ? !hit : hit;
 }
 
-function matchTokens(tokens: readonly GlobToken[], text: string): boolean {
+function matchTokensFrom(tokens: readonly GlobToken[], text: string, start: number): boolean {
 	let pi = 0;
-	let ti = 0;
+	let ti = start;
 	let starPi = -1;
 	let starTi = 0;
 	while (ti < text.length) {
@@ -121,20 +124,73 @@ export function compileCommandGlob(raw: string): CompiledCommandGlob | null {
 		if (tok.kind !== "lit" || WORD_BOUNDARY_BEFORE.test(tok.char)) break;
 		literalHead += tok.char;
 	}
-	return { pattern, literalHead, match: (lowerText: string) => matchTokens(tokens, lowerText) };
+	const literalRuns: string[] = [];
+	let run = "";
+	for (const tok of tokens) {
+		if (tok.kind === "lit") run += tok.char;
+		else if (run !== "") {
+			literalRuns.push(run);
+			run = "";
+		}
+	}
+	if (run !== "") literalRuns.push(run);
+	const literalSuffix = tokens.at(-1)?.kind === "lit" ? (run === "" ? (literalRuns.at(-1) ?? "") : run) : "";
+	return {
+		pattern,
+		literalHead,
+		literalSuffix,
+		literalRuns,
+		match: (lowerText: string) => matchTokensFrom(tokens, lowerText, 0),
+		matchFrom: (lowerText: string, start: number) => matchTokensFrom(tokens, lowerText, start),
+	};
 }
 
-function matchCandidateOffset(compiled: CompiledCommandGlob, candidate: string): number {
+const atWordBoundary = (candidate: string, pos: number): boolean =>
+	pos === 0 || candidate.charAt(pos - 1) === "/" || WORD_BOUNDARY_BEFORE.test(candidate.charAt(pos - 1));
+
+function matchCandidateOffset(compiled: CompiledCommandGlob, candidate: string, maxStart = candidate.length): number {
+	if (compiled.literalSuffix !== "" && !candidate.endsWith(compiled.literalSuffix)) return -1;
+	for (const literal of compiled.literalRuns) if (!candidate.includes(literal)) return -1;
 	if (compiled.match(candidate)) return 0;
 	if (compiled.literalHead === "") return -1;
 	let pos = candidate.indexOf(compiled.literalHead);
-	while (pos >= 0) {
-		if ((pos === 0 || WORD_BOUNDARY_BEFORE.test(candidate.charAt(pos - 1))) && compiled.match(candidate.slice(pos))) {
-			return pos;
-		}
+	while (pos >= 0 && pos <= maxStart) {
+		if (atWordBoundary(candidate, pos) && compiled.matchFrom(candidate, pos)) return pos;
 		pos = candidate.indexOf(compiled.literalHead, pos + 1);
 	}
 	return -1;
+}
+
+/** Shell-escapes argv elements so an argument's own words/operators never look like command tokens. */
+function escapedArgv(argv: readonly string[]): { line: string; headLength: number } {
+	const parts = argv.map((arg) => arg.replace(/[^A-Za-z0-9_./:@%+=-]/g, "\\$&"));
+	return { line: parts.join(" ").toLowerCase(), headLength: (parts[0] ?? "").length };
+}
+
+/** Whether a direct-exec `command` signal's argv is denied; only the executable path may begin a command token. */
+export function matchDeniedArgv(compiled: CompiledCommandGlob, argv: readonly string[]): boolean {
+	if (argv.length === 0) return false;
+	const { line, headLength } = escapedArgv(argv);
+	return matchCandidateOffset(compiled, line, headLength) >= 0;
+}
+
+function rawEndsWithNormalizedSuffix(text: string, suffix: string): boolean {
+	let ti = text.length;
+	while (ti > 0 && /\s/.test(text.charAt(ti - 1))) ti -= 1;
+	let si = suffix.length;
+	while (si > 0) {
+		const sc = suffix.charAt(si - 1);
+		if (sc === " ") {
+			if (ti === 0 || !/[ \t]/.test(text.charAt(ti - 1))) return false;
+			while (ti > 0 && /[ \t]/.test(text.charAt(ti - 1))) ti -= 1;
+			si -= 1;
+		} else {
+			if (ti === 0 || text.charAt(ti - 1).toLowerCase() !== sc) return false;
+			ti -= 1;
+			si -= 1;
+		}
+	}
+	return true;
 }
 
 /**
@@ -142,20 +198,25 @@ function matchCandidateOffset(compiled: CompiledCommandGlob, candidate: string):
  * `text` 기준 근사 0-based 오프셋을, 안 걸리면 `-1`을 돌려준다.
  */
 export function matchCommandGlobInText(compiled: CompiledCommandGlob, text: string): number {
+	const hasSeparator = /[;&|\n]/.test(text);
+	if (compiled.literalSuffix !== "" && !hasSeparator && !rawEndsWithNormalizedSuffix(text, compiled.literalSuffix))
+		return -1;
 	const norm = text
 		.replace(/[ \t]+/g, " ")
 		.trim()
 		.toLowerCase();
 	if (norm === "") return -1;
-	const lowerText = text.toLowerCase();
+	let lowerText: string | undefined;
 	const approxOffset = (matchedText: string, innerOffset: number): number => {
 		const needle = compiled.literalHead || matchedText.slice(innerOffset, innerOffset + 16).trim();
 		if (needle === "") return 0;
+		lowerText ??= text.toLowerCase();
 		const at = lowerText.indexOf(needle);
 		return Math.max(at, 0);
 	};
 	const fullAt = matchCandidateOffset(compiled, norm);
 	if (fullAt >= 0) return approxOffset(norm, fullAt);
+	if (!hasSeparator) return -1;
 	for (const rawSeg of norm.split(SEGMENT_SPLIT)) {
 		const seg = rawSeg.trim();
 		if (seg === "") continue;

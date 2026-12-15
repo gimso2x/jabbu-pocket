@@ -216,7 +216,14 @@ export class DaemonTaskLanding {
 				await this.#ctx.remoteCheckRunner?.cancel(taskId);
 			},
 			judge: (task, options) =>
-				evaluateTask(task, hostOps, ledgerTaskChecks(store.tasks), undefined, options?.integrityBase),
+				evaluateTask(
+					task,
+					hostOps,
+					ledgerTaskChecks(store.tasks),
+					undefined,
+					options?.integrityBase,
+					() => this.#ctx.options.config.hostTools?.extraDenyCommands,
+				),
 			holdReason: () => {
 				const fresh = store.tasks.get(row.taskId);
 				return taskLandHold(fresh, {

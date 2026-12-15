@@ -53,9 +53,13 @@ export function copyPortableFiles(input: {
 	const keepPrevious = (target: string, staged: string): boolean => {
 		try {
 			if (!lstatSync(target, { throwIfNoEntry: false })?.isFile()) return false;
+			const real = realpathSync(target);
+			if (isOutside(relative(realpathSync(filesDir), real))) return false;
+			const stat = statSync(real);
+			if (!stat.isFile() || secrets.has(`${stat.dev}:${stat.ino}`)) return false;
 			mkdirSync(dirname(staged), { recursive: true });
 			rmSync(staged, { force: true });
-			copyFileSync(target, staged);
+			copyFileSync(real, staged);
 			return true;
 		} catch {
 			return false;

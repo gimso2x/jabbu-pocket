@@ -1,5 +1,5 @@
 import { docsDirOf } from "../tasks/docs";
-import { evaluateTask, type TaskEvaluation } from "../tasks/evaluate";
+import { type ExtraDenyCommands, evaluateTask, type TaskEvaluation } from "../tasks/evaluate";
 import type { TaskHostOps } from "../tasks/host";
 import type { TaskRow } from "../tasks/ledger";
 
@@ -19,7 +19,12 @@ const EVAL_FILES = ["spec.md", "PROGRESS.md", "outcome.md"] as const;
 export class TaskEvalMemo {
 	readonly #entries = new Map<string, { key: string; at: number; evaluation: TaskEvaluation }>();
 
-	async evaluate(row: TaskRow, ops: TaskHostOps, now: () => number = Date.now): Promise<TaskEvaluation> {
+	async evaluate(
+		row: TaskRow,
+		ops: TaskHostOps,
+		now: () => number = Date.now,
+		extraDenyCommands?: ExtraDenyCommands,
+	): Promise<TaskEvaluation> {
 		// Worktree paths and task ids never contain `|` (`TASK_PATH_PATTERN`, `T-…`), so this cannot collide.
 		const taskKey = `${row.worktree}|${row.taskId}`;
 		const dir = docsDirOf(row);
@@ -39,7 +44,7 @@ export class TaskEvalMemo {
 			const hit = this.#entries.get(taskKey);
 			if (hit !== undefined && hit.key === key && at - hit.at < EVAL_MEMO_BACKSTOP_MS) return hit.evaluation;
 		}
-		const evaluation = await evaluateTask(row, ops);
+		const evaluation = await evaluateTask(row, ops, undefined, undefined, undefined, extraDenyCommands);
 		if (evaluation.ok && key !== undefined) {
 			if (this.#entries.size >= MAX_ENTRIES) this.#entries.clear();
 			this.#entries.set(taskKey, { key, at, evaluation });

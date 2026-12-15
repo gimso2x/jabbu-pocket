@@ -1,7 +1,8 @@
 // 자리비움 다이제스트: 오너가 한동안 조용했던 사이 지정한 Discord 방들에 쌓인 메시지를 모델 없이 집계해 글로 만든다.
 
 import { snowflakeAt } from "../channel/discord-ids";
-import { redactThenClip } from "../redact";
+import { oneLine } from "../channel/text";
+import { redact } from "../redact";
 import { renderBrief } from "./render";
 import type { BriefReport } from "./types";
 
@@ -83,7 +84,7 @@ export async function collectAwayRooms(args: CollectAwayArgs): Promise<AwayRooms
 					if (message.author.id === ownerUserId) room.owner += 1;
 					else {
 						room.others += 1;
-						room.latest = redactThenClip(message.content, SNIPPET_CHARS);
+						room.latest = oneLine(redact(message.content), SNIPPET_CHARS);
 					}
 				}
 				seen += page.length;
@@ -94,7 +95,7 @@ export async function collectAwayRooms(args: CollectAwayArgs): Promise<AwayRooms
 			if (seen >= ROOM_MESSAGE_CAP || (budgetCut && seen > 0)) room.capped = true;
 		} catch (error) {
 			// 실패 전에 읽은 건수는 버리지 않는다: 부분 집계에 실패 이유를 단다.
-			room.unreadable = redactThenClip(String(error), 80);
+			room.unreadable = oneLine(redact(String(error)), 80);
 		}
 		if (!budgetCut || seen > 0) out.rooms.push(room);
 	}

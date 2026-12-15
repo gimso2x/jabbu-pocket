@@ -1,6 +1,7 @@
-import { realpathSync, statSync } from "node:fs";
+import { realpathSync, type Stats, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { assertTimezone, CronError, nextFire, parseCron } from "../cron";
+import { secretInodes } from "../ops/backup-tree";
 import { realOrSelf } from "../safety/forbidden-paths";
 import { ungatedCronBudgetViolation } from "./cron-budget";
 import { zonedToUtc } from "./zoned-time";
@@ -236,9 +237,24 @@ export function resolveProcedureFile(path: string, workspaceDir: string | undefi
 	}
 	// The scripts root is always `<home>/scripts`; whatever the workspace holds, the token files never go into a prompt
 	// (qa-j #6).
-	const secrets = realOrSelf(join(dirname(scriptsRoot), "secrets"));
+	const home = dirname(scriptsRoot);
+	const secrets = realOrSelf(join(home, "secrets"));
 	if (under(secrets, real)) throw new MonitorSpecError(`procedure file must not live under secrets/: ${path}`);
-	if (!statSync(real).isFile()) throw new MonitorSpecError(`procedure file is not a regular file: ${path}`);
+	const stat = statSync(real);
+	if (!stat.isFile()) throw new MonitorSpecError(`procedure file is not a regular file: ${path}`);
+	const inode = `${stat.dev}:${stat.ino}`;
+	if (secretInodes(secrets).has(inode))
+		throw new MonitorSpecError(`procedure file must not be a hard link to a secrets/ file: ${path}`);
+	const configPath = join(home, "config.json");
+	let config: Stats | undefined;
+	try {
+		config = statSync(configPath);
+	} catch (error) {
+		const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+		if (code !== "ENOENT") throw error;
+	}
+	if (config !== undefined && (realOrSelf(configPath) === real || `${config.dev}:${config.ino}` === inode))
+		throw new MonitorSpecError(`procedure file must not be a hard link to config.json: ${path}`);
 	return real;
 }
 

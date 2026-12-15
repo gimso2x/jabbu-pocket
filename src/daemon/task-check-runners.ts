@@ -1,6 +1,6 @@
 import { runCheckJob } from "../tasks/check-job";
 import { TaskCheckRunner, type TaskCheckRunnerDeps } from "../tasks/check-runner";
-import { ledgerTaskChecks } from "../tasks/evaluate";
+import { type ExtraDenyCommands, ledgerTaskChecks } from "../tasks/evaluate";
 import type { TaskHostOps } from "../tasks/host";
 import type { TaskLedger } from "../tasks/ledger";
 
@@ -11,6 +11,8 @@ export interface TaskCheckRunnerSetDeps {
 	onDone(taskId: string): void;
 	now(): number;
 	log: TaskCheckRunnerDeps["log"];
+	/** Config `hostTools.extraDenyCommands`, read at each check job (live on reload). */
+	extraDenyCommands?: ExtraDenyCommands;
 }
 
 /**
@@ -32,7 +34,7 @@ export function createTaskCheckRunners(deps: TaskCheckRunnerSetDeps): {
 					(remote ? row.host !== null : row.host === null) &&
 					["working", "blocked", "review"].includes(row.status);
 				if (!active) return { kind: "skipped" };
-				return runCheckJob(row, deps.hostOf(remote ? row.host : null), cache, signal);
+				return runCheckJob(row, deps.hostOf(remote ? row.host : null), cache, signal, deps.extraDenyCommands);
 			},
 			onDone: deps.onDone,
 			now: deps.now,
