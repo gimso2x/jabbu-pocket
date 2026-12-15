@@ -76,7 +76,7 @@ const REBUILT_DIRS = new Set([
 const REBUILT_FILE = /(?:\.pyc|\.pyo|\.tsbuildinfo|(?:^|\/)\.DS_Store)$/;
 const KEPT_SHOWN = 5;
 
-const HARNESS_STATE = ["doc/boulder.json", "doc/ulw-execute", "doc/super-run"];
+const HARNESS_STATE = ["doc/boulder.json", "doc/ulw-execute", "doc/super-run", "pr-body.md"];
 const isHarnessState = (path: string): boolean =>
 	HARNESS_STATE.some((state) => path.replace(/\/$/, "") === state || path.startsWith(`${state}/`));
 const isRebuilt = (path: string): boolean =>

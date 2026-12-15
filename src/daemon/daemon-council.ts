@@ -149,8 +149,12 @@ function laneContextCollector(
 		const store = ctx.store;
 		if (store === undefined) return undefined;
 		try {
-			const lane = store.getLaneByOrigin(originKey) ?? store.getLaneByThread(threadRef);
+			const byOrigin = store.getLaneByOrigin(originKey);
+			const lane = byOrigin ?? store.getLaneByThread(threadRef);
 			if (lane === undefined) return undefined;
+			const land = lane.meta.land?.state;
+			if (byOrigin === undefined && lane.status === "closed" && (land === "landed" || land === "discarded"))
+				return undefined;
 			return await laneSnapshot(lane, git);
 		} catch (error) {
 			ctx.log.warn("council_lane_context_skipped", {

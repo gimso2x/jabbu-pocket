@@ -41,33 +41,35 @@ export function* iterJsonlRecords(file: string, options: JsonlReadOptions = {}):
 	try {
 		const decoder = new TextDecoder();
 		const chunk = Buffer.allocUnsafe(JSONL_CHUNK_BYTES);
-		let pending = "";
-		let scanned = 0; // pending has no "\n" before this index, so a search resumes from it
+		const parts: string[] = [];
 		for (;;) {
 			const read = readSync(fd, chunk, 0, chunk.length, null);
 			const last = read === 0;
-			pending += last ? decoder.decode() : decoder.decode(chunk.subarray(0, read), { stream: true });
+			const piece = last ? decoder.decode() : decoder.decode(chunk.subarray(0, read), { stream: true });
 			let start = 0;
 			for (;;) {
-				const end = pending.indexOf("\n", scanned);
+				const end = piece.indexOf("\n", start);
 				if (end === -1) break;
-				const line = pending.slice(start, end);
+				const seg = piece.slice(start, end);
+				const line = parts.length === 0 ? seg : parts.join("") + seg;
+				if (parts.length > 0) parts.length = 0;
 				if (!skipsLine(line, needles)) {
 					const entry = parseJsonlLine(line);
 					if (entry !== undefined) yield entry;
 					else if (line !== "") onDrop?.();
 				}
 				start = end + 1;
-				scanned = start;
 			}
+			const rest = start === 0 ? piece : piece.slice(start);
+			if (rest !== "") parts.push(rest);
 			if (last) {
-				const tail = pending.slice(start);
-				const entry = skipsLine(tail, needles) ? undefined : parseJsonlLine(tail);
-				if (entry !== undefined) yield entry;
+				if (parts.length > 0) {
+					const tail = parts.length === 1 ? (parts[0] ?? "") : parts.join("");
+					const entry = skipsLine(tail, needles) ? undefined : parseJsonlLine(tail);
+					if (entry !== undefined) yield entry;
+				}
 				return;
 			}
-			pending = pending.slice(start);
-			scanned = pending.length;
 		}
 	} finally {
 		closeSync(fd);

@@ -88,8 +88,14 @@ export class DaemonInbound {
 		const core: CoreSink = {
 			onInbound: (message) => {
 				// Lane-thread messages go to the lane origin (closed-lane questions get the answer-only prefix); a `작업:` line opens a sibling lane.
-				const { lane, closedAs, sibling } = laneInbound(store.getLaneByThread(message.threadRef), message.text);
-				const originKey = lane?.originKey ?? message.originKey;
+				const threadLane = store.getLaneByThread(message.threadRef);
+				const { lane, closedAs, sibling } = laneInbound(threadLane, message.text);
+				const originKey =
+					lane?.originKey ??
+					(threadLane?.meta.borrowedThread === true &&
+					store.getInbound(message.platformMessageId)?.originKey === threadLane.originKey
+						? threadLane.originKey
+						: message.originKey);
 				store.ensureOrigin(originKey, lane?.sessionDir ?? sessionDirFor(sessionsRoot, originKey, 1));
 				const { inserted, row } = store.recordInbound({
 					originKey,

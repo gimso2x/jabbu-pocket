@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -172,6 +173,27 @@ describe("daemon-borrowed-lane", () => {
 			await transport.emitMessage(owner(9011, "!pr", 9001));
 			expect(row(9010)?.originKey).toBe(conversation);
 			expect(row(9011)?.originKey).toBe(conversation);
+		});
+
+		test("replaying a message recorded while open after the lane lands records no identity conflict", async () => {
+			const started = await borrowedLane();
+			await transport.emitMessage(owner(9012, "진행", 9001));
+			expect(row(9012)?.originKey).toBe(LANE_ORIGIN);
+			started.store.transitionLane(LANE, "done-claimed", { event: "claimed" });
+			started.store.transitionLane(LANE, "closed", { event: "landed" }, { land: { state: "landed", attempts: 0 } });
+			const conflicts = () => {
+				const raw = new Database(join(home.dir, "jabbu.db"), { readonly: true });
+				try {
+					return (raw.query("SELECT COUNT(*) AS n FROM inbound_conflicts").get() as { n: number }).n;
+				} finally {
+					raw.close();
+				}
+			};
+			await transport.emitMessage(owner(9012, "진행", 9001));
+			expect(conflicts()).toBe(0);
+			// A tampered replay with different text still triggers a conflict.
+			await transport.emitMessage(owner(9012, "변조", 9001));
+			expect(conflicts()).toBe(1);
 		});
 	});
 

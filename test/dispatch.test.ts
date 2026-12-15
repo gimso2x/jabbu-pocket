@@ -148,7 +148,10 @@ async function abortKillsSleeper(prefix: string, sleeper: string): Promise<void>
 	try {
 		const ready = fileAppears(dir, "pid");
 		const abort = new AbortController();
-		const run = realProcessRunner(["sh", "-c", `${sleeper} & echo $! > pid.tmp && mv pid.tmp pid; wait`], {
+		const cmd = sleeper.includes("pid.tmp")
+			? `${sleeper} & wait`
+			: `${sleeper} & echo $! > pid.tmp && mv pid.tmp pid; wait`;
+		const run = realProcessRunner(["sh", "-c", cmd], {
 			cwd: dir,
 			timeoutMs: 600_000,
 			signal: abort.signal,
@@ -182,7 +185,10 @@ describe("realProcessRunner signal", () => {
 	});
 
 	test("an aborted signal kills a setsid grandchild too, not just the child's process group", async () => {
-		await abortKillsSleeper("jabbu-abort-setsid-", "setsid sleep 300");
+		await abortKillsSleeper(
+			"jabbu-abort-setsid-",
+			"setsid sh -c 'echo $$ > pid.tmp && mv pid.tmp pid && exec sleep 300'",
+		);
 	});
 
 	test("a timeout signal marks the run 'deadline', a caller abort 'caller' (r46 F6)", async () => {
