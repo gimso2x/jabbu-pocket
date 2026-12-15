@@ -5,6 +5,9 @@ import type { HostToolDef } from "../safety/host-tools";
 import type { Store } from "../store/db";
 
 export const PEER_DISPATCH_DENIED = "피어 봇 턴에서는 jabbu_dispatch를 실행할 수 없습니다";
+/** Autonomous turns (injected/cron/auto follow-ups, peer rows) never get a secret modal card. */
+export const AUTONOMOUS_SECRET_DENIED =
+	"오너가 보낸 글이 아닌 턴(자동 후속·피어 봇)에서는 jabbu_request_secret을 실행할 수 없습니다";
 
 /** Whether the running turn (`mailbox.turnOpRef`) consists solely of peer/injected inbound rows. */
 export function turnAutonomyOf(
@@ -86,6 +89,9 @@ export function runHostTool<T>(
 ): Promise<T> {
 	if (options?.toolName === "jabbu_dispatch" && turnAutonomyOf(options.store, mailbox, originKey).peer) {
 		return Promise.reject(new Error(PEER_DISPATCH_DENIED));
+	}
+	if (options?.toolName === "jabbu_request_secret" && turnAutonomyOf(options.store, mailbox, originKey).autonomous) {
+		return Promise.reject(new Error(AUTONOMOUS_SECRET_DENIED));
 	}
 	const opRef = mailbox?.turnOpRef;
 	const run = () => auditContext.run({ origin: originKey, ...(opRef === undefined ? {} : { turn: opRef }) }, execute);
