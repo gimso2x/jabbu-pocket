@@ -1,4 +1,6 @@
 import { type JabbuConfig, peerSilenceMinutes } from "../config";
+// Registers the ledger constructors Store calls; without it opening a store fails.
+import "../monitors/store-ledgers";
 import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { COMMAND_OP_REF, type MailboxClock } from "../core/types";
 import type { CrashPoint } from "../crash";

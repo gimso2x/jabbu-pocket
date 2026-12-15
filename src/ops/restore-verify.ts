@@ -1,6 +1,8 @@
 import { Database } from "bun:sqlite";
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+// Registers the ledger constructors Store calls; without it opening a store fails.
+import "../monitors/store-ledgers";
 import { openBotStore } from "../core/origin";
 import { newerSchemaMessage, readSchemaVersion, SCHEMA_VERSION } from "../store/schema-version";
 import { errorCode } from "./apply-lock";
