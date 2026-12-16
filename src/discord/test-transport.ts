@@ -99,7 +99,9 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 
 	async uploadFile(args: UploadFileArgs): Promise<{ id: string }> {
 		const id = this.#nextId();
-		this.#log({ method: "uploadFile", ...args, id });
+		const { bytes, ...rest } = args;
+		// The log is JSON lines: the length stands for the bytes.
+		this.#log({ method: "uploadFile", ...rest, bytes: bytes.byteLength, id });
 		return { id };
 	}
 

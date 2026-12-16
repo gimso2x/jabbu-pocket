@@ -1,13 +1,16 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import * as nodeFs from "node:fs";
 import {
 	copyFileSync,
 	linkSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
+	truncateSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,8 +35,9 @@ import { SUBAGENT_ACTION_FLOOR, WAIT_INTERIM_LINE } from "../src/safety/floors-t
 import { protectedDirs } from "../src/safety/forbidden-paths";
 import {
 	buildHostTools,
-	checkUploadable,
 	type HostToolDef,
+	MAX_UPLOAD_BYTES,
+	readUploadable,
 	UPLOAD_SCAN_CARRY_CHARS,
 	UPLOAD_SCAN_CHUNK_BYTES,
 } from "../src/safety/host-tools";
@@ -840,7 +844,10 @@ describe("host tools", () => {
 		const text = await tool("discord_send_file").execute({ path: report, title: "Report" }, ctx);
 		expect(text).toContain("report.txt");
 		const uploads = transport.calls.filter((c) => c.method === "uploadFile");
-		expect(uploads).toMatchObject([{ channelId: CHANNEL, filePath: report }]);
+		expect(uploads).toMatchObject([{ channelId: CHANNEL, filename: "report.txt" }]);
+		expect(uploads[0]?.method === "uploadFile" ? new TextDecoder().decode(uploads[0].bytes) : "missing").toBe(
+			"all green\n",
+		);
 		expect(uploads[0]?.method === "uploadFile" ? uploads[0].messageReference : "missing").toBeUndefined();
 	});
 
@@ -854,7 +861,7 @@ describe("host tools", () => {
 		expect(transport.calls.find((c) => c.method === "uploadFile")).toMatchObject({
 			channelId: CHANNEL,
 			messageReference: { messageId: "700000000000000001" },
-			filePath: report,
+			filename: "flow.html",
 		});
 		// The thread follows the origin's current conversation, resolved when the tool runs.
 		current = "700000000000000002";
@@ -902,9 +909,35 @@ describe("host tools", () => {
 	test("a relative path resolves against the workspace", async () => {
 		writeFileSync(join(workspaceDir, "rel.txt"), "x");
 		await tool("discord_send_file").execute({ path: "rel.txt" }, ctx);
-		expect(transport.calls.find((c) => c.method === "uploadFile")).toMatchObject({
-			filePath: join(workspaceDir, "rel.txt"),
-		});
+		const upload = transport.calls.find((c) => c.method === "uploadFile");
+		expect(upload).toMatchObject({ filename: "rel.txt" });
+		expect(upload?.method === "uploadFile" ? new TextDecoder().decode(upload.bytes) : "missing").toBe("x");
+	});
+
+	test("the upload sends the bytes the check read, though the path is swapped or grows before the send (#1909)", async () => {
+		const report = join(workspaceDir, "swap.txt");
+		writeFileSync(report, "checked\n");
+		// Runs when the port hands the upload to Discord: after the check, before anything is sent.
+		let beforeSend = (): void => {};
+		const send = transport.uploadFile.bind(transport);
+		transport.uploadFile = (args) => {
+			beforeSend();
+			return send(args);
+		};
+		// (a) Renamed over by a file holding a token.
+		beforeSend = () => {
+			const swapped = join(workspaceDir, "swap.tmp");
+			writeFileSync(swapped, "token xoxb-TEST-0\n");
+			renameSync(swapped, report);
+		};
+		await tool("discord_send_file").execute({ path: report }, ctx);
+		expect(readFileSync(report, "utf8")).toContain("xoxb-TEST-0");
+		// (b) Grown past the upload cap.
+		writeFileSync(report, "checked\n");
+		beforeSend = () => truncateSync(report, MAX_UPLOAD_BYTES + 1);
+		await tool("discord_send_file").execute({ path: report }, ctx);
+		const sent = transport.calls.flatMap((c) => (c.method === "uploadFile" ? [new TextDecoder().decode(c.bytes)] : []));
+		expect(sent).toEqual(["checked\n", "checked\n"]);
 	});
 
 	test("secrets, links into secrets, token-bearing files, directories and missing files are refused with no upload", async () => {
@@ -924,13 +957,13 @@ describe("host tools", () => {
 		expect(transport.count("uploadFile")).toBe(0);
 	});
 
-	test("checkUploadable also protects ~/.ssh under the user's home", () => {
+	test("readUploadable also protects ~/.ssh under the user's home", () => {
 		mkdirSync(join(userHome, ".ssh"), { recursive: true });
 		writeFileSync(join(userHome, ".ssh", "id_ed25519"), "key");
-		expect(() => checkUploadable(join(userHome, ".ssh", "id_ed25519"), { homeDir, workspaceDir, userHome })).toThrow();
+		expect(() => readUploadable(join(userHome, ".ssh", "id_ed25519"), { homeDir, workspaceDir, userHome })).toThrow();
 	});
 
-	describe("checkUploadable: private keys moved out of a protected directory", () => {
+	describe("readUploadable: private keys moved out of a protected directory", () => {
 		// Assembled at run time so no key-shaped literal sits in the source (gitleaks).
 		const keyText = () =>
 			[`-----BEGIN OPENSSH ${"PRIVATE"} KEY-----`, "b3BlbnNzaC1rZXktdjE", "-----END KEY-----", ""].join("\n");
@@ -946,14 +979,14 @@ describe("host tools", () => {
 			const link = join(workspaceDir, "harmless.txt");
 			linkSync(sshKey(), link);
 			expect(statSync(link).nlink).toBe(2);
-			expect(() => checkUploadable(link, deps())).toThrow(/hard link to a file in a protected directory/);
+			expect(() => readUploadable(link, deps())).toThrow(/hard link to a file in a protected directory/);
 		});
 
 		test("(b) a copy of the private key is refused by its content", () => {
 			const copy = join(workspaceDir, "copy.txt");
 			copyFileSync(sshKey(), copy);
 			expect(statSync(copy).nlink).toBe(1);
-			expect(() => checkUploadable(copy, deps())).toThrow(/token-like secret/);
+			expect(() => readUploadable(copy, deps())).toThrow(/token-like secret/);
 		});
 
 		test("(c) hard links between files outside protected directories pass", () => {
@@ -963,24 +996,24 @@ describe("host tools", () => {
 			writeFileSync(a, "ordinary\n");
 			linkSync(a, b);
 			expect(statSync(b).nlink).toBe(2);
-			expect(checkUploadable(b, deps())).toBe(b);
+			expect(readUploadable(b, deps()).path).toBe(b);
 		});
 
 		test("(d) a plain file with link count 1 passes", () => {
 			const plain = join(workspaceDir, "plain.txt");
 			writeFileSync(plain, "ordinary\n");
 			expect(statSync(plain).nlink).toBe(1);
-			expect(checkUploadable(plain, deps())).toBe(plain);
+			expect(readUploadable(plain, deps()).path).toBe(plain);
 		});
 
 		test("(e) a file holding an xoxc- token is refused", () => {
 			const file = join(workspaceDir, "cookie.txt");
 			writeFileSync(file, `token ${["xo", "xc-", "1234567890", "-abcdefghijKLMNOP"].join("")}\n`);
-			expect(() => checkUploadable(file, deps())).toThrow(/token-like secret/);
+			expect(() => readUploadable(file, deps())).toThrow(/token-like secret/);
 		});
 	});
 
-	test("checkUploadable refuses a hard link to a file 3 directories deep under secrets (r24 safety F6)", () => {
+	test("readUploadable refuses a hard link to a file 3 directories deep under secrets (r24 safety F6)", () => {
 		const deps = { homeDir, workspaceDir, userHome };
 		const deep = join(homeDir, "secrets", "a", "b", "c");
 		mkdirSync(deep, { recursive: true });
@@ -989,10 +1022,10 @@ describe("host tools", () => {
 		const link = join(workspaceDir, "deep-link.txt");
 		linkSync(key, link);
 		expect(statSync(link).nlink).toBe(2);
-		expect(() => checkUploadable(link, deps)).toThrow(/hard link to a file in a protected directory/);
+		expect(() => readUploadable(link, deps)).toThrow(/hard link to a file in a protected directory/);
 	});
 
-	test("checkUploadable refuses a hard link when a protected directory is too big to scan (r24 safety F6)", () => {
+	test("readUploadable refuses a hard link when a protected directory is too big to scan (r24 safety F6)", () => {
 		const deps = { homeDir, workspaceDir, userHome };
 		const big = join(homeDir, "secrets", "big");
 		mkdirSync(big, { recursive: true });
@@ -1003,33 +1036,83 @@ describe("host tools", () => {
 		writeFileSync(outside, "ordinary\n");
 		const link = join(workspaceDir, "outside-link.txt");
 		linkSync(outside, link);
-		expect(() => checkUploadable(link, deps)).toThrow(/hard link to a file in a protected directory/);
+		expect(() => readUploadable(link, deps)).toThrow(/hard link to a file in a protected directory/);
 	});
 
-	test("checkUploadable refuses a UTF-16LE file holding a token (r24 safety F1)", () => {
+	test.skipIf(process.platform !== "linux")(
+		"readUploadable refuses a file opened through a parent swapped for a symlink into secrets, even swapped back (#1909)",
+		async () => {
+			const deps = { homeDir, workspaceDir, userHome };
+			writeFileSync(join(homeDir, "secrets", "plain-secret"), "plain value, no token shape\n");
+			const dir = join(workspaceDir, "d");
+			const parked = join(workspaceDir, "d-real");
+			mkdirSync(dir);
+			writeFileSync(join(dir, "plain-secret"), "harmless\n");
+			const target = join(dir, "plain-secret");
+			const toLink = () => {
+				renameSync(dir, parked);
+				symlinkSync(join(homeDir, "secrets"), dir);
+			};
+			const toDir = () => {
+				rmSync(dir);
+				renameSync(parked, dir);
+			};
+			// Each resolve of the upload path runs `swap` around itself: the race is placed on exact calls, not timing.
+			let calls = 0;
+			let swap = (_call: number, _phase: "before" | "after"): void => {};
+			const original = { ...nodeFs };
+			await mock.module("node:fs", () => ({
+				...original,
+				realpathSync: (path: string) => {
+					if (path !== target) return original.realpathSync(path);
+					calls += 1;
+					swap(calls, "before");
+					const real = original.realpathSync(path);
+					swap(calls, "after");
+					return real;
+				},
+			}));
+			try {
+				// Control: without a swap the file uploads.
+				expect(new TextDecoder().decode(readUploadable(target, deps).bytes)).toBe("harmless\n");
+				// The open (2nd resolve) goes through the symlink; any later resolve sees the directory, then the link again.
+				calls = 0;
+				swap = (call, phase) => {
+					if (call === 2 && phase === "after") toLink();
+					if (call === 3 && phase === "before") toDir();
+					if (call === 3 && phase === "after") toLink();
+				};
+				expect(() => readUploadable(target, deps)).toThrow(/protected directory/);
+			} finally {
+				await mock.module("node:fs", () => original);
+			}
+		},
+	);
+
+	test("readUploadable refuses a UTF-16LE file holding a token (r24 safety F1)", () => {
 		const deps = { homeDir, workspaceDir, userHome };
 		const file = join(workspaceDir, "utf16.txt");
 		writeFileSync(file, Buffer.from(`token ghp_${"A".repeat(36)}\n`, "utf16le"));
-		expect(() => checkUploadable(file, deps)).toThrow(/token-like secret/);
+		expect(() => readUploadable(file, deps)).toThrow(/token-like secret/);
 		// The same bytes as UTF-8 are refused too (control).
 		writeFileSync(file, `token ghp_${"A".repeat(36)}\n`);
-		expect(() => checkUploadable(file, deps)).toThrow(/token-like secret/);
+		expect(() => readUploadable(file, deps)).toThrow(/token-like secret/);
 	});
 
-	test("checkUploadable refuses a NUL-joined indexed secret (r24 safety F1)", () => {
+	test("readUploadable refuses a NUL-joined indexed secret (r24 safety F1)", () => {
 		const deps = { homeDir, workspaceDir, userHome };
 		// Assembled at run time so no secret-shaped literal sits in the source; shares no window with other tests.
 		const value = ["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("");
 		try {
 			expect(indexSecretValue(value)).toBe(true);
 			writeFileSync(join(workspaceDir, "nul.txt"), [...value].join("\0"));
-			expect(() => checkUploadable(join(workspaceDir, "nul.txt"), deps)).toThrow(/token-like secret/);
+			expect(() => readUploadable(join(workspaceDir, "nul.txt"), deps)).toThrow(/token-like secret/);
 		} finally {
 			clearSecretIndex();
 		}
 	});
 
-	test("checkUploadable protects git credentials, netrc and gh config, and token-shaped GitHub content", () => {
+	test("readUploadable protects git credentials, netrc and gh config, and token-shaped GitHub content", () => {
 		const deps = { homeDir, workspaceDir, userHome };
 		const files = [
 			join(userHome, ".git-credentials"),
@@ -1039,44 +1122,44 @@ describe("host tools", () => {
 		for (const file of files) {
 			mkdirSync(dirname(file), { recursive: true });
 			writeFileSync(file, "harmless\n");
-			expect(() => checkUploadable(file, deps)).toThrow(/protected directory/);
+			expect(() => readUploadable(file, deps)).toThrow(/protected directory/);
 		}
 		writeFileSync(join(workspaceDir, "gh.txt"), `token ghp_${"A".repeat(36)}\n`);
-		expect(() => checkUploadable(join(workspaceDir, "gh.txt"), deps)).toThrow(/token-like secret/);
+		expect(() => readUploadable(join(workspaceDir, "gh.txt"), deps)).toThrow(/token-like secret/);
 	});
 
-	test("checkUploadable: ~/.gajaeway-hub is no longer protected by default", () => {
+	test("readUploadable: ~/.gajaeway-hub is no longer protected by default", () => {
 		const file = join(userHome, ".gajaeway-hub", "f.txt");
 		mkdirSync(dirname(file), { recursive: true });
 		writeFileSync(file, "harmless\n");
-		expect(checkUploadable(file, { homeDir, workspaceDir, userHome })).toBe(file);
+		expect(readUploadable(file, { homeDir, workspaceDir, userHome }).path).toBe(file);
 	});
 
-	test("checkUploadable refuses hostTools.extraForbiddenPaths: a ~/… entry, a symlink to it, and an absolute entry", () => {
+	test("readUploadable refuses hostTools.extraForbiddenPaths: a ~/… entry, a symlink to it, and an absolute entry", () => {
 		const hub = join(userHome, "private-hub");
 		mkdirSync(hub, { recursive: true });
 		writeFileSync(join(hub, "f.txt"), "harmless\n");
 		const deps = { homeDir, workspaceDir, userHome, extraForbiddenPaths: () => ["~/private-hub"] };
-		expect(() => checkUploadable(join(hub, "f.txt"), deps)).toThrow(/protected directory/);
+		expect(() => readUploadable(join(hub, "f.txt"), deps)).toThrow(/protected directory/);
 		const link = join(workspaceDir, "hub-link.txt");
 		symlinkSync(join(hub, "f.txt"), link);
-		expect(() => checkUploadable(link, deps)).toThrow(/protected directory/);
+		expect(() => readUploadable(link, deps)).toThrow(/protected directory/);
 
 		const abs = join(tmpdir(), `jabbu-extra-forbidden-${process.pid}-${Date.now()}`);
 		mkdirSync(abs, { recursive: true });
 		try {
 			writeFileSync(join(abs, "g.txt"), "harmless\n");
-			expect(() => checkUploadable(join(abs, "g.txt"), { ...deps, extraForbiddenPaths: () => [abs] })).toThrow(
+			expect(() => readUploadable(join(abs, "g.txt"), { ...deps, extraForbiddenPaths: () => [abs] })).toThrow(
 				/protected directory/,
 			);
 			// Without the entry the same file uploads: the refusal comes from the setting alone.
-			expect(checkUploadable(join(abs, "g.txt"), { homeDir, workspaceDir, userHome })).toBe(join(abs, "g.txt"));
+			expect(readUploadable(join(abs, "g.txt"), { homeDir, workspaceDir, userHome }).path).toBe(join(abs, "g.txt"));
 		} finally {
 			rmSync(abs, { recursive: true, force: true });
 		}
 	});
 
-	test("checkUploadable refuses a relative extraForbiddenPaths entry resolved against the workspace (r24 safety F7)", () => {
+	test("readUploadable refuses a relative extraForbiddenPaths entry resolved against the workspace (r24 safety F7)", () => {
 		const deps = { homeDir, workspaceDir, userHome, extraForbiddenPaths: () => ["rel-private"] };
 		const dir = join(workspaceDir, "rel-private");
 		mkdirSync(dir, { recursive: true });
@@ -1084,7 +1167,7 @@ describe("host tools", () => {
 		const cwd = process.cwd();
 		process.chdir(tmpdir());
 		try {
-			expect(() => checkUploadable(join(dir, "f.txt"), deps)).toThrow(/protected directory/);
+			expect(() => readUploadable(join(dir, "f.txt"), deps)).toThrow(/protected directory/);
 		} finally {
 			process.chdir(cwd);
 		}
@@ -1098,32 +1181,35 @@ describe("host tools", () => {
 		expect(protectedDirs(homeDir, userHome, ["rel-private"])).toContain("rel-private");
 	});
 
-	test("checkUploadable scans files past 3MB: a token at the head or only at the tail is refused", () => {
+	test("readUploadable scans files past 3MB: a token at the head or only at the tail is refused", () => {
 		const deps = { homeDir, workspaceDir, userHome };
 		const padding = "harmless line\n".repeat(Math.ceil((3 * 1024 * 1024 + 1) / 14));
 		writeFileSync(join(workspaceDir, "head.txt"), `token xoxb-TEST-0\n${padding}`);
-		expect(() => checkUploadable(join(workspaceDir, "head.txt"), deps)).toThrow(/token-like secret/);
+		expect(() => readUploadable(join(workspaceDir, "head.txt"), deps)).toThrow(/token-like secret/);
 		writeFileSync(join(workspaceDir, "tail.txt"), `${padding}token xoxb-TEST-0\n`);
-		expect(() => checkUploadable(join(workspaceDir, "tail.txt"), deps)).toThrow(/token-like secret/);
+		expect(() => readUploadable(join(workspaceDir, "tail.txt"), deps)).toThrow(/token-like secret/);
 		writeFileSync(join(workspaceDir, "clean.txt"), padding);
-		expect(checkUploadable(join(workspaceDir, "clean.txt"), deps)).toBe(join(workspaceDir, "clean.txt"));
+		const clean = readUploadable(join(workspaceDir, "clean.txt"), deps);
+		expect(clean.path).toBe(join(workspaceDir, "clean.txt"));
+		// The returned bytes are the whole file, every scan chunk in order.
+		expect(Buffer.from(clean.bytes).equals(readFileSync(clean.path))).toBe(true);
 	});
 
-	test("checkUploadable catches a token split across a scan chunk boundary, without false hits there", () => {
+	test("readUploadable catches a token split across a scan chunk boundary, without false hits there", () => {
 		const deps = { homeDir, workspaceDir, userHome };
 		const file = join(workspaceDir, "split.txt");
 		for (const token of ["xoxb-TEST-0", `ghp_${"A".repeat(36)}`]) {
 			// The chunk boundary falls inside the token.
 			writeFileSync(file, `${"a ".repeat(UPLOAD_SCAN_CHUNK_BYTES / 2 - 1)} ${token}\n${"b ".repeat(1000)}`);
-			expect(() => checkUploadable(file, deps)).toThrow(/token-like secret/);
+			expect(() => readUploadable(file, deps)).toThrow(/token-like secret/);
 		}
 		// `ask-…` is not an `sk-` key even when the carried-over tail starts at its `s`.
 		const head = "a".repeat(UPLOAD_SCAN_CHUNK_BYTES - UPLOAD_SCAN_CARRY_CHARS);
 		writeFileSync(file, `${head}sk-${"b".repeat(UPLOAD_SCAN_CARRY_CHARS - 3)}${"c ".repeat(1000)}`);
-		expect(checkUploadable(file, deps)).toBe(file);
+		expect(readUploadable(file, deps).path).toBe(file);
 	});
 
-	test("checkUploadable: a glued word is no key at any alignment of the carry cut; a real key is refused at all of them", () => {
+	test("readUploadable: a glued word is no key at any alignment of the carry cut; a real key is refused at all of them", () => {
 		const deps = { homeDir, workspaceDir, userHome };
 		const file = join(workspaceDir, "cut-edge.txt");
 		const filler = (length: number) => "w".repeat(length);
@@ -1138,18 +1224,18 @@ describe("host tools", () => {
 			for (const at of [cut - 1, cut, cut + 1]) {
 				// `x` before the key: a longer word, not a key, wherever the cut falls (also on the key's first character).
 				writeFileSync(file, `${filler(at - 1)}x${key}${after}`);
-				expect(checkUploadable(file, deps)).toBe(file);
+				expect(readUploadable(file, deps).path).toBe(file);
 				// A space before it: a key, wherever the cut falls.
 				writeFileSync(file, `${filler(at - 1)} ${key}${after}`);
-				expect(() => checkUploadable(file, deps)).toThrow(/token-like secret/);
+				expect(() => readUploadable(file, deps)).toThrow(/token-like secret/);
 			}
 			// The cut falls inside the key.
 			writeFileSync(file, `${filler(UPLOAD_SCAN_CHUNK_BYTES - 8 - 1)} ${key}${after}`);
-			expect(() => checkUploadable(file, deps)).toThrow(/token-like secret/);
+			expect(() => readUploadable(file, deps)).toThrow(/token-like secret/);
 		}
 	});
 
-	describe("checkUploadable: short `sk-` runs in binary data are not keys", () => {
+	describe("readUploadable: short `sk-` runs in binary data are not keys", () => {
 		const padding = "\u0001".repeat(3 * 1024 * 1024 + 1);
 		const short = [`\u0000sk-a\u0000`, `\u0000sk-${"b".repeat(19)}\u0000`];
 
@@ -1157,7 +1243,7 @@ describe("host tools", () => {
 			const deps = { homeDir, workspaceDir, userHome };
 			const file = join(workspaceDir, "binary.bin");
 			writeFileSync(file, `${padding.slice(0, 1024)}${short.join("")}${padding}`);
-			expect(checkUploadable(file, deps)).toBe(file);
+			expect(readUploadable(file, deps).path).toBe(file);
 		});
 
 		test("`sk-` + 20, `sk-ant-` + 20 and an `xoxb-` token past 3MB are refused", () => {
@@ -1165,7 +1251,7 @@ describe("host tools", () => {
 			const file = join(workspaceDir, "binary.bin");
 			for (const token of [`sk-${"b".repeat(20)}`, `sk-ant-${"b".repeat(20)}`, "xoxb-TEST-0"]) {
 				writeFileSync(file, `${padding}\u0000${token}\u0000`);
-				expect(() => checkUploadable(file, deps)).toThrow(/token-like secret/);
+				expect(() => readUploadable(file, deps)).toThrow(/token-like secret/);
 			}
 		});
 
@@ -1174,7 +1260,7 @@ describe("host tools", () => {
 		});
 	});
 
-	test("checkUploadable protects npm, kube, docker, gcloud, agy-accounts and gemini credentials; other files in the home pass", () => {
+	test("readUploadable protects npm, kube, docker, gcloud, agy-accounts and gemini credentials; other files in the home pass", () => {
 		const deps = { homeDir, workspaceDir, userHome };
 		const files = [
 			join(userHome, ".npmrc"),
@@ -1187,11 +1273,11 @@ describe("host tools", () => {
 		for (const file of files) {
 			mkdirSync(dirname(file), { recursive: true });
 			writeFileSync(file, "harmless\n");
-			expect(() => checkUploadable(file, deps)).toThrow(/protected directory/);
+			expect(() => readUploadable(file, deps)).toThrow(/protected directory/);
 		}
 		const plain = join(userHome, "notes.txt");
 		writeFileSync(plain, "harmless\n");
-		expect(checkUploadable(plain, deps)).toBe(plain);
+		expect(readUploadable(plain, deps).path).toBe(plain);
 	});
 
 	test("upload tools need an owner DM origin", () => {
@@ -1351,7 +1437,7 @@ describe("file upload thread routing (daemon)", () => {
 		expect(transport.calls.filter((c) => c.method === "uploadFile").at(-1)).toMatchObject({
 			channelId: CHANNEL,
 			messageReference: { messageId: "700000000000000001" },
-			filePath: file,
+			filename: "flow.html",
 		});
 
 		daemon.store.insertLane({

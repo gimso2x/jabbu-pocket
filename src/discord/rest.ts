@@ -1,5 +1,3 @@
-import { stat } from "node:fs/promises";
-import { basename } from "node:path";
 import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { type ApplicationInfo, parseApplicationInfo } from "./app-check";
 import type { CreateForumPostArgs } from "./forum-tags";
@@ -286,18 +284,10 @@ export class DiscordRest {
 
 	async uploadFile(args: UploadFileArgs): Promise<{ id: string }> {
 		checkContent(args.content);
-		let size: number;
-		try {
-			size = (await stat(args.filePath)).size;
-		} catch (err) {
-			throw new DiscordCallError(
-				"definitive",
-				`discord upload: cannot read file (${(err as NodeJS.ErrnoException).code})`,
-			);
-		}
+		const size = args.bytes.byteLength;
 		if (size > UPLOAD_LIMIT_BYTES)
 			throw new DiscordCallError("definitive", `discord upload too large: ${size} bytes > 25 MiB`);
-		const filename = args.filename ?? basename(args.filePath);
+		const { filename } = args;
 		const form = new FormData();
 		const payloadJson = JSON.stringify({
 			...(args.content === undefined ? {} : { content: args.content }),
@@ -307,7 +297,7 @@ export class DiscordRest {
 			...nonce(args.nonce),
 		});
 		form.append("payload_json", payloadJson);
-		form.append("files[0]", Bun.file(args.filePath), filename);
+		form.append("files[0]", new Blob([args.bytes]), filename);
 		// Not a wall-clock deadline (it would kill a slow upload): size-proportional, 256 KiB/s floor, 5 min cap.
 		const timeoutMs = Math.min(300_000, Math.max(this.#timeoutMs, Math.ceil((size / 262_144) * 1000)));
 		const body = await this.#request("POST", `/channels/${args.channelId}/messages`, { form }, timeoutMs);

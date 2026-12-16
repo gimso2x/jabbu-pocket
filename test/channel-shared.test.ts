@@ -1,7 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { countsTowardDeadLetter, SingleFlightBackfill } from "../src/channel/backfill";
 import { cardRuns } from "../src/channel/card";
 import { isChannelMessageAddressed, recordPeerInbound, resolveThreadLinks } from "../src/channel/inbound";
@@ -286,13 +283,12 @@ describe("ChannelRegistry", () => {
 		const dm = { conversationId: OWNER_DM };
 		const ref = await port.post(dm, { text: `토큰 ${token}` });
 		await port.edit(ref, { text: `고침 ${token}` });
-		const file = join(tmpdir(), `registry-upload-${process.pid}.txt`);
-		writeFileSync(file, "x");
-		try {
-			await port.uploadFile(dm, { path: file, title: `제목 ${token}`, comment: `설명 ${token}` });
-		} finally {
-			rmSync(file, { force: true });
-		}
+		await port.uploadFile(dm, {
+			name: "registry-upload.txt",
+			bytes: new TextEncoder().encode("x"),
+			title: `제목 ${token}`,
+			comment: `설명 ${token}`,
+		});
 
 		const seen = JSON.stringify(transport.calls);
 		expect(seen).not.toContain(token);
@@ -317,7 +313,7 @@ describe("ChannelRegistry", () => {
 			.get("discord")
 			.uploadFile(
 				{ conversationId: OWNER_DM },
-				{ path: "/tmp/a.txt", title: `제목 ${token}`, comment: `설명 ${token}` },
+				{ name: "a.txt", bytes: new Uint8Array(), title: `제목 ${token}`, comment: `설명 ${token}` },
 			);
 		expect(uploads).toEqual([{ title: `제목 ${REDACTED}`, comment: `설명 ${REDACTED}` }]);
 	});
