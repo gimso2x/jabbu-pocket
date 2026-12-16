@@ -19,7 +19,7 @@ const COMMAND_TIMEOUT_MS = 20_000;
 const STDOUT_CAP = 1_000_000;
 
 /** `account`: the Antigravity account label from config `agyAccount` (the agy output names none). */
-export type UsageSource = { name: string; account?: string; accounts?: UsageAccount[] } & (
+export type UsageSource = { name: string; account?: string; accounts?: UsageAccount[]; stale?: true } & (
 	| { ok: true; rows: UsageRow[] }
 	| { ok: false; error: string }
 );
@@ -57,11 +57,18 @@ async function readAgySource(config: UsageLimitsConfig, run: ProcessRunner): Pro
 	if (config.agy === undefined) return undefined;
 	const activeLabel = config.agyAccount === undefined ? undefined : await readAccount(config.agyAccount, run);
 	if (config.agyAccountsDir !== undefined) {
-		const multi = await collectAgyAccounts(config.agy, config.agyAccountsDir, activeLabel, run);
+		const multi = await collectAgyAccounts(config.agy, config.agyAccountsDir, activeLabel, run, {
+			allowStaleOnFailure: true,
+		});
 		if (multi !== undefined) {
 			const primary = multi.accounts.find((entry) => entry.active) ?? multi.accounts[0];
 			const account = multi.account ?? primary?.name;
-			const base = { name: "Antigravity", ...(account === undefined ? {} : { account }), accounts: multi.accounts };
+			const base = {
+				name: "Antigravity",
+				...(account === undefined ? {} : { account }),
+				accounts: multi.accounts,
+				...(multi.stale === true ? { stale: true as const } : {}),
+			};
 			if (primary === undefined || !primary.ok)
 				return { ...base, ok: false, error: primary?.error ?? "유효한 계정 없음" };
 			return { ...base, ok: true, rows: primary.rows };

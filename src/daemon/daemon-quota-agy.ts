@@ -43,13 +43,10 @@ export async function pollAgyLoginExpired(ctx: DaemonContext, run: ProcessRunner
 			"--print-timeout",
 			"25s",
 		];
-		const collected = await collectAgyAccounts(
-			argv,
-			accounts.dir,
-			undefined,
-			run,
-			accounts.appDataPrefix === undefined ? undefined : { appDataPrefix: accounts.appDataPrefix },
-		);
+		const collected = await collectAgyAccounts(argv, accounts.dir, undefined, run, {
+			...(accounts.appDataPrefix === undefined ? {} : { appDataPrefix: accounts.appDataPrefix }),
+			allowStaleOnFailure: false,
+		});
 		const raw = store.getCursor(AGY_LOGIN_EXPIRED_CURSOR);
 		const told = parseAgyLoginExpiredTold(raw);
 		const transition = evaluateAgyLoginExpired(told, collected?.accounts);

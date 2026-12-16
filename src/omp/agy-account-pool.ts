@@ -23,12 +23,38 @@ export function tokenEmail(path: string): string | undefined {
 	}
 }
 
+export function tokenExpiryMs(path: string): number | undefined {
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+		const record = parsed as Record<string, unknown>;
+		for (const key of ["expires_at", "expiry_date"]) {
+			const value = record[key];
+			if (typeof value === "number" && Number.isFinite(value)) {
+				return value < 1e12 ? value * 1000 : value;
+			}
+			if (typeof value === "string") {
+				const ms = Date.parse(value);
+				if (Number.isFinite(ms)) return ms;
+			}
+		}
+		return undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 function shouldSyncToken(src: string, dst: string): boolean {
 	if (!existsSync(src)) return false;
 	if (!existsSync(dst)) return true;
 	const srcEmail = tokenEmail(src);
 	const dstEmail = tokenEmail(dst);
 	if (srcEmail !== undefined && dstEmail !== undefined && srcEmail !== dstEmail) return true;
+	if (srcEmail !== undefined && srcEmail === dstEmail) {
+		const srcExpiry = tokenExpiryMs(src);
+		const dstExpiry = tokenExpiryMs(dst);
+		if (dstExpiry !== undefined && srcExpiry !== undefined && dstExpiry >= srcExpiry) return false;
+	}
 	try {
 		return statSync(src).mtimeMs > statSync(dst).mtimeMs;
 	} catch {
