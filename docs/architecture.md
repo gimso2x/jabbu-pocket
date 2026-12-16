@@ -394,6 +394,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `src/dev/test-sleeps.ts` | 시험에 새로 넣은 고정 sleep | `// sleep-ok: <이유>` |
 | `src/dev/check-layers.ts` | §2.1 표의 계층 역참조, omp 패키지 import | `src/dev/layer-baseline.json` |
 | `src/dev/check-patterns.ts` | 빈 catch, `as unknown as`, 손으로 짠 tmp+rename | `src/dev/pattern-baseline.json`, `// catch-ok:`, `// atomic-ok:` |
+| `src/dev/check-tool-params.ts` | 호스트 도구 스키마(`parameters.properties`)와 실행 함수의 `params.*` 읽기 불일치, 따라갈 수 없는 `params` 통째 전달 | `// unused-param: <이유>` |
 | `scripts/tla-covered.ts` | TLA+ 모델이 덮는 파일을 모델 확인 없이 바꾸기 | `spec/tla/mailbox/covered.blobs`, `spec/tla/land/covered.blobs` |
 | `src/dev/prompt-size.ts` | 바닥글·회상 총량이 상한 초과 | `src/dev/prompt-size-baseline.json`, `check`의 `--max-ratio` |
 | `scripts/check-structural-perf.ts` | 턴당 SQLite 쓰기·`status` 쓰기·변경 없는 `cost-ledger` 재읽기 바이트 같은 구조 카운터 회귀 | `scripts/structural-perf-budget.json` |
