@@ -362,11 +362,25 @@ describe("dashboard-jobs", () => {
 				["audit", "running", "ok"],
 			]);
 			expect(jobs[0]).toMatchObject({
-				title: "/srv/jabbu-fable-diet7.service.sh",
+				title: "fable-diet7",
 				pid: 501,
 				startedAt: "2026-11-04T22:46:40+09:00",
 				detail: "systemd 유닛 jabbu-fable-diet7.service",
 			});
+		});
+
+		test("a unit's --description is its title; systemd's default (the command line) is not", async () => {
+			const stdout = [
+				transient("jabbu-review-council-1.service", 701, { Description: "협의 리뷰 결과 대기" }),
+				transient("jabbu-review-council-2.service", 702, {
+					Description: String.raw`/usr/bin/bash -c "\n\tH=\$1; marker=\$2"`,
+				}),
+			].join("\n\n");
+			const jobs = await jobsOf({ run: listing(stdout) });
+			expect(jobs.map((job) => [job.name, job.title])).toEqual([
+				["review-council-1", "협의 리뷰 결과 대기"],
+				["review-council-2", "review-council-2"],
+			]);
 		});
 
 		test("only jabbu-* units are jobs: another prefix is not asked for and not listed", async () => {

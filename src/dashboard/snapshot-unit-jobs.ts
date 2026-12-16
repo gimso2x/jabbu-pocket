@@ -60,9 +60,12 @@ export async function readUnitJobs(
 		if (!JOB_NAME.test(name) || known.has(name) || knownPids.has(pid)) continue;
 		known.add(name);
 		const started = parseUnixTimestamp(unit.get("ActiveEnterTimestamp") ?? "");
+		const description = unit.get("Description");
 		jobs.push({
 			name,
-			title: jobText(unit.get("Description"), JOB_TITLE_CHARS) ?? name,
+			// `systemd-run` without `--description` describes the unit by its command line (`/usr/bin/bash -c "…"`):
+			// a script body is no title, so such a unit goes by its name.
+			title: (description?.startsWith("/") ? undefined : jobText(description, JOB_TITLE_CHARS)) ?? name,
 			state: "running",
 			...(started === undefined ? {} : { startedAt: localIso(started, timezone) }),
 			updatedAt: localIso(now, timezone),
