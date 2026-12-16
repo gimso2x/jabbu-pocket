@@ -13,7 +13,7 @@ import { type ReadTask, readTaskSql, type TaskRow, type TaskSql } from "../tasks
 import { headlessStatusFromLedger } from "../tasks/runtime";
 import { localIso } from "../time";
 import type { PeerInstall } from "./peers";
-import { readDb } from "./read-db";
+import { readDb, rows } from "./read-db";
 import { sharedTaskEvalMemo } from "./task-eval-memo";
 import { taskTurnFields } from "./turn";
 import {
@@ -32,22 +32,13 @@ export { originLabel, withTimeout };
 const ACTIVE_LAND_STATES = "'pending','pr-open','blocked','merged-not-pushed'";
 const FLOW_NOW_MSG_CHARS = 70;
 
-function tryRows<T>(db: Database, sql: string, ...params: Array<string | number>): T[] {
-	try {
-		return db.query(sql).all(...params) as T[];
-	} catch (error) {
-		if (error instanceof Error && /no such table/.test(error.message)) return [];
-		throw error;
-	}
-}
-
 const safeHttpsUrl = (raw: unknown): string | undefined =>
 	typeof raw === "string" && raw.startsWith("https://") ? raw : undefined;
 
 /** `origin_key -> redacted title` map for `turn-board` to display lane titles instead of initial prompts. */
 export function readLaneTitleMap(db: Database): Map<string, string> {
 	const map = new Map<string, string>();
-	for (const row of tryRows<{ origin_key: string; title: string }>(db, "SELECT origin_key, title FROM lanes")) {
+	for (const row of rows<{ origin_key: string; title: string }>(db, "SELECT origin_key, title FROM lanes")) {
 		const title = redact(row.title);
 		if (title !== "") map.set(row.origin_key, title);
 	}
@@ -56,7 +47,7 @@ export function readLaneTitleMap(db: Database): Map<string, string> {
 
 /** Registration to first `working → review` move (ms) of every TASK in the last 30 days, newest first, up to 200. */
 export function taskDurationSamples(db: Database, now: number): number[] {
-	return tryRows<{ ms: number }>(
+	return rows<{ ms: number }>(
 		db,
 		`SELECT MIN(tr.at) - t.created_at AS ms FROM task_transitions tr JOIN tasks t ON t.task_id = tr.task_id
 		WHERE tr.from_status = 'working' AND tr.to_status = 'review'
@@ -105,7 +96,7 @@ function readInstallLanes(
 	} catch {
 		laneTypical = undefined;
 	}
-	return tryRows<LaneQueryRow>(
+	return rows<LaneQueryRow>(
 		db,
 		`SELECT name, origin_key, title, status, cwd, created_at, updated_at,
 		CASE WHEN json_valid(meta) THEN json_extract(meta, '$.milestoneEvidence.file') END AS evidence_file,
@@ -204,6 +195,26 @@ export function makeDurationOf(
 	};
 }
 
+/** The open TASKs, and the ones closed in the last `closedDays` (newest first, at most `closedLimit`). */
+export function readTaskLists(
+	db: Database,
+	now: number,
+	closedDays: number,
+	closedLimit: number,
+): { open: ReadTask[]; closed: ReadTask[] } {
+	return {
+		open: rows<TaskSql>(db, "SELECT * FROM tasks WHERE status IN ('working','blocked','review') ORDER BY task_id").map(
+			readTaskSql,
+		),
+		closed: rows<TaskSql>(
+			db,
+			"SELECT * FROM tasks WHERE status IN ('done','cancelled') AND closed_at >= ? ORDER BY closed_at DESC LIMIT ?",
+			now - closedDays * 86_400_000,
+			closedLimit,
+		).map(readTaskSql),
+	};
+}
+
 /** Reads open and recent closed TASKs from every configured peer DB; unreadable peers are skipped. */
 export async function readPeerTasks(
 	peers: readonly PeerInstall[],
@@ -227,16 +238,7 @@ export async function readPeerTasks(
 		try {
 			const db = readDb(dbPath);
 			const durationOf = makeDurationOf(() => db, opts.now);
-			const openRows = tryRows<TaskSql>(
-				db,
-				"SELECT * FROM tasks WHERE status IN ('working','blocked','review') ORDER BY task_id",
-			).map(readTaskSql);
-			const closedRows = tryRows<TaskSql>(
-				db,
-				"SELECT * FROM tasks WHERE status IN ('done','cancelled') AND closed_at >= ? ORDER BY closed_at DESC LIMIT ?",
-				opts.now - opts.closedDays * 86_400_000,
-				opts.closedLimit,
-			).map(readTaskSql);
+			const { open: openRows, closed: closedRows } = readTaskLists(db, opts.now, opts.closedDays, opts.closedLimit);
 			const described = await Promise.all(
 				openRows.map(async ({ row, broken }): Promise<TaskInfo> => {
 					const info: TaskInfo = { ...baseTask({ row, broken }, opts.timezone, peer.name), ...durationOf(row) };
@@ -297,11 +299,11 @@ function buildFlowsFromDb(
 	const since = now - FLOW_WINDOW_MS;
 	const scope =
 		"thread_ref IN (SELECT thread_ref FROM tasks WHERE created_at >= ? OR status IN ('working','blocked','review'))";
-	const read = tryRows<TaskSql>(handle, `SELECT * FROM tasks WHERE ${scope} ORDER BY created_at, task_id`, since).map(
+	const read = rows<TaskSql>(handle, `SELECT * FROM tasks WHERE ${scope} ORDER BY created_at, task_id`, since).map(
 		(r) => readTaskSql(r).row,
 	);
 	if (read.length === 0) return [];
-	const transitions = tryRows<FlowTransition>(
+	const transitions = rows<FlowTransition>(
 		handle,
 		`SELECT task_id AS taskId, from_status AS fromStatus, to_status AS toStatus, actor, reason, at
 		FROM task_transitions WHERE task_id IN (SELECT task_id FROM tasks WHERE ${scope}) ORDER BY transition_id`,
@@ -342,7 +344,7 @@ function buildFlowsFromDb(
 			const cut = msg.length > FLOW_NOW_MSG_CHARS ? `${msg.slice(0, FLOW_NOW_MSG_CHARS - 1).join("")}…` : msg.join("");
 			line = `${here.taskId} ${stage?.label ?? ""}${cut === "" ? "" : ` · ${cut}`}${open.length > 1 ? ` · 외 열림 ${open.length - 1}` : ""}`;
 		}
-		const request = tryRows<{ text_ref: string; platform_message_id: string; created_at: number }>(
+		const request = rows<{ text_ref: string; platform_message_id: string; created_at: number }>(
 			handle,
 			"SELECT text_ref, platform_message_id, created_at FROM inbound WHERE thread_ref = ? ORDER BY inbound_id LIMIT 1",
 			rawThreadRef,

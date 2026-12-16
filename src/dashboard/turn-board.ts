@@ -11,7 +11,7 @@ import { INBOUND_STARVATION_MS } from "../ops/gates";
 import type { ContextLoad } from "./context-load";
 import { readLaneTitleMap } from "./peer-work";
 import type { PeerInstall } from "./peers";
-import { readDb } from "./read-db";
+import { readDb, rows } from "./read-db";
 import { cleanError } from "./section-cache";
 import type { SessionModel } from "./session-model";
 
@@ -147,16 +147,6 @@ export interface TurnsSectionDeps {
 		model: string | null;
 		thinking: string | null;
 	}) => SessionModel | undefined;
-}
-
-/** Rows of a read-only query; a database that predates the table simply has none. */
-export function rows<T>(db: Database, sql: string, ...params: Array<string | number>): T[] {
-	try {
-		return db.query(sql).all(...params) as T[];
-	} catch (error) {
-		if (error instanceof Error && /no such table/.test(error.message)) return [];
-		throw error;
-	}
 }
 
 function readInstallTurns(

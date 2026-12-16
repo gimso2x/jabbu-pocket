@@ -1,8 +1,8 @@
 // Discord Gateway v10 client on Bun's global WebSocket (JSON encoding, one shard, no compression).
-// The reconnect skeleton is shared (src/channel/socket-base.ts); here: op codes, heartbeat ACKs, resume, fatal closes.
+// Owns the reconnect skeleton too: generation counter, exponential backoff, guarded socket close, the first-start
+// promise and the up/down+since connection state, next to the op codes, heartbeat ACKs, resume and fatal closes.
 
 import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
-import { SocketBase, type SocketTimers } from "../channel/socket-base";
 import { record, usableDispatch } from "./gateway-frames";
 import {
 	type Frame,
@@ -33,7 +33,45 @@ import {
 } from "./transport";
 
 /** Timer seam: the gateway's heartbeat, reconnect and backoff waits all go through it, so tests drive time by hand. */
-export type GatewayTimers = SocketTimers;
+export interface GatewayTimers {
+	set(fn: () => void, ms: number): unknown;
+	clear(handle: unknown): void;
+}
+
+const REAL_TIMERS: GatewayTimers = {
+	set: (fn, ms) => setTimeout(fn, ms),
+	clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+/**
+ * Socket up/down rule. Starts `down` at construction; `connected` goes up; `reconnecting` goes down only from up (while
+ * already down `since` is kept, so a long outage ages instead of resetting on each backoff). Errors never change the
+ * state: the client reports handler and parse errors on a live socket and on every reconnect backoff.
+ */
+export class SocketConnectionState {
+	#state: "up" | "down" = "down";
+	#since: number;
+
+	constructor(now: number) {
+		this.#since = now;
+	}
+
+	on(event: "connected" | "reconnecting" | "error", now: number): void {
+		if (event === "connected" && this.#state !== "up") {
+			this.#state = "up";
+			this.#since = now;
+		} else if (event === "reconnecting" && this.#state === "up") {
+			this.#state = "down";
+			this.#since = now;
+		}
+	}
+
+	snapshot(): { state: "up" | "down"; since: number } {
+		return { state: this.#state, since: this.#since };
+	}
+}
+
+type GatewayReady = { botUserId: string; applicationId: string };
 
 export interface DiscordGatewayOptions {
 	token: string;
@@ -63,8 +101,19 @@ export interface DiscordGatewayOptions {
  * every Dispatch's `s`; a lost connection resumes on the resume URL. A beat whose predecessor got no ACK marks a
  * zombie connection (closed, resumed). Reconnect (op 7) resumes at once; Invalid Session (op 9) resumes when `d` is
  * true. Only one at-once reconnect per session; a repeat waits the backoff. Fatal close codes stop the client. */
-export class DiscordGateway extends SocketBase<{ botUserId: string; applicationId: string }> {
+export class DiscordGateway {
 	readonly #opts: DiscordGatewayOptions;
+	readonly #timers: GatewayTimers;
+	readonly #now: () => number;
+	#ws: WebSocket | undefined;
+	#stopped = true;
+	/** Bumped whenever a socket is replaced; callbacks of older sockets compare against it and bail. */
+	#generation = 0;
+	/** Reconnect backoff step: `Math.min(backoffMaxMs, backoffBaseMs * 2 ** attempt++)`, reset on success. */
+	#attempt = 0;
+	#reconnectTimer: unknown;
+	#first: PromiseWithResolvers<GatewayReady> | undefined;
+	readonly #connection: SocketConnectionState;
 	readonly #random: () => number;
 	readonly #intents: number;
 	readonly #identifyGapMs: number;
@@ -87,26 +136,29 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 	#lastIdentifyAt = Number.NEGATIVE_INFINITY;
 
 	constructor(options: DiscordGatewayOptions) {
-		super({
-			backoffBaseMs: options.backoffBaseMs ?? 1_000,
-			backoffMaxMs: options.backoffMaxMs ?? 60_000,
-			...(options.now === undefined ? {} : { now: options.now }),
-			...(options.timers === undefined ? {} : { timers: options.timers }),
-			onError: options.onError,
-			onReconnect: options.onReconnect,
-		});
 		this.#opts = options;
+		this.#timers = options.timers ?? REAL_TIMERS;
+		this.#now = options.now ?? Date.now;
+		this.#connection = new SocketConnectionState(this.#now());
 		this.#random = options.random ?? Math.random;
 		this.#intents = options.intents ?? DISCORD_INTENTS;
 		this.#identifyGapMs = options.identifyGapMs ?? 5_000;
 	}
 
 	/** Resolves on the first Ready. Rejects on a fatal close or a refused gateway URL lookup; other failures retry. */
-	start(): Promise<{ botUserId: string; applicationId: string }> {
-		if (!this.stopped) return Promise.reject(new Error("discord gateway already started"));
-		const ready = this.beginStart();
-		void this.connect();
-		return ready;
+	start(): Promise<GatewayReady> {
+		if (!this.#stopped) return Promise.reject(new Error("discord gateway already started"));
+		this.#stopped = false;
+		this.#attempt = 0;
+		const first = Promise.withResolvers<GatewayReady>();
+		this.#first = first;
+		void this.#connect();
+		return first.promise;
+	}
+
+	/** Up from Ready/Resumed until the connection is lost. */
+	connectionState(): { state: "up" | "down"; since: number } {
+		return this.#connection.snapshot();
 	}
 
 	stop(): void {
@@ -114,18 +166,24 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 		this.#clearHello();
 		this.#upSince = undefined;
 		this.#acked = false;
-		this.halt(new Error("discord gateway stopped before ready"), 1000);
+		this.#stopped = true;
+		this.#generation++;
+		this.#clearReconnectTimer();
+		this.#closeSocket(1000);
+		this.#connection.on("reconnecting", this.#now());
+		this.#first?.reject(new Error("discord gateway stopped before ready"));
+		this.#first = undefined;
 		// A later start() identifies anew: resuming a stale session would never answer Ready, so start() never settled.
 		this.#dropSession();
 	}
 
 	#clearHeartbeat(): void {
-		this.timers.clear(this.#heartbeatTimer);
+		this.#timers.clear(this.#heartbeatTimer);
 		this.#heartbeatTimer = undefined;
 	}
 
 	#clearHello(): void {
-		this.timers.clear(this.#helloTimer);
+		this.#timers.clear(this.#helloTimer);
 		this.#helloTimer = undefined;
 	}
 
@@ -140,19 +198,20 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 		return this.#baseUrl;
 	}
 
-	protected override async connect(): Promise<void> {
-		if (this.stopped) return;
-		const gen = this.bumpGeneration();
+	async #connect(): Promise<void> {
+		if (this.#stopped) return;
+		const gen = ++this.#generation;
 		const resumeUrl = this.#sessionId === undefined ? undefined : this.#resumeUrl;
 		let url: string;
 		try {
 			url = resumeUrl ?? (await this.#resolveBaseUrl());
 		} catch (err) {
-			if (gen !== this.generation) return;
-			this.report(err);
+			if (gen !== this.#generation) return;
+			this.#report(err);
 			if (err instanceof DiscordCallError && err.kind === "definitive") {
 				// The gateway URL lookup was refused (bad token): retrying will not help — after start the same refusal is fatal on the third, so the daemon surfaces it instead of retrying forever.
-				const first = this.takeFirst();
+				const first = this.#first;
+				this.#first = undefined;
 				if (first !== undefined || ++this.#definitiveLookupFailures >= 3) {
 					this.stop();
 					if (first !== undefined) first.reject(err);
@@ -162,34 +221,34 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 			}
 			// A parked /gateway/bot bucket: wait out retry_after instead of the gateway's own backoff.
 			const parked = err instanceof DiscordRateLimitedError ? err.retryAfterMs : 0;
-			this.scheduleConnect(Math.max(this.nextBackoff(), parked));
+			this.#scheduleConnect(Math.max(this.#nextBackoff(), parked));
 			return;
 		}
-		if (gen !== this.generation) return;
+		if (gen !== this.#generation) return;
 
 		let ws: WebSocket;
 		try {
 			ws = new WebSocket(withQuery(url));
 		} catch (err) {
 			// A gateway URL that is no URL: forget it (the lookup runs again), and a bad resume URL drops the session.
-			this.report(new Error(`discord gateway url unusable: ${err instanceof Error ? err.message : String(err)}`));
+			this.#report(new Error(`discord gateway url unusable: ${err instanceof Error ? err.message : String(err)}`));
 			if (resumeUrl === undefined) this.#baseUrl = undefined;
 			else this.#dropSession();
-			this.scheduleConnect(this.nextBackoff());
+			this.#scheduleConnect(this.#nextBackoff());
 			return;
 		}
-		this.ws = ws;
+		this.#ws = ws;
 		// No hello-timer clear here: every path into connect() already cleared it, and a stale callback bails on the generation check.
-		this.#helloTimer = this.timers.set(() => {
-			if (gen === this.generation) this.#reconnect("hello timeout", { newSession: false, delay: "backoff" });
+		this.#helloTimer = this.#timers.set(() => {
+			if (gen === this.#generation) this.#reconnect("hello timeout", { newSession: false, delay: "backoff" });
 		}, HELLO_TIMEOUT_MS);
 		const resuming = resumeUrl !== undefined;
-		const current = (): boolean => this.isCurrent(gen, ws);
+		const current = (): boolean => gen === this.#generation && this.#ws === ws;
 		ws.addEventListener("message", (ev) => {
 			if (current()) this.#onFrame(gen, ev.data, resuming);
 		});
 		ws.addEventListener("error", () => {
-			if (current()) this.report(new Error("discord gateway websocket error"));
+			if (current()) this.#report(new Error("discord gateway websocket error"));
 		});
 		ws.addEventListener("close", (ev) => {
 			if (current()) this.#onClose(ev.code, ev.reason);
@@ -197,7 +256,7 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 	}
 
 	#send(payload: { op: number; d: unknown }): void {
-		const ws = this.ws;
+		const ws = this.#ws;
 		if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
 	}
 
@@ -205,7 +264,7 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 		const bytes = frameByteLength(data);
 		if (bytes !== undefined && bytes > MAX_GATEWAY_FRAME_BYTES) {
 			this.#seq = skippedFrameSeq(data, this.#seq);
-			this.report(new Error(oversizedFrameError(bytes)));
+			this.#report(new Error(oversizedFrameError(bytes)));
 			this.#reconnect("oversized frame", { newSession: false, delay: 0 });
 			return;
 		}
@@ -213,11 +272,11 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 		try {
 			frame = JSON.parse(typeof data === "string" ? data : String(data)) as Frame;
 		} catch {
-			this.report(new Error("unparseable discord gateway frame"));
+			this.#report(new Error("unparseable discord gateway frame"));
 			return;
 		}
 		if (typeof frame !== "object" || frame === null || Array.isArray(frame)) {
-			this.report(new Error("non-object discord gateway frame"));
+			this.#report(new Error("non-object discord gateway frame"));
 			return;
 		}
 		if (typeof frame.s === "number" && this.#seq !== undefined && frame.s > this.#seq + 1)
@@ -227,25 +286,25 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 			case OP.HELLO: {
 				this.#clearHello();
 				// HELLO alone proves nothing: the session must come up (Ready/Resumed) within the same wait.
-				this.#helloTimer = this.timers.set(() => {
-					if (gen === this.generation) this.#reconnect("ready timeout", { newSession: false, delay: "backoff" });
+				this.#helloTimer = this.#timers.set(() => {
+					if (gen === this.#generation) this.#reconnect("ready timeout", { newSession: false, delay: "backoff" });
 				}, HELLO_TIMEOUT_MS);
 				const interval = record(frame.d).heartbeat_interval;
 				if (typeof interval !== "number" || !(interval > 0) || interval > MAX_HEARTBEAT_MS) {
-					this.report(new Error("discord hello with an unusable heartbeat_interval"));
+					this.#report(new Error("discord hello with an unusable heartbeat_interval"));
 					this.#reconnect("bad hello", { newSession: false, delay: "backoff" });
 					return;
 				}
 				this.#awaitingAck = false;
 				this.#clearHeartbeat();
-				this.#heartbeatTimer = this.timers.set(() => this.#beat(gen, interval), interval * this.#random());
+				this.#heartbeatTimer = this.#timers.set(() => this.#beat(gen, interval), interval * this.#random());
 				if (resuming && this.#sessionId !== undefined) {
 					this.#send({
 						op: OP.RESUME,
 						d: { token: this.#opts.token, session_id: this.#sessionId, seq: this.#seq ?? null },
 					});
 				} else {
-					this.#lastIdentifyAt = this.now();
+					this.#lastIdentifyAt = this.#now();
 					this.#send({
 						op: OP.IDENTIFY,
 						d: {
@@ -281,26 +340,26 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 				this.#dispatch(frame.t ?? "", frame.d);
 				return;
 			default:
-				this.report(new Error(`unknown discord gateway op ${frame.op}`));
+				this.#report(new Error(`unknown discord gateway op ${frame.op}`));
 		}
 	}
 
 	#beat(gen: number, interval: number): void {
-		if (gen !== this.generation) return;
+		if (gen !== this.#generation) return;
 		if (this.#awaitingAck) {
 			this.#reconnect("heartbeat ack missing", { newSession: false, delay: 0 });
 			return;
 		}
 		this.#awaitingAck = true;
 		this.#send({ op: OP.HEARTBEAT, d: this.#seq ?? null });
-		this.#heartbeatTimer = this.timers.set(() => this.#beat(gen, interval), interval);
+		this.#heartbeatTimer = this.#timers.set(() => this.#beat(gen, interval), interval);
 	}
 
 	#dispatch(type: string, data: unknown): void {
 		const d = record(data);
 		const handlers = this.#opts.handlers;
 		if (!usableDispatch(type, d)) {
-			this.report(new Error(`discord ${type} without the fields the adapter reads`));
+			this.#report(new Error(`discord ${type} without the fields the adapter reads`));
 			return;
 		}
 		const guildId = typeof d.guild_id === "string" ? d.guild_id : typeof d.id === "string" ? d.id : undefined;
@@ -309,7 +368,7 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 				const user = record(d.user);
 				const application = record(d.application);
 				if ([d.session_id, d.resume_gateway_url, user.id, application.id].some((id) => typeof id !== "string")) {
-					this.report(new Error("discord ready without session or ids"));
+					this.#report(new Error("discord ready without session or ids"));
 					this.#reconnect("bad ready", { newSession: true, delay: "backoff" });
 					return;
 				}
@@ -317,13 +376,15 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 				this.#resumeUrl = d.resume_gateway_url as string;
 				const resumeError = resumeGatewayError(this.#resumeUrl, this.#baseUrl);
 				if (resumeError !== undefined) {
-					this.report(new Error(resumeError));
+					this.#report(new Error(resumeError));
 					this.#reconnect("resume gateway refused", { newSession: true, delay: "backoff" });
 					return;
 				}
 				this.#up();
 				this.#run(() => this.#opts.onReady?.({ resumed: false }));
-				this.resolveFirst({ botUserId: user.id as string, applicationId: application.id as string });
+				const first = this.#first;
+				this.#first = undefined;
+				first?.resolve({ botUserId: user.id as string, applicationId: application.id as string });
 				return;
 			}
 			case "RESUMED":
@@ -383,24 +444,25 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 	 * resets them once a connection proved stable. */
 	#up(): void {
 		this.#clearHello();
-		this.#upSince = this.now();
+		this.#upSince = this.#now();
 		this.#acked = false;
 		this.#unreadyReconnects = 0;
-		this.setUp();
+		this.#connection.on("connected", this.#now());
 	}
 
 	#run(handler: () => Promise<void> | void): void {
 		try {
-			Promise.resolve(handler()).catch((err: unknown) => this.report(err));
+			Promise.resolve(handler()).catch((err: unknown) => this.#report(err));
 		} catch (err) {
-			this.report(err);
+			this.#report(err);
 		}
 	}
 
 	#onClose(code: number, reason: string): void {
 		if (FATAL_CLOSE_CODES.has(code)) {
 			const error = new DiscordGatewayFatalError(code, reason);
-			const first = this.takeFirst();
+			const first = this.#first;
+			this.#first = undefined;
 			this.stop();
 			first?.reject(error);
 			this.#run(() => this.#opts.onFatal?.(error));
@@ -412,13 +474,20 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 	}
 
 	#reconnect(reason: string, plan: ReconnectPlan): void {
-		if (this.stopped) return;
+		if (this.#stopped) return;
 		this.#clearHeartbeat();
 		this.#clearHello();
 		if (plan.newSession) this.#dropSession();
-		this.replaceConnection(reason, plan.newSession ? 1000 : RESUMABLE_CLOSE);
-		const stable = this.#acked && this.#upSince !== undefined && this.now() - this.#upSince >= STABLE_MS;
-		if (stable) this.resetBackoff();
+		this.#generation++;
+		this.#closeSocket(plan.newSession ? 1000 : RESUMABLE_CLOSE);
+		this.#connection.on("reconnecting", this.#now());
+		try {
+			this.#opts.onReconnect?.(reason);
+		} catch (err) {
+			this.#report(err);
+		}
+		const stable = this.#acked && this.#upSince !== undefined && this.#now() - this.#upSince >= STABLE_MS;
+		if (stable) this.#attempt = 0;
 		if (stable) this.#immediate = 0;
 		// A gateway host that never comes up (dead host, retired endpoint): after a few such connections,
 		// forget the cached URL so the next connect re-runs the GET /gateway/bot lookup. A session held on a dead resume
@@ -430,15 +499,15 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 		}
 		this.#upSince = undefined;
 		this.#acked = false;
-		let delay = plan.delay === "backoff" ? this.nextBackoff() : plan.delay;
+		let delay = plan.delay === "backoff" ? this.#nextBackoff() : plan.delay;
 		// One at-once reconnect per session: a gateway or proxy replaying Reconnect frames gets backed off, not stormed.
-		if (delay === 0 && this.#immediate > 0 && !stable) delay = plan.repeat ?? this.nextBackoff();
+		if (delay === 0 && this.#immediate > 0 && !stable) delay = plan.repeat ?? this.#nextBackoff();
 		else if (delay === 0) this.#immediate += 1;
 		delay = Math.max(delay, plan.minDelay ?? 0);
 		// Without a session the next connection Identifies, which Discord rations: keep the gap since the last one.
 		if (this.#sessionId === undefined)
-			delay = Math.max(delay, this.#identifyGapMs - (this.now() - this.#lastIdentifyAt));
-		void (delay === 0 ? this.connect() : this.scheduleConnect(delay));
+			delay = Math.max(delay, this.#identifyGapMs - (this.#now() - this.#lastIdentifyAt));
+		void (delay === 0 ? this.#connect() : this.#scheduleConnect(delay));
 	}
 
 	#dropSession(): void {
@@ -446,5 +515,37 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 		this.#sessionId = undefined;
 		this.#resumeUrl = undefined;
 		this.#seq = undefined;
+	}
+
+	#report(err: unknown): void {
+		this.#opts.onError?.(err instanceof Error ? err : new Error(String(err)));
+	}
+
+	#nextBackoff(): number {
+		return Math.min(this.#opts.backoffMaxMs ?? 60_000, (this.#opts.backoffBaseMs ?? 1_000) * 2 ** this.#attempt++);
+	}
+
+	#closeSocket(code: number): void {
+		const ws = this.#ws;
+		this.#ws = undefined;
+		try {
+			ws?.close(code);
+		} catch {
+			// already closed
+		}
+	}
+
+	#scheduleConnect(delayMs: number): void {
+		if (this.#stopped) return;
+		this.#clearReconnectTimer();
+		this.#reconnectTimer = this.#timers.set(() => {
+			this.#reconnectTimer = undefined;
+			void this.#connect();
+		}, delayMs);
+	}
+
+	#clearReconnectTimer(): void {
+		this.#timers.clear(this.#reconnectTimer);
+		this.#reconnectTimer = undefined;
 	}
 }

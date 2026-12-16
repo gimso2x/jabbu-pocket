@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { SocketConnectionState } from "../src/channel/socket-base";
 import { ADAPTER_DOWN_ALERT_MS, AdapterDownAlert } from "../src/daemon/adapter-down-alert";
 import type { AdapterLoss } from "../src/daemon/adapter-loss";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { FeatureHealth } from "../src/daemon/feature-health";
+import { SocketConnectionState } from "../src/discord/gateway";
 import { createLogger } from "../src/log";
 import {
 	FunctionalReadiness,

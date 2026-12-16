@@ -1,7 +1,7 @@
 import { isChannelMainOrigin } from "./channel-meta";
 import type { HostMetricsInfo } from "./host-metrics";
 import { renderHostMetricsBody } from "./host-metrics-view";
-import { resetIn, usageLevel } from "./load-view";
+import { limitName, limitRows, resetIn, usageLevel, worstLevel } from "./load-view";
 import type { DispatchPoolInfo, PoolNodeInfo } from "./pool-nodes";
 import type { Section } from "./section";
 import type { DashboardSnapshot } from "./snapshot";
@@ -11,7 +11,8 @@ import type { UsageRow } from "./usage-limits-agy";
 
 /**
  * Self-contained P0 dashboard renderers shipped into `SCRIPT` (`html.ts`) beside `renderDashboardMain`.
- * Keep every function free of module-level helpers except shipped globals (`esc`, `usageLevel`, `resetIn`).
+ * Keep every function free of module-level helpers except shipped globals (`esc`, `usageLevel`, `resetIn`, the
+ * `limit*` helpers and `worstLevel` of `load-view.ts`).
  */
 
 /** Formats context tokens as `54.7k / 1.0M` or `295.9k` when window size is unknown. */
@@ -181,26 +182,6 @@ export function renderLiveRail(s: DashboardSnapshot, ago: (since: number) => str
  */
 export function renderQuotaGrid(usage: Section<UsageLimitsInfo>, clock: number): string {
 	if (!usage.ok) return `<p class="note">${esc(`한도를 읽지 못했어요: ${usage.error}`)}</p>`;
-	const groupOf = (label: string, sourceName: string): string => {
-		const paren = /\(([^)]+)\)/.exec(label);
-		if (paren) return paren[1] ?? "";
-		if (sourceName !== "Antigravity") return "";
-		return label.replace(/\s+models$/i, "").replace(/\s+and\s+/i, "·");
-	};
-	const sortRows = <T extends { label: string; window: string }>(rawRows: T[], sourceName: string) => {
-		const picked = rawRows.filter((row) => row.window !== "other");
-		const rows = (picked.length === 0 ? rawRows : picked).map((row) => ({
-			row,
-			group: groupOf(row.label, sourceName),
-		}));
-		const order = [...new Set(rows.map((r) => r.group))];
-		rows.sort(
-			(a, b) =>
-				order.indexOf(a.group) - order.indexOf(b.group) ||
-				(a.row.window === "5h" ? 0 : 1) - (b.row.window === "5h" ? 0 : 1),
-		);
-		return rows;
-	};
 	const rowHtml = (label: string, pct: number, resetsAt: number | undefined): string => {
 		const tone = usageLevel(pct);
 		const left = resetIn(resetsAt, clock);
@@ -211,18 +192,9 @@ export function renderQuotaGrid(usage: Section<UsageLimitsInfo>, clock: number):
 		rows: { row: UsageRow; group: string }[],
 		floor: "ok" | "danger",
 	): { worst: "ok" | "warn" | "danger"; dotTone: string; body: string } => {
-		let worst: "ok" | "warn" | "danger" = floor;
-		for (const { row } of rows) {
-			const t = usageLevel(row.remainingPct);
-			if (t === "danger" || (t === "warn" && worst === "ok")) worst = t;
-		}
+		const worst = worstLevel(rows, floor);
 		const dotTone = worst === "danger" ? "is-danger" : worst === "warn" ? "is-warning" : "is-success";
-		const body = rows
-			.map(({ row, group }) => {
-				const win = row.window === "5h" ? "5시간" : row.window === "weekly" ? "주간" : row.windowLabel;
-				return rowHtml(group === "" ? win : `${group} ${win}`, row.remainingPct, row.resetsAt);
-			})
-			.join("");
+		const body = rows.map(({ row, group }) => rowHtml(limitName(row, group), row.remainingPct, row.resetsAt)).join("");
 		return { worst, dotTone, body };
 	};
 
@@ -242,7 +214,7 @@ export function renderQuotaGrid(usage: Section<UsageLimitsInfo>, clock: number):
 					);
 					continue;
 				}
-				const rows = sortRows(acct.rows, source.name);
+				const rows = limitRows(acct.rows, source.name);
 				const { worst, dotTone, body } = quotaBody(rows, blkLeft !== "" ? "danger" : "ok");
 				cards.push(
 					`<div class="quota-card is-${worst}" data-quota-account="${esc(acct.name)}"><div class="quota-head"><i class="dot ${dotTone}" aria-hidden="true"></i><b>${esc(acct.name)}</b><span class="quota-tag">AGY</span>${pills}</div>${body}</div>`,
@@ -256,7 +228,7 @@ export function renderQuotaGrid(usage: Section<UsageLimitsInfo>, clock: number):
 			);
 			continue;
 		}
-		const rows = sortRows(source.rows, source.name);
+		const rows = limitRows(source.rows, source.name);
 		const { worst, dotTone, body } = quotaBody(rows, "ok");
 		cards.push(
 			`<div class="quota-card is-${worst}" data-quota-source="${esc(source.name)}"><div class="quota-head"><i class="dot ${dotTone}" aria-hidden="true"></i><b>${esc(source.name)}</b>${source.account ? `<span class="quota-tag">${esc(source.account)}</span>` : ""}</div>${body}</div>`,
@@ -285,14 +257,10 @@ export function renderQuotaSysCard(
 	pushCard: (id: string, title: string, level: string, body: string, wide?: boolean) => void,
 ): void {
 	let level: "ok" | "warn" | "bad" = "ok";
-	const applyRows = (rawRows: Array<{ window: string; remainingPct: number }>): void => {
-		const picked = rawRows.filter((row) => row.window !== "other");
-		const rows = picked.length === 0 ? rawRows : picked;
-		for (const r of rows) {
-			const t = usageLevel(r.remainingPct);
-			if (t === "danger") level = "bad";
-			else if (t === "warn" && level === "ok") level = "warn";
-		}
+	const applyRows = (rawRows: UsageRow[]): void => {
+		const t = worstLevel(limitRows(rawRows, ""));
+		if (t === "danger") level = "bad";
+		else if (t === "warn" && level === "ok") level = "warn";
 	};
 	if (!usage.ok) level = "bad";
 	else {

@@ -20,7 +20,7 @@ import { OFFSITE_STAMP_FILE } from "../ops/offsite";
 import { type MonitorsStatus, type OpenGateSummary, readStatusFromDb, type StatusReport } from "../ops/status";
 import { redact } from "../redact";
 import type { TaskHostOps } from "../tasks/host";
-import { type ReadTask, readTaskSql, type TaskRow, type TaskSql } from "../tasks/ledger";
+import type { ReadTask, TaskRow } from "../tasks/ledger";
 import { headlessStatusFromLedger, sshOmpAgentStatus } from "../tasks/runtime";
 import { localIso } from "../time";
 import { type BoardPromptRef, type BoardState, type BoardSummary, type BoardTaskRef, summarizeBoard } from "./board";
@@ -42,11 +42,12 @@ import {
 	buildLanesSection,
 	makeDurationOf,
 	readPeerTasks,
+	readTaskLists,
 	withTimeout,
 } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
-import { readDb } from "./read-db";
+import { readDb, rows } from "./read-db";
 import { mergedPeerHealthSection, startRemotePeerHealth } from "./remote-peer-health";
 import { message, type Section, section } from "./section";
 import { createSessionModelReader } from "./session-model";
@@ -73,7 +74,7 @@ import { readUnitJobs } from "./snapshot-unit-jobs";
 import { sharedTaskEvalMemo } from "./task-eval-memo";
 import { withoutTaskThreads } from "./task-work-client";
 import { taskTurnFields } from "./turn";
-import { buildTurnsSection, type PeerTurnError, rows, type ThreadInfo, type TurnInfo } from "./turn-board";
+import { buildTurnsSection, type PeerTurnError, type ThreadInfo, type TurnInfo } from "./turn-board";
 import { readUsageLimits, type UsageLimitsInfo } from "./usage-limits";
 import { withAgyBlockedOverlay } from "./usage-limits-agy";
 import type { FlowChainInfo, HerdrState, LaneInfo, TaskInfo } from "./work-types";
@@ -487,17 +488,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 		};
 
 		const tasks = section(async () => {
-			const handle = needDb();
-			const open = rows<TaskSql>(
-				handle,
-				"SELECT * FROM tasks WHERE status IN ('working','blocked','review') ORDER BY task_id",
-			).map(readTaskSql);
-			const closed = rows<TaskSql>(
-				handle,
-				"SELECT * FROM tasks WHERE status IN ('done','cancelled') AND closed_at >= ? ORDER BY closed_at DESC LIMIT ?",
-				now - CLOSED_TASK_DAYS * 86_400_000,
-				CLOSED_TASK_LIMIT,
-			).map(readTaskSql);
+			const { open, closed } = readTaskLists(needDb(), now, CLOSED_TASK_DAYS, CLOSED_TASK_LIMIT);
 			const [ownOpen, peerTasks] = await Promise.all([
 				Promise.all(open.map(describeOpen)),
 				readPeerTasks(deps.peers ?? [], {
