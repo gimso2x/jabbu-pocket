@@ -101,7 +101,8 @@ export function rankRecall(query: string, candidates: readonly RecallCandidate[]
 /** One recalled row, dated `YYYY-MM-DD HH:mm` in the bot's zone. */
 function recallLine(candidate: RecallCandidate, timezone: string): string {
 	const washed = stripFenceLookalikes(redactHistoricalAttachments(candidate.text));
-	const body = truncateUtf8(washed.replace(/\s+/g, " ").trim(), MAX_ITEM_BYTES);
+	const topic = topicText(washed);
+	const body = truncateUtf8((topic.trim() === "" ? washed : topic).replace(/\s+/g, " ").trim(), MAX_ITEM_BYTES);
 	const who = candidate.kind === "inbound" ? "오너" : "봇";
 	// An owner-typed `inject --thread` ref may hold newlines or run long: one short line keeps the block's byte ceiling
 	// and the line-per-item pairing the mailbox's injection scan relies on.

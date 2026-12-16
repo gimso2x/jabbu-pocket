@@ -573,6 +573,49 @@ export class Store {
 		return this.db.query("SELECT 1 FROM inbound WHERE thread_ref = ? LIMIT 1").get(threadRef) !== null;
 	}
 
+	/** Read-only facts the idle-thread archive sweep needs about one thread: last activity, live work, owning origins. */
+	threadArchiveActivity(threadRef: string): {
+		lastInboundAt: number | undefined;
+		lastDeliveryAt: number | undefined;
+		activeInbound: boolean;
+		activeDelivery: boolean;
+		originKeys: string[];
+	} {
+		const maxAt = (table: "inbound" | "deliveries"): number | undefined => {
+			const row = this.db.query(`SELECT MAX(created_at) AS at FROM ${table} WHERE thread_ref = ?`).get(threadRef) as {
+				at: number | null;
+			};
+			return row.at ?? undefined;
+		};
+		const originRows = this.db.query("SELECT DISTINCT origin_key FROM inbound WHERE thread_ref = ?").all(threadRef) as {
+			origin_key: string;
+		}[];
+		return {
+			lastInboundAt: maxAt("inbound"),
+			lastDeliveryAt: maxAt("deliveries"),
+			activeInbound:
+				this.db
+					.query(
+						"SELECT 1 FROM inbound WHERE thread_ref = ? AND state IN ('pending','sending','dispatched','uncertain') LIMIT 1",
+					)
+					.get(threadRef) !== null,
+			activeDelivery:
+				this.db
+					.query("SELECT 1 FROM deliveries WHERE thread_ref = ? AND state IN ('pending','inflight') LIMIT 1")
+					.get(threadRef) !== null,
+			originKeys: originRows.map((row) => row.origin_key),
+		};
+	}
+
+	/** Whether a pending approval points at this thread, either as its card channel or as its mirrored origin thread. */
+	hasPendingApprovalForThread(threadRef: string, channelId: string): boolean {
+		return (
+			this.db
+				.query("SELECT 1 FROM approvals WHERE status = 'pending' AND (channel = ? OR origin_thread_ref = ?) LIMIT 1")
+				.get(channelId, threadRef) !== null
+		);
+	}
+
 	/** Whether the thread has an inbound row recorded before the given one (any origin, owner or peer). */
 	hasInboundThreadBefore(threadRef: string, platformMessageId: string): boolean {
 		return this.db.query(INBOUND_THREAD_BEFORE_SQL).get(threadRef, platformMessageId) !== null;

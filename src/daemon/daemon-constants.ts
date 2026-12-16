@@ -1,4 +1,6 @@
 export const MEDIA_SWEEP_INTERVAL_MS = 60 * 60_000;
+/** Idle-thread archive sweep cadence: 15 minutes is fine-grained enough for an hours-level threshold, and Discord's own 24h auto-archive stays the fallback. */
+export const THREAD_ARCHIVE_SWEEP_MS = 15 * 60_000;
 /** How often the wiki note of a finished conversation day or turn is looked for (`WikiNotes.flushTurns`). */
 export const WIKI_FLUSH_MS = 60_000;
 
