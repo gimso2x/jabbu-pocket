@@ -154,7 +154,10 @@ describe.skipIf(!enabled)("safety layer with a real omp", () => {
 				EVENT_TIMEOUT_MS,
 			);
 			await turn.stop();
-			expect(turn.log.calls("uploadFile")).toMatchObject([{ channelId: OWNER_DM, filePath: report }]);
+			// The file transport logs the byte count in place of the bytes.
+			expect(turn.log.calls("uploadFile")).toMatchObject([
+				{ channelId: OWNER_DM, filename: "report.txt", bytes: "all green\n".length },
+			]);
 		},
 		SCENARIO_TIMEOUT_MS,
 	);

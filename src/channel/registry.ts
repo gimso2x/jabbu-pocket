@@ -56,7 +56,8 @@ function redacting(port: ChannelPort): ChannelPort {
 		...(port.pin === undefined ? {} : { pin: port.pin.bind(port) }),
 		uploadFile: (target, file) =>
 			port.uploadFile(target, {
-				path: file.path,
+				name: file.name,
+				bytes: file.bytes,
 				...(file.title === undefined ? {} : { title: redact(file.title) }),
 				...(file.comment === undefined ? {} : { comment: redact(file.comment) }),
 			}),

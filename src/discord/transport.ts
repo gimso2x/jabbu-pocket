@@ -208,8 +208,9 @@ export interface ListMessagesArgs {
 
 export interface UploadFileArgs {
 	channelId: string;
-	filePath: string;
-	filename?: string | undefined; // defaults to the file's base name
+	filename: string;
+	/** The checked bytes (`readUploadable`): sent as they are, never re-read from a path. */
+	bytes: Uint8Array;
 	content?: string | undefined;
 	messageReference?: MessageReference | undefined;
 	allowedMentions?: AllowedMentions | undefined;

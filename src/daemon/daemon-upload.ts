@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import { errorText } from "../channel/text";
 import { parseChatOrigin } from "../core/origin-key";
 import { redact } from "../redact";
-import { checkUploadable } from "../safety/host-tools";
+import { readUploadable } from "../safety/host-tools";
 import type { DaemonContext } from "./daemon-context";
 
 function optionalString(request: Record<string, unknown>, key: string): string | undefined {
@@ -27,16 +27,18 @@ export async function handleUploadIpc(ctx: DaemonContext, request: Record<string
 		const comment = optionalString(request, "comment");
 		const threadId = thread ?? chatOrigin.threadId;
 		const { config } = ctx.options;
-		const real = checkUploadable(path, {
+		const file = readUploadable(path, {
 			homeDir: config.homeDir,
 			workspaceDir: config.workspaceDir,
 			extraForbiddenPaths: () => ctx.options.config.hostTools?.extraForbiddenPaths ?? [],
 		});
+		const real = file.path;
 		const port = ctx.channels.portFor(chatOrigin.conversationId);
 		const { fileId } = await port.uploadFile(
 			{ conversationId: chatOrigin.conversationId, ...(threadId === undefined ? {} : { threadId }) },
 			{
-				path: real,
+				name: basename(real),
+				bytes: file.bytes,
 				...(title === undefined ? {} : { title }),
 				...(comment === undefined ? {} : { comment: redact(comment) }),
 			},
