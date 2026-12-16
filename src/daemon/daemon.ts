@@ -425,10 +425,12 @@ export class Daemon {
 		for (const row of store.closeRemovedPlatformDeliveries(REMOVED_PLATFORM_PREFIXES))
 			log.info("delivery_discarded", { reason: "platform_removed", id: row.deliveryId, origin: row.originKey });
 		this.#orphans.reapAtBoot();
+		const checkSessionLease = daemonSessionLeaseChecker(store, () => this.#options.config, log);
 		// Rule (2): settle dispatched rows of the dead process before any new child is started.
 		const recovered = await recoverDispatched({
 			store,
 			log,
+			checkSessionLease,
 			driverFactory: (origin, dir) => this.#makeDriver(origin, dir),
 			homeDir: config.homeDir,
 			now: () => this.#clock.now(),
@@ -461,7 +463,6 @@ export class Daemon {
 			log,
 			...this.#options.restart,
 		});
-		const checkSessionLease = daemonSessionLeaseChecker(store, () => this.#options.config, log);
 		const hasHostTools = (): boolean => runtimeHasHostTools(this.#options.config.agent, this.#hostMcp !== undefined);
 		this.#router = new OriginRouter({
 			store,

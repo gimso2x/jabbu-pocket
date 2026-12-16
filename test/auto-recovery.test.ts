@@ -708,7 +708,8 @@ describe("mailbox & recovery tool-free auto-closure", () => {
 			failedEntry("e4", "rate_limit"),
 			{ id: "e5", type: "message", message: { role: "user", content: [{ type: "text", text: r2.text }] } },
 		];
-		writeJsonl(sessionFile, journal);
+		// r2's entry is not in the file yet: nothing proves its send either way (no lease check here), so it stays uncertain.
+		writeJsonl(sessionFile, journal.slice(0, -1));
 
 		const res1 = await recover();
 		expect(res1).toEqual({ answered: 0, interrupted: 0, continued: 0, toolFreeClosed: 1 });

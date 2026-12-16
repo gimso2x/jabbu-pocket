@@ -724,6 +724,23 @@ export class Store {
 		return this.backToPending(platformMessageId, "sending");
 	}
 
+	/**
+	 * sending -> pending at boot: the session file proved the input never reached the child. The resend is written in the
+	 * same statement (`uncertain_reason = boot_resend`), so a row is resent once; a second cut parks it `uncertain`.
+	 */
+	resendSending(platformMessageId: string): InboundRow {
+		const { state } = this.requireInbound(platformMessageId);
+		if (state !== "sending")
+			throw new StoreError("invalid_transition", `inbound ${state} -> pending (expected sending)`);
+		assertInboundTransition(state, "pending");
+		this.db
+			.query(
+				"UPDATE inbound SET state = 'pending', uncertain_reason = 'boot_resend', uncertain_at = ? WHERE platform_message_id = ?",
+			)
+			.run(this.clock.now(), platformMessageId);
+		return this.requireInbound(platformMessageId);
+	}
+
 	private backToPending(platformMessageId: string, from: "uncertain" | "sending"): InboundRow {
 		const { state } = this.requireInbound(platformMessageId);
 		if (state !== from) throw new StoreError("invalid_transition", `inbound ${state} -> pending (expected ${from})`);

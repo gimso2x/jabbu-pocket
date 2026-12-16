@@ -11,6 +11,7 @@ export const COVERED = [
 	"src/core/mailbox-types.ts",
 	"src/core/mailbox-commands.ts",
 	"src/core/mailbox-sending.ts",
+	"src/core/mailbox-boot-proof.ts",
 	"src/core/mailbox-park.ts",
 	"src/core/mailbox-model-hold.ts",
 	"src/store/transitions.ts",

@@ -1,0 +1,425 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { OriginMailbox } from "../src/core/mailbox";
+import { type BootSendEvidence, proveBootSend } from "../src/core/mailbox-boot-proof";
+import { openBotStore, sessionDirFor } from "../src/core/origin";
+import { recoverDispatched } from "../src/daemon/recovery";
+import { createLogger, type Logger } from "../src/log";
+import type { OmpEntry } from "../src/omp/driver";
+import type { SessionLeaseCheck } from "../src/omp/session-lease";
+import { redact } from "../src/redact";
+import type { Store } from "../src/store/db";
+import type { InboundRow } from "../src/store/db-rows";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const user = (id: string, text: string): OmpEntry => ({
+	id,
+	type: "message",
+	message: { role: "user", content: [{ type: "text", text }] },
+});
+const assistant = (id: string, text: string): OmpEntry => ({
+	id,
+	type: "message",
+	message: { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" },
+});
+const HEAD: OmpEntry[] = [
+	{ id: "e1", parentId: null, type: "model_change" },
+	{ id: "e2", parentId: "e1", type: "thinking_level_change" },
+];
+const FREE: SessionLeaseCheck = { status: "free" };
+
+function row(over: Partial<InboundRow> = {}): InboundRow {
+	return {
+		platformMessageId: "m1",
+		originKey: "discord/dm/1",
+		epoch: 1,
+		textRef: "배포해 줘",
+		state: "sending",
+		createdAt: 0,
+		dispatchedAt: null,
+		opRef: null,
+		entryCursor: "e2",
+		threadRef: "1:m1",
+		peerUserId: null,
+		uncertainReason: null,
+		uncertainAt: null,
+		injected: false,
+		...over,
+	};
+}
+
+const evidence = (over: Partial<BootSendEvidence> = {}): BootSendEvidence => ({
+	entries: [],
+	lease: FREE,
+	sharedCursor: false,
+	...over,
+});
+
+describe("proveBootSend", () => {
+	test("reached: the first user entry after the cursor is the row's prompt, with or without context blocks", () => {
+		expect(proveBootSend(row(), evidence({ entries: [user("e3", "배포해 줘")], lease: undefined })).verdict).toBe(
+			"reached",
+		);
+		const blocks = "[inject 대상] x\n\n[현재 요청]\n배포해 줘";
+		expect(proveBootSend(row(), evidence({ entries: [user("e3", blocks)], lease: undefined })).verdict).toBe("reached");
+		const withNoise: OmpEntry[] = [{ id: "e3", type: "model_change" }, user("e4", "배포해 줘")];
+		expect(proveBootSend(row(), evidence({ entries: withNoise, lease: undefined })).verdict).toBe("reached");
+	});
+
+	test("reached needs no lease; a /followup row matches the argument omp received", () => {
+		const followup = row({ textRef: "!followup 이어서 해 줘" });
+		expect(proveBootSend(followup, evidence({ entries: [user("e3", "이어서 해 줘")], lease: undefined })).verdict).toBe(
+			"reached",
+		);
+	});
+
+	test("a user entry of another text, or one behind a model message (a steer into a running turn), is unknown", () => {
+		expect(proveBootSend(row(), evidence({ entries: [user("e3", "다른 글")] }))).toEqual({
+			verdict: "unknown",
+			reason: "other_user_entry",
+		});
+		const steered = [assistant("e3", "작업 중"), user("e4", "배포해 줘")];
+		expect(proveBootSend(row(), evidence({ entries: steered }))).toEqual({
+			verdict: "unknown",
+			reason: "mid_turn_entry",
+		});
+	});
+
+	test("not_reached: nothing but non-message entries after the cursor, lease free, no earlier park or resend", () => {
+		expect(proveBootSend(row(), evidence()).verdict).toBe("not_reached");
+		expect(proveBootSend(row(), evidence({ entries: [{ id: "e3", type: "model_change" }] })).verdict).toBe(
+			"not_reached",
+		);
+	});
+
+	test.each([
+		["no cursor", row({ entryCursor: null }), evidence(), "no_cursor"],
+		["empty cursor", row({ entryCursor: "" }), evidence(), "no_cursor"],
+		["shared cursor", row(), evidence({ sharedCursor: true }), "shared_cursor"],
+		["unreadable file or cursor not in it", row(), evidence({ entries: undefined }), "session_unreadable"],
+		["lease not asked", row(), evidence({ lease: undefined }), "lease_not_checked"],
+		["lease held", row(), evidence({ lease: { status: "held" } }), "lease_held"],
+		["lease unknown", row(), evidence({ lease: { status: "unknown", detail: "bad_json" } }), "lease_unknown"],
+		["lease timed out", row(), evidence({ lease: { status: "timed_out" } }), "lease_timed_out"],
+		[
+			"lease free only because omp lacks the subcommand",
+			row(),
+			evidence({ lease: { status: "free", detail: "unsupported_subcommand" } }),
+			"lease_unprobed",
+		],
+		[
+			"an owner retry or earlier resend spent the one resend",
+			row({ uncertainReason: "boot_resend" }),
+			evidence(),
+			"already_resent",
+		],
+		[
+			"an assistant message but no prompt of the row",
+			row(),
+			evidence({ entries: [assistant("e3", "혼자 한 말")] }),
+			"not_reached",
+		],
+	] as const)("%s", (_name, input, given, reason) => {
+		const proof = proveBootSend(input, given);
+		if (reason === "not_reached") expect(proof.verdict).toBe("not_reached");
+		else expect(proof).toEqual({ verdict: "unknown", reason });
+	});
+
+	test("two rows with the same text are bound by cursor: the first row's entry is no evidence for the second", () => {
+		const entries = [user("e3", "같은 글"), assistant("e4", "끝"), user("e5", "같은 글")];
+		const first = row({ platformMessageId: "a", textRef: "같은 글", entryCursor: "e2" });
+		const second = row({ platformMessageId: "b", textRef: "같은 글", entryCursor: "e4" });
+		expect(proveBootSend(first, evidence({ entries, lease: undefined })).verdict).toBe("reached");
+		// Second row's own file view starts after e4.
+		expect(proveBootSend(second, evidence({ entries: entries.slice(2), lease: undefined })).verdict).toBe("reached");
+		// The second send never made it: its view after e4 is empty, so e3 does not stand in for it.
+		expect(proveBootSend(second, evidence({ entries: [] })).verdict).toBe("not_reached");
+	});
+});
+
+describe("boot recovery of sending rows", () => {
+	const tempDir = useTempDirs();
+	const ORIGIN = "discord/ch/300000000000000001/t/100000000000000001";
+	const clock = { now: () => 1_700_000_000_000 };
+
+	let dir: string;
+	let store: Store;
+	let log: Logger;
+	let logs: string[];
+	let sessionDir: string;
+	let sessionFile: string;
+	let counter = 0;
+	let lease: (() => SessionLeaseCheck) | undefined;
+	let leaseCalls: number;
+	let drivers: FakeOmpDriver[];
+	let sessions: FakeSessionStore;
+
+	beforeEach(() => {
+		dir = tempDir("jabbu-boot-send-proof-");
+		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		logs = [];
+		log = createLogger({ sink: (line) => logs.push(line), clock, redact });
+		sessionDir = sessionDirFor(join(dir, "sessions"), ORIGIN, 1);
+		mkdirSync(sessionDir, { recursive: true });
+		store.ensureOrigin(ORIGIN, sessionDir);
+		sessionFile = join(sessionDir, "boot.jsonl");
+		lease = () => FREE;
+		leaseCalls = 0;
+		drivers = [];
+		sessions = new FakeSessionStore();
+	});
+
+	afterEach(() => {
+		store.close();
+	});
+
+	const writeSession = (entries: readonly OmpEntry[], brokenTail?: string): void => {
+		const lines = entries.map((entry) => JSON.stringify(entry));
+		if (brokenTail !== undefined) lines.push(brokenTail);
+		writeFileSync(sessionFile, `${lines.join("\n")}\n`, "utf8");
+	};
+
+	/** A row the dead process left `sending` with `cursor`. */
+	function sendingRow(text: string, cursor: string | null = "e2"): string {
+		const id = `b${++counter}`;
+		store.recordInbound({
+			originKey: ORIGIN,
+			platformMessageId: id,
+			textRef: text,
+			threadRef: `300000000000000001:${id}`,
+		});
+		store.claimSending(id, cursor);
+		return id;
+	}
+
+	const driverFactory = (_origin: string, sd: string): FakeOmpDriver => {
+		const driver = new FakeOmpDriver({ sessionDir: sd, store: sessions });
+		drivers.push(driver);
+		return driver;
+	};
+
+	const boot = () =>
+		recoverDispatched({
+			store,
+			driverFactory,
+			log,
+			homeDir: dir,
+			now: () => clock.now(),
+			...(lease === undefined
+				? {}
+				: {
+						checkSessionLease: async () => {
+							leaseCalls += 1;
+							return lease?.() ?? FREE;
+						},
+					}),
+		});
+
+	const prompts = () => drivers.flatMap((driver) => driver.calls.filter((call) => call.startsWith("prompt:")));
+	const events = (name: string) =>
+		logs.filter((line) => line.includes(`event=${name} `) || line.endsWith(`event=${name}`));
+
+	test("the row's entry is in the file and its turn ended: answered, not uncertain, nothing sent again", async () => {
+		const id = sendingRow("배포해 줘");
+		const journal = [...HEAD, user("e3", "배포해 줘"), assistant("e4", "배포 끝났습니다")];
+		writeSession(journal);
+		sessions.open(sessionDir).entries.push(...journal.slice(2));
+
+		const result = await boot();
+
+		expect(result).toMatchObject({ answered: 1, interrupted: 0 });
+		expect(store.getInbound(id)?.state).toBe("answered");
+		expect(store.listInbound({ state: "uncertain" })).toHaveLength(0);
+		expect(store.listDeliveries({ originKey: ORIGIN }).map((delivery) => delivery.body)).toEqual(["배포 끝났습니다"]);
+		expect(prompts()).toEqual([]);
+		expect(events("boot_send_reached")).toHaveLength(1);
+		expect(events("inbound_uncertain")).toHaveLength(0);
+	});
+
+	test("the row's entry is in the file but its turn never ended: the dead-turn notice, still nothing sent again", async () => {
+		const id = sendingRow("배포해 줘");
+		const journal = [...HEAD, user("e3", "배포해 줘")];
+		writeSession(journal);
+		sessions.open(sessionDir).entries.push(...journal.slice(2));
+
+		const result = await boot();
+
+		expect(result.interrupted).toBe(1);
+		expect(store.getInbound(id)?.state).toBe("failed_notified");
+		expect(store.listInbound({ state: "uncertain" })).toHaveLength(0);
+		expect(prompts()).toEqual([]);
+	});
+
+	test("lease free, file read to its end, no entry after the cursor: back to pending once, recorded, then sent exactly once", async () => {
+		const id = sendingRow("배포해 줘");
+		writeSession(HEAD);
+
+		await boot();
+
+		expect(store.getInbound(id)).toMatchObject({
+			state: "pending",
+			uncertainReason: "boot_resend",
+			uncertainAt: clock.now(),
+		});
+		expect(events("boot_send_resend")).toHaveLength(1);
+		expect(events("inbound_uncertain")).toHaveLength(0);
+		expect(store.listDeliveries({ originKey: ORIGIN })).toHaveLength(0);
+		expect(leaseCalls).toBe(1);
+
+		const mailbox = new OriginMailbox({
+			timezone: "Asia/Seoul",
+			originKey: ORIGIN,
+			store,
+			clock,
+			log,
+			statusProvider: () => "ok" as const,
+			sessionDirFor: (key, epoch) => sessionDirFor(join(dir, "sessions"), key, epoch),
+			driverFactory,
+		});
+		await mailbox.resumePending();
+		await mailbox.close();
+		expect(prompts()).toHaveLength(1);
+		expect(prompts()[0]).toContain("배포해 줘");
+		expect(store.getInbound(id)?.state).not.toBe("pending");
+	});
+
+	test("the resent row cut again while sending: the next boot parks it uncertain with a notice, no second resend", async () => {
+		const id = sendingRow("배포해 줘");
+		writeSession(HEAD);
+		await boot();
+		expect(store.getInbound(id)?.state).toBe("pending");
+
+		expect(store.claimSending(id, "e2")).toBeDefined(); // the resend's write-ahead, then the process dies again
+		await boot();
+
+		expect(store.getInbound(id)).toMatchObject({ state: "uncertain", uncertainReason: "send_interrupted" });
+		expect(store.listDeliveries({ originKey: ORIGIN })).toHaveLength(1);
+		expect(events("boot_send_resend")).toHaveLength(1);
+		expect(events("inbound_uncertain")).toHaveLength(1);
+		expect(prompts()).toEqual([]);
+	});
+
+	test("a row the owner already retried keeps no automatic resend", async () => {
+		const id = sendingRow("배포해 줘");
+		store.markUncertain(id, "prompt_timeout");
+		store.retryUncertain(id);
+		store.claimSending(id, "e2");
+		writeSession(HEAD);
+
+		await boot();
+
+		expect(store.getInbound(id)?.state).toBe("uncertain");
+		expect(events("boot_send_resend")).toHaveLength(0);
+	});
+
+	describe("without proof the row is parked uncertain with its notice, as before", () => {
+		const parked = async (id: string): Promise<void> => {
+			expect(store.getInbound(id)).toMatchObject({ state: "uncertain", uncertainReason: "send_interrupted" });
+			expect(store.listDeliveries({ originKey: ORIGIN }).map((delivery) => delivery.opRef)).toEqual([
+				`uncertain:${id}`,
+			]);
+			expect(events("boot_send_resend")).toHaveLength(0);
+			expect(events("boot_send_reached")).toHaveLength(0);
+			expect(prompts()).toEqual([]);
+		};
+
+		test("session file unreadable (missing)", async () => {
+			const id = sendingRow("배포해 줘");
+			await boot();
+			await parked(id);
+		});
+
+		test("cursor not in the file", async () => {
+			const id = sendingRow("배포해 줘", "e99");
+			writeSession(HEAD);
+			await boot();
+			await parked(id);
+		});
+
+		test("a cut last line", async () => {
+			const id = sendingRow("배포해 줘");
+			writeSession(HEAD, '{"id":"e3","type":"mess');
+			await boot();
+			await parked(id);
+		});
+
+		test("no cursor", async () => {
+			const id = sendingRow("배포해 줘", null);
+			writeSession(HEAD);
+			await boot();
+			await parked(id);
+		});
+
+		test("another user entry after the cursor (a prompt of other text)", async () => {
+			const id = sendingRow("배포해 줘");
+			writeSession([...HEAD, user("e3", "다른 요청")]);
+			await boot();
+			await parked(id);
+		});
+
+		test.each([
+			["held", { status: "held" }],
+			["unknown", { status: "unknown", detail: "bad_json" }],
+			["timed_out", { status: "timed_out", detail: "timeout" }],
+			["free by an omp without the lease command", { status: "free", detail: "unsupported_subcommand" }],
+		] as const)("lease %s", async (_name, answer) => {
+			const id = sendingRow("배포해 줘");
+			writeSession(HEAD);
+			lease = () => answer;
+			await boot();
+			await parked(id);
+			expect(leaseCalls).toBe(1);
+		});
+
+		test("no lease checker at all", async () => {
+			const id = sendingRow("배포해 줘");
+			writeSession(HEAD);
+			lease = undefined;
+			await boot();
+			await parked(id);
+		});
+
+		test("the lease check throws", async () => {
+			const id = sendingRow("배포해 줘");
+			writeSession(HEAD);
+			lease = () => {
+				throw new Error("spawn failed");
+			};
+			await boot();
+			await parked(id);
+		});
+
+		test("two sending rows share one cursor: which entry is whose cannot be told, neither is settled", async () => {
+			const first = sendingRow("같은 글");
+			const second = sendingRow("같은 글");
+			writeSession([...HEAD, user("e3", "같은 글")]);
+			await boot();
+			for (const id of [first, second])
+				expect(store.getInbound(id)).toMatchObject({ state: "uncertain", uncertainReason: "send_interrupted" });
+			expect(events("boot_send_reached")).toHaveLength(0);
+		});
+	});
+
+	test("the same text sent twice: each row binds to the entry after its own cursor", async () => {
+		const first = sendingRow("같은 글", "e2");
+		const second = sendingRow("같은 글", "e4");
+		// The second send's entry (e5) is not in the file yet when only the first has landed.
+		writeSession([...HEAD, user("e3", "같은 글"), assistant("e4", "끝")]);
+		await boot();
+		expect(events("boot_send_reached")).toHaveLength(1);
+		expect(events("boot_send_reached")[0]).toContain(`id=${first}`);
+		expect(store.getInbound(second)).toMatchObject({ state: "pending", uncertainReason: "boot_resend" });
+
+		// Both landed: both are reached, neither resent.
+		const third = sendingRow("같은 글", "e4");
+		appendFileSync(sessionFile, `${JSON.stringify(user("e5", "같은 글"))}\n`);
+		store.discard(second);
+		logs.length = 0;
+		await boot();
+		expect(events("boot_send_reached")).toHaveLength(1);
+		expect(events("boot_send_reached")[0]).toContain(`id=${third}`);
+		expect(events("boot_send_resend")).toHaveLength(0);
+	});
+});

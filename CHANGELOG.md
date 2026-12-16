@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+> ⚠️ DB 스키마 변동 없음(23).
+
+- 재시작 복구(#1907, I1): 재시작으로 끊겨 `sending`으로 남은 입력을 세션 파일로 가립니다. 보내기 직전에 읽어 둔 세션 끝 entry(`entry_cursor`) 뒤에 그 입력의 user entry가 있으면 보류 없이 `dispatched`로 되돌려 기존 복구가 답이나 끊김 공지로 정리하고(`boot_send_reached`), 다시 보내지 않습니다. 다른 omp 프로세스가 세션을 잡고 있지 않고(`omp session lease`) 파일을 끝까지 읽었는데 그 뒤에 user entry가 하나도 없으면 입력이 닿지 않은 것이 확실하므로 `pending`으로 돌려 한 번만 자동으로 다시 보냅니다(`boot_send_resend`, 장부의 `uncertain_reason = boot_resend`가 기록이고 오너 `!queue retry`와 같은 한 번 예산을 씁니다). 파일·커서·점유 확인이 하나라도 모자라거나 같은 커서의 `sending` 행이 여럿이면 지금처럼 `uncertain`과 오너 공지입니다. 프롬프트에 표지를 넣지 않고 새 상태·전이도 없습니다. TLA+ `Mailbox.tla`의 `Boot`와 write-ahead 단계(`*_wa`)를 이에 맞췄고 `broken-boot-resend-reached.cfg`가 틀린 판정을 `DispatchAtMostOnce`로 잡습니다.
+
 ## 0.2.24 — 2026-12-16
 
 > ⚠️ DB 스키마 변동 없음(23). 설정 최상위 키 `releaseNotice`(기본 `true`)가 추가되었고(#1906), 호스트 도구 `jabbu_request_secret`(#1892)과 CLI `omp embedding setup|status|backfill`(#1905)이 추가되었습니다.
