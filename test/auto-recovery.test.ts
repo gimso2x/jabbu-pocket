@@ -25,6 +25,7 @@ import {
 	providerHeadroomStatus,
 	QUOTA_RECOVERY_CURSOR,
 	QuotaRecoveryTracker,
+	RECOVERY_REPORT_MAX_AGE_MS,
 	UNMETERED_QUOTA_HOLD_MS,
 } from "../src/ops/quota-recovery";
 import { redact } from "../src/redact";
@@ -302,9 +303,14 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 	): ReturnType<QuotaRecoveryTracker["recordQuotaError"]> {
 		return tracker.recordQuotaError({ originKey: "discord/dm/1", reason: "429", now: BASE_NOW, ...hit });
 	}
+	/** Read a minute after the holds below (all hit at BASE_NOW): fresh evidence for every evaluation up to BASE_NOW + 6m. */
+	const FRESH = BASE_NOW + 60_000;
+	/** Pure headroom checks: every report counts, whatever its age. */
+	const anyReport = () => true;
 	/** One provider report with a single 5h percent limit. */
-	const percentReport = (provider: string, usedFraction: number, status?: "exhausted") => ({
+	const percentReport = (provider: string, usedFraction: number, status?: "exhausted", fetchedAt: number = FRESH) => ({
 		provider,
+		fetchedAt,
 		limits: [
 			{ label: "5h", ...(status === undefined ? {} : { status }), amount: { unit: "percent" as const, usedFraction } },
 		],
@@ -346,9 +352,9 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 				percentReport("zai", 0.1, "exhausted"),
 			],
 		};
-		expect(providerHeadroomStatus(multi, "anthropic", 95)).toBe("recovered");
-		expect(providerHeadroomStatus(multi, "zai", 95)).toBe("exhausted");
-		expect(providerHeadroomStatus(multi, "openai-codex", 95)).toBe("unmetered");
+		expect(providerHeadroomStatus(multi, "anthropic", 95, anyReport)).toBe("recovered");
+		expect(providerHeadroomStatus(multi, "zai", 95, anyReport)).toBe("exhausted");
+		expect(providerHeadroomStatus(multi, "openai-codex", 95, anyReport)).toBe("unmetered");
 
 		const tracker = new QuotaRecoveryTracker();
 		quotaError(tracker, { provider: "anthropic", resetAt: BASE_NOW + 60_000 });
@@ -382,11 +388,11 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 		};
 		// One healthy provider must not release a hold whose provider is unknown: the limited one may be the
 		// exhausted report.
-		expect(providerHeadroomStatus(mixed, "*", 95)).toBe("exhausted");
+		expect(providerHeadroomStatus(mixed, "*", 95, anyReport)).toBe("exhausted");
 		const allHealthy: UsageResponse = { reports: [percentReport("zai", 0.2), percentReport("anthropic", 0.35)] };
-		expect(providerHeadroomStatus(allHealthy, "*", 95)).toBe("recovered");
+		expect(providerHeadroomStatus(allHealthy, "*", 95, anyReport)).toBe("recovered");
 		// The named-provider rule is unchanged: any account of the provider with headroom recovers it.
-		expect(providerHeadroomStatus(mixed, "anthropic", 95)).toBe("recovered");
+		expect(providerHeadroomStatus(mixed, "anthropic", 95, anyReport)).toBe("recovered");
 
 		const tracker = new QuotaRecoveryTracker();
 		quotaError(tracker, { provider: "*" });
@@ -523,6 +529,7 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 			reports: [
 				{
 					provider: "anthropic",
+					fetchedAt: FRESH,
 					limits: [
 						{ label: "5h", amount: { unit: "percent", usedFraction: 0.2 } },
 						{ label: "weekly", amount: { unit: "unknown" } },
@@ -530,12 +537,14 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 				},
 			],
 		};
-		expect(providerHeadroomStatus(mixed, "anthropic", 95)).toBe("recovered");
+		expect(providerHeadroomStatus(mixed, "anthropic", 95, anyReport)).toBe("recovered");
 		const onlyUnknown: UsageResponse = {
-			reports: [{ provider: "anthropic", limits: [{ label: "weekly", amount: { unit: "unknown" } }] }],
+			reports: [
+				{ provider: "anthropic", fetchedAt: FRESH, limits: [{ label: "weekly", amount: { unit: "unknown" } }] },
+			],
 		};
 		// No computable limit at all: no release on zero evidence (fail-closed).
-		expect(providerHeadroomStatus(onlyUnknown, "anthropic", 95)).toBe("exhausted");
+		expect(providerHeadroomStatus(onlyUnknown, "anthropic", 95, anyReport)).toBe("exhausted");
 		const tracker = new QuotaRecoveryTracker();
 		quotaError(tracker, { provider: "anthropic" });
 		expect(tracker.evaluateUsageRecovery(mixed, 95, BASE_NOW + 60_000)).toEqual([
@@ -545,6 +554,57 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 		quotaError(unreleasable, { provider: "anthropic" });
 		expect(unreleasable.evaluateUsageRecovery(onlyUnknown, 95, BASE_NOW + 60_000)).toEqual([]);
 		expect(unreleasable.hasHolds).toBe(true);
+	});
+
+	test("only a report read after the last failure and at most 5 minutes old releases a hold (#1910)", () => {
+		const released = [{ provider: "anthropic", origins: ["discord/dm/1"], reason: "headroom_recovered" as const }];
+		const healthy = (fetchedAt?: number): UsageResponse => ({
+			reports: [
+				fetchedAt === undefined
+					? { provider: "anthropic", limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.1 } }] }
+					: percentReport("anthropic", 0.1, undefined, fetchedAt),
+			],
+		});
+		const held = (): QuotaRecoveryTracker => {
+			const tracker = new QuotaRecoveryTracker();
+			quotaError(tracker, { provider: "anthropic" });
+			return tracker;
+		};
+		const at = BASE_NOW + 2 * 60_000;
+		// Cached from a minute before the failure: not a look at the recovered limit.
+		const stale = held();
+		expect(stale.evaluateUsageRecovery(healthy(BASE_NOW - 60_000), 95, at)).toEqual([]);
+		expect(stale.hasHolds).toBe(true);
+		// Read at the failure instant is not after it either.
+		expect(held().evaluateUsageRecovery(healthy(BASE_NOW), 95, at)).toEqual([]);
+		// Read a minute after the failure, a minute ago: released.
+		expect(held().evaluateUsageRecovery(healthy(BASE_NOW + 60_000), 95, at)).toEqual(released);
+		// Exactly 5 minutes old still counts; 6 minutes old does not.
+		const readAt = BASE_NOW + 60_000;
+		expect(held().evaluateUsageRecovery(healthy(readAt), 95, readAt + RECOVERY_REPORT_MAX_AGE_MS)).toEqual(released);
+		expect(held().evaluateUsageRecovery(healthy(readAt), 95, readAt + 6 * 60_000)).toEqual([]);
+		// A future fetchedAt is not trusted.
+		expect(held().evaluateUsageRecovery(healthy(at + 60_000), 95, at)).toEqual([]);
+		// No fetchedAt is no evidence (fail-closed) — and the stale provider stays metered, not unmetered.
+		const missing = held();
+		expect(missing.evaluateUsageRecovery(healthy(), 95, at)).toEqual([]);
+		expect(missing.evaluateUsageRecovery(healthy(), 95, BASE_NOW + UNMETERED_QUOTA_HOLD_MS + 60_000)).toEqual([]);
+		expect(missing.hasHolds).toBe(true);
+		// A repeat error moves the bar: a report read between the first and the last error no longer counts.
+		const repeated = held();
+		quotaError(repeated, { provider: "anthropic", now: BASE_NOW + 3 * 60_000 });
+		expect(repeated.evaluateUsageRecovery(healthy(BASE_NOW + 60_000), 95, BASE_NOW + 4 * 60_000)).toEqual([]);
+		expect(repeated.evaluateUsageRecovery(healthy(BASE_NOW + 4 * 60_000), 95, BASE_NOW + 4 * 60_000)).toEqual(released);
+	});
+
+	test("a wildcard hold needs every report fresh, not just the healthy ones", () => {
+		const tracker = new QuotaRecoveryTracker();
+		quotaError(tracker, { provider: "*" });
+		const oneStale: UsageResponse = {
+			reports: [percentReport("zai", 0.2), percentReport("anthropic", 0.35, undefined, BASE_NOW - 60_000)],
+		};
+		expect(tracker.evaluateUsageRecovery(oneStale, 95, BASE_NOW + 2 * 60_000)).toEqual([]);
+		expect(tracker.hasHolds).toBe(true);
 	});
 });
 
@@ -879,6 +939,8 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 					reports: [
 						{
 							provider: "anthropic",
+							// A fresh read at poll time, as omp sends it after its cache expires.
+							fetchedAt: now,
 							limits: [
 								{
 									label: "5h",
