@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { callDaemon } from "../daemon/ipc";
 import { currentBootId, holderAlive, pidAlive } from "../lock";
 import {
 	applyPathEnv,
@@ -12,10 +13,12 @@ import {
 	spawnRunner,
 } from "../ops/apply";
 import { APPLY_LOCK_FILE, parseApplyLock } from "../ops/apply-lock";
+import { sendNotifyLine } from "../ops/apply-report";
 import { backupStamp } from "../ops/backup";
 import { ensureDeps } from "../ops/deps";
 import type { Runner } from "../ops/run-types";
 import { processStartedAt } from "../proc-start";
+import { redact } from "../redact";
 import { SHARED_APPLY_OPTIONS } from "./apply";
 import { UPDATE_USAGE } from "./usage";
 
@@ -50,6 +53,9 @@ export interface UpdateDeps {
 	/** Runs the child apply to completion; `capture` collects its stdout instead of passing it through. */
 	spawnApply: (argv: string[], capture: boolean) => Promise<{ code: number; stdout: string }>;
 	isAlive: (pid: number) => boolean;
+	/** The home daemon's IPC: `--report-origin` gets the outcome line from here when no apply ran to report it. */
+	callDaemon: (request: unknown, timeoutMs: number) => Promise<unknown>;
+	sleep: (ms: number) => Promise<void>;
 	out: (text: string) => void;
 	err: (text: string) => void;
 }
@@ -100,7 +106,7 @@ async function spawnApplyChild(argv: string[], capture: boolean): Promise<{ code
 	}
 }
 
-function realDeps(env: Record<string, string | undefined>): UpdateDeps {
+function realDeps(env: Record<string, string | undefined>, homeDir: string): UpdateDeps {
 	const pathEnv = applyPathEnv(env);
 	const bun = findBun(pathEnv, isExecutableFile) ?? "bun";
 	return {
@@ -121,6 +127,8 @@ function realDeps(env: Record<string, string | undefined>): UpdateDeps {
 			}),
 		spawnApply: spawnApplyChild,
 		isAlive: pidAlive,
+		callDaemon: (request, timeoutMs) => callDaemon(join(homeDir, "jabbu.sock"), request, timeoutMs),
+		sleep: (ms) => Bun.sleep(ms),
 		out: (text) => void process.stdout.write(text),
 		err: (text) => void process.stderr.write(text),
 	};
@@ -167,7 +175,7 @@ export async function updateCommand(
 	args: string[],
 	homeDir: string,
 	env: Record<string, string | undefined> = process.env,
-	deps: UpdateDeps = realDeps(env),
+	deps: UpdateDeps = realDeps(env, homeDir),
 ): Promise<number> {
 	let values: UpdateValues;
 	try {
@@ -193,7 +201,25 @@ export async function updateCommand(
 		UpdateResult,
 		"fromSha" | "toSha" | "fromTag" | "toTag"
 	>;
-	const finish = (result: Omit<UpdateResult, "fromSha" | "toSha" | "fromTag" | "toTag">): number => {
+	const finish = async (result: Omit<UpdateResult, "fromSha" | "toSha" | "fromTag" | "toTag">): Promise<number> => {
+		const origin = values["report-origin"];
+		// The update button: an apply that ran reports itself; any other end is told here, or the owner hears nothing.
+		if (origin !== undefined && (result.result !== "updated" || result.apply === "skipped")) {
+			const to = info.toTag ?? short(info.toSha);
+			const text =
+				result.result === "already"
+					? `✅ 업데이트할 것이 없습니다: 이미 최신 ${to}`
+					: result.result === "updated"
+						? `⬆️ ${info.fromTag ?? short(info.fromSha)} → ${to} 받음(재시작 안 함)`
+						: `⚠️ 업데이트${result.result === "refused" ? "하지 않았습니다" : " 실패"}: ${result.reason}`;
+			const sent = await sendNotifyLine(deps, {
+				origin,
+				thread: values["report-thread"],
+				stamp: values.stamp,
+				text: redact(text),
+			});
+			if (!sent.ok) deps.err(`update: report ${sent.detail}\n`);
+		}
 		if (json) deps.out(`${JSON.stringify({ ...info, ...result })}\n`);
 		else if (result.result === "already") deps.out(`update: 이미 최신 ${info.toTag ?? short(info.toSha)}\n`);
 		else if (result.result === "updated") {
@@ -209,8 +235,8 @@ export async function updateCommand(
 		} else deps.err(`update: ${result.reason}\n`);
 		return result.rc;
 	};
-	const refuse = (reason: string): number => finish({ result: "refused", apply: "skipped", rc: 3, reason });
-	const fail = (reason: string): number => finish({ result: "failed", apply: "skipped", rc: 1, reason });
+	const refuse = (reason: string): Promise<number> => finish({ result: "refused", apply: "skipped", rc: 3, reason });
+	const fail = (reason: string): Promise<number> => finish({ result: "failed", apply: "skipped", rc: 1, reason });
 
 	const held = applyLockHolder(homeDir, deps.isAlive);
 	if (held !== undefined) return refuse(`${held} 진행 중`);

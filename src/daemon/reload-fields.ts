@@ -22,6 +22,8 @@ export const LIVE_FIELDS = [
 	"herdrBoard",
 	"taskAutoLand",
 	"restartNotice",
+	// The release notice reads it on every sweep before it asks the remote (`DaemonReleaseNotice`).
+	"releaseNotice",
 	"recallEnabled",
 	"peerHopLimit",
 	// The peer silence sweep and the call recording read it after every reload.
@@ -90,7 +92,7 @@ export const CLI_FIELDS = ["sessionRetentionDays", "maxBundleBytes", "apply"] as
 	keyof JabbuConfig
 >;
 
-/** Key order in the file is not a change: sort object keys (recursively) before comparing, so reordering keys inside `dashboard` / `dispatchHosts` / `lanes` / `candidates` reports no phantom change or restart. */
+/** Key order in the file is not a change: sort object keys (recursively) before comparing, so reordering keys inside `dashboard` / `dispatchHosts` / `lanes` reports no phantom change or restart. */
 const canonical = (value: unknown): unknown => {
 	if (Array.isArray(value)) return value.map(canonical);
 	if (value === null || typeof value !== "object") return value;

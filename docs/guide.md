@@ -23,7 +23,7 @@
 | 영역 | 기능 | 자세히 |
 | --- | --- | --- |
 | 대화 | DM·채널·스레드마다 독립된 대화, 끼워 넣기(steer)·`!followup`, 첨부·파일 올리기, `card` 펜스 카드(embed), 진행 상태 메시지, 지난 대화 자동 회상, 인젝션 경고 | [대화](usage.md#대화) |
-| Discord | 오너 한 명의 DM·서버 채널(멘션하면 스레드). `!` 명령·승인·질문·TASK 카드 버튼·파일·놓친 메시지 백필·`doctor` 점검·DM 모니터·스레드 작업 레인 | [Discord](usage.md#discord선택) |
+| Discord | 오너 한 명의 DM·서버 채널(멘션하면 스레드). `!` 명령·승인·질문·TASK 카드 버튼·파일·놓친 메시지 백필·`doctor` 점검·DM 모니터·스레드 작업 레인 | [Discord](usage.md#discord) |
 | 대화 에이전트 | 기본 omp 대신 Antigravity CLI(`"agent": "agy"`)로 구동 | [대화 에이전트 고르기](usage.md#대화-에이전트-고르기) |
 | 채팅 명령 | 모델·thinking 전환, 압축, 옛 세션 이어가기, 대기열, 새 대화, 사용량, `!stop`, 모델 없는 `!restart`, `!secret` 비밀 입력 | [명령](usage.md#명령) |
 | 비용 상한 | 턴 상한(스레드 경고, 3배에서 중단), 하루 상한(`cost_cap` 게이트 알림만) | [설정](install.md#5-설정-파일-jabbuconfigjson) `costCap` |

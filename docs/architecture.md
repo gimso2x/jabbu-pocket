@@ -50,6 +50,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | agy 자식 → 데몬(로컬 MCP) | `127.0.0.1` + origin별 1회용 Bearer 토큰 | 비-루프백 `Host`, cross-site 요청, 도구 인자(`hostToolsFor` 가드 그대로 통과) | `src/daemon/host-mcp-server.ts`, `src/dashboard/host-guard.ts` |
 | 로컬 프로세스 → 데몬 | 같은 사용자의 `0600` 유닉스 소켓 | 루프백 밖 HTTP, 허용 안 한 `Host`, 웹 쓰기 요청 | `src/daemon/ipc.ts`, `src/dashboard/host-guard.ts` |
 | 데몬 → Discord 포럼 | 오너가 설정한 `channels.discord.laneForumId`가 요청 대화와 같은 서버의 포럼 | 다른 서버·포럼 아닌 채널(레인 채널로 넘어가지 않고 거부), 태그 추측, 모호하게 실패한 글 생성의 재시도. `POST /channels/{forum}/threads`는 멘션을 달지 않고, `ChannelPort.openForumThread`는 redacting 래퍼가 이름·시작 글을 마스킹한다 | `src/discord/forum-post.ts`, `src/discord/forum-tags.ts`, `src/config-lane-forum.ts`, `src/channel/registry.ts` |
+| 데몬 → 릴리즈 원격 | 설치 체크아웃의 `origin`(`jb update`가 받는 곳) | 태그 이름(`vX.Y.Z`만 알린다). 알림은 알리기만 하고 설치는 오너가 버튼을 눌러야 한다(I8: 오너 아닌 클릭은 어댑터와 싱크가 거절). `releaseNotice: false`면 묻지 않는다 | `src/daemon/daemon-release-notice.ts`, `src/ops/release-notice.ts` |
 | 데몬 → 원격 호스트 | 오너가 설정한 `dispatchHosts`의 ssh 대상 | 원격이 돌려준 글(로컬 워커 결과와 같은 증거 판정을 거친다) | `src/tasks/ssh-omp-runtime.ts`, `src/config-dispatch-hosts.ts` |
 | 비공개 → 공개 | 누출 검사를 통과한 diff | 토큰·개인 경로·denylist 낱말이 든 변경, 로그·DB·채팅으로 나가는 비밀 원문 | `src/release/leak-check.ts`, `src/redact.ts`, `src/safety/secret-index.ts` |
 
@@ -187,7 +188,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | --- | --- | --- |
 | I1 | inbound 행은 omp 턴에 많아야 한 번 들어간다(`src/core/mailbox-sending.ts`의 write-ahead `sending`). 닿았을 수 있는 행은 `uncertain`으로 남고 자동 재전송하지 않는다. 푸는 길은 오너의 `!queue retry`·`!queue close`와, 도구를 안 부르고 실패했음이 세션 기록으로 증명될 때의 자동 닫기(`src/core/tool-free-recovery.ts`)뿐이다. 닿지 않은 것이 확실한 행만 pending으로 돌아간다 (지키는 곳: `src/daemon/recovery.ts`) | TLA+ `DispatchAtMostOnce`, `test/mailbox-sending.test.ts` |
 | I2 | pending 행은 결국 pending을 벗어난다(재시작 drain 중 들어온 행 포함). 동결 중인 자율 행은 풀릴 때까지 기다린다. `resumePending`을 시작 시와 60초마다(`src/daemon/daemon-pending-sweep.ts`) 부른다 (지키는 곳: `src/core/mailbox.ts`(`resumePending`)) | TLA+ `NoLostRow` |
-| I3 | 한 origin의 새 턴은 받은 순서대로 시작하고 동시에 하나뿐이다. 순서 예외: 동결·쿼터로 보류된 행, 턴이 빌 때까지 기다리는 피어·`!followup` 행, 끼어들기 상한(4개) 초과로 다음 턴으로 넘긴 글, 명령, `!queue retry`로 되살린 행 (지키는 곳: `src/core/mailbox.ts`(단일 promise 체인)) | TLA+ `OriginFifo`·`SingleTurnPerOrigin` |
+| I3 | 한 origin의 새 턴은 받은 순서대로 시작하고 동시에 하나뿐이다. 순서 예외: 동결·쿼터로 보류된 행, 턴이 빌 때까지 기다리는 피어·!followup·`[자동 후속]` 행, 끼어들기 상한(4개) 초과로 다음 턴으로 넘긴 글, 명령, `!queue retry`로 되살린 행 (지키는 곳: `src/core/mailbox.ts`(단일 promise 체인)) | TLA+ `OriginFifo`·`SingleTurnPerOrigin` |
 | I4 | 전달은 많아야 한 번 `confirmed`. `failed_ambiguous`는 오너(`ack`·`resend`)만 옮긴다. 429는 시도 횟수를 올리지 않는다. 확정 실패 5회, 또는 만든 지 24시간(429 대기 중이어도)이면 `expired` (지키는 곳: `src/store/transitions.ts`(`transitionDelivery`), `src/channel/pump.ts`) | TLA+ `DeliveryAtMostOnce`, `test/store-transitions.prop.test.ts` |
 | I5 | 장부 상태는 정해진 전이로만 바뀐다(`INBOUND_TRANSITIONS`, `transitionDelivery`, `src/store/transitions.ts`). 새 상태·전이는 표와 TLA+ 모델을 같이 고친다 | `test/store-transitions.prop.test.ts`, `test/inbound-sending.test.ts` |
 | I6 | 스키마(표·컬럼·인덱스)를 바꾸면 `SCHEMA_VERSION`(`src/store/schema-version.ts`)을 1 올린다. 더 새 스키마 DB는 쓰기 열기에서 `newer_schema`로 거부한다 (지키는 곳: `src/store/db-schema.ts`) | `test/schema-version.test.ts` |
@@ -211,7 +212,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I24 | 자식을 끝낼 때는 프로세스 그룹과 미리 적어 둔 그룹 밖 자손까지 끝낸다. 시작 시각이 같은 pid에만 신호를 보낸다 (지키는 곳: `src/core/terminate-tree.ts`) | `test/terminate-tree.test.ts` |
 | I25 | 시스템 프롬프트에서 대화 종류에 따라 바뀌는 글은 맨 끝 동적 블록에만 둔다. 그 앞(정적 바닥글·오너 문서)은 같은 설치본·같은 종류 대화에서 바이트까지 같다. 스레드·메시지마다 달라지는 값은 턴 글에 싣는다 (지키는 곳: `src/safety/prompt.ts`(`spawnSystemPrompt`, `FloorsDynamicLine`), `src/safety/inject-target.ts`) | `test/spawn-prompt.test.ts`(동적 블록이 맨 끝, 동적 줄·시간대 오프셋만 바뀌면 앞부분 그대로, 한 채널 두 스레드의 글 전체가 바이트까지 같음) |
 | I26 | 프롬프트 조각은 §1.3 표에 있고 상한 상수가 있거나 `상한 없음`이다. 같은 지시를 바닥글과 도구 설명에 따로 적지 않는다(기준 문장은 한 곳) (지키는 곳: `src/core/recall.ts`, `src/core/mailbox-thread-context.ts`, `src/safety/prompt-files.ts`, `src/safety/floors-text.ts`) | 바닥글 총량 `src/dev/prompt-size.ts`, 회상 상한 `test/recall.test.ts`, 표의 상한 상수 존재·`상한 없음` 칸 수 `src/dev/check-doc-drift-skeleton.ts`. 게이트 없음: 같은 지시의 중복, 표에 없는 새 조각 |
-| I27 | 모델 없이 끝낼 수 있는 일은 코드가 끝낸다(채팅 명령, `작업:` 시작, 글자 그대로 올리는 모니터, 아침 브리핑, `[TASK]` 스윕 판정, 게이트 알림, 반영(`apply`) 결과 알림). 이런 길에 모델 턴을 새로 끼우지 않는다. 반영이 실패하면 결과 줄을 코드가 올린 뒤 원인을 읽는 턴을 따로 연다 (지키는 곳: 표 아래 I27 각주) | 게이트 없음(리뷰). 반영 결과 알림만 `test/apply.test.ts` |
+| I27 | 모델 없이 끝낼 수 있는 일은 코드가 끝낸다(채팅 명령, `작업:` 시작, 글자 그대로 올리는 모니터, 아침 브리핑, `[TASK]` 스윕 판정, 게이트 알림, 반영(`apply`) 결과 알림, 새 버전 알림). 이런 길에 모델 턴을 새로 끼우지 않는다. 반영이 실패하면 결과 줄을 코드가 올린 뒤 원인을 읽는 턴을 따로 연다 (지키는 곳: 표 아래 I27 각주) | 게이트 없음(리뷰). 반영 결과 알림만 `test/apply.test.ts` |
 | I28 | 같은 사유로 오너에게 두 번 묻지 않는다. 코드가 띄우는 같은 대상·같은 사유의 승인 카드는 오너가 그 일에 다시 들어오기 전에는 한 번만 띄운다. 만료되면 그 일은 멈추고 오너의 말을 기다리며 같은 카드를 다시 띄우지 않는다. 예외: 오너가 멈춘 일을 다시 돌린 뒤(`계속`)는 한 번 더 물을 수 있다. 재시작으로 끊긴 카드를 다시 띄우는 것은 두 번째 물음이 아니다. 재실행 검사 확인 불가 카드는 커밋마다 한 번이다. 모델이 스스로 부르는 승인 요청은 코드가 같은 물음인지 가릴 수 없어 규칙 밖이다(리뷰) (지키는 곳: 표 아래 I28 각주) | `test/lane-integrity-approval.test.ts`, `test/lane-pause.test.ts` |
 | I29 | 한 스레드의 답은 만든 순서대로 나간다. 앞선 답이 다시 보내기를 기다리는 동안 뒤의 답은 앞지르지 않는다(`hasEarlierPending`) (지키는 곳: `src/channel/pump.ts`(`hasEarlierPending`), `src/store/delivery-claim.ts`) | `test/delivery-pump.test.ts`, `test/discord-delivery.test.ts` |
 
@@ -219,7 +220,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 - I8: `src/discord/adapter.ts`(`handleMessage`가 `observe`를 부르고 판정은 `src/discord/peer-wake.ts`가 진다), `src/daemon/daemon-host-tools.ts`(`peerTouched`·`hostToolsFor`)
 - I19: `src/lanes/pr-land.ts`, `src/tasks/pr-land-task.ts`, `src/tasks/protected-paths.ts`
-- I27: `src/ops/apply.ts`, `src/ops/apply-report.ts`, `src/core/mailbox-commands.ts`, `src/daemon/daemon-sink.ts`, `src/monitors/scheduler.ts`, `src/brief/collect.ts`, `src/tasks/sweeper.ts`
+- I27: `src/ops/apply.ts`, `src/ops/apply-report.ts`, `src/daemon/daemon-release-notice.ts`, `src/core/mailbox-commands.ts`, `src/daemon/daemon-sink.ts`, `src/monitors/scheduler.ts`, `src/brief/collect.ts`, `src/tasks/sweeper.ts`
 - I28: `src/safety/approval.ts`, `src/lanes/manager.ts`, `src/lanes/integrity-approval.ts`
 
 ## 4. 보호 구역
@@ -230,7 +231,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | --- | --- |
 | `src/core/mailbox*.ts`, `src/store/transitions.ts`, `src/store/db.ts`, `src/daemon/recovery.ts`, `src/channel/pump.ts`. 메일박스 모델이 덮는 파일은 `scripts/tla-covered.ts`의 `COVERED` 목록 | `Mailbox.tla`가 바뀐 동작을 여전히 모델링하는지 보고, `bun scripts/tla-check.ts --strict` 통과 뒤에만 `bun scripts/tla-covered.ts --record`. 실패하면 기록하지 않는다. 모델이 다루는 소스를 새로 만들거나 쪼개면 `COVERED`에도 넣는다. |
 | `spec/tla/land/Land.tla`(머지 모델) | `LAND_COVERED`를 위와 같은 절차로 덮는다 |
-| 스키마 정의 파일: `src/store/db-schema.ts`, `src/store/card-answers.ts`, `src/store/db-sending.ts`, `src/store/rename-migration.ts`, `src/store/removed-tables.ts`, `src/store/schema-version.ts`, `src/tasks/ledger-schema.ts`, `src/monitors/ledger.ts` | I6의 버전 올림과 이전 시험(§9) |
+| 스키마 정의 파일: `src/store/db-schema.ts`, `src/store/card-answers.ts`, `src/store/db-sending.ts`, `src/store/rename-migration.ts`, `src/store/removed-tables.ts`, `src/store/schema-version.ts`, `src/tasks/ledger-schema.ts`, `src/tasks/queue-schema.ts`, `src/store/followups.ts`, `src/monitors/ledger.ts` | I6의 버전 올림과 이전 시험(§9) |
 | `src/release/leak-check.ts` | 누출 검사를 느슨하게 하는 변경(패턴 삭제·건너뛰기 조건 추가)은 이유와 대체 검사를 PR 본문에 적는다 |
 | `src/dashboard/server.ts`, `src/dashboard/host-guard.ts`, `src/allowed-hosts.ts`, `src/daemon/ipc.ts`, `src/daemon/host-mcp-server.ts`, `src/lock.ts` | I10. 바인드 주소·권한·Host 검사·잠금을 느슨하게 하지 않는다. 바꾸면 거부 경우의 시험을 같이 넣는다 |
 | `src/omp/rpc-client.ts`, `src/omp/rpc-driver.ts`, `src/omp/driver.ts` | `bun run test:omp-mock`(토큰 비용 없음)으로 omp RPC 계약 확인 |
@@ -315,7 +316,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | **편하다** | | | | |
 | CLI 최상위 명령 (`cli-commands`) | 32 | 33 | 사용법 출력의 명령 수 | `bun run check` |
 | 채팅 명령 (`chat-commands`) | 16 | 20 | `COMMAND_TEXT`의 키 수 | `bun run check` |
-| 설정 최상위 키 (`config-root-keys`) | 45 | 46 | `ROOT_KEYS`의 원소 수 | `bun run check` |
+| 설정 최상위 키 (`config-root-keys`) | 45 | 47 | `ROOT_KEYS`의 원소 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 13 | 14 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 21 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |
 | 런타임 의존 패키지 (`runtime-deps`) | 2 | 2 | `package.json`의 `dependencies` 수 | `bun run check` |

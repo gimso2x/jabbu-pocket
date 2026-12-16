@@ -99,7 +99,7 @@ chmod 600 ~/.jabbu/secrets/*
 | --- | --- | --- |
 | `schemaVersion` | 예 | 항상 `1` |
 | `channels.slack`·`channels.teams`, 최상위 `slack`·`mentionFreeChannels`·`peerBots`·`requireMention`·`escalationChannel`·`logChannel` | 거부됨 | Slack·Teams는 제거됐고 남아 있으면 `config_invalid`로 기동하지 않습니다(최상위 `runtime`도 `config_invalid field=runtime …`). 같은 이름의 Discord 키는 `channels.discord.*`(`mentionFreeChannels`·`peerBots`·`requireMention`, 승인·완료 사본 채널은 `escalationChannelId`·`logChannelId`) |
-| `channels.discord` | 예 | Discord 창구(Discord가 유일한 채널이라 없거나 `channels`가 비면 `config_invalid field=channels`). `ownerUserId`·`botTokenFile`·`applicationId`는 필수이고 ID는 17~20자리 숫자 문자열. 키(`ownerUserId`·`botTokenFile`·`applicationId`·`guildIds`·`mentionFreeChannels`·`peerBots`·`laneChannelId`·`alertChannelId` 등) 설명은 [Discord](usage.md#discord선택)·[Discord 봇 만들기](discord.md) |
+| `channels.discord` | 예 | Discord 창구(Discord가 유일한 채널이라 없거나 `channels`가 비면 `config_invalid field=channels`). `ownerUserId`·`botTokenFile`·`applicationId`는 필수이고 ID는 17~20자리 숫자 문자열. 키(`ownerUserId`·`botTokenFile`·`applicationId`·`guildIds`·`mentionFreeChannels`·`peerBots`·`laneChannelId`·`alertChannelId` 등) 설명은 [Discord](usage.md#discord)·[Discord 봇 만들기](discord.md) |
 | `ompExecutable` | 예 | omp 절대경로(`command -v omp`). omp를 올린 뒤 `jb omp trial`로 시험([봇 전용 omp](operations.md#봇-전용-omp-프로필과-업데이트-시험)) |
 | `ompProfile` | 아니요 | omp 자식의 `OMP_PROFILE`(대화·레인·모니터 턴, 레인 리뷰, 단순 위임, `doctor` 모델 점검). 에이전트 폴더가 `~/.omp/profiles/<이름>/agent`가 되고 `PI_CODING_AGENT_DIR`는 뺍니다. `^[a-z0-9][a-z0-9._-]{0,63}$`를 어기면 `config_invalid field=ompProfile`. 비우면 `~/.omp/agent`. 재시작 |
 | `ompConfigOverlay` | 아니요 | omp 자식에 `--config`로 붙일 설정 파일(홈 기준 상대·절대경로). 대화·레인·모니터 턴, 단순 위임, omp `task` 하위 에이전트에 적용(agy 자식은 제외). 파일이 없으면 `config_invalid field=ompConfigOverlay`. 내용은 새 omp 자식부터, 키는 재시작. 홈의 `<이름>.omp.yml`은 이 키로 연결해야 효과가 있습니다 |
@@ -130,6 +130,7 @@ chmod 600 ~/.jabbu/secrets/*
 | `lanes` | 아니요 | 작업 레인 설정. 아래 [`lanes`](#lanes) |
 | `presets` | 아니요 | 대화별 프리셋 `{"<이름>": {"label"?, "model"?, "thinking"?, "ompProfile"?, "ompConfigOverlay"?, "laneModels"?, "defaultDispatchHost"?}}`. 아래 [`presets`](#presets) |
 | `restartNotice` | 아니요 | `false`면 drain 재시작 알림을 안 보냅니다(기본 `true`, [재시작과 drain](operations.md#재시작과-drain)) |
+| `releaseNotice` | 아니요 | `false`면 새 버전 알림을 끄고 원격에 묻지도 않습니다(기본 `true`, [새 버전 받기와 되돌리기](operations.md#새-버전-받기와-되돌리기)) |
 | `recallEnabled` | 아니요 | `false`면 새 턴 프롬프트에 지난 대화 회상을 안 붙입니다(기본 `true`, [대화](usage.md#대화)의 "지난 대화 회상") |
 | `costCap` | 아니요 | 비용 상한(omp 정가 환산, 실제 청구액 아님). `{"turnUsd": 20, "dailyUsd": 300}`, 양수만, 키가 없으면 그 상한은 꺼짐. `turnUsd`에 닿으면 그 스레드에 경고 한 번(턴은 계속, 모니터 턴은 로그만), 3배를 넘으면 멈춥니다(하위 에이전트·자기 세션의 압축·확장 호출 비용 포함). `dailyUsd`는 `timezone` 기준 하루 합계(하위 에이전트 포함, 턴 도중 죽은 턴도 한 번 포함)이며 넘으면 `cost_cap` 게이트가 열려 오너에게 알립니다(아무것도 멈추지 않고 자정에 닫힘). reload |
 | `turnTimeouts` | 아니요 | 첫 응답 대기 타임아웃(초). 기본 `{"firstEventSeconds": 60, "monitorFirstEventAbortSeconds": 180}`. 아래 [`turnTimeouts`](#turntimeouts) |
