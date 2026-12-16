@@ -59,7 +59,8 @@ export function routineManualMonitorOverlap(
 
 /** 하루 한 번 고정 cron이면 분 단위 시각(hour*60+minute), 아니면 undefined. */
 function onceDailyMinute(cron: CronSchedule): number | undefined {
-	if (cron.months.size !== 12 || !cron.domWild || !cron.dowWild) return undefined;
+	// 모든 달·모든 날·모든 요일이어야 매일이다. `*/2`도 와일드 표지는 서지만 매일이 아니므로 표지 대신 값 집합을 본다.
+	if (cron.months.size !== 12 || cron.daysOfMonth.size !== 31 || cron.daysOfWeek.size !== 7) return undefined;
 	if (cron.hours.size !== 1 || cron.minutes.size !== 1) return undefined;
 	const hour = [...cron.hours][0];
 	const minute = [...cron.minutes][0];

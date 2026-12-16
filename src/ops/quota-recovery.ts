@@ -177,19 +177,38 @@ export function parseResetAtMs(resetAt: string | undefined, now: number, timezon
 	return target;
 }
 
-/** `omp usage --json` 응답에서 특정 프로바이더의 실제 여유 회복 여부를 판정한다. */
+/** omp answers `usage` from a cache that lives 5 minutes (`USAGE_REPORT_TTL_MS`); an older report is not a fresh look. */
+export const RECOVERY_REPORT_MAX_AGE_MS = 5 * 60_000;
+
+/** A report read after the hold's last failure, not in the future and at most 5 minutes old (a cached report from
+ * before the failure must not reopen the queue straight into the same limit). A report without `fetchedAt` is no
+ * evidence (fail-closed). */
+function freshAfterFailure(failedAt: number, now: number): (report: UsageReport) => boolean {
+	return (report) =>
+		report.fetchedAt !== undefined &&
+		report.fetchedAt > failedAt &&
+		report.fetchedAt <= now &&
+		now - report.fetchedAt <= RECOVERY_REPORT_MAX_AGE_MS;
+}
+
+/**
+ * `omp usage --json` 응답에서 특정 프로바이더의 실제 여유 회복 여부를 판정한다. `counts`를 통과한 보고만 여유의
+ * 근거가 된다: 통과하지 못한 보고는 "exhausted"(회복 아님, 다음 폴링 대기)로 남고 "unmetered"가 되지 않는다.
+ */
 export function providerHeadroomStatus(
 	response: UsageResponse,
 	provider: string,
 	holdPct: number,
+	counts: (report: UsageReport) => boolean,
 ): "recovered" | "exhausted" | "unmetered" {
 	const key = provider.trim().toLowerCase();
 	const reports =
 		key === "*" ? response.reports : response.reports.filter((report) => report.provider.trim().toLowerCase() === key);
 	if (reports.length === 0) return "unmetered";
-	// A report shows headroom when a computable limit exists and every computable limit is under the hold pct.
-	// An uncomputable limit is no evidence either way; a report with no computable limit stays exhausted.
+	// A report shows headroom when it counts, a computable limit exists and every computable limit is under the hold
+	// pct. An uncomputable limit is no evidence either way; a report with no computable limit stays exhausted.
 	const hasHeadroom = (report: UsageReport): boolean => {
+		if (!counts(report)) return false;
 		const usable = report.limits
 			.map((limit) => (limit.status === "exhausted" ? Number.POSITIVE_INFINITY : usedPercentOfLimit(limit)))
 			.filter((used): used is number => used !== undefined);
@@ -302,7 +321,12 @@ export class QuotaRecoveryTracker {
 	evaluateUsageRecovery(response: UsageResponse, holdPct: number, now: number): QuotaReleaseEvent[] {
 		const events: QuotaReleaseEvent[] = [];
 		for (const [provider, hold] of this.#holds) {
-			const status = providerHeadroomStatus(response, provider, holdPct);
+			const status = providerHeadroomStatus(
+				response,
+				provider,
+				holdPct,
+				freshAfterFailure(hold.lastErrorAt ?? hold.hitAt, now),
+			);
 			if (status === "recovered") {
 				this.#holds.delete(provider);
 				events.push({ provider, origins: [...hold.origins].sort(), reason: "headroom_recovered" });
