@@ -22,7 +22,8 @@ CONSTANTS
     BugAnyOrder,        \* drain이 첫 행이 아닌 아무 행이나 고른다
     BugNoStartGuard,    \* #startTurn이 child를 띄우는 동안에도 drain이 돈다
     BugRecoverConfirmed,\* 재시작 recover가 confirmed delivery도 pending으로 돌린다
-    BugRateLimitCounts  \* rate_limited가 시도 횟수를 하나 올린다
+    BugRateLimitCounts,\* rate_limited가 시도 횟수를 하나 올린다
+    BugAutoResendRepeat \* 자동 재전송 표지를 이미 썼는데도 불확실이면 또 자동 재전송한다
 
 Origins == {"o1", "o2"}
 Rows == 1..3
@@ -52,12 +53,12 @@ VARIABLES
     origin3,    \* 3행의 origin (Init에서 고르고 바뀌지 않는다)
     frozen, freezes, up, draining, restarts,
     fifoBroken, \* 관찰 변수: 앞선 일반 행이 pending인데 뒤 행이 새 턴으로 골라졌다
-    dstate, attempts, defFails, confirms
+    dstate, attempts, defFails, confirms, autoResent, autoResends
 
 rowVars == <<rstate, kind, sends, retried, fifoOut, step>>
 originVars == <<turn, steers>>
 sysVars == <<origin3, frozen, freezes, up, draining, restarts, fifoBroken>>
-delVars == <<dstate, attempts, defFails, confirms>>
+delVars == <<dstate, attempts, defFails, confirms, autoResent, autoResends>>
 vars == <<rowVars, originVars, sysVars, delVars>>
 
 \* 1·2행은 o1(순서·steer·동시 턴 경합)이고, 3행은 Init에서 o1(steer 상한 이월)이나 o2(다른 origin과의 끼어들기)를 고른다.
@@ -73,6 +74,8 @@ TypeOK ==
     /\ steers \in [Origins -> Nat]
     /\ origin3 \in Origins
     /\ dstate \in DeliveryStates
+    /\ autoResent \in BOOLEAN
+    /\ autoResends \in Nat
 
 Init ==
     /\ rstate = [r \in Rows |-> "none"]
@@ -87,6 +90,7 @@ Init ==
     /\ frozen = FALSE /\ freezes = 0 /\ up = TRUE /\ draining = FALSE /\ restarts = 0
     /\ fifoBroken = FALSE
     /\ dstate = "pending" /\ attempts = 0 /\ defFails = 0 /\ confirms = 0
+    /\ autoResent = FALSE /\ autoResends = 0
 
 Min(S) == CHOOSE x \in S : \A y \in S : x <= y
 \* dispatched·closed 행은 다시 pending이 되지 않아 kind·sends·fifoOut을 어떤 규칙도 더 읽지 않는다.
@@ -102,7 +106,7 @@ Starting(o) == {r \in Rows : OriginOf[r] = o /\ step[r] \in {"start", "start_sen
 \* 새 턴을 받은 순서대로 시작해야 하는 일반 행
 Plain(r) == kind[r] \in {"owner", "auto"}
 \* delivery가 처음 모양이다. inbound 행은 이때만 들어온다(DReady와 짝: 한 행동 열은 inbound나 delivery 한쪽만 움직인다).
-DIdle == dstate = "pending" /\ attempts = 0 /\ confirms = 0
+DIdle == dstate = "pending" /\ attempts = 0 /\ confirms = 0 /\ autoResent = FALSE /\ autoResends = 0
 
 \* #drain이 행을 건너뛰는(continue) 이유들
 HeldFrozen(r) == frozen /\ kind[r] = "auto"
@@ -302,7 +306,8 @@ Boot ==
     /\ dstate' = IF dstate = "inflight" \/ (BugRecoverConfirmed /\ dstate = "confirmed")
                     THEN "pending" ELSE dstate
     /\ UNCHANGED <<retried, step, originVars,
-                   origin3, frozen, freezes, draining, fifoBroken, attempts, defFails, confirms>>
+                   origin3, frozen, freezes, draining, fifoBroken, attempts, defFails, confirms,
+                   autoResent, autoResends>>
 
 ----------------------------------------------------------------------------
 (* outbound delivery 하나 (store/transitions.ts transitionDelivery, channel/pump.ts).  *)
@@ -316,46 +321,54 @@ DUnchanged == UNCHANGED <<rowVars, originVars, sysVars>>
 
 DClaim ==
     /\ DReady /\ dstate = "pending" /\ dstate' = "inflight"
-    /\ UNCHANGED <<attempts, defFails, confirms>> /\ DUnchanged
+    /\ UNCHANGED <<attempts, defFails, confirms, autoResent, autoResends>> /\ DUnchanged
 
 \* claim 되돌리기: pump가 배치 예산에 걸려 시도하지 않은 행을 그대로 pending으로 돌려놓는다(redelivered 아님).
 DRelease ==
     /\ DReady /\ dstate = "inflight" /\ dstate' = "pending"
-    /\ UNCHANGED <<attempts, defFails, confirms>> /\ DUnchanged
+    /\ UNCHANGED <<attempts, defFails, confirms, autoResent, autoResends>> /\ DUnchanged
 
 DConfirm ==
     /\ DReady /\ dstate = "inflight" /\ dstate' = "confirmed" /\ confirms' = confirms + 1
-    /\ UNCHANGED <<attempts, defFails>> /\ DUnchanged
+    /\ UNCHANGED <<attempts, defFails, autoResent, autoResends>> /\ DUnchanged
 
 DDefinitive ==
     /\ DReady /\ dstate = "inflight"
     /\ attempts' = attempts + 1 /\ defFails' = defFails + 1
     /\ dstate' = IF attempts + 1 >= MaxFailures THEN "expired" ELSE "pending"
-    /\ UNCHANGED confirms /\ DUnchanged
+    /\ UNCHANGED <<confirms, autoResent, autoResends>> /\ DUnchanged
 
 DRateLimited ==
     /\ DReady /\ dstate = "inflight"
     /\ dstate' \in {"pending", "expired"} \* expired: 24h 신선도 창을 넘겼다
     /\ attempts' = IF BugRateLimitCounts THEN attempts + 1 ELSE attempts
-    /\ UNCHANGED <<defFails, confirms>> /\ DUnchanged
+    /\ UNCHANGED <<defFails, confirms, autoResent, autoResends>> /\ DUnchanged
 
 DAmbiguous ==
     /\ DReady /\ dstate = "inflight" /\ dstate' = "failed_ambiguous"
+    /\ UNCHANGED <<attempts, defFails, confirms, autoResent, autoResends>> /\ DUnchanged
+
+(* 채널 이력에서 그 파트가 없음을 끝까지 확인한 뒤, 다시 보내기 전에 자동 재전송 표지를 원장에 쓴다. *)
+(* 표지가 이미 있으면 다시 쓰지 못하고 failed_ambiguous로 남는다(DAmbiguous). 봇 계정 불일치·중복· *)
+(* 이력 읽기 실패도 이 동작 없이 DAmbiguous로 간다. *)
+DAutoResend ==
+    /\ DReady /\ dstate = "inflight" /\ (BugAutoResendRepeat \/ ~autoResent)
+    /\ dstate' = "inflight" /\ autoResent' = TRUE /\ autoResends' = autoResends + 1
     /\ UNCHANGED <<attempts, defFails, confirms>> /\ DUnchanged
 
 DExpire ==
     /\ DReady /\ dstate = "pending" /\ dstate' = "expired"
-    /\ UNCHANGED <<attempts, defFails, confirms>> /\ DUnchanged
+    /\ UNCHANGED <<attempts, defFails, confirms, autoResent, autoResends>> /\ DUnchanged
 
 DAck ==
     /\ DReady /\ dstate = "failed_ambiguous" /\ dstate' = "confirmed" /\ confirms' = confirms + 1
-    /\ UNCHANGED <<attempts, defFails>> /\ DUnchanged
+    /\ UNCHANGED <<attempts, defFails, autoResent, autoResends>> /\ DUnchanged
 
 DResend ==
     /\ DReady /\ dstate = "failed_ambiguous" /\ dstate' = "pending"
-    /\ UNCHANGED <<attempts, defFails, confirms>> /\ DUnchanged
+    /\ UNCHANGED <<attempts, defFails, confirms, autoResent, autoResends>> /\ DUnchanged
 
-Delivery == DClaim \/ DRelease \/ DConfirm \/ DDefinitive \/ DRateLimited \/ DAmbiguous \/ DExpire \/ DAck \/ DResend
+Delivery == DClaim \/ DRelease \/ DConfirm \/ DDefinitive \/ DRateLimited \/ DAmbiguous \/ DAutoResend \/ DExpire \/ DAck \/ DResend
 
 ----------------------------------------------------------------------------
 System ==
@@ -392,6 +405,6 @@ OriginFifo == ~fifoBroken
 SingleTurnPerOrigin ==
     \A o \in Origins : Cardinality(Starting(o)) + (IF turn[o] # "none" THEN 1 ELSE 0) <= 1
 
-\* 5. outbound delivery는 많아야 한 번 성공으로 기록되고, rate_limited는 시도 횟수를 올리지 않는다.
-DeliveryAtMostOnce == confirms <= 1 /\ attempts = defFails
+\* 5. outbound delivery는 많아야 한 번 성공으로 기록되고, 자동 재전송은 행당 한 번이며, rate_limited는 시도 횟수를 올리지 않는다.
+DeliveryAtMostOnce == confirms <= 1 /\ attempts = defFails /\ autoResends <= 1
 =============================================================================

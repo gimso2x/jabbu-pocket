@@ -113,6 +113,8 @@ export interface DeliveryItem {
 	sentParts?: number | undefined;
 	/** Top-level answer resumed after part 1: the ts parts 2+ reply under. */
 	replyTs?: string | null | undefined;
+	/** The one automatic resend after a channel-history check found the failed part absent. */
+	autoResent?: boolean | undefined;
 }
 
 /** Where a rate-limited send stopped and when the platform takes posts again. */
@@ -126,10 +128,11 @@ export interface DeliverySource {
 	releaseClaimed?(deliveryIds: readonly number[]): Promise<void> | void;
 	confirm(deliveryId: number): Promise<void> | void;
 	/**
-	 * `definitive`: nothing was posted (backoff and retry). `ambiguous`: a message may exist (sticky, never auto-resent).
-	 * True when a definitive failure spent the retries (the row expired): the answer will not be sent. `sentParts` is how
-	 * many messages of the answer were already out when it failed: a held row keeps it, so an owner `resend` skips them,
-	 * and `replyTs` (a top-level answer's first part) so the resent rest replies under it.
+	 * `definitive`: nothing was posted (backoff and retry). `ambiguous`: a message may exist (sticky unless channel
+	 * history proves it; never resent blindly). True when a definitive failure spent the retries (the row expired): the
+	 * answer will not be sent. `sentParts` is how many messages of the answer were already out when it failed: a held row
+	 * keeps it, so an owner `resend` skips them, and `replyTs` (a top-level answer's first part) so the resent rest
+	 * replies under it.
 	 */
 	fail(
 		deliveryId: number,
@@ -138,6 +141,8 @@ export interface DeliverySource {
 		sentParts: number,
 		replyTs?: string,
 	): Promise<boolean | undefined> | boolean | undefined;
+	/** Write-ahead marker before the one automatic resend after history showed the failed part absent. */
+	recordAutoResend?(deliveryId: number, sentParts: number, replyTs?: string): Promise<unknown> | unknown;
 	/** This platform's rows the ledger expired since the last call (past the window while pending), handed over once.
 	 * Absent: expiry finishes nothing. */
 	takeExpired?(): Promise<DeliveryItem[]> | DeliveryItem[];

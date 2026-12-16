@@ -1876,6 +1876,23 @@ export class Store {
 	}
 
 	/**
+	 * Write-ahead before the one automatic resend after channel history showed the failed part absent: marks the row
+	 * as auto-resent and records the resume point (`sentParts`, `replyTs`) in the same transaction. A second call or a
+	 * row no longer in flight throws `invalid_transition`.
+	 */
+	markAutoResend(deliveryId: number, sentParts = 0, replyTs?: string): DeliveryRow {
+		return this.db.transaction(() => {
+			const row = this.requireDelivery(deliveryId);
+			if (row.state !== "inflight") throw new StoreError("invalid_transition", `delivery ${row.state} on auto_resend`);
+			this.applyEvent(row, "auto_resend", this.clock.now());
+			this.db
+				.query("UPDATE deliveries SET sent_parts = ?, reply_ts = COALESCE(?, reply_ts) WHERE delivery_id = ?")
+				.run(sentParts, replyTs ?? null, deliveryId);
+			return this.requireDelivery(deliveryId);
+		})();
+	}
+
+	/**
 	 * A send whose outcome is unknown. Sticky; never resent or expired automatically (the owner resolves it with
 	 * `jabbu-pocket deliveries ack|resend`). `sentParts` records how much of a multi-message answer was already out, so a
 	 * `resend` continues after them instead of posting them twice, and `replyTs` (the first part's id of a top-level
@@ -2178,11 +2195,12 @@ export class Store {
 			nextAt: row.nextAt,
 			redelivered: row.redelivered,
 			createdAt: row.createdAt,
+			autoResent: row.autoResent,
 		};
 		const next = transitionDelivery(facts, event, now, retryAt);
 		if (next === facts) return row;
 		applyDeliveryFacts(this.db, row.deliveryId, next, error === undefined ? null : this.redact(error));
-		this.emitDeliveryState(row.deliveryId, row.state, next.state);
+		if (next.state !== row.state) this.emitDeliveryState(row.deliveryId, row.state, next.state);
 		// A delivery expires exactly once: an expired notice re-arms the alert it carried instead of consuming it.
 		if (next.state === "expired") this.rearmExpiredNotice(row);
 		return this.requireDelivery(row.deliveryId);

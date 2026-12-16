@@ -218,12 +218,15 @@ export class FakeDiscordTransport implements DiscordTransport {
 	async listMessages(args: ListMessagesArgs): Promise<DiscordMessageEvent[]> {
 		this.calls.push({ method: "listMessages", ...args });
 		this.#maybeFail("listMessages");
-		const after = args.after === undefined ? -1n : BigInt(args.after);
-		return (this.history.get(args.channelId) ?? [])
-			.filter((m) => BigInt(m.id) > after)
-			.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1))
-			.slice(0, args.limit ?? 50)
-			.map((m) => ({ ...m }));
+		const after = args.after === undefined ? undefined : BigInt(args.after);
+		const before = args.before === undefined ? undefined : BigInt(args.before);
+		const limit = args.limit ?? 50;
+		const matching = (this.history.get(args.channelId) ?? [])
+			.filter((m) => (after === undefined || BigInt(m.id) > after) && (before === undefined || BigInt(m.id) < before))
+			.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+		// `after` pages from the oldest matching id (backfill); no cursor or `before` takes the newest page.
+		const page = after !== undefined ? matching.slice(0, limit) : matching.slice(-limit);
+		return page.map((m) => ({ ...m }));
 	}
 
 	async uploadFile(args: UploadFileArgs): Promise<{ id: string }> {

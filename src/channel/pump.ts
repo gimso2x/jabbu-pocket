@@ -3,13 +3,13 @@
 // whether its post path is rate limited) is the `DeliverySender`.
 import type { Logger } from "../log";
 import { classifyStorageError } from "../store/sqlite-error";
-import { type DeliverySendResult, failedDelivery } from "./delivery-result";
+import { type DeliveryResolution, type DeliverySendResult, failedDelivery } from "./delivery-result";
 import { failureNoticeBody } from "./failure-notice";
 import type { RetryAfterGate } from "./retry";
 import { errorFields, errorText, type FinalOutcome } from "./text";
 import type { AdapterClock, DeliveryItem, DeliveryRetry, DeliverySource } from "./types";
 
-export { type DeliverySendResult, failedDelivery };
+export { type DeliveryResolution, type DeliverySendResult, failedDelivery };
 
 export interface DeliverySender {
 	/** Whether this platform's post path is rate limited right now; `delivery` narrows it to that delivery's destination. */
@@ -23,6 +23,11 @@ export interface DeliverySender {
 	afterSent(delivery: DeliveryItem): Promise<void>;
 	/** The answer will not be sent (ambiguous, retries spent, expired): the status ends as undelivered. Never for a defer. */
 	afterUndelivered(delivery: DeliveryItem): Promise<void>;
+	/** Checks an ambiguously failed post against the platform's channel history. Absent: the failure stays held. */
+	resolveAmbiguous?(
+		delivery: DeliveryItem,
+		failed: Extract<DeliverySendResult, { kind: "failed" }>,
+	): Promise<DeliveryResolution> | DeliveryResolution;
 }
 
 /** An adapter's status finish (`finishStatus`), and whether it tracks a running status of an origin in a thread. */
@@ -81,8 +86,9 @@ export function deliverySender(options: {
 	send(delivery: DeliveryItem): Promise<DeliverySendResult>;
 	/** `sent`: the answer is out; `undelivered`: the ledger gave up on it. */
 	finish(delivery: DeliveryItem, result: "sent" | "undelivered"): Promise<void>;
+	resolveAmbiguous?: DeliverySender["resolveAmbiguous"];
 }): DeliverySender {
-	const { gate, key, send, finish } = options;
+	const { gate, key, send, finish, resolveAmbiguous } = options;
 	return {
 		isBlocked: (delivery) => gate.isBlocked(typeof key === "function" ? key(delivery) : key),
 		blockedUntil: (delivery) => gate.untilOf(typeof key === "function" ? key(delivery) : key) ?? gate.clock.now(),
@@ -90,6 +96,7 @@ export function deliverySender(options: {
 		send,
 		afterSent: (delivery) => finish(delivery, "sent"),
 		afterUndelivered: (delivery) => finish(delivery, "undelivered"),
+		...(resolveAmbiguous === undefined ? {} : { resolveAmbiguous }),
 	};
 }
 
@@ -115,7 +122,7 @@ export class DeliveryPump {
 	 * (a 429) sends the rest of the batch back unsent to wait for it. Returns how many were confirmed.
 	 */
 	async pump(): Promise<number> {
-		const { source, sender, clock, log } = this.#options;
+		const { source, sender, clock } = this.#options;
 		// Finishing a status does not post an answer, so expired rows are finished even while posting is blocked.
 		await this.#finishExpired();
 		if (sender.isBlocked()) return 0;
@@ -140,30 +147,117 @@ export class DeliveryPump {
 				continue;
 			}
 			// The claim holds it in flight; a send that throws may have posted some parts, so it is ambiguous (never resent blindly).
-			const result = await sender.send(delivery).catch((err: unknown) => failedDelivery(err, delivery.sentParts ?? 0));
-			if (result.kind === "deferred") await this.#defer(delivery, errorText(result.error), result.retry);
-			if (result.kind === "failed") await this.#fail(delivery, result);
-			if (result.kind !== "sent") continue;
-			const confirmError = await this.#ledger(delivery, "confirm", () => source.confirm(delivery.deliveryId));
-			if (confirmError !== null) {
-				// The status finishes only after a real confirm, even for an idempotent sender (round 42 D-F2): the
-				// row stays inflight for the sweep recovery to repost and confirm again.
-				if (source.repostIsIdempotent !== true) await this.#fail(delivery, failedDelivery(confirmError, result.parts));
-				continue;
-			}
-			log.info("delivery_sent", {
-				id: delivery.deliveryId,
-				parts: result.parts,
-				...(result.path === undefined ? {} : { path: result.path }),
-				redelivered: delivery.redelivered,
-			});
-			confirmed += 1;
-			await sender.afterSent(delivery).catch((err: unknown) => {
-				// The answer is out and confirmed with its parts; only the status finish failed.
-				log.warn("delivery_after_sent_failed", { id: delivery.deliveryId, parts: result.parts, error: errorText(err) });
-			});
+			if (await this.#deliver(delivery)) confirmed += 1;
 		}
 		return confirmed;
+	}
+
+	/** Sends one delivery, resolving an ambiguous failure from platform history when the sender supports it. */
+	async #deliver(delivery: DeliveryItem): Promise<boolean> {
+		const { sender } = this.#options;
+		let current = delivery;
+		for (;;) {
+			const result = await sender.send(current).catch((err: unknown) => failedDelivery(err, current.sentParts ?? 0));
+			if (result.kind === "deferred") {
+				await this.#defer(current, errorText(result.error), result.retry);
+				return false;
+			}
+			if (result.kind === "sent") return this.#confirm(current, result.parts, result.path);
+			if (result.outcome === "ambiguous" && sender.resolveAmbiguous !== undefined) {
+				const step = await this.#checkAmbiguous(current, result);
+				if (step.action === "retry") {
+					current = step.delivery;
+					continue;
+				}
+				if (step.action === "confirm") return this.#confirm(current, step.parts);
+				if (step.action === "stop") return false;
+			}
+			await this.#fail(current, result);
+			return false;
+		}
+	}
+
+	/** The three things an ambiguous failure can turn into after the sender checks channel history. */
+	async #checkAmbiguous(
+		delivery: DeliveryItem,
+		failed: Extract<DeliverySendResult, { kind: "failed" }>,
+	): Promise<
+		| { action: "retry"; delivery: DeliveryItem }
+		| { action: "confirm"; parts: number }
+		| { action: "fail" }
+		| { action: "stop" }
+	> {
+		const { sender, source, log } = this.#options;
+		if (sender.resolveAmbiguous === undefined) return { action: "fail" };
+		let resolution: DeliveryResolution;
+		try {
+			resolution = await sender.resolveAmbiguous(delivery, failed);
+		} catch (err) {
+			log.warn("delivery_history_check_failed", { id: delivery.deliveryId, error: errorText(err) });
+			return { action: "fail" };
+		}
+		const baseSent = delivery.sentParts ?? 0;
+		if (resolution.kind === "posted") {
+			const valid =
+				Number.isInteger(resolution.parts) &&
+				resolution.parts > 0 &&
+				Number.isInteger(resolution.sentParts) &&
+				resolution.sentParts > baseSent &&
+				resolution.sentParts <= resolution.parts;
+			if (!valid) return { action: "fail" };
+			const resumed: DeliveryItem = {
+				...delivery,
+				sentParts: resolution.sentParts,
+				...(resolution.replyTs === undefined ? {} : { replyTs: resolution.replyTs }),
+			};
+			if (resolution.sentParts === resolution.parts) return { action: "confirm", parts: resolution.parts };
+			log.info("delivery_history_confirmed", {
+				id: delivery.deliveryId,
+				sent_parts: resolution.sentParts,
+				parts: resolution.parts,
+			});
+			return { action: "retry", delivery: resumed };
+		}
+		if (resolution.kind === "unknown") return { action: "fail" };
+		if (delivery.autoResent === true || source.recordAutoResend === undefined) return { action: "fail" };
+		if (!Number.isInteger(failed.sentParts) || failed.sentParts < baseSent) return { action: "fail" };
+		const written = await this.#ledger(delivery, "auto_resend", () =>
+			source.recordAutoResend?.(delivery.deliveryId, failed.sentParts, failed.replyTs),
+		);
+		if (written !== null) return { action: "stop" };
+		log.info("delivery_auto_resend", { id: delivery.deliveryId, sent_parts: failed.sentParts });
+		return {
+			action: "retry",
+			delivery: {
+				...delivery,
+				autoResent: true,
+				sentParts: failed.sentParts,
+				...(failed.replyTs === undefined ? {} : { replyTs: failed.replyTs }),
+			},
+		};
+	}
+
+	/** Confirms a sent (or history-confirmed) delivery, logs it, and finishes its thread status. */
+	async #confirm(delivery: DeliveryItem, parts: number, path?: string): Promise<boolean> {
+		const { source, sender, log } = this.#options;
+		const confirmError = await this.#ledger(delivery, "confirm", () => source.confirm(delivery.deliveryId));
+		if (confirmError !== null) {
+			// The status finishes only after a real confirm, even for an idempotent sender (round 42 D-F2): the
+			// row stays inflight for the sweep recovery to repost and confirm again.
+			if (source.repostIsIdempotent !== true) await this.#fail(delivery, failedDelivery(confirmError, parts));
+			return false;
+		}
+		log.info("delivery_sent", {
+			id: delivery.deliveryId,
+			parts,
+			...(path === undefined ? {} : { path }),
+			redelivered: delivery.redelivered,
+		});
+		await sender.afterSent(delivery).catch((err: unknown) => {
+			// The answer is out and confirmed with its parts; only the status finish failed.
+			log.warn("delivery_after_sent_failed", { id: delivery.deliveryId, parts, error: errorText(err) });
+		});
+		return true;
 	}
 
 	/**
@@ -227,7 +321,7 @@ export class DeliveryPump {
 		}
 	}
 
-	/** One ledger write (confirm/fail/defer/release): a throw (SQLITE_FULL/BUSY) is logged and the batch goes on; the row stays in flight as claimed, which the next start recovers. Null when it wrote, the error when it threw. */
+	/** One ledger write (confirm/fail/defer/release/auto_resend): a throw (SQLITE_FULL/BUSY) is logged and the batch goes on; the row stays in flight as claimed, which the next start recovers. Null when it wrote, the error when it threw. */
 	async #ledger(delivery: DeliveryItem, call: string, write: () => Promise<unknown> | unknown): Promise<unknown> {
 		try {
 			await write();

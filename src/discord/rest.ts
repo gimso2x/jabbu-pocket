@@ -280,13 +280,14 @@ export class DiscordRest {
 			throw new DiscordCallError("definitive", `discord message list limit must be 1-100, got ${limit}`);
 		const query = new URLSearchParams();
 		if (args.after !== undefined) query.set("after", args.after);
+		if (args.before !== undefined) query.set("before", args.before);
 		query.set("limit", String(limit));
 		const body = await this.#request("GET", `/channels/${args.channelId}/messages?${query}`);
 		if (!Array.isArray(body)) throw new DiscordCallError("ambiguous", "GET /messages returned no list");
 		const bad = (body as DiscordMessageEvent[]).find((message) => !/^\d+$/.test(message.id));
 		if (bad !== undefined)
 			throw new DiscordCallError("definitive", `GET /messages returned a non-numeric id: ${bad.id}`);
-		// Discord answers newest-first; callers scan oldest-first.
+		// Discord answers newest-first; callers scan oldest-first (`before` pages walk toward older ids).
 		return (body as DiscordMessageEvent[]).sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
 	}
 

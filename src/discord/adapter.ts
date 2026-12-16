@@ -16,6 +16,7 @@ import { renderMentions } from "../channel/port";
 import {
 	answerFooter,
 	DeliveryPump,
+	type DeliveryResolution,
 	type DeliverySendResult,
 	deliverySender,
 	failedDelivery,
@@ -68,6 +69,7 @@ import { ChatThreadStatus } from "./chat-thread-status";
 import { isKnownThread, throwIfThreadDeleted } from "./deleted-thread";
 import { backfillEditAt, EDIT_WINDOW_MS, isUnrecordedBackfillEdit } from "./edit-window";
 import { toDiscordEmoji } from "./emoji";
+import { lookupPostedMessage } from "./history-match";
 import { type AttachmentDeps, collectDiscordAttachments } from "./inbound-attachments";
 import { InlineRoots } from "./inline-root";
 import { ackInteraction, SEEN_INTERACTIONS_MAX } from "./interaction-ack";
@@ -258,6 +260,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				blockedReason: "discord createMessage",
 				send: (delivery) => this.#send(delivery),
 				finish: (delivery, result) => this.#finishDelivered(delivery, result, options.deliveries),
+				resolveAmbiguous: (_delivery, failed) => this.#resolveAmbiguous(failed),
 			}),
 			clock: options.clock,
 			log: options.log,
@@ -1307,18 +1310,48 @@ export class DiscordAdapter implements ChannelAdapter {
 				const part = parts[index];
 				if (part === undefined) continue;
 				const topRef = replyTo === undefined ? undefined : { messageId: replyTo };
+				const channelId = destination?.channelId ?? target.channel;
 				const messageReference = topLevel ? topRef : index === 0 ? destination?.messageReference : undefined;
-				const posted = await this.#call(`post:${destination?.channelId ?? target.channel}`, () =>
-					this.#transport.createMessage({
-						channelId: destination?.channelId ?? target.channel,
-						content: part.content,
-						messageReference,
-						allowedMentions: this.#port.allowedMentions(part.content, part.embeds),
-						...(part.embeds === undefined ? {} : { embeds: part.embeds }),
-						// A repost of the same delivery part (a restart's drain) carries the same nonce, so Discord drops it.
-						nonce: deliveryNonce(`${delivery.deliveryId}:${index}`),
-					}),
-				);
+				const attemptedAt = this.#clock.now();
+				const botUserId = this.#botUserId;
+				let posted: { id: string };
+				try {
+					posted = await this.#call(`post:${channelId}`, () =>
+						this.#transport.createMessage({
+							channelId,
+							content: part.content,
+							messageReference,
+							allowedMentions: this.#port.allowedMentions(part.content, part.embeds),
+							...(part.embeds === undefined ? {} : { embeds: part.embeds }),
+							// A repost of the same delivery part (a restart's drain) carries the same nonce, so Discord drops it.
+							nonce: deliveryNonce(`${delivery.deliveryId}:${index}`),
+						}),
+					);
+				} catch (err) {
+					if (err instanceof DiscordRateLimitedError) return deferred(err, `post:${channelId}`);
+					const failed = failedDelivery(
+						err,
+						sent,
+						(e) => e instanceof DiscordCallError && e.kind === "definitive",
+						replyTo,
+					);
+					if (failed.outcome === "ambiguous") {
+						let priorSameContent = 0;
+						for (let earlier = 0; earlier < sent; earlier++) {
+							if (parts[earlier]?.content === part.content) priorSameContent += 1;
+						}
+						failed.attempt = {
+							channelId,
+							content: part.content,
+							parts: parts.length,
+							attemptedAt,
+							botUserId,
+							topLevel,
+							priorSameContent,
+						};
+					}
+					return failed;
+				}
 				if (topLevel) replyTo ??= posted.id;
 				this.#stopTyping(delivery.threadRef, false);
 				sent += 1;
@@ -1330,6 +1363,33 @@ export class DiscordAdapter implements ChannelAdapter {
 			// A first-message 4xx leaves nothing; any later failure may leave a partial answer, so never resend blindly.
 			return failedDelivery(err, sent, (e) => e instanceof DiscordCallError && e.kind === "definitive", replyTo);
 		}
+	}
+
+	/** After an ambiguous post failure: check this channel's history for the exact rendered part this bot tried to post. */
+	async #resolveAmbiguous(failed: Extract<DeliverySendResult, { kind: "failed" }>): Promise<DeliveryResolution> {
+		const attempt = failed.attempt;
+		if (attempt === undefined) return { kind: "unknown", reason: "no_attempt" };
+		const botUserId = this.#botUserId;
+		if (botUserId === undefined || attempt.botUserId === undefined || botUserId !== attempt.botUserId)
+			return { kind: "unknown", reason: "bot_account" };
+		if (!Number.isInteger(failed.sentParts) || failed.sentParts < 0 || failed.sentParts >= attempt.parts)
+			return { kind: "unknown", reason: "invalid_attempt" };
+		const lookup = await lookupPostedMessage(this.#transport, {
+			channelId: attempt.channelId,
+			content: attempt.content,
+			botUserId,
+			attemptedAt: attempt.attemptedAt,
+			priorSameContent: attempt.priorSameContent ?? 0,
+		});
+		if (lookup.kind === "unknown") return { kind: "unknown", reason: lookup.reason };
+		if (lookup.kind === "absent") return { kind: "absent" };
+		const replyTs = attempt.topLevel && failed.sentParts === 0 ? lookup.messageId : failed.replyTs;
+		return {
+			kind: "posted",
+			sentParts: failed.sentParts + 1,
+			parts: attempt.parts,
+			...(replyTs === undefined ? {} : { replyTs }),
+		};
 	}
 
 	/** After the confirm or once the answer is given up: the shared status finish over this adapter's statuses. */

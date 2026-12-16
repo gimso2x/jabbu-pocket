@@ -662,6 +662,22 @@ describe("store", () => {
 			});
 		});
 
+		test("markAutoResend writes the marker once while inflight and refuses other states", () => {
+			const store = open();
+			const id = seedDelivery(store);
+			expect(() => store.markAutoResend(id)).toThrow(StoreError);
+			store.claimDue();
+			expect(store.markAutoResend(id, 1, "1.1")).toMatchObject({
+				state: "inflight",
+				autoResent: true,
+				sentParts: 1,
+				replyTs: "1.1",
+			});
+			expect(() => store.markAutoResend(id)).toThrow(StoreError);
+			store.markAmbiguous(id, "timeout");
+			expect(() => store.markAutoResend(id)).toThrow(StoreError);
+		});
+
 		test("failed_ambiguous is sticky: more failures, claims, sweeps and 48h do not move it", () => {
 			const store = open();
 			const id = seedDelivery(store);
@@ -684,6 +700,7 @@ describe("store", () => {
 				nextAt: 0,
 				redelivered: false,
 				createdAt: 0,
+				autoResent: false,
 			};
 			for (const event of [
 				"claim",
@@ -699,7 +716,14 @@ describe("store", () => {
 		});
 
 		test("invalid delivery transitions throw", () => {
-			const pending: DeliveryFacts = { state: "pending", attempts: 0, nextAt: 0, redelivered: false, createdAt: 0 };
+			const pending: DeliveryFacts = {
+				state: "pending",
+				attempts: 0,
+				nextAt: 0,
+				redelivered: false,
+				createdAt: 0,
+				autoResent: false,
+			};
 			expect(() => transitionDelivery(pending, "confirmed", 0)).toThrow(StoreError);
 			expect(() => transitionDelivery(pending, "ambiguous", 0)).toThrow(StoreError);
 			expect(() => transitionDelivery(pending, "definitive_failure", 0)).toThrow(StoreError);

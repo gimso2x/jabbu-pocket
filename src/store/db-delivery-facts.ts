@@ -5,8 +5,8 @@ import { type DeliveryFacts, StoreError, transitionDelivery } from "./transition
 /** The one UPDATE every delivery transition writes; a null error keeps the row's stored one. */
 export function applyDeliveryFacts(db: Database, deliveryId: number, next: DeliveryFacts, error: string | null): void {
 	db.query(
-		"UPDATE deliveries SET state = ?, attempts = ?, next_at = ?, redelivered = ?, last_error = COALESCE(?, last_error) WHERE delivery_id = ?",
-	).run(next.state, next.attempts, next.nextAt, next.redelivered ? 1 : 0, error, deliveryId);
+		"UPDATE deliveries SET state = ?, attempts = ?, next_at = ?, redelivered = ?, auto_resent = ?, last_error = COALESCE(?, last_error) WHERE delivery_id = ?",
+	).run(next.state, next.attempts, next.nextAt, next.redelivered ? 1 : 0, next.autoResent ? 1 : 0, error, deliveryId);
 }
 
 /**
@@ -27,6 +27,7 @@ const deliveryFactsOf = (row: DeliverySql): DeliveryFacts => ({
 	nextAt: row.next_at,
 	redelivered: row.redelivered === 1,
 	createdAt: row.created_at,
+	autoResent: row.auto_resent === 1,
 });
 
 /** The `failed_ambiguous` rows waiting for the owner, oldest id first (the `jabbu-pocket deliveries list` list). */

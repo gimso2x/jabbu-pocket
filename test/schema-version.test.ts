@@ -107,8 +107,8 @@ describe("inbound uncertain migration", () => {
 			}>
 		).map((row) => row.name);
 
-	test("SCHEMA_VERSION is 23", () => {
-		expect(SCHEMA_VERSION).toBe(23);
+	test("SCHEMA_VERSION is 24", () => {
+		expect(SCHEMA_VERSION).toBe(24);
 	});
 
 	test("a version-10 inbound table (no 'sending') is rebuilt: every column kept, uncertain rows too, sending accepted", () => {

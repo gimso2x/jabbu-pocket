@@ -27,7 +27,7 @@ bun scripts/tla-covered.ts --record # 모델을 다시 본 뒤 covered.blobs를 
 | `NoLostRow` | pending 행은 결국 pending을 벗어난다(dispatched·uncertain 또는 그 뒤 상태). 재시작 drain 중에 들어온 행도 같다. | 오너 메시지가 답 없이 큐에 영영 남는다. |
 | `OriginFifo` | 한 origin에서 새 턴을 시작하는 일반 행은 받은 순서대로 시작한다. steer로 합쳐진 행, peer·`!followup` 행, 동결로 보류된 자율 행, steer 상한으로 다음 턴에 넘어간 행, `!queue retry` 행은 뺀다. | 나중 지시가 먼저 실행돼 앞 지시를 덮거나 뒤집는다. |
 | `SingleTurnPerOrigin` | 한 origin에는 동시에 턴이 하나뿐이다. `#startTurn`이 child를 띄우고 준비를 기다리는 사이도 센다. | 같은 세션에 child 둘이 붙어 작업 트리와 장부를 같이 쓴다. |
-| `DeliveryAtMostOnce` | outbound delivery는 많아야 한 번 성공(confirmed)으로 기록된다. `rate_limited`는 시도 횟수를 유지한 채 pending으로 돌아간다. | 답이 두 번 확정되거나, 긴 429 차단만으로 확정 실패 상한에 닿아 답이 버려진다. |
+| `DeliveryAtMostOnce` | outbound delivery는 많아야 한 번 성공(confirmed)으로 기록된다. 이력 확인으로 자동 재전송할 때는 먼저 원장에 표지를 쓰고 행당 한 번만 다시 보낸다. `rate_limited`는 시도 횟수를 유지한 채 pending으로 돌아간다. | 답이 두 번 확정되거나 자동 재전송이 되풀이되거나, 긴 429 차단만으로 확정 실패 상한에 닿아 답이 버려진다. |
 
 ## 일부러 깬 모델 (`broken-*.cfg`)
 
@@ -39,6 +39,7 @@ bun scripts/tla-covered.ts --record # 모델을 다시 본 뒤 covered.blobs를 
 | `broken-no-start-guard.cfg` | child를 띄우는 동안에도 drain이 돈다 | `SingleTurnPerOrigin` |
 | `broken-recover-confirmed.cfg` | 재시작 recover가 confirmed delivery도 pending으로 돌린다 | `DeliveryAtMostOnce` |
 | `broken-rate-limit-counts.cfg` | `rate_limited`가 시도 횟수를 올린다 | `DeliveryAtMostOnce` |
+| `broken-auto-resend-repeat.cfg` | 자동 재전송 표지 뒤에도 불확실하면 또 자동 재전송한다 | `DeliveryAtMostOnce` |
 | `broken-no-write-ahead.cfg` | prompt·steer 전에 `sending`을 쓰지 않는다(고치기 전 소스) | `DispatchAtMostOnce` |
 | `broken-timeout-retry.cfg` | child에 닿은 뒤 `request_timeout`으로 끝난 prompt를 새 driver로 다시 보낸다(고치기 전 소스) | `DispatchAtMostOnce` |
 
@@ -53,10 +54,10 @@ bun scripts/tla-covered.ts --record # 모델을 다시 본 뒤 covered.blobs를 
 
 ## 모델 범위와 줄인 것
 
-- 크기: origin 2개, 행 3개, 계획 재시작 1회, steer 상한 1, delivery 1개. `Mailbox.cfg`의 고유 상태는 94,027개다(aarch64 4코어에서 liveness 포함 약 20초).
+- 크기: origin 2개, 행 3개, 계획 재시작 1회, steer 상한 1, delivery 1개. `Mailbox.cfg`의 고유 상태는 94,291개다(aarch64 4코어에서 liveness 포함 약 20초).
   - 1·2행은 o1이다. 3행은 Init에서 o1(steer 상한 이월)이나 o2(다른 origin과의 끼어들기)를 고른다.
   - 1행은 owner·auto·waiter를 다 고르고, 2행은 owner(1행 뒤의 FIFO 짝·steer 대상), 3행은 auto(동결 보류·상한 이월)다.
-- 동작: 도착(`#handle`), drain(`#drain`의 건너뛰기·첫 행 dispatch), steer 경로(leafId 뒤 턴 끝 확인, `sending` write-ahead와 steer, steer 던짐, 턴 끝 뒤 기록, 원장 실패), 새 턴 경로(`sending` write-ahead와 prompt, 받지 않은 prompt 실패, 닿은 뒤 `request_timeout`, 원장 실패 시 child 정지), final 도착과 `#onFinal`/`#onExit` 정리, 동결·해제, `!queue retry`(`mailbox-commands.ts` `retryUncertain`), 계획 재시작(drain 모드 → 아무 단계에서나 끊김: busyTurns 0, cut, 전송 뒤 기록 전의 cut·kill -9 → `recoverDispatched`의 `sending`→`uncertain` → `resumePending`), delivery 전이(`store/transitions.ts` `transitionDelivery`, `channel/pump.ts`의 claim·confirm·fail·defer, 재시작 `recover`, 오너 `ack`·`resend`).
+- 동작: 도착(`#handle`), drain(`#drain`의 건너뛰기·첫 행 dispatch), steer 경로(leafId 뒤 턴 끝 확인, `sending` write-ahead와 steer, steer 던짐, 턴 끝 뒤 기록, 원장 실패), 새 턴 경로(`sending` write-ahead와 prompt, 받지 않은 prompt 실패, 닿은 뒤 `request_timeout`, 원장 실패 시 child 정지), final 도착과 `#onFinal`/`#onExit` 정리, 동결·해제, `!queue retry`(`mailbox-commands.ts` `retryUncertain`), 계획 재시작(drain 모드 → 아무 단계에서나 끊김: busyTurns 0, cut, 전송 뒤 기록 전의 cut·kill -9 → `recoverDispatched`의 `sending`→`uncertain` → `resumePending`), delivery 전이(`store/transitions.ts` `transitionDelivery`, `channel/pump.ts`의 claim·confirm·fail·defer, 이력 확인 뒤 write-ahead `auto_resend`와 한 번만 다시 보내기, 재시작 `recover`, 오너 `ack`·`resend`).
 - 한 origin의 일은 직렬 체인에서 돈다. await 사이(leafId·steer·prompt 대기)만 단계로 나눠 다른 동작이 끼어들게 했다.
 - 상태 수를 줄이려고 묶은 것(규칙 판정은 바뀌지 않는다):
   - peer 행과 `!followup` 행은 `waiter` 하나로 묶었다. 둘 다 steer되지 않고 턴이 없을 때까지 기다린다.

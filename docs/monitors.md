@@ -112,7 +112,7 @@ bun src/main.ts monitors apply --dir <디렉터리> [--prune] [--dry-run]  # 내
 | `sweep_stalled` | 스윕 하트비트가 3회 스윕(기본 45초, `SWEEP_STALLED_MS`) 넘게 갱신 안 됨(이벤트 루프 막힘·스윕 체인 사망) |
 | `inbound_starved` | omp 이벤트(없으면 dispatch 시각)부터 10분 넘은 dispatched 턴. 이벤트가 이어지면 닫히고 만료 전 승인 카드(`expires_at` 안 지난 pending)를 기다리는 대화는 제외 |
 | `origin_silent` | omp에 못 넘어가고 `pending`으로 15분 넘은 오너 메시지. 이벤트가 이어지는 턴 뒤 줄 선 메시지·만료 전 승인 카드 대기 대화·drain 중에는 닫힘. 열리면 `🚨 [자가진단]` DM |
-| `deliveries_overdue` | 다음 전송 시각이 10분 넘게 지난 pending·inflight 배달(멈춘 `failed_ambiguous` 제외). 답 하나를 보내다 예외가 나면 그 답만 `failed_ambiguous`('보냈는지 모름')로 기록하고 같은 묶음의 나머지는 계속 보냄 |
+| `deliveries_overdue` | 다음 전송 시각이 10분 넘게 지난 pending·inflight 배달(멈춘 `failed_ambiguous` 제외). 답 하나를 보내다 예외가 나고 채널 이력으로 확정하지 못하면 그 답만 `failed_ambiguous`('보냈는지 모름')로 기록하고 같은 묶음의 나머지는 계속 보냄 |
 | `deliveries_ambiguous_stuck` | 24시간(`FRESHNESS_MS`, 오너가 `resend`로 되돌릴 수 있는 창) 넘게 붙잡힌 `failed_ambiguous` 배달(더 새것은 오너를 기다리는 정상 상태). 상세 아래 |
 | `lanes_stuck` | 연결 끊긴 레인: 마지막 레인 활동이 24시간 넘은 working 레인 중 실행 중인 턴도 만료 전 승인 카드도 없는 것, 또는 활동 없이 24시간 넘게 머지가 대기(`pending`)·막힘(`blocked`)인 닫힌 레인(`unlanded`). 상세 아래 |
 | `discord_disconnected` | `channels.discord`가 있을 때만. 게이트웨이가 10분 넘게 끊김(`discord_since`가 미래면 `ts_in_future`로 열림). 스탬프나 `discord` 필드가 없으면 판정불가(`stamp=missing`·`discord=missing`) |
