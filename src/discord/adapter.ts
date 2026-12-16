@@ -796,6 +796,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		const files = event.attachments ?? [];
 		const gate = normalizeInbound({
 			...args,
+			log: this.#log,
 			text: [files.length > 0 && text.trim() === "" ? "[file]" : text, ...forwardNote]
 				.filter((line) => line.trim() !== "")
 				.join("\n"),
@@ -816,7 +817,12 @@ export class DiscordAdapter implements ChannelAdapter {
 		if (!argless && (opensThread || files.length > 0)) {
 			const notes = files.length === 0 ? [] : await collectDiscordAttachments(this.#attachments, event, files);
 			const body = [text.trim(), ...forwardNote, ...notes].filter((line) => line !== "").join("\n");
-			const final = normalizeInbound({ ...args, text: body, ...(opensThread ? { threadTs: event.id } : {}) });
+			const final = normalizeInbound({
+				...args,
+				log: this.#log,
+				text: body,
+				...(opensThread ? { threadTs: event.id } : {}),
+			});
 			if (!final.accept) return this.#drop(event, final.reason);
 			// The origin stays the gate's: the thread was opened (or not) on its reading.
 			inbound = { ...final.inbound, originKey: inbound.originKey };
@@ -847,6 +853,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		if (origin === undefined && !dm && place.threadId === undefined) return this.#drop(event, "edit_no_thread");
 		const files = event.attachments ?? [];
 		const gate = normalizeInbound({
+			log: this.#log,
 			userId: event.author.id,
 			botUserId,
 			ownerUserId: this.#owner,
@@ -915,6 +922,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			const { text, quoted } = peerText(content, tokens, event.embeds);
 			const opensThread = threadId === undefined && this.#core.knowsThread?.(threadRef) !== true;
 			const result = normalizePeerInbound({
+				log: this.#log,
 				peer,
 				text,
 				quoted,

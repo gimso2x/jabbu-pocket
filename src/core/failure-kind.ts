@@ -5,7 +5,7 @@
  */
 
 import * as p from "./failure-patterns";
-import { TRANSIENT } from "./stuck";
+import { STUCK_LOOP_PREFIX, TRANSIENT } from "./stuck";
 
 export { exitReason, PROVIDER_LIMIT } from "./failure-patterns";
 
@@ -43,6 +43,7 @@ export function formatResetHint(resetAt: string): string {
 
 /** Classifies a turn failure reason into one of the eight failure kinds. */
 export function classifyFailure(reason: string): FailureClassification {
+	if (reason.startsWith(STUCK_LOOP_PREFIX)) return { kind: "unknown" };
 	if (p.PROMPT_FINGERPRINT_REJECTED.test(reason)) return { kind: "unknown" };
 	if (p.isBillingExhausted(reason) || p.PROVIDER_LIMIT.test(reason)) {
 		const limitScope = p.classifyLimitScope(reason);

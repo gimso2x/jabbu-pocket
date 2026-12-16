@@ -32,6 +32,7 @@ export function newActiveTurn(
 		costRecorded: false,
 		entryCursor,
 		finalArrived: false,
+		completedFinalArrived: false,
 		stallCount: 0,
 		stallSilentMs: 0,
 		stallShown: false,

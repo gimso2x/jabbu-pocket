@@ -434,6 +434,8 @@ export interface ActiveTurn {
 	entryCursor: string | null;
 	/** Child sent this turn's final while `#onFinal` waits on the actor chain; steers defer to next drain. */
 	finalArrived: boolean;
+	/** A `completed` final arrived (not the `aborted` one an abort itself produces): a stuck abort then yields to it. */
+	completedFinalArrived?: boolean;
 	/** Stalls of this turn (one per silence); the first logs `stall_alert`, the rest `stall_repeat`. */
 	stallCount: number;
 	/** Silence of the turn's stalls that have ended (an event arrived); the running one is added on the fly. */
