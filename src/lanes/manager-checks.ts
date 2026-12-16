@@ -37,9 +37,16 @@ export interface ChecksCtx {
 /** Runs the lane's `[check: …]` acceptance at the claimed commit before it closes. */
 export class ChecksHost {
 	readonly #ctx: ChecksCtx;
+	/** The running `[check: …]` abort switches per lane: a `pause` pulls only its own lane's. */
+	readonly #laneAborts = new Map<string, Set<AbortController>>();
 
 	constructor(ctx: ChecksCtx) {
 		this.#ctx = ctx;
+	}
+
+	/** The owner paused the lane: its running `[check: …]` is killed (its result is not recorded). */
+	abortChecks(name: string): void {
+		for (const abort of this.#laneAborts.get(name) ?? []) abort.abort();
 	}
 
 	/**
@@ -90,6 +97,9 @@ export class ChecksHost {
 						: (this.#ctx.claimSuperseded(lane) ?? this.#ctx.heldByFreeze(lane.name, fromTick));
 					if (skip !== undefined) return skip;
 					this.#ctx.checkAborts.add(abort);
+					const forLane = this.#laneAborts.get(lane.name) ?? new Set<AbortController>();
+					forLane.add(abort);
+					this.#laneAborts.set(lane.name, forLane);
 					run = await runWorktreeChecks(
 						this.#ctx.ops,
 						worktree,
@@ -97,6 +107,8 @@ export class ChecksHost {
 							if (recorded?.head === at) {
 								for (const r of recorded.results) {
 									if (r.inconclusive && cappedAt !== at) continue;
+									// A missing tool may be installed since: exit 127 is not remembered for the same HEAD.
+									if (r.toolMissing) continue;
 									known.set(r.signal, {
 										signal: r.signal,
 										ok: r.ok,
@@ -114,9 +126,20 @@ export class ChecksHost {
 					);
 				} finally {
 					this.#ctx.checkAborts.delete(abort);
+					const forLane = this.#laneAborts.get(lane.name);
+					forLane?.delete(abort);
+					if (forLane?.size === 0) this.#laneAborts.delete(lane.name);
 					free();
 				}
 				if (abort.signal.aborted) return { text: STOPPED_REPLY };
+				// A pause or an owner answer while the checks ran: the late result is not recorded on the lane. A renewed
+				// claim on the same lane still records the HEAD-keyed result (the next claim reuses it only at that HEAD).
+				const current = store.getLane(lane.name);
+				if (current?.status === "paused") return { text: STOPPED_REPLY };
+				if (current !== undefined && current.status !== "done-claimed") {
+					const lateSkip = this.#ctx.claimSuperseded(lane);
+					if (lateSkip !== undefined) return lateSkip;
+				}
 				if ("deferred" in run) reasons.push(run.deferred);
 				else {
 					const failed = run.results.filter((result) => !result.ok && !result.inconclusive);

@@ -5,6 +5,8 @@
  * is (`CommandKind` `resume`), so it is deliberately absent; adding a phrase is a change to these sets only.
  */
 
+import { QUOTED_HEADER } from "../core/normalize";
+
 /** What the message does: `pause` stops the lane's turn and holds it, `resume` gives it back. */
 export type LaneControl = "pause" | "resume";
 
@@ -43,12 +45,35 @@ function normalizeControlText(text: string): string {
 		.toLowerCase();
 }
 
+const QUOTED_END = /<<<end-quoted-[^>\n]*>>>/g;
+
+/**
+ * The owner's own words of a reply that carries a `[인용·전달된 자료]` quote block: the body written before the block
+ * (the block is appended after it, after an optional injection-warning line) or, for a block placed first, the text
+ * after its last end fence. Text without the quote header is returned unchanged.
+ */
+function ownerWords(text: string): string {
+	const at = text.indexOf(QUOTED_HEADER);
+	if (at < 0) return text;
+	const before = text
+		.slice(0, at)
+		.split("\n")
+		.filter((line) => !line.trimStart().startsWith("⚠️"))
+		.join("\n");
+	if (before.trim() !== "") return before;
+	const ends = [...text.matchAll(QUOTED_END)];
+	const last = ends[ends.length - 1];
+	return last === undefined ? "" : text.slice((last.index ?? 0) + last[0].length);
+}
+
 /**
  * `pause`/`resume` when the whole message is exactly one of the listed phrases (leading/trailing whitespace and
- * trailing `. ! ~ ?` allowed, case-insensitive); `undefined` for everything else.
+ * trailing `. ! ~ ?` allowed, case-insensitive); `undefined` for everything else. A quote block attached to a reply
+ * (the owner answering a status message) is not part of the message: only the owner's own words count. Callers are
+ * the lane/TASK thread paths only, so the quote of an ordinary conversation is never touched.
  */
 export function classifyLaneControl(text: string): LaneControl | undefined {
-	const whole = normalizeControlText(text);
+	const whole = normalizeControlText(ownerWords(text));
 	if (whole === "") return undefined;
 	if (PAUSE_PHRASES[whole] === true) return "pause";
 	if (RESUME_PHRASES[whole] === true) return "resume";

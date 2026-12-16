@@ -54,6 +54,7 @@ export interface MonitorSettlement {
 		options: { retry?: boolean },
 	): (Settled & { terminal: boolean }) | undefined;
 	attachDelivery(eventId: number, deliveryId: number): void;
+	clearCheckError(monitorId: string): void;
 	resolveMonitorIncidents(monitorId: string, signature?: string): void;
 	recordMonitorIncident(monitorId: string, error: string, now: number): { notify: boolean; count: number };
 }

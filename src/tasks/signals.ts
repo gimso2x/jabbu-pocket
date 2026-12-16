@@ -35,6 +35,14 @@ export interface SignalCheck {
 	toolMissing?: true;
 }
 
+/** Thrown by `SignalIo.readBytes` when the file guard refuses the path for good (symlink, non-regular, too large, outside the worktree): the check fails with this message instead of the judgement being unavailable. */
+export class SignalFileRejected extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "SignalFileRejected";
+	}
+}
+
 export class SignalSyntaxError extends Error {
 	constructor(message: string) {
 		super(message);
@@ -290,7 +298,13 @@ export async function runSignal(raw: string, io: SignalIo): Promise<SignalCheck>
 		}
 		return verdict(true, parsed.stdout === undefined ? "exit 0" : `exit 0, 출력이 ${parsed.stdout}와 맞습니다`);
 	}
-	const bytes = await io.readBytes(parsed.path);
+	let bytes: Uint8Array | undefined;
+	try {
+		bytes = await io.readBytes(parsed.path);
+	} catch (error) {
+		if (error instanceof SignalFileRejected) return verdict(false, error.message);
+		throw error;
+	}
 	if (bytes === undefined) return verdict(false, `파일이 없습니다: ${parsed.path}`);
 	if (parsed.sha256 !== undefined) {
 		const got = createHash("sha256").update(bytes).digest("hex");

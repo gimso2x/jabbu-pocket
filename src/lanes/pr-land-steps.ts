@@ -26,11 +26,15 @@ export interface PrLandInput {
 	config: LaneLandRepoConfig;
 	/** `<recordsRepo>/release/denylist.txt`; absent = no leak check is possible. */
 	denylistFile: string | undefined;
-	frozen: boolean;
+	frozen: boolean | (() => boolean);
 	/** `auto`/`owner`/`false`; absent falls back to `prLand.mergeApproved` and `config.autoMerge`. */
 	allowMerge?: PrAllowMerge;
 	prLand?: LanePrLand | undefined;
 }
+
+/** `frozen` may be a getter: the merge step asks again after its awaits, so a freeze that came meanwhile still holds it. */
+export const isFrozen = (input: Pick<PrLandInput, "frozen">): boolean =>
+	typeof input.frozen === "function" ? input.frozen() : input.frozen;
 
 /** What a lane sent back for a new commit keeps: the PR and the failure it was sent back for, no step. */
 export function reworkedPrLand(prLand: LanePrLand): LanePrLand {
@@ -60,7 +64,6 @@ export function prOpenedText(url: string | undefined, autoMerge: boolean): strin
 export type PrLandCrashPoint = PrStep | "leak-passed" | "push-done" | "create-done" | "merge-done" | "ff-done";
 
 export interface PrLandDeps {
-	/** Local git queries (no network). */
 	git: GitRunner;
 	/** fetch, push and gh (`signal` cuts reads; the write steps are re-entered through the saved step). */
 	tools: PrTools;
@@ -78,7 +81,6 @@ export interface PrLandDeps {
 	/** Awaited right before the lane's worktree is removed. */
 	beforeCleanup?: () => Promise<void>;
 	now(): number;
-	/** Persists `prLand` (called after every step). */
 	save(prLand: LanePrLand): void;
 	crash?: (point: PrLandCrashPoint) => void;
 }
@@ -99,7 +101,6 @@ export interface PrLandSeams {
 	crash?: PrLandDeps["crash"];
 }
 
-/** One run: the input, the remote, and the state as saved so far. */
 export interface PrRun {
 	input: PrLandInput;
 	deps: PrLandDeps;
@@ -107,7 +108,6 @@ export interface PrRun {
 	state: LanePrLand;
 }
 
-/** How often an open pull request of a landing is read. */
 export const PR_LAND_POLL_MS = 60_000;
 const BODY_MAX = 20_000;
 const TITLE_MAX = 200;

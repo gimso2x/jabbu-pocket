@@ -17,6 +17,7 @@ import {
 	runSignal,
 	type Signal,
 	type SignalCheck,
+	SignalFileRejected,
 } from "./signals";
 
 export type ExtraDenyCommands = readonly string[] | (() => readonly string[] | undefined);
@@ -98,6 +99,8 @@ export async function runWorktreeChecks(
 			ops.runCheck({ worktree, argv, timeoutMs: CHECK_TIMEOUT_MS, ...(signal === undefined ? {} : { signal }) }),
 		readBytes: async (path: string) => {
 			const read = await ops.readBytes(`${worktree}/${path}`, worktree);
+			// A guard refusal (symlink, non-regular, too large, outside the worktree) is the same on every read: a failed check.
+			if (!read.ok && read.deterministic === true) throw new SignalFileRejected(redactThenClip(read.error, 240));
 			if (!read.ok) throw new Error(`cannot read ${path}: ${read.error}`);
 			return read.value;
 		},
@@ -130,6 +133,7 @@ export async function runWorktreeChecks(
 			ok: result.ok,
 			detail: result.detail,
 			...(result.inconclusive ? { inconclusive: true as const } : {}),
+			...(result.toolMissing ? { toolMissing: true as const } : {}),
 		});
 	}
 	// A worktree that changed during the run (a commit, a written file) judged a tree that is no longer the claim:

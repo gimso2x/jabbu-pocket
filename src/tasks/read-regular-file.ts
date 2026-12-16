@@ -5,6 +5,18 @@ import { dirname, sep } from "node:path";
 import { DEFAULT_STDOUT_CAP } from "../dispatch/omp";
 
 /**
+ * The wording of a file guard's permanent refusals (`readRegularFile`, `hashRegularFile`, and the remote read program's
+ * `ERROR` tags): a symlink, a non-regular file, a file past the cap, a path outside the base. The same path is refused
+ * on every read, unlike an I/O or ssh failure that may pass.
+ */
+const GUARD_REJECTION =
+	/^\S+ is (?:a symbolic link, not a regular file|not a regular file|too large to read|outside .+)$/;
+
+export function isFileGuardRejection(message: string): boolean {
+	return GUARD_REJECTION.test(message);
+}
+
+/**
  * A regular file's bytes, read without blocking or following the last path component (`O_NONBLOCK` + `fstat` refuse a
  * FIFO or device, `O_NOFOLLOW` a symlink). With `within`, the file's directory must resolve inside it.
  * `undefined` = the path does not exist. Files past 64 KiB are refused, as the SSH read path refuses them.

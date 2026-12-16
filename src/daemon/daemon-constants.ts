@@ -40,9 +40,12 @@ export const PENDING_RETRY_MS = 60_000;
 /** Consecutive failed sweep retries before the owner is told once (24h repeat suppression via the incident machine). */
 export const PENDING_ALERT_AFTER = 3;
 
+/** Notice for a lane/[TASK] control or command sent during a restart drain: refused (discarded), not held. */
+export const DRAIN_CONTROL_REFUSED_TEXT =
+	"재시작 대기(drain) 중이라 레인·작업 제어 명령을 처리하지 않았습니다. 재시작 후 다시 보내 주세요.";
+/** Prefix of the `drainDeferNoticed` key that dedupes `DRAIN_CONTROL_REFUSED_TEXT` per thread (apart from the held-message notice). */
+export const DRAIN_CONTROL_NOTICE_KEY = "control:";
 /** Ephemeral answer to a slash command typed during a restart drain (recorded; the next process runs it). */
-export const LANE_DRAIN_REFUSED_TEXT =
-	"재시작 준비 중이라 작업 레인을 시작하지 않았습니다. 재시작이 끝난 뒤 같은 메시지를 다시 보내 주세요.";
 export const DRAIN_DEFERRED_COMMAND_TEXT = "재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.";
 
 /**

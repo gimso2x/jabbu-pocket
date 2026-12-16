@@ -13,10 +13,11 @@ import { isFullTestArgv } from "./full-test";
 import { hashFileOf } from "./host-hash";
 import { hiddenOnHost } from "./host-hidden";
 import { progressLagOf } from "./host-progress-lag";
-import { readRegularFile } from "./read-regular-file";
+import { isFileGuardRejection, readRegularFile } from "./read-regular-file";
 import { parseRemoteRead, remoteReadArgv, remoteWriteArgv, remoteWriteError, statRemote } from "./remote-file-io";
 
-export type HostResult<T> = { ok: true; value: T } | { ok: false; error: string };
+/** `deterministic`: a file guard refused the path for good (`isFileGuardRejection`), as opposed to a transient I/O or ssh failure. */
+export type HostResult<T> = { ok: true; value: T } | { ok: false; error: string; deterministic?: true };
 
 /** Task-branch diffs are collected whole (`--unified=0`, without `docs/tasks`; a real branch measured ~150 KB); past this a task keeps the commit-unit review hand-off. */
 const DIFF_STDOUT_CAP = 512_000;
@@ -143,6 +144,12 @@ const fail = (error: unknown): { ok: false; error: string } => ({
 	error: error instanceof Error ? error.message : String(error),
 });
 
+/** A file read's failure, marked `deterministic` when the file guard refused the path. */
+const failRead = (error: unknown): { ok: false; error: string; deterministic?: true } => {
+	const failed = fail(error);
+	return isFileGuardRejection(failed.error) ? { ...failed, deterministic: true } : failed;
+};
+
 /** `(size, mtimeMs)` of a regular local file; `undefined` when absent or not a file (a stat failure throws). */
 const statOrUndefined = (path: string): { size: number; mtimeMs: number } | undefined => {
 	const stat = statSync(path, { throwIfNoEntry: false });
@@ -174,7 +181,7 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 		const result = await run(sshCommand(target, argv), { timeoutMs: IO_TIMEOUT_MS });
 		if (unreachable(result)) return { ok: false, error: `host unreachable: ${unreachableReason(result)}` };
 		const parsed = parseRemoteRead(path, result);
-		if (parsed.kind === "error") return fail(parsed.message);
+		if (parsed.kind === "error") return failRead(parsed.message);
 		return { ok: true, value: parsed.kind === "missing" ? undefined : parsed.value };
 	};
 	return {
@@ -241,10 +248,10 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 		async readBytes(path, within) {
 			assertPath(path);
 			if (sshTarget === undefined)
-				return readRegularFile(path, within).then((bytes) => ({ ok: true as const, value: bytes }), fail);
+				return readRegularFile(path, within).then((bytes) => ({ ok: true as const, value: bytes }), failRead);
 			// `within` is checked textually here (`..` is already refused); the program re-checks it by realpath.
 			if (within !== undefined && path !== within && !path.startsWith(`${within}${sep}`))
-				return { ok: false, error: `${path} is outside ${within}` };
+				return { ok: false, error: `${path} is outside ${within}`, deterministic: true };
 			return remoteRead(sshTarget, path, remoteReadArgv(path, within));
 		},
 		hashFile: hashFileOf({ run, sshTarget, sshCommand, timeoutMs: IO_TIMEOUT_MS }),
