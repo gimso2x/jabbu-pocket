@@ -1,4 +1,3 @@
-import { stat } from "node:fs/promises";
 import type {
 	ChannelPort,
 	ConversationContext,
@@ -302,9 +301,9 @@ export class DiscordChannel implements ChannelPort {
 
 	async uploadFile(
 		target: PostTarget,
-		file: { path: string; title?: string; comment?: string },
+		file: { name: string; bytes: Uint8Array; title?: string; comment?: string },
 	): Promise<{ fileId: string }> {
-		const { size } = await stat(file.path); // Refused before any call: Discord would fail the whole request.
+		const size = file.bytes.byteLength; // Refused before any call: Discord would fail the whole request.
 		if (size > UPLOAD_LIMIT_BYTES)
 			throw new DiscordCallError("definitive", `discord upload too large: ${size} bytes > 25 MiB`);
 		const destination = await this.destination(target.conversationId, target.threadId);
@@ -312,7 +311,8 @@ export class DiscordChannel implements ChannelPort {
 			file.comment === undefined ? undefined : cutCodePointSafe(mrkdwnToDiscord(file.comment), MESSAGE_CONTENT_LIMIT);
 		const { id } = await this.transport.uploadFile({
 			channelId: destination.channelId,
-			filePath: file.path,
+			filename: file.name,
+			bytes: file.bytes,
 			content,
 			messageReference: destination.messageReference,
 			allowedMentions: this.allowedMentions(content ?? ""),
