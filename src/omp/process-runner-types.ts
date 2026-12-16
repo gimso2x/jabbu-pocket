@@ -23,6 +23,8 @@ export interface RunProcessOptions {
 	stdin?: string;
 	/** After a timeout's or abort's SIGTERM, how long the tree gets before SIGKILL (default 5 s; tests shorten it). */
 	termGraceMs?: number;
+	/** After the child exits without a kill, how long its pipes get to drain before the run settles with the exit code anyway (default 250 ms; a grandchild holding stdout must not stall it until the timeout). */
+	exitGraceMs?: number;
 }
 
 export type ProcessRunner = (cmd: string[], opts: RunProcessOptions) => Promise<RunProcessResult>;

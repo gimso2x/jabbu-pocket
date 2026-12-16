@@ -11,6 +11,8 @@ export const DEFAULT_STDOUT_CAP = 64_000;
 /** After a timeout or abort kills the tree, how long a child that has not exited yet gets before the run ends anyway. */
 const KILL_GRACE_MS = 2_000;
 // After SIGTERM, how long the tree gets to exit before SIGKILL follows: 5 s, like `spawnRunner` (the local RPC's 15 s belongs to a long-lived session; this runner covers short calls, some with 20 s budgets).
+/** After a child exits on its own, how long its pipes get to drain before the run settles with the exit code (a grandchild may hold them open). */
+const EXIT_GRACE_MS = 250;
 const TERM_GRACE_MS = 5_000;
 
 const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/; // a head cut never keeps the high half of a split pair
@@ -56,28 +58,33 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 	let stdoutCap = opts.stdoutCap ?? DEFAULT_STDOUT_CAP;
 	// Decoded here, not with `setEncoding`: on bun 1.4.5 a pipe read that ends mid-sequence sometimes swallows the rest and never emits `end`, so `close` never fires.
 	const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
-	child.stdout?.on("data", (chunk: Buffer) => {
-		const text = decoders.stdout.write(chunk);
+	const collectStdout = (text: string) => {
 		if (stdout.length + text.length > stdoutCap) truncated = true; // one read can cross the cap by itself
 		if (stdout.length < stdoutCap) {
 			const room = stdoutCap - stdout.length;
 			stdout += room >= text.length ? text : text.slice(0, room).replace(CUT_HIGH_HALF, "");
 			if (room < text.length) stdoutCap = stdout.length; // a clipped pair's slot stays spent: no refill
 		}
-	});
+	};
+	child.stdout?.on("data", (chunk: Buffer) => collectStdout(decoders.stdout.write(chunk)));
 	let stderr = "";
-	child.stderr?.on("data", (chunk: Buffer) => {
-		const combined = `${stderr}${decoders.stderr.write(chunk)}`;
+	const collectStderr = (text: string) => {
+		const combined = `${stderr}${text}`;
 		stderr = combined.length > 4_000 ? combined.slice(-4_000).replace(CUT_LOW_HALF, "") : combined;
-	});
+	};
+	child.stderr?.on("data", (chunk: Buffer) => collectStderr(decoders.stderr.write(chunk)));
 	const done = Promise.withResolvers<{ code: number | null; spawnError?: string }>();
 	child.once("error", (error) => done.resolve({ code: null, spawnError: error.message }));
-	child.once("close", (code) => done.resolve({ code }));
+	child.once("close", (code) => {
+		clearTimeout(exitGrace);
+		done.resolve({ code });
+	});
 	// A killed run ends at its child's exit (or after a grace): a grandchild that left the group (`setsid`) may still
 	// hold stdout/stderr, and `close` would wait for it. A run that ends on its own still collects until `close`.
 	let exited = false;
 	let killed = false;
 	let grace: NodeJS.Timeout | undefined;
+	let exitGrace: NodeJS.Timeout | undefined;
 	const endKilled = () => {
 		child.stdout?.destroy();
 		child.stderr?.destroy();
@@ -86,6 +93,8 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 	child.once("exit", () => {
 		exited = true;
 		if (killed) endKilled();
+		// A run that ended on its own gets a short window for the pipes' leftover bytes; a grandchild that inherited stdout must not hold `close` (and the run) until the timeout.
+		else exitGrace = setTimeout(endKilled, opts.exitGraceMs ?? EXIT_GRACE_MS);
 	});
 	const killProcessTree = () => {
 		if (killed) return;
@@ -115,6 +124,9 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 	return done.promise.then(({ code, spawnError }) => {
 		clearTimeout(timer);
 		clearTimeout(grace);
+		clearTimeout(exitGrace);
+		collectStdout(decoders.stdout.end());
+		collectStderr(decoders.stderr.end());
 		signal?.removeEventListener("abort", onAbort);
 		if (spawnError !== undefined) return { code: null, stdout: `spawn failed: ${spawnError}`, timedOut };
 		const result: RunProcessResult = { code, stdout, stderr, timedOut };

@@ -9,7 +9,7 @@ import { redact } from "../redact";
 import type { HerdrPromptInput } from "../store/db-rows";
 import { resolveTaskBase } from "../tasks/base-ref";
 import { resolveTaskBranch } from "../tasks/branch";
-import { agyOccupant, startTask, type TaskDispatchDeps, taskSummaryLine } from "../tasks/dispatch";
+import { agyOccupant, pinRecordsRepo, startTask, type TaskDispatchDeps, taskSummaryLine } from "../tasks/dispatch";
 import type { NewTaskSpec } from "../tasks/docs";
 import { pickTaskHost } from "../tasks/host-picker";
 import { notePrompt } from "../tasks/prompt-notes";
@@ -179,7 +179,9 @@ export async function dispatchNewTaskSpec(
 export async function dispatchTaskSpecCore(
 	input: NewTaskSpecDispatchInput & { enqueueOnFull?: boolean },
 ): Promise<DispatchSpecResult> {
-	const { rawHost, spec, workerKind, task, force, herdrOn, hosts, taskDeps } = input;
+	const { rawHost, spec, workerKind, task, force, herdrOn, hosts } = input;
+	// One `recordsRepo` for the whole dispatch: the host pick, the remote steps and the start all see the same value.
+	const taskDeps = pinRecordsRepo(input.taskDeps);
 	let startedId: string | undefined;
 	const onRegistered = (id: string): void => {
 		startedId = id;

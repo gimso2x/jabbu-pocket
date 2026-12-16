@@ -17,7 +17,7 @@ const LINK_URL_MAX = 4096;
  * backticks in the info string so inline spans like ```` ```bash cmd``` ```` do not open a block.
  */
 export function fenceOpen(line: string): FenceMark | undefined {
-	const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+	const match = /^ {0,3}(`{3,}|~{3,})([^\r]*)\r?$/.exec(line);
 	if (match === null) return undefined;
 	const run = match[1] as string;
 	const char = run[0] as "`" | "~";

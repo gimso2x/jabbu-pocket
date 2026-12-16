@@ -69,8 +69,11 @@ export interface TaskDispatchDeps {
 	workspaceDir: string;
 	contextMap?: string;
 	dispatchHosts?: Record<string, HostEntry>;
-	/** Config `recordsRepo`: the task records go there (a remote task's to its host's `recordsDir`), never on the branch. */
-	recordsRepo?: string;
+	/**
+	 * Config `recordsRepo`: the task records go there (a remote task's to its host's `recordsDir`), never on the branch.
+	 * A getter reads the live config; each start/resume/summary reads it once on entry, so one task sees one value.
+	 */
+	recordsRepo?: string | (() => string | undefined);
 	/** Config `workerOmpArgs`: extra omp arguments of a local task agent (a remote one takes its host's `ompArgs`). */
 	workerOmpArgs?: string[];
 	/** Config `hostTools.extraDenyCommands`: propagated to agy worker `--settings` `permissions.deny`. */
@@ -102,7 +105,16 @@ export interface TaskDispatchDeps {
 	log: TaskChatLog & { info(event: string, fields?: Record<string, unknown>): void };
 }
 
-function hostEntryOf(deps: TaskDispatchDeps, host: string | null): HostEntry | undefined {
+/** `TaskDispatchDeps` with `recordsRepo` read once: what everything below an entry point works with. */
+type PinnedDeps = Omit<TaskDispatchDeps, "recordsRepo"> & { recordsRepo?: string };
+
+export function pinRecordsRepo(deps: TaskDispatchDeps): PinnedDeps {
+	const { recordsRepo, ...rest } = deps;
+	const pinned = typeof recordsRepo === "function" ? recordsRepo() : recordsRepo;
+	return pinned === undefined ? rest : { ...rest, recordsRepo: pinned };
+}
+
+function hostEntryOf(deps: PinnedDeps, host: string | null): HostEntry | undefined {
 	if (host === null) return undefined;
 	// Own keys only: `constructor`/`__proto__` are not configured hosts.
 	const entry = Object.hasOwn(deps.dispatchHosts ?? {}, host) ? deps.dispatchHosts?.[host] : undefined;
@@ -111,14 +123,14 @@ function hostEntryOf(deps: TaskDispatchDeps, host: string | null): HostEntry | u
 	throw new Error(`알 수 없는 호스트: ${host} (등록된 호스트: ${known})`);
 }
 
-function opsFor(deps: TaskDispatchDeps, host: string | null): TaskHostOps & TaskResumeOps {
+function opsFor(deps: PinnedDeps, host: string | null): TaskHostOps & TaskResumeOps {
 	if (deps.hostOps !== undefined) return deps.hostOps(host);
 	const records = deps.recordsRepo === undefined ? {} : { recordsRepo: deps.recordsRepo };
 	return resolveTaskHost(host, deps.dispatchHosts, deps.run === undefined ? records : { ...records, run: deps.run });
 }
 
 /** The worker of a row by its recorded runtime (herdr: the row host's options; headless: the daemon's port). */
-function runtimeOf(deps: TaskDispatchDeps, row: TaskRow): TaskRuntime {
+function runtimeOf(deps: PinnedDeps, row: TaskRow): TaskRuntime {
 	return runtimeFor(row, {
 		herdr: (r) => herdrOptionsFor(deps, hostEntryOf(deps, r.host)),
 		startHerdr: (r, prompt, close) => startHerdrAgent(deps, r, prompt, close, hostEntryOf(deps, r.host)),
@@ -139,7 +151,7 @@ function runtimeOf(deps: TaskDispatchDeps, row: TaskRow): TaskRuntime {
 
 /** Starts the task's worker in its worktree with `prompt`; records the dashboard prompt from `noteText` (the session's instruction itself). */
 async function startAgent(
-	deps: TaskDispatchDeps,
+	deps: PinnedDeps,
 	row: TaskRow,
 	prompt: string,
 	noteText?: string,
@@ -182,7 +194,8 @@ interface TaskStartInput {
 }
 
 /** New task: ID → worktree → four docs → agent → card and ⏳; rolls back on pre-agent failure. */
-export async function startTask(deps: TaskDispatchDeps, input: TaskStartInput): Promise<string> {
+export async function startTask(taskDeps: TaskDispatchDeps, input: TaskStartInput): Promise<string> {
+	const deps = pinRecordsRepo(taskDeps);
 	const { spec, host, worker } = input;
 	if (input.task === undefined || input.task === "") throw new Error("신규 taskSpec에는 task(지시문)가 필요합니다");
 	const threadRef = deps.threadRef();
@@ -331,12 +344,12 @@ interface TaskResumeInput {
 export function resumeTask(deps: TaskDispatchDeps, input: TaskResumeInput): Promise<string> {
 	const prev = resumeInFlight.get(input.id);
 	if (prev !== undefined) return prev;
-	const run = resumeTaskRun(deps, input);
+	const run = resumeTaskRun(pinRecordsRepo(deps), input);
 	resumeInFlight.set(input.id, run);
 	return run.finally(() => resumeInFlight.get(input.id) === run && resumeInFlight.delete(input.id));
 }
 
-async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Promise<string> {
+async function resumeTaskRun(deps: PinnedDeps, input: TaskResumeInput): Promise<string> {
 	const row = deps.ledger.get(input.id);
 	if (row === undefined) throw new Error(`등록된 작업이 아닙니다: ${input.id}`);
 	if (row.status === "done" || row.status === "cancelled")
@@ -435,7 +448,7 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
  * row takes the new worker and a new agent starts with the prompt carrying the brief; a failed start puts the worker
  * back. Returns the reply text of a refusal/failure, or what the caller needs to finish the resume. */
 async function resumeOnOtherWorker(
-	deps: TaskDispatchDeps,
+	deps: PinnedDeps,
 	input: {
 		row: TaskRow;
 		ops: TaskHostOps & TaskResumeOps;
@@ -491,10 +504,11 @@ async function resumeOnOtherWorker(
 
 /** The one-line judgement summary appended to an output read of an agent bound to a task; `undefined` when unbound. */
 export async function taskSummaryLine(
-	deps: TaskDispatchDeps,
+	taskDeps: TaskDispatchDeps,
 	agent: string,
 	host: string | null,
 ): Promise<string | undefined> {
+	const deps = pinRecordsRepo(taskDeps);
 	const row = deps.ledger.getByAgent(agent, host);
 	if (row === undefined) return undefined;
 	const evaluation = await evaluateTask(row, opsFor(deps, row.host));

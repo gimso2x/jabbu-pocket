@@ -6,6 +6,7 @@
       "name": "jabbu-pocket",
       "dependencies": {
         "@json-render/chat": "0.24.0",
+        "@json-render/core": "0.24.0",
         "zod": "^4.3.6",
       },
       "devDependencies": {

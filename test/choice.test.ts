@@ -129,6 +129,7 @@ describe("choice", () => {
 			autoChoices,
 			judgeCardAnswer: () => ({ kind: "new" }),
 			recordCardAnswer: () => undefined,
+			hasCardAnswer: () => false,
 			addAutoChoice: (input) => {
 				autoChoices.push(input);
 			},
