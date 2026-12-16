@@ -5,9 +5,10 @@ import { skipsLine } from "../omp/session-line-gate";
 import { isRecord } from "../omp/type-guards";
 import { USAGE_NEEDLE, usageOf } from "../turn/usage";
 import { agyTranscriptFile } from "./agy-conversation";
+import { rows } from "./read-db";
 import { sessionFileOf, TAIL_BYTES } from "./session-model";
 import type { SnapshotDeps } from "./snapshot";
-import { rows, type ThreadInfo } from "./turn-board";
+import type { ThreadInfo } from "./turn-board";
 
 /**
  * The turn board's context bar (from herdr-modulor `Panel Load`): how full a conversation's omp session context is.

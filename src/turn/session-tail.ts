@@ -46,22 +46,12 @@ function findCursorLine(lines: readonly string[], cursorId: string): number {
 	});
 }
 
-/** `readWindow(start, end)`가 읽은 창으로 커서를 찾는다. 못 찾으면 창을 키워 다시 읽는다. */
-function searchTailWindows(
-	size: number,
-	cursorId: string,
-	initialBytes: number,
-	readWindow: (start: number, end: number) => string,
-): SessionTail {
-	let window = initialBytes;
-	for (;;) {
-		const start = Math.max(0, size - window);
-		const lines = tailWindowLines(readWindow(start, size), start);
-		const at = findCursorLine(lines, cursorId);
-		if (at !== -1) return { found: true, lines: lines.slice(at) };
-		if (start === 0) return { found: false, lines: [] };
-		window *= SESSION_TAIL_GROWTH;
-	}
+/** `start`부터 읽은 창 하나의 판정: 커서 줄부터 끝까지, 창이 파일 전체인데 없으면 못 찾음, 아니면 undefined(창을 키운다). */
+function tailFrom(text: string, start: number, cursorId: string): SessionTail | undefined {
+	const lines = tailWindowLines(text, start);
+	const at = findCursorLine(lines, cursorId);
+	if (at !== -1) return { found: true, lines: lines.slice(at) };
+	return start === 0 ? { found: false, lines: [] } : undefined;
 }
 
 /**
@@ -76,17 +66,12 @@ export async function readSessionTailLines(
 	const handle = await open(file, "r");
 	try {
 		const size = (await handle.stat()).size;
-		const initialBytes = options.initialBytes ?? SESSION_TAIL_INITIAL_BYTES;
-		let window = initialBytes;
-		for (;;) {
+		for (let window = options.initialBytes ?? SESSION_TAIL_INITIAL_BYTES; ; window *= SESSION_TAIL_GROWTH) {
 			const start = Math.max(0, size - window);
 			const buffer = Buffer.alloc(size - start);
 			await handle.read(buffer, 0, buffer.length, start);
-			const lines = tailWindowLines(buffer.toString("utf8"), start);
-			const at = findCursorLine(lines, cursorId);
-			if (at !== -1) return { found: true, lines: lines.slice(at) };
-			if (start === 0) return { found: false, lines: [] };
-			window *= SESSION_TAIL_GROWTH;
+			const tail = tailFrom(buffer.toString("utf8"), start, cursorId);
+			if (tail !== undefined) return tail;
 		}
 	} finally {
 		await handle.close();
@@ -102,11 +87,13 @@ export function readSessionTailLinesSync(
 	const fd = openSync(file, "r");
 	try {
 		const size = fstatSync(fd).size;
-		return searchTailWindows(size, cursorId, options.initialBytes ?? SESSION_TAIL_INITIAL_BYTES, (start, end) => {
-			const buffer = Buffer.alloc(end - start);
+		for (let window = options.initialBytes ?? SESSION_TAIL_INITIAL_BYTES; ; window *= SESSION_TAIL_GROWTH) {
+			const start = Math.max(0, size - window);
+			const buffer = Buffer.alloc(size - start);
 			readSync(fd, buffer, 0, buffer.length, start);
-			return buffer.toString("utf8");
-		});
+			const tail = tailFrom(buffer.toString("utf8"), start, cursorId);
+			if (tail !== undefined) return tail;
+		}
 	} finally {
 		closeSync(fd);
 	}
