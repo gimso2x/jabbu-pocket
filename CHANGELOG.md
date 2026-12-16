@@ -4,6 +4,13 @@
 
 ## Unreleased
 
+## 0.2.26 — 2026-12-17
+
+> ⚠️ 기능 제거(#1938): `routine`(내장 정기 루틴)·`pr-intake`·`omp embedding`·`monitors export|apply` 명령과 자리비움 다이제스트가 빠졌습니다. 옛 설정 키 `routines`·`channels.discord.awayAfter`·`channels.discord.awayChannelIds`는 오류 없이 `config_key_ignored` 경고만 남기고 무시합니다. DB 스키마는 그대로(24)입니다.
+
+- 현황판(#1939): 모니터 탭 아래 `예약` 칸에 열린 대화 타이머(`followup arm --in`·`--at`·`--cron`, 로컬 `peerHomes` 포함)를 다음 시각 순으로 보입니다. 주기·깨울 글 첫 줄(마스킹 80자)·울린 횟수가 나오고, 예약이 있으면 모니터 탭을 숨기지 않고 개수에 더합니다. 스냅샷 키는 `monitors.timers`입니다.
+- 경량화·성능(#1938): 쓰지 않던 다섯 기능(정기 루틴, PR 인입, 임베딩 설정 CLI, 모니터 이식 파일, 자리비움)과 그 연결·테스트·문서를 지웠습니다(약 1만 5천 줄 감소). 데몬 기동 때 리뷰어·위키 노트·작업 호스트·아침 브리핑·실험 스윕 모듈을 처음 쓸 때 불러오고, 모니터·만기 전달이 없는 sweep은 일을 건너뜁니다. `install.sh`는 임베딩 설정 단계를 묻지 않습니다.
+
 ## 0.2.25 — 2026-12-17
 
 > ⚠️ DB 스키마 23 → 24(`deliveries.auto_resent` 열 추가, #1935). 설정 키 `channels.discord.idleThreadArchive`(`hours`·`dryRun`)가 추가되었습니다(#1926).
