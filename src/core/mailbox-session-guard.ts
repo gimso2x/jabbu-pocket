@@ -277,7 +277,7 @@ export function recordPresetFailure(
 }
 
 /** Clears the stored failure guard for `(originKey, kind)` after a successful apply or explicit user change. */
-export function clearPresetFailure(store: Store, originKey: string, kind: PresetKind): void {
+export function clearPresetFailure(store: Pick<Store, "deleteCursor">, originKey: string, kind: PresetKind): void {
 	store.deleteCursor(presetKey(originKey, kind));
 }
 
