@@ -2,11 +2,41 @@
 import { errorText } from "./text";
 import type { DeliveryRetry } from "./types";
 
+/** What the platform tried to post when a send failed ambiguously, for a channel-history check. */
+export interface DeliveryAttempt {
+	channelId: string;
+	/** The exact rendered content of the part whose post failed. */
+	content: string;
+	/** Total parts of the rendered answer. */
+	parts: number;
+	/** Epoch ms when the failed post was attempted (the history scan's floor is minus clock skew). */
+	attemptedAt: number;
+	/** Bot user id used for the attempt; a different current id holds instead of checking. */
+	botUserId?: string | undefined;
+	/** Top-level answer (part 1 sets the reply anchor for later parts). */
+	topLevel: boolean;
+	/** Earlier rendered parts of this answer with the same exact content already posted before this attempt. */
+	priorSameContent?: number | undefined;
+}
+
 export type DeliverySendResult =
 	| { kind: "sent"; parts: number; path?: string }
 	| { kind: "deferred"; error: unknown; retry: DeliveryRetry }
 	/** `sentParts`: messages already posted before the failure; `replyTs`: a top-level answer's part 1, kept for a resend. */
-	| { kind: "failed"; error: string; outcome: "definitive" | "ambiguous"; sentParts: number; replyTs?: string };
+	| {
+			kind: "failed";
+			error: string;
+			outcome: "definitive" | "ambiguous";
+			sentParts: number;
+			replyTs?: string;
+			attempt?: DeliveryAttempt;
+	  };
+
+/** What a channel-history check concluded about an ambiguously failed post. */
+export type DeliveryResolution =
+	| { kind: "posted"; sentParts: number; parts: number; replyTs?: string }
+	| { kind: "absent" }
+	| { kind: "unknown"; reason: string };
 
 /**
  * The failed-send block every adapter's send returns on a post error: the outcome is `definitive` only when nothing

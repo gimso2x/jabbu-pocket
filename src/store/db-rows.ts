@@ -57,6 +57,8 @@ export interface DeliveryRow {
 	sentParts: number;
 	/** Top-level answer cut after part 1: the ts parts 2+ reply under. */
 	replyTs: string | null;
+	/** The one automatic resend after a verified absence was written before posting again. */
+	autoResent: boolean;
 }
 
 /** One ledger row a recall search may quote: an owner message (`inbound`) or a confirmed bot answer (`delivery`). */
@@ -257,6 +259,7 @@ export interface DeliverySql {
 	last_error: string | null;
 	sent_parts: number | null;
 	reply_ts: string | null;
+	auto_resent: number;
 }
 
 export const toOrigin = (r: OriginSql): OriginRow => ({
@@ -301,4 +304,5 @@ export const toDelivery = (r: DeliverySql): DeliveryRow => ({
 	lastError: r.last_error,
 	sentParts: r.sent_parts ?? 0,
 	replyTs: r.reply_ts,
+	autoResent: r.auto_resent === 1,
 });

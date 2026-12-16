@@ -49,6 +49,8 @@ export interface DeliveryFacts {
 	nextAt: number;
 	redelivered: boolean;
 	createdAt: number;
+	/** The one automatic resend after a channel-history check found the answer absent (write-ahead marker). */
+	autoResent: boolean;
 }
 
 export type DeliveryEvent =
@@ -61,7 +63,8 @@ export type DeliveryEvent =
 	| "expire_check" // pending past freshness -> expired
 	| "recover" // inflight left over from a dead process -> pending, redelivered
 	| "ack" // the owner says it did arrive: failed_ambiguous -> confirmed
-	| "resend"; // the owner wants it again: failed_ambiguous -> pending now, redelivered
+	| "resend" // the owner wants it again: failed_ambiguous -> pending now, redelivered
+	| "auto_resend"; // inflight -> inflight: a verified absence writes the one automatic resend marker before posting again
 
 function requireState(f: DeliveryFacts, event: DeliveryEvent, expected: DeliveryState): void {
 	if (f.state !== expected) throw new StoreError("invalid_transition", `delivery ${f.state} on ${event}`);
@@ -117,5 +120,9 @@ export function transitionDelivery(
 			requireState(f, event, "failed_ambiguous");
 			if (stale) throw new StoreError("invalid_transition", "held past the 24h freshness window: resend refused");
 			return { ...f, state: "pending", redelivered: true, nextAt: now }; // due now, with the duplicate warning header
+		case "auto_resend":
+			requireState(f, event, "inflight");
+			if (f.autoResent) throw new StoreError("invalid_transition", "automatic resend already used");
+			return { ...f, autoResent: true };
 	}
 }

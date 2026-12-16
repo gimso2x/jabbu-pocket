@@ -225,6 +225,7 @@ CREATE TABLE IF NOT EXISTS deliveries (
 	last_error TEXT,
 	sent_parts INTEGER,
 	reply_ts TEXT,
+	auto_resent INTEGER NOT NULL DEFAULT 0,
 	expired_handed_at INTEGER,
 	UNIQUE (origin_key, op_ref, part)
 );

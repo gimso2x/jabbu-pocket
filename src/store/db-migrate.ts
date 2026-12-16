@@ -42,6 +42,8 @@ export function migrateSchema(db: Database): void {
 		db.run("ALTER TABLE deliveries ADD COLUMN sent_parts INTEGER");
 	if (!deliveryColumns.some((column) => column.name === "reply_ts"))
 		db.run("ALTER TABLE deliveries ADD COLUMN reply_ts TEXT");
+	if (!deliveryColumns.some((column) => column.name === "auto_resent"))
+		db.run("ALTER TABLE deliveries ADD COLUMN auto_resent INTEGER NOT NULL DEFAULT 0");
 	if (!deliveryColumns.some((column) => column.name === "expired_handed_at"))
 		db.run("ALTER TABLE deliveries ADD COLUMN expired_handed_at INTEGER");
 	if (!columnsOf(db, "board_posts").includes("mentions")) db.run("ALTER TABLE board_posts ADD COLUMN mentions TEXT");

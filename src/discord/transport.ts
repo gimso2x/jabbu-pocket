@@ -27,6 +27,8 @@ export interface DiscordMessageEvent {
 	author: DiscordUser;
 	content: string;
 	type: number; // 0 default, 19 reply; other values are system messages
+	/** Set when the message came from a webhook rather than a bot/user; not this bot's own answer. */
+	webhook_id?: string | null | undefined;
 	mentions?: ReadonlyArray<DiscordUser> | undefined;
 	message_reference?: { message_id?: string; channel_id?: string; guild_id?: string } | undefined;
 	/** The message a reply (type 19) answers; `null` when it was deleted. Its author or text can be missing. */
@@ -202,7 +204,8 @@ export interface StartThreadArgs extends MessageTarget {
 
 export interface ListMessagesArgs {
 	channelId: string;
-	after?: string | undefined; // snowflake watermark: only messages with a greater id
+	after?: string | undefined; // snowflake watermark: only messages with a greater id (oldest page first)
+	before?: string | undefined; // snowflake watermark: only messages with a smaller id (newest page first)
 	limit?: number | undefined; // 1–100, default 50
 }
 

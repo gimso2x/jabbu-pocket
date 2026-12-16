@@ -572,4 +572,94 @@ describe("qa50b K-13: a throwing ledger call", () => {
 		]);
 		expect(lines.filter((line) => line.includes("event=delivery_ledger_failed"))).toHaveLength(1);
 	});
+
+	test("an absent ambiguous post writes auto_resend before resending with the resumed point", async () => {
+		const calls: string[] = [];
+		const seen: DeliveryItem[] = [];
+		const lines: string[] = [];
+		let attempts = 0;
+		const failed = {
+			kind: "failed" as const,
+			error: "503",
+			outcome: "ambiguous" as const,
+			sentParts: 1,
+			replyTs: "9.9",
+		};
+		const pump = new DeliveryPump({
+			source: {
+				claimDue: () => [item(41, { sentParts: 1, replyTs: "9.9" })],
+				confirm: (id) => void calls.push(`confirm:${id}`),
+				fail: (id, error, outcome, sentParts) => void calls.push(`fail:${id}:${error}:${outcome}:${sentParts}`),
+				recordAutoResend: (id, sentParts, replyTs) => {
+					calls.push(`auto_resend:${id}:${sentParts}:${replyTs}`);
+					expect(calls.at(-1)).toBe("auto_resend:41:1:9.9");
+				},
+				defer: (id) => void calls.push(`defer:${id}`),
+			},
+			sender: {
+				isBlocked: () => false,
+				blockedUntil: () => NOW,
+				blockedReason: () => "chat.postMessage",
+				send: async (d) => {
+					attempts += 1;
+					seen.push(d);
+					calls.push(`send:${d.deliveryId}:${attempts}`);
+					return attempts === 1 ? failed : { kind: "sent", parts: 3 };
+				},
+				resolveAmbiguous: () => ({ kind: "absent" }),
+				afterSent: async (d) => void calls.push(`afterSent:${d.deliveryId}`),
+				afterUndelivered: async (d) => void calls.push(`undelivered:${d.deliveryId}`),
+			},
+			clock,
+			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+		});
+		expect(await pump.pump()).toBe(1);
+		expect(calls).toEqual(["send:41:1", "auto_resend:41:1:9.9", "send:41:2", "confirm:41", "afterSent:41"]);
+		expect(seen[1]).toMatchObject({ deliveryId: 41, autoResent: true, sentParts: 1, replyTs: "9.9" });
+		expect(lines.filter((line) => line.includes("event=delivery_auto_resend"))).toHaveLength(1);
+	});
+
+	test("a posted ambiguous post confirms without resending; a partial posted resumes from its sent parts", async () => {
+		const calls: string[] = [];
+		const seen: DeliveryItem[] = [];
+		const pump = new DeliveryPump({
+			source: {
+				claimDue: () => [item(42), item(43)],
+				confirm: (id) => void calls.push(`confirm:${id}`),
+				fail: (id, error, outcome) => void calls.push(`fail:${id}:${error}:${outcome}`),
+				defer: (id) => void calls.push(`defer:${id}`),
+			},
+			sender: {
+				isBlocked: () => false,
+				blockedUntil: () => NOW,
+				blockedReason: () => "chat.postMessage",
+				send: async (d) => {
+					seen.push(d);
+					calls.push(`send:${d.deliveryId}:${d.sentParts ?? 0}`);
+					if (d.deliveryId === 43 && (d.sentParts ?? 0) === 0)
+						return { kind: "failed", error: "503", outcome: "ambiguous", sentParts: 0 };
+					return { kind: "sent", parts: 3 };
+				},
+				resolveAmbiguous: (_d, failed) =>
+					failed.sentParts === 0 && _d.deliveryId === 42
+						? { kind: "posted", sentParts: 1, parts: 1, replyTs: "11.1" }
+						: { kind: "posted", sentParts: 1, parts: 3, replyTs: "22.2" },
+				afterSent: async (d) => void calls.push(`afterSent:${d.deliveryId}`),
+				afterUndelivered: async (d) => void calls.push(`undelivered:${d.deliveryId}`),
+			},
+			clock,
+			log: createLogger({ sink: () => undefined, clock, redact }),
+		});
+		expect(await pump.pump()).toBe(2);
+		expect(calls).toEqual([
+			"send:42:0",
+			"confirm:42",
+			"afterSent:42",
+			"send:43:0",
+			"send:43:1",
+			"confirm:43",
+			"afterSent:43",
+		]);
+		expect(seen[2]).toMatchObject({ deliveryId: 43, sentParts: 1, replyTs: "22.2" });
+	});
 });

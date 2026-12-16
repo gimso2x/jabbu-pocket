@@ -45,6 +45,7 @@ export function deliverySources(
 			isSideOpRef(row.opRef),
 		sentParts: row.sentParts,
 		replyTs: row.replyTs,
+		autoResent: row.autoResent,
 	});
 	return (platform: ChatPlatform): DeliverySource => ({
 		claimDue: () => store.claimDue(undefined, platform).map(itemOf),
@@ -65,6 +66,9 @@ export function deliverySources(
 				return true;
 			}
 			return store.failDelivery(deliveryId, error).state === "expired";
+		},
+		recordAutoResend: (deliveryId, sentParts, replyTs) => {
+			store.markAutoResend(deliveryId, sentParts, replyTs);
 		},
 		defer: (deliveryId, error, retry) => store.deferDelivery(deliveryId, error, retry).state === "expired",
 	});

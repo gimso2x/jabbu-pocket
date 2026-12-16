@@ -39,10 +39,15 @@ const DELIVERY_EVENTS: readonly DeliveryEvent[] = [
 	"recover",
 	"ack",
 	"resend",
+	"auto_resend",
 ];
 
 /** States an event may leave a delivery in, per the I4 prose: `undefined` means the event is refused from that state. */
-function reference(state: DeliveryState, event: DeliveryEvent): readonly DeliveryState[] | undefined {
+function reference(
+	state: DeliveryState,
+	event: DeliveryEvent,
+	autoResent: boolean,
+): readonly DeliveryState[] | undefined {
 	if (state === "failed_ambiguous" && event !== "ack" && event !== "resend") return [state]; // sticky, unchanged
 	switch (event) {
 		case "claim":
@@ -64,6 +69,8 @@ function reference(state: DeliveryState, event: DeliveryEvent): readonly Deliver
 			return state === "failed_ambiguous" ? ["confirmed"] : undefined;
 		case "resend":
 			return state === "failed_ambiguous" ? ["pending"] : undefined; // refused too when stale
+		case "auto_resend":
+			return state === "inflight" && !autoResent ? ["inflight"] : undefined;
 	}
 }
 
@@ -78,6 +85,7 @@ const factsArb = fc.record({
 	nextAt: fc.integer({ min: 0, max: 1_000_000 }),
 	redelivered: fc.boolean(),
 	createdAt: fc.integer({ min: 0, max: 1_000_000 }),
+	autoResent: fc.boolean(),
 });
 
 describe("inbound transitions", () => {
@@ -125,7 +133,7 @@ describe("transitionDelivery against the reference model", () => {
 				let now = start.createdAt;
 				for (const { event, advance, retryGap } of steps) {
 					now += advance;
-					const allowed = reference(facts.state, event);
+					const allowed = reference(facts.state, event, facts.autoResent);
 					let next: DeliveryFacts | undefined;
 					try {
 						next = transitionDelivery(facts, event, now, now + retryGap);
