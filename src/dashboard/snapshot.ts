@@ -69,7 +69,7 @@ import {
 	localSays,
 } from "./snapshot-herdr";
 import { JOB_LIMIT, type JobInfo, jobAllowedRoots, readJobs } from "./snapshot-jobs";
-import { type MonitorInfo, readMonitorsSection } from "./snapshot-monitors";
+import { type MonitorInfo, readMonitorsSection, type TimerInfo } from "./snapshot-monitors";
 import { readUnitJobs } from "./snapshot-unit-jobs";
 import { sharedTaskEvalMemo } from "./task-eval-memo";
 import { withoutTaskThreads } from "./task-work-client";
@@ -173,8 +173,12 @@ export interface DashboardSnapshot {
 	approvals: Section<{ items: ApprovalInfo[]; recent: ApprovalDecision[]; stats: ApprovalStats }>;
 	/** The `ask` questions the deadline answered; optional so hand-made snapshots still type. */
 	autoChoices?: Section<AutoChoices>;
-	/** `peerErrors`: one line per peer install whose monitors could not be read in full; absent without any. */
-	monitors: Section<{ items: MonitorInfo[]; peerErrors?: Array<{ install: string; error: string }> }>;
+	/** `timers`: open owner-thread timers, next first; `peerErrors`: one line per peer install whose monitors could not be read in full; both absent without any. */
+	monitors: Section<{
+		items: MonitorInfo[];
+		timers?: TimerInfo[];
+		peerErrors?: Array<{ install: string; error: string }>;
+	}>;
 	alerts: Section<{ items: AlertInfo[] }>;
 	/** Every health gate, as `jabbu-pocket gates` lists them. */
 	gates: Section<{ items: Gate[] }>;
