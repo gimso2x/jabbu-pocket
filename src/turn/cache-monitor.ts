@@ -4,7 +4,7 @@
  * Pure functions plus one small per-origin state object; the mailbox feeds it and decides who hears about it.
  */
 import { AGY_PROVIDER } from "../omp/agy-acp-wire";
-import { isCount } from "./cache-notices";
+import { type CacheEconomicsAlert, isCount } from "./cache-notices";
 
 /** A call must have had, and missed, at least this many prefix tokens to count as a miss. */
 export const MIN_MISS_TOKENS = 20_000;
@@ -14,6 +14,12 @@ export const CACHE_MISS_NOTIFY_TOKENS = 150_000;
 export const CACHE_MISS_NOTIFY_MS = 24 * 60 * 60_000;
 /** A conversation this large resumed past its cache TTL gets a warning line at its new turn. */
 export const COLD_CACHE_WARN_TOKENS = 200_000;
+/** A call that writes this many tokens to the cache while reading fewer back is a cache write spike. */
+export const CACHE_WRITE_SPIKE_TOKENS = 25_000;
+/** A call whose cache write costs at least this many dollars at a low hit rate is an expensive cache miss. */
+export const EXPENSIVE_MISS_COST_USD = 0.05;
+/** Hit rate (`cacheRead` of the whole prompt) below which a costly cache write counts as a miss. */
+export const EXPENSIVE_MISS_HIT_RATE = 0.25;
 /** Anthropic prompt cache lifetime under omp's OAuth "long" cache control (measured: 15-60 min gaps stay warm). */
 const ANTHROPIC_CACHE_TTL_MS = 60 * 60_000;
 
@@ -202,4 +208,31 @@ export function shouldRotateOnColdResume(baseline: CacheBaseline | undefined, no
 export const isColdCache = (baseline: CacheBaseline | undefined, now: number): boolean =>
 	shouldRotateOnColdResume(baseline, now, COLD_CACHE_WARN_TOKENS);
 
-export { formatCacheMissNotice, formatColdCacheNotice } from "./cache-notices";
+/**
+ * An alert when a call's cache write is costly or large against what it read back, with a baseline to compare to.
+ * A cold start with a known cause (`compaction`, `model_switch`, `expired`) is normal and raises none.
+ */
+export function classifyCacheEconomics(
+	baseline: CacheBaseline | undefined,
+	call: CacheCall,
+	options?: { missReason?: string },
+): CacheEconomicsAlert | undefined {
+	if (baseline === undefined) return undefined;
+	const reason = options?.missReason;
+	if (reason === "compaction" || reason === "model_switch" || reason === "expired") return undefined;
+	const total = call.cacheRead + call.cacheWrite + call.input;
+	if (!Number.isFinite(total) || total <= 0) return undefined;
+	const hitRate = call.cacheRead / total;
+	const { cacheWrite, cacheRead, costCacheWrite } = call;
+	const alert = { cacheWrite, cacheRead, costCacheWrite, hitRate };
+	if (call.costCacheWrite >= EXPENSIVE_MISS_COST_USD && hitRate < EXPENSIVE_MISS_HIT_RATE) {
+		return { kind: "expensive_cache_miss", ...alert };
+	}
+	if (call.cacheWrite >= CACHE_WRITE_SPIKE_TOKENS && call.cacheRead < call.cacheWrite) {
+		return { kind: "cache_write_spike", ...alert };
+	}
+	return undefined;
+}
+
+export type { CacheEconomicsAlert } from "./cache-notices";
+export { formatCacheEconomicsNotice, formatCacheMissNotice, formatColdCacheNotice } from "./cache-notices";

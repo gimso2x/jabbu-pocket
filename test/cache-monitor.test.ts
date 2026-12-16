@@ -15,7 +15,9 @@ import {
 	type CacheCall,
 	CacheMonitor,
 	cacheCallOf,
+	classifyCacheEconomics,
 	classifyCacheMiss,
+	formatCacheEconomicsNotice,
 	formatCacheMissNotice,
 	formatColdCacheNotice,
 	isColdCache,
@@ -256,6 +258,123 @@ describe("notices", () => {
 	});
 });
 
+describe("classifyCacheEconomics", () => {
+	test("no baseline: no alert", () => {
+		expect(
+			classifyCacheEconomics(undefined, call({ input: 10, cacheRead: 0, cacheWrite: 302_000, costCacheWrite: 2 })),
+		).toBeUndefined();
+	});
+
+	test("a cold start with a known cause is normal", () => {
+		const expensive = call({ input: 10, cacheRead: 0, cacheWrite: 302_000, costCacheWrite: 2 });
+		for (const missReason of ["compaction", "model_switch", "expired"]) {
+			expect(classifyCacheEconomics(baseline(), expensive, { missReason })).toBeUndefined();
+		}
+		expect(classifyCacheEconomics(baseline(), expensive, { missReason: "unexplained" })?.kind).toBe(
+			"expensive_cache_miss",
+		);
+	});
+
+	test("a costly cache write at a low hit rate is an expensive miss", () => {
+		const alert = classifyCacheEconomics(
+			baseline(),
+			call({ input: 10, cacheRead: 1_000, cacheWrite: 30_000, costCacheWrite: 0.5 }),
+		);
+		expect(alert).toMatchObject({
+			kind: "expensive_cache_miss",
+			cacheWrite: 30_000,
+			cacheRead: 1_000,
+			costCacheWrite: 0.5,
+		});
+		expect(alert?.hitRate).toBeCloseTo(1_000 / 31_010, 6);
+	});
+
+	test("a large write read back less than written, below the price threshold, is a write spike", () => {
+		const alert = classifyCacheEconomics(
+			baseline(),
+			call({ input: 10, cacheRead: 40_000, cacheWrite: 60_000, costCacheWrite: 0.01 }),
+		);
+		expect(alert).toMatchObject({
+			kind: "cache_write_spike",
+			cacheWrite: 60_000,
+			cacheRead: 40_000,
+			costCacheWrite: 0.01,
+		});
+		expect(alert?.hitRate).toBeCloseTo(40_000 / 100_010, 6);
+	});
+
+	test("a high hit rate or a small write raises nothing", () => {
+		expect(
+			classifyCacheEconomics(
+				baseline(),
+				call({ input: 10, cacheRead: 330_000, cacheWrite: 1_000, costCacheWrite: 0.2 }),
+			),
+		).toBeUndefined();
+		expect(
+			classifyCacheEconomics(baseline(), call({ input: 10, cacheRead: 0, cacheWrite: 10_000, costCacheWrite: 0.01 })),
+		).toBeUndefined();
+		// Large write but read back more than written: warm cache growing, not a spike.
+		expect(
+			classifyCacheEconomics(
+				baseline(),
+				call({ input: 10, cacheRead: 300_000, cacheWrite: 30_000, costCacheWrite: 0.01 }),
+			),
+		).toBeUndefined();
+	});
+
+	test("a NaN or empty prompt total raises nothing", () => {
+		expect(
+			classifyCacheEconomics(baseline(), call({ cacheRead: Number.NaN, cacheWrite: 50_000, costCacheWrite: 1 })),
+		).toBeUndefined();
+		expect(
+			classifyCacheEconomics(baseline(), call({ input: 0, cacheRead: 0, cacheWrite: 0, costCacheWrite: 1 })),
+		).toBeUndefined();
+	});
+});
+
+describe("formatCacheEconomicsNotice", () => {
+	test("both kinds: label, tokens, hit rate and cost", () => {
+		expect(
+			formatCacheEconomicsNotice({
+				kind: "expensive_cache_miss",
+				cacheWrite: 302_000,
+				cacheRead: 0,
+				costCacheWrite: 2,
+				hitRate: 0,
+			}),
+		).toBe("⚠️ 캐시 경제성 비싼 캐시 미스 — 쓰기 302k 토큰, 읽기 0k 토큰, 적중률 0%, ≈$2.00");
+		expect(
+			formatCacheEconomicsNotice({
+				kind: "cache_write_spike",
+				cacheWrite: 60_000,
+				cacheRead: 40_000,
+				costCacheWrite: 0,
+				hitRate: 0.4,
+			}),
+		).toBe("⚠️ 캐시 경제성 캐시 쓰기 급증 — 쓰기 60k 토큰, 읽기 40k 토큰, 적중률 40%");
+	});
+
+	test("NaN, Infinity and negative figures are left out", () => {
+		const line = formatCacheEconomicsNotice({
+			kind: "cache_write_spike",
+			cacheWrite: Number.NaN,
+			cacheRead: Number.POSITIVE_INFINITY,
+			costCacheWrite: -1,
+			hitRate: Number.NEGATIVE_INFINITY,
+		});
+		expect(line).toBe("⚠️ 캐시 경제성 캐시 쓰기 급증");
+		expect(line).not.toMatch(/NaN|Infinity/);
+		const partial = formatCacheEconomicsNotice({
+			kind: "expensive_cache_miss",
+			cacheWrite: 50_000,
+			cacheRead: -5,
+			costCacheWrite: Number.NaN,
+			hitRate: 0.1,
+		});
+		expect(partial).toBe("⚠️ 캐시 경제성 비싼 캐시 미스 — 쓰기 50k 토큰, 적중률 10%");
+	});
+});
+
 describe("shouldRotateOnColdResume", () => {
 	test("rotates only past the token threshold and the provider's cache TTL, and never for an unknown-TTL provider", () => {
 		expect(shouldRotateOnColdResume(baseline({ prefix: 101_000 }), T0 + 61 * MIN, 100_000)).toBe(true);
@@ -383,6 +502,7 @@ describe("cache-seed", () => {
 	let router: OriginRouter;
 	let drivers: FakeOmpDriver[];
 	let coldCaches: ColdCacheInfo[];
+	let logs: string[];
 	const sessionStore = new FakeSessionStore();
 
 	function buildRouter(): OriginRouter {
@@ -391,7 +511,7 @@ describe("cache-seed", () => {
 			store,
 			clock,
 			sessionsRoot: join(dir, "sessions"),
-			log: createLogger({ sink: () => undefined, clock, redact }),
+			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
 			statusProvider: () => "status: ok",
 			onColdCache: (info) => coldCaches.push(info),
 			driverFactory: (_origin, sessionDir) => {
@@ -413,6 +533,7 @@ describe("cache-seed", () => {
 		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
 		drivers = [];
 		coldCaches = [];
+		logs = [];
 		router = buildRouter();
 	});
 
@@ -443,6 +564,50 @@ describe("cache-seed", () => {
 		mkdirSync(path, { recursive: true });
 		return path;
 	}
+
+	describe("cache economics alert", () => {
+		const usageMessage = (usage: { input: number; cacheRead: number; cacheWrite: number; cost: number }) => ({
+			role: "assistant",
+			provider: "anthropic",
+			model: MODEL,
+			usage: {
+				input: usage.input,
+				cacheRead: usage.cacheRead,
+				cacheWrite: usage.cacheWrite,
+				cost: { cacheWrite: usage.cost },
+			},
+		});
+
+		test("an expensive miss after a baseline call is logged as cache_economics_alert", async () => {
+			const mailbox = router.mailbox(ORIGIN);
+			await turn(mailbox, 0, async () => {
+				await router.route(msg(REF, "C1:111.222", "첫 질문"));
+				drivers[0]?.emitTestEvent({
+					type: "message_end",
+					message: usageMessage({ input: 12, cacheRead: 300_000, cacheWrite: 5_000, cost: 0.03 }),
+				});
+			});
+			expect(logs.filter((line) => line.includes("event=cache_economics_alert"))).toHaveLength(0);
+
+			await turn(mailbox, 0, async () => {
+				await router.route(msg(REF, "C1:111.333", "둘째 질문"));
+				drivers[0]?.emitTestEvent({
+					type: "message_end",
+					message: usageMessage({ input: 10, cacheRead: 0, cacheWrite: 302_000, cost: 2 }),
+				});
+			});
+			const alerts = logs.filter((line) => line.includes("event=cache_economics_alert"));
+			expect(alerts).toHaveLength(1);
+			const line = alerts[0] ?? "";
+			expect(line).toContain(`origin=${ORIGIN}`);
+			expect(line).toContain("kind=expensive_cache_miss");
+			expect(line).toContain(`model=${MODEL}`);
+			expect(line).toMatch(/hitRate=0(\s|$)/);
+			expect(line).toContain("cacheWrite=302000");
+			expect(line).toContain("cacheRead=0");
+			expect(line).toContain("costCacheWrite=2");
+		});
+	});
 
 	describe("cache seeding from the session file tail", () => {
 		test("a restart seeds the baseline from the session file and warns about the cold cache", async () => {
