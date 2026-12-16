@@ -35,8 +35,10 @@ export interface DiscordSocketTransportOptions {
 	/** A non-retryable gateway close: Discord stops, the rest of the daemon keeps running. */
 	onFatal?: (error: DiscordGatewayFatalError) => void;
 	onLifecycle?: (event: GatewayLifecycleEvent) => void;
-	/** Wait between preflight retries (tests inject an instant one); defaults to a real timer. */
+	/** Wait between preflight retries and attachment download retries (tests inject an instant one); defaults to a real timer. */
 	sleepMs?: (ms: number) => Promise<void>;
+	/** The REST rate-limit clock (tests advance a fake one alongside `sleepMs`); defaults to `Date.now`. */
+	now?: () => number;
 }
 
 /** Gateway + REST. The token is passed in by the caller (read from its secret file by config); never logged here. */
@@ -61,6 +63,7 @@ export class DiscordSocketTransport implements DiscordTransport {
 			token: tokens.botToken,
 			...(options.baseUrl === undefined ? {} : { baseUrl: options.baseUrl }),
 			...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
+			...(options.now === undefined ? {} : { now: options.now }),
 		});
 	}
 
@@ -160,6 +163,7 @@ export class DiscordSocketTransport implements DiscordTransport {
 			...args,
 			retryDelayMs: 1_000,
 			...(this.#options.fetchImpl === undefined ? {} : { fetchImpl: this.#options.fetchImpl }),
+			...(this.#options.sleepMs === undefined ? {} : { sleepMs: this.#options.sleepMs }),
 		});
 		if (!result.ok) throw new DiscordCallError("definitive", `attachment_download_failed:${result.error}`);
 	}

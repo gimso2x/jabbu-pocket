@@ -15,7 +15,7 @@ import { defaultGit, type GitRunner } from "../lanes/verify";
 import { readAutoLandHold } from "../ops/apply";
 import { resumeTask } from "../tasks/dispatch";
 import { resolveTaskHost } from "../tasks/host";
-import { clip, type TaskLandDeps, type TaskLandResult, taskLandHold } from "../tasks/land";
+import { clip, type TaskLandDeps, type TaskLandResult, taskLandHold, taskPausedHold } from "../tasks/land";
 import {
 	dropTaskTempRef,
 	isRemoteMode,
@@ -114,7 +114,6 @@ export class DaemonTaskPrLand {
 	/** `remote`: the landing of a task on a host (its worktree and base branch are cleaned up over ssh; `slug` = the PR's repository). */
 	#depsOf(row: TaskRow, save: (prLand: LanePrLand) => void, remote?: RemoteAt): PrLandDeps {
 		const { tools, seams } = this.#ctx.options.prLand ?? {};
-		// The note's content is collected while the worktree still exists.
 		const beforeCleanup = () => this.#ctx.wikiNotes?.taskDraft(row) ?? Promise.resolve();
 		const at = remote === undefined ? undefined : { ...remote, beforeCleanup, preserveEvidence: beforeCleanup };
 		const worktree =
@@ -166,19 +165,20 @@ export class DaemonTaskPrLand {
 				log: this.#ctx.log,
 				now,
 			});
+			const paused = deps.pausedReason?.();
+			if (paused !== undefined) return await this.#stopped(row, paused, deps);
 			if (plan.kind === "stop") return await this.#stopped(row, plan.reason, deps);
 			const { sha, baseBranch } = plan;
 			if (plan.kind === "rework")
 				return await this.#settle(row, { requestedBy, sha, baseBranch }, { kind: "rework", ...plan.rework });
 			latest = plan.prLand;
-			const frozenNow = this.#ctx.frozen() !== undefined;
 			const outcome = await runPrLandSerialized(plan.repo, () =>
 				(plan.resume ? runPrLanding : openPrLanding)(
 					prLandInputOf(row, landMode, {
 						repo: plan.repo,
 						baseBranch,
 						sha,
-						frozen: frozenNow,
+						frozen: () => this.#ctx.frozen() !== undefined,
 						prLand: plan.prLand,
 						...(plan.allowMerge === undefined ? {} : { allowMerge: plan.allowMerge }),
 					}),
@@ -252,8 +252,12 @@ export class DaemonTaskPrLand {
 		const tasks = this.#store();
 		const clipped = clip(reason);
 		const prLand = reworkedPrLand(saved);
-		if ((saved.bounces ?? 0) > BOUNCES_MAX) {
-			const stop = `${BOUNCES_MAX}번 반송된 뒤에도 고쳐지지 않음: ${clipped}`;
+		const paused = taskPausedHold(tasks.get(row.taskId), tasks);
+		const stop =
+			paused !== undefined
+				? clip(`${paused}: ${clipped}`)
+				: (saved.bounces ?? 0) > BOUNCES_MAX && `${BOUNCES_MAX}번 반송된 뒤에도 고쳐지지 않음: ${clipped}`;
+		if (stop) {
 			tasks.setLand(row.taskId, reworkRecord(at, "blocked", stop, prLand));
 			return { state: "blocked", reason: stop };
 		}
@@ -308,17 +312,18 @@ export class DaemonTaskPrLand {
 			return;
 		}
 		// A freeze, an owner pause or an apply rollback's hold stops the merge step; the PR is still read.
-		const hold = taskLandHold(row, {
-			frozen: frozen() !== undefined,
-			paused: tasks.isPaused(row),
-			hold: record.requestedBy === "auto" ? readAutoLandHold(options.config.homeDir) : undefined,
-		});
+		const held = () =>
+			taskLandHold(tasks.get(taskId) ?? row, {
+				frozen: frozen() !== undefined,
+				paused: tasks.isPaused(tasks.get(taskId) ?? row),
+				hold: record.requestedBy === "auto" ? readAutoLandHold(options.config.homeDir) : undefined,
+			}) !== undefined;
 		let latest = record.prLand;
 		const input = prLandInputOf(row, landMode, {
 			repo: localRepoOf(row, landMode),
 			baseBranch,
 			sha,
-			frozen: hold !== undefined,
+			frozen: held,
 			prLand: record.prLand,
 			allowMerge: allowMergeOf(record.prLand, landMode.config),
 		});
@@ -347,11 +352,8 @@ export class DaemonTaskPrLand {
 			}
 			return;
 		}
-		if (outcome.kind === "landed") {
-			await this.#landed(row, at, outcome, latest);
-			return;
-		}
-		await this.#settle(row, at, outcome, latest, true);
+		if (outcome.kind === "landed") await this.#landed(row, at, outcome, latest);
+		else await this.#settle(row, at, outcome, latest, true);
 	}
 
 	/** Merged and synced: the task is `done` by the core, its worker and note are closed out, the thread told once. */
@@ -362,7 +364,6 @@ export class DaemonTaskPrLand {
 		prLand: LanePrLand,
 		noteWiki = true,
 	): Promise<TaskLandResult> {
-		const wikiNotes = this.#ctx.wikiNotes;
 		return await finishTaskPrLand({
 			row,
 			at,
@@ -372,7 +373,7 @@ export class DaemonTaskPrLand {
 			transition: (reason) => this.#store().transition(row.taskId, "done", "core-land", reason),
 			afterDone: () => this.#afterDone(row),
 			wikiDone: async (lines) => {
-				await wikiNotes?.taskDone(row.taskId, lines);
+				await this.#ctx.wikiNotes?.taskDone(row.taskId, lines);
 			},
 			log: this.#ctx.log,
 			tell: (text) => this.#tell(row, text),

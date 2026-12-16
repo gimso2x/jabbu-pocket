@@ -21,6 +21,8 @@ export interface RunProcessOptions {
 	signal?: AbortSignal;
 	/** Written to the child's stdin, which is then closed (absent: stdin is not connected). */
 	stdin?: string;
+	/** After a timeout's or abort's SIGTERM, how long the tree gets before SIGKILL (default 5 s; tests shorten it). */
+	termGraceMs?: number;
 }
 
 export type ProcessRunner = (cmd: string[], opts: RunProcessOptions) => Promise<RunProcessResult>;

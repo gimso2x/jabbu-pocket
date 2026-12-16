@@ -19,9 +19,7 @@
 
 ---
 
-jabbu-pocket는 Discord DM과 채널에서 받은 요청을 내 서버의 [omp](https://github.com/can1357/oh-my-pi)(oh-my-pi, 터미널에서 도는 AI 코딩 에이전트)에게 넘기고, 답을 같은 대화로 돌려보냅니다. 봇을 설치하고 명령할 수 있는 사람은 한 명이고, 이 사람을 오너라고 부릅니다. 대화를 맡을 에이전트는 omp(기본)·Antigravity CLI(agy) 가운데 고릅니다. 봇의 안내 문구와 문서는 한국어입니다.
-
-jabbu-pocket는 Discord DM·채널의 요청을 내 서버의 [omp](https://github.com/can1357/oh-my-pi)(oh-my-pi, 터미널 AI 코딩 에이전트)에게 넘기고 답을 같은 대화로 돌려보냅니다. 설치하고 명령할 수 있는 사람은 오너 한 명입니다. 대화 에이전트는 omp(기본)·Antigravity CLI(agy) 중에서 고릅니다. omp 코드는 한 줄도 고치지 않고 그 위에 채팅(Discord)·장부(받은 메시지와 보낸 답을 모두 적는 SQLite DB)·승인·운영 계층을 얹습니다. 봇 문구와 문서는 한국어입니다.
+jabbu-pocket는 Discord DM과 채널에서 받은 요청을 내 서버의 [omp](https://github.com/can1357/oh-my-pi)(oh-my-pi, 터미널에서 도는 AI 코딩 에이전트)에게 넘기고, 답을 같은 대화로 돌려보냅니다. omp 코드는 한 줄도 고치지 않고 그 위에 채팅(Discord)·장부(받은 메시지와 보낸 답을 모두 적는 SQLite DB)·승인·운영 계층을 얹습니다. 봇을 설치하고 명령할 수 있는 사람은 한 명이고, 이 사람을 오너라고 부릅니다. 대화를 맡을 에이전트는 omp(기본)·Antigravity CLI(agy) 가운데 고릅니다. 봇의 안내 문구와 문서는 한국어입니다.
 
 - 휴대폰에서 한 줄로 서버의 저장소를 고치고 검사 증거와 함께 결과를 받습니다.
 - 되돌릴 수 없는 일 앞에서만 버튼으로 승인을 묻고 나머지는 끝까지 마친 뒤 보고합니다.
@@ -43,6 +41,14 @@ jabbu-pocket는 Discord DM·채널의 요청을 내 서버의 [omp](https://gith
 
 **필요한 것:** systemd user 세션이 있는 Linux(없으면 [systemd 없는 호스트](docs/install.md#systemd-없는-호스트)), `git`, `curl`, [Bun](https://bun.sh) 1.4.4 이상, `PATH`의 `~/.bun/bin`, Discord 봇을 만들고 초대할 권한([요구 사항](docs/install.md#요구-사항)). 손으로 할 일은 `omp login`(1), 봇 만들기(3), 토큰 붙여넣기(4)뿐입니다. 설치를 AI 에이전트에게 맡기려면 [AI 에이전트에게 설치 맡기기](docs/install.md#ai-에이전트에게-설치-맡기기)의 프롬프트를 씁니다.
 
+**0. 아무것도 없는 터미널이면** (Debian·Ubuntu 기준. bun 설치기는 `unzip`이 있어야 하고, 설치한 셸에는 `~/.bun/bin`이 아직 `PATH`에 없습니다)
+
+```sh
+sudo apt-get update && sudo apt-get install -y git curl unzip ca-certificates
+curl -fsSL https://bun.sh/install | bash
+export PATH="$HOME/.bun/bin:$PATH"         # 새 셸은 bun 설치기가 ~/.bashrc에 넣은 줄로 됩니다
+```
+
 **1. omp 준비**
 
 ```sh
@@ -51,11 +57,13 @@ omp login                                  # 모델 공급자 하나 이상
 omp models                                 # 모델이 하나 이상 보여야 합니다(비면 봇의 모든 답이 실패)
 ```
 
-**2. 릴리즈 설치:** 최신 안정 릴리즈를 `~/opt/jabbu`에 받고 의존성을 설치한 뒤 `jb`(`jabbu-pocket`의 짧은 이름)를 연결합니다. 폴더는 `JABBU_DIR`, 태그는 `JABBU_TAG`로 바꿉니다. 손으로 하려면 [설치 › 소스 받기](docs/install.md#1-소스-받기). 이 폴더는 운영용이라 `jb update`가 새 릴리즈로 옮기므로 직접 고치지 않고, 개발·PR은 별도 clone에서 합니다.
+**2. 릴리즈 설치:** 최신 안정 릴리즈를 `~/opt/jabbu`에 받고 의존성을 설치한 뒤 `jb`(`jabbu-pocket`의 짧은 이름)를 연결합니다. 폴더는 `JABBU_DIR`, 태그는 `JABBU_TAG`로 바꾸고 `JABBU_NO_LINK=1`이면 `bun link`를 건너뜁니다. 폴더가 이미 있으면 덮어쓰지 않고 멈춥니다(업데이트는 `jb update`). 손으로 하려면 [설치 › 소스 받기](docs/install.md#1-소스-받기). 이 폴더는 운영용이라 `jb update`가 새 릴리즈로 옮기므로 직접 고치지 않고, 개발·PR은 별도 clone에서 합니다.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gimso2x/jabbu-pocket/main/install.sh | bash
 ```
+
+끝에 **메모리 임베딩**(선택)을 설치할지 묻습니다(기본 아니요). `y`면 harrier-oss-v1-0.6b 모델을 받아 docker로 이 호스트에 임베딩 서버를 띄우고 omp의 기억(mnemopi)에 연결합니다(설치 때는 봇 설정이 아직 없어 사람의 `~/.omp/agent`에 쓰고, 봇 전용 `ompProfile`은 `init` 뒤 `jb omp embedding setup`을 다시 돌립니다). 묻지 않게 하려면 `curl … | JABBU_MEMORY_EMBEDDING=local bash`(설치)·`off`(건너뜀)·`http(s)://…/v1`(이미 있는 서버, 키는 `JABBU_MEMORY_EMBEDDING_KEY_FILE`)로 정하고, 나중에는 `jb omp embedding setup`으로 합니다([메모리 임베딩](docs/install.md#8-메모리-임베딩선택)).
 
 **3. Discord 봇 만들기:** [Discord 봇 만들기](docs/discord.md)대로 봇을 만들고 **Message Content Intent**만 켠 뒤 서버에 초대합니다. 봇 토큰·Application ID·내 사용자 ID를 준비합니다.
 
@@ -115,7 +123,7 @@ jb update --no-restart     # 재시작 없이 코드·의존성만
 
 ## 통제권은 사용자에게 있습니다
 
-오너의 Discord 사용자 ID로 온 메시지만 처리하고, 설치만으로는 아무것도 켜지지 않습니다(서비스 등록, 자동 머지·모니터·현황판·오프사이트 백업은 각각 설정). 토큰·비밀 값은 로그·답변·카드·현황판에서 가리고 하위 프로세스 환경에서 걷어 내며, 밖으로 나가는 것은 오너가 고른 모델 공급자 호출과 켠 경우의 Discord·위키뿐이고 텔레메트리는 없습니다.
+오너의 Discord 사용자 ID로 온 메시지만 처리하고, 설치만으로는 아무것도 켜지지 않습니다(서비스 등록, 자동 머지·모니터·현황판·오프사이트 백업은 각각 설정). 토큰·비밀 값은 로그·답변·카드·현황판에서 가리고 하위 프로세스 환경에서 걷어 내며, 밖으로 나가는 것은 오너가 고른 모델 공급자 호출과 켠 경우의 Discord·위키·메모리 임베딩 서버뿐이고 텔레메트리는 없습니다.
 
 ## 명령 한눈에
 

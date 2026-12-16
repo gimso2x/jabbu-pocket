@@ -20,7 +20,6 @@ import { cleanupStartLeftovers } from "../src/lanes/manager-host";
 import { buildClosedLaneQuestion } from "../src/lanes/trigger";
 import type { GitRunner } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { HERDR_HEALTH_CHECK_MS } from "../src/ops/herdr-health";
 import { buildStatus, readStatusFromDb } from "../src/ops/status";
 import { redact } from "../src/redact";
@@ -31,6 +30,7 @@ import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
 import { FakeClock } from "./helpers/fake-clock";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";

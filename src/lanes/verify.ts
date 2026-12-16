@@ -1,5 +1,5 @@
-import { realpathSync, statSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { killTree } from "../core/terminate-tree";
 import { buildChildEnv } from "../omp/env";
 import { hiddenChanges } from "./hidden-changes";
@@ -142,13 +142,115 @@ export async function topLevel(dir: string, git: GitRunner): Promise<string | un
 	return realDir(result.stdout.trim());
 }
 
+/** The most directories `nestedRepos` looks into; a tree bigger than this is read no further. */
+const NESTED_SCAN_MAX_DIRS = 20_000;
+
+/**
+ * Directories under `top` that hold a `.git` of their own and are not a submodule the outer repository records (a
+ * `160000` entry): a repository made inside the work tree hides its edits from the outer `status` and `diff`. The
+ * walk never follows a symlink, skips `top`'s own `.git` and `node_modules`, and stops after `NESTED_SCAN_MAX_DIRS`
+ * directories. Paths are relative to `top`; `{ failed }` when git cannot list the recorded submodules.
+ */
+export async function nestedRepos(top: string, git: GitRunner): Promise<string[] | { failed: string }> {
+	const found: string[] = [];
+	const pending = [""];
+	let looked = 0;
+	while (pending.length > 0 && looked < NESTED_SCAN_MAX_DIRS) {
+		const rel = pending.pop() as string;
+		looked += 1;
+		let entries: string[];
+		try {
+			entries = readdirSync(join(top, rel));
+		} catch {
+			continue;
+		}
+		if (rel !== "" && entries.includes(".git")) {
+			found.push(rel);
+			continue;
+		}
+		for (const name of entries) {
+			if (name === ".git" || name === "node_modules") continue;
+			const path = join(rel, name);
+			try {
+				if (lstatSync(join(top, path)).isDirectory()) pending.push(path);
+			} catch {
+				// vanished while walking: nothing there to hide in
+			}
+		}
+	}
+	if (found.length === 0) return found;
+	const listed = await git(["-C", top, "ls-files", "-s", "-z"]);
+	if (listed.code !== 0) return { failed: `git ls-files failed in ${top}: ${failureLine(listed)}` };
+	const submodules = new Set(
+		listed.stdout
+			.split("\0")
+			.filter((entry) => entry.startsWith("160000 "))
+			.map((entry) => entry.slice(entry.indexOf("\t") + 1)),
+	);
+	return found.filter((rel) => !submodules.has(rel)).sort();
+}
+
+/** What one `revParseBatch` call answered: the work tree top as `topLevel` gives it (when asked) and each name's full id. */
+export interface RevParseBatch {
+	top: string | undefined;
+	ids: ReadonlyMap<string, string>;
+}
+
+/**
+ * Several lookups in `dir` with one `git rev-parse [--show-toplevel] <revs…> --` (the `--` makes each a revision,
+ * never a path). `undefined` unless every one resolves: the caller then asks git one name at a time as before, so a
+ * name that does not resolve is reported exactly as it always was. A git that cannot run rejects, as a single call would.
+ */
+export async function revParseBatch(
+	git: GitRunner,
+	dir: string,
+	revs: readonly string[],
+	withTop: boolean,
+): Promise<RevParseBatch | undefined> {
+	const result = await git(["-C", dir, "rev-parse", ...(withTop ? ["--show-toplevel"] : []), ...revs, "--"]);
+	if (result.code !== 0) return undefined;
+	const lines = result.stdout.split("\n");
+	const top = withTop ? realDir((lines.shift() ?? "").trim()) : undefined;
+	if (lines[revs.length] !== "--") return undefined;
+	const ids = new Map<string, string>();
+	for (const [index, rev] of revs.entries()) {
+		const id = lines[index] ?? "";
+		if (!SHA_PATTERN.test(id)) return undefined;
+		ids.set(rev, id);
+	}
+	return { top, ids };
+}
+
+/** `git(args)`, the single lookup of `rev`, unless `batch` already resolved it: then what git prints for it alone. */
+export async function batchedOr(
+	batch: RevParseBatch | undefined,
+	rev: string,
+	git: GitRunner,
+	args: string[],
+): Promise<GitResult> {
+	const id = batch?.ids.get(rev);
+	return id === undefined ? git(args) : { code: 0, stdout: `${id}\n`, stderr: "" };
+}
+
+/**
+ * `topLevel` of a claim's repository (`claimedReal`, a real path) next to the lane cwd's `laneTop`: a claim naming the
+ * lane cwd's own directory has that top level, so git is asked only for another directory.
+ */
+export function claimedTopLevel(
+	claimedReal: string,
+	laneCwd: string,
+	laneTop: string,
+	git: GitRunner,
+): Promise<string | undefined> {
+	return realDir(laneCwd) === claimedReal ? Promise.resolve(laneTop) : topLevel(claimedReal, git);
+}
+
 /** HEAD of the lane cwd's repository when the lane starts; undefined when there is no repository or no commit yet. */
 export async function resolveBaseSha(laneCwd: string, git: GitRunner = defaultGit): Promise<string | undefined> {
-	const top = await topLevel(laneCwd, git);
-	if (top === undefined) return undefined;
-	const head = await git(["-C", top, "rev-parse", "--verify", "HEAD^{commit}"]);
-	const sha = head.stdout.trim();
-	return head.code === 0 && SHA_PATTERN.test(sha) ? sha : undefined;
+	// One call: the work tree's top level (none: not inside a work tree) and its HEAD commit (none: no commit yet).
+	const result = await git(["-C", laneCwd, "rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}"]);
+	const [top = "", sha = ""] = result.stdout.trim().split("\n");
+	return result.code === 0 && realDir(top) !== undefined && SHA_PATTERN.test(sha) ? sha : undefined;
 }
 
 /**
@@ -173,11 +275,23 @@ export async function verifyClaim(
 	if ("problem" in claimed) return { ok: false, reasons: [claimed.problem] };
 	if (!COMMIT_ARG.test(evidence.commit))
 		return { ok: false, reasons: [`commit is not a valid commit id: ${evidence.commit.slice(0, 80)}`] };
-	const top = await topLevel(laneCwd, git);
+	const commitRev = `${evidence.commit}^{commit}`;
+	const baseRev = baseSha !== undefined && baseBranch !== undefined ? `refs/heads/${baseBranch}^{commit}` : undefined;
+	// The top level and every name resolved below in one call; when any of them does not resolve, each is asked alone.
+	const batch = await revParseBatch(git, laneCwd, [commitRev, "HEAD^{commit}", ...(baseRev ? [baseRev] : [])], true);
+	const top = batch === undefined ? await topLevel(laneCwd, git) : batch.top;
 	if (top === undefined) return { ok: false, reasons: [`lane project ${laneCwd} is not inside a git repository`] };
-	if ((await topLevel(claimed.real, git)) !== top)
+	if ((await claimedTopLevel(claimed.real, laneCwd, top, git)) !== top)
 		return { ok: false, reasons: [`repo_mismatch: ${evidence.repo} is not the lane project's repository (${top})`] };
 	const reasons: string[] = [];
+
+	const nested = await nestedRepos(top, git);
+	if ("failed" in nested) reasons.push(nested.failed);
+	else if (nested.length > 0) {
+		reasons.push(
+			`nested_repo: ${nested.slice(0, 10).join("; ")}${nested.length > 10 ? "; ..." : ""} in ${top} has its own .git, so its changes are not in the lane project's status; remove it`,
+		);
+	}
 
 	const status = await git(["-C", top, "status", "--porcelain", "--untracked-files=all"]);
 	if (status.code !== 0) {
@@ -197,16 +311,15 @@ export async function verifyClaim(
 		);
 	}
 
-	const exists = await git(["-C", top, "cat-file", "-e", `${evidence.commit}^{commit}`]);
-	if (exists.code !== 0) reasons.push(`commit ${evidence.commit} does not exist in ${top}`);
+	// One call proves the commit exists and resolves it: peeling to `^{commit}` reads the object.
+	const resolved = await batchedOr(batch, commitRev, git, ["-C", top, "rev-parse", "--verify", "--quiet", commitRev]);
+	if (resolved.code !== 0) reasons.push(`commit ${evidence.commit} does not exist in ${top}`);
 
 	if (reasons.length > 0) return { ok: false, reasons };
-	const resolved = await git(["-C", top, "rev-parse", `${evidence.commit}^{commit}`]);
 	const sha = resolved.stdout.trim();
-	if (resolved.code !== 0 || !SHA_PATTERN.test(sha))
-		return { ok: false, reasons: [`cannot resolve commit ${evidence.commit} in ${top}`] };
+	if (!SHA_PATTERN.test(sha)) return { ok: false, reasons: [`cannot resolve commit ${evidence.commit} in ${top}`] };
 
-	const head = await git(["-C", top, "rev-parse", "--verify", "HEAD^{commit}"]);
+	const head = await batchedOr(batch, "HEAD^{commit}", git, ["-C", top, "rev-parse", "--verify", "HEAD^{commit}"]);
 	const headSha = head.stdout.trim();
 	const reachable = sha === headSha ? { code: 0 } : await git(["-C", top, "merge-base", "--is-ancestor", sha, "HEAD"]);
 	if (reachable.code === 1) reasons.push(`no_new_commit: commit ${sha} is not reachable from HEAD of ${top}`);
@@ -219,18 +332,38 @@ export async function verifyClaim(
 			const reason =
 				sha === baseSha
 					? `no_new_commit: commit ${sha} is the commit the lane started from; commit your work first`
-					: await newWorkProblem(git, top, sha, baseSha, baseBranch);
+					: await newWorkProblem(git, top, sha, baseSha, baseBranch, batch);
 			if (reason !== undefined) reasons.push(reason);
 		}
 	}
 	return reasons.length > 0 ? { ok: false, reasons } : { ok: true, sha };
 }
 
-export function failureLine(result: GitResult): string {
-	const lines = `${result.stderr}\n${result.stdout}`.split("\n").map((line) => line.trim());
-	const telling = lines.find((line) => line !== "" && /rejected|error|fatal|denied/i.test(line));
-	return (telling ?? lines.find((line) => line !== "") ?? `exit ${result.code}`).slice(0, 200);
+interface FailureLineOptions {
+	/** A line matching this names the failure (default: rejected/error/fatal/denied). */
+	telling?: RegExp;
+	/** Most characters kept (default 200). */
+	max?: number;
+	/** Rewrites stderr+stdout before it is split into lines (a redactor). */
+	mask?: (text: string) => string;
 }
+
+/**
+ * The line of a failed call worth showing: the first trimmed, non-empty line of stderr then stdout that matches
+ * `telling`, else the first non-empty one, else `exit <code>` — the one helper every git/gh failure message uses.
+ */
+export function failureLine(
+	result: GitResult,
+	{ telling = /rejected|error|fatal|denied/i, max = 200, mask }: FailureLineOptions = {},
+): string {
+	const text = `${result.stderr}\n${result.stdout}`;
+	const lines = (mask === undefined ? text : mask(text))
+		.split("\n")
+		.map((line) => line.trim())
+		.filter((line) => line !== "");
+	return (lines.find((line) => telling.test(line)) ?? lines[0] ?? `exit ${result.code}`).slice(0, max);
+}
+
 /** Why `sha` (not `baseSha` itself) is not new work of the lane; `undefined` = it is. */
 async function newWorkProblem(
 	git: GitRunner,
@@ -238,13 +371,15 @@ async function newWorkProblem(
 	sha: string,
 	baseSha: string,
 	baseBranch: string | undefined,
+	batch: RevParseBatch | undefined,
 ): Promise<string | undefined> {
 	const notDescending = `no_new_commit: commit ${sha} does not descend from the lane's starting commit ${baseSha}`;
 	if (baseBranch === undefined) {
 		return (await git(["-C", top, "merge-base", "--is-ancestor", baseSha, sha])).code === 1 ? notDescending : undefined;
 	}
 	const baseRef = `refs/heads/${baseBranch}`;
-	const base = await git(["-C", top, "rev-parse", "--verify", "-q", `${baseRef}^{commit}`]);
+	const baseRev = `${baseRef}^{commit}`;
+	const base = await batchedOr(batch, baseRev, git, ["-C", top, "rev-parse", "--verify", "-q", baseRev]);
 	const baseRead = base.code === 0;
 	if (baseRead && (await git(["-C", top, "merge-base", "--is-ancestor", sha, baseRef])).code === 0) {
 		return `no_new_commit: commit ${sha} is already in ${baseBranch} (no new commit on top of it); commit your work first`;

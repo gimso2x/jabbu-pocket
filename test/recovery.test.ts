@@ -22,7 +22,6 @@ import { createLogger } from "../src/log";
 import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
 import { INTERIM_CLOSING } from "../src/omp/answers";
 import { OmpDriverError, type OmpFinal, type OmpState } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore, type FakeTurnMessage } from "../src/omp/fake-driver";
 import {
 	CONTINUE_NOTICE,
 	CONTINUE_PROMPT,
@@ -36,6 +35,7 @@ import { injectTargetLine } from "../src/safety/inject-target";
 import { peerTouchedTurnNotice } from "../src/safety/prompt";
 import { Store } from "../src/store/db";
 import { WikiNotes } from "../src/wiki/notes";
+import { FakeOmpDriver, FakeSessionStore, type FakeTurnMessage } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 describe("recovery", () => {

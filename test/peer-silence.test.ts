@@ -9,11 +9,11 @@ import { mentionToken } from "../src/channel/port";
 import type { JabbuConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { openStore, PEER_SILENCE_OP_PREFIX, type PeerCallPolicy, type Store } from "../src/store/db";
 import { discordBinding, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 // Peer silence alert, ledger side: which confirmed deliveries become peer
 // calls, what answers them, and the one alert per thread and peer that survives a store reopen.

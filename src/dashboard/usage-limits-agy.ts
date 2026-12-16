@@ -13,8 +13,9 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { dispatchEnv } from "../dispatch/omp";
-import { tokenEmail } from "../omp/agy-account-pool";
+import { tokenEmail, tokenExpiryMs } from "../omp/agy-account-pool";
 import type { ProcessRunner } from "../omp/process-runner-types";
+import { classifyAgyLogin } from "../ops/agy-login-expired";
 import { redact } from "../redact";
 import { protectedDirs } from "../safety/forbidden-paths";
 import { isInside } from "../safety/inside";
@@ -31,6 +32,21 @@ const MAX_AGY_ACCOUNTS = 32;
 const ACCOUNT_CHARS = 40;
 const ACCOUNT_NAME = /^[A-Za-z0-9_-]+$/;
 const DEFAULT_APP_DATA_PREFIX = "antigravity-cli-acct-";
+const STALE_LAST_GOOD_TTL_MS = 24 * 60 * 60_000;
+const STALE_LAST_GOOD_LIMIT = 32;
+
+export interface CollectAgyAccountsOptions {
+	geminiDir?: string;
+	appDataPrefix?: string;
+	allowStaleOnFailure?: boolean;
+	now?: () => number;
+}
+
+export interface CollectedAgyAccounts {
+	account?: string;
+	accounts: UsageAccount[];
+	stale?: true;
+}
 
 export interface UsageRow {
 	label: string;
@@ -134,7 +150,19 @@ function mtimeMsOf(path: string): number {
 	}
 }
 
-/** Prefers an isolated `--app-data-dir` token or active live token over `<name>.token` when its email matches and mtime is newer. */
+function tokenPreferable(
+	candidateMtime: number,
+	candidateExpiry: number | undefined,
+	bestMtime: number,
+	bestExpiry: number | undefined,
+): boolean {
+	if (candidateExpiry !== undefined && bestExpiry !== undefined && candidateExpiry !== bestExpiry) {
+		return candidateExpiry > bestExpiry;
+	}
+	return candidateMtime > bestMtime;
+}
+
+/** Prefers an isolated `--app-data-dir` token or active live token over `<name>.token` when its email matches and expiry (then mtime) is newer. */
 function pickTokenSource(
 	accountsDir: string,
 	name: string,
@@ -146,18 +174,27 @@ function pickTokenSource(
 	const slotEmail = tokenEmail(slot);
 	let best = slot;
 	let bestMtime = mtimeMsOf(slot);
+	let bestExpiry = tokenExpiryMs(slot);
 	const isolated = join(geminiDir, `${appDataPrefix}${name}`, "antigravity-oauth-token");
 	if (existsSync(isolated) && slotEmail !== undefined && tokenEmail(isolated) === slotEmail) {
 		const mtime = mtimeMsOf(isolated);
-		if (mtime > bestMtime) {
+		const expiry = tokenExpiryMs(isolated);
+		if (tokenPreferable(mtime, expiry, bestMtime, bestExpiry)) {
 			best = isolated;
 			bestMtime = mtime;
+			bestExpiry = expiry;
 		}
 	}
 	if (active) {
 		const live = join(geminiDir, "antigravity-cli", "antigravity-oauth-token");
 		if (existsSync(live) && slotEmail !== undefined && tokenEmail(live) === slotEmail) {
-			if (best === slot || mtimeMsOf(live) > bestMtime) best = live;
+			const mtime = mtimeMsOf(live);
+			const expiry = tokenExpiryMs(live);
+			if (tokenPreferable(mtime, expiry, bestMtime, bestExpiry)) {
+				best = live;
+				bestMtime = mtime;
+				bestExpiry = expiry;
+			}
 		}
 	}
 	return best;
@@ -234,27 +271,86 @@ export async function runBounded<T>(
 	return results;
 }
 
+interface RawCollected {
+	accounts: UsageAccount[];
+}
+
+const agyUsageInFlight = new Map<string, Promise<RawCollected>>();
+const agyUsageLastGood = new Map<string, { at: number; accounts: UsageAccount[] }>();
+
+/** Test seam: drops the module-level single-flight and last-good caches. */
+export function resetAgyUsageCache(): void {
+	agyUsageInFlight.clear();
+	agyUsageLastGood.clear();
+}
+
+function shapeCollected(
+	accounts: UsageAccount[],
+	active: string | undefined,
+): { account?: string; accounts: UsageAccount[] } {
+	return {
+		...(active === undefined ? {} : { account: active }),
+		accounts: accounts.map((account) => {
+			const { active: _oldActive, ...rest } = account;
+			return (account.name === active ? { ...rest, active: true } : rest) as UsageAccount;
+		}),
+	};
+}
+
 /** Queries every valid `<name>.token` listed in `<accountsDir>/order` (at most {@link MAX_AGY_ACCOUNTS}, at most
- * {@link USAGE_QUERY_CONCURRENCY} at once) using isolated temp `HOME` dirs. */
+ * {@link USAGE_QUERY_CONCURRENCY} at once) using isolated temp `HOME` dirs. Concurrent callers sharing the same
+ * collection environment share one underlying run; stale last-good results are opt-in for transient failures. */
 export async function collectAgyAccounts(
 	argv: string[],
 	accountsDir: string,
 	activeName: string | undefined,
 	run: ProcessRunner,
-	options?: { geminiDir?: string; appDataPrefix?: string },
-): Promise<{ account?: string; accounts: UsageAccount[] } | undefined> {
+	options?: CollectAgyAccountsOptions,
+): Promise<CollectedAgyAccounts | undefined> {
 	const names = readOrderAccounts(accountsDir);
 	if (names === undefined) return undefined;
-	const resolvedActive = activeName ?? readCurrentFile(accountsDir);
 	const geminiDir = options?.geminiDir ?? join(homedir(), ".gemini");
 	const appDataPrefix = options?.appDataPrefix ?? DEFAULT_APP_DATA_PREFIX;
-	const accounts = await runBounded(
-		names.map(
-			(name) => () => queryAgyAccount(argv, accountsDir, name, name === resolvedActive, run, geminiDir, appDataPrefix),
-		),
-		USAGE_QUERY_CONCURRENCY,
-	);
-	return { ...(resolvedActive === undefined ? {} : { account: resolvedActive }), accounts };
+	const now = options?.now ?? (() => Date.now());
+	const cacheKey = `${accountsDir}\0${argv.join("\0")}\0${geminiDir}\0${appDataPrefix}`;
+	let flight = agyUsageInFlight.get(cacheKey);
+	if (flight === undefined) {
+		const queryActive = activeName ?? readCurrentFile(accountsDir);
+		const started = (async (): Promise<RawCollected> => {
+			const accounts = await runBounded(
+				names.map(
+					(name) => () => queryAgyAccount(argv, accountsDir, name, name === queryActive, run, geminiDir, appDataPrefix),
+				),
+				USAGE_QUERY_CONCURRENCY,
+			);
+			if (accounts.some((account) => account.ok)) {
+				if (!agyUsageLastGood.has(cacheKey) && agyUsageLastGood.size >= STALE_LAST_GOOD_LIMIT) {
+					const oldest = agyUsageLastGood.keys().next().value;
+					if (oldest !== undefined) agyUsageLastGood.delete(oldest);
+				}
+				agyUsageLastGood.set(cacheKey, { at: now(), accounts });
+			}
+			return { accounts };
+		})();
+		flight = started.finally(() => {
+			agyUsageInFlight.delete(cacheKey);
+		});
+		agyUsageInFlight.set(cacheKey, flight);
+	}
+	const raw = await flight;
+	const resolvedActive = activeName ?? readCurrentFile(accountsDir);
+	if (
+		options?.allowStaleOnFailure === true &&
+		raw.accounts.length > 0 &&
+		raw.accounts.every((account) => !account.ok) &&
+		raw.accounts.every((account) => classifyAgyLogin(account) !== "expired")
+	) {
+		const good = agyUsageLastGood.get(cacheKey);
+		if (good !== undefined && now() - good.at <= STALE_LAST_GOOD_TTL_MS) {
+			return { ...shapeCollected(good.accounts, resolvedActive), stale: true };
+		}
+	}
+	return shapeCollected(raw.accounts, resolvedActive);
 }
 
 const currentHome = (): string => process.env.HOME || homedir();

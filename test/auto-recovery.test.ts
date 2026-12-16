@@ -17,7 +17,6 @@ import { PENDING_ALERT_AFTER } from "../src/daemon/daemon-constants";
 import { recoverDispatched } from "../src/daemon/recovery";
 import { createLogger, type Logger } from "../src/log";
 import type { OmpEntry, OmpFinal } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { UsageResponse } from "../src/omp/usage-json";
 import { FALLBACK_QUOTA_RELEASE_MS, writeQuotaLift } from "../src/ops/quota-gate";
@@ -40,6 +39,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { SendFaultDriver } from "./helpers/send-fault-driver";
 
 const BASE_NOW = Date.parse("2026-11-27T01:00:00Z");

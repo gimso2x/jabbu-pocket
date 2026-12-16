@@ -15,7 +15,6 @@ import {
 import { renderStatusText } from "../src/daemon/status-render";
 import { IpcNoResponse } from "../src/ipc-errors";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { CONTINUE_NOTICE, CONTINUE_PROMPT, RESTART_CUT_FILE, type RestartCut } from "../src/ops/recovery-restart-cut";
 import { redact } from "../src/redact";
 import { RESTART_CUT_CARD_TEXT } from "../src/safety/approval";
@@ -32,6 +31,7 @@ import {
 } from "./helpers/bot-home";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { echoes, turnPrompt } from "./helpers/turn-prompt";
 
 describe("drain", () => {
@@ -121,7 +121,11 @@ describe("drain", () => {
 
 			const draining = untilLog("drain_started");
 			// Smoke: a real `bun src/main.ts drain` process over the socket; the other drain calls run in-process.
-			const cli = runMain(home.dir, ["drain", "--wait", "--timeout", "1"]);
+			// Its count poll is 10 ms instead of 1 s, so the turn's end shows up without a wall-clock second.
+			const cli = runMain(home.dir, ["drain", "--wait", "--timeout", "1"], {
+				JABBU_TEST_HOOKS: "1",
+				JABBU_TEST_DRAIN_POLL_MS: "10",
+			});
 			await draining;
 
 			const deferred = untilLog("drain_deferred");

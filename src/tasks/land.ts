@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dispatchEnv } from "../dispatch/omp";
 import { hiddenChanges, liveCheckoutRefusal } from "../lanes/hidden-changes";
 import { coreRebase, type LandLane } from "../lanes/land";
-import { defaultGit, type GitResult, type GitRunner } from "../lanes/verify";
+import { defaultGit, failureLine, type GitResult, type GitRunner } from "../lanes/verify";
 import { redact, redactThenClip } from "../redact";
 import { docsDirOf } from "./docs";
 import type { TaskEvaluation } from "./evaluate";
@@ -77,6 +77,8 @@ export interface TaskLandDeps {
 	pr?(row: TaskRow, deps: TaskLandDeps): Promise<TaskLandResult>;
 	/** Read right before the landing (`taskLandHold`): why it must not happen now; `undefined` = go on. */
 	holdReason(): string | undefined;
+	/** Read before the PR landing pushes, opens a PR or reworks: why an owner pause forbids it; a freeze alone does not (the PR is still read). Absent = no pause source (tests). */
+	pausedReason?(): string | undefined;
 	ledger: Pick<TaskLedger, "transition" | "setBaseSha">;
 	/** After `done`: reaction sync and the herdr workspace; never throws, returns lines for the card. */
 	afterDone(row: TaskRow): Promise<string[]>;
@@ -93,20 +95,16 @@ const handoff = (reason: string, rebase?: TaskLandRebase): TaskLandResult => {
 const shown = (items: readonly string[]): string =>
 	`${items.slice(0, SHOWN).join(", ")}${items.length > SHOWN ? ` 외 ${items.length - SHOWN}개` : ""}`;
 
-function failureLine(result: GitResult): string {
-	const lines = redact(`${result.stderr}\n${result.stdout}`)
-		.split("\n")
-		.map((line) => line.trim())
-		.filter((line) => line !== "");
-	return (lines.find((line) => /error|fatal|conflict/i.test(line)) ?? lines[0] ?? `exit ${result.code}`).slice(0, 200);
-}
+/** `failureLine` of a task landing's git call: redacted, and a merge conflict names the failure too. */
+const stepFailure = (result: GitResult): string =>
+	failureLine(result, { telling: /error|fatal|conflict/i, mask: redact });
 
 /** A failed git call inside the landing: the step ends in `handoff` with this line. */
 class GitStepError extends Error {}
 
 async function must(git: GitRunner, args: string[]): Promise<string> {
 	const result = await git(args);
-	if (result.code !== 0) throw new GitStepError(`git ${args.slice(2, 4).join(" ")}: ${failureLine(result)}`);
+	if (result.code !== 0) throw new GitStepError(`git ${args.slice(2, 4).join(" ")}: ${stepFailure(result)}`);
 	return result.stdout.trim();
 }
 
@@ -114,7 +112,7 @@ async function must(git: GitRunner, args: string[]): Promise<string> {
 export async function isAncestor(git: GitRunner, dir: string, ancestor: string, of: string): Promise<boolean> {
 	const result = await git(["-C", dir, "merge-base", "--is-ancestor", ancestor, of]);
 	if (result.code === 0 || result.code === 1) return result.code === 0;
-	throw new GitStepError(`git merge-base: ${failureLine(result)}`);
+	throw new GitStepError(`git merge-base: ${stepFailure(result)}`);
 }
 
 export interface TaskLandHoldState {
@@ -123,6 +121,10 @@ export interface TaskLandHoldState {
 	/** `<home>/autoland.hold` for an auto-merge; `undefined` for an owner's button or when not held. */
 	hold: string | undefined;
 }
+
+/** Why an owner pause alone stops a PR landing's push, PR and rework (a freeze alone only holds the merge); `undefined` = not paused. */
+export const taskPausedHold = (row: TaskRow | undefined, tasks: { isPaused(row: TaskRow): boolean }) =>
+	taskLandHold(row, { frozen: false, paused: row !== undefined && tasks.isPaused(row), hold: undefined });
 
 /** Why a landing must stop right before the merge (설계 5): the re-read row left review, or a freeze, pause or hold. */
 export function taskLandHold(row: TaskRow | undefined, state: TaskLandHoldState): string | undefined {
@@ -147,7 +149,7 @@ export async function precondition(git: GitRunner, row: TaskRow, baseBranch?: st
 	const live = await liveCheckoutRefusal(git, row.repo, baseBranch);
 	if (live !== undefined) return live;
 	const status = await git(["-C", row.worktree, "status", "--porcelain", "--untracked-files=all"]);
-	if (status.code !== 0) return `git status 실패: ${failureLine(status)}`;
+	if (status.code !== 0) return `git status 실패: ${stepFailure(status)}`;
 	const dirty = status.stdout.split("\n").filter((line) => line.trim() !== "");
 	if (dirty.length > 0) return `worktree에 커밋 안 된 변경 ${dirty.length}건: ${shown(dirty.map((l) => l.trim()))}`;
 	const hidden = await hiddenChanges(git, row.worktree);
@@ -222,7 +224,7 @@ async function fitOnBase(git: GitRunner, row: TaskRow, baseBranch: string): Prom
 	}
 	const back = async (reason: string): Promise<Fit> => {
 		const reset = await git(["-C", worktree, "reset", "-q", "--hard", oldSha]);
-		return { handoff: reset.code === 0 ? reason : `${reason} — OLD로 되돌리지 못함: ${failureLine(reset)}` };
+		return { handoff: reset.code === 0 ? reason : `${reason} — OLD로 되돌리지 못함: ${stepFailure(reset)}` };
 	};
 	try {
 		const changed = async (from: string, to: string): Promise<Set<string>> => {
@@ -326,7 +328,10 @@ export async function rejudge(
  * Never rejects: a git that cannot run is a `handoff`.
  */
 export async function landTask(task: TaskRow, deps: TaskLandDeps): Promise<TaskLandResult> {
-	if (deps.pr !== undefined) return deps.pr(task, deps);
+	if (deps.pr !== undefined) {
+		const paused = deps.pausedReason?.();
+		return paused === undefined ? deps.pr(task, deps) : { state: "blocked", reason: clip(paused) };
+	}
 	let row = task;
 	const git = deps.git ?? defaultGit;
 	let rebase: TaskLandRebase | undefined;

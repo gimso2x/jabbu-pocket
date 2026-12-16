@@ -9,6 +9,8 @@ export interface TaskCheck extends TaskCheckRequest {
 	detail: string;
 	/** Timed out (`SignalCheck.inconclusive`): not ok, but no violation either. */
 	inconclusive?: true;
+	/** Exit 127 (`SignalCheck.toolMissing`): a violation, but never reused at the same HEAD (the tool may be installed later). */
+	toolMissing?: true;
 }
 
 export const TASK_RISKS = ["L0", "L1", "L2", "L3", "L4"] as const;

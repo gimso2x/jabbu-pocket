@@ -85,11 +85,12 @@ export async function watchChildExit(
 	exited: Promise<number>,
 	stdoutDone: Promise<void>,
 	onExit: (code: number) => void,
+	graceMs = STREAM_CLOSE_GRACE_MS,
 ): Promise<void> {
 	const code = await exited;
 	let timer: Timer | undefined;
 	const grace = new Promise<void>((resolve) => {
-		timer = setTimeout(resolve, STREAM_CLOSE_GRACE_MS);
+		timer = setTimeout(resolve, graceMs);
 	});
 	try {
 		await Promise.race([stdoutDone.catch(() => {}), grace]);
@@ -140,7 +141,22 @@ export interface AgyAcpSpawnOptions {
 	log?: Logger | undefined;
 	/** Origin the child serves; named in those log events. */
 	originKey?: string | undefined;
+	/** Stdout drain grace after exit; {@link STREAM_CLOSE_GRACE_MS} when absent. */
+	streamCloseGraceMs?: number | undefined;
+	/** The requests' silence timers; real timers when absent. */
+	timers?: AcpTimers | undefined;
 }
+
+/** The silence timer of a request (a test seam; real `setTimeout` by default). */
+export interface AcpTimers {
+	set(fn: () => void, ms: number): unknown;
+	clear(handle: unknown): void;
+}
+
+const REAL_TIMERS: AcpTimers = {
+	set: (fn, ms) => setTimeout(fn, ms),
+	clear: (handle) => clearTimeout(handle as Timer),
+};
 
 interface Pending {
 	method: string;
@@ -179,13 +195,18 @@ export class AgyAcpClient {
 		this.pid = this.#proc.pid;
 		const stdoutClosed = this.#pumpStdout();
 		void this.#pumpStderr();
-		this.gone = watchChildExit(this.#proc.exited, stdoutClosed, (code) => {
-			this.#exited = true;
-			const error = new OmpDriverError("rpc_error", `agy acp exited (code=${code})`);
-			for (const pending of this.#pending.values()) pending.reject(error);
-			this.#pending.clear();
-			this.#handlers.onExit(code, this.#stderrTail);
-		});
+		this.gone = watchChildExit(
+			this.#proc.exited,
+			stdoutClosed,
+			(code) => {
+				this.#exited = true;
+				const error = new OmpDriverError("rpc_error", `agy acp exited (code=${code})`);
+				for (const pending of this.#pending.values()) pending.reject(error);
+				this.#pending.clear();
+				this.#handlers.onExit(code, this.#stderrTail);
+			},
+			options.streamCloseGraceMs,
+		);
 	}
 
 	get stderrTail(): string {
@@ -197,26 +218,27 @@ export class AgyAcpClient {
 		if (this.#exited) return Promise.reject(new OmpDriverError("rpc_error", `agy acp is gone (${method})`));
 		const id = ++this.#nextId;
 		const { promise, resolve, reject } = Promise.withResolvers<Record<string, unknown>>();
-		let timer: Timer | undefined;
+		const timers = this.#options.timers ?? REAL_TIMERS;
+		let timer: unknown;
 		const settle =
 			<T>(fn: (value: T) => void) =>
 			(value: T) => {
-				clearTimeout(timer);
+				timers.clear(timer);
 				this.#pending.delete(id);
 				fn(value);
 			};
 		const timeout = new OmpDriverError("request_timeout", `agy acp ${method}: no reply in ${timeoutMs}ms`);
 		const reset = (): void => {
 			if (timeoutMs === undefined || timeoutMs <= 0) return;
-			clearTimeout(timer);
-			timer = setTimeout(() => this.#pending.get(id)?.reject(timeout), timeoutMs);
+			timers.clear(timer);
+			timer = timers.set(() => this.#pending.get(id)?.reject(timeout), timeoutMs);
 		};
 		this.#pending.set(id, { method, resolve: settle(resolve), reject: settle(reject), reset });
 		reset();
 		try {
 			this.#write({ jsonrpc: "2.0", id, method, params });
 		} catch (error) {
-			clearTimeout(timer);
+			timers.clear(timer);
 			this.#pending.delete(id);
 			throw error;
 		}

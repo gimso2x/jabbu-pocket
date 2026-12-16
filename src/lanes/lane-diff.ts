@@ -7,7 +7,7 @@ import {
 	unquoteGitPath,
 } from "./integrity";
 import { type OldBlockAt, oldBlockLookup } from "./old-block-lookup";
-import { cappedDiffGit, GitOutputCapError, type GitRunner } from "./verify";
+import { cappedDiffGit, GitOutputCapError, type GitRunner, nestedRepos } from "./verify";
 
 /** The most a lane's per-file diffs add up to, the most change bundles read, and the longest the reading may take. */
 export const LANE_DIFF_TOTAL_MAX_BYTES = 8 * 1024 * 1024;
@@ -116,7 +116,8 @@ const DIFF_OPTIONS = ["--no-ext-diff", "--no-textconv", "--text"];
  * the diff cannot be read (the classifier then only sees the claim). A diff over the output cap is read again one
  * changed code file at a time (renames with both paths, so their deleted lines come along; a read whose headers name
  * another file is not that file's diff and stays unknown); a file over the cap, or one the total limits stop short
- * of, is returned in `unread`. A change list that cannot be read throws `LaneDiffUnavailable`.
+ * of, is returned in `unread`. A change list that cannot be read, or a repository nested in the work tree (its changes
+ * are not in the outer diff), throws `LaneDiffUnavailable`.
  */
 export async function collectLaneDiff(
 	laneCwd: string,
@@ -127,6 +128,13 @@ export async function collectLaneDiff(
 ): Promise<LaneDiff> {
 	const resolved = await laneRange(laneCwd, range, sha, git);
 	if (resolved === undefined || resolved.from === undefined) return { diff: "", unread: [] };
+	// A repository nested in the work tree is no part of the outer repository's diff: its changes would go unread.
+	const nested = await nestedRepos(resolved.root, git);
+	if ("failed" in nested) throw new LaneDiffUnavailable(nested.failed);
+	if (nested.length > 0)
+		throw new LaneDiffUnavailable(
+			`레인 작업 트리 안에 별도 .git 저장소가 있어 diff를 읽을 수 없습니다: ${nested.slice(0, 10).join(", ")}`,
+		);
 	const span = `${resolved.from}..${sha}`;
 	// Literal pathspecs: a file named `:x.ts` is that file, not a pathspec magic that reads another one (or nothing).
 	const base = ["-C", resolved.root, "-c", "core.quotepath=false", "--literal-pathspecs"];

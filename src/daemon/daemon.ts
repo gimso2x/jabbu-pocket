@@ -72,6 +72,7 @@ import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon
 import { DaemonCommandPicker } from "./daemon-picker";
 import { refreshPresetBoard } from "./daemon-preset-board";
 import { DaemonQuotaGate } from "./daemon-quota";
+import { DaemonReleaseNotice, handleReleaseUpdateClick } from "./daemon-release-notice";
 import { watchRepeatedFailures } from "./daemon-repeated-failures";
 import { DaemonSkillReview } from "./daemon-review";
 import { reviewerDeps } from "./daemon-reviewer";
@@ -177,6 +178,7 @@ export class Daemon {
 	readonly #pending: PendingDispatchSweep;
 	readonly #quota: DaemonQuotaGate;
 	readonly #morningBrief: DaemonMorningBrief;
+	readonly #releaseNotice: DaemonReleaseNotice;
 	readonly #routines: DaemonRoutines;
 	readonly #media: DaemonMediaSweep;
 	readonly #experiments: DaemonExperimentsSweep;
@@ -254,6 +256,7 @@ export class Daemon {
 		this.#quota = new DaemonQuotaGate(this.#ctx);
 		this.#quota.setAgyPool(options.agyPool);
 		this.#morningBrief = new DaemonMorningBrief(this.#ctx);
+		this.#releaseNotice = new DaemonReleaseNotice(this.#ctx, options.releaseCheck);
 		this.#routines = new DaemonRoutines(this.#ctx, (originKey, sessionDir) => this.#makeDriver(originKey, sessionDir));
 		this.#media = new DaemonMediaSweep(this.#ctx);
 		this.#experiments = new DaemonExperimentsSweep(this.#ctx);
@@ -484,7 +487,7 @@ export class Daemon {
 					? undefined
 					: require("../lanes/board-notice").boardNoticeFor(store, originKey),
 			costCap: () => this.#options.config.costCap,
-			restartProvider: (originKey, threadRef) => restart.request(originKey, threadRef),
+			restartProvider: (originKey, threadRef) => restart.request(originKey, threadRef, "restart"),
 			usageResetProvider: (arg) => this.#quota.resetUsage(arg),
 			commandPicker: (info) => this.#picker.open(info),
 			distillProvider: (originKey) => this.#review.distill(originKey),
@@ -620,6 +623,8 @@ export class Daemon {
 			pending: this.#pending,
 			landing: this.#runtime.landingRef,
 			picker: this.#picker,
+			releaseUpdate: (click) =>
+				handleReleaseUpdateClick(this.#ctx, (origin, threadRef) => restart.launch(origin, threadRef, "update"), click),
 			statusText: (originKey) => this.#statusText(originKey),
 		});
 		for (const binding of this.#options.channels) {
@@ -676,6 +681,7 @@ export class Daemon {
 			config,
 			now: () => this.#clock.now(),
 			...(this.#options.bootBackup === undefined ? {} : { run: this.#options.bootBackup }),
+			...(this.#options.bootBackupTarBin === undefined ? {} : { tarBin: this.#options.bootBackupTarBin }),
 			log,
 		});
 		if (this.#bootBackup.start()) this.#phase = "boot_backup";
@@ -771,6 +777,7 @@ export class Daemon {
 			await run("pending_sweep", () => this.#pending.sweep());
 			await run("quota_poll", () => this.#quota.maybePoll());
 			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
+			await run("release_notice", () => this.#releaseNotice.maybeTick());
 			await run("routine_tick", () => this.#routines.maybeTick());
 			await run("picker_prune", () => this.#picker.pruneExpired());
 			await run("feature_health", () => this.#featureHealth.sweep());
@@ -914,7 +921,7 @@ export class Daemon {
 	/** Unfinished work a restart drain waits for (a running skill review counts as a turn). */
 	drainCounts() {
 		return {
-			turns: (this.#router?.busyTurns() ?? 0) + (this.#review.reviewing ? 1 : 0),
+			turns: (this.#router?.busyTurns() ?? 0) + (this.#review.reviewing ? 1 : 0) + this.#routines.runningCount,
 			hostTools: this.#router?.hostToolsRunning() ?? 0,
 			approvals: this.#broker?.pendingCount ?? 0,
 		};
@@ -1127,6 +1134,7 @@ export class Daemon {
 		await this.#drainRunningTurns();
 		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 		await this.#morningBrief.idle();
+		await this.#releaseNotice.idle();
 		await this.#routines.idle();
 		await this.#quota.idle();
 		await this.#router?.close();

@@ -14,6 +14,7 @@ import type { BackupOptions, BackupResult } from "../ops/backup";
 import type { TaskLandDeps, TaskLandResult } from "../tasks/land";
 import type { TaskRow } from "../tasks/ledger";
 import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
+import type { ReleaseCheckDeps } from "./daemon-release-notice";
 import type { RestartLauncherDeps } from "./restart";
 
 export interface DaemonOptions {
@@ -41,6 +42,8 @@ export interface DaemonOptions {
 	statfs?: StatfsReader;
 	/** `start()` first-install backup runner; default {@link runBackup}. */
 	bootBackup?: (options: BackupOptions) => BackupResult | Promise<BackupResult>;
+	/** Test seam: the tar the default (worker) boot backup runs, so a test can hold it mid-run (default `tar` on PATH). */
+	bootBackupTarBin?: string;
 	/** [TASK] sweep cadence (default 1 minute); 0 disables it (tests call `sweepTasks()` directly). */
 	taskSweepMs?: number;
 	/** Sweep retry cadence for stranded pending rows (default {@link PENDING_RETRY_MS}); 0 disables it. */
@@ -74,6 +77,8 @@ export interface DaemonOptions {
 	herdrRun?: ProcessRunner;
 	/** Test seam for `!restart`: git/systemctl/systemd-run runner, bun lookup and lock-holder check. */
 	restart?: Partial<Pick<RestartLauncherDeps, "run" | "isAlive" | "isExecutable" | "pathEnv" | "repoDir">>;
+	/** The new-release notice's checkout, PATH and git runner; absent (tests) = no check and no request (`releaseNotice`). */
+	releaseCheck?: ReleaseCheckDeps;
 	/** Test seam for the quota gate's `omp usage` command execution. */
 	usageLimitsRun?: ProcessRunner;
 	/** Live `agy` account pool status when `agent: "agy"` uses an account pool. */

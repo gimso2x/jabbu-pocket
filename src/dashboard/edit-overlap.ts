@@ -10,9 +10,9 @@ import { dirname, join } from "node:path";
 import { isRecord } from "../omp/type-guards";
 import { iterJsonlRecords } from "./jsonl";
 import type { PeerInstall } from "./peers";
+import { rows } from "./read-db";
 import { scanSessionDir } from "./session-dir-scan";
 import { sessionFileOf } from "./session-model";
-import { rows } from "./turn-board";
 
 export const FILE_WINDOW_MS = 15 * 60_000;
 export const REPO_WINDOW_MS = 10 * 60_000;

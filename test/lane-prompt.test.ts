@@ -6,10 +6,10 @@ import { OWNER_ORIGIN_MAX_CHARS, ownerOriginBlock } from "../src/lanes/owner-ori
 import { buildWorkStartTool } from "../src/lanes/tools";
 import { buildLanePrompt } from "../src/lanes/trigger";
 import { advertisedWorkflow, triggerWorkflow, workflowChoice } from "../src/lanes/workflow";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { InboundRow } from "../src/store/db-rows";
 import { leadingWorkflow, WORKFLOW_NAMES, type WorkflowName } from "../src/workflow-names";
 import { CHANNEL, makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 

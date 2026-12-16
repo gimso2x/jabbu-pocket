@@ -7,7 +7,6 @@ import type { ColdCacheInfo } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { childRestartCause, recordSpawnPrompt, spawnSnapshot } from "../src/turn/cache-miss-cause";
@@ -22,6 +21,7 @@ import {
 	isColdCache,
 	shouldRotateOnColdResume,
 } from "../src/turn/cache-monitor";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-11-10T03:00:00Z");

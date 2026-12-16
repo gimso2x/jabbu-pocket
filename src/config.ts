@@ -247,6 +247,8 @@ export interface JabbuConfig {
 	presets?: Record<string, PresetConfig>;
 	/** Post "재시작 중" / "다시 연결됨" / "재시작 취소" notices to recently active conversations; default true. */
 	restartNotice?: boolean;
+	/** Once a day ask the checkout's `origin` for a newer stable release and tell the owner once per version; default true. */
+	releaseNotice?: boolean;
 	/** Prepend channel-scoped recall of earlier conversation rows to a turn prompt that points at the past. Default true. */
 	recallEnabled?: boolean;
 	/**
@@ -893,6 +895,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 
 	const restartNotice = optionalBool(configPath, root, "restartNotice");
 	const recallEnabled = optionalBool(configPath, root, "recallEnabled");
+	const releaseNotice = optionalBool(configPath, root, "releaseNotice");
 	const hostToolsRaw = root.hostTools;
 	let hostTools: JabbuConfig["hostTools"];
 	if (hostToolsRaw !== undefined) {
@@ -1033,7 +1036,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const plain = { maxBundleBytes, idleTimeoutMinutes, idleKeepResident, idStart, hostSessionCeiling };
 	if (approvalTimeoutMinutes !== undefined) config.approvalTimeoutMinutes = approvalTimeoutMinutes;
 	for (const [key, value] of Object.entries(plain)) if (value !== undefined) Object.assign(config, { [key]: value });
-	for (const [k, v] of Object.entries({ restartNotice, recallEnabled }))
+	for (const [k, v] of Object.entries({ restartNotice, recallEnabled, releaseNotice }))
 		if (v !== undefined) config[k as "restartNotice"] = v;
 	if (coldResumeRotateTokens !== undefined) config.coldResumeRotateTokens = coldResumeRotateTokens;
 	if (peerHopLimit !== undefined) config.peerHopLimit = peerHopLimit as { turns: number; windowMinutes: number };

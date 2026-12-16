@@ -33,12 +33,12 @@ import { refreshPresetBoard } from "../src/daemon/daemon-preset-board";
 import { buildPresetTool } from "../src/daemon/daemon-preset-tool";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 // `presets`: the config block's validation, the cursor's thread inheritance, the `!preset` answer and the omp settings

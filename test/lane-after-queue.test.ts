@@ -11,13 +11,13 @@ import { LaneInputError } from "../src/lanes/manager-constants";
 import { RESERVATION_TTL_MS, reservationActionId } from "../src/lanes/reservations";
 import { buildWorkStartTool } from "../src/lanes/tools";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { LaneRow } from "../src/store/lane-rows";
 import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 

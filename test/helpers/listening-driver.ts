@@ -1,5 +1,5 @@
 import type { OmpEvent } from "../../src/omp/driver";
-import { FakeOmpDriver } from "../../src/omp/fake-driver";
+import { FakeOmpDriver } from "./fake-driver";
 
 /** FakeOmpDriver that remembers its event subscribers so a test can push an event through them at a moment it picks. */
 export class ListeningDriver extends FakeOmpDriver {

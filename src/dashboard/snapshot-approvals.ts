@@ -2,8 +2,8 @@ import type { Database } from "bun:sqlite";
 import { approvalTitle } from "../core/approval-title";
 import { redact } from "../redact";
 import { originLabel } from "./peer-work";
+import { rows } from "./read-db";
 import { median } from "./snapshot-monitors";
-import { rows } from "./turn-board";
 
 export interface ApprovalInfo {
 	approvalId: string;

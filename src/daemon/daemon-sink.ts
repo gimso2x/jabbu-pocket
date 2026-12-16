@@ -13,6 +13,7 @@ import { LaneInputError } from "../lanes/manager-constants";
 import { parseReservationActionId, type ReservationAction } from "../lanes/reservations";
 import {
 	buildClosedLaneQuestion,
+	type ClosedLaneMessage,
 	type LaneTrigger,
 	notDoneLaneCommand,
 	parsePrCommand,
@@ -21,6 +22,7 @@ import {
 import { assertNoSpacedPath } from "../lanes/trigger-format";
 import { triggerWorkflow } from "../lanes/workflow";
 import { parsePickerActionId } from "../ops/picker";
+import { RELEASE_UPDATE_ACTION } from "../ops/release-notice";
 import { parseApprovalRetryActionId } from "../safety/approval";
 import { DISCORD_LANE_CHANNEL_MISSING } from "../safety/floors-text";
 import type { InboundRow } from "../store/db-rows";
@@ -29,14 +31,16 @@ import { isTaskButtonActionId } from "../tasks/card-buttons";
 import type { TaskRow } from "../tasks/ledger";
 import { DaemonAway } from "./daemon-away";
 import {
+	DRAIN_CONTROL_NOTICE_KEY,
+	DRAIN_CONTROL_REFUSED_TEXT,
 	DRAIN_DEFERRED_COMMAND_TEXT,
-	LANE_DRAIN_REFUSED_TEXT,
 	PEER_HOP_NOTICE_CURSOR,
 	PEER_HOP_RESET_CURSOR,
 } from "./daemon-constants";
 import { approvalOf, type DaemonContext, dispatchPending, postThreadNotices, startedStore } from "./daemon-context";
 import { closeThreadFollowups, closeTimersOnPeerReply } from "./daemon-followups";
 import type { DaemonCommandPicker } from "./daemon-picker";
+import type { ReleaseUpdateClick } from "./daemon-release-notice";
 import type { DaemonStore } from "./daemon-store";
 import type { PendingDispatchSweep } from "./daemon-sweeps";
 import type { DaemonTaskLanding } from "./daemon-task-land";
@@ -55,6 +59,8 @@ export interface CoreSinkDeps {
 	pending: PendingDispatchSweep;
 	landing: DaemonTaskLanding;
 	picker?: DaemonCommandPicker;
+	/** The release notice's update button (`RELEASE_UPDATE_ACTION`); absent = the click is ignored. */
+	releaseUpdate?: (click: ReleaseUpdateClick) => Promise<void>;
 	statusText: (originKey: string) => Promise<string>;
 }
 
@@ -111,12 +117,35 @@ export class DaemonInbound {
 				if (store.countPeerInboundSince(message.threadRef, 0) > 0)
 					store.setCursor(`${PEER_HOP_RESET_CURSOR}${message.threadRef}`, String(ctx.clock.now()));
 				const kind = parseCommand(message.text)?.kind;
-				if (kind === "new" || kind === "stop") closeThreadFollowups(ctx, message.threadRef, "reset");
 				if (kind === "restart" || (kind === "status" && ctx.router?.draining === true)) {
 					// Ahead of every lane, task and drain branch: `!restart` and the read-only `!status` mid-drain answer at once.
 					dispatchPending(ctx, originKey);
 					return {};
 				}
+				if (ctx.router?.draining === true) {
+					// Restart drain, ahead of every lane, task and prwatch branch: nothing here may change state.
+					if (this.#isCoreControl(message, lane, closedAs, sibling)) {
+						// A control the core would settle: refused for good (a pending row would reach omp after the restart).
+						log.info("drain_control_refused", { origin: originKey, id: row.platformMessageId });
+						store.discard(row.platformMessageId);
+						const noticeKey = `${DRAIN_CONTROL_NOTICE_KEY}${message.threadRef}`;
+						if (!row.platformMessageId.startsWith("slash:") && !deps.drainDeferNoticed.has(noticeKey)) {
+							deps.drainDeferNoticed.add(noticeKey);
+							postThreadNotices(ctx, [message.threadRef], DRAIN_CONTROL_REFUSED_TEXT);
+						}
+						return {};
+					}
+					// The row stays pending for the next process (or the cancel) to dispatch. The owner hears
+					// so once per thread, or a held message looks ignored (independent of `restartNotice`). A slash command
+					// answers with the same text itself (onCommand).
+					log.info("drain_deferred", { origin: originKey, id: row.platformMessageId });
+					if (!row.platformMessageId.startsWith("slash:") && !deps.drainDeferNoticed.has(message.threadRef)) {
+						deps.drainDeferNoticed.add(message.threadRef);
+						postThreadNotices(ctx, [message.threadRef], DRAIN_DEFERRED_COMMAND_TEXT);
+					}
+					return {};
+				}
+				if (kind === "new" || kind === "stop") closeThreadFollowups(ctx, message.threadRef, "reset");
 				// `!prwatch off <레인>` stops a published PR's tracking; the core settles it, no lane session sees it.
 				const prWatch = parsePrWatchCommand(message.text);
 				if (prWatch !== undefined) {
@@ -178,17 +207,6 @@ export class DaemonInbound {
 						this.#settleLaneTrigger(row, own);
 						return {};
 					}
-				}
-				if (ctx.router?.draining === true) {
-					// Restart drain: the row stays pending for the next process (or the cancel) to dispatch. The owner hears
-					// so once per thread, or a held message looks ignored (independent of `restartNotice`). A slash command
-					// answers with the same text itself (onCommand).
-					log.info("drain_deferred", { origin: originKey, id: row.platformMessageId });
-					if (!row.platformMessageId.startsWith("slash:") && !deps.drainDeferNoticed.has(message.threadRef)) {
-						deps.drainDeferNoticed.add(message.threadRef);
-						postThreadNotices(ctx, [message.threadRef], DRAIN_DEFERRED_COMMAND_TEXT);
-					}
-					return {};
 				}
 				// Recorded durably first; dispatch (which may start omp) must not delay the 👀 acknowledgement.
 				dispatchPending(ctx, originKey);
@@ -279,6 +297,14 @@ export class DaemonInbound {
 					const taskAction = deps.landing.handleTaskAction(actionId, value, channel, messageTs);
 					if (taskAction !== undefined) return taskAction;
 				}
+				if (actionId === RELEASE_UPDATE_ACTION) {
+					if (!isOwnerAction(ctx, userId)) {
+						log.info("release_update_non_owner_ignored", { user: userId });
+						replyEphemeral?.("오너만 이 버튼을 누를 수 있습니다.");
+						return;
+					}
+					return deps.releaseUpdate?.({ channel, messageTs, value, replyEphemeral });
+				}
 				const reservationAction = parseReservationActionId(actionId);
 				if (reservationAction !== undefined)
 					return this.#handleReservationButton(reservationAction, channel, messageTs);
@@ -288,6 +314,30 @@ export class DaemonInbound {
 			},
 		};
 		return core;
+	}
+
+	/** Whether the lane/[TASK] branches of `onInbound` would settle `message` themselves (a control or command, not conversation). */
+	#isCoreControl(
+		message: { text: string; threadRef: string },
+		lane: LaneRow | undefined,
+		closedAs: ClosedLaneMessage | undefined,
+		sibling: LaneTriggerLine | undefined,
+	): boolean {
+		if (parsePrWatchCommand(message.text) !== undefined) return true;
+		if (lane) {
+			if (sibling !== undefined) return true;
+			const control = classifyLaneControl(message.text);
+			if (control !== undefined && (control === "pause" || lane.status === "paused" || closedAs !== undefined))
+				return true;
+			if (closedAs === "reopen" || closedAs === "land" || closedAs === "discard") return true;
+			if (closedAs === "pr" && parsePrCommand(message.text) !== undefined) return true;
+			return notDoneLaneCommand(lane.status, message.text) !== undefined;
+		}
+		const control = startedStore(this.#ctx).tasks.isTaskRoot(message.threadRef)
+			? classifyLaneControl(message.text)
+			: undefined;
+		if (control !== undefined && this.#activeTasksOf(message.threadRef).length > 0) return true;
+		return laneTriggerLine(message.text) !== undefined;
 	}
 
 	/** `작업: <제목> @<경로>`: settled with its own answer (the lane's thread is the real output), never sent to omp. */
@@ -322,13 +372,11 @@ export class DaemonInbound {
 
 	/**
 	 * A `작업:` line, settled with its own answer (never sent to omp): a trigger starts a lane — in a lane's thread a
-	 * sibling of it — unless a restart drain is on (no worktree mid-restart, and the row would reach omp after it: refused
-	 * with a retry hint); a `~` or relative path is refused with the format notice.
+	 * sibling of it; a `~` or relative path is refused with the format notice. (During a restart drain the line never
+	 * gets here: `onInbound` discards it.)
 	 */
 	#settleLaneTrigger(row: InboundRow, line: LaneTriggerLine): void {
 		if (line.kind === "refused") void this.#settleLaneCommand(row, "-", line);
-		else if (this.#ctx.router?.draining === true)
-			void this.#settleLaneCommand(row, line.trigger.title, { kind: "refused", text: LANE_DRAIN_REFUSED_TEXT });
 		else void this.#startLane(row, line.trigger);
 	}
 

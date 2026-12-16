@@ -451,6 +451,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				env,
 				log: options.log,
 				originKey: options.originKey,
+				timers: options.acpTimers,
 				...(picked.appDataDir === undefined ? {} : { appDataDir: picked.appDataDir }),
 			},
 			{

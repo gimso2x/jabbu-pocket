@@ -19,7 +19,6 @@ import type { RemoteLandMode } from "../src/lanes/pr-land-remote";
 import { PR_LAND_POLL_MS, type PrLandCrashPoint } from "../src/lanes/pr-land-steps";
 import { defaultGit, type GitRunner } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import { checkLeaks } from "../src/release/leak-check";
@@ -34,6 +33,7 @@ import type { TaskRow } from "../src/tasks/ledger";
 import { integrityBaseOf } from "../src/tasks/pr-land-task";
 import { discordBinding, GUILD, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { FakeGh } from "./helpers/fake-gh";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { CHANNEL, commitFiles, initRepoOf, landElsewhere, passed, SLUG, THREAD } from "./helpers/task-pr-harness";
@@ -451,14 +451,17 @@ describe("task-pr-land-remote", () => {
 				expect(index).toBeGreaterThanOrEqual(0);
 				return index;
 			};
-			const headRead = at((e) => e.startsWith("ssh:git -C") && e.endsWith(" rev-parse HEAD"));
+			// headOf reads HEAD and the tree in one `status --porcelain=v2 --branch` (or `rev-parse HEAD` then status).
+			const headOf = (e: string) =>
+				e.startsWith("ssh:git -C") && (e.endsWith(" rev-parse HEAD") || e.includes(" status --porcelain=v2 --branch "));
+			const headRead = at(headOf);
 			const status = at((e) => e.includes("status --porcelain"), headRead);
 			const fetched = at(
 				(e) => e.startsWith("git:") && e.includes(`+refs/heads/${row.branch}:${tempRef(row)}`),
 				status,
 			);
 			const judged = at((e) => e === "judge", fetched);
-			const reread = at((e) => e.startsWith("ssh:git -C") && e.endsWith(" rev-parse HEAD"), judged);
+			const reread = at(headOf, judged);
 			const pushed = at((e) => e.startsWith("git:") && e.includes(" push "), reread);
 			expect(headRead).toBeLessThan(fetched);
 			expect(reread).toBeLessThan(pushed);

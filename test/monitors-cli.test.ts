@@ -4,7 +4,6 @@ import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync }
 import { join } from "node:path";
 import { createLogger } from "../src/log";
 import { openMonitorLedger } from "../src/monitors/ledger";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearFreeze, writeFreeze } from "../src/ops/freeze";
 import { redact } from "../src/redact";
 import {
@@ -18,6 +17,7 @@ import {
 import { runBounded } from "./helpers/bounded-child";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 import { writeExecScript } from "./helpers/write-exec-script";
 
@@ -706,7 +706,8 @@ describe("a monitors read on a home with no ledger", () => {
 		expect((await monitors("test", "morning")).code).toBe(1);
 		const dir = tempDir("jabbu-monitors-export-");
 		const exported = await monitors("export", "--dir", dir);
-		expect([exported.code, exported.stdout]).toEqual([0, "exported=0 removed=0\n"]);
+		expect(exported.code).toBe(1);
+		expect(exported.stderr).toContain("장부가 없습니다");
 		expect(existsSync(ledgerPath())).toBe(false);
 		// What the created ledger broke: the sibling command's own answer and the health gates.
 		const deliveries = await runCliCapture(home.dir, ["deliveries", "list"]);

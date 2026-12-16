@@ -245,7 +245,7 @@ function tool(deps: OnboardingToolDeps, params: Record<string, unknown>): string
 	return `${name}: ${reply}`;
 }
 
-/** Appends `section` to the owner notes without following a symlink; refuses what is not a regular file or would outgrow the cap. */
+/** Appends `section` to the owner notes without following a symlink; refuses what is not a regular file. */
 function appendNotes(path: string, section: string): void {
 	let size = 0;
 	const entry = lstatSync(path, { throwIfNoEntry: false });

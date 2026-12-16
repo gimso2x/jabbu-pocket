@@ -6,11 +6,19 @@ import { sampleHostPressure } from "./host-pressure";
  * The watchdog's own thread: once the main thread's beat counter stalls for `stallMs` it logs `watchdog_kill` with the
  * host's memory/IO pressure and SIGKILLs the process for systemd (`Restart=on-failure`); it never waits on the main thread.
  */
-const { beats, stallMs, logPath } = workerData as { beats: SharedArrayBuffer; stallMs: number; logPath?: string };
+const { beats, stallMs, logPath, killGraceMs } = workerData as {
+	beats: SharedArrayBuffer;
+	stallMs: number;
+	logPath?: string;
+	killGraceMs?: number;
+};
 const counter = new Int32Array(beats);
 let seen = Atomics.load(counter, 0);
 let movedAt = performance.now(); // monotonic clock: a wall-clock step (NTP, suspend/resume) must not read as a stall
-const KILL_GRACE_MS = 2_000; // a loaded host (the moment a stall happens) can take over 500ms to land the log append
+const KILL_GRACE_MS = killGraceMs ?? 2_000; // a loaded host (the moment a stall happens) can take over 500ms to land the log append
+// Ten looks per stall window, at most one a second: the 120 s limit keeps its 1 s cadence, a test's short limit is
+// not held up by it.
+const CHECK_MS = Math.min(1_000, stallMs / 10);
 
 const timer = setInterval(() => {
 	const now = performance.now();
@@ -35,4 +43,4 @@ const timer = setInterval(() => {
 	};
 	writeFd(2, line, settled); // stderr closed or full: the file below is the record
 	if (logPath !== undefined) appendFile(logPath, line, { mode: 0o600 }, settled);
-}, 1_000);
+}, CHECK_MS);

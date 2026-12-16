@@ -9,11 +9,11 @@ import { buildUnreportedTurnNotice, lastTurnUtterance } from "../src/lanes/turn-
 import { createLogger } from "../src/log";
 import { interimOf, turnAnswerParts } from "../src/omp/answers";
 import type { OmpEntry } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { isProceduralInterim } from "../src/omp/interim-speech";
 import { TOOLCALL_LEAK_NOTICE as NOTICE, stripToolCallMarkup, type ToolcallLeakKind } from "../src/omp/tool-markup";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 /** `wait` 호출이 붙은 진행 중 메시지(`interimOf`의 `waitNote` 입력 모양). */
 const waitMessage = (text: string): unknown => ({

@@ -1151,7 +1151,8 @@ export class Store {
 				}
 				const settled = this.settlement.settleAnswered(eventId, text);
 				if (settled === undefined) continue;
-				// A monitor that ran to a normal answer is healthy: its open incidents resolve.
+				// A monitor that ran to a normal answer is healthy: its check-error streak ends and its open incidents resolve.
+				this.settlement.clearCheckError(settled.event.monitorId);
 				this.settlement.resolveMonitorIncidents(settled.event.monitorId);
 				const monitor = this.settlement.getMonitor(settled.event.monitorId);
 				if (!settled.report) {

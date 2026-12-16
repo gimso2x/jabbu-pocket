@@ -19,9 +19,9 @@ import {
 } from "../src/core/origin-key";
 import { IDLE_STOP_MS, type InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 describe("platformOfConversationId / platformOfThreadRef", () => {
 	test.each([

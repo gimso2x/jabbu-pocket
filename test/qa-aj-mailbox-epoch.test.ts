@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 /** A child whose abort hangs until `gate` opens, and says when it was entered: the window a `/new` is in flight. */

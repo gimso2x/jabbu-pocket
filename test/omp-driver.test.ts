@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StallEscalation } from "../src/core/mailbox";
@@ -18,7 +20,6 @@ import {
 	type OmpFinal,
 } from "../src/omp/driver";
 import { buildChildEnv } from "../src/omp/env";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import { RpcOmpDriver, type RpcOmpDriverOptions, TAIL_WAIT_MS } from "../src/omp/rpc-driver";
 import { buildRpcArgs, leafIdViaCursor } from "../src/omp/rpc-helpers";
@@ -27,6 +28,7 @@ import { redact } from "../src/redact";
 import type { HostToolDef } from "../src/safety/host-tools";
 import { openStore, type Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { within } from "./helpers/within";
@@ -50,12 +52,14 @@ describe("omp-driver", () => {
 		return driver;
 	}
 
-	/** An omp stand-in whose `--version` answers only after a slow shell sleep. */
-	function slowOmpExecutable(dir: string, delaySeconds = 2): string {
+	/** An omp whose `--version` answers only once `release()` writes its gate FIFO. */
+	function gatedOmpExecutable(dir: string): { path: string; release: () => Promise<void> } {
 		const path = join(dir, "omp");
-		writeFileSync(path, `#!/bin/sh\nsleep ${delaySeconds}\necho omp/19.0.0\n`);
+		const gate = join(dir, "version-gate");
+		spawnSync("mkfifo", [gate]);
+		writeFileSync(path, `#!/bin/sh\nread go < '${gate}'\necho omp/19.0.0\n`);
 		chmodSync(path, 0o755);
-		return path;
+		return { path, release: () => writeFile(gate, "go\n") };
 	}
 
 	function nextFinal(driver: FakeOmpDriver): Promise<OmpFinal> {
@@ -656,8 +660,9 @@ describe("omp-driver", () => {
 		const exits: Array<{ code: number | null; expected: boolean }> = [];
 		// The peer's exit promise is single-use, so the restart below swaps in a fresh peer.
 		let currentPeer = peer;
+		const omp = gatedOmpExecutable(dir);
 		const driver = new RpcOmpDriver({
-			ompExecutable: slowOmpExecutable(dir),
+			ompExecutable: omp.path,
 			cwd: join(dir, "ws"),
 			sessionDir: join(dir, "s"),
 			spawn: (argv, options) => currentPeer.spawn(argv, options),
@@ -665,9 +670,12 @@ describe("omp-driver", () => {
 		});
 		driver.onExit((info) => exits.push(info));
 		stops.push(() => driver.stop());
+		// start() has spawned the --version check by the time it returns; it answers only once released below.
 		const starting = driver.start();
-		// stop() while #startInner still awaits the slow --version check.
-		await within(driver.stop(), 5000, "stop() during --version");
+		// stop() while #startInner still awaits the held --version check.
+		const stopping = driver.stop();
+		await omp.release();
+		await within(stopping, 5000, "stop() during --version");
 		await starting;
 		expect(driver.pid).toBeUndefined();
 		expect(peer.signals).toContain("SIGTERM");

@@ -11,7 +11,6 @@ import { auditContext, createDispatchAudit, describeCall, installProcessAudit } 
 import { realProcessRunner } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearFreeze, createFreezeProbe, freezePath, readFreeze, writeFreeze } from "../src/ops/freeze";
 import { collectGates, ORIGIN_SILENT_MS } from "../src/ops/gates";
 import { CONTINUE_PROMPT } from "../src/ops/recovery-restart-cut";
@@ -19,6 +18,7 @@ import { redact } from "../src/redact";
 import { SKILL_REVIEW_ORIGIN } from "../src/review/skills";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { isRoot } from "./helpers/privileges";
 import { echoes } from "./helpers/turn-prompt";
 

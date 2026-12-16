@@ -9,11 +9,11 @@ import { COMMAND_TEXT, type InboundRecord, parseCommand, promptTextOf } from "..
 import { REPAIR_BUSY_TEXT, REPAIR_START_TEXT, RepairService } from "../src/dispatch/repair";
 import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
-import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import type { RunProcessOptions } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
+import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 
 describe("chat-commands", () => {
 	const ORIGIN = "discord/dm/200000000000000001";

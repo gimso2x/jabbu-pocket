@@ -23,7 +23,6 @@ import { capQuoted } from "../src/discord/parts";
 import { mergeBackfillPeerParts } from "../src/discord/peer-posts";
 import { DiscordGatewayFatalError, type DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { FOLLOWUPS_DDL, FollowupLedger } from "../src/store/followups";
@@ -37,6 +36,7 @@ import {
 } from "./helpers/bot-home";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { turnPrompt } from "./helpers/turn-prompt";
 
 // Discord inbound: the owner gate, addressing, thread creation, 👀 and the ⏳ status,

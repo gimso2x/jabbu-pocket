@@ -9,11 +9,11 @@ import { AUDIT_CMD_CHARS, createDispatchAudit } from "../src/dispatch/audit";
 import { critiquePrompt } from "../src/dispatch/council";
 import { createLogger } from "../src/log";
 import { maskCheckErrorMessage } from "../src/monitors/monitor-text";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { cardMessage } from "../src/tasks/notify";
 import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 

@@ -13,11 +13,11 @@ import {
 import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { CLAIM_GRACE_MS, OVERLAP_REPLY } from "../src/lanes/manager-constants";
 import type { LaneManagerDeps, LaneRequestOutcome } from "../src/lanes/manager-types";
-import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import type { ApprovalOrigin } from "../src/safety/choice-types";
 import type { LaneRow } from "../src/store/lane-rows";
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
+import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { commitIn, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, type LaneHarnessExtra, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";

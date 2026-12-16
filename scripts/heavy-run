@@ -84,7 +84,8 @@ const child = spawn(
 		"--pdeathsig=kill",
 		"flock",
 		"-w",
-		String(Math.max(1, Math.ceil(maxWait))),
+		// flock takes fractions: a sub-second `--max-wait` (tests) is kept, whole seconds and up round as before.
+		String(maxWait > 0 && maxWait < 1 ? maxWait : Math.max(1, Math.ceil(maxWait))),
 		"-E",
 		String(FLOCK_TIMEOUT_CODE),
 		paths.lock,

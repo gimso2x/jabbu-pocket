@@ -589,6 +589,7 @@ describe("[check: …] signals in the judgement", () => {
 					signal: 'command ["bun","run","check"]',
 					ok: false,
 					detail: "exit 127: biome: command not found",
+					toolMissing: true,
 				},
 			],
 		});

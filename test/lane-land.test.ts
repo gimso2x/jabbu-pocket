@@ -30,7 +30,6 @@ import { INCONCLUSIVE_APPROVED } from "../src/lanes/status";
 import { classifyClosedLaneMessage } from "../src/lanes/trigger";
 import { defaultGit, type GitResult, type GitRunner, verifyClaim } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import type { LaneChanges, LaneLand, LaneQa, LaneReview } from "../src/store/lane-meta";
@@ -48,6 +47,7 @@ import {
 } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import {
 	LANE_START,

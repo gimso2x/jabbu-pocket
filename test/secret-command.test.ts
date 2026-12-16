@@ -7,11 +7,11 @@ import { createSecretService } from "../src/daemon/daemon-secret";
 import { SECRET_MODAL_FIELD_ID } from "../src/discord/secret-modal";
 import type { CreateMessageArgs, DiscordInteraction, EditMessageArgs } from "../src/discord/transport";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearSecretIndex, REDACTED, redact } from "../src/redact";
 import { indexRuntimeSecrets } from "../src/safety/secret-index";
 import { discordBinding, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { within } from "./helpers/within";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;

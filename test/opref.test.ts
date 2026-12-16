@@ -6,10 +6,10 @@ import type { CreateMessageArgs } from "../src/discord/transport";
 import { type AuditContext, auditContext } from "../src/dispatch/audit";
 import { createLogger } from "../src/log";
 import type { OmpEvent } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { discordBinding, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 describe("NamespacedDriver", () => {
 	test("events carry the namespaced opRef, so a consumer can match them to the turn prompt() opened", async () => {

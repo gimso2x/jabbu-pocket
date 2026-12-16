@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1049,20 +1049,82 @@ test("a daemon registering tasks and a CLI pausing one never fail each other (tw
 	}
 }, 60_000);
 
-async function spawnLockHolder(path: string, holdMs = 1000): Promise<() => Promise<void>> {
-	const holder = Bun.spawn(
-		[process.execPath, join(import.meta.dir, "fixtures", "ledger-lock-child.ts"), path, String(holdMs)],
-		{ stdout: "pipe", stderr: "pipe" },
-	);
-	const reader = holder.stdout.getReader();
-	const first = await reader.read();
-	reader.releaseLock();
-	expect(new TextDecoder().decode(first.value)).toContain("locked");
-	return async () => {
-		const code = await holder.exited;
-		const stderr = await new Response(holder.stderr).text();
-		if (code !== 0) throw new Error(`lock holder exited ${code}: ${stderr.trim().slice(-1200)}`);
+/** Another process that takes a ledger's write lock on request; one per file, shared by the lock tests below. */
+const lockHolder = (() => {
+	let proc: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined;
+	let reader: { read(): Promise<{ done: boolean; value?: Uint8Array }> } | undefined;
+	let buffered = "";
+	const decoder = new TextDecoder();
+	const nextLine = async (): Promise<string> => {
+		for (;;) {
+			const newline = buffered.indexOf("\n");
+			if (newline !== -1) {
+				const line = buffered.slice(0, newline);
+				buffered = buffered.slice(newline + 1);
+				return line;
+			}
+			const chunk = await reader?.read();
+			if (chunk === undefined || chunk.done) {
+				const stderr = proc === undefined ? "" : await new Response(proc.stderr).text();
+				throw new Error(`lock holder ended: ${stderr.trim().slice(-1200)}`);
+			}
+			buffered += decoder.decode(chunk.value, { stream: true });
+		}
 	};
+	return {
+		/** Holds `path`'s write lock for `holdMs`; resolves once held, with the release time (epoch ms) to come. */
+		async hold(path: string, holdMs: number): Promise<{ released: Promise<number> }> {
+			if (proc === undefined) {
+				proc = Bun.spawn([process.execPath, join(import.meta.dir, "fixtures", "ledger-lock-child.ts")], {
+					stdin: "pipe",
+					stdout: "pipe",
+					stderr: "pipe",
+				});
+				reader = proc.stdout.getReader();
+			}
+			proc.stdin.write(`${path}\t${holdMs}\n`);
+			proc.stdin.flush();
+			expect(await nextLine()).toBe("locked");
+			return { released: nextLine().then((line) => Number(line.replace(/^released /, ""))) };
+		},
+		async end(): Promise<void> {
+			if (proc === undefined) return;
+			proc.stdin.end();
+			expect(await proc.exited).toBe(0);
+			proc = undefined;
+		},
+	};
+})();
+afterAll(() => lockHolder.end());
+
+/**
+ * Seeds a ledger file in `dir`, runs `open` on it while the holder process has its write lock, and returns what it
+ * opened once the release time shows the open started before the release, so it met the lock and waited it out
+ * (a SQLITE_BUSY throws out of `open`). A round whose open started late (a stalled runner) proves nothing: it is
+ * closed, and the next round seeds a fresh file and holds twice as long.
+ */
+async function openUnderForeignLock<T extends { close(): void }>(
+	dir: string,
+	seed: (path: string) => void,
+	open: (path: string) => T,
+): Promise<T> {
+	for (let holdMs = 25; holdMs <= 1_600; holdMs *= 2) {
+		const path = join(dir, `jabbu-${holdMs}.db`);
+		seed(path);
+		const { released } = await lockHolder.hold(path, holdMs);
+		const startedAt = performance.timeOrigin + performance.now();
+		const opened = open(path);
+		if (startedAt < (await released)) return opened;
+		opened.close();
+	}
+	throw new Error("the open never started while the lock was held");
+}
+
+/** An older tasks ledger still in rollback-journal mode: nothing has switched it to WAL yet. */
+function seedTaskLedger(path: string): void {
+	const fresh = new Database(path, { create: true, strict: true });
+	migrateTaskSchema(fresh);
+	fresh.close();
 }
 
 // Persona: the owner's CLI opens the ledger while another jabbu process holds the file — what a WAL recovery (a crash,
@@ -1071,13 +1133,7 @@ async function spawnLockHolder(path: string, holdMs = 1000): Promise<() => Promi
 test("an open waits for another process's write lock instead of failing with SQLITE_BUSY", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-lock-"));
 	try {
-		const path = join(dir, "jabbu.db");
-		const fresh = new Database(path, { create: true, strict: true });
-		migrateTaskSchema(fresh); // an older ledger still in rollback-journal mode: nothing has switched it to WAL yet
-		fresh.close();
-		const finishHolder = await spawnLockHolder(path);
-		const ledger = openTaskLedger(path, "Asia/Seoul");
-		await finishHolder();
+		const ledger = await openUnderForeignLock(dir, seedTaskLedger, (path) => openTaskLedger(path, "Asia/Seoul"));
 		expect(ledger.list()).toEqual([]);
 		expect(ledger.register(victimTask).status).toBe("working");
 		ledger.close();
@@ -1089,13 +1145,9 @@ test("an open waits for another process's write lock instead of failing with SQL
 test("a readonly open also waits for another process's write lock instead of failing with SQLITE_BUSY", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-ro-lock-"));
 	try {
-		const path = join(dir, "jabbu.db");
-		const fresh = new Database(path, { create: true, strict: true });
-		migrateTaskSchema(fresh);
-		fresh.close();
-		const finishHolder = await spawnLockHolder(path);
-		const ledger = openTaskLedger(path, "Asia/Seoul", undefined, { readonly: true });
-		await finishHolder();
+		const ledger = await openUnderForeignLock(dir, seedTaskLedger, (path) =>
+			openTaskLedger(path, "Asia/Seoul", undefined, { readonly: true }),
+		);
 		expect(ledger.list()).toEqual([]);
 		ledger.close();
 	} finally {
@@ -1192,6 +1244,7 @@ test("r27 F5: two processes migrating the same unmigrated monitor ledger at once
 // r27 F4: `Store`, `openDeliveryLedger` and `openMonitorLedger` used to run `checkSchemaVersion` before
 // `busy_timeout`, so their first statement threw SQLITE_BUSY at once under another writer's lock — the exact
 // failure `openTaskLedger`'s ordering exists to prevent. Each opener below must wait the lock out instead.
+// The stamped ledger is an older one still in rollback-journal mode: nothing has switched it to WAL yet.
 function stampedLedger(path: string): void {
 	const db = new Database(path, { create: true, strict: true });
 	db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
@@ -1201,11 +1254,9 @@ function stampedLedger(path: string): void {
 test("r27 F4: a Store open waits for another process's write lock instead of failing with SQLITE_BUSY", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-store-lock-"));
 	try {
-		const path = join(dir, "jabbu.db");
-		stampedLedger(path); // an older ledger still in rollback-journal mode: nothing has switched it to WAL yet
-		const finishHolder = await spawnLockHolder(path);
-		const store = openBotStore(path, { now: () => Date.now() }, "Asia/Seoul");
-		await finishHolder();
+		const store = await openUnderForeignLock(dir, stampedLedger, (path) =>
+			openBotStore(path, { now: () => Date.now() }, "Asia/Seoul"),
+		);
 		expect(store).toBeDefined();
 		store.close();
 	} finally {
@@ -1216,11 +1267,7 @@ test("r27 F4: a Store open waits for another process's write lock instead of fai
 test("r27 F4: an openDeliveryLedger open waits for another process's write lock instead of failing with SQLITE_BUSY", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-delivery-lock-"));
 	try {
-		const path = join(dir, "jabbu.db");
-		stampedLedger(path); // an older ledger still in rollback-journal mode: nothing has switched it to WAL yet
-		const finishHolder = await spawnLockHolder(path);
-		const ledger = openDeliveryLedger(path);
-		await finishHolder();
+		const ledger = await openUnderForeignLock(dir, stampedLedger, openDeliveryLedger);
 		expect(ledger).toBeDefined();
 		ledger.close();
 	} finally {
@@ -1231,11 +1278,7 @@ test("r27 F4: an openDeliveryLedger open waits for another process's write lock 
 test("r27 F4: an openMonitorLedger open waits for another process's write lock instead of failing with SQLITE_BUSY", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-monitor-lock-"));
 	try {
-		const path = join(dir, "jabbu.db");
-		stampedLedger(path); // an older ledger still in rollback-journal mode: nothing has switched it to WAL yet
-		const finishHolder = await spawnLockHolder(path);
-		const ledger = openMonitorLedger(path);
-		await finishHolder();
+		const ledger = await openUnderForeignLock(dir, stampedLedger, openMonitorLedger);
 		expect(ledger.listMonitors()).toEqual([]);
 		ledger.close();
 	} finally {

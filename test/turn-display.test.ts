@@ -8,11 +8,11 @@ import { OriginMailbox, type TurnProgress } from "../src/core/mailbox";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { formatTypicalRange, typicalDuration, typicalNote, typicalTurnDuration } from "../src/store/turn-duration";
 import { usd } from "../src/turn/turn-cap";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 const DAY = 86_400_000;
 const clock = {

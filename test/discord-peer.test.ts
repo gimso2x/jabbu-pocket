@@ -10,12 +10,12 @@ import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { writeFreeze } from "../src/ops/freeze";
 import { redact } from "../src/redact";
 import { type FloorsSurface, spawnSystemPrompt } from "../src/safety/prompt";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 // Discord peer bots: a peer mention notifies the peer, the floors name the
 // conversation platform's peers in its mention syntax, and a Discord peer request runs a turn end to end on the real

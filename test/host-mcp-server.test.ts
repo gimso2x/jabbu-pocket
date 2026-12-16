@@ -10,7 +10,6 @@ import { type HostMcpServer, startHostMcpServer } from "../src/daemon/host-mcp-s
 import { wrapHostTools } from "../src/daemon/host-tool-run";
 import { createLogger } from "../src/log";
 import { acpSessionParams } from "../src/omp/agy-acp-client";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { type HostToolDef, PEER_TOOL_DENIED } from "../src/safety/host-tools";
 import {
@@ -22,6 +21,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 const silentLog = createLogger({
 	clock: { now: () => 0 },

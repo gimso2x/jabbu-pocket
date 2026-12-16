@@ -43,6 +43,7 @@ import { withSkillLock } from "../src/review/skill-io";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { inlinePromptFile } from "./helpers/prompt-file";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
+import { within } from "./helpers/within";
 
 describe("omp-cli", () => {
 	let root: string;
@@ -349,6 +350,27 @@ describe("omp-cli", () => {
 			mkdirSync(dirname(path), { recursive: true });
 			writeFileSync(path, text);
 		};
+		/**
+		 * A child process holding `BEGIN EXCLUSIVE` on `db`, returned once it says the lock is held. It commits after
+		 * `holdMs` (when > 0) or when its stdin closes.
+		 */
+		async function lockDb(db: string, holdMs: number): Promise<Bun.Subprocess<"pipe", "pipe", "ignore">> {
+			const script = join(root, "hold-lock.ts");
+			writeFileSync(
+				script,
+				`import { Database } from "bun:sqlite";\nconst db = new Database(Bun.argv[2] as string);\ndb.run("BEGIN EXCLUSIVE");\nprocess.stdout.write("locked\\n");\nconst holdMs = Number(Bun.argv[3]);\nif (holdMs > 0) await Bun.sleep(holdMs);\nelse for await (const _ of Bun.stdin.stream()) {}\ndb.run("COMMIT");\ndb.close();\n`,
+			);
+			const child = Bun.spawn([process.execPath, script, db, String(holdMs)], {
+				stdin: "pipe",
+				stdout: "pipe",
+				stderr: "ignore",
+			});
+			const reader = child.stdout.getReader();
+			const first = await within(reader.read(), 10_000, "the locker child to take the lock");
+			reader.releaseLock();
+			expect(new TextDecoder().decode(first.value)).toBe("locked\n");
+			return child;
+		}
 
 		beforeEach(() => {
 			source = join(userHome, ".omp", "agent");
@@ -583,19 +605,10 @@ describe("omp-cli", () => {
 			writer.run("CREATE TABLE m (v TEXT)");
 			writer.run("INSERT INTO m VALUES (?)", ["owner-1"]);
 			writer.close();
-			const script = join(root, "hold-lock.ts");
-			writeFileSync(
-				script,
-				`import { Database } from "bun:sqlite";\nimport { writeFileSync } from "node:fs";\nconst db = new Database(Bun.argv[2] as string);\ndb.run("BEGIN EXCLUSIVE");\nwriteFileSync(Bun.argv[3] as string, "locked");\nawait Bun.sleep(1500);\ndb.run("COMMIT");\ndb.close();\n`,
-			);
-			const ready = join(root, "lock-ready");
-			const child = Bun.spawn([process.execPath, script, srcDb, ready], { stdout: "ignore", stderr: "ignore" });
+			// The child releases the lock on its own 150 ms after taking it, while the synchronous sync below is
+			// already waiting on it: failing instantly would throw SQLITE_BUSY instead of copying.
+			const child = await lockDb(srcDb, 150);
 			try {
-				const deadline = Date.now() + 10_000;
-				while (!existsSync(ready)) {
-					if (Date.now() > deadline) throw new Error("locker child never took the lock");
-					await Bun.sleep(10); // sleep-ok: poll for the locker child's ready file (the lock is held from then on)
-				}
 				const { code } = sync(true);
 				expect(code).toBeGreaterThan(0);
 				expect(rows(join(target, "memories", "mnemopi", "mnemopi.db"))).toEqual(["owner-1"]);
@@ -613,28 +626,20 @@ describe("omp-cli", () => {
 			const journal = new Database(dstDb);
 			journal.run("PRAGMA journal_mode=DELETE");
 			journal.close();
-			const script = join(root, "hold-lock-dst.ts");
-			writeFileSync(
-				script,
-				`import { Database } from "bun:sqlite";\nimport { writeFileSync } from "node:fs";\nconst db = new Database(Bun.argv[2] as string);\ndb.run("BEGIN EXCLUSIVE");\nwriteFileSync(Bun.argv[3] as string, "locked");\nawait Bun.sleep(6000);\ndb.run("COMMIT");\ndb.close();\n`,
-			);
-			const ready = join(root, "lock-ready-dst");
-			const child = Bun.spawn([process.execPath, script, dstDb, ready], { stdout: "ignore", stderr: "ignore" });
+			// Held until the test closes the child's stdin, so the lock outlasts the busy_timeout whatever the load.
+			const child = await lockDb(dstDb, 0);
 			try {
-				const deadline = Date.now() + 10_000;
-				while (!existsSync(ready)) {
-					if (Date.now() > deadline) throw new Error("locker child never took the lock");
-					await Bun.sleep(10); // sleep-ok: poll for the locker child's ready file (the lock is held from then on)
-				}
-				// dbValid waits out the 5 s busy_timeout, then reads the lock as "live, not corrupt": nothing is copied.
-				const { code } = sync(true);
-				expect(code).toBe(0);
+				// dbValid waits out the busy_timeout (shortened from the default 5 s), then reads the lock as "live,
+				// not corrupt": nothing is copied.
+				const result = syncProfile({ source, target, userHome, init: true, busyTimeoutMs: 100 });
+				expect(result.changed).toEqual([]);
 			} finally {
+				child.stdin.end();
 				await child.exited;
 			}
 			expect(child.exitCode).toBe(0);
 			expect(rows(dstDb)).toEqual(["owner-1", "bot-1"]);
-		}, 15000);
+		});
 
 		test("a failed memory copy leaves the destination's sidecars alone (r43 F3)", () => {
 			sync(true);

@@ -2,11 +2,11 @@ import type { JabbuConfig } from "../../src/config";
 import type { Daemon } from "../../src/daemon/daemon";
 import type { DiscordInteraction } from "../../src/discord/transport";
 import { createLogger } from "../../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../../src/omp/fake-driver";
 import { redact } from "../../src/redact";
 import { discordBinding, GUILD, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./bot-home";
 import type { FakeDiscordCall } from "./discord-fake-transport";
 import { testDaemon } from "./disk";
+import { FakeOmpDriver, FakeSessionStore } from "./fake-driver";
 
 export const ESC = "300000000000000010";
 export const ASK_THREAD = "700000000000000001";

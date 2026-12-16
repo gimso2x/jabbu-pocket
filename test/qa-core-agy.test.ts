@@ -38,7 +38,6 @@ import {
 } from "../src/omp/agy-notice";
 import { readAgyPointer, recordFinalQuotaNotice, writeAgyPointer } from "../src/omp/agy-quota";
 import { OmpDriverError, type OmpEvent, type OmpFinal } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { parseDialogRequest } from "../src/omp/rpc-dialog";
 import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import { checkOmpRuntime, checkOmpRuntimeSync } from "../src/omp/runtime-check";
@@ -53,6 +52,7 @@ import { openStore } from "../src/store/db";
 import { BOT, CHANNEL, makeHome, OWNER, OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 describe("qa-ab-agy", () => {
 	const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7, 6]);

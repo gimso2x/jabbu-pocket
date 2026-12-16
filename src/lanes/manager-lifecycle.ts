@@ -29,6 +29,7 @@ export interface LifecycleCtx {
 	spawn(lane: string, work: () => Promise<void>): void;
 	stopQa(name: string): Promise<void>;
 	dropReviewFiles(lane: LaneRow): void;
+	abortChecks(name: string): void;
 }
 
 /** Stops, resumes and hands a lane's session over to (and back from) a terminal omp. */
@@ -91,6 +92,8 @@ export class LifecycleHost {
 			log.info("lane_paused", { lane: name, from: lane.status, by });
 			await this.#ctx.sync(paused, "transition");
 		}
+		// The lane's running `[check: …]` stops with it; the registry is `paused` already, so no late result is recorded.
+		this.#ctx.abortChecks(name);
 		// An owner asking again retries the stop itself: a first abort may not have taken.
 		const check = await this.#ctx.deps.pauseTurn(lane.originKey);
 		const wrong: string[] = [];
@@ -125,8 +128,9 @@ export class LifecycleHost {
 			.listInbound({ originKey: lane.originKey, state: "pending" })
 			.some((row) => !isCoreSteerId(row.platformMessageId));
 		const unanswered = lane.meta.pausedBy === "integrity-unanswered";
+		const from = lane.meta.pausedFrom;
 		const back: LaneStatus =
-			lane.meta.pausedFrom === "done-claimed" && !answered && !unanswered ? "done-claimed" : "working";
+			(from === "done-claimed" || from === "not-done") && !answered && !unanswered ? from : "working";
 		const patch: Partial<LaneMeta> = {
 			pausedFrom: undefined,
 			pausedAt: undefined,

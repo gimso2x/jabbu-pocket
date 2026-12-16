@@ -247,6 +247,7 @@ export class LaneManager {
 			spawn: (lane, work) => this.#spawn(lane, work),
 			stopQa: (name) => this.#stopQa(name),
 			dropReviewFiles: (lane) => this.#dropReviewFiles(lane),
+			abortChecks: (name) => this.#checks.abortChecks(name),
 		});
 		this.#owner = new OwnerHost({
 			deps,

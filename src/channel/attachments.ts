@@ -137,6 +137,8 @@ export interface DownloadFileArgs {
 	fetchImpl?: typeof fetch | undefined;
 	retries?: number | undefined;
 	retryDelayMs?: number | undefined;
+	/** Waits between attempts; tests inject one that records the delay, production waits on a real timer. */
+	sleepMs?: ((ms: number) => Promise<void>) | undefined;
 }
 
 export type DownloadResult = { ok: true; bytes: number; mime: string | undefined } | { ok: false; error: string };
@@ -151,6 +153,7 @@ export async function downloadFile(args: DownloadFileArgs): Promise<DownloadResu
 	const fetchImpl = args.fetchImpl ?? fetch;
 	const retries = args.retries ?? 2;
 	const retryDelayMs = args.retryDelayMs ?? 1_000;
+	const sleep = args.sleepMs ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 	const { hostAllowed } = args;
 
 	if (!URL.canParse(args.url)) return { ok: false, error: "invalid_url" };
@@ -194,7 +197,7 @@ export async function downloadFile(args: DownloadFileArgs): Promise<DownloadResu
 				if (attempt < retries) {
 					// A 429 waits out Retry-After (capped at 60 s, 1 s when absent); 5xx keeps the caller's backoff.
 					const delay = response.status === 429 ? retryAfterDelayMs(response) : retryDelayMs * (attempt + 1);
-					await new Promise((resolve) => setTimeout(resolve, delay));
+					await sleep(delay);
 					continue;
 				}
 				return await cleanup(`http_${response.status}`);
@@ -259,7 +262,7 @@ export async function downloadFile(args: DownloadFileArgs): Promise<DownloadResu
 			const retryable =
 				error instanceof Error && ["AbortError", "TimeoutError", "TypeError", "ConnectionError"].includes(error.name);
 			if (attempt < retries && retryable) {
-				await new Promise((resolve) => setTimeout(resolve, retryDelayMs * (attempt + 1)));
+				await sleep(retryDelayMs * (attempt + 1));
 				continue;
 			}
 			return cleanup(error instanceof Error ? error.message : String(error));

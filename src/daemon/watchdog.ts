@@ -12,6 +12,8 @@ export interface WatchdogOptions {
 	beatMs?: number;
 	/** `jabbu.log`: the `watchdog_kill` line is appended here as well as written to stderr (the journal). */
 	logPath?: string;
+	/** How long the kill record's writes may take before SIGKILL follows anyway (default 2 s; tests shorten it). */
+	killGraceMs?: number;
 }
 
 /**
@@ -25,7 +27,7 @@ export function startWatchdog(options: WatchdogOptions): { stop(): void } {
 	const timer = setInterval(() => Atomics.add(counter, 0, 1), options.beatMs ?? 1_000);
 	timer.unref();
 	const worker = new Worker(new URL("./watchdog-worker.ts", import.meta.url), {
-		workerData: { beats, stallMs: options.stallMs, logPath: options.logPath },
+		workerData: { beats, stallMs: options.stallMs, logPath: options.logPath, killGraceMs: options.killGraceMs },
 	});
 	worker.unref();
 	return {

@@ -110,7 +110,7 @@ export class PrLandHost {
 					summary: redact(lane.meta.claim?.summary ?? lane.title),
 					config: mode.config,
 					denylistFile: mode.denylistFile,
-					frozen: deps.frozen?.() !== undefined,
+					frozen: () => deps.frozen?.() !== undefined,
 					allowMerge: resumed ? "owner" : allowMergeOf({ prLand, config: mode.config }),
 					prLand,
 				},

@@ -8,7 +8,6 @@ import { dispatchEnv } from "../src/dispatch/omp";
 import { createLaneLander, type LandLane, type LandRequest } from "../src/lanes/land";
 import { defaultGit } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import type { TaskJudgement } from "../src/tasks/checker";
@@ -21,6 +20,7 @@ import { landRemoteFfTask, landTaskFor } from "../src/tasks/land-remote-ff";
 import type { TaskRow } from "../src/tasks/ledger";
 import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git } from "./helpers/git-fixtures";
 import { passed } from "./helpers/task-pr-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -412,7 +412,16 @@ describe("task-land", () => {
 					events.push(`${who}:end`);
 				},
 				git: async (args) => {
-					if (args.includes("cat-file")) events.push(args.at(-1) === laneSha ? "lane:start" : "task:start");
+					// A landing opens by looking up its claim commit: one batched `rev-parse <sha>^{commit} … --`, or (when
+					// that batch cannot resolve everything) `cat-file -e <sha>` right after it.
+					const batched = args[2] === "rev-parse" && args.at(-1) === "--";
+					const opening = args.includes("cat-file")
+						? args.at(-1)
+						: batched
+							? args[3]?.replace(/\^\{commit\}$/, "")
+							: undefined;
+					const event = opening === laneSha ? "lane:start" : "task:start";
+					if (opening !== undefined && events.at(-1) !== event) events.push(event);
 					return defaultGit(args);
 				},
 			});

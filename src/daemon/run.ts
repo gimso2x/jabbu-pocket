@@ -20,7 +20,7 @@ import { acquireLock, type Lock, LockHeldError } from "../lock";
 import { createLogger, type Logger, parseLogLevel } from "../log";
 import { AgyAccountPool } from "../omp/agy-account-pool";
 import { withOmpProfile } from "../omp/env";
-import { readConfigText } from "../ops/apply";
+import { applyPathEnv, readConfigText, spawnRunner } from "../ops/apply";
 import { type AggregatingLogger, createAggregatingLogger, startServiceAlive } from "../ops/log-hygiene";
 import { LogDirError, openLogSink } from "../ops/logfile";
 import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
@@ -34,7 +34,7 @@ import { Daemon } from "./daemon";
 import { withHostMark } from "./daemon-orphan-sweep";
 import { refuseMissingWorkspace } from "./doctor-checks";
 import { createResilientLogSink } from "./log-sink";
-import { shutdownTimeoutMs, testFatal, testStartDelayMs, testStartStall } from "./run-test-hooks";
+import { shutdownTimeoutMs, testFatal, testStartDelayMs, testStartGate, testStartStall } from "./run-test-hooks";
 import { getRuntime } from "./runtime";
 import { createShutdown, stopBounded } from "./shutdown";
 import { startWatchdog, watchdogStallMs } from "./watchdog";
@@ -229,6 +229,8 @@ export async function runDaemon(
 		...(statfs === undefined ? {} : { statfs }),
 		sweepMs: env.JABBU_TEST_HOOKS === "1" && env.JABBU_SWEEP_MS ? Number(env.JABBU_SWEEP_MS) : undefined,
 		...(agyPool === undefined ? {} : { agyPool, agyStatus: () => agyPool.status(clock.now()) }),
+		// The checkout this file runs from (src/daemon/run.ts → repo root): its version is the running one, its origin is asked.
+		releaseCheck: { repoDir: join(import.meta.dir, "..", ".."), pathEnv: applyPathEnv(env), run: spawnRunner },
 		driverFactory: createBotDriverFactory({
 			getConfig: () => daemonOptions.config,
 			secretsDir: join(config.homeDir, "secrets"),
@@ -266,6 +268,7 @@ export async function runDaemon(
 	testStartStall(env);
 	try {
 		await testStartDelayMs(env);
+		await testStartGate(env);
 		await agentRuntime.assertRunnable(config, ompVersion);
 		await daemon.start();
 	} catch (error) {

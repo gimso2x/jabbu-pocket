@@ -19,7 +19,6 @@ import type { DiscordInteraction } from "../src/discord/transport";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { createLogger } from "../src/log";
 import { buildChildEnv } from "../src/omp/env";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearSecretIndex, indexSecretValue, redact } from "../src/redact";
 import {
 	ApprovalBroker,
@@ -64,6 +63,7 @@ import {
 } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 // keeps legacy names: verifies the removed legacy hub path is no longer protected by default
 const CHANNEL = OWNER_DM;

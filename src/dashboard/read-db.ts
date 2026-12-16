@@ -80,6 +80,16 @@ export function readDb(path: string): Database {
 	return db;
 }
 
+/** Rows of a read-only query; a database that predates the table simply has none. */
+export function rows<T>(db: Database, sql: string, ...params: Array<string | number>): T[] {
+	try {
+		return db.query(sql).all(...params) as T[];
+	} catch (error) {
+		if (error instanceof Error && /no such table/.test(error.message)) return [];
+		throw error;
+	}
+}
+
 /** Test seam: closes every kept handle. */
 export function closeReadDbs(): void {
 	for (const { db } of held.values()) db.close();

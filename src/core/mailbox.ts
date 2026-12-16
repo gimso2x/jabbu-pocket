@@ -109,6 +109,7 @@ import {
 	type ActiveTurn,
 	DEFAULT_ESCALATE_AFTER,
 	failureSign,
+	isAutoFollowupRow,
 	isAutonomousRow,
 	isModelFailureSign,
 	isProviderLimit,
@@ -894,8 +895,8 @@ export class OriginMailbox {
 			if (!this.#acceptingDispatch) return;
 			// A frozen bot's autonomous rows wait without blocking the owner's rows behind them.
 			if (this.#frozenHold(row)) continue;
-			if (row.peerUserId !== null) {
-				// Peer bot requests never steer a running turn or consume commands; they wait for idle like followup.
+			if (row.peerUserId !== null || isAutoFollowupRow(row)) {
+				// Peer bot requests and injected `[자동 후속` reports never steer a running turn; they wait for idle like followup.
 				if (this.#turn || this.#holdReason() !== undefined) continue;
 				if (this.#blocks(await this.#dispatch(row))) break;
 				continue;

@@ -9,7 +9,6 @@ import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonRoutines } from "../src/daemon/daemon-routines";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import {
 	readActiveMonitorNames,
@@ -17,6 +16,7 @@ import {
 	routineManualMonitorOverlap,
 	routineOrderInverted,
 } from "../src/routines/checks";
+import { FakeOmpDriver } from "./helpers/fake-driver";
 import { until } from "./helpers/process-wait";
 
 const MIN = 60_000;
