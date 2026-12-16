@@ -7,7 +7,7 @@ import { openBotStore } from "../src/core/origin";
 import { readBotUsageSummary } from "../src/daemon/bot-driver";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
-import { clampPct, collectAgyAccounts, parseAgy } from "../src/dashboard/usage-limits-agy";
+import { clampPct, collectAgyAccounts, parseAgy, resetAgyUsageCache } from "../src/dashboard/usage-limits-agy";
 import { realProcessRunner } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
@@ -523,6 +523,9 @@ describe("usage-limits-agy", () => {
 		for (const [name, body] of Object.entries(tokens)) writeFileSync(join(dir, `${name}.token`), body);
 		return dir;
 	}
+	beforeEach(() => {
+		resetAgyUsageCache();
+	});
 	afterEach(() => {
 		while (dirs.length > 0) rmSync(dirs.pop() as string, { recursive: true, force: true });
 	});
@@ -725,6 +728,74 @@ describe("usage-limits-agy", () => {
 			const result = await collectAgyAccounts(ARGV, dir, undefined, run);
 			expect(result?.accounts).toHaveLength(32);
 			expect(calls).toBe(32);
+		});
+
+		test("concurrent calls with different active names share one agy run and get their own active flag", async () => {
+			const root = mkdtempSync(join(tmpdir(), "agy-usage-sf-"));
+			dirs.push(root);
+			const dir = accountsDir("alpha\nbeta\n", { alpha: "A".repeat(12), beta: "B".repeat(12) });
+			let started = 0;
+			const gate = Promise.withResolvers<void>();
+			const run: ProcessRunner = async () => {
+				started += 1;
+				await gate.promise;
+				return { code: 0, stdout: "g\tFive hour limit\t50%\tx", timedOut: false };
+			};
+			const options = { geminiDir: join(root, "gemini"), appDataPrefix: "antigravity-cli-acct-" };
+			const first = collectAgyAccounts(ARGV, dir, "alpha", run, options);
+			const second = collectAgyAccounts(ARGV, dir, "beta", run, options);
+			gate.resolve();
+			const [a, b] = await Promise.all([first, second]);
+			expect(started).toBe(2);
+			expect(a?.account).toBe("alpha");
+			expect(b?.account).toBe("beta");
+			expect(a?.accounts.filter((e) => e.active).map((e) => e.name)).toEqual(["alpha"]);
+			expect(b?.accounts.filter((e) => e.active).map((e) => e.name)).toEqual(["beta"]);
+		});
+
+		test("opt-in stale last-good serves transient all-account failures within 24h and rejects expired or fresh-only", async () => {
+			const dir = accountsDir("one\ntwo\n", { one: "1".repeat(12), two: "2".repeat(12) });
+			let now = 1_000_000;
+			const options = { allowStaleOnFailure: true, now: () => now };
+			const goodRun: ProcessRunner = async () => ({
+				code: 0,
+				stdout: "g\tFive hour limit\t70%\tx",
+				timedOut: false,
+			});
+			const good = await collectAgyAccounts(ARGV, dir, "one", goodRun, options);
+			expect(good?.stale).toBeUndefined();
+			expect(good?.accounts.every((a) => a.ok)).toBe(true);
+			const transient: ProcessRunner = async () => ({
+				code: 1,
+				stdout: "",
+				stderr: "quota endpoint down",
+				timedOut: false,
+			});
+			now += 60_000;
+			const stale = await collectAgyAccounts(ARGV, dir, "two", transient, options);
+			expect(stale?.stale).toBe(true);
+			expect(stale?.account).toBe("two");
+			expect(stale?.accounts.find((a) => a.name === "two")?.active).toBe(true);
+			expect(stale?.accounts.find((a) => a.name === "one")?.active).toBeUndefined();
+			expect(stale?.accounts.every((a) => a.ok && a.rows[0]?.remainingPct === 70)).toBe(true);
+			const fresh = await collectAgyAccounts(ARGV, dir, "two", transient, {
+				...options,
+				allowStaleOnFailure: false,
+			});
+			expect(fresh?.stale).toBeUndefined();
+			expect(fresh?.accounts.every((a) => !a.ok)).toBe(true);
+			const expired: ProcessRunner = async () => ({
+				code: 1,
+				stdout: "",
+				stderr: "401 Unauthorized",
+				timedOut: false,
+			});
+			const expiredResult = await collectAgyAccounts(ARGV, dir, "one", expired, options);
+			expect(expiredResult?.stale).toBeUndefined();
+			expect(expiredResult?.accounts.every((a) => !a.ok)).toBe(true);
+			now += 24 * 60 * 60_000;
+			const tooOld = await collectAgyAccounts(ARGV, dir, "one", transient, options);
+			expect(tooOld?.stale).toBeUndefined();
 		});
 
 		test("prefers newer isolated app-data-dir token with matching email and ignores mismatched email", async () => {

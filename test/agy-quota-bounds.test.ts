@@ -22,8 +22,9 @@ import { openBotStore } from "../src/core/origin";
 import { createBotDriverFactory } from "../src/daemon/bot-driver";
 import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { renderStatusText } from "../src/daemon/status-render";
+import { collectAgyAccounts, resetAgyUsageCache } from "../src/dashboard/usage-limits-agy";
 import { createLogger } from "../src/log";
-import { AgyAccountPool } from "../src/omp/agy-account-pool";
+import { AgyAccountPool, tokenExpiryMs } from "../src/omp/agy-account-pool";
 import { AgyOmpDriver } from "../src/omp/agy-driver";
 import {
 	DEFAULT_QUOTA_BLOCK_MS,
@@ -41,6 +42,7 @@ import {
 	readAgyModelStepsAfter,
 } from "../src/omp/agy-usage-db";
 import { FakeOmpDriver } from "../src/omp/fake-driver";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { StatusReport } from "../src/ops/status";
 import { redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
@@ -323,6 +325,131 @@ describe.skipIf(process.platform === "win32")("agy-account-pool", () => {
 		utimesSync(dstToken, 4000, 4000);
 		pool.prepareAccountDir(entry);
 		expect(JSON.parse(readFileSync(dstToken, "utf8"))).toEqual({ id_token_email: "b@example.com", tok: "other-email" });
+	});
+
+	test("tokenExpiryMs normalizes seconds, milliseconds, and ISO expiry fields", () => {
+		const root = tempDir("jabbu-token-expiry-");
+		const path = (name: string, body: string): string => {
+			const file = join(root, name);
+			writeFileSync(file, body);
+			return file;
+		};
+		expect(tokenExpiryMs(path("sec.json", JSON.stringify({ expires_at: 1_700_000_000 })))).toBe(1_700_000_000_000);
+		expect(tokenExpiryMs(path("ms.json", JSON.stringify({ expires_at: 1_700_000_000_500 })))).toBe(1_700_000_000_500);
+		expect(tokenExpiryMs(path("iso.json", JSON.stringify({ expiry_date: "2026-12-16T00:00:00Z" })))).toBe(
+			Date.parse("2026-12-16T00:00:00Z"),
+		);
+		expect(tokenExpiryMs(path("bad.json", "{not json"))).toBeUndefined();
+		expect(tokenExpiryMs(path("invalid.json", JSON.stringify({ expires_at: "nope" })))).toBeUndefined();
+		expect(tokenExpiryMs(join(root, "absent.json"))).toBeUndefined();
+	});
+
+	test("AgyAccountPool.prepareAccountDir keeps a same-email dst token whose expiry is equal or newer", () => {
+		const root = tempDir("jabbu-pool-expiry-");
+		const { accDir, geminiDir } = writeAccountsFixture(root, "acct1 agy/gemini-pro-orchestrator-neon\n", ["acct1"]);
+		const pool = new AgyAccountPool({
+			config: () => ({ dir: accDir }),
+			statePath: join(root, "state.json"),
+			geminiDir,
+		});
+		const entry = pool.selectAvailable();
+		if (!entry) throw new Error("expected entry");
+		const dstToken = join(geminiDir, pool.prepareAccountDir(entry), "antigravity-oauth-token");
+		const srcToken = join(accDir, "acct1.token");
+		const cases = [
+			{ key: "expires_at", src: 1_700_000_000, dst: 1_700_000_100 },
+			{ key: "expires_at", src: 1_700_000_000_000, dst: 1_700_000_000_000 },
+			{ key: "expiry_date", src: "2026-12-15T00:00:00Z", dst: "2026-12-16T00:00:00Z" },
+		];
+		for (const item of cases) {
+			writeFileSync(
+				srcToken,
+				JSON.stringify({ id_token_email: "a@example.com", tok: "stale-src", [item.key]: item.src }),
+				{ mode: 0o600 },
+			);
+			writeFileSync(
+				dstToken,
+				JSON.stringify({ id_token_email: "a@example.com", tok: "fresh-dst", [item.key]: item.dst }),
+				{ mode: 0o600 },
+			);
+			utimesSync(srcToken, 5000, 5000);
+			utimesSync(dstToken, 1000, 1000);
+			pool.prepareAccountDir(entry);
+			expect(JSON.parse(readFileSync(dstToken, "utf8")).tok).toBe("fresh-dst");
+		}
+		writeFileSync(srcToken, JSON.stringify({ id_token_email: "a@example.com", tok: "newer-src", expires_at: "bad" }), {
+			mode: 0o600,
+		});
+		writeFileSync(dstToken, JSON.stringify({ id_token_email: "a@example.com", tok: "old-dst", expires_at: "bad" }), {
+			mode: 0o600,
+		});
+		utimesSync(srcToken, 6000, 6000);
+		utimesSync(dstToken, 1000, 1000);
+		pool.prepareAccountDir(entry);
+		expect(JSON.parse(readFileSync(dstToken, "utf8")).tok).toBe("newer-src");
+	});
+
+	test("collectAgyAccounts prefers a newer-expiry token over a newer-mtime stale copy", async () => {
+		resetAgyUsageCache();
+		const root = tempDir("jabbu-pool-pick-");
+		const accounts = join(root, "agy-accounts");
+		const geminiDir = join(root, "gemini");
+		mkdirSync(accounts, { recursive: true });
+		mkdirSync(join(geminiDir, "antigravity-cli-acct-acct1"), { recursive: true });
+		writeFileSync(join(accounts, "order"), "acct1\n");
+		const slot = join(accounts, "acct1.token");
+		const isolated = join(geminiDir, "antigravity-cli-acct-acct1", "antigravity-oauth-token");
+		const seen: string[] = [];
+		const run: ProcessRunner = async (_argv, opts) => {
+			const copy = join(opts?.env?.HOME ?? "", ".gemini/antigravity-cli/antigravity-oauth-token");
+			seen.push(JSON.parse(readFileSync(copy, "utf8")).tok);
+			return { code: 0, stdout: "g\tFive hour limit\t50%\tx", timedOut: false };
+		};
+		const argv = ["agy", "-p", "/usage"];
+		writeFileSync(
+			slot,
+			JSON.stringify({ id_token_email: "a@example.com", tok: "slot-stale", expires_at: 1_700_000_000 }),
+		);
+		writeFileSync(
+			isolated,
+			JSON.stringify({ id_token_email: "a@example.com", tok: "isolated-fresh", expires_at: 1_700_000_500 }),
+		);
+		utimesSync(slot, 5000, 5000);
+		utimesSync(isolated, 1000, 1000);
+		await collectAgyAccounts(argv, accounts, "acct1", run, { geminiDir });
+		expect(seen.at(-1)).toBe("isolated-fresh");
+		resetAgyUsageCache();
+		writeFileSync(
+			slot,
+			JSON.stringify({ id_token_email: "a@example.com", tok: "slot-fresher", expires_at: 1_700_002_000 }),
+		);
+		writeFileSync(
+			isolated,
+			JSON.stringify({ id_token_email: "a@example.com", tok: "isolated-stale", expires_at: 1_700_000_500 }),
+		);
+		utimesSync(slot, 1000, 1000);
+		utimesSync(isolated, 9000, 9000);
+		await collectAgyAccounts(argv, accounts, "acct1", run, { geminiDir });
+		expect(seen.at(-1)).toBe("slot-fresher");
+		resetAgyUsageCache();
+		const liveDir = join(geminiDir, "antigravity-cli");
+		mkdirSync(liveDir, { recursive: true });
+		const live = join(liveDir, "antigravity-oauth-token");
+		writeFileSync(
+			live,
+			JSON.stringify({ id_token_email: "a@example.com", tok: "live-stale", expires_at: 1_700_001_500 }),
+		);
+		utimesSync(live, 9000, 9000);
+		await collectAgyAccounts(argv, accounts, "acct1", run, { geminiDir });
+		expect(seen.at(-1)).toBe("slot-fresher");
+		resetAgyUsageCache();
+		writeFileSync(live, JSON.stringify({ id_token_email: "other@example.com", tok: "live-other" }));
+		writeFileSync(slot, JSON.stringify({ id_token_email: "a@example.com", tok: "slot-bad", expires_at: "bad" }));
+		writeFileSync(isolated, JSON.stringify({ id_token_email: "a@example.com", tok: "iso-bad", expires_at: "bad" }));
+		utimesSync(slot, 1000, 1000);
+		utimesSync(isolated, 9000, 9000);
+		await collectAgyAccounts(argv, accounts, "acct1", run, { geminiDir });
+		expect(seen.at(-1)).toBe("iso-bad");
 	});
 
 	test("AgyAccountPool.prepareAccountDir replaces a symlinked token instead of writing through it (r45 F4)", () => {
