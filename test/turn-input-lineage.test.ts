@@ -240,9 +240,11 @@ describe("turn prompt composition", () => {
 		expect(composeTurnPrompt([thread], "/super-plan ultrathink 해 줘").startsWith("super-plan\n\n")).toBe(true);
 		expect(composeTurnPrompt([thread], "/super 해 줘").startsWith("super\n\n")).toBe(true);
 		expect(composeTurnPrompt([thread], "/super-run x").startsWith("super-run orchestrate\n\n")).toBe(true);
-		for (const text of ["jevify 분류", "please /super-plan", "superb", "/super://x"]) {
+		for (const text of ["jevify 분류", "please /super-plan", "superb"]) {
 			expect(composeTurnPrompt([thread], text).startsWith(THREAD_CONTEXT_HEADER)).toBe(true);
 		}
+		// A slash-leading text that is no lift target is passed raw: omp must see the command first.
+		expect(composeTurnPrompt([thread], "/super://x")).toBe("/super://x");
 		expect(composeTurnPrompt([], "/super-plan x")).toBe("/super-plan x");
 		expect(splitTurnPrompt(prompt).map((part) => part.label)).toEqual(["워크플로 호출", "스레드 맥락", "현재 요청"]);
 	});
@@ -273,14 +275,10 @@ describe("turn prompt composition", () => {
 			expect(out).toBe(toggle);
 			expect(isTurnPromptFor(out, toggle)).toBe(true);
 		}
-		for (const text of [
-			"/superstack: x",
-			"/superstack-other x",
-			"please /superstack x",
-			"/superstack://x",
-			"/skill:SUPERSTACK",
-		]) {
-			expect(composeTurnPrompt([thread], text).startsWith(THREAD_CONTEXT_HEADER)).toBe(true);
+		expect(composeTurnPrompt([thread], "please /superstack x").startsWith(THREAD_CONTEXT_HEADER)).toBe(true);
+		// Slash-leading texts that are no lift target are passed raw: omp must see the command first.
+		for (const text of ["/superstack: x", "/superstack-other x", "/superstack://x", "/skill:SUPERSTACK"]) {
+			expect(composeTurnPrompt([thread], text)).toBe(text);
 		}
 		expect(composeTurnPrompt([thread], "/superstack off", false).startsWith(`${THREAD_CONTEXT_HEADER}\n\`\`\`\n`)).toBe(
 			true,

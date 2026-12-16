@@ -25,6 +25,7 @@ import {
 	type CacheCall,
 	CacheMonitor,
 	cacheCallOf,
+	classifyCacheEconomics,
 } from "../turn/cache-monitor";
 import { COST_CAP_STOP_PREFIX, messageCost } from "../turn/turn-cap";
 import { captureHeads, changedHeadRows, dropTurnHeads, saveTurnHeads } from "../turn/turn-heads";
@@ -74,6 +75,7 @@ import {
 	dispatchFailureOutcome,
 	openOriginWithBudget,
 	persistFresh,
+	releaseSessionCreateBudgetForRetry,
 	SessionCreateHeldError,
 } from "./mailbox-session-guard";
 import {
@@ -125,7 +127,7 @@ import { proveIdle } from "./native-idle";
 import { parseThreadRef, TOP_LEVEL_TS } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
-import { buildRecallBlock, recallLogFields } from "./recall";
+import { buildRecallBlock, recallLogFields, SeenRecallBlocks } from "./recall";
 import { epochDirIsFresh } from "./sessions";
 import { type StuckHit, stuckCancelReason, stuckSteerText } from "./stuck";
 import { readLastAssistantEntry } from "./tool-free-recovery";
@@ -218,6 +220,8 @@ export class OriginMailbox {
 	#consecFailures = 0; // failed turns in a row; a completed turn resets it
 	#lastMismatchEpoch: number | undefined;
 	#cache = new CacheMonitor();
+	/** Recall blocks already sent in this session; cleared with the cache (reset, compaction). */
+	#seenRecallBlocks = new SeenRecallBlocks();
 	#cacheNoticedAt: number | undefined;
 	#coldWarned: CacheBaseline | undefined;
 	#purpose = purposeMemo();
@@ -241,10 +245,12 @@ export class OriginMailbox {
 			stopDriver: () => this.#stopDriver(),
 			resetCache: () => {
 				this.#cache = new CacheMonitor();
+				this.#seenRecallBlocks.clear();
 				this.#compaction.reset();
 			},
 			markCompacted: () => {
 				this.#cache.markCompacted();
+				this.#seenRecallBlocks.clear();
 				this.#compaction.markManualCompacted();
 			},
 			frozenHold: (row) => this.#frozenHold(row),
@@ -609,7 +615,14 @@ export class OriginMailbox {
 			// A nudge after the wait must not count the silence from before it.
 			if (!waiting) turn.stallClearedAt = this.#deps.clock.now();
 		}
-		const compacting = this.#compaction.observeEvent(event, () => this.#cache.markCompacted(), this.#deps.clock.now());
+		const compacting = this.#compaction.observeEvent(
+			event,
+			() => {
+				this.#cache.markCompacted();
+				this.#seenRecallBlocks.clear();
+			},
+			this.#deps.clock.now(),
+		);
 		if (compacting !== undefined) this.#autoCompacting = compacting;
 		if (event.type === "message_end") this.#observeCache(event.message);
 		if (event.type === "message_end" && turn) this.#accrueTurnCost(turn, event.message);
@@ -695,8 +708,23 @@ export class OriginMailbox {
 		const { originKey, log, clock } = this.#deps;
 		const call = cacheCallOf(message, clock.now());
 		if (call === undefined) return;
+		const prevBaseline = this.#cache.baseline;
 		const miss = this.#cache.observe(call);
+		const econ = classifyCacheEconomics(prevBaseline, call, { missReason: miss?.reason });
+		if (econ !== undefined) {
+			log.info("cache_economics_alert", {
+				origin: originKey,
+				kind: econ.kind,
+				cacheWrite: econ.cacheWrite,
+				cacheRead: econ.cacheRead,
+				costCacheWrite: econ.costCacheWrite,
+				hitRate: Number(econ.hitRate.toFixed(3)),
+				model: call.model,
+			});
+		}
 		if (miss === undefined) return;
+		// A compacted prefix makes earlier recall blocks stale: they may be shown again.
+		if (miss.reason === "compaction") this.#seenRecallBlocks.clear();
 		log.info("cache_miss", {
 			origin: originKey,
 			reason: miss.reason,
@@ -1027,7 +1055,11 @@ export class OriginMailbox {
 		if (sent === "unsent" && !(failure instanceof SessionCreateHeldError)) {
 			// Restored missing model: rewrite last model_change to fallback and retry once; dead/timed-out live child: drop and retry once.
 			if (this.#driver === undefined && isModelFailureSign(failureSign(failure))) {
-				if ((await healSessionFileFor(this.#deps, row.threadRef)) !== undefined) sent = await attempt();
+				if ((await healSessionFileFor(this.#deps, row.threadRef)) !== undefined) {
+					// The failed restores counted toward the create hold: lift one so the healed file gets its one retry.
+					releaseSessionCreateBudgetForRetry(store, originKey);
+					sent = await attempt();
+				}
 			} else if (
 				this.#driver !== undefined &&
 				failure instanceof OmpDriverError &&
@@ -1112,6 +1144,7 @@ export class OriginMailbox {
 		if (rotation === undefined) return row;
 		await this.#stopDriver();
 		this.#cache = new CacheMonitor();
+		this.#seenRecallBlocks.clear();
 		this.#compaction.reset();
 		this.#coldResume = rotation;
 		noticeColdResumeRotated(this.#deps, row.threadRef, rotation);
@@ -1133,7 +1166,10 @@ export class OriginMailbox {
 			driver,
 			this.#deps,
 			() => this.#autoCompacting,
-			() => this.#cache.markCompacted(),
+			() => {
+				this.#cache.markCompacted();
+				this.#seenRecallBlocks.clear();
+			},
 		);
 		// A child started before a peer bot wrote here is kept: it is told once, in front of its next prompt.
 		const peerNotice = !this.#skipPeerNotice && store.originHasPeerInbound(originKey);
@@ -1148,7 +1184,7 @@ export class OriginMailbox {
 		// Before the prompt, not after: the first tool call would otherwise race the capture and land in no turn's note.
 		const headsBefore = await this.#captureHeadsBefore(originKey);
 		const board = this.#deps.boardNotice?.();
-		const prompt = await this.#firstTurnPrompt(row, text, peerNotice, board?.block);
+		const { prompt, recallBlock } = await this.#firstTurnPrompt(row, text, peerNotice, board?.block);
 		// The write-ahead and claim: a failed write sends nothing; a row another writer took since the list is skipped.
 		const claim = beginSend(this.#deps, row, entryCursor);
 		if (claim !== "claimed") {
@@ -1162,6 +1198,7 @@ export class OriginMailbox {
 		if (this.#rotatedSession) this.#deps.store.deleteCursor(rotationCursorKey(this.#deps.originKey));
 		spendTurnContextCursors(this.#deps.store, this.#deps.originKey);
 		this.#rotatedSession = false;
+		if (recallBlock !== undefined) this.#seenRecallBlocks.add(recallBlock);
 		this.#coldResume = undefined;
 		// The child already runs this turn: a failed ledger write stops it, so no run goes on untracked.
 		let recorded = false;
@@ -1238,8 +1275,9 @@ export class OriginMailbox {
 		text: string,
 		peerNotice: boolean,
 		boardLine: string | undefined,
-	): Promise<string> {
+	): Promise<{ prompt: string; recallBlock?: string }> {
 		const { store, originKey, log } = this.#deps;
+		let recallBlock: string | undefined;
 		const fresh = this.#freshSession;
 		this.#freshSession = false;
 		// Read, not spent, here: `#openTurn` spends them only after `driver.prompt()` resolves, so a failed prompt's retry still carries them.
@@ -1269,7 +1307,9 @@ export class OriginMailbox {
 				channel,
 				timezone: this.#deps.timezone,
 			});
-			if (recall.block !== null) {
+			if (recall.block !== null && recall.items.length > 0 && this.#seenRecallBlocks.has(recall.block)) {
+				log.info("recall_deduped", { origin: originKey, trigger: recall.trigger, hits: recall.hits });
+			} else if (recall.block !== null) {
 				log.info("recall_injected", {
 					origin: originKey,
 					...recallLogFields({ ...recall, bytes: byteLength(recall.block) }),
@@ -1278,10 +1318,11 @@ export class OriginMailbox {
 				const shown = recall.block.split("\n").slice(1);
 				const answers = recall.items.flatMap((item, i) => (item.kind === "delivery" ? [shown[i] ?? ""] : []));
 				blocks.push(this.#withInjectionWarning(recall.block, answers, "이전 대화 회상의 봇 답"));
+				if (recall.items.length > 0) recallBlock = recall.block;
 			}
 		}
 		if (boardLine !== undefined) blocks.push(boardLine);
-		return composeTurnPrompt(blocks, text);
+		return { prompt: composeTurnPrompt(blocks, text), recallBlock };
 	}
 
 	/** `block` with the injection warning in front when the bot-authored lines it shows (`answers`) carry one. */
@@ -1671,7 +1712,7 @@ export class OriginMailbox {
 		}
 		let text: string;
 		try {
-			text = await commands().commandReply(this.#host, command, opRef, threadRef);
+			text = await this.#commandReplyHealing(command, opRef, threadRef);
 		} catch (error) {
 			const reason = error instanceof OmpDriverError ? error.message : String(error);
 			log.error("command_failed", { origin: originKey, command: command.kind, ...errorFields(error) });
@@ -1689,6 +1730,27 @@ export class OriginMailbox {
 		}
 	}
 
+	/**
+	 * `commandReply`, except that `!model` / `!resume` on a dead restored model session heal the session file once and
+	 * retry once: the failed restores counted toward the create hold, so one is released for the retry.
+	 */
+	async #commandReplyHealing(command: ParsedCommand, opRef: string, threadRef: string): Promise<string> {
+		try {
+			return await commands().commandReply(this.#host, command, opRef, threadRef);
+		} catch (error) {
+			if (
+				(command.kind !== "model" && command.kind !== "resume") ||
+				this.#driver !== undefined ||
+				!isModelFailureSign(failureSign(error)) ||
+				(await healSessionFileFor(this.#deps, threadRef)) === undefined
+			) {
+				throw error;
+			}
+			releaseSessionCreateBudgetForRetry(this.#deps.store, this.#deps.originKey);
+			return commands().commandReply(this.#host, command, opRef, threadRef);
+		}
+	}
+
 	/** Applies one confirmed SelectMenu picker choice on this origin's serial actor chain. */
 	applyPickerCommand(
 		command: ParsedCommand,
@@ -1698,7 +1760,7 @@ export class OriginMailbox {
 			runPickerCommand(
 				this.#host,
 				command,
-				(cmd, opRef) => commands().commandReply(this.#host, cmd, opRef, threadRef),
+				(cmd, opRef) => this.#commandReplyHealing(cmd, opRef, threadRef),
 				async () => {
 					this.#modelChosen(true);
 					if (!this.#redrain) return;
@@ -1725,6 +1787,7 @@ export class OriginMailbox {
 			const epoch = origin.epoch + 1;
 			store.newEpoch(originKey, this.#deps.sessionDirFor(originKey, epoch));
 			this.#cache = new CacheMonitor();
+			this.#seenRecallBlocks.clear();
 			this.#compaction.reset();
 			this.#deps.log.info("epoch_new", { origin: originKey, epoch, reason: "monitor_fire" });
 			return true;
@@ -1801,9 +1864,12 @@ export class OriginMailbox {
 		const origin = store.getOrigin(originKey);
 		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
 		const epoch = origin.epoch + 1;
-		newEpochKeeping(this.#deps, this.#deps.sessionDirFor(originKey, epoch), opRef, late.keep);
+		// Rows that arrived while the abort/stop ran were not in `late`: judge them again, with no await before the rotation.
+		const keep = new Set([...late.keep, ...lateNewScope(this.#deps, row, undefined).keep]);
+		newEpochKeeping(this.#deps, this.#deps.sessionDirFor(originKey, epoch), opRef, keep);
 		clearSessionCreateBudget(store, originKey);
 		this.#cache = new CacheMonitor();
+		this.#seenRecallBlocks.clear();
 		this.#compaction.reset();
 		this.#coldResume = undefined;
 		// Rows dispatched into the aborted turn belong to the old epoch: their output must never be delivered.
@@ -1813,6 +1879,6 @@ export class OriginMailbox {
 		}
 		this.#deps.log.info("epoch_new", { origin: originKey, epoch });
 		store.recordAnswer({ originKey, opRef, threadRef, parts: ["🆕 새 대화를 시작했습니다."] });
-		if (late.keep.size > 0) await this.#drain(); // rows sent after the `/new` start the new epoch's first turn
+		if (keep.size > 0) await this.#drain(); // rows sent after the `/new` start the new epoch's first turn
 	}
 }

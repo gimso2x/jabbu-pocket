@@ -12,3 +12,8 @@ export function backfillEditAt(event: DiscordMessageEvent, recorded: boolean): s
 	const editedMs = Date.parse(editedAt);
 	return Number.isNaN(editedMs) || editedMs - snowflakeTime(event.id) > EDIT_WINDOW_MS ? undefined : editedAt;
 }
+
+/** A backfill row carrying `edited_timestamp` whose original the bot never took: `backfillEditAt` leaves it the message itself, but a command in it is not run. */
+export function isUnrecordedBackfillEdit(event: DiscordMessageEvent, recorded: boolean): boolean {
+	return !recorded && typeof event.edited_timestamp === "string";
+}

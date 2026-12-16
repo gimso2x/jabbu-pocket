@@ -66,7 +66,7 @@ import { seedBackfillTarget } from "./backfill-targets";
 import { type Destination, type DiscordChannel, isThreadChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { ChatThreadStatus } from "./chat-thread-status";
 import { isKnownThread, throwIfThreadDeleted } from "./deleted-thread";
-import { backfillEditAt, EDIT_WINDOW_MS } from "./edit-window";
+import { backfillEditAt, EDIT_WINDOW_MS, isUnrecordedBackfillEdit } from "./edit-window";
 import { toDiscordEmoji } from "./emoji";
 import { type AttachmentDeps, collectDiscordAttachments } from "./inbound-attachments";
 import { InlineRoots } from "./inline-root";
@@ -179,6 +179,10 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #onFatal: ((error: Error) => void) | undefined;
 	/** `start()` has returned (Ready, or the wait ran out): a fatal close from here on is for the daemon to handle. */
 	#startReturned = false;
+	/** A fatal (gateway close or a failed start after `start()` returned) was handed to `onFatal` in this start cycle: it is told once. */
+	#fatalReported = false;
+	/** The live gather of a mentioned peer post still waiting for its later parts, by part key: a backfill pass of the same post joins it. */
+	readonly #liveGathers = new Map<string, { id: string; gathered: Promise<string> }>();
 	#botUserId: string | undefined;
 	/** Managed bot roles seen on the gateway (`tags.bot_id`): role id → the bot's user id. */
 	readonly #botRoles = new Map<string, { botId: string; guildId: string | undefined }>();
@@ -335,7 +339,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				this.#inline.forgetAllMarks();
 				this.recover();
 			},
-			fatal: (error) => void (this.#startReturned && this.#onFatal?.(error)),
+			fatal: (error) => this.#reportFatal(error),
 			channel: (info) => this.#inline.remember(info),
 			channelGone: (id) => this.#port.noteDeleted(id),
 			roles: (guildId, roles) => {
@@ -352,6 +356,8 @@ export class DiscordAdapter implements ChannelAdapter {
 					if (role.guildId === guildId && !roleIds.includes(roleId)) this.#botRoles.delete(roleId);
 			},
 		};
+		this.#fatalReported = false;
+		this.#startError = undefined;
 		this.#ready = this.#transport.start(handlers).then(
 			({ botUserId, applicationId }) => {
 				this.#botUserId = botUserId;
@@ -362,6 +368,8 @@ export class DiscordAdapter implements ChannelAdapter {
 			(err: unknown) => {
 				this.#log.error("discord_start_failed", { ...errorFields(err) });
 				this.#startError = err;
+				// `start()` already returned (pending): nobody awaits this failure, so the daemon is told like a fatal close.
+				this.#reportFatal(err);
 				return undefined;
 			},
 		);
@@ -373,6 +381,14 @@ export class DiscordAdapter implements ChannelAdapter {
 			throw new Error(`discord gateway did not come up: ${oneLine(errorText(startError), 200)}`, { cause: startError });
 		if (first === "pending") this.#log.warn("discord_start_pending", { wait_ms: this.#startWaitMs });
 		this.#startReturned = true;
+		// The start failed between the wait running out and this line: its rejection handler ran too early to report.
+		if (first === "pending" && this.#startError !== undefined) this.#reportFatal(this.#startError);
+	}
+	/** A fatal goes to `onFatal` once per start cycle and only once `start()` has returned (before that it rejects `start()` itself). */
+	#reportFatal(error: unknown): void {
+		if (!this.#startReturned || this.#fatalReported) return;
+		this.#fatalReported = true;
+		this.#onFatal?.(error instanceof Error ? error : new Error(errorText(error)));
 	}
 
 	async stop(): Promise<void> {
@@ -651,7 +667,12 @@ export class DiscordAdapter implements ChannelAdapter {
 		else {
 			// One chain per channel places messages in arrival order (an edit must not overtake its original).
 			const place = await this.#chain(this.#chains, `place:${event.channel_id}`, async () => {
-				const { conversationId, threadId } = await this.#serverPlace(event);
+				const { conversationId, threadId } = await this.#serverPlace(event).catch((err: unknown) => {
+					// A new channel whose lookup failed is read by the recovery this failure triggers; the log channel is no conversation.
+					if (!fromBackfill && event.channel_id !== this.#logChannel)
+						seedBackfillTarget(this.#backfillCursors, this.#clock.now(), event.channel_id);
+					throw err;
+				});
 				// Warm the parent (cached per channel) so the prompt can name it; a failed lookup costs only that line.
 				if (threadId !== undefined)
 					await this.#port.channelInfo(conversationId).catch((err: unknown) => {
@@ -667,6 +688,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		// One thread's intake runs in arrival order (an edit never overtakes its original, a reply never records before its root).
 		if (threadId !== undefined) await this.#chains.get(`place:${conversationId}`);
 		const intakeKey = threadRefOf(conversationId, dm ? TOP_LEVEL_TS : (threadId ?? event.id));
+		const recorded = () => this.#core.hasInbound?.(threadRefOf(conversationId, event.id)) === true;
 		return this.#chain(this.#chains, intakeKey, () =>
 			this.#processMessagePlaced(
 				event,
@@ -674,10 +696,9 @@ export class DiscordAdapter implements ChannelAdapter {
 				injected,
 				onThread,
 				// Inside the chain, like the edit checks below it: a row the owner edited meanwhile goes the edit way.
-				fromBackfill
-					? backfillEditAt(event, this.#core.hasInbound?.(threadRefOf(conversationId, event.id)) === true)
-					: editedAt,
+				fromBackfill ? backfillEditAt(event, recorded()) : editedAt,
 				{ conversationId, threadId, dm, botUserId },
+				fromBackfill && isUnrecordedBackfillEdit(event, recorded()),
 			),
 		);
 	}
@@ -689,6 +710,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		onThread: (() => void) | undefined,
 		editedAt: string | undefined,
 		place: { conversationId: string; threadId: string | undefined; dm: boolean; botUserId: string },
+		unrecordedEdit = false,
 	): Promise<IngestOutcome> {
 		const { conversationId, threadId, dm, botUserId } = place;
 		// Only an original taken as plain owner input can be edited: a card reply the card consumed leaves no row.
@@ -712,6 +734,8 @@ export class DiscordAdapter implements ChannelAdapter {
 				(!repliesToBot && (event.mentions?.some((user) => user.id === botUserId) ?? false));
 			for (const token of tokens) text = text.split(token).join(" ");
 			text = text.trim();
+			// The original of this edited backfill row was never received: a command in it is dropped whole, not run as a new one.
+			if (unrecordedEdit && parseCommand(text) !== undefined) return this.#drop(event, "edit_command");
 			const cardReply =
 				editedAt === undefined
 					? await this.#processCardReply(event, conversationId, threadId, text, spot, injected)
@@ -735,8 +759,11 @@ export class DiscordAdapter implements ChannelAdapter {
 				requireMention: this.#requireMention,
 				mentionFree: this.#mentionFree.has(conversationId),
 			});
-			if (!addressed) return this.#drop(event, "not_addressed");
+			// An edit of a recorded original keeps the original's qualification: the update may omit its mention or referenced message.
+			if (!addressed && editedAt === undefined) return this.#drop(event, "not_addressed");
 		} else {
+			// Same as the server path: the whole message is dropped on purpose, as its original was never received.
+			if (unrecordedEdit && parseCommand(text) !== undefined) return this.#drop(event, "edit_command");
 			const cardReply =
 				editedAt === undefined
 					? await this.#processCardReply(event, conversationId, undefined, text, spot, injected)
@@ -867,7 +894,14 @@ export class DiscordAdapter implements ChannelAdapter {
 		}
 		if (this.#core.onPeerInbound === undefined) return drop("peer_unsupported");
 		// The gather starts now so split parts keep joining; it is awaited inside the chain, so a newer owner post queues behind it.
-		const gathered = fromBackfill ? Promise.resolve(event.content) : this.#peerParts.gather(partKey, event.content);
+		// A backfill pass of the post a live gather is still waiting on joins that gather, so the later parts are not lost to it.
+		const live = fromBackfill ? this.#liveGathers.get(partKey) : undefined;
+		const gathered =
+			live?.id === event.id
+				? live.gathered
+				: fromBackfill
+					? Promise.resolve(event.content)
+					: this.#trackGather(partKey, event);
 		const { conversationId, threadId } = await this.#serverPlace(event);
 		if (conversationId === this.#logChannel) return drop("log_channel");
 		// A root's keys are those of the thread the owner path would open from it (Discord: thread id = message id).
@@ -893,8 +927,13 @@ export class DiscordAdapter implements ChannelAdapter {
 			const { inbound } = result;
 			// Thread first, record second (owner-path order): a refused thread leaves no peer turn, no backfill.
 			try {
-				if (opensThread) await this.#startThread(conversationId, event, text, false);
-			} catch {
+				if (opensThread) {
+					// A live post whose thread is rate limited is read again by the recovery its failure triggers.
+					if (!fromBackfill) seedBackfillTarget(this.#backfillCursors, this.#clock.now(), event.channel_id);
+					await this.#startThread(conversationId, event, text, false);
+				}
+			} catch (err) {
+				if (err instanceof DiscordRateLimitedError) throw err;
 				return drop("thread_start_failed");
 			}
 			const refused = await recordPeerInbound(this.#core, this.#log, inbound, this.#peerHopLimit, drop, () =>
@@ -914,6 +953,15 @@ export class DiscordAdapter implements ChannelAdapter {
 			}
 			return "recorded";
 		});
+	}
+
+	/** The live gather of a mentioned peer post, registered while it waits for later parts. */
+	#trackGather(partKey: string, event: DiscordMessageEvent): Promise<string> {
+		const entry = { id: event.id, gathered: this.#peerParts.gather(partKey, event.content) };
+		this.#liveGathers.set(partKey, entry);
+		const clear = () => void (this.#liveGathers.get(partKey) === entry && this.#liveGathers.delete(partKey));
+		entry.gathered.then(clear, clear);
+		return entry.gathered;
 	}
 
 	/** A server message's conversation (a thread's parent) and thread (undefined at a channel root). */
@@ -942,6 +990,8 @@ export class DiscordAdapter implements ChannelAdapter {
 				await this.#transport.startThread({ channelId: conversationId, messageId: event.id, name });
 				this.#threadStatus.note(threadRefOf(conversationId, event.id), "working");
 			} catch (err) {
+				// A rate limit says nothing about the bot's permissions: no notice, the recovery retries the message.
+				if (err instanceof DiscordRateLimitedError) throw err;
 				if (!(err instanceof DiscordCallError && err.code === THREAD_EXISTS)) {
 					// Once per message: a backfill retry of the same refused message fails again without a second notice.
 					if (this.#threadNoticeSent.has(event.id)) throw err;

@@ -50,6 +50,35 @@ export interface RecallResult {
 	scores: RecallScoreSummary[];
 }
 
+/** Most recall blocks remembered per session for duplicate suppression. */
+export const RECALL_DEDUP_LIMIT = 32;
+
+/** Recall blocks already delivered in the current session (FIFO, bounded); the not-found block is never stored. */
+export class SeenRecallBlocks {
+	readonly #keys = new Set<string>();
+
+	get size(): number {
+		return this.#keys.size;
+	}
+
+	has(block: string): boolean {
+		return this.#keys.has(block);
+	}
+
+	add(block: string): void {
+		if (block === RECALL_EMPTY || this.#keys.has(block)) return;
+		this.#keys.add(block);
+		if (this.#keys.size > RECALL_DEDUP_LIMIT) {
+			const oldest = this.#keys.values().next();
+			if (!oldest.done) this.#keys.delete(oldest.value);
+		}
+	}
+
+	clear(): void {
+		this.#keys.clear();
+	}
+}
+
 export const pointsAtPast = (text: string): boolean => PAST_REFERENCE.test(text);
 
 /**
