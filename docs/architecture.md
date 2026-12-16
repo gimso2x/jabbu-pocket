@@ -231,7 +231,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | --- | --- |
 | `src/core/mailbox*.ts`, `src/store/transitions.ts`, `src/store/db.ts`, `src/daemon/recovery.ts`, `src/channel/pump.ts`. 메일박스 모델이 덮는 파일은 `scripts/tla-covered.ts`의 `COVERED` 목록 | `Mailbox.tla`가 바뀐 동작을 여전히 모델링하는지 보고, `bun scripts/tla-check.ts --strict` 통과 뒤에만 `bun scripts/tla-covered.ts --record`. 실패하면 기록하지 않는다. 모델이 다루는 소스를 새로 만들거나 쪼개면 `COVERED`에도 넣는다. |
 | `spec/tla/land/Land.tla`(머지 모델) | `LAND_COVERED`를 위와 같은 절차로 덮는다 |
-| 스키마 정의 파일: `src/store/db-schema.ts`, `src/store/card-answers.ts`, `src/store/db-sending.ts`, `src/store/rename-migration.ts`, `src/store/removed-tables.ts`, `src/store/schema-version.ts`, `src/tasks/ledger-schema.ts`, `src/monitors/ledger.ts` | I6의 버전 올림과 이전 시험(§9) |
+| 스키마 정의 파일: `src/store/db-schema.ts`, `src/store/card-answers.ts`, `src/store/db-sending.ts`, `src/store/rename-migration.ts`, `src/store/removed-tables.ts`, `src/store/schema-version.ts`, `src/tasks/ledger-schema.ts`, `src/tasks/queue-schema.ts`, `src/store/followups.ts`, `src/monitors/ledger.ts` | I6의 버전 올림과 이전 시험(§9) |
 | `src/release/leak-check.ts` | 누출 검사를 느슨하게 하는 변경(패턴 삭제·건너뛰기 조건 추가)은 이유와 대체 검사를 PR 본문에 적는다 |
 | `src/dashboard/server.ts`, `src/dashboard/host-guard.ts`, `src/allowed-hosts.ts`, `src/daemon/ipc.ts`, `src/daemon/host-mcp-server.ts`, `src/lock.ts` | I10. 바인드 주소·권한·Host 검사·잠금을 느슨하게 하지 않는다. 바꾸면 거부 경우의 시험을 같이 넣는다 |
 | `src/omp/rpc-client.ts`, `src/omp/rpc-driver.ts`, `src/omp/driver.ts` | `bun run test:omp-mock`(토큰 비용 없음)으로 omp RPC 계약 확인 |

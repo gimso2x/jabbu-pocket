@@ -1,4 +1,4 @@
-// `bun run bench:session`: the raw-text gate (src/omp/session-line-gate.ts) before and after, on one 12 MB session
+// `bun scripts/bench/session-read.ts`: the raw-text gate (src/omp/session-line-gate.ts) before and after, on one 12 MB session
 // jsonl of the shape omp writes — many short messages, a few multi-hundred-KB `toolResult` lines, one long assistant
 // message that carries usage, and edit tool calls. "Before" is the pre-gate loop each reader ran — on the same file,
 // every line parsed — and "after" is the shipped reader, so both sides pay the same read. Prints a progress line per

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { COVERED, LAND_COVERED } from "../scripts/tla-covered";
 import { diffFiles, pathFloorBlockers, pathRiskFloor, raisedLaneRisk } from "../src/tasks/protected-paths";
@@ -24,6 +24,16 @@ describe("pathRiskFloor", () => {
 		for (const path of [...COVERED, ...LAND_COVERED]) expect(pathRiskFloor([path]).floor).not.toBe("L0");
 		const listed = ["src/release/leak-check.ts", "src/store/schema-version.ts", "src/redact.ts"];
 		for (const path of listed) expect(existsSync(join(ROOT, path))).toBe(true);
+	});
+
+	test("every source file that creates a jabbu.db table is a protected schema file (§4)", () => {
+		// slo.db is a separate, rebuildable file (src/ops/slo-store.ts): the jabbu.db schema version (I6) does not cover it.
+		const sloStore = "src/ops/slo-store.ts";
+		const creators = [...new Bun.Glob("src/**/*.ts").scanSync(ROOT)]
+			.filter((path) => path !== sloStore && readFileSync(join(ROOT, path), "utf8").includes("CREATE TABLE"))
+			.sort();
+		expect(creators.length).toBeGreaterThan(0);
+		expect(creators.filter((path) => pathRiskFloor([path]).floor === "L0")).toEqual([]);
 	});
 });
 
