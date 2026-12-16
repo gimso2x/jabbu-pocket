@@ -32,6 +32,7 @@ import { redact } from "../src/redact";
 import { openStore, Store } from "../src/store/db";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { killSpawned, spawnDaemon } from "./helpers/daemon-process";
+import { until } from "./helpers/process-wait";
 
 function healthyHostHooks() {
 	return {
@@ -550,13 +551,14 @@ const STALL_MS = 1_000;
  * A child bun process using the watchdog: `block` stalls its main thread for good, `idle` keeps an idle event loop
  * for three stall windows, `stopped` stops the watchdog and then stalls for three windows. The surviving modes print
  * `survived` and exit 0 on their own. Real time on purpose: the watchdog thread reads the wall clock of another
- * thread, which fake timers cannot drive; the test only awaits the child's exit.
+ * thread, which fake timers cannot drive; the test only awaits the child's exit. An optional third argument
+ * overrides the stall limit and the kill grace (`{ stallMs, killGraceMs }`).
  */
 const CHILD = `
 import { startWatchdog } from ${JSON.stringify(WATCHDOG)};
-const [mode, logPath] = process.argv.slice(2);
-const stallMs = ${STALL_MS};
-const watchdog = startWatchdog({ stallMs, beatMs: 100, logPath });
+const [mode, logPath, override] = process.argv.slice(2);
+const { stallMs = ${STALL_MS}, killGraceMs } = JSON.parse(override ?? "{}");
+const watchdog = startWatchdog({ stallMs, beatMs: 100, logPath, killGraceMs });
 console.log("ready");
 if (mode === "block") {
 	for (;;) {}
@@ -593,14 +595,19 @@ interface ChildResult {
 	elapsedMs: number;
 }
 
-async function runChild(mode: Mode, limitMs = 15_000, fifoLog = false): Promise<ChildResult> {
+async function runChild(
+	mode: Mode,
+	limitMs = 15_000,
+	fifoLog = false,
+	override: { stallMs?: number; killGraceMs?: number } = {},
+): Promise<ChildResult> {
 	const dir = mkdtempSync(join(tmpdir(), `jabbu-watchdog-${mode}-`));
 	dirs.push(dir);
 	writeFileSync(join(dir, "child.ts"), CHILD);
 	const logPath = join(dir, "jabbu.log");
 	// A FIFO nobody reads: opening it for the kill record blocks for good.
 	if (fifoLog) expect(Bun.spawnSync(["mkfifo", logPath]).exitCode).toBe(0);
-	const child = Bun.spawn(["bun", join(dir, "child.ts"), mode, logPath], {
+	const child = Bun.spawn(["bun", join(dir, "child.ts"), mode, logPath, JSON.stringify(override)], {
 		stdout: "pipe",
 		stderr: "pipe",
 		stdin: "ignore",
@@ -652,11 +659,12 @@ describe("startWatchdog (child bun process)", () => {
 	});
 
 	test("a kill record that blocks (log path is a FIFO without reader) still ends in SIGKILL", async () => {
-		const result = await runChild("block", 15_000, true);
+		// The FIFO open never returns, so only the grace ends the record: both are shortened (default 2 s grace).
+		const result = await runChild("block", 15_000, true, { stallMs: 200, killGraceMs: 100 });
 		expect(result.signal).toBe("SIGKILL");
-		expect(result.elapsedMs).toBeLessThan(STALL_MS + 8_000);
+		expect(result.elapsedMs).toBeLessThan(200 + 8_000);
 		expect(result.stderr).toContain('"event":"watchdog_kill"');
-	}, 20_000);
+	});
 
 	test("an idle but responsive main thread outlives three stall windows", () => {
 		const result = results.idle;
@@ -708,7 +716,7 @@ describe("runDaemon exit record (real daemon process)", () => {
 	test("a main thread stuck while the daemon boots is killed by the watchdog too", async () => {
 		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), {
 			JABBU_TEST_START_STALL: "1",
-			JABBU_WATCHDOG_STALL_MS: "1000",
+			JABBU_WATCHDOG_STALL_MS: "200",
 		});
 		const line = await daemon.waitLog(/watchdog_kill/, 15_000);
 		expect(line).toContain("watchdog_kill");
@@ -765,12 +773,17 @@ describe("runDaemon exit record (real daemon process)", () => {
 
 	test("a SIGTERM while the daemon is still booting exits 0 as an interrupted start, not a start failure", async () => {
 		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), {
-			JABBU_TEST_START_DELAY_MS: "2000",
+			JABBU_TEST_START_DELAY_MS: "250",
 		});
 		await daemon.waitLog(/event=runtime_booted/);
-		// No log line marks signal-handler installation, which happens a few ms after runtime_booted.
-		// sleep-ok: the 0.5 s settle waits for it inside the 2 s start delay, so the SIGTERM is handled, not fatal.
-		await Bun.sleep(500);
+		// No log line marks signal-handler installation, which happens a few ms after runtime_booted: the kernel's
+		// caught-signal mask does (`SigCgt`), so the SIGTERM goes out inside the start delay and is handled, not fatal.
+		const sigterm = 1n << 14n; // SIGTERM is signal 15
+		const catchesSigterm = (): boolean => {
+			const mask = /^SigCgt:\s*([0-9a-f]+)$/m.exec(readFileSync(`/proc/${daemon.pid}/status`, "utf8"))?.[1];
+			return mask !== undefined && (BigInt(`0x${mask}`) & sigterm) !== 0n;
+		};
+		await until(catchesSigterm, "the daemon's SIGTERM handler", 20_000);
 		daemon.signal("SIGTERM");
 		expect(await daemon.exited).toBe(0);
 		expect(logFile()).toContain("event=daemon_start_interrupted");

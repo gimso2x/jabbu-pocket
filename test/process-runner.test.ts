@@ -33,14 +33,14 @@ describe("realProcessRunner two-wave kill (r73 F4)", () => {
 		writeFileSync(script, TRAP_SCRIPT(log, false));
 		writeFileSync(log, "");
 		const started = Date.now();
-		const result = await realProcessRunner([process.execPath, script], { cwd: dir, timeoutMs: 200 });
+		const result = await realProcessRunner([process.execPath, script], { cwd: dir, timeoutMs: 200, termGraceMs: 200 });
 		const elapsed = Date.now() - started;
 		expect(result.timedOut).toBe(true);
 		expect(result.code).toBeNull();
-		// The child ignored SIGTERM, so the run only ends on the SIGKILL wave: the elapsed time is the grace.
+		// The child ignored SIGTERM, so the run only ends on the SIGKILL wave: the elapsed time is timeout + grace.
 		expect(readFileSync(log, "utf8")).toContain("TERM");
-		expect(elapsed).toBeGreaterThanOrEqual(4_500);
-		expect(elapsed).toBeLessThan(15_000);
+		expect(elapsed).toBeGreaterThanOrEqual(350);
+		expect(elapsed).toBeLessThan(10_000);
 	});
 
 	test("a child that exits on SIGTERM ends the run without waiting for SIGKILL", async () => {

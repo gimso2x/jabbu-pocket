@@ -194,10 +194,10 @@ describe("downloadDiscordAttachment", () => {
 	}, 15000);
 
 	test("the default retry delay backs off 1 s before retrying a 5xx", async () => {
-		const at: number[] = [];
+		const steps: string[] = [];
 		let calls = 0;
 		const flaky = fakeFetch(() => {
-			at.push(performance.now());
+			steps.push("fetch");
 			calls += 1;
 			return calls < 2 ? jsonResponse(503, "nope") : streamingResponse(200, PNG, { "content-type": "image/png" });
 		});
@@ -206,12 +206,11 @@ describe("downloadDiscordAttachment", () => {
 			destPath: join(dir, "default-backoff.png"),
 			maxBytes: 1024,
 			fetchImpl: flaky.fetch,
+			sleepMs: async (ms) => void steps.push(`wait ${ms}`),
 		});
 		expect(ok).toMatchObject({ ok: true });
 		expect(calls).toBe(2);
-		const [first, second] = at;
-		if (first === undefined || second === undefined) throw new Error("missing call timestamps");
-		expect(second - first).toBeGreaterThanOrEqual(800);
+		expect(steps).toEqual(["fetch", "wait 1000", "fetch"]);
 	});
 
 	test("genuine AVIF bytes pass the image-magic gate", async () => {
@@ -231,9 +230,10 @@ describe("downloadDiscordAttachment", () => {
 
 	test("a 429 waits out Retry-After before retrying, and waits 1 s when it is absent", async () => {
 		let calls = 0;
-		const at: number[] = [];
+		const steps: string[] = [];
+		const sleepMs = async (ms: number) => void steps.push(`wait ${ms}`);
 		const limited = (async () => {
-			at.push(performance.now());
+			steps.push("fetch");
 			calls += 1;
 			return calls < 3
 				? jsonResponse(429, "slow down", { "retry-after": "0.05" })
@@ -244,18 +244,17 @@ describe("downloadDiscordAttachment", () => {
 			destPath: join(dir, "waited.png"),
 			maxBytes: 1024,
 			fetchImpl: limited,
+			sleepMs,
 		});
 		expect(ok).toMatchObject({ ok: true });
 		expect(calls).toBe(3);
-		const [first, second, third] = at;
-		if (first === undefined || second === undefined || third === undefined) throw new Error("missing call timestamps");
-		expect(second - first).toBeGreaterThanOrEqual(40);
-		expect(third - second).toBeGreaterThanOrEqual(40);
+		// Retry-After (50 ms), not the 5xx backoff (1 s, then 2 s), paces each retry.
+		expect(steps).toEqual(["fetch", "wait 50", "fetch", "wait 50", "fetch"]);
 
 		let bareCalls = 0;
-		const bareAt: number[] = [];
+		steps.length = 0;
 		const bare = (async () => {
-			bareAt.push(performance.now());
+			steps.push("fetch");
 			bareCalls += 1;
 			return bareCalls < 2
 				? jsonResponse(429, "slow down")
@@ -267,32 +266,32 @@ describe("downloadDiscordAttachment", () => {
 			maxBytes: 1024,
 			retries: 1,
 			fetchImpl: bare,
+			sleepMs,
 		});
 		expect(bareOk).toMatchObject({ ok: true });
 		expect(bareCalls).toBe(2);
-		const [bareFirst, bareSecond] = bareAt;
-		if (bareFirst === undefined || bareSecond === undefined) throw new Error("missing call timestamps");
-		expect(bareSecond - bareFirst).toBeGreaterThanOrEqual(900);
+		expect(steps).toEqual(["fetch", "wait 1000", "fetch"]);
 	});
 
 	test("the socket transport backs off 1 s before retrying a 5xx, instead of retrying immediately", async () => {
-		const at: number[] = [];
+		const steps: string[] = [];
 		let calls = 0;
 		const flaky = (async () => {
-			at.push(performance.now());
+			steps.push("fetch");
 			calls += 1;
 			return calls < 2 ? jsonResponse(503, "nope") : streamingResponse(200, PNG, { "content-type": "image/png" });
 		}) as unknown as typeof fetch;
-		const transport = new DiscordSocketTransport({ botToken: "TEST-discord-0" }, { fetchImpl: flaky });
+		const transport = new DiscordSocketTransport(
+			{ botToken: "TEST-discord-0" },
+			{ fetchImpl: flaky, sleepMs: async (ms) => void steps.push(`wait ${ms}`) },
+		);
 		await transport.downloadAttachment({
 			url: "https://cdn.discordapp.com/attachments/1/2/f",
 			destPath: join(dir, "backed-off.png"),
 			maxBytes: 1024,
 		});
 		expect(calls).toBe(2);
-		const [first, second] = at;
-		if (first === undefined || second === undefined) throw new Error("missing call timestamps");
-		expect(second - first).toBeGreaterThanOrEqual(800);
+		expect(steps).toEqual(["fetch", "wait 1000", "fetch"]);
 	});
 
 	test("rejects an HTML login page and a non-image body when image magic is required", async () => {

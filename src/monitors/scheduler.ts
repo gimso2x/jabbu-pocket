@@ -10,7 +10,7 @@ import type { Store } from "../store/db";
 import { commandFailure } from "./command-failure";
 import { type MonitorEventRow, type MonitorRow, toMonitor } from "./ledger";
 import { buildMonitorPrompt, buildProcedureBlocks } from "./procedure-blocks";
-import { runScript } from "./script";
+import { runScript, type ScriptTimers } from "./script";
 import { freshEpochIfIdle, SessionRoller } from "./session-roll";
 import { parseAt, SCRIPT_TIMEOUT_MS } from "./spec";
 
@@ -52,6 +52,8 @@ export interface MonitorSchedulerDeps {
 	 * do not run, and a due one-shot `at` monitor is held (not claimed, still enabled) so it fires once after unfreeze.
 	 */
 	frozen?: (() => FreezeState | undefined) | undefined;
+	/** Timers of every script and command run (`runScript`'s seam); real timers when absent. */
+	scriptTimers?: ScriptTimers | undefined;
 }
 export interface TickSummary {
 	claimed: number;
@@ -288,6 +290,7 @@ export class MonitorScheduler {
 						monitorId: monitor.id,
 						homeDir: this.#deps.homeDir,
 						signal: controller.signal,
+						timers: this.#deps.scriptTimers,
 					});
 					// Killed by shutdown (ours, or a signal to the whole unit): no claim — the next tick re-runs the check.
 					// The cursor moved before the run, so it is restored here (CAS on this run's start time), else the
@@ -478,6 +481,7 @@ export class MonitorScheduler {
 						homeDir: this.#deps.homeDir,
 						timeoutMs,
 						signal: controller.signal,
+						timers: this.#deps.scriptTimers,
 					});
 					// Only a killed run is aborted (no exit code); a non-zero exit failed on its own, even if a stop raced it.
 					if (result.aborted === true && result.exitCode === null) {

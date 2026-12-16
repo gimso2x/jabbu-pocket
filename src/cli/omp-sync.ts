@@ -208,11 +208,14 @@ export function syncProfile(input: {
 	dryRun?: boolean;
 	/** Revision timestamps; default `Date.now`. */
 	now?: () => number;
+	/** SQLite `busy_timeout` of the `--init` memory copy; default 5 s (tests shorten it). */
+	busyTimeoutMs?: number;
 }): SyncResult {
 	const ctx: SyncContext = {
 		dryRun: input.dryRun === true,
 		result: { changed: [], warnings: [] },
 		now: input.now ?? Date.now,
+		...(input.busyTimeoutMs === undefined ? {} : { busyTimeoutMs: input.busyTimeoutMs }),
 	};
 	try {
 		return syncProfileInto(ctx, input);

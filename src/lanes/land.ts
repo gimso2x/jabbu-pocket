@@ -11,7 +11,7 @@ import { laneTreeLeft, leftoverCleanup } from "./lane-tree";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
 import { currentRuntime, gateChangedOf, overlayHash, receiptStale } from "./runtime";
 import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED } from "./status";
-import { defaultGit, type GitResult, type GitRunner, gitRunner } from "./verify";
+import { batchedOr, defaultGit, failureLine, type GitRunner, gitRunner, revParseBatch } from "./verify";
 import { DEFAULT_LANE_RISK } from "./worktree";
 
 /**
@@ -74,16 +74,6 @@ export interface LanderDeps {
 }
 
 const blocked = (reason: string): LandResult => ({ state: "blocked", reason: reason.slice(0, REASON_MAX) });
-
-/** The line of a failed git call worth showing: the one that says rejected/error/fatal, else the first. */
-export function failureLine(result: GitResult): string {
-	const lines = `${result.stderr}\n${result.stdout}`
-		.split("\n")
-		.map((line) => line.trim())
-		.filter((line) => line !== "");
-	const telling = lines.find((line) => /rejected|error|fatal|denied/i.test(line));
-	return (telling ?? lines[0] ?? `exit ${result.code}`).slice(0, 200);
-}
 
 /** The `git status --porcelain` lines of `dir` plus edits the index flags hide from it, or why git could not tell. */
 export async function statusOf(git: GitRunner, dir: string): Promise<{ dirty: string[] } | { failed: string }> {
@@ -211,16 +201,20 @@ export async function landLane(request: LandRequest, deps: LanderDeps, hooks: La
 	const crash = deps.crash ?? crashHook();
 	const { repo, baseBranch, sha } = request;
 	const baseRef = `refs/heads/${baseBranch}`;
-	if ((await git(["-C", repo, "cat-file", "-e", sha])).code !== 0)
+	const baseRev = `${baseRef}^{commit}`;
+	const branchRev = `refs/heads/${request.branch}^{commit}`;
+	// The claim, the base tip and the lane branch tip in one call when all three resolve; else each alone as below.
+	const batch = await revParseBatch(git, repo, [`${sha}^{commit}`, baseRev, branchRev], false);
+	if (batch === undefined && (await git(["-C", repo, "cat-file", "-e", sha])).code !== 0)
 		return blocked(`클레임 커밋 ${sha.slice(0, 12)}이 ${repo}에 없습니다`);
-	const base = await git(["-C", repo, "rev-parse", "--verify", "-q", `${baseRef}^{commit}`]);
+	const base = await batchedOr(batch, baseRev, git, ["-C", repo, "rev-parse", "--verify", "-q", baseRev]);
 	if (base.code !== 0) return blocked(`기준 브랜치 ${baseBranch}가 ${repo}에 없습니다`);
 	const oldSha = base.stdout.trim();
 	const live = request.push ? await liveCheckoutRefusal(git, repo, baseBranch) : undefined;
 	if (live !== undefined) return blocked(live);
 
 	// The cleanup force-deletes the lane branch: commits made on it after the claim would be lost with it.
-	const tip = await git(["-C", repo, "rev-parse", "--verify", "--quiet", `refs/heads/${request.branch}^{commit}`]);
+	const tip = await batchedOr(batch, branchRev, git, ["-C", repo, "rev-parse", "--verify", "--quiet", branchRev]);
 	const tipSha = tip.stdout.trim();
 	if (tip.code === 0 && tipSha !== sha) {
 		// A landing cut off after its merge may find the branch moved: say that the claim is already in.

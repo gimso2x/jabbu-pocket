@@ -13,6 +13,13 @@ export const FILE_LOCK_STALE_MS = 5_000;
 export const FILE_LOCK_TIMEOUT_MS = 2_000;
 const FILE_LOCK_RETRY_MS = 10;
 
+/** The clock a live holder is waited on and the pause between tries (a test seam; wall clock and a real sleep). */
+export interface FileLockWait {
+	now(): number;
+	sleep(ms: number): void;
+}
+const REAL_WAIT: FileLockWait = { now: () => Date.now(), sleep: (ms) => Bun.sleepSync(ms) };
+
 const heldLocks = new Map<string, { token: string; count: number }>();
 
 function tryAcquire(lockPath: string, token: string): boolean {
@@ -29,9 +36,9 @@ function tryAcquire(lockPath: string, token: string): boolean {
 	}
 }
 
-function lockIsStale(lockPath: string): boolean {
+function lockIsStale(lockPath: string, now: number): boolean {
 	try {
-		return Date.now() - statSync(lockPath).mtimeMs > FILE_LOCK_STALE_MS;
+		return now - statSync(lockPath).mtimeMs > FILE_LOCK_STALE_MS;
 	} catch {
 		return false;
 	}
@@ -58,7 +65,7 @@ function releaseFileLock(lockPath: string, token: string): void {
  * Runs `fn` while holding the exclusive lock for `lockPath`. Throws when the lock stays held past
  * {@link FILE_LOCK_TIMEOUT_MS} — the caller reports it and retries, instead of silently racing the holder.
  */
-export function withFileLock<T>(lockPath: string, fn: () => T): T {
+export function withFileLock<T>(lockPath: string, fn: () => T, wait: FileLockWait = REAL_WAIT): T {
 	const held = heldLocks.get(lockPath);
 	if (held !== undefined) {
 		heldLocks.set(lockPath, { token: held.token, count: held.count + 1 });
@@ -69,7 +76,7 @@ export function withFileLock<T>(lockPath: string, fn: () => T): T {
 		}
 	}
 	const token = `${process.pid}:${Date.now()}:${randomUUID()}`;
-	const startedAt = Date.now();
+	const startedAt = wait.now();
 	for (;;) {
 		if (tryAcquire(lockPath, token)) {
 			heldLocks.set(lockPath, { token, count: 1 });
@@ -79,13 +86,13 @@ export function withFileLock<T>(lockPath: string, fn: () => T): T {
 				releaseFileLock(lockPath, token);
 			}
 		}
-		if (lockIsStale(lockPath)) {
+		if (lockIsStale(lockPath, wait.now())) {
 			rmSync(lockPath, { force: true });
 			continue;
 		}
-		if (Date.now() - startedAt >= FILE_LOCK_TIMEOUT_MS) {
+		if (wait.now() - startedAt >= FILE_LOCK_TIMEOUT_MS) {
 			throw new Error(`${lockPath}: quota file is locked by another process`);
 		}
-		Bun.sleepSync(FILE_LOCK_RETRY_MS);
+		wait.sleep(FILE_LOCK_RETRY_MS);
 	}
 }

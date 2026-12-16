@@ -72,6 +72,55 @@ export function usageLevel(remainingPct: number): "ok" | "warn" | "danger" {
 	return remainingPct < 5 ? "danger" : remainingPct < 20 ? "warn" : "ok";
 }
 
+/** A limit row's model group: the label's `(…)`, or for Antigravity the label without ` models`. Self-contained. */
+export function limitGroup(label: string, sourceName: string): string {
+	const paren = /\(([^)]+)\)/.exec(label);
+	if (paren) return paren[1] ?? "";
+	if (sourceName !== "Antigravity") return "";
+	return label.replace(/\s+models$/i, "").replace(/\s+and\s+/i, "·");
+}
+
+/**
+ * Limit rows in display order with their model group (shipped `limitGroup`): `other` windows only when nothing else is
+ * there, groups in first-seen order, `5h` first within a group.
+ */
+export function limitRows<T extends { label: string; window: string }>(
+	rawRows: T[],
+	sourceName: string,
+): { row: T; group: string }[] {
+	const picked = rawRows.filter((row) => row.window !== "other");
+	const rows = (picked.length === 0 ? rawRows : picked).map((row) => ({
+		row,
+		group: limitGroup(row.label, sourceName),
+	}));
+	const order = [...new Set(rows.map((r) => r.group))];
+	rows.sort(
+		(a, b) =>
+			order.indexOf(a.group) - order.indexOf(b.group) ||
+			(a.row.window === "5h" ? 0 : 1) - (b.row.window === "5h" ? 0 : 1),
+	);
+	return rows;
+}
+
+/** `5시간`, `주간` or the source's window label, after the model group when there is one. Self-contained. */
+export function limitName(row: { window: string; windowLabel: string }, group: string): string {
+	const win = row.window === "5h" ? "5시간" : row.window === "weekly" ? "주간" : row.windowLabel;
+	return group === "" ? win : `${group} ${win}`;
+}
+
+/** The worst shipped `usageLevel` among the rows, starting from `floor`. */
+export function worstLevel(
+	rows: readonly { row: { remainingPct: number } }[],
+	floor: "ok" | "danger" = "ok",
+): "ok" | "warn" | "danger" {
+	let worst: "ok" | "warn" | "danger" = floor;
+	for (const { row } of rows) {
+		const tone = usageLevel(row.remainingPct);
+		if (tone === "danger" || (tone === "warn" && worst === "ok")) worst = tone;
+	}
+	return worst;
+}
+
 /** Time until a reset as `1h46m`, `4d6h`, `12m`; empty once it has passed. Self-contained for the page script. */
 export function resetIn(resetsAt: number | undefined, now: number): string {
 	if (resetsAt === undefined || resetsAt <= now) return "";
@@ -99,12 +148,6 @@ export function renderLimitsPop(
 			`<div class="limit-tile is-failed"><div class="limit-head"><b>모델 한도</b></div><p class="limit-error">읽지 못했어요: ${esc(usage.error)}</p></div>`,
 		);
 	}
-	const groupOf = (label: string, sourceName: string): string => {
-		const paren = /\(([^)]+)\)/.exec(label);
-		if (paren) return paren[1] ?? "";
-		if (sourceName !== "Antigravity") return "";
-		return label.replace(/\s+models$/i, "").replace(/\s+and\s+/i, "·");
-	};
 	const best = { label: "", pct: 101 };
 	const parts = usage.sources.map((source) => {
 		const shortName = source.name === "Antigravity" ? "AG" : source.name;
@@ -160,11 +203,8 @@ export function renderLimitsPop(
 						const resetText = blkLeft !== "" ? `차단 ${blkLeft}` : left === "" ? "-" : left;
 						const detailTitle = `${acctPicked
 							.map((row) => {
-								const grp = groupOf(row.label, source.name);
-								const win = row.window === "5h" ? "5시간" : row.window === "weekly" ? "주간" : row.windowLabel;
-								const name = grp === "" ? win : `${grp} ${win}`;
 								const rLeft = resetIn(row.resetsAt, clock);
-								return `${name} ${row.remainingPct}%${rLeft === "" ? "" : ` (${rLeft})`}`;
+								return `${limitName(row, limitGroup(row.label, source.name))} ${row.remainingPct}%${rLeft === "" ? "" : ` (${rLeft})`}`;
 							})
 							.join(", ")}${blkLeft === "" ? "" : `, 차단 해제까지 ${blkLeft}`}`;
 						return `<div class="limit-acct-row is-${rowTone}${activeCls}" data-account="${esc(acct.name)}" title="${esc(detailTitle)}"><span class="limit-acct-name"><i class="dot is-${rowTone}" aria-hidden="true"></i>${esc(acct.name)}</span><b class="limit-pct is-${t5}">${fiveH === undefined ? "-" : `${fiveH.remainingPct}%`}</b><b class="limit-pct is-${tw}">${weekly === undefined ? "-" : `${weekly.remainingPct}%`}</b><span class="limit-reset">${esc(resetText)}</span></div>`;
@@ -177,31 +217,13 @@ export function renderLimitsPop(
 				tone: "muted",
 			};
 		}
-		const picked = source.rows.filter((row) => row.window !== "other");
-		const rows = (picked.length === 0 ? source.rows : picked).map((row) => ({
-			row,
-			group: groupOf(row.label, source.name),
-		}));
-		const order = [...new Set(rows.map((r) => r.group))];
-		rows.sort(
-			(a, b) =>
-				order.indexOf(a.group) - order.indexOf(b.group) ||
-				(a.row.window === "5h" ? 0 : 1) - (b.row.window === "5h" ? 0 : 1),
-		);
-		let worst = "ok";
-		for (const { row } of rows) {
-			const tone = usageLevel(row.remainingPct);
-			if (tone === "danger" || (tone === "warn" && worst === "ok")) worst = tone;
-		}
+		const rows = limitRows(source.rows, source.name);
+		const worst = worstLevel(rows);
 		const lines = hasAccounts
 			? []
 			: rows.map(({ row, group }) => {
-					const tone = usageLevel(row.remainingPct);
-					const win = row.window === "5h" ? "5시간" : row.window === "weekly" ? "주간" : row.windowLabel;
 					const left = resetIn(row.resetsAt, clock);
-					return `<div class="limit-row is-${tone}" data-window="${row.window}"><span class="limit-name">${esc(
-						group === "" ? win : `${group} ${win}`,
-					)}</span><span class="meter" role="img" aria-label="남은 ${row.remainingPct}%"><i style="width:${row.remainingPct}%"></i></span><b class="limit-pct">${row.remainingPct}%</b><span class="limit-reset"${
+					return `<div class="limit-row is-${usageLevel(row.remainingPct)}" data-window="${row.window}"><span class="limit-name">${esc(limitName(row, group))}</span><span class="meter" role="img" aria-label="남은 ${row.remainingPct}%"><i style="width:${row.remainingPct}%"></i></span><b class="limit-pct">${row.remainingPct}%</b><span class="limit-reset"${
 						left === "" ? "" : ` title="${esc(`${left} 뒤 초기화`)}"`
 					}>${esc(left)}</span></div>`;
 				});

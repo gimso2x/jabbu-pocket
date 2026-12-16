@@ -250,7 +250,7 @@ describe("heavy-run", () => {
 			async () => {
 				const first = runner(["--", ...HOLD]);
 				await readUntil(first.stdout as ReadableStream<Uint8Array>, "started");
-				const second = runner(["--max-wait", "1", "--", "echo", "never"]);
+				const second = runner(["--max-wait", "0.1", "--", "echo", "never"]);
 				expect(await second.exited).toBe(75);
 				const err = await new Response(second.stderr as ReadableStream).text();
 				expect(err).toContain("heavy-run: busy");

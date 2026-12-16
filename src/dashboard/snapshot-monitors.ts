@@ -10,9 +10,9 @@ import type { MonitorDeliver, MonitorOverlap } from "../monitors/spec";
 import { redact } from "../redact";
 import { formatLocal } from "../time";
 import type { PeerInstall } from "./peers";
+import { rows } from "./read-db";
 import { ERROR_CHARS, message } from "./section";
 import type { DashboardConfig } from "./snapshot";
-import { rows } from "./turn-board";
 
 interface MonitorStats {
 	days: number;

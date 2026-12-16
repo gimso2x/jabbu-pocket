@@ -19,6 +19,7 @@ import { branchProblem } from "../ref-safety";
 import type { LaneExternalPr } from "../store/lane-meta";
 import { oneLine } from "../tasks/docs";
 import { runTreeProc } from "./proc-runner";
+import { failureLine } from "./verify";
 
 /**
  * Publishing a closed lane's work as a GitHub pull request: the push to the
@@ -73,15 +74,9 @@ function spawnRunner(program: string): ProcRunner {
 
 export const defaultPrTools: PrTools = { git: spawnRunner("git"), gh: spawnRunner("gh") };
 
-/** The line of a failed call worth showing: the one that says rejected/error/fatal, else the first. */
-function failureLine(result: ProcResult): string {
-	const lines = `${result.stderr}\n${result.stdout}`
-		.split("\n")
-		.map((line) => line.trim())
-		.filter((line) => line !== "");
-	const telling = lines.find((line) => /rejected|error|fatal|denied|failed/i.test(line));
-	return (telling ?? lines[0] ?? `exit ${result.code}`).slice(0, 200);
-}
+/** `failureLine` of a failed git/gh call: gh says `failed` where git says `error`. */
+const ghFailureLine = (result: ProcResult): string =>
+	failureLine(result, { telling: /rejected|error|fatal|denied|failed/i });
 
 /** A GitHub `owner/name`. */
 export const isGithubRepo = (value: string): boolean => GITHUB_REPO.test(value);
@@ -254,7 +249,7 @@ export async function resolvePushTarget(
 	const run = { cwd: repoDir, signal };
 	const user = await tools.gh(["api", "user", "-q", ".login"], run);
 	const login = user.stdout.trim();
-	if (user.code !== 0 || !GITHUB_LOGIN.test(login)) return failed(`gh 로그인 확인 실패: ${failureLine(user)}`);
+	if (user.code !== 0 || !GITHUB_LOGIN.test(login)) return failed(`gh 로그인 확인 실패: ${ghFailureLine(user)}`);
 	const name = externalPr.repo.split("/")[1] ?? "";
 	const urlOf = async (remote: string): Promise<string | undefined> => {
 		const result = await tools.git(["remote", "get-url", remote], run);
@@ -270,7 +265,7 @@ export async function resolvePushTarget(
 		target = { login, remote: externalPr.pushRemote, url, fork: false };
 	} else {
 		const remotes = await tools.git(["remote"], run);
-		if (remotes.code !== 0) return failed(`git remote 실패: ${failureLine(remotes)}`);
+		if (remotes.code !== 0) return failed(`git remote 실패: ${ghFailureLine(remotes)}`);
 		for (const remote of remotes.stdout.split("\n").map((line) => line.trim())) {
 			if (remote === "") continue;
 			const url = await urlOf(remote);
@@ -332,7 +327,7 @@ function openPrOf(entry: unknown): OpenPr | undefined {
 /** `gh` JSON output, or why it could not be read. */
 async function ghJson(tools: PrTools, argv: string[], run: { cwd: string; signal: AbortSignal }) {
 	const result = await tools.gh(argv, run);
-	if (result.code !== 0) return failed(`gh ${argv.slice(0, 2).join(" ")} 실패: ${failureLine(result)}`);
+	if (result.code !== 0) return failed(`gh ${argv.slice(0, 2).join(" ")} 실패: ${ghFailureLine(result)}`);
 	try {
 		return { ok: true as const, value: JSON.parse(result.stdout) as unknown };
 	} catch {
@@ -460,7 +455,7 @@ export async function publishPr(
 	if (plan.kind === "update" && !plan.push) return { ok: true, url: plan.pr.url, branch, pushed: false };
 	if (target.fork && plan.kind === "new") {
 		const fork = await tools.gh(["repo", "fork", pr.repo, "--clone=false", "--remote=false"], run);
-		if (fork.code !== 0) return failed(`포크를 만들지 못했습니다: ${failureLine(fork)}`);
+		if (fork.code !== 0) return failed(`포크를 만들지 못했습니다: ${ghFailureLine(fork)}`);
 	}
 	// A body file that vanished after approval must not leave a pushed branch with no PR.
 	const body = plan.kind === "update" ? undefined : readPrBody(input.worktree, pr.bodyFile);
@@ -469,7 +464,7 @@ export async function publishPr(
 		cwd: input.worktree,
 		signal,
 	});
-	if (push.code !== 0) return failed(`push 거절: ${failureLine(push)}`);
+	if (push.code !== 0) return failed(`push 거절: ${ghFailureLine(push)}`);
 	if (plan.kind === "update") return { ok: true, url: plan.pr.url, branch, pushed: true };
 	if (body === undefined) return failed("PR 본문을 읽지 못했습니다");
 	const bodyDir = mkdtempSync(join(tmpdir(), "jabbu-pr-"));
@@ -501,6 +496,6 @@ export async function publishPr(
 		.split("\n")
 		.map((line) => line.trim())
 		.findLast((line) => /^https:\/\/\S+$/.test(line));
-	if (create.code !== 0 || url === undefined) return failed(`gh pr create 실패: ${failureLine(create)}`);
+	if (create.code !== 0 || url === undefined) return failed(`gh pr create 실패: ${ghFailureLine(create)}`);
 	return { ok: true, url, branch, pushed: true };
 }

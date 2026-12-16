@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as real from "node:fs";
 import {
@@ -12,6 +13,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tasksCommand } from "../src/cli/tasks";
@@ -585,11 +587,14 @@ describe("reload", () => {
 	}, 20_000);
 
 	test("real daemon process: a config change saved during boot is applied once the watcher starts", async () => {
-		const spawned = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), { JABBU_TEST_START_DELAY_MS: "2000" });
-		// `runtime_booted` is logged after `bootConfigText` was read but before the start delay ends, so a save here
+		const gate = join(home.dir, "start-gate");
+		spawnSync("mkfifo", [gate]);
+		const spawned = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), { JABBU_TEST_START_GATE: gate });
+		// `runtime_booted` is logged after `bootConfigText` was read but before the start gate opens, so a save here
 		// lands in the window the watcher never sees (r58 config-reload F1).
 		await spawned.waitLog(/event=runtime_booted/);
 		patchConfig({ recallEnabled: false });
+		await writeFile(gate, "go\n");
 		const line = await spawned.waitLog(/event=config_reloaded/);
 		expect(line).toContain("trigger=watch");
 		expect(line).toContain("changed=recallEnabled");

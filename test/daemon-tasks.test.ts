@@ -237,26 +237,38 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 		const rig = await boot(0);
 		// G: incomplete docs, so every pass blocks on its herdr agent-status probe while the gate holds.
 		rig.seed(["하나"], false);
-		const jobs = Array.from({ length: 5 }, () => rig.seed([`하나 [check: command ["sleep", "2"]]`], true, "headless"));
-		// Sweep 1 queues all five jobs (serial, ~2s apart); the gate is off so it completes at once.
+		// Each job's check runs until the test writes its release file, so the jobs finish one at a time on cue.
+		const releases = join(home.dir, "check-releases");
+		mkdirSync(releases);
+		const release = (index: number): void => writeFileSync(join(releases, String(index)), "");
+		const jobs = Array.from({ length: 5 }, (_, index) => {
+			const argv = ["sh", "-c", `until test -e ${join(releases, String(index))}; do sleep 0.01; done`];
+			return rig.seed([`하나 [check: command ${JSON.stringify(argv)}]`], true, "headless");
+		});
+		// Sweep 1 queues all five jobs (serial); the gate is off so it completes at once.
 		await rig.daemon.sweepTasks();
 		expect(rig.sweepDone()).toBe(1);
 		rig.setGate(true);
 		const sweep2 = rig.daemon.sweepTasks();
-		// Each job completion wakes a re-pass; the gate holds the next pass at G until the test lets it through.
-		for (let k = 1; k <= 3; k += 1) {
-			await rig.until(() => rig.checksDone() >= k);
-			await rig.releaseProbe();
+		try {
+			// Each job completion wakes a re-pass; the gate holds the next pass at G until the test lets it through.
+			for (let k = 1; k <= 3; k += 1) {
+				release(k - 1);
+				await rig.until(() => rig.checksDone() >= k);
+				await rig.releaseProbe();
+			}
+			// The cap (2 re-passes) is reached: this call returns while the last two jobs are still running.
+			await sweep2;
+			expect(rig.sweepDone()).toBe(4); // sweep 1 + 3 passes of sweep 2
+			for (const [index, job] of jobs.entries()) {
+				const checks = rig.daemon.store.tasks.require(job.taskId).checks;
+				if (index < 3) expect(checks).not.toBeNull();
+				else expect(checks).toBeNull();
+			}
+		} finally {
+			for (const index of jobs.keys()) release(index);
 		}
-		// The cap (2 re-passes) is reached: this call returns while the last two jobs are still running.
-		await sweep2;
-		expect(rig.sweepDone()).toBe(4); // sweep 1 + 3 passes of sweep 2
-		for (const [index, job] of jobs.entries()) {
-			const checks = rig.daemon.store.tasks.require(job.taskId).checks;
-			if (index < 3) expect(checks).not.toBeNull();
-			else expect(checks).toBeNull();
-		}
-	}, 60_000);
+	});
 
 	test("F3: a no-op cadence tick while a sweep runs does not eat the next cadence", async () => {
 		const rig = await boot(60_000);

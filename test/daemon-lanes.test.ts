@@ -29,6 +29,7 @@ import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { echoes } from "./helpers/turn-prompt";
+import { within } from "./helpers/within";
 
 // A lane that borrowed its conversation's Discord thread, through the daemon: who a message in that thread reaches
 // (the lane while it is open, the conversation once it closed, a peer always the conversation), and the `작업:` trigger
@@ -383,7 +384,8 @@ describe("daemon-lane-busy-starting", () => {
 	let drivers: FakeOmpDriver[];
 	/** The spawn gate of the current test; resolved in `afterEach` so a failing test never hangs the stop. */
 	let spawnGate: PromiseWithResolvers<void> | undefined;
-	let leafIdCalled = false;
+	/** Settles when the turn's dispatch reaches the gated `leafId`. */
+	let leafIdCalled: PromiseWithResolvers<void>;
 
 	beforeEach(() => {
 		home = makeHome("jabbu-lane-busy-starting-");
@@ -391,7 +393,7 @@ describe("daemon-lane-busy-starting", () => {
 		repos = [];
 		drivers = [];
 		spawnGate = Promise.withResolvers<void>();
-		leafIdCalled = false;
+		leafIdCalled = Promise.withResolvers<void>();
 	});
 
 	afterEach(async () => {
@@ -439,7 +441,7 @@ describe("daemon-lane-busy-starting", () => {
 						if (prop === "leafId" && !gated) {
 							gated = true;
 							return async (...args: []) => {
-								leafIdCalled = true;
+								leafIdCalled.resolve();
 								await gate.promise;
 								return (target.leafId as (...a: []) => Promise<string | null>)(...args);
 							};
@@ -487,27 +489,23 @@ describe("daemon-lane-busy-starting", () => {
 		// A question in the lane's thread starts a turn, which now waits at `leafId`:
 		// `turnPending` with `state.busy` still false.
 		await transport.emitMessage(owner(9002, "이 부분 설명해줘", 9001));
-		const promptDeadline = Date.now() + 5_000;
-		while (!leafIdCalled && Date.now() < promptDeadline)
-			// sleep-ok: bounded poll for the async dispatch to reach the gated `leafId`
-			await Bun.sleep(25);
-		expect(leafIdCalled).toBe(true);
+		await within(leafIdCalled.promise, 5_000, "the dispatch to reach the gated leafId");
 		expect(daemon.store.getInbound(`${CH}:${sf(9002)}`)?.originKey).toBe(LANE_ORIGIN);
 
-		// The tick runs while the turn is still starting. Give it time to reach the
-		// landing decision (all local work, far inside 2 s), then open the spawn gate:
-		// with the fix the tick already deferred; without it the tick is waiting in
-		// `#runLanding`'s `stopWhenIdle` and lands once the turn starts.
+		// The tick runs while the turn is still starting. Its last step is the reservation pass, whose first ledger
+		// read (`started` reservations) marks the end of the per-lane loop: with the fix the tick deferred the landing
+		// and gets there at once; without it the tick is still waiting in `#runLanding`'s `stopWhenIdle` (it would
+		// land once the turn starts), so the wait below fails before the spawn gate opens.
+		const store = daemon.store;
+		const listReservations = store.listLaneReservations.bind(store);
+		const tickEnded = Promise.withResolvers<void>();
+		store.listLaneReservations = (states) => {
+			if (states.includes("started")) tickEnded.resolve();
+			return listReservations(states);
+		};
 		await daemon.sweep();
-		// sleep-ok: bounded wait for the background lane tick to reach `#tickLanding`
-		await Bun.sleep(2_000);
+		await within(tickEnded.promise, 5_000, "the lane tick to end while the turn is still starting");
 		spawnGate?.resolve();
-		const landedAt = Date.now() + 5_000;
-		while (Date.now() < landedAt) {
-			if (daemon.store.getLane(LANE)?.meta.land?.state !== "pending") break;
-			// sleep-ok: bounded poll for the background lane tick to finish its landing attempt
-			await Bun.sleep(25);
-		}
 		expect(daemon.store.getLane(LANE)?.meta.land?.state).toBe("pending");
 		expect(existsSync(worktree)).toBe(true);
 	}, 30_000);
