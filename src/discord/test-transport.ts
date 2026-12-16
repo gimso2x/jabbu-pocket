@@ -87,6 +87,10 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 	async getChannel(channelId: string): Promise<DiscordChannelInfo> {
 		return { id: channelId, type: 1 }; // No guild state in file runs: every channel reads as a DM channel.
 	}
+	async listActiveThreads(guildId: string): Promise<DiscordChannelInfo[]> {
+		this.#log({ method: "listActiveThreads", guildId });
+		return [];
+	}
 	async createForumPost(args: CreateForumPostArgs): Promise<DiscordChannelInfo> {
 		const id = this.#nextId();
 		this.#log({ method: "createForumPost", ...args, id });

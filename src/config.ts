@@ -64,6 +64,14 @@ export { ConfigError };
 /** Which child process powers a conversation: omp's RPC child (default) or the Antigravity CLI (`agy`). */
 export type AgentKind = "omp" | "agy";
 
+/** `channels.discord.idleThreadArchive`: 봇이 만든 스레드를 `hours`시간 동안 조용하면 보관한다. */
+export interface IdleThreadArchiveConfig {
+	/** 정수 1~23. Discord 자동 보관 기본(24시간)보다 짧은 유휴 시간. */
+	hours: number;
+	/** true면 보관하지 않고 후보만 로그에 남긴다. */
+	dryRun?: boolean;
+}
+
 /** `channels.discord`: present → the daemon also talks on Discord (Gateway + REST with the bot token). */
 export interface DiscordChannelConfig extends AwayConfig {
 	/** The owner's Discord user id (snowflake); only this user's messages are taken. */
@@ -79,6 +87,8 @@ export interface DiscordChannelConfig extends AwayConfig {
 	inlineReplyChannels?: string[];
 	/** In a server channel only a mention addresses the bot. Default false (a reload takes a change live). */
 	requireMention?: boolean;
+	/** 유휴 스레드 자동 보관 설정(reload로 바로 반영). 없으면 보관 스윕이 돌지 않는다. */
+	idleThreadArchive?: IdleThreadArchiveConfig;
 	/** Server text channel where lanes asked for from the Discord DM open (a DM has no threads); absent: no DM lanes. */
 	laneChannelId?: string;
 	/**
@@ -380,6 +390,7 @@ const DISCORD_KEYS: Record<string, true> = {
 	mentionFreeChannels: true,
 	inlineReplyChannels: true,
 	requireMention: true,
+	idleThreadArchive: true,
 	laneChannelId: true,
 	logChannelId: true,
 	escalationChannelId: true,
@@ -388,6 +399,22 @@ const DISCORD_KEYS: Record<string, true> = {
 	displayName: true,
 	peerBots: true,
 };
+
+function parseIdleThreadArchive(configPath: string, value: unknown): IdleThreadArchiveConfig | undefined {
+	if (value === undefined) return undefined;
+	const record = asRecord(value);
+	if (record === undefined) invalid(configPath, "channels.discord.idleThreadArchive");
+	for (const key of Object.keys(record)) {
+		if (key !== "hours" && key !== "dryRun") invalid(configPath, `channels.discord.idleThreadArchive.${key}`);
+	}
+	const hours = record.hours;
+	if (typeof hours !== "number" || !Number.isInteger(hours) || hours < 1 || hours > 23)
+		invalid(configPath, "channels.discord.idleThreadArchive.hours");
+	const dryRun = record.dryRun;
+	if (dryRun !== undefined && typeof dryRun !== "boolean")
+		invalid(configPath, "channels.discord.idleThreadArchive.dryRun");
+	return { hours, ...(dryRun === undefined ? {} : { dryRun }) };
+}
 
 function parseDiscordChannel(configPath: string, value: unknown, home: string): DiscordChannelConfig {
 	const record = asRecord(value);
@@ -437,6 +464,7 @@ function parseDiscordChannel(configPath: string, value: unknown, home: string): 
 	const requireMention = record.requireMention;
 	if (requireMention !== undefined && typeof requireMention !== "boolean")
 		invalid(configPath, "channels.discord.requireMention");
+	const idleThreadArchive = parseIdleThreadArchive(configPath, record.idleThreadArchive);
 	const displayName = record.displayName;
 	if (
 		displayName !== undefined &&
@@ -453,6 +481,7 @@ function parseDiscordChannel(configPath: string, value: unknown, home: string): 
 		...(mentionFreeChannels === undefined ? {} : { mentionFreeChannels }),
 		...(inlineReplyChannels === undefined ? {} : { inlineReplyChannels }),
 		...(requireMention === undefined ? {} : { requireMention }),
+		...(idleThreadArchive === undefined ? {} : { idleThreadArchive }),
 		...(laneChannelId === undefined ? {} : { laneChannelId }),
 		...(logChannelId === undefined ? {} : { logChannelId }),
 		...(escalationChannelId === undefined ? {} : { escalationChannelId }),

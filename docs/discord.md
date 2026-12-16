@@ -91,6 +91,7 @@ umask 077; cat > ~/.jabbu/secrets/discord-bot-token   # 2절 토큰 붙여넣고
       "mentionFreeChannels": [],
       "inlineReplyChannels": [],
       "requireMention": false,
+      "idleThreadArchive": { "hours": 12 },
       "laneChannelId": "<4절 5단계의 채널 ID>",
       "laneForumId": "<레인 글을 열 서버 포럼 채널 ID>",
       "logChannelId": "<#log 서버 텍스트 채널 ID>",
@@ -104,10 +105,15 @@ umask 077; cat > ~/.jabbu/secrets/discord-bot-token   # 2절 토큰 붙여넣고
 
 - 필수: `ownerUserId`·`botTokenFile`·`applicationId`. ID는 모두 숫자 17~20자리. `botTokenFile`은 `~/.jabbu` 기준 상대경로이고, 파일이 없으면 `secret_missing`, 권한이 0600이 아니면 `secret_permissions`로 기동하지 않습니다.
 - `displayName`(1~32자): 기동 때 봇의 글로벌 표시 이름을 바꿉니다(`PATCH /users/@me`; DM·별명 없는 서버에서 보이고 서버 별명이 우선). 실패해도 경고 로그만 남고 기동합니다.
-- `guildIds`·`mentionFreeChannels`·`requireMention`은 `reload`로 다음 메시지부터 반영됩니다.
+- `guildIds`·`mentionFreeChannels`·`requireMention`·`idleThreadArchive`는 `reload`로 다음 메시지(보관은 다음 점검)부터 반영됩니다.
   - `guildIds`가 비면 봇이 들어간 모든 서버의 글을 받습니다(처리는 오너 글만).
   - 채널 본문의 새 글을 멘션 없이 받으려면 `mentionFreeChannels`에 넣어야 합니다(`requireMention: false`만으로는 안 됨).
   - `requireMention`은 봇이 아는 스레드에만 적용됩니다. false면 어느 채널의 스레드든 멘션 없이, true면 `mentionFreeChannels` 채널의 스레드만 멘션 없이 받습니다.
+- `idleThreadArchive`(선택, `{ "hours": 1~23 정수, "dryRun": true }`): 없으면 보관 점검이 돌지 않습니다. 0·24·1.5·문자열 `hours`, 모르는 하위 키, `dryRun`이 불리언이 아닌 값은 설정 오류입니다. 보관은 목록에서 숨기는 것이지 삭제가 아니며, 새 글이 오거나 손으로 보관을 풀면 다시 열립니다.
+  - 봇의 현재 앱 사용자가 만든 스레드만 대상입니다. 오너·피어 봇·손으로 만든 스레드와 이전 봇 앱의 스레드는 건드리지 않습니다.
+  - 유휴 시간은 Discord 쪽 마지막 활동(`last_message_id`·`archive_timestamp`·스레드 ID 시각)과 `jabbu.db`의 수신·발송 기록 시각 중 가장 늦은 것을 기준으로 하며, 피어 봇·웹훅 글도 활동으로 셉니다.
+  - 아래 중 하나라도 있으면 건너뜁니다: 대기·처리 중인 수신 글이나 턴, 대기·전송 중인 발송, 닫히지 않은 레인, 끝나지 않은 TASK, 반영·폐기 상태가 아니거나 카드가 없는 닫힌 레인, 열린 후속 작업, 그 스레드를 가리키는 대기 중 승인.
+  - `dryRun: true`면 보관하지 않고 후보마다 `idle_thread_archive_candidate`(스레드 ID·유휴 분)를 로그에 남깁니다.
 - `laneChannelId`: 없으면 DM 세션에 `jabbu_work_start`가 없고 DM의 `작업: …`에는 이 설정이 필요하다는 답이 옵니다. 서버 채널·스레드에서 요청한 레인은 설정 없이 그 채널에 열립니다.
 - `laneForumId`(기본 꺼짐): 레인을 `🔄` 루트·스레드 대신 이 포럼·미디어 채널의 글로 엽니다([사용법](usage.md#discord)의 작업 레인). 재시작해야 반영됩니다. 봇에게 View Channel·Send Messages·Send Messages in Threads·Manage Threads(끝난 레인 글 보관)가 필요합니다.
   - 요청 대화와 같은 서버의 포럼이 아니면 `laneForumId가 같은 서버의 포럼이 아님`으로 거부됩니다(레인 채널로 넘어가지 않음).
@@ -120,7 +126,7 @@ umask 077; cat > ~/.jabbu/secrets/discord-bot-token   # 2절 토큰 붙여넣고
 - `escalationChannelId`: 승인 카드가 이 채널에 뜹니다. 요청 대화에 스레드가 있으면 그곳에 버튼 달린 사본 카드, 없으면 요청 대화에 카드가 뜹니다([승인](usage.md#승인)).
 - `awayAfter`(기본 `3h`, `10m`~`30d`)·`awayChannelIds`(최대 20개)는 [자리비움 다이제스트](monitors.md#아침-브리핑)용입니다. 오너가 `awayAfter` 이상 조용하다 돌아오면 그 사이 레인·TASK·카드·게이트 요약과 `awayChannelIds` 방의 메시지 집계(방당 최대 500건·호출 20회·30초)가 한 번 올라옵니다. 재시작 때 반영되고 방을 읽으려면 Read Message History가 필요합니다.
 - 지정한 `laneChannelId`·`logChannelId`·`escalationChannelId`·`alertChannelId`는 모두 봇이 View Channel·Send Messages를 할 수 있어야 합니다.
-- `channels`는 재시작이 필요한 키이고, `reload`는 `guildIds`·`mentionFreeChannels`·`requireMention`만 바로 반영합니다(토큰 파일·채널 지정·`peerBots` 등은 재시작).
+- `channels`는 재시작이 필요한 키이고, `reload`는 `guildIds`·`mentionFreeChannels`·`requireMention`·`idleThreadArchive`만 바로 반영합니다(토큰 파일·채널 지정·`peerBots` 등은 재시작).
 
 반영과 확인:
 

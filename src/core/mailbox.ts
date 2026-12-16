@@ -430,7 +430,7 @@ export class OriginMailbox {
 			abortFailed = true;
 			this.#deps.log.warn(warnEvent, { origin: this.#deps.originKey, opRef: turn.opRef, error: String(abortError) });
 		}
-		if (this.#turn !== turn || this.#driver !== driver) return;
+		if (this.#turn !== turn || this.#driver !== driver || turn.completedFinalArrived) return;
 		await this.#onFinal(driver, { opRef: turn.opRef, status: "aborted", text: "", error }, stopFirst || abortFailed);
 	}
 
@@ -440,7 +440,7 @@ export class OriginMailbox {
 	 * before the drain.
 	 */
 	async #abortStuck(turn: ActiveTurn, { toolName, count, steeredCount }: StuckHit): Promise<void> {
-		if (!this.#driver || this.#turn !== turn) return;
+		if (!this.#driver || this.#turn !== turn || turn.finalArrived) return;
 		const { originKey, log } = this.#deps;
 		const fields = { origin: originKey, opRef: turn.opRef, tool: toolName, count };
 		log.warn("stuck_loop_cancel", steeredCount === undefined ? fields : { ...fields, steeredCount });
@@ -1119,7 +1119,15 @@ export class OriginMailbox {
 			const rows = before === undefined ? [] : changedHeadRows(before, after, this.#deps.clock.now());
 			if (rows.length > 0 || chat)
 				await turnHeads.onTurnEnded({ originKey, opRef: turn.opRef, threadRef: turn.threadRef, rows, answered });
-			if (before !== undefined) dropTurnHeads(this.#deps.store, turn.opRef);
+			if (before === undefined) return;
+			const failedBefore = new Map([...before].filter(([repo]) => !after.has(repo)));
+			if (failedBefore.size === 0) {
+				dropTurnHeads(this.#deps.store, turn.opRef);
+				return;
+			}
+			// A repo whose HEAD could not be read keeps its before-HEAD for a later flush.
+			saveTurnHeads(this.#deps.store, turn.opRef, failedBefore);
+			log.warn("turn_head_capture_partial", { origin: originKey, opRef: turn.opRef, repos: [...failedBefore.keys()] });
 		} catch (error) {
 			log.warn("turn_head_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
 		}
@@ -1413,7 +1421,12 @@ export class OriginMailbox {
 		const { driver, check } = await openOriginWithBudget(this.#deps, origin, expected);
 		this.#sessionFile = check.actual;
 		if (check.mismatch) {
-			log.warn("session_resume_mismatch", { origin: originKey, expected: check.expected, actual: check.actual });
+			log.warn("session_resume_mismatch", {
+				origin: originKey,
+				expected: check.expected,
+				actual: check.actual,
+				...(check.heal === undefined ? {} : { heal: check.heal }),
+			});
 			if (origin.epoch !== this.#lastMismatchEpoch) {
 				this.#lastMismatchEpoch = origin.epoch;
 				this.#deps.onSessionMismatch?.({ originKey, threadRef, expected: check.expected, actual: check.actual });
@@ -1432,7 +1445,10 @@ export class OriginMailbox {
 		this.#cache.markChildRestart();
 		this.#unsubscribe = [
 			driver.onFinal((final) => {
-				if (driver === this.#driver && this.#turn?.opRef === final.opRef) this.#turn.finalArrived = true;
+				if (driver === this.#driver && this.#turn?.opRef === final.opRef) {
+					this.#turn.finalArrived = true;
+					if (final.status === "completed") this.#turn.completedFinalArrived = true;
+				}
 				this.#background("final_failed", () => this.#onFinal(driver, final));
 			}),
 			driver.onExit((info) => this.#background("exit_failed", () => this.#onExit(driver, info))),

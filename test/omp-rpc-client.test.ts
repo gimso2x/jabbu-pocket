@@ -1244,6 +1244,47 @@ for await (const chunk of Bun.stdin.stream()) {
 			}
 		});
 
+		test("a cancelled or failed switch_session keeps the fresh flag so ensureSessionOnDisk still persists", async () => {
+			for (const switchReply of [
+				() => ({ data: { cancelled: true } }),
+				() => ({ error: "switch_session refused" }),
+			] as const) {
+				const peer = new FakeOmpPeer();
+				const dir = join(root, `switch-keeps-fresh-${dirCounter++}`);
+				mkdirSync(dir, { recursive: true });
+				const unpersisted = join(dir, "unpersisted.jsonl");
+				const persistedFile = join(dir, "persisted.jsonl");
+				let state = {
+					sessionId: "s-fresh",
+					sessionFile: unpersisted,
+					isStreaming: false,
+					isCompacting: false,
+					isSettled: true,
+					queuedMessageCount: 0,
+					messageCount: 0,
+				};
+				peer.replies.set("open_session", () => ({ data: { cancelled: false, resumed: false, sessionId: "s-fresh" } }));
+				peer.replies.set("get_state", () => ({ data: state }));
+				peer.replies.set("switch_session", switchReply);
+				peer.replies.set("new_session", () => {
+					writeFileSync(persistedFile, '{"type":"session"}\n');
+					state = { ...state, sessionId: "s-persisted", sessionFile: persistedFile };
+					return { data: { cancelled: false } };
+				});
+				const driver = await startedDriver(peer);
+				try {
+					expect(await driver.openSession()).toEqual({ resumed: false, sessionId: "s-fresh" });
+					const switchResult = await driver.switchSession(join(dir, "expected.jsonl")).catch((error: unknown) => error);
+					if (switchResult instanceof Error) expect(switchResult.message).toContain("switch_session refused");
+					else expect(switchResult).toEqual({ cancelled: true });
+					expect(await driver.ensureSessionOnDisk()).toBe(persistedFile);
+					expect(peer.commands.filter((c) => c.type === "new_session")).toHaveLength(1);
+				} finally {
+					await driver.stop();
+				}
+			}
+		});
+
 		test("skips new_session when resumed or when the session file already exists on disk", async () => {
 			const peer = new FakeOmpPeer();
 			peer.replies.set("open_session", () => ({ data: { cancelled: false, resumed: true, sessionId: "s-resumed" } }));

@@ -399,8 +399,22 @@ export interface SessionMismatchInfo {
 
 /** Outcome of `openOriginSession`: `mismatch` only when the reported session identity is known and differs. */
 export type SessionOpenCheck =
-	| { mismatch: true; expected: string; actual: string }
-	| { mismatch: false; expected: string | undefined; actual: string | undefined };
+	| {
+			mismatch: true;
+			expected: string;
+			actual: string;
+			/** Why a mismatched fresh session was not switched back (`failed`, `skipped_lease`, `existing_file`). */
+			heal?: "failed" | "skipped_lease" | "existing_file";
+			healed?: false;
+	  }
+	| {
+			mismatch: false;
+			expected: string | undefined;
+			actual: string | undefined;
+			/** Set when the child's fresh session was switched back to `expected` (`skipped` is the fresh path it reported). */
+			healed?: true;
+			skipped?: string;
+	  };
 
 export interface ActiveTurn {
 	opRef: string;
@@ -434,6 +448,8 @@ export interface ActiveTurn {
 	entryCursor: string | null;
 	/** Child sent this turn's final while `#onFinal` waits on the actor chain; steers defer to next drain. */
 	finalArrived: boolean;
+	/** A `completed` final arrived (not the `aborted` one an abort itself produces): a stuck abort then yields to it. */
+	completedFinalArrived?: boolean;
 	/** Stalls of this turn (one per silence); the first logs `stall_alert`, the rest `stall_repeat`. */
 	stallCount: number;
 	/** Silence of the turn's stalls that have ended (an event arrived); the running one is added on the fly. */
@@ -497,13 +513,28 @@ export async function openOriginSession(
 	driver: OmpSessionDriver,
 	origin: OriginRow,
 	expected: string | undefined,
+	options: { leaseFree?: boolean } = {},
 ): Promise<SessionOpenCheck> {
 	if (origin.sessionFile === null) await driver.openSession();
 	else if ((await driver.switchSession(origin.sessionFile)).cancelled)
 		throw new OmpDriverError("rpc_error", `switch_session cancelled: ${origin.sessionFile}`);
 	const actual = (await driver.state()).sessionFile;
 	const differed = differingSession(expected, actual, origin.sessionFile !== null);
-	return differed !== undefined ? { mismatch: true, ...differed } : { mismatch: false, expected, actual };
+	if (differed === undefined) return { mismatch: false, expected, actual };
+	if (origin.sessionFile !== null) return { mismatch: true, ...differed };
+	if (existsSync(differed.actual)) return { mismatch: true, ...differed, heal: "existing_file" };
+	if (options.leaseFree !== true) return { mismatch: true, ...differed, heal: "skipped_lease" };
+	try {
+		if ((await driver.switchSession(differed.expected)).cancelled) {
+			return { mismatch: true, ...differed, healed: false, heal: "failed" };
+		}
+	} catch {
+		return { mismatch: true, ...differed, healed: false, heal: "failed" };
+	}
+	const after = await driver.state();
+	const remaining = differingSession(expected, after.sessionFile, false);
+	if (remaining !== undefined) return { mismatch: true, ...remaining, healed: false, heal: "failed" };
+	return { mismatch: false, expected, actual: after.sessionFile, healed: true, skipped: differed.actual };
 }
 
 export const MAX_LISTED = 30;

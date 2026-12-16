@@ -138,7 +138,7 @@ export const APPLY_USAGE = `  apply [--detach] [--stamp <YYYYMMDD-HHMMSS>] [--ti
                                  HEAD still that commit or anything else SKIPs. --clear-rollback: remove the journal
                                  first. --allow-detached: apply a detached HEAD picked by hand (no journal), recording
                                  no head.last-good and keeping autoland.hold.
-                                 --cut-after <min> (default 5): a drain still busy then restarts anyway; the daemon records
+                                 --cut-after <min> (default 15): a drain still busy then restarts anyway; the daemon records
                                  the cut turns (<home>/restart-cut.json) and the next process resumes each once in its
                                  session. --cut-after 0: no cut, a --timeout cancels the drain and nothing restarts.
                                  Then the same apply runs for every other active install on this checkout (jabbu-<instance>,

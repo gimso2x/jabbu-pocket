@@ -84,6 +84,7 @@ import { GateSweep, PendingDispatchSweep } from "./daemon-sweeps";
 import { ingestOwnerText } from "./daemon-task-land-entry";
 import { LazyTaskRuntime, taskSweepMs } from "./daemon-task-lazy";
 import { handleTurnSettled, type TaskRpcEnv, taskDriver, taskHeld } from "./daemon-task-resume";
+import { DaemonThreadArchiveSweep } from "./daemon-thread-archive-sweep";
 import type { DaemonOptions, InjectRequest, InjectResult } from "./daemon-types";
 import { sweepDeliveries } from "./delivery-sweep";
 import { FeatureHealth } from "./feature-health";
@@ -181,6 +182,7 @@ export class Daemon {
 	readonly #releaseNotice: DaemonReleaseNotice;
 	readonly #routines: DaemonRoutines;
 	readonly #media: DaemonMediaSweep;
+	readonly #threadArchive: DaemonThreadArchiveSweep;
 	readonly #experiments: DaemonExperimentsSweep;
 	readonly #orphans: DaemonOrphanSweep;
 	readonly #picker: DaemonCommandPicker;
@@ -259,6 +261,7 @@ export class Daemon {
 		this.#releaseNotice = new DaemonReleaseNotice(this.#ctx, options.releaseCheck);
 		this.#routines = new DaemonRoutines(this.#ctx, (originKey, sessionDir) => this.#makeDriver(originKey, sessionDir));
 		this.#media = new DaemonMediaSweep(this.#ctx);
+		this.#threadArchive = new DaemonThreadArchiveSweep(this.#ctx);
 		this.#experiments = new DaemonExperimentsSweep(this.#ctx);
 		this.#orphans = new DaemonOrphanSweep(this.#ctx);
 		this.#picker = new DaemonCommandPicker(this.#ctx, this.#quota);
@@ -426,6 +429,7 @@ export class Daemon {
 			log.info("delivery_discarded", { reason: "platform_removed", id: row.deliveryId, origin: row.originKey });
 		this.#orphans.reapAtBoot();
 		// Rule (2): settle dispatched rows of the dead process before any new child is started.
+		const checkSessionLease = daemonSessionLeaseChecker(store, () => this.#options.config, log);
 		const recovered = await recoverDispatched({
 			store,
 			log,
@@ -440,6 +444,7 @@ export class Daemon {
 				}
 			},
 			recordDeadTurnHeads: (turn) => wikiNotes.recordTurn(turn),
+			checkSessionLease,
 		});
 		const { answered, interrupted, continued, unknown = 0 } = recovered;
 		log.info("recovery_done", { answered, interrupted, continued, unknown });
@@ -461,7 +466,6 @@ export class Daemon {
 			log,
 			...this.#options.restart,
 		});
-		const checkSessionLease = daemonSessionLeaseChecker(store, () => this.#options.config, log);
 		const hasHostTools = (): boolean => runtimeHasHostTools(this.#options.config.agent, this.#hostMcp !== undefined);
 		this.#router = new OriginRouter({
 			store,
@@ -755,7 +759,7 @@ export class Daemon {
 		if (this.#stopped) return;
 		// The step a failure is attributed to: the outer catch cannot tell pump from the media sweep from the beat.
 		let step = "pump";
-		const run = async (name: string, work: () => void) => {
+		const run = async (name: string, work: () => unknown) => {
 			step = name;
 			await work();
 		};
@@ -794,6 +798,7 @@ export class Daemon {
 			step = "approval_expire";
 			void this.#broker?.expireStale().catch((e) => this.#log.warn("approval_expire_failed", { error: String(e) }));
 			await run("media_sweep", () => this.#media.maybeSweep());
+			await run("thread_archive", () => this.#threadArchive.maybeSweep());
 			await run("orphan_reap", () => this.#orphans.maybeSweep());
 			await run("experiments_rotate", () => this.#experiments.maybeSweep());
 			await run("review_candidates", () => this.#review.maybeProposeCandidates());

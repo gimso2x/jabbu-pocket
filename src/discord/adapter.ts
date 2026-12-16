@@ -184,6 +184,8 @@ export class DiscordAdapter implements ChannelAdapter {
 	/** The live gather of a mentioned peer post still waiting for its later parts, by part key: a backfill pass of the same post joins it. */
 	readonly #liveGathers = new Map<string, { id: string; gathered: Promise<string> }>();
 	#botUserId: string | undefined;
+	/** Servers the gateway has shown (`GUILD_CREATE`): the idle-thread sweep scans these when no `guildIds` allowlist is set. */
+	readonly #seenGuildIds = new Set<string>();
 	/** Managed bot roles seen on the gateway (`tags.bot_id`): role id → the bot's user id. */
 	readonly #botRoles = new Map<string, { botId: string; guildId: string | undefined }>();
 	constructor(options: DiscordAdapterOptions) {
@@ -192,6 +194,12 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#core = options.core;
 		this.#port.useKnownThread((threadRef) => isKnownThread(this.#core, threadRef, options));
 		this.#port.useSecretModal((options) => this.requestSecretModal(options));
+		this.#port.useThreadArchiveSource({
+			botUserId: () => this.#botUserId,
+			guildIds: () => this.#guildIds,
+			observedGuildIds: () => [...this.#seenGuildIds],
+			log: options.log,
+		});
 		this.#owner = options.ownerUserId;
 		this.#clock = options.clock;
 		this.#log = options.log;
@@ -350,6 +358,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				}
 			},
 			guildSnapshot: (guildId, channelIds, roleIds) => {
+				if (guildId !== undefined) this.#seenGuildIds.add(guildId);
 				if (guildId === undefined || (channelIds.length === 0 && roleIds.length === 0)) return;
 				this.#port.forgetGuildChannels(guildId, new Set(channelIds));
 				for (const [roleId, role] of this.#botRoles)
@@ -796,6 +805,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		const files = event.attachments ?? [];
 		const gate = normalizeInbound({
 			...args,
+			log: this.#log,
 			text: [files.length > 0 && text.trim() === "" ? "[file]" : text, ...forwardNote]
 				.filter((line) => line.trim() !== "")
 				.join("\n"),
@@ -816,7 +826,12 @@ export class DiscordAdapter implements ChannelAdapter {
 		if (!argless && (opensThread || files.length > 0)) {
 			const notes = files.length === 0 ? [] : await collectDiscordAttachments(this.#attachments, event, files);
 			const body = [text.trim(), ...forwardNote, ...notes].filter((line) => line !== "").join("\n");
-			const final = normalizeInbound({ ...args, text: body, ...(opensThread ? { threadTs: event.id } : {}) });
+			const final = normalizeInbound({
+				...args,
+				log: this.#log,
+				text: body,
+				...(opensThread ? { threadTs: event.id } : {}),
+			});
 			if (!final.accept) return this.#drop(event, final.reason);
 			// The origin stays the gate's: the thread was opened (or not) on its reading.
 			inbound = { ...final.inbound, originKey: inbound.originKey };
@@ -847,6 +862,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		if (origin === undefined && !dm && place.threadId === undefined) return this.#drop(event, "edit_no_thread");
 		const files = event.attachments ?? [];
 		const gate = normalizeInbound({
+			log: this.#log,
 			userId: event.author.id,
 			botUserId,
 			ownerUserId: this.#owner,
@@ -915,6 +931,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			const { text, quoted } = peerText(content, tokens, event.embeds);
 			const opensThread = threadId === undefined && this.#core.knowsThread?.(threadRef) !== true;
 			const result = normalizePeerInbound({
+				log: this.#log,
 				peer,
 				text,
 				quoted,

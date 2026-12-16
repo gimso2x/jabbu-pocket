@@ -30,6 +30,7 @@ import {
 	type ApplyReceipt,
 	BackupUnusableError,
 	CODE_ROLLBACK_JOURNAL,
+	DEFAULT_DRAIN_CUT_MIN,
 	detachedApplyCommand,
 	findDaemonUnits,
 	isReportOrigin,
@@ -1832,6 +1833,21 @@ describe("apply", () => {
 			expect(existsSync(join(home, RESTART_CUT_FILE))).toBe(false);
 			// The cut comes at its limit, not at the drain timeout.
 			expect(drain?.ms).toBe(60_000);
+		});
+
+		test("the default drain cut is 15 minutes and an explicit --cut-after still wins", async () => {
+			expect(DEFAULT_DRAIN_CUT_MIN).toBe(15);
+			expect(APPLY_USAGE).toContain("--cut-after <min> (default 15)");
+			const world = makeWorld();
+			const { exitCode, receipt } = await runApply(
+				{ ...base, cutAfterMin: DEFAULT_DRAIN_CUT_MIN },
+				makeDeps(world, busyDrain(world)),
+			);
+			expect(exitCode).toBe(0);
+			expect(readReceipt(receipt).steps.find((s) => s.name === "drain")).toMatchObject({
+				ok: true,
+				ms: 15 * 60_000,
+			});
 		});
 
 		test("--cut-after 0 keeps the old behaviour: the timeout cancels the drain and nothing restarts", async () => {
