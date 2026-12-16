@@ -355,6 +355,19 @@ describe("usage", () => {
 			expect(parsed?.reports[0]?.limits[0]?.amount).toEqual({ unit: "tokens", usedFraction: 0.25 });
 		});
 
+		test("keeps a report's numeric fetchedAt and drops a non-numeric one", () => {
+			const parsed = parseUsageResponse({
+				reports: [
+					{ provider: "zai", fetchedAt: 1_797_405_365_560, limits: [] },
+					{ provider: "anthropic", fetchedAt: "1797405365400", limits: [] },
+				],
+			});
+			expect(parsed?.reports).toEqual([
+				{ provider: "zai", fetchedAt: 1_797_405_365_560, limits: [] },
+				{ provider: "anthropic", limits: [] },
+			]);
+		});
+
 		test("preserves numeric usageAuthRejected in accountsWithoutUsage and ignores non-numeric values", () => {
 			const parsed = parseUsageResponse({
 				reports: [],

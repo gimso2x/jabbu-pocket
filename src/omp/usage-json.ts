@@ -32,6 +32,9 @@ export interface UsageLimit {
 /** One provider's report: every account of it contributes one entry of `limits`. */
 export interface UsageReport {
 	provider: string;
+	/** When omp read this report from the provider (epoch ms). omp answers from a 5-minute cache, so it can be older
+	 * than the response's `generatedAt`; absent when omp did not send one. */
+	fetchedAt?: number;
 	limits: UsageLimit[];
 }
 
@@ -116,7 +119,8 @@ function reportOf(value: unknown): UsageReport | undefined {
 	if (provider === undefined || !Array.isArray(record.limits)) return undefined;
 	const limits = record.limits.map(limitOf);
 	if (limits.includes(undefined)) return undefined;
-	return { provider, limits: limits as UsageLimit[] };
+	const fetchedAt = num(record.fetchedAt);
+	return { provider, ...(fetchedAt === undefined ? {} : { fetchedAt }), limits: limits as UsageLimit[] };
 }
 
 function providersOf(value: unknown): Array<{ provider: string; usageAuthRejected?: number }> | undefined {
