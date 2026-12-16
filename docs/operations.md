@@ -10,7 +10,7 @@
 bun src/main.ts status [--json]   # 데몬이 꺼져 있으면 DB를 직접 읽습니다
 bun src/main.ts doctor            # home·secrets·omp·bun·Discord·백업 번들·스윕 heartbeat(데몬 생존) 점검. herdr 켜짐이면 herdr --version과 herdr omp 통합, 이어서 dispatchHosts마다 ssh 도달과 herdr omp 통합(`ok`/`fail <사유>`, 통합·호스트 줄은 실패해도 종료 코드 그대로)
 bun src/main.ts gates [--json] [--strict] [--ko]   # 읽기 전용 건강 판정 — 게이트 하나라도 열리면 exit 1, --strict는 판정불가(unknown)도 exit 1, --ko는 마지막 줄을 한국어로
-bun src/main.ts gc [--dry-run]    # 보존 기간이 지난 이전 대화 세션, 오래 쉰 채널 스레드 세션, 삭제된 모니터의 세션 정리
+bun src/main.ts gc [--dry-run]    # `sessionRetentionDays`(기본 30일)가 지난 이전 대화 세션·오래 쉰 채널 스레드 세션·삭제된 모니터와 끝난 레인·[TASK]의 세션, 닫힌 레인 증거(`lanes/<레인>/artifacts`), 90일 지난 끝난 장부 행, 영수증(최근 30개만)·세션 복구 백업(대화마다 최근 5개만) 정리
 bun src/main.ts backup [--keep N] [--max-bundle-bytes N]
 bun src/main.ts drain [--wait [--timeout <분>]] # 재시작 전 대기(--wait 없으면 걸기만 하고 바로 끝남)
 bun src/main.ts drain --cancel
@@ -53,11 +53,12 @@ bun src/main.ts dashboard [--port N] [--bind 127.0.0.1|::1]   # 읽기 전용 �
 journalctl --user -u jabbu -f
 ```
 
-**DB 스키마 버전**: `jabbu.db`는 `PRAGMA user_version`에 스키마 세대를 기록합니다(코드의 `SCHEMA_VERSION`, 지금은 22). 데몬이 열 때 이행이 끝나면 옛 DB(0)가 현재 버전으로 올라갑니다.
+**DB 스키마 버전**: `jabbu.db`는 `PRAGMA user_version`에 스키마 세대를 기록합니다(코드의 `SCHEMA_VERSION`, 지금은 23). 데몬이 열 때 이행이 끝나면 옛 DB(0)가 현재 버전으로 올라갑니다.
 
-- 버전 13(옛 표 다섯 개 삭제)·21(`web_messages` 삭제) 이전 코드로 되돌릴 때는 그 전 백업 복원이 필요합니다.
+- 표를 지운 버전 7(Teams 표 두 개)·13(옛 표 다섯 개)·15(`conversation_purposes`)·21(`web_messages`) 이전 코드로 되돌릴 때는 그 전 백업 복원이 필요합니다.
 - 코드보다 새 버전의 DB는 쓰기 열기(데몬·`gc`·CLI 쓰기)가 `newer_schema`로 거부하고 파일을 건드리지 않습니다. 읽기 전용 열기(`status`·대시보드 등)는 됩니다.
-- `apply`가 코드를 되돌린 뒤 데몬이 안 뜨면(`apply` 결과에는 이 오류가 안 나옴):
+- `apply`의 코드 롤백은 DB가 되돌릴 코드의 `SCHEMA_VERSION`보다 새로우면 재시작 전에 데몬을 멈추고 영수증의 백업 스냅샷으로 `jabbu.db`를 복원합니다(`code_rollback` 단계 detail `ledger schema vN > rolled-back code vM: db restore first`). 백업이 영수증에 없거나 멈춤·복원이 실패하면 detail에 손으로 할 `jabbu-pocket restore <백업>` 명령이 남습니다.
+- 손으로 코드를 되돌렸거나(`git checkout`·`apply --allow-detached`) 위 복원이 안 돼 데몬이 안 뜨면:
   1. `journalctl --user -u jabbu -n 50`에서 `daemon_fatal`의 `newer_schema`(DB 버전·코드 버전)를 확인합니다.
   2. 데몬이 꺼진 상태에서 그 코드가 만든 백업으로 `bun src/main.ts restore <백업 db 경로> --yes`를 실행합니다.
 
@@ -159,14 +160,14 @@ bun src/main.ts apply --detach --merged-at <ISO> --report-origin discord/ch/<채
 bun src/main.ts apply --detach --merged-at <ISO> --report-origin discord/dm/<DM ID> --report-thread <메시지 ID>
 ```
 
-1. **사전 검증** — 현재 브랜치가 `main`이고 `HEAD == main`, `git status --porcelain -- src`가 비어 있음, `systemctl --user is-active <유닛>`(4단계)이 0(user bus가 없어도 어긋남), `bun`이 PATH(앞에 `~/.local/bin`, `~/.bun/bin`)에 있음. 하나라도 어긋나면 변경 없이 SKIP(종료 코드 3)입니다. `--merged-at`을 주면 데몬 `ActiveEnterTimestamp`가 그보다 뒤일 때 이미 반영으로 보고 성공(0)입니다.
+1. **사전 검증** — 현재 브랜치가 `main`이고 `HEAD == main`, `git status --porcelain -- src package.json bun.lock`이 비어 있음(`src/`·`package.json`·`bun.lock`에 미커밋 변경 없음), `systemctl --user is-active <유닛>`(4단계)이 0(user bus가 없어도 어긋남), `bun`이 PATH(앞에 `~/.local/bin`, `~/.bun/bin`)에 있음. 하나라도 어긋나면 변경 없이 SKIP(종료 코드 3)입니다. `--merged-at`을 주면 데몬 `ActiveEnterTimestamp`가 그보다 뒤일 때 이미 반영으로 보고 성공(0)입니다.
 2. **백업** — `jabbu-pocket backup`과 같은 스냅샷에 더해 `config.json`을 `config.json.bak-<stamp>-apply`(0600)로 복사합니다(롤백 대상 아님).
    - DB 스냅샷 사본을 임시 디렉터리에서 이 코드로 열어 봅니다(스키마 이행 포함). 못 열면 `this code cannot open the ledger snapshot: …`으로 실패(1)하고 drain·재시작 없이 옛 데몬이 그대로 돕니다.
    - config가 가장 최근 `*-apply` 사본과 같으면 새로 만들지 않고 그 경로를 영수증 `configBackup`에 적고, 새로 만들면 `*-apply` 사본을 최신 10개만 남깁니다. 손으로 만든 `config.json.bak-<라벨>`은 보존 규칙이 없어 쌓이니 `archive/<날짜>-hygiene/` 같은 곳에 MANIFEST(라벨·날짜·이유)와 옮깁니다.
 3. **drain** — `drain --wait`와 같은 경로(`--timeout` 분, 기본 60)입니다. `--cut-after <분>`(기본 5)까지 턴이 남으면 끊고 재시작하며 끊긴 턴은 `<홈>/restart-cut.json`에 남겨 새 프로세스가 한 번씩 잇습니다. `--cut-after 0`이면 끊지 않아 시간 초과·소켓 불통은 재시작 없이 실패(1)이고 시간 초과는 drain을 풉니다.
    - **3b. 의존성** — `package.json`·`bun.lock`의 sha256이 설치 마커 `node_modules/.jabbu-deps`와 다르거나 마커가 없으면 마커를 지우고 `bun install --frozen-lockfile`(5분 상한)을 돌려 성공했을 때만 마커를 새로 씁니다. 같은 체크아웃의 설치본은 `<git dir>/jabbu-install.lock`으로 한 번에 하나만 설치하고 먼저 끝난 설치본이 설치했으면 건너뜁니다. 영수증 `deps` 단계는 설치했거나 실패했을 때만 남고, 실패하면 drain을 풀고 재시작 없이 실패(1)하며 출력 끝 20줄과 손으로 할 명령을 남깁니다.
 4. **재시작** — `systemctl --user restart <유닛>`. 유닛은 활성 `jabbu*.service` 중 ExecStart가 이 체크아웃의 `src/main.ts daemon`이고 `JABBU_HOME`(없으면 `~/.jabbu`)이 이 홈인 것입니다(못 찾으면 `jabbu`).
-5. **준비 대기** — 최대 2분. IPC `status`가 응답하고 `jabbu.lock`의 `startedAt`이 재시작 요청 시각보다 뒤인 새 프로세스일 때만 통과합니다.
+5. **준비 대기** — `ready`: 최대 2분. IPC `status`가 응답하고 `jabbu.lock`의 `startedAt`이 재시작 요청 시각보다 뒤인 새 프로세스일 때만 통과합니다. 이어 `transports`: 재시작 뒤에 쓴 스윕 하트비트가 나오고 Discord 연결이 `down`이 아닐 때까지 최대 2분(IPC `status`의 `phase`가 `boot_backup`이면 부팅 백업 시간만큼 마감이 밀림) 기다립니다.
 6. **기록** — `collectGates` 결과와 `doctor` 요약을 영수증에 적습니다(열린 게이트·doctor 실패는 보고만, 되돌리지 않음).
 7. **실패 시 롤백** — 재시작 이후 실패하면 `config.json.last-good`에서 `config.json`을 복원하고 한 번 더 재시작합니다.
    - `config.json.last-good`(0600)은 데몬이 `daemon_ready`를 찍은 직후·`reload`가 전부 적용된 직후·apply가 새 데몬 준비를 확인한 뒤에 원자적으로 남습니다. 부팅 때는 `loadConfig` 직전에 읽은 텍스트가 기준이라 그사이 파일이 바뀌었거나(`config_changed_since_boot`) 못 읽었거나(`config_unreadable`) `restart_required`가 있으면 `last_good_config_skipped`만 남깁니다. last-good이 없으면 영수증에 "복원할 정상 config 없음"만 적습니다.
@@ -184,7 +185,7 @@ bun src/main.ts apply --detach --merged-at <ISO> --report-origin discord/dm/<DM 
    - **`--allow-detached`** — journal 없이 사람이 고른 detached 커밋을 반영합니다(손 롤백). 다른 설치본에도 넘어가고 `head.last-good`·`autoland.hold`는 건드리지 않습니다.
    - **7b. 현황판** — 성공(6단계 뒤)·이미 반영 모두 현황판 유닛이 데몬보다 먼저 떠 있었으면 `systemctl --user restart <그 유닛>`으로 다시 띄웁니다(별도 프로세스라 안 하면 옛 코드로 그림). 유닛은 ExecStart가 `src/main.ts dashboard`인 것이며 결과는 영수증 `dashboard` 단계에 `restarted <유닛>`·`skipped: <이유>`(현황판 없음, `dashboard newer` 등)·`failed: <이유>`로 남고 실패해도 apply 상태·종료 코드는 그대로입니다. `prior_apply` 경로는 앞선 apply가 했으므로 건너뜁니다.
 8. **다른 설치본** — 성공(이미 반영 포함)하면 같은 체크아웃으로 도는 다른 활성 설치본(`units render --instance`로 만든 `jabbu-<이름>`)마다 1~7단계를 그 홈·유닛으로 차례로 돕니다(같은 `--timeout`·`--merged-at`·stamp, 보고 inject 없음). 영수증은 각 홈의 `logs/`에 남고 이 영수증 `peers` 단계에 `<유닛>=<상태>(<영수증>)`로 적히며, 하나라도 성공·이미 반영이 아니면 전체가 실패(1)입니다.
-9. **영수증** — `~/.jabbu/logs/apply-<stamp>.json`(0600)에 단계별 `name`·`ok`·`detail`·`ms`, 게이트·doctor 요약, 이전 HEAD, 백업 경로를 남깁니다. 보존 규칙이 없어 쌓이니 최근 N개(예: 30개)만 남기고 지웁니다.
+9. **영수증** — `~/.jabbu/logs/apply-<stamp>.json`(0600)에 단계별 `name`·`ok`·`detail`·`ms`, 게이트·doctor 요약, 이전 HEAD, 백업 경로를 남깁니다. `jabbu-pocket gc`가 최근 30개만 남기고 지웁니다.
    - `--report-origin`(+`--report-thread`)을 주면 성공·실패·SKIP 모두 데몬 IPC `notify`로 결과 한 줄을 그 스레드에 봇 글로 남기고 모델 턴은 열지 않습니다. origin은 `discord/ch/<ID>`·`discord/dm/<ID>`(스레드 origin 불가), 스레드는 메시지 ID(17~20자리 snowflake)이고 줄은 `✅ 재시작 완료 · <head 7자리> · gates 이상 없음` 또는 `⚠️ 재시작 <상태> · <실패 단계: 이유>`와 영수증 경로입니다.
    - 반영이 실패했으면(`ok`·`already_applied`가 아님) 그 줄 뒤 `[자동 후속] apply 결과 … 영수증 경로`를 오너 메시지로 넣어 원인을 읽는 턴을 엽니다(결과 줄이 실패해도 넣음). 두 요청 결과는 영수증 `report`에 기록되고 실패해도 종료 코드는 그대로입니다. 데몬 소켓이 연결을 안 받으면(`Failed to connect`·ECONNREFUSED·ENOENT) 요청마다 5초 간격 최대 6번 시도하고(횟수는 `report.detail`의 `attempts=N`) 데몬이 응답한 거절(`ok:false`)은 재시도하지 않습니다(`notify`는 같은 stamp를 한 번만 올림).
    - `--report-plain`(`!restart`가 씀)이면 실패해도 턴을 열지 않고 결과 줄만 남깁니다.
@@ -193,7 +194,7 @@ bun src/main.ts apply --detach --merged-at <ISO> --report-origin discord/dm/<DM 
   아니면 2단계부터 다시 돕니다. 주인이 죽었거나 JSON이 깨진 락은 회수합니다(`stale lock <stamp> taken over`). 락은 마지막 영수증을 쓴 뒤 풀고, 다른 설치본은 각자 홈의 락을 씁니다.
 - `--detach`: 같은 인자로 `systemd-run --user --collect --unit=jabbu-apply-<stamp>-<16진 4자리>`를 띄우고 유닛 이름과 영수증 예정 경로(`apply_detached unit=… receipt=…`)를 출력한 뒤 끝납니다(PATH·`JABBU_HOME`을 넘김). 영수증이 안 생기거나 `--report-origin` 보고가 안 오면 `journalctl --user -u jabbu-apply-<stamp>-<16진 4자리>`를 봅니다.
 - `--stamp YYYYMMDD-HHMMSS`는 영수증·백업 이름의 stamp를 고정합니다(`--detach`가 자식에 넘김, 형식이 다르면 2).
-- 종료 코드: 0 성공·이미 반영, 1 실패(롤백 수행), 2 사용법 오류, 3 사전 검증 SKIP. `--json`은 영수증 JSON 한 줄만 냅니다.
+- 종료 코드: 0 성공·이미 반영, 1 실패(롤백 수행), 2 사용법 오류, 3 사전 검증 SKIP. 재시작 요청 전에 SIGINT·SIGTERM·SIGHUP을 받으면 쥐고 있던 drain을 풀고 128+신호 번호로 끝납니다(재시작을 요청한 뒤에는 apply가 계속 돕니다). `systemctl`·`git` 명령은 120초(로컬 git은 60초)를 넘기면 프로세스 그룹을 끊고 그 단계를 실패로 칩니다. `--json`은 영수증 JSON 한 줄만 냅니다.
 - 코드 머지·승인은 `apply`의 일이 아닙니다. 같은 날 변경이 여럿이면 머지를 모아 한 번에 반영합니다(재시작마다 살아 있던 세션의 캐시가 다시 쓰임).
 - **묶음 apply 타이머(선택)** — systemd user 타이머(`OnCalendar` 등)로 `apply`를 예약하고 마지막 반영 시각을 상태 파일(예: `<홈>/apply-state.json`)에 적어 `--merged-at`으로 넘깁니다. 새로 반영한 것이 없으면 데몬 `ActiveEnterTimestamp`가 더 뒤라 1단계가 "이미 반영" 성공(0)으로 끝나 재시작이 없습니다(마지막 반영 커밋은 영수증의 `head`).
 
@@ -205,7 +206,7 @@ systemd-run --user --on-active=90 --unit=jabbu-restart \
 ```
 
 - `drain`은 데몬 메모리에만 걸리고(재시작하면 풀림) 걸린 동안 새 턴 시작·끼워 넣기·명령 실행·모니터 발사·스킬 리뷰를 하지 않습니다. 그동안 온 메시지는 👀만 달리고 `pending`으로 기록돼 재시작한 데몬이 시작하자마자 처리합니다. `!` 명령(`!status` 제외)도 같은 길이며 응답 `재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.`가 바로 옵니다.
-- 진행 중 턴·실행 중 호스트 도구(승인 대기·업로드·dispatch)·대기 중 승인이 모두 0이면 `drain --wait`가 0으로 끝납니다. 시간 초과(기본 60분)면 drain을 풀고 1로 끝나므로 위 명령은 재시작하지 않습니다.
+- 진행 중 턴·실행 중 호스트 도구(승인 대기·업로드·dispatch)·대기 중 승인이 모두 0이면 `drain --wait`가 0으로 끝납니다. 시간 초과(기본 60분)면 drain을 풀고 1로 끝나므로 위 명령은 재시작하지 않습니다. SIGINT·SIGTERM·SIGHUP을 받아도 drain을 풀고 128+신호 번호로 끝납니다.
   - `drain --cancel`로 풀면 쌓인 pending 메시지를 바로 처리합니다. drain 중에는 멈춘 대기 메시지 재시도 스윕도 쉬어, 일부러 붙잡아 둔 메시지가 자가보고로 잘못 알려지지 않습니다.
   - drain 중 `작업: …` 레인 요청은 시작하지 않고 '재시작이 끝난 뒤 같은 메시지를 다시 보내 주세요'로 답하며, `jabbu-pocket status`·`!status`에 `재시작 대기(drain) 중 · 진행 턴 N · 호스트 도구 N · 승인 대기 N`이 보입니다.
 - **재시작 알림**: drain을 걸면 진행 중이거나 최근 30분 안 오너 메시지가 있던 대화(최대 10곳)의 마지막 스레드에 `🔄 jabbu를 곧 재시작합니다…`를 올리고 목록을 `~/.jabbu/restart-notice.json`에 남깁니다. 재시작한 데몬은 기동하자마자 같은 스레드에 `✅ … 다시 연결됐습니다`를 올리고 파일을 지웁니다. 취소·시간 초과로 drain이 풀리면 `↩️ … 재시작이 취소됐습니다`를 올립니다. 3시간 넘은 파일은 알림 없이 버립니다(`restart_notice_dropped`). drain 없이 재시작하면 알림이 없고, 알림은 장부에 남지 않는 최선 노력 게시이며 config `restartNotice: false`로 끕니다.
@@ -253,14 +254,14 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 `config.json`을 저장하거나(파일 감시) `bun src/main.ts reload`·`kill -HUP <데몬 pid>`를 보내면 데몬이 다시 읽어 결과를 `config_reloaded changed=… restart_required=… cli=…` 한 줄로 CLI 출력과 로그에 남깁니다.
 
 - **바로 반영(`changed`)**: 다음 메시지·승인 카드·답·스윕부터 새 값을 씁니다.
-  - 키: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `workerOmpArgs`, `workerAgy`, `agyAccounts`, `herdrBoard`, `taskAutoLand`, `lanes`, `restartNotice`, `releaseNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `quotaGate`, `morningBrief`, `routines`, `council`, 그리고
+  - 키: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `workerOmpArgs`, `workerAgy`, `agyAccounts`, `herdrBoard`, `taskAutoLand`, `lanes`, `restartNotice`, `releaseNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `quotaGate`, `morningBrief`, `routines`, `council`, `presets`, 그리고
     Discord 접속 정책 `channels.discord.guildIds`·`channels.discord.mentionFreeChannels`·`channels.discord.requireMention`.
   - `dispatchHosts`·`workerOmpArgs`·`herdrBoard`는 이미 떠 있는 omp 자식의 도구에는 안 들어가고 다음에 뜨는 자식부터 적용됩니다(스윕 알림의 보드 링크는 바로 반영).
 - **재시작 필요(`restart_required`)**: 알리기만 하고 적용하지 않습니다.
-  - 키: `channels`(위 세 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `hostSessionCeiling`, `agent`, `agyExecutable`.
-  - `herdr`는 도구 스키마와 `[TASK]` 스윕을 시작 때 정하고, `dashboard`는 현황판 서비스가 시작할 때만 읽습니다. `offsite`는 복제를 CLI가 실행할 때마다 다시 읽습니다.
-- **CLI 전용(`cli`)**: `sessionRetentionDays`, `maxBundleBytes`는 `gc`·`backup`이 실행할 때마다 읽습니다. `apply`도 실행할 때마다 읽습니다.
-- 파일이 없거나 JSON·검증 오류가 있으면 변경 없이 `config_reload_failed`를 남기며 `reload`는 1로 끝납니다.
+  - 키: `channels`(위 세 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `hostSessionCeiling`, `agent`, `agyExecutable`, `offsite`, `herdr`, `dashboard`.
+  - `herdr`는 도구 스키마와 `[TASK]` 스윕을 시작 때 정하고, `dashboard`는 현황판 서비스가 시작할 때만 읽습니다. 데몬은 `offsite`를 `offsite_age` 게이트가 있을지 정할 때만 읽고, 복제는 CLI가 실행할 때마다 다시 읽습니다.
+- **CLI 전용(`cli`)**: `sessionRetentionDays`, `maxBundleBytes`는 `gc`·`backup`이 실행할 때마다 읽습니다(데몬은 `maxBundleBytes`를 첫 부팅 백업 때 한 번만 읽어 바뀐 값은 재시작 뒤 그 백업에 닿음). `apply`도 실행할 때마다 읽습니다.
+- 파일이 없거나 JSON·검증 오류가 있으면 변경 없이 `config_reload_failed`를 남기며 `reload`는 1로 끝납니다. 반영 중 일부만 적용됐으면 `reload partially applied`와 1이고, 경고가 있으면 `config_reloaded` 줄 뒤에 `config_warnings: <필드> (<이유>)` 줄이 붙습니다.
 
 ## 놓친 메시지 백필
 
@@ -278,11 +279,12 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 `jabbu-pocket backup`은 라이브 DB를 `VACUUM INTO`로 단일 파일 사본(`~/.jabbu/backups/jabbu-YYYYMMDD-HHMMSS.db`)으로 만들고 `quick_check`가 `ok`일 때만 정식 이름으로 옮깁니다. 데몬이 꺼져 있어도 됩니다.
 
 - 검증을 통과하면 세션 원본·설정·페르소나·수집기 스크립트 번들 `jabbu-bundle-같은타임스탬프.tar.gz`(`sessions/`+`config.json`+`workspace/`+`scripts/` 중 존재하는 것, 기본 상한 512MB)도 남깁니다. 만들기·검증 실패는 백업 전체 실패입니다.
+  - `sessions/<대화>/<에포크>/<세션>/` 아래 omp 임시 폴더 `blobs/`·`local/`은 크기 합산에서도 tar에서도 빠집니다. 묶기(`tar -czf`)는 10분, 검증 목록 확인은 5분을 넘기면 실패입니다.
   - `~/.jabbu/secrets/`는 안 들어가며, 소스 안 파일이 `secrets/` 파일의 하드링크(같은 inode)면 `bundle_failed: <경로> is a hard link to a secrets/ file`로 전체 실패합니다.
   - `sessions`·`workspace`·`scripts`·`config.json`이 심링크면 실제 내용을 원래 이름으로 담습니다(최상위 링크만 따라가고 안의 링크는 그대로). 링크가 `secrets/` 안(또는 품은 곳)을 가리키거나, 디렉터리여야 할 소스가 파일을 가리키거나, 깨졌거나 순환하면 `bundle_failed`로 전체 실패하고 성공 도장도 없습니다. 링크 대상이 홈 밖 다른 디스크여도 정상이며 `workspaceDir`을 홈 밖으로 바꾼 설치는 그 폴더가 번들에 안 들어갑니다.
 - 번들 복구(db는 `jabbu-pocket restore`): `systemctl --user stop jabbu && tar -xzf ~/.jabbu/backups/jabbu-bundle-<타임스탬프>.tar.gz -C ~/.jabbu workspace scripts && systemctl --user start jabbu`. 이 변경 전 번들엔 `workspace`·`scripts`가 없어 tar가 `Not found in archive`로 실패하니 더 최근 번들을 씁니다.
 - 성공 도장(`backups/last-backup.ok`)은 성공 맨 끝에만 갱신하며 `bundle=`·`bundle_sha256=`까지 기록합니다.
-- 보존은 타임스탬프 이름의 일일 파일을 날짜 기준으로 정리하며 .db·번들에 같은 정책을 따로 적용합니다. 최근 `--keep`(기본 14)개 날짜를 남기되 이번 실행 날짜는 그날 파일 모두(하루 여러 번 도는 `jabbu-pocket apply` 백업 포함), 다른 날짜는 가장 늦은 파일 하나만입니다. 날짜는 파일 이름의 `YYYYMMDD`이며, 시계가 뒤로 가 미래 날짜 파일이 있어도 기준은 이번 실행 날짜입니다. `jabbu-pre-upgrade-*.db` 같은 수동 사본은 대상 밖입니다.
+- 보존은 타임스탬프 이름의 일일 파일을 날짜 기준으로 정리하며 .db·번들에 같은 정책을 따로 적용합니다. 최근 `--keep`(기본 14)개 날짜를 남기되 이번 실행 날짜는 그날 파일 모두(하루 여러 번 도는 `jabbu-pocket apply` 백업 포함), 다른 날짜는 가장 늦은 파일 하나만입니다. 날짜는 파일 이름의 `YYYYMMDD`이며, 시계가 뒤로 가 미래 날짜 파일이 있어도 기준은 이번 실행 날짜입니다. `jabbu-pre-upgrade-*.db` 같은 수동 사본은 대상 밖입니다. `restore`가 만든 `backups/pre-restore-<stamp>/` 디렉터리(`-2`, `-3`…)는 이 날짜 규칙과 별개로 `backup`·`restore`가 가장 새 5개(`PRE_RESTORE_KEEP`)만 남깁니다.
 - 매일 자동 실행은 [`packaging/jabbu-backup.service`](../packaging/jabbu-backup.service)·[.timer](../packaging/jabbu-backup.timer)(매일 04:30, `Persistent=true`)입니다. [서비스 등록](install.md#7-서비스-등록)에서 켰고, 다시 켜려면 `systemctl --user enable --now jabbu-backup.timer`입니다.
 - 보존 기간이 지난 세션을 정리하는 `jabbu-pocket gc`는 [`packaging/jabbu-gc.service`](../packaging/jabbu-gc.service)·[.timer](../packaging/jabbu-gc.timer)로 매일 04:45, 백업이 끝난 뒤 실행하며 서비스 등록에서 `jabbu-gc.timer`를 이미 켰습니다.
 - **오프사이트 복제**: config에 `offsite`가 있으면 `jabbu-pocket backup`이 로컬 백업 성공 뒤 가장 최근 스냅샷·번들을 `ssh -o BatchMode=yes`(키 인증만)로 `remoteDir`(0700)에 올립니다. 순서: ① 보낼 파일의 해시가 도장의 sha와 다르면 `local_drift`로 실패 → ② `scp -B -p`로 `<이름>.part`에 올림 → ③ 원격 `sha256sum`이 같을 때만 `mv`로 정식 이름(다르면 `.part`를 지우고 이름·도장 그대로) →
@@ -291,19 +293,19 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
   - 재시도는 `jabbu-pocket backup` 재실행입니다(로컬 백업을 한 번 더 만든 뒤 복제). 성공 줄은 `offsite uploaded|present file=… sha256=…`과 `offsite_done files=… removed=… stamp=…`입니다. `offsite.ok`가 36시간 넘으면 `offsite_age` 게이트가 열립니다([건강 게이트](monitors.md#건강-게이트와-자가-보고)).
   - 받는 호스트에 `sha256sum`·`mkdir`·`mv`·`ls`·`rm`과 미리 등록한 ssh 키가 필요합니다(`ssh -o BatchMode=yes <ssh> true`로 확인).
 - **복구** — `jabbu-pocket restore <백업 db 경로> [--yes]`. 데몬을 먼저 멈춥니다(`systemctl --user stop jabbu`). 소켓에 응답하는 데몬이나 `jabbu.lock`을 쥔 프로세스가 있으면 1, 원본 옆에 `-wal`이 있거나(심링크면 실제 경로 옆도) 원본이 하드링크(링크 수 2 이상)여도 2로 거부합니다. 원본은 `~/.jabbu/backups/` 안의 `jabbu-YYYYMMDD-HHMMSS.db`(이름만 줘도 됨)나 절대경로 파일이며 그 밖은 2입니다.
-  - 순서: ① 임시 사본의 `PRAGMA quick_check`=`ok` → ② `origins`·`inbound`·`deliveries` 테이블 확인(없으면 `integrity_check_failed`) → ③ 지금 코드로 임시 사본을 열어 스키마 이행 확인(못 열면 `migration_failed`) → ④ 현재 `jabbu.db`와 `-wal`/`-shm`을 `backups/pre-restore-<stamp>/`로 이동(같은 초에 있으면 `-2`, `-3`…) → ⑤ rename 교체와 fsync. 교체 중 실패하면 원위치로 돌립니다. `--yes`가 없으면 할 일만 출력하고 3으로 끝납니다. 최신 스키마 백업은 구버전 바이너리로 열지 못합니다.
+  - 순서: ⓪ 원본이 마지막 백업 도장(`last-backup.ok`)이 가리키는 파일이면 도장의 sha256과 같아야 함(다르면 `integrity_check_failed`, `no longer matches its backup stamp`) → ① 임시 사본의 `PRAGMA quick_check`=`ok` → ② `origins`·`inbound`·`deliveries` 테이블 확인(없으면 `integrity_check_failed`) → ③ 지금 코드로 임시 사본을 열어 스키마 이행 확인(못 열면 `migration_failed`) → ④ 현재 `jabbu.db`와 `-wal`/`-shm`을 `backups/pre-restore-<stamp>/`로 이동(같은 초에 있으면 `-2`, `-3`…) → ⑤ rename 교체와 fsync. 교체 중 실패하면 원위치로 돌립니다. `--yes`가 없으면 할 일만 출력하고 3으로 끝납니다. 최신 스키마 백업은 구버전 바이너리로 열지 못합니다.
   - 세션·설정 번들은 자동으로 풀지 않습니다. 같은 타임스탬프 번들로 `tar -xzf ~/.jabbu/backups/jabbu-bundle-YYYYMMDD-HHMMSS.tar.gz -C ~/.jabbu sessions config.json`(원본을 덮어씀) 뒤 데몬을 다시 시작합니다.
 
 ## 보안 메모
 
 - 오너가 아닌 사용자의 메시지·버튼 클릭·파일은 무시하거나 "권한 없음"으로 답합니다.
 - 마스킹은 두 겹이며 둘 다 로그·DB 저장·채팅 전송 경로 전부(나가는 메시지의 버튼 라벨·값 포함)에 적용되고 끌 수 없습니다.
-  1. 토큰 모양 형식 패턴은 항상 적용됩니다. 대상은 `xox?-`(`xoxb-`·`xoxp-`·`xoxc-`·`xoxd-` 등), `xapp-`, `sk-*`, `gh*_`, `github_pat_`, Discord 봇 토큰, Entra 시크릿, 주요 클라우드·API 키(`AKIA`·`AIza`·`glpat-`·`npm_`·`sk_live_`/`rk_live_`·`hf_`·`SG.`·`gsk_`·`dop_v1_`·`xai-`), Slack·Discord webhook URL, PEM 개인키입니다.
-  2. 데몬 기동 때 실제 비밀 값을 메모리에 색인합니다(기동 때만 다시 읽음). 대상은 봇 토큰 파일, 비밀 이름의 환경 변수, `JABBU_SECRET_GUARD_FILES`의 콜론 구분 파일입니다(JSON은 비밀 이름 필드만). 값의 16자 조각과 역순·hex·base64 변형까지 `[REDACTED]`로 바꿉니다.
+  1. 토큰 모양 형식 패턴은 항상 적용됩니다. 대상은 `xox?-`(`xoxb-`·`xoxp-`·`xoxc-`·`xoxd-` 등), `xapp-`, `sk-*`, `gh*_`, `github_pat_`, Discord 봇 토큰, Google OAuth 토큰(`ya29.`), Entra 시크릿, 주요 클라우드·API 키(`AKIA`·`AIza`·`glpat-`·`npm_`·`sk_live_`/`rk_live_`·`hf_`·`SG.`·`gsk_`·`dop_v1_`·`xai-`), Slack·Discord webhook URL, PEM 개인키입니다.
+  2. 데몬 기동 때 실제 비밀 값을 메모리에 색인합니다(기동 때만 다시 읽음). 대상은 Discord 봇 토큰, agy OAuth 파일(`~/.gemini/oauth_creds.json`·`~/.gemini/antigravity-cli/antigravity-oauth-token`), 봇 홈 `secrets/` 바로 아래의 일반 파일(하위 폴더·심링크 제외), 비밀 이름의 환경 변수, `JABBU_SECRET_GUARD_FILES`의 콜론 구분 파일입니다(JSON은 비밀 이름 필드만). 16자 미만 값은 색인하지 않고, 그 이상은 값의 16자 조각과 역순·hex·base64 변형까지 `[REDACTED]`로 바꿉니다.
 - `discord_send_file`은 다음 파일을 올리지 않습니다.
   - `~/.jabbu/secrets`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.omp/agent`, `~/.agy-accounts`, `~/.gemini`, `~/.git-credentials`, `~/.netrc`, `~/.config/gh`, `~/.config/gcloud`, `~/.npmrc`, `~/.kube`, `~/.docker` 아래 파일. 링크는 실제 경로로 판정하고, 하드링크는 링크 수 2 이상일 때 이 디렉터리들의 파일과 inode를 대조합니다.
   - 토큰 모양 내용·개인키(`-----BEGIN … PRIVATE KEY-----`)·알려진 비밀 값이 든 파일. 내용 검사는 크기와 무관하게 50MB 상한까지 파일 전체를 1MB 조각(경계 4096자 겹침)으로 읽습니다.
 - 설정 `"hostTools": { "extraForbiddenPaths": ["~/my-private", "/srv/keys"] }`로 금지 경로를 더할 수 있습니다(`~/…` 또는 절대경로, 같은 방식으로 판정). `jabbu-pocket reload`로 재시작 없이 반영됩니다.
-- omp 자식 프로세스와 `omp`·`agy` `--version` 확인(데몬 시작·`doctor`·`status`·현황판)은 환경 변수 `JABBU_*`를 지우고 시작합니다. 시스템 프롬프트에는 위험 명령 금지 규칙과 `~/.jabbu/secrets` 읽기 금지가 붙습니다.
+- omp 자식 프로세스와 `omp`·`agy` `--version` 확인(데몬 시작·`doctor`·`status`·현황판)은 환경 변수 중 이름이 `JABBU_`·`SLACK_`·`LD_`·`DYLD_`로 시작하는 것을 지우고 시작합니다(`omp/env.ts`). 시스템 프롬프트에는 위험 명령 금지 규칙과 `~/.jabbu/secrets` 읽기 금지가 붙습니다.
 - omp는 jabbu-pocket와 같은 유닉스 사용자로 실행돼 OS 권한으로는 토큰 파일 접근을 막지 못하니, 더 강하게 격리하려면 별도 사용자로 실행합니다.
 - omp 확장 `wiki-session-note`가 설치돼 있으면 봇 세션에서는 `OMP_WIKI_NOTE_DISABLE=1`로 끕니다.

@@ -19,9 +19,7 @@
 
 ---
 
-jabbu-pocket는 Discord DM과 채널에서 받은 요청을 내 서버의 [omp](https://github.com/can1357/oh-my-pi)(oh-my-pi, 터미널에서 도는 AI 코딩 에이전트)에게 넘기고, 답을 같은 대화로 돌려보냅니다. 봇을 설치하고 명령할 수 있는 사람은 한 명이고, 이 사람을 오너라고 부릅니다. 대화를 맡을 에이전트는 omp(기본)·Antigravity CLI(agy) 가운데 고릅니다. 봇의 안내 문구와 문서는 한국어입니다.
-
-jabbu-pocket는 Discord DM·채널의 요청을 내 서버의 [omp](https://github.com/can1357/oh-my-pi)(oh-my-pi, 터미널 AI 코딩 에이전트)에게 넘기고 답을 같은 대화로 돌려보냅니다. 설치하고 명령할 수 있는 사람은 오너 한 명입니다. 대화 에이전트는 omp(기본)·Antigravity CLI(agy) 중에서 고릅니다. omp 코드는 한 줄도 고치지 않고 그 위에 채팅(Discord)·장부(받은 메시지와 보낸 답을 모두 적는 SQLite DB)·승인·운영 계층을 얹습니다. 봇 문구와 문서는 한국어입니다.
+jabbu-pocket는 Discord DM과 채널에서 받은 요청을 내 서버의 [omp](https://github.com/can1357/oh-my-pi)(oh-my-pi, 터미널에서 도는 AI 코딩 에이전트)에게 넘기고, 답을 같은 대화로 돌려보냅니다. omp 코드는 한 줄도 고치지 않고 그 위에 채팅(Discord)·장부(받은 메시지와 보낸 답을 모두 적는 SQLite DB)·승인·운영 계층을 얹습니다. 봇을 설치하고 명령할 수 있는 사람은 한 명이고, 이 사람을 오너라고 부릅니다. 대화를 맡을 에이전트는 omp(기본)·Antigravity CLI(agy) 가운데 고릅니다. 봇의 안내 문구와 문서는 한국어입니다.
 
 - 휴대폰에서 한 줄로 서버의 저장소를 고치고 검사 증거와 함께 결과를 받습니다.
 - 되돌릴 수 없는 일 앞에서만 버튼으로 승인을 묻고 나머지는 끝까지 마친 뒤 보고합니다.
@@ -59,7 +57,7 @@ omp login                                  # 모델 공급자 하나 이상
 omp models                                 # 모델이 하나 이상 보여야 합니다(비면 봇의 모든 답이 실패)
 ```
 
-**2. 릴리즈 설치:** 최신 안정 릴리즈를 `~/opt/jabbu`에 받고 의존성을 설치한 뒤 `jb`(`jabbu-pocket`의 짧은 이름)를 연결합니다. 폴더는 `JABBU_DIR`, 태그는 `JABBU_TAG`로 바꿉니다. 손으로 하려면 [설치 › 소스 받기](docs/install.md#1-소스-받기). 이 폴더는 운영용이라 `jb update`가 새 릴리즈로 옮기므로 직접 고치지 않고, 개발·PR은 별도 clone에서 합니다.
+**2. 릴리즈 설치:** 최신 안정 릴리즈를 `~/opt/jabbu`에 받고 의존성을 설치한 뒤 `jb`(`jabbu-pocket`의 짧은 이름)를 연결합니다. 폴더는 `JABBU_DIR`, 태그는 `JABBU_TAG`로 바꾸고 `JABBU_NO_LINK=1`이면 `bun link`를 건너뜁니다. 폴더가 이미 있으면 덮어쓰지 않고 멈춥니다(업데이트는 `jb update`). 손으로 하려면 [설치 › 소스 받기](docs/install.md#1-소스-받기). 이 폴더는 운영용이라 `jb update`가 새 릴리즈로 옮기므로 직접 고치지 않고, 개발·PR은 별도 clone에서 합니다.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gimso2x/jabbu-pocket/main/install.sh | bash

@@ -2,24 +2,25 @@
 [← 사용 설명서](guide.md)
 
 ## herdr(선택)
-herdr는 `runtime: "herdr"`(기본) 원격 호스트, `herdrBoard`, herdr 폴백 agy 워커에만 필요합니다. 없어도 데몬·대화·모니터·백업, `jabbu_dispatch` simple(`omp -p`), 로컬 `[TASK]`(데몬 Mailbox의 omp RPC 자식), `runtime: "ssh-omp"` 호스트·`dispatchPool`, 헤드리스 agy 워커는 돕니다. herdr로 돌던 `[TASK]`는 끝까지 herdr로 돕니다(행의 `tasks.runtime`).
+herdr는 `runtime: "herdr"`(기본) 원격 호스트, `herdrBoard`, `workerOmpArgs`, `workerAgy`(agy 워커)에만 필요합니다. 없어도 데몬·대화·모니터·백업, `jabbu_dispatch` simple(`omp -p`), 로컬 `[TASK]`(데몬 Mailbox의 omp RPC 자식), `runtime: "ssh-omp"` 호스트·`dispatchPool`은 돕니다. herdr로 돌던 `[TASK]`는 끝까지 herdr로 돕니다(행의 `tasks.runtime`).
 
 - 켜기: config에 `"herdr": {}`(PATH의 `herdr`) 또는 `"herdr": {"bin": "/절대경로/herdr"}`. 자동 감지하지 않고, 바꾸면 `reload`가 `restart_required=herdr`를 알리니 재시작합니다. `daemon_ready` 로그가 `herdr=on`/`herdr=off`를 보입니다.
-- 꺼짐: `runtime: "herdr"` 호스트로의 `host` 위임은 오류, 헤드리스 포트 없는 agy 요청은 omp 등급 워커로 뜹니다. 기동 때 herdr로 돌던 `working`·`blocked` 작업이 있으면 `tasks_orphaned count=N` 경고를 한 번 남기고 그 행은 건드리지 않습니다(`jabbu-pocket tasks` list·close는 그대로).
-- `herdr` 없이 `herdrBoard`, 비어 있는 `dispatchHosts`, `ssh-omp`가 아닌 호스트가 섞인 `dispatchHosts`를 넣으면 `config_invalid field=herdr`입니다(`ssh-omp` 호스트만이면 통과).
+- 꺼짐: `runtime: "herdr"` 호스트로의 `host` 위임은 오류이고, `workerAgy`를 못 넣으니 `worker: "agy"` 요청은 omp 등급 워커로 뜹니다. 기동 때 herdr로 돌던 `working`·`blocked` 작업이 있으면 `tasks_orphaned count=N` 경고를 한 번 남기고 그 행은 건드리지 않습니다(`jabbu-pocket tasks` list·close는 그대로).
+- `herdr` 없이 `herdrBoard`·`workerOmpArgs`·`workerAgy`, 비어 있는 `dispatchHosts`, `ssh-omp`가 아닌 호스트가 섞인 `dispatchHosts`를 넣으면 `config_invalid field=herdr`입니다(`ssh-omp` 호스트만이면 통과). `herdr.bin`은 절대경로여야 하고 `bin` 말고 다른 키는 거부됩니다.
 - herdr 워커의 대기 알림에는 `herdr integration install omp`가 필요합니다. `doctor`는 `herdr integration status`의 `omp:` 줄이 `current`면 `ok herdr omp integration`, 아니면 `fail herdr omp integration … (warning only)`을 냅니다(dispatchHosts는 ssh로 같은 점검, 종료 코드 불변).
 
 ## `jabbu_dispatch`
-채팅 세션의 host tool `jabbu_dispatch(task, mode?, name?, host?, cwd?, taskSpec?)`(레인·모니터 세션엔 없음). `host`는 herdr가 켜졌거나 `ssh-omp` 호스트가 설정됐을 때 `dispatchHosts` 키 또는 `auto`·`local`.
+채팅 세션의 host tool `jabbu_dispatch(task, mode?, name?, host?, cwd?, taskSpec?, force?, enqueueOnFull?)`(레인·모니터 세션엔 없음). `host`는 herdr가 켜졌거나 `ssh-omp` 호스트가 설정됐을 때 `dispatchHosts` 키 또는 `auto`·`local`.
 
-- `mode`는 `simple`·`worker` 둘입니다. `mode=simple`(기본): `omp -p` 한 번, 최종 출력만 반환(10분 상한, 출력 8천자).
+- `mode`는 `simple`·`worker` 둘입니다. `mode=simple`(기본): `omp -p` 한 번, 최종 출력만 반환(10분 상한, 출력 8천자). `mode`를 생략해도 `name`·`cwd`가 있으면 worker로 보고, 명시한 `mode=simple`에 `name`·`cwd`·`taskSpec`·`host`(`local` 제외)를 같이 주면 오류입니다.
 - `mode=worker`: 여러 단계·하루 넘는 작업. 답은 채팅에 가지 않고 카드·알림만 올라옵니다.
   - `taskSpec`을 채우면 [TASK] 등록(재개 포함). `name`(`t-YYYYMMDD-NN`)만 주면 진행 조회, `name`+`task`는 후속 지시입니다.
   - `taskSpec` 없는 로컬 시작은 오류입니다(`host`를 주면 원격 herdr 자유 형식 시작은 됨).
   - 로컬 [TASK](`taskSpec`에 `host` 없음)는 herdr 없이 데몬이 Mailbox origin `jabbu/task/<에이전트>`의 omp RPC 자식으로 돌리며 레인처럼 재시작 뒤 이어 돕니다.
-- `host`(예: `host=wsl`·`host=auto`·`host=local`): `dispatchHosts` 호스트에서 ssh로 띄웁니다. `runtime: "ssh-omp"`는 원격 `omp`, 기본 `"herdr"`는 원격 herdr. `auto`는 `dispatchPool` 정책으로 로컬·원격 여유 자원을 비교합니다.
+- `host`(예: `host=wsl`·`host=auto`·`host=local`): `dispatchHosts` 호스트에서 ssh로 띄웁니다. `runtime: "ssh-omp"`는 원격 `omp`, 기본 `"herdr"`는 원격 herdr. `auto`는 `taskSpec` 신규 등록에서만 쓸 수 있고(재개엔 오류, 원래 호스트에서 이어 감) `dispatchPool` 정책으로 로컬·원격 여유 자원을 비교합니다. `local`은 `taskSpec`이 없으면 `host`를 안 준 것과 같습니다.
   - 원격 인자(herdr 경로·cwd·지시문)는 하나씩 작은따옴표로 감싸 보냅니다. cwd는 정확히 `~`만 원격 홈으로 풀리고 `~/…`는 글자 그대로이니 절대경로를 줍니다.
   - 새 원격 시작 전에 `cwd`(없으면 호스트 `workDir`, 그것도 없으면 `~`)를 호스트에서 `realpath`로 확인합니다(후속·읽기는 점검 없음). 없거나 파일이면 `시작 거부: <호스트> <사유>`이며 `$HOME`으로 대신하지 않습니다. 통과하면 호스트가 돌려준 실제 경로에서 시작하고(비밀 디렉터리 규칙 재적용) 결과의 `cwd`도 그 경로입니다.
+- `force: true`: `taskSpec` 신규 등록이 `시작 거부: 호스트 여유`(메모리·디스크)나 프로바이더 쿼터 보류로 거부된 뒤 오너가 강행을 명시했을 때만 줍니다. 오너 승인 카드를 거치고 거부·시간 초과면 시작하지 않습니다.
 - **동결**: `jabbu-pocket freeze` 중에는 "동결 중" 오류([동결(킬스위치)](operations.md#동결킬스위치)).
 
 #### 감사 로그와 외부 호출 타임아웃
@@ -40,6 +41,7 @@ herdr는 `runtime: "herdr"`(기본) 원격 호스트, `herdrBoard`, herdr 폴백
   - 절 경계: 구두점(`;`·`,`·`，`·`、`, 뒤에 공백이 오는 `.`·`。`·`!`·`?`), `and`·`then`·`but`·`after`·`before`, `하고`·`한 뒤`·`한 다음`·`한 후`·`해서`·`하여`·`그리고`·`다음에`·`후에`·`뒤에`·`하지만`·`으나`·`는데`·`으면서`(`don't be afraid to`는 재촉으로 읽음). 명령 글자와 그 절 안 괄호 내용은 표지로 보지 않고, 괄호 안 명령은 안팎 절을 함께 봅니다.
   - 예: `git reset --hard origin/main 하고, rebase는 하지 마`는 고위험, `데몬 재시작(systemctl --user restart jabbu)는 하지 않는다`는 주의.
 - **판정**: 고위험은 오너 승인 카드를 거쳐 승인일 때만 내보냅니다(taskSpec 신규는 등록 위험등급 L3 이상으로 상향). 거부·시간 초과·답장·승인 장치 없음이면 워커·워크트리·등록 행 없이 오류입니다. 주의는 그대로 내보내고 결과 끝에 `위험 검사: advisory (<규칙>)`. simple도 같고 승인 시 출력 끝에 `위험 검사: high_risk 승인됨 (<규칙>)`, 조회만 하는 호출은 검사하지 않습니다. 로그 `dispatch_risk_advisory`·`dispatch_risk_high`·`dispatch_risk_approved`·`dispatch_risk_refused`.
+- **오너 차단 목록**: config `hostTools.extraDenyCommands`(fnmatch 명령 글롭)에 걸리면 고위험 판정과 별개로 승인 카드로도 못 넘기고 `오너 명령 차단 목록(<패턴>)에 걸려 실행할 수 없습니다` 오류입니다(로그 `dispatch_owner_deny_blocked`).
 
 ## [TASK] 상태 문서
 `taskSpec`을 채우면 아래를 한 번에 만듭니다.
@@ -87,6 +89,8 @@ herdr는 `runtime: "herdr"`(기본) 원격 호스트, `herdrBoard`, herdr 폴백
 - 카드: 접수 `🚀 접수 · <제목>`, 도달 `🔍 머지 대기 · <제목>`(수락기준 n/m·재실행 검사 p/q·브랜치·워커·요약·경고·오너 멘션), 막힘 `🚧 막힘 · <제목>`, 리뷰 대기 `⏳ 리뷰 대기 · <제목>`, 에이전트 없음 `👻`·워커 대기 `⏸`·nudge 상한 `🔁`. 머지 대기·리뷰 대기 카드에는 `머지` 버튼(primary)과 `머지 = close → ff merge → push → 정리 · 재시작은 포함 안 됨` 줄이 붙습니다.
 - `머지` 버튼은 스레드에 "머지해"라고 답한 것과 같습니다. `🔘 머지 (버튼)` 글과 오너 글 `머지해`가 들어가 세션이 오너 승인 규칙대로 close·머지·push하고(새 권한 없음) 카드는 `▶ 머지 요청됨 · HH:MM`이 됩니다. 재클릭 `task_merge_ignored reason=duplicate`, review가 아니거나 없는 작업 `task_merge_ignored`+카드에 이유, 스레드에 못 넣으면 `task_merge_inject_rejected`+`⚠️ 머지 요청을 넣지 못함 — 스레드에 "머지해"라고 답해 주세요`. 오너가 아닌 클릭은 거부됩니다.
 - **`추천대로` 버튼**: `recommend`가 있는 막힘 카드에만 붙고(`추천대로 = 위 추천 그대로 진행 · 다른 결정은 이 스레드에 답장`), 누르면 "추천대로"라고 답한 것과 같습니다. `🔘 추천대로 (버튼)` 글과 오너 글 `추천대로 (추천: <카드의 추천 300자>)`가 들어가고 카드는 `▶ 추천대로 진행 요청됨 · HH:MM — 추천: <120자>`가 됩니다. 재클릭 `task_recommend_ignored reason=duplicate`, 막힘 아님·없는 작업 `task_recommend_ignored`+`이미 처리됐거나 막힌 상태가 아님 (…)`, 못 넣음 `task_recommend_inject_rejected`+`⚠️ 추천을 넣지 못함 — 스레드에 "추천대로"라고 답해 주세요`.
+
+- **`취소`·`⏹ 중지`·`워커가 고치기` 버튼**(오너만): 접수 카드의 `⏹ 중지`는 워커의 현재 실행을 한 번만 중지합니다(`⏹ 버튼은 현재 실행을 한 번만 중지합니다(오너 전용)`). 머지 대기·막힘 카드의 `취소`는 확인 카드(`⚠️ 취소 확인`)에서 `취소 확정`(`cancelled`로 닫음·워커 종료·워크트리와 브랜치는 보존·되돌릴 수 없음)이나 `유지`(원래 카드로)를 고르게 하고, 반영 중이거나 재시작 준비 중이면 받지 않습니다. 저장소가 PR로 반영되면(`lanes.land` `mode: "pr"`) 머지 버튼 이름이 `PR 올리기`입니다. PR 반영이 `blocked`·`held`로 멈추면 `⛔ PR 반영 멈춤: <사유>`(보류는 `보류`) 카드에 `워커가 고치기`(멈춘 사유를 "머지해" 대신 워커에게 넘겨 고치게 함)·`PR 다시 올리기`·`취소`가 붙습니다.
 
 #### 막힘과 재도전
 막히면 에이전트가 PROGRESS.md에 `status: blocked`·`blocked_reason`·`question`·`recommend`·`impact`를 적고, 스윕이 `🚧 멈춤 · <제목> — 결정이 필요합니다.`(오너 멘션, `*사유*`·`*질문*`·`*추천*`·`*영향*`·`*지금 단계*`, `작업 보드`)로 올립니다.
@@ -136,7 +140,8 @@ jabbu-pocket tasks resume <T-…>                      # 멈춤 해제(스윕 �
 
 ```sh
 jabbu-pocket tasks queue list [--status queued|needs_approval|dispatching|dispatched|failed|cancelled|all] [--json]
-jabbu-pocket tasks queue add --origin <key> --spec <file> --task <file|text> [--priority N] [--source manual|retro|monitor] [--dedupe <key>]
+jabbu-pocket tasks queue add --origin <key> --spec <file> --task <file|text> [--priority N] [--campaign <id>] [--source manual|retro|monitor]
+                             [--dedupe <key>] [--ttl-hours N] [--host <이름>] [--thread <ts>] [--worker agy]
 jabbu-pocket tasks queue cancel <queue_id>           # 기다리는 행만(dispatching은 못 함)
 jabbu-pocket tasks queue resume                      # 서킷 브레이커를 오너가 수동으로 풂
 ```
@@ -155,8 +160,9 @@ jabbu-pocket tasks queue resume                      # 서킷 브레이커를 �
 "taskAutoLand": { "repos": ["/home/me/work/jabbu", "/home/me/work/home-bot"], "maxRisk": "L2" }
 ```
 
-- 봇이 도는 호스트의 TASK(`dispatchHosts` 원격 TASK는 설정과 무관하게 늘 오너에게 묻습니다). TASK 저장소의 git 공통 디렉터리(`git rev-parse --git-common-dir`)가 `repos` 항목과 같아야 합니다(같은 저장소의 다른 워크트리는 맞고 이름만 비슷한 저장소는 아님).
+- 봇이 도는 호스트의 TASK, 또는 `dispatchHosts` 원격 TASK 중 그 저장소가 이 머신의 복제본에 매핑된 것(`dispatchHosts.<호스트>.repos` 또는 `lanes.land.<저장소>.remotes.<호스트>`, 위험등급이 `review.confident` 밴드 밖일 때만). 매핑이 없는 원격 TASK는 설정과 무관하게 오너에게 묻습니다. TASK 저장소(원격은 매핑된 이 머신의 복제본)의 git 공통 디렉터리(`git rev-parse --git-common-dir`)가 `repos` 항목과 같아야 합니다(같은 저장소의 다른 워크트리는 맞고 이름만 비슷한 저장소는 아님).
 - 위험등급 ≤ `maxRisk`(기본 `L2`), 봇이 워크트리에서 다시 돌린 `[check: …]`가 1개 이상이고 모두 통과.
+- 바뀐 파일이 보호 구역(`src/tasks/protected-paths.ts`, [설계 코어 §4](architecture.md#4-보호-구역))에 닿으면 등록 위험등급이 그 경로 하한(L3·L4) 이상이어야 하고(`보호 구역 변경: 등록 위험 L2 < 경로 하한 L3`), PROGRESS.md 단계가 모두 완료여야 합니다.
 - 무결성 경고와 "같은 커밋 증거" 경고가 없고, 봇이 동결(`jabbu-pocket freeze`) 상태가 아님.
 
 못 채우면 `머지` 버튼 카드에 `자동 머지 안 함: <이유>`, 자동 투입이 실패하면 `⚠️ 자동 머지를 시작하지 못해 직접 정해 주세요.`가 붙습니다. `jabbu-pocket reload`로 바로 켜고 끕니다([재시작 없이 설정 반영](operations.md#재시작-없이-설정-반영)). `herdr` 없이도 씁니다.
@@ -168,7 +174,7 @@ jabbu-pocket tasks queue resume                      # 서킷 브레이커를 �
 로컬 `[TASK]`(자동 머지와 `머지` 버튼)는 코어가 모델 없이 반영합니다: ① 기준 브랜치가 앞서면 task worktree에서 rebase ② outcome.md·PROGRESS.md의 옛 증거 해시를 patch-id로 짝지어 바꾼 커밋 추가 ③ 끝을 SHA로 고정해 재판정(재실행 검사·무결성) ④ 레인과 같은 lander로 ff 머지·push·worktree/브랜치·워커(herdr 행이면 워크스페이스) 정리·`done`(actor `core-land`). push 거부 시 머지·`done`은 두고 "손으로 push" 경고 카드만 올립니다.
 
 #### 모델 턴으로 넘기는 경우(handoff)
-판단이 필요하면 봇이 스레드에 "머지해"를 넣어 모델 턴으로 넘깁니다: rebase 충돌, 짝 없는 증거 해시, rebase 뒤 변경 유실, worktree의 커밋 안 된 변경(추적 안 된 파일 포함), 재판정 문제·무결성 경고·판정 오류, 검증 뒤 브랜치 이동, 원격 호스트 `[TASK]`(언제나), 실제 라이브 체크아웃일 수 있는 `origin`(`host:path`인데 `.git`으로 끝나지 않는 원격, 또는 `receive.denyCurrentBranch`가 `ignore`·`updateInstead`인 로컬 체크아웃; 평범한 로컬 경로·bare 저장소는 해당 없음).
+판단이 필요하면 봇이 스레드에 "머지해"를 넣어 모델 턴으로 넘깁니다: rebase 충돌, 짝 없는 증거 해시, rebase 뒤 변경 유실, worktree의 커밋 안 된 변경(추적 안 된 파일 포함), 재판정 문제·무결성 경고·판정 오류, 검증 뒤 브랜치 이동, 저장소가 이 머신의 복제본에 매핑되지 않은 원격 호스트 `[TASK]`, 실제 라이브 체크아웃일 수 있는 `origin`(`host:path`인데 `.git`으로 끝나지 않는 원격, 또는 `receive.denyCurrentBranch`가 `ignore`·`updateInstead`인 로컬 체크아웃; 평범한 로컬 경로·bare 저장소는 해당 없음).
 
 반영 직전에 동결·멈춤·`autoland.hold`·상태 변화가 보이면 아무것도 넣지 않고 멈춥니다. 같은 `[TASK]`의 자동 머지·버튼은 한 번에 하나만 돕니다(넘긴 "머지해" 턴이 끝날 때까지 포함; 그 사이 호출은 "이미 반영 중"). 작업 레인도 같은 `taskAutoLand`를 쓰지만 머지는 코어가 직접 합니다([작업 레인](#작업-레인)의 "머지").
 
@@ -212,18 +218,20 @@ jabbu-pocket tasks queue resume                      # 서킷 브레이커를 �
 - `--repo <owner/name>`(기본 origin 원격), `--limit <n>`(기본 50). 수정 커밋은 스스로 만들지 않아(`ports` 주입으로 확장) 기본 포트에서 미해결 리뷰가 남은 PR은 코멘트 없이 사유와 함께 blocked입니다.
 
 ## 작업 레인
-`작업: <제목> @<프로젝트 절대경로>` 메시지나 host tool `jabbu_work_start`로 별도 스레드의 레인이 열려, 그 경로의 git 저장소 전용 worktree에서 일합니다.
+`작업: <제목> @<프로젝트 절대경로>` 메시지나 host tool `jabbu_work_start`로 레인이 열려, 그 경로의 git 저장소 전용 worktree에서 일합니다. `작업:` 메시지는 별도 스레드를 열고, `jabbu_work_start`는 호출한 대화가 이미 스레드이면 그 대화의 첫 레인이 그 스레드를 그대로 쓰며 그 밖에는 새 스레드를 엽니다.
 - 모델은 오너가 레인을 달라고 했거나, 오너와의 스레드가 따로 필요하거나, 결과를 외부 PR로 낼 때(`externalPr`)만 스스로 엽니다. 그 밖의 긴 구현은 `[TASK]` 위임(`jabbu_dispatch`)이 기본입니다.
 - 레인 ID `L-YYYYMMDD-NN`(봇 시간대 날짜). 저장소 옆 `<저장소>-l-yyyymmdd-nn` worktree의 브랜치 `lane/L-YYYYMMDD-NN`에서 일하고(경로가 하위 디렉터리였으면 worktree 안 같은 하위 경로) 저장소 체크아웃은 안 건드립니다. git 저장소가 아니거나 HEAD가 분리됐거나 경로에 영숫자·`_ . / -` 밖의 문자가 있으면 시작하지 않습니다. 동시에 최대 4개(레인마다 worktree라 같은 저장소에도 여럿).
-- `🔄 제목` 루트와 `⏳` 상태 메시지(15분마다, 단계 보고 시 바로 갱신)를 두고 `jabbu_lane_progress`로 보고합니다. 보고에는 `evidence: {file}`(worktree 안 일반 파일; 심볼릭 링크·worktree 밖 거부)이 필요하고 코어가 sha256을 같이 기록합니다(현황판 레인 줄 툴팁). 증거가 없거나 확인 실패면 `progress not recorded: <이유>`이며, 오너에게 묻는 `needsOwner: true` 보고만 증거 없이 받습니다.
+- `🔄 제목` 루트와 `⏳` 상태 메시지(15분마다, 단계 보고 시 바로 갱신)를 두고 `jabbu_lane_progress`로 보고합니다. 보고에는 `evidence`가 필요합니다: `{file}`(worktree 안 일반 파일, 10MiB 이하; 심볼릭 링크·worktree 밖 거부) 또는 `{toolCallId}`(이 세션에서 오류 없이 끝난 도구 호출, `jabbu_*` 도구는 제외) 중 하나이고 코어가 sha256을 같이 기록합니다(현황판 레인 줄 툴팁). 증거가 없거나 확인 실패면 `progress not recorded: <이유>`이며, 오너에게 묻는 `needsOwner: true` 보고만 증거 없이 받습니다.
 - **자동 재촉 없음**: 완료 주장 없이 턴이 끝나도 코어는 안 보냅니다. 끝났으면 `jabbu_claim_done`, 오너 결정이 필요하면 `jabbu_lane_progress`의 `needsOwner: true`(현황판 표시).
 - 레인 점검(tick)은 데몬 스윕과 함께 15초마다 돕니다(`DEFAULT_SWEEP_MS = 15_000`, `src/ops/heartbeat.ts`).
 
 #### `jabbu_work_start` 인자
 - `acceptance`: 수락기준 목록. 끝에 `[check: …]`([`[check:]` 재실행 검사](#check-재실행-검사)), 형식이 틀리면 시작하지 않습니다. `작업: …`으로 연 레인은 수락기준이 없습니다.
 - `risk`: `L0`~`L4`, 생략 시 `L3`.
-- `scope`: 바꿀 수 있는 저장소 상대 glob. 클레임 때 바뀐 파일을 대조해 밖의 파일이 있으면 자동 머지를 막고 카드에 `범위 밖 N개`. 없으면 검사 안 함.
+- `scope`: 바꿀 수 있는 저장소 상대 glob. 클레임 때 바뀐 파일을 대조해 밖의 파일이 있으면 자동 머지를 막고(`범위 밖 파일 N개`) 카드에 `⚠️ 범위 밖 파일 N개: …`를 보입니다. 없으면 검사 안 함. 범위와 무관하게 바뀐 파일이 보호 구역([설계 코어 §4](architecture.md#4-보호-구역))에 닿으면 클레임 때 레인 위험등급을 그 경로 하한(L3·L4)까지 올리고 카드에 `⚠️ 보호 구역 변경으로 위험 L3: <파일>`을 보입니다.
 - `model`: `high`|`middle`|`low`(`lanes.models`). 생략 시 위험등급(`L0`~`L1` low, `L2` middle, `L3` 이상·등급 없음 high; `L3` 이상은 `model`을 줘도 항상 high). `tierReason`(카드에 보임), `tierConfidence`(0~1).
+- `workflow`: `{name, reason}`(둘 다 필수). 레인이 도는 워크플로 하나(`jevify`·`super`·`superstack`·`super-graph`·`super-plan`·`super-loop`·`super-run`·`super-research`)로, 그 키워드가 레인 첫 프롬프트를 엽니다. 생략하면 키워드를 안 붙이고 본문 글자로는 고르지 않습니다.
+- `force`: `시작 거부: 호스트 여유`나 `프로바이더 쿼터 보류`를 오너가 강행하라고 명시했을 때만 `true`(오너 승인 카드를 거침).
 - `after`, `externalPr`: 아래 소절.
 
 #### 선행 예약(`after`)
