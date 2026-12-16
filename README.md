@@ -65,7 +65,7 @@ omp models                                 # 모델이 하나 이상 보여야 �
 curl -fsSL https://raw.githubusercontent.com/gimso2x/jabbu-pocket/main/install.sh | bash
 ```
 
-끝에 **메모리 임베딩**(선택)을 설치할지 묻습니다(기본 아니요). `y`면 harrier-oss-v1-0.6b 모델을 받아 docker로 이 호스트에 임베딩 서버를 띄우고 봇 omp의 기억(mnemopi)에 연결합니다. 묻지 않게 하려면 `curl … | JABBU_MEMORY_EMBEDDING=local bash`(설치)·`off`(건너뜀)·`http(s)://…/v1`(이미 있는 서버, 키는 `JABBU_MEMORY_EMBEDDING_KEY_FILE`)로 정하고, 나중에는 `jb omp embedding setup`으로 합니다([메모리 임베딩](docs/install.md#8-메모리-임베딩선택)).
+끝에 **메모리 임베딩**(선택)을 설치할지 묻습니다(기본 아니요). `y`면 harrier-oss-v1-0.6b 모델을 받아 docker로 이 호스트에 임베딩 서버를 띄우고 omp의 기억(mnemopi)에 연결합니다(설치 때는 봇 설정이 아직 없어 사람의 `~/.omp/agent`에 쓰고, 봇 전용 `ompProfile`은 `init` 뒤 `jb omp embedding setup`을 다시 돌립니다). 묻지 않게 하려면 `curl … | JABBU_MEMORY_EMBEDDING=local bash`(설치)·`off`(건너뜀)·`http(s)://…/v1`(이미 있는 서버, 키는 `JABBU_MEMORY_EMBEDDING_KEY_FILE`)로 정하고, 나중에는 `jb omp embedding setup`으로 합니다([메모리 임베딩](docs/install.md#8-메모리-임베딩선택)).
 
 **3. Discord 봇 만들기:** [Discord 봇 만들기](docs/discord.md)대로 봇을 만들고 **Message Content Intent**만 켠 뒤 서버에 초대합니다. 봇 토큰·Application ID·내 사용자 ID를 준비합니다.
 

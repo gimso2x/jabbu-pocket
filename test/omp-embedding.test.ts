@@ -1,11 +1,17 @@
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type EmbeddingDeps, ompEmbeddingCommand } from "../src/cli/omp-embedding";
 import { backfillDb, embeddingCounts, embedTexts, mnemopiDbs } from "../src/cli/omp-embedding-backfill";
-import { ensureModel, LOCAL_IMAGE, startLocalServer } from "../src/cli/omp-embedding-local";
+import {
+	ensureApiKey,
+	ensureModel,
+	LOCAL_IMAGE,
+	serverCommand,
+	startLocalServer,
+} from "../src/cli/omp-embedding-local";
 import type { RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
@@ -81,6 +87,30 @@ describe("embedTexts", () => {
 	});
 });
 
+describe("embedTexts index check", () => {
+	const answer = (data: unknown[]) => async () => Response.json({ data });
+	test("rows are placed by index; a duplicate, missing or out-of-range index is refused", async () => {
+		const e = { url: "http://x/v1", model: MODEL };
+		const swapped = answer([
+			{ index: 1, embedding: [2] },
+			{ index: 0, embedding: [1] },
+		]);
+		expect(await embedTexts(e, ["a", "b"], swapped)).toEqual([[1], [2]]);
+		for (const rows of [
+			[{ embedding: [1] }, { embedding: [2] }],
+			[
+				{ index: 0, embedding: [1] },
+				{ index: 0, embedding: [2] },
+			],
+			[
+				{ index: 0, embedding: [1] },
+				{ index: 5, embedding: [2] },
+			],
+		])
+			expect(await embedTexts(e, ["a", "b"], answer(rows))).toBe("response index does not match the batch");
+	});
+});
+
 describe("backfillDb", () => {
 	test("embeds live memories, replaces old-model vectors in place, then resets the old model's leftovers", async () => {
 		const path = join(tempDir("emb-bf-"), "mnemopi.db");
@@ -93,7 +123,7 @@ describe("backfillDb", () => {
 		db.close();
 		const s = fakeServer();
 		const r = await backfillDb(path, { url: s.url, model: MODEL, key: KEY }, quiet);
-		expect(r).toEqual({ db: path, pending: 2, embedded: 2, failed: 0, staleRemoved: 1 });
+		expect(r).toEqual({ db: path, pending: 2, embedded: 2, failed: 0, skipped: 0, staleRemoved: 1 });
 		// `embed_text` is what mnemopi embeds for a working memory; the episode already had a current vector.
 		expect(s.seen.flat().sort()).toEqual(["one", "short"]);
 		const after = new Database(path, { readonly: true });
@@ -166,6 +196,51 @@ describe("backfillDb", () => {
 		expect(embeddingsOf(new Database(path, { readonly: true }))).toEqual([]);
 	});
 
+	test("a memory changed in flight is skipped, not counted, and the old model's vector stays until a rerun", async () => {
+		const path = join(tempDir("emb-skip-"), "mnemopi.db");
+		const db = bank(path);
+		db.run("INSERT INTO working_memory VALUES ('w', 'before', NULL, NULL), ('v', 'steady', NULL, NULL)");
+		db.run("INSERT INTO memory_embeddings (memory_id, embedding_json, model) VALUES ('w', '[9]', 'old-model')");
+		db.close();
+		const racing = fakeServer({
+			onRequest: () => {
+				const writer = new Database(path);
+				writer.run("UPDATE working_memory SET content = 'after' WHERE id = 'w'");
+				writer.close();
+			},
+		});
+		const first = await backfillDb(path, { url: racing.url, model: MODEL, key: KEY }, quiet);
+		expect(first).toMatchObject({ pending: 2, embedded: 1, failed: 0, skipped: 1, staleRemoved: 0 });
+		expect(embeddingsOf(new Database(path, { readonly: true }))).toEqual([
+			{ id: "v", model: MODEL },
+			{ id: "w", model: "old-model" },
+		]);
+		const second = await backfillDb(path, { url: fakeServer().url, model: MODEL, key: KEY }, quiet);
+		expect(second).toMatchObject({ pending: 1, embedded: 1, skipped: 0, failed: 0 });
+		expect(embeddingsOf(new Database(path, { readonly: true }))).toEqual([
+			{ id: "v", model: MODEL },
+			{ id: "w", model: MODEL },
+		]);
+	});
+
+	test("an auth error stops the pass without a retry per text, and a 500 is not retried cut shorter", async () => {
+		const path = join(tempDir("emb-auth-"), "mnemopi.db");
+		const db = bank(path);
+		db.run("INSERT INTO working_memory VALUES ('a', 'one', NULL, NULL), ('b', 'two', NULL, NULL)");
+		db.close();
+		const s = fakeServer();
+		const r = await backfillDb(path, { url: s.url, model: MODEL, key: "wrong" }, quiet);
+		expect(r).toMatchObject({ pending: 2, embedded: 0, failed: 2, staleRemoved: 0 });
+		expect(s.seen).toEqual([]);
+		const big = join(tempDir("emb-500-"), "mnemopi.db");
+		const bigDb = bank(big);
+		bigDb.run("INSERT INTO working_memory VALUES ('big', ?, NULL, NULL)", ["poison".padEnd(5000, "x")]);
+		bigDb.close();
+		const poisoned = fakeServer({ poison: "poison" });
+		expect(await backfillDb(big, { url: poisoned.url, model: MODEL, key: KEY }, quiet)).toMatchObject({ failed: 1 });
+		expect(poisoned.seen.map((input) => input.map((t) => t.length))).toEqual([[5000], [5000]]);
+	});
+
 	test("a file without the mnemopi tables is left alone", async () => {
 		const path = join(tempDir("emb-other-"), "mnemopi.db");
 		new Database(path, { create: true }).run("CREATE TABLE t (x)");
@@ -213,6 +288,20 @@ type Call = { cmd: string[]; opts: RunProcessOptions };
 const ok = (stdout = ""): RunProcessResult => ({ code: 0, stdout, stderr: "", timedOut: false });
 const failed = (stderr: string): RunProcessResult => ({ code: 1, stdout: "", stderr, timedOut: false });
 
+/** `docker inspect` of the container `startLocalServer` creates for `home`, as docker reports it. */
+function inspectOf(home: string, port: number) {
+	const dir = join(home, ".local/share/jabbu-pocket/embedding");
+	return {
+		State: { Status: "running" },
+		Config: { Image: LOCAL_IMAGE, Cmd: serverCommand() },
+		HostConfig: { PortBindings: { "8080/tcp": [{ HostIp: "127.0.0.1", HostPort: String(port) }] } },
+		Mounts: [
+			{ Source: join(dir, "models"), Destination: "/models", RW: false },
+			{ Source: join(dir, "secrets"), Destination: "/secrets", RW: false },
+		],
+	};
+}
+
 describe("startLocalServer", () => {
 	const bytes = new TextEncoder().encode("gguf");
 	const model = { url: "http://x/m", sha256: createHash("sha256").update(bytes).digest("hex") };
@@ -256,20 +345,71 @@ describe("startLocalServer", () => {
 		expect(l.calls.map((c) => c.cmd[1])).toEqual(["info", "inspect", "pull", "run"]);
 		expect(l.health()).toBe(2);
 		// A second setup reuses the key and the running container.
-		const again = local((cmd) => (cmd[1] === "port" ? ok("127.0.0.1:18318\n") : ok("running\n")));
+		const again = local(() => ok(JSON.stringify(inspectOf(l.home, 18318))));
 		again.deps.env.HOME = l.home;
 		expect(await startLocalServer(again.deps, 18318)).toEqual({ url: "http://127.0.0.1:18318/v1", key });
-		expect(again.calls.map((c) => c.cmd[1])).toEqual(["info", "inspect", "port"]);
+		expect(again.calls.map((c) => c.cmd[1])).toEqual(["info", "inspect"]);
 	});
 
-	test("an existing container on another port, a missing docker and a dead daemon are reported", async () => {
-		const other = local((cmd) => (cmd[1] === "port" ? ok("127.0.0.1:9999\n") : ok("running\n")));
-		expect(await startLocalServer(other.deps, 18318)).toContain("already exists bound to 127.0.0.1:9999");
+	test("an existing container is reused only when image, port, mounts and flags are the ones setup creates", async () => {
+		const home = tempDir("emb-reuse-");
+		const base = inspectOf(home, 18318);
+		const wrong: [string, Record<string, unknown>][] = [
+			["image", { ...base, Config: { ...base.Config, Image: "ghcr.io/ggml-org/llama.cpp:server" } }],
+			[
+				"not only 127.0.0.1:18318",
+				{ ...base, HostConfig: { PortBindings: { "8080/tcp": [{ HostIp: "127.0.0.1", HostPort: "9999" }] } } },
+			],
+			[
+				"not only 127.0.0.1:18318",
+				{
+					...base,
+					HostConfig: {
+						PortBindings: {
+							"8080/tcp": [
+								{ HostIp: "127.0.0.1", HostPort: "18318" },
+								{ HostIp: "0.0.0.0", HostPort: "18318" },
+							],
+						},
+					},
+				},
+			],
+			["not only 127.0.0.1:18318", { ...base, HostConfig: { PortBindings: {} } }],
+			["does not mount", { ...base, Mounts: [] }],
+			["other server flags", { ...base, Config: { ...base.Config, Cmd: ["-m", "/models/other.gguf"] } }],
+		];
+		for (const [message, container] of wrong) {
+			const l = local(() => ok(JSON.stringify(container)));
+			l.deps.env.HOME = home;
+			const r = await startLocalServer(l.deps, 18318);
+			expect(r).toContain("already exists but");
+			expect(r).toContain(message);
+			expect(l.calls.map((c) => c.cmd[1])).toEqual(["info", "inspect"]);
+		}
+		// A stopped container that matches is started, not recreated.
+		const stopped = local((cmd) =>
+			ok(cmd[1] === "inspect" ? JSON.stringify({ ...base, State: { Status: "exited" } }) : ""),
+		);
+		stopped.deps.env.HOME = home;
+		expect(await startLocalServer(stopped.deps, 18318)).toMatchObject({ url: "http://127.0.0.1:18318/v1" });
+		expect(stopped.calls.map((c) => c.cmd[1])).toEqual(["info", "inspect", "start"]);
+	});
+
+	test("a missing docker and a dead daemon are reported before anything is written", async () => {
 		const none = local(() => ok());
 		expect(await startLocalServer({ ...none.deps, docker: undefined }, 18318)).toContain("docker not found");
 		const dead = local(() => failed("Cannot connect to the Docker daemon"));
 		expect(await startLocalServer(dead.deps, 18318)).toContain("docker daemon not reachable");
 		expect(existsSync(join(dead.home, ".local"))).toBe(false);
+	});
+
+	test("an existing API key file is tightened to 0600 and kept", () => {
+		const dir = join(tempDir("emb-key-"), "secrets");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "api-key"), "existing-key\n");
+		chmodSync(join(dir, "api-key"), 0o644);
+		expect(ensureApiKey(dir)).toBe("existing-key");
+		expect(statSync(join(dir, "api-key")).mode & 0o777).toBe(0o600);
 	});
 });
 
@@ -361,7 +501,12 @@ describe("ompEmbeddingCommand", () => {
 			["nope"],
 			["setup"],
 			["setup", "--local", "--url", "http://h/v1"],
-			["setup", "--url", "ftp://h"],
+			["setup", "--url", "ftp://h/v1"],
+			["setup", "--url", "http://h"],
+			["setup", "--url", "http://h/v2"],
+			["setup", "--url", "http://user:pw@h/v1"],
+			["setup", "--url", "http://h/v1?token=x"],
+			["setup", "--url", "http://h/v1", "--model", ""],
 			["setup", "--url", "http://h/v1", "--port", "1"],
 			["setup", "--local", "--port", "70000"],
 			["setup", "--local", "--model", "m"],
@@ -370,6 +515,45 @@ describe("ompEmbeddingCommand", () => {
 		])
 			expect(await ompEmbeddingCommand(args, deps(home, omp.run, []))).toBe(2);
 		expect(omp.calls).toEqual([]);
+	});
+
+	test("a failed write restores the previous settings; the new key never reaches the output", async () => {
+		const home = tempDir("emb-rollback-");
+		const s = fakeServer();
+		const omp = fakeOmp(home);
+		omp.settings.set("memory.backend", "hindsight");
+		omp.settings.set("mnemopi.embeddingModel", "old-model");
+		omp.settings.set("mnemopi.embeddingApiKey", "old-key");
+		const run = async (cmd: string[]) =>
+			cmd.includes("mnemopi.embeddingApiUrl") && cmd.includes("set") ? failed("disk full") : await omp.run(cmd);
+		const keyFile = join(home, "key");
+		writeFileSync(keyFile, KEY);
+		const lines: string[] = [];
+		const args = ["setup", "--url", s.url, "--model", MODEL, "--key-file", keyFile, "--no-backfill"];
+		expect(await ompEmbeddingCommand(args, deps(home, run, lines))).toBe(1);
+		expect(lines.at(-1)).toContain("exited 1; the previous settings were restored");
+		expect(Object.fromEntries(omp.settings)).toEqual({
+			"memory.backend": "hindsight",
+			"mnemopi.embeddingModel": "old-model",
+			"mnemopi.embeddingApiKey": "old-key",
+		});
+		expect(lines.join("\n")).not.toContain(KEY);
+	});
+
+	test("status exits non-zero when a bank cannot be read, and never prints credentials of the address", async () => {
+		const home = tempDir("emb-status-");
+		const s = fakeServer();
+		const omp = fakeOmp(home);
+		omp.settings.set("mnemopi.embeddingModel", MODEL);
+		omp.settings.set("mnemopi.embeddingApiUrl", s.url.replace("http://", `http://user:${KEY}@`));
+		omp.settings.set("mnemopi.embeddingApiKey", KEY);
+		const path = join(home, ".omp/agent/memories/mnemopi/mnemopi.db");
+		mkdirSync(join(path, ".."), { recursive: true });
+		writeFileSync(path, "not a sqlite file, long enough to be read as one header".repeat(4));
+		const lines: string[] = [];
+		expect(await ompEmbeddingCommand(["status"], deps(home, omp.run, lines))).toBe(1);
+		expect(lines.at(-1)).toContain(`memory counts of ${path} unreadable`);
+		expect(lines.join("\n")).not.toContain(KEY);
 	});
 
 	test("backfill before setup says so", async () => {

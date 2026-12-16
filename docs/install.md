@@ -379,7 +379,7 @@ jb update --no-restart && jb drain --wait --timeout 60 \
 
 ### 8. 메모리 임베딩(선택)
 
-봇의 omp 기억(mnemopi)은 임베딩 없이도 낱말 검색으로 돕니다. 임베딩을 켜면 뜻이 비슷한 기억도 찾습니다. omp 설정은 jabbu가 직접 고치지 않고 omp 공개 명령(`omp config set`)으로 씁니다. 대상은 봇과 같은 env(`ompProfile`이 있으면 그 프로필, 없으면 사람의 `~/.omp/agent`)입니다. 프로필은 `omp sync`·`apply`가 `config.yml`을 사람 쪽으로 다시 쓰므로 [봇 전용 omp](operations.md#봇-전용-omp-프로필과-업데이트-시험)의 주의를 봅니다.
+봇의 omp 기억(mnemopi)은 임베딩 없이도 낱말 검색으로 돕니다. 임베딩을 켜면 뜻이 비슷한 기억도 찾습니다. omp 설정은 jabbu가 직접 고치지 않고 omp 공개 명령(`omp config set`)으로 씁니다. 대상은 봇 설정(`config.json`)의 `ompProfile`이 있으면 그 프로필, 없으면 사람의 `~/.omp/agent`입니다. `install.sh`는 `init` 전에 돌아 봇 설정이 아직 없으므로 사람 쪽 `~/.omp/agent`에 쓰고, `ompProfile`을 정한 봇은 `init` 뒤에 `jb omp embedding setup`을 다시 돌려야 프로필에 들어갑니다. 프로필은 `omp sync`·`apply`가 `config.yml`을 사람 쪽으로 다시 쓰므로 [봇 전용 omp](operations.md#봇-전용-omp-프로필과-업데이트-시험)의 주의를 봅니다.
 
 `install.sh`는 끝에서 설치할지 묻습니다(터미널이 있을 때, 기본 아니요). 터미널이 없거나 묻지 않게 하려면 `JABBU_MEMORY_EMBEDDING`으로 정합니다: `local`(아래 로컬 서버), `off`(건너뜀), `http(s)://…/v1`(이미 있는 서버, 키 파일은 `JABBU_MEMORY_EMBEDDING_KEY_FILE`). 모르는 값이면 아무것도 받기 전에 멈춥니다. 설정이 실패해도 설치는 끝난 상태로 남고 다시 돌릴 명령을 보여 줍니다. 나중에 켜려면 아래 명령을 씁니다.
 
@@ -390,10 +390,10 @@ jb omp embedding status                                           # 설정·컨�
 jb omp embedding backfill                                         # 아직 벡터가 없는 기억을 다시 임베딩
 ```
 
-- `--local`: harrier-oss-v1-0.6b(Q8_0 GGUF, 약 640MB)를 `~/.local/share/jabbu-pocket/embedding/models`(`XDG_DATA_HOME`이 있으면 그 밑)에 받고 sha256이 고정값과 같을 때만 씁니다. 이미지는 digest를 고정한 llama.cpp 서버(`ghcr.io/ggml-org/llama.cpp:server`)이고, 컨테이너 `jabbu-embed`를 `--restart unless-stopped`로 `127.0.0.1:<port>`에만 엽니다. API 키는 처음 한 번 만들어 `secrets/api-key`(0600)에 두고 다시 돌려도 그대로 씁니다. 같은 이름의 컨테이너가 다른 포트로 떠 있으면 바꾸지 않고 멈춥니다. CPU 서버라 긴 기억 하나에 수십 초가 걸릴 수 있습니다(mnemopi가 8192자까지 자르므로 서버도 문맥 8192, 슬롯 1개로 띄웁니다).
-- `--url`: 주소는 `/v1`까지 줍니다. `--model`은 기본 `harrier-oss-v1-0.6b`, 키는 `--key-file`의 내용(앞뒤 공백 제외)으로 읽습니다(인자로 받지 않음, 빈 파일이면 실패). 키가 없으면 omp의 키 설정을 지웁니다.
-- `setup`은 ① 서버에 한 번 임베딩을 보내 응답을 확인하고 ② `memory.backend=mnemopi`, `mnemopi.noEmbeddings=false`, `mnemopi.embeddingModel`, `mnemopi.embeddingApiUrl`, `mnemopi.embeddingApiKey`를 쓰고 ③ omp로 다시 읽어 같은지 봅니다(덮어쓰는 overlay가 있으면 실패로 알림) ④ `--no-backfill`이 아니면 backfill합니다. 출력은 `embedding_probe`·`omp_config`·`backfill …` 줄이고 키는 `key=set`으로만 보입니다. 종료 코드는 0 성공, 1 실패(`embedding_failed <이유>`), 2 사용법 오류입니다.
-- `backfill`: 본 DB와 `banks/*/mnemopi.db`에서 살아 있는(대체되지 않은) 기억 중 지금 모델의 벡터가 없는 것을 몇 개씩 보내 배치마다 저장합니다. 중간에 멈춰도 다시 돌리면 이어서 합니다. 보내는 사이 바뀐 기억은 저장하지 않고, 서버가 거절한 긴 글은 짧게 잘라 한 건씩 다시 보냅니다. 실패가 0건일 때만 옛 모델의 벡터를 지웁니다. 실패가 있으면 1이고 옛 벡터는 남습니다. 돌고 있는 봇은 멈추지 않아도 됩니다(새 기억은 omp가 저장할 때 임베딩합니다). 모델을 바꾼 뒤 omp 세션은 다음에 뜨는 자식부터 새 설정을 읽습니다.
+- `--local`: harrier-oss-v1-0.6b(Q8_0 GGUF, 약 640MB)를 `~/.local/share/jabbu-pocket/embedding/models`(`XDG_DATA_HOME`이 있으면 그 밑)에 받고 sha256이 고정값과 같을 때만 씁니다. 이미지는 digest를 고정한 llama.cpp 서버(`ghcr.io/ggml-org/llama.cpp:server`)이고, 컨테이너 `jabbu-embed`를 `--restart unless-stopped`로 `127.0.0.1:<port>`에만 엽니다. API 키는 처음 한 번 만들어 `~/.local/share/jabbu-pocket/embedding/secrets/api-key`(`XDG_DATA_HOME`이 있으면 그 밑, 0600이 아니면 0600으로 고침)에 두고 다시 돌려도 그대로 씁니다. 같은 이름의 컨테이너가 이미 있으면 고정 이미지·`127.0.0.1:<port>` 한 곳에만 열림·모델과 키 폴더 읽기 전용 마운트·서버 플래그가 모두 같을 때만 다시 쓰고, 하나라도 다르면 바꾸지 않고 이유를 알리며 멈춥니다(`docker rm -f jabbu-embed` 뒤 다시). CPU 서버라 긴 기억 하나에 수십 초가 걸릴 수 있습니다(mnemopi가 8192자까지 자르므로 서버도 문맥 8192, 슬롯 1개로 띄웁니다).
+- `--url`: 주소는 `/v1`로 끝나야 하고 사용자 정보·쿼리가 있으면 사용법 오류(2)입니다. `--model`은 비울 수 없고 기본 `harrier-oss-v1-0.6b`, 키는 `--key-file`의 내용(앞뒤 공백 제외)으로 읽습니다(인자로 받지 않음, 빈 파일이면 실패). 키가 없으면 omp의 키 설정을 지웁니다.
+- `setup`은 ① 서버에 한 번 임베딩을 보내 응답을 확인하고 ② `memory.backend=mnemopi`, `mnemopi.noEmbeddings=false`, `mnemopi.embeddingModel`, `mnemopi.embeddingApiUrl`, `mnemopi.embeddingApiKey`를 쓰고 ③ omp로 다시 읽어 같은지 봅니다(덮어쓰는 overlay가 있으면 실패). 쓰기나 확인이 실패하면 쓰기 전 값(사람이든 프로필이든 그 층에 적혀 있던 값, 없던 키는 지움)으로 되돌리고 결과를 알립니다. omp에는 값을 stdin·파일로 받는 길이 없어 API 키는 그 `omp config set` 호출 한 번의 인자로 들어가므로 그 순간 같은 호스트의 다른 사용자가 `ps`로 볼 수 있습니다(공유 호스트에서는 이 서버 전용 키만 쓰세요) ④ `--no-backfill`이 아니면 backfill합니다. 출력은 `embedding_probe`·`omp_config`·`backfill …` 줄이고 키는 `key=set`으로만 보입니다. 종료 코드는 0 성공, 1 실패(`embedding_failed <이유>`), 2 사용법 오류입니다.
+- `backfill`: 본 DB와 `banks/*/mnemopi.db`에서 살아 있는(대체되지 않은) 기억 중 지금 모델의 벡터가 없는 것을 몇 개씩 보내 배치마다 저장합니다. 중간에 멈춰도 다시 돌리면 이어서 합니다. 보내는 사이 바뀌거나 대체된 기억은 저장하지 않고 `skipped`로 따로 셉니다. 서버가 "너무 길다"고 거절한 글만 짧게 잘라 한 건씩 다시 보내고, 인증 오류(401·403)나 시간 초과는 재시도 없이 그 pass를 멈춥니다. 실패와 건너뜀이 모두 0건일 때만 옛 모델의 벡터를 지웁니다. 하나라도 있으면 1이고 옛 벡터는 남으니 다시 돌립니다. `status`는 기억 DB를 읽지 못하면 1입니다. 돌고 있는 봇은 멈추지 않아도 됩니다(새 기억은 omp가 저장할 때 임베딩합니다). 모델을 바꾼 뒤 omp 세션은 다음에 뜨는 자식부터 새 설정을 읽습니다.
 
 ### AI 에이전트에게 설치 맡기기
 

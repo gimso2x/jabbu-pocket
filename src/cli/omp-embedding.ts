@@ -50,6 +50,33 @@ interface OmpEmbeddingSettings {
 	key?: string;
 	dbPath?: string;
 	noEmbeddings?: boolean;
+	/** Whether the layer read sets `mnemopi.noEmbeddings` at all (a global-scope read). */
+	noEmbeddingsSet?: boolean;
+}
+
+/** The address as safe to print: no userinfo, query or fragment (a URL omp already holds may carry credentials). */
+function displayUrl(url: string): string {
+	try {
+		const u = new URL(url);
+		return `${u.protocol}//${u.host}${u.pathname}`;
+	} catch {
+		return "(unparsable address)";
+	}
+}
+
+/** Why `--url` is not an OpenAI-compatible base address (`http(s)://host[:port]/…/v1`); undefined when it is. */
+function urlProblem(url: string): string | undefined {
+	let u: URL;
+	try {
+		u = new URL(url);
+	} catch {
+		return "--url must be http(s)://host[:port]/v1";
+	}
+	if (u.protocol !== "http:" && u.protocol !== "https:") return "--url must be http(s)://host[:port]/v1";
+	if (u.username !== "" || u.password !== "") return "--url must not carry credentials (use --key-file)";
+	if (u.search !== "" || u.hash !== "") return "--url must not carry a query string or fragment";
+	if (!/\/v1\/?$/.test(u.pathname)) return "--url must end with /v1";
+	return undefined;
 }
 
 const fail = (out: (line: string) => void, reason: string): number => {
@@ -67,13 +94,23 @@ function ompTarget(deps: EmbeddingDeps): OmpTarget | string {
 	};
 }
 
-async function readSettings(deps: EmbeddingDeps, omp: OmpTarget): Promise<OmpEmbeddingSettings | string> {
+/**
+ * The embedding settings omp reads; with `scope`, only what that layer sets as written (an unset key is `undefined`).
+ */
+async function readSettings(
+	deps: EmbeddingDeps,
+	omp: OmpTarget,
+	scope?: "global",
+): Promise<OmpEmbeddingSettings | string> {
 	// The whole settings list (about 150 KB with every key's description), far over the runner's default cap.
-	const r = await deps.run([omp.cli, ...omp.overlayArgs, "config", "list", "--json"], {
-		env: omp.env,
-		timeoutMs: 60_000,
-		stdoutCap: 16_000_000,
-	});
+	const r = await deps.run(
+		[omp.cli, ...omp.overlayArgs, "config", "list", "--json", ...(scope ? ["--scope", scope] : [])],
+		{
+			env: omp.env,
+			timeoutMs: 60_000,
+			stdoutCap: 16_000_000,
+		},
+	);
 	if (r.code !== 0) return `omp config list exited ${r.code ?? "without a code"}`;
 	if (r.truncated === true) return "omp config list --json output over 16 MB";
 	let parsed: Record<string, { value?: unknown; redacted?: unknown }>;
@@ -104,6 +141,7 @@ async function readSettings(deps: EmbeddingDeps, omp: OmpTarget): Promise<OmpEmb
 		key,
 		dbPath: str(parsed["mnemopi.dbPath"]?.value),
 		noEmbeddings: parsed["mnemopi.noEmbeddings"]?.value === true,
+		noEmbeddingsSet: typeof parsed["mnemopi.noEmbeddings"]?.value === "boolean",
 	};
 }
 
@@ -114,13 +152,40 @@ async function agentDir(deps: EmbeddingDeps, omp: OmpTarget): Promise<string | u
 	return r.code === 0 && dir !== undefined && dir !== "" ? dir : undefined;
 }
 
-/** Writes the endpoint into the bot's omp config, then reads it back. The key never reaches the output. */
+type ConfigWrite = [action: "set" | "reset", key: string, value?: string];
+
+async function writeConfig(
+	deps: EmbeddingDeps,
+	omp: OmpTarget,
+	[action, key, value]: ConfigWrite,
+): Promise<string | undefined> {
+	// omp offers no stdin/file/env path for a value (only an env var NAME is resolved at read time), so the key is an
+	// argv word of this one call; omp echoes what it set, so no output of these calls is ever printed.
+	const r = await deps.run([omp.cli, "config", action, key, ...(value === undefined ? [] : [value])], {
+		env: omp.env,
+		timeoutMs: 60_000,
+	});
+	return r.code === 0 ? undefined : `omp config ${action} ${key} exited ${r.code ?? "without a code"}`;
+}
+
+/** Writes the endpoint into the bot's omp config and reads it back; on any failure the previous values are restored. */
 async function configureOmp(
 	deps: EmbeddingDeps,
 	omp: OmpTarget,
 	endpoint: EmbeddingEndpoint,
 ): Promise<string | undefined> {
-	const writes: [action: "set" | "reset", key: string, value?: string][] = [
+	const before = await readSettings(deps, omp, "global");
+	if (typeof before === "string") return `previous settings unreadable, nothing written: ${before}`;
+	const restore: ConfigWrite[] = [
+		before.backend === undefined ? ["reset", "memory.backend"] : ["set", "memory.backend", before.backend],
+		before.noEmbeddingsSet === true
+			? ["set", "mnemopi.noEmbeddings", String(before.noEmbeddings)]
+			: ["reset", "mnemopi.noEmbeddings"],
+		before.model === undefined ? ["reset", "mnemopi.embeddingModel"] : ["set", "mnemopi.embeddingModel", before.model],
+		before.url === undefined ? ["reset", "mnemopi.embeddingApiUrl"] : ["set", "mnemopi.embeddingApiUrl", before.url],
+		before.key === undefined ? ["reset", "mnemopi.embeddingApiKey"] : ["set", "mnemopi.embeddingApiKey", before.key],
+	];
+	const writes: ConfigWrite[] = [
 		["set", "memory.backend", "mnemopi"],
 		["set", "mnemopi.noEmbeddings", "false"],
 		["set", "mnemopi.embeddingModel", endpoint.model],
@@ -129,13 +194,30 @@ async function configureOmp(
 			? ["reset", "mnemopi.embeddingApiKey"]
 			: ["set", "mnemopi.embeddingApiKey", endpoint.key],
 	];
-	for (const [action, key, value] of writes) {
-		const r = await deps.run([omp.cli, "config", action, key, ...(value === undefined ? [] : [value])], {
-			env: omp.env,
-			timeoutMs: 60_000,
-		});
-		// omp echoes the value it set: no output of these calls is ever printed.
-		if (r.code !== 0) return `omp config ${action} ${key} exited ${r.code ?? "without a code"}`;
+	const failure = await applyAndCheck(deps, omp, endpoint, writes);
+	if (failure === undefined) {
+		const dir = await agentDir(deps, omp);
+		deps.out(
+			`omp_config set config=${dir === undefined ? "?" : join(dir, "config.yml")} model=${endpoint.model} url=${displayUrl(endpoint.url)} key=${endpoint.key === undefined ? "none" : "set"}`,
+		);
+		return undefined;
+	}
+	const stuck: string[] = [];
+	for (const w of restore) if ((await writeConfig(deps, omp, w)) !== undefined) stuck.push(w[1]);
+	return stuck.length === 0
+		? `${failure}; the previous settings were restored`
+		: `${failure}; restoring the previous settings failed for ${stuck.join(",")}: check \`omp embedding status\``;
+}
+
+async function applyAndCheck(
+	deps: EmbeddingDeps,
+	omp: OmpTarget,
+	endpoint: EmbeddingEndpoint,
+	writes: ConfigWrite[],
+): Promise<string | undefined> {
+	for (const w of writes) {
+		const error = await writeConfig(deps, omp, w);
+		if (error !== undefined) return error;
 	}
 	const read = await readSettings(deps, omp);
 	if (typeof read === "string") return read;
@@ -146,19 +228,15 @@ async function configureOmp(
 		read.url === endpoint.url ? undefined : "mnemopi.embeddingApiUrl",
 		read.key === endpoint.key ? undefined : "mnemopi.embeddingApiKey",
 	].filter((k) => k !== undefined);
-	if (wrong.length > 0)
-		return `omp reads other values for ${wrong.join(",")} after the write (an ompConfigOverlay setting them wins: change it there)`;
-	const dir = await agentDir(deps, omp);
-	deps.out(
-		`omp_config set config=${dir === undefined ? "?" : join(dir, "config.yml")} model=${endpoint.model} url=${endpoint.url} key=${endpoint.key === undefined ? "none" : "set"}`,
-	);
-	return undefined;
+	return wrong.length === 0
+		? undefined
+		: `omp reads other values for ${wrong.join(",")} after the write (an ompConfigOverlay setting them wins: change it there)`;
 }
 
 async function probe(deps: EmbeddingDeps, endpoint: EmbeddingEndpoint): Promise<string | undefined> {
 	const got = await embedTexts(endpoint, ["jabbu embedding probe"], deps.fetch);
-	if (typeof got === "string") return `probe url=${endpoint.url} model=${endpoint.model}: ${got}`;
-	deps.out(`embedding_probe ok url=${endpoint.url} model=${endpoint.model} dim=${got[0]?.length ?? 0}`);
+	if (typeof got === "string") return `probe url=${displayUrl(endpoint.url)} model=${endpoint.model}: ${got}`;
+	deps.out(`embedding_probe ok url=${displayUrl(endpoint.url)} model=${endpoint.model} dim=${got[0]?.length ?? 0}`);
 	return undefined;
 }
 
@@ -192,12 +270,16 @@ async function backfill(deps: EmbeddingDeps, omp: OmpTarget): Promise<number> {
 	let failed = 0;
 	for (const db of dbs) {
 		const r = await backfillDb(db, endpoint, deps);
-		failed += r.failed;
+		failed += r.failed + r.skipped;
 		deps.out(
-			`backfill done db=${r.db} pending=${r.pending} embedded=${r.embedded} failed=${r.failed} stale_removed=${r.staleRemoved}${r.note === undefined ? "" : ` note=${r.note}`}`,
+			`backfill done db=${r.db} pending=${r.pending} embedded=${r.embedded} failed=${r.failed} skipped=${r.skipped} stale_removed=${r.staleRemoved}${r.note === undefined ? "" : ` note=${r.note}`}`,
 		);
 	}
-	if (failed > 0) return fail(deps.out, `${failed} memories not embedded: run \`omp embedding backfill\` again`);
+	if (failed > 0)
+		return fail(
+			deps.out,
+			`${failed} memories not embedded (failed or changed meanwhile): run \`omp embedding backfill\` again`,
+		);
 	return 0;
 }
 
@@ -206,7 +288,7 @@ async function status(deps: EmbeddingDeps, omp: OmpTarget): Promise<number> {
 	if (typeof settings === "string") return fail(deps.out, settings);
 	const dir = await agentDir(deps, omp);
 	deps.out(
-		`omp_config config=${dir === undefined ? "?" : join(dir, "config.yml")} backend=${settings.backend ?? "-"} model=${settings.model ?? "-"} url=${settings.url ?? "-"} key=${settings.key === undefined ? "none" : "set"}${settings.noEmbeddings ? " noEmbeddings=true" : ""}`,
+		`omp_config config=${dir === undefined ? "?" : join(dir, "config.yml")} backend=${settings.backend ?? "-"} model=${settings.model ?? "-"} url=${settings.url === undefined ? "-" : displayUrl(settings.url)} key=${settings.key === undefined ? "none" : "set"}${settings.noEmbeddings ? " noEmbeddings=true" : ""}`,
 	);
 	const docker = deps.which("docker");
 	if (docker !== undefined) {
@@ -224,16 +306,28 @@ async function status(deps: EmbeddingDeps, omp: OmpTarget): Promise<number> {
 		...(settings.key === undefined ? {} : { key: settings.key }),
 	};
 	const probeError = await probe(deps, endpoint);
-	const dbs = await banks(deps, omp, settings);
-	for (const db of typeof dbs === "string" ? [] : dbs) {
-		const c = embeddingCounts(db, settings.model);
-		if (c === undefined) continue;
-		const other = Object.entries(c.other).map(([m, n]) => `${m}:${n}`);
-		deps.out(
-			`memory db=${db} live=${c.live} embedded=${c.current}${other.length > 0 ? ` other=${other.join(",")}` : ""}${c.current < c.live ? " (run: omp embedding backfill)" : ""}`,
-		);
+	const problems: string[] = [];
+	try {
+		const dbs = await banks(deps, omp, settings);
+		if (typeof dbs === "string") problems.push(dbs);
+		else
+			for (const db of dbs) {
+				try {
+					const c = embeddingCounts(db, settings.model);
+					if (c === undefined) continue;
+					const other = Object.entries(c.other).map(([m, n]) => `${m}:${n}`);
+					deps.out(
+						`memory db=${db} live=${c.live} embedded=${c.current}${other.length > 0 ? ` other=${other.join(",")}` : ""}${c.current < c.live ? " (run: omp embedding backfill)" : ""}`,
+					);
+				} catch (error) {
+					problems.push(`memory counts of ${db} unreadable: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			}
+	} catch (error) {
+		problems.push(`memory banks unreadable: ${error instanceof Error ? error.message : String(error)}`);
 	}
-	return probeError === undefined ? 0 : fail(deps.out, probeError);
+	const reasons = [...(probeError === undefined ? [] : [probeError]), ...problems];
+	return reasons.length === 0 ? 0 : fail(deps.out, reasons.join("; "));
 }
 
 /** The flags of `omp embedding setup` (the other subcommands take none). */
@@ -310,8 +404,9 @@ export async function ompEmbeddingCommand(args: string[], deps: EmbeddingDeps): 
 		if (values.local === true && (values.model !== undefined || values["key-file"] !== undefined))
 			return usage("--model and --key-file go with --url");
 		if (values.url !== undefined && values.port !== undefined) return usage("--port goes with --local");
-		if (values.url !== undefined && !/^https?:\/\/[^\s/]+/.test(values.url))
-			return usage("--url must be http(s)://host[:port]/path");
+		const problem = values.url === undefined ? undefined : urlProblem(values.url);
+		if (problem !== undefined) return usage(problem);
+		if (values.model === "") return usage("--model must not be empty");
 		if (
 			values.port !== undefined &&
 			!(/^\d+$/.test(values.port) && Number(values.port) >= 1 && Number(values.port) <= 65535)

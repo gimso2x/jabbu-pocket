@@ -4,8 +4,8 @@
  * mnemopi rebuilds a whole bank when the model changes, but only in the background of an omp session and all at once:
  * one 64-text request must answer inside its 30 s timeout, which a CPU embedding server does not, so the rebuild is
  * dropped and the bank stays half on the old model. This pass embeds a few texts per request with a long timeout,
- * commits each batch (a rerun resumes), and only when nothing failed removes the old model's vectors the way mnemopi's
- * own rebuild does. It writes the same row mnemopi writes (`memory_embeddings`, one per memory id) under the same
+ * commits each batch (a rerun resumes), and only when nothing failed or was skipped removes the old model's vectors
+ * the way mnemopi's own rebuild does. It writes the same row mnemopi writes (`memory_embeddings`, one per memory id) under the same
  * liveness guard: a memory superseded or edited while its vector was in flight keeps no stale vector.
  */
 import { Database } from "bun:sqlite";
@@ -26,7 +26,7 @@ const REQUEST_TIMEOUT_MS = 180_000;
 /** Texts per request and their total characters (after the first cut): small enough for a CPU server. */
 const BATCH_ITEMS = 8;
 const BATCH_CHARS = 6000;
-/** Per-text cuts, tried in order: mnemopi's own input cap, then shorter for servers with a small batch size. */
+/** Per-text cuts, tried in order: mnemopi's own input cap, then shorter — only after the server said the text is too long. */
 const TEXT_LIMITS = [8192, 2000, 500] as const;
 const PROGRESS_EVERY = 25;
 
@@ -55,14 +55,26 @@ export async function embedTexts(
 	const body = (await res.json().catch(() => undefined)) as { data?: unknown } | undefined;
 	const rows = Array.isArray(body?.data) ? (body.data as { index?: unknown; embedding?: unknown }[]) : undefined;
 	if (rows === undefined || rows.length !== texts.length) return "response does not carry one embedding per input";
-	const ordered = [...rows].sort((a, b) => Number(a.index ?? 0) - Number(b.index ?? 0));
-	const vectors = ordered.map((row) => row.embedding);
+	const vectors: unknown[] = new Array(texts.length);
+	for (const row of rows) {
+		const at = row.index;
+		if (typeof at !== "number" || !Number.isInteger(at) || at < 0 || at >= texts.length || vectors[at] !== undefined)
+			return "response index does not match the batch";
+		vectors[at] = row.embedding;
+	}
 	const dim = Array.isArray(vectors[0]) ? vectors[0].length : 0;
 	const valid = (v: unknown): v is number[] =>
 		Array.isArray(v) && v.length === dim && v.every((x) => typeof x === "number" && Number.isFinite(x));
 	if (dim === 0 || !vectors.every(valid)) return "response carries an empty or malformed embedding";
 	return vectors as number[][];
 }
+
+/** Auth and timeout failures repeat for every text: a pass stops on them instead of retrying each one. */
+const isFatal = (reason: string): boolean =>
+	/^http (401|403)\b|^request failed: (TimeoutError|AbortError)/.test(reason);
+/** The server's own "this text is too long" rejection (the only reason to retry a text cut shorter). */
+const isTooLong = (reason: string): boolean =>
+	/^http (400|413|422)\b|too (large|long)|context|batch size/i.test(reason);
 
 /** The main db and every bank db (`banks/<name>/mnemopi.db`) beside it that exists, in a stable order. */
 export function mnemopiDbs(mainDb: string): string[] {
@@ -124,7 +136,9 @@ export interface BackfillResult {
 	pending: number;
 	embedded: number;
 	failed: number;
-	/** Old-model vectors removed after a complete pass (0 when anything failed: they stay until a rerun completes). */
+	/** Memories whose vector was not stored because they changed or were superseded while it was in flight. */
+	skipped: number;
+	/** Old-model vectors removed after a complete pass (0 when anything failed or was skipped: they stay until a rerun completes). */
 	staleRemoved: number;
 	note?: string;
 }
@@ -166,7 +180,7 @@ export async function backfillDb(
 	try {
 		db.run("PRAGMA busy_timeout = 30000");
 		if (!isMnemopiDb(db))
-			return { db: path, pending: 0, embedded: 0, failed: 0, staleRemoved: 0, note: "not a mnemopi bank" };
+			return { db: path, pending: 0, embedded: 0, failed: 0, skipped: 0, staleRemoved: 0, note: "not a mnemopi bank" };
 		// The text mnemopi embeds for a working memory: `embed_text` when the bank has that column, else `content`.
 		const text = hasColumn(db, "working_memory", "embed_text") ? "COALESCE(embed_text, content)" : "content";
 		// Stale vectors at the start: their binary twins and sqlite-vec rows are reset once the pass completes,
@@ -187,17 +201,25 @@ export async function backfillDb(
 				SELECT 1 FROM working_memory WHERE id = ? AND superseded_by IS NULL AND ${text} = ?
 			) OR EXISTS (SELECT 1 FROM episodic_memory WHERE id = ? AND superseded_by IS NULL AND content = ?)`,
 		);
-		const store = db.transaction((items: { row: PendingRow; vector: number[] }[]) => {
+		/** Rows written: the liveness guard writes nothing for a memory that changed or was superseded. */
+		const store = db.transaction((items: { row: PendingRow; vector: number[] }[]): number => {
+			let written = 0;
 			for (const { row, vector } of items) {
 				// Stored as mnemopi stores it: float32 values as a JSON array.
 				const json = JSON.stringify(Array.from(Float32Array.from(vector)));
-				insert.run(row.id, json, endpoint.model, row.id, row.text, row.id, row.text);
+				written += insert.run(row.id, json, endpoint.model, row.id, row.text, row.id, row.text).changes;
 			}
+			return written;
 		});
 		deps.out(`backfill start db=${path} pending=${pending.length} model=${endpoint.model}`);
 		let embedded = 0;
 		let failed = 0;
+		let skipped = 0;
 		const groups = batches(pending);
+		const done = (n: number, size: number) => {
+			embedded += n;
+			skipped += size - n;
+		};
 		for (const [i, group] of groups.entries()) {
 			const vectors = await embedTexts(
 				endpoint,
@@ -206,22 +228,25 @@ export async function backfillDb(
 				timeoutMs,
 			);
 			if (typeof vectors !== "string") {
-				store(group.map((row, j) => ({ row, vector: vectors[j] ?? [] })));
-				embedded += group.length;
+				done(store(group.map((row, j) => ({ row, vector: vectors[j] ?? [] }))), group.length);
+			} else if (isFatal(vectors)) {
+				failed = pending.length - embedded - skipped;
+				deps.out(`backfill failed reason=${vectors}; pass stopped`);
+				break;
 			} else {
-				// One text the server rejects (too long for its batch size) must not sink its neighbours.
+				// One text the server rejects must not sink its neighbours: each is retried alone, cut shorter only
+				// when the server called it too long.
 				for (const row of group) {
 					let reason = vectors;
 					for (const limit of TEXT_LIMITS) {
 						const one = await embedTexts(endpoint, [cut(row.text, limit)], deps.fetch, timeoutMs);
-						if (typeof one === "string") {
-							reason = one;
-							continue;
+						if (typeof one !== "string") {
+							done(store([{ row, vector: one[0] ?? [] }]), 1);
+							reason = "";
+							break;
 						}
-						store([{ row, vector: one[0] ?? [] }]);
-						embedded += 1;
-						reason = "";
-						break;
+						reason = one;
+						if (isFatal(one) || !isTooLong(one)) break;
 					}
 					if (reason !== "") {
 						failed += 1;
@@ -232,7 +257,8 @@ export async function backfillDb(
 			if ((i + 1) % PROGRESS_EVERY === 0 && i + 1 < groups.length)
 				deps.out(`backfill progress db=${path} done=${embedded + failed}/${pending.length} failed=${failed}`);
 		}
-		if (failed > 0) return { db: path, pending: pending.length, embedded, failed, staleRemoved: 0 };
+		if (failed > 0 || skipped > 0)
+			return { db: path, pending: pending.length, embedded, failed, skipped, staleRemoved: 0 };
 		let note: string | undefined;
 		const staleRemoved = db.transaction(() => {
 			const removed = db.query("DELETE FROM memory_embeddings WHERE model IS NOT ?").run(endpoint.model).changes;
@@ -252,6 +278,7 @@ export async function backfillDb(
 			pending: pending.length,
 			embedded,
 			failed,
+			skipped,
 			staleRemoved,
 			...(note === undefined ? {} : { note }),
 		};

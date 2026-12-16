@@ -183,10 +183,10 @@ export const OMP_USAGE = `  omp trial [--executable <abs>] trial-run the omp nam
                                  with omp config set under the bot's env (ompProfile, else the owner's agent dir) and reads
                                  them back, then backfills unless --no-backfill. exit 0 ok, 1 failed, 2 usage
   omp embedding status           omp's embedding settings, the jabbu-embed container, an endpoint probe and per-bank counts
-                                 of memories embedded with the active model; exit 1 when unset or the probe fails
+                                 of memories embedded with the active model; exit 1 when unset, the probe fails or a bank is unreadable
   omp embedding backfill         embed every live mnemopi memory (main db and banks/) lacking a vector of the active model,
                                  a few per request and committed per batch (a rerun resumes); old-model vectors are removed
-                                 only after a pass with no failure. exit 1 when any memory failed
+                                 only after a pass with no failure or skip. exit 1 when any memory failed or was skipped
 `;
 
 export const PR_INTAKE_USAGE = `  pr-intake [--repo <owner/name>] [--limit <n>] [--apply] [--dry-run]

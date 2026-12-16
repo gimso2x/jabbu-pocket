@@ -1,5 +1,5 @@
 /**
- * `omp embedding setup --local`: the embedding server on this host, the way oci2 runs it — llama.cpp's server image in
+ * `omp embedding setup --local`: the embedding server on this host — llama.cpp's server image in
  * docker, serving harrier-oss-v1-0.6b (Q8_0 GGUF) on loopback only, behind an API key kept in a 0600 file.
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -48,6 +48,8 @@ const SERVER_ARGS = [
 	"--api-key-file",
 	"/secrets/api-key",
 ] as const;
+/** The container's command line (model path, then the server flags): what a reused container must have been started with. */
+export const serverCommand = (): string[] => ["-m", `/models/${LOCAL_MODEL.file}`, ...SERVER_ARGS];
 const HEALTH_WAIT_S = 180;
 
 export interface LocalDeps {
@@ -105,19 +107,46 @@ export async function ensureModel(
 	}
 }
 
-/** The server's API key: the one in `<dir>/api-key`, else a new random one written there 0600. */
+/** The server's API key: the one in `<dir>/api-key` (tightened to 0600), else a new random one written there 0600. */
 export function ensureApiKey(secretsDir: string): string {
 	mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
 	chmodSync(secretsDir, 0o700);
 	const path = join(secretsDir, "api-key");
 	const existing = existsSync(path) ? readFileSync(path, "utf8").trim() : "";
-	if (existing !== "") return existing;
+	if (existing !== "") {
+		chmodSync(path, 0o600);
+		return existing;
+	}
 	const key = randomBytes(24).toString("hex");
 	writeFileAtomic(path, key, PRIVATE_DURABLE);
 	return key;
 }
 
 const tail = (text: string | undefined): string => (text ?? "").trim().split("\n").slice(-3).join(" | ");
+
+interface Inspected {
+	State?: { Status?: string };
+	Config?: { Image?: string; Cmd?: string[] };
+	HostConfig?: { PortBindings?: Record<string, { HostIp?: string; HostPort?: string }[] | null> };
+	Mounts?: { Source?: string; Destination?: string; RW?: boolean }[];
+}
+
+/** Why an existing `jabbu-embed` container is not the one this setup would create; undefined when it is. */
+function reusableMismatch(c: Inspected, port: number, models: string, secrets: string): string | undefined {
+	if (c.Config?.Image !== LOCAL_IMAGE) return `runs image ${c.Config?.Image ?? "?"}, not the pinned ${LOCAL_IMAGE}`;
+	const bindings = Object.entries(c.HostConfig?.PortBindings ?? {}).flatMap(([container, hosts]) =>
+		(hosts ?? []).map((h) => `${h.HostIp ?? ""}:${h.HostPort ?? ""}->${container}`),
+	);
+	if (bindings.length !== 1 || bindings[0] !== `127.0.0.1:${port}->8080/tcp`)
+		return `is published as ${bindings.join(", ") || "no port"}, not only 127.0.0.1:${port} (pass --port to match)`;
+	const mount = (dest: string) => c.Mounts?.find((m) => m.Destination === dest);
+	if (mount("/models")?.Source !== models || mount("/models")?.RW !== false)
+		return `does not mount ${models} read-only`;
+	if (mount("/secrets")?.Source !== secrets || mount("/secrets")?.RW !== false)
+		return `does not mount ${secrets} read-only`;
+	if (JSON.stringify(c.Config?.Cmd) !== JSON.stringify(serverCommand())) return "was started with other server flags";
+	return undefined;
+}
 
 /** Starts (or reuses) the `jabbu-embed` container on `127.0.0.1:<port>` and waits for its health endpoint. */
 export async function startLocalServer(deps: LocalDeps, port: number): Promise<{ url: string; key: string } | string> {
@@ -136,12 +165,18 @@ export async function startLocalServer(deps: LocalDeps, port: number): Promise<{
 	if (modelError !== undefined) return modelError;
 	const secrets = join(dir, "secrets");
 	const key = ensureApiKey(secrets);
-	const state = await dockerRun(["inspect", "--format", "{{.State.Status}}", LOCAL_CONTAINER]);
-	if (state.code === 0) {
-		const bound = await dockerRun(["port", LOCAL_CONTAINER, "8080/tcp"]);
-		if (!bound.stdout.split("\n").some((line) => line.trim() === `127.0.0.1:${port}`))
-			return `container ${LOCAL_CONTAINER} already exists bound to ${tail(bound.stdout) || "no port"}: remove it (docker rm -f ${LOCAL_CONTAINER}) or pass --port to match`;
-		if (state.stdout.trim() !== "running") {
+	const inspected = await dockerRun(["inspect", "--format", "{{json .}}", LOCAL_CONTAINER]);
+	if (inspected.code === 0) {
+		let container: Inspected = {};
+		try {
+			container = JSON.parse(inspected.stdout) as Inspected;
+		} catch {
+			// no JSON: reported below as a container that is not ours
+		}
+		const mismatch = reusableMismatch(container, port, models, secrets);
+		if (mismatch !== undefined)
+			return `container ${LOCAL_CONTAINER} already exists but ${mismatch}: remove it (docker rm -f ${LOCAL_CONTAINER}) and rerun setup`;
+		if (container.State?.Status !== "running") {
 			const started = await dockerRun(["start", LOCAL_CONTAINER]);
 			if (started.code !== 0) return `docker start ${LOCAL_CONTAINER} failed: ${tail(started.stderr)}`;
 		}
@@ -164,9 +199,7 @@ export async function startLocalServer(deps: LocalDeps, port: number): Promise<{
 			"-v",
 			`${secrets}:/secrets:ro`,
 			LOCAL_IMAGE,
-			"-m",
-			`/models/${LOCAL_MODEL.file}`,
-			...SERVER_ARGS,
+			...serverCommand(),
 		]);
 		if (created.code !== 0) return `docker run failed: ${tail(created.stderr)}`;
 		deps.out(`local_server started container=${LOCAL_CONTAINER} port=${port}`);
