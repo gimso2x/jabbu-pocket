@@ -263,6 +263,17 @@ function overlongChartLabels(children: readonly CardChild[]): string[] {
 	return issues;
 }
 
+/** One issue per nested `Card` with an `imageUrl`: `toCard` keeps only the root's, so it would vanish unchecked. */
+function nestedCardImageIssues(spec: Record<string, unknown>): string[] {
+	if (!isRecord(spec.elements)) return [];
+	return Object.entries(spec.elements)
+		.filter(
+			([id, el]) =>
+				id !== spec.root && isRecord(el) && el.type === "Card" && isRecord(el.props) && el.props.imageUrl !== undefined,
+		)
+		.map(([id]) => `element "${id}": imageUrl is only supported on the root Card`);
+}
+
 /** A card fence's JSON as a validated card; never throws. Bad JSON and a `CardSpecError` come back as `issues`. */
 export function validateCard(json: string): ValidatedCard {
 	let spec: unknown;
@@ -282,7 +293,7 @@ export function validateCard(json: string): ValidatedCard {
 	repairSpec(spec);
 	const reserved = reservedIds(spec);
 	if (reserved.length > 0) return { ok: false, issues: reserved.map((id) => `element id "${id}" is reserved`) };
-	const graph = [...graphIssues(spec), ...repeatIssues(spec)];
+	const graph = [...graphIssues(spec), ...repeatIssues(spec), ...nestedCardImageIssues(spec)];
 	if (graph.length > 0) return { ok: false, issues: graph };
 	const tone = takeTone(spec);
 	const { mod, components } = loadJsonRender();

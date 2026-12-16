@@ -32,7 +32,7 @@ import {
 } from "./floors-text";
 import { INJECT_TARGET_HEAD, injectTarget } from "./inject-target";
 import { lanePointerSuffix, openRegularFile, ownerDocsPrompt, type PersonaFiles } from "./prompt-files";
-import { isArmableThread, plainResumeLine } from "./resume-line";
+import { EN_INJECT_TARGET, isArmableThread, plainResumeLine } from "./resume-line";
 
 export type { PersonaFiles };
 
@@ -74,7 +74,7 @@ export function backgroundResumeLine(
 	if (!isArmableThread(originKey)) return plainResumeLine(jabbuCli(env), target, language);
 	const line = koBoth(
 		`- 10분 넘게 턴에서 기다리면 스레드·재시작이 막힘. inject와 같은 명령·대상으로 \`followup arm --label '<작업>'\`(id 출력), 분리 실행·단계별 \`notify --text '[진행] n/m <단계>'\`, 끝에(성패 모두) \`${jabbuCli(env)} inject ${target} --as-owner --followup-id <id> --text '[자동 후속] <작업> 끝(<결과>)'\`·턴 종료. 안 뜨면 \`followup disarm <id>\`. \`followup arm --in <시간> --text '…'\`: 그때 스레드 깨움.`,
-		`Work under ~10 min runs in the turn; longer waits in it block this thread and restarts: followup arm (same command/target as the inject) gives an id; run detached, notify --text '[진행] n/m <step>' per step, chain the inject with --followup-id <id> at its end, end the turn; disarm <id> if it never started. followup arm --in <dur> --text '…' wakes this thread then.`,
+		`Work under ~10 min runs in the turn; longer waits in it block this thread and restarts: followup arm (same command/target as the inject) gives an id; run detached, notify --text '[진행] n/m <step>' per step, chain \`${jabbuCli(env)} inject ${EN_INJECT_TARGET} --as-owner --followup-id <id> --text '[자동 후속] <task> done(<result>)'\` at its end (success or failure), end the turn; disarm <id> if it never started. followup arm --in <dur> --text '…' wakes this thread then.`,
 	);
 	return say(line, language);
 }
@@ -550,8 +550,8 @@ export function spawnSystemPrompt(options: SpawnPromptOptions): string {
 		log.warn("pinned_owner_docs_unusable", { origin: originKey, session_dir: sessionDir, error: String(error) });
 	const owner = ownerDocsPrompt(originKey, options.files, options.onPersonaError);
 	const prefix =
-		owner === undefined
-			? { floors: floors.static, owner: "", pin: "none" as PinKind }
+		owner === undefined || isLaneOrigin(originKey)
+			? { floors: floors.static, owner: owner ?? "", pin: "none" as PinKind }
 			: pinPrefix(
 					sessionDir,
 					{ floors: floors.static, owner },

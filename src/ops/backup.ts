@@ -237,6 +237,12 @@ export function retentionDoomed(
 	daily.sort().reverse();
 	const dayOf = (name: string) => name.match(/(\d{8})-\d{6}/)?.[1] ?? "";
 	const baseDays = new Set(protect.filter((name) => pattern.test(name)).map(dayOf));
+	if (baseDays.size === 0) {
+		// A run that skipped this kind (skipBundle) still anchors on its other files' day - but only when this kind
+		// really has files of that day, so a day without any does not eat one of the `keep` days.
+		const dailyDays = new Set(daily.map(dayOf));
+		for (const name of protect) if (dailyDays.has(dayOf(name))) baseDays.add(dayOf(name));
+	}
 	if (baseDays.size === 0 && daily[0] !== undefined) baseDays.add(dayOf(daily[0]));
 	const otherDays = [...new Set(daily.map(dayOf))].filter((day) => !baseDays.has(day));
 	const keptDays = new Set(otherDays.slice(0, Math.max(0, keep - baseDays.size)));

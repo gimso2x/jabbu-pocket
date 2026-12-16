@@ -1,5 +1,6 @@
 // The element-id rules of a card spec: reserved ids and a reference graph json-render can draw without losing content.
 import type * as JsonRenderChat from "@json-render/chat";
+import { getByPath, type RepeatStatePath, resolveRepeatItemStatePath, resolveRepeatStatePath } from "@json-render/core";
 import { isRecord } from "../omp/type-guards";
 
 /** Ids json-render would store with `out[id] = …`, where they hit the prototype instead of an own key. */
@@ -52,37 +53,49 @@ export function graphIssues(spec: Record<string, unknown>): string[] {
 	return [...new Set(issues)];
 }
 
-/** The value at JSON pointer `path` (`/items/0`) of `state`; undefined when any step is missing. */
-function statePathValue(state: unknown, path: string): unknown {
-	if (path === "") return state;
-	if (!path.startsWith("/")) return undefined;
-	let value = state;
-	for (const raw of path.slice(1).split("/")) {
-		const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
-		if (Array.isArray(value)) value = /^(0|[1-9]\d*)$/.test(key) ? value[Number(key)] : undefined;
-		else if (isRecord(value) && Object.hasOwn(value, key)) value = value[key];
-		else return undefined;
-	}
-	return value;
-}
-
 /**
  * One issue per element whose `repeat` is not an object with a `statePath` pointing at an array of the spec's state:
- * the renderer draws such an element's children once per item and drops them all otherwise.
+ * the renderer draws such an element's children once per item and drops them all otherwise. The walk mirrors the
+ * renderer: from the root, a `repeat` child sees `resolveRepeatItemStatePath(path, index)` as its base path, which a
+ * nested `{ $item }` statePath resolves against.
  */
 export function repeatIssues(spec: Record<string, unknown>): string[] {
 	if (!isRecord(spec.elements)) return [];
+	const elements = spec.elements;
 	const issues: string[] = [];
-	for (const [id, element] of Object.entries(spec.elements)) {
-		if (!isRecord(element) || !Object.hasOwn(element, "repeat")) continue;
-		const { repeat } = element;
-		if (!isRecord(repeat) || Array.isArray(repeat)) {
+	for (const [id, element] of Object.entries(elements))
+		if (isRecord(element) && Object.hasOwn(element, "repeat") && !isRecord(element.repeat))
 			issues.push(`element "${id}": repeat must be an object with a statePath`);
-		} else if (typeof repeat.statePath !== "string" || !Array.isArray(statePathValue(spec.state, repeat.statePath))) {
-			issues.push(`element "${id}": repeat.statePath must point at an array in state`);
+	const visited = new Set<string>();
+	const pending: Array<[id: unknown, base: string | undefined]> = [[spec.root, undefined]];
+	while (pending.length > 0) {
+		const [id, base] = pending.pop() ?? [];
+		if (typeof id !== "string") continue;
+		const key = `${id}\u0000${base ?? ""}`;
+		if (visited.has(key)) continue;
+		visited.add(key);
+		const element = elements[id];
+		if (!isRecord(element)) continue;
+		const children = Array.isArray(element.children) ? element.children : [];
+		const { repeat } = element;
+		if (!isRecord(repeat)) {
+			for (const child of children) pending.push([child, base]);
+			continue;
 		}
+		const { statePath } = repeat;
+		const resolved =
+			typeof statePath === "string" || (isRecord(statePath) && typeof statePath.$item === "string")
+				? resolveRepeatStatePath(statePath as RepeatStatePath, base)
+				: undefined;
+		const items = resolved ? getByPath(spec.state, resolved) : undefined;
+		if (!Array.isArray(items)) {
+			issues.push(`element "${id}": repeat.statePath must point at an array in state`);
+			continue;
+		}
+		for (let index = 0; index < items.length; index++)
+			for (const child of children) pending.push([child, resolveRepeatItemStatePath(resolved as string, index)]);
 	}
-	return issues;
+	return [...new Set(issues)];
 }
 
 let jr:

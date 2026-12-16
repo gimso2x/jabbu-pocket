@@ -24,7 +24,9 @@ function scanRowCells(trimmed: string, ticks: boolean): string[] | undefined {
 		}
 		if (tick === 0 && ch === "<") {
 			// A Slack token keeps its pipe: `<scheme:…|label>` links, `<@U…|name>` users, `<#C…|name>` channels, `<!here…>`.
-			const link = /^<(?:[a-z][a-z0-9+.-]*:[^<>\s]*|[@#!][^<>\s]*)>/i.exec(trimmed.slice(i));
+			const link = /^<(?:[a-z][a-z0-9+.-]*:[^<>\s|]+(?:\|[^<>]*)?|[@#!][^<>\s|]+(?:\|[^<>]*)?)>/i.exec(
+				trimmed.slice(i),
+			);
 			if (link) {
 				cell += link[0];
 				i += link[0].length - 1;

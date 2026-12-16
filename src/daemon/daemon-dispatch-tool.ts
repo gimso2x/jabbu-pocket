@@ -52,7 +52,7 @@ export function dispatchToolOf(ctx: DaemonContext, originKey: string): (approve:
 							...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
 							...(ompProfile === undefined ? {} : { ompProfile }),
 							idStart: () => ctx.options.config.idStart, // live: each new [TASK] reads it
-							...(config.recordsRepo === undefined ? {} : { recordsRepo: config.recordsRepo }),
+							recordsRepo: () => ctx.options.config.recordsRepo, // live: each dispatch call reads it once
 							...(ctx.options.statfs === undefined
 								? {}
 								: { diskHeadroom: (path: string) => diskHeadroom(path, ctx.options.statfs) }),

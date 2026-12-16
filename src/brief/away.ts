@@ -70,6 +70,8 @@ export async function collectAwayRooms(args: CollectAwayArgs): Promise<AwayRooms
 		let seen = 0;
 		/** 예산이 다해 이 방을 덜 읽고 나온 경우: 읽은 게 없으면 방 줄 자체를 내지 않는다. */
 		let budgetCut = false;
+		const excludeRaw = args.excludeId;
+		const excludeTail = excludeRaw?.slice(excludeRaw.lastIndexOf(":") + 1);
 		try {
 			while (seen < ROOM_MESSAGE_CAP) {
 				if (exhausted()) {
@@ -80,7 +82,7 @@ export async function collectAwayRooms(args: CollectAwayArgs): Promise<AwayRooms
 				calls += 1;
 				const page = await transport.listMessages({ channelId, after, limit: Math.min(PAGE, ROOM_MESSAGE_CAP - seen) });
 				for (const message of page) {
-					if (message.id === args.excludeId) continue;
+					if (message.id === excludeRaw || message.id === excludeTail) continue;
 					if (message.author.id === ownerUserId) room.owner += 1;
 					else {
 						room.others += 1;

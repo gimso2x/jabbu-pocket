@@ -26,6 +26,8 @@ export interface CardAnswerStore {
 	judgeCardAnswer(cardId: string, answerId: string, value: string, now: number): CardAnswerVerdict;
 	/** Records an answer the card took, so a later one can be judged against it. */
 	recordCardAnswer(cardId: string, answerId: string, value: string, now: number): void;
+	/** Read-only: whether the card already holds a ledger row for this answer (never records a conflict). */
+	hasCardAnswer(cardId: string, answerId: string): boolean;
 }
 
 /**

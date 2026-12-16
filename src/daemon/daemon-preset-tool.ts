@@ -16,9 +16,9 @@ const RESET_ANSWER = "↩️ 프리셋을 해제했습니다. 이 대화방의 �
  * fragment of either, and the reset words `!preset` takes clear it; the answer is the one `!preset` gives.
  */
 export function buildPresetTool(ctx: DaemonContext, originKey: string): HostToolDef[] {
-	const presets = ctx.options.config.presets;
-	if (presets === undefined) return [];
-	const names = Object.keys(presets);
+	const configured = ctx.options.config.presets;
+	if (configured === undefined) return [];
+	const names = Object.keys(configured);
 	if (names.length === 0) return [];
 	return [
 		{
@@ -39,6 +39,10 @@ export function buildPresetTool(ctx: DaemonContext, originKey: string): HostTool
 			execute: async (params) => {
 				const store = ctx.store;
 				if (store === undefined) throw new Error("daemon store is not started");
+				// The tool outlives a reload: judge the arguments by the presets as the last reload left them.
+				const presets = ctx.options.config.presets;
+				const liveNames = presets === undefined ? [] : Object.keys(presets);
+				if (presets === undefined || liveNames.length === 0) return "설정된 프리셋이 없습니다.";
 				const presetArg = typeof params.preset === "string" ? params.preset.trim() : "";
 				if (presetArg === "") throw new Error("jabbu_set_preset needs a non-empty string preset");
 				const pick = matchPresetArg(presets, presetArg);
@@ -46,7 +50,7 @@ export function buildPresetTool(ctx: DaemonContext, originKey: string): HostTool
 					return `프리셋을 하나로 고를 수 없습니다: ${presetArg}\n${pick.candidates.join("\n")}`;
 				}
 				if (pick.kind === "missing") {
-					return `그런 프리셋이 없습니다: ${presetArg}\n있는 프리셋: ${names.join(", ")}`;
+					return `그런 프리셋이 없습니다: ${presetArg}\n있는 프리셋: ${liveNames.join(", ")}`;
 				}
 				applyOriginPreset(store, originKey, pick);
 				ctx.log.info("preset_set", { origin: originKey, preset: pick.kind === "preset" ? pick.name : null });

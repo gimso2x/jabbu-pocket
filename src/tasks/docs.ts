@@ -6,7 +6,7 @@ import { cutCodePointSafe } from "../channel/text";
 import type { AcceptanceItem } from "../lane-meta-deps";
 import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
 import { LANE_MODEL_TIERS, type LaneModelTier } from "../model-tiers";
-import { redact } from "../redact";
+import { redact, redactSecrets } from "../redact";
 import { TASK_PATH_PATTERN } from "../ref-safety";
 import { localIso } from "../time";
 import { type BaseInfo, baseFrontmatter, baseLine, parseBranchBase } from "./base-ref";
@@ -233,7 +233,7 @@ export function redactCriterion(text: string, index: number): string {
 					...(signal.json === undefined ? [] : [...signal.json.path.map(String), JSON.stringify(signal.json.value)]),
 				],
 	);
-	if (redact(block) !== block || decoded.some((value) => redact(value) !== value)) {
+	if (redactSecrets(block) !== block || decoded.some((value) => redactSecrets(value) !== value)) {
 		throw new TaskSpecError(
 			`taskSpec 수락기준 AC-${index + 1}의 [check:] 명령에 비밀값으로 보이는 문자열이 있습니다 — 환경변수나 파일 경로로 넘기세요`,
 		);
