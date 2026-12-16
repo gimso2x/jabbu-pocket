@@ -1110,7 +1110,8 @@ export class ApprovalBroker {
 		const row = store.getApproval(reply.approvalId);
 		if (row === undefined) return undefined;
 		// A backfill replay of the reply that settled the card: consumed already.
-		if (row.replyTs === reply.ts) return { kind: "duplicate" };
+		if (row.replyTs === reply.ts || this.#answers.store.hasCardAnswer(reply.approvalId, reply.ts))
+			return { kind: "duplicate" };
 		const pending = this.#pending.get(reply.approvalId);
 		// No live waiter means no turn is left to answer: the asking turn died with a restart and the boot sweep has
 		// not expired the row yet. Settling here would record `replied` for a request that never runs, and the sweep

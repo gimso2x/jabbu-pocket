@@ -937,6 +937,7 @@ describe("monitors-approvals.adversarial", () => {
 			const failing: ApprovalStore = {
 				judgeCardAnswer: () => ({ kind: "new" }),
 				recordCardAnswer: () => undefined,
+				hasCardAnswer: () => false,
 				createApproval: () => {
 					throw new Error("database is locked");
 				},
@@ -957,6 +958,7 @@ describe("monitors-approvals.adversarial", () => {
 			const flaky: ApprovalStore = {
 				judgeCardAnswer: (...args) => real.judgeCardAnswer(...args),
 				recordCardAnswer: (...args) => real.recordCardAnswer(...args),
+				hasCardAnswer: (...args) => real.hasCardAnswer(...args),
 				createApproval: (input) => real.createApproval(input),
 				decideApproval: () => {
 					throw new Error("database is locked");

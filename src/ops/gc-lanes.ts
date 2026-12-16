@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { sessionDirFor } from "../core/origin";
+import { taskOriginKey } from "../core/origin-prefixes";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const EPOCH_DIR = /^e([1-9][0-9]*)$/;
@@ -145,9 +146,12 @@ export function activeWorkOrigins(db: Database, hasTable: (db: Database, name: s
 	}
 	if (hasTable(db, "tasks")) {
 		for (const row of db
-			.query("SELECT origin_key FROM tasks WHERE status NOT IN ('done', 'cancelled')")
-			.all() as Array<{ origin_key: string }>)
+			.query("SELECT origin_key, agent FROM tasks WHERE status NOT IN ('done', 'cancelled')")
+			.all() as Array<{ origin_key: string; agent: unknown }>) {
 			active.add(row.origin_key);
+			// The worker session lives under the agent's origin, which can differ from the task's own origin_key.
+			if (typeof row.agent === "string" && row.agent.trim() !== "") active.add(taskOriginKey(row.agent));
+		}
 	}
 	return active;
 }

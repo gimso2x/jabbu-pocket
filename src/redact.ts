@@ -233,7 +233,7 @@ const URL_USERINFO_PATTERN = /(?<![A-Za-z0-9+.-])([A-Za-z0-9+.-]+:\/\/[^\s/:@?#]
 const URL_SIGNED_QUERY_PATTERN =
 	/([?&](?:X-Amz-Signature|X-Amz-Security-Token|X-Goog-Signature|Signature|sig|token|access_token|api[_-]?key|client[_-]?secret|password|passwd|secret)=)[^&\s#"'<>)]+/gi;
 
-const redactSecrets: Redactor = (text) =>
+export const redactSecrets: Redactor = (text) =>
 	maskKnownFragments(
 		maskWrappedShapes(text)
 			.replace(SECRET_PATTERN, REDACTED)

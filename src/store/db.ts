@@ -474,6 +474,12 @@ export class Store {
 		insertCardAnswer(this.db, "accepted", cardId, answerId, value, now);
 	}
 
+	hasCardAnswer(cardId: string, answerId: string): boolean {
+		return (
+			this.db.query("SELECT 1 FROM card_answers WHERE card_id = ? AND answer_id = ?").get(cardId, answerId) !== null
+		);
+	}
+
 	/**
 	 * Resolves a pending approval; the `WHERE status = 'pending'` guard makes the second click (or a click racing the
 	 * sweeper) a no-op that reports `false`, replacing the in-memory map's atomic pop.

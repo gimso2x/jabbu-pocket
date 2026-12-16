@@ -244,7 +244,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		if (model.slice(0, slash) !== AGY_PROVIDER || !known.includes(model))
 			throw new OmpDriverError("rpc_error", `Model not found: ${model}`);
 		const client = this.#client;
-		if (client !== undefined) await this.#applyConfig(client, id);
+		if (client !== undefined) await this.#applyConfig(client, this.#sessionId ?? "", id);
 		this.#userModel = id;
 		return `${AGY_PROVIDER}/${id}`;
 	}
@@ -276,7 +276,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			const msg = `agy model ${this.#option("model")?.currentValue ?? "?"} does not offer it`;
 			throw new OmpDriverError("rpc_error", `Model not found: thinking ${level} (${msg})`);
 		}
-		await this.#setOption(client, "thought_level", level);
+		await this.#setOption(client, this.#sessionId ?? "", "thought_level", level);
 		this.#userThinking = level;
 	}
 
@@ -506,7 +506,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		const timeoutMs = this.#options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
 		const params = acpSessionParams(this.#options);
 		let opened: Record<string, unknown> | undefined;
-		this.#loadedUnanswered = false;
+		let nextSessionId: string | undefined;
+		let nextResumed = false;
+		let nextLoadedUnanswered = false;
 		if (resume !== undefined) {
 			try {
 				this.#loading = true;
@@ -517,9 +519,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				const lost = loadedId !== resume;
 				if (lost) opened = undefined;
 				if (lost) warnConversationLost(this.#options.log, this.#options.originKey, resume, loadedId);
-				if (!lost) this.#sessionId = resume;
-				this.#resumedCurrent = !lost;
-				this.#loadedUnanswered = !lost;
+				if (!lost) nextSessionId = resume;
+				nextResumed = !lost;
+				nextLoadedUnanswered = !lost;
 			} catch (error) {
 				// Only a refusal ("Session not found") means the session is gone: a timeout or a dead child is
 				// evidence about the child, not the session, so it fails the start and the pointer keeps naming it.
@@ -529,21 +531,31 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			}
 		}
 		this.#loading = false;
+		const isNew = opened === undefined;
 		if (opened === undefined) {
 			opened = await client.request("session/new", params, timeoutMs);
-			const sessionId = str(opened.sessionId);
-			if (sessionId === undefined) throw new OmpDriverError("rpc_error", "agy session/new without a sessionId");
-			if (dropPointer) this.#dropSession(true);
-			this.#sessionId = sessionId;
+			nextSessionId = str(opened.sessionId);
+			if (nextSessionId === undefined) throw new OmpDriverError("rpc_error", "agy session/new without a sessionId");
 		}
-		Quota.writeAgyPointer(this.#options.sessionDir, this.#pointerPath, this.#sessionId ?? "", this.#account?.name);
+		// Nothing of the old conversation (id, flags, pointer, config) changes until the config applies.
+		const previousConfigOptions = this.#configOptions;
 		this.#configOptions = configOptionsOf(opened.configOptions) ?? [];
-		await this.#applyConfig(client);
+		try {
+			await this.#applyConfig(client, nextSessionId ?? "");
+		} catch (error) {
+			this.#configOptions = previousConfigOptions;
+			throw error;
+		}
+		if (dropPointer && isNew) this.#dropSession(true);
+		this.#sessionId = nextSessionId;
+		this.#resumedCurrent = nextResumed;
+		this.#loadedUnanswered = nextLoadedUnanswered;
+		Quota.writeAgyPointer(this.#options.sessionDir, this.#pointerPath, this.#sessionId ?? "", this.#account?.name);
 	}
 	#option = (id: string): AcpConfigOption | undefined => this.#configOptions.find((option) => option.id === id);
 
 	/** Sets the chosen model, then the thinking level when the model offers `thought_level`. */
-	async #applyConfig(client: AgyAcpClient, overrideModel?: string): Promise<void> {
+	async #applyConfig(client: AgyAcpClient, sessionId: string, overrideModel?: string): Promise<void> {
 		await Switch.applyAgyConfig({
 			...(overrideModel === undefined ? {} : { overrideModel }),
 			...(this.#userModel === undefined ? {} : { userModel: this.#userModel }),
@@ -553,17 +565,17 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			...(this.#defaultThinking === undefined ? {} : { defaultThinking: this.#defaultThinking }),
 			modelValues: this.#option("model")?.values ?? [],
 			option: (id) => this.#option(id),
-			setOption: (configId, value) => this.#setOption(client, configId, value),
+			setOption: (configId, value) => this.#setOption(client, sessionId, configId, value),
 			...(this.#options.log === undefined ? {} : { log: this.#options.log }),
 			...(this.#options.originKey === undefined ? {} : { originKey: this.#options.originKey }),
 		});
 	}
 
 	/** `session/set_config_option`; a reply whose `currentValue` is not `value` counts as refused. */
-	async #setOption(client: AgyAcpClient, configId: string, value: string): Promise<void> {
+	async #setOption(client: AgyAcpClient, sessionId: string, configId: string, value: string): Promise<void> {
 		const result = await client.request(
 			"session/set_config_option",
-			{ sessionId: this.#sessionId, configId, value },
+			{ sessionId, configId, value },
 			this.#options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
 		);
 		this.#configOptions = configOptionsOf(result.configOptions) ?? this.#configOptions;
