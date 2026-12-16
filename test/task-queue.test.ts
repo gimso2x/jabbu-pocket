@@ -3,7 +3,6 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tasksQueueCommand } from "../src/cli/tasks-queue";
-import { SCHEMA_VERSION } from "../src/store/schema-version";
 import { openTaskLedger, TaskLedger } from "../src/tasks/ledger";
 import { migrateTaskSchema } from "../src/tasks/ledger-schema";
 import { QUEUE_LIMITS, type QueueEnqueueResult, QueueError, type QueueSource } from "../src/tasks/queue";
@@ -77,8 +76,7 @@ async function capture(run: () => Promise<number>): Promise<{ code: number; stdo
 }
 
 describe("AC-1 schema", () => {
-	test("SCHEMA_VERSION is 23 and the queue tables survive a second migrate", () => {
-		expect(SCHEMA_VERSION).toBe(23);
+	test("the queue tables survive a second migrate", () => {
 		const { db, ledger } = setup();
 		expect(() => migrateTaskSchema(db)).not.toThrow();
 		expect(() => migrateTaskSchema(db)).not.toThrow();

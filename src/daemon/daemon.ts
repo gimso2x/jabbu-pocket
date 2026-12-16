@@ -71,6 +71,7 @@ import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { refreshPresetBoard } from "./daemon-preset-board";
+import { sweepPromises } from "./daemon-promises";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonReleaseNotice, handleReleaseUpdateClick } from "./daemon-release-notice";
 import { watchRepeatedFailures } from "./daemon-repeated-failures";
@@ -771,6 +772,7 @@ export class Daemon {
 				this.#log.error("monitor_tick_failed", { ...errorFields(error) });
 			}
 			await run("followup_sweep", () => sweepFollowups(this.#ctx));
+			await run("promise_sweep", () => sweepPromises(this.#ctx));
 			await run("idle_sweep", () => this.#startIdleSweep());
 			await run("task_sweep", () => this.#maybeSweepTasks());
 			await run("wiki_turns", () => this.#maybeFlushWikiTurns());
