@@ -16,7 +16,7 @@ herdr는 `runtime: "herdr"`(기본) 원격 호스트, `herdrBoard`, `workerOmpAr
 - `mode=worker`: 여러 단계·하루 넘는 작업. 답은 채팅에 가지 않고 카드·알림만 올라옵니다.
   - `taskSpec`을 채우면 [TASK] 등록(재개 포함). `name`(`t-YYYYMMDD-NN`)만 주면 진행 조회, `name`+`task`는 후속 지시입니다.
   - `taskSpec` 없는 로컬 시작은 오류입니다(`host`를 주면 원격 herdr 자유 형식 시작은 됨).
-  - 로컬 [TASK](`taskSpec`에 `host` 없음)는 herdr 없이 데몬이 Mailbox origin `jabbu/task/<에이전트>`의 omp RPC 자식으로 돌리며 레인처럼 재시작 뒤 이어 돕니다.
+  - 로컬 [TASK]는(`taskSpec`에 `host` 없음) herdr 없이 데몬이 Mailbox origin `jabbu/task/<에이전트>`의 omp RPC 자식으로 돌리며 레인처럼 재시작 뒤 이어 돕니다.
 - `host`(예: `host=wsl`·`host=auto`·`host=local`): `dispatchHosts` 호스트에서 ssh로 띄웁니다. `runtime: "ssh-omp"`는 원격 `omp`, 기본 `"herdr"`는 원격 herdr. `auto`는 `taskSpec` 신규 등록에서만 쓸 수 있고(재개엔 오류, 원래 호스트에서 이어 감) `dispatchPool` 정책으로 로컬·원격 여유 자원을 비교합니다. `local`은 `taskSpec`이 없으면 `host`를 안 준 것과 같습니다.
   - 원격 인자(herdr 경로·cwd·지시문)는 하나씩 작은따옴표로 감싸 보냅니다. cwd는 정확히 `~`만 원격 홈으로 풀리고 `~/…`는 글자 그대로이니 절대경로를 줍니다.
   - 새 원격 시작 전에 `cwd`(없으면 호스트 `workDir`, 그것도 없으면 `~`)를 호스트에서 `realpath`로 확인합니다(후속·읽기는 점검 없음). 없거나 파일이면 `시작 거부: <호스트> <사유>`이며 `$HOME`으로 대신하지 않습니다. 통과하면 호스트가 돌려준 실제 경로에서 시작하고(비밀 디렉터리 규칙 재적용) 결과의 `cwd`도 그 경로입니다.
