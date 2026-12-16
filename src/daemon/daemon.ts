@@ -42,15 +42,16 @@ import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
 import type { FloorsSurface } from "../safety/prompt";
 import type { Store } from "../store/db";
-import { docsDirOf } from "../tasks/docs";
+import type * as TasksDocsModule from "../tasks/docs";
 import type { TaskGateHooks } from "../tasks/gate";
-import { resolveTaskHost } from "../tasks/host";
+import type * as HostModule from "../tasks/host";
 import type { TaskLandOutcome } from "../tasks/land";
 import type { TaskRow } from "../tasks/ledger";
 import { formatCacheMissNotice, formatColdCacheNotice } from "../turn/cache-monitor";
 import { hostSessionsInfo } from "../turn/host-sessions";
 import { turnNoteRepos } from "../turn/turn-heads";
-import { WikiNotes } from "../wiki/notes";
+import type * as WikiNotesModule from "../wiki/notes";
+import type { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
 import { botUsageProvider } from "./bot-driver";
 import { ConfigStatusTracker, type ReloadTrigger, runConfigReload } from "./config-status";
@@ -75,7 +76,6 @@ import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonReleaseNotice, handleReleaseUpdateClick } from "./daemon-release-notice";
 import { watchRepeatedFailures } from "./daemon-repeated-failures";
 import { DaemonSkillReview } from "./daemon-review";
-import { reviewerDeps } from "./daemon-reviewer";
 import type { SecretService } from "./daemon-secret";
 import { DaemonInbound } from "./daemon-sink";
 import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
@@ -375,21 +375,33 @@ export class Daemon {
 		this.#heartbeat.slo = tryCreateSloRecorder(config.homeDir, this.#clock.now(), log);
 		seedEstablishedOnboarding(store, log);
 		// The wiki result notes; `config.wikiNotes` is read on every use, so a reload turns them on or off.
-		const wikiNotes = new WikiNotes({
-			config: () => this.#options.config.wikiNotes,
-			store,
-			log,
-			clock: this.#clock,
-			timezone: config.timezone,
-			readTaskDoc: async (row, name) => {
-				try {
-					const read = await resolveTaskHost(row.host, this.#options.config.dispatchHosts).readFile(
-						`${docsDirOf(row)}/${name}`,
-					);
-					return read.ok ? read.value : undefined;
-				} catch {
-					return undefined;
+		let wikiNotesValue: WikiNotes | undefined;
+		const wikiNotes = new Proxy({} as WikiNotes, {
+			get: (_target, prop) => {
+				if (wikiNotesValue === undefined) {
+					const { WikiNotes: WikiNotesClass } = require("../wiki/notes") as typeof WikiNotesModule;
+					wikiNotesValue = new WikiNotesClass({
+						config: () => this.#options.config.wikiNotes,
+						store,
+						log,
+						clock: this.#clock,
+						timezone: config.timezone,
+						readTaskDoc: async (row, name) => {
+							const { resolveTaskHost } = require("../tasks/host") as typeof HostModule;
+							const { docsDirOf } = require("../tasks/docs") as typeof TasksDocsModule;
+							try {
+								const read = await resolveTaskHost(row.host, this.#options.config.dispatchHosts).readFile(
+									`${docsDirOf(row)}/${name}`,
+								);
+								return read.ok ? read.value : undefined;
+							} catch {
+								return undefined;
+							}
+						},
+					});
 				}
+				const value = Reflect.get(wikiNotesValue, prop);
+				return typeof value === "function" ? value.bind(wikiNotesValue) : value;
 			},
 		});
 		this.#wikiNotes = wikiNotes;
@@ -571,15 +583,14 @@ export class Daemon {
 			driverFactory: (origin, dir) => this.#makeDriver(origin, dir),
 		});
 		// tasks/lanes 경계는 첫 사용까지 미룬다(`daemon-task-lazy.ts`): 부팅의 정적 import에서 `tasks/*`·`lanes/*`를 뺀다.
-		const reviewer = reviewerDeps(() => this.#options.config, log, this.#options.laneReviewRun);
 		const qaWorktreesDir = join(config.homeDir, "qa-worktrees");
 		this.#tasks = new LazyTaskRuntime(this.#ctx, {
 			store,
 			config,
-			reviewer,
+			reviewerConfig: () => this.#options.config,
+			laneReviewRun: this.#options.laneReviewRun,
 			landLane: this.#options.landLane,
 			qaWorktreesDir,
-			localOps: resolveTaskHost(null, undefined),
 			herdr: config.herdr,
 			herdrRun: this.#options.herdrRun,
 			requestTaskSweep: (taskId) => this.#requestTaskSweep(taskId),
@@ -595,7 +606,7 @@ export class Daemon {
 				sessionsRoot,
 				wikiNotes,
 				lander: this.#runtime.lander,
-				reviewer,
+				reviewer: this.#runtime.reviewer,
 				// One QA at a time, lanes and [TASK]s alike (it clears every copy in qa-worktrees).
 				qaSlot: this.#runtime.qaSlot,
 				qaWorktreesDir,
@@ -688,7 +699,8 @@ export class Daemon {
 		this.#pending.noteFrozenHeld(store.listInbound({ state: "pending" }));
 		for (const originKey of new Set(store.listInbound({ state: "pending" }).map((row) => row.originKey)))
 			dispatchPending(this.#ctx, originKey);
-		await wikiNotes.backfillTasks(); // A [TASK] closed `done` while the daemon was down gets its note now.
+		if (this.#options.config.wikiNotes !== undefined && store.tasks.listDoneSince(0).length > 0)
+			await wikiNotes.backfillTasks(); // A [TASK] closed `done` while the daemon was down gets its note now.
 		if (this.#stopped) throw new Error("daemon stopped before start");
 		// "Back" only once the boot survived the stop check above; a failed start keeps the marker for the next boot.
 		announceRestartMarker(this.#ctx, "back");
