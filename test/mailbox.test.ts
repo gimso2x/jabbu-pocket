@@ -30,7 +30,7 @@ import {
 	STALE_STOP_TEXT,
 	STEER_BEFORE_ANSWER_SEEN_NOTE,
 } from "../src/core/mailbox-notices";
-import type { MailboxDeps, TurnHeadsDeps } from "../src/core/mailbox-types";
+import { type MailboxDeps, openOriginSession, type TurnHeadsDeps } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { laneOriginKey, monitorOrigin } from "../src/core/origin-prefixes";
 import {
@@ -2618,11 +2618,84 @@ describe("mailbox: session resume check", () => {
 		expect(store.getInbound(first.platformMessageId)?.state).toBe("answered");
 	}
 
+	/** A child that opens a fresh session (no file on disk) and reports `reported`, until `switchSession` succeeds. */
+	class ResumeHealDriver extends FakeOmpDriver {
+		reported: string | undefined;
+		mode: "ok" | "cancelled" | "throw" = "ok";
+		readonly switched: string[] = [];
+
+		constructor(options: FakeOmpDriverOptions, reported: string | undefined) {
+			super(options);
+			this.reported = reported;
+		}
+
+		override async openSession(): Promise<OmpOpenResult> {
+			this.calls.push("openSession");
+			return { resumed: false, sessionId: "fresh-session" };
+		}
+
+		override async state(): Promise<OmpState> {
+			const state = await super.state();
+			return this.reported === undefined ? state : { ...state, sessionFile: this.reported };
+		}
+
+		override async switchSession(sessionFile: string): Promise<{ cancelled: boolean }> {
+			this.switched.push(sessionFile);
+			if (this.mode === "throw") {
+				this.calls.push(`switchSession:${sessionFile}`);
+				throw new OmpDriverError("rpc_error", "switch_session failed");
+			}
+			if (this.mode === "cancelled") {
+				this.calls.push(`switchSession:${sessionFile}`);
+				return { cancelled: true };
+			}
+			const result = await super.switchSession(sessionFile);
+			this.reported = sessionFile;
+			return result;
+		}
+	}
+
+	/** Calls `openOriginSession` directly for a fresh session reporting `actual` (~under the expected dir). */
+	async function runOpen(
+		actual: string,
+		opts: {
+			expected?: string | undefined;
+			leaseFree?: boolean;
+			mode?: ResumeHealDriver["mode"];
+			pinned?: string;
+			originKey?: string;
+		} = {},
+	) {
+		const expected = "expected" in opts ? opts.expected : savedSession();
+		const sessionDir = expected === undefined ? join(dir, "empty-session-dir") : dirname(expected);
+		const originKey = opts.originKey ?? RESUME_ORIGIN;
+		mkdirSync(sessionDir, { recursive: true });
+		store.ensureOrigin(originKey, sessionDir);
+		if (opts.pinned !== undefined) store.pinSessionFile(originKey, opts.pinned);
+		const driver = new ResumeHealDriver({ sessionDir: join(dir, "driver"), store: sessionStore }, actual);
+		if (opts.mode !== undefined) driver.mode = opts.mode;
+		await driver.start();
+		try {
+			const origin = store.getOrigin(originKey);
+			if (origin === undefined) throw new Error(`missing origin ${originKey}`);
+			const check = await openOriginSession(
+				driver,
+				origin,
+				expected,
+				opts.leaseFree === undefined ? {} : { leaseFree: opts.leaseFree },
+			);
+			return { check, driver, expected };
+		} finally {
+			await driver.stop();
+		}
+	}
+
 	test("a child that opened another file than the one to resume: one warn line and one notice per epoch", async () => {
 		const expected = savedSession();
 		const other = join(dir, "elsewhere", "2026-11-03T01-00-00-000Z_bbbb0000.jsonl");
 		const mailbox = resumeMailbox(() => other);
 		await mismatchedTurn(mailbox, expected, other);
+		expect(mismatchLogs().every((line) => line.includes("heal=skipped_lease"))).toBe(true);
 
 		// Same (origin, epoch) opened again after an idle stop: logged again, never noticed twice.
 		clock.advance(IDLE_STOP_MS);
@@ -2631,6 +2704,132 @@ describe("mailbox: session resume check", () => {
 		expect(opened).toHaveLength(2);
 		expect(mismatchLogs()).toHaveLength(2);
 		expect(mismatches).toHaveLength(1);
+	});
+
+	test("AC-2: a fresh unpersisted mismatch switches back to the expected session once when the lease is free", async () => {
+		const expected = savedSession();
+		const actual = join(dirname(expected), "2026-12-16T00-00-00-000Z_fresh000.jsonl");
+		const { check, driver } = await runOpen(actual, { expected, leaseFree: true });
+		expect(check).toEqual({ mismatch: false, expected, actual: expected, healed: true, skipped: actual });
+		expect(driver.switched).toEqual([expected]);
+	});
+
+	test("AC-2 mailbox: a healed open logs session_resume_healed and no mismatch notice", async () => {
+		const expected = savedSession();
+		const actual = join(dirname(expected), "2026-12-16T00-00-00-000Z_fresh000.jsonl");
+		const leaseCalls: Array<[string, string]> = [];
+		const drivers: ResumeHealDriver[] = [];
+		const mailbox = directMailbox(RESUME_ORIGIN, {
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new ResumeHealDriver({ sessionDir, store: sessionStore }, actual);
+				drivers.push(driver);
+				return driver;
+			},
+			checkSessionLease: async (originKey, sessionFile) => {
+				leaseCalls.push([originKey, sessionFile]);
+				return { status: "free" };
+			},
+			onSessionMismatch: (info) => mismatches.push(info),
+		});
+		const row = msg("안녕", { originKey: RESUME_ORIGIN });
+		await mailbox.enqueue(row);
+		await mailbox.sweepIdle();
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
+		expect(leaseCalls).toEqual([[RESUME_ORIGIN, expected]]);
+		expect(drivers[0]?.switched).toEqual([expected]);
+		expect(mismatchLogs()).toEqual([]);
+		expect(mismatches).toEqual([]);
+		const healed = logLines.filter((line) => line.includes("event=session_resume_healed"));
+		expect(healed).toHaveLength(1);
+		expect(healed[0]).toContain("level=info");
+		expect(healed[0]).toContain(expected);
+		expect(healed[0]).toContain(actual);
+	});
+
+	for (const mode of ["cancelled", "throw"] as const) {
+		test(`AC-3: a ${mode} switch_session keeps the mismatch and returns heal failed without throwing`, async () => {
+			const expected = savedSession();
+			const actual = join(dirname(expected), "2026-12-16T00-00-00-000Z_fresh000.jsonl");
+			const { check, driver } = await runOpen(actual, { expected, leaseFree: true, mode });
+			expect(check).toEqual({ mismatch: true, expected, actual, healed: false, heal: "failed" });
+			expect(driver.switched).toEqual([expected]);
+		});
+	}
+
+	test("AC-3 mailbox: a failed heal logs session_resume_mismatch with heal=failed", async () => {
+		const expected = savedSession();
+		const actual = join(dirname(expected), "2026-12-16T00-00-00-000Z_fresh000.jsonl");
+		const drivers: ResumeHealDriver[] = [];
+		const mailbox = directMailbox(RESUME_ORIGIN, {
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new ResumeHealDriver({ sessionDir, store: sessionStore }, actual);
+				driver.mode = "cancelled";
+				drivers.push(driver);
+				return driver;
+			},
+			checkSessionLease: async () => ({ status: "free" }),
+			onSessionMismatch: (info) => mismatches.push(info),
+		});
+		const row = msg("안녕", { originKey: RESUME_ORIGIN });
+		await mailbox.enqueue(row);
+		await mailbox.sweepIdle();
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
+		expect(drivers[0]?.switched).toEqual([expected]);
+		expect(mismatchLogs()).toHaveLength(1);
+		expect(mismatchLogs()[0]).toContain("level=warn");
+		expect(mismatchLogs()[0]).toContain("heal=failed");
+		expect(logLines.some((line) => line.includes("event=session_resume_healed"))).toBe(false);
+		expect(mismatches).toEqual([{ originKey: RESUME_ORIGIN, threadRef: row.threadRef, expected, actual }]);
+	});
+
+	test("AC-4: pinned origin, missing expected session, existing actual file, and non-free lease do not switch", async () => {
+		// Pinned origin: only the existing switchSession(pin) call runs, never a heal switch to `expected`.
+		const pinnedExpected = savedSession();
+		const pin = join(dirname(pinnedExpected), "2026-11-03T02-00-00-000Z_cccc0000.jsonl");
+		const actual = join(dirname(pinnedExpected), "2026-12-16T00-00-00-000Z_fresh000.jsonl");
+		const pinned = await runOpen(actual, {
+			expected: pinnedExpected,
+			leaseFree: true,
+			pinned: pin,
+			originKey: "discord/dm/200000000000000015",
+		});
+		expect(pinned.check).toMatchObject({ mismatch: true, expected: pinnedExpected, actual: pin });
+		expect(pinned.driver.switched).toEqual([pin]);
+
+		// Missing expected session (empty epoch dir): no verdict, no switch.
+		const empty = await runOpen(join(dir, "empty-session-dir", "fresh000.jsonl"), {
+			expected: undefined,
+			leaseFree: true,
+		});
+		expect(empty.check).toMatchObject({ mismatch: false, expected: undefined });
+		expect(empty.driver.switched).toEqual([]);
+
+		// Actual is an existing file on disk: never switch to expected.
+		const existingExpected = savedSession();
+		const existingActual = join(dirname(existingExpected), "2026-11-03T03-00-00-000Z_dddd0000.jsonl");
+		writeFileSync(existingActual, `${JSON.stringify({ type: "session", version: 3, id: "dddd0000", cwd: dir })}\n`);
+		const existing = await runOpen(existingActual, { expected: existingExpected, leaseFree: true });
+		expect(existing.check).toEqual({
+			mismatch: true,
+			expected: existingExpected,
+			actual: existingActual,
+			heal: "existing_file",
+		});
+		expect(existing.driver.switched).toEqual([]);
+
+		// Lease not verified as free (absent or false): keep the mismatch and skip the switch.
+		for (const leaseFree of [undefined, false] as const) {
+			const leaseExpected = savedSession();
+			const leaseActual = join(dirname(leaseExpected), "2026-12-16T00-00-00-000Z_fresh000.jsonl");
+			const unverified = await runOpen(leaseActual, { expected: leaseExpected, leaseFree });
+			expect(unverified.check).toEqual({
+				mismatch: true,
+				expected: leaseExpected,
+				actual: leaseActual,
+				heal: "skipped_lease",
+			});
+			expect(unverified.driver.switched).toEqual([]);
+		}
 	});
 
 	/** Runs one turn on a fresh mailbox and returns its child's calls; nothing about the resume may be signalled. */
