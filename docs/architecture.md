@@ -114,7 +114,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/atomic-write.ts` | 상태 파일의 임시 파일+rename 쓰기 |
 | `src/tasks/`, `src/lanes/`, `src/dispatch/`, `src/flow/` | 작업 위임: `[TASK]` 상태 문서·스윕·머지, 작업 레인(worktree·PR), `jabbu_dispatch`, 원격 호스트 위임, `!council`, `!repair` 격리 진단 (파일: `sweeper.ts`, `manager.ts`, `tool.ts`, `council.ts`, `repair.ts`) |
 | `src/monitors/` | cron·at·script 트리거 모니터 (파일: `scheduler.ts`, `spec.ts`) |
-| `src/pr/` | GitHub PR 자동 인테이크 상태머신(queued→reviewing→fixing→ready_to_merge→merged\ (파일: `intake-state.ts`, `intake-runner.ts`) |
+| `src/pr/` | GitHub PR 자동 인테이크 상태머신(queued→reviewing→fixing→ready_to_merge→merged) (파일: `intake-state.ts`, `intake-runner.ts`) |
 | `src/routines/` | 내장 정기 루틴(관찰지 증류·자체회고·기억 교정): 레지스트리·게이트·다음 실행·수집기·검증기·절차 (파일: `registry.ts`, `checks.ts`, `owner-digest.ts`) |
 | `src/turn/` | 턴마다 코어가 부르는 계산: 비용·턴 상한, 캐시 감시, 시작 여유, 사용량 읽기, 턴 머리 기록 (파일: `cost-cap.ts`, `turn-cap.ts`, `cache-monitor.ts`) |
 | `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결·쿼터 게이트 (파일: `apply.ts`, `gates.ts`, `freeze.ts`, `quota-gate.ts`) |
@@ -175,9 +175,9 @@ import는 아래 그림의 아래쪽으로만 향한다. 위가 필요하면 공
 
 - 같은 검사가 omp 패키지 import(I7)도 막는다.
 - 역참조 기준선 `src/dev/layer-baseline.json`은 비었고 줄어들기만 한다(`layer-baseline`, §8).
-- `store/db.ts`는 위층 장부를 import하지 않는다: `src/monitors/store-ledgers.ts`가 import될 때 `registerStoreLedgers`로 생성 함수를 등록하고 `declare module`로 `store.monitors`·`store.tasks` 타입을 붙인다.
+- `src/store/db.ts`는 위층 장부를 import하지 않는다: `src/monitors/store-ledgers.ts`가 import될 때 `registerStoreLedgers`로 생성 함수를 등록하고 `declare module`로 `store.monitors`·`store.tasks` 타입을 붙인다.
 - `Store` 생성자가 `migrateSchema` 뒤·`recoverInflight` 앞에 그 함수를 부르고(실패하면 연결을 닫는다), 모니터 정산은 좁은 뷰 `MonitorSettlement`(`src/store/monitor-settlement.ts`)로만 본다.
-- `Store`를 만드는 세 모듈(`src/daemon/daemon-store.ts`, `src/cli/check-backup-migrates.ts`, `src/ops/restore-verify.ts`)와 시험 preload, `scripts/ui-smoke.ts`, `scripts/bench/harness.ts`가 그 파일을 import하며, 등록 없이 `Store`를 만들면 오류로 끝난다. `src/main.ts`는 import하지 않는다: `--version`·`--help`는 `config`도 `store-ledgers`도 로드하지 않는다(`src/cli/index.ts` fast-path).
+- `Store`를 만드는 세 모듈(`src/daemon/daemon-store.ts`, `src/cli/check-backup-migrates.ts`, `src/ops/restore-verify.ts`)과 시험 preload(`test/preload.ts`), `scripts/ui-smoke.ts`, `scripts/soak.ts`, `scripts/check-structural-perf.ts`, `scripts/bench/harness.ts`가 그 파일을 import하며, 등록 없이 `Store`를 만들면 오류로 끝난다. `src/main.ts`는 import하지 않는다: `--version`·`--help`는 `config`도 `store-ledgers`도 로드하지 않는다(`src/cli/index.ts` fast-path).
 - `brief`는 `DiscordTransport` 대신 자기가 읽는 필드만 담은 타입을 선언한다.
 
 ## 3. 코어 불변식
@@ -281,7 +281,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 새 코드는 아래를 늘리지 않는다.
 
 - **계층.** 규칙이 그림 전체(§2.1)로 올라갔고 기준선은 비었다. 같은 줄 안의 방향(`lanes`↔`tasks`, `turn`→`core` 등)에는 규칙이 없다.
-- **장부를 직접 여는 파일.** `bun:sqlite`를 import하는 파일 50개 가운데 36개가 `src/store/` 밖에 있다(`dashboard` 14, `ops` 10, `cli` 5 등). 표 26개는 다섯 파일이 만든다(§4 스키마 파일 중 `CREATE TABLE`이 있는 넷과 `src/ops/slo-store.ts`). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
+- **장부를 직접 여는 파일.** `bun:sqlite`를 값으로 import하는(`Database`를 여는) 파일 35개 가운데 33개가 `src/store/` 밖에 있다(`dashboard` 10, `ops` 9, `cli` 5, `routines` 5 등). 표 29개는 일곱 파일이 만든다(§4 스키마 파일 중 `CREATE TABLE`이 있는 넷, `src/store/followups.ts`, `src/tasks/queue-schema.ts`, `src/ops/slo-store.ts`). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
 - **TLA+가 덮지 않는 이웃 파일.** `src/core/mailbox-uncertain.ts`, `src/store/db-sending.ts`, `src/store/db-delivery-facts.ts`, `src/store/db-epoch.ts`는 I1·I4·I16 동작을 일부 들지만 `COVERED`에 없다.
 - **게이트 없는 불변식.** §8 `ungated-invariants`로 세고 늘리지 않는다.
 - **"읽기 전용"인 현황판의 부수 효과.** 사용량 조회를 켜면 GET이 바깥 `agy` 프로세스를 띄운다(`src/dashboard/usage-limits-agy.ts`). 비용 원장(`src/dashboard/cost-ledger.ts`)은 증분 오프셋을 메모리(`Map`)에만 두어 GET이 파일을 쓰지 않는다. `jabbu.db`는 바꾸지 않는다.

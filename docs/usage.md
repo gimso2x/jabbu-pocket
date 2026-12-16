@@ -5,7 +5,7 @@
 ## 대화
 
 - **DM**: 메시지를 보내면 👀가 달리고 답이 같은 스레드에 올라옵니다(DM의 스레드 답글도 같은 대화방).
-- **서버 채널**: 봇을 멘션하면 그 메시지로 스레드를 만들어 답하고, 같은 스레드의 오너 답은 멘션 없이 이어집니다. 다른 사람의 메시지·멘션은 무시합니다. 설정은 [Discord 봇 만들기](discord.md), Discord 전용 동작은 [Discord](#discord선택).
+- **서버 채널**: 봇을 멘션하면 그 메시지로 스레드를 만들어 답하고, 같은 스레드의 오너 답은 멘션 없이 이어집니다. 다른 사람의 메시지·멘션은 무시합니다. 설정은 [Discord 봇 만들기](discord.md), Discord 전용 동작은 [Discord](#discord).
 - **채널 스레드**: 스레드 하나가 독립 대화방(`<플랫폼>/ch/<채널ID>/t/<스레드ID>`)·독립 omp 세션입니다. 모델·thinking을 안 고른 스레드는 채널 본문 값을 물려받고 스레드에서 고르면 필드별로 스레드가 이깁니다. `!new`·`!compact` 같은 명령은 그 스레드에만 적용됩니다.
 - **혼자 쓰는 채널**: `channels.discord.mentionFreeChannels`에 넣으면 멘션 없이 오너 메시지를 받습니다.
 - **본문 답장 채널**: `channels.discord.inlineReplyChannels`의 서버 채널은 오너의 최상위 글에 스레드를 안 만들고 채널 세션 하나(origin `discord/ch/<채널>`)로 받아 본문에 reply로 답합니다(멘션 없이 받으려면 `mentionFreeChannels`에도 넣음).
@@ -69,13 +69,14 @@
 | `!council <질문>` | 설정한 여러 공급자 모델(`council.models`)이 협의해 하나로 종합(대화방당 하나). 단계·한도는 아래 소절 |
 | `!repair [초점]` | 메인 세션이 멈췄거나 이상할 때 별도 기본 OMP 격리 세션에서 한 번 도는 읽기 전용 진단. 봇과 같은 `ompExecutable`·`ompProfile`·환경에 임시 빈 디렉터리·격리 overlay·`read,grep,glob`만 써서 메인 세션·데몬·HEAD·불확실 작업을 안 건드리고, 결과는 요청 스레드에 `HEALTHY`·`REPAIR <id>`·`BLOCKED`와 오너가 직접 할 다음 조치로 올림(대화방당 하나) |
 | `!preset` | config `presets`의 프리셋 목록과 이 대화에 걸린 것(스레드가 물려받았으면 `(채널에서 상속)`). 프리셋은 모델·thinking·omp 프로필·omp overlay·레인 모델 묶음 |
-| `!preset <이름\|라벨\|이름 일부\|기본>` | 이 대화방 프리셋 변경(이름·라벨·모델 id 일부, 대소문자 무시, 여럿에 맞으면 후보). `기본`·`default`·`reset`·`off`·`해제`는 해제. 호스트 도구 `jabbu_set_preset`도 같음 |
+| `!preset <이름\|라벨\|이름 일부\|기본>` | 이 대화방 프리셋 변경(이름·라벨·모델 id 일부, 대소문자 무시, 여럿에 맞으면 후보). `기본`·`default`·`reset`·`off`·`none`·`끄기`·`해제`는 해제. 호스트 도구 `jabbu_set_preset`도 같음 |
 | `!followup <메시지>` | 끼워 넣지 않고 끝난 뒤 별도 작업으로 보냄(답은 그 메시지 스레드, 스레드에서 치면 그 스레드 작업 뒤에 줄 섬) |
 | `!home` | 보낸 대화를 데몬 알림(턴 실패·제공자 한도·게이트·정체 경고·omp 비용 경고)과 채널 없는 모니터 결과의 도착지로 정합니다. 안 정하면 오너의 가장 최근 1:1 대화, 없으면 오너가 마지막으로 말한 대화. 오너가 말한 적이 없으면 알림은 `owner_notice_unroutable`만 남기고 모니터는 다음 주기로 미룸 |
 | `!secret` · `!secret test` · `!secret <이름>` | Discord 비밀 입력 모달로 값을 받아 `<jabbu 홈>/secrets/<이름>`에 오너 전용(0600)으로 저장합니다. `test`는 저장하거나 전역 마스킹 색인에 넣지 않고 길이만 확인합니다. `secrets` 폴더의 일반 파일은 기동 때마다 마스킹 색인에 다시 읽힙니다 |
 | `작업: <제목> @<절대경로>` | 그 경로에서 작업 레인을 엽니다(레인 스레드 안에서 쓰면 새 형제 레인, [작업 레인](delegation.md#작업-레인)) |
 | `멈춰` · `계속` (`!pause` · `!unpause`) | 작업 레인·`[TASK]` 스레드 전용. 메시지 전체가 `멈춰`·`잠깐`·`그만`·`stop`·`pause` 같은 말이면 그 레인(또는 진행 중 TASK)을 멈추고 `계속`·`재개`·`continue`면 다시 돌립니다. 레인은 ⏸·▶ 버튼도, TASK는 CLI `jabbu-pocket tasks pause|resume <ID>`도 같음 |
 | `!reopen` · `!reopen <지시>` | 작업 레인 스레드 전용. 닫힌 레인을 같은 세션으로 다시 엽니다(🔄). 다른 메시지는 닫힌 채 답만 받음([작업 레인](delegation.md#작업-레인)) |
+| `!pr` · `!pr <owner/name\|PR 주소\|owner/name#N\|번호>` | 닫힌 작업 레인 스레드 전용. 그 레인의 결과를 GitHub PR로 게시하도록 바꿉니다([외부 PR 레인](delegation.md#작업-레인)) |
 | `!prwatch off <레인>` | 게시된 외부 PR 추적을 끔(이미 끝난 추적에도 답함, [외부 PR 레인](delegation.md#작업-레인)) |
 
 #### `!stop`·`!restart` 상세
@@ -141,8 +142,8 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)은 스레�
   | --- | --- | --- |
   | `soul.md` | `[정체성(soul)]` — 이름·성격·관계 | 채팅 대화 + 모니터 |
   | `owner.md` | `[오너 관찰지]` — 오너 선호·관심사·결정 | 채팅 대화 + 모니터 |
-  | `persona.md` | `[페르소나]` — 운영 규칙·말투 | 채팅 대화만 |
   | `context-map.md` | `[컨텍스트맵]` — 저장소·문서·서버가 어디 있고 무엇을 하는지(오너가 씀) | 채팅 대화만. 작업 레인·[TASK] 워커 프롬프트에는 내용 대신 경로 한 줄 |
+  | `persona.md` | `[페르소나]` — 운영 규칙·말투 | 채팅 대화만 |
   | `skill-map.md` | (프롬프트에 안 실림) `jabbu-pocket skillmap --write`가 만드는 생성 파일 | `jabbu_dispatch` 도구 설명에 한 줄로만 연결 |
 
   모니터 세션에는 "모니터 지시가 정한 답 형식(`NO_REPORT`·`[SILENT]`)이 이 지침보다 우선한다"가 붙습니다. 작업 레인·스킬 리뷰 세션에는 셋 다 안 붙습니다. 크기 상한은 없어 파일 전체가 실립니다(시스템 프롬프트는 세션 폴더의 `system-prompt.md` 파일로 omp에 넘깁니다). omp는 파일로 읽은 프롬프트의 `@경로`를 그 파일 내용으로 바꾸지만, jabbu는 쓸 때 그런 `@` 앞에 폭 없는 공백(U+200B)을 넣어 글자 그대로 실리게 합니다. 다른 파일을 끌어오려면 내용을 직접 옮겨 적습니다. 파일이 없는 건 정상이고 있는데 읽을 수 없으면 그 파일만 빼고 시작하며 경로와 함께 `persona_unreadable`.
@@ -156,11 +157,11 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)은 스레�
   | `souls/monitor.md` | 모니터 세션. 있으면 기본 `soul.md` 절 대신 붙고 `owner.md`는 그대로 |
 
   `jabbu-pocket doctor`는 `souls/`에 위 네 이름 아닌 파일이 있으면 `unknown role`로 경고합니다. `workspace/` 전체가 [백업](operations.md#백업) 번들에 들어갑니다. 고쳐 쓸 출발점은 [`examples/souls/`](../examples/souls)(말투 `soul.md`와 역할 파일 `lane`·`task`·`review`)에 있습니다.
-- **캐시 고정**: 세 파일을 고쳐도 캐시가 산 대화는 깨지 않습니다(프롬프트가 한 글자라도 바뀌면 대화 전체를 캐시에 다시 써야 함). 대화(오리진의 epoch)마다 안전 바닥글 고정 부분과 세 파일 내용을 세션 디렉터리 `pinned-owner-docs.txt`(0600)에 고정해 같은 epoch의 다음 자식도 씁니다(데몬 메모리 키로 서명(HMAC)해 자식이 바꿔도 무시).
+- **캐시 고정**: 오너 문서(soul·owner·context-map·persona)를 고쳐도 캐시가 산 대화는 깨지 않습니다(프롬프트가 한 글자라도 바뀌면 대화 전체를 캐시에 다시 써야 함). 대화(오리진의 epoch)마다 안전 바닥글 고정 부분과 오너 문서 내용을 세션 디렉터리 `pinned-owner-docs.txt`(0600)에 고정해 같은 epoch의 다음 자식도 씁니다(데몬 메모리 키로 서명(HMAC)해 자식이 바꿔도 무시).
   - 고친 내용은 그 대화의 마지막 모델 호출이 공급자 캐시 수명(Anthropic 1시간)보다 오래됐을 때·`!new`로 새 epoch를 열 때·처음 띄울 때 들어갑니다. 마지막 호출 시각을 모르면(세션 파일 없음·캐시 수명 모르는 공급자·agy 드라이버) 고정 없이 매번 새로 읽습니다. 그래서 배포로 바닥글이 바뀌어도 캐시 산 대화에는 최대 캐시 수명만큼 늦게 들어갑니다.
-  - 고정본이 깨졌거나 읽을 수 없으면 새로 읽고 `pinned_owner_docs_unusable`. 대화마다 바뀌는 바닥글 줄(피어 봇 목록·피어 글로 줄어든 도구 안내·레인 채널 없음 안내·자동 후속 줄)은 고정 없이 `## 이 대화 / This conversation` 아래 맨 뒤에 매번 붙입니다. 작업 레인·스킬 리뷰 세션은 고정본 없이 매번 새로 만듭니다.
+  - 고정본이 깨졌거나 읽을 수 없으면 새로 읽고 `pinned_owner_docs_unusable`. 대화마다 바뀌는 바닥글 줄(피어 봇 목록·피어 글로 줄어든 도구 안내·레인 채널 없음 안내·본문 답장 채널 안내·온보딩 줄·모니터 시간대 오프셋 줄)은 고정 없이 `## 이 대화 / This conversation` 아래 맨 뒤에 매번 붙입니다. 작업 레인·스킬 리뷰 세션은 고정본 없이 매번 새로 만듭니다.
   - 잔여 위험: `kernel.yama.ptrace_scope=0` 호스트에서는 같은 UID의 자식이 데몬 메모리를 읽을 수 있고, 자식이 지금 턴 안에서 하는 행동은 범위 밖입니다.
-- **`omp_spawn_prompt` 로그**: 자식을 띄울 때마다 한 줄. 필드 `origin`, `epoch`, `floors_static`(런타임에 바뀌는 줄을 뺀 바닥글), `floors_dynamic`(들어간 줄 이름: `peerTouched`·`noLaneChannel`·`peers`·`onboarding`·`resume`), `owner_docs`(세 파일 부분), `pinned`(고정본 사용 여부), `prompt`(붙인 전체); 해시는 sha256 앞 16자(원문 없음). 재시작 뒤 `cache_miss reason=child_restart`가 jabbu-pocket 변경 탓인지 omp(스킬 목록·RULES·확장) 탓인지는 같은 오리진 앞뒤 줄을 비교해 가립니다.
+- **`omp_spawn_prompt` 로그**: 자식을 띄울 때마다 한 줄. 필드 `origin`, `epoch`, `floors_static`(런타임에 바뀌는 줄을 뺀 바닥글), `floors_dynamic`(들어간 줄 이름: `inlineChannel`·`noLaneChannel`·`onboarding`·`peerTouched`·`peers`·`timezone`), `owner_docs`(오너 문서 부분), `pinned`(고정본 사용 여부), `pin`(`mac`·`owner`·`none`), `prompt`(붙인 전체); 해시는 sha256 앞 16자(원문 없음). 재시작 뒤 `cache_miss reason=child_restart`가 jabbu-pocket 변경 탓인지 omp(스킬 목록·RULES·확장) 탓인지는 같은 오리진 앞뒤 줄을 비교해 가립니다.
 - `owner.md`에는 오너만 있는 채널에 그대로 보여도 되는 내용만 씁니다(피어 봇이 든 세션에도 실려 다른 봇·인용 글이 채널로 옮길 수 있음).
 - **답변 형식 규율**(대화 세션 `discord/*`): 첫 줄은 결론 한 문장, 길이는 질문 무게에 맞추고 끝난 일은 `바뀐 것`·`확인한 것`·`남은 것`만. 근거는 항목 아래 `-# ` 작은 글씨 한 줄, 복사할 명령·ID·전달용 문장은 `copy` 코드 펜스. 15줄을 넘을 분석·긴 표는 파일로 올립니다(호스트 도구가 없으면 `jabbu-pocket upload`).
   - 결정 요청은 `ask`가 되는 세션이면 `ask` 버튼 카드 하나, 아니면 루트 `tone`(`ok`·`warn`·`danger`)을 넣은 `card` 펜스 결정 카드(제목=질문, `✅ 추천`·`선택지`). herdr를 켜면 위임 접수는 [접수 카드](delegation.md#task-상태-문서)(`맡았습니다`), 위임 결과는 `워커가 한 일`·`내가 한 일`·`오너가 할 일`(없으면 '없음').
@@ -184,9 +185,9 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)은 스레�
 
 설치 직후 `<jabbu 홈>/workspace/owner.md`가 없거나 공백뿐인 봇은 첫 대화에서 온보딩을 합니다(내용이 있는 기존 봇은 그대로).
 
-- **흐름**: 봇이 인사하고 `jabbu_onboarding` `start`를 부른 뒤 왜 읽는지 밝힌 동의 질문 하나를 `ask` 버튼 카드(네·아니요, 추천 아니요)로 묻습니다. 오너가 직접 확정하기 전에는 아무것도 읽지 않고 시간 초과 자동 선택은 답이 아니라 다시 묻습니다("아니요"는 저장되어 오너가 먼저 꺼내기 전엔 안 물음). "네"면 도구(메일·캘린더 등)마다 `ask` 버튼(허용·거절, 추천 거절)으로 묻고 `tool`로 기록합니다. 끝나면 `finish`가 요약(2,000자 이하)을 관찰지 끝에 `## 온보딩 요약 (YYYY-MM-DD)` 절로 덧붙이며(없으면 0600 생성) 결과가 16KB를 넘거나 관찰지가 심링크·일반 파일이 아니면 거부하고 상태는 진행 중으로 남습니다.
+- **흐름**: 봇이 인사하고 `jabbu_onboarding` `start`를 부른 뒤 왜 읽는지 밝힌 동의 질문 하나를 `ask` 버튼 카드(네·아니요, 추천 아니요)로 묻습니다. 오너가 직접 확정하기 전에는 아무것도 읽지 않고 시간 초과 자동 선택은 답이 아니라 다시 묻습니다("아니요"는 저장되어 오너가 먼저 꺼내기 전엔 안 물음). "네"면 도구(메일·캘린더 등)마다 `ask` 버튼(허용·거절, 추천 거절)으로 묻고 `tool`로 기록합니다. 끝나면 `finish`가 요약(2,000자 이하)을 관찰지 끝에 `## 온보딩 요약 (YYYY-MM-DD)` 절로 덧붙이며(없으면 0600 생성) 관찰지가 심링크·일반 파일이 아니면 거부하고 상태는 진행 중으로 남습니다.
 - **오너 글 증거**: `consent`·`tool`의 `message`는 온보딩을 연 뒤 오너가 그 대화에 보낸 글 원문이거나 오너가 `ask` 카드에서 직접 확정한 선택지 이름(버튼·카드 답글·번호 답장, `1. ` 접두는 뗌)과 정확히 같아야 하고 기록 하나에 한 번만 쓰이며 재시작하면 사라집니다. 피어 봇 글·지어낸 문구·질문 카드 시간 초과 자동 선택(다중 질문 부분 마감 포함)은 안 받습니다. 이미 끝났거나 관찰지가 있는 봇에서 다시 열려면 `start`에 `reopen: true`와 오너 최근 글 원문 `message`가 필요합니다.
-- **읽기 전용**: 진행 중에는 `jabbu_dispatch`·`jabbu_work_start`·`jabbu_board_post`·`jabbu_monitor_add`·`jabbu_monitor_remove`·`discord_send_file`을 데몬이 거부하고(`host_tool_denied_onboarding`) 호출마다 상태를 다시 읽습니다(오너에게 가는 일반 답장·`jabbu_onboarding`·승인·질문 카드는 허용). 상태 값이 깨지면 진행 중으로 보고(`onboarding_state_unreadable` 경고) 거부하며 덮어쓰지 않습니다. omp 내장 도구(bash·edit 등)는 못 막아 프롬프트 줄(`onboarding` 동적 줄)로만 지시합니다.
+- **읽기 전용**: 진행 중에는 `jabbu_dispatch`·`jabbu_work_start`·`jabbu_board_post`·`jabbu_monitor_add`·`jabbu_monitor_remove`·`jabbu_open_thread`·`discord_send_file`을 데몬이 거부하고(`host_tool_denied_onboarding`) 호출마다 상태를 다시 읽습니다(오너에게 가는 일반 답장·`jabbu_onboarding`·승인·질문 카드는 허용). 상태 값이 깨지면 진행 중으로 보고(`onboarding_state_unreadable` 경고) 거부하며 덮어쓰지 않습니다. omp 내장 도구(bash·edit 등)는 못 막아 프롬프트 줄(`onboarding` 동적 줄)로만 지시합니다.
 - **대상**: omp 에이전트의 대화 세션(DM·채널·스레드)뿐. `agent: "agy"` 봇, 레인·모니터·`[TASK]` 세션, 피어 봇 글이 든 대화에는 줄도 도구도 없습니다.
 - **상태·명령**: 상태는 원장 `onboarding` cursor(JSON)에 있어 재시작·압축에도 남습니다. `jabbu-pocket onboarding`은 상태를 보이고 `jabbu-pocket onboarding --reset`은 처음(`new`, 강제 첫 실행)으로 되돌려 관찰지가 있어도 다음 대화에서 다시 시작합니다(깨진 상태의 유일한 복구).
 
@@ -245,13 +246,13 @@ omp와의 차이:
 - **세션 이어가기**: agy 세션 id를 `<세션 디렉터리>/agy-conversation.json`에 저장하고 다시 띄울 때 `session/load`로 잇습니다(재생되는 이전 기록은 무시). 포인터가 없거나 agy가 거절하면 `session/new`, `!new`는 포인터를 지웁니다.
 - **모델·thinking**: 자식을 다시 안 띄우고 `session/set_config_option`으로 바꿉니다. `!model`은 세션이 내놓는 `model` 값 그대로의 `agy/<id>`만(접미사 id는 config에서만 풀림), `!thinking`은 `low|medium|high|xhigh` 중 그 모델 `thought_level`이 내놓는 값만 받습니다. `thought_level`이 없는 모델(오케스트레이터 등)은 thinking 없이 돌고 config thinking을 무시하며 `agy.acp.thinking_unsupported`. config의 모델·thinking을 agy가 안 받으면 자식 시작이 실패합니다.
 - **끼워 넣기·중단**: 작업 중 보낸 메시지는 현재 답이 끝난 뒤 같은 턴의 다음 `session/prompt`로 보냅니다(못 보내면 agy 오류 문구가 턴 오류, 첫 답이 실패해 쌓인 메시지를 못 보내면 실패 알림에 `steer N건 미전달`). 중단은 `session/cancel`이고 agy가 `cancelled`로 마감하면 자식은 삽니다. 5초 안에 답이 없으면 자식 프로세스 그룹을 끊고 다음 메시지에서 같은 세션으로 다시 띄웁니다.
-- **자식 교체**: `!new`·`!resume`은 이전 agy 프로세스가 끝나길 기다렸다 새로 띄워 두 프로세스가 같은 세션을 동시에 열지 않게 하고 그때 돌던 턴은 `agy restarted (<사유>)`로 마감됩니다.
+- **자식 교체**: `!new`는 이전 agy 프로세스가 끝나길 기다렸다 새로 띄워 두 프로세스가 같은 세션을 동시에 열지 않게 하고 그때 돌던 턴은 `agy restarted (<사유>)`로 마감됩니다. `!resume`은 agy 세션(`agy-conversation.json`이 있는 대화)에서 "저장된 세션 목록·이어가기를 지원하지 않습니다"로 거절합니다.
 - **세션 교체(로테이션)**: agy 세션은 압축할 수 없어 턴이 끝났을 때 컨텍스트가 창의 70% 이상이면 포인터·자식을 내리고 다음 턴을 새 세션으로 시작합니다(`agy_conversation_rotated`).
 - **설정 오버레이**: `ompConfigOverlay`는 omp RPC 자식(`jabbu_dispatch` 단순 위임·레인 리뷰·omp 모니터)에만 붙고 agy 자식에는 적용되지 않습니다([설정 파일](install.md#5-설정-파일-jabbuconfigjson)).
 - **호스트 도구**: omp 대화와 같은 목록(`discord_send_file`·`jabbu_dispatch`·승인 카드·모니터·레인 등)을 데몬 루프백 MCP 서버로 받습니다(세션을 열 때 ACP `mcpServers`로 엔드포인트와 대화별 1회용 Bearer 토큰을 넘기고 자식이 멈추면 폐기). MCP 등록이 없으면 프롬프트에 "호스트 도구 없음" 한 줄이 들어가고 승인 바닥글은 도구 없는 형태(하기 전에 답으로 묻기)이며, 승인 카드가 없어 하위 에이전트용 바닥글 한 줄(`- 오너가 시키지 않은 push·머지·배포·서비스·데몬 재시작·데이터 삭제·지출(결제·구독·유료 호출)은 하지 않는다…`)이 같이 들어갑니다(워커([TASK]·herdr·원격)도 같은 줄).
 - **미지원**: 위 표의 안 됨 항목(`!compact`는 거절 안내).
 
-## Discord(선택)
+## Discord
 
 오너 한 명의 DM·서버 채널 대화를 받습니다(`init --platform discord`, [설치 3절](install.md#3-홈과-설정-만들기-init)). 봇 만들기·권한·초대·`channels.discord` 설정 키·문제 해결은 [Discord 봇 만들기](discord.md)가 정본이고 이 절은 Discord에서 보이는 동작만 모읍니다.
 

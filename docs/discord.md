@@ -109,7 +109,7 @@ umask 077; cat > ~/.jabbu/secrets/discord-bot-token   # 2절 토큰 붙여넣고
   - 채널 본문의 새 글을 멘션 없이 받으려면 `mentionFreeChannels`에 넣어야 합니다(`requireMention: false`만으로는 안 됨).
   - `requireMention`은 봇이 아는 스레드에만 적용됩니다. false면 어느 채널의 스레드든 멘션 없이, true면 `mentionFreeChannels` 채널의 스레드만 멘션 없이 받습니다.
 - `laneChannelId`: 없으면 DM 세션에 `jabbu_work_start`가 없고 DM의 `작업: …`에는 이 설정이 필요하다는 답이 옵니다. 서버 채널·스레드에서 요청한 레인은 설정 없이 그 채널에 열립니다.
-- `laneForumId`(기본 꺼짐): 레인을 `🔄` 루트·스레드 대신 이 포럼·미디어 채널의 글로 엽니다([사용법](usage.md#discord선택)의 작업 레인). 재시작해야 반영됩니다. 봇에게 View Channel·Send Messages·Send Messages in Threads·Manage Threads(끝난 레인 글 보관)가 필요합니다.
+- `laneForumId`(기본 꺼짐): 레인을 `🔄` 루트·스레드 대신 이 포럼·미디어 채널의 글로 엽니다([사용법](usage.md#discord)의 작업 레인). 재시작해야 반영됩니다. 봇에게 View Channel·Send Messages·Send Messages in Threads·Manage Threads(끝난 레인 글 보관)가 필요합니다.
   - 요청 대화와 같은 서버의 포럼이 아니면 `laneForumId가 같은 서버의 포럼이 아님`으로 거부됩니다(레인 채널로 넘어가지 않음).
   - 태그 필수 포럼은 고를 수 있는 태그(moderated 제외)가 정확히 하나일 때만 자동으로 붙이고, 둘 이상이면 태그 이름을 사유에 적어 거부합니다.
   - 글 생성이 타임아웃·5xx로 모호하면 재시도 없이 `포럼 글을 만들었는지 알 수 없음(포럼 …, 글이 생겼을 수 있음)`으로 알립니다. 모호한 실패·부모 불일치는 포럼·제목·글 id를 로그에 남기고, 부모가 다른 글은 보관한 뒤 거부합니다.
