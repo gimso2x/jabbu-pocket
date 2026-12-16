@@ -490,7 +490,8 @@ describe("runBounded", () => {
 
 	test("a grandchild holding the pipes does not hang past the limit", async () => {
 		const started = Date.now();
-		const result = await runBounded(GRANDCHILD, 200);
+		// A short drain grace: the held pipe never reaches EOF, so the grace is all the drain waits (default 2 s).
+		const result = await runBounded(GRANDCHILD, 200, 100);
 		expect(result.timedOut).toBe(true);
 		expect(Date.now() - started).toBeLessThan(5000);
 	});
@@ -498,7 +499,7 @@ describe("runBounded", () => {
 	test("a grandchild holding the pipes does not hang a child that already exited", async () => {
 		// The middle child backgrounds the sleep and exits at once (a plain Bun.spawn would wait for it).
 		const started = Date.now();
-		const result = await runBounded('Bun.spawn(["sh","-c","sleep 10 &"],{stdout:"inherit"});');
+		const result = await runBounded('Bun.spawn(["sh","-c","sleep 10 &"],{stdout:"inherit"});', 20_000, 100);
 		expect(result.timedOut).toBe(false);
 		expect(Date.now() - started).toBeLessThan(5000);
 	});

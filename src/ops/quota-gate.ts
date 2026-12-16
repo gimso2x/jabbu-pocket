@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import type { QuotaGateConfig, QuotaGateMode } from "../config-quota";
 import type { UsageLimit, UsageResponse } from "../omp/usage-json";
-import { withFileLock } from "./file-lock";
+import { type FileLockWait, withFileLock } from "./file-lock";
 import type { ProviderHold, ProviderHoldCause, QuotaGateSnapshot } from "./quota-gate-snapshot";
 import { readRegularText } from "./stamp";
 
@@ -195,41 +195,49 @@ export function readQuotaLifts(homeDir: string, now: number): Map<string, QuotaL
  * the same file, and an unlocked interleaving resurrects a cleared lift (or drops a set one). */
 export function writeQuotaLift(
 	homeDir: string,
-	input: { provider: string; untilMs: number; now: number },
+	input: { provider: string; untilMs: number; now: number; lockWait?: FileLockWait },
 ): QuotaLiftEntry {
-	return withFileLock(`${quotaLiftPath(homeDir)}.lock`, () => {
-		const path = quotaLiftPath(homeDir);
-		if (lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true) {
-			throw new Error(`${path}: quota-lift.json is a directory`);
-		}
-		const provider = input.provider.trim().toLowerCase();
-		const lifts = readQuotaLifts(homeDir, input.now);
-		const entry: QuotaLiftEntry = { provider, untilMs: input.untilMs, setAt: input.now };
-		lifts.set(provider, entry);
-		writeFileAtomic(path, `${JSON.stringify({ lifts: Object.fromEntries(lifts) }, null, "\t")}\n`, PRIVATE_DURABLE);
-		return entry;
-	});
+	return withFileLock(
+		`${quotaLiftPath(homeDir)}.lock`,
+		() => {
+			const path = quotaLiftPath(homeDir);
+			if (lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true) {
+				throw new Error(`${path}: quota-lift.json is a directory`);
+			}
+			const provider = input.provider.trim().toLowerCase();
+			const lifts = readQuotaLifts(homeDir, input.now);
+			const entry: QuotaLiftEntry = { provider, untilMs: input.untilMs, setAt: input.now };
+			lifts.set(provider, entry);
+			writeFileAtomic(path, `${JSON.stringify({ lifts: Object.fromEntries(lifts) }, null, "\t")}\n`, PRIVATE_DURABLE);
+			return entry;
+		},
+		input.lockWait,
+	);
 }
 
 /** 수동 해제를 지운다(`provider` 생략 시 전체 파일 삭제). 지워진 건수를 반환한다. Under the same lift
  * lock as the write, so a concurrent writer cannot resurrect the cleared lift from a stale read. */
-export function clearQuotaLift(homeDir: string, provider?: string): number {
-	return withFileLock(`${quotaLiftPath(homeDir)}.lock`, () => {
-		const path = quotaLiftPath(homeDir);
-		const { exists, lifts } = readAllLifts(homeDir);
-		if (!exists) return 0;
-		if (provider === undefined) {
-			const count = lifts.size;
-			rmSync(path, { force: true });
-			return count;
-		}
-		const key = provider.trim().toLowerCase();
-		if (!lifts.delete(key)) return 0;
-		if (lifts.size === 0) rmSync(path, { force: true });
-		else
-			writeFileAtomic(path, `${JSON.stringify({ lifts: Object.fromEntries(lifts) }, null, "\t")}\n`, PRIVATE_DURABLE);
-		return 1;
-	});
+export function clearQuotaLift(homeDir: string, provider?: string, lockWait?: FileLockWait): number {
+	return withFileLock(
+		`${quotaLiftPath(homeDir)}.lock`,
+		() => {
+			const path = quotaLiftPath(homeDir);
+			const { exists, lifts } = readAllLifts(homeDir);
+			if (!exists) return 0;
+			if (provider === undefined) {
+				const count = lifts.size;
+				rmSync(path, { force: true });
+				return count;
+			}
+			const key = provider.trim().toLowerCase();
+			if (!lifts.delete(key)) return 0;
+			if (lifts.size === 0) rmSync(path, { force: true });
+			else
+				writeFileAtomic(path, `${JSON.stringify({ lifts: Object.fromEntries(lifts) }, null, "\t")}\n`, PRIVATE_DURABLE);
+			return 1;
+		},
+		lockWait,
+	);
 }
 
 /** 프로바이더별 쿼터 보류 상태 머신. */

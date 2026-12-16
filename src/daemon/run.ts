@@ -33,7 +33,7 @@ import { Daemon } from "./daemon";
 import { withHostMark } from "./daemon-orphan-sweep";
 import { refuseMissingWorkspace } from "./doctor-checks";
 import { createResilientLogSink } from "./log-sink";
-import { shutdownTimeoutMs, testFatal, testStartDelayMs, testStartStall } from "./run-test-hooks";
+import { shutdownTimeoutMs, testFatal, testStartDelayMs, testStartGate, testStartStall } from "./run-test-hooks";
 import { getRuntime } from "./runtime";
 import { createShutdown, stopBounded } from "./shutdown";
 import { startWatchdog, watchdogStallMs } from "./watchdog";
@@ -260,6 +260,7 @@ export async function runDaemon(
 	testStartStall(env);
 	try {
 		await testStartDelayMs(env);
+		await testStartGate(env);
 		await agentRuntime.assertRunnable(config, ompVersion);
 		await daemon.start();
 	} catch (error) {

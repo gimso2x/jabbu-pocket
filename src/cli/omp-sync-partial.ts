@@ -9,6 +9,8 @@ export interface SyncContext {
 	result: SyncResult;
 	/** Revision timestamps for snapshots taken before an overwrite. */
 	now: () => number;
+	/** SQLite `busy_timeout` of the memory copy's opens (default 5 s; tests shorten it). */
+	busyTimeoutMs?: number;
 }
 
 /** The partial result of a sync that threw part-way: the changes already applied and the warnings so far. */

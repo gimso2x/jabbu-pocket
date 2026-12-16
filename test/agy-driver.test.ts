@@ -137,6 +137,41 @@ const sent = (harness: Harness, method: string): Array<Record<string, unknown>> 
 		.filter((entry) => entry.dir === "in" && entry.message?.method === method)
 		.map((entry) => entry.message?.params ?? {});
 
+/** ACP silence timers on a virtual clock: `advance(ms)` fires what fell due, `nextSet()` resolves on the next arm. */
+class VirtualTimers {
+	#now = 0;
+	#next = 1;
+	readonly #due = new Map<number, { at: number; fn: () => void }>();
+	#onSet: (() => void) | undefined;
+	get now(): number {
+		return this.#now;
+	}
+	set(fn: () => void, ms: number): unknown {
+		const id = this.#next++;
+		this.#due.set(id, { at: this.#now + ms, fn });
+		const onSet = this.#onSet;
+		this.#onSet = undefined;
+		onSet?.();
+		return id;
+	}
+	clear(handle: unknown): void {
+		this.#due.delete(handle as number);
+	}
+	advance(ms: number): void {
+		this.#now += ms;
+		for (const [id, timer] of [...this.#due]) {
+			if (timer.at > this.#now) continue;
+			this.#due.delete(id);
+			timer.fn();
+		}
+	}
+	nextSet(): Promise<void> {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		this.#onSet = resolve;
+		return promise;
+	}
+}
+
 const configCalls = (harness: Harness): string[] =>
 	sent(harness, "session/set_config_option").map((params) => `${params.configId}=${params.value}`);
 
@@ -529,10 +564,15 @@ test("AgyAcpClient ignores stdout notifications written after exit settles", asy
 	const harness = makeHarness();
 	const notifications: Array<{ method: string; params: Record<string, unknown> }> = [];
 	const exited = Promise.withResolvers<number>();
-	const client = makeAcpClient(harness, {
-		onNotification: (method, params) => notifications.push({ method, params }),
-		onExit: (code) => exited.resolve(code),
-	});
+	// The detached sleeper holds stdout, so the exit settles on the drain grace: a short one, the default is not under test.
+	const client = makeAcpClient(
+		harness,
+		{
+			onNotification: (method, params) => notifications.push({ method, params }),
+			onExit: (code) => exited.resolve(code),
+		},
+		{ streamCloseGraceMs: 20 },
+	);
 	let grand: number | undefined;
 	try {
 		await fireAcpPrompt(client, harness, "@hold-stdout");
@@ -714,11 +754,27 @@ test("a timed-out session/load does not fall back to session/new; the pointer ke
 test("a session/load that streams replay updates survives past startupTimeoutMs (r47 D-F2)", async () => {
 	const harness = makeHarness();
 	const sessionId = await pinSession(harness);
-	// The load replays for 3s while the silence bound is 1s: only the streaming updates (every 50ms) keep it alive.
-	// The bound is 20 replay ticks wide so a slow runner's scheduling stall (WSL CI missed a 200ms bound) cannot fire it.
-	const driver = harness.make({ env: { FAKE_AGY_SLOW_LOAD_MS: "3000" }, startupTimeoutMs: 1_000 });
+	// The silence bound is 1 s on a virtual clock: before each replay update 0.6 s passes, 3.6 s over six updates,
+	// so only the updates re-arming the load's timer keep it alive. A runner's scheduling stall moves no virtual time.
+	const timers = new VirtualTimers();
+	const steps = 6;
+	const driver = harness.make({
+		env: { FAKE_AGY_STEP_LOAD: String(steps) },
+		startupTimeoutMs: 1_000,
+		acpTimers: timers,
+	});
 	try {
-		await driver.start();
+		// The start resumes the pinned session: its `session/load` is the request under test.
+		const starting = driver.start();
+		await until(() => sent(harness, "session/load").length > 0, "the load request");
+		for (let step = 0; step < steps; step++) {
+			timers.advance(600);
+			const rearmed = timers.nextSet();
+			process.kill(childPid(driver), "SIGUSR1");
+			await within(rearmed, 5_000, `replay update ${step + 1} re-arming the load's silence timer`);
+		}
+		await within(starting, 5_000, "the start after the load");
+		expect(timers.now).toBeGreaterThan(3 * 1_000);
 		expect(await driver.openSession()).toEqual({ resumed: true, sessionId });
 		expect(sent(harness, "session/new")).toHaveLength(1);
 	} finally {

@@ -66,6 +66,8 @@ export class FakeDiscordTransport implements DiscordTransport {
 	readonly downloadStatuses: Map<string, number[]> = new Map();
 	/** Every HTTP request the downloads made, with its headers (no credentials may appear). */
 	readonly downloadRequests: Array<{ url: string; headers: Record<string, string> }> = [];
+	/** Every retry backoff the downloads asked for, in ms (the fake records it instead of waiting). */
+	readonly downloadWaits: number[] = [];
 	/** Fields laid over the thread `createForumPost` returns (e.g. a `parentId` that is not the forum). */
 	forumPostOverride: Partial<DiscordChannelInfo> = {};
 	handlers: DiscordHandlers | undefined;
@@ -234,8 +236,13 @@ export class FakeDiscordTransport implements DiscordTransport {
 			if (queued !== undefined) return new Response(body ?? "not found", { status: queued });
 			return body === undefined ? new Response("not found", { status: 404 }) : new Response(body, { status: 200 });
 		}) as typeof fetch;
-		// No `retries` override: the fake downloads with the real default (2), like the socket transport does.
-		const result = await downloadDiscordAttachment({ ...args, fetchImpl });
+		// No `retries` override: the fake downloads with the real default (2), like the socket transport does. The
+		// backoff is recorded in `downloadWaits` instead of being waited out.
+		const result = await downloadDiscordAttachment({
+			...args,
+			fetchImpl,
+			sleepMs: async (ms) => void this.downloadWaits.push(ms),
+		});
 		if (!result.ok) throw new DiscordCallError("definitive", `attachment_download_failed:${result.error}`);
 	}
 
