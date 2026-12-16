@@ -7,6 +7,6 @@
 e5dfee035bec5cf5d509868be8a58d684809e370  src/core/mailbox-park.ts
 f042361635f2069145e4392eac2c1665eb05e89b  src/core/mailbox-model-hold.ts
 4e2bccfa97b687760795a721eb67cee7cd55d674  src/store/transitions.ts
-900bcca9f0756b4eb148bdde13fbf22330eb78c2  src/store/db.ts
+4fd08d71582f3b65923bae1b33b2e646a8b7072c  src/store/db.ts
 ec86a8497a810244f63ae34598904f97a790f2ba  src/daemon/recovery.ts
 17b02d8d01986761bf18caa3ac036ae40fa93a4e  src/channel/pump.ts

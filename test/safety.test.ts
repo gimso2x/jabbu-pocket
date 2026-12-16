@@ -113,6 +113,7 @@ function memoryApprovalStore(): ApprovalStore {
 	return {
 		judgeCardAnswer: () => ({ kind: "new" }),
 		recordCardAnswer: () => undefined,
+		hasCardAnswer: () => false,
 		createApproval: (input) => {
 			rows.set(input.approvalId, {
 				status: "pending",
