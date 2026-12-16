@@ -40,6 +40,14 @@ export interface StatusEntry {
 	finalAction: "delete" | "update";
 	statusDone: boolean;
 	reactionsDone: boolean;
+	/** The running text the platform last accepted (or the initial `create` text); identical text is not re-edited. */
+	lastText?: string;
+	/** The running status edit in flight, serialized so only one platform.edit runs at a time. */
+	editInFlight?: Promise<void>;
+	/** A running update requested while `editInFlight` was busy; `immediate` (stalled) outranks `progress` (cadence). */
+	pendingEdit?: "progress" | "immediate";
+	/** The final flush in flight, so concurrent finish()/tick() calls share it instead of racing. */
+	finalInFlight?: Promise<void>;
 }
 
 export interface StatusPlatform {
@@ -117,8 +125,11 @@ export class StatusTracker {
 			reactionsDone: false,
 		};
 		this.#statuses.set(key, entry);
+		const initialText = `⏳ 작업 중 · ${formatElapsed(0)}`;
 		const created = input.showStatus
-			? this.#platform.create(entry, `⏳ 작업 중 · ${formatElapsed(0)}`)
+			? this.#platform.create(entry, initialText).then(() => {
+					entry.lastText = initialText;
+				})
 			: Promise.resolve();
 		entry.setup = Promise.all([input.setup, created]).then(() => undefined);
 		return entry.setup;
@@ -139,7 +150,12 @@ export class StatusTracker {
 		if (entry === undefined || entry.final !== undefined) return;
 		entry.stalled = stalled;
 		await entry.setup;
-		if (entry.final === undefined) await this.#updateRunning(entry);
+		if (entry.final !== undefined) return;
+		if (entry.editInFlight !== undefined) {
+			entry.pendingEdit = "immediate";
+			return;
+		}
+		await this.#updateRunning(entry);
 	}
 
 	/**
@@ -151,7 +167,12 @@ export class StatusTracker {
 		if (entry === undefined || entry.final !== undefined) return;
 		entry.progress = progress;
 		await entry.setup;
-		if (entry.final !== undefined || this.#clock.now() - entry.lastUpdateAt < this.#intervalMs) return;
+		if (entry.final !== undefined) return;
+		if (entry.editInFlight !== undefined) {
+			entry.pendingEdit ??= "progress";
+			return;
+		}
+		if (this.#clock.now() - entry.lastUpdateAt < this.#intervalMs) return;
 		await this.#updateRunning(entry);
 	}
 
@@ -212,45 +233,87 @@ export class StatusTracker {
 	}
 
 	async #updateRunning(entry: StatusEntry): Promise<void> {
-		if (entry.statusId === undefined) return;
-		const text = runningStatusText(entry.stalled, this.#clock.now() - entry.startedAt, entry.progress);
-		entry.lastUpdateAt = this.#clock.now(); // before the await: progress events during the edit send none
-		if (await this.#platform.edit(entry, text, false)) entry.lastUpdateAt = entry.startedAt; // rate limited: resend next tick
+		if (entry.statusId === undefined || entry.final !== undefined || entry.editInFlight !== undefined) return;
+		const run = (async () => {
+			for (;;) {
+				if (entry.final !== undefined || entry.statusId === undefined) {
+					entry.pendingEdit = undefined;
+					break;
+				}
+				const text = runningStatusText(entry.stalled, this.#clock.now() - entry.startedAt, entry.progress);
+				if (text === entry.lastText) {
+					entry.lastUpdateAt = this.#clock.now();
+				} else {
+					entry.lastUpdateAt = this.#clock.now(); // before the await: progress events during the edit send none
+					let rateLimited = false;
+					try {
+						rateLimited = await this.#platform.edit(entry, text, false);
+					} catch {
+						entry.pendingEdit = undefined;
+						break;
+					}
+					if (rateLimited) {
+						entry.lastUpdateAt = entry.startedAt; // rate limited: resend next tick
+						entry.pendingEdit = undefined;
+						break;
+					}
+					entry.lastText = text;
+				}
+				const pending = entry.pendingEdit;
+				entry.pendingEdit = undefined;
+				if (entry.final !== undefined) break;
+				if (pending === "immediate") continue;
+				if (pending === "progress" && this.#clock.now() - entry.lastUpdateAt >= this.#intervalMs) continue;
+				break;
+			}
+		})();
+		entry.editInFlight = run.finally(() => {
+			entry.editInFlight = undefined;
+		});
+		await entry.editInFlight;
 	}
 
 	async #flushFinal(key: string, entry: StatusEntry): Promise<void> {
-		const outcome = entry.final;
-		if (outcome === undefined) return;
-		await entry.setup;
-		if (!entry.statusDone) {
-			if (entry.statusId === undefined) entry.statusDone = true;
-			else if (entry.finalAction === "delete") {
-				// Rate limited: tick() deletes again. Refused: the platform turns it into an update of the final label.
-				if (!(await this.#platform.remove(entry)) && entry.finalAction === "delete") entry.statusDone = true;
-			}
-			if (!entry.statusDone && entry.finalAction === "update") {
-				const text = `${FINAL_MARKS[outcome].label} · ${formatElapsed(this.#clock.now() - entry.startedAt)}`;
-				if (!(await this.#platform.edit(entry, text, true))) entry.statusDone = true;
-			}
-		}
-		if (!entry.reactionsDone) {
-			const mark = FINAL_MARKS[outcome].mark;
-			let pending = false;
-			for (const [messageId, channelId] of entry.reactions) {
-				const target = { channelId, messageId };
-				pending = (await this.#platform.removeEyes(target)) || pending;
-				if (messageId === entry.root && this.#platform.isTaskRoot?.(threadRefOf(entry.channel, messageId)) === true) {
-					continue;
+		if (entry.finalInFlight !== undefined) return entry.finalInFlight;
+		const run = (async () => {
+			const outcome = entry.final;
+			if (outcome === undefined) return;
+			await entry.setup;
+			while (entry.editInFlight !== undefined) await entry.editInFlight;
+			if (!entry.statusDone) {
+				if (entry.statusId === undefined) entry.statusDone = true;
+				else if (entry.finalAction === "delete") {
+					// Rate limited: tick() deletes again. Refused: the platform turns it into an update of the final label.
+					if (!(await this.#platform.remove(entry)) && entry.finalAction === "delete") entry.statusDone = true;
 				}
-				pending = (await this.#platform.addMark(target, mark)) || pending;
+				if (!entry.statusDone && entry.finalAction === "update") {
+					const text = `${FINAL_MARKS[outcome].label} · ${formatElapsed(this.#clock.now() - entry.startedAt)}`;
+					if (!(await this.#platform.edit(entry, text, true))) entry.statusDone = true;
+				}
 			}
-			entry.reactionsDone = !pending;
-		}
-		if (entry.statusDone && entry.reactionsDone) {
-			// A newer turn may already own the key; only our own entry leaves.
-			if (this.#statuses.get(key) === entry) this.#statuses.delete(key);
-			const retiring = this.#retiring.findIndex((r) => r.entry === entry);
-			if (retiring >= 0) this.#retiring.splice(retiring, 1);
-		}
+			if (!entry.reactionsDone) {
+				const mark = FINAL_MARKS[outcome].mark;
+				let pending = false;
+				for (const [messageId, channelId] of entry.reactions) {
+					const target = { channelId, messageId };
+					pending = (await this.#platform.removeEyes(target)) || pending;
+					if (messageId === entry.root && this.#platform.isTaskRoot?.(threadRefOf(entry.channel, messageId)) === true) {
+						continue;
+					}
+					pending = (await this.#platform.addMark(target, mark)) || pending;
+				}
+				entry.reactionsDone = !pending;
+			}
+			if (entry.statusDone && entry.reactionsDone) {
+				// A newer turn may already own the key; only our own entry leaves.
+				if (this.#statuses.get(key) === entry) this.#statuses.delete(key);
+				const retiring = this.#retiring.findIndex((r) => r.entry === entry);
+				if (retiring >= 0) this.#retiring.splice(retiring, 1);
+			}
+		})();
+		entry.finalInFlight = run.finally(() => {
+			entry.finalInFlight = undefined;
+		});
+		await entry.finalInFlight;
 	}
 }
