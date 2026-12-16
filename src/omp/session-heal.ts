@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
 import { skipsLine } from "./session-line-gate";
@@ -36,16 +36,64 @@ export function listsBefore(a: ListedSession, b: ListedSession): boolean {
  * and resuming a link out of the dir would read (and heal) another origin's session, like `listSavedSessions` guards.
  */
 export function newestSessionFile(sessionDir: string): string | undefined {
-	let newest: (ListedSession & { file: string }) | undefined;
+	const sessions: Array<ListedSession & { file: string }> = [];
 	for (const name of readdirSync(sessionDir)) {
 		if (!name.endsWith(".jsonl")) continue;
 		const file = join(sessionDir, name);
 		const stat = statSync(file, { throwIfNoEntry: false });
 		if (!stat?.isFile() || stat.size === 0 || stat.nlink > 1 || !staysInDir(file, sessionDir)) continue;
-		const listed = { file, mtimeMs: stat.mtimeMs, createdMs: stat.birthtimeMs, name };
-		if (newest === undefined || listsBefore(listed, newest)) newest = listed;
+		sessions.push({ file, mtimeMs: stat.mtimeMs, createdMs: stat.birthtimeMs, name });
 	}
-	return newest?.file;
+	let current = sessions.reduce<(typeof sessions)[number] | undefined>(
+		(best, listed) => (best === undefined || listsBefore(listed, best) ? listed : best),
+		undefined,
+	);
+	if (current === undefined) return undefined;
+	// omp restores the end of a continuation chain (`findRecentSessionContinuation`): a file whose header names the
+	// current one in `continuationOf` is its successor, even when its mtime is older.
+	const headers = new Map(sessions.map((listed) => [listed.file, readSessionHeader(listed.file)]));
+	const visited = new Set<string>();
+	while (!visited.has(current.file)) {
+		visited.add(current.file);
+		const id = headers.get(current.file)?.id;
+		if (id === undefined) break;
+		let next: (typeof sessions)[number] | undefined;
+		for (const listed of sessions) {
+			if (visited.has(listed.file) || headers.get(listed.file)?.continuationOf !== id) continue;
+			if (next === undefined || listsBefore(listed, next)) next = listed;
+		}
+		if (next === undefined) break;
+		current = next;
+	}
+	return current.file;
+}
+
+const HEADER_READ_BYTES = 64 * 1024;
+
+/** `id` and `continuationOf` of a session file's header record (a title line may precede it); none found or unreadable yields neither. */
+function readSessionHeader(file: string): { id?: string; continuationOf?: string } {
+	let fd: number | undefined;
+	try {
+		fd = openSync(file, "r");
+		const buffer = Buffer.alloc(HEADER_READ_BYTES);
+		const read = readSync(fd, buffer, 0, HEADER_READ_BYTES, 0);
+		const lines = buffer.toString("utf8", 0, read).split("\n");
+		// A full chunk may end mid-record, so its last piece is dropped; a short read reached the end of the file.
+		if (read === HEADER_READ_BYTES) lines.pop();
+		for (const line of lines) {
+			const record = parseSessionLine(line);
+			if (record?.type !== "session") continue;
+			return {
+				id: typeof record.id === "string" ? record.id : undefined,
+				continuationOf: typeof record.continuationOf === "string" ? record.continuationOf : undefined,
+			};
+		}
+		return {};
+	} catch {
+		return {};
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
 }
 
 /** `line` with its `"model"` value swapped; a full re-stringify only when the exact needle is not unique (a trailing `\r` stays). */

@@ -129,7 +129,9 @@ export function lateNewScope(
 	row: InboundRow,
 	turnRootId: string | undefined,
 ): { turnLater: boolean; keep: Set<string> } {
-	const sentAfterNew = sentAfterOf(deps.sentAt, row.platformMessageId);
+	// Rows with no send time (web, lane steer, slash) fall back to ingest time, like `!stop` — never the `/new`'s own.
+	const createdAtOf = (id: string): number | undefined => deps.store.getInbound(id)?.createdAt;
+	const sentAfterNew = sentAfterOf(deps.sentAt, row.platformMessageId, createdAtOf);
 	const pending = deps.store.listInbound({ originKey: deps.originKey, state: "pending" });
 	return {
 		turnLater: turnRootId !== undefined && sentAfterNew(turnRootId),

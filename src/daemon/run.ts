@@ -10,6 +10,7 @@ import { crashHook } from "../crash";
 import { EXIT_START_REFUSED, startRefusedForGood } from "../discord/app-check";
 import { DiscordBinding } from "../discord/binding";
 import { DiscordChannel } from "../discord/channel";
+import { ReactionPacer } from "../discord/reaction-pacer";
 import { DiscordSocketTransport } from "../discord/socket-transport";
 import { FileFakeDiscordTransport } from "../discord/test-transport";
 import type { DiscordTransport } from "../discord/transport";
@@ -78,7 +79,12 @@ function discordBindings(config: JabbuConfig, env: Record<string, string | undef
 				);
 	return [
 		new DiscordBinding(
-			new DiscordChannel(transport, { ownerUserId: discord.ownerUserId, peerBots: discord.peerBots, log }),
+			new DiscordChannel(transport, {
+				ownerUserId: discord.ownerUserId,
+				peerBots: discord.peerBots,
+				log,
+				reactionPacer: new ReactionPacer({ now: Date.now }),
+			}),
 		),
 	];
 }

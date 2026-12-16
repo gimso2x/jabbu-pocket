@@ -184,6 +184,18 @@ export function recordSessionCreateFailure(
 	return next;
 }
 
+/**
+ * Gives a held origin exactly one more open attempt after a successful model heal: one failure is forgiven and the hold
+ * lifted. A retry that fails again records the failure back up to the maximum and re-locks the origin. No-op without a
+ * budget or with no failures.
+ */
+export function releaseSessionCreateBudgetForRetry(store: Store, originKey: string): void {
+	const prev = readSessionCreateBudget(store, originKey);
+	if (prev === undefined || prev.failures <= 0) return;
+	const next: SessionCreateBudget = { ...prev, failures: Math.max(0, prev.failures - 1), exhausted: false };
+	store.setCursor(createBudgetKey(originKey), JSON.stringify(next));
+}
+
 /** Clears the session creation failure budget after a healthy open or explicit epoch reset (`/new`, `/resume`). */
 export function clearSessionCreateBudget(store: Store, originKey: string): void {
 	store.deleteCursor(createBudgetKey(originKey));

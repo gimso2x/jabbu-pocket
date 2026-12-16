@@ -40,8 +40,13 @@ function guardedBlocks(blocks: readonly string[], text: string, lift: boolean): 
 	return `${first}${blocks.map(fencedBlock).join("\n\n")}`;
 }
 
-/** A turn's prompt with guarded context blocks, or raw `text` when no blocks exist or `lift` is on for a bare Superstack toggle. */
+/** A turn's prompt with guarded context blocks, or raw `text` when no blocks exist, `lift` is on for a bare Superstack toggle, or `lift` is on for a slash command that is no Superstack lift target. */
 export function guardedPrompt(blocks: readonly string[], text: string, lift: boolean, marker: string): string {
 	if (blocks.length === 0 || (lift && isSuperstackControl(text))) return text;
+	// A slash command (a skill or a plain omp command) must stay first in the prompt for omp to run it; only a Superstack lift target is rewritten.
+	if (lift && text.trimStart().startsWith("/")) {
+		const call = leadingWorkflow(text);
+		if (call === null || call.name === "jevify") return text;
+	}
 	return `${guardedBlocks(blocks, text, lift)}\n\n${marker}\n${text}`;
 }

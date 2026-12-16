@@ -67,6 +67,7 @@ export class DiscordSocketTransport implements DiscordTransport {
 	async start(handlers: DiscordHandlers): Promise<{ botUserId: string; applicationId: string }> {
 		if (this.#gateway !== undefined) throw new Error("discord transport already started");
 		const lifecycle = this.#options.onLifecycle ?? (() => {});
+		let fatal: DiscordGatewayFatalError | undefined; // a close for good while this start is in flight
 		const gateway = new DiscordGateway({
 			token: this.#token,
 			url: async () => (await this.#rest.getGatewayBot()).url,
@@ -77,6 +78,8 @@ export class DiscordSocketTransport implements DiscordTransport {
 				handlers.ready?.(info);
 			},
 			onFatal: (error) => {
+				fatal ??= error;
+				if (this.#gateway === gateway) this.#gateway = undefined; // a dead gateway holds no slot: a later start() builds a fresh one
 				this.#options.onFatal?.(error);
 				handlers.fatal?.(error);
 			},
@@ -101,6 +104,7 @@ export class DiscordSocketTransport implements DiscordTransport {
 				// Logged, not fatal: the failure reaches the structured log as `discord_display_name_failed` (`onLifecycle`).
 				.catch((err: Error) => lifecycle({ type: "display_name_failed", detail: err.message }));
 		}
+		if (fatal !== undefined) throw fatal; // a fatal close during the start must not report success
 		if (this.#gateway !== gateway) throw new Error("discord transport stopped before start"); // a stop during the start must not report success
 		return ids;
 	}

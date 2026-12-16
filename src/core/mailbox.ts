@@ -74,6 +74,7 @@ import {
 	dispatchFailureOutcome,
 	openOriginWithBudget,
 	persistFresh,
+	releaseSessionCreateBudgetForRetry,
 	SessionCreateHeldError,
 } from "./mailbox-session-guard";
 import {
@@ -1026,7 +1027,11 @@ export class OriginMailbox {
 		if (sent === "unsent" && !(failure instanceof SessionCreateHeldError)) {
 			// Restored missing model: rewrite last model_change to fallback and retry once; dead/timed-out live child: drop and retry once.
 			if (this.#driver === undefined && isModelFailureSign(failureSign(failure))) {
-				if ((await healSessionFileFor(this.#deps, row.threadRef)) !== undefined) sent = await attempt();
+				if ((await healSessionFileFor(this.#deps, row.threadRef)) !== undefined) {
+					// The failed restores counted toward the create hold: lift one so the healed file gets its one retry.
+					releaseSessionCreateBudgetForRetry(store, originKey);
+					sent = await attempt();
+				}
 			} else if (
 				this.#driver !== undefined &&
 				failure instanceof OmpDriverError &&
@@ -1670,7 +1675,7 @@ export class OriginMailbox {
 		}
 		let text: string;
 		try {
-			text = await commands().commandReply(this.#host, command, opRef, threadRef);
+			text = await this.#commandReplyHealing(command, opRef, threadRef);
 		} catch (error) {
 			const reason = error instanceof OmpDriverError ? error.message : String(error);
 			log.error("command_failed", { origin: originKey, command: command.kind, ...errorFields(error) });
@@ -1688,6 +1693,27 @@ export class OriginMailbox {
 		}
 	}
 
+	/**
+	 * `commandReply`, except that `!model` / `!resume` on a dead restored model session heal the session file once and
+	 * retry once: the failed restores counted toward the create hold, so one is released for the retry.
+	 */
+	async #commandReplyHealing(command: ParsedCommand, opRef: string, threadRef: string): Promise<string> {
+		try {
+			return await commands().commandReply(this.#host, command, opRef, threadRef);
+		} catch (error) {
+			if (
+				(command.kind !== "model" && command.kind !== "resume") ||
+				this.#driver !== undefined ||
+				!isModelFailureSign(failureSign(error)) ||
+				(await healSessionFileFor(this.#deps, threadRef)) === undefined
+			) {
+				throw error;
+			}
+			releaseSessionCreateBudgetForRetry(this.#deps.store, this.#deps.originKey);
+			return commands().commandReply(this.#host, command, opRef, threadRef);
+		}
+	}
+
 	/** Applies one confirmed SelectMenu picker choice on this origin's serial actor chain. */
 	applyPickerCommand(
 		command: ParsedCommand,
@@ -1697,7 +1723,7 @@ export class OriginMailbox {
 			runPickerCommand(
 				this.#host,
 				command,
-				(cmd, opRef) => commands().commandReply(this.#host, cmd, opRef, threadRef),
+				(cmd, opRef) => this.#commandReplyHealing(cmd, opRef, threadRef),
 				async () => {
 					this.#modelChosen(true);
 					if (!this.#redrain) return;
@@ -1800,7 +1826,9 @@ export class OriginMailbox {
 		const origin = store.getOrigin(originKey);
 		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
 		const epoch = origin.epoch + 1;
-		newEpochKeeping(this.#deps, this.#deps.sessionDirFor(originKey, epoch), opRef, late.keep);
+		// Rows that arrived while the abort/stop ran were not in `late`: judge them again, with no await before the rotation.
+		const keep = new Set([...late.keep, ...lateNewScope(this.#deps, row, undefined).keep]);
+		newEpochKeeping(this.#deps, this.#deps.sessionDirFor(originKey, epoch), opRef, keep);
 		clearSessionCreateBudget(store, originKey);
 		this.#cache = new CacheMonitor();
 		this.#compaction.reset();
@@ -1812,6 +1840,6 @@ export class OriginMailbox {
 		}
 		this.#deps.log.info("epoch_new", { origin: originKey, epoch });
 		store.recordAnswer({ originKey, opRef, threadRef, parts: ["🆕 새 대화를 시작했습니다."] });
-		if (late.keep.size > 0) await this.#drain(); // rows sent after the `/new` start the new epoch's first turn
+		if (keep.size > 0) await this.#drain(); // rows sent after the `/new` start the new epoch's first turn
 	}
 }

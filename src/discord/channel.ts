@@ -18,6 +18,7 @@ import { toDiscordEmoji } from "./emoji";
 import { mrkdwnToDiscord, outsideCode } from "./format";
 import { openForumLaneThread } from "./forum-post";
 import { isCard, messageOf } from "./message-of";
+import { ReactionPacer } from "./reaction-pacer";
 
 export { messageOf } from "./message-of";
 
@@ -79,11 +80,19 @@ export class DiscordChannel implements ChannelPort {
 	/** Ledger-known threads (`useKnownThread`): a 404 for one is a deleted thread, not a not-yet-created one. */
 	#knownThread: ((threadRef: string) => boolean) | undefined;
 	#secretModal: ((options: SecretModalOptions) => SecretModalHandle) | undefined;
+	readonly #pacer: ReactionPacer;
 
 	constructor(
 		transport: DiscordTransport,
-		options: { ownerUserId: string; peerBots?: ReadonlyArray<{ userId: string }>; log?: Pick<Logger, "warn"> },
+		options: {
+			ownerUserId: string;
+			peerBots?: ReadonlyArray<{ userId: string }>;
+			log?: Pick<Logger, "warn">;
+			/** Paces `react` per channel like the adapter's own reactions; defaults to a real-clock pacer. */
+			reactionPacer?: ReactionPacer;
+		},
 	) {
+		this.#pacer = options.reactionPacer ?? new ReactionPacer({ now: Date.now });
 		this.transport = transport;
 		this.#ownerUserId = options.ownerUserId;
 		this.#peerUserIds = (options.peerBots ?? []).map((peer) => peer.userId);
@@ -282,7 +291,9 @@ export class DiscordChannel implements ChannelPort {
 
 	async react(ref: MessageRef, name: string, on: boolean): Promise<void> {
 		const args = { channelId: await this.#messageChannel(ref), messageId: ref.messageId, emoji: toDiscordEmoji(name) };
-		await (on ? this.transport.addReaction(args) : this.transport.removeReaction(args));
+		await this.#pacer.run(args.channelId, () =>
+			on ? this.transport.addReaction(args) : this.transport.removeReaction(args),
+		);
 	}
 
 	async pin(ref: MessageRef): Promise<void> {
