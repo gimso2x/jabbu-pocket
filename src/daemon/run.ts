@@ -19,7 +19,7 @@ import { acquireLock, type Lock, LockHeldError } from "../lock";
 import { createLogger, type Logger, parseLogLevel } from "../log";
 import { AgyAccountPool } from "../omp/agy-account-pool";
 import { withOmpProfile } from "../omp/env";
-import { readConfigText } from "../ops/apply";
+import { applyPathEnv, readConfigText, spawnRunner } from "../ops/apply";
 import { type AggregatingLogger, createAggregatingLogger, startServiceAlive } from "../ops/log-hygiene";
 import { LogDirError, openLogSink } from "../ops/logfile";
 import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
@@ -223,6 +223,8 @@ export async function runDaemon(
 		...(statfs === undefined ? {} : { statfs }),
 		sweepMs: env.JABBU_TEST_HOOKS === "1" && env.JABBU_SWEEP_MS ? Number(env.JABBU_SWEEP_MS) : undefined,
 		...(agyPool === undefined ? {} : { agyPool, agyStatus: () => agyPool.status(clock.now()) }),
+		// The checkout this file runs from (src/daemon/run.ts → repo root): its version is the running one, its origin is asked.
+		releaseCheck: { repoDir: join(import.meta.dir, "..", ".."), pathEnv: applyPathEnv(env), run: spawnRunner },
 		driverFactory: createBotDriverFactory({
 			getConfig: () => daemonOptions.config,
 			secretsDir: join(config.homeDir, "secrets"),

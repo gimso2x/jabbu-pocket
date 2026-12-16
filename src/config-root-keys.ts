@@ -40,6 +40,7 @@ export const ROOT_KEYS = new Set([
 	"herdrBoard",
 	"taskAutoLand",
 	"restartNotice",
+	"releaseNotice",
 	"recallEnabled",
 	"wikiNotes",
 	"hostTools",

@@ -67,6 +67,14 @@ async function sendWithRetry(
 	}
 }
 
+/** One model-free `notify` line (idempotent by `stamp`), retried while the daemon socket refuses connections. */
+export function sendNotifyLine(
+	deps: Pick<ApplyDeps, "callDaemon" | "sleep">,
+	input: { origin: string; thread: string | undefined; stamp: string | undefined; text: string },
+): Promise<{ ok: boolean; detail: string }> {
+	return sendWithRetry(deps, { op: "notify", ...input }, ["notified", "notify"]);
+}
+
 /**
  * I27/D19: with `--report-origin` the result line is always posted by code (daemon `notify`, idempotent by `stamp`),
  * so the report arrives even when the model is what is down. A failed apply, unless `reportPlain`, then also opens
@@ -85,17 +93,12 @@ export async function sendApplyReport(
 ): Promise<{ ok: boolean; detail: string }> {
 	const { origin, thread, stamp, reverted, receipt } = input;
 	const { status, steps, receiptPath } = receipt;
-	const notify = await sendWithRetry(
-		deps,
-		{
-			op: "notify",
-			origin,
-			thread,
-			stamp,
-			text: plainReportText({ status, head: receipt.head, steps, gates: receipt.gates, reverted, receiptPath }),
-		},
-		["notified", "notify"],
-	);
+	const notify = await sendNotifyLine(deps, {
+		origin,
+		thread,
+		stamp,
+		text: plainReportText({ status, head: receipt.head, steps, gates: receipt.gates, reverted, receiptPath }),
+	});
 	if (input.plain || status === "ok" || status === "already_applied") return notify;
 	const lead = `[자동 후속] apply 결과 ${status}`;
 	const tail = `.${reverted} 영수증 ${receiptPath}를 읽고 증거와 함께 이 스레드에 짧게 보고해줘(새 수정·재시작 금지).`;

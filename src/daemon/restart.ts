@@ -1,6 +1,8 @@
 // `!restart`: the daemon starts the same detached apply `jabbu-pocket apply --detach`
 // starts, without a model turn, after refusing up front what would only end in a SKIP or a second apply. The apply
 // reports back with `--report-plain` (IPC `notify`), so neither the request nor the report needs a working model.
+// The release notice's update button starts `jabbu-pocket update` the same way: it moves the checkout to the newest
+// stable release and runs that apply, and reports its own refusal or failure (`notify`) when no apply ran.
 import { join } from "node:path";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import { parseChatOrigin, platformOfConversationId } from "../core/origin-key";
@@ -85,11 +87,16 @@ export interface RestartLauncherDeps {
 	log: Logger;
 }
 
-const refused = (reason: string): string => `⚠️ 재시작하지 않았습니다: ${reason}`;
+/** What a launch runs: `apply` (`!restart`) or `update` then apply (the release notice's update button). */
+export type LaunchKind = "restart" | "update";
+
+const LAUNCH_WORD: Record<LaunchKind, string> = { restart: "재시작", update: "업데이트" };
+
+const refusedBy = (kind: LaunchKind, reason: string): string => `⚠️ ${LAUNCH_WORD[kind]}하지 않았습니다: ${reason}`;
 
 const inProgress = (what: string): string => `이미 재시작이 진행 중입니다(${what})`;
 
-/** Starts at most one detached apply for `!restart`; every refusal changes nothing. */
+/** Starts at most one detached apply (`!restart`) or update (update button); every refusal changes nothing. */
 export class RestartLauncher {
 	readonly #deps: RestartLauncherDeps;
 	/** This process's launch (or the one being checked right now): its label and when it was taken. */
@@ -99,31 +106,37 @@ export class RestartLauncher {
 		this.#deps = deps;
 	}
 
-	/** The answer line of one `!restart` from `originKey`, typed in `threadRef`. */
-	async request(originKey: string, threadRef: string): Promise<string> {
+	/** The answer line of one `!restart` (or the release notice's update button) from `originKey`, in `threadRef`. */
+	async request(originKey: string, threadRef: string, kind: LaunchKind): Promise<string> {
+		return (await this.launch(originKey, threadRef, kind)).text;
+	}
+
+	/** `request` plus whether a unit was started (the update button then takes itself off the notice). */
+	async launch(originKey: string, threadRef: string, kind: LaunchKind): Promise<{ text: string; launched: boolean }> {
 		const { log } = this.#deps;
 		const now = this.#deps.now();
-		// Taken before the first await: two `!restart` in different conversations never both pass the checks.
+		// Taken before the first await: two launches from different conversations never both pass the checks.
 		if (this.#launch !== undefined && now - this.#launch.at < RESTART_LAUNCH_GUARD_MS)
-			return inProgress(this.#launch.what);
+			return { text: inProgress(this.#launch.what), launched: false };
 		this.#launch = { what: "접수 중", at: now };
 		let launched = false;
 		try {
-			const answer = await this.#launchFor(originKey, threadRef);
+			const answer = await this.#launchFor(originKey, threadRef, kind);
 			launched = answer.unit !== undefined;
 			if (answer.unit !== undefined) this.#launch = { what: answer.unit, at: now };
-			log.info(launched ? "restart_launched" : "restart_refused", {
+			log.info(launched ? `${kind}_launched` : `${kind}_refused`, {
 				origin: originKey,
 				...(answer.unit === undefined ? { reason: answer.text } : { unit: answer.unit }),
 			});
-			return answer.text;
+			return { text: answer.text, launched };
 		} finally {
 			if (!launched) this.#launch = undefined;
 		}
 	}
 
-	async #launchFor(originKey: string, threadRef: string): Promise<{ text: string; unit?: string }> {
+	async #launchFor(originKey: string, threadRef: string, kind: LaunchKind): Promise<{ text: string; unit?: string }> {
 		const { repoDir, pathEnv, run } = this.#deps;
+		const refused = (reason: string): string => refusedBy(kind, reason);
 		const env = { env: { PATH: pathEnv } };
 		const holder = this.#lockHolder();
 		if (holder !== undefined) return { text: inProgress(`apply-${holder}`) };
@@ -155,8 +168,10 @@ export class RestartLauncher {
 					`결과를 알릴 곳(${originKey} · ${threadRef})을 풀 수 없습니다. 서버에서 apply를 직접 돌려 주세요.`,
 				),
 			};
-		const check = await checkCheckout((...args) => run(["git", "-C", repoDir, ...args], env), {});
-		if (check.skipReasons.length > 0) {
+		// `update` checks the checkout itself (main, clean, rollback state) and reports a refusal with `notify`.
+		const check =
+			kind === "update" ? undefined : await checkCheckout((...args) => run(["git", "-C", repoDir, ...args], env), {});
+		if (check !== undefined && check.skipReasons.length > 0) {
 			return {
 				text: refused(
 					`${check.skipReasons.join("; ")}. 체크아웃을 손으로 고친 뒤(main으로 돌리기·src 변경 커밋 등) 다시 \`!restart\`를 보내세요.`,
@@ -166,7 +181,7 @@ export class RestartLauncher {
 		const bun = findBun(pathEnv, this.#deps.isExecutable);
 		if (bun === undefined) return { text: refused(`bun을 PATH에서 찾지 못했습니다(${pathEnv})`) };
 		const stamp = backupStamp(new Date(this.#deps.now()));
-		const childArgs = ["apply", "--stamp", stamp, "--report-origin", target.origin];
+		const childArgs = [kind === "update" ? "update" : "apply", "--stamp", stamp, "--report-origin", target.origin];
 		if (target.thread !== undefined) childArgs.push("--report-thread", target.thread);
 		childArgs.push("--report-plain");
 		const { unit, argv } = detachedApplyCommand({
@@ -180,12 +195,15 @@ export class RestartLauncher {
 		const started = await run(argv, env);
 		if (started.code !== 0) {
 			const reason = started.stderr.trim().split("\n")[0] ?? "";
-			const why = `⚠️ 재시작을 시작하지 못했습니다: systemd-run rc=${started.code} ${reason}`.trim();
+			const what = kind === "update" ? "업데이트를" : "재시작을";
+			const why = `⚠️ ${what} 시작하지 못했습니다: systemd-run rc=${started.code} ${reason}`.trim();
 			return { text: await withNoUserSessionHint(why, run, env, true) };
 		}
 		const turns = this.#deps.turnsRunning();
 		const text = [
-			`🔄 재시작을 접수했습니다(apply-${stamp}).`,
+			kind === "update"
+				? `🔄 업데이트를 접수했습니다(update-${stamp}). 가장 새 안정 릴리즈로 옮긴 뒤 재시작합니다.`
+				: `🔄 재시작을 접수했습니다(apply-${stamp}).`,
 			...(turns ? ["돌고 있는 턴은 최대 5분 기다린 뒤 끊고 재시작 뒤 이어갑니다."] : []),
 			"결과는 이 스레드에 알립니다.",
 			...(turns ? ["기다리지 않으려면 먼저 `!stop`을 보내세요."] : []),
