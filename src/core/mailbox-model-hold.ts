@@ -1,11 +1,17 @@
 import { join } from "node:path";
-import type { OmpEvent } from "../omp/driver";
+import type { PresetConfig } from "../config-presets";
+import type { Logger } from "../log";
+import type { OmpEvent, OmpSessionDriver } from "../omp/driver";
 import { type HealedSessionModel, healSessionModelFile, newestSessionFile } from "../omp/session-heal";
 import { redact } from "../redact";
+import type { Store } from "../store/db";
+import type { OriginRow } from "../store/db-rows";
 import { isRefusalFallbackReason, NON_SESSION_ROLES, parseFallbackSelector } from "./mailbox-fallback";
-import { effectiveOriginSettings, originDefaultModel } from "./mailbox-settings";
+import { clearPresetFailure, isPresetAbandoned, recordPresetFailure } from "./mailbox-session-guard";
+import { effectiveOriginSettings, expectedOriginSettings, originDefaultModel } from "./mailbox-settings";
 import type { MailboxDeps } from "./mailbox-types";
 import { originDirName } from "./origin-dir";
+import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 
 type ModelHoldKind = "conversation" | "work" | "monitor";
 type HoldDeps = Pick<MailboxDeps, "log" | "originKey" | "store" | "presets" | "defaultModel" | "onTurnWarning">;
@@ -78,6 +84,7 @@ export class ModelHold {
 	#expected: string | undefined;
 	#threadRef: string | undefined;
 	#explained: Fallback | undefined;
+	#restoreAbandoned = false;
 	#held: { expected: string; active: string } | undefined;
 	readonly #told = new Set<string>();
 
@@ -98,12 +105,19 @@ export class ModelHold {
 	observeOpen(active: string | undefined): void {
 		this.#active = active;
 		this.#explained = undefined;
+		this.#restoreAbandoned = false;
+	}
+
+	/** The actual model reported by a turn-start read: remembers it without touching a held or explained state. */
+	observeActive(model: string): void {
+		this.#active = model;
 	}
 
 	/** A `!model` choice (or a refusal restore) took effect: the actual model is `model` and nothing explains a difference. */
 	observeApplied(model: string): void {
 		this.#active = model;
 		this.#explained = undefined;
+		this.#restoreAbandoned = false;
 	}
 
 	/**
@@ -121,6 +135,14 @@ export class ModelHold {
 	/** The restore of a refusal fallback was given up: that fallback is no longer an explained switch. */
 	observeRestoreAbandoned(): void {
 		this.#explained = undefined;
+		this.#restoreAbandoned = true;
+	}
+
+	/** Whether the active model is a fallback (omp switched or a refusal restore was abandoned) the preset must not override. */
+	alternativeActive(): boolean {
+		if (this.#restoreAbandoned) return true;
+		const explained = this.#explained;
+		return explained !== undefined && this.#active !== undefined && sameModelBase(explained.to, this.#active);
 	}
 
 	/** omp switched models on its own (`retry_fallback_applied`): remember it and tell the thread once per pair. */
@@ -209,6 +231,7 @@ export class ModelHold {
 	clear(keepNotice = false): void {
 		this.#held = undefined;
 		this.#explained = undefined;
+		this.#restoreAbandoned = false;
 		this.#told.clear();
 		if (!keepNotice) this.#unnotice();
 	}
@@ -241,4 +264,118 @@ export async function healSessionFileFor(
 		log.warn("model_file_heal_failed", { origin: originKey, file, error: String(error) });
 		return undefined;
 	}
+}
+
+/** What a turn-start sync changed: the model it applied (if any) and the model the child reported. */
+export interface TurnModelSync {
+	active?: string;
+	applied?: string;
+}
+
+type TurnSyncInput = {
+	store: Store;
+	originKey: string;
+	origin: OriginRow;
+	presets?: Record<string, PresetConfig> | undefined;
+	defaultModel: string | undefined;
+	defaultThinking: string | undefined;
+	alternativeActive: boolean;
+};
+
+/** The settings a turn-start sync should match, or undefined when nothing is to be done (no RPC, no await needed). */
+export function planTurnModelSync(
+	input: TurnSyncInput,
+): { model: string | undefined; thinking: string | undefined } | undefined {
+	if (input.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return undefined;
+	const expected = expectedOriginSettings(
+		{ ...input, presets: input.presets === undefined ? undefined : () => input.presets },
+		input.origin,
+	);
+	if (expected.pinnedModel !== null) return undefined;
+	if (expected.model?.startsWith("agy/")) return undefined;
+	if (input.alternativeActive) return undefined;
+	if (expected.model === undefined && expected.thinking === undefined) return undefined;
+	return { model: expected.model, thinking: expected.thinking };
+}
+
+/**
+ * Before a turn's prompt: brings the live child's model and thinking to the conversation's expected settings (preset,
+ * else config default) when no pinned model, fallback alternative or abandoned setting stands in the way. A model the
+ * list does not offer or a refused setModel is recorded in the preset guard so the same setting is not retried forever;
+ * warnings for what could not be matched are left to `ModelHold.check`. Calls no RPC when there is nothing to match.
+ */
+export async function syncOriginSettingsBeforeTurn(input: {
+	driver: OmpSessionDriver;
+	store: Store;
+	originKey: string;
+	origin: OriginRow;
+	presets?: Record<string, PresetConfig> | undefined;
+	defaultModel: string | undefined;
+	defaultThinking: string | undefined;
+	alternativeActive: boolean;
+	log: Logger;
+}): Promise<TurnModelSync | undefined> {
+	const { driver, store, originKey, log } = input;
+	const expected = planTurnModelSync(input);
+	if (expected === undefined) return undefined;
+	let state: Awaited<ReturnType<OmpSessionDriver["state"]>>;
+	try {
+		state = await driver.state();
+	} catch (error) {
+		log.warn("model_sync_state_failed", { origin: originKey, error: String(error) });
+		return undefined;
+	}
+	const activeModel = state.model;
+	let appliedModel: string | undefined;
+	if (
+		expected.model !== undefined &&
+		activeModel !== undefined &&
+		!sameModelBase(expected.model, activeModel) &&
+		!isPresetAbandoned(store, originKey, "model", expected.model)
+	) {
+		const models = await driver.availableModels().catch((error: unknown) => {
+			log.warn("models_list_failed", { origin: originKey, error: String(error) });
+			return undefined;
+		});
+		if (models !== undefined) {
+			if (!models.includes(expected.model)) {
+				log.warn("model_apply_unavailable", { origin: originKey, model: expected.model });
+				recordPresetFailure(
+					store,
+					originKey,
+					"model",
+					expected.model,
+					new Error(`model_unavailable: ${expected.model}`),
+					log,
+				);
+			} else {
+				try {
+					const applied = await driver.setModel(expected.model);
+					clearPresetFailure(store, originKey, "model");
+					log.info("preset_model_applied", { origin: originKey, from: activeModel, to: applied });
+					appliedModel = applied;
+				} catch (error) {
+					log.warn("model_apply_failed", { origin: originKey, model: expected.model, error: String(error) });
+					recordPresetFailure(store, originKey, "model", expected.model, error, log);
+				}
+			}
+		}
+	}
+	if (expected.thinking !== undefined && !isPresetAbandoned(store, originKey, "thinking", expected.thinking)) {
+		const activeThinking = state.configuredThinking ?? state.thinking;
+		if (activeThinking !== expected.thinking) {
+			try {
+				await driver.setThinking(expected.thinking);
+				clearPresetFailure(store, originKey, "thinking");
+			} catch (error) {
+				log.warn("thinking_apply_failed", {
+					origin: originKey,
+					thinking: expected.thinking,
+					error: String(error),
+				});
+				recordPresetFailure(store, originKey, "thinking", expected.thinking, error, log);
+			}
+		}
+	}
+	return { active: activeModel, applied: appliedModel };
 }

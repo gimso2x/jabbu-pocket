@@ -299,6 +299,7 @@ describe("mailbox-fallback", () => {
 
 				expect(driver.calls).toEqual([
 					"openSession",
+					"setThinking:high",
 					promptCall("turn 1"),
 					"setModel:anthropic/claude-opus-5-5",
 					"setThinking:high",
@@ -1063,23 +1064,22 @@ describe("mailbox-model-hold", () => {
 			await expectTurnTwoRestores(router, driver);
 		});
 
-		test("8. with only a default model (no pin) a different running model passes with one warning, not a hold", async () => {
+		test("8. with only a default model (no pin) a different running model is switched to the default before the turn", async () => {
 			defaultModel = OPUS;
 			driverOptions = { restoredModel: GLM };
 			const first = msg("turn 1");
 			const { router, driver } = await firstTurn(first);
+			expect(driver.calls.indexOf(`setModel:${OPUS}`)).toBeLessThan(driver.calls.indexOf(promptCall("turn 1")));
 			expect(promptCalls(driver)).toEqual([promptCall("turn 1")]);
 			expect(store.getInbound(first.platformMessageId)?.state).not.toBe("pending");
-			expect(warnings).toHaveLength(1);
-			expect(warnings[0]?.text).toContain(OPUS);
-			expect(warnings[0]?.text).toContain(GLM);
+			expect(warnings).toEqual([]);
 			expect(holdWarnings()).toEqual([]);
-			expect(store.getCursor(holdCursor)).toBeDefined();
 
 			await settle(router, driver);
 			await router.route(msg("turn 2"));
 			expect(promptCalls(driver)).toHaveLength(2);
-			expect(warnings).toHaveLength(1);
+			expect(driver.calls.filter((call) => call === `setModel:${OPUS}`)).toHaveLength(1);
+			expect(warnings).toEqual([]);
 			await settle(router, driver);
 		});
 
@@ -1101,18 +1101,16 @@ describe("mailbox-model-hold", () => {
 			await settle(router, driver, thread);
 		});
 
-		test("8c. a thread running the config default under a channel preset warns once with the preset's model expected", async () => {
+		test("8c. a thread running the config default under a channel preset is switched to the preset's model before the turn", async () => {
 			const thread = channelPresetThread();
 			driverOptions = { restoredModel: OPUS };
 			const first = msg("turn 1", { originKey: thread });
 			const { router, driver } = await firstTurn(first);
+			expect(driver.calls.indexOf(`setModel:${GLM}`)).toBeLessThan(driver.calls.indexOf(promptCall("turn 1", thread)));
 			expect(promptCalls(driver)).toEqual([promptCall("turn 1", thread)]);
 			expect(store.getInbound(first.platformMessageId)?.state).not.toBe("pending");
-			expect(warnings).toHaveLength(1);
-			expect(holdWarnings()).toEqual([]);
-			const mismatch = lines.filter((line) => line.includes("event=model_mismatch"));
-			expect(mismatch).toHaveLength(1);
-			expect(mismatch[0]).toContain(`expected=${GLM} active=${OPUS}`);
+			expect(warnings).toEqual([]);
+			expect(lines.some((line) => line.includes("event=model_mismatch"))).toBe(false);
 			await settle(router, driver, thread);
 		});
 

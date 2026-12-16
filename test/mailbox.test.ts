@@ -1785,6 +1785,8 @@ describe("mailbox: consecutive failure escalation (무인 신뢰성 루프)", ()
 		escalateAfter = 1;
 		defaultModel = "fake/beta";
 		router = buildRouter();
+		// The pinned model keeps the turn-start sync from pre-healing, so the failure path's heal is the one exercised.
+		chooseSettings(ORIGIN, { model: "fake/alpha" });
 		const driver = await answeredFirstTurn();
 
 		driver.stale = true;
