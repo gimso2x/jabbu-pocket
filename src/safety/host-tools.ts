@@ -154,8 +154,9 @@ function refuseIrregular(stat: Stats): void {
 
 /**
  * Throws with a reason when the file must not be uploaded; otherwise returns it read. Every verdict after the open is
- * made on one descriptor and the returned bytes are the scanned bytes, so a file renamed, rewritten or reached through
- * a swapped parent directory between the check and the send never goes out unchecked (#1909).
+ * made on one descriptor and the returned bytes are the scanned bytes, so a file renamed or rewritten between the check
+ * and the send never goes out unchecked (#1909). On Linux the protected-directory verdict also reads the descriptor's
+ * own path, so a parent directory swapped for a symlink around the open cannot reach a protected file.
  */
 export function readUploadable(
 	rawPath: string,
@@ -164,6 +165,11 @@ export function readUploadable(
 	const userHome = deps.userHome ?? homedir();
 	const absolute = isAbsolute(rawPath) ? rawPath : resolve(deps.workspaceDir, rawPath);
 	const forbidden = protectedDirs(deps.homeDir, userHome, deps.extraForbiddenPaths?.() ?? [], deps.workspaceDir);
+	const refuseProtected = (real: string): string => {
+		if (forbidden.some((dir) => isInside(real, dir)))
+			throw new Error("upload refused: path is in a protected directory");
+		return real;
+	};
 	const allowedRealPath = (): string => {
 		let real: string;
 		try {
@@ -171,28 +177,33 @@ export function readUploadable(
 		} catch {
 			throw new Error(`file not found: ${absolute}`);
 		}
-		if (forbidden.some((dir) => isInside(real, dir)))
-			throw new Error("upload refused: path is in a protected directory");
-		return real;
+		return refuseProtected(real);
 	};
 	// Stat before the open as well: opening a FIFO or a device could block or have side effects.
 	refuseIrregular(statSync(allowedRealPath()));
 	const fd = openSync(allowedRealPath(), UPLOAD_OPEN_FLAGS);
 	try {
-		const opened = fstatSync(fd);
-		refuseIrregular(opened);
+		refuseIrregular(fstatSync(fd));
+		let real: string;
+		if (process.platform === "linux") {
+			// The kernel's path for this very descriptor: no window between the verdict and the file it names.
+			real = refuseProtected(realpathSync(`/proc/self/fd/${fd}`));
+		} else {
+			// No descriptor path here (macOS, Windows): resolve again and require this very inode. A parent swapped back
+			// and forth between these two calls can still slip through on these platforms.
+			real = allowedRealPath();
+			const named = statSync(real);
+			const opened = fstatSync(fd);
+			if (named.dev !== opened.dev || named.ino !== opened.ino) {
+				throw new Error("upload refused: file changed while it was being checked");
+			}
+		}
 		// A hard link has no path in the protected directory, so compare inodes — only for linked files (link count 1
 		// costs nothing), and never refuse on the count alone (pnpm stores and other tools hard-link ordinary files).
-		if (opened.nlink > 1 && forbidden.some((dir) => protectedInodeMatches(dir, opened))) {
+		// The count is read after the path verdict, so a link made around the open is counted.
+		const linked = fstatSync(fd);
+		if (linked.nlink > 1 && forbidden.some((dir) => protectedInodeMatches(dir, linked))) {
 			throw new Error("upload refused: hard link to a file in a protected directory");
-		}
-		// Resolve the path again now the file is open: it must still be allowed and name this very inode. A descriptor
-		// opened through a parent swapped for a symlink fails here — the same inode at an allowed path would be a hard
-		// link, which the check above already ran on.
-		const real = allowedRealPath();
-		const named = statSync(real);
-		if (named.dev !== opened.dev || named.ino !== opened.ino) {
-			throw new Error("upload refused: file changed while it was being checked");
 		}
 		const decoder = new TextDecoder();
 		const chunks: Uint8Array[] = [];

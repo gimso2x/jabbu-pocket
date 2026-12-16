@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import * as nodeFs from "node:fs";
 import {
 	copyFileSync,
 	linkSync,
@@ -1036,6 +1037,56 @@ describe("host tools", () => {
 		linkSync(outside, link);
 		expect(() => readUploadable(link, deps)).toThrow(/hard link to a file in a protected directory/);
 	});
+
+	test.skipIf(process.platform !== "linux")(
+		"readUploadable refuses a file opened through a parent swapped for a symlink into secrets, even swapped back (#1909)",
+		async () => {
+			const deps = { homeDir, workspaceDir, userHome };
+			writeFileSync(join(homeDir, "secrets", "plain-secret"), "plain value, no token shape\n");
+			const dir = join(workspaceDir, "d");
+			const parked = join(workspaceDir, "d-real");
+			mkdirSync(dir);
+			writeFileSync(join(dir, "plain-secret"), "harmless\n");
+			const target = join(dir, "plain-secret");
+			const toLink = () => {
+				renameSync(dir, parked);
+				symlinkSync(join(homeDir, "secrets"), dir);
+			};
+			const toDir = () => {
+				rmSync(dir);
+				renameSync(parked, dir);
+			};
+			// Each resolve of the upload path runs `swap` around itself: the race is placed on exact calls, not timing.
+			let calls = 0;
+			let swap = (_call: number, _phase: "before" | "after"): void => {};
+			const original = { ...nodeFs };
+			await mock.module("node:fs", () => ({
+				...original,
+				realpathSync: (path: string) => {
+					if (path !== target) return original.realpathSync(path);
+					calls += 1;
+					swap(calls, "before");
+					const real = original.realpathSync(path);
+					swap(calls, "after");
+					return real;
+				},
+			}));
+			try {
+				// Control: without a swap the file uploads.
+				expect(new TextDecoder().decode(readUploadable(target, deps).bytes)).toBe("harmless\n");
+				// The open (2nd resolve) goes through the symlink; any later resolve sees the directory, then the link again.
+				calls = 0;
+				swap = (call, phase) => {
+					if (call === 2 && phase === "after") toLink();
+					if (call === 3 && phase === "before") toDir();
+					if (call === 3 && phase === "after") toLink();
+				};
+				expect(() => readUploadable(target, deps)).toThrow(/protected directory/);
+			} finally {
+				await mock.module("node:fs", () => original);
+			}
+		},
+	);
 
 	test("readUploadable refuses a UTF-16LE file holding a token (r24 safety F1)", () => {
 		const deps = { homeDir, workspaceDir, userHome };
