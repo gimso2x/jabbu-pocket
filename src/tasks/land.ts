@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dispatchEnv } from "../dispatch/omp";
 import { hiddenChanges, liveCheckoutRefusal } from "../lanes/hidden-changes";
 import { coreRebase, type LandLane } from "../lanes/land";
-import { defaultGit, type GitResult, type GitRunner } from "../lanes/verify";
+import { defaultGit, failureLine, type GitResult, type GitRunner } from "../lanes/verify";
 import { redact, redactThenClip } from "../redact";
 import { docsDirOf } from "./docs";
 import type { TaskEvaluation } from "./evaluate";
@@ -95,20 +95,16 @@ const handoff = (reason: string, rebase?: TaskLandRebase): TaskLandResult => {
 const shown = (items: readonly string[]): string =>
 	`${items.slice(0, SHOWN).join(", ")}${items.length > SHOWN ? ` 외 ${items.length - SHOWN}개` : ""}`;
 
-function failureLine(result: GitResult): string {
-	const lines = redact(`${result.stderr}\n${result.stdout}`)
-		.split("\n")
-		.map((line) => line.trim())
-		.filter((line) => line !== "");
-	return (lines.find((line) => /error|fatal|conflict/i.test(line)) ?? lines[0] ?? `exit ${result.code}`).slice(0, 200);
-}
+/** `failureLine` of a task landing's git call: redacted, and a merge conflict names the failure too. */
+const stepFailure = (result: GitResult): string =>
+	failureLine(result, { telling: /error|fatal|conflict/i, mask: redact });
 
 /** A failed git call inside the landing: the step ends in `handoff` with this line. */
 class GitStepError extends Error {}
 
 async function must(git: GitRunner, args: string[]): Promise<string> {
 	const result = await git(args);
-	if (result.code !== 0) throw new GitStepError(`git ${args.slice(2, 4).join(" ")}: ${failureLine(result)}`);
+	if (result.code !== 0) throw new GitStepError(`git ${args.slice(2, 4).join(" ")}: ${stepFailure(result)}`);
 	return result.stdout.trim();
 }
 
@@ -116,7 +112,7 @@ async function must(git: GitRunner, args: string[]): Promise<string> {
 export async function isAncestor(git: GitRunner, dir: string, ancestor: string, of: string): Promise<boolean> {
 	const result = await git(["-C", dir, "merge-base", "--is-ancestor", ancestor, of]);
 	if (result.code === 0 || result.code === 1) return result.code === 0;
-	throw new GitStepError(`git merge-base: ${failureLine(result)}`);
+	throw new GitStepError(`git merge-base: ${stepFailure(result)}`);
 }
 
 export interface TaskLandHoldState {
@@ -153,7 +149,7 @@ export async function precondition(git: GitRunner, row: TaskRow, baseBranch?: st
 	const live = await liveCheckoutRefusal(git, row.repo, baseBranch);
 	if (live !== undefined) return live;
 	const status = await git(["-C", row.worktree, "status", "--porcelain", "--untracked-files=all"]);
-	if (status.code !== 0) return `git status 실패: ${failureLine(status)}`;
+	if (status.code !== 0) return `git status 실패: ${stepFailure(status)}`;
 	const dirty = status.stdout.split("\n").filter((line) => line.trim() !== "");
 	if (dirty.length > 0) return `worktree에 커밋 안 된 변경 ${dirty.length}건: ${shown(dirty.map((l) => l.trim()))}`;
 	const hidden = await hiddenChanges(git, row.worktree);
@@ -228,7 +224,7 @@ async function fitOnBase(git: GitRunner, row: TaskRow, baseBranch: string): Prom
 	}
 	const back = async (reason: string): Promise<Fit> => {
 		const reset = await git(["-C", worktree, "reset", "-q", "--hard", oldSha]);
-		return { handoff: reset.code === 0 ? reason : `${reason} — OLD로 되돌리지 못함: ${failureLine(reset)}` };
+		return { handoff: reset.code === 0 ? reason : `${reason} — OLD로 되돌리지 못함: ${stepFailure(reset)}` };
 	};
 	try {
 		const changed = async (from: string, to: string): Promise<Set<string>> => {

@@ -413,8 +413,9 @@ describe("qa50b-lane-m", () => {
 			const top = tempDir("jabbu-lane-m-sub-");
 			const git: GitRunner = async (args) => {
 				const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
-				if (args.includes("--show-toplevel")) return ok(`${top}\n`);
-				if (args.includes("--show-superproject-working-tree")) return ok("/srv/parent\n");
+				// `--show-toplevel --show-superproject-working-tree`: the submodule's top, then its superproject.
+				if (args.includes("--show-toplevel") && args.includes("--show-superproject-working-tree"))
+					return ok(`${top}\n/srv/parent\n`);
 				if (args.includes("symbolic-ref")) return ok("main\n");
 				if (args.includes("--verify")) return ok(`${"a".repeat(40)}\n`);
 				return { code: 1, stdout: "", stderr: "unexpected" };

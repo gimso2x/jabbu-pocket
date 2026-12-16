@@ -412,7 +412,16 @@ describe("task-land", () => {
 					events.push(`${who}:end`);
 				},
 				git: async (args) => {
-					if (args.includes("cat-file")) events.push(args.at(-1) === laneSha ? "lane:start" : "task:start");
+					// A landing opens by looking up its claim commit: one batched `rev-parse <sha>^{commit} … --`, or (when
+					// that batch cannot resolve everything) `cat-file -e <sha>` right after it.
+					const batched = args[2] === "rev-parse" && args.at(-1) === "--";
+					const opening = args.includes("cat-file")
+						? args.at(-1)
+						: batched
+							? args[3]?.replace(/\^\{commit\}$/, "")
+							: undefined;
+					const event = opening === laneSha ? "lane:start" : "task:start";
+					if (opening !== undefined && events.at(-1) !== event) events.push(event);
 					return defaultGit(args);
 				},
 			});

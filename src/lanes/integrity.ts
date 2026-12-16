@@ -3,7 +3,7 @@ import { deletedAsDeclared } from "./declared";
 import { guardCode } from "./guard-code";
 import { skippedTest, stubThrow } from "./line-scan";
 import { capRefusals } from "./refusal-cap";
-import type { GitRunner } from "./verify";
+import { batchedOr, type GitRunner, revParseBatch } from "./verify";
 
 /** One reason a lane's "done" claim is not accepted as evidence of finished work. */
 export interface IntegrityRefusal {
@@ -397,18 +397,25 @@ export async function laneRange(
 	sha: string,
 	git: GitRunner,
 ): Promise<{ root: string; from: string | undefined } | undefined> {
-	const top = await git(["-C", laneCwd, "rev-parse", "--show-toplevel"]);
-	const root = top.stdout.trim();
-	if (top.code !== 0 || root === "") return undefined;
+	const { baseBranch } = range;
+	const tipRev = `refs/heads/${baseBranch}^{commit}`;
+	const originRef = `refs/remotes/origin/${baseBranch}`;
+	// With a base branch, the top level and both base tips in one call when all of them resolve; else one at a time.
+	const batch = baseBranch === undefined ? undefined : await revParseBatch(git, laneCwd, [tipRev, originRef], true);
+	let root = batch?.top;
+	if (root === undefined) {
+		const top = await git(["-C", laneCwd, "rev-parse", "--show-toplevel"]);
+		root = top.stdout.trim();
+		if (top.code !== 0 || root === "") return undefined;
+	}
 	let from = range.baseSha;
-	if (range.baseBranch !== undefined) {
-		const { baseBranch } = range;
-		const tip = await git(["-C", root, "rev-parse", "--verify", "--quiet", `refs/heads/${baseBranch}^{commit}`]);
+	if (baseBranch !== undefined) {
+		const tip = await batchedOr(batch, tipRev, git, ["-C", root, "rev-parse", "--verify", "--quiet", tipRev]);
 		const tipSha = tip.stdout.trim();
 		if (tip.code !== 0 || tipSha === "")
 			throw new LaneDiffUnavailable(`base 브랜치 ${baseBranch}의 tip을 읽지 못했습니다`);
 		// A lane lands by PR: the local base lags `origin`, and one that merged origin's tip must not answer for it.
-		const origin = await git(["-C", root, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${baseBranch}`]);
+		const origin = await batchedOr(batch, originRef, git, ["-C", root, "rev-parse", "--verify", "--quiet", originRef]);
 		const tips = origin.code === 0 ? [tipSha, origin.stdout.trim()] : [tipSha];
 		const base = await git(["-C", root, "merge-base", sha, ...tips]);
 		const mergeBase = base.stdout.trim();

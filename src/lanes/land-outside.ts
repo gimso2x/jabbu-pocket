@@ -3,9 +3,9 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { LaneRow } from "../store/lane-rows";
 import { claimCoveredByTip } from "./hidden-changes";
-import { failureLine, statusOf } from "./land";
+import { statusOf } from "./land";
 import { mergeClaimPatched, mergesAccounted } from "./merge-claim";
-import type { GitResult, GitRunner } from "./verify";
+import { failureLine, type GitResult, type GitRunner } from "./verify";
 
 /** `git -C <repo> <args>` that throws unless the exit code is allowed. */
 type RepoGit = (args: string[], ok?: readonly number[]) => Promise<GitResult>;
