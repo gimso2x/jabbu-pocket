@@ -266,6 +266,14 @@ export class DiscordRest {
 		return channelInfo(await this.#request("GET", `/channels/${channelId}`), "GET /channels");
 	}
 
+	async listActiveThreads(guildId: string): Promise<DiscordChannelInfo[]> {
+		const body = await this.#request("GET", `/guilds/${guildId}/threads/active`);
+		const threads = (body as { threads?: unknown } | null)?.threads;
+		if (typeof body !== "object" || body === null || !Array.isArray(threads))
+			throw new DiscordCallError("ambiguous", "GET /threads/active returned no thread list");
+		return threads.flatMap((raw) => parseChannelInfo(raw, guildId) ?? []);
+	}
+
 	async listMessages(args: ListMessagesArgs): Promise<DiscordMessageEvent[]> {
 		const limit = args.limit ?? 50;
 		if (!Number.isInteger(limit) || limit < 1 || limit > 100)

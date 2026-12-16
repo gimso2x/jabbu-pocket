@@ -4,7 +4,7 @@ import type { ChannelPolicy } from "../channel/adapter";
 import type { JabbuConfig } from "../config";
 
 /** The `channels.discord` keys a reload applies live: the owner's connection policy, not a startup resource. */
-const LIVE_DISCORD_KEYS = ["guildIds", "mentionFreeChannels", "requireMention"] as const;
+const LIVE_DISCORD_KEYS = ["guildIds", "mentionFreeChannels", "requireMention", "idleThreadArchive"] as const;
 
 type DiscordConfig = NonNullable<JabbuConfig["channels"]["discord"]>;
 
@@ -45,7 +45,7 @@ export function applyLiveChannelsReload(
 	return changed;
 }
 
-/** What a reload hands the Discord adapter: the three live keys and the top-level peer hop cap (`channels.discord.logChannelId` and friends stay put). */
+/** What a reload hands the Discord adapter: the live policy keys (the idle-thread sweep reads `idleThreadArchive` from config itself) and the top-level peer hop cap (`channels.discord.logChannelId` and friends stay put). */
 export function discordPolicyOf(config: JabbuConfig): ChannelPolicy {
 	const discord: DiscordConfig | undefined = config.channels.discord;
 	return {

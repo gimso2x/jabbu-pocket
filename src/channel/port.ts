@@ -83,12 +83,25 @@ export interface ChannelPort {
 	openForumThread?(forum: { forumId: string; from: string }, name: string, startText: string): Promise<MessageRef>;
 	/** Archives the thread of `ref` (Discord: the thread id is `ref.threadId ?? ref.messageId`); absent where there is no such state. */
 	archiveThread?(ref: MessageRef): Promise<void>;
+	/** Open threads this bot owns, with their last known activity (idle-archive sweep); absent where there is no such state. */
+	idleThreadCandidates?(): Promise<ThreadActivity[]>;
+	/** Fresh activity of the thread of `ref`; `undefined` when it is gone, archived, locked, or not the bot's. */
+	threadActivity?(ref: MessageRef): Promise<ThreadActivity | undefined>;
 	/** Puts the lane state word in front of the thread's name, keeping the rest; absent where names carry no such word. */
 	setThreadStatus?(ref: MessageRef, word: "working" | "waiting" | "done"): Promise<void>;
 	/** Cached channel name, topic, and thread name (no network call); absent where the platform has none. */
 	conversationContext?(conversationId: string, threadId?: string): ConversationContext | undefined;
 	/** One-time secret/OTP input through a platform modal; `undefined` where no modal is wired (fail-closed). */
 	requestSecretModal?(options: SecretModalOptions): SecretModalHandle | undefined;
+}
+
+/** One open thread's last known activity (epoch ms), for the idle-archive sweep. */
+export interface ThreadActivity {
+	ref: MessageRef;
+	threadRef: string;
+	activityAt: number;
+	lastMessageId?: string | undefined;
+	archiveTimestamp?: string | undefined;
 }
 
 /** Name of the channel and thread a conversation sits in, and the channel topic; each only when known. */
