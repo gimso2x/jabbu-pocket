@@ -23,6 +23,17 @@ bun run bench -- --seconds 10  # 유휴 시간 지정
 
 `.github/workflows/bench.yml`이 같은 러너에서 base(main)와 PR을 각각 60초로 재고 job summary에 표(`scripts/bench/harness-report.ts`)로 남긴다. 실패시키지 않고 보고만 하며, 표 끝 `verdict:` 줄이 예산(main 대비 유휴 RSS·CPU 1.5배, 지연 2배)을 넘은 지표를 이름으로 알린다. 예산은 설계 코어 §8에 있다. 공유 러너라 값이 흔들리므로 한 번의 차이보다 추세를 본다.
 
+## 현황판 유휴 CPU
+
+현황판(`jabbu-pocket dashboard`)이 탭 둘을 열어 둔 채 놀 때의 CPU를 재는 하네스가 따로 있다(`scripts/bench/dashboard-idle.ts`, `bun run bench`와 달리 `package.json` 스크립트는 없다).
+
+```sh
+bun scripts/bench/dashboard-idle.ts [--seconds 60] [--warmup 30] [--repo <체크아웃>]
+bun scripts/bench/dashboard-idle.ts --compare-base <sha> [--runs 3] [--max-ratio 0.5] [--max-spread 0.25]
+```
+
+임시 홈에 현황판을 띄우고 탭 두 개(각각 보드·실시간 스트림을 쥐고 15초마다 `api/snapshot`을 읽음, 둘째는 7.5초 늦게)를 흉내 내, 워밍업(기본 30초) 뒤 측정 구간의 자기 CPU 틱·자식(herdr·systemctl·git) 틱·합계·RSS를 JSON 한 줄로 낸다. `--compare-base`는 기준 커밋과 이 체크아웃을 번갈아(기준, 작업, 기준, 작업, …) 재서, 작업 중앙값이 기준 중앙값의 `--max-ratio`배를 넘거나 한 커밋의 반복값 퍼짐이 `--max-spread`보다 크면 종료 코드 1로 끝난다.
+
 ## 첫 값
 
 OCI arm64(aarch64, 4코어), Bun 1.4.5, `bun run bench -- --seconds 60`, 2026-12-02:
