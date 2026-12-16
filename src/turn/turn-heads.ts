@@ -247,7 +247,11 @@ function parseTurnHeads(raw: string): Map<string, string> | undefined {
  */
 export async function flushDeadTurnHeads(
 	deps: {
-		store: { getCursor(key: string): string | undefined; deleteCursor(key: string): void };
+		store: {
+			getCursor(key: string): string | undefined;
+			deleteCursor(key: string): void;
+			setCursor?(key: string, value: string): void;
+		};
 		headRunner?: GitRunner;
 		log: Logger;
 		now?: () => number;
@@ -272,7 +276,15 @@ export async function flushDeadTurnHeads(
 		const rows = changedHeadRows(before, after, options?.endedAt ?? (deps.now ?? Date.now)());
 		if (rows.length > 0 || options?.answered === true)
 			await deps.recordDeadTurnHeads({ originKey, opRef, threadRef, rows, answered: options?.answered });
-		deps.store.deleteCursor(turnHeadsCursorKey(opRef));
+		const failedBefore = new Map([...before].filter(([repo]) => !after.has(repo)));
+		if (failedBefore.size === 0) {
+			deps.store.deleteCursor(turnHeadsCursorKey(opRef));
+			return;
+		}
+		// A repo whose HEAD could not be read keeps its before-HEAD: the next boot retries only it.
+		if (deps.store.setCursor !== undefined)
+			saveTurnHeads({ setCursor: deps.store.setCursor.bind(deps.store) }, opRef, failedBefore);
+		deps.log.warn("turn_head_capture_partial", { origin: originKey, opRef, repos: [...failedBefore.keys()] });
 	} catch (error) {
 		deps.log.warn("turn_head_failed", { origin: originKey, opRef, error: String(error) });
 	}

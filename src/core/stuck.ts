@@ -21,6 +21,7 @@ import { createToolReceiptLedger, type ToolReceiptLedger } from "./tool-receipts
 
 /** Machine prefix of a stuck-loop failure reason; a human sentence follows. */
 const STUCK_CODE = "stuck-loop";
+export const STUCK_LOOP_PREFIX = `${STUCK_CODE}:`;
 /** Same fingerprint this many times in a turn: one steer asking for another approach. */
 export const STUCK_STEER_AT = 3;
 /** Same fingerprint this many times in a turn: the turn is aborted. */
@@ -31,7 +32,7 @@ export const STUCK_MAX_STEERS = 3;
 // Timeouts, rate limits, 5xx, dropped connections: waiting may fix them, so the same error a few more times is not
 // necessarily a loop — the thresholds double.
 export const TRANSIENT =
-	/timed?\s*out|timeout|rate[\s_-]?limit|too many requests|\b429\b|\b50[234]\b|bad gateway|service unavailable|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|socket hang up|temporarily unavailable/i;
+	/timed?\s*out|timeout|rate[\s_-]?limit|too many requests|\b429\b|\b50[234]\b|\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:\s+code)?[\s:=]+|error\s+)5\d{2}\b|internal server error|gateway timeout|overloaded|bad gateway|service unavailable|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|socket hang up|temporarily unavailable/i;
 
 /** An error result whose text looks like a transient failure (timeout, rate limit, 5xx, connection reset). */
 function isTransientError(result: unknown, isError: boolean): boolean {
