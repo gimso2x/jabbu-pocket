@@ -16,12 +16,14 @@ import type { HerdrHealthProbe } from "../ops/herdr-health";
 import type { TaskCheckRunner } from "../tasks/check-runner";
 import type * as GateModule from "../tasks/gate";
 import type { TaskGateHooks, TaskGateRunner } from "../tasks/gate";
+import type * as HostModule from "../tasks/host";
 import type { TaskHostOps } from "../tasks/host";
 import type { TaskLandOutcome } from "../tasks/land";
 import type { TaskRow } from "../tasks/ledger";
 import type * as SweeperModule from "../tasks/sweeper";
 import type { TaskSweeper } from "../tasks/sweeper";
 import type { DaemonContext } from "./daemon-context";
+import type * as ReviewerModule from "./daemon-reviewer";
 import type { DaemonStore } from "./daemon-store";
 import type * as TaskLandModule from "./daemon-task-land";
 import type { DaemonTaskLanding } from "./daemon-task-land";
@@ -39,11 +41,11 @@ export interface TaskSweepBundle {
 export interface TaskRuntimeDeps {
 	store: DaemonStore;
 	config: JabbuConfig;
-	reviewer: Omit<LaneReviewDeps, "headOf" | "now">;
+	reviewerConfig: () => JabbuConfig;
+	laneReviewRun: ProcessRunner | undefined;
 	/** `DaemonOptions.landLane`: a test seam replacing the real lander. */
 	landLane: LandLane | undefined;
 	qaWorktreesDir: string;
-	localOps: TaskHostOps;
 	herdr: JabbuConfig["herdr"];
 	herdrRun: ProcessRunner | undefined;
 	requestTaskSweep: (taskId: string) => void;
@@ -73,6 +75,24 @@ export class LazyTaskRuntime {
 	#slot: GateSlot | undefined;
 	#gates: TaskGateRunner | undefined;
 	#sweep: TaskSweepBundle | undefined;
+	#reviewer: Omit<LaneReviewDeps, "headOf" | "now"> | undefined;
+	#localOps: TaskHostOps | undefined;
+
+	get #hostOps(): TaskHostOps {
+		if (this.#localOps === undefined) {
+			const { resolveTaskHost } = require("../tasks/host") as typeof HostModule;
+			this.#localOps = resolveTaskHost(null, undefined);
+		}
+		return this.#localOps;
+	}
+
+	get reviewer(): Omit<LaneReviewDeps, "headOf" | "now"> {
+		if (this.#reviewer === undefined) {
+			const { reviewerDeps } = require("./daemon-reviewer") as typeof ReviewerModule;
+			this.#reviewer = reviewerDeps(this.#deps.reviewerConfig, this.#deps.log, this.#deps.laneReviewRun);
+		}
+		return this.#reviewer;
+	}
 
 	constructor(ctx: DaemonContext, deps: TaskRuntimeDeps) {
 		this.#ctx = ctx;
@@ -105,8 +125,7 @@ export class LazyTaskRuntime {
 		if (this.#lander === undefined) {
 			const { createLaneLander } = require("../lanes/land") as typeof LandModule;
 			this.#lander =
-				this.#deps.landLane ??
-				createLaneLander({ removeWorktree: (input) => this.#deps.localOps.removeWorktree(input) });
+				this.#deps.landLane ?? createLaneLander({ removeWorktree: (input) => this.#hostOps.removeWorktree(input) });
 		}
 		return this.#lander;
 	}
@@ -125,9 +144,9 @@ export class LazyTaskRuntime {
 			this.#gates = new Gate({
 				ledger: this.#deps.store.tasks,
 				slot: this.qaSlot,
-				reviewer: this.#deps.reviewer,
+				reviewer: this.reviewer,
 				qaWorktreesDir: this.#deps.qaWorktreesDir,
-				headOf: (worktree) => this.#deps.localOps.headOf(worktree),
+				headOf: (worktree) => this.#hostOps.headOf(worktree),
 				now: this.#deps.now,
 				log: this.#deps.log,
 				land: (row) => this.landing.landAuto(row),

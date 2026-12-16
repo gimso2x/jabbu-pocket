@@ -1742,8 +1742,10 @@ export class Store {
 	claimDue(limit = 20, platform?: ChatPlatform): DeliveryRow[] {
 		const now = this.clock.now();
 		this.sweepExpired();
+		const where = deliveryClaimWhere(platform);
+		if (this.selectDeliveries(where, [now, limit]).length === 0) return [];
 		const claim = (row: DeliveryRow): DeliveryRow => this.applyEvent(row, "claim", now);
-		return this.db.transaction(() => this.selectDeliveries(deliveryClaimWhere(platform), [now, limit]).map(claim))();
+		return this.db.transaction(() => this.selectDeliveries(where, [now, limit]).map(claim))();
 	}
 
 	/** The send went out; in the same transaction the peer bots it mentions become calls (`recordPeerCalls`). */

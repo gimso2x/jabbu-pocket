@@ -1,19 +1,15 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { openMonitorLedger } from "../src/monitors/ledger";
-import { applyMonitors, exportMonitors, PortableApplyError, type PortableContext } from "../src/monitors/portable";
 import { isWakeGateOff, MAX_SCRIPT_OUTPUT_CHARS, runScript, trimmedHash } from "../src/monitors/script";
 import { LastLineTracker } from "../src/monitors/script-stream";
-import { parseMonitorSpec } from "../src/monitors/spec";
+import { parseMonitorSpec, type SpecContext } from "../src/monitors/spec";
 import { redact } from "../src/redact";
 import { openStore } from "../src/store/db";
 import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
-import { killSpawned, runCliCapture } from "./helpers/daemon-process";
-import { STALE_EXPORT } from "./helpers/monitor-export";
-import { isRoot } from "./helpers/privileges";
+import { killSpawned } from "./helpers/daemon-process";
 import { disposableTempDir } from "./helpers/tracked-temp-dir";
 import { writeExecScript } from "./helpers/write-exec-script";
 
@@ -33,196 +29,13 @@ function home(prefix: string): TestHome {
 	return h;
 }
 
-function ctxOf(h: TestHome): PortableContext {
+function ctxOf(h: TestHome): SpecContext {
 	return {
 		scriptsRoot: join(h.dir, "scripts"),
 		workspaceDir: h.config.workspaceDir,
 		defaultTimezone: "Asia/Seoul",
 	};
 }
-
-function ledgerOf(h: TestHome) {
-	const ledger = openMonitorLedger(join(h.dir, "jabbu.db"));
-	cleanups.push(() => ledger.close());
-	return ledger;
-}
-
-describe("qa-ad #5 & #6: export failed count and resilient stale cleanup", () => {
-	test.skipIf(isRoot)(
-		"#5: read-only export directory reports written=0 and failed=N in API and CLI",
-		async () => {
-			const h = home("qa-ad-5-");
-			const ledger = ledgerOf(h);
-			const ctx = ctxOf(h);
-			for (const name of ["alpha", "beta", "gamma"]) {
-				ledger.addMonitor(
-					parseMonitorSpec({ name, trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "check" }, ctx),
-				);
-			}
-			const dir = tempDir("qa-ad-5-ro-");
-			chmodSync(dir, 0o555);
-			cleanups.push(() => chmodSync(dir, 0o755));
-
-			const result = exportMonitors(ledger, dir, ctx);
-			expect(result.written).toBe(0);
-			expect(result.failed).toBe(3);
-			expect(result.removed).toBe(0);
-			expect(result.warnings.filter((w) => w.includes("not written"))).toHaveLength(3);
-
-			const cli = await runCliCapture(h.dir, ["monitors", "export", "--dir", dir]);
-			expect(cli.code).toBe(1);
-			expect(cli.stdout).toBe("exported=0 removed=0 failed=3\n");
-			expect(cli.stderr).toContain("monitors export: warning:");
-		},
-		30_000,
-	);
-
-	test.skipIf(isRoot /* root ignores permission bits, so the 0o400 file can be written (qa-ad #5) */)(
-		"#5: partial write failure counts written vs failed and keeps failed target out of stale deletion",
-		async () => {
-			const h = home("qa-ad-5p-");
-			const ledger = ledgerOf(h);
-			const ctx = ctxOf(h);
-			for (const name of ["alpha", "beta"]) {
-				ledger.addMonitor(
-					parseMonitorSpec({ name, trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "check" }, ctx),
-				);
-			}
-			const dir = tempDir("qa-ad-5p-out-");
-			writeFileSync(join(dir, "alpha.json"), STALE_EXPORT);
-			chmodSync(join(dir, "alpha.json"), 0o400);
-			cleanups.push(() => chmodSync(join(dir, "alpha.json"), 0o600));
-
-			const cli = await runCliCapture(h.dir, ["monitors", "export", "--dir", dir]);
-			expect(cli.code).toBe(1);
-			expect(cli.stdout).toBe("exported=1 removed=0 failed=1\n");
-			expect(existsSync(join(dir, "alpha.json"))).toBe(true);
-			expect(existsSync(join(dir, "beta.json"))).toBe(true);
-
-			chmodSync(join(dir, "alpha.json"), 0o600);
-			const clean = await runCliCapture(h.dir, ["monitors", "export", "--dir", dir]);
-			expect(clean.code).toBe(0);
-			expect(clean.stdout).toBe("exported=2 removed=0\n");
-		},
-	);
-
-	test.skipIf(isRoot)("#6: stale cleanup EACCES logs per-file warnings and finishes instead of crashing", async () => {
-		const h = home("qa-ad-6-");
-		const ledger = ledgerOf(h);
-		const ctx = ctxOf(h);
-		ledger.addMonitor(
-			parseMonitorSpec({ name: "live", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "check" }, ctx),
-		);
-		const dir = tempDir("qa-ad-6-stale-");
-		writeFileSync(join(dir, "stale-one.json"), STALE_EXPORT);
-		writeFileSync(join(dir, "stale-two.json"), STALE_EXPORT);
-		writeFileSync(join(dir, "owner.json"), JSON.stringify({ customSetting: true }));
-		chmodSync(dir, 0o555);
-		cleanups.push(() => chmodSync(dir, 0o755));
-
-		const result = exportMonitors(ledger, dir, ctx);
-		expect(result.written).toBe(0);
-		expect(result.failed).toBe(1);
-		expect(result.removed).toBe(0);
-		expect(result.warnings.some((w) => w.includes("stale-one.json") && w.includes("not removed"))).toBe(true);
-		expect(result.warnings.some((w) => w.includes("stale-two.json") && w.includes("not removed"))).toBe(true);
-		expect(result.warnings.some((w) => w.includes("owner.json"))).toBe(false);
-
-		const cli = await runCliCapture(h.dir, ["monitors", "export", "--dir", dir]);
-		expect(cli.code).toBe(1);
-		expect(cli.stdout).toBe("exported=0 removed=0 failed=1\n");
-		expect(cli.stderr).toContain("stale-one.json");
-		expect(cli.stderr).toContain("stale-two.json");
-	});
-});
-
-describe("qa-ad #7: apply rejects *.json symlinks and omits file content on read/JSON errors", () => {
-	const fakeSecret = `${["xoxb", "TEST", "secret", "token"].join("-")}\n`;
-
-	test("#7: symlink to external file and dangling symlink are refused without reading target", async () => {
-		const h = home("qa-ad-7-sym-");
-		const ledger = ledgerOf(h);
-		const ctx = ctxOf(h);
-		ledger.addMonitor(
-			parseMonitorSpec(
-				{ name: "existing", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "keep" },
-				ctx,
-			),
-		);
-		const outside = tempDir("qa-ad-7-outside-");
-		const secretFile = join(outside, "discord-bot-token");
-		writeFileSync(secretFile, fakeSecret);
-
-		const dir = tempDir("qa-ad-7-dir-");
-		writeFileSync(
-			join(dir, "ok.json"),
-			JSON.stringify({ name: "newmon", trigger: { kind: "cron", schedule: "0 8 * * *" }, instruction: "x" }),
-		);
-		symlinkSync(secretFile, join(dir, "leak.json"));
-		symlinkSync(join(outside, "missing.json"), join(dir, "dangling.json"));
-
-		let caught: unknown;
-		try {
-			applyMonitors(ledger, dir, ctx, { prune: true });
-		} catch (error) {
-			caught = error;
-		}
-		expect(caught).toBeInstanceOf(PortableApplyError);
-		const problems = (caught as PortableApplyError).problems;
-		expect(problems).toContain("leak.json: symlink is not allowed");
-		expect(problems).toContain("dangling.json: symlink is not allowed");
-		expect(problems.join("\n")).not.toContain("xoxb");
-		expect(ledger.listMonitors().map((m) => m.name)).toEqual(["existing"]);
-
-		const cli = await runCliCapture(h.dir, ["monitors", "apply", "--dir", dir, "--prune"]);
-		expect(cli.code).toBe(2);
-		expect(cli.stderr).toContain("leak.json: symlink is not allowed");
-		expect(cli.stderr).toContain("dangling.json: symlink is not allowed");
-		expect(cli.stderr).not.toContain("xoxb");
-	});
-
-	test("#7: invalid JSON error reports only 'not valid JSON' without leaking file content tokens", async () => {
-		const h = home("qa-ad-7-json-");
-		const ledger = ledgerOf(h);
-		const ctx = ctxOf(h);
-		const dir = tempDir("qa-ad-7-json-dir-");
-		writeFileSync(join(dir, "broken.json"), fakeSecret);
-
-		let caught: unknown;
-		try {
-			applyMonitors(ledger, dir, ctx);
-		} catch (error) {
-			caught = error;
-		}
-		expect(caught).toBeInstanceOf(PortableApplyError);
-		expect((caught as PortableApplyError).problems).toEqual(["broken.json: not valid JSON"]);
-
-		const cli = await runCliCapture(h.dir, ["monitors", "apply", "--dir", dir]);
-		expect(cli.code).toBe(2);
-		expect(cli.stderr).toContain("broken.json: not valid JSON");
-		expect(cli.stderr).not.toContain("xoxb");
-	});
-
-	test.skipIf(isRoot)("#7: unreadable regular file reports only errno code without file content", () => {
-		const h = home("qa-ad-7-perm-");
-		const ledger = ledgerOf(h);
-		const ctx = ctxOf(h);
-		const dir = tempDir("qa-ad-7-perm-dir-");
-		const locked = join(dir, "locked.json");
-		writeFileSync(locked, fakeSecret);
-		chmodSync(locked, 0o000);
-		cleanups.push(() => chmodSync(locked, 0o600));
-
-		let caught: unknown;
-		try {
-			applyMonitors(ledger, dir, ctx);
-		} catch (error) {
-			caught = error;
-		}
-		expect(caught).toBeInstanceOf(PortableApplyError);
-		expect((caught as PortableApplyError).problems).toEqual(["locked.json: unreadable file (EACCES)"]);
-	});
-});
 
 describe("qa-ad #9 & #10: script check error streak on disable and trigger edit", () => {
 	test("#9: disabling a monitor mid-check drops late error/met results and blocks recordCheckError at DB level", () => {
@@ -463,6 +276,12 @@ describe("qa-ad #32: 4MiB collect boundary does not fabricate line break for wak
 		const tracker4 = new LastLineTracker(64);
 		tracker4.update(`a${" ".repeat(200)}b`);
 		expect(tracker4.finish().overflow).toBe(true);
+
+		const tracker5 = new LastLineTracker(64);
+		tracker5.update("abc");
+		tracker5.update("  ");
+		tracker5.update("def   ");
+		expect(tracker5.finish()).toEqual({ line: "abc  def", overflow: false });
 	});
 
 	test("#32: runScript distinguishes exact 4MiB boundary gate vs non-gate suffix", async () => {

@@ -5,8 +5,6 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
-	readdirSync,
-	readFileSync,
 	realpathSync,
 	rmSync,
 	symlinkSync,
@@ -29,10 +27,7 @@ import { classifyLaneCompletion } from "../src/lanes/integrity";
 import type { GitRunner } from "../src/lanes/verify";
 import { resolveLaneRepo } from "../src/lanes/worktree";
 import { createLogger } from "../src/log";
-import { openMonitorLedger } from "../src/monitors/ledger";
-import { exportMonitors } from "../src/monitors/portable";
-import { PortableUsageError } from "../src/monitors/portable-files";
-import { parseMonitorSpec, resolveProcedureFile } from "../src/monitors/spec";
+import { resolveProcedureFile } from "../src/monitors/spec";
 import { buildMonitorTools } from "../src/monitors/tools";
 import { checkOmpRuntime } from "../src/omp/runtime-check";
 import { listsBefore, newestSessionFile } from "../src/omp/session-heal";
@@ -52,7 +47,6 @@ import { runMain } from "./helpers/daemon-process";
 import { ROOMY_STATFS } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
-import { STALE_EXPORT } from "./helpers/monitor-export";
 import { isRoot } from "./helpers/privileges";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
@@ -187,33 +181,6 @@ describe("qa12-dispatch-ops", () => {
 			db.close();
 			const where = { userHome: join(home, "user"), sessionsRoot: join(home, "sessions") };
 			expect(readTurnTrace(home, 1, Date.now(), where)).toEqual({ ok: false, error: "unknown_turn" });
-		});
-
-		test("item 9 (y-49): exportMonitors warns with filename when removing stale monitor-shaped JSON", () => {
-			const dir = tempDir("qa12-y49-");
-			const outDir = join(dir, "export");
-			mkdirSync(outDir, { recursive: true });
-			const staleFile = join(outDir, "stale-mon.json");
-			const ownerFile = join(outDir, "owner.json");
-			writeFileSync(
-				staleFile,
-				JSON.stringify({ name: "stale-mon", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "check" }),
-			);
-			writeFileSync(ownerFile, JSON.stringify({ note: "keep" }));
-			const ledger = openMonitorLedger(join(dir, "jabbu.db"));
-			try {
-				const res = exportMonitors(ledger, outDir, {
-					scriptsRoot: join(dir, "scripts"),
-					workspaceDir: join(dir, "workspace"),
-					defaultTimezone: "Asia/Seoul",
-				});
-				expect(res.removed).toBe(1);
-				expect(res.warnings).toContain("stale monitor-shaped file removed: stale-mon.json");
-				expect(existsSync(staleFile)).toBe(false);
-				expect(existsSync(ownerFile)).toBe(true);
-			} finally {
-				ledger.close();
-			}
 		});
 	});
 });
@@ -490,46 +457,6 @@ describe("qa50b-lane-m", () => {
 			expect(await runSignal("file x.json json:.__proto__={}", io)).toMatchObject({ ok: false });
 			expect(await runSignal("file x.json json:.a.constructor={}", io)).toMatchObject({ ok: false });
 			expect(await runSignal("file x.json json:.a.b=1", io)).toMatchObject({ ok: true });
-		});
-	});
-
-	describe("M-11·M-12: monitors export directory", () => {
-		function ledgerWithOne() {
-			const dir = tempDir("jabbu-lane-m-mon-");
-			const ledger = openMonitorLedger(join(dir, "jabbu.db"));
-			cleanups.push(() => ledger.close());
-			const ctx = { scriptsRoot: join(dir, "scripts"), workspaceDir: dir, defaultTimezone: "Asia/Seoul" };
-			ledger.addMonitor(
-				parseMonitorSpec(
-					{
-						name: "daily",
-						trigger: { kind: "cron", schedule: "0 9 * * *", timezone: "Asia/Seoul" },
-						instruction: "x",
-						overlap: "skip",
-					},
-					ctx,
-				),
-			);
-			return { dir, ledger, ctx };
-		}
-
-		test("M-11: --dir naming a regular file is a usage error, the file untouched", () => {
-			const { dir, ledger, ctx } = ledgerWithOne();
-			const file = join(dir, "not-a-dir");
-			writeFileSync(file, "keep\n");
-			expect(() => exportMonitors(ledger, file, ctx)).toThrow(PortableUsageError);
-			expect(() => exportMonitors(ledger, join(file, "below"), ctx)).toThrow(PortableUsageError);
-			expect(readFileSync(file, "utf8")).toBe("keep\n");
-		});
-
-		test("M-12: a directory named *.json is left alone by the stale-file cleanup", () => {
-			const { dir, ledger, ctx } = ledgerWithOne();
-			const out = join(dir, "out");
-			mkdirSync(join(out, "keep.json"), { recursive: true });
-			writeFileSync(join(out, "stale.json"), STALE_EXPORT);
-			const result = exportMonitors(ledger, out, ctx);
-			expect(result).toMatchObject({ written: 1, removed: 1 });
-			expect(readdirSync(out).sort()).toEqual(["daily.json", "keep.json"]);
 		});
 	});
 

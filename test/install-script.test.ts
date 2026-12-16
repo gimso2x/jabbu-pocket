@@ -55,14 +55,12 @@ describe("install-script", () => {
 			return { root, origin, bin, log, sha: (tag) => git(work, "rev-parse", `${tag}^{commit}`) };
 		}
 
-		/** `JABBU_MEMORY_EMBEDDING` defaults to `off`: a run from a terminal must not stop at the y/N question. */
 		function run(f: Fixture, env: Record<string, string>): { code: number; out: string; err: string } {
 			const r = Bun.spawnSync(["bash", SCRIPT], {
 				env: {
 					HOME: f.root,
 					PATH: `${f.bin}:/usr/bin:/bin`,
 					JABBU_REPO_URL: f.origin,
-					JABBU_MEMORY_EMBEDDING: "off",
 					...env,
 				},
 				stdout: "pipe",
@@ -103,44 +101,18 @@ describe("install-script", () => {
 			expect(existsSync(f.log)).toBe(false);
 		});
 
-		test("JABBU_MEMORY_EMBEDDING=local runs the embedding setup after the install; off skips it", () => {
+		test("removed JABBU_MEMORY_EMBEDDING env vars are ignored; only bun install and link run", () => {
 			const f = fixture();
-			writeFileSync(join(f.bin, "omp"), "#!/bin/sh\n");
-			chmodSync(join(f.bin, "omp"), 0o755);
-			const r = run(f, { JABBU_MEMORY_EMBEDDING: "local" });
-			expect(r.code).toBe(0);
-			expect(readFileSync(f.log, "utf8")).toBe(
-				"install --frozen-lockfile\nlink\n--no-env-file src/main.ts omp embedding setup --local\n",
-			);
-			const url = run(f, {
-				JABBU_DIR: join(f.root, "u"),
-				JABBU_MEMORY_EMBEDDING: "http://127.0.0.1:8318/v1",
+			const r = run(f, {
+				JABBU_MEMORY_EMBEDDING: "local",
 				JABBU_MEMORY_EMBEDDING_KEY_FILE: "/k",
 			});
-			expect(url.code).toBe(0);
-			expect(readFileSync(f.log, "utf8")).toEndWith(
-				"--no-env-file src/main.ts omp embedding setup --url http://127.0.0.1:8318/v1 --key-file /k\n",
-			);
-			const off = run(f, { JABBU_DIR: join(f.root, "o") });
-			expect(off.out).toContain("메모리 임베딩: 건너뜀");
-		});
-
-		test("an unknown JABBU_MEMORY_EMBEDDING fails before cloning; a failed setup names the retry command", () => {
-			const f = fixture();
-			const bad = run(f, { JABBU_MEMORY_EMBEDDING: "yes" });
-			expect(bad.code).toBe(1);
-			expect(bad.err).toContain("JABBU_MEMORY_EMBEDDING=yes");
-			expect(existsSync(join(f.root, "opt"))).toBe(false);
-			writeFileSync(join(f.bin, "omp"), "#!/bin/sh\n");
-			chmodSync(join(f.bin, "omp"), 0o755);
-			writeFileSync(
-				join(f.bin, "bun"),
-				`#!/bin/sh\necho "$*" >> '${f.log}'\ncase "$*" in *embedding*) exit 1;; esac\n`,
-			);
-			const failed = run(f, { JABBU_MEMORY_EMBEDDING: "local" });
-			expect(failed.code).toBe(1);
-			expect(failed.out).toContain("설치 완료");
-			expect(failed.err).toContain("jb omp embedding setup --local");
+			expect(r.code).toBe(0);
+			expect(readFileSync(f.log, "utf8")).toBe("install --frozen-lockfile\nlink\n");
+			expect(r.out).not.toContain("임베딩");
+			const bad = run(f, { JABBU_DIR: join(f.root, "b"), JABBU_MEMORY_EMBEDDING: "yes" });
+			expect(bad.code).toBe(0);
+			expect(readFileSync(f.log, "utf8")).toBe("install --frozen-lockfile\nlink\ninstall --frozen-lockfile\nlink\n");
 		});
 
 		test("a bun installed this shell (~/.bun/bin, not yet on PATH) is used; no bun lists what to install", () => {

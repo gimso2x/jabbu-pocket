@@ -30,7 +30,7 @@ export interface OmpFileIdentity {
 
 /** One idle sweep's judgment context, read once per sweep; `ompIdentity` is `undefined` when the file cannot be read. */
 export interface IdleSweepContext {
-	ompIdentity?: OmpFileIdentity | undefined;
+	ompIdentity?: OmpFileIdentity | (() => OmpFileIdentity | undefined) | undefined;
 }
 
 /** The two host pressures that release resting conversation children; `undefined` = could not be read. */
@@ -154,7 +154,8 @@ export class IdleKeeper {
 	async #judge(ctx: IdleSweepContext): Promise<IdleStopReason | undefined> {
 		const since = this.#host.since();
 		if (this.candidate() === undefined) return "legacy";
-		if (this.#spawned !== undefined && ctx.ompIdentity !== undefined && !sameFile(this.#spawned, ctx.ompIdentity))
+		const identity = typeof ctx.ompIdentity === "function" ? ctx.ompIdentity() : ctx.ompIdentity;
+		if (this.#spawned !== undefined && identity !== undefined && !sameFile(this.#spawned, identity))
 			return "omp_changed";
 		if (this.#read?.since !== since) {
 			let percent: number | null = null;
@@ -225,13 +226,21 @@ export async function sweepIdleMailboxes(
 	keep: IdleKeepOptions | undefined,
 	log: Logger,
 ): Promise<number> {
-	const identity = keep?.ompIdentity?.();
+	let identityRead = false;
+	let identity: OmpFileIdentity | undefined;
+	const readIdentity = (): OmpFileIdentity | undefined => {
+		if (!identityRead) {
+			identityRead = true;
+			identity = keep?.ompIdentity?.();
+		}
+		return identity;
+	};
 	const failed = (origin: string) => (error: unknown) => {
 		log.warn("idle_sweep_failed", { origin, error: String(error) });
 		return false;
 	};
 	const judged = await Promise.all(
-		mailboxes.map(([origin, mailbox]) => mailbox.sweepIdle({ ompIdentity: identity }).catch(failed(origin))),
+		mailboxes.map(([origin, mailbox]) => mailbox.sweepIdle({ ompIdentity: readIdentity }).catch(failed(origin))),
 	);
 	let stopped = judged.filter(Boolean).length;
 	const hostPressure = keep?.hostPressure;

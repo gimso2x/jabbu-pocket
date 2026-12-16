@@ -15,27 +15,10 @@ bun src/main.ts monitors show <id|이름>   # 모니터 1개 JSON
 bun src/main.ts monitors update <id|이름> --json '{"enabled":false}'
 bun src/main.ts monitors test <id|이름>   # 지금 한 번 발사(script는 검사부터 실행)
 bun src/main.ts monitors remove <id|이름>
-bun src/main.ts monitors export --dir <디렉터리> [--with-files]       # 모니터 정의를 이식 가능한 파일로 내보내기
-bun src/main.ts monitors apply --dir <디렉터리> [--prune] [--dry-run]  # 내보낸 파일을 이 홈에 적용
 ```
 
 예시 모니터 [`examples/monitors/weekly-improvement/`](../examples/monitors/weekly-improvement)(주간 개선 회의) 설치: ① 파일 안 `@JABBU_HOME@`을 자기 홈으로 바꾸고, ② `collect.py`·`meeting.py`·`procedure.md`를 `<홈>/scripts/weekly-improvement-<원래 이름>`에 두고, ③ 바꾼 `monitor.json`을 `monitors add --json`에 넘깁니다.
   - `procedure.md`의 `@REVIEWER_MODEL@`은 제안자(봇 기본 모델)와 다른 공급자의 검토 모델 id로 바꾸고 없으면 그 줄을 지웁니다(자세히는 그 디렉터리 README). 예시 모니터 셋(`weekly-improvement`·`memory-audit`·`model-review`(주간 모델 점검))은 `model`이 없어 봇 기본 모델로 돕니다.
-
-### 내보내기·적용 (설치본 저장소)
-
-모니터 정의는 DB에만 있으므로 설치본 저장소(예: `hosts/<host>/monitors/`)에는 `export`로 파일을 만들고 다른 홈에서는 `apply`로 넣습니다.
-
-- `export --dir <d>`: 모니터마다 `<d>/<이름>.json`을 씁니다.
-  - 파일 이름: 이름의 `/`·공백·제어문자를 `-`로 바꿉니다. 이름이 같아지거나 그 자리에 모니터 파일이 아닌 오너의 파일·디렉터리가 있으면 이름순으로 `-2`, `-3`을 붙이고(오너 파일은 덮어쓰지 않고 경고), 255바이트를 넘으면 잘라 이름 해시를 붙입니다. 기준은 파일 안 `name`입니다.
-  - 내용: 스펙 필드(`name`·`trigger`·`instruction`·`overlap`·`enabled`·`channel`·`copyChannel`·`model`·`thinking`·`deliver`·`procedureFiles`)만 고정 키 순서로 담고 id·커서·상태·시각은 뺍니다.
-  - 경로 치환: `<홈>/scripts/` 아래는 `@SCRIPTS@/`, workspaceDir 아래는 `@WORKSPACE@/`로 바꾸고 그 밖 절대경로(`..`·`.`을 풀어 판정하므로 `<scripts>/../../x`도 해당)는 두고 stderr에 경고합니다.
-  - 지원하지 않는 옛 트리거(`webhook`·`watcher`) 행은 내보내지 않고 경고합니다. 파일 하나를 못 써도 경고만 내고 나머지를 끝내며, 디렉터리의 이전 `*.json` 중 지금 DB에 없는 모니터의 파일은 지우고 다른 파일은 둡니다.
-  - `--with-files`: `files/scripts/`·`files/workspace/`를 비우고 참조된 script·절차 파일을 `<d>/files/scripts/`·`<d>/files/workspace/`에 실행 비트와 함께 다시 복사합니다(`secrets/` 파일과 같은 inode(하드링크)는 복사하지 않고 경고, `files/` 밖에는 복사 안 함).
-  - 출력 `exported=N removed=N`, 쓰기 실패가 있으면 ` failed=N`이 붙고 종료 코드 1.
-- `apply --dir <d>`: `<d>/*.json`의 자리표시자를 이 홈 경로로 풀고 `monitors add`와 같은 규칙으로 모두 검증합니다. 하나라도 실패하면 파일·사유를 stderr에 쓰고 아무것도 바꾸지 않은 채 종료 코드 2입니다.
-  - 이름으로 기존 모니터를 찾아 없으면 추가, 다를 때만 고칩니다(같으면 `updated_at`도 그대로). 파일에 없는 필드는 기본값(`overlap` queue, `enabled` true, 옵션 해제). 디렉터리에 없는 모니터는 남기고 `--prune`이면 슬롯·이벤트와 함께 지웁니다. `--dry-run`은 출력만 냅니다.
-  - 출력 `added=N updated=N unchanged=N removed=N`. 파일은 복사하지 않으므로 script·절차 파일은 적용 전에 그 홈의 `scripts`·workspace에 먼저 둡니다.
 
 ### 트리거
 
@@ -77,7 +60,7 @@ bun src/main.ts monitors apply --dir <디렉터리> [--prune] [--dry-run]  # 내
 - `copyChannel`: 조용히 넘어간 실행은 마커 줄을 뺀 답(남는 게 없으면 `알릴 내용 없음`)으로 올리고 실패 알림은 복사하지 않습니다.
 - `procedureFiles`: workspaceDir 또는 `~/.jabbu/scripts` 안의 일반 파일만(심볼릭 링크는 실제 경로로 판정, 밖이면 거부). 발사마다 디스크에서 다시 읽어 `[절차 파일 <경로>]` 블록으로 지시 뒤에 붙이고, 합계 64KiB까지(넘으면 잘림 표시)이며 못 읽는 파일은 `읽기 실패` 줄로 남기고 발사는 계속합니다.
 
-`monitors list`는 cron 명령(`command=`·`timeout=`)과 설정한 옵션(`channel=`·`copyChannel=`·`model=`·`thinking=`·`procedureFiles=<개수>`·`fire=`·`once`·`state=`·`deliver=verbatim`)을 보이고 `monitors list --json`·`jabbu_monitor_list`는 `deliver`를 늘 보입니다. 장부가 없는 홈(데몬을 한 번도 안 띄운 새 설치)에서는 `list`·`show`·`update`·`remove`·`test`·`export`·`apply --dry-run`이 장부를 만들지 않고 빈 결과(`no monitors`, `monitor not found`)를 답하며 `add`와 실제 `apply`가 장부를 만듭니다.
+`monitors list`는 cron 명령(`command=`·`timeout=`)과 설정한 옵션(`channel=`·`copyChannel=`·`model=`·`thinking=`·`procedureFiles=<개수>`·`fire=`·`once`·`state=`·`deliver=verbatim`)을 보이고 `monitors list --json`·`jabbu_monitor_list`는 `deliver`를 늘 보입니다. 장부가 없는 홈(데몬을 한 번도 안 띄운 새 설치)에서는 `list`·`show`·`update`·`remove`·`test`가 장부를 만들지 않고 빈 결과(`no monitors`, `monitor not found`)를 답하며 `add`가 장부를 만듭니다.
 
 ### 실행과 전달
 
@@ -168,83 +151,6 @@ jabbu-pocket brief [--since <기간, 예: 12h>] [--json]
 - `--since`는 `30m`·`12h`·`2d` 형식(기본 `24h`), 틀리면 exit 2. `--json`은 `{version, since, until, sections:[{id, title, items:[{text, lane?, taskId?, link?, at?, data?}]}]}`. 빈 절은 생략하고 모두 비면 `밤사이 특이사항 없음` 한 줄입니다.
 - 절: **작업 레인**(기간 안 반영·폐기·보류) · **[TASK]**(완료·취소·실패·rework) · **승인·질문 카드 처리 결과**(승인·거부·시간 초과·답변) · **지금 결정이 필요한 것**(기간과 무관하게 지금 열린 카드, 머지·폐기 결정 대기·머지 막힘·PR 게시 대기, 멈춘 TASK PR 반영, `failed_ambiguous` 전달, `uncertain` 입력) · **열린 건강 게이트**(`gates`와 같은 판정). 항목마다 레인 이름·TASK ID와 스레드 링크(서버가 하나로 정해졌거나 카드에 permalink가 있을 때)가 붙습니다.
 - `morningBrief` 설정(`cron` 기본 `0 9 * * *`(설정 시간대), `since` 기본 `24h`, `channel`: 숫자 id, 없으면 오너 알림 대상)이 있으면 데몬이 cron 시각에 같은 내용을 알림 대상으로 보냅니다(`reload`로 반영). 마지막 처리 회차는 `<홈>/morning-brief.stamp`에 적고(장부 스키마 불변) 처음 켠 때는 지난 회차를 소급하지 않으며, 보내기에 실패하면 1시간 안에서 다음 스윕이 다시 시도하고 넘긴 회차는 건너뜁니다.
-- **자리비움 다이제스트**: 오너(Discord)의 직전 메시지 시각을 장부 커서 `away:owner-last`에 둡니다. 다음 메시지가 `channels.discord`의 `awayAfter`(기본 `3h`, `10m`~`30d`) 이상 뒤에 오면 그 사이의 같은 절들과 `awayChannelIds`(서버 텍스트 채널 ID, 최대 20개) 방의 집계를 모델 턴 없이 알림 대상에 한 번 보냅니다(두 키는 재시작 때 반영).
-  - 집계는 남 N건·오너 M건과 마지막 타인 메시지 160자이고 방당 500건·호출 20회·30초 상한이 있으며 못 읽은 방은 한 줄로 적습니다. 첫 메시지·자율·피어·주입 행·`!stop` 같은 명령 글은 복귀가 아니며 보낼 내용이 없으면 보내지 않습니다.
-
-## 내장 정기 루틴
-
-`routines` 설정으로 정해진 시각에 도는 정기 작업 셋을 등록합니다. 기본은 꺼짐이며 최상위 `routines` 아래에 켤 루틴 블록만 둡니다.
-
-```json
-{
-  "routines": {
-    "ownerDistill": { "cron": "15 23 * * *", "hours": 24 },
-    "selfRetro": { "cron": "30 23 * * *", "repos": ["/home/<user>/work/jabbu-pocket"] },
-    "memoryAudit": { "cron": "0 5 * * 0", "limit": 30, "keepSnapshots": 4 }
-  }
-}
-```
-
-- `ownerDistill`(관찰지 증류): 오너 발화·전달 기록을 관찰지(`owner.md`)와 교정 장부로 증류. `hours`(훑을 기간)·`maxBytes`·`maxDecisions`(한 번에 쓰는 양).
-- `selfRetro`(자체회고): 로그·장부·세션 비용·실험 결과를 모아 회고를 씀. `hours`(기본 24)·`repos`(대상 저장소, 없으면 `저장소 미설정` 한 줄).
-- `memoryAudit`(기억 교정): Mnemopi 기억의 잡음과 미검증 claim을 감사해 교정. `limit`(한 번에 볼 claim 수, 기본 30·최대 40)·`keepSnapshots`(같은 은행 스냅샷 보관 수, 기본 4).
-  - 은행은 `--bank`로 지정하거나 `--banks-root`(기본 `~/.omp/agent/memories/mnemopi/banks`) 아래 `*/mnemopi.db` 중 `working_memory.metadata_json`의 cwd가 설정 `workspaceDir`과 같은 행이 가장 많은 은행을 자동 선택합니다. 단계 명령 모두 `--bank`·`--banks-root`를 받고 `--now <ISO8601>`로 기준 시각을 덮어쓰며(시간대 없으면 설정 `timezone`) 은행 DB는 읽기 전용으로만 엽니다.
-  - 스냅샷은 `<홈>/backups/memory-audit/<은행>-<YYYYmmdd-HHMMSS>.db`(같은 은행 최신 `keepSnapshots`개만 유지), 판정 파일은 `<워크스페이스>/memory-audit/<YYYY-MM-DD>.md`, 검사 이력은 `<워크스페이스>/memory-audit/state.json`(`{id: {audited_at, sha256, verdict}}`, 같은 id·같은 내용 30일 쿨다운)입니다. 기억을 고치기 전에 스냅샷을 뜨고 은행을 못 찾거나 못 열면 하나도 고치지 않으며, claim `무효`+`교체`가 0이면(잡음 무효화만 있던 주) 답을 `[SILENT]`로 끝냅니다.
-
-세 블록 모두 `enabled`·`cron`·`channel`·`copyChannel`·`model`·`thinking`을 받습니다. 기본 cron은 위 예시와 같고 설정 시간대(`timezone`)를 따르며 값은 `reload`로 반영됩니다. 셋 모두 내장 구현이 있어 `routine list`의 implemented가 `yes`입니다.
-
-설정 값 범위: `hours` 1~168, `maxBytes` 1024~131072, `maxDecisions` 1~100, `limit` 1~500(실행 때는 40으로 줄임), `keepSnapshots` 1~52. 블록이 있으면 `enabled` 기본은 true이고, 블록 없는 루틴은 꺼져 있습니다. `routine list`는 루틴마다 `on|off`·`cron=`·(켜진 것만)`next=`·`last=`(`<홈>/routines/<이름>.stamp`)·`implemented=`를 탭으로 구분해 냅니다.
-
-```sh
-jabbu-pocket routine list [--json]
-jabbu-pocket routine run ownerDistill
-jabbu-pocket routine collect ownerDistill --hours 6
-jabbu-pocket routine collect ownerDistill --after-id 12345
-jabbu-pocket routine snapshot ownerDistill
-jabbu-pocket routine check ownerDistill --max-bytes 12288 --max-decisions 12
-jabbu-pocket routine collect selfRetro --hours 24
-jabbu-pocket routine check selfRetro
-jabbu-pocket routine verify ownerDistill
-jabbu-pocket routine corrections validate
-jabbu-pocket routine corrections report --days 14 --min 1 --json
-jabbu-pocket routine collect memoryAudit --limit 30
-jabbu-pocket routine snapshot memoryAudit
-jabbu-pocket routine check memoryAudit
-jabbu-pocket routine find memoryAudit --since 2026-11-15T05:02:00+09:00
-jabbu-pocket routine verify memoryAudit --record
-```
-
-`collect`·`snapshot`·`check`·`find`·`verify`는 이 프로세스에서 바로 돌고 성공이면 stdout·종료 코드 0, 실패(문제 발견·`jabbu.db`나 은행 없음)면 stderr·1입니다. `routine run <이름>`은 돌고 있는 데몬에 실행을 맡기고(최대 30분 기다림) 데몬에 닿지 않으면 stderr `routine: daemon not reachable (…)`와 1입니다. 모르는 루틴·하위 명령이나 숫자가 아닌 `--hours`·`--max-bytes`·`--max-decisions`, 범위 밖 `--limit`(1~40)·`--keep-snapshots`(1~52)는 stderr 한 줄과 2입니다.
-
-- `collect <이름>`: 내장 수집기가 `jabbu.db`를 읽기 전용으로 열어 모읍니다.
-  - `ownerDistill`: 최근 오너 inbound와 답변 기록. 오너 발화는 2000자에서 자르고, 전체는 `--max-bytes`를 줬을 때만 그 크기에서 자릅니다. 잘렸으면 마지막 inbound id를 알려 주므로 `--after-id <그 id>`로 이어 받습니다. 비밀 모양(토큰·키)은 마스킹, 시각은 설정 시간대의 `MM-DD HH:MM`, 기간은 `--hours`(기본 24). `jabbu.db`가 없으면 이유를 stderr에 쓰고 1.
-  - `selfRetro`: 로그·장부·세션 비용·교정 재발·실험과 `repos`의 git 기록(커밋·Revert/hotfix)을 한 장으로(`--max-bytes`를 주면 그 크기에서 자름). `--json`은 `{ok, hours, truncated, text, alerts}` 한 줄.
-  - `memoryAudit`: 은행 DB를 읽기 전용으로 열어 네 절을 씁니다: `## 소스 상태`(은행 이름·경로, state ok/missing/error) · `## 지표`(working·episodic 전체·유효·무효화 수와 분류별 유효 수) · `## 잡음`(유효한 모니터 턴 기록, 최대 10개) · `## 후보`(아직 검사 안 한 claim, 회상순). 후보 미리보기 1500자·전체 50000자에서 자르고 비밀 모양은 가립니다. `--limit`(기본 30·최대 40)·`--now`로 덮어쓰며 은행을 못 찾아도 절만 쓰고 0.
-- `snapshot <이름>`: `owner.md`를 `owner-history/YYYY-MM-DD.md`로 하루 한 장 남깁니다(같은 날 파일이 있으면 그대로 둠, `owner.md`가 없으면 실패). `memoryAudit`는 은행 파일을 위 스냅샷 경로로 복사해 경로를 내고 최신 `--keep-snapshots`(기본 4)개만 남기며 은행을 못 찾거나 복사가 실패하면 1.
-- `check <이름>`:
-  - `ownerDistill`: `owner.md`의 다섯 절(선호·말투, 지금 관심사, 결정 기록, 피할 것, 관찰 갱신 기록) 존재·순서, 항목 날짜 `(MM-DD)` 형식, 크기(`--max-bytes`를 줬을 때만), 결정 기록 개수(`--max-decisions`, 기본 12), `지금 관심사` 14일 경과, 그날 스냅샷 대비 결정 사실 유실, 교정 장부 형식. 통과 `OWNER_OK`, 문제마다 `OWNER_PROBLEM <코드>`와 장부 문제 `LEDGER_PROBLEM <사유>` 줄.
-  - `selfRetro`: `reflections/<날짜>.md`의 존재·비어 있지 않음·비밀 모양 없음과 `candidates.jsonl` 줄마다 JSON 1건·비밀 없음. 통과 `SELF_OK`, 문제 `SELF_PROBLEM <코드>`.
-  - `memoryAudit`: 판정 파일(기본 `<워크스페이스>/memory-audit/<YYYY-MM-DD>.md`, 위치 인자나 `--file`로 변경)의 머리 줄(`# 기억 교정 YYYY-MM-DD`)·`은행:`·`스냅샷:`·`## 판정` 표. 표는 1~50행·6열, ID는 중복 없는 16자리 소문자 16진수이며 분류·회상·판정 값과 `교체` 행의 교체 id, 근거 출처 태그를 봅니다. 통과하면 0, 문제는 stderr `줄 <n>: <사유>`와 1.
-- `verify <이름>`: `ownerDistill`·`selfRetro`는 verify 단계가 아직 없고 `check`(관찰지 증류는 `corrections validate`도)가 그 역할입니다.
-    - `memoryAudit`는 판정 파일을 형식 검사한 뒤 은행과 대조해 `무효`·`교체` 행이 실제로 무효화됐는지(교체면 `superseded_by`와 교체 메모 유효성까지)와 `유지` 행이 무효화되지 않았는지 봅니다(같은 파일의 무효·교체로 설명되는 episodic 파생 행은 `연쇄 <id>` 줄로 알림). 통과 `검증 통과 <n>행`, 불일치는 줄마다 사유를 stderr에 쓰고 1. `--record`면 결과(`audited_at`·`sha256`·`verdict`)를 state.json에 합칩니다.
-    - 형식이 틀리면 은행은 고치지 않습니다.
-- `find <이름>`: `memoryAudit` 전용. `--since <ISO8601>` 뒤 남긴 교체 메모(`source`가 `coding-agent-retain`이고 본문이 `기억 교정 `로 시작) 중 가장 최근 것의 id 한 줄(없으면 1).
-
-`routine corrections`는 `corrections/`의 규칙 표 `rules.tsv`(`id`·`text`·`source` 세 열)와 기록 `ledger.jsonl`(한 줄 한 JSON)을 다룹니다.
-
-```sh
-jabbu-pocket routine corrections rule-add --id r-tone-short --text "답은 짧게" --source owner.md
-jabbu-pocket routine corrections add --inbound-id 12345 --rule r-tone-short --miss "장황하게 답함"
-jabbu-pocket routine corrections validate
-jabbu-pocket routine corrections report --days 14 --min 1 --json
-```
-
-- `rule-add`: `--id`(`r-`로 시작하는 kebab)·`--text`(한 줄)·`--source`(`owner.md`·`persona`·`soul`·`RULES §n`·`new`). 같은 id는 거부.
-- `add`: `--inbound-id`·`--rule`·`--miss`(한 줄)로 오너 발화 하나의 규칙 위반을 기록. 없는 규칙·중복 inbound·피어봇 발화·비밀 모양은 거부하고 기록에 날짜·스레드·인용(200자)이 남습니다.
-- `validate`: 두 파일의 머리글·열 수·id 형식·중복·날짜·없는 규칙·비밀 모양 검사(파일이 없으면 빈 장부로 정상).
-- `report`: 최근 `--days`(기본 14)일 기록을 규칙별로 세어 `--min`(기본 1) 이상만 보임(`--json`은 한 줄 JSON).
-
-`jabbu-pocket doctor`는 `routines`가 설정돼 있을 때 경고합니다: `routine_manual_monitor_overlap`(켜 둔 루틴과 같은 일을 하는 활성 모니터가 있음), `routine_order_inverted`(`ownerDistill`과 `selfRetro`가 같은 날 하루 한 번 cron인데 `ownerDistill`이 더 늦음). 경고는 안내일 뿐 수동 모니터를 지우지 않으며 옮길지는 오너가 정합니다.
 
 ## 프롬프트 캐시 감시와 TASK 파일 겹침 알림
 

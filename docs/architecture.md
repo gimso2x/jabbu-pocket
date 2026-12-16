@@ -34,7 +34,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 ### 1.1 시스템 경계
 
 - **안:** 데몬 한 개(홈마다 하나)와 그 omp·agy 자식, 장부 `jabbu.db`, 세션 디렉터리, 루프백 현황판, 같은 유닉스 사용자의 `jabbu-pocket` 명령.
-- **밖:** Discord, 모델 공급자(omp가 부른다. jabbu는 직접 부르지 않는다), 원격 위임 호스트(ssh), GitHub(`gh`), 위키 클라이언트, (선택) 메모리 임베딩 서버(`jabbu-pocket omp embedding`이 설정·검사·backfill 때만 부른다. 평소 임베딩은 omp가 부른다).
+- **밖:** Discord, 모델 공급자(omp가 부른다. jabbu는 직접 부르지 않는다), 원격 위임 호스트(ssh), GitHub(`gh`), 위키 클라이언트.
 - jabbu는 omp 위의 **운영 계층**이다. 추론·도구 실행·압축·모델 폴백은 omp의 일이고, jabbu는 결과를 장부로 받아 전달·승인·위임·감시를 한다.
 
 ### 1.2 신뢰 경계
@@ -52,7 +52,6 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | 데몬 → Discord 포럼 | 오너가 설정한 `channels.discord.laneForumId`가 요청 대화와 같은 서버의 포럼 | 다른 서버·포럼 아닌 채널(레인 채널로 넘어가지 않고 거부), 태그 추측, 모호하게 실패한 글 생성의 재시도. `POST /channels/{forum}/threads`는 멘션을 달지 않고, `ChannelPort.openForumThread`는 redacting 래퍼가 이름·시작 글을 마스킹한다 | `src/discord/forum-post.ts`, `src/discord/forum-tags.ts`, `src/config-lane-forum.ts`, `src/channel/registry.ts` |
 | 데몬 → 릴리즈 원격 | 설치 체크아웃의 `origin`(`jb update`가 받는 곳) | 태그 이름(`vX.Y.Z`만 알린다). 알림은 알리기만 하고 설치는 오너가 버튼을 눌러야 한다(I8: 오너 아닌 클릭은 어댑터와 싱크가 거절). `releaseNotice: false`면 묻지 않는다 | `src/daemon/daemon-release-notice.ts`, `src/ops/release-notice.ts` |
 | 데몬 → 원격 호스트 | 오너가 설정한 `dispatchHosts`의 ssh 대상 | 원격이 돌려준 글(로컬 워커 결과와 같은 증거 판정을 거친다) | `src/tasks/ssh-omp-runtime.ts`, `src/config-dispatch-hosts.ts` |
-| CLI → 메모리 임베딩 서버(선택) | 오너가 고른 주소(`--url`) 또는 루프백 `127.0.0.1:<port>`의 `jabbu-embed` 컨테이너. 내려받은 모델은 고정 sha256과 같을 때만, 이미지는 digest 고정 | 입력마다 하나·같은 길이의 유한 수가 아닌 응답(저장하지 않음), 그 사이 바뀌거나 대체된 기억(옛 글의 벡터를 쓰지 않음). API 키는 omp 설정(`omp config set`의 인자)과 `--local`의 0600 키 파일에만 쓰고 출력·로그에 내지 않는다. 쓰기가 실패하면 쓰기 전 값으로 되돌린다 | `src/cli/omp-embedding-backfill.ts`(`embedTexts`), `src/cli/omp-embedding-local.ts`(`ensureModel`), `src/cli/omp-embedding.ts` |
 | 비공개 → 공개 | 누출 검사를 통과한 diff | 토큰·개인 경로·denylist 낱말이 든 변경, 로그·DB·채팅으로 나가는 비밀 원문 | `src/release/leak-check.ts`, `src/redact.ts`, `src/safety/secret-index.ts` |
 
 ### 1.3 입력 계보
@@ -115,14 +114,12 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/atomic-write.ts` | 상태 파일의 임시 파일+rename 쓰기 |
 | `src/tasks/`, `src/lanes/`, `src/dispatch/`, `src/flow/` | 작업 위임: `[TASK]` 상태 문서·스윕·머지, 작업 레인(worktree·PR), `jabbu_dispatch`, 원격 호스트 위임, `!council`, `!repair` 격리 진단 (파일: `sweeper.ts`, `manager.ts`, `tool.ts`, `council.ts`, `repair.ts`) |
 | `src/monitors/` | cron·at·script 트리거 모니터 (파일: `scheduler.ts`, `spec.ts`) |
-| `src/pr/` | GitHub PR 자동 인테이크 상태머신(queued→reviewing→fixing→ready_to_merge→merged) (파일: `intake-state.ts`, `intake-runner.ts`) |
-| `src/routines/` | 내장 정기 루틴(관찰지 증류·자체회고·기억 교정): 레지스트리·게이트·다음 실행·수집기·검증기·절차 (파일: `registry.ts`, `checks.ts`, `owner-digest.ts`) |
 | `src/turn/` | 턴마다 코어가 부르는 계산: 비용·턴 상한, 캐시 감시, 시작 여유, 사용량 읽기, 턴 머리 기록 (파일: `cost-cap.ts`, `turn-cap.ts`, `cache-monitor.ts`) |
 | `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결·쿼터 게이트 (파일: `apply.ts`, `gates.ts`, `freeze.ts`, `quota-gate.ts`) |
 | `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판 (파일: `server.ts`, `snapshot.ts`) |
 | `src/review/`, `src/wiki/` | 스킬 리뷰·개선 후보, 위키 노트 outbox |
 | `src/onboarding/` | 첫 실행 온보딩 상태와 그동안의 쓰기 도구 가드 (파일: `state.ts`, `guard.ts`, `tools.ts`) |
-| `src/brief/` | 모델 턴 없이 만드는 아침 브리핑 (파일: `away.ts`, `collect.ts`, `render.ts`) |
+| `src/brief/` | 모델 턴 없이 만드는 아침 브리핑 (파일: `collect.ts`, `render.ts`) |
 | `src/release/` | 공개로 나가는 변경의 누출 검사 (파일: `leak-check.ts`) |
 | `src/config*.ts` | 설정 읽기·검증·옛 키 거부 (파일: `config.ts`, `config-validate.ts`, `config-root-keys.ts`) |
 | `src/dev/`, `scripts/` | 저장소 게이트(§12) (파일: `check-layers.ts`, `check-patterns.ts`, `check-doc-drift.ts`) |
@@ -135,7 +132,7 @@ import는 아래 그림의 아래쪽으로만 향한다. 위가 필요하면 공
 진입     main.ts · cli
 배선     daemon
 표면     discord · dashboard
-작업     monitors · dispatch · tasks · lanes · flow · review · wiki · ops · onboarding · brief · pr · routines
+작업     monitors · dispatch · tasks · lanes · flow · review · wiki · ops · onboarding · brief
 코어     store · channel · omp · safety · core · turn
 기반     src 바로 아래 파일(config · log · redact · time · atomic-write) · release
    (dev는 어느 런타임 층도 import하지 않는다)
@@ -162,17 +159,15 @@ import는 아래 그림의 아래쪽으로만 향한다. 위가 필요하면 공
 | `ops` | `main` `cli` `daemon` `discord` `dashboard` |
 | `onboarding` | `main` `cli` `daemon` `discord` `dashboard` |
 | `brief` | `main` `cli` `daemon` `discord` `dashboard` |
-| `pr` | `main` `cli` `daemon` `discord` `dashboard` |
-| `routines` | `main` `cli` `daemon` `discord` `dashboard` |
-| `store` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `routines` |
-| `channel` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `routines` |
-| `omp` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `routines` |
-| `safety` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `routines` |
-| `core` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `routines` |
-| `turn` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `routines` |
-| `(root)` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `routines` `store` `channel` `omp` `safety` `core` `turn` |
-| `release` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `routines` `store` `channel` `omp` `safety` `core` `turn` |
-| `dev` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `pr` `routines` `store` `channel` `omp` `safety` `core` `turn` `(root)` `release` |
+| `store` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` |
+| `channel` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` |
+| `omp` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` |
+| `safety` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` |
+| `core` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` |
+| `turn` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` |
+| `(root)` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `store` `channel` `omp` `safety` `core` `turn` |
+| `release` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `store` `channel` `omp` `safety` `core` `turn` |
+| `dev` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `tasks` `lanes` `flow` `review` `wiki` `ops` `onboarding` `brief` `store` `channel` `omp` `safety` `core` `turn` `(root)` `release` |
 
 - 같은 검사가 omp 패키지 import(I7)도 막는다.
 - 역참조 기준선 `src/dev/layer-baseline.json`은 비었고 줄어들기만 한다(`layer-baseline`, §8).
@@ -282,7 +277,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 새 코드는 아래를 늘리지 않는다.
 
 - **계층.** 규칙이 그림 전체(§2.1)로 올라갔고 기준선은 비었다. 같은 줄 안의 방향(`lanes`↔`tasks`, `turn`→`core` 등)에는 규칙이 없다.
-- **장부를 직접 여는 파일.** `bun:sqlite`를 값으로 import하는(`Database`를 여는) 파일 35개 가운데 33개가 `src/store/` 밖에 있다(`dashboard` 10, `ops` 9, `cli` 5, `routines` 5 등). 표 29개는 일곱 파일이 만든다(§4 스키마 파일 중 `CREATE TABLE`이 있는 넷, `src/store/followups.ts`, `src/tasks/queue-schema.ts`, `src/ops/slo-store.ts`). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
+- **장부를 직접 여는 파일.** `bun:sqlite`를 값으로 import하는(`Database`를 여는) 파일 30개 가운데 28개가 `src/store/` 밖에 있다(`dashboard` 10, `ops` 9, `cli` 5 등). 표 29개는 일곱 파일이 만든다(§4 스키마 파일 중 `CREATE TABLE`이 있는 넷, `src/store/followups.ts`, `src/tasks/queue-schema.ts`, `src/ops/slo-store.ts`). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
 - **TLA+가 덮지 않는 이웃 파일.** `src/core/mailbox-uncertain.ts`, `src/store/db-sending.ts`, `src/store/db-delivery-facts.ts`, `src/store/db-epoch.ts`는 I1·I4·I16 동작을 일부 들지만 `COVERED`에 없다.
 - **게이트 없는 불변식.** §8 `ungated-invariants`로 세고 늘리지 않는다.
 - **"읽기 전용"인 현황판의 부수 효과.** 사용량 조회를 켜면 GET이 바깥 `agy` 프로세스를 띄운다(`src/dashboard/usage-limits-agy.ts`). 비용 원장(`src/dashboard/cost-ledger.ts`)은 증분 오프셋을 메모리(`Map`)에만 두어 GET이 파일을 쓰지 않는다. `jabbu.db`는 바꾸지 않는다.
@@ -315,9 +310,9 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | CLI 콜드 스타트: 도움말(`--help`, `<명령> --help`) / 짧은 명령(`status`) | 0.10초 / 0.31초(2026-12-07) | 0.5초 | 같은 호스트에서 번갈아 9회 | 없음 |
 | `bun run check` 걸리는 시간 | 7초대 | 15초 | `time bun run check` | 없음 |
 | **편하다** | | | | |
-| CLI 최상위 명령 (`cli-commands`) | 32 | 33 | 사용법 출력의 명령 수 | `bun run check` |
+| CLI 최상위 명령 (`cli-commands`) | 32 | 31 | 사용법 출력의 명령 수 | `bun run check` |
 | 채팅 명령 (`chat-commands`) | 16 | 20 | `COMMAND_TEXT`의 키 수 | `bun run check` |
-| 설정 최상위 키 (`config-root-keys`) | 45 | 47 | `ROOT_KEYS`의 원소 수 | `bun run check` |
+| 설정 최상위 키 (`config-root-keys`) | 45 | 46 | `ROOT_KEYS`의 원소 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 13 | 14 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 21 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |
 | 런타임 의존 패키지 (`runtime-deps`) | 2 | 3 | `package.json`의 `dependencies` 수 | `bun run check` |

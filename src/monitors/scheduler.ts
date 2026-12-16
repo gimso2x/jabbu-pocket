@@ -152,12 +152,18 @@ export class MonitorScheduler {
 		const { store, clock } = this.#deps;
 		const now = clock.now();
 		const summary: TickSummary = { claimed: 0, skippedOverlap: 0, skippedCatchUp: 0, skippedFrozen: 0, dispatched: 0 };
-		store.monitors.reconcileDeliveries((eventId) => store.failMonitorEvent(eventId, "delivery_expired"));
 		// The freeze records skipped events and never replays them: `frozen` when the switch is on, else nothing holds.
 		const skip = this.#deps.frozen?.() === undefined ? undefined : FROZEN_SKIP;
 		this.#liftClock.observe(skip === FROZEN_SKIP);
+		const rawMonitors = store.monitors.listMonitorRows();
+		if (rawMonitors.length === 0) {
+			// The events table has a cascading FK to monitors: a home with no monitors has no events to reconcile or dispatch.
+			if (skip !== FROZEN_SKIP) this.#heldAt.clear();
+			return summary;
+		}
+		store.monitors.reconcileDeliveries((eventId) => store.failMonitorEvent(eventId, "delivery_expired"));
 		const monitors: MonitorRow[] = []; // parsed rows only: a corrupt row never reaches the sweep below
-		for (const raw of store.monitors.listMonitorRows()) {
+		for (const raw of rawMonitors) {
 			if (raw.enabled !== 1) continue;
 			try {
 				const monitor = toMonitor(raw); // a corrupt row fails here: logged below, the rest still tick

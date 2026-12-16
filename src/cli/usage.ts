@@ -173,27 +173,6 @@ export const OMP_USAGE = `  omp trial [--executable <abs>] trial-run the omp nam
                                  atomic rename, and trial it; a failed trial rolls the link back at once and reports the
                                  restore. --dry-run prints the plan without touching a file; --rollback restores the
                                  snapshot target and removes it (exit 1 when none is readable). exit 0 ok, 1 failed, 2 usage
-  omp embedding setup --local [--port <n>] [--no-backfill]
-  omp embedding setup --url <http(s)://…/v1> [--model <id>] [--key-file <path>] [--no-backfill]
-                                 optional mnemopi embedding of the bot's omp. --local downloads harrier-oss-v1-0.6b (sha256
-                                 checked) to ~/.local/share/jabbu-pocket/embedding and runs it in docker (container
-                                 jabbu-embed, llama.cpp server, 127.0.0.1:<port>, default 8318, API key in a 0600 file);
-                                 --url connects an existing OpenAI-compatible endpoint (--model default harrier-oss-v1-0.6b,
-                                 key read from --key-file). Probes the endpoint, writes memory.backend and mnemopi.embedding*
-                                 with omp config set under the bot's env (ompProfile, else the owner's agent dir) and reads
-                                 them back, then backfills unless --no-backfill. exit 0 ok, 1 failed, 2 usage
-  omp embedding status           omp's embedding settings, the jabbu-embed container, an endpoint probe and per-bank counts
-                                 of memories embedded with the active model; exit 1 when unset, the probe fails or a bank is unreadable
-  omp embedding backfill         embed every live mnemopi memory (main db and banks/) lacking a vector of the active model,
-                                 a few per request and committed per batch (a rerun resumes); old-model vectors are removed
-                                 only after a pass with no failure or skip. exit 1 when any memory failed or was skipped
-`;
-
-export const PR_INTAKE_USAGE = `  pr-intake [--repo <owner/name>] [--limit <n>] [--apply] [--dry-run]
-                                 open PR를 리뷰→수정→머지 순으로 한 번 훑는 인테이크 상태머신; draft와 CI 미통과는 차단하고
-                                 autoMerge·필수 체크 통과·미해결 리뷰 0건일 때만 머지한다. 기본 dry-run이며 --apply로 상태
-                                 파일(<home>/pr-intake-records.json) 저장과 실제 gh 호출을 한다. 기본 포트는 수정 커밋을
-                                 만들지 못하므로 미해결 리뷰 PR은 코멘트 없이 blocked로 정지한다
 `;
 
 export const QUOTA_USAGE = `  quota status [--json]          show active per-provider quota holds and manual lifts
@@ -217,8 +196,6 @@ export const MONITORS_USAGE = `  monitors add --json <spec>     create a monitor
   monitors show <id|name>        one monitor as JSON
   monitors remove <id|name>      delete a monitor with its slots and events
   monitors test <id|name>        fire once now (a script monitor runs its check first)
-  monitors export --dir <d> [--with-files]   write one portable <name>.json per monitor (paths as @SCRIPTS@/ and @WORKSPACE@/, no ids) and delete stale *.json there; --with-files also copies the referenced scripts and procedure files to <d>/files/
-  monitors apply --dir <d> [--prune] [--dry-run]   add or update monitors from <d>/*.json by name (equal ones untouched); --prune removes monitors without a file; any invalid file changes nothing (exit 2)
 `;
 
 export const TASKS_USAGE = `  tasks list [--json]            [TASK] registry
@@ -278,19 +255,5 @@ export const BRIEF_USAGE = `  brief [--since <12h|30m|2d>] [--json]
                                  open health gates, default window 24h; empty sections are left out
 `;
 
-export const ROUTINE_USAGE = `  routine list [--json]          configured built-in routines: on/off, cron, next fire, last run stamp, implemented
-  routine run <name>             ask the running daemon to run one routine now
-  routine collect <name> [--hours N] [--after-id N] [--json] [--limit N] [--bank DB] [--banks-root DIR] [--now ISO]  collect a routine's inputs now
-  routine check <name> [--max-bytes N] [--max-decisions N] [--file FILE] [--bank DB] [--banks-root DIR] [--now ISO]  run a routine's check rules now
-  routine verify <name> [--file FILE] [--record] [--bank DB] [--banks-root DIR] [--now ISO]  run a routine's verification now (memoryAudit only)
-  routine find <name> --since ISO [--bank DB] [--banks-root DIR] [--now ISO]  find a routine's newest retained id (memoryAudit)
-  routine snapshot <name> [--out-dir DIR] [--keep-snapshots N] [--bank DB] [--banks-root DIR] [--now ISO]  take a routine snapshot now (ownerDistill: owner-history/<date>.md · memoryAudit: bank copy)
-  routine corrections            manage the corrections ledger (rule-add|add|validate|report)
-  routine corrections rule-add [--id ID] [--text TEXT] [--source SRC]
-  routine corrections add [--inbound-id N] [--rule ID] [--miss TEXT]
-  routine corrections validate
-  routine corrections report [--days N] [--min N] [--json]
-`;
-
 export const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${PR_INTAKE_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${BRIEF_USAGE}${ROUTINE_USAGE}`;
+${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${BRIEF_USAGE}`;

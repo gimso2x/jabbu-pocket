@@ -14,8 +14,6 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
-import { openMonitorLedger } from "../src/monitors/ledger";
-import { applyMonitors, exportMonitors } from "../src/monitors/portable";
 import { trimmedHash } from "../src/monitors/script";
 import { parseMonitorSpec } from "../src/monitors/spec";
 import { runBackup } from "../src/ops/backup";
@@ -28,7 +26,6 @@ import { dailyBackupNames, seedDb } from "./helpers/backup-fixtures";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
-import { STALE_EXPORT } from "./helpers/monitor-export";
 import { isRoot } from "./helpers/privileges";
 import { disposableTempDir } from "./helpers/tracked-temp-dir";
 
@@ -164,31 +161,6 @@ writeFreeze(${JSON.stringify(h.dir)}, { reason: "x", by: "cli", now: 0 });`;
 		});
 	});
 
-	describe("qa-x #75: monitors export --dir keeps non-spec json", () => {
-		test("config.json stays, a stale exported spec goes", () => {
-			const h = home("qa-x-export-");
-			mkdirSync(join(h.dir, "scripts"));
-			const ctx = {
-				scriptsRoot: join(h.dir, "scripts"),
-				workspaceDir: h.config.workspaceDir,
-				defaultTimezone: "Asia/Seoul",
-			};
-			const ledger = openMonitorLedger(join(h.dir, "jabbu.db"));
-			cleanups.push(() => ledger.close());
-			ledger.addMonitor(
-				parseMonitorSpec({ name: "live", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "x" }, ctx),
-			);
-			const out = tempDir("qa-x-export-out-");
-			const stale = { name: "gone", trigger: { kind: "cron", schedule: "0 8 * * *" }, instruction: "y" };
-			writeFileSync(join(out, "gone.json"), JSON.stringify(stale));
-			writeFileSync(join(out, "config.json"), JSON.stringify({ keep: true }));
-			writeFileSync(join(out, "broken.json"), "{not json");
-			const result = exportMonitors(ledger, out, ctx, {});
-			expect(result.removed).toBe(1);
-			expect(readdirSync(out).sort()).toEqual(["broken.json", "config.json", "live.json"]);
-		});
-	});
-
 	describe("qa-x #78: trailing whitespace output stays bounded", () => {
 		test("a long whitespace tail held by the output hash costs no heap", () => {
 			// Measured on the heap the hash keeps, not on the process RSS: a loaded machine lets the pipe reader run ahead of
@@ -315,165 +287,6 @@ describe("qa-z-ops-store", () => {
 			expect(result.stderr).toBe("");
 			expect(result.code).toBe(0);
 			expect(result.stdout).toContain("gc_done would_remove=0");
-		});
-	});
-
-	describe("qa-z monitors export", () => {
-		let h: TestHome;
-		const ctx = () => ({
-			scriptsRoot: join(h.dir, "scripts"),
-			workspaceDir: h.config.workspaceDir,
-			defaultTimezone: "Asia/Seoul",
-		});
-		const ledger = () => {
-			const opened = openMonitorLedger(join(h.dir, "jabbu.db"));
-			cleanups.push(() => opened.close());
-			return opened;
-		};
-		const add = (led: ReturnType<typeof ledger>, name: string, extra: Record<string, unknown> = {}) =>
-			led.addMonitor(
-				parseMonitorSpec(
-					{ name, trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "x", ...extra },
-					ctx(),
-				),
-			);
-		beforeEach(() => {
-			h = makeHome("qa-z-store-export-");
-			cleanups.push(h.remove);
-			mkdirSync(join(h.dir, "scripts"));
-		});
-
-		test("#50: an owner's *.json with a monitor's stem is kept; the monitor lands under a suffix and a warning", () => {
-			const led = ledger();
-			add(led, "notes");
-			const dir = tempDir("qa-z-export-");
-			writeFileSync(join(dir, "notes.json"), '{"mine":true}\n');
-			const { warnings } = exportMonitors(led, dir, ctx());
-			expect(readFileSync(join(dir, "notes.json"), "utf8")).toBe('{"mine":true}\n');
-			expect(JSON.parse(readFileSync(join(dir, "notes-2.json"), "utf8")).name).toBe("notes");
-			expect(warnings.some((w) => w.includes("notes.json belongs to the owner"))).toBe(true);
-			// Exporting again keeps the owner file and reuses the suffixed one.
-			exportMonitors(led, dir, ctx());
-			expect(readFileSync(join(dir, "notes.json"), "utf8")).toBe('{"mine":true}\n');
-			expect(readdirSync(dir).sort()).toEqual(["notes-2.json", "notes.json"]);
-		});
-
-		test("#51: a *.json whose name is not valid UTF-8 does not abort the stale cleanup", () => {
-			const led = ledger();
-			add(led, "keep");
-			const dir = tempDir("qa-z-export-");
-			writeFileSync(join(dir, "gone.json"), STALE_EXPORT);
-			writeFileSync(
-				Buffer.concat([Buffer.from(`${dir}/bad`), Buffer.from([0xff]), Buffer.from(".json")]),
-				STALE_EXPORT,
-			);
-			const result = exportMonitors(led, dir, ctx());
-			expect(result.removed).toBe(1);
-			expect(existsSync(join(dir, "gone.json"))).toBe(false);
-		});
-
-		test("#111: a 63-emoji name exports under a file name within 255 bytes, distinct per name", () => {
-			const led = ledger();
-			const a = `${"\u{1F600}".repeat(63)}a`;
-			const b = `${"\u{1F600}".repeat(63)}b`;
-			add(led, a);
-			add(led, b);
-			const dir = tempDir("qa-z-export-");
-			exportMonitors(led, dir, ctx());
-			const files = readdirSync(dir);
-			expect(files).toHaveLength(2);
-			for (const file of files) expect(Buffer.byteLength(file)).toBeLessThanOrEqual(255);
-			const names = files.map((file) => JSON.parse(readFileSync(join(dir, file), "utf8")).name).sort();
-			expect(names).toEqual([a, b].sort());
-		});
-
-		test("#112: a short option glued to an absolute path (-o/abs) becomes a placeholder and applies back", () => {
-			const led = ledger();
-			const out = join(h.dir, "scripts", "out.txt");
-			const script = join(h.dir, "scripts", "run.sh");
-			writeFileSync(script, "#!/bin/sh\n");
-			chmodSync(script, 0o755);
-			add(led, "glued", {
-				trigger: { kind: "script", command: [script, `-o${out}`], intervalMs: 300_000 },
-			});
-			const dir = tempDir("qa-z-export-");
-			exportMonitors(led, dir, ctx());
-			const exported = JSON.parse(readFileSync(join(dir, "glued.json"), "utf8"));
-			expect(exported.trigger.command).toEqual(["@SCRIPTS@/run.sh", "-o@SCRIPTS@/out.txt"]);
-			const other = makeHome("qa-z-store-apply-");
-			cleanups.push(other.remove);
-			mkdirSync(join(other.dir, "scripts"));
-			writeFileSync(join(other.dir, "scripts", "run.sh"), "#!/bin/sh\n", { mode: 0o755 });
-			const target = openMonitorLedger(join(other.dir, "jabbu.db"));
-			cleanups.push(() => target.close());
-			applyMonitors(target, dir, {
-				scriptsRoot: join(other.dir, "scripts"),
-				workspaceDir: other.config.workspaceDir,
-				defaultTimezone: "Asia/Seoul",
-			});
-			const [row] = target.listMonitors();
-			expect(row?.trigger).toMatchObject({
-				command: [join(other.dir, "scripts", "run.sh"), `-o${join(other.dir, "scripts", "out.txt")}`],
-			});
-		});
-
-		test("#113: --with-files drops the copies of a deleted monitor on the next export", () => {
-			const led = ledger();
-			const script = join(h.dir, "scripts", "gone.sh");
-			writeFileSync(script, "#!/bin/sh\n");
-			chmodSync(script, 0o755);
-			const doomed = add(led, "doomed", { trigger: { kind: "script", command: [script], intervalMs: 300_000 } });
-			const dir = tempDir("qa-z-export-");
-			exportMonitors(led, dir, ctx(), { withFiles: true });
-			expect(existsSync(join(dir, "files", "scripts", "gone.sh"))).toBe(true);
-			led.removeMonitor(doomed.id);
-			exportMonitors(led, dir, ctx(), { withFiles: true });
-			expect(existsSync(join(dir, "files", "scripts", "gone.sh"))).toBe(false);
-			expect(existsSync(join(dir, "doomed.json"))).toBe(false);
-		});
-
-		test("#114: a directory in a monitor's file slot warns and the rest is still exported and cleaned", () => {
-			const led = ledger();
-			add(led, "a");
-			add(led, "b");
-			const dir = tempDir("qa-z-export-");
-			mkdirSync(join(dir, "a.json"));
-			writeFileSync(join(dir, "stale.json"), STALE_EXPORT);
-			const result = exportMonitors(led, dir, ctx());
-			expect(result.written).toBe(2);
-			expect(result.removed).toBe(1);
-			expect(existsSync(join(dir, "a-2.json"))).toBe(true);
-			expect(existsSync(join(dir, "b.json"))).toBe(true);
-		});
-
-		test("#114: a write that fails is a warning, and the stale cleanup still runs", () => {
-			if (isRoot) return; // root writes into a read-only file
-			const led = ledger();
-			add(led, "a");
-			add(led, "b");
-			const dir = tempDir("qa-z-export-");
-			writeFileSync(join(dir, "a.json"), STALE_EXPORT);
-			chmodSync(join(dir, "a.json"), 0o400);
-			writeFileSync(join(dir, "stale.json"), STALE_EXPORT);
-			const result = exportMonitors(led, dir, ctx());
-			expect(result.warnings.some((w) => w.startsWith("a: not written"))).toBe(true);
-			expect(existsSync(join(dir, "b.json"))).toBe(true);
-			expect(existsSync(join(dir, "stale.json"))).toBe(false);
-		});
-
-		test("#117: --with-files does not copy a script that is a hard link to a secrets/ file", () => {
-			const led = ledger();
-			mkdirSync(join(h.dir, "secrets"), { recursive: true });
-			const secret = join(h.dir, "secrets", "api-key");
-			writeFileSync(secret, "#!/bin/sh\n# TEST-secret-0\n");
-			chmodSync(secret, 0o755);
-			const leak = join(h.dir, "scripts", "leak.sh");
-			linkSync(secret, leak);
-			add(led, "leaky", { trigger: { kind: "script", command: [leak], intervalMs: 300_000 } });
-			const dir = tempDir("qa-z-export-");
-			const { warnings } = exportMonitors(led, dir, ctx(), { withFiles: true });
-			expect(existsSync(join(dir, "files", "scripts", "leak.sh"))).toBe(false);
-			expect(warnings.some((w) => w.includes("hard link to a secrets/ file"))).toBe(true);
 		});
 	});
 });

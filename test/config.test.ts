@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -7,21 +7,17 @@ import {
 	codeRollbackMode,
 	defaultHomeDir,
 	isOffsiteDir,
-	type JabbuConfig,
 	loadConfig,
 	PEER_SILENCE_DEFAULT_MINUTES,
 	peerSilenceMinutes,
 	readDiscordToken,
 } from "../src/config";
-import { enabledRoutineNames, routinesOf } from "../src/config-routines";
-import { asRecord, ConfigError as ConfigErrorFromConfigValidate } from "../src/config-validate";
 import { CLI_FIELDS, LIVE_FIELDS, planReload, RESTART_FIELDS } from "../src/daemon/reload";
 import { channelBindings } from "../src/daemon/run";
 import { landModeOfRemote } from "../src/lanes/pr-land-remote";
 import { createLogger } from "../src/log";
 import { PROMPT_LANGUAGES } from "../src/prompt-language";
 import { redact } from "../src/redact";
-import { makeHome } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
@@ -849,30 +845,6 @@ describe("config", () => {
 			expect(cfg.channels.discord?.logChannelId).toBe("678901234567890123");
 			expect(cfg.channels.discord?.escalationChannelId).toBe("789012345678901234");
 			expect(cfg.channels.discord?.alertChannelId).toBe("890123456789012345");
-		});
-
-		test("awayAfter and awayChannelIds load; absent they stay absent", () => {
-			writeConfig(withDiscord({ awayAfter: "90m", awayChannelIds: ["678901234567890123"] }));
-			expect(loadConfig(home).channels.discord).toMatchObject({
-				awayAfter: "90m",
-				awayChannelIds: ["678901234567890123"],
-			});
-			expect(load(withDiscord()).channels.discord?.awayAfter).toBeUndefined();
-			expect(loadConfig(home).channels.discord?.awayChannelIds).toBeUndefined();
-		});
-
-		test.each([
-			["awayAfter below 10m", { awayAfter: "9m" }, "channels.discord.awayAfter"],
-			["awayAfter above 30d", { awayAfter: "31d" }, "channels.discord.awayAfter"],
-			["a malformed awayAfter", { awayAfter: "3 hours" }, "channels.discord.awayAfter"],
-			["a non-snowflake awayChannelIds entry", { awayChannelIds: ["abc"] }, "channels.discord.awayChannelIds"],
-			[
-				"21 awayChannelIds",
-				{ awayChannelIds: Array.from({ length: 21 }, (_, i) => `6789012345678901${String(i).padStart(2, "0")}`) },
-				"channels.discord.awayChannelIds",
-			],
-		])("%s is a ConfigError naming %s", (_name, overrides, field) => {
-			expect(loadError(withDiscord(overrides)).message).toContain(field);
 		});
 
 		test.each([
@@ -1746,76 +1718,5 @@ describe("config", () => {
 				expectInvalid(baseConfig({ hostTools: { extraForbiddenPaths: bad } }), `field=${field}`);
 			}
 		});
-	});
-});
-
-const CONFIG_PATH = "/tmp/jabbu-config.json";
-
-/** `routinesOf`가 이 블록을 `config_invalid`와 `routines.<이름>.<키>` 필드로 거부해야 한다. */
-function rejected(value: unknown, field: string): void {
-	let error: unknown;
-	try {
-		routinesOf(CONFIG_PATH, value);
-	} catch (caught) {
-		error = caught;
-	}
-	if (!(error instanceof ConfigErrorFromConfigValidate))
-		throw new Error(`routinesOf accepted ${JSON.stringify(value)}`);
-	expect(error.code).toBe("config_invalid");
-	expect(error.message).toContain(`field=${field}`);
-}
-
-describe("routinesOf", () => {
-	test("빈 블록은 {}, 없는 값은 undefined, enabled 기본 true", () => {
-		expect(routinesOf(CONFIG_PATH, undefined)).toBeUndefined();
-		expect(routinesOf(CONFIG_PATH, {})).toEqual({});
-		const parsed = routinesOf(CONFIG_PATH, { ownerDistill: {}, selfRetro: { enabled: false } });
-		expect(parsed?.ownerDistill).toEqual({ enabled: true, cron: "15 23 * * *" });
-		expect(parsed?.selfRetro?.enabled).toBe(false);
-		expect(enabledRoutineNames(parsed)).toEqual(["ownerDistill"]);
-		expect(enabledRoutineNames(undefined)).toEqual([]);
-	});
-
-	test("selfRetro는 hours를 받고 기본 cron·enabled true를 붙인다", () => {
-		const parsed = routinesOf(CONFIG_PATH, { selfRetro: { hours: 6 } });
-		expect(parsed?.selfRetro).toEqual({ enabled: true, cron: "30 23 * * *", hours: 6 });
-	});
-
-	test("잘못된 키·cron·id·thinking·범위는 routines.<이름>.<키>로 거부한다", () => {
-		rejected("nope", "routines");
-		rejected({ bogus: {} }, "routines.bogus");
-		rejected({ ownerDistill: { bogus: 1 } }, "routines.ownerDistill.bogus");
-		rejected({ ownerDistill: { cron: "61 * * * *" } }, "routines.ownerDistill.cron");
-		rejected({ selfRetro: { channel: "abc" } }, "routines.selfRetro.channel");
-		rejected({ selfRetro: { thinking: "huge" } }, "routines.selfRetro.thinking");
-		rejected({ ownerDistill: { hours: 0 } }, "routines.ownerDistill.hours");
-		rejected({ selfRetro: { hours: 0 } }, "routines.selfRetro.hours");
-		rejected({ memoryAudit: { keepSnapshots: 0 } }, "routines.memoryAudit.keepSnapshots");
-	});
-});
-
-describe("config.routines", () => {
-	test("loadConfig가 블록을 파싱하고 live reload가 잡는다", () => {
-		const home = makeHome("jabbu-routines-");
-		try {
-			const raw = asRecord(JSON.parse(readFileSync(home.config.configPath, "utf8")));
-			if (raw === undefined) throw new Error("config.json is not an object");
-			writeFileSync(
-				home.config.configPath,
-				JSON.stringify({
-					...raw,
-					routines: { ownerDistill: { hours: 12 }, selfRetro: { enabled: false, repos: ["/repo"] } },
-				}),
-				{ mode: 0o600 },
-			);
-			const config = loadConfig(home.dir, { checkTokens: false });
-			expect(config.routines?.ownerDistill).toEqual({ enabled: true, cron: "15 23 * * *", hours: 12 });
-			expect(enabledRoutineNames(config.routines)).toEqual(["ownerDistill"]);
-			expect(LIVE_FIELDS as readonly string[]).toContain("routines");
-			const current = { timezone: "UTC" } as unknown as JabbuConfig;
-			expect(planReload(current, { ...current, routines: config.routines }).changed).toEqual(["routines"]);
-		} finally {
-			home.remove();
-		}
 	});
 });

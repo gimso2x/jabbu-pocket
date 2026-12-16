@@ -1,17 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import {
-	linkSync,
-	lstatSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
+import { linkSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { copyPortableFiles, type PortableCopyTarget } from "../src/monitors/portable-io";
 import { runScript } from "../src/monitors/script";
 import { MonitorSpecError, resolveProcedureFile } from "../src/monitors/spec";
 import { REDACTED } from "../src/redact";
@@ -29,16 +18,6 @@ const FAKE_BODY = "T".repeat(36);
 const FAKE_TOKEN = `ghp_${FAKE_BODY}`;
 const BODY_FRAGMENT = "T".repeat(8);
 
-function filesUnder(dir: string): string[] {
-	const out: string[] = [];
-	for (const entry of readdirSync(dir, { withFileTypes: true })) {
-		const path = join(dir, entry.name);
-		if (entry.isDirectory()) out.push(...filesUnder(path));
-		else if (entry.isFile()) out.push(path);
-	}
-	return out;
-}
-
 describe("qa-aj: procedure files hard-linked to secrets", () => {
 	test("hard links to secrets/ and config.json inside the workspace are refused; a normal file resolves", () => {
 		const root = tempRoot("jabbu-qa-aj-proc-");
@@ -55,40 +34,6 @@ describe("qa-aj: procedure files hard-linked to secrets", () => {
 		expect(resolveProcedureFile("ok.md", workspace, scriptsRoot)).toBe(join(workspace, "ok.md"));
 		expect(() => resolveProcedureFile("proc.md", workspace, scriptsRoot)).toThrow(MonitorSpecError);
 		expect(() => resolveProcedureFile("proc2.md", workspace, scriptsRoot)).toThrow(MonitorSpecError);
-	});
-});
-
-describe("qa-aj: export keeps no secret through a symlinked target directory", () => {
-	test("a missing source whose target runs through a symlink into secrets/ copies nothing secret", () => {
-		const root = tempRoot("jabbu-qa-aj-export-");
-		const home = join(root, "home");
-		const scriptsRoot = join(home, "scripts");
-		const secrets = join(home, "secrets");
-		mkdirSync(scriptsRoot, { recursive: true });
-		mkdirSync(secrets, { recursive: true });
-		const marker = `secret-marker-${"Q".repeat(24)}`;
-		writeFileSync(join(secrets, "token.txt"), marker);
-		const exportWorkspace = join(root, "export", "files", "workspace");
-		mkdirSync(exportWorkspace, { recursive: true });
-		symlinkSync(realpathSync(secrets), join(exportWorkspace, "sub"));
-		const sourceWorkspace = join(root, "source-workspace");
-		mkdirSync(sourceWorkspace, { recursive: true });
-		const target = join(exportWorkspace, "sub", "token.txt");
-		const copies = new Map<string, PortableCopyTarget>([
-			[join(sourceWorkspace, "missing.md"), { target, name: "monitor-a", root: sourceWorkspace }],
-		]);
-		const warnings: string[] = [];
-
-		copyPortableFiles({ scriptsRoot, filesRoots: { workspace: exportWorkspace }, copies, warnings });
-
-		for (const file of filesUnder(join(root, "export"))) {
-			expect(readFileSync(file, "utf8")).not.toContain(marker);
-		}
-		expect(warnings.some((w) => w.includes("not copied"))).toBe(true);
-		expect(warnings.some((w) => w.includes("previous copy kept"))).toBe(false);
-		// The secret itself is untouched.
-		expect(readFileSync(join(secrets, "token.txt"), "utf8")).toBe(marker);
-		expect(lstatSync(join(secrets, "token.txt")).isFile()).toBe(true);
 	});
 });
 

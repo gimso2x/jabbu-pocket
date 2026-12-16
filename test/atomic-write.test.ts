@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import * as fsSync from "node:fs";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,5 +40,24 @@ describe("writeFileAtomic beforeRename", () => {
 		).toThrow("raced");
 		expect(readFileSync(target, "utf8")).toBe("old");
 		expect(readdirSync(dir)).toEqual(["f.txt"]);
+	});
+
+	test("a failing write removes the partial temp file and rethrows", async () => {
+		const target = join(dir, "f.txt");
+		writeFileSync(target, "old");
+		const originalFs = { ...fsSync };
+		await mock.module("node:fs", () => ({
+			...originalFs,
+			writeSync: (() => {
+				throw new Error("ENOSPC: no space left on device, write");
+			}) as typeof fsSync.writeSync,
+		}));
+		try {
+			expect(() => writeFileAtomic(target, "new")).toThrow("ENOSPC");
+			expect(readdirSync(dir)).toEqual(["f.txt"]);
+			expect(readFileSync(target, "utf8")).toBe("old");
+		} finally {
+			await mock.module("node:fs", () => originalFs);
+		}
 	});
 });

@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { monitorOrigin } from "../src/core/origin-prefixes";
 import { makeHome, type TestHome } from "./helpers/bot-home";
@@ -22,26 +22,6 @@ describe("qa-aj monitors CLI boundaries", () => {
 		home.remove();
 	});
 	const monitors = (...args: string[]) => runCliCapture(home.dir, ["monitors", ...args]);
-
-	test("export with no jabbu.db exits 1, leaves the target's files and files/ untouched and creates no ledger", async () => {
-		const target = join(home.dir, "export-target");
-		mkdirSync(join(target, "files", "scripts"), { recursive: true });
-		const stale = JSON.stringify({
-			name: "keep",
-			trigger: { kind: "at", at: "2099-01-01T00:00:00Z" },
-			instruction: "i",
-		});
-		writeFileSync(join(target, "keep.json"), stale);
-		writeFileSync(join(target, "files", "scripts", "check.sh"), "#!/bin/sh\n");
-		expect(existsSync(join(home.dir, "jabbu.db"))).toBe(false);
-
-		const result = await monitors("export", "--dir", target, "--with-files");
-		expect(result.code).toBe(1);
-		expect(result.stderr).toContain("장부가 없습니다");
-		expect(readFileSync(join(target, "keep.json"), "utf8")).toBe(stale);
-		expect(readdirSync(join(target, "files", "scripts"))).toEqual(["check.sh"]);
-		expect(existsSync(join(home.dir, "jabbu.db"))).toBe(false);
-	});
 
 	test("monitors test on an unsupported (removed webhook) row exits 1 and admits no event", async () => {
 		const added = await monitors(

@@ -124,7 +124,6 @@ umask 077; cat > ~/.jabbu/secrets/discord-bot-token   # 2절 토큰 붙여넣고
 - `inlineReplyChannels`(채널 ID 목록): 이 서버 채널은 스레드 없이 본문에 답장으로 답합니다([사용법](usage.md#대화)).
 - `alertChannelId`: 오너 경보(게이트 열림·회복, 턴 연속 실패·멈춤, 처리 정체, 공급자 한도, 모니터 실패)가 DM 대신 이 채널 최상위에 올라갑니다. 답장으로 이어 물으려면 `mentionFreeChannels`에도 넣습니다.
 - `escalationChannelId`: 승인 카드가 이 채널에 뜹니다. 요청 대화에 스레드가 있으면 그곳에 버튼 달린 사본 카드, 없으면 요청 대화에 카드가 뜹니다([승인](usage.md#승인)).
-- `awayAfter`(기본 `3h`, `10m`~`30d`)·`awayChannelIds`(최대 20개)는 [자리비움 다이제스트](monitors.md#아침-브리핑)용입니다. 오너가 `awayAfter` 이상 조용하다 돌아오면 그 사이 레인·TASK·카드·게이트 요약과 `awayChannelIds` 방의 메시지 집계(방당 최대 500건·호출 20회·30초)가 한 번 올라옵니다. 재시작 때 반영되고 방을 읽으려면 Read Message History가 필요합니다.
 - 지정한 `laneChannelId`·`logChannelId`·`escalationChannelId`·`alertChannelId`는 모두 봇이 View Channel·Send Messages를 할 수 있어야 합니다.
 - `channels`는 재시작이 필요한 키이고, `reload`는 `guildIds`·`mentionFreeChannels`·`requireMention`·`idleThreadArchive`만 바로 반영합니다(토큰 파일·채널 지정·`peerBots` 등은 재시작).
 

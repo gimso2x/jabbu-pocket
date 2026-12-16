@@ -42,15 +42,16 @@ import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
 import type { FloorsSurface } from "../safety/prompt";
 import type { Store } from "../store/db";
-import { docsDirOf } from "../tasks/docs";
+import type * as TasksDocsModule from "../tasks/docs";
 import type { TaskGateHooks } from "../tasks/gate";
-import { resolveTaskHost } from "../tasks/host";
+import type * as HostModule from "../tasks/host";
 import type { TaskLandOutcome } from "../tasks/land";
 import type { TaskRow } from "../tasks/ledger";
 import { formatCacheMissNotice, formatColdCacheNotice } from "../turn/cache-monitor";
 import { hostSessionsInfo } from "../turn/host-sessions";
 import { turnNoteRepos } from "../turn/turn-heads";
-import { WikiNotes } from "../wiki/notes";
+import type * as WikiNotesModule from "../wiki/notes";
+import type { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
 import { botUsageProvider } from "./bot-driver";
 import { ConfigStatusTracker, type ReloadTrigger, runConfigReload } from "./config-status";
@@ -58,13 +59,13 @@ import { BootBackupStep } from "./daemon-boot-backup";
 import { DIALOG_AMBIGUOUS_NOTICE, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
 import { adapterOfThread, type DaemonContext, dispatchPending, postThreadNotices } from "./daemon-context";
 import { deliverySources } from "./daemon-delivery-sources";
-import { DaemonExperimentsSweep } from "./daemon-experiments-sweep";
+import type * as DaemonExperimentsSweepModule from "./daemon-experiments-sweep";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { injectPreview } from "./daemon-inject";
 import { handleIpc } from "./daemon-ipc";
 import { createLaneManager } from "./daemon-lanes";
 import { DaemonMediaSweep } from "./daemon-media-sweep";
-import { DaemonMorningBrief } from "./daemon-morning-brief";
+import type * as DaemonMorningBriefModule from "./daemon-morning-brief";
 import { type NotifyRequest, recordReportNotice, sweepFollowups } from "./daemon-notify";
 import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
@@ -74,9 +75,7 @@ import { refreshPresetBoard } from "./daemon-preset-board";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonReleaseNotice, handleReleaseUpdateClick } from "./daemon-release-notice";
 import { watchRepeatedFailures } from "./daemon-repeated-failures";
-import { DaemonSkillReview } from "./daemon-review";
-import { reviewerDeps } from "./daemon-reviewer";
-import { DaemonRoutines } from "./daemon-routines";
+import type * as DaemonReviewModule from "./daemon-review";
 import type { SecretService } from "./daemon-secret";
 import { DaemonInbound } from "./daemon-sink";
 import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
@@ -139,7 +138,7 @@ export class Daemon {
 	#taskSweepAgain = false; // a sweep was asked for while one ran (a check job ended): it runs once more right after
 	readonly #taskSweepDue = new Set<string>(); // tasks whose check job just ended: the next sweep judges them whatever their cadence
 	/** Background lane tick / mailbox idle sweep in flight: the shutdown awaits them, and the sweep never overlaps them. */
-	readonly #bgSweeps = new Map<"lane" | "idle", Promise<unknown>>();
+	readonly #bgSweeps = new Map<"lane" | "idle" | "approval", Promise<unknown>>();
 	#peerSilenceArmed = false; // the silence sweep waits until startup recovery fed in missed posts
 	#pumping: Promise<void> = Promise.resolve();
 	#sweeping: Promise<void> = Promise.resolve(); // shutdown waits on it; no step starts after the idle-waits
@@ -168,7 +167,17 @@ export class Daemon {
 	readonly #channels: ChannelRegistry; // outbound core posts (cards, lanes, tasks, uploads), redacted on the way
 	readonly #ctx: DaemonContext; // live view of this daemon's state read by the sibling daemon-*.ts parts
 	readonly #inbound: DaemonInbound;
-	readonly #review: DaemonSkillReview;
+	#reviewValue: DaemonReviewModule.DaemonSkillReview | undefined;
+	/** 스킬 리뷰 모듈은 첫 사용(status·스윕) 때 불러온다: 부팅 import 그래프에서 `review/*`를 뺀다. */
+	get #review(): DaemonReviewModule.DaemonSkillReview {
+		if (this.#reviewValue === undefined) {
+			const { DaemonSkillReview } = require("./daemon-review") as typeof DaemonReviewModule;
+			this.#reviewValue = new DaemonSkillReview(this.#ctx, (originKey, sessionDir) =>
+				this.#makeDriver(originKey, sessionDir),
+			);
+		}
+		return this.#reviewValue;
+	}
 	#council: CouncilService | undefined;
 	#repair: RepairService | undefined;
 	#secret: SecretService | undefined;
@@ -178,12 +187,27 @@ export class Daemon {
 	readonly #featureHealth = new FeatureHealth({ ctx: () => this.#ctx, detached: () => this.#detachedAdapters });
 	readonly #pending: PendingDispatchSweep;
 	readonly #quota: DaemonQuotaGate;
-	readonly #morningBrief: DaemonMorningBrief;
+	#morningBriefValue: DaemonMorningBriefModule.DaemonMorningBrief | undefined;
+	/** 아침 요약 모듈은 첫 스윕/종료 때 불러온다. */
+	get #morningBrief(): DaemonMorningBriefModule.DaemonMorningBrief {
+		if (this.#morningBriefValue === undefined) {
+			const { DaemonMorningBrief } = require("./daemon-morning-brief") as typeof DaemonMorningBriefModule;
+			this.#morningBriefValue = new DaemonMorningBrief(this.#ctx);
+		}
+		return this.#morningBriefValue;
+	}
 	readonly #releaseNotice: DaemonReleaseNotice;
-	readonly #routines: DaemonRoutines;
 	readonly #media: DaemonMediaSweep;
 	readonly #threadArchive: DaemonThreadArchiveSweep;
-	readonly #experiments: DaemonExperimentsSweep;
+	#experimentsValue: DaemonExperimentsSweepModule.DaemonExperimentsSweep | undefined;
+	/** 실험 회전 모듈은 첫 스윕 때 불러온다: 부팅 import 그래프에서 `review/experiments-rotate`를 뺀다. */
+	get #experiments(): DaemonExperimentsSweepModule.DaemonExperimentsSweep {
+		if (this.#experimentsValue === undefined) {
+			const { DaemonExperimentsSweep } = require("./daemon-experiments-sweep") as typeof DaemonExperimentsSweepModule;
+			this.#experimentsValue = new DaemonExperimentsSweep(this.#ctx);
+		}
+		return this.#experimentsValue;
+	}
 	readonly #orphans: DaemonOrphanSweep;
 	readonly #picker: DaemonCommandPicker;
 	constructor(options: DaemonOptions) {
@@ -252,17 +276,13 @@ export class Daemon {
 			onQuotaError: (info) => daemon.#quota.noteQuotaError(info),
 		};
 		this.#inbound = new DaemonInbound(this.#ctx);
-		this.#review = new DaemonSkillReview(this.#ctx, (originKey, sessionDir) => this.#makeDriver(originKey, sessionDir));
 		this.#gates = new GateSweep(this.#ctx);
 		this.#pending = new PendingDispatchSweep(this.#ctx);
 		this.#quota = new DaemonQuotaGate(this.#ctx);
 		this.#quota.setAgyPool(options.agyPool);
-		this.#morningBrief = new DaemonMorningBrief(this.#ctx);
 		this.#releaseNotice = new DaemonReleaseNotice(this.#ctx, options.releaseCheck);
-		this.#routines = new DaemonRoutines(this.#ctx, (originKey, sessionDir) => this.#makeDriver(originKey, sessionDir));
 		this.#media = new DaemonMediaSweep(this.#ctx);
 		this.#threadArchive = new DaemonThreadArchiveSweep(this.#ctx);
-		this.#experiments = new DaemonExperimentsSweep(this.#ctx);
 		this.#orphans = new DaemonOrphanSweep(this.#ctx);
 		this.#picker = new DaemonCommandPicker(this.#ctx, this.#quota);
 		this.#options = options;
@@ -306,10 +326,6 @@ export class Daemon {
 	}
 	controlTask(taskId: string, control: "pause" | "resume"): Promise<{ ok: boolean; text: string }> {
 		return this.#inbound.controlTask(taskId, control);
-	}
-
-	routineRun(name: unknown): Promise<{ ok: boolean; text: string }> {
-		return this.#routines.runNow(name);
 	}
 
 	autoLand(row: TaskRow, gate?: TaskGateHooks): Promise<TaskLandOutcome> {
@@ -382,21 +398,33 @@ export class Daemon {
 		this.#heartbeat.slo = tryCreateSloRecorder(config.homeDir, this.#clock.now(), log);
 		seedEstablishedOnboarding(store, log);
 		// The wiki result notes; `config.wikiNotes` is read on every use, so a reload turns them on or off.
-		const wikiNotes = new WikiNotes({
-			config: () => this.#options.config.wikiNotes,
-			store,
-			log,
-			clock: this.#clock,
-			timezone: config.timezone,
-			readTaskDoc: async (row, name) => {
-				try {
-					const read = await resolveTaskHost(row.host, this.#options.config.dispatchHosts).readFile(
-						`${docsDirOf(row)}/${name}`,
-					);
-					return read.ok ? read.value : undefined;
-				} catch {
-					return undefined;
+		let wikiNotesValue: WikiNotes | undefined;
+		const wikiNotes = new Proxy({} as WikiNotes, {
+			get: (_target, prop) => {
+				if (wikiNotesValue === undefined) {
+					const { WikiNotes: WikiNotesClass } = require("../wiki/notes") as typeof WikiNotesModule;
+					wikiNotesValue = new WikiNotesClass({
+						config: () => this.#options.config.wikiNotes,
+						store,
+						log,
+						clock: this.#clock,
+						timezone: config.timezone,
+						readTaskDoc: async (row, name) => {
+							const { resolveTaskHost } = require("../tasks/host") as typeof HostModule;
+							const { docsDirOf } = require("../tasks/docs") as typeof TasksDocsModule;
+							try {
+								const read = await resolveTaskHost(row.host, this.#options.config.dispatchHosts).readFile(
+									`${docsDirOf(row)}/${name}`,
+								);
+								return read.ok ? read.value : undefined;
+							} catch {
+								return undefined;
+							}
+						},
+					});
 				}
+				const value = Reflect.get(wikiNotesValue, prop);
+				return typeof value === "function" ? value.bind(wikiNotesValue) : value;
 			},
 		});
 		this.#wikiNotes = wikiNotes;
@@ -578,15 +606,14 @@ export class Daemon {
 			driverFactory: (origin, dir) => this.#makeDriver(origin, dir),
 		});
 		// tasks/lanes 경계는 첫 사용까지 미룬다(`daemon-task-lazy.ts`): 부팅의 정적 import에서 `tasks/*`·`lanes/*`를 뺀다.
-		const reviewer = reviewerDeps(() => this.#options.config, log, this.#options.laneReviewRun);
 		const qaWorktreesDir = join(config.homeDir, "qa-worktrees");
 		this.#tasks = new LazyTaskRuntime(this.#ctx, {
 			store,
 			config,
-			reviewer,
+			reviewerConfig: () => this.#options.config,
+			laneReviewRun: this.#options.laneReviewRun,
 			landLane: this.#options.landLane,
 			qaWorktreesDir,
-			localOps: resolveTaskHost(null, undefined),
 			herdr: config.herdr,
 			herdrRun: this.#options.herdrRun,
 			requestTaskSweep: (taskId) => this.#requestTaskSweep(taskId),
@@ -602,7 +629,7 @@ export class Daemon {
 				sessionsRoot,
 				wikiNotes,
 				lander: this.#runtime.lander,
-				reviewer,
+				reviewer: this.#runtime.reviewer,
 				// One QA at a time, lanes and [TASK]s alike (it clears every copy in qa-worktrees).
 				qaSlot: this.#runtime.qaSlot,
 				qaWorktreesDir,
@@ -695,7 +722,8 @@ export class Daemon {
 		this.#pending.noteFrozenHeld(store.listInbound({ state: "pending" }));
 		for (const originKey of new Set(store.listInbound({ state: "pending" }).map((row) => row.originKey)))
 			dispatchPending(this.#ctx, originKey);
-		await wikiNotes.backfillTasks(); // A [TASK] closed `done` while the daemon was down gets its note now.
+		if (this.#options.config.wikiNotes !== undefined && store.tasks.listDoneSince(0).length > 0)
+			await wikiNotes.backfillTasks(); // A [TASK] closed `done` while the daemon was down gets its note now.
 		if (this.#stopped) throw new Error("daemon stopped before start");
 		// "Back" only once the boot survived the stop check above; a failed start keeps the marker for the next boot.
 		announceRestartMarker(this.#ctx, "back");
@@ -770,6 +798,7 @@ export class Daemon {
 			await run("lane_tick", () => this.#startLaneTick());
 			try {
 				// A restart drain fires no monitor: due slots are claimed by the next process's catch-up.
+				step = "monitor_tick";
 				if (this.#router?.draining !== true) await this.#monitors?.tick();
 			} catch (error) {
 				this.#log.error("monitor_tick_failed", { ...errorFields(error) });
@@ -782,21 +811,24 @@ export class Daemon {
 			await run("quota_poll", () => this.#quota.maybePoll());
 			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
 			await run("release_notice", () => this.#releaseNotice.maybeTick());
-			await run("routine_tick", () => this.#routines.maybeTick());
 			await run("picker_prune", () => this.#picker.pruneExpired());
 			await run("feature_health", () => this.#featureHealth.sweep());
+			step = "gate_sweep";
 			const evaluated = await this.#gates.sweep().catch((error: unknown) => {
 				this.#log.error("gate_sweep_failed", { ...errorFields(error) });
 				return undefined;
 			});
 			if (evaluated !== undefined) this.#gateCache.record(evaluated);
+			step = "peer_silence";
 			try {
 				this.#sweepPeerSilence();
 			} catch (error) {
 				this.#log.warn("peer_silence_sweep_failed", { error: String(error) });
 			}
 			step = "approval_expire";
-			void this.#broker?.expireStale().catch((e) => this.#log.warn("approval_expire_failed", { error: String(e) }));
+			const broker = this.#broker;
+			if (broker !== undefined)
+				this.#runBgSweep("approval", () => broker.expireStale(), "approval_expire_failed", "warn", true);
 			await run("media_sweep", () => this.#media.maybeSweep());
 			await run("thread_archive", () => this.#threadArchive.maybeSweep());
 			await run("orphan_reap", () => this.#orphans.maybeSweep());
@@ -809,20 +841,43 @@ export class Daemon {
 		}
 	}
 
-	/** Run lane tick / idle sweep in the background without awaiting or overlapping them. */
-	#runBgSweep(kind: "lane" | "idle", work: () => Promise<unknown>, errEvent: string): void {
+	/** Run lane tick / idle sweep / approval expiry in the background without awaiting or overlapping them. */
+	#runBgSweep(
+		kind: "lane" | "idle" | "approval",
+		work: () => Promise<unknown>,
+		errEvent: string,
+		level: "error" | "warn" = "error",
+		deferred = false,
+	): void {
 		if (this.#bgSweeps.has(kind) || this.#stopped) return;
-		const run = work()
-			.catch((error: unknown) => this.#log.error(errEvent, { ...errorFields(error) }))
+		const pending = deferred
+			? (() => {
+					const { promise, resolve } = Promise.withResolvers<void>();
+					setImmediate(resolve);
+					return promise.then(work);
+				})()
+			: work();
+		const run = pending
+			.catch((error: unknown) => {
+				if (level === "warn") this.#log.warn(errEvent, { ...errorFields(error) });
+				else this.#log.error(errEvent, { ...errorFields(error) });
+			})
 			.finally(() => this.#bgSweeps.delete(kind));
 		this.#bgSweeps.set(kind, run);
 	}
 
 	#startLaneTick(): void {
-		// A built manager, or lanes a previous process left open: only then is there anything to tick (a home that
-		// never ran a lane must not build the manager just for the tick).
-		const lanes = this.#lanesValue ?? (this.#store?.countOpenLanes() ? this.#lanes : undefined);
-		if (lanes !== undefined) this.#runBgSweep("lane", () => lanes.tick(), "lane_tick_failed");
+		if (this.#lanesValue === undefined && this.#store === undefined) return;
+		this.#runBgSweep(
+			"lane",
+			() => {
+				// A built manager, or lanes a previous process left open: only then is there anything to tick (a home
+				// that never ran a lane must not build the manager just for the tick).
+				const lanes = this.#lanesValue ?? (this.#store?.countOpenLanes() ? this.#lanes : undefined);
+				return lanes === undefined ? Promise.resolve() : lanes.tick();
+			},
+			"lane_tick_failed",
+		);
 	}
 	#startIdleSweep(): void {
 		const router = this.#router;
@@ -926,7 +981,7 @@ export class Daemon {
 	/** Unfinished work a restart drain waits for (a running skill review counts as a turn). */
 	drainCounts() {
 		return {
-			turns: (this.#router?.busyTurns() ?? 0) + (this.#review.reviewing ? 1 : 0) + this.#routines.runningCount,
+			turns: (this.#router?.busyTurns() ?? 0) + (this.#review.reviewing ? 1 : 0),
 			hostTools: this.#router?.hostToolsRunning() ?? 0,
 			approvals: this.#broker?.pendingCount ?? 0,
 		};
@@ -1108,7 +1163,6 @@ export class Daemon {
 		if (this.#stopPromise === undefined) {
 			this.#stopped = true;
 			this.#review.stop();
-			this.#routines.stop();
 			this.#council?.stop();
 			this.#repair?.stop();
 			this.#secret?.stop();
@@ -1121,7 +1175,6 @@ export class Daemon {
 	async #shutdown(): Promise<void> {
 		this.#bootBackup?.terminate();
 		clearInterval(this.#timer);
-		await this.#boundedIdle(this.#inbound.idle(), "stop_away_timeout");
 		await Promise.all([this.#ipc?.stop(), this.#hostMcp?.stop()]);
 		this.#lanesValue?.stop();
 		await this.#tasks?.stop();
@@ -1140,7 +1193,6 @@ export class Daemon {
 		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 		await this.#morningBrief.idle();
 		await this.#releaseNotice.idle();
-		await this.#routines.idle();
 		await this.#quota.idle();
 		await this.#router?.close();
 		this.#store?.close();
