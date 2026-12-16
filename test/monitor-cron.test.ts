@@ -197,6 +197,20 @@ describe("cron: day-of-month / day-of-week", () => {
 		expect(days("0 0 15 * 1")).toEqual([5, 12, 15, 19, 26]);
 	});
 
+	test("a field starting with `*` (also `*/N`) makes it AND, like Vixie cron", () => {
+		// Odd days that are Mondays (5, 19), not odd days or Mondays.
+		expect(days("0 0 */2 * 1")).toEqual([5, 19]);
+		// The 15th (a Thursday) when it is Sun/Tue/Thu/Sat.
+		expect(days("0 0 15 * */2")).toEqual([15]);
+		// Odd days that fall on Sun/Tue/Thu/Sat (the 1st, a Thursday, is the exclusive window start).
+		expect(days("0 0 */2 * */2")).toEqual([3, 11, 13, 15, 17, 25, 27, 29, 31]);
+		// A leading `*` decides it for a list too; a `*` later in the list does not (then it is OR, Monday the 12th fires).
+		expect(days("0 0 */2,4 * 1")).toEqual([5, 19]);
+		expect(days("0 0 4,*/2 * 1")).toContain(12);
+		// Feb 29 on a Sunday is next in 2032, past the five-year search: it never fires, so registration refuses it.
+		expect(nextFire(parseCron("0 0 29 2 */7"), "UTC", utc("2026-12-16T00:00:00Z"))).toBeUndefined();
+	});
+
 	test("only day-of-month restricted", () => {
 		expect(days("0 0 15 * *")).toEqual([15]);
 	});
