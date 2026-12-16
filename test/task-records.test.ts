@@ -648,6 +648,7 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		await expect(remote.readBytes("/etc/passwd", "/srv/work")).resolves.toEqual({
 			ok: false,
 			error: "/etc/passwd is outside /srv/work",
+			deterministic: true,
 		});
 		expect(calls).toEqual([]);
 		await expect(remote.readBytes("/srv/work/file", "/srv/work")).resolves.toEqual({

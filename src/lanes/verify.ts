@@ -1,5 +1,5 @@
-import { realpathSync, statSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { killTree } from "../core/terminate-tree";
 import { buildChildEnv } from "../omp/env";
 import { hiddenChanges } from "./hidden-changes";
@@ -142,6 +142,54 @@ export async function topLevel(dir: string, git: GitRunner): Promise<string | un
 	return realDir(result.stdout.trim());
 }
 
+/** The most directories `nestedRepos` looks into; a tree bigger than this is read no further. */
+const NESTED_SCAN_MAX_DIRS = 20_000;
+
+/**
+ * Directories under `top` that hold a `.git` of their own and are not a submodule the outer repository records (a
+ * `160000` entry): a repository made inside the work tree hides its edits from the outer `status` and `diff`. The
+ * walk never follows a symlink, skips `top`'s own `.git` and `node_modules`, and stops after `NESTED_SCAN_MAX_DIRS`
+ * directories. Paths are relative to `top`; `{ failed }` when git cannot list the recorded submodules.
+ */
+export async function nestedRepos(top: string, git: GitRunner): Promise<string[] | { failed: string }> {
+	const found: string[] = [];
+	const pending = [""];
+	let looked = 0;
+	while (pending.length > 0 && looked < NESTED_SCAN_MAX_DIRS) {
+		const rel = pending.pop() as string;
+		looked += 1;
+		let entries: string[];
+		try {
+			entries = readdirSync(join(top, rel));
+		} catch {
+			continue;
+		}
+		if (rel !== "" && entries.includes(".git")) {
+			found.push(rel);
+			continue;
+		}
+		for (const name of entries) {
+			if (name === ".git" || name === "node_modules") continue;
+			const path = join(rel, name);
+			try {
+				if (lstatSync(join(top, path)).isDirectory()) pending.push(path);
+			} catch {
+				// vanished while walking: nothing there to hide in
+			}
+		}
+	}
+	if (found.length === 0) return found;
+	const listed = await git(["-C", top, "ls-files", "-s", "-z"]);
+	if (listed.code !== 0) return { failed: `git ls-files failed in ${top}: ${failureLine(listed)}` };
+	const submodules = new Set(
+		listed.stdout
+			.split("\0")
+			.filter((entry) => entry.startsWith("160000 "))
+			.map((entry) => entry.slice(entry.indexOf("\t") + 1)),
+	);
+	return found.filter((rel) => !submodules.has(rel)).sort();
+}
+
 /** HEAD of the lane cwd's repository when the lane starts; undefined when there is no repository or no commit yet. */
 export async function resolveBaseSha(laneCwd: string, git: GitRunner = defaultGit): Promise<string | undefined> {
 	const top = await topLevel(laneCwd, git);
@@ -178,6 +226,14 @@ export async function verifyClaim(
 	if ((await topLevel(claimed.real, git)) !== top)
 		return { ok: false, reasons: [`repo_mismatch: ${evidence.repo} is not the lane project's repository (${top})`] };
 	const reasons: string[] = [];
+
+	const nested = await nestedRepos(top, git);
+	if ("failed" in nested) reasons.push(nested.failed);
+	else if (nested.length > 0) {
+		reasons.push(
+			`nested_repo: ${nested.slice(0, 10).join("; ")}${nested.length > 10 ? "; ..." : ""} in ${top} has its own .git, so its changes are not in the lane project's status; remove it`,
+		);
+	}
 
 	const status = await git(["-C", top, "status", "--porcelain", "--untracked-files=all"]);
 	if (status.code !== 0) {

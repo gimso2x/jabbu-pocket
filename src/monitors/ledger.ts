@@ -885,6 +885,8 @@ export class MonitorLedger implements MonitorSettlement {
 			const event = this.getEvent(eventId);
 			if (event?.stage !== "dispatched" && event?.stage !== "authored") return undefined;
 			const now = this.#clock.now();
+			// The backoff gate reads `next_attempt_at` in jump-guarded time (`dispatchable`), so it is stored in the same: a forward wall step must not push the retry out by the jump.
+			const { effective } = this.#guard.guard(now, this.#clock);
 			const attempts = event.attempts + 1;
 			const backoff = options.retry === false ? undefined : RETRY_BACKOFF_MS[attempts - 1];
 			const stage = backoff === undefined ? "failed_no_retry" : "failed";
@@ -892,7 +894,7 @@ export class MonitorLedger implements MonitorSettlement {
 				.query(
 					"UPDATE monitor_events SET stage = ?, attempts = ?, next_attempt_at = ?, error = ?, updated_at = ? WHERE event_id = ?",
 				)
-				.run(stage, attempts, backoff === undefined ? null : now + backoff, this.#redact(error), now, eventId);
+				.run(stage, attempts, backoff === undefined ? null : effective + backoff, this.#redact(error), now, eventId);
 			const monitor = this.getMonitor(event.monitorId);
 			return {
 				event: this.requireEvent(eventId),

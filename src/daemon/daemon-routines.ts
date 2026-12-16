@@ -56,6 +56,11 @@ export class DaemonRoutines {
 		this.#stopped = true;
 	}
 
+	/** 지금 돌고 있는 루틴 턴 수(drain 카운트에 합산). */
+	get runningCount(): number {
+		return this.#running.size;
+	}
+
 	/** 진행 중인 루틴 턴이 끝날 때까지 대기한다(모두 실패해도 resolve). */
 	async idle(): Promise<void> {
 		await Promise.allSettled([...this.#running.values()]);
@@ -69,6 +74,8 @@ export class DaemonRoutines {
 		if (cfg === undefined || cfg.enabled !== true)
 			return { ok: false, text: "이 루틴은 config.routines에서 켜져 있지 않습니다." };
 		if (this.#ctx.frozen() !== undefined) return { ok: false, text: "동결 중이라 실행하지 않았습니다." };
+		if (this.#ctx.router?.draining === true)
+			return { ok: false, text: "재시작 대기(drain) 중이라 실행하지 않았습니다." };
 		if (this.#running.has(name)) return { ok: false, text: "이미 실행 중입니다." };
 		const run = this.#runTurn(name, cfg);
 		this.#running.set(

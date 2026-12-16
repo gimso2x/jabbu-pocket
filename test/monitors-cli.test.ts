@@ -706,7 +706,8 @@ describe("a monitors read on a home with no ledger", () => {
 		expect((await monitors("test", "morning")).code).toBe(1);
 		const dir = tempDir("jabbu-monitors-export-");
 		const exported = await monitors("export", "--dir", dir);
-		expect([exported.code, exported.stdout]).toEqual([0, "exported=0 removed=0\n"]);
+		expect(exported.code).toBe(1);
+		expect(exported.stderr).toContain("장부가 없습니다");
 		expect(existsSync(ledgerPath())).toBe(false);
 		// What the created ledger broke: the sibling command's own answer and the health gates.
 		const deliveries = await runCliCapture(home.dir, ["deliveries", "list"]);

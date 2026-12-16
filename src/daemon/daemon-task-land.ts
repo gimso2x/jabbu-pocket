@@ -5,7 +5,7 @@ import { readAutoLandHold } from "../ops/apply";
 import { parseTaskCancelAction, parseTaskMergeActionId, type TaskCard } from "../tasks/card-buttons";
 import { evaluateTask, ledgerTaskChecks } from "../tasks/evaluate";
 import type { TaskGateHooks } from "../tasks/gate";
-import { type TaskLandOutcome, type TaskLandResult, taskLandHold } from "../tasks/land";
+import { type TaskLandOutcome, type TaskLandResult, taskLandHold, taskPausedHold } from "../tasks/land";
 import { hostOpsOf, isRemoteMode, landModeOfRow } from "../tasks/land-remote";
 import { landTaskFor } from "../tasks/land-remote-ff";
 import type { TaskRow } from "../tasks/ledger";
@@ -224,6 +224,7 @@ export class DaemonTaskLanding {
 					options?.integrityBase,
 					() => this.#ctx.options.config.hostTools?.extraDenyCommands,
 				),
+			pausedReason: () => taskPausedHold(store.tasks.get(row.taskId), store.tasks),
 			holdReason: () => {
 				const fresh = store.tasks.get(row.taskId);
 				return taskLandHold(fresh, {

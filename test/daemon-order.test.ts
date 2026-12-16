@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ChannelBinding } from "../src/channel/adapter";
 import { openBotStore } from "../src/core/origin";
 import type { Daemon } from "../src/daemon/daemon";
-import { DEFAULT_GATE_SWEEP_MS } from "../src/daemon/daemon-constants";
+import { DEFAULT_GATE_SWEEP_MS, DRAIN_CONTROL_REFUSED_TEXT } from "../src/daemon/daemon-constants";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonSkillReview } from "../src/daemon/daemon-review";
 import { callDaemon } from "../src/daemon/ipc";
@@ -995,7 +995,7 @@ describe("daemon-qa50b", () => {
 			const d = await startDaemon();
 			d.setDraining(true);
 			await d.inject({ origin: CH_ORIGIN, asOwner: true, text: `작업: ask @${repo}` });
-			await transport.waitForPosts((text) => text.includes("작업 레인을 시작하지 않았습니다"));
+			await transport.waitForPosts((text) => text === DRAIN_CONTROL_REFUSED_TEXT);
 			expect(d.store.getLane("ask")).toBeUndefined();
 			expect(transport.posts((text) => text.includes("시작했습니다"))).toHaveLength(0);
 		});

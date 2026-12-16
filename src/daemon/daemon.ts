@@ -914,7 +914,7 @@ export class Daemon {
 	/** Unfinished work a restart drain waits for (a running skill review counts as a turn). */
 	drainCounts() {
 		return {
-			turns: (this.#router?.busyTurns() ?? 0) + (this.#review.reviewing ? 1 : 0),
+			turns: (this.#router?.busyTurns() ?? 0) + (this.#review.reviewing ? 1 : 0) + this.#routines.runningCount,
 			hostTools: this.#router?.hostToolsRunning() ?? 0,
 			approvals: this.#broker?.pendingCount ?? 0,
 		};

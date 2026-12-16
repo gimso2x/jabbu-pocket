@@ -18,7 +18,12 @@ import { MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../monitor
 import { readFreeze } from "../ops/freeze";
 import { formatLocal, hostTimezone } from "../time";
 import { reportUnreadableDatabase } from "./db-error";
-import { applyPortableMonitors, exportPortableMonitors, monitorsLedger } from "./monitors-ledger";
+import {
+	applyPortableMonitors,
+	exportPortableMonitors,
+	MonitorsLedgerMissingError,
+	monitorsLedger,
+} from "./monitors-ledger";
 import { MONITORS_USAGE } from "./usage";
 
 type Schedule = { effectiveTimezone: string; nextFireAt: string | null };
@@ -114,6 +119,10 @@ function portableCommand(sub: "export" | "apply", args: string[], homeDir: strin
 	} catch (error) {
 		// A corrupt jabbu.db throws a raw SQLiteError from the ledger open; name the file (r26 F7).
 		if (reportUnreadableDatabase(error, `monitors ${sub}`)) return 1;
+		if (error instanceof MonitorsLedgerMissingError) {
+			process.stderr.write(`monitors ${sub}: ${error.message}\n`);
+			return 1;
+		}
 		if (error instanceof PortableUsageError) {
 			process.stderr.write(`monitors ${sub}: ${error.message}\n`);
 			return 2;
@@ -210,6 +219,11 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 		if (sub === "remove") {
 			out({ removed: ledger.removeMonitor(row.id), id: row.id });
 			return 0;
+		}
+		// A removed trigger kind (watcher/webhook) never fires; a manual fire would queue an event for nothing.
+		if (row.trigger.kind === "unsupported") {
+			process.stderr.write(`monitors test: ${row.name}: 지원하지 않는 트리거라 실행할 수 없습니다\n`);
+			return 1;
 		}
 		let payload: string | undefined;
 		if (row.trigger.kind === "script") {

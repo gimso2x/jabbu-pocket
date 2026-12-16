@@ -103,10 +103,16 @@ export class MonitorScheduler {
 		this.#stopping = false;
 		const requeued = this.#deps.store.monitors.reconcileDispatched();
 		if (requeued > 0) this.#deps.log.info("monitor_requeued", { count: requeued });
-		for (const event of this.#deps.store.monitors.listEvents({ stage: "dispatched" }))
-			if (["uncertain", "discarded"].includes(this.#deps.store.getInbound(event.inboundId ?? "")?.state ?? ""))
-				this.#deps.store.failMonitorEvent(event.eventId, "[turn failed] send_interrupted");
+		this.#failInterruptedDispatches();
 		return requeued;
+	}
+
+	/** Fails every dispatched event whose inbound row is `uncertain` or `discarded`; shared by `start()` and each dispatch pass, so a runtime transition never leaves its monitor head-blocked. */
+	#failInterruptedDispatches(): void {
+		const { store } = this.#deps;
+		for (const event of store.monitors.listEvents({ stage: "dispatched" }))
+			if (["uncertain", "discarded"].includes(store.getInbound(event.inboundId ?? "")?.state ?? ""))
+				store.failMonitorEvent(event.eventId, "[turn failed] send_interrupted");
 	}
 
 	/** Routes the ready events without waiting for the next sweep; a failure is logged, never thrown. */
@@ -269,7 +275,7 @@ export class MonitorScheduler {
 		if (this.#scriptsRunning.size >= MAX_MONITOR_SCRIPTS) return; // global cap: the due check waits for the next tick
 		const { store, log } = this.#deps;
 		// The cursor moves before the run, so a crash mid-check never causes an immediate rerun.
-		store.monitors.setCursor(monitor.id, now, monitor.cursorAt);
+		store.monitors.setCursor(monitor.id, effective, monitor.cursorAt);
 		this.#scriptsRunning.add(monitor.id);
 		const controller = new AbortController();
 		this.#commands.add(controller);
@@ -287,7 +293,7 @@ export class MonitorScheduler {
 					// The cursor moved before the run, so it is restored here (CAS on this run's start time), else the
 					// interval gate would refuse the re-run for a full interval. A crash mid-check never reaches this line.
 					if (result.aborted === true || this.#stopping) {
-						store.monitors.setCursor(monitor.id, monitor.cursorAt, now);
+						store.monitors.setCursor(monitor.id, monitor.cursorAt, effective);
 						log.info("monitor_script_aborted", { monitor: monitor.id, exit: result.exitCode });
 						return;
 					}
@@ -361,10 +367,19 @@ export class MonitorScheduler {
 			if (!["admitted", "dispatched", "failed"].includes(store.monitors.getEvent(eventId)?.stage ?? ""))
 				this.#unroutableWarned.delete(eventId);
 		const skip = this.#deps.frozen?.() === undefined ? undefined : FROZEN_SKIP;
+		this.#failInterruptedDispatches();
 		for (const event of store.monitors.dispatchable(clock.now())) {
 			const monitor = store.monitors.getMonitor(event.monitorId);
 			if (!monitor) continue;
 			try {
+				if (monitor.trigger.kind === "unsupported") {
+					// A removed trigger kind (watcher/webhook) never fires: a leftover event is settled, not routed.
+					if (store.monitors.skipEvent(event.eventId, "unsupported_trigger")) {
+						log.info("monitor_unsupported_skip", { monitor: monitor.id, event: event.eventId });
+						settledVerbatim = true;
+					}
+					continue;
+				}
 				if (skip !== undefined) {
 					// Held back for good: an event kept queued would fire as a burst the moment the hold is lifted.
 					if (store.monitors.skipEvent(event.eventId, skip)) {

@@ -10,6 +10,7 @@ import {
 	failureOf,
 	fetchBase,
 	ghJson,
+	isFrozen,
 	mergedStep,
 	mergeReadFailed,
 	newRun,
@@ -31,7 +32,6 @@ import { ghApiOf } from "./pr-watch";
 
 /** Own-repository landing: leak check, push, PR, pinned squash merge after CI, base sync, cleanup; steps persist via deps.save and resume without duplicates. */
 export const BOUNCES_MAX = 3;
-/** Consecutive PR/CI read failures while polling before the landing is held. */
 const READ_FAILS_MAX = 3;
 const HITS_SHOWN = 5;
 const POLL_STEPS: ReadonlySet<PrStep | undefined> = new Set(["pr-created", "ci-green", "merging", "merged", "synced"]);
@@ -295,7 +295,7 @@ async function checkBeforeMerge(run: PrRun, view: PrView, pinned: string): Promi
 async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { input, deps } = run;
 	const pinned = String(run.state.pushedSha);
-	if (input.frozen) return { kind: "waiting" };
+	if (isFrozen(input)) return { kind: "waiting" };
 	const first = await tryViewPr(run);
 	if (!first.ok) return mergeReadFailed(run, first.warn);
 	const { view } = first;
@@ -309,6 +309,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	if (run.state.step === "ci-green" || run.state.step === "merging") {
 		const stop = await checkBeforeMerge(run, view, pinned);
 		if (stop !== undefined) return stop;
+		if (isFrozen(input)) return { kind: "waiting" }; // frozen during the checks: no `merging`, no `gh pr merge`
 		if (run.state.step === "ci-green") advance(run, { step: "merging", mergeReadFails: 0 });
 	}
 	const merged = await tool(run, "gh", [

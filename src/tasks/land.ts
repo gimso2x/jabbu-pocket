@@ -77,6 +77,8 @@ export interface TaskLandDeps {
 	pr?(row: TaskRow, deps: TaskLandDeps): Promise<TaskLandResult>;
 	/** Read right before the landing (`taskLandHold`): why it must not happen now; `undefined` = go on. */
 	holdReason(): string | undefined;
+	/** Read before the PR landing pushes, opens a PR or reworks: why an owner pause forbids it; a freeze alone does not (the PR is still read). Absent = no pause source (tests). */
+	pausedReason?(): string | undefined;
 	ledger: Pick<TaskLedger, "transition" | "setBaseSha">;
 	/** After `done`: reaction sync and the herdr workspace; never throws, returns lines for the card. */
 	afterDone(row: TaskRow): Promise<string[]>;
@@ -123,6 +125,10 @@ export interface TaskLandHoldState {
 	/** `<home>/autoland.hold` for an auto-merge; `undefined` for an owner's button or when not held. */
 	hold: string | undefined;
 }
+
+/** Why an owner pause alone stops a PR landing's push, PR and rework (a freeze alone only holds the merge); `undefined` = not paused. */
+export const taskPausedHold = (row: TaskRow | undefined, tasks: { isPaused(row: TaskRow): boolean }) =>
+	taskLandHold(row, { frozen: false, paused: row !== undefined && tasks.isPaused(row), hold: undefined });
 
 /** Why a landing must stop right before the merge (설계 5): the re-read row left review, or a freeze, pause or hold. */
 export function taskLandHold(row: TaskRow | undefined, state: TaskLandHoldState): string | undefined {
@@ -326,7 +332,10 @@ export async function rejudge(
  * Never rejects: a git that cannot run is a `handoff`.
  */
 export async function landTask(task: TaskRow, deps: TaskLandDeps): Promise<TaskLandResult> {
-	if (deps.pr !== undefined) return deps.pr(task, deps);
+	if (deps.pr !== undefined) {
+		const paused = deps.pausedReason?.();
+		return paused === undefined ? deps.pr(task, deps) : { state: "blocked", reason: clip(paused) };
+	}
 	let row = task;
 	const git = deps.git ?? defaultGit;
 	let rebase: TaskLandRebase | undefined;

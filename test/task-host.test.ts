@@ -214,7 +214,7 @@ describe("task-host-remote-symlink", () => {
 		test("readFile fails with the local branch's ELOOP error in a single ssh call", async () => {
 			const { run, calls } = fake(symlinked(() => undefined));
 			const ops = createTaskHostOps({ sshTarget: "wsl", run });
-			expect(await ops.readFile(PATH)).toEqual({ ok: false, error: SYMLINK_ERROR });
+			expect(await ops.readFile(PATH)).toEqual({ ok: false, error: SYMLINK_ERROR, deterministic: true });
 			expect(calls).toHaveLength(1);
 			expect(calls[0]?.words).toEqual(["python3", "-c", REMOTE_READ_PROGRAM, PATH]);
 			expect(calls.every((call) => call.target === "wsl")).toBe(true);
@@ -223,7 +223,7 @@ describe("task-host-remote-symlink", () => {
 		test("readBytes fails the same way in a single ssh call", async () => {
 			const { run, calls } = fake(symlinked(() => undefined));
 			const ops = createTaskHostOps({ sshTarget: "wsl", run });
-			expect(await ops.readBytes(PATH)).toEqual({ ok: false, error: SYMLINK_ERROR });
+			expect(await ops.readBytes(PATH)).toEqual({ ok: false, error: SYMLINK_ERROR, deterministic: true });
 			expect(calls).toHaveLength(1);
 			expect(calls[0]?.words).toEqual(["python3", "-c", REMOTE_READ_PROGRAM, PATH]);
 		});
@@ -235,6 +235,7 @@ describe("task-host-remote-symlink", () => {
 			expect(await ops.readPlan("doc/plans/x.md", "/home/u/wt")).toEqual({
 				ok: false,
 				error: `${plan} is a symbolic link, not a regular file`,
+				deterministic: true,
 			});
 			expect(calls).toHaveLength(1);
 		});
