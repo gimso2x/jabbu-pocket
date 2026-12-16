@@ -1679,24 +1679,33 @@ describe("qa50b lane H: local worker follow-up and pipe-holding children", () =>
 	});
 
 	test("H-4 a child that leaves a setsid grandchild holding stdout still ends at the timeout", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-setsid-"));
-		let grandchild: number | undefined;
-		try {
-			const startedAt = Date.now();
-			const result = await within(
-				realProcessRunner(["sh", "-c", "setsid sleep 30 & echo $! > pid"], { cwd: dir, timeoutMs: 1_000 }),
-				3_000,
-				"the timed-out run returning",
-			);
-			expect(result.timedOut).toBe(true);
-			expect(Date.now() - startedAt).toBeLessThan(3_000);
-		} finally {
-			// The setsid grandchild is in its own session: the runner cannot kill it, so the test does (its own pid).
-			if (existsSync(join(dir, "pid"))) grandchild = Number(readFileSync(join(dir, "pid"), "utf8").trim());
-			// An empty file (created by `>` before `echo` wrote) reads as 0: kill(0) would signal the runner's own group.
-			if (grandchild !== undefined && grandchild > 0 && alive(grandchild)) process.kill(grandchild, "SIGKILL");
-			rmSync(dir, { recursive: true, force: true });
+		// The limit runs from the spawn, so a round whose limit passed before the grandchild started proves nothing:
+		// a round counts once the grandchild had recorded its pid and still held stdout when the run returned, and a
+		// round that does not count is run again with twice the limit.
+		for (let timeoutMs = 50; timeoutMs <= 1_600; timeoutMs *= 2) {
+			const dir = mkdtempSync(join(tmpdir(), "jabbu-setsid-"));
+			let grandchild: number | undefined;
+			try {
+				const startedAt = Date.now();
+				const result = await within(
+					realProcessRunner(["sh", "-c", "setsid sleep 30 & echo $! > pid.tmp && mv pid.tmp pid"], {
+						cwd: dir,
+						timeoutMs,
+					}),
+					timeoutMs + 2_000,
+					"the timed-out run returning",
+				);
+				expect(result.timedOut).toBe(true);
+				expect(Date.now() - startedAt).toBeLessThan(timeoutMs + 2_000);
+				if (existsSync(join(dir, "pid"))) grandchild = Number(readFileSync(join(dir, "pid"), "utf8").trim());
+				if (grandchild !== undefined && alive(grandchild)) return;
+			} finally {
+				// The setsid grandchild is in its own session: the runner cannot kill it, so the test does (its own pid).
+				if (grandchild !== undefined && grandchild > 0 && alive(grandchild)) process.kill(grandchild, "SIGKILL");
+				rmSync(dir, { recursive: true, force: true });
+			}
 		}
+		throw new Error("the setsid grandchild never started before the limit");
 	});
 });
 

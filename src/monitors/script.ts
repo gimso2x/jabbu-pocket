@@ -19,6 +19,15 @@ export const MAX_SCRIPT_STDERR_TAIL_CHARS = 2000;
 /** How long the stdio streams may still take to close after "exit": a detached background child holding a pipe
  * end delays "close" to the timeout (a setsid daemon: forever, which would stall the monitor). */
 const STREAM_CLOSE_GRACE_MS = 1000;
+/** The run's two timers (time limit, close grace); a test seam, real `setTimeout` by default. */
+export interface ScriptTimers {
+	set(fn: () => void, ms: number): unknown;
+	clear(handle: unknown): void;
+}
+const REAL_TIMERS: ScriptTimers = {
+	set: (fn, ms) => setTimeout(fn, ms),
+	clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
 const TRUNCATION_MARK = "\n...[truncated]...\n";
 const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/;
 const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
@@ -72,8 +81,10 @@ export async function runScript(
 		homeDir?: string;
 		signal?: AbortSignal;
 		streamCloseGraceMs?: number;
+		timers?: ScriptTimers | undefined;
 	},
 ): Promise<ScriptResult> {
+	const timers = options.timers ?? REAL_TIMERS;
 	let real: string;
 	try {
 		real = resolveScript(command, options.scriptsRoot);
@@ -135,18 +146,18 @@ export async function runScript(
 	let exitedCode: number | null | undefined;
 	child.once("exit", (code) => {
 		exitedCode = code;
-		const drain = setTimeout(() => {
+		const drain = timers.set(() => {
 			child.stdout?.destroy();
 			child.stderr?.destroy();
 			done.resolve({ code });
 		}, options.streamCloseGraceMs ?? STREAM_CLOSE_GRACE_MS);
-		child.once("close", () => clearTimeout(drain));
+		child.once("close", () => timers.clear(drain));
 	});
 	const killGroup = () => {
 		if (child.pid !== undefined) killTree(child.pid, "SIGKILL");
 	};
 	let timedOut = false;
-	const timer = setTimeout(() => {
+	const timer = timers.set(() => {
 		// An exit already seen: the drain timer settles the code, so a finished run must not turn timedOut.
 		if (exitedCode !== undefined) return;
 		timedOut = true;
@@ -160,7 +171,7 @@ export async function runScript(
 	if (options.signal?.aborted) onAbort();
 	else options.signal?.addEventListener("abort", onAbort, { once: true });
 	const { code, spawnError } = await done.promise;
-	clearTimeout(timer);
+	timers.clear(timer);
 	options.signal?.removeEventListener("abort", onAbort);
 	// A script that already exited 0 when the abort came finished its work: only a killed run counts as aborted.
 	const aborted = abortRequested && code !== 0;

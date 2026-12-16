@@ -41,6 +41,8 @@ import { createInterface } from "node:readline";
  * - FAKE_AGY_FAIL_NEW_FILE=<path>: when the file reads `fail`, `session/new` errors once and the file is
  *   rewritten to `done`, so the next spawn opens normally (a transient `session/new` failure).
  * - FAKE_AGY_HOLD_LOAD=1: `session/load` of a known session answers only on `session/cancel` or SIGUSR1.
+ * - FAKE_AGY_STEP_LOAD=<n>: `session/load` of a known session streams one replay update per SIGUSR1 and answers
+ *   with the n-th (or on `session/cancel`).
  * - "@refuse": replies `stopReason: "refusal"`. "@die": exits 3 mid-turn. "@longline": writes a 2MiB line with no newline, then holds the prompt (the client's line cap must end it). "@full" / "@half": `usage_update` used
  *   800 / 500 of size 1000 before the reply (otherwise 100). "@no-usage": the reply still carries usage, but no
  *   `usage_update` arrives, so the driver cannot judge rotation. "@empty-usage": the reply carries `usage: {}` and
@@ -572,21 +574,18 @@ lines.on("line", (line) => {
 				held = { id: message.id, onSignal: open, onCancel: open };
 				return;
 			}
-			const slowMs = Number(process.env.FAKE_AGY_SLOW_LOAD_MS ?? "");
-			if (slowMs > 0) {
+			const steps = Number(process.env.FAKE_AGY_STEP_LOAD ?? "");
+			if (steps > 0) {
 				// r47 D-F2: a large conversation replays slowly: stream updates while the load runs, so a
 				// silence timer that only `session/prompt` re-arms would fire before the load answers.
-				let elapsed = 0;
-				const tick = (): void => {
-					elapsed += 50;
+				let left = steps;
+				const step = (): void => {
 					update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "REPLAYED" } });
-					if (elapsed >= slowMs) {
-						open();
-						return;
-					}
-					setTimeout(tick, 50); // sleep-ok: replay pacing for the slow-load test, not a wait
+					left -= 1;
+					if (left === 0) open();
+					else held = { id: message.id, onSignal: step, onCancel: open };
 				};
-				setTimeout(tick, 50); // sleep-ok: replay pacing for the slow-load test, not a wait
+				held = { id: message.id, onSignal: step, onCancel: open };
 				return;
 			}
 			return open();

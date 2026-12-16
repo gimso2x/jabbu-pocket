@@ -1,4 +1,5 @@
 // Test-only hooks of `runDaemon`, each read only under `JABBU_TEST_HOOKS=1`.
+import { readFile } from "node:fs/promises";
 
 /**
  * Test-only fatal error once the daemon runs: `JABBU_TEST_FATAL=rejection|exception`, read only when
@@ -49,4 +50,13 @@ export async function testStartDelayMs(env: Record<string, string | undefined>):
 	if (env.JABBU_TEST_HOOKS !== "1") return;
 	const ms = Number(env.JABBU_TEST_START_DELAY_MS);
 	if (Number.isFinite(ms) && ms > 0) await Bun.sleep(ms);
+}
+
+/**
+ * `JABBU_TEST_START_GATE=<fifo>`: like the delay above, but `daemon.start()` waits for a writer on that FIFO
+ * instead of a fixed time, so a test acts inside the window and then opens it. Read only when `JABBU_TEST_HOOKS=1`.
+ */
+export async function testStartGate(env: Record<string, string | undefined>): Promise<void> {
+	const gate = env.JABBU_TEST_HOOKS === "1" ? env.JABBU_TEST_START_GATE : undefined;
+	if (gate !== undefined && gate !== "") await readFile(gate);
 }

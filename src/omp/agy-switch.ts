@@ -1,6 +1,6 @@
 import type { Logger } from "../log";
 import type { AgyAccountEntry, AgyAccountPool } from "./agy-account-pool";
-import { type AcpMcpServerHttp, type AgyAcpClient, resolveAgyExecutable } from "./agy-acp-client";
+import { type AcpMcpServerHttp, type AcpTimers, type AgyAcpClient, resolveAgyExecutable } from "./agy-acp-client";
 import type { NoticeScanState } from "./agy-notice";
 import * as Quota from "./agy-quota";
 import * as Resume from "./agy-resume";
@@ -32,6 +32,8 @@ export interface AgyOmpDriverOptions {
 	/** How long an abort waits for agy's `cancelled` reply before killing the child. */
 	cancelTimeoutMs?: number;
 	promptTimeoutMs?: number; // `session/prompt` silence bound (default 30 min; 0 disables).
+	/** The ACP requests' silence timers (tests); real timers when absent. */
+	acpTimers?: AcpTimers;
 	/** Where an unsupported `setTodos`, a rotation and the ACP lifecycle are reported; absent → not reported. */
 	log?: Logger;
 	/** Origin the driver serves; named in its log events. */

@@ -1,10 +1,10 @@
 import type { JabbuConfig } from "../config";
 import { liveCheckoutRefusal } from "../lanes/hidden-changes";
-import { ancestorOf, checkoutOf, failureLine } from "../lanes/land";
+import { ancestorOf, checkoutOf } from "../lanes/land";
 import { defaultPrTools, githubRepoOfUrl, type PrTools } from "../lanes/pr";
 import type { RemoteLandMode } from "../lanes/pr-land-remote";
 import { failureOf, type LaneLandMode } from "../lanes/pr-land-steps";
-import { defaultGit } from "../lanes/verify";
+import { defaultGit, failureLine } from "../lanes/verify";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { baseBranchOf, clip, landTask, rejudge, type TaskLandDeps, type TaskLandResult } from "./land";
 import {

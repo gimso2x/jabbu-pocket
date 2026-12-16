@@ -29,11 +29,13 @@ export function startBootBackup(
 	config: Pick<JabbuConfig, "homeDir" | "maxBundleBytes">,
 	now: Date,
 	run?: (options: BackupOptions) => BackupResult | Promise<BackupResult>,
+	tarBin?: string,
 ): BootBackupHandle {
 	const options: BackupOptions = {
 		homeDir: config.homeDir,
 		now,
 		...(config.maxBundleBytes === undefined ? {} : { maxBundleBytes: config.maxBundleBytes }),
+		...(tarBin === undefined ? {} : { tarBin }),
 	};
 	if (run !== undefined) return { done: Promise.resolve().then(() => run(options)), terminate() {} };
 	const db = join(config.homeDir, "jabbu.db");

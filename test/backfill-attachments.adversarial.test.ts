@@ -795,30 +795,37 @@ describe("downloadDiscordAttachment", () => {
 	});
 
 	test("retry policy: network TypeErrors and 429s use the budget, other errors fail at once", async () => {
+		// The default backoff is recorded instead of waited out: network retries 1 s + 2 s, 429 waits 1 s each.
+		const waits: number[] = [];
+		const sleepMs = async (ms: number) => void waits.push(ms);
 		let n = 0;
 		const flaky = scriptedFetch(() => {
 			n += 1;
 			if (n <= 2) throw new TypeError("fetch failed");
 			return new Response(PNG);
 		});
-		expect((await downloadDiscordAttachment(base({ fetchImpl: flaky.fetch }))).ok).toBe(true);
+		expect((await downloadDiscordAttachment(base({ fetchImpl: flaky.fetch, sleepMs }))).ok).toBe(true);
 		expect(flaky.seen).toHaveLength(3);
+		expect(waits).toEqual([1_000, 2_000]);
 
+		waits.length = 0;
 		const fatal = scriptedFetch(() => {
 			throw new Error("certificate has expired");
 		});
-		expect(await downloadDiscordAttachment(base({ fetchImpl: fatal.fetch }))).toEqual({
+		expect(await downloadDiscordAttachment(base({ fetchImpl: fatal.fetch, sleepMs }))).toEqual({
 			ok: false,
 			error: "certificate has expired",
 		});
 		expect(fatal.seen).toHaveLength(1);
+		expect(waits).toEqual([]);
 
 		const limited = scriptedFetch(() => new Response("slow down", { status: 429 }));
-		expect(await downloadDiscordAttachment(base({ fetchImpl: limited.fetch }))).toEqual({
+		expect(await downloadDiscordAttachment(base({ fetchImpl: limited.fetch, sleepMs }))).toEqual({
 			ok: false,
 			error: "http_429",
 		});
 		expect(limited.seen).toHaveLength(3);
+		expect(waits).toEqual([1_000, 1_000]);
 		const noRetry = scriptedFetch(() => new Response("", { status: 503 }));
 		expect((await downloadDiscordAttachment(base({ fetchImpl: noRetry.fetch, retries: 0 }))).ok).toBe(false);
 		expect(noRetry.seen).toHaveLength(1);
@@ -842,8 +849,7 @@ describe("downloadDiscordAttachment", () => {
 		);
 		expect(existsSync(dest)).toBe(false);
 		expect(leftovers(join(dir, "d"))).toEqual([]);
-		// The default 1 s retry backoff makes this test take ~5 s (network retries 1 s + 2 s, 429 waits 1 s each).
-	}, 15000);
+	});
 
 	test("unicode/emoji destination names work; file is 0600 and created dirs are 0700", async () => {
 		const dest = join(dir, "u", "inbound", "1800000000_000100", "보고서 📄 최종.png");

@@ -451,14 +451,17 @@ describe("task-pr-land-remote", () => {
 				expect(index).toBeGreaterThanOrEqual(0);
 				return index;
 			};
-			const headRead = at((e) => e.startsWith("ssh:git -C") && e.endsWith(" rev-parse HEAD"));
+			// headOf reads HEAD and the tree in one `status --porcelain=v2 --branch` (or `rev-parse HEAD` then status).
+			const headOf = (e: string) =>
+				e.startsWith("ssh:git -C") && (e.endsWith(" rev-parse HEAD") || e.includes(" status --porcelain=v2 --branch "));
+			const headRead = at(headOf);
 			const status = at((e) => e.includes("status --porcelain"), headRead);
 			const fetched = at(
 				(e) => e.startsWith("git:") && e.includes(`+refs/heads/${row.branch}:${tempRef(row)}`),
 				status,
 			);
 			const judged = at((e) => e === "judge", fetched);
-			const reread = at((e) => e.startsWith("ssh:git -C") && e.endsWith(" rev-parse HEAD"), judged);
+			const reread = at(headOf, judged);
 			const pushed = at((e) => e.startsWith("git:") && e.includes(" push "), reread);
 			expect(headRead).toBeLessThan(fetched);
 			expect(reread).toBeLessThan(pushed);

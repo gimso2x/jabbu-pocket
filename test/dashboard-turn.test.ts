@@ -961,6 +961,17 @@ describe("dashboard-live-latency", () => {
 	}
 
 	test("AC-A3: a turn starting and a turn ending reach a live subscriber within one second", async () => {
+		// The live reads run when the test fires them; each keeps the gap the server asked for (its real interval), so
+		// the worst case of a change made right after a read is that gap plus the measured read and delivery.
+		const reads: Array<{ ms: number; run: () => void }> = [];
+		let planned = Promise.withResolvers<void>();
+		const nextRead = async (): Promise<{ ms: number; run: () => void }> => {
+			while (reads.length === 0) {
+				planned = Promise.withResolvers<void>();
+				await within(planned.promise, WAIT_MS, "the next live read planned");
+			}
+			return reads.shift() as { ms: number; run: () => void };
+		};
 		const server = startDashboardServer({
 			port: 0,
 			hostname: "127.0.0.1",
@@ -968,11 +979,29 @@ describe("dashboard-live-latency", () => {
 				throw new Error("the page is not under test here");
 			},
 			live: async () => state,
+			liveSchedule: (fn, ms) => {
+				let cancelled = false;
+				reads.push({
+					ms,
+					run: () => {
+						if (!cancelled) fn();
+					},
+				});
+				planned.resolve();
+				return () => {
+					cancelled = true;
+				};
+			},
 		});
 		stops.push(() => server.stop(true));
-		const response = await fetch(
+		const opening = fetch(
 			`http://127.0.0.1:${server.port}/api/thread/live/events?origin=${encodeURIComponent(ORIGIN)}`,
 		);
+		// The first subscriber's read runs at once.
+		const first = await nextRead();
+		expect(first.ms).toBe(0);
+		first.run();
+		const response = await opening;
 		if (response.body === null) throw new Error("no event stream body");
 		const reader = response.body.getReader();
 		stops.push(() => void reader.cancel());
@@ -981,14 +1010,18 @@ describe("dashboard-live-latency", () => {
 		// The idle answer first: the next read follows right behind it, the worst moment to change state.
 		await arrival(reader, buffer, (live) => live === null);
 
-		const started = performance.now();
+		const toStart = await nextRead();
 		state = running(1);
+		const started = performance.now();
+		toStart.run();
 		const startedAt = await arrival(reader, buffer, (live) => live?.seq === 1);
-		expect(startedAt - started).toBeLessThan(LATENCY_MS);
+		expect(toStart.ms + (startedAt - started)).toBeLessThan(LATENCY_MS);
 
-		const ended = performance.now();
+		const toEnd = await nextRead();
 		state = null;
+		const ended = performance.now();
+		toEnd.run();
 		const endedAt = await arrival(reader, buffer, (live) => live === null);
-		expect(endedAt - ended).toBeLessThan(LATENCY_MS);
+		expect(toEnd.ms + (endedAt - ended)).toBeLessThan(LATENCY_MS);
 	});
 });

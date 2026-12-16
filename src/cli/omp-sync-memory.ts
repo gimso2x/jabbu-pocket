@@ -28,12 +28,12 @@ import type { SyncContext } from "./omp-sync-partial";
  * a transient lock never triggers an overwrite of bot-side memories (r43 F4). Only genuine corruption counts as
  * invalid: any other validation failure (I/O error, read-only, disk full, unknown) throws, failing the sync
  * loudly instead of letting `--init` overwrite a healthy profile db it merely failed to read (r52 F5). */
-function dbValid(path: string): boolean {
+function dbValid(path: string, busyTimeoutMs: number): boolean {
 	try {
 		if (statSync(path).size === 0) return false;
 		const db = new Database(path, { readonly: true });
 		try {
-			db.run("PRAGMA busy_timeout = 5000");
+			db.run(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
 			return (db.query("PRAGMA quick_check").get() as { quick_check?: string } | undefined)?.quick_check === "ok";
 		} finally {
 			db.close();
@@ -56,7 +56,7 @@ function dbValid(path: string): boolean {
  * failed on, so the operator knows which bank (or the main db) to repair or delete. The `busy_timeout` waits out a
  * transient owner-side lock instead of failing the whole sync at once.
  */
-function vacuumInto(src: string, dst: string): void {
+function vacuumInto(src: string, dst: string, busyTimeoutMs: number): void {
 	const tmp = `${dst}.tmp-${randomUUID()}`;
 	try {
 		let db: Database;
@@ -67,7 +67,7 @@ function vacuumInto(src: string, dst: string): void {
 			throw new Error(`cannot copy ${src}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		try {
-			db.run("PRAGMA busy_timeout = 5000");
+			db.run(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
 			db.run("VACUUM INTO ?", [tmp]);
 		} catch (error) {
 			throw new Error(`cannot copy ${src}: ${error instanceof Error ? error.message : String(error)}`);
@@ -141,8 +141,9 @@ export function initMemory(source: string, target: string, ctx: SyncContext): vo
 	const srcMain = join(srcDir, "mnemopi.db");
 	const dstMain = join(dstDir, "mnemopi.db");
 	if (!existsSync(srcMain)) return;
+	const busyMs = ctx.busyTimeoutMs ?? 5_000;
 	// A missing or corrupt destination counts as not initialised: a profile wedged by a failed copy recovers here.
-	const mainNeedsCopy = !existsSync(dstMain) || !dbValid(dstMain);
+	const mainNeedsCopy = !existsSync(dstMain) || !dbValid(dstMain, busyMs);
 	const banksDir = join(srcDir, "banks");
 	// A symlinked bank is followed when its target is a real directory, the way mirror() follows live links;
 	// any other symlink (broken, or pointing at a file) is warned about and skipped instead of being silently
@@ -172,7 +173,7 @@ export function initMemory(source: string, target: string, ctx: SyncContext): vo
 		for (const entry of readdirSync(srcBankDir, { withFileTypes: true })) {
 			if (!entry.isFile() || !entry.name.endsWith(".db")) continue;
 			const dstBankDb = join(dstBankDir, entry.name);
-			if (!existsSync(dstBankDb) || !dbValid(dstBankDb)) return true;
+			if (!existsSync(dstBankDb) || !dbValid(dstBankDb, busyMs)) return true;
 		}
 		return companionDiffers(srcBankDir, dstBankDir);
 	});
@@ -193,12 +194,12 @@ export function initMemory(source: string, target: string, ctx: SyncContext): vo
 			if (entry.name.endsWith(".db")) {
 				// A live source journal is not a copyable file; a valid destination bank is the bot's own memory.
 				const dstBankDb = join(to, entry.name);
-				if (existsSync(dstBankDb) && dbValid(dstBankDb)) continue;
-				vacuumInto(join(from, entry.name), dstBankDb);
+				if (existsSync(dstBankDb) && dbValid(dstBankDb, busyMs)) continue;
+				vacuumInto(join(from, entry.name), dstBankDb, busyMs);
 			} else copyBankFile(join(from, entry.name), join(to, entry.name));
 		}
 	}
 	// The main db last: its presence marks a finished init.
-	if (mainNeedsCopy) vacuumInto(srcMain, dstMain);
+	if (mainNeedsCopy) vacuumInto(srcMain, dstMain, busyMs);
 	ctx.result.changed.push(`copied memories/mnemopi (banks=${newBanks.length})`);
 }

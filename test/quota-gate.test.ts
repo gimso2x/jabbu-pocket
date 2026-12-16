@@ -58,6 +58,22 @@ import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
+/** A lift lock wait on a virtual clock (from now, so a fresh lock stays fresh): each pause advances it. */
+function virtualLockWait() {
+	let now = Date.now();
+	const wait = {
+		pauses: [] as number[],
+		waited: 0,
+		now: () => now,
+		sleep: (ms: number) => {
+			wait.pauses.push(ms);
+			wait.waited += ms;
+			now += ms;
+		},
+	};
+	return wait;
+}
+
 describe("quota-gate", () => {
 	const BASE_NOW = Date.parse("2026-11-26T06:00:00Z");
 
@@ -269,9 +285,13 @@ describe("quota-gate", () => {
 			const before = readFileSync(join(home.dir, "quota-lift.json"), "utf8");
 			// A foreign process holds the lock right now (fresh mtime: not a stale leftover).
 			writeFileSync(`${quotaLiftPath(home.dir)}.lock`, "foreign-process:1:token");
-			expect(() => writeQuotaLift(home.dir, { provider: "zai", untilMs: BASE_NOW + 60_000, now: BASE_NOW })).toThrow(
-				/locked by another process/,
-			);
+			const wait = virtualLockWait();
+			expect(() =>
+				writeQuotaLift(home.dir, { provider: "zai", untilMs: BASE_NOW + 60_000, now: BASE_NOW, lockWait: wait }),
+			).toThrow(/locked by another process/);
+			// The default bound (2 s) waited out in 10 ms tries, on a virtual clock.
+			expect(wait.waited).toBe(2_000);
+			expect(new Set(wait.pauses)).toEqual(new Set([10]));
 			expect(readFileSync(join(home.dir, "quota-lift.json"), "utf8")).toBe(before);
 			expect(readQuotaLifts(home.dir, BASE_NOW).has("zai")).toBe(false);
 		});
@@ -280,7 +300,10 @@ describe("quota-gate", () => {
 			writeQuotaLift(home.dir, { provider: "anthropic", untilMs: BASE_NOW + 60_000, now: BASE_NOW });
 			const before = readFileSync(join(home.dir, "quota-lift.json"), "utf8");
 			writeFileSync(`${quotaLiftPath(home.dir)}.lock`, "foreign-process:1:token");
-			expect(() => clearQuotaLift(home.dir, "anthropic")).toThrow(/locked by another process/);
+			const wait = virtualLockWait();
+			expect(() => clearQuotaLift(home.dir, "anthropic", wait)).toThrow(/locked by another process/);
+			expect(wait.waited).toBe(2_000);
+			expect(new Set(wait.pauses)).toEqual(new Set([10]));
 			expect(readFileSync(join(home.dir, "quota-lift.json"), "utf8")).toBe(before);
 			expect(readQuotaLifts(home.dir, BASE_NOW).has("anthropic")).toBe(true);
 		});
