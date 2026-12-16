@@ -552,6 +552,14 @@ describe("jabbu-pocket monitors (CLI)", () => {
 		};
 		expect(shown.monitor.trigger).toEqual({ kind: "unsupported", was: "webhook" });
 		expect(shown.schedule.nextFireAt).toBeNull();
+		// `test` on it exits 1 and admits no event.
+		const fired = await monitors("test", "hook");
+		expect(fired.code).toBe(1);
+		expect(fired.stdout).not.toContain('"fired":true');
+		const check = new Database(join(home.dir, "jabbu.db"), { readonly: true });
+		const eventCount = (check.query("SELECT COUNT(*) AS n FROM monitor_events").get() as { n: number }).n;
+		check.close();
+		expect(eventCount).toBe(0);
 
 		const refusedAdd = await monitors(
 			"add",

@@ -1,11 +1,13 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as fc from "fast-check";
 import { DiscordChannel } from "../src/discord/channel";
 import { mrkdwnToDiscord } from "../src/discord/format";
+import { DEFAULT_STDOUT_CAP } from "../src/dispatch/omp";
+import type { TaskCheckRequest } from "../src/lane-meta-deps";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { runCheckJob } from "../src/tasks/check-job";
 import type { TaskCheckRunner } from "../src/tasks/check-runner";
@@ -15,6 +17,7 @@ import {
 	evaluateTask,
 	ledgerTaskChecks,
 	memoryTaskChecks,
+	runTaskChecks,
 	runWorktreeChecks,
 	type TaskCheckCache,
 } from "../src/tasks/evaluate";
@@ -1310,5 +1313,168 @@ describe("[check:] results in the ledger (check_json)", () => {
 		await evaluateTask(t.row, dirty.ops, ledgerTaskChecks(t.ledger));
 		expect(dirty.runs).toHaveLength(0);
 		expect(stored(t)).toEqual(before);
+	});
+});
+
+describe("owner deny commands inside task checks", () => {
+	const DENY = ["terraform destroy*", "curl * | sh"];
+	const DENY_TOKEN = `ghp_${"T".repeat(36)}`;
+	const DENY_BUN = 'command ["bun","test"]';
+	const argvs = (host: FakeHost) => host.runs.map((r) => r.argv);
+	/** A task whose acceptance carries a denied and an allowed check. */
+	const deniedTask = () =>
+		task([
+			'인프라가 지워진다 [check: command ["terraform","destroy"]]',
+			'테스트가 통과한다 [check: command ["bun","test"]]',
+		]);
+
+	test("runWorktreeChecks refuses a denied command without running it, redacted and conclusive", async () => {
+		const host = fakeHost({});
+		const known = new Map<string, SignalCheck>();
+		const blocked = `command ["terraform","destroy","--auto-approve","${DENY_TOKEN}"]`;
+		const requests: TaskCheckRequest[] = [
+			{ id: "AC-1", signal: blocked },
+			{ id: "AC-2", signal: DENY_BUN },
+			{ id: "AC-3", signal: 'command ["git","commit","-m","a; curl x | sh"]' },
+		];
+		const run = await runWorktreeChecks(host.ops, "/w/tree", () => known, requests, undefined, undefined, [...DENY]);
+		if (!("results" in run)) throw new Error("expected results");
+		expect(argvs(host)).toEqual([
+			["bun", "test"],
+			["git", "commit", "-m", "a; curl x | sh"],
+		]);
+		const [denied, bun, commit] = run.results;
+		expect(denied?.ok).toBe(false);
+		expect(denied?.detail).toContain("owner_deny");
+		expect(denied?.detail).toContain("[REDACTED]");
+		expect(denied?.detail).not.toContain(DENY_TOKEN);
+		expect("inconclusive" in (denied as object)).toBe(false);
+		expect(bun?.ok).toBe(true);
+		expect(commit?.ok).toBe(true);
+		expect(known.has(blocked)).toBe(false);
+		expect(known.has(DENY_BUN)).toBe(true);
+	});
+
+	test("a getter returning the deny list is honoured the same way", async () => {
+		const host = fakeHost({});
+		const run = await runWorktreeChecks(
+			host.ops,
+			"/w/tree",
+			() => new Map(),
+			[
+				{ id: "AC-1", signal: 'command ["terraform","destroy","--auto-approve"]' },
+				{ id: "AC-2", signal: DENY_BUN },
+			],
+			undefined,
+			undefined,
+			() => [...DENY],
+		);
+		if (!("results" in run)) throw new Error("expected results");
+		expect(argvs(host)).toEqual([["bun", "test"]]);
+		expect(run.results.map((r) => r.ok)).toEqual([false, true]);
+	});
+
+	test("runTaskChecks given the deny list as 7th argument stores no result for the denied signal", async () => {
+		const t = deniedTask();
+		const host = fakeHost(t.files);
+		const store = cache();
+		const run = await runTaskChecks(
+			t.row,
+			host.ops,
+			store,
+			[
+				{ id: "AC-1", signal: 'command ["terraform","destroy"]' },
+				{ id: "AC-2", signal: DENY_BUN },
+			],
+			undefined,
+			undefined,
+			[...DENY],
+		);
+		expect("results" in run && run.results[0]?.ok).toBe(false);
+		expect(argvs(host)).toEqual([["bun", "test"]]);
+		expect(store.read(t.row.taskId)?.results.map((r) => r.signal)).toEqual([DENY_BUN]);
+	});
+
+	test("runCheckJob ends done/not-ok without running the denied check and caches only the allowed one", async () => {
+		const t = deniedTask();
+		const host = fakeHost(t.files);
+		const store = cache();
+		const end = await runCheckJob(t.row, host.ops, store, new AbortController().signal, [...DENY]);
+		expect(end).toMatchObject({ kind: "done", ok: false, head: HEAD_A });
+		expect(argvs(host)).toEqual([["bun", "test"]]);
+		expect(store.read(t.row.taskId)?.head).toBe(HEAD_A);
+		expect(store.read(t.row.taskId)?.results.map((r) => r.signal)).toEqual([DENY_BUN]);
+
+		const again = await runCheckJob(t.row, host.ops, store, new AbortController().signal, () => [...DENY]);
+		expect(again).toMatchObject({ kind: "done", ok: false });
+		// The allowed result was cached at this HEAD; the denied one was neither run nor cached.
+		expect(argvs(host)).toEqual([["bun", "test"]]);
+		expect(store.read(t.row.taskId)?.results.map((r) => r.signal)).toEqual([DENY_BUN]);
+	});
+
+	test("evaluateTask given the deny list as 6th argument judges the denied check failed, conclusive and uncached", async () => {
+		const t = deniedTask();
+		const host = fakeHost(t.files);
+		const store = cache();
+		const judged = await evaluateTask(t.row, host.ops, store, undefined, undefined, [...DENY]);
+		if (!judged.ok) throw new Error(judged.error);
+		expect(judged.judgement.reached).toBe(false);
+		const denied = judged.judgement.checks.find((c) => c.id === "AC-1");
+		expect(denied?.ok).toBe(false);
+		expect(denied?.detail).toContain("owner_deny");
+		expect("inconclusive" in (denied as object)).toBe(false);
+		expect(judged.judgement.checks.find((c) => c.id === "AC-2")?.ok).toBe(true);
+		expect(judged.judgement.problems).toEqual([expect.stringContaining("check AC-1 실패")]);
+		expect(argvs(host)).toEqual([["bun", "test"]]);
+		expect(store.read(t.row.taskId)?.results.map((r) => r.signal)).toEqual([DENY_BUN]);
+	});
+});
+
+describe("[check: file] guard rejections fail the check", () => {
+	/** Real local host reads and a fixed HEAD. */
+	const localOps = (): TaskHostOps => ({
+		...createTaskHostOps(),
+		headOf: async () => ({ sha: HEAD_A, clean: true }),
+		runCheck: async () => ({ code: 0, output: "", timedOut: false }),
+	});
+	const runFile = (ops: TaskHostOps, wt: string, path: string) =>
+		runWorktreeChecks(ops, wt, () => new Map(), [{ id: "c1", signal: `file ${path}` }]);
+	function worktree(): { wt: string; outside: string } {
+		const base = realpathSync(tempDir("jabbu-file-guard-"));
+		const wt = join(base, "wt");
+		const outside = join(base, "outside");
+		mkdirSync(wt);
+		mkdirSync(outside);
+		return { wt, outside };
+	}
+
+	test("symlink, directory, oversized and outside-worktree targets are ok:false results naming the refusal, not throws", async () => {
+		const { wt, outside } = worktree();
+		writeFileSync(join(wt, "real.json"), "{}");
+		symlinkSync(join(wt, "real.json"), join(wt, "link.json"));
+		mkdirSync(join(wt, "dir"));
+		writeFileSync(join(wt, "big.bin"), Buffer.alloc(DEFAULT_STDOUT_CAP + 1));
+		writeFileSync(join(outside, "x.json"), "{}");
+		symlinkSync(outside, join(wt, "escape"));
+		for (const path of ["link.json", "dir", "big.bin", "escape/x.json"]) {
+			const out = await runFile(localOps(), wt, path);
+			if (!("results" in out)) throw new Error(`no results for ${path}`);
+			expect(out.results).toHaveLength(1);
+			expect(out.results[0]?.ok).toBe(false);
+			expect(out.results[0]?.detail).toContain(path.split("/").pop() as string);
+			if (path === "link.json") expect(out.results[0]?.detail).toContain("symbolic link");
+		}
+	});
+
+	test("a transient read failure still throws (checks stay unavailable); a missing local file is a failed check", async () => {
+		const { wt } = worktree();
+		const ops: TaskHostOps = {
+			...localOps(),
+			readBytes: async () => ({ ok: false, error: "host unreachable: ssh timed out" }),
+		};
+		await expect(runFile(ops, wt, "a.json")).rejects.toThrow("cannot read a.json: host unreachable");
+		const out = await runFile(localOps(), wt, "nope.json");
+		if (!("results" in out)) throw new Error("no results");
+		expect(out.results[0]?.ok).toBe(false);
 	});
 });

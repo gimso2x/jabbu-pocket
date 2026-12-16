@@ -9,6 +9,8 @@ import type { InboundRecord } from "../src/core/types";
 import type { Daemon } from "../src/daemon/daemon";
 import { DiscordChannel } from "../src/discord/channel";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
+import { LaneDiffUnavailable } from "../src/lanes/integrity";
+import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { LaneManager } from "../src/lanes/manager";
 import {
 	CLAIM_GRACE_MS,
@@ -22,7 +24,7 @@ import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import { buildLaneTools, buildWorkStartTool } from "../src/lanes/tools";
 import { buildLanePrompt, buildLaneTodos, isReopenCommand, parseLaneTrigger } from "../src/lanes/trigger";
 import { laneTriggerRefusal, spacedPathRefusal } from "../src/lanes/trigger-format";
-import { type VerifyResult, verifyClaim } from "../src/lanes/verify";
+import { defaultGit, nestedRepos, type VerifyResult, verifyClaim } from "../src/lanes/verify";
 import { nextLaneId } from "../src/lanes/worktree";
 import { createLogger } from "../src/log";
 import type { LaneModelTiers } from "../src/model-tiers";
@@ -363,6 +365,43 @@ describe("verifyClaim (real git)", () => {
 		const result = await verifyClaim({ repo: nested, commit: "HEAD", summary: "s" }, repo, base);
 		expect(result.ok).toBe(false);
 		expect(result.ok === false && result.reasons.join()).toContain("repo_mismatch");
+	});
+
+	/** A repo with a clean tree whose nested `git init` directory is ignored, so outer `status` prints nothing. */
+	function repoWithHiddenNested(): { repo: string; base: string } {
+		const repo = makeRepo(repos);
+		const base = git(repo, "rev-parse", "HEAD");
+		writeFileSync(join(repo, ".gitignore"), "nested/\n");
+		git(repo, "add", "--", ".gitignore");
+		git(repo, "commit", "-q", "-m", "ignore nested");
+		mkdirSync(join(repo, "nested"));
+		git(join(repo, "nested"), "init", "-q");
+		writeFileSync(join(repo, "nested", "work.ts"), "export const x = 1;\n");
+		return { repo, base };
+	}
+
+	test("a clean-looking outer tree with an ignored nested repository is refused, and its lane diff is unavailable (QA #224)", async () => {
+		const { repo, base } = repoWithHiddenNested();
+		expect(git(repo, "status", "--porcelain")).toBe("");
+		expect(await refusal({ repo, commit: "HEAD", summary: "s" }, repo, base)).toContain("nested_repo: nested");
+		const head = git(repo, "rev-parse", "HEAD");
+		await expect(collectLaneDiff(repo, { baseSha: base }, head)).rejects.toBeInstanceOf(LaneDiffUnavailable);
+	});
+
+	test("a symlinked directory is not walked into and a submodule is not a nested repository", async () => {
+		const repo = makeRepo(repos);
+		const base = git(repo, "rev-parse", "HEAD");
+		symlinkSync(makeRepo(repos), join(repo, "link"));
+		git(repo, "add", "link");
+		git(repo, "commit", "-q", "-m", "link");
+		const head = git(repo, "rev-parse", "HEAD");
+		expect(await nestedRepos(repo, defaultGit)).toEqual([]);
+		expect(await verifyClaim({ repo, commit: "HEAD", summary: "s" }, repo, base)).toEqual({ ok: true, sha: head });
+		expect((await collectLaneDiff(repo, { baseSha: base }, head)).diff).toContain("link");
+
+		git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", makeRepo(repos), "sub");
+		git(repo, "commit", "-q", "-m", "add submodule");
+		expect(await nestedRepos(repo, defaultGit)).toEqual([]);
 	});
 
 	test("a claim naming a repository above the lane cwd is refused, and a cwd outside any repository never verifies", async () => {

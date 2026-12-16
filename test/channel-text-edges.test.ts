@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { getByPath } from "@json-render/core";
 import { tableToAscii, validateCard } from "../src/channel/card";
+import { fenceCloses, fenceOpen } from "../src/channel/fence";
 import { prevGraphemeBoundary } from "../src/channel/grapheme";
 import {
 	chunkText,
@@ -578,5 +580,69 @@ describe("progressLine", () => {
 	test("never ends in a lone high surrogate", () => {
 		const line = progressLine(`${"a".repeat(59)}😀`);
 		expect(line).toBe("a".repeat(59));
+	});
+});
+
+describe("CRLF code fences", () => {
+	test("an opener with a trailing CR opens, its closer closes, and a backtick in the info string refuses", () => {
+		const open = fenceOpen("```js\r") as { char: "`"; len: number };
+		expect(open).toEqual({ char: "`", len: 3 });
+		expect(fenceCloses("const x = 1;\r", open)).toBe(false);
+		expect(fenceCloses("```\r", open)).toBe(true);
+		expect(fenceOpen("```a`b\r")).toBeUndefined();
+	});
+});
+
+describe("splitRowCells Slack link labels with spaces", () => {
+	test.each([
+		["| a | <https://example.com|문서 보기> | b |", ["a", "<https://example.com|문서 보기>", "b"]],
+		["| <@U1|Jane Doe> | <#C1|dev team> |", ["<@U1|Jane Doe>", "<#C1|dev team>"]],
+	])("%s keeps the label whole", (row, cells) => expect(splitRowCells(row)).toEqual(cells));
+});
+
+describe("validateCard repeat and nested imageUrl", () => {
+	const card = (elements: Record<string, unknown>, state?: unknown) => JSON.stringify({ root: "c", state, elements });
+	const row = { type: "Text", props: { content: "x" }, children: [] };
+	const section = (children: string[], repeat: unknown) => ({ type: "Section", props: {}, children, repeat });
+	/** Root Card whose child `list` repeats `statePath`; `list`'s child is one Text. */
+	const repeatCard = (state: unknown, statePath: unknown) =>
+		card(
+			{ c: { type: "Card", props: { title: "t" }, children: ["list"] }, list: section(["row"], { statePath }), row },
+			state,
+		);
+	const nested = (state: unknown) =>
+		card(
+			{
+				c: { type: "Card", props: {}, children: ["outer"] },
+				outer: section(["inner"], { statePath: "/groups" }),
+				inner: section(["row"], { statePath: { $item: "/rows" } }),
+				row,
+			},
+			state,
+		);
+
+	test("empty statePath is refused, root '/' of an array state passes", () => {
+		expect(validateCard(repeatCard([1, 2], "")).ok).toBe(false);
+		expect(validateCard(repeatCard([1, 2], "/")).ok).toBe(true);
+	});
+
+	test("'/items/01' gets the same verdict as getByPath", () => {
+		for (const state of [{ items: [[1], [2]] }, { items: { "01": [1] } }]) {
+			const expected = Array.isArray(getByPath(state, "/items/01"));
+			expect(validateCard(repeatCard(state, "/items/01")).ok).toBe(expected);
+		}
+	});
+
+	test("nested repeat resolves $item against the item path", () => {
+		expect(validateCard(nested({ groups: [{ rows: [1] }, { rows: [] }] })).ok).toBe(true);
+		expect(validateCard(nested({ groups: [{ rows: [1] }, { rows: "no" }] })).ok).toBe(false);
+	});
+
+	test.each(["https://example.com/a.png", "javascript:alert(1)"])("a nested Card imageUrl is refused: %s", (url) => {
+		const elements = {
+			c: { type: "Card", props: { title: "t" }, children: ["n"] },
+			n: { type: "Card", props: { title: "n", imageUrl: url }, children: [] },
+		};
+		expect(validateCard(card(elements)).ok).toBe(false);
 	});
 });

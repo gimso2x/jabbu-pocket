@@ -22,6 +22,7 @@ import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { newestSessionFile } from "../src/omp/session-heal";
 import { CARD_SKELETONS } from "../src/safety/floors-text";
 import {
+	backgroundResumeLine,
 	buildFloorsPrompt,
 	FLOORS_DYNAMIC_HEADING,
 	floorsSystemPrompt,
@@ -477,6 +478,46 @@ describe("spawn-prompt", () => {
 			expect(rewritten).toContain("FLOORS-B");
 			expect(rewritten).not.toContain(keyB.toString("hex"));
 			expect(rewritten).not.toContain(keyB.toString("base64"));
+		});
+	});
+
+	describe("lane souls and the English resume line", () => {
+		const LANE = "jabbu/work/ac10-lane";
+		const DM = "discord/dm/200000000000000001";
+		const THREAD = "discord/ch/300000000000000001/t/400000000000000001";
+		const laneSoul = (text: string): void => {
+			mkdirSync(join(dir, "workspace", "souls"), { recursive: true });
+			writeFileSync(join(dir, "workspace", "souls", "lane.md"), text);
+		};
+		const spawnLane = (): string => {
+			const laneDir = sessionDir(1, LANE);
+			sessionWithCall(laneDir, 5 * MINUTE);
+			return spawn({ originKey: LANE, sessionDir: laneDir, files: { ...soulFilesOf(dir), soul: files.soul } });
+		};
+
+		test("a warm lane session writes no sidecar and sees an edited souls/lane.md at once; without one it gets no owner docs", () => {
+			expect(spawnLane()).not.toContain(SOUL);
+			laneSoul("LANE-SOUL-V1");
+			expect(spawnLane()).toContain("LANE-SOUL-V1");
+			laneSoul("LANE-SOUL-V2");
+			const second = spawnLane();
+			expect(second).toContain("LANE-SOUL-V2");
+			expect(second).not.toContain("LANE-SOUL-V1");
+			expect(existsSync(join(sessionDir(1, LANE), PINNED_OWNER_DOCS_FILE))).toBe(false);
+		});
+
+		test("English DM and thread resume lines carry a runnable inject command", () => {
+			const cli = jabbuCli({});
+			const dm = backgroundResumeLine(DM, {}, "en") as string;
+			expect(dm).toContain(`${cli} inject <exact value of this turn's header [inject 대상] line> --as-owner --text`);
+			expect(dm).not.toContain("--followup-id");
+			const thread = backgroundResumeLine(THREAD, {}, "en") as string;
+			expect(thread).toContain(
+				`${cli} inject <exact value of this turn's header [inject 대상] line> --as-owner --followup-id <id> --text`,
+			);
+			expect(thread).toContain("followup arm");
+			expect(thread).toContain("disarm");
+			expect(thread).toContain("notify");
 		});
 	});
 

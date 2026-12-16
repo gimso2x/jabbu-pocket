@@ -1,18 +1,15 @@
 import { Database } from "bun:sqlite";
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	appendFileSync,
 	chmodSync,
 	linkSync,
 	mkdirSync,
-	mkdtempSync,
 	realpathSync,
-	rmSync,
 	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { epochDirIsFresh, listSavedSessions } from "../src/core/sessions";
@@ -34,14 +31,19 @@ import { openStore, type Store } from "../src/store/db";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { isRoot } from "./helpers/privileges";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
 import { echoBody } from "./helpers/turn-prompt";
 import { within } from "./helpers/within";
 
+const tempDir = useTempDirs();
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+	while (cleanups.length > 0) await cleanups.pop()?.();
+});
+
 // QA qa-x fixes: RPC client/driver edge cases, select cards.
 describe("qa-x-core-rpc", () => {
-	const root = mkdtempSync(join(tmpdir(), "jabbu-qa-x-core-rpc-"));
-	afterAll(() => rmSync(root, { recursive: true, force: true }));
-	let dirCounter = 0;
+	const root = tempDir("jabbu-qa-x-core-rpc-");
 
 	describe("rpc client", () => {
 		test("#1 a request the child never answers fails with request_timeout, the code the mailbox replaces the child on", async () => {
@@ -56,20 +58,16 @@ describe("qa-x-core-rpc", () => {
 				requestTimeoutMs: 20,
 			});
 			await client.start();
-			try {
-				const error = await client.getState().catch((e: unknown) => e);
-				expect(error).toBeInstanceOf(OmpDriverError);
-				expect(error).toMatchObject({ code: "request_timeout" });
-				expect((error as Error).message).toContain("no response to get_state");
-			} finally {
-				await client.stop();
-			}
+			cleanups.push(() => client.stop());
+			const error = await client.getState().catch((e: unknown) => e);
+			expect(error).toBeInstanceOf(OmpDriverError);
+			expect(error).toMatchObject({ code: "request_timeout" });
+			expect((error as Error).message).toContain("no response to get_state");
 		});
 
 		test("#2 a prompt_result without a valid status ends the turn as an error final, never an undefined status", async () => {
 			const peer = new FakeOmpPeer();
-			const dir = join(root, `d${++dirCounter}`);
-			mkdirSync(dir, { recursive: true });
+			const dir = tempDir("jabbu-qa-x-rpc-");
 			const driver = new RpcOmpDriver({
 				ompExecutable: fakeOmpExecutable(dir),
 				cwd: join(dir, "ws"),
@@ -77,20 +75,17 @@ describe("qa-x-core-rpc", () => {
 				spawn: peer.spawn,
 			});
 			await driver.start();
-			try {
-				const finals: OmpFinal[] = [];
-				const ended = Promise.withResolvers<void>();
-				driver.onFinal((final) => {
-					finals.push(final);
-					ended.resolve();
-				});
-				const opRef = await driver.prompt("hi");
-				peer.push({ type: "prompt_result", id: opRef, agentInvoked: true });
-				await within(ended.promise, 2000, "error final");
-				expect(finals).toEqual([{ opRef, status: "error", text: "", error: expect.stringContaining("status") }]);
-			} finally {
-				await driver.stop();
-			}
+			cleanups.push(() => driver.stop());
+			const finals: OmpFinal[] = [];
+			const ended = Promise.withResolvers<void>();
+			driver.onFinal((final) => {
+				finals.push(final);
+				ended.resolve();
+			});
+			const opRef = await driver.prompt("hi");
+			peer.push({ type: "prompt_result", id: opRef, agentInvoked: true });
+			await within(ended.promise, 2000, "error final");
+			expect(finals).toEqual([{ opRef, status: "error", text: "", error: expect.stringContaining("status") }]);
 		});
 
 		test("#3 a line past the 1 MiB frame limit without a newline is a protocol error, not unbounded buffering", async () => {
@@ -185,14 +180,7 @@ describe("qa-x-core-rpc", () => {
 
 // qa-z fixes: one regression per defect that has no home in a neighbouring file.
 describe("qa-z-core-rpc", () => {
-	const root = mkdtempSync(join(tmpdir(), "jabbu-qa-z-core-"));
-	afterAll(() => rmSync(root, { recursive: true, force: true }));
-	let dirCounter = 0;
-	const freshDir = (): string => {
-		const dir = join(root, `d${++dirCounter}`);
-		mkdirSync(dir, { recursive: true });
-		return dir;
-	};
+	const freshDir = (): string => tempDir("jabbu-qa-z-core-");
 
 	const fingerprint = (text: string): string =>
 		toolFingerprint("read", { path: "x" }, { content: [{ type: "text", text }] }, false);
@@ -437,24 +425,21 @@ describe("qa-z-core-rpc", () => {
 		test("qa-z #91: a repeated prompt_result of a settled turn starts no tail wait", async () => {
 			const peer = new FakeOmpPeer();
 			const driver = await started(peer);
-			try {
-				const tails: string[] = [];
-				driver.onEvent((event) => {
-					if (event.type === TAIL_WAIT_START_EVENT) tails.push(String(event.opRef));
-				});
-				const settled = Promise.withResolvers<void>();
-				driver.onFinal(() => settled.resolve());
-				const opRef = await driver.prompt("a");
-				peer.push({ type: "prompt_result", id: opRef, status: "completed", agentInvoked: true, sessionSettled: true });
-				await within(settled.promise, 2000, "first final");
-				// The late duplicate of the settled turn, announcing a session that is not settled.
-				peer.push({ type: "prompt_result", id: opRef, status: "completed", agentInvoked: true, sessionSettled: false });
-				// The reply to a later command comes after the duplicate on the same stream, so it has been handled by then.
-				await within(driver.state(), 2000, "stream barrier");
-				expect(tails).toEqual([]);
-			} finally {
-				await driver.stop();
-			}
+			cleanups.push(() => driver.stop());
+			const tails: string[] = [];
+			driver.onEvent((event) => {
+				if (event.type === TAIL_WAIT_START_EVENT) tails.push(String(event.opRef));
+			});
+			const settled = Promise.withResolvers<void>();
+			driver.onFinal(() => settled.resolve());
+			const opRef = await driver.prompt("a");
+			peer.push({ type: "prompt_result", id: opRef, status: "completed", agentInvoked: true, sessionSettled: true });
+			await within(settled.promise, 2000, "first final");
+			// The late duplicate of the settled turn, announcing a session that is not settled.
+			peer.push({ type: "prompt_result", id: opRef, status: "completed", agentInvoked: true, sessionSettled: false });
+			// The reply to a later command comes after the duplicate on the same stream, so it has been handled by then.
+			await within(driver.state(), 2000, "stream barrier");
+			expect(tails).toEqual([]);
 		});
 
 		test("qa-z #92: a second prompt_result while the tail waits ends the turn and the tail wait", async () => {
@@ -471,49 +456,46 @@ describe("qa-z-core-rpc", () => {
 				},
 			}));
 			const driver = await started(peer, { tailPollMs: 50, tailWaitMs: 60_000 });
-			try {
-				const tails: string[] = [];
-				const ends: string[] = [];
-				const tailStarted = Promise.withResolvers<void>();
-				const finalDelivered = Promise.withResolvers<void>();
-				driver.onEvent((event) => {
-					if (event.type === TAIL_WAIT_START_EVENT) {
-						tails.push(String(event.opRef));
-						tailStarted.resolve();
-					}
-					if (event.type === TAIL_WAIT_END_EVENT) ends.push(String(event.opRef));
-				});
-				const finals: Array<{ opRef: string; status: string }> = [];
-				driver.onFinal((final) => {
-					finals.push(final);
-					finalDelivered.resolve();
-				});
-				const opRef = await driver.prompt("a");
-				peer.push({ type: "prompt_result", id: opRef, status: "completed", agentInvoked: true, sessionSettled: false });
-				await within(tailStarted.promise, 2000, "tail wait start");
-				expect(tails).toEqual([opRef]);
-				expect(finals).toEqual([]);
-				// The wait is live: it polls get_state while the session is unsettled.
-				await within(
-					peer.command((c) => c.type === "get_state"),
-					2000,
-					"tail poll",
-				);
-				// The second result ends the turn: the final is delivered and the wait ends with it.
-				peer.push({ type: "prompt_result", id: opRef, status: "completed", agentInvoked: true, sessionSettled: true });
-				await within(finalDelivered.promise, 2000, "second final");
-				await within(driver.state(), 2000, "stream barrier");
-				expect(finals).toHaveLength(1);
-				expect(finals[0]?.status).toBe("completed");
-				expect(ends).toEqual([opRef]);
-				// A later session_settled must not settle the turn a second time: the wait is gone.
-				peer.push({ type: "session_settled" });
-				await within(driver.state(), 2000, "stream barrier");
-				expect(finals).toHaveLength(1);
-				expect(ends).toEqual([opRef]);
-			} finally {
-				await driver.stop();
-			}
+			cleanups.push(() => driver.stop());
+			const tails: string[] = [];
+			const ends: string[] = [];
+			const tailStarted = Promise.withResolvers<void>();
+			const finalDelivered = Promise.withResolvers<void>();
+			driver.onEvent((event) => {
+				if (event.type === TAIL_WAIT_START_EVENT) {
+					tails.push(String(event.opRef));
+					tailStarted.resolve();
+				}
+				if (event.type === TAIL_WAIT_END_EVENT) ends.push(String(event.opRef));
+			});
+			const finals: Array<{ opRef: string; status: string }> = [];
+			driver.onFinal((final) => {
+				finals.push(final);
+				finalDelivered.resolve();
+			});
+			const opRef = await driver.prompt("a");
+			peer.push({ type: "prompt_result", id: opRef, status: "completed", agentInvoked: true, sessionSettled: false });
+			await within(tailStarted.promise, 2000, "tail wait start");
+			expect(tails).toEqual([opRef]);
+			expect(finals).toEqual([]);
+			// The wait is live: it polls get_state while the session is unsettled.
+			await within(
+				peer.command((c) => c.type === "get_state"),
+				2000,
+				"tail poll",
+			);
+			// The second result ends the turn: the final is delivered and the wait ends with it.
+			peer.push({ type: "prompt_result", id: opRef, status: "completed", agentInvoked: true, sessionSettled: true });
+			await within(finalDelivered.promise, 2000, "second final");
+			await within(driver.state(), 2000, "stream barrier");
+			expect(finals).toHaveLength(1);
+			expect(finals[0]?.status).toBe("completed");
+			expect(ends).toEqual([opRef]);
+			// A later session_settled must not settle the turn a second time: the wait is gone.
+			peer.push({ type: "session_settled" });
+			await within(driver.state(), 2000, "stream barrier");
+			expect(finals).toHaveLength(1);
+			expect(ends).toEqual([opRef]);
 		});
 	});
 });
@@ -522,9 +504,8 @@ describe("qa-z-core-rpc", () => {
 describe("qa-x-core-session", () => {
 	let dir: string;
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-qa-x-core-"));
+		dir = tempDir("jabbu-qa-x-core-");
 	});
-	afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 	const sessionLine = (id: string) => JSON.stringify({ type: "session", id });
 	const userLine = (text: string) =>

@@ -30,6 +30,7 @@ import {
 	STALE_STOP_TEXT,
 	STEER_BEFORE_ANSWER_SEEN_NOTE,
 } from "../src/core/mailbox-notices";
+import { readSessionCreateBudget, recordSessionCreateFailure } from "../src/core/mailbox-session-guard";
 import { type MailboxDeps, openOriginSession, type TurnHeadsDeps } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { laneOriginKey, monitorOrigin } from "../src/core/origin-prefixes";
@@ -139,11 +140,18 @@ class SteerFailingDriver extends FakeOmpDriver {
 	}
 	/** Reject `abort()` like a wedged child whose RPC never answers in time. */
 	failAbort = false;
+	/** Set: `abort()` runs it on entry (another writer recording a row meanwhile) and waits on `abortGate`. */
+	duringAbort: (() => void) | undefined;
+	abortGate: PromiseWithResolvers<void> | undefined;
+	readonly abortEntered = Promise.withResolvers<void>();
 	override async abort(): Promise<void> {
 		if (this.failAbort) {
 			this.calls.push("abort-rejected");
 			throw new OmpDriverError("rpc_error", "abort timed out");
 		}
+		this.duringAbort?.();
+		this.abortEntered.resolve();
+		await this.abortGate?.promise;
 		return super.abort();
 	}
 	override async abortAndClearQueue(): Promise<void> {
@@ -847,6 +855,33 @@ describe("mailbox: turn HEADs", () => {
 		expect(committed).toHaveLength(0);
 	});
 
+	test("a live turn whose re-capture lost one repo records the other and leaves only the lost before-HEAD in the cursor", async () => {
+		const heads: Record<string, string> = { "/r/a": "a1", "/r/b": "b1" };
+		const failing = new Set<string>();
+		const { committed } = await watchHeads(heads, {
+			respond: () => {
+				heads["/r/a"] = "a2";
+				heads["/r/b"] = "b2";
+				failing.add("/r/b"); // the turn's final re-capture cannot read B
+				return "커밋했습니다";
+			},
+			deps: {
+				run: async (repo, args) =>
+					failing.has(repo)
+						? { code: 128, stdout: "", stderr: "fatal: not a git repository" }
+						: await scriptedGit(heads).run(repo, args),
+			},
+		});
+		const inbound = msg("커밋해줘");
+		await router.route(inbound);
+		await router.mailbox(ORIGIN).sweepIdle();
+		const opRef = store.getInbound(inbound.platformMessageId)?.opRef ?? "missing";
+		expect(committed).toHaveLength(1);
+		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "a1", headAfter: "a2", endedAt: clock.now() }]);
+		expect(JSON.parse(store.getCursor(`wiki-turn-heads:${opRef}`) ?? "null")).toEqual([["/r/b", "b1"]]);
+		expect(logLines.some((line) => line.includes("turn_head_capture_partial"))).toBe(true);
+	});
+
 	test("a turn killed by a driver exit still reaches onTurnEnded with the commits it made", async () => {
 		const heads: Record<string, string> = { "/r/a": "aaa1" };
 		const { committed } = await watchHeads(heads, { holdTurns: true });
@@ -1472,6 +1507,51 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			expect(store.getInbound(command.platformMessageId)?.state).toBe("discarded");
 			expect(store.getInbound(late.platformMessageId)?.state).not.toBe("discarded");
 		});
+
+		test("a row recorded while the abort is in flight stays pending in the new epoch and runs there", async () => {
+			const first = msg("first");
+			const command = msg("/new-jabbu");
+			const late = msg("arrived during the abort");
+			sentAt([first, 10], [command, 100], [late, 200]);
+			await router.route(first);
+			const old = drivers[0] as SteerFailingDriver;
+			old.abortGate = Promise.withResolvers<void>();
+			old.duringAbort = () => {
+				store.recordInbound({
+					originKey: ORIGIN,
+					platformMessageId: late.platformMessageId,
+					textRef: late.text,
+					threadRef: late.threadRef,
+					injected: false,
+				});
+			};
+			const newing = router.route(command);
+			await old.abortEntered.promise;
+			old.abortGate.resolve();
+			await newing;
+			expect(epochOf()).toBe(2);
+			expect(store.getInbound(late.platformMessageId)?.state).not.toBe("discarded");
+			expect(drivers[1]?.calls.some((call) => call.startsWith("prompt:") && call.includes(late.text))).toBe(true);
+		});
+
+		test("web, lane and slash rows with no send time are judged by ingest time and kept; an earlier row is dropped", async () => {
+			const first = msg("first");
+			const early = msg("!followup early");
+			const command = msg("/new-jabbu");
+			sentAt([early, 20], [command, 500_000]);
+			await router.route(first);
+			await router.route(early);
+			const unknownSendTime = [
+				msg("!followup web", { platformMessageId: "w_0123456789abcdef:1" }),
+				msg("!followup lane", { platformMessageId: "lane:work:steer:1" }),
+				msg("!followup slash", { platformMessageId: "slash:300000000000000001:abcdef" }),
+			];
+			for (const row of unknownSendTime) await router.route(row);
+			await router.route(command);
+			expect(epochOf()).toBe(2);
+			expect(store.getInbound(early.platformMessageId)?.state).toBe("discarded");
+			for (const row of unknownSendTime) expect(store.getInbound(row.platformMessageId)?.state).not.toBe("discarded");
+		});
 	});
 
 	test("an abort that throws: the child is stopped without another state() call, the answer stays, the next message reopens the same session", async () => {
@@ -1641,6 +1721,81 @@ describe("mailbox: session restore model heal (2026-10-27 사고)", () => {
 		);
 		expect(drivers).toHaveLength(2); // the failed child and the retry child
 		expect(drivers.flatMap((driver) => driver.calls).filter((call) => call.startsWith("prompt:"))).toEqual([]);
+	});
+
+	describe("heal retry past the session-create hold", () => {
+		const FALLBACK = "zai/glm-5.3";
+		/** Two earlier consecutive restore failures: the next one reaches the hold limit. */
+		const seedTwoFailures = () => {
+			const log = createLogger({ sink: (line) => logLines.push(line), clock, redact });
+			for (let i = 0; i < 2; i += 1)
+				recordSessionCreateFailure(store, ORIGIN, "Could not restore model", clock.now(), log);
+		};
+		const healed = () => logLines.some((line) => line.includes("model_file_healed"));
+		const bodies = () => store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body);
+
+		test("the third restore failure is healed and the retry opens the session instead of hitting the hold", async () => {
+			driverOptions = { models: [FALLBACK] };
+			const { file } = savedSession({ defaultModel: FALLBACK, restoreListed: [FALLBACK] });
+			seedTwoFailures();
+			const row = msg("다시 가자");
+			await router.route(row);
+			expect(lastModelChangeOf(file)).toBe(FALLBACK);
+			expect(healed()).toBe(true);
+			expect(readSessionCreateBudget(store, ORIGIN)).toBeUndefined();
+			expect(store.getInbound(row.platformMessageId)?.state).not.toBe("failed_notified");
+			expect(drivers.at(-1)?.calls.some((call) => call.startsWith("prompt:") && call.includes("다시 가자"))).toBe(true);
+		});
+
+		test("a retry that fails again after the heal re-locks the budget at the hold limit", async () => {
+			savedSession({ defaultModel: FALLBACK, restoreListed: [] });
+			seedTwoFailures();
+			const row = msg("계속 실패");
+			await router.route(row);
+			expect(drivers).toHaveLength(2);
+			expect(readSessionCreateBudget(store, ORIGIN)).toMatchObject({ failures: 3, exhausted: true });
+			expect(store.getInbound(row.platformMessageId)?.state).toBe("failed_notified");
+		});
+
+		test("!model heals the session once and retries its reply once", async () => {
+			driverOptions = { models: [FALLBACK] };
+			const { file } = savedSession({ defaultModel: FALLBACK, restoreListed: [FALLBACK] });
+			await router.route(msg("!model"));
+			expect(lastModelChangeOf(file)).toBe(FALLBACK);
+			expect(healed()).toBe(true);
+			expect(drivers).toHaveLength(2);
+			expect(bodies().some((body) => body.includes("현재 모델"))).toBe(true);
+		});
+
+		test("!resume heals the session once and retries its reply once", async () => {
+			driverOptions = { models: [FALLBACK] };
+			const { file } = savedSession({ defaultModel: FALLBACK, restoreListed: [FALLBACK] });
+			await router.route(msg("!resume 5eed"));
+			expect(lastModelChangeOf(file)).toBe(FALLBACK);
+			expect(healed()).toBe(true);
+			expect(bodies().some((body) => body.includes("이어갑니다"))).toBe(true);
+		});
+
+		test("the picker's model choice heals the session once and retries once", async () => {
+			driverOptions = { models: [FALLBACK] };
+			const { file } = savedSession({ defaultModel: FALLBACK, restoreListed: [FALLBACK] });
+			store.ensureOrigin(ORIGIN, dirname(file));
+			const result = await router.mailbox(ORIGIN).applyPickerCommand({ kind: "model", arg: FALLBACK }, "picker-thread");
+			expect(result.ok).toBe(true);
+			expect(result.text).toContain(FALLBACK);
+			expect(lastModelChangeOf(file)).toBe(FALLBACK);
+			expect(healed()).toBe(true);
+			expect(drivers).toHaveLength(2);
+		});
+
+		test("a picker choice whose retry fails again propagates the error after one heal", async () => {
+			const { file } = savedSession({ defaultModel: FALLBACK, restoreListed: [] });
+			store.ensureOrigin(ORIGIN, dirname(file));
+			await expect(
+				router.mailbox(ORIGIN).applyPickerCommand({ kind: "model", arg: FALLBACK }, "picker-thread"),
+			).rejects.toThrow("Could not restore model");
+			expect(drivers).toHaveLength(2);
+		});
 	});
 
 	test("a non-model start failure never touches the session file", async () => {
@@ -2882,8 +3037,33 @@ describe("mailbox: session resume check", () => {
 	});
 });
 
-/** Can deliver an event at a moment the test picks, e.g. from inside a final listener. */
-class LoopDriver extends ListeningDriver {}
+/** Can deliver an event or a final at a moment the test picks; `abortGate` holds `abort()` until the test lets it return. */
+class LoopDriver extends ListeningDriver {
+	readonly #finals = new Set<(final: OmpFinal) => void>();
+	readonly abortEntered = Promise.withResolvers<void>();
+	abortGate: PromiseWithResolvers<void> | undefined;
+
+	override onFinal(listener: (final: OmpFinal) => void): () => void {
+		this.#finals.add(listener);
+		const off = super.onFinal(listener);
+		return () => {
+			this.#finals.delete(listener);
+			off();
+		};
+	}
+
+	/** Test control: the child reports `final` now, through every subscriber. */
+	emitFinal(final: OmpFinal): void {
+		for (const listener of this.#finals) listener(final);
+	}
+
+	override async abort(): Promise<void> {
+		if (this.abortGate === undefined) return super.abort();
+		this.calls.push("abort");
+		this.abortEntered.resolve();
+		await this.abortGate.promise;
+	}
+}
 
 describe("mailbox: tool repeat loop (stuck-loop)", () => {
 	const LOOP_ORIGIN = "discord/dm/200000000000000011";
@@ -2973,6 +3153,39 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 		expect(loops).toEqual([]);
 		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
 		expect(loopBodies()).toEqual([`ECHO ${turn("테스트 고쳐", LOOP_ORIGIN)}`]);
+	});
+
+	test("a completed final that lands while the abort is awaited settles the turn as answered, not as stuck-loop", async () => {
+		const { mailbox, row, driver } = await loopTurn({ holdTurns: true, events: pairs(6) });
+		driver.abortGate = Promise.withResolvers<void>();
+		await within(driver.abortEntered.promise, 2000, "the stuck-loop abort to start");
+		const opRef = store.getInbound(row.platformMessageId)?.opRef ?? "missing";
+		driver.emitFinal({ opRef, status: "completed", text: "정상 완료 답" });
+		driver.abortGate.resolve();
+		await mailbox.sweepIdle();
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
+		const bodies = loopBodies();
+		expect(bodies).toHaveLength(1);
+		expect(bodies[0]).toContain("정상 완료 답");
+		expect(bodies.some((body) => body.includes("stuck-loop"))).toBe(false);
+	});
+
+	test("a final that already arrived before the queued stuck abort runs skips stuck_loop_cancel, onStuckLoop and abort", async () => {
+		const { mailbox, row, driver } = await loopTurn({ holdTurns: true, events: [...pairs(5), start(6)] });
+		const sixth = Promise.withResolvers<void>();
+		driver.onEvent((event) => {
+			if (event.type === "tool_execution_start" && event.toolCallId === "loop-6") sixth.resolve();
+		});
+		await within(sixth.promise, 2000, "the 6th repeated call to start");
+		// The 6th end queues the stuck abort; the final then lands synchronously, before that queued abort runs.
+		driver.emitEvent(end(6));
+		const opRef = store.getInbound(row.platformMessageId)?.opRef ?? "missing";
+		driver.emitFinal({ opRef, status: "completed", text: "정상 완료 답" });
+		await mailbox.sweepIdle();
+		expect(loops).toEqual([]);
+		expect(driver.calls).not.toContain("abort");
+		expect(logLines.some((line) => line.includes("stuck_loop_cancel"))).toBe(false);
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
 	});
 
 	test("qa50b K-2: an abort that throws stops the child before the turn is settled as failed", async () => {

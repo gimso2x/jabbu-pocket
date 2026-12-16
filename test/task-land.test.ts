@@ -830,6 +830,35 @@ describe("task-land-remote-ff", () => {
 		});
 	});
 
+	describe("landTask pause (AC-5 a)", () => {
+		const row = { taskId: "T-1" } as TaskRow;
+		const base = (over: Partial<TaskLandDeps>): { deps: TaskLandDeps; prCalls: string[] } => {
+			const prCalls: string[] = [];
+			const deps = {
+				mode: "auto",
+				holdReason: () => undefined,
+				pr: async (task: TaskRow) => {
+					prCalls.push(task.taskId);
+					return { state: "pr-open" as const, url: "https://github.com/acme/widgets/pull/1" };
+				},
+				...over,
+			} as TaskLandDeps;
+			return { deps, prCalls };
+		};
+
+		test("a paused task is blocked before the PR landing: no push, no PR", async () => {
+			const { deps, prCalls } = base({ pausedReason: () => "멈춤 중" });
+			expect(await landTask(row, deps)).toEqual({ state: "blocked", reason: "멈춤 중" });
+			expect(prCalls).toEqual([]);
+		});
+
+		test("control: a freeze alone does not stop the PR landing from starting", async () => {
+			const { deps, prCalls } = base({ pausedReason: () => undefined, holdReason: () => "동결 중" });
+			expect(await landTask(row, deps)).toMatchObject({ state: "pr-open" });
+			expect(prCalls).toEqual(["T-1"]);
+		});
+	});
+
 	describe("landTaskFor: 원격 ff만 새 경로로 보내고 나머지는 코어 반영 그대로다", () => {
 		test("pr 모드·모드 없음은 taskLand(seam)로, 원격 ff 모드는 원격 ff 반영으로 간다", async () => {
 			const w = world();

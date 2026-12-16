@@ -808,6 +808,48 @@ describe("task-pr-land", () => {
 		});
 	});
 
+	describe("멈춤: 오너 pause는 push·PR·rework보다 먼저 막는다 (AC-5 a)", () => {
+		/** An owner pause on a task in review: `pauseTask` takes working tasks only, so it goes out and back. */
+		function pauseInReview(taskId: string): void {
+			const tasks = w.daemon.store.tasks;
+			tasks.transition(taskId, "working", "bot", "pause");
+			tasks.pauseTask(taskId);
+			tasks.transition(taskId, "review", "bot");
+		}
+
+		test("a pause that comes while planning (right after planTaskPrLand) blocks before any push or PR", async () => {
+			const { row } = w.seed();
+			w.judge = async (task) => {
+				pauseInReview(task.taskId);
+				return passed();
+			};
+			const outcome = await w.daemon.autoLand(row);
+			expect(outcome).toMatchObject({ state: "blocked", reason: expect.stringContaining("멈춤 중") });
+			expect(pushes()).toHaveLength(0);
+			expect(ghCalls()).toHaveLength(0);
+			expect(w.row(row.taskId).status).toBe("review");
+		});
+
+		test("control: not paused, the same landing opens the PR", async () => {
+			await open();
+			expect(pushes().length).toBeGreaterThan(0);
+		});
+
+		test("a pause that comes before #rework stops it: the worker is not woken, the record is blocked", async () => {
+			const { row } = await open();
+			const sha = w.record(row.taskId)?.sha ?? "";
+			w.fake.setCi(sha, "failure", ["test"]);
+			pauseInReview(row.taskId);
+			await w.poll();
+			expect(w.record(row.taskId)).toMatchObject({ state: "blocked" });
+			expect(w.row(row.taskId).status).toBe("review");
+			expect(
+				w.herdr.filter((cmd) => cmd[2] === "prompt" && (cmd[4] ?? "").includes("PR 반영을 마치지 못했습니다")),
+			).toHaveLength(0);
+			expect(w.fake.callsOf("gh", "merge")).toHaveLength(0);
+		});
+	});
+
 	describe("AC-4 autoMerge:false — 코어는 머지하지 않고 오너의 버튼을 기다린다", () => {
 		/** The world `beforeEach` built is replaced by one whose repository has `autoMerge: false` (the old one stopped). */
 		async function worldWithoutAutomation(options: { requiredChecks?: string[] } = {}): Promise<void> {

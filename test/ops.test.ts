@@ -27,6 +27,7 @@ import { isProviderLimit, type ProviderLimitInfo, type StallEscalation, type Tur
 import { toolActivityText } from "../src/core/mailbox-helpers";
 import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
+import { taskOriginKey } from "../src/core/origin-prefixes";
 import {
 	FIRST_EVENT_STALL_MS,
 	type InboundRecord,
@@ -53,11 +54,14 @@ import { readStamp, runBackup, STAMP_FILE } from "../src/ops/backup";
 import { BackupError } from "../src/ops/backup-error";
 import { collectGates, INBOUND_STARVATION_MS, SWEEP_STALLED_MS, TURNS_FAILING_WINDOW_MS } from "../src/ops/gates";
 import { type GcOptions, type GcResult, gcSessions } from "../src/ops/gc";
+import { activeWorkOrigins } from "../src/ops/gc-lanes";
 import { SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
 import { LOG_FILES, LOG_MAX_BYTES, LogDirError, openLogSink, rotatingFileSink } from "../src/ops/logfile";
 import { redact } from "../src/redact";
 import { ALERT_INCIDENT_REPEAT_MS, type Store } from "../src/store/db";
+import { normalizeIncidentError } from "../src/store/incidents";
 import { localDay } from "../src/time";
+import { hasTable } from "../src/turn/gc-ledger";
 import {
 	BOT,
 	CHANNEL,
@@ -2829,6 +2833,92 @@ describe("jabbu-pocket gc: closed lane and finished task origins", () => {
 		expect(existsSync(sessionOf("jabbu/task/done-task"))).toBe(false);
 		expect(existsSync(sessionOf("jabbu/work/open-lane"))).toBe(true);
 		expect(existsSync(sessionOf("jabbu/task/live-task"))).toBe(true);
+	});
+});
+
+describe("jabbu-pocket gc: worker origins of unfinished [TASK] rows", () => {
+	let home: TestHome;
+	const sessionOf = (origin: string) => sessionDirFor(join(home.dir, "sessions"), origin, 1);
+	const kept = ["w-working", "w-blocked", "w-review"].map(taskOriginKey);
+	const done = taskOriginKey("w-done");
+	const insertTask =
+		"INSERT INTO tasks (task_id,title,risk,origin_key,thread_ref,repo,worktree,branch,agent,status,acceptance_json,created_at,updated_at) VALUES (?,'t','L1',?,?,'/tmp','/tmp','b',?,?,'[]',1,1)";
+
+	beforeEach(() => {
+		home = makeHome("jabbu-gc-task-origins-");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		for (const origin of [...kept, done]) {
+			store.ensureOrigin(origin, sessionOf(origin));
+			makeBackdatedSession(sessionOf(origin), 60, { backdateParent: true });
+		}
+		store.close();
+		const db = new Database(join(home.dir, "jabbu.db"), { strict: true });
+		// The task's own origin_key differs from the worker's, so only the agent-derived key can protect the worker.
+		// The last row is a control: an unfinished row whose agent is empty must neither protect anything nor fail the run.
+		const rows: Array<[string, string]> = [
+			["working", "w-working"],
+			["blocked", "w-blocked"],
+			["review", "w-review"],
+			["done", "w-done"],
+			["working", ""],
+		];
+		for (const [i, [status, agent]] of rows.entries())
+			db.run(insertTask, [`T-${i}`, `jabbu/task/own-${agent || "empty"}`, `r${i}`, agent, status]);
+		db.close();
+	});
+	afterEach(() => home.remove());
+
+	test("working, blocked and review workers keep their session directory and origins row; a done worker is removed", () => {
+		const result = runGc(home.dir);
+		for (const origin of kept) {
+			expect(existsSync(sessionOf(origin))).toBe(true);
+			expect(result.workOriginsRemoved).not.toContain(origin);
+			expect(hasOrigin(home.dir, origin)).toBe(true);
+		}
+		expect(result.workOriginsRemoved).toEqual([done]);
+		expect(existsSync(sessionOf(done))).toBe(false);
+		expect(hasOrigin(home.dir, done)).toBe(false);
+	});
+
+	test("activeWorkOrigins adds the agent origin and ignores an empty or NULL agent", () => {
+		const db = new Database(join(home.dir, "jabbu.db"), { strict: true });
+		try {
+			const active = activeWorkOrigins(db, hasTable);
+			expect(active.has(kept[0] as string)).toBe(true);
+			expect(active.has(done)).toBe(false);
+			expect(active.has(taskOriginKey(""))).toBe(false);
+			expect(active.has("jabbu/task/own-empty")).toBe(true);
+		} finally {
+			db.close();
+		}
+		const loose = new Database(":memory:", { strict: true });
+		try {
+			loose.run("CREATE TABLE tasks (origin_key TEXT, agent TEXT, status TEXT)");
+			loose.run("INSERT INTO tasks VALUES ('jabbu/task/own-null', NULL, 'review')");
+			expect([...activeWorkOrigins(loose, hasTable)]).toEqual(["jabbu/task/own-null"]);
+		} finally {
+			loose.close();
+		}
+	});
+});
+
+describe("normalizeIncidentError linear-time scan", () => {
+	test("stays linear on long digit runs and keeps its output", () => {
+		const timed = (n: number): number => {
+			const start = performance.now();
+			normalizeIncidentError("1".repeat(n));
+			return performance.now() - start;
+		};
+		expect(["timeout after 603s", "timeout after 611s", "code 42"].map(normalizeIncidentError)).toEqual([
+			"timeout after N",
+			"timeout after N",
+			"code 42",
+		]);
+		timed(4000);
+		const small = timed(4000);
+		const big = timed(64000);
+		expect(big).toBeLessThan(500);
+		expect(big / Math.max(small, 0.25)).toBeLessThanOrEqual(20);
 	});
 });
 

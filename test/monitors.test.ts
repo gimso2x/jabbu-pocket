@@ -2934,3 +2934,142 @@ describe("monitors-uncertain-restart", () => {
 		});
 	});
 });
+
+describe("monitors-boundaries", () => {
+	const T0 = Date.UTC(2026, 5, 1, 0, 0, 0);
+	const MINUTE = 60_000;
+	const HOUR = 60 * MINUTE;
+	let rig: MonitorRig;
+	let routed: string[];
+	beforeEach(() => {
+		rig = makeMonitorRig("jabbu-monitors-boundaries-", T0);
+		routed = [];
+	});
+	afterEach(() => rig.cleanup());
+
+	const OWNER_HOME = { platform: "discord", conversationId: "123456789012345678" } as const; // gitleaks:allow (fake snowflake)
+	const atSpec = (name: string) => ({
+		name,
+		trigger: { kind: "at" as const, at: new Date(T0 + 365 * 24 * HOUR).toISOString() },
+		instruction: "do it",
+		overlap: "queue" as const,
+		enabled: true,
+	});
+	const rawRun = (sql: string, ...params: string[]) => {
+		const db = new Database(join(rig.dir, "jabbu.db"), { strict: true });
+		db.run(sql, params);
+		db.close();
+	};
+	/** A dispatched event whose inbound row exists, as the dispatch pass leaves it. */
+	function dispatchedEvent(name: string) {
+		const { store } = rig;
+		const monitor = store.monitors.addMonitor(atSpec(name));
+		const event = store.monitors.admitManual(monitor.id, "p");
+		const origin = monitorOrigin(monitor.id);
+		const inboundId = `monitor:${monitor.id}:${event.eventId}:1`;
+		store.ensureOrigin(origin, "sess/test");
+		store.recordInbound({ originKey: origin, platformMessageId: inboundId, textRef: "prompt" });
+		expect(store.monitors.markDispatched(event.eventId, inboundId)).toBe(true);
+		return { monitor, event, origin, inboundId };
+	}
+
+	test("a lingering event of an unsupported row is skipped, never routed", async () => {
+		const { store } = rig;
+		store.setOwnerHome(OWNER_HOME);
+		rig.makeScheduler({
+			router: {
+				route: async (record) => {
+					routed.push(record.platformMessageId);
+				},
+				newEpochIfIdle: async () => false,
+			},
+		});
+		const monitor = store.monitors.addMonitor(atSpec("hook"));
+		const event = store.monitors.admitManual(monitor.id, "p");
+		rawRun(
+			"UPDATE monitors SET trigger_json = ? WHERE id = ?",
+			JSON.stringify({ kind: "webhook", id: "x", token: "t" }),
+			monitor.id,
+		);
+
+		await rig.tick();
+		expect(routed).toEqual([]);
+		const settled = store.monitors.getEvent(event.eventId);
+		expect(settled?.stage).toBe("skipped");
+		expect(settled?.error).toBe("unsupported_trigger");
+	});
+
+	test("the script check cursor is stored in guarded time under a +2h wall jump", async () => {
+		const { store, clock } = rig;
+		store.setOwnerHome(OWNER_HOME);
+		const script = rig.writeScript("quiet.sh", "#!/bin/sh\nexit 1\n");
+		const monitor = store.monitors.addMonitor({
+			name: "chk",
+			trigger: { kind: "script", command: [script], intervalMs: MINUTE },
+			instruction: "x",
+			overlap: "queue",
+			enabled: true,
+		});
+		const scheduler = rig.makeScheduler();
+		await scheduler.tick(); // anchors the jump guard at T0
+		await scheduler.idle();
+		clock.advance(2 * MINUTE);
+		clock.advanceWall(2 * HOUR); // wall steps ahead of the monotonic clock
+		await scheduler.tick();
+		await scheduler.idle();
+		const cursor = store.monitors.getMonitor(monitor.id)?.cursorAt ?? 0;
+		expect(cursor).toBeLessThan(clock.now() - HOUR); // not the jumped wall time
+		expect(cursor).toBeLessThanOrEqual(clock.monoNow() + 10_000);
+	});
+
+	test("settleFailed outside the scheduler stores next_attempt_at in guarded time under a +2h wall jump", async () => {
+		const { store, clock } = rig;
+		store.setOwnerHome(OWNER_HOME);
+		const monitor = store.monitors.addMonitor(atSpec("retry"));
+		const event = store.monitors.admitManual(monitor.id, "p");
+		expect(store.monitors.dispatchable(clock.now()).length).toBe(1); // anchors the ledger's guard
+		expect(store.monitors.markDispatched(event.eventId, `monitor:${monitor.id}:${event.eventId}:1`)).toBe(true);
+		clock.advance(MINUTE);
+		clock.advanceWall(2 * HOUR);
+		const failed = store.failMonitorEvent(event.eventId, "[turn failed] boom");
+		expect(failed).toBeUndefined(); // retry path: no terminal notice
+		const row = store.monitors.getEvent(event.eventId);
+		expect(row?.stage).toBe("failed");
+		// First backoff is 10 min on the guarded clock (T0 + 1 min + tolerance at most), not wall + 2h.
+		expect(row?.nextAttemptAt ?? 0).toBeLessThan(clock.now() - HOUR);
+		expect(row?.nextAttemptAt ?? 0).toBeGreaterThanOrEqual(T0 + MINUTE + 10 * MINUTE);
+	});
+
+	test("a normal answer resets check_error_streak to 0", () => {
+		const { store } = rig;
+		store.setOwnerHome(OWNER_HOME);
+		const { monitor, event, origin, inboundId } = dispatchedEvent("streak");
+		for (let i = 0; i < 3; i++) store.monitors.recordCheckError(monitor.id, "spawn EACCES");
+		expect(store.monitors.getMonitor(monitor.id)?.checkErrorStreak).toBe(3);
+
+		store.markDispatched(inboundId, { opRef: "op-1", entryCursor: null });
+		store.recordAnswer({ originKey: origin, opRef: "op-1", threadRef: "x", parts: ["all fine"] });
+
+		expect(store.monitors.getEvent(event.eventId)?.stage).not.toBe("dispatched");
+		expect(store.monitors.getMonitor(monitor.id)?.checkErrorStreak).toBe(0);
+	});
+
+	test.each(["uncertain", "discarded"] as const)(
+		"a dispatched event whose inbound turns %s at runtime is failed by the next dispatch pass",
+		async (state) => {
+			const { store } = rig;
+			store.setOwnerHome(OWNER_HOME);
+			const { event, inboundId } = dispatchedEvent("stuck");
+			// Runtime transition after start(): nothing but the dispatch pass can notice it.
+			if (state === "uncertain") store.markUncertain(inboundId, "send_interrupted");
+			else store.discard(inboundId);
+			expect(store.monitors.getEvent(event.eventId)?.stage).toBe("dispatched");
+
+			await rig.tick();
+			const row = store.monitors.getEvent(event.eventId);
+			expect(row?.stage).toBe("failed");
+			expect(row?.error).toBe("[turn failed] send_interrupted");
+			expect(row?.attempts).toBe(1);
+		},
+	);
+});

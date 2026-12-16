@@ -19,6 +19,7 @@ import {
 	type StallEscalation,
 	type TurnFailureEscalation,
 } from "../src/core/mailbox";
+import { STUCK_LOOP_PREFIX, stuckCancelReason } from "../src/core/stuck";
 import { COMMAND_TEXT } from "../src/core/types";
 import { DaemonStore } from "../src/daemon/daemon-store";
 import {
@@ -784,5 +785,18 @@ describe("formatProviderLimitNotice", () => {
 		const text = formatProviderLimitNotice(info(`${"x".repeat(158)}🔥${"y".repeat(50)}`), 1);
 		expect(text).toContain("🔥");
 		expect(text).not.toMatch(LONE_SURROGATE);
+	});
+});
+
+describe("classifyFailure: transient vs stuck-loop", () => {
+	test.each([
+		["HTTP 500 Internal Server Error", "transient"],
+		["processed 500 items", "unknown"],
+		["You exceeded your current quota, please check your plan and billing", "provider_limit"],
+		...["quota_check", "rate_limit_status", "timeout_probe"].map((tool) => [stuckCancelReason(tool, 6), "unknown"]),
+	])("%s -> %s", (text, kind) => expect(String(classifyFailure(text as string).kind)).toBe(String(kind)));
+
+	test("a stuck-loop reason carries the stuck-loop prefix", () => {
+		expect(stuckCancelReason("quota_check", 6).startsWith(STUCK_LOOP_PREFIX)).toBe(true);
 	});
 });

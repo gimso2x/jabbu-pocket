@@ -452,6 +452,55 @@ describe("presets", () => {
 		});
 	});
 
+	describe("jabbu_set_preset after a config reload", () => {
+		const signal = new AbortController().signal;
+		/** A tool built once; `config` is the live object a reload mutates afterwards. */
+		function toolOverLiveConfig(presets: Record<string, PresetConfig> | undefined) {
+			const dir = tempDir("jabbu-reload-preset-");
+			const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store.ensureOrigin(CHANNEL, join(dir, "sessions"));
+			const config: { presets?: Record<string, PresetConfig> } = presets === undefined ? {} : { presets };
+			const ctx = {
+				options: { config },
+				store,
+				channels: registryOf(),
+				log: createLogger({ sink: () => {}, clock, redact }),
+				router: { mailbox: () => ({ stopWhenIdle: async () => {} }) },
+			} as unknown as DaemonContext;
+			const [tool] = buildPresetTool(ctx, CHANNEL);
+			if (tool === undefined) throw new Error("no preset tool");
+			return { config, store, tool };
+		}
+
+		test("a preset added by a reload is selectable and a removed one is reported as missing", async () => {
+			const { config, store, tool } = toolOverLiveConfig({ claude: PRESETS.claude as PresetConfig });
+			try {
+				expect(await tool.execute({ preset: "codex" }, { signal })).toContain("그런 프리셋이 없습니다");
+				config.presets = { ...PRESETS, codex: { label: "Codex" } };
+				expect(await tool.execute({ preset: "codex" }, { signal })).toContain("Codex");
+				config.presets = { codex: { label: "Codex" } };
+				const answer = await tool.execute({ preset: "claude" }, { signal });
+				expect(answer).toContain("그런 프리셋이 없습니다");
+				expect(answer).toContain("있는 프리셋: codex");
+			} finally {
+				store.close();
+			}
+		});
+
+		test("presets removed or emptied by a reload answer instead of throwing", async () => {
+			const { config, store, tool } = toolOverLiveConfig(PRESETS);
+			try {
+				delete config.presets;
+				expect(await tool.execute({ preset: "claude" }, { signal })).toBe("설정된 프리셋이 없습니다.");
+				config.presets = {};
+				expect(await tool.execute({ preset: "claude" }, { signal })).toBe("설정된 프리셋이 없습니다.");
+				expect(store.getCursor(presetCursorKey(CHANNEL))).toBeUndefined();
+			} finally {
+				store.close();
+			}
+		});
+	});
+
 	describe("the child settings a preset lays over config", () => {
 		test("a thread opens under its channel's preset and a channel keeps config", () => {
 			const config = { ...baseConfig } as JabbuConfig;

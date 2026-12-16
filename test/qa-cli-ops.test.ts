@@ -7,7 +7,6 @@ import {
 	lstatSync,
 	lutimesSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -15,7 +14,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { doctorCommand } from "../src/cli/index";
 import { initCommand } from "../src/cli/init";
@@ -52,7 +51,31 @@ import { runCliCaptured } from "./helpers/cli-captured";
 import { ROOMY_STATFS } from "./helpers/disk";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
 import { isRoot } from "./helpers/privileges";
-import { trackedTempDir } from "./helpers/tracked-temp-dir";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+	for (const fn of cleanups.splice(0).reverse()) fn();
+});
+/** A bot home removed after the test (after any cleanup queued once it exists). */
+function newHome(prefix: string) {
+	const home = makeHome(prefix);
+	cleanups.push(home.remove);
+	return home;
+}
+
+/** Rewrites a bot home's config.json as its current content with `patch` laid over it; returns the content before. */
+function patchConfig(configPath: string, patch: Record<string, unknown>): Record<string, unknown> {
+	const base = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+	writeFileSync(configPath, JSON.stringify({ ...base, ...patch }), { mode: 0o600 });
+	return base;
+}
+
+const INBOUND_DDL =
+	"CREATE TABLE inbound (inbound_id INTEGER PRIMARY KEY AUTOINCREMENT, platform_message_id TEXT, origin_key TEXT NOT NULL, epoch INTEGER NOT NULL, text_ref TEXT, state TEXT NOT NULL, created_at INTEGER NOT NULL)";
+const ORIGINS_DDL =
+	"CREATE TABLE origins (origin_key TEXT PRIMARY KEY, epoch INTEGER NOT NULL, session_dir TEXT NOT NULL, updated_at INTEGER NOT NULL)";
 
 describe("qa-ab-cli-ops", () => {
 	const OWNER = "100000000000000001";
@@ -61,11 +84,7 @@ describe("qa-ab-cli-ops", () => {
 	let tempRoot: string;
 
 	beforeEach(() => {
-		tempRoot = mkdtempSync(join(tmpdir(), "jabbu-qa-ab-cli-"));
-	});
-
-	afterEach(() => {
-		rmSync(tempRoot, { recursive: true, force: true });
+		tempRoot = tempDir("jabbu-qa-ab-cli-");
 	});
 
 	function fakeOmp(): string {
@@ -131,44 +150,37 @@ describe("qa-ab-cli-ops", () => {
 		});
 
 		test("#4: doctor escapes control characters and OSC sequences from remote ssh/herdr output", async () => {
-			const botHome = makeHome("jabbu-qa-ab-doc-");
-			try {
-				const cfgPath = join(botHome.dir, "config.json");
-				const cfg = JSON.parse(await Bun.file(cfgPath).text()) as Record<string, unknown>;
-				cfg.herdr = { bin: "/usr/local/bin/herdr" };
-				cfg.dispatchHosts = {
-					box1: { ssh: "host1" },
-					box2: { ssh: "host2" },
-				};
-				writeFileSync(cfgPath, JSON.stringify(cfg));
-				const run: ProcessRunner = async (argv) => {
-					if (argv.includes("--version")) {
-						return { code: 0, stdout: "herdr 1.0\r\u001b[2Kfake", stderr: "", timedOut: false };
-					}
-					if (argv.includes("integration")) {
-						if (argv.includes("host1")) {
-							return { code: 0, stdout: "omp: outdated\u001b]52;c;Yg==\u0007\n", stderr: "", timedOut: false };
-						}
-						return { code: 1, stdout: "", stderr: "\u001b[2K\rfake line", timedOut: false };
-					}
-					return { code: 1, stdout: "", stderr: "ssh err\r\u001b]52;c;Yw==\u0007", timedOut: false };
-				};
-				const lines: string[] = [];
-				await doctorCommand(botHome.dir, (line) => lines.push(line), {
-					doctor: async () => 0,
-					run,
-				});
-				expect(lines.length).toBeGreaterThan(2);
-				for (const line of lines) {
-					expect(
-						[...line].some((ch) => {
-							const code = ch.charCodeAt(0);
-							return code < 0x20 || (code >= 0x7f && code <= 0x9f);
-						}),
-					).toBe(false);
+			const botHome = newHome("jabbu-qa-ab-doc-");
+			const cfgPath = join(botHome.dir, "config.json");
+			patchConfig(cfgPath, {
+				herdr: { bin: "/usr/local/bin/herdr" },
+				dispatchHosts: { box1: { ssh: "host1" }, box2: { ssh: "host2" } },
+			});
+			const run: ProcessRunner = async (argv) => {
+				if (argv.includes("--version")) {
+					return { code: 0, stdout: "herdr 1.0\r\u001b[2Kfake", stderr: "", timedOut: false };
 				}
-			} finally {
-				botHome.remove();
+				if (argv.includes("integration")) {
+					if (argv.includes("host1")) {
+						return { code: 0, stdout: "omp: outdated\u001b]52;c;Yg==\u0007\n", stderr: "", timedOut: false };
+					}
+					return { code: 1, stdout: "", stderr: "\u001b[2K\rfake line", timedOut: false };
+				}
+				return { code: 1, stdout: "", stderr: "ssh err\r\u001b]52;c;Yw==\u0007", timedOut: false };
+			};
+			const lines: string[] = [];
+			await doctorCommand(botHome.dir, (line) => lines.push(line), {
+				doctor: async () => 0,
+				run,
+			});
+			expect(lines.length).toBeGreaterThan(2);
+			for (const line of lines) {
+				expect(
+					[...line].some((ch) => {
+						const code = ch.charCodeAt(0);
+						return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+					}),
+				).toBe(false);
 			}
 		});
 
@@ -249,40 +261,30 @@ describe("qa-ac-cli-ops", () => {
 	let tempRoot: string;
 
 	beforeEach(() => {
-		tempRoot = mkdtempSync(join(tmpdir(), "jabbu-qa-ac-cli-"));
-	});
-
-	afterEach(() => {
-		rmSync(tempRoot, { recursive: true, force: true });
+		tempRoot = tempDir("jabbu-qa-ac-cli-");
 	});
 
 	describe("qa-ac config·cli·ops·prompt 수정", () => {
 		test("#1/#27: dispatchHosts는 빈 이름과 프로토타입 키를 거부하고 소비자는 own key만 읽는다", () => {
-			const home = makeHome("jabbu-qa-ac-cfg-");
-			try {
-				const cfgPath = join(home.dir, "config.json");
-				const base = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
-				for (const badName of ["", "   ", "__proto__", "constructor", "prototype"]) {
-					const next = { ...base, dispatchHosts: JSON.parse(`{"${badName}":{"ssh":"box1"}}`) };
-					writeFileSync(cfgPath, JSON.stringify(next));
-					expect(() => loadConfig(home.dir)).toThrow(/config_invalid/);
-				}
-				writeFileSync(cfgPath, JSON.stringify(base));
-				const opt = herdrOptionsOf(
-					{ options: { config: { ...loadConfig(home.dir), dispatchHosts: {} } } } as unknown as Parameters<
-						typeof herdrOptionsOf
-					>[0],
-					{
-						taskId: "T-1",
-						host: "constructor",
-						agent: "t-1",
-						runtime: "herdr",
-					} as unknown as Parameters<typeof herdrOptionsOf>[1],
-				);
-				expect(opt.sshTarget).toBeUndefined();
-			} finally {
-				rmSync(home.dir, { recursive: true, force: true });
+			const home = newHome("jabbu-qa-ac-cfg-");
+			const cfgPath = join(home.dir, "config.json");
+			for (const badName of ["", "   ", "__proto__", "constructor", "prototype"]) {
+				patchConfig(cfgPath, { dispatchHosts: JSON.parse(`{"${badName}":{"ssh":"box1"}}`) });
+				expect(() => loadConfig(home.dir)).toThrow(/config_invalid/);
 			}
+			patchConfig(cfgPath, { dispatchHosts: undefined });
+			const opt = herdrOptionsOf(
+				{ options: { config: { ...loadConfig(home.dir), dispatchHosts: {} } } } as unknown as Parameters<
+					typeof herdrOptionsOf
+				>[0],
+				{
+					taskId: "T-1",
+					host: "constructor",
+					agent: "t-1",
+					runtime: "herdr",
+				} as unknown as Parameters<typeof herdrOptionsOf>[1],
+			);
+			expect(opt.sshTarget).toBeUndefined();
 		});
 
 		test("taskRuntimeOf: a removed dispatch host is an error, not a local-herdr fallback", () => {
@@ -314,18 +316,13 @@ describe("qa-ac-cli-ops", () => {
 		});
 
 		test("#2: sessionRetentionDays 정수 옵션에 상한(100_000)을 적용한다", () => {
-			const home = makeHome("jabbu-qa-ac-int-");
-			try {
-				const cfgPath = join(home.dir, "config.json");
-				const base = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
-				writeFileSync(cfgPath, JSON.stringify({ ...base, sessionRetentionDays: 100_000 }));
-				expect(loadConfig(home.dir).sessionRetentionDays).toBe(100_000);
-				for (const bad of [1e308, 2 ** 53, 100_001]) {
-					writeFileSync(cfgPath, JSON.stringify({ ...base, sessionRetentionDays: bad }));
-					expect(() => loadConfig(home.dir)).toThrow(/config_invalid/);
-				}
-			} finally {
-				rmSync(home.dir, { recursive: true, force: true });
+			const home = newHome("jabbu-qa-ac-int-");
+			const cfgPath = join(home.dir, "config.json");
+			patchConfig(cfgPath, { sessionRetentionDays: 100_000 });
+			expect(loadConfig(home.dir).sessionRetentionDays).toBe(100_000);
+			for (const bad of [1e308, 2 ** 53, 100_001]) {
+				patchConfig(cfgPath, { sessionRetentionDays: bad });
+				expect(() => loadConfig(home.dir)).toThrow(/config_invalid/);
 			}
 		});
 
@@ -354,71 +351,63 @@ describe("qa-ac-cli-ops", () => {
 		});
 
 		test("#5: unfreeze는 알 수 없는 옵션과 위치 인자를 exit 2로 거부하고 동결을 유지한다", async () => {
-			const home = makeHome("jabbu-qa-ac-unfreeze-");
-			try {
-				writeFreeze(home.dir, { by: "cli", now: Date.now(), reason: "test" });
-				const r1 = await runCliCaptured(["unfreeze", "--dry-run"], { JABBU_HOME: home.dir });
-				expect(r1.code).toBe(2);
-				expect(existsSync(freezePath(home.dir))).toBe(true);
+			const home = newHome("jabbu-qa-ac-unfreeze-");
+			writeFreeze(home.dir, { by: "cli", now: Date.now(), reason: "test" });
+			const r1 = await runCliCaptured(["unfreeze", "--dry-run"], { JABBU_HOME: home.dir });
+			expect(r1.code).toBe(2);
+			expect(existsSync(freezePath(home.dir))).toBe(true);
 
-				const r2 = await runCliCaptured(["unfreeze", "extra"], { JABBU_HOME: home.dir });
-				expect(r2.code).toBe(2);
-				expect(existsSync(freezePath(home.dir))).toBe(true);
+			const r2 = await runCliCaptured(["unfreeze", "extra"], { JABBU_HOME: home.dir });
+			expect(r2.code).toBe(2);
+			expect(existsSync(freezePath(home.dir))).toBe(true);
 
-				const r3 = await runCliCaptured(["unfreeze"], { JABBU_HOME: home.dir });
-				expect(r3.code).toBe(0);
-				expect(existsSync(freezePath(home.dir))).toBe(false);
-			} finally {
-				rmSync(home.dir, { recursive: true, force: true });
-			}
+			const r3 = await runCliCaptured(["unfreeze"], { JABBU_HOME: home.dir });
+			expect(r3.code).toBe(0);
+			expect(existsSync(freezePath(home.dir))).toBe(false);
 		});
 
 		test("#6: restore가 대상 DB 옆 핫 -journal 파일을 pre-restore로 함께 옮긴다", async () => {
-			const home = makeHome("jabbu-qa-ac-restore-");
-			try {
-				const dbPath = join(home.dir, "jabbu.db");
-				const backupPath = join(home.dir, "backup.db");
-				const live = openBotStore(dbPath, { now: () => 1_000 }, "Asia/Seoul");
-				live.ensureOrigin("A-BACKUP", join(home.dir, "sessions", "A", "e1"));
-				live.close();
+			const home = newHome("jabbu-qa-ac-restore-");
+			const dbPath = join(home.dir, "jabbu.db");
+			const backupPath = join(home.dir, "backup.db");
+			const live = openBotStore(dbPath, { now: () => 1_000 }, "Asia/Seoul");
+			live.ensureOrigin("A-BACKUP", join(home.dir, "sessions", "A", "e1"));
+			live.close();
 
-				const bDb = new Database(dbPath, { strict: true });
-				bDb.run("PRAGMA journal_mode = DELETE");
-				bDb.close();
-				copyFileSync(dbPath, backupPath);
+			const bDb = new Database(dbPath, { strict: true });
+			bDb.run("PRAGMA journal_mode = DELETE");
+			bDb.close();
+			copyFileSync(dbPath, backupPath);
 
-				// Create a genuine hot rollback journal on target by capturing mid-transaction db + -journal.
-				const staging = join(tempRoot, "staging.db");
-				copyFileSync(backupPath, staging);
-				const txDb = new Database(staging, { strict: true });
-				txDb.run("PRAGMA journal_mode = DELETE");
-				txDb.run("PRAGMA cache_size = 1");
-				txDb.run("BEGIN IMMEDIATE");
-				txDb.run("UPDATE origins SET origin_key = 'B-UNCOMMITTED' WHERE origin_key = 'A-BACKUP'");
-				copyFileSync(staging, dbPath);
-				copyFileSync(`${staging}-journal`, `${dbPath}-journal`);
-				txDb.run("ROLLBACK");
-				txDb.close();
+			// Create a genuine hot rollback journal on target by capturing mid-transaction db + -journal.
+			const staging = join(tempRoot, "staging.db");
+			copyFileSync(backupPath, staging);
+			const txDb = new Database(staging, { strict: true });
+			txDb.run("PRAGMA journal_mode = DELETE");
+			txDb.run("PRAGMA cache_size = 1");
+			txDb.run("BEGIN IMMEDIATE");
+			txDb.run("UPDATE origins SET origin_key = 'B-UNCOMMITTED' WHERE origin_key = 'A-BACKUP'");
+			copyFileSync(staging, dbPath);
+			copyFileSync(`${staging}-journal`, `${dbPath}-journal`);
+			txDb.run("ROLLBACK");
+			txDb.close();
 
-				const result = await runRestore({
-					homeDir: home.dir,
-					source: backupPath,
-					yes: true,
-					probeDaemon: async () => {
-						throw new Error("no daemon");
-					},
-				});
-				expect(result.applied).toBe(true);
-				expect(existsSync(`${dbPath}-journal`)).toBe(false);
-				expect(existsSync(join(result.plan.preRestoreDir, "jabbu.db-journal"))).toBe(true);
+			const result = await runRestore({
+				homeDir: home.dir,
+				source: backupPath,
+				yes: true,
+				probeDaemon: async () => {
+					throw new Error("no daemon");
+				},
+			});
+			expect(result.applied).toBe(true);
+			expect(existsSync(`${dbPath}-journal`)).toBe(false);
+			expect(existsSync(join(result.plan.preRestoreDir, "jabbu.db-journal"))).toBe(true);
 
-				const reopened = new Database(dbPath, { readonly: true, strict: true });
-				const row = reopened.query("SELECT origin_key FROM origins WHERE origin_key = 'A-BACKUP'").get();
-				reopened.close();
-				expect(row).not.toBeNull();
-			} finally {
-				rmSync(home.dir, { recursive: true, force: true });
-			}
+			const reopened = new Database(dbPath, { readonly: true, strict: true });
+			const row = reopened.query("SELECT origin_key FROM origins WHERE origin_key = 'A-BACKUP'").get();
+			reopened.close();
+			expect(row).not.toBeNull();
 		});
 
 		test("r27 F1: gcLedger on a ledger never migrated (inbound without thread_ref, approvals present) does not throw", () => {
@@ -428,12 +417,8 @@ describe("qa-ac-cli-ops", () => {
 			try {
 				// A pre-`thread_ref` backup shape: `Store.migrate()` never ran, so `inbound` has no `thread_ref`
 				// column even though the `approvals` table exists.
-				db.run(
-					"CREATE TABLE inbound (inbound_id INTEGER PRIMARY KEY AUTOINCREMENT, platform_message_id TEXT, origin_key TEXT NOT NULL, epoch INTEGER NOT NULL, text_ref TEXT, state TEXT NOT NULL, created_at INTEGER NOT NULL)",
-				);
-				db.run(
-					"CREATE TABLE origins (origin_key TEXT PRIMARY KEY, epoch INTEGER NOT NULL, session_dir TEXT NOT NULL, updated_at INTEGER NOT NULL)",
-				);
+				db.run(INBOUND_DDL);
+				db.run(ORIGINS_DDL);
 				db.run(
 					"CREATE TABLE approvals (approval_id INTEGER PRIMARY KEY AUTOINCREMENT, status TEXT NOT NULL, origin_thread_ref TEXT)",
 				);
@@ -460,12 +445,8 @@ describe("qa-ac-cli-ops", () => {
 			const db = new Database(":memory:", { strict: true });
 			try {
 				// gcLedger counts `inbound` unconditionally (a core table); the other tables are hasTable-guarded.
-				db.run(
-					"CREATE TABLE inbound (inbound_id INTEGER PRIMARY KEY AUTOINCREMENT, platform_message_id TEXT, origin_key TEXT NOT NULL, epoch INTEGER NOT NULL, text_ref TEXT, state TEXT NOT NULL, created_at INTEGER NOT NULL)",
-				);
-				db.run(
-					"CREATE TABLE origins (origin_key TEXT PRIMARY KEY, epoch INTEGER NOT NULL, session_dir TEXT NOT NULL, updated_at INTEGER NOT NULL)",
-				);
+				db.run(INBOUND_DDL);
+				db.run(ORIGINS_DDL);
 				db.run(
 					"CREATE TABLE alert_incidents (incident_id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, signature TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'alerted' CHECK (status IN ('alerted','resolved')), count INTEGER NOT NULL DEFAULT 1, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, alerted_at INTEGER NOT NULL, UNIQUE (scope, signature))",
 				);
@@ -515,7 +496,7 @@ describe("qa-ac-cli-ops", () => {
 		test.skipIf(isRoot)(
 			"#8: gc에서 세션 디렉터리 삭제가 EACCES로 실패하면 origins 행을 롤백하고 gcLedger는 계속 돈다",
 			() => {
-				const home = makeHome("jabbu-qa-ac-gc-eacces-");
+				const home = newHome("jabbu-qa-ac-gc-eacces-");
 				const NOW = 200 * 24 * 60 * 60 * 1000;
 				const OLD = 1000;
 				const oldDate = new Date(OLD);
@@ -561,7 +542,6 @@ describe("qa-ac-cli-ops", () => {
 				} finally {
 					chmodSync(sessionsDir, 0o700);
 					if (existsSync(originDir)) chmodSync(originDir, 0o700);
-					rmSync(home.dir, { recursive: true, force: true });
 				}
 			},
 		);
@@ -587,129 +567,117 @@ describe("qa-ac-cli-ops", () => {
 			const NOW = 200 * 24 * 60 * 60 * 1000;
 			const OLD = NOW - 91 * 24 * 60 * 60 * 1000;
 			const RECENT = NOW - 89 * 24 * 60 * 60 * 1000;
-			const home = makeHome("jabbu-qa-ac-board-gc-");
+			const home = newHome("jabbu-qa-ac-board-gc-");
+			const dbPath = join(home.dir, "jabbu.db");
+			const store = openBotStore(dbPath, { now: () => OLD }, "Asia/Seoul");
+			store.ensureOrigin("discord/dm/alive", join(home.dir, "s-alive"));
+			store.ensureOrigin("jabbu/work/open-lane", join(home.dir, "s-open"));
+			store.insertLane({
+				name: "open-lane",
+				title: "open",
+				threadRef: "1:open",
+				originKey: "jabbu/work/open-lane",
+				cwd: "/tmp/repo",
+				sessionDir: join(home.dir, "s-open"),
+				meta: { startedAt: OLD, lastProgressAt: OLD, steerSeq: 0 },
+			});
+			store.insertLane({
+				name: "old-closed",
+				title: "old",
+				threadRef: "1:old",
+				originKey: "jabbu/work/old-closed",
+				cwd: "/tmp/repo",
+				sessionDir: join(home.dir, "s-old"),
+				meta: { startedAt: OLD, lastProgressAt: OLD, steerSeq: 0 },
+			});
+			store.transitionLane("old-closed", "done-claimed", { event: "claim" });
+			store.transitionLane("old-closed", "closed", { event: "closed" });
+			store.insertLane({
+				name: "recent-closed",
+				title: "recent",
+				threadRef: "1:recent",
+				originKey: "jabbu/work/recent-closed",
+				cwd: "/tmp/repo",
+				sessionDir: join(home.dir, "s-recent"),
+				meta: { startedAt: OLD, lastProgressAt: OLD, steerSeq: 0 },
+			});
+			store.transitionLane("recent-closed", "done-claimed", { event: "claim" });
+			store.transitionLane("recent-closed", "closed", { event: "closed" });
+			store.close();
+
+			const db = new Database(dbPath, { strict: true });
 			try {
-				const dbPath = join(home.dir, "jabbu.db");
-				const store = openBotStore(dbPath, { now: () => OLD }, "Asia/Seoul");
-				store.ensureOrigin("discord/dm/alive", join(home.dir, "s-alive"));
-				store.ensureOrigin("jabbu/work/open-lane", join(home.dir, "s-open"));
-				store.insertLane({
-					name: "open-lane",
-					title: "open",
-					threadRef: "1:open",
-					originKey: "jabbu/work/open-lane",
-					cwd: "/tmp/repo",
-					sessionDir: join(home.dir, "s-open"),
-					meta: { startedAt: OLD, lastProgressAt: OLD, steerSeq: 0 },
+				db.query("UPDATE lanes SET updated_at = ? WHERE name = 'old-closed'").run(OLD);
+				db.query("UPDATE lanes SET updated_at = ? WHERE name = 'recent-closed'").run(RECENT);
+				db.query(
+					"INSERT INTO board_posts (id, channel, author_origin, author_label, text, created_at) VALUES (1, 'general', 'a', 'a', 'p1', ?), (2, 'general', 'a', 'a', 'p2', ?)",
+				).run(OLD, RECENT);
+				db.query(
+					"INSERT INTO board_reads (origin_key, channel, last_read, last_noticed) VALUES ('discord/dm/alive', 'general', 2, 2), ('discord/ch/1/t/orphan', 'general', 2, 2), ('jabbu/work/open-lane', 'general', 2, 0), ('jabbu/work/old-closed', 'general', 2, 0), ('jabbu/work/recent-closed', 'general', 2, 0)",
+				).run();
+				expect(gcLedger(db, { now: NOW, dryRun: true })).toMatchObject({ boardPosts: 1, boardReads: 2 });
+				expect(gcLedger(db, { now: NOW })).toMatchObject({ boardPosts: 1, boardReads: 2 });
+				expect(db.query("SELECT id FROM board_posts").all()).toEqual([{ id: 2 }]);
+				expect(
+					db.query("SELECT origin_key, last_read, last_noticed FROM board_reads ORDER BY origin_key").all() as Array<{
+						origin_key: string;
+						last_read: number;
+						last_noticed: number;
+					}>,
+				).toEqual([
+					{ origin_key: "discord/dm/alive", last_read: 2, last_noticed: 2 },
+					{ origin_key: "jabbu/work/open-lane", last_read: 2, last_noticed: 0 },
+					{ origin_key: "jabbu/work/recent-closed", last_read: 2, last_noticed: 0 },
+				]);
+				// When all posts age out, cursors clamp to 0 so a reused id=1 stays unread.
+				expect(gcLedger(db, { now: RECENT + 91 * 24 * 60 * 60 * 1000 })).toMatchObject({ boardPosts: 1 });
+				expect(db.query("SELECT COUNT(*) AS n FROM board_posts").get()).toEqual({ n: 0 });
+				expect(
+					db.query("SELECT last_read, last_noticed FROM board_reads WHERE origin_key = 'discord/dm/alive'").get(),
+				).toEqual({
+					last_read: 0,
+					last_noticed: 0,
 				});
-				store.insertLane({
-					name: "old-closed",
-					title: "old",
-					threadRef: "1:old",
-					originKey: "jabbu/work/old-closed",
-					cwd: "/tmp/repo",
-					sessionDir: join(home.dir, "s-old"),
-					meta: { startedAt: OLD, lastProgressAt: OLD, steerSeq: 0 },
-				});
-				store.transitionLane("old-closed", "done-claimed", { event: "claim" });
-				store.transitionLane("old-closed", "closed", { event: "closed" });
-				store.insertLane({
-					name: "recent-closed",
-					title: "recent",
-					threadRef: "1:recent",
-					originKey: "jabbu/work/recent-closed",
-					cwd: "/tmp/repo",
-					sessionDir: join(home.dir, "s-recent"),
-					meta: { startedAt: OLD, lastProgressAt: OLD, steerSeq: 0 },
-				});
-				store.transitionLane("recent-closed", "done-claimed", { event: "claim" });
-				store.transitionLane("recent-closed", "closed", { event: "closed" });
-				store.close();
-
-				const db = new Database(dbPath, { strict: true });
-				try {
-					db.query("UPDATE lanes SET updated_at = ? WHERE name = 'old-closed'").run(OLD);
-					db.query("UPDATE lanes SET updated_at = ? WHERE name = 'recent-closed'").run(RECENT);
-					db.query(
-						"INSERT INTO board_posts (id, channel, author_origin, author_label, text, created_at) VALUES (1, 'general', 'a', 'a', 'p1', ?), (2, 'general', 'a', 'a', 'p2', ?)",
-					).run(OLD, RECENT);
-					db.query(
-						"INSERT INTO board_reads (origin_key, channel, last_read, last_noticed) VALUES ('discord/dm/alive', 'general', 2, 2), ('discord/ch/1/t/orphan', 'general', 2, 2), ('jabbu/work/open-lane', 'general', 2, 0), ('jabbu/work/old-closed', 'general', 2, 0), ('jabbu/work/recent-closed', 'general', 2, 0)",
-					).run();
-					expect(gcLedger(db, { now: NOW, dryRun: true })).toMatchObject({ boardPosts: 1, boardReads: 2 });
-					expect(gcLedger(db, { now: NOW })).toMatchObject({ boardPosts: 1, boardReads: 2 });
-					expect(db.query("SELECT id FROM board_posts").all()).toEqual([{ id: 2 }]);
-					expect(
-						db.query("SELECT origin_key, last_read, last_noticed FROM board_reads ORDER BY origin_key").all() as Array<{
-							origin_key: string;
-							last_read: number;
-							last_noticed: number;
-						}>,
-					).toEqual([
-						{ origin_key: "discord/dm/alive", last_read: 2, last_noticed: 2 },
-						{ origin_key: "jabbu/work/open-lane", last_read: 2, last_noticed: 0 },
-						{ origin_key: "jabbu/work/recent-closed", last_read: 2, last_noticed: 0 },
-					]);
-					// When all posts age out, cursors clamp to 0 so a reused id=1 stays unread.
-					expect(gcLedger(db, { now: RECENT + 91 * 24 * 60 * 60 * 1000 })).toMatchObject({ boardPosts: 1 });
-					expect(db.query("SELECT COUNT(*) AS n FROM board_posts").get()).toEqual({ n: 0 });
-					expect(
-						db.query("SELECT last_read, last_noticed FROM board_reads WHERE origin_key = 'discord/dm/alive'").get(),
-					).toEqual({
-						last_read: 0,
-						last_noticed: 0,
-					});
-					db.query(
-						"INSERT INTO board_posts (id, channel, author_origin, author_label, text, created_at) VALUES (1, 'general', 'a', 'a', 'reused', ?)",
-					).run(NOW);
-					expect(
-						db
-							.query(
-								"SELECT id FROM board_posts WHERE channel = 'general' AND id > (SELECT last_read FROM board_reads WHERE origin_key = 'discord/dm/alive' AND channel = 'general')",
-							)
-							.all(),
-					).toEqual([{ id: 1 }]);
-				} finally {
-					db.close();
-				}
-
-				// Old post deletion keeps newer posts & preserves cursor up to surviving MAX(id), and missing tables return 0.
-				const legacy = new Database(":memory:", { strict: true });
-				legacy.run(
-					"CREATE TABLE inbound (inbound_id INTEGER PRIMARY KEY AUTOINCREMENT, platform_message_id TEXT, origin_key TEXT NOT NULL, epoch INTEGER NOT NULL, text_ref TEXT, state TEXT NOT NULL, created_at INTEGER NOT NULL)",
-				);
-				legacy.run(
-					"CREATE TABLE origins (origin_key TEXT PRIMARY KEY, epoch INTEGER NOT NULL, session_dir TEXT NOT NULL, updated_at INTEGER NOT NULL)",
-				);
-				expect(gcLedger(legacy, { now: NOW })).toMatchObject({ boardPosts: 0, boardReads: 0 });
-				legacy.close();
+				db.query(
+					"INSERT INTO board_posts (id, channel, author_origin, author_label, text, created_at) VALUES (1, 'general', 'a', 'a', 'reused', ?)",
+				).run(NOW);
+				expect(
+					db
+						.query(
+							"SELECT id FROM board_posts WHERE channel = 'general' AND id > (SELECT last_read FROM board_reads WHERE origin_key = 'discord/dm/alive' AND channel = 'general')",
+						)
+						.all(),
+				).toEqual([{ id: 1 }]);
 			} finally {
-				rmSync(home.dir, { recursive: true, force: true });
+				db.close();
 			}
+
+			// Old post deletion keeps newer posts & preserves cursor up to surviving MAX(id), and missing tables return 0.
+			const legacy = new Database(":memory:", { strict: true });
+			legacy.run(INBOUND_DDL);
+			legacy.run(ORIGINS_DDL);
+			expect(gcLedger(legacy, { now: NOW })).toMatchObject({ boardPosts: 0, boardReads: 0 });
+			legacy.close();
 		});
 
 		test("gcSessions dry-run and run match on expiring thread origins with board_reads", () => {
 			const NOW = 200 * 24 * 60 * 60 * 1000;
 			const OLD = 1000;
-			const home = makeHome("jabbu-qa-ac-board-sessions-");
+			const home = newHome("jabbu-qa-ac-board-sessions-");
 			const originKey = "discord/ch/100000000000000001/t/200000000000000009";
-			try {
-				const dbPath = join(home.dir, "jabbu.db");
-				const store = openBotStore(dbPath, { now: () => OLD }, "Asia/Seoul");
-				store.ensureOrigin(originKey, sessionDirFor(join(home.dir, "sessions"), originKey, 1));
-				store.laneBoard.markRead(originKey, "general", 5);
-				store.close();
+			const dbPath = join(home.dir, "jabbu.db");
+			const store = openBotStore(dbPath, { now: () => OLD }, "Asia/Seoul");
+			store.ensureOrigin(originKey, sessionDirFor(join(home.dir, "sessions"), originKey, 1));
+			store.laneBoard.markRead(originKey, "general", 5);
+			store.close();
 
-				const dry = gcSessions({ homeDir: home.dir, retentionDays: 30, now: NOW, dryRun: true });
-				expect(dry.threadOriginsRemoved).toEqual([originKey]);
-				expect(dry.ledgerRemoved.boardReads).toBe(1);
+			const dry = gcSessions({ homeDir: home.dir, retentionDays: 30, now: NOW, dryRun: true });
+			expect(dry.threadOriginsRemoved).toEqual([originKey]);
+			expect(dry.ledgerRemoved.boardReads).toBe(1);
 
-				const real = gcSessions({ homeDir: home.dir, retentionDays: 30, now: NOW });
-				expect(real.threadOriginsRemoved).toEqual([originKey]);
-				expect(real.ledgerRemoved.boardReads).toBe(1);
-			} finally {
-				rmSync(home.dir, { recursive: true, force: true });
-			}
+			const real = gcSessions({ homeDir: home.dir, retentionDays: 30, now: NOW });
+			expect(real.threadOriginsRemoved).toEqual([originKey]);
+			expect(real.ledgerRemoved.boardReads).toBe(1);
 		});
 	});
 });
@@ -720,15 +688,9 @@ describe("qa-ad-cli-ops", () => {
 	const APP = "600000000000000000";
 
 	let tempRoot: string;
-	const cleanups: Array<() => void> = [];
 
 	beforeEach(() => {
-		tempRoot = mkdtempSync(join(tmpdir(), "jabbu-qa-ad-cli-"));
-	});
-
-	afterEach(() => {
-		for (const fn of cleanups.splice(0).reverse()) fn();
-		rmSync(tempRoot, { recursive: true, force: true });
+		tempRoot = tempDir("jabbu-qa-ad-cli-");
 	});
 
 	function fakeOmpExecutable(dir: string, body: string): string {
@@ -764,8 +726,7 @@ describe("qa-ad-cli-ops", () => {
 		});
 
 		test("#3: checkOmpVersion replaces symlinks, dangling symlinks and FIFOs atomically and tolerates directories", async () => {
-			const home = makeHome("jabbu-qa-ad-ompver-");
-			cleanups.push(home.remove);
+			const home = newHome("jabbu-qa-ad-ompver-");
 			const events: string[] = [];
 			const log = createLogger({ clock: { now: () => 1_000 }, redact, sink: (line) => void events.push(line) });
 			const recorded = join(home.dir, "omp-version");
@@ -816,8 +777,7 @@ describe("qa-ad-cli-ops", () => {
 		}, 30_000);
 
 		test("#4: empty or multiline Discord token file still runs omp and discord checks in runDoctor", async () => {
-			const home = makeHome("jabbu-qa-ad-doc-empty-");
-			cleanups.push(home.remove);
+			const home = newHome("jabbu-qa-ad-doc-empty-");
 			const tokenFile = home.config.channels.discord?.botTokenFile ?? "";
 			for (const content of ["", "abc\ndef\n"]) {
 				writeFileSync(tokenFile, content, { mode: 0o600 });
@@ -832,8 +792,7 @@ describe("qa-ad-cli-ops", () => {
 		});
 
 		test("#36: checkDiscord and runDoctor escape control characters in omp judge and Discord outputs", async () => {
-			const home = makeHome("jabbu-qa-ad-doc-esc-");
-			cleanups.push(home.remove);
+			const home = newHome("jabbu-qa-ad-doc-esc-");
 			const lines: string[] = [];
 			const forgedFetch = Object.assign(
 				async (input: string | URL | Request): Promise<Response> => {
@@ -879,8 +838,7 @@ describe("qa-ad-cli-ops", () => {
 			const overlayPath = join(home.dir, "overlay.yml");
 			writeFileSync(overlayPath, "memory:\n  backend: off\n");
 			const cfgPath = join(home.dir, "config.json");
-			const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
-			writeFileSync(cfgPath, JSON.stringify({ ...cfg, ompConfigOverlay: overlayPath }), { mode: 0o600 });
+			patchConfig(cfgPath, { ompConfigOverlay: overlayPath });
 			writeFileSync(
 				home.config.ompExecutable,
 				`#!/bin/sh
@@ -903,8 +861,7 @@ esac
 		});
 
 		test("#11: gc --dry-run counts inbound_orphans matching real gc, including >500 chunked origins", async () => {
-			const home = makeHome("jabbu-qa-ad-gc-orphans-");
-			cleanups.push(home.remove);
+			const home = newHome("jabbu-qa-ad-gc-orphans-");
 			const NOW = Date.now();
 			const OLD = NOW - 45 * DAY_MS;
 			const YOUNG = NOW - 5 * DAY_MS;
@@ -964,8 +921,7 @@ esac
 		test.skipIf(isRoot /* root ignores permission bits, so the 0o000 dir gives no EACCES (qa-ad #12) */)(
 			"#12: 0o000 EACCES session directories are skipped (never deleted in pass 2) while the rest of gc succeeds",
 			async () => {
-				const home = makeHome("jabbu-qa-ad-gc-skip-");
-				cleanups.push(home.remove);
+				const home = newHome("jabbu-qa-ad-gc-skip-");
 				const NOW = 200 * DAY_MS;
 				const OLD = 1_000;
 				const oldDate = new Date(OLD);
@@ -1063,8 +1019,7 @@ esac
 
 			// Invalid config still fails gc instead of being silently ignored.
 			const cfgPath = join(home, "config.json");
-			const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
-			writeFileSync(cfgPath, JSON.stringify({ ...cfg, sessionRetentionDays: "bad" }), { mode: 0o600 });
+			patchConfig(cfgPath, { sessionRetentionDays: "bad" });
 			const badRes = await runCliCaptured(["gc", "--dry-run"], { JABBU_HOME: home });
 			expect(badRes.code).toBe(1);
 			expect(badRes.stderr).toContain("config_invalid");
@@ -1147,11 +1102,7 @@ esac
 });
 
 describe("qa-residue-ops", () => {
-	const dirs: string[] = [];
-	const tmp = (prefix: string): string => trackedTempDir(dirs, prefix);
-	afterEach(() => {
-		for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-	});
+	const tmp = tempDir;
 
 	describe("qa-aa 9: restore source with a rollback journal", () => {
 		test("a `-journal` beside the source is refused like a `-wal`", () => {

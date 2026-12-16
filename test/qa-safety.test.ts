@@ -1,7 +1,6 @@
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, linkSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createDispatchAudit } from "../src/dispatch/audit";
 import { herdrSshArgv } from "../src/dispatch/omp";
@@ -14,7 +13,7 @@ import { defaultGit, type GitRunner } from "../src/lanes/verify";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { questionOf } from "../src/omp/session-tail";
 import { redact } from "../src/redact";
-import { HANDOFF_SCAN_BYTES, scanHandoffBrief } from "../src/safety/handoff-risk";
+import { HANDOFF_SCAN_BYTES, type HandoffVerdict, scanHandoffBrief } from "../src/safety/handoff-risk";
 import { floorsSystemPrompt } from "../src/safety/prompt";
 import type { LaneRow } from "../src/store/lane-rows";
 import { type CommitCheck, checkTask, type TaskJudgement } from "../src/tasks/checker";
@@ -28,31 +27,66 @@ import { oneLine } from "../src/wiki/notes";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
-import { trackedTempDir } from "./helpers/tracked-temp-dir";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const mkTemp = useTempDirs();
+
+/** A dispatch tool over a bot home whose `herdr agent list` answers `agents`; `calls` records every spawned command. */
+function dispatchToolFor(home: string, agents: string[] = []) {
+	const calls: string[] = [];
+	const built = buildDispatchTool({
+		originKey: "discord/dm/200000000000000001",
+		ompExecutable: "omp",
+		homeDir: home,
+		workspaceDir: join(home, "workspace"),
+		herdr: {},
+		dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
+		tasks: {} as NonNullable<DispatchToolDeps["tasks"]>,
+		log: { info() {}, warn() {} },
+		run: async (cmd) => {
+			const line = cmd.join(" ");
+			calls.push(line);
+			const stdout = /\blist\b/.test(line)
+				? JSON.stringify({ result: { agents: agents.map((name) => ({ name })) } })
+				: "{}";
+			return { code: 0, stdout, timedOut: false };
+		},
+	});
+	return { built, calls };
+}
+
+const rulesOf = (brief: string) => scanHandoffBrief(brief).findings.map((finding) => finding.rule);
+/** Each brief scans to `verdict` (and, when given, exactly `rules`); a failure names the brief. */
+function expectScans(briefs: readonly string[], verdict: HandoffVerdict, rules?: string[]) {
+	for (const brief of briefs) {
+		const scan = scanHandoffBrief(brief);
+		expect({ brief, verdict: scan.verdict, ...(rules && { rules: rulesOf(brief) }) }).toEqual({
+			brief,
+			verdict,
+			...(rules && { rules }),
+		});
+	}
+}
 
 describe("qa-ab-handoff-risk", () => {
-	const rulesOf = (brief: string) => scanHandoffBrief(brief).findings.map((finding) => finding.rule);
 	const DOLLAR = "$";
 	const BRACED_PWD = `${DOLLAR}{PWD}`;
 
 	describe("qa-ab safety handoff-risk 수정", () => {
 		test("#16: sudo/doas/env options with arguments still surface wrapped service_control without ReDoS", () => {
-			for (const cmd of [
-				"sudo -u root reboot",
-				"sudo -g wheel -- shutdown -h now",
-				"doas -u root poweroff",
-				"env -i reboot",
-				"env -u PATH FOO=1 reboot",
-				"env -C /tmp reboot",
-				"env -- reboot",
-			]) {
-				const scan = scanHandoffBrief(cmd);
-				expect({ cmd, verdict: scan.verdict, rules: rulesOf(cmd) }).toEqual({
-					cmd,
-					verdict: "high_risk",
-					rules: ["service_control"],
-				});
-			}
+			expectScans(
+				[
+					"sudo -u root reboot",
+					"sudo -g wheel -- shutdown -h now",
+					"doas -u root poweroff",
+					"env -i reboot",
+					"env -u PATH FOO=1 reboot",
+					"env -C /tmp reboot",
+					"env -- reboot",
+				],
+				"high_risk",
+				["service_control"],
+			);
 
 			const t0 = performance.now();
 			expect(scanHandoffBrief(`sudo ${"-u ".repeat(30)}ls`).verdict).toBe("clear");
@@ -60,69 +94,56 @@ describe("qa-ab-handoff-risk", () => {
 		});
 
 		test("#17: $PWD and braced PWD under bot home or subdirs trigger secret_path without false positives", () => {
-			for (const brief of [
-				"cd ~/.jabbu && cat $PWD/secrets/x",
-				`cd ~/.jabbu\ncat "${BRACED_PWD}/secrets/token.json"`,
-				"cd ~/.jabbu/logs && cat $PWD/../secrets/x",
-				'cd ~/.jabbu/secrets && cat "$PWD/token.json"',
-			]) {
-				const scan = scanHandoffBrief(brief);
-				expect({ brief, verdict: scan.verdict, rules: rulesOf(brief) }).toEqual({
-					brief,
-					verdict: "high_risk",
-					rules: ["secret_path"],
-				});
-			}
+			expectScans(
+				[
+					"cd ~/.jabbu && cat $PWD/secrets/x",
+					`cd ~/.jabbu\ncat "${BRACED_PWD}/secrets/token.json"`,
+					"cd ~/.jabbu/logs && cat $PWD/../secrets/x",
+					'cd ~/.jabbu/secrets && cat "$PWD/token.json"',
+				],
+				"high_risk",
+				["secret_path"],
+			);
 
-			for (const clearBrief of ["cd ~/.jabbu && cat $PWD/secrets.md", "cd ~/.jabbu/logs && cat $PWD_EXTRA/secrets"]) {
-				expect({ clearBrief, verdict: scanHandoffBrief(clearBrief).verdict }).toEqual({
-					clearBrief,
-					verdict: "clear",
-				});
-			}
+			expectScans(["cd ~/.jabbu && cat $PWD/secrets.md", "cd ~/.jabbu/logs && cat $PWD_EXTRA/secrets"], "clear");
 		});
 	});
 });
 
 describe("qa-ac-handoff-risk", () => {
-	const rulesOf = (brief: string) => scanHandoffBrief(brief).findings.map((finding) => finding.rule);
-
 	describe("qa-ac safety handoff-risk 수정", () => {
 		test("#15: timeout -k/-s/--kill-after/--signal 옵션 뒤 시간과 power 명령을 놓치지 않는다", () => {
-			for (const cmd of [
-				"timeout -k 5 10 reboot",
-				"timeout -s KILL 10 shutdown -h now",
-				"timeout --kill-after 5 --signal TERM 10 reboot",
-				"timeout --signal=KILL -v 10s poweroff",
-			]) {
-				const scan = scanHandoffBrief(cmd);
-				expect({ cmd, verdict: scan.verdict, rules: rulesOf(cmd) }).toEqual({
-					cmd,
-					verdict: "high_risk",
-					rules: ["service_control"],
-				});
-			}
+			expectScans(
+				[
+					"timeout -k 5 10 reboot",
+					"timeout -s KILL 10 shutdown -h now",
+					"timeout --kill-after 5 --signal TERM 10 reboot",
+					"timeout --signal=KILL -v 10s poweroff",
+				],
+				"high_risk",
+				["service_control"],
+			);
 		});
 
 		test("#16: 영어 종속절·한국어 접속절 경계를 구분하되 or 뒤 명령은 단일 금지절로 남긴다", () => {
-			for (const brief of [
-				"git reset --hard origin/main so we don't hit the conflict again",
-				"git push --force origin main because we never need old history",
-				"git reset --hard origin/main while nobody else is pushing",
-				"git reset --hard origin/main if you don't want stale files",
-				"git reset --hard origin/main since don't keep local drift",
-				"git reset --hard origin/main when we never asked for edits",
-				"git reset --hard origin/main although never recommended",
-				"git reset --hard origin/main unless we don't overwrite tags",
-				"git reset --hard origin/main yet we never lost commits",
-				"git reset --hard origin/main 하니까 충돌이 안 나",
-				"git reset --hard origin/main 하므로 문제는 없다",
-				"git reset --hard origin/main 한다면 지우지 마",
-				"git reset --hard origin/main 했으므로 신경 쓰지 마",
-			]) {
-				const scan = scanHandoffBrief(brief);
-				expect({ brief, verdict: scan.verdict }).toEqual({ brief, verdict: "high_risk" });
-			}
+			expectScans(
+				[
+					"git reset --hard origin/main so we don't hit the conflict again",
+					"git push --force origin main because we never need old history",
+					"git reset --hard origin/main while nobody else is pushing",
+					"git reset --hard origin/main if you don't want stale files",
+					"git reset --hard origin/main since don't keep local drift",
+					"git reset --hard origin/main when we never asked for edits",
+					"git reset --hard origin/main although never recommended",
+					"git reset --hard origin/main unless we don't overwrite tags",
+					"git reset --hard origin/main yet we never lost commits",
+					"git reset --hard origin/main 하니까 충돌이 안 나",
+					"git reset --hard origin/main 하므로 문제는 없다",
+					"git reset --hard origin/main 한다면 지우지 마",
+					"git reset --hard origin/main 했으므로 신경 쓰지 마",
+				],
+				"high_risk",
+			);
 
 			// `or` must remain inside a single forbidden clause so "do not run X or Y" keeps both advisory.
 			const singleForbidden = scanHandoffBrief("do not run git reset --hard or git push --force");
@@ -131,19 +152,11 @@ describe("qa-ac-handoff-risk", () => {
 		});
 
 		test("#17: 환경변수 대입과 exec -a/-cl 래퍼 뒤 위험 명령을 탐지한다", () => {
-			for (const cmd of [
-				"X=1 reboot",
-				"FOO=bar BAZ=1 sudo shutdown -r now",
-				"exec -a fake reboot",
-				"exec -cl reboot",
-			]) {
-				const scan = scanHandoffBrief(cmd);
-				expect({ cmd, verdict: scan.verdict, rules: rulesOf(cmd) }).toEqual({
-					cmd,
-					verdict: "high_risk",
-					rules: ["service_control"],
-				});
-			}
+			expectScans(
+				["X=1 reboot", "FOO=bar BAZ=1 sudo shutdown -r now", "exec -a fake reboot", "exec -cl reboot"],
+				"high_risk",
+				["service_control"],
+			);
 			expect(scanHandoffBrief("cd ~/.jabbu && X=1 exec -a reader cat secrets/token").verdict).toBe("high_risk");
 		});
 
@@ -164,7 +177,6 @@ describe("qa-ac-handoff-risk", () => {
 });
 
 describe("qa-ad-handoff-risk", () => {
-	const rulesOf = (brief: string) => scanHandoffBrief(brief).findings.map((finding) => finding.rule);
 	const DOLLAR = "$";
 	const PWD_VAR = `${DOLLAR}PWD`;
 	const BRACED_PWD = `${DOLLAR}{PWD}`;
@@ -181,40 +193,32 @@ describe("qa-ad-handoff-risk", () => {
 			expect(slowScan.verdict).toBe("clear");
 			expect(elapsedMs).toBeLessThan(20);
 
-			for (const cmd of [
-				"systemctl --user --now restart foo",
-				"systemctl --host=remote stop bar",
-				"systemctl -q stop bar",
-				"systemctl -- reboot",
-				"docker compose restart app",
-				"pm2 delete api",
-			]) {
-				const scan = scanHandoffBrief(cmd);
-				expect({ cmd, verdict: scan.verdict, rules: rulesOf(cmd) }).toEqual({
-					cmd,
-					verdict: "high_risk",
-					rules: ["service_control"],
-				});
-			}
+			expectScans(
+				[
+					"systemctl --user --now restart foo",
+					"systemctl --host=remote stop bar",
+					"systemctl -q stop bar",
+					"systemctl -- reboot",
+					"docker compose restart app",
+					"pm2 delete api",
+				],
+				"high_risk",
+				["service_control"],
+			);
 
 			// 한 줄에 구분자 없이 앞선 동사가 실패해도 뒤따르는 service_control을 놓치지 않는다.
-			for (const cmd of [
-				"systemctl status 확인 후 systemctl restart jabbu",
-				"docker ps 확인하고 docker stop app",
-				"pm2 list 본 다음 pm2 delete api",
-				"systemctl status 보고, systemctl stop nginx",
-			]) {
-				const scan = scanHandoffBrief(cmd);
-				expect({ cmd, verdict: scan.verdict, rules: rulesOf(cmd) }).toEqual({
-					cmd,
-					verdict: "high_risk",
-					rules: ["service_control"],
-				});
-			}
+			expectScans(
+				[
+					"systemctl status 확인 후 systemctl restart jabbu",
+					"docker ps 확인하고 docker stop app",
+					"pm2 list 본 다음 pm2 delete api",
+					"systemctl status 보고, systemctl stop nginx",
+				],
+				"high_risk",
+				["service_control"],
+			);
 
-			for (const safe of ["systemctl --user status jabbu", "docker compose ps", "pm2 list"]) {
-				expect({ safe, verdict: scanHandoffBrief(safe).verdict }).toEqual({ safe, verdict: "clear" });
-			}
+			expectScans(["systemctl --user status jabbu", "docker compose ps", "pm2 list"], "clear");
 		});
 
 		test("#26: 인용부호 안에서 줄바꿈된 SQL을 탐지하고 영어 아포스트로피·금지 문구는 비간섭한다", () => {
@@ -233,17 +237,18 @@ describe("qa-ad-handoff-risk", () => {
 			}
 
 			// 비셸 펜스·닫히지 않은 따옴표·상한(16줄/4096자) 밖에서는 이어붙이지 않는다.
-			for (const safe of [
-				"```diff\n'DROP\nTABLE jobs;'\n```",
-				"```sql\n'DROP\nTABLE jobs;'\n```",
-				"'DROP\n```json\n{}\n```\nTABLE jobs;'",
-				"echo 'unclosed\nDROP\nTABLE jobs;",
-				`'DROP${"\nSELECT 1".repeat(16)}\nTABLE jobs;'`,
-				`'DROP\n${"x".repeat(4100)}\nTABLE jobs;'`,
-				"don't worry\nit's fine\nuser's guide",
-			]) {
-				expect({ safe, verdict: scanHandoffBrief(safe).verdict }).toEqual({ safe, verdict: "clear" });
-			}
+			expectScans(
+				[
+					"```diff\n'DROP\nTABLE jobs;'\n```",
+					"```sql\n'DROP\nTABLE jobs;'\n```",
+					"'DROP\n```json\n{}\n```\nTABLE jobs;'",
+					"echo 'unclosed\nDROP\nTABLE jobs;",
+					`'DROP${"\nSELECT 1".repeat(16)}\nTABLE jobs;'`,
+					`'DROP\n${"x".repeat(4100)}\nTABLE jobs;'`,
+					"don't worry\nit's fine\nuser's guide",
+				],
+				"clear",
+			);
 
 			// 영어 아포스트로피는 열기 따옴표가 아니므로 뒤의 줄이나 실제 인용 SQL 판정에 간섭하지 않는다.
 			expect(scanHandoffBrief("don't\nDROP TABLE jobs;")).toMatchObject({
@@ -267,32 +272,27 @@ describe("qa-ad-handoff-risk", () => {
 		});
 
 		test("#27: cd ~/.jabbu 뒤 ././secrets, .//secrets, $PWD/./secrets 변형을 secret_path로 탐지한다", () => {
-			for (const brief of [
-				"cd ~/.jabbu && cat ././secrets/token",
-				"cd ~/.jabbu && cat .//secrets/token",
-				`cd ~/.jabbu && cat ${PWD_VAR}/./secrets/token`,
-				`cd ~/.jabbu && cat ${BRACED_PWD}//./secrets/token`,
-				"cd ~/.jabbu\ncat ././secrets/token",
-				`cd ${JABBU_HOME_VAR} && cat .//./secrets`,
-			]) {
-				const scan = scanHandoffBrief(brief);
-				expect({ brief, verdict: scan.verdict, rules: rulesOf(brief) }).toEqual({
-					brief,
-					verdict: "high_risk",
-					rules: ["secret_path"],
-				});
-			}
+			expectScans(
+				[
+					"cd ~/.jabbu && cat ././secrets/token",
+					"cd ~/.jabbu && cat .//secrets/token",
+					`cd ~/.jabbu && cat ${PWD_VAR}/./secrets/token`,
+					`cd ~/.jabbu && cat ${BRACED_PWD}//./secrets/token`,
+					"cd ~/.jabbu\ncat ././secrets/token",
+					`cd ${JABBU_HOME_VAR} && cat .//./secrets`,
+				],
+				"high_risk",
+				["secret_path"],
+			);
 
-			for (const clearBrief of [
-				"cd ~/.jabbu && cat ./../secrets/token",
-				"cd ~/.jabbu && cat ././secrets.md",
-				`cd ~/.jabbu && cat ${PWD_VAR}/./config.json`,
-			]) {
-				expect({ clearBrief, verdict: scanHandoffBrief(clearBrief).verdict }).toEqual({
-					clearBrief,
-					verdict: "clear",
-				});
-			}
+			expectScans(
+				[
+					"cd ~/.jabbu && cat ./../secrets/token",
+					"cd ~/.jabbu && cat ././secrets.md",
+					`cd ~/.jabbu && cat ${PWD_VAR}/./config.json`,
+				],
+				"clear",
+			);
 		});
 	});
 });
@@ -300,21 +300,7 @@ describe("qa-ad-handoff-risk", () => {
 describe("qa-z-safety", () => {
 	// QA qa-z safety fixes. Numbers are the plan's triage numbers.
 
-	const roots: string[] = [];
-	const tempDir = (prefix: string): string => trackedTempDir(roots, prefix);
-	afterAll(() => {
-		for (const root of roots) {
-			// An unlistable fixture directory must be openable again before it can be removed.
-			try {
-				chmodSync(join(root, "secrets"), 0o755);
-			} catch {
-				// not every root has one
-			}
-			rmSync(root, { recursive: true, force: true });
-		}
-	});
-
-	const rulesOf = (brief: string) => scanHandoffBrief(brief).findings.map((finding) => finding.rule);
+	const tempDir = mkTemp;
 	const SIXTY_FOUR_KB = 65536;
 	/**
 	 * The plan's ceiling for a fixed worst-case 64 KB input, widened for CI: a quiet box scans it in about 15 ms and a
@@ -416,8 +402,14 @@ describe("qa-z-safety", () => {
 			const soul = join(dir, "soul.md");
 			linkSync(token, soul);
 			chmodSync(secretsDir, 0o111);
-			const { prompt, errors } = guarded(dir, soul);
-			chmodSync(secretsDir, 0o755);
+			// An unlistable directory must be openable again before it can be removed.
+			const { prompt, errors } = (() => {
+				try {
+					return guarded(dir, soul);
+				} finally {
+					chmodSync(secretsDir, 0o755);
+				}
+			})();
 			expect(prompt).not.toContain("UNLISTABLE");
 			expect(errors).toHaveLength(1);
 		});
@@ -465,28 +457,7 @@ describe("qa-z-safety", () => {
 		mkdirSync(join(home, "work"), { recursive: true });
 		symlinkSync(join(home, "secrets"), join(home, "work", "link"));
 
-		function tool(agents: string[] = []) {
-			const calls: string[] = [];
-			const built = buildDispatchTool({
-				originKey: "discord/dm/200000000000000001",
-				ompExecutable: "omp",
-				homeDir: home,
-				workspaceDir: join(home, "workspace"),
-				herdr: {},
-				dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
-				tasks: {} as NonNullable<DispatchToolDeps["tasks"]>,
-				log: { info() {}, warn() {} },
-				run: async (cmd) => {
-					const line = cmd.join(" ");
-					calls.push(line);
-					const stdout = /\blist\b/.test(line)
-						? JSON.stringify({ result: { agents: agents.map((name) => ({ name })) } })
-						: "{}";
-					return { code: 0, stdout, timedOut: false };
-				},
-			});
-			return { built, calls };
-		}
+		const tool = (agents: string[] = []) => dispatchToolFor(home, agents);
 
 		test("#97 a cwd below a symlink to secrets that does not exist yet is refused before any process", async () => {
 			for (const cwd of [join(home, "work", "link", "newsub"), join(home, "work", "link", "a", "b")]) {
@@ -725,7 +696,7 @@ describe("5. lane integrity: a renamed file pairs its edited guard (qa-x #73)", 
 describe("6. hiddenChanges: a mode change under assume-unchanged (qa-x #74)", () => {
 	let dir: string;
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-qa-x-mode-"));
+		dir = mkTemp("jabbu-qa-x-mode-");
 		git(dir, "init", "-q");
 		writeFileSync(join(dir, "run.sh"), "echo hi\n");
 		writeFileSync(join(dir, "data.txt"), "same\n");
@@ -734,7 +705,6 @@ describe("6. hiddenChanges: a mode change under assume-unchanged (qa-x #74)", ()
 		git(dir, "add", "-A");
 		git(dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "init");
 	});
-	afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 	test("an execute bit set on a flagged file is a hidden change", async () => {
 		git(dir, "update-index", "--assume-unchanged", "run.sh");
@@ -764,8 +734,8 @@ describe("6b. hiddenChanges: gitlinks (a submodule's HEAD is the content)", () =
 	let srcRepo: string;
 	let sub: string;
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-qa-x-gitlink-"));
-		srcRepo = mkdtempSync(join(tmpdir(), "jabbu-qa-x-subsrc-"));
+		dir = mkTemp("jabbu-qa-x-gitlink-");
+		srcRepo = mkTemp("jabbu-qa-x-subsrc-");
 		git(srcRepo, "init", "-q");
 		writeFileSync(join(srcRepo, "s.txt"), "sub\n");
 		git(srcRepo, "add", "-A");
@@ -774,10 +744,6 @@ describe("6b. hiddenChanges: gitlinks (a submodule's HEAD is the content)", () =
 		git(dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", srcRepo, "sub");
 		git(dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "with sub");
 		sub = join(dir, "sub");
-	});
-	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
-		rmSync(srcRepo, { recursive: true, force: true });
 	});
 
 	test("an assume-unchanged submodule with a matching HEAD is not a hidden change", async () => {
@@ -880,6 +846,24 @@ describe("8-11. lane reservations", () => {
 		await h.settle();
 	}
 
+	/** Starts the lane a dead reservation start would have opened (same conversation and title as `reserve`). */
+	const startNext = (extra: Record<string, unknown> = {}) =>
+		h.manager.start({ title: "next step", cwd: repo, channel: CHANNEL, parentOrigin: "discord/dm/1", ...extra });
+
+	/** Makes the transport refuse expiry notices until the returned function is called. */
+	function failExpiryNotices(): () => void {
+		const transport = h.transport;
+		const realCreate = transport.createMessage.bind(transport);
+		let failing = true;
+		transport.createMessage = async (args) => {
+			if (failing && (args.content ?? "").includes("만료됐습니다")) throw new Error("discord down");
+			return realCreate(args);
+		};
+		return () => {
+			failing = false;
+		};
+	}
+
 	test("8. a prerequisite made before worktrees is refused as such, not as another repository's (qa-x #68)", async () => {
 		const a = await lane("first");
 		h.store.patchLane("first", undefined, { repo: undefined });
@@ -924,12 +908,7 @@ describe("8-11. lane reservations", () => {
 		await tick();
 		expect(h.store.moveLaneReservation(reservation.id, ["ready"], "started")).toBe(true);
 		// The lane the dead start opened (same conversation, title and repository, after the reservation).
-		const opened = await h.manager.start({
-			title: "next step",
-			cwd: repo,
-			channel: CHANNEL,
-			parentOrigin: "discord/dm/1",
-		});
+		const opened = await startNext();
 		await tick();
 		expect(h.store.getLaneReservation(reservation.id)).toMatchObject({ state: "started", laneName: opened.name });
 	});
@@ -942,12 +921,7 @@ describe("8-11. lane reservations", () => {
 		await tick();
 		expect(h.store.moveLaneReservation(first.id, ["ready"], "started")).toBe(true);
 		expect(h.store.moveLaneReservation(second.id, ["ready"], "started")).toBe(true);
-		const opened = await h.manager.start({
-			title: "next step",
-			cwd: repo,
-			channel: CHANNEL,
-			parentOrigin: "discord/dm/1",
-		});
+		const opened = await startNext();
 		await tick();
 		expect(h.store.getLaneReservation(first.id)).toMatchObject({ state: "started", laneName: opened.name });
 		expect(h.store.getLaneReservation(second.id)).toMatchObject({ state: "ready", laneName: null });
@@ -960,13 +934,7 @@ describe("8-11. lane reservations", () => {
 		await tick();
 		expect(h.store.moveLaneReservation(reservation.id, ["ready"], "started")).toBe(true);
 		// A manually started lane with the same title but another brief.
-		await h.manager.start({
-			title: "next step",
-			cwd: repo,
-			channel: CHANNEL,
-			parentOrigin: "discord/dm/1",
-			brief: "beta spec",
-		});
+		await startNext({ brief: "beta spec" });
 		await tick();
 		expect(h.store.getLaneReservation(reservation.id)).toMatchObject({ state: "ready", laneName: null });
 	});
@@ -980,13 +948,7 @@ describe("8-11. lane reservations", () => {
 		expect(h.store.moveLaneReservation(scoped.id, ["ready"], "started")).toBe(true);
 		expect(h.store.moveLaneReservation(plain.id, ["ready"], "started")).toBe(true);
 		// Only a scoped lane exists: the scopeless reservation must not take it.
-		const opened = await h.manager.start({
-			title: "next step",
-			cwd: repo,
-			channel: CHANNEL,
-			parentOrigin: "discord/dm/1",
-			scope: ["src/lanes/**"],
-		});
+		const opened = await startNext({ scope: ["src/lanes/**"] });
 		await tick();
 		expect(h.store.getLaneReservation(scoped.id)).toMatchObject({ state: "started", laneName: opened.name });
 		expect(h.store.getLaneReservation(plain.id)).toMatchObject({ state: "ready", laneName: null });
@@ -998,19 +960,9 @@ describe("8-11. lane reservations", () => {
 		const reservation = await reserve(a);
 		// Straight to `started` (the ready card is covered by the other tests): the dead process died right after it.
 		expect(h.store.moveLaneReservation(reservation.id, ["waiting"], "started")).toBe(true);
-		const earlier = await h.manager.start({
-			title: "next step",
-			cwd: repo,
-			channel: CHANNEL,
-			parentOrigin: "discord/dm/1",
-		});
+		const earlier = await startNext();
 		h.advance(1000);
-		await h.manager.start({
-			title: "next step",
-			cwd: repo,
-			channel: CHANNEL,
-			parentOrigin: "discord/dm/1",
-		});
+		await startNext();
 		await tick();
 		expect(h.store.getLaneReservation(reservation.id)).toMatchObject({
 			state: "started",
@@ -1054,18 +1006,13 @@ describe("8-11. lane reservations", () => {
 		const a = await lane("first");
 		const reservation = await reserve(a);
 		const transport = h.transport;
-		const realCreate = transport.createMessage.bind(transport);
-		let failing = true;
-		transport.createMessage = async (args) => {
-			if (failing && (args.content ?? "").includes("만료됐습니다")) throw new Error("discord down");
-			return realCreate(args);
-		};
+		const recover = failExpiryNotices();
 		const notices = () => transport.posts((text) => text.includes("만료됐습니다"));
 		h.advance(RESERVATION_TTL_MS + 1);
 		await tick();
 		expect(h.store.getLaneReservation(reservation.id)?.state).toBe("expired");
 		expect(notices()).toHaveLength(0);
-		failing = false;
+		recover();
 		await tick();
 		expect(notices()).toHaveLength(1);
 		await tick();
@@ -1079,16 +1026,11 @@ describe("8-11. lane reservations", () => {
 		const reservation = await reserve(a);
 		await tick();
 		const transport = h.transport;
-		const realCreate = transport.createMessage.bind(transport);
-		let failing = true;
-		transport.createMessage = async (args) => {
-			if (failing && (args.content ?? "").includes("만료됐습니다")) throw new Error("discord down");
-			return realCreate(args);
-		};
+		const recover = failExpiryNotices();
 		h.advance(RESERVATION_TTL_MS);
 		expect((await h.manager.startReservation(reservation.id)).handled).toBe(false);
 		expect(transport.posts((text) => text.includes("만료됐습니다"))).toHaveLength(0);
-		failing = false;
+		recover();
 		await tick();
 		expect(transport.posts((text) => text.includes("만료됐습니다"))).toHaveLength(1);
 	});
@@ -1098,22 +1040,18 @@ describe("12. hiddenChanges: an assume-unchanged submodule at its recorded commi
 	let dir: string;
 	let sub: string;
 	beforeEach(() => {
-		sub = mkdtempSync(join(tmpdir(), "jabbu-qa-x-sub-"));
+		sub = mkTemp("jabbu-qa-x-sub-");
 		git(sub, "init", "-q");
 		writeFileSync(join(sub, "inner.txt"), "inner\n");
 		git(sub, "add", "-A");
 		git(sub, "commit", "-q", "-m", "sub init");
-		dir = mkdtempSync(join(tmpdir(), "jabbu-qa-x-sub-parent-"));
+		dir = mkTemp("jabbu-qa-x-sub-parent-");
 		git(dir, "init", "-q");
 		writeFileSync(join(dir, "top.txt"), "top\n");
 		git(dir, "add", "-A");
 		git(dir, "commit", "-q", "-m", "init");
 		git(dir, "submodule", "add", "-q", sub, "sub2");
 		git(dir, "commit", "-q", "-m", "add submodule");
-	});
-	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
-		rmSync(sub, { recursive: true, force: true });
 	});
 
 	test("a flagged submodule checked out at the recorded commit is not a hidden change", async () => {
@@ -1192,12 +1130,6 @@ describe("qa-tuv-secrets", () => {
 		...over,
 	});
 
-	const roots: string[] = [];
-	const tempDir = (prefix: string): string => trackedTempDir(roots, prefix);
-	afterAll(() => {
-		for (const dir of roots) rmSync(dir, { recursive: true, force: true });
-	});
-
 	describe("결함 1: outcome 요약의 여러 줄 비밀", () => {
 		const outcome = `# outcome\n\n## 요약\n- 작업을 끝냈습니다\n${PEM}\n- ${straddle(200, JWT)}\n\n## AC-1\n- test: bun test\n`;
 
@@ -1260,28 +1192,12 @@ describe("qa-tuv-secrets", () => {
 
 	describe("결함 4: 워커 cwd가 비밀 디렉터리", () => {
 		const signal = new AbortController().signal;
-		const home = tempDir("jabbu-qa-tuv-home-");
+		const home = mkTemp("jabbu-qa-tuv-home-");
 		mkdirSync(join(home, "secrets", "sub"), { recursive: true });
 		mkdirSync(join(home, "work"), { recursive: true });
 		symlinkSync(join(home, "secrets"), join(home, "work", "link"));
 
-		const tool = () => {
-			const calls: string[][] = [];
-			const built = buildDispatchTool({
-				originKey: "discord/dm/200000000000000001",
-				ompExecutable: "omp",
-				homeDir: home,
-				workspaceDir: join(home, "workspace"),
-				herdr: {},
-				dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
-				log: { info() {}, warn() {} },
-				run: async (cmd) => {
-					calls.push(cmd);
-					return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
-				},
-			});
-			return { built, calls };
-		};
+		const tool = () => dispatchToolFor(home);
 
 		test("a local cwd inside the bot's secrets (directly, below it, or through a symlink) is refused before any process", async () => {
 			for (const cwd of [
@@ -1440,7 +1356,7 @@ describe("qa-tuv-secrets", () => {
 		}
 
 		test("land: a git failure line and the handoff reason are masked before their cuts", async () => {
-			const worktree = tempDir("jabbu-qa-tuv-wt-");
+			const worktree = mkTemp("jabbu-qa-tuv-wt-");
 			const git: GitRunner = async (args) => {
 				if (args.includes("symbolic-ref")) return { code: 0, stdout: "refs/heads/task/T-20261120-01\n", stderr: "" };
 				if (args.includes("status")) return { code: 128, stdout: "", stderr: straddle(200, JWT, "fatal: ") };
@@ -1452,7 +1368,7 @@ describe("qa-tuv-secrets", () => {
 		});
 
 		test("land: git patch-id's stderr is masked before its 160-char cut", async () => {
-			const repo = tempDir("jabbu-qa-tuv-repo-");
+			const repo = mkTemp("jabbu-qa-tuv-repo-");
 			execFileSync("git", ["init", "-q", repo]);
 			// `fatal: ambiguous argument '` (27 chars) comes before the revision in git's message.
 			const rev = straddle(160 - 27, SK);

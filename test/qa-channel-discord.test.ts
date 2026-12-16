@@ -36,12 +36,37 @@ import {
 } from "./helpers/discord-recovery";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
-describe("qa-ab-discord-card", () => {
-	const tempDirs: string[] = [];
-	afterEach(() => {
-		for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true });
-	});
+const tempDirs: string[] = [];
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+	for (const stop of cleanups.splice(0)) stop();
+	for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
 
+const testLog = (sink: (line: string) => void = () => {}) => createLogger({ sink, clock: { now: () => 0 }, redact });
+const noDeliveries: DeliverySource = { claimDue: () => [], confirm: () => {}, fail: () => {}, defer: () => {} };
+/** A core sink that records every inbound message into `inbound`; `extra` overrides the rest. */
+const recordingCore = (inbound: InboundMessage[], extra: Partial<CoreSink> = {}): CoreSink => ({
+	onInbound: (message) => {
+		inbound.push(message);
+		return undefined;
+	},
+	onCommand: () => undefined,
+	onAction: () => {},
+	knowsThread: () => true,
+	...extra,
+});
+/** A history message from `PEER` in the recovery channel. */
+const peerMessage = (id: string, content: string) => ({
+	id,
+	channel_id: RECOVERY_CH,
+	guild_id: RECOVERY_GUILD,
+	author: { id: RECOVERY_PEER, bot: true },
+	content,
+	type: 0,
+});
+
+describe("qa-ab-discord-card", () => {
 	describe("qa-ab Discord·백필·카드·서식·선택지 수정", () => {
 		test("#9: renderStackedTables neutralizes ``` runs inside cells so Discord does not open a fence", () => {
 			const body = "| col | code |\n|---|---|\n| a | ``` |";
@@ -65,7 +90,7 @@ describe("qa-ab-discord-card", () => {
 		});
 
 		test("#28: second mentioned peer post closes the earlier wait so unmentioned follow-up attaches to the latest mention", async () => {
-			const log = createLogger({ sink: () => {}, clock: { now: () => 0 }, redact });
+			const log = testLog();
 			const peerParts = new PeerParts(150);
 			const first = peerParts.gather("ch:peer", "msg1");
 			const second = peerParts.gather("ch:peer", "msg2");
@@ -88,22 +113,8 @@ describe("qa-ab-discord-card", () => {
 			store.ensureOrigin(`discord/ch/${CH}`, join(dir, "s1"));
 			store.setCursor(`dc:${CH}`, "699999999999999999");
 			transport.history.set(CH, [
-				{
-					id: "700000000000000010",
-					channel_id: CH,
-					guild_id: GUILD,
-					author: { id: PEER, bot: true },
-					content: `<@${BOT}> p1`,
-					type: 0,
-				},
-				{
-					id: "700000000000000011",
-					channel_id: CH,
-					guild_id: GUILD,
-					author: { id: PEER, bot: true },
-					content: `<@${BOT}> p2`,
-					type: 0,
-				},
+				peerMessage("700000000000000010", `<@${BOT}> p1`),
+				peerMessage("700000000000000011", `<@${BOT}> p2`),
 			]);
 			const recorded: string[] = [];
 			const adapter = createDiscordRecoveryAdapter({
@@ -131,7 +142,7 @@ describe("qa-ab-discord-card", () => {
 			const { store } = openRecoveryStore(tempDirs, "jabbu-qa-ab-bf-dl-");
 			const CH = "111111111111111111";
 			store.setCursor(`dc:${CH}`, "99999999999999999");
-			const log = createLogger({ sink: () => {}, clock: { now: () => 0 }, redact });
+			const log = testLog();
 			const make = () =>
 				new DiscordBackfill({
 					transport: {
@@ -187,11 +198,6 @@ describe("qa-ab-discord-card", () => {
 });
 
 describe("qa-ac-channel-discord", () => {
-	const tempDirs: string[] = [];
-	afterEach(() => {
-		for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true });
-	});
-
 	describe("qa-ac channel·discord 수정", () => {
 		test("#11: 표 바로 뒤 탭·4칸 들여쓴 코드 줄은 표 행으로 흡수되지 않는다", () => {
 			const md = ["| a | b |", "| --- | --- |", "| 1 | 2 |", "\t| tab | row |", "    | space | row |"].join("\n");
@@ -287,7 +293,7 @@ describe("qa-ac-channel-discord", () => {
 
 		test("#37: 첨부 mimetype이 constructor여도 프로토타입 값을 확장자로 쓰지 않고 bin으로 저장한다", async () => {
 			const dir = trackedTempDir(tempDirs, "jabbu-qa-ac-mime-");
-			const log = createLogger({ sink: () => {}, clock: { now: () => 0 }, redact });
+			const log = testLog();
 			let savedDest = "";
 			const note = await saveInboundAttachment({
 				file: { id: "f1", name: "doc", mimetype: "constructor", url: "https://cdn.example/f1" },
@@ -311,30 +317,9 @@ describe("qa-ac-channel-discord", () => {
 			store.ensureOrigin(`discord/ch/${CH}`, join(dir, "s1"));
 			store.setCursor(`dc:${CH}`, "699999999999999999");
 			transport.history.set(CH, [
-				{
-					id: "700000000000000010",
-					channel_id: CH,
-					guild_id: GUILD,
-					author: { id: PEER, bot: true },
-					content: `<@${BOT}> part-one`,
-					type: 0,
-				},
-				{
-					id: "700000000000000011",
-					channel_id: CH,
-					guild_id: GUILD,
-					author: { id: PEER, bot: true },
-					content: "part-two",
-					type: 0,
-				},
-				{
-					id: "700000000000000012",
-					channel_id: CH,
-					guild_id: GUILD,
-					author: { id: PEER, bot: true },
-					content: "part-three",
-					type: 0,
-				},
+				peerMessage("700000000000000010", `<@${BOT}> part-one`),
+				peerMessage("700000000000000011", "part-two"),
+				peerMessage("700000000000000012", "part-three"),
 			]);
 
 			const texts: string[] = [];
@@ -386,14 +371,6 @@ describe("qa-ac-channel-discord", () => {
 });
 
 describe("qa-ad-channel-discord", () => {
-	const tempDirs: string[] = [];
-	const cleanups: Array<() => void> = [];
-
-	afterEach(() => {
-		for (const stop of cleanups.splice(0)) stop();
-		for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true });
-	});
-
 	const makeTempDir = (prefix: string): string => trackedTempDir(tempDirs, prefix);
 
 	describe("qa-ad channel·discord 회귀", () => {
@@ -421,23 +398,13 @@ describe("qa-ad-channel-discord", () => {
 				content_type: "image/png",
 			};
 			const inbound: InboundMessage[] = [];
-			const core: CoreSink = {
-				onInbound: (m) => {
-					inbound.push(m);
-					return undefined;
-				},
-				onCommand: () => undefined,
-				onAction: () => {},
-				knowsThread: () => true,
-			};
-			const deliveries: DeliverySource = { claimDue: () => [], confirm: () => {}, fail: () => {}, defer: () => {} };
 			const adapter = new DiscordAdapter({
 				channel: new DiscordChannel(transport, { ownerUserId: OWNER }),
-				core,
-				deliveries,
+				core: recordingCore(inbound),
+				deliveries: noDeliveries,
 				ownerUserId: OWNER,
 				clock: { now: () => 1_800_000_000_000 },
-				log: createLogger({ sink: () => {}, clock: { now: () => 0 }, redact }),
+				log: testLog(),
 				mediaRoot,
 			});
 			await adapter.start();
@@ -865,7 +832,7 @@ describe("qa-x-channel", () => {
 					setCursor: (key, value) => void ledger.set(key, value),
 					deleteCursor: (key) => void ledger.delete(key),
 				},
-				log: createLogger({ sink: () => {}, clock: { now: () => 0 }, redact }),
+				log: testLog(),
 				now: () => now,
 				targets: () => [{ channelId: CH, dm: true }],
 				ready: async () => true,
@@ -892,25 +859,18 @@ describe("qa-x-channel", () => {
 			transport.setChannel({ id: CH, type: 0, guildId: GUILD });
 			const inbound: InboundMessage[] = [];
 			const logs: string[] = [];
-			const core: CoreSink = {
-				onInbound: (message) => {
-					inbound.push(message);
-					return undefined;
-				},
-				onCommand: () => undefined,
-				onAction: () => {},
+			const core = recordingCore(inbound, {
 				knowsThread: (threadRef) => inbound.some((m) => m.threadRef === threadRef),
 				hasInbound: (id) => inbound.some((m) => m.platformMessageId === id),
 				inboundText: (id) => inbound.find((m) => m.platformMessageId === id)?.text,
-			};
-			const noDeliveries: DeliverySource = { claimDue: () => [], confirm: () => {}, fail: () => {}, defer: () => {} };
+			});
 			const adapter = new DiscordAdapter({
 				channel: new DiscordChannel(transport, { ownerUserId: OWNER }),
 				core,
 				deliveries: noDeliveries,
 				ownerUserId: OWNER,
 				clock: { now: () => 1_800_000_000_000 },
-				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => 0 }, redact }),
+				log: testLog((line) => logs.push(line)),
 				onInboundFailure: () => {},
 			});
 			await adapter.start();

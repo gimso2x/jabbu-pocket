@@ -29,22 +29,22 @@ import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
 import { isRoot } from "./helpers/privileges";
 import { disposableTempDir } from "./helpers/tracked-temp-dir";
 
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+	killSpawned();
+	for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+});
+
+const tempDir = (prefix: string): string => disposableTempDir(cleanups, prefix);
+
+function home(prefix: string): TestHome {
+	const h = makeHome(prefix);
+	cleanups.push(h.remove);
+	return h;
+}
+
 describe("qa-x-ops-store", () => {
-	const cleanups: Array<() => void> = [];
-
-	afterEach(() => {
-		killSpawned();
-		for (const cleanup of cleanups.splice(0)) cleanup();
-	});
-
-	const tempDir = (prefix: string): string => disposableTempDir(cleanups, prefix);
-
-	function home(prefix: string): TestHome {
-		const h = makeHome(prefix);
-		cleanups.push(h.remove);
-		return h;
-	}
-
 	describe("qa-x #9: freeze with a FIFO at FROZEN.tmp", () => {
 		test("freeze completes instead of blocking on the FIFO", async () => {
 			const h = home("qa-x-freeze-");
@@ -186,13 +186,6 @@ describe("qa-z-ops-store", () => {
 	// qa-z ops/store fixes: backup, gc and monitor export items.
 
 	const NOW = new Date(2026, 10, 23, 4, 30, 0);
-	const cleanups: Array<() => void> = [];
-
-	const tempDir = (prefix: string): string => disposableTempDir(cleanups, prefix);
-
-	afterEach(() => {
-		for (const cleanup of cleanups.splice(0).reverse()) cleanup();
-	});
 
 	/** A home whose `jabbu.db` is a real ledger (what `gc` reads), without a config.json. */
 	function ledgerHome(): string {

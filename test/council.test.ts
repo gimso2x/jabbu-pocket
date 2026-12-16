@@ -1,7 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ConfigError } from "../src/config";
 import { councilOf } from "../src/config-council";
 import { parseCommand } from "../src/core/types";
@@ -13,6 +13,7 @@ import {
 	answerPrompt,
 	type CouncilCall,
 	type CouncilCallInput,
+	type CouncilCallResult,
 	type CouncilContext,
 	type CouncilStage,
 	oneLine,
@@ -33,6 +34,7 @@ import type { GitRunner } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import type { LaneRow } from "../src/store/lane-rows";
+import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
 
 const MODELS = ["a/one", "b/two", "c/three"];
 
@@ -1433,4 +1435,68 @@ diff --git a/b.ts b/b.ts
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+});
+
+describe("council no-tool material reads: protected home dirs", () => {
+	const dirs: string[] = [];
+	afterAll(() => {
+		for (const d of dirs) rmSync(d, { recursive: true, force: true });
+	});
+
+	function layout() {
+		const root = trackedRealTempDir(dirs, "council-nt-aj-");
+		const secretsDir = join(root, "bot", "secrets");
+		const homeDir = join(root, "home");
+		const kube = join(homeDir, ".kube", "config");
+		const omp = join(homeDir, ".omp", "agent", "auth.json");
+		const files: [string, string][] = [
+			[kube, "KUBE-SECRET"],
+			[omp, "OMP-AUTH"],
+			[join(root, "safe.md"), "SAFE-CONTENT"],
+			[join(root, "diff-leak.md"), "DIFF-PATH-CONTENT"],
+		];
+		mkdirSync(secretsDir, { recursive: true });
+		for (const [path, content] of files) {
+			mkdirSync(dirname(path), { recursive: true });
+			writeFileSync(path, content);
+		}
+		return { secretsDir, homeDir, kube, omp, safe: files[2]?.[0] as string, diffFile: files[3]?.[0] as string };
+	}
+
+	test("readReferencedFiles skips protected home dirs of the given homeDir", () => {
+		const l = layout();
+		const out = readReferencedFiles(`질문 ${l.safe} ${l.kube} ${l.omp}`, l.secretsDir, {}, l.homeDir);
+		const joined = out.map((m) => m.content).join("\n");
+		expect(joined).toContain("SAFE-CONTENT");
+		expect(joined).not.toContain("KUBE-SECRET");
+		expect(joined).not.toContain("OMP-AUTH");
+		expect(out.map((m) => m.label)).not.toContain(l.kube);
+		expect(out.map((m) => m.label)).not.toContain(l.omp);
+	});
+
+	test.each([true, false])(
+		"runNoToolCall strips the lane snapshot section before reading files (context %p)",
+		async (withContext) => {
+			const l = layout();
+			const task = `질문 ${l.safe} 를 봐\n\n## 참고 자료 (레인 변경 스냅샷, 읽기 전용)\n${l.diffFile} 내용`;
+			const prompts: string[] = [];
+			const result = await runNoToolCall({
+				stage: "answer",
+				task,
+				timeoutMs: 5000,
+				secretsDir: l.secretsDir,
+				homeDir: l.homeDir,
+				...(withContext ? { context: { text: l.diffFile, files: {}, lane: "L-1", diffIncluded: true } } : {}),
+				runOnce: async (prompt): Promise<CouncilCallResult> => {
+					prompts.push(prompt);
+					return { ok: true, output: "ok" };
+				},
+			});
+			expect(result.ok).toBe(true);
+			const all = prompts.join("\n");
+			expect(all).toContain("SAFE-CONTENT");
+			expect(all).not.toContain("DIFF-PATH-CONTENT");
+			expect(all).not.toContain(`### 파일: ${l.diffFile}`);
+		},
+	);
 });
