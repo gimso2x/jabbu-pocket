@@ -7,7 +7,7 @@ import { parseChatOrigin } from "../core/origin-key";
 import { taskOriginKey } from "../core/origin-prefixes";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
 import { borrowThreadOf, chatStartReplyFor } from "../lanes/borrow-thread";
-import { classifyLaneControl } from "../lanes/control";
+import { classifyLaneControl, isConversationStopPhrase } from "../lanes/control";
 import type { LaneManager } from "../lanes/manager";
 import { LaneInputError } from "../lanes/manager-constants";
 import { parseReservationActionId, type ReservationAction } from "../lanes/reservations";
@@ -49,6 +49,9 @@ import { pauseTaskAndInterrupt } from "./daemon-task-stop";
 import { isOwnerAction, routeLaneButtonAction } from "./lane-button-handler";
 import { type LaneTriggerLine, laneInbound, laneTriggerLine } from "./lane-sibling";
 import { inlineBorrowThreadRef, laneChannelOf, WEB_LANE_REFUSED } from "./thread-target";
+
+/** The session command an ordinary-conversation stop phrase is handled as. */
+const CONVERSATION_STOP_COMMAND = "!stop";
 
 /** What the core sink needs beyond the daemon context: the boot's ledger and the state other daemon parts share. */
 export interface CoreSinkDeps {
@@ -103,20 +106,40 @@ export class DaemonInbound {
 						? threadLane.originKey
 						: message.originKey);
 				store.ensureOrigin(originKey, lane?.sessionDir ?? sessionDirFor(sessionsRoot, originKey, 1));
+				// In an ordinary conversation (not a lane or [TASK] thread) a whole-message stop phrase is `!stop` while
+				// the origin has a running turn. Attachment notes and edit markers break the whole-message match; edits
+				// are also rejected by their `#edit:` id. A redelivered converted row keeps its stored command identity.
+				const stopPhrase =
+					lane === undefined &&
+					!store.tasks.isTaskRoot(message.threadRef) &&
+					!message.platformMessageId.includes("#edit:") &&
+					isConversationStopPhrase(message.text);
+				const storedRow = stopPhrase ? store.getInbound(message.platformMessageId) : undefined;
+				const stopAsCommand =
+					stopPhrase &&
+					(storedRow === undefined
+						? ctx.router?.hasRunningTurn(originKey) === true
+						: storedRow.textRef === CONVERSATION_STOP_COMMAND);
+				const textRef = stopAsCommand
+					? CONVERSATION_STOP_COMMAND
+					: closedAs === "question"
+						? buildClosedLaneQuestion(message.text)
+						: message.text;
 				const { inserted, row } = store.recordInbound({
 					originKey,
 					platformMessageId: message.platformMessageId,
-					textRef: closedAs === "question" ? buildClosedLaneQuestion(message.text) : message.text,
-					identityText: message.text,
+					textRef,
+					identityText: stopAsCommand ? CONVERSATION_STOP_COMMAND : message.text,
 					threadRef: message.threadRef,
 					injected: message.injected === true,
 				});
 				if (!inserted) return { duplicate: true };
+				if (stopAsCommand) log.info("conversation_stop", { origin: originKey, id: row.platformMessageId });
 				this.#away.noteOwner(row);
 				// An owner message lets a peer-capped thread continue (the cap counts peer rows after it).
 				if (store.countPeerInboundSince(message.threadRef, 0) > 0)
 					store.setCursor(`${PEER_HOP_RESET_CURSOR}${message.threadRef}`, String(ctx.clock.now()));
-				const kind = parseCommand(message.text)?.kind;
+				const kind = parseCommand(stopAsCommand ? CONVERSATION_STOP_COMMAND : message.text)?.kind;
 				if (kind === "restart" || (kind === "status" && ctx.router?.draining === true)) {
 					// Ahead of every lane, task and drain branch: `!restart` and the read-only `!status` mid-drain answer at once.
 					dispatchPending(ctx, originKey);
