@@ -7,6 +7,7 @@ import type {
 	PostTarget,
 	SecretModalHandle,
 	SecretModalOptions,
+	ThreadActivity,
 } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
 import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
@@ -55,6 +56,43 @@ function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
 	if (map.size > CACHE_MAX) map.delete(map.keys().next().value as string);
 }
 
+/** What the idle-thread archive sweep asks the adapter: the bot's identity and the servers to scan. */
+export interface ThreadArchiveSource {
+	botUserId: () => string | undefined;
+	/** The configured server allowlist; `undefined`: every server the gateway has shown. */
+	guildIds: () => ReadonlySet<string> | undefined;
+	observedGuildIds: () => readonly string[];
+	log?: Pick<Logger, "warn"> | undefined;
+}
+
+const DISCORD_EPOCH_MS = 1420070400000n;
+
+/** Creation time (epoch ms) of a snowflake id; `undefined` for a non-numeric id. */
+function snowflakeTime(id: string): number | undefined {
+	if (!/^\d+$/.test(id)) return undefined;
+	return Number((BigInt(id) >> 22n) + DISCORD_EPOCH_MS);
+}
+
+/** An open, unlocked thread with a parent and an owner as sweep input; `undefined` for anything else. */
+function buildActivity(thread: DiscordChannelInfo): ThreadActivity | undefined {
+	const { parentId, ownerId } = thread;
+	if (parentId === undefined || ownerId === undefined || !isThreadChannel(thread)) return undefined;
+	if (thread.threadMetadata?.archived === true || thread.threadMetadata?.locked === true) return undefined;
+	const created = snowflakeTime(thread.id);
+	if (created === undefined) return undefined;
+	const lastMessageAt = thread.lastMessageId === undefined ? undefined : snowflakeTime(thread.lastMessageId);
+	const archiveTimestamp = thread.threadMetadata?.archiveTimestamp;
+	const archivedAt = archiveTimestamp === undefined ? Number.NaN : Date.parse(archiveTimestamp);
+	const activityAt = Math.max(created, lastMessageAt ?? 0, Number.isNaN(archivedAt) ? 0 : archivedAt);
+	return {
+		ref: { platform: "discord", conversationId: parentId, messageId: thread.id },
+		threadRef: threadRefOf(parentId, thread.id),
+		activityAt,
+		...(thread.lastMessageId === undefined ? {} : { lastMessageId: thread.lastMessageId }),
+		...(archiveTimestamp === undefined || Number.isNaN(archivedAt) ? {} : { archiveTimestamp }),
+	};
+}
+
 /** Where a post lands: a channel (a thread is one), optionally as a reply to a message in it. */
 export interface Destination {
 	channelId: string;
@@ -80,6 +118,7 @@ export class DiscordChannel implements ChannelPort {
 	/** Ledger-known threads (`useKnownThread`): a 404 for one is a deleted thread, not a not-yet-created one. */
 	#knownThread: ((threadRef: string) => boolean) | undefined;
 	#secretModal: ((options: SecretModalOptions) => SecretModalHandle) | undefined;
+	#threadArchiveSource: ThreadArchiveSource | undefined;
 	readonly #pacer: ReactionPacer;
 
 	constructor(
@@ -323,6 +362,50 @@ export class DiscordChannel implements ChannelPort {
 	/** Archives the thread `ref` names (a lane thread's id is its root message's id). */
 	async archiveThread(ref: MessageRef): Promise<void> {
 		await this.transport.patchChannel({ channelId: ref.threadId ?? ref.messageId, archived: true });
+	}
+
+	/** Wires the adapter's bot identity and server list for the idle-thread archive sweep; set by DiscordAdapter at construction. */
+	useThreadArchiveSource(source: ThreadArchiveSource): void {
+		this.#threadArchiveSource = source;
+	}
+
+	/** Open threads the bot owns across the scanned servers; a server that fails to list is warned about and skipped. */
+	async idleThreadCandidates(): Promise<ThreadActivity[]> {
+		const source = this.#threadArchiveSource;
+		const botUserId = source?.botUserId();
+		if (source === undefined || botUserId === undefined) return [];
+		const allowed = source.guildIds();
+		const guildIds = allowed === undefined ? source.observedGuildIds() : [...allowed];
+		const found: ThreadActivity[] = [];
+		for (const guildId of guildIds) {
+			let threads: DiscordChannelInfo[];
+			try {
+				threads = await this.transport.listActiveThreads(guildId);
+			} catch (error) {
+				(source.log ?? this.log)?.warn("idle_thread_archive_guild_failed", { guild_id: guildId, error: String(error) });
+				continue;
+			}
+			for (const thread of threads) {
+				if (thread.ownerId !== botUserId) continue;
+				const activity = buildActivity(thread);
+				if (activity !== undefined) found.push(activity);
+			}
+		}
+		return found;
+	}
+
+	/** Fresh activity of the thread `ref` names (no cache); `undefined` when it is gone, archived, locked, or not the bot's. */
+	async threadActivity(ref: MessageRef): Promise<ThreadActivity | undefined> {
+		const botUserId = this.#threadArchiveSource?.botUserId();
+		if (botUserId === undefined) return undefined;
+		let info: DiscordChannelInfo;
+		try {
+			info = await this.transport.getChannel(ref.threadId ?? ref.messageId);
+		} catch (err) {
+			if (err instanceof DiscordCallError && err.kind === "definitive" && err.status === 404) return undefined;
+			throw err;
+		}
+		return info.ownerId === botUserId ? buildActivity(info) : undefined;
 	}
 
 	/** The lane's state word in front of the thread name (`[working] …`): the port keeps the rest of the name. */

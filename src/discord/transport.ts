@@ -107,6 +107,26 @@ export interface DiscordChannelInfo {
 	availableTags?: ForumTag[] | undefined; // forum (type 15) and media (16) channels only
 	appliedTags?: string[] | undefined; // a forum post's applied tag ids, in Discord's order
 	permissionOverwrites?: ChannelOverwrite[] | undefined; // 원본 채널과 비교할 공개 범위; 없으면 키를 아예 비운다
+	ownerId?: string | undefined; // a thread's creator (`owner_id`)
+	lastMessageId?: string | undefined; // newest message id; a thread's snowflake gives its last activity time
+	threadMetadata?: DiscordThreadMetadata | undefined; // threads only
+}
+
+/** A thread's `thread_metadata`: only the fields the idle-archive sweep reads. */
+export interface DiscordThreadMetadata {
+	archived?: boolean | undefined;
+	locked?: boolean | undefined;
+	archiveTimestamp?: string | undefined;
+}
+
+function parseThreadMetadata(value: unknown): DiscordThreadMetadata | undefined {
+	if (typeof value !== "object" || value === null) return undefined;
+	const meta = value as Record<string, unknown>;
+	return {
+		...(typeof meta.archived === "boolean" ? { archived: meta.archived } : {}),
+		...(typeof meta.locked === "boolean" ? { locked: meta.locked } : {}),
+		...(typeof meta.archive_timestamp === "string" ? { archiveTimestamp: meta.archive_timestamp } : {}),
+	};
 }
 
 /** A channel object (REST body or gateway payload) as the adapter caches it; `undefined` without an id or type, `guildId` filling in `guild_id` for a `GUILD_CREATE` array's entries. */
@@ -115,6 +135,7 @@ export function parseChannelInfo(value: unknown, guildId?: string): DiscordChann
 	if (typeof body.id !== "string" || typeof body.type !== "number") return undefined;
 	const guild = typeof body.guild_id === "string" ? body.guild_id : guildId;
 	const overwrites = parseOverwrites(body.permission_overwrites);
+	const threadMetadata = parseThreadMetadata(body.thread_metadata);
 	return {
 		id: body.id,
 		type: body.type,
@@ -126,6 +147,9 @@ export function parseChannelInfo(value: unknown, guildId?: string): DiscordChann
 		...(body.type === 15 || body.type === 16 ? { availableTags: parseForumTags(body.available_tags) } : {}),
 		...(Array.isArray(body.applied_tags) ? { appliedTags: parseAppliedTags(body.applied_tags) } : {}),
 		...(overwrites === undefined ? {} : { permissionOverwrites: overwrites }),
+		...(typeof body.owner_id === "string" ? { ownerId: body.owner_id } : {}),
+		...(typeof body.last_message_id === "string" ? { lastMessageId: body.last_message_id } : {}),
+		...(threadMetadata === undefined ? {} : { threadMetadata }),
 	};
 }
 
@@ -248,6 +272,8 @@ export interface DiscordTransport {
 	/** `POST /channels/{forum}/threads`: a forum post; resolves the created thread. */
 	createForumPost(args: CreateForumPostArgs): Promise<DiscordChannelInfo>;
 	getChannel(channelId: string): Promise<DiscordChannelInfo>;
+	/** `GET /guilds/{id}/threads/active`: every active (unarchived) thread of the guild. */
+	listActiveThreads(guildId: string): Promise<DiscordChannelInfo[]>;
 	/** Oldest-first page of a channel's messages after the watermark (missed-message backfill). */
 	listMessages(args: ListMessagesArgs): Promise<DiscordMessageEvent[]>;
 	/** Posts one message with the file attached; resolves the message id. */

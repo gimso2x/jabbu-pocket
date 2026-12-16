@@ -149,6 +149,10 @@ export class DiscordSocketTransport implements DiscordTransport {
 		return this.#rest.getChannel(channelId);
 	}
 
+	listActiveThreads(guildId: string): Promise<DiscordChannelInfo[]> {
+		return this.#rest.listActiveThreads(guildId);
+	}
+
 	listMessages(args: ListMessagesArgs): Promise<DiscordMessageEvent[]> {
 		return this.#rest.listMessages(args);
 	}

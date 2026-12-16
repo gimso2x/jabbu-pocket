@@ -43,6 +43,8 @@ function redactMessage(msg: OutboundMessage): OutboundMessage {
 function redacting(port: ChannelPort): ChannelPort {
 	const openThread = port.openThread?.bind(port);
 	const archiveThread = port.archiveThread?.bind(port);
+	const idleThreadCandidates = port.idleThreadCandidates?.bind(port);
+	const threadActivity = port.threadActivity?.bind(port);
 	const openForumThread = port.openForumThread?.bind(port);
 	const conversationContext = port.conversationContext?.bind(port);
 	const requestSecretModal = port.requestSecretModal?.bind(port);
@@ -65,6 +67,8 @@ function redacting(port: ChannelPort): ChannelPort {
 			? {}
 			: { openForumThread: (forum, name, text) => openForumThread(forum, redact(name), redact(text)) }),
 		...(archiveThread === undefined ? {} : { archiveThread: (ref) => archiveThread(ref) }),
+		...(idleThreadCandidates === undefined ? {} : { idleThreadCandidates: () => idleThreadCandidates() }),
+		...(threadActivity === undefined ? {} : { threadActivity: (ref) => threadActivity(ref) }),
 		...(port.setThreadStatus === undefined ? {} : { setThreadStatus: port.setThreadStatus.bind(port) }),
 		...(conversationContext === undefined ? {} : { conversationContext }),
 		...(requestSecretModal === undefined

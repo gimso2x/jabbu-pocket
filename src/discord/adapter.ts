@@ -184,6 +184,8 @@ export class DiscordAdapter implements ChannelAdapter {
 	/** The live gather of a mentioned peer post still waiting for its later parts, by part key: a backfill pass of the same post joins it. */
 	readonly #liveGathers = new Map<string, { id: string; gathered: Promise<string> }>();
 	#botUserId: string | undefined;
+	/** Servers the gateway has shown (`GUILD_CREATE`): the idle-thread sweep scans these when no `guildIds` allowlist is set. */
+	readonly #seenGuildIds = new Set<string>();
 	/** Managed bot roles seen on the gateway (`tags.bot_id`): role id → the bot's user id. */
 	readonly #botRoles = new Map<string, { botId: string; guildId: string | undefined }>();
 	constructor(options: DiscordAdapterOptions) {
@@ -192,6 +194,12 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#core = options.core;
 		this.#port.useKnownThread((threadRef) => isKnownThread(this.#core, threadRef, options));
 		this.#port.useSecretModal((options) => this.requestSecretModal(options));
+		this.#port.useThreadArchiveSource({
+			botUserId: () => this.#botUserId,
+			guildIds: () => this.#guildIds,
+			observedGuildIds: () => [...this.#seenGuildIds],
+			log: options.log,
+		});
 		this.#owner = options.ownerUserId;
 		this.#clock = options.clock;
 		this.#log = options.log;
@@ -350,6 +358,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				}
 			},
 			guildSnapshot: (guildId, channelIds, roleIds) => {
+				if (guildId !== undefined) this.#seenGuildIds.add(guildId);
 				if (guildId === undefined || (channelIds.length === 0 && roleIds.length === 0)) return;
 				this.#port.forgetGuildChannels(guildId, new Set(channelIds));
 				for (const [roleId, role] of this.#botRoles)

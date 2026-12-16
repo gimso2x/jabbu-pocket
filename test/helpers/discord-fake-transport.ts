@@ -43,6 +43,7 @@ export type FakeDiscordCall =
 	| ({ method: "followupInteraction" } & FollowupInteractionArgs)
 	| { method: "putGuildCommands"; applicationId: string; guildId: string; commands: readonly object[] }
 	| { method: "getChannel"; channelId: string }
+	| { method: "listActiveThreads"; guildId: string }
 	| ({ method: "listMessages" } & ListMessagesArgs);
 
 /**
@@ -71,6 +72,8 @@ export class FakeDiscordTransport implements DiscordTransport {
 	/** Fields laid over the thread `createForumPost` returns (e.g. a `parentId` that is not the forum). */
 	forumPostOverride: Partial<DiscordChannelInfo> = {};
 	handlers: DiscordHandlers | undefined;
+	/** Threads `listActiveThreads` returns, by guild id (default: none). */
+	readonly activeThreads: Map<string, DiscordChannelInfo[]> = new Map();
 	readonly #channels = new Map<string, DiscordChannelInfo>();
 	readonly #botUserId: string;
 	readonly #applicationId: string;
@@ -204,6 +207,12 @@ export class FakeDiscordTransport implements DiscordTransport {
 		if (info === undefined)
 			throw new DiscordCallError("definitive", "discord_http_404:10003 Unknown Channel", 404, 10003);
 		return { ...info };
+	}
+
+	async listActiveThreads(guildId: string): Promise<DiscordChannelInfo[]> {
+		this.calls.push({ method: "listActiveThreads", guildId });
+		this.#maybeFail("listActiveThreads");
+		return (this.activeThreads.get(guildId) ?? []).map((thread) => ({ ...thread }));
 	}
 
 	async listMessages(args: ListMessagesArgs): Promise<DiscordMessageEvent[]> {
