@@ -25,6 +25,27 @@ export function formatCacheMissNotice(miss: {
 	return `⚠️ 프롬프트 캐시 ${rewritten ? "재작성" : "미스"}${tokens}${cost} — 원인 ${miss.reason}`;
 }
 
+/** An unexpected cache write or miss whose size or price is worth a look (`cache-monitor.ts` `classifyCacheEconomics`). */
+export interface CacheEconomicsAlert {
+	kind: "expensive_cache_miss" | "cache_write_spike";
+	cacheWrite: number;
+	cacheRead: number;
+	costCacheWrite: number;
+	hitRate: number;
+}
+
+/** One-line summary of a cache economics alert; a figure that is not a sane count is left out of the line. */
+export function formatCacheEconomicsNotice(alert: CacheEconomicsAlert): string {
+	const label = alert.kind === "expensive_cache_miss" ? "비싼 캐시 미스" : "캐시 쓰기 급증";
+	const parts = [
+		isCount(alert.cacheWrite) ? `쓰기 ${kTokens(alert.cacheWrite)} 토큰` : "",
+		isCount(alert.cacheRead) ? `읽기 ${kTokens(alert.cacheRead)} 토큰` : "",
+		isCount(alert.hitRate) ? `적중률 ${Math.round(alert.hitRate * 100)}%` : "",
+		isCount(alert.costCacheWrite) && alert.costCacheWrite > 0 ? `≈$${alert.costCacheWrite.toFixed(2)}` : "",
+	].filter((part) => part !== "");
+	return `⚠️ 캐시 경제성 ${label}${parts.length === 0 ? "" : ` — ${parts.join(", ")}`}`;
+}
+
 /** Thread line for a new turn on a cold cache; the cost part is left out when the price is unknown. */
 export function formatColdCacheNotice(info: { prefixTokens: number; idleMs: number; estimatedCost?: number }): string {
 	const parts = [

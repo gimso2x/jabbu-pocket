@@ -9,7 +9,7 @@ const MAJOR_PARENTS: Record<string, true> = { channels: true, guilds: true, webh
 /** Routes outside the bot's global rate limit (Discord: interaction endpoints are not bound to it). */
 export const GLOBAL_EXEMPT = /^\/(interactions|webhooks)\//;
 
-/** Rate-limit key: method plus the path with minor ids and emoji collapsed (messages 2 and 3 share one). Keys can hold a token: never logged. */
+/** Rate-limit key: method (none for reactions) plus the path with minor ids and emoji collapsed (messages 2 and 3 share one). Keys can hold a token: never logged. */
 export function routeKey(method: string, path: string): string {
 	const parts = (path.split("?")[0] ?? "").split("/");
 	const normalized = parts.map((segment, i) => {
@@ -18,5 +18,7 @@ export function routeKey(method: string, path: string): string {
 		if (parts[i - 1] === "reactions") return ":emoji";
 		return /^[0-9]+$/.test(segment) ? ":id" : segment;
 	});
-	return `${method} ${normalized.join("/")}`;
+	const route = normalized.join("/");
+	// Discord counts a reaction's PUT and DELETE in one bucket: a method-free key lets a spent PUT block the DELETE.
+	return parts.includes("reactions") ? `reaction ${route}` : `${method} ${route}`;
 }
