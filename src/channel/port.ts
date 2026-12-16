@@ -69,7 +69,11 @@ export interface ChannelPort {
 	react(ref: MessageRef, name: string, on: boolean): Promise<void>;
 	/** Pins `ref` in its conversation (Discord `PUT /channels/{id}/pins/{message_id}`); absent where the platform cannot. */
 	pin?(ref: MessageRef): Promise<void>;
-	uploadFile(target: PostTarget, file: { path: string; title?: string; comment?: string }): Promise<{ fileId: string }>;
+	/** Posts `bytes` as file `name`: the bytes the upload check read, never a path reopened after it (#1909). */
+	uploadFile(
+		target: PostTarget,
+		file: { name: string; bytes: Uint8Array; title?: string; comment?: string },
+	): Promise<{ fileId: string }>;
 	/** Link to one message (a thread root links to its thread); `undefined` when the platform has none. */
 	permalink(ref: MessageRef): Promise<string | undefined>;
 	mentionUser(userId: string): string;
