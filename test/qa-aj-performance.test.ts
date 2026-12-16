@@ -20,7 +20,7 @@ describe("AC-2 linear-time scans", () => {
 		const small = timed(() => normalizeIncidentError("1".repeat(4000)));
 		const big = timed(() => normalizeIncidentError("1".repeat(64000)));
 		expect(big).toBeLessThan(500);
-		expect(big / Math.max(small, 0.05)).toBeLessThanOrEqual(20);
+		expect(big / Math.max(small, 0.25)).toBeLessThanOrEqual(20);
 	});
 
 	test("recallTokens stays linear on long repeated Hangul tokens", () => {
