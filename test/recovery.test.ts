@@ -21,7 +21,8 @@ import { buildClosedLaneQuestion } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
 import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
 import { INTERIM_CLOSING } from "../src/omp/answers";
-import { OmpDriverError, type OmpFinal, type OmpState } from "../src/omp/driver";
+import { OmpDriverError, type OmpFinal, type OmpOpenResult, type OmpState } from "../src/omp/driver";
+import type { SessionLeaseCheck } from "../src/omp/session-lease";
 import {
 	CONTINUE_NOTICE,
 	CONTINUE_PROMPT,
@@ -35,7 +36,12 @@ import { injectTargetLine } from "../src/safety/inject-target";
 import { peerTouchedTurnNotice } from "../src/safety/prompt";
 import { Store } from "../src/store/db";
 import { WikiNotes } from "../src/wiki/notes";
-import { FakeOmpDriver, FakeSessionStore, type FakeTurnMessage } from "./helpers/fake-driver";
+import {
+	FakeOmpDriver,
+	type FakeOmpDriverOptions,
+	FakeSessionStore,
+	type FakeTurnMessage,
+} from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 describe("recovery", () => {
@@ -150,6 +156,75 @@ describe("recovery", () => {
 		await previous.stop();
 	}
 
+	/** A child whose fresh open reports `freshPath` (not on disk) until `switchSession` succeeds. */
+	class HealingDriver extends FakeOmpDriver {
+		#reported: string | undefined;
+		readonly switched: string[] = [];
+
+		constructor(
+			options: FakeOmpDriverOptions,
+			private readonly freshPath: string,
+			private readonly orderLog: string[],
+		) {
+			super(options);
+		}
+
+		override async start(): Promise<void> {
+			this.orderLog.push("start");
+			await super.start();
+		}
+
+		override async openSession(): Promise<OmpOpenResult> {
+			this.calls.push("openSession");
+			this.#reported = this.freshPath;
+			return { resumed: false, sessionId: "fresh-session" };
+		}
+
+		override async state(): Promise<OmpState> {
+			const state = await super.state();
+			return this.#reported === undefined ? state : { ...state, sessionFile: this.#reported };
+		}
+
+		override async switchSession(sessionFile: string): Promise<{ cancelled: boolean }> {
+			this.switched.push(sessionFile);
+			const result = await super.switchSession(sessionFile);
+			this.#reported = sessionFile;
+			return result;
+		}
+	}
+
+	/** Seeds a real expected session file, its fake entries with a cursor only it has, and dispatched row h1. */
+	function seedHealOrigin(originKey: string): { expected: string; sessionDir: string; freshActual: string } {
+		const sessionDir = join(dir, `sess-heal-${originKey.slice(-1)}`);
+		mkdirSync(sessionDir, { recursive: true });
+		const expected = join(sessionDir, "2026-12-16T00-00-00-000Z_heal0001.jsonl");
+		writeFileSync(expected, `${JSON.stringify({ type: "session", version: 3, id: "heal0001", cwd: dir })}\n`);
+		store.ensureOrigin(originKey, sessionDir);
+		sessions.sessions.set(expected, {
+			sessionId: "heal-expected",
+			entries: [
+				{ id: "e1", parentId: null, type: "model_change" },
+				{ id: "e2", parentId: "e1", type: "thinking_level_change" },
+				{ id: "old-leaf", parentId: "e2", type: "thinking_level_change" },
+				{
+					id: "old-user",
+					parentId: "old-leaf",
+					type: "message",
+					message: { role: "user", content: [{ type: "text", text: "이어서" }] },
+				},
+				{
+					id: "old-answer",
+					parentId: "old-user",
+					type: "message",
+					message: { role: "assistant", content: [{ type: "text", text: "ECHO 이어서" }], stopReason: "stop" },
+				},
+			],
+			nextId: 6,
+		});
+		dispatchedRow("h1", "이어서", { opRef: "op-heal", entryCursor: "old-leaf" }, { originKey, threadRef: "t-h1" });
+		return { expected, sessionDir, freshActual: join(sessionDir, "2026-12-16T00-00-00-001Z_fresh001.jsonl") };
+	}
+
 	/** Boot recovery of every dispatched row with the shared fake drivers (`startError` makes them fail to start). */
 	const recoverAll = (startError?: OmpDriverError) =>
 		recoverDispatched({ store, driverFactory: factory(startError), log: log() });
@@ -215,6 +290,70 @@ describe("recovery", () => {
 			expect(mismatch[0]).toContain("level=warn");
 			// Only the recovered answer reaches the thread: recovery has no notice hook for the mismatch.
 			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual(["ECHO 이어서"]);
+		});
+
+		test("AC-5: recovery asks the lease before driver.start and switches a fresh mismatch back when free", async () => {
+			const HEAL_ORIGIN = "discord/dm/200000000000000002";
+			const { expected, freshActual } = seedHealOrigin(HEAL_ORIGIN);
+			const order: string[] = [];
+			const leaseArgs: Array<[string, string]> = [];
+			let driver: HealingDriver | undefined;
+			const result = await recoverDispatched({
+				store,
+				log: log(),
+				driverFactory: (_origin, sessionDir) => {
+					order.push("driverFactory");
+					driver = new HealingDriver({ sessionDir, store: sessions }, freshActual, order);
+					drivers.push(driver);
+					return driver;
+				},
+				checkSessionLease: async (originKey, sessionFile) => {
+					order.push("lease");
+					leaseArgs.push([originKey, sessionFile]);
+					return { status: "free" };
+				},
+			});
+			expect(result).toEqual({ answered: 1, interrupted: 0, continued: 0 });
+			expect(order.slice(0, 3)).toEqual(["lease", "driverFactory", "start"]);
+			expect(leaseArgs).toEqual([[HEAL_ORIGIN, expected]]);
+			expect(driver?.switched).toEqual([expected]);
+			expect(logLines.filter((line) => line.includes("event=recovery_cursor_failed"))).toEqual([]);
+			expect(logLines.filter((line) => line.includes("event=session_resume_mismatch"))).toEqual([]);
+			expect(logLines.filter((line) => line.includes("event=session_resume_healed"))).toHaveLength(1);
+			expect(store.listDeliveries({ originKey: HEAL_ORIGIN }).map((d) => d.body)).toEqual(["ECHO 이어서"]);
+		});
+
+		test("AC-5: a held lease does not switch and recovery proceeds as before", async () => {
+			const HEAL_ORIGIN = "discord/dm/200000000000000003";
+			const { expected, freshActual } = seedHealOrigin(HEAL_ORIGIN);
+			const order: string[] = [];
+			const leaseArgs: Array<[string, string]> = [];
+			let driver: HealingDriver | undefined;
+			const lease: SessionLeaseCheck = { status: "held", detail: "held by another omp" };
+			const result = await recoverDispatched({
+				store,
+				log: log(),
+				driverFactory: (_origin, sessionDir) => {
+					order.push("driverFactory");
+					driver = new HealingDriver({ sessionDir, store: sessions }, freshActual, order);
+					drivers.push(driver);
+					return driver;
+				},
+				checkSessionLease: async (originKey, sessionFile) => {
+					order.push("lease");
+					leaseArgs.push([originKey, sessionFile]);
+					return lease;
+				},
+			});
+			expect(order.slice(0, 3)).toEqual(["lease", "driverFactory", "start"]);
+			expect(leaseArgs).toEqual([[HEAL_ORIGIN, expected]]);
+			expect(driver?.switched).toEqual([]);
+			expect(logLines.filter((line) => line.includes("event=session_resume_healed"))).toEqual([]);
+			const mismatch = logLines.filter((line) => line.includes("event=session_resume_mismatch"));
+			expect(mismatch).toHaveLength(1);
+			expect(mismatch[0]).toContain("heal=skipped_lease");
+			expect(logLines.some((line) => line.includes("event=recovery_cursor_failed"))).toBe(true);
+			expect(result).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
 		});
 
 		test("one origin's settle failure does not abort the boot: its rows stay dispatched, the other origin recovers", async () => {

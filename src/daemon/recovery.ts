@@ -11,6 +11,7 @@ import type { Logger } from "../log";
 import { finalAnswerParts, lastAnswerParts } from "../omp/agy-last-answer";
 import { closingAnswer } from "../omp/answers";
 import type { OmpSessionDriver } from "../omp/driver";
+import type { SessionLeaseCheck } from "../omp/session-lease";
 import { CONTINUE_NOTICE, continuePrompt, type RestartCutEntry, readRestartCut } from "../ops/recovery-restart-cut";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
@@ -35,6 +36,8 @@ export interface RecoveryDeps {
 	lockRepos?: (originKey: string) => readonly string[];
 	/** A dead turn's wiki turn note: the daemon's `recordTurn`; absent = the turn leaves no turn note. */
 	recordDeadTurnHeads?: (turn: CommittedTurn) => Promise<void>;
+	/** The session lease query; only a `free` answer lets recovery switch a fresh mismatch back to the expected session. */
+	checkSessionLease?: (originKey: string, sessionFile: string) => Promise<SessionLeaseCheck>;
 }
 
 export interface RecoveryResult {
@@ -70,13 +73,23 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 		let openError: unknown;
 		if (origin) {
 			try {
+				const { openOriginSession, sessionToResume } = require("../core/mailbox") as typeof import("../core/mailbox");
+				const expected = sessionToResume(origin);
+				const lease = expected === undefined ? undefined : await deps.checkSessionLease?.(originKey, expected);
+				const leaseFree = lease?.status === "free";
 				driver = deps.driverFactory(originKey, origin.sessionDir);
 				await driver.start();
-				const { openOriginSession, sessionToResume } = require("../core/mailbox") as typeof import("../core/mailbox");
-				const check = await openOriginSession(driver, origin, sessionToResume(origin));
+				const check = await openOriginSession(driver, origin, expected, { leaseFree });
+				if (check.healed === true && check.skipped !== undefined)
+					log.info("session_resume_healed", { origin: originKey, expected: check.expected, skipped: check.skipped });
 				// Log only: every settled row below already gets its own answer or interrupted notice in the thread.
 				if (check.mismatch)
-					log.warn("session_resume_mismatch", { origin: originKey, expected: check.expected, actual: check.actual });
+					log.warn("session_resume_mismatch", {
+						origin: originKey,
+						expected: check.expected,
+						actual: check.actual,
+						...(check.heal === undefined ? {} : { heal: check.heal }),
+					});
 			} catch (error) {
 				openError = error;
 				log.warn("recovery_open_failed", { origin: originKey, error: String(error) });

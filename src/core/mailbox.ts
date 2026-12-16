@@ -1421,7 +1421,12 @@ export class OriginMailbox {
 		const { driver, check } = await openOriginWithBudget(this.#deps, origin, expected);
 		this.#sessionFile = check.actual;
 		if (check.mismatch) {
-			log.warn("session_resume_mismatch", { origin: originKey, expected: check.expected, actual: check.actual });
+			log.warn("session_resume_mismatch", {
+				origin: originKey,
+				expected: check.expected,
+				actual: check.actual,
+				...(check.heal === undefined ? {} : { heal: check.heal }),
+			});
 			if (origin.epoch !== this.#lastMismatchEpoch) {
 				this.#lastMismatchEpoch = origin.epoch;
 				this.#deps.onSessionMismatch?.({ originKey, threadRef, expected: check.expected, actual: check.actual });

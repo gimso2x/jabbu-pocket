@@ -374,9 +374,10 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		await this.#call((client) => client.abortAndRestoreQueue());
 	}
 
-	async #resetSession<T>(run: (client: OmpRpcClient) => Promise<T>): Promise<T> {
-		this.#freshUnpersisted = false;
-		return this.#call(run);
+	async #resetSession<T extends { cancelled: boolean }>(run: (client: OmpRpcClient) => Promise<T>): Promise<T> {
+		const result = await this.#call(run);
+		if (!result.cancelled) this.#freshUnpersisted = false;
+		return result;
 	}
 
 	newSession = (): Promise<{ cancelled: boolean }> => this.#resetSession((c) => c.newSession());
