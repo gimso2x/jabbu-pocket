@@ -215,7 +215,7 @@ describe("qa-ab-cli-ops", () => {
 				now: () => Date.now(),
 				log: createLogger({ sink: () => {}, clock: { now: () => Date.now() }, redact }),
 			});
-			await expect(ctrl.request("discord/dm/1", "1:1")).rejects.toThrow(/not a regular file/);
+			await expect(ctrl.request("discord/dm/1", "1:1", "restart")).rejects.toThrow(/not a regular file/);
 		});
 
 		test("#23: readFreeze clips an oversized hand-edited reason to 200 chars", () => {

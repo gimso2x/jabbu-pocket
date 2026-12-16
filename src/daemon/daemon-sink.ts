@@ -22,6 +22,7 @@ import {
 import { assertNoSpacedPath } from "../lanes/trigger-format";
 import { triggerWorkflow } from "../lanes/workflow";
 import { parsePickerActionId } from "../ops/picker";
+import { RELEASE_UPDATE_ACTION } from "../ops/release-notice";
 import { parseApprovalRetryActionId } from "../safety/approval";
 import { DISCORD_LANE_CHANNEL_MISSING } from "../safety/floors-text";
 import type { InboundRow } from "../store/db-rows";
@@ -39,6 +40,7 @@ import {
 import { approvalOf, type DaemonContext, dispatchPending, postThreadNotices, startedStore } from "./daemon-context";
 import { closeThreadFollowups, closeTimersOnPeerReply } from "./daemon-followups";
 import type { DaemonCommandPicker } from "./daemon-picker";
+import type { ReleaseUpdateClick } from "./daemon-release-notice";
 import type { DaemonStore } from "./daemon-store";
 import type { PendingDispatchSweep } from "./daemon-sweeps";
 import type { DaemonTaskLanding } from "./daemon-task-land";
@@ -57,6 +59,8 @@ export interface CoreSinkDeps {
 	pending: PendingDispatchSweep;
 	landing: DaemonTaskLanding;
 	picker?: DaemonCommandPicker;
+	/** The release notice's update button (`RELEASE_UPDATE_ACTION`); absent = the click is ignored. */
+	releaseUpdate?: (click: ReleaseUpdateClick) => Promise<void>;
 	statusText: (originKey: string) => Promise<string>;
 }
 
@@ -292,6 +296,14 @@ export class DaemonInbound {
 					}
 					const taskAction = deps.landing.handleTaskAction(actionId, value, channel, messageTs);
 					if (taskAction !== undefined) return taskAction;
+				}
+				if (actionId === RELEASE_UPDATE_ACTION) {
+					if (!isOwnerAction(ctx, userId)) {
+						log.info("release_update_non_owner_ignored", { user: userId });
+						replyEphemeral?.("오너만 이 버튼을 누를 수 있습니다.");
+						return;
+					}
+					return deps.releaseUpdate?.({ channel, messageTs, value, replyEphemeral });
 				}
 				const reservationAction = parseReservationActionId(actionId);
 				if (reservationAction !== undefined)

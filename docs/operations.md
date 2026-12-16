@@ -234,6 +234,8 @@ jb update --json                # stdout에 JSON 하나(result·apply·rc·fromT
 - 이미 그 릴리즈면 `이미 최신`으로 끝납니다. 없는 태그·원격에 안정 태그 없음·fetch 실패는 1, 잘못된 인자는 2입니다.
 - 코드 롤백 상태(`jabbu-code-rollback.json`)에서는 대상이 롤백 원인 커밋이면 거부하고, 더 새 릴리즈면 main으로 돌아가 fast-forward하며 다음 `apply`가 롤백 기록을 지웁니다.
 
+**새 버전 알림** — 데몬이 뜨고 10분 뒤, 그 뒤로 하루 한 번 이 체크아웃의 `origin`에 안정 릴리즈 태그를 묻습니다(`git ls-remote --tags`). 돌고 있는 버전(`package.json`)보다 새 태그가 있고 아직 알리지 않았으면 오너 알림 대상(`channels.discord.alertChannelId`, 없으면 `!home`으로 정한 대화, 그것도 없으면 최근 DM)에 모델 턴 없이 `🆕 새 버전이 나왔습니다: v0.2.19 → v0.2.21`, 릴리즈 페이지, `⬆️ 업데이트` 버튼을 한 번 올립니다. 알린 태그는 `<홈>/release-notice.json`에 남아 같은 버전을 다시 알리지 않고, 코드 롤백의 원인 커밋인 태그는 알리지 않습니다. 원격 조회나 게시가 실패하면 1시간 뒤 다시 봅니다. 버튼은 오너만 누를 수 있고, 누르면 `!restart`와 같은 분리 실행(`jabbu-apply-*` 유닛)으로 `update`를 돌려 결과를 그 알림 밑에 알립니다. 접수되면 알림에서 버튼이 빠지고, 이미 다른 반영이 돌고 있으면 이유만 오너에게 보입니다. `update`가 apply까지 가지 못하면(이미 최신·거부·실패) 그 줄도 같은 자리에 올립니다. config `releaseNotice: false`면 원격에 묻지 않습니다.
+
 **되돌리기** — 새 버전이 안 뜨면 apply가 config를, 그래도 안 되면 `apply.codeRollback`(기본 `detach`)대로 직전에 검증된 커밋(`head.last-good`)을 detached로 checkout해 띄웁니다([재시작과 drain](#재시작과-drain) 7단계). main 이력이 그대로라 다음 `jb update`가 깨지지 않고 `doctor`가 복귀 방법을 알려 줍니다. 직접 할 방법은 세 가지입니다.
 
 - 고친 릴리즈가 나오면 위 `jb update`.
@@ -251,7 +253,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 `config.json`을 저장하거나(파일 감시) `bun src/main.ts reload`·`kill -HUP <데몬 pid>`를 보내면 데몬이 다시 읽어 결과를 `config_reloaded changed=… restart_required=… cli=…` 한 줄로 CLI 출력과 로그에 남깁니다.
 
 - **바로 반영(`changed`)**: 다음 메시지·승인 카드·답·스윕부터 새 값을 씁니다.
-  - 키: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `workerOmpArgs`, `workerAgy`, `agyAccounts`, `herdrBoard`, `taskAutoLand`, `lanes`, `restartNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `quotaGate`, `morningBrief`, `routines`, `council`, 그리고
+  - 키: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `workerOmpArgs`, `workerAgy`, `agyAccounts`, `herdrBoard`, `taskAutoLand`, `lanes`, `restartNotice`, `releaseNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `quotaGate`, `morningBrief`, `routines`, `council`, 그리고
     Discord 접속 정책 `channels.discord.guildIds`·`channels.discord.mentionFreeChannels`·`channels.discord.requireMention`.
   - `dispatchHosts`·`workerOmpArgs`·`herdrBoard`는 이미 떠 있는 omp 자식의 도구에는 안 들어가고 다음에 뜨는 자식부터 적용됩니다(스윕 알림의 보드 링크는 바로 반영).
 - **재시작 필요(`restart_required`)**: 알리기만 하고 적용하지 않습니다.
