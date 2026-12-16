@@ -11,9 +11,13 @@ const DRAIN_GRACE_MS = 2_000;
  * Runs `bun -e <code>` and kills it after `limitMs`, so a test of code that used to block forever (a read of a FIFO)
  * fails with `timedOut` instead of hanging the suite. The pipe drains are bounded too: a grandchild that inherited
  * the pipes keeps them open past the kill, so after the child exits the drains race a short grace period instead of
- * awaiting EOF forever.
+ * awaiting EOF forever (`drainGraceMs`, default 2 s).
  */
-export async function runBounded(code: string, limitMs = 20_000): Promise<BoundedResult> {
+export async function runBounded(
+	code: string,
+	limitMs = 20_000,
+	drainGraceMs = DRAIN_GRACE_MS,
+): Promise<BoundedResult> {
 	const proc = Bun.spawn(["bun", "-e", code], {
 		stdin: "ignore",
 		stdout: "pipe",
@@ -30,7 +34,7 @@ export async function runBounded(code: string, limitMs = 20_000): Promise<Bounde
 	clearTimeout(timer);
 	let graceTimer: Timer | undefined;
 	const grace = new Promise<[string, string]>((resolve) => {
-		graceTimer = setTimeout(() => resolve(["", ""]), DRAIN_GRACE_MS);
+		graceTimer = setTimeout(() => resolve(["", ""]), drainGraceMs);
 	});
 	const [stdout, stderr] = await Promise.race([drains, grace]);
 	clearTimeout(graceTimer);

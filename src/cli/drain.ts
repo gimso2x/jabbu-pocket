@@ -27,6 +27,8 @@ export interface DrainWaitOptions {
 	cutAfterMin?: number;
 	now?: () => number;
 	sleep?: (ms: number) => Promise<void>;
+	/** Gap between two count reads; {@link POLL_MS} when absent. */
+	pollMs?: number;
 	/** Called once after the drain is requested, before the wait loop. */
 	onStarted?: (counts: DrainCounts) => void;
 }
@@ -50,7 +52,7 @@ export async function waitForDrain(options: DrainWaitOptions): Promise<DrainWait
 				await options.call("drain_cancel");
 				return { ok: false, reason: "timeout", counts: state };
 			}
-			await sleep(Math.min(POLL_MS, Math.max(0, deadline - now())));
+			await sleep(Math.min(options.pollMs ?? POLL_MS, Math.max(0, deadline - now())));
 			state = await options.call("drain_status");
 		}
 	} catch (error) {
@@ -147,6 +149,12 @@ export function socketDrainCall(socketPath: string): DrainWaitOptions["call"] {
 	};
 }
 
+/** `JABBU_TEST_DRAIN_POLL_MS=<ms>` under `JABBU_TEST_HOOKS=1`: a test's shorter count poll; none otherwise. */
+function testPollMs(env: Record<string, string | undefined>): { pollMs?: number } {
+	const ms = env.JABBU_TEST_HOOKS === "1" ? Number(env.JABBU_TEST_DRAIN_POLL_MS) : Number.NaN;
+	return Number.isFinite(ms) && ms > 0 ? { pollMs: ms } : {};
+}
+
 /** `jabbu-pocket drain`; resolves with the exit code. */
 export async function drainCommand(args: string[], homeDir: string): Promise<number> {
 	const { values } = parseArgs({
@@ -194,6 +202,7 @@ export async function drainCommand(args: string[], homeDir: string): Promise<num
 		result = await waitForDrain({
 			call,
 			timeoutMin,
+			...testPollMs(process.env),
 			onStarted: (counts) => process.stdout.write(`drain started ${countsText(counts)}\n`),
 		});
 	} finally {

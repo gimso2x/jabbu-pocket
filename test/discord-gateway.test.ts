@@ -1361,15 +1361,17 @@ describe("DiscordSocketTransport", () => {
 				return appWithIntents();
 			},
 		});
+		// The REST layer's own bucket enforces retry_after on its clock: the fake sleep advances that clock by the
+		// requested wait, so a wait shorter than retry_after would hit the still-closed bucket on the retry.
+		let clock = Date.now();
 		transport = new DiscordSocketTransport(
 			{ botToken: TOKEN },
 			{
 				baseUrl,
-				// A real wait: the REST layer's own bucket enforces retry_after in real time, so an instant
-				// fake sleep would hit the still-closed bucket on the retry.
+				now: () => clock,
 				sleepMs: async (ms) => {
 					waits.push(ms);
-					await Bun.sleep(ms);
+					clock += ms;
 				},
 			},
 		);

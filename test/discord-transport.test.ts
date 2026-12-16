@@ -874,6 +874,7 @@ describe("discord-fake-transport", () => {
 				await fake.downloadAttachment({ url, destPath, maxBytes: 1024 });
 				expect(existsSync(destPath)).toBe(true);
 				expect(fake.downloadRequests.filter((request) => request.url === url)).toHaveLength(2);
+				expect(fake.downloadWaits).toEqual([1_000]);
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}
@@ -891,6 +892,7 @@ describe("discord-fake-transport", () => {
 					"attachment_download_failed:http_503",
 				);
 				expect(fake.downloadRequests.filter((request) => request.url === url)).toHaveLength(3);
+				expect(fake.downloadWaits).toEqual([1_000, 2_000]);
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}

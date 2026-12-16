@@ -15,6 +15,7 @@ import {
 	writeFileSync,
 	writeSync,
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { OriginRouter, sessionDirFor } from "../src/core/origin";
@@ -32,15 +33,23 @@ import {
 import { specOfRow } from "../src/monitors/portable";
 import { CATCHUP_MAX_SLOTS, MAX_SKIPPED_RECORDED_PER_TICK, MonitorScheduler } from "../src/monitors/scheduler";
 import { MAX_SCRIPT_STDERR_TAIL_CHARS, runScript } from "../src/monitors/script";
-import { MONITOR_BACKLOG_MAX, MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../src/monitors/spec";
+import {
+	MONITOR_BACKLOG_MAX,
+	MonitorSpecError,
+	mergeMonitorSpec,
+	parseMonitorSpec,
+	SCRIPT_TIMEOUT_MS,
+} from "../src/monitors/spec";
 import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { gcSessions, LEDGER_RETENTION_DAYS } from "../src/ops/gc";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
+import { ManualTimers } from "./helpers/approval-timers";
 import { OWNER, OWNER_DM } from "./helpers/bot-home";
 import { FakeClock } from "./helpers/fake-clock";
 import { type MonitorRig, makeMonitorRig } from "./helpers/monitor-rig";
+import { within } from "./helpers/within";
 import { writeExecScript } from "./helpers/write-exec-script";
 
 describe("monitors", () => {
@@ -1461,20 +1470,27 @@ describe("monitors", () => {
 		});
 
 		test("a command past its timeoutMs is killed and fails with `timed out after <n>s`", async () => {
-			const pidFile = join(dir, "pid");
-			// Real 1 s (the smallest timeoutMs): this exercises the runner's own timer and a real SIGKILL of the group.
+			const pidFifo = join(dir, "pid");
+			spawnSync("mkfifo", [pidFifo]);
+			// The smallest timeoutMs (1 s) reaches the runner's own time-limit timer, which the test fires once the
+			// script runs: the runner's kill path and a real SIGKILL of the group, without the wall-clock second.
 			const monitor = commandMonitor('#!/bin/sh\necho $$ > "$1"\necho started\nexec sleep 30\n', {
-				args: [pidFile],
+				args: [pidFifo],
 				timeoutMs: 1000,
 			});
-			await nextMinute();
+			const timers = new ManualTimers();
+			const ran = nextMinute(newScheduler({ scriptTimers: timers }));
+			const pid = Number((await within(readFile(pidFifo, "utf8"), 5_000, "the command's pid")).trim());
+			// Still running, so the only timer is the time limit (the close grace is armed on exit).
+			expect(timers.delays).toEqual([1000]);
+			timers.fire(await timers.armed(1000));
+			await within(ran, 5_000, "the timed-out run");
 			const [event] = store.monitors.listEvents({ monitorId: monitor.id });
 			expect([event?.stage, event?.attempts, event?.nextAttemptAt]).toEqual(["failed_no_retry", 1, null]);
 			expect(event?.error?.startsWith("[command failed] timed out after 1s")).toBe(true);
 			const notices = bodies(monitor.id);
 			expect(notices).toHaveLength(1);
 			expect(notices[0]).toContain("(failed_no_retry): timed out after 1s");
-			const pid = Number(readFileSync(pidFile, "utf8").trim());
 			expect(() => process.kill(-pid, 0)).toThrow();
 		});
 
@@ -2117,11 +2133,18 @@ describe("monitors", () => {
 
 		test("without the option a held pipe gets the default 1 s close grace", async () => {
 			const script = writeScript("holder.sh", "#!/bin/sh\n( sleep 30 >&2 ) &\nexit 0\n");
-			const started = performance.now();
-			const result = await runHere([script]);
+			const timers = new ManualTimers();
+			let settled = false;
+			const running = runScript([script], { scriptsRoot: scriptsRoot(), cwd: dir, timers }).finally(() => {
+				settled = true;
+			});
+			// The grace is armed on exit with the default 1 s; the held pipe keeps "close" away, so only it can end the run.
+			const grace = await within(timers.armed(1_000), 5_000, "the close grace armed on exit");
+			expect(timers.delays).toEqual([SCRIPT_TIMEOUT_MS, 1_000]);
+			expect(settled).toBe(false);
+			timers.fire(grace);
+			const result = await within(running, 5_000, "the run settled by the grace");
 			expect(result).toMatchObject({ fired: true, exitCode: 0, timedOut: false });
-			expect(performance.now() - started).toBeGreaterThanOrEqual(1_000);
-			expect(performance.now() - started).toBeLessThan(5_000);
 		});
 
 		test("the monitor_script log event carries the stderr tail; a silent failure carries none", async () => {

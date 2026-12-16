@@ -17,6 +17,7 @@ export function downloadDiscordAttachment(args: {
 	fetchImpl?: typeof fetch | undefined;
 	retries?: number | undefined;
 	retryDelayMs?: number | undefined;
+	sleepMs?: ((ms: number) => Promise<void>) | undefined;
 }): Promise<DownloadResult> {
 	return downloadFile({ ...args, hostAllowed: discordCdnAllowed });
 }

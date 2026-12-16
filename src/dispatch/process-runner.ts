@@ -98,7 +98,7 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 			if (exited) endKilled();
 			else grace = setTimeout(next ?? endKilled, waitMs);
 		};
-		wave("SIGTERM", TERM_GRACE_MS, () => wave("SIGKILL", KILL_GRACE_MS));
+		wave("SIGTERM", opts.termGraceMs ?? TERM_GRACE_MS, () => wave("SIGKILL", KILL_GRACE_MS));
 	};
 	const timer = setTimeout(() => {
 		if (killed) return; // a signal kill already ended it: the timeout did not fire
